@@ -21,7 +21,7 @@ function call(path,{method='GET',token,form,json}={}){
  return new Promise((ok,bad)=>{
   const body=form?new URLSearchParams(form).toString():json?JSON.stringify(json):undefined;
   const req=request({hostname:'127.0.0.1',port:18443,servername:'auth.fdw.localhost',ca,rejectUnauthorized:true,path,method,timeout:10000,headers:{host:'auth.fdw.localhost:18443',...(token?{authorization:'Bearer '+token}:{}),...(body?{'content-type':form?'application/x-www-form-urlencoded':'application/json','content-length':Buffer.byteLength(body)}:{})}},res=>{
-   let s='';res.on('data',v=>{s+=v;if(s.length>262144)req.destroy();});res.on('end',()=>{try{assert.ok([200,204].includes(res.statusCode),'KEYCLOAK_ADMIN_HTTP_'+res.statusCode);ok(s?JSON.parse(s):null);}catch{bad(Error('KEYCLOAK_ADMIN_HTTP_'+res.statusCode));}});res.on('error',()=>bad(Error('KEYCLOAK_ADMIN_RESPONSE_FAILED')));
+   let s='';res.on('data',v=>{s+=v;if(s.length>262144)req.destroy();});res.on('end',()=>{try{assert.ok([200,201,204].includes(res.statusCode),'KEYCLOAK_ADMIN_HTTP_'+res.statusCode);ok(s?JSON.parse(s):null);}catch{bad(Error('KEYCLOAK_ADMIN_HTTP_'+res.statusCode));}});res.on('error',()=>bad(Error('KEYCLOAK_ADMIN_RESPONSE_FAILED')));
   });req.on('error',()=>bad(Error('KEYCLOAK_ADMIN_TRANSPORT_FAILED')));req.on('timeout',()=>req.destroy());req.end(body);
  });
 }
@@ -30,6 +30,28 @@ const subjects={},clients={};
 for(const ref of Object.keys(ids)){
  const xs=await call('/admin/realms/fdw-local/clients?clientId='+ids[ref],{token:admin});assert.equal(xs.length,1);assert.equal(xs[0].clientId,ids[ref]);assert.equal(xs[0].enabled,true);assert.equal(xs[0].serviceAccountsEnabled,true);
  clients[ref]=xs[0];const u=await call('/admin/realms/fdw-local/clients/'+xs[0].id+'/service-account-user',{token:admin});assert.equal(u.enabled,true);subjects[ref]=u.id;
+}
+// Reproduce the actual version's audience enforcement with no compatibility
+// override. Read only booleans into logs, never JWT or complete responses.
+const tokenPath='/realms/fdw-local/protocol/openid-connect/';
+async function audienceProbe(ref){
+ const form={client_id:ids[ref],client_secret:cfg.secrets[ref]};
+ const r=await call(tokenPath+'token',{method:'POST',form:{...form,grant_type:'client_credentials'}});
+ const claims=JSON.parse(Buffer.from(r.access_token.split('.')[1],'base64url'));
+ assert.equal(claims.sub,subjects[ref]);assert.equal(claims.azp,ids[ref]);
+ const aud=Array.isArray(claims.aud)?claims.aud:[claims.aud];
+ const live=await call(tokenPath+'token/introspect',{method:'POST',form:{...form,token:r.access_token,token_type_hint:'access_token'}});
+ return {ownAudience:aud.includes(ids[ref]),otherAudience:aud.includes(ids[ref==='A01'?'A07':'A01']),active:live.active===true};
+}
+for(const ref of Object.keys(ids)){
+ const before=await audienceProbe(ref);
+ assert.deepEqual(before,{ownAudience:false,otherAudience:false,active:false},'BASELINE_AUDIENCE_DENIAL_NOT_REPRODUCED_'+ref);
+ console.log(JSON.stringify({status:'ACTUAL_KEYCLOAK_SELF_AUDIENCE_MISSING_INTROSPECTION_DENIED',ref,...before}));
+ // Only the test client's own audience. No compatibility flag or broad audience.
+ await call('/admin/realms/fdw-local/clients/'+clients[ref].id+'/protocol-mappers/models',{method:'POST',token:admin,json:{name:'self-introspection-audience',protocol:'openid-connect',protocolMapper:'oidc-audience-mapper',config:{'included.client.audience':ids[ref],'access.token.claim':'true','id.token.claim':'false','introspection.token.claim':'true'}}});
+ const after=await audienceProbe(ref);
+ assert.deepEqual(after,{ownAudience:true,otherAudience:false,active:true},'SELF_AUDIENCE_CORRECTION_NOT_ESTABLISHED_'+ref);
+ console.log(JSON.stringify({status:'ACTUAL_KEYCLOAK_SELF_AUDIENCE_CORRECTION_PASS',ref,...after}));
 }
 const env=createDeploymentEnvironment('runtime-integration-test');
 const initial=createAuthorityRecoveryCheckpoint({ledger:env.ledger,capturedAt:new Date().toISOString()});
