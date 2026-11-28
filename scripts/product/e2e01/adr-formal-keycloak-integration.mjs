@@ -84,9 +84,13 @@ for(let round=1;round<=2;round++){
 // business fixture runs; no formal identity is reachable here.
 await call('/admin/realms/fdw-local/clients/'+clients.A07.id,{method:'PUT',token:admin,json:{...clients.A07,enabled:true}});
 assert.equal((await call('/admin/realms/fdw-local/clients/'+clients.A07.id,{token:admin})).enabled,true);
-const siteUsers=await call('/admin/realms/fdw-local/users?username='+cfg.site.username+'&exact=true',{token:admin});
-assert.equal(siteUsers.length,1);assert.equal(siteUsers[0].enabled,true);
-const membership=await call('/admin/realms/fdw-local/users/'+siteUsers[0].id+'/groups',{token:admin});
-assert.ok(membership.some(g=>g.path==='/fdw-manager-a'));
-writeFileSync(process.argv[2],JSON.stringify({...cfg,subjects,site:{...cfg.site,subject:siteUsers[0].id}}),{mode:0o600});
+let site;
+if(cfg.site){
+ const siteUsers=await call('/admin/realms/fdw-local/users?username='+cfg.site.username+'&exact=true',{token:admin});
+ assert.equal(siteUsers.length,1);assert.equal(siteUsers[0].enabled,true);
+ const membership=await call('/admin/realms/fdw-local/users/'+siteUsers[0].id+'/groups',{token:admin});
+ assert.ok(membership.some(g=>g.path==='/fdw-manager-a'));
+ site={...cfg.site,subject:siteUsers[0].id};
+}
+writeFileSync(process.argv[2],JSON.stringify({...cfg,subjects,...(site?{site}:{})}),{mode:0o600});
 console.log('ISOLATED_SERVICE_IDENTITIES_READY_FOR_NATIVE_BUSINESS_FIXTURE');

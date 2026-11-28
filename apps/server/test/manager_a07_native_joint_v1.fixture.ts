@@ -16,7 +16,7 @@ const admin=new Pool({connectionString:adminUrl.href,max:1});
 const runtime=new Pool({connectionString:runtimeUrl.href,max:4});
 const app=Fastify({logger:false});
 const realConfig=process.env.GEOX_ISOLATED_KEYCLOAK_CONFIG?JSON.parse(await readFile(process.env.GEOX_ISOLATED_KEYCLOAK_CONFIG,'utf8')):null;
-const realManager=realConfig?await prepareRealManagerIdentity(realConfig):null;
+const realManager=process.env.GEOX_REAL_MANAGER_INTEGRATION==='1'?await prepareRealManagerIdentity(realConfig):null;
 const tenant=realManager?.tenant??{issuer:'https://directory.fixture.invalid',id:'canonical-t',version:'1'};
 const member=realManager?.membership??{...tenant,id:'member'}, issuer=realManager?.issuer??'https://idp.fixture.invalid';
 const t='p6_native_t',p='p6_native_p',g='p6_native_g',f=realManager?.field??'p6_native_f';

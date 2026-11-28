@@ -1,3 +1,0 @@
-# Original FDW local adapter source (TEST_ONLY reference)
-
-Recovered from the owner's original November 17 uploaded source, normalized LF and final newline. The normalized source hashes exactly match the existing `fdw-source-digests.json` (original identity before its accepted single membership-denial replacement; original gateway). The original scripts are reference inputs for isolated integration only, not production entrypoints or a new identity authority. No runtime configuration, private material, credentials, database data, or identity records are included. Use the existing `qualifyAcceptedAdapter` and `deriveGateway` against these exact inputs; the actual FDW core is checked out at 526138b81d35688b28c9184d665b6e972899a0c0.

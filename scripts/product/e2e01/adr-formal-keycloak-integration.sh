@@ -13,6 +13,8 @@ node --input-type=module - "$dir" <<'JS'
 import {randomBytes} from 'node:crypto';import {writeFileSync} from 'node:fs';import {join} from 'node:path';
 const d=process.argv[2],secret=()=>randomBytes(32).toString('hex'),admin=secret(),pg=secret(),secrets={A01:secret(),A07:secret()};
 const ids={A01:'geox-runtime-integration-a01',A07:'geox-runtime-integration-a07'};
+const managerTest=process.env.GEOX_REAL_MANAGER_INTEGRATION==='1';
+if(managerTest&&process.env.GITHUB_REPOSITORY!=='liyongshang44-max/farm-decision-workspace')throw Error('PRIVATE_FDW_CI_REQUIRED');
 const site={clientId:'fdw-site',secret:secret(),username:'fdw-integration-manager',password:secret()};
 const mapper=(name,protocolMapper,config)=>({name,protocol:'openid-connect',protocolMapper,config});
 const siteClient={clientId:site.clientId,secret:site.secret,enabled:true,protocol:'openid-connect',publicClient:false,clientAuthenticatorType:'client-secret',standardFlowEnabled:true,implicitFlowEnabled:false,directAccessGrantsEnabled:false,serviceAccountsEnabled:false,redirectUris:['http://127.0.0.1:14173/auth/callback'],webOrigins:['http://127.0.0.1:14173'],attributes:{'pkce.code.challenge.method':'S256','use.rfc9068.access.token.header.type':'true','post.logout.redirect.uris':'http://127.0.0.1:14173/auth/logged-out','access.token.lifespan':'300'},protocolMappers:[
@@ -21,8 +23,8 @@ const siteClient={clientId:site.clientId,secret:site.secret,enabled:true,protoco
  mapper('fdw-self-introspection-audience','oidc-audience-mapper',{'included.client.audience':'fdw-site','access.token.claim':'true','id.token.claim':'false','introspection.token.claim':'true'}),
  mapper('fdw-live-groups','oidc-group-membership-mapper',{'claim.name':'groups','full.path':'true','userinfo.token.claim':'true','access.token.claim':'false','id.token.claim':'false'})
 ]};
-writeFileSync(join(d,'fdw-local-realm.json'),JSON.stringify({realm:'fdw-local',enabled:true,sslRequired:'all',accessTokenLifespan:120,groups:[{name:'fdw-manager-a'}],users:[{username:site.username,enabled:true,emailVerified:true,email:'manager@example.invalid',firstName:'Integration',lastName:'Manager',groups:['/fdw-manager-a'],credentials:[{type:'password',value:site.password,temporary:false}]}],clients:[...Object.entries(ids).map(([k,clientId])=>({clientId,enabled:true,protocol:'openid-connect',publicClient:false,clientAuthenticatorType:'client-secret',secret:secrets[k],serviceAccountsEnabled:true,standardFlowEnabled:false,directAccessGrantsEnabled:false})),siteClient]}));
-writeFileSync(join(d,'config.json'),JSON.stringify({ca:join(d,'tls.crt'),admin,secrets,site}),{mode:0o600});
+writeFileSync(join(d,'fdw-local-realm.json'),JSON.stringify({realm:'fdw-local',enabled:true,sslRequired:'all',accessTokenLifespan:120,...(managerTest?{groups:[{name:'fdw-manager-a'}],users:[{username:site.username,enabled:true,emailVerified:true,email:'manager@example.invalid',firstName:'Integration',lastName:'Manager',groups:['/fdw-manager-a'],credentials:[{type:'password',value:site.password,temporary:false}]}]}:{}),clients:[...Object.entries(ids).map(([k,clientId])=>({clientId,enabled:true,protocol:'openid-connect',publicClient:false,clientAuthenticatorType:'client-secret',secret:secrets[k],serviceAccountsEnabled:true,standardFlowEnabled:false,directAccessGrantsEnabled:false})),...(managerTest?[siteClient]:[])]}));
+writeFileSync(join(d,'config.json'),JSON.stringify({ca:join(d,'tls.crt'),admin,secrets,...(managerTest?{site}:{})}),{mode:0o600});
 writeFileSync(join(d,'pg.env'),'POSTGRES_DB=keycloak\nPOSTGRES_USER=keycloak\nPOSTGRES_PASSWORD='+pg+'\n',{mode:0o600});
 writeFileSync(join(d,'kc.env'),'KC_BOOTSTRAP_ADMIN_USERNAME=integration-admin\nKC_BOOTSTRAP_ADMIN_PASSWORD='+admin+'\nKC_DB_PASSWORD='+pg+'\n',{mode:0o600});
 JS
@@ -36,12 +38,15 @@ for i in $(seq 1 120); do if curl -fsS --noproxy '*' --cacert "$dir/tls.crt" --r
 [[ "$ready" == 1 ]] || { echo HOLD_ISOLATED_KEYCLOAK_NOT_READY; exit 1; }
 echo ISOLATED_KEYCLOAK_26_8_2_TLS_READY
 # Trust only this disposable runner's test CA. Never disable browser or Node TLS.
-if ! command -v certutil >/dev/null; then sudo apt-get update -qq && sudo apt-get install -y -qq libnss3-tools; fi
-mkdir -p "$HOME/.pki/nssdb"
-if [[ ! -f "$HOME/.pki/nssdb/cert9.db" ]]; then certutil -N -d "sql:$HOME/.pki/nssdb" --empty-password; fi
-certutil -A -d "sql:$HOME/.pki/nssdb" -n geox-runtime-isolated-keycloak -t "C,," -i "$dir/tls.crt"
-printf '127.0.0.1 auth.fdw.localhost\n' | sudo tee -a /etc/hosts >/dev/null
-export NODE_EXTRA_CA_CERTS="$dir/tls.crt"
+if [[ "${GEOX_REAL_MANAGER_INTEGRATION:-}" == 1 ]]; then
+  [[ "${GITHUB_REPOSITORY:-}" == liyongshang44-max/farm-decision-workspace ]]
+  if ! command -v certutil >/dev/null; then sudo apt-get update -qq && sudo apt-get install -y -qq libnss3-tools; fi
+  mkdir -p "$HOME/.pki/nssdb"
+  if [[ ! -f "$HOME/.pki/nssdb/cert9.db" ]]; then certutil -N -d "sql:$HOME/.pki/nssdb" --empty-password; fi
+  certutil -A -d "sql:$HOME/.pki/nssdb" -n geox-runtime-isolated-keycloak -t "C,," -i "$dir/tls.crt"
+  printf '127.0.0.1 auth.fdw.localhost\n' | sudo tee -a /etc/hosts >/dev/null
+  export NODE_EXTRA_CA_CERTS="$dir/tls.crt"
+fi
 node scripts/product/e2e01/adr-formal-keycloak-integration.mjs "$dir/config.json"
 for round in 1 2; do
   echo "REAL_SERVICE_NATIVE_BUSINESS_ROUND=$round"

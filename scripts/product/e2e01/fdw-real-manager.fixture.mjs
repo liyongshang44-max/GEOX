@@ -15,10 +15,13 @@ import {qualifyAcceptedAdapter} from './fdw-adapter-binding.mjs';
 const origin='http://127.0.0.1:14173',providerOrigin=new URL(issuer).origin;
 const sourceHead='526138b81d35688b28c9184d665b6e972899a0c0';
 const base=resolve('scripts/product/e2e01');
-const original=join(base,'test-fixtures','fdw-original');
+const original=resolve(process.env.FDW_ORIGINAL_SOURCE??'');
 const check=()=>{assert.equal(process.env.P6_TEST_ONLY,'1');assert.equal(process.env.GITHUB_ACTIONS,'true');assert.equal(process.env.RUNNER_ENVIRONMENT,'github-hosted');assert.equal(process.env.GITHUB_EVENT_NAME,'pull_request');assert.equal(process.env.GEOX_RUNTIME_INTEGRATION_TEST_ONLY,'1');assert.equal(process.versions.node.split('.')[0],'24');};
 export async function prepareRealManagerIdentity(cfg){
  check();
+ assert.equal(process.env.GITHUB_REPOSITORY,'liyongshang44-max/farm-decision-workspace');
+ assert.equal(process.env.GEOX_REAL_MANAGER_INTEGRATION,'1');
+ assert.ok(process.env.FDW_ORIGINAL_SOURCE&&process.env.FDW_NATIVE_SOURCE);
  assert.equal(cfg?.site?.clientId,'fdw-site');assert.ok(cfg.site.secret&&cfg.site.password&&cfg.site.subject);
  assert.equal(cfg.site.username,'fdw-integration-manager');
  const fdw=resolve(process.env.FDW_NATIVE_SOURCE??'');
