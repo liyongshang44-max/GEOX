@@ -82,3 +82,12 @@ test('A07 evidence is exact GET only; native assessment preserves POST',()=>{
  }
  assert(managerRoute('GET',r+'/native-assessment'));assert(managerRoute('POST',r+'/native-assessment'));
 });
+
+
+test('P4 followup native endpoint uses exact field, review and GET/POST only',()=>{
+ const r='/api/v1/manager/fields/'+field+'/crop-reviews/review-1/followups';
+ for(const method of ['GET','POST'])assert(managerRoute(method,r));
+ for(const method of ['PUT','PATCH','DELETE','HEAD','OPTIONS'])assert(!managerRoute(method,r));
+ for(const path of [r+'/extra',r+'?tenant_id=x',r+'%2f',r.replace(field,'other'),r.replace('review-1','..'),r.replace('review-1','other/child')])for(const method of ['GET','POST'])assert(!managerRoute(method,path));
+ assert(!managerRoute('POST','/api/v1/ao-act/tasks'));
+});

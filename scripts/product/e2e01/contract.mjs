@@ -19,6 +19,9 @@ export function managerRoute(method,path){
  if(new RegExp('^'+f+'/crop-reviews/'+id+'/native-assessment$').test(path))return method==='GET'||method==='POST';
  if(new RegExp('^'+f+'/crop-reviews/'+id+'/scientific-result$').test(path))return method==='GET';
  if(new RegExp('^'+f+'/crop-reviews/'+id+'/knowledge-evidence$').test(path))return method==='GET';
+ // P4 native follow-up uses the existing READ/REQUEST_CROP_REVIEW grants.
+ // Formal run preHandler independently denies all writes except the pinned A01/A07 route.
+ if(new RegExp('^'+f+'/crop-reviews/'+id+'/followups$').test(path))return method==='GET'||method==='POST';
  return false;
 }
 export function createBodyAllowed(body){
