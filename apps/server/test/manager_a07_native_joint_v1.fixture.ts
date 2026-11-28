@@ -15,9 +15,12 @@ assert.equal(runtimeUrl.host,adminUrl.host);assert.equal(runtimeUrl.pathname,adm
 const admin=new Pool({connectionString:adminUrl.href,max:1});
 const runtime=new Pool({connectionString:runtimeUrl.href,max:4});
 const app=Fastify({logger:false});
-const tenant={issuer:'https://directory.fixture.invalid',id:'canonical-t',version:'1'};
-const member={...tenant,id:'member'}, issuer='https://idp.fixture.invalid';
-const t='p6_native_t',p='p6_native_p',g='p6_native_g',f='p6_native_f';
+const realConfig=process.env.GEOX_ISOLATED_KEYCLOAK_CONFIG?JSON.parse(await readFile(process.env.GEOX_ISOLATED_KEYCLOAK_CONFIG,'utf8')):null;
+const realManager=realConfig?await prepareRealManagerIdentity(realConfig):null;
+const tenant=realManager?.tenant??{issuer:'https://directory.fixture.invalid',id:'canonical-t',version:'1'};
+const member=realManager?.membership??{...tenant,id:'member'}, issuer=realManager?.issuer??'https://idp.fixture.invalid';
+const t='p6_native_t',p='p6_native_p',g='p6_native_g',f=realManager?.field??'p6_native_f';
+const subject=realManager?.subject??'human-native',actorId=realManager?'fdw_'+subject:'p6_native_actor',mappingVersion=realManager?'fdw-local-mapping-v1':'1';
 const issued=new WeakSet<object>();let active=true,allowCreate=false,wrongGroup=false;
 const grants=new Set<ManagerActionV1>();
 let inventoryMode:'normal'|'unavailable'|'stale'|'other-subject'|'duplicate'|'wrong-action'='normal';
@@ -27,16 +30,17 @@ const identity:FormalIdentityPortV1={kind:'FORMAL_PROVIDER_NEUTRAL_IDENTITY',
  authorizeResource(ctx){assert.ok(issued.has(ctx as object)&&allowCreate);return {};},
  invalidate(ctx){issued.delete(ctx as object);}
 };
-const authorityConfig:ManagerPilotCompositionV1={identity,issuer,canonicalTenantRef:tenant,async resolveLandGrant({field_id,action}){
+const authorityConfig:ManagerPilotCompositionV1={identity:realManager?.identity??identity,issuer,canonicalTenantRef:tenant,async resolveLandGrant({assertion,field_id,action}){
+ if(assertion.subject!==subject||assertion.mapping_version!==mappingVersion)return null;
  if(action==='CREATE_FIELD'?!allowCreate:field_id!==f||!grants.has(action))return null;
- const now=Date.now();return {status:'ACTIVE',issuer,subject:'human-native',canonical_tenant_ref:tenant,membership_ref:member,mapping_version:'1',source_ref:{...tenant,id:'grant'},actor_id:'p6_native_actor',tenant_id:t,project_id:p,group_id:wrongGroup?'other':g,field_id,action,checked_at:new Date(now).toISOString(),valid_until:new Date(now+30000).toISOString()} as GeoxLandGrantV1;
+ const now=Date.now();return {status:'ACTIVE',issuer,subject,canonical_tenant_ref:tenant,membership_ref:member,mapping_version:mappingVersion,source_ref:{...tenant,id:'grant'},actor_id:actorId,tenant_id:t,project_id:p,group_id:wrongGroup?'other':g,field_id,action,checked_at:new Date(now).toISOString(),valid_until:new Date(now+30000).toISOString()} as GeoxLandGrantV1;
 }};
 authorityConfig.resolveLandInventory=async({assertion})=>{
  if(inventoryMode==='unavailable')throw Error('directory unavailable');
  const now=Date.now(),checked=inventoryMode==='stale'?now-70000:now;
  const grant=await authorityConfig.resolveLandGrant({assertion,field_id:f,action:'READ_FIELD_GEOMETRY'});
  const items=grant?[{...grant,action:inventoryMode==='wrong-action'?'UPDATE_FIELD' as const:grant.action}]:[];
- return {purpose:'LIST_MANAGED_FIELDS',status:'ACTIVE',issuer,subject:inventoryMode==='other-subject'?'other':'human-native',canonical_tenant_ref:tenant,membership_ref:member,mapping_version:'1',source_ref:{...tenant,id:'inventory'},checked_at:new Date(checked).toISOString(),valid_until:new Date(checked+30000).toISOString(),grants:inventoryMode==='duplicate'?[...items,...items]:items};
+ return {purpose:'LIST_MANAGED_FIELDS',status:'ACTIVE',issuer,subject:inventoryMode==='other-subject'?'other':subject,canonical_tenant_ref:tenant,membership_ref:member,mapping_version:mappingVersion,source_ref:{...tenant,id:'inventory'},checked_at:new Date(checked).toISOString(),valid_until:new Date(checked+30000).toISOString(),grants:inventoryMode==='duplicate'?[...items,...items]:items};
 };
 
 import {execFileSync} from 'node:child_process';
@@ -53,6 +57,7 @@ import {readManagerNativeReviewJournalV1} from '../src/routes/manager_native_rev
 import {createBoundedNativeReviewAdmissionV1} from '../src/domain/agronomy/e2e01_native_review_admission_v1.ts';
 import {createE2E01CustomerDisplayAdmissionV1} from '../src/product_projection/customer/e2e01_customer_display_admission_v1.ts';
 import {exerciseManagerBrowserRecovery} from './manager_browser_recovery_v1.fixture.mjs';
+import {prepareRealManagerIdentity} from '../../../scripts/product/e2e01/fdw-real-manager.fixture.mjs';
 assert.equal(process.env.GITHUB_EVENT_NAME,'pull_request');
 assert.equal(process.versions.node.split('.')[0],'24');
 assert.ok(!process.env.ADR_PILOT_BOOTSTRAP_PACKAGE_B64&&!process.env.ADR_PILOT_TOKEN_BINDINGS_JSON&&!process.env.ADR_PILOT_STATE_PATH&&!process.env.ADR_PILOT_SNAPSHOT_DIR);
@@ -69,7 +74,6 @@ const {licensedPublicationFixture}=await imp('acceptance/derived-knowledge/fixtu
 const {initializePilotRuntime,createPilotHttpServer}=await imp('deploy/adr-pilot-host/server.mjs');
 const {boundedMemberDisplay,customerEvidenceMemberHash,customerEvidenceRequestHash}=await imp('deploy/adr-pilot-host/customer-evidence.mjs');
 const {toWireRef}=await imp('acceptance/v0.3-pilot-release/fixture.mjs');
-const realConfig=process.env.GEOX_ISOLATED_KEYCLOAK_CONFIG?JSON.parse(await readFile(process.env.GEOX_ISOLATED_KEYCLOAK_CONFIG,'utf8')):null;
 if(realConfig)assert.equal(process.env.GEOX_RUNTIME_INTEGRATION_TEST_ONLY,'1');
 const owner={principalId:'fixture-joint-rights-owner',type:'USER',organizationId:'org-a',tenantId:'tenant-a'};
 const env=createDeploymentEnvironment('geox-joint-test-only',{},{sourceFixture:licensedPublicationFixture('geox-joint',owner)});
@@ -98,7 +102,7 @@ let privateCredentials:ReturnType<typeof createIsolatedPrivateCredentialBinding>
 const dir=await mkdtemp(join(tmpdir(),'geox-a07-joint-'));
 let host:any;
 const base='/api/v1/manager/fields',reviewPath=base+'/'+f+'/crop-reviews/review-no-soil',nativePath=reviewPath+'/native-assessment',evidencePath=reviewPath+'/knowledge-evidence';
-const req=(method:'GET'|'POST'|'PUT',url:string,body?:any)=>app.inject({method,url,headers:{authorization:'Bearer fixture-native'},...(body===undefined?{}:{payload:body})});
+const req=(method:'GET'|'POST'|'PUT',url:string,body?:any)=>realManager?realManager.request(method,url,body):app.inject({method,url,headers:{authorization:'Bearer fixture-native'},...(body===undefined?{}:{payload:body})});
 try{
  const initialCheckpoint=createAuthorityRecoveryCheckpoint({ledger:env.ledger,capturedAt:new Date().toISOString()});
  process.env.ADR_PILOT_BOOTSTRAP_PACKAGE_B64=Buffer.from(JSON.stringify({checkpoint:initialCheckpoint,metadata:{mode:realConfig?'TEST_ONLY_GEOX_RUNTIME_INTEGRATION':'TEST_ONLY_GEOX_JOINT_BROWSER',idempotency:{},workbenchAccess:{}}})).toString('base64');
@@ -132,7 +136,7 @@ try{
   const ref=recordAuthorizationDecision({ledger:native.ledger,decision,audit:{...audit(actor,'joint-actual-problem-auth'),details:{request_sha256,approval_ref,basis_sha256}}}).ref;
   native.persist();return toWireRef(ref);
  },async getCredential(ref){const token=await privateCredentials!.getCredential(ref);assert.ok(token);return token;}});
- const binding={manager_scope:{tenant_id:t,project_id:p,group_id:g,field_id:f,actor_id:'p6_native_actor',mapping_version:'1'},review_id:'review-no-soil',principal:wirePrincipal(runtimeActor),deployment_ref:toWireRef(deployment.ref),runtime_profile_ref:toWireRef(env.profile.ref),knowledge_release_ref:toWireRef(env.release.ref),member:{knowledge_ref:toWireRef(k),crop_code:'CORN' as const,jurisdiction:'US',inspection_ref:toWireRef(inspection.recorded.ref),rights_policy_ref:toWireRef(policy.ref),evaluator_principal:owner,projection_sha256:customerEvidenceMemberHash(item)}};
+ const binding={manager_scope:{tenant_id:t,project_id:p,group_id:g,field_id:f,actor_id:actorId,mapping_version:mappingVersion},review_id:'review-no-soil',principal:wirePrincipal(runtimeActor),deployment_ref:toWireRef(deployment.ref),runtime_profile_ref:toWireRef(env.profile.ref),knowledge_release_ref:toWireRef(env.release.ref),member:{knowledge_ref:toWireRef(k),crop_code:'CORN' as const,jurisdiction:'US',inspection_ref:toWireRef(inspection.recorded.ref),rights_policy_ref:toWireRef(policy.ref),evaluator_principal:owner,projection_sha256:customerEvidenceMemberHash(item)}};
  let managerAuthority:ReturnType<typeof registerManagerPilotModuleV1>;
  const ownerEnd=rights.semanticPayload.validUntil;
  const approvalPath=join(dir,'test-only-owner-approval.json'),revocationPath=join(dir,'REVOKED'),managerPolicyPath=join(dir,'test-only-policy.json');
@@ -147,7 +151,7 @@ try{
   return grant;
  };
  authorityConfig.resolveAdrCustomerEvidence=admission.resolve;
- managerAuthority=registerManagerPilotModuleV1(app,runtime,authorityConfig);await app.ready();
+ managerAuthority=registerManagerPilotModuleV1(app,runtime,authorityConfig);await app.ready();if(realManager)await realManager.start(app);
  allowCreate=true;let made=await req('POST',base,{field_id:f,name:'TEST_ONLY joint field',area_ha:2});assert.equal(made.statusCode,200,made.body);allowCreate=false;
  for(const a of ['READ_FIELD_GEOMETRY','UPDATE_FIELD','REQUEST_CROP_REVIEW','READ_CROP_REVIEW'] as const)grants.add(a);
  const boundary=await req('GET',base+'/'+f+'/geometry');assert.equal(boundary.statusCode,200,boundary.body);
@@ -155,7 +159,7 @@ try{
  const saved=await req('POST',base+'/'+f+'/crop-reviews',{review_id:'review-no-soil',crop_codes:['CORN','SOYBEAN'],target_start_date:'2027-04-01',target_end_date:'2027-10-01',documents:[]});assert.equal(saved.statusCode,200,saved.body);
  const basisRow=(await admin.query("SELECT basis,result FROM geox_manager_v1.field_crop_review_p3_v1 WHERE tenant_id=$1 AND review_id=$2",[t,'review-no-soil'])).rows[0];
  runAdmission={approval_ref:'TEST_ONLY:joint-run',valid_until_ms:Date.parse(ownerEnd),a01:wirePrincipal(actor),a07:wirePrincipal(runtimeActor),runtime_authorization_ref:toWireRef(retrievalAuth),mapping:{manager_scope:binding.manager_scope,review_id:binding.review_id,basis_sha256:basisRow.result.basis_sha256,intent:basisRow.basis.intent,target_binding_ref:'TEST_ONLY:joint-target',decision_mapping_ref:'TEST_ONLY:joint-decision',target_ref:target,deployment_ref:binding.deployment_ref,runtime_profile_ref:binding.runtime_profile_ref,knowledge_release_ref:binding.knowledge_release_ref,decision_type:decisionType,objective_code:'FIXTURE_TRANSPORT_ONLY',use_purpose:use,decision_horizon:{duration:'P1Y'},decision_deadline:new Date(Date.now()+86400000).toISOString(),crop_action_bindings:basisRow.basis.intent.crop_codes.map((crop_code:string)=>({crop_code,action_code:crop_code}))}};
- await exerciseManagerBrowserRecovery(app,f,nativePath,{item,alreadySaved:true,async negative(which:string){
+ await exerciseManagerBrowserRecovery(app,f,nativePath,{item,alreadySaved:true,realGateway:realManager,async negative(which:string){
   if(which==='expired'){await writeFile(revocationPath,'TEST_ONLY_REVOKED');return;}
   if(which==='restore'){await rm(revocationPath);return;}
   if(which==='revoked'){
@@ -184,9 +188,10 @@ try{
  const foreign=await fetch(origin+'/v1/customer-evidence/resolve',{method:'POST',headers:{authorization:'Bearer '+(await privateCredentials!.getCredential('A01')),'content-type':'application/json'},body:JSON.stringify(boundRequest)});
  assert.equal(foreign.status,404);assert.ok(!(await foreign.text()).includes(item.summary));
  wrongGroup=true;const denied=await req('GET',evidencePath);assert.equal(denied.statusCode,404);assert.ok(!denied.body.includes(item.summary));wrongGroup=false;
- console.log(JSON.stringify({status:'A07_JOINT_BROWSER_TEST_ONLY_PASS',adr_subject:'a7a058a6d4b6cce97727af3553cc21d9d79d572b',geox_subject:execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim(),retrieval_ref:boundRequest.retrieval_ref,knowledge_release_ref:boundRequest.knowledge_release_ref,basis_sha256:boundRequest.basis_sha256,journal_sha256:boundRequest.journal_sha256,knowledge_ref:item.knowledge_ref,rights_grant_ref:toWireRef(rights.ref),read_count:readCount,identity_mode:'TEST_ONLY_SESSION_AND_MANAGER_IDENTITY_PORT',service_identity_mode:realConfig?'REAL_ISOLATED_KEYCLOAK':'TEST_ONLY_PRIVATE_BINDING',action_authority:false,public_release:false}));
+ console.log(JSON.stringify({status:'A07_JOINT_BROWSER_TEST_ONLY_PASS',adr_subject:'a7a058a6d4b6cce97727af3553cc21d9d79d572b',geox_subject:execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim(),retrieval_ref:boundRequest.retrieval_ref,knowledge_release_ref:boundRequest.knowledge_release_ref,basis_sha256:boundRequest.basis_sha256,journal_sha256:boundRequest.journal_sha256,knowledge_ref:item.knowledge_ref,rights_grant_ref:toWireRef(rights.ref),read_count:readCount,identity_mode:realManager?'REAL_KEYCLOAK_OIDC_ORIGINAL_FDW_GATEWAY_AND_ADAPTER':'TEST_ONLY_SESSION_AND_MANAGER_IDENTITY_PORT',service_identity_mode:realConfig?'REAL_ISOLATED_KEYCLOAK':'TEST_ONLY_PRIVATE_BINDING',action_authority:false,public_release:false}));
 }finally{
  privateCredentials?.close();
+ await realManager?.close();
  if(host)await new Promise<void>(ok=>host.close(()=>ok()));
  delete process.env.ADR_PILOT_BOOTSTRAP_PACKAGE_B64;delete process.env.ADR_PILOT_TOKEN_BINDINGS_JSON;
  await app.close();await runtime.end();await admin.end();await rm(dir,{recursive:true,force:true});

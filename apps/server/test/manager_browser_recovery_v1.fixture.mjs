@@ -11,11 +11,11 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint)
  assert.equal(process.env.GITHUB_ACTIONS,'true');
  assert.equal(process.env.RUNNER_ENVIRONMENT,'github-hosted');
  assert.equal(process.env.GITHUB_EVENT_NAME,'pull_request');
- assert.equal(field,'p6_native_f');
+ assert.equal(field,joint?.realGateway?'field_geox_e2e01_001':'p6_native_f');
  const dist=resolve('apps/web/.local-manager-e2e01/dist');
  const sessions=new Map();
  const json=(res,status,body)=>{res.writeHead(status,{'content-type':'application/json','cache-control':'no-store'});res.end(JSON.stringify(body));};
- const server=createServer(async(req,res)=>{
+ const server=joint?.realGateway?null:createServer(async(req,res)=>{
   try{
    const url=new URL(req.url,'http://localhost');
    const path=url.pathname,method=req.method;
@@ -47,16 +47,16 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint)
    return json(res,404,{error:'TEST_ROUTE_DENIED'});
   }catch{if(!res.headersSent)json(res,500,{error:'TEST_BRIDGE_FAILURE'});else res.end();}
  });
- await new Promise((ok,fail)=>{server.once('error',fail);server.listen(0,'127.0.0.1',ok);});
- const origin='http://127.0.0.1:'+server.address().port;
+ if(server)await new Promise((ok,fail)=>{server.once('error',fail);server.listen(0,'127.0.0.1',ok);});
+ const origin=joint?.realGateway?.origin??('http://127.0.0.1:'+server.address().port);
  let browser;
  try{
   browser=await chromium.launch({headless:true});
   const context=await browser.newContext();
-  await context.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
+  await context.route('**/*',route=>(joint?.realGateway?joint.realGateway.allowed(route.request().url()):new URL(route.request().url()).origin===origin)?route.continue():route.abort());
   const page=await context.newPage();page.setDefaultTimeout(20000);
   const open=async()=>{
-   await page.getByRole('link',{name:'经理登录'}).click();
+   if(joint?.realGateway)await joint.realGateway.login(page);else await page.getByRole('link',{name:'经理登录'}).click();
    await page.getByRole('button',{name:'打开土地档案',exact:true}).click();
    await page.getByText('已有确认边界',{exact:true}).waitFor();
    await page.getByRole('button',{name:'农业问题',exact:true}).click();
@@ -105,6 +105,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint)
   const persisted=await response.json();assert.equal(persisted.action_authority,false);assert.equal(persisted.receipts.length,2);
   const first=await receipt();
   await page.getByRole('button',{name:'退出登录'}).click();
+  if(joint?.realGateway){await page.waitForURL(origin+'/auth/logged-out');await page.goto(origin+'/manager');}
   await page.getByRole('link',{name:'经理登录'}).waitFor();
   assert.equal(await page.getByText(/^createDecisionProblem · /).count(),0);
   const denied=await page.evaluate(p=>fetch(p).then(r=>r.status),nativePath);assert.equal(denied,401);
@@ -130,5 +131,5 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint)
   }
   console.log('PASS A07_CUSTOMER_EVIDENCE_BROWSER_FRESH_SESSION_TEST_ONLY');
   console.log('PASS P3P_BROWSER_NATIVE_NO_SOIL_SUBMISSION_LOGOUT_FRESH_SESSION_HISTORY_TEST_ONLY');
- }finally{await browser?.close();await new Promise(ok=>server.close(ok));}
+ }finally{await browser?.close();if(server)await new Promise(ok=>server.close(ok));}
 }
