@@ -238,7 +238,7 @@ try{
  // without claiming an assessment or invoking a native operation.
  const missingFollowPath=reviewPath+'/review-no-soil/followups';
  const noSoilIntent=(await req('GET',reviewPath+'/review-no-soil')).json().basis.intent;
- const noSoilSuccessor=await req('POST',reviewPath,{...noSoilIntent,review_id:'review-no-soil-supplemented',documents:[{document_id:'supplement',revision:1,candidate_sha256:extra.candidate_sha256}]});
+ const noSoilSuccessor=await req('POST',reviewPath,{crop_codes:noSoilIntent.crop_codes,target_start_date:noSoilIntent.target_start_date,target_end_date:noSoilIntent.target_end_date,review_id:'review-no-soil-supplemented',documents:[{document_id:'supplement',revision:1,candidate_sha256:extra.candidate_sha256}]});
  assert.equal(noSoilSuccessor.statusCode,200,noSoilSuccessor.body);
  const evidenceLink={followup_id:'follow-no-soil',successor_review_id:'review-no-soil-supplemented'};
  const noSoilLinked=await req('POST',missingFollowPath,evidenceLink);
