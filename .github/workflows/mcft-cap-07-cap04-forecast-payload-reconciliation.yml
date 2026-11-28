@@ -36,16 +36,19 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
           persist-credentials: false
+      - name: Classify centrally approved product regression scope
+        if: github.event_name == 'pull_request'
+        id: product
+        env:
+          MCFT_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          MCFT_BASE_REF: ${{ github.event.pull_request.base.ref || github.event.merge_group.base_ref }}
+        run: node scripts/governance_acceptance/MCFT_PV02_PRODUCT_CI_APPLICABILITY_V1.cjs
       - uses: pnpm/action-setup@v4
         with: { version: 9.15.4 }
       - uses: actions/setup-node@v4
         with: { node-version: 20.11.1, cache: pnpm }
       - name: Install locked workspace
         run: pnpm install --frozen-lockfile
-      - name: Validate exact non-candidate reconciliation boundary
-        env:
-          MCFT_BASE_SHA: '${{ github.event.pull_request.base.sha }}'
-        run: node scripts/governance_acceptance/ACCEPTANCE_MCFT_CAP_07_CAP04_FORECAST_PAYLOAD_RECONCILIATION.cjs
       - name: Typecheck server and reconciliation acceptance
         shell: bash
         run: |
@@ -77,6 +80,11 @@ jobs:
           MCFT_CURSOR_SIGNING_KEYS_JSON: '{"reconciliation":"cap07-cap04-forecast-payload-reconciliation-signing-key-0001"}'
           MCFT_CURSOR_PRIMARY_KEY_ID: reconciliation
         run: pnpm -w exec tsx scripts/runtime_acceptance/ACCEPTANCE_MCFT_CAP_07_CAP04_FORECAST_PAYLOAD_COMPATIBILITY_DB.ts
+      - name: Validate exact non-candidate reconciliation boundary
+        if: steps.product.outputs.mode != 'product-shared-regression'
+        env:
+          MCFT_BASE_SHA: '${{ github.event.pull_request.base.sha }}'
+        run: node scripts/governance_acceptance/ACCEPTANCE_MCFT_CAP_07_CAP04_FORECAST_PAYLOAD_RECONCILIATION.cjs
       - name: Cleanup fresh dedicated database
         if: always()
         env: { PGPASSWORD: postgres }

@@ -43,14 +43,14 @@ const GROUPS={
   ]
 };
 const CLASSIFIER='scripts/governance_acceptance/MCFT_PV02_PRODUCT_CI_APPLICABILITY_V1.cjs';
-const WORKFLOWS=['.github/workflows/mcft-cap-09-s2-registry-registration.yml','.github/workflows/mcft-cap-09-s2-database-evidence-ingress.yml','.github/workflows/mcft-cap-09-s6-production-equivalent-shadow-simulator.yml','.github/workflows/mcft-cap-09-ea5e2-runtime-dependency-graph.yml'];
+const WORKFLOWS=['.github/workflows/mcft-cap-07-cap04-forecast-payload-reconciliation.yml','.github/workflows/mcft-cap-09-s2-registry-registration.yml','.github/workflows/mcft-cap-09-s2-database-evidence-ingress.yml','.github/workflows/mcft-cap-09-s6-production-equivalent-shadow-simulator.yml','.github/workflows/mcft-cap-09-ea5e2-runtime-dependency-graph.yml'];
 const PRODUCT_WORKFLOWS=[
   '.github/workflows/mcft-pv02-i1-native-mqtt.yml',
   '.github/workflows/mcft-pv02-i2-customer-scalar.yml',
   '.github/workflows/mcft-pv02-i2e-native-composition.yml',
   '.github/workflows/mcft-pv02-product-ci-applicability.yml'
 ];
-const CONTROL_PATHS=[CLASSIFIER,...WORKFLOWS,...PRODUCT_WORKFLOWS,
+const CONTROL_PATHS=[CLASSIFIER,'scripts/governance_acceptance/MCFT_PV02_EA5E2_GRAPH_BEHAVIOR.cjs',...WORKFLOWS,...PRODUCT_WORKFLOWS,
   'docs/digital_twin/mcft/cap_09/GEOX-MCFT-CAP-09-QUALIFICATION-CONTROL-PLANE-V1.json',
   'docs/digital_twin/mcft/MCFT-CANDIDATE-AUTHORITY-REGISTRY-V1.json'];
 const KNOWN=new Set(Object.values(GROUPS).flat());
@@ -69,7 +69,7 @@ function classify(paths){
   if(customerRuntime)required.push('I2E_NATIVE_COMPOSITION');
   if(parameterSources)required.push('I2E_PARAMETER_SOURCE_RESOLUTION');
   if(persistence)required.push('I2E_FACT_PERSISTENCE_VISIBILITY','STATE_PREDECESSOR_AND_IDEMPOTENCY');
-  if(readApi)required.push('CAP07_S4_CUSTOMER_NATIVE_READ_API','EXACT_SCOPE_AUTHORIZATION','FACT_VISIBILITY_SNAPSHOT');
+  if(readApi)required.push('CAP07_S4_CUSTOMER_NATIVE_READ_API','CAP07_CAP04_FORECAST_PAYLOAD_DB','EXACT_SCOPE_AUTHORIZATION','FACT_VISIBILITY_SNAPSHOT');
   return {mode:'product-shared-regression',unknown,changed,required_regressions:required};
 }
 function git(...args){return cp.execFileSync('git',args,{encoding:'utf8'}).trim();}
