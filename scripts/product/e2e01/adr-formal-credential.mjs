@@ -131,5 +131,5 @@ export async function createIsolatedKeycloakCredentialBinding({runtime,subjects,
  const cert=new X509Certificate(ca);need(cert.fingerprint.replaceAll(':','')!=='9DDB1DE78D7FFE64A78C8FF70AD48696F8569400');
  const clients={A01:{clientId:'geox-runtime-integration-a01',subject:subjects.A01,operations:fixed.A01.operations},A07:{clientId:'geox-runtime-integration-a07',subject:subjects.A07,operations:fixed.A07.operations}};
  const permit={status:'TEST_ONLY_GEOX_RUNTIME_INTEGRATION'};
- return createCredentialSession({runtime,clientSecrets,clock:Date.now,transport:keycloakTransport(ca),end:validUntilMs,readRunAdmission:async()=>await isCurrent()?permit:null,permit,clients,toPrincipal:x=>({principalId:x.subject,type:'SERVICE_ACCOUNT',organizationId:'org-runtime-integration-test',tenantId:'tenant-runtime-integration-test',programIds:['program-runtime-integration-test']})});
+ return createCredentialSession({runtime,clientSecrets,clock:Date.now,transport:keycloakTransport(ca),end:validUntilMs,readRunAdmission:async()=>await isCurrent()?permit:null,permit,clients,toPrincipal:x=>({principalId:x.subject,type:'SERVICE_ACCOUNT',organizationId:'org-a',tenantId:'tenant-a',programIds:['pilot-a']})});
 }

@@ -79,3 +79,10 @@ for(let round=1;round<=2;round++){
   console.log(JSON.stringify({status:'REAL_KEYCLOAK_NATIVE_HOST_TEST_ONLY_PASS',round,tls:true,actual_client_credentials:true,jwt:true,introspection:true,private_binding:true,readiness_without_binding:503,readiness_with_binding:200,revocation:true,business_writes:0}));
  }finally{binding?.close();if(host)await new Promise(ok=>host.close(ok));rmSync(dir,{recursive:true,force:true});}
 }
+
+// Only the disposable service account is re-enabled for subsequent isolated
+// business fixture runs; no formal identity is reachable here.
+await call('/admin/realms/fdw-local/clients/'+clients.A07.id,{method:'PUT',token:admin,json:{...clients.A07,enabled:true}});
+assert.equal((await call('/admin/realms/fdw-local/clients/'+clients.A07.id,{token:admin})).enabled,true);
+writeFileSync(process.argv[2],JSON.stringify({...cfg,subjects}),{mode:0o600});
+console.log('ISOLATED_SERVICE_IDENTITIES_READY_FOR_NATIVE_BUSINESS_FIXTURE');

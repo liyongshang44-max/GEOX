@@ -28,3 +28,7 @@ for i in $(seq 1 120); do if curl -fsS --noproxy '*' --cacert "$dir/tls.crt" --r
 [[ "$ready" == 1 ]] || { echo HOLD_ISOLATED_KEYCLOAK_NOT_READY; exit 1; }
 echo ISOLATED_KEYCLOAK_26_8_2_TLS_READY
 node scripts/product/e2e01/adr-formal-keycloak-integration.mjs "$dir/config.json"
+for round in 1 2; do
+  echo "REAL_SERVICE_NATIVE_BUSINESS_ROUND=$round"
+  GEOX_ISOLATED_KEYCLOAK_CONFIG="$dir/config.json" bash scripts/acceptance/p6-bc-native-commands.sh --a07-joint-test-only
+done
