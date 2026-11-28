@@ -234,6 +234,19 @@ try{
  grants.delete('READ_CROP_REVIEW');assert.equal((await req('GET',noSoilPath)).statusCode,403);grants.add('READ_CROP_REVIEW');
  assert.deepEqual((await req('GET',noSoilPath)).json(),nr);
  proof('P3P_NO_SOIL_DURABLE_A01_A07_REPLAY_AND_READ_AUTH_TEST_ONLY');
+ // Retrieval-only completion must permit real supplemental context linking,
+ // without claiming an assessment or invoking a native operation.
+ const missingFollowPath=reviewPath+'/review-no-soil/followups';
+ const noSoilIntent=(await req('GET',reviewPath+'/review-no-soil')).json().basis.intent;
+ const noSoilSuccessor=await req('POST',reviewPath,{...noSoilIntent,review_id:'review-no-soil-supplemented',documents:[{document_id:'supplement',revision:1,candidate_sha256:extra.candidate_sha256}]});
+ assert.equal(noSoilSuccessor.statusCode,200,noSoilSuccessor.body);
+ const evidenceLink={followup_id:'follow-no-soil',successor_review_id:'review-no-soil-supplemented'};
+ const noSoilLinked=await req('POST',missingFollowPath,evidenceLink);
+ assert.equal(noSoilLinked.statusCode,200,noSoilLinked.body);assert.equal(noSoilLinked.json().result.baseline_status,'NATIVE_RETRIEVAL_RECORDED_CONTEXT_REQUIRED');assert.deepEqual(noSoilLinked.json().result.baseline_assessment_refs,[]);assert.equal(noSoilLinked.json().result.scientific_qualification,'NOT_ESTABLISHED');assert.equal(noSoilLinked.json().result.action_authority,false);
+ assert.equal((await req('POST',missingFollowPath,evidenceLink)).json().idempotent_replay,true);
+ assert.equal((await req('GET',missingFollowPath)).json().followups.length,1);
+ assert.deepEqual((await req('GET',noSoilPath)).json(),nr);assert.equal(nativeCalls,13);
+ proof('P4_RETRIEVAL_ONLY_BASELINE_SUPPLEMENTAL_LINK_NO_ASSESSMENT_NO_NATIVE_WRITE_TEST_ONLY');
 
 
 
@@ -242,7 +255,7 @@ try{
  assert.equal((await req('POST',soil+'/doc/confirm',confirm)).statusCode,409);
  assert.equal((await req('POST',reviewPath,{...intent,review_id:'new-after-boundary-change'})).statusCode,409);
  const oldReview=await req('GET',reviewPath+'/review-1');assert.equal(oldReview.statusCode,200,oldReview.body);assert.deepEqual(oldReview.json().basis,saved.basis);
- assert.equal(await reviewCount(),4);
+ assert.equal(await reviewCount(),5);
  proof('P3_CHANGED_BOUNDARY_REJECTS_NEW_BASIS_PRESERVES_HISTORY');
  const oldNative=await req('GET',nativePath);assert.equal(oldNative.statusCode,200,oldNative.body);assert.deepEqual(oldNative.json(),executed.json());assert.equal(nativeCalls,13);
  const historicalFollow=await req('GET',followPath);assert.deepEqual(historicalFollow.json(),followRead.json());
