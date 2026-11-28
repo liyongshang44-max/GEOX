@@ -57,6 +57,7 @@ jobs:
         id: product
         env:
           MCFT_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          MCFT_BASE_REF: ${{ github.event.pull_request.base.ref || github.event.merge_group.base_ref }}
         run: node scripts/governance_acceptance/MCFT_PV02_PRODUCT_CI_APPLICABILITY_V1.cjs
       - name: Validate exact simulation qualification boundary
         if: steps.product.outputs.mode != 'product-shared-regression'

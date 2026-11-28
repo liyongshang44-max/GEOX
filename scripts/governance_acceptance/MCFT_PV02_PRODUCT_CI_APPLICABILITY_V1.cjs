@@ -76,15 +76,19 @@ function git(...args){return cp.execFileSync('git',args,{encoding:'utf8'}).trim(
 function blob(ref,p){try{return git('rev-parse','--verify',ref+':'+p);}catch{return null;}}
 function main(){
   const base=process.env.MCFT_BASE_SHA,head=git('rev-parse','HEAD');
+  // The workflow supplies this from the actual GitHub PR/merge-group event.
+  // A stacked PR base is not the protected main target, even with equal blobs.
+  const baseRef=process.env.MCFT_BASE_REF||'';
+  const mainTarget=baseRef==='main'||baseRef==='refs/heads/main';
   assert.match(base||'',/^[0-9a-f]{40}$/);
   const diff=git('diff','--name-status','--no-renames',base+'...'+head).split(/\r?\n/).filter(Boolean).map(l=>l.split('\t'));
   let result=classify(diff.map(row=>row[1]));
   // No delete/rename and no candidate-self authorization. All controlling paths
   // must have the same blob as the approved base, otherwise historical gates run.
   const controlExact=CONTROL_PATHS.every(p=>{const b=blob(base,p);return b&&b===blob(head,p);});
-  if(!controlExact||diff.some(row=>!['A','M'].includes(row[0]))||git('merge-base',base,head)!==base)result={...result,mode:'historical'};
+  if(!mainTarget||!controlExact||diff.some(row=>!['A','M'].includes(row[0]))||git('merge-base',base,head)!==base)result={...result,mode:'historical'};
   const proof={schema_version:'MCFT_PV02_PRODUCT_CI_APPLICABILITY_V1',status:result.mode==='product-shared-regression'?'PRODUCT_REGRESSION_REQUIRED_NO_HISTORICAL_QUALIFICATION':'HISTORICAL_OR_UNCLASSIFIED_USE_EXISTING_GATES',
-    base_sha:base,head_sha:head,control_exact:controlExact,...result,production_authorized:false,historical_qualification_claimed:false};
+    base_sha:base,base_ref:baseRef,main_target:mainTarget,head_sha:head,control_exact:controlExact,...result,production_authorized:false,historical_qualification_claimed:false};
   fs.mkdirSync('acceptance-output',{recursive:true});
   fs.writeFileSync('acceptance-output/MCFT_PV02_PRODUCT_CI_ROUTE.json',JSON.stringify(proof,null,2)+'\n');
   if(process.env.GITHUB_OUTPUT)fs.appendFileSync(process.env.GITHUB_OUTPUT,'mode='+result.mode+'\n');

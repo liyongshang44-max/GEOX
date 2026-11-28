@@ -39,15 +39,17 @@ try {
   const put=(p,s)=>{const f=path.join(root,p);fs.mkdirSync(path.dirname(f),{recursive:true});fs.writeFileSync(f,s);};
   const commit=(msg)=>{git('add','-A');git('commit','-m',msg);return git('rev-parse','HEAD');};
   const reset=(sha)=>git('reset','--hard',sha);
-  const route=(base,mode,controlExact,label)=>{
+  const route=(base,mode,controlExact,label,baseRef='refs/heads/main')=>{
     const output=path.join(root,'acceptance-output');
     fs.rmSync(output,{recursive:true,force:true});
-    const env={...process.env,MCFT_BASE_SHA:base};delete env.GITHUB_OUTPUT;
+    const env={...process.env,MCFT_BASE_SHA:base,MCFT_BASE_REF:baseRef};delete env.GITHUB_OUTPUT;
     cp.execFileSync(process.execPath,[classifier],{cwd:root,env,encoding:'utf8',stdio:['ignore','pipe','pipe']});
     const r=JSON.parse(fs.readFileSync(path.join(output,'MCFT_PV02_PRODUCT_CI_ROUTE.json'),'utf8'));
     assert.equal(r.mode,mode,label);
     assert.equal(r.control_exact,controlExact,label);
     assert.equal(r.base_sha,base,label);
+    assert.equal(r.base_ref,baseRef,label);
+    assert.equal(r.main_target,baseRef==='main'||baseRef==='refs/heads/main',label);
     assert.equal(r.head_sha,git('rev-parse','HEAD'),label);
     assert.equal(r.production_authorized,false,label);
     assert.equal(r.historical_qualification_claimed,false,label);
@@ -83,9 +85,9 @@ try {
   reset(approved);put('README.md','divergent base\n');const divergent=commit('divergent base');
   reset(product);
   route(divergent,'historical',true,'base-not-ancestor');
-  // Reproduce the outstanding trust gap: the CLI sees a SHA, not whether
-  // GitHub's actual PR target is protected main. Do not label this admission.
   put(productPath,'stacked candidate\n');commit('stacked product');
-  route(product,'product-shared-regression',true,'stacked-base-current-behavior-not-protected-main-proof');
-  console.log(JSON.stringify({status:'PASS_GIT_ROUTE_FIXTURES_ONLY',cases,bootstrap_authorized:false,regression_execution_proven:false,protected_base_proven:false,known_gap:'PR_BASE_SHA_ALONE_DOES_NOT_PROVE_PROTECTED_MAIN'}));
+  route(product,'historical',true,'stacked-base-rejected','mcft/stacked');
+  route(product,'historical',true,'missing-base-target-rejected','');
+  route(approved,'product-shared-regression',true,'main-pr-event-ref','main');
+  console.log(JSON.stringify({status:'PASS_GIT_ROUTE_FIXTURES_ONLY',cases,bootstrap_authorized:false,regression_execution_proven:false,protected_base_proven:false,base_target_guard_tested:true}));
 } finally { fs.rmSync(root,{recursive:true,force:true}); }
