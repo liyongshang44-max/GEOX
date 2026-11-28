@@ -22,3 +22,70 @@ for(const p of ['.github/workflows/mcft-pv02-i1-native-mqtt.yml','.github/workfl
  'docs/digital_twin/mcft/MCFT-CANDIDATE-AUTHORITY-REGISTRY-V1.json'])assert(CONTROL_PATHS.includes(p),p);
 assert.equal(classify([]).mode,'historical');
 console.log('PASS: exact I1/I2/I2E/E2/E7/E8 product groups, source resolution, fact visibility, predecessor/idempotency, S4 read auth, unknown/authority/mixed change fail-closed. No historical qualification claimed.');
+
+/* Execute the real CLI in disposable Git repositories. The initial-control
+ * introduction remains historical; this suite does not authorize bootstrap,
+ * nor does it certify that the declared regressions have actually run. */
+const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),cp=require('node:child_process');
+const classifier='scripts/governance_acceptance/MCFT_PV02_PRODUCT_CI_APPLICABILITY_V1.cjs';
+const classifierBytes=fs.readFileSync(require.resolve('./MCFT_PV02_PRODUCT_CI_APPLICABILITY_V1.cjs'));
+const productPath=GROUPS.ingress.find(p=>p.endsWith('/customer_soil_evidence_ingress_v1.ts'));
+const productWorkflow='.github/workflows/mcft-pv02-i1-native-mqtt.yml';
+const authority='docs/digital_twin/mcft/cap_09/GEOX-MCFT-CAP-09-QUALIFICATION-CONTROL-PLANE-V1.json';
+const root=fs.mkdtempSync(path.join(os.tmpdir(),'pv02-ci-git-'));
+let cases=0;
+try {
+  const git=(...args)=>cp.execFileSync('git',args,{cwd:root,encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim();
+  const put=(p,s)=>{const f=path.join(root,p);fs.mkdirSync(path.dirname(f),{recursive:true});fs.writeFileSync(f,s);};
+  const commit=(msg)=>{git('add','-A');git('commit','-m',msg);return git('rev-parse','HEAD');};
+  const reset=(sha)=>git('reset','--hard',sha);
+  const route=(base,mode,controlExact,label)=>{
+    const output=path.join(root,'acceptance-output');
+    fs.rmSync(output,{recursive:true,force:true});
+    const env={...process.env,MCFT_BASE_SHA:base};delete env.GITHUB_OUTPUT;
+    cp.execFileSync(process.execPath,[classifier],{cwd:root,env,encoding:'utf8',stdio:['ignore','pipe','pipe']});
+    const r=JSON.parse(fs.readFileSync(path.join(output,'MCFT_PV02_PRODUCT_CI_ROUTE.json'),'utf8'));
+    assert.equal(r.mode,mode,label);
+    assert.equal(r.control_exact,controlExact,label);
+    assert.equal(r.base_sha,base,label);
+    assert.equal(r.head_sha,git('rev-parse','HEAD'),label);
+    assert.equal(r.production_authorized,false,label);
+    assert.equal(r.historical_qualification_claimed,false,label);
+    fs.rmSync(output,{recursive:true,force:true});
+    cases++;
+    console.log('PASS_GIT_ROUTE_FIXTURE '+label);
+    return r;
+  };
+  git('init','-b','main');git('config','user.name','PV02 fixture');git('config','user.email','pv02-fixture@example.invalid');git('config','commit.gpgsign','false');
+  put('README.md','base\n');put(classifier,classifierBytes);
+  const initial=commit('initial without controls');
+  put(productPath,'first product\n');commit('product before controls');
+  route(initial,'historical',false,'missing-controls-at-base-and-head');
+  reset(initial);
+  for(const p of CONTROL_PATHS)if(p!==classifier)put(p,'fixture control\n');
+  const approved=commit('synthetic preinstalled controls');
+  route(initial,'historical',false,'first-control-introduction-not-self-authorized');
+  put(productPath,'first product\n');const product=commit('bounded product');
+  const positive=route(approved,'product-shared-regression',true,'ordinary-product-with-preinstalled-controls');
+  assert(positive.required_regressions.includes('I1_NATIVE_MQTT'));
+  assert(positive.required_regressions.includes('S2_REAL_PG_SHARED_INGRESS'));
+  put(productWorkflow,'changed workflow\n');commit('control mutation');
+  route(approved,'historical',false,'changed-product-workflow');
+  reset(product);
+  put(authority,'changed authority\n');commit('authority mutation');
+  route(approved,'historical',false,'changed-authority');
+  reset(product);
+  put('unknown.ts','unclassified\n');commit('unknown file');
+  route(approved,'historical',true,'unknown-path');
+  reset(product);
+  fs.unlinkSync(path.join(root,productPath));commit('delete product file');
+  route(product,'historical',true,'deletion');
+  reset(approved);put('README.md','divergent base\n');const divergent=commit('divergent base');
+  reset(product);
+  route(divergent,'historical',true,'base-not-ancestor');
+  // Reproduce the outstanding trust gap: the CLI sees a SHA, not whether
+  // GitHub's actual PR target is protected main. Do not label this admission.
+  put(productPath,'stacked candidate\n');commit('stacked product');
+  route(product,'product-shared-regression',true,'stacked-base-current-behavior-not-protected-main-proof');
+  console.log(JSON.stringify({status:'PASS_GIT_ROUTE_FIXTURES_ONLY',cases,bootstrap_authorized:false,regression_execution_proven:false,protected_base_proven:false,known_gap:'PR_BASE_SHA_ALONE_DOES_NOT_PROVE_PROTECTED_MAIN'}));
+} finally { fs.rmSync(root,{recursive:true,force:true}); }
