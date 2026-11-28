@@ -306,6 +306,13 @@ async function main(){
         historical:historical(hourEnd,nextHour),future:future(nextHour)}),/STATE_IDENTITY_MISMATCH/);
       await assert.rejects(()=>composeCustomerNativeRuntimeV1({...base,future:[]}),/EXACT_72_POINTS/);
 
+      // The explicit continuation writer adds exactly two facts; establish a fresh
+      // snapshot immediately before the final GET, rather than reusing the prior tick.
+      const readbackSnapshot=async()=>(await pool.query(
+        "SELECT record_json::text AS record FROM public.facts WHERE record_json->>'type' LIKE 'mcft_customer_native_%_fact_v1' AND record_json#>>'{payload,scope,field_id}'=$1 ORDER BY record_json::text",
+        [scope.field_id])).rows.map(row=>row.record);
+      const beforeFinalGet=await readbackSnapshot();
+      assert.equal(BigInt(beforeFinalGet.length),BigInt(countAfter)+2n,"continuation must append exactly two customer facts");
       const finalResponse=await app.inject({method:"GET",url:urlFor(chainB),headers:{authorization:"Bearer "+token}});
       assert.equal(finalResponse.statusCode,200,finalResponse.body);
       readFinalBody=finalResponse.json();
@@ -315,10 +322,8 @@ async function main(){
       assert.equal(readFinalBody.previous_state_record_ref,persistB.state_record.object_ref);
       assert.equal(readFinalBody.forecast.points.length,72);
       assert.equal(readFinalBody.forecast.source_state_ref,readFinalBody.state.state_ref);
-      const finalCount=(await pool.query(
-        "SELECT count(*)::text AS count FROM public.facts WHERE record_json->>'type' LIKE 'mcft_customer_native_%_fact_v1' AND record_json#>>'{payload,scope,field_id}'=$1",
-        [scope.field_id])).rows[0].count;
-      assert.equal(finalCount,countAfter,"GET after continuation must remain read-only");
+      const afterFinalGet=await readbackSnapshot();
+      assert.deepEqual(afterFinalGet,beforeFinalGet,"GET after continuation must preserve exact customer fact contents");
       apiChecks.final_get=finalResponse.statusCode;
     }finally{
       await app.close();
