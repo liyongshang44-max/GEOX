@@ -12,6 +12,7 @@ import {chromium} from '@playwright/test';
 import {field,issuer,tenant,membership,hash} from './contract.mjs';
 import {deriveGateway} from './gateway-derive.mjs';
 import {qualifyAcceptedAdapter} from './fdw-adapter-binding.mjs';
+import {diagnosticPorts} from './authority-diagnostic.mjs';
 const origin='http://127.0.0.1:14173',providerOrigin=new URL(issuer).origin;
 const sourceHead='526138b81d35688b28c9184d665b6e972899a0c0';
 const base=resolve('scripts/product/e2e01');
@@ -44,8 +45,11 @@ export async function prepareRealManagerIdentity(cfg){
  try{
   const adapterPath=join(dir,'keycloak-identity.mjs');await writeFile(adapterPath,adapter,{flag:'wx'});
   const {createIdentity}=await import(pathToFileURL(adapterPath).href);
-  const identity=await createIdentity({formalIdentityModuleUrl:pathToFileURL(join(fdw,'src','formal-identity.mjs')).href,issuer,audience:'fdw-business',siteClientId:'fdw-site',siteClientSecret:cfg.site.secret,providerConfigVersion:'fdw-local-mapping-v1',mode:'customer',tenants:{acceptance:{canonicalTenantRef:tenant,organizationRef:{issuer,id:'fdw-local-organization-a',version:'1'},requiredGroup:'/fdw-manager-a',resourceGrants:[],capabilities:['CREATE_FIELD']}}});
-  assert.equal(identity.kind,'FORMAL_PROVIDER_NEUTRAL_IDENTITY');
+  const nativeIdentity=await createIdentity({formalIdentityModuleUrl:pathToFileURL(join(fdw,'src','formal-identity.mjs')).href,issuer,audience:'fdw-business',siteClientId:'fdw-site',siteClientSecret:cfg.site.secret,providerConfigVersion:'fdw-local-mapping-v1',mode:'customer',tenants:{acceptance:{canonicalTenantRef:tenant,organizationRef:{issuer,id:'fdw-local-organization-a',version:'1'},requiredGroup:'/fdw-manager-a',resourceGrants:[],capabilities:['CREATE_FIELD']}}});
+  assert.equal(nativeIdentity.kind,'FORMAL_PROVIDER_NEUTRAL_IDENTITY');
+  // Observe native FDW decisions without returning or recording credential contents.
+  const identity=diagnosticPorts(nativeIdentity,{},cfg.site.subject,()=>null,
+   record=>console.log(JSON.stringify({event:'REAL_MANAGER_IDENTITY_TRACE',...record}))).identity;
   console.log('REAL_FDW_ADAPTER_SOURCE_AND_NATIVE_IDENTITY=PASS');
   const allowed=url=>[origin,providerOrigin].includes(new URL(url).origin);
   async function login(page){
@@ -80,6 +84,7 @@ export async function prepareRealManagerIdentity(cfg){
    seedBrowser=await chromium.launch({headless:true});seedContext=await seedBrowser.newContext();
    await seedContext.route('**/*',r=>allowed(r.request().url())?r.continue():r.abort());
    const page=await seedContext.newPage();await page.goto(origin+'/manager');await login(page);
+   await page.waitForLoadState('networkidle');
    console.log('REAL_KEYCLOAK_MANAGER_BROWSER_OIDC=PASS');
   }
   async function request(method,path,body){
