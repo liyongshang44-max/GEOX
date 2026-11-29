@@ -153,8 +153,11 @@ export async function executeCustomerNativeRuntimeTestTickV1(input:TickConfigV1 
   }
   const expected=latest?nextHourPv03V1(latest.logical_time):input.bootstrap_logical_time;
   if(end!==expected)throw Error("PV03_LOGICAL_INTERVAL_GAP_OR_STALE");
+  const slots:readonly ShadowOnlineBoundaryV1["slot_id"][]=["O00","O01","O02","O03","O04","O05","O06","O07","O08","O09","O10","O11","O12","O13","O14","O15","O16","O17","O18","O19","O20","O21","O22","O23"];
+  const slot=slots[(Date.parse(end)-Date.parse(input.bootstrap_logical_time))/3600000];
+  if(!slot)throw Error("PV03_TEST_SLOT_OUTSIDE_BOUNDED_WINDOW");
   const run=await composeCustomerNativeRuntimeV1({pool:input.pool,customer_config:input.customer_config,bindings:input.bindings,
-    boundary:{scope:input.customer_config.scope,slot_id:"PV03_TEST_RUNTIME",logical_time:end,scheduler_wall_clock_observed_at:new Date().toISOString(),interval_seconds:3600},
+    boundary:{scope:input.customer_config.scope,slot_id:slot,logical_time:end,scheduler_wall_clock_observed_at:new Date().toISOString(),interval_seconds:3600},
     initialization:latest?{kind:"CONTINUATION",previous:latest.state}:{kind:"WEAK_BOOTSTRAP"},historical:input.historical,future:input.future});
   const persisted=await persistCustomerNativeRuntimeTestOnlyV1({pool:input.pool,scope:input.customer_config.scope,runtime_chain_id:input.runtime_chain_id,
     state:run.state,forecast:run.forecast,parameter_sources:run.parameter_source_resolution,selected_evidence_refs:run.selected_evidence_refs,
