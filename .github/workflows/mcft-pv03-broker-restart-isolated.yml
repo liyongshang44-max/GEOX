@@ -56,6 +56,7 @@ jobs:
             docker compose exec -T mqtt sh -ceu 'sha256sum /run/geox/telemetry/mqtt_password /run/geox/executor/mqtt_password /tmp/mosquitto-config/acl /tmp/mosquitto-config/mosquitto.conf; stat -c "%u:%g:%a" /tmp/mosquitto-config/passwords'
           }
           ready
+          echo PASS_INITIAL_BROKER_READY
           id="$(docker compose ps -q mqtt)"
           test -n "$id"
           before="$(docker inspect --format '{{.State.StartedAt}}' "$id")"
@@ -69,6 +70,7 @@ jobs:
           after="$(docker inspect --format '{{.State.StartedAt}}' "$id")"
           test "$before" != "$after"
           test "$identity_before" = "$(identity)"
+          echo PASS_RESTART_AND_MOUNTED_IDENTITY
           docker compose exec -T mqtt sh -se <<'SH'
           set -eu
           topic=telemetry/pv03/acl-test
@@ -81,34 +83,46 @@ jobs:
           # Authenticate with the original reader and writer. Wait for SUBACK,
           # then require an actual unique payload, not just successful connect.
           temp="$(mktemp -d)"; trap 'rm -rf "$temp"' EXIT
-          mosquitto_sub -h 127.0.0.1 -V mqttv5 -u "$reader" -P "$rp" -t "$topic" -C 1 -W 8 -d >"$temp/read" 2>&1 &
+          echo STAGE_POSITIVE_DELIVERY
+          mosquitto_sub -h 127.0.0.1 -V mqttv5 -u "$reader" -P "$rp" -t "$topic" -C 1 -W 8 >"$temp/read" 2>"$temp/readerr" &
           sub=$!
-          for i in $(seq 1 40); do grep -q 'SUBACK' "$temp/read" && break; sleep 0.1; done
-          grep -q 'SUBACK' "$temp/read"
-          mosquitto_pub -h 127.0.0.1 -V mqttv5 -u "$writer" -P "$wp" -t "$topic" -q 1 -m 'pv03-positive-after-restart'
+          for i in $(seq 1 12); do
+            mosquitto_pub -h 127.0.0.1 -V mqttv5 -u "$writer" -P "$wp" -t "$topic" -q 1 -m 'pv03-positive-after-restart'
+            if ! kill -0 "$sub" 2>/dev/null; then break; fi
+            sleep 0.25
+          done
           wait "$sub"
           grep -qx 'pv03-positive-after-restart' "$temp/read"
+          echo PASS_POSITIVE_DELIVERY
+          echo STAGE_AUTHENTICATION_NEGATIVES
           # Unauthorized connections must receive an authorization rejection.
           if mosquitto_pub -h 127.0.0.1 -V mqttv5 -t "$topic" -q 1 -m denied >"$temp/anon" 2>&1; then exit 1; fi
           grep -Eiq 'not authori|bad user name|bad username|refused' "$temp/anon"
           if mosquitto_pub -h 127.0.0.1 -V mqttv5 -u "$writer" -P 'pv03-deliberately-invalid' -t "$topic" -q 1 -m denied >"$temp/wrong" 2>&1; then exit 1; fi
           grep -Eiq 'not authori|bad user name|bad username|refused' "$temp/wrong"
-          # Read-only telemetry principal must not publish, even when connected.
-          mosquitto_sub -h 127.0.0.1 -V mqttv5 -u "$reader" -P "$rp" -t "$topic" -C 1 -W 4 -d >"$temp/denywrite" 2>&1 &
-          sub=$!
-          for i in $(seq 1 40); do grep -q 'SUBACK' "$temp/denywrite" && break; sleep 0.1; done
-          grep -q 'SUBACK' "$temp/denywrite"
+          echo PASS_AUTHENTICATION_NEGATIVES
+          # MQTT v5 QoS1 PUBACK must explicitly reject the authenticated reader's write.
+          # This is a protocol-level rejection, not an inference from a timed-out subscriber.
+          echo STAGE_FORBIDDEN_WRITE
           mosquitto_pub -h 127.0.0.1 -V mqttv5 -u "$reader" -P "$rp" -t "$topic" -q 1 -m 'pv03-forbidden-write' -d >"$temp/pubdenied" 2>&1 || true
-          if wait "$sub"; then exit 1; fi
-          ! grep -qx 'pv03-forbidden-write' "$temp/denywrite"
-          # Write-only executor must not receive the protected payload.
-          mosquitto_sub -h 127.0.0.1 -V mqttv5 -u "$writer" -P "$wp" -t "$topic" -C 1 -W 4 -d >"$temp/denyread" 2>&1 &
-          sub=$!
-          for i in $(seq 1 40); do grep -q 'SUBACK' "$temp/denyread" && break; sleep 0.1; done
-          grep -q 'SUBACK' "$temp/denyread"
-          mosquitto_pub -h 127.0.0.1 -V mqttv5 -u "$writer" -P "$wp" -t "$topic" -q 1 -m 'pv03-forbidden-read'
-          if wait "$sub"; then exit 1; fi
+          grep -Eiq 'not authori|RC:135|reason code 135' "$temp/pubdenied"
+          echo PASS_FORBIDDEN_WRITE
+          # For read denial use simultaneous positive observer and forbidden subscriber.
+          # Repeated legal publishing must reach the reader, never the executor.
+          echo STAGE_FORBIDDEN_READ
+          mosquitto_sub -h 127.0.0.1 -V mqttv5 -u "$writer" -P "$wp" -t "$topic" -C 1 -W 5 >"$temp/denyread" 2>"$temp/denyreaderr" &
+          denied=$!
+          mosquitto_sub -h 127.0.0.1 -V mqttv5 -u "$reader" -P "$rp" -t "$topic" -C 1 -W 5 >"$temp/positive" 2>"$temp/positiveerr" &
+          allowed=$!
+          for i in $(seq 1 10); do
+            mosquitto_pub -h 127.0.0.1 -V mqttv5 -u "$writer" -P "$wp" -t "$topic" -q 1 -m 'pv03-forbidden-read'
+            sleep 0.25
+          done
+          wait "$allowed"
+          grep -qx 'pv03-forbidden-read' "$temp/positive"
+          if wait "$denied"; then exit 1; fi
           ! grep -qx 'pv03-forbidden-read' "$temp/denyread"
+          echo PASS_FORBIDDEN_READ
           SH
           mkdir -p acceptance-output
           printf '{"status":"PASS_PV03_ISOLATED_BROKER_RESTART_AND_ACL_TEST_ONLY","head_sha":"%s","container_id":"%s","started_before":"%s","started_after":"%s","credentials_and_acl_unchanged":true,"original_principals_positive":true,"anonymous_rejected":true,"wrong_credential_rejected":true,"unauthorized_write_not_delivered":true,"unauthorized_read_not_delivered":true,"production_authorized":false}\n' "$(git rev-parse HEAD)" "$id" "$before" "$after" | tee acceptance-output/PV03_BROKER_RESTART.json
