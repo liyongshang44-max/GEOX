@@ -30,6 +30,10 @@ on:
       - 'apps/server/src/services/mcft_field_twin_read_api_v1.ts'
       - 'apps/telemetry-ingest/src/main.ts'
       - 'scripts/governance_acceptance/ACCEPTANCE_MCFT_PV02_PRODUCT_CI_APPLICABILITY_V1.cjs'
+      - 'scripts/governance_acceptance/MCFT_PV02_REQUIRED_RELEASE_V1.cjs'
+      - 'scripts/governance_acceptance/ACCEPTANCE_MCFT_PV02_REQUIRED_RELEASE_V1.test.cjs'
+      - 'scripts/governance_acceptance/ACCEPTANCE_MCFT_RELEASE_LANE_V1.cjs'
+      - '.github/workflows/mcft-release-lane-v1.yml'
       - 'scripts/governance_acceptance/MCFT_PV02_EA5E2_GRAPH_BEHAVIOR.cjs'
       - 'scripts/governance_acceptance/MCFT_PV02_PRODUCT_CI_APPLICABILITY_V1.cjs'
       - 'scripts/runtime_acceptance/ACCEPTANCE_MCFT_PV02_I1_NATIVE_MQTT.ts'
@@ -67,6 +71,8 @@ jobs:
         with:
           node-version: 20
       - run: node scripts/governance_acceptance/ACCEPTANCE_MCFT_PV02_PRODUCT_CI_APPLICABILITY_V1.cjs
+      - name: Execute required release gate and exact CI identity counterexamples
+        run: node --test scripts/governance_acceptance/ACCEPTANCE_MCFT_PV02_REQUIRED_RELEASE_V1.test.cjs
       - name: Exercise current graph on control candidate
         env:
           MCFT_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
@@ -356,47 +362,16 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 32
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with: { node-version: 20 }
-      - name: Require actual build-test and acceptance for this subject
+      - name: Require actual build-test and acceptance for exact PR and attempt
         env:
           GH_TOKEN: ${{ github.token }}
-          API_URL: ${{ github.api_url }}
-          REPOSITORY: ${{ github.repository }}
-          SUBJECT: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
-          EVENT_NAME: ${{ github.event_name }}
-        run: |
-          node <<'NODE'
-          const assert=require('node:assert/strict');
-          const {setTimeout:sleep}=require('node:timers/promises');
-          const {GH_TOKEN,API_URL,REPOSITORY,SUBJECT,EVENT_NAME}=process.env;
-          assert.match(SUBJECT,/^[0-9a-f]{40}$/);
-          const root=API_URL+'/repos/'+REPOSITORY;
-          async function get(path){
-            const r=await fetch(root+path,{headers:{Authorization:'Bearer '+GH_TOKEN,Accept:'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28'},signal:AbortSignal.timeout(30000)});
-            if(!r.ok)throw Error('MAIN_CI_READBACK_HTTP_'+r.status);
-            return r.json();
-          }
-          async function main(){
-            for(let attempt=0;attempt<175;attempt++){
-              const data=await get('/actions/workflows/ci.yml/runs?head_sha='+SUBJECT+'&event='+EVENT_NAME+'&per_page=100');
-              const run=data.workflow_runs.filter(x=>x.head_sha===SUBJECT&&x.event===EVENT_NAME).sort((a,b)=>b.id-a.id)[0];
-              if(run&&run.status==='completed'){
-                assert.equal(run.conclusion,'success','MAIN_CI_NOT_SUCCESS:'+run.id);
-                const jobs=await get('/actions/runs/'+run.id+'/jobs?filter=latest&per_page=100');
-                for(const name of ['build-test','acceptance']){
-                  const exact=jobs.jobs.filter(j=>j.name===name);
-                  assert.equal(exact.length,1,'MAIN_CI_JOB_NOT_EXACT:'+name);
-                  assert.equal(exact[0].conclusion,'success',name);
-                }
-                console.log(JSON.stringify({status:'PASS_EXACT_MAIN_CI_JOBS',subject_sha:SUBJECT,run_id:run.id,jobs:jobs.jobs.filter(j=>['build-test','acceptance'].includes(j.name)).map(j=>({id:j.id,name:j.name,conclusion:j.conclusion}))}));return;
-              }
-              await sleep(10000);
-            }
-            throw Error('MAIN_CI_EXACT_SUBJECT_TERMINAL_NOT_OBSERVED');
-          }
-          main().catch(e=>{console.error(e);process.exitCode=1});
-          NODE
+        run: node scripts/governance_acceptance/MCFT_PV02_REQUIRED_RELEASE_V1.cjs --main-ci
   shared-regression-enforcement:
     name: PV02 exact-subject regression enforcement
     if: always() && github.event_name != 'push'

@@ -41,7 +41,73 @@ async function readFiles(get,pr){
   assert(Number.isInteger(pr.changed_files)&&pr.changed_files===files.length&&new Set(files.map(f=>f.filename)).size===files.length,'PV02_DIFF_INCOMPLETE');
   return files;
 }
-async function enforcePv02({get,pr,event,checkedOutBase,wait}){
+const MAIN_CI='.github/workflows/ci.yml';
+const SHA=/^[0-9a-f]{40}$/;
+function subjectFromPR(pr,repository,repositoryId){
+  assert(typeof repository==='string'&&repository.includes('/')&&Number.isSafeInteger(repositoryId)&&repositoryId>0,'PV02_REPOSITORY_IDENTITY_REQUIRED');
+  assert(Number.isSafeInteger(pr.number)&&pr.number>0&&SHA.test(pr.head?.sha)&&SHA.test(pr.base?.sha),'PV02_PR_IDENTITY_REQUIRED');
+  assert.equal(pr.base.ref,'main','PV02_MAIN_BASE_REQUIRED');
+  assert.equal(pr.base.repo?.id,repositoryId,'PV02_BASE_REPOSITORY_MISMATCH');
+  assert.equal(pr.base.repo?.full_name,repository,'PV02_BASE_REPOSITORY_NAME_MISMATCH');
+  assert(Number.isSafeInteger(pr.head.repo?.id)&&typeof pr.head.ref==='string'&&pr.head.ref.length>0,'PV02_HEAD_REPOSITORY_REQUIRED');
+  return {repository,repositoryId,prNumber:pr.number,baseRef:pr.base.ref,baseSha:pr.base.sha,headSha:pr.head.sha,headRef:pr.head.ref,headRepoId:pr.head.repo.id,event:'pull_request'};
+}
+function runIdentity(run,subject,workflow){
+  if(!run||run.head_sha!==subject.headSha||run.event!==subject.event)return false;
+  if(!Array.isArray(run.pull_requests)||run.pull_requests.length===0)throw Error('PV02_RUN_PR_METADATA_MISSING');
+  const matching=run.pull_requests.filter(p=>p.number===subject.prNumber);
+  if(matching.length===0)return false;
+  assert.equal(matching.length,1,'PV02_RUN_PR_AMBIGUOUS');
+  const p=matching[0];
+  assert(p.base?.ref&&SHA.test(p.base.sha)&&p.head?.ref&&SHA.test(p.head.sha)&&Number.isSafeInteger(p.base.repo?.id)&&Number.isSafeInteger(p.head.repo?.id),'PV02_RUN_PR_METADATA_INCOMPLETE');
+  if(p.base.ref!==subject.baseRef||p.base.sha!==subject.baseSha||p.head.sha!==subject.headSha||p.head.ref!==subject.headRef)return false;
+  assert.equal(p.base.repo.id,subject.repositoryId,'PV02_RUN_PR_BASE_REPOSITORY');
+  assert.equal(p.head.repo.id,subject.headRepoId,'PV02_RUN_PR_HEAD_REPOSITORY');
+  assert.equal(run.repository?.id,subject.repositoryId,'PV02_RUN_REPOSITORY_ID');
+  assert.equal(run.repository?.full_name,subject.repository,'PV02_RUN_REPOSITORY_NAME');
+  assert.equal(run.head_repository?.id,subject.headRepoId,'PV02_RUN_HEAD_REPOSITORY');
+  assert.equal(run.workflow_id,workflow.id,'PV02_RUN_WORKFLOW_ID');
+  assert.equal(run.path,workflow.path,'PV02_RUN_WORKFLOW_PATH');
+  assert(Number.isSafeInteger(run.id)&&run.id>0&&Number.isSafeInteger(run.run_attempt)&&run.run_attempt>0,'PV02_RUN_ATTEMPT_IDENTITY_REQUIRED');
+  return true;
+}
+async function currentExactRun(get,subject,path){
+  const workflow=await get('/actions/workflows/'+encodeURIComponent(path.split('/').pop()));
+  assert(Number.isSafeInteger(workflow.id)&&workflow.id>0&&workflow.path===path,'PV02_WORKFLOW_IDENTITY_REQUIRED');
+  const data=await get('/actions/workflows/'+workflow.id+'/runs?head_sha='+subject.headSha+'&event='+subject.event+'&per_page=100');
+  assert(Array.isArray(data.workflow_runs)&&Number.isInteger(data.total_count)&&data.total_count===data.workflow_runs.length,'PV02_RUN_LIST_INCOMPLETE');
+  const matches=data.workflow_runs.filter(r=>runIdentity(r,subject,workflow)).sort((a,b)=>b.id-a.id);
+  if(!matches.length)return null;
+  const chosen=matches[0];
+  const current=await get('/actions/runs/'+chosen.id);
+  assert(runIdentity(current,subject,workflow)&&current.id===chosen.id,'PV02_RUN_DETAIL_IDENTITY_MISMATCH');
+  assert.equal(current.run_attempt,chosen.run_attempt,'PV02_RUN_ATTEMPT_MOVED');
+  return {run:current,workflow};
+}
+async function exactSuccessfulJobs({get,subject,path,required,wait,maxPolls=180}){
+  for(let i=0;i<maxPolls;i++){
+    const selected=await currentExactRun(get,subject,path);
+    if(selected&&selected.run.status==='completed'){
+      const {run,workflow}=selected;
+      assert.equal(run.conclusion,'success','PV02_RUN_NOT_SUCCESS:'+run.id);
+      const response=await get('/actions/runs/'+run.id+'/attempts/'+run.run_attempt+'/jobs?per_page=100');
+      assert(Array.isArray(response.jobs)&&Number.isInteger(response.total_count)&&response.total_count===response.jobs.length,'PV02_JOB_LIST_INCOMPLETE');
+      for(const j of response.jobs){
+        assert.equal(j.run_id,run.id,'PV02_JOB_RUN_ID');
+        assert.equal(j.run_attempt,run.run_attempt,'PV02_JOB_RUN_ATTEMPT');
+        assert.equal(j.head_sha,subject.headSha,'PV02_JOB_HEAD_SHA');
+      }
+      requireJobs(run,response.jobs,required);
+      // Re-read newest exact run after jobs. A rerun or new exact run may not inherit success.
+      const after=await currentExactRun(get,subject,path);
+      assert(after&&after.run.id===run.id&&after.run.run_attempt===run.run_attempt&&after.run.status==='completed'&&after.run.conclusion==='success','PV02_RUN_MOVED_DURING_READBACK');
+      return {repository:subject.repository,pr_number:subject.prNumber,base_ref:subject.baseRef,base_sha:subject.baseSha,head_sha:subject.headSha,event:subject.event,workflow_id:workflow.id,workflow_path:path,run_id:run.id,run_attempt:run.run_attempt,jobs:required.map(name=>{const j=response.jobs.find(x=>x.name===name);return {id:j.id,name,conclusion:j.conclusion};})};
+    }
+    if(i+1<maxPolls)await wait(10000);
+  }
+  throw Error('PV02_REQUIRED_RUN_MISSING_OR_NOT_TERMINAL:'+path);
+}
+async function enforcePv02({get,pr,event,checkedOutBase,wait,maxPolls=180}){
   if(pr.base.ref!=='main')return {disposition:'NON_MAIN_TARGET_EXISTING_LANE'};
   const obligation=plan(await readFiles(get,pr));
   if(!obligation)return {disposition:'NOT_PV02_EXISTING_LANE'};
@@ -49,18 +115,35 @@ async function enforcePv02({get,pr,event,checkedOutBase,wait}){
   assert.equal(event.pull_request.number,pr.number,'PV02_EVENT_PR_MISMATCH');
   assert.equal(event.pull_request.head.sha,pr.head.sha,'PV02_EVENT_HEAD_MISMATCH');
   assert.equal(event.pull_request.base.sha,pr.base.sha,'PV02_EVENT_BASE_MISMATCH');
-  for(let i=0;i<180;i++){
-    const data=await get('/actions/workflows/'+encodeURIComponent(CENTRAL.split('/').pop())+'/runs?head_sha='+pr.head.sha+'&event=pull_request&per_page=100');
-    const run=data.workflow_runs.filter(r=>r.head_sha===pr.head.sha&&r.event==='pull_request'&&r.pull_requests?.some(p=>p.number===pr.number&&p.base.sha===pr.base.sha&&p.head.sha===pr.head.sha)).sort((a,b)=>b.id-a.id)[0];
-    if(run&&run.status==='completed'){
-      const jobs=await get('/actions/runs/'+run.id+'/attempts/'+run.run_attempt+'/jobs?per_page=100');
-      requireJobs(run,jobs.jobs,obligation.required);
-      const current=await get('/pulls/'+pr.number),base=await get('/git/ref/heads/main');
-      assert(current.state==='open'&&current.head.sha===pr.head.sha&&current.base.sha===pr.base.sha&&base.object.sha===pr.base.sha,'PV02_SUBJECT_MOVED');
-      return {disposition:'PV02_REQUIRED_REGRESSIONS_PASS',run_id:run.id,run_attempt:run.run_attempt,required_jobs:obligation.required,head_sha:pr.head.sha,base_sha:pr.base.sha};
-    }
-    await wait(10000);
-  }
-  throw Error('PV02_REQUIRED_RUN_MISSING_OR_NOT_TERMINAL');
+  assert.equal(event.repository?.full_name,pr.base.repo?.full_name,'PV02_EVENT_REPOSITORY');
+  const subject=subjectFromPR(pr,event.repository.full_name,event.repository.id);
+  const eventSubject=subjectFromPR(event.pull_request,event.repository.full_name,event.repository.id);
+  assert.deepEqual(subject,eventSubject,'PV02_EVENT_SUBJECT_MISMATCH');
+  const central=await exactSuccessfulJobs({get,subject,path:CENTRAL,required:obligation.required,wait,maxPolls});
+  // Do not accept a candidate-generated main-CI receipt. Read the actual main CI independently.
+  const main=await exactSuccessfulJobs({get,subject,path:MAIN_CI,required:['build-test','acceptance'],wait,maxPolls});
+  const current=await get('/pulls/'+pr.number),base=await get('/git/ref/heads/main');
+  assert(current.state==='open'&&base.object.sha===subject.baseSha,'PV02_SUBJECT_MOVED');
+  assert.deepEqual(subjectFromPR(current,subject.repository,subject.repositoryId),subject,'PV02_SUBJECT_MOVED');
+  return {disposition:'PV02_REQUIRED_REGRESSIONS_PASS',central,main,required_jobs:obligation.required,head_sha:subject.headSha,base_sha:subject.baseSha};
 }
-module.exports={plan,requireJobs,readFiles,enforcePv02,CENTRAL,SHARED,PHASES};
+module.exports={plan,requireJobs,readFiles,enforcePv02,subjectFromPR,runIdentity,currentExactRun,exactSuccessfulJobs,CENTRAL,MAIN_CI,SHARED,PHASES};
+
+if(require.main===module){
+  const fs=require('node:fs'),{setTimeout:wait}=require('node:timers/promises');
+  (async()=>{
+    assert.equal(process.argv[2],'--main-ci','PV02_UNKNOWN_MODE');
+    assert.equal(process.env.GITHUB_EVENT_NAME,'pull_request','PV02_MERGE_GROUP_NOT_SUPPORTED_BY_MAIN_CI');
+    const event=JSON.parse(fs.readFileSync(process.env.GITHUB_EVENT_PATH,'utf8'));
+    const subject=subjectFromPR(event.pull_request,process.env.GITHUB_REPOSITORY,event.repository.id);
+    assert.equal(event.repository.full_name,subject.repository,'PV02_EVENT_REPOSITORY');
+    const token=process.env.GH_TOKEN;assert(token,'PV02_ACTIONS_TOKEN_REQUIRED');
+    const get=async p=>{
+      const r=await fetch('https://api.github.com/repos/'+subject.repository+p,{headers:{Authorization:'Bearer '+token,Accept:'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28'},signal:AbortSignal.timeout(30000)});
+      if(!r.ok)throw Error('PV02_GITHUB_API_HTTP_'+r.status+':'+p);
+      return r.json();
+    };
+    const receipt=await exactSuccessfulJobs({get,subject,path:MAIN_CI,required:['build-test','acceptance'],wait,maxPolls:175});
+    console.log(JSON.stringify({status:'PASS_EXACT_MAIN_CI_JOBS',...receipt}));
+  })().catch(e=>{console.error(e);process.exitCode=1});
+}
