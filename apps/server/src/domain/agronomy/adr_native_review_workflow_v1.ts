@@ -1,7 +1,7 @@
 // P6-C3/P3P: product orchestration of the exact native ADR P02 chain.
 // No local scientific evaluator, role issuer, deployment creator or result promotion.
 import type {ManagerAuthorityV1} from '../../auth/manager_authority_v1.js';
-import {digest} from '../field/soil_csv_p2_v1.js';
+import {digest,stable} from '../field/soil_csv_p2_v1.js';
 import {createAdrReviewConsumerV1,AdrReviewConsumerErrorV1,type AdrRefV1,type AdrWriteReceiptV1,type AdrReviewOperationV1,type AdrWriteInputV1,type AdrWriteRequirementsV1} from './adr_review_consumer_v1.js';
 type Obj=Record<string,any>;
 const object=(x:unknown):x is Obj=>!!x&&typeof x==='object'&&!Array.isArray(x);
@@ -21,7 +21,7 @@ export type NativeReviewEventTypeV1='STARTED'|'WRITE_INTENT'|'WRITE_RECEIPT'|'FI
 export type NativeReviewAppendV1=(event:NativeReviewEventTypeV1,details:Obj)=>Promise<void>;
 export type NativeReviewPlanV1={
  target:Obj;target_binding_ref:string;decision_mapping_ref:string;deployment_ref:AdrRefV1;runtime_profile_ref:AdrRefV1;knowledge_release_ref:AdrRefV1;
- problem:AdrWriteInputV1;datums:AdrWriteInputV1[];mapping_refs:string[];evaluation_time:string;attempt_id:string;basis_sha256:string;
+ problem:AdrWriteInputV1;datums:AdrWriteInputV1[];reference_bindings?:{datum_id:string;reference:AdrWriteInputV1;provider_response_base64:string}[];mapping_refs:string[];evaluation_time:string;attempt_id:string;basis_sha256:string;
 };
 function input(attempt:string,suffix:string,resource:AdrWriteInputV1['resource']):AdrWriteInputV1{
  const logical_id=attempt+':'+suffix;
@@ -68,21 +68,31 @@ export function prepareNativeReviewPlanV1(req:NativeReviewPlanRequestV1,raw:unkn
  // A malformed selected document or an incomplete mapping still fails closed.
  insist((rows.size>0||req.basis.documents.length===0)&&rows.size<=100&&p.datum_bindings.length===rows.size,'ADR_CONTEXT_SOURCE_COVERAGE_REQUIRED');
  const datums:AdrWriteInputV1[]=[],mapping_refs:string[]=[],seen=new Set<string>();
+ const reference_bindings:NonNullable<NativeReviewPlanV1['reference_bindings']>=[];
  for(const m of p.datum_bindings){
-  insist(exact(m,['document_id','revision','row_number','mapping_ref','semantic_id','geometry_ref','sample_day_start','sample_day_end'])&&text(m.mapping_ref)&&text(m.semantic_id)&&text(m.geometry_ref),'ADR_SOURCE_MAPPING_INVALID');
+  insist(exact(m,['document_id','revision','row_number','mapping_ref','semantic_id','geometry_ref','sample_day_start','sample_day_end',...(object(m)&&Object.hasOwn(m,'reference_connection_id')?['reference_connection_id']:[])])&&text(m.mapping_ref)&&text(m.semantic_id)&&text(m.geometry_ref),'ADR_SOURCE_MAPPING_INVALID');
   const key=m.document_id+':'+m.revision+':'+m.row_number;const found=rows.get(key);
   insist(found&&!seen.has(key),'ADR_SOURCE_MAPPING_MISMATCH');seen.add(key);
   const {d,row}=found;
   insist(typeof row.unit==='string'&&text(row.method)&&typeof row.value==='number'&&typeof row.depth_top_cm==='number'&&typeof row.depth_bottom_cm==='number'&&row.depth_top_cm>=0&&row.depth_bottom_cm>row.depth_top_cm,'ADR_SOURCE_VALUE_INVALID');
   const interval=dayInterval(row,m,req.evaluation_time);
   const source={document_id:d.document_id,revision:d.revision,original_sha256:d.original_sha256,candidate_sha256:d.candidate_sha256,confirmation_fact_id:d.confirmation_fact_id,row};
-  datums.push(input(req.attempt_id,'datum-'+digest(key).slice(0,32),{
+  const suffix=digest(key).slice(0,32);
+  const datum=input(req.attempt_id,'datum-'+suffix,{
    contract_version:'adr.context-datum.v1',semantic_id:m.semantic_id,value:{type:'DECIMAL',decimal:decimal(row.value)},unit:row.unit,
    epistemic_class:'ASSERTION',provenance_class:'USER',effective_interval:interval,available_at:req.evaluation_time,
    spatial_support:{type:'POINT',geometry_ref:m.geometry_ref},vertical_support:{from_mm:decimal(row.depth_top_cm*10),to_mm:decimal(row.depth_bottom_cm*10)},
    temporal_support:{type:'DAY'},uncertainty:{type:'UNKNOWN',reason_code:'MANAGER_REPORT_UNCERTAINTY_NOT_ESTABLISHED'},
    source:{provider_id:'GEOX_MANAGER_SOIL_DOCUMENT',source_ref:'geox:'+d.confirmation_fact_id+':row:'+row.row_number,content_hash:'sha256:'+digest(source)}
-  }));
+  });
+  datums.push(datum);
+  if(Object.hasOwn(m,'reference_connection_id')){
+   insist(text(m.reference_connection_id),'ADR_CONTEXT_CONNECTION_REQUIRED');
+   // Exact normalized confirmed-row snapshot, not the original uploaded CSV.
+   const provider_response_base64=Buffer.from(stable(source),'utf8').toString('base64');
+   const reference=input(req.attempt_id,'reference-'+suffix,{contract_version:'adr.authorized-context-reference.v1',semantic_id:m.semantic_id,value_mode:'AUTHORIZED_REFERENCE',reference:{provider_id:'GEOX_MANAGER_SOIL_DOCUMENT',locator:'geox:'+d.confirmation_fact_id+':row:'+row.row_number,addressing_mode:'MUTABLE_LOCATOR'},authorization_context:{connection_id:m.reference_connection_id,principal_scope:{organization_id:t.organization_id,tenant_id:t.tenant_id,field_ids:[t.field_id]}}});
+   reference_bindings.push({datum_id:datum.logical_id,reference,provider_response_base64});
+  }
   mapping_refs.push(m.mapping_ref);
  }
  datums.sort((a,b)=>a.logical_id.localeCompare(b.logical_id));
@@ -92,7 +102,7 @@ export function prepareNativeReviewPlanV1(req:NativeReviewPlanRequestV1,raw:unkn
   constraints:[{type:'GEOX_MANAGER_TARGET_DATE_INTERVAL',start_date:intent.target_start_date,end_date:intent.target_end_date}],
   use_purpose:p.use_purpose,use_class:p.use_class,decision_authority_mode:p.decision_authority_mode,decision_deadline:canonicalInstant(p.decision_deadline)
  });
- return {target:t,target_binding_ref:p.target_binding_ref,decision_mapping_ref:p.decision_mapping_ref,deployment_ref:p.deployment_ref,runtime_profile_ref:p.runtime_profile_ref,knowledge_release_ref:p.knowledge_release_ref,problem,datums,mapping_refs:[...new Set(mapping_refs)].sort(),evaluation_time:req.evaluation_time,attempt_id:req.attempt_id,basis_sha256:req.basis_sha256};
+ return {target:t,target_binding_ref:p.target_binding_ref,decision_mapping_ref:p.decision_mapping_ref,deployment_ref:p.deployment_ref,runtime_profile_ref:p.runtime_profile_ref,knowledge_release_ref:p.knowledge_release_ref,problem,datums,...(reference_bindings.length?{reference_bindings:reference_bindings.sort((a,b)=>a.datum_id.localeCompare(b.datum_id))}:{}),mapping_refs:[...new Set(mapping_refs)].sort(),evaluation_time:req.evaluation_time,attempt_id:req.attempt_id,basis_sha256:req.basis_sha256};
 }
 const coreRef=(v:unknown):AdrRefV1|null=>{
  // ADR A04 public materializer carries the DecisionProblem ref in native camel case.
@@ -124,17 +134,31 @@ export async function executeNativeReviewPlanV1(manager:ManagerAuthorityV1,plan:
     insist(same(r.resource[k],plan.problem.resource[k]),'ADR_PROBLEM_RECEIPT_MISMATCH');
    }
   });
-  const datums:AdrRefV1[]=[];
+  const datums:AdrRefV1[]=[],resolved:AdrRefV1[]=[];
   for(const datum of plan.datums){
    const d=await write('createContextDatum',datum,r=>{
     for(const k of ['semantic_id','value','unit','epistemic_class','provenance_class','effective_interval','available_at','spatial_support','vertical_support','temporal_support','uncertainty','source'])
      insist(same(r.resource[k],datum.resource[k]),'ADR_DATUM_RECEIPT_MISMATCH');
    });datums.push(d.ref);
+   const binding=plan.reference_bindings?.find(b=>b.datum_id===datum.logical_id);
+   if(binding){
+    const a=await write('createAuthorizedContextReference',binding.reference,r=>{
+     const expected=binding.reference.resource,returned=r.resource;
+     insist(returned.reference_id===binding.reference.logical_id&&returned.semantic_id===expected.semantic_id&&returned.value_mode==='AUTHORIZED_REFERENCE'&&same(returned.reference,expected.reference)&&object(returned.authorization_context)&&returned.authorization_context.connection_id===(expected.authorization_context as Obj).connection_id&&hash(returned.authorization_context.authorization_hash),'ADR_REFERENCE_RECEIPT_MISMATCH');
+    });
+    const source=datum.resource.source as Obj,interval=datum.resource.effective_interval as Obj;
+    const resolution={resolved_at:plan.evaluation_time,effective_at:interval.end,available_at:datum.resource.available_at};
+    const receipt=await write('resolveContextReference',input(attempt,'resolution-'+digest(datum.logical_id).slice(0,32),{contract_version:'adr.context-receipt.v1',reference_ref:a.ref,normalized_context_datum_ref:d.ref,provider_response_base64:binding.provider_response_base64,resolution,retain_snapshot:true}),r=>{
+     const v=r.resource;
+     insist(v.receipt_id===r.ref.logical_id&&v.reference_id===a.ref.logical_id&&v.reference_hash===a.ref.semantic_hash&&v.normalized_context_datum_hash===d.ref.semantic_hash&&v.provider_response_hash===source.content_hash&&v.replay_class==='EXACT'&&object(v.retention)&&v.retention.mode==='SNAPSHOT_RETAINED'&&v.retention.retention_ref===source.content_hash&&v.resolved_at===resolution.resolved_at&&v.effective_at===resolution.effective_at&&v.available_at===resolution.available_at,'ADR_RESOLUTION_RECEIPT_MISMATCH');
+    });
+    resolved.push(receipt.ref);
+   }
   }
-  const manifest=datums.length?await write('createContextManifest',input(attempt,'manifest',{contract_version:'adr.context-manifest.v1',decision_problem_ref:problem.ref,evidence_cutoff:plan.evaluation_time,datum_refs:datums,resolved_reference_receipt_refs:[]}),r=>{
+  const manifest=datums.length?await write('createContextManifest',input(attempt,'manifest',{contract_version:'adr.context-manifest.v1',decision_problem_ref:problem.ref,evidence_cutoff:plan.evaluation_time,datum_refs:datums,resolved_reference_receipt_refs:resolved}),r=>{
    const expected=datums.map(d=>({datum_id:d.logical_id,semantic_hash:d.semantic_hash})).sort((a,b)=>a.datum_id.localeCompare(b.datum_id));
    const returned=r.resource.datum_refs;
-   insist(sameRef(r.resource.decision_problem_ref,problem.ref)&&r.resource.evidence_cutoff===plan.evaluation_time&&same(r.resource.target_ref,plan.target)&&Array.isArray(returned)&&same([...returned].sort((a,b)=>String(a.datum_id).localeCompare(String(b.datum_id))),expected)&&Array.isArray(r.resource.resolved_reference_receipts)&&r.resource.resolved_reference_receipts.length===0,'ADR_MANIFEST_RECEIPT_MISMATCH');
+   insist(sameRef(r.resource.decision_problem_ref,problem.ref)&&r.resource.evidence_cutoff===plan.evaluation_time&&same(r.resource.target_ref,plan.target)&&Array.isArray(returned)&&same([...returned].sort((a,b)=>String(a.datum_id).localeCompare(String(b.datum_id))),expected)&&Array.isArray(r.resource.resolved_reference_receipts)&&same([...r.resource.resolved_reference_receipts].sort((a,b)=>String(a.receipt_id).localeCompare(String(b.receipt_id))),resolved.map(d=>({receipt_id:d.logical_id,semantic_hash:d.semantic_hash})).sort((a,b)=>a.receipt_id.localeCompare(b.receipt_id))),'ADR_MANIFEST_RECEIPT_MISMATCH');
   }):null;
   const retrieval=await write('executeKnowledgeRetrieval',input(attempt,'retrieval',{contract_version:'adr.knowledge-retrieval-result.v1',decision_problem_ref:problem.ref,deployment_ref:plan.deployment_ref,config:{}}),r=>{
    insist(sameRef(r.resource.decision_problem_ref,problem.ref)&&sameRef(r.resource.deployment_ref,plan.deployment_ref)&&sameRef(r.resource.runtime_profile_ref,plan.runtime_profile_ref)&&sameRef(r.resource.knowledge_release_ref,plan.knowledge_release_ref)&&r.resource.authority_class==='RETRIEVAL_EVIDENCE_NON_SCIENTIFIC'&&Array.isArray(r.resource.candidate_refs)&&r.resource.candidate_refs.every(c=>ref(c)&&['QualifiedKnowledge','DerivedKnowledge'].includes(c.kind))&&new Set(r.resource.candidate_refs.map(c=>digest(c))).size===r.resource.candidate_refs.length,'ADR_RETRIEVAL_RECEIPT_MISMATCH');
