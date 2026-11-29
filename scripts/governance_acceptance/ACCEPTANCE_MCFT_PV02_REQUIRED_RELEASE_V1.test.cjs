@@ -133,13 +133,28 @@ test('R2 newer run appearing after independent Main CI check invalidates gate',a
  };
  await assert.rejects(enforcePv02({...f,get}),/PV02_FINAL_RUN_MOVED/);
 });
-test('receipt validator binds schema, PASS, exact HEAD and test-only boundary',()=>{
- const receipt={schema_version:'MCFT_PV02_I1_NATIVE_MQTT_V1',status:'PASS',head_sha:head,test_only:true,production_authorized:false};
- assert.equal(validateReceipt(receipt,'MCFT_PV02_I1_NATIVE_MQTT_V1',head).status,'PASS_NATIVE_RECEIPT');
- assert.throws(()=>validateReceipt({...receipt,head_sha:other},receipt.schema_version,head),/PV02_RECEIPT_HEAD_MISMATCH/);
- assert.throws(()=>validateReceipt({...receipt,status:'FAIL'},receipt.schema_version,head),/PV02_RECEIPT_NOT_PASS/);
- assert.throws(()=>validateReceipt({...receipt,test_only:false},receipt.schema_version,head),/PV02_RECEIPT_TEST_ONLY_REQUIRED/);
- assert.throws(()=>validateReceipt({...receipt,production_authorized:true},receipt.schema_version,head),/PV02_RECEIPT_PRODUCTION_AUTHORITY_FORBIDDEN/);
+const nativeI1='MCFT_PV02_I1_NATIVE_MQTT_V1',nativeI2='MCFT_PV02_I2_CUSTOMER_SCALAR_V1',nativeI2E='MCFT_PV02_I2E_NATIVE_COMPOSITION_V1';
+const nativeContext={checkoutHeadSha:head};
+const isolated={test_only:true,formal_eligible:false};
+function nativeForecast(ref){return {...isolated,scenario_eligible:false,schema_version:'mcft_customer_pure_72h_forecast_v1',source_state_ref:ref,points:Array.from({length:72},(_,i)=>({horizon_hour:i+1,mass_balance_error_mm:'0.000000',storage_mean_mm:'84.000000'})),forcing:Array.from({length:72},()=>({})),point_traces:Array.from({length:72},()=>({}))};}
+function nativeComposition(ref,assimilation){return {...isolated,production:false,state:{...isolated,state_ref:ref},forecast:{...nativeForecast(ref),source_state_kind:assimilation?'SYNTHETIC_ROOT_ZONE_MEAN_ASSIMILATED':'PRIOR_DRIVEN_NO_ASSIMILATION'},assimilation};}
+function nativeIngress(){const cases=['normal_first','hard_range','non_numeric','missing_value','wrong_unit','missing_support','normal_last'].map((label,i)=>({label,raw_fact_id:'raw-'+i,observation_fact_id:'obs-'+i})),refs=['obs-0','obs-6'];return {status:'PASS_CUSTOMER_MQTT_TO_NATIVE_EVIDENCE_INGRESS_TEST_ONLY',scope:{},binding:{scope:{},test_only:true},physical_started:false,root_zone_prediction:false,other_tenant_selected:0,cases,native_ingress:{records:refs.map(source_record_id=>({source_record_id,formal_eligible:false,is_simulated:true,canonical_payload:{direct_root_zone_equivalence:false}})),rejected:cases.slice(1,6),frozen:{selected:refs.map(evidence_ref=>({evidence_ref})),future_evidence_leakage:false}}};}
+test('receipt validator accepts native I1 shape, not invented metadata-only success',()=>{
+ const r=nativeIngress();assert.equal(validateReceipt(r,nativeI1,head,nativeContext).status,'PASS_NATIVE_RECEIPT');
+ assert.throws(()=>validateReceipt({schema_version:nativeI1,status:'PASS',head_sha:head,test_only:true,production_authorized:false},nativeI1,head,nativeContext),/PV02_I1_STATUS/);
+ assert.throws(()=>validateReceipt(r,nativeI1,head,{checkoutHeadSha:other}),/PV02_RECEIPT_HEAD_MISMATCH/);
+ r.native_ingress.records.pop();assert.throws(()=>validateReceipt(r,nativeI1,head,nativeContext),/PV02_I1_RECORDS/);
+});
+test('receipt validator requires native I2 actual forecast and test-only boundaries',()=>{
+ const r={status:'PASS',test_only:true,production:false,model:'CUSTOMER_SCALAR_V1',legacy_numerical_equivalence:true,negative_cases:5,forecast_negative_cases:3,results:[isolated,isolated],continuation:isolated,customer_assimilation:{point:{status:'NO_USABLE_OBSERVATION'},invalid:{status:'NO_USABLE_OBSERVATION'},update:{status:'APPLIED_SYNTHETIC_ROOT_ZONE_MEAN'}},customer_forecast:{predicted:nativeForecast('test:a'),open_loop:nativeForecast('test:b')}};
+ assert.equal(validateReceipt(r,nativeI2,head,nativeContext).status,'PASS_NATIVE_RECEIPT');
+ r.customer_forecast.predicted.points.pop();assert.throws(()=>validateReceipt(r,nativeI2,head,nativeContext),/PV02_FORECAST_72_points/);
+});
+test('receipt validator rejects composer receipt after persistence and checks predecessor',()=>{
+ const r={status:'PASS_I2E_MQTT_NATIVE_COMPOSER_TEST_ONLY',a:nativeComposition('test:a',null),b:nativeComposition('test:b',{status:'APPLIED_SYNTHETIC_ROOT_ZONE_MEAN'}),continuation:{...nativeComposition('test:c',null),previous:{state_ref:'test:b'}}};
+ assert.equal(validateReceipt(r,nativeI2E,head,{...nativeContext,stage:'composer'}).status,'PASS_NATIVE_RECEIPT');
+ assert.throws(()=>validateReceipt(r,nativeI2E,head,{...nativeContext,stage:'persistence-read'}),/PV02_I2E_STATUS_FOR_INSTALLED_STAGE/);
+ r.continuation.previous.state_ref='test:other';assert.throws(()=>validateReceipt(r,nativeI2E,head,{...nativeContext,stage:'composer'}),/PV02_CONTINUATION_PREDECESSOR/);
 });
 
 // Exact #3795 diff at 7553af50790984f4f5f725fb23eefbbd615bdae2.

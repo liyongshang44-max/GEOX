@@ -22,10 +22,12 @@ jobs:
           cache: pnpm
       - run: pnpm install --no-frozen-lockfile
       - name: Execute native customer calculation and negative cases
-        run: pnpm exec tsx scripts/runtime_acceptance/ACCEPTANCE_MCFT_PV02_I2_AB.ts
+        run: |
+          rm -f -- acceptance-output/MCFT_PV02_I2_AB.json
+          pnpm exec tsx scripts/runtime_acceptance/ACCEPTANCE_MCFT_PV02_I2_AB.ts
       - name: Validate exact native I2 receipt
         env:
-          EXPECTED_HEAD_SHA: \${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
+          EXPECTED_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
         run: node scripts/governance_acceptance/VALIDATE_MCFT_PV02_NATIVE_RECEIPT_V1.cjs acceptance-output/MCFT_PV02_I2_AB.json MCFT_PV02_I2_CUSTOMER_SCALAR_V1 "$EXPECTED_HEAD_SHA"
       - name: Frozen CAP02 numerical regression
         run: |

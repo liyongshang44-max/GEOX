@@ -143,6 +143,7 @@ jobs:
           # Existing broker write-only principal, solely for the isolated acceptance fixture.
           export MCFT_I1_MQTT_USERNAME="${GEOX_EXECUTOR_MQTT_USERNAME:-geox_executor_v1}"
           export MCFT_I1_MQTT_PASSWORD="$(docker exec geox-v1-mqtt cat /run/geox/executor/mqtt_password)"
+          rm -f -- acceptance-output/MCFT_PV02_I1_NATIVE_MQTT.json acceptance-output/MCFT_PV02_I2E_NATIVE_COMPOSITION.json
           pnpm exec tsx scripts/runtime_acceptance/ACCEPTANCE_MCFT_PV02_I2E_NATIVE_COMPOSITION.ts
       - name: Validate exact native I1 and I2E receipts
         env:
