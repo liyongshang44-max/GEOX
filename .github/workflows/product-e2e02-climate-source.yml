@@ -1,0 +1,104 @@
+name: Product E2E02 retained climate native context
+on:
+  pull_request:
+    paths:
+      - 'scripts/product/e2e02/**'
+      - 'apps/server/src/domain/agronomy/knmi_station_history_v1*'
+      - 'apps/server/src/domain/agronomy/adr_native_review_workflow_v1*'
+      - 'apps/server/test/manager_native_adr_host_v1.fixture.mjs'
+      - 'apps/server/src/routes/manager_climate_context_v1.ts'
+      - 'apps/server/src/product_projection/customer/manager_climate_context_v1.ts'
+      - 'apps/server/test/manager_a07_native_joint_v1.fixture.ts'
+      - 'apps/server/test/manager_browser_recovery_v1.fixture.mjs'
+      - 'apps/web/src/features/manager/ClimateContextPanelV1.tsx'
+      - '.github/workflows/product-e2e02-climate-source.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  retained-native-context:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 46223102557
+          name: e2e02-original-pdok-knmi-source-receipts
+          path: ${{ runner.temp }}/e2e02-retained
+      - run: python3 -m unittest discover -s scripts/product/e2e02 -p 'test_*.py'
+      - run: python3 scripts/product/e2e02/prepare_retained_context.py "$RUNNER_TEMP/e2e02-retained" "$RUNNER_TEMP/knmi-history.json"
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @geox/server typecheck
+      - run: pnpm exec tsx --test apps/server/src/domain/agronomy/knmi_station_history_v1.test.ts apps/server/src/domain/agronomy/adr_native_review_workflow_v1.test.ts
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/checkout@v4
+        with:
+          repository: liyongshang44-max/agronomy-deployment-runtime
+          ref: d63c3058d6b95873e811445920f7302ded980ef3
+          path: adr-native-source
+          persist-credentials: false
+      - run: |
+          set -o pipefail
+          P6_TEST_ONLY=1 P6_KNMI_HISTORY_SOURCE="$RUNNER_TEMP/knmi-history.json" ADR_NATIVE_SOURCE="$PWD/adr-native-source" pnpm exec tsx apps/server/test/manager_native_adr_host_v1.fixture.mjs | tee "$RUNNER_TEMP/native-context.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e02-retained-native-context-receipts
+          path: ${{ runner.temp }}/native-context.log
+          if-no-files-found: ignore
+  manager-climate-browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 46223102557
+          name: e2e02-original-pdok-knmi-source-receipts
+          path: ${{ runner.temp }}/e2e02-retained
+      - run: python3 scripts/product/e2e02/prepare_retained_context.py "$RUNNER_TEMP/e2e02-retained" "$RUNNER_TEMP/knmi-history.json"
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @geox/contracts build && pnpm --filter @geox/control-kernel build && pnpm --filter @geox/device-skills build && pnpm --filter @geox/skill-registry build && pnpm --filter @geox/server build
+      - run: node scripts/product/e2e01/build-web.mjs
+      - run: pnpm exec playwright install --with-deps chromium
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/checkout@v4
+        with:
+          repository: liyongshang44-max/agronomy-deployment-runtime
+          ref: a7a058a6d4b6cce97727af3553cc21d9d79d572b
+          path: adr-native-source
+          persist-credentials: false
+      - run: |
+          set -o pipefail
+          P6_KNMI_HISTORY_SOURCE="$RUNNER_TEMP/knmi-history.json" P6_PDOK_GEOMETRY="$RUNNER_TEMP/e2e02-retained/POLYGON.json" ADR_NATIVE_SOURCE="$PWD/adr-native-source" bash scripts/acceptance/p6-bc-native-commands.sh --a07-joint-test-only | tee "$RUNNER_TEMP/manager-climate.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e02-manager-climate-browser-receipts
+          path: ${{ runner.temp }}/manager-climate.log
+          if-no-files-found: ignore

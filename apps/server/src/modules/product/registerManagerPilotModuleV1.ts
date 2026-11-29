@@ -5,6 +5,7 @@ import { createManagerAuthorizerV1 } from "../../auth/manager_authority_v1.js";
 import { registerManagerFieldCommandsV1 } from "../../routes/manager_field_commands_v1.js";
 import { registerManagerSoilDocumentsV1 } from "../../routes/manager_soil_documents_v1.js";
 
+import {registerManagerClimateContextV1} from '../../routes/manager_climate_context_v1.js';
 import { registerManagerCropReviewsV1 } from "../../routes/manager_crop_reviews_v1.js";
 
 import { registerManagerNativeReviewV1, type ManagerNativeReviewConfigV1 } from "../../routes/manager_native_review_v1.js";
@@ -32,6 +33,7 @@ export function registerManagerPilotModuleV1(app: FastifyInstance, pool: Pool, c
   registerManagerLandInventoryV1(app, pool, authority);
   registerManagerSoilDocumentsV1(app, pool, authority);
   registerManagerCropReviewsV1(app, pool, authority);
+  registerManagerClimateContextV1(app,pool,authority);
   registerManagerNativeReviewV1(app, pool, authority, config.adrNativeReview);
   registerManagerContextFollowupV1(app, pool, authority);
   registerManagerScientificResultV1(app, pool, authority, config.resolveScientificResultDisplay);

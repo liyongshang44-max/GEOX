@@ -91,3 +91,5 @@ test('P4 followup native endpoint uses exact field, review and GET/POST only',()
  for(const path of [r+'/extra',r+'?tenant_id=x',r+'%2f',r.replace(field,'other'),r.replace('review-1','..'),r.replace('review-1','other/child')])for(const method of ['GET','POST'])assert(!managerRoute(method,path));
  assert(!managerRoute('POST','/api/v1/ao-act/tasks'));
 });
+
+test('manager climate context is scoped read-only',()=>{const path='/api/v1/manager/fields/field_geox_e2e01_001/crop-reviews/review-no-soil/climate-context';assert.equal(managerRoute('GET',path),true);assert.equal(managerRoute('POST',path),false);assert.equal(managerRoute('GET',path+'?manifest_ref=forged'),false);assert.equal(managerRoute('GET',path.replace('field_geox_e2e01_001','foreign')),false);});
