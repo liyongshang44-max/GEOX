@@ -2,19 +2,41 @@ name: MCFT PV02 centralized product CI applicability
 on:
   pull_request:
     paths:
-      - 'scripts/governance_acceptance/MCFT_PV02_EA5E2_GRAPH_BEHAVIOR.cjs'
-      - 'scripts/governance_acceptance/MCFT_PV02_PRODUCT_CI_APPLICABILITY_V1.cjs'
-      - 'scripts/governance_acceptance/ACCEPTANCE_MCFT_PV02_PRODUCT_CI_APPLICABILITY_V1.cjs'
-      - '.github/workflows/mcft-pv02-product-ci-applicability.yml'
+      - 'apps/server/src/runtime/twin_runtime/**'
+      - 'apps/server/src/domain/soil_water/**'
+      - 'apps/server/src/domain/twin_runtime/**'
+      - 'apps/server/src/persistence/twin_runtime/**'
+      - 'apps/server/src/repositories/field_twin_read_model/**'
+      - 'apps/server/src/services/mcft_field_twin_read_api_v1.ts'
+      - 'apps/server/src/routes/v1/mcft_field_twin_read_v1.ts'
+      - 'apps/server/src/routes/openapi_mcft_field_twin_read_v1.ts'
+      - 'apps/server/src/infra/bline_stage1_schema_preprovision_v1.ts'
+      - 'apps/server/src/projections/field_*'
+      - 'apps/telemetry-ingest/src/**'
+      - 'scripts/runtime_acceptance/ACCEPTANCE_MCFT_PV02_*'
+      - 'scripts/governance_acceptance/*PV02*'
+      - '.github/workflows/mcft-pv02-*'
+      - '.github/workflows/mcft-cap-09-ea5e2-runtime-dependency-graph.yml'
+      - '.github/workflows/mcft-cap-09-s2-database-evidence-ingress.yml'
+      - '.github/workflows/mcft-cap-09-s2-registry-registration.yml'
+      - '.github/workflows/mcft-cap-09-s6-production-equivalent-shadow-simulator.yml'
+      - '.github/workflows/mcft-cap-07-cap04-forecast-payload-reconciliation.yml'
+  merge_group:
+    types: [checks_requested]
+
 permissions:
   contents: read
 jobs:
   route-contract:
+    outputs:
+      ingress: ${{ steps.obligations.outputs.ingress }}
+      math: ${{ steps.obligations.outputs.math }}
+      runtime: ${{ steps.obligations.outputs.runtime }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@v4
@@ -23,5 +45,258 @@ jobs:
       - run: node scripts/governance_acceptance/ACCEPTANCE_MCFT_PV02_PRODUCT_CI_APPLICABILITY_V1.cjs
       - name: Exercise current graph on control candidate
         env:
-          MCFT_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          MCFT_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
         run: node scripts/governance_acceptance/MCFT_PV02_EA5E2_GRAPH_BEHAVIOR.cjs
+      - name: Derive exact changed-source regression obligations
+        id: obligations
+        env:
+          MCFT_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          MCFT_BASE_REF: ${{ github.event.pull_request.base.ref || github.event.merge_group.base_ref }}
+        run: |
+          node scripts/governance_acceptance/MCFT_PV02_PRODUCT_CI_APPLICABILITY_V1.cjs
+          node <<'NODE'
+          const assert=require('node:assert/strict'),fs=require('node:fs');
+          const {GROUPS}=require('./scripts/governance_acceptance/MCFT_PV02_PRODUCT_CI_APPLICABILITY_V1.cjs');
+          const r=require('./acceptance-output/MCFT_PV02_PRODUCT_CI_ROUTE.json');
+          const changes=new Set(r.changed);
+          const sourceChanged=group=>GROUPS[group].some(p=>!p.startsWith('.github/workflows/')&&changes.has(p));
+          const runtime=['composer','parameter_sources','persistence','read_api'].some(sourceChanged);
+          const ingress=sourceChanged('ingress')||runtime;
+          const math=sourceChanged('math')||runtime;
+          // An absent acceptance entrypoint is never a successful required test.
+          for(const [required,file] of [[ingress,'ACCEPTANCE_MCFT_PV02_I1_NATIVE_MQTT.ts'],[math,'ACCEPTANCE_MCFT_PV02_I2_AB.ts'],[runtime,'ACCEPTANCE_MCFT_PV02_I2E_NATIVE_COMPOSITION.ts']]) {
+            if(required)assert(fs.existsSync('scripts/runtime_acceptance/'+file),'PV02_REQUIRED_REGRESSION_ENTRYPOINT_MISSING:'+file);
+          }
+          fs.appendFileSync(process.env.GITHUB_OUTPUT,`ingress=${ingress}\nmath=${math}\nruntime=${runtime}\n`);
+          console.log(JSON.stringify({mode:r.mode,base_sha:r.base_sha,head_sha:r.head_sha,declared:r.required_regressions,ingress,math,runtime,historical_qualification_claimed:false,production_authorized:false}));
+          NODE
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pv02-exact-route-and-graph
+          path: |
+            acceptance-output/MCFT_PV02_PRODUCT_CI_ROUTE.json
+            acceptance-output/MCFT_PV02_GRAPH_BEHAVIOR.json
+          if-no-files-found: error
+  i1-native:
+    needs: route-contract
+    if: needs.route-contract.outputs.ingress == 'true'
+    uses: ./.github/workflows/mcft-pv02-i1-native-mqtt.yml
+  i2-math:
+    needs: route-contract
+    if: needs.route-contract.outputs.math == 'true'
+    uses: ./.github/workflows/mcft-pv02-i2-customer-scalar.yml
+  i2e-runtime:
+    needs: route-contract
+    if: needs.route-contract.outputs.runtime == 'true'
+    uses: ./.github/workflows/mcft-pv02-i2e-native-composition.yml
+  frozen-math:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with: { version: 9.15.4 }
+      - uses: actions/setup-node@v4
+        with: { node-version: 20, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - name: Execute frozen CAP02-CAP04 positive and negative math
+        run: |
+          pnpm exec tsx scripts/runtime_acceptance/ACCEPTANCE_MCFT_CAP_02_DYNAMICS.ts
+          pnpm exec tsx scripts/runtime_acceptance/ACCEPTANCE_MCFT_CAP_02_DYNAMICS_NEGATIVE.ts
+          pnpm exec tsx scripts/runtime_acceptance/ACCEPTANCE_MCFT_CAP_03_OBSERVATION_ASSIMILATION.ts
+          pnpm exec tsx scripts/runtime_acceptance/ACCEPTANCE_MCFT_CAP_03_OBSERVATION_ASSIMILATION_NEGATIVE.ts
+          pnpm exec tsx scripts/runtime_acceptance/ACCEPTANCE_MCFT_CAP_04_PURE_FORECAST_MATH.ts
+          pnpm exec tsx scripts/runtime_acceptance/ACCEPTANCE_MCFT_CAP_04_PURE_FORECAST_MATH_NEGATIVE.ts
+  s2-behavior:
+    name: PV02 S2 real PostgreSQL behavior
+    env:
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/mcft_cap09_s2_acceptance
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: mcft_cap09_s2_acceptance
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d mcft_cap09_s2_acceptance"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=20
+    steps:
+      - name: Checkout exact correction head
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20.11.1
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.4
+      - name: Install locked workspace
+        run: pnpm install --frozen-lockfile
+      - name: Run real PostgreSQL production-ingress regression
+        env:
+          MCFT_CAP_09_S2_DESTRUCTIVE_ACCEPTANCE: '1'
+        run: pnpm -w exec tsx scripts/runtime_acceptance/ACCEPTANCE_MCFT_CAP_09_S2_DATABASE_EVIDENCE_INGRESS.ts
+      - name: Typecheck server Runtime surface
+        run: pnpm --filter @geox/server typecheck
+      - name: Verify native PostgreSQL regression receipt
+        run: |
+          node <<'NODE'
+          const assert=require('node:assert/strict');
+          const d=require('./acceptance-output/MCFT_CAP_09_S2_POSTGRESQL_ACCEPTANCE_RESULT.json');
+          assert.equal(d.status,'PASS');
+          assert.equal(d.acceptance_mode,'REAL_POSTGRESQL_ISOLATED_FACTS_READBACK');
+          for(const key of ['six_key_scope_sql_verified','open_start_closed_end_verified','read_only_transaction_verified','exact_duplicate_deduplicated','same_ref_conflict_rejected','semantic_duplicate_conflict_rejected','interval_bucket_coverage_proven','trust_flags_fail_closed','missing_quality_fail_closed','actual_observation_freshness_only','repeated_freeze_deterministic','cap04_canonical_future_forcing_epistemic_compatibility_proven','canonical_historical_et0_epistemic_compatibility_proven','noncanonical_epistemic_class_rejected'])assert.equal(d[key],true,key);
+          assert.equal(d.selected_count,6);assert.equal(d.excluded_count,9);assert.equal(d.eligible_future_forcing_count,2);assert.equal(d.clustered_interval_coverage_ratio,'0.500000');assert.equal(d.future_evidence_leakage,false);
+          NODE
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pv02-s2-behavior
+          path: acceptance-output/MCFT_CAP_09_S2_POSTGRESQL_ACCEPTANCE_RESULT.json
+          if-no-files-found: error
+
+  s6-behavior:
+    name: PV02 S6 simulator behavior
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20.11.1
+          cache: pnpm
+      - run: pnpm install --no-frozen-lockfile
+      - name: Prove deterministic model and permanent simulation markings
+        run: pnpm exec tsx scripts/runtime_acceptance/ACCEPTANCE_MCFT_CAP_09_S6_PRODUCTION_EQUIVALENT_SIMULATOR.ts
+      - name: Transpile simulator control plane
+        run: |
+          node <<'NODE'
+          const fs=require('node:fs'),ts=require('typescript');
+          const files=[
+            'apps/server/src/runtime/twin_runtime/postgres_evidence_ingress_adapter_v1.ts',
+            'scripts/runtime_acceptance/mcft_cap09_s6_production_equivalent_simulator_v1.ts',
+            'scripts/runtime_acceptance/RUN_MCFT_CAP_09_S6_PRODUCTION_EQUIVALENT_SIMULATION.ts',
+            'scripts/runtime_acceptance/ACCEPTANCE_MCFT_CAP_09_S6_PRODUCTION_EQUIVALENT_SIMULATOR.ts',
+          ];
+          for(const file of files){const result=ts.transpileModule(fs.readFileSync(file,'utf8'),{fileName:file,reportDiagnostics:true,compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext,moduleResolution:ts.ModuleResolutionKind.Bundler,esModuleInterop:true}});const errors=(result.diagnostics||[]).filter((d)=>d.category===ts.DiagnosticCategory.Error);if(errors.length){for(const error of errors)console.error(ts.flattenDiagnosticMessageText(error.messageText,'\n'));throw new Error('S6_SIM_PROGRAM_TRANSPILE_FAILED:'+file)}}
+          console.log(JSON.stringify({status:'PASS',files},null,2));
+          NODE
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pv02-s6-behavior
+          path: acceptance-output/MCFT_CAP_09_S6_PRODUCTION_EQUIVALENT_SIMULATOR_ACCEPTANCE.json
+          if-no-files-found: error
+
+  cap07-behavior:
+    name: PV02 CAP07 Forecast Payload DB behavior
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    services:
+      postgres:
+        image: postgres:16
+        env: { POSTGRES_USER: postgres, POSTGRES_PASSWORD: postgres, POSTGRES_DB: postgres }
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres -d postgres"
+          --health-interval 3s
+          --health-timeout 2s
+          --health-retries 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with: { version: 9.15.4 }
+      - uses: actions/setup-node@v4
+        with: { node-version: 20.11.1, cache: pnpm }
+      - name: Install locked workspace
+        run: pnpm install --frozen-lockfile
+      - name: Typecheck server and reconciliation acceptance
+        shell: bash
+        run: |
+          mkdir -p acceptance-output
+          set -o pipefail
+          pnpm --filter @geox/server typecheck 2>&1 | tee acceptance-output/MCFT_CAP_07_CAP04_FORECAST_PAYLOAD_TYPECHECK.log
+      - name: Bootstrap fresh dedicated database
+        env:
+          MCFT_CAP08_ADMIN_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
+          MCFT_CAP08_TARGET_DATABASE_NAME: geox_mcft_cap08_cap07_forecast_payload_reconciliation
+          MCFT_CAP08_RUNNER_PASSWORD: cap07-cap04-forecast-runner
+          MCFT_CAP08_MIGRATOR_PASSWORD: cap07-cap04-forecast-migrator
+          MCFT_CAP08_LEGACY_RUNTIME_PASSWORD: cap07-cap04-forecast-legacy
+          MCFT_CANDIDATE_SHA: '${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}'
+        run: pnpm -w exec tsx scripts/runtime_acceptance/ACCEPTANCE_MCFT_CAP_08_PLATFORM_SECURITY_BOOTSTRAP_DB.ts
+      - name: Materialize exact S1-S5 chain
+        env:
+          DATABASE_URL: postgres://geox_mcft_cap08_runner_v1:cap07-cap04-forecast-runner@127.0.0.1:5432/geox_mcft_cap08_cap07_forecast_payload_reconciliation
+          MCFT_CAP08_ADMIN_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/geox_mcft_cap08_cap07_forecast_payload_reconciliation
+          MCFT_CAP08_S2_G3_DESTRUCTIVE_ACCEPTANCE: '1'
+          MCFT_CAP08_S4_DESTRUCTIVE_ACCEPTANCE: '1'
+          MCFT_CAP08_S5_V2_FORMAL_PREFLIGHT_DESTRUCTIVE: '1'
+        run: pnpm -w exec tsx scripts/runtime_acceptance/ACCEPTANCE_MCFT_CAP_08_S5_V2_FORMAL_PREFLIGHT_DB.ts
+      - name: Prove CAP-04 forecast payload runtime and timeline readback
+        env:
+          DATABASE_URL: postgres://geox_mcft_cap08_runner_v1:cap07-cap04-forecast-runner@127.0.0.1:5432/geox_mcft_cap08_cap07_forecast_payload_reconciliation
+          MCFT_CAP08_ADMIN_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/geox_mcft_cap08_cap07_forecast_payload_reconciliation
+          MCFT_CAP07_CAP04_FORECAST_RECONCILIATION_DESTRUCTIVE: '1'
+          MCFT_CURSOR_SIGNING_KEYS_JSON: '{"reconciliation":"cap07-cap04-forecast-payload-reconciliation-signing-key-0001"}'
+          MCFT_CURSOR_PRIMARY_KEY_ID: reconciliation
+        run: pnpm -w exec tsx scripts/runtime_acceptance/ACCEPTANCE_MCFT_CAP_07_CAP04_FORECAST_PAYLOAD_COMPATIBILITY_DB.ts
+      - name: Cleanup fresh dedicated database
+        if: always()
+        env: { PGPASSWORD: postgres }
+        run: |
+          if psql -h 127.0.0.1 -U postgres -d postgres -tAc "SELECT 1 FROM pg_database WHERE datname='geox_mcft_cap08_cap07_forecast_payload_reconciliation'" | grep -qx 1; then
+            psql -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=1 -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname='geox_mcft_cap08_cap07_forecast_payload_reconciliation' AND pid<>pg_backend_pid();"
+            psql -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=1 -c "DROP DATABASE geox_mcft_cap08_cap07_forecast_payload_reconciliation;"
+          fi
+      - name: Upload reconciliation evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mcft-cap-07-cap04-forecast-payload-reconciliation-${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
+          path: acceptance-output/
+          if-no-files-found: error
+          retention-days: 90
+
+  shared-regression-enforcement:
+    name: PV02 exact-subject regression enforcement
+    if: always()
+    needs: [route-contract, i1-native, i2-math, i2e-runtime, frozen-math, s2-behavior, s6-behavior, cap07-behavior]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require actual job conclusions, never substitute historical authority
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: |
+          node <<'NODE'
+          const assert=require('node:assert/strict'),n=JSON.parse(process.env.NEEDS_JSON);
+          for(const id of ['route-contract','frozen-math','s2-behavior','s6-behavior','cap07-behavior'])assert.equal(n[id].result,'success',id);
+          for(const [id,key] of [['i1-native','ingress'],['i2-math','math'],['i2e-runtime','runtime']]){
+            const v=n['route-contract'].outputs[key];assert(['true','false'].includes(v),key);
+            assert.equal(n[id].result,v==='true'?'success':'skipped',id);
+          }
+          console.log(JSON.stringify({status:'PASS_PV02_ACTUAL_SHARED_REGRESSION_JOBS',historical_qualification_claimed:false,production_authorized:false,main_ci_and_independent_authority_review_required_separately:true}));
+          NODE
