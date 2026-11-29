@@ -29,7 +29,13 @@ jobs:
               s.pop("ports",None)
           # No host publication, no existing names, no external volumes.
           names={v.split(":")[0] for s in services.values() for v in s["volumes"]}
-          assert all(n in src["volumes"] and not src["volumes"][n] for n in names)
+          # The commercial credentials have explicit global names; never carry
+          # those names into this disposable project. Accept only the known
+          # local-name declarations, reject external or driver-backed volumes.
+          assert names=={"geox_v1_telemetry_credentials","geox_v1_jobs_credentials","geox_v1_executor_credentials"}
+          for n in names:
+              assert src["volumes"][n]=={"name":n.replace("_","-")}
+          assert all("external" not in (src["volumes"][n] or {}) for n in names)
           output={"services":services,"volumes":{n:{} for n in names}}
           Path(os.environ["RUNNER_TEMP"],"pv03-broker-isolated.yml").write_text(yaml.safe_dump(output,sort_keys=False))
           PY
