@@ -2,14 +2,20 @@ name: P6-B2 C3 native consumer
 on:
   pull_request:
     paths:
+      - 'scripts/product/e2e01/**'
       - 'apps/server/src/auth/manager_authority_v1.ts'
       - 'apps/server/src/modules/product/**'
+      - 'apps/server/src/product_projection/customer/manager_*'
+      - 'apps/server/src/routes/manager_historical_forecast_v1.ts'
+      - 'apps/server/test/manager_historical_forecast_v1.test.ts'
       - 'apps/server/src/routes/manager_crop_reviews_v1.ts'
       - 'apps/server/src/routes/manager_native_review_v1.ts'
+      - 'apps/server/src/routes/manager_context_followup_v1.ts'
       - 'apps/server/src/domain/agronomy/adr_native_review_workflow_v1.ts'
       - 'apps/server/src/domain/agronomy/adr_native_review_workflow_v1.test.ts'
       - 'apps/server/src/domain/agronomy/adr_review_consumer_v1.ts'
       - 'apps/server/src/domain/agronomy/adr_review_consumer_v1.test.ts'
+      - 'apps/server/test/manager_native_adr_host_v1.fixture.mjs'
       - '.github/workflows/p6-b2-c3-native-consumers.yml'
 permissions:
   contents: read
@@ -28,4 +34,70 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @geox/server typecheck
-      - run: pnpm exec tsx --test apps/server/src/domain/agronomy/adr_review_consumer_v1.test.ts apps/server/src/domain/agronomy/adr_native_review_workflow_v1.test.ts
+      - run: node --check scripts/product/e2e01/contract.mjs
+      - run: node --test scripts/product/e2e01/contract.test.mjs
+      - run: node scripts/product/e2e01/build-web.mjs
+      - run: pnpm exec tsx --test apps/server/src/domain/agronomy/adr_review_consumer_v1.test.ts apps/server/src/domain/agronomy/adr_native_review_workflow_v1.test.ts apps/server/test/manager_historical_forecast_v1.test.ts
+  native-adr-host-contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      # GEOX pinned native dependencies install under its supported Node 20.
+      # ADR fixture executes on its own required Node 24; no SQLite is loaded.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/checkout@v4
+        with:
+          repository: liyongshang44-max/agronomy-deployment-runtime
+          ref: d63c3058d6b95873e811445920f7302ded980ef3
+          path: adr-native-source
+          persist-credentials: false
+      - run: |
+          test "$(git -C adr-native-source rev-parse HEAD)" = "d63c3058d6b95873e811445920f7302ded980ef3"
+          P6_TEST_ONLY=1 ADR_NATIVE_SOURCE="$PWD/adr-native-source" pnpm exec tsx apps/server/test/manager_native_adr_host_v1.fixture.mjs
+
+  native-knmi-context:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/checkout@v4
+        with:
+          repository: liyongshang44-max/agronomy-deployment-runtime
+          ref: d63c3058d6b95873e811445920f7302ded980ef3
+          path: adr-native-source
+          persist-credentials: false
+      - name: Fetch exact public KNMI daily station data (not field data)
+        run: |
+          curl --fail --silent --show-error --max-time 45 --max-filesize 65536 -X POST --data 'stns=260&vars=TG&start=20250701&end=20250701' 'https://www.daggegevens.knmi.nl/klimatologie/daggegevens' -o "$RUNNER_TEMP/knmi-daily.csv"
+          node -e 'const fs=require("node:fs");fs.writeFileSync(process.argv[2],JSON.stringify({station_id:"260",day:"2025-07-01",acquired_at:new Date().toISOString(),original_base64:fs.readFileSync(process.argv[1]).toString("base64"),mapping_ref:"TEST_ONLY:KNMI-station-not-field",reference_connection_id:"TEST_ONLY:KNMI-public"}))' "$RUNNER_TEMP/knmi-daily.csv" "$RUNNER_TEMP/knmi-context.json"
+      - run: P6_TEST_ONLY=1 P6_KNMI_DAILY_SOURCE="$RUNNER_TEMP/knmi-context.json" ADR_NATIVE_SOURCE="$PWD/adr-native-source" pnpm exec tsx apps/server/test/manager_native_adr_host_v1.fixture.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: knmi-original-station-context
+          path: |
+            ${{ runner.temp }}/knmi-daily.csv
+            ${{ runner.temp }}/knmi-context.json
+          if-no-files-found: ignore

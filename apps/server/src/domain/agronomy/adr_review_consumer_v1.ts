@@ -6,6 +6,8 @@ import {digest,sha256} from '../field/soil_csv_p2_v1.js';
 const operations = {
  createDecisionProblem:['/v1/decision-problems','adr.decision-problem.v1','DecisionProblem'],
  createContextDatum:['/v1/context-data','adr.context-datum.v1','ContextDatum'],
+ createAuthorizedContextReference:['/v1/context-references','adr.authorized-context-reference.v1','AuthorizedContextReference'],
+ resolveContextReference:['/v1/context-references','adr.context-receipt.v1','ResolvedContextDatumReceipt'],
  createContextManifest:['/v1/context-manifests','adr.context-manifest.v1','ContextManifest'],
  executeKnowledgeRetrieval:['/v1/knowledge-retrieval-results','adr.knowledge-retrieval-result.v1','KnowledgeRetrievalResult'],
  createApplicabilityAssessment:['/v1/applicability-assessments','adr.applicability-assessment.v1','ApplicabilityAssessment'],
@@ -60,6 +62,12 @@ export function createAdrReviewConsumerV1(config:{
    const [path,contract,kind]=operations[operation];
    if(!exact(input,['logical_id','version','resource','idempotency_key'])||!str(input.logical_id)||!str(input.version)||!str(input.idempotency_key)||!record(input.resource)||input.resource.contract_version!==contract)fail('ADR_REQUEST_CONTRACT_INVALID');
    if(!jsonValue(input))fail('ADR_REQUEST_JSON_INVALID');
+   let endpoint:string=path;
+   if(operation==='resolveContextReference'){
+    const reference=input.resource.reference_ref;
+    if(!ref(reference,'AuthorizedContextReference')||!/^[A-Za-z0-9_.:-]+$/.test(reference.logical_id))fail('ADR_REFERENCE_PATH_INVALID');
+    endpoint=path+'/'+encodeURIComponent(reference.logical_id)+'/resolutions';
+   }
    const serialized=JSON.stringify(input);
    if(Buffer.byteLength(serialized,'utf8')>1_000_000)fail('ADR_REQUEST_TOO_LARGE');
    const request=JSON.parse(serialized) as AdrWriteInputV1,request_sha256=digest({operation,request});
@@ -81,7 +89,7 @@ export function createAdrReviewConsumerV1(config:{
    const wireBody=JSON.stringify(body),wire_body_sha256=sha256(wireBody);
    let response:Response;
    try{
-    response=await transport(new URL(path,origin),{method:'POST',redirect:'error',signal:AbortSignal.timeout(timeout),headers:{Authorization:'Bearer '+token,'Content-Type':'application/json','Idempotency-Key':request.idempotency_key},body:wireBody});
+    response=await transport(new URL(endpoint,origin),{method:'POST',redirect:'error',signal:AbortSignal.timeout(timeout),headers:{Authorization:'Bearer '+token,'Content-Type':'application/json','Idempotency-Key':request.idempotency_key},body:wireBody});
    }catch{fail('ADR_WRITE_OUTCOME_UNKNOWN');}
    // A failed response does not necessarily mean the remote write did not commit.
    if(response.status!==201){
