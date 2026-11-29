@@ -29,7 +29,8 @@ const {initializePilotRuntime,createPilotHttpServer}=await imp('deploy/adr-pilot
 const {toWireRef}=await imp('acceptance/v0.3-pilot-release/fixture.mjs');
 const env=createDeploymentEnvironment('geox-p6-native-contract');
 const decisionType='FIXTURE_NATIVE_MANAGER_REVIEW';
-const original=baseDeployment(env);
+const climate=process.env.P6_KNMI_DAILY_SOURCE?JSON.parse(await readFile(process.env.P6_KNMI_DAILY_SOURCE,'utf8')):null;
+const original=baseDeployment(env,climate?{effectiveInterval:{start:'2026-08-16T00:00:00Z',end:'2030-01-01T00:00:00Z'}}:{});
 const deployment=publishAuthorizedDeployment(env,{logicalId:'deployment.geox-p6-native-contract',deployment:{...original,deploymentScope:{...original.deploymentScope,decisionTypes:[decisionType]}}});
 const target={organization_id:'org-a',tenant_id:'tenant-a',field_id:'field-1'};
 const actor={principalId:'fixture-geox-manager-proxy',type:'SERVICE_ACCOUNT',organizationId:'org-a',tenantId:'tenant-a',programIds:['pilot-a']};
@@ -37,8 +38,8 @@ const runtimeActor=env.runtimePrincipal;
 const wirePrincipal=x=>({principal_id:x.principalId,type:x.type,organization_id:x.organizationId,tenant_id:x.tenantId,program_ids:x.programIds});
 const row={row_number:2,sample_id:'fixture-point',sampled_on:'2026-08-19',latitude_deg:1,longitude_deg:1,depth_top_cm:0,depth_bottom_cm:10,analyte:'ph_water',value:6.4,unit:'pH',method:'water_1_1',epistemic_class:'ASSERTION',provenance_class:'USER',scientific_qualification:'NOT_ESTABLISHED',laboratory_identity_verified:false};
 const basis={intent:{crop_codes:['FIXTURE_A','FIXTURE_B'],target_start_date:'2026-08-21',target_end_date:'2026-09-01'},documents:[{document_id:'fixture-doc',revision:1,original_sha256:'1'.repeat(64),candidate_sha256:digest([row]),confirmation_fact_id:'fixture-confirmation',epistemic_class:'ASSERTION',scientific_qualification:'NOT_ESTABLISHED',candidates:[row]}]};
-const request={basis_sha256:digest(basis),basis,attempt_id:'geox-native-fixture',evaluation_time:'2026-08-20T10:00:00.000Z'};
-const plan=prepareNativeReviewPlanV1(request,{basis_sha256:request.basis_sha256,target_binding_ref:'TEST_ONLY:target',decision_mapping_ref:'TEST_ONLY:decision',target_ref:target,deployment_ref:toWireRef(deployment.ref),runtime_profile_ref:toWireRef(env.profile.ref),knowledge_release_ref:toWireRef(env.release.ref),decision_type:decisionType,objective_code:'FIXTURE_TRANSPORT_ONLY',use_purpose:'CORN_IRRIGATION_APPLICABILITY',use_class:'ADVISORY',decision_authority_mode:'RUNTIME_ONLY',decision_horizon:{duration:'P12D'},decision_deadline:'2026-08-21T00:00:00Z',crop_action_bindings:basis.intent.crop_codes.map(crop_code=>({crop_code,action_code:crop_code})),datum_bindings:[{document_id:'fixture-doc',revision:1,row_number:2,mapping_ref:'TEST_ONLY:soil-report-mapping',semantic_id:'fixture.soil.ph',geometry_ref:'fixture-sample-point',sample_day_start:'2026-08-19T00:00:00Z',sample_day_end:'2026-08-19T23:59:59.999Z',reference_connection_id:'TEST_ONLY:confirmed-soil-context'}]});
+const request={basis_sha256:digest(basis),basis,attempt_id:'geox-native-fixture',evaluation_time:climate?climate.acquired_at:'2026-08-20T10:00:00.000Z'};
+const plan=prepareNativeReviewPlanV1(request,{basis_sha256:request.basis_sha256,target_binding_ref:'TEST_ONLY:target',decision_mapping_ref:'TEST_ONLY:decision',target_ref:target,deployment_ref:toWireRef(deployment.ref),runtime_profile_ref:toWireRef(env.profile.ref),knowledge_release_ref:toWireRef(env.release.ref),decision_type:decisionType,objective_code:'FIXTURE_TRANSPORT_ONLY',use_purpose:'CORN_IRRIGATION_APPLICABILITY',use_class:'ADVISORY',decision_authority_mode:'RUNTIME_ONLY',decision_horizon:{duration:'P12D'},decision_deadline:climate?'2030-01-01T00:00:00Z':'2026-08-21T00:00:00Z',crop_action_bindings:basis.intent.crop_codes.map(crop_code=>({crop_code,action_code:crop_code})),datum_bindings:[{document_id:'fixture-doc',revision:1,row_number:2,mapping_ref:'TEST_ONLY:soil-report-mapping',semantic_id:'fixture.soil.ph',geometry_ref:'fixture-sample-point',sample_day_start:'2026-08-19T00:00:00Z',sample_day_end:'2026-08-19T23:59:59.999Z',reference_connection_id:'TEST_ONLY:confirmed-soil-context'}],...(climate?{knmi_daily_temperature:climate}:{})});
 const scope={organizationId:actor.organizationId,tenantId:actor.tenantId,resourceType:'DECISION_PROBLEM'};
 const assignment=publishRoleAssignment({ledger:env.ledger,logicalId:'role.geox-p6-fixture-problem',version:'1',principal:actor,role:'TEST_ONLY_DECISION_PROBLEM_CREATOR',roleDefinitionVersion:'1',permissions:[PERMISSIONS.DECISION_PROBLEM_CREATE],scope,audit:audit(actor,'geox-fixture-problem-role')});
 const decision=authorizeDecisionProblemCreation({principal:actor,roleAssignments:[assignment],authorizationScope:{...scope,resourceId:plan.problem.logical_id}});
@@ -46,16 +47,20 @@ assert.equal(decision.allowed,true);
 const problemAuth=recordAuthorizationDecision({ledger:env.ledger,decision,audit:audit(actor,'geox-fixture-problem-auth')}).ref;
 const emptyBasis={...basis,documents:[]};
 const emptyRequest={...request,basis:emptyBasis,basis_sha256:digest(emptyBasis),attempt_id:'geox-native-empty-fixture'};
-const emptyPlan=prepareNativeReviewPlanV1(emptyRequest,{basis_sha256:emptyRequest.basis_sha256,target_binding_ref:'TEST_ONLY:target',decision_mapping_ref:'TEST_ONLY:decision',target_ref:target,deployment_ref:toWireRef(deployment.ref),runtime_profile_ref:toWireRef(env.profile.ref),knowledge_release_ref:toWireRef(env.release.ref),decision_type:decisionType,objective_code:'FIXTURE_TRANSPORT_ONLY',use_purpose:'CORN_IRRIGATION_APPLICABILITY',use_class:'ADVISORY',decision_authority_mode:'RUNTIME_ONLY',decision_horizon:{duration:'P12D'},decision_deadline:'2026-08-21T00:00:00Z',crop_action_bindings:basis.intent.crop_codes.map(crop_code=>({crop_code,action_code:crop_code})),datum_bindings:[]});
+const emptyPlan=prepareNativeReviewPlanV1(emptyRequest,{basis_sha256:emptyRequest.basis_sha256,target_binding_ref:'TEST_ONLY:target',decision_mapping_ref:'TEST_ONLY:decision',target_ref:target,deployment_ref:toWireRef(deployment.ref),runtime_profile_ref:toWireRef(env.profile.ref),knowledge_release_ref:toWireRef(env.release.ref),decision_type:decisionType,objective_code:'FIXTURE_TRANSPORT_ONLY',use_purpose:'CORN_IRRIGATION_APPLICABILITY',use_class:'ADVISORY',decision_authority_mode:'RUNTIME_ONLY',decision_horizon:{duration:'P12D'},decision_deadline:climate?'2030-01-01T00:00:00Z':'2026-08-21T00:00:00Z',crop_action_bindings:basis.intent.crop_codes.map(crop_code=>({crop_code,action_code:crop_code})),datum_bindings:[]});
 const emptyDecision=authorizeDecisionProblemCreation({principal:actor,roleAssignments:[assignment],authorizationScope:{...scope,resourceId:emptyPlan.problem.logical_id}});
 assert.equal(emptyDecision.allowed,true);
 const emptyProblemAuth=recordAuthorizationDecision({ledger:env.ledger,decision:emptyDecision,audit:audit(actor,'geox-fixture-empty-problem-auth')}).ref;
-const datumAuth=writeAuthorization(env.ledger,plan.datums[0].logical_id,'CONTEXT_DATUM',actor).recorded.ref;
-const referenceAuth=writeAuthorization(env.ledger,plan.reference_bindings[0].reference.logical_id,'AUTHORIZED_CONTEXT_REFERENCE',actor).recorded.ref;
-const resolutionAuth=writeAuthorization(env.ledger,plan.attempt_id+':resolution-'+digest(plan.datums[0].logical_id).slice(0,32),'RESOLVED_CONTEXT_DATUM_RECEIPT',actor).recorded.ref;
+const contextAuths=new Map();
+for(const d of plan.datums)contextAuths.set(d.logical_id,writeAuthorization(env.ledger,d.logical_id,'CONTEXT_DATUM',actor).recorded.ref);
+for(const b of plan.reference_bindings){
+ contextAuths.set(b.reference.logical_id,writeAuthorization(env.ledger,b.reference.logical_id,'AUTHORIZED_CONTEXT_REFERENCE',actor).recorded.ref);
+ const id=plan.attempt_id+':resolution-'+digest(b.datum_id).slice(0,32);
+ contextAuths.set(id,writeAuthorization(env.ledger,id,'RESOLVED_CONTEXT_DATUM_RECEIPT',actor).recorded.ref);
+}
 const manifestAuth=writeAuthorization(env.ledger,plan.attempt_id+':manifest','CONTEXT_MANIFEST',actor).recorded.ref;
 const retrievalAuth=createRuntimeReadAuthorization(env,deployment.ref.logicalId,{deployment:deployment.semanticPayload}).recorded.ref;
-const auths={createDecisionProblem:problemAuth,createContextDatum:datumAuth,createAuthorizedContextReference:referenceAuth,resolveContextReference:resolutionAuth,createContextManifest:manifestAuth,executeKnowledgeRetrieval:retrievalAuth,createApplicabilityAssessment:retrievalAuth};
+const auths={createDecisionProblem:problemAuth,createContextManifest:manifestAuth,executeKnowledgeRetrieval:retrievalAuth,createApplicabilityAssessment:retrievalAuth};
 const tokenMap={'fixture-context-only':wirePrincipal(actor),'fixture-runtime-only':wirePrincipal(runtimeActor)};
 const tenant={issuer:'fixture-directory',id:'fixture-tenant',version:'1'},membership={...tenant,id:'fixture-member'};
 const issued=new WeakSet();
@@ -76,7 +81,7 @@ try{
  const events=[],httpStatuses=[];
  const consumer=createAdrReviewConsumerV1({baseUrl:'https://adr.fixture.invalid/',authority,async resolveBinding({manager:a,operation,request_sha256,request}){
   const isRuntime=operation==='executeKnowledgeRetrieval'||operation==='createApplicabilityAssessment';
-  return {request_sha256,authority_scope:{actor_id:a.actor_id,tenant_id:a.tenant_id,project_id:a.project_id,group_id:a.group_id,field_id:a.field_id,mapping_version:a.mapping_version,credential_ref:a.credential_ref},principal:wirePrincipal(isRuntime?runtimeActor:actor),authorization_ref:toWireRef(operation==='createDecisionProblem'&&request.logical_id===emptyPlan.problem.logical_id?emptyProblemAuth:auths[operation]),credential_ref:isRuntime?'fixture-runtime-only':'fixture-context-only',valid_until_ms:a.valid_until_ms};
+  return {request_sha256,authority_scope:{actor_id:a.actor_id,tenant_id:a.tenant_id,project_id:a.project_id,group_id:a.group_id,field_id:a.field_id,mapping_version:a.mapping_version,credential_ref:a.credential_ref},principal:wirePrincipal(isRuntime?runtimeActor:actor),authorization_ref:toWireRef(operation==='createDecisionProblem'&&request.logical_id===emptyPlan.problem.logical_id?emptyProblemAuth:(contextAuths.get(request.logical_id)??auths[operation])),credential_ref:isRuntime?'fixture-runtime-only':'fixture-context-only',valid_until_ms:a.valid_until_ms};
  },async getCredential(ref){assert.ok(Object.hasOwn(tokenMap,ref));return ref;},async transport(url,init){
   // Only the fixture transport converts the pinned dummy HTTPS origin to the
   // native host's loopback address. Production Consumer keeps default TLS.
@@ -90,11 +95,12 @@ try{
  assert.equal(end.details.action_authority,false);assert.ok(end.details.assessment_refs.length>0);
  assert.ok(httpStatuses.length>=5&&httpStatuses.every(s=>s===201));
  const receipts=events.filter(x=>x.event==='WRITE_RECEIPT');assert.equal(receipts.length,httpStatuses.length);
- const datum=receipts.find(x=>x.details.operation==='createContextDatum').details.receipt.resource;assert.equal(datum.epistemic_class,'ASSERTION');assert.equal(datum.provenance_class,'USER');assert.equal(datum.spatial_support.type,'POINT');assert.equal(datum.uncertainty.type,'UNKNOWN');
- const resolved=receipts.find(x=>x.details.operation==='resolveContextReference').details.receipt;
- assert.equal(resolved.resource.replay_class,'EXACT');
+ const datum=receipts.find(x=>x.details.operation==='createContextDatum'&&x.details.receipt.resource.source.provider_id==='GEOX_MANAGER_SOIL_DOCUMENT').details.receipt.resource;assert.equal(datum.epistemic_class,'ASSERTION');assert.equal(datum.provenance_class,'USER');assert.equal(datum.spatial_support.type,'POINT');assert.equal(datum.uncertainty.type,'UNKNOWN');
+ const resolved=receipts.filter(x=>x.details.operation==='resolveContextReference').map(x=>x.details.receipt);
+ assert.ok(resolved.every(x=>x.resource.replay_class==='EXACT'));
  const manifest=receipts.find(x=>x.details.operation==='createContextManifest').details.receipt.resource;
- assert.deepEqual(manifest.resolved_reference_receipts,[{receipt_id:resolved.ref.logical_id,semantic_hash:resolved.ref.semantic_hash}]);
+ assert.deepEqual([...manifest.resolved_reference_receipts].sort((a,b)=>a.receipt_id.localeCompare(b.receipt_id)),resolved.map(x=>({receipt_id:x.ref.logical_id,semantic_hash:x.ref.semantic_hash})).sort((a,b)=>a.receipt_id.localeCompare(b.receipt_id)));
+ if(climate){const obs=receipts.find(x=>x.details.operation==='createContextDatum'&&x.details.receipt.resource.source.provider_id==='KNMI_DAILY_STATION').details.receipt;assert.equal(obs.resource.epistemic_class,'OBSERVATION');assert.equal(obs.resource.spatial_support.geometry_ref,'knmi:station:260');assert.equal(obs.resource.uncertainty.type,'UNKNOWN');assert.equal(resolved.length,2);console.log('PASS T10_ACTUAL_KNMI_STATION_A02_A03_A04_TEST_ONLY',JSON.stringify({datum_ref:obs.ref,source:obs.resource.source,interval:obs.resource.effective_interval,value:obs.resource.value,unit:obs.resource.unit,station_transfer:'NOT_ESTABLISHED'}));}
  console.log('PASS T10_NATIVE_A02_A03_A04_CONFIRMED_ROW_EXACT_SNAPSHOT_TEST_ONLY');
  const final=receipts.filter(x=>x.details.operation==='createApplicabilityAssessment');assert.ok(final.every(x=>x.details.receipt.resource.authority_class==='SOURCE_TARGET_TRANSPORT_AUTHORITY'));
  assert.ok(final.every(x=>!['DIRECTLY_APPLICABLE','APPLICABLE_WITH_GOVERNED_TRANSFORM'].includes(x.details.receipt.resource.transport_status)),'fixture missing crop context must not become direct applicability');

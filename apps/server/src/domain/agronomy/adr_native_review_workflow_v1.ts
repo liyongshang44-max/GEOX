@@ -1,7 +1,7 @@
 // P6-C3/P3P: product orchestration of the exact native ADR P02 chain.
 // No local scientific evaluator, role issuer, deployment creator or result promotion.
 import type {ManagerAuthorityV1} from '../../auth/manager_authority_v1.js';
-import {digest,stable} from '../field/soil_csv_p2_v1.js';
+import {digest,stable,sha256} from '../field/soil_csv_p2_v1.js';
 import {createAdrReviewConsumerV1,AdrReviewConsumerErrorV1,type AdrRefV1,type AdrWriteReceiptV1,type AdrReviewOperationV1,type AdrWriteInputV1,type AdrWriteRequirementsV1} from './adr_review_consumer_v1.js';
 type Obj=Record<string,any>;
 const object=(x:unknown):x is Obj=>!!x&&typeof x==='object'&&!Array.isArray(x);
@@ -45,7 +45,7 @@ function decimal(n:number):string{
 }
 export function prepareNativeReviewPlanV1(req:NativeReviewPlanRequestV1,raw:unknown):NativeReviewPlanV1{
  insist(object(raw),'ADR_FORMAL_PLAN_REQUIRED');const p=structuredClone(raw);
- insist(exact(p,['basis_sha256','target_binding_ref','decision_mapping_ref','target_ref','deployment_ref','runtime_profile_ref','knowledge_release_ref','decision_type','objective_code','use_purpose','use_class','decision_authority_mode','decision_horizon','decision_deadline','crop_action_bindings','datum_bindings'])&&p.basis_sha256===req.basis_sha256&&text(p.target_binding_ref)&&text(p.decision_mapping_ref),'ADR_FORMAL_PLAN_BASIS_MISMATCH');
+ insist(exact(p,['basis_sha256','target_binding_ref','decision_mapping_ref','target_ref','deployment_ref','runtime_profile_ref','knowledge_release_ref','decision_type','objective_code','use_purpose','use_class','decision_authority_mode','decision_horizon','decision_deadline','crop_action_bindings','datum_bindings',...(Object.hasOwn(p,'knmi_daily_temperature')?['knmi_daily_temperature']:[])])&&p.basis_sha256===req.basis_sha256&&text(p.target_binding_ref)&&text(p.decision_mapping_ref),'ADR_FORMAL_PLAN_BASIS_MISMATCH');
  const t=p.target_ref;
  insist(object(t)&&Object.keys(t).every(k=>targetKeys.includes(k))&&Object.values(t).every(text)&&text(t.organization_id)&&text(t.tenant_id)&&text(t.field_id),'ADR_TARGET_CORRESPONDENCE_REQUIRED');
  insist(ref(p.deployment_ref,'Deployment')&&ref(p.runtime_profile_ref,'RuntimeProfile')&&ref(p.knowledge_release_ref,'KnowledgeRelease'),'ADR_RELEASE_DEPLOYMENT_REQUIRED');
@@ -94,6 +94,32 @@ export function prepareNativeReviewPlanV1(req:NativeReviewPlanRequestV1,raw:unkn
    reference_bindings.push({datum_id:datum.logical_id,reference,provider_response_base64});
   }
   mapping_refs.push(m.mapping_ref);
+ }
+ // Bounded KNMI station observation, supplied only by the existing trusted plan resolver.
+ // Station measurements are not field measurements or scientific qualification.
+ if(Object.hasOwn(p,'knmi_daily_temperature')){
+  const w=p.knmi_daily_temperature;
+  insist(rows.size>0&&exact(w,['station_id','day','acquired_at','original_base64','mapping_ref','reference_connection_id'])&&w.station_id==='260'&&text(w.mapping_ref)&&text(w.reference_connection_id),'ADR_KNMI_CONTEXT_BINDING_INVALID');
+  insist(typeof w.day==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(w.day)&&Number.isFinite(Date.parse(w.day))&&new Date(w.day).toISOString().slice(0,10)===w.day&&instant(w.acquired_at),'ADR_KNMI_CONTEXT_DATE_INVALID');
+  const start=w.day+'T00:00:00.000Z',end=w.day+'T23:59:59.999Z',available=canonicalInstant(w.acquired_at);
+  insist(Date.parse(end)<Date.parse(available)&&Date.parse(available)<=Date.parse(req.evaluation_time),'ADR_KNMI_CONTEXT_CHRONOLOGY_INVALID');
+  insist(typeof w.original_base64==='string'&&w.original_base64.length<=87400,'ADR_KNMI_CONTEXT_BYTES_INVALID');
+  const bytes=Buffer.from(w.original_base64,'base64');
+  insist(bytes.length>0&&bytes.length<=65536&&bytes.toString('base64')===w.original_base64,'ADR_KNMI_CONTEXT_BYTES_INVALID');
+  let csv:string;
+  try{csv=new TextDecoder('utf-8',{fatal:true}).decode(bytes);}catch{throw new AdrReviewConsumerErrorV1('ADR_KNMI_CONTEXT_ENCODING_INVALID');}
+  const lines=csv.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
+  const isHeader=(x:string)=>x.replace(/^#\s*/,'').split(',').map(s=>s.trim()).join(',')==='STN,YYYYMMDD,TG';
+  const data=lines.filter(x=>!x.startsWith('#')&&!isHeader(x));
+  insist(lines.some(isHeader)&&data.length===1,'ADR_KNMI_CONTEXT_HEADER_OR_ROW_COUNT_INVALID');
+  const row=data[0].split(',').map(s=>s.trim());
+  insist(row.length===3&&row[0]===w.station_id&&row[1]===w.day.replace(/-/g,'')&&/^-?\d{1,3}$/.test(row[2])&&Number(row[2])>=-500&&Number(row[2])<=600,'ADR_KNMI_CONTEXT_VALUE_INVALID');
+  const provider='KNMI_DAILY_STATION',locator='https://www.daggegevens.knmi.nl/klimatologie/daggegevens?stns=260&vars=TG&start='+row[1]+'&end='+row[1];
+  const semantic='weather.station.daily_mean_air_temperature',contentHash='sha256:'+sha256(bytes);
+  const suffix=digest({station:w.station_id,day:w.day}).slice(0,32);
+  const datum=input(req.attempt_id,'knmi-datum-'+suffix,{contract_version:'adr.context-datum.v1',semantic_id:semantic,value:{type:'DECIMAL',decimal:decimal(Number(row[2])/10)},unit:'degC',epistemic_class:'OBSERVATION',provenance_class:'EXTERNAL_PROVIDER',effective_interval:{start,end},available_at:available,spatial_support:{type:'POINT',geometry_ref:'knmi:station:260'},vertical_support:null,temporal_support:{type:'DAY'},uncertainty:{type:'UNKNOWN',reason_code:'STATION_TO_FIELD_TRANSFER_NOT_ESTABLISHED'},source:{provider_id:provider,source_ref:locator,content_hash:contentHash}});
+  const reference=input(req.attempt_id,'knmi-reference-'+suffix,{contract_version:'adr.authorized-context-reference.v1',semantic_id:semantic,value_mode:'AUTHORIZED_REFERENCE',reference:{provider_id:provider,locator,addressing_mode:'MUTABLE_LOCATOR'},authorization_context:{connection_id:w.reference_connection_id,principal_scope:{organization_id:t.organization_id,tenant_id:t.tenant_id,field_ids:[t.field_id]}}});
+  datums.push(datum);reference_bindings.push({datum_id:datum.logical_id,reference,provider_response_base64:w.original_base64});mapping_refs.push(w.mapping_ref);
  }
  datums.sort((a,b)=>a.logical_id.localeCompare(b.logical_id));
  const problem=input(req.attempt_id,'problem',{
