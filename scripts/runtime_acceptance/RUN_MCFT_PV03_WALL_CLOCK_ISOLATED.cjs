@@ -146,6 +146,13 @@ async function main(){
     const p=spawn(process.execPath,["--import","tsx",path.join(__dirname,"RUN_MCFT_PV03_WALL_CLOCK_TEST.ts"),mode],{cwd:root,env:runtimeEnv,stdio:"inherit",windowsHide:true});
     p.once("error",reject);p.once("close",code=>code===0?resolve():reject(Error("PV03_NATIVE_RUNNER_EXIT:"+code)));
   });
+  // Capture the entire retained service log stream, not merely its tail.
+  // All application secrets here are newly generated isolated fixture values.
+  let serviceLog=dc(["logs","--no-color","postgres","mqtt","server","telemetry-ingest"],{timeout:120000});
+  for(const v of secrets)serviceLog=serviceLog.split(v).join("[REDACTED_TEST_SECRET]");
+  for(const t of fixture.tokens)if(t.token)serviceLog=serviceLog.split(t.token).join("[REDACTED_TEST_TOKEN]");
+  serviceLog=serviceLog.replace(/p1_smoke_secret_[A-Za-z0-9_-]+/g,"[REDACTED_TEST_DEVICE_SECRET]");
+  fs.writeFileSync(path.join(out,"services-complete.log"),serviceLog);
   const final=JSON.parse(fs.readFileSync(path.join(out,"final.json"),"utf8"));
   assert.equal(final.status,mode==="--smoke"?"PASS_PV03_ISOLATED_WALL_CLOCK_RUNNER_STARTUP_SMOKE_TEST_ONLY":"PASS_PV03_WALL_CLOCK_24H_NATIVE_RUNTIME_TEST_ONLY");
   log({status:"PV03_LAUNCHER_COMPLETE",project,mode,sourceHead,receipt:final.status,output:out});

@@ -128,7 +128,10 @@ async function main(){
     const publish=async(logical:string,index:number)=>{
       const ts=Date.now();assert.ok(ts>Date.parse(add(logical,-1))&&ts<Date.parse(logical),"PV03_WALL_OBSERVATION_WINDOW_MISSED");
       const raw="tel_"+sha([scope.tenant_id,device,"soil_moisture",ts].join("|"));
-      await new Promise<void>((resolve,reject)=>broker.publish("telemetry/"+scope.tenant_id+"/"+device,JSON.stringify({metric:"soil_moisture",value:25+index%5,unit:"%VWC",ts_ms:ts,credential:fixture.secret}),{qos:1},e=>e?reject(e):resolve()));
+      await new Promise<void>((resolve,reject)=>{
+        const timeout=setTimeout(()=>reject(Error("PV03_WALL_MQTT_PUBLISH_TIMEOUT_NO_ADVANCE")),10000);
+        broker.publish("telemetry/"+scope.tenant_id+"/"+device,JSON.stringify({metric:"soil_moisture",value:25+index%5,unit:"%VWC",ts_ms:ts,credential:fixture.secret}),{qos:1},e=>{clearTimeout(timeout);e?reject(e):resolve()});
+      });
       for(let i=0;i<100;i++){
         const r=await pool.query("SELECT o.fact_id,o.record_json#>>'{payload,contract,ingested_at}' AS ingested_at FROM public.facts o WHERE o.record_json->>'type'='device_observation_v1' AND o.record_json#>>'{payload,source_fact_id}'=$1",[raw]);
         if(r.rowCount===1){assert.ok(Date.parse(r.rows[0].ingested_at)<=Date.parse(logical));return {raw_fact_ref:raw,observation_ref:r.rows[0].fact_id,observed_at:iso(ts),ingested_at:r.rows[0].ingested_at}}

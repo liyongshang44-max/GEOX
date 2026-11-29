@@ -175,12 +175,14 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     const s=result.body.stations.find(s=>s.station_id==='323');assert.equal(s.years.find(y=>y.year==='2016').observed_air_frost_days,null);
     return result.body;
    };
-   const first=await show();await page.getByRole('button',{name:'退出登录'}).click();
+   const first=await show();if(joint.twin)await joint.twin.beforeRestart(page);await page.getByRole('button',{name:'退出登录'}).click();
    if(joint.realGateway){await page.waitForURL(origin+'/auth/logged-out');await page.goto(origin+'/manager');}
    await page.getByRole('link',{name:'经理登录'}).waitFor();assert.equal((await read(climatePath)).status,401);
+   if(joint.restartIdentity)await joint.restartIdentity();
    await page.reload();await open();await page.getByRole('button',{name:'读取历史问题'}).click();await selectReview();
-   assert.deepEqual(await show(),first);
-   console.log('PASS T10_MANAGER_CLIMATE_BROWSER_NO_SOIL_FRESH_SESSION_TEST_ONLY');
+   assert.deepEqual(await show(),first);if(joint.twin)await joint.twin.afterRestart(page);
+   if(joint.restartIdentity)console.log('PASS T10_REAL_KEYCLOAK_PROCESS_RESTART_HISTORY_READBACK_TEST_ONLY');
+   console.log(joint.realGateway?'PASS T10_REAL_MANAGER_CLIMATE_BROWSER_NO_SOIL_FRESH_SESSION_TEST_ONLY':'PASS T10_MANAGER_CLIMATE_BROWSER_NO_SOIL_FRESH_SESSION_TEST_ONLY');
    return first;
   }
   const firstSession=await page.evaluate(()=>fetch('/api/session').then(r=>r.json()));

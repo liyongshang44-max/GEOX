@@ -85,6 +85,22 @@ export async function composeCustomerNativeRuntimeV1(input:Inputs){
   return {...result,composition_hash:semanticHashV1(result)};
 }
 
+// PV03 scientific research path: bind native context before computing. This is
+// deliberately NOT the PV02 persistence writer or a production state promotion.
+import { bindPv03ScientificContextV1 } from "./customer_native_parameter_source_resolver_v1.js";
+import { executePv03ResearchScenariosV1 } from "../../domain/twin_runtime/pure_72h_forecast_math_v1.js";
+export async function composePv03ScientificResearchScenariosV1(input:Parameters<typeof executePv03ResearchScenariosV1>[0]&{
+  pool:Pool;bindings:readonly CustomerSoilMeasurementBindingV1[];
+}){
+  const bound=await bindPv03ScientificContextV1({pool:input.pool,scientific_config:input.scientific_config,bindings:input.bindings});
+  if(!bound.context_bound||bound.compiled.status!=="RESEARCH_CALCULATION_CANDIDATE")
+    return {status:"HOLD_SCIENTIFIC_RESEARCH_INPUT" as const,context:bound,scenario_set:null,test_only:true as const,production_eligible:false as const};
+  const scenario_set=executePv03ResearchScenariosV1({scientific_config:bound.compiled.config,initial:input.initial,forcing:input.forcing,alternatives:input.alternatives});
+  return {status:"NATIVE_CONTEXT_BOUND_RESEARCH_SCENARIOS_TEST_ONLY" as const,context:bound,scenario_set,
+    context_hash:semanticHashV1(bound.native_context),test_only:true as const,production_eligible:false as const,
+    formal_eligible:false as const,operational_prediction_authorized:false as const};
+}
+
 // PV03 bounded, isolated TEST_ONLY continuous runtime. No caller/production route.
 import { PostgresFieldTwinSnapshotRepositoryV1 } from "../../repositories/field_twin_read_model/postgres_field_twin_snapshot_repository_v1.js";
 import { readCustomerNativeRuntimeSnapshotV1 } from "../../repositories/field_twin_read_model/postgres_customer_native_runtime_read_repository_v1.js";

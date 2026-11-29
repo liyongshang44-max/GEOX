@@ -187,3 +187,87 @@ export async function resolveCustomerNativeParameterSourcesV1(input:{
     };
   });
 }
+
+// PV03 context binding uses the existing visibility-safe field/crop/soil/device resolver.
+// It verifies context identity, NOT that an external source artifact or a parameter value is authoritative.
+import { compilePv03ScientificConfigV1,type Pv03ScientificConfigV1,type Pv03ParameterKeyV1 } from "../../domain/twin_runtime/customer_scalar_runtime_config_v1.js";
+import { semanticHashV1 } from "../../domain/twin_runtime/canonical_identity_v1.js";
+export async function bindPv03ScientificContextV1(input:{
+  pool:Pool; scientific_config:Pv03ScientificConfigV1; bindings:readonly CustomerSoilMeasurementBindingV1[];
+}){
+  const compiled=compilePv03ScientificConfigV1(input.scientific_config),c=compiled.config;
+  const native=await resolveCustomerNativeParameterSourcesV1({pool:input.pool,scope:c.scope,logical_time:c.logical_time,bindings:input.bindings});
+  const reasons:string[]=[];
+  if(native.field.status!=="EXACT"||native.field.field_id!==c.context_refs.field_ref)reasons.push("FIELD_CONTEXT_NOT_EXACT");
+  if(native.crop_context.status!=="EXACT"||native.crop_context.source_fact_ref!==c.context_refs.crop_context_ref||
+     native.crop_context.crop_stage!==c.crop_stage_code)reasons.push("CROP_CONTEXT_NOT_EXACT");
+  const soilRefs=new Set(native.soil_hydraulic_profiles.records.filter(r=>r.source_fact_status==="EXACT"&&!r.validation_errors.length&&
+    r.updated_at!==null&&r.updated_at<=c.logical_time).map(r=>r.source_fact_ref));
+  if(!c.context_refs.soil_profile_refs.length||new Set(c.context_refs.soil_profile_refs).size!==c.context_refs.soil_profile_refs.length||
+     c.context_refs.soil_profile_refs.some(ref=>!soilRefs.has(ref)))reasons.push("SOIL_CONTEXT_NOT_EXACT");
+  if(c.context_refs.device_binding_refs.length&&(c.context_refs.device_binding_refs.length!==1||
+     native.device_binding.status!=="EXACT_FIELD_BINDING"||native.device_binding.binding_id!==c.context_refs.device_binding_refs[0]||
+     native.blocking_reasons.includes("DEVICE_BINDING_NOT_EFFECTIVE_AT_LOGICAL_TIME")))
+    reasons.push("DEVICE_CONTEXT_NOT_EXACT");
+  // A matching context reference does not authenticate a candidate parameter.
+  // For the existing native fact references, independently read their actual
+  // visible content, bind the canonical-record digest, and check the only
+  // available numeric field (layer theta_s). Never infer root-zone support.
+  // External sources remain unverified; no arbitrary source fetch or registry.
+  const exactNativeRefs=new Set<string>([...c.context_refs.soil_profile_refs,c.context_refs.crop_context_ref]);
+  const nativeCandidates=(Object.entries(c.parameters) as [Pv03ParameterKeyV1,Pv03ScientificConfigV1["parameters"][Pv03ParameterKeyV1]][])
+    .filter(([,p])=>p.status==="CANDIDATE"&&exactNativeRefs.has(p.source.source_ref));
+  const nativeSourceChecks=await new PostgresFieldTwinSnapshotRepositoryV1(input.pool).withReadOnlyRequestSnapshot(c.scope,async context=>{
+    const refs=[...new Set(nativeCandidates.flatMap(([,p])=>p.status==="CANDIDATE"?[p.source.source_ref]:[]))];
+    const rows=refs.length?await context.client.query<SourceFact>(
+      `SELECT f.fact_id,f.occurred_at,f.record_json FROM public.facts f
+        JOIN public.twin_fact_visibility_index_v1 v ON v.fact_id=f.fact_id
+        WHERE v.visibility_epoch_id=$1 AND pg_catalog.pg_visible_in_snapshot(v.visibility_anchor_xid8,$2::pg_snapshot)
+          AND f.fact_id=ANY($3::text[]) AND f.occurred_at<=$4::timestamptz
+          AND f.record_json#>>'{payload,tenant_id}'=$5 AND f.record_json#>>'{payload,project_id}'=$6
+          AND f.record_json#>>'{payload,group_id}'=$7 AND f.record_json#>>'{payload,field_id}'=$8
+          AND ((f.record_json->>'type'='crop_context_v1' AND f.record_json#>>'{payload,season_id}'=$9)
+            OR (f.record_json->>'type'='soil_hydraulic_profile_v1' AND f.record_json#>>'{payload,zone_id}'=$10))`,
+      [context.canonical_visibility_snapshot.database_visibility_epoch_id,context.canonical_visibility_snapshot.pg_snapshot_token,refs,c.logical_time,
+       c.scope.tenant_id,c.scope.project_id,c.scope.group_id,c.scope.field_id,c.scope.season_id,c.scope.zone_id]
+    ):{rows:[] as SourceFact[]};
+    return nativeCandidates.map(([key,p])=>{
+      if(p.status!=="CANDIDATE")throw Error("PV03_NATIVE_SOURCE_CANDIDATE_REQUIRED");
+      const ref=p.source.source_ref,found=rows.rows.filter(r=>r.fact_id===ref);
+      const row=found.length===1?found[0]:null,record=parseRecord(row?.record_json),payload=parsePayload(row?.record_json);
+      const expectedType=ref===c.context_refs.crop_context_ref?"crop_context_v1":"soil_hydraulic_profile_v1";
+      const scoped=Boolean(payload&&record?.type===expectedType&&
+        (["tenant_id","project_id","group_id","field_id"] as const).every(k=>payload[k]===c.scope[k])&&
+        (expectedType==="crop_context_v1"?payload.season_id===c.scope.season_id:payload.zone_id===c.scope.zone_id));
+      const observedDigest=scoped&&record?semanticHashV1(record):null;
+      const baseCheck={parameter:key,source_ref:ref,digest_basis:"CANONICAL_NATIVE_FACT_RECORD_JSON_V1",
+        declared_sha256:p.source.source_sha256,observed_sha256:observedDigest,
+        source_occurred_at:scoped&&row?iso(row.occurred_at):null,source_availability_verified:false as const,
+        root_zone_support_verified:false as const,scientific_authority_verified:false as const};
+      if(!scoped||!observedDigest)return {...baseCheck,status:"NATIVE_SOURCE_NOT_VISIBLE_OR_SCOPE_MISMATCH"};
+      if(observedDigest!==p.source.source_sha256)return {...baseCheck,status:"NATIVE_SOURCE_DIGEST_MISMATCH"};
+      if(!baseCheck.source_occurred_at||p.source.available_at<baseCheck.source_occurred_at)
+        return {...baseCheck,status:"NATIVE_SOURCE_CLAIMED_AVAILABLE_BEFORE_FACT"};
+      // The current soil profile has theta_s at a layer depth, but not an
+      // interval supporting a root-zone aggregate. The other requested
+      // parameter values are not supplied by these native context facts.
+      if(key!=="saturation_fraction"||expectedType!=="soil_hydraulic_profile_v1"||typeof payload?.theta_s!=="number")
+        return {...baseCheck,status:"NATIVE_PARAMETER_VALUE_NOT_PRESENT"};
+      if(p.source.original_unit!=="fraction"||p.source.transformation!=="IDENTITY"||
+         Number(p.source.original_value)!==payload.theta_s||Number(p.value)!==payload.theta_s)
+        return {...baseCheck,status:"NATIVE_PARAMETER_VALUE_MISMATCH"};
+      if(p.mapping.kind!=="EXPLICIT_RESEARCH_TRANSFER")return {...baseCheck,status:"NATIVE_LAYER_DIRECT_ROOT_ZONE_SUPPORT_UNPROVEN"};
+      return {...baseCheck,status:"NATIVE_LAYER_VALUE_AND_DIGEST_MATCH_RESEARCH_TRANSFER_ONLY",
+        native_layer_depth_cm:payload.layer_depth_cm,native_theta_s:payload.theta_s};
+    });
+  });
+  for(const check of nativeSourceChecks){
+    if(check.status!=="NATIVE_LAYER_VALUE_AND_DIGEST_MATCH_RESEARCH_TRANSFER_ONLY")reasons.push(check.status+":"+check.parameter);
+  }
+  const bound=reasons.length===0;
+  return {status:bound?"NATIVE_CONTEXT_BOUND_RESEARCH_CANDIDATE":"HOLD_NATIVE_CONTEXT_UNBOUND",
+    test_only:true as const,formal_eligible:false as const,production_eligible:false as const,context_bound:bound,
+    source_verification:"DECLARED_CANDIDATE_NOT_AUTHORITY_VERIFIED" as const,compiled,native_context:native,
+    context_blockers:reasons,native_source_checks:nativeSourceChecks,external_source_authority_verified:false as const,
+    asset_authority_blockers:native.blocking_reasons,operational_prediction_authorized:false as const};
+}

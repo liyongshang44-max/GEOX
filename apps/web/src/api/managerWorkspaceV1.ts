@@ -53,6 +53,7 @@ export function managerApi(transport:ManagerTransport){
   climateContext:(id:string,r:string)=>call<ClimateContext>('GET',review(id,r)+'/climate-context'),
   scientificResult:(id:string,r:string)=>call<ScientificResult>('GET',review(id,r)+'/scientific-result'),
   observations:(id:string,cursor?:string)=>call<ObservationPage>('GET',field(id)+'/observations?limit=100'+(cursor?'&cursor='+encodeURIComponent(cursor):'')),
+  customerNativeTwin:(id:string)=>call<CustomerNativeTwin>('GET',field(id)+'/customer-native-twin'),
   historicalForecast:(id:string)=>call<HistoricalForecast>('GET',field(id)+'/historical-forecast'),
   followups:(id:string,r:string)=>call<{followups:Followup[];more_history_available:boolean}>('GET',review(id,r)+'/followups'),
   linkFollowup:(id:string,r:string,body:{followup_id:string;successor_review_id:string})=>call<unknown>('POST',review(id,r)+'/followups',body)
@@ -67,3 +68,5 @@ export function parsePolygon(text:string):Geometry {
 }
 export function documentRef(d:SoilDoc):DocumentRef{return {document_id:d.document_id,revision:d.revision,candidate_sha256:d.candidate_sha256};}
 export async function csvBase64(file:File):Promise<string>{if(!/\.csv$/i.test(file.name)||file.size===0||file.size>65536)throw Error('CSV_REQUIRED');const bytes=new Uint8Array(await file.arrayBuffer());let raw='';for(const b of bytes)raw+=String.fromCharCode(b);return btoa(raw);}
+
+export type CustomerNativeTwin={ok:true;action_authority:false;approval_ref:string;native:{schema_version:'mcft_customer_native_runtime_read_v1';runtime_chain_id:string;test_only:true;formal_eligible:false;production_eligible:false;state_record:{object_ref:string;object_hash:string;source_fact_ref:string};forecast_record:{object_ref:string;object_hash:string;source_fact_ref:string};state:unknown;selected_evidence_refs:unknown;parameter_source_resolution:unknown;customer_native_content_hash:string;forecast:{points:({horizon_hour:number;target_time:string}&Record<string,string|number|null>)[]}&Record<string,unknown>}};

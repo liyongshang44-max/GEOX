@@ -79,3 +79,63 @@ const receipt={status:"PASS",test_only:true,production:false,model:"CUSTOMER_SCA
 writeFileSync("acceptance-output/MCFT_PV02_I2_AB.json",JSON.stringify(receipt,null,2)+"\n");
 console.log(JSON.stringify({status:receipt.status,test_only:true,results:receipt.results,continuation:receipt.continuation,legacy_numerical_equivalence:true,negative_cases:5,customer_assimilation:receipt.customer_assimilation,
 forecast_summary:{predicted:{count:predicted.points.length,first:predicted.points[0],last:predicted.points[71],aggregates:predicted.aggregates,hash:predicted.forecast_hash},open_loop:{count:openLoop.points.length,first:openLoop.points[0],last:openLoop.points[71],aggregates:openLoop.aggregates,hash:openLoop.forecast_hash}},forecast_negative_cases:3}));
+
+// PV03 independent fixture: never presented as real observations or calibrated parameters.
+import { compilePv03ScientificConfigV1,PV03_PARAMETER_UNITS_V1,type Pv03ScientificConfigV1,type Pv03ScientificParameterV1,type Pv03SourceV1,type Pv03ParameterKeyV1 } from "../../apps/server/src/domain/twin_runtime/customer_scalar_runtime_config_v1.js";
+import { executePv03ResearchScenariosV1,type Pv03ResearchForcingPointV1 } from "../../apps/server/src/domain/twin_runtime/pure_72h_forecast_math_v1.js";
+const pv03Issued=end,pv03Until="2026-11-05T00:00:00.000Z",pv03Support="fixture:zone-support";
+const pv03Source=(value:string,unit:string):Pv03SourceV1=>({
+  source_class:"SENSITIVITY_ASSUMPTION",source_ref:"fixture:pv03-controlled",source_sha256:"sha256:"+"1".repeat(64),
+  available_at:pv03Issued,effective_from:start,effective_until:pv03Until,
+  spatial_support:{kind:"ZONE",ref:pv03Support},vertical_support:{kind:"INTERVAL",top_mm:"0.000000",bottom_mm:"400.000000"},
+  original_value:value,original_unit:unit,transformation:"IDENTITY",applicability_limits:["CONTROLLED_FIXTURE_NOT_FIELD_DATA"],
+});
+const pv03Values:Record<Pv03ParameterKeyV1,string>={root_depth_mm:"400.000000",field_capacity_fraction:"0.280000",wilting_point_fraction:"0.100000",
+  saturation_fraction:"0.440000",kc:"1.000000",...fcConfig.dynamics};
+const pv03Params=Object.fromEntries((Object.keys(PV03_PARAMETER_UNITS_V1) as Pv03ParameterKeyV1[]).map(k=>[k,{
+  status:"CANDIDATE",value:pv03Values[k],unit:PV03_PARAMETER_UNITS_V1[k],source:pv03Source(pv03Values[k],PV03_PARAMETER_UNITS_V1[k]),
+  mapping:{kind:"DIRECT_SUPPORT",ref:pv03Support,method:"CONTROLLED_FIXTURE"}}])) as Record<Pv03ParameterKeyV1,Pv03ScientificParameterV1>;
+const pv03Config:Pv03ScientificConfigV1={schema_version:"mcft_pv03_scientific_config_v1",test_only:true,production_eligible:false,formal_eligible:false,
+  data_mode:"CONTROLLED_FIXTURE",scope:fcConfig.scope,logical_time:pv03Issued,effective_until:pv03Until,crop_stage_code:fcConfig.crop_stage_code,
+  root_zone_support_ref:pv03Support,context_refs:{field_ref:"fixture:field",crop_context_ref:"fixture:crop",soil_profile_refs:["fixture:soil"],device_binding_refs:[]},parameters:pv03Params};
+const built=compilePv03ScientificConfigV1(pv03Config);
+assert.equal(built.status,"RESEARCH_CALCULATION_CANDIDATE");assert.deepEqual(built.math_config,validateCustomerScalarRuntimeConfigV1(fcConfig).math_config);
+const converted=structuredClone(pv03Config);const cp=converted.parameters.field_capacity_fraction;
+if(cp.status!=="CANDIDATE")throw Error("FIXTURE_INVALID");
+cp.source.original_value="28";cp.source.original_unit="percent";cp.source.transformation="PERCENT_TO_FRACTION";
+assert.equal(compilePv03ScientificConfigV1(converted).math_config?.field_capacity_storage_mm,"112.000000");
+cp.source.original_value="29";assert.throws(()=>compilePv03ScientificConfigV1(converted),/TRANSFORMED_VALUE_MISMATCH/);
+const layered=structuredClone(pv03Config),lp=layered.parameters.field_capacity_fraction;if(lp.status!=="CANDIDATE")throw Error("FIXTURE_INVALID");
+lp.source.source_class="SURVEY_PRIOR";lp.source.spatial_support={kind:"MAP_UNIT",ref:"fixture:survey"};lp.mapping={kind:"EXPLICIT_RESEARCH_TRANSFER",ref:"fixture:transfer",method:"HYPOTHETICAL_PROFILE"};
+lp.source.original_unit="layer_profile";lp.source.transformation="LAYER_DEPTH_WEIGHTED";
+lp.source.original_value=JSON.stringify([{source_ref:"fixture:layer1",top_mm:"0",bottom_mm:"200",unit:"percent",value:"24"},{source_ref:"fixture:layer2",top_mm:"200",bottom_mm:"400",unit:"percent",value:"32"}]);
+assert.equal(compilePv03ScientificConfigV1(layered).math_config?.field_capacity_storage_mm,"112.000000");
+lp.source.original_value=JSON.stringify([{source_ref:"fixture:gap",top_mm:"10",bottom_mm:"400",unit:"percent",value:"28"}]);
+assert.throws(()=>compilePv03ScientificConfigV1(layered),/LAYER_GAP/);
+const pv03Forcing: Pv03ResearchForcingPointV1[]=forcing.map(p=>({...p,weather_source:pv03Source(p.precipitation_assumption_mm,"mm"),et0_source:pv03Source(p.et0_assumption_mm,"mm")}));
+const pv03Input={scientific_config:pv03Config,initial:{scope:fcConfig.scope,logical_time:pv03Issued,storage_mm:prior.published_state.root_zone_storage_mm.mean,
+  storage_variance_mm2:prior.uncertainty_budget.next_storage_variance_mm2,source:pv03Source(prior.published_state.root_zone_storage_mm.mean,"mm")},forcing:pv03Forcing,
+  alternatives:[{scenario_id:"EARLY_15",events:[{application_time:pv03Issued,effective_irrigation_mm:"15.000000",assumption_ref:"fixture:early"}]},
+    {scenario_id:"LATE_25",events:[{application_time:forcing[23].interval_start,effective_irrigation_mm:"25.000000",assumption_ref:"fixture:late"}]}]};
+const pv03=executePv03ResearchScenariosV1(pv03Input);
+assert.equal(pv03.options.length,3);assert.deepEqual(pv03.options[0].points,openLoop.points);
+assert.deepEqual(pv03.options[0].pointTraces,openLoop.point_traces);assert.deepEqual(pv03.options[0].aggregates,openLoop.aggregates);
+assert.equal(pv03.options[1].points[0].assumed_irrigation_mm,"15.000000");assert.equal(pv03.options[2].points[23].assumed_irrigation_mm,"25.000000");
+assert.deepEqual(pv03.options[2].points.slice(0,23),pv03.options[0].points.slice(0,23));
+for(const o of pv03.options){assert.equal(o.points.length,72);assert.equal(o.pointTraces.length,72);assert.ok(o.points.every(p=>p.mass_balance_error_mm==="0.000000"));}
+assert.equal(pv03.action_authorized,false);assert.deepEqual(pv03,executePv03ResearchScenariosV1(pv03Input));
+const unknownConfig=structuredClone(pv03Config);unknownConfig.parameters.kc={status:"UNKNOWN",unit:"fraction",value:null,reason:"NO_SOURCE"};
+assert.equal(compilePv03ScientificConfigV1(unknownConfig).status,"HOLD_UNKNOWN_PARAMETER");
+assert.throws(()=>executePv03ResearchScenariosV1({...pv03Input,scientific_config:unknownConfig}),/CONFIG_INCOMPLETE/);
+assert.throws(()=>compilePv03ScientificConfigV1({...pv03Config,data_mode:"RESEARCH_SOURCE_CANDIDATE"}),/FIXTURE_FORBIDDEN/);
+const futureConfig=structuredClone(pv03Config);const future= futureConfig.parameters.kc;if(future.status!=="CANDIDATE")throw Error("FIXTURE_INVALID");future.source.available_at="2026-11-01T02:00:00.000Z";
+assert.throws(()=>compilePv03ScientificConfigV1(futureConfig),/SOURCE_TIME_NOT_APPLICABLE/);
+const pointConfig=structuredClone(pv03Config);const pointParam=pointConfig.parameters.field_capacity_fraction;if(pointParam.status!=="CANDIDATE")throw Error("FIXTURE_INVALID");pointParam.source.spatial_support.kind="POINT";
+assert.throws(()=>compilePv03ScientificConfigV1(pointConfig),/DIRECT_SUPPORT_MISMATCH/);
+assert.throws(()=>executePv03ResearchScenariosV1({...pv03Input,initial:{...pv03Input.initial,source:{...pv03Input.initial.source,spatial_support:{kind:"POINT",ref:pv03Support}}}}),/INITIAL_ROOT_ZONE_SUPPORT/);
+assert.throws(()=>executePv03ResearchScenariosV1({...pv03Input,alternatives:[pv03Input.alternatives[0],pv03Input.alternatives[0]]}),/SCENARIO_ID/);
+assert.throws(()=>executePv03ResearchScenariosV1({...pv03Input,forcing:pv03Forcing.slice(1)}),/EXACT_72/);
+writeFileSync("acceptance-output/MCFT_PV03_RESEARCH_SCENARIOS.json",JSON.stringify(pv03,null,2)+"\n");
+// Keep the exact frozen PV02 raw schema and validator contract; append PV03 evidence as a named extra member.
+writeFileSync("acceptance-output/MCFT_PV02_I2_AB.json",JSON.stringify({...receipt,pv03_research_scenarios:pv03},null,2)+"\n");
+console.log(JSON.stringify({status:"PASS_PV03_RESEARCH_SCENARIOS_TEST_ONLY",hash:pv03.scenario_set_hash,options:pv03.options.map(o=>({id:o.scenario_id,points:o.points.length,first:o.points[0],last:o.points[71],aggregates:o.aggregates})),source_verification:pv03.source_verification,production_eligible:false,formal_eligible:false}));
