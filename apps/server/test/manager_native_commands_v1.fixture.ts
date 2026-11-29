@@ -247,6 +247,18 @@ try{
  assert.equal((await req('GET',missingFollowPath)).json().followups.length,1);
  assert.deepEqual((await req('GET',noSoilPath)).json(),nr);assert.equal(nativeCalls,13);
  proof('P4_RETRIEVAL_ONLY_BASELINE_SUPPLEMENTAL_LINK_NO_ASSESSMENT_NO_NATIVE_WRITE_TEST_ONLY');
+ // Separate browser path with completed A08 fixture baseline (never retrieval-only).
+ const browserSuccessor=await exerciseManagerBrowserRecovery(app,f,nativePath,undefined,{baselineId:'review-1',successorId:'review-browser-successor',documentId:'browser-supplement',filename:'browser-supplement.csv',csv:csv.replace('6.4','6.8'),start:intent.target_start_date,end:intent.target_end_date,followupId:'follow-browser'});
+ assert.ok(browserSuccessor);
+ assert.deepEqual(browserSuccessor.baselineBefore,executed.json());
+ assert.equal(nativeCalls,19);
+ const browserRead=await req('GET',reviewPath+'/review-browser-successor');
+ assert.deepEqual(browserRead.json().basis,browserSuccessor.saved.basis);
+ assert.deepEqual((await req('GET',reviewPath+'/review-browser-successor/native-assessment')).json(),browserSuccessor.successor);
+ const browserRows=await admin.query("SELECT result FROM geox_manager_v1.field_context_followup_p4_v1 WHERE tenant_id=$1 AND followup_id='follow-browser'",[t]);
+ assert.equal(browserRows.rowCount,1);assert.deepEqual(browserRows.rows[0].result,browserSuccessor.link);
+ assert.deepEqual((await req('POST',reviewPath+'/review-browser-successor/native-assessment',{})).json(),browserSuccessor.successor);assert.equal(nativeCalls,19);
+ proof('T12_BROWSER_SUCCESSOR_POSTGRES_LINEAGE_AND_NO_DUPLICATE_ADR_WRITE_TEST_ONLY');
 
 
 
@@ -255,14 +267,14 @@ try{
  assert.equal((await req('POST',soil+'/doc/confirm',confirm)).statusCode,409);
  assert.equal((await req('POST',reviewPath,{...intent,review_id:'new-after-boundary-change'})).statusCode,409);
  const oldReview=await req('GET',reviewPath+'/review-1');assert.equal(oldReview.statusCode,200,oldReview.body);assert.deepEqual(oldReview.json().basis,saved.basis);
- assert.equal(await reviewCount(),5);
+ assert.equal(await reviewCount(),6);
  proof('P3_CHANGED_BOUNDARY_REJECTS_NEW_BASIS_PRESERVES_HISTORY');
- const oldNative=await req('GET',nativePath);assert.equal(oldNative.statusCode,200,oldNative.body);assert.deepEqual(oldNative.json(),executed.json());assert.equal(nativeCalls,13);
- const historicalFollow=await req('GET',followPath);assert.deepEqual(historicalFollow.json(),followRead.json());
+ const oldNative=await req('GET',nativePath);assert.equal(oldNative.statusCode,200,oldNative.body);assert.deepEqual(oldNative.json(),executed.json());assert.equal(nativeCalls,19);
+ const historicalFollow=await req('GET',followPath);assert.equal(historicalFollow.json().followups.length,2);assert.deepEqual(historicalFollow.json().followups.find((v:any)=>v.followup_id==='follow-1'),followRead.json().followups[0]);
  active=false;assert.equal((await req('GET',soil)).statusCode,403);assert.equal((await req('GET',followPath)).statusCode,403);
- assert.deepEqual(await cnt(),{fields:1,facts:7,revisions:2,confirmations:2});
+ assert.deepEqual(await cnt(),{fields:1,facts:9,revisions:3,confirmations:3});
  const audit=await admin.query("SELECT f.record_json, (SELECT count(*)::int FROM public.twin_fact_visibility_index_v1 v WHERE v.fact_id=f.fact_id) AS visibility FROM public.facts f WHERE f.record_json->'entity'->>'tenant_id'=$1",[t]);
- assert.equal(audit.rowCount,7);assert.ok(audit.rows.every(x=>x.visibility===1&&x.record_json.payload.credential_ref==='3'.repeat(64)&&!JSON.stringify(x).includes('fixture-native')));
+ assert.equal(audit.rowCount,9);assert.ok(audit.rows.every(x=>x.visibility===1&&x.record_json.payload.credential_ref==='3'.repeat(64)&&!JSON.stringify(x).includes('fixture-native')));
  assert.equal(await nativeDigest(),before);
  proof('NATIVE_CAP07_VISIBILITY_AND_UNRELATED_DATA_PRESERVED');
  console.log('P6_NATIVE_P1_P2_HTTP=PASS');

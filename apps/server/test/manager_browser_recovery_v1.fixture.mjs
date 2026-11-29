@@ -6,7 +6,7 @@ import {readFile} from 'node:fs/promises';
 import {resolve} from 'node:path';
 import {chromium} from '@playwright/test';
 
-export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint){
+export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,followup){
  assert.equal(process.env.P6_TEST_ONLY,'1');
  assert.equal(process.env.GITHUB_ACTIONS,'true');
  assert.equal(process.env.RUNNER_ENVIRONMENT,'github-hosted');
@@ -31,7 +31,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint)
     if(!csrf||req.headers['x-fdw-csrf']!==csrf)return json(res,403,{error:'TEST_SESSION_REQUIRED'});
     sessions.delete(sid);res.writeHead(200,{'content-type':'application/json','set-cookie':'p6sid=; Max-Age=0; HttpOnly; SameSite=Strict; Path=/','cache-control':'no-store'});return res.end('{}');
    }
-   if(path.startsWith('/api/v1/manager/')){
+   if(path.startsWith('/api/v1/manager/')||/^\/api\/v1\/fields\/[A-Za-z0-9_-]+\/soil-documents(?:\/[A-Za-z0-9_-]+\/confirm)?$/.test(path)){
     if(!csrf)return json(res,401,{error:'TEST_SESSION_REQUIRED'});
     if(method!=='GET'&&req.headers['x-fdw-csrf']!==csrf)return json(res,403,{error:'TEST_CSRF_REQUIRED'});
     if(!['GET','POST'].includes(method))return json(res,405,{error:'TEST_METHOD_DENIED'});
@@ -90,6 +90,69 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint)
   };
   await page.goto(origin+'/manager');
   await open();
+  if(followup){
+   assert.equal(joint,undefined); // Independent isolated A08 wire fixture, never the A07-only lane.
+   const reviews=nativePath.replace(/\/[^/]+\/native-assessment$/,'');
+   const baseline=followup.baselineId,successor=followup.successorId;
+   const select=id=>page.locator('article').filter({has:page.getByRole('heading',{name:id,exact:true})}).getByRole('button',{name:'查看评价进度'}).click();
+   const read=path=>page.evaluate(p=>fetch(p).then(async r=>({status:r.status,body:await r.json()})),path);
+   const post=async(path,click)=>{
+    const pending=page.waitForResponse(r=>r.url()===origin+path&&r.request().method()==='POST');
+    await click();const response=await pending;assert.equal(response.status(),200,await response.text());return response.json();
+   };
+   await page.getByRole('button',{name:'读取历史问题'}).click();await select(baseline);
+   await page.getByText('原生评价引用数: 1',{exact:true}).waitFor();
+   const baselineBefore=await read(nativePath);assert.equal(baselineBefore.status,200);assert.equal(baselineBefore.body.status,'NATIVE_ASSESSMENTS_RECORDED');
+   await page.getByRole('button',{name:'查看科学适用性及证据缺口'}).click();
+   await page.getByText('评价内容尚未获展示授权。',{exact:true}).waitFor();
+   await page.getByRole('button',{name:'需要处理',exact:true}).click();
+   await page.getByRole('button',{name:'读取资料',exact:true}).click();
+   await page.getByLabel('资料标识').fill(followup.documentId);
+   await page.getByLabel('来源说明').fill('TEST_ONLY browser supplemental soil assertion');
+   await page.locator('input[type=file]').setInputFiles({name:followup.filename,mimeType:'text/csv',buffer:Buffer.from(followup.csv)});
+   const soil='/api/v1/fields/'+field+'/soil-documents';
+   const uploaded=await post(soil,()=>page.getByRole('button',{name:'上传原始资料'}).click());
+   assert.equal(uploaded.revision,1);
+   const doc=page.locator('article').filter({has:page.getByRole('heading',{name:followup.filename+' · 版本 1',exact:true})});
+   await post(soil+'/'+followup.documentId+'/confirm',()=>doc.getByRole('button',{name:'确认报告记录（不是科学认证）'}).click());
+   await doc.getByText(/经理已确认资料（非科学认证）/).waitFor();
+   await page.getByRole('button',{name:'农业问题',exact:true}).click();
+   await page.getByRole('button',{name:'读取可用土检资料'}).click();
+   await page.getByLabel('问题标识').fill(successor);
+   await page.getByLabel('目标开始日期').fill(followup.start);
+   await page.getByLabel('目标结束日期').fill(followup.end);
+   await page.getByRole('checkbox',{name:'soil.csv / 1',exact:true}).check();
+   await page.getByRole('checkbox',{name:followup.filename+' / 1',exact:true}).check();
+   const saved=await post(reviews,()=>page.getByRole('button',{name:'保存问题',exact:true}).click());
+   assert.equal(saved.basis.documents.length,2);
+   await select(baseline);await page.getByText('原生评价引用数: 1',{exact:true}).waitFor();
+   await page.getByLabel('补充记录标识').fill(followup.followupId);
+   await page.getByLabel('新问题',{exact:true}).selectOption(successor);
+   const linkPath=reviews+'/'+baseline+'/followups';
+   const link=await post(linkPath,()=>page.getByRole('button',{name:'关联补充资料'}).click());
+   assert.equal(link.result.baseline_status,'NATIVE_ASSESSMENTS_RECORDED');
+   assert.equal(link.result.baseline_assessment_refs.length,1);
+   assert.equal(link.result.evidence_delta[0].document_id,followup.documentId);
+   const lineage=baseline+' → '+successor+' · 补充资料已关联';
+   await page.getByText(lineage,{exact:true}).waitFor();
+   await select(successor);await page.getByText('未申请评价',{exact:true}).waitFor();
+   const successorPath=reviews+'/'+successor+'/native-assessment';
+   const result=await post(successorPath,()=>page.getByRole('button',{name:'申请原生科学评价'}).click());
+   assert.equal(result.status,'NATIVE_ASSESSMENTS_RECORDED');assert.equal(result.receipts.length,6);assert.equal(result.action_authority,false);
+   await page.getByText('原生评价引用数: 1',{exact:true}).waitFor();
+   assert.deepEqual(await read(nativePath),baselineBefore);
+   await page.getByRole('button',{name:'退出登录'}).click();
+   await page.getByRole('link',{name:'经理登录'}).waitFor();
+   assert.equal((await read(successorPath)).status,401);
+   await page.reload();await open();await page.getByRole('button',{name:'读取历史问题'}).click();
+   await select(baseline);await page.getByText('原生评价引用数: 1',{exact:true}).waitFor();
+   await page.getByRole('button',{name:'查看补充资料历史'}).click();await page.getByText(lineage,{exact:true}).waitFor();
+   await select(successor);await page.getByText('原生评价引用数: 1',{exact:true}).waitFor();
+   assert.deepEqual(await read(successorPath),{status:200,body:result});
+   assert.deepEqual(await read(nativePath),baselineBefore);
+   console.log('PASS T12_BROWSER_UPLOAD_CONFIRM_SUCCESSOR_LINK_REASSESS_FRESH_SESSION_TEST_ONLY');
+   return {baselineBefore:baselineBefore.body,link:link.result,successor:result,saved};
+  }
   const firstSession=await page.evaluate(()=>fetch('/api/session').then(r=>r.json()));
   if(joint?.alreadySaved){await page.getByRole('button',{name:'读取历史问题'}).click();}else{
   await page.getByLabel('问题标识').fill('review-no-soil');
