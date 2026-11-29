@@ -1,4 +1,4 @@
-import {exerciseT14NativeBrowser} from './browser-panel.js';
+import {exerciseT14NativeBrowser} from '../../../apps/web/src/features/manager/CustomerNativeTwinBrowserV1.fixture.js';
 import {execFileSync} from 'node:child_process';
 // Product-only T14 joint acceptance. Fixture preparation retained from the accepted I2E test; runtime/model/reader are imported, never reimplemented.
 import {registerManagerCustomerNativeTwinV1} from '../../../apps/server/src/routes/manager_customer_native_twin_v1.js';

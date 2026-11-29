@@ -6,7 +6,7 @@ import {createServer} from 'node:http';
 import {mkdirSync} from 'node:fs';
 import assert from 'node:assert/strict';
 import {chromium} from '@playwright/test';
-import CustomerNativeTwinPanelV1 from '../../../apps/web/src/features/manager/CustomerNativeTwinPanelV1.js';
+import CustomerNativeTwinPanelV1 from './CustomerNativeTwinPanelV1.js';
 import type {FastifyInstance} from 'fastify';
 export async function exerciseT14NativeBrowser(app:FastifyInstance,url:string,token:string,expectedRef:string,phase:string){
  assert.equal(process.env.MCFT_I1_TEST_ONLY,'1');

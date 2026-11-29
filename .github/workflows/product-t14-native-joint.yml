@@ -5,7 +5,7 @@ on:
       - 'scripts/product/t14/**'
       - 'apps/server/src/routes/manager_customer_native_twin_v1.ts'
       - 'apps/server/src/modules/product/registerManagerPilotModuleV1.ts'
-      - 'apps/web/src/features/manager/CustomerNativeTwinPanelV1*'
+      - 'apps/web/src/features/manager/CustomerNativeTwin*'
       - '.github/workflows/product-t14-native-joint.yml'
 
 permissions:
