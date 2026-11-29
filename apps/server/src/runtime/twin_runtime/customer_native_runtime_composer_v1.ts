@@ -84,3 +84,125 @@ export async function composeCustomerNativeRuntimeV1(input:Inputs){
     limitations:["TEST_PARAMETER_SOURCES_ONLY","CUSTOMER_PARAMETER_SOURCES_INCOMPLETE","POINT_SUPPORT_NOT_ROOT_ZONE","PARAMETER_UNCERTAINTY_NOT_PROPAGATED","LEGACY_ET_STORAGE_LIMIT_ONLY","NO_PRODUCTION_OR_ACTION_AUTHORITY"]};
   return {...result,composition_hash:semanticHashV1(result)};
 }
+
+// PV03 bounded, isolated TEST_ONLY continuous runtime. No caller/production route.
+import { PostgresFieldTwinSnapshotRepositoryV1 } from "../../repositories/field_twin_read_model/postgres_field_twin_snapshot_repository_v1.js";
+import { readCustomerNativeRuntimeSnapshotV1 } from "../../repositories/field_twin_read_model/postgres_customer_native_runtime_read_repository_v1.js";
+import { persistCustomerNativeRuntimeTestOnlyV1 } from "../../persistence/twin_runtime/postgres_customer_native_runtime_repository_v1.js";
+import { setTimeout as waitPv03V1 } from "node:timers/promises";
+type TickConfigV1={pool:Pool;runtime_chain_id:string;customer_config:CustomerScalarRuntimeConfigV1;bootstrap_logical_time:string};
+type TickForcingV1={historical:HistoricalForcingV1;future:readonly CustomerForecastForcingPointV1[];bindings:readonly CustomerSoilMeasurementBindingV1[]};
+function checkedHourPv03V1(t:string){
+  if(!iso(t)||!t.endsWith(":00:00.000Z"))throw Error("PV03_LOGICAL_HOUR_INVALID");
+  return t;
+}
+const nextHourPv03V1=(t:string)=>new Date(Date.parse(checkedHourPv03V1(t))+3600000).toISOString();
+async function requireIsolatedRuntimePv03V1(input:TickConfigV1){
+  if(process.env.MCFT_I1_TEST_ONLY!=="1"||!/^test:[A-Za-z0-9_.:-]{8,160}$/.test(input.runtime_chain_id))
+    throw Error("PV03_ISOLATED_TEST_RUNTIME_REQUIRED");
+  validateCustomerScalarRuntimeConfigV1(input.customer_config);
+  checkedHourPv03V1(input.bootstrap_logical_time);
+  const id=(await input.pool.query("SELECT current_database() AS db,session_user::text AS session_user,current_user::text AS current_user")).rows[0];
+  if(!id||id.db!=="geox_pv02_i1_test"||id.session_user!=="geox_runtime_v1"||id.current_user!=="geox_runtime_v1")
+    throw Error("PV03_ISOLATED_TEST_DATABASE_REQUIRED");
+}
+async function latestPv03V1(input:TickConfigV1){
+  const scope=input.customer_config.scope;
+  const {config_hash}=validateCustomerScalarRuntimeConfigV1(input.customer_config);
+  return new PostgresFieldTwinSnapshotRepositoryV1(input.pool).withReadOnlyRequestSnapshot(scope,async context=>{
+    let read:Awaited<ReturnType<typeof readCustomerNativeRuntimeSnapshotV1>>;
+    try{read=await readCustomerNativeRuntimeSnapshotV1(context,input.runtime_chain_id);}
+    catch(error){
+      if(!(error instanceof Error)||error.message!=="CUSTOMER_NATIVE_RUNTIME_NOT_FOUND")throw error;
+      // Missing paired read is not permission to bootstrap over a partial or invisible pair.
+      const result=await context.client.query<{n:string}>(
+        `SELECT count(*)::text AS n FROM public.facts WHERE
+         record_json->>'type' IN ('mcft_customer_native_state_fact_v1','mcft_customer_native_forecast_fact_v1')
+         AND record_json#>>'{payload,runtime_chain_id}'=$1 AND record_json#>>'{payload,scope,tenant_id}'=$2
+         AND record_json#>>'{payload,scope,project_id}'=$3 AND record_json#>>'{payload,scope,group_id}'=$4
+         AND record_json#>>'{payload,scope,field_id}'=$5 AND record_json#>>'{payload,scope,season_id}'=$6
+         AND record_json#>>'{payload,scope,zone_id}'=$7`,
+        [input.runtime_chain_id,scope.tenant_id,scope.project_id,scope.group_id,scope.field_id,scope.season_id,scope.zone_id]);
+      if(result.rows[0]?.n!=="0")throw Error("PV03_INCOMPLETE_OR_INVISIBLE_CHAIN");
+      return null;
+    }
+    const state=read.state as unknown as CustomerScalarStateV1;
+    const checked=readCustomerScalarStateV1(state,config_hash);
+    if(!sameScope(scope,state.scope)||typeof read.state_record.object_ref!=="string"||typeof read.state_record.object_hash!=="string"||
+       checked.logical_time< input.bootstrap_logical_time)throw Error("PV03_RECOVERY_STATE_INVALID");
+    return {state,logical_time:checked.logical_time,record_ref:read.state_record.object_ref,record_hash:read.state_record.object_hash,
+      forecast_hash:read.forecast.forecast_hash,forcing_hash:read.forecast.forcing_hash,forecast_record_ref:read.forecast_record.object_ref};
+  });
+}
+export async function executeCustomerNativeRuntimeTestTickV1(input:TickConfigV1 & TickForcingV1 & {logical_time:string}){
+  await requireIsolatedRuntimePv03V1(input);
+  const end=checkedHourPv03V1(input.logical_time),latest=await latestPv03V1(input);
+  if(latest&&end===latest.logical_time){
+    // Closed intervals are immutable; altered forcing or historical inputs are not an idempotent replay.
+    const state=latest.state;
+    if(state.schema_version!=="mcft_customer_hourly_water_balance_result_v1"||
+      latest.forcing_hash!==semanticHashV1(input.future)||
+      input.historical.interval_end!==end||input.historical.interval_start!==new Date(Date.parse(end)-3600000).toISOString()||
+      input.historical.available_at!==end||
+      state.input_sources.rainfall!==input.historical.rainfall_source_ref||state.input_sources.et0!==input.historical.et0_source_ref||
+      state.input_sources.irrigation_zero!==input.historical.irrigation_zero_source_ref||
+      state.mass_balance_trace.gross_rainfall_mm!==input.historical.rainfall_mm||
+      state.mass_balance_trace.reference_et0_mm!==input.historical.et0_mm)throw Error("PV03_CLOSED_INTERVAL_INPUT_CONFLICT");
+    return {status:"ALREADY_COMMITTED_UNCHANGED_FORCING" as const,logical_time:end,state_record_ref:latest.record_ref,forecast_record_ref:latest.forecast_record_ref,
+      selected_evidence_refs:[],new_facts:0,closed_interval_reopened:false,test_only:true as const};
+  }
+  const expected=latest?nextHourPv03V1(latest.logical_time):input.bootstrap_logical_time;
+  if(end!==expected)throw Error("PV03_LOGICAL_INTERVAL_GAP_OR_STALE");
+  const run=await composeCustomerNativeRuntimeV1({pool:input.pool,customer_config:input.customer_config,bindings:input.bindings,
+    boundary:{scope:input.customer_config.scope,slot_id:"PV03_TEST_RUNTIME",logical_time:end,scheduler_wall_clock_observed_at:new Date().toISOString(),interval_seconds:3600},
+    initialization:latest?{kind:"CONTINUATION",previous:latest.state}:{kind:"WEAK_BOOTSTRAP"},historical:input.historical,future:input.future});
+  const persisted=await persistCustomerNativeRuntimeTestOnlyV1({pool:input.pool,scope:input.customer_config.scope,runtime_chain_id:input.runtime_chain_id,
+    state:run.state,forecast:run.forecast,parameter_sources:run.parameter_source_resolution,selected_evidence_refs:run.selected_evidence_refs,
+    previous_state_record_ref:latest?.record_ref??null,previous_state_record_hash:latest?.record_hash??null});
+  return {status:persisted.status,logical_time:end,state_record_ref:persisted.state_record.object_ref,forecast_record_ref:persisted.forecast_record.object_ref,
+    previous_state_record_ref:latest?.record_ref??null,selected_evidence_refs:run.selected_evidence_refs,forecast_points:run.forecast.points.length,
+    new_facts:persisted.status==="INSERTED"?2:0,closed_interval_reopened:false,test_only:true as const};
+}
+function transientPv03V1(e:unknown){
+  const code=(e as {code?:unknown})?.code;
+  return typeof code==="string"&&["ECONNREFUSED","ECONNRESET","ETIMEDOUT","EPIPE","57P01","57P02","57P03","08001","08006"].includes(code);
+}
+export async function runCustomerNativeRuntimeTestLoopV1(input:TickConfigV1 & {
+  logical_until:string;cadence_ms:number;max_polls:number;clock_mode:"ACCELERATED_TEST"|"WALL_CLOCK_TEST";
+  provider:(logicalTime:string)=>Promise<TickForcingV1|null>;
+}){
+  checkedHourPv03V1(input.logical_until);checkedHourPv03V1(input.bootstrap_logical_time);
+  if(Date.parse(input.logical_until)-Date.parse(input.bootstrap_logical_time)>23*3600000||
+    input.logical_until<input.bootstrap_logical_time||!Number.isInteger(input.max_polls)||input.max_polls<1||input.max_polls>100000||
+    !Number.isInteger(input.cadence_ms)||input.cadence_ms<50||input.cadence_ms>3600000||
+    !["ACCELERATED_TEST","WALL_CLOCK_TEST"].includes(input.clock_mode))throw Error("PV03_BOUNDED_LOOP_REQUIRED");
+  const ticks:Awaited<ReturnType<typeof executeCustomerNativeRuntimeTestTickV1>>[]=[];
+  const holds:{reason:string;logical_time:string|null;observed_at:string}[]=[];
+  const started_at=new Date().toISOString();
+  for(let poll=0;poll<input.max_polls;poll++){
+    let logical:string|null=null;
+    try{
+      await requireIsolatedRuntimePv03V1(input);
+      const latest=await latestPv03V1(input);
+      if(latest&&latest.logical_time>=input.logical_until)return {status:"TARGET_REACHED" as const,started_at,finished_at:new Date().toISOString(),
+        clock_mode:input.clock_mode,ticks,holds,recovered_state_record_ref:latest.record_ref,latest_logical_time:latest.logical_time,test_only:true as const,production_eligible:false as const};
+      logical=latest?nextHourPv03V1(latest.logical_time):input.bootstrap_logical_time;
+      if(input.clock_mode==="WALL_CLOCK_TEST"&&Date.parse(logical)>Date.now())holds.push({reason:"NOT_DUE",logical_time:logical,observed_at:new Date().toISOString()});
+      else{
+        const values=await input.provider(logical);
+        if(values===null)holds.push({reason:"FORCING_NOT_AVAILABLE_NO_ADVANCE",logical_time:logical,observed_at:new Date().toISOString()});
+        else {
+          const tick=await executeCustomerNativeRuntimeTestTickV1({...input,...values,logical_time:logical});ticks.push(tick);
+          if(logical===input.logical_until)return {status:"TARGET_REACHED" as const,started_at,finished_at:new Date().toISOString(),
+            clock_mode:input.clock_mode,ticks,holds,recovered_state_record_ref:tick.state_record_ref,latest_logical_time:logical,test_only:true as const,production_eligible:false as const};
+        }
+      }
+    }catch(error){
+      if(!transientPv03V1(error))throw error;
+      holds.push({reason:"TRANSIENT_DEPENDENCY_UNAVAILABLE_NO_ADVANCE",logical_time:logical,observed_at:new Date().toISOString()});
+    }
+    if(poll+1<input.max_polls)await waitPv03V1(input.cadence_ms);
+  }
+  return {status:"HOLD_POLL_BUDGET_EXHAUSTED" as const,started_at,finished_at:new Date().toISOString(),
+    clock_mode:input.clock_mode,ticks,holds,test_only:true as const,production_eligible:false as const};
+}

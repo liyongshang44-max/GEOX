@@ -5,7 +5,8 @@ import Fastify from "fastify";
 import { persistCustomerNativeRuntimeTestOnlyV1 } from "../../apps/server/src/persistence/twin_runtime/postgres_customer_native_runtime_repository_v1.js";
 import { PostgresMcftFieldTwinReadApiV1 } from "../../apps/server/src/services/mcft_field_twin_read_api_v1.js";
 import { registerMcftFieldTwinReadRoutesV1 } from "../../apps/server/src/routes/v1/mcft_field_twin_read_v1.js";
-import { composeCustomerNativeRuntimeV1 } from "../../apps/server/src/runtime/twin_runtime/customer_native_runtime_composer_v1.js";
+import { composeCustomerNativeRuntimeV1,executeCustomerNativeRuntimeTestTickV1,runCustomerNativeRuntimeTestLoopV1 } from "../../apps/server/src/runtime/twin_runtime/customer_native_runtime_composer_v1.js";
+import { spawn } from "node:child_process";
 import type { CustomerScalarRuntimeConfigV1 } from "../../apps/server/src/domain/twin_runtime/customer_scalar_runtime_config_v1.js";
 import type { CustomerScalarObservationV1,SyntheticRootZoneOperatorV1,CustomerScalarStateV1 } from "../../apps/server/src/domain/soil_water/customer_scalar_assimilation_v1.js";
 import type { CustomerForecastForcingPointV1 } from "../../apps/server/src/domain/twin_runtime/pure_72h_forecast_math_v1.js";
@@ -349,9 +350,39 @@ async function main(){
       if(priorTokens===undefined)delete process.env.GEOX_TOKENS_JSON;
       else process.env.GEOX_TOKENS_JSON=priorTokens;
     }
+    // Start separate OS processes; child input contains only controlled config/bindings, not previous state.
+    const runtimeChain="test:pv03-restart-"+tag;
+    const thirdHour=new Date(Date.parse(nextHour)+3600000).toISOString();
+    const plans=[hourEnd,nextHour,thirdHour].map(time=>({logical_time:time,
+      historical:historical(new Date(Date.parse(time)-3600000).toISOString(),time),future:future(time),bindings:[b]}));
+    const childBase={runtime_chain_id:runtimeChain,customer_config:config,bootstrap_logical_time:hourEnd,plans};
+    const firstProcess=await runPv03Child({...childBase,logical_until:hourEnd,miss_once:false,duplicate:false});
+    assert.equal(firstProcess.result.status,"TARGET_REACHED");assert.equal(firstProcess.result.ticks.length,1);
+    assert.equal(firstProcess.result.ticks[0].forecast_points,72);assert.equal(firstProcess.result.ticks[0].new_facts,2);
+    assert.deepEqual(firstProcess.result.ticks[0].selected_evidence_refs.sort(),accepted.map(x=>x.observation_fact_id).sort());
+    const afterFirstProcess=await countFacts();
+    const resumedProcess=await runPv03Child({...childBase,logical_until:thirdHour,miss_once:true,duplicate:true});
+    assert.notEqual(firstProcess.pid,resumedProcess.pid);
+    assert.equal(resumedProcess.result.status,"TARGET_REACHED");assert.equal(resumedProcess.result.ticks.length,2);
+    assert.equal(resumedProcess.duplicate.status,"ALREADY_COMMITTED_UNCHANGED_FORCING");
+    assert.equal(resumedProcess.duplicate.new_facts,0);
+    assert.equal(resumedProcess.result.ticks[0].previous_state_record_ref,firstProcess.result.ticks[0].state_record_ref);
+    assert.equal(resumedProcess.result.ticks[1].previous_state_record_ref,resumedProcess.result.ticks[0].state_record_ref);
+    assert.equal(resumedProcess.result.holds[0].reason,"FORCING_NOT_AVAILABLE_NO_ADVANCE");
+    assert.ok(resumedProcess.result.ticks.every((x:any)=>x.forecast_points===72&&x.new_facts===2));
+    assert.equal(BigInt(await countFacts()),BigInt(afterFirstProcess)+4n);
+    const finalRuntimeRead=await new PostgresMcftFieldTwinReadApiV1(pool).readCustomerNative({scope:config.scope,runtime_chain_id:runtimeChain} as any);
+    assert.equal((finalRuntimeRead.state as any).logical_time,thirdHour);
+    assert.equal((finalRuntimeRead.state_record as any).object_ref,resumedProcess.result.ticks[1].state_record_ref);
+    const pv03Restart={status:"PASS_PV03_SHORT_ACCELERATED_RUNTIME_PROCESS_RESTART_TEST_ONLY",
+      first_process:firstProcess,resumed_process:resumedProcess,final_read:finalRuntimeRead,
+      logical_ticks:3,observations:"NATIVE_MQTT_FACTS_FIRST_TICK",missing_forcing_hold:true,
+      test_only:true,production_eligible:false,wall_clock_24h_proven:false,dependency_outage_proven:false};
+    console.log(JSON.stringify({status:pv03Restart.status,first_pid:firstProcess.pid,resumed_pid:resumedProcess.pid,
+      first:firstProcess.result.ticks,resumed:resumedProcess.result.ticks,holds:resumedProcess.result.holds,duplicate:resumedProcess.duplicate}));
     const composed={status:"PASS_I2E_E2_E7_E8_CUSTOMER_RUNTIME_TEST_ONLY",a,b:bRun,continuation:continuationSummary,
       persistence:{a:persistA,b:persistB,idempotent_b:idempotentB,continuation:readFinalBody?.state_record??null},
-      read_api:{initial:readInitialBody,final:readFinalBody,checks:apiChecks}};
+      read_api:{initial:readInitialBody,final:readFinalBody,checks:apiChecks},pv03_short_runtime_restart:pv03Restart};
     mkdirSync("acceptance-output",{recursive: true});
     writeFileSync("acceptance-output/MCFT_PV02_I2E_NATIVE_COMPOSITION.json",JSON.stringify(composed,null,2)+"\n");
     console.log(JSON.stringify({status:composed.status,
@@ -372,4 +403,39 @@ async function main(){
     await fixturePool.end();
   }
 }
-main().catch(e=>{console.error(e);process.exitCode=1;});
+async function runPv03Child(payload:unknown):Promise<any>{
+  return new Promise((resolve,reject)=>{
+    const child=spawn(process.execPath,["--import","tsx",process.argv[1],"--pv03-runtime-child"],{stdio:["pipe","pipe","pipe"],env:process.env});
+    let stdout="",stderr="";const timer=setTimeout(()=>{child.kill("SIGKILL");reject(Error("PV03_CHILD_TIMEOUT"));},90000);
+    child.stdout.setEncoding("utf8");child.stderr.setEncoding("utf8");
+    child.stdout.on("data",chunk=>{stdout+=chunk;if(stdout.length>1000000)child.kill("SIGKILL");});
+    child.stderr.on("data",chunk=>{stderr+=chunk;if(stderr.length>100000)child.kill("SIGKILL");});
+    child.on("error",e=>{clearTimeout(timer);reject(e);});
+    child.stdin.on("error",e=>{clearTimeout(timer);reject(e);});
+    child.on("close",code=>{clearTimeout(timer);if(code!==0){reject(Error("PV03_CHILD_FAILED:"+code+":"+stderr.slice(0,1000)));return;}
+      try{resolve(JSON.parse(stdout));}catch{reject(Error("PV03_CHILD_RECEIPT_INVALID"));}});
+    child.stdin.end(JSON.stringify(payload));
+  });
+}
+async function pv03RuntimeChild(){
+  assert.equal(process.env.MCFT_I1_TEST_ONLY,"1");
+  const url=needed("MCFT_I1_READ_DATABASE_URL");
+  assert.equal(new URL(url).hostname,"127.0.0.1");assert.equal(new URL(url).pathname,"/geox_pv02_i1_test");
+  let data="";for await(const chunk of process.stdin){data+=chunk.toString();if(data.length>2000000)throw Error("PV03_CHILD_INPUT_TOO_LARGE");}
+  const input=JSON.parse(data);
+  const pool=new Pool({connectionString:url,connectionTimeoutMillis:5000});
+  try{
+    const config={pool,runtime_chain_id:input.runtime_chain_id,customer_config:input.customer_config,bootstrap_logical_time:input.bootstrap_logical_time};
+    const duplicate=input.duplicate?await executeCustomerNativeRuntimeTestTickV1({...config,...input.plans[0]}):null;
+    if(input.duplicate){
+      await assert.rejects(()=>executeCustomerNativeRuntimeTestTickV1({...config,...input.plans[0],historical:{...input.plans[0].historical,rainfall_mm:"999.000000"}}),/CLOSED_INTERVAL_INPUT_CONFLICT/);
+      await assert.rejects(()=>executeCustomerNativeRuntimeTestTickV1({...config,...input.plans[2]}),/LOGICAL_INTERVAL_GAP_OR_STALE/);
+      await assert.rejects(()=>executeCustomerNativeRuntimeTestTickV1({...config,...input.plans[1],historical:{...input.plans[1].historical,available_at:new Date(Date.parse(input.plans[1].logical_time)+60000).toISOString()}}),/HISTORICAL_FORCING_TIME_INVALID/);
+    }
+    let missed=false;
+    const result=await runCustomerNativeRuntimeTestLoopV1({...config,logical_until:input.logical_until,cadence_ms:100,max_polls:8,clock_mode:"ACCELERATED_TEST",
+      provider:async logical=>{if(input.miss_once&&!missed){missed=true;return null;}const plan=input.plans.find((p:any)=>p.logical_time===logical);return plan??null;}});
+    console.log(JSON.stringify({pid:process.pid,duplicate,result,late_forcing_rejected:Boolean(input.duplicate),out_of_order_rejected:Boolean(input.duplicate)}));
+  }finally{await pool.end();}
+}
+(process.argv.includes("--pv03-runtime-child")?pv03RuntimeChild():main()).catch(e=>{console.error(e);process.exitCode=1;});
