@@ -82,6 +82,28 @@ async function main(){
   for(const [k,v] of Object.entries(doc.volumes)){assert.ok(!v.external&&!v.driver&&!v.driver_opts);doc.volumes[k]={name:project+"_"+k}}
   assert.deepEqual(Object.keys(doc.networks),["default"]);doc.networks={default:{name:project+"_default"}};
   fs.writeFileSync(compose,JSON.stringify(doc,null,2),{mode:0o600});
+  // Images may declare implicit VOLUME paths (e.g. Mosquitto's stock
+  // directories). Make each one explicitly project-owned before creating any
+  // container. Do not weaken the post-start mount identity check.
+  dc(["build"],{timeout:900000});
+  dc(["pull","--ignore-buildable"],{timeout:900000});
+  const pre=JSON.parse(dc(["config","--format","json"]));
+  const extra=[];
+  for(const [k,service] of Object.entries(pre.services)){
+    const image=JSON.parse(run("docker",["image","inspect",service.image]))[0];
+    const mounted=new Set((service.volumes??[]).map(v=>v.target));
+    let n=0;
+    for(const target of Object.keys(image.Config.Volumes??{}).sort()){
+      if(mounted.has(target))continue;
+      assert.ok(target.startsWith("/")&&!target.includes(".."),"PV03_IMAGE_VOLUME_TARGET_INVALID");
+      const key="image_"+k.replaceAll("-","_")+"_"+(++n);
+      assert.ok(!doc.volumes[key]);doc.volumes[key]={name:project+"_"+key};
+      (doc.services[k].volumes??=[]).push({type:"volume",source:key,target});
+      extra.push({service:k,target,volume:project+"_"+key});
+    }
+  }
+  fs.writeFileSync(compose,JSON.stringify(doc,null,2),{mode:0o600});
+  log({status:"PV03_IMAGE_IMPLICIT_VOLUMES_ISOLATED",project,extra});
   const rendered=JSON.parse(dc(["config","--format","json"]));
   assert.equal(rendered.name,project);
   for(const [k,s] of Object.entries(rendered.services)){
@@ -94,7 +116,7 @@ async function main(){
   log({status:"PV03_ISOLATED_COMPOSE_RENDER_PASS",project,sourceHead,mode,ports,volumes:Object.values(rendered.volumes).map(v=>v.name),services:expectedServices});
   // Start only this random project. Never run prune or operate on fixed container names.
   started=true;
-  dc(["up","-d","--build","postgres","mqtt","server","telemetry-ingest"],{timeout:900000});
+  dc(["up","-d","--no-build","postgres","mqtt","server","telemetry-ingest"],{timeout:900000});
   let healthy=false;
   for(let i=0;i<180;i++){
     try{
@@ -109,7 +131,9 @@ async function main(){
   const info=JSON.parse(run("docker",["inspect",...ids]));
   for(const x of info){
     assert.equal(x.Config.Labels["com.docker.compose.project"],project);
-    assert.ok(x.Mounts.every(m=>m.Type==="bind"?m.RW===false:m.Type==="volume"&&m.Name.startsWith(project+"_")));
+    const mountSummary=x.Mounts.map(m=>({type:m.Type,name:m.Name??null,target:m.Destination,read_only:!m.RW}));
+    log({status:"PV03_CONTAINER_MOUNT_READBACK",service:x.Config.Labels["com.docker.compose.service"],mounts:mountSummary});
+    assert.ok(x.Mounts.every(m=>m.Type==="bind"?m.RW===false:m.Type==="volume"&&m.Name.startsWith(project+"_")),"PV03_ACTUAL_MOUNT_NOT_PROJECT_OWNED");
   }
   const mqttPassword=dc(["exec","-T","mqtt","cat","/run/geox/executor/mqtt_password"]).trim();
   assert.match(mqttPassword,/^[a-f0-9]{64}$/);secrets.push(mqttPassword);
