@@ -11,7 +11,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
  assert.equal(process.env.GITHUB_ACTIONS,'true');
  assert.equal(process.env.RUNNER_ENVIRONMENT,'github-hosted');
  assert.equal(process.env.GITHUB_EVENT_NAME,'pull_request');
- assert.equal(field,joint?.realGateway?'field_geox_e2e01_001':'p6_native_f');
+ assert.equal(field,joint?.realGateway||joint?.climate?'field_geox_e2e01_001':'p6_native_f');
  const dist=resolve('apps/web/.local-manager-e2e01/dist');
  const sessions=new Map();
  const json=(res,status,body)=>{res.writeHead(status,{'content-type':'application/json','cache-control':'no-store'});res.end(JSON.stringify(body));};
@@ -152,6 +152,36 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
    assert.deepEqual(await read(nativePath),baselineBefore);
    console.log('PASS T12_BROWSER_UPLOAD_CONFIRM_SUCCESSOR_LINK_REASSESS_FRESH_SESSION_TEST_ONLY');
    return {baselineBefore:baselineBefore.body,link:link.result,successor:result,saved};
+  }
+  if(joint?.climate){
+   const read=path=>page.evaluate(p=>fetch(p).then(async r=>({status:r.status,body:await r.json()})),path);
+   const climatePath=nativePath.replace('/native-assessment','/climate-context');
+   await page.getByRole('button',{name:'读取历史问题'}).click();await selectReview();
+   await page.getByText('未申请评价',{exact:true}).waitFor();
+   const pending=page.waitForResponse(r=>r.url()===origin+nativePath&&r.request().method()==='POST');
+   await page.getByRole('button',{name:'申请原生科学评价'}).click();const response=await pending;assert.equal(response.status(),200,await response.text());
+   const evaluated=await response.json();assert.equal(evaluated.action_authority,false);assert.ok(evaluated.receipts.some(r=>r.operation==='createContextManifest'));
+   const show=async()=>{
+    await page.getByRole('button',{name:'查看历史农业气候'}).click();
+    const section=page.getByRole('region',{name:'历史农业气候'});await section.getByRole('heading',{name:'323 · Wilhelminadorp'}).waitFor();
+    const station=section.locator('article').filter({has:page.getByRole('heading',{name:'323 · Wilhelminadorp',exact:true})});
+    const row=station.getByRole('row').filter({has:page.getByRole('cell',{name:'2016',exact:true})});
+    await row.waitFor();
+    assert.equal(await row.getByRole('cell',{name:'无观测',exact:true}).count(),6,await row.innerText());
+    await section.getByRole('heading',{name:'340 · Woensdrecht Airport'}).waitFor();
+    await section.getByRole('heading',{name:'350 · Gilze-Rijen Airport'}).waitFor();
+    const result=await read(climatePath);assert.equal(result.status,200);assert.equal(result.body.status,'RECORDED');
+    assert.equal(result.body.stations.length,3);assert.equal(result.body.spatial_transfer,'STATION_TO_FIELD_TRANSFER_NOT_ESTABLISHED');
+    const s=result.body.stations.find(s=>s.station_id==='323');assert.equal(s.years.find(y=>y.year==='2016').observed_air_frost_days,null);
+    return result.body;
+   };
+   const first=await show();await page.getByRole('button',{name:'退出登录'}).click();
+   if(joint.realGateway){await page.waitForURL(origin+'/auth/logged-out');await page.goto(origin+'/manager');}
+   await page.getByRole('link',{name:'经理登录'}).waitFor();assert.equal((await read(climatePath)).status,401);
+   await page.reload();await open();await page.getByRole('button',{name:'读取历史问题'}).click();await selectReview();
+   assert.deepEqual(await show(),first);
+   console.log('PASS T10_MANAGER_CLIMATE_BROWSER_NO_SOIL_FRESH_SESSION_TEST_ONLY');
+   return first;
   }
   const firstSession=await page.evaluate(()=>fetch('/api/session').then(r=>r.json()));
   if(joint?.alreadySaved){await page.getByRole('button',{name:'读取历史问题'}).click();}else{

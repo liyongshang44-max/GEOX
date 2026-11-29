@@ -20,6 +20,8 @@ export type ObservationPage={status:'AVAILABLE'|'UNAVAILABLE';items:HistoricalOb
 export type ForecastPoint={horizon_hour:number;target_time:string;storage_mean_mm:string;storage_variance_mm2:string;available_water_fraction:string;determinism_hash:string};
 export type HistoricalForecastRun={forecast_ref:{object_id:string;fact_id:string;determinism_hash:string};issued_at:string;status:'COMPLETED'|'BLOCKED';source_posterior_ref:string;reason_codes:string[];points:ForecastPoint[];scenarios:{options:{option_id:string;requested_irrigation_mm:string;execution_status:'NOT_EXECUTED';points:ForecastPoint[]}[]}|null};
 export type HistoricalForecast={status:'AVAILABLE'|'UNAVAILABLE';runs:HistoricalForecastRun[];action_authority:false;current_condition_effect:'NO_PROMOTION'};
+export type ClimateYear={year:string;expected_days:number;observed_days:Record<'TG'|'TN'|'TX'|'RH',number>;missing_by_variable:Record<'TG'|'TN'|'TX'|'RH',number>;mean_daily_temperature_c:number|null;minimum_daily_temperature_c:number|null;maximum_daily_temperature_c:number|null;observed_air_frost_days:number|null;trace_precipitation_days:number|null;observed_precipitation_lower_bound_mm:number|null};
+export type ClimateContext={field_id:string;review_id:string;status:'RECORDED'|'NOT_RECORDED'|'CONTEXT_INCOMPLETE';manifest_ref:NativeRef|null;stations:{station_id:string;name:string;longitude:number;latitude:number;distance_km:number|null;period:{start:string;end:string};years:ClimateYear[];datum_ref:NativeRef;resolution_ref:NativeRef;source_sha256:string;source_ref:string}[];spatial_transfer:'STATION_TO_FIELD_TRANSFER_NOT_ESTABLISHED';scientific_qualification:'NOT_ESTABLISHED';action_authority:false};
 export type Followup={followup_id:string;result:{baseline_review_id:string;successor_review_id:string;status:string;action_authority:false}};
 const ident=(x:string)=>{if(!/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(x))throw new Error('INVALID_IDENTIFIER');return encodeURIComponent(x);};
 export class ManagerApiError extends Error{constructor(readonly code:string,readonly status:number,readonly unknownWrite:boolean){super(code);}}
@@ -48,6 +50,7 @@ export function managerApi(transport:ManagerTransport){
   assessment:(id:string,r:string)=>call<Assessment>('GET',review(id,r)+'/native-assessment'),
   assess:(id:string,r:string)=>call<Assessment>('POST',review(id,r)+'/native-assessment',{}),
   knowledgeEvidence:(id:string,r:string)=>call<AdrEvidence>('GET',review(id,r)+'/knowledge-evidence'),
+  climateContext:(id:string,r:string)=>call<ClimateContext>('GET',review(id,r)+'/climate-context'),
   scientificResult:(id:string,r:string)=>call<ScientificResult>('GET',review(id,r)+'/scientific-result'),
   observations:(id:string,cursor?:string)=>call<ObservationPage>('GET',field(id)+'/observations?limit=100'+(cursor?'&cursor='+encodeURIComponent(cursor):'')),
   historicalForecast:(id:string)=>call<HistoricalForecast>('GET',field(id)+'/historical-forecast'),
