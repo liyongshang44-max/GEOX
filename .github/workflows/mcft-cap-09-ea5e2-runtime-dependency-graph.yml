@@ -59,7 +59,26 @@ jobs:
         env:
           MCFT_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
           MCFT_BASE_REF: ${{ github.event.pull_request.base.ref || github.event.merge_group.base_ref }}
-        run: node scripts/governance_acceptance/MCFT_PV02_PRODUCT_CI_APPLICABILITY_V1.cjs
+        run: |
+          set -euo pipefail
+          [[ "$MCFT_BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          classifier='scripts/governance_acceptance/MCFT_PV02_PRODUCT_CI_APPLICABILITY_V1.cjs'
+          if [[ "$MCFT_BASE_REF" == main || "$MCFT_BASE_REF" == refs/heads/main ]] && git cat-file -e "$MCFT_BASE_SHA:$classifier" 2>/dev/null; then
+            git show "$MCFT_BASE_SHA:$classifier" > "$RUNNER_TEMP/pv02-protected-base-classifier.cjs"
+            node "$RUNNER_TEMP/pv02-protected-base-classifier.cjs"
+          else
+            node <<'NODE'
+            const fs=require('node:fs'),cp=require('node:child_process');
+            const git=(...args)=>cp.execFileSync('git',args,{encoding:'utf8'}).trim();
+            const base=process.env.MCFT_BASE_SHA,head=git('rev-parse','HEAD');
+            const changed=git('diff','--name-only',base+'...'+head).split(/\r?\n/).filter(Boolean);
+            const proof={schema_version:'MCFT_PV02_PRODUCT_CI_APPLICABILITY_V1',mode:'historical',status:'HISTORICAL_OR_UNCLASSIFIED_USE_EXISTING_GATES',reason:'PROTECTED_MAIN_CLASSIFIER_NOT_AVAILABLE_OR_NON_MAIN_TARGET',base_sha:base,base_ref:process.env.MCFT_BASE_REF,head_sha:head,control_exact:false,changed,required_regressions:[],production_authorized:false,historical_qualification_claimed:false};
+            fs.mkdirSync('acceptance-output',{recursive:true});
+            fs.writeFileSync('acceptance-output/MCFT_PV02_PRODUCT_CI_ROUTE.json',JSON.stringify(proof,null,2)+'\n');
+            fs.appendFileSync(process.env.GITHUB_OUTPUT,'mode=historical\n');
+            console.log(JSON.stringify(proof));
+            NODE
+          fi
       - name: Generate central applicability plan
         if: github.event_name == 'pull_request' && steps.product.outputs.mode != 'product-shared-regression'
         run: >-
@@ -245,7 +264,26 @@ jobs:
         env:
           MCFT_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
           MCFT_BASE_REF: ${{ github.event.pull_request.base.ref || github.event.merge_group.base_ref }}
-        run: node scripts/governance_acceptance/MCFT_PV02_PRODUCT_CI_APPLICABILITY_V1.cjs
+        run: |
+          set -euo pipefail
+          [[ "$MCFT_BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          classifier='scripts/governance_acceptance/MCFT_PV02_PRODUCT_CI_APPLICABILITY_V1.cjs'
+          if [[ "$MCFT_BASE_REF" == main || "$MCFT_BASE_REF" == refs/heads/main ]] && git cat-file -e "$MCFT_BASE_SHA:$classifier" 2>/dev/null; then
+            git show "$MCFT_BASE_SHA:$classifier" > "$RUNNER_TEMP/pv02-protected-base-classifier.cjs"
+            node "$RUNNER_TEMP/pv02-protected-base-classifier.cjs"
+          else
+            node <<'NODE'
+            const fs=require('node:fs'),cp=require('node:child_process');
+            const git=(...args)=>cp.execFileSync('git',args,{encoding:'utf8'}).trim();
+            const base=process.env.MCFT_BASE_SHA,head=git('rev-parse','HEAD');
+            const changed=git('diff','--name-only',base+'...'+head).split(/\r?\n/).filter(Boolean);
+            const proof={schema_version:'MCFT_PV02_PRODUCT_CI_APPLICABILITY_V1',mode:'historical',status:'HISTORICAL_OR_UNCLASSIFIED_USE_EXISTING_GATES',reason:'PROTECTED_MAIN_CLASSIFIER_NOT_AVAILABLE_OR_NON_MAIN_TARGET',base_sha:base,base_ref:process.env.MCFT_BASE_REF,head_sha:head,control_exact:false,changed,required_regressions:[],production_authorized:false,historical_qualification_claimed:false};
+            fs.mkdirSync('acceptance-output',{recursive:true});
+            fs.writeFileSync('acceptance-output/MCFT_PV02_PRODUCT_CI_ROUTE.json',JSON.stringify(proof,null,2)+'\n');
+            fs.appendFileSync(process.env.GITHUB_OUTPUT,'mode=historical\n');
+            console.log(JSON.stringify(proof));
+            NODE
+          fi
       - name: Generate full EA5E2 runtime dependency graph
         if: steps.product.outputs.mode != 'product-shared-regression'
         run: node scripts/governance_acceptance/ACCEPTANCE_MCFT_CAP_09_EA5E2_RUNTIME_DEPENDENCY_GRAPH_V4.cjs

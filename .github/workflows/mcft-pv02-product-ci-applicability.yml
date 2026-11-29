@@ -2,36 +2,52 @@ name: MCFT PV02 centralized product CI applicability
 on:
   pull_request:
     paths:
-      - 'apps/server/src/runtime/twin_runtime/**'
-      - 'apps/server/src/domain/soil_water/**'
-      - 'apps/server/src/domain/twin_runtime/**'
-      - 'apps/server/src/persistence/twin_runtime/**'
-      - 'apps/server/src/repositories/field_twin_read_model/**'
-      - 'apps/server/src/services/mcft_field_twin_read_api_v1.ts'
-      - 'apps/server/src/routes/v1/mcft_field_twin_read_v1.ts'
-      - 'apps/server/src/routes/openapi_mcft_field_twin_read_v1.ts'
-      - 'apps/server/src/infra/bline_stage1_schema_preprovision_v1.ts'
-      - 'apps/server/src/projections/field_*'
-      - 'apps/telemetry-ingest/src/**'
-      - 'scripts/runtime_acceptance/ACCEPTANCE_MCFT_PV02_*'
-      - 'scripts/governance_acceptance/*PV02*'
-      - '.github/workflows/mcft-pv02-*'
+      - '.github/workflows/mcft-cap-07-cap04-forecast-payload-reconciliation.yml'
       - '.github/workflows/mcft-cap-09-ea5e2-runtime-dependency-graph.yml'
       - '.github/workflows/mcft-cap-09-s2-database-evidence-ingress.yml'
       - '.github/workflows/mcft-cap-09-s2-registry-registration.yml'
       - '.github/workflows/mcft-cap-09-s6-production-equivalent-shadow-simulator.yml'
-      - '.github/workflows/mcft-cap-07-cap04-forecast-payload-reconciliation.yml'
+      - '.github/workflows/mcft-pv02-i1-native-mqtt.yml'
+      - '.github/workflows/mcft-pv02-i2-customer-scalar.yml'
+      - '.github/workflows/mcft-pv02-i2e-native-composition.yml'
+      - '.github/workflows/mcft-pv02-product-ci-applicability.yml'
+      - 'apps/server/src/domain/soil_water/customer_scalar_assimilation_v1.ts'
+      - 'apps/server/src/domain/soil_water/hourly_water_balance_v1.ts'
+      - 'apps/server/src/domain/twin_runtime/customer_scalar_runtime_config_v1.ts'
+      - 'apps/server/src/domain/twin_runtime/pure_72h_forecast_math_v1.ts'
+      - 'apps/server/src/infra/bline_stage1_schema_preprovision_v1.ts'
+      - 'apps/server/src/persistence/twin_runtime/postgres_customer_native_runtime_repository_v1.ts'
+      - 'apps/server/src/projections/field_fertility_state_v1.ts'
+      - 'apps/server/src/projections/field_sensing_overview_v1.ts'
+      - 'apps/server/src/projections/field_sensing_summary_stage1_v1.ts'
+      - 'apps/server/src/repositories/field_twin_read_model/postgres_customer_native_runtime_read_repository_v1.ts'
+      - 'apps/server/src/routes/openapi_mcft_field_twin_read_v1.ts'
+      - 'apps/server/src/routes/v1/mcft_field_twin_read_v1.ts'
+      - 'apps/server/src/runtime/twin_runtime/customer_native_parameter_source_resolver_v1.ts'
+      - 'apps/server/src/runtime/twin_runtime/customer_native_runtime_composer_v1.ts'
+      - 'apps/server/src/runtime/twin_runtime/customer_soil_evidence_ingress_v1.ts'
+      - 'apps/server/src/runtime/twin_runtime/postgres_evidence_ingress_adapter_v1.ts'
+      - 'apps/server/src/services/mcft_field_twin_read_api_v1.ts'
+      - 'apps/telemetry-ingest/src/main.ts'
+      - 'scripts/governance_acceptance/ACCEPTANCE_MCFT_PV02_PRODUCT_CI_APPLICABILITY_V1.cjs'
+      - 'scripts/governance_acceptance/MCFT_PV02_EA5E2_GRAPH_BEHAVIOR.cjs'
+      - 'scripts/governance_acceptance/MCFT_PV02_PRODUCT_CI_APPLICABILITY_V1.cjs'
+      - 'scripts/runtime_acceptance/ACCEPTANCE_MCFT_PV02_I1_NATIVE_MQTT.ts'
+      - 'scripts/runtime_acceptance/ACCEPTANCE_MCFT_PV02_I2E_NATIVE_COMPOSITION.ts'
+      - 'scripts/runtime_acceptance/ACCEPTANCE_MCFT_PV02_I2_AB.ts'
   merge_group:
     types: [checks_requested]
 
 permissions:
   contents: read
+  actions: read
 jobs:
   route-contract:
     outputs:
       ingress: ${{ steps.obligations.outputs.ingress }}
       math: ${{ steps.obligations.outputs.math }}
       runtime: ${{ steps.obligations.outputs.runtime }}
+      required: ${{ steps.obligations.outputs.required }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -47,27 +63,50 @@ jobs:
         env:
           MCFT_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
         run: node scripts/governance_acceptance/MCFT_PV02_EA5E2_GRAPH_BEHAVIOR.cjs
-      - name: Derive exact changed-source regression obligations
-        id: obligations
+      - name: Resolve ordinary routing from protected Base only
+        id: product
         env:
           MCFT_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
           MCFT_BASE_REF: ${{ github.event.pull_request.base.ref || github.event.merge_group.base_ref }}
         run: |
-          node scripts/governance_acceptance/MCFT_PV02_PRODUCT_CI_APPLICABILITY_V1.cjs
+          set -euo pipefail
+          [[ "$MCFT_BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          classifier='scripts/governance_acceptance/MCFT_PV02_PRODUCT_CI_APPLICABILITY_V1.cjs'
+          if [[ "$MCFT_BASE_REF" == main || "$MCFT_BASE_REF" == refs/heads/main ]] && git cat-file -e "$MCFT_BASE_SHA:$classifier" 2>/dev/null; then
+            git show "$MCFT_BASE_SHA:$classifier" > "$RUNNER_TEMP/pv02-protected-base-classifier.cjs"
+            node "$RUNNER_TEMP/pv02-protected-base-classifier.cjs"
+          else
+            node <<'NODE'
+            const fs=require('node:fs'),cp=require('node:child_process');
+            const git=(...args)=>cp.execFileSync('git',args,{encoding:'utf8'}).trim();
+            const base=process.env.MCFT_BASE_SHA,head=git('rev-parse','HEAD');
+            const changed=git('diff','--name-only',base+'...'+head).split(/\r?\n/).filter(Boolean);
+            const proof={schema_version:'MCFT_PV02_PRODUCT_CI_APPLICABILITY_V1',mode:'historical',status:'HISTORICAL_OR_UNCLASSIFIED_USE_EXISTING_GATES',reason:'PROTECTED_MAIN_CLASSIFIER_NOT_AVAILABLE_OR_NON_MAIN_TARGET',base_sha:base,base_ref:process.env.MCFT_BASE_REF,head_sha:head,control_exact:false,changed,required_regressions:[],production_authorized:false,historical_qualification_claimed:false};
+            fs.mkdirSync('acceptance-output',{recursive:true});
+            fs.writeFileSync('acceptance-output/MCFT_PV02_PRODUCT_CI_ROUTE.json',JSON.stringify(proof,null,2)+'\n');
+            fs.appendFileSync(process.env.GITHUB_OUTPUT,'mode=historical\n');
+            console.log(JSON.stringify(proof));
+            NODE
+          fi
+      - name: Derive exact changed-source regression obligations
+        id: obligations
+        run: |
           node <<'NODE'
           const assert=require('node:assert/strict'),fs=require('node:fs');
-          const {GROUPS}=require('./scripts/governance_acceptance/MCFT_PV02_PRODUCT_CI_APPLICABILITY_V1.cjs');
+          const {GROUPS,CONTROL_PATHS}=require('./scripts/governance_acceptance/MCFT_PV02_PRODUCT_CI_APPLICABILITY_V1.cjs');
           const r=require('./acceptance-output/MCFT_PV02_PRODUCT_CI_ROUTE.json');
           const changes=new Set(r.changed);
           const sourceChanged=group=>GROUPS[group].some(p=>!p.startsWith('.github/workflows/')&&changes.has(p));
-          const runtime=['composer','parameter_sources','persistence','read_api'].some(sourceChanged);
-          const ingress=sourceChanged('ingress')||runtime;
-          const math=sourceChanged('math')||runtime;
+          const installed=file=>fs.existsSync('scripts/runtime_acceptance/'+file);
+          const controlChanged=CONTROL_PATHS.some(p=>changes.has(p));
+          const runtime=['composer','parameter_sources','persistence','read_api'].some(sourceChanged)||(controlChanged&&installed('ACCEPTANCE_MCFT_PV02_I2E_NATIVE_COMPOSITION.ts'));
+          const ingress=sourceChanged('ingress')||runtime||(controlChanged&&installed('ACCEPTANCE_MCFT_PV02_I1_NATIVE_MQTT.ts'));
+          const math=sourceChanged('math')||runtime||(controlChanged&&installed('ACCEPTANCE_MCFT_PV02_I2_AB.ts'));
           // An absent acceptance entrypoint is never a successful required test.
           for(const [required,file] of [[ingress,'ACCEPTANCE_MCFT_PV02_I1_NATIVE_MQTT.ts'],[math,'ACCEPTANCE_MCFT_PV02_I2_AB.ts'],[runtime,'ACCEPTANCE_MCFT_PV02_I2E_NATIVE_COMPOSITION.ts']]) {
             if(required)assert(fs.existsSync('scripts/runtime_acceptance/'+file),'PV02_REQUIRED_REGRESSION_ENTRYPOINT_MISSING:'+file);
           }
-          fs.appendFileSync(process.env.GITHUB_OUTPUT,`ingress=${ingress}\nmath=${math}\nruntime=${runtime}\n`);
+          fs.appendFileSync(process.env.GITHUB_OUTPUT,`ingress=${ingress}\nmath=${math}\nruntime=${runtime}\nrequired=${JSON.stringify(r.required_regressions)}\n`);
           console.log(JSON.stringify({mode:r.mode,base_sha:r.base_sha,head_sha:r.head_sha,declared:r.required_regressions,ingress,math,runtime,historical_qualification_claimed:false,production_authorized:false}));
           NODE
       - uses: actions/upload-artifact@v4
@@ -281,22 +320,95 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
+  authority-bytes:
+    name: PV02 frozen Authority byte boundary
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Prove frozen authority and B-Line control files unchanged
+        env:
+          MCFT_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+        run: |
+          set -euo pipefail
+          [[ "$MCFT_BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          git diff --exit-code "$MCFT_BASE_SHA" HEAD -- docs/digital_twin/mcft docs/architecture/semantic_convergence ':(glob).github/workflows/bline-*.yml' ':(glob)scripts/governance_acceptance/ACCEPTANCE_BLINE_*.cjs' ':(glob)scripts/runtime_acceptance/ACCEPTANCE_BLINE_*'
+          echo 'PASS_PV02_FROZEN_AUTHORITY_BYTES_ONLY; independent B-Line review remains required'
+  main-ci-evidence:
+    name: PV02 exact subject main CI readback
+    runs-on: ubuntu-24.04
+    timeout-minutes: 32
+    steps:
+      - uses: actions/setup-node@v4
+        with: { node-version: 20 }
+      - name: Require actual build-test and acceptance for this subject
+        env:
+          GH_TOKEN: ${{ github.token }}
+          API_URL: ${{ github.api_url }}
+          REPOSITORY: ${{ github.repository }}
+          SUBJECT: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          node <<'NODE'
+          const assert=require('node:assert/strict');
+          const {setTimeout:sleep}=require('node:timers/promises');
+          const {GH_TOKEN,API_URL,REPOSITORY,SUBJECT,EVENT_NAME}=process.env;
+          assert.match(SUBJECT,/^[0-9a-f]{40}$/);
+          const root=API_URL+'/repos/'+REPOSITORY;
+          async function get(path){
+            const r=await fetch(root+path,{headers:{Authorization:'Bearer '+GH_TOKEN,Accept:'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28'},signal:AbortSignal.timeout(30000)});
+            if(!r.ok)throw Error('MAIN_CI_READBACK_HTTP_'+r.status);
+            return r.json();
+          }
+          async function main(){
+            for(let attempt=0;attempt<175;attempt++){
+              const data=await get('/actions/workflows/ci.yml/runs?head_sha='+SUBJECT+'&event='+EVENT_NAME+'&per_page=100');
+              const run=data.workflow_runs.filter(x=>x.head_sha===SUBJECT&&x.event===EVENT_NAME).sort((a,b)=>b.id-a.id)[0];
+              if(run&&run.status==='completed'){
+                assert.equal(run.conclusion,'success','MAIN_CI_NOT_SUCCESS:'+run.id);
+                const jobs=await get('/actions/runs/'+run.id+'/jobs?filter=latest&per_page=100');
+                for(const name of ['build-test','acceptance']){
+                  const exact=jobs.jobs.filter(j=>j.name===name);
+                  assert.equal(exact.length,1,'MAIN_CI_JOB_NOT_EXACT:'+name);
+                  assert.equal(exact[0].conclusion,'success',name);
+                }
+                console.log(JSON.stringify({status:'PASS_EXACT_MAIN_CI_JOBS',subject_sha:SUBJECT,run_id:run.id,jobs:jobs.jobs.filter(j=>['build-test','acceptance'].includes(j.name)).map(j=>({id:j.id,name:j.name,conclusion:j.conclusion}))}));return;
+              }
+              await sleep(10000);
+            }
+            throw Error('MAIN_CI_EXACT_SUBJECT_TERMINAL_NOT_OBSERVED');
+          }
+          main().catch(e=>{console.error(e);process.exitCode=1});
+          NODE
   shared-regression-enforcement:
     name: PV02 exact-subject regression enforcement
     if: always()
-    needs: [route-contract, i1-native, i2-math, i2e-runtime, frozen-math, s2-behavior, s6-behavior, cap07-behavior]
+    needs: [route-contract, i1-native, i2-math, i2e-runtime, frozen-math, s2-behavior, s6-behavior, cap07-behavior, authority-bytes, main-ci-evidence]
     runs-on: ubuntu-24.04
     steps:
       - name: Require actual job conclusions, never substitute historical authority
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
+          SUBJECT_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
         run: |
           node <<'NODE'
           const assert=require('node:assert/strict'),n=JSON.parse(process.env.NEEDS_JSON);
-          for(const id of ['route-contract','frozen-math','s2-behavior','s6-behavior','cap07-behavior'])assert.equal(n[id].result,'success',id);
+          for(const id of ['route-contract','frozen-math','s2-behavior','s6-behavior','cap07-behavior','authority-bytes','main-ci-evidence'])assert.equal(n[id].result,'success',id);
           for(const [id,key] of [['i1-native','ingress'],['i2-math','math'],['i2e-runtime','runtime']]){
             const v=n['route-contract'].outputs[key];assert(['true','false'].includes(v),key);
             assert.equal(n[id].result,v==='true'?'success':'skipped',id);
           }
-          console.log(JSON.stringify({status:'PASS_PV02_ACTUAL_SHARED_REGRESSION_JOBS',historical_qualification_claimed:false,production_authorized:false,main_ci_and_independent_authority_review_required_separately:true}));
+          const required=JSON.parse(n['route-contract'].outputs.required);
+          const mapping={
+            MAIN_CI:'main-ci-evidence',BLINE_AUTHORITY_UNCHANGED:'authority-bytes',EA5E2_GRAPH_BEHAVIOR:'route-contract',
+            I1_NATIVE_MQTT:'i1-native',S2_REAL_PG_SHARED_INGRESS:'s2-behavior',S6_SIMULATION_BEHAVIOR:'s6-behavior',
+            I2_NATIVE_MATH:'i2-math',CAP02_03_04_FROZEN_SCIENCE:'frozen-math',I2E_NATIVE_COMPOSITION:'i2e-runtime',
+            I2E_PARAMETER_SOURCE_RESOLUTION:'i2e-runtime',I2E_FACT_PERSISTENCE_VISIBILITY:'i2e-runtime',STATE_PREDECESSOR_AND_IDEMPOTENCY:'i2e-runtime',
+            CAP07_S4_CUSTOMER_NATIVE_READ_API:'i2e-runtime',CAP07_CAP04_FORECAST_PAYLOAD_DB:'cap07-behavior',EXACT_SCOPE_AUTHORIZATION:'i2e-runtime',FACT_VISIBILITY_SNAPSHOT:'i2e-runtime'
+          };
+          const bound=required.map(obligation=>{const job=mapping[obligation];assert(job,'UNKNOWN_REQUIRED_REGRESSION:'+obligation);assert.equal(n[job].result,'success',obligation);return {obligation,job,conclusion:n[job].result};});
+          console.log(JSON.stringify({status:'PASS_PV02_ACTUAL_SHARED_REGRESSION_JOBS',bound,subject_sha:process.env.SUBJECT_SHA,historical_qualification_claimed:false,production_authorized:false,independent_authority_review_required_separately:true}));
           NODE
