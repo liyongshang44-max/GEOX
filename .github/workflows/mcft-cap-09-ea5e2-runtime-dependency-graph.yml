@@ -53,8 +53,34 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
 
-      - name: Generate central applicability plan
+      - name: Classify centrally approved product regression scope
         if: github.event_name == 'pull_request'
+        id: product
+        env:
+          MCFT_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          MCFT_BASE_REF: ${{ github.event.pull_request.base.ref || github.event.merge_group.base_ref }}
+        run: |
+          set -euo pipefail
+          [[ "$MCFT_BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          classifier='scripts/governance_acceptance/MCFT_PV02_PRODUCT_CI_APPLICABILITY_V1.cjs'
+          if [[ "$MCFT_BASE_REF" == main || "$MCFT_BASE_REF" == refs/heads/main ]] && git cat-file -e "$MCFT_BASE_SHA:$classifier" 2>/dev/null; then
+            git show "$MCFT_BASE_SHA:$classifier" > "$RUNNER_TEMP/pv02-protected-base-classifier.cjs"
+            node "$RUNNER_TEMP/pv02-protected-base-classifier.cjs"
+          else
+            node <<'NODE'
+          const fs=require('node:fs'),cp=require('node:child_process');
+          const git=(...args)=>cp.execFileSync('git',args,{encoding:'utf8'}).trim();
+          const base=process.env.MCFT_BASE_SHA,head=git('rev-parse','HEAD');
+          const changed=git('diff','--name-only',base+'...'+head).split(/\r?\n/).filter(Boolean);
+          const proof={schema_version:'MCFT_PV02_PRODUCT_CI_APPLICABILITY_V1',mode:'historical',status:'HISTORICAL_OR_UNCLASSIFIED_USE_EXISTING_GATES',reason:'PROTECTED_MAIN_CLASSIFIER_NOT_AVAILABLE_OR_NON_MAIN_TARGET',base_sha:base,base_ref:process.env.MCFT_BASE_REF,head_sha:head,control_exact:false,changed,required_regressions:[],production_authorized:false,historical_qualification_claimed:false};
+          fs.mkdirSync('acceptance-output',{recursive:true});
+          fs.writeFileSync('acceptance-output/MCFT_PV02_PRODUCT_CI_ROUTE.json',JSON.stringify(proof,null,2)+'\n');
+          fs.appendFileSync(process.env.GITHUB_OUTPUT,'mode=historical\n');
+          console.log(JSON.stringify(proof));
+          NODE
+          fi
+      - name: Generate central applicability plan
+        if: github.event_name == 'pull_request' && steps.product.outputs.mode != 'product-shared-regression'
         run: >-
           node scripts/governance_acceptance/PLAN_MCFT_CAP_09_CHECK_APPLICABILITY_V1.cjs
           --base '${{ github.event.pull_request.base.sha }}'
@@ -64,6 +90,7 @@ jobs:
           --out acceptance-output/MCFT_CAP_09_EA5E2_APPLICABILITY_PLAN_V1.json
 
       - name: Route EA5E2 from central planner
+        if: steps.product.outputs.mode != 'product-shared-regression'
         id: route
         shell: node {0}
         env:
@@ -162,6 +189,12 @@ jobs:
           fs.appendFileSync(process.env.GITHUB_OUTPUT, `action=${proof.action}\n`);
           process.stdout.write(JSON.stringify(proof,null,2)+'\n');
 
+      - name: Verify product dependency graph without historical promotion
+        if: steps.product.outputs.mode == 'product-shared-regression'
+        env:
+          MCFT_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: node scripts/governance_acceptance/MCFT_PV02_EA5E2_GRAPH_BEHAVIOR.cjs
+
       - name: Run full EA5E2 runtime dependency qualification
         if: steps.route.outputs.action == 'FULL'
         run: node scripts/governance_acceptance/ACCEPTANCE_MCFT_CAP_09_EA5E2_RUNTIME_DEPENDENCY_GRAPH_V4.cjs
@@ -193,6 +226,9 @@ jobs:
         with:
           name: mcft-cap09-ea5e2-planner-route-${{ github.event.pull_request.head.sha || github.sha }}
           path: |
+            acceptance-output/MCFT_PV02_GRAPH_BEHAVIOR.json
+            acceptance-output/MCFT_PV02_PRODUCT_CI_ROUTE.json
+            acceptance-output/MCFT_CAP_09_EA5E2_RUNTIME_DEPENDENCY_GRAPH_V4.json
             acceptance-output/MCFT_CAP_09_EA5E2_PLANNER_ROUTE_V1_RESULT.json
             acceptance-output/MCFT_CAP_09_EA5E2_APPLICABILITY_PLAN_V1.json
           if-no-files-found: warn
@@ -222,9 +258,37 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
           persist-credentials: false
+      - name: Classify centrally approved product regression scope
+        if: github.event_name == 'pull_request'
+        id: product
+        env:
+          MCFT_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          MCFT_BASE_REF: ${{ github.event.pull_request.base.ref || github.event.merge_group.base_ref }}
+        run: |
+          set -euo pipefail
+          [[ "$MCFT_BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          classifier='scripts/governance_acceptance/MCFT_PV02_PRODUCT_CI_APPLICABILITY_V1.cjs'
+          if [[ "$MCFT_BASE_REF" == main || "$MCFT_BASE_REF" == refs/heads/main ]] && git cat-file -e "$MCFT_BASE_SHA:$classifier" 2>/dev/null; then
+            git show "$MCFT_BASE_SHA:$classifier" > "$RUNNER_TEMP/pv02-protected-base-classifier.cjs"
+            node "$RUNNER_TEMP/pv02-protected-base-classifier.cjs"
+          else
+            node <<'NODE'
+          const fs=require('node:fs'),cp=require('node:child_process');
+          const git=(...args)=>cp.execFileSync('git',args,{encoding:'utf8'}).trim();
+          const base=process.env.MCFT_BASE_SHA,head=git('rev-parse','HEAD');
+          const changed=git('diff','--name-only',base+'...'+head).split(/\r?\n/).filter(Boolean);
+          const proof={schema_version:'MCFT_PV02_PRODUCT_CI_APPLICABILITY_V1',mode:'historical',status:'HISTORICAL_OR_UNCLASSIFIED_USE_EXISTING_GATES',reason:'PROTECTED_MAIN_CLASSIFIER_NOT_AVAILABLE_OR_NON_MAIN_TARGET',base_sha:base,base_ref:process.env.MCFT_BASE_REF,head_sha:head,control_exact:false,changed,required_regressions:[],production_authorized:false,historical_qualification_claimed:false};
+          fs.mkdirSync('acceptance-output',{recursive:true});
+          fs.writeFileSync('acceptance-output/MCFT_PV02_PRODUCT_CI_ROUTE.json',JSON.stringify(proof,null,2)+'\n');
+          fs.appendFileSync(process.env.GITHUB_OUTPUT,'mode=historical\n');
+          console.log(JSON.stringify(proof));
+          NODE
+          fi
       - name: Generate full EA5E2 runtime dependency graph
+        if: steps.product.outputs.mode != 'product-shared-regression'
         run: node scripts/governance_acceptance/ACCEPTANCE_MCFT_CAP_09_EA5E2_RUNTIME_DEPENDENCY_GRAPH_V4.cjs
       - name: Assert changed scientific core is in full governed graph
+        if: steps.product.outputs.mode != 'product-shared-regression'
         shell: node {0}
         run: |
           const assert = require('node:assert/strict');
@@ -252,8 +316,13 @@ jobs:
         env:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
+      - name: Verify product scientific graph and core bytes
+        if: steps.product.outputs.mode == 'product-shared-regression'
+        env:
+          MCFT_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: node scripts/governance_acceptance/MCFT_PV02_EA5E2_GRAPH_BEHAVIOR.cjs
       - name: Upload independent scientific requalification proof
-        if: always()
+        if: always() && steps.product.outputs.mode != 'product-shared-regression'
         uses: actions/upload-artifact@v4
         with:
           name: mcft-cap09-science-full-ea5e2-${{ github.event.pull_request.head.sha }}

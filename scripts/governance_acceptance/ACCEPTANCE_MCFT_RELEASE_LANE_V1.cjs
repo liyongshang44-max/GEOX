@@ -10,6 +10,7 @@ const POLICY_PATH = path.join(ROOT, 'docs/digital_twin/mcft/MCFT-DELIVERY-POLICY
 const CANDIDATE_RESULT_PATH = path.join(ROOT, 'acceptance-output/MCFT_CANDIDATE_DECLARATION_INTEGRITY_V2_RESULT.json');
 const RESULT_PATH = path.join(ROOT, 'acceptance-output/MCFT_RELEASE_LANE_V1_RESULT.json');
 const MODE = process.argv[2] || '--selftest';
+const {enforcePv02}=require('./MCFT_PV02_REQUIRED_RELEASE_V1.cjs');
 
 function loadJson(filePath) { return JSON.parse(fs.readFileSync(filePath, 'utf8')); }
 function writeResult(value) {
@@ -124,9 +125,15 @@ async function enforce() {
     const result = { schema_version: 'geox_mcft_release_lane_v1_result_v2', status: 'PASS', mode: 'ENFORCE', disposition: 'CLOSED_PR_NO_RELEASE_LANE', pr_number: pr.number };
     writeResult(result); process.stdout.write(`${JSON.stringify(result)}\n`); return;
   }
+  // Run trusted PV02 admission before ordinary/non-candidate early returns.
+  const pv02=await enforcePv02({
+    get:p=>apiJson('/repos/'+repository+p,token),pr,event,
+    checkedOutBase:require('node:child_process').execFileSync('git',['rev-parse','HEAD'],{cwd:ROOT,encoding:'utf8'}).trim(),
+    wait:sleep,
+  });
   const matches = declarationMatches(pr.body || '', policy.candidate_declaration.marker);
   if (matches.length === 0) {
-    const result = { schema_version: 'geox_mcft_release_lane_v1_result_v2', status: 'PASS', mode: 'ENFORCE', disposition: 'NO_DECLARED_MCFT_CANDIDATE', pr_number: pr.number, head_sha: pr.head.sha };
+    const result = { schema_version: 'geox_mcft_release_lane_v1_result_v2', status: 'PASS', mode: 'ENFORCE', disposition: 'NO_DECLARED_MCFT_CANDIDATE', pr_number: pr.number, head_sha: pr.head.sha, pv02 };
     writeResult(result); process.stdout.write(`${JSON.stringify(result)}\n`); return;
   }
   if (pr.draft === true) {
