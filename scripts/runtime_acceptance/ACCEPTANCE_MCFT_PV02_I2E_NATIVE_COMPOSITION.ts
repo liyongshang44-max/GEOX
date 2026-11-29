@@ -1,3 +1,5 @@
+import {registerManagerCustomerNativeTwinV1} from '../../apps/server/src/routes/manager_customer_native_twin_v1.js';
+import {ManagerAuthorityErrorV1} from '../../apps/server/src/auth/manager_authority_v1.js';
 // I1/I2E end-to-end integration: real MQTT worker, PostgreSQL, native Evidence Ingress,
 // source resolution, TEST_ONLY fact persistence and exact-scope readback. Fixtures never seed telemetry observations.
 import assert from "node:assert/strict";
@@ -263,6 +265,7 @@ async function main(){
     let continuationSummary:any=null;
     const token="i2e-read-token-"+tag;
     const app=Fastify({logger:false});
+    let managerInitial:any,managerFinal:any;
     let readInitialBody:any;
     let readFinalBody:any;
     let apiChecks:Record<string,number>={};
@@ -273,6 +276,15 @@ async function main(){
         role:"viewer",scopes:["fields.read"],allowed_field_ids:[scope.field_id],
       }]});
       registerMcftFieldTwinReadRoutesV1(app,pool,{readApi:new PostgresMcftFieldTwinReadApiV1(pool)});
+      // T14 fixture manager authority, actual PostgreSQL native reader.
+      // This is not a real Keycloak identity proof.
+      const managerToken='test-manager-'+tag;
+      const managerAuthority={...scope,actor_id:'test-manager',action:'READ_FIELD_GEOMETRY' as const,credential_ref:'a'.repeat(64),mapping_version:'test-v1',grant_source_ref:{issuer:'test',id:'grant',version:'1'},valid_until_ms:Date.now()+60000};
+      registerManagerCustomerNativeTwinV1(app,{
+        async authorize(credential,field){if(credential!==managerToken||field!==scope.field_id)throw new ManagerAuthorityErrorV1(403,'MANAGER_AUTHORITY_DENIED');return managerAuthority;},
+        assertCurrent(a,field){if(a!==managerAuthority||field!==scope.field_id||Date.now()>=a.valid_until_ms)throw new ManagerAuthorityErrorV1(403,'MANAGER_AUTHORITY_DENIED');}
+      },{readApi:new PostgresMcftFieldTwinReadApiV1(pool),async resolveGrant({request_sha256}){return {permission:'TEST_ONLY_CUSTOMER_NATIVE_TWIN_DISPLAY',request_sha256,approval_ref:'test:display-'+tag,checked_at:new Date().toISOString(),valid_until:new Date(Date.now()+50000).toISOString(),scope,runtime_chain_id:chainB};}});
+      const managerUrl='/api/v1/manager/fields/'+encodeURIComponent(scope.field_id)+'/customer-native-twin';
       await app.ready();
       const urlFor=(chain:string,overrides:Record<string,string>={})=>{
         const params=new URLSearchParams({tenant_id:scope.tenant_id,project_id:scope.project_id,group_id:scope.group_id,
@@ -290,6 +302,14 @@ async function main(){
       assert.equal(readInitialBody.forecast.points[0].horizon_hour,1);
       assert.equal(readInitialBody.forecast.points[71].horizon_hour,72);
       assert.equal(readInitialBody.parameter_source_resolution.runtime_config_buildable,false);
+      const managerResponse=await app.inject({url:managerUrl,headers:{authorization:'Bearer '+managerToken}});
+      assert.equal(managerResponse.statusCode,200,managerResponse.body);managerInitial=managerResponse.json();
+      assert.deepEqual(managerInitial.native.forecast,readInitialBody.forecast);
+      assert.deepEqual(managerInitial.native.state_record,readInitialBody.state_record);
+      assert.deepEqual(managerInitial.native.forecast_record,readInitialBody.forecast_record);
+      const managerDenied=await app.inject({url:managerUrl,headers:{authorization:'Bearer '+token}});
+      assert.equal(managerDenied.statusCode,403,'Operator bearer cannot substitute manager authority');
+      apiChecks.manager_get=managerResponse.statusCode;apiChecks.manager_denied=managerDenied.statusCode;
       const countAfter=await countFacts();
       assert.equal(countAfter,countBefore,"GET customer-native read must not mutate facts");
       apiChecks.valid_get=initialResponse.statusCode;
@@ -341,6 +361,11 @@ async function main(){
       assert.equal(readFinalBody.previous_state_record_ref,persistB.state_record.object_ref);
       assert.equal(readFinalBody.forecast.points.length,72);
       assert.equal(readFinalBody.forecast.source_state_ref,readFinalBody.state.state_ref);
+      const managerFinalResponse=await app.inject({url:managerUrl,headers:{authorization:'Bearer '+managerToken}});
+      assert.equal(managerFinalResponse.statusCode,200,managerFinalResponse.body);managerFinal=managerFinalResponse.json();
+      assert.deepEqual(managerFinal.native.forecast,readFinalBody.forecast);
+      assert.deepEqual(managerFinal.native.state_record,readFinalBody.state_record);
+      assert.deepEqual(managerFinal.native.forecast_record,readFinalBody.forecast_record);
       const afterFinalGet=await readbackSnapshot();
       assert.deepEqual(afterFinalGet,beforeFinalGet,"GET after continuation must preserve exact customer fact contents");
       apiChecks.final_get=finalResponse.statusCode;
@@ -351,7 +376,7 @@ async function main(){
     }
     const composed={status:"PASS_I2E_E2_E7_E8_CUSTOMER_RUNTIME_TEST_ONLY",a,b:bRun,continuation:continuationSummary,
       persistence:{a:persistA,b:persistB,idempotent_b:idempotentB,continuation:readFinalBody?.state_record??null},
-      read_api:{initial:readInitialBody,final:readFinalBody,checks:apiChecks}};
+      manager_read_api:{identity_proof:"ISOLATED_FIXTURE_NOT_KEYCLOAK",initial:managerInitial,final:managerFinal},read_api:{initial:readInitialBody,final:readFinalBody,checks:apiChecks}};
     mkdirSync("acceptance-output",{recursive: true});
     writeFileSync("acceptance-output/MCFT_PV02_I2E_NATIVE_COMPOSITION.json",JSON.stringify(composed,null,2)+"\n");
     console.log(JSON.stringify({status:composed.status,
