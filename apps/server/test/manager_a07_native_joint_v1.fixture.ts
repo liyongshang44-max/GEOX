@@ -201,7 +201,22 @@ try{
  if(climateHistory){
   const climatePath=reviewPath+'/climate-context';
   const initial=await req('GET',climatePath);assert.equal(initial.statusCode,200);assert.equal(initial.json().status,'NOT_RECORDED');
-  const result=await exerciseManagerBrowserRecovery(app,f,nativePath,{alreadySaved:true,realGateway:realManager,climate:true});
+  const result=await exerciseManagerBrowserRecovery(app,f,nativePath,{alreadySaved:true,realGateway:realManager,climate:true,...(realManager&&process.env.GEOX_RESTART_ISOLATED_KEYCLOAK==='1'?{async restartIdentity(){
+   assert.equal(process.env.GITHUB_REPOSITORY,'liyongshang44-max/farm-decision-workspace');
+   assert.ok(realConfig&&privateCredentials);
+   const before=JSON.parse(execFileSync('docker',['inspect','geox-int-keycloak'],{encoding:'utf8'}))[0];
+   assert.equal(before.State.Running,true);assert.equal(before.Config.Image,'quay.io/keycloak/keycloak:26.8.2');
+   privateCredentials.close();
+   assert.equal(native.tokenBindings.size,0);
+   execFileSync('docker',['restart','--time','15',before.Id],{stdio:'pipe',timeout:60000});
+   const after=JSON.parse(execFileSync('docker',['inspect',before.Id],{encoding:'utf8'}))[0];
+   assert.equal(after.Id,before.Id);assert.equal(after.State.Running,true);assert.notEqual(after.State.StartedAt,before.State.StartedAt);
+   let ready=false;for(let i=0;i<120;i++){try{execFileSync('curl',['-fsS','--noproxy','*','--max-time','3','--cacert',realConfig.ca,'--resolve','auth.fdw.localhost:18443:127.0.0.1','https://auth.fdw.localhost:18443/realms/fdw-local/.well-known/openid-configuration'],{stdio:'pipe'});ready=true;break;}catch{await new Promise(ok=>setTimeout(ok,2000));}}
+   assert.ok(ready,'KEYCLOAK_RESTART_NOT_READY');
+   privateCredentials=await createIsolatedKeycloakCredentialBinding({runtime:native,subjects:realConfig.subjects,clientSecrets:realConfig.secrets,ca:await readFile(realConfig.ca),isCurrent:async()=>true,validUntilMs:Date.now()+480000,contextIntegration:true});
+   assert.ok(await privateCredentials.getCredential('A01'));assert.ok(await privateCredentials.getCredential('A07'));
+   console.log(JSON.stringify({status:'REAL_KEYCLOAK_PROCESS_RESTART_AND_SERVICE_REAUTH_TEST_ONLY',same_container:true,before_started_at:before.State.StartedAt,after_started_at:after.State.StartedAt}));
+  }}:{})});
   assert.ok(result);assert.equal(result.status,'RECORDED');assert.equal(result.stations.length,3);
   const rows=await admin.query("SELECT result FROM geox_manager_v1.field_native_assessment_p3p_v1 WHERE tenant_id=$1 AND review_id=$2 ORDER BY analysis_id",[t,'review-no-soil']);
   const journalDigest=digest(rows.rows);const writesBefore=writes.length;
