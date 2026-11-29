@@ -101,7 +101,9 @@ def parse_knmi(raw):
             values[v]=n
         if values["TN"] is not None and values["TX"] is not None and values["TN"]>values["TX"]: raise ValueError("KNMI_TEMP_ORDER")
         rows[(sid,day)]=values
-    if not header or not stations or not rows: raise ValueError("KNMI_EMPTY")
+    if not header or not stations or not rows:
+        print("KNMI_PUBLIC_HEADER_DIAGNOSTIC",json.dumps({"parsed_header":header,"station_count":len(stations),"row_count":len(rows),"first_lines":raw.decode("utf-8-sig",errors="replace").splitlines()[:55]}))
+        raise ValueError("KNMI_EMPTY")
     return stations,rows
 
 def summary(rows,sid,start,end):
