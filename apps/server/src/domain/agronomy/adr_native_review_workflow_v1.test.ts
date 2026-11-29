@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {validateEvidencePublicationV1} from '../../product_projection/customer/manager_adr_evidence_v1.js';
@@ -90,4 +91,9 @@ test('customer evidence publication rejects incomplete or altered CC BY presenta
  assert.deepEqual(validateEvidencePublicationV1(publication,title),publication);
  assert.deepEqual(validateEvidencePublicationV1({citation:'TEST_ONLY'},title),{citation:'TEST_ONLY'});
  for(const changed of [{...publication,license_url:'https://other.invalid/'},{...publication,modification_notice:'Original article'},{...publication,attribution:'Unknown'},{citation:'TEST_ONLY',license:'CC-BY-4.0'}])assert.throws(()=>validateEvidencePublicationV1(changed,title),/ADR_A07_EVIDENCE_INTEGRITY/);
+});
+
+test('historical station reference enters plan without confirmed soil; digest mismatch fails',()=>{
+ const basis={...request.basis,documents:[]};const req={...request,basis};const bytes=Buffer.from('# 340: 4.34 51.45 19.2 Woensdrecht\\n# STN,YYYYMMDD,TG,TN,TX,RH\\n340,20200101,40,-10,100,-1\\n'.replaceAll('\\n','\n'));const history={station_id:'340',start:'2020-01-01',end:'2020-01-02',acquired_at:'2026-11-26T12:00:00Z',original_base64:bytes.toString('base64'),original_sha256:'sha256:'+createHash('sha256').update(bytes).digest('hex'),mapping_ref:'TEST_ONLY:station',reference_connection_id:'TEST_ONLY:source'};
+ const input={...raw,datum_bindings:[],knmi_station_history:[history]};const p=prepareNativeReviewPlanV1(req,input);assert.equal(p.datums.length,1);assert.equal(p.reference_bindings?.length,1);assert.equal(p.datums[0].resource.epistemic_class,'DERIVED');assert.throws(()=>prepareNativeReviewPlanV1(req,{...input,knmi_station_history:[{...history,original_sha256:'sha256:'+'0'.repeat(64)}]}),/ADR_KNMI_HISTORY_SOURCE_HASH_MISMATCH/);
 });

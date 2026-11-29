@@ -3,7 +3,7 @@ import {sha256} from '../field/soil_csv_p2_v1.js';
 const variables=['TG','TN','TX','RH'] as const;
 type Variable=typeof variables[number];
 type Day={day:string;TG:number|null;TN:number|null;TX:number|null;RH:number|null};
-const fail=(c:string):never=>{throw Error(c);};
+function fail(c:string):never{throw Error(c);}
 export function parseKnmiStationHistoryV1(originalBase64:string,stationId:string,start:string,end:string){
  if(typeof originalBase64!=='string'||originalBase64.length>2800000||!/^\d{3}$/.test(stationId))fail('KNMI_HISTORY_INPUT');
  const bytes=Buffer.from(originalBase64,'base64');

@@ -1,24 +1,56 @@
-name: Product E2E02 public climate source acquisition
+name: Product E2E02 retained climate native context
 on:
   pull_request:
     paths:
       - 'scripts/product/e2e02/**'
+      - 'apps/server/src/domain/agronomy/knmi_station_history_v1*'
+      - 'apps/server/src/domain/agronomy/adr_native_review_workflow_v1*'
+      - 'apps/server/test/manager_native_adr_host_v1.fixture.mjs'
       - '.github/workflows/product-e2e02-climate-source.yml'
 permissions:
   contents: read
+  actions: read
 jobs:
-  climate-source:
+  retained-native-context:
     runs-on: ubuntu-24.04
-    timeout-minutes: 8
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 46223102557
+          name: e2e02-original-pdok-knmi-source-receipts
+          path: ${{ runner.temp }}/e2e02-retained
       - run: python3 -m unittest discover -s scripts/product/e2e02 -p 'test_*.py'
-      - run: python3 scripts/product/e2e02/acquire_context.py "$RUNNER_TEMP/e2e02-climate"
+      - run: python3 scripts/product/e2e02/prepare_retained_context.py "$RUNNER_TEMP/e2e02-retained" "$RUNNER_TEMP/knmi-history.json"
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @geox/server typecheck
+      - run: pnpm exec tsx --test apps/server/src/domain/agronomy/knmi_station_history_v1.test.ts apps/server/src/domain/agronomy/adr_native_review_workflow_v1.test.ts
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/checkout@v4
+        with:
+          repository: liyongshang44-max/agronomy-deployment-runtime
+          ref: d63c3058d6b95873e811445920f7302ded980ef3
+          path: adr-native-source
+          persist-credentials: false
+      - run: |
+          set -o pipefail
+          P6_TEST_ONLY=1 P6_KNMI_HISTORY_SOURCE="$RUNNER_TEMP/knmi-history.json" ADR_NATIVE_SOURCE="$PWD/adr-native-source" pnpm exec tsx apps/server/test/manager_native_adr_host_v1.fixture.mjs | tee "$RUNNER_TEMP/native-context.log"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: e2e02-original-pdok-knmi-source-receipts
-          path: ${{ runner.temp }}/e2e02-climate
-          if-no-files-found: error
+          name: e2e02-retained-native-context-receipts
+          path: ${{ runner.temp }}/native-context.log
+          if-no-files-found: ignore

@@ -130,7 +130,7 @@ export function prepareNativeReviewPlanV1(req:NativeReviewPlanRequestV1,raw:unkn
    insist(exact(w,['station_id','start','end','acquired_at','original_base64','original_sha256','mapping_ref','reference_connection_id'])&&text(w.mapping_ref)&&text(w.reference_connection_id)&&instant(w.acquired_at)&&!stationIds.has(w.station_id),'ADR_KNMI_HISTORY_BINDING_INVALID');
    const history=parseKnmiStationHistoryV1(w.original_base64,w.station_id,w.start,w.end);
    stationIds.add(w.station_id);
-   insist(history.source_sha256===w.original_sha256,'ADR_KNMI_HISTORY_SOURCE_HASH_MISMATCH');
+   insist(w.original_base64.length<=1900000&&history.source_sha256===w.original_sha256,'ADR_KNMI_HISTORY_SOURCE_HASH_MISMATCH');
    const start=w.start+'T00:00:00.000Z',end=w.end+'T23:59:59.999Z',available=canonicalInstant(w.acquired_at);
    insist(Date.parse(end)<Date.parse(available)&&Date.parse(available)<=Date.parse(req.evaluation_time),'ADR_KNMI_HISTORY_CHRONOLOGY_INVALID');
    const provider='KNMI_DAILY_STATION',locator='https://www.daggegevens.knmi.nl/klimatologie/daggegevens?stns='+w.station_id+'&vars=TG:TN:TX:RH&start='+w.start.replace(/-/g,'')+'&end='+w.end.replace(/-/g,'');
