@@ -11,6 +11,7 @@ import { bindPv03ScientificContextV1 } from "../../apps/server/src/runtime/twin_
 import type { CustomerScalarObservationV1,SyntheticRootZoneOperatorV1,CustomerScalarStateV1 } from "../../apps/server/src/domain/soil_water/customer_scalar_assimilation_v1.js";
 import type { CustomerForecastForcingPointV1 } from "../../apps/server/src/domain/twin_runtime/pure_72h_forecast_math_v1.js";
 import { createHash, randomUUID } from "node:crypto";
+import { semanticHashV1 } from "../../apps/server/src/domain/twin_runtime/canonical_identity_v1.js";
 import { createRequire } from "node:module";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -266,6 +267,32 @@ async function main(){
     assert.equal(pv03Integrated.context.context_bound,true);assert.equal(pv03Integrated.context.source_verification,"DECLARED_CANDIDATE_NOT_AUTHORITY_VERIFIED");
     assert.equal(pv03Integrated.scenario_set.options.length,3);
     assert.ok(pv03Integrated.scenario_set.options.every(o=>o.points.length===72&&o.points.every(p=>p.mass_balance_error_mm==="0.000000")));
+    // Read actual native soil fact content through the CAP07 snapshot. A layer
+    // theta_s value can be verified as a source value, not as a root-zone mean.
+    const soilRecord=(await pool.query("SELECT record_json FROM public.facts WHERE fact_id=$1",[soilFactId])).rows[0].record_json;
+    const nativeSat:Pv03ScientificParameterV1={status:"CANDIDATE",unit:"fraction",value:"0.450000",
+      source:{...assumption("0.450000","fraction"),source_class:"MEASUREMENT",source_ref:soilFactId,
+        source_sha256:semanticHashV1(soilRecord),applicability_limits:["NATIVE_LAYER_VALUE_ONLY","ROOT_ZONE_MAPPING_UNVERIFIED"]},
+      mapping:{kind:"EXPLICIT_RESEARCH_TRANSFER",ref:researchSupport,method:"CONTROLLED_LAYER_SENSITIVITY_TRANSFER_NOT_ROOT_ZONE_MEASUREMENT"}};
+    const nativeConfig={...researchConfig,parameters:{...researchConfig.parameters,saturation_fraction:nativeSat}};
+    const nativeVerified=await bindPv03ScientificContextV1({pool,scientific_config:nativeConfig,bindings:[b]});
+    assert.equal(nativeVerified.context_bound,true);
+    assert.equal(nativeVerified.native_source_checks[0]?.status,"NATIVE_LAYER_VALUE_AND_DIGEST_MATCH_RESEARCH_TRANSFER_ONLY");
+    assert.equal(nativeVerified.native_source_checks[0]?.root_zone_support_verified,false);
+    const badDigest=await bindPv03ScientificContextV1({pool,scientific_config:{...nativeConfig,parameters:{...nativeConfig.parameters,
+      saturation_fraction:{...nativeSat,source:{...nativeSat.source,source_sha256:"sha256:"+"0".repeat(64)}}}},bindings:[b]});
+    assert.equal(badDigest.context_bound,false);assert.ok(badDigest.context_blockers.includes("NATIVE_SOURCE_DIGEST_MISMATCH:saturation_fraction"));
+    const badValue=await bindPv03ScientificContextV1({pool,scientific_config:{...nativeConfig,parameters:{...nativeConfig.parameters,
+      saturation_fraction:{...nativeSat,value:"0.460000",source:{...nativeSat.source,original_value:"0.460000"}}}},bindings:[b]});
+    assert.equal(badValue.context_bound,false);assert.ok(badValue.context_blockers.includes("NATIVE_PARAMETER_VALUE_MISMATCH:saturation_fraction"));
+    const badSupport=await bindPv03ScientificContextV1({pool,scientific_config:{...nativeConfig,parameters:{...nativeConfig.parameters,
+      saturation_fraction:{...nativeSat,mapping:{...nativeSat.mapping,kind:"DIRECT_SUPPORT"}}}},bindings:[b]});
+    assert.equal(badSupport.context_bound,false);assert.ok(badSupport.context_blockers.includes("NATIVE_LAYER_DIRECT_ROOT_ZONE_SUPPORT_UNPROVEN:saturation_fraction"));
+    const missingFc=await bindPv03ScientificContextV1({pool,scientific_config:{...nativeConfig,parameters:{...nativeConfig.parameters,
+      field_capacity_fraction:{...nativeSat,value:"0.280000",source:{...nativeSat.source,original_value:"0.280000"}}}},bindings:[b]});
+    assert.equal(missingFc.context_bound,false);assert.ok(missingFc.context_blockers.includes("NATIVE_PARAMETER_VALUE_NOT_PRESENT:field_capacity_fraction"));
+    console.log(JSON.stringify({status:"PASS_PV03_NATIVE_LAYER_SOURCE_DIGEST_AND_VALUE_TEST_ONLY",positive:nativeVerified.native_source_checks,
+      negative:[badDigest,badValue,badSupport,missingFc].map(x=>x.context_blockers),root_zone_support_verified:false}));
     const pv03Held=await composePv03ScientificResearchScenariosV1({...researchInput,scientific_config:pv03Context});
     assert.equal(pv03Held.status,"HOLD_SCIENTIFIC_RESEARCH_INPUT");assert.equal(pv03Held.scenario_set,null);
     // Other background fixtures may add unrelated facts: prove this scientific path writes no customer state/forecast facts.
