@@ -4,7 +4,7 @@ const {enforcePv02,plan,subjectFromPR,exactSuccessfulJobs,CENTRAL,MAIN_CI,RELEAS
 const {validateReceipt}=require('./VALIDATE_MCFT_PV02_NATIVE_RECEIPT_V1.cjs');
 const head='a'.repeat(40),base='b'.repeat(40),repository={id:1133526122,full_name:'fixture/GEOX'},other='c'.repeat(40);
 const file={filename:'apps/server/src/runtime/twin_runtime/customer_soil_evidence_ingress_v1.ts',status:'added'};
-const control='.github/workflows/mcft-release-lane-v1.yml';
+const control='scripts/governance_acceptance/MCFT_PV02_REQUIRED_RELEASE_V1.cjs';
 const i1='scripts/runtime_acceptance/ACCEPTANCE_MCFT_PV02_I1_NATIVE_MQTT.ts';
 function approval(overrides={}){return {id:700,user:{login:'reviewer',type:'User'},state:'APPROVED',commit_id:head,submitted_at:'2026-11-29T08:00:00Z',author_association:'COLLABORATOR',...overrides};}
 function fixture(options={}){
