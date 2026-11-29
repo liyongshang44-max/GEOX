@@ -144,7 +144,12 @@ jobs:
           export MCFT_I1_MQTT_USERNAME="${GEOX_EXECUTOR_MQTT_USERNAME:-geox_executor_v1}"
           export MCFT_I1_MQTT_PASSWORD="$(docker exec geox-v1-mqtt cat /run/geox/executor/mqtt_password)"
           pnpm exec tsx scripts/runtime_acceptance/ACCEPTANCE_MCFT_PV02_I1_NATIVE_MQTT.ts
-          docker compose --env-file .env.ci -f docker-compose.commercial_v1.yml -f "$RUNNER_TEMP/mcft-qualification-minio.yml" stop telemetry-ingest
+      - name: Validate exact native I1 receipt
+        env:
+          EXPECTED_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
+        run: node scripts/governance_acceptance/VALIDATE_MCFT_PV02_NATIVE_RECEIPT_V1.cjs acceptance-output/MCFT_PV02_I1_NATIVE_MQTT.json MCFT_PV02_I1_NATIVE_MQTT_V1 "$EXPECTED_HEAD_SHA"
+      - name: Stop telemetry-ingest after receipt
+        run: docker compose --env-file .env.ci -f docker-compose.commercial_v1.yml -f "$RUNNER_TEMP/mcft-qualification-minio.yml" stop telemetry-ingest
 
       - name: Existing QC and durable-raw regression tests
         run: |
@@ -161,7 +166,7 @@ jobs:
         with:
           name: mcft-pv02-i1-native-mqtt
           path: acceptance-output/MCFT_PV02_I1_NATIVE_MQTT.json
-          if-no-files-found: warn
+          if-no-files-found: error
       - name: Stop isolated services
         if: always()
         run: |

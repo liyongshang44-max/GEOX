@@ -1,25 +1,74 @@
 'use strict';
 const assert=require('node:assert/strict');
-const {GROUPS,CONTROL_PATHS}=require('./MCFT_PV02_PRODUCT_CI_APPLICABILITY_V1.cjs');
+const {GROUPS,CONTROL_PATHS,isTestControlPath}=require('./MCFT_PV02_PRODUCT_CI_APPLICABILITY_V1.cjs');
 const CENTRAL='.github/workflows/mcft-pv02-product-ci-applicability.yml';
 const SHARED=['route-contract','frozen-math','PV02 S2 real PostgreSQL behavior','PV02 S6 simulator behavior','PV02 CAP07 Forecast Payload DB behavior','PV02 frozen Authority byte boundary','PV02 exact subject main CI readback','PV02 exact-subject regression enforcement'];
 const PHASES={ingress:'i1-native / native-mqtt-to-evidence',math:'i2-math / customer-scalar',runtime:'i2e-runtime / native-mqtt-to-evidence'};
 const PRODUCT=new Set(Object.values(GROUPS).flat().filter(p=>!p.startsWith('.github/')));
 const PROTECTED=new Set(CONTROL_PATHS.filter(p=>!p.startsWith('docs/')));
+function isControlPath(path){
+  return PROTECTED.has(path)||path.startsWith('.github/workflows/')||
+    path.startsWith('scripts/governance_acceptance/MCFT_PV02_')||
+    path.startsWith('scripts/governance_acceptance/ACCEPTANCE_MCFT_PV02_')||
+    path.startsWith('scripts/governance_acceptance/VALIDATE_MCFT_PV02_');
+}
 function plan(files){
   assert(Array.isArray(files),'PV02_DIFF_REQUIRED');
   const paths=files.flatMap(f=>[f.filename,...(f.previous_filename?[f.previous_filename]:[])]);
-  const control=paths.filter(p=>PROTECTED.has(p));
-  if(control.length)throw Error('PV02_CONTROL_CHANGE_REQUIRES_INDEPENDENT_ADMISSION:'+control.join(','));
+  const controlChanges=files.filter(f=>isControlPath(f.filename)||(f.previous_filename&&isControlPath(f.previous_filename)));
+  if(controlChanges.length){
+    assert.equal(controlChanges.length,files.length,'PV02_CONTROL_PRODUCT_MIXED');
+    assert(controlChanges.every(f=>['added','modified'].includes(f.status)&&!f.previous_filename),'PV02_CONTROL_DIFF_UNSUPPORTED');
+    const touchesCentral=controlChanges.some(f=>f.filename===CENTRAL);
+    const touchesReleaseLane=controlChanges.some(f=>f.filename===RELEASE_LANE);
+    assert(!(touchesCentral&&touchesReleaseLane),'PV02_CONTROL_SELF_GATE_MIXED');
+    return {mode:'control-maintenance',required:[...SHARED],requireIndependentApproval:true,
+      requireCentralRegression:!touchesCentral,requireReleaseLaneSelftest:!touchesReleaseLane,controlPaths:controlChanges.map(f=>f.filename).sort()};
+  }
+  const testChanges=files.filter(f=>isTestControlPath(f.filename)||(f.previous_filename&&isTestControlPath(f.previous_filename)));
+  for(const f of testChanges){
+    assert(['added','modified'].includes(f.status)&&!f.previous_filename,'PV02_TEST_CONTROL_DIFF_UNSUPPORTED');
+    assert(PRODUCT.has(f.filename),'PV02_TEST_CONTROL_UNMAPPED:'+f.filename);
+  }
   const product=files.filter(f=>PRODUCT.has(f.filename)||PRODUCT.has(f.previous_filename));
   if(!product.length)return null;
   assert(product.every(f=>['added','modified'].includes(f.status)&&!f.previous_filename),'PV02_PRODUCT_DIFF_UNSUPPORTED');
-  // Mixed PRs never evade the positive regression obligations.
-  assert(!paths.some(p=>p.startsWith('.github/workflows/')||CONTROL_PATHS.includes(p)),'PV02_MIXED_CONTROL_DIFF');
-  const has=g=>product.some(f=>GROUPS[g].includes(f.filename));
+  // Mixed product PRs keep positive regression obligations; workflow/control edits do not.
+  assert(!paths.some(p=>p.startsWith('.github/workflows/')||isControlPath(p)),'PV02_MIXED_CONTROL_DIFF');
+  const has=group=>product.some(f=>GROUPS[group].includes(f.filename));
   const runtime=['composer','parameter_sources','persistence','read_api'].some(has);
-  return {required:[...SHARED,...(has('ingress')||runtime?[PHASES.ingress]:[]),...(has('math')||runtime?[PHASES.math]:[]),...(runtime?[PHASES.runtime]:[])],
-    phaseFlags:{ingress:has('ingress')||runtime,math:has('math')||runtime,runtime}};
+  return {mode:'product-shared-regression',required:[...SHARED,...(has('ingress')||runtime?[PHASES.ingress]:[]),...(has('math')||runtime?[PHASES.math]:[]),...(runtime?[PHASES.runtime]:[])],
+    phaseFlags:{ingress:has('ingress')||runtime,math:has('math')||runtime,runtime},
+    requireIndependentApproval:testChanges.length>0,requireReleaseLaneSelftest:false,testControlPaths:testChanges.map(f=>f.filename).sort()};
+}
+async function readIndependentApproval(get,pr){
+  assert(Number.isSafeInteger(pr.number)&&pr.number>0,'PV02_REVIEW_PR_REQUIRED');
+  assert(typeof pr.user?.login==='string'&&pr.user.login.length>0,'PV02_PR_AUTHOR_REQUIRED');
+  const reviews=[];
+  for(let page=1;page<=20;page++){
+    const batch=await get('/pulls/'+pr.number+'/reviews?per_page=100&page='+page);
+    assert(Array.isArray(batch),'PV02_REVIEW_LIST_INVALID');
+    reviews.push(...batch);
+    if(batch.length<100)break;
+    if(page===20)throw Error('PV02_REVIEW_LIST_INCOMPLETE');
+  }
+  const latest=new Map();
+  for(const review of reviews){
+    const login=review.user?.login;
+    if(typeof login!=='string'||!login||!review.submitted_at)continue;
+    const timestamp=Date.parse(review.submitted_at);
+    assert(Number.isFinite(timestamp),'PV02_REVIEW_TIMESTAMP_INVALID');
+    const previous=latest.get(login);
+    if(!previous||timestamp>previous.timestamp||(timestamp===previous.timestamp&&Number(review.id)>Number(previous.review.id)))latest.set(login,{review,timestamp});
+  }
+  const accepted=[...latest.values()].map(x=>x.review).filter(review=>
+    review.user?.login!==pr.user.login&&review.user?.type==='User'&&
+    review.state==='APPROVED'&&review.commit_id===pr.head.sha&&
+    ['OWNER','MEMBER','COLLABORATOR'].includes(review.author_association)
+  ).sort((a,b)=>Date.parse(b.submitted_at)-Date.parse(a.submitted_at));
+  assert(accepted.length>0,'PV02_INDEPENDENT_APPROVAL_REQUIRED');
+  const review=accepted[0];
+  return {review_id:review.id,reviewer:review.user.login,author_association:review.author_association,commit_id:review.commit_id,submitted_at:review.submitted_at};
 }
 function requireJobs(run,jobs,required){
   assert.equal(run.status,'completed','PV02_RUN_NOT_TERMINAL');
@@ -42,6 +91,8 @@ async function readFiles(get,pr){
   return files;
 }
 const MAIN_CI='.github/workflows/ci.yml';
+const RELEASE_LANE='.github/workflows/mcft-release-lane-v1.yml';
+const RELEASE_SELFTEST='mcft-release-lane-pr-selftest';
 const SHA=/^[0-9a-f]{40}$/;
 function subjectFromPR(pr,repository,repositoryId){
   assert(typeof repository==='string'&&repository.includes('/')&&Number.isSafeInteger(repositoryId)&&repositoryId>0,'PV02_REPOSITORY_IDENTITY_REQUIRED');
@@ -119,20 +170,23 @@ async function enforcePv02({get,pr,event,checkedOutBase,wait,maxPolls=180}){
   const subject=subjectFromPR(pr,event.repository.full_name,event.repository.id);
   const eventSubject=subjectFromPR(event.pull_request,event.repository.full_name,event.repository.id);
   assert.deepEqual(subject,eventSubject,'PV02_EVENT_SUBJECT_MISMATCH');
-  const central=await exactSuccessfulJobs({get,subject,path:CENTRAL,required:obligation.required,wait,maxPolls});
+  const independentApproval=obligation.requireIndependentApproval?await readIndependentApproval(get,pr):null;
+  const central=obligation.requireCentralRegression===false?null:await exactSuccessfulJobs({get,subject,path:CENTRAL,required:obligation.required,wait,maxPolls});
   // Do not accept a candidate-generated main-CI receipt. Read the actual main CI independently.
   const main=await exactSuccessfulJobs({get,subject,path:MAIN_CI,required:['build-test','acceptance'],wait,maxPolls});
-  // Central and Main CI must still be the latest exact attempts at gate decision time.
-  for(const receipt of [central,main]){
+  const releaseLane=obligation.requireReleaseLaneSelftest?await exactSuccessfulJobs({get,subject,path:RELEASE_LANE,required:[RELEASE_SELFTEST],wait,maxPolls}):null;
+  // Every applicable workflow must still be the latest exact run/attempt at gate decision time.
+  for(const receipt of [central,main,...(releaseLane?[releaseLane]:[])].filter(Boolean)){
     const latest=await currentExactRun(get,subject,receipt.workflow_path);
     assert(latest&&latest.run.id===receipt.run_id&&latest.run.run_attempt===receipt.run_attempt&&latest.run.status==='completed'&&latest.run.conclusion==='success','PV02_FINAL_RUN_MOVED');
   }
   const current=await get('/pulls/'+pr.number),base=await get('/git/ref/heads/main');
   assert(current.state==='open'&&base.object.sha===subject.baseSha,'PV02_SUBJECT_MOVED');
   assert.deepEqual(subjectFromPR(current,subject.repository,subject.repositoryId),subject,'PV02_SUBJECT_MOVED');
-  return {disposition:'PV02_REQUIRED_REGRESSIONS_PASS',central,main,required_jobs:obligation.required,head_sha:subject.headSha,base_sha:subject.baseSha};
+  return {disposition:obligation.mode==='control-maintenance'?'PV02_CONTROL_MAINTENANCE_PASS':'PV02_REQUIRED_REGRESSIONS_PASS',central,main,release_lane:releaseLane,independent_approval:independentApproval,required_jobs:obligation.required,head_sha:subject.headSha,base_sha:subject.baseSha};
 }
-module.exports={plan,requireJobs,readFiles,enforcePv02,subjectFromPR,runIdentity,currentExactRun,exactSuccessfulJobs,CENTRAL,MAIN_CI,SHARED,PHASES};
+
+module.exports={plan,requireJobs,readFiles,enforcePv02,subjectFromPR,runIdentity,currentExactRun,exactSuccessfulJobs,readIndependentApproval,CENTRAL,MAIN_CI,RELEASE_LANE,SHARED,PHASES};
 
 if(require.main===module){
   const fs=require('node:fs'),{setTimeout:wait}=require('node:timers/promises');

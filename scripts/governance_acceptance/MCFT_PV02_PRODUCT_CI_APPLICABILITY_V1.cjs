@@ -14,6 +14,13 @@ const GROUPS={
     "apps/server/src/runtime/twin_runtime/customer_soil_evidence_ingress_v1.ts",
     "apps/server/src/runtime/twin_runtime/postgres_evidence_ingress_adapter_v1.ts",
     "apps/telemetry-ingest/src/main.ts",
+    "apps/server/src/services/device_observation_service_v1.ts",
+    "apps/telemetry-ingest/src/mqtt_observation_input_v1.ts",
+    "apps/telemetry-ingest/src/mqtt_durable_raw_v1.ts",
+    "apps/telemetry-ingest/src/mqtt_observation_input_v1.test.ts",
+    "apps/telemetry-ingest/src/mqtt_durable_raw_v1.test.ts",
+    "apps/server/src/evidence/physical_qc_v1.test.ts",
+    "apps/server/src/evidence/stage1_physical_qc_consumption_guard_v1.test.ts",
     "scripts/runtime_acceptance/ACCEPTANCE_MCFT_PV02_I1_NATIVE_MQTT.ts"
   ],
   "math": [
@@ -22,7 +29,13 @@ const GROUPS={
     "apps/server/src/domain/twin_runtime/customer_scalar_runtime_config_v1.ts",
     "apps/server/src/domain/soil_water/customer_scalar_assimilation_v1.ts",
     "apps/server/src/domain/twin_runtime/pure_72h_forecast_math_v1.ts",
-    "scripts/runtime_acceptance/ACCEPTANCE_MCFT_PV02_I2_AB.ts"
+    "scripts/runtime_acceptance/ACCEPTANCE_MCFT_PV02_I2_AB.ts",
+    "scripts/runtime_acceptance/ACCEPTANCE_MCFT_CAP_02_DYNAMICS.ts",
+    "scripts/runtime_acceptance/ACCEPTANCE_MCFT_CAP_02_DYNAMICS_NEGATIVE.ts",
+    "scripts/runtime_acceptance/ACCEPTANCE_MCFT_CAP_03_OBSERVATION_ASSIMILATION.ts",
+    "scripts/runtime_acceptance/ACCEPTANCE_MCFT_CAP_03_OBSERVATION_ASSIMILATION_NEGATIVE.ts",
+    "scripts/runtime_acceptance/ACCEPTANCE_MCFT_CAP_04_PURE_FORECAST_MATH.ts",
+    "scripts/runtime_acceptance/ACCEPTANCE_MCFT_CAP_04_PURE_FORECAST_MATH_NEGATIVE.ts"
   ],
   "composer": [
     "apps/server/src/runtime/twin_runtime/customer_native_runtime_composer_v1.ts",
@@ -42,6 +55,24 @@ const GROUPS={
     "apps/server/src/routes/openapi_mcft_field_twin_read_v1.ts"
   ]
 };
+const TEST_CONTROL_PATHS = new Set([
+  'scripts/runtime_acceptance/ACCEPTANCE_MCFT_PV02_I1_NATIVE_MQTT.ts',
+  'scripts/runtime_acceptance/ACCEPTANCE_MCFT_PV02_I2_AB.ts',
+  'scripts/runtime_acceptance/ACCEPTANCE_MCFT_PV02_I2E_NATIVE_COMPOSITION.ts',
+  'apps/telemetry-ingest/src/mqtt_observation_input_v1.test.ts',
+  'apps/telemetry-ingest/src/mqtt_durable_raw_v1.test.ts',
+  'apps/server/src/evidence/physical_qc_v1.test.ts',
+  'apps/server/src/evidence/stage1_physical_qc_consumption_guard_v1.test.ts',
+  'scripts/runtime_acceptance/ACCEPTANCE_MCFT_CAP_02_DYNAMICS.ts',
+  'scripts/runtime_acceptance/ACCEPTANCE_MCFT_CAP_02_DYNAMICS_NEGATIVE.ts',
+  'scripts/runtime_acceptance/ACCEPTANCE_MCFT_CAP_03_OBSERVATION_ASSIMILATION.ts',
+  'scripts/runtime_acceptance/ACCEPTANCE_MCFT_CAP_03_OBSERVATION_ASSIMILATION_NEGATIVE.ts',
+  'scripts/runtime_acceptance/ACCEPTANCE_MCFT_CAP_04_PURE_FORECAST_MATH.ts',
+  'scripts/runtime_acceptance/ACCEPTANCE_MCFT_CAP_04_PURE_FORECAST_MATH_NEGATIVE.ts'
+]);
+function isTestControlPath(path) {
+  return TEST_CONTROL_PATHS.has(path) || path.startsWith('scripts/runtime_acceptance/ACCEPTANCE_MCFT_PV02_');
+}
 const CLASSIFIER='scripts/governance_acceptance/MCFT_PV02_PRODUCT_CI_APPLICABILITY_V1.cjs';
 const WORKFLOWS=['.github/workflows/mcft-cap-07-cap04-forecast-payload-reconciliation.yml','.github/workflows/mcft-cap-09-s2-registry-registration.yml','.github/workflows/mcft-cap-09-s2-database-evidence-ingress.yml','.github/workflows/mcft-cap-09-s6-production-equivalent-shadow-simulator.yml','.github/workflows/mcft-cap-09-ea5e2-runtime-dependency-graph.yml'];
 const PRODUCT_WORKFLOWS=[
@@ -51,9 +82,11 @@ const PRODUCT_WORKFLOWS=[
   '.github/workflows/mcft-pv02-product-ci-applicability.yml'
 ];
 const CONTROL_PATHS=[CLASSIFIER,
+  '.github/workflows/ci.yml',
   '.github/workflows/mcft-release-lane-v1.yml',
   'scripts/governance_acceptance/ACCEPTANCE_MCFT_RELEASE_LANE_V1.cjs',
   'scripts/governance_acceptance/MCFT_PV02_REQUIRED_RELEASE_V1.cjs',
+  'scripts/governance_acceptance/VALIDATE_MCFT_PV02_NATIVE_RECEIPT_V1.cjs',
   'scripts/governance_acceptance/ACCEPTANCE_MCFT_PV02_REQUIRED_RELEASE_V1.test.cjs',
   'scripts/governance_acceptance/ACCEPTANCE_MCFT_PV02_PRODUCT_CI_APPLICABILITY_V1.cjs','scripts/governance_acceptance/MCFT_PV02_EA5E2_GRAPH_BEHAVIOR.cjs',...WORKFLOWS,...PRODUCT_WORKFLOWS,
   'docs/digital_twin/mcft/cap_09/GEOX-MCFT-CAP-09-QUALIFICATION-CONTROL-PLANE-V1.json',
@@ -62,7 +95,8 @@ const KNOWN=new Set(Object.values(GROUPS).flat());
 function classify(paths){
   const changed=[...new Set(paths)].sort();
   const unknown=changed.filter(p=>!KNOWN.has(p));
-  if(!changed.length||unknown.length)return {mode:'historical',unknown,changed,required_regressions:[]};
+  const independentReviewRequired = changed.some(isTestControlPath);
+  if(!changed.length||unknown.length)return {mode:'historical',unknown,changed,required_regressions:[],independent_review_required:independentReviewRequired};
   const ingress=changed.some(p=>GROUPS.ingress.includes(p)),math=changed.some(p=>GROUPS.math.includes(p)),composer=changed.some(p=>GROUPS.composer.includes(p));
   const parameterSources=changed.some(p=>GROUPS.parameter_sources.includes(p));
   const persistence=changed.some(p=>GROUPS.persistence.includes(p));
@@ -75,7 +109,7 @@ function classify(paths){
   if(parameterSources)required.push('I2E_PARAMETER_SOURCE_RESOLUTION');
   if(persistence)required.push('I2E_FACT_PERSISTENCE_VISIBILITY','STATE_PREDECESSOR_AND_IDEMPOTENCY');
   if(readApi)required.push('CAP07_S4_CUSTOMER_NATIVE_READ_API','CAP07_CAP04_FORECAST_PAYLOAD_DB','EXACT_SCOPE_AUTHORIZATION','FACT_VISIBILITY_SNAPSHOT');
-  return {mode:'product-shared-regression',unknown,changed,required_regressions:required};
+  return {mode:'product-shared-regression',unknown,changed,required_regressions:required,independent_review_required:independentReviewRequired};
 }
 function git(...args){return cp.execFileSync('git',args,{encoding:'utf8'}).trim();}
 function blob(ref,p){try{return git('rev-parse','--verify',ref+':'+p);}catch{return null;}}
@@ -100,4 +134,4 @@ function main(){
   console.log(JSON.stringify(proof));
 }
 if(require.main===module)main();
-module.exports={classify,GROUPS,CONTROL_PATHS};
+module.exports={classify,GROUPS,CONTROL_PATHS,TEST_CONTROL_PATHS,isTestControlPath};
