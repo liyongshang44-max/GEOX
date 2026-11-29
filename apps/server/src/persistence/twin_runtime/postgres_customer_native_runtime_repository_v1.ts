@@ -74,6 +74,8 @@ export async function persistCustomerNativeRuntimeTestOnlyV1(input:PersistCustom
     !exactScope(input.parameter_sources.scope as unknown as Record<string,unknown>,input.scope)||
     input.parameter_sources.logical_time!==logicalTime||input.parameter_sources.runtime_config_buildable!==false)
     fail("CUSTOMER_NATIVE_STATE_FORECAST_BINDING_MISMATCH");
+  if(typeof state.state_ref!=="string"||state.state_ref.length===0||forecast.source_state_ref!==state.state_ref)
+    fail("CUSTOMER_NATIVE_FORECAST_SOURCE_STATE_MISMATCH");
   const points=forecast.points;
   if(!Array.isArray(points)||points.length!==72||points.some((point:any,index:number)=>point.horizon_hour!==index+1||point.mass_balance_error_mm!=="0.000000"))
     fail("CUSTOMER_NATIVE_FORECAST_72H_CONTRACT_INVALID");

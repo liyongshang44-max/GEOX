@@ -229,6 +229,29 @@ async function main(){
       parameter_sources:run.parameter_source_resolution,selected_evidence_refs:run.selected_evidence_refs,
       previous_state_record_ref:previousRef,previous_state_record_hash:previousHash,
     });
+    const countFacts=async()=> (await pool.query(
+      "SELECT count(*)::text AS count FROM public.facts WHERE record_json->>'type' LIKE 'mcft_customer_native_%_fact_v1' AND record_json#>>'{payload,scope,field_id}'=$1",
+      [scope.field_id])).rows[0].count;
+    assert.notEqual(a.state.state_ref,bRun.state.state_ref);
+    assert.equal(bRun.forecast.source_state_ref,bRun.state.state_ref);
+    assert.deepEqual(a.state.scope,bRun.forecast.scope);
+    assert.equal(a.state.logical_time,bRun.forecast.issued_at);
+    assert.equal(a.state.config_hash,bRun.forecast.config_hash);
+    const beforeMismatch=await countFacts();
+    let connectionAttempts=0;
+    const guardedPool=new Proxy(pool,{
+      get(target,key){
+        if(key==="connect")return ()=>{connectionAttempts++;throw new Error("UNEXPECTED_POOL_CONNECT");};
+        return Reflect.get(target,key);
+      },
+    });
+    for(const forecast of [bRun.forecast,{...a.forecast,source_state_ref:bRun.state.state_ref}]){
+      await assert.rejects(
+        ()=>persistCustomerNativeRuntimeTestOnlyV1({...persistenceInput(a,chainA),pool:guardedPool,forecast}),
+        {message:"CUSTOMER_NATIVE_FORECAST_SOURCE_STATE_MISMATCH"});
+    }
+    assert.equal(connectionAttempts,0);
+    assert.equal(await countFacts(),beforeMismatch);
     const persistA=await persistCustomerNativeRuntimeTestOnlyV1(persistenceInput(a,chainA));
     const persistB=await persistCustomerNativeRuntimeTestOnlyV1(persistenceInput(bRun,chainB));
     assert.equal(persistA.visibility_metadata,"CAP07_FACT_INSERT_TRIGGER_VERIFIED");
@@ -256,9 +279,7 @@ async function main(){
           season_id:scope.season_id,zone_id:scope.zone_id,runtime_chain_id:chain,...overrides});
         return "/api/v1/operator/twin/fields/"+encodeURIComponent(scope.field_id)+"/runtime/customer-native?"+params.toString();
       };
-      const countBefore=(await pool.query(
-        "SELECT count(*)::text AS count FROM public.facts WHERE record_json->>'type' LIKE 'mcft_customer_native_%_fact_v1' AND record_json#>>'{payload,scope,field_id}'=$1",
-        [scope.field_id])).rows[0].count;
+      const countBefore=await countFacts();
       const initialResponse=await app.inject({method:"GET",url:urlFor(chainB),headers:{authorization:"Bearer "+token}});
       assert.equal(initialResponse.statusCode,200,initialResponse.body);
       readInitialBody=initialResponse.json();
@@ -269,9 +290,7 @@ async function main(){
       assert.equal(readInitialBody.forecast.points[0].horizon_hour,1);
       assert.equal(readInitialBody.forecast.points[71].horizon_hour,72);
       assert.equal(readInitialBody.parameter_source_resolution.runtime_config_buildable,false);
-      const countAfter=(await pool.query(
-        "SELECT count(*)::text AS count FROM public.facts WHERE record_json->>'type' LIKE 'mcft_customer_native_%_fact_v1' AND record_json#>>'{payload,scope,field_id}'=$1",
-        [scope.field_id])).rows[0].count;
+      const countAfter=await countFacts();
       assert.equal(countAfter,countBefore,"GET customer-native read must not mutate facts");
       apiChecks.valid_get=initialResponse.statusCode;
       const forbidden=await app.inject({method:"GET",url:urlFor(chainB,{tenant_id:"other_"+tag}),headers:{authorization:"Bearer "+token}});
