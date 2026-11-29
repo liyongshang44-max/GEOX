@@ -21,6 +21,7 @@ export type NativeReviewConsumerV1=ReturnType<typeof createAdrReviewConsumerV1>;
 export type NativeReviewEventTypeV1='STARTED'|'WRITE_INTENT'|'WRITE_RECEIPT'|'FINISHED';
 export type NativeReviewAppendV1=(event:NativeReviewEventTypeV1,details:Obj)=>Promise<void>;
 export type NativeReviewPlanV1={
+ crop_code?:'CORN'|'SOYBEAN';
  target:Obj;target_binding_ref:string;decision_mapping_ref:string;deployment_ref:AdrRefV1;runtime_profile_ref:AdrRefV1;knowledge_release_ref:AdrRefV1;
  problem:AdrWriteInputV1;datums:AdrWriteInputV1[];reference_bindings?:{datum_id:string;reference:AdrWriteInputV1;provider_response_base64:string}[];mapping_refs:string[];evaluation_time:string;attempt_id:string;basis_sha256:string;
 };
@@ -151,6 +152,27 @@ export function prepareNativeReviewPlanV1(req:NativeReviewPlanRequestV1,raw:unkn
   use_purpose:p.use_purpose,use_class:p.use_class,decision_authority_mode:p.decision_authority_mode,decision_deadline:canonicalInstant(p.decision_deadline)
  });
  return {target:t,target_binding_ref:p.target_binding_ref,decision_mapping_ref:p.decision_mapping_ref,deployment_ref:p.deployment_ref,runtime_profile_ref:p.runtime_profile_ref,knowledge_release_ref:p.knowledge_release_ref,problem,datums,...(reference_bindings.length?{reference_bindings:reference_bindings.sort((a,b)=>a.datum_id.localeCompare(b.datum_id))}:{}),mapping_refs:[...new Set(mapping_refs)].sort(),evaluation_time:req.evaluation_time,attempt_id:req.attempt_id,basis_sha256:req.basis_sha256};
+}
+// An explicit trusted resolver selects this business purpose. Legacy irrigation
+// and historical climate paths never implicitly enter this lane.
+export const CROP_ESTABLISHMENT_PURPOSE_V1='CROP_ESTABLISHMENT_APPLICABILITY';
+export const CROP_ESTABLISHMENT_DECISION_V1='CROP_SELECTION';
+export function preparePerCropNativeReviewPlansV1(req:NativeReviewPlanRequestV1,raw:unknown):NativeReviewPlanV1[]{
+ insist(object(raw)&&raw.use_purpose===CROP_ESTABLISHMENT_PURPOSE_V1&&raw.decision_type===CROP_ESTABLISHMENT_DECISION_V1,'ADR_CROP_ESTABLISHMENT_PURPOSE_REQUIRED');
+ const common=prepareNativeReviewPlanV1(req,raw);
+ const codes=req.basis.intent.crop_codes;
+ insist(same([...codes].sort(),['CORN','SOYBEAN']),'ADR_DUAL_CROP_CONTEXT_REQUIRED');
+ insist(raw.crop_action_bindings.every((m:Obj)=>m.action_code===m.crop_code),'ADR_CROP_ESTABLISHMENT_ACTION_MAPPING_INVALID');
+ return (['CORN','SOYBEAN'] as const).map(crop=>{
+  const attempt=req.attempt_id+':'+crop.toLowerCase();
+  const plan=prepareNativeReviewPlanV1({...req,attempt_id:attempt,basis:{...req.basis,intent:{...req.basis.intent,crop_codes:[crop]}}},{...raw,crop_action_bindings:raw.crop_action_bindings.filter((m:Obj)=>m.crop_code===crop)});
+  // This is the manager's proposed crop, not a field observation or qualified
+  // fact. The original review basis remains the immutable source.
+  insist(!plan.datums.some(d=>d.resource.semantic_id==='crop.code'),'ADR_CROP_CONTEXT_CONFLICT');
+  const category=crop==='CORN'?'maize':'soybean';
+  const datum=input(attempt,'proposed-crop',{contract_version:'adr.context-datum.v1',semantic_id:'crop.code',value:{type:'CATEGORY',category},unit:'1',epistemic_class:'ASSERTION',provenance_class:'USER',effective_interval:{start:req.evaluation_time,end:req.evaluation_time},available_at:req.evaluation_time,spatial_support:{type:'FIELD',geometry_ref:common.target.field_id},vertical_support:null,temporal_support:{type:'INSTANT'},uncertainty:{type:'UNKNOWN',reason_code:'PROPOSED_CROP_NOT_OBSERVED'},source:{provider_id:'GEOX_MANAGER_CROP_REVIEW',source_ref:'geox:'+req.attempt_id+':'+crop,content_hash:'sha256:'+digest({basis_sha256:req.basis_sha256,crop_code:crop,category})}});
+  return {...plan,crop_code:crop,datums:[...plan.datums,datum].sort((a,b)=>a.logical_id.localeCompare(b.logical_id))};
+ });
 }
 const coreRef=(v:unknown):AdrRefV1|null=>{
  // ADR A04 public materializer carries the DecisionProblem ref in native camel case.
