@@ -45,7 +45,7 @@ const results=m.cases.map((c:any)=>{
   const chosen=baseline;
   assert.equal(chosen.points.length,72);assert.ok(chosen.points.every(p=>p.mass_balance_error_mm==="0.000000"));
   const observed=Number(c.target.storage_mm),predicted=Number(chosen.points[c.nominal_horizon_hours-1].storage_mean_mm),persistence=Number(c.initial.storage_mm);
-  return {year:c.year,treatment:c.treatment,nominal_measurement_hour_mst:c.nominal_measurement_hour_mst,nominal_horizon_hours:c.nominal_horizon_hours,exact_horizon_verified:false,source_doy_initial:253,source_doy_target:255,
+  return {year:c.year,treatment:c.treatment,nominal_measurement_hour_mst:c.nominal_measurement_hour_mst,nominal_horizon_hours:c.nominal_horizon_hours,exact_horizon_verified:false,source_doy_initial:c.source_doy_initial,source_doy_target:c.source_doy_target,
     initial_mm:persistence,observed_mm:observed,native_prediction_mm:predicted,persistence_prediction_mm:persistence,error_mm:predicted-observed,persistence_error_mm:persistence-observed,
     source_initial_row:c.initial.row,source_target_row:c.target.row,baseline,scenario_set_hash:result.scenario_set_hash,config_hash:result.config_hash,forcing_hash:result.forcing_hash};
 });
