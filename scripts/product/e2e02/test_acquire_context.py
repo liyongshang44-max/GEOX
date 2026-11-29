@@ -3,7 +3,7 @@ import unittest
 from acquire_context import parse_knmi,summary,distance_km,exact_field
 class ContextTest(unittest.TestCase):
     def test_missing_trace_and_identity(self):
-        raw=b"# 260: 5.177 52.101 2.00 DE BILT\n# STN,YYYYMMDD,TG,TN,TX,RH\n260,20250101,10,-1,20,-1\n260,20250102,11,,21,0\n"
+        raw=b"# 260  5.177 52.101 2.00 DE BILT\n# STN,YYYYMMDD,TG,TN,TX,RH\n260,20250101,10,-1,20,-1\n260,20250102,11,,21,0\n"
         stations,rows=parse_knmi(raw)
         self.assertEqual(stations["260"]["longitude"],5.177)
         s=summary(rows,"260",dt.date(2025,1,1),dt.date(2025,1,3))

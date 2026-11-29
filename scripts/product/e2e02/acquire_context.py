@@ -70,7 +70,7 @@ def parse_knmi(raw):
         if not s:
             continue
         if s.startswith("#"):
-            m=re.fullmatch(r"#\s*(\d{3}):\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+(.+)",s)
+            m=re.fullmatch(r"#\s*(\d{3}):?\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+(.+)",s)
             if m:
                 sid,lon,lat,alt,name=m.groups()
                 if sid in stations: raise ValueError("DUPLICATE_STATION")
