@@ -37,12 +37,20 @@ on:
       - 'scripts/runtime_acceptance/ACCEPTANCE_MCFT_PV02_I2_AB.ts'
   merge_group:
     types: [checks_requested]
+  # The final product lane must execute on the actual merged subject, not
+  # reuse a PR receipt. These two files first arrive in the persistence PR.
+  push:
+    branches: [main]
+    paths:
+      - 'apps/server/src/persistence/twin_runtime/postgres_customer_native_runtime_repository_v1.ts'
+      - 'apps/server/src/repositories/field_twin_read_model/postgres_customer_native_runtime_read_repository_v1.ts'
 
 permissions:
   contents: read
   actions: read
 jobs:
   route-contract:
+    if: github.event_name != 'push'
     outputs:
       ingress: ${{ steps.obligations.outputs.ingress }}
       math: ${{ steps.obligations.outputs.math }}
@@ -129,6 +137,7 @@ jobs:
     if: needs.route-contract.outputs.runtime == 'true'
     uses: ./.github/workflows/mcft-pv02-i2e-native-composition.yml
   frozen-math:
+    if: github.event_name != 'push'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -149,6 +158,7 @@ jobs:
           pnpm exec tsx scripts/runtime_acceptance/ACCEPTANCE_MCFT_CAP_04_PURE_FORECAST_MATH.ts
           pnpm exec tsx scripts/runtime_acceptance/ACCEPTANCE_MCFT_CAP_04_PURE_FORECAST_MATH_NEGATIVE.ts
   s2-behavior:
+    if: github.event_name != 'push'
     name: PV02 S2 real PostgreSQL behavior
     env:
       DATABASE_URL: postgres://postgres:postgres@localhost:5432/mcft_cap09_s2_acceptance
@@ -207,6 +217,7 @@ jobs:
           if-no-files-found: error
 
   s6-behavior:
+    if: github.event_name != 'push'
     name: PV02 S6 simulator behavior
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -247,6 +258,7 @@ jobs:
           if-no-files-found: error
 
   cap07-behavior:
+    if: github.event_name != 'push'
     name: PV02 CAP07 Forecast Payload DB behavior
     runs-on: ubuntu-latest
     timeout-minutes: 180
@@ -321,6 +333,7 @@ jobs:
           retention-days: 90
 
   authority-bytes:
+    if: github.event_name != 'push'
     name: PV02 frozen Authority byte boundary
     runs-on: ubuntu-24.04
     steps:
@@ -338,6 +351,7 @@ jobs:
           git diff --exit-code "$MCFT_BASE_SHA" HEAD -- docs/digital_twin/mcft docs/architecture/semantic_convergence ':(glob).github/workflows/bline-*.yml' ':(glob)scripts/governance_acceptance/ACCEPTANCE_BLINE_*.cjs' ':(glob)scripts/runtime_acceptance/ACCEPTANCE_BLINE_*'
           echo 'PASS_PV02_FROZEN_AUTHORITY_BYTES_ONLY; independent B-Line review remains required'
   main-ci-evidence:
+    if: github.event_name != 'push'
     name: PV02 exact subject main CI readback
     runs-on: ubuntu-24.04
     timeout-minutes: 32
@@ -385,7 +399,7 @@ jobs:
           NODE
   shared-regression-enforcement:
     name: PV02 exact-subject regression enforcement
-    if: always()
+    if: always() && github.event_name != 'push'
     needs: [route-contract, i1-native, i2-math, i2e-runtime, frozen-math, s2-behavior, s6-behavior, cap07-behavior, authority-bytes, main-ci-evidence]
     runs-on: ubuntu-24.04
     steps:
@@ -412,3 +426,78 @@ jobs:
           const bound=required.map(obligation=>{const job=mapping[obligation];assert(job,'UNKNOWN_REQUIRED_REGRESSION:'+obligation);assert.equal(n[job].result,'success',obligation);return {obligation,job,conclusion:n[job].result};});
           console.log(JSON.stringify({status:'PASS_PV02_ACTUAL_SHARED_REGRESSION_JOBS',bound,subject_sha:process.env.SUBJECT_SHA,historical_qualification_claimed:false,production_authorized:false,independent_authority_review_required_separately:true}));
           NODE
+
+  postmerge-native:
+    name: PV02 merged-main native customer twin
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/mcft-pv02-i2e-native-composition.yml
+  postmerge-native-receipt:
+    name: PV02 merged-main native customer twin receipt
+    if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: postmerge-native
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require actual native job success
+        env:
+          NATIVE_RESULT: ${{ needs.postmerge-native.result }}
+        run: test "$NATIVE_RESULT" = success
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with: { node-version: 20 }
+      - uses: actions/download-artifact@v4
+        with:
+          name: mcft-pv02-i2e-native-composition
+          path: acceptance-output
+      - name: Bind actual 72-point response and continuation to merged main
+        env:
+          MERGE_SUBJECT: ${{ github.event.after }}
+        run: |
+          node <<'NODE'
+          const assert=require('node:assert/strict'),fs=require('node:fs'),cp=require('node:child_process'),crypto=require('node:crypto');
+          const git=(...args)=>cp.execFileSync('git',args,{encoding:'utf8'}).trim();
+          const subject=process.env.MERGE_SUBJECT;
+          assert.match(subject,/^[0-9a-f]{40}$/);
+          assert.equal(subject,process.env.GITHUB_SHA);
+          assert.equal(subject,git('rev-parse','HEAD'));
+          assert.equal(process.env.GITHUB_REF,'refs/heads/main');
+          assert.equal(git('show','-s','--format=%P','HEAD').split(' ').length,2,'EXPECTED_MAIN_MERGE_COMMIT');
+          const compositionPath='acceptance-output/MCFT_PV02_I2E_NATIVE_COMPOSITION.json';
+          const ingressPath='acceptance-output/MCFT_PV02_I1_NATIVE_MQTT.json';
+          const composition=JSON.parse(fs.readFileSync(compositionPath)),ingress=JSON.parse(fs.readFileSync(ingressPath));
+          assert.equal(composition.status,'PASS_I2E_E2_E7_E8_CUSTOMER_RUNTIME_TEST_ONLY');
+          assert.equal(ingress.status,'PASS_CUSTOMER_MQTT_TO_NATIVE_EVIDENCE_INGRESS_TEST_ONLY');
+          assert.equal(ingress.cases.length,7);
+          assert.deepEqual(composition.read_api.checks,{valid_get:200,cross_tenant:403,unknown_query:400,missing_chain:400,missing_runtime:404,post_not_registered:404,final_get:200});
+          const {initial,final}=composition.read_api;
+          for(const r of [initial,final]){
+            assert.equal(r.status,'TEST_ONLY_NOT_FOR_OPERATIONAL_USE');
+            assert.equal(r.test_only,true);assert.equal(r.formal_eligible,false);assert.equal(r.production_eligible,false);
+            assert.equal(r.forecast.points.length,72);assert.equal(r.forecast.forcing.length,72);assert.equal(r.forecast.point_traces.length,72);
+            assert.equal(r.forecast.source_state_ref,r.state.state_ref);
+            assert.equal(r.forecast.issued_at,r.state_record.logical_time);
+            assert.equal(r.state_record.logical_time,r.forecast_record.logical_time);
+            r.forecast.points.forEach((p,i)=>{assert.equal(p.horizon_hour,i+1);assert.equal(p.mass_balance_error_mm,'0.000000')});
+          }
+          assert.equal(final.previous_state_record_ref,initial.state_record.object_ref);
+          assert.equal(composition.continuation.previous_state_ref,initial.state.state_ref);
+          assert.equal(composition.persistence.idempotent_b.status,'EXISTING_IDEMPOTENT_SUCCESS');
+          assert.deepEqual(composition.persistence.b.state_record,composition.persistence.idempotent_b.state_record);
+          assert.deepEqual(composition.persistence.b.forecast_record,composition.persistence.idempotent_b.forecast_record);
+          const sha=file=>crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+          const receipt={status:'PASS_MERGED_CUSTOMER_NATIVE_TWIN_TEST_ONLY',subject_sha:subject,run_id:process.env.GITHUB_RUN_ID,
+            actual_native_job_success:true,source_artifacts:{composition_sha256:sha(compositionPath),ingress_sha256:sha(ingressPath)},
+            initial:{state_record:initial.state_record,forecast_record:initial.forecast_record,points:initial.forecast.points.length,selected_evidence_refs:initial.selected_evidence_refs},
+            final:{state_record:final.state_record,forecast_record:final.forecast_record,previous_state_record_ref:final.previous_state_record_ref,points:final.forecast.points.length},
+            http_checks:composition.read_api.checks,test_only:true,formal_eligible:false,production_eligible:false};
+          fs.writeFileSync('acceptance-output/MCFT_PV02_MERGED_CUSTOMER_NATIVE_TWIN.json',JSON.stringify(receipt,null,2)+'\n');
+          console.log(JSON.stringify(receipt));
+          NODE
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mcft-pv02-merged-native-twin-${{ github.sha }}
+          path: acceptance-output/
+          if-no-files-found: error
