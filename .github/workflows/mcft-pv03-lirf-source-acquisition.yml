@@ -78,3 +78,40 @@ jobs:
           name: pv03-lirf2008-native-conditional-replay
           path: acceptance-output/PV03_LIRF2008_*.json
           if-no-files-found: error
+  retrieve-multi-year:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Acquire remaining paired maize and weather files from the same USDA catalog
+        run: |
+          mkdir -p lirf-years
+          python3 - <<'PY'
+          import hashlib,json,pathlib,subprocess,zipfile,datetime
+          root=pathlib.Path("lirf-years")
+          files=[("LIRF_Maize_2009.xlsx",44334617),("LIRF_Weather_2009.xlsx",44334641),
+                 ("LIRF_Maize_2010.xlsx",44334623),("LIRF_Weather_2010.xlsx",44334647),
+                 ("LIRF_Maize_2011.xlsx",44334626),("LIRF_Weather_2011.xlsx",44334650)]
+          results=[]
+          for name,id in files:
+              u=f"https://ndownloader.figshare.com/files/{id}"
+              f=root/name
+              r=subprocess.run(["curl","--fail","--location","--silent","--show-error","--retry","1","--connect-timeout","15","--max-time","75","--output",str(f),"--write-out","%{http_code}",u],capture_output=True,text=True)
+              d={"file":name,"source_url":u,"figshare_file_id":id,"http_code":r.stdout,"curl_exit":r.returncode}
+              if r.returncode==0 and f.is_file() and zipfile.is_zipfile(f):
+                  with zipfile.ZipFile(f) as z: valid=z.testzip() is None
+                  d.update(bytes=f.stat().st_size,sha256=hashlib.sha256(f.read_bytes()).hexdigest(),container_valid=valid)
+                  if not valid:f.unlink()
+              elif f.exists():f.unlink()
+              results.append(d)
+              print(json.dumps(d),flush=True)
+          status="PASS_LIRF_MULTI_YEAR_SOURCE_BYTES" if all(x.get("container_valid") for x in results) else "HOLD_SOURCE_DOWNLOAD"
+          receipt={"status":status,"source_doi":"10.15482/USDA.ADC/1254006","catalog":"https://catalog.data.gov/dataset/usda-ars-colorado-maize-water-productivity-dataset-2008-2011","catalog_license":"https://www.usa.gov/publicdomain/label/1.0/","acquired_at_utc":datetime.datetime.now(datetime.timezone.utc).isoformat(),"files":results,"scientific_qualification":False}
+          (root/"SOURCE_RECEIPT.json").write_text(json.dumps(receipt,indent=2)+"\n")
+          if status!="PASS_LIRF_MULTI_YEAR_SOURCE_BYTES":raise SystemExit(1)
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pv03-lirf-2009-2011-original-source
+          path: lirf-years/
+          if-no-files-found: error
