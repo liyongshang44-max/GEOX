@@ -1,13 +1,7 @@
 name: MCFT PV02 I2 customer scalar calculation
 on:
-  pull_request:
-    paths:
-      - 'apps/server/src/domain/soil_water/hourly_water_balance_v1.ts'
-      - 'apps/server/src/domain/twin_runtime/customer_scalar_runtime_config_v1.ts'
-      - 'apps/server/src/domain/soil_water/customer_scalar_assimilation_v1.ts'
-      - 'apps/server/src/domain/twin_runtime/pure_72h_forecast_math_v1.ts'
-      - 'scripts/runtime_acceptance/ACCEPTANCE_MCFT_PV02_I2_AB.ts'
-      - '.github/workflows/mcft-pv02-i2-customer-scalar.yml'
+  workflow_call:
+
 permissions:
   contents: read
 jobs:
@@ -17,7 +11,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
+          persist-credentials: false
       - uses: pnpm/action-setup@v4
         with:
           version: 9.15.4
@@ -27,7 +22,13 @@ jobs:
           cache: pnpm
       - run: pnpm install --no-frozen-lockfile
       - name: Execute native customer calculation and negative cases
-        run: pnpm exec tsx scripts/runtime_acceptance/ACCEPTANCE_MCFT_PV02_I2_AB.ts
+        run: |
+          rm -f -- acceptance-output/MCFT_PV02_I2_AB.json
+          pnpm exec tsx scripts/runtime_acceptance/ACCEPTANCE_MCFT_PV02_I2_AB.ts
+      - name: Validate exact native I2 receipt
+        env:
+          EXPECTED_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
+        run: node scripts/governance_acceptance/VALIDATE_MCFT_PV02_NATIVE_RECEIPT_V1.cjs acceptance-output/MCFT_PV02_I2_AB.json MCFT_PV02_I2_CUSTOMER_SCALAR_V1 "$EXPECTED_HEAD_SHA"
       - name: Frozen CAP02 numerical regression
         run: |
           pnpm exec tsx scripts/runtime_acceptance/ACCEPTANCE_MCFT_CAP_02_DYNAMICS.ts
@@ -38,6 +39,6 @@ jobs:
           pnpm exec tsx scripts/runtime_acceptance/ACCEPTANCE_MCFT_CAP_04_PURE_FORECAST_MATH_NEGATIVE.ts
       - uses: actions/upload-artifact@v4
         with:
-          name: mcft-pv02-i2-ab-${{ github.event.pull_request.head.sha }}
+          name: mcft-pv02-i2-ab-${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
           path: acceptance-output/MCFT_PV02_I2_AB.json
           if-no-files-found: error
