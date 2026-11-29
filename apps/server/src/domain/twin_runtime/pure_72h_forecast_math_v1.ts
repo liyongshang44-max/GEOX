@@ -257,7 +257,7 @@ function calculateCap04TrajectoryCoreV1(
   }
 
   const trajectoryHash = computeCap04ForecastTrajectoryHashV1(points);
-  const aggregates: Cap04ForecastCanonicalAggregatesV1 = {
+  const aggregates: Omit<Cap04ForecastCanonicalAggregatesV1,"total_irrigation_mm"> & {total_irrigation_mm:string} = {
     final_storage_mm: points[71].storage_mean_mm,
     minimum_available_water_fraction: formatAmount(minimumAwfUnits),
     total_precipitation_mm: formatAmount(totalPrecipitationUnits),
@@ -268,6 +268,12 @@ function calculateCap04TrajectoryCoreV1(
     total_overflow_mm: formatAmount(totalOverflowUnits),
   };
   return {points,pointTraces,trajectoryHash,aggregates};
+}
+
+// Keep the historical zero-irrigation wire literal; research scenarios use the wider internal aggregate.
+function baselineAggregatesV1(value: ReturnType<typeof calculateCap04TrajectoryCoreV1>["aggregates"]): Cap04ForecastCanonicalAggregatesV1 {
+  if(value.total_irrigation_mm!=="0.000000")throw Error("CAP04_BASELINE_IRRIGATION_FORBIDDEN");
+  return {...value,total_irrigation_mm:value.total_irrigation_mm};
 }
 
 export function executeCap04Pure72hForecastMathV1(
@@ -286,9 +292,10 @@ export function executeCap04Pure72hForecastMathV1(
 
   const sourcePosteriorRef = requiredStringV1(input.source_posterior.ref, "CAP04_FORECAST_SOURCE_POSTERIOR_REF_REQUIRED");
   const sourcePosteriorHash = requiredStringV1(input.source_posterior.hash, "CAP04_FORECAST_SOURCE_POSTERIOR_HASH_REQUIRED");
-  const {points,pointTraces,trajectoryHash,aggregates}=calculateCap04TrajectoryCoreV1(
+  const {points,pointTraces,trajectoryHash,aggregates:coreAggregates}=calculateCap04TrajectoryCoreV1(
     input.source_posterior.computation_basis,config.soil_hydraulic_snapshot,
     config.dynamics_parameters,config.process_uncertainty,input.forcing_window.points);
+  const aggregates=baselineAggregatesV1(coreAggregates);
   const limitations = sortedUniqueV1([
     "CONTROLLED_SYNTHETIC",
     "NO_CALIBRATED_FORECAST_PROBABILITY",
@@ -393,9 +400,10 @@ export function executeCustomerPure72hForecastV1(input:{
       if(typeof value!=="string"||!/^(0|[1-9][0-9]*)\.[0-9]{6}$/.test(value))throw new Error("CUSTOMER_FORECAST_NONNEGATIVE_DECIMAL_REQUIRED");
     if(f.kc!==config.kc_decimal||f.crop_stage_code!==config.crop_stage_code)throw new Error("CUSTOMER_FORECAST_CROP_CONTEXT_MISMATCH");
   }
-  const {points,pointTraces,trajectoryHash,aggregates}=calculateCap04TrajectoryCoreV1(
+  const {points,pointTraces,trajectoryHash,aggregates:coreAggregates}=calculateCap04TrajectoryCoreV1(
     {storage_mean_mm_decimal:source.storage_mm,storage_variance_mm2_decimal:source.storage_variance_mm2},
     math_config,math_config,math_config,forcing);
+  const aggregates=baselineAggregatesV1(coreAggregates);
   const result={schema_version:"mcft_customer_pure_72h_forecast_v1" as const,test_only:true as const,
     formal_eligible:false as const,is_simulated:true as const,scenario_eligible:false as const,
     scope:config.scope,config_hash,root_zone_depth_mm:math_config.root_zone_depth_mm,
