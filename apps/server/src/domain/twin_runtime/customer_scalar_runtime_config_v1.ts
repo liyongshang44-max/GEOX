@@ -1,6 +1,6 @@
 // Customer scalar parameter successor. Pure test-only contract; no production authority.
 import { semanticHashV1 } from "./canonical_identity_v1.js";
-import { formatFixedDecimalV1, parseFixedDecimalV1, multiplyFixedUnitsV1 } from "../soil_water/fixed_point_water_decimal_v1.js";
+import { formatFixedDecimalV1, parseFixedDecimalV1, multiplyFixedUnitsV1, divideFixedUnitsV1 } from "../soil_water/fixed_point_water_decimal_v1.js";
 import type { HourlyWaterBalanceConfigV1 } from "../soil_water/hourly_water_balance_v1.js";
 const scopeKeys = ["tenant_id","project_id","group_id","field_id","season_id","zone_id"] as const;
 type TestParameter = { value: string; source_ref: string; definition: string };
@@ -119,6 +119,46 @@ export function validatePv03SourceV1(s:Pv03SourceV1,logicalTime:string,until:str
   if(!Array.isArray(s.applicability_limits)||!s.applicability_limits.length)throw Error("PV03_SOURCE_LIMITS_REQUIRED");
   for(const limit of s.applicability_limits)nonempty(limit);
 }
+// Deterministic unit conversion and explicit layer integration. Inputs remain source candidates.
+export function validatePv03NumericTransformationV1(source:Pv03SourceV1,target:string,unit:string,depth?:string){
+  const originalDecimal=(v:unknown)=>{
+    if(typeof v!=="string"||!/^(0|[1-9][0-9]*)(\.[0-9]{1,6})?$/.test(v))throw Error("PV03_ORIGINAL_DECIMAL_INVALID");
+    return parseFixedDecimalV1(v,6);
+  };
+  let expected:bigint;
+  if(source.transformation==="IDENTITY"){
+    if(source.original_unit!==unit)throw Error("PV03_IDENTITY_UNIT_MISMATCH");
+    expected=originalDecimal(source.original_value);
+  }else if(source.transformation==="PERCENT_TO_FRACTION"){
+    if(source.original_unit!=="percent"||unit!=="fraction")throw Error("PV03_PERCENT_UNIT_MISMATCH");
+    expected=divideFixedUnitsV1(originalDecimal(source.original_value),6,100000000n,6,6);
+  }else if(source.transformation==="CM_TO_MM"){
+    if(source.original_unit!=="cm"||unit!=="mm")throw Error("PV03_CM_UNIT_MISMATCH");
+    expected=originalDecimal(source.original_value)*10n;
+  }else if(source.transformation==="LAYER_DEPTH_WEIGHTED"){
+    if(source.original_unit!=="layer_profile"||unit!=="fraction"||!depth)throw Error("PV03_LAYER_WEIGHTING_INPUT_REQUIRED");
+    let rows:unknown;try{rows=JSON.parse(source.original_value);}catch{throw Error("PV03_LAYER_JSON_INVALID");}
+    if(!Array.isArray(rows)||!rows.length||rows.length>100)throw Error("PV03_LAYER_PROFILE_INVALID");
+    const root=decimal(depth);let covered=0n,storage=0n;
+    const refs=new Set<string>();
+    for(const row of rows){
+      nonempty(row?.source_ref);if(refs.has(row.source_ref))throw Error("PV03_LAYER_SOURCE_DUPLICATE");refs.add(row.source_ref);
+      const top=originalDecimal(row.top_mm),bottom=originalDecimal(row.bottom_mm);
+      if(top!==covered||bottom<=top||top>=root)throw Error("PV03_LAYER_GAP_OVERLAP_OR_EXCESS");
+      let theta=originalDecimal(row.value);
+      if(row.unit==="percent")theta=divideFixedUnitsV1(theta,6,100000000n,6,6);
+      else if(row.unit!=="fraction")throw Error("PV03_LAYER_UNIT_INVALID");
+      if(theta>1000000n)throw Error("PV03_LAYER_FRACTION_INVALID");
+      const used=(bottom<root?bottom:root)-top;
+      storage+=multiplyFixedUnitsV1(theta,6,used,6,6);covered=bottom;
+    }
+    if(covered<root)throw Error("PV03_LAYER_ROOT_ZONE_COVERAGE_INCOMPLETE");
+    if(source.vertical_support.kind!=="INTERVAL"||decimal(source.vertical_support.top_mm)!==0n||decimal(source.vertical_support.bottom_mm)!==covered)
+      throw Error("PV03_LAYER_DECLARED_SUPPORT_MISMATCH");
+    expected=divideFixedUnitsV1(storage,6,root,6,6);
+  }else throw Error("PV03_TRANSFORMATION_NOT_IMPLEMENTED");
+  if(expected!==decimal(target))throw Error("PV03_TRANSFORMED_VALUE_MISMATCH");
+}
 export function compilePv03ScientificConfigV1(input:Pv03ScientificConfigV1){
   const c=structuredClone(input);
   if(c.schema_version!=="mcft_pv03_scientific_config_v1"||c.test_only!==true||c.production_eligible!==false||c.formal_eligible!==false||
@@ -150,6 +190,8 @@ export function compilePv03ScientificConfigV1(input:Pv03ScientificConfigV1){
     if(p.mapping.kind==="DIRECT_SUPPORT"&&(p.source.spatial_support.kind!=="ZONE"||p.source.spatial_support.ref!==c.root_zone_support_ref))
       throw Error("PV03_DIRECT_SUPPORT_MISMATCH:"+k);
     normalized[k]=p.value;
+    if(p.source.transformation!=="LAYER_DEPTH_WEIGHTED")validatePv03NumericTransformationV1(p.source,p.value,p.unit);
+    else if(!["field_capacity_fraction","wilting_point_fraction","saturation_fraction"].includes(k))throw Error("PV03_LAYER_PARAMETER_KIND_INVALID");
   }
   const base={config:c,config_hash:semanticHashV1(c),source_verification:"DECLARED_CANDIDATE_NOT_AUTHORITY_VERIFIED" as const,
     parameter_uncertainty:"UNKNOWN_NOT_PROPAGATED" as const,production_eligible:false as const,formal_eligible:false as const};
@@ -158,6 +200,7 @@ export function compilePv03ScientificConfigV1(input:Pv03ScientificConfigV1){
   if(!(depth>0n&&pwp<fc&&fc<sat&&sat<=1000000n))throw Error("PV03_HYDRAULIC_ORDER_INVALID");
   for(const k of ["root_depth_mm","field_capacity_fraction","wilting_point_fraction","saturation_fraction"] as const){
     const p=c.parameters[k];if(p.status!=="CANDIDATE")throw Error("PV03_HYDRAULIC_MISSING");
+    if(p.source.transformation==="LAYER_DEPTH_WEIGHTED")validatePv03NumericTransformationV1(p.source,p.value,p.unit,v.root_depth_mm);
     if(p.mapping.kind==="DIRECT_SUPPORT"&&(p.source.vertical_support.kind!=="INTERVAL"||decimal(p.source.vertical_support.top_mm)!==0n||decimal(p.source.vertical_support.bottom_mm)!==depth))
       throw Error("PV03_DIRECT_ROOT_ZONE_DEPTH_MISMATCH:"+k);
   }

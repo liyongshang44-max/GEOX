@@ -187,3 +187,28 @@ export async function resolveCustomerNativeParameterSourcesV1(input:{
     };
   });
 }
+
+// PV03 context binding uses the existing visibility-safe field/crop/soil/device resolver.
+// It verifies context identity, NOT that an external source artifact or a parameter value is authoritative.
+import { compilePv03ScientificConfigV1,type Pv03ScientificConfigV1 } from "../../domain/twin_runtime/customer_scalar_runtime_config_v1.js";
+export async function bindPv03ScientificContextV1(input:{
+  pool:Pool; scientific_config:Pv03ScientificConfigV1; bindings:readonly CustomerSoilMeasurementBindingV1[];
+}){
+  const compiled=compilePv03ScientificConfigV1(input.scientific_config),c=compiled.config;
+  const native=await resolveCustomerNativeParameterSourcesV1({pool:input.pool,scope:c.scope,logical_time:c.logical_time,bindings:input.bindings});
+  const reasons:string[]=[];
+  if(native.field.status!=="EXACT"||native.field.field_id!==c.context_refs.field_ref)reasons.push("FIELD_CONTEXT_NOT_EXACT");
+  if(native.crop_context.status!=="EXACT"||native.crop_context.source_fact_ref!==c.context_refs.crop_context_ref||
+     native.crop_context.crop_stage!==c.crop_stage_code)reasons.push("CROP_CONTEXT_NOT_EXACT");
+  const soilRefs=new Set(native.soil_hydraulic_profiles.records.filter(r=>r.source_fact_status==="EXACT"&&!r.validation_errors.length).map(r=>r.source_fact_ref));
+  if(!c.context_refs.soil_profile_refs.length||new Set(c.context_refs.soil_profile_refs).size!==c.context_refs.soil_profile_refs.length||
+     c.context_refs.soil_profile_refs.some(ref=>!soilRefs.has(ref)))reasons.push("SOIL_CONTEXT_NOT_EXACT");
+  if(c.context_refs.device_binding_refs.length&&(c.context_refs.device_binding_refs.length!==1||
+     native.device_binding.status!=="EXACT_FIELD_BINDING"||native.device_binding.binding_id!==c.context_refs.device_binding_refs[0]))
+    reasons.push("DEVICE_CONTEXT_NOT_EXACT");
+  const bound=reasons.length===0;
+  return {status:bound?"NATIVE_CONTEXT_BOUND_RESEARCH_CANDIDATE":"HOLD_NATIVE_CONTEXT_UNBOUND",
+    test_only:true as const,formal_eligible:false as const,production_eligible:false as const,context_bound:bound,
+    source_verification:"DECLARED_CANDIDATE_NOT_AUTHORITY_VERIFIED" as const,compiled,native_context:native,
+    context_blockers:reasons,asset_authority_blockers:native.blocking_reasons,operational_prediction_authorized:false as const};
+}

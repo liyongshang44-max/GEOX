@@ -6,7 +6,8 @@ import { persistCustomerNativeRuntimeTestOnlyV1 } from "../../apps/server/src/pe
 import { PostgresMcftFieldTwinReadApiV1 } from "../../apps/server/src/services/mcft_field_twin_read_api_v1.js";
 import { registerMcftFieldTwinReadRoutesV1 } from "../../apps/server/src/routes/v1/mcft_field_twin_read_v1.js";
 import { composeCustomerNativeRuntimeV1 } from "../../apps/server/src/runtime/twin_runtime/customer_native_runtime_composer_v1.js";
-import type { CustomerScalarRuntimeConfigV1 } from "../../apps/server/src/domain/twin_runtime/customer_scalar_runtime_config_v1.js";
+import { PV03_PARAMETER_UNITS_V1,type Pv03ParameterKeyV1,type Pv03ScientificConfigV1,type Pv03ScientificParameterV1,type CustomerScalarRuntimeConfigV1 } from "../../apps/server/src/domain/twin_runtime/customer_scalar_runtime_config_v1.js";
+import { bindPv03ScientificContextV1 } from "../../apps/server/src/runtime/twin_runtime/customer_native_parameter_source_resolver_v1.js";
 import type { CustomerScalarObservationV1,SyntheticRootZoneOperatorV1,CustomerScalarStateV1 } from "../../apps/server/src/domain/soil_water/customer_scalar_assimilation_v1.js";
 import type { CustomerForecastForcingPointV1 } from "../../apps/server/src/domain/twin_runtime/pure_72h_forecast_math_v1.js";
 import { createHash, randomUUID } from "node:crypto";
@@ -222,6 +223,20 @@ async function main(){
     assert.equal(a.parameter_source_resolution.prediction_authorized_from_these_sources,false);
     assert.equal(bRun.parameter_source_resolution.runtime_config_buildable,false);
 
+    // Native context binding: no missing root depth/FC/PWP/Kc defaults, no promotion.
+    const pv03Unknown=Object.fromEntries((Object.keys(PV03_PARAMETER_UNITS_V1) as Pv03ParameterKeyV1[]).map(k=>[k,
+      {status:"UNKNOWN",value:null,unit:PV03_PARAMETER_UNITS_V1[k],reason:"FIXTURE_NO_QUALIFIED_PARAMETER"}])) as Record<Pv03ParameterKeyV1,Pv03ScientificParameterV1>;
+    const pv03Context:Pv03ScientificConfigV1={schema_version:"mcft_pv03_scientific_config_v1",test_only:true,production_eligible:false,formal_eligible:false,
+      data_mode:"CONTROLLED_FIXTURE",scope:config.scope,logical_time:hourEnd,effective_until:until,crop_stage_code:"V6",root_zone_support_ref:"fixture:unknown-root-zone",
+      context_refs:{field_ref:scope.field_id,crop_context_ref:cropFactId,soil_profile_refs:[soilFactId],device_binding_refs:[b.binding_id]},parameters:pv03Unknown};
+    const pv03Bound=await bindPv03ScientificContextV1({pool,scientific_config:pv03Context,bindings:[b]});
+    assert.equal(pv03Bound.context_bound,true);assert.equal(pv03Bound.compiled.status,"HOLD_UNKNOWN_PARAMETER");
+    assert.equal(pv03Bound.operational_prediction_authorized,false);
+    const pv03Wrong=await bindPv03ScientificContextV1({pool,scientific_config:{...pv03Context,context_refs:{...pv03Context.context_refs,soil_profile_refs:["fixture:wrong"]}},bindings:[b]});
+    assert.equal(pv03Wrong.context_bound,false);assert.ok(pv03Wrong.context_blockers.includes("SOIL_CONTEXT_NOT_EXACT"));
+    console.log(JSON.stringify({status:"PASS_PV03_NATIVE_CONTEXT_BINDING_TEST_ONLY",context_bound:pv03Bound.context_bound,missing:pv03Bound.compiled.missing,
+      asset_blockers:pv03Bound.asset_authority_blockers,negative_context_blockers:pv03Wrong.context_blockers,operational_prediction_authorized:false}));
+
     const chainA="test:chain-a-"+tag;
     const chainB="test:chain-b-"+tag;
     const persistenceInput=(run:any,chain:string,previousRef:string|null=null,previousHash:string|null=null)=>({
@@ -351,7 +366,7 @@ async function main(){
     }
     const composed={status:"PASS_I2E_E2_E7_E8_CUSTOMER_RUNTIME_TEST_ONLY",a,b:bRun,continuation:continuationSummary,
       persistence:{a:persistA,b:persistB,idempotent_b:idempotentB,continuation:readFinalBody?.state_record??null},
-      read_api:{initial:readInitialBody,final:readFinalBody,checks:apiChecks}};
+      read_api:{initial:readInitialBody,final:readFinalBody,checks:apiChecks},pv03_native_context_binding:pv03Bound};
     mkdirSync("acceptance-output",{recursive: true});
     writeFileSync("acceptance-output/MCFT_PV02_I2E_NATIVE_COMPOSITION.json",JSON.stringify(composed,null,2)+"\n");
     console.log(JSON.stringify({status:composed.status,

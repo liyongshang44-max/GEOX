@@ -3,7 +3,7 @@
 // Boundary: pure fixed-point Domain math only; no Evidence selection, observation update, Scenario math, persistence, canonical append, migration, projection, route, scheduler, filesystem, network, environment, or wall clock.
 
 import { semanticHashV1 } from "./canonical_identity_v1.js";
-import { validateCustomerScalarRuntimeConfigV1,type CustomerScalarRuntimeConfigV1,compilePv03ScientificConfigV1,validatePv03SourceV1,type Pv03ScientificConfigV1,type Pv03SourceV1 } from "./customer_scalar_runtime_config_v1.js";
+import { validateCustomerScalarRuntimeConfigV1,type CustomerScalarRuntimeConfigV1,compilePv03ScientificConfigV1,validatePv03SourceV1,validatePv03NumericTransformationV1,type Pv03ScientificConfigV1,type Pv03SourceV1 } from "./customer_scalar_runtime_config_v1.js";
 import { readCustomerScalarStateV1,type CustomerScalarStateV1 } from "../soil_water/customer_scalar_assimilation_v1.js";
 import {
   attachCap04CanonicalCompletedForecastAuthorityV1,
@@ -434,6 +434,7 @@ export function executePv03ResearchScenariosV1(input:{
   const initial=structuredClone(input.initial),issued=config.logical_time;
   if(initial.logical_time!==issued||semanticHashV1(initial.scope)!==semanticHashV1(config.scope))throw Error("PV03_INITIAL_SCOPE_OR_TIME_MISMATCH");
   validatePv03SourceV1(initial.source,issued,issued,config.data_mode);
+  validatePv03NumericTransformationV1(initial.source,initial.storage_mm,"mm");
   if(initial.source.spatial_support.kind!=="ZONE"||initial.source.spatial_support.ref!==config.root_zone_support_ref||
     initial.source.vertical_support.kind!=="INTERVAL"||initial.source.vertical_support.top_mm!=="0.000000"||
     initial.source.vertical_support.bottom_mm!==math_config.root_zone_depth_mm)throw Error("PV03_INITIAL_ROOT_ZONE_SUPPORT_REQUIRED");
@@ -454,6 +455,8 @@ export function executePv03ResearchScenariosV1(input:{
          s.effective_from>start||s.effective_until<end||s.effective_until<=s.effective_from)throw Error("PV03_FORCING_VALID_INTERVAL_MISMATCH");
     }
     for(const value of [p.precipitation_assumption_mm,p.et0_assumption_mm])if(!/^(0|[1-9][0-9]*)\.[0-9]{6}$/.test(value))throw Error("PV03_FORCING_DECIMAL_INVALID");
+    validatePv03NumericTransformationV1(p.weather_source,p.precipitation_assumption_mm,"mm");
+    validatePv03NumericTransformationV1(p.et0_source,p.et0_assumption_mm,"mm");
     const kc=config.parameters.kc;
     if(kc.status!=="CANDIDATE"||p.kc!==kc.value||p.crop_stage_code!==config.crop_stage_code)throw Error("PV03_FORCING_CROP_MISMATCH");
   }

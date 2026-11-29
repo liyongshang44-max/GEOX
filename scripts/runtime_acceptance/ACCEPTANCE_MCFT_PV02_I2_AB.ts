@@ -100,6 +100,18 @@ const pv03Config:Pv03ScientificConfigV1={schema_version:"mcft_pv03_scientific_co
   root_zone_support_ref:pv03Support,context_refs:{field_ref:"fixture:field",crop_context_ref:"fixture:crop",soil_profile_refs:["fixture:soil"],device_binding_refs:[]},parameters:pv03Params};
 const built=compilePv03ScientificConfigV1(pv03Config);
 assert.equal(built.status,"RESEARCH_CALCULATION_CANDIDATE");assert.deepEqual(built.math_config,validateCustomerScalarRuntimeConfigV1(fcConfig).math_config);
+const converted=structuredClone(pv03Config);const cp=converted.parameters.field_capacity_fraction;
+if(cp.status!=="CANDIDATE")throw Error("FIXTURE_INVALID");
+cp.source.original_value="28";cp.source.original_unit="percent";cp.source.transformation="PERCENT_TO_FRACTION";
+assert.equal(compilePv03ScientificConfigV1(converted).math_config?.field_capacity_storage_mm,"112.000000");
+cp.source.original_value="29";assert.throws(()=>compilePv03ScientificConfigV1(converted),/TRANSFORMED_VALUE_MISMATCH/);
+const layered=structuredClone(pv03Config),lp=layered.parameters.field_capacity_fraction;if(lp.status!=="CANDIDATE")throw Error("FIXTURE_INVALID");
+lp.source.source_class="SURVEY_PRIOR";lp.source.spatial_support={kind:"MAP_UNIT",ref:"fixture:survey"};lp.mapping={kind:"EXPLICIT_RESEARCH_TRANSFER",ref:"fixture:transfer",method:"HYPOTHETICAL_PROFILE"};
+lp.source.original_unit="layer_profile";lp.source.transformation="LAYER_DEPTH_WEIGHTED";
+lp.source.original_value=JSON.stringify([{source_ref:"fixture:layer1",top_mm:"0",bottom_mm:"200",unit:"percent",value:"24"},{source_ref:"fixture:layer2",top_mm:"200",bottom_mm:"400",unit:"percent",value:"32"}]);
+assert.equal(compilePv03ScientificConfigV1(layered).math_config?.field_capacity_storage_mm,"112.000000");
+lp.source.original_value=JSON.stringify([{source_ref:"fixture:gap",top_mm:"10",bottom_mm:"400",unit:"percent",value:"28"}]);
+assert.throws(()=>compilePv03ScientificConfigV1(layered),/LAYER_GAP/);
 const pv03Forcing: Pv03ResearchForcingPointV1[]=forcing.map(p=>({...p,weather_source:pv03Source(p.precipitation_assumption_mm,"mm"),et0_source:pv03Source(p.et0_assumption_mm,"mm")}));
 const pv03Input={scientific_config:pv03Config,initial:{scope:fcConfig.scope,logical_time:pv03Issued,storage_mm:prior.published_state.root_zone_storage_mm.mean,
   storage_variance_mm2:prior.uncertainty_budget.next_storage_variance_mm2,source:pv03Source(prior.published_state.root_zone_storage_mm.mean,"mm")},forcing:pv03Forcing,
