@@ -180,7 +180,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
    await page.getByRole('link',{name:'经理登录'}).waitFor();assert.equal((await read(climatePath)).status,401);
    await page.reload();await open();await page.getByRole('button',{name:'读取历史问题'}).click();await selectReview();
    assert.deepEqual(await show(),first);
-   console.log('PASS T10_MANAGER_CLIMATE_BROWSER_NO_SOIL_FRESH_SESSION_TEST_ONLY');
+   console.log(joint.realGateway?'PASS T10_REAL_MANAGER_CLIMATE_BROWSER_NO_SOIL_FRESH_SESSION_TEST_ONLY':'PASS T10_MANAGER_CLIMATE_BROWSER_NO_SOIL_FRESH_SESSION_TEST_ONLY');
    return first;
   }
   const firstSession=await page.evaluate(()=>fetch('/api/session').then(r=>r.json()));

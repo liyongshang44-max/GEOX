@@ -111,9 +111,9 @@ try{
  process.env.ADR_PILOT_BOOTSTRAP_PACKAGE_B64=Buffer.from(JSON.stringify({checkpoint:initialCheckpoint,metadata:{mode:realConfig?'TEST_ONLY_GEOX_RUNTIME_INTEGRATION':'TEST_ONLY_GEOX_JOINT_BROWSER',idempotency:{},workbenchAccess:{}}})).toString('base64');
  const native=await initializePilotRuntime({statePath:join(dir,'state.json'),snapshotDir:join(dir,'snapshots'),allowSyntheticBootstrap:false});
  delete process.env.ADR_PILOT_BOOTSTRAP_PACKAGE_B64;assert.equal(native.ready,true);
- if(!climateHistory)privateCredentials=realConfig?await createIsolatedKeycloakCredentialBinding({runtime:native,subjects:realConfig.subjects,clientSecrets:realConfig.secrets,ca:await readFile(realConfig.ca),isCurrent:async()=>true,validUntilMs:Date.now()+480000}):createIsolatedPrivateCredentialBinding({runtime:native,a01:actor,a07:runtimeActor,validUntilMs:Date.now()+600000});
+ if(realConfig||!climateHistory)privateCredentials=realConfig?await createIsolatedKeycloakCredentialBinding({runtime:native,subjects:realConfig.subjects,clientSecrets:realConfig.secrets,ca:await readFile(realConfig.ca),isCurrent:async()=>true,validUntilMs:Date.now()+480000,contextIntegration:!!climateHistory}):createIsolatedPrivateCredentialBinding({runtime:native,a01:actor,a07:runtimeActor,validUntilMs:Date.now()+600000});
  const climateTokens=new Map<string,string>();
- if(climateHistory){
+ if(climateHistory&&!realConfig){
   for(const [key,principal,operations] of [['CLIMATE_CONTEXT',actor,['createDecisionProblem','createContextDatum','createAuthorizedContextReference','resolveContextReference','createContextManifest']],['CLIMATE_RUNTIME',runtimeActor,['executeKnowledgeRetrieval','createApplicabilityAssessment']]] as const){
    const token=randomBytes(32).toString('base64url');climateTokens.set(key,token);native.tokenBindings.set(token,principal);native.tokenOperationPolicies.set(JSON.stringify({principalId:principal.principalId,type:principal.type,organizationId:principal.organizationId,tenantId:principal.tenantId??null,programIds:[...principal.programIds].sort()}),[...operations]);
   }
@@ -121,7 +121,7 @@ try{
  let mode='active',boundRequest:any=null,readCount=0;const writes:any[]=[];
  host=createPilotHttpServer(native);host.listen(0,'127.0.0.1');await once(host,'listening');
  const origin='http://127.0.0.1:'+host.address().port;
- if(realConfig&&!climateHistory){
+ if(realConfig){
   assert.equal((await fetch(origin+'/healthz')).status,200);
   assert.equal((await fetch(origin+'/ready')).status,503);
   assert.ok(await privateCredentials.getCredential('A01'));
@@ -172,7 +172,7 @@ try{
     else{assert.ok(kinds[operation]);auth=writeAuthorization(native.ledger,request.logical_id,kinds[operation],actor).recorded.ref;}
     native.persist();
     return {request_sha256,authority_scope:{actor_id:a.actor_id,tenant_id:a.tenant_id,project_id:a.project_id,group_id:a.group_id,field_id:a.field_id,mapping_version:a.mapping_version,credential_ref:a.credential_ref},principal:wirePrincipal(isRuntime?runtimeActor:actor),authorization_ref:toWireRef(auth),credential_ref:isRuntime?'CLIMATE_RUNTIME':'CLIMATE_CONTEXT',valid_until_ms:a.valid_until_ms};
-   },async getCredential(ref){return climateTokens.get(ref)??null;}}
+   },async getCredential(ref){if(realConfig){assert.ok(ref==='CLIMATE_CONTEXT'||ref==='CLIMATE_RUNTIME');return privateCredentials!.getCredential(ref==='CLIMATE_CONTEXT'?'A01':'A07');}return climateTokens.get(ref)??null;}}
   };
  }
  const binding={manager_scope:{tenant_id:t,project_id:p,group_id:g,field_id:f,actor_id:actorId,mapping_version:mappingVersion},review_id:'review-no-soil',principal:wirePrincipal(runtimeActor),deployment_ref:toWireRef(deployment.ref),runtime_profile_ref:toWireRef(env.profile.ref),knowledge_release_ref:toWireRef(env.release.ref),member:{knowledge_ref:toWireRef(k),crop_code:'CORN' as const,jurisdiction:'US',inspection_ref:toWireRef(inspection.recorded.ref),rights_policy_ref:toWireRef(policy.ref),evaluator_principal:owner,projection_sha256:customerEvidenceMemberHash(item)}};
@@ -215,7 +215,7 @@ try{
   wrongGroup=true;assert.equal((await req('GET',climatePath)).statusCode,404);wrongGroup=false;
   grants.delete('READ_CROP_REVIEW');assert.equal((await req('GET',climatePath)).statusCode,403);grants.add('READ_CROP_REVIEW');
   assert.equal((await req('GET',climatePath+'?manifest_ref=forged')).statusCode,400);
-  console.log('PASS T10_MANAGER_HTTP_PG_NATIVE_CLIMATE_NO_SOIL_READ_ONLY_TEST_ONLY',JSON.stringify({manifest:result.manifest_ref,stations:result.stations.map((s:any)=>({id:s.station_id,datum:s.datum_ref,receipt:s.resolution_ref})),journal_sha256:journalDigest,identity:realManager?'REAL_KEYCLOAK_FDW':'TEST_ONLY_MANAGER_IDENTITY',action_authority:false}));
+  console.log('PASS T10_MANAGER_HTTP_PG_NATIVE_CLIMATE_NO_SOIL_READ_ONLY_TEST_ONLY',JSON.stringify({manifest:result.manifest_ref,stations:result.stations.map((s:any)=>({id:s.station_id,datum:s.datum_ref,receipt:s.resolution_ref})),journal_sha256:journalDigest,identity:realManager?'REAL_KEYCLOAK_FDW':'TEST_ONLY_MANAGER_IDENTITY',service_identity:realConfig?'REAL_KEYCLOAK_JWT_INTROSPECTION':'TEST_ONLY_PRIVATE_BINDING',action_authority:false}));
  }else{
  await exerciseManagerBrowserRecovery(app,f,nativePath,{item,alreadySaved:true,realGateway:realManager,async negative(which:string){
   if(which==='expired'){await writeFile(revocationPath,'TEST_ONLY_REVOKED');return;}
