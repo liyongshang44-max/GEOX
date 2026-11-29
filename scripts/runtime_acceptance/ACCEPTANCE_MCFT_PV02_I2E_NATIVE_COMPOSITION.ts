@@ -347,6 +347,7 @@ async function main(){
     const app=Fastify({logger:false});
     let readInitialBody:any;
     let readFinalBody:any;
+    let persistedScenario:any;
     let apiChecks:Record<string,number>={};
     try{
       process.env.GEOX_TOKENS_JSON=JSON.stringify({tokens:[{
@@ -423,6 +424,29 @@ async function main(){
       assert.equal(readFinalBody.previous_state_record_ref,persistB.state_record.object_ref);
       assert.equal(readFinalBody.forecast.points.length,72);
       assert.equal(readFinalBody.forecast.source_state_ref,readFinalBody.state.state_ref);
+      // The initial pair remains addressable after a new forecast is persisted.
+      const scenarioApi=new PostgresMcftFieldTwinReadApiV1(pool);
+      const exact_pair={state_record_ref:persistB.state_record.object_ref,state_record_hash:persistB.state_record.object_hash,
+        forecast_record_ref:persistB.forecast_record.object_ref,forecast_record_hash:persistB.forecast_record.object_hash};
+      const req={scope:config.scope,runtime_chain_id:chainB,exact_pair,customer_config:config,
+        alternatives:[{scenario_id:"H01_10",events:[{application_time:hourEnd,effective_irrigation_mm:"10.000000",assumption_ref:"test:scenario-10"}]},
+          {scenario_id:"H24_20",events:[{application_time:new Date(Date.parse(hourEnd)+23*3600000).toISOString(),effective_irrigation_mm:"20.000000",assumption_ref:"test:scenario-20"}]}]};
+      const beforeScenarios=await readbackSnapshot();
+      persistedScenario=await scenarioApi.calculateCustomerNativeScenarios(req);
+      assert.equal(persistedScenario.state_record.object_ref,persistB.state_record.object_ref);
+      assert.equal(persistedScenario.forecast_record.object_ref,persistB.forecast_record.object_ref);
+      assert.equal(persistedScenario.issued_at,hourEnd);
+      assert.deepEqual(persistedScenario.options[0].points,readInitialBody.forecast.points);
+      assert.ok(persistedScenario.options.every((x:any)=>x.points.length===72&&x.delta_from_baseline.length===72));
+      assert.equal(persistedScenario.action_authorized,false);
+      await assert.rejects(()=>scenarioApi.calculateCustomerNativeScenarios({...req,customer_config:null}),/EXACT_CONFIG_REQUIRED/);
+      await assert.rejects(()=>scenarioApi.calculateCustomerNativeScenarios({...req,exact_pair:{...exact_pair,state_record_hash:"sha256:"+"0".repeat(64)}}),/PAIR_HASH_MISMATCH/);
+      await assert.rejects(()=>scenarioApi.calculateCustomerNativeScenarios({...req,exact_pair:{...exact_pair,forecast_record_ref:persistContinuation.forecast_record.object_ref,forecast_record_hash:persistContinuation.forecast_record.object_hash}}),/STATE_FORECAST_BINDING_INVALID/);
+      await assert.rejects(()=>scenarioApi.calculateCustomerNativeScenarios({...req,scope:{...config.scope,tenant_id:"other_"+tag}}),/RUNTIME_NOT_FOUND/);
+      await assert.rejects(()=>scenarioApi.calculateCustomerNativeScenarios({...req,customer_config:{...config,kc_decimal:"1.100000"}}),/CONFIG|STATE/);
+      assert.deepEqual(await readbackSnapshot(),beforeScenarios);
+      console.log(JSON.stringify({status:"PASS_PV03_EXACT_PERSISTED_PREDICTION_SCENARIOS_TEST_ONLY",state_record:persistedScenario.state_record,forecast_record:persistedScenario.forecast_record,
+        points:persistedScenario.options.map((x:any)=>x.points.length),baseline_trajectory_hash:persistedScenario.baseline_trajectory_hash,no_customer_mutation:true}));
       const afterFinalGet=await readbackSnapshot();
       assert.deepEqual(afterFinalGet,beforeFinalGet,"GET after continuation must preserve exact customer fact contents");
       apiChecks.final_get=finalResponse.statusCode;
@@ -433,7 +457,7 @@ async function main(){
     }
     const composed={status:"PASS_I2E_E2_E7_E8_CUSTOMER_RUNTIME_TEST_ONLY",a,b:bRun,continuation:continuationSummary,
       persistence:{a:persistA,b:persistB,idempotent_b:idempotentB,continuation:readFinalBody?.state_record??null},
-      read_api:{initial:readInitialBody,final:readFinalBody,checks:apiChecks},pv03_native_context_binding:pv03Bound,pv03_integrated_research_scenarios:pv03Integrated};
+      read_api:{initial:readInitialBody,final:readFinalBody,checks:apiChecks},pv03_native_context_binding:pv03Bound,pv03_integrated_research_scenarios:pv03Integrated,pv03_persisted_prediction_scenarios:persistedScenario};
     mkdirSync("acceptance-output",{recursive: true});
     writeFileSync("acceptance-output/MCFT_PV02_I2E_NATIVE_COMPOSITION.json",JSON.stringify(composed,null,2)+"\n");
     console.log(JSON.stringify({status:composed.status,
