@@ -1,0 +1,117 @@
+name: PV03 isolated broker restart and principal behavior
+on:
+  pull_request:
+    paths:
+      - docker-compose.commercial_v1.yml
+      - .github/workflows/mcft-pv03-broker-restart-isolated.yml
+permissions:
+  contents: read
+jobs:
+  broker-restart:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Extract exact broker and credential-init services into disposable project
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          python3 - <<'PY'
+          import yaml, os
+          from pathlib import Path
+          src=yaml.safe_load(Path("docker-compose.commercial_v1.yml").read_text())
+          services={k:src["services"][k] for k in ("commercial-principal-secret-init","mqtt")}
+          for s in services.values():
+              s.pop("container_name",None)
+              s.pop("ports",None)
+          # No host publication, no existing names, no external volumes.
+          names={v.split(":")[0] for s in services.values() for v in s["volumes"]}
+          assert all(n in src["volumes"] and not src["volumes"][n] for n in names)
+          output={"services":services,"volumes":{n:{} for n in names}}
+          Path(os.environ["RUNNER_TEMP"],"pv03-broker-isolated.yml").write_text(yaml.safe_dump(output,sort_keys=False))
+          PY
+          printf 'COMPOSE_PROJECT_NAME=pv03broker%sx%s\nCOMPOSE_FILE=%s/pv03-broker-isolated.yml\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - name: Run actual broker restart and positive and negative MQTT authorization
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker compose up -d mqtt
+          ready() {
+            for attempt in $(seq 1 30); do
+              if docker compose exec -T mqtt sh -c 'test -f /tmp/mosquitto-config/passwords && mosquitto_pub -h 127.0.0.1 -u "$GEOX_EXECUTOR_MQTT_USERNAME" -P "$(cat /run/geox/executor/mqtt_password)" -t telemetry/pv03/probe -m ready -q 1' >/dev/null 2>&1; then return 0; fi
+              sleep 1
+            done
+            return 1
+          }
+          identity() {
+            docker compose exec -T mqtt sh -ceu 'sha256sum /run/geox/telemetry/mqtt_password /run/geox/executor/mqtt_password /tmp/mosquitto-config/acl /tmp/mosquitto-config/mosquitto.conf; stat -c "%u:%g:%a" /tmp/mosquitto-config/passwords'
+          }
+          ready
+          id="$(docker compose ps -q mqtt)"
+          test -n "$id"
+          before="$(docker inspect --format '{{.State.StartedAt}}' "$id")"
+          # Keep only an in-memory equality comparison of mounted credential digests.
+          identity_before="$(identity)"
+          docker stop --time 10 "$id" >/dev/null
+          test "$(docker inspect --format '{{.State.Running}}' "$id")" = false
+          docker start "$id" >/dev/null
+          ready
+          test "$(docker compose ps -q mqtt)" = "$id"
+          after="$(docker inspect --format '{{.State.StartedAt}}' "$id")"
+          test "$before" != "$after"
+          test "$identity_before" = "$(identity)"
+          docker compose exec -T mqtt sh -se <<'SH'
+          set -eu
+          topic=telemetry/pv03/acl-test
+          writer="$GEOX_EXECUTOR_MQTT_USERNAME"; reader="$GEOX_TELEMETRY_MQTT_USERNAME"
+          wp="$(cat /run/geox/executor/mqtt_password)"; rp="$(cat /run/geox/telemetry/mqtt_password)"
+          test "$(stat -c %a /tmp/mosquitto-config/passwords)" = 600
+          test "$(stat -c %u /tmp/mosquitto-config/passwords)" = "$(id -u mosquitto)"
+          test "$(stat -c %g /tmp/mosquitto-config/passwords)" = "$(id -g mosquitto)"
+          grep -qx 'allow_anonymous false' /tmp/mosquitto-config/mosquitto.conf
+          # Authenticate with the original reader and writer. Wait for SUBACK,
+          # then require an actual unique payload, not just successful connect.
+          temp="$(mktemp -d)"; trap 'rm -rf "$temp"' EXIT
+          mosquitto_sub -h 127.0.0.1 -V mqttv5 -u "$reader" -P "$rp" -t "$topic" -C 1 -W 8 -d >"$temp/read" 2>&1 &
+          sub=$!
+          for i in $(seq 1 40); do grep -q 'SUBACK' "$temp/read" && break; sleep 0.1; done
+          grep -q 'SUBACK' "$temp/read"
+          mosquitto_pub -h 127.0.0.1 -V mqttv5 -u "$writer" -P "$wp" -t "$topic" -q 1 -m 'pv03-positive-after-restart'
+          wait "$sub"
+          grep -qx 'pv03-positive-after-restart' "$temp/read"
+          # Unauthorized connections must receive an authorization rejection.
+          if mosquitto_pub -h 127.0.0.1 -V mqttv5 -t "$topic" -q 1 -m denied >"$temp/anon" 2>&1; then exit 1; fi
+          grep -Eiq 'not authori|bad user name|bad username|refused' "$temp/anon"
+          if mosquitto_pub -h 127.0.0.1 -V mqttv5 -u "$writer" -P 'pv03-deliberately-invalid' -t "$topic" -q 1 -m denied >"$temp/wrong" 2>&1; then exit 1; fi
+          grep -Eiq 'not authori|bad user name|bad username|refused' "$temp/wrong"
+          # Read-only telemetry principal must not publish, even when connected.
+          mosquitto_sub -h 127.0.0.1 -V mqttv5 -u "$reader" -P "$rp" -t "$topic" -C 1 -W 4 -d >"$temp/denywrite" 2>&1 &
+          sub=$!
+          for i in $(seq 1 40); do grep -q 'SUBACK' "$temp/denywrite" && break; sleep 0.1; done
+          grep -q 'SUBACK' "$temp/denywrite"
+          mosquitto_pub -h 127.0.0.1 -V mqttv5 -u "$reader" -P "$rp" -t "$topic" -q 1 -m 'pv03-forbidden-write' -d >"$temp/pubdenied" 2>&1 || true
+          if wait "$sub"; then exit 1; fi
+          ! grep -qx 'pv03-forbidden-write' "$temp/denywrite"
+          # Write-only executor must not receive the protected payload.
+          mosquitto_sub -h 127.0.0.1 -V mqttv5 -u "$writer" -P "$wp" -t "$topic" -C 1 -W 4 -d >"$temp/denyread" 2>&1 &
+          sub=$!
+          for i in $(seq 1 40); do grep -q 'SUBACK' "$temp/denyread" && break; sleep 0.1; done
+          grep -q 'SUBACK' "$temp/denyread"
+          mosquitto_pub -h 127.0.0.1 -V mqttv5 -u "$writer" -P "$wp" -t "$topic" -q 1 -m 'pv03-forbidden-read'
+          if wait "$sub"; then exit 1; fi
+          ! grep -qx 'pv03-forbidden-read' "$temp/denyread"
+          SH
+          mkdir -p acceptance-output
+          printf '{"status":"PASS_PV03_ISOLATED_BROKER_RESTART_AND_ACL_TEST_ONLY","head_sha":"%s","container_id":"%s","started_before":"%s","started_after":"%s","credentials_and_acl_unchanged":true,"original_principals_positive":true,"anonymous_rejected":true,"wrong_credential_rejected":true,"unauthorized_write_not_delivered":true,"unauthorized_read_not_delivered":true,"production_authorized":false}\n' "$(git rev-parse HEAD)" "$id" "$before" "$after" | tee acceptance-output/PV03_BROKER_RESTART.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pv03-isolated-broker-restart
+          path: acceptance-output/PV03_BROKER_RESTART.json
+          if-no-files-found: error
+      - name: Remove only the disposable project
+        if: always()
+        run: |
+          if [ -n "${COMPOSE_PROJECT_NAME:-}" ] && [ -f "${COMPOSE_FILE:-}" ]; then docker compose down -v; fi
