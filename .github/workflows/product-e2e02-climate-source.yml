@@ -1,0 +1,24 @@
+name: Product E2E02 public climate source acquisition
+on:
+  pull_request:
+    paths:
+      - 'scripts/product/e2e02/**'
+      - '.github/workflows/product-e2e02-climate-source.yml'
+permissions:
+  contents: read
+jobs:
+  climate-source:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s scripts/product/e2e02 -p 'test_*.py'
+      - run: python3 scripts/product/e2e02/acquire_context.py "$RUNNER_TEMP/e2e02-climate"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e02-original-pdok-knmi-source-receipts
+          path: ${{ runner.temp }}/e2e02-climate
+          if-no-files-found: error
