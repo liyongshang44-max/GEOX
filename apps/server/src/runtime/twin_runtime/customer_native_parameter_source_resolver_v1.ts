@@ -223,8 +223,13 @@ export async function bindPv03ScientificContextV1(input:{
       `SELECT f.fact_id,f.occurred_at,f.record_json FROM public.facts f
         JOIN public.twin_fact_visibility_index_v1 v ON v.fact_id=f.fact_id
         WHERE v.visibility_epoch_id=$1 AND pg_catalog.pg_visible_in_snapshot(v.visibility_anchor_xid8,$2::pg_snapshot)
-          AND f.fact_id=ANY($3::text[]) AND f.occurred_at<=$4::timestamptz`,
-      [context.canonical_visibility_snapshot.database_visibility_epoch_id,context.canonical_visibility_snapshot.pg_snapshot_token,refs,c.logical_time]
+          AND f.fact_id=ANY($3::text[]) AND f.occurred_at<=$4::timestamptz
+          AND f.record_json#>>'{payload,tenant_id}'=$5 AND f.record_json#>>'{payload,project_id}'=$6
+          AND f.record_json#>>'{payload,group_id}'=$7 AND f.record_json#>>'{payload,field_id}'=$8
+          AND ((f.record_json->>'type'='crop_context_v1' AND f.record_json#>>'{payload,season_id}'=$9)
+            OR (f.record_json->>'type'='soil_hydraulic_profile_v1' AND f.record_json#>>'{payload,zone_id}'=$10))`,
+      [context.canonical_visibility_snapshot.database_visibility_epoch_id,context.canonical_visibility_snapshot.pg_snapshot_token,refs,c.logical_time,
+       c.scope.tenant_id,c.scope.project_id,c.scope.group_id,c.scope.field_id,c.scope.season_id,c.scope.zone_id]
     ):{rows:[] as SourceFact[]};
     return nativeCandidates.map(([key,p])=>{
       if(p.status!=="CANDIDATE")throw Error("PV03_NATIVE_SOURCE_CANDIDATE_REQUIRED");
@@ -237,9 +242,12 @@ export async function bindPv03ScientificContextV1(input:{
       const observedDigest=scoped&&record?semanticHashV1(record):null;
       const baseCheck={parameter:key,source_ref:ref,digest_basis:"CANONICAL_NATIVE_FACT_RECORD_JSON_V1",
         declared_sha256:p.source.source_sha256,observed_sha256:observedDigest,
-        source_occurred_at:row?iso(row.occurred_at):null,root_zone_support_verified:false as const,scientific_authority_verified:false as const};
+        source_occurred_at:scoped&&row?iso(row.occurred_at):null,source_availability_verified:false as const,
+        root_zone_support_verified:false as const,scientific_authority_verified:false as const};
       if(!scoped||!observedDigest)return {...baseCheck,status:"NATIVE_SOURCE_NOT_VISIBLE_OR_SCOPE_MISMATCH"};
       if(observedDigest!==p.source.source_sha256)return {...baseCheck,status:"NATIVE_SOURCE_DIGEST_MISMATCH"};
+      if(!baseCheck.source_occurred_at||p.source.available_at<baseCheck.source_occurred_at)
+        return {...baseCheck,status:"NATIVE_SOURCE_CLAIMED_AVAILABLE_BEFORE_FACT"};
       // The current soil profile has theta_s at a layer depth, but not an
       // interval supporting a root-zone aggregate. The other requested
       // parameter values are not supplied by these native context facts.

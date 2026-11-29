@@ -291,8 +291,11 @@ async function main(){
     const missingFc=await bindPv03ScientificContextV1({pool,scientific_config:{...nativeConfig,parameters:{...nativeConfig.parameters,
       field_capacity_fraction:{...nativeSat,value:"0.280000",source:{...nativeSat.source,original_value:"0.280000"}}}},bindings:[b]});
     assert.equal(missingFc.context_bound,false);assert.ok(missingFc.context_blockers.includes("NATIVE_PARAMETER_VALUE_NOT_PRESENT:field_capacity_fraction"));
+    const badTime=await bindPv03ScientificContextV1({pool,scientific_config:{...nativeConfig,parameters:{...nativeConfig.parameters,
+      saturation_fraction:{...nativeSat,source:{...nativeSat.source,available_at:new Date(Date.parse(sourceOccurredAt)-1000).toISOString()}}}},bindings:[b]});
+    assert.equal(badTime.context_bound,false);assert.ok(badTime.context_blockers.includes("NATIVE_SOURCE_CLAIMED_AVAILABLE_BEFORE_FACT:saturation_fraction"));
     console.log(JSON.stringify({status:"PASS_PV03_NATIVE_LAYER_SOURCE_DIGEST_AND_VALUE_TEST_ONLY",positive:nativeVerified.native_source_checks,
-      negative:[badDigest,badValue,badSupport,missingFc].map(x=>x.context_blockers),root_zone_support_verified:false}));
+      negative:[badDigest,badValue,badSupport,missingFc,badTime].map(x=>x.context_blockers),root_zone_support_verified:false}));
     const pv03Held=await composePv03ScientificResearchScenariosV1({...researchInput,scientific_config:pv03Context});
     assert.equal(pv03Held.status,"HOLD_SCIENTIFIC_RESEARCH_INPUT");assert.equal(pv03Held.scenario_set,null);
     // Other background fixtures may add unrelated facts: prove this scientific path writes no customer state/forecast facts.
