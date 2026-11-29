@@ -36,16 +36,38 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
           persist-credentials: false
+      - name: Classify centrally approved product regression scope
+        if: github.event_name == 'pull_request'
+        id: product
+        env:
+          MCFT_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          MCFT_BASE_REF: ${{ github.event.pull_request.base.ref || github.event.merge_group.base_ref }}
+        run: |
+          set -euo pipefail
+          [[ "$MCFT_BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          classifier='scripts/governance_acceptance/MCFT_PV02_PRODUCT_CI_APPLICABILITY_V1.cjs'
+          if [[ "$MCFT_BASE_REF" == main || "$MCFT_BASE_REF" == refs/heads/main ]] && git cat-file -e "$MCFT_BASE_SHA:$classifier" 2>/dev/null; then
+            git show "$MCFT_BASE_SHA:$classifier" > "$RUNNER_TEMP/pv02-protected-base-classifier.cjs"
+            node "$RUNNER_TEMP/pv02-protected-base-classifier.cjs"
+          else
+            node <<'NODE'
+          const fs=require('node:fs'),cp=require('node:child_process');
+          const git=(...args)=>cp.execFileSync('git',args,{encoding:'utf8'}).trim();
+          const base=process.env.MCFT_BASE_SHA,head=git('rev-parse','HEAD');
+          const changed=git('diff','--name-only',base+'...'+head).split(/\r?\n/).filter(Boolean);
+          const proof={schema_version:'MCFT_PV02_PRODUCT_CI_APPLICABILITY_V1',mode:'historical',status:'HISTORICAL_OR_UNCLASSIFIED_USE_EXISTING_GATES',reason:'PROTECTED_MAIN_CLASSIFIER_NOT_AVAILABLE_OR_NON_MAIN_TARGET',base_sha:base,base_ref:process.env.MCFT_BASE_REF,head_sha:head,control_exact:false,changed,required_regressions:[],production_authorized:false,historical_qualification_claimed:false};
+          fs.mkdirSync('acceptance-output',{recursive:true});
+          fs.writeFileSync('acceptance-output/MCFT_PV02_PRODUCT_CI_ROUTE.json',JSON.stringify(proof,null,2)+'\n');
+          fs.appendFileSync(process.env.GITHUB_OUTPUT,'mode=historical\n');
+          console.log(JSON.stringify(proof));
+          NODE
+          fi
       - uses: pnpm/action-setup@v4
         with: { version: 9.15.4 }
       - uses: actions/setup-node@v4
         with: { node-version: 20.11.1, cache: pnpm }
       - name: Install locked workspace
         run: pnpm install --frozen-lockfile
-      - name: Validate exact non-candidate reconciliation boundary
-        env:
-          MCFT_BASE_SHA: '${{ github.event.pull_request.base.sha }}'
-        run: node scripts/governance_acceptance/ACCEPTANCE_MCFT_CAP_07_CAP04_FORECAST_PAYLOAD_RECONCILIATION.cjs
       - name: Typecheck server and reconciliation acceptance
         shell: bash
         run: |
@@ -77,6 +99,11 @@ jobs:
           MCFT_CURSOR_SIGNING_KEYS_JSON: '{"reconciliation":"cap07-cap04-forecast-payload-reconciliation-signing-key-0001"}'
           MCFT_CURSOR_PRIMARY_KEY_ID: reconciliation
         run: pnpm -w exec tsx scripts/runtime_acceptance/ACCEPTANCE_MCFT_CAP_07_CAP04_FORECAST_PAYLOAD_COMPATIBILITY_DB.ts
+      - name: Validate exact non-candidate reconciliation boundary
+        if: steps.product.outputs.mode != 'product-shared-regression'
+        env:
+          MCFT_BASE_SHA: '${{ github.event.pull_request.base.sha }}'
+        run: node scripts/governance_acceptance/ACCEPTANCE_MCFT_CAP_07_CAP04_FORECAST_PAYLOAD_RECONCILIATION.cjs
       - name: Cleanup fresh dedicated database
         if: always()
         env: { PGPASSWORD: postgres }
