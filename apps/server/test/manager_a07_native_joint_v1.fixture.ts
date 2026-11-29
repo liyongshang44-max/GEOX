@@ -235,7 +235,9 @@ try{
   for(const ref of [result.manifest_ref,...result.stations.flatMap((s:any)=>[s.datum_ref,s.resolution_ref])])assert.equal(native.ledger.resolve({kind:ref.kind,logicalId:ref.logical_id,version:ref.version,semanticHash:ref.semantic_hash}).ref.semanticHash,ref.semantic_hash);
   wrongGroup=true;assert.equal((await req('GET',climatePath)).statusCode,404);wrongGroup=false;
   grants.delete('READ_CROP_REVIEW');assert.equal((await req('GET',climatePath)).statusCode,403);grants.add('READ_CROP_REVIEW');
-  assert.equal((await req('GET',climatePath+'?manifest_ref=forged')).statusCode,400);
+  // The real Gateway rejects every caller query before native route parsing.
+  const forgedClimate=await req('GET',climatePath+'?manifest_ref=forged');
+  assert.equal(forgedClimate.statusCode,realManager?403:400);assert.ok(!forgedClimate.body.includes('\"stations\"'));
   console.log('PASS T10_MANAGER_HTTP_PG_NATIVE_CLIMATE_NO_SOIL_READ_ONLY_TEST_ONLY',JSON.stringify({manifest:result.manifest_ref,stations:result.stations.map((s:any)=>({id:s.station_id,datum:s.datum_ref,receipt:s.resolution_ref})),journal_sha256:journalDigest,identity:realManager?'REAL_KEYCLOAK_FDW':'TEST_ONLY_MANAGER_IDENTITY',service_identity:realConfig?'REAL_KEYCLOAK_JWT_INTROSPECTION':'TEST_ONLY_PRIVATE_BINDING',action_authority:false}));
  }else{
  await exerciseManagerBrowserRecovery(app,f,nativePath,{item,alreadySaved:true,realGateway:realManager,async negative(which:string){
