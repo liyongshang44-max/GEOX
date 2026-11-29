@@ -50,7 +50,12 @@ const PRODUCT_WORKFLOWS=[
   '.github/workflows/mcft-pv02-i2e-native-composition.yml',
   '.github/workflows/mcft-pv02-product-ci-applicability.yml'
 ];
-const CONTROL_PATHS=[CLASSIFIER,'scripts/governance_acceptance/MCFT_PV02_EA5E2_GRAPH_BEHAVIOR.cjs',...WORKFLOWS,...PRODUCT_WORKFLOWS,
+const CONTROL_PATHS=[CLASSIFIER,
+  '.github/workflows/mcft-release-lane-v1.yml',
+  'scripts/governance_acceptance/ACCEPTANCE_MCFT_RELEASE_LANE_V1.cjs',
+  'scripts/governance_acceptance/MCFT_PV02_REQUIRED_RELEASE_V1.cjs',
+  'scripts/governance_acceptance/ACCEPTANCE_MCFT_PV02_REQUIRED_RELEASE_V1.test.cjs',
+  'scripts/governance_acceptance/ACCEPTANCE_MCFT_PV02_PRODUCT_CI_APPLICABILITY_V1.cjs','scripts/governance_acceptance/MCFT_PV02_EA5E2_GRAPH_BEHAVIOR.cjs',...WORKFLOWS,...PRODUCT_WORKFLOWS,
   'docs/digital_twin/mcft/cap_09/GEOX-MCFT-CAP-09-QUALIFICATION-CONTROL-PLANE-V1.json',
   'docs/digital_twin/mcft/MCFT-CANDIDATE-AUTHORITY-REGISTRY-V1.json'];
 const KNOWN=new Set(Object.values(GROUPS).flat());
