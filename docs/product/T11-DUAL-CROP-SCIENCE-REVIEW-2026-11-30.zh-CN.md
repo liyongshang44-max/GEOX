@@ -8,6 +8,7 @@
 
 - 已有正式知识：必须以实际 ADR 运行时精确 KnowledgeRelease、成员 AuthorityRef、科学用途及有效权利回读为准。本包不根据论文存在或历史 CI 成功推定正式成员。
 - 已有大豆 Rotundo 2024 材料：保留现有 ADR `docs/design_partner/geox-e2e01-wp2/soy-review-ready.json` 中的原始记录；本轮不扩展其检索用途为田块适用性或玉米比较资格。
+- 已定位既有候选源记录：ADR #234 合并 a0ae0d8c179387eeaa7fa73a5b4e2672f6762735 下的 t11-crop-candidates.json 与 acquire-t11-crop-sources.py；其中 CORN-LAIDIG-2025-01 的来源作物值为 MAIZE，SOY-SCHOVING-2020-01 为 SOYBEAN，二者均明确 UNSIGNED_CANDIDATE_ONLY。保留原候选身份，不另造已审核结果。
 - 复用已选 Laidig 2025、Schoving 2020；新增 WUR、ILVO、FAO 资料补足经营问题，不以两篇论文宣称全覆盖。
 - 本表全部新增条目保持候选；存在来源问题或条件缺失的条目标为 HOLD。未更改 ADR K01–K06、未写入正式 Release。
 - 目标荷兰参考田块不是本包任一实验田。KNMI 站点多年资料不是该田块实测，也不是 2027 年天气预报。任何经营比较均须分别保留作物、品种、目标季节、实际资料版本及科学限制。
@@ -18,16 +19,18 @@
 | --- | --- | --- | --- | --- |
 | L25 | Laidig, Feike, Brandes & Piepho (2025), DOI [10.1007/s00122-025-05085-6](https://link.springer.com/article/10.1007/s00122-025-05085-6) | Materials and methods → Variety trials / traits；Results → Time trends for grain maize / forage maize；Table 2、Fig. 5 | 德国 1987–2023 品种试验与全国农场统计，区分籽粒和青贮利用方式；混合模型时间趋势 | 不是同一田块随机经营方案试验；德国统计不直接代表荷兰目标田；产量口径不同，不混用干物质与籽粒 |
 | S20 | Schoving et al. (2020), DOI [10.3389/fpls.2019.01755](https://www.frontiersin.org/journals/plant-science/articles/10.3389/fpls.2019.01755/full) | Materials and Methods → EXP1/EXP2/EXP3、Table 2；Simple Phenology Algorithm；Discussion 中 5.61 days 段落 | 10 品种 MG 000–II；Toulouse 光温盆栽参数化；西南法国灌溉田间试验，2013/2014/2017/2018；75 验证点 | 摘要称五站点，Table 2/EXP3 列四个田间地点，须集中审核核对站点口径；极早/极晚盆栽处理冷害后排除；不能移植至缺水田或未知荷兰品种 |
-| W19 | WUR (2019), [Handboek snijmaïs](https://www.wur.nl/upload_mm/c/8/8/16671496-8b7a-4db3-8861-747c2fe65a4d_Handboek%20Snijmais%202019.pdf) | §2.2（印刷页16、23）、§3.2 pH 与 Table 3.2–3.4、§7.3 Zaaitijd、§10.2.3 Droogte en nachtvorst | 荷兰青贮玉米综合技术手册；不是单一受控试验；数值需对应土壤/品种/年份 | 2019 技术背景；不用于当年法规或最新品种许可；不把青贮成熟标准转成籽粒成熟要求 |
+| W18 | WUR (2018), [Handboek snijmaïs](https://www.wur.nl/upload_mm/c/8/8/16671496-8b7a-4db3-8861-747c2fe65a4d_Handboek%20Snijmais%202019.pdf) | §2.2（印刷页16、23）、§3.5 pH 与 Table 3.2–3.4、§7.3 Zaaitijd、§10.2.3 Droogte en nachtvorst | 荷兰青贮玉米综合技术手册；不是单一受控试验；数值需对应土壤/品种/年份 | 2018年12月出版（URL文件名含2019）技术背景；不用于当年法规或最新品种许可；不把青贮成熟标准转成籽粒成熟要求 |
 | IC | ILVO, [Klimaat en bodem – Soja](https://nieuweteelten.ilvo.be/nl/sojateelt/klimaat-en-bodem) | 正文第1–4段：温度/霜冻、土壤/水分、pH；网页无印刷页码 | 佛兰德大豆栽培综合资料；未提供该网页阈值的独立试验设计和置信区间 | 50% 土壤含水量缺少量纲/基准；180天和14小时为概括性表述，不能作为全部成熟组硬门槛；pH 检测法未注明 |
 | IV25 | ILVO/CRA-W, [Sojarassen 2025 原始表](https://ilvo.vlaanderen.be/uploads/documents/Rassenoverzicht_tabel_soja_2025NL.pdf) 及 [2025-05-12 试验说明](https://ilvo.vlaanderen.be/nl/nieuws/vier-nieuwe-sojarassen-op-de-belgische-rassenlijst-tonen-veel-potentieel) | PDF 各品种行与脚注1–3；试验说明 → Officiële rassenonderzoek | 比利时多地点品种试验；年份数因品种不同；2024 湿年；正式列表不等于目标田资格 | 相对产量不是 t/ha，也不是未来收益；早熟1–9分不是 MG；无田块重复级数据/方差，不制造显著性或排名概率 |
 | F | FAO, [Irrigation Water Management, Chapter 3: Crop Water Needs](https://www.fao.org/4/S2022E/s2022e07.htm) | §3.2.4 Table 8；§3.3.4 Table 14 及表前限制 | 教学性气候/生育期作物用水范围，不是荷兰目标田试验 | 只能背景说明；总耗水不是灌溉定额，不等于有效降雨；不得替代 MCFT 参数与计算 |
+
+W18 版权页为2018、§3.5才是酸碱度章节，不能用URL中的2019或Table 3.2误作出版年/章节。W18 版权页保留所有权利；本包仅作短引文和事实摘要，不将免费下载推定为全文复制、模型外发或客户展示许可。其他来源也需按既有 K01 和权利流程核定具体用途。
 
 短原文锚点仅用于复核定位，不替代全文审核：
 
 - L25：“grain yield gaps”。
 - S20：“RMSE of 5.61 days”。
-- W19：“Deze dient minimaal 8-10 °C te zijn.”；“De optimale pH verschilt per grondsoort”。
+- W18：“Deze dient minimaal 8-10 °C te zijn.”；“De optimale pH verschilt per grondsoort”。
 - IC：“pH tussen 5,5 en 7”。
 - IV25：“Aantal jaar in proef”。
 - F：“rough estimate”。
@@ -41,13 +44,13 @@
 | 问题 | 玉米候选（CORN；来源别名 MAIZE） | 大豆候选（SOYBEAN） | 集中审核问题 / 尚缺资料 |
 | --- | --- | --- | --- |
 | 1 品种及熟期 | C01，L25 Methods → maturity groups：早/中/晚及籽粒/青贮口径须分开；不由一种用途推断另一种成熟日期 | S01，S20 EXP1/EXP2：MG 000–II 范围内参数按品种建立；IV25 早熟分不换算 MG | 荷兰目标品种、利用方式、当地成熟验证缺失；两个评级体系不能直接比较 |
-| 2 生育阶段/积温 | C02，W19 §2.2 Table 2.1：叶期、开花、灌浆、成熟分阶段；表中日期是示意，不是固定历法 | S02，S20 SPA：VC/R1/R5/R7 分阶段光温响应；PDD 为生理发育日，不等同简单 GDD | 玉米具体品种基温/上限/阶段热量需求未建立；不得在经理端发明积温模型 |
+| 2 生育阶段/积温 | C02，W18 §2.2 Table 2.1：叶期、开花、灌浆、成熟分阶段；表中日期是示意，不是固定历法 | S02，S20 SPA：VC/R1/R5/R7 分阶段光温响应；PDD 为生理发育日，不等同简单 GDD | 玉米具体品种基温/上限/阶段热量需求未建立；不得在经理端发明积温模型 |
 | 3 光周期 | C03，HOLD：本轮未提取到足以限定目标玉米品种光周期响应的原始候选 | S03，S20 SPA：品种与成熟组光周期敏感性；IC 固定14小时描述不能替代品种函数 | 保留 C03 空缺；大豆临界/最适日长参数及目标纬度验证须逐项审核，不强加普遍14小时阈值 |
-| 4 播种/出苗 | C04，W19 §7.3：播深土温最低8–10°C为当地栽培条件，水氧亦须满足；不使用空气温度代替 | S04，IC 第1段：土温10°C为空间/品种未细分的栽培描述；S20 EXP1 实验萌发基温不是播种建议 | 土温深度、连续日期、种床水分与种子批次缺失；两个作物的来源阈值不能直接推出可播日期 |
-| 5 成熟/霜冻 | C05，W19 §7.3/§10.2.3：早播与成熟期霜冻均需关注；没有目标田损害温时阈值 | S05，IC 第1段与 S20 EXP2：幼苗霜冻/极端播期冷害风险；排除的冷害处理不构成有效预测域 | KNMI TN 可描述站点历史霜日，不能推出田面/冠层霜冻或2027成熟成功率 |
-| 6 土壤/水力/根区 | C06，W19 §2.2 Root development：潜在根深依赖土壤天气，不能视为田块实际根深 | S06，IC 第2段：通气/保水兼顾，过湿限氧；“50%”缺少基准，HOLD 该数值 | 实际剖面、压实层、地下水、排水、有效根深、田间持水量和萎蔫点缺失；不得从土壤类型补造水力参数 |
-| 7 pH | C07，W19 §3.2、Tables 3.2–3.4：pH-KCl 目标随土类/有机质/黏粒变化，不选统一阈值 | S07，IC pH段：5.5–7为未注明检测法的综合适生描述，方法确认前 HOLD 数值比较 | pH-water 与 pH-KCl 不等同；目标报告必须保留检测法、深度、日期、单位及原始行 |
-| 8 阶段水分需求 | C08，W19 §10.2.3：花期干旱影响结实、花后影响充实，尚无目标田剂量曲线 | S08，IC 第2段：开花/结荚需水；F Table 14 大豆450–700、玉米500–800 mm/全生育期仅作背景 | 范围重叠不能用来选最优作物或算灌水量；须由 MCFT 消费经过审核的具体阶段/水力参数 |
+| 4 播种/出苗 | C04，W18 §7.3：播深土温最低8–10°C为当地栽培条件，水氧亦须满足；不使用空气温度代替 | S04，IC 第1段：土温10°C为空间/品种未细分的栽培描述；S20 EXP1 实验萌发基温不是播种建议 | 土温深度、连续日期、种床水分与种子批次缺失；两个作物的来源阈值不能直接推出可播日期 |
+| 5 成熟/霜冻 | C05，W18 §7.3/§10.2.3：早播与成熟期霜冻均需关注；没有目标田损害温时阈值 | S05，IC 第1段与 S20 EXP2：幼苗霜冻/极端播期冷害风险；排除的冷害处理不构成有效预测域 | KNMI TN 可描述站点历史霜日，不能推出田面/冠层霜冻或2027成熟成功率 |
+| 6 土壤/水力/根区 | C06，W18 §2.2 Root development：潜在根深依赖土壤天气，不能视为田块实际根深 | S06，IC 第2段：通气/保水兼顾，过湿限氧；“50%”缺少基准，HOLD 该数值 | 实际剖面、压实层、地下水、排水、有效根深、田间持水量和萎蔫点缺失；不得从土壤类型补造水力参数 |
+| 7 pH | C07，W18 §3.5、Tables 3.2–3.4：pH-KCl 目标随土类/有机质/黏粒变化，不选统一阈值 | S07，IC pH段：5.5–7为未注明检测法的综合适生描述，方法确认前 HOLD 数值比较 | pH-water 与 pH-KCl 不等同；目标报告必须保留检测法、深度、日期、单位及原始行 |
+| 8 阶段水分需求 | C08，W18 §10.2.3：花期干旱影响结实、花后影响充实，尚无目标田剂量曲线 | S08，IC 第2段：开花/结荚需水；F Table 14 大豆450–700、玉米500–800 mm/全生育期仅作背景 | 范围重叠不能用来选最优作物或算灌水量；须由 MCFT 消费经过审核的具体阶段/水力参数 |
 | 9 地域/气候支持域 | C09，L25 Trial sites：德国成熟组布局与气候要求相关；不能直接外推目标荷兰田 | S09，S20 EXP3：法国灌溉验证与荷兰高纬田块存在域差；IV25 比利时试验为邻近域证据，非同域证明 | 目标纬度、品种、灌溉/雨养、历史气候代表性和土壤差异须显式列出，未知保持 UNRESOLVED |
 | 10 产量/经营风险 | C10，L25 Table 2/Fig.5：1987→2023 籽粒试验-农场差30.1→22.6%；青贮15.1→32.1%，分母为试验产量 | S10，IV25 表头/脚注：相对豆产量、蛋白率、最低荚位、倒伏分别记录，不转为田块绝对产量或利润 | 价格、干燥/收获成本、市场用途、病害及轮作限制未评估；无合法“最优作物”结论 |
 
