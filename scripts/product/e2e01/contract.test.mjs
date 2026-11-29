@@ -93,3 +93,9 @@ test('P4 followup native endpoint uses exact field, review and GET/POST only',()
 });
 
 test('manager climate context is scoped read-only',()=>{const path='/api/v1/manager/fields/field_geox_e2e01_001/crop-reviews/review-no-soil/climate-context';assert.equal(managerRoute('GET',path),true);assert.equal(managerRoute('POST',path),false);assert.equal(managerRoute('GET',path+'?manifest_ref=forged'),false);assert.equal(managerRoute('GET',path.replace('field_geox_e2e01_001','foreign')),false);});
+
+test('T14 route admits only manager GET with no caller scope',()=>{
+ assert.equal(managerRoute('GET','/api/v1/manager/fields/field_geox_e2e01_001/customer-native-twin'),true);
+ assert.equal(managerRoute('POST','/api/v1/manager/fields/field_geox_e2e01_001/customer-native-twin'),false);
+ assert.equal(managerRoute('GET','/api/v1/manager/fields/field_geox_e2e01_001/customer-native-twin?season_id=caller'),false);
+});

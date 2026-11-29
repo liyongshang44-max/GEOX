@@ -1,3 +1,5 @@
+import {PostgresMcftFieldTwinReadApiV1} from '../../../apps/server/src/services/mcft_field_twin_read_api_v1.ts';
+import {createOwnerPolicyNativeTwinComposition} from '../t14/owner-policy-composition.mjs';
 // Local-only composition. Never imported by Commercial Server, MCFT or a deployment entry.
 import Fastify from 'fastify';
 import {AsyncLocalStorage} from 'node:async_hooks';
@@ -74,7 +76,7 @@ if(formalArgs.length){
 let stopping=false,timer,poll,polling=false;
 async function shutdown(){if(stopping)return;stopping=true;clearTimeout(timer);clearInterval(poll);try{await app.close();if(formal)await formal.stop();await pool.end();process.exitCode=0;}catch{await pool.end().catch(()=>{});console.error('HOLD_FORMAL_STOP_RECONCILIATION_REQUIRED');process.exitCode=2;}}
 try{
- authority=registerManagerPilotModuleV1(app,pool,{identity:ports.identity,issuer,canonicalTenantRef:tenant,...ports.grants,...formal?.composition});
+ authority=registerManagerPilotModuleV1(app,pool,{identity:ports.identity,issuer,canonicalTenantRef:tenant,...ports.grants,...formal?.composition,customerNativeTwin:createOwnerPolicyNativeTwinComposition({readPolicy:()=>validatePolicy(readPolicy(),cfg.subject),subject:cfg.subject,readApi:new PostgresMcftFieldTwinReadApiV1(pool)})});
  await app.listen({host:'127.0.0.1',port:14175});
  console.log('E2E01_MANAGER_LOCAL_READY / DB_ROLE_AND_LEDGER_ACL_PASS / '+(formal?'FORMAL_ADR_BOUND':'ADR_NOT_CONFIGURED')+' / WRITE_ADMITTED='+cfg.writeAdmitted);
  for(const sig of ['SIGINT','SIGTERM'])process.once(sig,()=>void shutdown());

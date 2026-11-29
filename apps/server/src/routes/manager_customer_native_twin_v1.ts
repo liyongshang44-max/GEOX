@@ -4,8 +4,8 @@ import type {McftFieldTwinReadApiV1,McftFieldTwinReadRequestV1} from '../service
 import {mapMcftFieldTwinReadErrorV1} from './v1/mcft_field_twin_read_v1.js';
 import {digest} from '../domain/field/soil_csv_p2_v1.js';
 type Scope=McftFieldTwinReadRequestV1['scope'];
-export type ManagerNativeTwinGrantV1={permission:'TEST_ONLY_CUSTOMER_NATIVE_TWIN_DISPLAY';request_sha256:string;approval_ref:string;checked_at:string;valid_until:string;scope:Scope;runtime_chain_id:string};
-export type ManagerNativeTwinConfigV1={readApi:Pick<McftFieldTwinReadApiV1,'readCustomerNative'>;resolveGrant:(request:{authority:ManagerAuthorityV1;request_sha256:string})=>Promise<ManagerNativeTwinGrantV1|null>};
+export type ManagerNativeTwinGrantV1={permission:'TEST_ONLY_CUSTOMER_NATIVE_TWIN_DISPLAY';request_sha256:string;approval_ref:string;checked_at:string;valid_until:string;scope:Scope;runtime_chain_id:string;policy_sha256?:string};
+export type ManagerNativeTwinConfigV1={readApi:Pick<McftFieldTwinReadApiV1,'readCustomerNative'>;isCurrent?:(grant:ManagerNativeTwinGrantV1)=>boolean|Promise<boolean>;resolveGrant:(request:{authority:ManagerAuthorityV1;request_sha256:string})=>Promise<ManagerNativeTwinGrantV1|null>};
 const keys=['tenant_id','project_id','group_id','field_id','season_id','zone_id'] as const;
 const id=(v:unknown)=>typeof v==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(v);
 // Trusted composition only. Geometry permission never implies forecast display.
@@ -31,7 +31,7 @@ export function registerManagerCustomerNativeTwinV1(app:FastifyInstance,authorit
    if(!current())throw new ManagerAuthorityErrorV1(403,'MANAGER_NATIVE_TWIN_DISPLAY_DENIED');
    if(!g||!g.scope||!keys.every(k=>id(g.scope[k]))||!(['tenant_id','project_id','group_id','field_id'] as const).every(k=>g.scope[k]===a[k])||!/^test:[A-Za-z0-9_.:-]{8,160}$/.test(g.runtime_chain_id))throw new ManagerAuthorityErrorV1(403,'MANAGER_NATIVE_TWIN_SCOPE_DENIED');
    const native=await config.readApi.readCustomerNative({scope:g.scope,runtime_chain_id:g.runtime_chain_id});
-   if(!current())throw new ManagerAuthorityErrorV1(403,'MANAGER_NATIVE_TWIN_DISPLAY_EXPIRED');
+   if(!current()||(config.isCurrent&&!await config.isCurrent(g)))throw new ManagerAuthorityErrorV1(403,'MANAGER_NATIVE_TWIN_DISPLAY_EXPIRED');
    const responseScope=native.request_scope as Scope|undefined;
    if(native.schema_version!=='mcft_customer_native_runtime_read_v1'||native.test_only!==true||native.formal_eligible!==false||native.production_eligible!==false||native.runtime_chain_id!==g.runtime_chain_id||!keys.every(k=>responseScope?.[k]===g.scope[k]))throw Error('CUSTOMER_NATIVE_MANAGER_RESPONSE_MISMATCH');
    return reply.send({ok:true,approval_ref:g.approval_ref,action_authority:false,native});
