@@ -88,7 +88,8 @@ def parse_knmi(raw):
         record=dict(zip(header,parts))
         sid=record["STN"]
         day=dt.datetime.strptime(record["YYYYMMDD"],"%Y%m%d").date().isoformat()
-        if sid not in stations or (sid,day) in rows: raise ValueError("KNMI_ROW_IDENTITY")
+        if not re.fullmatch(r"\d{3}",sid): raise ValueError("KNMI_ROW_STATION_ID:"+sid)
+        if (sid,day) in rows: raise ValueError("KNMI_DUPLICATE_STATION_DAY:"+sid+":"+day)
         values={}
         for v in VARIABLES:
             z=record[v]
@@ -130,6 +131,8 @@ def run(out):
         meta=fetch(KNMI_URL,params)
         (out/"KNMI-STATIONS.csv").write_bytes(meta)
         stations,rows=parse_knmi(meta)
+        receipt["unlocated_station_ids"]=sorted({sid for sid,_ in rows}-set(stations))
+        # A station row without coordinate metadata is not a spatial candidate.
         usable={sid:s for sid,s in stations.items() if (sid,"2025-07-01") in rows and all(rows[(sid,"2025-07-01")][v] is not None for v in VARIABLES)}
         if len(usable)<3: raise ValueError("KNMI_STATION_CANDIDATES_INSUFFICIENT")
         nearest=sorted((dict(s,distance_km=distance_km(point,[s["longitude"],s["latitude"]])) for s in usable.values()),key=lambda s:(s["distance_km"],s["station_id"]))[:3]
