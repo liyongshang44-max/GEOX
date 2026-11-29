@@ -36,3 +36,8 @@ test('scientific and observation reads send no caller scope or write',async()=>{
  const calls:string[]=[];const api=managerApi(async(path,init)=>{calls.push(path);assert.equal(init.method,'GET');return new Response(JSON.stringify({ok:true}));});
  await api.scientificResult('f1','r1');await api.observations('f1','x+y');assert.deepEqual(calls,['/api/v1/manager/fields/f1/crop-reviews/r1/scientific-result','/api/v1/manager/fields/f1/observations?limit=100&cursor=x%2By']);
 });
+
+test('customer native twin uses manager GET without caller scope',async()=>{
+ const calls:string[]=[];const api=managerApi(async(path,init)=>{calls.push(path);assert.equal(init.method,'GET');assert.equal(init.cache,'no-store');return new Response(JSON.stringify({ok:true}));});
+ await api.customerNativeTwin('field_1');assert.deepEqual(calls,['/api/v1/manager/fields/field_1/customer-native-twin']);
+});

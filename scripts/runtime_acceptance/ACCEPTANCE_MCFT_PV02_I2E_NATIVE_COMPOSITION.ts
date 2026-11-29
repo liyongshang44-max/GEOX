@@ -5,14 +5,16 @@ import Fastify from "fastify";
 import { persistCustomerNativeRuntimeTestOnlyV1 } from "../../apps/server/src/persistence/twin_runtime/postgres_customer_native_runtime_repository_v1.js";
 import { PostgresMcftFieldTwinReadApiV1 } from "../../apps/server/src/services/mcft_field_twin_read_api_v1.js";
 import { registerMcftFieldTwinReadRoutesV1 } from "../../apps/server/src/routes/v1/mcft_field_twin_read_v1.js";
-import { composeCustomerNativeRuntimeV1,executeCustomerNativeRuntimeTestTickV1,runCustomerNativeRuntimeTestLoopV1 } from "../../apps/server/src/runtime/twin_runtime/customer_native_runtime_composer_v1.js";
+import { composeCustomerNativeRuntimeV1,composePv03ScientificResearchScenariosV1,executeCustomerNativeRuntimeTestTickV1,runCustomerNativeRuntimeTestLoopV1 } from "../../apps/server/src/runtime/twin_runtime/customer_native_runtime_composer_v1.js";
 import { spawn,execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { createServer,createConnection,type Socket } from "node:net";
-import type { CustomerScalarRuntimeConfigV1 } from "../../apps/server/src/domain/twin_runtime/customer_scalar_runtime_config_v1.js";
+import { PV03_PARAMETER_UNITS_V1,type Pv03ParameterKeyV1,type Pv03ScientificConfigV1,type Pv03ScientificParameterV1,type Pv03SourceV1,type CustomerScalarRuntimeConfigV1 } from "../../apps/server/src/domain/twin_runtime/customer_scalar_runtime_config_v1.js";
+import { bindPv03ScientificContextV1 } from "../../apps/server/src/runtime/twin_runtime/customer_native_parameter_source_resolver_v1.js";
 import type { CustomerScalarObservationV1,SyntheticRootZoneOperatorV1,CustomerScalarStateV1 } from "../../apps/server/src/domain/soil_water/customer_scalar_assimilation_v1.js";
 import type { CustomerForecastForcingPointV1 } from "../../apps/server/src/domain/twin_runtime/pure_72h_forecast_math_v1.js";
 import { createHash, randomUUID } from "node:crypto";
+import { semanticHashV1 } from "../../apps/server/src/domain/twin_runtime/canonical_identity_v1.js";
 import { createRequire } from "node:module";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -225,6 +227,86 @@ async function main(){
     assert.equal(a.parameter_source_resolution.prediction_authorized_from_these_sources,false);
     assert.equal(bRun.parameter_source_resolution.runtime_config_buildable,false);
 
+    // Native context binding: no missing root depth/FC/PWP/Kc defaults, no promotion.
+    const pv03Unknown=Object.fromEntries((Object.keys(PV03_PARAMETER_UNITS_V1) as Pv03ParameterKeyV1[]).map(k=>[k,
+      {status:"UNKNOWN",value:null,unit:PV03_PARAMETER_UNITS_V1[k],reason:"FIXTURE_NO_QUALIFIED_PARAMETER"}])) as Record<Pv03ParameterKeyV1,Pv03ScientificParameterV1>;
+    const pv03Context:Pv03ScientificConfigV1={schema_version:"mcft_pv03_scientific_config_v1",test_only:true,production_eligible:false,formal_eligible:false,
+      data_mode:"CONTROLLED_FIXTURE",scope:config.scope,logical_time:hourEnd,effective_until:until,crop_stage_code:"V6",root_zone_support_ref:"fixture:unknown-root-zone",
+      context_refs:{field_ref:scope.field_id,crop_context_ref:cropFactId,soil_profile_refs:[soilFactId],device_binding_refs:[b.binding_id]},parameters:pv03Unknown};
+    const pv03Bound=await bindPv03ScientificContextV1({pool,scientific_config:pv03Context,bindings:[b]});
+    assert.equal(pv03Bound.context_bound,true);assert.equal(pv03Bound.compiled.status,"HOLD_UNKNOWN_PARAMETER");
+    assert.equal(pv03Bound.operational_prediction_authorized,false);
+    const pv03Wrong=await bindPv03ScientificContextV1({pool,scientific_config:{...pv03Context,context_refs:{...pv03Context.context_refs,soil_profile_refs:["fixture:wrong"]}},bindings:[b]});
+    assert.equal(pv03Wrong.context_bound,false);assert.ok(pv03Wrong.context_blockers.includes("SOIL_CONTEXT_NOT_EXACT"));
+    console.log(JSON.stringify({status:"PASS_PV03_NATIVE_CONTEXT_BINDING_TEST_ONLY",context_bound:pv03Bound.context_bound,missing:pv03Bound.compiled.missing,
+      asset_blockers:pv03Bound.asset_authority_blockers,negative_context_blockers:pv03Wrong.context_blockers,operational_prediction_authorized:false}));
+
+    // Complete controlled source candidate through native DB context + scientific computation.
+    // The soil profile fact does not contain FC/PWP; never claim those as measured.
+    const researchSupport="fixture:root-zone-research-"+tag;
+    const assumption=(value:string,unit:string):Pv03SourceV1=>({
+      source_class:"SENSITIVITY_ASSUMPTION",source_ref:"fixture:pv03-research-assumption",source_sha256:"sha256:"+sha(value+":"+unit),
+      available_at:hourEnd,effective_from:hourStart,effective_until:until,spatial_support:{kind:"ZONE",ref:researchSupport},
+      vertical_support:{kind:"INTERVAL",top_mm:"0.000000",bottom_mm:"400.000000"},original_value:value,original_unit:unit,
+      transformation:"IDENTITY",applicability_limits:["SYNTHETIC_PARAMETER_NOT_DERIVED_FROM_ASSET_FACT"]});
+    const candidateValues:Record<Pv03ParameterKeyV1,string>={root_depth_mm:"400.000000",field_capacity_fraction:"0.280000",wilting_point_fraction:"0.100000",
+      saturation_fraction:"0.440000",kc:"1.000000",...config.dynamics};
+    const scientificParams=Object.fromEntries((Object.keys(PV03_PARAMETER_UNITS_V1) as Pv03ParameterKeyV1[]).map(k=>[k,
+      {status:"CANDIDATE",value:candidateValues[k],unit:PV03_PARAMETER_UNITS_V1[k],source:assumption(candidateValues[k],PV03_PARAMETER_UNITS_V1[k]),
+        mapping:{kind:"DIRECT_SUPPORT",ref:researchSupport,method:"CONTROLLED_SYNTHETIC_SUPPORT"}}])) as Record<Pv03ParameterKeyV1,Pv03ScientificParameterV1>;
+    const researchConfig:Pv03ScientificConfigV1={...pv03Context,root_zone_support_ref:researchSupport,parameters:scientificParams};
+    const researchForcing=future(hourEnd).map(p=>({horizon_hour:p.horizon_hour,interval_start:p.interval_start,interval_end:p.interval_end,target_time:p.target_time,
+      precipitation_assumption_mm:p.precipitation_assumption_mm,et0_assumption_mm:p.et0_assumption_mm,kc:p.kc,crop_stage_code:"V6",
+      issued_at:p.issued_at,weather_source:assumption(p.precipitation_assumption_mm,"mm"),et0_source:assumption(p.et0_assumption_mm,"mm")}));
+    const researchInitial={scope:config.scope,logical_time:hourEnd,storage_mm:a.propagated.published_state.root_zone_storage_mm.mean,
+      storage_variance_mm2:a.propagated.uncertainty_budget.next_storage_variance_mm2,
+      source:assumption(a.propagated.published_state.root_zone_storage_mm.mean,"mm")};
+    const researchInput={pool,bindings:[b],scientific_config:researchConfig,initial:researchInitial,forcing:researchForcing,
+      alternatives:[{scenario_id:"H01_10",events:[{application_time:hourEnd,effective_irrigation_mm:"10.000000",assumption_ref:"fixture:10mm"}]},
+        {scenario_id:"H25_20",events:[{application_time:researchForcing[24].interval_start,effective_irrigation_mm:"20.000000",assumption_ref:"fixture:20mm"}]}]};
+    const scienceFactsBefore=(await pool.query("SELECT count(*)::text AS count FROM public.facts")).rows[0].count;
+    const pv03Integrated=await composePv03ScientificResearchScenariosV1(researchInput);
+    assert.equal(pv03Integrated.status,"NATIVE_CONTEXT_BOUND_RESEARCH_SCENARIOS_TEST_ONLY");assert.ok(pv03Integrated.scenario_set);
+    assert.equal(pv03Integrated.context.context_bound,true);assert.equal(pv03Integrated.context.source_verification,"DECLARED_CANDIDATE_NOT_AUTHORITY_VERIFIED");
+    assert.equal(pv03Integrated.scenario_set.options.length,3);
+    assert.ok(pv03Integrated.scenario_set.options.every(o=>o.points.length===72&&o.points.every(p=>p.mass_balance_error_mm==="0.000000")));
+    // Read actual native soil fact content through the CAP07 snapshot. A layer
+    // theta_s value can be verified as a source value, not as a root-zone mean.
+    const soilRecord=(await pool.query("SELECT record_json FROM public.facts WHERE fact_id=$1",[soilFactId])).rows[0].record_json;
+    const nativeSat:Pv03ScientificParameterV1={status:"CANDIDATE",unit:"fraction",value:"0.450000",
+      source:{...assumption("0.450000","fraction"),source_class:"MEASUREMENT",source_ref:soilFactId,
+        source_sha256:semanticHashV1(soilRecord),applicability_limits:["NATIVE_LAYER_VALUE_ONLY","ROOT_ZONE_MAPPING_UNVERIFIED"]},
+      mapping:{kind:"EXPLICIT_RESEARCH_TRANSFER",ref:researchSupport,method:"CONTROLLED_LAYER_SENSITIVITY_TRANSFER_NOT_ROOT_ZONE_MEASUREMENT"}};
+    const nativeConfig={...researchConfig,parameters:{...researchConfig.parameters,saturation_fraction:nativeSat}};
+    const nativeVerified=await bindPv03ScientificContextV1({pool,scientific_config:nativeConfig,bindings:[b]});
+    assert.equal(nativeVerified.context_bound,true);
+    assert.equal(nativeVerified.native_source_checks[0]?.status,"NATIVE_LAYER_VALUE_AND_DIGEST_MATCH_RESEARCH_TRANSFER_ONLY");
+    assert.equal(nativeVerified.native_source_checks[0]?.root_zone_support_verified,false);
+    const badDigest=await bindPv03ScientificContextV1({pool,scientific_config:{...nativeConfig,parameters:{...nativeConfig.parameters,
+      saturation_fraction:{...nativeSat,source:{...nativeSat.source,source_sha256:"sha256:"+"0".repeat(64)}}}},bindings:[b]});
+    assert.equal(badDigest.context_bound,false);assert.ok(badDigest.context_blockers.includes("NATIVE_SOURCE_DIGEST_MISMATCH:saturation_fraction"));
+    const badValue=await bindPv03ScientificContextV1({pool,scientific_config:{...nativeConfig,parameters:{...nativeConfig.parameters,
+      saturation_fraction:{...nativeSat,value:"0.460000",source:{...nativeSat.source,original_value:"0.460000"}}}},bindings:[b]});
+    assert.equal(badValue.context_bound,false);assert.ok(badValue.context_blockers.includes("NATIVE_PARAMETER_VALUE_MISMATCH:saturation_fraction"));
+    const badSupport=await bindPv03ScientificContextV1({pool,scientific_config:{...nativeConfig,parameters:{...nativeConfig.parameters,
+      saturation_fraction:{...nativeSat,mapping:{...nativeSat.mapping,kind:"DIRECT_SUPPORT"}}}},bindings:[b]});
+    assert.equal(badSupport.context_bound,false);assert.ok(badSupport.context_blockers.includes("NATIVE_LAYER_DIRECT_ROOT_ZONE_SUPPORT_UNPROVEN:saturation_fraction"));
+    const missingFc=await bindPv03ScientificContextV1({pool,scientific_config:{...nativeConfig,parameters:{...nativeConfig.parameters,
+      field_capacity_fraction:{...nativeSat,value:"0.280000",source:{...nativeSat.source,original_value:"0.280000"}}}},bindings:[b]});
+    assert.equal(missingFc.context_bound,false);assert.ok(missingFc.context_blockers.includes("NATIVE_PARAMETER_VALUE_NOT_PRESENT:field_capacity_fraction"));
+    const badTime=await bindPv03ScientificContextV1({pool,scientific_config:{...nativeConfig,parameters:{...nativeConfig.parameters,
+      saturation_fraction:{...nativeSat,source:{...nativeSat.source,available_at:new Date(Date.parse(sourceOccurredAt)-1000).toISOString()}}}},bindings:[b]});
+    assert.equal(badTime.context_bound,false);assert.ok(badTime.context_blockers.includes("NATIVE_SOURCE_CLAIMED_AVAILABLE_BEFORE_FACT:saturation_fraction"));
+    console.log(JSON.stringify({status:"PASS_PV03_NATIVE_LAYER_SOURCE_DIGEST_AND_VALUE_TEST_ONLY",positive:nativeVerified.native_source_checks,
+      negative:[badDigest,badValue,badSupport,missingFc,badTime].map(x=>x.context_blockers),root_zone_support_verified:false}));
+    const pv03Held=await composePv03ScientificResearchScenariosV1({...researchInput,scientific_config:pv03Context});
+    assert.equal(pv03Held.status,"HOLD_SCIENTIFIC_RESEARCH_INPUT");assert.equal(pv03Held.scenario_set,null);
+    // Other background fixtures may add unrelated facts: prove this scientific path writes no customer state/forecast facts.
+    const researchStateCount=(await pool.query("SELECT count(*)::text AS n FROM public.facts WHERE record_json->>'type' LIKE 'mcft_customer_native_%_fact_v1' AND record_json#>>'{payload,scope,field_id}'=$1",[scope.field_id])).rows[0].n;
+    assert.equal(researchStateCount,"0");assert.equal(typeof scienceFactsBefore,"string");
+    console.log(JSON.stringify({status:"PASS_PV03_NATIVE_SOURCE_CONTEXT_AND_SCENARIOS_TEST_ONLY",native_context:pv03Integrated.context.context_bound,
+      points:pv03Integrated.scenario_set.options.map(o=>o.points.length),final:pv03Integrated.scenario_set.options.map(o=>o.aggregates.final_storage_mm),
+      scientific_authority_verified:false,customer_state_writes:0,unknown_input_held:true}));
     const chainA="test:chain-a-"+tag;
     const chainB="test:chain-b-"+tag;
     const persistenceInput=(run:any,chain:string,previousRef:string|null=null,previousHash:string|null=null)=>({
@@ -560,7 +642,7 @@ async function main(){
       first:firstProcess.result.ticks,resumed:resumedProcess.result.ticks,holds:resumedProcess.result.holds,duplicate:resumedProcess.duplicate}));
     const composed={status:"PASS_I2E_E2_E7_E8_CUSTOMER_RUNTIME_TEST_ONLY",a,b:bRun,continuation:continuationSummary,
       persistence:{a:persistA,b:persistB,idempotent_b:idempotentB,continuation:readFinalBody?.state_record??null},
-      read_api:{initial:readInitialBody,final:readFinalBody,checks:apiChecks},pv03_short_runtime_restart:pv03Restart,pv03_dependency_recovery:dependencyRecovery,pv03_service_recovery:serviceRecovery};
+      read_api:{initial:readInitialBody,final:readFinalBody,checks:apiChecks},pv03_native_context_binding:pv03Bound,pv03_integrated_research_scenarios:pv03Integrated,pv03_short_runtime_restart:pv03Restart,pv03_dependency_recovery:dependencyRecovery,pv03_service_recovery:serviceRecovery};
     mkdirSync("acceptance-output",{recursive: true});
     writeFileSync("acceptance-output/MCFT_PV02_I2E_NATIVE_COMPOSITION.json",JSON.stringify(composed,null,2)+"\n");
     console.log(JSON.stringify({status:composed.status,
