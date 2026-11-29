@@ -2,11 +2,13 @@
 const test=require('node:test'),assert=require('node:assert/strict');
 const {enforcePv02,plan,subjectFromPR,exactSuccessfulJobs,CENTRAL,MAIN_CI,RELEASE_LANE,PHASES}=require('./MCFT_PV02_REQUIRED_RELEASE_V1.cjs');
 const {validateReceipt}=require('./VALIDATE_MCFT_PV02_NATIVE_RECEIPT_V1.cjs');
-const head='a'.repeat(40),base='b'.repeat(40),repository={id:1133526122,full_name:'fixture/GEOX'},other='c'.repeat(40);
+const head='a'.repeat(40),base='b'.repeat(40),repository={id:1133526122,full_name:'fixture/GEOX',owner:{login:'author',id:12345,type:'User'}},other='c'.repeat(40);
 const file={filename:'apps/server/src/runtime/twin_runtime/customer_soil_evidence_ingress_v1.ts',status:'added'};
 const control='scripts/governance_acceptance/MCFT_PV02_REQUIRED_RELEASE_V1.cjs';
 const i1='scripts/runtime_acceptance/ACCEPTANCE_MCFT_PV02_I1_NATIVE_MQTT.ts';
-function approval(overrides={}){return {id:700,user:{login:'reviewer',type:'User'},state:'APPROVED',commit_id:head,submitted_at:'2026-11-29T08:00:00Z',author_association:'COLLABORATOR',...overrides};}
+function authorization(mode='control-maintenance',overrides={}){
+ return {id:700,user:{login:'author',id:12345,type:'User'},state:'COMMENTED',commit_id:head,submitted_at:'2026-11-29T08:00:00Z',author_association:'OWNER',body:'OWNER_RELEASE_AUTHORIZE_TEST_ONLY repository=fixture/GEOX pr=41 base='+base+' head='+head+' mode='+mode,...overrides};
+}
 function fixture(options={}){
  const files=options.files||[file],pr={number:41,state:'open',changed_files:files.length,head:{sha:head,ref:'feature',repo:repository},base:{sha:base,ref:'main',repo:repository},user:{login:'author'},body:'Candidate claims PASS'};
  const event={pull_request:pr,repository};
@@ -21,10 +23,11 @@ function fixture(options={}){
  const releaseJobs=jobs(release,['mcft-release-lane-pr-selftest']).map((j,i)=>i===0?{...j,...options.releaseJob}:j);
  let reads=0;
  const list=options.missing?[]:options.runs?options.runs(central):[central];
- const reviews=options.reviews??(options.approval?[approval()]:[]);
+ const reviews=options.reviews??(options.approval?[authorization(obligation.mode)]:[]);
+ let reviewReads=0;
  const get=async p=>{
   if(p.includes('/files?'))return files;
-  if(p.startsWith('/pulls/41/reviews?'))return reviews;
+  if(p.startsWith('/pulls/41/reviews?'))return options.laterReviews&&++reviewReads>1?options.laterReviews:reviews;
   if(p==='/actions/workflows/'+CENTRAL.split('/').pop())return {id:100,path:CENTRAL};
   if(p==='/actions/workflows/ci.yml')return {id:200,path:MAIN_CI};
   if(p==='/actions/workflows/'+RELEASE_LANE.split('/').pop())return {id:300,path:RELEASE_LANE};
@@ -56,34 +59,45 @@ test('R1 actual central failure despite main CI success',()=>reject({run:{conclu
 test('R1 candidate deletes trusted workflow',()=>assert.throws(()=>plan([{filename:CENTRAL,status:'removed'}]),/PV02_CONTROL_DIFF_UNSUPPORTED/));
 test('R1 candidate renames gate',()=>assert.throws(()=>plan([{filename:'x.cjs',previous_filename:'scripts/governance_acceptance/ACCEPTANCE_MCFT_RELEASE_LANE_V1.cjs',status:'renamed'}]),/PV02_CONTROL_DIFF_UNSUPPORTED/));
 test('R1 product and workflow control changes cannot be combined',()=>assert.throws(()=>plan([file,{filename:'.github/workflows/ci.yml',status:'modified'}]),/PV02_CONTROL_PRODUCT_MIXED/));
-test('R1 main CI workflow has an independently reviewed maintenance path',()=>{const p=plan([{filename:'.github/workflows/ci.yml',status:'modified'}]);assert.equal(p.mode,'control-maintenance');assert.equal(p.requireIndependentApproval,true);});
+test('R1 main CI workflow has an Owner-authorized maintenance path',()=>{const p=plan([{filename:'.github/workflows/ci.yml',status:'modified'}]);assert.equal(p.mode,'control-maintenance');assert.equal(p.requireOwnerAuthorization,true);});
 test('R1 unrelated product and historical registry preserve existing lane',async()=>{
  for(const filename of ['apps/web/src/manager.ts','docs/digital_twin/mcft/MCFT-CANDIDATE-AUTHORITY-REGISTRY-V1.json'])assert.equal((await enforcePv02(fixture({files:[{filename,status:'modified'}]}))).disposition,'NOT_PV02_EXISTING_LANE');
 });
 test('R1 phase obligation derives from actual diff including mixed paths',()=>{
  const r=plan([file,{filename:'unrelated.ts',status:'modified'}]);assert(r.required.includes(PHASES.ingress));assert(!r.required.includes(PHASES.math));
 });
-test('R1 protected control maintenance has a bounded independent path',()=>{
- const p=plan([{filename:control,status:'modified'}]);assert.equal(p.mode,'control-maintenance');assert.equal(p.requireIndependentApproval,true);assert.equal(p.requireReleaseLaneSelftest,true);
+test('R1 protected control maintenance has a bounded Owner authorization path',()=>{
+ const p=plan([{filename:control,status:'modified'}]);assert.equal(p.mode,'control-maintenance');assert.equal(p.requireOwnerAuthorization,true);assert.equal(p.requireReleaseLaneSelftest,true);
 });
 test('R1 approved exact control-only maintenance passes central, main and release selftest',async()=>{
  const r=await enforcePv02(fixture({files:[{filename:control,status:'modified'}],approval:true}));
- assert.equal(r.disposition,'PV02_CONTROL_MAINTENANCE_PASS');assert.equal(r.independent_approval.reviewer,'reviewer');assert.equal(r.release_lane.run_id,30);
+ assert.equal(r.disposition,'PV02_CONTROL_MAINTENANCE_PASS');assert.equal(r.owner_release_authorization.owner_login,'author');assert.equal(r.owner_release_authorization.independent_human_approval,false);assert.equal(r.release_lane.run_id,30);
 });
 test('R1 central workflow can be repaired without requiring its own missing run',()=>{const p=plan([{filename:CENTRAL,status:'modified'}]);assert.equal(p.requireCentralRegression,false);assert.equal(p.requireReleaseLaneSelftest,true);});
 test('R1 release workflow can be repaired without requiring its own candidate selftest',()=>{const p=plan([{filename:RELEASE_LANE,status:'modified'}]);assert.equal(p.requireCentralRegression,true);assert.equal(p.requireReleaseLaneSelftest,false);});
 test('R1 both self-enforcing workflows cannot be changed together',()=>assert.throws(()=>plan([{filename:CENTRAL,status:'modified'},{filename:RELEASE_LANE,status:'modified'}]),/PV02_CONTROL_SELF_GATE_MIXED/));
-test('R1 control maintenance without independent approval fails closed',()=>reject({files:[{filename:control,status:'modified'}]},/PV02_INDEPENDENT_APPROVAL_REQUIRED/));
-test('R1 PR author cannot approve own control maintenance',()=>reject({files:[{filename:control,status:'modified'}],reviews:[approval({user:{login:'author',type:'User'}})]},/PV02_INDEPENDENT_APPROVAL_REQUIRED/));
-test('R1 stale-head approval cannot authorize control maintenance',()=>reject({files:[{filename:control,status:'modified'}],reviews:[approval({commit_id:other})]},/PV02_INDEPENDENT_APPROVAL_REQUIRED/));
-test('R1 later changes-requested review supersedes earlier approval',()=>reject({files:[{filename:control,status:'modified'}],reviews:[approval(),approval({id:701,state:'CHANGES_REQUESTED',submitted_at:'2026-11-29T08:01:00Z'})]},/PV02_INDEPENDENT_APPROVAL_REQUIRED/));
-test('R1 non-collaborator approval cannot authorize control maintenance',()=>reject({files:[{filename:control,status:'modified'}],reviews:[approval({author_association:'NONE'})]},/PV02_INDEPENDENT_APPROVAL_REQUIRED/));
-test('R1 product and control changes cannot be combined',()=>assert.throws(()=>plan([{filename:control,status:'modified'},file]),/PV02_CONTROL_PRODUCT_MIXED/));
-test('R1 first PV02 test-entrypoint addition remains possible but requires independent review',async()=>{
- const files=[file,{filename:i1,status:'added'}],p=plan(files);assert.equal(p.mode,'product-shared-regression');assert.equal(p.requireIndependentApproval,true);assert(p.required.includes(PHASES.ingress));
- const r=await enforcePv02(fixture({files,approval:true}));assert.equal(r.disposition,'PV02_REQUIRED_REGRESSIONS_PASS');assert.equal(r.independent_approval.commit_id,head);
+test('R1 control maintenance without Owner authorization fails closed',()=>reject({files:[{filename:control,status:'modified'}]},/PV02_OWNER_RELEASE_AUTHORIZATION_REQUIRED/));
+test('Owner policy: PR author who is not repository owner cannot authorize',()=>reject({files:[{filename:control,status:'modified'}],reviews:[authorization('control-maintenance',{user:{login:'author',id:999,type:'User'}})]},/PV02_OWNER_RELEASE_AUTHORIZATION_REQUIRED/));
+test('Owner policy: stale HEAD rejected',()=>reject({files:[{filename:control,status:'modified'}],reviews:[authorization('control-maintenance',{commit_id:other})]},/PV02_OWNER_RELEASE_AUTHORIZATION_REQUIRED/));
+test('Owner policy: latest Owner review revokes prior authorization',()=>reject({files:[{filename:control,status:'modified'}],reviews:[authorization(),authorization('control-maintenance',{id:701,body:'REVOKE',submitted_at:'2026-11-29T08:01:00Z'})]},/PV02_OWNER_RELEASE_AUTHORIZATION_REQUIRED/));
+test('Owner policy: non-owner association rejected',()=>reject({files:[{filename:control,status:'modified'}],reviews:[authorization('control-maintenance',{author_association:'COLLABORATOR'})]},/PV02_OWNER_RELEASE_AUTHORIZATION_REQUIRED/));
+test('Owner policy: unrelated account APPROVED cannot substitute Owner release',()=>reject({files:[{filename:control,status:'modified'}],reviews:[authorization('control-maintenance',{state:'APPROVED',user:{login:'other',id:999,type:'User'},author_association:'COLLABORATOR'})]},/PV02_OWNER_RELEASE_AUTHORIZATION_REQUIRED/));
+test('Owner policy: wrong base or wrong scope or wrong PR or repo rejected',async()=>{
+ for(const body of [authorization().body.replace('base='+base,'base='+other),authorization().body.replace('mode=control-maintenance','mode=product-shared-regression'),authorization().body.replace('pr=41','pr=42'),authorization().body.replace('fixture/GEOX','other/GEOX'),authorization().body.replace('TEST_ONLY','PRODUCTION')])
+  await reject({files:[{filename:control,status:'modified'}],reviews:[authorization('control-maintenance',{body})]},/PV02_OWNER_RELEASE_AUTHORIZATION_REQUIRED/);
 });
-test('R1 existing test-entrypoint modification requires independent review',()=>reject({files:[{filename:i1,status:'modified'}]},/PV02_INDEPENDENT_APPROVAL_REQUIRED/));
+test('Owner policy: pending review, bot and ordinary review text rejected',async()=>{
+ for(const override of [{state:'PENDING'},{user:{login:'author',id:12345,type:'Bot'}},{body:'PASS'}])
+  await reject({files:[{filename:control,status:'modified'}],reviews:[authorization('control-maintenance',override)]},/PV02_OWNER_RELEASE_AUTHORIZATION_REQUIRED/);
+});
+test('Owner policy: authorization withdrawn during CI readback rejects release',()=>reject({files:[{filename:control,status:'modified'}],approval:true,laterReviews:[]},/PV02_OWNER_RELEASE_AUTHORIZATION_REQUIRED/));
+test('Owner policy: actual central failure cannot be authorized away',()=>reject({files:[{filename:control,status:'modified'}],approval:true,run:{conclusion:'failure'}},/PV02_RUN_NOT_SUCCESS/));
+test('R1 product and control changes cannot be combined',()=>assert.throws(()=>plan([{filename:control,status:'modified'},file]),/PV02_CONTROL_PRODUCT_MIXED/));
+test('R1 first PV02 test-entrypoint addition remains possible but requires Owner authorization',async()=>{
+ const files=[file,{filename:i1,status:'added'}],p=plan(files);assert.equal(p.mode,'product-shared-regression');assert.equal(p.requireOwnerAuthorization,true);assert(p.required.includes(PHASES.ingress));
+ const r=await enforcePv02(fixture({files,approval:true}));assert.equal(r.disposition,'PV02_REQUIRED_REGRESSIONS_PASS');assert.equal(r.owner_release_authorization.head_sha,head);
+});
+test('R1 existing test-entrypoint modification requires Owner authorization',()=>reject({files:[{filename:i1,status:'modified'}]},/PV02_OWNER_RELEASE_AUTHORIZATION_REQUIRED/));
 test('R1 test-entrypoint deletion or rename is rejected',()=>{
  assert.throws(()=>plan([{filename:i1,status:'removed'}]),/PV02_TEST_CONTROL_DIFF_UNSUPPORTED/);
  assert.throws(()=>plan([{filename:'new.ts',previous_filename:i1,status:'renamed'}]),/PV02_TEST_CONTROL_DIFF_UNSUPPORTED/);
@@ -93,14 +107,14 @@ test('R1 direct MQTT production dependencies trigger native ingress regression',
   const p=plan([{filename,status:'modified'}]);assert(p.required.includes(PHASES.ingress),filename);
  }
 });
-test('R1 explicit ingress test dependencies trigger ingress regression and independent review',()=>{
+test('R1 explicit ingress test dependencies trigger ingress regression and Owner authorization',()=>{
  for(const filename of ['apps/telemetry-ingest/src/mqtt_observation_input_v1.test.ts','apps/telemetry-ingest/src/mqtt_durable_raw_v1.test.ts','apps/server/src/evidence/physical_qc_v1.test.ts','apps/server/src/evidence/stage1_physical_qc_consumption_guard_v1.test.ts']){
-  const p=plan([{filename,status:'modified'}]);assert(p.required.includes(PHASES.ingress));assert.equal(p.requireIndependentApproval,true);
+  const p=plan([{filename,status:'modified'}]);assert(p.required.includes(PHASES.ingress));assert.equal(p.requireOwnerAuthorization,true);
  }
 });
 test('R1 known CAP02-CAP04 regression scripts are test-controlled and reviewed',()=>{
  for(const filename of ['scripts/runtime_acceptance/ACCEPTANCE_MCFT_CAP_02_DYNAMICS.ts','scripts/runtime_acceptance/ACCEPTANCE_MCFT_CAP_02_DYNAMICS_NEGATIVE.ts','scripts/runtime_acceptance/ACCEPTANCE_MCFT_CAP_03_OBSERVATION_ASSIMILATION.ts','scripts/runtime_acceptance/ACCEPTANCE_MCFT_CAP_03_OBSERVATION_ASSIMILATION_NEGATIVE.ts','scripts/runtime_acceptance/ACCEPTANCE_MCFT_CAP_04_PURE_FORECAST_MATH.ts','scripts/runtime_acceptance/ACCEPTANCE_MCFT_CAP_04_PURE_FORECAST_MATH_NEGATIVE.ts']){
-  const p=plan([{filename,status:'modified'}]);assert(p.required.includes(PHASES.math));assert.equal(p.requireIndependentApproval,true);
+  const p=plan([{filename,status:'modified'}]);assert(p.required.includes(PHASES.math));assert.equal(p.requireOwnerAuthorization,true);
  }
 });
 test('R1 unknown PV02 test entrypoint fails closed until mapped',()=>assert.throws(()=>plan([{filename:'scripts/runtime_acceptance/ACCEPTANCE_MCFT_PV02_NEW_PHASE.ts',status:'added'}]),/PV02_TEST_CONTROL_UNMAPPED/));
@@ -231,7 +245,7 @@ test('scope: unrelated workflow-only changes remain on existing lane',()=>{
 test('scope: MCFT workflow and main CI protections remain in force',()=>{
  for(const filename of ['.github/workflows/mcft-pv02-i1-native-mqtt.yml','.github/workflows/mcft-cap-09-s2-database-evidence-ingress.yml','.github/workflows/mcft-candidate-declaration-integrity-v2.yml','.github/workflows/ci.yml']){
   assert.throws(()=>plan([{filename,status:'modified'},file]),/PV02_CONTROL_PRODUCT_MIXED/);
-  assert.equal(plan([{filename,status:'modified'}]).requireIndependentApproval,true);
+  assert.equal(plan([{filename,status:'modified'}]).requireOwnerAuthorization,true);
  }
 });
 test('scope: a PV02 source plus other workflow still cannot bypass regression controls',()=>{

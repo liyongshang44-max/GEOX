@@ -22,7 +22,7 @@ function plan(files){
     const touchesCentral=controlChanges.some(f=>f.filename===CENTRAL);
     const touchesReleaseLane=controlChanges.some(f=>f.filename===RELEASE_LANE);
     assert(!(touchesCentral&&touchesReleaseLane),'PV02_CONTROL_SELF_GATE_MIXED');
-    return {mode:'control-maintenance',required:[...SHARED],requireIndependentApproval:true,
+    return {mode:'control-maintenance',required:[...SHARED],requireOwnerAuthorization:true,
       requireCentralRegression:!touchesCentral,requireReleaseLaneSelftest:!touchesReleaseLane,controlPaths:controlChanges.map(f=>f.filename).sort()};
   }
   const testChanges=files.filter(f=>isTestControlPath(f.filename)||(f.previous_filename&&isTestControlPath(f.previous_filename)));
@@ -39,11 +39,21 @@ function plan(files){
   const runtime=['composer','parameter_sources','persistence','read_api'].some(has);
   return {mode:'product-shared-regression',required:[...SHARED,...(has('ingress')||runtime?[PHASES.ingress]:[]),...(has('math')||runtime?[PHASES.math]:[]),...(runtime?[PHASES.runtime]:[])],
     phaseFlags:{ingress:has('ingress')||runtime,math:has('math')||runtime,runtime},
-    requireIndependentApproval:testChanges.length>0,requireReleaseLaneSelftest:false,testControlPaths:testChanges.map(f=>f.filename).sort()};
+    requireOwnerAuthorization:testChanges.length>0,requireReleaseLaneSelftest:false,testControlPaths:testChanges.map(f=>f.filename).sort()};
 }
-async function readIndependentApproval(get,pr){
+// SINGLE_OWNER_DEVELOPMENT_GOVERNANCE: only PV02 TEST_ONLY engineering release.
+// A native COMMENTED review is an explicit account-level Owner authorization,
+// not a GitHub APPROVED review or independent-human audit. Delegated use of the
+// same Owner credentials cannot be distinguished from direct human use.
+function ownerAuthorizationBody(pr,mode){
+  assert(['control-maintenance','product-shared-regression'].includes(mode),'PV02_OWNER_MODE_INVALID');
+  return 'OWNER_RELEASE_AUTHORIZE_TEST_ONLY repository='+pr.base.repo.full_name+' pr='+pr.number+' base='+pr.base.sha+' head='+pr.head.sha+' mode='+mode;
+}
+async function readOwnerAuthorization(get,pr,mode){
   assert(Number.isSafeInteger(pr.number)&&pr.number>0,'PV02_REVIEW_PR_REQUIRED');
-  assert(typeof pr.user?.login==='string'&&pr.user.login.length>0,'PV02_PR_AUTHOR_REQUIRED');
+  const owner=pr.base.repo.owner;
+  assert(owner?.type==='User'&&Number.isSafeInteger(owner.id)&&owner.id>0&&typeof owner.login==='string'&&owner.login.length>0,'PV02_PERSONAL_REPOSITORY_OWNER_REQUIRED');
+  const expected=ownerAuthorizationBody(pr,mode);
   const reviews=[];
   for(let page=1;page<=20;page++){
     const batch=await get('/pulls/'+pr.number+'/reviews?per_page=100&page='+page);
@@ -52,23 +62,23 @@ async function readIndependentApproval(get,pr){
     if(batch.length<100)break;
     if(page===20)throw Error('PV02_REVIEW_LIST_INCOMPLETE');
   }
-  const latest=new Map();
-  for(const review of reviews){
-    const login=review.user?.login;
-    if(typeof login!=='string'||!login||!review.submitted_at)continue;
-    const timestamp=Date.parse(review.submitted_at);
-    assert(Number.isFinite(timestamp),'PV02_REVIEW_TIMESTAMP_INVALID');
-    const previous=latest.get(login);
-    if(!previous||timestamp>previous.timestamp||(timestamp===previous.timestamp&&Number(review.id)>Number(previous.review.id)))latest.set(login,{review,timestamp});
+  const decisions=reviews.filter(review=>review.user?.id===owner.id&&review.submitted_at);
+  for(const review of decisions){
+    assert(Number.isSafeInteger(review.id)&&review.id>0&&Number.isFinite(Date.parse(review.submitted_at)),'PV02_REVIEW_IDENTITY_INVALID');
   }
-  const accepted=[...latest.values()].map(x=>x.review).filter(review=>
-    review.user?.login!==pr.user.login&&review.user?.type==='User'&&
-    review.state==='APPROVED'&&review.commit_id===pr.head.sha&&
-    ['OWNER','MEMBER','COLLABORATOR'].includes(review.author_association)
-  ).sort((a,b)=>Date.parse(b.submitted_at)-Date.parse(a.submitted_at));
-  assert(accepted.length>0,'PV02_INDEPENDENT_APPROVAL_REQUIRED');
-  const review=accepted[0];
-  return {review_id:review.id,reviewer:review.user.login,author_association:review.author_association,commit_id:review.commit_id,submitted_at:review.submitted_at};
+  decisions.sort((a,b)=>Date.parse(b.submitted_at)-Date.parse(a.submitted_at)||b.id-a.id);
+  const review=decisions[0];
+  // The newest submitted Owner review controls, so a later comment/revocation
+  // cannot silently inherit an earlier authorization. Ordinary PR comments,
+  // candidate files, approval by another account and PR body never qualify.
+  assert(review&&review.user.login===owner.login&&review.user.type==='User'&&
+    review.author_association==='OWNER'&&review.state==='COMMENTED'&&
+    review.commit_id===pr.head.sha&&typeof review.body==='string'&&review.body.trim()===expected,
+    'PV02_OWNER_RELEASE_AUTHORIZATION_REQUIRED');
+  return {authorization_type:'SINGLE_OWNER_DEVELOPMENT_GOVERNANCE',review_id:review.id,
+    owner_login:owner.login,owner_id:owner.id,repository:pr.base.repo.full_name,pr_number:pr.number,
+    base_sha:pr.base.sha,head_sha:pr.head.sha,mode,submitted_at:review.submitted_at,
+    test_only:true,production_authorized:false,independent_human_approval:false};
 }
 function requireJobs(run,jobs,required){
   assert.equal(run.status,'completed','PV02_RUN_NOT_TERMINAL');
@@ -170,7 +180,7 @@ async function enforcePv02({get,pr,event,checkedOutBase,wait,maxPolls=180}){
   const subject=subjectFromPR(pr,event.repository.full_name,event.repository.id);
   const eventSubject=subjectFromPR(event.pull_request,event.repository.full_name,event.repository.id);
   assert.deepEqual(subject,eventSubject,'PV02_EVENT_SUBJECT_MISMATCH');
-  const independentApproval=obligation.requireIndependentApproval?await readIndependentApproval(get,pr):null;
+  const ownerAuthorization=obligation.requireOwnerAuthorization?await readOwnerAuthorization(get,pr,obligation.mode):null;
   const central=obligation.requireCentralRegression===false?null:await exactSuccessfulJobs({get,subject,path:CENTRAL,required:obligation.required,wait,maxPolls});
   // Do not accept a candidate-generated main-CI receipt. Read the actual main CI independently.
   const main=await exactSuccessfulJobs({get,subject,path:MAIN_CI,required:['build-test','acceptance'],wait,maxPolls});
@@ -183,10 +193,13 @@ async function enforcePv02({get,pr,event,checkedOutBase,wait,maxPolls=180}){
   const current=await get('/pulls/'+pr.number),base=await get('/git/ref/heads/main');
   assert(current.state==='open'&&base.object.sha===subject.baseSha,'PV02_SUBJECT_MOVED');
   assert.deepEqual(subjectFromPR(current,subject.repository,subject.repositoryId),subject,'PV02_SUBJECT_MOVED');
-  return {disposition:obligation.mode==='control-maintenance'?'PV02_CONTROL_MAINTENANCE_PASS':'PV02_REQUIRED_REGRESSIONS_PASS',central,main,release_lane:releaseLane,independent_approval:independentApproval,required_jobs:obligation.required,head_sha:subject.headSha,base_sha:subject.baseSha};
+  if(ownerAuthorization){
+    assert.deepEqual(await readOwnerAuthorization(get,current,obligation.mode),ownerAuthorization,'PV02_OWNER_AUTHORIZATION_MOVED');
+  }
+  return {disposition:obligation.mode==='control-maintenance'?'PV02_CONTROL_MAINTENANCE_PASS':'PV02_REQUIRED_REGRESSIONS_PASS',central,main,release_lane:releaseLane,owner_release_authorization:ownerAuthorization,required_jobs:obligation.required,head_sha:subject.headSha,base_sha:subject.baseSha};
 }
 
-module.exports={plan,requireJobs,readFiles,enforcePv02,subjectFromPR,runIdentity,currentExactRun,exactSuccessfulJobs,readIndependentApproval,CENTRAL,MAIN_CI,RELEASE_LANE,SHARED,PHASES};
+module.exports={plan,requireJobs,readFiles,enforcePv02,subjectFromPR,runIdentity,currentExactRun,exactSuccessfulJobs,readOwnerAuthorization,ownerAuthorizationBody,CENTRAL,MAIN_CI,RELEASE_LANE,SHARED,PHASES};
 
 if(require.main===module){
   const fs=require('node:fs'),{setTimeout:wait}=require('node:timers/promises');
