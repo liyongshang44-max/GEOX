@@ -3,7 +3,7 @@
 // Boundary: pure fixed-point Domain math only; no Evidence selection, observation update, Scenario math, persistence, canonical append, migration, projection, route, scheduler, filesystem, network, environment, or wall clock.
 
 import { semanticHashV1 } from "./canonical_identity_v1.js";
-import { validateCustomerScalarRuntimeConfigV1,type CustomerScalarRuntimeConfigV1 } from "./customer_scalar_runtime_config_v1.js";
+import { validateCustomerScalarRuntimeConfigV1,type CustomerScalarRuntimeConfigV1,compilePv03ScientificConfigV1,validatePv03SourceV1,type Pv03ScientificConfigV1,type Pv03SourceV1 } from "./customer_scalar_runtime_config_v1.js";
 import { readCustomerScalarStateV1,type CustomerScalarStateV1 } from "../soil_water/customer_scalar_assimilation_v1.js";
 import {
   attachCap04CanonicalCompletedForecastAuthorityV1,
@@ -116,6 +116,7 @@ function calculateCap04TrajectoryCoreV1(
   dynamics: {runoff_fraction:unknown;drainage_coefficient_per_hour:unknown},
   uncertainty: {rainfall_relative_stddev:unknown;crop_et_relative_stddev:unknown;structural_process_stddev_mm_per_hour:unknown},
   forcingPoints: readonly CoreForcingPointV1[],
+  assumedEffectiveIrrigation?: ReadonlyMap<number,bigint>,
 ) {
   let previousStorageUnits = nonNegativeAmountV1(source.storage_mean_mm_decimal, "CAP04_FORECAST_SOURCE_STORAGE_REQUIRED");
   let previousVarianceUnits = nonNegativeVarianceV1(source.storage_variance_mm2_decimal, "CAP04_FORECAST_SOURCE_VARIANCE_REQUIRED");
@@ -141,6 +142,7 @@ function calculateCap04TrajectoryCoreV1(
   const points: Cap04ForecastPointV1[] = [];
   const pointTraces: Cap04ForecastMathPointTraceV1[] = [];
   let totalPrecipitationUnits = 0n;
+  let totalIrrigationUnits = 0n;
   let totalCropEtUnits = 0n;
   let totalRunoffUnits = 0n;
   let totalDrainageUnits = 0n;
@@ -154,7 +156,9 @@ function calculateCap04TrajectoryCoreV1(
     const surfaceRunoffUnits = multiplyFixedUnitsV1(grossPrecipitationUnits, 6, runoffFractionUnits, 6, 6);
     const effectivePrecipitationUnits = grossPrecipitationUnits - surfaceRunoffUnits;
     const requestedCropEtUnits = multiplyFixedUnitsV1(referenceEt0Units, 6, kcUnits, 6, 6);
-    const waterBeforeEtUnits = previousStorageUnits + effectivePrecipitationUnits;
+    const irrigationUnits = assumedEffectiveIrrigation?.get(forcing.horizon_hour) ?? 0n;
+    if(irrigationUnits<0n)throw Error("PV03_SCENARIO_NEGATIVE_IRRIGATION");
+    const waterBeforeEtUnits = previousStorageUnits + effectivePrecipitationUnits + irrigationUnits;
     const actualCropEtUnits = requestedCropEtUnits < waterBeforeEtUnits ? requestedCropEtUnits : waterBeforeEtUnits;
     const unmetCropEtUnits = requestedCropEtUnits - actualCropEtUnits;
     const storageBeforeDrainageUnits = waterBeforeEtUnits - actualCropEtUnits;
@@ -165,7 +169,7 @@ function calculateCap04TrajectoryCoreV1(
     const upperBoundApplied = preBoundStorageUnits > saturationStorageUnits;
     const postBoundStorageUnits = clampFixedUnitsV1(preBoundStorageUnits, 0n, saturationStorageUnits);
     const overflowUnits = preBoundStorageUnits > saturationStorageUnits ? preBoundStorageUnits - saturationStorageUnits : 0n;
-    const massBalanceLeft = previousStorageUnits + grossPrecipitationUnits;
+    const massBalanceLeft = previousStorageUnits + grossPrecipitationUnits + irrigationUnits;
     const massBalanceRight = postBoundStorageUnits + surfaceRunoffUnits + actualCropEtUnits + drainageUnits + overflowUnits;
     if (massBalanceLeft !== massBalanceRight) throw new Error(`CAP04_FORECAST_MASS_BALANCE_NOT_CLOSED:${formatAmount(massBalanceLeft - massBalanceRight)}`);
 
@@ -195,7 +199,7 @@ function calculateCap04TrajectoryCoreV1(
       gross_precipitation_assumption_mm: formatAmount(grossPrecipitationUnits),
       surface_runoff_mm: formatAmount(surfaceRunoffUnits),
       effective_precipitation_mm: formatAmount(effectivePrecipitationUnits),
-      assumed_irrigation_mm: "0.000000",
+      assumed_irrigation_mm: formatAmount(irrigationUnits),
       reference_et0_mm: formatAmount(referenceEt0Units),
       crop_stage_code: forcing.crop_stage_code,
       kc: formatAmount(kcUnits),
@@ -242,6 +246,7 @@ function calculateCap04TrajectoryCoreV1(
     pointTraces.push({ ...traceWithoutHash, point_semantic_hash: point.determinism_hash });
 
     totalPrecipitationUnits += grossPrecipitationUnits;
+    totalIrrigationUnits += irrigationUnits;
     totalCropEtUnits += actualCropEtUnits;
     totalRunoffUnits += surfaceRunoffUnits;
     totalDrainageUnits += drainageUnits;
@@ -257,7 +262,7 @@ function calculateCap04TrajectoryCoreV1(
     minimum_available_water_fraction: formatAmount(minimumAwfUnits),
     total_precipitation_mm: formatAmount(totalPrecipitationUnits),
     total_crop_et_mm: formatAmount(totalCropEtUnits),
-    total_irrigation_mm: "0.000000",
+    total_irrigation_mm: formatAmount(totalIrrigationUnits),
     total_runoff_mm: formatAmount(totalRunoffUnits),
     total_drainage_mm: formatAmount(totalDrainageUnits),
     total_overflow_mm: formatAmount(totalOverflowUnits),
@@ -399,4 +404,83 @@ export function executeCustomerPure72hForecastV1(input:{
     parameter_uncertainty:config.parameter_uncertainty,
     limitations:["CONTROLLED_SYNTHETIC","NO_FIELD_CALIBRATION","LEGACY_ET_STORAGE_LIMIT_ONLY","PARAMETER_UNCERTAINTY_NOT_PROPAGATED","NO_WEATHER_ENSEMBLE","NO_ACTION_AUTHORITY"]};
   return {...result,forecast_hash:semanticHashV1(result)};
+}
+
+// PV03 scenario research: same native trajectory, different assumed EFFECTIVE irrigation inputs.
+// No executed-event fabrication, no canonical Forecast promotion, no recommendation threshold.
+export type Pv03ResearchForcingPointV1 = CoreForcingPointV1 & {
+  precipitation_assumption_mm:string;et0_assumption_mm:string;kc:string;
+  weather_source:Pv03SourceV1;et0_source:Pv03SourceV1;issued_at:string;
+};
+export type Pv03IrrigationScenarioV1 = {
+  scenario_id:string; events:readonly {application_time:string;effective_irrigation_mm:string;assumption_ref:string}[];
+};
+export function executePv03ResearchScenariosV1(input:{
+  scientific_config:Pv03ScientificConfigV1;
+  initial:{scope:Pv03ScientificConfigV1["scope"];logical_time:string;storage_mm:string;storage_variance_mm2:string;source:Pv03SourceV1};
+  forcing:readonly Pv03ResearchForcingPointV1[];
+  alternatives:readonly Pv03IrrigationScenarioV1[];
+}){
+  const {config,math_config,config_hash,status}=compilePv03ScientificConfigV1(input.scientific_config);
+  if(status!=="RESEARCH_CALCULATION_CANDIDATE"||!math_config)throw Error("PV03_CONFIG_INCOMPLETE");
+  const initial=structuredClone(input.initial),issued=config.logical_time;
+  if(initial.logical_time!==issued||semanticHashV1(initial.scope)!==semanticHashV1(config.scope))throw Error("PV03_INITIAL_SCOPE_OR_TIME_MISMATCH");
+  validatePv03SourceV1(initial.source,issued,issued,config.data_mode);
+  if(initial.source.spatial_support.kind!=="ZONE"||initial.source.spatial_support.ref!==config.root_zone_support_ref||
+    initial.source.vertical_support.kind!=="INTERVAL"||initial.source.vertical_support.top_mm!=="0.000000"||
+    initial.source.vertical_support.bottom_mm!==math_config.root_zone_depth_mm)throw Error("PV03_INITIAL_ROOT_ZONE_SUPPORT_REQUIRED");
+  if(!/^(0|[1-9][0-9]*)\.[0-9]{6}$/.test(initial.storage_mm)||!/^(0|[1-9][0-9]*)\.[0-9]{12}$/.test(initial.storage_variance_mm2)||
+    parseFixedDecimalV1(initial.storage_variance_mm2,12)<=0n)throw Error("PV03_INITIAL_DECIMAL_INVALID");
+  if(input.forcing.length!==72)throw Error("PV03_EXACT_72_FORCING_REQUIRED");
+  const forcing=structuredClone(input.forcing);
+  for(let i=0;i<forcing.length;i++){
+    const p=forcing[i],start=new Date(Date.parse(issued)+i*3600000).toISOString(),end=new Date(Date.parse(start)+3600000).toISOString();
+    if(p.horizon_hour!==i+1||p.interval_start!==start||p.interval_end!==end||p.target_time!==end)
+      throw Error("PV03_FORCING_TIME_MISMATCH");
+    if(canonicalHourV1(p.issued_at,"PV03_FORCING_ISSUE_INVALID")>issued||p.issued_at>p.weather_source.available_at||p.issued_at>p.et0_source.available_at)
+      throw Error("PV03_FORCING_FUTURE_KNOWLEDGE");
+    // Forcing is known at issue but has a future valid interval, unlike a static parameter.
+    for(const s of [p.weather_source,p.et0_source]){
+      validatePv03SourceV1({...s,effective_from:issued},issued,issued,config.data_mode);
+      if(!Number.isFinite(Date.parse(s.effective_from))||new Date(s.effective_from).toISOString()!==s.effective_from||
+         s.effective_from>start||s.effective_until<end||s.effective_until<=s.effective_from)throw Error("PV03_FORCING_VALID_INTERVAL_MISMATCH");
+    }
+    for(const value of [p.precipitation_assumption_mm,p.et0_assumption_mm])if(!/^(0|[1-9][0-9]*)\.[0-9]{6}$/.test(value))throw Error("PV03_FORCING_DECIMAL_INVALID");
+    const kc=config.parameters.kc;
+    if(kc.status!=="CANDIDATE"||p.kc!==kc.value||p.crop_stage_code!==config.crop_stage_code)throw Error("PV03_FORCING_CROP_MISMATCH");
+  }
+  if(!Array.isArray(input.alternatives)||input.alternatives.length<2||input.alternatives.length>12)throw Error("PV03_SCENARIO_COUNT_INVALID");
+  const ids=new Set(["NO_IRRIGATION"]);
+  const scenarios=[{scenario_id:"NO_IRRIGATION",events:[]},...structuredClone(input.alternatives)];
+  const results=scenarios.map((scenario,index)=>{
+    if(index&&(!/^[A-Za-z0-9_-]{1,80}$/.test(scenario.scenario_id)||ids.has(scenario.scenario_id)||!scenario.events.length||scenario.events.length>72))
+      throw Error("PV03_SCENARIO_ID_OR_EVENTS_INVALID");
+    ids.add(scenario.scenario_id);
+    const map=new Map<number,bigint>();
+    for(const e of scenario.events){
+      const t=canonicalHourV1(e.application_time,"PV03_IRRIGATION_TIME_INVALID");
+      const h=(Date.parse(t)-Date.parse(issued))/3600000+1;
+      if(h<1||h>72||!Number.isInteger(h)||map.has(h))throw Error("PV03_IRRIGATION_HOUR_INVALID_OR_DUPLICATE");
+      if(!/^(0|[1-9][0-9]*)\.[0-9]{6}$/.test(e.effective_irrigation_mm)||typeof e.assumption_ref!=="string"||!e.assumption_ref.trim())throw Error("PV03_IRRIGATION_AMOUNT_OR_REF_INVALID");
+      const n=parseFixedDecimalV1(e.effective_irrigation_mm,6);if(n<=0n)throw Error("PV03_IRRIGATION_POSITIVE_REQUIRED");map.set(h,n);
+    }
+    const result=calculateCap04TrajectoryCoreV1({storage_mean_mm_decimal:initial.storage_mm,storage_variance_mm2_decimal:initial.storage_variance_mm2},
+      math_config,math_config,math_config,forcing,map);
+    return {scenario_id:scenario.scenario_id,events:scenario.events,epistemic_status:"ASSUMED" as const,execution_status:"NOT_EXECUTED" as const,
+      ...result};
+  });
+  const baseline=results[0];
+  const delta=(a:string,b:string)=>formatFixedDecimalV1(parseFixedDecimalV1(a,6)-parseFixedDecimalV1(b,6),6);
+  const options=results.map(r=>({...r,delta_from_baseline:r.points.map((p,i)=>{
+    const b=baseline.points[i];return {horizon_hour:p.horizon_hour,storage_mm:delta(p.storage_mean_mm,b.storage_mean_mm),
+      depletion_mm:delta(p.depletion_from_field_capacity_mm,b.depletion_from_field_capacity_mm),available_water_fraction:delta(p.available_water_fraction,b.available_water_fraction),
+      crop_et_mm:delta(p.actual_crop_et_mm,b.actual_crop_et_mm),drainage_mm:delta(p.drainage_mm,b.drainage_mm),runoff_mm:delta(p.surface_runoff_mm,b.surface_runoff_mm),
+      overflow_mm:delta(p.saturation_overflow_mm,b.saturation_overflow_mm)};
+  })}));
+  const result={schema_version:"mcft_pv03_research_scenario_set_v1" as const,test_only:true as const,production_eligible:false as const,formal_eligible:false as const,
+    action_authorized:false as const,config_hash,scientific_config:config,source_verification:"DECLARED_CANDIDATE_NOT_AUTHORITY_VERIFIED",
+    initial,forcing,forcing_hash:semanticHashV1(forcing),options,limitations:["NOT_FIELD_CALIBRATED","PARAMETER_UNCERTAINTY_NOT_PROPAGATED",
+      "MODEL_INTERVAL_CONDITIONAL_NOT_CALIBRATED","ASSUMED_EFFECTIVE_IRRIGATION_AT_INTERVAL_START","IRRIGATION_DELIVERY_UNCERTAINTY_NOT_MODELED",
+      "LEGACY_ET_STORAGE_LIMIT_ONLY","NO_WEATHER_ENSEMBLE","NO_POINT_TO_ROOT_ZONE_EQUIVALENCE","NO_RECOMMENDATION_OR_ACTION_AUTHORITY"]};
+  return {...result,scenario_set_hash:semanticHashV1(result)};
 }

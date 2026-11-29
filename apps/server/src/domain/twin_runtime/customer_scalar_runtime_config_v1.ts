@@ -68,3 +68,112 @@ export function validateCustomerScalarRuntimeConfigV1(input: CustomerScalarRunti
   };
   return {config:c, math_config, config_hash:semanticHashV1(c)};
 }
+
+// PV03 research-source candidate contract. Kept separate from the PV02 synthetic config.
+// Source metadata is retained, not a grant of authority or proof that a cited artifact was verified.
+export const PV03_PARAMETER_UNITS_V1 = {
+  root_depth_mm:"mm", field_capacity_fraction:"fraction", wilting_point_fraction:"fraction",
+  saturation_fraction:"fraction", kc:"fraction", runoff_fraction:"fraction",
+  drainage_coefficient_per_hour:"fraction_per_hour", rainfall_relative_stddev:"fraction",
+  crop_et_relative_stddev:"fraction", executed_irrigation_relative_stddev:"fraction",
+  structural_process_stddev_mm_per_hour:"mm_per_hour",
+} as const;
+export type Pv03ParameterKeyV1 = keyof typeof PV03_PARAMETER_UNITS_V1;
+export type Pv03SourceClassV1 = "MEASUREMENT"|"SURVEY_PRIOR"|"SCIENTIFIC_LITERATURE"|"MODEL_ESTIMATE"|"SENSITIVITY_ASSUMPTION";
+export type Pv03ResearchScopeV1 = CustomerScalarRuntimeConfigV1["scope"];
+export type Pv03SourceV1 = {
+  source_class:Pv03SourceClassV1; source_ref:string; source_sha256:string;
+  available_at:string; effective_from:string; effective_until:string;
+  spatial_support:{kind:"POINT"|"PLOT"|"ZONE"|"MAP_UNIT"|"REGION"|"LITERATURE_DOMAIN";ref:string};
+  vertical_support:{kind:"INTERVAL";top_mm:string;bottom_mm:string}|{kind:"NOT_APPLICABLE";reason:string};
+  original_value:string; original_unit:string; transformation:string;
+  applicability_limits:readonly string[];
+};
+export type Pv03ScientificParameterV1 =
+  {status:"UNKNOWN";value:null;unit:string;reason:string} |
+  {status:"CANDIDATE";value:string;unit:string;source:Pv03SourceV1;
+    mapping:{kind:"DIRECT_SUPPORT"|"EXPLICIT_RESEARCH_TRANSFER";ref:string;method:string}};
+export type Pv03ScientificConfigV1 = {
+  schema_version:"mcft_pv03_scientific_config_v1";test_only:true;production_eligible:false;formal_eligible:false;
+  data_mode:"CONTROLLED_FIXTURE"|"RESEARCH_SOURCE_CANDIDATE";
+  scope:Pv03ResearchScopeV1; logical_time:string; effective_until:string;
+  crop_stage_code:string; root_zone_support_ref:string;
+  context_refs:{field_ref:string;crop_context_ref:string;soil_profile_refs:readonly string[];device_binding_refs:readonly string[]};
+  parameters:Record<Pv03ParameterKeyV1,Pv03ScientificParameterV1>;
+};
+export function validatePv03SourceV1(s:Pv03SourceV1,logicalTime:string,until:string,mode:Pv03ScientificConfigV1["data_mode"]){
+  if(!["MEASUREMENT","SURVEY_PRIOR","SCIENTIFIC_LITERATURE","MODEL_ESTIMATE","SENSITIVITY_ASSUMPTION"].includes(s?.source_class))
+    throw Error("PV03_SOURCE_CLASS_INVALID");
+  nonempty(s.source_ref);
+  if(mode==="RESEARCH_SOURCE_CANDIDATE"&&/^(test:|fixture:)/i.test(s.source_ref))throw Error("PV03_RESEARCH_SOURCE_FIXTURE_FORBIDDEN");
+  if(!/^sha256:[a-f0-9]{64}$/.test(s.source_sha256))throw Error("PV03_SOURCE_DIGEST_REQUIRED");
+  for(const t of [s.available_at,s.effective_from,s.effective_until])canonicalTime(t);
+  if(s.available_at>logicalTime||s.effective_from>logicalTime||s.effective_until<until||s.effective_until<=s.effective_from)
+    throw Error("PV03_SOURCE_TIME_NOT_APPLICABLE");
+  if(!["POINT","PLOT","ZONE","MAP_UNIT","REGION","LITERATURE_DOMAIN"].includes(s.spatial_support?.kind))throw Error("PV03_SOURCE_SPATIAL_SUPPORT_REQUIRED");
+  nonempty(s.spatial_support.ref);nonempty(s.original_value);nonempty(s.original_unit);nonempty(s.transformation);
+  if(s.vertical_support?.kind==="INTERVAL"){
+    if(decimal(s.vertical_support.top_mm)>=decimal(s.vertical_support.bottom_mm))throw Error("PV03_SOURCE_VERTICAL_INTERVAL_INVALID");
+  }else if(s.vertical_support?.kind==="NOT_APPLICABLE")nonempty(s.vertical_support.reason);
+  else throw Error("PV03_SOURCE_VERTICAL_SUPPORT_REQUIRED");
+  if(!Array.isArray(s.applicability_limits)||!s.applicability_limits.length)throw Error("PV03_SOURCE_LIMITS_REQUIRED");
+  for(const limit of s.applicability_limits)nonempty(limit);
+}
+export function compilePv03ScientificConfigV1(input:Pv03ScientificConfigV1){
+  const c=structuredClone(input);
+  if(c.schema_version!=="mcft_pv03_scientific_config_v1"||c.test_only!==true||c.production_eligible!==false||c.formal_eligible!==false||
+    !["CONTROLLED_FIXTURE","RESEARCH_SOURCE_CANDIDATE"].includes(c.data_mode))throw Error("PV03_RESEARCH_ONLY_REQUIRED");
+  if(Object.keys(c.scope).length!==scopeKeys.length)throw Error("PV03_SCOPE_INVALID");
+  for(const k of scopeKeys)nonempty(c.scope[k]);
+  canonicalTime(c.logical_time);canonicalTime(c.effective_until);
+  if(!c.logical_time.endsWith(":00:00.000Z")||new Date(Date.parse(c.logical_time)+72*3600000).toISOString()>c.effective_until)
+    throw Error("PV03_CONFIG_HORIZON_INVALID");
+  nonempty(c.crop_stage_code);nonempty(c.root_zone_support_ref);
+  for(const r of [c.context_refs.field_ref,c.context_refs.crop_context_ref,...c.context_refs.soil_profile_refs,...c.context_refs.device_binding_refs]){
+    nonempty(r);if(c.data_mode==="RESEARCH_SOURCE_CANDIDATE"&&/^(test:|fixture:)/i.test(r))throw Error("PV03_CONTEXT_FIXTURE_FORBIDDEN");
+  }
+  const keys=Object.keys(PV03_PARAMETER_UNITS_V1) as Pv03ParameterKeyV1[];
+  if(Object.keys(c.parameters).length!==keys.length)throw Error("PV03_PARAMETER_SET_INVALID");
+  const unknown: Pv03ParameterKeyV1[]=[];
+  const normalized={} as Record<Pv03ParameterKeyV1,string>;
+  for(const k of keys){
+    const p=c.parameters[k];
+    if(!p||p.unit!==PV03_PARAMETER_UNITS_V1[k])throw Error("PV03_PARAMETER_UNIT_INVALID:"+k);
+    if(p.status==="UNKNOWN"){
+      if(p.value!==null)throw Error("PV03_UNKNOWN_MUST_BE_NULL:"+k);
+      nonempty(p.reason);unknown.push(k);continue;
+    }
+    if(p.status!=="CANDIDATE")throw Error("PV03_PARAMETER_STATUS_INVALID:"+k);
+    decimal(p.value);validatePv03SourceV1(p.source,c.logical_time,c.effective_until,c.data_mode);
+    if(!["DIRECT_SUPPORT","EXPLICIT_RESEARCH_TRANSFER"].includes(p.mapping?.kind))throw Error("PV03_PARAMETER_MAPPING_REQUIRED:"+k);
+    nonempty(p.mapping.ref);nonempty(p.mapping.method);
+    if(p.mapping.kind==="DIRECT_SUPPORT"&&(p.source.spatial_support.kind!=="ZONE"||p.source.spatial_support.ref!==c.root_zone_support_ref))
+      throw Error("PV03_DIRECT_SUPPORT_MISMATCH:"+k);
+    normalized[k]=p.value;
+  }
+  const base={config:c,config_hash:semanticHashV1(c),source_verification:"DECLARED_CANDIDATE_NOT_AUTHORITY_VERIFIED" as const,
+    parameter_uncertainty:"UNKNOWN_NOT_PROPAGATED" as const,production_eligible:false as const,formal_eligible:false as const};
+  if(unknown.length)return {...base,status:"HOLD_UNKNOWN_PARAMETER" as const,missing:unknown,math_config:null};
+  const v=normalized,depth=decimal(v.root_depth_mm),fc=decimal(v.field_capacity_fraction),pwp=decimal(v.wilting_point_fraction),sat=decimal(v.saturation_fraction);
+  if(!(depth>0n&&pwp<fc&&fc<sat&&sat<=1000000n))throw Error("PV03_HYDRAULIC_ORDER_INVALID");
+  for(const k of ["root_depth_mm","field_capacity_fraction","wilting_point_fraction","saturation_fraction"] as const){
+    const p=c.parameters[k];if(p.status!=="CANDIDATE")throw Error("PV03_HYDRAULIC_MISSING");
+    if(p.mapping.kind==="DIRECT_SUPPORT"&&(p.source.vertical_support.kind!=="INTERVAL"||decimal(p.source.vertical_support.top_mm)!==0n||decimal(p.source.vertical_support.bottom_mm)!==depth))
+      throw Error("PV03_DIRECT_ROOT_ZONE_DEPTH_MISMATCH:"+k);
+  }
+  for(const k of ["runoff_fraction","drainage_coefficient_per_hour"] as const)if(decimal(v[k])>1000000n)throw Error("PV03_DYNAMICS_RANGE_INVALID");
+  for(const k of ["rainfall_relative_stddev","crop_et_relative_stddev","executed_irrigation_relative_stddev","structural_process_stddev_mm_per_hour"] as const)
+    if(decimal(v[k])<=0n)throw Error("PV03_UNCERTAINTY_REQUIRED");
+  const storage=(theta:bigint)=>multiplyFixedUnitsV1(theta,6,depth,6,6);
+  const w=storage(pwp),f=storage(fc),s=storage(sat);
+  if(!(w<f&&f<s))throw Error("PV03_STORAGE_PRECISION_INVALID");
+  const math_config:HourlyWaterBalanceConfigV1={
+    root_zone_depth_mm:v.root_depth_mm,field_capacity_storage_mm:formatFixedDecimalV1(f,6),
+    wilting_point_storage_mm:formatFixedDecimalV1(w,6),saturation_storage_mm:formatFixedDecimalV1(s,6),
+    saturation_fraction:v.saturation_fraction,runoff_fraction:v.runoff_fraction,
+    drainage_coefficient_per_hour:v.drainage_coefficient_per_hour,rainfall_relative_stddev:v.rainfall_relative_stddev,
+    crop_et_relative_stddev:v.crop_et_relative_stddev,executed_irrigation_relative_stddev:v.executed_irrigation_relative_stddev,
+    structural_process_stddev_mm_per_hour:v.structural_process_stddev_mm_per_hour,
+  };
+  return {...base,status:"RESEARCH_CALCULATION_CANDIDATE" as const,missing:[],math_config};
+}
