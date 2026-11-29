@@ -127,7 +127,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
    assert.equal(saved.basis.documents.length,2);
    await select(baseline);await page.getByText('原生评价引用数: 1',{exact:true}).waitFor();
    await page.getByLabel('补充记录标识').fill(followup.followupId);
-   await page.getByLabel('新问题',{exact:true}).selectOption(successor);
+   await page.locator('form').filter({has:page.getByRole('button',{name:'关联补充资料'})}).locator('select').selectOption(successor);
    const linkPath=reviews+'/'+baseline+'/followups';
    const link=await post(linkPath,()=>page.getByRole('button',{name:'关联补充资料'}).click());
    assert.equal(link.result.baseline_status,'NATIVE_ASSESSMENTS_RECORDED');
