@@ -45,7 +45,7 @@ def observed_profile(c,row,styles):
     return {"row":row,"layer_pct_raw":[x["value"] for x in vals],"cells":[x+str(row) for x in "EFGH"],"styles":[x["style"] for x in vals],"storage_mm":q(mm)},mm
 def value(c,key):return dec(c[key]) if key in c else None
 epoch=datetime(1899,12,30,tzinfo=timezone(timedelta(hours=-7)))
-cases=[];counts=Counter();dates=set();rejected=Counter()
+cases=[];counts=Counter();dates=set();rejected=Counter();ambiguous_weather_hours=[]
 for year in (2009,2010,2011):
     maize=f"LIRF_Maize_{year}.xlsx";weather_file=f"LIRF_Weather_{year}.xlsx"
     with ZipFile(P/maize) as z:
@@ -55,15 +55,21 @@ for year in (2009,2010,2011):
         fg=fills[int(fill_id)].find("x:patternFill/x:fgColor",ns)
         assert fg.attrib.get("theme")=="9" and fg.attrib.get("tint")=="0.59999389629810485"
         measured={str(i) for i,x in enumerate(styles) if x.attrib.get("fillId")==fill_id}
-    weather=cells(weather_file,"Hourly");weather_by_hour={}
+    weather=cells(weather_file,"Hourly");weather_by_hour={};duplicates={}
     for key,w in weather.items():
         if not key.startswith("A") or not key[1:].isdigit():continue
         serial=dec(w);hour=round(serial*24)
         if abs(serial*24-hour)>Decimal("0.00001"):continue
         r=int(key[1:])
         if not all(k+str(r) in weather for k in ("J","S")):continue
-        assert hour not in weather_by_hour,(year,hour)
+        if hour in duplicates:
+            duplicates[hour].append(r);continue
+        if hour in weather_by_hour:
+            duplicates[hour]=[weather_by_hour.pop(hour),r];continue
         weather_by_hour[hour]=r
+    for hour,rows in sorted(duplicates.items()):
+        ambiguous_weather_hours.append({"year":year,"hour_mst":(epoch+timedelta(hours=hour)).isoformat(),"source_rows":rows,
+          "action":"ALL_DUPLICATES_EXCLUDED; ANY_EVALUATED_WINDOW_USING_THIS_HOUR_HELD"})
     first_year=(datetime(year,1,1,tzinfo=epoch.tzinfo)-epoch).days*24
     for t in range(1,7):
         treatment="Tmnt"+str(t);c=cells(maize,treatment);profiles={}
@@ -110,7 +116,7 @@ assert len(cases)==63 and len(dates)==8, (len(cases),len(dates),rejected)
 manifest={"schema_version":"PV03_LIRF_2009_2011_NOMINAL_MULTI_HORIZON_CONDITIONAL_INPUT_V1","source_doi":receipt["source_doi"],
  "source_hashes":expected,"acquired_at_utc":receipt["acquired_at_utc"],"cases":cases,
  "nominal_pairs_by_year_horizon":[{"year":y,"hours":h,"n":n} for (y,h),n in sorted(counts.items())],
- "distinct_validation_dates":[{"year":y,"doy":d} for y,d in sorted(dates)],"exclusions":dict(rejected),
+ "distinct_validation_dates":[{"year":y,"doy":d} for y,d in sorted(dates)],"exclusions":dict(rejected),"ambiguous_weather_hours":ambiguous_weather_hours,
  "assumptions":{"root_depth_mm":1050,"root_depth_basis":"source estimate fixed 0–105 cm; four replication treatment means near drip row",
  "fc_basis":"initial measured deficit plus initial measured storage; retrospective FC; no target tuning",
  "pwp_basis":"half FC assumption per source methodology","saturation_fraction":0.40,"kc_tall_reference":0.75,
