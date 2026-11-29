@@ -164,9 +164,10 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
    const show=async()=>{
     await page.getByRole('button',{name:'查看历史农业气候'}).click();
     const section=page.getByRole('region',{name:'历史农业气候'});await section.getByRole('heading',{name:'323 · Wilhelminadorp'}).waitFor();
-    const station=section.locator('article').filter({has:section.getByRole('heading',{name:'323 · Wilhelminadorp'})});
+    const station=section.locator('article').filter({has:page.getByRole('heading',{name:'323 · Wilhelminadorp',exact:true})});
     const row=station.getByRole('row').filter({has:page.getByRole('cell',{name:'2016',exact:true})});
-    assert.ok(await row.getByText('无观测',{exact:true}).count()>=5);
+    await row.waitFor();
+    assert.equal(await row.getByRole('cell',{name:'无观测',exact:true}).count(),6,await row.innerText());
     await section.getByRole('heading',{name:'340 · Woensdrecht Airport'}).waitFor();
     await section.getByRole('heading',{name:'350 · Gilze-Rijen Airport'}).waitFor();
     const result=await read(climatePath);assert.equal(result.status,200);assert.equal(result.body.status,'RECORDED');
