@@ -7,7 +7,7 @@ const PHASES={ingress:'i1-native / native-mqtt-to-evidence',math:'i2-math / cust
 const PRODUCT=new Set(Object.values(GROUPS).flat().filter(p=>!p.startsWith('.github/')));
 const PROTECTED=new Set(CONTROL_PATHS.filter(p=>!p.startsWith('docs/')));
 function isControlPath(path){
-  return PROTECTED.has(path)||path.startsWith('.github/workflows/')||
+  return PROTECTED.has(path)||path.startsWith('.github/workflows/mcft-')||
     path.startsWith('scripts/governance_acceptance/MCFT_PV02_')||
     path.startsWith('scripts/governance_acceptance/ACCEPTANCE_MCFT_PV02_')||
     path.startsWith('scripts/governance_acceptance/VALIDATE_MCFT_PV02_');

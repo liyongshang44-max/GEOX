@@ -141,3 +141,84 @@ test('receipt validator binds schema, PASS, exact HEAD and test-only boundary',(
  assert.throws(()=>validateReceipt({...receipt,test_only:false},receipt.schema_version,head),/PV02_RECEIPT_TEST_ONLY_REQUIRED/);
  assert.throws(()=>validateReceipt({...receipt,production_authorized:true},receipt.schema_version,head),/PV02_RECEIPT_PRODUCTION_AUTHORITY_FORBIDDEN/);
 });
+
+// Exact #3795 diff at 7553af50790984f4f5f725fb23eefbbd615bdae2.
+// Ordinary product-specific workflow is not MCFT control maintenance.
+const product3795=[
+  {
+    "filename": ".github/workflows/product-e2e02-climate-source.yml",
+    "status": "added"
+  },
+  {
+    "filename": "apps/server/src/domain/agronomy/adr_native_review_workflow_v1.test.ts",
+    "status": "modified"
+  },
+  {
+    "filename": "apps/server/src/domain/agronomy/adr_native_review_workflow_v1.ts",
+    "status": "modified"
+  },
+  {
+    "filename": "apps/server/src/domain/agronomy/knmi_station_history_v1.test.ts",
+    "status": "added"
+  },
+  {
+    "filename": "apps/server/src/domain/agronomy/knmi_station_history_v1.ts",
+    "status": "added"
+  },
+  {
+    "filename": "apps/server/src/modules/product/registerManagerPilotModuleV1.ts",
+    "status": "modified"
+  },
+  {
+    "filename": "apps/server/src/product_projection/customer/manager_climate_context_v1.ts",
+    "status": "added"
+  },
+  {
+    "filename": "apps/server/src/routes/manager_climate_context_v1.ts",
+    "status": "added"
+  },
+  {
+    "filename": "apps/server/test/manager_native_adr_host_v1.fixture.mjs",
+    "status": "modified"
+  },
+  {
+    "filename": "apps/web/src/api/managerWorkspaceV1.ts",
+    "status": "modified"
+  },
+  {
+    "filename": "apps/web/src/features/manager/ClimateContextPanelV1.tsx",
+    "status": "added"
+  },
+  {
+    "filename": "apps/web/src/features/manager/ManagerWorkspaceV1.tsx",
+    "status": "modified"
+  },
+  {
+    "filename": "scripts/product/e2e02/acquire_context.py",
+    "status": "added"
+  },
+  {
+    "filename": "scripts/product/e2e02/prepare_retained_context.py",
+    "status": "added"
+  },
+  {
+    "filename": "scripts/product/e2e02/test_acquire_context.py",
+    "status": "added"
+  }
+];
+test('scope: actual #3795 product and climate workflow remain on existing lane',async()=>{
+ assert.equal(plan(product3795),null);
+ assert.equal((await enforcePv02(fixture({files:product3795}))).disposition,'NOT_PV02_EXISTING_LANE');
+});
+test('scope: unrelated workflow-only changes remain on existing lane',()=>{
+ assert.equal(plan([{filename:'.github/workflows/product-e2e02-climate-source.yml',status:'modified'}]),null);
+});
+test('scope: MCFT workflow and main CI protections remain in force',()=>{
+ for(const filename of ['.github/workflows/mcft-pv02-i1-native-mqtt.yml','.github/workflows/mcft-cap-09-s2-database-evidence-ingress.yml','.github/workflows/mcft-candidate-declaration-integrity-v2.yml','.github/workflows/ci.yml']){
+  assert.throws(()=>plan([{filename,status:'modified'},file]),/PV02_CONTROL_PRODUCT_MIXED/);
+  assert.equal(plan([{filename,status:'modified'}]).requireIndependentApproval,true);
+ }
+});
+test('scope: a PV02 source plus other workflow still cannot bypass regression controls',()=>{
+ assert.throws(()=>plan([file,{filename:'.github/workflows/product-e2e02-climate-source.yml',status:'added'}]),/PV02_MIXED_CONTROL_DIFF/);
+});
