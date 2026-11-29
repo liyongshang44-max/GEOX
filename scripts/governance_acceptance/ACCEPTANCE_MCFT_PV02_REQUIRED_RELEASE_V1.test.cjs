@@ -24,7 +24,7 @@ function fixture(options={}){
   if(p.includes('/workflows/100/runs?')){reads++;const r=options.laterRuns&&reads>1?options.laterRuns(central):list;return {total_count:r.length,workflow_runs:r};}
   if(p.includes('/workflows/200/runs?'))return {total_count:1,workflow_runs:[main]};
   if(p==='/actions/runs/20')return main;
-  if(/^\/actions\/runs\/\d+$/.test(p)){const id=Number(p.split('/').pop());return [...list,central].find(r=>r.id===id)||null;}
+  if(/^\/actions\/runs\/\d+$/.test(p)){const id=Number(p.split('/').pop());return [...(options.laterRuns&&reads>1?options.laterRuns(central):list),central].find(r=>r.id===id)||null;}
   if(p.includes('/actions/runs/20/attempts/'))return {total_count:mainJobs.length,jobs:mainJobs};
   if(p.includes('/jobs?')){const j=options.emptyJobs?[]:centralJobs;return {total_count:j.length,jobs:j};}
   if(p==='/pulls/41')return pr;
@@ -74,4 +74,16 @@ test('R2 actual main CI wrong job attempt invalidates successful central',()=>re
 test('R2 actual main CI same HEAD wrong PR is rejected by identical shared verifier',async()=>{
  const f=fixture({mainRun:{pull_requests:[{...fixture().identity,number:42}]}});
  await assert.rejects(exactSuccessfulJobs({get:f.get,subject:f.subject,path:MAIN_CI,required:['build-test','acceptance'],wait:f.wait,maxPolls:1}),/PV02_REQUIRED_RUN_MISSING/);
+});
+
+test('R2 newer run appearing after independent Main CI check invalidates gate',async()=>{
+ const f=fixture();let lists=0;const get=async p=>{
+  if(p.includes('/workflows/100/runs?')&&++lists===3){
+   const x=await f.get(p),newer={...x.workflow_runs[0],id:99,conclusion:'failure'};
+   return {total_count:2,workflow_runs:[...x.workflow_runs,newer]};
+  }
+  if(p==='/actions/runs/99'){const x=await f.get('/actions/runs/10');return {...x,id:99,conclusion:'failure'};}
+  return f.get(p);
+ };
+ await assert.rejects(enforcePv02({...f,get}),/PV02_FINAL_RUN_MOVED/);
 });

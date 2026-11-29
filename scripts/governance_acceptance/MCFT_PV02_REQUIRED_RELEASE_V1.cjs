@@ -122,6 +122,11 @@ async function enforcePv02({get,pr,event,checkedOutBase,wait,maxPolls=180}){
   const central=await exactSuccessfulJobs({get,subject,path:CENTRAL,required:obligation.required,wait,maxPolls});
   // Do not accept a candidate-generated main-CI receipt. Read the actual main CI independently.
   const main=await exactSuccessfulJobs({get,subject,path:MAIN_CI,required:['build-test','acceptance'],wait,maxPolls});
+  // Central and Main CI must still be the latest exact attempts at gate decision time.
+  for(const receipt of [central,main]){
+    const latest=await currentExactRun(get,subject,receipt.workflow_path);
+    assert(latest&&latest.run.id===receipt.run_id&&latest.run.run_attempt===receipt.run_attempt&&latest.run.status==='completed'&&latest.run.conclusion==='success','PV02_FINAL_RUN_MOVED');
+  }
   const current=await get('/pulls/'+pr.number),base=await get('/git/ref/heads/main');
   assert(current.state==='open'&&base.object.sha===subject.baseSha,'PV02_SUBJECT_MOVED');
   assert.deepEqual(subjectFromPR(current,subject.repository,subject.repositoryId),subject,'PV02_SUBJECT_MOVED');
