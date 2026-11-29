@@ -6,7 +6,7 @@ import {executePv03ResearchScenariosV1,type Pv03ResearchForcingPointV1} from "..
 import {PV03_PARAMETER_UNITS_V1,type Pv03ParameterKeyV1,type Pv03ScientificConfigV1,type Pv03ScientificParameterV1,type Pv03SourceV1} from "../../apps/server/src/domain/twin_runtime/customer_scalar_runtime_config_v1.js";
 const raw=readFileSync("acceptance-output/PV03_LIRF2008_INPUT.json"),m=JSON.parse(raw.toString("utf8"));
 const digest="sha256:"+createHash("sha256").update(raw).digest("hex");
-assert.equal(m.cases.length,6);
+assert.equal(m.cases.length,18);
 const acquired=new Date(m.acquired_at_utc).toISOString();
 // All original historical bytes are already known at this explicitly rebased
 // research clock. It is NOT a reconstructed issue-time forecast in 2008.
@@ -40,19 +40,23 @@ const results=m.cases.map((c:any)=>{
   });
   const result=executePv03ResearchScenariosV1({scientific_config,initial:{scope,logical_time:issue,storage_mm:c.initial.storage_mm,storage_variance_mm2:"1.000000000000",
     source:source(label+":E127:H127:depth_integrated",c.initial.storage_mm,"mm","MEASUREMENT",["FOUR_REPLICATION_MEAN_PROFILE_NEAR_DRIP_ROW","EXACT_MEASUREMENT_CLOCK_UNKNOWN"])},forcing,
-    alternatives:[{scenario_id:"ASSUMED_H01_1_NOT_VALIDATION",events:[{application_time:issue,effective_irrigation_mm:"1.000000",assumption_ref:"research:unused-sensitivity"}]},{scenario_id:"ASSUMED_H24_1_NOT_VALIDATION",events:[{application_time:add(issue,23),effective_irrigation_mm:"1.000000",assumption_ref:"research:unused-sensitivity"}]}]});
-  const baseline=result.options[0];assert.equal(baseline.points.length,72);assert.ok(baseline.points.every(p=>p.mass_balance_error_mm==="0.000000"));
-  const observed=Number(c.target.storage_mm),predicted=Number(baseline.points[47].storage_mean_mm),persistence=Number(c.initial.storage_mm);
+    alternatives:[{scenario_id:"ASSUMED_RECORDED_DAILY_IRRIGATION",events:[{application_time:add(issue,c.assumed_application_offset_hours),effective_irrigation_mm:Number(c.assumed_effective_mm)>0?c.assumed_effective_mm:"1.000000",assumption_ref:"research:usda:"+label+":C128:daily-applied-not-effective;assume-noon-and-100-percent"}]},{scenario_id:"ASSUMED_H24_1_NOT_VALIDATION",events:[{application_time:add(issue,23),effective_irrigation_mm:"1.000000",assumption_ref:"research:unused-sensitivity"}]}]});
+  const baseline=result.options[0];
+  const chosen=Number(c.assumed_effective_mm)>0?result.options[1]:baseline;
+  assert.equal(chosen.points.length,72);assert.ok(chosen.points.every(p=>p.mass_balance_error_mm==="0.000000"));
+  const observed=Number(c.target.storage_mm),predicted=Number(chosen.points[47].storage_mean_mm),persistence=Number(c.initial.storage_mm);
   return {treatment:c.treatment,nominal_measurement_hour_mst:c.nominal_measurement_hour_mst,nominal_horizon_hours:48,exact_horizon_verified:false,source_doy_initial:253,source_doy_target:255,
     initial_mm:persistence,observed_mm:observed,native_prediction_mm:predicted,persistence_prediction_mm:persistence,error_mm:predicted-observed,persistence_error_mm:persistence-observed,
-    baseline,scenario_set_hash:result.scenario_set_hash,config_hash:result.config_hash,forcing_hash:result.forcing_hash};
+    irrigation_daily_cell:c.irrigation_daily_cell,irrigation_applied_mm:Number(c.irrigation_applied_mm_raw),assumed_effective_mm:Number(c.assumed_effective_mm),assumed_application_offset_hours:c.assumed_application_offset_hours,
+    selected_scenario:chosen,baseline,scenario_set_hash:result.scenario_set_hash,config_hash:result.config_hash,forcing_hash:result.forcing_hash};
 });
 function metrics(v:number[]){return{n:v.length,bias:v.reduce((a,b)=>a+b,0)/v.length,mae:v.reduce((a,b)=>a+Math.abs(b),0)/v.length,rmse:Math.sqrt(v.reduce((a,b)=>a+b*b,0)/v.length)}}
 const primary=results.filter(r=>r.nominal_measurement_hour_mst===12);
-const diagnostic={native:metrics(primary.map(r=>r.error_mm)),persistence:metrics(primary.map(r=>r.persistence_error_mm))};
-const receipt={status:"PASS_PV03_LIRF2008_NATIVE_CONDITIONAL_NOMINAL_2DAY_REPLAY_RESEARCH_ONLY",source_manifest_sha256:digest,rebased_issue:issue,real_forecast_as_of:false,formal_eligible:false,production_eligible:false,
+const summarize=(rows:typeof results)=>({native:metrics(rows.map(r=>r.error_mm)),persistence:metrics(rows.map(r=>r.persistence_error_mm))});
+const diagnostic={no_recorded_irrigation:summarize(primary.filter(r=>r.irrigation_applied_mm===0)),recorded_daily_irrigation_assumed_effective_and_timing:summarize(primary.filter(r=>r.irrigation_applied_mm>0)),all_treatment_means_sensitivity_only:summarize(primary)};
+const receipt={status:"PASS_PV03_LIRF2008_SIX_TREATMENT_NOMINAL_2DAY_CONDITIONAL_REPLAY_RESEARCH_ONLY",source_manifest_sha256:digest,rebased_issue:issue,real_forecast_as_of:false,formal_eligible:false,production_eligible:false,
   actual_time_matched_horizons:{h24:{n:0,metrics:null},h48:{n:0,metrics:null},h72:{n:0,metrics:null}},
-  nominal_48h_diagnostic:diagnostic,distinct_treatment_means:2,distinct_validation_dates:1,nominal_timing_sensitivity:[8,12,16].map(h=>({hour:h,native:metrics(results.filter(r=>r.nominal_measurement_hour_mst===h).map(r=>r.error_mm)),persistence:diagnostic.persistence})),
+  nominal_48h_diagnostic:diagnostic,distinct_treatment_means:6,distinct_validation_dates:1,nominal_timing_sensitivity:[8,12,16].map(h=>({hour:h,no_recorded_irrigation:summarize(results.filter(r=>r.nominal_measurement_hour_mst===h&&r.irrigation_applied_mm===0)),recorded_daily_irrigation:summarize(results.filter(r=>r.nominal_measurement_hour_mst===h&&r.irrigation_applied_mm>0))})),
   results,limitations:m.assumptions};
 writeFileSync("acceptance-output/PV03_LIRF2008_NATIVE_REPLAY.json",JSON.stringify(receipt,null,2)+"\n");
 console.log(JSON.stringify({status:receipt.status,nominal_48h_diagnostic:diagnostic,sensitivity:receipt.nominal_timing_sensitivity,actual_time_matched_horizons:receipt.actual_time_matched_horizons}));
