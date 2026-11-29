@@ -474,12 +474,12 @@ async function main(){
         await pv03MqttEvent(directBroker,"connect");
         const disconnected=pv03MqttEvent(directBroker,"close");
         const stoppedAt=new Date().toISOString();
-        await pv03StopIsolated(mqttService);await disconnected;
+        await Promise.all([pv03StopIsolated(mqttService),disconnected]);
         assert.equal(directBroker.connected,false);
         if(!brokerErrors.includes("ECONNREFUSED"))await pv03MqttEvent(directBroker,"error");
         assert.ok(brokerErrors.length>0);
         const reconnected=pv03MqttEvent(directBroker,"connect");
-        await pv03StartIsolated(mqttService);await reconnected;
+        await Promise.all([pv03StartIsolated(mqttService),reconnected]);
         // Require a real subscriber re-subscription after the broker stopped.
         let resubscribed=false;
         for(let i=0;i<80;i++){
@@ -506,11 +506,12 @@ async function main(){
         const brokerAfter=await pv03IsolatedContainer("mqtt"),workerAfter=await pv03IsolatedContainer("telemetry-ingest");
         assert.equal(brokerAfter.id,mqttService.id);assert.notEqual(brokerAfter.startedAt,mqttService.startedAt);
         assert.equal(workerAfter.id,worker.id);
+        assert.equal(workerAfter.startedAt,worker.startedAt,"PV03_WORKER_RESTART_IS_NOT_AUTOMATIC_RECONNECT");
         mqttServiceReceipt={status:"PASS_PV03_MQTT_BROKER_PROCESS_RESTART_NATIVE_INGRESS_TEST_ONLY",
           broker_id:mqttService.id,broker_started_before:mqttService.startedAt,broker_started_after:brokerAfter.startedAt,
           worker_id:worker.id,worker_started_before:worker.startedAt,worker_started_after:workerAfter.startedAt,
           worker_resubscribed:true,publisher_errors:brokerErrors,raw_fact_ref:rawId,observation_ref:row.observation_id,native_evidence_selected:true};
-      }finally{directBroker.end(true);await pv03StartIsolated(mqttService);}
+      }finally{directBroker.end(true);}
       // Use a fresh isolated chain so the existing 75h configuration horizon
       // remains unchanged. Existing accepted restart/transport receipts are intact.
       const serverChain="test:pv03-service-restart-"+tag;
@@ -605,9 +606,25 @@ async function pv03StopIsolated(id:Pv03ServiceIdentity){
 }
 async function pv03StartIsolated(id:Pv03ServiceIdentity){
   assert.notEqual(id.service,"telemetry-ingest");
-  const r=await pv03Docker(["inspect","--format","{{.State.Running}}",id.id]);
-  if(r.stdout.trim()==="false")await pv03Docker(["start",id.id]);
-  assert.equal((await pv03Docker(["inspect","--format","{{.State.Running}}",id.id])).stdout.trim(),"true");
+  const r=await pv03Docker(["inspect","--format","{{json .State}}",id.id]);
+  const before=JSON.parse(r.stdout);
+  if(!before.Running)await pv03Docker(["start",id.id]);
+  // Do not mistake docker start returning successfully for a live service.
+  // Capture the exact process exit and its bounded diagnostics instead of
+  // hiding a failing broker entrypoint under an MQTT event timeout.
+  const after=JSON.parse((await pv03Docker(["inspect","--format","{{json .State}}",id.id])).stdout);
+  if(!after.Running){
+    const logs=await pv03Docker(["logs","--since",after.StartedAt,"--tail","40",id.id]);
+    const raw=logs.stdout+"\n"+logs.stderr;
+    // Never print passwords or arbitrary environment data. Classify only
+    // service startup diagnostics, with exact state identity and exit code.
+    const diagnostic=raw.split("\n").filter(l=>/error|permission|denied|owner|password.file|unable|failed|address already/i.test(l))
+      .map(l=>l.replace(/[^\x20-\x7e]/g,"").slice(0,240)).filter(l=>!/(token|secret|credential|password=|postgres:\/\/)/i.test(l)).slice(-12);
+    console.error(JSON.stringify({status:"PV03_DEPENDENCY_PROCESS_EXITED_AFTER_START",service:id.service,
+      container_id:id.id,exit_code:after.ExitCode,started_at:after.StartedAt,finished_at:after.FinishedAt,
+      diagnostic}));
+    throw Error("PV03_DEPENDENCY_PROCESS_EXITED_AFTER_START:"+id.service+":"+after.ExitCode);
+  }
 }
 async function pv03LoopbackProxy(target:string){
   const url=new URL(target);assert.equal(url.hostname,"127.0.0.1");
