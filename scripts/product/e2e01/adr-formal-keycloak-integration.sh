@@ -17,7 +17,7 @@ const managerTest=process.env.GEOX_REAL_MANAGER_INTEGRATION==='1';
 if(managerTest&&process.env.GITHUB_REPOSITORY!=='liyongshang44-max/farm-decision-workspace')throw Error('PRIVATE_FDW_CI_REQUIRED');
 const site={clientId:'fdw-site',secret:secret(),username:'fdw-integration-manager',password:secret()};
 const mapper=(name,protocolMapper,config)=>({name,protocol:'openid-connect',protocolMapper,config});
-const siteClient={clientId:site.clientId,secret:site.secret,enabled:true,protocol:'openid-connect',publicClient:false,clientAuthenticatorType:'client-secret',standardFlowEnabled:true,implicitFlowEnabled:false,directAccessGrantsEnabled:false,serviceAccountsEnabled:false,redirectUris:['http://127.0.0.1:14173/auth/callback'],webOrigins:['http://127.0.0.1:14173'],attributes:{'pkce.code.challenge.method':'S256','access.token.header.type.rfc9068':'true','post.logout.redirect.uris':'http://127.0.0.1:14173/auth/logged-out','access.token.lifespan':'300'},protocolMappers:[
+const siteClient={clientId:site.clientId,secret:site.secret,enabled:true,protocol:'openid-connect',publicClient:false,clientAuthenticatorType:'client-secret',standardFlowEnabled:true,implicitFlowEnabled:false,directAccessGrantsEnabled:false,serviceAccountsEnabled:false,redirectUris:['http://127.0.0.1:14173/auth/callback'],webOrigins:['http://127.0.0.1:14173'],attributes:{'pkce.code.challenge.method':'S256','access.token.header.type.rfc9068':'true','post.logout.redirect.uris':'http://127.0.0.1:14173/auth/logged-out','access.token.lifespan':process.env.GEOX_T14_IDENTITY_JOINT==='1'?'60':'300'},protocolMappers:[
  mapper('fdw-human-only','oidc-hardcoded-claim-mapper',{'claim.name':'principal_kind','claim.value':'HUMAN','jsonType.label':'String','access.token.claim':'true','id.token.claim':'false'}),
  mapper('fdw-audience','oidc-audience-mapper',{'included.custom.audience':'fdw-business','access.token.claim':'true','id.token.claim':'false','introspection.token.claim':'true'}),
  mapper('fdw-self-introspection-audience','oidc-audience-mapper',{'included.client.audience':'fdw-site','access.token.claim':'true','id.token.claim':'false','introspection.token.claim':'true'}),
@@ -48,7 +48,9 @@ if [[ "${GEOX_REAL_MANAGER_INTEGRATION:-}" == 1 ]]; then
   export NODE_EXTRA_CA_CERTS="$dir/tls.crt"
 fi
 node scripts/product/e2e01/adr-formal-keycloak-integration.mjs "$dir/config.json"
-for round in 1 2; do
+rounds='1 2'
+if [[ "${GEOX_T14_IDENTITY_JOINT:-}" == 1 ]]; then [[ "${GEOX_REAL_MANAGER_INTEGRATION:-}" == 1 && -n "${P6_KNMI_HISTORY_SOURCE:-}" && -n "${P6_PDOK_GEOMETRY:-}" ]]; rounds='1'; fi
+for round in $rounds; do
   echo "REAL_SERVICE_NATIVE_BUSINESS_ROUND=$round"
   GEOX_ISOLATED_KEYCLOAK_CONFIG="$dir/config.json" bash scripts/acceptance/p6-bc-native-commands.sh --a07-joint-test-only
 done

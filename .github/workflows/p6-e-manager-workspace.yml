@@ -5,6 +5,9 @@ on:
       - 'apps/web/src/api/managerWorkspaceV1*'
       - 'apps/web/src/features/manager/**'
       - 'apps/server/src/routes/manager_field_commands_v1.ts'
+      - 'apps/server/src/routes/manager_customer_native_twin_v1.ts'
+      - 'apps/server/test/manager_customer_native_twin_v1.test.ts'
+      - 'scripts/product/t14/**'
       - '.github/workflows/p6-e-manager-workspace.yml'
 permissions:
   contents: read
@@ -22,6 +25,7 @@ jobs:
           node-version: 20
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - run: node --test scripts/product/t14/owner-policy-composition.test.mjs
       - run: pnpm --filter @geox/web typecheck
-      - run: pnpm exec tsx --test apps/web/src/api/managerWorkspaceV1.test.ts
+      - run: node --import tsx --test apps/web/src/api/managerWorkspaceV1.test.ts apps/web/src/features/manager/CustomerNativeTwinPanelV1.test.tsx apps/server/test/manager_customer_native_twin_v1.test.ts
       - run: pnpm --filter @geox/web build

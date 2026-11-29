@@ -1,0 +1,413 @@
+import {exerciseT14NativeBrowser} from '../../../apps/web/src/features/manager/CustomerNativeTwinBrowserV1.fixture.js';
+import {execFileSync} from 'node:child_process';
+// Product-only T14 joint acceptance. Fixture preparation retained from the accepted I2E test; runtime/model/reader are imported, never reimplemented.
+import {registerManagerCustomerNativeTwinV1} from '../../../apps/server/src/routes/manager_customer_native_twin_v1.js';
+import {ManagerAuthorityErrorV1} from '../../../apps/server/src/auth/manager_authority_v1.js';
+// I1/I2E end-to-end integration: real MQTT worker, PostgreSQL, native Evidence Ingress,
+// source resolution, TEST_ONLY fact persistence and exact-scope readback. Fixtures never seed telemetry observations.
+import assert from "node:assert/strict";
+import Fastify from "fastify";
+import { persistCustomerNativeRuntimeTestOnlyV1 } from "../../../apps/server/src/persistence/twin_runtime/postgres_customer_native_runtime_repository_v1.js";
+import { PostgresMcftFieldTwinReadApiV1 } from "../../../apps/server/src/services/mcft_field_twin_read_api_v1.js";
+import { registerMcftFieldTwinReadRoutesV1 } from "../../../apps/server/src/routes/v1/mcft_field_twin_read_v1.js";
+import { composeCustomerNativeRuntimeV1 } from "../../../apps/server/src/runtime/twin_runtime/customer_native_runtime_composer_v1.js";
+import type { CustomerScalarRuntimeConfigV1 } from "../../../apps/server/src/domain/twin_runtime/customer_scalar_runtime_config_v1.js";
+import type { CustomerScalarObservationV1,SyntheticRootZoneOperatorV1,CustomerScalarStateV1 } from "../../../apps/server/src/domain/soil_water/customer_scalar_assimilation_v1.js";
+import type { CustomerForecastForcingPointV1 } from "../../../apps/server/src/domain/twin_runtime/pure_72h_forecast_math_v1.js";
+import { createHash, randomUUID } from "node:crypto";
+import { createRequire } from "node:module";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { setTimeout as sleep } from "node:timers/promises";
+import { Pool } from "pg";
+import mqtt from "mqtt";
+import { freezeCustomerSoilEvidenceV1, type CustomerSoilMeasurementBindingV1 } from "../../../apps/server/src/runtime/twin_runtime/customer_soil_evidence_ingress_v1.js";
+import type { ShadowOnlineBoundaryV1, TwinScopeKeyV1 } from "../../../apps/server/src/runtime/twin_runtime/ports.js";
+const require=createRequire(import.meta.url);
+const {provisionDeviceIdentityFixture}=require("../../acceptance/p1_device_identity_fixture.cjs");
+const needed=(name:string)=>{const v=process.env[name];if(!v)throw Error(name+"_REQUIRED");return v;};
+const sha=(s:string)=>createHash("sha256").update(s).digest("hex");
+async function main(){
+  // Explicitly isolated CI/test fixture; never run against a customer database.
+  assert.equal(process.env.MCFT_I1_TEST_ONLY,"1");
+  const fixtureUrl=needed("DATABASE_URL");
+  const readUrl=needed("MCFT_I1_READ_DATABASE_URL");
+  const mqttUrl=needed("MCFT_I1_MQTT_URL");
+  assert.equal(new URL(fixtureUrl).hostname,"127.0.0.1");
+  assert.equal(new URL(fixtureUrl).pathname,"/geox_pv02_i1_test");
+  assert.equal(new URL(readUrl).pathname,"/geox_pv02_i1_test");
+  assert.equal(new URL(readUrl).hostname,"127.0.0.1");
+  assert.equal(new URL(mqttUrl).hostname,"127.0.0.1");
+  const tag=randomUUID().replace(/-/g,"");
+  const scope:TwinScopeKeyV1={tenant_id:"i1_test_t_"+tag,project_id:"i1_test_p_"+tag,group_id:"i1_test_g_"+tag,
+    field_id:"i1_test_field_"+tag,season_id:"i1_test_season_"+tag,zone_id:"i1_test_zone_"+tag};
+  const good="i1_test_sensor_"+tag, unbound="i1_test_unbound_"+tag;
+  const fixtures=new Map<string,{secret:string}>();
+  const pool=new Pool({connectionString:readUrl});
+  const fixturePool=new Pool({connectionString:fixtureUrl});
+  let broker:ReturnType<typeof mqtt.connect>|undefined;
+  try {
+    for(const id of [good,unbound]) fixtures.set(id,await provisionDeviceIdentityFixture({databaseUrl:fixtureUrl,tenant:scope,deviceId:id,fieldId:scope.field_id}));
+    const bind=(await pool.query("SELECT bound_ts_ms FROM device_binding_index_v1 WHERE tenant_id=$1 AND device_id=$2",[scope.tenant_id,good])).rows;
+    assert.equal(bind.length,1);
+    const b:CustomerSoilMeasurementBindingV1={scope,device_id:good,binding_id:"i1_test_measurement_"+tag,dataset_id:"i1_test_dataset_"+tag,
+      installation_ref:"i1_test_installation_"+tag,location_ref:"i1_test_point_"+tag,field_bound_ts_ms:Number(bind[0].bound_ts_ms),
+      effective_from:new Date(Number(bind[0].bound_ts_ms)).toISOString(),effective_until:new Date(Date.now()+4*3600000).toISOString(),
+      measurement_depth_mm:150,test_only:true};
+    const who=(await pool.query("SELECT current_user AS name")).rows[0].name;
+    assert.equal(who,"geox_runtime_v1","native evidence read uses existing runtime role, not DB owner");
+    const acl=(await pool.query(`SELECT has_schema_privilege(current_user,'public','CREATE') AS schema_create,
+      has_database_privilege(current_user,current_database(),'CREATE') AS database_create,
+      r.rolsuper AS superuser,r.rolbypassrls AS bypassrls,
+      pg_get_userbyid(c.relowner) AS relation_owner,
+      has_table_privilege(current_user,c.oid,'SELECT') AS can_select,
+      has_table_privilege(current_user,c.oid,'INSERT') AS can_insert,
+      has_table_privilege(current_user,c.oid,'UPDATE') AS can_update,
+      has_table_privilege(current_user,c.oid,'DELETE') AS can_delete,
+      has_table_privilege(current_user,c.oid,'TRUNCATE') AS can_truncate,
+      has_table_privilege(current_user,c.oid,'SELECT WITH GRANT OPTION') AS grant_select
+      FROM pg_roles r CROSS JOIN pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+      WHERE r.rolname=current_user AND n.nspname='public' AND c.relname='field_sensing_summary_stage1_v1'`)).rows[0];
+    assert.ok(acl);
+    for(const key of ["schema_create","database_create","superuser","bypassrls","can_truncate","grant_select"])assert.equal(acl[key],false,key);
+    for(const key of ["can_select","can_insert","can_update","can_delete"])assert.equal(acl[key],true,key);
+    assert.notEqual(acl.relation_owner,who);
+
+    // Source fixtures exercise existing field, crop-context and hydraulic-profile stores.
+    // They are isolated configuration facts, not telemetry or observation facts.
+    const sourceOccurredAt=new Date(Date.now()-3600000).toISOString();
+    const cropFactId="fact_crop_context_"+tag;
+    const soilFactId="fact_soil_hydraulic_profile_"+tag;
+    const profileId="soil_profile_"+tag;
+    const cropPayload={tenant_id:scope.tenant_id,project_id:scope.project_id,group_id:scope.group_id,
+      field_id:scope.field_id,season_id:scope.season_id,status:"PLANTED_CONFIRMED",crop_code:"CORN",
+      variety_code:"TEST_VARIETY",crop_stage:"V6",planting_date:"2026-05-01",confidence:0.9,source:"USER_DECLARED"};
+    const profilePayload={profile_id:profileId,tenant_id:scope.tenant_id,project_id:scope.project_id,group_id:scope.group_id,
+      field_id:scope.field_id,zone_id:scope.zone_id,layer_depth_cm:15,texture_class:"test-loam",
+      theta_r:0.05,theta_s:0.45,alpha_per_kpa:0.04,n:1.6,m:0.375,parameter_source:"FIELD_LAB",
+      calibration_status:"PARTIALLY_CALIBRATED",confidence_level:"MEDIUM",confidence_score:0.65,
+      evidence_refs:["test:soil-lab:"+tag],created_at:sourceOccurredAt};
+    const profileTable=(await fixturePool.query("SELECT to_regclass('public.soil_hydraulic_profile_index_v1') AS relation")).rows[0].relation;
+    assert.ok(profileTable,"existing Soil Hydraulic Profile index migration must be present");
+    await fixturePool.query("INSERT INTO public.facts(fact_id,occurred_at,source,record_json) VALUES($1,$2,'system',$3::jsonb)",
+      [cropFactId,sourceOccurredAt,JSON.stringify({type:"crop_context_v1",payload:cropPayload})]);
+    await fixturePool.query("INSERT INTO public.facts(fact_id,occurred_at,source,record_json) VALUES($1,$2,'system',$3::jsonb)",
+      [soilFactId,sourceOccurredAt,JSON.stringify({type:"soil_hydraulic_profile_v1",payload:profilePayload})]);
+    await fixturePool.query(
+      `INSERT INTO public.soil_hydraulic_profile_index_v1(
+        profile_id,tenant_id,project_id,group_id,field_id,zone_id,layer_depth_cm,texture_class,
+        theta_r,theta_s,alpha_per_kpa,n,m,parameter_source,calibration_status,confidence_level,
+        confidence_score,evidence_refs_json,source_fact_id,created_at,updated_at)
+       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18::jsonb,$19,$20,$21)`,
+      [profilePayload.profile_id,profilePayload.tenant_id,profilePayload.project_id,profilePayload.group_id,
+       profilePayload.field_id,profilePayload.zone_id,profilePayload.layer_depth_cm,profilePayload.texture_class,
+       profilePayload.theta_r,profilePayload.theta_s,profilePayload.alpha_per_kpa,profilePayload.n,profilePayload.m,
+       profilePayload.parameter_source,profilePayload.calibration_status,profilePayload.confidence_level,
+       profilePayload.confidence_score,JSON.stringify(profilePayload.evidence_refs),soilFactId,sourceOccurredAt,new Date().toISOString()]);
+
+    broker=mqtt.connect(mqttUrl,{username:needed("MCFT_I1_MQTT_USERNAME"),password:needed("MCFT_I1_MQTT_PASSWORD"),
+      reconnectPeriod:0,connectTimeout:10000});
+    await new Promise<void>((resolve,reject)=>{broker!.once("connect",resolve);broker!.once("error",reject);});
+    const cases=[
+      {label:"normal_first",device:good,value:25,unit:"%VWC",observation:true},
+      {label:"hard_range",device:good,value:150,unit:"%VWC",observation:true},
+      {label:"non_numeric",device:good,value:"not_numeric",unit:"%VWC",observation:false},
+      {label:"missing_value",device:good,value:null,unit:"%VWC",observation:false},
+      {label:"wrong_unit",device:good,value:25,unit:"mm",observation:true},
+      {label:"missing_support",device:unbound,value:25,unit:"%VWC",observation:true},
+      {label:"normal_last",device:good,value:31,unit:"%VWC",observation:true},
+    ];
+    const results=[];
+    for(const c of cases){
+      await sleep(20);
+      const ts=Date.now();
+      const rawId="tel_"+sha([scope.tenant_id,c.device,"soil_moisture",ts].join("|"));
+      const payload=JSON.stringify({metric:"soil_moisture",value:c.value,unit:c.unit,ts_ms:ts,credential:fixtures.get(c.device)!.secret});
+      const topic="telemetry/"+scope.tenant_id+"/"+c.device;
+      await new Promise<void>((resolve,reject)=>broker!.publish(topic,payload,{qos:1},e=>e?reject(e):resolve()));
+      let row:any;
+      for(let attempt=0;attempt<120;attempt++){
+        const rows=(await pool.query(`SELECT r.record_json AS raw,o.fact_id AS observation_id,o.record_json AS observation
+          FROM facts r LEFT JOIN facts o ON o.record_json->>'type'='device_observation_v1'
+          AND o.record_json#>>'{payload,source_fact_id}'=r.fact_id WHERE r.fact_id=$1`,[rawId])).rows;
+        if(rows.length===1&&(!c.observation||rows[0].observation_id)){row=rows[0];break;}
+        await sleep(250);
+      }
+      assert.ok(row,"MQTT fact missing: "+c.label);
+      assert.equal(Boolean(row.observation_id),c.observation,c.label);
+      assert.equal(row.raw.payload.value,c.value);
+      assert.equal(row.raw.payload.unit,c.unit);
+      assert.equal(row.raw.payload.field_binding.project_id,scope.project_id);
+      assert.equal(row.raw.payload.field_binding.group_id,scope.group_id);
+      assert.equal(row.raw.payload.field_binding.field_id,scope.field_id);
+      if(c.observation){
+        assert.equal(row.observation.entity.tenant_id,scope.tenant_id);
+        assert.equal(row.observation.entity.project_id,scope.project_id);
+        assert.equal(row.observation.entity.group_id,scope.group_id);
+        assert.equal(row.observation.entity.field_id,scope.field_id);
+        assert.deepEqual(row.observation.payload.ingress_physical_qc,row.raw.payload.ingress_physical_qc);
+      }
+      results.push({label:c.label,raw_fact_id:rawId,observation_fact_id:row.observation_id??null,
+        physical_qc:row.raw.payload.ingress_physical_qc.physical_qc,observed_at:new Date(ts).toISOString()});
+    }
+    const now=new Date().toISOString();
+    const boundary:ShadowOnlineBoundaryV1={scope,slot_id:"O00",logical_time:now,scheduler_wall_clock_observed_at:now,interval_seconds:3600};
+    const receipt=await freezeCustomerSoilEvidenceV1({pool,boundary,bindings:[b],test_only:true});
+    const accepted=results.filter(x=>x.label.startsWith("normal"));
+    assert.deepEqual(receipt.frozen.selected.map(x=>x.evidence_ref).sort(),accepted.map(x=>x.observation_fact_id).sort());
+    assert.equal(receipt.records.length,2);
+    assert.deepEqual(receipt.records.map(x=>x.canonical_payload.value),[0.25,0.31]);
+    for(const record of receipt.records){
+      assert.equal(record.canonical_payload.measurement_depth_mm,150);
+      assert.equal(record.canonical_payload.direct_root_zone_equivalence,false);
+      assert.equal(record.is_simulated,true);
+      assert.equal(record.formal_eligible,false);
+    }
+    const reason:Record<string,string>={hard_range:"PHYSICAL_QC_ABOVE_HARD_MAX",non_numeric:"PHYSICAL_QC_NON_NUMERIC_VALUE",
+      missing_value:"PHYSICAL_QC_MISSING_VALUE",wrong_unit:"PHYSICAL_QC_UNIT_UNQUALIFIED",missing_support:"CUSTOMER_MEASUREMENT_SUPPORT_UNBOUND"};
+    assert.equal(receipt.rejected.length,5);
+    for(const r of results.filter(x=>!x.label.startsWith("normal"))){
+      assert.equal(receipt.rejected.find(x=>x.raw_fact_id===r.raw_fact_id)?.reason,reason[r.label],r.label);
+    }
+    const other=await freezeCustomerSoilEvidenceV1({pool,boundary:{...boundary,scope:{...scope,tenant_id:"other_"+tag}},bindings:[],test_only:true});
+    assert.equal(other.frozen.selected.length,0);
+    assert.equal(other.rejected.length,0);
+    await assert.rejects(()=>freezeCustomerSoilEvidenceV1({pool,boundary:{...boundary,scope:{...scope,tenant_id:"other_"+tag}},bindings:[b],test_only:true}),/CUSTOMER_MEASUREMENT_BINDING_INVALID/);
+
+    // Existing I1 MQTT fixture produced actual raw and observation facts above.
+    // Model time is explicitly advanced to the next hour for the isolated test,
+    // not a real operational tick. The same real fact identities are consumed.
+    const hourEnd=new Date(Math.ceil(Date.parse(now)/3600000)*3600000).toISOString();
+    const hourStart=new Date(Date.parse(hourEnd)-3600000).toISOString();
+    const nextHour=new Date(Date.parse(hourEnd)+3600000).toISOString();
+    const until=new Date(Date.parse(hourEnd)+75*3600000).toISOString();
+    const param=(value:string,definition:string)=>({value,definition,source_ref:"test:fixture-"+definition});
+    const config:CustomerScalarRuntimeConfigV1={
+      schema_version:"mcft_customer_scalar_runtime_config_v1",test_only:true,
+      scope:{tenant_id:scope.tenant_id,project_id:scope.project_id,group_id:scope.group_id!,field_id:scope.field_id,season_id:scope.season_id!,zone_id:scope.zone_id!},
+      effective_from:hourStart,effective_until:until,crop_stage_code:"TEST_STAGE",crop_context_ref:"test:crop",kc_decimal:"1.000000",
+      support:{kind:"SINGLE_EFFECTIVE_ROOT_ZONE",soil_type:"synthetic-homogeneous",support_ref:"test:root-support"},
+      hydraulic:{root_depth_mm:param("400.000000","root-depth-mm"),field_capacity_fraction:param("0.280000","fc"),wilting_point_fraction:param("0.100000","pwp"),saturation_fraction:param("0.440000","sat")},
+      dynamics:{runoff_fraction:"0.100000",drainage_coefficient_per_hour:"0.200000",structural_process_stddev_mm_per_hour:"0.100000",rainfall_relative_stddev:"0.100000",crop_et_relative_stddev:"0.100000",executed_irrigation_relative_stddev:"0.100000"},
+      dynamics_source_ref:"test:controlled-process",parameter_uncertainty:"UNKNOWN_NOT_PROPAGATED"};
+    const future=(issue:string):CustomerForecastForcingPointV1[]=>Array.from({length:72},(_,i)=>({
+      horizon_hour:i+1,interval_start:new Date(Date.parse(issue)+i*3600000).toISOString(),
+      interval_end:new Date(Date.parse(issue)+(i+1)*3600000).toISOString(),target_time:new Date(Date.parse(issue)+(i+1)*3600000).toISOString(),
+      precipitation_assumption_mm:i===5?"5.000000":"0.000000",et0_assumption_mm:"0.100000",crop_stage_code:config.crop_stage_code,kc:config.kc_decimal,
+      weather_source_ref:"test:forecast-rain-"+i,et0_source_ref:"test:forecast-et0-"+i,issued_at:issue,available_at:issue}));
+    const historical=(start:string,end:string)=>({interval_start:start,interval_end:end,available_at:end,rainfall_mm:"10.000000",et0_mm:"1.000000",
+      rainfall_source_ref:"test:rain",et0_source_ref:"test:et0",irrigation_zero_source_ref:"test:known-zero-irrigation"});
+    const base={pool,boundary:{...boundary,logical_time:hourEnd,scheduler_wall_clock_observed_at:hourEnd},
+      bindings:[b],customer_config:config,initialization:{kind:"WEAK_BOOTSTRAP" as const},historical:historical(hourStart,hourEnd),future:future(hourEnd)};
+    const a=await composeCustomerNativeRuntimeV1(base);
+    assert.equal(a.retained_observations.length,2);
+    assert.deepEqual(a.selected_evidence_refs.sort(),accepted.map(x=>x.observation_fact_id).sort());
+    assert.equal(a.assimilation,null);assert.equal(a.forecast.source_state_kind,"PRIOR_DRIVEN_NO_ASSIMILATION");
+    const obs:CustomerScalarObservationV1={test_only:true,scope:config.scope,source_record_id:"test:synthetic-root-mean",binding_id:"test:synthetic-root-binding",
+      observed_at:hourEnd,available_at:hourEnd,value_fraction:Number(a.propagated.published_state.root_zone_vwc_fraction.mean)+0.001,
+      quality_status:"PASS",support:{kind:"SYNTHETIC_ROOT_ZONE_MEAN",root_zone_depth_mm:"400.000000",support_ref:config.support.support_ref}};
+    const operator:SyntheticRootZoneOperatorV1={test_only:true,kind:"SYNTHETIC_ROOT_ZONE_MEAN_H1_V1",binding_id:obs.binding_id,
+      support_ref:config.support.support_ref,observation_variance:0.0001,variance_source_ref:"test:controlled-variance",effective_from:hourStart,effective_until:until};
+    const bRun=await composeCustomerNativeRuntimeV1({...base,synthetic_root_mean:{observation:obs,operator}});
+    assert.equal(bRun.assimilation?.status,"APPLIED_SYNTHETIC_ROOT_ZONE_MEAN");
+    assert.equal(bRun.forecast.source_state_kind,"SYNTHETIC_ROOT_ZONE_MEAN_ASSIMILATED");
+    for(const run of [a,bRun]){assert.equal(run.forecast.points.length,72);assert.ok(run.forecast.points.every(p=>p.mass_balance_error_mm==="0.000000"));assert.equal(run.formal_eligible,false);}
+    assert.equal(a.parameter_source_resolution.status,"SOURCE_CONTEXT_RESOLVED_PARAMETERS_INCOMPLETE");
+    assert.equal(a.parameter_source_resolution.field.status,"EXACT");
+    assert.equal(a.parameter_source_resolution.crop_context.source_fact_ref,cropFactId);
+    assert.equal(a.parameter_source_resolution.crop_context.crop_stage,"V6");
+    assert.equal(a.parameter_source_resolution.soil_hydraulic_profiles.status,"EXACT_SOURCE_FACTS");
+    assert.equal(a.parameter_source_resolution.soil_hydraulic_profiles.records[0].source_fact_ref,soilFactId);
+    assert.equal(a.parameter_source_resolution.soil_hydraulic_profiles.records[0].source_fact_status,"EXACT");
+    assert.equal(a.parameter_source_resolution.device_binding.status,"EXACT_FIELD_BINDING");
+    assert.equal(a.parameter_source_resolution.device_binding.installation_authority,"NOT_ESTABLISHED_IN_CURRENT_SCHEMA");
+    assert.equal(a.parameter_source_resolution.runtime_config_buildable,false);
+    for(const blocker of ["ROOT_ZONE_DEPTH_SOURCE_MISSING","FIELD_CAPACITY_SOURCE_MISSING","WILTING_POINT_SOURCE_MISSING",
+      "SENSOR_INSTALLATION_AUTHORITY_NOT_ESTABLISHED","CROP_KC_SOURCE_MISSING"])assert.ok(a.parameter_source_resolution.blocking_reasons.includes(blocker),blocker);
+    assert.equal(a.parameter_source_resolution.parameter_availability.field_capacity_fraction,"MISSING");
+    assert.equal(a.parameter_source_resolution.prediction_authorized_from_these_sources,false);
+    assert.equal(bRun.parameter_source_resolution.runtime_config_buildable,false);
+
+    const chainA="test:chain-a-"+tag;
+    const chainB="test:chain-b-"+tag;
+    const persistenceInput=(run:any,chain:string,previousRef:string|null=null,previousHash:string|null=null)=>({
+      pool,scope:config.scope,runtime_chain_id:chain,state:run.state,forecast:run.forecast,
+      parameter_sources:run.parameter_source_resolution,selected_evidence_refs:run.selected_evidence_refs,
+      previous_state_record_ref:previousRef,previous_state_record_hash:previousHash,
+    });
+    const countFacts=async()=> (await pool.query(
+      "SELECT count(*)::text AS count FROM public.facts WHERE record_json->>'type' LIKE 'mcft_customer_native_%_fact_v1' AND record_json#>>'{payload,scope,field_id}'=$1",
+      [scope.field_id])).rows[0].count;
+    assert.notEqual(a.state.state_ref,bRun.state.state_ref);
+    assert.equal(bRun.forecast.source_state_ref,bRun.state.state_ref);
+    assert.deepEqual(a.state.scope,bRun.forecast.scope);
+    assert.equal(a.state.logical_time,bRun.forecast.issued_at);
+    assert.equal(a.state.config_hash,bRun.forecast.config_hash);
+    const beforeMismatch=await countFacts();
+    let connectionAttempts=0;
+    const guardedPool=new Proxy(pool,{
+      get(target,key){
+        if(key==="connect")return ()=>{connectionAttempts++;throw new Error("UNEXPECTED_POOL_CONNECT");};
+        return Reflect.get(target,key);
+      },
+    });
+    for(const forecast of [bRun.forecast,{...a.forecast,source_state_ref:bRun.state.state_ref}]){
+      await assert.rejects(
+        ()=>persistCustomerNativeRuntimeTestOnlyV1({...persistenceInput(a,chainA),pool:guardedPool,forecast}),
+        {message:"CUSTOMER_NATIVE_FORECAST_SOURCE_STATE_MISMATCH"});
+    }
+    assert.equal(connectionAttempts,0);
+    assert.equal(await countFacts(),beforeMismatch);
+    const persistA=await persistCustomerNativeRuntimeTestOnlyV1(persistenceInput(a,chainA));
+    const persistB=await persistCustomerNativeRuntimeTestOnlyV1(persistenceInput(bRun,chainB));
+    assert.equal(persistA.visibility_metadata,"CAP07_FACT_INSERT_TRIGGER_VERIFIED");
+    assert.equal(persistB.status,"INSERTED");
+    const idempotentB=await persistCustomerNativeRuntimeTestOnlyV1(persistenceInput(bRun,chainB));
+    assert.equal(idempotentB.status,"EXISTING_IDEMPOTENT_SUCCESS");
+
+    const priorTokens=process.env.GEOX_TOKENS_JSON;
+    let continuationSummary:any=null;
+    const token="i2e-read-token-"+tag;
+    const app=Fastify({logger:false});
+    let managerInitial:any,managerFinal:any;let browserInitial:any,browserFinal:any;
+    let readInitialBody:any;
+    let readFinalBody:any;
+    let apiChecks:Record<string,number>={};
+    try{
+      process.env.GEOX_TOKENS_JSON=JSON.stringify({tokens:[{
+        token,revoked:false,actor_id:"mcft-i2e-test",token_id:"mcft-i2e-token-"+tag,
+        tenant_id:scope.tenant_id,project_id:scope.project_id,group_id:scope.group_id,
+        role:"viewer",scopes:["fields.read"],allowed_field_ids:[scope.field_id],
+      }]});
+      registerMcftFieldTwinReadRoutesV1(app,pool,{readApi:new PostgresMcftFieldTwinReadApiV1(pool)});
+      // T14 fixture manager authority, actual PostgreSQL native reader.
+      // This is not a real Keycloak identity proof.
+      const managerToken='test-manager-'+tag;
+      let displayAllowed=true;let sourceMismatch='';
+      const managerAuthority={...scope,actor_id:'test-manager',action:'READ_FIELD_GEOMETRY' as const,credential_ref:'a'.repeat(64),mapping_version:'test-v1',grant_source_ref:{issuer:'test',id:'grant',version:'1'},valid_until_ms:Date.now()+60000};
+      registerManagerCustomerNativeTwinV1(app,{
+        async authorize(credential,field){if(credential!==managerToken||field!==scope.field_id)throw new ManagerAuthorityErrorV1(403,'MANAGER_AUTHORITY_DENIED');return managerAuthority;},
+        assertCurrent(a,field){if(a!==managerAuthority||field!==scope.field_id||Date.now()>=a.valid_until_ms)throw new ManagerAuthorityErrorV1(403,'MANAGER_AUTHORITY_DENIED');}
+      },{readApi:new PostgresMcftFieldTwinReadApiV1(pool),async resolveGrant({request_sha256}){if(!displayAllowed)return null;return {permission:'TEST_ONLY_CUSTOMER_NATIVE_TWIN_DISPLAY',request_sha256,approval_ref:'test:display-'+tag,checked_at:new Date().toISOString(),valid_until:new Date(Date.now()+50000).toISOString(),scope:{...scope,...(sourceMismatch==='season'?{season_id:'wrong-season'}:sourceMismatch==='zone'?{zone_id:'wrong-zone'}:{})},runtime_chain_id:sourceMismatch==='chain'?'test:missing-chain':chainB};}});
+      const managerUrl='/api/v1/manager/fields/'+encodeURIComponent(scope.field_id)+'/customer-native-twin';
+      await app.ready();
+      const urlFor=(chain:string,overrides:Record<string,string>={})=>{
+        const params=new URLSearchParams({tenant_id:scope.tenant_id,project_id:scope.project_id,group_id:scope.group_id,
+          season_id:scope.season_id,zone_id:scope.zone_id,runtime_chain_id:chain,...overrides});
+        return "/api/v1/operator/twin/fields/"+encodeURIComponent(scope.field_id)+"/runtime/customer-native?"+params.toString();
+      };
+      const countBefore=await countFacts();
+      const initialResponse=await app.inject({method:"GET",url:urlFor(chainB),headers:{authorization:"Bearer "+token}});
+      assert.equal(initialResponse.statusCode,200,initialResponse.body);
+      readInitialBody=initialResponse.json();
+      assert.equal(readInitialBody.status,"TEST_ONLY_NOT_FOR_OPERATIONAL_USE");
+      assert.equal(readInitialBody.state_record.object_ref,persistB.state_record.object_ref);
+      assert.equal(readInitialBody.forecast_record.object_ref,persistB.forecast_record.object_ref);
+      assert.equal(readInitialBody.forecast.points.length,72);
+      assert.equal(readInitialBody.forecast.points[0].horizon_hour,1);
+      assert.equal(readInitialBody.forecast.points[71].horizon_hour,72);
+      assert.equal(readInitialBody.parameter_source_resolution.runtime_config_buildable,false);
+      const managerResponse=await app.inject({url:managerUrl,headers:{authorization:'Bearer '+managerToken}});
+      assert.equal(managerResponse.statusCode,200,managerResponse.body);managerInitial=managerResponse.json();
+      assert.deepEqual(managerInitial.native.forecast,readInitialBody.forecast);
+      assert.deepEqual(managerInitial.native.state_record,readInitialBody.state_record);
+      assert.deepEqual(managerInitial.native.forecast_record,readInitialBody.forecast_record);
+      const managerDenied=await app.inject({url:managerUrl,headers:{authorization:'Bearer '+token}});
+      assert.equal(managerDenied.statusCode,403,'Operator bearer cannot substitute manager authority');
+      displayAllowed=false;
+      assert.equal((await app.inject({url:managerUrl,headers:{authorization:'Bearer '+managerToken}})).statusCode,403);
+      displayAllowed=true;
+      for(const mismatch of ['season','zone','chain']){sourceMismatch=mismatch;const denied=await app.inject({url:managerUrl,headers:{authorization:'Bearer '+managerToken}});assert.equal(denied.statusCode,404,denied.body);}
+      sourceMismatch='';
+      assert.equal((await app.inject({url:managerUrl.replace(scope.field_id,'unauthorized-field'),headers:{authorization:'Bearer '+managerToken}})).statusCode,403);
+      assert.equal((await app.inject({url:managerUrl+'?tenant_id=other',headers:{authorization:'Bearer '+managerToken}})).statusCode,400);
+      apiChecks.manager_get=managerResponse.statusCode;apiChecks.manager_denied=managerDenied.statusCode;
+      browserInitial=await exerciseT14NativeBrowser(app,managerUrl,managerToken,readInitialBody.state_record.object_ref,'INITIAL');
+      const countAfter=await countFacts();
+      assert.equal(countAfter,countBefore,"GET customer-native read must not mutate facts");
+      apiChecks.valid_get=initialResponse.statusCode;
+      const forbidden=await app.inject({method:"GET",url:urlFor(chainB,{tenant_id:"other_"+tag}),headers:{authorization:"Bearer "+token}});
+      assert.equal(forbidden.statusCode,403);apiChecks.cross_tenant=forbidden.statusCode;
+      const unknownQuery=await app.inject({method:"GET",url:urlFor(chainB,{unexpected:"1"}),headers:{authorization:"Bearer "+token}});
+      assert.equal(unknownQuery.statusCode,400);apiChecks.unknown_query=unknownQuery.statusCode;
+      const noChainParams=new URLSearchParams({tenant_id:scope.tenant_id,project_id:scope.project_id,group_id:scope.group_id,season_id:scope.season_id,zone_id:scope.zone_id});
+      const missingChain=await app.inject({method:"GET",url:"/api/v1/operator/twin/fields/"+encodeURIComponent(scope.field_id)+"/runtime/customer-native?"+noChainParams.toString(),
+        headers:{authorization:"Bearer "+token}});
+      assert.equal(missingChain.statusCode,400);apiChecks.missing_chain=missingChain.statusCode;
+      const missingRuntime=await app.inject({method:"GET",url:urlFor("test:missing-chain-"+tag),headers:{authorization:"Bearer "+token}});
+      assert.equal(missingRuntime.statusCode,404);apiChecks.missing_runtime=missingRuntime.statusCode;
+      const noWrite=await app.inject({method:"POST",url:urlFor(chainB),headers:{authorization:"Bearer "+token}});
+      assert.equal(noWrite.statusCode,404);apiChecks.post_not_registered=noWrite.statusCode;
+
+      const continuation=await composeCustomerNativeRuntimeV1({...base,
+        boundary:{...base.boundary,logical_time:nextHour,scheduler_wall_clock_observed_at:nextHour},
+        initialization:{kind:"CONTINUATION",previous:readInitialBody.state as CustomerScalarStateV1},
+        historical:historical(hourEnd,nextHour),future:future(nextHour)});
+      assert.equal(continuation.previous.state_ref,readInitialBody.state.state_ref);
+      continuationSummary={state_ref:continuation.state.state_ref,previous_state_ref:continuation.previous.state_ref,
+        storage_mm:continuation.state.storage_mm??continuation.propagated?.published_state?.root_zone_storage_mm?.mean,
+        forecast_points:continuation.forecast.points.length,composition_hash:continuation.composition_hash};
+      const persistContinuation=await persistCustomerNativeRuntimeTestOnlyV1(persistenceInput(
+        continuation,chainB,readInitialBody.state_record.object_ref,readInitialBody.state_record.object_hash));
+      assert.equal(persistContinuation.status,"INSERTED");
+      await assert.rejects(()=>persistCustomerNativeRuntimeTestOnlyV1(persistenceInput(
+        continuation,chainB,"test:wrong-predecessor","sha256:"+sha("wrong-predecessor"))),/CUSTOMER_NATIVE_CHAIN_PREDECESSOR_MISMATCH/);
+      await assert.rejects(()=>composeCustomerNativeRuntimeV1({...base,
+        boundary:{...base.boundary,logical_time:nextHour,scheduler_wall_clock_observed_at:nextHour},
+        initialization:{kind:"CONTINUATION",previous:{...bRun.state,state_ref:"test:tampered"}},
+        historical:historical(hourEnd,nextHour),future:future(nextHour)}),/STATE_IDENTITY_MISMATCH/);
+      await assert.rejects(()=>composeCustomerNativeRuntimeV1({...base,future:[]}),/EXACT_72_POINTS/);
+
+      // The explicit continuation writer adds exactly two facts; establish a fresh
+      // snapshot immediately before the final GET, rather than reusing the prior tick.
+      const readbackSnapshot=async()=>(await pool.query(
+        "SELECT record_json::text AS record FROM public.facts WHERE record_json->>'type' LIKE 'mcft_customer_native_%_fact_v1' AND record_json#>>'{payload,scope,field_id}'=$1 ORDER BY record_json::text",
+        [scope.field_id])).rows.map(row=>row.record);
+      const beforeFinalGet=await readbackSnapshot();
+      assert.equal(BigInt(beforeFinalGet.length),BigInt(countAfter)+2n,"continuation must append exactly two customer facts");
+      const finalResponse=await app.inject({method:"GET",url:urlFor(chainB),headers:{authorization:"Bearer "+token}});
+      assert.equal(finalResponse.statusCode,200,finalResponse.body);
+      readFinalBody=finalResponse.json();
+      assert.equal(readFinalBody.state.logical_time,nextHour);
+      assert.equal(readFinalBody.state_record.object_ref,persistContinuation.state_record.object_ref);
+      assert.equal(readFinalBody.forecast_record.object_ref,persistContinuation.forecast_record.object_ref);
+      assert.equal(readFinalBody.previous_state_record_ref,persistB.state_record.object_ref);
+      assert.equal(readFinalBody.forecast.points.length,72);
+      assert.equal(readFinalBody.forecast.source_state_ref,readFinalBody.state.state_ref);
+      const managerFinalResponse=await app.inject({url:managerUrl,headers:{authorization:'Bearer '+managerToken}});
+      assert.equal(managerFinalResponse.statusCode,200,managerFinalResponse.body);managerFinal=managerFinalResponse.json();
+      assert.deepEqual(managerFinal.native.forecast,readFinalBody.forecast);
+      assert.deepEqual(managerFinal.native.state_record,readFinalBody.state_record);
+      assert.deepEqual(managerFinal.native.forecast_record,readFinalBody.forecast_record);
+      browserFinal=await exerciseT14NativeBrowser(app,managerUrl,managerToken,readFinalBody.state_record.object_ref,'CONTINUATION');
+      const afterFinalGet=await readbackSnapshot();
+      assert.deepEqual(afterFinalGet,beforeFinalGet,"GET after continuation must preserve exact customer fact contents");
+      apiChecks.final_get=finalResponse.statusCode;
+    }finally{
+      await app.close();
+      if(priorTokens===undefined)delete process.env.GEOX_TOKENS_JSON;
+      else process.env.GEOX_TOKENS_JSON=priorTokens;
+    }
+    const composed={schema_version:"T14_NATIVE_MANAGER_COMPOSITION_V1",head_sha:execFileSync("git",["rev-parse","HEAD"],{encoding:"utf8"}).trim(),test_only:true,production_authorized:false,status:"PASS_I2E_E2_E7_E8_CUSTOMER_RUNTIME_TEST_ONLY",a,b:bRun,continuation:continuationSummary,
+      persistence:{a:persistA,b:persistB,idempotent_b:idempotentB,continuation:readFinalBody?.state_record??null},
+      browser:{initial:browserInitial,final:browserFinal},manager_read_api:{identity_proof:"ISOLATED_FIXTURE_NOT_KEYCLOAK",initial:managerInitial,final:managerFinal},read_api:{initial:readInitialBody,final:readFinalBody,checks:apiChecks}};
+    mkdirSync("acceptance-output",{recursive: true});
+    writeFileSync("acceptance-output/T14_NATIVE_MANAGER_COMPOSITION.json",JSON.stringify(composed,null,2)+"\n");
+    console.log(JSON.stringify({status:composed.status,
+      observations:a.retained_observations.map(x=>({ref:x.source_record_id,value:x.value_fraction,depth:x.measurement_depth_mm,reason:x.reason})),
+      parameter_sources:{status:a.parameter_source_resolution.status,blockers:a.parameter_source_resolution.blocking_reasons},
+      a:{storage:a.propagated.published_state.root_zone_storage_mm.mean,points:a.forecast.points.length,final:a.forecast.aggregates.final_storage_mm,hash:a.composition_hash},
+      b:{storage:bRun.state.schema_version==="mcft_customer_assimilated_scalar_state_v1"?bRun.state.storage_mm:null,points:bRun.forecast.points.length,final:bRun.forecast.aggregates.final_storage_mm,hash:bRun.composition_hash},
+      persistence:{a:persistA.status,b:persistB.status,idempotent:idempotentB.status,continuation:readFinalBody.state_record.object_ref},
+      api_checks:apiChecks,production_eligible:false}));
+    const report={status:"PASS_CUSTOMER_MQTT_TO_NATIVE_EVIDENCE_INGRESS_TEST_ONLY",scope,binding:b,read_role:who,
+      cases:results,native_ingress:receipt,projection_acl:acl,other_tenant_selected:0,physical_started:false,root_zone_prediction:false};
+    mkdirSync("acceptance-output",{recursive:true});
+    writeFileSync("acceptance-output/T14_NATIVE_MQTT_INGRESS.json",JSON.stringify(report,null,2)+"\n");
+    console.log(JSON.stringify(report));
+  } finally {
+    if(broker)broker.end(true);
+    await pool.end();
+    await fixturePool.end();
+  }
+}
+main().catch(e=>{console.error(e);process.exitCode=1;});

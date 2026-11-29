@@ -87,6 +87,7 @@ export async function prepareRealManagerIdentity(cfg){
    await page.waitForLoadState('networkidle');
    console.log('REAL_KEYCLOAK_MANAGER_BROWSER_OIDC=PASS');
   }
+  async function relogin(){assert.ok(seedContext);await seedContext.clearCookies();const page=await seedContext.newPage();await page.goto(origin+'/manager');await login(page);await page.waitForLoadState('networkidle');await page.close();}
   async function request(method,path,body){
    assert.ok(seedContext);
    const s=await seedContext.request.get(origin+'/api/session');
@@ -95,6 +96,6 @@ export async function prepareRealManagerIdentity(cfg){
    const raw=await response.text();
    return {statusCode:response.status(),body:raw,json:()=>JSON.parse(raw)};
   }
-  return {identity,subject:cfg.site.subject,field,issuer,tenant,membership,origin,allowed,login,start,request,close};
+  return {identity,subject:cfg.site.subject,field,issuer,tenant,membership,origin,allowed,login,start,request,relogin,close};
  }catch(e){await close();throw e;}
 }
