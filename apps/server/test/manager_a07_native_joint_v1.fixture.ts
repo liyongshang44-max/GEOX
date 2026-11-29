@@ -66,7 +66,9 @@ assert.equal(execFileSync('git',['-C',root,'rev-parse','HEAD'],{encoding:'utf8'}
 const imp=(p:string)=>import(pathToFileURL(join(root,p)).href);
 const {createDeploymentEnvironment,baseDeployment,publishAuthorizedDeployment,createRuntimeReadAuthorization}=await imp('acceptance/deployment/fixture.mjs');
 const {PERMISSIONS,publishRoleAssignment,publishBuiltinRoleAssignment,authorizeDecisionProblemCreation,recordAuthorizationDecision}=await imp('packages/authorization/src/index.mjs');
-const {audit}=await imp('acceptance/context-manifest/fixtures.mjs');
+const {audit,writeAuthorization}=await imp('acceptance/context-manifest/fixtures.mjs');
+const climateHistory=process.env.P6_KNMI_HISTORY_SOURCE?JSON.parse(await readFile(process.env.P6_KNMI_HISTORY_SOURCE,'utf8')):null;
+const climateGeometry=climateHistory?JSON.parse(await readFile(process.env.P6_PDOK_GEOMETRY!,'utf8')):null;
 const {createInspectionAuthorization}=await imp('acceptance/workbench/fixture.mjs');
 const {createAuthorityRecoveryCheckpoint,restoreAuthorityRecoveryCheckpoint}=await imp('packages/recovery-operations/src/index.mjs');
 const {publishRightsGrant,publishRightsRevocation}=await imp('packages/rights-authority/src/index.mjs');
@@ -136,6 +138,31 @@ try{
   const ref=recordAuthorizationDecision({ledger:native.ledger,decision,audit:{...audit(actor,'joint-actual-problem-auth'),details:{request_sha256,approval_ref,basis_sha256}}}).ref;
   native.persist();return toWireRef(ref);
  },async getCredential(ref){const token=await privateCredentials!.getCredential(ref);assert.ok(token);return token;}});
+ if(climateHistory){
+  // Isolated context-write role only. The formal A01/A07 admission stays unchanged.
+  const current=authorityConfig.adrNativeReview;
+  authorityConfig.adrNativeReview={
+   async resolvePlan(request,a){
+    assert.equal(a.field_id,f);assert.equal(a.tenant_id,t);assert.equal(a.project_id,p);assert.equal(a.group_id,g);
+    assert.deepEqual(request.basis.intent.crop_codes,['CORN','SOYBEAN']);assert.deepEqual(request.basis.documents,[]);
+    const expected=await admin.query("SELECT polygon_geojson_json,updated_ts_ms FROM public.field_polygon_v1 WHERE tenant_id=$1 AND field_id=$2",[t,f]);
+    assert.equal(expected.rowCount,1);assert.deepEqual(expected.rows[0].polygon_geojson_json,climateGeometry);
+    assert.equal(request.basis.boundary_sha256,digest({geometry:climateGeometry,updated_ts_ms:String(expected.rows[0].updated_ts_ms)}));
+    return {basis_sha256:request.basis_sha256,target_binding_ref:'TEST_ONLY:PDOK-reference',decision_mapping_ref:'TEST_ONLY:climate-context-transport',target_ref:target,deployment_ref:toWireRef(deployment.ref),runtime_profile_ref:toWireRef(env.profile.ref),knowledge_release_ref:toWireRef(env.release.ref),decision_type:decisionType,objective_code:'FIXTURE_TRANSPORT_ONLY',use_purpose:use,use_class:'ADVISORY',decision_authority_mode:'RUNTIME_ONLY',decision_horizon:{duration:'P1Y'},decision_deadline:'2030-01-01T00:00:00Z',crop_action_bindings:request.basis.intent.crop_codes.map((crop_code:string)=>({crop_code,action_code:crop_code})),datum_bindings:[],knmi_station_history:climateHistory};
+   },
+   consumer:{...current.consumer,async resolveBinding({manager:a,operation,request_sha256,request}){
+    const isRuntime=operation==='executeKnowledgeRetrieval'||operation==='createApplicabilityAssessment';
+    const kinds:Record<string,string>={createContextDatum:'CONTEXT_DATUM',createAuthorizedContextReference:'AUTHORIZED_CONTEXT_REFERENCE',resolveContextReference:'RESOLVED_CONTEXT_DATUM_RECEIPT',createContextManifest:'CONTEXT_MANIFEST'};
+    let auth;
+    if(operation==='createDecisionProblem'){
+     const d=authorizeDecisionProblemCreation({principal:actor,roleAssignments:[native.ledger.resolve(assignment.ref)],authorizationScope:{...scope,resourceId:request.logical_id}});assert.equal(d.allowed,true);auth=recordAuthorizationDecision({ledger:native.ledger,decision:d,audit:audit(actor,'climate-problem-'+request.logical_id)}).ref;
+    }else if(isRuntime)auth=retrievalAuth;
+    else{assert.ok(kinds[operation]);auth=writeAuthorization(native.ledger,request.logical_id,kinds[operation],actor).recorded.ref;}
+    native.persist();
+    return {request_sha256,authority_scope:{actor_id:a.actor_id,tenant_id:a.tenant_id,project_id:a.project_id,group_id:a.group_id,field_id:a.field_id,mapping_version:a.mapping_version,credential_ref:a.credential_ref},principal:wirePrincipal(isRuntime?runtimeActor:actor),authorization_ref:toWireRef(auth),credential_ref:isRuntime?'A07':'A01',valid_until_ms:a.valid_until_ms};
+   }}
+  };
+ }
  const binding={manager_scope:{tenant_id:t,project_id:p,group_id:g,field_id:f,actor_id:actorId,mapping_version:mappingVersion},review_id:'review-no-soil',principal:wirePrincipal(runtimeActor),deployment_ref:toWireRef(deployment.ref),runtime_profile_ref:toWireRef(env.profile.ref),knowledge_release_ref:toWireRef(env.release.ref),member:{knowledge_ref:toWireRef(k),crop_code:'CORN' as const,jurisdiction:'US',inspection_ref:toWireRef(inspection.recorded.ref),rights_policy_ref:toWireRef(policy.ref),evaluator_principal:owner,projection_sha256:customerEvidenceMemberHash(item)}};
  let managerAuthority:ReturnType<typeof registerManagerPilotModuleV1>;
  const ownerEnd=rights.semanticPayload.validUntil;
@@ -155,10 +182,29 @@ try{
  allowCreate=true;let made=await req('POST',base,{field_id:f,name:'TEST_ONLY joint field',area_ha:2});assert.equal(made.statusCode,200,made.body);allowCreate=false;
  for(const a of ['READ_FIELD_GEOMETRY','UPDATE_FIELD','REQUEST_CROP_REVIEW','READ_CROP_REVIEW'] as const)grants.add(a);
  const boundary=await req('GET',base+'/'+f+'/geometry');assert.equal(boundary.statusCode,200,boundary.body);
- const updated=await req('PUT',base+'/'+f,{polygon_geojson:{type:'Polygon',coordinates:[[[0,0],[2,0],[2,2],[0,2],[0,0]]]},expected_updated_ts_ms:boundary.json().field_updated_ts_ms});assert.equal(updated.statusCode,200,updated.body);
+ const updated=await req('PUT',base+'/'+f,{polygon_geojson:climateGeometry??{type:'Polygon',coordinates:[[[0,0],[2,0],[2,2],[0,2],[0,0]]]},expected_updated_ts_ms:boundary.json().field_updated_ts_ms});assert.equal(updated.statusCode,200,updated.body);
  const saved=await req('POST',base+'/'+f+'/crop-reviews',{review_id:'review-no-soil',crop_codes:['CORN','SOYBEAN'],target_start_date:'2027-04-01',target_end_date:'2027-10-01',documents:[]});assert.equal(saved.statusCode,200,saved.body);
  const basisRow=(await admin.query("SELECT basis,result FROM geox_manager_v1.field_crop_review_p3_v1 WHERE tenant_id=$1 AND review_id=$2",[t,'review-no-soil'])).rows[0];
  runAdmission={approval_ref:'TEST_ONLY:joint-run',valid_until_ms:Date.parse(ownerEnd),a01:wirePrincipal(actor),a07:wirePrincipal(runtimeActor),runtime_authorization_ref:toWireRef(retrievalAuth),mapping:{manager_scope:binding.manager_scope,review_id:binding.review_id,basis_sha256:basisRow.result.basis_sha256,intent:basisRow.basis.intent,target_binding_ref:'TEST_ONLY:joint-target',decision_mapping_ref:'TEST_ONLY:joint-decision',target_ref:target,deployment_ref:binding.deployment_ref,runtime_profile_ref:binding.runtime_profile_ref,knowledge_release_ref:binding.knowledge_release_ref,decision_type:decisionType,objective_code:'FIXTURE_TRANSPORT_ONLY',use_purpose:use,decision_horizon:{duration:'P1Y'},decision_deadline:new Date(Date.now()+86400000).toISOString(),crop_action_bindings:basisRow.basis.intent.crop_codes.map((crop_code:string)=>({crop_code,action_code:crop_code}))}};
+ if(climateHistory){
+  const climatePath=reviewPath+'/climate-context';
+  const initial=await req('GET',climatePath);assert.equal(initial.statusCode,200);assert.equal(initial.json().status,'NOT_RECORDED');
+  const result=await exerciseManagerBrowserRecovery(app,f,nativePath,{alreadySaved:true,realGateway:realManager,climate:true});
+  assert.ok(result);assert.equal(result.status,'RECORDED');assert.equal(result.stations.length,3);
+  const rows=await admin.query("SELECT result FROM geox_manager_v1.field_native_assessment_p3p_v1 WHERE tenant_id=$1 AND review_id=$2 ORDER BY analysis_id",[t,'review-no-soil']);
+  const journalDigest=digest(rows.rows);const writesBefore=writes.length;
+  const read=await req('GET',climatePath);assert.equal(read.statusCode,200,read.body);assert.deepEqual(read.json(),result);
+  assert.equal(writes.length,writesBefore);
+  const after=await admin.query("SELECT result FROM geox_manager_v1.field_native_assessment_p3p_v1 WHERE tenant_id=$1 AND review_id=$2 ORDER BY analysis_id",[t,'review-no-soil']);assert.equal(digest(after.rows),journalDigest);
+  const nativeRows=rows.rows.filter(x=>x.result.event==='WRITE_RECEIPT').map(x=>x.result.details.receipt);
+  for(const s of result.stations){for(const ref of [s.datum_ref,s.resolution_ref])assert.ok(nativeRows.some(x=>digest(x.ref)===digest(ref)));}
+  assert.ok(nativeRows.some(x=>digest(x.ref)===digest(result.manifest_ref)));
+  for(const ref of [result.manifest_ref,...result.stations.flatMap((s:any)=>[s.datum_ref,s.resolution_ref])])assert.equal(native.ledger.resolve({kind:ref.kind,logicalId:ref.logical_id,version:ref.version,semanticHash:ref.semantic_hash}).ref.semanticHash,ref.semantic_hash);
+  wrongGroup=true;assert.equal((await req('GET',climatePath)).statusCode,404);wrongGroup=false;
+  grants.delete('READ_CROP_REVIEW');assert.equal((await req('GET',climatePath)).statusCode,403);grants.add('READ_CROP_REVIEW');
+  assert.equal((await req('GET',climatePath+'?manifest_ref=forged')).statusCode,400);
+  console.log('PASS T10_MANAGER_HTTP_PG_NATIVE_CLIMATE_NO_SOIL_READ_ONLY_TEST_ONLY',JSON.stringify({manifest:result.manifest_ref,stations:result.stations.map((s:any)=>({id:s.station_id,datum:s.datum_ref,receipt:s.resolution_ref})),journal_sha256:journalDigest,identity:realManager?'REAL_KEYCLOAK_FDW':'TEST_ONLY_MANAGER_IDENTITY',action_authority:false}));
+ }else{
  await exerciseManagerBrowserRecovery(app,f,nativePath,{item,alreadySaved:true,realGateway:realManager,async negative(which:string){
   if(which==='expired'){await writeFile(revocationPath,'TEST_ONLY_REVOKED');return;}
   if(which==='restore'){await rm(revocationPath);return;}
@@ -189,6 +235,7 @@ try{
  assert.equal(foreign.status,404);assert.ok(!(await foreign.text()).includes(item.summary));
  wrongGroup=true;const denied=await req('GET',evidencePath);assert.equal(denied.statusCode,404);assert.ok(!denied.body.includes(item.summary));wrongGroup=false;
  console.log(JSON.stringify({status:'A07_JOINT_BROWSER_TEST_ONLY_PASS',adr_subject:'a7a058a6d4b6cce97727af3553cc21d9d79d572b',geox_subject:execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim(),retrieval_ref:boundRequest.retrieval_ref,knowledge_release_ref:boundRequest.knowledge_release_ref,basis_sha256:boundRequest.basis_sha256,journal_sha256:boundRequest.journal_sha256,knowledge_ref:item.knowledge_ref,rights_grant_ref:toWireRef(rights.ref),read_count:readCount,identity_mode:realManager?'REAL_KEYCLOAK_OIDC_ORIGINAL_FDW_GATEWAY_AND_ADAPTER':'TEST_ONLY_SESSION_AND_MANAGER_IDENTITY_PORT',service_identity_mode:realConfig?'REAL_ISOLATED_KEYCLOAK':'TEST_ONLY_PRIVATE_BINDING',action_authority:false,public_release:false}));
+ }
 }finally{
  privateCredentials?.close();
  await realManager?.close();
