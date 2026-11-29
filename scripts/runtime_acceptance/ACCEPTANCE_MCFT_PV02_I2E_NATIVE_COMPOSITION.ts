@@ -5,7 +5,10 @@ import Fastify from "fastify";
 import { persistCustomerNativeRuntimeTestOnlyV1 } from "../../apps/server/src/persistence/twin_runtime/postgres_customer_native_runtime_repository_v1.js";
 import { PostgresMcftFieldTwinReadApiV1 } from "../../apps/server/src/services/mcft_field_twin_read_api_v1.js";
 import { registerMcftFieldTwinReadRoutesV1 } from "../../apps/server/src/routes/v1/mcft_field_twin_read_v1.js";
-import { composeCustomerNativeRuntimeV1,composePv03ScientificResearchScenariosV1 } from "../../apps/server/src/runtime/twin_runtime/customer_native_runtime_composer_v1.js";
+import { composeCustomerNativeRuntimeV1,composePv03ScientificResearchScenariosV1,executeCustomerNativeRuntimeTestTickV1,runCustomerNativeRuntimeTestLoopV1 } from "../../apps/server/src/runtime/twin_runtime/customer_native_runtime_composer_v1.js";
+import { spawn,execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { createServer,createConnection,type Socket } from "node:net";
 import { PV03_PARAMETER_UNITS_V1,type Pv03ParameterKeyV1,type Pv03ScientificConfigV1,type Pv03ScientificParameterV1,type Pv03SourceV1,type CustomerScalarRuntimeConfigV1 } from "../../apps/server/src/domain/twin_runtime/customer_scalar_runtime_config_v1.js";
 import { bindPv03ScientificContextV1 } from "../../apps/server/src/runtime/twin_runtime/customer_native_parameter_source_resolver_v1.js";
 import type { CustomerScalarObservationV1,SyntheticRootZoneOperatorV1,CustomerScalarStateV1 } from "../../apps/server/src/domain/soil_water/customer_scalar_assimilation_v1.js";
@@ -455,9 +458,215 @@ async function main(){
       if(priorTokens===undefined)delete process.env.GEOX_TOKENS_JSON;
       else process.env.GEOX_TOKENS_JSON=priorTokens;
     }
+    // Start separate OS processes; child input contains only controlled config/bindings, not previous state.
+    const runtimeChain="test:pv03-restart-"+tag;
+    const thirdHour=new Date(Date.parse(nextHour)+3600000).toISOString();
+    const plans=[hourEnd,nextHour,thirdHour].map(time=>({logical_time:time,
+      historical:historical(new Date(Date.parse(time)-3600000).toISOString(),time),future:future(time),bindings:[b]}));
+    const childBase={runtime_chain_id:runtimeChain,customer_config:config,bootstrap_logical_time:hourEnd,plans};
+    const firstProcess=await runPv03Child({...childBase,logical_until:hourEnd,miss_once:false,duplicate:false});
+    assert.equal(firstProcess.result.status,"TARGET_REACHED");assert.equal(firstProcess.result.ticks.length,1);
+    assert.equal(firstProcess.result.ticks[0].forecast_points,72);assert.equal(firstProcess.result.ticks[0].new_facts,2);
+    assert.deepEqual(firstProcess.result.ticks[0].selected_evidence_refs.sort(),accepted.map(x=>x.observation_fact_id).sort());
+    const afterFirstProcess=await countFacts();
+    const resumedProcess=await runPv03Child({...childBase,logical_until:thirdHour,miss_once:true,duplicate:true});
+    assert.notEqual(firstProcess.pid,resumedProcess.pid);
+    assert.equal(resumedProcess.result.status,"TARGET_REACHED");assert.equal(resumedProcess.result.ticks.length,2);
+    assert.equal(resumedProcess.duplicate.status,"ALREADY_COMMITTED_UNCHANGED_FORCING");
+    assert.equal(resumedProcess.duplicate.new_facts,0);
+    assert.equal(resumedProcess.result.ticks[0].previous_state_record_ref,firstProcess.result.ticks[0].state_record_ref);
+    assert.equal(resumedProcess.result.ticks[1].previous_state_record_ref,resumedProcess.result.ticks[0].state_record_ref);
+    assert.equal(resumedProcess.result.holds[0].reason,"FORCING_NOT_AVAILABLE_NO_ADVANCE");
+    assert.ok(resumedProcess.result.ticks.every((x:any)=>x.forecast_points===72&&x.new_facts===2));
+    assert.equal(BigInt(await countFacts()),BigInt(afterFirstProcess)+4n);
+    const finalRuntimeRead=await new PostgresMcftFieldTwinReadApiV1(pool).readCustomerNative({scope:config.scope,runtime_chain_id:runtimeChain} as any);
+    assert.equal((finalRuntimeRead.state as any).logical_time,thirdHour);
+    assert.equal((finalRuntimeRead.state_record as any).object_ref,resumedProcess.result.ticks[1].state_record_ref);
+    // Exercise real socket failures against isolated native services, without stopping
+    // shared containers or fabricating dependency errors. This is client-path recovery,
+    // not a database/broker process restart or a 24h wall-clock proof.
+    const fourthHour=new Date(Date.parse(thirdHour)+3600000).toISOString();
+    const dbProxy=await pv03LoopbackProxy(readUrl);
+    const proxyUrl=new URL(readUrl);proxyUrl.port=String(dbProxy.port);
+    const interruptedPool=new Pool({connectionString:proxyUrl.toString(),connectionTimeoutMillis:1000,max:1});
+    const transportErrors:string[]=[];
+    interruptedPool.on("error",e=>transportErrors.push(String((e as any).code??e.message)));
+    let dbRecovery:any;
+    try{
+      const loopInput={pool:interruptedPool,runtime_chain_id:runtimeChain,customer_config:config,bootstrap_logical_time:hourEnd,
+        logical_until:fourthHour,cadence_ms:100,max_polls:1,clock_mode:"ACCELERATED_TEST" as const,
+        provider:async(logical:string)=>({historical:historical(thirdHour,logical),future:future(logical),bindings:[b]})};
+      await dbProxy.stop();
+      const beforeOutage=await countFacts();
+      const held=await runCustomerNativeRuntimeTestLoopV1(loopInput);
+      assert.equal(held.status,"HOLD_POLL_BUDGET_EXHAUSTED");
+      assert.equal(held.ticks.length,0);
+      assert.equal(held.holds[0]?.reason,"TRANSIENT_DEPENDENCY_UNAVAILABLE_NO_ADVANCE");
+      assert.equal(await countFacts(),beforeOutage);
+      // Start the same loop with the same pool while its real TCP endpoint is down.
+      // Restore connectivity independently of the loop; no error-code injection.
+      const restore=sleep(800).then(()=>dbProxy.start());
+      const resumed=await runCustomerNativeRuntimeTestLoopV1({...loopInput,max_polls:40});
+      await restore;
+      assert.equal(resumed.status,"TARGET_REACHED");
+      assert.ok(resumed.holds.some(h=>h.reason==="TRANSIENT_DEPENDENCY_UNAVAILABLE_NO_ADVANCE"));
+      assert.equal(resumed.ticks.length,1);assert.equal(resumed.ticks[0].new_facts,2);
+      assert.equal(resumed.ticks[0].previous_state_record_ref,resumedProcess.result.ticks[1].state_record_ref);
+      assert.equal(resumed.ticks[0].forecast_points,72);
+      assert.equal(BigInt(await countFacts()),BigInt(beforeOutage)+2n);
+      dbRecovery={status:"PASS_PV03_POSTGRES_CLIENT_TCP_INTERRUPTION_RECOVERY_TEST_ONLY",held,resumed,
+        facts_before:beforeOutage,facts_after:await countFacts(),idle_transport_errors:transportErrors,
+        server_process_restarted:false};
+    }finally{await interruptedPool.end();await dbProxy.stop();}
+    const mqttProxy=await pv03LoopbackProxy(mqttUrl);
+    const mqttProxyUrl=new URL(mqttUrl);mqttProxyUrl.port=String(mqttProxy.port);
+    let recoveryBroker:ReturnType<typeof mqtt.connect>|undefined;
+    let mqttRecovery:any;
+    try{
+      recoveryBroker=mqtt.connect(mqttProxyUrl.toString(),{username:needed("MCFT_I1_MQTT_USERNAME"),
+        password:needed("MCFT_I1_MQTT_PASSWORD"),reconnectPeriod:100,connectTimeout:2000});
+      const errors:string[]=[];
+      recoveryBroker.on("error",e=>errors.push(String((e as any).code??e.message)));
+      await pv03MqttEvent(recoveryBroker,"connect");
+      const closed=pv03MqttEvent(recoveryBroker,"close");
+      await mqttProxy.stop();await closed;
+      assert.equal(recoveryBroker.connected,false);
+      // Wait for a real failed reconnect, then reopen the same TCP path.
+      await pv03MqttEvent(recoveryBroker,"error");
+      assert.ok(errors.length>0);
+      const connected=pv03MqttEvent(recoveryBroker,"connect");
+      await mqttProxy.start();await connected;
+      assert.equal(recoveryBroker.connected,true);
+      const ts=Date.now(),rawId="tel_"+sha([scope.tenant_id,good,"soil_moisture",ts].join("|"));
+      const payload=JSON.stringify({metric:"soil_moisture",value:29,unit:"%VWC",ts_ms:ts,credential:fixtures.get(good)!.secret});
+      await new Promise<void>((resolve,reject)=>recoveryBroker!.publish("telemetry/"+scope.tenant_id+"/"+good,payload,{qos:1},e=>e?reject(e):resolve()));
+      let received:any;
+      for(let attempt=0;attempt<120;attempt++){
+        received=(await pool.query(`SELECT r.record_json AS raw,o.fact_id AS observation_id,o.record_json AS observation
+          FROM facts r JOIN facts o ON o.record_json->>'type'='device_observation_v1'
+          AND o.record_json#>>'{payload,source_fact_id}'=r.fact_id WHERE r.fact_id=$1`,[rawId])).rows[0];
+        if(received)break;await sleep(250);
+      }
+      assert.ok(received,"PV03_MQTT_RECOVERED_FACT_MISSING");assert.equal(received.raw.payload.value,29);
+      assert.deepEqual(received.observation.payload.ingress_physical_qc,received.raw.payload.ingress_physical_qc);
+      const recoveredAt=new Date().toISOString();
+      const recoveredEvidence=await freezeCustomerSoilEvidenceV1({pool,boundary:{...boundary,logical_time:recoveredAt,
+        scheduler_wall_clock_observed_at:recoveredAt},bindings:[b],test_only:true});
+      assert.ok(recoveredEvidence.frozen.selected.some(r=>r.evidence_ref===received.observation_id));
+      mqttRecovery={status:"PASS_PV03_MQTT_CLIENT_TCP_INTERRUPTION_RECOVERY_TEST_ONLY",connection_errors:errors,
+        raw_fact_ref:rawId,observation_ref:received.observation_id,native_evidence_selected:true,
+        worker_reconnected:false,broker_process_restarted:false};
+    }finally{if(recoveryBroker)recoveryBroker.end(true);await mqttProxy.stop();}
+    const dependencyRecovery={status:"PASS_PV03_REAL_CLIENT_TRANSPORT_RECOVERY_TEST_ONLY",
+      postgres:dbRecovery,mqtt:mqttRecovery,test_only:true,production_eligible:false,wall_clock_24h_proven:false};
+    console.log(JSON.stringify({status:dependencyRecovery.status,postgres:dbRecovery.status,mqtt:mqttRecovery.status,
+      postgres_holds:dbRecovery.resumed.holds,mqtt_observation_ref:mqttRecovery.observation_ref}));
+    // Separate actual service-process outage from the client-path proof above.
+    // Only the disposable GitHub-hosted acceptance environment is eligible.
+    // Local runs must never stop any existing Docker services.
+    let serviceRecovery:any={status:"NOT_RUN_OUTSIDE_GITHUB_HOSTED_TEST_FIXTURE",test_only:true,production_eligible:false};
+    if(process.env.GITHUB_ACTIONS==="true"){
+      assert.equal(process.env.RUNNER_ENVIRONMENT,"github-hosted");
+      assert.equal(process.env.GITHUB_REPOSITORY,"liyongshang44-max/GEOX");
+      assert.equal(process.env.POSTGRES_DB,"geox_pv02_i1_test");
+      assert.equal(process.env.MCFT_I1_TEST_ONLY,"1");
+      const postgres=await pv03IsolatedContainer("postgres"),mqttService=await pv03IsolatedContainer("mqtt"),worker=await pv03IsolatedContainer("telemetry-ingest");
+      assert.equal(postgres.project,mqttService.project);assert.equal(postgres.project,worker.project);
+      const directBroker=mqtt.connect(mqttUrl,{username:needed("MCFT_I1_MQTT_USERNAME"),
+        password:needed("MCFT_I1_MQTT_PASSWORD"),reconnectPeriod:200,connectTimeout:2000});
+      const brokerErrors:string[]=[];directBroker.on("error",e=>brokerErrors.push(String((e as any).code??e.message)));
+      let mqttServiceReceipt:any;
+      try{
+        await pv03MqttEvent(directBroker,"connect");
+        const disconnected=pv03MqttEvent(directBroker,"close");
+        const stoppedAt=new Date().toISOString();
+        await Promise.all([pv03StopIsolated(mqttService),disconnected]);
+        assert.equal(directBroker.connected,false);
+        if(!brokerErrors.includes("ECONNREFUSED"))await pv03MqttEvent(directBroker,"error");
+        assert.ok(brokerErrors.length>0);
+        const reconnected=pv03MqttEvent(directBroker,"connect");
+        await Promise.all([pv03StartIsolated(mqttService),reconnected]);
+        // Require a real subscriber re-subscription after the broker stopped.
+        let resubscribed=false;
+        for(let i=0;i<80;i++){
+          const logs=await pv03Docker(["logs","--since",stoppedAt,worker.id]);
+          if((logs.stdout+logs.stderr).includes("[telemetry-ingest] subscribed telemetry/+/+")){resubscribed=true;break;}
+          await sleep(250);
+        }
+        assert.ok(resubscribed,"PV03_TELEMETRY_WORKER_RESUBSCRIBE_MISSING");
+        const ts=Date.now(),rawId="tel_"+sha([scope.tenant_id,good,"soil_moisture",ts].join("|"));
+        const payload=JSON.stringify({metric:"soil_moisture",value:28,unit:"%VWC",ts_ms:ts,credential:fixtures.get(good)!.secret});
+        await new Promise<void>((resolve,reject)=>directBroker.publish("telemetry/"+scope.tenant_id+"/"+good,payload,{qos:1},e=>e?reject(e):resolve()));
+        let row:any;
+        for(let i=0;i<120;i++){
+          row=(await pool.query(`SELECT r.record_json AS raw,o.fact_id AS observation_id,o.record_json AS observation
+            FROM facts r JOIN facts o ON o.record_json->>'type'='device_observation_v1'
+            AND o.record_json#>>'{payload,source_fact_id}'=r.fact_id WHERE r.fact_id=$1`,[rawId])).rows[0];
+          if(row)break;await sleep(250);
+        }
+        assert.ok(row,"PV03_MQTT_SERVICE_RESTART_OBSERVATION_MISSING");
+        assert.equal(row.raw.payload.value,28);assert.deepEqual(row.observation.payload.ingress_physical_qc,row.raw.payload.ingress_physical_qc);
+        const at=new Date().toISOString();
+        const evidence=await freezeCustomerSoilEvidenceV1({pool,boundary:{...boundary,logical_time:at,scheduler_wall_clock_observed_at:at},bindings:[b],test_only:true});
+        assert.ok(evidence.frozen.selected.some(r=>r.evidence_ref===row.observation_id));
+        const brokerAfter=await pv03IsolatedContainer("mqtt"),workerAfter=await pv03IsolatedContainer("telemetry-ingest");
+        assert.equal(brokerAfter.id,mqttService.id);assert.notEqual(brokerAfter.startedAt,mqttService.startedAt);
+        assert.equal(workerAfter.id,worker.id);
+        assert.equal(workerAfter.startedAt,worker.startedAt,"PV03_WORKER_RESTART_IS_NOT_AUTOMATIC_RECONNECT");
+        mqttServiceReceipt={status:"PASS_PV03_MQTT_BROKER_PROCESS_RESTART_NATIVE_INGRESS_TEST_ONLY",
+          broker_id:mqttService.id,broker_started_before:mqttService.startedAt,broker_started_after:brokerAfter.startedAt,
+          worker_id:worker.id,worker_started_before:worker.startedAt,worker_started_after:workerAfter.startedAt,
+          worker_resubscribed:true,publisher_errors:brokerErrors,raw_fact_ref:rawId,observation_ref:row.observation_id,native_evidence_selected:true};
+      }finally{directBroker.end(true);}
+      // Use a fresh isolated chain so the existing 75h configuration horizon
+      // remains unchanged. Existing accepted restart/transport receipts are intact.
+      const serverChain="test:pv03-service-restart-"+tag;
+      const first=await executeCustomerNativeRuntimeTestTickV1({pool,runtime_chain_id:serverChain,customer_config:config,bootstrap_logical_time:hourEnd,...plans[0]});
+      assert.equal(first.status,"INSERTED");assert.equal(first.new_facts,2);
+      const countBeforeStop=await countFacts();
+      const servicePool=new Pool({connectionString:readUrl,connectionTimeoutMillis:1000,max:1});
+      const parentErrors:string[]=[];const onIdle=(e:Error)=>parentErrors.push(String((e as any).code??e.message));
+      for(const p of [pool,fixturePool,servicePool])p.on("error",onIdle);
+      let postgresServiceReceipt:any;
+      try{
+        await pv03StopIsolated(postgres);
+        const input={pool:servicePool,runtime_chain_id:serverChain,customer_config:config,bootstrap_logical_time:hourEnd,
+          logical_until:nextHour,cadence_ms:200,max_polls:1,clock_mode:"ACCELERATED_TEST" as const,
+          provider:async(logical:string)=>({historical:historical(hourEnd,logical),future:future(logical),bindings:[b]})};
+        const held=await runCustomerNativeRuntimeTestLoopV1(input);
+        assert.equal(held.status,"HOLD_POLL_BUDGET_EXHAUSTED");assert.equal(held.ticks.length,0);
+        assert.equal(held.holds[0]?.reason,"TRANSIENT_DEPENDENCY_UNAVAILABLE_NO_ADVANCE");
+        const restore=sleep(1000).then(()=>pv03StartIsolated(postgres));
+        const recovered=await runCustomerNativeRuntimeTestLoopV1({...input,max_polls:150});
+        await restore;
+        assert.equal(recovered.status,"TARGET_REACHED");
+        assert.ok(recovered.holds.some(h=>h.reason==="TRANSIENT_DEPENDENCY_UNAVAILABLE_NO_ADVANCE"));
+        assert.equal(recovered.ticks.length,1);assert.equal(recovered.ticks[0].new_facts,2);
+        assert.equal(recovered.ticks[0].previous_state_record_ref,first.state_record_ref);
+        assert.equal(recovered.ticks[0].forecast_points,72);
+        const postgresAfter=await pv03IsolatedContainer("postgres");
+        assert.equal(postgresAfter.id,postgres.id);assert.notEqual(postgresAfter.startedAt,postgres.startedAt);
+        const finalRead=await new PostgresMcftFieldTwinReadApiV1(servicePool).readCustomerNative({scope:config.scope,runtime_chain_id:serverChain} as any);
+        assert.equal(finalRead.forecast.points.length,72);assert.equal(finalRead.previous_state_record_ref,first.state_record_ref);
+        assert.equal(BigInt(await countFacts()),BigInt(countBeforeStop)+2n);
+        postgresServiceReceipt={status:"PASS_PV03_POSTGRES_SERVER_PROCESS_RESTART_NATIVE_CONTINUATION_TEST_ONLY",
+          container_id:postgres.id,started_before:postgres.startedAt,started_after:postgresAfter.startedAt,first,held,recovered,
+          facts_before:countBeforeStop,facts_after:await countFacts(),parent_idle_errors:parentErrors,final_read:finalRead};
+      }finally{await pv03StartIsolated(postgres);await servicePool.end();for(const p of [pool,fixturePool])p.off("error",onIdle);}
+      serviceRecovery={status:"PASS_PV03_ACTUAL_DEPENDENCY_SERVICE_RESTART_TEST_ONLY",postgres:postgresServiceReceipt,mqtt:mqttServiceReceipt,
+        test_only:true,production_eligible:false,wall_clock_24h_proven:false};
+      console.log(JSON.stringify({status:serviceRecovery.status,postgres:postgresServiceReceipt.status,mqtt:mqttServiceReceipt.status,
+        postgres_holds:postgresServiceReceipt.recovered.holds,mqtt_observation_ref:mqttServiceReceipt.observation_ref}));
+    }
+    const pv03Restart={status:"PASS_PV03_SHORT_ACCELERATED_RUNTIME_PROCESS_RESTART_TEST_ONLY",
+      first_process:firstProcess,resumed_process:resumedProcess,final_read:finalRuntimeRead,
+      logical_ticks:3,observations:"NATIVE_MQTT_FACTS_FIRST_TICK",missing_forcing_hold:true,
+      test_only:true,production_eligible:false,wall_clock_24h_proven:false,dependency_outage_proven:false};
+    console.log(JSON.stringify({status:pv03Restart.status,first_pid:firstProcess.pid,resumed_pid:resumedProcess.pid,
+      first:firstProcess.result.ticks,resumed:resumedProcess.result.ticks,holds:resumedProcess.result.holds,duplicate:resumedProcess.duplicate}));
     const composed={status:"PASS_I2E_E2_E7_E8_CUSTOMER_RUNTIME_TEST_ONLY",a,b:bRun,continuation:continuationSummary,
       persistence:{a:persistA,b:persistB,idempotent_b:idempotentB,continuation:readFinalBody?.state_record??null},
-      read_api:{initial:readInitialBody,final:readFinalBody,checks:apiChecks},pv03_native_context_binding:pv03Bound,pv03_integrated_research_scenarios:pv03Integrated,pv03_persisted_prediction_scenarios:persistedScenario};
+      read_api:{initial:readInitialBody,final:readFinalBody,checks:apiChecks},pv03_native_context_binding:pv03Bound,pv03_integrated_research_scenarios:pv03Integrated,pv03_persisted_prediction_scenarios:persistedScenario,pv03_short_runtime_restart:pv03Restart,pv03_dependency_recovery:dependencyRecovery,pv03_service_recovery:serviceRecovery};
     mkdirSync("acceptance-output",{recursive: true});
     writeFileSync("acceptance-output/MCFT_PV02_I2E_NATIVE_COMPOSITION.json",JSON.stringify(composed,null,2)+"\n");
     console.log(JSON.stringify({status:composed.status,
@@ -478,4 +687,116 @@ async function main(){
     await fixturePool.end();
   }
 }
-main().catch(e=>{console.error(e);process.exitCode=1;});
+// An actual loopback TCP relay, with an explicitly closed listening socket during
+// the outage. Only the test client's path is changed; native services stay intact.
+const pv03Docker=async(args:string[])=>promisify(execFile)("docker",args,{timeout:30000,maxBuffer:2*1024*1024});
+type Pv03ServiceIdentity={id:string;project:string;service:"postgres"|"mqtt"|"telemetry-ingest";startedAt:string};
+async function pv03IsolatedContainer(service:Pv03ServiceIdentity["service"]):Promise<Pv03ServiceIdentity>{
+  const r=await pv03Docker(["inspect","geox-v1-"+service]);
+  const rows=JSON.parse(r.stdout);
+  assert.equal(rows.length,1);
+  const c=rows[0],labels=c.Config?.Labels??{};
+  assert.match(c.Id,/^[a-f0-9]{64}$/);assert.equal(c.Name,"/geox-v1-"+service);
+  assert.equal(labels["com.docker.compose.service"],service);
+  assert.ok(typeof labels["com.docker.compose.project"]==="string"&&labels["com.docker.compose.project"]);
+  assert.equal(labels["com.docker.compose.project.working_dir"],process.env.GITHUB_WORKSPACE);
+  assert.equal(c.State.Running,true);
+  if(service==="postgres")assert.ok(c.Config.Env.includes("POSTGRES_DB=geox_pv02_i1_test"));
+  return {id:c.Id,project:labels["com.docker.compose.project"],service,startedAt:c.State.StartedAt};
+}
+async function pv03StopIsolated(id:Pv03ServiceIdentity){
+  assert.notEqual(id.service,"telemetry-ingest");
+  assert.equal((await pv03IsolatedContainer(id.service)).id,id.id);
+  await pv03Docker(["stop","--time","10",id.id]);
+  assert.equal((await pv03Docker(["inspect","--format","{{.State.Running}}",id.id])).stdout.trim(),"false");
+}
+async function pv03StartIsolated(id:Pv03ServiceIdentity){
+  assert.notEqual(id.service,"telemetry-ingest");
+  const r=await pv03Docker(["inspect","--format","{{json .State}}",id.id]);
+  const before=JSON.parse(r.stdout);
+  if(!before.Running)await pv03Docker(["start",id.id]);
+  // Do not mistake docker start returning successfully for a live service.
+  // Capture the exact process exit and its bounded diagnostics instead of
+  // hiding a failing broker entrypoint under an MQTT event timeout.
+  const after=JSON.parse((await pv03Docker(["inspect","--format","{{json .State}}",id.id])).stdout);
+  if(!after.Running){
+    const logs=await pv03Docker(["logs","--since",after.StartedAt,"--tail","40",id.id]);
+    const raw=logs.stdout+"\n"+logs.stderr;
+    // Never print passwords or arbitrary environment data. Classify only
+    // service startup diagnostics, with exact state identity and exit code.
+    const diagnostic=raw.split("\n").filter(l=>/error|permission|denied|owner|password.file|unable|failed|address already/i.test(l))
+      .map(l=>l.replace(/[^\x20-\x7e]/g,"").slice(0,240)).filter(l=>!/(token|secret|credential|password=|postgres:\/\/)/i.test(l)).slice(-12);
+    console.error(JSON.stringify({status:"PV03_DEPENDENCY_PROCESS_EXITED_AFTER_START",service:id.service,
+      container_id:id.id,exit_code:after.ExitCode,started_at:after.StartedAt,finished_at:after.FinishedAt,
+      diagnostic}));
+    throw Error("PV03_DEPENDENCY_PROCESS_EXITED_AFTER_START:"+id.service+":"+after.ExitCode);
+  }
+}
+async function pv03LoopbackProxy(target:string){
+  const url=new URL(target);assert.equal(url.hostname,"127.0.0.1");
+  assert.ok(url.port,"PV03_PROXY_PORT_REQUIRED");
+  const sockets=new Set<Socket>();
+  const server=createServer(client=>{
+    const upstream=createConnection({host:"127.0.0.1",port:Number(url.port)});
+    for(const socket of [client,upstream]){
+      sockets.add(socket);socket.on("close",()=>sockets.delete(socket));
+      socket.on("error",()=>{client.destroy();upstream.destroy();});
+    }
+    client.on("close",()=>upstream.destroy());upstream.on("close",()=>client.destroy());
+    client.pipe(upstream);upstream.pipe(client);
+  });
+  const listen=(port:number)=>new Promise<void>((resolve,reject)=>{
+    const error=(e:Error)=>{server.off("listening",ready);reject(e);};
+    const ready=()=>{server.off("error",error);resolve();};
+    server.once("error",error);server.once("listening",ready);server.listen(port,"127.0.0.1");
+  });
+  await listen(0);const address=server.address();assert.ok(address&&typeof address!=="string");
+  const port=address.port;
+  return {port,start:()=>listen(port),stop:async()=>{
+    for(const socket of sockets)socket.destroy();
+    if(server.listening)await new Promise<void>((resolve,reject)=>server.close(e=>e?reject(e):resolve()));
+  }};
+}
+function pv03MqttEvent(client:ReturnType<typeof mqtt.connect>,event:"connect"|"close"|"error"){
+  return new Promise<void>((resolve,reject)=>{
+    const done=()=>{clearTimeout(timer);resolve();};
+    const timer=setTimeout(()=>{client.off(event,done);reject(Error("PV03_MQTT_EVENT_TIMEOUT:"+event));},10000);
+    client.once(event,done);
+  });
+}
+async function runPv03Child(payload:unknown):Promise<any>{
+  return new Promise((resolve,reject)=>{
+    const child=spawn(process.execPath,["--import","tsx",process.argv[1],"--pv03-runtime-child"],{stdio:["pipe","pipe","pipe"],env:process.env});
+    let stdout="",stderr="";const timer=setTimeout(()=>{child.kill("SIGKILL");reject(Error("PV03_CHILD_TIMEOUT"));},90000);
+    child.stdout.setEncoding("utf8");child.stderr.setEncoding("utf8");
+    child.stdout.on("data",chunk=>{stdout+=chunk;if(stdout.length>1000000)child.kill("SIGKILL");});
+    child.stderr.on("data",chunk=>{stderr+=chunk;if(stderr.length>100000)child.kill("SIGKILL");});
+    child.on("error",e=>{clearTimeout(timer);reject(e);});
+    child.stdin.on("error",e=>{clearTimeout(timer);reject(e);});
+    child.on("close",code=>{clearTimeout(timer);if(code!==0){reject(Error("PV03_CHILD_FAILED:"+code+":"+stderr.slice(0,1000)));return;}
+      try{resolve(JSON.parse(stdout));}catch{reject(Error("PV03_CHILD_RECEIPT_INVALID"));}});
+    child.stdin.end(JSON.stringify(payload));
+  });
+}
+async function pv03RuntimeChild(){
+  assert.equal(process.env.MCFT_I1_TEST_ONLY,"1");
+  const url=needed("MCFT_I1_READ_DATABASE_URL");
+  assert.equal(new URL(url).hostname,"127.0.0.1");assert.equal(new URL(url).pathname,"/geox_pv02_i1_test");
+  let data="";for await(const chunk of process.stdin){data+=chunk.toString();if(data.length>2000000)throw Error("PV03_CHILD_INPUT_TOO_LARGE");}
+  const input=JSON.parse(data);
+  const pool=new Pool({connectionString:url,connectionTimeoutMillis:5000});
+  try{
+    const config={pool,runtime_chain_id:input.runtime_chain_id,customer_config:input.customer_config,bootstrap_logical_time:input.bootstrap_logical_time};
+    const duplicate=input.duplicate?await executeCustomerNativeRuntimeTestTickV1({...config,...input.plans[0]}):null;
+    if(input.duplicate){
+      await assert.rejects(()=>executeCustomerNativeRuntimeTestTickV1({...config,...input.plans[0],historical:{...input.plans[0].historical,rainfall_mm:"999.000000"}}),/CLOSED_INTERVAL_INPUT_CONFLICT/);
+      await assert.rejects(()=>executeCustomerNativeRuntimeTestTickV1({...config,...input.plans[2]}),/LOGICAL_INTERVAL_GAP_OR_STALE/);
+      await assert.rejects(()=>executeCustomerNativeRuntimeTestTickV1({...config,...input.plans[1],historical:{...input.plans[1].historical,available_at:new Date(Date.parse(input.plans[1].logical_time)+60000).toISOString()}}),/HISTORICAL_FORCING_TIME_INVALID/);
+    }
+    let missed=false;
+    const result=await runCustomerNativeRuntimeTestLoopV1({...config,logical_until:input.logical_until,cadence_ms:100,max_polls:8,clock_mode:"ACCELERATED_TEST",
+      provider:async logical=>{if(input.miss_once&&!missed){missed=true;return null;}const plan=input.plans.find((p:any)=>p.logical_time===logical);return plan??null;}});
+    console.log(JSON.stringify({pid:process.pid,duplicate,result,late_forcing_rejected:Boolean(input.duplicate),out_of_order_rejected:Boolean(input.duplicate)}));
+  }finally{await pool.end();}
+}
+(process.argv.includes("--pv03-runtime-child")?pv03RuntimeChild():main()).catch(e=>{console.error(e);process.exitCode=1;});
