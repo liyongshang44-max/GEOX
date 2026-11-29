@@ -19,7 +19,7 @@ const realConfig=process.env.GEOX_ISOLATED_KEYCLOAK_CONFIG?JSON.parse(await read
 const realManager=process.env.GEOX_REAL_MANAGER_INTEGRATION==='1'?await prepareRealManagerIdentity(realConfig):null;
 const tenant=realManager?.tenant??{issuer:'https://directory.fixture.invalid',id:'canonical-t',version:'1'};
 const member=realManager?.membership??{...tenant,id:'member'}, issuer=realManager?.issuer??'https://idp.fixture.invalid';
-const t='p6_native_t',p='p6_native_p',g='p6_native_g',f=realManager?.field??'p6_native_f';
+const t='p6_native_t',p='p6_native_p',g='p6_native_g',f=realManager?.field??(process.env.P6_KNMI_HISTORY_SOURCE?'field_geox_e2e01_001':'p6_native_f');
 const subject=realManager?.subject??'human-native',actorId=realManager?'fdw_'+subject:'p6_native_actor',mappingVersion=realManager?'fdw-local-mapping-v1':'1';
 const issued=new WeakSet<object>();let active=true,allowCreate=false,wrongGroup=false;
 const grants=new Set<ManagerActionV1>();
@@ -44,6 +44,7 @@ authorityConfig.resolveLandInventory=async({assertion})=>{
 };
 
 import {execFileSync} from 'node:child_process';
+import {randomBytes} from 'node:crypto';
 import {mkdtemp,rm,writeFile,readFile} from 'node:fs/promises';
 import {createIsolatedKeycloakCredentialBinding} from '../../../scripts/product/e2e01/adr-formal-credential.mjs';
 import {sha as privateSha,sealOwnerDisplayApproval,ownerDisplaySchema,createOwnerDisplayApprovalLoader,createIsolatedPrivateCredentialBinding,createPrivateLoopbackTransport} from '../../../scripts/product/e2e01/adr-private-admission.mjs';
@@ -110,22 +111,33 @@ try{
  process.env.ADR_PILOT_BOOTSTRAP_PACKAGE_B64=Buffer.from(JSON.stringify({checkpoint:initialCheckpoint,metadata:{mode:realConfig?'TEST_ONLY_GEOX_RUNTIME_INTEGRATION':'TEST_ONLY_GEOX_JOINT_BROWSER',idempotency:{},workbenchAccess:{}}})).toString('base64');
  const native=await initializePilotRuntime({statePath:join(dir,'state.json'),snapshotDir:join(dir,'snapshots'),allowSyntheticBootstrap:false});
  delete process.env.ADR_PILOT_BOOTSTRAP_PACKAGE_B64;assert.equal(native.ready,true);
- privateCredentials=realConfig?await createIsolatedKeycloakCredentialBinding({runtime:native,subjects:realConfig.subjects,clientSecrets:realConfig.secrets,ca:await readFile(realConfig.ca),isCurrent:async()=>true,validUntilMs:Date.now()+480000}):createIsolatedPrivateCredentialBinding({runtime:native,a01:actor,a07:runtimeActor,validUntilMs:Date.now()+600000});
+ if(!climateHistory)privateCredentials=realConfig?await createIsolatedKeycloakCredentialBinding({runtime:native,subjects:realConfig.subjects,clientSecrets:realConfig.secrets,ca:await readFile(realConfig.ca),isCurrent:async()=>true,validUntilMs:Date.now()+480000}):createIsolatedPrivateCredentialBinding({runtime:native,a01:actor,a07:runtimeActor,validUntilMs:Date.now()+600000});
+ const climateTokens=new Map<string,string>();
+ if(climateHistory){
+  for(const [key,principal,operations] of [['CLIMATE_CONTEXT',actor,['createDecisionProblem','createContextDatum','createAuthorizedContextReference','resolveContextReference','createContextManifest']],['CLIMATE_RUNTIME',runtimeActor,['executeKnowledgeRetrieval','createApplicabilityAssessment']]] as const){
+   const token=randomBytes(32).toString('base64url');climateTokens.set(key,token);native.tokenBindings.set(token,principal);native.tokenOperationPolicies.set(JSON.stringify({principalId:principal.principalId,type:principal.type,organizationId:principal.organizationId,tenantId:principal.tenantId??null,programIds:[...principal.programIds].sort()}),[...operations]);
+  }
+ }
  let mode='active',boundRequest:any=null,readCount=0;const writes:any[]=[];
  host=createPilotHttpServer(native);host.listen(0,'127.0.0.1');await once(host,'listening');
  const origin='http://127.0.0.1:'+host.address().port;
- if(realConfig){
+ if(realConfig&&!climateHistory){
   assert.equal((await fetch(origin+'/healthz')).status,200);
   assert.equal((await fetch(origin+'/ready')).status,503);
   assert.ok(await privateCredentials.getCredential('A01'));
   assert.ok(await privateCredentials.getCredential('A07'));
  }
  assert.equal((await (await fetch(origin+'/ready')).json()).bootstrapMode,realConfig?'TEST_ONLY_GEOX_RUNTIME_INTEGRATION':'TEST_ONLY_GEOX_JOINT_BROWSER');
- for(const path of ['/v1/applicability-assessments','/v1/decision-problems']){
+ if(!climateHistory)for(const path of ['/v1/applicability-assessments','/v1/decision-problems']){
   const denied=await fetch(origin+path,{method:'POST',headers:{authorization:'Bearer '+(await privateCredentials!.getCredential('A07')),'content-type':'application/json'},body:'{}'});
   assert.equal(denied.status,404);assert.equal((await denied.json()).code,'HTTP_OPERATION_NOT_ALLOWED');
  }
- const privateTransport=createPrivateLoopbackTransport({port:host.address().port,logicalOrigin:'https://adr.fixture.invalid'});
+ const privateTransport=climateHistory?async(url:any,init:any)=>{
+  const u=new URL(String(url));
+  assert.equal(u.origin,'https://adr.fixture.invalid');assert.equal(u.search,'');assert.equal(u.hash,'');assert.equal(init.method,'POST');assert.equal(init.redirect,'error');
+  assert.ok(['/v1/decision-problems','/v1/context-data','/v1/context-references','/v1/context-manifests','/v1/knowledge-retrieval-results','/v1/applicability-assessments'].includes(u.pathname)||/^\/v1\/context-references\/[A-Za-z0-9_.:%-]+\/resolutions$/.test(u.pathname));
+  return fetch(origin+u.pathname,init);
+ }:createPrivateLoopbackTransport({port:host.address().port,logicalOrigin:'https://adr.fixture.invalid'});
  const transport:typeof fetch=async(url,init)=>{
   const u=new URL(String(url));assert.equal(u.origin,'https://adr.fixture.invalid');
   const r=await privateTransport(url,init);
@@ -159,8 +171,8 @@ try{
     }else if(isRuntime)auth=retrievalAuth;
     else{assert.ok(kinds[operation]);auth=writeAuthorization(native.ledger,request.logical_id,kinds[operation],actor).recorded.ref;}
     native.persist();
-    return {request_sha256,authority_scope:{actor_id:a.actor_id,tenant_id:a.tenant_id,project_id:a.project_id,group_id:a.group_id,field_id:a.field_id,mapping_version:a.mapping_version,credential_ref:a.credential_ref},principal:wirePrincipal(isRuntime?runtimeActor:actor),authorization_ref:toWireRef(auth),credential_ref:isRuntime?'A07':'A01',valid_until_ms:a.valid_until_ms};
-   }}
+    return {request_sha256,authority_scope:{actor_id:a.actor_id,tenant_id:a.tenant_id,project_id:a.project_id,group_id:a.group_id,field_id:a.field_id,mapping_version:a.mapping_version,credential_ref:a.credential_ref},principal:wirePrincipal(isRuntime?runtimeActor:actor),authorization_ref:toWireRef(auth),credential_ref:isRuntime?'CLIMATE_RUNTIME':'CLIMATE_CONTEXT',valid_until_ms:a.valid_until_ms};
+   },async getCredential(ref){return climateTokens.get(ref)??null;}}
   };
  }
  const binding={manager_scope:{tenant_id:t,project_id:p,group_id:g,field_id:f,actor_id:actorId,mapping_version:mappingVersion},review_id:'review-no-soil',principal:wirePrincipal(runtimeActor),deployment_ref:toWireRef(deployment.ref),runtime_profile_ref:toWireRef(env.profile.ref),knowledge_release_ref:toWireRef(env.release.ref),member:{knowledge_ref:toWireRef(k),crop_code:'CORN' as const,jurisdiction:'US',inspection_ref:toWireRef(inspection.recorded.ref),rights_policy_ref:toWireRef(policy.ref),evaluator_principal:owner,projection_sha256:customerEvidenceMemberHash(item)}};
