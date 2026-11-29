@@ -68,7 +68,16 @@ export function registerManagerContextFollowupV1(app:FastifyInstance,pool:Pool,a
    return {ok:true,idempotent_replay:true,...p};
   }
   const j=await readManagerNativeReviewJournalV1(c,s,baseline,old.result.basis_sha256),last=j.events.at(-1);
-  need(last?.event==='FINISHED'&&['NATIVE_ASSESSMENTS_RECORDED','NO_RETRIEVED_KNOWLEDGE'].includes(last.details.status)&&last.details.action_authority===false,'FOLLOWUP_COMPLETED_NATIVE_BASELINE_REQUIRED');
+  need(last?.event==='FINISHED'&&['NATIVE_ASSESSMENTS_RECORDED','NO_RETRIEVED_KNOWLEDGE','NATIVE_RETRIEVAL_RECORDED_CONTEXT_REQUIRED'].includes(last.details.status)&&last.details.action_authority===false,'FOLLOWUP_COMPLETED_NATIVE_BASELINE_REQUIRED');
+  // A completed retrieval with missing soil is a valid supplementation baseline,
+  // not a completed scientific assessment. Require exact durable evidence-only
+  // terminal status; never promote an incomplete or unknown execution.
+  if(last.details.status==='NATIVE_RETRIEVAL_RECORDED_CONTEXT_REQUIRED'){
+   const ref=last.details.retrieval_ref;
+   need(old.basis.documents.length===0&&last.details.error_code==='NO_CONFIRMED_SOIL_DOCUMENT_SELECTED'&&Number.isSafeInteger(last.details.retrieved_candidate_count)&&last.details.retrieved_candidate_count>0&&Array.isArray(last.details.assessment_refs)&&last.details.assessment_refs.length===0&&obj(ref)&&ref.kind==='KnowledgeRetrievalResult'&&typeof ref.logical_id==='string'&&typeof ref.version==='string'&&/^sha256:[a-f0-9]{64}$/.test(ref.semantic_hash),'FOLLOWUP_RETRIEVAL_BASELINE_INTEGRITY');
+   const receipts=j.events.filter(e=>e.event==='WRITE_RECEIPT');
+   need(receipts.length===2&&receipts[0].details.operation==='createDecisionProblem'&&receipts[1].details.operation==='executeKnowledgeRetrieval'&&same(receipts[1].details.receipt?.ref,ref),'FOLLOWUP_RETRIEVAL_BASELINE_INTEGRITY');
+  }
   const baseline_id=managerNativeReviewEventIdV1(j.attempt,last.sequence);
   const terminal=(await c.query('SELECT created_at,result_sha256 FROM '+journal+' WHERE '+where+' AND analysis_id=$5 AND review_id=$6',[...s,baseline_id,baseline])).rows[0];
   need(terminal&&terminal.result_sha256===j.prev,'FOLLOWUP_BASELINE_RECEIPT_INTEGRITY');
