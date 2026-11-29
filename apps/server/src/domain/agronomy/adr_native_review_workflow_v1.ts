@@ -1,6 +1,7 @@
 // P6-C3/P3P: product orchestration of the exact native ADR P02 chain.
 // No local scientific evaluator, role issuer, deployment creator or result promotion.
 import type {ManagerAuthorityV1} from '../../auth/manager_authority_v1.js';
+import {parseKnmiStationHistoryV1} from './knmi_station_history_v1.js';
 import {digest,stable,sha256} from '../field/soil_csv_p2_v1.js';
 import {createAdrReviewConsumerV1,AdrReviewConsumerErrorV1,type AdrRefV1,type AdrWriteReceiptV1,type AdrReviewOperationV1,type AdrWriteInputV1,type AdrWriteRequirementsV1} from './adr_review_consumer_v1.js';
 type Obj=Record<string,any>;
@@ -45,7 +46,7 @@ function decimal(n:number):string{
 }
 export function prepareNativeReviewPlanV1(req:NativeReviewPlanRequestV1,raw:unknown):NativeReviewPlanV1{
  insist(object(raw),'ADR_FORMAL_PLAN_REQUIRED');const p=structuredClone(raw);
- insist(exact(p,['basis_sha256','target_binding_ref','decision_mapping_ref','target_ref','deployment_ref','runtime_profile_ref','knowledge_release_ref','decision_type','objective_code','use_purpose','use_class','decision_authority_mode','decision_horizon','decision_deadline','crop_action_bindings','datum_bindings',...(Object.hasOwn(p,'knmi_daily_temperature')?['knmi_daily_temperature']:[])])&&p.basis_sha256===req.basis_sha256&&text(p.target_binding_ref)&&text(p.decision_mapping_ref),'ADR_FORMAL_PLAN_BASIS_MISMATCH');
+ insist(exact(p,['basis_sha256','target_binding_ref','decision_mapping_ref','target_ref','deployment_ref','runtime_profile_ref','knowledge_release_ref','decision_type','objective_code','use_purpose','use_class','decision_authority_mode','decision_horizon','decision_deadline','crop_action_bindings','datum_bindings',...(Object.hasOwn(p,'knmi_daily_temperature')?['knmi_daily_temperature']:[]),...(Object.hasOwn(p,'knmi_station_history')?['knmi_station_history']:[])])&&p.basis_sha256===req.basis_sha256&&text(p.target_binding_ref)&&text(p.decision_mapping_ref),'ADR_FORMAL_PLAN_BASIS_MISMATCH');
  const t=p.target_ref;
  insist(object(t)&&Object.keys(t).every(k=>targetKeys.includes(k))&&Object.values(t).every(text)&&text(t.organization_id)&&text(t.tenant_id)&&text(t.field_id),'ADR_TARGET_CORRESPONDENCE_REQUIRED');
  insist(ref(p.deployment_ref,'Deployment')&&ref(p.runtime_profile_ref,'RuntimeProfile')&&ref(p.knowledge_release_ref,'KnowledgeRelease'),'ADR_RELEASE_DEPLOYMENT_REQUIRED');
@@ -99,7 +100,7 @@ export function prepareNativeReviewPlanV1(req:NativeReviewPlanRequestV1,raw:unkn
  // Station measurements are not field measurements or scientific qualification.
  if(Object.hasOwn(p,'knmi_daily_temperature')){
   const w=p.knmi_daily_temperature;
-  insist(rows.size>0&&exact(w,['station_id','day','acquired_at','original_base64','mapping_ref','reference_connection_id'])&&w.station_id==='260'&&text(w.mapping_ref)&&text(w.reference_connection_id),'ADR_KNMI_CONTEXT_BINDING_INVALID');
+  insist(exact(w,['station_id','day','acquired_at','original_base64','mapping_ref','reference_connection_id'])&&w.station_id==='260'&&text(w.mapping_ref)&&text(w.reference_connection_id),'ADR_KNMI_CONTEXT_BINDING_INVALID');
   insist(typeof w.day==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(w.day)&&Number.isFinite(Date.parse(w.day))&&new Date(w.day).toISOString().slice(0,10)===w.day&&instant(w.acquired_at),'ADR_KNMI_CONTEXT_DATE_INVALID');
   const start=w.day+'T00:00:00.000Z',end=w.day+'T23:59:59.999Z',available=canonicalInstant(w.acquired_at);
   insist(Date.parse(end)<Date.parse(available)&&Date.parse(available)<=Date.parse(req.evaluation_time),'ADR_KNMI_CONTEXT_CHRONOLOGY_INVALID');
@@ -120,6 +121,27 @@ export function prepareNativeReviewPlanV1(req:NativeReviewPlanRequestV1,raw:unkn
   const datum=input(req.attempt_id,'knmi-datum-'+suffix,{contract_version:'adr.context-datum.v1',semantic_id:semantic,value:{type:'DECIMAL',decimal:decimal(Number(row[2])/10)},unit:'degC',epistemic_class:'OBSERVATION',provenance_class:'EXTERNAL_PROVIDER',effective_interval:{start,end},available_at:available,spatial_support:{type:'POINT',geometry_ref:'knmi:station:260'},vertical_support:null,temporal_support:{type:'DAY'},uncertainty:{type:'UNKNOWN',reason_code:'STATION_TO_FIELD_TRANSFER_NOT_ESTABLISHED'},source:{provider_id:provider,source_ref:locator,content_hash:contentHash}});
   const reference=input(req.attempt_id,'knmi-reference-'+suffix,{contract_version:'adr.authorized-context-reference.v1',semantic_id:semantic,value_mode:'AUTHORIZED_REFERENCE',reference:{provider_id:provider,locator,addressing_mode:'MUTABLE_LOCATOR'},authorization_context:{connection_id:w.reference_connection_id,principal_scope:{organization_id:t.organization_id,tenant_id:t.tenant_id,field_ids:[t.field_id]}}});
   datums.push(datum);reference_bindings.push({datum_id:datum.logical_id,reference,provider_response_base64:w.original_base64});mapping_refs.push(w.mapping_ref);
+ }
+ // Historical source snapshot, with separate descriptive annual statistics.
+ if(Object.hasOwn(p,'knmi_station_history')){
+  insist(!Object.hasOwn(p,'knmi_daily_temperature')&&Array.isArray(p.knmi_station_history)&&p.knmi_station_history.length>0&&p.knmi_station_history.length<=3,'ADR_KNMI_HISTORY_BINDING_INVALID');
+  const stationIds=new Set<string>();
+  for(const w of p.knmi_station_history){
+   insist(exact(w,['station_id','start','end','acquired_at','original_base64','original_sha256','mapping_ref','reference_connection_id'])&&text(w.mapping_ref)&&text(w.reference_connection_id)&&instant(w.acquired_at)&&!stationIds.has(w.station_id),'ADR_KNMI_HISTORY_BINDING_INVALID');
+   const history=parseKnmiStationHistoryV1(w.original_base64,w.station_id,w.start,w.end);
+   stationIds.add(w.station_id);
+   insist(history.source_sha256===w.original_sha256,'ADR_KNMI_HISTORY_SOURCE_HASH_MISMATCH');
+   const start=w.start+'T00:00:00.000Z',end=w.end+'T23:59:59.999Z',available=canonicalInstant(w.acquired_at);
+   insist(Date.parse(end)<Date.parse(available)&&Date.parse(available)<=Date.parse(req.evaluation_time),'ADR_KNMI_HISTORY_CHRONOLOGY_INVALID');
+   const provider='KNMI_DAILY_STATION',locator='https://www.daggegevens.knmi.nl/klimatologie/daggegevens?stns='+w.station_id+'&vars=TG:TN:TX:RH&start='+w.start.replace(/-/g,'')+'&end='+w.end.replace(/-/g,'');
+   const semantic='weather.station.historical_daily_series_source_snapshot';
+   const suffix=digest({station:w.station_id,start:w.start,end:w.end}).slice(0,32);
+   // STRING is an existing ADR atomic type. This datum describes a source snapshot,
+   // not a scalar meteorological measurement and not a qualified crop parameter.
+   const datum=input(req.attempt_id,'knmi-history-'+suffix,{contract_version:'adr.context-datum.v1',semantic_id:semantic,value:{type:'STRING',string:stable({station:history.station,period:history.period,years:history.years,raw_units:history.raw_units,source_sha256:history.source_sha256,representativeness:history.representativeness,future_weather_prediction:false})},unit:'1',epistemic_class:'DERIVED',provenance_class:'EXTERNAL_PROVIDER',effective_interval:{start,end},available_at:available,spatial_support:{type:'POINT',geometry_ref:'knmi:station:'+w.station_id},vertical_support:null,temporal_support:{type:'MULTI_YEAR_DAILY_SOURCE_SUMMARY'},uncertainty:{type:'UNKNOWN',reason_code:'STATION_TO_FIELD_TRANSFER_NOT_ESTABLISHED'},source:{provider_id:provider,source_ref:locator,content_hash:history.source_sha256}});
+   const reference=input(req.attempt_id,'knmi-history-reference-'+suffix,{contract_version:'adr.authorized-context-reference.v1',semantic_id:semantic,value_mode:'AUTHORIZED_REFERENCE',reference:{provider_id:provider,locator,addressing_mode:'MUTABLE_LOCATOR'},authorization_context:{connection_id:w.reference_connection_id,principal_scope:{organization_id:t.organization_id,tenant_id:t.tenant_id,field_ids:[t.field_id]}}});
+   datums.push(datum);reference_bindings.push({datum_id:datum.logical_id,reference,provider_response_base64:w.original_base64});mapping_refs.push(w.mapping_ref);
+  }
  }
  datums.sort((a,b)=>a.logical_id.localeCompare(b.logical_id));
  const problem=input(req.attempt_id,'problem',{
