@@ -18,7 +18,7 @@ const targetKeys=['organization_id','tenant_id','farm_id','field_id','season_id'
 export type NativeReviewPlanRequestV1={basis_sha256:string;basis:Obj;attempt_id:string;evaluation_time:string};
 export type NativeReviewPlanResolverV1=(request:NativeReviewPlanRequestV1,manager:ManagerAuthorityV1)=>Promise<unknown>;
 export type NativeReviewConsumerV1=ReturnType<typeof createAdrReviewConsumerV1>;
-export type NativeReviewEventTypeV1='STARTED'|'WRITE_INTENT'|'WRITE_RECEIPT'|'FINISHED';
+export type NativeReviewEventTypeV1='STARTED'|'WRITE_INTENT'|'WRITE_PREPARED'|'WRITE_RECEIPT'|'FINISHED';
 export type NativeReviewAppendV1=(event:NativeReviewEventTypeV1,details:Obj)=>Promise<void>;
 export type NativeReviewPlanV1={
  crop_code?:'CORN'|'SOYBEAN';

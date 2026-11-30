@@ -71,7 +71,7 @@ try{
    nativeCalls++;const b=JSON.parse(String(init?.body)),res=b.resource,path=new URL(String(url)).pathname;
    const attempt=b.logical_id.split(':')[0];
    const journal=(await admin.query("SELECT result FROM geox_manager_v1.field_native_assessment_p3p_v1 WHERE tenant_id=$1 AND left(analysis_id,$2)=$3 ORDER BY analysis_id",[t,attempt.length+1,attempt+':'])).rows;
-   assert.equal(journal[0].result.event,'STARTED');assert.equal(journal.at(-1)?.result.event,'WRITE_INTENT');assert.equal(journal.at(-1)?.result.details.request.logical_id,b.logical_id);assert.equal(journal.length%2,0); // current intent committed before native call.
+   assert.equal(journal[0].result.event,'STARTED');const bounded=journal[0].result.details.execution_mode==='BOUNDED_ASYNC';const intent=journal.at(bounded?-2:-1)?.result;assert.equal(intent.event,'WRITE_INTENT');assert.equal(intent.details.request.logical_id,b.logical_id);if(bounded){const prepared=journal.at(-1)?.result;assert.equal(prepared.event,'WRITE_PREPARED');assert.equal(prepared.details.prepared.wire_body,String(init?.body));}else assert.equal(journal.length%2,0); // current intent and bounded wire binding committed before native call.
    const pause=pauseNextNative;pauseNextNative=null;if(pause)await pause;
    let kind:string;
    if(path==='/v1/decision-problems'){kind='DecisionProblem';problemRef=authorityRef(kind,b.logical_id);}
@@ -293,7 +293,7 @@ try{
    assert.equal(nativeCalls,beforeCalls+1);
    const pending=await req('GET',path);assert.equal(pending.statusCode,200,pending.body);assert.equal(pending.json().status,'NATIVE_EXECUTION_ACCEPTED');assert.deepEqual(pending.json().assessment_refs,[]);
    const saved=await admin.query("SELECT result FROM geox_manager_v1.field_native_assessment_p3p_v1 WHERE tenant_id=$1 AND review_id=$2 ORDER BY analysis_id",[t,review_id]);
-   assert.equal(saved.rowCount,2);assert.equal(saved.rows[0].result.details.execution_mode,'BOUNDED_ASYNC');assert.equal(saved.rows[1].result.event,'WRITE_INTENT');
+   assert.equal(saved.rowCount,3);assert.equal(saved.rows[0].result.details.execution_mode,'BOUNDED_ASYNC');assert.equal(saved.rows[1].result.event,'WRITE_INTENT');assert.equal(saved.rows[2].result.event,'WRITE_PREPARED');
    assert.equal(saved.rows[0].result.details.execution_owner_id,saved.rows[1].result.details.execution_owner_id);
    assert.ok(!JSON.stringify(saved.rows).includes('fixture-native'));
    const duplicate=await req('POST',path,asyncBody);assert.equal(duplicate.statusCode,200,duplicate.body);assert.equal(duplicate.json().attempt_id,pending.json().attempt_id);

@@ -21,7 +21,9 @@ export type AdrReviewBindingV1={
  request_sha256:string;principal:AdrPrincipalV1;authorization_ref:AdrRefV1;credential_ref:string;valid_until_ms:number;
 };
 export type AdrWriteInputV1={logical_id:string;version:string;resource:Resource;idempotency_key:string};
-export type AdrWriteReceiptV1={ref:AdrRefV1;resource:Resource;request_sha256:string;wire_body_sha256:string;response_sha256:string;idempotency_key:string;principal:AdrPrincipalV1;authorization_ref:AdrRefV1};
+export type AdrWriteReceiptV1={ref:AdrRefV1;resource:Resource;request_sha256:string;wire_body_sha256:string;response_sha256:string;idempotency_key:string;principal:AdrPrincipalV1;authorization_ref:AdrRefV1;native_readback_checkpoint_sha256?:string};
+export type AdrPreparedWriteV1={operation:AdrReviewOperationV1;path:string;request_sha256:string;idempotency_key:string;wire_body:string;wire_body_sha256:string;principal:AdrPrincipalV1;authorization_ref:AdrRefV1};
+export type AdrReadbackV1={request_sha256:string;wire_body_sha256:string;idempotency_key:string;response_text:string;checkpoint_sha256:string};
 export type AdrWriteRequirementsV1={target:{organization_id:string;tenant_id:string};same_runtime_authority?:{principal:AdrPrincipalV1;authorization_ref:AdrRefV1}};
 export class AdrReviewConsumerErrorV1 extends Error{
  constructor(public readonly code:string,public readonly httpStatus:number|null=null){super(code);}
@@ -47,6 +49,10 @@ export function createAdrReviewConsumerV1(config:{
  baseUrl:string;authority:ManagerAuthorizerV1;
  resolveBinding(input:{manager:ManagerAuthorityV1;operation:AdrReviewOperationV1;request_sha256:string;request:AdrWriteInputV1}):Promise<AdrReviewBindingV1|null>;
  getCredential(ref:string):Promise<string>;timeoutMs?:number;transport?:typeof fetch;
+ // Internal journal hook and narrowly scoped persisted native read-only port.
+ // No fallback POST, and absence from the native index does not prove no commit.
+ onPrepared?(prepared:AdrPreparedWriteV1):Promise<void>;
+ readCommittedA08?(prepared:AdrPreparedWriteV1):Promise<AdrReadbackV1|null>;
 }){
  const origin=new URL(config.baseUrl);
  if(origin.protocol!=='https:'||origin.username||origin.password||origin.pathname!=='/'||origin.search||origin.hash)fail('ADR_HTTPS_ORIGIN_REQUIRED');
@@ -87,24 +93,31 @@ export function createAdrReviewConsumerV1(config:{
    current();
    const body={logical_id:request.logical_id,version:request.version,principal:binding.principal,authorization_decision_ref:binding.authorization_ref,resource:request.resource};
    const wireBody=JSON.stringify(body),wire_body_sha256=sha256(wireBody);
-   let response:Response;
+   const prepared:AdrPreparedWriteV1={operation,path:endpoint,request_sha256,idempotency_key:request.idempotency_key,wire_body:wireBody,wire_body_sha256,principal:binding.principal,authorization_ref:binding.authorization_ref};
+   if(config.onPrepared){await config.onPrepared(structuredClone(prepared));current();}
+   let response:Response|undefined,recovered:AdrReadbackV1|null=null;
    try{
     response=await transport(new URL(endpoint,origin),{method:'POST',redirect:'error',signal:AbortSignal.timeout(timeout),headers:{Authorization:'Bearer '+token,'Content-Type':'application/json','Idempotency-Key':request.idempotency_key},body:wireBody});
-   }catch{fail('ADR_WRITE_OUTCOME_UNKNOWN');}
+   }catch{
+    if(operation==='createApplicabilityAssessment'&&config.onPrepared&&config.readCommittedA08){
+     try{recovered=await config.readCommittedA08(structuredClone(prepared));}catch{fail('ADR_WRITE_OUTCOME_UNKNOWN');}
+     if(!recovered||recovered.request_sha256!==request_sha256||recovered.wire_body_sha256!==wire_body_sha256||recovered.idempotency_key!==request.idempotency_key||typeof recovered.response_text!=='string'||!/^[a-f0-9]{64}$/.test(recovered.checkpoint_sha256))fail('ADR_WRITE_OUTCOME_UNKNOWN');
+    }else fail('ADR_WRITE_OUTCOME_UNKNOWN');
+   }
    // A failed response does not necessarily mean the remote write did not commit.
-   if(response.status!==201){
+   if(response&&response.status!==201){
     if([400,401,403,404,409,422].includes(response.status))fail('ADR_WRITE_REJECTED',response.status);
     fail('ADR_WRITE_OUTCOME_UNKNOWN',response.status);
    }
    try{
-    const raw=await response.text();
+    const raw=recovered?recovered.response_text:await response!.text();
     if(raw.length>2_000_000)fail('ADR_RESPONSE_TOO_LARGE');
     const value:unknown=JSON.parse(raw);
     if(!record(value)||!ref(value.ref,kind)||value.ref.logical_id!==request.logical_id||value.ref.version!==request.version||!record(value.resource)||value.resource.contract_version!==contract)fail('ADR_RESPONSE_CONTRACT_INVALID');
     // The write was authorized before transmission. A valid response is a historical
     // fact, not authority for another write or for customer display. Preserve it even
     // if the initiating grant expired in flight; the next write rechecks authority.
-    return {ref:value.ref,resource:value.resource as Resource,request_sha256,wire_body_sha256,response_sha256:sha256(raw),idempotency_key:request.idempotency_key,principal:binding.principal,authorization_ref:binding.authorization_ref};
+    return {ref:value.ref,resource:value.resource as Resource,request_sha256,wire_body_sha256,response_sha256:sha256(raw),idempotency_key:request.idempotency_key,principal:binding.principal,authorization_ref:binding.authorization_ref,...(recovered?{native_readback_checkpoint_sha256:recovered.checkpoint_sha256}:{})};
    }catch{fail('ADR_WRITE_OUTCOME_UNKNOWN',201);}
   }
  });

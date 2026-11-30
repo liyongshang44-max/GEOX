@@ -82,3 +82,12 @@ test('expiry in flight does not turn a mismatched 201 into an accepted fact',asy
  const c=createAdrReviewConsumerV1({baseUrl:'https://adr.invalid/',authority:guarded,resolveBinding:async x=>binding(manager,x.request_sha256),getCredential:async()=> 'fixture-adr',transport:async()=>{calls++;expired=true;return new Response(JSON.stringify({ref:{kind:'DecisionProblem',logical_id:'different-problem',version:'1',semantic_hash:'sha256:'+'c'.repeat(64)},resource:input.resource}),{status:201});}});
  await assert.rejects(c.write(manager,'createDecisionProblem',input),/ADR_WRITE_OUTCOME_UNKNOWN/);assert.equal(calls,1);
 });
+
+test('prepared wire persistence is mandatory before configured send; expiry during persistence denies transport',async()=>{
+ const {authority}=setup();const manager=await authority.authorize('fixture-manager','field-1','REQUEST_CROP_REVIEW');
+ for(const expiry of [false,true]){
+  let calls=0,expired=false,prepared=0;
+  const c=createAdrReviewConsumerV1({baseUrl:'https://adr.invalid/',authority:{...authority,assertCurrent(a,f,act){authority.assertCurrent(a,f,act);if(expired)throw Error('MANAGER_AUTHORITY_DENIED');}},resolveBinding:async x=>binding(manager,x.request_sha256),getCredential:async()=> 'fixture-adr',async onPrepared(p){prepared++;assert.equal(p.idempotency_key,input.idempotency_key);assert.ok(!p.wire_body.includes('fixture-adr'));if(expiry)expired=true;else throw Error('PERSIST_FAILED');},transport:async()=>{calls++;throw Error('must not send');}});
+  await assert.rejects(c.write(manager,'createDecisionProblem',input),expiry?/MANAGER_AUTHORITY_DENIED/:/PERSIST_FAILED/);assert.equal(prepared,1);assert.equal(calls,0);
+ }
+});

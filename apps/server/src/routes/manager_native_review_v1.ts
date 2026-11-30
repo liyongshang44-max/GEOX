@@ -5,12 +5,12 @@ import {randomUUID} from 'node:crypto';
 import type {FastifyInstance,FastifyRequest,FastifyReply} from 'fastify';
 import type {Pool,PoolClient} from 'pg';
 import {ManagerAuthorityErrorV1,type ManagerAuthorizerV1,type ManagerAuthorityV1} from '../auth/manager_authority_v1.js';
-import {digest} from '../domain/field/soil_csv_p2_v1.js';
+import {digest,sha256} from '../domain/field/soil_csv_p2_v1.js';
 import {createAdrReviewConsumerV1,AdrReviewConsumerErrorV1} from '../domain/agronomy/adr_review_consumer_v1.js';
 import {prepareNativeReviewPlanV1,preparePerCropNativeReviewPlansV1,executeNativeReviewPlanV1,executePerCropNativeReviewPlansV1,CROP_ESTABLISHMENT_PURPOSE_V1,CROP_ESTABLISHMENT_DECISION_V1,type NativeReviewPlanResolverV1,type NativeReviewEventTypeV1} from '../domain/agronomy/adr_native_review_workflow_v1.js';
 import {parseBoundedExecutionRequestV1,executionAuthorityIdentityV1,assertBoundedExecutionV1,guardedExecutionAuthorityV1,createBoundedExecutionConsumerV1} from '../domain/agronomy/adr_bounded_execution_v1.js';
 type Obj=Record<string,any>;
-export type ManagerNativeReviewConfigV1={resolvePlan:NativeReviewPlanResolverV1;consumer:Omit<Parameters<typeof createAdrReviewConsumerV1>[0],'authority'>;boundedAsyncMaxExecutionMs?:number};
+export type ManagerNativeReviewConfigV1={resolvePlan:NativeReviewPlanResolverV1;consumer:Omit<Parameters<typeof createAdrReviewConsumerV1>[0],'authority'|'onPrepared'>;boundedAsyncMaxExecutionMs?:number};
 const table='geox_manager_v1.field_native_assessment_p3p_v1',reviews='geox_manager_v1.field_crop_review_p3_v1';
 const where='tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id=$4';
 const id=(v:unknown):v is string=>typeof v==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(v);
@@ -52,7 +52,7 @@ export async function readManagerNativeReviewJournalV1(c:PoolClient,s:string[],r
  let prev:string|null=null;const list:Obj[]=[];
  for(const [i,row] of rows.entries()){
   const e=row.result;
-  requireThat(object(e)&&e.schema_version==='geox.native-assessment-attempt-event.v1'&&e.attempt_id===attempt&&e.review_id===review&&e.basis_sha256===basis_sha256&&e.actor_id===row.actor_id&&e.sequence===i&&row.analysis_id===managerNativeReviewEventIdV1(attempt,i)&&e.previous_sha256===prev&&digest(e)===row.result_sha256&&object(e.details)&&['STARTED','WRITE_INTENT','WRITE_RECEIPT','FINISHED'].includes(e.event)&&(!i?e.event==='STARTED':e.event!=='STARTED')&&!list.some(x=>x.event==='FINISHED'),'ADR_ASSESSMENT_JOURNAL_INTEGRITY');
+  requireThat(object(e)&&e.schema_version==='geox.native-assessment-attempt-event.v1'&&e.attempt_id===attempt&&e.review_id===review&&e.basis_sha256===basis_sha256&&e.actor_id===row.actor_id&&e.sequence===i&&row.analysis_id===managerNativeReviewEventIdV1(attempt,i)&&e.previous_sha256===prev&&digest(e)===row.result_sha256&&object(e.details)&&['STARTED','WRITE_INTENT','WRITE_PREPARED','WRITE_RECEIPT','FINISHED'].includes(e.event)&&(!i?e.event==='STARTED':e.event!=='STARTED')&&!list.some(x=>x.event==='FINISHED'),'ADR_ASSESSMENT_JOURNAL_INTEGRITY');
   if(i&&list[0].details.execution_mode==='BOUNDED_ASYNC')requireThat(e.details.execution_owner_id===list[0].details.execution_owner_id&&e.actor_id===list[0].actor_id,'ADR_ASSESSMENT_JOURNAL_OWNER');
   prev=row.result_sha256;list.push(e);
  }
@@ -141,9 +141,17 @@ export function registerManagerNativeReviewV1(app:FastifyInstance,pool:Pool,auth
       requireThat(j.events.length===sequence&&j.events[0]?.actor_id===a.actor_id&&j.events.at(-1)?.event!=='FINISHED','ADR_ASSESSMENT_JOURNAL_LEASE');
       if(execution){
        requireThat(j.events[0]?.details.execution_owner_id===execution.execution_owner_id&&j.events[0]?.details.execution_authority_sha256===execution.execution_authority_sha256,'ADR_ASSESSMENT_JOURNAL_OWNER');
-       if(event==='WRITE_INTENT')assertBoundedExecutionV1(execution.execution_deadline_ms,closing);
+       if(event==='WRITE_INTENT'||event==='WRITE_PREPARED')assertBoundedExecutionV1(execution.execution_deadline_ms,closing);
+       if(event==='WRITE_PREPARED'){
+        const prior=j.events.at(-1),prepared=details.prepared;
+        requireThat(prior?.event==='WRITE_INTENT'&&prior.details.operation===prepared?.operation&&prior.details.request_sha256===prepared.request_sha256&&prior.details.request?.idempotency_key===prepared.idempotency_key&&typeof prepared.wire_body==='string'&&sha256(prepared.wire_body)===prepared.wire_body_sha256,'ADR_ASSESSMENT_PREPARED_INTENT_MISMATCH');
+        const body=JSON.parse(prepared.wire_body),request=prior.details.request;
+        requireThat(body.logical_id===request.logical_id&&body.version===request.version&&digest(body.resource)===digest(request.resource)&&digest(body.principal)===digest(prepared.principal)&&digest(body.authorization_decision_ref)===digest(prepared.authorization_ref),'ADR_ASSESSMENT_PREPARED_WIRE_MISMATCH');
+        details={...details,operation:prepared.operation,...(prior.details.crop_code?{crop_code:prior.details.crop_code}:{})};
+       }
        if(event==='WRITE_RECEIPT'){
-        const prior=j.events.at(-1);
+        const prior=j.events.at(-2),prepared=j.events.at(-1);
+        requireThat(prepared?.event==='WRITE_PREPARED'&&prepared.details.operation===details.operation&&prepared.details.crop_code===details.crop_code&&prepared.details.prepared.wire_body_sha256===details.receipt?.wire_body_sha256&&digest(prepared.details.prepared.principal)===digest(details.receipt?.principal)&&digest(prepared.details.prepared.authorization_ref)===digest(details.receipt?.authorization_ref),'ADR_ASSESSMENT_RECEIPT_PREPARED_MISMATCH');
         requireThat(prior?.event==='WRITE_INTENT'&&prior.details.operation===details.operation&&prior.details.crop_code===details.crop_code&&prior.details.request_sha256===details.receipt?.request_sha256&&prior.details.request?.idempotency_key===details.receipt?.idempotency_key&&prior.details.request?.logical_id===details.receipt?.ref?.logical_id&&prior.details.request?.version===details.receipt?.ref?.version,'ADR_ASSESSMENT_RECEIPT_INTENT_MISMATCH');
        }
       }
@@ -152,7 +160,7 @@ export function registerManagerNativeReviewV1(app:FastifyInstance,pool:Pool,auth
     };
     if(execution){
      const deadline=execution.execution_deadline_ms;
-     const guarded=createAdrReviewConsumerV1({...config.consumer,authority:guardedExecutionAuthorityV1(authority,deadline,()=>closing)});
+     const guarded=createAdrReviewConsumerV1({...config.consumer,authority:guardedExecutionAuthorityV1(authority,deadline,()=>closing),onPrepared:prepared=>append('WRITE_PREPARED',{prepared})});
      const worker=createBoundedExecutionConsumerV1({authority,credential:token,original:a,deadline,closing:()=>closing,write:guarded.write});
      const run=async()=>{if(perCrop)await executePerCropNativeReviewPlansV1(a,plans,worker,append);else await executeNativeReviewPlanV1(a,plans[0],worker,append);};
      const job=run().catch(()=>{app.log.error('bounded native review interrupted; durable journal requires reconciliation');});
