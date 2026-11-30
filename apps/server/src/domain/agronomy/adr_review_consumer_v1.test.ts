@@ -64,3 +64,21 @@ test('unknown outcome is not retried or represented as a result',async()=>{
  }
  assert.throws(()=>createAdrReviewConsumerV1({baseUrl:'http://adr.invalid/',authority,resolveBinding:async()=>null,getCredential:async()=>''}),/ADR_HTTPS_ORIGIN_REQUIRED/);
 });
+
+test('authorized in-flight 201 survives grant expiry; next write denied before binding or transport',async()=>{
+ const {authority}=setup();const manager=await authority.authorize('fixture-manager','field-1','REQUEST_CROP_REVIEW');
+ let expired=false,bindings=0,calls=0;
+ const guarded={...authority,assertCurrent(a:ManagerAuthorityV1,f:string|null,act:typeof manager.action){authority.assertCurrent(a,f,act);if(expired)throw Error('MANAGER_AUTHORITY_DENIED');}};
+ const c=createAdrReviewConsumerV1({baseUrl:'https://adr.invalid/',authority:guarded,resolveBinding:async x=>{bindings++;return binding(manager,x.request_sha256);},getCredential:async()=> 'fixture-adr',transport:async()=>{calls++;expired=true;return new Response(JSON.stringify({ref:{kind:'DecisionProblem',logical_id:'problem-1',version:'1',semantic_hash:'sha256:'+'c'.repeat(64)},resource:input.resource}),{status:201});}});
+ const receipt=await c.write(manager,'createDecisionProblem',input);
+ assert.equal(receipt.ref.logical_id,'problem-1');assert.equal(receipt.authorization_ref.logical_id,'auth-1');
+ await assert.rejects(c.write(manager,'createDecisionProblem',input),/MANAGER_AUTHORITY_DENIED/);
+ assert.equal(bindings,1);assert.equal(calls,1);
+});
+test('expiry in flight does not turn a mismatched 201 into an accepted fact',async()=>{
+ const {authority}=setup();const manager=await authority.authorize('fixture-manager','field-1','REQUEST_CROP_REVIEW');
+ let expired=false,calls=0;
+ const guarded={...authority,assertCurrent(a:ManagerAuthorityV1,f:string|null,act:typeof manager.action){authority.assertCurrent(a,f,act);if(expired)throw Error('MANAGER_AUTHORITY_DENIED');}};
+ const c=createAdrReviewConsumerV1({baseUrl:'https://adr.invalid/',authority:guarded,resolveBinding:async x=>binding(manager,x.request_sha256),getCredential:async()=> 'fixture-adr',transport:async()=>{calls++;expired=true;return new Response(JSON.stringify({ref:{kind:'DecisionProblem',logical_id:'different-problem',version:'1',semantic_hash:'sha256:'+'c'.repeat(64)},resource:input.resource}),{status:201});}});
+ await assert.rejects(c.write(manager,'createDecisionProblem',input),/ADR_WRITE_OUTCOME_UNKNOWN/);assert.equal(calls,1);
+});

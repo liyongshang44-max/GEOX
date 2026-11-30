@@ -101,7 +101,9 @@ export function createAdrReviewConsumerV1(config:{
     if(raw.length>2_000_000)fail('ADR_RESPONSE_TOO_LARGE');
     const value:unknown=JSON.parse(raw);
     if(!record(value)||!ref(value.ref,kind)||value.ref.logical_id!==request.logical_id||value.ref.version!==request.version||!record(value.resource)||value.resource.contract_version!==contract)fail('ADR_RESPONSE_CONTRACT_INVALID');
-    current();
+    // The write was authorized before transmission. A valid response is a historical
+    // fact, not authority for another write or for customer display. Preserve it even
+    // if the initiating grant expired in flight; the next write rechecks authority.
     return {ref:value.ref,resource:value.resource as Resource,request_sha256,wire_body_sha256,response_sha256:sha256(raw),idempotency_key:request.idempotency_key,principal:binding.principal,authorization_ref:binding.authorization_ref};
    }catch{fail('ADR_WRITE_OUTCOME_UNKNOWN',201);}
   }
