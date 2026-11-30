@@ -1,4 +1,5 @@
 import CustomerNativeTwinPanelV1 from './CustomerNativeTwinPanelV1';
+import CustomerNativeScenarioPanelV1 from './CustomerNativeScenarioPanelV1';
 import type {CustomerNativeTwin} from '../../api/managerWorkspaceV1';
 import React from 'react';
 import ClimateContextPanelV1 from './ClimateContextPanelV1';
@@ -129,9 +130,11 @@ function Workspace({language,transport}:Props){
      {scientific.display_status==='DISPLAY_PERMISSION_NOT_ESTABLISHED'?<p>{tr('评价内容尚未获展示授权。','Assessment content display is not authorized.')}</p>:scientific.display_status==='NO_COMPLETED_ASSESSMENTS'?<p>{status(scientific.status)}</p>:scientific.display_status==='AUTHORIZED_RECORDED_RESULT'?scientific.assessments.map(a=><article key={a.assessment_ref.semantic_hash}>
       {a.crop_code&&<h4>{a.crop_code==='CORN'?tr('玉米','Maize'):tr('大豆','Soybean')}</h4>}{a.knowledge_ref&&<p>{tr('知识引用','Knowledge reference')}: {a.knowledge_ref.logical_id} · {a.knowledge_ref.version}</p>}<h4>{tr('科学适用性','Scientific applicability')}: {scientificLabel(a.transport_status)}</h4>
       <p>{tr('科学使用状态','Scientific use')}: {scientificLabel(a.scientific_use_status)} · {tr('运行用途','Runtime use')}: {scientificLabel(a.runtime_use)} · {tr('问题相关性','Relevance')}: {scientificLabel(a.decision_relevance)}</p>
-      <h5>{tr('条件匹配','Condition matching')}</h5><ul>{a.conditions.map((c,i)=><li key={c.semantic_id+':'+i}>{c.semantic_id}: {scientificLabel(c.status)}</li>)}</ul>
+      <h5>{tr('条件匹配','Condition matching')}</h5><ul>{a.conditions.map((c,i)=><li key={c.semantic_id+':'+i}>{c.semantic_id}: {scientificLabel(c.status)}{c.status==='MISMATCH'&&(c.semantic_id==='crop.code'?<> · {tr('跨作物知识不匹配（不代表田块种植条件不合格）','Cross-crop knowledge mismatch (not a finding of unsuitable field conditions)')}</>:<> · {tr('科学条件不匹配（见原生条件标识）','Scientific condition mismatch (see native condition identifier)')}</>)}</li>)}</ul>
+      {a.scientific_use_status==='PROHIBITED'&&<p>{tr('科学用途禁止（原生科学使用状态）','Scientific use prohibited (native scientific use status)')}</p>}
       <h5>{tr('缺失上下文','Missing context')}</h5>{a.missing_context_semantic_ids.length?<ul>{a.missing_context_semantic_ids.map(s=><li key={s}>{s}</li>)}</ul>:<p>{tr('此记录未列出缺失语义；不代表全部农业证据已齐备。','No missing semantics listed in this record; not proof that all agronomic evidence is complete.')}</p>}
-      <details><summary>{tr('校准要求、未支持条件与证据引用','Calibration, unsupported constraints and evidence refs')}</summary><p>{a.required_calibration_codes.join(', ')}</p><p>{a.unsupported_constraint_codes.join(', ')}</p><code>{a.assessment_ref.logical_id} · {a.assessment_ref.semantic_hash}</code></details>
+      <h5>{tr('当地校准要求（原生代码）','Local calibration requirements (native codes)')}</h5>{a.required_calibration_codes.length?<ul>{a.required_calibration_codes.map(c=><li key={c}>{c}</li>)}</ul>:<p>{tr('此记录未列出校准代码。','No calibration codes listed in this record.')}</p>}
+      <details><summary>{tr('未支持条件与证据引用','Unsupported constraints and evidence refs')}</summary><p>{a.unsupported_constraint_codes.join(', ')}</p><code>{a.assessment_ref.logical_id} · {a.assessment_ref.semantic_hash}</code></details>
      </article>):<p>{tr('结果状态待核对。','Result status requires verification.')}</p>}
     </section>}
     {button('查看补充资料历史','Read follow-up history',async()=>{const f=await api.followups(field,review);if(alive.current)setFollowups(f.followups);})}
@@ -146,7 +149,7 @@ function Workspace({language,transport}:Props){
    {observations&&observations.items.length>0&&<><p>{tr('当前已读记录','Records loaded')}: {observations.items.length}</p><div style={{overflowX:'auto'}}><table><thead><tr>{[tr('观测时间','Observed at'),tr('含水量（体积分数）','Water content (fraction)'),tr('深度 mm','Depth mm'),tr('数据集','Dataset'),tr('质量','Quality'),tr('来源记录','Source record')].map(s=><th key={s}>{s}</th>)}</tr></thead><tbody>{observations.items.map(o=><tr key={o.fact_id}><td>{o.time.observed_at}</td><td>{o.measurement.value}</td><td>{o.measurement.measurement_depth_mm}</td><td>{o.dataset_id}</td><td>{o.quality.status==='PASS'?tr('通过','Pass'):tr('受限','Limited')}</td><td>{o.source_record_id}</td></tr>)}</tbody></table></div></>}
    {observations?.next_cursor&&button('下一页','Next page',async()=>{const x=await api.observations(field,observations.next_cursor!);if(alive.current)setObservations(x);})}
    {button('读取原生72小时水分预测','Read native 72-hour water forecast',async()=>{setNativeTwin(null);const x=await api.customerNativeTwin(field);if(alive.current)setNativeTwin(x);},!field)}
-   {nativeTwin&&<CustomerNativeTwinPanelV1 language={language} result={nativeTwin}/>}
+   {nativeTwin&&<><CustomerNativeTwinPanelV1 language={language} result={nativeTwin}/><CustomerNativeScenarioPanelV1 key={field+':'+nativeTwin.native.state_record.object_hash+':'+nativeTwin.native.forecast_record.object_hash} language={language} result={nativeTwin} calculate={body=>api.customerNativeScenarios(field,body)}/></>}
    {button('读取历史72小时预测及情景','Read historical 72-hour forecasts and scenarios',async()=>{setForecast(null);setForecastRun('');const x=await api.historicalForecast(field);if(alive.current){setForecast(x);setForecastRun(x.runs[0]?.forecast_ref.object_id??'');}},!field)}
    {forecast&&<HistoricalForecastPanelV1 language={language} forecast={forecast} runId={forecastRun} onRunChange={setForecastRun}/>} 
   </ProductSectionCard>}

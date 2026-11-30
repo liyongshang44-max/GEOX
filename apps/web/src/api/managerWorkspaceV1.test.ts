@@ -42,6 +42,14 @@ test('customer native twin uses manager GET without caller scope',async()=>{
  await api.customerNativeTwin('field_1');assert.deepEqual(calls,['/api/v1/manager/fields/field_1/customer-native-twin']);
 });
 
+test('scenario calculation POST uses exact pair, no scope or write uncertainty',async()=>{
+ const body={exact_pair:{state_record_ref:'s',state_record_hash:'h',forecast_record_ref:'f',forecast_record_hash:'j'},alternatives:[]};let calls=0;
+ const api=managerApi(async(path,init)=>{calls++;assert.equal(path,'/api/v1/manager/fields/f1/customer-native-twin/scenarios');assert.equal(init.method,'POST');assert.deepEqual(JSON.parse(String(init.body)),body);throw Error('network');});
+ await assert.rejects(api.customerNativeScenarios('f1',body),(e:ManagerApiError)=>e.code==='TRANSPORT_UNAVAILABLE'&&!e.unknownWrite);assert.equal(calls,1);
+ const bad=managerApi(async()=>new Response(JSON.stringify({ok:true,action_authority:true,native:{}})));
+ await assert.rejects(bad.customerNativeScenarios('f1',body),(e:ManagerApiError)=>e.code==='NATIVE_SCENARIO_RESPONSE_MISMATCH');
+});
+
 test('explicit bounded async POST and status GET; no hidden retry or caller scope',async()=>{
  const calls:{path:string;init:RequestInit}[]=[];
  const api=managerApi(async(path,init)=>{calls.push({path,init});return new Response(JSON.stringify({ok:true,attempt_id:'native_fixture',status:'NATIVE_EXECUTION_ACCEPTED'}),{status:init.method==='POST'?202:200});});

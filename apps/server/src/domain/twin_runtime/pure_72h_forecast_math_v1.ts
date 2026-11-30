@@ -434,7 +434,7 @@ export function executePv03ResearchScenariosV1(input:{
   const initial=structuredClone(input.initial),issued=config.logical_time;
   if(initial.logical_time!==issued||semanticHashV1(initial.scope)!==semanticHashV1(config.scope))throw Error("PV03_INITIAL_SCOPE_OR_TIME_MISMATCH");
   validatePv03SourceV1(initial.source,issued,issued,config.data_mode);
-  validatePv03NumericTransformationV1(initial.source,initial.storage_mm,"mm");
+  validatePv03NumericTransformationV1(initial.source,initial.storage_mm,"mm",math_config.root_zone_depth_mm);
   if(initial.source.spatial_support.kind!=="ZONE"||initial.source.spatial_support.ref!==config.root_zone_support_ref||
     initial.source.vertical_support.kind!=="INTERVAL"||initial.source.vertical_support.top_mm!=="0.000000"||
     initial.source.vertical_support.bottom_mm!==math_config.root_zone_depth_mm)throw Error("PV03_INITIAL_ROOT_ZONE_SUPPORT_REQUIRED");
@@ -460,9 +460,24 @@ export function executePv03ResearchScenariosV1(input:{
     const kc=config.parameters.kc;
     if(kc.status!=="CANDIDATE"||p.kc!==kc.value||p.crop_stage_code!==config.crop_stage_code)throw Error("PV03_FORCING_CROP_MISMATCH");
   }
-  if(!Array.isArray(input.alternatives)||input.alternatives.length<2||input.alternatives.length>12)throw Error("PV03_SCENARIO_COUNT_INVALID");
+  const options=calculatePv03ScenarioOptionsV1(initial,math_config,forcing,issued,input.alternatives);
+  const result={schema_version:"mcft_pv03_research_scenario_set_v1" as const,test_only:true as const,production_eligible:false as const,formal_eligible:false as const,
+    action_authorized:false as const,config_hash,scientific_config:config,source_verification:"DECLARED_CANDIDATE_NOT_AUTHORITY_VERIFIED",
+    initial,forcing,forcing_hash:semanticHashV1(forcing),options,limitations:["NOT_FIELD_CALIBRATED","PARAMETER_UNCERTAINTY_NOT_PROPAGATED",
+      "MODEL_INTERVAL_CONDITIONAL_NOT_CALIBRATED","ASSUMED_EFFECTIVE_IRRIGATION_AT_INTERVAL_START","IRRIGATION_DELIVERY_UNCERTAINTY_NOT_MODELED",
+      "LEGACY_ET_STORAGE_LIMIT_ONLY","NO_WEATHER_ENSEMBLE","NO_POINT_TO_ROOT_ZONE_EQUIVALENCE","NO_RECOMMENDATION_OR_ACTION_AUTHORITY"]};
+  return {...result,scenario_set_hash:semanticHashV1(result)};
+}
+
+/** Same scenario trajectory core for research and exact persisted TEST_ONLY predictions. */
+function calculatePv03ScenarioOptionsV1(
+  initial:{storage_mm:string;storage_variance_mm2:string},
+  math_config:ReturnType<typeof validateCustomerScalarRuntimeConfigV1>["math_config"],
+  forcing:readonly CoreForcingPointV1[],issued:string,alternatives:readonly Pv03IrrigationScenarioV1[],
+){
+  if(!Array.isArray(alternatives)||alternatives.length<2||alternatives.length>12)throw Error("PV03_SCENARIO_COUNT_INVALID");
   const ids=new Set(["NO_IRRIGATION"]);
-  const scenarios=[{scenario_id:"NO_IRRIGATION",events:[]},...structuredClone(input.alternatives)];
+  const scenarios=[{scenario_id:"NO_IRRIGATION",events:[]},...structuredClone(alternatives)];
   const results=scenarios.map((scenario,index)=>{
     if(index&&(!/^[A-Za-z0-9_-]{1,80}$/.test(scenario.scenario_id)||ids.has(scenario.scenario_id)||!scenario.events.length||scenario.events.length>72))
       throw Error("PV03_SCENARIO_ID_OR_EVENTS_INVALID");
@@ -488,10 +503,30 @@ export function executePv03ResearchScenariosV1(input:{
       crop_et_mm:delta(p.actual_crop_et_mm,b.actual_crop_et_mm),drainage_mm:delta(p.drainage_mm,b.drainage_mm),runoff_mm:delta(p.surface_runoff_mm,b.surface_runoff_mm),
       overflow_mm:delta(p.saturation_overflow_mm,b.saturation_overflow_mm)};
   })}));
-  const result={schema_version:"mcft_pv03_research_scenario_set_v1" as const,test_only:true as const,production_eligible:false as const,formal_eligible:false as const,
-    action_authorized:false as const,config_hash,scientific_config:config,source_verification:"DECLARED_CANDIDATE_NOT_AUTHORITY_VERIFIED",
-    initial,forcing,forcing_hash:semanticHashV1(forcing),options,limitations:["NOT_FIELD_CALIBRATED","PARAMETER_UNCERTAINTY_NOT_PROPAGATED",
-      "MODEL_INTERVAL_CONDITIONAL_NOT_CALIBRATED","ASSUMED_EFFECTIVE_IRRIGATION_AT_INTERVAL_START","IRRIGATION_DELIVERY_UNCERTAINTY_NOT_MODELED",
-      "LEGACY_ET_STORAGE_LIMIT_ONLY","NO_WEATHER_ENSEMBLE","NO_POINT_TO_ROOT_ZONE_EQUIVALENCE","NO_RECOMMENDATION_OR_ACTION_AUTHORITY"]};
-  return {...result,scenario_set_hash:semanticHashV1(result)};
+  return options;
+}
+export function executePv03PersistedPredictionScenariosV1(input:{
+  customer_config:CustomerScalarRuntimeConfigV1;
+  state:CustomerScalarStateV1;
+  original_forecast:ReturnType<typeof executeCustomerPure72hForecastV1>;
+  alternatives:readonly Pv03IrrigationScenarioV1[];
+}){
+  const {config,config_hash,math_config}=validateCustomerScalarRuntimeConfigV1(input.customer_config);
+  const source=readCustomerScalarStateV1(input.state,config_hash);
+  const original=input.original_forecast;
+  if(original.config_hash!==config_hash||semanticHashV1(input.state.scope)!==semanticHashV1(config.scope))
+    throw Error("PV03_PERSISTED_CONFIG_MISMATCH");
+  // Use the stored forecast's forcing, not an alternate caller-supplied input.
+  const baseline=executeCustomerPure72hForecastV1({customer_config:config,source:input.state,forcing:original.forcing});
+  if(semanticHashV1(baseline)!==semanticHashV1(original))throw Error("PV03_PERSISTED_BASELINE_MISMATCH");
+  const options=calculatePv03ScenarioOptionsV1(source,math_config,baseline.forcing,baseline.issued_at,input.alternatives);
+  if(semanticHashV1(options[0].points)!==semanticHashV1(baseline.points)||
+     semanticHashV1(options[0].pointTraces)!==semanticHashV1(baseline.point_traces)||
+     options[0].trajectoryHash!==baseline.trajectory_hash)throw Error("PV03_SCENARIO_BASELINE_MISMATCH");
+  return {schema_version:"mcft_pv03_persisted_prediction_scenarios_v1" as const,
+    test_only:true as const,formal_eligible:false as const,production_eligible:false as const,action_authorized:false as const,
+    source_mode:"EXACT_PERSISTED_CONTROLLED_TEST_CONFIG" as const,scope:config.scope,config_hash,
+    source_state_ref:source.state_ref,original_forecast_hash:baseline.forecast_hash,issued_at:baseline.issued_at,
+    forcing:baseline.forcing,forcing_hash:baseline.forcing_hash,baseline_trajectory_hash:baseline.trajectory_hash,
+    options,limitations:baseline.limitations};
 }
