@@ -64,7 +64,9 @@ assert.equal(process.env.GITHUB_EVENT_NAME,'pull_request');
 assert.equal(process.versions.node.split('.')[0],'24');
 assert.ok(!process.env.ADR_PILOT_BOOTSTRAP_PACKAGE_B64&&!process.env.ADR_PILOT_TOKEN_BINDINGS_JSON&&!process.env.ADR_PILOT_STATE_PATH&&!process.env.ADR_PILOT_SNAPSHOT_DIR);
 const root=resolve(process.env.ADR_NATIVE_SOURCE??'');
-assert.equal(execFileSync('git',['-C',root,'rev-parse','HEAD'],{encoding:'utf8'}).trim(),'a7a058a6d4b6cce97727af3553cc21d9d79d572b');
+const dual=process.env.GEOX_T13_DUAL_CROP_JOINT==='1';
+if(dual)assert.ok(realManager&&realConfig&&process.env.GITHUB_REPOSITORY==='liyongshang44-max/farm-decision-workspace'&&process.env.P6_KNMI_HISTORY_SOURCE);
+assert.equal(execFileSync('git',['-C',root,'rev-parse','HEAD'],{encoding:'utf8'}).trim(),dual?'31863f887344d28a3f979f46d2820794f2c45555':'a7a058a6d4b6cce97727af3553cc21d9d79d572b');
 const imp=(p:string)=>import(pathToFileURL(join(root,p)).href);
 const {createDeploymentEnvironment,baseDeployment,publishAuthorizedDeployment,createRuntimeReadAuthorization}=await imp('acceptance/deployment/fixture.mjs');
 const {PERMISSIONS,publishRoleAssignment,publishBuiltinRoleAssignment,authorizeDecisionProblemCreation,recordAuthorizationDecision}=await imp('packages/authorization/src/index.mjs');
@@ -86,6 +88,7 @@ if(realConfig){
  const role=publishBuiltinRoleAssignment({ledger:env.ledger,logicalId:'role.geox-joint-real-service-runtime',version:'1',principal:realRuntime,role:'RUNTIME_SERVICE',scope:{organizationId:'org-a',tenantId:'tenant-a',programId:'pilot-a'},audit:audit(owner,'joint-real-service-runtime')});
  env.runtimePrincipal=realRuntime;env.runtimeRole=role;
 }
+const dualWorld=dual?(await imp('acceptance/t13-crop-establishment/fixture.mjs')).createDualCropTestWorld('joint',{environment:env,effectiveInterval:{start:'2026-08-16T00:00:00Z',end:'2030-01-01T00:00:00Z'},sitePredicate:{semanticId:'fixture.site.ph',operator:'EQUALS',value:'6.4',unit:'pH'}}):null;
 const decisionType='FIXTURE_NATIVE_MANAGER_REVIEW',use='CORN_IRRIGATION_APPLICABILITY',original=baseDeployment(env);
 const deployment=publishAuthorizedDeployment(env,{logicalId:'deployment.geox-joint-test-only',deployment:{...original,effectiveInterval:{start:'2026-08-16T00:00:00Z',end:'2030-01-01T00:00:00Z'},deploymentScope:{...original.deploymentScope,decisionTypes:[decisionType]}}});
 const actor={principalId:realConfig?.subjects.A01??'fixture-geox-joint-proxy',type:'SERVICE_ACCOUNT',organizationId:'org-a',tenantId:'tenant-a',programIds:['pilot-a']},runtimeActor=env.runtimePrincipal;
@@ -94,6 +97,7 @@ const target={organization_id:'org-a',tenant_id:'tenant-a',field_id:'field-1'};
 const scope={organizationId:'org-a',tenantId:'tenant-a',resourceType:'DECISION_PROBLEM'};
 const assignment=publishRoleAssignment({ledger:env.ledger,logicalId:'role.geox-joint-test-only.problem',version:'1',principal:actor,role:'TEST_ONLY_DECISION_PROBLEM_CREATOR',roleDefinitionVersion:'1',permissions:[PERMISSIONS.DECISION_PROBLEM_CREATE],scope,audit:audit(actor,'joint-problem-role')});
 const retrievalAuth=createRuntimeReadAuthorization(env,deployment.ref.logicalId,{deployment:deployment.semanticPayload}).recorded.ref;
+const dualAuth=dualWorld?createRuntimeReadAuthorization(env,dualWorld.deployment.ref.logicalId,{deployment:dualWorld.deployment.semanticPayload}).recorded.ref:null;
 const role=publishBuiltinRoleAssignment({ledger:env.ledger,logicalId:'role.geox-joint-test-only.inspect',version:'1',principal:runtimeActor,role:'AGRONOMY_REVIEWER',scope:{organizationId:'org-a',tenantId:'tenant-a'},audit:audit(actor,'joint-inspection-role')});
 const q=env.qualified,k=q.knowledge.ref;
 const inspection=createInspectionAuthorization({env},{knowledgeRef:k,principal:runtimeActor,roleAssignments:[role]});assert.equal(inspection.decision.allowed,true);
@@ -157,10 +161,15 @@ try{
   authorityConfig.adrNativeReview={
    async resolvePlan(request,a){
     assert.equal(a.field_id,f);assert.equal(a.tenant_id,t);assert.equal(a.project_id,p);assert.equal(a.group_id,g);
-    assert.deepEqual(request.basis.intent.crop_codes,['CORN','SOYBEAN']);assert.deepEqual(request.basis.documents,[]);
+    assert.deepEqual(request.basis.intent.crop_codes,['CORN','SOYBEAN']);if(!dual)assert.deepEqual(request.basis.documents,[]);
     const expected=await admin.query("SELECT polygon_geojson_json,updated_ts_ms FROM public.field_polygon_v1 WHERE tenant_id=$1 AND field_id=$2",[t,f]);
     assert.equal(expected.rowCount,1);assert.deepEqual(expected.rows[0].polygon_geojson_json,climateGeometry);
     assert.equal(request.basis.boundary_sha256,digest({geometry:climateGeometry,updated_ts_ms:String(expected.rows[0].updated_ts_ms)}));
+    if(dual){
+     assert.ok(dualWorld);
+     const datum_bindings=request.basis.documents.flatMap((d:any)=>d.candidates.map((row:any)=>({document_id:d.document_id,revision:d.revision,row_number:row.row_number,mapping_ref:'TEST_ONLY:site-ph',semantic_id:'fixture.site.ph',geometry_ref:'TEST_ONLY:sample-point',sample_day_start:row.sampled_on+'T00:00:00.000Z',sample_day_end:row.sampled_on+'T23:59:59.999Z'})));
+     return {basis_sha256:request.basis_sha256,target_binding_ref:'TEST_ONLY:PDOK-reference',decision_mapping_ref:'TEST_ONLY:crop-establishment',target_ref:target,deployment_ref:toWireRef(dualWorld.deployment.ref),runtime_profile_ref:toWireRef(dualWorld.profile.ref),knowledge_release_ref:toWireRef(dualWorld.release.ref),decision_type:'CROP_SELECTION',objective_code:'TEST_ONLY_CROP_ESTABLISHMENT',use_purpose:'CROP_ESTABLISHMENT_APPLICABILITY',use_class:'ADVISORY',decision_authority_mode:'RUNTIME_ONLY',decision_horizon:{duration:'P1Y'},decision_deadline:'2030-01-01T00:00:00Z',crop_action_bindings:request.basis.intent.crop_codes.map((crop_code:string)=>({crop_code,action_code:crop_code})),datum_bindings,knmi_station_history:climateHistory};
+    }
     return {basis_sha256:request.basis_sha256,target_binding_ref:'TEST_ONLY:PDOK-reference',decision_mapping_ref:'TEST_ONLY:climate-context-transport',target_ref:target,deployment_ref:toWireRef(deployment.ref),runtime_profile_ref:toWireRef(env.profile.ref),knowledge_release_ref:toWireRef(env.release.ref),decision_type:decisionType,objective_code:'FIXTURE_TRANSPORT_ONLY',use_purpose:use,use_class:'ADVISORY',decision_authority_mode:'RUNTIME_ONLY',decision_horizon:{duration:'P1Y'},decision_deadline:'2030-01-01T00:00:00Z',crop_action_bindings:request.basis.intent.crop_codes.map((crop_code:string)=>({crop_code,action_code:crop_code})),datum_bindings:[],knmi_station_history:climateHistory};
    },
    consumer:{...current.consumer,async resolveBinding({manager:a,operation,request_sha256,request}){
@@ -169,7 +178,7 @@ try{
     let auth;
     if(operation==='createDecisionProblem'){
      const d=authorizeDecisionProblemCreation({principal:actor,roleAssignments:[native.ledger.resolve(assignment.ref)],authorizationScope:{...scope,resourceId:request.logical_id}});assert.equal(d.allowed,true);auth=recordAuthorizationDecision({ledger:native.ledger,decision:d,audit:audit(actor,'climate-problem-'+request.logical_id)}).ref;
-    }else if(isRuntime)auth=retrievalAuth;
+    }else if(isRuntime)auth=dual?dualAuth:retrievalAuth;
     else{assert.ok(kinds[operation]);auth=writeAuthorization(native.ledger,request.logical_id,kinds[operation],actor).recorded.ref;}
     native.persist();
     return {request_sha256,authority_scope:{actor_id:a.actor_id,tenant_id:a.tenant_id,project_id:a.project_id,group_id:a.group_id,field_id:a.field_id,mapping_version:a.mapping_version,credential_ref:a.credential_ref},principal:wirePrincipal(isRuntime?runtimeActor:actor),authorization_ref:toWireRef(auth),credential_ref:isRuntime?'CLIMATE_RUNTIME':'CLIMATE_CONTEXT',valid_until_ms:a.valid_until_ms};
@@ -191,6 +200,18 @@ try{
   return grant;
  };
  authorityConfig.resolveAdrCustomerEvidence=admission.resolve;
+ if(dual)authorityConfig.resolveScientificResultDisplay=async(request,a)=>{
+  assert.ok(dualWorld&&realManager&&realConfig);
+  // Explicit TEST_ONLY grant for this fixture's exact isolated release members;
+  // never authorizes production or arbitrary licensed knowledge.
+  if(a.actor_id!==actorId||a.field_id!==f||request.scope.tenant_id!==t||request.scope.project_id!==p||request.scope.group_id!==g||request.assessment_refs.length!==6)return null;
+  const members=dualWorld.members.map((m:any)=>digest(m.knowledgeRef));
+  for(const ref of request.assessment_refs){
+   const record=native.ledger.resolve({kind:ref.kind,logicalId:ref.logical_id,version:ref.version,semanticHash:ref.semantic_hash});
+   if(!members.includes(digest(record.semanticPayload.knowledgeRef)))return null;
+  }
+  const now=Date.now();return {permission:'ADR_A08_BOUNDED_DISPLAY',request_sha256:request.request_sha256,approval_ref:'TEST_ONLY:T13_ISOLATED_DISPLAY',checked_at:new Date(now).toISOString(),valid_until:new Date(now+10000).toISOString()};
+ };
  const t14=process.env.GEOX_T14_IDENTITY_JOINT==='1'?await prepareT14RealIdentityJoint({app,pool:runtime,scope:{tenant_id:t,project_id:p,group_id:g,field_id:f},subject,actorId,mappingVersion,directory:dir,realManager,adrStatePath:join(dir,'state.json')}):null;
  if(t14){assert.ok(realManager&&realConfig&&climateHistory);assert.equal(process.env.GEOX_RESTART_ISOLATED_KEYCLOAK,'1');authorityConfig.customerNativeTwin=t14.composition;}
  managerAuthority=registerManagerPilotModuleV1(app,runtime,authorityConfig);await app.ready();if(realManager)await realManager.start(app);
@@ -201,7 +222,19 @@ try{
  const saved=await req('POST',base+'/'+f+'/crop-reviews',{review_id:'review-no-soil',crop_codes:['CORN','SOYBEAN'],target_start_date:'2027-04-01',target_end_date:'2027-10-01',documents:[]});assert.equal(saved.statusCode,200,saved.body);
  const basisRow=(await admin.query("SELECT basis,result FROM geox_manager_v1.field_crop_review_p3_v1 WHERE tenant_id=$1 AND review_id=$2",[t,'review-no-soil'])).rows[0];
  runAdmission={approval_ref:'TEST_ONLY:joint-run',valid_until_ms:Date.parse(ownerEnd),a01:wirePrincipal(actor),a07:wirePrincipal(runtimeActor),runtime_authorization_ref:toWireRef(retrievalAuth),mapping:{manager_scope:binding.manager_scope,review_id:binding.review_id,basis_sha256:basisRow.result.basis_sha256,intent:basisRow.basis.intent,target_binding_ref:'TEST_ONLY:joint-target',decision_mapping_ref:'TEST_ONLY:joint-decision',target_ref:target,deployment_ref:binding.deployment_ref,runtime_profile_ref:binding.runtime_profile_ref,knowledge_release_ref:binding.knowledge_release_ref,decision_type:decisionType,objective_code:'FIXTURE_TRANSPORT_ONLY',use_purpose:use,decision_horizon:{duration:'P1Y'},decision_deadline:new Date(Date.now()+86400000).toISOString(),crop_action_bindings:basisRow.basis.intent.crop_codes.map((crop_code:string)=>({crop_code,action_code:crop_code}))}};
- if(climateHistory){
+ if(dual){
+  for(const action of ['READ_SOIL_DOCUMENT','UPLOAD_SOIL_DOCUMENT','CONFIRM_SOIL_DOCUMENT'] as const)grants.add(action);
+  assert.ok(dualWorld&&realManager);
+  const result=await exerciseManagerBrowserRecovery(app,f,nativePath,{realGateway:realManager,dual:true});
+  assert.ok(result);
+  const read=await req('GET',nativePath);assert.equal(read.statusCode,200,read.body);assert.deepEqual(read.json(),result.baseline);
+  const before=writes.length;const repeat=await req('POST',nativePath,{});assert.equal(repeat.statusCode,200,repeat.body);assert.deepEqual(repeat.json(),result.baseline);assert.equal(writes.length,before);
+  wrongGroup=true;assert.equal((await req('GET',nativePath)).statusCode,404);wrongGroup=false;
+  const saved=await admin.query("SELECT result FROM geox_manager_v1.field_native_assessment_p3p_v1 WHERE tenant_id=$1 AND review_id=$2 ORDER BY analysis_id",[t,'review-no-soil']);
+  assert.equal(saved.rows.filter(x=>x.result.event==='FINISHED').length,1);
+  for(const crop of ['CORN','SOYBEAN'])assert.equal(saved.rows.filter(x=>x.result.event==='WRITE_RECEIPT'&&x.result.details.crop_code===crop&&x.result.details.operation==='createApplicabilityAssessment').length,3);
+  console.log(JSON.stringify({status:'PASS_T13_REAL_MANAGER_NATIVE_DUAL_CROP_TEST_ONLY',release:dualWorld.release.ref,profile:dualWorld.profile.ref,deployment:dualWorld.deployment.ref,baseline:result.baseline.crop_results,successor:result.successor.crop_results,journal_sha256:digest(saved.rows),action_authority:false}));
+ }else if(climateHistory){
   const climatePath=reviewPath+'/climate-context';
   const initial=await req('GET',climatePath);assert.equal(initial.statusCode,200);assert.equal(initial.json().status,'NOT_RECORDED');
   const result=await exerciseManagerBrowserRecovery(app,f,nativePath,{alreadySaved:true,realGateway:realManager,climate:true,twin:t14,...(realManager&&process.env.GEOX_RESTART_ISOLATED_KEYCLOAK==='1'?{async restartIdentity(){
