@@ -24,6 +24,8 @@ const GROUPS={
     "scripts/runtime_acceptance/ACCEPTANCE_MCFT_PV02_I1_NATIVE_MQTT.ts"
   ],
   "math": [
+    "apps/server/src/domain/twin_runtime/pv03_measured_layer_support_v1.ts",
+    "apps/server/test/pv03_measured_layer_support_v1.test.ts",
     ".github/workflows/mcft-pv02-i2-customer-scalar.yml",
     "apps/server/src/domain/soil_water/hourly_water_balance_v1.ts",
     "apps/server/src/domain/twin_runtime/customer_scalar_runtime_config_v1.ts",
@@ -49,6 +51,16 @@ const GROUPS={
     "apps/server/src/persistence/twin_runtime/postgres_customer_native_runtime_repository_v1.ts"
   ],
   "read_api": [
+    "apps/server/src/routes/manager_customer_native_twin_v1.ts",
+    "apps/server/test/manager_customer_native_twin_v1.test.ts",
+    "apps/web/src/api/managerWorkspaceV1.test.ts",
+    "apps/web/src/api/managerWorkspaceV1.ts",
+    "apps/web/src/features/manager/CustomerNativeScenarioBrowserV1.fixture.tsx",
+    "apps/web/src/features/manager/CustomerNativeScenarioPanelV1.test.tsx",
+    "apps/web/src/features/manager/CustomerNativeScenarioPanelV1.tsx",
+    "apps/web/src/features/manager/CustomerNativeTwinBrowserV1.fixture.tsx",
+    "apps/web/src/features/manager/ManagerWorkspaceV1.tsx",
+    "scripts/product/t14/native-joint.ts",
     "apps/server/src/repositories/field_twin_read_model/postgres_customer_native_runtime_read_repository_v1.ts",
     "apps/server/src/services/mcft_field_twin_read_api_v1.ts",
     "apps/server/src/routes/v1/mcft_field_twin_read_v1.ts",
@@ -56,6 +68,13 @@ const GROUPS={
   ]
 };
 const TEST_CONTROL_PATHS = new Set([
+  'apps/server/test/manager_customer_native_twin_v1.test.ts',
+  'apps/web/src/api/managerWorkspaceV1.test.ts',
+  'apps/web/src/features/manager/CustomerNativeScenarioBrowserV1.fixture.tsx',
+  'apps/web/src/features/manager/CustomerNativeScenarioPanelV1.test.tsx',
+  'apps/web/src/features/manager/CustomerNativeTwinBrowserV1.fixture.tsx',
+  'scripts/product/t14/native-joint.ts',
+  'apps/server/test/pv03_measured_layer_support_v1.test.ts',
   'scripts/runtime_acceptance/ACCEPTANCE_MCFT_PV02_I1_NATIVE_MQTT.ts',
   'scripts/runtime_acceptance/ACCEPTANCE_MCFT_PV02_I2_AB.ts',
   'scripts/runtime_acceptance/ACCEPTANCE_MCFT_PV02_I2E_NATIVE_COMPOSITION.ts',

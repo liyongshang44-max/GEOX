@@ -90,6 +90,45 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
   };
   await page.goto(origin+'/manager');
   await open();
+  if(joint?.dual){
+   const reviews=nativePath.replace(/\/[^/]+\/native-assessment$/,'');
+   const read=path=>page.evaluate(p=>fetch(p).then(async r=>({status:r.status,body:await r.json()})),path);
+   const select=id=>page.locator('article').filter({has:page.getByRole('heading',{name:id,exact:true})}).getByRole('button',{name:'查看评价进度'}).click();
+   const post=async(path,click)=>{const pending=page.waitForResponse(r=>r.url()===origin+path&&r.request().method()==='POST');await click();const r=await pending;assert.equal(r.status(),200,await r.text());return r.json();};
+   const assertResult=async(path)=>{
+    await page.getByRole('button',{name:'查看科学适用性及证据缺口'}).click();
+    const section=page.getByRole('region',{name:'科学评价'});
+    await section.getByRole('heading',{name:'玉米',exact:true}).first().waitFor();
+    await section.getByRole('heading',{name:'大豆',exact:true}).first().waitFor();
+    const x=await read(path.replace('/native-assessment','/scientific-result'));assert.equal(x.status,200);assert.equal(x.body.display_status,'AUTHORIZED_RECORDED_RESULT');assert.equal(x.body.assessments.length,6);
+    for(const crop of ['CORN','SOYBEAN']){const values=x.body.assessments.filter(a=>a.crop_code===crop);assert.equal(values.length,3);assert.ok(values.some(a=>a.transport_status==='DIRECTLY_APPLICABLE'));assert.ok(values.some(a=>a.transport_status==='CONFLICT'));}
+    return x.body;
+   };
+   await page.getByRole('button',{name:'读取历史问题'}).click();await selectReview();
+   const baseline=await post(nativePath,()=>page.getByRole('button',{name:'申请原生科学评价'}).click());assert.equal(baseline.status,'NATIVE_PER_CROP_EVALUATIONS_RECORDED');assert.equal(baseline.assessment_refs.length,6);
+   const evidence=async(path)=>{await page.getByRole('button',{name:'查看农业知识证据'}).click();const x=await read(path.replace('/native-assessment','/knowledge-evidence'));assert.equal(x.status,200);assert.equal(x.body.display_status,'AUTHORIZED_RECORDED_EVIDENCE');assert.equal(x.body.items.length,3);assert.equal(x.body.crop_retrievals.length,2);for(const item of x.body.items){assert.equal(item.publication.license,'CC-BY-4.0');assert.ok(item.rights_grant_refs.length);await page.getByRole('heading',{name:item.source_title,exact:true}).waitFor();}return x.body;};
+   const first=await assertResult(nativePath);await evidence(nativePath);assert.ok(first.assessments.some(a=>a.crop_code==='CORN'&&a.missing_context_semantic_ids.includes('fixture.site.ph')));
+   await page.getByRole('button',{name:'需要处理',exact:true}).click();await page.getByRole('button',{name:'读取资料',exact:true}).click();
+   await page.getByLabel('资料标识').fill('t13-supplement');await page.getByLabel('来源说明').fill('TEST_ONLY supplemental soil assertion');
+   const csv='sample_id,sampled_on,latitude_deg,longitude_deg,depth_top_cm,depth_bottom_cm,analyte,value,unit,method\ns1,2026-01-01,51.4962957,4.3779148,0,10,ph_water,6.4,pH,water_1_1\n';
+   await page.locator('input[type=file]').setInputFiles({name:'t13-soil.csv',mimeType:'text/csv',buffer:Buffer.from(csv)});
+   const soil='/api/v1/fields/'+field+'/soil-documents';await post(soil,()=>page.getByRole('button',{name:'上传原始资料'}).click());
+   const doc=page.locator('article').filter({has:page.getByRole('heading',{name:'t13-soil.csv · 版本 1',exact:true})});
+   await post(soil+'/t13-supplement/confirm',()=>doc.getByRole('button',{name:'确认报告记录（不是科学认证）'}).click());
+   await page.getByRole('button',{name:'农业问题',exact:true}).click();await page.getByRole('button',{name:'读取可用土检资料'}).click();await page.getByLabel('问题标识').fill('t13-successor');await page.getByLabel('目标开始日期').fill('2027-04-01');await page.getByLabel('目标结束日期').fill('2027-10-01');await page.getByRole('checkbox',{name:'t13-soil.csv / 1',exact:true}).check();
+   await post(reviews,()=>page.getByRole('button',{name:'保存问题',exact:true}).click());
+   await selectReview();await page.getByLabel('补充记录标识').fill('t13-followup');await page.locator('form').filter({has:page.getByRole('button',{name:'关联补充资料'})}).locator('select').selectOption('t13-successor');
+   const linked=await post(reviews+'/review-no-soil/followups',()=>page.getByRole('button',{name:'关联补充资料'}).click());assert.equal(linked.result.baseline_status,'NATIVE_PER_CROP_EVALUATIONS_RECORDED');
+   await select('t13-successor');const path=reviews+'/t13-successor/native-assessment';const successor=await post(path,()=>page.getByRole('button',{name:'申请原生科学评价'}).click());assert.equal(successor.status,'NATIVE_PER_CROP_EVALUATIONS_RECORDED');
+   const second=await assertResult(path);await evidence(path);assert.ok(second.assessments.filter(a=>a.crop_code==='CORN').every(a=>!a.missing_context_semantic_ids.includes('fixture.site.ph')));
+   assert.deepEqual((await read(nativePath)).body,baseline);
+   await page.getByRole('button',{name:'退出登录'}).click();await page.waitForURL(origin+'/auth/logged-out');await page.goto(origin+'/manager');assert.equal((await read(nativePath)).status,401);
+   await open();await page.getByRole('button',{name:'读取历史问题'}).click();await selectReview();assert.deepEqual((await read(nativePath)).body,baseline);assert.deepEqual((await read(path)).body,successor);
+   await evidence(nativePath);await joint.revoke();await page.getByRole('button',{name:'查看农业知识证据'}).click();await page.getByText('知识内容展示权限尚未建立或已失效，请重新读取。',{exact:true}).waitFor();const denied=await read(nativePath.replace('/native-assessment','/knowledge-evidence'));assert.equal(denied.body.display_status,'DISPLAY_PERMISSION_NOT_ESTABLISHED');assert.deepEqual(denied.body.items,[]);
+   console.log('PASS_T13_NATIVE_RIGHTS_DISPLAY_AND_REVOCATION_TEST_ONLY');
+   console.log('PASS_T13_REAL_BROWSER_SUPPLEMENT_SUCCESSOR_HISTORY_TEST_ONLY');
+   return {baseline,successor};
+  }
   if(followup){
    assert.equal(joint,undefined); // Independent isolated A08 wire fixture, never the A07-only lane.
    const reviews=nativePath.replace(/\/[^/]+\/native-assessment$/,'');

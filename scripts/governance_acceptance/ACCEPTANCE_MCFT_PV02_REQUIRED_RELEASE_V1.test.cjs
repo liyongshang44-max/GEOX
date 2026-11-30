@@ -235,9 +235,20 @@ const product3795=[
     "status": "added"
   }
 ];
-test('scope: actual #3795 product and climate workflow remain on existing lane',async()=>{
- assert.equal(plan(product3795),null);
- assert.equal((await enforcePv02(fixture({files:product3795}))).disposition,'NOT_PV02_EXISTING_LANE');
+test('scope: previously merged #3795 is historical; a future mixed diff touching the newly classified shared manager files must split workflow and product changes',()=>{
+ // #3795 was accepted under its historical base; this is a forward-looking test of the new mapping, not requalification.
+ assert.throws(()=>plan(product3795),/PV02_MIXED_CONTROL_DIFF/);
+ const ordinary=product3795.filter(f=>!['apps/web/src/api/managerWorkspaceV1.ts','apps/web/src/features/manager/ManagerWorkspaceV1.tsx'].includes(f.filename));
+ assert.equal(plan(ordinary),null);
+});
+test('PV03 manager and layer paths retain their existing native gates and test-change review',()=>{
+ for(const filename of ['apps/server/src/routes/manager_customer_native_twin_v1.ts','apps/web/src/api/managerWorkspaceV1.ts','apps/web/src/features/manager/CustomerNativeScenarioPanelV1.tsx','apps/web/src/features/manager/ManagerWorkspaceV1.tsx']){
+   const p=plan([{filename,status:'modified'}]);assert.equal(p.mode,'product-shared-regression');for(const job of [PHASES.ingress,PHASES.math,PHASES.runtime])assert(p.required.includes(job),filename);
+ }
+ for(const filename of ['apps/server/test/manager_customer_native_twin_v1.test.ts','apps/web/src/api/managerWorkspaceV1.test.ts','apps/web/src/features/manager/CustomerNativeScenarioBrowserV1.fixture.tsx','apps/web/src/features/manager/CustomerNativeScenarioPanelV1.test.tsx','apps/web/src/features/manager/CustomerNativeTwinBrowserV1.fixture.tsx','scripts/product/t14/native-joint.ts']){
+   const p=plan([{filename,status:'modified'}]);assert.equal(p.requireOwnerAuthorization,true,filename);assert(p.required.includes(PHASES.runtime));assert.throws(()=>plan([{filename,status:'removed'}]),/PV02_TEST_CONTROL_DIFF_UNSUPPORTED/);
+ }
+ const science=plan([{filename:'apps/server/test/pv03_measured_layer_support_v1.test.ts',status:'added'}]);assert.equal(science.requireOwnerAuthorization,true);assert(science.required.includes(PHASES.math));
 });
 test('scope: unrelated workflow-only changes remain on existing lane',()=>{
  assert.equal(plan([{filename:'.github/workflows/product-e2e02-climate-source.yml',status:'modified'}]),null);
