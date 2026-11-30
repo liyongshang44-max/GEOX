@@ -2,7 +2,7 @@ import {createHash} from 'node:crypto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {validateEvidencePublicationV1} from '../../product_projection/customer/manager_adr_evidence_v1.js';
-import type {ManagerAuthorityV1,ManagerAuthorizerV1} from '../../auth/manager_authority_v1.js';
+import {ManagerAuthorityErrorV1,type ManagerAuthorityV1,type ManagerAuthorizerV1} from '../../auth/manager_authority_v1.js';
 import {createAdrReviewConsumerV1,type AdrRefV1,type AdrReviewBindingV1} from './adr_review_consumer_v1.js';
 import {prepareNativeReviewPlanV1,preparePerCropNativeReviewPlansV1,executeNativeReviewPlanV1,executePerCropNativeReviewPlansV1,type NativeReviewPlanRequestV1} from './adr_native_review_workflow_v1.js';
 const R=(kind:string,id:string):AdrRefV1=>({kind,logical_id:id,version:'1',semantic_hash:'sha256:'+'a'.repeat(64)});
@@ -16,10 +16,11 @@ test('source coverage and exact day support; no promotion of manager assertion',
  assert.throws(()=>prepareNativeReviewPlanV1(request,{...raw,basis_sha256:'other'}),/ADR_FORMAL_PLAN_BASIS_MISMATCH/);
  assert.throws(()=>prepareNativeReviewPlanV1(request,null),/ADR_FORMAL_PLAN_REQUIRED/);
 });
-function setup(mode:'success'|'unknown'|'wrong-authority'|'miss'|'wrong-manifest'|'wrong-profile'|'wrong-query'|'wrong-class'|'wrong-problem'|'missing-auth',noSoil=false){
+function setup(mode:'success'|'unknown'|'wrong-authority'|'miss'|'wrong-manifest'|'wrong-profile'|'wrong-query'|'wrong-class'|'wrong-problem'|'missing-auth',noSoil=false,expireAfterFirstAssessment=false){
  const plan=prepareNativeReviewPlanV1(noSoil?{...request,basis:{...request.basis,documents:[]}}:request,noSoil?{...raw,datum_bindings:[]}:raw);
  const manager:ManagerAuthorityV1={actor_id:'manager',tenant_id:'t',project_id:'p',group_id:'g',field_id:'f',action:'REQUEST_CROP_REVIEW',credential_ref:'e'.repeat(64),grant_source_ref:{issuer:'fixture',id:'grant',version:'1'},mapping_version:'1',valid_until_ms:Date.now()+40000};
- const authority:ManagerAuthorizerV1={async authorize(){return manager;},assertCurrent(a,f,act){assert.equal(a,manager);assert.equal(f,'f');assert.equal(act,'REQUEST_CROP_REVIEW');}};
+ let expired=false;
+ const authority:ManagerAuthorizerV1={async authorize(){return manager;},assertCurrent(a,f,act){assert.equal(a,manager);assert.equal(f,'f');assert.equal(act,'REQUEST_CROP_REVIEW');if(expired)throw new ManagerAuthorityErrorV1(403,'MANAGER_AUTHORITY_DENIED');}};
  let calls=0,credentials=0;const candidate=R('QualifiedKnowledge','knowledge');
  const c=createAdrReviewConsumerV1({baseUrl:'https://adr.invalid/',authority,async resolveBinding(x){
   if(mode==='missing-auth')return null;
@@ -30,8 +31,8 @@ function setup(mode:'success'|'unknown'|'wrong-authority'|'miss'|'wrong-manifest
   if(path==='/v1/decision-problems'){kind='DecisionProblem';if(mode==='wrong-problem')res.use_purpose='wrong';}
   else if(path==='/v1/context-data')kind='ContextDatum';
   else if(path==='/v1/context-manifests'){kind='ContextManifest';const d=res.decision_problem_ref;res.decision_problem_ref={kind:d.kind,logicalId:d.logical_id,version:d.version,semanticHash:d.semantic_hash};res.target_ref=plan.target;res.datum_refs=res.datum_refs.map((d:AdrRefV1)=>({datum_id:d.logical_id,semantic_hash:d.semantic_hash}));res.resolved_reference_receipts=[];if(mode==='wrong-manifest')res.evidence_cutoff='wrong';}
-  else if(path==='/v1/knowledge-retrieval-results'){kind='KnowledgeRetrievalResult';res.knowledge_release_ref=plan.knowledge_release_ref;res.runtime_profile_ref=mode==='wrong-profile'?R('RuntimeProfile','wrong'):plan.runtime_profile_ref;res.authority_class=mode==='wrong-class'?'SCIENTIFIC':'RETRIEVAL_EVIDENCE_NON_SCIENTIFIC';const p=plan.problem.resource;res.query_semantics={decision_type:p.decision_type,use_purpose:mode==='wrong-query'?'wrong':p.use_purpose,use_class:p.use_class,decision_authority_mode:p.decision_authority_mode,objective_code:(p.objective as any).code};res.candidate_refs=mode==='miss'?[]:[candidate];res.miss_diagnostics=mode==='miss'?[{code:'NO_RELEASE_MEMBERS_OF_CONFIGURED_KIND',scope:'RETRIEVAL_ONLY_NON_SCIENTIFIC'}]:[];}
-  else {kind='ApplicabilityAssessment';if(mode==='unknown')throw Error('network');res.decision_problem_ref=R('DecisionProblem',plan.problem.logical_id);res.authority_class='SOURCE_TARGET_TRANSPORT_AUTHORITY';res.transport_status='UNRESOLVED';res.scientific_use_status='UNQUALIFIED';}
+  else if(path==='/v1/knowledge-retrieval-results'){kind='KnowledgeRetrievalResult';res.knowledge_release_ref=plan.knowledge_release_ref;res.runtime_profile_ref=mode==='wrong-profile'?R('RuntimeProfile','wrong'):plan.runtime_profile_ref;res.authority_class=mode==='wrong-class'?'SCIENTIFIC':'RETRIEVAL_EVIDENCE_NON_SCIENTIFIC';const p=plan.problem.resource;res.query_semantics={decision_type:p.decision_type,use_purpose:mode==='wrong-query'?'wrong':p.use_purpose,use_class:p.use_class,decision_authority_mode:p.decision_authority_mode,objective_code:(p.objective as any).code};res.candidate_refs=mode==='miss'?[]:expireAfterFirstAssessment?[candidate,R('QualifiedKnowledge','knowledge-2')]:[candidate];res.miss_diagnostics=mode==='miss'?[{code:'NO_RELEASE_MEMBERS_OF_CONFIGURED_KIND',scope:'RETRIEVAL_ONLY_NON_SCIENTIFIC'}]:[];}
+  else {kind='ApplicabilityAssessment';if(mode==='unknown')throw Error('network');res.decision_problem_ref=R('DecisionProblem',plan.problem.logical_id);res.authority_class='SOURCE_TARGET_TRANSPORT_AUTHORITY';res.transport_status='UNRESOLVED';res.scientific_use_status='UNQUALIFIED';if(expireAfterFirstAssessment)expired=true;}
   return new Response(JSON.stringify({ref:R(kind,b.logical_id),resource:res}),{status:201});
  }});
  return {manager,plan,c,calls:()=>calls,credentials:()=>credentials};
@@ -118,4 +119,23 @@ test('T13 outer journal stops after ambiguous first crop; exactly one terminal, 
  assert.equal(events.at(-1)?.details.status,'OUTCOME_RECONCILIATION_REQUIRED');
  assert.equal(events.at(-1)?.details.crop_results.length,1);
  assert.equal(events[0].details.crop_code,'CORN');assert.equal(x.calls(),0);
+});
+
+test('A08 201 in flight survives manager expiry in workflow; next A08 is not transmitted',async()=>{
+ const x=setup('success',false,true),events:{event:string;details:Record<string,any>}[]=[];
+ await executeNativeReviewPlanV1(x.manager,x.plan,x.c,async(event,details)=>{events.push({event,details});});
+ const receipts=events.filter(e=>e.event==='WRITE_RECEIPT'&&e.details.operation==='createApplicabilityAssessment');
+ const intents=events.filter(e=>e.event==='WRITE_INTENT'&&e.details.operation==='createApplicabilityAssessment');
+ assert.equal(x.calls(),5);
+ assert.equal(x.credentials(),5);
+ assert.equal(intents.length,2);
+ assert.equal(receipts.length,1);
+ assert.equal(receipts[0].details.receipt.ref.logical_id,intents[0].details.request.logical_id);
+ assert.equal(receipts[0].details.receipt.request_sha256,intents[0].details.request_sha256);
+ assert.equal(receipts[0].details.receipt.idempotency_key,intents[0].details.request.idempotency_key);
+ assert.notEqual(intents[0].details.request.logical_id,intents[1].details.request.logical_id);
+ assert.equal(events.filter(e=>e.event==='FINISHED').length,1);
+ assert.equal(events.at(-1)?.details.status,'OUTCOME_RECONCILIATION_REQUIRED');
+ assert.deepEqual(events.at(-1)?.details.assessment_refs,[receipts[0].details.receipt.ref]);
+ assert.equal(events.at(-1)?.details.action_authority,false);
 });
