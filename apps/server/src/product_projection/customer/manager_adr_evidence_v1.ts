@@ -36,7 +36,7 @@ export function createCustomerEvidenceHttpResolverV1(config:{baseUrl:string;reso
   const raw=await response.text();need(raw.length<=500000);return current()?JSON.parse(raw):null;
  };
 }
-export async function buildManagerAdrEvidenceV1(j:{attempt:string;events:Obj[];prev:string|null},review_id:string,basis_sha256:string,question_crops:string[],a:ManagerAuthorityV1,resolve?:CustomerEvidenceResolverV1,clock=Date.now){
+async function buildSingleManagerAdrEvidenceV1(j:{attempt:string;events:Obj[];prev:string|null},review_id:string,basis_sha256:string,question_crops:string[],a:ManagerAuthorityV1,resolve?:CustomerEvidenceResolverV1,clock=Date.now){
  const base={schema_version:'geox.manager-adr-evidence.v1',review_id,basis_sha256,attempt_id:j.attempt,authority_class:'RETRIEVAL_EVIDENCE_NON_SCIENTIFIC',action_authority:false as const,applicability_authority:false as const};
  const unavailable=(status:string)=>({...base,display_status:status,items:[],coverage_crops:[],missing_crops:[],question_crops});
  const last=j.events.at(-1),terminal=last?.event==='FINISHED'?last.details:null;
@@ -63,4 +63,33 @@ export async function buildManagerAdrEvidenceV1(j:{attempt:string;events:Obj[];p
  need(new Set(items.map(i=>digest(i.knowledge_ref))).size===req.candidate_refs.length);
  const coverage_crops=[...new Set(items.map(i=>i.crop_code))].sort();need(same(raw.coverage_crops,coverage_crops));
  return {...base,display_status:'AUTHORIZED_RECORDED_EVIDENCE',approval_ref:raw.approval_ref,valid_until:new Date(Math.min(until,a.valid_until_ms)).toISOString(),retrieval_ref:req.retrieval_ref,knowledge_release_ref:req.knowledge_release_ref,items,question_crops,coverage_crops,missing_crops:question_crops.filter(c=>!coverage_crops.includes(c))};
+}
+
+ // Preserve the existing exact-retrieval rights checks for each child.
+export async function buildManagerAdrEvidenceV1(j:{attempt:string;events:Obj[];prev:string|null},review_id:string,basis_sha256:string,question_crops:string[],a:ManagerAuthorityV1,resolve?:CustomerEvidenceResolverV1,clock=Date.now):Promise<any>{
+ const last=j.events.at(-1),terminal=last?.event==='FINISHED'?last.details:null;
+ if(terminal?.status!=='NATIVE_PER_CROP_EVALUATIONS_RECORDED')return buildSingleManagerAdrEvidenceV1(j,review_id,basis_sha256,question_crops,a,resolve,clock);
+ const base={schema_version:'geox.manager-adr-evidence.v1',review_id,basis_sha256,attempt_id:j.attempt,authority_class:'RETRIEVAL_EVIDENCE_NON_SCIENTIFIC',action_authority:false,applicability_authority:false,question_crops};
+ const unavailable=()=>({...base,display_status:'DISPLAY_PERMISSION_NOT_ESTABLISHED',items:[],coverage_crops:[],missing_crops:[],crop_retrievals:[]});
+ if(!resolve)return unavailable();
+ const plans=j.events[0]?.details?.plans,results=terminal.crop_results;
+ need(hex(j.prev)&&Array.isArray(plans)&&plans.length===2&&digest(plans)===j.events[0].details.plans_sha256&&Array.isArray(results)&&results.length===2&&terminal.action_authority===false);
+ const groups=[];
+ for(const [i,crop] of ['CORN','SOYBEAN'].entries()){
+  const result=results[i],plan=plans[i];
+  need(plan.crop_code===crop&&plan.basis_sha256===basis_sha256&&result.crop_code===crop&&result.action_authority===false);
+  if(result.status!=='NATIVE_ASSESSMENTS_RECORDED')return unavailable();
+  const events=j.events.filter(e=>e.event==='WRITE_RECEIPT'&&e.details.crop_code===crop);
+  const retrieval=events.find(e=>e.details.operation==='executeKnowledgeRetrieval')?.details.receipt;
+  const problem=events.find(e=>e.details.operation==='createDecisionProblem')?.details.receipt;
+  need(retrieval&&problem&&same(retrieval.ref,result.retrieval_ref)&&problem.ref.logical_id===plan.problem.logical_id&&same(retrieval.resource.knowledge_release_ref,plan.knowledge_release_ref));
+  const child=await buildSingleManagerAdrEvidenceV1({attempt:j.attempt,prev:j.prev,events:[...events,{event:'FINISHED',details:result}]},review_id,basis_sha256,question_crops,a,resolve,clock);
+  if(child.display_status!=='AUTHORIZED_RECORDED_EVIDENCE')return unavailable();
+  groups.push({crop_code:crop,...child});
+ }
+ const first=groups[0],second=groups[1];
+ need(same(first.knowledge_release_ref,second.knowledge_release_ref)&&same(first.items.map((x:any)=>x.knowledge_ref),second.items.map((x:any)=>x.knowledge_ref)));
+ const now=clock(),until=Math.min(...groups.map(x=>Date.parse(x.valid_until??'')));
+ if(!Number.isFinite(until)||until<=now||a.valid_until_ms<=now||groups.some(x=>x.items.some((i:any)=>now-Date.parse(i.rights_checked_at)>60000)))return unavailable();
+ return {...base,display_status:'AUTHORIZED_RECORDED_EVIDENCE',items:first.items,coverage_crops:first.coverage_crops,missing_crops:first.missing_crops,knowledge_release_ref:first.knowledge_release_ref,valid_until:new Date(until).toISOString(),crop_retrievals:groups.map(x=>({crop_code:x.crop_code,retrieval_ref:x.retrieval_ref,approval_ref:x.approval_ref,knowledge_refs:x.items.map((i:any)=>i.knowledge_ref)}))};
 }
