@@ -56,3 +56,34 @@ jobs:
           name: pv03-bushland-source-inspection
           path: bushland/
           if-no-files-found: error
+  native-site-prior-and-clock-audit:
+    needs: acquire-and-inspect
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: pv03-bushland-source-inspection
+          path: bushland
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+      - run: pnpm install --no-frozen-lockfile
+      - run: python3 -m pip install openpyxl
+      - run: node --import tsx --test apps/server/test/pv03_measured_layer_support_v1.test.ts
+      - run: python3 scripts/runtime_acceptance/PREPARE_MCFT_PV03_BUSHLAND2018_SUPPORT.py
+      - run: pnpm exec tsx scripts/runtime_acceptance/RUN_MCFT_PV03_BUSHLAND2018_SUPPORT.ts
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pv03-bushland-native-site-prior
+          path: acceptance-output/PV03_BUSHLAND2018_SUPPORT_*.json
+          if-no-files-found: error
