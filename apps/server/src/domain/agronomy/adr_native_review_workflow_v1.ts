@@ -258,3 +258,25 @@ export async function executeNativeReviewPlanV1(manager:ManagerAuthorityV1,plan:
   await append('FINISHED',{status:invoked?'OUTCOME_RECONCILIATION_REQUIRED':'HOLD_BEFORE_INVOCATION',error_code:code,assessment_refs:assessments,action_authority:false});
  }
 }
+
+// One outer journal reservation, one terminal event. Each child uses the
+// existing receipt verifier; a failed/ambiguous child stops further writes.
+export async function executePerCropNativeReviewPlansV1(manager:ManagerAuthorityV1,plans:NativeReviewPlanV1[],consumer:NativeReviewConsumerV1,append:NativeReviewAppendV1){
+ insist(plans.length===2&&plans[0].crop_code==='CORN'&&plans[1].crop_code==='SOYBEAN'&&plans[0].basis_sha256===plans[1].basis_sha256,'ADR_DUAL_CROP_PLAN_INVALID');
+ const crop_results:Obj[]=[];
+ for(const plan of plans){
+  let terminal:Obj|undefined;
+  await executeNativeReviewPlanV1(manager,plan,consumer,async(event,details)=>{
+   if(event==='FINISHED'){terminal=details;return;}
+   await append(event,{...details,crop_code:plan.crop_code});
+  });
+  insist(terminal,'ADR_CROP_TERMINAL_REQUIRED');
+  const result:Obj={...terminal,crop_code:plan.crop_code};
+  crop_results.push(result);
+  if(!['NATIVE_ASSESSMENTS_RECORDED','NO_RETRIEVED_KNOWLEDGE'].includes(result.status))break;
+ }
+ const complete=crop_results.length===2&&crop_results.every(x=>['NATIVE_ASSESSMENTS_RECORDED','NO_RETRIEVED_KNOWLEDGE'].includes(x.status));
+ // Distinct terminal status prevents legacy single-retrieval display resolvers
+ // from interpreting a two-problem journal as a single authorized result.
+ await append('FINISHED',{status:complete?'NATIVE_PER_CROP_EVALUATIONS_RECORDED':'OUTCOME_RECONCILIATION_REQUIRED',crop_results,assessment_refs:crop_results.flatMap(x=>x.assessment_refs??[]),action_authority:false});
+}
