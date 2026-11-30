@@ -126,7 +126,7 @@ try{
  process.env.ADR_PILOT_BOOTSTRAP_PACKAGE_B64=Buffer.from(JSON.stringify({checkpoint:initialCheckpoint,metadata:{mode:realConfig?'TEST_ONLY_GEOX_RUNTIME_INTEGRATION':'TEST_ONLY_GEOX_JOINT_BROWSER',idempotency:{},workbenchAccess:{}}})).toString('base64');
  const native=await initializePilotRuntime({statePath:join(dir,'state.json'),snapshotDir:join(dir,'snapshots'),allowSyntheticBootstrap:false});
  delete process.env.ADR_PILOT_BOOTSTRAP_PACKAGE_B64;assert.equal(native.ready,true);
- if(realConfig||!climateHistory)privateCredentials=realConfig?await createIsolatedKeycloakCredentialBinding({runtime:native,subjects:realConfig.subjects,clientSecrets:realConfig.secrets,ca:await readFile(realConfig.ca),isCurrent:async()=>true,validUntilMs:Date.now()+480000,contextIntegration:!!climateHistory}):createIsolatedPrivateCredentialBinding({runtime:native,a01:actor,a07:runtimeActor,validUntilMs:Date.now()+600000});
+ if(realConfig||!climateHistory)privateCredentials=realConfig?await createIsolatedKeycloakCredentialBinding({runtime:native,subjects:realConfig.subjects,clientSecrets:realConfig.secrets,ca:await readFile(realConfig.ca),isCurrent:async()=>true,validUntilMs:Date.now()+480000,contextIntegration:!!climateHistory,evidenceIntegration:dual}):createIsolatedPrivateCredentialBinding({runtime:native,a01:actor,a07:runtimeActor,validUntilMs:Date.now()+600000});
  const climateTokens=new Map<string,string>();
  if(climateHistory&&!realConfig){
   for(const [key,principal,operations] of [['CLIMATE_CONTEXT',actor,['createDecisionProblem','createContextDatum','createAuthorizedContextReference','resolveContextReference','createContextManifest']],['CLIMATE_RUNTIME',runtimeActor,['executeKnowledgeRetrieval','createApplicabilityAssessment']]] as const){
@@ -143,6 +143,13 @@ try{
   assert.ok(await privateCredentials.getCredential('A07'));
  }
  assert.equal((await (await fetch(origin+'/ready')).json()).bootstrapMode,realConfig?'TEST_ONLY_GEOX_RUNTIME_INTEGRATION':'TEST_ONLY_GEOX_JOINT_BROWSER');
+ if(dual){
+  // Prove exact operation admission using malformed input, never a successful display grant.
+  const probe=async(ref:'A01'|'A07')=>{const r=await fetch(origin+'/v1/customer-evidence/resolve',{method:'POST',headers:{authorization:'Bearer '+await privateCredentials!.getCredential(ref),'content-type':'application/json'},body:'{}'});return {status:r.status,code:(await r.json()).code};};
+  assert.deepEqual(await probe('A01'),{status:404,code:'HTTP_OPERATION_NOT_ALLOWED'});
+  assert.deepEqual(await probe('A07'),{status:403,code:'CUSTOMER_EVIDENCE_DISPLAY_PERMISSION_NOT_ESTABLISHED'});
+  console.log('PASS_T13_TEST_ONLY_EVIDENCE_OPERATION_ADMISSION_A01_DENIED_A07_NATIVE_VALIDATION');
+ }
  if(!climateHistory)for(const path of ['/v1/applicability-assessments','/v1/decision-problems']){
   const denied=await fetch(origin+path,{method:'POST',headers:{authorization:'Bearer '+(await privateCredentials!.getCredential('A07')),'content-type':'application/json'},body:'{}'});
   assert.equal(denied.status,404);assert.equal((await denied.json()).code,'HTTP_OPERATION_NOT_ALLOWED');
@@ -222,7 +229,8 @@ try{
   authorityConfig.resolveAdrCustomerEvidence=async(r,a,principal)=>{
    if(a.actor_id!==actorId||a.field_id!==f||digest(principal)!==digest(wirePrincipal(runtimeActor)))return null;
    const response=await transport(new URL('/v1/customer-evidence/resolve','https://adr.fixture.invalid'),{method:'POST',redirect:'error',headers:{authorization:'Bearer '+await privateCredentials!.getCredential('A07'),'content-type':'application/json'},body:JSON.stringify(r)});
-   return response.ok?response.json():null;
+   if(!response.ok){const code=(await response.json()).code;console.log(JSON.stringify({event:'T13_TEST_ONLY_EVIDENCE_HTTP_DENIAL',status:response.status,code:['HTTP_OPERATION_NOT_ALLOWED','CUSTOMER_EVIDENCE_DISPLAY_PERMISSION_NOT_ESTABLISHED','HTTP_UNAUTHENTICATED'].includes(code)?code:'OTHER'}));return null;}
+    return response.json();
   };
  }
  if(dual)authorityConfig.resolveScientificResultDisplay=async(request,a)=>{
