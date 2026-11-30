@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {validateEvidencePublicationV1} from '../../product_projection/customer/manager_adr_evidence_v1.js';
 import type {ManagerAuthorityV1,ManagerAuthorizerV1} from '../../auth/manager_authority_v1.js';
 import {createAdrReviewConsumerV1,type AdrRefV1,type AdrReviewBindingV1} from './adr_review_consumer_v1.js';
-import {prepareNativeReviewPlanV1,executeNativeReviewPlanV1,type NativeReviewPlanRequestV1} from './adr_native_review_workflow_v1.js';
+import {prepareNativeReviewPlanV1,preparePerCropNativeReviewPlansV1,executeNativeReviewPlanV1,executePerCropNativeReviewPlansV1,type NativeReviewPlanRequestV1} from './adr_native_review_workflow_v1.js';
 const R=(kind:string,id:string):AdrRefV1=>({kind,logical_id:id,version:'1',semantic_hash:'sha256:'+'a'.repeat(64)});
 const request:NativeReviewPlanRequestV1={basis_sha256:'b'.repeat(64),attempt_id:'native_fixture',evaluation_time:'2026-11-26T13:00:00.000Z',basis:{intent:{crop_codes:['CORN','SOYBEAN'],target_start_date:'2027-04-01',target_end_date:'2027-10-01'},documents:[{document_id:'d',revision:1,original_sha256:'c'.repeat(64),candidate_sha256:'d'.repeat(64),confirmation_fact_id:'confirm',epistemic_class:'ASSERTION',scientific_qualification:'NOT_ESTABLISHED',candidates:[{row_number:2,sampled_on:'2026-01-01',value:6.4,unit:'pH',method:'water_1_1',depth_top_cm:0,depth_bottom_cm:10,epistemic_class:'ASSERTION',provenance_class:'USER',scientific_qualification:'NOT_ESTABLISHED',laboratory_identity_verified:false}]}]}};
 const raw={basis_sha256:request.basis_sha256,target_binding_ref:'fixture-target',decision_mapping_ref:'fixture-decision',target_ref:{organization_id:'org',tenant_id:'adr-t',field_id:'adr-f'},deployment_ref:R('Deployment','dep'),runtime_profile_ref:R('RuntimeProfile','profile'),knowledge_release_ref:R('KnowledgeRelease','release'),decision_type:'FIXTURE_REVIEW',objective_code:'FIXTURE_OBJECTIVE',use_purpose:'FIXTURE',use_class:'FIXTURE',decision_authority_mode:'EXTERNAL_POLICY',decision_horizon:{duration:'P1Y'},decision_deadline:'2027-04-01T00:00:00Z',crop_action_bindings:[{crop_code:'CORN',action_code:'CORN'},{crop_code:'SOYBEAN',action_code:'SOYBEAN'}],datum_bindings:[{document_id:'d',revision:1,row_number:2,mapping_ref:'fixture-soil-mapping',semantic_id:'fixture.soil.ph',geometry_ref:'fixture-point',sample_day_start:'2026-01-01T00:00:00-05:00',sample_day_end:'2026-01-01T23:59:59.999-05:00'}]};
@@ -96,4 +96,26 @@ test('customer evidence publication rejects incomplete or altered CC BY presenta
 test('historical station reference enters plan without confirmed soil; digest mismatch fails',()=>{
  const basis={...request.basis,documents:[]};const req={...request,basis};const bytes=Buffer.from('# 340: 4.34 51.45 19.2 Woensdrecht\\n# STN,YYYYMMDD,TG,TN,TX,RH\\n340,20200101,40,-10,100,-1\\n'.replaceAll('\\n','\n'));const history={station_id:'340',start:'2020-01-01',end:'2020-01-02',acquired_at:'2026-11-26T12:00:00Z',original_base64:bytes.toString('base64'),original_sha256:'sha256:'+createHash('sha256').update(bytes).digest('hex'),mapping_ref:'TEST_ONLY:station',reference_connection_id:'TEST_ONLY:source'};
  const input={...raw,datum_bindings:[],knmi_station_history:[history]};const p=prepareNativeReviewPlanV1(req,input);assert.equal(p.datums.length,1);assert.equal(p.reference_bindings?.length,1);assert.equal(p.datums[0].resource.epistemic_class,'DERIVED');assert.throws(()=>prepareNativeReviewPlanV1(req,{...input,knmi_station_history:[{...history,original_sha256:'sha256:'+'0'.repeat(64)}]}),/ADR_KNMI_HISTORY_SOURCE_HASH_MISMATCH/);
+});
+
+test('T13 crop establishment plans bind distinct native decision and crop context, not irrigation',()=>{
+ const r={...raw,decision_type:'CROP_SELECTION',use_purpose:'CROP_ESTABLISHMENT_APPLICABILITY'};
+ const plans=preparePerCropNativeReviewPlansV1(request,r);
+ assert.deepEqual(plans.map(p=>p.crop_code),['CORN','SOYBEAN']);
+ assert.equal(new Set(plans.map(p=>p.problem.logical_id)).size,2);
+ assert.deepEqual(plans.map(p=>p.problem.resource.action_space),[['CORN'],['SOYBEAN']]);
+ assert.deepEqual(plans.map(p=>p.datums.filter(d=>d.resource.semantic_id==='crop.code').map(d=>d.resource.value)),[[{type:'CATEGORY',category:'maize'}],[{type:'CATEGORY',category:'soybean'}]]);
+ assert.ok(plans.every(p=>p.basis_sha256===request.basis_sha256&&p.datums.length===2));
+ assert.throws(()=>preparePerCropNativeReviewPlansV1(request,raw),/ADR_CROP_ESTABLISHMENT_PURPOSE_REQUIRED/);
+ assert.throws(()=>preparePerCropNativeReviewPlansV1(request,{...r,datum_bindings:[{...r.datum_bindings[0],semantic_id:'crop.code'}]}),/ADR_CROP_CONTEXT_CONFLICT/);
+});
+
+test('T13 outer journal stops after ambiguous first crop; exactly one terminal, no soybean write',async()=>{
+ const x=setup('missing-auth');const plans=preparePerCropNativeReviewPlansV1(request,{...raw,decision_type:'CROP_SELECTION',use_purpose:'CROP_ESTABLISHMENT_APPLICABILITY'});
+ const events:{event:string;details:Record<string,any>}[]=[];
+ await executePerCropNativeReviewPlansV1(x.manager,plans,x.c,async(event,details)=>{events.push({event,details});});
+ assert.equal(events.filter(e=>e.event==='FINISHED').length,1);
+ assert.equal(events.at(-1)?.details.status,'OUTCOME_RECONCILIATION_REQUIRED');
+ assert.equal(events.at(-1)?.details.crop_results.length,1);
+ assert.equal(events[0].details.crop_code,'CORN');assert.equal(x.calls(),0);
 });

@@ -19,12 +19,15 @@ function parseIntent(b:unknown){
  if(!obj(b)||!keys(b,['review_id','crop_codes','target_start_date','target_end_date','documents'])||!id(b.review_id)||!date(b.target_start_date)||!date(b.target_end_date)||b.target_start_date>b.target_end_date||
   !Array.isArray(b.crop_codes)||b.crop_codes.length<2||b.crop_codes.length>5||!b.crop_codes.every((x:unknown)=>typeof x==='string'&&/^[A-Z][A-Z0-9_]{0,63}$/.test(x))||new Set(b.crop_codes).size!==b.crop_codes.length||
   !Array.isArray(b.documents)||b.documents.length>10)throw new Hold(400,'CROP_REVIEW_INTENT_INVALID');
+ // Product aliases only; do not rewrite persisted ADR knowledge or its crop.code.
+ const crop_codes=b.crop_codes.map((code:string)=>code==='MAIZE'?'CORN':code);
+ if(new Set(crop_codes).size!==crop_codes.length)throw new Hold(400,'CROP_REVIEW_CROP_ALIAS_DUPLICATE');
  const docs=b.documents.map(d=>{
   if(!obj(d)||!keys(d,['document_id','revision','candidate_sha256'])||!id(d.document_id)||typeof d.revision!=='number'||!Number.isSafeInteger(d.revision)||d.revision<1||!hex(d.candidate_sha256))throw new Hold(400,'CROP_REVIEW_DOCUMENT_INVALID');
   return {document_id:d.document_id,revision:d.revision,candidate_sha256:d.candidate_sha256};
  }).sort((a,b)=>a.document_id<b.document_id?-1:a.document_id>b.document_id?1:0);
  if(new Set(docs.map(d=>d.document_id)).size!==docs.length)throw new Hold(400,'CROP_REVIEW_DOCUMENT_DUPLICATE');
- return {review_id:b.review_id,question_type:'CROP_SUITABILITY_REVIEW',crop_codes:[...b.crop_codes].sort(),target_start_date:b.target_start_date,target_end_date:b.target_end_date,documents:docs};
+ return {review_id:b.review_id,question_type:'CROP_SUITABILITY_REVIEW',crop_codes:[...crop_codes].sort(),target_start_date:b.target_start_date,target_end_date:b.target_end_date,documents:docs};
 }
 function projection(row:any){
  if(!row||!obj(row.basis)||!obj(row.result)||digest(row.result)!==row.result_sha256||

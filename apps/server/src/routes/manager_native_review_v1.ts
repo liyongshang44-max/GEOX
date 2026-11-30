@@ -6,7 +6,7 @@ import type {Pool,PoolClient} from 'pg';
 import {ManagerAuthorityErrorV1,type ManagerAuthorizerV1,type ManagerAuthorityV1} from '../auth/manager_authority_v1.js';
 import {digest} from '../domain/field/soil_csv_p2_v1.js';
 import {createAdrReviewConsumerV1,AdrReviewConsumerErrorV1} from '../domain/agronomy/adr_review_consumer_v1.js';
-import {prepareNativeReviewPlanV1,executeNativeReviewPlanV1,type NativeReviewPlanResolverV1,type NativeReviewEventTypeV1} from '../domain/agronomy/adr_native_review_workflow_v1.js';
+import {prepareNativeReviewPlanV1,preparePerCropNativeReviewPlansV1,executeNativeReviewPlanV1,executePerCropNativeReviewPlansV1,CROP_ESTABLISHMENT_PURPOSE_V1,CROP_ESTABLISHMENT_DECISION_V1,type NativeReviewPlanResolverV1,type NativeReviewEventTypeV1} from '../domain/agronomy/adr_native_review_workflow_v1.js';
 type Obj=Record<string,any>;
 export type ManagerNativeReviewConfigV1={resolvePlan:NativeReviewPlanResolverV1;consumer:Omit<Parameters<typeof createAdrReviewConsumerV1>[0],'authority'>};
 const table='geox_manager_v1.field_native_assessment_p3p_v1',reviews='geox_manager_v1.field_crop_review_p3_v1';
@@ -65,8 +65,10 @@ function projection(j:{attempt:string;events:Obj[]}){
  const retrieved=j.events.find(e=>e.event==='WRITE_RECEIPT'&&e.details.operation==='executeKnowledgeRetrieval')?.details.receipt;
  const resource=retrieved?.resource;
  // Only safe operational metadata; do not expose raw candidates or licensed content.
- const retrieval=resource?.authority_class==='RETRIEVAL_EVIDENCE_NON_SCIENTIFIC'&&Array.isArray(resource.candidate_refs)?{authority_class:resource.authority_class,candidate_count:resource.candidate_refs.length,ref:retrieved.ref,runtime_profile_ref:resource.runtime_profile_ref,knowledge_release_ref:resource.knowledge_release_ref,deployment_ref:resource.deployment_ref}:null;
- return {retrieval,attempt_id:j.attempt,status:terminal?.status??(last?'OUTCOME_RECONCILIATION_REQUIRED':'NOT_REQUESTED'),error_code:terminal?.error_code??null,assessment_refs:terminal?.assessment_refs??[],receipts,action_authority:false,scientific_result_content_display_authority:'NOT_ESTABLISHED'};
+ const perCrop=Array.isArray(j.events[0]?.details?.plans);
+ const retrieval=!perCrop&&resource?.authority_class==='RETRIEVAL_EVIDENCE_NON_SCIENTIFIC'&&Array.isArray(resource.candidate_refs)?{authority_class:resource.authority_class,candidate_count:resource.candidate_refs.length,ref:retrieved.ref,runtime_profile_ref:resource.runtime_profile_ref,knowledge_release_ref:resource.knowledge_release_ref,deployment_ref:resource.deployment_ref}:null;
+ const crop_results=perCrop?['CORN','SOYBEAN'].map(crop_code=>{const finished=Array.isArray(terminal?.crop_results)?terminal.crop_results.find((x:Obj)=>x.crop_code===crop_code):null;const writes=j.events.filter(e=>e.event==='WRITE_RECEIPT'&&e.details.crop_code===crop_code);const find=(op:string)=>writes.find(e=>e.details.operation===op)?.details.receipt;const ret=find('executeKnowledgeRetrieval');return {crop_code,status:finished?.status??(writes.length?'OUTCOME_RECONCILIATION_REQUIRED':'NOT_COMPLETED'),decision_problem_ref:find('createDecisionProblem')?.ref??null,context_manifest_ref:find('createContextManifest')?.ref??null,retrieval_ref:ret?.ref??null,knowledge_release_ref:ret?.resource?.knowledge_release_ref??null,assessment_refs:finished?.assessment_refs??[],scientific_result_content_display_authority:'NOT_ESTABLISHED'};}):undefined;
+ return {retrieval,...(crop_results?{crop_results}:{}),attempt_id:j.attempt,status:terminal?.status??(last?'OUTCOME_RECONCILIATION_REQUIRED':'NOT_REQUESTED'),error_code:terminal?.error_code??null,assessment_refs:terminal?.assessment_refs??[],receipts,action_authority:false,scientific_result_content_display_authority:'NOT_ESTABLISHED'};
 }
 async function insert(c:PoolClient,s:string[],a:ManagerAuthorityV1,review:string,basis:string,attempt:string,seq:number,prev:string|null,event:NativeReviewEventTypeV1,details:Obj){
  const result={schema_version:'geox.native-assessment-attempt-event.v1',attempt_id:attempt,review_id:review,basis_sha256:basis,actor_id:a.actor_id,sequence:seq,previous_sha256:prev,event,details};
@@ -98,7 +100,8 @@ export function registerManagerNativeReviewV1(app:FastifyInstance,pool:Pool,auth
    const {credential_ref:_credential,...audit}=initial.row.basis.audit;
    const planRequest={basis_sha256,basis:{...initial.row.basis,audit},attempt_id:attempt,evaluation_time:new Date().toISOString()};
    const raw=await config.resolvePlan(structuredClone(planRequest),a);
-   const plan=prepareNativeReviewPlanV1(planRequest,raw);
+   const perCrop=object(raw)&&(raw.use_purpose===CROP_ESTABLISHMENT_PURPOSE_V1||raw.decision_type===CROP_ESTABLISHMENT_DECISION_V1);
+   const plans=perCrop?preparePerCropNativeReviewPlansV1(planRequest,raw):[prepareNativeReviewPlanV1(planRequest,raw)];
    // Atomic reservation before any remote call. Second request sees journal and
    // cannot invoke; no automatic retry/resume after a crash or unknown outcome.
    const reserved=await tx(pool,true,async c=>{
@@ -106,20 +109,22 @@ export function registerManagerNativeReviewV1(app:FastifyInstance,pool:Pool,auth
     const row=await loadManagerNativeReviewBasisV1(c,a,review_id,true);requireThat(row.result.basis_sha256===basis_sha256,'ADR_REVIEW_BASIS_CHANGED');
     const j=await readManagerNativeReviewJournalV1(c,s,review_id,basis_sha256);
     if(j.events.length)return false;
-    await insert(c,s,a,review_id,basis_sha256,attempt,0,null,'STARTED',{plan,plan_sha256:digest(plan),action_authority:false});
+    await insert(c,s,a,review_id,basis_sha256,attempt,0,null,'STARTED',{...(perCrop?{plans,plans_sha256:digest(plans)}:{plan:plans[0],plan_sha256:digest(plans[0])}),action_authority:false});
     return true;
    });
    if(reserved){
     let sequence=1;
     // Internal receipt persistence survives credential expiry; it cannot initiate
     // another write. All remote calls still recheck the opaque manager authority.
-    await executeNativeReviewPlanV1(a,plan,consumer,async(event,details)=>{
+    const append=async(event:NativeReviewEventTypeV1,details:Obj)=>{
      await tx(pool,true,async c=>{
       const j=await readManagerNativeReviewJournalV1(c,s,review_id,basis_sha256);
       requireThat(j.events.length===sequence&&j.events[0]?.actor_id===a.actor_id&&j.events.at(-1)?.event!=='FINISHED','ADR_ASSESSMENT_JOURNAL_LEASE');
       await insert(c,s,a,review_id,basis_sha256,attempt,sequence,j.prev,event,details);
      });sequence++;
-    });
+    };
+    if(perCrop)await executePerCropNativeReviewPlansV1(a,plans,consumer,append);
+    else await executeNativeReviewPlanV1(a,plans[0],consumer,append);
    }
    authority.assertCurrent(a,field_id,action);
    const result=await tx(pool,false,c=>readManagerNativeReviewJournalV1(c,s,review_id,basis_sha256));

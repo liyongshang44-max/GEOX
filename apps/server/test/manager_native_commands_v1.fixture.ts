@@ -154,6 +154,14 @@ try{
  assert.equal(saved.basis.documents[0].confirmation_fact_id,confirmed.json().confirmation_fact_id);
  assert.match(saved.result.basis_sha256,/^[a-f0-9]{64}$/);assert.equal(saved.basis.audit.credential_ref,undefined);assert.equal(saved.result.qualification_gaps_not_evaluated,true);
  const repeated=await req('POST',reviewPath,{...intent,crop_codes:['SOYBEAN','CORN']});assert.equal(repeated.statusCode,200,repeated.body);assert.equal(repeated.json().idempotent_replay,true);
+ const beforeAlias=await reviewCount();
+ const maizeAlias=await req('POST',reviewPath,{...intent,crop_codes:['MAIZE','SOYBEAN']});
+ assert.equal(maizeAlias.statusCode,200,maizeAlias.body);assert.equal(maizeAlias.json().idempotent_replay,true);
+ assert.deepEqual(maizeAlias.json().basis.intent.crop_codes,['CORN','SOYBEAN']);
+ const aliasCollision=await req('POST',reviewPath,{...intent,review_id:'alias-collision',crop_codes:['CORN','MAIZE']});
+ assert.equal(aliasCollision.statusCode,400,aliasCollision.body);assert.equal(aliasCollision.json().error,'CROP_REVIEW_CROP_ALIAS_DUPLICATE');
+ assert.equal(await reviewCount(),beforeAlias);
+ proof('T11_CORN_MAIZE_SAME_REVIEW_REPLAY_AND_CROSS_ALIAS_DUPLICATE_DENIED');
  assert.equal((await req('POST',reviewPath,{...intent,target_end_date:'2027-11-01'})).statusCode,409);
  assert.equal((await req('GET',reviewPath)).statusCode,403);
  grants.add('READ_CROP_REVIEW');
