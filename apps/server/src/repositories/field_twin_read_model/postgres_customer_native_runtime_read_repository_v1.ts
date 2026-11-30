@@ -1,6 +1,7 @@
 // SELECT-only reader for the isolated customer-native fact pair.
 // It reuses CAP-07's transaction snapshot and visibility index; no canonical CAP-09 promotion is implied.
 import type { PostgresFieldTwinSnapshotContextV1 } from "./postgres_field_twin_snapshot_repository_v1.js";
+import { validateCustomerScalarRuntimeConfigV1,type CustomerScalarRuntimeConfigV1 } from "../../domain/twin_runtime/customer_scalar_runtime_config_v1.js";
 import { semanticHashV1 } from "../../domain/twin_runtime/canonical_identity_v1.js";
 type Row={fact_id:string;occurred_at:Date|string;source:string;record_json:unknown};
 type Scope=PostgresFieldTwinSnapshotContextV1["scope"];
@@ -71,6 +72,13 @@ export async function readCustomerNativeRuntimeSnapshotV1(context:PostgresFieldT
     !Array.isArray(forecast.points)||forecast.points.length!==72||
     forecast.points.some((point:any,index:number)=>point.horizon_hour!==index+1||point.mass_balance_error_mm!=="0.000000"))
     fail("CUSTOMER_NATIVE_READ_STATE_FORECAST_BINDING_INVALID");
+  // A config embedded in a hash-verified state fact is independently validated;
+  // legacy facts may lack it. Do not use latest/default config for an exact pair.
+  const boundConfig=statePayload.scenario_config===undefined?null:
+    validateCustomerScalarRuntimeConfigV1(statePayload.scenario_config as CustomerScalarRuntimeConfigV1);
+  if(boundConfig&&(boundConfig.config_hash!==statePayload.config_hash||boundConfig.config_hash!==state.config_hash||
+    boundConfig.config_hash!==forecastPayload.config_hash||boundConfig.config_hash!==forecast.config_hash||
+    !exactScope(boundConfig.config.scope,context.scope)))fail("PV03_PERSISTED_CONFIG_BINDING_MISMATCH");
   const content={
     schema_version:"mcft_customer_native_runtime_read_v1",request_scope:context.scope,runtime_chain_id:runtimeChainId,
     status:"TEST_ONLY_NOT_FOR_OPERATIONAL_USE",test_only:true,formal_eligible:false,production_eligible:false,
@@ -82,7 +90,7 @@ export async function readCustomerNativeRuntimeSnapshotV1(context:PostgresFieldT
     canonical_visibility_snapshot:context.canonical_visibility_snapshot,response_started_at:context.response_started_at,
   };
   const contentHash=semanticHashV1(content);
-  return {...content,customer_native_content_hash:contentHash,
+  return {...content,...(exact?{scenario_config:boundConfig?.config??null}:{}),customer_native_content_hash:contentHash,
     response_instance_hash:semanticHashV1({content_hash:contentHash,response_started_at:context.response_started_at,
       canonical_visibility_snapshot:context.canonical_visibility_snapshot})};
 }

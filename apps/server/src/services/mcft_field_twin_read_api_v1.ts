@@ -49,7 +49,7 @@ import {
 import { PostgresFieldTwinSnapshotRepositoryV1, type PostgresFieldTwinSnapshotContextV1 } from "../repositories/field_twin_read_model/postgres_field_twin_snapshot_repository_v1.js";
 import { readCustomerNativeRuntimeSnapshotV1,type CustomerNativeExactPairV1 } from "../repositories/field_twin_read_model/postgres_customer_native_runtime_read_repository_v1.js";
 import { executePv03PersistedPredictionScenariosV1,type Pv03IrrigationScenarioV1 } from "../domain/twin_runtime/pure_72h_forecast_math_v1.js";
-import type { CustomerScalarRuntimeConfigV1 } from "../domain/twin_runtime/customer_scalar_runtime_config_v1.js";
+import { validateCustomerScalarRuntimeConfigV1,type CustomerScalarRuntimeConfigV1 } from "../domain/twin_runtime/customer_scalar_runtime_config_v1.js";
 
 export type McftFieldTwinReadRequestV1 = {
   scope: FieldTwinScopeV1;
@@ -74,6 +74,7 @@ export interface McftFieldTwinReadApiV1 {
   readModelGovernance(request: McftFieldTwinReadRequestV1): Promise<Record<string, unknown>>;
   readHealth(request: McftFieldTwinReadRequestV1): Promise<Record<string, unknown>>;
   readCustomerNative?(request: McftFieldTwinReadRequestV1): Promise<Record<string, unknown>>;
+  calculateCustomerNativeScenarios?(request:McftFieldTwinReadRequestV1&{exact_pair:CustomerNativeExactPairV1;alternatives:readonly Pv03IrrigationScenarioV1[]}):Promise<Record<string,unknown>>;
 }
 
 export class McftFieldTwinReadApiErrorV1 extends Error {
@@ -377,16 +378,21 @@ export class PostgresMcftFieldTwinReadApiV1 implements McftFieldTwinReadApiV1 {
   // Internal read-only product entry: caller must already enforce the existing
   // authenticated manager/field scope. No new route or authority is granted.
   async calculateCustomerNativeScenarios(request:McftFieldTwinReadRequestV1&{
-    exact_pair:CustomerNativeExactPairV1;customer_config:CustomerScalarRuntimeConfigV1|null;
+    exact_pair:CustomerNativeExactPairV1;customer_config?:CustomerScalarRuntimeConfigV1|null;
     alternatives:readonly Pv03IrrigationScenarioV1[];
   }){
     const runtimeChainId=exactTextV1(request.runtime_chain_id,"MCFT_CUSTOMER_NATIVE_RUNTIME_CHAIN_ID_REQUIRED");
-    if(!request.exact_pair||!request.customer_config)
-      throw Error("PV03_PERSISTED_PAIR_AND_EXACT_CONFIG_REQUIRED");
+    if(!request.exact_pair)throw Error("PV03_PERSISTED_PAIR_REQUIRED");
     return this.snapshots.withReadOnlyRequestSnapshot(request.scope,async context=>{
       const read=await readCustomerNativeRuntimeSnapshotV1(context,runtimeChainId,request.exact_pair);
+      const config=read.scenario_config;
+      if(!config)throw Error("PV03_PERSISTED_EXACT_CONFIG_REQUIRED");
+      // Legacy internal callers may assert a config, never supply its authority.
+      if(request.customer_config!==undefined&&(!request.customer_config||
+        validateCustomerScalarRuntimeConfigV1(request.customer_config).config_hash!==validateCustomerScalarRuntimeConfigV1(config).config_hash))
+        throw Error("PV03_PERSISTED_CONFIG_MISMATCH");
       const scenario=executePv03PersistedPredictionScenariosV1({
-        customer_config:request.customer_config!,
+        customer_config:config,
         state:read.state as unknown as Parameters<typeof executePv03PersistedPredictionScenariosV1>[0]["state"],
         original_forecast:read.forecast as unknown as Parameters<typeof executePv03PersistedPredictionScenariosV1>[0]["original_forecast"],
         alternatives:request.alternatives,

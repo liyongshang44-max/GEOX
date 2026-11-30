@@ -311,6 +311,7 @@ async function main(){
     const chainB="test:chain-b-"+tag;
     const persistenceInput=(run:any,chain:string,previousRef:string|null=null,previousHash:string|null=null)=>({
       pool,scope:config.scope,runtime_chain_id:chain,state:run.state,forecast:run.forecast,
+      ...(chain===chainA?{}:{customer_config:config}),
       parameter_sources:run.parameter_source_resolution,selected_evidence_refs:run.selected_evidence_refs,
       previous_state_record_ref:previousRef,previous_state_record_hash:previousHash,
     });
@@ -431,7 +432,7 @@ async function main(){
       const scenarioApi=new PostgresMcftFieldTwinReadApiV1(pool);
       const exact_pair={state_record_ref:persistB.state_record.object_ref,state_record_hash:persistB.state_record.object_hash,
         forecast_record_ref:persistB.forecast_record.object_ref,forecast_record_hash:persistB.forecast_record.object_hash};
-      const req={scope:config.scope,runtime_chain_id:chainB,exact_pair,customer_config:config,
+      const req={scope:config.scope,runtime_chain_id:chainB,exact_pair,
         alternatives:[{scenario_id:"H01_10",events:[{application_time:hourEnd,effective_irrigation_mm:"10.000000",assumption_ref:"test:scenario-10"}]},
           {scenario_id:"H24_20",events:[{application_time:new Date(Date.parse(hourEnd)+23*3600000).toISOString(),effective_irrigation_mm:"20.000000",assumption_ref:"test:scenario-20"}]}]};
       const beforeScenarios=await readbackSnapshot();
@@ -442,7 +443,11 @@ async function main(){
       assert.deepEqual(persistedScenario.options[0].points,readInitialBody.forecast.points);
       assert.ok(persistedScenario.options.every((x:any)=>x.points.length===72&&x.delta_from_baseline.length===72));
       assert.equal(persistedScenario.action_authorized,false);
-      await assert.rejects(()=>scenarioApi.calculateCustomerNativeScenarios({...req,customer_config:null}),/EXACT_CONFIG_REQUIRED/);
+      assert.deepEqual(await scenarioApi.calculateCustomerNativeScenarios({...req,customer_config:config}),persistedScenario);
+      await assert.rejects(()=>scenarioApi.calculateCustomerNativeScenarios({...req,customer_config:null}),/CONFIG_MISMATCH/);
+      await assert.rejects(()=>scenarioApi.calculateCustomerNativeScenarios({...req,runtime_chain_id:chainA,exact_pair:{
+        state_record_ref:persistA.state_record.object_ref,state_record_hash:persistA.state_record.object_hash,
+        forecast_record_ref:persistA.forecast_record.object_ref,forecast_record_hash:persistA.forecast_record.object_hash}}),/EXACT_CONFIG_REQUIRED/);
       await assert.rejects(()=>scenarioApi.calculateCustomerNativeScenarios({...req,exact_pair:{...exact_pair,state_record_hash:"sha256:"+"0".repeat(64)}}),/PAIR_HASH_MISMATCH/);
       await assert.rejects(()=>scenarioApi.calculateCustomerNativeScenarios({...req,exact_pair:{...exact_pair,forecast_record_ref:persistContinuation.forecast_record.object_ref,forecast_record_hash:persistContinuation.forecast_record.object_hash}}),/STATE_FORECAST_BINDING_INVALID/);
       await assert.rejects(()=>scenarioApi.calculateCustomerNativeScenarios({...req,scope:{...config.scope,tenant_id:"other_"+tag}}),/RUNTIME_NOT_FOUND/);

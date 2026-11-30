@@ -6,7 +6,7 @@ import type { Pool, PoolClient } from "pg";
 import { canonicalJsonV1 } from "../../domain/twin_runtime/canonical_json_v1.js";
 import { semanticHashV1 } from "../../domain/twin_runtime/canonical_identity_v1.js";
 import type { CustomerScalarStateV1 } from "../../domain/soil_water/customer_scalar_assimilation_v1.js";
-import type { CustomerScalarRuntimeConfigV1 } from "../../domain/twin_runtime/customer_scalar_runtime_config_v1.js";
+import { validateCustomerScalarRuntimeConfigV1, type CustomerScalarRuntimeConfigV1 } from "../../domain/twin_runtime/customer_scalar_runtime_config_v1.js";
 import type { CustomerNativeParameterSourceResolutionV1 } from "../../runtime/twin_runtime/customer_native_parameter_source_resolver_v1.js";
 import { executeCustomerPure72hForecastV1 } from "../../domain/twin_runtime/pure_72h_forecast_math_v1.js";
 type Scope = CustomerScalarRuntimeConfigV1["scope"];
@@ -19,6 +19,8 @@ export type PersistCustomerNativeRuntimeInputV1 = {
   pool: Pool; scope: Scope; runtime_chain_id: string; state: CustomerScalarStateV1; forecast: Forecast;
   parameter_sources: CustomerNativeParameterSourceResolutionV1; selected_evidence_refs: readonly string[];
   previous_state_record_ref: string | null; previous_state_record_hash: string | null;
+  // Old facts remain readable; only new config-bound facts can support scenarios without a caller config.
+  customer_config?: CustomerScalarRuntimeConfigV1;
 };
 export type PersistCustomerNativeRuntimeResultV1 = {
   status: "INSERTED" | "EXISTING_IDEMPOTENT_SUCCESS"; test_only: true; production_eligible: false; runtime_chain_id: string;
@@ -79,11 +81,16 @@ export async function persistCustomerNativeRuntimeTestOnlyV1(input:PersistCustom
   const points=forecast.points;
   if(!Array.isArray(points)||points.length!==72||points.some((point:any,index:number)=>point.horizon_hour!==index+1||point.mass_balance_error_mm!=="0.000000"))
     fail("CUSTOMER_NATIVE_FORECAST_72H_CONTRACT_INVALID");
+  const boundConfig=input.customer_config===undefined?null:validateCustomerScalarRuntimeConfigV1(input.customer_config);
+  if(boundConfig&&(boundConfig.config_hash!==state.config_hash||!exactScope(boundConfig.config.scope,input.scope)||
+    boundConfig.config.effective_from>logicalTime||boundConfig.config.effective_until<new Date(Date.parse(logicalTime)+72*3600000).toISOString()))
+    fail("PV03_PERSISTED_CONFIG_BINDING_MISMATCH");
   const stateSemantic:FactPayload={
     schema_version:"mcft_customer_native_state_fact_v1",object_type:"mcft_customer_native_state_fact_v1",
     scope:input.scope,runtime_chain_id:input.runtime_chain_id,logical_time:logicalTime,config_hash:state.config_hash,
     previous_state_record_ref:input.previous_state_record_ref,previous_state_record_hash:input.previous_state_record_hash,
     state:input.state,parameter_source_resolution:input.parameter_sources,selected_evidence_refs:[...input.selected_evidence_refs],
+    ...(boundConfig?{scenario_config:boundConfig.config}:{}),
     test_only:true,formal_eligible:false,production_eligible:false,is_simulated:true,
   };
   const stateFact=buildFact("mcft_customer_native_state_fact_v1","mcft_customer_state",stateSemantic,logicalTime);

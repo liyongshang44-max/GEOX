@@ -176,7 +176,7 @@ export async function executeCustomerNativeRuntimeTestTickV1(input:TickConfigV1 
     boundary:{scope:input.customer_config.scope,slot_id:slot,logical_time:end,scheduler_wall_clock_observed_at:new Date().toISOString(),interval_seconds:3600},
     initialization:latest?{kind:"CONTINUATION",previous:latest.state}:{kind:"WEAK_BOOTSTRAP"},historical:input.historical,future:input.future});
   const persisted=await persistCustomerNativeRuntimeTestOnlyV1({pool:input.pool,scope:input.customer_config.scope,runtime_chain_id:input.runtime_chain_id,
-    state:run.state,forecast:run.forecast,parameter_sources:run.parameter_source_resolution,selected_evidence_refs:run.selected_evidence_refs,
+    state:run.state,forecast:run.forecast,customer_config:input.customer_config,parameter_sources:run.parameter_source_resolution,selected_evidence_refs:run.selected_evidence_refs,
     previous_state_record_ref:latest?.record_ref??null,previous_state_record_hash:latest?.record_hash??null});
   return {status:persisted.status,logical_time:end,state_record_ref:persisted.state_record.object_ref,forecast_record_ref:persisted.forecast_record.object_ref,
     previous_state_record_ref:latest?.record_ref??null,selected_evidence_refs:run.selected_evidence_refs,forecast_points:run.forecast.points.length,
