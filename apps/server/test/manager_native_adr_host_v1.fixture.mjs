@@ -12,6 +12,7 @@ import {createManagerAuthorizerV1} from '../src/auth/manager_authority_v1.ts';
 import {prepareNativeReviewPlanV1,executeNativeReviewPlanV1} from '../src/domain/agronomy/adr_native_review_workflow_v1.ts';
 import {createAdrReviewConsumerV1} from '../src/domain/agronomy/adr_review_consumer_v1.ts';
 import {digest} from '../src/domain/field/soil_csv_p2_v1.ts';
+import {createPersistedA08ReadbackV1} from '../../../scripts/product/e2e01/adr-native-a08-readback.mjs';
 assert.equal(process.env.P6_TEST_ONLY,'1');
 assert.equal(process.env.GITHUB_ACTIONS,'true');
 assert.equal(process.env.RUNNER_ENVIRONMENT,'github-hosted');
@@ -24,7 +25,9 @@ const imp=p=>import(pathToFileURL(join(root,p)).href);
 const {createDeploymentEnvironment,baseDeployment,publishAuthorizedDeployment,createRuntimeReadAuthorization}=await imp('acceptance/deployment/fixture.mjs');
 const {PERMISSIONS,publishRoleAssignment,authorizeDecisionProblemCreation,recordAuthorizationDecision}=await imp('packages/authorization/src/index.mjs');
 const {writeAuthorization,audit}=await imp('acceptance/context-manifest/fixtures.mjs');
-const {createAuthorityRecoveryCheckpoint}=await imp('packages/recovery-operations/src/index.mjs');
+const {createAuthorityRecoveryCheckpoint,restoreAuthorityRecoveryCheckpoint}=await imp('packages/recovery-operations/src/index.mjs');
+const {semanticHash}=await imp('packages/canonicalization/src/index.mjs');
+const {validateApplicabilityAssessment}=await imp('packages/applicability/src/index.mjs');
 const {initializePilotRuntime,createPilotHttpServer}=await imp('deploy/adr-pilot-host/server.mjs');
 const {toWireRef}=await imp('acceptance/v0.3-pilot-release/fixture.mjs');
 const env=createDeploymentEnvironment('geox-p6-native-contract');
@@ -79,8 +82,15 @@ try{
  const base='http://127.0.0.1:'+server.address().port;
  const ready=await (await fetch(base+'/ready')).json();assert.equal(ready.bootstrapMode,'TEST_ONLY_NATIVE_GEOX_CONTRACT');
  const manager=await authority.authorize('fixture-manager','fixture-field','REQUEST_CROP_REVIEW');
- const events=[],httpStatuses=[];
- const consumer=createAdrReviewConsumerV1({baseUrl:'https://adr.fixture.invalid/',authority,async resolveBinding({manager:a,operation,request_sha256,request}){
+ const events=[],httpStatuses=[],prepared=[];let droppedA08=false,recoveredA08=0;
+ const persistedReadback=createPersistedA08ReadbackV1({readCheckpoint:()=>readFile(statePath),restoreCheckpoint:restoreAuthorityRecoveryCheckpoint,semanticHash,validateAssessment:validateApplicabilityAssessment,digest,snapshotStore:runtime.snapshotStore});
+ const consumer=createAdrReviewConsumerV1({baseUrl:'https://adr.fixture.invalid/',authority,async onPrepared(p){prepared.push(p);},async readCommittedA08(p){
+  assert.deepEqual(p,prepared.at(-1));const result=await persistedReadback(p);assert.ok(result,'native committed A08 must resolve from persisted checkpoint');
+  assert.equal(await persistedReadback({...p,idempotency_key:'wrong-key'}),null);
+  assert.equal(await persistedReadback({...p,wire_body_sha256:'0'.repeat(64)}),null);
+  assert.equal(await persistedReadback({...p,request_sha256:'0'.repeat(64)}),null);
+  recoveredA08++;return result;
+ },async resolveBinding({manager:a,operation,request_sha256,request}){
   const isRuntime=operation==='executeKnowledgeRetrieval'||operation==='createApplicabilityAssessment';
   return {request_sha256,authority_scope:{actor_id:a.actor_id,tenant_id:a.tenant_id,project_id:a.project_id,group_id:a.group_id,field_id:a.field_id,mapping_version:a.mapping_version,credential_ref:a.credential_ref},principal:wirePrincipal(isRuntime?runtimeActor:actor),authorization_ref:toWireRef(operation==='createDecisionProblem'&&request.logical_id===emptyPlan.problem.logical_id?emptyProblemAuth:(contextAuths.get(request.logical_id)??auths[operation])),credential_ref:isRuntime?'fixture-runtime-only':'fixture-context-only',valid_until_ms:a.valid_until_ms};
  },async getCredential(ref){assert.ok(Object.hasOwn(tokenMap,ref));return ref;},async transport(url,init){
@@ -89,6 +99,7 @@ try{
   const u=new URL(url);assert.equal(u.origin,'https://adr.fixture.invalid');
   const response=await fetch(base+u.pathname,init);httpStatuses.push(response.status);
   if(response.status!==201){const diagnostic=await response.clone().json().catch(()=>({}));console.log('TEST_ONLY_NATIVE_HOST_REJECTION',response.status,diagnostic.code??'UNKNOWN');}
+  if(!droppedA08&&u.pathname==='/v1/applicability-assessments'&&response.status===201){droppedA08=true;await response.arrayBuffer();throw Error('TEST_ONLY_TRANSPORT_LOST_AFTER_COMMIT');}
   return response;
  }});
  await executeNativeReviewPlanV1(manager,plan,consumer,async(event,details)=>{events.push({event,details});});
@@ -96,6 +107,9 @@ try{
  assert.equal(end.details.action_authority,false);assert.ok(end.details.assessment_refs.length>0);
  assert.ok(httpStatuses.length>=5&&httpStatuses.every(s=>s===201));
  const receipts=events.filter(x=>x.event==='WRITE_RECEIPT');assert.equal(receipts.length,httpStatuses.length);
+ assert.equal(droppedA08,true);assert.equal(recoveredA08,1);assert.equal(prepared.length,httpStatuses.length);
+ assert.equal(receipts.filter(x=>x.details.receipt.native_readback_checkpoint_sha256).length,1);
+ console.log('PASS T13_A08_COMMITTED_RESPONSE_LOST_PERSISTED_NATIVE_EXACT_READBACK_NO_REPOST_TEST_ONLY');
  const datum=receipts.find(x=>x.details.operation==='createContextDatum'&&x.details.receipt.resource.source.provider_id==='GEOX_MANAGER_SOIL_DOCUMENT').details.receipt.resource;assert.equal(datum.epistemic_class,'ASSERTION');assert.equal(datum.provenance_class,'USER');assert.equal(datum.spatial_support.type,'POINT');assert.equal(datum.uncertainty.type,'UNKNOWN');
  const resolved=receipts.filter(x=>x.details.operation==='resolveContextReference').map(x=>x.details.receipt);
  assert.ok(resolved.every(x=>x.resource.replay_class==='EXACT'));
