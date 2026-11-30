@@ -1,14 +1,16 @@
 // P3P product-native assessment attempt journal in existing append-only P3P storage.
 // An event is not a scientific assessment. Only exact native A08 receipts can be
 // projected as assessment refs; no mutation of P3 basis or prior events.
+import {randomUUID} from 'node:crypto';
 import type {FastifyInstance,FastifyRequest,FastifyReply} from 'fastify';
 import type {Pool,PoolClient} from 'pg';
 import {ManagerAuthorityErrorV1,type ManagerAuthorizerV1,type ManagerAuthorityV1} from '../auth/manager_authority_v1.js';
 import {digest} from '../domain/field/soil_csv_p2_v1.js';
 import {createAdrReviewConsumerV1,AdrReviewConsumerErrorV1} from '../domain/agronomy/adr_review_consumer_v1.js';
 import {prepareNativeReviewPlanV1,preparePerCropNativeReviewPlansV1,executeNativeReviewPlanV1,executePerCropNativeReviewPlansV1,CROP_ESTABLISHMENT_PURPOSE_V1,CROP_ESTABLISHMENT_DECISION_V1,type NativeReviewPlanResolverV1,type NativeReviewEventTypeV1} from '../domain/agronomy/adr_native_review_workflow_v1.js';
+import {parseBoundedExecutionRequestV1,executionAuthorityIdentityV1,assertBoundedExecutionV1,guardedExecutionAuthorityV1,createBoundedExecutionConsumerV1} from '../domain/agronomy/adr_bounded_execution_v1.js';
 type Obj=Record<string,any>;
-export type ManagerNativeReviewConfigV1={resolvePlan:NativeReviewPlanResolverV1;consumer:Omit<Parameters<typeof createAdrReviewConsumerV1>[0],'authority'>};
+export type ManagerNativeReviewConfigV1={resolvePlan:NativeReviewPlanResolverV1;consumer:Omit<Parameters<typeof createAdrReviewConsumerV1>[0],'authority'>;boundedAsyncMaxExecutionMs?:number};
 const table='geox_manager_v1.field_native_assessment_p3p_v1',reviews='geox_manager_v1.field_crop_review_p3_v1';
 const where='tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id=$4';
 const id=(v:unknown):v is string=>typeof v==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(v);
@@ -51,6 +53,7 @@ export async function readManagerNativeReviewJournalV1(c:PoolClient,s:string[],r
  for(const [i,row] of rows.entries()){
   const e=row.result;
   requireThat(object(e)&&e.schema_version==='geox.native-assessment-attempt-event.v1'&&e.attempt_id===attempt&&e.review_id===review&&e.basis_sha256===basis_sha256&&e.actor_id===row.actor_id&&e.sequence===i&&row.analysis_id===managerNativeReviewEventIdV1(attempt,i)&&e.previous_sha256===prev&&digest(e)===row.result_sha256&&object(e.details)&&['STARTED','WRITE_INTENT','WRITE_RECEIPT','FINISHED'].includes(e.event)&&(!i?e.event==='STARTED':e.event!=='STARTED')&&!list.some(x=>x.event==='FINISHED'),'ADR_ASSESSMENT_JOURNAL_INTEGRITY');
+  if(i&&list[0].details.execution_mode==='BOUNDED_ASYNC')requireThat(e.details.execution_owner_id===list[0].details.execution_owner_id&&e.actor_id===list[0].actor_id,'ADR_ASSESSMENT_JOURNAL_OWNER');
   prev=row.result_sha256;list.push(e);
  }
  requireThat(rows.length<300,'ADR_ASSESSMENT_JOURNAL_LIMIT');
@@ -59,6 +62,9 @@ export async function readManagerNativeReviewJournalV1(c:PoolClient,s:string[],r
 function projection(j:{attempt:string;events:Obj[]}){
  const last=j.events.at(-1);
  const terminal=last?.event==='FINISHED'?last.details:null;
+ const reservation=j.events[0]?.details;
+ const bounded=reservation?.execution_mode==='BOUNDED_ASYNC';
+ const withinWindow=bounded&&Number.isSafeInteger(reservation.execution_deadline_ms)&&Date.now()<reservation.execution_deadline_ms;
  const receipts=j.events.filter(e=>e.event==='WRITE_RECEIPT').map(e=>({operation:e.details.operation,ref:e.details.receipt.ref,response_sha256:e.details.receipt.response_sha256}));
  // Raw native payloads may include licensed knowledge. Do not expose them or
  // server credentials merely because the manager can read the question.
@@ -68,7 +74,7 @@ function projection(j:{attempt:string;events:Obj[]}){
  const perCrop=Array.isArray(j.events[0]?.details?.plans);
  const retrieval=!perCrop&&resource?.authority_class==='RETRIEVAL_EVIDENCE_NON_SCIENTIFIC'&&Array.isArray(resource.candidate_refs)?{authority_class:resource.authority_class,candidate_count:resource.candidate_refs.length,ref:retrieved.ref,runtime_profile_ref:resource.runtime_profile_ref,knowledge_release_ref:resource.knowledge_release_ref,deployment_ref:resource.deployment_ref}:null;
  const crop_results=perCrop?['CORN','SOYBEAN'].map(crop_code=>{const finished=Array.isArray(terminal?.crop_results)?terminal.crop_results.find((x:Obj)=>x.crop_code===crop_code):null;const writes=j.events.filter(e=>e.event==='WRITE_RECEIPT'&&e.details.crop_code===crop_code);const find=(op:string)=>writes.find(e=>e.details.operation===op)?.details.receipt;const ret=find('executeKnowledgeRetrieval');return {crop_code,status:finished?.status??(writes.length?'OUTCOME_RECONCILIATION_REQUIRED':'NOT_COMPLETED'),decision_problem_ref:find('createDecisionProblem')?.ref??null,context_manifest_ref:find('createContextManifest')?.ref??null,retrieval_ref:ret?.ref??null,knowledge_release_ref:ret?.resource?.knowledge_release_ref??null,assessment_refs:finished?.assessment_refs??[],scientific_result_content_display_authority:'NOT_ESTABLISHED'};}):undefined;
- return {retrieval,...(crop_results?{crop_results}:{}),attempt_id:j.attempt,status:terminal?.status??(last?'OUTCOME_RECONCILIATION_REQUIRED':'NOT_REQUESTED'),error_code:terminal?.error_code??null,assessment_refs:terminal?.assessment_refs??[],receipts,action_authority:false,scientific_result_content_display_authority:'NOT_ESTABLISHED'};
+ return {retrieval,...(crop_results?{crop_results}:{}),attempt_id:j.attempt,status:terminal?.status??(last?(withinWindow?'NATIVE_EXECUTION_ACCEPTED':'OUTCOME_RECONCILIATION_REQUIRED'):'NOT_REQUESTED'),error_code:terminal?.error_code??(bounded&&!withinWindow?'ADR_BOUNDED_EXECUTION_WINDOW_ENDED':null),assessment_refs:terminal?.assessment_refs??[],receipts,action_authority:false,scientific_result_content_display_authority:'NOT_ESTABLISHED'};
 }
 async function insert(c:PoolClient,s:string[],a:ManagerAuthorityV1,review:string,basis:string,attempt:string,seq:number,prev:string|null,event:NativeReviewEventTypeV1,details:Obj){
  const result={schema_version:'geox.native-assessment-attempt-event.v1',attempt_id:attempt,review_id:review,basis_sha256:basis,actor_id:a.actor_id,sequence:seq,previous_sha256:prev,event,details};
@@ -78,6 +84,11 @@ async function insert(c:PoolClient,s:string[],a:ManagerAuthorityV1,review:string
 export function registerManagerNativeReviewV1(app:FastifyInstance,pool:Pool,authority:ManagerAuthorizerV1,config?:ManagerNativeReviewConfigV1){
  const path='/api/v1/manager/fields/:field_id/crop-reviews/:review_id/native-assessment';
  const consumer=config?createAdrReviewConsumerV1({...config.consumer,authority}):null;
+ // Durable STARTED is the non-transferable claim. Jobs are supervised only for
+ // graceful shutdown; no authority or bearer is persisted or reconstructed.
+ // A lost process cannot be replaced for this attempt. Expiry exposes HOLD.
+ const jobs=new Set<Promise<void>>();let closing=false;
+ app.addHook('onClose',async()=>{closing=true;await Promise.allSettled([...jobs]);});
  async function run(req:FastifyRequest,reply:FastifyReply,write:boolean){
   reply.header('cache-control','no-store');
   const {field_id,review_id}=req.params as any;
@@ -94,7 +105,10 @@ export function registerManagerNativeReviewV1(app:FastifyInstance,pool:Pool,auth
    });
    authority.assertCurrent(a,field_id,action);
    if(!write||initial.j.events.length)return reply.send({ok:true,...projection(initial.j)});
-   requireThat(req.body===undefined||object(req.body)&&Object.keys(req.body).length===0,'ADR_NATIVE_REQUEST_BODY_INVALID',400);
+   let bounded:ReturnType<typeof parseBoundedExecutionRequestV1>;
+   try{bounded=parseBoundedExecutionRequestV1(req.body,config?.boundedAsyncMaxExecutionMs);}catch(e){if(e instanceof AdrReviewConsumerErrorV1)throw new Hold(e.code==='ADR_NATIVE_REQUEST_BODY_INVALID'?400:403,e.code);throw e;}
+   requireThat(!closing,'ADR_EXECUTION_SHUTTING_DOWN',503);
+   const execution=bounded?{execution_mode:bounded.execution_mode,execution_owner_id:randomUUID(),execution_deadline_ms:Date.now()+bounded.max_execution_ms,execution_authority_sha256:executionAuthorityIdentityV1(a)}:null;
    requireThat(config&&consumer,'ADR_FORMAL_PROVIDER_NOT_CONFIGURED',503);
    const basis_sha256=initial.row.result.basis_sha256,attempt=initial.j.attempt;
    const {credential_ref:_credential,...audit}=initial.row.basis.audit;
@@ -109,7 +123,8 @@ export function registerManagerNativeReviewV1(app:FastifyInstance,pool:Pool,auth
     const row=await loadManagerNativeReviewBasisV1(c,a,review_id,true);requireThat(row.result.basis_sha256===basis_sha256,'ADR_REVIEW_BASIS_CHANGED');
     const j=await readManagerNativeReviewJournalV1(c,s,review_id,basis_sha256);
     if(j.events.length)return false;
-    await insert(c,s,a,review_id,basis_sha256,attempt,0,null,'STARTED',{...(perCrop?{plans,plans_sha256:digest(plans)}:{plan:plans[0],plan_sha256:digest(plans[0])}),action_authority:false});
+    if(execution)assertBoundedExecutionV1(execution.execution_deadline_ms,closing);
+    await insert(c,s,a,review_id,basis_sha256,attempt,0,null,'STARTED',{...(perCrop?{plans,plans_sha256:digest(plans)}:{plan:plans[0],plan_sha256:digest(plans[0])}),...(execution??{}),action_authority:false});
     return true;
    });
    if(reserved){
@@ -120,9 +135,27 @@ export function registerManagerNativeReviewV1(app:FastifyInstance,pool:Pool,auth
      await tx(pool,true,async c=>{
       const j=await readManagerNativeReviewJournalV1(c,s,review_id,basis_sha256);
       requireThat(j.events.length===sequence&&j.events[0]?.actor_id===a.actor_id&&j.events.at(-1)?.event!=='FINISHED','ADR_ASSESSMENT_JOURNAL_LEASE');
-      await insert(c,s,a,review_id,basis_sha256,attempt,sequence,j.prev,event,details);
+      if(execution){
+       requireThat(j.events[0]?.details.execution_owner_id===execution.execution_owner_id&&j.events[0]?.details.execution_authority_sha256===execution.execution_authority_sha256,'ADR_ASSESSMENT_JOURNAL_OWNER');
+       if(event==='WRITE_INTENT')assertBoundedExecutionV1(execution.execution_deadline_ms,closing);
+       if(event==='WRITE_RECEIPT'){
+        const prior=j.events.at(-1);
+        requireThat(prior?.event==='WRITE_INTENT'&&prior.details.operation===details.operation&&prior.details.crop_code===details.crop_code&&prior.details.request_sha256===details.receipt?.request_sha256&&prior.details.request?.idempotency_key===details.receipt?.idempotency_key&&prior.details.request?.logical_id===details.receipt?.ref?.logical_id&&prior.details.request?.version===details.receipt?.ref?.version,'ADR_ASSESSMENT_RECEIPT_INTENT_MISMATCH');
+       }
+      }
+      await insert(c,s,a,review_id,basis_sha256,attempt,sequence,j.prev,event,{...details,...(execution?{execution_owner_id:execution.execution_owner_id}:{})});
      });sequence++;
     };
+    if(execution){
+     const deadline=execution.execution_deadline_ms;
+     const guarded=createAdrReviewConsumerV1({...config.consumer,authority:guardedExecutionAuthorityV1(authority,deadline,()=>closing)});
+     const worker=createBoundedExecutionConsumerV1({authority,credential:token,original:a,deadline,closing:()=>closing,write:guarded.write});
+     const run=async()=>{if(perCrop)await executePerCropNativeReviewPlansV1(a,plans,worker,append);else await executeNativeReviewPlanV1(a,plans[0],worker,append);};
+     const job=run().catch(()=>{app.log.error('bounded native review interrupted; durable journal requires reconciliation');});
+     jobs.add(job);job.then(()=>jobs.delete(job),()=>jobs.delete(job));
+     authority.assertCurrent(a,field_id,action);
+     return reply.code(202).send({ok:true,...projection({attempt,events:[{event:'STARTED',details:{...execution,...(perCrop?{plans}:{} )}}]})});
+    }
     if(perCrop)await executePerCropNativeReviewPlansV1(a,plans,consumer,append);
     else await executeNativeReviewPlanV1(a,plans[0],consumer,append);
    }

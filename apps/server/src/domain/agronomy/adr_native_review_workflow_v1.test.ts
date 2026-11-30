@@ -139,3 +139,27 @@ test('A08 201 in flight survives manager expiry in workflow; next A08 is not tra
  assert.deepEqual(events.at(-1)?.details.assessment_refs,[receipts[0].details.receipt.ref]);
  assert.equal(events.at(-1)?.details.action_authority,false);
 });
+
+test('bounded async admission requires explicit requested duration and configured ceiling',async()=>{
+ const {parseBoundedExecutionRequestV1}=await import('./adr_bounded_execution_v1.js');
+ assert.equal(parseBoundedExecutionRequestV1({},undefined),null);
+ const body={execution_mode:'BOUNDED_ASYNC',max_execution_ms:120000};
+ assert.deepEqual(parseBoundedExecutionRequestV1(body,120000),body);
+ assert.throws(()=>parseBoundedExecutionRequestV1(body,undefined),/ADR_BOUNDED_EXECUTION_NOT_ADMITTED/);
+ assert.throws(()=>parseBoundedExecutionRequestV1(body,60000),/ADR_BOUNDED_EXECUTION_NOT_ADMITTED/);
+ assert.throws(()=>parseBoundedExecutionRequestV1({...body,extra:true},120000),/ADR_NATIVE_REQUEST_BODY_INVALID/);
+});
+test('bounded execution checks fresh same-scope authority per write and stops on changed grant, expiry or shutdown',async()=>{
+ const {createBoundedExecutionConsumerV1,guardedExecutionAuthorityV1}=await import('./adr_bounded_execution_v1.js');
+ const {manager,plan}=setup('success');let rechecks=0,writes=0,closed=false,changed=false,revoked=false;
+ const authority:ManagerAuthorizerV1={async authorize(token,field,action){assert.equal(token,'ephemeral');assert.equal(field,'f');assert.equal(action,'REQUEST_CROP_REVIEW');rechecks++;if(revoked)throw new ManagerAuthorityErrorV1(403,'MANAGER_AUTHORITY_DENIED');return {...manager,valid_until_ms:Date.now()+5000,grant_source_ref:{...manager.grant_source_ref,version:changed?'2':'1'}};},assertCurrent(a){assert.ok(a.valid_until_ms>Date.now());}};
+ const deadline=Date.now()+120000;
+ const worker=createBoundedExecutionConsumerV1({authority,credential:'ephemeral',original:manager,deadline,closing:()=>closed,async write(a,op,request){assert.notEqual(a,manager);assert.equal(op,'createDecisionProblem');assert.equal(request,plan.problem);writes++;return 'receipt';}});
+ assert.equal(await worker.write(manager,'createDecisionProblem',plan.problem),'receipt');
+ assert.equal(await worker.write(manager,'createDecisionProblem',plan.problem),'receipt');
+ changed=true;await assert.rejects(worker.write(manager,'createDecisionProblem',plan.problem),/MANAGER_AUTHORITY_DENIED/);
+ changed=false;revoked=true;await assert.rejects(worker.write(manager,'createDecisionProblem',plan.problem),/MANAGER_AUTHORITY_DENIED/);
+ revoked=false;closed=true;await assert.rejects(worker.write(manager,'createDecisionProblem',plan.problem),/ADR_BOUNDED_EXECUTION_STOPPED/);
+ assert.equal(rechecks,4);assert.equal(writes,2);
+ assert.throws(()=>guardedExecutionAuthorityV1(authority,Date.now()-1,()=>false).assertCurrent(manager,'f','REQUEST_CROP_REVIEW'),/ADR_BOUNDED_EXECUTION_STOPPED/);
+});
