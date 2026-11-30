@@ -38,7 +38,7 @@ export function createCustomerEvidenceHttpResolverV1(config:{baseUrl:string;reso
 }
 async function buildSingleManagerAdrEvidenceV1(j:{attempt:string;events:Obj[];prev:string|null},review_id:string,basis_sha256:string,question_crops:string[],a:ManagerAuthorityV1,resolve?:CustomerEvidenceResolverV1,clock=Date.now){
  const base={schema_version:'geox.manager-adr-evidence.v1',review_id,basis_sha256,attempt_id:j.attempt,authority_class:'RETRIEVAL_EVIDENCE_NON_SCIENTIFIC',action_authority:false as const,applicability_authority:false as const};
- const unavailable=(status:string)=>({...base,display_status:status,items:[],coverage_crops:[],missing_crops:[],question_crops});
+ const unavailable=(status:'NO_COMPLETED_RETRIEVAL'|'NO_RETRIEVED_KNOWLEDGE'|'DISPLAY_PERMISSION_NOT_ESTABLISHED')=>({...base,display_status:status,items:[],coverage_crops:[],missing_crops:[],question_crops});
  const last=j.events.at(-1),terminal=last?.event==='FINISHED'?last.details:null;
  if(!terminal||!['NATIVE_RETRIEVAL_RECORDED_CONTEXT_REQUIRED','NO_RETRIEVED_KNOWLEDGE','NATIVE_ASSESSMENTS_RECORDED'].includes(terminal.status))return unavailable('NO_COMPLETED_RETRIEVAL');
  if(terminal.status==='NO_RETRIEVED_KNOWLEDGE')return unavailable('NO_RETRIEVED_KNOWLEDGE');
@@ -62,7 +62,7 @@ async function buildSingleManagerAdrEvidenceV1(j:{attempt:string;events:Obj[];pr
  });
  need(new Set(items.map(i=>digest(i.knowledge_ref))).size===req.candidate_refs.length);
  const coverage_crops=[...new Set(items.map(i=>i.crop_code))].sort();need(same(raw.coverage_crops,coverage_crops));
- return {...base,display_status:'AUTHORIZED_RECORDED_EVIDENCE',approval_ref:raw.approval_ref,valid_until:new Date(Math.min(until,a.valid_until_ms)).toISOString(),retrieval_ref:req.retrieval_ref,knowledge_release_ref:req.knowledge_release_ref,items,question_crops,coverage_crops,missing_crops:question_crops.filter(c=>!coverage_crops.includes(c))};
+ return {...base,display_status:'AUTHORIZED_RECORDED_EVIDENCE' as const,approval_ref:raw.approval_ref,valid_until:new Date(Math.min(until,a.valid_until_ms)).toISOString(),retrieval_ref:req.retrieval_ref,knowledge_release_ref:req.knowledge_release_ref,items,question_crops,coverage_crops,missing_crops:question_crops.filter(c=>!coverage_crops.includes(c))};
 }
 
  // Preserve the existing exact-retrieval rights checks for each child.
@@ -74,7 +74,7 @@ export async function buildManagerAdrEvidenceV1(j:{attempt:string;events:Obj[];p
  if(!resolve)return unavailable();
  const plans=j.events[0]?.details?.plans,results=terminal.crop_results;
  need(hex(j.prev)&&Array.isArray(plans)&&plans.length===2&&digest(plans)===j.events[0].details.plans_sha256&&Array.isArray(results)&&results.length===2&&terminal.action_authority===false);
- const groups=[];
+ const groups: (Extract<Awaited<ReturnType<typeof buildSingleManagerAdrEvidenceV1>>, {display_status:'AUTHORIZED_RECORDED_EVIDENCE'}> & {crop_code:string})[]=[];
  for(const [i,crop] of ['CORN','SOYBEAN'].entries()){
   const result=results[i],plan=plans[i];
   need(plan.crop_code===crop&&plan.basis_sha256===basis_sha256&&result.crop_code===crop&&result.action_authority===false);
