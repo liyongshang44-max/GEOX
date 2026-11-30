@@ -23,3 +23,17 @@ for(const [mode,status,count] of [['no-grant',403,0],['replay',403,0],['expired'
 test('caller scope and anonymous requests cannot reach native reader',async()=>{
  const {app,reads}=await fixture('ok');try{for(const [url,headers,status] of [['/api/v1/manager/fields/field/customer-native-twin',{},401],['/api/v1/manager/fields/field/customer-native-twin?tenant_id=other',{authorization:'Bearer valid'},400],['/api/v1/manager/fields/other/customer-native-twin',{authorization:'Bearer valid'},403]] as const){const r=await app.inject({url,headers});assert.equal(r.statusCode,status);}assert.equal(reads(),0);}finally{await app.close();}
 });
+
+test('display grant alone cannot authorize POST scenario calculation',async()=>{
+ const {app,reads}=await fixture('ok');
+ try{
+  const url='/api/v1/manager/fields/field/customer-native-twin/scenarios';
+  const pair={state_record_ref:'mcft_customer_state_'+'a'.repeat(24),state_record_hash:'sha256:'+'a'.repeat(64),forecast_record_ref:'mcft_customer_forecast_'+'b'.repeat(24),forecast_record_hash:'sha256:'+'b'.repeat(64)};
+  const event={application_time:'2026-11-30T00:00:00.000Z',effective_irrigation_mm:'1.000000',assumption_ref:'test:assumption'};
+  const payload={exact_pair:pair,alternatives:[{scenario_id:'A',events:[event]},{scenario_id:'B',events:[event]}]};
+  assert.equal((await app.inject({method:'POST',url,payload})).statusCode,401);
+  assert.equal((await app.inject({method:'POST',url,headers:{authorization:'Bearer valid'},payload})).statusCode,503);
+  assert.equal((await app.inject({method:'POST',url,headers:{authorization:'Bearer valid'},payload:{...payload,customer_config:{}}})).statusCode,400);
+  assert.equal(reads(),0);
+ }finally{await app.close();}
+});

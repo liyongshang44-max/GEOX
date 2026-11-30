@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import Fastify from "fastify";
 import { persistCustomerNativeRuntimeTestOnlyV1 } from "../../apps/server/src/persistence/twin_runtime/postgres_customer_native_runtime_repository_v1.js";
+import {registerManagerCustomerNativeTwinV1,type ManagerNativeScenarioGrantV1} from "../../apps/server/src/routes/manager_customer_native_twin_v1.js";
 import { PostgresMcftFieldTwinReadApiV1 } from "../../apps/server/src/services/mcft_field_twin_read_api_v1.js";
 import { registerMcftFieldTwinReadRoutesV1 } from "../../apps/server/src/routes/v1/mcft_field_twin_read_v1.js";
 import { composeCustomerNativeRuntimeV1,composePv03ScientificResearchScenariosV1,executeCustomerNativeRuntimeTestTickV1,runCustomerNativeRuntimeTestLoopV1 } from "../../apps/server/src/runtime/twin_runtime/customer_native_runtime_composer_v1.js";
@@ -311,6 +312,7 @@ async function main(){
     const chainB="test:chain-b-"+tag;
     const persistenceInput=(run:any,chain:string,previousRef:string|null=null,previousHash:string|null=null)=>({
       pool,scope:config.scope,runtime_chain_id:chain,state:run.state,forecast:run.forecast,
+      ...(chain===chainA?{}:{customer_config:config}),
       parameter_sources:run.parameter_source_resolution,selected_evidence_refs:run.selected_evidence_refs,
       previous_state_record_ref:previousRef,previous_state_record_hash:previousHash,
     });
@@ -350,6 +352,7 @@ async function main(){
     const app=Fastify({logger:false});
     let readInitialBody:any;
     let readFinalBody:any;
+    let persistedScenario:any;
     let apiChecks:Record<string,number>={};
     try{
       process.env.GEOX_TOKENS_JSON=JSON.stringify({tokens:[{
@@ -426,6 +429,61 @@ async function main(){
       assert.equal(readFinalBody.previous_state_record_ref,persistB.state_record.object_ref);
       assert.equal(readFinalBody.forecast.points.length,72);
       assert.equal(readFinalBody.forecast.source_state_ref,readFinalBody.state.state_ref);
+      // The initial pair remains addressable after a new forecast is persisted.
+      const scenarioApi=new PostgresMcftFieldTwinReadApiV1(pool);
+      const exact_pair={state_record_ref:persistB.state_record.object_ref,state_record_hash:persistB.state_record.object_hash,
+        forecast_record_ref:persistB.forecast_record.object_ref,forecast_record_hash:persistB.forecast_record.object_hash};
+      const req={scope:config.scope,runtime_chain_id:chainB,exact_pair,
+        alternatives:[{scenario_id:"H01_10",events:[{application_time:hourEnd,effective_irrigation_mm:"10.000000",assumption_ref:"test:scenario-10"}]},
+          {scenario_id:"H24_20",events:[{application_time:new Date(Date.parse(hourEnd)+23*3600000).toISOString(),effective_irrigation_mm:"20.000000",assumption_ref:"test:scenario-20"}]}]};
+      const beforeScenarios=await readbackSnapshot();
+      persistedScenario=await scenarioApi.calculateCustomerNativeScenarios(req);
+      assert.equal(persistedScenario.state_record.object_ref,persistB.state_record.object_ref);
+      assert.equal(persistedScenario.forecast_record.object_ref,persistB.forecast_record.object_ref);
+      assert.equal(persistedScenario.issued_at,hourEnd);
+      assert.deepEqual(persistedScenario.options[0].points,readInitialBody.forecast.points);
+      assert.ok(persistedScenario.options.every((x:any)=>x.points.length===72&&x.delta_from_baseline.length===72));
+      assert.equal(persistedScenario.action_authorized,false);
+      const managerApp=Fastify({logger:false});
+      let allowScenario=true,scenarioReads=0;
+      const managerAuthority={actor_id:"test-manager",...config.scope,action:"READ_FIELD_GEOMETRY" as const,credential_ref:"a".repeat(64),
+        mapping_version:"test-only",grant_source_ref:{issuer:"test",id:"grant",version:"1"},valid_until_ms:Date.now()+60000};
+      registerManagerCustomerNativeTwinV1(managerApp,{async authorize(){return managerAuthority;},assertCurrent(){}},{
+        readApi:{readCustomerNative:r=>scenarioApi.readCustomerNative(r),calculateCustomerNativeScenarios:r=>{scenarioReads++;return scenarioApi.calculateCustomerNativeScenarios(r);}},
+        async resolveGrant(){return null;},
+        scenarioAccess:{async resolveGrant({request_sha256}){
+          if(!allowScenario)return null;
+          return {permission:"TEST_ONLY_CUSTOMER_NATIVE_SCENARIO_CALCULATE",request_sha256,approval_ref:"test:scenario-grant",
+            checked_at:new Date().toISOString(),valid_until:new Date(Date.now()+30000).toISOString(),scope:config.scope,runtime_chain_id:chainB} as ManagerNativeScenarioGrantV1;
+        },isCurrent(){return allowScenario;}}
+      });
+      try{
+        const url="/api/v1/manager/fields/"+config.scope.field_id+"/customer-native-twin/scenarios";
+        const body={exact_pair,alternatives:req.alternatives};
+        const headers={authorization:"Bearer test-manager"};
+        const posted=await managerApp.inject({method:"POST",url,headers,payload:body});
+        assert.equal(posted.statusCode,200,posted.body);assert.deepEqual(posted.json().native,persistedScenario);
+        assert.equal(posted.json().action_authority,false);assert.equal(posted.headers["cache-control"],"no-store");
+        const callerConfig=await managerApp.inject({method:"POST",url,headers,payload:{...body,customer_config:config}});
+        assert.equal(callerConfig.statusCode,400);
+        allowScenario=false;
+        const denied=await managerApp.inject({method:"POST",url,headers,payload:body});assert.equal(denied.statusCode,403);
+        assert.equal(scenarioReads,1);
+        console.log(JSON.stringify({status:"PASS_PV03_MANAGER_EXACT_PERSISTED_SCENARIO_HTTP_TEST_ONLY",http:posted.statusCode,denied:denied.statusCode,
+          no_caller_config:true,points:persistedScenario.options.map(o=>o.points.length),action_authority:false}));
+      }finally{await managerApp.close();}
+      assert.deepEqual(await scenarioApi.calculateCustomerNativeScenarios({...req,customer_config:config}),persistedScenario);
+      await assert.rejects(()=>scenarioApi.calculateCustomerNativeScenarios({...req,customer_config:null}),/CONFIG_MISMATCH/);
+      await assert.rejects(()=>scenarioApi.calculateCustomerNativeScenarios({...req,runtime_chain_id:chainA,exact_pair:{
+        state_record_ref:persistA.state_record.object_ref,state_record_hash:persistA.state_record.object_hash,
+        forecast_record_ref:persistA.forecast_record.object_ref,forecast_record_hash:persistA.forecast_record.object_hash}}),/EXACT_CONFIG_REQUIRED/);
+      await assert.rejects(()=>scenarioApi.calculateCustomerNativeScenarios({...req,exact_pair:{...exact_pair,state_record_hash:"sha256:"+"0".repeat(64)}}),/PAIR_HASH_MISMATCH/);
+      await assert.rejects(()=>scenarioApi.calculateCustomerNativeScenarios({...req,exact_pair:{...exact_pair,forecast_record_ref:persistContinuation.forecast_record.object_ref,forecast_record_hash:persistContinuation.forecast_record.object_hash}}),/STATE_FORECAST_BINDING_INVALID/);
+      await assert.rejects(()=>scenarioApi.calculateCustomerNativeScenarios({...req,scope:{...config.scope,tenant_id:"other_"+tag}}),/RUNTIME_NOT_FOUND/);
+      await assert.rejects(()=>scenarioApi.calculateCustomerNativeScenarios({...req,customer_config:{...config,kc_decimal:"1.100000"}}),/CONFIG|STATE/);
+      assert.deepEqual(await readbackSnapshot(),beforeScenarios);
+      console.log(JSON.stringify({status:"PASS_PV03_EXACT_PERSISTED_PREDICTION_SCENARIOS_TEST_ONLY",state_record:persistedScenario.state_record,forecast_record:persistedScenario.forecast_record,
+        points:persistedScenario.options.map((x:any)=>x.points.length),baseline_trajectory_hash:persistedScenario.baseline_trajectory_hash,no_customer_mutation:true}));
       const afterFinalGet=await readbackSnapshot();
       assert.deepEqual(afterFinalGet,beforeFinalGet,"GET after continuation must preserve exact customer fact contents");
       apiChecks.final_get=finalResponse.statusCode;
@@ -642,7 +700,7 @@ async function main(){
       first:firstProcess.result.ticks,resumed:resumedProcess.result.ticks,holds:resumedProcess.result.holds,duplicate:resumedProcess.duplicate}));
     const composed={status:"PASS_I2E_E2_E7_E8_CUSTOMER_RUNTIME_TEST_ONLY",a,b:bRun,continuation:continuationSummary,
       persistence:{a:persistA,b:persistB,idempotent_b:idempotentB,continuation:readFinalBody?.state_record??null},
-      read_api:{initial:readInitialBody,final:readFinalBody,checks:apiChecks},pv03_native_context_binding:pv03Bound,pv03_integrated_research_scenarios:pv03Integrated,pv03_short_runtime_restart:pv03Restart,pv03_dependency_recovery:dependencyRecovery,pv03_service_recovery:serviceRecovery};
+      read_api:{initial:readInitialBody,final:readFinalBody,checks:apiChecks},pv03_native_context_binding:pv03Bound,pv03_integrated_research_scenarios:pv03Integrated,pv03_persisted_prediction_scenarios:persistedScenario,pv03_short_runtime_restart:pv03Restart,pv03_dependency_recovery:dependencyRecovery,pv03_service_recovery:serviceRecovery};
     mkdirSync("acceptance-output",{recursive: true});
     writeFileSync("acceptance-output/MCFT_PV02_I2E_NATIVE_COMPOSITION.json",JSON.stringify(composed,null,2)+"\n");
     console.log(JSON.stringify({status:composed.status,
