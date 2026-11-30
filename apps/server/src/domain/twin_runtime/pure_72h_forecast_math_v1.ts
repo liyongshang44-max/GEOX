@@ -434,7 +434,7 @@ export function executePv03ResearchScenariosV1(input:{
   const initial=structuredClone(input.initial),issued=config.logical_time;
   if(initial.logical_time!==issued||semanticHashV1(initial.scope)!==semanticHashV1(config.scope))throw Error("PV03_INITIAL_SCOPE_OR_TIME_MISMATCH");
   validatePv03SourceV1(initial.source,issued,issued,config.data_mode);
-  validatePv03NumericTransformationV1(initial.source,initial.storage_mm,"mm");
+  validatePv03NumericTransformationV1(initial.source,initial.storage_mm,"mm",math_config.root_zone_depth_mm);
   if(initial.source.spatial_support.kind!=="ZONE"||initial.source.spatial_support.ref!==config.root_zone_support_ref||
     initial.source.vertical_support.kind!=="INTERVAL"||initial.source.vertical_support.top_mm!=="0.000000"||
     initial.source.vertical_support.bottom_mm!==math_config.root_zone_depth_mm)throw Error("PV03_INITIAL_ROOT_ZONE_SUPPORT_REQUIRED");
