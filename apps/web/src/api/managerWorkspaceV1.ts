@@ -10,7 +10,7 @@ export type DocumentRef=Pick<SoilDoc,'document_id'|'revision'|'candidate_sha256'
 export type ReviewIntent={review_id:string;crop_codes:string[];target_start_date:string;target_end_date:string;documents:DocumentRef[]};
 export type Review={review_id:string;created_at:string;intent:ReviewIntent;status:string;action_authority:false};
 export type NativeRef={kind:string;logical_id:string;version:string;semantic_hash:string};
-export type Assessment={retrieval?:{authority_class:string;candidate_count:number;ref:NativeRef;runtime_profile_ref:NativeRef;knowledge_release_ref:NativeRef;deployment_ref:NativeRef}|null;attempt_id:string;status:string;error_code:string|null;assessment_refs:NativeRef[];receipts:{operation:string;ref:NativeRef;response_sha256:string}[];action_authority:false;scientific_result_content_display_authority:string};
+export type Assessment={bounded_async_max_execution_ms?:number;retrieval?:{authority_class:string;candidate_count:number;ref:NativeRef;runtime_profile_ref:NativeRef;knowledge_release_ref:NativeRef;deployment_ref:NativeRef}|null;attempt_id:string;status:string;error_code:string|null;assessment_refs:NativeRef[];receipts:{operation:string;ref:NativeRef;response_sha256:string}[];action_authority:false;scientific_result_content_display_authority:string};
 export type AdrEvidenceItem={knowledge_ref:NativeRef;source_ref:NativeRef;artifact_ref:NativeRef;claim_ref:NativeRef;qualification_ref:NativeRef;artifact_sha256:string;crop_code:string;source_title:string;publication:Record<string,string>;summary:string;allowed_use:string;limitations:string[];conditions:string[];inspection_ref:NativeRef;rights_policy_ref:NativeRef;rights_grant_refs:NativeRef[];rights_checked_at:string};
 export type AdrEvidence={crop_retrievals?:{crop_code:string;retrieval_ref:NativeRef;approval_ref:string;knowledge_refs:NativeRef[]}[];display_status:string;authority_class:'RETRIEVAL_EVIDENCE_NON_SCIENTIFIC';action_authority:false;applicability_authority:false;items:AdrEvidenceItem[];question_crops:string[];coverage_crops:string[];missing_crops:string[];approval_ref?:string;valid_until?:string;retrieval_ref?:NativeRef;knowledge_release_ref?:NativeRef};
 export type ScientificAssessment={crop_code?:'CORN'|'SOYBEAN';knowledge_ref?:NativeRef;assessment_ref:NativeRef;response_sha256:string;transport_status:string;scientific_use_status:string;decision_relevance:string;runtime_use:string;conditions:{semantic_id:string;status:string}[];missing_context_semantic_ids:string[];required_calibration_codes:string[];unsupported_constraint_codes:string[]};
@@ -48,7 +48,7 @@ export function managerApi(transport:ManagerTransport){
   reviews:(id:string)=>call<{reviews:Review[];more_history_available:boolean}>('GET',reviews(id)),
   createReview:(id:string,body:ReviewIntent)=>call<unknown>('POST',reviews(id),body),
   assessment:(id:string,r:string)=>call<Assessment>('GET',review(id,r)+'/native-assessment'),
-  assess:(id:string,r:string)=>call<Assessment>('POST',review(id,r)+'/native-assessment',{}),
+  assess:(id:string,r:string,maxExecutionMs?:number)=>call<Assessment>('POST',review(id,r)+'/native-assessment',maxExecutionMs===undefined?{}:{execution_mode:'BOUNDED_ASYNC',max_execution_ms:maxExecutionMs}),
   knowledgeEvidence:(id:string,r:string)=>call<AdrEvidence>('GET',review(id,r)+'/knowledge-evidence'),
   climateContext:(id:string,r:string)=>call<ClimateContext>('GET',review(id,r)+'/climate-context'),
   scientificResult:(id:string,r:string)=>call<ScientificResult>('GET',review(id,r)+'/scientific-result'),

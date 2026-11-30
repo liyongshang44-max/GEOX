@@ -41,3 +41,13 @@ test('customer native twin uses manager GET without caller scope',async()=>{
  const calls:string[]=[];const api=managerApi(async(path,init)=>{calls.push(path);assert.equal(init.method,'GET');assert.equal(init.cache,'no-store');return new Response(JSON.stringify({ok:true}));});
  await api.customerNativeTwin('field_1');assert.deepEqual(calls,['/api/v1/manager/fields/field_1/customer-native-twin']);
 });
+
+test('explicit bounded async POST and status GET; no hidden retry or caller scope',async()=>{
+ const calls:{path:string;init:RequestInit}[]=[];
+ const api=managerApi(async(path,init)=>{calls.push({path,init});return new Response(JSON.stringify({ok:true,attempt_id:'native_fixture',status:'NATIVE_EXECUTION_ACCEPTED'}),{status:init.method==='POST'?202:200});});
+ const accepted=await api.assess('f1','r1',120000);
+ assert.equal(accepted.status,'NATIVE_EXECUTION_ACCEPTED');
+ await api.assessment('f1','r1');
+ assert.deepEqual(JSON.parse(String(calls[0].init.body)),{execution_mode:'BOUNDED_ASYNC',max_execution_ms:120000});
+ assert.equal(calls[1].init.method,'GET');assert.equal(calls[1].init.body,undefined);assert.equal(calls.length,2);
+});

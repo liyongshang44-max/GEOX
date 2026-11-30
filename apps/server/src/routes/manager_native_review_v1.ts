@@ -104,7 +104,11 @@ export function registerManagerNativeReviewV1(app:FastifyInstance,pool:Pool,auth
     return {row,j:await readManagerNativeReviewJournalV1(c,s,review_id,row.result.basis_sha256)};
    });
    authority.assertCurrent(a,field_id,action);
-   if(!write||initial.j.events.length)return reply.send({ok:true,...projection(initial.j)});
+   if(!write||initial.j.events.length){
+    const max=config?.boundedAsyncMaxExecutionMs;
+    const offer=!write&&!initial.j.events.length&&initial.row.actor_id===a.actor_id&&!closing&&typeof max==='number'&&Number.isSafeInteger(max)&&max>=1000&&max<=300000?{bounded_async_max_execution_ms:max}:{};
+    return reply.send({ok:true,...projection(initial.j),...offer});
+   }
    let bounded:ReturnType<typeof parseBoundedExecutionRequestV1>;
    try{bounded=parseBoundedExecutionRequestV1(req.body,config?.boundedAsyncMaxExecutionMs);}catch(e){if(e instanceof AdrReviewConsumerErrorV1)throw new Hold(e.code==='ADR_NATIVE_REQUEST_BODY_INVALID'?400:403,e.code);throw e;}
    requireThat(!closing,'ADR_EXECUTION_SHUTTING_DOWN',503);
