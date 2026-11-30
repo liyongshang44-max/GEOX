@@ -81,7 +81,7 @@ export async function exerciseT14NativeScenarioBrowser(app:FastifyInstance,url:s
   const plot=page.getByRole('img',{name:'三个原生储水量情景曲线'});await plot.waitFor();
   assert.equal(await plot.locator('path').count(),3);
   assert.deepEqual(native.options.map((o:any)=>o.points.length),[72,72,72]);
-  for(const option of native.options)assert.ok((await page.locator('table').innerText()).includes(option.points[71].storage_mean_mm));
+  for(const option of native.options)assert.ok((await page.getByRole('region',{name:'原生灌溉情景比较'}).locator('table').innerText()).includes(option.points[71].storage_mean_mm));
   mkdirSync('acceptance-output',{recursive:true});await page.screenshot({path:'acceptance-output/T14_BROWSER_SCENARIOS.png',fullPage:true});
   setAllowed(false);
   const deniedPromise=page.waitForResponse(r=>r.url()===target+basePath&&r.request().method()==='POST');
