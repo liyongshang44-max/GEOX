@@ -1,0 +1,56 @@
+name: PV03 BREB native factor diagnosis (research only)
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/mcft-pv03-lirf-breb-factor-diagnostic.yml'
+      - 'scripts/runtime_acceptance/PREPARE_MCFT_PV03_LIRF_BREB_STAGE_AUDIT.py'
+      - 'scripts/runtime_acceptance/RUN_MCFT_PV03_LIRF_BREB_FACTOR_DIAGNOSTIC.ts'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  native-factor-diagnostic:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: pv03-lirf-breb-native-et-comparator
+          path: acceptance-output
+          run-id: 46368363787
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: pv03-lirf-2008-original-source
+          path: lirf-source
+          run-id: 46359495730
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: pv03-lirf-2009-2011-original-source
+          path: lirf-years
+          run-id: 46359495730
+          github-token: ${{ github.token }}
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: python3 -m pip install openpyxl
+      - run: python3 scripts/runtime_acceptance/PREPARE_MCFT_PV03_LIRF_BREB_STAGE_AUDIT.py
+      - run: pnpm exec tsx scripts/runtime_acceptance/RUN_MCFT_PV03_LIRF_BREB_FACTOR_DIAGNOSTIC.ts
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pv03-lirf-breb-factor-diagnostic
+          path: |
+            acceptance-output/PV03_LIRF_BREB_STAGE_AUDIT.json
+            acceptance-output/PV03_LIRF_BREB_FACTOR_RESULT.json
+          if-no-files-found: error

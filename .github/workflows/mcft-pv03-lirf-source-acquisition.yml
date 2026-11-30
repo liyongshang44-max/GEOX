@@ -1,0 +1,178 @@
+name: PV03 LIRF public source acquisition (evidence only)
+on:
+  pull_request:
+    paths:
+      - .github/workflows/mcft-pv03-lirf-source-acquisition.yml
+permissions:
+  contents: read
+jobs:
+  retrieve-2008:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Retrieve exact official USDA catalog file IDs
+        run: |
+          mkdir -p lirf-source
+          python3 - <<'PY'
+          import hashlib,json,pathlib,subprocess,zipfile,datetime
+          p=pathlib.Path("lirf-source")
+          files=[("LIRF_Maize_2008.xlsx",44334614),("LIRF_Weather_2008.xlsx",44334629),
+                 ("LIRF_Soils.xlsx",44334653),("DataDictionary_r1.xlsx",44334605),("LIRF_Methodology_r1.pdf",44334608)]
+          results=[]
+          for name,id in files:
+              u=f"https://ndownloader.figshare.com/files/{id}"
+              f=p/name
+              r=subprocess.run(["curl","--fail","--location","--silent","--show-error","--retry","1","--connect-timeout","15","--max-time","75","--output",str(f),"--write-out","%{http_code}",u],capture_output=True,text=True)
+              result={"file":name,"source_url":u,"figshare_file_id":id,"http_code":r.stdout,"curl_exit":r.returncode}
+              if r.returncode==0 and f.is_file():
+                  b=f.read_bytes()
+                  valid=(zipfile.is_zipfile(f) and zipfile.ZipFile(f).testzip() is None) if name.endswith(".xlsx") else b.startswith(b"%PDF-")
+                  result.update(bytes=len(b),sha256=hashlib.sha256(b).hexdigest(),container_valid=valid)
+                  if not valid:f.unlink()
+              elif f.exists():f.unlink()
+              results.append(result)
+              print(json.dumps(result),flush=True)
+          status="PASS_PUBLIC_SOURCE_BYTES_ACQUIRED" if all(x.get("container_valid") for x in results) else "HOLD_SOURCE_DOWNLOAD"
+          receipt={"status":status,"source_doi":"10.15482/USDA.ADC/1254006",
+                   "catalog":"https://catalog.data.gov/dataset/usda-ars-colorado-maize-water-productivity-dataset-2008-2011",
+                   "catalog_license":"https://www.usa.gov/publicdomain/label/1.0/",
+                   "acquired_at_utc":datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                   "files":results,"scientific_qualification":False}
+          (p/"SOURCE_RECEIPT.json").write_text(json.dumps(receipt,indent=2)+"\n")
+          if status!="PASS_PUBLIC_SOURCE_BYTES_ACQUIRED":raise SystemExit(1)
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pv03-lirf-2008-original-source
+          path: lirf-source/
+          if-no-files-found: error
+  native-conditional-replay:
+    needs: retrieve-2008
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: pv03-lirf-2008-original-source
+          path: lirf-source
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+      - run: pnpm install --no-frozen-lockfile
+      - name: Extract original source cells without temporal interpolation
+        run: python3 scripts/runtime_acceptance/PREPARE_MCFT_PV03_LIRF2008_REPLAY.py
+      - name: Execute native PV03 conditional replay and persistence comparator
+        run: pnpm exec tsx scripts/runtime_acceptance/RUN_MCFT_PV03_LIRF2008_REPLAY.ts
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pv03-lirf2008-native-conditional-replay
+          path: acceptance-output/PV03_LIRF2008_*.json
+          if-no-files-found: error
+  retrieve-multi-year:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Acquire remaining paired maize and weather files from the same USDA catalog
+        run: |
+          mkdir -p lirf-years
+          python3 - <<'PY'
+          import hashlib,json,pathlib,subprocess,zipfile,datetime
+          root=pathlib.Path("lirf-years")
+          files=[("LIRF_Maize_2009.xlsx",44334617),("LIRF_Weather_2009.xlsx",44334641),
+                 ("LIRF_Maize_2010.xlsx",44334623),("LIRF_Weather_2010.xlsx",44334647),
+                 ("LIRF_Maize_2011.xlsx",44334626),("LIRF_Weather_2011.xlsx",44334650)]
+          results=[]
+          for name,id in files:
+              u=f"https://ndownloader.figshare.com/files/{id}"
+              f=root/name
+              r=subprocess.run(["curl","--fail","--location","--silent","--show-error","--retry","1","--connect-timeout","15","--max-time","75","--output",str(f),"--write-out","%{http_code}",u],capture_output=True,text=True)
+              d={"file":name,"source_url":u,"figshare_file_id":id,"http_code":r.stdout,"curl_exit":r.returncode}
+              if r.returncode==0 and f.is_file() and zipfile.is_zipfile(f):
+                  with zipfile.ZipFile(f) as z: valid=z.testzip() is None
+                  d.update(bytes=f.stat().st_size,sha256=hashlib.sha256(f.read_bytes()).hexdigest(),container_valid=valid)
+                  if not valid:f.unlink()
+              elif f.exists():f.unlink()
+              results.append(d)
+              print(json.dumps(d),flush=True)
+          status="PASS_LIRF_MULTI_YEAR_SOURCE_BYTES" if all(x.get("container_valid") for x in results) else "HOLD_SOURCE_DOWNLOAD"
+          receipt={"status":status,"source_doi":"10.15482/USDA.ADC/1254006","catalog":"https://catalog.data.gov/dataset/usda-ars-colorado-maize-water-productivity-dataset-2008-2011","catalog_license":"https://www.usa.gov/publicdomain/label/1.0/","acquired_at_utc":datetime.datetime.now(datetime.timezone.utc).isoformat(),"files":results,"scientific_qualification":False}
+          (root/"SOURCE_RECEIPT.json").write_text(json.dumps(receipt,indent=2)+"\n")
+          if status!="PASS_LIRF_MULTI_YEAR_SOURCE_BYTES":raise SystemExit(1)
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pv03-lirf-2009-2011-original-source
+          path: lirf-years/
+          if-no-files-found: error
+  native-multi-year-replay:
+    needs: retrieve-multi-year
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: pv03-lirf-2009-2011-original-source
+          path: lirf-years
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+      - run: pnpm install --no-frozen-lockfile
+      - name: Extract held-out measured profiles and actual hourly forcing
+        run: python3 scripts/runtime_acceptance/PREPARE_MCFT_PV03_LIRF_MULTYEAR_REPLAY.py
+      - name: Execute native multi-year conditional replay
+        run: pnpm exec tsx scripts/runtime_acceptance/RUN_MCFT_PV03_LIRF_MULTYEAR_REPLAY.ts
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pv03-lirf-multi-year-native-replay
+          path: acceptance-output/PV03_LIRF_MULTI_YEAR_*.json
+          if-no-files-found: error
+  native-measured-layer-support:
+    needs: retrieve-2008
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: pv03-lirf-2008-original-source
+          path: lirf-source
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+      - run: pnpm install --no-frozen-lockfile
+      - run: node --import tsx --test apps/server/test/pv03_measured_layer_support_v1.test.ts
+      - run: python3 scripts/runtime_acceptance/PREPARE_MCFT_PV03_LIRF_MEASURED_SUPPORT.py
+      - run: pnpm exec tsx scripts/runtime_acceptance/RUN_MCFT_PV03_LIRF_MEASURED_SUPPORT.ts
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pv03-lirf-measured-layer-support
+          path: acceptance-output/PV03_LIRF_MEASURED_SUPPORT_*.json
+          if-no-files-found: error

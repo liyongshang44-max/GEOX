@@ -1,0 +1,54 @@
+name: PV03 ET stress structure counterfactual (research only)
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/mcft-pv03-et-stress-structure.yml'
+      - 'scripts/runtime_acceptance/RUN_MCFT_PV03_ET_STRESS_STRUCTURE.py'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  structural-counterfactual:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: pv03-lirf-breb-native-et-comparator
+          path: acceptance-output
+          run-id: 46368363787
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: pv03-lirf-breb-factor-diagnostic
+          path: acceptance-output
+          run-id: 46369827262
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: pv03-lirf-2008-original-source
+          path: lirf-source
+          run-id: 46359495730
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: pv03-lirf-2009-2011-original-source
+          path: lirf-years
+          run-id: 46359495730
+          github-token: ${{ github.token }}
+      - run: python3 -m pip install openpyxl==3.1.5
+      - run: python3 scripts/runtime_acceptance/RUN_MCFT_PV03_ET_STRESS_STRUCTURE.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pv03-et-stress-structure-research
+          path: |
+            acceptance-output/PV03_ET_STRESS_STRUCTURE_RESULT.json
+            scripts/runtime_acceptance/RUN_MCFT_PV03_ET_STRESS_STRUCTURE.py
+            .github/workflows/mcft-pv03-et-stress-structure.yml
+          if-no-files-found: error
+          include-hidden-files: true

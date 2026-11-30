@@ -1,0 +1,89 @@
+name: PV03 Bushland source inspection (evidence only)
+on:
+  pull_request:
+    paths:
+      - .github/workflows/mcft-pv03-bushland-source.yml
+permissions:
+  contents: read
+jobs:
+  acquire-and-inspect:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - run: python3 -m pip install openpyxl
+      - name: Acquire actual public USDA source files and inspect original sheets
+        run: |
+          mkdir -p bushland
+          python3 - <<'PY'
+          import hashlib,json,pathlib,subprocess,zipfile,datetime
+          import openpyxl
+          root=pathlib.Path("bushland")
+          sources=[
+            ("Bushland_TX_soil_properties.xlsx",44531750,"site soil hydraulic profile"),
+            ("2018_East_Maize_Soil-water.xlsx",44531309,"neutron probe absolute profile"),
+            ("2018_East_Maize_Lys_ClimDat.xlsx",44531606,"lysimeter relative storage and sensor observations"),
+            ("2018_15-min_weather_SWMRU_CPRL_1.xlsx",44194484,"weather"),
+            ("Bushland_conventions.xlsx",44531744,"time/support conventions")]
+          files=[]
+          for name,id,role in sources:
+              f=root/name;u=f"https://ndownloader.figshare.com/files/{id}"
+              r=subprocess.run(["curl","--fail","--location","--silent","--show-error","--retry","1","--connect-timeout","15","--max-time","150","--output",str(f),"--write-out","%{http_code}",u],capture_output=True,text=True)
+              d={"file":name,"id":id,"role":role,"url":u,"http_code":r.stdout,"exit":r.returncode}
+              if r.returncode==0 and f.is_file() and zipfile.is_zipfile(f):
+                  with zipfile.ZipFile(f) as z: valid=z.testzip() is None
+                  d.update(sha256=hashlib.sha256(f.read_bytes()).hexdigest(),bytes=f.stat().st_size,container_valid=valid)
+              files.append(d);print(json.dumps(d),flush=True)
+          ok=all(x.get("container_valid") for x in files)
+          receipt={"status":"PASS_BUSHLAND_ORIGINAL_BYTES" if ok else "HOLD_BUSHLAND_SOURCE_DOWNLOAD","acquired_at_utc":datetime.datetime.now(datetime.timezone.utc).isoformat(),"collection_doi":"10.15482/USDA.ADC/1526317","license":"CC0-1.0","files":files,"scientific_qualification":False}
+          (root/"SOURCE_RECEIPT.json").write_text(json.dumps(receipt,indent=2))
+          if not ok:raise SystemExit(1)
+          inspection={}
+          for name,_,role in sources:
+              w=openpyxl.load_workbook(root/name,read_only=True,data_only=True)
+              entries=[]
+              for s in w:
+                  limit=100 if s.max_row and s.max_row<300 else 12
+                  rows=[[str(v) if v is not None else None for v in row] for row in s.iter_rows(min_row=1,max_row=min(s.max_row or limit,limit),max_col=min(s.max_column or 40,100),values_only=True)]
+                  entries.append({"sheet":s.title,"max_row":s.max_row,"max_column":s.max_column,"first_rows":rows})
+              inspection[name]=entries
+              w.close()
+              print(json.dumps({"file":name,"sheets":[{k:v for k,v in e.items() if k!="first_rows"} for e in entries]}),flush=True)
+          (root/"SOURCE_INSPECTION.json").write_text(json.dumps(inspection,indent=2))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pv03-bushland-source-inspection
+          path: bushland/
+          if-no-files-found: error
+  native-site-prior-and-clock-audit:
+    needs: acquire-and-inspect
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: pv03-bushland-source-inspection
+          path: bushland
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+      - run: pnpm install --no-frozen-lockfile
+      - run: python3 -m pip install openpyxl
+      - run: node --import tsx --test apps/server/test/pv03_measured_layer_support_v1.test.ts
+      - run: python3 scripts/runtime_acceptance/PREPARE_MCFT_PV03_BUSHLAND2018_SUPPORT.py
+      - run: pnpm exec tsx scripts/runtime_acceptance/RUN_MCFT_PV03_BUSHLAND2018_SUPPORT.ts
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pv03-bushland-native-site-prior
+          path: acceptance-output/PV03_BUSHLAND2018_SUPPORT_*.json
+          if-no-files-found: error

@@ -1,0 +1,52 @@
+name: PV03 Bushland quality-controlled water balance and season support (research evidence only)
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/mcft-pv03-bushland-qc-source.yml'
+permissions:
+  contents: read
+jobs:
+  qc-source:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - run: python3 -m pip install openpyxl
+      - name: Acquire only missing QC water balance and agronomic calendar
+        run: |
+          mkdir -p qc-source
+          python3 - <<'PY'
+          import datetime,hashlib,json,pathlib,subprocess,zipfile
+          import openpyxl
+          out=pathlib.Path("qc-source")
+          files=[("2018_Maize_water_balance.xlsx",44531639,"10.15482/USDA.ADC/1526334"),("2018_East_Maize_Calendar_0.xlsx",44531492,"USDA East Maize agronomic calendar")]
+          receipt={"schema_version":"PV03_BUSHLAND_QC_SOURCE_INSPECTION_V1","official_catalog_license":"CC0-1.0","existing_source_artifact":15349623467,"original_workbook_research_consent":"UNRESOLVED","research_execution_authorized":False,"production_authorized":False,"files":[]}
+          inspection={}
+          for name,id,source in files:
+              path=out/name
+              url=f"https://ndownloader.figshare.com/files/{id}"
+              run=subprocess.run(["curl","--fail","--location","--silent","--show-error","--retry","1","--connect-timeout","15","--max-time","120","--output",str(path),"--write-out","%{http_code}",url],capture_output=True,text=True)
+              assert run.returncode==0 and run.stdout=="200" and zipfile.is_zipfile(path),name
+              with zipfile.ZipFile(path) as z: assert z.testzip() is None
+              row={"name":name,"id":id,"url":url,"source":source,"sha256":hashlib.sha256(path.read_bytes()).hexdigest(),"bytes":path.stat().st_size,"http":run.stdout}
+              receipt["files"].append(row);print(json.dumps(row),flush=True)
+              book=openpyxl.load_workbook(path,read_only=True,data_only=True)
+              sheets=[]
+              for sheet in book:
+                  limit=120 if sheet.max_row and sheet.max_row<250 else 12
+                  rows=[[str(v) if v is not None else None for v in rr] for rr in sheet.iter_rows(min_row=1,max_row=min(sheet.max_row or limit,limit),max_col=min(sheet.max_column or 80,100),values_only=True)]
+                  sheets.append({"sheet":sheet.title,"rows":sheet.max_row,"columns":sheet.max_column,"source_rows":rows})
+                  print(json.dumps({"file":name,"sheet":sheet.title,"rows":sheet.max_row,"columns":sheet.max_column,"first_nonempty_row":next((r for r in rows if any(v is not None for v in r)),[])},ensure_ascii=False),flush=True)
+              book.close();inspection[name]=sheets
+          receipt["status"]="PASS_BUSHLAND_QC_SOURCE_BYTES_INSPECTED_NO_MODEL_VALIDATION"
+          receipt["acquired_at_utc"]=datetime.datetime.now(datetime.timezone.utc).isoformat()
+          (out/"SOURCE_RECEIPT.json").write_text(json.dumps(receipt,indent=2))
+          (out/"SOURCE_INSPECTION.json").write_text(json.dumps(inspection,indent=2,ensure_ascii=False))
+          print(json.dumps({"status":receipt["status"],"research_execution_authorized":False,"model_validation":False}))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pv03-bushland-qc-source
+          path: qc-source/
+          retention-days: 14
+          if-no-files-found: error

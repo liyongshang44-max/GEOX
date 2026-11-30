@@ -1,0 +1,27 @@
+name: PV03 Selhausen DOI bounded source acquisition
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/mcft-pv03-selhausen-source.yml'
+      - 'scripts/runtime_acceptance/ACQUIRE_MCFT_PV03_SELHAUSEN.py'
+permissions:
+  contents: read
+jobs:
+  acquire:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - run: python3 scripts/runtime_acceptance/ACQUIRE_MCFT_PV03_SELHAUSEN.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pv03-selhausen-source-receipt
+          path: |
+            selhausen-receipt/
+            selhausen-data/
+          if-no-files-found: error
+          retention-days: 14

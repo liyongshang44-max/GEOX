@@ -133,9 +133,6 @@ services:
       - |
         mkdir -p /tmp/mosquitto-config /tmp/mosquitto-data /tmp/mosquitto-log
         printf 'listener 1883 0.0.0.0\nallow_anonymous false\npassword_file /tmp/mosquitto-config/passwords\nacl_file /tmp/mosquitto-config/acl\npersistence false\n' > /tmp/mosquitto-config/mosquitto.conf
-        # Rebuild this container-local derived file on every broker process start.
-        # mosquitto_passwd -c refuses an existing path; mounted credentials remain untouched.
-        rm -f /tmp/mosquitto-config/passwords
         mosquitto_passwd -b -c /tmp/mosquitto-config/passwords "$$GEOX_TELEMETRY_MQTT_USERNAME" "$$(cat /run/geox/telemetry/mqtt_password)"
         mosquitto_passwd -b /tmp/mosquitto-config/passwords "$$GEOX_EXECUTOR_MQTT_USERNAME" "$$(cat /run/geox/executor/mqtt_password)"
         MOSQUITTO_UID="$$(id -u mosquitto)"
