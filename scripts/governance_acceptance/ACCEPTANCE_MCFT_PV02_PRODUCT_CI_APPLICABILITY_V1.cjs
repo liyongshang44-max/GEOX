@@ -21,6 +21,29 @@ for(const p of ['.github/workflows/mcft-pv02-i1-native-mqtt.yml','.github/workfl
  'docs/digital_twin/mcft/cap_09/GEOX-MCFT-CAP-09-QUALIFICATION-CONTROL-PLANE-V1.json',
  'docs/digital_twin/mcft/MCFT-CANDIDATE-AUTHORITY-REGISTRY-V1.json'])assert(CONTROL_PATHS.includes(p),p);
 assert.equal(classify([]).mode,'historical');
+
+// PV03 bounded exact paths: preserve native obligations and test-change review.
+const pv03Manager=[
+  "apps/server/src/routes/manager_customer_native_twin_v1.ts",
+  "apps/server/test/manager_customer_native_twin_v1.test.ts",
+  "apps/web/src/api/managerWorkspaceV1.test.ts",
+  "apps/web/src/api/managerWorkspaceV1.ts",
+  "apps/web/src/features/manager/CustomerNativeScenarioBrowserV1.fixture.tsx",
+  "apps/web/src/features/manager/CustomerNativeScenarioPanelV1.test.tsx",
+  "apps/web/src/features/manager/CustomerNativeScenarioPanelV1.tsx",
+  "apps/web/src/features/manager/CustomerNativeTwinBrowserV1.fixture.tsx",
+  "apps/web/src/features/manager/ManagerWorkspaceV1.tsx",
+  "scripts/product/t14/native-joint.ts"
+];
+const pv03Math=[
+  "apps/server/src/domain/twin_runtime/pv03_measured_layer_support_v1.ts",
+  "apps/server/test/pv03_measured_layer_support_v1.test.ts"
+];
+for(const p of pv03Manager){const r=classify([p]);assert.equal(r.mode,'product-shared-regression',p);for(const k of ['I1_NATIVE_MQTT','I2E_NATIVE_COMPOSITION','CAP07_CAP04_FORECAST_PAYLOAD_DB','EXACT_SCOPE_AUTHORIZATION','FACT_VISIBILITY_SNAPSHOT','BLINE_AUTHORITY_UNCHANGED'])assert(r.required_regressions.includes(k),p+':'+k);}
+for(const p of pv03Math){const r=classify([p]);assert.equal(r.mode,'product-shared-regression',p);assert(r.required_regressions.includes('I2_NATIVE_MATH'));assert(r.required_regressions.includes('CAP02_03_04_FROZEN_SCIENCE'));}
+for(const p of ["apps/server/test/manager_customer_native_twin_v1.test.ts","apps/web/src/api/managerWorkspaceV1.test.ts","apps/web/src/features/manager/CustomerNativeScenarioBrowserV1.fixture.tsx","apps/web/src/features/manager/CustomerNativeScenarioPanelV1.test.tsx","apps/web/src/features/manager/CustomerNativeTwinBrowserV1.fixture.tsx","scripts/product/t14/native-joint.ts","apps/server/test/pv03_measured_layer_support_v1.test.ts"])assert.equal(classify([p]).independent_review_required,true,p);
+for(const p of ['apps/web/src/features/manager/UnmappedComponent.tsx','apps/server/src/domain/twin_runtime/unmapped_science.ts','scripts/product/t14/unmapped.ts','apps/server/src/auth/unknown.ts'])assert.equal(classify([...pv03Manager,...pv03Math,p]).mode,'historical',p);
+console.log('PASS_PV03_EXACT_12_PATHS_AND_NEGATIVE_BOUNDARY');
 console.log('PASS: exact I1/I2/I2E/E2/E7/E8 product groups, source resolution, fact visibility, predecessor/idempotency, S4 read auth, unknown/authority/mixed change fail-closed. No historical qualification claimed.');
 
 /* Execute the real CLI in disposable Git repositories. The initial-control
