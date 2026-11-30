@@ -1,4 +1,4 @@
-import {exerciseT14NativeBrowser} from '../../../apps/web/src/features/manager/CustomerNativeTwinBrowserV1.fixture.js';
+import {exerciseT14NativeBrowser,exerciseT14NativeScenarioBrowser} from '../../../apps/web/src/features/manager/CustomerNativeTwinBrowserV1.fixture.js';
 import {execFileSync} from 'node:child_process';
 // Product-only T14 joint acceptance. Fixture preparation retained from the accepted I2E test; runtime/model/reader are imported, never reimplemented.
 import {registerManagerCustomerNativeTwinV1} from '../../../apps/server/src/routes/manager_customer_native_twin_v1.js';
@@ -230,7 +230,7 @@ async function main(){
     const chainA="test:chain-a-"+tag;
     const chainB="test:chain-b-"+tag;
     const persistenceInput=(run:any,chain:string,previousRef:string|null=null,previousHash:string|null=null)=>({
-      pool,scope:config.scope,runtime_chain_id:chain,state:run.state,forecast:run.forecast,
+      pool,scope:config.scope,runtime_chain_id:chain,state:run.state,forecast:run.forecast,customer_config:config,
       parameter_sources:run.parameter_source_resolution,selected_evidence_refs:run.selected_evidence_refs,
       previous_state_record_ref:previousRef,previous_state_record_hash:previousHash,
     });
@@ -268,7 +268,7 @@ async function main(){
     let continuationSummary:any=null;
     const token="i2e-read-token-"+tag;
     const app=Fastify({logger:false});
-    let managerInitial:any,managerFinal:any;let browserInitial:any,browserFinal:any;
+    let managerInitial:any,managerFinal:any;let browserInitial:any,browserFinal:any,browserScenario:any;
     let readInitialBody:any;
     let readFinalBody:any;
     let apiChecks:Record<string,number>={};
@@ -282,12 +282,14 @@ async function main(){
       // T14 fixture manager authority, actual PostgreSQL native reader.
       // This is not a real Keycloak identity proof.
       const managerToken='test-manager-'+tag;
-      let displayAllowed=true;let sourceMismatch='';
+      let displayAllowed=true;let scenarioAllowed=true;let sourceMismatch='';
       const managerAuthority={...scope,actor_id:'test-manager',action:'READ_FIELD_GEOMETRY' as const,credential_ref:'a'.repeat(64),mapping_version:'test-v1',grant_source_ref:{issuer:'test',id:'grant',version:'1'},valid_until_ms:Date.now()+60000};
       registerManagerCustomerNativeTwinV1(app,{
         async authorize(credential,field){if(credential!==managerToken||field!==scope.field_id)throw new ManagerAuthorityErrorV1(403,'MANAGER_AUTHORITY_DENIED');return managerAuthority;},
         assertCurrent(a,field){if(a!==managerAuthority||field!==scope.field_id||Date.now()>=a.valid_until_ms)throw new ManagerAuthorityErrorV1(403,'MANAGER_AUTHORITY_DENIED');}
-      },{readApi:new PostgresMcftFieldTwinReadApiV1(pool),async resolveGrant({request_sha256}){if(!displayAllowed)return null;return {permission:'TEST_ONLY_CUSTOMER_NATIVE_TWIN_DISPLAY',request_sha256,approval_ref:'test:display-'+tag,checked_at:new Date().toISOString(),valid_until:new Date(Date.now()+50000).toISOString(),scope:{...scope,...(sourceMismatch==='season'?{season_id:'wrong-season'}:sourceMismatch==='zone'?{zone_id:'wrong-zone'}:{})},runtime_chain_id:sourceMismatch==='chain'?'test:missing-chain':chainB};}});
+      },{readApi:new PostgresMcftFieldTwinReadApiV1(pool),async resolveGrant({request_sha256}){if(!displayAllowed)return null;return {permission:'TEST_ONLY_CUSTOMER_NATIVE_TWIN_DISPLAY',request_sha256,approval_ref:'test:display-'+tag,checked_at:new Date().toISOString(),valid_until:new Date(Date.now()+50000).toISOString(),scope:{...scope,...(sourceMismatch==='season'?{season_id:'wrong-season'}:sourceMismatch==='zone'?{zone_id:'wrong-zone'}:{})},runtime_chain_id:sourceMismatch==='chain'?'test:missing-chain':chainB};},
+        scenarioAccess:{async resolveGrant({request_sha256}){if(!scenarioAllowed)return null;return {permission:'TEST_ONLY_CUSTOMER_NATIVE_SCENARIO_CALCULATE',request_sha256,
+          approval_ref:'test:scenario-'+tag,checked_at:new Date().toISOString(),valid_until:new Date(Date.now()+50000).toISOString(),scope:config.scope,runtime_chain_id:chainB};},isCurrent(){return scenarioAllowed;}}});
       const managerUrl='/api/v1/manager/fields/'+encodeURIComponent(scope.field_id)+'/customer-native-twin';
       await app.ready();
       const urlFor=(chain:string,overrides:Record<string,string>={})=>{
@@ -322,6 +324,8 @@ async function main(){
       assert.equal((await app.inject({url:managerUrl+'?tenant_id=other',headers:{authorization:'Bearer '+managerToken}})).statusCode,400);
       apiChecks.manager_get=managerResponse.statusCode;apiChecks.manager_denied=managerDenied.statusCode;
       browserInitial=await exerciseT14NativeBrowser(app,managerUrl,managerToken,readInitialBody.state_record.object_ref,'INITIAL');
+      browserScenario=await exerciseT14NativeScenarioBrowser(app,managerUrl,managerToken,scope.field_id,readInitialBody.state_record.object_ref,v=>{scenarioAllowed=v;});
+      console.log(JSON.stringify(browserScenario));
       const countAfter=await countFacts();
       assert.equal(countAfter,countBefore,"GET customer-native read must not mutate facts");
       apiChecks.valid_get=initialResponse.statusCode;
@@ -389,7 +393,7 @@ async function main(){
     }
     const composed={schema_version:"T14_NATIVE_MANAGER_COMPOSITION_V1",head_sha:execFileSync("git",["rev-parse","HEAD"],{encoding:"utf8"}).trim(),test_only:true,production_authorized:false,status:"PASS_I2E_E2_E7_E8_CUSTOMER_RUNTIME_TEST_ONLY",a,b:bRun,continuation:continuationSummary,
       persistence:{a:persistA,b:persistB,idempotent_b:idempotentB,continuation:readFinalBody?.state_record??null},
-      browser:{initial:browserInitial,final:browserFinal},manager_read_api:{identity_proof:"ISOLATED_FIXTURE_NOT_KEYCLOAK",initial:managerInitial,final:managerFinal},read_api:{initial:readInitialBody,final:readFinalBody,checks:apiChecks}};
+      browser:{initial:browserInitial,final:browserFinal,scenario:browserScenario},manager_read_api:{identity_proof:"ISOLATED_FIXTURE_NOT_KEYCLOAK",initial:managerInitial,final:managerFinal},read_api:{initial:readInitialBody,final:readFinalBody,checks:apiChecks}};
     mkdirSync("acceptance-output",{recursive: true});
     writeFileSync("acceptance-output/T14_NATIVE_MANAGER_COMPOSITION.json",JSON.stringify(composed,null,2)+"\n");
     console.log(JSON.stringify({status:composed.status,
