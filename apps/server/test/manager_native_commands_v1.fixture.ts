@@ -283,6 +283,7 @@ try{
   const review_id=revoke?'review-async-revoked':'review-async-complete';
   const path=reviewPath+'/'+review_id+'/native-assessment';
   const created=await req('POST',reviewPath,{...intent,review_id});assert.equal(created.statusCode,200,created.body);
+  const offer=await req('GET',path);assert.equal(offer.statusCode,200,offer.body);assert.equal(offer.json().status,'NOT_REQUESTED');assert.equal(offer.json().bounded_async_max_execution_ms,120000);
   const beforeCalls=nativeCalls;
   let release!:()=>void;pauseNextNative=new Promise<void>(r=>{release=r;});
   try{
@@ -291,7 +292,7 @@ try{
    for(const r of responses){assert.ok([200,202].includes(r.statusCode),r.body);assert.equal(r.json().status,'NATIVE_EXECUTION_ACCEPTED');assert.equal(r.json().attempt_id,responses[0].json().attempt_id);}
    for(let i=0;i<200&&nativeCalls===beforeCalls;i++)await new Promise(r=>setTimeout(r,25));
    assert.equal(nativeCalls,beforeCalls+1);
-   const pending=await req('GET',path);assert.equal(pending.statusCode,200,pending.body);assert.equal(pending.json().status,'NATIVE_EXECUTION_ACCEPTED');assert.deepEqual(pending.json().assessment_refs,[]);
+   const pending=await req('GET',path);assert.equal(pending.statusCode,200,pending.body);assert.equal(pending.json().status,'NATIVE_EXECUTION_ACCEPTED');assert.deepEqual(pending.json().assessment_refs,[]);assert.equal(pending.json().bounded_async_max_execution_ms,undefined);
    const saved=await admin.query("SELECT result FROM geox_manager_v1.field_native_assessment_p3p_v1 WHERE tenant_id=$1 AND review_id=$2 ORDER BY analysis_id",[t,review_id]);
    assert.equal(saved.rowCount,3);assert.equal(saved.rows[0].result.details.execution_mode,'BOUNDED_ASYNC');assert.equal(saved.rows[1].result.event,'WRITE_INTENT');assert.equal(saved.rows[2].result.event,'WRITE_PREPARED');
    assert.equal(saved.rows[0].result.details.execution_owner_id,saved.rows[1].result.details.execution_owner_id);
