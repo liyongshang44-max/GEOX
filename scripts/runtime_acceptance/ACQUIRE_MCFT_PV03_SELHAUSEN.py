@@ -8,7 +8,7 @@ attempts=[]; metadata=[]; candidates=[]; rights=[]; files=[]
 MAX=100*1024*1024
 def allowed(url):
  a=p.urlsplit(url); host=a.hostname or ""
- return a.scheme=="https" and not a.username and not a.password and a.port in (None,443) and (host in ("doi.org","api.datacite.org","doi.tereno.net","tereno.earth-data.de") or host.endswith((".tereno.net",".fz-juelich.de",".earth-data.de")))
+ return a.scheme=="https" and not a.username and not a.password and a.port in (None,443) and (host in ("doi.org","hdl.handle.net","api.datacite.org","doi.tereno.net","tereno.earth-data.de") or host.endswith((".tereno.net",".fz-juelich.de",".earth-data.de")))
 class Redirect(u.HTTPRedirectHandler):
  def redirect_request(self,req,fp,code,msg,headers,newurl):
   if not allowed(newurl):raise ValueError("REDIRECT_HOST_NOT_ALLOWED")
@@ -58,13 +58,29 @@ for m in metadata:
   a=json.loads((OUT/m["name"]).read_bytes())["data"]["attributes"]
   if a["doi"].lower()!=DOI:continue
   rl=a.get("rightsList",[])
-  uris=[x.get("rightsUri","").rstrip("/") for x in rl]
+  uris=[x.get("rightsUri","").rstrip("/").removesuffix("/legalcode") for x in rl]
   license_ok=bool(uris) and all(x in ("https://creativecommons.org/licenses/by/4.0","http://creativecommons.org/licenses/by/4.0","https://creativecommons.org/publicdomain/zero/1.0","http://creativecommons.org/publicdomain/zero/1.0") for x in uris)
  except (KeyError,TypeError,ValueError):continue
  if license_ok:break
 # Conservative: unknown or conflicting rights statements remain HOLD for human source review.
 for x in rights:
  if re.search(r"restricted|permission required|on request|noncommercial|non-commercial|registration required|embargo",json.dumps(x["value"]),re.I):license_ok=False
+# Follow only the exact alternate identifier published by both DOI records.
+handle="https://hdl.handle.net/20.500.11952/butt.data.handle/00000065"
+bound=[]
+for m in metadata:
+ try:
+  a=json.loads((OUT/m["name"]).read_bytes())["data"]["attributes"]
+  if a["doi"].lower()==DOI and any(x.get("alternateIdentifier")==handle for x in a.get("alternateIdentifiers",[])):bound.append(m["url"])
+ except (ValueError,KeyError,TypeError):pass
+if license_ok and len(bound)>=2:
+ b,base,typ=get(handle)
+ if b is not None:
+  (OUT/"handle-landing.bin").write_bytes(b)
+  metadata.append({"name":"handle-landing.bin","url":base})
+  try:visit(json.loads(b),base)
+  except (ValueError,UnicodeError):
+   parser=Links();parser.base=base;parser.feed(b.decode("utf-8",errors="replace"))
 candidates=list(dict.fromkeys(candidates))
 # Limit to explicitly named measurement/contract files, no general site crawl or unrelated archives.
 selected=[x for x in candidates if re.search(r"sap.?flow|crop.?growth|additional.?information|leaf.?gas|selhausen|minirhizotron",p.unquote(p.urlsplit(x).path),re.I)]
