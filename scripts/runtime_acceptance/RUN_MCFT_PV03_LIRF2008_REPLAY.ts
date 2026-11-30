@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import {readFileSync,writeFileSync} from "node:fs";
 import {createHash} from "node:crypto";
 import {executePv03ResearchScenariosV1,type Pv03ResearchForcingPointV1} from "../../apps/server/src/domain/twin_runtime/pure_72h_forecast_math_v1.js";
-import {PV03_PARAMETER_UNITS_V1,type Pv03ParameterKeyV1,type Pv03ScientificConfigV1,type Pv03ScientificParameterV1,type Pv03SourceV1} from "../../apps/server/src/domain/twin_runtime/customer_scalar_runtime_config_v1.js";
+import {normalizeFixedDecimalV1} from "../../apps/server/src/domain/soil_water/fixed_point_water_decimal_v1.js";
+import {integratePv03LayerProfileV1,PV03_PARAMETER_UNITS_V1,type Pv03ParameterKeyV1,type Pv03ScientificConfigV1,type Pv03ScientificParameterV1,type Pv03SourceV1} from "../../apps/server/src/domain/twin_runtime/customer_scalar_runtime_config_v1.js";
 const raw=readFileSync("acceptance-output/PV03_LIRF2008_INPUT.json"),m=JSON.parse(raw.toString("utf8"));
 const digest="sha256:"+createHash("sha256").update(raw).digest("hex");
 assert.equal(m.cases.length,18);
@@ -38,15 +39,23 @@ const results=m.cases.map((c:any)=>{
       weather_source:source("Hourly:"+f.precip_cell,f.rain_mm,"mm","MEASUREMENT",["STATION_PRECIP_NOT_PLOT_MEASUREMENT"],start,end,na),
       et0_source:source("Hourly:"+f.etr_cell,f.etr_nonnegative_mm,"mm",f.etr_clipped?"SENSITIVITY_ASSUMPTION":"MODEL_ESTIMATE",["TALL_REFERENCE_ETR_PAIRED_WITH_ASSUMED_TALL_KC",f.etr_clipped?"NEGATIVE_ETR_CLIPPED_TO_ZERO_RAW_RETAINED":"SIX_DECIMAL_NORMALIZATION"],start,end,na)};
   });
-  const result=executePv03ResearchScenariosV1({scientific_config,initial:{scope,logical_time:issue,storage_mm:c.initial.storage_mm,storage_variance_mm2:"1.000000000000",
-    source:source(label+":E127:H127:depth_integrated",c.initial.storage_mm,"mm","MEASUREMENT",["FOUR_REPLICATION_MEAN_PROFILE_NEAR_DRIP_ROW","EXACT_MEASUREMENT_CLOCK_UNKNOWN"])},forcing,
+  const bounds=[0,150,450,750,1050];
+  const layerRows=c.initial.layer_pct_raw.map((value:string,i:number)=>({source_ref:"research:usda:1254006:LIRF_Maize_2008:"+c.treatment+":"+c.initial.cells[i],
+    top_mm:bounds[i].toFixed(6),bottom_mm:bounds[i+1].toFixed(6),value:normalizeFixedDecimalV1(value,6),unit:"percent"}));
+  const initialSource:Pv03SourceV1={...source(label+":E127:H127:depth_integrated",JSON.stringify(layerRows),"layer_profile","MEASUREMENT",
+    ["FOUR_REPLICATION_MEAN_PROFILE_NEAR_DRIP_ROW","EXACT_MEASUREMENT_CLOCK_UNKNOWN","EXPLICIT_MEASURED_DEPTH_INTERVALS","NATIVE_FIXED_POINT_NORMALIZATION_RAW_RETAINED"]),
+    transformation:"LAYER_DEPTH_INTEGRATED_STORAGE"};
+  const initialStorage=integratePv03LayerProfileV1(initialSource,"1050.000000").storage_mm;
+  assert.ok(Math.abs(Number(initialStorage)-Number(c.initial.storage_mm))<0.002);
+  const result=executePv03ResearchScenariosV1({scientific_config,initial:{scope,logical_time:issue,storage_mm:initialStorage,storage_variance_mm2:"1.000000000000",
+    source:initialSource},forcing,
     alternatives:[{scenario_id:"ASSUMED_RECORDED_DAILY_IRRIGATION",events:[{application_time:add(issue,c.assumed_application_offset_hours),effective_irrigation_mm:Number(c.assumed_effective_mm)>0?c.assumed_effective_mm:"1.000000",assumption_ref:"research:usda:"+label+":C128:daily-applied-not-effective;assume-noon-and-100-percent"}]},{scenario_id:"ASSUMED_H24_1_NOT_VALIDATION",events:[{application_time:add(issue,23),effective_irrigation_mm:"1.000000",assumption_ref:"research:unused-sensitivity"}]}]});
   const baseline=result.options[0];
   const chosen=Number(c.assumed_effective_mm)>0?result.options[1]:baseline;
   assert.equal(chosen.points.length,72);assert.ok(chosen.points.every(p=>p.mass_balance_error_mm==="0.000000"));
-  const observed=Number(c.target.storage_mm),predicted=Number(chosen.points[47].storage_mean_mm),persistence=Number(c.initial.storage_mm);
+  const observed=Number(c.target.storage_mm),predicted=Number(chosen.points[47].storage_mean_mm),persistence=Number(initialStorage);
   return {treatment:c.treatment,nominal_measurement_hour_mst:c.nominal_measurement_hour_mst,nominal_horizon_hours:48,exact_horizon_verified:false,source_doy_initial:253,source_doy_target:255,
-    initial_mm:persistence,observed_mm:observed,native_prediction_mm:predicted,persistence_prediction_mm:persistence,error_mm:predicted-observed,persistence_error_mm:persistence-observed,
+    initial_mm:persistence,initial_source:initialSource,initial_original_high_precision_mm:c.initial.storage_mm,initial_native_normalization_delta_mm:persistence-Number(c.initial.storage_mm),observed_mm:observed,native_prediction_mm:predicted,persistence_prediction_mm:persistence,error_mm:predicted-observed,persistence_error_mm:persistence-observed,
     irrigation_daily_cell:c.irrigation_daily_cell,irrigation_applied_mm:Number(c.irrigation_applied_mm_raw),assumed_effective_mm:Number(c.assumed_effective_mm),assumed_application_offset_hours:c.assumed_application_offset_hours,
     selected_scenario:chosen,baseline,scenario_set_hash:result.scenario_set_hash,config_hash:result.config_hash,forcing_hash:result.forcing_hash};
 });
@@ -54,7 +63,7 @@ function metrics(v:number[]){return{n:v.length,bias:v.reduce((a,b)=>a+b,0)/v.len
 const primary=results.filter(r=>r.nominal_measurement_hour_mst===12);
 const summarize=(rows:typeof results)=>({native:metrics(rows.map(r=>r.error_mm)),persistence:metrics(rows.map(r=>r.persistence_error_mm))});
 const diagnostic={no_recorded_irrigation:summarize(primary.filter(r=>r.irrigation_applied_mm===0)),recorded_daily_irrigation_assumed_effective_and_timing:summarize(primary.filter(r=>r.irrigation_applied_mm>0)),all_treatment_means_sensitivity_only:summarize(primary)};
-const receipt={status:"PASS_PV03_LIRF2008_SIX_TREATMENT_NOMINAL_2DAY_CONDITIONAL_REPLAY_RESEARCH_ONLY",source_manifest_sha256:digest,rebased_issue:issue,real_forecast_as_of:false,formal_eligible:false,production_eligible:false,
+const receipt={status:"PASS_PV03_LIRF2008_NATIVE_MEASURED_LAYER_INITIAL_STORAGE_REPLAY_RESEARCH_ONLY",source_manifest_sha256:digest,rebased_issue:issue,real_forecast_as_of:false,formal_eligible:false,production_eligible:false,
   actual_time_matched_horizons:{h24:{n:0,metrics:null},h48:{n:0,metrics:null},h72:{n:0,metrics:null}},
   nominal_48h_diagnostic:diagnostic,distinct_treatment_means:6,distinct_validation_dates:1,nominal_timing_sensitivity:[8,12,16].map(h=>({hour:h,no_recorded_irrigation:summarize(results.filter(r=>r.nominal_measurement_hour_mst===h&&r.irrigation_applied_mm===0)),recorded_daily_irrigation:summarize(results.filter(r=>r.nominal_measurement_hour_mst===h&&r.irrigation_applied_mm>0))})),
   results,limitations:m.assumptions};

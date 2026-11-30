@@ -146,3 +146,33 @@ jobs:
           name: pv03-lirf-multi-year-native-replay
           path: acceptance-output/PV03_LIRF_MULTI_YEAR_*.json
           if-no-files-found: error
+  native-measured-layer-support:
+    needs: retrieve-2008
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: pv03-lirf-2008-original-source
+          path: lirf-source
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+      - run: pnpm install --no-frozen-lockfile
+      - run: node --import tsx --test apps/server/test/pv03_measured_layer_support_v1.test.ts
+      - run: python3 scripts/runtime_acceptance/PREPARE_MCFT_PV03_LIRF_MEASURED_SUPPORT.py
+      - run: pnpm exec tsx scripts/runtime_acceptance/RUN_MCFT_PV03_LIRF_MEASURED_SUPPORT.ts
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pv03-lirf-measured-layer-support
+          path: acceptance-output/PV03_LIRF_MEASURED_SUPPORT_*.json
+          if-no-files-found: error
