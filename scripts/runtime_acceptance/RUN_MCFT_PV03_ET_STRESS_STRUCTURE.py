@@ -3,7 +3,7 @@ Read frozen native trajectories and exact source weather. No fitting or paramete
 The dry-window surface reservoir is a bookkeeping sub-budget of root storage, NOT additional water.
 """
 from pathlib import Path
-from decimal import Decimal as D, ROUND_HALF_EVEN
+from decimal import Decimal as D, ROUND_HALF_UP
 from datetime import datetime
 from collections import defaultdict
 import hashlib,json,math,openpyxl
@@ -23,7 +23,7 @@ stages=load("PV03_LIRF_BREB_STAGE_AUDIT.json")
 factor=load("PV03_LIRF_BREB_FACTOR_RESULT.json")
 assert len(m["cases"])==len(prior["results"])==len(stages["cases"])==len(factor["results"])==5
 Q=D("0.000001");ZERO=D(0);ONE=D(1)
-def q(x):return D(str(x)).quantize(Q,rounding=ROUND_HALF_EVEN)
+def q(x):return D(str(x)).quantize(Q,rounding=ROUND_HALF_UP)
 def clip(x,lo,hi):return min(hi,max(lo,x))
 def n(x):return float(x)
 def ks(storage,fc,pwp,p=D("0.55")):
@@ -100,7 +100,9 @@ for i,c in enumerate(m["cases"]):
  assert [x["actual_crop_et_mm"] for x in native]==[x["actual_crop_et_mm"] for x in factorbase["points"]]
  # E0: scalar reproduction, independent implementation check only, not replacement of native.
  reproduction=simulate(initial,fc,pwp,etr,D(".75"),ZERO,ZERO,False)
- assert all(q(x["et_mm"])==q(y["actual_crop_et_mm"]) and q(x["storage_after_mm"])==q(y["storage_mean_mm"]) for x,y in zip(reproduction,native))
+ for x,y in zip(reproduction,native):
+  assert q(x["et_mm"])==q(y["actual_crop_et_mm"]) and q(x["storage_after_mm"])==q(y["storage_mean_mm"]), (c["calendar_start_mst"],x["h"],x,y)
+
  # Factor contrasts: split budget then stress; Ke/B sensitivity isolated.
  # Equal potential total coefficient .75 in split scenarios, no empirical Kcb estimation.
  designs=[

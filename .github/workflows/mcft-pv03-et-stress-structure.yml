@@ -46,5 +46,9 @@ jobs:
         if: always()
         with:
           name: pv03-et-stress-structure-research
-          path: acceptance-output/PV03_ET_STRESS_STRUCTURE_RESULT.json
+          path: |
+            acceptance-output/PV03_ET_STRESS_STRUCTURE_RESULT.json
+            scripts/runtime_acceptance/RUN_MCFT_PV03_ET_STRESS_STRUCTURE.py
+            .github/workflows/mcft-pv03-et-stress-structure.yml
           if-no-files-found: error
+          include-hidden-files: true
