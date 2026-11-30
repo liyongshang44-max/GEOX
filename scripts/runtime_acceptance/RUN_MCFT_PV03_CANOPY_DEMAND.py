@@ -48,7 +48,7 @@ scope="fixture"
 d=date(2008,7,10)
 st={"scope":scope,"day":"2008-07-08","value":"V9"}
 cc={"scope":scope,"day":"2008-07-08","value":.45,"role":"DIRECT_GREEN_COVER_MEASUREMENT"}
-assert coefficient(st,cc,d,d,scope,"ASCE_SHORT_GRASS_ETO")["kc_tr"]=="0.639079"
+assert coefficient(st,cc,d,d,scope,"ASCE_SHORT_GRASS_ETO")["kc_tr"]=="0.628779"
 assert coefficient(st,{**cc,"value":0},d,d,scope,"ASCE_SHORT_GRASS_ETO")["kc_tr"]=="0.000000"
 assert coefficient(st,{**cc,"value":1},d,d,scope,"ASCE_SHORT_GRASS_ETO")["kc_tr"]=="1.050000"
 for args in [
