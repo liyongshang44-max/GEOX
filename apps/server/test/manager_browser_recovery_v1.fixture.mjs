@@ -106,7 +106,8 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
    };
    await page.getByRole('button',{name:'读取历史问题'}).click();await selectReview();
    const baseline=await post(nativePath,()=>page.getByRole('button',{name:'申请原生科学评价'}).click());assert.equal(baseline.status,'NATIVE_PER_CROP_EVALUATIONS_RECORDED');assert.equal(baseline.assessment_refs.length,6);
-   const first=await assertResult(nativePath);assert.ok(first.assessments.some(a=>a.crop_code==='CORN'&&a.missing_context_semantic_ids.includes('fixture.site.ph')));
+   const evidence=async(path)=>{await page.getByRole('button',{name:'查看农业知识证据'}).click();const x=await read(path.replace('/native-assessment','/knowledge-evidence'));assert.equal(x.status,200);assert.equal(x.body.display_status,'AUTHORIZED_RECORDED_EVIDENCE');assert.equal(x.body.items.length,3);assert.equal(x.body.crop_retrievals.length,2);for(const item of x.body.items){assert.equal(item.publication.license,'CC-BY-4.0');assert.ok(item.rights_grant_refs.length);await page.getByRole('heading',{name:item.source_title,exact:true}).waitFor();}return x.body;};
+   const first=await assertResult(nativePath);await evidence(nativePath);assert.ok(first.assessments.some(a=>a.crop_code==='CORN'&&a.missing_context_semantic_ids.includes('fixture.site.ph')));
    await page.getByRole('button',{name:'需要处理',exact:true}).click();await page.getByRole('button',{name:'读取资料',exact:true}).click();
    await page.getByLabel('资料标识').fill('t13-supplement');await page.getByLabel('来源说明').fill('TEST_ONLY supplemental soil assertion');
    const csv='sample_id,sampled_on,latitude_deg,longitude_deg,depth_top_cm,depth_bottom_cm,analyte,value,unit,method\ns1,2026-01-01,51.4962957,4.3779148,0,10,ph_water,6.4,pH,water_1_1\n';
@@ -119,10 +120,12 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
    await selectReview();await page.getByLabel('补充记录标识').fill('t13-followup');await page.locator('form').filter({has:page.getByRole('button',{name:'关联补充资料'})}).locator('select').selectOption('t13-successor');
    const linked=await post(reviews+'/review-no-soil/followups',()=>page.getByRole('button',{name:'关联补充资料'}).click());assert.equal(linked.result.baseline_status,'NATIVE_PER_CROP_EVALUATIONS_RECORDED');
    await select('t13-successor');const path=reviews+'/t13-successor/native-assessment';const successor=await post(path,()=>page.getByRole('button',{name:'申请原生科学评价'}).click());assert.equal(successor.status,'NATIVE_PER_CROP_EVALUATIONS_RECORDED');
-   const second=await assertResult(path);assert.ok(second.assessments.filter(a=>a.crop_code==='CORN').every(a=>!a.missing_context_semantic_ids.includes('fixture.site.ph')));
+   const second=await assertResult(path);await evidence(path);assert.ok(second.assessments.filter(a=>a.crop_code==='CORN').every(a=>!a.missing_context_semantic_ids.includes('fixture.site.ph')));
    assert.deepEqual((await read(nativePath)).body,baseline);
    await page.getByRole('button',{name:'退出登录'}).click();await page.waitForURL(origin+'/auth/logged-out');await page.goto(origin+'/manager');assert.equal((await read(nativePath)).status,401);
    await open();await page.getByRole('button',{name:'读取历史问题'}).click();await selectReview();assert.deepEqual((await read(nativePath)).body,baseline);assert.deepEqual((await read(path)).body,successor);
+   await evidence(nativePath);await joint.revoke();await page.getByRole('button',{name:'查看农业知识证据'}).click();await page.getByText('知识内容展示权限尚未建立或已失效，请重新读取。',{exact:true}).waitFor();const denied=await read(nativePath.replace('/native-assessment','/knowledge-evidence'));assert.equal(denied.body.display_status,'DISPLAY_PERMISSION_NOT_ESTABLISHED');assert.deepEqual(denied.body.items,[]);
+   console.log('PASS_T13_NATIVE_RIGHTS_DISPLAY_AND_REVOCATION_TEST_ONLY');
    console.log('PASS_T13_REAL_BROWSER_SUPPLEMENT_SUCCESSOR_HISTORY_TEST_ONLY');
    return {baseline,successor};
   }
