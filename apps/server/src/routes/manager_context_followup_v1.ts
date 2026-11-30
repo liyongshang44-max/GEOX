@@ -68,10 +68,14 @@ export function registerManagerContextFollowupV1(app:FastifyInstance,pool:Pool,a
    return {ok:true,idempotent_replay:true,...p};
   }
   const j=await readManagerNativeReviewJournalV1(c,s,baseline,old.result.basis_sha256),last=j.events.at(-1);
-  need(last?.event==='FINISHED'&&['NATIVE_ASSESSMENTS_RECORDED','NO_RETRIEVED_KNOWLEDGE','NATIVE_RETRIEVAL_RECORDED_CONTEXT_REQUIRED'].includes(last.details.status)&&last.details.action_authority===false,'FOLLOWUP_COMPLETED_NATIVE_BASELINE_REQUIRED');
+  need(last?.event==='FINISHED'&&['NATIVE_ASSESSMENTS_RECORDED','NO_RETRIEVED_KNOWLEDGE','NATIVE_RETRIEVAL_RECORDED_CONTEXT_REQUIRED','NATIVE_PER_CROP_EVALUATIONS_RECORDED'].includes(last.details.status)&&last.details.action_authority===false,'FOLLOWUP_COMPLETED_NATIVE_BASELINE_REQUIRED');
   // A completed retrieval with missing soil is a valid supplementation baseline,
   // not a completed scientific assessment. Require exact durable evidence-only
   // terminal status; never promote an incomplete or unknown execution.
+  if(last.details.status==='NATIVE_PER_CROP_EVALUATIONS_RECORDED'){
+   const results=last.details.crop_results;
+   need(Array.isArray(results)&&results.length===2&&results[0].crop_code==='CORN'&&results[1].crop_code==='SOYBEAN'&&results.every((x:Record<string,any>)=>['NATIVE_ASSESSMENTS_RECORDED','NO_RETRIEVED_KNOWLEDGE'].includes(x.status)&&x.action_authority===false&&Array.isArray(x.assessment_refs))&&same(results.flatMap((x:Record<string,any>)=>x.assessment_refs),last.details.assessment_refs),'FOLLOWUP_PER_CROP_BASELINE_INTEGRITY');
+  }
   if(last.details.status==='NATIVE_RETRIEVAL_RECORDED_CONTEXT_REQUIRED'){
    const ref=last.details.retrieval_ref;
    need(old.basis.documents.length===0&&last.details.error_code==='NO_CONFIRMED_SOIL_DOCUMENT_SELECTED'&&Number.isSafeInteger(last.details.retrieved_candidate_count)&&last.details.retrieved_candidate_count>0&&Array.isArray(last.details.assessment_refs)&&last.details.assessment_refs.length===0&&obj(ref)&&ref.kind==='KnowledgeRetrievalResult'&&typeof ref.logical_id==='string'&&typeof ref.version==='string'&&/^sha256:[a-f0-9]{64}$/.test(ref.semantic_hash),'FOLLOWUP_RETRIEVAL_BASELINE_INTEGRITY');

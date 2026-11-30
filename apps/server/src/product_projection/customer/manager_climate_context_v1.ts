@@ -17,13 +17,18 @@ function centroid(g:Obj){
 function distance(a:number[],b:number[]){const [x,y,u,v]=[...a,...b].map(n=>n*Math.PI/180);const q=Math.sin((v-y)/2)**2+Math.cos(y)*Math.cos(v)*Math.sin((u-x)/2)**2;return 6371.0088*2*Math.asin(Math.sqrt(Math.max(0,Math.min(1,q))));}
 export function projectManagerClimateContextV1(j:{attempt:string;events:Obj[];prev:string|null},review_id:string,basis_sha256:string,geometry:Obj|null){
  const base={schema_version:'geox.manager-climate-context.v1',review_id,basis_sha256,attempt_id:j.attempt,action_authority:false as const,scientific_qualification:'NOT_ESTABLISHED' as const,spatial_transfer:'STATION_TO_FIELD_TRANSFER_NOT_ESTABLISHED' as const};
- const receipts=j.events.filter(e=>e.event==='WRITE_RECEIPT').map(e=>e.details);
+ // For per-crop journals use the completed CORN chain for the shared historical
+ // climate projection only. Do not merge manifests or infer scientific results.
+ const root=j.events[0]?.details;
+ const dual=Array.isArray(root?.plans);
+ if(dual){need(digest(root.plans)===root.plans_sha256&&root.plans.length===2&&root.plans[0].crop_code==='CORN'&&root.plans[1].crop_code==='SOYBEAN');}
+ const receipts=j.events.filter(e=>e.event==='WRITE_RECEIPT'&&(!dual||e.details.crop_code==='CORN')).map(e=>e.details);
  const candidates=receipts.filter(e=>e.operation==='createContextDatum'&&e.receipt?.resource?.semantic_id==='weather.station.historical_daily_series_source_snapshot');
  if(!candidates.length)return {...base,status:'NOT_RECORDED',manifest_ref:null,stations:[]};
  const manifests=receipts.filter(e=>e.operation==='createContextManifest');if(!manifests.length)return {...base,status:'CONTEXT_INCOMPLETE',manifest_ref:null,stations:[]};
  need(manifests.length===1&&candidates.length<=3);
  const manifest=manifests[0].receipt;need(manifest.ref?.kind==='ContextManifest'&&hash(manifest.ref.semantic_hash)&&Array.isArray(manifest.resource?.datum_refs)&&Array.isArray(manifest.resource?.resolved_reference_receipts));
- const start=j.events[0]?.details;need(obj(start?.plan)&&digest(start.plan)===start.plan_sha256&&start.plan.basis_sha256===basis_sha256&&start.plan.attempt_id===j.attempt&&digest(start.plan.target)===digest(manifest.resource.target_ref));
+ const start=dual?{plan:root.plans[0],plan_sha256:digest(root.plans[0])}:root;need(obj(start?.plan)&&digest(start.plan)===start.plan_sha256&&start.plan.basis_sha256===basis_sha256&&start.plan.attempt_id===(dual?j.attempt+':corn':j.attempt)&&digest(start.plan.target)===digest(manifest.resource.target_ref));
  const point=geometry?centroid(geometry):null;
  const stations=candidates.map(e=>{
   const r=e.receipt,v=r.resource;need(r.ref?.kind==='ContextDatum'&&hash(r.ref.semantic_hash)&&v.epistemic_class==='DERIVED'&&v.provenance_class==='EXTERNAL_PROVIDER'&&v.source?.provider_id==='KNMI_DAILY_STATION'&&hash(v.source.content_hash)&&v.value?.type==='STRING'&&v.uncertainty?.reason_code==='STATION_TO_FIELD_TRANSFER_NOT_ESTABLISHED');

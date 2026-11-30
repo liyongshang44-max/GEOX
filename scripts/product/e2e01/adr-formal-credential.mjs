@@ -121,7 +121,7 @@ async function createCredentialSession({runtime,clientSecrets,clock,transport,en
 
 // Only disposable GitHub-hosted pull-request infrastructure may use this entry.
 // It cannot bind a formal runtime or any of the reserved production clients.
-export async function createIsolatedKeycloakCredentialBinding({runtime,subjects,clientSecrets,ca,isCurrent,validUntilMs,contextIntegration=false}){
+export async function createIsolatedKeycloakCredentialBinding({runtime,subjects,clientSecrets,ca,isCurrent,validUntilMs,contextIntegration=false,evidenceIntegration=false}){
  const mode='TEST_ONLY_GEOX_RUNTIME_INTEGRATION';
  need(process.env.GITHUB_ACTIONS==='true'&&process.env.RUNNER_ENVIRONMENT==='github-hosted'&&process.env.GITHUB_EVENT_NAME==='pull_request'&&process.env.GEOX_RUNTIME_INTEGRATION_TEST_ONLY==='1');
  need(runtime?.ready===true&&runtime.metadata?.mode===mode&&runtime.tokenBindings instanceof Map&&runtime.tokenBindings.size===0&&runtime.tokenOperationPolicies instanceof Map&&runtime.tokenOperationPolicies.size===0);
@@ -129,8 +129,9 @@ export async function createIsolatedKeycloakCredentialBinding({runtime,subjects,
  need(sameKeys(clientSecrets,['A01','A07'])&&safeSecret(clientSecrets.A01)&&safeSecret(clientSecrets.A07)&&clientSecrets.A01!==clientSecrets.A07);
  need(Number.isFinite(validUntilMs)&&validUntilMs>Date.now()&&validUntilMs<=Date.now()+600000&&typeof isCurrent==='function');
  const cert=new X509Certificate(ca);need(cert.fingerprint.replaceAll(':','')!=='9DDB1DE78D7FFE64A78C8FF70AD48696F8569400');
- need(typeof contextIntegration==='boolean');
- const clients={A01:{clientId:'geox-runtime-integration-a01',subject:subjects.A01,operations:contextIntegration?['createDecisionProblem','createContextDatum','createAuthorizedContextReference','resolveContextReference','createContextManifest']:fixed.A01.operations},A07:{clientId:'geox-runtime-integration-a07',subject:subjects.A07,operations:contextIntegration?['executeKnowledgeRetrieval','createApplicabilityAssessment']:fixed.A07.operations}};
+ need(typeof contextIntegration==='boolean'&&typeof evidenceIntegration==='boolean');
+ need(!evidenceIntegration||(contextIntegration&&process.env.GEOX_T13_DUAL_CROP_JOINT==='1'&&process.env.GITHUB_REPOSITORY==='liyongshang44-max/farm-decision-workspace'));
+ const clients={A01:{clientId:'geox-runtime-integration-a01',subject:subjects.A01,operations:contextIntegration?['createDecisionProblem','createContextDatum','createAuthorizedContextReference','resolveContextReference','createContextManifest']:fixed.A01.operations},A07:{clientId:'geox-runtime-integration-a07',subject:subjects.A07,operations:contextIntegration?['executeKnowledgeRetrieval','createApplicabilityAssessment',...(evidenceIntegration?['resolveCustomerEvidence']:[])]:fixed.A07.operations}};
  const permit={status:'TEST_ONLY_GEOX_RUNTIME_INTEGRATION'};
  return createCredentialSession({runtime,clientSecrets,clock:Date.now,transport:keycloakTransport(ca),end:validUntilMs,readRunAdmission:async()=>await isCurrent()?permit:null,permit,clients,toPrincipal:x=>({principalId:x.subject,type:'SERVICE_ACCOUNT',organizationId:'org-a',tenantId:'tenant-a',programIds:['pilot-a']})});
 }

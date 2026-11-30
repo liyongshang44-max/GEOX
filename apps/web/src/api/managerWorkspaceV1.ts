@@ -12,8 +12,8 @@ export type Review={review_id:string;created_at:string;intent:ReviewIntent;statu
 export type NativeRef={kind:string;logical_id:string;version:string;semantic_hash:string};
 export type Assessment={retrieval?:{authority_class:string;candidate_count:number;ref:NativeRef;runtime_profile_ref:NativeRef;knowledge_release_ref:NativeRef;deployment_ref:NativeRef}|null;attempt_id:string;status:string;error_code:string|null;assessment_refs:NativeRef[];receipts:{operation:string;ref:NativeRef;response_sha256:string}[];action_authority:false;scientific_result_content_display_authority:string};
 export type AdrEvidenceItem={knowledge_ref:NativeRef;source_ref:NativeRef;artifact_ref:NativeRef;claim_ref:NativeRef;qualification_ref:NativeRef;artifact_sha256:string;crop_code:string;source_title:string;publication:Record<string,string>;summary:string;allowed_use:string;limitations:string[];conditions:string[];inspection_ref:NativeRef;rights_policy_ref:NativeRef;rights_grant_refs:NativeRef[];rights_checked_at:string};
-export type AdrEvidence={display_status:string;authority_class:'RETRIEVAL_EVIDENCE_NON_SCIENTIFIC';action_authority:false;applicability_authority:false;items:AdrEvidenceItem[];question_crops:string[];coverage_crops:string[];missing_crops:string[];approval_ref?:string;valid_until?:string;retrieval_ref?:NativeRef;knowledge_release_ref?:NativeRef};
-export type ScientificAssessment={assessment_ref:NativeRef;response_sha256:string;transport_status:string;scientific_use_status:string;decision_relevance:string;runtime_use:string;conditions:{semantic_id:string;status:string}[];missing_context_semantic_ids:string[];required_calibration_codes:string[];unsupported_constraint_codes:string[]};
+export type AdrEvidence={crop_retrievals?:{crop_code:string;retrieval_ref:NativeRef;approval_ref:string;knowledge_refs:NativeRef[]}[];display_status:string;authority_class:'RETRIEVAL_EVIDENCE_NON_SCIENTIFIC';action_authority:false;applicability_authority:false;items:AdrEvidenceItem[];question_crops:string[];coverage_crops:string[];missing_crops:string[];approval_ref?:string;valid_until?:string;retrieval_ref?:NativeRef;knowledge_release_ref?:NativeRef};
+export type ScientificAssessment={crop_code?:'CORN'|'SOYBEAN';knowledge_ref?:NativeRef;assessment_ref:NativeRef;response_sha256:string;transport_status:string;scientific_use_status:string;decision_relevance:string;runtime_use:string;conditions:{semantic_id:string;status:string}[];missing_context_semantic_ids:string[];required_calibration_codes:string[];unsupported_constraint_codes:string[]};
 export type ScientificResult={status:string;display_status:string;semantics:string;action_authority:false;assessments:ScientificAssessment[]};
 export type HistoricalObservation={fact_id:string;dataset_id:string;scope:{season_id:string;zone_id:string};time:{observed_at:string};measurement:{value:number;unit:'fraction';measurement_depth_mm:number;spatial_support:string;direct_field_equivalence:false;direct_root_zone_equivalence:false};source_record_id:string;source_record_hash:string;quality:{status:string}};
 export type ObservationPage={status:'AVAILABLE'|'UNAVAILABLE';items:HistoricalObservation[];next_cursor:string|null;limitation_reason_codes:string[];current_condition_effect:'NO_PROMOTION'};
@@ -26,8 +26,8 @@ export type Followup={followup_id:string;result:{baseline_review_id:string;succe
 const ident=(x:string)=>{if(!/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(x))throw new Error('INVALID_IDENTIFIER');return encodeURIComponent(x);};
 export class ManagerApiError extends Error{constructor(readonly code:string,readonly status:number,readonly unknownWrite:boolean){super(code);}}
 export function managerApi(transport:ManagerTransport){
- const call=async<T>(method:string,path:string,body?:unknown):Promise<T>=>{
-  const write=method!=='GET';let response:Response;
+ const call=async<T>(method:string,path:string,body?:unknown,readOnlyCalculation=false):Promise<T>=>{
+  const write=method!=='GET'&&!readOnlyCalculation;let response:Response;
   try{response=await transport(path,{method,cache:'no-store',redirect:'error',headers:{accept:'application/json',...(body!==undefined?{'content-type':'application/json'}:{})},...(body!==undefined?{body:JSON.stringify(body)}:{})});}catch{throw new ManagerApiError('TRANSPORT_UNAVAILABLE',0,write);}
   let x:any;try{x=await response.json();}catch{throw new ManagerApiError('RESPONSE_INVALID',response.status,write);}
   if(!response.ok||x?.ok!==true)throw new ManagerApiError(typeof x?.error==='string'?x.error:'REQUEST_REJECTED',response.status,write&&response.status>=500);
@@ -54,6 +54,16 @@ export function managerApi(transport:ManagerTransport){
   scientificResult:(id:string,r:string)=>call<ScientificResult>('GET',review(id,r)+'/scientific-result'),
   observations:(id:string,cursor?:string)=>call<ObservationPage>('GET',field(id)+'/observations?limit=100'+(cursor?'&cursor='+encodeURIComponent(cursor):'')),
   customerNativeTwin:(id:string)=>call<CustomerNativeTwin>('GET',field(id)+'/customer-native-twin'),
+  customerNativeScenarios:async(id:string,body:NativeScenarioRequest):Promise<NativeScenarioResult>=>{
+   const result=await call<NativeScenarioResult>('POST',field(id)+'/customer-native-twin/scenarios',body,true);
+   const n=result.native,e=body.exact_pair;
+   if(result.action_authority!==false||n?.schema_version!=='mcft_pv03_persisted_prediction_scenarios_v1'||n.test_only!==true||n.formal_eligible!==false||n.production_eligible!==false||n.action_authorized!==false||
+     n.scope?.field_id!==id||n.state_record?.object_ref!==e.state_record_ref||n.state_record?.object_hash!==e.state_record_hash||
+     n.forecast_record?.object_ref!==e.forecast_record_ref||n.forecast_record?.object_hash!==e.forecast_record_hash||
+     !Array.isArray(n.options)||n.options.length!==body.alternatives.length+1||
+     n.options.some((o,i)=>o.scenario_id!==(i===0?'NO_IRRIGATION':body.alternatives[i-1].scenario_id)||!Array.isArray(o.points)||o.points.length!==72||o.points.some((p,j)=>p.horizon_hour!==j+1||typeof p.storage_mean_mm!=='string'||!/^\d+\.\d{6}$/.test(p.storage_mean_mm))))throw new ManagerApiError('NATIVE_SCENARIO_RESPONSE_MISMATCH',409,false);
+   return result;
+  },
   historicalForecast:(id:string)=>call<HistoricalForecast>('GET',field(id)+'/historical-forecast'),
   followups:(id:string,r:string)=>call<{followups:Followup[];more_history_available:boolean}>('GET',review(id,r)+'/followups'),
   linkFollowup:(id:string,r:string,body:{followup_id:string;successor_review_id:string})=>call<unknown>('POST',review(id,r)+'/followups',body)
@@ -70,3 +80,6 @@ export function documentRef(d:SoilDoc):DocumentRef{return {document_id:d.documen
 export async function csvBase64(file:File):Promise<string>{if(!/\.csv$/i.test(file.name)||file.size===0||file.size>65536)throw Error('CSV_REQUIRED');const bytes=new Uint8Array(await file.arrayBuffer());let raw='';for(const b of bytes)raw+=String.fromCharCode(b);return btoa(raw);}
 
 export type CustomerNativeTwin={ok:true;action_authority:false;approval_ref:string;native:{schema_version:'mcft_customer_native_runtime_read_v1';runtime_chain_id:string;test_only:true;formal_eligible:false;production_eligible:false;state_record:{object_ref:string;object_hash:string;source_fact_ref:string};forecast_record:{object_ref:string;object_hash:string;source_fact_ref:string};state:unknown;selected_evidence_refs:unknown;parameter_source_resolution:unknown;customer_native_content_hash:string;forecast:{points:({horizon_hour:number;target_time:string}&Record<string,string|number|null>)[]}&Record<string,unknown>}};
+
+export type NativeScenarioRequest={exact_pair:{state_record_ref:string;state_record_hash:string;forecast_record_ref:string;forecast_record_hash:string};alternatives:{scenario_id:string;events:{application_time:string;effective_irrigation_mm:string;assumption_ref:string}[]}[]};
+export type NativeScenarioResult={ok:true;approval_ref:string;action_authority:false;native:{schema_version:'mcft_pv03_persisted_prediction_scenarios_v1';test_only:true;formal_eligible:false;production_eligible:false;action_authorized:false;scope:{field_id:string};runtime_chain_id:string;state_record:{object_ref:string;object_hash:string};forecast_record:{object_ref:string;object_hash:string};issued_at:string;config_hash:string;forcing_hash:string;baseline_trajectory_hash:string;scenario_set_hash:string;options:{scenario_id:string;points:{horizon_hour:number;target_time:string;storage_mean_mm:string;[key:string]:unknown}[];delta_from_baseline:unknown;aggregates:unknown}[];limitations:unknown}};
