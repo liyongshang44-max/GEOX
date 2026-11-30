@@ -69,7 +69,9 @@ async function main(){
   for(const [k,s] of Object.entries(doc.services)){
     delete s.container_name;delete s.ports;
     if(ports[k])s.ports=[{host_ip:"127.0.0.1",target:ports[k][1],published:String(ports[k][0]),protocol:"tcp",mode:"ingress"}];
-    if(s.build)s.image=project+"/"+(s.image.includes("telemetry")?"telemetry-ingest":"server")+":local";
+    // Compose may build distinct service targets concurrently even when their
+    // Dockerfiles match. Never export several targets to the same image tag.
+    if(s.build)s.image=project+"/"+k+":local";
     if(k==="minio")s.image="ghcr.io/datalens-tech/minio:25.09@sha256:14cea493d9a34af32f524e538b8346cf79f3321eff8e708c1e2960462bd8936e";
     if(k==="minio-init")s.image="docker.io/apecloud/mc:RELEASE.2025-08-13T08-35-41Z@sha256:a7fe349ef4bd8521fb8497f55c6042871b2ae640607cf99d9bede5e9bdf11727";
     assert.ok(!s.privileged&&!s.network_mode&&!s.pid&&!s.devices&&!s.volumes_from&&!s.external_links,"PV03_UNSAFE_SERVICE");
@@ -85,6 +87,10 @@ async function main(){
   // Images may declare implicit VOLUME paths (e.g. Mosquitto's stock
   // directories). Make each one explicitly project-owned before creating any
   // container. Do not weaken the post-start mount identity check.
+  const buildImages=Object.entries(doc.services).filter(([,s])=>s.build).map(([service,s])=>({service,image:s.image}));
+  assert.equal(new Set(buildImages.map(x=>x.image)).size,buildImages.length,"PV03_DUPLICATE_BUILD_IMAGE_TAG");
+  assert.ok(buildImages.every(x=>x.image===project+"/"+x.service+":local"),"PV03_BUILD_IMAGE_NOT_PROJECT_OWNED");
+  log({status:"PV03_BUILD_IMAGE_PLAN",project,buildImages});
   dc(["build"],{timeout:900000});
   dc(["pull","--ignore-buildable"],{timeout:900000});
   const pre=JSON.parse(dc(["config","--format","json"]));
