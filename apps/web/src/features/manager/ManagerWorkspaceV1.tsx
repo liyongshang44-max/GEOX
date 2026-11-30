@@ -1,4 +1,5 @@
 import CustomerNativeTwinPanelV1 from './CustomerNativeTwinPanelV1';
+import CustomerNativeScenarioPanelV1 from './CustomerNativeScenarioPanelV1';
 import type {CustomerNativeTwin} from '../../api/managerWorkspaceV1';
 import React from 'react';
 import ClimateContextPanelV1 from './ClimateContextPanelV1';
@@ -122,7 +123,7 @@ function Workspace({language,transport}:Props){
    {observations&&observations.items.length>0&&<><p>{tr('当前已读记录','Records loaded')}: {observations.items.length}</p><div style={{overflowX:'auto'}}><table><thead><tr>{[tr('观测时间','Observed at'),tr('含水量（体积分数）','Water content (fraction)'),tr('深度 mm','Depth mm'),tr('数据集','Dataset'),tr('质量','Quality'),tr('来源记录','Source record')].map(s=><th key={s}>{s}</th>)}</tr></thead><tbody>{observations.items.map(o=><tr key={o.fact_id}><td>{o.time.observed_at}</td><td>{o.measurement.value}</td><td>{o.measurement.measurement_depth_mm}</td><td>{o.dataset_id}</td><td>{o.quality.status==='PASS'?tr('通过','Pass'):tr('受限','Limited')}</td><td>{o.source_record_id}</td></tr>)}</tbody></table></div></>}
    {observations?.next_cursor&&button('下一页','Next page',async()=>{const x=await api.observations(field,observations.next_cursor!);if(alive.current)setObservations(x);})}
    {button('读取原生72小时水分预测','Read native 72-hour water forecast',async()=>{setNativeTwin(null);const x=await api.customerNativeTwin(field);if(alive.current)setNativeTwin(x);},!field)}
-   {nativeTwin&&<CustomerNativeTwinPanelV1 language={language} result={nativeTwin}/>}
+   {nativeTwin&&<><CustomerNativeTwinPanelV1 language={language} result={nativeTwin}/><CustomerNativeScenarioPanelV1 key={field+':'+nativeTwin.native.state_record.object_hash+':'+nativeTwin.native.forecast_record.object_hash} language={language} result={nativeTwin} calculate={body=>api.customerNativeScenarios(field,body)}/></>}
    {button('读取历史72小时预测及情景','Read historical 72-hour forecasts and scenarios',async()=>{setForecast(null);setForecastRun('');const x=await api.historicalForecast(field);if(alive.current){setForecast(x);setForecastRun(x.runs[0]?.forecast_ref.object_id??'');}},!field)}
    {forecast&&<HistoricalForecastPanelV1 language={language} forecast={forecast} runId={forecastRun} onRunChange={setForecastRun}/>} 
   </ProductSectionCard>}
