@@ -74,7 +74,7 @@ export function registerManagerContextFollowupV1(app:FastifyInstance,pool:Pool,a
   // terminal status; never promote an incomplete or unknown execution.
   if(last.details.status==='NATIVE_PER_CROP_EVALUATIONS_RECORDED'){
    const results=last.details.crop_results;
-   need(Array.isArray(results)&&results.length===2&&results[0].crop_code==='CORN'&&results[1].crop_code==='SOYBEAN'&&results.every((x:Obj)=>['NATIVE_ASSESSMENTS_RECORDED','NO_RETRIEVED_KNOWLEDGE'].includes(x.status)&&x.action_authority===false&&Array.isArray(x.assessment_refs))&&same(results.flatMap((x:Obj)=>x.assessment_refs),last.details.assessment_refs),'FOLLOWUP_PER_CROP_BASELINE_INTEGRITY');
+   need(Array.isArray(results)&&results.length===2&&results[0].crop_code==='CORN'&&results[1].crop_code==='SOYBEAN'&&results.every((x:Record<string,any>)=>['NATIVE_ASSESSMENTS_RECORDED','NO_RETRIEVED_KNOWLEDGE'].includes(x.status)&&x.action_authority===false&&Array.isArray(x.assessment_refs))&&same(results.flatMap((x:Record<string,any>)=>x.assessment_refs),last.details.assessment_refs),'FOLLOWUP_PER_CROP_BASELINE_INTEGRITY');
   }
   if(last.details.status==='NATIVE_RETRIEVAL_RECORDED_CONTEXT_REQUIRED'){
    const ref=last.details.retrieval_ref;
