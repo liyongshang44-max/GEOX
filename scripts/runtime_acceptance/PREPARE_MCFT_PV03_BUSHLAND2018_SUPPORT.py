@@ -21,8 +21,10 @@ assert "33 kPa" in rows[0][6] and "1500 kPa" in rows[0][7] and "θs" in rows[0][
 layers=[]
 for i,x in enumerate(rows[1:],2):
     if x[0]!="Pullman":continue
-    assert 0<=x[1]<x[2] and 0<=x[7]<x[6]<x[17]<=1
-    layers.append({"source_ref":f"research:usda:bushland:soil-properties:row{i}:B:C:G:H:R","source_sha256":"sha256:"+expected["Bushland_TX_soil_properties.xlsx"],"top_mm":q(x[1]*10),"bottom_mm":q(x[2]*10),"fc33":q(x[6]),"pwp1500":q(x[7]),"theta_s_model":q(x[17])})
+    # B4/C4 are numeric text in the original workbook; preserve and parse, never repeat strings.
+    top,bottom=Decimal(str(x[1])),Decimal(str(x[2]))
+    assert 0<=top<bottom and 0<=x[7]<x[6]<x[17]<=1
+    layers.append({"source_ref":f"research:usda:bushland:soil-properties:row{i}:B:C:G:H:R","source_sha256":"sha256:"+expected["Bushland_TX_soil_properties.xlsx"],"top_mm":q(top*10),"bottom_mm":q(bottom*10),"original_depth_cm":[str(x[1]),str(x[2])],"fc33":q(x[6]),"pwp1500":q(x[7]),"theta_s_model":q(x[17])})
 assert len(layers)==13 and layers[-1]["bottom_mm"]=="2400.000000"
 notes=list(w["Soil behavior"].values);w.close()
 zone=datetime.timezone(datetime.timedelta(hours=-6))
