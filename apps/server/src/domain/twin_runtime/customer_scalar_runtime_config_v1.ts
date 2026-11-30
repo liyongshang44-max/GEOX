@@ -119,24 +119,13 @@ export function validatePv03SourceV1(s:Pv03SourceV1,logicalTime:string,until:str
   if(!Array.isArray(s.applicability_limits)||!s.applicability_limits.length)throw Error("PV03_SOURCE_LIMITS_REQUIRED");
   for(const limit of s.applicability_limits)nonempty(limit);
 }
-// Deterministic unit conversion and explicit layer integration. Inputs remain source candidates.
-export function validatePv03NumericTransformationV1(source:Pv03SourceV1,target:string,unit:string,depth?:string){
+// One deterministic depth integration kernel for hydraulic fractions and measured profile storage.
+export function integratePv03LayerProfileV1(source:Pv03SourceV1,depth:string){
+  if(source.original_unit!=="layer_profile")throw Error("PV03_LAYER_WEIGHTING_INPUT_REQUIRED");
   const originalDecimal=(v:unknown)=>{
     if(typeof v!=="string"||!/^(0|[1-9][0-9]*)(\.[0-9]{1,6})?$/.test(v))throw Error("PV03_ORIGINAL_DECIMAL_INVALID");
     return parseFixedDecimalV1(v,6);
   };
-  let expected:bigint;
-  if(source.transformation==="IDENTITY"){
-    if(source.original_unit!==unit)throw Error("PV03_IDENTITY_UNIT_MISMATCH");
-    expected=originalDecimal(source.original_value);
-  }else if(source.transformation==="PERCENT_TO_FRACTION"){
-    if(source.original_unit!=="percent"||unit!=="fraction")throw Error("PV03_PERCENT_UNIT_MISMATCH");
-    expected=divideFixedUnitsV1(originalDecimal(source.original_value),6,100000000n,6,6);
-  }else if(source.transformation==="CM_TO_MM"){
-    if(source.original_unit!=="cm"||unit!=="mm")throw Error("PV03_CM_UNIT_MISMATCH");
-    expected=originalDecimal(source.original_value)*10n;
-  }else if(source.transformation==="LAYER_DEPTH_WEIGHTED"){
-    if(source.original_unit!=="layer_profile"||unit!=="fraction"||!depth)throw Error("PV03_LAYER_WEIGHTING_INPUT_REQUIRED");
     let rows:unknown;try{rows=JSON.parse(source.original_value);}catch{throw Error("PV03_LAYER_JSON_INVALID");}
     if(!Array.isArray(rows)||!rows.length||rows.length>100)throw Error("PV03_LAYER_PROFILE_INVALID");
     const root=decimal(depth);let covered=0n,storage=0n;
@@ -155,7 +144,32 @@ export function validatePv03NumericTransformationV1(source:Pv03SourceV1,target:s
     if(covered<root)throw Error("PV03_LAYER_ROOT_ZONE_COVERAGE_INCOMPLETE");
     if(source.vertical_support.kind!=="INTERVAL"||decimal(source.vertical_support.top_mm)!==0n||decimal(source.vertical_support.bottom_mm)!==covered)
       throw Error("PV03_LAYER_DECLARED_SUPPORT_MISMATCH");
-    expected=divideFixedUnitsV1(storage,6,root,6,6);
+    return {storage_mm:formatFixedDecimalV1(storage,6),fraction:formatFixedDecimalV1(divideFixedUnitsV1(storage,6,root,6,6),6)};
+
+}
+
+// Deterministic unit conversion and explicit layer integration. Inputs remain source candidates.
+export function validatePv03NumericTransformationV1(source:Pv03SourceV1,target:string,unit:string,depth?:string){
+  const originalDecimal=(v:unknown)=>{
+    if(typeof v!=="string"||!/^(0|[1-9][0-9]*)(\.[0-9]{1,6})?$/.test(v))throw Error("PV03_ORIGINAL_DECIMAL_INVALID");
+    return parseFixedDecimalV1(v,6);
+  };
+  let expected:bigint;
+  if(source.transformation==="IDENTITY"){
+    if(source.original_unit!==unit)throw Error("PV03_IDENTITY_UNIT_MISMATCH");
+    expected=originalDecimal(source.original_value);
+  }else if(source.transformation==="PERCENT_TO_FRACTION"){
+    if(source.original_unit!=="percent"||unit!=="fraction")throw Error("PV03_PERCENT_UNIT_MISMATCH");
+    expected=divideFixedUnitsV1(originalDecimal(source.original_value),6,100000000n,6,6);
+  }else if(source.transformation==="CM_TO_MM"){
+    if(source.original_unit!=="cm"||unit!=="mm")throw Error("PV03_CM_UNIT_MISMATCH");
+    expected=originalDecimal(source.original_value)*10n;
+  }else if(source.transformation==="LAYER_DEPTH_WEIGHTED"){
+    if(source.original_unit!=="layer_profile"||unit!=="fraction"||!depth)throw Error("PV03_LAYER_WEIGHTING_INPUT_REQUIRED");
+    expected=decimal(integratePv03LayerProfileV1(source,depth).fraction);
+  }else if(source.transformation==="LAYER_DEPTH_INTEGRATED_STORAGE"){
+    if(unit!=="mm"||!depth)throw Error("PV03_LAYER_STORAGE_INPUT_REQUIRED");
+    expected=decimal(integratePv03LayerProfileV1(source,depth).storage_mm);
   }else throw Error("PV03_TRANSFORMATION_NOT_IMPLEMENTED");
   if(expected!==decimal(target))throw Error("PV03_TRANSFORMED_VALUE_MISMATCH");
 }
@@ -190,6 +204,7 @@ export function compilePv03ScientificConfigV1(input:Pv03ScientificConfigV1){
     if(p.mapping.kind==="DIRECT_SUPPORT"&&(p.source.spatial_support.kind!=="ZONE"||p.source.spatial_support.ref!==c.root_zone_support_ref))
       throw Error("PV03_DIRECT_SUPPORT_MISMATCH:"+k);
     normalized[k]=p.value;
+    if(p.source.transformation==="LAYER_DEPTH_INTEGRATED_STORAGE")throw Error("PV03_LAYER_STORAGE_PARAMETER_FORBIDDEN");
     if(p.source.transformation!=="LAYER_DEPTH_WEIGHTED")validatePv03NumericTransformationV1(p.source,p.value,p.unit);
     else if(!["field_capacity_fraction","wilting_point_fraction","saturation_fraction"].includes(k))throw Error("PV03_LAYER_PARAMETER_KIND_INVALID");
   }

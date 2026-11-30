@@ -1,0 +1,58 @@
+// Research-only source adapter. A laboratory pressure-plate value is a proxy,
+// not a field-calibrated FC/PWP or proof of the biological rooting depth.
+import {integratePv03LayerProfileV1,validatePv03NumericTransformationV1,validatePv03SourceV1,
+  type Pv03ScientificParameterV1,type Pv03SourceV1} from "./customer_scalar_runtime_config_v1.js";
+import {semanticHashV1} from "./canonical_identity_v1.js";
+import {parseFixedDecimalV1} from "../soil_water/fixed_point_water_decimal_v1.js";
+type Parameter="field_capacity_fraction"|"wilting_point_fraction"|"saturation_fraction";
+type Basis="PRESSURE_PLATE_33_KPA"|"PRESSURE_PLATE_1475_KPA"|"MEASURED_SATURATION";
+export type Pv03MeasuredHydraulicLayerV1={value:string;basis:Basis;source:Pv03SourceV1};
+const basisFor:Record<Parameter,Basis>={field_capacity_fraction:"PRESSURE_PLATE_33_KPA",wilting_point_fraction:"PRESSURE_PLATE_1475_KPA",saturation_fraction:"MEASURED_SATURATION"};
+const decimal=(v:unknown)=>{if(typeof v!=="string"||!/^(0|[1-9][0-9]*)\.[0-9]{6}$/.test(v))throw Error("PV03_PROFILE_DECIMAL_INVALID");return parseFixedDecimalV1(v,6);};
+export function resolvePv03MeasuredLayerHydraulicCandidateV1(input:{
+  parameter:Parameter;root_depth_mm:string;root_zone_support_ref:string;sample_support_ref:string;
+  logical_time:string;effective_until:string;layers:readonly Pv03MeasuredHydraulicLayerV1[];
+}){
+  const root=decimal(input.root_depth_mm);
+  if(root<=0n||!input.root_zone_support_ref||!input.sample_support_ref||!basisFor[input.parameter]||!Array.isArray(input.layers)||input.layers.length>100)
+    throw Error("PV03_PROFILE_REQUEST_INVALID");
+  const hold=(reason:string,covered_mm:string)=>({status:"HOLD_LAYER_PARAMETER_UNKNOWN" as const,covered_mm,
+    parameter:{status:"UNKNOWN",value:null,unit:"fraction",reason} as Pv03ScientificParameterV1,
+    root_depth_authority_verified:false as const,scientific_authority_verified:false as const,production_eligible:false as const,
+    source_layers:structuredClone(input.layers)});
+  if(!input.layers.length)return hold("NO_MEASURED_LAYERS","0.000000");
+  const refs=new Set<string>();let covered=0n;let end="0.000000";
+  const rows:{source_ref:string;top_mm:string;bottom_mm:string;value:string;unit:"fraction"}[]=[];
+  const used:Pv03MeasuredHydraulicLayerV1[]=[];
+  for(const l of input.layers){
+    const s=l.source;
+    validatePv03SourceV1(s,input.logical_time,input.effective_until,"RESEARCH_SOURCE_CANDIDATE");
+    if(l.basis!==basisFor[input.parameter]||s.source_class!=="MEASUREMENT"||
+      !["POINT","PLOT","ZONE"].includes(s.spatial_support.kind)||s.spatial_support.ref!==input.sample_support_ref||
+      s.vertical_support.kind!=="INTERVAL"||s.transformation!=="IDENTITY"||s.original_unit!=="fraction"||
+      refs.has(s.source_ref)||decimal(l.value)>1000000n)throw Error("PV03_PROFILE_LAYER_SOURCE_MISMATCH");
+    refs.add(s.source_ref);
+    validatePv03NumericTransformationV1(s,l.value,"fraction");
+    const top=decimal(s.vertical_support.top_mm),bottom=decimal(s.vertical_support.bottom_mm);
+    if(top>=root)break;
+    if(top<covered)throw Error("PV03_PROFILE_LAYER_OVERLAP");
+    if(top>covered)return hold("MEASURED_LAYER_GAP_NO_INTERPOLATION",end);
+    rows.push({source_ref:s.source_ref,top_mm:s.vertical_support.top_mm,bottom_mm:s.vertical_support.bottom_mm,value:l.value,unit:"fraction"});
+    used.push(l);covered=bottom;end=s.vertical_support.bottom_mm;
+    if(covered>=root)break;
+  }
+  if(covered<root)return hold("MEASURED_ROOT_ZONE_COVERAGE_INCOMPLETE",end);
+  const lineage={sample_support_ref:input.sample_support_ref,root_zone_support_ref:input.root_zone_support_ref,root_depth_mm:input.root_depth_mm,parameter:input.parameter,source_layers:used};
+  const digest=semanticHashV1(lineage);
+  const source:Pv03SourceV1={source_class:"MEASUREMENT",source_ref:"research:layer-aggregate:"+digest.slice(7),source_sha256:digest,
+    available_at:used.map(l=>l.source.available_at).sort().at(-1)!,effective_from:used.map(l=>l.source.effective_from).sort().at(-1)!,
+    effective_until:used.map(l=>l.source.effective_until).sort()[0],spatial_support:{kind:used[0].source.spatial_support.kind,ref:input.sample_support_ref},
+    vertical_support:{kind:"INTERVAL",top_mm:"0.000000",bottom_mm:end},original_value:JSON.stringify(rows),original_unit:"layer_profile",
+    transformation:"LAYER_DEPTH_WEIGHTED",applicability_limits:["EXPLICIT_RESEARCH_TRANSFER_ONLY","REQUESTED_DEPTH_NOT_MEASURED_ROOT_DEPTH",
+      "PRESSURE_PLATE_IS_HYDRAULIC_PROXY_NOT_FIELD_CALIBRATION","NO_SPATIAL_EXTRAPOLATION_AUTHORITY","LAYER_LINEAGE_DIGEST_NOT_ORIGINAL_FILE_DIGEST"]};
+  const value=integratePv03LayerProfileV1(source,input.root_depth_mm).fraction;
+  const parameter:Pv03ScientificParameterV1={status:"CANDIDATE",value,unit:"fraction",source,
+    mapping:{kind:"EXPLICIT_RESEARCH_TRANSFER",ref:input.root_zone_support_ref,method:"DEPTH_WEIGHTED_EXACT_CONTIGUOUS_MEASURED_LAYERS"}};
+  return {status:"RESEARCH_LAYER_PARAMETER_CANDIDATE" as const,covered_mm:end,parameter,source_layers:used,
+    root_depth_authority_verified:false as const,scientific_authority_verified:false as const,production_eligible:false as const};
+}
