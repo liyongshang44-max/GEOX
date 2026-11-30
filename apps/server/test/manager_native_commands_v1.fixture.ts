@@ -59,7 +59,6 @@ try{
  const deployment=authorityRef('Deployment','fixture-deployment'),release=authorityRef('KnowledgeRelease','fixture-release'),profile=authorityRef('RuntimeProfile','fixture-profile'),candidate=authorityRef('QualifiedKnowledge','fixture-knowledge');
  let problemRef:AdrRefV1|null=null;
  authorityConfig.adrNativeReview={
-  boundedAsyncMaxExecutionMs:120000,
   async resolvePlan(x){
    if(!planEnabled)return null;
    return {basis_sha256:x.basis_sha256,target_binding_ref:'fixture-target',decision_mapping_ref:'fixture-decision',target_ref:target,deployment_ref:deployment,runtime_profile_ref:profile,knowledge_release_ref:release,decision_type:'FIXTURE_REVIEW',objective_code:'FIXTURE',use_purpose:'FIXTURE',use_class:'FIXTURE',decision_authority_mode:'EXTERNAL_POLICY',decision_horizon:{duration:'P1Y'},decision_deadline:new Date(Date.now()+86400000).toISOString(),crop_action_bindings:x.basis.intent.crop_codes.map((crop_code:string)=>({crop_code,action_code:crop_code})),datum_bindings:x.basis.documents.flatMap((d:any)=>d.candidates.map((row:any)=>({document_id:d.document_id,revision:d.revision,row_number:row.row_number,mapping_ref:'fixture-mapping',semantic_id:'fixture.soil.ph',geometry_ref:'fixture-point',sample_day_start:row.sampled_on+'T00:00:00Z',sample_day_end:row.sampled_on+'T23:59:59.999Z'})))};
@@ -274,6 +273,7 @@ try{
 
 
  // Bounded async uses the real HTTP route and PostgreSQL journal, not an in-memory reservation.
+ authorityConfig.adrNativeReview!.boundedAsyncMaxExecutionMs=120000;
  const asyncBody={execution_mode:'BOUNDED_ASYNC',max_execution_ms:120000};
  const waitFor=async(path:string,pending:string)=>{
   for(let i=0;i<200;i++){const r=await req('GET',path);assert.equal(r.statusCode,200,r.body);if(r.json().status!==pending)return r.json();await new Promise(r=>setTimeout(r,25));}
