@@ -14,15 +14,33 @@ const runtime=['ALLOWED','CONDITIONAL','BLOCKED'];
 const relevance=['MATERIAL','NOT_RELEVANT'];
 const condition=['MATCH','MISMATCH','UNKNOWN','AMBIGUOUS','TRANSFORMABLE','INVALID'];
 function need(v:unknown):asserts v{if(!v)throw Error('ADR_RESULT_PROJECTION_INTEGRITY');}
+const completed=(status:unknown)=>status==='NATIVE_ASSESSMENTS_RECORDED'||status==='NATIVE_PER_CROP_EVALUATIONS_RECORDED';
 const codes=(v:unknown):string[]=>{need(Array.isArray(v)&&v.length<=1000&&v.every(code));return [...v];};
 export type ScientificResultDisplayBindingV1={permission:'ADR_A08_BOUNDED_DISPLAY';request_sha256:string;approval_ref:string;checked_at:string;valid_until:string};
 export type ScientificResultDisplayResolverV1=(request:{request_sha256:string;scope:{tenant_id:string;project_id:string;group_id:string;field_id:string|null;actor_id:string;mapping_version:string};review_id:string;basis_sha256:string;journal_sha256:string;assessment_refs:AdrRefV1[]},authority:ManagerAuthorityV1)=>Promise<ScientificResultDisplayBindingV1|null>;
 export function projectRecordedScientificResultV1(j:{attempt:string;events:Obj[];prev:string|null},review_id:string,basis_sha256:string){
  const base={schema_version:'geox.manager-scientific-result.v1',review_id,basis_sha256,attempt_id:j.attempt,journal_sha256:j.prev,action_authority:false as const,semantics:'HISTORICAL_RECORDED_APPLICABILITY_NOT_CURRENT_RECOMMENDATION' as const};
  const last=j.events.at(-1),terminal=last?.event==='FINISHED'?last.details:null;
- if(terminal?.status!=='NATIVE_ASSESSMENTS_RECORDED')return {...base,status:terminal?.status??(last?'OUTCOME_RECONCILIATION_REQUIRED':'NOT_REQUESTED'),assessments:[],assessment_refs:[] as AdrRefV1[]};
- need(hash(j.prev)&&terminal.action_authority===false&&Array.isArray(terminal.assessment_refs)&&terminal.assessment_refs.length>0&&terminal.assessment_refs.length<=32&&terminal.assessment_refs.every((x:unknown)=>ref(x,'ApplicabilityAssessment')));
- const receipts=j.events.filter(e=>e.event==='WRITE_RECEIPT'&&e.details.operation==='createApplicabilityAssessment').map(e=>e.details.receipt);
+ if(!completed(terminal?.status))return {...base,status:terminal?.status??(last?'OUTCOME_RECONCILIATION_REQUIRED':'NOT_REQUESTED'),assessments:[],assessment_refs:[] as AdrRefV1[]};
+ need(hash(j.prev)&&terminal.action_authority===false&&Array.isArray(terminal.assessment_refs)&&terminal.assessment_refs.length>0&&terminal.assessment_refs.length<=(terminal.status==='NATIVE_PER_CROP_EVALUATIONS_RECORDED'?64:32)&&terminal.assessment_refs.every((x:unknown)=>ref(x,'ApplicabilityAssessment')));
+ const dual=terminal.status==='NATIVE_PER_CROP_EVALUATIONS_RECORDED';
+ const events=j.events.filter(e=>e.event==='WRITE_RECEIPT');
+ if(dual){
+  const plans=j.events[0]?.details?.plans,results=terminal.crop_results;
+  need(Array.isArray(plans)&&plans.length===2&&digest(plans)===j.events[0].details.plans_sha256&&Array.isArray(results)&&results.length===2&&digest(results.flatMap((r:Obj)=>r.assessment_refs))===digest(terminal.assessment_refs));
+  for(const [i,crop] of ['CORN','SOYBEAN'].entries()){
+   const plan=plans[i],result=results[i];
+   need(plan.crop_code===crop&&plan.basis_sha256===basis_sha256&&result.crop_code===crop&&['NATIVE_ASSESSMENTS_RECORDED','NO_RETRIEVED_KNOWLEDGE'].includes(result.status)&&result.action_authority===false&&Array.isArray(result.assessment_refs));
+   const child=events.filter(e=>e.details.crop_code===crop);
+   const find=(op:string)=>{const matches=child.filter(e=>e.details.operation===op);need(matches.length===1);return matches[0].details.receipt;};
+   const problem=find('createDecisionProblem'),manifest=find('createContextManifest'),retrieval=find('executeKnowledgeRetrieval');
+   need(problem.ref.logical_id===plan.problem.logical_id&&digest(retrieval.ref)===digest(result.retrieval_ref)&&digest(retrieval.resource.decision_problem_ref)===digest(problem.ref)&&digest(retrieval.resource.knowledge_release_ref)===digest(plan.knowledge_release_ref));
+   const assessments=child.filter(e=>e.details.operation==='createApplicabilityAssessment').map(e=>e.details.receipt);
+   need(digest(assessments.map(x=>x.ref))===digest(result.assessment_refs));
+   for(const x of assessments)need(digest(x.resource.decision_problem_ref)===digest(problem.ref)&&digest(x.resource.context_manifest_ref)===digest(manifest.ref)&&digest(x.resource.knowledge_retrieval_result_ref)===digest(retrieval.ref)&&retrieval.resource.candidate_refs.some((r:Obj)=>digest(r)===digest(x.resource.knowledge_ref)));
+  }
+ }
+ const receipts=events.filter(e=>e.details.operation==='createApplicabilityAssessment').map(e=>e.details.receipt);
  need(receipts.length===terminal.assessment_refs.length&&new Set(terminal.assessment_refs.map(digest)).size===receipts.length);
  const assessments=terminal.assessment_refs.map((r:AdrRefV1)=>{
   const matches=receipts.filter(x=>obj(x)&&digest(x.ref)===digest(r));need(matches.length===1);
@@ -32,9 +50,9 @@ export function projectRecordedScientificResultV1(j:{attempt:string;events:Obj[]
   const conditions=v.condition_results.map((c:unknown)=>{need(obj(c)&&code(c.semantic_id)&&condition.includes(c.status));return {semantic_id:c.semantic_id,status:c.status};});
   // Only exact machine identifiers and status enums. Never expected/target
   // values, narrative limitations, licensed thresholds or raw receipt.
-  return {assessment_ref:r,response_sha256:x.response_sha256,transport_status:v.transport_status,scientific_use_status:v.scientific_use_status,decision_relevance:v.decision_relevance,runtime_use:v.runtime_use,conditions,missing_context_semantic_ids:codes(v.missing_context_semantic_ids),required_calibration_codes:codes(v.required_calibration_codes),unsupported_constraint_codes:codes(v.unsupported_constraint_codes)};
+  return {...(dual?{crop_code:events.find(e=>e.details.operation==='createApplicabilityAssessment'&&digest(e.details.receipt.ref)===digest(r))!.details.crop_code,knowledge_ref:v.knowledge_ref}:{}),assessment_ref:r,response_sha256:x.response_sha256,transport_status:v.transport_status,scientific_use_status:v.scientific_use_status,decision_relevance:v.decision_relevance,runtime_use:v.runtime_use,conditions,missing_context_semantic_ids:codes(v.missing_context_semantic_ids),required_calibration_codes:codes(v.required_calibration_codes),unsupported_constraint_codes:codes(v.unsupported_constraint_codes)};
  });
- return {...base,status:'NATIVE_ASSESSMENTS_RECORDED',assessment_refs:terminal.assessment_refs as AdrRefV1[],assessments};
+ return {...base,status:terminal.status,assessment_refs:terminal.assessment_refs as AdrRefV1[],assessments};
 }
 export async function buildManagerScientificResultV1(j:{attempt:string;events:Obj[];prev:string|null},review_id:string,basis_sha256:string,a:ManagerAuthorityV1,resolve?:ScientificResultDisplayResolverV1,clock=Date.now){
  // Before rights resolution only existing lifecycle status is exposed. Even
@@ -42,9 +60,9 @@ export async function buildManagerScientificResultV1(j:{attempt:string;events:Ob
  const last=j.events.at(-1),terminal=last?.event==='FINISHED'?last.details:null;
  const status=terminal?.status??(last?'OUTCOME_RECONCILIATION_REQUIRED':'NOT_REQUESTED');
  const base={schema_version:'geox.manager-scientific-result.v1',review_id,basis_sha256,attempt_id:j.attempt,status,action_authority:false as const,semantics:'HISTORICAL_RECORDED_APPLICABILITY_NOT_CURRENT_RECOMMENDATION' as const};
- if(status!=='NATIVE_ASSESSMENTS_RECORDED')return {...base,display_status:'NO_COMPLETED_ASSESSMENTS',assessments:[]};
+ if(!completed(status)||!terminal?.assessment_refs?.length)return {...base,display_status:'NO_COMPLETED_ASSESSMENTS',assessments:[]};
  if(!resolve)return {...base,display_status:'DISPLAY_PERMISSION_NOT_ESTABLISHED',assessments:[]};
- need(hash(j.prev)&&Array.isArray(terminal.assessment_refs)&&terminal.assessment_refs.length>0&&terminal.assessment_refs.length<=32&&terminal.assessment_refs.every((x:unknown)=>ref(x,'ApplicabilityAssessment')));
+ need(hash(j.prev)&&Array.isArray(terminal.assessment_refs)&&terminal.assessment_refs.length>0&&terminal.assessment_refs.length<=(terminal.status==='NATIVE_PER_CROP_EVALUATIONS_RECORDED'?64:32)&&terminal.assessment_refs.every((x:unknown)=>ref(x,'ApplicabilityAssessment')));
  const req={scope:{tenant_id:a.tenant_id,project_id:a.project_id,group_id:a.group_id,field_id:a.field_id,actor_id:a.actor_id,mapping_version:a.mapping_version},review_id,basis_sha256,journal_sha256:j.prev!,assessment_refs:terminal.assessment_refs as AdrRefV1[]};
  const request_sha256=digest(req);
  const g=await resolve(structuredClone({...req,request_sha256}),a);
