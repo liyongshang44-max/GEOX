@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import Fastify from "fastify";
 import { persistCustomerNativeRuntimeTestOnlyV1 } from "../../apps/server/src/persistence/twin_runtime/postgres_customer_native_runtime_repository_v1.js";
+import {registerManagerCustomerNativeTwinV1,type ManagerNativeScenarioGrantV1} from "../../apps/server/src/routes/manager_customer_native_twin_v1.js";
 import { PostgresMcftFieldTwinReadApiV1 } from "../../apps/server/src/services/mcft_field_twin_read_api_v1.js";
 import { registerMcftFieldTwinReadRoutesV1 } from "../../apps/server/src/routes/v1/mcft_field_twin_read_v1.js";
 import { composeCustomerNativeRuntimeV1,composePv03ScientificResearchScenariosV1,executeCustomerNativeRuntimeTestTickV1,runCustomerNativeRuntimeTestLoopV1 } from "../../apps/server/src/runtime/twin_runtime/customer_native_runtime_composer_v1.js";
@@ -443,6 +444,34 @@ async function main(){
       assert.deepEqual(persistedScenario.options[0].points,readInitialBody.forecast.points);
       assert.ok(persistedScenario.options.every((x:any)=>x.points.length===72&&x.delta_from_baseline.length===72));
       assert.equal(persistedScenario.action_authorized,false);
+      const managerApp=Fastify({logger:false});
+      let allowScenario=true,scenarioReads=0;
+      const managerAuthority={actor_id:"test-manager",...config.scope,action:"READ_FIELD_GEOMETRY" as const,credential_ref:"a".repeat(64),
+        mapping_version:"test-only",grant_source_ref:{issuer:"test",id:"grant",version:"1"},valid_until_ms:Date.now()+60000};
+      registerManagerCustomerNativeTwinV1(managerApp,{async authorize(){return managerAuthority;},assertCurrent(){}},{
+        readApi:{readCustomerNative:r=>scenarioApi.readCustomerNative(r),calculateCustomerNativeScenarios:r=>{scenarioReads++;return scenarioApi.calculateCustomerNativeScenarios(r);}},
+        async resolveGrant(){return null;},
+        scenarioAccess:{async resolveGrant({request_sha256}){
+          if(!allowScenario)return null;
+          return {permission:"TEST_ONLY_CUSTOMER_NATIVE_SCENARIO_CALCULATE",request_sha256,approval_ref:"test:scenario-grant",
+            checked_at:new Date().toISOString(),valid_until:new Date(Date.now()+30000).toISOString(),scope:config.scope,runtime_chain_id:chainB} as ManagerNativeScenarioGrantV1;
+        },isCurrent(){return allowScenario;}}
+      });
+      try{
+        const url="/api/v1/manager/fields/"+config.scope.field_id+"/customer-native-twin/scenarios";
+        const body={exact_pair,alternatives:req.alternatives};
+        const headers={authorization:"Bearer test-manager"};
+        const posted=await managerApp.inject({method:"POST",url,headers,payload:body});
+        assert.equal(posted.statusCode,200,posted.body);assert.deepEqual(posted.json().native,persistedScenario);
+        assert.equal(posted.json().action_authority,false);assert.equal(posted.headers["cache-control"],"no-store");
+        const callerConfig=await managerApp.inject({method:"POST",url,headers,payload:{...body,customer_config:config}});
+        assert.equal(callerConfig.statusCode,400);
+        allowScenario=false;
+        const denied=await managerApp.inject({method:"POST",url,headers,payload:body});assert.equal(denied.statusCode,403);
+        assert.equal(scenarioReads,1);
+        console.log(JSON.stringify({status:"PASS_PV03_MANAGER_EXACT_PERSISTED_SCENARIO_HTTP_TEST_ONLY",http:posted.statusCode,denied:denied.statusCode,
+          no_caller_config:true,points:persistedScenario.options.map(o=>o.points.length),action_authority:false}));
+      }finally{await managerApp.close();}
       assert.deepEqual(await scenarioApi.calculateCustomerNativeScenarios({...req,customer_config:config}),persistedScenario);
       await assert.rejects(()=>scenarioApi.calculateCustomerNativeScenarios({...req,customer_config:null}),/CONFIG_MISMATCH/);
       await assert.rejects(()=>scenarioApi.calculateCustomerNativeScenarios({...req,runtime_chain_id:chainA,exact_pair:{
