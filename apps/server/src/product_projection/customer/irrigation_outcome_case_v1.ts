@@ -101,7 +101,7 @@ function monetaryBuckets(sources: FopCostSourceV0[], scope: FopScopeV0, planId: 
       source_fact_ids: distinct.map(row => row.source_fact_id) };
   });
   const required = buckets.filter(row => (requiredCategories as readonly string[]).includes(row.category));
-  const active = buckets.filter(row => row.basis_status !== "NO_RECORD");
+  const active = buckets.filter(row => row.basis_status === "MEASURED_ZERO" || row.basis_status === "RECORDED_ACTUAL");
   const periodCurrencies = new Set(active.map(row => row.currency + ":" + row.period_key));
   const conflict = buckets.some(row => row.basis_status === "CONFLICT") || periodCurrencies.size > 1;
   const complete = !conflict && required.every(row =>
@@ -130,6 +130,8 @@ function observedOutcome(
   };
   if (!planId || !receipt || !acceptance)
     return { ...base, status: "UNKNOWN", limitation_reason_codes: ["EXECUTION_ACCEPTANCE_CHAIN_NOT_ESTABLISHED"] };
+  if (text(receipt.payload.source_lane) !== "FORMAL_OPERATION" || text(acceptance.payload.source_lane) !== "FORMAL_OPERATION")
+    return { ...base, status: "UNKNOWN", limitation_reason_codes: ["SIMULATED_OR_UNVERIFIED_EXECUTION_NOT_OUTCOME_BASIS"] };
   const observations = input.observations.filter(row => row.operation_plan_id === planId);
   for (const row of observations) assertScope(input.scope, row.scope);
   const pre = observations.filter(row => row.phase === "PRE");
@@ -259,7 +261,7 @@ export function projectIrrigationOutcomeCaseV0(input: FopReadSourcesV0, evaluate
     science: { mode: "HISTORICAL_RESEARCH_ONLY" as const, current_observed_root_zone: "HOLD" as const },
     operation: { operation_plan_id: planId, task_id: task ? text(task.payload.act_task_id) : null,
       receipt_fact_id: receipt?.fact_id ?? null, as_executed_fact_id: asExecuted?.fact_id ?? null },
-    execution: { status: !plan ? "NOT_STARTED" : !receipt ? "INTENT_ONLY" : asExecuted ? "EVIDENCE_VERIFIED" : "REPORTED",
+    execution: { status: !plan ? "NOT_STARTED" : !receipt ? "INTENT_ONLY" : asExecuted && text(receipt.payload.source_lane) === "FORMAL_OPERATION" ? "EVIDENCE_VERIFIED" : "REPORTED",
       source_lane: receipt ? text(receipt.payload.source_lane) || "UNKNOWN" : "NONE",
       receipt_ref: receipt?.fact_id ?? null, as_executed_ref: asExecuted?.fact_id ?? null },
     acceptance: { verdict: acceptanceVerdict, source_fact_id: acceptance?.fact_id ?? null,

@@ -30,7 +30,7 @@ export async function readIrrigationOutcomeCaseV0(fieldRef: string, caseId: stri
   // No cached sensitive result: callers must clear rendered evidence on any
   // 401/403/404/503 or a changed principal/field, never show stale snapshots.
   const r = await apiRequestWithPolicy<FopReadEnvelope>(
-    \`/api/product/v1/fields/\${encodeURIComponent(fieldRef)}/irrigation-events/\${encodeURIComponent(caseId)}\`,
+    `/api/product/v1/fields/${encodeURIComponent(fieldRef)}/irrigation-events/${encodeURIComponent(caseId)}`,
     { method: "GET", cache: "no-store" },
     { allowedStatuses: [404, 503], dedupe: false },
   );

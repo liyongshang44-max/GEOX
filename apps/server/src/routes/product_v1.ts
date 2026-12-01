@@ -199,8 +199,13 @@ export function registerProductV1Routes(
         throw new CustomerProductProjectionReadErrorV1("NOT_FOUND", 404);
       }
       if (!sources) throw new CustomerProductProjectionReadErrorV1("NOT_FOUND", 404);
-      if (sources.case_record?.ref?.id !== caseId)
+      if (sources.case_record?.ref?.id !== caseId || !sources.scope ||
+          sources.scope.tenant_id !== scope.tenant_id ||
+          sources.scope.project_id !== scope.project_id ||
+          sources.scope.group_id !== scope.group_id ||
+          sources.scope.field_id !== scope.field_id) {
         throw new CustomerProductProjectionReadErrorV1("NOT_FOUND", 404);
+      }
       const generatedAt = new Date().toISOString();
       const projection = projectIrrigationOutcomeCaseV0(sources, generatedAt);
       reply.header("cache-control", "no-store");

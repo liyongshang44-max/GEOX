@@ -53,3 +53,15 @@ test("FOP injected trusted source: exact field, current case, no inferred execut
  }finally{if(prior===undefined)delete process.env.GEOX_TOKENS_JSON;else process.env.GEOX_TOKENS_JSON=prior;
  if(priorEnv===undefined)delete process.env.GEOX_RUNTIME_ENV;else process.env.GEOX_RUNTIME_ENV=priorEnv;}
 });
+test("FOP does not leak a provider response for the wrong tenant or field",async()=>{
+ const old=process.env.GEOX_TOKENS_JSON, oldEnv=process.env.GEOX_RUNTIME_ENV;
+ process.env.GEOX_TOKENS_JSON=tokens();process.env.GEOX_RUNTIME_ENV="test";
+ try {const app=Fastify();registerProductV1Routes(app,{} as never,{irrigationEventReader:async()=>{
+  const v=sources();v.scope.tenant_id="other";v.case_record.scope.tenant_id="other";return v;
+ }});await app.ready();
+ const r=await app.inject({method:"GET",url:"/api/product/v1/fields/field-a/irrigation-events/case-a",headers:{authorization:"Bearer fop-read-token"}});
+ assert.equal(r.statusCode,404);assert.ok(!r.body.includes("sha256:case"));
+ await app.close();}
+ finally{if(old===undefined)delete process.env.GEOX_TOKENS_JSON;else process.env.GEOX_TOKENS_JSON=old;
+ if(oldEnv===undefined)delete process.env.GEOX_RUNTIME_ENV;else process.env.GEOX_RUNTIME_ENV=oldEnv;}
+});

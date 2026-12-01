@@ -72,7 +72,9 @@ test("O01: simulated 20mm receipt and Acceptance PASS cannot establish agricultu
  assert.equal(p.outcome.agronomic_causal_effect,"NOT_ESTABLISHED");
 });
 test("O02/O03/O04: forecast and depth mismatch blocked; comparable observations only show change",()=>{
- const a=chain();a.observations=[observation("PRE",0.23),observation("POST",0.27)];
+ const a=chain();a.facts.find(x=>x.fact_id==="receipt-fact")!.payload.source_lane="FORMAL_OPERATION";
+ a.facts.find(x=>x.fact_id==="acceptance-fact")!.payload.source_lane="FORMAL_OPERATION";
+ a.observations=[observation("PRE",0.23),observation("POST",0.27)];
  const p=projectIrrigationOutcomeCaseV0(a,at);
  assert.equal(p.outcome.status,"OBSERVED_CHANGE");assert.equal(p.outcome.agronomic_causal_effect,"NOT_ESTABLISHED");
  a.observations[0].source_kind="MCFT_FORECAST";
@@ -81,7 +83,8 @@ test("O02/O03/O04: forecast and depth mismatch blocked; comparable observations 
  assert.equal(projectIrrigationOutcomeCaseV0(a,at).outcome.status,"CONFLICTING_EVIDENCE");
 });
 test("O01: future measurement due without post-source is pending, no invented success",()=>{
- const a=chain();a.measurement_due_at="2026-12-03T00:00:00Z";
+ const a=chain();a.facts.find(x=>x.fact_id==="receipt-fact")!.payload.source_lane="FORMAL_OPERATION";
+ a.facts.find(x=>x.fact_id==="acceptance-fact")!.payload.source_lane="FORMAL_OPERATION";a.measurement_due_at="2026-12-03T00:00:00Z";
  assert.equal(projectIrrigationOutcomeCaseV0(a,at).outcome.status,"PENDING_MEASUREMENT");
 });
 test("C01/C02/C03/C04: absent is null, manual zero unknown, meter zero verified, missing other buckets stays null",()=>{
@@ -110,4 +113,9 @@ test("S01: source authority does not leak cross-field case or measurements",()=>
  assert.throws(()=>projectIrrigationOutcomeCaseV0(a,at),/NOT_FOUND/);
  const b=chain();b.costs=[{...meter("WATER",1),scope:{...s,field_id:"other"}}];
  assert.throws(()=>projectIrrigationOutcomeCaseV0(b,at),/NOT_FOUND/);
+});
+test("O02: simulated chain with even qualified-looking measurements remains UNKNOWN",()=>{
+ const a=chain();a.observations=[observation("PRE",0.2),observation("POST",0.4)];
+ const p=projectIrrigationOutcomeCaseV0(a,at);assert.equal(p.outcome.status,"UNKNOWN");
+ assert.equal(p.execution.status,"REPORTED");
 });
