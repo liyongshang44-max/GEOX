@@ -12,6 +12,8 @@ export function managerRoute(method,path){
  if(path===base)return method==='GET'||method==='POST';
  if(path===f)return method==='PUT';
  if(path===f+'/geometry'||path===f+'/customer-native-twin')return method==='GET';
+ // Calculation only, independent native scenario authorization; retain exact field, CSRF and origin checks.
+ if(path===f+'/customer-native-twin/scenarios')return method==='POST';
  if(path===soil)return method==='GET'||method==='POST';
  if(new RegExp('^'+soil+'/'+id+'/confirm$').test(path))return method==='POST';
  if(path===f+'/crop-reviews')return method==='GET'||method==='POST';
