@@ -1,6 +1,7 @@
 // FOP-01A isolated manager integration. Never registered as a public FDW proxy.
 // Existing FDW Keycloak + GEOX Manager grant + business READ authorization must
 // run inside readAuthenticatedP16Case; this module adds no identity authority.
+// Never use a client-supplied verified=true assertion as authority.
 import {
   CustomerProductProjectionReadErrorV1,
 } from "./customer_product_projection_builder_v1.js";
@@ -38,7 +39,7 @@ export async function readActualManagerFdwP16CaseV0(
     fail("FOP_FDW_AUTHORIZED_READ_REQUIRED",503);
   const actual = record(await readAuthenticatedP16Case({scope,caseId}));
   if(!actual || actual.source !== FOP_FDW_SOURCE_CONTRACT_V0 ||
-    actual.manager_authorized !== true || actual.source_method !== "FDW_P16_GET" ||
+    actual.source_method !== "FDW_P16_GET" ||
     !record(actual.scope)) fail("FOP_FDW_AUTHORIZED_SOURCE_NOT_PROVEN",503);
   assertSameScope(scope,actual.scope as FopScopeV0);
   const c = record(actual.case);

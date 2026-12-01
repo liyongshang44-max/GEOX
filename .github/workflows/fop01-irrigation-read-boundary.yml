@@ -33,6 +33,8 @@ jobs:
         run: pnpm --filter @geox/web typecheck
       - name: FOP exact link, Outcome and cost negative tests
         run: node --import tsx --test apps/server/src/product_projection/customer/irrigation_outcome_case_v1.test.ts
+      - name: Private FDW manager P16 exact Case adapter negative/positive tests
+        run: node --import tsx --test apps/server/src/product_projection/customer/fop_fdW_p16_test_only_source_v0.test.ts
       - name: FOP live route readonly auth and missing-authority tests
         run: node --import tsx --test apps/server/src/routes/product_fop_v0.test.ts
       - name: Existing FOUI Product API regression

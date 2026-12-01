@@ -7,7 +7,9 @@ export type IrrigationOutcomeCaseV0 = {
   case: { source: "FDW_P16_TEST_ONLY"; id: string; version: number; content_hash: string };
   case_link: { status: "UNLINKED" | "CONFLICT" | "EXACT_VERIFIED"; provenance_ref: string | null };
   business_decision: { kind: string; authoritative_for_execution: false; disposition: string };
-  science: { mode: "HISTORICAL_RESEARCH_ONLY"; current_observed_root_zone: "HOLD" };
+  science: { mode: "HISTORICAL_RESEARCH_ONLY"; current_observed_root_zone: "HOLD";
+    action_authority: false;
+    historical_adr: { journal_sha256: string; basis_sha256: string; binding_hash: string | null; assessment_refs: unknown[] } | null };
   operation: { operation_plan_id: string | null; task_id: string | null; receipt_fact_id: string | null };
   execution: { status: string; source_lane: string; receipt_ref: string | null; as_executed_ref: string | null };
   acceptance: { verdict: string; source_fact_id: string | null; formal_source_lane: string | null };

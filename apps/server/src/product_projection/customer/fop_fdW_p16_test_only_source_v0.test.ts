@@ -4,7 +4,7 @@ import { readActualManagerFdwP16CaseV0, FOP_FDW_SOURCE_CONTRACT_V0 } from "./fop
 import { projectIrrigationOutcomeCaseV0 } from "./irrigation_outcome_case_v1.js";
 const scope={tenant_id:"t",project_id:"p",group_id:"g",field_id:"field"};
 function response(){
- return {source:FOP_FDW_SOURCE_CONTRACT_V0,source_method:"FDW_P16_GET",manager_authorized:true,scope:{...scope},case:{
+ return {source:FOP_FDW_SOURCE_CONTRACT_V0,source_method:"FDW_P16_GET",scope:{...scope},case:{
  id:"case-1",field_id:"field",crop_cycle_id:"research-2027",task_id:"P16-06",
  version:3,exact_ref:{kind:"CASE",id:"case-1",version:3,content_hash:"sha256:fdw-stored"},
  data_origin:"REAL_RECORD",synthetic:false,status:"DEFERRED",decision:{decision:"DEFER",reason:"no measurements"},
@@ -36,7 +36,7 @@ test("no private flag, unverified provider or other field/tenant cannot consume"
   await assert.rejects(()=>readActualManagerFdwP16CaseV0(scope,"case-1",async()=>v),/FOP_FDW_CURRENT_CASE_EXACT_REFERENCE_UNVERIFIED/);
   const f=response();f.scope.tenant_id="foreign";
   await assert.rejects(()=>readActualManagerFdwP16CaseV0(scope,"case-1",async()=>f),/FOP_FDW_MANAGER_SCOPE_MISMATCH/);
-  const fake=response();fake.manager_authorized=false;
+  const fake=response();fake.source_method="CLIENT_SUBMITTED_OBJECT";
   await assert.rejects(()=>readActualManagerFdwP16CaseV0(scope,"case-1",async()=>fake),/FOP_FDW_AUTHORIZED_SOURCE_NOT_PROVEN/);
   const bad=response();bad.case.exact_ref.content_hash="";
   await assert.rejects(()=>readActualManagerFdwP16CaseV0(scope,"case-1",async()=>bad),/FOP_FDW_CURRENT_CASE_EXACT_REFERENCE_UNVERIFIED/);
