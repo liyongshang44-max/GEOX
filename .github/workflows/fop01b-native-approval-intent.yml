@@ -1,0 +1,24 @@
+name: fop01b-native-approval-intent
+on:
+  pull_request:
+    paths:
+      - "apps/server/src/product_projection/customer/fop_p16_native_approval_intent_v0.ts"
+      - "apps/server/src/product_projection/customer/fop_p16_native_approval_intent_v0.test.ts"
+      - ".github/workflows/fop01b-native-approval-intent.yml"
+permissions:
+  contents: read
+jobs:
+  b1-contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @geox/server typecheck
+      - run: node --import tsx --test apps/server/src/product_projection/customer/fop_p16_native_approval_intent_v0.test.ts
