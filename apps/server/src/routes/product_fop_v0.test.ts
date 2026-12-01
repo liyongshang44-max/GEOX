@@ -24,7 +24,7 @@ test("FOP GET is unavailable without the independently authorized FDW source; no
   assert.equal((await app.inject({method:"GET",url:path})).statusCode,401);
   const r=await app.inject({method:"GET",url:path,headers:{authorization:"Bearer fop-read-token"}});
   assert.equal(r.statusCode,503);assert.equal(r.json().error,"FOP_CASE_SOURCE_AUTHORITY_UNAVAILABLE");
-  for(const method of ["POST","PUT","PATCH","DELETE"])
+  for(const method of ["POST","PUT","PATCH","DELETE"] as const)
     assert.equal((await app.inject({method,url:path,headers:{authorization:"Bearer fop-read-token"}})).statusCode,404);
   await app.close();
  }finally{if(prior===undefined)delete process.env.GEOX_TOKENS_JSON;else process.env.GEOX_TOKENS_JSON=prior;
