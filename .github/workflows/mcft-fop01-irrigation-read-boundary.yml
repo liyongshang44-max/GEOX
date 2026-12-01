@@ -1,0 +1,51 @@
+name: fop01-irrigation-read-boundary
+on:
+  pull_request:
+    paths:
+      - "apps/server/src/product_projection/customer/irrigation_outcome_case_v1*"
+      - "apps/server/src/routes/product_fop_v0.ts"
+      - "apps/server/src/routes/product_fop_v0.test.ts"
+      - "apps/server/src/modules/product/registerProductModule.ts"
+      - "apps/web/src/api/irrigationOutcomeCase.ts"
+      - "apps/server/src/product_projection/customer/fop_fdW_p16_test_only_source_v0*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  evidence-readonly:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: pnpm
+      - name: Install
+        run: pnpm install --frozen-lockfile
+      - name: Server typecheck
+        run: pnpm --filter @geox/server typecheck
+      - name: Web typecheck
+        run: pnpm --filter @geox/web typecheck
+      - name: FOP exact link, Outcome and cost negative tests
+        run: node --import tsx --test apps/server/src/product_projection/customer/irrigation_outcome_case_v1.test.ts
+      - name: Private FDW manager P16 exact Case adapter negative/positive tests
+        run: node --import tsx --test apps/server/src/product_projection/customer/fop_fdW_p16_test_only_source_v0.test.ts
+      - name: FOP live route readonly auth and missing-authority tests
+        run: node --import tsx --test apps/server/src/routes/product_fop_v0.test.ts
+      - name: Existing FOUI Product API regression
+        run: node --import tsx --test apps/server/src/routes/product_v1.test.ts
+      - name: No execution/ROI/write side effects in FOP source
+        run: |
+          set -euo pipefail
+          # Minimal FOP source is purely a projector; never invoke a command or SQL write.
+          if grep -En '\b(INSERT|UPDATE|DELETE|CREATE TABLE|fetch\(|pool\.query|\.post\(|dispatch\(|execute\()' \
+            apps/server/src/product_projection/customer/irrigation_outcome_case_v1.ts; then
+            echo "FOP_PURE_READ_PROJECTION_WRITE_BOUNDARY_FAILED"
+            exit 1
+          fi
+          echo "FOP_PURE_READ_PROJECTION_WRITE_BOUNDARY=PASS"
