@@ -384,7 +384,11 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$MCFT_BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
-          git diff --exit-code "$MCFT_BASE_SHA" HEAD -- docs/digital_twin/mcft docs/architecture/semantic_convergence ':(glob).github/workflows/bline-*.yml' ':(glob)scripts/governance_acceptance/ACCEPTANCE_BLINE_*.cjs' ':(glob)scripts/runtime_acceptance/ACCEPTANCE_BLINE_*'
+          # Keep the original frozen byte boundary for every file except the
+          # single Product-owned read-only ARS-133 registration. That one file
+          # is checked by a structural, append-only exact-delta verifier below.
+          git diff --exit-code "$MCFT_BASE_SHA" HEAD -- docs/digital_twin/mcft docs/architecture/semantic_convergence ':(exclude)docs/architecture/semantic_convergence/GEOX-BLINE-ACTIVE-RUNTIME-SURFACE-DISPOSITION-V1.json' ':(glob).github/workflows/bline-*.yml' ':(glob)scripts/governance_acceptance/ACCEPTANCE_BLINE_*.cjs' ':(glob)scripts/runtime_acceptance/ACCEPTANCE_BLINE_*'
+          node scripts/governance_acceptance/MCFT_PV02_PRODUCT_READONLY_REGISTRY_V0.cjs "$MCFT_BASE_SHA"
           echo 'PASS_PV02_FROZEN_AUTHORITY_BYTES_ONLY; independent B-Line review remains required'
   main-ci-evidence:
     if: github.event_name != 'push'
