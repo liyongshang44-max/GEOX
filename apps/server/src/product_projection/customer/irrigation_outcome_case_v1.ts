@@ -29,7 +29,8 @@ export type FopCostSourceV0 = {
 };
 export type FopReadSourcesV0 = {
   scope: FopScopeV0;
-  case_record: { scope: FopScopeV0; ref: FopCaseRefV0; current: boolean; decision: FopDecisionV0 };
+  case_record: { scope: FopScopeV0; ref: FopCaseRefV0; current: boolean; decision: FopDecisionV0;
+    native_historical_science?: { journal_sha256: string; basis_sha256: string; assessment_refs: unknown[]; binding_hash: string | null } | null };
   link_candidates: FopLinkV0[];
   facts: FopFactV0[];
   observations: FopObservationV0[];
@@ -273,7 +274,8 @@ export function projectIrrigationOutcomeCaseV0(input: FopReadSourcesV0, evaluate
     case_link: { status: linkStatus, provenance_ref: bindingRef },
     business_decision: { kind: decision, authoritative_for_execution: false as const,
       disposition: noAction ? "NO_ACTION_BUSINESS_DECISION" : "BUSINESS_DECISION_ONLY" },
-    science: { mode: "HISTORICAL_RESEARCH_ONLY" as const, current_observed_root_zone: "HOLD" as const },
+    science: { mode: "HISTORICAL_RESEARCH_ONLY" as const, current_observed_root_zone: "HOLD" as const,
+      historical_adr: input.case_record.native_historical_science ?? null, action_authority: false as const },
     operation: { operation_plan_id: planId, task_id: task ? text(task.payload.act_task_id) : null,
       receipt_fact_id: receipt?.fact_id ?? null, as_executed_fact_id: asExecuted?.fact_id ?? null },
     // Lack of a verified link cannot prove that no real-world operation occurred.
