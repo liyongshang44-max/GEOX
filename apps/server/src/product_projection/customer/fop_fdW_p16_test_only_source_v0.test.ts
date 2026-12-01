@@ -16,8 +16,12 @@ async function within(fn:()=>Promise<void>){
  const x=process.env.FDW_REAL_MANAGER_TEST_ONLY,y=process.env.FOP_FDW_ISOLATED_READ_ONLY,z=process.env.GITHUB_EVENT_NAME;
  process.env.FDW_REAL_MANAGER_TEST_ONLY="1";process.env.FOP_FDW_ISOLATED_READ_ONLY="1";process.env.GITHUB_EVENT_NAME="pull_request";
  try{await fn();}finally{
-  for(const [k,v] of [["FDW_REAL_MANAGER_TEST_ONLY",x],["FOP_FDW_ISOLATED_READ_ONLY",y],["GITHUB_EVENT_NAME",z]])
-  if(v===undefined)delete process.env[k];else process.env[k]=v;
+  const vars: Record<string,string|undefined> = {
+    FDW_REAL_MANAGER_TEST_ONLY:x,FOP_FDW_ISOLATED_READ_ONLY:y,GITHUB_EVENT_NAME:z,
+  };
+  for(const key of Object.keys(vars)){
+    const value=vars[key];if(value===undefined)delete process.env[key];else process.env[key]=value;
+  }
  }
 }
 test("authorized manager P16 persisted Case is a complete UNLINKED/UNKNOWN actual-case projection",async()=>within(async()=>{

@@ -37,14 +37,14 @@ export async function readActualManagerFdwP16CaseV0(
     fail("FOP_FDW_PRIVATE_RUNTIME_ONLY",503);
   if(!/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(caseId) || typeof readAuthenticatedP16Case !== "function")
     fail("FOP_FDW_AUTHORIZED_READ_REQUIRED",503);
-  const actual = record(await readAuthenticatedP16Case({scope,caseId}));
-  if(!actual || actual.source !== FOP_FDW_SOURCE_CONTRACT_V0 ||
+  const actual = record(await readAuthenticatedP16Case({scope,caseId})) ?? fail("FOP_FDW_AUTHORIZED_SOURCE_NOT_PROVEN",503);
+  if(actual.source !== FOP_FDW_SOURCE_CONTRACT_V0 ||
     actual.source_method !== "FDW_P16_GET" ||
     !record(actual.scope)) fail("FOP_FDW_AUTHORIZED_SOURCE_NOT_PROVEN",503);
   assertSameScope(scope,actual.scope as FopScopeV0);
-  const c = record(actual.case);
-  const ref = record(c?.exact_ref);
-  if(!c || !ref || c.id !== caseId || c.field_id !== scope.field_id ||
+  const c = record(actual.case) ?? fail("FOP_FDW_CURRENT_CASE_EXACT_REFERENCE_UNVERIFIED");
+  const ref = record(c.exact_ref) ?? fail("FOP_FDW_CURRENT_CASE_EXACT_REFERENCE_UNVERIFIED");
+  if(c.id !== caseId || c.field_id !== scope.field_id ||
     c.synthetic !== false || c.data_origin !== "REAL_RECORD" ||
     ref.kind !== "CASE" || ref.id !== c.id ||
     !Number.isSafeInteger(c.version) || (c.version as number) < 1 ||
