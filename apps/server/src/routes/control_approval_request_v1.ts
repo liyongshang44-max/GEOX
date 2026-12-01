@@ -915,7 +915,8 @@ export function registerDeprecatedApprovalRequestAliases(app: FastifyInstance, p
 // No new production registration. H38 and the normal route graph are unchanged.
 const FOP_B1_SOURCE="FOP_P16_BUSINESS_DECISION_TEST_ONLY";
 function assertFopB1IsolatedRuntime(){
-  if(process.env.GITHUB_REPOSITORY!=="liyongshang44-max/GEOX"||
+  if(process.env.GITHUB_REPOSITORY!=="liyongshang44-max/farm-decision-workspace"||
+    process.env.GITHUB_HEAD_REF!=="acceptance/fop01b-native-b1-private"||
     process.env.GITHUB_ACTIONS!=="true"||process.env.RUNNER_ENVIRONMENT!=="github-hosted"||
     process.env.GITHUB_EVENT_NAME!=="pull_request"||process.env.FOP_B1_NATIVE_TEST_ONLY!=="1"||
     process.env.P6_TEST_ONLY!=="1"||process.env.GEOX_RUNTIME_ENV!=="test"||

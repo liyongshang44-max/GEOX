@@ -4,6 +4,8 @@ on:
     paths:
       - "apps/server/src/product_projection/customer/fop_p16_native_approval_intent_v0.ts"
       - "apps/server/src/product_projection/customer/fop_p16_native_approval_intent_v0.test.ts"
+      - "apps/server/src/routes/control_approval_request_v1.ts"
+      - "apps/server/src/domain/operations/operation_plan_from_approval_decision_builder_v1.test.ts"
       - ".github/workflows/fop01b-native-approval-intent.yml"
 permissions:
   contents: read
@@ -24,67 +26,3 @@ jobs:
       - run: node --import tsx --test apps/server/src/product_projection/customer/fop_p16_native_approval_intent_v0.test.ts
       - run: node --import tsx --test apps/server/src/domain/operations/operation_plan_from_approval_decision_builder_v1.test.ts
 
-  b1-native-real-manager:
-    if: github.event.pull_request.number == 3815 && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'product/fop01b-native-irrigation-b1'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.pull_request.head.sha }}
-          persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
-          repository: liyongshang44-max/farm-decision-workspace
-          ref: 64deb916ee60e6abab5ff1b16a6352118340f942
-          path: .private-fdw-b1
-          persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
-          repository: liyongshang44-max/farm-decision-workspace
-          ref: 105e5271b537a008a84d6663fff142907b1f1c95
-          path: .private-fdw-original
-          persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
-          repository: liyongshang44-max/farm-decision-workspace
-          ref: 526138b81d35688b28c9184d665b6e972899a0c0
-          path: .private-fdw-core
-          persist-credentials: false
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 9.15.4
-          run_install: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "20"
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm --filter @geox/contracts build && pnpm --filter @geox/control-kernel build && pnpm --filter @geox/device-skills build && pnpm --filter @geox/skill-registry build && pnpm --filter @geox/server build
-      - run: node scripts/product/e2e01/build-web.mjs && pnpm exec playwright install --with-deps chromium
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "24"
-      - name: Actual isolated FDW manager to native CREATED plan
-        env:
-          GEOX_REAL_MANAGER_INTEGRATION: '1'
-          FDW_REAL_MANAGER_TEST_ONLY: '1'
-          FOP_FDW_ISOLATED_READ_ONLY: '1'
-          FOP_B1_NATIVE_TEST_ONLY: '1'
-          GEOX_RUNTIME_ENV: test
-          NODE_ENV: test
-          FDW_B1_SOURCE: ${{ github.workspace }}/.private-fdw-b1
-          FDW_ORIGINAL_SOURCE: ${{ github.workspace }}/.private-fdw-original/.ci/geox-runtime-original
-          FDW_NATIVE_SOURCE: ${{ github.workspace }}/.private-fdw-core
-          FOP_B1_RECEIPT: ${{ runner.temp }}/fop-b1-receipt.json
-        run: |
-          set -o pipefail
-          bash scripts/product/e2e01/adr-formal-keycloak-integration.sh 2>&1 | tee "$RUNNER_TEMP/fop-b1-native.log"
-      - if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: fop-b1-native-real-manager-receipt
-          path: |
-            ${{ runner.temp }}/fop-b1-native.log
-            ${{ runner.temp }}/fop-b1-receipt.json
-          if-no-files-found: warn

@@ -25,7 +25,7 @@ function call(path,{method='GET',token,form,json}={}){
 }
 const admin=(await call('/realms/master/protocol/openid-connect/token',{method:'POST',form:{grant_type:'password',client_id:'admin-cli',username:'integration-admin',password:cfg.admin}})).access_token;
 // B1 needs actual manager identity only. Never launch ADR or reopen science.
-if(process.env.FOP_B1_NATIVE_TEST_ONLY==='1'&&process.env.GITHUB_REPOSITORY==='liyongshang44-max/GEOX'&&process.env.GITHUB_HEAD_REF==='product/fop01b-native-irrigation-b1'){
+if(process.env.FOP_B1_NATIVE_TEST_ONLY==='1'&&process.env.GITHUB_REPOSITORY==='liyongshang44-max/farm-decision-workspace'&&process.env.GITHUB_HEAD_REF==='acceptance/fop01b-native-b1-private'){
  assert.ok(cfg.site);
  const users=await call('/admin/realms/fdw-local/users?username='+cfg.site.username+'&exact=true',{token:admin});assert.equal(users.length,1);assert.equal(users[0].enabled,true);
  const groups=await call('/admin/realms/fdw-local/users/'+users[0].id+'/groups',{token:admin});assert.ok(groups.some(g=>g.path==='/fdw-manager-a'));

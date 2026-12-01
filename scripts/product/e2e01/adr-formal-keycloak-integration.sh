@@ -14,7 +14,7 @@ import {randomBytes} from 'node:crypto';import {writeFileSync} from 'node:fs';im
 const d=process.argv[2],secret=()=>randomBytes(32).toString('hex'),admin=secret(),pg=secret(),secrets={A01:secret(),A07:secret()};
 const ids={A01:'geox-runtime-integration-a01',A07:'geox-runtime-integration-a07'};
 const managerTest=process.env.GEOX_REAL_MANAGER_INTEGRATION==='1';
-if(managerTest&&process.env.GITHUB_REPOSITORY!=='liyongshang44-max/farm-decision-workspace'&&!(process.env.FOP_B1_NATIVE_TEST_ONLY==='1'&&process.env.GITHUB_REPOSITORY==='liyongshang44-max/GEOX'&&process.env.GITHUB_HEAD_REF==='product/fop01b-native-irrigation-b1'))throw Error('PRIVATE_FDW_CI_REQUIRED');
+if(managerTest&&process.env.GITHUB_REPOSITORY!=='liyongshang44-max/farm-decision-workspace')throw Error('PRIVATE_FDW_CI_REQUIRED');
 const site={clientId:'fdw-site',secret:secret(),username:'fdw-integration-manager',password:secret()};
 const mapper=(name,protocolMapper,config)=>({name,protocol:'openid-connect',protocolMapper,config});
 const siteClient={clientId:site.clientId,secret:site.secret,enabled:true,protocol:'openid-connect',publicClient:false,clientAuthenticatorType:'client-secret',standardFlowEnabled:true,implicitFlowEnabled:false,directAccessGrantsEnabled:false,serviceAccountsEnabled:false,redirectUris:['http://127.0.0.1:14173/auth/callback'],webOrigins:['http://127.0.0.1:14173'],attributes:{'pkce.code.challenge.method':'S256','access.token.header.type.rfc9068':'true','post.logout.redirect.uris':'http://127.0.0.1:14173/auth/logged-out','access.token.lifespan':process.env.GEOX_T14_IDENTITY_JOINT==='1'?'60':'300'},protocolMappers:[
@@ -39,7 +39,7 @@ for i in $(seq 1 120); do if curl -fsS --noproxy '*' --cacert "$dir/tls.crt" --r
 echo ISOLATED_KEYCLOAK_26_8_2_TLS_READY
 # Trust only this disposable runner's test CA. Never disable browser or Node TLS.
 if [[ "${GEOX_REAL_MANAGER_INTEGRATION:-}" == 1 ]]; then
-  [[ "${GITHUB_REPOSITORY:-}" == liyongshang44-max/farm-decision-workspace || ( "${GITHUB_REPOSITORY:-}" == liyongshang44-max/GEOX && "${GITHUB_HEAD_REF:-}" == product/fop01b-native-irrigation-b1 && "${FOP_B1_NATIVE_TEST_ONLY:-}" == 1 ) ]]
+  [[ "${GITHUB_REPOSITORY:-}" == liyongshang44-max/farm-decision-workspace ]]
   if ! command -v certutil >/dev/null; then sudo apt-get update -qq && sudo apt-get install -y -qq libnss3-tools; fi
   mkdir -p "$HOME/.pki/nssdb"
   if [[ ! -f "$HOME/.pki/nssdb/cert9.db" ]]; then certutil -N -d "sql:$HOME/.pki/nssdb" --empty-password; fi
@@ -49,7 +49,7 @@ if [[ "${GEOX_REAL_MANAGER_INTEGRATION:-}" == 1 ]]; then
 fi
 node scripts/product/e2e01/adr-formal-keycloak-integration.mjs "$dir/config.json"
 if [[ "${FOP_B1_NATIVE_TEST_ONLY:-}" == 1 ]]; then
-  [[ "${GITHUB_REPOSITORY:-}" == liyongshang44-max/GEOX && "${GITHUB_HEAD_REF:-}" == product/fop01b-native-irrigation-b1 ]]
+  [[ "${GITHUB_REPOSITORY:-}" == liyongshang44-max/farm-decision-workspace && "${GITHUB_HEAD_REF:-}" == acceptance/fop01b-native-b1-private ]]
   GEOX_ISOLATED_KEYCLOAK_CONFIG="$dir/config.json" bash scripts/acceptance/p6-bc-native-commands.sh --fop-b1-native-test-only
   exit 0
 fi

@@ -13,8 +13,8 @@ import {registerManagerPilotModuleV1,type ManagerPilotCompositionV1} from '../sr
 import {createFopP16BusinessControlTestOnlyV0,registerApprovalRequestV1Routes} from '../src/routes/control_approval_request_v1.js';
 import type {GeoxLandGrantV1} from '../src/auth/manager_authority_v1.js';
 assert.equal(process.env.P6_TEST_ONLY,'1');assert.equal(process.env.FOP_B1_NATIVE_TEST_ONLY,'1');
-assert.equal(process.env.GITHUB_REPOSITORY,'liyongshang44-max/GEOX');
-assert.equal(process.env.GITHUB_HEAD_REF,'product/fop01b-native-irrigation-b1');
+assert.equal(process.env.GITHUB_REPOSITORY,'liyongshang44-max/farm-decision-workspace');
+assert.equal(process.env.GITHUB_HEAD_REF,'acceptance/fop01b-native-b1-private');
 const adminUrl=new URL(process.env.P6_TEST_DATABASE_URL!),runUrl=new URL(process.env.P6_TEST_RUNTIME_URL!);
 assert.equal(adminUrl.hostname,'127.0.0.1');assert.equal(adminUrl.pathname,'/geox_p6_bc_native_test');assert.equal(adminUrl.username,'landos');
 assert.equal(runUrl.host,adminUrl.host);assert.equal(runUrl.pathname,adminUrl.pathname);assert.equal(runUrl.username,'geox_runtime_v1');
