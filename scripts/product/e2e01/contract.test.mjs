@@ -37,11 +37,12 @@ test('gateway derivation preserves literal replacement bytes and imports actual 
  "['POST','PATCH'].includes(method)",
  "['POST','PATCH'].includes(method)",
  "const headers={authorization:'Bearer '+item.session.token,'x-fdw-tenant-ref':JSON.stringify({issuer,id:'fdw-local-tenant-a',version:'1'})};",
- "fetch(fdwService+path+url.search,"
+ "fetch(fdwService+path+url.search,",
+ "const result=await upstream.text();if(result.length>1_000_000)return abort(res,'RESPONSE_TOO_LARGE',502);"
  ].join('\n');
  const result=deriveGateway(source,{'/manager':"C:/test/$'/$&/index.html"},'file:///C:/test/contract.mjs');
  assert(result.includes(JSON.stringify({'/manager':"C:/test/$'/$&/index.html"})));
- assert(result.includes('import {managerRoute} from "file:///C:/test/contract.mjs";'));
+ assert(result.includes('import {managerRoute,field} from "file:///C:/test/contract.mjs";'));
  assert(!result.includes("['POST','PATCH'].includes(method)"));
  assert.equal(result.split("['POST','PATCH','PUT'].includes(method)").length,3);
  assert(result.includes('fetch((isManager?managerService:fdwService)+path+url.search,'));
@@ -107,4 +108,18 @@ test('M10 exact-field scenario calculation POST only; no query, alternate field 
  for(const m of ['GET','PUT','PATCH','DELETE','HEAD','OPTIONS'])assert(!managerRoute(m,p));
  for(const x of [p+'/extra',p+'?tenant_id=x',p+'%2f',p.replace(field,'foreign'),p.replace(field,'..'),p.replace('/scenarios','/execute'),'/api/v1/ao-act/tasks'])assert(!managerRoute('POST',x));
  assert(managerRoute('GET',p.replace('/scenarios','')));assert(!managerRoute('POST',p.replace('/scenarios','')));
+});
+
+
+test('bounded research response cap only for the admitted exact GET',()=>{
+ const p='/api/v1/manager/fields/'+field+'/research-scenarios';
+ const denied=['POST','PUT','PATCH','DELETE','HEAD','OPTIONS'];assert(managerRoute('GET',p));for(const m of denied)assert(!managerRoute(m,p));
+ for(const x of [p+'?field_id=other',p+'/extra',p+'%2f',p.replace(field,'foreign')])assert(!managerRoute('GET',x));
+ // Derive from the actual candidate source, not a second copy of its cap predicate.
+ const source=["const fdwService='http://127.0.0.1:14174';","const url=new URL(req.url,gatewayBase),path=url.pathname,method=req.method;","location:'/auth/complete'","!safeForward(path,method)","['POST','PATCH'].includes(method)","['POST','PATCH'].includes(method)","const headers={authorization:'Bearer '+item.session.token,'x-fdw-tenant-ref':JSON.stringify({issuer,id:'fdw-local-tenant-a',version:'1'})};","fetch(fdwService+path+url.search,","const result=await upstream.text();if(result.length>1_000_000)return abort(res,'RESPONSE_TOO_LARGE',502);"].join('\n');
+ const derived=deriveGateway(source,{},'file:///contract.mjs');
+ const fragment=derived.slice(derived.indexOf('const boundedResearchRead='));assert(fragment.includes('RESPONSE_TOO_LARGE'));const permitted=new Function('isManager','method','req','field','result','Buffer','abort','res',fragment+'\nreturn true;');
+ const allowed=(method,path,result)=>permitted(managerRoute(method,path),method,{url:path},field,result,Buffer,()=>false,null);
+ const data='x'.repeat(3581358);assert(allowed('GET',p,data));assert(!allowed('GET',p,'x'.repeat(4000001)));assert(!allowed('GET',p,'中'.repeat(1400000)));assert(allowed('GET',p,'x'.repeat(4000000)));
+ for(const [m,x] of [['GET',p+'?x=1'],['GET',p.replace(field,'foreign')],['POST',p],['GET',p.replace('/research-scenarios','/geometry')],['GET','/api/bootstrap']]){assert(!allowed(m,x,data));assert(allowed(m,x,'x'.repeat(1000000)));}
 });

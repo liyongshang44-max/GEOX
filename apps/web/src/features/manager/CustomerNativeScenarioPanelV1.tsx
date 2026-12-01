@@ -24,9 +24,6 @@ export default function CustomerNativeScenarioPanelV1({language,result,calculate
   catch(e){if(alive.current)setError(e instanceof ManagerApiError?e.code:e instanceof Error?e.message:'SCENARIO_UNAVAILABLE');}
   finally{lock.current=false;if(alive.current)setBusy(false);}
  };
- const options=output?.native.options??[],vals=options.flatMap(o=>o.points.map(p=>Number(p.storage_mean_mm))),lo=vals.length?Math.min(...vals):0,hi=vals.length?Math.max(...vals):1;
- const x=(h:number)=>55+(h-1)*650/71,y=(v:number)=>235-(v-lo)*185/Math.max(hi-lo,1);
- const colors=['#64748b','#0369a1','#b45309'];
  return <section aria-label={tr('原生灌溉情景比较','Native irrigation scenario comparison')}>
   <h3>{tr('灌溉情景比较（隔离测试）','Irrigation scenario comparison (isolated test)')}</h3>
   <p>{tr('以当前显示的精确预测为基准，输入假设进入根区的有效水量。第1小时表示预测发布时刻施加。不是灌溉建议，不会下发作业。','Uses the exact displayed forecast. Enter hypothetical effective root-zone water. Hour 1 means application at forecast issue. Not a recommendation or work order.')}</p>
@@ -39,14 +36,24 @@ export default function CustomerNativeScenarioPanelV1({language,result,calculate
   </fieldset></form>
   {error&&<p role="alert">{tr('未取得原生情景结果，未产生作业：','No native scenario result; no operation created: ')}{error}</p>}
   {output&&<><p>{tr('原生计算结果，仅供研究比较。','Native research comparison only.')}</p>
-   <figure><svg viewBox="0 0 750 290" role="img" aria-label={tr('三个原生储水量情景曲线','Three native storage scenario curves')} style={{width:'100%',maxWidth:1000}}>
+   <NativeScenarioCurves language={language} options={output.native.options}/>
+   <details><summary>{tr('完整原生逐小时结果及证据引用','Complete native hourly results and evidence references')}</summary><pre>{JSON.stringify(output.native,null,2)}</pre></details>
+  </>}
+ </section>;
+}
+
+// Shared presentation only. Does not convert research objects to persisted forecasts.
+export function NativeScenarioCurves({language,options}:{language:'zh'|'en';options:NativeScenarioResult['native']['options']}){
+ const tr=(zh:string,en:string)=>language==='zh'?zh:en;
+ const vals=options.flatMap(o=>o.points.map(p=>Number(p.storage_mean_mm))),lo=vals.length?Math.min(...vals):0,hi=vals.length?Math.max(...vals):1;
+ const x=(h:number)=>55+(h-1)*650/71,y=(v:number)=>235-(v-lo)*185/Math.max(hi-lo,1);
+ const colors=['#64748b','#0369a1','#b45309'];
+ return <>   <figure><svg viewBox="0 0 750 290" role="img" aria-label={tr('三个原生储水量情景曲线','Three native storage scenario curves')} style={{width:'100%',maxWidth:1000}}>
     <line x1="55" x2="705" y1="235" y2="235" stroke="currentColor"/><line x1="55" x2="55" y1="40" y2="235" stroke="currentColor"/>
     <text x="4" y="35">mm</text><text x="4" y="55">{hi.toFixed(2)}</text><text x="4" y="235">{lo.toFixed(2)}</text>
     {[1,12,24,36,48,60,72].map(h=><text key={h} x={x(h)} y="257" textAnchor="middle">{h}h</text>)}
     {options.map((o,i)=><path key={o.scenario_id} d={o.points.map((p,j)=>(j?'L':'M')+x(p.horizon_hour)+','+y(Number(p.storage_mean_mm))).join(' ')} stroke={colors[i]} strokeWidth="3" strokeDasharray={i===0?'5 4':undefined} fill="none"/>)}
    </svg><figcaption>{options.map((o,i)=><span key={o.scenario_id} style={{color:colors[i],marginRight:16}}>{i===0?tr('无灌溉基准','No irrigation baseline'):o.scenario_id}</span>)}</figcaption></figure>
    <table><caption>{tr('原生第72小时储水量（mm）','Native hour 72 storage (mm)')}</caption><tbody>{options.map(o=><tr key={o.scenario_id}><th>{o.scenario_id}</th><td>{o.points[71].storage_mean_mm}</td></tr>)}</tbody></table>
-   <details><summary>{tr('完整原生逐小时结果及证据引用','Complete native hourly results and evidence references')}</summary><pre>{JSON.stringify(output.native,null,2)}</pre></details>
-  </>}
- </section>;
+</>;
 }

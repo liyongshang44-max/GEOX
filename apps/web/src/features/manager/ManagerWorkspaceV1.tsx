@@ -1,4 +1,6 @@
 import CustomerNativeTwinPanelV1 from './CustomerNativeTwinPanelV1';
+import ManagerResearchScenarioPanelV1 from './ManagerResearchScenarioPanelV1';
+import type {ManagerResearchResult} from '../../api/managerWorkspaceV1';
 import CustomerNativeScenarioPanelV1 from './CustomerNativeScenarioPanelV1';
 import type {CustomerNativeTwin} from '../../api/managerWorkspaceV1';
 import React from 'react';
@@ -26,6 +28,7 @@ function Workspace({language,transport}:Props){
  const [climate,setClimate]=React.useState<ClimateContext|null>(null);
  const [evidence,setEvidence]=React.useState<AdrEvidence|null>(null);
  const [scientific,setScientific]=React.useState<ScientificResult|null>(null),[observations,setObservations]=React.useState<ObservationPage|null>(null);
+ const [research,setResearch]=React.useState<ManagerResearchResult|null>(null);
  const [nativeTwin,setNativeTwin]=React.useState<CustomerNativeTwin|null>(null);
  const [forecast,setForecast]=React.useState<HistoricalForecast|null>(null),[forecastRun,setForecastRun]=React.useState('');
  const [busy,setBusy]=React.useState(false),[notice,setNotice]=React.useState(''),[error,setError]=React.useState(''),[detail,setDetail]=React.useState('');
@@ -45,7 +48,7 @@ function Workspace({language,transport}:Props){
   try{await fn();}catch(e){if(!alive.current)return;const x=e instanceof ManagerApiError?e:null;if(x?.status===401){setLands(null);clearField();setField('');}setError(x?.unknownWrite?tr('提交结果不确定。请重新读取服务端记录，勿重复提交。','Write outcome unknown. Read server records before any resubmission.'):x?.status===401?tr('正式登录已失效，请重新登录。','Formal session expired; sign in again.'):x?.status===403?tr('当前身份缺少该操作的独立授权。','This operation requires an independent grant.'):x?.status===409?tr('资料或版本冲突，请重新读取后核对。','Evidence or version conflict; reload and verify.'):tr('操作未完成，请检查服务端状态。','Operation incomplete; inspect server state.'));setDetail(x?.code??(e instanceof Error?e.message:'UNKNOWN'));}
   finally{locked.current=false;if(alive.current)setBusy(false);}
  };
- const clearField=()=>{setNativeTwin(null);setClimate(null);setForecast(null);setForecastRun('');setScientific(null);setEvidence(null);setObservations(null);setBoundary(null);setPolygon('');setDocs([]);setReviews([]);setMore(false);setSelected([]);setReview('');setAssessment(null);setFollowups([]);setDocId('');setSource('');setFile(null);setReviewId('');setFollowupId('');setSuccessor('');};
+ const clearField=()=>{setResearch(null);setNativeTwin(null);setClimate(null);setForecast(null);setForecastRun('');setScientific(null);setEvidence(null);setObservations(null);setBoundary(null);setPolygon('');setDocs([]);setReviews([]);setMore(false);setSelected([]);setReview('');setAssessment(null);setFollowups([]);setDocId('');setSource('');setFile(null);setReviewId('');setFollowupId('');setSuccessor('');};
  const loadLands=async()=>{setLands(null);try{const result=await api.lands();if(!alive.current)return;setLands(result.fields);if(field&&!result.fields.some(x=>x.field_id===field)){clearField();setField('');}}catch(e){if(alive.current){clearField();setField('');}throw e;}};
  const openLand=async(id:string)=>{clearField();setField('');const b=await api.boundary(id);if(alive.current){setField(b.field_id);setFieldInput(b.field_id);setBoundary(b);setPolygon(b.geometry?JSON.stringify(b.geometry,null,2):'');}};
  React.useEffect(()=>{void run(loadLands);},[]); // fresh server read for each sessionKey mount
@@ -98,7 +101,7 @@ function Workspace({language,transport}:Props){
    })}><label>{tr('田块标识','Field ID')} <input required value={fieldInput} onChange={e=>setFieldInput(e.target.value)}/></label><label>{tr('名称','Name')} <input required value={name} onChange={e=>setName(e.target.value)}/></label><label>{tr('面积（公顷，可选）','Area (ha, optional)')} <input type="number" min="0.000001" max="1000000" step="any" value={area} onChange={e=>setArea(e.target.value)}/></label><button type="submit" className="customerButton">{tr('登记土地','Register land')}</button></form>
    {button('打开已授权田块','Open authorized field',()=>openLand(fieldInput),!fieldInput)}
    </fieldset>
-   {field&&boundary&&<form onSubmit={e=>guard(e,async()=>{const shape=parsePolygon(polygon);await api.updateBoundary(field,shape,boundary.field_updated_ts_ms);if(!alive.current)return;setNotice(tr('边界更新已获服务端回执。','Boundary update acknowledged.'));setDocs([]);setSelected([]);await loadBoundary(field);})}><fieldset disabled={busy}><p>{boundary.geometry?tr('已有确认边界','Confirmed boundary exists'):tr('尚无边界','No boundary yet')}</p><label>{tr('导入 WGS84 Polygon GeoJSON（经度、纬度）','Import WGS84 Polygon GeoJSON (longitude, latitude)')} <textarea rows={8} required value={polygon} onChange={e=>setPolygon(e.target.value)}/></label><button type="submit" className="customerButton">{tr('确认边界','Confirm boundary')}</button></fieldset></form>}
+   {field&&boundary&&<form onSubmit={e=>guard(e,async()=>{const shape=parsePolygon(polygon);setResearch(null);await api.updateBoundary(field,shape,boundary.field_updated_ts_ms);if(!alive.current)return;setNotice(tr('边界更新已获服务端回执。','Boundary update acknowledged.'));setDocs([]);setSelected([]);await loadBoundary(field);})}><fieldset disabled={busy}><p>{boundary.geometry?tr('已有确认边界','Confirmed boundary exists'):tr('尚无边界','No boundary yet')}</p><label>{tr('导入 WGS84 Polygon GeoJSON（经度、纬度）','Import WGS84 Polygon GeoJSON (longitude, latitude)')} <textarea rows={8} required value={polygon} onChange={e=>setPolygon(e.target.value)}/></label><button type="submit" className="customerButton">{tr('确认边界','Confirm boundary')}</button></fieldset></form>}
   </ProductSectionCard>}
   {tab==='soil'&&<ProductSectionCard title={tr('土壤检测资料','Soil test documents')} subtitle={tr('先读取原生记录，再上传或确认指定版本。仅接受原始 CSV。','Read native records, then upload or confirm exact revisions. Original CSV only.')}>
    {button('读取资料','Read documents',()=>loadDocs(field),!field)}
@@ -114,6 +117,8 @@ function Workspace({language,transport}:Props){
     <p>{tr('选择已确认且仍适用于当前边界的资料：','Select confirmed evidence eligible for the current boundary:')}</p>{eligible.map(d=><label key={key(d)}><input type="checkbox" checked={selected.includes(key(d))} onChange={e=>setSelected(old=>e.target.checked?[...old,key(d)]:old.filter(k=>k!==key(d)))}/>{d.original_name} / {d.revision}</label>)}
     {!eligible.length&&<p>{tr('尚无已读取的合格资料；可以保存问题，但评价可能被阻断。','No eligible evidence loaded; a question may be saved but assessment may be blocked.')}</p>}
     <button type="submit" className="customerButton" disabled={docSelection.length>10}>{tr('保存问题','Save question')}</button></fieldset></form>
+   {button('读取同田块研究情景','Read same-field research scenarios',async()=>{setResearch(null);const x=await api.researchScenarios(field);if(alive.current)setResearch(x);},!field)}
+   {research&&<ManagerResearchScenarioPanelV1 key={field+':'+research.archive_sha256} language={language} result={research}/>}
    {more&&<p>{tr('这里只列最近100条历史问题。','Only the most recent 100 questions are listed.')}</p>}
    {reviews.map(r=><article key={r.review_id}><h3>{r.review_id}</h3><p>{r.intent.target_start_date} – {r.intent.target_end_date} · {status(r.status)}</p>{button('查看评价进度','Read assessment status',async()=>{setReview(r.review_id);setClimate(null);setAssessment(null);setScientific(null);setEvidence(null);setFollowups([]);await loadAssessment(field,r.review_id);})}</article>)}
    {review&&<article><h3>{tr('当前问题','Current question')}: {review}</h3>
