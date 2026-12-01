@@ -10,6 +10,7 @@ import {
   type CustomerProductReadScopeV1,
 } from "../product_projection/customer/customer_product_projection_builder_v1.js";
 import { PRODUCT_API_V1_BASE } from "./product_v1.js";
+import { PRODUCT_API_RESPONSE_SCHEMA_V1 } from "../product_projection/customer/customer_product_projection_contracts_v1.js";
 import {
   projectIrrigationOutcomeCaseV0,
   type FopReadSourcesV0,
@@ -54,7 +55,10 @@ export function registerFopProductReadV0Routes(
       if (!enforceFieldScopeOrDeny(current, fieldRef, reply, { asNotFound: true })) return;
       if (String(current.tenant_id) !== scope.tenant_id ||
           String(current.project_id) !== scope.project_id ||
-          String(current.group_id) !== scope.group_id) {
+          String(current.group_id) !== scope.group_id ||
+          String(current.actor_id) !== String(auth.actor_id) ||
+          String(current.token_id) !== String(auth.token_id) ||
+          String(current.role) !== String(auth.role)) {
         throw new CustomerProductProjectionReadErrorV1("NOT_FOUND", 404);
       }
       if (!sources) throw new CustomerProductProjectionReadErrorV1("NOT_FOUND", 404);
