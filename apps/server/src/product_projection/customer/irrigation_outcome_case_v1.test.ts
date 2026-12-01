@@ -1,0 +1,113 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { projectIrrigationOutcomeCaseV0, type FopReadSourcesV0 } from "./irrigation_outcome_case_v1.js";
+
+const s = { tenant_id: "tenant-a", project_id: "project-a", group_id: "group-a", field_id: "field-a" };
+const ref = { kind: "CASE" as const, id: "case-a", version: 2, content_hash: "sha256:case-a-v2" };
+const fact = (fact_id: string, type: string, payload: Record<string, unknown>) => ({fact_id, type, payload:{ ...s, ...payload }});
+function base(): FopReadSourcesV0 {
+  return { scope:{...s}, case_record:{scope:{...s},ref:{...ref},current:true,decision:"APPROVE"}, link_candidates:[], facts:[], observations:[],costs:[] };
+}
+function chain(): FopReadSourcesV0 {
+  const a=base();
+  a.link_candidates=[{ scope:{...s},case_ref:{...ref},source_authority_ref:"test-only:exact-anchor",server_verified:true,
+    approval_request_fact_id:"req-fact", approval_decision_fact_id:"dec-fact",operation_plan_fact_id:"plan-fact",
+    operation_plan_id:"plan-a",task_fact_id:"task-fact",receipt_fact_id:"receipt-fact",
+    as_executed_fact_id:"as-fact",acceptance_fact_id:"acceptance-fact" }];
+  a.facts=[
+    fact("req-fact","approval_request_v1",{request_id:"req-a"}),
+    fact("dec-fact","approval_decision_v1",{request_id:"req-a",decision:"APPROVE"}),
+    fact("plan-fact","operation_plan_v1",{approval_request_id:"req-a",approval_decision_fact_id:"dec-fact",operation_plan_id:"plan-a"}),
+    fact("task-fact","ao_act_task_v0",{act_task_id:"task-a",operation_plan_id:"plan-a"}),
+    fact("receipt-fact","ao_act_receipt_v1",{act_task_id:"task-a",source_lane:"SIMULATED_DEV_ONLY",execution_time:{end_at:"2026-12-01T10:00:00Z"}}),
+    fact("as-fact","as_executed_record_v1",{as_executed_id:"as-a",task_id:"task-a",receipt_id:"receipt-fact"}),
+    fact("acceptance-fact","acceptance_result_v1",{as_executed_id:"as-a",verdict:"PASS",source_lane:"SIMULATED_DEV_ONLY"}),
+  ];
+  return a;
+}
+function meter(category:"WATER"|"ENERGY"|"LABOR"|"EQUIPMENT"|"OTHER",amount:number,record=category) {
+  return { scope:{...s},operation_plan_id:"plan-a",category,source_fact_id:"fact-"+record,
+    source_record_id:record,source_type:"METER",source_authority_ref:"test-meter-"+record,evidence_refs:["exact:"+record],
+    amount,currency:"CNY",quantity:amount,zero_proof:amount===0?"VERIFIED" as const:"NONE" as const,
+    period_start:"2026-12-01T00:00:00Z",period_end:"2026-12-02T00:00:00Z" };
+}
+function observation(phase:"PRE"|"POST",value:number){
+  return {scope:{...s},operation_plan_id:"plan-a",phase,source_fact_id:"sensor-"+phase,
+    source_kind:"FIELD_OBSERVATION",source_authority_ref:"test-sensor-"+phase,
+    observed_at:phase==="PRE"?"2026-12-01T09:00:00Z":"2026-12-01T12:00:00Z",
+    depth_top_cm:0,depth_bottom_cm:30,zone_id:"zone-a",unit:"volumetric_fraction",value,
+    quality:"PASS",representative:true,display_authorized:true};
+}
+const at="2026-12-01T14:00:00Z";
+test("L03/L05: approve has no direct native approval or operation by same field guess",()=>{
+ const a=base();a.facts=[fact("plan-fact","operation_plan_v1",{operation_plan_id:"plan-a",field_id:"field-a"})];
+ const p=projectIrrigationOutcomeCaseV0(a,at);
+ assert.equal(p.case_link.status,"UNLINKED");assert.equal(p.operation.task_id,null);assert.equal(p.rights.device_execution,false);
+});
+test("L01/L02: wrong case, crop cycle or stale version never inherits link",()=>{
+ const a=chain();a.link_candidates[0].case_ref={...ref,id:"case-b"};
+ assert.equal(projectIrrigationOutcomeCaseV0(a,at).case_link.status,"UNLINKED");
+ a.link_candidates[0].case_ref={...ref,version:1};
+ assert.equal(projectIrrigationOutcomeCaseV0(a,at).case_link.status,"UNLINKED");
+});
+test("L04: forged, duplicate and cross-tenant fact reference fail closed",()=>{
+ const a=chain();a.facts=a.facts.filter(x=>x.fact_id!=="plan-fact");
+ assert.equal(projectIrrigationOutcomeCaseV0(a,at).case_link.status,"CONFLICT");
+ const b=chain();b.facts.find(x=>x.fact_id==="plan-fact")!.payload.tenant_id="other";
+ assert.throws(()=>projectIrrigationOutcomeCaseV0(b,at),/NOT_FOUND/);
+ const c=chain();c.link_candidates.push({...c.link_candidates[0]});
+ assert.equal(projectIrrigationOutcomeCaseV0(c,at).case_link.status,"CONFLICT");
+});
+test("L06: rejected or deferred is a valid no-action business decision",()=>{
+ for(const decision of ["DEFER","REJECT"] as const){
+  const a=base();a.case_record.decision=decision;
+  const p=projectIrrigationOutcomeCaseV0(a,at);assert.equal(p.business_decision.disposition,"NO_ACTION_BUSINESS_DECISION");
+  assert.equal(p.execution.status,"NOT_STARTED");assert.equal(p.outcome.status,"UNKNOWN");
+ }
+});
+test("O01: simulated 20mm receipt and Acceptance PASS cannot establish agricultural Outcome",()=>{
+ const a=chain();a.facts.find(x=>x.fact_id==="receipt-fact")!.payload.observed_parameters={irrigation_mm:20};
+ const p=projectIrrigationOutcomeCaseV0(a,at);assert.equal(p.case_link.status,"EXACT_VERIFIED");
+ assert.equal(p.acceptance.verdict,"PASS");assert.equal(p.outcome.status,"UNKNOWN");
+ assert.equal(p.outcome.agronomic_causal_effect,"NOT_ESTABLISHED");
+});
+test("O02/O03/O04: forecast and depth mismatch blocked; comparable observations only show change",()=>{
+ const a=chain();a.observations=[observation("PRE",0.23),observation("POST",0.27)];
+ const p=projectIrrigationOutcomeCaseV0(a,at);
+ assert.equal(p.outcome.status,"OBSERVED_CHANGE");assert.equal(p.outcome.agronomic_causal_effect,"NOT_ESTABLISHED");
+ a.observations[0].source_kind="MCFT_FORECAST";
+ assert.equal(projectIrrigationOutcomeCaseV0(a,at).outcome.status,"INSUFFICIENT_MEASUREMENT");
+ a.observations[0].source_kind="FIELD_OBSERVATION";a.observations[1].depth_bottom_cm=100;
+ assert.equal(projectIrrigationOutcomeCaseV0(a,at).outcome.status,"CONFLICTING_EVIDENCE");
+});
+test("O01: future measurement due without post-source is pending, no invented success",()=>{
+ const a=chain();a.measurement_due_at="2026-12-03T00:00:00Z";
+ assert.equal(projectIrrigationOutcomeCaseV0(a,at).outcome.status,"PENDING_MEASUREMENT");
+});
+test("C01/C02/C03/C04: absent is null, manual zero unknown, meter zero verified, missing other buckets stays null",()=>{
+ const a=chain();
+ let p=projectIrrigationOutcomeCaseV0(a,at);
+ assert.equal(p.cost.buckets[0].basis_status,"NO_RECORD");assert.equal(p.cost.total_actual_cost,null);
+ a.costs=[{...meter("WATER",0),source_type:"manual"}];
+ p=projectIrrigationOutcomeCaseV0(a,at);
+ assert.equal(p.cost.buckets[0].basis_status,"UNKNOWN");assert.equal(p.cost.buckets[0].value,null);
+ a.costs=[meter("WATER",0)];p=projectIrrigationOutcomeCaseV0(a,at);
+ assert.equal(p.cost.buckets[0].basis_status,"MEASURED_ZERO");assert.equal(p.cost.buckets[0].value,0);
+ assert.equal(p.cost.total_actual_cost,null);
+ a.costs=[meter("WATER",0),meter("ENERGY",8),meter("LABOR",12),meter("EQUIPMENT",3)];
+ p=projectIrrigationOutcomeCaseV0(a,at);assert.equal(p.cost.basis_status,"COMPLETE");
+ assert.equal(p.cost.total_actual_cost,23);assert.equal(p.cost.budget_variance,null);
+});
+test("C05: mixed currencies and conflicting duplicates cannot total",()=>{
+ const a=chain();a.costs=[meter("WATER",3),{...meter("ENERGY",7),currency:"USD"}];
+ assert.equal(projectIrrigationOutcomeCaseV0(a,at).cost.total_actual_cost,null);
+ a.costs=[meter("WATER",3),{...meter("WATER",5),source_fact_id:"forged"}];
+ const p=projectIrrigationOutcomeCaseV0(a,at);
+ assert.equal(p.cost.buckets[0].basis_status,"CONFLICT");assert.equal(p.cost.total_actual_cost,null);
+});
+test("S01: source authority does not leak cross-field case or measurements",()=>{
+ const a=chain();a.case_record.scope.field_id="foreign";
+ assert.throws(()=>projectIrrigationOutcomeCaseV0(a,at),/NOT_FOUND/);
+ const b=chain();b.costs=[{...meter("WATER",1),scope:{...s,field_id:"other"}}];
+ assert.throws(()=>projectIrrigationOutcomeCaseV0(b,at),/NOT_FOUND/);
+});
