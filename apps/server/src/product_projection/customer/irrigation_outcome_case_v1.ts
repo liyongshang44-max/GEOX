@@ -231,14 +231,18 @@ export function projectIrrigationOutcomeCaseV0(input: FopReadSourcesV0, evaluate
         }
         if (linkStatus === "EXACT_VERIFIED") {
           asExecuted = exact(link.as_executed_fact_id, ["as_executed_record_v1"]);
-          if (link.as_executed_fact_id && (!asExecuted || !receipt ||
-            text(asExecuted.payload.task_id) !== text(task?.payload.act_task_id)))
+          if (link.as_executed_fact_id && (!asExecuted || !receipt || !task ||
+            text(asExecuted.payload.task_id) !== text(task.payload.act_task_id) ||
+            ![receipt.fact_id, text(receipt.payload.receipt_id)].includes(text(asExecuted.payload.receipt_id))))
             linkStatus = "CONFLICT";
         }
         if (linkStatus === "EXACT_VERIFIED") {
           acceptance = exact(link.acceptance_fact_id, ["acceptance_result_v1"]);
-          if (link.acceptance_fact_id && (!acceptance || !asExecuted ||
-            text(acceptance.payload.as_executed_id) !== text(asExecuted.payload.as_executed_id)))
+          if (link.acceptance_fact_id && (!acceptance || !asExecuted || !receipt || !task ||
+            text(acceptance.payload.as_executed_id) !== text(asExecuted.payload.as_executed_id) ||
+            text(acceptance.payload.operation_plan_id) !== link.operation_plan_id ||
+            text(acceptance.payload.task_id ?? acceptance.payload.act_task_id) !== text(task.payload.act_task_id) ||
+            ![receipt.fact_id, text(receipt.payload.receipt_id)].includes(text(acceptance.payload.receipt_id))))
             linkStatus = "CONFLICT";
         }
       }

@@ -21,7 +21,8 @@ function chain(): FopReadSourcesV0 {
     fact("task-fact","ao_act_task_v0",{act_task_id:"task-a",operation_plan_id:"plan-a"}),
     fact("receipt-fact","ao_act_receipt_v1",{act_task_id:"task-a",source_lane:"SIMULATED_DEV_ONLY",execution_time:{end_at:"2026-12-01T10:00:00Z"}}),
     fact("as-fact","as_executed_record_v1",{as_executed_id:"as-a",task_id:"task-a",receipt_id:"receipt-fact"}),
-    fact("acceptance-fact","acceptance_result_v1",{as_executed_id:"as-a",verdict:"PASS",source_lane:"SIMULATED_DEV_ONLY"}),
+    fact("acceptance-fact","acceptance_result_v1",{as_executed_id:"as-a",operation_plan_id:"plan-a",
+      task_id:"task-a",receipt_id:"receipt-fact",verdict:"PASS",source_lane:"SIMULATED_DEV_ONLY"}),
   ];
   return a;
 }
@@ -123,4 +124,12 @@ test("C04: unverified optional OTHER cost prevents an actual-total claim",()=>{
  const a=chain();a.costs=[meter("WATER",1),meter("ENERGY",2),meter("LABOR",3),meter("EQUIPMENT",4),{...meter("OTHER",8),source_type:"manual"}];
  const p=projectIrrigationOutcomeCaseV0(a,at);assert.equal(p.cost.basis_status,"INCOMPLETE");
  assert.equal(p.cost.total_actual_cost,null);assert.equal(p.cost.verified_partial_amount,10);
+});
+test("L04: as-executed and Acceptance must reference the exact same receipt/task/plan",()=>{
+ const a=chain();a.facts.find(x=>x.fact_id==="as-fact")!.payload.receipt_id="unrelated";
+ assert.equal(projectIrrigationOutcomeCaseV0(a,at).case_link.status,"CONFLICT");
+ const b=chain();b.facts.find(x=>x.fact_id==="acceptance-fact")!.payload.task_id="another-task";
+ assert.equal(projectIrrigationOutcomeCaseV0(b,at).case_link.status,"CONFLICT");
+ const c=chain();c.facts.find(x=>x.fact_id==="acceptance-fact")!.payload.operation_plan_id="different-plan";
+ assert.equal(projectIrrigationOutcomeCaseV0(c,at).case_link.status,"CONFLICT");
 });
