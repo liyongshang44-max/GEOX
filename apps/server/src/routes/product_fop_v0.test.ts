@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import Fastify from "fastify";
-import { registerProductV1Routes } from "./product_v1.js";
+import { registerFopProductReadV0Routes } from "./product_fop_v0.js";
 import type { FopReadSourcesV0 } from "../product_projection/customer/irrigation_outcome_case_v1.js";
 
 function tokens() {
@@ -19,7 +19,7 @@ test("FOP GET is unavailable without the independently authorized FDW source; no
  const prior=process.env.GEOX_TOKENS_JSON, priorEnv=process.env.GEOX_RUNTIME_ENV;
  process.env.GEOX_TOKENS_JSON=tokens();process.env.GEOX_RUNTIME_ENV="test";
  try{
-  const app=Fastify();registerProductV1Routes(app,{} as never);
+  const app=Fastify();registerFopProductReadV0Routes(app);
   await app.ready();const path="/api/product/v1/fields/field-a/irrigation-events/case-a";
   assert.equal((await app.inject({method:"GET",url:path})).statusCode,401);
   const r=await app.inject({method:"GET",url:path,headers:{authorization:"Bearer fop-read-token"}});
@@ -35,7 +35,7 @@ test("FOP injected trusted source: exact field, current case, no inferred execut
  process.env.GEOX_TOKENS_JSON=tokens();process.env.GEOX_RUNTIME_ENV="test";
  try{
   let calls=0;
-  const app=Fastify();registerProductV1Routes(app,{} as never,{
+  const app=Fastify();registerFopProductReadV0Routes(app,{
     irrigationEventReader:async()=>{calls++;return sources();},
   });await app.ready();
   const path="/api/product/v1/fields/field-a/irrigation-events/case-a";
@@ -56,7 +56,7 @@ test("FOP injected trusted source: exact field, current case, no inferred execut
 test("FOP does not leak a provider response for the wrong tenant or field",async()=>{
  const old=process.env.GEOX_TOKENS_JSON, oldEnv=process.env.GEOX_RUNTIME_ENV;
  process.env.GEOX_TOKENS_JSON=tokens();process.env.GEOX_RUNTIME_ENV="test";
- try {const app=Fastify();registerProductV1Routes(app,{} as never,{irrigationEventReader:async()=>{
+ try {const app=Fastify();registerFopProductReadV0Routes(app,{irrigationEventReader:async()=>{
   const v=sources();v.scope.tenant_id="other";v.case_record.scope.tenant_id="other";return v;
  }});await app.ready();
  const r=await app.inject({method:"GET",url:"/api/product/v1/fields/field-a/irrigation-events/case-a",headers:{authorization:"Bearer fop-read-token"}});
