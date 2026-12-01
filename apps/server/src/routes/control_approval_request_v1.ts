@@ -1,7 +1,11 @@
 // GEOX/apps/server/src/routes/control_approval_request_v1.ts
 
 import type { FastifyInstance } from "fastify"; // Fastify instance typing.
-import type { Pool } from "pg"; // Postgres pool typing.
+import type { Pool, PoolClient } from "pg";
+import { isDeepStrictEqual } from "node:util";
+import type { AoActAuthContextV0, AoActScopeV0 } from "../auth/ao_act_authz_v0.js";
+import { isScopeAllowedForRoleV1 } from "../domain/auth/roles.js";
+import { prepareP16NativeApprovalIntentV0, readCurrentP16BusinessCaseV0, type P16CaseInputV0, type P16CaseReaderV0 } from "../product_projection/customer/fop_p16_native_approval_intent_v0.js"; // Postgres pool typing.
 import { randomUUID } from "node:crypto"; // Generate UUIDs for request/decision ids.
 import { buildRecommendationApprovalRequestSubmissionV1 } from "../domain/approval/recommendation_approval_request_builder_v1.js";
 import { buildRecommendationApprovalDecisionSubmissionV1 } from "../domain/approval/recommendation_approval_decision_builder_v1.js";
@@ -506,6 +510,7 @@ async function handleApprovalRequest(req: any, reply: any, pool: Pool) {
     const body: any = req.body ?? {};
     const tenant = assertTenantTriple(body);
     if (!requireTenantMatchOr404(auth, tenant, reply)) return reply;
+    if (body.meta?.source === FOP_B1_SOURCE || body.meta?.fop_case_source != null) return reply.status(403).send({ ok:false, error:"FOP_B1_EXPLICIT_SOURCE_REQUIRED" });
     const created = await createApprovalRequestV1(pool, auth, body);
     return reply.send(created);
   } catch (e: any) {
@@ -592,6 +597,7 @@ async function handleApprovalApprove(req: any, reply: any, pool: Pool) {
 
     const proposal = payload.proposal ?? null;
     if (!proposal) return reply.status(500).send({ ok: false, error: "REQUEST_RECORD_INVALID" });
+    if (proposal.meta?.source === FOP_B1_SOURCE || proposal.meta?.fop_case_source != null) return reply.status(403).send({ ok:false, error:"FOP_B1_EXPLICIT_SOURCE_REQUIRED" });
 
     const decision_id = `apd_${randomUUID().replace(/-/g, "")}`;
     const isReject = isRejectDecision(body);
@@ -901,4 +907,134 @@ export function registerDeprecatedApprovalRequestAliases(app: FastifyInstance, p
     (req as any).body = { ...((req as any).body ?? {}), request_id };
     return handleApprovalApprove(req, reply, pool);
   });
+}
+
+
+// FOP-01B: explicitly authorized independent business-case source in the
+// existing Approval / OperationPlan write facade (RES-128, RES-258).
+// No new production registration. H38 and the normal route graph are unchanged.
+const FOP_B1_SOURCE="FOP_P16_BUSINESS_DECISION_TEST_ONLY";
+function assertFopB1IsolatedRuntime(){
+  if(process.env.GITHUB_REPOSITORY!=="liyongshang44-max/GEOX"||
+    process.env.GITHUB_ACTIONS!=="true"||process.env.RUNNER_ENVIRONMENT!=="github-hosted"||
+    process.env.GITHUB_EVENT_NAME!=="pull_request"||process.env.FOP_B1_NATIVE_TEST_ONLY!=="1"||
+    process.env.P6_TEST_ONLY!=="1"||process.env.GEOX_RUNTIME_ENV!=="test"||
+    process.env.NODE_ENV==="production"||process.env.FDW_REAL_MANAGER_TEST_ONLY!=="1"||
+    process.env.FOP_FDW_ISOLATED_READ_ONLY!=="1")throw Error("FOP_B1_ISOLATED_NATIVE_HOST_REQUIRED");
+}
+
+const WRITER="fop_p16_native_control_test_only_v0";
+const need=(v:unknown,code:string)=>{if(!v)throw Error(code);};
+type Input=P16CaseInputV0 & {nativeAuth:AoActAuthContextV0};
+type Row={fact_id:string;source:string;record_json:{type:string;payload:any}};
+function auth(input:Input,cap:AoActScopeV0,roles:string[]) {
+ const a=input.nativeAuth,s=input.scope;
+ need(a.actor_id && a.token_id && roles.includes(a.role) && a.scopes.includes(cap) && isScopeAllowedForRoleV1(a.role,cap) &&
+ a.tenant_id===s.tenant_id && a.project_id===s.project_id && a.group_id===s.group_id && a.allowed_field_ids.includes(s.field_id),"FOP_B1_NATIVE_AUTH_DENIED");
+}
+const scopeMatch=(p:any,s:Input["scope"])=>["tenant_id","project_id","group_id","field_id"].every(k=>p?.[k]===s[k as keyof typeof s]);
+async function tx<T>(pool:Pool,input:Input,fn:(db:PoolClient)=>Promise<T>):Promise<T>{
+ assertFopB1IsolatedRuntime();
+ const db=await pool.connect();
+ try{await db.query("BEGIN");
+ const identity=(await db.query("SELECT current_database() AS db,current_user AS principal")).rows[0];
+ need(identity?.db==="geox_p6_bc_native_test"&&identity?.principal==="geox_runtime_v1","FOP_B1_NATIVE_DATABASE_DENIED");
+ await db.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",[JSON.stringify([WRITER,input.scope.tenant_id,input.scope.project_id,input.scope.group_id,input.scope.field_id,input.expected.id])]);
+ const result=await fn(db);await db.query("COMMIT");return result;
+ }catch(e){await db.query("ROLLBACK");throw e;}finally{db.release();}
+}
+async function insert(db:PoolClient,type:string,payload:any){
+ const id=randomUUID();await db.query("INSERT INTO facts (fact_id, occurred_at, source, record_json) VALUES ($1,NOW(),$2,$3::jsonb)",[id,WRITER,JSON.stringify({type,payload})]);return id;
+}
+async function rows(db:PoolClient,type:string,key:string,value:string,input:Input):Promise<Row[]>{
+ const s=input.scope;const r=await db.query("SELECT fact_id,source,record_json::jsonb AS record_json FROM facts WHERE record_json::jsonb->>'type'=$1 AND record_json::jsonb->'payload'->>$2=$3 AND record_json::jsonb#>>'{payload,tenant_id}'=$4 AND record_json::jsonb#>>'{payload,project_id}'=$5 AND record_json::jsonb#>>'{payload,group_id}'=$6 ORDER BY occurred_at,fact_id",[type,key,value,s.tenant_id,s.project_id,s.group_id]);return r.rows;
+}
+async function binding(db:PoolClient,input:Input,requestId:string){
+ const current=await readCurrentP16BusinessCaseV0(input);
+ const origins=await rows(db,"fop_p16_approval_submission_v0","request_id",requestId,input);
+ need(origins.length===1&&origins[0].source===WRITER,"FOP_B1_NATIVE_SOURCE_NOT_FOUND");
+ const origin=origins[0].record_json.payload;
+ need(scopeMatch(origin,input.scope)&&isDeepStrictEqual(origin.case_source,current.source)&&isDeepStrictEqual(origin.time_window,input.timeWindow),"FOP_B1_APPROVED_PROPOSAL_CHANGED");
+ const requests=await rows(db,"approval_request_v1","request_id",requestId,input);
+ const first=requests.find(r=>r.fact_id===origin.approval_request_fact_id);
+ need(first&&first.source==="api/v1/approvals/request","FOP_B1_REQUEST_FACT_NOT_FOUND");
+ const pending=first!.record_json.payload;
+ need(scopeMatch(pending,input.scope)&&pending.status==="PENDING"&&pending.actor_id===origin.actor_id&&pending.token_id===origin.token_id&&isDeepStrictEqual(pending.proposal,origin.proposal),"FOP_B1_REQUEST_PROVENANCE_MISMATCH");
+ return {current,origin,pending,requests};
+}
+async function requestP16BusinessApprovalV0(pool:Pool,input:Input){
+ auth(input,"approval.request",["admin"]);
+ return tx(pool,input,async db=>{
+ const prepared=await prepareP16NativeApprovalIntentV0(input),body=prepared.approval_request_body;
+ const existing=await rows(db,"fop_p16_approval_submission_v0","case_id",input.expected.id,input);
+ const matches=existing.filter(r=>scopeMatch(r.record_json.payload,input.scope)&&r.record_json.payload.case_version===input.expected.version);
+ need(matches.length<=1,"FOP_B1_DUPLICATE_SOURCE_CONFLICT");
+ if(matches.length){const old=matches[0].record_json.payload;need(matches[0].source===WRITER&&old.actor_id===input.nativeAuth.actor_id&&old.token_id===input.nativeAuth.token_id,"FOP_B1_REQUEST_REPLAY_DENIED");await binding(db,input,old.request_id);return {request_id:old.request_id,fact_id:old.approval_request_fact_id,replayed:true};}
+ const created=await createApprovalRequestV1(db,input.nativeAuth,body);
+ const {issuer,action_type,target,time_window,parameter_schema,parameters,constraints,meta}=body;
+ await insert(db,"fop_p16_approval_submission_v0",{...input.scope,case_id:input.expected.id,case_version:input.expected.version,case_source:meta.fop_case_source,time_window,request_id:created.request_id,approval_request_fact_id:created.fact_id,actor_id:input.nativeAuth.actor_id,token_id:input.nativeAuth.token_id,proposal:{issuer,action_type,target,time_window,parameter_schema,parameters,constraints,meta}});
+ return {...created,replayed:false};
+ });
+}
+async function decideP16BusinessApprovalV0(pool:Pool,input:Input,requestId:string,decision:"APPROVED"|"REJECTED",reason:string){
+ auth(input,"approval.decide",["approver","admin"]);need(["APPROVED","REJECTED"].includes(decision)&&reason.trim(),"FOP_B1_DECISION_INVALID");
+ return tx(pool,input,async db=>{
+ const {origin,pending,requests}=await binding(db,input,requestId),a=input.nativeAuth;
+ need(a.actor_id!==origin.actor_id&&a.token_id!==origin.token_id,"FOP_B1_SELF_APPROVAL_DENIED");
+ const prior=await rows(db,"approval_decision_v1","request_id",requestId,input);
+ if(prior.length){need(prior.length===1&&prior[0].source===WRITER&&prior[0].record_json.payload.actor_id===a.actor_id&&prior[0].record_json.payload.token_id===a.token_id&&prior[0].record_json.payload.decision===decision&&prior[0].record_json.payload.reason===reason&&requests.length===2&&requests.some(r=>r.source===WRITER&&r.record_json.payload.approval_decision_fact_id===prior[0].fact_id),"FOP_B1_DECISION_CONFLICT");return {decision_id:prior[0].record_json.payload.decision_id,decision_fact_id:prior[0].fact_id,replayed:true};}
+ need(requests.length===1,"FOP_B1_REQUEST_NOT_PENDING");
+ const decision_id="apd_"+randomUUID().replace(/-/g,"");
+ const decision_fact_id=await insert(db,"approval_decision_v1",{...input.scope,zone_id:null,source:FOP_B1_SOURCE,decision_id,request_id:requestId,approval_request_id:requestId,approval_request_fact_id:origin.approval_request_fact_id,decision,reason,actor_id:a.actor_id,token_id:a.token_id,case_source:origin.case_source,auto_task_issued:false,operation_plan_created:false,task_created:false,dispatch_created:false,roi_created:false,field_memory_created:false,created_at_ts:Date.now()});
+ await insert(db,"approval_request_v1",{...pending,zone_id:null,status:decision,decision_id,approval_decision_fact_id:decision_fact_id,approval_decision_created:true,operation_plan_created:false,task_created:false,dispatch_created:false,roi_created:false,field_memory_created:false});
+ return {decision_id,decision_fact_id,replayed:false};
+ });
+}
+async function createP16BusinessOperationPlanV0(pool:Pool,input:Input,requestId:string,decisionFactId:string){
+ auth(input,"operation.plan.create",["operator","admin"]);
+ return tx(pool,input,async db=>{
+ const {origin,pending,requests}=await binding(db,input,requestId);
+ const decisions=await rows(db,"approval_decision_v1","request_id",requestId,input);
+ need(decisions.length===1&&decisions[0].fact_id===decisionFactId&&decisions[0].source===WRITER,"FOP_B1_DECISION_FACT_NOT_FOUND");
+ const d=decisions[0].record_json.payload;
+ const transitions=requests.filter(r=>r.source===WRITER&&r.record_json.payload.status==="APPROVED"&&r.record_json.payload.approval_decision_fact_id===decisionFactId);
+ need(requests.length===2&&transitions.length===1&&scopeMatch(d,input.scope)&&d.source===FOP_B1_SOURCE&&d.decision==="APPROVED"&&d.approval_request_fact_id===origin.approval_request_fact_id&&d.actor_id!==origin.actor_id&&d.token_id!==origin.token_id&&d.auto_task_issued===false&&isDeepStrictEqual(d.case_source,origin.case_source)&&scopeMatch(transitions[0].record_json.payload,input.scope)&&isDeepStrictEqual(transitions[0].record_json.payload.proposal,pending.proposal),"FOP_B1_NATIVE_APPROVAL_REQUIRED");
+ const prior=await rows(db,"operation_plan_v1","approval_request_id",requestId,input);
+ if(prior.length){need(prior.length===1&&prior[0].source===WRITER&&prior[0].record_json.payload.approval_decision_fact_id===decisionFactId&&isDeepStrictEqual(prior[0].record_json.payload.business_case_source,origin.case_source),"FOP_B1_PLAN_CONFLICT");return {operation_plan_id:prior[0].record_json.payload.operation_plan_id,operation_plan_fact_id:prior[0].fact_id,replayed:true};}
+ const now=Date.now(),operation_plan_id="opl_"+randomUUID().replace(/-/g,"");
+ const plan={...input.scope,zone_id:null,operation_plan_id,spatial_scope:{field_id:input.scope.field_id,zone_id:null},source:FOP_B1_SOURCE,business_case_source:origin.case_source,recommendation_id:null,recommendation_fact_id:null,approval_request_id:requestId,approval_request_fact_id:origin.approval_request_fact_id,approval_request_transition_fact_id:transitions[0].fact_id,approval_decision:"APPROVE",approval_decision_fact_id:decisionFactId,source_approval_decision_id:d.decision_id,action_type:"IRRIGATE",target:pending.proposal.target,parameters:pending.proposal.parameters,time_window:pending.proposal.time_window,irrigation_method:origin.case_source.selected_alternative.irrigation_method,operator_id:input.nativeAuth.actor_id,token_id:input.nativeAuth.token_id,status:"CREATED",act_task_id:null,receipt_fact_id:null,created_ts:now,updated_ts:now};
+ const operation_plan_fact_id=await insert(db,"operation_plan_v1",plan);
+ await upsertOperationPlanIndexV1(db,{...plan,zone_id:null,spatial_scope_json:plan.spatial_scope,source_fact_id:operation_plan_fact_id});
+ return {operation_plan_id,operation_plan_fact_id,replayed:false};
+ });
+}
+
+
+// Only the isolated server composition can install these handlers. Native auth
+// is resolved by the existing bearer-token scope gate on every HTTP request;
+// the FDW reader is a trusted server port, not a browser-supplied assertion.
+export function createFopP16BusinessControlTestOnlyV0(pool:Pool, readAuthorizedCase:P16CaseReaderV0){
+ assertFopB1IsolatedRuntime();
+ if(typeof readAuthorizedCase!=="function")throw Error("FOP_B1_AUTHORIZED_READER_REQUIRED");
+ function handler(cap:AoActScopeV0, extra:string[], run:(input:Input,body:any)=>Promise<unknown>){
+  return async(req:any,reply:any)=>{
+   try{
+    assertFopB1IsolatedRuntime();
+    const nativeAuth=requireAoActScopeV0(req,reply,cap);if(!nativeAuth)return reply;
+    const b=req.body;
+    need(b&&typeof b==="object"&&!Array.isArray(b),"FOP_B1_INPUT_REQUIRED");
+    const keys=["field_id","case_ref","time_window",...extra];
+    need(Object.keys(b).length===keys.length&&Object.keys(b).every(k=>keys.includes(k)),"FOP_B1_INPUT_FIELDS_DENIED");
+    need(typeof b.field_id==="string"&&b.case_ref&&Object.keys(b.case_ref).sort().join(",")==="content_hash,id,kind,version"&&b.time_window&&Object.keys(b.time_window).sort().join(",")==="end_ts,start_ts","FOP_B1_EXACT_REFERENCE_REQUIRED");
+    const scope={tenant_id:nativeAuth.tenant_id,project_id:nativeAuth.project_id,group_id:nativeAuth.group_id,field_id:b.field_id};
+    const input:Input={scope,expected:b.case_ref,timeWindow:b.time_window,nativeAuth,readAuthorizedCase};
+    return reply.send(await run(input,b));
+   }catch(e:any){return reply.status(403).send({ok:false,error:String(e?.message??"FOP_B1_DENIED")});}
+  };
+ }
+ return {
+  request:handler("approval.request",[],input=>requestP16BusinessApprovalV0(pool,input)),
+  decide:handler("approval.decide",["request_id","decision","reason"],(input,b)=>decideP16BusinessApprovalV0(pool,input,b.request_id,b.decision,b.reason)),
+  plan:handler("operation.plan.create",["request_id","decision_fact_id"],(input,b)=>createP16BusinessOperationPlanV0(pool,input,b.request_id,b.decision_fact_id))
+ };
 }
