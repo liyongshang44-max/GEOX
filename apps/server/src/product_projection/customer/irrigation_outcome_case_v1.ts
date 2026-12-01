@@ -128,6 +128,7 @@ function observedOutcome(
     status: "UNKNOWN", agronomic_causal_effect: "NOT_ESTABLISHED" as const,
     pre_measurement_refs: [] as string[], post_measurement_refs: [] as string[],
     native_water_response_ref: null as string | null,
+    observation_window_contract: "FOP_TEST_ONLY_24H_PRE_30MIN_TO_72H_POST_NOT_SCIENCE_QUALIFIED" as const,
     limitation_reason_codes: [] as string[],
   };
   if (!planId || !receipt || !acceptance)
@@ -163,11 +164,17 @@ function observedOutcome(
     a.depth_top_cm !== b.depth_top_cm || a.depth_bottom_cm !== b.depth_bottom_cm)
     return { ...base, ...refs, status: "CONFLICTING_EVIDENCE", limitation_reason_codes: ["OBSERVATION_SCOPE_DEPTH_UNIT_MISMATCH"] };
   const execution = object(object(receipt.payload).execution_time);
-  const end = iso(execution.end_at) ?? (typeof execution.end_ts === "number" ? execution.end_ts * 1000 : null);
-  const start = iso(a.observed_at), finish = iso(b.observed_at);
-  if (end === null || start === null || finish === null || !(start < end && end < finish) ||
-    finish - end < 30 * 60_000 || finish - end > 72 * 3600_000)
-    return { ...base, ...refs, status: "INSUFFICIENT_MEASUREMENT", limitation_reason_codes: ["OBSERVATION_WINDOW_NOT_VERIFIED"] };
+  const executionStart = iso(execution.start_at) ?? (typeof execution.start_ts === "number" ? execution.start_ts * 1000 : null);
+  const executionEnd = iso(execution.end_at) ?? (typeof execution.end_ts === "number" ? execution.end_ts * 1000 : null);
+  const preAt = iso(a.observed_at), postAt = iso(b.observed_at), evaluated = iso(evaluatedAt);
+  // Bounded TEST_ONLY comparison: a pre-point within 24h BEFORE actual start,
+  // post-point 30min..72h AFTER actual end, and neither point in the future.
+  // This is not a validated crop/soil-specific water-response window.
+  if (executionStart === null || executionEnd === null || preAt === null || postAt === null || evaluated === null ||
+    !(preAt < executionStart && executionStart <= executionEnd && executionEnd < postAt && postAt <= evaluated) ||
+    executionStart - preAt > 24 * 3600_000 ||
+    postAt - executionEnd < 30 * 60_000 || postAt - executionEnd > 72 * 3600_000)
+    return { ...base, ...refs, status: "INSUFFICIENT_MEASUREMENT", limitation_reason_codes: ["TEST_ONLY_OBSERVATION_WINDOW_NOT_VERIFIED"] };
   return { ...base, ...refs, status: a.value === b.value ? "OBSERVED_NO_CHANGE" : "OBSERVED_CHANGE" };
 }
 export function projectIrrigationOutcomeCaseV0(input: FopReadSourcesV0, evaluatedAt: string) {
@@ -269,7 +276,8 @@ export function projectIrrigationOutcomeCaseV0(input: FopReadSourcesV0, evaluate
     science: { mode: "HISTORICAL_RESEARCH_ONLY" as const, current_observed_root_zone: "HOLD" as const },
     operation: { operation_plan_id: planId, task_id: task ? text(task.payload.act_task_id) : null,
       receipt_fact_id: receipt?.fact_id ?? null, as_executed_fact_id: asExecuted?.fact_id ?? null },
-    execution: { status: !plan ? "NOT_STARTED" : !receipt ? "INTENT_ONLY" : asExecuted && text(receipt.payload.source_lane) === "FORMAL_OPERATION" ? "EVIDENCE_VERIFIED" : "REPORTED",
+    // Lack of a verified link cannot prove that no real-world operation occurred.
+    execution: { status: linkStatus !== "EXACT_VERIFIED" ? "UNKNOWN" : !receipt ? "INTENT_ONLY" : asExecuted && text(receipt.payload.source_lane) === "FORMAL_OPERATION" ? "EVIDENCE_VERIFIED" : "REPORTED",
       source_lane: receipt ? text(receipt.payload.source_lane) || "UNKNOWN" : "NONE",
       receipt_ref: receipt?.fact_id ?? null, as_executed_ref: asExecuted?.fact_id ?? null },
     acceptance: { verdict: acceptanceVerdict, source_fact_id: acceptance?.fact_id ?? null,

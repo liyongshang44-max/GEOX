@@ -19,7 +19,7 @@ function chain(): FopReadSourcesV0 {
     fact("dec-fact","approval_decision_v1",{request_id:"req-a",decision:"APPROVE"}),
     fact("plan-fact","operation_plan_v1",{approval_request_id:"req-a",approval_decision_fact_id:"dec-fact",operation_plan_id:"plan-a"}),
     fact("task-fact","ao_act_task_v0",{act_task_id:"task-a",operation_plan_id:"plan-a"}),
-    fact("receipt-fact","ao_act_receipt_v1",{act_task_id:"task-a",source_lane:"SIMULATED_DEV_ONLY",execution_time:{end_at:"2026-12-01T10:00:00Z"}}),
+    fact("receipt-fact","ao_act_receipt_v1",{act_task_id:"task-a",source_lane:"SIMULATED_DEV_ONLY",execution_time:{start_at:"2026-12-01T09:30:00Z",end_at:"2026-12-01T10:00:00Z"}}),
     fact("as-fact","as_executed_record_v1",{as_executed_id:"as-a",task_id:"task-a",receipt_id:"receipt-fact"}),
     fact("acceptance-fact","acceptance_result_v1",{as_executed_id:"as-a",operation_plan_id:"plan-a",
       task_id:"task-a",receipt_id:"receipt-fact",verdict:"PASS",source_lane:"SIMULATED_DEV_ONLY"}),
@@ -63,7 +63,7 @@ test("L06: rejected or deferred is a valid no-action business decision",()=>{
  for(const decision of ["DEFER","REJECT"] as const){
   const a=base();a.case_record.decision=decision;
   const p=projectIrrigationOutcomeCaseV0(a,at);assert.equal(p.business_decision.disposition,"NO_ACTION_BUSINESS_DECISION");
-  assert.equal(p.execution.status,"NOT_STARTED");assert.equal(p.outcome.status,"UNKNOWN");
+  assert.equal(p.execution.status,"UNKNOWN");assert.equal(p.outcome.status,"UNKNOWN");
  }
 });
 test("O01: simulated 20mm receipt and Acceptance PASS cannot establish agricultural Outcome",()=>{
@@ -132,4 +132,28 @@ test("L04: as-executed and Acceptance must reference the exact same receipt/task
  assert.equal(projectIrrigationOutcomeCaseV0(b,at).case_link.status,"CONFLICT");
  const c=chain();c.facts.find(x=>x.fact_id==="acceptance-fact")!.payload.operation_plan_id="different-plan";
  assert.equal(projectIrrigationOutcomeCaseV0(c,at).case_link.status,"CONFLICT");
+});
+test("O05: pre must precede actual work start; future and stale observations cannot infer Outcome",()=>{
+ const a=chain();a.facts.find(x=>x.fact_id==="receipt-fact")!.payload.source_lane="FORMAL_OPERATION";
+ a.facts.find(x=>x.fact_id==="acceptance-fact")!.payload.source_lane="FORMAL_OPERATION";
+ a.observations=[observation("PRE",0.20),observation("POST",0.25)];
+ assert.equal(projectIrrigationOutcomeCaseV0(a,at).outcome.status,"OBSERVED_CHANGE");
+ a.observations[0].observed_at="2026-12-01T09:40:00Z";
+ assert.equal(projectIrrigationOutcomeCaseV0(a,at).outcome.status,"INSUFFICIENT_MEASUREMENT");
+ a.observations[0].observed_at="2026-11-28T00:00:00Z";
+ assert.equal(projectIrrigationOutcomeCaseV0(a,at).outcome.status,"INSUFFICIENT_MEASUREMENT");
+ a.observations[0].observed_at="2026-12-01T09:00:00Z";
+ a.observations[1].observed_at="2026-12-02T12:00:00Z";
+ assert.equal(projectIrrigationOutcomeCaseV0(a,at).outcome.status,"INSUFFICIENT_MEASUREMENT");
+ a.observations[1].observed_at="2026-12-01T12:00:00Z";
+ delete a.facts.find(x=>x.fact_id==="receipt-fact")!.payload.execution_time;
+ assert.equal(projectIrrigationOutcomeCaseV0(a,at).outcome.status,"INSUFFICIENT_MEASUREMENT");
+ assert.equal(projectIrrigationOutcomeCaseV0(a,at).outcome.observation_window_contract,"FOP_TEST_ONLY_24H_PRE_30MIN_TO_72H_POST_NOT_SCIENCE_QUALIFIED");
+});
+test("L01: no verified native link remains UNKNOWN even with local FDW no-action decision",()=>{
+ for(const decision of ["DEFER","REJECT","APPROVE"] as const){
+  const a=base();a.case_record.decision=decision;
+  const p=projectIrrigationOutcomeCaseV0(a,at);
+  assert.equal(p.case_link.status,"UNLINKED");assert.equal(p.execution.status,"UNKNOWN");
+ }
 });
