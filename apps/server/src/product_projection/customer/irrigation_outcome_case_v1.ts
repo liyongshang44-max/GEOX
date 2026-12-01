@@ -105,7 +105,9 @@ function monetaryBuckets(sources: FopCostSourceV0[], scope: FopScopeV0, planId: 
   const periodCurrencies = new Set(active.map(row => row.currency + ":" + row.period_key));
   const conflict = buckets.some(row => row.basis_status === "CONFLICT") || periodCurrencies.size > 1;
   const complete = !conflict && required.every(row =>
-    row.basis_status === "MEASURED_ZERO" || row.basis_status === "RECORDED_ACTUAL");
+    row.basis_status === "MEASURED_ZERO" || row.basis_status === "RECORDED_ACTUAL") &&
+    buckets.every(row => row.basis_status === "NO_RECORD" ||
+      row.basis_status === "MEASURED_ZERO" || row.basis_status === "RECORDED_ACTUAL");
   const allVerified = buckets.filter(row => row.basis_status === "MEASURED_ZERO" || row.basis_status === "RECORDED_ACTUAL");
   const verifiedPartial = allVerified.length ? allVerified.reduce((n, row) => n + (row.value ?? 0), 0) : null;
   return {
@@ -152,6 +154,8 @@ function observedOutcome(
     row.quality === "PASS" && row.representative === true && Number.isFinite(row.value) &&
     Number.isFinite(row.depth_top_cm) && Number.isFinite(row.depth_bottom_cm) &&
     row.depth_top_cm >= 0 && row.depth_bottom_cm > row.depth_top_cm && iso(row.observed_at) !== null;
+  if (a.source_kind !== "FIELD_OBSERVATION" || b.source_kind !== "FIELD_OBSERVATION")
+    return { ...base, ...refs, status: "UNKNOWN", limitation_reason_codes: ["RESEARCH_OR_FORECAST_NOT_FIELD_OBSERVATION"] };
   if (!valid(a) || !valid(b) || a.source_fact_id === b.source_fact_id)
     return { ...base, ...refs, status: "INSUFFICIENT_MEASUREMENT",
       limitation_reason_codes: ["OBSERVATION_SOURCE_QUALITY_OR_REPRESENTATIVENESS_UNVERIFIED"] };

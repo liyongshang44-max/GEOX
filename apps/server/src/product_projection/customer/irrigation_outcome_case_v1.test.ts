@@ -78,7 +78,7 @@ test("O02/O03/O04: forecast and depth mismatch blocked; comparable observations 
  const p=projectIrrigationOutcomeCaseV0(a,at);
  assert.equal(p.outcome.status,"OBSERVED_CHANGE");assert.equal(p.outcome.agronomic_causal_effect,"NOT_ESTABLISHED");
  a.observations[0].source_kind="MCFT_FORECAST";
- assert.equal(projectIrrigationOutcomeCaseV0(a,at).outcome.status,"INSUFFICIENT_MEASUREMENT");
+ assert.equal(projectIrrigationOutcomeCaseV0(a,at).outcome.status,"UNKNOWN");
  a.observations[0].source_kind="FIELD_OBSERVATION";a.observations[1].depth_bottom_cm=100;
  assert.equal(projectIrrigationOutcomeCaseV0(a,at).outcome.status,"CONFLICTING_EVIDENCE");
 });
@@ -118,4 +118,9 @@ test("O02: simulated chain with even qualified-looking measurements remains UNKN
  const a=chain();a.observations=[observation("PRE",0.2),observation("POST",0.4)];
  const p=projectIrrigationOutcomeCaseV0(a,at);assert.equal(p.outcome.status,"UNKNOWN");
  assert.equal(p.execution.status,"REPORTED");
+});
+test("C04: unverified optional OTHER cost prevents an actual-total claim",()=>{
+ const a=chain();a.costs=[meter("WATER",1),meter("ENERGY",2),meter("LABOR",3),meter("EQUIPMENT",4),{...meter("OTHER",8),source_type:"manual"}];
+ const p=projectIrrigationOutcomeCaseV0(a,at);assert.equal(p.cost.basis_status,"INCOMPLETE");
+ assert.equal(p.cost.total_actual_cost,null);assert.equal(p.cost.verified_partial_amount,10);
 });
