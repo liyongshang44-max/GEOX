@@ -99,3 +99,12 @@ test('T14 route admits only manager GET with no caller scope',()=>{
  assert.equal(managerRoute('POST','/api/v1/manager/fields/field_geox_e2e01_001/customer-native-twin'),false);
  assert.equal(managerRoute('GET','/api/v1/manager/fields/field_geox_e2e01_001/customer-native-twin?season_id=caller'),false);
 });
+
+
+test('M10 exact-field scenario calculation POST only; no query, alternate field or action route',()=>{
+ const p='/api/v1/manager/fields/'+field+'/customer-native-twin/scenarios';
+ assert(managerRoute('POST',p));
+ for(const m of ['GET','PUT','PATCH','DELETE','HEAD','OPTIONS'])assert(!managerRoute(m,p));
+ for(const x of [p+'/extra',p+'?tenant_id=x',p+'%2f',p.replace(field,'foreign'),p.replace(field,'..'),p.replace('/scenarios','/execute'),'/api/v1/ao-act/tasks'])assert(!managerRoute('POST',x));
+ assert(managerRoute('GET',p.replace('/scenarios','')));assert(!managerRoute('POST',p.replace('/scenarios','')));
+});
