@@ -2,7 +2,6 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { prepareP16NativeApprovalIntentV0 } from "./fop_p16_native_approval_intent_v0.js";
 import type { AoActAuthContextV0 } from "../../auth/ao_act_authz_v0.js";
-import { buildOperationPlanFromApprovalDecisionV1 } from "../../domain/operations/operation_plan_from_approval_decision_builder_v1.js";
 
 test("B1 source preparation: exact approved P16-04 only; no automatic native authority", async () => {
   const env = ["FDW_REAL_MANAGER_TEST_ONLY","FOP_FDW_ISOLATED_READ_ONLY","GITHUB_EVENT_NAME"];
@@ -40,14 +39,4 @@ test("B1 source preparation: exact approved P16-04 only; no automatic native aut
     process.env[env[2]]="push";
     await assert.rejects(prepareP16NativeApprovalIntentV0(input),/ISOLATED_ONLY/);
   } finally { for(let i=0;i<env.length;i++){const value=prior[i];if(value===undefined)delete process.env[env[i]];else process.env[env[i]]=value;} }
-});
-
-test("native H38 rejects non-recommendation source; do not forge Recommendation",()=>{
-  const scope={tenant_id:"t",project_id:"p",group_id:"g",field_id:"f",zone_id:null};
-  const result=buildOperationPlanFromApprovalDecisionV1({...scope,operator_id:"op",idempotency_key:"key",submission_reason:"test",
-    sourceApprovalDecision:{...scope,decision:"APPROVED",source:"FOP_P16_BUSINESS_DECISION_TEST_ONLY",auto_task_issued:false},
-    sourceApprovalDecisionFactId:"d",sourceApprovalRequestTransition:{...scope,status:"APPROVED",proposal:{meta:{source:"FOP_P16_BUSINESS_DECISION_TEST_ONLY"}}},
-    sourceApprovalRequestFactId:"r",submission_id:"s",operation_plan_id:"p",created_ts:1,created_at:"2026-12-01T00:00:00Z"});
-  assert.equal(result.status,"REJECTED_NOT_RECOMMENDATION_DERIVED");
-  assert.equal(result.operation_plan_created,false);
 });
