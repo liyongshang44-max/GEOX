@@ -54,6 +54,7 @@ try{
  const before=await nativeDigest();assert.deepEqual(await cnt(),{fields:0,facts:0,revisions:0,confirmations:0});
 
  let nativeCalls=0,planEnabled=false;
+ let pauseNextNative:Promise<void>|null=null;
  const target={organization_id:'fixture-adr-org',tenant_id:'fixture-adr-tenant',field_id:'fixture-adr-field'};
  const deployment=authorityRef('Deployment','fixture-deployment'),release=authorityRef('KnowledgeRelease','fixture-release'),profile=authorityRef('RuntimeProfile','fixture-profile'),candidate=authorityRef('QualifiedKnowledge','fixture-knowledge');
  let problemRef:AdrRefV1|null=null;
@@ -69,7 +70,8 @@ try{
    nativeCalls++;const b=JSON.parse(String(init?.body)),res=b.resource,path=new URL(String(url)).pathname;
    const attempt=b.logical_id.split(':')[0];
    const journal=(await admin.query("SELECT result FROM geox_manager_v1.field_native_assessment_p3p_v1 WHERE tenant_id=$1 AND left(analysis_id,$2)=$3 ORDER BY analysis_id",[t,attempt.length+1,attempt+':'])).rows;
-   assert.equal(journal[0].result.event,'STARTED');assert.equal(journal.at(-1)?.result.event,'WRITE_INTENT');assert.equal(journal.at(-1)?.result.details.request.logical_id,b.logical_id);assert.equal(journal.length%2,0); // current intent committed before native call.
+   assert.equal(journal[0].result.event,'STARTED');const bounded=journal[0].result.details.execution_mode==='BOUNDED_ASYNC';const intent=journal.at(bounded?-2:-1)?.result;assert.equal(intent.event,'WRITE_INTENT');assert.equal(intent.details.request.logical_id,b.logical_id);if(bounded){const prepared=journal.at(-1)?.result;assert.equal(prepared.event,'WRITE_PREPARED');assert.equal(prepared.details.prepared.wire_body,String(init?.body));}else assert.equal(journal.length%2,0); // current intent and bounded wire binding committed before native call.
+   const pause=pauseNextNative;pauseNextNative=null;if(pause)await pause;
    let kind:string;
    if(path==='/v1/decision-problems'){kind='DecisionProblem';problemRef=authorityRef(kind,b.logical_id);}
    else if(path==='/v1/context-data')kind='ContextDatum';
@@ -270,14 +272,57 @@ try{
 
 
 
+ // Bounded async uses the real HTTP route and PostgreSQL journal, not an in-memory reservation.
+ authorityConfig.adrNativeReview!.boundedAsyncMaxExecutionMs=120000;
+ const asyncBody={execution_mode:'BOUNDED_ASYNC',max_execution_ms:120000};
+ const waitFor=async(path:string,pending:string)=>{
+  for(let i=0;i<200;i++){const r=await req('GET',path);assert.equal(r.statusCode,200,r.body);if(r.json().status!==pending)return r.json();await new Promise(r=>setTimeout(r,25));}
+  throw Error('async review did not reach terminal state');
+ };
+ for(const revoke of [false,true]){
+  const review_id=revoke?'review-async-revoked':'review-async-complete';
+  const path=reviewPath+'/'+review_id+'/native-assessment';
+  const created=await req('POST',reviewPath,{...intent,review_id});assert.equal(created.statusCode,200,created.body);
+  const offer=await req('GET',path);assert.equal(offer.statusCode,200,offer.body);assert.equal(offer.json().status,'NOT_REQUESTED');assert.equal(offer.json().bounded_async_max_execution_ms,120000);
+  const beforeCalls=nativeCalls;
+  let release!:()=>void;pauseNextNative=new Promise<void>(r=>{release=r;});
+  try{
+   const responses=await Promise.all([req('POST',path,asyncBody),req('POST',path,asyncBody)]);
+   assert.ok(responses.some(r=>r.statusCode===202));
+   for(const r of responses){assert.ok([200,202].includes(r.statusCode),r.body);assert.equal(r.json().status,'NATIVE_EXECUTION_ACCEPTED');assert.equal(r.json().attempt_id,responses[0].json().attempt_id);}
+   for(let i=0;i<200&&nativeCalls===beforeCalls;i++)await new Promise(r=>setTimeout(r,25));
+   assert.equal(nativeCalls,beforeCalls+1);
+   const pending=await req('GET',path);assert.equal(pending.statusCode,200,pending.body);assert.equal(pending.json().status,'NATIVE_EXECUTION_ACCEPTED');assert.deepEqual(pending.json().assessment_refs,[]);assert.equal(pending.json().bounded_async_max_execution_ms,undefined);
+   const saved=await admin.query("SELECT result FROM geox_manager_v1.field_native_assessment_p3p_v1 WHERE tenant_id=$1 AND review_id=$2 ORDER BY analysis_id",[t,review_id]);
+   assert.equal(saved.rowCount,3);assert.equal(saved.rows[0].result.details.execution_mode,'BOUNDED_ASYNC');assert.equal(saved.rows[1].result.event,'WRITE_INTENT');assert.equal(saved.rows[2].result.event,'WRITE_PREPARED');
+   assert.equal(saved.rows[0].result.details.execution_owner_id,saved.rows[1].result.details.execution_owner_id);
+   assert.ok(!JSON.stringify(saved.rows).includes('fixture-native'));
+   const duplicate=await req('POST',path,asyncBody);assert.equal(duplicate.statusCode,200,duplicate.body);assert.equal(duplicate.json().attempt_id,pending.json().attempt_id);
+   assert.equal(nativeCalls,beforeCalls+1);
+   if(revoke)grants.delete('REQUEST_CROP_REVIEW');
+  }finally{release();}
+  const terminal=await waitFor(path,'NATIVE_EXECUTION_ACCEPTED');
+  assert.equal(terminal.status,revoke?'OUTCOME_RECONCILIATION_REQUIRED':'NATIVE_ASSESSMENTS_RECORDED');assert.equal(terminal.action_authority,false);
+  assert.equal(terminal.receipts.length,revoke?1:5);assert.equal(terminal.assessment_refs.length,revoke?0:1);
+  assert.equal(nativeCalls,beforeCalls+(revoke?1:5));
+  const after=await admin.query("SELECT result FROM geox_manager_v1.field_native_assessment_p3p_v1 WHERE tenant_id=$1 AND review_id=$2 ORDER BY analysis_id",[t,review_id]);
+  assert.equal(after.rows.at(-1)?.result.event,'FINISHED');
+  const owner=after.rows[0].result.details.execution_owner_id;
+  assert.ok(after.rows.every(row=>row.result.details.execution_owner_id===owner));
+  assert.ok(!JSON.stringify(after.rows).includes('fixture-only-adr-secret'));
+  grants.add('REQUEST_CROP_REVIEW');
+  assert.deepEqual((await req('POST',path,asyncBody)).json(),terminal);
+  assert.equal(nativeCalls,beforeCalls+(revoke?1:5));
+ }
+ proof('T13_ASYNC_POSTGRES_202_UNIQUE_CLAIM_INFLIGHT_RECEIPT_REVOCATION_NO_DUPLICATE_TEST_ONLY');
  const later=await req('PUT',base+'/'+f,{polygon_geojson:{type:'Polygon',coordinates:[[[0,0],[3,0],[3,3],[0,3],[0,0]]]},expected_updated_ts_ms:updated.json().updated_ts_ms});assert.equal(later.statusCode,200,later.body);
  const stale=await req('GET',soil);assert.equal(stale.statusCode,200,stale.body);assert.equal(stale.json().documents[0].current_context_eligible,false);
  assert.equal((await req('POST',soil+'/doc/confirm',confirm)).statusCode,409);
  assert.equal((await req('POST',reviewPath,{...intent,review_id:'new-after-boundary-change'})).statusCode,409);
  const oldReview=await req('GET',reviewPath+'/review-1');assert.equal(oldReview.statusCode,200,oldReview.body);assert.deepEqual(oldReview.json().basis,saved.basis);
- assert.equal(await reviewCount(),6);
+ assert.equal(await reviewCount(),8);
  proof('P3_CHANGED_BOUNDARY_REJECTS_NEW_BASIS_PRESERVES_HISTORY');
- const oldNative=await req('GET',nativePath);assert.equal(oldNative.statusCode,200,oldNative.body);assert.deepEqual(oldNative.json(),executed.json());assert.equal(nativeCalls,19);
+ const oldNative=await req('GET',nativePath);assert.equal(oldNative.statusCode,200,oldNative.body);assert.deepEqual(oldNative.json(),executed.json());assert.equal(nativeCalls,25);
  const historicalFollow=await req('GET',followPath);assert.equal(historicalFollow.json().followups.length,2);assert.deepEqual(historicalFollow.json().followups.find((v:any)=>v.followup_id==='follow-1'),followRead.json().followups[0]);
  active=false;assert.equal((await req('GET',soil)).statusCode,403);assert.equal((await req('GET',followPath)).statusCode,403);
  assert.deepEqual(await cnt(),{fields:1,facts:9,revisions:3,confirmations:3});

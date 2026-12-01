@@ -33,7 +33,7 @@ function Workspace({language,transport}:Props){
  React.useEffect(()=>{alive.current=true;return()=>{alive.current=false;};},[]);
  const status=(s:string):string=>{
   const labels:Record<string,[string,string]>={
-   HISTORICAL:['历史版本','Historical revision'],BOUNDARY_CHANGED_REVIEW_REQUIRED:['边界已变更，需重新核对','Boundary changed; review required'],MANAGER_CONFIRMED_ASSERTION:['经理已确认资料（非科学认证）','Manager-confirmed assertion (not scientific qualification)'],PENDING_CONFIRMATION:['待确认','Awaiting confirmation'],PENDING_NATIVE_ASSESSMENT:['问题已保存，待评价','Question saved; awaiting assessment'],NOT_REQUESTED:['未申请评价','Assessment not requested'],NATIVE_PER_CROP_EVALUATIONS_RECORDED:['双作物原生评价已记录（不代表种植推荐）','Per-crop native evaluations recorded (not a planting recommendation)'],NATIVE_ASSESSMENTS_RECORDED:['已记录原生评价引用，尚未获内容展示资格','Native assessment references recorded; content display not authorized'],NO_RETRIEVED_KNOWLEDGE:['未检索到匹配候选知识','No knowledge candidates retrieved'],NATIVE_RETRIEVAL_RECORDED_CONTEXT_REQUIRED:['已取得原生知识检索回执，缺少土壤上下文，未执行科学适用性评价','Native retrieval recorded; soil context missing; applicability not assessed'],HOLD_RETRIEVAL_CANDIDATE_LIMIT:['知识候选超出本次处理上限','Candidate limit exceeded'],OUTCOME_RECONCILIATION_REQUIRED:['结果需核对，禁止重复提交','Outcome requires reconciliation; do not resubmit'],HOLD_BEFORE_INVOCATION:['评价未启动','Assessment not invoked'],SUCCESSOR_CONTEXT_LINKED:['补充资料已关联','Supplemental evidence linked']
+   HISTORICAL:['历史版本','Historical revision'],BOUNDARY_CHANGED_REVIEW_REQUIRED:['边界已变更，需重新核对','Boundary changed; review required'],MANAGER_CONFIRMED_ASSERTION:['经理已确认资料（非科学认证）','Manager-confirmed assertion (not scientific qualification)'],PENDING_CONFIRMATION:['待确认','Awaiting confirmation'],PENDING_NATIVE_ASSESSMENT:['问题已保存，待评价','Question saved; awaiting assessment'],NOT_REQUESTED:['未申请评价','Assessment not requested'],NATIVE_EXECUTION_ACCEPTED:['已受理，原生评价处理中','Accepted; native assessment in progress'],NATIVE_PER_CROP_EVALUATIONS_RECORDED:['双作物原生评价已记录（不代表种植推荐）','Per-crop native evaluations recorded (not a planting recommendation)'],NATIVE_ASSESSMENTS_RECORDED:['已记录原生评价引用，尚未获内容展示资格','Native assessment references recorded; content display not authorized'],NO_RETRIEVED_KNOWLEDGE:['未检索到匹配候选知识','No knowledge candidates retrieved'],NATIVE_RETRIEVAL_RECORDED_CONTEXT_REQUIRED:['已取得原生知识检索回执，缺少土壤上下文，未执行科学适用性评价','Native retrieval recorded; soil context missing; applicability not assessed'],HOLD_RETRIEVAL_CANDIDATE_LIMIT:['知识候选超出本次处理上限','Candidate limit exceeded'],OUTCOME_RECONCILIATION_REQUIRED:['结果需核对，禁止重复提交','Outcome requires reconciliation; do not resubmit'],HOLD_BEFORE_INVOCATION:['评价未启动','Assessment not invoked'],SUCCESSOR_CONTEXT_LINKED:['补充资料已关联','Supplemental evidence linked']
   };const pair=labels[s];return pair?tr(pair[0],pair[1]):tr('状态待核对','Status requires verification');
  };
  const scientificLabel=(s:string)=>{
@@ -53,6 +53,29 @@ function Workspace({language,transport}:Props){
  const loadDocs=async(id:string)=>{const d=await api.documents(id);if(!alive.current)return;setDocs(d.documents);setSelected([]);};
  const loadReviews=async(id:string)=>{const r=await api.reviews(id);if(!alive.current)return;setReviews(r.reviews);setMore(r.more_history_available);};
  const loadAssessment=async(id:string,r:string)=>{const a=await api.assessment(id,r);if(alive.current)setAssessment(a);};
+ // Poll only the selected attempt. Never retry POST on an uncertain outcome.
+ React.useEffect(()=>{
+  if(!field||!review||assessment?.status!=='NATIVE_EXECUTION_ACCEPTED')return;
+  const attempt=assessment.attempt_id;let cancelled=false,timer:ReturnType<typeof setTimeout>;
+  const poll=async()=>{
+   if(cancelled||!alive.current)return;
+   if(locked.current){timer=setTimeout(poll,1000);return;}
+   try{
+    const next=await api.assessment(field,review);
+    if(cancelled||!alive.current)return;
+    if(next.attempt_id!==attempt)throw Error('ADR_ASSESSMENT_ATTEMPT_CHANGED');
+    setAssessment(next);
+    if(next.status==='NATIVE_EXECUTION_ACCEPTED')timer=setTimeout(poll,1000);
+   }catch(e){
+    if(cancelled||!alive.current)return;
+    setAssessment(null);setScientific(null);setEvidence(null);
+    setError(language==='zh'?'无法读取评价进度，请重新读取服务端记录，勿重复提交。':'Assessment status unavailable. Read server records before any resubmission.');
+    setDetail(e instanceof ManagerApiError?e.code:e instanceof Error?e.message:'UNKNOWN');
+   }
+  };
+  timer=setTimeout(poll,1000);
+  return()=>{cancelled=true;clearTimeout(timer);};
+ },[api,field,review,assessment?.status,assessment?.attempt_id,language]);
  const eligible=docs.filter(d=>d.current_context_eligible);
  const key=(d:SoilDoc)=>d.document_id+':'+d.revision;
  const current=docs.find(d=>d.document_id===docId&&d.latest_revision);
@@ -95,7 +118,8 @@ function Workspace({language,transport}:Props){
    {reviews.map(r=><article key={r.review_id}><h3>{r.review_id}</h3><p>{r.intent.target_start_date} – {r.intent.target_end_date} · {status(r.status)}</p>{button('查看评价进度','Read assessment status',async()=>{setReview(r.review_id);setClimate(null);setAssessment(null);setScientific(null);setEvidence(null);setFollowups([]);await loadAssessment(field,r.review_id);})}</article>)}
    {review&&<article><h3>{tr('当前问题','Current question')}: {review}</h3>
     {assessment&&<><p>{status(assessment.status)}</p><p>{tr('原生评价引用数','Native assessment reference count')}: {assessment.assessment_refs.length}</p>{assessment.retrieval&&<p>{tr('知识候选数（非科学适用性结论）','Knowledge candidates (not a scientific applicability result)')}: {assessment.retrieval.candidate_count}</p>}<details><summary>{tr('原生引用及诊断','Native references and diagnostics')}</summary>{assessment.error_code&&<code>{assessment.error_code}</code>}<ul>{assessment.receipts.map(r=><li key={r.ref.logical_id}>{r.operation} · {r.ref.logical_id} · {r.ref.version} · {r.ref.semantic_hash}</li>)}{assessment.assessment_refs.map(ref=><li key={ref.semantic_hash}>{ref.logical_id} · {ref.version} · {ref.semantic_hash}</li>)}</ul></details></>}
-    {button('申请原生科学评价','Request native scientific assessment',async()=>{setAssessment(null);setScientific(null);setEvidence(null);const a=await api.assess(field,review);if(alive.current)setAssessment(a);},!assessment||assessment.status!=='NOT_REQUESTED')}
+    {assessment?.status==='NOT_REQUESTED'&&assessment.bounded_async_max_execution_ms!==undefined&&<p>{tr('提交后允许在当前身份和田块权限持续有效时后台评价，最长授权本次执行','Submitting authorizes this evaluation while identity and land grants remain valid, for up to')} {assessment.bounded_async_max_execution_ms/1000} {tr('秒。关闭页面不代表撤销授权；权限失效后停止新操作。','seconds. Closing the page does not revoke authorization; new operations stop when authority is invalid.')}</p>}
+    {button('申请原生科学评价','Request native scientific assessment',async()=>{const max=assessment?.bounded_async_max_execution_ms;setAssessment(null);setScientific(null);setEvidence(null);const a=await api.assess(field,review,max);if(alive.current)setAssessment(a);},!assessment||assessment.status!=='NOT_REQUESTED')}
     {button('查看历史农业气候','Read historical agricultural climate',async()=>{setClimate(null);const x=await api.climateContext(field,review);if(alive.current)setClimate(x);})}
     {climate&&<ClimateContextPanelV1 language={language} context={climate}/>}
     {button('查看农业知识证据','Read agricultural knowledge evidence',async()=>{setEvidence(null);const x=await api.knowledgeEvidence(field,review);if(alive.current)setEvidence(x);})}
@@ -106,9 +130,11 @@ function Workspace({language,transport}:Props){
      {scientific.display_status==='DISPLAY_PERMISSION_NOT_ESTABLISHED'?<p>{tr('评价内容尚未获展示授权。','Assessment content display is not authorized.')}</p>:scientific.display_status==='NO_COMPLETED_ASSESSMENTS'?<p>{status(scientific.status)}</p>:scientific.display_status==='AUTHORIZED_RECORDED_RESULT'?scientific.assessments.map(a=><article key={a.assessment_ref.semantic_hash}>
       {a.crop_code&&<h4>{a.crop_code==='CORN'?tr('玉米','Maize'):tr('大豆','Soybean')}</h4>}{a.knowledge_ref&&<p>{tr('知识引用','Knowledge reference')}: {a.knowledge_ref.logical_id} · {a.knowledge_ref.version}</p>}<h4>{tr('科学适用性','Scientific applicability')}: {scientificLabel(a.transport_status)}</h4>
       <p>{tr('科学使用状态','Scientific use')}: {scientificLabel(a.scientific_use_status)} · {tr('运行用途','Runtime use')}: {scientificLabel(a.runtime_use)} · {tr('问题相关性','Relevance')}: {scientificLabel(a.decision_relevance)}</p>
-      <h5>{tr('条件匹配','Condition matching')}</h5><ul>{a.conditions.map((c,i)=><li key={c.semantic_id+':'+i}>{c.semantic_id}: {scientificLabel(c.status)}</li>)}</ul>
+      <h5>{tr('条件匹配','Condition matching')}</h5><ul>{a.conditions.map((c,i)=><li key={c.semantic_id+':'+i}>{c.semantic_id}: {scientificLabel(c.status)}{c.status==='MISMATCH'&&(c.semantic_id==='crop.code'?<> · {tr('跨作物知识不匹配（不代表田块种植条件不合格）','Cross-crop knowledge mismatch (not a finding of unsuitable field conditions)')}</>:<> · {tr('科学条件不匹配（见原生条件标识）','Scientific condition mismatch (see native condition identifier)')}</>)}</li>)}</ul>
+      {a.scientific_use_status==='PROHIBITED'&&<p>{tr('科学用途禁止（原生科学使用状态）','Scientific use prohibited (native scientific use status)')}</p>}
       <h5>{tr('缺失上下文','Missing context')}</h5>{a.missing_context_semantic_ids.length?<ul>{a.missing_context_semantic_ids.map(s=><li key={s}>{s}</li>)}</ul>:<p>{tr('此记录未列出缺失语义；不代表全部农业证据已齐备。','No missing semantics listed in this record; not proof that all agronomic evidence is complete.')}</p>}
-      <details><summary>{tr('校准要求、未支持条件与证据引用','Calibration, unsupported constraints and evidence refs')}</summary><p>{a.required_calibration_codes.join(', ')}</p><p>{a.unsupported_constraint_codes.join(', ')}</p><code>{a.assessment_ref.logical_id} · {a.assessment_ref.semantic_hash}</code></details>
+      <h5>{tr('当地校准要求（原生代码）','Local calibration requirements (native codes)')}</h5>{a.required_calibration_codes.length?<ul>{a.required_calibration_codes.map(c=><li key={c}>{c}</li>)}</ul>:<p>{tr('此记录未列出校准代码。','No calibration codes listed in this record.')}</p>}
+      <details><summary>{tr('未支持条件与证据引用','Unsupported constraints and evidence refs')}</summary><p>{a.unsupported_constraint_codes.join(', ')}</p><code>{a.assessment_ref.logical_id} · {a.assessment_ref.semantic_hash}</code></details>
      </article>):<p>{tr('结果状态待核对。','Result status requires verification.')}</p>}
     </section>}
     {button('查看补充资料历史','Read follow-up history',async()=>{const f=await api.followups(field,review);if(alive.current)setFollowups(f.followups);})}
