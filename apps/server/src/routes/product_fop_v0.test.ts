@@ -42,7 +42,7 @@ test("FOP injected trusted source: exact field, current case, no inferred execut
   const r=await app.inject({method:"GET",url:path,headers:{authorization:"Bearer fop-read-token"}});
   assert.equal(r.statusCode,200,r.body);assert.equal(r.headers["cache-control"],"no-store");
   const p=r.json().projection;assert.equal(p.business_decision.kind,"DEFER");
-  assert.equal(p.case_link.status,"UNLINKED");assert.equal(p.execution.status,"NOT_STARTED");
+  assert.equal(p.case_link.status,"UNLINKED");assert.equal(p.execution.status,"UNKNOWN");
   assert.equal(p.cost.total_actual_cost,null);assert.equal(p.outcome.agronomic_causal_effect,"NOT_ESTABLISHED");
   assert.equal((await app.inject({method:"GET",url:"/api/product/v1/fields/field-b/irrigation-events/case-a",
     headers:{authorization:"Bearer fop-read-token"}})).statusCode,404);
