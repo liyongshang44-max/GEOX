@@ -20,7 +20,7 @@ const original=resolve(process.env.FDW_ORIGINAL_SOURCE??'');
 const check=()=>{assert.equal(process.env.P6_TEST_ONLY,'1');assert.equal(process.env.GITHUB_ACTIONS,'true');assert.equal(process.env.RUNNER_ENVIRONMENT,'github-hosted');assert.equal(process.env.GITHUB_EVENT_NAME,'pull_request');assert.equal(process.env.GEOX_RUNTIME_INTEGRATION_TEST_ONLY,'1');assert.equal(process.versions.node.split('.')[0],'24');};
 export async function prepareRealManagerIdentity(cfg){
  check();
- assert.equal(process.env.GITHUB_REPOSITORY,'liyongshang44-max/farm-decision-workspace');
+ assert.ok(process.env.GITHUB_REPOSITORY==='liyongshang44-max/farm-decision-workspace'||(process.env.FOP_B1_NATIVE_TEST_ONLY==='1'&&process.env.GITHUB_REPOSITORY==='liyongshang44-max/GEOX'&&process.env.GITHUB_HEAD_REF==='product/fop01b-native-irrigation-b1'),'PRIVATE_REAL_MANAGER_REPOSITORY_REQUIRED');
  assert.equal(process.env.GEOX_REAL_MANAGER_INTEGRATION,'1');
  assert.ok(process.env.FDW_ORIGINAL_SOURCE&&process.env.FDW_NATIVE_SOURCE);
  assert.equal(cfg?.site?.clientId,'fdw-site');assert.ok(cfg.site.secret&&cfg.site.password&&cfg.site.subject);

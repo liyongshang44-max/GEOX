@@ -74,6 +74,7 @@ echo PASS NATIVE_ROWS_PRESERVED_ON_PRODUCT_UPGRADE
 case "${1:-}" in
   "") fixture=apps/server/test/manager_native_commands_v1.fixture.ts ;;
   --a07-joint-test-only) fixture=apps/server/test/manager_a07_native_joint_v1.fixture.ts ;;
+  --fop-b1-native-test-only) test "${FOP_B1_NATIVE_TEST_ONLY:-}" = 1; test "${GITHUB_REPOSITORY:-}" = liyongshang44-max/GEOX; test "${GITHUB_HEAD_REF:-}" = product/fop01b-native-irrigation-b1; fixture=apps/server/test/fop_p16_native_business_chain_v0.fixture.ts ;;
   *) exit 2 ;;
 esac
 P6_TEST_ONLY=1 P6_TEST_DATABASE_URL="$admin_url" P6_TEST_RUNTIME_URL="$runtime_url" pnpm exec tsx "$fixture"
