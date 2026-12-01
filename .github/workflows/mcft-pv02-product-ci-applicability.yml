@@ -388,7 +388,7 @@ jobs:
           # single Product-owned read-only ARS-133 registration. That one file
           # is checked by a structural, append-only exact-delta verifier below.
           git diff --exit-code "$MCFT_BASE_SHA" HEAD -- docs/digital_twin/mcft docs/architecture/semantic_convergence ':(exclude)docs/architecture/semantic_convergence/GEOX-BLINE-ACTIVE-RUNTIME-SURFACE-DISPOSITION-V1.json' ':(glob).github/workflows/bline-*.yml' ':(glob)scripts/governance_acceptance/ACCEPTANCE_BLINE_*.cjs' ':(glob)scripts/runtime_acceptance/ACCEPTANCE_BLINE_*'
-          node scripts/product/fop01/verify-pv02-product-readonly-registry-v0.cjs "$MCFT_BASE_SHA"
+          node scripts/governance_acceptance/MCFT_PV02_PRODUCT_READONLY_REGISTRY_V0.cjs "$MCFT_BASE_SHA"
           echo 'PASS_PV02_FROZEN_AUTHORITY_BYTES_ONLY; independent B-Line review remains required'
   main-ci-evidence:
     if: github.event_name != 'push'
