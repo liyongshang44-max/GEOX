@@ -4,14 +4,15 @@
 // and existing native authorization context. The business decision is NOT
 // scientific qualification or execution authority.
 import type { AoActAuthContextV0 } from "../../auth/ao_act_authz_v0.js";
+import { isScopeAllowedForRoleV1 } from "../../domain/auth/roles.js";
 import { validateApprovalRequestBody } from "../../domain/approval/approval_request_service_v1.js";
 
-type Scope = { tenant_id: string; project_id: string; group_id: string; field_id: string };
-type ExactCase = { kind: "CASE"; id: string; version: number; content_hash: string };
+export type Scope = { tenant_id: string; project_id: string; group_id: string; field_id: string };
+export type ExactCase = { kind: "CASE"; id: string; version: number; content_hash: string };
 type Obj = Record<string, unknown>;
 const obj = (v: unknown): Obj => v && typeof v === "object" && !Array.isArray(v) ? v as Obj : {};
 const str = (v: unknown): string => typeof v === "string" ? v.trim() : "";
-const sha = (v: unknown): boolean => /^[0-9a-f]{64}$/.test(str(v));
+const sha = (v: unknown): boolean => /^sha256:[0-9a-f]{64}$/.test(str(v));
 const requireThat = (condition: unknown, code: string): void => { if (!condition) throw Error(code); };
 const scopeKeys = ["tenant_id", "project_id", "group_id", "field_id"] as const;
 const sameScope = (a: Scope, b: Obj) => scopeKeys.every(k => !!str(a[k]) && a[k] === b[k]);
@@ -19,23 +20,17 @@ const time = (v: unknown) => /(?:Z|[+-]\d\d:\d\d)$/.test(str(v)) && Number.isFin
 
 // Callback must be the actual FDW P16 GET under current manager/land/business
 // READ authority, not a body submitted by the browser. No new identity provider.
-export async function prepareP16NativeApprovalIntentV0(input: {
-  scope: Scope; expected: ExactCase; nativeAuth: AoActAuthContextV0;
-  timeWindow: { start_ts: number; end_ts: number };
-  readAuthorizedCase: (scope: Scope, caseId: string) => Promise<unknown>;
-}) {
-  const {scope, expected, nativeAuth, timeWindow} = input;
-  requireThat(process.env.FDW_REAL_MANAGER_TEST_ONLY === "1" &&
+export type P16CaseReaderV0 = (scope: Scope, caseId: string) => Promise<unknown>;
+export type P16CaseInputV0 = {scope: Scope; expected: ExactCase; timeWindow: {start_ts:number;end_ts:number}; readAuthorizedCase:P16CaseReaderV0};
+
+export async function readCurrentP16BusinessCaseV0(input:P16CaseInputV0) {
+  const {scope,expected,timeWindow}=input;
+  requireThat(process.env.GEOX_RUNTIME_ENV === "test" &&
+    process.env.FDW_REAL_MANAGER_TEST_ONLY === "1" &&
     process.env.FOP_FDW_ISOLATED_READ_ONLY === "1" &&
     process.env.GITHUB_EVENT_NAME === "pull_request", "FOP_B1_ISOLATED_ONLY");
   requireThat(expected.kind === "CASE" && !!str(expected.id) && Number.isSafeInteger(expected.version) &&
     expected.version > 0 && sha(expected.content_hash), "FOP_B1_EXACT_CASE_REQUIRED");
-  requireThat(["tenant_id","project_id","group_id"].every(k => !!str(scope[k as keyof Scope]) &&
-    scope[k as keyof Scope] === nativeAuth[k as keyof AoActAuthContextV0]) &&
-    !!str(nativeAuth.actor_id) && !!str(nativeAuth.token_id) &&
-    ["operator","admin"].includes(nativeAuth.role) &&
-    nativeAuth.scopes.includes("approval.request") && nativeAuth.allowed_field_ids.includes(scope.field_id),
-    "FOP_B1_INDEPENDENT_NATIVE_APPROVAL_REQUEST_AUTH_REQUIRED");
   const envelope = obj(await input.readAuthorizedCase(scope, expected.id));
   requireThat(envelope.source === "fdw.p16.actual-manager-read.test-only.v0" &&
     envelope.source_method === "FDW_P16_GET" && sameScope(scope,obj(envelope.scope)),
@@ -64,13 +59,24 @@ export async function prepareP16NativeApprovalIntentV0(input: {
     /^(?:0|[1-9]\d*)(?:\.\d+)?$/.test(str(a.quantity)) && Number.isFinite(amount) && amount > 0 &&
     !!str(a.irrigation_method) && !!str(a.proposal), "FOP_B1_EXACT_MM_DOSE_REQUIRED");
   requireThat(Number.isSafeInteger(timeWindow.start_ts) && Number.isSafeInteger(timeWindow.end_ts) &&
-    timeWindow.start_ts > 0 && timeWindow.start_ts < timeWindow.end_ts,
+    timeWindow.start_ts > Date.now() && timeWindow.start_ts < timeWindow.end_ts,
     "FOP_B1_EXPLICIT_NATIVE_TIME_WINDOW_REQUIRED");
   const source = {
     case_ref: structuredClone(expected), scope: {...scope}, crop_cycle_id: c.crop_cycle_id,
     selected_alternative: structuredClone(a), business_decision: structuredClone(d),
     source_method: "FDW_P16_GET", evidence_class: "TEST_ONLY",
   };
+  return {source,amount};
+}
+
+export async function prepareP16NativeApprovalIntentV0(input:P16CaseInputV0 & {nativeAuth:AoActAuthContextV0}) {
+  const {scope,nativeAuth,timeWindow}=input;
+  requireThat(["tenant_id","project_id","group_id"].every(k=>scope[k as keyof Scope]===nativeAuth[k as keyof AoActAuthContextV0]) &&
+    !!str(nativeAuth.actor_id) && !!str(nativeAuth.token_id) &&
+    isScopeAllowedForRoleV1(nativeAuth.role,"approval.request") &&
+    nativeAuth.scopes.includes("approval.request") && nativeAuth.allowed_field_ids.includes(scope.field_id),
+    "FOP_B1_INDEPENDENT_NATIVE_APPROVAL_REQUEST_AUTH_REQUIRED");
+  const {source,amount}=await readCurrentP16BusinessCaseV0(input);
   const body = {
     ...scope, issuer: {kind:"human",id:nativeAuth.actor_id,namespace:"fop_p16_native_approval_intent_v0"},
     action_type:"IRRIGATE",target:{kind:"field",ref:scope.field_id},
