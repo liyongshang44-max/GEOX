@@ -13,6 +13,7 @@ import {registerManagerPilotModuleV1,type ManagerPilotCompositionV1} from '../sr
 import {createFopP16BusinessControlTestOnlyV0,registerApprovalRequestV1Routes} from '../src/routes/control_approval_request_v1.js';
 import {registerOperationPlanV1Routes} from '../src/routes/control_operation_plan_v1.js';
 import {registerAoActV1PrimaryRoutes} from '../src/routes/v1/ao_act.js';
+import {prepareIrrigationExecutionTestOnlyV1,type IrrigationExecutionPreparationV1} from '../src/domain/controlplane/irrigation_action_mapping_v1.js';
 import type {GeoxLandGrantV1} from '../src/auth/manager_authority_v1.js';
 assert.equal(process.env.P6_TEST_ONLY,'1');assert.equal(process.env.FOP_B1_NATIVE_TEST_ONLY,'1');
 assert.equal(process.env.GITHUB_REPOSITORY,'liyongshang44-max/farm-decision-workspace');
@@ -49,6 +50,8 @@ const control=createFopP16BusinessControlTestOnlyV0(runtime,async(s,id)=>{
 app.post('/isolated/b1/request',control.request);app.post('/isolated/b1/decide',control.decide);app.post('/isolated/b1/plan',control.plan);
 registerApprovalRequestV1Routes(app,runtime);
 const b2=process.env.FOP_B2_NATIVE_TEST_ONLY==='1';
+const b3Preparation=process.env.FOP_B3_PREPARATION_TEST_ONLY==='1';
+if(b3Preparation){assert.equal(b2,true);assert.ok(process.env.FOP_B3_PREPARATION_RECEIPT);}
 if(b2){
  assert.equal(process.env.GEOX_RUNTIME_ENV,'test');
  assert.equal(process.env.RUNNER_ENVIRONMENT,'github-hosted');
@@ -220,5 +223,46 @@ try{
   for(const k of unchanged)assert.equal(afterDown[k],b2Down[k],'B2_DOWNSTREAM_TABLE_CHANGED:'+k);
   const b2Receipt={status:'PASS_FOP_01B_B2_NATIVE_PLAN_TASK_PERSISTENCE_TEST_ONLY',case_ref:stored.exact_ref,request_id:req.request_id,request_fact_id:req.fact_id,decision_fact_id:d.decision_fact_id,operation_plan_id:plan.operation_plan_id,operation_plan_fact_id:plan.operation_plan_fact_id,approved_transition_fact_id:approvedTransition.operation_plan_transition_fact_id,ready_transition_fact_id:readyTransition.operation_plan_transition_fact_id,task_fact_id:rows[0].fact_id,task_projection_fact_id:submissions[0].fact_id,act_task_id:t.act_task_id,index_status:finalIndex.status,index_source_fact_id:finalIndex.source_fact_id,field_id:t.field_id,parameters:t.parameters,time_window:t.time_window,irrigation_method:persisted.irrigation_method,task_count:rows.length,duplicate_status:duplicate.status,denial_cases:['missing token','plan create only cannot transition','approver cannot create task','not ready','transition only cannot create task','foreign tenant','foreign field','second task key'],downstream_tables_unchanged:unchanged,runtime_principal:identity.principal,production:false,action_authority:false,dispatch_created:false,receipt_created:false};
   console.log(JSON.stringify(b2Receipt));await writeFile(process.env.FOP_B2_RECEIPT!,JSON.stringify(b2Receipt,null,2)+'\n');
+  if(b3Preparation){
+   // Explicit virtual scenario, not the actual reference field area or equipment.
+   // The historical Case does not establish the gross/effective depth basis.
+   // The scenario declaration is not an amendment to the approved Case.
+   const actualTaskRows=(await admin.query("SELECT fact_id,record_json FROM facts WHERE fact_id=$1 AND record_json::jsonb->>'type'='ao_act_task_v0'",[b2Receipt.task_fact_id])).rows;
+   assert.equal(actualTaskRows.length,1);
+   const actualTask=actualTaskRows[0].record_json.payload;
+   assert.equal(actualTask.act_task_id,b2Receipt.act_task_id);
+   assert.deepEqual(actualTask.parameters,persisted.parameters);
+   assert.deepEqual(actualTask.time_window,persisted.time_window);
+   const configuration:IrrigationExecutionPreparationV1['configuration']={
+    evidence_class:'TEST_ONLY',source_ref:'FOP_B3_VIRTUAL_GROSS_SCENARIO_V1',
+    depth_basis:'GROSS_APPLIED',
+    coverage:{...scope,kind:'ISOLATED_VIRTUAL_COVERAGE',coverage_ref:'fop-b3-virtual-10m2',area_m2:10},
+    binding:{...scope,kind:'DECLARED_TEST_CONFIGURATION',binding_ref:'fop-b3-unqualified-virtual-binding-v1',device_id:'fop-b3-virtual-device',valve_id:'fop-b3-virtual-valve',adapter_type:'irrigation_simulator',flow_lpm:120},
+    application_efficiency:null,efficiency_source_ref:null
+   };
+   const source:IrrigationExecutionPreparationV1={task:actualTask,task_fact_id:actualTaskRows[0].fact_id,configuration};
+   const pre=await snapshot(),downBefore=await downstream(),now=Date.now();
+   const prepared=prepareIrrigationExecutionTestOnlyV1(source,now);
+   assert.equal(prepared.status,'PREPARED_TEST_CONFIGURATION');if(prepared.status!=='PREPARED_TEST_CONFIGURATION')throw Error('PREPARATION_REJECTED');
+   assert.equal(prepared.approved_depth_mm,12);assert.equal(prepared.gross_target_l,120);assert.equal(prepared.planned_duration_sec,60);
+   assert.equal(prepared.effective_target_l,null);assert.equal(prepared.actual_metered_volume_l,null);
+   assert.equal(prepared.declared_test_binding.authority_verified,false);assert.equal(prepared.dispatch_authority,false);
+   assert.deepEqual(prepared.approved_window,window);assert.equal(prepared.source_task_fact_id,b2Receipt.task_fact_id);
+   const rejection=(overrides:Partial<IrrigationExecutionPreparationV1['configuration']>,reason:string,at=now)=>{
+    const result=prepareIrrigationExecutionTestOnlyV1({...source,configuration:{...configuration,...overrides}},at);
+    assert.equal(result.status,'REJECTED');if(result.status==='REJECTED')assert.equal(result.reason,reason);
+   };
+   rejection({binding:{...configuration.binding,field_id:'foreign-field'}},'SCOPE_MISMATCH');
+   rejection({depth_basis:'EFFECTIVE_INFILTRATION'},'EFFICIENCY_REQUIRED');
+   rejection({binding:{...configuration.binding,flow_lpm:1}},'INSUFFICIENT_APPROVED_WINDOW');
+   rejection({},'APPROVED_WINDOW_EXPIRED',window.end_ts);
+   rejection({application_efficiency:1.2,efficiency_source_ref:'invalid'},'INVALID_QUANTITY');
+   const net=prepareIrrigationExecutionTestOnlyV1({...source,configuration:{...configuration,depth_basis:'EFFECTIVE_INFILTRATION',application_efficiency:0.8,efficiency_source_ref:'FOP_B3_VIRTUAL_EFFICIENCY_SCENARIO_V1'}},now);
+   assert.equal(net.status,'PREPARED_TEST_CONFIGURATION');if(net.status!=='PREPARED_TEST_CONFIGURATION')throw Error('NET_SCENARIO_REJECTED');
+   assert.equal(net.gross_target_l,150);assert.equal(net.effective_target_l,120);assert.equal(net.planned_duration_sec,75);
+   assert.deepEqual(await snapshot(),pre,'B3_PREPARATION_MUTATED_FACTS');assert.deepEqual(await downstream(),downBefore);assert.deepEqual(await readIndex(),finalIndex);
+   const b3Receipt={status:'PASS_FOP_01B_B3_IRRIGATION_PREPARATION_TEST_ONLY',case_ref:stored.exact_ref,operation_plan_fact_id:plan.operation_plan_fact_id,task_fact_id:b2Receipt.task_fact_id,act_task_id:b2Receipt.act_task_id,configuration,prepared,effective_depth_scenario:{gross_target_l:net.gross_target_l,effective_target_l:net.effective_target_l,planned_duration_sec:net.planned_duration_sec},denial_cases:['foreign field','missing efficiency','insufficient flow/window','expired window','invalid efficiency'],business_depth_basis_authority:'UNRESOLVED',native_device_binding:'UNVERIFIED',production:false,action_authority:false,dispatch_created:false,receipt_created:false};
+   console.log(JSON.stringify(b3Receipt));await writeFile(process.env.FOP_B3_PREPARATION_RECEIPT!,JSON.stringify(b3Receipt,null,2)+'\n');
+  }
  }
 }finally{delete process.env.GEOX_TOKENS_JSON;business.close();await real.close();await app.close();await runtime.end();await admin.end();await rm(dir,{recursive:true,force:true});}
