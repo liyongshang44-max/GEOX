@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 
 import type { Pool } from "pg";
+import type { AoActAuthContextV0 } from "../../auth/ao_act_authz_v0.js";
+import { isDeepStrictEqual } from "node:util";
 
 type TenantTriple = {
   tenant_id: string;
@@ -80,6 +82,7 @@ function normalizeVariableExecutionV1(payload: any): {
 type CreateAsExecutedInput = TenantTriple & {
   task_id: string;
   receipt_id?: string | null;
+  simulation_authority?: AoActAuthContextV0;
 };
 
 export type AsExecutedRow = {
@@ -432,6 +435,52 @@ async function resolvePrescription(pool: Pool, params: { tenant: TenantTriple; t
   return { prescription: null, confidence: 0.3, resolved_by: "not_found" };
 }
 
+// Native receipt + task + terminal index; no substitute prescription or meter data.
+async function resolveFopSimulationAsExecutedV1(pool: Pool,input: CreateAsExecutedInput,receipt: ReceiptRow) {
+  const rp=receipt.record_json?.payload??{},m=rp.meta??{};
+  if(!m.irrigation_simulation_result_v1 && m.evidence_class!=="TEST_ONLY")return null;
+  const auth=input.simulation_authority;
+  if(!auth||!["operator","executor"].includes(auth.role)||!auth.scopes.includes("ao_act.receipt.write")||
+     !["tenant_id","project_id","group_id"].every(k=>auth[k as keyof TenantTriple]===input[k as keyof TenantTriple])||
+     process.env.GEOX_RUNTIME_ENV!=="test"||process.env.NODE_ENV==="production"||
+     process.env.P6_TEST_ONLY!=="1"||process.env.FOP_B1_NATIVE_TEST_ONLY!=="1"||
+     process.env.FOP_B4_AS_EXECUTED_TEST_ONLY!=="1"||
+     process.env.GITHUB_ACTIONS!=="true"||process.env.RUNNER_ENVIRONMENT!=="github-hosted"||
+     process.env.GITHUB_REPOSITORY!=="liyongshang44-max/farm-decision-workspace"||
+     process.env.GITHUB_HEAD_REF!=="acceptance/fop01b-native-b1-private"||process.env.GITHUB_EVENT_NAME!=="pull_request")
+    throw Error("FOP_AS_EXECUTED_AUTHORITY_DENIED");
+  const identity=(await pool.query("SELECT current_database() AS db,current_user AS principal")).rows[0];
+  if(identity?.db!=="geox_p6_bc_native_test"||identity?.principal!=="geox_runtime_v1")throw Error("FOP_AS_EXECUTED_DATABASE_DENIED");
+  const model=m.irrigation_simulation_result_v1;
+  if(input.receipt_id!==receipt.fact_id||input.task_id!==rp.act_task_id||receipt.record_json.type!=="ao_act_receipt_v0"||
+     rp.status!=="executed"||m.evidence_class!=="TEST_ONLY"||m.source_lane!=="SIMULATED_DEV_ONLY"||
+     m.formal_eligible!==false||m.physical_execution!==false||m.is_simulated!==true||
+     model?.status!=="SIMULATED_MODEL_RESULT_TEST_ONLY"||model.actual_metered_volume_l!==null||
+     model.actual_execution_duration_sec!==null||rp.resource_usage?.water_l!==null||
+     !auth.allowed_field_ids.includes(model.scope?.field_id)||model.act_task_id!==input.task_id||
+     model.operation_plan_id!==rp.operation_plan_id||model.formal_eligible!==false||model.physical_execution!==false)
+    throw Error("FOP_AS_EXECUTED_EXACT_SIMULATION_REQUIRED");
+  const rows=(await pool.query(`SELECT f.fact_id,f.source,f.record_json FROM facts f
+    WHERE record_json::jsonb#>>'{payload,tenant_id}'=$1 AND record_json::jsonb#>>'{payload,project_id}'=$2
+      AND record_json::jsonb#>>'{payload,group_id}'=$3 AND record_json::jsonb#>>'{payload,act_task_id}'=$4
+      AND record_json::jsonb->>'type' IN ('ao_act_task_v0','irrigation_simulation_receipt_v1','operation_plan_v1')`,
+    [input.tenant_id,input.project_id,input.group_id,input.task_id])).rows;
+  const task=rows.filter(x=>x.fact_id===model.source_task_fact_id&&x.source==="api/v1/actions/task/from-operation-plan"&&x.record_json.type==="ao_act_task_v0");
+  const sims=rows.filter(x=>x.source==="api/v1/simulators/irrigation/execute"&&x.record_json.type==="irrigation_simulation_receipt_v1"&&x.record_json.payload.receipt_fact_id===receipt.fact_id);
+  const plans=rows.filter(x=>x.source==="api/control/ao_act"&&x.record_json.type==="operation_plan_v1"&&x.record_json.payload.receipt_fact_id===receipt.fact_id&&x.record_json.payload.status==="SUCCEEDED");
+  if(task.length!==1||sims.length!==1||plans.length!==1)throw Error("FOP_AS_EXECUTED_NATIVE_CHAIN_REQUIRED");
+  const tp=task[0].record_json.payload,sp=sims[0].record_json.payload,pp=plans[0].record_json.payload;
+  if(tp.field_id!==model.scope.field_id||tp.operation_plan_id!==rp.operation_plan_id||pp.operation_plan_id!==rp.operation_plan_id||
+     tp.parameters?.irrigation_mm!==model.approved_depth_mm||!isDeepStrictEqual(tp.time_window,model.approved_window)||
+     !isDeepStrictEqual(sp.irrigation_simulation_result_v1,model)||sp.outbox_fact_id!==m.outbox_fact_id||sp.formal_eligible!==false)
+    throw Error("FOP_AS_EXECUTED_NATIVE_CHAIN_MISMATCH");
+  const idx=(await pool.query(`SELECT source_fact_id,receipt_fact_id FROM operation_plan_index_v1 WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3
+    AND field_id=$4 AND operation_plan_id=$5 AND act_task_id=$6 AND status='SUCCEEDED'`,
+    [input.tenant_id,input.project_id,input.group_id,tp.field_id,rp.operation_plan_id,input.task_id])).rows;
+  if(idx.length!==1||idx[0].source_fact_id!==plans[0].fact_id||idx[0].receipt_fact_id!==receipt.fact_id)throw Error("FOP_AS_EXECUTED_TERMINAL_INDEX_MISMATCH");
+  return {model,task:tp,taskFactId:task[0].fact_id,simulationFactId:sims[0].fact_id,terminalPlanFactId:plans[0].fact_id};
+}
+
 function toAsExecutedPayload(params: {
   input: CreateAsExecutedInput;
   receipt: ReceiptRow;
@@ -439,8 +488,27 @@ function toAsExecutedPayload(params: {
   prescription: PrescriptionRow | null;
   prescriptionConfidence: number;
   prescriptionResolvedBy: string;
+  simulation?: Awaited<ReturnType<typeof resolveFopSimulationAsExecutedV1>>;
 }): Omit<AsExecutedRow, "as_executed_id" | "created_at" | "updated_at"> {
   const payload = params.receipt.record_json?.payload ?? {};
+  if(params.simulation){
+    const {model,task,taskFactId,simulationFactId,terminalPlanFactId}=params.simulation;
+    const trust={evidence_class:"TEST_ONLY",source_lane:"SIMULATED_DEV_ONLY",is_simulated:true,formal_eligible:false,physical_execution:false};
+    return {
+      tenant_id:params.input.tenant_id,project_id:params.input.project_id,group_id:params.input.group_id,
+      task_id:task.act_task_id,receipt_id:params.resolvedReceiptId,prescription_id:null,field_id:task.field_id,
+      executor:{type:payload.executor_id.kind,id:payload.executor_id.id},
+      planned:{source:"native_operation_plan_task",operation_type:"IRRIGATE",operation_plan_id:task.operation_plan_id,
+        task_fact_id:taskFactId,terminal_plan_fact_id:terminalPlanFactId,field_id:task.field_id,zone_id:null,
+        amount:task.parameters.irrigation_mm,unit:"mm",time_window:task.time_window,depth_basis:model.depth_basis},
+      executed:{...trust,status:"SIMULATED_TEST_ONLY",receipt_status:payload.status,amount:null,unit:"mm",
+        started_at:null,completed_at:null,resource_usage:payload.resource_usage,observed_parameters:{},
+        simulated_result:model,simulation_fact_id:simulationFactId},
+      deviation:{},evidence_refs:[{kind:"sim_trace",ref:"simulated://fact/"+simulationFactId}],
+      receipt_refs:[{fact_id:params.receipt.fact_id}],log_refs:payload.logs_refs??[],
+      confidence:{...trust,score:null,prescription_resolved_by:"native_task_not_prescription"}
+    };
+  }
   const status = normalizeReceiptStatus(payload);
   const taskId = String(payload?.act_task_id ?? payload?.command_id ?? params.input.task_id ?? "").trim();
 
@@ -567,6 +635,18 @@ function buildAsAppliedPayload(params: { as_executed: AsExecutedRow; receipt: Re
   const executed = params.as_executed.executed ?? {};
   const geometry = buildGeometry(payload);
   const coverage = buildCoverage(payload);
+  if(executed.is_simulated===true&&executed.evidence_class==="TEST_ONLY"){
+    const trust={evidence_class:"TEST_ONLY",source_lane:"SIMULATED_DEV_ONLY",is_simulated:true,formal_eligible:false,physical_execution:false};
+    return {
+      as_executed_id:params.as_executed.as_executed_id,tenant_id:params.as_executed.tenant_id,project_id:params.as_executed.project_id,
+      group_id:params.as_executed.group_id,field_id:params.as_executed.field_id,zone_id:null,task_id:params.as_executed.task_id,
+      receipt_id:params.as_executed.receipt_id,prescription_id:null,geometry:{type:"unknown"},
+      coverage:{...trust,coverage_percent:null,virtual_coverage:executed.simulated_result.virtual_coverage},
+      application:{...trust,planned_amount:planned.amount,planned_unit:"mm",applied_amount:null,applied_unit:"mm",rate:null,
+        simulation_fact_id:executed.simulation_fact_id,simulated_calculated_volume_l:executed.simulated_result.simulated_calculated_volume_l},
+      evidence_refs:params.as_executed.evidence_refs,log_refs:params.as_executed.log_refs
+    };
+  }
 
   const variableExecution = normalizeVariableExecutionV1(payload);
   const variableUnit = variableExecution?.zone_applications?.[0]?.unit ?? null;
@@ -672,6 +752,7 @@ export async function createAsExecutedFromReceipt(pool: Pool, input: CreateAsExe
   const taskId = String(payload?.act_task_id ?? payload?.command_id ?? input.task_id ?? "").trim();
   if (!taskId) throw new Error("INVALID_RECEIPT_TASK_ID");
 
+  const simulation=await resolveFopSimulationAsExecutedV1(pool,input,receipt);
   const resolvedReceiptId = String(payload?.receipt_id ?? input.receipt_id ?? receipt.fact_id).trim() || receipt.fact_id;
   const existing = await findAsExecutedByUniqueKey(pool, {
     tenant_id: input.tenant_id,
@@ -685,7 +766,7 @@ export async function createAsExecutedFromReceipt(pool: Pool, input: CreateAsExe
   let asExecutedIdempotent = false;
 
   if (existing) {
-    const { prescription, confidence, resolved_by } = await resolvePrescription(pool, {
+    const { prescription, confidence, resolved_by } = simulation ? {prescription:null,confidence:0,resolved_by:"native_simulation"} : await resolvePrescription(pool, {
       tenant: {
         tenant_id: input.tenant_id,
         project_id: input.project_id,
@@ -702,6 +783,7 @@ export async function createAsExecutedFromReceipt(pool: Pool, input: CreateAsExe
       prescription,
       prescriptionConfidence: confidence,
       prescriptionResolvedBy: resolved_by,
+      simulation,
     });
 
     const existingRequirementId =
@@ -747,7 +829,7 @@ export async function createAsExecutedFromReceipt(pool: Pool, input: CreateAsExe
 
     asExecutedIdempotent = true;
   } else {
-    const { prescription, confidence, resolved_by } = await resolvePrescription(pool, {
+    const { prescription, confidence, resolved_by } = simulation ? {prescription:null,confidence:0,resolved_by:"native_simulation"} : await resolvePrescription(pool, {
       tenant: {
         tenant_id: input.tenant_id,
         project_id: input.project_id,
@@ -764,6 +846,7 @@ export async function createAsExecutedFromReceipt(pool: Pool, input: CreateAsExe
       prescription,
       prescriptionConfidence: confidence,
       prescriptionResolvedBy: resolved_by,
+      simulation,
     });
 
     const insert = await pool.query(
