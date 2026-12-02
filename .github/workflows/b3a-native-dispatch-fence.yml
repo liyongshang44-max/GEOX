@@ -24,6 +24,7 @@ jobs:
       - run: pnpm install --no-frozen-lockfile
       - run: pnpm --filter @geox/device-skills... build
       - run: pnpm --filter @geox/executor build
+      - run: pnpm --filter @geox/server typecheck
       - name: Exact-head native fence proof
         env:
           B3A_TEST_DATABASE_URL: postgresql://b3a_test:b3a_isolated_fixture@127.0.0.1:18885/geox_b3a_test
