@@ -6,7 +6,9 @@ import {Pool} from 'pg';
 import {createDatabasePool} from '../src/infra/database.js';
 import {registerControlPlaneV1Routes} from '../src/domain/controlplane/task_service.js';
 import {registerDecisionEngineV1Routes} from '../src/routes/decision_engine_v1.js';
-import {randomUUID,randomBytes} from 'node:crypto';
+import {randomUUID,randomBytes,createHash} from 'node:crypto';
+import {execFile} from 'node:child_process';
+import {promisify} from 'node:util';
 import {mkdtemp,rm,readFile,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
@@ -58,6 +60,8 @@ const b3Preparation=process.env.FOP_B3_PREPARATION_TEST_ONLY==='1';
 if(b3Preparation){assert.equal(b2,true);assert.ok(process.env.FOP_B3_PREPARATION_RECEIPT);}
 const b3Intent=process.env.FOP_B3_INTENT_TEST_ONLY==='1';
 const b3Outbox=process.env.FOP_B3_OUTBOX_TEST_ONLY==='1';
+const b3Execution=process.env.FOP_B3_EXECUTOR_TEST_ONLY==='1';
+if(b3Execution){assert.equal(b3Outbox,true);assert.ok(process.env.FOP_B3_EXECUTION_RECEIPT);}
 const virtualConfiguration:IrrigationExecutionPreparationV1['configuration']={evidence_class:'TEST_ONLY',source_ref:'FOP_B3_VIRTUAL_GROSS_SCENARIO_V1',depth_basis:'GROSS_APPLIED',coverage:{...scope,kind:'ISOLATED_VIRTUAL_COVERAGE',coverage_ref:'fop-b3-virtual-10m2',area_m2:10},binding:{...scope,kind:'DECLARED_TEST_CONFIGURATION',binding_ref:'fop-b3-unqualified-virtual-binding-v1',device_id:'fop-b3-virtual-device',valve_id:'fop-b3-virtual-valve',adapter_type:'irrigation_simulator',flow_lpm:120},application_efficiency:null,efficiency_source_ref:null};
 if(b3Outbox){assert.equal(b3Intent,true);assert.ok(process.env.FOP_B3_OUTBOX_RECEIPT);registerControlPlaneV1Routes(app,runtime,{fopIrrigationTestConfiguration:virtualConfiguration});registerDecisionEngineV1Routes(app,runtime);}
 if(b3Intent){assert.equal(b3Preparation,true);assert.ok(process.env.FOP_B3_INTENT_RECEIPT);registerOperatorDispatchActionRoutes(app,runtime);}
@@ -111,7 +115,9 @@ try{
  const stored=await actual('GET',root+'/b1-approved');assert.deepEqual(stored.exact_ref,approved.exact_ref);assert.equal(stored.status,'APPROVED');
  const before=await snapshot(),down=await downstream();
  assert.equal((await admin.query("SELECT to_regclass('public.operation_plan_index_v1') IS NOT NULL AS present")).rows[0].present,true);
- const window={start_ts:Date.now()+600000,end_ts:Date.now()+1200000};
+ // Newly approved test window only; retain the full 600-second interval.
+ const start=Date.now()+(b3Execution?30000:600000);
+ const window={start_ts:start,end_ts:start+600000};
  const input={field_id:field,case_ref:stored.exact_ref,time_window:window};
  const badHash={...input,case_ref:{...input.case_ref,content_hash:'sha256:'+'0'.repeat(64)}};
  await no('/isolated/b1/request',input);await no('/isolated/b1/request',input,approver.token);await no('/isolated/b1/request',input,foreign.token);
@@ -380,6 +386,77 @@ try{
      assert.deepEqual(await snapshot(),afterDispatch);
      const receipt={status:'PASS_FOP_01B_B3_NATIVE_OUTBOX_BINDING_TEST_ONLY',case_ref:stored.exact_ref,task_fact_id:b2Receipt.task_fact_id,operation_plan_fact_id:plan.operation_plan_fact_id,act_task_id:actualTask.act_task_id,outbox_fact_id:outbox.fact_id,dispatch_fact_id:dispatched.dispatch_fact_id,dispatch_intent_fact_id:dispatchFact.fact_id,ready_transition_fact_id:b2Receipt.ready_transition_fact_id,device_binding_source:'ISOLATED_PLATFORM_FIXTURE_NATIVE_INDEX',device_binding:bindingRows[0],prepared:prep.prepared,queue_state:q[0].state,duplicate_outbox_id:replay.outbox_fact_id,simulator_premature_rejection:premature.body.error,receipt_created:false,physical_execution:false,production:false};
      console.log(JSON.stringify(receipt));await writeFile(process.env.FOP_B3_OUTBOX_RECEIPT!,JSON.stringify(receipt,null,2)+'\n');
+     if(b3Execution){
+      // Wait for the NEW native approved window, not an altered historical plan.
+      const delay=Math.max(0,window.start_ts-Date.now());
+      assert.ok(delay<=30000,'FOP_B3_APPROVED_WINDOW_WAIT_BOUND');
+      if(delay)await new Promise(r=>setTimeout(r,delay));
+      assert.ok(Date.now()>=window.start_ts&&Date.now()+60000<=window.end_ts);
+      const preExecution=await snapshot();
+      const execPath=resolve('apps/executor/dist/run_dispatch_once.js');
+      const childEnv:NodeJS.ProcessEnv={
+       PATH:process.env.PATH,HOME:process.env.HOME,NODE_ENV:'test',
+       GITHUB_ACTIONS:process.env.GITHUB_ACTIONS,RUNNER_ENVIRONMENT:process.env.RUNNER_ENVIRONMENT,
+       GITHUB_EVENT_NAME:process.env.GITHUB_EVENT_NAME,GITHUB_REPOSITORY:process.env.GITHUB_REPOSITORY,
+       GITHUB_HEAD_REF:process.env.GITHUB_HEAD_REF,FOP_B3_EXECUTOR_TEST_ONLY:'1',
+       GEOX_BASE_URL:'http://127.0.0.1:14175',GEOX_AO_ACT_TOKEN:executor.token,GEOX_EXECUTOR_TOKEN:executor.token,
+       GEOX_TENANT_ID:scope.tenant_id,GEOX_PROJECT_ID:scope.project_id,GEOX_GROUP_ID:scope.group_id,
+       GEOX_EXECUTOR_ID:executor.actor_id,GEOX_EXECUTOR_LIMIT:'1',GEOX_DISPATCH_LEASE_SECONDS:'120',
+       GEOX_ACT_TASK_ID:actualTask.act_task_id,GEOX_AUTO_EVALUATE:'false'
+      };
+      let executorOutput='';
+      try{
+       const result=await promisify(execFile)(process.execPath,[execPath],{env:childEnv,timeout:90000,maxBuffer:1024*1024});
+       executorOutput=result.stdout;console.log(result.stdout);if(result.stderr)console.log(result.stderr);
+      }catch(e:any){console.log(String(e.stdout??''));console.log(String(e.stderr??''));throw new Error('FOP_B3_NATIVE_EXECUTOR_EXIT:'+String(e.code??'UNKNOWN'));}
+      assert.match(executorOutput,/DISPATCH_TRACE phase=claim/);
+      assert.match(executorOutput,/PASS: dispatch acked/);
+      const all=await snapshot(),priorIds=new Set(preExecution.map(x=>x.fact_id));
+      const fresh=all.filter(x=>!priorIds.has(x.fact_id));
+      const nativeReceipts=fresh.filter(x=>x.record_json.type==='ao_act_receipt_v0');
+      assert.equal(nativeReceipts.length,1,'NATIVE_RECEIPT_CARDINALITY');
+      const nr=nativeReceipts[0],rp=nr.record_json.payload,rm=rp.meta,model=rm.irrigation_simulation_result_v1;
+      assert.equal(rp.act_task_id,actualTask.act_task_id);assert.equal(rp.operation_plan_id,plan.operation_plan_id);
+      assert.equal(rp.executor_id.id,executor.actor_id);assert.equal(rp.status,'executed');
+      assert.equal(rm.outbox_fact_id,outbox.fact_id);assert.equal(rm.evidence_class,'TEST_ONLY');
+      assert.equal(rm.source_lane,'SIMULATED_DEV_ONLY');assert.equal(rm.is_simulated,true);assert.equal(rm.formal_eligible,false);
+      assert.equal(rm.physical_execution,false);assert.equal(model.source_task_fact_id,b2Receipt.task_fact_id);
+      assert.equal(model.simulated_calculated_volume_l,120);assert.equal(model.simulated_duration_sec,60);
+      assert.equal(model.measurement_kind,'SIMULATED_CALCULATED_NOT_METERED');
+      assert.equal(model.actual_metered_volume_l,null);assert.equal(model.actual_execution_duration_sec,null);
+      assert.deepEqual(rp.resource_usage,{fuel_l:null,electric_kwh:null,water_l:null,chemical_ml:null});
+      assert.deepEqual(model.approved_window,window);
+      assert.ok(model.virtual_execution_time.start_ts>=window.start_ts&&model.virtual_execution_time.end_ts<=window.end_ts);
+      assert.equal(model.virtual_execution_time.end_ts-model.virtual_execution_time.start_ts,60000);
+      const published=fresh.filter(x=>x.record_json.type==='ao_act_downlink_published_v1');
+      assert.equal(published.length,1);assert.equal(published[0].record_json.payload.outbox_fact_id,outbox.fact_id);
+      assert.equal(published[0].record_json.payload.actor_id,executor.actor_id);
+      const sims=fresh.filter(x=>x.record_json.type==='irrigation_simulation_receipt_v1');
+      assert.equal(sims.length,1);const sr=sims[0].record_json.payload;
+      assert.equal(sr.receipt_fact_id,nr.fact_id);assert.equal(sr.outbox_fact_id,outbox.fact_id);
+      assert.deepEqual(sr.irrigation_simulation_result_v1,model);
+      assert.match(sr.evidence_path,/^acceptance\/simulator_evidence\/irrigation_receipt_[a-zA-Z0-9_]+\.json$/);
+      const file=JSON.parse(await readFile(resolve(sr.evidence_path),'utf8'));
+      assert.equal(createHash('sha256').update(JSON.stringify(file)).digest('hex'),sr.evidence_sha256);
+      assert.deepEqual(file.irrigation_simulation_result_v1,model);
+      const ack=fresh.filter(x=>x.record_json.type==='operation_plan_transition_v1'&&x.record_json.payload.status==='ACKED'&&x.record_json.payload.act_task_id===actualTask.act_task_id);
+      assert.equal(ack.length,1);assert.equal(ack[0].record_json.payload.from_status,'DISPATCHED');
+      const terminal=fresh.filter(x=>x.record_json.type==='operation_plan_transition_v1'&&x.record_json.payload.status==='SUCCEEDED'&&x.record_json.payload.receipt_fact_id===nr.fact_id);
+      assert.equal(terminal.length,1);assert.equal(terminal[0].record_json.payload.from_status,'ACKED');
+      const qq=(await runtime.query('SELECT * FROM dispatch_queue_v1 WHERE outbox_fact_id=$1',[outbox.fact_id])).rows;
+      assert.equal(qq.length,1);assert.equal(qq[0].publish_fact_id,published[0].fact_id);assert.equal(qq[0].attempt_count,1);
+      assert.equal(qq[0].state,'ACKED');
+      // Do not claim terminal projection convergence until native queue/index
+      // receipt binding is completed separately; preserve actual observed state.
+      const postIndex=await readIndex();
+      assert.equal(fresh.filter(x=>/(acceptance|as_executed|roi|field_memory)/i.test(x.record_json.type)).length,0);
+      assert.deepEqual(all.find(x=>x.fact_id===b2Receipt.task_fact_id),preExecution.find(x=>x.fact_id===b2Receipt.task_fact_id));
+      const duplicateExecution=await call('/api/v1/simulators/irrigation/execute',{...nativeBody,act_task_id:actualTask.act_task_id,task_id:actualTask.act_task_id,parameters:actualTask.parameters},executor.token);
+      assert.equal(duplicateExecution.status,409,JSON.stringify(duplicateExecution));
+      assert.deepEqual(await snapshot(),all);
+      const executionReceipt={status:'PASS_FOP_01B_B3_NATIVE_SIMULATOR_RECEIPT_TEST_ONLY',case_ref:stored.exact_ref,task_fact_id:b2Receipt.task_fact_id,act_task_id:actualTask.act_task_id,operation_plan_fact_id:plan.operation_plan_fact_id,outbox_fact_id:outbox.fact_id,publish_fact_id:published[0].fact_id,ack_transition_fact_id:ack[0].fact_id,receipt_fact_id:nr.fact_id,simulation_fact_id:sims[0].fact_id,terminal_transition_fact_id:terminal[0].fact_id,executor_actor_id:executor.actor_id,simulation:model,resource_usage:rp.resource_usage,receipt_count:nativeReceipts.length,duplicate_http_status:duplicateExecution.status,queue_state:qq[0].state,queue_receipt_fact_id:qq[0].receipt_fact_id,index_status:postIndex.status,index_receipt_fact_id:postIndex.receipt_fact_id,acceptance_created:false,production:false,physical_execution:false,formal_eligible:false};
+      console.log(JSON.stringify(executionReceipt));await writeFile(process.env.FOP_B3_EXECUTION_RECEIPT!,JSON.stringify(executionReceipt,null,2)+'\n');
+     }
     }
    }
   }
