@@ -2,6 +2,7 @@
 // Test declarations are not field observations or scientific recommendations.
 import assert from 'node:assert/strict';
 import Fastify from 'fastify';
+import {chromium} from '@playwright/test';
 import {Pool} from 'pg';
 import {createDatabasePool} from '../src/infra/database.js';
 import {registerControlPlaneV1Routes} from '../src/domain/controlplane/task_service.js';
@@ -68,11 +69,13 @@ const b3Execution=process.env.FOP_B3_EXECUTOR_TEST_ONLY==='1';
 if(b3Execution){assert.equal(b3Outbox,true);assert.ok(process.env.FOP_B3_EXECUTION_RECEIPT);}
 const b4=process.env.FOP_B4_AS_EXECUTED_TEST_ONLY==='1';
 const b5=process.env.FOP_B5_NATIVE_READ_TEST_ONLY==='1';
+const b3Failure=process.env.FOP_B3_FAILURE_CASE_TEST_ONLY==='1';
+if(b3Failure){assert.equal(b3Execution,true);assert.equal(b4,false);assert.equal(b5,false);assert.ok(process.env.FOP_B3_FAILURE_RECEIPT);}
 if(b5){assert.equal(b4,true);assert.ok(process.env.FOP_B5_RECEIPT);registerFopManagerNativeReadTestOnlyV0(app,runtime,authority,async(credential,s,id)=>{
  assert.deepEqual(s,scope);
  const actual=await business.invoke({credential,field_id:s.field_id,method:'get',args:[id]});
  return {source:'fdw.p16.actual-manager-read.test-only.v0',source_method:'FDW_P16_GET',scope:s,case:actual};
-});}
+},{evidence_class:'TEST_ONLY',source_ref:'FOP_B5_DECLARED_CONTROLLED_COMPARISON_V1',pre_fraction:0.23,post_fraction:0.27,depth_top_cm:0,depth_bottom_cm:30,water_rate_eur_m3:2});}
 if(b4){assert.equal(b3Execution,true);assert.ok(process.env.FOP_B4_RECEIPT);registerAsExecutedV1Routes(app,runtime);registerAcceptanceV1Routes(app,runtime);registerEvidenceArtifactFromAsExecutedV1Routes(app,runtime);}
 const virtualConfiguration:IrrigationExecutionPreparationV1['configuration']={evidence_class:'TEST_ONLY',source_ref:'FOP_B3_VIRTUAL_GROSS_SCENARIO_V1',depth_basis:'GROSS_APPLIED',coverage:{...scope,kind:'ISOLATED_VIRTUAL_COVERAGE',coverage_ref:'fop-b3-virtual-10m2',area_m2:10},binding:{...scope,kind:'DECLARED_TEST_CONFIGURATION',binding_ref:'fop-b3-unqualified-virtual-binding-v1',device_id:'fop-b3-virtual-device',valve_id:'fop-b3-virtual-valve',adapter_type:'irrigation_simulator',flow_lpm:120},application_efficiency:null,efficiency_source_ref:null};
 if(b3Outbox){assert.equal(b3Intent,true);assert.ok(process.env.FOP_B3_OUTBOX_RECEIPT);registerControlPlaneV1Routes(app,runtime,{fopIrrigationTestConfiguration:virtualConfiguration});registerDecisionEngineV1Routes(app,runtime);}
@@ -419,6 +422,30 @@ try{
        GEOX_EXECUTOR_ID:executor.actor_id,GEOX_EXECUTOR_LIMIT:'1',GEOX_DISPATCH_LEASE_SECONDS:'120',
        GEOX_ACT_TASK_ID:actualTask.act_task_id,GEOX_AUTO_EVALUATE:'false'
       };
+      if(b3Failure){
+        // Independently approved test event in a fresh disposable database.
+        // Revoke only the virtual field binding after Outbox; no forged receipt.
+        const revoked=await admin.query('DELETE FROM public.device_binding_index_v1 WHERE tenant_id=$1 AND device_id=$2 AND field_id=$3',[scope.tenant_id,deviceId,field]);
+        assert.equal(revoked.rowCount,1);
+        let exitCode:number|null=null,log='';
+        try{await promisify(execFile)(process.execPath,[execPath],{env:childEnv,timeout:90000,maxBuffer:1024*1024});}
+        catch(e:any){exitCode=Number(e.code);log=String(e.stdout??'')+'\n'+String(e.stderr??'');}
+        assert.equal(exitCode,1,'EXPECTED_NATIVE_EXECUTOR_FAILURE');
+        assert.match(log,/DISPATCH_TRACE phase=claim/);
+        assert.match(log,/FOP_NATIVE_SIMULATION_HOLD/);
+        assert.match(log,/FOP_SIMULATOR_NATIVE_DELIVERY_REQUIRED/);
+        assert.doesNotMatch(log,/PASS: dispatch acked/);
+        const after=await snapshot(),known=new Set(preExecution.map(x=>x.fact_id)),fresh=after.filter(x=>!known.has(x.fact_id));
+        const published=fresh.filter(x=>x.record_json.type==='ao_act_downlink_published_v1'&&x.record_json.payload.outbox_fact_id===outbox.fact_id);
+        assert.equal(published.length,1);
+        assert.equal(fresh.filter(x=>/receipt|acceptance|as_executed|roi|field_memory/i.test(x.record_json.type)).length,0);
+        assert.equal(fresh.filter(x=>x.record_json.type==='operation_plan_transition_v1'&&['ACKED','SUCCEEDED'].includes(x.record_json.payload.status)).length,0);
+        const queue=(await runtime.query('SELECT state,receipt_fact_id,attempt_count,publish_fact_id FROM dispatch_queue_v1 WHERE outbox_fact_id=$1',[outbox.fact_id])).rows;
+        assert.equal(queue.length,1);assert.equal(queue[0].state,'DISPATCHED');assert.equal(queue[0].receipt_fact_id,null);assert.equal(queue[0].attempt_count,1);
+        const index=await readIndex();assert.equal(index.status,'DISPATCHED');assert.equal(index.receipt_fact_id,null);
+        const failure={status:'PASS_FOP_01B_B3_NATIVE_FAILURE_HOLD_TEST_ONLY',case_ref:stored.exact_ref,task_fact_id:b2Receipt.task_fact_id,act_task_id:actualTask.act_task_id,outbox_fact_id:outbox.fact_id,publish_fact_id:published[0].fact_id,executor_exit:exitCode,fault:'VIRTUAL_FIELD_BINDING_REVOKED_AFTER_OUTBOX',native_error:'FOP_SIMULATOR_NATIVE_DELIVERY_REQUIRED',queue_state:queue[0].state,index_status:index.status,receipt_created:false,acceptance_created:false,recovery_status:'HOLD_NOT_RECOVERED',actual_metered_volume_l:null,production:false,physical_execution:false};
+        console.log(JSON.stringify(failure));await writeFile(process.env.FOP_B3_FAILURE_RECEIPT!,JSON.stringify(failure,null,2)+'\n');
+      }else{
       let executorOutput='';
       try{
        const result=await promisify(execFile)(process.execPath,[execPath],{env:childEnv,timeout:90000,maxBuffer:1024*1024});
@@ -548,12 +575,38 @@ try{
         assert.equal(v.outcome.status,'UNKNOWN');assert.equal(v.outcome.agronomic_causal_effect,'NOT_ESTABLISHED');
         assert.equal(v.cost.total_actual_cost,null);assert.equal(v.cost.verified_partial_amount,null);
         assert.ok(v.cost.buckets.every((x:any)=>x.value===null));assert.equal(v.rights.production,false);assert.equal(v.rights.device_execution,false);
+        const comparison=v.controlled_comparison;
+        assert.equal(comparison.evidence_class,'TEST_ONLY');assert.equal(comparison.observation_source,'CONTROLLED_INPUT_NOT_FIELD_OBSERVATION');
+        assert.equal(comparison.pre_fraction,0.23);assert.equal(comparison.post_fraction,0.27);assert.equal(comparison.delta_percentage_points,4);
+        assert.equal(comparison.simulated_volume_l,120);assert.equal(comparison.water_rate_eur_m3,2);assert.equal(comparison.estimated_water_cost_eur,0.24);
+        assert.equal(comparison.estimated_total_cost,null);assert.equal(comparison.actual_cost,null);assert.equal(comparison.cost_basis,'SCENARIO_ESTIMATE_NOT_ACTUAL');
+        assert.equal(comparison.agricultural_outcome,'UNKNOWN');assert.equal(comparison.causal_effect,'NOT_ESTABLISHED');
+        const browser=await chromium.launch({headless:true});
+        try{
+         const ctx=await browser.newContext({viewport:{width:1440,height:1000}});
+         await ctx.route('**/*',r=>real.allowed(r.request().url())?r.continue():r.abort());
+         const page=await ctx.newPage();await page.goto(real.origin+'/manager');await real.login(page);
+         const panel=page.getByRole('region',{name:'原生灌溉经营结果'});
+         await panel.getByRole('button',{name:'读取灌溉经营事件'}).click();
+         await panel.getByRole('combobox',{name:'原生经营事件'}).selectOption('b1-approved');
+         const pending=page.waitForResponse(r=>r.url()===real.origin+path&&r.request().method()==='GET');
+         await panel.getByRole('button',{name:'读取原生经营结果'}).click();const response=await pending;
+         assert.equal(response.status(),200);const displayed=(await response.json()).projection;
+         assert.deepEqual(displayed.operation,v.operation);assert.deepEqual(displayed.acceptance,v.acceptance);
+         await panel.getByTestId('native-outcome-result').waitFor();
+         for(const [id,value] of Object.entries({'native-plan':plan.operation_plan_id,'native-task':actualTask.act_task_id,'native-receipt':nr.fact_id,'native-as-executed':ae.as_executed_id,'native-acceptance':acceptance.fact_id,'native-verdict':'PARTIAL','native-sim-water':'120 L','native-metered':'未知（null）','native-agricultural-outcome':'UNKNOWN','native-actual-cost':'未知（null）','controlled-delta':'4 个百分点','controlled-water-cost':'0.24 EUR（情景估算）'})){
+          assert.equal(await panel.getByTestId(id).textContent(),value,id);
+         }
+         assert.ok(process.env.FOP_B5_SCREENSHOT);await panel.screenshot({path:process.env.FOP_B5_SCREENSHOT});
+         await ctx.close();
+        }finally{await browser.close();}
         readAllowed=false;try{const blocked=await real.request('GET',path);assert.equal(blocked.statusCode,403,blocked.body);}finally{readAllowed=true;}
         businessActive=false;try{const blocked=await real.request('GET',path);assert.ok([403,503].includes(blocked.statusCode),blocked.body);}finally{businessActive=true;}
         assert.deepEqual(await snapshot(),before);assert.deepEqual(await downstream(),downBefore);assert.deepEqual(await readIndex(),beforeIndexB4);
-        const receiptB5={status:'PASS_FOP_01B_B5_NATIVE_MANAGER_OUTCOME_READ_TEST_ONLY',case_ref:stored.exact_ref,operation_plan_fact_id:plan.operation_plan_fact_id,task_fact_id:b2Receipt.task_fact_id,receipt_fact_id:nr.fact_id,as_executed_id:ae.as_executed_id,acceptance_fact_id:acceptance.fact_id,manager_http:200,case_link:v.case_link.status,source_lane:v.execution.source_lane,actual_cost:v.cost.total_actual_cost,outcome:v.outcome.status,causal_effect:v.outcome.agronomic_causal_effect,actual_metered_volume_l:v.execution.simulation.actual_metered_volume_l,read_only:true,production:false,physical_execution:false,negative_checks:['anonymous','land grant revoked','business grant revoked'],browser_verified:false};
+        const receiptB5={status:'PASS_FOP_01B_B5_NATIVE_MANAGER_OUTCOME_READ_TEST_ONLY',case_ref:stored.exact_ref,operation_plan_fact_id:plan.operation_plan_fact_id,task_fact_id:b2Receipt.task_fact_id,receipt_fact_id:nr.fact_id,as_executed_id:ae.as_executed_id,acceptance_fact_id:acceptance.fact_id,manager_http:200,case_link:v.case_link.status,source_lane:v.execution.source_lane,actual_cost:v.cost.total_actual_cost,outcome:v.outcome.status,causal_effect:v.outcome.agronomic_causal_effect,actual_metered_volume_l:v.execution.simulation.actual_metered_volume_l,read_only:true,production:false,physical_execution:false,negative_checks:['anonymous','land grant revoked','business grant revoked'],browser_verified:true,controlled_comparison:comparison};
         console.log(JSON.stringify(receiptB5));await writeFile(process.env.FOP_B5_RECEIPT!,JSON.stringify(receiptB5,null,2)+'\n');
        }
+      }
       }
      }
     }
