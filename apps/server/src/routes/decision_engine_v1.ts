@@ -2,6 +2,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { Pool } from "pg";
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
+import { convergeFopSimulationTerminalV1 } from "../domain/controlplane/task_service.js";
 import fs from "node:fs";
 import path from "node:path";
 import { requireAoActAnyScopeV0, requireAoActScopeV0, type AoActAuthContextV0 } from "../auth/ao_act_authz_v0.js";
@@ -2287,78 +2288,22 @@ export function registerDecisionEngineV1Routes(app: FastifyInstance, pool: Pool)
       }
     });
 
-    // Converge only the existing queue and plan projection, from the native
-    // receipt writer's actual terminal facts. No extra acceptance or execution
-    // fact is created, and no simulated quantity becomes measured water.
+    // Submit exact native terminal evidence to the existing delivery owner.
     if (simulated) {
-      const db = await pool.connect();
       try {
-        await db.query("BEGIN");
-        const receiptId = String(delegated.json.fact_id ?? "");
-        const planId = String(delegated.json.operation_plan_fact_id ?? "");
-        const transitionId = String(delegated.json.operation_plan_transition_fact_id ?? "");
-        if (!receiptId || !planId || !transitionId || !simulationOutboxFactId) {
-          throw new Error("FOP_SIMULATOR_TERMINAL_NATIVE_IDS_REQUIRED");
-        }
-        const facts = (await db.query(
-          "SELECT fact_id,source,record_json FROM facts WHERE fact_id=ANY($1::text[])",
-          [[receiptId,planId,transitionId,simulationFactId,simulationOutboxFactId]]
-        )).rows;
-        const exact = (id: string, type: string, source: string) => {
-          const f = facts.find(x=>x.fact_id===id);
-          const value = f?.record_json?.payload;
-          if (f?.source!==source || f?.record_json?.type!==type || !value ||
-              !["tenant_id","project_id","group_id"].every(k=>value[k]===taskPayload[k]) ||
-              value.act_task_id!==act_task_id) throw new Error("FOP_SIMULATOR_TERMINAL_FACT_MISMATCH:"+type);
-          return value;
-        };
-        const nr=exact(receiptId,"ao_act_receipt_v0","api/control/ao_act");
-        const np=exact(planId,"operation_plan_v1","api/control/ao_act");
-        const nt=exact(transitionId,"operation_plan_transition_v1","api/control/ao_act");
-        const ns=exact(simulationFactId,"irrigation_simulation_receipt_v1","api/v1/simulators/irrigation/execute");
-        const no=exact(simulationOutboxFactId,"ao_act_dispatch_outbox_v1","api/v1/ao-act/dispatches");
-        if (nr.status!=="executed" || nr.operation_plan_id!==operation_plan_id ||
-            nr.executor_id?.id!==auth.actor_id || nr.meta?.outbox_fact_id!==simulationOutboxFactId ||
-            nr.meta?.evidence_class!=="TEST_ONLY" || nr.meta?.formal_eligible!==false ||
-            nr.meta?.physical_execution!==false || nr.resource_usage?.water_l!==null ||
-            !isDeepStrictEqual(nr.meta?.irrigation_simulation_result_v1,simulated) ||
-            np.operation_plan_id!==operation_plan_id || np.status!=="SUCCEEDED" ||
-            np.receipt_fact_id!==receiptId || np.approval_decision_fact_id!==taskPayload.meta.approval_decision_fact_id ||
-            nt.operation_plan_id!==operation_plan_id || nt.from_status!=="ACKED" ||
-            nt.status!=="SUCCEEDED" || nt.receipt_fact_id!==receiptId ||
-            ns.receipt_fact_id!==receiptId || ns.outbox_fact_id!==simulationOutboxFactId ||
-            ns.formal_eligible!==false || ns.physical_execution!==false ||
-            ns.evidence_sha256!==evidence_sha256 ||
-            !isDeepStrictEqual(ns.irrigation_simulation_result_v1,simulated) ||
-            no.task_fact_id!==taskFact.fact_id) throw new Error("FOP_SIMULATOR_TERMINAL_PROVENANCE_MISMATCH");
-        const idx = (await db.query(`SELECT status,source_fact_id,receipt_fact_id,act_task_id,approval_decision_fact_id
-          FROM operation_plan_index_v1 WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3
-            AND operation_plan_id=$4 AND field_id=$5 FOR UPDATE`,
-          [tenant.tenant_id,tenant.project_id,tenant.group_id,operation_plan_id,taskPayload.field_id])).rows;
-        if (idx.length!==1 || idx[0].status!=="DISPATCHED" || idx[0].receipt_fact_id!==null ||
-            idx[0].act_task_id!==act_task_id || idx[0].approval_decision_fact_id!==taskPayload.meta.approval_decision_fact_id ||
-            idx[0].source_fact_id!==fopPlan?.fact_id) throw new Error("FOP_SIMULATOR_TERMINAL_INDEX_PREDECESSOR");
-        const queue = await db.query(`UPDATE dispatch_queue_v1 SET state='SUCCEEDED',receipt_fact_id=$1,
-          claim_id=NULL,lease_token=NULL,leased_by=NULL,lease_expires_at=NULL,lease_expire_at=NULL,lease_until_ts=NULL,updated_at=NOW()
-          WHERE tenant_id=$2 AND project_id=$3 AND group_id=$4 AND act_task_id=$5 AND command_id=$5
-            AND task_fact_id=$6 AND outbox_fact_id=$7 AND state='ACKED' AND receipt_fact_id IS NULL
-            AND leased_by=$8 AND lease_expires_at>NOW() AND publish_fact_id IS NOT NULL AND adapter_hint='irrigation_simulator'`,
-          [receiptId,tenant.tenant_id,tenant.project_id,tenant.group_id,act_task_id,taskFact.fact_id,simulationOutboxFactId,auth.actor_id]);
-        if(queue.rowCount!==1) throw new Error("FOP_SIMULATOR_TERMINAL_QUEUE_PREDECESSOR");
-        const index = await db.query(`UPDATE operation_plan_index_v1 SET status='SUCCEEDED',receipt_fact_id=$1,source_fact_id=$2,
-          updated_ts=$3,updated_at=NOW() WHERE tenant_id=$4 AND project_id=$5 AND group_id=$6
-          AND operation_plan_id=$7 AND field_id=$8 AND act_task_id=$9 AND status='DISPATCHED'
-          AND receipt_fact_id IS NULL AND source_fact_id=$10`,
-          [receiptId,planId,np.updated_ts,tenant.tenant_id,tenant.project_id,tenant.group_id,operation_plan_id,
-            taskPayload.field_id,act_task_id,idx[0].source_fact_id]);
-        if(index.rowCount!==1) throw new Error("FOP_SIMULATOR_TERMINAL_INDEX_UPDATE");
-        await db.query("COMMIT");
+        await convergeFopSimulationTerminalV1(pool,auth,{
+          act_task_id,task_fact_id:taskFact.fact_id,operation_plan_id,
+          dispatched_plan_fact_id:String(fopPlan?.fact_id??""),
+          receiptId:String(delegated.json.fact_id??""),
+          planId:String(delegated.json.operation_plan_fact_id??""),
+          transitionId:String(delegated.json.operation_plan_transition_fact_id??""),
+          simulationFactId,simulationOutboxFactId:String(simulationOutboxFactId??""),evidence_sha256
+        });
       } catch(e) {
-        await db.query("ROLLBACK");
         req.log.error({err:e,act_task_id},"FOP simulator receipt persisted; terminal projection convergence held");
         return reply.status(409).send({ok:false,error:"FOP_SIMULATOR_TERMINAL_CONVERGENCE_HOLD",
           reason:String((e as Error).message),receipt_fact_id:delegated.json.fact_id,simulation_fact_id:simulationFactId});
-      } finally {db.release();}
+      }
     }
 
     return reply.send({
