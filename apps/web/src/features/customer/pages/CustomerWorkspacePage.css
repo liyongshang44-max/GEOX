@@ -1,0 +1,166 @@
+.customerWorkspacePage .productPageShell__main {
+  display: grid;
+  gap: 18px;
+}
+
+.customerWorkspaceMetricGrid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.customerWorkspaceMetricGrid--three {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.customerWorkspaceFieldGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.customerWorkspaceFieldCard,
+.customerWorkspaceEvidenceItem {
+  min-width: 0;
+  border: 1px solid var(--product-border, rgba(31, 41, 55, 0.14));
+  border-radius: 14px;
+  padding: 16px;
+  background: var(--product-card-background, transparent);
+}
+
+.customerWorkspaceFieldCard__top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.customerWorkspaceFieldCard__top h3 {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 650;
+}
+
+.customerWorkspaceFieldCard__top p {
+  margin: 6px 0 0;
+  color: var(--product-muted, #667085);
+  font-size: 0.875rem;
+}
+
+.customerWorkspaceFacts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin: 16px 0;
+}
+
+.customerWorkspaceFacts--two {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.customerWorkspaceFacts div {
+  min-width: 0;
+}
+
+.customerWorkspaceFacts dt {
+  color: var(--product-muted, #667085);
+  font-size: 0.78rem;
+}
+
+.customerWorkspaceFacts dd {
+  margin: 4px 0 0;
+  font-size: 0.9rem;
+  overflow-wrap: anywhere;
+}
+
+.customerWorkspaceLink {
+  display: inline-flex;
+  align-items: center;
+  min-height: 36px;
+  color: var(--product-link, #2459a6);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.customerWorkspaceLink:hover {
+  text-decoration: underline;
+}
+
+.customerWorkspaceTwoColumn {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  align-items: start;
+}
+
+.customerWorkspaceList {
+  display: grid;
+  gap: 10px;
+}
+
+.customerWorkspaceListItem {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--product-border, rgba(31, 41, 55, 0.1));
+}
+
+.customerWorkspaceListItem:last-child {
+  border-bottom: 0;
+}
+
+.customerWorkspaceListItem strong {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.customerWorkspaceListItem p {
+  margin: 5px 0;
+  color: var(--product-muted, #667085);
+}
+
+.customerWorkspaceListItem small {
+  display: block;
+  margin-top: 5px;
+  color: var(--product-muted, #667085);
+}
+
+.customerWorkspaceEvidenceGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.customerWorkspaceEvidenceItem p {
+  margin: 12px 0 0;
+  color: var(--product-muted, #667085);
+}
+
+@media (max-width: 900px) {
+  .customerWorkspaceMetricGrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .customerWorkspaceFieldGrid,
+  .customerWorkspaceTwoColumn {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 560px) {
+  .customerWorkspaceMetricGrid,
+  .customerWorkspaceMetricGrid--three,
+  .customerWorkspaceEvidenceGrid,
+  .customerWorkspaceFacts,
+  .customerWorkspaceFacts--two {
+    grid-template-columns: 1fr;
+  }
+
+  .customerWorkspaceFieldCard,
+  .customerWorkspaceEvidenceItem {
+    padding: 13px;
+  }
+}
