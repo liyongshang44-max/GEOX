@@ -6,8 +6,10 @@
 // 3) adds explicit dispatch/outbox facts so adapters can drain a bounded queue without auto-scheduling.
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify"; // Fastify types for route handlers.
-import type { Pool } from "pg"; // Postgres pool typing.
-import { createHash, randomUUID } from "node:crypto"; // Stable unique ids for wrapper facts + payload hashing.
+import type { Pool, PoolClient } from "pg"; // Postgres pool typing.
+import { createHash, randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
+import { prepareIrrigationExecutionTestOnlyV1, type IrrigationExecutionPreparationV1 } from "./irrigation_action_mapping_v1.js"; // Stable unique ids for wrapper facts + payload hashing.
 import { requireAoActScopeV0, requireAoActAdminV0, type AoActAuthContextV0 } from "../../auth/ao_act_authz_v0.js"; // Reuse existing token/scope auth.
 import { decideDispatchCandidates, type DispatchExecutorResource } from "./dispatch_decision_strategy.js";
 import { resolveApprovalExecutionContextV1 } from "./approval_execution_context_v1.js";
@@ -286,7 +288,7 @@ async function ensureDeviceBelongsTenantOr404(pool: Pool, tenant: TenantTriple, 
   return (q.rowCount ?? 0) > 0;
 }
 
-async function insertFact(pool: Pool, source: string, record_json: any): Promise<string> {
+async function insertFact(pool: Pool | PoolClient, source: string, record_json: any): Promise<string> {
   const fact_id = randomUUID(); // Wrapper fact id.
   await pool.query(
     "INSERT INTO facts (fact_id, occurred_at, source, record_json) VALUES ($1, NOW(), $2, $3::jsonb)",
@@ -358,7 +360,7 @@ async function ensureDispatchQueueRuntime(pool: Pool): Promise<void> {
   await ensureDispatchQueueRuntimePromise;
 }
 
-async function upsertDispatchQueueReady(pool: Pool, row: {
+async function upsertDispatchQueueReady(pool: Pool | PoolClient, row: {
   tenant: TenantTriple;
   queue_id: string;
   act_task_id: string;
@@ -371,7 +373,7 @@ async function upsertDispatchQueueReady(pool: Pool, row: {
   retain: boolean;
   adapter_hint: string | null;
 }): Promise<void> {
-  await ensureDispatchQueueRuntime(pool);
+  if ("connect" in pool) await ensureDispatchQueueRuntime(pool as Pool);
   await pool.query(
     `INSERT INTO dispatch_queue_v1 (
        queue_id, tenant_id, project_id, group_id, act_task_id, command_id, task_fact_id, outbox_fact_id,
@@ -1104,7 +1106,7 @@ export function shouldTreatAckAsIdempotent(input: {
 }
 
 async function transitionOperationPlanStateV1(
-  pool: Pool,
+  pool: Pool | PoolClient,
   tenant: TenantTriple,
   operationPlanFact: ParsedFactRow,
   transition: {
@@ -2267,7 +2269,11 @@ async function buildOperationsConsole(pool: Pool, tenant: TenantTriple): Promise
   };
 }
 
-export function registerControlPlaneV1Routes(app: FastifyInstance, pool: Pool): void {
+// Only an isolated server composition can supply this test configuration.
+export function registerControlPlaneV1Routes(app: FastifyInstance, pool: Pool, options: {
+  fopIrrigationTestConfiguration?: IrrigationExecutionPreparationV1["configuration"];
+} = {}): void {
+  const fopConfiguration = options.fopIrrigationTestConfiguration ? structuredClone(options.fopIrrigationTestConfiguration) : null;
   // POST /api/v1/approvals
   // Stable REST wrapper around Sprint25 approval_request runtime.
   app.post("/api/v1/approvals", async (req, reply) => {
@@ -2837,6 +2843,128 @@ export function registerControlPlaneV1Routes(app: FastifyInstance, pool: Pool): 
     const taskFact = await loadLatestFactByTypeAndKey(pool, "ao_act_task_v0", "payload,act_task_id", act_task_id, tenant);
     if (!taskFact) return reply.status(404).send({ ok: false, error: "NOT_FOUND" });
     const taskPayload = taskFact.record_json?.payload ?? {};
+    // H40 business-derived tasks have no physical device command. Only the
+    // explicitly composed private test lane may resolve virtual execution.
+    if (taskPayload?.meta?.source === "OPERATION_PLAN_READY_V1" &&
+        taskPayload.meta.recommendation_id == null && taskPayload.meta.recommendation_fact_id == null) {
+      if (!fopConfiguration || process.env.FOP_B3_OUTBOX_TEST_ONLY !== "1" ||
+          process.env.GEOX_RUNTIME_ENV !== "test" || process.env.NODE_ENV === "production" ||
+          process.env.P6_TEST_ONLY !== "1" || process.env.FOP_B1_NATIVE_TEST_ONLY !== "1" ||
+          process.env.GITHUB_REPOSITORY !== "liyongshang44-max/farm-decision-workspace" ||
+          process.env.GITHUB_HEAD_REF !== "acceptance/fop01b-native-b1-private" ||
+          process.env.GITHUB_ACTIONS !== "true" || process.env.RUNNER_ENVIRONMENT !== "github-hosted" ||
+          process.env.GITHUB_EVENT_NAME !== "pull_request") {
+        return reply.status(403).send({ok:false,error:"FOP_OUTBOX_ISOLATED_ONLY"});
+      }
+      if (!auth.scopes.includes("action.task.dispatch") || !auth.allowed_field_ids.includes(taskPayload.field_id)) {
+        return reply.status(403).send({ok:false,error:"FOP_OUTBOX_DISPATCH_AUTHORITY_REQUIRED"});
+      }
+      if (Object.keys(body).some(k => !["tenant_id","project_id","group_id","command_id"].includes(k))) {
+        return badRequest(reply,"FOP_OUTBOX_OVERRIDE_DENIED");
+      }
+      const identity = (await pool.query("SELECT current_database() AS db,current_user AS principal")).rows[0];
+      if (identity?.db !== "geox_p6_bc_native_test" || identity?.principal !== "geox_runtime_v1") {
+        return reply.status(403).send({ok:false,error:"FOP_OUTBOX_DATABASE_DENIED"});
+      }
+      await ensureDispatchQueueRuntime(pool);
+      const db = await pool.connect();
+      try {
+        await db.query("BEGIN");
+        const reject = (reason: string) => { throw new Error(reason); };
+        const operation_plan_id = String(taskPayload.operation_plan_id ?? "");
+        const idx = (await db.query(`SELECT * FROM operation_plan_index_v1
+          WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND operation_plan_id=$4 FOR UPDATE`,
+          [tenant.tenant_id,tenant.project_id,tenant.group_id,operation_plan_id])).rows[0];
+        if (!idx || idx.act_task_id !== act_task_id || idx.field_id !== taskPayload.field_id ||
+            idx.approval_decision_fact_id !== taskPayload.meta.approval_decision_fact_id || idx.receipt_fact_id) reject("FOP_OUTBOX_INDEX_MISMATCH");
+        const existing = (await db.query(`SELECT outbox_fact_id,task_fact_id,state FROM dispatch_queue_v1
+          WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND act_task_id=$4`,
+          [tenant.tenant_id,tenant.project_id,tenant.group_id,act_task_id])).rows;
+        if (existing.length) {
+          if (existing.length !== 1 || existing[0].task_fact_id !== taskFact.fact_id) reject("FOP_OUTBOX_REPLAY_MISMATCH");
+          await db.query("COMMIT");
+          return reply.send({ok:true,already_queued:true,outbox_fact_id:existing[0].outbox_fact_id,act_task_id,command_id});
+        }
+        if (idx.status !== "READY" || idx.source_fact_id !== taskFact.fact_id) reject("FOP_OUTBOX_READY_REQUIRED");
+        const facts = (await db.query(`SELECT fact_id,occurred_at,source,record_json FROM facts
+          WHERE fact_id=ANY($1::text[])`, [[taskPayload.meta.operation_plan_fact_id,taskPayload.meta.approval_request_fact_id,
+          taskPayload.meta.approval_decision_fact_id]])).rows;
+        const plan = facts.find(x=>x.fact_id===taskPayload.meta.operation_plan_fact_id);
+        const ap = facts.find(x=>x.fact_id===taskPayload.meta.approval_request_fact_id);
+        const dec = facts.find(x=>x.fact_id===taskPayload.meta.approval_decision_fact_id);
+        const pp=plan?.record_json?.payload, ar=ap?.record_json?.payload, dp=dec?.record_json?.payload;
+        const scoped=(x:any)=>x && ["tenant_id","project_id","group_id","field_id"].every(k=>x[k]===taskPayload[k]);
+        if (plan?.record_json?.type!=="operation_plan_v1" || pp?.source!=="FOP_P16_BUSINESS_DECISION_TEST_ONLY" ||
+            pp.operation_plan_id!==operation_plan_id || pp.approval_decision!=="APPROVE" ||
+            pp.approval_decision_fact_id!==dec?.fact_id || pp.approval_request_transition_fact_id!==ap?.fact_id ||
+            !scoped(pp)||!scoped(ar)||!scoped(dp) ||
+            ap?.record_json?.type!=="approval_request_v1" || ar.status!=="APPROVED" ||
+            ar.request_id!==taskPayload.approval_request_id || ar.approval_decision_fact_id!==dec?.fact_id ||
+            ar.proposal?.meta?.source!=="FOP_P16_BUSINESS_DECISION_TEST_ONLY" ||
+            ar.proposal?.meta?.no_direct_execution!==true || ar.proposal?.meta?.allow_auto_task_issue!==false ||
+            dec?.record_json?.type!=="approval_decision_v1" || dp.decision!=="APPROVED" || dp.request_id!==ar.request_id ||
+            !isDeepStrictEqual(pp.parameters,taskPayload.parameters)||!isDeepStrictEqual(pp.time_window,taskPayload.time_window)||
+            !isDeepStrictEqual(ar.proposal.parameters,taskPayload.parameters)||!isDeepStrictEqual(ar.proposal.time_window,taskPayload.time_window)) reject("FOP_OUTBOX_APPROVAL_MISMATCH");
+        const evidence=(await db.query(`SELECT fact_id,source,record_json FROM facts WHERE
+          record_json::jsonb#>>'{payload,tenant_id}'=$1 AND record_json::jsonb#>>'{payload,project_id}'=$2
+          AND record_json::jsonb#>>'{payload,group_id}'=$3 AND record_json::jsonb#>>'{payload,operation_plan_id}'=$4
+          AND record_json::jsonb->>'type' IN ('operation_plan_transition_v1','ao_act_dispatch_v1')`,
+          [tenant.tenant_id,tenant.project_id,tenant.group_id,operation_plan_id])).rows;
+        const ready=evidence.filter(x=>x.source==="operator_operation_plan_transition_api" && x.record_json.payload.status==="READY" &&
+          x.record_json.payload.from_status==="APPROVED" && scoped(x.record_json.payload) &&
+          x.record_json.payload.decision_fact_id===dec.fact_id);
+        const intents=evidence.filter(x=>x.source==="api/v1/operator/dispatch/action" &&
+          x.record_json.payload.task_fact_id===taskFact.fact_id && x.record_json.payload.act_task_id===act_task_id &&
+          x.record_json.payload.status==="DISPATCH_REQUESTED" && x.record_json.payload.dispatch_intent===true &&
+          x.record_json.payload.delivery_confirmed===false && x.record_json.payload.acknowledgement_confirmed===false &&
+          x.record_json.payload.actor_id!==taskPayload.issuer?.id);
+        if(ready.length!==1||intents.length!==1) reject("FOP_OUTBOX_READY_OR_INTENT_MISSING");
+        const prep=prepareIrrigationExecutionTestOnlyV1({task:taskPayload,task_fact_id:taskFact.fact_id,configuration:fopConfiguration},Date.now());
+        if(prep.status!=="PREPARED_TEST_CONFIGURATION") throw Error(prep.reason);
+        const device_id=prep.declared_test_binding.device_id;
+        const bindings=(await db.query(`SELECT d.device_id,b.field_id,b.bound_ts_ms FROM device_index_v1 d
+          JOIN device_binding_index_v1 b ON b.tenant_id=d.tenant_id AND b.device_id=d.device_id
+          WHERE d.tenant_id=$1 AND d.device_id=$2 AND d.device_mode='simulator' AND b.field_id=$3 FOR SHARE OF d,b`,
+          [tenant.tenant_id,device_id,taskPayload.field_id])).rows;
+        if(bindings.length!==1) reject("FOP_OUTBOX_VIRTUAL_BINDING_REQUIRED");
+        const executable={...taskPayload,adapter_type:"irrigation_simulator",
+          parameters:{...taskPayload.parameters,valve_id:prep.declared_test_binding.valve_id,
+            flow_lpm:prep.declared_test_binding.flow_lpm,duration_sec:prep.planned_duration_sec},
+          meta:{...taskPayload.meta,device_id,adapter_type:"irrigation_simulator"}};
+        const capability=parseTaskCapability(executable);
+        if(!capability.ok) throw Error("FOP_OUTBOX_CAPABILITY_REJECTED");
+        const c=capability.value;
+        if(!checkCapabilityCompatibilityMatrix({capability:{...c,explain:c.explain??""},adapter_type:"irrigation_simulator"}).ok ||
+           !assertTenantFieldDeviceTriple(executable).ok || !validateAdapterTask("irrigation_simulator",executable).ok) reject("FOP_OUTBOX_ADAPTER_REJECTED");
+        const common={...tenant,act_task_id,command_id,device_id,downlink_topic:`/device/${device_id}/cmd`,
+          qos:1,retain:false,adapter_hint:"irrigation_simulator",capability:c.capability,
+          capability_parameters:c.parameters,evidence_requirements:c.evidence_requirements,
+          actor_id:auth.actor_id,token_id:auth.token_id,created_at_ts:Date.now(),evidence_class:"TEST_ONLY",
+          physical_execution:false,production:false};
+        const dispatch_fact_id=await insertFact(db,"api/v1/ao-act/tasks/dispatch",{type:"ao_act_task_dispatched_v1",payload:{...common,dispatch_mode:"OUTBOX_ONLY",task_fact_id:taskFact.fact_id,dispatch_intent_fact_id:intents[0].fact_id}});
+        const outbox_fact_id=await insertFact(db,"api/v1/ao-act/dispatches",{type:"ao_act_dispatch_outbox_v1",payload:{...common,
+          task_fact_id:taskFact.fact_id,dispatch_fact_id,dispatch_intent_fact_id:intents[0].fact_id,
+          ready_transition_fact_id:ready[0].fact_id,
+          irrigation_execution_preparation_v1:{task_fact_id:taskFact.fact_id,configuration:fopConfiguration,prepared:prep,
+            native_virtual_binding:{...bindings[0],evidence_class:"TEST_ONLY"}}}});
+        await upsertDispatchQueueReady(db,{tenant,queue_id:"dq_"+randomUUID().replace(/-/g,""),act_task_id,command_id,
+          task_fact_id:taskFact.fact_id,outbox_fact_id,device_id,downlink_topic:common.downlink_topic,qos:1,retain:false,adapter_hint:"irrigation_simulator"});
+        // Exact H39 READY evidence + H40 index are the canonical predecessor.
+        // Materialize the next native plan version, never rewrite the original.
+        const transition=await transitionOperationPlanStateV1(db,tenant,{...plan,record_json:{...plan.record_json,payload:{...pp,status:"READY",act_task_id}}},{
+          next_status:"DISPATCHED",trigger:"task_dispatch",act_task_id,decision_fact_id:dec.fact_id},"api/v1/ao-act/tasks/dispatch");
+        const updated=await db.query("UPDATE operation_plan_index_v1 SET status='DISPATCHED',source_fact_id=$1,updated_ts=$2,updated_at=NOW() WHERE operation_plan_id=$3 AND status='READY' AND act_task_id=$4 AND tenant_id=$5 AND project_id=$6 AND group_id=$7",
+          [transition.operation_plan_fact_id,Date.now(),operation_plan_id,act_task_id,tenant.tenant_id,tenant.project_id,tenant.group_id]);
+        if(updated.rowCount!==1) reject("FOP_OUTBOX_INDEX_UPDATE_MISMATCH");
+        await db.query("COMMIT");
+        return reply.send({ok:true,act_task_id,command_id,dispatch_fact_id,outbox_fact_id,already_queued:false,
+          device_id,operation_plan_id,operation_plan_transition_fact_id:transition.transition_fact_id,
+          operation_plan_update_fact_id:transition.operation_plan_fact_id,evidence_class:"TEST_ONLY",physical_execution:false});
+      } catch(e) {
+        await db.query("ROLLBACK");
+        return reply.status(409).send({ok:false,error:String((e as Error).message)});
+      } finally {db.release();}
+    }
     const bodyAdapterHint = typeof body?.adapter_hint === "string" ? body.adapter_hint.trim() : "";
     const taskAdapterType = typeof taskPayload?.adapter_type === "string" ? taskPayload.adapter_type.trim() : "";
     const metaAdapterType = typeof taskPayload?.meta?.adapter_type === "string" ? String(taskPayload.meta.adapter_type).trim() : "";
