@@ -391,6 +391,7 @@ jobs:
           # successor transaction checked by the protected base's policy.
           if git diff --exit-code "$MCFT_BASE_SHA" HEAD -- docs/digital_twin/mcft docs/architecture/semantic_convergence ':(exclude)docs/architecture/semantic_convergence/GEOX-BLINE-ACTIVE-RUNTIME-SURFACE-DISPOSITION-V1.json' ':(glob).github/workflows/bline-*.yml' ':(glob)scripts/governance_acceptance/ACCEPTANCE_BLINE_*.cjs' ':(glob)scripts/runtime_acceptance/ACCEPTANCE_BLINE_*'; then
             node scripts/governance_acceptance/MCFT_PV02_PRODUCT_READONLY_REGISTRY_V0.cjs "$MCFT_BASE_SHA"
+            echo 'PASS_PV02_FROZEN_AUTHORITY_BYTES_ONLY; independent B-Line review remains required'
           else
             mkdir -p "$RUNNER_TEMP/pv02-trusted-bline-control"
             for f in MCFT_PV02_REQUIRED_RELEASE_V1.cjs MCFT_PV02_PRODUCT_CI_APPLICABILITY_V1.cjs; do
@@ -398,7 +399,6 @@ jobs:
             done
             node "$RUNNER_TEMP/pv02-trusted-bline-control/MCFT_PV02_REQUIRED_RELEASE_V1.cjs" --bline-successor-maintenance
           fi
-          echo 'PASS_PV02_FROZEN_AUTHORITY_BYTES_ONLY; independent B-Line review remains required'
   main-ci-evidence:
     if: github.event_name != 'push'
     name: PV02 exact subject main CI readback

@@ -213,15 +213,11 @@ async function enforcePv02({get,pr,event,checkedOutBase,wait,maxPolls=180}){
   // Do not accept a candidate-generated main-CI receipt. Read the actual main CI independently.
   const main=await exactSuccessfulJobs({get,subject,path:MAIN_CI,required:['build-test','acceptance'],wait,maxPolls});
   const releaseLane=obligation.requireReleaseLaneSelftest?await exactSuccessfulJobs({get,subject,path:RELEASE_LANE,required:[RELEASE_SELFTEST],wait,maxPolls}):null;
+  const blineSuccessor=obligation.requireBlineSuccessorProof?await exactSuccessfulJobs({get,subject,path:BLINE_SUCCESSOR_PROOF,required:['baseline-evidence','current-main-w2-commercial-regression','b1-w3-commercial-regression'],wait,maxPolls}):null;
   // Every applicable workflow must still be the latest exact run/attempt at gate decision time.
-  for(const receipt of [central,main,...(releaseLane?[releaseLane]:[])].filter(Boolean)){
+  for(const receipt of [central,main,releaseLane,blineSuccessor].filter(Boolean)){
     const latest=await currentExactRun(get,subject,receipt.workflow_path);
     assert(latest&&latest.run.id===receipt.run_id&&latest.run.run_attempt===receipt.run_attempt&&latest.run.status==='completed'&&latest.run.conclusion==='success','PV02_FINAL_RUN_MOVED');
-  }
-  const blineSuccessor=obligation.requireBlineSuccessorProof?await exactSuccessfulJobs({get,subject,path:BLINE_SUCCESSOR_PROOF,required:['baseline-evidence','current-main-w2-commercial-regression','b1-w3-commercial-regression'],wait,maxPolls}):null;
-  if(blineSuccessor){
-    const latest=await currentExactRun(get,subject,blineSuccessor.workflow_path);
-    assert(latest&&latest.run.id===blineSuccessor.run_id&&latest.run.run_attempt===blineSuccessor.run_attempt&&latest.run.status==='completed'&&latest.run.conclusion==='success','BLINE_SUCCESSOR_RUN_MOVED');
   }
   const current=await get('/pulls/'+pr.number),base=await get('/git/ref/heads/main');
   assert(current.state==='open'&&base.object.sha===subject.baseSha,'PV02_SUBJECT_MOVED');
