@@ -9,18 +9,6 @@ jobs:
     if: github.head_ref == 'runtime/fop-b3a-durable-hold' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    services:
-      postgres:
-        image: postgres:16
-        env:
-          POSTGRES_USER: b3a_test
-          POSTGRES_PASSWORD: b3a_isolated_fixture
-          POSTGRES_DB: geox_b3a_test
-        ports:
-          - 5432/tcp
-        options: >-
-          --health-cmd "pg_isready -U b3a_test -d geox_b3a_test"
-          --health-interval 5s --health-timeout 5s --health-retries 10
     steps:
       - uses: actions/checkout@v4
         with:
@@ -38,7 +26,7 @@ jobs:
       - run: pnpm --filter @geox/executor build
       - name: Exact-head native fence proof
         env:
-          B3A_TEST_DATABASE_URL: postgresql://b3a_test:b3a_isolated_fixture@127.0.0.1:${{ job.services.postgres.ports[5432] }}/geox_b3a_test
+          B3A_TEST_DATABASE_URL: postgresql://b3a_test:b3a_isolated_fixture@127.0.0.1:18885/geox_b3a_test
           B3A_NATIVE_TEST_ONLY: '1'
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
@@ -48,12 +36,21 @@ jobs:
           printf 'listener 1883 0.0.0.0\nallow_anonymous true\npersistence false\n' > "$RUNNER_TEMP/b3a-mqtt/mosquitto.conf"
           chmod 644 "$RUNNER_TEMP/b3a-mqtt/mosquitto.conf"
           docker run --rm -d --name b3a-mqtt -p 127.0.0.1:18884:1883 -v "$RUNNER_TEMP/b3a-mqtt/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro" eclipse-mosquitto:2
-          trap 'docker rm -f b3a-mqtt >/dev/null 2>&1 || true' EXIT
-          for i in $(seq 1 30); do
-            if (echo >/dev/tcp/127.0.0.1/18884) 2>/dev/null; then break; fi
+          docker run --rm -d --name b3a-postgres -p 127.0.0.1:18885:5432 -e POSTGRES_USER=b3a_test -e POSTGRES_PASSWORD=b3a_isolated_fixture -e POSTGRES_DB=geox_b3a_test postgres:16 bash -c '
+            set -eu
+            while true; do
+              docker-entrypoint.sh postgres &
+              server_pid=$!
+              wait "$server_pid" || true
+              while pg_isready -h 127.0.0.1 -p 5432 -U "$POSTGRES_USER" -d "$POSTGRES_DB"; do sleep 1; done
+            done'
+          trap 'docker rm -f b3a-mqtt b3a-postgres >/dev/null 2>&1 || true' EXIT
+          for i in $(seq 1 60); do
+            if docker exec b3a-postgres pg_isready -U b3a_test -d geox_b3a_test >/dev/null 2>&1 && (echo >/dev/tcp/127.0.0.1/18884) 2>/dev/null; then break; fi
             sleep 1
           done
-          PG_CONTAINER_ID="$(docker ps --filter 'ancestor=postgres:16' --format '{{.ID}}' | head -n1)"
+          docker exec b3a-postgres pg_isready -U b3a_test -d geox_b3a_test
+          PG_CONTAINER_ID="$(docker ps --filter 'name=b3a-postgres' --format '{{.ID}}' | head -n1)"
           test -n "$PG_CONTAINER_ID"
           B3A_POSTGRES_CONTAINER_ID="$PG_CONTAINER_ID" pnpm exec tsx apps/server/test/b3a_native_dispatch_fence.fixture.ts | tee "$RUNNER_TEMP/b3a-native.log"
       - uses: actions/upload-artifact@v4
