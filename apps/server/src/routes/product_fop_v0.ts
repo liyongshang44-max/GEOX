@@ -99,7 +99,8 @@ export function registerFopProductReadV0Routes(
 // READ are required on each request, with no legacy bearer or client claim fallback.
 export function registerFopManagerNativeReadTestOnlyV0(app: FastifyInstance, pool: import("pg").Pool,
   authority: import("../auth/manager_authority_v1.js").ManagerAuthorizerV1,
-  readCase: (credential:string,scope:import("../product_projection/customer/irrigation_outcome_case_v1.js").FopScopeV0,caseId:string)=>Promise<unknown>) {
+  readCase: (credential:string,scope:import("../product_projection/customer/irrigation_outcome_case_v1.js").FopScopeV0,caseId:string)=>Promise<unknown>,
+  comparison?: Omit<NonNullable<FopReadSourcesV0["controlled_comparison"]>,"scope"|"operation_plan_id">) {
   if(process.env.FOP_B5_NATIVE_READ_TEST_ONLY!=="1"||process.env.GEOX_RUNTIME_ENV!=="test"||
      process.env.NODE_ENV==="production"||process.env.P6_TEST_ONLY!=="1"||
      process.env.GITHUB_REPOSITORY!=="liyongshang44-max/farm-decision-workspace"||
@@ -128,6 +129,7 @@ export function registerFopManagerNativeReadTestOnlyV0(app: FastifyInstance, poo
       if(reread.case_record.ref.content_hash!==sources.case_record.ref.content_hash||
          reread.case_record.ref.version!==sources.case_record.ref.version)throw Error("FOP_CASE_CHANGED_DURING_READ");
       authority.assertCurrent(current,fieldRef,"READ_FIELD_GEOMETRY");
+      if(comparison && sources.link_candidates.length===1) sources.controlled_comparison={...structuredClone(comparison),scope,operation_plan_id:sources.link_candidates[0].operation_plan_id};
       const projection=projectIrrigationOutcomeCaseV0(sources,new Date().toISOString());
       return reply.send({projection,evidence_class:"TEST_ONLY",production:false,physical_execution:false});
     }catch(e){
