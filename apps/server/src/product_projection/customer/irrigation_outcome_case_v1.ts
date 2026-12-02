@@ -299,7 +299,12 @@ export function projectIrrigationOutcomeCaseV0(input: FopReadSourcesV0, evaluate
   const outcome = observedOutcome(input, planId, receipt, acceptance, evaluatedAt);
   // Deliberately separate scenario arithmetic from measured observation/cost.
   // Never supply synthetic FIELD_OBSERVATION, METER or INVOICE records.
-  let controlledComparison=null;
+  let controlledComparison: {
+    evidence_class:"TEST_ONLY";source_ref:string;observation_source:"CONTROLLED_INPUT_NOT_FIELD_OBSERVATION";
+    pre_fraction:number;post_fraction:number;depth_top_cm:number;depth_bottom_cm:number;delta_percentage_points:number;
+    cost_basis:"SCENARIO_ESTIMATE_NOT_ACTUAL";simulated_volume_l:number;water_rate_eur_m3:number;estimated_water_cost_eur:number;
+    estimated_total_cost:null;actual_cost:null;agricultural_outcome:"UNKNOWN";causal_effect:"NOT_ESTABLISHED";
+  }|null=null;
   const scenario=input.controlled_comparison;
   if(scenario && nativeAsExecuted && planId===scenario.operation_plan_id){
     assertScope(scope,scenario.scope);
