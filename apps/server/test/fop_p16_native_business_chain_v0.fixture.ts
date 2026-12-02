@@ -13,6 +13,7 @@ import {registerManagerPilotModuleV1,type ManagerPilotCompositionV1} from '../sr
 import {createFopP16BusinessControlTestOnlyV0,registerApprovalRequestV1Routes} from '../src/routes/control_approval_request_v1.js';
 import {registerOperationPlanV1Routes} from '../src/routes/control_operation_plan_v1.js';
 import {registerAoActV1PrimaryRoutes} from '../src/routes/v1/ao_act.js';
+import {registerOperatorDispatchActionRoutes} from '../src/routes/v1/operator_dispatch_actions.js';
 import {prepareIrrigationExecutionTestOnlyV1,type IrrigationExecutionPreparationV1} from '../src/domain/controlplane/irrigation_action_mapping_v1.js';
 import type {GeoxLandGrantV1} from '../src/auth/manager_authority_v1.js';
 assert.equal(process.env.P6_TEST_ONLY,'1');assert.equal(process.env.FOP_B1_NATIVE_TEST_ONLY,'1');
@@ -52,6 +53,8 @@ registerApprovalRequestV1Routes(app,runtime);
 const b2=process.env.FOP_B2_NATIVE_TEST_ONLY==='1';
 const b3Preparation=process.env.FOP_B3_PREPARATION_TEST_ONLY==='1';
 if(b3Preparation){assert.equal(b2,true);assert.ok(process.env.FOP_B3_PREPARATION_RECEIPT);}
+const b3Intent=process.env.FOP_B3_INTENT_TEST_ONLY==='1';
+if(b3Intent){assert.equal(b3Preparation,true);assert.ok(process.env.FOP_B3_INTENT_RECEIPT);registerOperatorDispatchActionRoutes(app,runtime);}
 if(b2){
  assert.equal(process.env.GEOX_RUNTIME_ENV,'test');
  assert.equal(process.env.RUNNER_ENVIRONMENT,'github-hosted');
@@ -67,7 +70,8 @@ const foreign=makeToken('foreign','admin',['approval.request'],[field],'other-te
 const transitioner=makeToken('transitioner','operator',['operation.plan.transition']);
 const taskWriter=makeToken('task-writer','operator',['action.task.create']);
 const foreignTask=makeToken('foreign-task','operator',['action.task.create'],[field],'other-tenant');
-process.env.GEOX_TOKENS_JSON=JSON.stringify({version:'ao_act_tokens_v0',tokens:[requester,approver,operator,foreign,...(b2?[transitioner,taskWriter,foreignTask]:[])]});
+const dispatcher=makeToken('dispatch-intent','operator',['action.task.dispatch']);
+process.env.GEOX_TOKENS_JSON=JSON.stringify({version:'ao_act_tokens_v0',tokens:[requester,approver,operator,foreign,...(b2?[transitioner,taskWriter,foreignTask]:[]),...(b3Intent?[dispatcher]:[])]});
 const base='/api/v1/manager/fields',root=base+'/'+field+'/business-cases';
 const actual=async(method:string,url:string,body?:any)=>{const r=await real.request(method,url,body);assert.equal(r.statusCode,200,r.body);return r.json()};
 const call=async(path:string,body:any,token?:string)=>{
@@ -263,6 +267,63 @@ try{
    assert.deepEqual(await snapshot(),pre,'B3_PREPARATION_MUTATED_FACTS');assert.deepEqual(await downstream(),downBefore);assert.deepEqual(await readIndex(),finalIndex);
    const b3Receipt={status:'PASS_FOP_01B_B3_IRRIGATION_PREPARATION_TEST_ONLY',case_ref:stored.exact_ref,operation_plan_fact_id:plan.operation_plan_fact_id,task_fact_id:b2Receipt.task_fact_id,act_task_id:b2Receipt.act_task_id,configuration,prepared,effective_depth_scenario:{gross_target_l:net.gross_target_l,effective_target_l:net.effective_target_l,planned_duration_sec:net.planned_duration_sec},denial_cases:['foreign field','missing efficiency','insufficient flow/window','expired window','invalid efficiency'],business_depth_basis_authority:'UNRESOLVED',native_device_binding:'UNVERIFIED',production:false,action_authority:false,dispatch_created:false,receipt_created:false};
    console.log(JSON.stringify(b3Receipt));await writeFile(process.env.FOP_B3_PREPARATION_RECEIPT!,JSON.stringify(b3Receipt,null,2)+'\n');
+   if(b3Intent){
+    // Native operator intent is distinct from device delivery or acknowledgement.
+    // This stage never calls the device dispatcher or simulator and never writes
+    // a receipt. The persisted Task has no qualified executable device binding.
+    assert.equal(dispatcher.scopes.length,1);
+    assert.equal(dispatcher.scopes[0],'action.task.dispatch');
+    assert.notEqual(dispatcher.actor_id,taskWriter.actor_id);
+    assert.ok(!actualTask.meta?.device_id,'UNEXPECTED_EXECUTABLE_DEVICE_BINDING');
+    const nativeIntentPath='/api/v1/operator/dispatch/'+encodeURIComponent(actualTask.act_task_id)+'/dispatch';
+    const beforeIntent=await snapshot(),beforeTables=await downstream(),beforeIndex=await readIndex();
+    const intentBody={note:'TEST_ONLY native dispatch intent; no physical delivery'};
+    for(const token of [undefined,taskWriter.token,approver.token,operator.token]){
+     const deny=await call(nativeIntentPath,intentBody,token);
+     assert.ok([401,403].includes(deny.status),JSON.stringify(deny));
+    }
+    assert.deepEqual(await snapshot(),beforeIntent,'UNAUTHORIZED_INTENT_MUTATED_FACTS');
+    const intent=await yes(nativeIntentPath,intentBody,dispatcher.token);
+    assert.equal(intent.ok,true);
+    assert.equal(intent.target_id,actualTask.act_task_id);
+    assert.equal(intent.status_after,'DISPATCH_REQUESTED');
+    const first=await snapshot();
+    const priorIds=new Set(beforeIntent.map(x=>x.fact_id));
+    const created=first.filter(x=>!priorIds.has(x.fact_id));
+    assert.deepEqual(created.map(x=>x.record_json.type).sort(),['ao_act_dispatch_v1','operator_action_audit_v1'].sort());
+    const dispatchFact=created.find(x=>x.record_json.type==='ao_act_dispatch_v1')!;
+    const auditFact=created.find(x=>x.record_json.type==='operator_action_audit_v1')!;
+    const dp=dispatchFact.record_json.payload,ap=auditFact.record_json.payload;
+    assert.equal(dp.task_fact_id,b2Receipt.task_fact_id);
+    assert.equal(dp.act_task_id,b2Receipt.act_task_id);
+    assert.equal(dp.operation_plan_id,plan.operation_plan_id);
+    assert.equal(dp.actor_id,dispatcher.actor_id);
+    assert.equal(dp.status,'DISPATCH_REQUESTED');
+    assert.equal(dp.dispatch_intent,true);
+    assert.equal(dp.delivery_confirmed,false);
+    assert.equal(dp.acknowledgement_confirmed,false);
+    assert.equal(ap.audit_id,intent.audit_id);
+    assert.equal(ap.actor_id,dispatcher.actor_id);
+    assert.equal(ap.result,'SUCCESS');
+    assert.deepEqual(await readIndex(),beforeIndex);
+    assert.deepEqual(await downstream(),beforeTables,'INTENT_CHANGED_DOWNSTREAM_TABLES');
+    const repeated=await call(nativeIntentPath,intentBody,dispatcher.token);
+    assert.equal(repeated.status,409,JSON.stringify(repeated));
+    assert.equal(repeated.body.ok,false);
+    assert.equal(repeated.body.error_code,'INVALID_STATE');
+    const second=await snapshot();
+    const firstIds=new Set(first.map(x=>x.fact_id));
+    const repeatedFacts=second.filter(x=>!firstIds.has(x.fact_id));
+    assert.deepEqual(repeatedFacts.map(x=>x.record_json.type),['operator_action_audit_v1']);
+    assert.equal(repeatedFacts[0].record_json.payload.result,'FAILED');
+    const dispatches=second.filter(x=>x.record_json.type==='ao_act_dispatch_v1'&&x.record_json.payload.act_task_id===actualTask.act_task_id);
+    assert.equal(dispatches.length,1);
+    assert.deepEqual(await readIndex(),beforeIndex);
+    assert.deepEqual(await downstream(),beforeTables);
+    const intentReceipt={status:'PASS_FOP_01B_B3_NATIVE_DISPATCH_INTENT_ONLY',case_ref:stored.exact_ref,task_fact_id:b2Receipt.task_fact_id,act_task_id:b2Receipt.act_task_id,operation_plan_fact_id:plan.operation_plan_fact_id,dispatch_intent_fact_id:dispatchFact.fact_id,audit_fact_id:auditFact.fact_id,duplicate_audit_fact_id:repeatedFacts[0].fact_id,dispatch_intent_count:dispatches.length,dispatch_intent_status:dp.status,delivery_confirmed:false,acknowledgement_confirmed:false,receipt_created:false,device_binding:'UNVERIFIED',actual_metered_volume_l:null,denial_count:4,duplicate_http_status:repeated.status,production:false,action_authority:false,physical_execution:false};
+    console.log(JSON.stringify(intentReceipt));
+    await writeFile(process.env.FOP_B3_INTENT_RECEIPT!,JSON.stringify(intentReceipt,null,2)+'\n');
+   }
   }
  }
 }finally{delete process.env.GEOX_TOKENS_JSON;business.close();await real.close();await app.close();await runtime.end();await admin.end();await rm(dir,{recursive:true,force:true});}
