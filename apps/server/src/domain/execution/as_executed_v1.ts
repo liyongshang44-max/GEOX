@@ -465,11 +465,18 @@ async function resolveFopSimulationAsExecutedV1(pool: Pool,input: CreateAsExecut
       AND record_json::jsonb#>>'{payload,group_id}'=$3 AND record_json::jsonb#>>'{payload,act_task_id}'=$4
       AND record_json::jsonb->>'type' IN ('ao_act_task_v0','irrigation_simulation_receipt_v1','operation_plan_v1')`,
     [input.tenant_id,input.project_id,input.group_id,input.task_id])).rows;
-  const task=rows.filter(x=>x.fact_id===model.source_task_fact_id&&x.source==="api/v1/actions/task/from-operation-plan"&&x.record_json.type==="ao_act_task_v0");
+  const task=rows.filter(x=>x.fact_id===model.source_task_fact_id&&x.source==="api/control/ao_act"&&x.record_json.type==="ao_act_task_v0");
   const sims=rows.filter(x=>x.source==="api/v1/simulators/irrigation/execute"&&x.record_json.type==="irrigation_simulation_receipt_v1"&&x.record_json.payload.receipt_fact_id===receipt.fact_id);
   const plans=rows.filter(x=>x.source==="api/control/ao_act"&&x.record_json.type==="operation_plan_v1"&&x.record_json.payload.receipt_fact_id===receipt.fact_id&&x.record_json.payload.status==="SUCCEEDED");
   if(task.length!==1||sims.length!==1||plans.length!==1)throw Error("FOP_AS_EXECUTED_NATIVE_CHAIN_REQUIRED");
   const tp=task[0].record_json.payload,sp=sims[0].record_json.payload,pp=plans[0].record_json.payload;
+  const h40=(await pool.query(`SELECT fact_id FROM facts WHERE source='api/v1/actions/task/from-operation-plan'
+    AND record_json::jsonb->>'type'='operator_operation_plan_task_projection_submission_v1'
+    AND record_json::jsonb#>>'{payload,tenant_id}'=$1 AND record_json::jsonb#>>'{payload,project_id}'=$2
+    AND record_json::jsonb#>>'{payload,group_id}'=$3 AND record_json::jsonb#>>'{payload,operation_plan_id}'=$4
+    AND record_json::jsonb#>>'{payload,ao_act_task_fact_id}'=$5`,
+    [input.tenant_id,input.project_id,input.group_id,rp.operation_plan_id,task[0].fact_id])).rows;
+  if(h40.length!==1)throw Error("FOP_AS_EXECUTED_H40_SUBMISSION_REQUIRED");
   if(tp.field_id!==model.scope.field_id||tp.operation_plan_id!==rp.operation_plan_id||pp.operation_plan_id!==rp.operation_plan_id||
      tp.parameters?.irrigation_mm!==model.approved_depth_mm||!isDeepStrictEqual(tp.time_window,model.approved_window)||
      !isDeepStrictEqual(sp.irrigation_simulation_result_v1,model)||sp.outbox_fact_id!==m.outbox_fact_id||sp.formal_eligible!==false)
