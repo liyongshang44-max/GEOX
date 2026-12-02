@@ -17,18 +17,26 @@ function fixture(options={}){
  const makeRun=(path,id,wid)=>({id,run_attempt:1,head_sha:head,event:'pull_request',status:'completed',conclusion:'success',pull_requests:[identity],repository,head_repository:repository,workflow_id:wid,path});
  const central={...makeRun(CENTRAL,10,100),...options.run},main={...makeRun(MAIN_CI,20,200),...options.mainRun},release={...makeRun(RELEASE_LANE,30,300),...options.releaseRun};
  const bline=makeRun('.github/workflows/bline-protected-main-successor-baseline-v1.yml',40,400);
+ const w3=makeRun('.github/workflows/bline-w3-decision-approval-authority.yml',50,500);
  const obligation=plan(files),required=obligation?.required||[];
  const jobs=(r,names)=>names.map((name,i)=>({id:r.id*100+i,name,status:'completed',conclusion:'success',run_id:r.id,run_attempt:r.run_attempt,head_sha:head}));
  const centralJobs=jobs(central,required).map((j,i)=>i===0?{...j,...options.job}:j);
  const mainJobs=jobs(main,['build-test','acceptance']).map((j,i)=>i===0?{...j,...options.mainJob}:j);
  const releaseJobs=jobs(release,['mcft-release-lane-pr-selftest']).map((j,i)=>i===0?{...j,...options.releaseJob}:j);
  const blineJobs=jobs(bline,['baseline-evidence','current-main-w2-commercial-regression','b1-w3-commercial-regression']).map((j,i)=>i===2?{...j,...options.blineJob}:j);
+ const w3Jobs=jobs(w3,['bounded-closure','commercial-authority-proof']).map((j,i)=>i===1?{...j,...options.w3Job}:j);
  let reads=0;
  const list=options.missing?[]:options.runs?options.runs(central):[central];
  const reviews=options.reviews??(options.approval?[authorization(obligation.mode)]:[]);
  let reviewReads=0;
  const get=async p=>{
   if(p.includes('/files?'))return files;
+  if(p==='/contents/.github/workflows/bline-w3-decision-approval-authority.yml?ref='+base)return {type:'file',sha:options.w3OldBlob||'84d104c667b577734ac2e5892a15cafdb3a25a06'};
+  if(p==='/contents/.github/workflows/bline-w3-decision-approval-authority.yml?ref='+head)return {type:'file',sha:options.w3NewBlob||'a2d3cf6dbaf585f5a252b93395f187496b2efcc0'};
+  if(p==='/actions/workflows/bline-w3-decision-approval-authority.yml')return {id:500,path:'.github/workflows/bline-w3-decision-approval-authority.yml'};
+  if(p.includes('/workflows/500/runs?'))return {total_count:options.missingW3?0:1,workflow_runs:options.missingW3?[]:[w3]};
+  if(p==='/actions/runs/50')return w3;
+  if(p.includes('/actions/runs/50/attempts/'))return {total_count:w3Jobs.length,jobs:w3Jobs};
   if(p.startsWith('/pulls/41/reviews?'))return options.laterReviews&&++reviewReads>1?options.laterReviews:reviews;
   if(p==='/actions/workflows/'+CENTRAL.split('/').pop())return {id:100,path:CENTRAL};
   if(p==='/actions/workflows/ci.yml')return {id:200,path:MAIN_CI};
@@ -304,4 +312,30 @@ test('B-Line adoption cannot replace a native Owner review or an actual Commerci
  assert.equal(result.bline_successor.run_id,40);
  assert.equal(result.bline_successor.jobs.length,3);
  assert.equal(result.owner_release_authorization.head_sha,head);
+});
+
+test('W3 fixture admission: exact reviewed modification only; reject any mixed, renamed, or changed bytes',()=>{
+ const {W3_FIXTURE_WORKFLOW,W3_FIXTURE_NEW_BLOB,validateW3FixtureBlobs,W3_FIXTURE_OLD_BLOB}=require('./MCFT_PV02_REQUIRED_RELEASE_V1.cjs');
+ const f={filename:W3_FIXTURE_WORKFLOW,status:'modified',sha:W3_FIXTURE_NEW_BLOB};
+ const p=plan([f]);assert.equal(p.mode,'control-maintenance');assert.equal(p.requireOwnerAuthorization,true);assert.equal(p.requireCentralRegression,true);assert.equal(p.requireReleaseLaneSelftest,true);assert.equal(p.requireW3FixtureProof,true);
+ assert.throws(()=>plan([f,file]),/W3_FIXTURE_EXACT_ONE_FILE_REQUIRED/);
+ assert.throws(()=>plan([{...f,sha:other}]),/W3_FIXTURE_REVIEWED_BLOB_REQUIRED/);
+ assert.throws(()=>plan([{...f,status:'added'}]),/W3_FIXTURE_MODIFICATION_ONLY/);
+ assert.throws(()=>plan([{...f,status:'renamed',filename:'other.yml',previous_filename:W3_FIXTURE_WORKFLOW}]),/W3_FIXTURE_MODIFICATION_ONLY/);
+ validateW3FixtureBlobs(W3_FIXTURE_OLD_BLOB,W3_FIXTURE_NEW_BLOB);
+ assert.throws(()=>validateW3FixtureBlobs(W3_FIXTURE_NEW_BLOB,W3_FIXTURE_NEW_BLOB),/W3_FIXTURE_ORIGINAL_BLOB_REQUIRED/);
+});
+test('W3 fixture admission requires fresh Owner, exact old/new bytes, both actual native jobs and all existing gates',async()=>{
+ const {W3_FIXTURE_WORKFLOW,W3_FIXTURE_NEW_BLOB}=require('./MCFT_PV02_REQUIRED_RELEASE_V1.cjs');
+ const files=[{filename:W3_FIXTURE_WORKFLOW,status:'modified',sha:W3_FIXTURE_NEW_BLOB}];
+ await reject({files},/PV02_OWNER_RELEASE_AUTHORIZATION_REQUIRED/);
+ await reject({files,approval:true,w3OldBlob:other},/W3_FIXTURE_ORIGINAL_BLOB_REQUIRED/);
+ await reject({files,approval:true,w3NewBlob:other},/W3_FIXTURE_REVIEWED_BLOB_REQUIRED/);
+ await reject({files,approval:true,missingW3:true},/PV02_REQUIRED_RUN_MISSING/);
+ for(const conclusion of ['failure','skipped','cancelled'])await reject({files,approval:true,w3Job:{conclusion}},/PV02_JOB_NOT_SUCCESS/);
+ await reject({files,approval:true,run:{conclusion:'failure'}},/PV02_RUN_NOT_SUCCESS/);
+ const r=await enforcePv02(fixture({files,approval:true}));
+ assert.equal(r.disposition,'PV02_CONTROL_MAINTENANCE_PASS');assert.equal(r.w3_fixture.run_id,50);
+ assert.deepEqual(r.w3_fixture.jobs.map(j=>j.name),['bounded-closure','commercial-authority-proof']);
+ assert.equal(r.owner_release_authorization.production_authorized,false);
 });
