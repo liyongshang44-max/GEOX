@@ -2205,6 +2205,16 @@ export function registerDecisionEngineV1Routes(app: FastifyInstance, pool: Pool)
     const idempotency_key = simulated ? `irrigation_sim_test_${act_task_id}` : `irrigation_sim_${randomUUID().replace(/-/g, "")}`;
     const logRef = `sim://irrigation/${act_task_id}/${startTs}`;
 
+    if (simulated) {
+      // Acknowledge delivery to the software simulator only after the model
+      // accepts the exact prepared command. This is not a physical device ACK.
+      const ack = await fetchJson(`${hostBaseUrl(req)}/api/v1/ao-act/dispatches/state`, String((req.headers as any).authorization ?? ""), {
+        ...tenant, act_task_id, command_id, state: "ACKED"
+      });
+      if (!ack.ok || !ack.json?.ok) {
+        return reply.status(ack.status || 409).send({ok:false,error:"FOP_SIMULATOR_NATIVE_ACK_FAILED",detail:ack.json});
+      }
+    }
     const delegated = await fetchJson(`${hostBaseUrl(req)}/api/v1/actions/receipt`, String((req.headers as any).authorization ?? ""), {
       tenant_id: tenant.tenant_id,
       project_id: tenant.project_id,
