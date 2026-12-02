@@ -6,6 +6,9 @@ import {Pool} from 'pg';
 import {createDatabasePool} from '../src/infra/database.js';
 import {registerControlPlaneV1Routes} from '../src/domain/controlplane/task_service.js';
 import {registerDecisionEngineV1Routes} from '../src/routes/decision_engine_v1.js';
+import {registerAsExecutedV1Routes} from '../src/routes/as_executed_v1.js';
+import {registerAcceptanceV1Routes} from '../src/routes/acceptance_v1.js';
+import {registerEvidenceArtifactFromAsExecutedV1Routes} from '../src/routes/evidence_artifact_from_as_executed_v1.js';
 import {randomUUID,randomBytes,createHash} from 'node:crypto';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
@@ -62,6 +65,8 @@ const b3Intent=process.env.FOP_B3_INTENT_TEST_ONLY==='1';
 const b3Outbox=process.env.FOP_B3_OUTBOX_TEST_ONLY==='1';
 const b3Execution=process.env.FOP_B3_EXECUTOR_TEST_ONLY==='1';
 if(b3Execution){assert.equal(b3Outbox,true);assert.ok(process.env.FOP_B3_EXECUTION_RECEIPT);}
+const b4=process.env.FOP_B4_AS_EXECUTED_TEST_ONLY==='1';
+if(b4){assert.equal(b3Execution,true);assert.ok(process.env.FOP_B4_RECEIPT);registerAsExecutedV1Routes(app,runtime);registerAcceptanceV1Routes(app,runtime);registerEvidenceArtifactFromAsExecutedV1Routes(app,runtime);}
 const virtualConfiguration:IrrigationExecutionPreparationV1['configuration']={evidence_class:'TEST_ONLY',source_ref:'FOP_B3_VIRTUAL_GROSS_SCENARIO_V1',depth_basis:'GROSS_APPLIED',coverage:{...scope,kind:'ISOLATED_VIRTUAL_COVERAGE',coverage_ref:'fop-b3-virtual-10m2',area_m2:10},binding:{...scope,kind:'DECLARED_TEST_CONFIGURATION',binding_ref:'fop-b3-unqualified-virtual-binding-v1',device_id:'fop-b3-virtual-device',valve_id:'fop-b3-virtual-valve',adapter_type:'irrigation_simulator',flow_lpm:120},application_efficiency:null,efficiency_source_ref:null};
 if(b3Outbox){assert.equal(b3Intent,true);assert.ok(process.env.FOP_B3_OUTBOX_RECEIPT);registerControlPlaneV1Routes(app,runtime,{fopIrrigationTestConfiguration:virtualConfiguration});registerDecisionEngineV1Routes(app,runtime);}
 if(b3Intent){assert.equal(b3Preparation,true);assert.ok(process.env.FOP_B3_INTENT_RECEIPT);registerOperatorDispatchActionRoutes(app,runtime);}
@@ -83,7 +88,10 @@ const foreignTask=makeToken('foreign-task','operator',['action.task.create'],[fi
 const dispatcher=makeToken('dispatch-intent','operator',['action.task.dispatch']);
 const outboxWriter=makeToken('outbox-writer','admin',['ao_act.task.write','action.task.dispatch']);
 const executor=makeToken('executor','executor',['action.task.dispatch','ao_act.receipt.write']);
-process.env.GEOX_TOKENS_JSON=JSON.stringify({version:'ao_act_tokens_v0',tokens:[requester,approver,operator,foreign,...(b2?[transitioner,taskWriter,foreignTask]:[]),...(b3Intent?[dispatcher]:[]),...(b3Outbox?[outboxWriter,executor]:[])]});
+const asExecutedWriter=makeToken('as-executed','operator',['ao_act.receipt.write']);
+const acceptanceWriter=makeToken('acceptance','operator',['acceptance.evaluate']);
+const evidenceWriter=makeToken('evidence','operator',['evidence.artifact.write']);
+process.env.GEOX_TOKENS_JSON=JSON.stringify({version:'ao_act_tokens_v0',tokens:[requester,approver,operator,foreign,...(b2?[transitioner,taskWriter,foreignTask]:[]),...(b3Intent?[dispatcher]:[]),...(b3Outbox?[outboxWriter,executor]:[]),...(b4?[asExecutedWriter,acceptanceWriter,evidenceWriter]:[])]});
 const base='/api/v1/manager/fields',root=base+'/'+field+'/business-cases';
 const actual=async(method:string,url:string,body?:any)=>{const r=await real.request(method,url,body);assert.equal(r.statusCode,200,r.body);return r.json()};
 const call=async(path:string,body:any,token?:string)=>{
@@ -469,6 +477,56 @@ try{
       assert.deepEqual((await runtime.query('SELECT * FROM dispatch_queue_v1 WHERE outbox_fact_id=$1',[outbox.fact_id])).rows,[terminalQueue]);
       const executionReceipt={status:'PASS_FOP_01B_B3_NATIVE_SIMULATOR_RECEIPT_TEST_ONLY',case_ref:stored.exact_ref,task_fact_id:b2Receipt.task_fact_id,act_task_id:actualTask.act_task_id,operation_plan_fact_id:plan.operation_plan_fact_id,outbox_fact_id:outbox.fact_id,publish_fact_id:published[0].fact_id,ack_transition_fact_id:ack[0].fact_id,receipt_fact_id:nr.fact_id,simulation_fact_id:sims[0].fact_id,terminal_transition_fact_id:terminal[0].fact_id,terminal_plan_fact_id:terminalPlans[0].fact_id,index_source_fact_id:postIndex.source_fact_id,lease_released:true,duplicate_ack_idempotent:true,terminal_projection_converged:true,executor_actor_id:executor.actor_id,simulation:model,resource_usage:rp.resource_usage,receipt_count:nativeReceipts.length,duplicate_http_status:duplicateExecution.status,queue_state:qq[0].state,queue_receipt_fact_id:qq[0].receipt_fact_id,index_status:postIndex.status,index_receipt_fact_id:postIndex.receipt_fact_id,acceptance_created:false,production:false,physical_execution:false,formal_eligible:false};
       console.log(JSON.stringify(executionReceipt));await writeFile(process.env.FOP_B3_EXECUTION_RECEIPT!,JSON.stringify(executionReceipt,null,2)+'\n');
+      if(b4){
+       const chain={...scope,task_id:actualTask.act_task_id,receipt_id:nr.fact_id};
+       const aePath='/api/v1/as-executed/from-receipt';
+       const beforeB4=await snapshot(),beforeIndexB4=await readIndex();
+       const rowsBefore=(await runtime.query('SELECT count(*)::int n FROM as_executed_record_v1 WHERE task_id=$1',[actualTask.act_task_id])).rows[0].n;assert.equal(rowsBefore,0);
+       const denied=await call(aePath,chain,acceptanceWriter.token);assert.equal(denied.status,403,JSON.stringify(denied));
+       const wrong=await call(aePath,{...chain,receipt_id:randomUUID()},asExecutedWriter.token);assert.equal(wrong.status,422,JSON.stringify(wrong));
+       const h42=await call('/api/v1/as-executed/from-ao-act-receipt-v1',{...chain,zone_id:null,operation_plan_id:plan.operation_plan_id,act_task_id:actualTask.act_task_id,idempotency_key:'b4-h42-native-v0-rejected'},asExecutedWriter.token);
+       assert.equal(h42.status,422,JSON.stringify(h42));assert.equal(h42.body.status,'REJECTED_RECEIPT_NOT_V1');
+       assert.deepEqual(await snapshot(),beforeB4);
+       assert.equal((await runtime.query('SELECT count(*)::int n FROM as_executed_record_v1 WHERE task_id=$1',[actualTask.act_task_id])).rows[0].n,0);
+       const result=await yes(aePath,chain,asExecutedWriter.token);
+       assert.equal(result.idempotent,false);
+       const ae=result.as_executed,am=result.as_applied;
+       assert.equal(ae.task_id,actualTask.act_task_id);assert.equal(ae.receipt_id,nr.fact_id);assert.equal(ae.field_id,field);
+       assert.equal(ae.prescription_id,null);assert.equal(ae.planned.operation_plan_id,plan.operation_plan_id);
+       assert.equal(ae.planned.task_fact_id,b2Receipt.task_fact_id);assert.equal(ae.planned.amount,12);assert.equal(ae.planned.unit,'mm');
+       assert.equal(ae.executed.status,'SIMULATED_TEST_ONLY');assert.equal(ae.executed.formal_eligible,false);
+       assert.equal(ae.executed.amount,null);assert.equal(ae.executed.started_at,null);assert.equal(ae.executed.completed_at,null);
+       assert.deepEqual(ae.executed.resource_usage,rp.resource_usage);assert.deepEqual(ae.executed.simulated_result,model);
+       assert.equal(am.as_executed_id,ae.as_executed_id);assert.equal(am.receipt_id,nr.fact_id);
+       assert.equal(am.coverage.coverage_percent,null);assert.equal(am.application.applied_amount,null);assert.equal(am.application.formal_eligible,false);
+       const exactRead=(await runtime.query('SELECT * FROM as_executed_record_v1 WHERE as_executed_id=$1 AND task_id=$2 AND receipt_id=$3',[ae.as_executed_id,actualTask.act_task_id,nr.fact_id])).rows;
+       assert.equal(exactRead.length,1);assert.deepEqual(exactRead[0].executed,ae.executed);
+       const exactMap=(await runtime.query('SELECT * FROM as_applied_map_v1 WHERE as_executed_id=$1 AND receipt_id=$2',[ae.as_executed_id,nr.fact_id])).rows;
+       assert.equal(exactMap.length,1);assert.deepEqual(exactMap[0].coverage,am.coverage);assert.deepEqual(exactMap[0].application,am.application);
+       const repeat=await yes(aePath,chain,asExecutedWriter.token);assert.equal(repeat.idempotent,true);assert.equal(repeat.as_executed.as_executed_id,ae.as_executed_id);assert.equal(repeat.as_applied.as_applied_id,am.as_applied_id);
+       const formal=await call('/api/v1/evidence-artifacts/from-as-executed',{...chain,zone_id:null,as_executed_id:ae.as_executed_id,operation_plan_id:plan.operation_plan_id,operator_id:evidenceWriter.actor_id,idempotency_key:'b4-formal-rejection',materialization_reason:'TEST_ONLY must not become formal'},evidenceWriter.token);
+       assert.equal(formal.status,422,JSON.stringify(formal));assert.equal(formal.body.status,'REJECTED_DEV_EVIDENCE_NOT_FORMAL');
+       assert.deepEqual(await snapshot(),beforeB4,'AS_EXECUTED_MUST_NOT_CREATE_ACCEPTANCE_OR_FORMAL_EVIDENCE');
+       const acceptanceInput={tenant_id:scope.tenant_id,project_id:scope.project_id,group_id:scope.group_id,act_task_id:actualTask.act_task_id,receipt_id:nr.fact_id};
+       const unauthorized=await call('/api/v1/acceptance/evaluate',acceptanceInput,asExecutedWriter.token);assert.equal(unauthorized.status,403);
+       assert.deepEqual(await snapshot(),beforeB4);
+       const acceptance=await yes('/api/v1/acceptance/evaluate',acceptanceInput,acceptanceWriter.token);
+       assert.notEqual(acceptance.verdict,'PASS');assert.equal(acceptance.acceptance.formal_acceptance,false);
+       assert.equal(acceptance.acceptance.is_simulated,true);assert.equal(acceptance.acceptance.source_lane,'SIMULATED_DEV_ONLY');
+       assert.equal(acceptance.acceptance.customer_visible_eligible,false);
+       const af=(await runtime.query('SELECT record_json FROM facts WHERE fact_id=$1',[acceptance.fact_id])).rows;
+       assert.equal(af.length,1);const ap=af[0].record_json.payload;assert.equal(af[0].record_json.type,'acceptance_result_v1');
+       assert.equal(ap.receipt_id,nr.fact_id);assert.equal(ap.act_task_id,actualTask.act_task_id);assert.equal(ap.operation_plan_id,plan.operation_plan_id);
+       assert.ok(ap.evidence_refs.includes(nr.fact_id)&&ap.evidence_refs.includes(b2Receipt.task_fact_id));
+       assert.equal(ap.formal_acceptance,false);assert.equal(ap.is_simulated,true);
+       assert.deepEqual(await readIndex(),beforeIndexB4);
+       const afterB4=await snapshot(),beforeIds=new Set(beforeB4.map(x=>x.fact_id));
+       const newFacts=afterB4.filter(x=>!beforeIds.has(x.fact_id));
+       assert.equal(newFacts.filter(x=>x.record_json.type==='acceptance_result_v1').length,1);
+       assert.equal(newFacts.filter(x=>/(^evidence_artifact|roi|field_memory|outcome)/i.test(x.record_json.type)).length,0);
+       const b4Receipt={status:'PASS_FOP_01B_B4_NATIVE_AS_EXECUTED_ACCEPTANCE_BOUNDARY_TEST_ONLY',case_ref:stored.exact_ref,operation_plan_fact_id:plan.operation_plan_fact_id,task_fact_id:b2Receipt.task_fact_id,act_task_id:actualTask.act_task_id,receipt_fact_id:nr.fact_id,simulation_fact_id:sims[0].fact_id,as_executed_id:ae.as_executed_id,as_applied_id:am.as_applied_id,acceptance_fact_id:acceptance.fact_id,acceptance_verdict:acceptance.verdict,formal_acceptance:false,source_lane:'SIMULATED_DEV_ONLY',is_simulated:true,formal_artifact_promotion:'REJECTED_DEV_EVIDENCE_NOT_FORMAL',h42:'REJECTED_RECEIPT_NOT_V1',actual_applied_amount:null,actual_coverage_percent:null,actual_metered_volume_l:null,simulated_calculated_volume_l:model.simulated_calculated_volume_l,physical_execution:false,production:false,agricultural_outcome:'UNKNOWN',causal_effect:'NOT_ESTABLISHED',idempotent:true};
+       console.log(JSON.stringify(b4Receipt));await writeFile(process.env.FOP_B4_RECEIPT!,JSON.stringify(b4Receipt,null,2)+'\n');
+      }
      }
     }
    }
