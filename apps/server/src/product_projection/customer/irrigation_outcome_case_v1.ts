@@ -35,6 +35,7 @@ export type FopReadSourcesV0 = {
   link_candidates: FopLinkV0[];
   facts: FopFactV0[];
   native_as_executed_records?: Record<string, unknown>[];
+  controlled_comparison?: { scope:FopScopeV0; operation_plan_id:string; source_ref:string; evidence_class:"TEST_ONLY"; pre_fraction:number; post_fraction:number; depth_top_cm:number; depth_bottom_cm:number; water_rate_eur_m3:number };
   observations: FopObservationV0[];
   costs: FopCostSourceV0[];
   measurement_due_at?: string | null;
@@ -214,7 +215,16 @@ export function projectIrrigationOutcomeCaseV0(input: FopReadSourcesV0, evaluate
         if (!text(id)) return null;
         const found = input.facts.filter(fact => fact.fact_id === id);
         if (found.length !== 1 || !types.includes(found[0].type)) return null;
-        assertScope(scope, found[0].payload as FopScopeV0);
+        const payload=found[0].payload;
+        if(link.native_as_executed_record_id && found[0].type==="ao_act_receipt_v0"){
+          const meta=object(payload.meta),model=object(meta.irrigation_simulation_result_v1);
+          if(meta.evidence_class!=="TEST_ONLY"||meta.formal_eligible!==false||
+            model.source_task_fact_id!==link.task_fact_id||model.operation_plan_id!==link.operation_plan_id||
+            model.act_task_id!==payload.act_task_id||model.physical_execution!==false||
+            (payload.field_id!==undefined&&payload.field_id!==scope.field_id))return null;
+          assertScope(scope,{tenant_id:text(payload.tenant_id),project_id:text(payload.project_id),group_id:text(payload.group_id),field_id:text(object(model.scope).field_id)});
+          assertScope(scope,object(model.scope) as FopScopeV0);
+        }else assertScope(scope,payload as FopScopeV0);
         return found[0];
       };
       approvalRequest = exact(link.approval_request_fact_id, ["approval_request_v1"]);
@@ -287,6 +297,27 @@ export function projectIrrigationOutcomeCaseV0(input: FopReadSourcesV0, evaluate
     ? acceptanceRaw : "UNKNOWN";
   const cost = monetaryBuckets(input.costs, scope, planId);
   const outcome = observedOutcome(input, planId, receipt, acceptance, evaluatedAt);
+  // Deliberately separate scenario arithmetic from measured observation/cost.
+  // Never supply synthetic FIELD_OBSERVATION, METER or INVOICE records.
+  let controlledComparison=null;
+  const scenario=input.controlled_comparison;
+  if(scenario && nativeAsExecuted && planId===scenario.operation_plan_id){
+    assertScope(scope,scenario.scope);
+    const model=object(object(nativeAsExecuted.executed).simulated_result);
+    const volume=model.simulated_calculated_volume_l;
+    if(scenario.evidence_class!=="TEST_ONLY"||!text(scenario.source_ref)||
+       ![scenario.pre_fraction,scenario.post_fraction].every(v=>Number.isFinite(v)&&v>=0&&v<=1)||
+       !Number.isFinite(scenario.depth_top_cm)||!Number.isFinite(scenario.depth_bottom_cm)||
+       scenario.depth_top_cm<0||scenario.depth_bottom_cm<=scenario.depth_top_cm||
+       !Number.isFinite(scenario.water_rate_eur_m3)||scenario.water_rate_eur_m3<0||
+       typeof volume!=="number"||!Number.isFinite(volume)||volume<=0)fail("FOP_CONTROLLED_COMPARISON_INVALID");
+    controlledComparison={evidence_class:"TEST_ONLY",source_ref:scenario.source_ref,observation_source:"CONTROLLED_INPUT_NOT_FIELD_OBSERVATION",
+      pre_fraction:scenario.pre_fraction,post_fraction:scenario.post_fraction,depth_top_cm:scenario.depth_top_cm,depth_bottom_cm:scenario.depth_bottom_cm,
+      delta_percentage_points:Math.round((scenario.post_fraction-scenario.pre_fraction)*100*1e9)/1e9,
+      cost_basis:"SCENARIO_ESTIMATE_NOT_ACTUAL",simulated_volume_l:volume,water_rate_eur_m3:scenario.water_rate_eur_m3,
+      estimated_water_cost_eur:Math.round(volume/1000*scenario.water_rate_eur_m3*100)/100,
+      estimated_total_cost:null,actual_cost:null,agricultural_outcome:"UNKNOWN",causal_effect:"NOT_ESTABLISHED"};
+  }
   return {
     schema_version: "fop_irrigation_event_read_v0" as const,
     generated_at: evaluatedAt,
@@ -309,6 +340,7 @@ export function projectIrrigationOutcomeCaseV0(input: FopReadSourcesV0, evaluate
       formal_source_lane: text(acceptance?.payload.source_lane) || null },
     outcome,
     cost,
+    controlled_comparison:controlledComparison,
     rights: { production: false as const, device_execution: false as const },
     limitation_reason_codes: [
       ...linkStatus !== "EXACT_VERIFIED" ? ["CASE_NATIVE_EVENT_EXACT_LINK_NOT_ESTABLISHED"] : [],
