@@ -11,7 +11,8 @@ The existing Customer Portal routes remain intact. This successor surface does n
 
 ## Data and authority boundary
 
-- The browser uses the existing authenticated API client. The server derives tenant, project, group, role, and allowed field scope from the authenticated principal.
+- The browser uses the existing authenticated GEOX Customer/Client session and API client. The server derives tenant, project, group, role, and allowed field scope from the authenticated principal.
+- This surface does not directly consume the FDW real-manager OIDC session. The B5 real-manager browser/read proof remains TEST_ONLY; production manager identity-provider integration is a separate governed item.
 - The browser does not submit scope values to broaden access, hold database credentials, or use a service-wide bearer token.
 - The UI is a read-only consumer of \`FOUI_PRODUCT_PROJECTION\`; it does not create approvals, tasks, dispatches, receipts, acceptances, Outcomes, or scientific conclusions.
 - \`generated_at\` is labelled as projection generation time. A \`CURRENT\` reporting pointer is not presented as a wall-clock freshness guarantee.
