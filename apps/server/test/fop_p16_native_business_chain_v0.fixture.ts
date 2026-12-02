@@ -445,16 +445,29 @@ try{
       assert.equal(terminal.length,1);assert.equal(terminal[0].record_json.payload.from_status,'ACKED');
       const qq=(await runtime.query('SELECT * FROM dispatch_queue_v1 WHERE outbox_fact_id=$1',[outbox.fact_id])).rows;
       assert.equal(qq.length,1);assert.equal(qq[0].publish_fact_id,published[0].fact_id);assert.equal(qq[0].attempt_count,1);
-      assert.equal(qq[0].state,'ACKED');
-      // Do not claim terminal projection convergence until native queue/index
-      // receipt binding is completed separately; preserve actual observed state.
+      assert.equal(qq[0].state,'SUCCEEDED');
+      assert.equal(qq[0].receipt_fact_id,nr.fact_id);
+      for(const k of ['claim_id','lease_token','leased_by','lease_expires_at','lease_expire_at','lease_until_ts'])assert.equal(qq[0][k],null,k);
+      const terminalPlans=fresh.filter(x=>x.record_json.type==='operation_plan_v1'&&x.record_json.payload.status==='SUCCEEDED'&&x.record_json.payload.receipt_fact_id===nr.fact_id);
+      assert.equal(terminalPlans.length,1);
+      assert.equal(terminalPlans[0].record_json.payload.operation_plan_id,plan.operation_plan_id);
+      assert.equal(terminalPlans[0].record_json.payload.actual_effect,null);
       const postIndex=await readIndex();
+      assert.equal(postIndex.status,'SUCCEEDED');assert.equal(postIndex.receipt_fact_id,nr.fact_id);
+      assert.equal(postIndex.source_fact_id,terminalPlans[0].fact_id);assert.equal(postIndex.act_task_id,actualTask.act_task_id);
+      const terminalQueue=qq[0];
       assert.equal(fresh.filter(x=>/(acceptance|as_executed|roi|field_memory)/i.test(x.record_json.type)).length,0);
       assert.deepEqual(all.find(x=>x.fact_id===b2Receipt.task_fact_id),preExecution.find(x=>x.fact_id===b2Receipt.task_fact_id));
       const duplicateExecution=await call('/api/v1/simulators/irrigation/execute',{...nativeBody,act_task_id:actualTask.act_task_id,task_id:actualTask.act_task_id,parameters:actualTask.parameters},executor.token);
       assert.equal(duplicateExecution.status,409,JSON.stringify(duplicateExecution));
       assert.deepEqual(await snapshot(),all);
-      const executionReceipt={status:'PASS_FOP_01B_B3_NATIVE_SIMULATOR_RECEIPT_TEST_ONLY',case_ref:stored.exact_ref,task_fact_id:b2Receipt.task_fact_id,act_task_id:actualTask.act_task_id,operation_plan_fact_id:plan.operation_plan_fact_id,outbox_fact_id:outbox.fact_id,publish_fact_id:published[0].fact_id,ack_transition_fact_id:ack[0].fact_id,receipt_fact_id:nr.fact_id,simulation_fact_id:sims[0].fact_id,terminal_transition_fact_id:terminal[0].fact_id,executor_actor_id:executor.actor_id,simulation:model,resource_usage:rp.resource_usage,receipt_count:nativeReceipts.length,duplicate_http_status:duplicateExecution.status,queue_state:qq[0].state,queue_receipt_fact_id:qq[0].receipt_fact_id,index_status:postIndex.status,index_receipt_fact_id:postIndex.receipt_fact_id,acceptance_created:false,production:false,physical_execution:false,formal_eligible:false};
+      assert.deepEqual(await readIndex(),postIndex);
+      const repeatedAck=await yes('/api/v1/ao-act/dispatches/state',{...nativeBody,act_task_id:actualTask.act_task_id,state:'ACKED'},executor.token);
+      assert.equal(repeatedAck.idempotent,true);
+      assert.deepEqual(await snapshot(),all);
+      assert.deepEqual(await readIndex(),postIndex);
+      assert.deepEqual((await runtime.query('SELECT * FROM dispatch_queue_v1 WHERE outbox_fact_id=$1',[outbox.fact_id])).rows,[terminalQueue]);
+      const executionReceipt={status:'PASS_FOP_01B_B3_NATIVE_SIMULATOR_RECEIPT_TEST_ONLY',case_ref:stored.exact_ref,task_fact_id:b2Receipt.task_fact_id,act_task_id:actualTask.act_task_id,operation_plan_fact_id:plan.operation_plan_fact_id,outbox_fact_id:outbox.fact_id,publish_fact_id:published[0].fact_id,ack_transition_fact_id:ack[0].fact_id,receipt_fact_id:nr.fact_id,simulation_fact_id:sims[0].fact_id,terminal_transition_fact_id:terminal[0].fact_id,terminal_plan_fact_id:terminalPlans[0].fact_id,index_source_fact_id:postIndex.source_fact_id,lease_released:true,duplicate_ack_idempotent:true,terminal_projection_converged:true,executor_actor_id:executor.actor_id,simulation:model,resource_usage:rp.resource_usage,receipt_count:nativeReceipts.length,duplicate_http_status:duplicateExecution.status,queue_state:qq[0].state,queue_receipt_fact_id:qq[0].receipt_fact_id,index_status:postIndex.status,index_receipt_fact_id:postIndex.receipt_fact_id,acceptance_created:false,production:false,physical_execution:false,formal_eligible:false};
       console.log(JSON.stringify(executionReceipt));await writeFile(process.env.FOP_B3_EXECUTION_RECEIPT!,JSON.stringify(executionReceipt,null,2)+'\n');
      }
     }
