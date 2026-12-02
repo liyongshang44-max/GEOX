@@ -8083,56 +8083,6 @@
       "writer_scope": "isolated Phase5 qualification database only; QUALIFICATION_REHEARSAL; no production/Formal store",
       "capability_disposition": "ADJUDICATED_EXACT_PATH_AND_FAMILY",
       "audit_note": "Introduced solely to let R00-R23 exercise real-clock scheduler/runtime failure paths without requiring perfect live provider availability. Records are explicitly marked QUALIFICATION_REHEARSAL_ONLY and are forbidden as Formal/Stage-1B evidence."
-    },
-    {
-      "surface_id": "RES-308",
-      "source_path": "apps/server/src/domain/execution/as_executed_v1.ts",
-      "entrypoint": "createAsExecutedFromReceipt -> resolveFopSimulationAsExecutedV1",
-      "activation_mode": "TEST_ONLY_NATIVE_CHAIN_VERIFIER",
-      "writes": [],
-      "runtime_reachable": "ISOLATED_TEST_ONLY_FDW_PULL_REQUEST",
-      "feature_flag": "GEOX_RUNTIME_ENV=test; P6_TEST_ONLY=1; FOP_B1_NATIVE_TEST_ONLY=1; FOP_B4_AS_EXECUTED_TEST_ONLY=1; exact private FDW PR/hosted runner/database principal",
-      "downstream_consumers": [
-        "canonical AsExecuted/AsApplied persistence (RES-033)"
-      ],
-      "removal_target": "KEEP FAIL-CLOSED EXACT SOURCE VERIFICATION; NO Task or OperationPlan producer, transition, or production promotion authority",
-      "b02_registered": false,
-      "capability_disposition": "ADJUDICATED_EXACT_PATH_AND_FAMILY",
-      "audit_note": "Exact resolver source reviewed at GEOX 706c41625f39a98fffd10f6942cdf6cb4ab26348 (blob af11720810b2a1f8f66afdbf4b9b4a85fedb80fe). SELECT-only upstream lineage checks; requires same tenant/project/group/allowed field, simulation receipt and exact H40/terminal index. The enclosing service writes AsExecuted/AsApplied under RES-033 only. No new upstream authority is conferred.",
-      "reads": [
-        "exact ao_act_task_v0 source fact",
-        "irrigation_simulation_receipt_v1",
-        "H40 projection submission"
-      ],
-      "semantic_family": [
-        "execution.task"
-      ],
-      "authority_class": "TEST_ONLY_AS_EXECUTED_TASK_PROVENANCE_VERIFIER_NOT_TASK_OWNER"
-    },
-    {
-      "surface_id": "RES-309",
-      "source_path": "apps/server/src/domain/execution/as_executed_v1.ts",
-      "entrypoint": "createAsExecutedFromReceipt -> resolveFopSimulationAsExecutedV1",
-      "activation_mode": "TEST_ONLY_NATIVE_CHAIN_VERIFIER",
-      "writes": [],
-      "runtime_reachable": "ISOLATED_TEST_ONLY_FDW_PULL_REQUEST",
-      "feature_flag": "GEOX_RUNTIME_ENV=test; P6_TEST_ONLY=1; FOP_B1_NATIVE_TEST_ONLY=1; FOP_B4_AS_EXECUTED_TEST_ONLY=1; exact private FDW PR/hosted runner/database principal",
-      "downstream_consumers": [
-        "canonical AsExecuted/AsApplied persistence (RES-033)"
-      ],
-      "removal_target": "KEEP FAIL-CLOSED EXACT SOURCE VERIFICATION; NO Task or OperationPlan producer, transition, or production promotion authority",
-      "b02_registered": false,
-      "capability_disposition": "ADJUDICATED_EXACT_PATH_AND_FAMILY",
-      "audit_note": "Exact resolver source reviewed at GEOX 706c41625f39a98fffd10f6942cdf6cb4ab26348 (blob af11720810b2a1f8f66afdbf4b9b4a85fedb80fe). SELECT-only upstream lineage checks; requires same tenant/project/group/allowed field, simulation receipt and exact H40/terminal index. The enclosing service writes AsExecuted/AsApplied under RES-033 only. No new upstream authority is conferred.",
-      "reads": [
-        "exact operation_plan_v1 terminal source fact",
-        "operation_plan_index_v1 terminal readback",
-        "exact Receipt/Task/Plan lineage"
-      ],
-      "semantic_family": [
-        "operation.plan"
-      ],
-      "authority_class": "TEST_ONLY_AS_EXECUTED_PLAN_PROVENANCE_VERIFIER_NOT_PLAN_OWNER"
     }
   ],
   "cross_branch_surfaces": [
