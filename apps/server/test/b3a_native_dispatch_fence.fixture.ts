@@ -10,6 +10,7 @@ import Fastify from 'fastify';
 import {Pool} from 'pg';
 import mqtt from 'mqtt';
 import {registerControlPlaneV1Routes} from '../src/domain/controlplane/task_service.js';
+import {registerAoActV1Routes} from '../src/routes/control_ao_act.js';
 
 const db=process.env.B3A_TEST_DATABASE_URL!;
 assert.equal(process.env.B3A_NATIVE_TEST_ONLY,'1');
@@ -22,6 +23,7 @@ assert.equal(u.hostname,'127.0.0.1');assert.equal(u.pathname,'/geox_b3a_test');
 assert.equal(u.username,'b3a_test');
 const broker='mqtt://127.0.0.1:18884';
 const pool=new Pool({connectionString:db,max:8});
+pool.on('error',()=>undefined);
 const app=Fastify({logger:false});
 const scope={tenant_id:'b3a-test',project_id:'test',group_id:'test'};
 const tok=(actor_id:string,tenant_id=scope.tenant_id)=>({...scope,tenant_id,actor_id,token_id:actor_id,token:randomBytes(32).toString('hex'),role:'executor',scopes:['action.task.dispatch','ao_act.receipt.write','ao_act.index.read'],revoked:false});
@@ -40,6 +42,12 @@ try {
  assert.equal((await pool.query("SELECT to_regclass('public.facts') AS t")).rows[0].t,null,'DISPOSABLE_EMPTY_DB_REQUIRED');
  await pool.query('CREATE TABLE facts(fact_id text PRIMARY KEY, occurred_at timestamptz NOT NULL, source text NOT NULL, record_json jsonb NOT NULL)');
  await pool.query('CREATE TABLE device_index_v1(tenant_id text NOT NULL, device_id text NOT NULL)');
+ await pool.query(`CREATE TABLE security_audit_event_v1 (
+   audit_event_id text PRIMARY KEY, tenant_id text NOT NULL, project_id text NOT NULL, group_id text NOT NULL,
+   actor_id text, token_id text, role text, action text NOT NULL, target_type text NOT NULL, target_id text,
+   field_id text, request_id text, route text, method text, result text NOT NULL, reason text, error_code text,
+   source text NOT NULL, metadata jsonb NOT NULL, occurred_at bigint NOT NULL
+ )`);
  await pool.query('INSERT INTO device_index_v1 VALUES($1,$2)',[scope.tenant_id,'virtual-b3a']);
  // Real route, with bounded network fault before audit writes, not a fake receipt.
  app.addHook('preHandler',async(req,reply)=>{
@@ -48,11 +56,13 @@ try {
    }
  });
  registerControlPlaneV1Routes(app,pool);
+ registerAoActV1Routes(app,pool);
  const base=await app.listen({host:'127.0.0.1',port:0});
  const call=async(path:string,body:any,who=a)=>{const r=await fetch(base+'/api/v1/ao-act/'+path,{method:'POST',headers:{authorization:'Bearer '+who.token,'content-type':'application/json'},body:JSON.stringify({...scope,...body})});return {status:r.status,body:await r.json() as any}};
  const claim=async(id:string,who=a,fenced=true)=>{const r=await call('dispatches/claim',{act_task_id:id,executor_id:who.actor_id,limit:1,lease_seconds:5,...(fenced?{dispatch_protocol:'FENCED_DISPATCH_V1'}:{})},who);assert.equal(r.status,200,JSON.stringify(r));return r.body.items as any[]};
  const start=async(item:any,who=a,overrides:any={})=>call('dispatches/state',{act_task_id:item.act_task_id,command_id:item.command_id,outbox_fact_id:item.outbox_fact_id,lease_token:item.lease_token,state:'DISPATCHED',dispatch_protocol:'FENCED_DISPATCH_V1',...overrides},who);
  const row=async(id:string)=>(await pool.query('SELECT * FROM dispatch_queue_v1 WHERE act_task_id=$1',[id])).rows[0];
+ const receiptCall=async(body:any)=>{const response=await fetch(base+'/api/v1/actions/receipt',{method:'POST',headers:{authorization:'Bearer '+a.token,'content-type':'application/json'},body:JSON.stringify({...scope,...body})});return {status:response.status,body:await response.json() as any}};
  await claim('initialize-schema');
  const seed=async(label:string)=>{
    const id=label+'-'+randomUUID(),taskFact=randomUUID(),outbox=randomUUID();
@@ -63,6 +73,10 @@ try {
    return id;
  };
  const pre=await seed('pre-send'),held=await seed('held'),legacy=await seed('legacy'),crash=await seed('audit-loss'),normal=await seed('normal');
+ const receiptTask='receipt-'+randomUUID(),receiptPlan='plan-'+randomUUID();
+ await pool.query('INSERT INTO facts VALUES($1,NOW(),$2,$3)',[randomUUID(),'b3a-test-only',JSON.stringify({type:'ao_act_task_v0',payload:{...scope,act_task_id:receiptTask,command_id:receiptTask,operation_plan_id:receiptPlan,action_type:'IRRIGATE',field_id:'test-field',parameter_schema:{keys:[{name:'duration_sec',type:'number'}]},meta:{expected_evidence_requirements:[]}}})]);
+ await pool.query('INSERT INTO facts VALUES($1,NOW(),$2,$3)',[randomUUID(),'b3a-test-only',JSON.stringify({type:'operation_plan_v1',payload:{...scope,operation_plan_id:receiptPlan,act_task_id:receiptTask,status:'DISPATCHED'}})]);
+ const receiptBody={...scope,operation_plan_id:receiptPlan,act_task_id:receiptTask,executor_id:{kind:'script',id:a.actor_id,namespace:'executor_runtime_v1'},execution_time:{start_ts:Date.now()-1000,end_ts:Date.now()},execution_coverage:{kind:'field',ref:'test-field'},resource_usage:{fuel_l:null,electric_kwh:null,water_l:12,chemical_ml:null},logs_refs:[{kind:'test_fixture',ref:'b3a-test-only'}],status:'executed',constraint_check:{violated:false,violations:[]},observed_parameters:{duration_sec:60},meta:{command_id:receiptTask,idempotency_key:'receipt-key-a'}};
  const [ca,cb]=await Promise.all([claim(pre,a),claim(pre,b)]);
  assert.equal(ca.length+cb.length,1);const preClaim=(ca[0]??cb[0]),old=ca.length?a:b,newOwner=ca.length?b:a;
  pass('CONCURRENT_CLAIM_ONE_WINNER');
@@ -115,5 +129,43 @@ try {
  pass('EXECUTOR_LOOP_RESTART_AND_MQTT_ENTRYPOINT_NO_REDISPATCH');
  const receiptCount=(await pool.query("SELECT count(*)::int n FROM facts WHERE record_json->>'type' LIKE 'ao_act_receipt%'")).rows[0].n;
  assert.equal(receiptCount,0);pass('NO_SYNTHETIC_RECEIPT');
- console.log(JSON.stringify({status:'PASS_B3A_NATIVE_FENCE_SUBSET_TEST_ONLY',checks,physical_execution:false,device_action_count:null,device_idempotency:'UNVERIFIED',explicit_recovery:'NOT_TESTED',late_receipt:'NOT_TESTED',conflicting_receipt:'NOT_TESTED'}));
+ // R11-R13: exercise the production Action Receipt route against an isolated task.
+ const samePayloadOtherKey={...receiptBody,meta:{...receiptBody.meta,idempotency_key:'receipt-key-b'}};
+ const firstPair=await Promise.all([receiptCall(receiptBody),receiptCall(samePayloadOtherKey)]);
+ assert.equal(firstPair.filter(x=>x.status===200).length,1,JSON.stringify(firstPair));
+ assert.equal(firstPair.filter(x=>x.status===409&&x.body.error==='DUPLICATE_RECEIPT').length,1,JSON.stringify(firstPair));
+ const canonicalReceipt=(await pool.query("SELECT fact_id,record_json FROM facts WHERE record_json->>'type'='ao_act_receipt_v0' AND record_json#>>'{payload,act_task_id}'=$1",[receiptTask])).rows;
+ assert.equal(canonicalReceipt.length,1);assert.equal(canonicalReceipt[0].record_json.payload.resource_usage.water_l,12);
+ pass('R11_NORMAL_RECEIPT_CONSUMPTION');
+ const duplicate=await receiptCall(receiptBody);
+ assert.equal(duplicate.status,409);assert.equal(duplicate.body.error,'DUPLICATE_RECEIPT');
+ const conflict=await receiptCall({...receiptBody,resource_usage:{...receiptBody.resource_usage,water_l:99},meta:{...receiptBody.meta,idempotency_key:'receipt-conflict-key'}});
+ assert.equal(conflict.status,409);assert.equal(conflict.body.error,'CONFLICTING_RECEIPT');
+ const receiptFactsAfter=(await pool.query("SELECT fact_id,record_json FROM facts WHERE record_json->>'type'='ao_act_receipt_v0' AND record_json#>>'{payload,act_task_id}'=$1",[receiptTask])).rows;
+ assert.equal(receiptFactsAfter.length,1);assert.equal(receiptFactsAfter[0].fact_id,canonicalReceipt[0].fact_id);
+ const duplicateAudit=(await pool.query("SELECT count(*)::int n FROM facts WHERE record_json->>'type'='ao_act_receipt_duplicate_observed_v1' AND record_json#>>'{payload,act_task_id}'=$1",[receiptTask])).rows[0].n;
+ const conflictAudit=(await pool.query("SELECT count(*)::int n FROM facts WHERE record_json->>'type'='ao_act_receipt_conflict_observed_v1' AND record_json#>>'{payload,act_task_id}'=$1",[receiptTask])).rows[0].n;
+ assert.ok(duplicateAudit>=2);assert.equal(conflictAudit,1);
+ const planTransitions=(await pool.query("SELECT count(*)::int n FROM facts WHERE record_json->>'type'='operation_plan_transition_v1' AND record_json#>>'{payload,act_task_id}'=$1",[receiptTask])).rows[0].n;
+ assert.equal(planTransitions,1);
+ pass('R12_DUPLICATE_RECEIPT_IDEMPOTENCY');pass('R13_CONFLICTING_RECEIPT_REJECTED_AND_AUDITED');
+ // R14: restart the actual PostgreSQL service container, then re-read durable queue and receipt guards.
+ const pgContainerId=String(process.env.B3A_POSTGRES_CONTAINER_ID??'');
+ assert.match(pgContainerId,/^[0-9a-f]{12,64}$/,'POSTGRES_CONTAINER_ID_REQUIRED');
+ await promisify(execFile)('docker',['restart',pgContainerId],{timeout:30000});
+ let databaseReady=false;
+ for(let i=0;i<40;i++){try{await pool.query('SELECT 1');databaseReady=true;break;}catch{await sleep(500);}}
+ assert.equal(databaseReady,true,'POSTGRES_RESTART_DID_NOT_RECOVER');
+ const afterRestart=await row(crash);
+ assert.equal(afterRestart.dispatch_started,true);assert.equal(afterRestart.state,'DISPATCHED');assert.equal(afterRestart.attempt_count,1);
+ assert.equal((await claim(crash,b)).length,0);
+ await run(crash);await sleep(250);
+ assert.equal(received.filter(x=>x===crash).length,1);
+ const duplicateAfterRestart=await receiptCall(receiptBody);
+ assert.equal(duplicateAfterRestart.status,409);assert.equal(duplicateAfterRestart.body.error,'DUPLICATE_RECEIPT');
+ const conflictAfterRestart=await receiptCall({...receiptBody,resource_usage:{...receiptBody.resource_usage,water_l:101},meta:{...receiptBody.meta,idempotency_key:'receipt-conflict-after-restart'}});
+ assert.equal(conflictAfterRestart.status,409);assert.equal(conflictAfterRestart.body.error,'CONFLICTING_RECEIPT');
+ assert.equal((await pool.query("SELECT count(*)::int n FROM facts WHERE record_json->>'type'='ao_act_receipt_v0' AND record_json#>>'{payload,act_task_id}'=$1",[receiptTask])).rows[0].n,1);
+ pass('R14_POSTGRES_RESTART_PRESERVES_DISPATCH_FENCE_AND_RECEIPT_GUARD');
+ console.log(JSON.stringify({status:'PASS_B3A_NATIVE_FENCE_RECEIPT_RESTART_TEST_ONLY',checks,physical_execution:false,device_action_count:null,device_idempotency:'UNVERIFIED',explicit_recovery:'PARKED',late_receipt:'PARKED',conflicting_receipt:'REJECTED_AND_AUDITED'}));
 }finally{subscriber.end(true);await app.close();await pool.end()}
