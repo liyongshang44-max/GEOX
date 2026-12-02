@@ -282,8 +282,17 @@ export async function runDispatchOnce(cliArgs?: string[]): Promise<void> {
 
       console.log(`INFO: claimed task act_task_id=${task.act_task_id} attempt_no=${attemptNo}`);
       await writeDispatchState(args, task, "DISPATCHED");
-      // Once invoked, an adapter may have acted even if its response is lost.
+      // An ambiguous start response is itself a hold, never a fabricated failure.
       externalExecutionPossible = true;
+      const start = await httpJson(`${args.baseUrl}/api/v1/ao-act/dispatches/state`, args.token, {
+        method: "POST", body: JSON.stringify({
+          tenant_id: task.tenant_id, project_id: task.project_id, group_id: task.group_id,
+          act_task_id: task.act_task_id, command_id: task.command_id,
+          outbox_fact_id: task.outbox_fact_id, lease_token: item.lease_token,
+          state: "DISPATCHED", dispatch_protocol: "FENCED_DISPATCH_V1"
+        })
+      });
+      if (start?.ok !== true || start?.dispatch_started !== true) throw new Error("DISPATCH_START_NOT_GRANTED");
       const execution = await adapter.execute({
         ...task,
         runtime: {
