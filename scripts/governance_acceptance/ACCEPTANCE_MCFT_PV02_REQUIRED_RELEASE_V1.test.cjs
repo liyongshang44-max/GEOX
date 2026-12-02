@@ -262,3 +262,28 @@ test('scope: MCFT workflow and main CI protections remain in force',()=>{
 test('scope: a PV02 source plus other workflow still cannot bypass regression controls',()=>{
  assert.throws(()=>plan([file,{filename:'.github/workflows/product-e2e02-climate-source.yml',status:'added'}]),/PV02_MIXED_CONTROL_DIFF/);
 });
+
+test('bounded B-Line successor adoption: exact four paths, native Owner and actual regressions',()=>{
+ const {BLINE_SUCCESSOR_ADOPTION_FILES,isBlineSuccessorAdoption}=require('./MCFT_PV02_REQUIRED_RELEASE_V1.cjs');
+ const files=BLINE_SUCCESSOR_ADOPTION_FILES.map(filename=>({filename,status:filename==='package.json'?'modified':'added'}));
+ const p=plan(files);
+ assert.equal(p.mode,'control-maintenance');assert.equal(p.requireOwnerAuthorization,true);
+ assert.equal(p.requireCentralRegression,true);assert.equal(p.requireReleaseLaneSelftest,true);
+ assert.equal(p.requireBlineSuccessorProof,true);
+ assert.throws(()=>plan(files.slice(0,-1)),/BLINE_SUCCESSOR_CONTROL_EXACT_SCOPE_REQUIRED/);
+ assert.throws(()=>plan([...files,file]),/BLINE_SUCCESSOR_CONTROL_EXACT_SCOPE_REQUIRED/);
+ assert.throws(()=>plan([...files,{filename:'scripts/governance_acceptance/ACCEPTANCE_BLINE_W3_DECISION_APPROVAL_AUTHORITY_V1.cjs',status:'modified'}]),/BLINE_SUCCESSOR_CONTROL_EXACT_SCOPE_REQUIRED/);
+ assert.throws(()=>plan(files.map(x=>x.filename==='package.json'?{...x,status:'removed'}:x)),/BLINE_SUCCESSOR_CONTROL_STATUS_INVALID/);
+ assert.equal(isBlineSuccessorAdoption([{filename:'package.json',status:'modified'}]),false);
+ assert.equal(plan([{filename:'package.json',status:'modified'}]),null);
+});
+test('bounded B-Line successor adoption: only the legacy caller script alias changes',()=>{
+ const {validateBlineSuccessorPackage}=require('./MCFT_PV02_REQUIRED_RELEASE_V1.cjs');
+ const key='ci:governance:bline-production-caller-authority-inventory';
+ const before={name:'geox',scripts:{[key]:'node scripts/governance_acceptance/ACCEPTANCE_BLINE_PRODUCTION_CALLER_AUTHORITY_INVENTORY_V1.cjs',other:'test'}};
+ const after=JSON.parse(JSON.stringify(before));after.scripts[key]='node scripts/governance_acceptance/ACCEPTANCE_BLINE_PROTECTED_MAIN_SUCCESSOR_BASELINE_V1.cjs --current';
+ validateBlineSuccessorPackage(before,after);
+ assert.throws(()=>validateBlineSuccessorPackage(before,before),/BLINE_SUCCESSOR_ALIAS_REQUIRED/);
+ assert.throws(()=>validateBlineSuccessorPackage(before,{...after,name:'other'}),/BLINE_SUCCESSOR_UNRELATED_PACKAGE_DELTA/);
+ assert.throws(()=>validateBlineSuccessorPackage(before,{...after,scripts:{...after.scripts,other:'true'}}),/BLINE_SUCCESSOR_UNRELATED_PACKAGE_DELTA/);
+});
