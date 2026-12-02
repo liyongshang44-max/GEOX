@@ -4146,3 +4146,106 @@ export function registerControlPlaneV1Routes(app: FastifyInstance, pool: Pool, o
     return reply.send({ ok: true, items });
   });
 }
+
+// Dispatch Service owns terminal delivery state. The simulator supplies native
+// evidence references, never arbitrary target state or database update commands.
+export async function convergeFopSimulationTerminalV1(pool: Pool, auth: AoActAuthContextV0, input: {
+  act_task_id: string; task_fact_id: string; operation_plan_id: string;
+  dispatched_plan_fact_id: string; receiptId: string; planId: string;
+  transitionId: string; simulationFactId: string; simulationOutboxFactId: string;
+  evidence_sha256: string;
+}): Promise<void> {
+  if (auth.role !== "executor" || !auth.scopes.includes("action.task.dispatch") ||
+      !auth.scopes.includes("ao_act.receipt.write") ||
+      process.env.GEOX_RUNTIME_ENV !== "test" || process.env.NODE_ENV === "production" ||
+      process.env.P6_TEST_ONLY !== "1" || process.env.FOP_B1_NATIVE_TEST_ONLY !== "1" ||
+      process.env.FOP_B3_SIMULATOR_TEST_ONLY !== "1" || process.env.FOP_B3_OUTBOX_TEST_ONLY !== "1" ||
+      process.env.GITHUB_REPOSITORY !== "liyongshang44-max/farm-decision-workspace" ||
+      process.env.GITHUB_HEAD_REF !== "acceptance/fop01b-native-b1-private" ||
+      process.env.GITHUB_ACTIONS !== "true" || process.env.RUNNER_ENVIRONMENT !== "github-hosted" ||
+      process.env.GITHUB_EVENT_NAME !== "pull_request") throw Error("FOP_TERMINAL_AUTHORITY_DENIED");
+  const tenant = {tenant_id:auth.tenant_id,project_id:auth.project_id,group_id:auth.group_id};
+  const {act_task_id,task_fact_id,operation_plan_id,dispatched_plan_fact_id,receiptId,planId,
+    transitionId,simulationFactId,simulationOutboxFactId,evidence_sha256}=input;
+  if (Object.values(input).some(v=>typeof v!=="string"||!v.trim())) throw Error("FOP_TERMINAL_IDS_REQUIRED");
+  const db=await pool.connect();
+  try {
+    await db.query("BEGIN");
+    const identity=(await db.query("SELECT current_database() AS db,current_user AS principal")).rows[0];
+    if(identity?.db!=="geox_p6_bc_native_test"||identity?.principal!=="geox_runtime_v1")throw Error("FOP_TERMINAL_DATABASE_DENIED");
+    const sources=(await db.query("SELECT fact_id,source,record_json FROM facts WHERE fact_id=ANY($1::text[])",
+      [[task_fact_id,dispatched_plan_fact_id,simulationFactId]])).rows;
+    const task=sources.find(x=>x.fact_id===task_fact_id),plan=sources.find(x=>x.fact_id===dispatched_plan_fact_id);
+    const taskPayload=task?.record_json?.payload, pp=plan?.record_json?.payload;
+    const scoped=(v:any)=>v&&["tenant_id","project_id","group_id"].every(k=>v[k]===tenant[k as keyof TenantTriple]);
+    if(task?.source!=="api/v1/actions/task/from-operation-plan"||task?.record_json?.type!=="ao_act_task_v0"||
+       !scoped(taskPayload)||!auth.allowed_field_ids.includes(taskPayload.field_id)||
+       taskPayload.act_task_id!==act_task_id||taskPayload.operation_plan_id!==operation_plan_id||
+       taskPayload.meta?.source!=="OPERATION_PLAN_READY_V1"||taskPayload.meta.recommendation_id!=null||
+       plan?.source!=="api/v1/ao-act/tasks/dispatch"||plan?.record_json?.type!=="operation_plan_v1"||
+       !scoped(pp)||pp.source!=="FOP_P16_BUSINESS_DECISION_TEST_ONLY"||pp.status!=="DISPATCHED"||
+       pp.operation_plan_id!==operation_plan_id||pp.act_task_id!==act_task_id||
+       pp.approval_decision_fact_id!==taskPayload.meta.approval_decision_fact_id)throw Error("FOP_TERMINAL_PREDECESSOR_DENIED");
+    const simFact=sources.find(x=>x.fact_id===simulationFactId);
+    const simulated=simFact?.record_json?.payload?.irrigation_simulation_result_v1;
+    if(simFact?.source!=="api/v1/simulators/irrigation/execute"||
+       simulated?.status!=="SIMULATED_MODEL_RESULT_TEST_ONLY"||simulated.evidence_class!=="TEST_ONLY"||
+       simulated.physical_execution!==false||simulated.formal_eligible!==false||simulated.actual_metered_volume_l!==null||
+       simulated.source_task_fact_id!==task_fact_id||simulated.operation_plan_id!==operation_plan_id||
+       simulated.act_task_id!==act_task_id)throw Error("FOP_TERMINAL_SIMULATION_DENIED");
+        const facts = (await db.query(
+          "SELECT fact_id,source,record_json FROM facts WHERE fact_id=ANY($1::text[])",
+          [[receiptId,planId,transitionId,simulationFactId,simulationOutboxFactId]]
+        )).rows;
+        const exact = (id: string, type: string, source: string) => {
+          const f = facts.find(x=>x.fact_id===id);
+          const value = f?.record_json?.payload;
+          if (f?.source!==source || f?.record_json?.type!==type || !value ||
+              !["tenant_id","project_id","group_id"].every(k=>value[k]===taskPayload[k]) ||
+              value.act_task_id!==act_task_id) throw new Error("FOP_SIMULATOR_TERMINAL_FACT_MISMATCH:"+type);
+          return value;
+        };
+        const nr=exact(receiptId,"ao_act_receipt_v0","api/control/ao_act");
+        const np=exact(planId,"operation_plan_v1","api/control/ao_act");
+        const nt=exact(transitionId,"operation_plan_transition_v1","api/control/ao_act");
+        const ns=exact(simulationFactId,"irrigation_simulation_receipt_v1","api/v1/simulators/irrigation/execute");
+        const no=exact(simulationOutboxFactId,"ao_act_dispatch_outbox_v1","api/v1/ao-act/dispatches");
+        if (nr.status!=="executed" || nr.operation_plan_id!==operation_plan_id ||
+            nr.executor_id?.id!==auth.actor_id || nr.meta?.outbox_fact_id!==simulationOutboxFactId ||
+            nr.meta?.evidence_class!=="TEST_ONLY" || nr.meta?.formal_eligible!==false ||
+            nr.meta?.physical_execution!==false || nr.resource_usage?.water_l!==null ||
+            !isDeepStrictEqual(nr.meta?.irrigation_simulation_result_v1,simulated) ||
+            np.operation_plan_id!==operation_plan_id || np.status!=="SUCCEEDED" ||
+            np.receipt_fact_id!==receiptId || np.approval_decision_fact_id!==taskPayload.meta.approval_decision_fact_id ||
+            nt.operation_plan_id!==operation_plan_id || nt.from_status!=="ACKED" ||
+            nt.status!=="SUCCEEDED" || nt.receipt_fact_id!==receiptId ||
+            ns.receipt_fact_id!==receiptId || ns.outbox_fact_id!==simulationOutboxFactId ||
+            ns.formal_eligible!==false || ns.physical_execution!==false ||
+            ns.evidence_sha256!==evidence_sha256 ||
+            !isDeepStrictEqual(ns.irrigation_simulation_result_v1,simulated) ||
+            no.task_fact_id!==task_fact_id) throw new Error("FOP_SIMULATOR_TERMINAL_PROVENANCE_MISMATCH");
+        const idx = (await db.query(`SELECT status,source_fact_id,receipt_fact_id,act_task_id,approval_decision_fact_id
+          FROM operation_plan_index_v1 WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3
+            AND operation_plan_id=$4 AND field_id=$5 FOR UPDATE`,
+          [tenant.tenant_id,tenant.project_id,tenant.group_id,operation_plan_id,taskPayload.field_id])).rows;
+        if (idx.length!==1 || idx[0].status!=="DISPATCHED" || idx[0].receipt_fact_id!==null ||
+            idx[0].act_task_id!==act_task_id || idx[0].approval_decision_fact_id!==taskPayload.meta.approval_decision_fact_id ||
+            idx[0].source_fact_id!==dispatched_plan_fact_id) throw new Error("FOP_SIMULATOR_TERMINAL_INDEX_PREDECESSOR");
+        const queue = await db.query(`UPDATE dispatch_queue_v1 SET state='SUCCEEDED',receipt_fact_id=$1,
+          claim_id=NULL,lease_token=NULL,leased_by=NULL,lease_expires_at=NULL,lease_expire_at=NULL,lease_until_ts=NULL,updated_at=NOW()
+          WHERE tenant_id=$2 AND project_id=$3 AND group_id=$4 AND act_task_id=$5 AND command_id=$5
+            AND task_fact_id=$6 AND outbox_fact_id=$7 AND state='ACKED' AND receipt_fact_id IS NULL
+            AND leased_by=$8 AND lease_expires_at>NOW() AND publish_fact_id IS NOT NULL AND adapter_hint='irrigation_simulator'`,
+          [receiptId,tenant.tenant_id,tenant.project_id,tenant.group_id,act_task_id,task_fact_id,simulationOutboxFactId,auth.actor_id]);
+        if(queue.rowCount!==1) throw new Error("FOP_SIMULATOR_TERMINAL_QUEUE_PREDECESSOR");
+        const index = await db.query(`UPDATE operation_plan_index_v1 SET status='SUCCEEDED',receipt_fact_id=$1,source_fact_id=$2,
+          updated_ts=$3,updated_at=NOW() WHERE tenant_id=$4 AND project_id=$5 AND group_id=$6
+          AND operation_plan_id=$7 AND field_id=$8 AND act_task_id=$9 AND status='DISPATCHED'
+          AND receipt_fact_id IS NULL AND source_fact_id=$10`,
+          [receiptId,planId,np.updated_ts,tenant.tenant_id,tenant.project_id,tenant.group_id,operation_plan_id,
+            taskPayload.field_id,act_task_id,idx[0].source_fact_id]);
+        if(index.rowCount!==1) throw new Error("FOP_SIMULATOR_TERMINAL_INDEX_UPDATE");
+
+    await db.query("COMMIT");
+  } catch(e) {await db.query("ROLLBACK");throw e;} finally {db.release();}
+}
