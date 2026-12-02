@@ -3,6 +3,9 @@
 import assert from 'node:assert/strict';
 import Fastify from 'fastify';
 import {Pool} from 'pg';
+import {createDatabasePool} from '../src/infra/database.js';
+import {registerControlPlaneV1Routes} from '../src/domain/controlplane/task_service.js';
+import {registerDecisionEngineV1Routes} from '../src/routes/decision_engine_v1.js';
 import {randomUUID,randomBytes} from 'node:crypto';
 import {mkdtemp,rm,readFile,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -22,7 +25,7 @@ assert.equal(process.env.GITHUB_HEAD_REF,'acceptance/fop01b-native-b1-private');
 const adminUrl=new URL(process.env.P6_TEST_DATABASE_URL!),runUrl=new URL(process.env.P6_TEST_RUNTIME_URL!);
 assert.equal(adminUrl.hostname,'127.0.0.1');assert.equal(adminUrl.pathname,'/geox_p6_bc_native_test');assert.equal(adminUrl.username,'landos');
 assert.equal(runUrl.host,adminUrl.host);assert.equal(runUrl.pathname,adminUrl.pathname);assert.equal(runUrl.username,'geox_runtime_v1');
-const admin=new Pool({connectionString:adminUrl.href,max:1}),runtime=new Pool({connectionString:runUrl.href,max:4});
+const admin=new Pool({connectionString:adminUrl.href,max:1}),runtime=createDatabasePool(runUrl.href);
 const app=Fastify({logger:false}),dir=await mkdtemp(join(tmpdir(),'fop-b1-'));
 const cfg=JSON.parse(await readFile(process.env.GEOX_ISOLATED_KEYCLOAK_CONFIG!,'utf8'));
 const real=await prepareRealManagerIdentity(cfg);
@@ -54,6 +57,9 @@ const b2=process.env.FOP_B2_NATIVE_TEST_ONLY==='1';
 const b3Preparation=process.env.FOP_B3_PREPARATION_TEST_ONLY==='1';
 if(b3Preparation){assert.equal(b2,true);assert.ok(process.env.FOP_B3_PREPARATION_RECEIPT);}
 const b3Intent=process.env.FOP_B3_INTENT_TEST_ONLY==='1';
+const b3Outbox=process.env.FOP_B3_OUTBOX_TEST_ONLY==='1';
+const virtualConfiguration:IrrigationExecutionPreparationV1['configuration']={evidence_class:'TEST_ONLY',source_ref:'FOP_B3_VIRTUAL_GROSS_SCENARIO_V1',depth_basis:'GROSS_APPLIED',coverage:{...scope,kind:'ISOLATED_VIRTUAL_COVERAGE',coverage_ref:'fop-b3-virtual-10m2',area_m2:10},binding:{...scope,kind:'DECLARED_TEST_CONFIGURATION',binding_ref:'fop-b3-unqualified-virtual-binding-v1',device_id:'fop-b3-virtual-device',valve_id:'fop-b3-virtual-valve',adapter_type:'irrigation_simulator',flow_lpm:120},application_efficiency:null,efficiency_source_ref:null};
+if(b3Outbox){assert.equal(b3Intent,true);assert.ok(process.env.FOP_B3_OUTBOX_RECEIPT);registerControlPlaneV1Routes(app,runtime,{fopIrrigationTestConfiguration:virtualConfiguration});registerDecisionEngineV1Routes(app,runtime);}
 if(b3Intent){assert.equal(b3Preparation,true);assert.ok(process.env.FOP_B3_INTENT_RECEIPT);registerOperatorDispatchActionRoutes(app,runtime);}
 if(b2){
  assert.equal(process.env.GEOX_RUNTIME_ENV,'test');
@@ -71,7 +77,9 @@ const transitioner=makeToken('transitioner','operator',['operation.plan.transiti
 const taskWriter=makeToken('task-writer','operator',['action.task.create']);
 const foreignTask=makeToken('foreign-task','operator',['action.task.create'],[field],'other-tenant');
 const dispatcher=makeToken('dispatch-intent','operator',['action.task.dispatch']);
-process.env.GEOX_TOKENS_JSON=JSON.stringify({version:'ao_act_tokens_v0',tokens:[requester,approver,operator,foreign,...(b2?[transitioner,taskWriter,foreignTask]:[]),...(b3Intent?[dispatcher]:[])]});
+const outboxWriter=makeToken('outbox-writer','admin',['ao_act.task.write','action.task.dispatch']);
+const executor=makeToken('executor','executor',['action.task.dispatch','ao_act.receipt.write']);
+process.env.GEOX_TOKENS_JSON=JSON.stringify({version:'ao_act_tokens_v0',tokens:[requester,approver,operator,foreign,...(b2?[transitioner,taskWriter,foreignTask]:[]),...(b3Intent?[dispatcher]:[]),...(b3Outbox?[outboxWriter,executor]:[])]});
 const base='/api/v1/manager/fields',root=base+'/'+field+'/business-cases';
 const actual=async(method:string,url:string,body?:any)=>{const r=await real.request(method,url,body);assert.equal(r.statusCode,200,r.body);return r.json()};
 const call=async(path:string,body:any,token?:string)=>{
@@ -323,6 +331,56 @@ try{
     const intentReceipt={status:'PASS_FOP_01B_B3_NATIVE_DISPATCH_INTENT_ONLY',case_ref:stored.exact_ref,task_fact_id:b2Receipt.task_fact_id,act_task_id:b2Receipt.act_task_id,operation_plan_fact_id:plan.operation_plan_fact_id,dispatch_intent_fact_id:dispatchFact.fact_id,audit_fact_id:auditFact.fact_id,duplicate_audit_fact_id:repeatedFacts[0].fact_id,dispatch_intent_count:dispatches.length,dispatch_intent_status:dp.status,delivery_confirmed:false,acknowledgement_confirmed:false,receipt_created:false,device_binding:'UNVERIFIED',actual_metered_volume_l:null,denial_count:4,duplicate_http_status:repeated.status,production:false,action_authority:false,physical_execution:false};
     console.log(JSON.stringify(intentReceipt));
     await writeFile(process.env.FOP_B3_INTENT_RECEIPT!,JSON.stringify(intentReceipt,null,2)+'\n');
+    if(b3Outbox){
+     // Platform-owned seed of explicit virtual fixture inputs only. No device
+     // credential, physical command, synthetic dispatch or receipt is written.
+     // The existing device and binding indexes are the native lookup authority.
+     const nativeDispatchPath='/api/v1/ao-act/tasks/'+encodeURIComponent(actualTask.act_task_id)+'/dispatch';
+     const nativeBody={tenant_id:scope.tenant_id,project_id:scope.project_id,group_id:scope.group_id,command_id:actualTask.act_task_id};
+     const prior=await snapshot();
+     for(const token of [undefined,taskWriter.token,approver.token,dispatcher.token]){
+      const deny=await call(nativeDispatchPath,nativeBody,token);
+      assert.ok([401,403].includes(deny.status),JSON.stringify(deny));
+     }
+     const unbound=await call(nativeDispatchPath,nativeBody,outboxWriter.token);
+     assert.equal(unbound.status,409,JSON.stringify(unbound));assert.equal(unbound.body.error,'FOP_OUTBOX_VIRTUAL_BINDING_REQUIRED');
+     assert.deepEqual(await snapshot(),prior);
+     const deviceId=virtualConfiguration.binding.device_id,bindTs=Date.now();
+     assert.equal((await admin.query('SELECT count(*)::int AS n FROM device_index_v1 WHERE tenant_id=$1 AND device_id=$2',[scope.tenant_id,deviceId])).rows[0].n,0);
+     await admin.query("INSERT INTO device_index_v1(tenant_id,device_id,display_name,device_mode,created_ts_ms,last_credential_id,last_credential_status) VALUES($1,$2,'TEST_ONLY virtual irrigation device','simulator',$3,NULL,NULL)",[scope.tenant_id,deviceId,bindTs]);
+     await admin.query('INSERT INTO device_binding_index_v1(tenant_id,device_id,field_id,bound_ts_ms) VALUES($1,$2,$3,$4)',[scope.tenant_id,deviceId,field,bindTs]);
+     const bindingRows=(await runtime.query("SELECT d.device_id,d.device_mode,b.field_id,b.bound_ts_ms FROM device_index_v1 d JOIN device_binding_index_v1 b USING(tenant_id,device_id) WHERE d.tenant_id=$1 AND d.device_id=$2",[scope.tenant_id,deviceId])).rows;
+     assert.equal(bindingRows.length,1);assert.equal(bindingRows[0].device_mode,'simulator');assert.equal(bindingRows[0].field_id,field);
+     const override=await call(nativeDispatchPath,{...nativeBody,adapter_hint:'mqtt'},outboxWriter.token);
+     assert.equal(override.status,400,JSON.stringify(override));assert.equal(override.body.error,'FOP_OUTBOX_OVERRIDE_DENIED');
+     assert.deepEqual(await snapshot(),prior);
+     const dispatched=await yes(nativeDispatchPath,nativeBody,outboxWriter.token);
+     assert.equal(dispatched.ok,true);assert.equal(dispatched.already_queued,false);assert.equal(dispatched.device_id,deviceId);
+     const afterDispatch=await snapshot();
+     const outbox=afterDispatch.find(x=>x.fact_id===dispatched.outbox_fact_id);
+     assert.ok(outbox);assert.equal(outbox.source,'api/v1/ao-act/dispatches');assert.equal(outbox.record_json.type,'ao_act_dispatch_outbox_v1');
+     const op=outbox.record_json.payload;
+     assert.equal(op.task_fact_id,b2Receipt.task_fact_id);assert.equal(op.dispatch_intent_fact_id,dispatchFact.fact_id);
+     assert.equal(op.ready_transition_fact_id,b2Receipt.ready_transition_fact_id);assert.equal(op.adapter_hint,'irrigation_simulator');
+     const prep=op.irrigation_execution_preparation_v1;
+     assert.equal(prep.prepared.gross_target_l,120);assert.equal(prep.prepared.planned_duration_sec,60);
+     assert.equal(prep.prepared.actual_metered_volume_l,null);assert.deepEqual(prep.configuration,virtualConfiguration);
+     assert.equal(prep.native_virtual_binding.field_id,field);assert.equal(prep.native_virtual_binding.device_id,deviceId);
+     const q=(await runtime.query('SELECT * FROM dispatch_queue_v1 WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND act_task_id=$4',[scope.tenant_id,scope.project_id,scope.group_id,actualTask.act_task_id])).rows;
+     assert.equal(q.length,1);assert.equal(q[0].state,'READY');assert.equal(q[0].outbox_fact_id,outbox.fact_id);assert.equal(q[0].task_fact_id,b2Receipt.task_fact_id);
+     assert.equal(q[0].device_id,deviceId);assert.equal(q[0].adapter_hint,'irrigation_simulator');assert.equal(q[0].receipt_fact_id,null);
+     const idx=await readIndex();assert.equal(idx.status,'DISPATCHED');assert.equal(idx.source_fact_id,dispatched.operation_plan_update_fact_id);
+     assert.deepEqual(afterDispatch.find(x=>x.fact_id===b2Receipt.task_fact_id),prior.find(x=>x.fact_id===b2Receipt.task_fact_id));
+     const replay=await yes(nativeDispatchPath,nativeBody,outboxWriter.token);assert.equal(replay.already_queued,true);assert.equal(replay.outbox_fact_id,outbox.fact_id);
+     assert.deepEqual(await snapshot(),afterDispatch);
+     // Exercise the actual native simulator entry, which must refuse an
+     // undelivered outbox. The next stage must obtain delivery from Executor.
+     const premature=await call('/api/v1/simulators/irrigation/execute',{...nativeBody,act_task_id:actualTask.act_task_id,task_id:actualTask.act_task_id,parameters:actualTask.parameters},executor.token);
+     assert.equal(premature.status,409,JSON.stringify(premature));assert.equal(premature.body.error,'FOP_SIMULATOR_NATIVE_DELIVERY_REQUIRED');
+     assert.deepEqual(await snapshot(),afterDispatch);
+     const receipt={status:'PASS_FOP_01B_B3_NATIVE_OUTBOX_BINDING_TEST_ONLY',case_ref:stored.exact_ref,task_fact_id:b2Receipt.task_fact_id,operation_plan_fact_id:plan.operation_plan_fact_id,act_task_id:actualTask.act_task_id,outbox_fact_id:outbox.fact_id,dispatch_fact_id:dispatched.dispatch_fact_id,dispatch_intent_fact_id:dispatchFact.fact_id,ready_transition_fact_id:b2Receipt.ready_transition_fact_id,device_binding_source:'ISOLATED_PLATFORM_FIXTURE_NATIVE_INDEX',device_binding:bindingRows[0],prepared:prep.prepared,queue_state:q[0].state,duplicate_outbox_id:replay.outbox_fact_id,simulator_premature_rejection:premature.body.error,receipt_created:false,physical_execution:false,production:false};
+     console.log(JSON.stringify(receipt));await writeFile(process.env.FOP_B3_OUTBOX_RECEIPT!,JSON.stringify(receipt,null,2)+'\n');
+    }
    }
   }
  }
