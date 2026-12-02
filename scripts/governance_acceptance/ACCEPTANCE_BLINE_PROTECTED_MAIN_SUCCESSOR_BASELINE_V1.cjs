@@ -63,6 +63,36 @@ function validate(m,actualInherited,actualDelta,blob){
   assert(!m.candidate_delta.some(y=>y.path===x.path),'INHERITED_CANDIDATE_OVERLAP');
  }
 }
+function localOrigins(m){
+ const cache=new Map(),rows=[];
+ for(const x of m.inherited){
+  const origin=git('log','--first-parent','--full-history','-1','--format=%H',m.baseline.commit,'--',x.path);
+  assert(sha.test(origin),'ORIGIN_NOT_FOUND:'+x.path);
+  assert.equal(object(origin,x.path),x.after,'ORIGIN_POSTIMAGE_DRIFT:'+x.path);
+  const parents=git('show','-s','--format=%P',origin).split(' ').filter(Boolean);
+  assert(parents.length>0&&object(parents[0],x.path)!==x.after,'ORIGIN_NOT_FIRST_PARENT_DELTA:'+x.path);
+  if(!cache.has(origin)){
+   const subject=git('show','-s','--format=%s',origin);
+   cache.set(origin,{commit:origin,first_parent:parents[0],subject,disposition:'ORIGIN_REVIEW_REQUIRED'});
+  }
+  rows.push({...x,origin:cache.get(origin)});
+ }
+ assert.equal(cache.size,35,'INHERITED_SOURCE_ORIGIN_COUNT_DRIFT');
+ return {rows,origins:[...cache.values()]};
+}
+async function verifySourceOrigins(m,origins,api){
+ const result=[];
+ for(const source of origins){
+  const match=source.subject.match(/^Merge (?:pull request|PR) #(\d+)/i);
+  if(match){
+   const p=await api('/pulls/'+match[1]);
+   assert.equal(p.merge_commit_sha,source.commit,'SOURCE_PR_MERGE_COMMIT_DRIFT:'+source.commit);
+   assert(p.merged_at&&p.base.ref==='main'&&p.base.repo.full_name===m.repository,'SOURCE_PR_MERGE_PROVENANCE_INVALID:'+source.commit);
+   result.push({...source,pr:p.number,declared_workstream:p.head.ref,pr_author:p.user.login,head:p.head.sha,merged_at:p.merged_at,disposition:'MERGED_SOURCE_PROVENANCE_ONLY'});
+  }else result.push(source);
+ }
+ return result;
+}
 function replay(ref,file){
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'geox-bline-replay-'));
  try{
@@ -84,6 +114,7 @@ function selftest(){
 function currentMode(){
  const m=JSON.parse(fs.readFileSync(manifestPath,'utf8'));
  validate(m,rows(m.anchor.commit,m.baseline.commit),rows(m.baseline.commit,m.b1.commit),object);
+ const originProof=localOrigins(m);
  const head=git('rev-parse','HEAD');
  cp.execFileSync('git',['merge-base','--is-ancestor',m.adoption_base.commit,head]);
  const history=git('log','--first-parent','--diff-filter=A','--format=%H',head,'--',manifestPath).split('\n').filter(Boolean);
@@ -97,7 +128,7 @@ function currentMode(){
  assert.equal(JSON.parse(read(head,packagePath)).scripts?.[alias],successorCaller,'SUCCESSOR_CURRENT_ALIAS_DRIFT');
  assert.equal(object(head,m.source_inventory.path),m.source_inventory.blob,'SUCCESSOR_SOURCE_INVENTORY_DRIFT');
  assert.equal(object(head,m.historical_gate.path),m.historical_gate.blob,'SUCCESSOR_HISTORICAL_GATE_DRIFT');
- console.log(JSON.stringify({status:'PASS_BLINE_PROTECTED_MAIN_SUCCESSOR_BASELINE_CURRENT',adoption_base:m.adoption_base.commit,adoption_commit:adoptionCommit,current_head:head,inherited:m.inherited.length,candidate_delta:m.candidate_delta.length,production_authorized:false}));
+ console.log(JSON.stringify({status:'PASS_BLINE_PROTECTED_MAIN_SUCCESSOR_BASELINE_CURRENT',adoption_base:m.adoption_base.commit,adoption_commit:adoptionCommit,current_head:head,inherited:m.inherited.length,candidate_delta:m.candidate_delta.length,source_origins:originProof.origins.length,production_authorized:false}));
 }
 async function enforce(){
  const m=JSON.parse(fs.readFileSync(manifestPath,'utf8'));
@@ -127,6 +158,7 @@ async function enforce(){
  }
  const token=process.env.GITHUB_TOKEN;assert(token,'READ_ONLY_GITHUB_TOKEN_REQUIRED');
  const api=async(suffix)=>{const res=await fetch(process.env.GITHUB_API_URL+'/repos/'+m.repository+suffix,{headers:{Authorization:'Bearer '+token,Accept:'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28'}});assert(res.ok,'EVIDENCE_API_FAILURE:'+suffix+':'+res.status);return res.json()};
+ const originProof=localOrigins(m);const sourceOrigins=await verifySourceOrigins(m,originProof.origins,api);
  async function current(){
   assert.equal((await api('/git/ref/heads/main')).object.sha,m.adoption_base.commit,'ADOPTION_BASE_MOVED');
   const b1=await api('/pulls/3815');assert.equal(b1.head.sha,m.b1.commit);assert.equal(b1.base.sha,m.baseline.commit);
@@ -164,9 +196,9 @@ async function enforce(){
   await job(e.run,e.commercial,e.head,e===m.evidence.b1_w3?'commercial-authority-proof':'commercial-read-only-proof','skipped');
  }
  await current();
- const report={status:'PASS_BLINE_SUCCESSOR_ADOPTION_CANDIDATE_EVIDENCE',scope:m.scope,baseline:m.baseline,adoption_base:m.adoption_base,b1:m.b1,historical_replays:'PASS',inherited:m.inherited.length,candidate_delta:m.candidate_delta.length,current_main_ci:m.evidence.current_main_ci,b1_ci:m.evidence.b1_ci,control_maintenance_owner_review:'PASS',control_maintenance_release_lane:'PASS',control_maintenance_candidate_integrity:'PASS',historical_failures_preserved:[m.evidence.historical_w2_3790,m.evidence.b1_w3],commercial_proofs:'SEPARATE_EXACT_WORKFLOW_JOBS_REQUIRED',candidate_owner_authorization:'PENDING',production_authorized:false,merge_authorized:false};
+ const report={status:'PASS_BLINE_SUCCESSOR_ADOPTION_CANDIDATE_EVIDENCE',scope:m.scope,baseline:m.baseline,adoption_base:m.adoption_base,b1:m.b1,historical_replays:'PASS',inherited:m.inherited.length,candidate_delta:m.candidate_delta.length,inherited_origins:originProof.rows,source_origins:sourceOrigins,current_main_ci:m.evidence.current_main_ci,b1_ci:m.evidence.b1_ci,control_maintenance_owner_review:'PASS',control_maintenance_release_lane:'PASS',control_maintenance_candidate_integrity:'PASS',historical_failures_preserved:[m.evidence.historical_w2_3790,m.evidence.b1_w3],commercial_proofs:'SEPARATE_EXACT_WORKFLOW_JOBS_REQUIRED',candidate_owner_authorization:'PENDING',production_authorized:false,merge_authorized:false};
  fs.mkdirSync('acceptance-output',{recursive:true});fs.writeFileSync('acceptance-output/BLINE_PROTECTED_MAIN_SUCCESSOR_BASELINE_ADOPTION_V1.json',JSON.stringify(report,null,2)+'\n');
- console.log(JSON.stringify({status:report.status,adoption_base:m.adoption_base.commit,inherited:report.inherited,candidate_delta:report.candidate_delta,historical_replays:report.historical_replays}));
+ console.log(JSON.stringify({status:report.status,adoption_base:m.adoption_base.commit,inherited:report.inherited,candidate_delta:report.candidate_delta,source_origins:sourceOrigins.length,historical_replays:report.historical_replays}));
 }
 const mode=process.argv[2]||'--enforce';
 if(mode==='--selftest'){selftest()}
