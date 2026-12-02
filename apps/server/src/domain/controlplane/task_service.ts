@@ -4178,7 +4178,7 @@ export async function convergeFopSimulationTerminalV1(pool: Pool, auth: AoActAut
     const task=sources.find(x=>x.fact_id===task_fact_id),plan=sources.find(x=>x.fact_id===dispatched_plan_fact_id);
     const taskPayload=task?.record_json?.payload, pp=plan?.record_json?.payload;
     const scoped=(v:any)=>v&&["tenant_id","project_id","group_id"].every(k=>v[k]===tenant[k as keyof TenantTriple]);
-    if(task?.source!=="api/v1/actions/task/from-operation-plan"||task?.record_json?.type!=="ao_act_task_v0"||
+    if(task?.source!=="api/control/ao_act"||task?.record_json?.type!=="ao_act_task_v0"||
        !scoped(taskPayload)||!auth.allowed_field_ids.includes(taskPayload.field_id)||
        taskPayload.act_task_id!==act_task_id||taskPayload.operation_plan_id!==operation_plan_id||
        taskPayload.meta?.source!=="OPERATION_PLAN_READY_V1"||taskPayload.meta.recommendation_id!=null||
@@ -4186,6 +4186,13 @@ export async function convergeFopSimulationTerminalV1(pool: Pool, auth: AoActAut
        !scoped(pp)||pp.source!=="FOP_P16_BUSINESS_DECISION_TEST_ONLY"||pp.status!=="DISPATCHED"||
        pp.operation_plan_id!==operation_plan_id||pp.act_task_id!==act_task_id||
        pp.approval_decision_fact_id!==taskPayload.meta.approval_decision_fact_id)throw Error("FOP_TERMINAL_PREDECESSOR_DENIED");
+    const h40=(await db.query(`SELECT fact_id FROM facts WHERE source='api/v1/actions/task/from-operation-plan'
+      AND record_json::jsonb->>'type'='operator_operation_plan_task_projection_submission_v1'
+      AND record_json::jsonb#>>'{payload,tenant_id}'=$1 AND record_json::jsonb#>>'{payload,project_id}'=$2
+      AND record_json::jsonb#>>'{payload,group_id}'=$3 AND record_json::jsonb#>>'{payload,operation_plan_id}'=$4
+      AND record_json::jsonb#>>'{payload,ao_act_task_fact_id}'=$5`,
+      [tenant.tenant_id,tenant.project_id,tenant.group_id,operation_plan_id,task_fact_id])).rows;
+    if(h40.length!==1)throw Error("FOP_TERMINAL_H40_SUBMISSION_REQUIRED");
     const simFact=sources.find(x=>x.fact_id===simulationFactId);
     const simulated=simFact?.record_json?.payload?.irrigation_simulation_result_v1;
     if(simFact?.source!=="api/v1/simulators/irrigation/execute"||
