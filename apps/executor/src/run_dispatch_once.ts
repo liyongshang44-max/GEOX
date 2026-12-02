@@ -270,6 +270,7 @@ export async function runDispatchOnce(cliArgs?: string[]): Promise<void> {
     let adapterTypeForLog = String((adapter as any).type ?? (adapter as any).adapter_type ?? adapterType).trim() || adapterType;
     const attemptNo = Math.max(1, Number(item?.attempt_no ?? item?.attempt_count ?? 1));
 
+    let externalExecutionPossible = false;
     try {
       const supportsInput = adapterType === "mqtt" ? task : (task.task_type || task.action_type);
       const supportsResult = typeof (adapter as any).supports === "function" ? (adapter as any).supports(supportsInput) : true;
@@ -281,6 +282,8 @@ export async function runDispatchOnce(cliArgs?: string[]): Promise<void> {
 
       console.log(`INFO: claimed task act_task_id=${task.act_task_id} attempt_no=${attemptNo}`);
       await writeDispatchState(args, task, "DISPATCHED");
+      // Once invoked, an adapter may have acted even if its response is lost.
+      externalExecutionPossible = true;
       const execution = await adapter.execute({
         ...task,
         runtime: {
@@ -298,21 +301,8 @@ export async function runDispatchOnce(cliArgs?: string[]): Promise<void> {
 
       if (execution.status === "FAILED" || receiptStatus === "FAILED") {
         if (fopTestTask) throw new Error("FOP_SIMULATION_FAILED_WITHOUT_GENERIC_RECEIPT");
-        const normalizedError = normalizeDispatchError(execMeta?.reason ?? execMeta?.receipt_message ?? execMeta?.receipt_code ?? "DISPATCH_FAILED", adapterTypeForLog);
-        await appendReceiptV1(args, task, attemptNo, "FAILED", adapterTypeForLog, String(execMeta?.receipt_code ?? normalizedError.code), typeof execMeta?.receipt_message === "string" ? execMeta.receipt_message : normalizedError.message);
-        await writeDispatchState(args, task, "FAILED", {
-          failure_code: normalizedError.code,
-          failure_reason: normalizedError.reason,
-          failure_message: normalizedError.message,
-          device_offline: normalizedError.code === "DEVICE_OFFLINE",
-          attempt_no: attemptNo,
-          max_retries: 3,
-          retry_exhausted: attemptNo >= 3,
-          adapter_type: adapterTypeForLog,
-          device_context: { device_id: task.device_id ?? null, adapter_type: adapterTypeForLog, executor_id: args.executor_id, attempt_no: attemptNo }
-        });
-        console.log(`PASS: dispatch failed act_task_id=${task.act_task_id} attempt_no=${attemptNo}`);
-        continue;
+        throw new Error("ADAPTER_RESULT_REQUIRES_RECONCILIATION");
+
       }
 
       await writeDispatchState(args, task, "ACKED");
@@ -325,6 +315,10 @@ export async function runDispatchOnce(cliArgs?: string[]): Promise<void> {
       // A FOP simulation failure must not fabricate a generic receipt or
       // zero-valued measured resource use. Preserve the native failure for readback.
       if (fopTestTask) throw new Error(`FOP_NATIVE_SIMULATION_HOLD:${normalizedError.message}`);
+      if (externalExecutionPossible) {
+        console.log(`WARN: EXECUTION_OUTCOME_UNKNOWN act_task_id=${task.act_task_id} automatic_redispatch=false`);
+        continue;
+      }
       let receiptWriteError: Error | null = null;
       try {
         await appendReceiptV1(args, task, attemptNo, "FAILED", adapterType, normalizedError.code, normalizedError.message);
