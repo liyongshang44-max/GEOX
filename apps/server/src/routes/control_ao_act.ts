@@ -648,51 +648,162 @@ async function requireReadyOperationPlanForApprovedActionTaskV1(
 }
 
 
-async function findDuplicateAoActReceiptByIdempotencyKey(
-  pool: Pool, // Postgres pool used to query the append-only facts ledger.
-  input: { // Structured inputs used to scope the idempotency check.
-    tenant_id: string; // Sprint 22: tenant id bound into the dedupe domain.
-    project_id: string; // Sprint 22: project id bound into the dedupe domain.
-    group_id: string; // Sprint 22: group id bound into the dedupe domain.
-    act_task_id: string; // Target act_task_id to dedupe within.
-    executor_kind: string; // Executor kind for dedupe scope.
-    executor_id: string; // Executor id for dedupe scope.
-    executor_namespace: string; // Executor namespace for dedupe scope.
-    idempotency_key: string; // Executor-generated idempotency key (must be stable across retries).
-  } // Close input type.
-): Promise<{ fact_id: string } | null> { // Returns an existing fact_id if a duplicate is found.
-  const sql = `
-    SELECT fact_id
-    FROM facts
-    WHERE (record_json::jsonb)->> 'type' = 'ao_act_receipt_v0'
-      AND (record_json::jsonb)#>> '{payload,tenant_id}' = $1
-      AND (record_json::jsonb)#>> '{payload,project_id}' = $2
-      AND (record_json::jsonb)#>> '{payload,group_id}' = $3
-      AND (record_json::jsonb)#>> '{payload,act_task_id}' = $4
-      AND (record_json::jsonb)#>> '{payload,executor_id,kind}' = $5
-      AND (record_json::jsonb)#>> '{payload,executor_id,id}' = $6
-      AND (record_json::jsonb)#>> '{payload,executor_id,namespace}' = $7
-      AND (record_json::jsonb)#>> '{payload,meta,idempotency_key}' = $8
-    ORDER BY occurred_at DESC
-    LIMIT 1
-  `; // Stable SQL that finds the most recent receipt matching the tenant-scoped idempotency domain.
 
-  const r = await pool.query( // Execute query against ledger.
-    sql, // Provide SQL text.
-    [ // Provide positional args.
-      input.tenant_id, // Bind tenant id.
-      input.project_id, // Bind project id.
-      input.group_id, // Bind group id.
-      input.act_task_id, // Bind act_task_id.
-      input.executor_kind, // Bind executor kind.
-      input.executor_id, // Bind executor id.
-      input.executor_namespace, // Bind executor namespace.
-      input.idempotency_key // Bind idempotency key.
-    ] // End args.
-  ); // End query.
-  if (r.rowCount === 0) return null; // No duplicate found.
-  return { fact_id: String(r.rows[0].fact_id) }; // Return existing fact id for diagnostics.
-} // End findDuplicateAoActReceiptByIdempotencyKey.
+let ensureAoActReceiptTaskGuardPromiseV1: Promise<void> | null = null;
+
+async function ensureAoActReceiptTaskGuardV1(pool: Pool): Promise<void> {
+  if (!ensureAoActReceiptTaskGuardPromiseV1) {
+    ensureAoActReceiptTaskGuardPromiseV1 = pool.query(`
+      CREATE TABLE IF NOT EXISTS ao_act_receipt_task_guard_v1 (
+        tenant_id text NOT NULL,
+        project_id text NOT NULL,
+        group_id text NOT NULL,
+        act_task_id text NOT NULL,
+        receipt_fact_id text NOT NULL,
+        receipt_sha256 text NOT NULL,
+        first_idempotency_key text NOT NULL,
+        created_at timestamptz NOT NULL DEFAULT now(),
+        CONSTRAINT ao_act_receipt_task_guard_v1_pk PRIMARY KEY
+          (tenant_id, project_id, group_id, act_task_id),
+        CONSTRAINT ao_act_receipt_task_guard_v1_fact_unique UNIQUE (receipt_fact_id)
+      )
+    `).then(() => undefined).catch((error) => {
+      ensureAoActReceiptTaskGuardPromiseV1 = null;
+      throw error;
+    });
+  }
+  await ensureAoActReceiptTaskGuardPromiseV1;
+}
+
+function stableReceiptValueV1(value: any): any {
+  if (Array.isArray(value)) return value.map(stableReceiptValueV1);
+  if (value && typeof value === "object") {
+    return Object.fromEntries(Object.keys(value).sort().map((key) => [key, stableReceiptValueV1(value[key])]));
+  }
+  return value;
+}
+
+type AoActReceiptGuardResultV1 =
+  | { kind: "INSERTED"; fact_id: string }
+  | { kind: "DUPLICATE" | "CONFLICT"; existing_fact_id: string };
+
+async function writeAoActReceiptObservationV1(
+  pool: Pool,
+  input: {
+    kind: "DUPLICATE" | "CONFLICT";
+    tenant: TenantTripleV0;
+    act_task_id: string;
+    existing_fact_id: string;
+    incoming_sha256: string;
+    idempotency_key: string;
+    executor_id: { kind: string; id: string; namespace: string };
+    reason: string;
+  }
+): Promise<void> {
+  const fact_id = randomUUID();
+  await pool.query(
+    "INSERT INTO facts (fact_id, occurred_at, source, record_json) VALUES ($1, NOW(), $2, $3::jsonb)",
+    [fact_id, FACT_SOURCE_AO_ACT_V0, {
+      type: input.kind === "DUPLICATE" ? "ao_act_receipt_duplicate_observed_v1" : "ao_act_receipt_conflict_observed_v1",
+      payload: {
+        tenant_id: input.tenant.tenant_id,
+        project_id: input.tenant.project_id,
+        group_id: input.tenant.group_id,
+        act_task_id: input.act_task_id,
+        existing_receipt_fact_id: input.existing_fact_id,
+        incoming_receipt_sha256: input.incoming_sha256,
+        idempotency_key: input.idempotency_key,
+        executor_id: input.executor_id,
+        reason: input.reason,
+        observed_at_ts: Date.now()
+      }
+    }]
+  );
+}
+
+async function insertAoActReceiptFactOnceV1(
+  pool: Pool,
+  input: {
+    tenant: TenantTripleV0;
+    act_task_id: string;
+    receipt_sha256: string;
+    idempotency_key: string;
+    executor_id: { kind: string; id: string; namespace: string };
+    fact_id: string;
+    record_json: Record<string, unknown>;
+  }
+): Promise<AoActReceiptGuardResultV1> {
+  await ensureAoActReceiptTaskGuardV1(pool);
+  const scope = [input.tenant.tenant_id, input.tenant.project_id, input.tenant.group_id, input.act_task_id];
+
+  const classifyExisting = async (existingFactId: string, existingDigest: string | null, reason: string) => {
+    const kind: "DUPLICATE" | "CONFLICT" = existingDigest === input.receipt_sha256 ? "DUPLICATE" : "CONFLICT";
+    await writeAoActReceiptObservationV1(pool, {
+      kind,
+      tenant: input.tenant,
+      act_task_id: input.act_task_id,
+      existing_fact_id: existingFactId,
+      incoming_sha256: input.receipt_sha256,
+      idempotency_key: input.idempotency_key,
+      executor_id: input.executor_id,
+      reason
+    });
+    return { kind, existing_fact_id: existingFactId } as const;
+  };
+
+  const guarded = await pool.query(
+    `SELECT receipt_fact_id, receipt_sha256
+       FROM ao_act_receipt_task_guard_v1
+      WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND act_task_id=$4`,
+    scope
+  );
+  if (guarded.rows.length) {
+    return classifyExisting(String(guarded.rows[0].receipt_fact_id), String(guarded.rows[0].receipt_sha256), "TASK_RECEIPT_ALREADY_BOUND");
+  }
+
+  const legacy = await pool.query(
+    `SELECT fact_id
+       FROM facts
+      WHERE (record_json::jsonb->>'type') IN ('ao_act_receipt_v0','ao_act_receipt_v1')
+        AND (record_json::jsonb#>>'{payload,tenant_id}')=$1
+        AND (record_json::jsonb#>>'{payload,project_id}')=$2
+        AND (record_json::jsonb#>>'{payload,group_id}')=$3
+        AND COALESCE((record_json::jsonb#>>'{payload,act_task_id}'),(record_json::jsonb#>>'{payload,task_id}'))=$4
+      ORDER BY occurred_at, fact_id
+      LIMIT 1`,
+    scope
+  );
+  if (legacy.rows.length) {
+    return classifyExisting(String(legacy.rows[0].fact_id), null, "LEGACY_RECEIPT_DIGEST_UNAVAILABLE");
+  }
+
+  const inserted = await pool.query(
+    `WITH guard AS (
+       INSERT INTO ao_act_receipt_task_guard_v1
+         (tenant_id,project_id,group_id,act_task_id,receipt_fact_id,receipt_sha256,first_idempotency_key)
+       VALUES ($1,$2,$3,$4,$5,$6,$7)
+       ON CONFLICT (tenant_id,project_id,group_id,act_task_id) DO NOTHING
+       RETURNING receipt_fact_id
+     )
+     INSERT INTO facts (fact_id,occurred_at,source,record_json)
+     SELECT $5,NOW(),$8,$9::jsonb FROM guard
+     RETURNING fact_id`,
+    [...scope, input.fact_id, input.receipt_sha256, input.idempotency_key, FACT_SOURCE_AO_ACT_V0, input.record_json]
+  );
+  if ((inserted.rowCount ?? 0) === 1) return { kind: "INSERTED", fact_id: String(inserted.rows[0].fact_id) };
+
+  const raced = await pool.query(
+    `SELECT receipt_fact_id,receipt_sha256
+       FROM ao_act_receipt_task_guard_v1
+      WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND act_task_id=$4`,
+    scope
+  );
+  if (raced.rows.length) {
+    return classifyExisting(String(raced.rows[0].receipt_fact_id), String(raced.rows[0].receipt_sha256), "CONCURRENT_TASK_RECEIPT_WRITE");
+  }
+  throw new Error("AO_ACT_RECEIPT_GUARD_INSERT_FAILED");
+}
+
 
 
 async function writeAoActAuthzAuditFactV0(
@@ -983,19 +1094,6 @@ if (Array.isArray((body as any).device_refs) && (body as any).device_refs.length
   await assertAllDeviceRefsExistAndMatchTenantV0(pool, (body as any).device_refs, tenant);
 }
 
-const dup = await findDuplicateAoActReceiptByIdempotencyKey(pool, {
-  tenant_id: tenant.tenant_id,
-  project_id: tenant.project_id,
-  group_id: tenant.group_id,
-  act_task_id: body.act_task_id, // Dedupe within this act_task_id.
-  executor_kind: executorIdentity.kind, // Dedupe scope: authenticated executor kind.
-  executor_id: executorIdentity.id, // Dedupe scope: authenticated executor id.
-  executor_namespace: executorIdentity.namespace, // Dedupe scope: authenticated executor namespace.
-  idempotency_key: idempotencyKey // Dedupe key: executor-generated idempotency key.
-});
-if (dup) { // If a duplicate exists, reject to avoid semantic pollution from retries.
-  return reply.status(409).send({ ok: false, error: "DUPLICATE_RECEIPT", existing_fact_id: dup.fact_id });
-}
 
       const schemaKeys = (task?.payload?.parameter_schema?.keys ?? []) as ParamDef[];
       if (!Array.isArray(schemaKeys) || schemaKeys.length === 0) {
@@ -1086,10 +1184,41 @@ if (dup) { // If a duplicate exists, reject to avoid semantic pollution from ret
       };
 
       const fact_id = randomUUID();
-      await pool.query(
-        "INSERT INTO facts (fact_id, occurred_at, source, record_json) VALUES ($1, NOW(), $2, $3::jsonb)",
-        [fact_id, FACT_SOURCE_AO_ACT_V0, record_json]
-      );
+      const canonicalMeta = Object.fromEntries(Object.entries(body.meta ?? {}).filter(([key]) => key !== "idempotency_key"));
+      const receipt_sha256 = digestJson(stableReceiptValueV1({
+        tenant_id: tenant.tenant_id,
+        project_id: tenant.project_id,
+        group_id: tenant.group_id,
+        operation_plan_id: body.operation_plan_id,
+        act_task_id: body.act_task_id,
+        executor_id: executorIdentity,
+        execution_time: body.execution_time,
+        execution_coverage: body.execution_coverage,
+        resource_usage: body.resource_usage,
+        evidence_refs: Array.isArray((body as any).evidence_refs) ? (body as any).evidence_refs : body.logs_refs,
+        logs_refs: body.logs_refs,
+        status: body.status ?? null,
+        constraint_check: body.constraint_check,
+        observed_parameters: body.observed_parameters,
+        device_refs: (body as any).device_refs ?? null,
+        meta: canonicalMeta
+      }));
+      const receiptWrite = await insertAoActReceiptFactOnceV1(pool, {
+        tenant,
+        act_task_id: body.act_task_id,
+        receipt_sha256,
+        idempotency_key: idempotencyKey,
+        executor_id: executorIdentity,
+        fact_id,
+        record_json
+      });
+      if (receiptWrite.kind !== "INSERTED") {
+        return reply.status(409).send({
+          ok: false,
+          error: receiptWrite.kind === "DUPLICATE" ? "DUPLICATE_RECEIPT" : "CONFLICTING_RECEIPT",
+          existing_fact_id: receiptWrite.existing_fact_id
+        });
+      }
 
       await writeAoActAuthzAuditFactV0(pool, {
         event: "receipt_write",
