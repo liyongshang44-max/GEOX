@@ -1,0 +1,1099 @@
+{
+  "schema": "geox_bline_exact_main_successor_baseline_candidate_v1",
+  "status": "ADOPTION_CANDIDATE",
+  "scope": "ENGINEERING_TEST_ONLY_NO_PRODUCTION_AUTHORITY",
+  "repository": "liyongshang44-max/GEOX",
+  "cto_decision": "AUTHORIZE_EXACT_PROTECTED_MAIN_SUCCESSOR_BASELINE_ADJUDICATION",
+  "anchor": {
+    "commit": "3435c8309b0cbb0658ce5212942fff4808300853",
+    "tree": "038045a93ba420072dfda6c893fb56ed1f0bdc62"
+  },
+  "baseline": {
+    "commit": "1a995655b8c7fd41b0100655bdfb9167cbc52727",
+    "tree": "f0a899fd840fd0a1c1051fae2cab372c2b28f282"
+  },
+  "b1": {
+    "pr": 3815,
+    "commit": "480f524086ab8545e163183a85291468249b3021",
+    "tree": "70f8efafb2e8bb8afcdadccff4b2a0119b935cb7"
+  },
+  "roots": [
+    "apps/server/src",
+    "apps/server/db/migrations",
+    "apps/server/scripts/write_dist_entries.cjs",
+    "apps/executor/src",
+    "apps/telemetry-ingest/src",
+    "apps/web/src/api",
+    "scripts/loadfact.ts",
+    "docker/runtime.Dockerfile",
+    "docker-compose.commercial_v1.yml",
+    "config/auth/security_acceptance_tokens.json",
+    "docker/postgres/init"
+  ],
+  "source_inventory": {
+    "path": "docs/architecture/semantic_convergence/GEOX-BLINE-PRODUCTION-CALLER-AUTHORITY-INVENTORY-V1.json",
+    "blob": "29794eab2c7ff4732a84dc410dd0b55fb4afff15"
+  },
+  "historical_gate": {
+    "path": "scripts/governance_acceptance/ACCEPTANCE_BLINE_PRODUCTION_CALLER_AUTHORITY_INVENTORY_V1.cjs",
+    "blob": "bc429aa295abeba7f2c8a8b0b10c7815cf8fa88a",
+    "original_replay_commit": "bcc78fb00e73292362f237a95db3441e07389f6f",
+    "accepted_w6b2_commit": "413386acc04fa2d3404f09d2d1fa8702472e83f1",
+    "sealed_commit": "459933bc4be0d8b9a5fbe7d330e579d74357ad1a"
+  },
+  "inherited": [
+    {
+      "path": "apps/server/db/migrations/product/2026_11_26_manager_persistence_v1.sql",
+      "before": null,
+      "after": "44e072bc2b2259a856c252b8944add42c0f2f9e9",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/db/migrations/product/provision_manager_schema_v1.sql",
+      "before": null,
+      "after": "f7e5f8b9ec093e746a92e59de0fa668de2936dc8",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/scripts/write_dist_entries.cjs",
+      "before": "ed3c983c5ee98b5490440756ab5ea17b3b987b59",
+      "after": "9563e6f88946a5f1cb1b167136749d50d9a04406",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/auth/manager_authority_v1.ts",
+      "before": null,
+      "after": "e689cc5bbda0b5f902dafad02d2c47a6afae872c",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/domain/agronomy/adr_bounded_execution_v1.ts",
+      "before": null,
+      "after": "6010d9032585afe35e1eb157c130b72db1c8df6c",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/domain/agronomy/adr_native_review_workflow_v1.test.ts",
+      "before": null,
+      "after": "b0d4de77df90de6a43cbfb0ee9268a3b615a99d1",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/domain/agronomy/adr_native_review_workflow_v1.ts",
+      "before": null,
+      "after": "6f9b8d7aecd16cc90311de6b26631b38fc081941",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/domain/agronomy/adr_review_consumer_v1.test.ts",
+      "before": null,
+      "after": "c9b542846dc5f8dce68f0b3b59ca831b7f9d8274",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/domain/agronomy/adr_review_consumer_v1.ts",
+      "before": null,
+      "after": "4815ac322a8f19873b1ace52e392513379660e7d",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/domain/agronomy/e2e01_native_review_admission_v1.ts",
+      "before": null,
+      "after": "577579e3a46d3d4c1ce9f76e32f7c714b0e7b867",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/domain/agronomy/knmi_station_history_v1.test.ts",
+      "before": null,
+      "after": "031dc7ea89b8f582c6e5eedc427f3227532b3e88",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/domain/agronomy/knmi_station_history_v1.ts",
+      "before": null,
+      "after": "b1309ce7b534cb99dadbbfd8d3e7f447925a9fb3",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/domain/field/manager_polygon_v1.ts",
+      "before": null,
+      "after": "768bbcf761d875ccd5dadc459a23bd76f84f39c0",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/domain/field/soil_csv_p2_v1.ts",
+      "before": null,
+      "after": "977e6aed3bf703ae9f773244a6fd88bef883a616",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/domain/soil_water/customer_scalar_assimilation_v1.ts",
+      "before": null,
+      "after": "725e4636f655f8ebac57015690c9b78d30ebb0f8",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/domain/soil_water/hourly_water_balance_v1.ts",
+      "before": "f510dc2954b09333e1e4396138a7c96c5d6f7433",
+      "after": "652a0b8c8eb8a43bee874ff52b89f141012d6e6e",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/domain/twin_runtime/customer_scalar_runtime_config_v1.ts",
+      "before": null,
+      "after": "2ca878ef6ea29f3f7d5ee38a40798ea8289657e8",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/domain/twin_runtime/external_formal_prewindow_authority_bundle_v5.test.ts",
+      "before": null,
+      "after": "b7ac2d64cb24cc5d990d2ce38a819fd864e97439",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/domain/twin_runtime/external_formal_prewindow_authority_bundle_v5.ts",
+      "before": null,
+      "after": "9ad83ae1c32583038c523fb6a434f12ded36e5b2",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/domain/twin_runtime/pure_72h_forecast_math_v1.ts",
+      "before": "45033d19fe05af54cca6eb3c358535d22f0640bd",
+      "after": "9141ca68df0f50b2227b218af308b502835a8144",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/domain/twin_runtime/pv03_measured_layer_support_v1.ts",
+      "before": null,
+      "after": "9686a3be60cde6a97b2be6a6f70bd17286f483cf",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/external_evidence/mcft_cap09_evidence_runtime_composition_v1.ts",
+      "before": "50082071a4b0ec0ab5c3c2e2a26cfc9136c068a4",
+      "after": "3651a276fa9fd3aff7d0bc2c0625f25e3e83eb31",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/external_evidence/mcft_cap09_evidence_runtime_cycle_service_v1.ts",
+      "before": "c35a43561b4dc15bc9bab074ccc53f098da05b10",
+      "after": "4141db84a4c31e8b7dfdff020cb4f78ed502929d",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/external_evidence/mcft_cap09_evidence_runtime_host_v1.ts",
+      "before": "c34e3457b8acea9d006d506d08fff011e7fc40bf",
+      "after": "0a4cd94fd93908c7af8c6842107910682ba67d5e",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/external_evidence/mcft_cap09_evidence_runtime_process_v1.ts",
+      "before": "0282fd0de7511cf72e836df6ac0a9a14827c9126",
+      "after": "6ff3cbeb997d173a2ae9d6a16fc3100fcb9bb20e",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/external_evidence/mcft_cap09_evidence_visibility_supply_cursor_v1.ts",
+      "before": "32c1925b6db10f48fd6159faeed44e00a18a5419",
+      "after": "6ec6f5f828652b4db8514fec94812e6b4eb4026e",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/external_evidence/mcft_cap09_external_collector_canonicalizer_v1.ts",
+      "before": "96dd666d22963743971a188c7465f9cb2e3e4102",
+      "after": "9d3c79b25bfba91295a27353eca553d49c4600ac",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/external_evidence/mcft_cap09_formal_v5_forcing_runtime_process_v1.ts",
+      "before": null,
+      "after": "aaee1d7d8677e5ab5fda5db57e9c8e0c807b3c59",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/external_evidence/mcft_cap09_gfs_retry_schedule_v1.ts",
+      "before": "e4c516c690470214b8da73affd1895094ea0a119",
+      "after": "ed232786d6df7bf3223081ab276adb675efe4231",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/external_evidence/mcft_cap09_phase7_private_candidate_capture_promotion_v1.ts",
+      "before": "278a470eb649fe2fb2d580f9cec17a003fac6e86",
+      "after": "90ca03c009a9fdcb16309eef892a17f71bcc9942",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/external_evidence/mcft_cap09_production_evidence_host_planner_v1.ts",
+      "before": "d8a66a83dcf3b255e8a691ee6b037aea15d46cbb",
+      "after": "b1bea7917992354e2c3d987eed0e7dfb2bcee7e3",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/external_evidence/mcft_cap09_production_evidence_planner_assembly_v1.ts",
+      "before": "732b03094923024c5023b376befa2c317e4269c6",
+      "after": "c12eae9bed219777bf6355ac3f3f4f4f29617ea7",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/external_evidence/mcft_cap09_production_evidence_work_items_v1.ts",
+      "before": "6e391cc433d080ff6f1397b67cff5e7879d1b6ac",
+      "after": "16820031cd8dfd650f8d7084cbe98ec19ecf47f4",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/external_evidence/mcft_cap09_production_gfs_target_due_policy_v1.ts",
+      "before": "f0906b3ae8bc5d82b429a2fb2a8956ab162af60b",
+      "after": "b6f18f6aa497db5f75191dd0f3095ed217931fa8",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/external_evidence/mcft_cap09_production_provider_attempt_fence_v1.ts",
+      "before": "f00e245df0b6a491daaa973b9c44834628d0a28c",
+      "after": "f4a5fb76d54eb89a820019ff379a3c429edfd02b",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/external_evidence/provider/gfs_nomads_bundle_transport_v1.ts",
+      "before": "db699da47a71a2f6388345ba70cf0c8424600474",
+      "after": "30a247fae93b2ee5be58fe62324f9cd45de1d747",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/external_evidence/provider/gfs_nomads_live_provider_v1.ts",
+      "before": "559e44ad2aa42988a9dc0a55dd642e7d786c8568",
+      "after": "b2fbfb1975658f3f77dcb1aab5bb16f2616fa963",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/external_evidence/provider/gfs_nomads_raw_bundle_composer_v1.ts",
+      "before": "d650b6f1e96fd0411fc8a1ee6f62a8e0a811514b",
+      "after": "4df815d61504760b19ca85870977b466517ed461",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/external_evidence/provider/gfs_raw_bundle_evidence_decoder_v1.ts",
+      "before": "1e6eae3d45f7d165b0261044bc5dd31076be522c",
+      "after": "5e558f4f1474da89e48c2eaccfc9e63a733136b6",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/external_evidence/provider/kbs_raw_hourly_live_provider_v1.ts",
+      "before": "4b42c987fdaf2dbb8e14914802508a90f7ad59d5",
+      "after": "4ace3d0b008535967bf7f4b83878d438c37386c0",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/external_evidence/provider/kbs_raw_hourly_publication_comparison_v1.ts",
+      "before": "e935b61f5d6e43db9eaa932974b7329012b267ff",
+      "after": "0347849d88ec743a46004947bcf82e549c7f0951",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/external_evidence/provider/kbs_raw_hourly_publication_snapshot_v1.ts",
+      "before": "f17a423e01e1b001369c161a87ee7824b16194ff",
+      "after": "6bae6158f7d1311b008d1fe95cf531614cae4165",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/external_evidence/provider/python/mcft_cap09_gfs_raw_bundle_decoder_v1.py",
+      "before": "876030274005052bb41cffe767c1ba884edddc9c",
+      "after": "a8fc2fda2af3259e6ba8106d5e060985fdcf8832",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/external_evidence/provider/python/mcft_cap09_gfs_scientific_core_v1.py",
+      "before": "e3a55cb020ac1366eaa686d0f416f15d87eb8cc3",
+      "after": "389c2d5ab1ecf985f5ba430c85a46942357649fe",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/external_evidence/provider/python/mcft_cap09_kbs_raw_hourly_scientific_core_v1.py",
+      "before": "e76102bfdbae6bbd143d645786334315f866990c",
+      "after": "d97c13907da782e411dbe993bb401af69869dd2c",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/external_evidence/provider/python/mcft_cap09_offline_retained_gfs_regression_v1.py",
+      "before": null,
+      "after": "bde17d38a1d90c94db3559c11c921ac8fa54dda3",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/external_evidence/provider/run_scientific_python_v1.ts",
+      "before": null,
+      "after": "a6b374b3e1e82e60730c268b94be4b5d87188989",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/external_evidence/qualification/mcft_cap09_phase5_capture_a0_fixture_v1.ts",
+      "before": "38714e51277bd2c40c1c88eaf519d20ab393fa89",
+      "after": "0f0dd3378da7f20fba2a7ff57963f3ff258f00c0",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/external_evidence/qualification/mcft_cap09_phase5_controlled_evidence_work_items_v1.ts",
+      "before": "3d3a70c6c32d9dd3ba5cf98850a34e60f4ec07f9",
+      "after": "20d233368e68c6ed976b0563410f6bcf700fae71",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/external_evidence/qualification/mcft_cap09_phase5_evidence_runtime_qualification_v1.ts",
+      "before": "4daea8f7c81452e4cbb4ca933705bccfa0588814",
+      "after": "6b93ba9f2f808e72f7f0a9d56273a32021cf1273",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/external_evidence/s3_compatible_raw_evidence_retention_adapter_v1.ts",
+      "before": "dfa2c10266a5079842012426aed175851d30ca44",
+      "after": "9f9067058f2339937de5ddcf3940ce32eac3ce66",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/infra/bline_stage1_schema_preprovision_v1.ts",
+      "before": "ac20fc2022ccc827140ce38e8cc00fc610b19ffc",
+      "after": "dffe3ea809bb109581805e872b8c6a9e1f8d06b6",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/infra/product_manager_migration_v1.ts",
+      "before": null,
+      "after": "eeefc2f04c8efcb3efda59634191a1b7ad2518e1",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/modules/domain/registerDomainModules.ts",
+      "before": "c36a2917a427378e5facdd84a434d98e0f596da3",
+      "after": "164e40867b595e30c0e1e3d7a11405b2b27ac154",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/modules/product/registerManagerPilotModuleV1.ts",
+      "before": null,
+      "after": "42f01ce5086cfd2e6ca640ab753c94a0d05d9a4a",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/modules/product/registerProductModule.ts",
+      "before": null,
+      "after": "e33c5f38466c9064e3d7e47e09be7e9eaf9735cc",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/persistence/external_evidence/postgres_evidence_runtime_fenced_exact_base_fact_promotion_v1.ts",
+      "before": "a415f9e4a0ca6e05857e1d032ed4098c68b0cf0e",
+      "after": "fcd429cad9fe3aeeb1570649289384188a9f7cde",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/persistence/external_evidence/postgres_evidence_runtime_governed_ingress_v1.ts",
+      "before": "16d9d3a8bc58c85200d7c9c16c21f48ee9b78d0d",
+      "after": "1f665212e82e3c4ef413152e64612438881fd94d",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/persistence/external_evidence/postgres_gfs_retry_schedule_v1.ts",
+      "before": "cad8c5df666b51ba7dc24170f67aaa6a1ec3b114",
+      "after": "c74bc83fa964c68bda78935bb11c7666f2baff38",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/persistence/external_evidence/postgres_gfs_target_pair_history_v1.ts",
+      "before": "35cebb7d81184b064f98c60498b6a7aad6bcbadd",
+      "after": "86888d69a5a11adab2c035a2e98abf4a6b927a76",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/persistence/twin_runtime/postgres_customer_native_runtime_repository_v1.ts",
+      "before": null,
+      "after": "6167ebdce8f2dd03564b8db84c9f7048a5d8b314",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/persistence/twin_runtime/postgres_external_formal_evidence_ingress_v1.ts",
+      "before": "0e544e899e8eabbe6963e8b11e5d535e1699be38",
+      "after": "98348646008c6a1f3c5dc3e4b3569755d05a10fc",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/product_api/product_api_public_runtime_v1.test.ts",
+      "before": null,
+      "after": "5f87385b13215302922744425b4f35b824a1056b",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/product_api/product_api_public_runtime_v1.ts",
+      "before": null,
+      "after": "c1cd3d952e8a85d64d5bbddef049c6f51aff1bd6",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/product_api_public_server_v1.ts",
+      "before": null,
+      "after": "fae10b4cfbafbacd7b90566da7b85acfbebda250",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/product_manager_migration_v1.ts",
+      "before": null,
+      "after": "fc0017aa921267e31f62deb6e84dfb6c006b8abb",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/product_projection/contracts/product_projection_contracts_v1.schema.json",
+      "before": null,
+      "after": "854702e559c63b143f4a7c6ed0374c70b3b94b3d",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/product_projection/contracts/product_projection_contracts_v1.ts",
+      "before": null,
+      "after": "d5aff2b4dab75c032df2bd87de8910e17282e7f5",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/product_projection/contracts/product_projection_source_binding_registry_v1.ts",
+      "before": null,
+      "after": "f08fe5e370e834a400771b69db52b4fc3ab64594",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/product_projection/customer/customer_product_projection_builder_v1.test.ts",
+      "before": null,
+      "after": "cc297eb1284c44c7ca0ca2b87ef205e0e58b732a",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/product_projection/customer/customer_product_projection_builder_v1.ts",
+      "before": null,
+      "after": "450e2a571128665a1456aee7d317a42392186e1b",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/product_projection/customer/customer_product_projection_contracts_v1.schema.json",
+      "before": null,
+      "after": "6a3686dc3360a183aea8fbe5bf08fe98d997bae7",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/product_projection/customer/customer_product_projection_contracts_v1.ts",
+      "before": null,
+      "after": "a8a6efd00a8046cd2a4595112039116c8b6333da",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/product_projection/customer/e2e01_customer_display_admission_v1.ts",
+      "before": null,
+      "after": "86ab460697a71765e079b6ab066b01f85ded7537",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/product_projection/customer/field_observation_history_v1.test.ts",
+      "before": null,
+      "after": "bca8acb9f4b21820a5990154f04b534f81cf07b5",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/product_projection/customer/field_observation_history_v1.ts",
+      "before": null,
+      "after": "eb98a0898c185b296de40ea7bf633f6f382b0770",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/product_projection/customer/fop_fdW_p16_test_only_source_v0.test.ts",
+      "before": null,
+      "after": "fe30694437116cea03c54929b9371d036e9123a9",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/product_projection/customer/fop_fdW_p16_test_only_source_v0.ts",
+      "before": null,
+      "after": "dca6e350d6f7a6c0201c50e63e6e1035b808e4f2",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/product_projection/customer/irrigation_outcome_case_v1.test.ts",
+      "before": null,
+      "after": "600c4c85793c312c1ac38b3abe5540813a2c044d",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/product_projection/customer/irrigation_outcome_case_v1.ts",
+      "before": null,
+      "after": "75db9827cee257b09b3ee426ed139fef2200baed",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/product_projection/customer/manager_adr_evidence_v1.ts",
+      "before": null,
+      "after": "423eaac09340cde5db432f08130612910146628a",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/product_projection/customer/manager_climate_context_v1.ts",
+      "before": null,
+      "after": "6a556f5a7d3a7cfd1aa148c66addbdb12fe73bca",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/product_projection/customer/manager_historical_forecast_v1.ts",
+      "before": null,
+      "after": "643f241e5e3cfcb6594bd7b4c1d6534a72761360",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/product_projection/customer/manager_scientific_result_v1.ts",
+      "before": null,
+      "after": "1b953b73d0039ece24d17a06f90c62651b4bbd75",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/projections/field_fertility_state_v1.ts",
+      "before": "e07a3de72d9b829e3a80e6d2bc1ab522e6faff2d",
+      "after": "02c29b22d0d827f71fdb32bcf77adc345dba4464",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/projections/field_sensing_overview_v1.ts",
+      "before": "490920557d497a444082ff998efda555574f0651",
+      "after": "affe7f09cfd06c05fc19805d14cf436c9bf300b0",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/projections/field_sensing_summary_stage1_v1.ts",
+      "before": "46df094520603dcba19822b3f843d49d49cf82b8",
+      "after": "269cbeb535ac8b079ac1a573e9d2e24f0bcc35ff",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/repositories/field_twin_read_model/postgres_customer_native_runtime_read_repository_v1.ts",
+      "before": null,
+      "after": "84603d5ead887e307f57998923dae7d7da9c5775",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/routes/customer_v1.ts",
+      "before": "8710824409e150e56a30e11cb177d4901703616b",
+      "after": "c35aea4c10b741423c1b991786a4aaffc795eb84",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/routes/field_portfolio_v1.ts",
+      "before": "460e6e65fa64eff49a24333f6327a769765af7c5",
+      "after": "764e5e961ba003d4510de318c22cb7dc59785d30",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/routes/manager_adr_evidence_v1.ts",
+      "before": null,
+      "after": "f99f2d497c5521bb810246372c53b87201c3682c",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/routes/manager_climate_context_v1.ts",
+      "before": null,
+      "after": "df57a3506784453fa04fe2017f54b055843fcada",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/routes/manager_context_followup_v1.ts",
+      "before": null,
+      "after": "b0f6cdc542778beacde807ee56823ba6501c2f05",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/routes/manager_crop_reviews_v1.ts",
+      "before": null,
+      "after": "dd2d8537607741a2448ff765ea74c24ae11a9998",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/routes/manager_customer_native_twin_v1.ts",
+      "before": null,
+      "after": "38c18c43621c003afbfc25fa64e002311d5c1316",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/routes/manager_field_commands_v1.ts",
+      "before": null,
+      "after": "e8c06ff8d57661ac39bc18c2875284a78dbff989",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/routes/manager_historical_forecast_v1.ts",
+      "before": null,
+      "after": "5cc9b9226dc914d4eea819d1534e2b67928a41b5",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/routes/manager_land_inventory_v1.ts",
+      "before": null,
+      "after": "d48acb39cb777f718fba5f1a174865b15ec560c6",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/routes/manager_native_review_v1.ts",
+      "before": null,
+      "after": "37128913172f8a426384acdafbb7d51f3ded82b5",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/routes/manager_observation_history_v1.ts",
+      "before": null,
+      "after": "8bd93b84f8326b5bda0a25e1b81cbf183f7c2afb",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/routes/manager_research_scenario_v1.ts",
+      "before": null,
+      "after": "dd9fc63120bc89e9241d3ca6d80c7361f3997649",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/routes/manager_scientific_result_v1.ts",
+      "before": null,
+      "after": "8cfd4f22fecbaffb1a924c960b5e410f2e38bba9",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/routes/manager_soil_documents_v1.ts",
+      "before": null,
+      "after": "153d428b8daf5b0ff4a82091bf77fbae55b18a78",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/routes/openapi_mcft_field_twin_read_v1.ts",
+      "before": "15c14643b85f9515c054e399a2b0fd879b44fa21",
+      "after": "eff47c68cea45fd1e059c35de29bc0798f07740a",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/routes/product_fop_v0.test.ts",
+      "before": null,
+      "after": "fa9279d2a9a6decd8179ce2ae6c3ea36be7789cd",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/routes/product_fop_v0.ts",
+      "before": null,
+      "after": "f4074925733e1fa6c7c6820828e09bf89dd7e5c0",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/routes/product_observation_history_v1.ts",
+      "before": null,
+      "after": "cfb8bd8bf9f60265f4e3ef25c7a3ed94001ddada",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/routes/product_v1.test.ts",
+      "before": null,
+      "after": "1910f61bd578995b47edd15c7e526abd269530da",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/routes/product_v1.ts",
+      "before": null,
+      "after": "9b6e3be7c62d1200925b4405baf570fb557e0d69",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/routes/v1/mcft_field_twin_read_v1.ts",
+      "before": "25bebd65854d412019b3ba80018f32aeaf9ecdcb",
+      "after": "ff88bebb36725db90b3ea9db65ba34a3e46da096",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/runtime/mcft_cap09_am22_effective_start_guard_v2.ts",
+      "before": null,
+      "after": "c02979d8ba8b1782b42a94c4e93656d4bbd50f9a",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/runtime/mcft_cap09_am22_evidence_owner_entry_v2.ts",
+      "before": null,
+      "after": "15eb1883db03aaf66beaad0fabae4f815f56a42c",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/runtime/mcft_cap09_am22_gfs_bootstrap_evidence_owner_v1.ts",
+      "before": null,
+      "after": "e6f482305d162062cd27f0cf7f0f20577b331eb0",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/runtime/mcft_cap09_evidence_preformal_owner_runtime_v1.ts",
+      "before": "e47096e52a6c741f321e9b049e295ef5c4a09eb2",
+      "after": "3ccd049971bd2682b20420cad80348da436b79c2",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/runtime/mcft_cap09_evidence_preformal_owner_runtime_v2.ts",
+      "before": null,
+      "after": "cf1977c0b34e2de492c7d24a83428eddff44e81c",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/runtime/mcft_cap09_formal_v5_active_activation_authority_v1.ts",
+      "before": null,
+      "after": "35003bad6e47aa95d7186e7fd5cae3c6178c9b7f",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/runtime/mcft_cap09_formal_v5_evidence_runtime_handoff_authority_v1.ts",
+      "before": null,
+      "after": "c6a0ac78c0bb7b9c2924cd6898a31f3e97451081",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/runtime/mcft_cap09_formal_v5_evidence_runtime_handoff_authority_v2.ts",
+      "before": null,
+      "after": "2131829ba77a7c40caa14f28dbe3ecce14ec2365",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/runtime/mcft_cap09_production_process_lifecycle_v1.ts",
+      "before": "db7866982969b4dd418496c209fedad2ce526851",
+      "after": "2bcb32cfa5aad97983a7e2490de16fc477d04e8d",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/runtime/mcft_cap09_production_runtime_start_authority_v1.ts",
+      "before": "9909486585a35ec7eb52e05caae178d9689553c5",
+      "after": "cbd388bda49530c8aeb24e582f83f0e706eac1ce",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/runtime/mcft_cap09_twin_preformal_owner_runtime_v1.ts",
+      "before": "c58ea5389d800574e6cdbe23374e6afd59c967c7",
+      "after": "65bdfe2128820840934b349ff1366fd4633525f9",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/runtime/twin_runtime/customer_native_parameter_source_resolver_v1.ts",
+      "before": null,
+      "after": "9a1e6bfbc25a4747402513984c3b0ea1f6219f2c",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/runtime/twin_runtime/customer_native_runtime_composer_v1.ts",
+      "before": null,
+      "after": "936e0b6207c4fd923feb8bfd65265ccb2e45dcf5",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/runtime/twin_runtime/customer_soil_evidence_ingress_v1.ts",
+      "before": null,
+      "after": "6aee6ef5425437ebc824661d15a109311fd09dae",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/runtime/twin_runtime/external_formal_a18_crop_context_v5.test.ts",
+      "before": null,
+      "after": "7728a38c7023bc739c5f4df75deef3b92eeec4fc",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/runtime/twin_runtime/external_formal_a18_crop_context_v5.ts",
+      "before": null,
+      "after": "df8a9af329db7905ea14f4f51aa677be4e8bff9f",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/runtime/twin_runtime/external_formal_exact_base_fact_promotion_v1.ts",
+      "before": "cda8c7412c36ef4e2fe29145c75f998d19076420",
+      "after": "68ad42eb41047fa550bf742b312a9b3c83a07f89",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/runtime/twin_runtime/external_formal_v5_amendment19_runner_v2.ts",
+      "before": null,
+      "after": "ed92e28bc575714e0f0cc6457f842a6ce8da457f",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/runtime/twin_runtime/mcft_cap09_formal_v5_twin_runtime_composition_v1.ts",
+      "before": null,
+      "after": "e5955a63d6b15c0e70bac08ef975bc90997869bb",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/runtime/twin_runtime/mcft_cap09_formal_v5_twin_runtime_process_v1.ts",
+      "before": null,
+      "after": "e2947f14e722e702bceb946d3f5f629c090a0345",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/runtime/twin_runtime/mcft_cap09_twin_runtime_process_v1.ts",
+      "before": "7ba48433b8ec4439a60ee48fbbc22aeb0043f1b0",
+      "after": "6caa7d3432c54679e9b37814593a61456a922dca",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/runtime/twin_runtime/mcft_cap09_twin_runtime_process_v2.ts",
+      "before": "f91baec7e075f282b8e2cecaf56d4256fc728113",
+      "after": "f1f379a40e55d81d43c5d1b7975aded74d10092c",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/runtime/twin_runtime/postgres_evidence_ingress_adapter_v1.ts",
+      "before": "45cca8e03cf0641f2fbf45f3b3aca044f322989c",
+      "after": "b66a84fe341d8f016d88a802a09194ec34f6021f",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/runtime/twin_runtime/postgres_external_formal_amendment19_evidence_source_v1.ts",
+      "before": "9d83584a1bc4b2e0817a5e443539afd615aa1468",
+      "after": "5e132eb1b307f908dea6118292fb8e0e9d53084c",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/runtime/twin_runtime/qualification/mcft_cap09_phase5_prepare_24t_v1.ts",
+      "before": "50fb1ba10677d416282505a27617a599e50c2c39",
+      "after": "c7ac2f61e38b6e4bb41317507dec2a9f6173e43e",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/runtime/twin_runtime/qualification/mcft_cap09_phase5_prepare_24t_v2.ts",
+      "before": null,
+      "after": "cd6ff0ff933744a43211339ebdbf78fc0ac39aae",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/runtime/twin_runtime/qualification/mcft_cap09_phase5_twin_runtime_qualification_v1.ts",
+      "before": "aab047e5f8026af13e4a6b766d9443eb10ed2048",
+      "after": "51789b6dfb46f52897e37211be18cd185134deb3",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/runtime/twin_runtime/qualification/mcft_cap09_phase5_verify_24t_v1.ts",
+      "before": "28e3e4ad83620f44b83ed197dbbf4c896c77f1ac",
+      "after": "5e39ce5a428d116b02c2ac2970ff525921d03904",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/runtime/twin_runtime/qualification/mcft_cap09_real_clock_rehearsal_baseline_v1.ts",
+      "before": null,
+      "after": "a5d02406a6b114ad336c8e589e0832d56e2ebc70",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/services/mcft_field_twin_read_api_v1.ts",
+      "before": "e0e887dc80cb0160ba5821bfd77b117a5a88b02d",
+      "after": "6ed999d8f84549ddc50ed8f22f55ab47563c087e",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/telemetry-ingest/src/main.ts",
+      "before": "c23c6f2e6b48aba419d91750e2582a00afd0b96d",
+      "after": "34d08f129f3c9cafb8b60392025cf88f9c1e6d72",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/web/src/api/customer.ts",
+      "before": "baaaf3c578bb9fd917e15219830e7aaf0ceff230",
+      "after": "c7d2f4316b4928936f884e6deff35864801d6aec",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/web/src/api/customerFieldMemory.ts",
+      "before": "62ee1c1af82cf08fa53c40253f0beaca8d3b096a",
+      "after": "9c24e1168d52debb13446d7780c5bc049d4a9889",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/web/src/api/customerFields.ts",
+      "before": "ecc80d2225c7f4f1929aaffb9660c06840adfc91",
+      "after": "f6fefb60c1ae59a139506a9c1be86ff6622a9409",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/web/src/api/customerOperations.ts",
+      "before": "a62c60c92a91b276cb0256e831324eb58f5a087a",
+      "after": "dec06f49f2a716c692447f565c2afa34e41d21cd",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/web/src/api/customerPrescriptions.ts",
+      "before": "8ae65c6ac480b659008a04d51d4c900213dd4f3e",
+      "after": "8247a132601382fae3b9f2c6d37047c39f537376",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/web/src/api/customerReports.ts",
+      "before": "63206f30b07cceadf99c641ad9402dd1062dba37",
+      "after": "e8219631a4806a16452a83d0abb3e36ffe821c64",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/web/src/api/customerReportsCenter.ts",
+      "before": "47d6c23c313695a0abcf9f9f54b608f09d7baae0",
+      "after": "28c61228ed287aade8444d0fa3a072dd8c5aeb77",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/web/src/api/customerRoiLedger.ts",
+      "before": "6478bb42291f35e409ceea4e3c4813e9c71405a6",
+      "after": "13358bb9c6e0f5701e049df441fbe3f128cc8e02",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/web/src/api/fieldPortfolio.ts",
+      "before": "539dcb96dddd65703e4291938d56c8f577d99aaf",
+      "after": "e7a71ab0bac3dbb9245e887be768b60c5100f721",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/web/src/api/irrigationOutcomeCase.ts",
+      "before": null,
+      "after": "192dffdb0cd1682ef5a2cc531e2d145d6bf65aa0",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/web/src/api/managerWorkspaceV1.test.ts",
+      "before": null,
+      "after": "b1c7c1fe51f3189e6dd2a74a42cacf040e466106",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/web/src/api/managerWorkspaceV1.ts",
+      "before": null,
+      "after": "31a0eb4cdc98e0f85772e4d4abfcb00db3245147",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/web/src/api/operatorAcceptance.ts",
+      "before": "404efc9ccab774e3fae188ee4d82011fa5844ff2",
+      "after": "412ff4a11b81c675251dadbb79b4122b5c79c5da",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/web/src/api/operatorDevicesAlerts.ts",
+      "before": "0e775f266b2c138ce3229c650ab0f0ebdd85b7f7",
+      "after": "19b2a972eb21e773a4b1f56b1f81b15236ad78b8",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/web/src/api/operatorDispatch.ts",
+      "before": "37f4e6de0a0d752b2aff3d8f2991d6e7ac77f033",
+      "after": "50d5613b4cce6cb4a4c5d66aadf6879d1f963d5d",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/web/src/api/operatorEvidence.ts",
+      "before": "13669f05c73343cc1f25b481160957c577117a09",
+      "after": "e90665ca0d296c120e293e2e89ade1840047e27b",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/web/src/api/operatorRoiLedger.ts",
+      "before": "d800b284b3057310757d6e6beb1c7389e6f78af1",
+      "after": "1e935fa6e4c23f54f34f74a164126c370989ddf1",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/web/src/api/operatorWorkbench.ts",
+      "before": "4e48c1eb045008fefb2352007e00f62aa130fad1",
+      "after": "412f848f0e288d95b288a0a0508fd56ad43a3136",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/web/src/api/reports.ts",
+      "before": "b42be0b3ec2edaf40fec5513de0d5852990806e0",
+      "after": "4a2ca00c9c8a23ac0eedb0eba4fc86011aa2fb00",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    },
+    {
+      "path": "docker-compose.commercial_v1.yml",
+      "before": "2bdfa7aed20c1c7d1117d3584b0b29dfca7e3d28",
+      "after": "d4043e7b511a1b14722906965aad6cdd7c88340f",
+      "disposition": "EXACT_INHERITANCE_ONLY_CURRENT_AUTHORITY_REVIEW_REQUIRED"
+    }
+  ],
+  "candidate_delta": [
+    {
+      "path": "apps/server/src/domain/operations/operation_plan_from_approval_decision_builder_v1.test.ts",
+      "before": null,
+      "after": "ed9b19d75f145cf823515d65cadf90b5ac052097",
+      "disposition": "CONTRACT_TEST"
+    },
+    {
+      "path": "apps/server/src/product_projection/customer/fop_p16_native_approval_intent_v0.test.ts",
+      "before": null,
+      "after": "bc751d56cb2eaf24bbe2ec2bf6501de78db4fcec",
+      "disposition": "CONTRACT_TEST"
+    },
+    {
+      "path": "apps/server/src/product_projection/customer/fop_p16_native_approval_intent_v0.ts",
+      "before": null,
+      "after": "033c2956ac561c98594a7aabadb6cadf12f4a6ff",
+      "disposition": "READ_ONLY_INTENT_PREPARATION_REVIEW_REQUIRED"
+    },
+    {
+      "path": "apps/server/src/routes/control_approval_request_v1.ts",
+      "before": "b4ab5e925e629847d845f0f0979c9c0ea3646b97",
+      "after": "48c905e27d31bf2b39bfd1937458868cf00c707d",
+      "disposition": "NEW_WRITE_AUTHORITY_TEST_ONLY_REVIEW_REQUIRED"
+    }
+  ],
+  "evidence": {
+    "current_main_ci": {
+      "run": 46844180771,
+      "build": 143332127626,
+      "acceptance": 143333288449,
+      "head": "f10e007ecc84783202b1602400b0b06ac4c4491e",
+      "event": "push"
+    },
+    "b1_ci": {
+      "run": 46827041139,
+      "build": 143274561376,
+      "acceptance": 143275307168,
+      "head": "480f524086ab8545e163183a85291468249b3021"
+    },
+    "b1_w3": {
+      "run": 46827041315,
+      "bounded": 143274561612,
+      "commercial": 143275049973,
+      "head": "480f524086ab8545e163183a85291468249b3021",
+      "bounded_conclusion": "failure",
+      "commercial_conclusion": "skipped"
+    },
+    "historical_w2_3790": {
+      "run": 46239315631,
+      "bounded": 141272305482,
+      "commercial": 141272428798,
+      "head": "748464cc081d57699843d2c9326afd8e976093db",
+      "bounded_conclusion": "failure",
+      "commercial_conclusion": "skipped"
+    },
+    "joint_test_only": {
+      "repository": "liyongshang44-max/farm-decision-workspace",
+      "run": 46805238657,
+      "artifact": 15567768201,
+      "source_b1": "2482c70dbe7ede3308ced77ef8f27a3ffaa004d6",
+      "source_b2": "706c41625f39a98fffd10f6942cdf6cb4ab26348",
+      "sha256": "1276816b775094dfedd27d66bfbd755796e9abd523c69de41c1d0cc200997ca0",
+      "authority": "HISTORICAL_TEST_ONLY_NOT_CURRENT_HEAD"
+    }
+  },
+  "restrictions": [
+    "NO_AUTOMATIC_QUALIFICATION_FROM_MAIN_MEMBERSHIP",
+    "NO_PRODUCTION_AUTHORITY",
+    "NO_B1_NEW_AUTHORITY_INHERITANCE",
+    "W3_COMMERCIAL_PROOF_REQUIRED",
+    "W2_3790_HISTORICAL_FAILURE_PRESERVED",
+    "OWNER_AUTHORIZATION_AND_REQUIRED_CHECKS_NOT_SUBSTITUTED"
+  ],
+  "adoption_base": {
+    "commit": "f10e007ecc84783202b1602400b0b06ac4c4491e",
+    "tree": "e4bf4344224513eacf370329009025aeb6223198",
+    "predecessor_commit": "1a995655b8c7fd41b0100655bdfb9167cbc52727",
+    "control_maintenance_pr": 3825,
+    "control_maintenance_head": "a95cdca4616d05b70006f96d5d843fb518a8d396",
+    "owner_review_id": 6147299037,
+    "owner_login": "liyongshang44-max",
+    "owner_id": 246404874,
+    "release_lane_run": 46843648079,
+    "candidate_integrity_run": 46843648431,
+    "production_authorized": false
+  }
+}
