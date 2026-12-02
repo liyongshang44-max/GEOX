@@ -143,3 +143,48 @@ export function prepareIrrigationExecutionTestOnlyV1(input: IrrigationExecutionP
     action_authority: false as const, dispatch_authority: false as const,
   };
 }
+
+// Pure simulator model, not a dispatch or receipt writer. The native route
+// must supply the exact persisted Task and independently resolved dispatch
+// configuration; never accept configuration or calculated water from HTTP.
+export function modelPreparedIrrigationSimulationTestOnlyV1(input: IrrigationExecutionPreparationV1, nowTs: number) {
+  const prepared = prepareIrrigationExecutionTestOnlyV1(input, nowTs);
+  if (prepared.status !== "PREPARED_TEST_CONFIGURATION") return prepared;
+  if (nowTs < prepared.approved_window.start_ts) {
+    return { status: "REJECTED" as const, reason: "APPROVED_WINDOW_NOT_STARTED" as const,
+      production: false as const, action_authority: false as const, physical_execution: false as const };
+  }
+  // Model virtual elapsed time independently from wall-clock receipt time.
+  const virtualEndTs = nowTs + Math.ceil(prepared.planned_duration_sec * 1000);
+  const simulatedVolumeL = prepared.declared_test_binding.flow_lpm * (prepared.planned_duration_sec / 60);
+  if (!Number.isSafeInteger(virtualEndTs) || virtualEndTs > prepared.approved_window.end_ts ||
+      !positiveV1(simulatedVolumeL) ||
+      Math.abs(simulatedVolumeL - prepared.gross_target_l) > Math.max(1e-9, prepared.gross_target_l * 1e-12)) {
+    return { status: "REJECTED" as const, reason: "SIMULATION_QUANTITY_OR_WINDOW_MISMATCH" as const,
+      production: false as const, action_authority: false as const, physical_execution: false as const };
+  }
+  return {
+    status: "SIMULATED_MODEL_RESULT_TEST_ONLY" as const,
+    evidence_class: "TEST_ONLY" as const,
+    source_lane: "SIMULATED_DEV_ONLY" as const,
+    is_simulated: true as const, formal_eligible: false as const,
+    measurement_kind: "SIMULATED_CALCULATED_NOT_METERED" as const,
+    source_task_fact_id: prepared.source_task_fact_id,
+    act_task_id: prepared.act_task_id, operation_plan_id: prepared.operation_plan_id,
+    approval_request_id: prepared.approval_request_id,
+    scope: prepared.scope,
+    approved_depth_mm: prepared.approved_depth_mm, depth_basis: prepared.depth_basis,
+    depth_basis_source_ref: prepared.depth_basis_source_ref,
+    virtual_coverage: prepared.virtual_coverage,
+    declared_test_binding: prepared.declared_test_binding,
+    application_efficiency: prepared.application_efficiency,
+    efficiency_source_ref: prepared.efficiency_source_ref,
+    gross_target_l: prepared.gross_target_l, effective_target_l: prepared.effective_target_l,
+    simulated_calculated_volume_l: simulatedVolumeL,
+    simulated_duration_sec: prepared.planned_duration_sec,
+    virtual_execution_time: { start_ts: nowTs, end_ts: virtualEndTs },
+    approved_window: prepared.approved_window,
+    actual_metered_volume_l: null, actual_execution_duration_sec: null,
+    physical_execution: false as const, production: false as const, action_authority: false as const,
+  };
+}
