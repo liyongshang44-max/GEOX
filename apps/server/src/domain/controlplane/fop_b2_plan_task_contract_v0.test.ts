@@ -3,6 +3,7 @@
 // These tests do not qualify the persisted B1 -> B2 runtime chain.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import {modelPreparedIrrigationSimulationTestOnlyV1, type IrrigationExecutionPreparationV1} from "./irrigation_action_mapping_v1.js";
 import { buildOperationPlanTransitionV1, type OperationPlanTransitionInputV1 } from "../operations/operation_plan_transition_builder_v1.js";
 import { buildAoActTaskFromReadyOperationPlanV1, type AoActTaskFromReadyOperationPlanInputV1 } from "./ao_act_task_from_operation_plan_builder_v1.js";
 
@@ -114,5 +115,72 @@ test("B2 contract: H40 denies not-ready, scope mismatch, missing or foreign appr
     assert.equal(result.aoActTaskRequest,null);
     assert.equal(result.submission.task_created,false);
     assert.equal(result.submission.dispatch_created,false);
+  }
+});
+
+function simulationInput(): IrrigationExecutionPreparationV1 {
+  const {plan}=fixture();
+  const {tenant_id,project_id,group_id,field_id}=scope;
+  const scoped={tenant_id,project_id,group_id,field_id};
+  return {
+    task:{...scoped,act_task_id:"sim_task",operation_plan_id:plan.operation_plan_id,
+      approval_request_id:plan.approval_request_id,action_type:"IRRIGATE",
+      target:{kind:"field",ref:field_id},parameters:{irrigation_mm:12},time_window:{start_ts:1000000,end_ts:1600000}},
+    task_fact_id:"sim_task_fact",
+    configuration:{evidence_class:"TEST_ONLY",source_ref:"explicit-virtual-scenario",depth_basis:"GROSS_APPLIED",
+      coverage:{...scoped,kind:"ISOLATED_VIRTUAL_COVERAGE",coverage_ref:"virtual-area",area_m2:10},
+      binding:{...scoped,kind:"DECLARED_TEST_CONFIGURATION",binding_ref:"virtual-binding",device_id:"virtual-device",
+        valve_id:"virtual-valve",adapter_type:"irrigation_simulator",flow_lpm:120},
+      application_efficiency:null,efficiency_source_ref:null}
+  };
+}
+test("B3 simulator model: derive quantities from exact prepared gross dose, never report physical metering",()=>{
+  const input=simulationInput(),before=structuredClone(input);
+  const result=modelPreparedIrrigationSimulationTestOnlyV1(input,1000000);
+  assert.equal(result.status,"SIMULATED_MODEL_RESULT_TEST_ONLY");
+  if(result.status!=="SIMULATED_MODEL_RESULT_TEST_ONLY")throw Error("model rejected");
+  assert.equal(result.simulated_calculated_volume_l,120);
+  assert.equal(result.simulated_duration_sec,60);
+  assert.equal(result.effective_target_l,null);
+  assert.deepEqual(result.virtual_execution_time,{start_ts:1000000,end_ts:1060000});
+  assert.deepEqual(result.approved_window,input.task.time_window);
+  assert.equal(result.actual_metered_volume_l,null);
+  assert.equal(result.actual_execution_duration_sec,null);
+  assert.equal(result.measurement_kind,"SIMULATED_CALCULATED_NOT_METERED");
+  assert.equal(result.formal_eligible,false);
+  assert.equal(result.physical_execution,false);
+  assert.equal(result.action_authority,false);
+  assert.equal(result.declared_test_binding.authority_verified,false);
+  assert.deepEqual(input,before);
+});
+test("B3 simulator model: effective depth uses declared efficiency and variable flow",()=>{
+  const input=simulationInput();
+  input.configuration.depth_basis="EFFECTIVE_INFILTRATION";
+  input.configuration.application_efficiency=0.8;
+  input.configuration.efficiency_source_ref="virtual-efficiency";
+  input.configuration.binding.flow_lpm=60;
+  const r=modelPreparedIrrigationSimulationTestOnlyV1(input,1000000);
+  assert.equal(r.status,"SIMULATED_MODEL_RESULT_TEST_ONLY");
+  if(r.status!=="SIMULATED_MODEL_RESULT_TEST_ONLY")throw Error("model rejected");
+  assert.equal(r.gross_target_l,150);
+  assert.equal(r.effective_target_l,120);
+  assert.equal(r.simulated_calculated_volume_l,150);
+  assert.equal(r.simulated_duration_sec,150);
+  assert.equal(r.actual_metered_volume_l,null);
+});
+test("B3 simulator model: reject early, expired, insufficient remaining window, missing efficiency and cross-field binding",()=>{
+  const cases:[IrrigationExecutionPreparationV1,number,string][]=[];
+  cases.push([simulationInput(),999999,"APPROVED_WINDOW_NOT_STARTED"]);
+  cases.push([simulationInput(),1600000,"APPROVED_WINDOW_EXPIRED"]);
+  cases.push([simulationInput(),1540001,"INSUFFICIENT_APPROVED_WINDOW"]);
+  const eff=simulationInput();eff.configuration.depth_basis="EFFECTIVE_INFILTRATION";
+  cases.push([eff,1000000,"EFFICIENCY_REQUIRED"]);
+  const wrong=simulationInput();wrong.configuration.binding.field_id="wrong";
+  cases.push([wrong,1000000,"SCOPE_MISMATCH"]);
+  for(const [input,ts,reason] of cases){
+    const r=modelPreparedIrrigationSimulationTestOnlyV1(input,ts);
+    assert.equal(r.status,"REJECTED");
+    if(r.status!=="REJECTED")throw Error("unexpected model success");
+    assert.equal(r.reason,reason);
   }
 });
