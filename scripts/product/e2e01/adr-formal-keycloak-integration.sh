@@ -48,6 +48,11 @@ if [[ "${GEOX_REAL_MANAGER_INTEGRATION:-}" == 1 ]]; then
   export NODE_EXTRA_CA_CERTS="$dir/tls.crt"
 fi
 node scripts/product/e2e01/adr-formal-keycloak-integration.mjs "$dir/config.json"
+if [[ "${FOP_B1_NATIVE_TEST_ONLY:-}" == 1 ]]; then
+  [[ "${GITHUB_REPOSITORY:-}" == liyongshang44-max/farm-decision-workspace && "${GITHUB_HEAD_REF:-}" == acceptance/fop01b-native-b1-private ]]
+  GEOX_ISOLATED_KEYCLOAK_CONFIG="$dir/config.json" bash scripts/acceptance/p6-bc-native-commands.sh --fop-b1-native-test-only
+  exit 0
+fi
 rounds='1 2'
 if [[ "${GEOX_T14_IDENTITY_JOINT:-}" == 1 ]]; then [[ "${GEOX_REAL_MANAGER_INTEGRATION:-}" == 1 && -n "${P6_KNMI_HISTORY_SOURCE:-}" && -n "${P6_PDOK_GEOMETRY:-}" ]]; rounds='1'; fi
 for round in $rounds; do

@@ -12,3 +12,11 @@
 
 # windows scripts can stay CRLF if you prefer (optional)
 *.ps1 text eol=crlf
+
+# Exact QCP evidence objects: preserve committed bytes on every checkout.
+# Do not normalize these explicitly enumerated PowerShell objects to CRLF.
+/scripts/qualification/Import-MCFTCap09QualificationCredentials.ps1 -text !eol
+/scripts/qualification/Set-MCFTCap09QualificationCredentialsInteractive.ps1 -text !eol
+/scripts/runtime_acceptance/RETIRE_MCFT_CAP09_ARM_HOST_V1.ps1 -text !eol
+/scripts/runtime_acceptance/MCFT_CAP09_WINDOWS_LOCAL_QUALIFICATION_ENTRY_V1.ps1 -text !eol
+/scripts/runtime_acceptance/MCFT_CAP09_ATTEMPT3_WINDOWS_READONLY_INSPECTION_V1.ps1 -text !eol
