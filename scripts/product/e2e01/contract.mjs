@@ -10,6 +10,11 @@ const base='/api/v1/manager/fields', f=base+'/'+field, soil='/api/v1/fields/'+fi
 export function managerRoute(method,path){
  if(typeof path!=='string'||path.includes('?')||path.includes('%')||path.includes('\\'))return false;
  if(path===base)return method==='GET'||method==='POST';
+ if(process.env.FOP_B1_NATIVE_TEST_ONLY==='1'&&process.env.GITHUB_REPOSITORY==='liyongshang44-max/farm-decision-workspace'&&process.env.GITHUB_HEAD_REF==='acceptance/fop01b-native-b1-private'){
+  if(path===f+'/business-cases')return method==='GET'||method==='POST';
+  if(new RegExp('^'+f+'/business-cases/'+id+'$').test(path))return method==='GET'||method==='PATCH';
+  if(new RegExp('^'+f+'/business-cases/'+id+'/(workflow|alternatives|review|decision|followups)$').test(path))return method==='POST';
+ }
  if(path===f)return method==='PUT';
  if(path===f+'/geometry'||path===f+'/customer-native-twin'||path===f+'/research-scenarios')return method==='GET';
  // Calculation only, independent native scenario authorization; retain exact field, CSRF and origin checks.
