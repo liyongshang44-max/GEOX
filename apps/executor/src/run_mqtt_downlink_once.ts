@@ -109,6 +109,7 @@ async function claimDispatchQueue(args: Args): Promise<any[]> {
     executor_id: args.executor_id,
     limit: args.limit,
     lease_seconds: args.leaseSeconds,
+    dispatch_protocol: "FENCED_DISPATCH_V1",
     adapter_hint: "mqtt_downlink_once_v1",
     ...(args.act_task_id ? { act_task_id: args.act_task_id } : {})
   }; // Claim body for atomic queue lease.
@@ -270,6 +271,7 @@ async function writeReceipt(args: Args, item: any): Promise<any> {
 
 async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2)); // Parse CLI flags/env.
+  if (!args.skipReceipt) throw new Error("DEVICE_ORIGINATED_RECEIPT_REQUIRED");
 
   console.log(`INFO: run_mqtt_downlink_once baseUrl=${args.baseUrl}`); // Trace base URL.
   console.log(`INFO: mqttUrl=${args.mqttUrl}`); // Trace broker URL.
@@ -312,6 +314,14 @@ async function main(): Promise<void> {
 
       console.log(`INFO: publishing act_task_id=${actTaskId} topic=${topic} device_id=${deviceId} outbox_fact_id=${outboxFactId}`); // Trace publish target with outbox id.
 
+      const start = await httpJson(`${args.baseUrl}/api/v1/ao-act/dispatches/state`, args.token, {
+        method: "POST", body: JSON.stringify({
+          tenant_id: args.tenant_id, project_id: args.project_id, group_id: args.group_id,
+          act_task_id: actTaskId, command_id: actTaskId, outbox_fact_id: outboxFactId,
+          lease_token: item.lease_token, state: "DISPATCHED", dispatch_protocol: "FENCED_DISPATCH_V1"
+        })
+      });
+      if (start?.ok !== true || start?.dispatch_started !== true) throw new Error("DISPATCH_START_NOT_GRANTED");
       await publishOnce(client, topic, payloadJson, qos, retain); // Publish one MQTT message.
 
       const audit = await auditDownlinkPublished(args, item, topic, payload, qos, retain); // Append audit fact for successful publish.
