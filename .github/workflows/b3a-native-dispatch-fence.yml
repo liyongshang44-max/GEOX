@@ -53,7 +53,9 @@ jobs:
             if (echo >/dev/tcp/127.0.0.1/18884) 2>/dev/null; then break; fi
             sleep 1
           done
-          pnpm exec tsx apps/server/test/b3a_native_dispatch_fence.fixture.ts | tee "$RUNNER_TEMP/b3a-native.log"
+          PG_CONTAINER_ID="$(docker ps --filter 'ancestor=postgres:16' --format '{{.ID}}' | head -n1)"
+          test -n "$PG_CONTAINER_ID"
+          B3A_POSTGRES_CONTAINER_ID="$PG_CONTAINER_ID" pnpm exec tsx apps/server/test/b3a_native_dispatch_fence.fixture.ts | tee "$RUNNER_TEMP/b3a-native.log"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
