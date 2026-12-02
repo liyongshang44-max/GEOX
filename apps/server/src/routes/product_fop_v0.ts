@@ -93,3 +93,46 @@ export function registerFopProductReadV0Routes(
   });
 
 }
+
+
+// Explicit isolated manager composition. Existing FDW identity and land/business
+// READ are required on each request, with no legacy bearer or client claim fallback.
+export function registerFopManagerNativeReadTestOnlyV0(app: FastifyInstance, pool: import("pg").Pool,
+  authority: import("../auth/manager_authority_v1.js").ManagerAuthorizerV1,
+  readCase: (credential:string,scope:import("../product_projection/customer/irrigation_outcome_case_v1.js").FopScopeV0,caseId:string)=>Promise<unknown>) {
+  if(process.env.FOP_B5_NATIVE_READ_TEST_ONLY!=="1"||process.env.GEOX_RUNTIME_ENV!=="test"||
+     process.env.NODE_ENV==="production"||process.env.P6_TEST_ONLY!=="1"||
+     process.env.GITHUB_REPOSITORY!=="liyongshang44-max/farm-decision-workspace"||
+     process.env.GITHUB_HEAD_REF!=="acceptance/fop01b-native-b1-private"||
+     process.env.GITHUB_ACTIONS!=="true"||process.env.RUNNER_ENVIRONMENT!=="github-hosted"||
+     process.env.GITHUB_EVENT_NAME!=="pull_request")throw Error("FOP_B5_PRIVATE_COMPOSITION_REQUIRED");
+  app.get("/api/v1/manager/fields/:fieldRef/business-cases/:caseId/native-outcome",async(req,reply)=>{
+    reply.header("cache-control","no-store");
+    try{
+      const {fieldRef,caseId}=req.params as {fieldRef:string;caseId:string};
+      if(!/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(fieldRef)||! /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(caseId))
+        return reply.status(404).send({error:"NOT_FOUND"});
+      const credential=/^Bearer (\S+)$/.exec(String(req.headers.authorization??""))?.[1];
+      if(!credential)return reply.status(401).send({error:"MANAGER_CREDENTIAL_REQUIRED"});
+      const grant=await authority.authorize(credential,fieldRef,"READ_FIELD_GEOMETRY");
+      const scope={tenant_id:grant.tenant_id,project_id:grant.project_id,group_id:grant.group_id,field_id:fieldRef};
+      const {readNativeFopSimulationEventV0}=await import("../product_projection/customer/fop_fdW_p16_test_only_source_v0.js");
+      const sources=await readNativeFopSimulationEventV0(pool,scope,caseId,async({scope:s,caseId:id})=>readCase(credential,s,id));
+      // Re-read current FDW case and current land grant after the DB read.
+      const current=await authority.authorize(credential,fieldRef,"READ_FIELD_GEOMETRY");
+      if(current.actor_id!==grant.actor_id||current.tenant_id!==scope.tenant_id||
+         current.project_id!==scope.project_id||current.group_id!==scope.group_id||
+         current.mapping_version!==grant.mapping_version)throw Error("MANAGER_SCOPE_CHANGED");
+      const {readActualManagerFdwP16CaseV0}=await import("../product_projection/customer/fop_fdW_p16_test_only_source_v0.js");
+      const reread=await readActualManagerFdwP16CaseV0(scope,caseId,async({scope:s,caseId:id})=>readCase(credential,s,id));
+      if(reread.case_record.ref.content_hash!==sources.case_record.ref.content_hash||
+         reread.case_record.ref.version!==sources.case_record.ref.version)throw Error("FOP_CASE_CHANGED_DURING_READ");
+      authority.assertCurrent(current,fieldRef,"READ_FIELD_GEOMETRY");
+      const projection=projectIrrigationOutcomeCaseV0(sources,new Date().toISOString());
+      return reply.send({projection,evidence_class:"TEST_ONLY",production:false,physical_execution:false});
+    }catch(e){
+      const status=Number((e as any)?.status??(e as any)?.statusCode);
+      return reply.status([401,403,404,409,503].includes(status)?status:503).send({error:"FOP_NATIVE_OUTCOME_READ_HELD"});
+    }
+  });
+}
