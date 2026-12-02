@@ -11,6 +11,8 @@ import {pathToFileURL} from 'node:url';
 import {prepareRealManagerIdentity} from '../../../scripts/product/e2e01/fdw-real-manager.fixture.mjs';
 import {registerManagerPilotModuleV1,type ManagerPilotCompositionV1} from '../src/modules/product/registerManagerPilotModuleV1.js';
 import {createFopP16BusinessControlTestOnlyV0,registerApprovalRequestV1Routes} from '../src/routes/control_approval_request_v1.js';
+import {registerOperationPlanV1Routes} from '../src/routes/control_operation_plan_v1.js';
+import {registerAoActV1PrimaryRoutes} from '../src/routes/v1/ao_act.js';
 import type {GeoxLandGrantV1} from '../src/auth/manager_authority_v1.js';
 assert.equal(process.env.P6_TEST_ONLY,'1');assert.equal(process.env.FOP_B1_NATIVE_TEST_ONLY,'1');
 assert.equal(process.env.GITHUB_REPOSITORY,'liyongshang44-max/farm-decision-workspace');
@@ -46,12 +48,23 @@ const control=createFopP16BusinessControlTestOnlyV0(runtime,async(s,id)=>{
 // No test-only endpoints are registered by the production application.
 app.post('/isolated/b1/request',control.request);app.post('/isolated/b1/decide',control.decide);app.post('/isolated/b1/plan',control.plan);
 registerApprovalRequestV1Routes(app,runtime);
+const b2=process.env.FOP_B2_NATIVE_TEST_ONLY==='1';
+if(b2){
+ assert.equal(process.env.GEOX_RUNTIME_ENV,'test');
+ assert.equal(process.env.RUNNER_ENVIRONMENT,'github-hosted');
+ assert.ok(process.env.FOP_B2_RECEIPT,'B2_RECEIPT_PATH_REQUIRED');
+ registerOperationPlanV1Routes(app,runtime);
+ registerAoActV1PrimaryRoutes(app,runtime);
+}
 const makeToken=(name:string,role:string,scopes:string[],allowed=[field],tenant=scope.tenant_id)=>({token:randomBytes(32).toString('hex'),token_id:'b1-token-'+name,actor_id:'b1-'+name,role,scopes,revoked:false,allowed_field_ids:allowed,...scope,tenant_id:tenant});
 const requester=makeToken('requester','admin',['approval.request','approval.decide']);
 const approver=makeToken('approver','approver',['approval.decide']);
 const operator=makeToken('operator','operator',['operation.plan.create']);
 const foreign=makeToken('foreign','admin',['approval.request'],[field],'other-tenant');
-process.env.GEOX_TOKENS_JSON=JSON.stringify({version:'ao_act_tokens_v0',tokens:[requester,approver,operator,foreign]});
+const transitioner=makeToken('transitioner','operator',['operation.plan.transition']);
+const taskWriter=makeToken('task-writer','operator',['action.task.create']);
+const foreignTask=makeToken('foreign-task','operator',['action.task.create'],[field],'other-tenant');
+process.env.GEOX_TOKENS_JSON=JSON.stringify({version:'ao_act_tokens_v0',tokens:[requester,approver,operator,foreign,...(b2?[transitioner,taskWriter,foreignTask]:[])]});
 const base='/api/v1/manager/fields',root=base+'/'+field+'/business-cases';
 const actual=async(method:string,url:string,body?:any)=>{const r=await real.request(method,url,body);assert.equal(r.statusCode,200,r.body);return r.json()};
 const call=async(path:string,body:any,token?:string)=>{
@@ -126,4 +139,86 @@ try{
  assert.deepEqual(await downstream(),down,'B1_DOWNSTREAM_TABLES_CHANGED');
  const receipt={status:'PASS_FOP_01B_B1_NATIVE_CASE_APPROVAL_CREATED_PLAN_TEST_ONLY',case_ref:stored.exact_ref,request_fact_id:req.fact_id,request_id:req.request_id,decision_fact_id:d.decision_fact_id,decision_id:d.decision_id,operation_plan_id:plan.operation_plan_id,operation_plan_fact_id:plan.operation_plan_fact_id,actual_fact_types:added.map(x=>x.record_json.type),index_status:index[0].status,fdw_authorized_reads:authorizedReads,denial_cases:['missing credential','scope','foreign','hash','DEFER','expired window','extra source field','FDW revoked','land revoked','grant expired','self approval','changed window','invalid decision fact','H38 rejection','stale modified persisted Case'],idempotent:true,downstream_tables_unchanged:Object.keys(down),production:false,action_authority:false};
  console.log(JSON.stringify(receipt));if(process.env.FOP_B1_RECEIPT)await writeFile(process.env.FOP_B1_RECEIPT,JSON.stringify(receipt,null,2)+'\n');
+ if(b2){
+  // Continue from the actual B1 case/plan in the same running app and database.
+  // No synthetic plan, approval or task rows; all writes below use native HTTP.
+  const identity=(await runtime.query("SELECT current_database() AS db,current_user AS principal,pg_catalog.has_schema_privilege(current_user,'public','CREATE') AS can_create")).rows[0];
+  assert.deepEqual(identity,{db:'geox_p6_bc_native_test',principal:'geox_runtime_v1',can_create:false});
+  assert.equal(taskWriter.scopes.includes('action.task.dispatch'),false);
+  assert.equal(taskWriter.scopes.includes('action.receipt.submit'),false);
+  const transitionPath='/api/v1/operator/operation-plans/'+plan.operation_plan_id+'/transition';
+  const taskPath='/api/v1/actions/task/from-operation-plan';
+  const transitionBody={...scope,zone_id:null,operator_id:transitioner.actor_id,idempotency_key:'b2-transition-approved',transition_reason:'isolated native B2 transition',source_status:'CREATED',target_status:'APPROVED'};
+  const taskBody={...scope,zone_id:null,operation_plan_id:plan.operation_plan_id,operator_id:taskWriter.actor_id,idempotency_key:'b2-task-exact',projection_reason:'isolated native B2 task projection'};
+  const readIndex=async()=>{const rows=(await admin.query('SELECT * FROM public.operation_plan_index_v1 WHERE operation_plan_id=$1',[plan.operation_plan_id])).rows;assert.equal(rows.length,1);return rows[0];};
+  const planFacts=async()=> (await admin.query("SELECT fact_id,source,record_json FROM public.facts WHERE record_json::jsonb#>>'{payload,operation_plan_id}'=$1 ORDER BY fact_id",[plan.operation_plan_id])).rows;
+  const blockedFacts=async()=> (await snapshot()).filter(x=>/(dispatch|receipt|as_executed|acceptance|outcome|roi|field_memory)/i.test(x.record_json.type));
+  const b2Down=await downstream(),b2Blocked=await blockedFacts();
+  const denied=async(path:string,body:any,token:string|undefined,expected?:string)=>{
+   const x=await call(path,body,token);
+   assert.ok([400,401,403,404,409].includes(x.status)||(x.status===200&&x.body.ok===false),JSON.stringify(x));
+   if(expected)assert.equal(x.body.status,expected,JSON.stringify(x));
+   return x;
+  };
+  const initialFacts=await planFacts(),initialIndex=await readIndex();
+  assert.equal(initialIndex.status,'CREATED');assert.equal(initialIndex.source_fact_id,plan.operation_plan_fact_id);
+  await denied(transitionPath,transitionBody,operator.token);
+  await denied(taskPath,taskBody,approver.token);
+  await denied(taskPath,taskBody,taskWriter.token,'REJECTED_OPERATION_PLAN_NOT_READY');
+  assert.deepEqual(await planFacts(),initialFacts);assert.deepEqual(await readIndex(),initialIndex);
+  const approvedTransition=await yes(transitionPath,transitionBody,transitioner.token);
+  assert.equal(approvedTransition.status,'OPERATION_PLAN_TRANSITION_RECORDED');
+  assert.equal(approvedTransition.operation_plan_fact_id,plan.operation_plan_fact_id);
+  assert.equal((await readIndex()).status,'APPROVED');
+  assert.equal((await readIndex()).source_fact_id,approvedTransition.operation_plan_transition_fact_id);
+  const readyTransition=await yes(transitionPath,{...transitionBody,source_status:'APPROVED',target_status:'READY',idempotency_key:'b2-transition-ready'},transitioner.token);
+  assert.equal(readyTransition.status,'OPERATION_PLAN_TRANSITION_RECORDED');
+  const readyIndex=await readIndex();
+  assert.equal(readyIndex.status,'READY');assert.equal(readyIndex.source_fact_id,readyTransition.operation_plan_transition_fact_id);assert.equal(readyIndex.act_task_id,null);
+  const beforeTask=await planFacts();
+  await denied(taskPath,taskBody,undefined);
+  await denied(taskPath,taskBody,transitioner.token);
+  await denied(taskPath,taskBody,foreignTask.token);
+  await denied(taskPath,{...taskBody,field_id:'foreign-field'},taskWriter.token,'REJECTED_OPERATION_PLAN_NOT_FOUND');
+  assert.deepEqual(await planFacts(),beforeTask);assert.deepEqual(await readIndex(),readyIndex);
+  const task=await yes(taskPath,taskBody,taskWriter.token);
+  assert.equal(task.status,'AO_ACT_TASK_PROJECTED');assert.equal(task.task_created,true);
+  assert.equal(task.dispatch_created,false);assert.equal(task.receipt_created,false);
+  assert.equal(task.operation_plan_fact_id,plan.operation_plan_fact_id);
+  assert.equal(task.operation_plan_index_source_fact_id,readyTransition.operation_plan_transition_fact_id);
+  const taskFacts=await planFacts();
+  const rows=taskFacts.filter(x=>x.record_json.type==='ao_act_task_v0');
+  assert.equal(rows.length,1);assert.equal(rows[0].fact_id,task.ao_act_task_fact_id);
+  const t=rows[0].record_json.payload;
+  assert.equal(t.act_task_id,task.act_task_id);
+  assert.equal(t.operation_plan_id,plan.operation_plan_id);assert.equal(t.approval_request_id,req.request_id);
+  for(const [k,v] of Object.entries(scope))assert.equal(t[k],v);
+  assert.equal(t.action_type,'IRRIGATE');assert.deepEqual(t.parameters,persisted.parameters);
+  assert.deepEqual(t.target,persisted.target);assert.deepEqual(t.time_window,persisted.time_window);
+  assert.equal(t.issuer.id,taskWriter.actor_id);
+  assert.equal(t.meta.operation_plan_fact_id,plan.operation_plan_fact_id);
+  assert.equal(t.meta.approval_request_fact_id,persisted.approval_request_transition_fact_id);
+  assert.equal(t.meta.approval_decision_fact_id,d.decision_fact_id);
+  assert.equal(t.meta.recommendation_id,null);assert.equal(t.meta.recommendation_fact_id,null);
+  const transitions=taskFacts.filter(x=>x.record_json.type==='operation_plan_transition_v1');
+  assert.equal(transitions.length,2);
+  for(const [status,predecessor,res] of [['APPROVED','CREATED',approvedTransition],['READY','APPROVED',readyTransition]] as const){
+   const row=transitions.find(x=>x.fact_id===res.operation_plan_transition_fact_id);
+   assert.ok(row);const p=row.record_json.payload;assert.equal(p.status,status);assert.equal(p.from_status,predecessor);
+   assert.equal(p.approval_request_id,req.request_id);assert.equal(p.decision_fact_id,d.decision_fact_id);
+  }
+  const submissions=taskFacts.filter(x=>x.record_json.type==='operator_operation_plan_task_projection_submission_v1');
+  assert.equal(submissions.length,1);assert.equal(submissions[0].record_json.payload.ao_act_task_fact_id,rows[0].fact_id);
+  const finalIndex=await readIndex();
+  assert.equal(finalIndex.status,'READY');assert.equal(finalIndex.act_task_id,t.act_task_id);assert.equal(finalIndex.source_fact_id,rows[0].fact_id);assert.equal(finalIndex.receipt_fact_id,null);
+  const duplicate=await yes(taskPath,taskBody,taskWriter.token);assert.equal(duplicate.status,'REJECTED_DUPLICATE');assert.equal(duplicate.task_created,false);
+  await denied(taskPath,{...taskBody,idempotency_key:'b2-second-key'},taskWriter.token,'REJECTED_TASK_ALREADY_CREATED');
+  assert.deepEqual(await planFacts(),taskFacts);assert.deepEqual(await readIndex(),finalIndex);
+  assert.deepEqual(await blockedFacts(),b2Blocked,'B2_EXECUTION_FACTS_CHANGED');
+  const afterDown=await downstream();
+  const unchanged=Object.keys(b2Down).filter(k=>!/(operation_plan_transition|task)/.test(k));
+  for(const k of unchanged)assert.equal(afterDown[k],b2Down[k],'B2_DOWNSTREAM_TABLE_CHANGED:'+k);
+  const b2Receipt={status:'PASS_FOP_01B_B2_NATIVE_PLAN_TASK_PERSISTENCE_TEST_ONLY',case_ref:stored.exact_ref,request_id:req.request_id,request_fact_id:req.fact_id,decision_fact_id:d.decision_fact_id,operation_plan_id:plan.operation_plan_id,operation_plan_fact_id:plan.operation_plan_fact_id,approved_transition_fact_id:approvedTransition.operation_plan_transition_fact_id,ready_transition_fact_id:readyTransition.operation_plan_transition_fact_id,task_fact_id:rows[0].fact_id,task_projection_fact_id:submissions[0].fact_id,act_task_id:t.act_task_id,index_status:finalIndex.status,index_source_fact_id:finalIndex.source_fact_id,field_id:t.field_id,parameters:t.parameters,time_window:t.time_window,irrigation_method:persisted.irrigation_method,task_count:rows.length,duplicate_status:duplicate.status,denial_cases:['missing token','plan create only cannot transition','approver cannot create task','not ready','transition only cannot create task','foreign tenant','foreign field','second task key'],downstream_tables_unchanged:unchanged,runtime_principal:identity.principal,production:false,action_authority:false,dispatch_created:false,receipt_created:false};
+  console.log(JSON.stringify(b2Receipt));await writeFile(process.env.FOP_B2_RECEIPT!,JSON.stringify(b2Receipt,null,2)+'\n');
+ }
 }finally{delete process.env.GEOX_TOKENS_JSON;business.close();await real.close();await app.close();await runtime.end();await admin.end();await rm(dir,{recursive:true,force:true});}
