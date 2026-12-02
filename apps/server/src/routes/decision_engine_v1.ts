@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { Pool } from "pg";
 import { createHash, randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import fs from "node:fs";
 import path from "node:path";
 import { requireAoActAnyScopeV0, requireAoActScopeV0, type AoActAuthContextV0 } from "../auth/ao_act_authz_v0.js";
@@ -33,7 +34,8 @@ import { appendSkillRunFact, appendSkillTraceFact, digestJson } from "../domain/
 import {
   IRRIGATION_CONTROL_PLANE_ACTION,
   mapRecommendationActionToControlPlane,
-  toCustomerFacingActionLabel
+  toCustomerFacingActionLabel,
+  modelPreparedIrrigationSimulationTestOnlyV1
 } from "../domain/controlplane/irrigation_action_mapping_v1.js";
 
 type TenantTriple = { tenant_id: string; project_id: string; group_id: string };
@@ -2097,9 +2099,90 @@ export function registerDecisionEngineV1Routes(app: FastifyInstance, pool: Pool)
       return badRequest(reply, "TASK_OPERATION_PLAN_ID_MISSING");
     }
 
+    // FOP business-derived Tasks must never fall back to legacy default water
+    // or duration. Keep the existing executor and approval checks above intact.
+    const fopPlan = await loadLatestFactByTypeAndKey(pool, "operation_plan_v1", "payload,operation_plan_id", operation_plan_id, tenant);
+    const fopSource = fopPlan?.record_json?.payload?.source === "FOP_P16_BUSINESS_DECISION_TEST_ONLY";
+    const fopTask = taskPayload?.meta?.source === "OPERATION_PLAN_READY_V1" &&
+      taskPayload.meta.recommendation_id == null && taskPayload.meta.recommendation_fact_id == null;
+    let simulation: ReturnType<typeof modelPreparedIrrigationSimulationTestOnlyV1> | null = null;
+    let simulationOutboxFactId: string | null = null;
+    if (fopSource || fopTask) {
+      if (!fopSource || !fopTask || process.env.GEOX_RUNTIME_ENV !== "test" ||
+          process.env.NODE_ENV === "production" || process.env.P6_TEST_ONLY !== "1" ||
+          process.env.FOP_B1_NATIVE_TEST_ONLY !== "1" ||
+          process.env.FOP_B3_SIMULATOR_TEST_ONLY !== "1" ||
+          process.env.GITHUB_REPOSITORY !== "liyongshang44-max/farm-decision-workspace" ||
+          process.env.GITHUB_HEAD_REF !== "acceptance/fop01b-native-b1-private" ||
+          process.env.GITHUB_ACTIONS !== "true" || process.env.RUNNER_ENVIRONMENT !== "github-hosted" ||
+          process.env.GITHUB_EVENT_NAME !== "pull_request") {
+        return reply.status(403).send({ ok: false, error: "FOP_SIMULATOR_ISOLATED_ONLY" });
+      }
+      // Consume only server-persisted preparation in the existing native outbox.
+      // HTTP cannot provide or override water, duration, device or preparation.
+      if (["water_l", "duration_sec", "flow_lpm", "device_id", "valve_id", "field_id",
+           "irrigation_execution_preparation_v1", "configuration"].some(k => Object.hasOwn(body, k)) ||
+          (body.parameters !== undefined && !isDeepStrictEqual(body.parameters, taskPayload.parameters))) {
+        return badRequest(reply, "FOP_SIMULATOR_PARAMETER_OVERRIDE_DENIED");
+      }
+      const identity = (await pool.query("SELECT current_database() AS db,current_user AS principal")).rows[0];
+      if (identity?.db !== "geox_p6_bc_native_test" || identity?.principal !== "geox_runtime_v1") {
+        return reply.status(403).send({ ok: false, error: "FOP_SIMULATOR_DATABASE_DENIED" });
+      }
+      const planPayload = fopPlan.record_json.payload;
+      if (planPayload.field_id !== taskPayload.field_id ||
+          planPayload.approval_request_id !== taskPayload.approval_request_id ||
+          !isDeepStrictEqual(planPayload.parameters, taskPayload.parameters) ||
+          !isDeepStrictEqual(planPayload.time_window, taskPayload.time_window)) {
+        return reply.status(409).send({ ok: false, error: "FOP_SIMULATOR_PLAN_TASK_MISMATCH" });
+      }
+      const outbox = await loadLatestFactByTypeAndKey(pool, "ao_act_dispatch_outbox_v1", "payload,act_task_id", act_task_id, tenant);
+      const op = outbox?.record_json?.payload;
+      const preparation = op?.irrigation_execution_preparation_v1;
+      if (outbox?.source !== "api/v1/ao-act/dispatches" ||
+          op?.task_fact_id !== taskFact.fact_id || op?.command_id !== command_id ||
+          op?.adapter_hint !== "irrigation_simulator" ||
+          preparation?.task_fact_id !== taskFact.fact_id ||
+          preparation?.configuration?.binding?.device_id !== op?.device_id) {
+        return reply.status(409).send({ ok: false, error: "FOP_SIMULATOR_PREPARED_OUTBOX_REQUIRED" });
+      }
+      const queues = (await pool.query(
+        `SELECT q.publish_fact_id FROM dispatch_queue_v1 q
+           JOIN device_index_v1 d ON d.tenant_id=q.tenant_id AND d.device_id=q.device_id
+          WHERE q.tenant_id=$1 AND q.project_id=$2 AND q.group_id=$3
+            AND q.act_task_id=$4 AND q.command_id=$4 AND q.task_fact_id=$5 AND q.outbox_fact_id=$6
+            AND q.device_id=$7 AND q.adapter_hint='irrigation_simulator'
+            AND q.state='DISPATCHED' AND q.leased_by=$8 AND q.lease_expires_at>NOW()
+            AND q.publish_fact_id IS NOT NULL AND q.receipt_fact_id IS NULL AND d.device_mode='simulator'`,
+        [tenant.tenant_id,tenant.project_id,tenant.group_id,act_task_id,taskFact.fact_id,outbox.fact_id,op.device_id,auth.actor_id]
+      )).rows;
+      if (queues.length !== 1) return reply.status(409).send({ ok: false, error: "FOP_SIMULATOR_NATIVE_DELIVERY_REQUIRED" });
+      const published = await loadLatestFactByTypeAndKey(pool, "ao_act_downlink_published_v1", "payload,outbox_fact_id", outbox.fact_id, tenant);
+      if (published?.fact_id !== queues[0].publish_fact_id || published?.source !== "api/v1/ao-act/downlinks/published" ||
+          published.record_json?.payload?.act_task_id !== act_task_id ||
+          published.record_json?.payload?.device_id !== op.device_id ||
+          published.record_json?.payload?.actor_id !== auth.actor_id) {
+        return reply.status(409).send({ ok: false, error: "FOP_SIMULATOR_PUBLISH_PROVENANCE_MISMATCH" });
+      }
+      const existing = await pool.query(
+        `SELECT 1 FROM facts WHERE record_json::jsonb->>'type' IN ('ao_act_receipt_v0','ao_act_receipt_v1')
+          AND record_json::jsonb#>>'{payload,tenant_id}'=$1 AND record_json::jsonb#>>'{payload,project_id}'=$2
+          AND record_json::jsonb#>>'{payload,group_id}'=$3 AND record_json::jsonb#>>'{payload,act_task_id}'=$4 LIMIT 1`,
+        [tenant.tenant_id,tenant.project_id,tenant.group_id,act_task_id]);
+      if (existing.rows.length) return reply.status(409).send({ ok: false, error: "FOP_SIMULATOR_RECEIPT_ALREADY_EXISTS" });
+      simulation = modelPreparedIrrigationSimulationTestOnlyV1({
+        task: taskPayload, task_fact_id: taskFact.fact_id, configuration: preparation.configuration
+      }, Date.now());
+      if (simulation.status !== "SIMULATED_MODEL_RESULT_TEST_ONLY") {
+        return reply.status(422).send({ ok: false, error: simulation.reason });
+      }
+      simulationOutboxFactId = outbox.fact_id;
+    }
+    const simulated = simulation?.status === "SIMULATED_MODEL_RESULT_TEST_ONLY" ? simulation : null;
     const startTs = Date.now();
-    const endTs = startTs + 5_000;
-    const idempotency_key = `irrigation_sim_${randomUUID().replace(/-/g, "")}`;
+    // The modeled interval is virtual, not a claim of elapsed physical time.
+    const endTs = simulated ? startTs : startTs + 5_000;
+    const idempotency_key = simulated ? `irrigation_sim_test_${act_task_id}` : `irrigation_sim_${randomUUID().replace(/-/g, "")}`;
     const logRef = `sim://irrigation/${act_task_id}/${startTs}`;
 
     const delegated = await fetchJson(`${hostBaseUrl(req)}/api/v1/actions/receipt`, String((req.headers as any).authorization ?? ""), {
@@ -2111,24 +2194,25 @@ export function registerDecisionEngineV1Routes(app: FastifyInstance, pool: Pool)
       command_id,
       executor_id: canonicalDecisionReceiptExecutorV1(auth),
       execution_time: { start_ts: startTs, end_ts: endTs },
-      execution_coverage: { kind: "field", ref: String(body.field_id ?? "field_unknown") },
+      execution_coverage: simulated ? { kind: "area", ref: simulated.virtual_coverage.ref } : { kind: "field", ref: String(body.field_id ?? "field_unknown") },
       resource_usage: {
         fuel_l: null,
-        electric_kwh: 0.25,
-        water_l: Number(body.water_l ?? 360),
+        electric_kwh: simulated ? null : 0.25,
+        water_l: simulated ? null : Number(body.water_l ?? 360),
         chemical_ml: null
       },
       logs_refs: [{ kind: "sim_trace", ref: logRef }],
       status: "executed",
       constraint_check: { violated: false, violations: [] },
-      observed_parameters: {
-        duration_min: 5
-      },
+      observed_parameters: simulated ? {} : { duration_min: 5 },
       meta: {
         idempotency_key,
         command_id,
         operation_plan_id,
-        simulator: "irrigation_simulator_v1"
+        simulator: "irrigation_simulator_v1",
+        ...(simulated ? { evidence_class: "TEST_ONLY", source_lane: "SIMULATED_DEV_ONLY", is_simulated: true,
+          formal_eligible: false, physical_execution: false, outbox_fact_id: simulationOutboxFactId,
+          irrigation_simulation_result_v1: simulated } : {})
       }
     });
     if (!delegated.ok || !delegated.json?.ok) {
@@ -2148,10 +2232,10 @@ export function registerDecisionEngineV1Routes(app: FastifyInstance, pool: Pool)
       generated_at: new Date().toISOString(),
       simulator: "irrigation_simulator_v1",
       result: "executed",
-      metrics: {
-        water_l: Number(body.water_l ?? 360),
-        duration_s: 300
-      }
+      metrics: simulated ? { water_l: null, duration_s: null } : { water_l: Number(body.water_l ?? 360), duration_s: 300 },
+      ...(simulated ? { evidence_class: "TEST_ONLY", source_lane: "SIMULATED_DEV_ONLY", is_simulated: true,
+        formal_eligible: false, physical_execution: false, outbox_fact_id: simulationOutboxFactId,
+        irrigation_simulation_result_v1: simulated } : {})
     };
     fs.writeFileSync(evidencePath, JSON.stringify(evidence, null, 2), "utf-8");
     const evidence_sha256 = createHash("sha256").update(JSON.stringify(evidence)).digest("hex");
@@ -2166,6 +2250,9 @@ export function registerDecisionEngineV1Routes(app: FastifyInstance, pool: Pool)
         receipt_fact_id: delegated.json.fact_id,
         evidence_path: `acceptance/simulator_evidence/${evidenceName}`,
         evidence_sha256,
+        ...(simulated ? { evidence_class: "TEST_ONLY", source_lane: "SIMULATED_DEV_ONLY", is_simulated: true,
+          formal_eligible: false, physical_execution: false, outbox_fact_id: simulationOutboxFactId,
+          irrigation_simulation_result_v1: simulated } : {}),
         created_ts: Date.now()
       }
     });
