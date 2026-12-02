@@ -82,6 +82,7 @@ on:
 permissions:
   contents: read
   actions: read
+  pull-requests: read
 jobs:
   route-contract:
     if: github.event_name != 'push'
@@ -381,15 +382,23 @@ jobs:
       - name: Prove frozen authority and B-Line control files unchanged
         env:
           MCFT_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           [[ "$MCFT_BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
-          # Keep the original frozen byte boundary for every file except the
-          # single Product-owned read-only ARS-133 registration. That one file
-          # is checked by a structural, append-only exact-delta verifier below.
-          git diff --exit-code "$MCFT_BASE_SHA" HEAD -- docs/digital_twin/mcft docs/architecture/semantic_convergence ':(exclude)docs/architecture/semantic_convergence/GEOX-BLINE-ACTIVE-RUNTIME-SURFACE-DISPOSITION-V1.json' ':(glob).github/workflows/bline-*.yml' ':(glob)scripts/governance_acceptance/ACCEPTANCE_BLINE_*.cjs' ':(glob)scripts/runtime_acceptance/ACCEPTANCE_BLINE_*'
-          node scripts/governance_acceptance/MCFT_PV02_PRODUCT_READONLY_REGISTRY_V0.cjs "$MCFT_BASE_SHA"
-          echo 'PASS_PV02_FROZEN_AUTHORITY_BYTES_ONLY; independent B-Line review remains required'
+          # Ordinary candidates retain the exact original frozen byte check.
+          # The only alternative is a separately admitted, exact control-only
+          # successor transaction checked by the protected base's policy.
+          if git diff --exit-code "$MCFT_BASE_SHA" HEAD -- docs/digital_twin/mcft docs/architecture/semantic_convergence ':(exclude)docs/architecture/semantic_convergence/GEOX-BLINE-ACTIVE-RUNTIME-SURFACE-DISPOSITION-V1.json' ':(glob).github/workflows/bline-*.yml' ':(glob)scripts/governance_acceptance/ACCEPTANCE_BLINE_*.cjs' ':(glob)scripts/runtime_acceptance/ACCEPTANCE_BLINE_*'; then
+            node scripts/governance_acceptance/MCFT_PV02_PRODUCT_READONLY_REGISTRY_V0.cjs "$MCFT_BASE_SHA"
+            echo 'PASS_PV02_FROZEN_AUTHORITY_BYTES_ONLY; independent B-Line review remains required'
+          else
+            mkdir -p "$RUNNER_TEMP/pv02-trusted-bline-control"
+            for f in MCFT_PV02_REQUIRED_RELEASE_V1.cjs MCFT_PV02_PRODUCT_CI_APPLICABILITY_V1.cjs; do
+              git show "$MCFT_BASE_SHA:scripts/governance_acceptance/$f" > "$RUNNER_TEMP/pv02-trusted-bline-control/$f"
+            done
+            node "$RUNNER_TEMP/pv02-trusted-bline-control/MCFT_PV02_REQUIRED_RELEASE_V1.cjs" --bline-successor-maintenance
+          fi
   main-ci-evidence:
     if: github.event_name != 'push'
     name: PV02 exact subject main CI readback

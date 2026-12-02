@@ -6,6 +6,31 @@ const SHARED=['route-contract','frozen-math','PV02 S2 real PostgreSQL behavior',
 const PHASES={ingress:'i1-native / native-mqtt-to-evidence',math:'i2-math / customer-scalar',runtime:'i2e-runtime / native-mqtt-to-evidence'};
 const PRODUCT=new Set(Object.values(GROUPS).flat().filter(p=>!p.startsWith('.github/')));
 const PROTECTED=new Set(CONTROL_PATHS.filter(p=>!p.startsWith('docs/')));
+// One bounded governance-only successor adoption. Ordinary products and all
+// other B-Line/MCFT authority files retain the original frozen-byte contract.
+// Not a wildcard exemption; an exact native Owner review and actual jobs on
+// the maintenance subject are required by both the trusted lane and byte gate.
+const BLINE_SUCCESSOR_ADOPTION_FILES=Object.freeze(["docs/architecture/semantic_convergence/GEOX-BLINE-PROTECTED-MAIN-SUCCESSOR-BASELINE-V1.json","scripts/governance_acceptance/ACCEPTANCE_BLINE_PROTECTED_MAIN_SUCCESSOR_BASELINE_V1.cjs",".github/workflows/bline-protected-main-successor-baseline-v1.yml",'package.json'].sort());
+const BLINE_SUCCESSOR_PROOF=".github/workflows/bline-protected-main-successor-baseline-v1.yml";
+const BLINE_SUCCESSOR_MANIFEST="docs/architecture/semantic_convergence/GEOX-BLINE-PROTECTED-MAIN-SUCCESSOR-BASELINE-V1.json";
+const BLINE_SUCCESSOR_VERIFIER="scripts/governance_acceptance/ACCEPTANCE_BLINE_PROTECTED_MAIN_SUCCESSOR_BASELINE_V1.cjs";
+const CALLER_ALIAS='ci:governance:bline-production-caller-authority-inventory';
+const LEGACY_CALLER='node scripts/governance_acceptance/ACCEPTANCE_BLINE_PRODUCTION_CALLER_AUTHORITY_INVENTORY_V1.cjs';
+const SUCCESSOR_CALLER='node '+BLINE_SUCCESSOR_VERIFIER+' --current';
+function isBlineSuccessorAdoption(files){
+  const governed=files.some(f=>BLINE_SUCCESSOR_ADOPTION_FILES.slice().filter(p=>p!=='package.json').includes(f.filename)||BLINE_SUCCESSOR_ADOPTION_FILES.slice().filter(p=>p!=='package.json').includes(f.previous_filename));
+  if(!governed)return false;
+  assert.deepEqual(files.map(f=>f.filename).sort(),BLINE_SUCCESSOR_ADOPTION_FILES,'BLINE_SUCCESSOR_CONTROL_EXACT_SCOPE_REQUIRED');
+  assert(files.every(f=>!f.previous_filename&&f.status===(f.filename==='package.json'?'modified':'added')),'BLINE_SUCCESSOR_CONTROL_STATUS_INVALID');
+  return true;
+}
+function validateBlineSuccessorPackage(before,after){
+  assert.equal(before.scripts?.[CALLER_ALIAS],LEGACY_CALLER,'BLINE_SUCCESSOR_LEGACY_ALIAS_DRIFT');
+  assert.equal(after.scripts?.[CALLER_ALIAS],SUCCESSOR_CALLER,'BLINE_SUCCESSOR_ALIAS_REQUIRED');
+  const expected=JSON.parse(JSON.stringify(before));expected.scripts[CALLER_ALIAS]=SUCCESSOR_CALLER;
+  assert.deepEqual(after,expected,'BLINE_SUCCESSOR_UNRELATED_PACKAGE_DELTA');
+}
+
 function isControlPath(path){
   return PROTECTED.has(path)||path.startsWith('.github/workflows/mcft-')||
     path.startsWith('scripts/governance_acceptance/MCFT_PV02_')||
@@ -14,6 +39,9 @@ function isControlPath(path){
 }
 function plan(files){
   assert(Array.isArray(files),'PV02_DIFF_REQUIRED');
+  if(isBlineSuccessorAdoption(files))return {mode:'control-maintenance',required:[...SHARED],
+    requireOwnerAuthorization:true,requireCentralRegression:true,requireReleaseLaneSelftest:true,
+    controlPaths:[...BLINE_SUCCESSOR_ADOPTION_FILES],requireBlineSuccessorProof:true};
   const paths=files.flatMap(f=>[f.filename,...(f.previous_filename?[f.previous_filename]:[])]);
   const controlChanges=files.filter(f=>isControlPath(f.filename)||(f.previous_filename&&isControlPath(f.previous_filename)));
   if(controlChanges.length){
@@ -185,8 +213,9 @@ async function enforcePv02({get,pr,event,checkedOutBase,wait,maxPolls=180}){
   // Do not accept a candidate-generated main-CI receipt. Read the actual main CI independently.
   const main=await exactSuccessfulJobs({get,subject,path:MAIN_CI,required:['build-test','acceptance'],wait,maxPolls});
   const releaseLane=obligation.requireReleaseLaneSelftest?await exactSuccessfulJobs({get,subject,path:RELEASE_LANE,required:[RELEASE_SELFTEST],wait,maxPolls}):null;
+  const blineSuccessor=obligation.requireBlineSuccessorProof?await exactSuccessfulJobs({get,subject,path:BLINE_SUCCESSOR_PROOF,required:['baseline-evidence','current-main-w2-commercial-regression','b1-w3-commercial-regression'],wait,maxPolls}):null;
   // Every applicable workflow must still be the latest exact run/attempt at gate decision time.
-  for(const receipt of [central,main,...(releaseLane?[releaseLane]:[])].filter(Boolean)){
+  for(const receipt of [central,main,releaseLane,blineSuccessor].filter(Boolean)){
     const latest=await currentExactRun(get,subject,receipt.workflow_path);
     assert(latest&&latest.run.id===receipt.run_id&&latest.run.run_attempt===receipt.run_attempt&&latest.run.status==='completed'&&latest.run.conclusion==='success','PV02_FINAL_RUN_MOVED');
   }
@@ -196,15 +225,15 @@ async function enforcePv02({get,pr,event,checkedOutBase,wait,maxPolls=180}){
   if(ownerAuthorization){
     assert.deepEqual(await readOwnerAuthorization(get,current,obligation.mode),ownerAuthorization,'PV02_OWNER_AUTHORIZATION_MOVED');
   }
-  return {disposition:obligation.mode==='control-maintenance'?'PV02_CONTROL_MAINTENANCE_PASS':'PV02_REQUIRED_REGRESSIONS_PASS',central,main,release_lane:releaseLane,owner_release_authorization:ownerAuthorization,required_jobs:obligation.required,head_sha:subject.headSha,base_sha:subject.baseSha};
+  return {disposition:obligation.mode==='control-maintenance'?'PV02_CONTROL_MAINTENANCE_PASS':'PV02_REQUIRED_REGRESSIONS_PASS',central,main,release_lane:releaseLane,bline_successor:blineSuccessor,owner_release_authorization:ownerAuthorization,required_jobs:obligation.required,head_sha:subject.headSha,base_sha:subject.baseSha};
 }
 
-module.exports={plan,requireJobs,readFiles,enforcePv02,subjectFromPR,runIdentity,currentExactRun,exactSuccessfulJobs,readOwnerAuthorization,ownerAuthorizationBody,CENTRAL,MAIN_CI,RELEASE_LANE,SHARED,PHASES};
+module.exports={isBlineSuccessorAdoption,validateBlineSuccessorPackage,BLINE_SUCCESSOR_ADOPTION_FILES,plan,requireJobs,readFiles,enforcePv02,subjectFromPR,runIdentity,currentExactRun,exactSuccessfulJobs,readOwnerAuthorization,ownerAuthorizationBody,CENTRAL,MAIN_CI,RELEASE_LANE,SHARED,PHASES};
 
 if(require.main===module){
   const fs=require('node:fs'),{setTimeout:wait}=require('node:timers/promises');
   (async()=>{
-    assert.equal(process.argv[2],'--main-ci','PV02_UNKNOWN_MODE');
+    assert(['--main-ci','--bline-successor-maintenance'].includes(process.argv[2]),'PV02_UNKNOWN_MODE');
     assert.equal(process.env.GITHUB_EVENT_NAME,'pull_request','PV02_MERGE_GROUP_NOT_SUPPORTED_BY_MAIN_CI');
     const event=JSON.parse(fs.readFileSync(process.env.GITHUB_EVENT_PATH,'utf8'));
     const subject=subjectFromPR(event.pull_request,process.env.GITHUB_REPOSITORY,event.repository.id);
@@ -215,6 +244,44 @@ if(require.main===module){
       if(!r.ok)throw Error('PV02_GITHUB_API_HTTP_'+r.status+':'+p);
       return r.json();
     };
+    if(process.argv[2]==='--bline-successor-maintenance'){
+      const cp=require('node:child_process');
+      const git=(...a)=>cp.execFileSync('git',a,{encoding:'utf8',maxBuffer:32*1024*1024}).trim();
+      const read=(ref,path)=>JSON.parse(git('show',ref+':'+path));
+      assert.equal(git('rev-parse','HEAD'),subject.headSha,'BLINE_SUCCESSOR_CHECKOUT_HEAD');
+      const pr=await get('/pulls/'+subject.prNumber);
+      assert.deepEqual(subjectFromPR(pr,subject.repository,subject.repositoryId),subject);
+      assert.equal((await get('/git/ref/heads/main')).object.sha,subject.baseSha);
+      assert(isBlineSuccessorAdoption(await readFiles(get,pr)),'BLINE_SUCCESSOR_CONTROL_EXACT_SCOPE_REQUIRED');
+      assert.deepEqual(git('diff','--no-renames','--name-only',subject.baseSha,subject.headSha).split('\n').filter(Boolean).sort(),BLINE_SUCCESSOR_ADOPTION_FILES,'BLINE_SUCCESSOR_GIT_SCOPE_DRIFT');
+      validateBlineSuccessorPackage(read(subject.baseSha,'package.json'),read(subject.headSha,'package.json'));
+      const m=read(subject.headSha,BLINE_SUCCESSOR_MANIFEST);
+      assert.equal(m.schema,'geox_bline_exact_main_successor_baseline_candidate_v1');
+      assert.equal(m.status,'ADOPTION_CANDIDATE','BLINE_SUCCESSOR_PROPOSAL_IS_NOT_ADOPTION');
+      assert.equal(m.scope,'ENGINEERING_TEST_ONLY_NO_PRODUCTION_AUTHORITY');
+      assert.equal(m.repository,subject.repository);
+      assert.equal(m.adoption_base?.commit,subject.baseSha);
+      assert.equal(m.adoption_base?.tree,git('rev-parse',subject.baseSha+'^{tree}'));
+      assert.equal(m.baseline.commit,'1a995655b8c7fd41b0100655bdfb9167cbc52727');
+      assert.equal(m.baseline.tree,git('rev-parse',m.baseline.commit+'^{tree}'));
+      // Pin the original evidence boundary; only an explicitly reviewed
+      // governance-only base advancement may carry this proposal forward.
+      const roots=['apps/server/src','apps/server/db/migrations','apps/server/scripts/write_dist_entries.cjs','apps/executor/src','apps/telemetry-ingest/src','apps/web/src/api','scripts/loadfact.ts','docker/runtime.Dockerfile','docker-compose.commercial_v1.yml','config/auth/security_acceptance_tokens.json','docker/postgres/init'];
+      assert.deepEqual(m.roots,roots);
+      assert.equal(git('diff','--name-only',m.baseline.commit,subject.baseSha,'--',...roots),'','BLINE_SUCCESSOR_BASE_PRODUCTION_DRIFT');
+      for(const [p,b] of [['docs/architecture/semantic_convergence/GEOX-BLINE-PRODUCTION-CALLER-AUTHORITY-INVENTORY-V1.json','29794eab2c7ff4732a84dc410dd0b55fb4afff15'],['scripts/governance_acceptance/ACCEPTANCE_BLINE_PRODUCTION_CALLER_AUTHORITY_INVENTORY_V1.cjs','bc429aa295abeba7f2c8a8b0b10c7815cf8fa88a']]){
+        assert.equal(git('rev-parse',subject.baseSha+':'+p),b);
+        assert.equal(git('rev-parse',subject.headSha+':'+p),b);
+      }
+      const owner=await readOwnerAuthorization(get,pr,'control-maintenance');
+      const proof=await exactSuccessfulJobs({get,subject,path:BLINE_SUCCESSOR_PROOF,required:['baseline-evidence','current-main-w2-commercial-regression','b1-w3-commercial-regression'],wait,maxPolls:175});
+      const live=await get('/pulls/'+subject.prNumber);
+      assert.deepEqual(subjectFromPR(live,subject.repository,subject.repositoryId),subject);
+      assert.equal((await get('/git/ref/heads/main')).object.sha,subject.baseSha);
+      assert.deepEqual(await readOwnerAuthorization(get,live,'control-maintenance'),owner);
+      console.log(JSON.stringify({status:'PASS_BLINE_SUCCESSOR_CONTROL_MAINTENANCE_EXACT_SUBJECT',subject,owner,proof,production_authorized:false}));
+      return;
+    }
     const receipt=await exactSuccessfulJobs({get,subject,path:MAIN_CI,required:['build-test','acceptance'],wait,maxPolls:175});
     console.log(JSON.stringify({status:'PASS_EXACT_MAIN_CI_JOBS',...receipt}));
   })().catch(e=>{console.error(e);process.exitCode=1});
