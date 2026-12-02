@@ -25,6 +25,8 @@ const broker='mqtt://127.0.0.1:18884';
 const pool=new Pool({connectionString:db,max:8});
 pool.on('error',()=>undefined);
 const app=Fastify({logger:false});
+let restartApp: ReturnType<typeof Fastify> | null = null;
+let restartPool: Pool | null = null;
 const scope={tenant_id:'b3a-test',project_id:'test',group_id:'test'};
 const tok=(actor_id:string,tenant_id=scope.tenant_id)=>({...scope,tenant_id,actor_id,token_id:actor_id,token:randomBytes(32).toString('hex'),role:'executor',scopes:['action.task.dispatch','ao_act.receipt.write','ao_act.index.read'],revoked:false});
 const a=tok('b3a-worker-a'),b=tok('b3a-worker-b'),foreign=tok('b3a-foreign','other');
@@ -62,7 +64,7 @@ try {
  const claim=async(id:string,who=a,fenced=true)=>{const r=await call('dispatches/claim',{act_task_id:id,executor_id:who.actor_id,limit:1,lease_seconds:5,...(fenced?{dispatch_protocol:'FENCED_DISPATCH_V1'}:{})},who);assert.equal(r.status,200,JSON.stringify(r));return r.body.items as any[]};
  const start=async(item:any,who=a,overrides:any={})=>call('dispatches/state',{act_task_id:item.act_task_id,command_id:item.command_id,outbox_fact_id:item.outbox_fact_id,lease_token:item.lease_token,state:'DISPATCHED',dispatch_protocol:'FENCED_DISPATCH_V1',...overrides},who);
  const row=async(id:string)=>(await pool.query('SELECT * FROM dispatch_queue_v1 WHERE act_task_id=$1',[id])).rows[0];
- const receiptCall=async(body:any)=>{const response=await fetch(base+'/api/v1/actions/receipt',{method:'POST',headers:{authorization:'Bearer '+a.token,'content-type':'application/json'},body:JSON.stringify({...scope,...body})});return {status:response.status,body:await response.json() as any}};
+ const receiptCall=async(body:any,baseUrl=base)=>{const response=await fetch(baseUrl+'/api/v1/actions/receipt',{method:'POST',headers:{authorization:'Bearer '+a.token,'content-type':'application/json'},body:JSON.stringify({...scope,...body})});return {status:response.status,body:await response.json() as any}};
  await claim('initialize-schema');
  const seed=async(label:string)=>{
    const id=label+'-'+randomUUID(),taskFact=randomUUID(),outbox=randomUUID();
@@ -90,9 +92,9 @@ try {
  assert.deepEqual(starts.map(x=>x.status).sort(),[200,409]);
  assert.equal((await row(held)).dispatch_started,true);pass('ONE_SHOT_START_CAS');
  assert.equal((await row(legacy)).dispatch_started,null);assert.ok(l);
- const args=(id:string)=>['--baseUrl',base,'--token',a.token,'--executor_id',a.actor_id,'--tenant_id',scope.tenant_id,'--project_id',scope.project_id,'--group_id',scope.group_id,'--act_task_id',id,'--limit','1'];
+ const args=(id:string,baseUrl=base)=>['--baseUrl',baseUrl,'--token',a.token,'--executor_id',a.actor_id,'--tenant_id',scope.tenant_id,'--project_id',scope.project_id,'--group_id',scope.group_id,'--act_task_id',id,'--limit','1'];
  const env={...process.env,DATABASE_URL:db,GEOX_MQTT_URL:broker,GEOX_EXECUTOR_TOKEN:a.token,GEOX_DISPATCH_LEASE_SECONDS:'5'};
- const run=async(id:string)=>promisify(execFile)(process.execPath,['apps/executor/dist/run_mqtt_downlink_once.js',...args(id),'--mqttUrl',broker,'--skipReceipt','true','--leaseSeconds','5'],{env,timeout:20000});
+ const run=async(id:string,baseUrl=base)=>promisify(execFile)(process.execPath,['apps/executor/dist/run_mqtt_downlink_once.js',...args(id,baseUrl),'--mqttUrl',broker,'--skipReceipt','true','--leaseSeconds','5'],{env,timeout:20000});
  faultTask=crash;let failed=false;
  try{await run(crash)}catch(e:any){assert.equal(e.code,1);assert.match(e.stderr,/503/);failed=true}
  assert.ok(failed&&faultReached);await sleep(250);
@@ -153,19 +155,28 @@ try {
  const pgContainerId=String(process.env.B3A_POSTGRES_CONTAINER_ID??'');
  assert.match(pgContainerId,/^[0-9a-f]{12,64}$/,'POSTGRES_CONTAINER_ID_REQUIRED');
  await promisify(execFile)('docker',['restart',pgContainerId],{timeout:30000});
- let databaseReady=false;
- for(let i=0;i<40;i++){try{await pool.query('SELECT 1');databaseReady=true;break;}catch{await sleep(500);}}
- assert.equal(databaseReady,true,'POSTGRES_RESTART_DID_NOT_RECOVER');
- const afterRestart=await row(crash);
+ // Recreate the service-side pool and HTTP runtime after the actual database restart.
+ // This verifies durable state across both DB and application connection lifecycle.
+ restartPool=new Pool({connectionString:db,max:8});restartPool.on('error',()=>undefined);
+ let databaseReady=false,lastDatabaseError='';
+ for(let i=0;i<40;i++){try{await restartPool.query('SELECT 1');databaseReady=true;break;}catch(error:any){lastDatabaseError=String(error?.message??error);await sleep(500);}}
+ assert.equal(databaseReady,true,'POSTGRES_RESTART_DID_NOT_RECOVER:'+lastDatabaseError);
+ restartApp=Fastify({logger:false});
+ registerControlPlaneV1Routes(restartApp,restartPool);
+ registerAoActV1Routes(restartApp,restartPool);
+ const restartBase=await restartApp.listen({host:'127.0.0.1',port:0});
+ const restartCall=async(path:string,body:any,who=a)=>{const response=await fetch(restartBase+'/api/v1/ao-act/'+path,{method:'POST',headers:{authorization:'Bearer '+who.token,'content-type':'application/json'},body:JSON.stringify({...scope,...body})});return {status:response.status,body:await response.json() as any}};
+ const restartClaim=async(id:string,who=b)=>{const response=await restartCall('dispatches/claim',{act_task_id:id,executor_id:who.actor_id,limit:1,lease_seconds:5,dispatch_protocol:'FENCED_DISPATCH_V1'},who);assert.equal(response.status,200,JSON.stringify(response));return response.body.items as any[]};
+ const afterRestart=(await restartPool.query('SELECT * FROM dispatch_queue_v1 WHERE act_task_id=$1',[crash])).rows[0];
  assert.equal(afterRestart.dispatch_started,true);assert.equal(afterRestart.state,'DISPATCHED');assert.equal(afterRestart.attempt_count,1);
- assert.equal((await claim(crash,b)).length,0);
- await run(crash);await sleep(250);
+ assert.equal((await restartClaim(crash,b)).length,0);
+ await run(crash,restartBase);await sleep(250);
  assert.equal(received.filter(x=>x===crash).length,1);
- const duplicateAfterRestart=await receiptCall(receiptBody);
+ const duplicateAfterRestart=await receiptCall(receiptBody,restartBase);
  assert.equal(duplicateAfterRestart.status,409);assert.equal(duplicateAfterRestart.body.error,'DUPLICATE_RECEIPT');
- const conflictAfterRestart=await receiptCall({...receiptBody,resource_usage:{...receiptBody.resource_usage,water_l:101},meta:{...receiptBody.meta,idempotency_key:'receipt-conflict-after-restart'}});
+ const conflictAfterRestart=await receiptCall({...receiptBody,resource_usage:{...receiptBody.resource_usage,water_l:101},meta:{...receiptBody.meta,idempotency_key:'receipt-conflict-after-restart'}},restartBase);
  assert.equal(conflictAfterRestart.status,409);assert.equal(conflictAfterRestart.body.error,'CONFLICTING_RECEIPT');
- assert.equal((await pool.query("SELECT count(*)::int n FROM facts WHERE record_json->>'type'='ao_act_receipt_v0' AND record_json#>>'{payload,act_task_id}'=$1",[receiptTask])).rows[0].n,1);
+ assert.equal((await restartPool.query("SELECT count(*)::int n FROM facts WHERE record_json->>'type'='ao_act_receipt_v0' AND record_json#>>'{payload,act_task_id}'=$1",[receiptTask])).rows[0].n,1);
  pass('R14_POSTGRES_RESTART_PRESERVES_DISPATCH_FENCE_AND_RECEIPT_GUARD');
  console.log(JSON.stringify({status:'PASS_B3A_NATIVE_FENCE_RECEIPT_RESTART_TEST_ONLY',checks,physical_execution:false,device_action_count:null,device_idempotency:'UNVERIFIED',explicit_recovery:'PARKED',late_receipt:'PARKED',conflicting_receipt:'REJECTED_AND_AUDITED'}));
-}finally{subscriber.end(true);await app.close();await pool.end()}
+}finally{subscriber.end(true);if(restartApp)await restartApp.close();if(restartPool)await restartPool.end();await app.close();await pool.end()}
