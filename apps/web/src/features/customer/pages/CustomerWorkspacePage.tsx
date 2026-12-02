@@ -243,7 +243,7 @@ export default function CustomerWorkspacePage(): React.ReactElement {
           status={<ProductStatusBadge status={badgeStatus(overview.recent_operations.status)} label={collectionStatusLabel(overview.recent_operations.status, locale)} />}
         >
           {overview.recent_operations.status !== "AVAILABLE" ? (
-            <ProductStateBlock kind="unavailable" surface="customer" title={t(COPY.operationsUnavailable, locale)} description={t(COPY.unavailableNotEmpty, locale)} />
+            <ProductStateBlock kind={overview.recent_operations.status === "LIMITED" ? "degraded" : "unavailable"} surface="customer" title={t(COPY.operationsUnavailable, locale)} description={t(COPY.unavailableNotEmpty, locale)} />
           ) : overview.recent_operations.items.length === 0 ? (
             <ProductEmptyState surface="customer" title={t(COPY.operationEmpty, locale)} description={t(COPY.unavailableNotEmpty, locale)} />
           ) : (
@@ -267,7 +267,7 @@ export default function CustomerWorkspacePage(): React.ReactElement {
           status={<ProductStatusBadge status={badgeStatus(overview.latest_reports.status)} label={collectionStatusLabel(overview.latest_reports.status, locale)} />}
         >
           {overview.latest_reports.status !== "AVAILABLE" ? (
-            <ProductStateBlock kind="unavailable" surface="customer" title={t(COPY.reportsUnavailable, locale)} description={t(COPY.unavailableNotEmpty, locale)} />
+            <ProductStateBlock kind={overview.latest_reports.status === "LIMITED" ? "degraded" : "unavailable"} surface="customer" title={t(COPY.reportsUnavailable, locale)} description={t(COPY.unavailableNotEmpty, locale)} />
           ) : overview.latest_reports.items.length === 0 ? (
             <ProductEmptyState surface="customer" title={t(COPY.reportEmpty, locale)} description={t(COPY.unavailableNotEmpty, locale)} />
           ) : (
