@@ -1,0 +1,352 @@
+name: bline-protected-main-successor-baseline-v1
+on:
+  pull_request:
+    paths:
+      - 'docs/architecture/semantic_convergence/GEOX-BLINE-PROTECTED-MAIN-SUCCESSOR-BASELINE-V1.json'
+      - 'scripts/governance_acceptance/ACCEPTANCE_BLINE_PROTECTED_MAIN_SUCCESSOR_BASELINE_V1.cjs'
+      - '.github/workflows/bline-protected-main-successor-baseline-v1.yml'
+      - 'package.json'
+permissions:
+  contents: read
+  actions: read
+  pull-requests: read
+jobs:
+  baseline-evidence:
+    if: github.head_ref == 'maintenance/bline-exact-main-successor-20261202' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: true
+      - uses: pnpm/action-setup@v4
+        with: { version: 9.15.4 }
+      - uses: actions/setup-node@v4
+        with: { node-version: 20, cache: pnpm }
+      - run: pnpm install --no-frozen-lockfile
+      - name: Fetch exact frozen B1 ref
+        run: |
+          set -euo pipefail
+          # Use checkout's ordinary read-only Git authentication, then remove it.
+          trap 'git config --local --unset-all http.https://github.com/.extraheader || true' EXIT
+          git fetch origin refs/heads/product/fop01b-native-irrigation-b1
+          test "$(git rev-parse FETCH_HEAD)" = '480f524086ab8545e163183a85291468249b3021'
+        env:
+          GIT_TERMINAL_PROMPT: '0'
+      - name: Self-test successor baseline validator
+        run: node scripts/governance_acceptance/ACCEPTANCE_BLINE_PROTECTED_MAIN_SUCCESSOR_BASELINE_V1.cjs --selftest
+      - name: Verify exact successor adoption candidate and historical replays
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/governance_acceptance/ACCEPTANCE_BLINE_PROTECTED_MAIN_SUCCESSOR_BASELINE_V1.cjs --enforce
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bline-exact-main-successor-proposal-evidence
+          path: acceptance-output/BLINE_PROTECTED_MAIN_SUCCESSOR_BASELINE_ADOPTION_V1.json
+          if-no-files-found: error
+  current-main-w2-commercial-regression:
+    runs-on: ubuntu-latest
+    needs: baseline-evidence
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: 'f10e007ecc84783202b1602400b0b06ac4c4491e', fetch-depth: 0, persist-credentials: false }
+      - name: Exact original proof subject
+        run: test "$(git rev-parse HEAD)" = 'f10e007ecc84783202b1602400b0b06ac4c4491e'
+      - uses: pnpm/action-setup@v4
+        with: { version: 9.15.4 }
+      - uses: actions/setup-node@v4
+        with: { node-version: 20, cache: pnpm }
+      - run: pnpm install --no-frozen-lockfile
+      - name: Prepare W2 Commercial credential and compose environment
+        run: |
+          set -euo pipefail
+          TOKENS_JSON="$(node - <<'NODE'
+          const f={version:"ao_act_tokens_v0",tokens:[
+            {token:"w2_admin",token_id:"tok_w2_admin",actor_id:"w2_admin",tenant_id:"tenantA",project_id:"projectA",group_id:"groupA",role:"admin",scopes:["ao_act.index.read","fields.read","skill.read","telemetry.read","recommendation.write","recommendation.read"],revoked:false},
+            {token:"w2_recommendation_reader",token_id:"tok_w2_reader",actor_id:"w2_reader",tenant_id:"tenantA",project_id:"projectA",group_id:"groupA",role:"client",scopes:["recommendation.read"],revoked:false},
+            {token:"w2_recommendation_writer",token_id:"tok_w2_writer",actor_id:"w2_writer",tenant_id:"tenantA",project_id:"projectA",group_id:"groupA",role:"agronomist",scopes:["recommendation.write"],revoked:false}
+          ]};
+          // Keep the existing tested caller identities unchanged. Supply only the
+          // separate service principals required by the current server bootstrap.
+          const accepted=require("./config/auth/security_acceptance_tokens.json");
+          for(const id of ["tok_internal_task_issuer_v1","tok_executor"]){
+            const rows=accepted.tokens.filter(t=>t.token_id===id&&!t.revoked);
+            if(rows.length!==1)throw Error("EXACT_SERVICE_PRINCIPAL_REQUIRED:"+id);
+            f.tokens.push({...rows[0],token:"w2_fixture_"+id});
+          }
+          process.stdout.write(JSON.stringify(f));
+          NODE
+          )"
+          cat > .env.w2 <<EOF
+          GEOX_RUNTIME_ENV=pilot
+          GEOX_TOKENS_JSON='$TOKENS_JSON'
+          POSTGRES_USER=landos
+          POSTGRES_PASSWORD=w2-postgres-strong-2026
+          POSTGRES_DB=landos
+          GEOX_MCFT_MIGRATOR_PASSWORD=w2-mcft-migrator-strong-2026
+          GEOX_RUNTIME_DATABASE_PASSWORD=w2-runtime-database-strong-2026
+          GEOX_DEPLOYMENT_SUBJECT_COMMIT=$(git rev-parse HEAD)
+          GEOX_AO_ACT_TOKEN=w2_admin
+          GEOX_EXECUTOR_TOKEN=w2_fixture_tok_executor
+          GEOX_INTERNAL_TASK_ISSUER_TOKEN=w2_fixture_tok_internal_task_issuer_v1
+          GEOX_INTERNAL_TASK_ISSUER_TOKEN_ID=tok_internal_task_issuer_v1
+          GEOX_EVIDENCE_S3_BUCKET=evidence-exports-v1
+          MINIO_ROOT_USER=geoxminio
+          MINIO_ROOT_PASSWORD=w2-minio-strong-2026
+          MQTT_USERNAME=geoxmqtt
+          MQTT_PASSWORD=w2-mqtt-strong-2026
+          CORS_ORIGINS=https://w2.geox.invalid
+          APP_SECRET=w2-app-secret-strong-2026
+          PUBLIC_BASE_URL=https://w2.geox.invalid
+          GEOX_EXECUTION_DEFAULT_DISABLED=1
+          GEOX_EXECUTION_ENABLE_EXPLICITLY=0
+          GEOX_EXECUTION_ENABLE_REASON=w2-read-write-boundary-proof
+          GEOX_DEVTOOLS_ENABLED=0
+          EOF
+          printf '%s' "w2_admin" > /tmp/w2_admin
+          printf '%s' "w2_recommendation_reader" > /tmp/w2_reader
+          printf '%s' "w2_recommendation_writer" > /tmp/w2_writer
+      - name: Materialize qualification object-store images from immutable mirrors
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          SERVER_DIGEST="sha256:14cea493d9a34af32f524e538b8346cf79f3321eff8e708c1e2960462bd8936e"
+          MC_DIGEST="sha256:a7fe349ef4bd8521fb8497f55c6042871b2ae640607cf99d9bede5e9bdf11727"
+
+          SERVER_MIRROR="ghcr.io/datalens-tech/minio:25.09@${SERVER_DIGEST}"
+          MC_MIRROR="docker.io/apecloud/mc:RELEASE.2025-08-13T08-35-41Z@${MC_DIGEST}"
+
+          LOCAL_SERVER="geox/mcft-cap09-qualification-minio:server-14cea493d9a3"
+          LOCAL_MC="geox/mcft-cap09-qualification-minio:mc-a7fe349ef4bd"
+
+          server_remote="$(
+            docker buildx imagetools inspect "$SERVER_MIRROR" |
+              awk '$1 == "Digest:" && !seen { digest=$2; seen=1 } END { if (!seen) exit 2; print digest }'
+          )"
+
+          mc_remote="$(
+            docker buildx imagetools inspect "$MC_MIRROR" |
+              awk '$1 == "Digest:" && !seen { digest=$2; seen=1 } END { if (!seen) exit 2; print digest }'
+          )"
+
+          test "$server_remote" = "$SERVER_DIGEST"
+          test "$mc_remote" = "$MC_DIGEST"
+
+          echo "SERVER_MIRROR_INDEX_DIGEST=$server_remote"
+          echo "MC_MIRROR_INDEX_DIGEST=$mc_remote"
+
+          docker pull "$SERVER_MIRROR"
+          docker pull "$MC_MIRROR"
+
+          docker tag "$SERVER_MIRROR" "$LOCAL_SERVER"
+          docker tag "$MC_MIRROR" "$LOCAL_MC"
+
+          docker image inspect "$LOCAL_SERVER" >/dev/null
+          docker image inspect "$LOCAL_MC" >/dev/null
+
+          cat > "$RUNNER_TEMP/mcft-qualification-minio.yml" <<YAML
+          services:
+            minio:
+              image: $LOCAL_SERVER
+              pull_policy: never
+            minio-init:
+              image: $LOCAL_MC
+              pull_policy: never
+          YAML
+
+          {
+            echo "GEOX_CI_MINIO_IMAGE=$LOCAL_SERVER"
+            echo "GEOX_CI_MC_IMAGE=$LOCAL_MC"
+          } >> "$GITHUB_ENV"
+      - name: Start Commercial server
+        timeout-minutes: 8
+        run: |
+          set -euo pipefail
+          timeout 180 docker compose --env-file .env.w2 -f docker-compose.commercial_v1.yml -f "$RUNNER_TEMP/mcft-qualification-minio.yml" up -d minio minio-init
+          timeout 300 docker compose --env-file .env.w2 -f docker-compose.commercial_v1.yml -f "$RUNNER_TEMP/mcft-qualification-minio.yml" up -d postgres mqtt server
+      - name: Wait for Commercial server
+        run: |
+          set -euo pipefail
+          if ! timeout 180 bash -lc 'until curl -fsS http://127.0.0.1:3001/api/health >/dev/null; do sleep 2; done'; then
+            docker compose --env-file .env.w2 -f docker-compose.commercial_v1.yml -f "$RUNNER_TEMP/mcft-qualification-minio.yml" ps -a
+            docker compose --env-file .env.w2 -f docker-compose.commercial_v1.yml -f "$RUNNER_TEMP/mcft-qualification-minio.yml" logs --tail=100 server database-platform-bootstrap mcft-cap07-migration
+            exit 1
+          fi
+      - name: Prepare predecessor product read-state outside W2 measured GET window
+        run: |
+          set -euo pipefail
+          set -a; source .env.w2; set +a
+          export DATABASE_URL="postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@127.0.0.1:5433/${POSTGRES_DB}"
+          node scripts/demo_seed/SEED_CONTROLLED_PILOT_FULL_REVIEW_V1.cjs --apply --tenant tenantA
+      - name: W2 bounded Commercial no-mutation proof
+        run: |
+          set -euo pipefail
+          set -a; source .env.w2; set +a
+          export BASE_URL=http://127.0.0.1:3001
+          export DATABASE_URL="postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@127.0.0.1:5433/${POSTGRES_DB}"
+          export GEOX_W2_ADMIN_TOKEN="$(cat /tmp/w2_admin)"
+          export GEOX_W2_RECOMMENDATION_READER_TOKEN="$(cat /tmp/w2_reader)"
+          export GEOX_W2_RECOMMENDATION_WRITER_TOKEN="$(cat /tmp/w2_writer)"
+          pnpm exec tsx scripts/runtime_acceptance/ACCEPTANCE_BLINE_W2_COMMERCIAL_READ_ONLY_V1.ts
+      - name: Runtime hygiene
+        if: always()
+        run: |
+          LOG=/tmp/bline-w2-runtime.log
+          docker compose --env-file .env.w2 -f docker-compose.commercial_v1.yml -f "$RUNNER_TEMP/mcft-qualification-minio.yml" logs server > "$LOG" 2>&1 || true
+          ! grep -E 'FST_ERR_REP_ALREADY_SENT|ERR_HTTP_HEADERS_SENT|Reply was already sent|reply already sent' "$LOG"
+      - name: Stop Commercial runtime
+        if: always()
+        run: docker compose --env-file .env.w2 -f docker-compose.commercial_v1.yml -f "$RUNNER_TEMP/mcft-qualification-minio.yml" down -v --remove-orphans || true
+  b1-w3-commercial-regression:
+    runs-on: ubuntu-latest
+    needs: baseline-evidence
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: '480f524086ab8545e163183a85291468249b3021', fetch-depth: 0, persist-credentials: false }
+      - name: Exact original proof subject
+        run: test "$(git rev-parse HEAD)" = '480f524086ab8545e163183a85291468249b3021'
+      - uses: pnpm/action-setup@v4
+        with: { version: 9.15.4 }
+      - uses: actions/setup-node@v4
+        with: { node-version: 20, cache: pnpm }
+      - run: pnpm install --no-frozen-lockfile
+      - name: Prepare W3 Commercial credential and compose environment
+        run: |
+          set -euo pipefail
+          TOKENS_JSON="$(node - <<'NODE'
+          const f={version:"ao_act_tokens_v0",tokens:[
+            {token:"w3_task_only",token_id:"tok_task",actor_id:"task",tenant_id:"tenantA",project_id:"projectA",group_id:"groupA",role:"admin",scopes:["ao_act.task.write"],revoked:false},
+            {token:"w3_rec_writer",token_id:"tok_rec_writer",actor_id:"rec_writer",tenant_id:"tenantA",project_id:"projectA",group_id:"groupA",role:"agronomist",scopes:["recommendation.write"],revoked:false},
+            {token:"w3_rec_request",token_id:"tok_rec_request",actor_id:"operator",tenant_id:"tenantA",project_id:"projectA",group_id:"groupA",role:"operator",scopes:["recommendation.approval_request"],revoked:false},
+            {token:"w3_approval_request",token_id:"tok_approval_request",actor_id:"requester",tenant_id:"tenantA",project_id:"projectA",group_id:"groupA",role:"admin",scopes:["approval.request"],revoked:false},
+            {token:"w3_prescription_submit",token_id:"tok_prescription_submit",actor_id:"prescriber",tenant_id:"tenantA",project_id:"projectA",group_id:"groupA",role:"admin",scopes:["prescription.submit_approval"],revoked:false},
+            {token:"w3_approval_decide",token_id:"tok_approval_decide",actor_id:"approver",tenant_id:"tenantA",project_id:"projectA",group_id:"groupA",role:"admin",scopes:["approval.decide"],revoked:false}
+          ]};
+          // Keep the existing tested caller identities unchanged. Supply only the
+          // separate service principals required by the current server bootstrap.
+          const accepted=require("./config/auth/security_acceptance_tokens.json");
+          for(const id of ["tok_internal_task_issuer_v1","tok_executor"]){
+            const rows=accepted.tokens.filter(t=>t.token_id===id&&!t.revoked);
+            if(rows.length!==1)throw Error("EXACT_SERVICE_PRINCIPAL_REQUIRED:"+id);
+            f.tokens.push({...rows[0],token:"w3_fixture_"+id});
+          }
+          process.stdout.write(JSON.stringify(f));
+          NODE
+          )"
+          cat > .env.w3 <<EOF
+          GEOX_RUNTIME_ENV=pilot
+          GEOX_TOKENS_JSON='$TOKENS_JSON'
+          POSTGRES_USER=landos
+          POSTGRES_PASSWORD=w3-postgres-strong-2026
+          POSTGRES_DB=landos
+          GEOX_MCFT_MIGRATOR_PASSWORD=w3-mcft-migrator-strong-2026
+          GEOX_RUNTIME_DATABASE_PASSWORD=w3-runtime-database-strong-2026
+          GEOX_DEPLOYMENT_SUBJECT_COMMIT=$(git rev-parse HEAD)
+          GEOX_AO_ACT_TOKEN=w3_approval_request
+          GEOX_EXECUTOR_TOKEN=w3_fixture_tok_executor
+          GEOX_INTERNAL_TASK_ISSUER_TOKEN=w3_fixture_tok_internal_task_issuer_v1
+          GEOX_INTERNAL_TASK_ISSUER_TOKEN_ID=tok_internal_task_issuer_v1
+          GEOX_EVIDENCE_S3_BUCKET=evidence-exports-v1
+          MINIO_ROOT_USER=geoxminio
+          MINIO_ROOT_PASSWORD=w3-minio-strong-2026
+          MQTT_USERNAME=geoxmqtt
+          MQTT_PASSWORD=w3-mqtt-strong-2026
+          CORS_ORIGINS=https://w3.geox.invalid
+          APP_SECRET=w3-app-secret-strong-2026
+          PUBLIC_BASE_URL=https://w3.geox.invalid
+          GEOX_EXECUTION_DEFAULT_DISABLED=1
+          GEOX_EXECUTION_ENABLE_EXPLICITLY=0
+          GEOX_EXECUTION_ENABLE_REASON=w3-decision-approval-authority-proof
+          GEOX_DEVTOOLS_ENABLED=0
+          EOF
+      - name: Materialize qualification object-store images from immutable mirrors
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          SERVER_DIGEST="sha256:14cea493d9a34af32f524e538b8346cf79f3321eff8e708c1e2960462bd8936e"
+          MC_DIGEST="sha256:a7fe349ef4bd8521fb8497f55c6042871b2ae640607cf99d9bede5e9bdf11727"
+
+          SERVER_MIRROR="ghcr.io/datalens-tech/minio:25.09@${SERVER_DIGEST}"
+          MC_MIRROR="docker.io/apecloud/mc:RELEASE.2025-08-13T08-35-41Z@${MC_DIGEST}"
+
+          LOCAL_SERVER="geox/mcft-cap09-qualification-minio:server-14cea493d9a3"
+          LOCAL_MC="geox/mcft-cap09-qualification-minio:mc-a7fe349ef4bd"
+
+          server_remote="$(
+            docker buildx imagetools inspect "$SERVER_MIRROR" |
+              awk '$1 == "Digest:" && !seen { digest=$2; seen=1 } END { if (!seen) exit 2; print digest }'
+          )"
+
+          mc_remote="$(
+            docker buildx imagetools inspect "$MC_MIRROR" |
+              awk '$1 == "Digest:" && !seen { digest=$2; seen=1 } END { if (!seen) exit 2; print digest }'
+          )"
+
+          test "$server_remote" = "$SERVER_DIGEST"
+          test "$mc_remote" = "$MC_DIGEST"
+
+          echo "SERVER_MIRROR_INDEX_DIGEST=$server_remote"
+          echo "MC_MIRROR_INDEX_DIGEST=$mc_remote"
+
+          docker pull "$SERVER_MIRROR"
+          docker pull "$MC_MIRROR"
+
+          docker tag "$SERVER_MIRROR" "$LOCAL_SERVER"
+          docker tag "$MC_MIRROR" "$LOCAL_MC"
+
+          docker image inspect "$LOCAL_SERVER" >/dev/null
+          docker image inspect "$LOCAL_MC" >/dev/null
+
+          cat > "$RUNNER_TEMP/mcft-qualification-minio.yml" <<YAML
+          services:
+            minio:
+              image: $LOCAL_SERVER
+              pull_policy: never
+            minio-init:
+              image: $LOCAL_MC
+              pull_policy: never
+          YAML
+
+          {
+            echo "GEOX_CI_MINIO_IMAGE=$LOCAL_SERVER"
+            echo "GEOX_CI_MC_IMAGE=$LOCAL_MC"
+          } >> "$GITHUB_ENV"
+      - name: Start Commercial server
+        timeout-minutes: 8
+        run: |
+          set -euo pipefail
+          timeout 180 docker compose --env-file .env.w3 -f docker-compose.commercial_v1.yml -f "$RUNNER_TEMP/mcft-qualification-minio.yml" up -d minio minio-init
+          timeout 300 docker compose --env-file .env.w3 -f docker-compose.commercial_v1.yml -f "$RUNNER_TEMP/mcft-qualification-minio.yml" up -d postgres mqtt server
+      - name: Wait for Commercial server
+        run: |
+          set -euo pipefail
+          if ! timeout 180 bash -lc 'until curl -fsS http://127.0.0.1:3001/api/health >/dev/null; do sleep 2; done'; then
+            docker compose --env-file .env.w3 -f docker-compose.commercial_v1.yml -f "$RUNNER_TEMP/mcft-qualification-minio.yml" ps -a
+            docker compose --env-file .env.w3 -f docker-compose.commercial_v1.yml -f "$RUNNER_TEMP/mcft-qualification-minio.yml" logs --tail=100 server database-platform-bootstrap mcft-cap07-migration
+            exit 1
+          fi
+      - name: W3 Commercial decision-approval authority proof
+        run: |
+          set -a; source .env.w3; set +a
+          export BASE_URL=http://127.0.0.1:3001
+          export DATABASE_URL="postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@127.0.0.1:5433/${POSTGRES_DB}"
+          export GEOX_W3_TASK_ONLY_TOKEN=w3_task_only
+          export GEOX_W3_RECOMMENDATION_WRITER_TOKEN=w3_rec_writer
+          export GEOX_W3_RECOMMENDATION_REQUEST_TOKEN=w3_rec_request
+          export GEOX_W3_APPROVAL_REQUEST_TOKEN=w3_approval_request
+          export GEOX_W3_PRESCRIPTION_SUBMIT_TOKEN=w3_prescription_submit
+          export GEOX_W3_APPROVAL_DECIDE_TOKEN=w3_approval_decide
+          pnpm exec tsx scripts/runtime_acceptance/ACCEPTANCE_BLINE_W3_COMMERCIAL_DECISION_APPROVAL_AUTHORITY_V1.ts
+      - name: Runtime hygiene
+        if: always()
+        run: |
+          LOG=/tmp/bline-w3-runtime.log
+          docker compose --env-file .env.w3 -f docker-compose.commercial_v1.yml -f "$RUNNER_TEMP/mcft-qualification-minio.yml" logs server > "$LOG" 2>&1 || true
+          ! grep -E 'FST_ERR_REP_ALREADY_SENT|ERR_HTTP_HEADERS_SENT|Reply was already sent|reply already sent' "$LOG"
+      - name: Stop Commercial runtime
+        if: always()
+        run: docker compose --env-file .env.w3 -f docker-compose.commercial_v1.yml -f "$RUNNER_TEMP/mcft-qualification-minio.yml" down -v --remove-orphans || true
