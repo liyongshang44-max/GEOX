@@ -43,6 +43,7 @@ export const CUSTOMER_SHELL_LABELS = {
   navigationAria: { zh: "客户导航", en: "Customer navigation" },
   nav: {
     dashboard: { label: { zh: "经营总览", en: "Dashboard" }, hint: { zh: "查看授权范围内的经营概况", en: "Review authorized operating overview" } },
+    workspace: { label: { zh: "农场工作台", en: "Farm workspace" }, hint: { zh: "查看 FOUI 授权产品投影", en: "Review authorized FOUI Product Projections" } },
     fields: { label: { zh: "地块", en: "Fields" }, hint: { zh: "查看授权地块", en: "Review authorized fields" } },
     operations: { label: { zh: "作业", en: "Operations" }, hint: { zh: "查看作业进展", en: "Review operation progress" } },
     reports: { label: { zh: "报告", en: "Reports" }, hint: { zh: "查看客户报告", en: "Review customer reports" } },
@@ -50,6 +51,8 @@ export const CUSTOMER_SHELL_LABELS = {
   },
   titles: {
     dashboard: { zh: "经营总览", en: "Dashboard" },
+    workspace: { zh: "农场经营工作台", en: "Farm workspace" },
+    fieldWorkspace: { zh: "地块工作区", en: "Field workspace" },
     export: { zh: "报告导出", en: "Report Export" },
     reports: { zh: "报告", en: "Reports" },
     fields: { zh: "地块", en: "Fields" },
@@ -59,6 +62,8 @@ export const CUSTOMER_SHELL_LABELS = {
   },
   subtitles: {
     dashboard: { zh: "查看授权范围内的经营概况、近期进展与可交付报告。", en: "Review operating overview, recent progress, and deliverable reports within the authorized scope." },
+    workspace: { zh: "通过 FOUI Product API 查看授权地块与当前投影状态；不可用数据不会被推断为零或无事项。", en: "Review authorized fields and projection states through the FOUI Product API; unavailable data is not inferred as zero or empty." },
+    fieldWorkspace: { zh: "查看单个地块的状态、经营记录与证据覆盖；该界面只读，不启动执行。", en: "Review one field’s state, operating records, and evidence coverage; this surface is read-only and does not start execution." },
     fields: { zh: "查看授权地块、地块报告与当前可展示的经营状态。", en: "Review authorized fields, field reports, and currently visible operating state." },
     operations: { zh: "查看近期作业进展、验收状态与作业报告。", en: "Review recent operation progress, acceptance status, and operation reports." },
     reports: { zh: "汇总查看经营总览、地块报告、作业报告与导出入口。", en: "Review operating overview, field reports, operation reports, and export entry points." },
