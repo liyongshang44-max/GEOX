@@ -30,6 +30,7 @@ const COPY = {
   boundaryDescription: { zh: "当前页面不创建决策、审批、任务、派发、执行或验收记录。", en: "This page does not create decisions, approvals, tasks, dispatches, execution, or acceptance records." },
   generatedAt: { zh: "投影生成时间", en: "Projection generated at" },
   fieldNameUnavailable: { zh: "地块名称未提供", en: "Field name not provided" },
+  areaLabel: { zh: "面积", en: "Area" },
   areaUnavailable: { zh: "面积未提供", en: "Area not provided" },
   currentCondition: { zh: "当前根区状态", en: "Current root-zone state" },
   reportingState: { zh: "状态指针", en: "State pointer" },
@@ -42,7 +43,8 @@ const COPY = {
   waterFraction: { zh: "可用水比例", en: "Available-water fraction" },
   depletion: { zh: "田间持水量亏缺", en: "Depletion from field capacity" },
   storageMean: { zh: "根区储水量均值", en: "Root-zone water storage mean" },
-  storageSpread: { zh: "储水量标准差与区间", en: "Storage standard deviation and interval" },
+  storageStddev: { zh: "储水量标准差", en: "Storage standard deviation" },
+  storageInterval: { zh: "储水量区间", en: "Storage interval" },
   stressNotEstablished: { zh: "水分胁迫判断尚未建立", en: "Water-stress interpretation not established" },
   confidenceNotEstablished: { zh: "置信度尚未建立", en: "Confidence not established" },
   conditionUnavailable: { zh: "当前根区状态未建立", en: "Current root-zone state not established" },
@@ -68,6 +70,7 @@ const COPY = {
   established: { zh: "已建立", en: "Established" },
   observedAt: { zh: "观测时间", en: "Observed at" },
   artifactCountUnavailable: { zh: "数量未提供", en: "Count not provided" },
+  capabilityItem: { zh: "能力状态", en: "Capability state" },
 } satisfies Record<string, LocalizedCopy>;
 
 function t(copy: LocalizedCopy, locale: LocaleCode): string {
@@ -187,13 +190,15 @@ export default function CustomerFieldWorkspacePage(): React.ReactElement {
             <div className="customerWorkspaceMetricGrid customerWorkspaceMetricGrid--three">
               <ProductMetricTile label={t(COPY.waterFraction, locale)} value={String(water.available_water_fraction)} unit="fraction" source="Canonical MCFT state projection" />
               <ProductMetricTile label={t(COPY.depletion, locale)} value={String(water.depletion_from_field_capacity_mm)} unit="mm" source="Canonical MCFT state projection" />
-              <ProductMetricTile label={t(COPY.storageMean, locale)} value={String(water.root_zone_water_storage_mm.mean)} unit="mm" description={t(COPY.storageSpread, locale)} source="Canonical MCFT state projection" />
+              <ProductMetricTile label={t(COPY.storageMean, locale)} value={String(water.root_zone_water_storage_mm.mean)} unit="mm" source="Canonical MCFT state projection" />
             </div>
             <div className="customerWorkspaceFacts customerWorkspaceFacts--two">
+              <div><dt>{t(COPY.storageStddev, locale)}</dt><dd>{String(water.root_zone_water_storage_mm.stddev)} mm</dd></div>
+              <div><dt>{t(COPY.storageInterval, locale)}</dt><dd>{String(water.root_zone_water_storage_mm.interval_low)}–{String(water.root_zone_water_storage_mm.interval_high)} mm</dd></div>
               <div><dt>{t(COPY.stressNotEstablished, locale)}</dt><dd>{t(COPY.notEstablished, locale)}</dd></div>
               <div><dt>{t(COPY.confidenceNotEstablished, locale)}</dt><dd>{t(COPY.notEstablished, locale)}</dd></div>
               <div><dt>{t(COPY.observedAt, locale)}</dt><dd>{formatTime(field.current_condition.effective_at, locale)}</dd></div>
-              <div><dt>{t(COPY.areaUnavailable, locale)}</dt><dd>{field.identity.area !== null ? String(field.identity.area) + " " + (field.identity.area_unit ?? "") : t(COPY.areaUnavailable, locale)}</dd></div>
+              <div><dt>{t(COPY.areaLabel, locale)}</dt><dd>{field.identity.area !== null ? String(field.identity.area) + " " + (field.identity.area_unit ?? "") : t(COPY.areaUnavailable, locale)}</dd></div>
             </div>
           </>
         ) : (
@@ -209,7 +214,7 @@ export default function CustomerFieldWorkspacePage(): React.ReactElement {
       <div className="customerWorkspaceTwoColumn">
         <ProductSectionCard title={t(COPY.changes, locale)} status={<ProductStatusBadge status={badgeStatus(field.recent_changes.status)} label={collectionLabel(field.recent_changes.status, locale)} />}>
           {field.recent_changes.status !== "AVAILABLE" ? (
-            <ProductStateBlock kind="unavailable" surface="customer" title={t(COPY.unavailableCollection, locale)} />
+            <ProductStateBlock kind={field.recent_changes.status === "LIMITED" ? "degraded" : "unavailable"} surface="customer" title={t(COPY.unavailableCollection, locale)} />
           ) : field.recent_changes.items.length === 0 ? (
             <ProductEmptyState surface="customer" title={t(COPY.emptyCollection, locale)} />
           ) : (
@@ -225,7 +230,7 @@ export default function CustomerFieldWorkspacePage(): React.ReactElement {
 
         <ProductSectionCard title={t(COPY.actionCases, locale)} status={<ProductStatusBadge status={badgeStatus(field.open_action_cases.status)} label={collectionLabel(field.open_action_cases.status, locale)} />}>
           {field.open_action_cases.status !== "AVAILABLE" ? (
-            <ProductStateBlock kind="unavailable" surface="customer" title={t(COPY.unavailableCollection, locale)} />
+            <ProductStateBlock kind={field.open_action_cases.status === "LIMITED" ? "degraded" : "unavailable"} surface="customer" title={t(COPY.unavailableCollection, locale)} />
           ) : field.open_action_cases.items.length === 0 ? (
             <ProductEmptyState surface="customer" title={t(COPY.emptyCollection, locale)} />
           ) : (
@@ -242,7 +247,7 @@ export default function CustomerFieldWorkspacePage(): React.ReactElement {
 
       <ProductSectionCard title={t(COPY.operations, locale)} status={<ProductStatusBadge status={badgeStatus(field.recent_operations.status)} label={collectionLabel(field.recent_operations.status, locale)} />}>
         {field.recent_operations.status !== "AVAILABLE" ? (
-          <ProductStateBlock kind="unavailable" surface="customer" title={t(COPY.unavailableCollection, locale)} />
+          <ProductStateBlock kind={field.recent_operations.status === "LIMITED" ? "degraded" : "unavailable"} surface="customer" title={t(COPY.unavailableCollection, locale)} />
         ) : field.recent_operations.items.length === 0 ? (
           <ProductEmptyState surface="customer" title={t(COPY.emptyCollection, locale)} />
         ) : (
@@ -263,14 +268,14 @@ export default function CustomerFieldWorkspacePage(): React.ReactElement {
           <EvidenceState title={t(COPY.executionEvidence, locale)} status={field.evidence_summary.execution_evidence.status} artifactCount={field.evidence_summary.execution_evidence.artifact_count} locale={locale} />
         </div>
         {field.evidence_summary.execution_evidence.status !== "AVAILABLE" ? (
-          <ProductStateBlock kind="unavailable" surface="customer" title={t(COPY.executionEvidenceUnavailable, locale)} description={t(COPY.executionEvidenceBoundary, locale)} />
+          <ProductStateBlock kind={field.evidence_summary.execution_evidence.status === "LIMITED" ? "degraded" : "unavailable"} surface="customer" title={t(COPY.executionEvidenceUnavailable, locale)} description={t(COPY.executionEvidenceBoundary, locale)} />
         ) : null}
       </ProductSectionCard>
 
       <div className="customerWorkspaceTwoColumn">
         <ProductSectionCard title={t(COPY.outcomes, locale)} status={<ProductStatusBadge status={badgeStatus(field.observed_outcomes.status)} label={collectionLabel(field.observed_outcomes.status, locale)} />}>
           {field.observed_outcomes.status !== "AVAILABLE" ? (
-            <ProductStateBlock kind="unavailable" surface="customer" title={t(COPY.unavailableCollection, locale)} />
+            <ProductStateBlock kind={field.observed_outcomes.status === "LIMITED" ? "degraded" : "unavailable"} surface="customer" title={t(COPY.unavailableCollection, locale)} />
           ) : field.observed_outcomes.items.length === 0 ? (
             <ProductEmptyState surface="customer" title={t(COPY.emptyCollection, locale)} />
           ) : (
@@ -295,15 +300,15 @@ export default function CustomerFieldWorkspacePage(): React.ReactElement {
 
       <ProductSectionCard title={t(COPY.capabilities, locale)} status={<ProductStatusBadge status={badgeStatus(field.capability_availability.status)} label={collectionLabel(field.capability_availability.status, locale)} />}>
         {field.capability_availability.status !== "AVAILABLE" ? (
-          <ProductStateBlock kind="unavailable" surface="customer" title={t(COPY.unavailableCollection, locale)} />
+          <ProductStateBlock kind={field.capability_availability.status === "LIMITED" ? "degraded" : "unavailable"} surface="customer" title={t(COPY.unavailableCollection, locale)} />
         ) : field.capability_availability.items.length === 0 ? (
           <ProductEmptyState surface="customer" title={t(COPY.emptyCollection, locale)} />
         ) : (
           <div className="customerWorkspaceList">
             {field.capability_availability.items.map((item) => (
               <article className="customerWorkspaceListItem" key={item.capability_id}>
-                <strong>{item.capability_id}</strong>
-                <ProductStatusBadge status={item.customer_state === "AVAILABLE" ? "available" : item.customer_state === "LIMITED" ? "partial" : "unavailable"} label={item.customer_state} />
+                <strong>{t(COPY.capabilityItem, locale)}</strong>
+                <ProductStatusBadge status={item.customer_state === "AVAILABLE" ? "available" : item.customer_state === "LIMITED" ? "partial" : "unavailable"} label={item.customer_state === "AVAILABLE" ? t(COPY.available, locale) : item.customer_state === "LIMITED" ? t(COPY.limited, locale) : t(COPY.unavailable, locale)} />
               </article>
             ))}
           </div>
