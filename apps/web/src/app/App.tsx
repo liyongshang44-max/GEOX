@@ -50,6 +50,8 @@ const EvidenceCenterPage = React.lazy(() => import("../features/evidence/pages/E
 const SkillRegistryPage = React.lazy(() => import("../features/skills/pages/SkillRegistryPage"));
 const AdminOperationDebugPage = React.lazy(() => import("../features/dashboard/pages/AdminOperationDebugPage"));
 const CustomerDashboardPage = React.lazy(() => import("../features/customer/pages/CustomerDashboardPage"));
+const CustomerWorkspacePage = React.lazy(() => import("../features/customer/pages/CustomerWorkspacePage"));
+const CustomerFieldWorkspacePage = React.lazy(() => import("../features/customer/pages/CustomerFieldWorkspacePage"));
 const CustomerDashboardExportPage = React.lazy(() => import("../features/customer/pages/CustomerDashboardExportPage"));
 const CustomerFieldsIndexPage = React.lazy(() => import("../features/customer/pages/CustomerFieldsIndexPage"));
 const CustomerOperationsIndexPage = React.lazy(() => import("../features/customer/pages/CustomerOperationsIndexPage"));
@@ -316,6 +318,8 @@ function CustomerRoutes(): React.ReactElement {
     <Routes>
       <Route path="/" element={<Navigate to="dashboard" replace />} />
       <Route path="dashboard" element={<CustomerDashboardPage />} />
+      <Route path="workspace" element={<CustomerWorkspacePage />} />
+      <Route path="workspace/fields/:fieldRef" element={<CustomerFieldWorkspacePage />} />
       <Route path="export" element={<CustomerDashboardExportPage />} />
       <Route path="fields" element={<CustomerFieldsIndexPage />} />
       <Route path="fields/:fieldId" element={<FieldReportPage />} />
