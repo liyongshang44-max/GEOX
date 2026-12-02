@@ -47,6 +47,12 @@ function validate(m,actualInherited,actualDelta,blob){
  assert.equal(m.adoption_base.release_lane_run,46843648079);
  assert.equal(m.adoption_base.candidate_integrity_run,46843648431);
  assert.equal(m.adoption_base.production_authorized,false);
+ for(const o of [m.anchor,m.baseline,m.b1,m.adoption_base]){
+  assert(sha.test(o.commit)&&sha.test(o.tree),'BASELINE_OBJECT_ID_INVALID');
+  assert.equal(git('rev-parse',o.commit+'^{tree}'),o.tree,'BASELINE_TREE_ID_DRIFT:'+o.commit);
+ }
+ assert(m.restrictions.includes('NO_AUTOMATIC_QUALIFICATION_FROM_MAIN_MEMBERSHIP'));
+ assert(m.restrictions.includes('NO_PRODUCTION_AUTHORITY'));
  assert.equal(m.evidence.current_main_ci.head,ADOPTION_BASE);
  assert.equal(m.evidence.b1_ci.head,B1_HEAD);
  assert.deepEqual(bare(m.inherited),actualInherited,'INHERITED_PATH_OR_BLOB_DRIFT');
@@ -115,6 +121,8 @@ function currentMode(){
  const m=JSON.parse(fs.readFileSync(manifestPath,'utf8'));
  validate(m,rows(m.anchor.commit,m.baseline.commit),rows(m.baseline.commit,m.b1.commit),object);
  const originProof=localOrigins(m);
+ assert.deepEqual(git('show','-s','--format=%P',m.adoption_base.commit).split(' ').filter(Boolean),[m.baseline.commit,m.adoption_base.control_maintenance_head],'CONTROL_MAINTENANCE_MERGE_TOPOLOGY_DRIFT');
+ assert.deepEqual(rows(m.baseline.commit,m.adoption_base.commit),[],'ADOPTION_BASE_PRODUCTION_ROOT_DRIFT');
  const head=git('rev-parse','HEAD');
  cp.execFileSync('git',['merge-base','--is-ancestor',m.adoption_base.commit,head]);
  const history=git('log','--first-parent','--diff-filter=A','--format=%H',head,'--',manifestPath).split('\n').filter(Boolean);
