@@ -154,7 +154,7 @@ try {
  // R14: restart the actual PostgreSQL service container, then re-read durable queue and receipt guards.
  const pgContainerId=String(process.env.B3A_POSTGRES_CONTAINER_ID??'');
  assert.match(pgContainerId,/^[0-9a-f]{12,64}$/,'POSTGRES_CONTAINER_ID_REQUIRED');
- await promisify(execFile)('docker',['restart',pgContainerId],{timeout:30000});
+ await promisify(execFile)('docker',['exec','-u','postgres',pgContainerId,'pg_ctl','-D','/var/lib/postgresql/data','-m','fast','-w','restart'],{timeout:30000});
  // Recreate the service-side pool and HTTP runtime after the actual database restart.
  // This verifies durable state across both DB and application connection lifecycle.
  restartPool=new Pool({connectionString:db,max:8});restartPool.on('error',()=>undefined);
