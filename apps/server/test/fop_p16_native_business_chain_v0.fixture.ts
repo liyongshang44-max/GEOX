@@ -8,6 +8,7 @@ import {registerControlPlaneV1Routes} from '../src/domain/controlplane/task_serv
 import {registerDecisionEngineV1Routes} from '../src/routes/decision_engine_v1.js';
 import {registerAsExecutedV1Routes} from '../src/routes/as_executed_v1.js';
 import {registerAcceptanceV1Routes} from '../src/routes/acceptance_v1.js';
+import {registerFopManagerNativeReadTestOnlyV0} from '../src/routes/product_fop_v0.js';
 import {registerEvidenceArtifactFromAsExecutedV1Routes} from '../src/routes/evidence_artifact_from_as_executed_v1.js';
 import {randomUUID,randomBytes,createHash} from 'node:crypto';
 import {execFile} from 'node:child_process';
@@ -66,6 +67,12 @@ const b3Outbox=process.env.FOP_B3_OUTBOX_TEST_ONLY==='1';
 const b3Execution=process.env.FOP_B3_EXECUTOR_TEST_ONLY==='1';
 if(b3Execution){assert.equal(b3Outbox,true);assert.ok(process.env.FOP_B3_EXECUTION_RECEIPT);}
 const b4=process.env.FOP_B4_AS_EXECUTED_TEST_ONLY==='1';
+const b5=process.env.FOP_B5_NATIVE_READ_TEST_ONLY==='1';
+if(b5){assert.equal(b4,true);assert.ok(process.env.FOP_B5_RECEIPT);registerFopManagerNativeReadTestOnlyV0(app,runtime,authority,async(credential,s,id)=>{
+ assert.deepEqual(s,scope);
+ const actual=await business.invoke({credential,field_id:s.field_id,method:'get',args:[id]});
+ return {source:'fdw.p16.actual-manager-read.test-only.v0',source_method:'FDW_P16_GET',scope:s,case:actual};
+});}
 if(b4){assert.equal(b3Execution,true);assert.ok(process.env.FOP_B4_RECEIPT);registerAsExecutedV1Routes(app,runtime);registerAcceptanceV1Routes(app,runtime);registerEvidenceArtifactFromAsExecutedV1Routes(app,runtime);}
 const virtualConfiguration:IrrigationExecutionPreparationV1['configuration']={evidence_class:'TEST_ONLY',source_ref:'FOP_B3_VIRTUAL_GROSS_SCENARIO_V1',depth_basis:'GROSS_APPLIED',coverage:{...scope,kind:'ISOLATED_VIRTUAL_COVERAGE',coverage_ref:'fop-b3-virtual-10m2',area_m2:10},binding:{...scope,kind:'DECLARED_TEST_CONFIGURATION',binding_ref:'fop-b3-unqualified-virtual-binding-v1',device_id:'fop-b3-virtual-device',valve_id:'fop-b3-virtual-valve',adapter_type:'irrigation_simulator',flow_lpm:120},application_efficiency:null,efficiency_source_ref:null};
 if(b3Outbox){assert.equal(b3Intent,true);assert.ok(process.env.FOP_B3_OUTBOX_RECEIPT);registerControlPlaneV1Routes(app,runtime,{fopIrrigationTestConfiguration:virtualConfiguration});registerDecisionEngineV1Routes(app,runtime);}
@@ -526,6 +533,27 @@ try{
        assert.equal(newFacts.filter(x=>/(^evidence_artifact|roi|field_memory|outcome)/i.test(x.record_json.type)).length,0);
        const b4Receipt={status:'PASS_FOP_01B_B4_NATIVE_AS_EXECUTED_ACCEPTANCE_BOUNDARY_TEST_ONLY',case_ref:stored.exact_ref,operation_plan_fact_id:plan.operation_plan_fact_id,task_fact_id:b2Receipt.task_fact_id,act_task_id:actualTask.act_task_id,receipt_fact_id:nr.fact_id,simulation_fact_id:sims[0].fact_id,as_executed_id:ae.as_executed_id,as_applied_id:am.as_applied_id,acceptance_fact_id:acceptance.fact_id,acceptance_verdict:acceptance.verdict,formal_acceptance:false,source_lane:'SIMULATED_DEV_ONLY',is_simulated:true,formal_artifact_promotion:'REJECTED_DEV_EVIDENCE_NOT_FORMAL',h42:'REJECTED_RECEIPT_NOT_V1',actual_applied_amount:null,actual_coverage_percent:null,actual_metered_volume_l:null,simulated_calculated_volume_l:model.simulated_calculated_volume_l,physical_execution:false,production:false,agricultural_outcome:'UNKNOWN',causal_effect:'NOT_ESTABLISHED',idempotent:true};
        console.log(JSON.stringify(b4Receipt));await writeFile(process.env.FOP_B4_RECEIPT!,JSON.stringify(b4Receipt,null,2)+'\n');
+       if(b5){
+        const path=root+'/b1-approved/native-outcome',before=await snapshot(),downBefore=await downstream();
+        const deniedAnonymous=await fetch('http://127.0.0.1:14175'+path);assert.equal(deniedAnonymous.status,401);
+        const native=await actual('GET',path),v=native.projection;
+        assert.equal(native.evidence_class,'TEST_ONLY');assert.equal(native.production,false);
+        assert.deepEqual({kind:'CASE',id:v.case.id,version:v.case.version,content_hash:v.case.content_hash},stored.exact_ref);
+        assert.equal(v.case_link.status,'EXACT_VERIFIED');assert.equal(v.operation.operation_plan_id,plan.operation_plan_id);
+        assert.equal(v.operation.task_id,actualTask.act_task_id);assert.equal(v.operation.receipt_fact_id,nr.fact_id);
+        assert.equal(v.operation.as_executed_fact_id,null);assert.equal(v.operation.as_executed_record_id,ae.as_executed_id);
+        assert.equal(v.execution.source_lane,'SIMULATED_DEV_ONLY');assert.deepEqual(v.execution.simulation,model);
+        assert.equal(v.execution.actual_applied_amount,null);assert.equal(v.execution.actual_coverage_percent,null);
+        assert.equal(v.acceptance.source_fact_id,acceptance.fact_id);assert.equal(v.acceptance.verdict,'PARTIAL');
+        assert.equal(v.outcome.status,'UNKNOWN');assert.equal(v.outcome.agronomic_causal_effect,'NOT_ESTABLISHED');
+        assert.equal(v.cost.total_actual_cost,null);assert.equal(v.cost.verified_partial_amount,null);
+        assert.ok(v.cost.buckets.every((x:any)=>x.value===null));assert.equal(v.rights.production,false);assert.equal(v.rights.device_execution,false);
+        readAllowed=false;try{const blocked=await real.request('GET',path);assert.equal(blocked.statusCode,403,blocked.body);}finally{readAllowed=true;}
+        businessActive=false;try{const blocked=await real.request('GET',path);assert.ok([403,503].includes(blocked.statusCode),blocked.body);}finally{businessActive=true;}
+        assert.deepEqual(await snapshot(),before);assert.deepEqual(await downstream(),downBefore);assert.deepEqual(await readIndex(),beforeIndexB4);
+        const receiptB5={status:'PASS_FOP_01B_B5_NATIVE_MANAGER_OUTCOME_READ_TEST_ONLY',case_ref:stored.exact_ref,operation_plan_fact_id:plan.operation_plan_fact_id,task_fact_id:b2Receipt.task_fact_id,receipt_fact_id:nr.fact_id,as_executed_id:ae.as_executed_id,acceptance_fact_id:acceptance.fact_id,manager_http:200,case_link:v.case_link.status,source_lane:v.execution.source_lane,actual_cost:v.cost.total_actual_cost,outcome:v.outcome.status,causal_effect:v.outcome.agronomic_causal_effect,actual_metered_volume_l:v.execution.simulation.actual_metered_volume_l,read_only:true,production:false,physical_execution:false,negative_checks:['anonymous','land grant revoked','business grant revoked'],browser_verified:false};
+        console.log(JSON.stringify(receiptB5));await writeFile(process.env.FOP_B5_RECEIPT!,JSON.stringify(receiptB5,null,2)+'\n');
+       }
       }
      }
     }
