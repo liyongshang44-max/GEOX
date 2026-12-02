@@ -7,6 +7,8 @@ const mustContain = [
   'path="/" element={<Navigate to="/customer/dashboard" replace />} ',
   'path="/customer/*"',
   '<Route path="dashboard" element={<CustomerDashboardPage />} />',
+  '<Route path="workspace" element={<CustomerWorkspacePage />} />',
+  '<Route path="workspace/fields/:fieldRef" element={<CustomerFieldWorkspacePage />} />',
   '<Route path="export" element={<CustomerDashboardExportPage />} />',
   '<Route path="fields/:fieldId" element={<FieldReportPage />} />',
   '<Route path="fields/:fieldId/export" element={<FieldReportExportPage />} />',
@@ -25,6 +27,8 @@ assert.ok(customerRouteBlock, "CustomerRoutes block not found");
 const allowedPaths = new Set([
   'path="/"',
   'path="dashboard"',
+  'path="workspace"',
+  'path="workspace/fields/:fieldRef"',
   'path="export"',
   'path="fields/:fieldId"',
   'path="fields/:fieldId/export"',
