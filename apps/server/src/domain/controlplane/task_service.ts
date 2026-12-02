@@ -397,7 +397,13 @@ async function upsertDispatchQueueReady(pool: Pool | PoolClient, row: {
        lease_expires_at = NULL,
        lease_expire_at = NULL,
        lease_until_ts = NULL,
-       updated_at = NOW()`,
+       updated_at = NOW()
+     WHERE dispatch_queue_v1.state = 'READY'
+       AND dispatch_queue_v1.attempt_count = 0
+       AND dispatch_queue_v1.attempt_no = 0
+       AND dispatch_queue_v1.publish_fact_id IS NULL
+       AND dispatch_queue_v1.ack_fact_id IS NULL
+       AND dispatch_queue_v1.receipt_fact_id IS NULL`,
     [
       row.queue_id,
       row.tenant.tenant_id,
@@ -525,14 +531,14 @@ async function claimDispatchQueueRows(
           AND group_id = $3
           AND ($4::text IS NULL OR act_task_id = $4)
           AND ($5::text IS NULL OR adapter_hint IS NULL OR adapter_hint = $5)
-          AND (
-            state = 'READY'
-            OR (
-              state = 'DISPATCHED'
-              AND lease_until_ts IS NOT NULL
-              AND lease_until_ts <= (extract(epoch from now()) * 1000)::bigint
-            )
-          )
+          -- A claim is a conservative durable dispatch boundary. Legacy claims
+          -- cannot prove that an external action was never sent.
+          AND state = 'READY'
+          AND attempt_count = 0
+          AND attempt_no = 0
+          AND publish_fact_id IS NULL
+          AND ack_fact_id IS NULL
+          AND receipt_fact_id IS NULL
         ORDER BY created_at ASC, queue_id ASC
         FOR UPDATE SKIP LOCKED
         LIMIT $6
