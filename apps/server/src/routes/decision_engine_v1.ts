@@ -2081,9 +2081,6 @@ export function registerDecisionEngineV1Routes(app: FastifyInstance, pool: Pool)
       return reply.status(404).send({ ok: false, error: "TASK_NOT_FOUND" });
     }
 
-    const approved = await assertApprovedForTask(pool, tenant, act_task_id);
-    if (!approved) return reply.status(403).send({ ok: false, error: "TASK_NOT_APPROVED" });
-
     const taskFact = await loadLatestFactByTypeAndKey(
       pool,
       "ao_act_task_v0",
@@ -2100,7 +2097,7 @@ export function registerDecisionEngineV1Routes(app: FastifyInstance, pool: Pool)
     }
 
     // FOP business-derived Tasks must never fall back to legacy default water
-    // or duration. Keep the existing executor and approval checks above intact.
+    // or duration. Legacy approval remains unchanged; FOP validates its exact native decision and dispatch predecessor.
     const fopPlan = await loadLatestFactByTypeAndKey(pool, "operation_plan_v1", "payload,operation_plan_id", operation_plan_id, tenant);
     const fopSource = fopPlan?.record_json?.payload?.source === "FOP_P16_BUSINESS_DECISION_TEST_ONLY";
     const fopTask = taskPayload?.meta?.source === "OPERATION_PLAN_READY_V1" &&
@@ -2130,11 +2127,30 @@ export function registerDecisionEngineV1Routes(app: FastifyInstance, pool: Pool)
         return reply.status(403).send({ ok: false, error: "FOP_SIMULATOR_DATABASE_DENIED" });
       }
       const planPayload = fopPlan.record_json.payload;
-      if (planPayload.field_id !== taskPayload.field_id ||
+      if (!auth.allowed_field_ids.includes(taskPayload.field_id) || planPayload.status !== "DISPATCHED" ||
+          planPayload.act_task_id !== act_task_id || planPayload.approval_decision !== "APPROVE" ||
+          planPayload.approval_decision_fact_id !== taskPayload.meta.approval_decision_fact_id ||
+          planPayload.field_id !== taskPayload.field_id ||
           planPayload.approval_request_id !== taskPayload.approval_request_id ||
           !isDeepStrictEqual(planPayload.parameters, taskPayload.parameters) ||
           !isDeepStrictEqual(planPayload.time_window, taskPayload.time_window)) {
         return reply.status(409).send({ ok: false, error: "FOP_SIMULATOR_PLAN_TASK_MISMATCH" });
+      }
+      const originalApproval = (await pool.query(
+        "SELECT fact_id,record_json FROM facts WHERE fact_id=ANY($1::text[])",
+        [[taskPayload.meta.approval_request_fact_id, taskPayload.meta.approval_decision_fact_id]])).rows;
+      const ar = originalApproval.find(x=>x.fact_id===taskPayload.meta.approval_request_fact_id)?.record_json;
+      const dec = originalApproval.find(x=>x.fact_id===taskPayload.meta.approval_decision_fact_id)?.record_json;
+      const matchesScope=(p:any)=>p && ["tenant_id","project_id","group_id","field_id"].every(k=>p[k]===taskPayload[k]);
+      if (ar?.type!=="approval_request_v1" || dec?.type!=="approval_decision_v1" ||
+          !matchesScope(ar.payload) || !matchesScope(dec.payload) ||
+          ar.payload.status!=="APPROVED" || dec.payload.decision!=="APPROVED" ||
+          ar.payload.request_id!==taskPayload.approval_request_id || dec.payload.request_id!==taskPayload.approval_request_id ||
+          ar.payload.approval_decision_fact_id!==taskPayload.meta.approval_decision_fact_id ||
+          ar.payload.proposal?.meta?.source!=="FOP_P16_BUSINESS_DECISION_TEST_ONLY" ||
+          !isDeepStrictEqual(ar.payload.proposal.parameters,taskPayload.parameters) ||
+          !isDeepStrictEqual(ar.payload.proposal.time_window,taskPayload.time_window)) {
+        return reply.status(403).send({ok:false,error:"TASK_NOT_APPROVED"});
       }
       const outbox = await loadLatestFactByTypeAndKey(pool, "ao_act_dispatch_outbox_v1", "payload,act_task_id", act_task_id, tenant);
       const op = outbox?.record_json?.payload;
@@ -2149,12 +2165,13 @@ export function registerDecisionEngineV1Routes(app: FastifyInstance, pool: Pool)
       const queues = (await pool.query(
         `SELECT q.publish_fact_id FROM dispatch_queue_v1 q
            JOIN device_index_v1 d ON d.tenant_id=q.tenant_id AND d.device_id=q.device_id
+           JOIN device_binding_index_v1 b ON b.tenant_id=q.tenant_id AND b.device_id=q.device_id
           WHERE q.tenant_id=$1 AND q.project_id=$2 AND q.group_id=$3
             AND q.act_task_id=$4 AND q.command_id=$4 AND q.task_fact_id=$5 AND q.outbox_fact_id=$6
             AND q.device_id=$7 AND q.adapter_hint='irrigation_simulator'
             AND q.state='DISPATCHED' AND q.leased_by=$8 AND q.lease_expires_at>NOW()
-            AND q.publish_fact_id IS NOT NULL AND q.receipt_fact_id IS NULL AND d.device_mode='simulator'`,
-        [tenant.tenant_id,tenant.project_id,tenant.group_id,act_task_id,taskFact.fact_id,outbox.fact_id,op.device_id,auth.actor_id]
+            AND q.publish_fact_id IS NOT NULL AND q.receipt_fact_id IS NULL AND d.device_mode='simulator' AND b.field_id=$9`,
+        [tenant.tenant_id,tenant.project_id,tenant.group_id,act_task_id,taskFact.fact_id,outbox.fact_id,op.device_id,auth.actor_id,taskPayload.field_id]
       )).rows;
       if (queues.length !== 1) return reply.status(409).send({ ok: false, error: "FOP_SIMULATOR_NATIVE_DELIVERY_REQUIRED" });
       const published = await loadLatestFactByTypeAndKey(pool, "ao_act_downlink_published_v1", "payload,outbox_fact_id", outbox.fact_id, tenant);
@@ -2177,6 +2194,9 @@ export function registerDecisionEngineV1Routes(app: FastifyInstance, pool: Pool)
         return reply.status(422).send({ ok: false, error: simulation.reason });
       }
       simulationOutboxFactId = outbox.fact_id;
+    } else {
+      const approved = await assertApprovedForTask(pool, tenant, act_task_id);
+      if (!approved) return reply.status(403).send({ ok: false, error: "TASK_NOT_APPROVED" });
     }
     const simulated = simulation?.status === "SIMULATED_MODEL_RESULT_TEST_ONLY" ? simulation : null;
     const startTs = Date.now();
