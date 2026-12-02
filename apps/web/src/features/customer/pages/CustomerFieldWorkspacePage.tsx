@@ -71,6 +71,8 @@ const COPY = {
   observedAt: { zh: "观测时间", en: "Observed at" },
   artifactCountUnavailable: { zh: "数量未提供", en: "Count not provided" },
   capabilityItem: { zh: "能力状态", en: "Capability state" },
+  preview: { zh: "预览", en: "Preview" },
+  notYetAvailable: { zh: "尚未提供", en: "Not yet available" },
 } satisfies Record<string, LocalizedCopy>;
 
 function t(copy: LocalizedCopy, locale: LocaleCode): string {
@@ -308,7 +310,7 @@ export default function CustomerFieldWorkspacePage(): React.ReactElement {
             {field.capability_availability.items.map((item) => (
               <article className="customerWorkspaceListItem" key={item.capability_id}>
                 <strong>{t(COPY.capabilityItem, locale)}</strong>
-                <ProductStatusBadge status={item.customer_state === "AVAILABLE" ? "available" : item.customer_state === "LIMITED" ? "partial" : "unavailable"} label={item.customer_state === "AVAILABLE" ? t(COPY.available, locale) : item.customer_state === "LIMITED" ? t(COPY.limited, locale) : t(COPY.unavailable, locale)} />
+                <ProductStatusBadge status={item.customer_state === "AVAILABLE" ? "available" : item.customer_state === "LIMITED" ? "partial" : item.customer_state === "PREVIEW" ? "future" : "unavailable"} label={item.customer_state === "AVAILABLE" ? t(COPY.available, locale) : item.customer_state === "LIMITED" ? t(COPY.limited, locale) : item.customer_state === "PREVIEW" ? t(COPY.preview, locale) : t(COPY.notYetAvailable, locale)} />
               </article>
             ))}
           </div>
