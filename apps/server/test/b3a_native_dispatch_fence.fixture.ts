@@ -11,6 +11,7 @@ import {Pool} from 'pg';
 import mqtt from 'mqtt';
 import {registerControlPlaneV1Routes} from '../src/domain/controlplane/task_service.js';
 import {registerAoActV1Routes} from '../src/routes/control_ao_act.js';
+import {ensureRuntimeDispatchQueueSchemaV1} from '../src/infra/runtime_dispatch_queue_bootstrap_v1.js';
 
 const db=process.env.B3A_TEST_DATABASE_URL!;
 assert.equal(process.env.B3A_NATIVE_TEST_ONLY,'1');
@@ -65,6 +66,27 @@ try {
  const start=async(item:any,who=a,overrides:any={})=>call('dispatches/state',{act_task_id:item.act_task_id,command_id:item.command_id,outbox_fact_id:item.outbox_fact_id,lease_token:item.lease_token,state:'DISPATCHED',dispatch_protocol:'FENCED_DISPATCH_V1',...overrides},who);
  const row=async(id:string)=>(await pool.query('SELECT * FROM dispatch_queue_v1 WHERE act_task_id=$1',[id])).rows[0];
  const receiptCall=async(body:any,baseUrl=base)=>{const response=await fetch(baseUrl+'/api/v1/actions/receipt',{method:'POST',headers:{authorization:'Bearer '+a.token,'content-type':'application/json'},body:JSON.stringify({...scope,...body})});return {status:response.status,body:await response.json() as any}};
+ // This is the dedicated disposable B3-A database (identity asserted above).
+ // Exercise the same administrative preprovision used by Commercial, then
+ // its effective Server-only guard grants. No existing task is recovered.
+ await pool.query("CREATE ROLE geox_runtime_v1 NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT");
+ await pool.query("REVOKE CREATE ON SCHEMA public FROM PUBLIC, geox_runtime_v1");
+ await ensureRuntimeDispatchQueueSchemaV1(pool);
+ const schemaReadback=await pool.query(`
+   SELECT
+    EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid='public.dispatch_queue_v1'::regclass
+      AND attname='dispatch_started' AND atttypid='boolean'::regtype
+      AND NOT attnotnull AND NOT atthasdef AND NOT attisdropped) AS fence_nullable_boolean_no_default,
+    to_regclass('geox_b3a_receipt_v1.ao_act_receipt_task_guard_v1') IS NOT NULL AS receipt_guard_exists,
+    has_schema_privilege('geox_runtime_v1','geox_b3a_receipt_v1','USAGE')
+      AND NOT has_schema_privilege('geox_runtime_v1','geox_b3a_receipt_v1','CREATE')
+      AND NOT has_schema_privilege('geox_runtime_v1','public','CREATE') AS no_runtime_ddl,
+    has_table_privilege('geox_runtime_v1','geox_b3a_receipt_v1.ao_act_receipt_task_guard_v1','SELECT')
+      AND has_table_privilege('geox_runtime_v1','geox_b3a_receipt_v1.ao_act_receipt_task_guard_v1','INSERT')
+      AND NOT has_table_privilege('geox_runtime_v1','geox_b3a_receipt_v1.ao_act_receipt_task_guard_v1','UPDATE, DELETE, TRUNCATE') AS guard_append_only_acl
+ `);
+ assert.ok(Object.values(schemaReadback.rows[0]).every(v=>v===true),JSON.stringify(schemaReadback.rows[0]));
+ console.log("B3A_ADMIN_PREPROVISION_READBACK "+JSON.stringify(schemaReadback.rows[0]));
  await claim('initialize-schema');
  const seed=async(label:string)=>{
    const id=label+'-'+randomUUID(),taskFact=randomUUID(),outbox=randomUUID();
@@ -92,6 +114,11 @@ try {
  assert.deepEqual(starts.map(x=>x.status).sort(),[200,409]);
  assert.equal((await row(held)).dispatch_started,true);pass('ONE_SHOT_START_CAS');
  assert.equal((await row(legacy)).dispatch_started,null);assert.ok(l);
+ await ensureRuntimeDispatchQueueSchemaV1(pool);
+ assert.equal((await row(legacy)).dispatch_started,null);
+ assert.equal((await row(held)).dispatch_started,true);
+ assert.equal((await row(pre)).dispatch_started,false);
+ pass('SUCCESSOR_ADMIN_PREPROVISION_PRESERVES_FENCE_TRISTATE');
  const args=(id:string,baseUrl=base)=>['--baseUrl',baseUrl,'--token',a.token,'--executor_id',a.actor_id,'--tenant_id',scope.tenant_id,'--project_id',scope.project_id,'--group_id',scope.group_id,'--act_task_id',id,'--limit','1'];
  const env={...process.env,DATABASE_URL:db,GEOX_MQTT_URL:broker,GEOX_EXECUTOR_TOKEN:a.token,GEOX_DISPATCH_LEASE_SECONDS:'5'};
  const run=async(id:string,baseUrl=base)=>promisify(execFile)(process.execPath,['apps/executor/dist/run_mqtt_downlink_once.js',...args(id,baseUrl),'--mqttUrl',broker,'--skipReceipt','true','--leaseSeconds','5'],{env,timeout:20000});

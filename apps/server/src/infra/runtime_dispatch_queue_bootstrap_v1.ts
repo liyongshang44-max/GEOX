@@ -87,7 +87,10 @@ export async function ensureRuntimeDispatchQueueSchemaV1(pool: Pool): Promise<vo
   // Canonical receipt uniqueness must be materialized by the administrative
   // bootstrap before the guarded Runtime query shim validates the relation.
   await pool.query(`
-    CREATE TABLE IF NOT EXISTS public.ao_act_receipt_task_guard_v1 (
+    CREATE SCHEMA IF NOT EXISTS geox_b3a_receipt_v1;
+    REVOKE ALL ON SCHEMA geox_b3a_receipt_v1 FROM PUBLIC, geox_runtime_v1;
+    GRANT USAGE ON SCHEMA geox_b3a_receipt_v1 TO geox_runtime_v1;
+    CREATE TABLE IF NOT EXISTS geox_b3a_receipt_v1.ao_act_receipt_task_guard_v1 (
       tenant_id text NOT NULL,
       project_id text NOT NULL,
       group_id text NOT NULL,
@@ -100,8 +103,8 @@ export async function ensureRuntimeDispatchQueueSchemaV1(pool: Pool): Promise<vo
         (tenant_id, project_id, group_id, act_task_id),
       CONSTRAINT ao_act_receipt_task_guard_v1_fact_unique UNIQUE (receipt_fact_id)
     );
-    REVOKE ALL PRIVILEGES ON TABLE public.ao_act_receipt_task_guard_v1 FROM PUBLIC, geox_runtime_v1;
-    GRANT SELECT, INSERT ON TABLE public.ao_act_receipt_task_guard_v1 TO geox_runtime_v1;
+    REVOKE ALL PRIVILEGES ON TABLE geox_b3a_receipt_v1.ao_act_receipt_task_guard_v1 FROM PUBLIC, geox_runtime_v1;
+    GRANT SELECT, INSERT ON TABLE geox_b3a_receipt_v1.ao_act_receipt_task_guard_v1 TO geox_runtime_v1;
   `);
   const fence = await pool.query(`
     SELECT
@@ -110,22 +113,30 @@ export async function ensureRuntimeDispatchQueueSchemaV1(pool: Pool): Promise<vo
           AND attnum>0 AND NOT attisdropped AND atttypid='boolean'::regtype
           AND NOT attnotnull AND NOT atthasdef) AS nullable_boolean_no_default,
       (SELECT count(*)::int FROM pg_catalog.pg_attribute
-        WHERE attrelid='public.ao_act_receipt_task_guard_v1'::regclass
+        WHERE attrelid='geox_b3a_receipt_v1.ao_act_receipt_task_guard_v1'::regclass
           AND attnum>0 AND NOT attisdropped AND attnotnull
           AND ((attname IN ('tenant_id','project_id','group_id','act_task_id','receipt_fact_id','receipt_sha256','first_idempotency_key') AND atttypid='text'::regtype)
             OR (attname='created_at' AND atttypid='timestamptz'::regtype))) = 8 AS exact_required_columns,
       EXISTS (SELECT 1 FROM pg_catalog.pg_constraint
-        WHERE conrelid='public.ao_act_receipt_task_guard_v1'::regclass
+        WHERE conrelid='geox_b3a_receipt_v1.ao_act_receipt_task_guard_v1'::regclass
           AND conname='ao_act_receipt_task_guard_v1_pk' AND contype='p' AND convalidated
           AND pg_catalog.pg_get_constraintdef(oid)='PRIMARY KEY (tenant_id, project_id, group_id, act_task_id)') AS scoped_primary_key,
       EXISTS (SELECT 1 FROM pg_catalog.pg_constraint
-        WHERE conrelid='public.ao_act_receipt_task_guard_v1'::regclass
+        WHERE conrelid='geox_b3a_receipt_v1.ao_act_receipt_task_guard_v1'::regclass
           AND conname='ao_act_receipt_task_guard_v1_fact_unique' AND contype='u' AND convalidated
           AND pg_catalog.pg_get_constraintdef(oid)='UNIQUE (receipt_fact_id)') AS unique_fact_id,
-      pg_catalog.has_table_privilege('geox_runtime_v1','public.ao_act_receipt_task_guard_v1','SELECT')
-        AND pg_catalog.has_table_privilege('geox_runtime_v1','public.ao_act_receipt_task_guard_v1','INSERT')
-        AND NOT pg_catalog.has_table_privilege('geox_runtime_v1','public.ao_act_receipt_task_guard_v1','UPDATE, DELETE, TRUNCATE')
-        AND NOT pg_catalog.has_schema_privilege('geox_runtime_v1','public','CREATE') AS runtime_minimum_acl
+      pg_catalog.has_table_privilege('geox_runtime_v1','geox_b3a_receipt_v1.ao_act_receipt_task_guard_v1','SELECT')
+        AND pg_catalog.has_table_privilege('geox_runtime_v1','geox_b3a_receipt_v1.ao_act_receipt_task_guard_v1','INSERT')
+        AND NOT pg_catalog.has_table_privilege('geox_runtime_v1','geox_b3a_receipt_v1.ao_act_receipt_task_guard_v1','UPDATE, DELETE, TRUNCATE')
+        AND NOT pg_catalog.has_schema_privilege('geox_runtime_v1','public','CREATE')
+        AND pg_catalog.has_schema_privilege('geox_runtime_v1','geox_b3a_receipt_v1','USAGE')
+        AND NOT pg_catalog.has_schema_privilege('geox_runtime_v1','geox_b3a_receipt_v1','CREATE')
+        AND NOT EXISTS (
+          SELECT 1 FROM pg_catalog.pg_roles r
+          WHERE r.rolname IN ('geox_telemetry_ingest_v1','geox_jobs_v1','geox_executor_runtime_v1')
+          AND (pg_catalog.has_schema_privilege(r.oid,'geox_b3a_receipt_v1','USAGE, CREATE')
+            OR pg_catalog.has_table_privilege(r.oid,'geox_b3a_receipt_v1.ao_act_receipt_task_guard_v1','SELECT, INSERT, UPDATE, DELETE, TRUNCATE'))
+        ) AS runtime_minimum_acl
   `);
   if (!fence.rows[0] || Object.values(fence.rows[0]).some(value => value !== true)) {
     throw new Error("B3A_FENCE_RECEIPT_SCHEMA_PREPROVISION_MISMATCH:" + JSON.stringify(fence.rows[0] ?? {}));

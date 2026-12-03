@@ -741,7 +741,7 @@ let ensureAoActReceiptTaskGuardPromiseV1: Promise<void> | null = null;
 async function ensureAoActReceiptTaskGuardV1(pool: Pool): Promise<void> {
   if (!ensureAoActReceiptTaskGuardPromiseV1) {
     ensureAoActReceiptTaskGuardPromiseV1 = pool.query(`
-      CREATE TABLE IF NOT EXISTS ao_act_receipt_task_guard_v1 (
+      CREATE TABLE IF NOT EXISTS geox_b3a_receipt_v1.ao_act_receipt_task_guard_v1 (
         tenant_id text NOT NULL,
         project_id text NOT NULL,
         group_id text NOT NULL,
@@ -840,7 +840,7 @@ async function insertAoActReceiptFactOnceV1(
 
   const guarded = await pool.query(
     `SELECT receipt_fact_id, receipt_sha256
-       FROM ao_act_receipt_task_guard_v1
+       FROM geox_b3a_receipt_v1.ao_act_receipt_task_guard_v1
       WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND act_task_id=$4`,
     scope
   );
@@ -866,7 +866,7 @@ async function insertAoActReceiptFactOnceV1(
 
   const inserted = await pool.query(
     `WITH guard AS (
-       INSERT INTO ao_act_receipt_task_guard_v1
+       INSERT INTO geox_b3a_receipt_v1.ao_act_receipt_task_guard_v1
          (tenant_id,project_id,group_id,act_task_id,receipt_fact_id,receipt_sha256,first_idempotency_key)
        VALUES ($1,$2,$3,$4,$5,$6,$7)
        ON CONFLICT (tenant_id,project_id,group_id,act_task_id) DO NOTHING
@@ -881,7 +881,7 @@ async function insertAoActReceiptFactOnceV1(
 
   const raced = await pool.query(
     `SELECT receipt_fact_id,receipt_sha256
-       FROM ao_act_receipt_task_guard_v1
+       FROM geox_b3a_receipt_v1.ao_act_receipt_task_guard_v1
       WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND act_task_id=$4`,
     scope
   );

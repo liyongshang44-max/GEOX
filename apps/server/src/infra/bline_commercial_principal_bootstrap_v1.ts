@@ -187,11 +187,6 @@ async function grantFrozenRuntimeObjectBaselineV1(pool: Pool): Promise<void> {
     GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA public TO ${roles};
     GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public TO ${roles};
   `);
-  // The new receipt uniqueness guard belongs only to the canonical Server writer.
-  // The existing workload baseline grant must not confer authority over this table.
-  if ((await pool.query("SELECT to_regclass('public.ao_act_receipt_task_guard_v1') IS NOT NULL AS present")).rows[0]?.present === true) {
-    await pool.query(`REVOKE ALL PRIVILEGES ON TABLE public.ao_act_receipt_task_guard_v1 FROM ${roles}`);
-  }
 }
 
 async function assertWorkloadRoleGraphV1(pool: Pool): Promise<void> {

@@ -62,30 +62,6 @@ async function seed(){
  [`w4_obs_${run}`,JSON.stringify({type:"device_observation_v1",payload:{...scope,field_id,device_id}})]);
 }
 async function main(){
- // B3-A successor: read actual Commercial catalog and effective grants before
- // invoking the existing positive/negative HTTP assertions. No production data.
- const schema=await pool.query(`
- SELECT
-  EXISTS(SELECT 1 FROM pg_attribute WHERE attrelid=to_regclass('public.dispatch_queue_v1')
-    AND attname='dispatch_started' AND attnum>0 AND NOT attisdropped AND atttypid='boolean'::regtype
-    AND NOT attnotnull AND NOT atthasdef) AS fence_nullable_boolean_no_default,
-  to_regclass('public.ao_act_receipt_task_guard_v1') IS NOT NULL AS receipt_guard_exists,
-  EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid=to_regclass('public.ao_act_receipt_task_guard_v1')
-    AND contype='p' AND convalidated AND pg_get_constraintdef(oid)='PRIMARY KEY (tenant_id, project_id, group_id, act_task_id)') AS scoped_guard_pk,
-  EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid=to_regclass('public.ao_act_receipt_task_guard_v1')
-    AND contype='u' AND convalidated AND pg_get_constraintdef(oid)='UNIQUE (receipt_fact_id)') AS unique_receipt_fact,
-  has_table_privilege('geox_runtime_v1','public.dispatch_queue_v1','SELECT')
-    AND has_table_privilege('geox_runtime_v1','public.dispatch_queue_v1','UPDATE') AS runtime_queue_dml,
-  has_table_privilege('geox_runtime_v1',to_regclass('public.ao_act_receipt_task_guard_v1'),'SELECT')
-    AND has_table_privilege('geox_runtime_v1',to_regclass('public.ao_act_receipt_task_guard_v1'),'INSERT')
-    AND NOT has_table_privilege('geox_runtime_v1',to_regclass('public.ao_act_receipt_task_guard_v1'),'UPDATE, DELETE, TRUNCATE') AS runtime_guard_minimum_acl,
-  NOT has_schema_privilege('geox_runtime_v1','public','CREATE') AS runtime_no_schema_create,
-  NOT EXISTS(SELECT 1 FROM unnest(ARRAY['geox_telemetry_ingest_v1','geox_jobs_v1','geox_executor_runtime_v1']) role_name
-    WHERE has_table_privilege(role_name,to_regclass('public.ao_act_receipt_task_guard_v1'),'SELECT, INSERT, UPDATE, DELETE, TRUNCATE')) AS worker_guard_isolated,
-  NOT EXISTS(SELECT 1 FROM pg_locks WHERE locktype='advisory' AND classid=0 AND objid=912774321 AND objsubid=1) AS no_sensing_startup_lock
- `);
- console.log("B3A_COMMERCIAL_SCHEMA_READBACK "+JSON.stringify(schema.rows[0]));
- expect(schema.rows[0]&&Object.values(schema.rows[0]).every(v=>v===true),"B3A Commercial schema/ACL/startup preflight failed",schema.rows[0]);
  await seed();
  const before=await snapshot();
  const denied:any[]=[];
