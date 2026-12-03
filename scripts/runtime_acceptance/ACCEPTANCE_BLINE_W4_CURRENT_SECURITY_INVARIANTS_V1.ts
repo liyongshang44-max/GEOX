@@ -41,14 +41,16 @@ async function call(path:string,token:string,body:object){
  let json:any;try{json=JSON.parse(bodyText)}catch{json=null}
  return {status:response.status,json};
 }
-async function seed(label:string,fop=false){
+async function seed(label:string,fop=false,targetKind:"field"|"area"|"path"="field",includePlanTarget=false){
  const task=run+"-"+label+"-task",plan=run+"-"+label+"-plan",other=run+"-"+label+"-other-plan",approval=run+"-"+label+"-missing-approval";
- const taskPayload={...scope,act_task_id:task,command_id:task,operation_plan_id:plan,approval_request_id:approval,action_type:"IRRIGATE",field_id:field,target:{kind:"field",ref:field},parameter_schema:{keys:[{name:"duration_sec",type:"number"}]},parameters:{duration_sec:60},meta:{expected_evidence_requirements:[],...(fop?{source:"OPERATION_PLAN_READY_V1",recommendation_id:null,recommendation_fact_id:null}:{})}};
+ const targetRef=targetKind==="field"?field:run+"-"+label+"-"+targetKind;
+ const target={kind:targetKind,ref:targetRef};
+ const taskPayload={...scope,act_task_id:task,command_id:task,operation_plan_id:plan,approval_request_id:approval,action_type:"IRRIGATE",field_id:field,target,parameter_schema:{keys:[{name:"duration_sec",type:"number"}]},parameters:{duration_sec:60},meta:{expected_evidence_requirements:[],...(fop?{source:"OPERATION_PLAN_READY_V1",recommendation_id:null,recommendation_fact_id:null}:{})}};
  await fact("ao_act_task_v0",taskPayload);
- await fact("operation_plan_v1",{...scope,operation_plan_id:plan,act_task_id:task,field_id:field,status:"DISPATCHED",...(fop?{source:"FOP_P16_BUSINESS_DECISION_TEST_ONLY"}:{})});
+ await fact("operation_plan_v1",{...scope,operation_plan_id:plan,act_task_id:task,field_id:field,status:"DISPATCHED",...(includePlanTarget?{target}:{}),...(fop?{source:"FOP_P16_BUSINESS_DECISION_TEST_ONLY"}:{})});
  await fact("operation_plan_v1",{...scope,operation_plan_id:other,act_task_id:other+"-unrelated-task",field_id:foreignField,status:"DISPATCHED"});
- const receipt={...scope,operation_plan_id:plan,act_task_id:task,executor_id:{kind:"script",id:"tok_executor_actor",namespace:"executor_runtime_v1"},execution_time:{start_ts:Date.now()-1000,end_ts:Date.now()},execution_coverage:{kind:"field",ref:field},resource_usage:{fuel_l:null,electric_kwh:null,water_l:null,chemical_ml:null},logs_refs:[{kind:"test_fixture",ref:run}],status:"executed",constraint_check:{violated:false,violations:[]},observed_parameters:{duration_sec:60},meta:{command_id:task,idempotency_key:run+"-"+label}};
- return {task,plan,other,approval,receipt};
+ const receipt={...scope,operation_plan_id:plan,act_task_id:task,executor_id:{kind:"script",id:"tok_executor_actor",namespace:"executor_runtime_v1"},execution_time:{start_ts:Date.now()-1000,end_ts:Date.now()},execution_coverage:{kind:targetKind,ref:targetRef},resource_usage:{fuel_l:null,electric_kwh:null,water_l:null,chemical_ml:null},logs_refs:[{kind:"test_fixture",ref:run}],status:"executed",constraint_check:{violated:false,violations:[]},observed_parameters:{duration_sec:60},meta:{command_id:task,idempotency_key:run+"-"+label}};
+ return {task,plan,other,approval,targetRef,receipt};
 }
 type Fixture=Awaited<ReturnType<typeof seed>>;
 async function snapshot(f:Fixture){
@@ -101,10 +103,20 @@ async function main(){
  const accepted=await call("/api/v1/actions/receipt",executor,positive.receipt);
  const bound=accepted.json?.fact_id?(await pool.query("SELECT source,record_json FROM facts WHERE fact_id=$1",[accepted.json.fact_id])).rows:[];
  const row=bound[0]?.record_json?.payload;
- const valid=accepted.status===200&&bound.length===1&&bound[0].source==="api/control/ao_act"&&bound[0].record_json.type==="ao_act_receipt_v0"&&row?.act_task_id===positive.task&&row?.operation_plan_id===positive.plan&&row?.execution_coverage?.ref===field&&row?.executor_id?.id==="tok_executor_actor"&&row?.resource_usage?.water_l===null&&Object.entries(scope).every(([k,v])=>row?.[k]===v);
+ const valid=accepted.status===200&&bound.length===1&&bound[0].source==="api/control/ao_act"&&bound[0].record_json.type==="ao_act_receipt_v0"&&row?.act_task_id===positive.task&&row?.operation_plan_id===positive.plan&&row?.execution_coverage?.kind==="field"&&row?.execution_coverage?.ref===positive.targetRef&&row?.executor_id?.id==="tok_executor_actor"&&row?.resource_usage?.water_l===null&&Object.entries(scope).every(([k,v])=>row?.[k]===v);
  const positiveResult={name:"NATIVE_RECEIPT_EXACT_SOURCE_POSITIVE",status:accepted.status,source:bound[0]?.source??null,pass:valid};
  results.push(positiveResult);console.log(JSON.stringify({event:"W4_CURRENT_PROBE_RESULT",...positiveResult}));
  if(!valid)failures.push("NATIVE_RECEIPT_EXACT_SOURCE_POSITIVE");
+ for(const kind of ["area","path"] as const){
+   const f=await seed("positive-"+kind,false,kind,true);
+   const response=await call("/api/v1/actions/receipt",executor,f.receipt);
+   const factRows=response.json?.fact_id?(await pool.query("SELECT source,record_json FROM facts WHERE fact_id=$1",[response.json.fact_id])).rows:[];
+   const payload=factRows[0]?.record_json?.payload;
+   const ok=response.status===200&&factRows.length===1&&factRows[0].source==="api/control/ao_act"&&factRows[0].record_json.type==="ao_act_receipt_v0"&&payload?.act_task_id===f.task&&payload?.operation_plan_id===f.plan&&payload?.execution_coverage?.kind===kind&&payload?.execution_coverage?.ref===f.targetRef;
+   const result={name:"NATIVE_RECEIPT_"+kind.toUpperCase()+"_COVERAGE_POSITIVE",status:response.status,coverage:payload?.execution_coverage??null,pass:ok};
+   results.push(result);console.log(JSON.stringify({event:"W4_CURRENT_PROBE_RESULT",...result}));
+   if(!ok)failures.push(result.name);
+ }
  let f=await seed("wrong-caller");
  await denial("RECEIPT_WRONG_CALLER",f,"/api/v1/actions/receipt",client,f.receipt);
  f=await seed("wrong-actor");
@@ -112,11 +124,20 @@ async function main(){
  // Separate business identity tests from the preceding cross-tenant request.
  // This preserves every test and disambiguates the crash from the prior run.
  f=await seed("wrong-plan");
- await denial("RECEIPT_OTHER_PLAN",f,"/api/v1/actions/receipt",executor,{...f.receipt,operation_plan_id:f.other});
+ await denial("RECEIPT_OTHER_PLAN",f,"/api/v1/actions/receipt",executor,{...f.receipt,operation_plan_id:f.other},"TASK_PLAN_MISMATCH");
  f=await seed("wrong-field");
- await denial("RECEIPT_OTHER_FIELD",f,"/api/v1/actions/receipt",executor,{...f.receipt,execution_coverage:{kind:"field",ref:foreignField}});
+ await denial("RECEIPT_OTHER_FIELD",f,"/api/v1/actions/receipt",executor,{...f.receipt,execution_coverage:{kind:"field",ref:foreignField}},"RECEIPT_COVERAGE_MISMATCH");
+ f=await seed("wrong-plan-task-link");
+ await fact("operation_plan_v1",{...scope,operation_plan_id:f.plan,act_task_id:f.other+"-unrelated-task",field_id:field,status:"DISPATCHED"});
+ await denial("RECEIPT_PLAN_TASK_MISMATCH",f,"/api/v1/actions/receipt",executor,f.receipt,"PLAN_TASK_MISMATCH");
+ f=await seed("wrong-plan-field");
+ await fact("operation_plan_v1",{...scope,operation_plan_id:f.plan,act_task_id:f.task,field_id:foreignField,status:"DISPATCHED"});
+ await denial("RECEIPT_PLAN_FIELD_MISMATCH",f,"/api/v1/actions/receipt",executor,f.receipt,"TASK_PLAN_FIELD_MISMATCH");
+ f=await seed("wrong-plan-target");
+ await fact("operation_plan_v1",{...scope,operation_plan_id:f.plan,act_task_id:f.task,field_id:field,target:{kind:"area",ref:run+"-wrong-plan-area"},status:"DISPATCHED"});
+ await denial("RECEIPT_PLAN_TARGET_MISMATCH",f,"/api/v1/actions/receipt",executor,f.receipt,"TASK_PLAN_TARGET_MISMATCH");
  f=await seed("foreign-tenant");
- await denial("RECEIPT_CROSS_TENANT",f,"/api/v1/actions/receipt",executor,{...f.receipt,tenant_id:"tenantB"});
+ await denial("RECEIPT_CROSS_TENANT",f,"/api/v1/actions/receipt",executor,{...f.receipt,tenant_id:"tenantB"},"NOT_FOUND");
  f=await seed("unapproved");
  await denial("SIMULATOR_UNAPPROVED_TASK",f,"/api/v1/simulators/irrigation/execute",executor,{...scope,task_id:f.task,command_id:f.task,field_id:field},"TASK_NOT_APPROVED");
  f=await seed("task-create");
