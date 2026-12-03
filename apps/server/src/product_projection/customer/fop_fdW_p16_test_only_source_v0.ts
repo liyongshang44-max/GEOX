@@ -90,3 +90,67 @@ export async function readActualManagerFdwP16CaseV0(
     link_candidates:[],facts:[],observations:[],costs:[],
   };
 }
+
+
+// B5: read actual native records by exact case provenance and predecessor IDs.
+// No synthetic fact for a relational row, no field/time fallback, no writes.
+export async function readNativeFopSimulationEventV0(
+  pool: import("pg").Pool, scope: FopScopeV0, caseId: string, readAuthorized: AuthorizedFdwP16ReadV0,
+): Promise<FopReadSourcesV0> {
+  if(process.env.FOP_B5_NATIVE_READ_TEST_ONLY!=="1"||process.env.GEOX_RUNTIME_ENV!=="test"||
+     process.env.NODE_ENV==="production"||process.env.P6_TEST_ONLY!=="1"||
+     process.env.GITHUB_REPOSITORY!=="liyongshang44-max/farm-decision-workspace"||
+     process.env.GITHUB_HEAD_REF!=="acceptance/fop01b-native-b1-private"||
+     process.env.RUNNER_ENVIRONMENT!=="github-hosted"||process.env.GITHUB_ACTIONS!=="true")
+    fail("FOP_B5_PRIVATE_RUNTIME_ONLY",503);
+  const identity=(await pool.query("SELECT current_database() AS db,current_user AS principal")).rows[0];
+  if(identity?.db!=="geox_p6_bc_native_test"||identity?.principal!=="geox_runtime_v1")fail("FOP_B5_DATABASE_DENIED",503);
+  const input=await readActualManagerFdwP16CaseV0(scope,caseId,readAuthorized);
+  if(input.case_record.decision!=="APPROVE")return input;
+  const args=[scope.tenant_id,scope.project_id,scope.group_id,scope.field_id];
+  const scoped="record_json::jsonb#>>'{payload,tenant_id}'=$1 AND record_json::jsonb#>>'{payload,project_id}'=$2 AND record_json::jsonb#>>'{payload,group_id}'=$3 AND record_json::jsonb#>>'{payload,field_id}'=$4";
+  const plans=(await pool.query(`SELECT fact_id,record_json FROM facts WHERE ${scoped}
+    AND record_json::jsonb->>'type'='operation_plan_v1'
+    AND record_json::jsonb#>>'{payload,source}'='FOP_P16_BUSINESS_DECISION_TEST_ONLY'
+    AND record_json::jsonb#>>'{payload,status}'='CREATED'
+    AND record_json::jsonb#>'{payload,business_case_source,case_ref}'=$5::jsonb`,
+    [...args,JSON.stringify(input.case_record.ref)])).rows;
+  if(!plans.length)return input;
+  if(plans.length!==1)fail("FOP_B5_CASE_PLAN_AMBIGUOUS");
+  const plan=plans[0],pp=plan.record_json.payload;
+  const indexes=(await pool.query(`SELECT * FROM operation_plan_index_v1 WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id=$4 AND operation_plan_id=$5`,[...args,pp.operation_plan_id])).rows;
+  if(indexes.length!==1)fail("FOP_B5_INDEX_MISSING");
+  const idx=indexes[0];
+  if(idx.status!=="SUCCEEDED"||!idx.act_task_id||!idx.receipt_fact_id)fail("FOP_B5_TERMINAL_CHAIN_REQUIRED");
+  const byId=async(id:string,type:string)=>{
+    const rows=(await pool.query("SELECT fact_id,source,record_json FROM facts WHERE fact_id=$1",[id])).rows;
+    if(rows.length!==1||rows[0].record_json.type!==type)fail("FOP_B5_EXACT_SOURCE_MISSING");
+    const row=rows[0];return row;
+  };
+  const req=await byId(pp.approval_request_fact_id,"approval_request_v1");
+  const dec=await byId(pp.approval_decision_fact_id,"approval_decision_v1");
+  const terminal=await byId(idx.source_fact_id,"operation_plan_v1");
+  const receipt=await byId(idx.receipt_fact_id,"ao_act_receipt_v0");
+  const rp=receipt.record_json.payload,m=rp.meta??{},model=m.irrigation_simulation_result_v1;
+  if(!model||m.evidence_class!=="TEST_ONLY"||m.formal_eligible!==false||m.physical_execution!==false||
+     m.source_lane!=="SIMULATED_DEV_ONLY"||rp.resource_usage?.water_l!==null||model.actual_metered_volume_l!==null||
+     rp.act_task_id!==idx.act_task_id||terminal.record_json.payload.receipt_fact_id!==receipt.fact_id||
+     terminal.record_json.payload.operation_plan_id!==pp.operation_plan_id||terminal.record_json.payload.status!=="SUCCEEDED")
+    fail("FOP_B5_SIMULATION_CHAIN_MISMATCH");
+  const task=await byId(model.source_task_fact_id,"ao_act_task_v0");
+  if(task.record_json.payload.act_task_id!==idx.act_task_id||task.record_json.payload.operation_plan_id!==pp.operation_plan_id||
+     req.record_json.payload.request_id!==pp.approval_request_id||dec.record_json.payload.request_id!==pp.approval_request_id)
+    fail("FOP_B5_PREDECESSOR_MISMATCH");
+  const ae=(await pool.query(`SELECT * FROM as_executed_record_v1 WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id=$4 AND task_id=$5 AND receipt_id=$6`,[...args,idx.act_task_id,receipt.fact_id])).rows;
+  const ac=(await pool.query(`SELECT fact_id,record_json FROM facts WHERE ${scoped} AND record_json::jsonb->>'type'='acceptance_result_v1'
+    AND record_json::jsonb#>>'{payload,act_task_id}'=$5 AND record_json::jsonb#>>'{payload,receipt_id}'=$6`,[...args,idx.act_task_id,receipt.fact_id])).rows;
+  if(ae.length!==1||ac.length!==1)fail("FOP_B5_B4_SOURCE_AMBIGUOUS_OR_MISSING");
+  input.native_as_executed_records=ae;
+  input.facts=[req,dec,plan,task,receipt,ac[0]].map(row=>({fact_id:row.fact_id,type:row.record_json.type,payload:row.record_json.payload}));
+  input.link_candidates=[{scope,case_ref:input.case_record.ref,source_authority_ref:"native-plan:"+plan.fact_id,
+    server_verified:true,approval_request_fact_id:req.fact_id,approval_decision_fact_id:dec.fact_id,
+    operation_plan_fact_id:plan.fact_id,operation_plan_id:pp.operation_plan_id,task_fact_id:task.fact_id,
+    receipt_fact_id:receipt.fact_id,native_as_executed_record_id:ae[0].as_executed_id,acceptance_fact_id:ac[0].fact_id}];
+  // Missing actual meter/invoice and field observations stay absent.
+  return input;
+}

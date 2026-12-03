@@ -132,6 +132,43 @@ function upsertValues(record: OperationPlanIndexRecordV1): unknown[] {
 }
 
 export async function ensureOperationPlanIndexV1(pool: Pool | PoolClient): Promise<void> {
+  // The platform migration owns DDL. A restricted Runtime principal must
+  // validate the already-provisioned relation without attempting CREATE.
+  const authority = await pool.query<{ can_create: boolean }>(
+    "SELECT pg_catalog.has_schema_privilege(current_user, 'public', 'CREATE') AS can_create",
+  );
+  const canCreate = authority.rows[0]?.can_create;
+  if (canCreate === false) {
+    await pool.query(`
+      SELECT operation_plan_id, tenant_id, project_id, group_id, field_id,
+             zone_id, spatial_scope_json, season_id, program_id,
+             recommendation_id, recommendation_fact_id, approval_request_id,
+             approval_decision, approval_decision_fact_id, status, act_task_id,
+             receipt_fact_id, source_fact_id, created_ts, updated_ts, updated_at
+        FROM public.operation_plan_index_v1 WHERE FALSE
+    `);
+    const requiredIndexes = [
+      "idx_operation_plan_index_v1_scope_latest",
+      "idx_operation_plan_index_v1_approval_request",
+      "idx_operation_plan_index_v1_approval_decision_fact",
+      "idx_operation_plan_index_v1_recommendation",
+    ];
+    const indexes = await pool.query<{ index_name: string }>(`
+      SELECT index_relation.relname::text AS index_name
+        FROM pg_catalog.pg_index AS index_entry
+        JOIN pg_catalog.pg_class AS index_relation
+          ON index_relation.oid = index_entry.indexrelid
+       WHERE index_entry.indrelid = 'public.operation_plan_index_v1'::regclass
+         AND index_entry.indisvalid AND index_entry.indisready
+         AND index_relation.relname::text = ANY($1::text[])
+    `, [requiredIndexes]);
+    const available = new Set(indexes.rows.map(row => row.index_name));
+    if (!requiredIndexes.every(name => available.has(name))) {
+      throw new Error("OPERATION_PLAN_INDEX_PLATFORM_PROVISION_REQUIRED");
+    }
+    return;
+  }
+  if (canCreate !== true) throw new Error("OPERATION_PLAN_INDEX_SCHEMA_AUTHORITY_UNKNOWN");
   await pool.query(CREATE_TABLE_SQL);
   for (const indexSql of INDEX_SQL) {
     await pool.query(indexSql);

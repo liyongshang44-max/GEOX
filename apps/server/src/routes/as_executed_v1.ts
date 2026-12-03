@@ -112,8 +112,10 @@ export function registerAsExecutedV1Routes(app: FastifyInstance, pool: Pool): vo
         ...tenant,
         task_id,
         receipt_id: receipt_id || null,
+        simulation_authority: auth,
       });
-      await normalizeWholeFieldAsAppliedCoverage(pool, tenant, result.as_applied);
+      // Virtual coverage is not a whole-field measurement.
+      if(result.as_executed.executed?.is_simulated!==true)await normalizeWholeFieldAsAppliedCoverage(pool, tenant, result.as_applied);
       return reply.send({
         ok: true,
         as_executed: result.as_executed,
@@ -125,6 +127,10 @@ export function registerAsExecutedV1Routes(app: FastifyInstance, pool: Pool): vo
       if (code === "RECEIPT_NOT_FOUND") {
         return reply.status(404).send({ ok: false, error: code });
       }
+      if (code === "FOP_AS_EXECUTED_AUTHORITY_DENIED" || code === "FOP_AS_EXECUTED_DATABASE_DENIED") {
+        return reply.status(403).send({ok:false,error:code});
+      }
+      if(code.startsWith("FOP_AS_EXECUTED_"))return reply.status(422).send({ok:false,error:code});
       if (code === "INVALID_RECEIPT_TASK_ID") {
         return reply.status(422).send({ ok: false, error: code });
       }

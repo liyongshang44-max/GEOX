@@ -13,6 +13,7 @@ export function managerRoute(method,path){
  if(process.env.FOP_B1_NATIVE_TEST_ONLY==='1'&&process.env.GITHUB_REPOSITORY==='liyongshang44-max/farm-decision-workspace'&&process.env.GITHUB_HEAD_REF==='acceptance/fop01b-native-b1-private'){
   if(path===f+'/business-cases')return method==='GET'||method==='POST';
   if(new RegExp('^'+f+'/business-cases/'+id+'$').test(path))return method==='GET'||method==='PATCH';
+  if(process.env.FOP_B5_NATIVE_READ_TEST_ONLY==='1'&&new RegExp('^'+f+'/business-cases/'+id+'/native-outcome$').test(path))return method==='GET';
   if(new RegExp('^'+f+'/business-cases/'+id+'/(workflow|alternatives|review|decision|followups)$').test(path))return method==='POST';
  }
  if(path===f)return method==='PUT';

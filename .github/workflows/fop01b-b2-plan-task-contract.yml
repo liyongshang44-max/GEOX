@@ -1,0 +1,32 @@
+name: fop01b-b2-plan-task-contract
+
+on:
+  pull_request:
+    paths:
+      - "apps/server/src/domain/controlplane/fop_b2_plan_task_contract_v0.test.ts"
+      - "apps/server/src/domain/controlplane/ao_act_task_from_operation_plan_builder_v1.ts"
+      - "apps/server/src/domain/operations/operation_plan_transition_builder_v1.ts"
+      - ".github/workflows/fop01b-b2-plan-task-contract.yml"
+  push:
+    branches:
+      - "product/fop01b-b2-plan-task-contract"
+
+permissions:
+  contents: read
+
+jobs:
+  b2-pure-contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Native builder compatibility (synthetic test only)
+        run: node --import tsx --test apps/server/src/domain/controlplane/fop_b2_plan_task_contract_v0.test.ts
