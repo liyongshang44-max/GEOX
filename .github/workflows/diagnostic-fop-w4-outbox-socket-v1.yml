@@ -99,6 +99,8 @@ jobs:
             minio-init:
               image: $LOCAL_MC
               pull_policy: never
+            server:
+              restart: "no"
           YAML
 
           {
@@ -147,32 +149,57 @@ jobs:
           docker compose --env-file .env.w4 -f docker-compose.commercial_v1.yml -f "$RUNNER_TEMP/mcft-qualification-minio.yml" logs executor > "$EXECUTOR_LOG" 2>&1 || true
           ! grep -E 'FST_ERR_REP_ALREADY_SENT|ERR_HTTP_HEADERS_SENT|Reply was already sent|reply already sent' "$SERVER_LOG"
           ! grep -E 'AUTH_SCOPE_DENIED|AUTH_ROLE_SCOPE_DENIED|EXECUTOR_IDENTITY_MISMATCH|EXECUTOR_PRINCIPAL_REQUIRED' "$EXECUTOR_LOG"
-      - name: Correlated server diagnostics (no credentials or raw payloads)
+      - name: Preserve exact process exit and sanitized fatal stderr
         if: always()
         run: |
           set -euo pipefail
-          docker compose --env-file .env.w4 -f docker-compose.commercial_v1.yml -f "$RUNNER_TEMP/mcft-qualification-minio.yml" ps
-          docker inspect geox-v1-server --format 'status={{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}} restart={{.RestartCount}}' || true
+          docker inspect geox-v1-server --format 'status={{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}} restart={{.RestartCount}} restart_policy={{.HostConfig.RestartPolicy.Name}} started={{.State.StartedAt}} finished={{.State.FinishedAt}}' || true
+          cid="$(docker inspect -f '{{.Id}}' geox-v1-server 2>/dev/null || true)"
+          if [ -n "$cid" ]; then
+            created="$(docker inspect -f '{{.Created}}' "$cid")"
+            docker events --since "$created" --until "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --filter "container=$cid" --filter event=die --filter event=oom --filter event=kill --filter event=restart --format '{{.Time}} {{.Action}} exit={{index .Actor.Attributes "exitCode"}} signal={{index .Actor.Attributes "signal"}}' || true
+            docker logs --timestamps "$cid" >/tmp/w4-exact-server.log 2>&1 || true
+          fi
           curl --max-time 5 -s -o /dev/null -w 'POST_PROBE_HEALTH_HTTP=%{http_code}\n' http://127.0.0.1:3001/api/health || true
           python3 - <<'PY'
           import json, pathlib, re
-          p=pathlib.Path('/tmp/bline-w4-server.log')
-          rows=[]
+          p=pathlib.Path('/tmp/w4-exact-server.log')
+          rows=[]; plain=[]
           for line in p.read_text(errors='replace').splitlines() if p.exists() else []:
-              try: row=json.loads(line[line.index('{'):])
-              except (ValueError, json.JSONDecodeError): continue
+              body=line.split(' ',1)[-1]
+              try: row=json.loads(body)
+              except (ValueError, json.JSONDecodeError):
+                  plain.append(body); continue
               if isinstance(row,dict): rows.append(row)
-          ids={r.get('reqId') for r in rows if 'w4-current-test-' in str((r.get('req') or {}).get('url','')) and '-fop-outbox-task/dispatch' in str((r.get('req') or {}).get('url',''))}
+          def safe_class(s):
+              s=str(s or '')
+              return s if re.fullmatch(r'[A-Za-z][A-Za-z0-9_]{0,79}',s) else None
+          def describe(s):
+              s=str(s or '')
+              patterns=[r'permission denied for (?:table|relation|schema|sequence|function) [a-zA-Z_][a-zA-Z0-9_]*',r'Cannot read properties of (?:undefined|null) \(reading [\'"][A-Za-z0-9_]+[\'"]\)',r'[A-Za-z_][A-Za-z0-9_.]* is (?:not defined|not a function)',r'Connection terminated unexpectedly',r'Unhandled [\'"]error[\'"] event',r'JavaScript heap out of memory',r'Maximum call stack size exceeded',r'Invalid status code']
+              return [m.group(0) for pattern in patterns for m in re.finditer(pattern,s,re.I)][:4]
+          def frames(s):
+              out=[]
+              for line in str(s or '').splitlines():
+                  if not re.match(r'^\s*at\s',line): continue
+                  m=re.search(r'((?:file://)?/app/[A-Za-z0-9_./@+-]+:\d+:\d+|node:[A-Za-z0-9_./-]+:\d+:\d+)',line)
+                  if m: out.append(m.group(1))
+              return out[:16]
+          ids={r.get('reqId') for r in rows if '-fop-outbox-task/dispatch' in str((r.get('req') or {}).get('url',''))}
           ids.discard(None)
-          print(json.dumps({'diagnostic_only':True,'matching_request_ids':sorted(ids),'parsed_log_rows':len(rows)}))
+          print(json.dumps({'diagnostic_only':True,'matching_request_ids':sorted(ids),'json_rows':len(rows),'non_json_rows':len(plain)}))
           for r in rows:
-              if r.get('reqId') not in ids and not (isinstance(r.get('level'),int) and r['level']>=50): continue
+              if r not in rows[-16:] and r.get('reqId') not in ids and not (isinstance(r.get('level'),int) and r['level']>=50): continue
               err=r.get('err') or {}
               if not isinstance(err,dict): err={}
-              stack=err.get('stack') or ''
-              frames=[x.strip()[:240] for x in str(stack).splitlines() if re.match(r'^\s+at\s',x)][:12]
               req=r.get('req') or {}; res=r.get('res') or {}
-              print(json.dumps({'time':r.get('time'),'reqId':r.get('reqId'),'level':r.get('level'),'method':req.get('method'),'fixture_outbox': '-fop-outbox-task/dispatch' in str(req.get('url','')),'statusCode':res.get('statusCode'),'responseTime':r.get('responseTime'),'error_type':err.get('type'),'error_code':err.get('code'),'stack_frames':frames}))
+              print(json.dumps({'time':r.get('time'),'reqId':r.get('reqId'),'level':r.get('level'),'method':req.get('method'),'fixture_outbox':'-fop-outbox-task/dispatch' in str(req.get('url','')),'statusCode':res.get('statusCode'),'error_type':safe_class(err.get('type')),'error_code':safe_class(err.get('code')),'recognized_error':describe(err.get('message')),'frames':frames(err.get('stack'))}))
+          for line in plain[-160:]:
+              kind=re.search(r'\b(?:TypeError|ReferenceError|RangeError|SyntaxError|AssertionError|Error|FATAL ERROR|error):',line)
+              sql=re.search(r'\bcode:\s*[\'"]([A-Z0-9]{5})[\'"]',line)
+              known=describe(line); stack=frames(line)
+              if kind or sql or known or stack:
+                  print(json.dumps({'stderr_class':kind.group(0) if kind else None,'sqlstate':sql.group(1) if sql else None,'recognized_error':known,'frames':stack}))
           PY
       - name: Stop Commercial runtime
         if: always()
