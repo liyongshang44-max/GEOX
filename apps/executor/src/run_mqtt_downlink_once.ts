@@ -1,6 +1,6 @@
 // GEOX/apps/executor/src/run_mqtt_downlink_once.ts
 // Control-4 explicit MQTT adapter runtime: drain dispatch outbox once, publish one or more downlinks,
-// audit the publish, then optionally append synthetic receipts.
+// audit the publish; only a device-originated receipt may establish execution.
 // This runtime is intentionally NOT a scheduler and NOT an infinite polling loop.
 
 import crypto from "node:crypto"; // Used for stable executor ids and payload hashes.
@@ -56,7 +56,7 @@ function parseArgs(argv: string[]): Args {
   const mqttUrl = get("mqttUrl") ?? process.env.GEOX_MQTT_URL ?? "mqtt://127.0.0.1:1883"; // Resolve broker URL.
   const qos = Math.max(0, Math.min(2, Number.parseInt(get("qos") ?? process.env.GEOX_MQTT_QOS ?? "1", 10) || 1)); // Clamp MQTT QoS.
   const retain = parseBool(get("retain") ?? process.env.GEOX_MQTT_RETAIN, false); // Parse retain flag safely.
-  const skipReceipt = parseBool(get("skipReceipt") ?? process.env.GEOX_SKIP_RECEIPT, false); // Parse publish-only mode safely.
+  const skipReceipt = parseBool(get("skipReceipt") ?? process.env.GEOX_SKIP_RECEIPT, true); // Parse publish-only mode safely.
   const act_task_id = (get("act_task_id") ?? process.env.GEOX_TARGET_ACT_TASK_ID ?? "").trim() || undefined; // Optional task filter for exact-target dispatch.
   const leaseSeconds = Math.max(5, Math.min(300, Number.parseInt(get("leaseSeconds") ?? process.env.GEOX_DISPATCH_LEASE_SECONDS ?? "30", 10) || 30)); // Clamp queue lease duration.
 
@@ -109,6 +109,7 @@ async function claimDispatchQueue(args: Args): Promise<any[]> {
     executor_id: args.executor_id,
     limit: args.limit,
     lease_seconds: args.leaseSeconds,
+    dispatch_protocol: "FENCED_DISPATCH_V1",
     adapter_hint: "mqtt_downlink_once_v1",
     ...(args.act_task_id ? { act_task_id: args.act_task_id } : {})
   }; // Claim body for atomic queue lease.
@@ -234,42 +235,9 @@ async function auditDownlinkPublished(
   }); // Append audit fact via v1 route.
 }
 
-async function writeReceipt(args: Args, item: any): Promise<any> {
-  const end = nowMs(); // Execution end time.
-  const start = end - 50; // Tiny synthetic start time.
-  const actTaskId = String(item?.task?.payload?.act_task_id ?? item?.act_task_id ?? item?.outbox?.payload?.act_task_id ?? ""); // Normalize task id.
-  const outboxFactId = String(item?.outbox_fact_id ?? ""); // Normalize outbox fact id.
-
-  const body = {
-    tenant_id: args.tenant_id, // Scope tenant id.
-    project_id: args.project_id, // Scope project id.
-    group_id: args.group_id, // Scope group id.
-    task_id: actTaskId, // Required receipt task id.
-    command_id: actTaskId, // Required receipt command id.
-    act_task_id: actTaskId, // Link receipt to task id.
-    executor_id: { kind: "script", id: args.executor_id, namespace: "executor_runtime_v1" }, // Synthetic executor identity.
-    execution_time: { start_ts: start, end_ts: end }, // Minimal valid execution window.
-    execution_coverage: { kind: "field", ref: "simulated" }, // Minimal valid coverage.
-    resource_usage: { fuel_l: 0, electric_kwh: 0, water_l: 0, chemical_ml: 0 }, // Minimal valid resource usage.
-    logs_refs: [{ kind: "stdout", ref: `executor://mqtt_downlink_once/${outboxFactId}` }], // Stable log reference.
-    status: "executed", // Happy-path synthetic status.
-    constraint_check: { violated: false, violations: [] }, // Minimal valid constraint result.
-    observed_parameters: {}, // Minimal valid observed parameter set.
-    meta: {
-      idempotency_key: `mqtt_downlink_once_${outboxFactId}`, // Stable synthetic receipt idempotency key.
-      runtime: "mqtt_downlink_once_v1", // Stable runtime marker.
-      outbox_fact_id: outboxFactId // Echo outbox linkage for auditability.
-    } // End receipt meta.
-  }; // Minimal valid receipt payload after broker publish.
-
-  return httpJson(`${args.baseUrl}/api/v1/ao-act/receipts`, args.token, {
-    method: "POST",
-    body: JSON.stringify(body)
-  }); // Use stable v1 receipt path.
-}
-
 async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2)); // Parse CLI flags/env.
+  if (!args.skipReceipt) throw new Error("DEVICE_ORIGINATED_RECEIPT_REQUIRED");
 
   console.log(`INFO: run_mqtt_downlink_once baseUrl=${args.baseUrl}`); // Trace base URL.
   console.log(`INFO: mqttUrl=${args.mqttUrl}`); // Trace broker URL.
@@ -312,20 +280,21 @@ async function main(): Promise<void> {
 
       console.log(`INFO: publishing act_task_id=${actTaskId} topic=${topic} device_id=${deviceId} outbox_fact_id=${outboxFactId}`); // Trace publish target with outbox id.
 
+      const start = await httpJson(`${args.baseUrl}/api/v1/ao-act/dispatches/state`, args.token, {
+        method: "POST", body: JSON.stringify({
+          tenant_id: args.tenant_id, project_id: args.project_id, group_id: args.group_id,
+          act_task_id: actTaskId, command_id: actTaskId, outbox_fact_id: outboxFactId,
+          lease_token: item.lease_token, state: "DISPATCHED", dispatch_protocol: "FENCED_DISPATCH_V1"
+        })
+      });
+      if (start?.ok !== true || start?.dispatch_started !== true) throw new Error("DISPATCH_START_NOT_GRANTED");
       await publishOnce(client, topic, payloadJson, qos, retain); // Publish one MQTT message.
 
       const audit = await auditDownlinkPublished(args, item, topic, payload, qos, retain); // Append audit fact for successful publish.
       console.log(`INFO: wrote downlink audit fact_id=${audit.published_fact_id} already_published=${Boolean(audit.already_published)}`); // Trace publish audit result.
 
-      if (args.skipReceipt) {
-        console.log(`INFO: skipReceipt=true; waiting for device-originated receipt for act_task_id=${actTaskId}`); // Control-4 mode leaves receipt to device/uplink runtime.
-        console.log(`PASS: mqtt adapter completed act_task_id=${actTaskId}`); // PASS marker for publish-only mode.
-        continue; // Do not synthesize any receipt in device-originated mode.
-      }
-
-      const receipt = await writeReceipt(args, item); // Append receipt after successful publish when synthetic mode is enabled.
-      console.log(`INFO: synthetic receipt written ack_fact_id=${receipt.ack_fact_id ?? ""} fact_id=${receipt.fact_id} wrapper_fact_id=${receipt.wrapper_fact_id ?? ""}`); // Trace synthetic receipt linkage.
-      console.log(`PASS: mqtt adapter completed act_task_id=${actTaskId}`); // PASS marker for acceptance scripts.
+      console.log(`INFO: waiting for device-originated receipt for act_task_id=${actTaskId}`);
+      console.log(`PASS: mqtt adapter completed act_task_id=${actTaskId}`);
     }
   } finally {
     client.end(true); // Always close MQTT socket before process exit.

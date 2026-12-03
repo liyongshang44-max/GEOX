@@ -247,6 +247,36 @@ function normalizeStatePayload(stateType: DerivedSensingStateTypeV1, payload: Re
 }
 
 export async function ensureDerivedSensingStateProjectionV1(db: DbConn): Promise<void> {
+  // Commercial Server schema is externally preprovisioned. The Runtime must
+  // not acquire a session-level migration lock through Pool.query (a later
+  // unlock can land on a different session). Validate the installed shape
+  // without DDL, cleanup writes or advisory locks.
+  const identity = await db.query("SELECT current_user AS principal");
+  if (identity.rows[0]?.principal === "geox_runtime_v1") {
+    const result = await db.query(`
+      SELECT pg_catalog.to_regclass('public.derived_sensing_state_index_v1') IS NOT NULL
+        AND (SELECT count(*) FROM pg_catalog.pg_attribute
+          WHERE attrelid=pg_catalog.to_regclass('public.derived_sensing_state_index_v1')
+            AND attname IN ('source_observation_ids_json','source_device_ids_json')
+            AND attnum>0 AND NOT attisdropped AND attnotnull AND atttypid='jsonb'::regtype)=2
+        AND EXISTS (SELECT 1 FROM pg_catalog.pg_index
+          WHERE indrelid=pg_catalog.to_regclass('public.derived_sensing_state_index_v1')
+            AND indexrelid=pg_catalog.to_regclass('public.idx_derived_sensing_state_index_v1_scope_time')
+            AND indisvalid)
+        AND EXISTS (SELECT 1 FROM pg_catalog.pg_index
+          WHERE indrelid=pg_catalog.to_regclass('public.derived_sensing_state_index_v1')
+            AND indexrelid=pg_catalog.to_regclass('public.idx_derived_sensing_state_index_v1_type_time')
+            AND indisvalid)
+        AND EXISTS (SELECT 1 FROM pg_catalog.pg_index
+          WHERE indrelid=pg_catalog.to_regclass('public.derived_sensing_state_index_v1')
+            AND indexrelid=pg_catalog.to_regclass('public.ux_derived_sensing_state_index_v1_fact_id')
+            AND indisvalid AND indisunique) AS preprovisioned
+    `);
+    if (result.rows[0]?.preprovisioned !== true) {
+      throw new Error("DERIVED_SENSING_STATE_SCHEMA_PREPROVISION_REQUIRED");
+    }
+    return;
+  }
   await db.query("SELECT pg_advisory_lock($1)", [DERIVED_SENSING_STATE_PROJECTION_INIT_LOCK_KEY_V1]);
   try {
     await db.query(

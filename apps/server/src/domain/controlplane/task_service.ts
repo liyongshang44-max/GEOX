@@ -327,6 +327,7 @@ async function ensureDispatchQueueRuntime(pool: Pool): Promise<void> {
           claimed_by text NULL,
           claimed_ts bigint NULL,
           lease_until_ts bigint NULL,
+          dispatch_started boolean NULL,
           publish_fact_id text NULL,
           ack_fact_id text NULL,
           receipt_fact_id text NULL,
@@ -348,6 +349,7 @@ async function ensureDispatchQueueRuntime(pool: Pool): Promise<void> {
       await pool.query(`ALTER TABLE dispatch_queue_v1 ADD COLUMN IF NOT EXISTS claimed_ts bigint`);
       await pool.query(`ALTER TABLE dispatch_queue_v1 ADD COLUMN IF NOT EXISTS lease_until_ts bigint`);
       await pool.query(`ALTER TABLE dispatch_queue_v1 ADD COLUMN IF NOT EXISTS lease_expire_at bigint`);
+      await pool.query(`ALTER TABLE dispatch_queue_v1 ADD COLUMN IF NOT EXISTS dispatch_started boolean`);
       await pool.query(`ALTER TABLE dispatch_queue_v1 ADD COLUMN IF NOT EXISTS attempt_no integer NOT NULL DEFAULT 0`);
       await pool.query(`ALTER TABLE dispatch_queue_v1 ADD COLUMN IF NOT EXISTS attempt_count integer NOT NULL DEFAULT 0`);
       await pool.query(`UPDATE dispatch_queue_v1 SET command_id = act_task_id WHERE command_id IS NULL OR command_id = ''`);
@@ -398,7 +400,13 @@ async function upsertDispatchQueueReady(pool: Pool | PoolClient, row: {
        lease_expires_at = NULL,
        lease_expire_at = NULL,
        lease_until_ts = NULL,
-       updated_at = NOW()`,
+       updated_at = NOW()
+     WHERE dispatch_queue_v1.state = 'READY'
+       AND dispatch_queue_v1.attempt_count = 0
+       AND dispatch_queue_v1.attempt_no = 0
+       AND dispatch_queue_v1.publish_fact_id IS NULL
+       AND dispatch_queue_v1.ack_fact_id IS NULL
+       AND dispatch_queue_v1.receipt_fact_id IS NULL`,
     [
       row.queue_id,
       row.tenant.tenant_id,
@@ -511,7 +519,8 @@ async function claimDispatchQueueRows(
   executorId: string,
   leaseToken: string,
   actTaskId?: string,
-  adapterHint?: string
+  adapterHint?: string,
+  fencedDispatch = false
 ): Promise<any[]> {
   await ensureDispatchQueueRuntime(pool);
   const client = await pool.connect();
@@ -526,20 +535,23 @@ async function claimDispatchQueueRows(
           AND group_id = $3
           AND ($4::text IS NULL OR act_task_id = $4)
           AND ($5::text IS NULL OR adapter_hint IS NULL OR adapter_hint = $5)
+          -- NULL is legacy/unknown: never reclaim a previously claimed legacy row.
+          -- Only the fenced protocol can prove that a claim has not started sending.
           AND (
-            state = 'READY'
-            OR (
-              state = 'DISPATCHED'
-              AND lease_until_ts IS NOT NULL
-              AND lease_until_ts <= (extract(epoch from now()) * 1000)::bigint
-            )
+            (state = 'READY' AND attempt_count = 0 AND attempt_no = 0)
+            OR ($10::boolean AND state = 'DISPATCHED' AND dispatch_started IS FALSE
+                AND lease_expires_at <= clock_timestamp())
           )
+          AND publish_fact_id IS NULL
+          AND ack_fact_id IS NULL
+          AND receipt_fact_id IS NULL
         ORDER BY created_at ASC, queue_id ASC
         FOR UPDATE SKIP LOCKED
         LIMIT $6
       )
       UPDATE dispatch_queue_v1 q
       SET state = 'DISPATCHED',
+          dispatch_started = CASE WHEN $10::boolean THEN FALSE ELSE NULL END,
           claim_id = $7,
           lease_token = $7,
           leased_by = $8,
@@ -556,7 +568,7 @@ async function claimDispatchQueueRows(
       RETURNING q.*
     `;
     const normalizedAdapterHint = normalizeAdapterHint(adapterHint);
-    const res = await client.query(sql, [tenant.tenant_id, tenant.project_id, tenant.group_id, actTaskId ?? null, normalizedAdapterHint, limit, leaseToken, executorId, leaseSeconds]);
+    const res = await client.query(sql, [tenant.tenant_id, tenant.project_id, tenant.group_id, actTaskId ?? null, normalizedAdapterHint, limit, leaseToken, executorId, leaseSeconds, fencedDispatch]);
     await client.query('COMMIT');
     return res.rows ?? [];
   } catch (err) {
@@ -3178,12 +3190,13 @@ export function registerControlPlaneV1Routes(app: FastifyInstance, pool: Pool, o
     const claimedExecutorId = String(body.executor_id ?? "").trim();
     if (claimedExecutorId && claimedExecutorId !== String(auth.actor_id)) return reply.status(403).send({ ok: false, error: "EXECUTOR_IDENTITY_MISMATCH" });
     const executor_id = String(auth.actor_id);
-    const lease_token = String(body.lease_token ?? `lease_${randomUUID().replace(/-/g, "")}`).trim();
+    const fencedDispatch = body.dispatch_protocol === "FENCED_DISPATCH_V1";
+    const lease_token = fencedDispatch ? `lease_${randomUUID().replace(/-/g, "")}` : String(body.lease_token ?? `lease_${randomUUID().replace(/-/g, "")}`).trim();
     const actTaskId = typeof body.act_task_id === "string" && body.act_task_id.trim() ? body.act_task_id.trim() : undefined;
     const adapterHint = typeof body.adapter_hint === "string" && body.adapter_hint.trim() ? body.adapter_hint.trim() : undefined;
-    const rows = await claimDispatchQueueRows(pool, tenant, limit, lease_seconds, executor_id, lease_token, actTaskId, adapterHint);
+    const rows = await claimDispatchQueueRows(pool, tenant, limit, lease_seconds, executor_id, lease_token, actTaskId, adapterHint, fencedDispatch);
     const claimedIds = rows.map((r: any) => String(r.queue_id)).filter(Boolean);
-    const items = await listDispatchQueueByIds(pool, tenant, claimedIds);
+    const items = (await listDispatchQueueByIds(pool, tenant, claimedIds)).filter(item => item.lease_token === lease_token && item.leased_by === executor_id);
 
     const deliverableItems: any[] = [];
     for (const item of items) {
@@ -3237,14 +3250,33 @@ export function registerControlPlaneV1Routes(app: FastifyInstance, pool: Pool, o
     if (!requireExecutorServicePrincipalV1(auth, reply)) return reply;
     const body: any = req.body ?? {};
     const tenant: TenantTriple = parseTenantFromBody(body);
-    if (!requireTenantFieldsPresentOr400(tenant, reply)) return;
-    if (!requireTenantMatchOr404(auth, tenant, reply)) return;
+    if (!requireTenantFieldsPresentOr400(tenant, reply)) return reply;
+    if (!requireTenantMatchOr404(auth, tenant, reply)) return reply;
     const act_task_id = String(body.act_task_id ?? "").trim();
     const command_id = String(body.command_id ?? act_task_id).trim();
     const state = String(body.state ?? "").trim().toUpperCase();
     if (!act_task_id) return badRequest(reply, "MISSING_ACT_TASK_ID");
     if (!command_id) return badRequest(reply, "MISSING_COMMAND_ID");
     if (!["DISPATCHED", "ACKED", "SUCCEEDED", "FAILED"].includes(state)) return badRequest(reply, "INVALID_STATE");
+    // A successful one-shot compare-and-set must precede every fenced adapter invocation.
+    // Lost responses are ambiguous: do not grant a second start for the same claim.
+    if (body.dispatch_protocol === "FENCED_DISPATCH_V1") {
+      const leaseToken = String(body.lease_token ?? "").trim();
+      const outboxFactId = String(body.outbox_fact_id ?? "").trim();
+      if (state !== "DISPATCHED" || !leaseToken || !outboxFactId) return badRequest(reply, "DISPATCH_START_BINDING_REQUIRED");
+      await ensureDispatchQueueRuntime(pool);
+      const start = await pool.query(
+        `UPDATE dispatch_queue_v1 SET dispatch_started = TRUE, updated_at = NOW()
+         WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND act_task_id=$4
+           AND command_id=$5 AND outbox_fact_id=$6 AND lease_token=$7 AND leased_by=$8
+           AND state='DISPATCHED' AND dispatch_started IS FALSE
+           AND lease_expires_at > clock_timestamp()
+           AND publish_fact_id IS NULL AND ack_fact_id IS NULL AND receipt_fact_id IS NULL`,
+        [tenant.tenant_id, tenant.project_id, tenant.group_id, act_task_id, command_id, outboxFactId, leaseToken, String(auth.actor_id)]
+      );
+      if (start.rowCount !== 1) return reply.status(409).send({ok:false,error:"DISPATCH_START_DENIED"});
+      return reply.send({ok:true,dispatch_started:true});
+    }
     const changed = await transitionDispatchQueueState(pool, tenant, act_task_id, command_id, state as any);
     const queueState = changed ? state : await loadDispatchQueueStateByActTask(pool, tenant, act_task_id, command_id);
 

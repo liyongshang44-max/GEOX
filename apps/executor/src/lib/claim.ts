@@ -67,6 +67,7 @@ export async function claimDispatchTasks(args: ClaimArgs): Promise<any[]> {
       group_id: args.group_id,
       executor_id: args.executor_id,
       limit,
+      dispatch_protocol: "FENCED_DISPATCH_V1",
       lease_seconds: Math.max(5, Number.parseInt(String(args.lease_seconds ?? 30), 10) || 30),
       ...(args.adapter_hint ? { adapter_hint: args.adapter_hint } : {}),
       ...(requestedTaskId ? { act_task_id: requestedTaskId } : {})
@@ -101,7 +102,7 @@ export async function claimDispatchTasks(args: ClaimArgs): Promise<any[]> {
     if (byTask.size >= limit) break;
   }
 
-  if (requestedTaskId && !byTask.has(requestedTaskId)) {
+  if (requestedTaskId && out.items.length > 0 && !byTask.has(requestedTaskId)) {
     throw new Error(`CLAIM_RETURNED_UNEXPECTED_TASK: expected=${requestedTaskId} got=${JSON.stringify(out.items)}`);
   }
 
