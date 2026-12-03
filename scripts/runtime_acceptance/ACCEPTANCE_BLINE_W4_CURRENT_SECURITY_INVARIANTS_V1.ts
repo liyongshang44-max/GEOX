@@ -121,8 +121,8 @@ async function main(){
  await denial("RECEIPT_WRONG_CALLER",f,"/api/v1/actions/receipt",client,f.receipt);
  f=await seed("wrong-actor");
  await denial("RECEIPT_WRONG_EXECUTOR",f,"/api/v1/actions/receipt",executor,{...f.receipt,executor_id:{...f.receipt.executor_id,id:"foreign-actor"}},"EXECUTOR_IDENTITY_MISMATCH");
- // Separate business identity tests from the preceding cross-tenant request.
- // This preserves every test and disambiguates the crash from the prior run.
+ // Complete Task/Plan/Field identity probes before the cross-tenant liveness probe.
+ // The following simulator request proves the server remains responsive after the 404.
  f=await seed("wrong-plan");
  await denial("RECEIPT_OTHER_PLAN",f,"/api/v1/actions/receipt",executor,{...f.receipt,operation_plan_id:f.other},"TASK_PLAN_MISMATCH");
  f=await seed("wrong-field");

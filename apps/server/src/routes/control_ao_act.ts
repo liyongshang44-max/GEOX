@@ -969,7 +969,40 @@ async function createAoActTaskCoreV1(input: {
     const act_task_id = `act_${randomUUID().replace(/-/g, "")}`;
 
     const created_at_ts = Date.now();
-    const record_json = { type: "ao_act_task_v0", payload: { tenant_id: taskTenant.tenant_id, project_id: taskTenant.project_id, group_id: taskTenant.group_id, operation_plan_id: parsedBody.operation_plan_id, approval_request_async function handleAoActReceiptV1(app: FastifyInstance, pool: Pool, req: any, reply: any, deprecated = false) {
+    const record_json = { type: "ao_act_task_v0", payload: { tenant_id: taskTenant.tenant_id, project_id: taskTenant.project_id, group_id: taskTenant.group_id, operation_plan_id: parsedBody.operation_plan_id, approval_request_id: parsedBody.approval_request_id, program_id: parsedBody.program_id ?? parsedBody.meta?.program_id ?? null, field_id: parsedBody.field_id ?? parsedBody.meta?.field_id ?? null, season_id: parsedBody.season_id ?? parsedBody.meta?.season_id ?? null, act_task_id, issuer: parsedBody.issuer, action_type: parsedBody.action_type, task_type: String(parsedBody.meta?.task_type ?? parsedBody.action_type).trim() || parsedBody.action_type, target: parsedBody.target, time_window: parsedBody.time_window, parameter_schema: parsedBody.parameter_schema, parameters: parsedBody.parameters, constraints: hardRuleConstraints, precheck: hardRulePrecheck, created_at_ts, meta: parsedBody.meta } };
+    const fact_id = randomUUID();
+    await pool.query("INSERT INTO facts (fact_id, occurred_at, source, record_json) VALUES ($1, NOW(), $2, $3::jsonb)", [fact_id, FACT_SOURCE_AO_ACT_V0, record_json]);
+    await writeAoActAuthzAuditFactV0(pool, { event: "task_write", actor_id: auth.actor_id, token_id: auth.token_id, target_fact_id: fact_id, act_task_id });
+    await recordSecurityAuditEventV1(pool, { tenant_id: taskTenant.tenant_id, project_id: taskTenant.project_id, group_id: taskTenant.group_id, ...auditContextFromRequestV1(req, auth), action: "action.task_created", target_type: "act_task", target_id: act_task_id, field_id: String(parsedBody.field_id ?? parsedBody.meta?.field_id ?? "").trim() || undefined, result: "ALLOW", source, metadata: { operation_plan_id: parsedBody.operation_plan_id, approval_request_id: parsedBody.approval_request_id, device_id: String(parsedBody.meta?.device_id ?? "").trim() || undefined, action_type: parsedBody.action_type } });
+    return { ok: true, fact_id, act_task_id, precheck: hardRulePrecheck, task_meta: parsedBody.meta ?? null };
+  } catch (e: any) {
+    return { ok: false, status: 400, error: e?.message ?? "BAD_REQUEST" };
+  }
+}
+
+async function handleAoActTaskV1(app: FastifyInstance, pool: Pool, req: any, reply: any, deprecated = false) {
+  if (deprecated) {
+    markLegacyCompatibilityResponse(reply, "/api/v1/actions/task");
+    logLegacyAoActWarning(app, req, legacyAoActRouteV1("task"));
+  }
+  const auth = requireAoActAnyScopeV0(req, reply, ["action.task.create", "ao_act.task.write"]);
+  if (!auth) return reply;
+  if (!requireActionTaskCreateRoleV1(reply, auth)) {
+    const raw = (req as any).body ?? {};
+    const tenant_id = String(raw.tenant_id ?? auth.tenant_id ?? "").trim();
+    const project_id = String(raw.project_id ?? auth.project_id ?? "").trim();
+    const group_id = String(raw.group_id ?? auth.group_id ?? "").trim();
+    if (tenant_id && project_id && group_id) {
+      await recordSecurityAuditEventV1(pool, { tenant_id, project_id, group_id, ...auditContextFromRequestV1(req, auth), action: "security.denied", target_type: "act_task", result: "DENY", error_code: "ACTION_TASK_CREATE_ROLE_DENIED", source: "api/v1/actions/task" }).catch(() => undefined);
+    }
+    return reply;
+  }
+  const result = await createAoActTaskCoreV1({ pool, req, auth, tenant: { tenant_id: auth.tenant_id, project_id: auth.project_id, group_id: auth.group_id }, body: (req as any).body ?? {}, source: "api/v1/actions/task" });
+  if (!result.ok) return reply.status(result.status).send({ ok: false, error: result.error, ...(result.detail ? { detail: result.detail } : {}) });
+  return reply.send({ ok: true, fact_id: result.fact_id, act_task_id: result.act_task_id, precheck: result.precheck });
+}
+
+async function handleAoActReceiptV1(app: FastifyInstance, pool: Pool, req: any, reply: any, deprecated = false) {
   if (deprecated) {
     markLegacyCompatibilityResponse(reply, "/api/v1/actions/receipt");
     logLegacyAoActWarning(app, req, legacyAoActRouteV1("receipt"));
@@ -1256,93 +1289,6 @@ if (dup) { // If a duplicate exists, reject to avoid semantic pollution from ret
       });
     } catch (e: any) {
       if (reply.sent) return reply; // Never emit a second response after a guard has already sent one.
-      const msg = String(e?.message ?? "BAD_REQUEST"); // Normalize error message.
-      if (msg === "NOT_FOUND") return reply.status(404).send({ ok: false, error: "NOT_FOUND" }); // Enforce non-enumerable cross-tenant failure.
-      return reply.status(400).send({ ok: false, error: msg });
-    }
-}
-
-) = $2
-          AND (record_json::jsonb#>>'{payload,project_id}') = $3
-          AND (record_json::jsonb#>>'{payload,group_id}') = $4
-        ORDER BY occurred_at DESC, fact_id DESC
-        LIMIT 1
-      `;
-      const latestPlanRes = await pool.query(latestPlanSql, [body.operation_plan_id, tenant.tenant_id, tenant.project_id, tenant.group_id]);
-      if ((latestPlanRes.rowCount ?? 0) === 0) throw new Error("PLAN_NOT_FOUND");
-      const latestPlan = latestPlanRes.rows[0]?.record_json ?? {};
-      const planPayload = latestPlan?.payload ?? {};
-      const currentStatus = String(planPayload.status ?? "").trim().toUpperCase();
-      if (currentStatus === "SUCCEEDED" || currentStatus === "FAILED") {
-        return reply.send({
-          ok: true,
-          fact_id,
-          terminal_deduped: true,
-          evidence_trace: {
-            expected_requirements: expectedEvidenceRequirements,
-            provided_kinds: providedEvidenceKinds,
-            missing_requirements: missingEvidenceRequirements
-          }
-        });
-      }
-
-      const receiptStatus = String(body.status ?? "").toLowerCase();
-      const terminalState = receiptStatus === "executed" ? "SUCCEEDED" : "FAILED";
-
-      const transitionFactId = randomUUID();
-      await pool.query(
-        "INSERT INTO facts (fact_id, occurred_at, source, record_json) VALUES ($1, NOW(), $2, $3::jsonb)",
-        [transitionFactId, FACT_SOURCE_AO_ACT_V0, {
-          type: "operation_plan_transition_v1",
-          payload: {
-            tenant_id: tenant.tenant_id,
-            project_id: tenant.project_id,
-            group_id: tenant.group_id,
-            operation_plan_id: body.operation_plan_id,
-            from_status: currentStatus || "ACKED",
-            status: terminalState,
-            trigger: "receipt",
-            act_task_id: body.act_task_id,
-            receipt_fact_id: fact_id,
-            created_ts: Date.now()
-          }
-        }]
-      );
-
-      const planFactId = randomUUID();
-      await pool.query(
-        "INSERT INTO facts (fact_id, occurred_at, source, record_json) VALUES ($1, NOW(), $2, $3::jsonb)",
-        [planFactId, FACT_SOURCE_AO_ACT_V0, {
-          type: "operation_plan_v1",
-          payload: {
-            ...planPayload,
-            tenant_id: tenant.tenant_id,
-            project_id: tenant.project_id,
-            group_id: tenant.group_id,
-            operation_plan_id: body.operation_plan_id,
-            act_task_id: body.act_task_id,
-            status: terminalState,
-            receipt_fact_id: fact_id,
-            before_metrics: beforeMetrics,
-            after_metrics: afterMetrics,
-            actual_effect: computedEffect,
-            updated_ts: Date.now()
-          }
-        }]
-      );
-
-      return reply.send({
-        ok: true,
-        fact_id,
-        operation_plan_transition_fact_id: transitionFactId,
-        operation_plan_fact_id: planFactId,
-        evidence_trace: {
-          expected_requirements: expectedEvidenceRequirements,
-          provided_kinds: providedEvidenceKinds,
-          missing_requirements: missingEvidenceRequirements
-        }
-      });
-    } catch (e: any) {
       const msg = String(e?.message ?? "BAD_REQUEST"); // Normalize error message.
       if (msg === "NOT_FOUND") return reply.status(404).send({ ok: false, error: "NOT_FOUND" }); // Enforce non-enumerable cross-tenant failure.
       return reply.status(400).send({ ok: false, error: msg });
