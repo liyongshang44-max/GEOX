@@ -38,6 +38,7 @@ on:
       - 'scripts/acceptance/run_acceptance.cjs'
       - 'scripts/acceptance/p1_device_identity_fixture.cjs'
       - 'scripts/governance_acceptance/ACCEPTANCE_BLINE_W4_CURRENT_SECURITY_INVARIANTS_V1.cjs'
+      - 'scripts/runtime_acceptance/ACCEPTANCE_BLINE_W4_CURRENT_SECURITY_INVARIANTS_V1.ts'
       - 'apps/executor/src/lib/claim.ts'
       - 'apps/executor/src/run_mqtt_downlink_once.ts'
       - 'apps/server/src/domain/controlplane/irrigation_action_mapping_v1.ts'
@@ -207,6 +208,7 @@ jobs:
           export GEOX_W4_READ_ONLY_TOKEN=client_token
           export GEOX_W4_EXECUTOR_TOKEN=executor_token
           pnpm exec tsx scripts/runtime_acceptance/ACCEPTANCE_BLINE_W4_COMMERCIAL_EXECUTION_DEVICE_RECEIPT_PROVENANCE_V1.ts
+          pnpm exec tsx scripts/runtime_acceptance/ACCEPTANCE_BLINE_W4_CURRENT_SECURITY_INVARIANTS_V1.ts
       - name: Runtime hygiene
         if: always()
         run: |

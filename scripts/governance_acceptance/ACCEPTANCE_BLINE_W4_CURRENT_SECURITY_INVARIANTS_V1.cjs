@@ -156,7 +156,22 @@ for (const principal of additive) {
 
 const w6b2ExactFiles = [W6B2_ARTIFACT, BOOTSTRAP, COMPOSE, ENV_EXAMPLE, W6B2_GATE];
 const w6b2Drift = lines(sh(["diff", "--name-only", BLINE_ACCEPTED, head, "--", ...w6b2ExactFiles]));
-assert(w6b2Drift.length === 0, "frozen W6-B2 semantic source/artifact drift", w6b2Drift);
+// Inherit the already merged #3803 broker restart repair, not an exemption
+// for arbitrary Compose changes. All other W6B2 protected files stay exact.
+assertAncestor("dbbef0ee9be9a116219c962fc6c6b358e8994ee5",base,"accepted broker restart repair");
+const restartBefore=show(CLEAN_SETTLEMENT_BASE,COMPOSE);
+const restartNeedle='        mosquitto_passwd -b -c /tmp/mosquitto-config/passwords ';
+assert(restartBefore.split(restartNeedle).length===2,"W6B2_RESTART_FIXTURE_CARDINALITY");
+const restartExpected=restartBefore.replace(restartNeedle,
+  "        # Rebuild this container-local derived file on every broker process start.\n"+
+  "        # mosquitto_passwd -c refuses an existing path; mounted credentials remain untouched.\n"+
+  "        rm -f /tmp/mosquitto-config/passwords\n"+restartNeedle);
+assert(show(BLINE_ACCEPTED,COMPOSE)===restartBefore &&
+  show("dbbef0ee9be9a116219c962fc6c6b358e8994ee5",COMPOSE)===restartExpected &&
+  show(base,COMPOSE)===restartExpected && read(COMPOSE)===restartExpected,
+  "W6B2_BROKER_RESTART_EXACT_SUCCESSOR");
+assert(JSON.stringify(w6b2Drift)===JSON.stringify([COMPOSE]),
+  "W6B2_UNADJUDICATED_SOURCE_DRIFT",w6b2Drift);
 
 const inv = JSON.parse(read(W6B2_ARTIFACT));
 assert(inv.version === "GEOX-BLINE-W6B2-COMMERCIAL-PRINCIPAL-ISOLATION-V1", "W6-B2 artifact version drift");
@@ -202,15 +217,24 @@ assert(!telemetry.includes("GEOX_AO_ACT_TOKEN:"), "telemetry-ingest received sha
 assert(!jobs.includes("GEOX_AO_ACT_TOKEN:"), "jobs received shared AO-ACT token");
 assert(executor.includes("GEOX_AO_ACT_TOKEN: ${GEOX_EXECUTOR_TOKEN:?GEOX_EXECUTOR_TOKEN is required}"), "executor dedicated AO-ACT principal drift");
 
-assert(read(DIST) === show(CLEAN_SETTLEMENT_BASE,DIST) &&
-       show(CLEAN_SETTLEMENT_BASE,DIST) === show(SEALED_EVIDENCE,DIST),
-       "CURRENT_W4_SEALED_PACKAGING_DRIFT");
+// #3646 changed only the independent Twin V2 qualification entrypoint.
+assertAncestor("a268e1dfb056fe702a0dd31974d8ddf451775dbd",base,"accepted Twin V2 packaging");
+const sealedDist=show(CLEAN_SETTLEMENT_BASE,DIST);
+const oldEntry='mcft_cap09_phase5_prepare_24t_v1.js';
+assert(sealedDist.split(oldEntry).length===2 && sealedDist===show(SEALED_EVIDENCE,DIST),
+  "CURRENT_W4_SEALED_PACKAGING_DRIFT");
+const expectedDist=sealedDist.replace(oldEntry,'mcft_cap09_phase5_prepare_24t_v2.js');
+assert(show("a268e1dfb056fe702a0dd31974d8ddf451775dbd",DIST)===expectedDist &&
+  show(base,DIST)===expectedDist && read(DIST)===expectedDist,
+  "CURRENT_W4_SHARED_PACKAGING_EXACT_SUCCESSOR");
 console.log(JSON.stringify({
   status:"PASS_W4_CURRENT_SOURCE_BOUNDARY_ONLY", qualification_mode:"CURRENT_PRODUCT_SECURITY_INVARIANTS",
   base_sha:base, head_sha:candidate, checkout_sha:head, checkout_tree:tree(head),
   protected_count:rows.length, inherited_count:rows.length-changed.length,
   affected_protected_files:changed, cumulative_product_changes:cumulative,
   all_protected_blob_modes:rows, frozen_w6b2_source_drift:w6b2Drift,
+  accepted_inherited_infrastructure_changes:["#3803 exact broker restart repair","#3646 exact independent packaging entrypoint"],
+  unadjudicated_w6b2_source_drift:[],
   historical_evidence_preserved:true, runtime_qualification:"REQUIRED_SEPARATELY",
   production_authorized:false
 },null,2));
