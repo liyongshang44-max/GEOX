@@ -1,0 +1,179 @@
+name: diagnostic-fop-w4-outbox-socket-v1
+on:
+  push:
+    branches: ['diagnostic/fop-w4-outbox-socket-v1']
+permissions:
+  contents: read
+jobs:
+  diagnostic-commercial:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: a89ab04a76d83f544f6f7e17b5ce0a9363c81be9
+          persist-credentials: false
+      - name: Exact diagnostic subject
+        run: test "$(git rev-parse HEAD)" = a89ab04a76d83f544f6f7e17b5ce0a9363c81be9
+      - uses: pnpm/action-setup@v4
+        with: { version: 9.15.4 }
+      - uses: actions/setup-node@v4
+        with: { node-version: 20, cache: pnpm }
+      - run: pnpm install --no-frozen-lockfile
+      - name: Prepare W4 Commercial runtime
+        run: |
+          set -euo pipefail
+          TOKENS_JSON="$(node -e "const f=require('./config/auth/security_acceptance_tokens.json'); for(const id of ['tok_executor','tok_internal_task_issuer_v1']){if(f.tokens.filter(t=>t.token_id===id&&!t.revoked).length!==1)throw Error('EXACT_SERVICE_PRINCIPAL_REQUIRED:'+id);} const issuer=f.tokens.find(t=>t.token_id==='tok_internal_task_issuer_v1'); issuer.token='w4_fixture_tok_internal_task_issuer_v1'; if(f.tokens.find(t=>t.token_id==='tok_executor').token!=='executor_token')throw Error('W4_EXECUTOR_FIXTURE_DRIFT'); f.tokens=[...(f.tokens||[]),{token:'w4_operator_receipt_token',token_id:'tok_w4_operator_receipt',actor_id:'tok_w4_operator_receipt_actor',tenant_id:'tenantA',project_id:'projectA',group_id:'groupA',role:'operator',revoked:false,allowed_field_ids:[],scopes:['ao_act.receipt.write']}]; process.stdout.write(JSON.stringify(f))")"
+          cat > .env.w4 <<EOF
+          GEOX_RUNTIME_ENV=pilot
+          GEOX_TOKENS_JSON='$TOKENS_JSON'
+          POSTGRES_USER=landos
+          POSTGRES_PASSWORD=w4-postgres-strong-2026
+          POSTGRES_DB=landos
+          GEOX_MCFT_MIGRATOR_PASSWORD=w4-mcft-migrator-strong-2026
+          GEOX_RUNTIME_DATABASE_PASSWORD=w4-runtime-database-strong-2026
+          GEOX_DEPLOYMENT_SUBJECT_COMMIT=$(git rev-parse HEAD)
+          GEOX_AO_ACT_TOKEN=tenant_a_admin_token
+          GEOX_EXECUTOR_TOKEN=executor_token
+          GEOX_EXECUTOR_ID=tok_executor_actor
+          GEOX_EXECUTOR_ACTOR_ID=tok_executor_actor
+          GEOX_INTERNAL_TASK_ISSUER_TOKEN=w4_fixture_tok_internal_task_issuer_v1
+          GEOX_INTERNAL_TASK_ISSUER_TOKEN_ID=tok_internal_task_issuer_v1
+          GEOX_EVIDENCE_S3_BUCKET=evidence-exports-v1
+          MINIO_ROOT_USER=geoxminio
+          MINIO_ROOT_PASSWORD=w4-minio-strong-2026
+          MQTT_USERNAME=geoxmqtt
+          MQTT_PASSWORD=w4-mqtt-strong-2026
+          CORS_ORIGINS=https://w4.geox.invalid
+          APP_SECRET=w4-app-secret-strong-2026
+          PUBLIC_BASE_URL=https://w4.geox.invalid
+          GEOX_EXECUTION_DEFAULT_DISABLED=1
+          GEOX_EXECUTION_ENABLE_EXPLICITLY=0
+          GEOX_EXECUTION_ENABLE_REASON=w4-execution-device-receipt-provenance
+          GEOX_DEVTOOLS_ENABLED=0
+          EOF
+      - name: Materialize qualification object-store images from immutable mirrors
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          SERVER_DIGEST="sha256:14cea493d9a34af32f524e538b8346cf79f3321eff8e708c1e2960462bd8936e"
+          MC_DIGEST="sha256:a7fe349ef4bd8521fb8497f55c6042871b2ae640607cf99d9bede5e9bdf11727"
+
+          SERVER_MIRROR="ghcr.io/datalens-tech/minio:25.09@${SERVER_DIGEST}"
+          MC_MIRROR="docker.io/apecloud/mc:RELEASE.2025-08-13T08-35-41Z@${MC_DIGEST}"
+
+          LOCAL_SERVER="geox/mcft-cap09-qualification-minio:server-14cea493d9a3"
+          LOCAL_MC="geox/mcft-cap09-qualification-minio:mc-a7fe349ef4bd"
+
+          server_remote="$(
+            docker buildx imagetools inspect "$SERVER_MIRROR" |
+              awk '$1 == "Digest:" && !seen { digest=$2; seen=1 } END { if (!seen) exit 2; print digest }'
+          )"
+
+          mc_remote="$(
+            docker buildx imagetools inspect "$MC_MIRROR" |
+              awk '$1 == "Digest:" && !seen { digest=$2; seen=1 } END { if (!seen) exit 2; print digest }'
+          )"
+
+          test "$server_remote" = "$SERVER_DIGEST"
+          test "$mc_remote" = "$MC_DIGEST"
+
+          echo "SERVER_MIRROR_INDEX_DIGEST=$server_remote"
+          echo "MC_MIRROR_INDEX_DIGEST=$mc_remote"
+
+          docker pull "$SERVER_MIRROR"
+          docker pull "$MC_MIRROR"
+
+          docker tag "$SERVER_MIRROR" "$LOCAL_SERVER"
+          docker tag "$MC_MIRROR" "$LOCAL_MC"
+
+          docker image inspect "$LOCAL_SERVER" >/dev/null
+          docker image inspect "$LOCAL_MC" >/dev/null
+
+          cat > "$RUNNER_TEMP/mcft-qualification-minio.yml" <<YAML
+          services:
+            minio:
+              image: $LOCAL_SERVER
+              pull_policy: never
+            minio-init:
+              image: $LOCAL_MC
+              pull_policy: never
+          YAML
+
+          {
+            echo "GEOX_CI_MINIO_IMAGE=$LOCAL_SERVER"
+            echo "GEOX_CI_MC_IMAGE=$LOCAL_MC"
+          } >> "$GITHUB_ENV"
+      - name: Start Commercial runtime
+        timeout-minutes: 8
+        run: |
+          set -euo pipefail
+          timeout 180 docker compose --env-file .env.w4 -f docker-compose.commercial_v1.yml -f "$RUNNER_TEMP/mcft-qualification-minio.yml" up -d minio minio-init
+          timeout 300 docker compose --env-file .env.w4 -f docker-compose.commercial_v1.yml -f "$RUNNER_TEMP/mcft-qualification-minio.yml" up -d postgres mqtt server executor
+      - name: Wait for Commercial server
+        run: timeout 180 bash -lc 'until curl -fsS http://127.0.0.1:3001/api/health >/dev/null; do sleep 2; done'
+      - name: W4 Commercial execution-device-receipt provenance proof
+        run: |
+          set -a; source .env.w4; set +a
+          export BASE_URL=http://127.0.0.1:3001
+          export DATABASE_URL="postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@127.0.0.1:5433/${POSTGRES_DB}"
+          export GEOX_W4_ADMIN_TOKEN=tenant_a_admin_token
+          export GEOX_W4_OPERATOR_TOKEN=operator_token
+          export GEOX_W4_OPERATOR_RECEIPT_TOKEN=w4_operator_receipt_token
+          export GEOX_W4_READ_ONLY_TOKEN=client_token
+          export GEOX_W4_EXECUTOR_TOKEN=executor_token
+          pnpm exec tsx scripts/runtime_acceptance/ACCEPTANCE_BLINE_W4_COMMERCIAL_EXECUTION_DEVICE_RECEIPT_PROVENANCE_V1.ts
+          # The original PR-only probe remains unchanged in the repository.
+          # A temporary diagnostic copy changes only the event guard and result label.
+          node <<'NODE'
+          const fs=require('node:fs'),assert=require('node:assert/strict');
+          const p='scripts/runtime_acceptance/ACCEPTANCE_BLINE_W4_CURRENT_SECURITY_INVARIANTS_V1.ts';
+          let s=fs.readFileSync(p,'utf8');
+          const a='assert.equal(env.GITHUB_EVENT_NAME,"pull_request");';
+          const b='assert.equal(env.GITHUB_BASE_REF,"main");';
+          assert(s.split(a).length===2&&s.split(b).length===2);
+          s=s.replace(a,'assert.equal(env.GITHUB_EVENT_NAME,"push");').replace(b,'assert.equal(env.GITHUB_REF,"refs/heads/diagnostic/fop-w4-outbox-socket-v1");');
+          s=s.replaceAll('PASS_W4_CURRENT_NATIVE_SECURITY','DIAGNOSTIC_ONLY_W4_PROBES_PASSED').replaceAll('FAIL_W4_CURRENT_NATIVE_SECURITY','DIAGNOSTIC_ONLY_W4_PROBES_FAILED');
+          fs.writeFileSync('scripts/runtime_acceptance/.w4-outbox-diagnostic.ts',s);
+          NODE
+          pnpm exec tsx scripts/runtime_acceptance/.w4-outbox-diagnostic.ts
+      - name: Runtime hygiene
+        if: always()
+        run: |
+          SERVER_LOG=/tmp/bline-w4-server.log
+          EXECUTOR_LOG=/tmp/bline-w4-executor.log
+          docker compose --env-file .env.w4 -f docker-compose.commercial_v1.yml -f "$RUNNER_TEMP/mcft-qualification-minio.yml" logs server > "$SERVER_LOG" 2>&1 || true
+          docker compose --env-file .env.w4 -f docker-compose.commercial_v1.yml -f "$RUNNER_TEMP/mcft-qualification-minio.yml" logs executor > "$EXECUTOR_LOG" 2>&1 || true
+          ! grep -E 'FST_ERR_REP_ALREADY_SENT|ERR_HTTP_HEADERS_SENT|Reply was already sent|reply already sent' "$SERVER_LOG"
+          ! grep -E 'AUTH_SCOPE_DENIED|AUTH_ROLE_SCOPE_DENIED|EXECUTOR_IDENTITY_MISMATCH|EXECUTOR_PRINCIPAL_REQUIRED' "$EXECUTOR_LOG"
+      - name: Correlated server diagnostics (no credentials or raw payloads)
+        if: always()
+        run: |
+          set -euo pipefail
+          docker compose --env-file .env.w4 -f docker-compose.commercial_v1.yml -f "$RUNNER_TEMP/mcft-qualification-minio.yml" ps
+          docker inspect geox-v1-server --format 'status={{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}} restart={{.RestartCount}}' || true
+          curl --max-time 5 -s -o /dev/null -w 'POST_PROBE_HEALTH_HTTP=%{http_code}\n' http://127.0.0.1:3001/api/health || true
+          python3 - <<'PY'
+          import json, pathlib, re
+          p=pathlib.Path('/tmp/bline-w4-server.log')
+          rows=[]
+          for line in p.read_text(errors='replace').splitlines() if p.exists() else []:
+              try: row=json.loads(line[line.index('{'):])
+              except (ValueError, json.JSONDecodeError): continue
+              if isinstance(row,dict): rows.append(row)
+          ids={r.get('reqId') for r in rows if 'w4-current-test-' in str((r.get('req') or {}).get('url','')) and '-fop-outbox-task/dispatch' in str((r.get('req') or {}).get('url',''))}
+          ids.discard(None)
+          print(json.dumps({'diagnostic_only':True,'matching_request_ids':sorted(ids),'parsed_log_rows':len(rows)}))
+          for r in rows:
+              if r.get('reqId') not in ids and not (isinstance(r.get('level'),int) and r['level']>=50): continue
+              err=r.get('err') or {}
+              if not isinstance(err,dict): err={}
+              stack=err.get('stack') or ''
+              frames=[x.strip()[:240] for x in str(stack).splitlines() if re.match(r'^\s+at\s',x)][:12]
+              req=r.get('req') or {}; res=r.get('res') or {}
+              print(json.dumps({'time':r.get('time'),'reqId':r.get('reqId'),'level':r.get('level'),'method':req.get('method'),'fixture_outbox': '-fop-outbox-task/dispatch' in str(req.get('url','')),'statusCode':res.get('statusCode'),'responseTime':r.get('responseTime'),'error_type':err.get('type'),'error_code':err.get('code'),'stack_frames':frames}))
+          PY
+      - name: Stop Commercial runtime
+        if: always()
+        run: docker compose --env-file .env.w4 -f docker-compose.commercial_v1.yml -f "$RUNNER_TEMP/mcft-qualification-minio.yml" down -v --remove-orphans || true
