@@ -31,6 +31,7 @@ import { refreshFieldFertilityStateV1 } from "../projections/field_fertility_sta
 import { appendSkillRunFact, digestJson } from "../domain/skill_registry/facts.js";
 import { loadManualOperationByCommandId } from "../domain/controlplane/task_service.js";
 import { actionReceiptRequestSchemaV1, validateActionReceiptMetaV1 } from "../contracts/action_receipt_v1.js";
+import { FOP_GENERIC_RECEIPT_DENIED_V1, isFopPrivateReceiptTaskV1, isFopPrivateReceiptPlanV1, isFopPrivateReceiptRuntimeV1, consumeFopSimulatorReceiptV1 } from "../domain/controlplane/fop_private_receipt_boundary_v1.js";
 import { getPrescriptionById } from "../domain/prescription/prescription_contract_v1.js";
 import { buildVariableActionTaskPayloadV1 } from "../domain/prescription/variable_action_task_v1.js";
 import { buildAoActTaskFromReadyOperationPlanV1 } from "../domain/controlplane/ao_act_task_from_operation_plan_builder_v1.js";
@@ -454,7 +455,94 @@ async function findAoActTaskByActTaskId(
   `; // Filter by tenant triple to prevent cross-tenant act_task_id probing.
   const r = await pool.query(sql, [actTaskId, tenant.tenant_id, tenant.project_id, tenant.group_id]); // Execute query.
   if (r.rowCount === 0) return null; // No matching task in this tenant scope.
-  return r.rows[0].record_json; // Return task record_json for downstream schema checks.
+  return { ...r.rows[0].record_json, fact_id: String(r.rows[0].fact_id ?? "") }; // Include exact persisted task identity for private simulator binding.
+}
+
+
+function receiptTargetV1(value: any): { kind: string; ref: string } | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const kind = String(value.kind ?? "").trim();
+  const ref = String(value.ref ?? "").trim();
+  return kind && ref ? { kind, ref } : null;
+}
+
+function validateAoActReceiptTaskPlanBindingV1(task: any, plan: any, body: any, privateVirtualCoverage = false): string | null {
+  const taskPayload = task?.payload ?? {};
+  const planPayload = plan?.payload ?? {};
+  const taskId = String(taskPayload.act_task_id ?? "").trim();
+  const bodyTaskId = String(body?.act_task_id ?? "").trim();
+  const operationPlanId = String(body?.operation_plan_id ?? "").trim();
+
+  if (!taskId || taskId !== bodyTaskId) return "TASK_IDENTITY_MISMATCH";
+
+  const taskPlanId = String(taskPayload.operation_plan_id ?? taskPayload.meta?.operation_plan_id ?? "").trim();
+  if (!taskPlanId || taskPlanId !== operationPlanId) return "TASK_PLAN_MISMATCH";
+
+  const planId = String(planPayload.operation_plan_id ?? "").trim();
+  if (planId && planId !== operationPlanId) return "PLAN_IDENTITY_MISMATCH";
+
+  const planTaskId = String(planPayload.act_task_id ?? "").trim();
+  if (planTaskId && planTaskId !== bodyTaskId) return "PLAN_TASK_MISMATCH";
+
+  const taskApprovalId = String(taskPayload.approval_request_id ?? "").trim();
+  const planApprovalId = String(planPayload.approval_request_id ?? "").trim();
+  if (taskApprovalId && planApprovalId && taskApprovalId !== planApprovalId) {
+    return "TASK_PLAN_APPROVAL_MISMATCH";
+  }
+
+  const taskTarget = receiptTargetV1(taskPayload.target);
+  const planTarget = receiptTargetV1(planPayload.target);
+  if (taskTarget && planTarget && (taskTarget.kind !== planTarget.kind || taskTarget.ref !== planTarget.ref)) {
+    return "TASK_PLAN_TARGET_MISMATCH";
+  }
+
+  const taskFieldId =
+    String(taskPayload.field_id ?? "").trim()
+    || String(taskPayload.meta?.field_id ?? "").trim()
+    || (taskTarget?.kind === "field" ? taskTarget.ref : "");
+  const planFieldId =
+    String(planPayload.field_id ?? "").trim()
+    || String(planPayload.meta?.field_id ?? "").trim()
+    || (planTarget?.kind === "field" ? planTarget.ref : "");
+  if (taskFieldId && planFieldId && taskFieldId !== planFieldId) {
+    return "TASK_PLAN_FIELD_MISMATCH";
+  }
+
+  const target = taskTarget ?? planTarget;
+  const coverageKind = String(body?.execution_coverage?.kind ?? "").trim();
+  const coverageRef = String(body?.execution_coverage?.ref ?? "").trim();
+
+  if (target && ["field", "area", "path"].includes(target.kind)) {
+    // A server-derived private model covers its declared virtual area, not a physical field.
+    // Only the exact consumed simulator delegation may use this distinct coverage.
+    if (privateVirtualCoverage && target.kind === "field") {
+      const canonicalFieldId = taskFieldId || planFieldId;
+      return canonicalFieldId && canonicalFieldId === target.ref ? null : "TASK_PLAN_FIELD_MISMATCH";
+    }
+    if (coverageKind !== target.kind || coverageRef !== target.ref) {
+      return "RECEIPT_COVERAGE_MISMATCH";
+    }
+    if (target.kind === "field") {
+      const canonicalFieldId = taskFieldId || planFieldId;
+      if (canonicalFieldId && canonicalFieldId !== target.ref) return "TASK_PLAN_FIELD_MISMATCH";
+    }
+    return null;
+  }
+
+  if (target?.kind === "device") {
+    const canonicalFieldId = taskFieldId || planFieldId;
+    if (!canonicalFieldId || canonicalFieldId === target.ref) {
+      return "RECEIPT_FIELD_AUTHORITY_UNAVAILABLE";
+    }
+    if (coverageKind !== "field" || coverageRef !== canonicalFieldId) {
+      return "RECEIPT_COVERAGE_MISMATCH";
+    }
+    return null;
+  }
+
+  const canonicalFieldId = taskFieldId || planFieldId;
+  if (canonicalFieldId && coverageKind === "field" && coverageRef === canonicalFieldId) return null;
+  return "RECEIPT_COVERAGE_AUTHORITY_UNAVAILABLE";
 }
 
 async function loadLatestApprovalRequestStatusV0(
@@ -646,7 +734,6 @@ async function requireReadyOperationPlanForApprovedActionTaskV1(
     operation_plan_fact_id: String(planRes.rows[0].fact_id),
   };
 }
-
 
 
 let ensureAoActReceiptTaskGuardPromiseV1: Promise<void> | null = null;
@@ -1052,7 +1139,7 @@ async function handleAoActReceiptV1(app: FastifyInstance, pool: Pool, req: any, 
       }
 
       const tenant = assertTenantFieldsPresentV0(body, "body"); // Extract tenant triple from parsed body.
-      if (!requireTenantMatchOr404V0(auth, tenant, reply)) return; // Enforce hard isolation (404 on mismatch).
+      if (!requireTenantMatchOr404V0(auth, tenant, reply)) return reply; // Return the already-sent non-enumerable 404 reply.
 
       const metaValidation = validateActionReceiptMetaV1(body.meta, body.act_task_id);
       if (metaValidation.error) {
@@ -1074,6 +1161,71 @@ if (body.execution_time.start_ts > body.execution_time.end_ts) {
       
 const task = await findAoActTaskByActTaskId(pool, body.act_task_id, tenant);
 if (!task) return reply.status(400).send({ ok: false, error: "UNKNOWN_TASK" });
+
+const latestPlanSql = `
+  SELECT fact_id, (record_json::jsonb) AS record_json
+  FROM facts
+  WHERE (record_json::jsonb->>'type') = 'operation_plan_v1'
+    AND (record_json::jsonb#>>'{payload,operation_plan_id}') = $1
+    AND (record_json::jsonb#>>'{payload,tenant_id}') = $2
+    AND (record_json::jsonb#>>'{payload,project_id}') = $3
+    AND (record_json::jsonb#>>'{payload,group_id}') = $4
+  ORDER BY occurred_at DESC, fact_id DESC
+  LIMIT 1
+`;
+const latestPlanRes = await pool.query(latestPlanSql, [
+  body.operation_plan_id, tenant.tenant_id, tenant.project_id, tenant.group_id
+]);
+if ((latestPlanRes.rowCount ?? 0) === 0) {
+  return reply.status(404).send({ ok: false, error: "PLAN_NOT_FOUND" });
+}
+const latestPlan = latestPlanRes.rows[0]?.record_json ?? {};
+const planPayload = latestPlan?.payload ?? {};
+const fopTask = isFopPrivateReceiptTaskV1(task.payload);
+const fopPlan = isFopPrivateReceiptPlanV1(planPayload);
+let privateVirtualCoverage = false;
+if (fopTask || fopPlan) {
+  // Generic HTTP receipt authority never extends to FOP private simulated tasks.
+  // A caller cannot authorize itself by copying the model's TEST_ONLY metadata.
+  if (!fopTask || !fopPlan || deprecated || !isFopPrivateReceiptRuntimeV1() ||
+      auth.role !== "executor" || !auth.scopes.includes("action.task.dispatch") ||
+      !auth.scopes.includes("ao_act.receipt.write") ||
+      !auth.allowed_field_ids.includes(task.payload.field_id) ||
+      !consumeFopSimulatorReceiptV1(app, auth, req.body)) {
+    return reply.status(403).send({ ok: false, error: FOP_GENERIC_RECEIPT_DENIED_V1 });
+  }
+  const meta = body.meta;
+  const model = meta?.irrigation_simulation_result_v1;
+  if (!model || model.status !== "SIMULATED_MODEL_RESULT_TEST_ONLY" ||
+      model.evidence_class !== "TEST_ONLY" || model.source_lane !== "SIMULATED_DEV_ONLY" ||
+      model.is_simulated !== true || model.formal_eligible !== false ||
+      model.physical_execution !== false || model.production !== false || model.action_authority !== false ||
+      model.actual_metered_volume_l !== null || model.actual_execution_duration_sec !== null ||
+      model.source_task_fact_id !== task.fact_id || model.act_task_id !== body.act_task_id ||
+      model.operation_plan_id !== body.operation_plan_id ||
+      model.approval_request_id !== task.payload.approval_request_id ||
+      model.scope?.field_id !== task.payload.field_id ||
+      !["tenant_id", "project_id", "group_id"].every(k => model.scope?.[k] === task.payload[k]) ||
+      String(planPayload.status ?? "").toUpperCase() !== "ACKED" ||
+      body.status !== "executed" || body.execution_coverage.kind !== "area" ||
+      model.virtual_coverage?.kind !== "ISOLATED_VIRTUAL_COVERAGE" ||
+      body.execution_coverage.ref !== model.virtual_coverage.ref ||
+      Object.values(body.resource_usage).some(v => v !== null) ||
+      meta?.evidence_class !== "TEST_ONLY" || meta?.source_lane !== "SIMULATED_DEV_ONLY" ||
+      meta?.is_simulated !== true || meta?.formal_eligible !== false || meta?.physical_execution !== false ||
+      typeof meta?.outbox_fact_id !== "string" || !meta.outbox_fact_id) {
+    return reply.status(409).send({ ok: false, error: "FOP_SIMULATOR_RECEIPT_BINDING_MISMATCH" });
+  }
+  const identity = (await pool.query("SELECT current_database() AS db,current_user AS principal")).rows[0];
+  if (identity?.db !== "geox_p6_bc_native_test" || identity?.principal !== "geox_runtime_v1") {
+    return reply.status(403).send({ ok: false, error: FOP_GENERIC_RECEIPT_DENIED_V1 });
+  }
+  privateVirtualCoverage = true;
+}
+const receiptBindingError = validateAoActReceiptTaskPlanBindingV1(task, latestPlan, body, privateVirtualCoverage);
+if (receiptBindingError) {
+  return reply.status(409).send({ ok: false, error: receiptBindingError });
+}
 if (["FAILED","ERROR"].includes(String(body.status ?? "").toUpperCase())) {
   const fs = await createFailSafeEventV1(pool, { ...tenant, act_task_id: body.act_task_id, trigger_type: "EXECUTION_FAILED", severity: "HIGH", reason_code: "EXECUTION_FAILED", blocked_action: "acceptance.evaluate", source: "api/v1/actions/receipt" });
   await createManualTakeoverV1(pool, { ...tenant, fail_safe_event_id: fs.fail_safe_event_id, act_task_id: body.act_task_id, requested_by_actor_id: auth.actor_id, requested_by_token_id: auth.token_id, reason_code: "EXECUTION_FAILED" });
@@ -1093,7 +1245,6 @@ const missingEvidenceRequirements = expectedEvidenceRequirements.filter((reqItem
 if (Array.isArray((body as any).device_refs) && (body as any).device_refs.length > 0) {
   await assertAllDeviceRefsExistAndMatchTenantV0(pool, (body as any).device_refs, tenant);
 }
-
 
       const schemaKeys = (task?.payload?.parameter_schema?.keys ?? []) as ParamDef[];
       if (!Array.isArray(schemaKeys) || schemaKeys.length === 0) {
@@ -1241,21 +1392,6 @@ if (Array.isArray((body as any).device_refs) && (body as any).device_refs.length
         metadata: { act_task_id: body.act_task_id, status: body.status }
       });
 
-      const latestPlanSql = `
-        SELECT fact_id, (record_json::jsonb) AS record_json
-        FROM facts
-        WHERE (record_json::jsonb->>'type') = 'operation_plan_v1'
-          AND (record_json::jsonb#>>'{payload,operation_plan_id}') = $1
-          AND (record_json::jsonb#>>'{payload,tenant_id}') = $2
-          AND (record_json::jsonb#>>'{payload,project_id}') = $3
-          AND (record_json::jsonb#>>'{payload,group_id}') = $4
-        ORDER BY occurred_at DESC, fact_id DESC
-        LIMIT 1
-      `;
-      const latestPlanRes = await pool.query(latestPlanSql, [body.operation_plan_id, tenant.tenant_id, tenant.project_id, tenant.group_id]);
-      if ((latestPlanRes.rowCount ?? 0) === 0) throw new Error("PLAN_NOT_FOUND");
-      const latestPlan = latestPlanRes.rows[0]?.record_json ?? {};
-      const planPayload = latestPlan?.payload ?? {};
       const currentStatus = String(planPayload.status ?? "").trim().toUpperCase();
       if (currentStatus === "SUCCEEDED" || currentStatus === "FAILED") {
         return reply.send({
@@ -1327,6 +1463,7 @@ if (Array.isArray((body as any).device_refs) && (body as any).device_refs.length
         }
       });
     } catch (e: any) {
+      if (reply.sent) return reply; // Never emit a second response after a guard has already sent one.
       const msg = String(e?.message ?? "BAD_REQUEST"); // Normalize error message.
       if (msg === "NOT_FOUND") return reply.status(404).send({ ok: false, error: "NOT_FOUND" }); // Enforce non-enumerable cross-tenant failure.
       return reply.status(400).send({ ok: false, error: msg });

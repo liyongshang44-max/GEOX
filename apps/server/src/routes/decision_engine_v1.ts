@@ -3,6 +3,7 @@ import type { Pool } from "pg";
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { convergeFopSimulationTerminalV1 } from "../domain/controlplane/task_service.js";
+import { FOP_GENERIC_RECEIPT_DENIED_V1, isFopPrivateReceiptTaskV1, delegateFopSimulatorReceiptV1 } from "../domain/controlplane/fop_private_receipt_boundary_v1.js";
 import fs from "node:fs";
 import path from "node:path";
 import { requireAoActAnyScopeV0, requireAoActScopeV0, type AoActAuthContextV0 } from "../auth/ao_act_authz_v0.js";
@@ -1180,6 +1181,7 @@ export function registerDecisionEngineV1Routes(app: FastifyInstance, pool: Pool)
     const taskFact = await loadTaskFactByTaskId(pool, tenant, act_task_id);
     if (!taskFact) return reject("REJECTED_TASK_NOT_FOUND", 404);
     const task = taskFact.record_json?.payload ?? {};
+    if (isFopPrivateReceiptTaskV1(task)) return reject(FOP_GENERIC_RECEIPT_DENIED_V1, 403);
     const taskEligibilityError = validateH41TaskEligibilityV1({ task, tenant_id: tenant.tenant_id, project_id: tenant.project_id, group_id: tenant.group_id, field_id, zone_id, operation_plan_id, act_task_id });
     if (taskFact.record_json?.type !== "ao_act_task_v0" || taskEligibilityError === "REJECTED_TASK_NOT_FROM_OPERATION_PLAN") return reject("REJECTED_TASK_NOT_FROM_OPERATION_PLAN", 409);
     if (taskEligibilityError === "REJECTED_SCOPE_MISMATCH") return reject("REJECTED_SCOPE_MISMATCH", 409);
@@ -2216,7 +2218,7 @@ export function registerDecisionEngineV1Routes(app: FastifyInstance, pool: Pool)
         return reply.status(ack.status || 409).send({ok:false,error:"FOP_SIMULATOR_NATIVE_ACK_FAILED",detail:ack.json});
       }
     }
-    const delegated = await fetchJson(`${hostBaseUrl(req)}/api/v1/actions/receipt`, String((req.headers as any).authorization ?? ""), {
+    const receiptBody = {
       tenant_id: tenant.tenant_id,
       project_id: tenant.project_id,
       group_id: tenant.group_id,
@@ -2245,7 +2247,11 @@ export function registerDecisionEngineV1Routes(app: FastifyInstance, pool: Pool)
           formal_eligible: false, physical_execution: false, outbox_fact_id: simulationOutboxFactId,
           irrigation_simulation_result_v1: simulated } : {})
       }
-    });
+    };
+    const authorization = String((req.headers as any).authorization ?? "");
+    const delegated = simulated
+      ? await delegateFopSimulatorReceiptV1(app, auth, authorization, receiptBody)
+      : await fetchJson(`${hostBaseUrl(req)}/api/v1/actions/receipt`, authorization, receiptBody);
     if (!delegated.ok || !delegated.json?.ok) {
       return reply.status(delegated.status || 400).send({ ok: false, error: "RECEIPT_WRITE_FAILED", detail: delegated.json ?? null });
     }

@@ -137,9 +137,10 @@ jobs:
             test "$(git rev-parse "${FINAL_ADOPTION}^2")" = "$FINAL_CANDIDATE"
             test "$(git rev-parse "${FINAL_ADOPTION}^{tree}")" = "$FINAL_ADOPTION_TREE"
             test "$(git rev-parse "${FINAL_CANDIDATE}^{tree}")" = "$FINAL_ADOPTION_TREE"
-            for p in "$CALLER_WORKFLOW" "$CALLER_SCRIPT"; do
-              test "$(git rev-parse "HEAD:$p")" = "$(git rev-parse "$FINAL_ADOPTION:$p")"
-            done
+            # Keep the accepted historical caller script and evidence unchanged.
+            # W2 TEST_ONLY fixture bytes are independently reviewed; not product bytes.
+            test "$(git rev-parse "HEAD:$CALLER_SCRIPT")" = "$(git rev-parse "$FINAL_ADOPTION:$CALLER_SCRIPT")"
+            test "$(git rev-parse "HEAD:$CALLER_WORKFLOW")" = "71f903630ef1727e484328221a4afb2a4f8518c1"
             echo "CALLER_SUCCESSOR_PRESERVATION_MODE=FINAL_ADOPTION_PATH_IDENTITY"
           else
             mapfile -t DELTA < <(git diff --name-only "$CALLER_GOV" HEAD)

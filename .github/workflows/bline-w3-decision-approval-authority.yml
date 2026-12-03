@@ -69,7 +69,16 @@ jobs:
             {token:"w3_approval_request",token_id:"tok_approval_request",actor_id:"requester",tenant_id:"tenantA",project_id:"projectA",group_id:"groupA",role:"admin",scopes:["approval.request"],revoked:false},
             {token:"w3_prescription_submit",token_id:"tok_prescription_submit",actor_id:"prescriber",tenant_id:"tenantA",project_id:"projectA",group_id:"groupA",role:"admin",scopes:["prescription.submit_approval"],revoked:false},
             {token:"w3_approval_decide",token_id:"tok_approval_decide",actor_id:"approver",tenant_id:"tenantA",project_id:"projectA",group_id:"groupA",role:"admin",scopes:["approval.decide"],revoked:false}
-          ]};process.stdout.write(JSON.stringify(f));
+          ]};
+          // Keep the existing tested caller identities unchanged. Supply only the
+          // separate service principals required by the current server bootstrap.
+          const accepted=require("./config/auth/security_acceptance_tokens.json");
+          for(const id of ["tok_internal_task_issuer_v1","tok_executor"]){
+            const rows=accepted.tokens.filter(t=>t.token_id===id&&!t.revoked);
+            if(rows.length!==1)throw Error("EXACT_SERVICE_PRINCIPAL_REQUIRED:"+id);
+            f.tokens.push({...rows[0],token:"w3_fixture_"+id});
+          }
+          process.stdout.write(JSON.stringify(f));
           NODE
           )"
           cat > .env.w3 <<EOF
@@ -80,10 +89,11 @@ jobs:
           POSTGRES_DB=landos
           GEOX_MCFT_MIGRATOR_PASSWORD=w3-mcft-migrator-strong-2026
           GEOX_RUNTIME_DATABASE_PASSWORD=w3-runtime-database-strong-2026
-          GEOX_DEPLOYMENT_SUBJECT_COMMIT=${GITHUB_SHA}
+          GEOX_DEPLOYMENT_SUBJECT_COMMIT=$(git rev-parse HEAD)
           GEOX_AO_ACT_TOKEN=w3_approval_request
-          GEOX_EXECUTOR_TOKEN=w3_task_only
-          GEOX_INTERNAL_TASK_ISSUER_TOKEN=w3_task_only
+          GEOX_EXECUTOR_TOKEN=w3_fixture_tok_executor
+          GEOX_INTERNAL_TASK_ISSUER_TOKEN=w3_fixture_tok_internal_task_issuer_v1
+          GEOX_INTERNAL_TASK_ISSUER_TOKEN_ID=tok_internal_task_issuer_v1
           GEOX_EVIDENCE_S3_BUCKET=evidence-exports-v1
           MINIO_ROOT_USER=geoxminio
           MINIO_ROOT_PASSWORD=w3-minio-strong-2026
@@ -97,14 +107,73 @@ jobs:
           GEOX_EXECUTION_ENABLE_REASON=w3-decision-approval-authority-proof
           GEOX_DEVTOOLS_ENABLED=0
           EOF
+      - name: Materialize qualification object-store images from immutable mirrors
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          SERVER_DIGEST="sha256:14cea493d9a34af32f524e538b8346cf79f3321eff8e708c1e2960462bd8936e"
+          MC_DIGEST="sha256:a7fe349ef4bd8521fb8497f55c6042871b2ae640607cf99d9bede5e9bdf11727"
+
+          SERVER_MIRROR="ghcr.io/datalens-tech/minio:25.09@${SERVER_DIGEST}"
+          MC_MIRROR="docker.io/apecloud/mc:RELEASE.2025-08-13T08-35-41Z@${MC_DIGEST}"
+
+          LOCAL_SERVER="geox/mcft-cap09-qualification-minio:server-14cea493d9a3"
+          LOCAL_MC="geox/mcft-cap09-qualification-minio:mc-a7fe349ef4bd"
+
+          server_remote="$(
+            docker buildx imagetools inspect "$SERVER_MIRROR" |
+              awk '$1 == "Digest:" && !seen { digest=$2; seen=1 } END { if (!seen) exit 2; print digest }'
+          )"
+
+          mc_remote="$(
+            docker buildx imagetools inspect "$MC_MIRROR" |
+              awk '$1 == "Digest:" && !seen { digest=$2; seen=1 } END { if (!seen) exit 2; print digest }'
+          )"
+
+          test "$server_remote" = "$SERVER_DIGEST"
+          test "$mc_remote" = "$MC_DIGEST"
+
+          echo "SERVER_MIRROR_INDEX_DIGEST=$server_remote"
+          echo "MC_MIRROR_INDEX_DIGEST=$mc_remote"
+
+          docker pull "$SERVER_MIRROR"
+          docker pull "$MC_MIRROR"
+
+          docker tag "$SERVER_MIRROR" "$LOCAL_SERVER"
+          docker tag "$MC_MIRROR" "$LOCAL_MC"
+
+          docker image inspect "$LOCAL_SERVER" >/dev/null
+          docker image inspect "$LOCAL_MC" >/dev/null
+
+          cat > "$RUNNER_TEMP/mcft-qualification-minio.yml" <<YAML
+          services:
+            minio:
+              image: $LOCAL_SERVER
+              pull_policy: never
+            minio-init:
+              image: $LOCAL_MC
+              pull_policy: never
+          YAML
+
+          {
+            echo "GEOX_CI_MINIO_IMAGE=$LOCAL_SERVER"
+            echo "GEOX_CI_MC_IMAGE=$LOCAL_MC"
+          } >> "$GITHUB_ENV"
       - name: Start Commercial server
         timeout-minutes: 8
         run: |
           set -euo pipefail
-          timeout 180 docker compose --env-file .env.w3 -f docker-compose.commercial_v1.yml up -d minio minio-init
-          timeout 300 docker compose --env-file .env.w3 -f docker-compose.commercial_v1.yml up -d postgres mqtt server
+          timeout 180 docker compose --env-file .env.w3 -f docker-compose.commercial_v1.yml -f "$RUNNER_TEMP/mcft-qualification-minio.yml" up -d minio minio-init
+          timeout 300 docker compose --env-file .env.w3 -f docker-compose.commercial_v1.yml -f "$RUNNER_TEMP/mcft-qualification-minio.yml" up -d postgres mqtt server
       - name: Wait for Commercial server
-        run: timeout 180 bash -lc 'until curl -fsS http://127.0.0.1:3001/api/health >/dev/null; do sleep 2; done'
+        run: |
+          set -euo pipefail
+          if ! timeout 180 bash -lc 'until curl -fsS http://127.0.0.1:3001/api/health >/dev/null; do sleep 2; done'; then
+            docker compose --env-file .env.w3 -f docker-compose.commercial_v1.yml -f "$RUNNER_TEMP/mcft-qualification-minio.yml" ps -a
+            docker compose --env-file .env.w3 -f docker-compose.commercial_v1.yml -f "$RUNNER_TEMP/mcft-qualification-minio.yml" logs --tail=100 server database-platform-bootstrap mcft-cap07-migration
+            exit 1
+          fi
       - name: W3 Commercial decision-approval authority proof
         run: |
           set -a; source .env.w3; set +a
@@ -121,8 +190,8 @@ jobs:
         if: always()
         run: |
           LOG=/tmp/bline-w3-runtime.log
-          docker compose --env-file .env.w3 -f docker-compose.commercial_v1.yml logs server > "$LOG" 2>&1 || true
+          docker compose --env-file .env.w3 -f docker-compose.commercial_v1.yml -f "$RUNNER_TEMP/mcft-qualification-minio.yml" logs server > "$LOG" 2>&1 || true
           ! grep -E 'FST_ERR_REP_ALREADY_SENT|ERR_HTTP_HEADERS_SENT|Reply was already sent|reply already sent' "$LOG"
       - name: Stop Commercial runtime
         if: always()
-        run: docker compose --env-file .env.w3 -f docker-compose.commercial_v1.yml down -v --remove-orphans || true
+        run: docker compose --env-file .env.w3 -f docker-compose.commercial_v1.yml -f "$RUNNER_TEMP/mcft-qualification-minio.yml" down -v --remove-orphans || true

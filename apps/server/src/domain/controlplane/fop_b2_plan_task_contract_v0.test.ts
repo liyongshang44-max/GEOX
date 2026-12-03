@@ -1,8 +1,11 @@
 // FOP-01B B2: pure contract regression, synthetic input only.
-// No database, HTTP, token, device, dispatch, or production authority.
+// No database, network HTTP, live credential, device, dispatch, or production authority.
 // These tests do not qualify the persisted B1 -> B2 runtime chain.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import Fastify from "fastify";
+import type { AoActAuthContextV0 } from "../../auth/ao_act_authz_v0.js";
+import { consumeFopSimulatorReceiptV1, delegateFopSimulatorReceiptV1, isFopPrivateReceiptTaskV1, isFopPrivateReceiptPlanV1 } from "./fop_private_receipt_boundary_v1.js";
 import {modelPreparedIrrigationSimulationTestOnlyV1, type IrrigationExecutionPreparationV1} from "./irrigation_action_mapping_v1.js";
 import { buildOperationPlanTransitionV1, type OperationPlanTransitionInputV1 } from "../operations/operation_plan_transition_builder_v1.js";
 import { buildAoActTaskFromReadyOperationPlanV1, type AoActTaskFromReadyOperationPlanInputV1 } from "./ao_act_task_from_operation_plan_builder_v1.js";
@@ -183,4 +186,37 @@ test("B3 simulator model: reject early, expired, insufficient remaining window, 
     if(r.status!=="REJECTED")throw Error("unexpected model success");
     assert.equal(r.reason,reason);
   }
+});
+
+test("FOP receipt boundary: persisted private source is recognized without caller metadata",()=>{
+  assert.equal(isFopPrivateReceiptTaskV1({meta:{source:"OPERATION_PLAN_READY_V1",recommendation_id:null,recommendation_fact_id:null}}),true);
+  assert.equal(isFopPrivateReceiptTaskV1({meta:{source:"OPERATION_PLAN_READY_V1",recommendation_id:"recommendation"}}),false);
+  assert.equal(isFopPrivateReceiptTaskV1({meta:{evidence_class:"TEST_ONLY"}}),false);
+  assert.equal(isFopPrivateReceiptPlanV1({source:"FOP_P16_BUSINESS_DECISION_TEST_ONLY"}),true);
+  assert.equal(isFopPrivateReceiptPlanV1({source:"DECISION_RECOMMENDATION_V1"}),false);
+});
+
+test("FOP receipt delegation: exact in-process identity and body, one use, no HTTP flag authority",async()=>{
+  const app=Fastify();
+  const auth:AoActAuthContextV0={actor_id:"unit_actor",token_id:"unit_token",tenant_id:"unit_t",project_id:"unit_p",group_id:"unit_g",role:"executor",scopes:["ao_act.receipt.write","action.task.dispatch"],allowed_field_ids:["unit_f"]};
+  const body={act_task_id:"unit_task",meta:{evidence_class:"TEST_ONLY",physical_execution:false}};
+  app.post("/api/v1/actions/receipt",async(req,reply)=>{
+    const selected=req.headers.authorization==="Bearer synthetic-other"?{...auth,actor_id:"other_actor"}:auth;
+    const first=consumeFopSimulatorReceiptV1(app,selected,req.body);
+    const second=consumeFopSimulatorReceiptV1(app,selected,req.body);
+    assert.equal(second,false);
+    return reply.code(first?200:403).send({ok:first});
+  });
+  try {
+    await app.ready();
+    const raw=await app.inject({method:"POST",url:"/api/v1/actions/receipt",payload:body,headers:{authorization:"Bearer synthetic-only","x-fop-private":"1"}});
+    assert.equal(raw.statusCode,403);
+    const legitimate=await delegateFopSimulatorReceiptV1(app,auth,"Bearer synthetic-only",body);
+    assert.equal(legitimate.status,200);
+    const wrongActor=await delegateFopSimulatorReceiptV1(app,auth,"Bearer synthetic-other",body);
+    assert.equal(wrongActor.status,403);
+    assert.equal(consumeFopSimulatorReceiptV1(app,auth,body),false);
+    const replay=await app.inject({method:"POST",url:"/api/v1/actions/receipt",payload:body,headers:{authorization:"Bearer synthetic-only"}});
+    assert.equal(replay.statusCode,403);
+  } finally { await app.close(); }
 });

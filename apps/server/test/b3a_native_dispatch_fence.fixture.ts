@@ -132,13 +132,33 @@ try {
  const receiptCount=(await pool.query("SELECT count(*)::int n FROM facts WHERE record_json->>'type' LIKE 'ao_act_receipt%'")).rows[0].n;
  assert.equal(receiptCount,0);pass('NO_SYNTHETIC_RECEIPT');
  // R11-R13: exercise the production Action Receipt route against an isolated task.
+ // Successor regression: current authority checks must run before the atomic guard.
+ const otherPlan='other-plan-'+randomUUID();
+ await pool.query('INSERT INTO facts VALUES($1,NOW(),$2,$3)',[randomUUID(),'b3a-test-only',JSON.stringify({type:'operation_plan_v1',payload:{...scope,operation_plan_id:otherPlan,act_task_id:'other-task',field_id:'other-field',status:'DISPATCHED'}})]);
+ const snapshot=async()=>({
+   facts:(await pool.query('SELECT fact_id,record_json FROM facts ORDER BY fact_id')).rows,
+   queue:(await pool.query('SELECT * FROM dispatch_queue_v1 ORDER BY queue_id')).rows,
+   audit:(await pool.query('SELECT * FROM security_audit_event_v1 ORDER BY audit_event_id')).rows
+ });
+ const unchanged=await snapshot();
+ const wrongPlan=await receiptCall({...receiptBody,operation_plan_id:otherPlan});
+ assert.equal(wrongPlan.status,409);assert.equal(wrongPlan.body.error,'TASK_PLAN_MISMATCH');
+ assert.deepEqual(await snapshot(),unchanged);
+ pass('SUCCESSOR_WRONG_PLAN_NO_WRITE');
+ const wrongField=await receiptCall({...receiptBody,execution_coverage:{kind:'field',ref:'other-field'}});
+ assert.equal(wrongField.status,409);assert.equal(wrongField.body.error,'RECEIPT_COVERAGE_AUTHORITY_UNAVAILABLE');
+ assert.deepEqual(await snapshot(),unchanged);
+ pass('SUCCESSOR_WRONG_FIELD_NO_WRITE');
+ const crossTenant=await receiptCall({...receiptBody,tenant_id:'other'});
+ assert.equal(crossTenant.status,404);assert.deepEqual(await snapshot(),unchanged);
+ pass('SUCCESSOR_CROSS_TENANT_NO_WRITE');
  const samePayloadOtherKey={...receiptBody,meta:{...receiptBody.meta,idempotency_key:'receipt-key-b'}};
  const firstPair=await Promise.all([receiptCall(receiptBody),receiptCall(samePayloadOtherKey)]);
  assert.equal(firstPair.filter(x=>x.status===200).length,1,JSON.stringify(firstPair));
  assert.equal(firstPair.filter(x=>x.status===409&&x.body.error==='DUPLICATE_RECEIPT').length,1,JSON.stringify(firstPair));
  const canonicalReceipt=(await pool.query("SELECT fact_id,record_json FROM facts WHERE record_json->>'type'='ao_act_receipt_v0' AND record_json#>>'{payload,act_task_id}'=$1",[receiptTask])).rows;
  assert.equal(canonicalReceipt.length,1);assert.equal(canonicalReceipt[0].record_json.payload.resource_usage.water_l,12);
- pass('R11_NORMAL_RECEIPT_CONSUMPTION');
+ pass('R11_NORMAL_RECEIPT_CONSUMPTION');pass('SUCCESSOR_SERVER_LIVE_AFTER_DENIALS');
  const duplicate=await receiptCall(receiptBody);
  assert.equal(duplicate.status,409);assert.equal(duplicate.body.error,'DUPLICATE_RECEIPT');
  const conflict=await receiptCall({...receiptBody,resource_usage:{...receiptBody.resource_usage,water_l:99},meta:{...receiptBody.meta,idempotency_key:'receipt-conflict-key'}});
@@ -152,6 +172,7 @@ try {
  assert.equal(planTransitions,1);
  pass('R12_DUPLICATE_RECEIPT_IDEMPOTENCY');pass('R13_CONFLICTING_RECEIPT_REJECTED_AND_AUDITED');
  // R14: restart the actual PostgreSQL service container, then re-read durable queue and receipt guards.
+ const postRestartReady=await seed('ready-after-restart');
  const pgContainerId=String(process.env.B3A_POSTGRES_CONTAINER_ID??'');
  assert.match(pgContainerId,/^[0-9a-f]{12,64}$/,'POSTGRES_CONTAINER_ID_REQUIRED');
  await promisify(execFile)('docker',['exec','-u','postgres',pgContainerId,'pg_ctl','-D','/var/lib/postgresql/data','-m','fast','-w','restart'],{timeout:30000});
@@ -170,6 +191,9 @@ try {
  const afterRestart=(await restartPool.query('SELECT * FROM dispatch_queue_v1 WHERE act_task_id=$1',[crash])).rows[0];
  assert.equal(afterRestart.dispatch_started,true);assert.equal(afterRestart.state,'DISPATCHED');assert.equal(afterRestart.attempt_count,1);
  assert.equal((await restartClaim(crash,b)).length,0);
+ const freshAfterRestart=await restartClaim(postRestartReady,b);
+ assert.equal(freshAfterRestart.length,1);assert.equal(freshAfterRestart[0].act_task_id,postRestartReady);
+ pass('SUCCESSOR_UNSTARTED_READY_CLAIM_AFTER_RESTART');
  await run(crash,restartBase);await sleep(250);
  assert.equal(received.filter(x=>x===crash).length,1);
  const duplicateAfterRestart=await receiptCall(receiptBody,restartBase);
