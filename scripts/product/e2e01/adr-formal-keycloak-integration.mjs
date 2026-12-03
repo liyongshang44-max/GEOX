@@ -13,9 +13,7 @@ const cfg=JSON.parse(readFileSync(process.argv[2],'utf8')),ca=readFileSync(cfg.c
 const ids={A01:'geox-runtime-integration-a01',A07:'geox-runtime-integration-a07'};
 const root=resolve(process.env.ADR_NATIVE_SOURCE??'');
 const imp=p=>import(pathToFileURL(join(root,p)).href);
-const {createDeploymentEnvironment}=await imp('acceptance/deployment/fixture.mjs');
-const {createAuthorityRecoveryCheckpoint,restoreAuthorityRecoveryCheckpoint}=await imp('packages/recovery-operations/src/index.mjs');
-const {initializePilotRuntime,createPilotHttpServer}=await imp('deploy/adr-pilot-host/server.mjs');
+
 assert.ok(!process.env.ADR_PILOT_TOKEN_BINDINGS_JSON&&!process.env.ADR_PILOT_BOOTSTRAP_PACKAGE_B64&&!process.env.ADR_PILOT_SYNTHETIC_BOOTSTRAP);
 function call(path,{method='GET',token,form,json}={}){
  return new Promise((ok,bad)=>{
@@ -26,6 +24,17 @@ function call(path,{method='GET',token,form,json}={}){
  });
 }
 const admin=(await call('/realms/master/protocol/openid-connect/token',{method:'POST',form:{grant_type:'password',client_id:'admin-cli',username:'integration-admin',password:cfg.admin}})).access_token;
+// B1 needs actual manager identity only. Never launch ADR or reopen science.
+if(process.env.FOP_B1_NATIVE_TEST_ONLY==='1'&&process.env.GITHUB_REPOSITORY==='liyongshang44-max/farm-decision-workspace'&&process.env.GITHUB_HEAD_REF==='acceptance/fop01b-native-b1-private'){
+ assert.ok(cfg.site);
+ const users=await call('/admin/realms/fdw-local/users?username='+cfg.site.username+'&exact=true',{token:admin});assert.equal(users.length,1);assert.equal(users[0].enabled,true);
+ const groups=await call('/admin/realms/fdw-local/users/'+users[0].id+'/groups',{token:admin});assert.ok(groups.some(g=>g.path==='/fdw-manager-a'));
+ writeFileSync(process.argv[2],JSON.stringify({...cfg,subjects:{},site:{...cfg.site,subject:users[0].id}}),{mode:0o600});
+ console.log('ISOLATED_B1_REAL_MANAGER_IDENTITY_READY_NO_ADR');process.exit(0);
+}
+const {createDeploymentEnvironment}=await imp('acceptance/deployment/fixture.mjs');
+const {createAuthorityRecoveryCheckpoint,restoreAuthorityRecoveryCheckpoint}=await imp('packages/recovery-operations/src/index.mjs');
+const {initializePilotRuntime,createPilotHttpServer}=await imp('deploy/adr-pilot-host/server.mjs');
 const subjects={},clients={};
 for(const ref of Object.keys(ids)){
  const xs=await call('/admin/realms/fdw-local/clients?clientId='+ids[ref],{token:admin});assert.equal(xs.length,1);assert.equal(xs[0].clientId,ids[ref]);assert.equal(xs[0].enabled,true);assert.equal(xs[0].serviceAccountsEnabled,true);
