@@ -12,6 +12,7 @@ export type FopLinkV0 = {
   server_verified: true; approval_request_fact_id: string; approval_decision_fact_id: string;
   operation_plan_fact_id: string; operation_plan_id: string;
   task_fact_id?: string; receipt_fact_id?: string; as_executed_fact_id?: string; acceptance_fact_id?: string;
+  native_as_executed_record_id?: string;
 };
 export type FopObservationV0 = {
   scope: FopScopeV0; operation_plan_id: string; phase: "PRE" | "POST";
@@ -33,6 +34,8 @@ export type FopReadSourcesV0 = {
     native_historical_science?: { journal_sha256: string; basis_sha256: string; assessment_refs: unknown[]; binding_hash: string | null } | null };
   link_candidates: FopLinkV0[];
   facts: FopFactV0[];
+  native_as_executed_records?: Record<string, unknown>[];
+  controlled_comparison?: { scope:FopScopeV0; operation_plan_id:string; source_ref:string; evidence_class:"TEST_ONLY"; pre_fraction:number; post_fraction:number; depth_top_cm:number; depth_bottom_cm:number; water_rate_eur_m3:number };
   observations: FopObservationV0[];
   costs: FopCostSourceV0[];
   measurement_due_at?: string | null;
@@ -201,6 +204,7 @@ export function projectIrrigationOutcomeCaseV0(input: FopReadSourcesV0, evaluate
   let asExecuted: FopFactV0 | null = null;
   let acceptance: FopFactV0 | null = null;
   let bindingRef: string | null = null;
+  let nativeAsExecuted: Record<string, unknown> | null = null;
   if (!noAction && decision === "APPROVE" && matchingLinks.length > 1) linkStatus = "CONFLICT";
   else if (!noAction && decision === "APPROVE" && matchingLinks.length === 1) {
     const link = matchingLinks[0];
@@ -211,7 +215,16 @@ export function projectIrrigationOutcomeCaseV0(input: FopReadSourcesV0, evaluate
         if (!text(id)) return null;
         const found = input.facts.filter(fact => fact.fact_id === id);
         if (found.length !== 1 || !types.includes(found[0].type)) return null;
-        assertScope(scope, found[0].payload as FopScopeV0);
+        const payload=found[0].payload;
+        if(link.native_as_executed_record_id && found[0].type==="ao_act_receipt_v0"){
+          const meta=object(payload.meta),model=object(meta.irrigation_simulation_result_v1);
+          if(meta.evidence_class!=="TEST_ONLY"||meta.formal_eligible!==false||
+            model.source_task_fact_id!==link.task_fact_id||model.operation_plan_id!==link.operation_plan_id||
+            model.act_task_id!==payload.act_task_id||model.physical_execution!==false||
+            (payload.field_id!==undefined&&payload.field_id!==scope.field_id))return null;
+          assertScope(scope,{tenant_id:text(payload.tenant_id),project_id:text(payload.project_id),group_id:text(payload.group_id),field_id:text(object(model.scope).field_id)});
+          assertScope(scope,object(model.scope) as FopScopeV0);
+        }else assertScope(scope,payload as FopScopeV0);
         return found[0];
       };
       approvalRequest = exact(link.approval_request_fact_id, ["approval_request_v1"]);
@@ -223,7 +236,7 @@ export function projectIrrigationOutcomeCaseV0(input: FopReadSourcesV0, evaluate
         text(plan.payload.approval_request_id) !== reqId ||
         text(plan.payload.approval_decision_fact_id) !== approvalDecision.fact_id ||
         text(plan.payload.operation_plan_id) !== link.operation_plan_id ||
-        text(approvalDecision.payload.decision) !== "APPROVE")
+        !(text(approvalDecision.payload.decision) === "APPROVE" || (text(approvalDecision.payload.decision) === "APPROVED" && plan.payload.source === "FOP_P16_BUSINESS_DECISION_TEST_ONLY" && !!link.native_as_executed_record_id)))
         linkStatus = "CONFLICT";
       else {
         linkStatus = "EXACT_VERIFIED";
@@ -245,9 +258,26 @@ export function projectIrrigationOutcomeCaseV0(input: FopReadSourcesV0, evaluate
             linkStatus = "CONFLICT";
         }
         if (linkStatus === "EXACT_VERIFIED") {
+          if(link.native_as_executed_record_id){
+            const rows=(input.native_as_executed_records??[]).filter(row=>row.as_executed_id===link.native_as_executed_record_id);
+            const row=rows[0],executed=object(row?.executed),planned=object(row?.planned);
+            if(rows.length!==1||link.as_executed_fact_id||!receipt||!task||
+               plan.payload.source!=="FOP_P16_BUSINESS_DECISION_TEST_ONLY"||
+               row.task_id!==task.payload.act_task_id||row.receipt_id!==receipt.fact_id||
+               planned.operation_plan_id!==link.operation_plan_id||planned.task_fact_id!==task.fact_id||
+               executed.evidence_class!=="TEST_ONLY"||executed.source_lane!=="SIMULATED_DEV_ONLY"||
+               executed.formal_eligible!==false||executed.physical_execution!==false||executed.amount!==null||
+               object(executed.resource_usage).water_l!==null||object(receipt.payload.meta).formal_eligible!==false)
+              linkStatus="CONFLICT";
+            else {assertScope(scope,row as FopScopeV0);nativeAsExecuted=row;}
+          }
           acceptance = exact(link.acceptance_fact_id, ["acceptance_result_v1"]);
-          if (link.acceptance_fact_id && (!acceptance || !asExecuted || !receipt || !task ||
-            text(acceptance.payload.as_executed_id) !== text(asExecuted.payload.as_executed_id) ||
+          if (link.acceptance_fact_id && (!acceptance || (!asExecuted&&!nativeAsExecuted) || !receipt || !task ||
+            (nativeAsExecuted ? (acceptance.payload.formal_acceptance!==false || acceptance.payload.is_simulated!==true ||
+              acceptance.payload.source_lane!=="SIMULATED_DEV_ONLY" || acceptance.payload.verdict==="PASS" ||
+              !Array.isArray(acceptance.payload.evidence_refs)||!acceptance.payload.evidence_refs.includes(receipt.fact_id)||
+              !acceptance.payload.evidence_refs.includes(task.fact_id)) :
+              text(acceptance.payload.as_executed_id) !== text(asExecuted?.payload.as_executed_id)) ||
             text(acceptance.payload.operation_plan_id) !== link.operation_plan_id ||
             text(acceptance.payload.task_id ?? acceptance.payload.act_task_id) !== text(task.payload.act_task_id) ||
             ![receipt.fact_id, text(receipt.payload.receipt_id)].includes(text(acceptance.payload.receipt_id))))
@@ -259,6 +289,7 @@ export function projectIrrigationOutcomeCaseV0(input: FopReadSourcesV0, evaluate
   if (linkStatus !== "EXACT_VERIFIED") {
     approvalRequest = approvalDecision = plan = task = receipt = asExecuted = acceptance = null;
     bindingRef = null;
+    nativeAsExecuted=null;
   }
   const planId = plan ? text(plan.payload.operation_plan_id) : null;
   const acceptanceRaw = text(acceptance?.payload.verdict).toUpperCase();
@@ -266,6 +297,32 @@ export function projectIrrigationOutcomeCaseV0(input: FopReadSourcesV0, evaluate
     ? acceptanceRaw : "UNKNOWN";
   const cost = monetaryBuckets(input.costs, scope, planId);
   const outcome = observedOutcome(input, planId, receipt, acceptance, evaluatedAt);
+  // Deliberately separate scenario arithmetic from measured observation/cost.
+  // Never supply synthetic FIELD_OBSERVATION, METER or INVOICE records.
+  let controlledComparison: {
+    evidence_class:"TEST_ONLY";source_ref:string;observation_source:"CONTROLLED_INPUT_NOT_FIELD_OBSERVATION";
+    pre_fraction:number;post_fraction:number;depth_top_cm:number;depth_bottom_cm:number;delta_percentage_points:number;
+    cost_basis:"SCENARIO_ESTIMATE_NOT_ACTUAL";simulated_volume_l:number;water_rate_eur_m3:number;estimated_water_cost_eur:number;
+    estimated_total_cost:null;actual_cost:null;agricultural_outcome:"UNKNOWN";causal_effect:"NOT_ESTABLISHED";
+  }|null=null;
+  const scenario=input.controlled_comparison;
+  if(scenario && nativeAsExecuted && planId===scenario.operation_plan_id){
+    assertScope(scope,scenario.scope);
+    const model=object(object(nativeAsExecuted.executed).simulated_result);
+    const volume=model.simulated_calculated_volume_l;
+    if(scenario.evidence_class!=="TEST_ONLY"||!text(scenario.source_ref)||
+       ![scenario.pre_fraction,scenario.post_fraction].every(v=>Number.isFinite(v)&&v>=0&&v<=1)||
+       !Number.isFinite(scenario.depth_top_cm)||!Number.isFinite(scenario.depth_bottom_cm)||
+       scenario.depth_top_cm<0||scenario.depth_bottom_cm<=scenario.depth_top_cm||
+       !Number.isFinite(scenario.water_rate_eur_m3)||scenario.water_rate_eur_m3<0||
+       typeof volume!=="number"||!Number.isFinite(volume)||volume<=0)fail("FOP_CONTROLLED_COMPARISON_INVALID");
+    controlledComparison={evidence_class:"TEST_ONLY",source_ref:scenario.source_ref,observation_source:"CONTROLLED_INPUT_NOT_FIELD_OBSERVATION",
+      pre_fraction:scenario.pre_fraction,post_fraction:scenario.post_fraction,depth_top_cm:scenario.depth_top_cm,depth_bottom_cm:scenario.depth_bottom_cm,
+      delta_percentage_points:Math.round((scenario.post_fraction-scenario.pre_fraction)*100*1e9)/1e9,
+      cost_basis:"SCENARIO_ESTIMATE_NOT_ACTUAL",simulated_volume_l:volume,water_rate_eur_m3:scenario.water_rate_eur_m3,
+      estimated_water_cost_eur:Math.round(volume/1000*scenario.water_rate_eur_m3*100)/100,
+      estimated_total_cost:null,actual_cost:null,agricultural_outcome:"UNKNOWN",causal_effect:"NOT_ESTABLISHED"};
+  }
   return {
     schema_version: "fop_irrigation_event_read_v0" as const,
     generated_at: evaluatedAt,
@@ -277,15 +334,18 @@ export function projectIrrigationOutcomeCaseV0(input: FopReadSourcesV0, evaluate
     science: { mode: "HISTORICAL_RESEARCH_ONLY" as const, current_observed_root_zone: "HOLD" as const,
       historical_adr: input.case_record.native_historical_science ?? null, action_authority: false as const },
     operation: { operation_plan_id: planId, task_id: task ? text(task.payload.act_task_id) : null,
-      receipt_fact_id: receipt?.fact_id ?? null, as_executed_fact_id: asExecuted?.fact_id ?? null },
+      receipt_fact_id: receipt?.fact_id ?? null, as_executed_fact_id: asExecuted?.fact_id ?? null,
+      as_executed_record_id: nativeAsExecuted ? text(nativeAsExecuted.as_executed_id) : null },
     // Lack of a verified link cannot prove that no real-world operation occurred.
     execution: { status: linkStatus !== "EXACT_VERIFIED" ? "UNKNOWN" : !receipt ? "INTENT_ONLY" : asExecuted && text(receipt.payload.source_lane) === "FORMAL_OPERATION" ? "EVIDENCE_VERIFIED" : "REPORTED",
-      source_lane: receipt ? text(receipt.payload.source_lane) || "UNKNOWN" : "NONE",
-      receipt_ref: receipt?.fact_id ?? null, as_executed_ref: asExecuted?.fact_id ?? null },
+      source_lane: receipt ? text(receipt.payload.source_lane ?? object(receipt.payload.meta).source_lane) || "UNKNOWN" : "NONE",
+      receipt_ref: receipt?.fact_id ?? null, as_executed_ref: asExecuted?.fact_id ?? null,
+      ...(nativeAsExecuted ? {simulation:object(nativeAsExecuted.executed).simulated_result, evidence_class:"TEST_ONLY", actual_applied_amount:null, actual_coverage_percent:null} : {}) },
     acceptance: { verdict: acceptanceVerdict, source_fact_id: acceptance?.fact_id ?? null,
       formal_source_lane: text(acceptance?.payload.source_lane) || null },
     outcome,
     cost,
+    controlled_comparison:controlledComparison,
     rights: { production: false as const, device_execution: false as const },
     limitation_reason_codes: [
       ...linkStatus !== "EXACT_VERIFIED" ? ["CASE_NATIVE_EVENT_EXACT_LINK_NOT_ESTABLISHED"] : [],

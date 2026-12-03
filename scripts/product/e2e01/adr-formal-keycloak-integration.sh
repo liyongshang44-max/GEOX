@@ -30,8 +30,22 @@ writeFileSync(join(d,'kc.env'),'KC_BOOTSTRAP_ADMIN_USERNAME=integration-admin\nK
 JS
 docker network create geox-int-keycloak-net >/dev/null
 docker run -d --name geox-int-keycloak-pg --network geox-int-keycloak-net --env-file "$dir/pg.env" postgres:18.6 >/dev/null
-for i in $(seq 1 60); do if docker exec geox-int-keycloak-pg pg_isready -U keycloak -d keycloak >/dev/null 2>&1; then break; fi; sleep 1; done
-docker exec geox-int-keycloak-pg pg_isready -U keycloak -d keycloak >/dev/null
+# The initialization server listens on a Unix socket before the final TCP
+# server starts. Do not mistake that temporary server for Keycloak readiness.
+pg_ready=0
+for i in $(seq 1 60); do
+  if docker exec geox-int-keycloak-pg pg_isready -h 127.0.0.1 -U keycloak -d keycloak >/dev/null 2>&1; then
+    pg_ready=1
+    break
+  fi
+  sleep 1
+done
+if [[ "$pg_ready" != 1 ]]; then
+  echo HOLD_ISOLATED_KEYCLOAK_PG_TCP_NOT_READY >&2
+  docker inspect --format 'PG_CONTAINER_STATUS={{.State.Status}} PG_EXIT_CODE={{.State.ExitCode}}' geox-int-keycloak-pg >&2
+  exit 1
+fi
+echo ISOLATED_KEYCLOAK_PG_TCP_READY
 docker run -d --name geox-int-keycloak --network geox-int-keycloak-net -p 127.0.0.1:18443:8443 --env-file "$dir/kc.env" -v "$dir/tls.key:/opt/keycloak/conf/tls.key:ro" -v "$dir/tls.crt:/opt/keycloak/conf/tls.crt:ro" -v "$dir/fdw-local-realm.json:/opt/keycloak/data/import/fdw-local-realm.json:ro" quay.io/keycloak/keycloak:26.8.2 start --import-realm --hostname=https://auth.fdw.localhost:18443 --https-certificate-file=/opt/keycloak/conf/tls.crt --https-certificate-key-file=/opt/keycloak/conf/tls.key --http-enabled=false --db=postgres --db-url=jdbc:postgresql://geox-int-keycloak-pg:5432/keycloak --db-username=keycloak >/dev/null
 ready=0
 for i in $(seq 1 120); do if curl -fsS --noproxy '*' --cacert "$dir/tls.crt" --resolve auth.fdw.localhost:18443:127.0.0.1 https://auth.fdw.localhost:18443/realms/fdw-local/.well-known/openid-configuration >/dev/null 2>&1; then ready=1; break; fi; sleep 2; done

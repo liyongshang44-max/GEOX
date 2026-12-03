@@ -3,6 +3,48 @@ import {createRoot} from 'react-dom/client';
 import ManagerWorkspaceV1 from './ManagerWorkspaceV1';
 import '../../styles.css';
 type Session={authenticated:boolean;csrf?:string;expiresAt?:string};
+// Explicit local-manager test composition only. Native read API owns all values.
+function NativeIrrigationOutcomePanel(){
+ const [cases,setCases]=React.useState<{id:string;title:string}[]>([]),[selected,setSelected]=React.useState(''),[result,setResult]=React.useState<any>(null),[error,setError]=React.useState(''),[busy,setBusy]=React.useState(false);
+ const root='/api/v1/manager/fields/field_geox_e2e01_001/business-cases';
+ async function get(path:string){const r=await fetch(path,{method:'GET',cache:'no-store',credentials:'same-origin'});if(!r.ok)throw Error('读取被拒绝或不可用：'+r.status);return r.json();}
+ async function run(fn:()=>Promise<void>){setBusy(true);setResult(null);setError('');try{await fn();}catch(e){setError(String((e as Error).message));}finally{setBusy(false);}}
+ const v=result?.projection,sim=v?.execution?.simulation,comparison=v?.controlled_comparison;
+ const unknown=(x:unknown)=>x==null?'未知（null）':String(x);
+ return <section aria-label="原生灌溉经营结果" style={{margin:16,padding:20,border:'1px solid #c8cdd2',borderRadius:12}}>
+  <h2>灌溉经营结果 · TEST_ONLY</h2><p>隔离模拟执行，不代表实际田间灌溉或正式农业验收。</p>
+  <button disabled={busy} onClick={()=>void run(async()=>{const rows=await get(root);if(!Array.isArray(rows))throw Error('经营列表不可用');setCases(rows);setSelected(rows[0]?.id??'');})}>读取灌溉经营事件</button>
+  <label>经营事件 <select aria-label="原生经营事件" value={selected} disabled={busy} onChange={e=>{setSelected(e.target.value);setResult(null);setError('');}}>{cases.map(c=><option value={c.id} key={c.id}>{c.title} · {c.id}</option>)}</select></label>
+  <button disabled={busy||!selected} onClick={()=>void run(async()=>{const out=await get(root+'/'+encodeURIComponent(selected)+'/native-outcome');if(out.evidence_class!=='TEST_ONLY'||out.production!==false||out.physical_execution!==false)throw Error('证据边界不符');setResult(out);})}>读取原生经营结果</button>
+  {error&&<p role="alert">{error}</p>}
+  {v&&<div data-testid="native-outcome-result"><h3>业务对象与来源</h3><dl>
+   <dt>Case</dt><dd>{v.case.id} / V{v.case.version}</dd><dt>关联状态</dt><dd>{v.case_link.status}</dd>
+   <dt>Plan</dt><dd data-testid="native-plan">{unknown(v.operation.operation_plan_id)}</dd>
+   <dt>Task</dt><dd data-testid="native-task">{unknown(v.operation.task_id)}</dd>
+   <dt>Receipt Fact</dt><dd data-testid="native-receipt">{unknown(v.operation.receipt_fact_id)}</dd>
+   <dt>AsExecuted Record</dt><dd data-testid="native-as-executed">{unknown(v.operation.as_executed_record_id)}</dd>
+   <dt>Acceptance Fact</dt><dd data-testid="native-acceptance">{unknown(v.acceptance.source_fact_id)}</dd>
+   <dt>作业验收</dt><dd data-testid="native-verdict">{v.acceptance.verdict}</dd>
+   <dt>执行来源</dt><dd>{v.execution.source_lane}</dd>
+   <dt>批准深度</dt><dd>{sim?sim.approved_depth_mm+' mm':'未知'}</dd>
+   <dt>模拟计算供水量</dt><dd data-testid="native-sim-water">{sim?sim.simulated_calculated_volume_l+' L':'未知'}</dd>
+   <dt>实际计量水量</dt><dd data-testid="native-metered">{unknown(sim?.actual_metered_volume_l)}</dd>
+   <dt>实际施用量</dt><dd>{unknown(v.execution.actual_applied_amount)}</dd>
+   <dt>实际覆盖率</dt><dd>{unknown(v.execution.actual_coverage_percent)}</dd>
+   <dt>农业结果</dt><dd data-testid="native-agricultural-outcome">{v.outcome.status}</dd>
+   <dt>农业因果效果</dt><dd>{v.outcome.agronomic_causal_effect}</dd>
+   <dt>实际成本合计</dt><dd data-testid="native-actual-cost">{unknown(v.cost.total_actual_cost)}</dd>
+  </dl><h3>实际成本明细</h3><ul>{v.cost.buckets.map((b:any)=><li key={b.category}>{b.category}：{unknown(b.value)}</li>)}</ul>
+  {comparison&&<><h3>受控输入比较与情景估算 · TEST_ONLY</h3><p>不是真实观测或实际农业支出。</p><dl>
+   <dt>受控前值 / 后值</dt><dd>{comparison.pre_fraction*100}% / {comparison.post_fraction*100}%</dd>
+   <dt>变化</dt><dd data-testid="controlled-delta">{comparison.delta_percentage_points} 个百分点</dd>
+   <dt>模拟水费</dt><dd data-testid="controlled-water-cost">{comparison.estimated_water_cost_eur.toFixed(2)} EUR（情景估算）</dd>
+   <dt>情景总成本</dt><dd>{unknown(comparison.estimated_total_cost)}</dd>
+   <dt>输入来源</dt><dd>{comparison.source_ref}</dd>
+  </dl></>}
+  </div>}
+ </section>;
+}
 function LocalManager(){
  const [session,setSession]=React.useState<Session|null>(null),[err,setErr]=React.useState(''),[proof,setProof]=React.useState('');
  const refresh=React.useCallback(async()=>{try{const r=await fetch('/api/session',{cache:'no-store',credentials:'same-origin'});if(!r.ok)throw Error();setSession(await r.json());}catch{setErr('会话服务不可用');}},[]);
@@ -29,6 +71,6 @@ function LocalManager(){
  if(err)return <p>{err}</p>;
  if(!session)return <p>正在读取会话</p>;
  if(!session.authenticated)return <main><h1>GEOX 本地经理验收</h1><a href="/auth/login">经理登录</a></main>;
- return <><header style={{padding:12}}><strong>GEOX 本地经理验收 · 非生产</strong> <button onClick={()=>void logout()}>退出登录</button><p>唯一授权目标：field_geox_e2e01_001。科学状态 UNKNOWN，直至真实 ADR 回执。</p><button onClick={()=>void negative()}>越权目标及租户注入拒绝验证</button><p aria-live="polite">{proof}</p></header><ManagerWorkspaceV1 language="zh" sessionKey={session.csrf??'session'} transport={transport}/></>;
+ return <><header style={{padding:12}}><strong>GEOX 本地经理验收 · 非生产</strong> <button onClick={()=>void logout()}>退出登录</button><p>唯一授权目标：field_geox_e2e01_001。科学状态 UNKNOWN，直至真实 ADR 回执。</p><button onClick={()=>void negative()}>越权目标及租户注入拒绝验证</button><p aria-live="polite">{proof}</p></header><ManagerWorkspaceV1 language="zh" sessionKey={session.csrf??'session'} transport={transport}/>{import.meta.env.VITE_FOP_B5_NATIVE_READ_TEST_ONLY==='1'&&<NativeIrrigationOutcomePanel/>}</>;
 }
 createRoot(document.getElementById('root')!).render(<LocalManager/>);

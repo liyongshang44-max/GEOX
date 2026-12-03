@@ -253,6 +253,17 @@ export async function runDispatchOnce(cliArgs?: string[]): Promise<void> {
   for (const item of claimed.slice(0, args.limit)) {
     const task = toAoActTask(item, args);
     const adapterType = String(task.adapter_type ?? task.adapter_hint ?? "").trim().toLowerCase();
+    const fopTestTask = task.meta?.source === "OPERATION_PLAN_READY_V1" &&
+      task.meta.recommendation_id == null && task.meta.recommendation_fact_id == null;
+    if (fopTestTask && (adapterType !== "irrigation_simulator" ||
+        process.env.FOP_B3_EXECUTOR_TEST_ONLY !== "1" ||
+        process.env.GITHUB_ACTIONS !== "true" || process.env.RUNNER_ENVIRONMENT !== "github-hosted" ||
+        process.env.GITHUB_EVENT_NAME !== "pull_request" ||
+        process.env.GITHUB_REPOSITORY !== "liyongshang44-max/farm-decision-workspace" ||
+        process.env.GITHUB_HEAD_REF !== "acceptance/fop01b-native-b1-private" ||
+        args.baseUrl !== "http://127.0.0.1:14175" || args.limit !== 1 || args.act_task_id !== task.act_task_id)) {
+      throw new Error("FOP_EXECUTOR_ISOLATED_SIMULATOR_ONLY");
+    }
     const adapter = findAdapterByType(registry, adapterType);
     const startedAtMs = Date.now();
     let executionStatus = "FAILED";
@@ -286,6 +297,7 @@ export async function runDispatchOnce(cliArgs?: string[]): Promise<void> {
       console.log(`INFO: adapter dispatch result act_task_id=${task.act_task_id} command_id=${task.command_id} receipt_status=${receiptStatus}`);
 
       if (execution.status === "FAILED" || receiptStatus === "FAILED") {
+        if (fopTestTask) throw new Error("FOP_SIMULATION_FAILED_WITHOUT_GENERIC_RECEIPT");
         const normalizedError = normalizeDispatchError(execMeta?.reason ?? execMeta?.receipt_message ?? execMeta?.receipt_code ?? "DISPATCH_FAILED", adapterTypeForLog);
         await appendReceiptV1(args, task, attemptNo, "FAILED", adapterTypeForLog, String(execMeta?.receipt_code ?? normalizedError.code), typeof execMeta?.receipt_message === "string" ? execMeta.receipt_message : normalizedError.message);
         await writeDispatchState(args, task, "FAILED", {
@@ -310,6 +322,9 @@ export async function runDispatchOnce(cliArgs?: string[]): Promise<void> {
       const normalizedError = normalizeDispatchError(error, adapterType);
       console.log(`ERROR_CODE: act_task_id=${task.act_task_id} code=${normalizedError.code} reason=${normalizedError.reason}`);
 
+      // A FOP simulation failure must not fabricate a generic receipt or
+      // zero-valued measured resource use. Preserve the native failure for readback.
+      if (fopTestTask) throw new Error(`FOP_NATIVE_SIMULATION_HOLD:${normalizedError.message}`);
       let receiptWriteError: Error | null = null;
       try {
         await appendReceiptV1(args, task, attemptNo, "FAILED", adapterType, normalizedError.code, normalizedError.message);
