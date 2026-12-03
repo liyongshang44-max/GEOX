@@ -110,6 +110,40 @@ const CONTROL_PATHS=[CLASSIFIER,
   'scripts/governance_acceptance/ACCEPTANCE_MCFT_PV02_PRODUCT_CI_APPLICABILITY_V1.cjs','scripts/governance_acceptance/MCFT_PV02_EA5E2_GRAPH_BEHAVIOR.cjs',...WORKFLOWS,...PRODUCT_WORKFLOWS,
   'docs/digital_twin/mcft/cap_09/GEOX-MCFT-CAP-09-QUALIFICATION-CONTROL-PLANE-V1.json',
   'docs/digital_twin/mcft/MCFT-CANDIDATE-AUTHORITY-REGISTRY-V1.json'];
+
+// Bounded W2/W4 successor maintenance: an explicit class, not a PR/SHA exception.
+// No mixed product, MCFT science, authority registry, or arbitrary workflow changes.
+const W24_MAINTENANCE_PATHS=Object.freeze([
+  '.github/workflows/bline-w2-caller-read-write-boundary.yml',
+  '.github/workflows/bline-w4-execution-device-receipt-provenance.yml',
+  '.github/workflows/ci.yml',
+  'apps/server/src/routes/control_ao_act.ts',
+  'scripts/governance_acceptance/ACCEPTANCE_BLINE_W4_CURRENT_SECURITY_INVARIANTS_V1.cjs',
+  'scripts/runtime_acceptance/ACCEPTANCE_BLINE_W4_CURRENT_SECURITY_INVARIANTS_V1.ts',
+]);
+const W24_PROOFS=W24_MAINTENANCE_PATHS.slice(4);
+function classifyW24Maintenance(files){
+  const triggers=W24_MAINTENANCE_PATHS.filter(p=>p!=='.github/workflows/ci.yml'&&p!=='apps/server/src/routes/control_ao_act.ts');
+  if(!files.some(f=>triggers.includes(f.filename)||triggers.includes(f.previous_filename)))return false;
+  assert(files.length>0&&new Set(files.map(f=>f.filename)).size===files.length,'W24_DIFF_CARDINALITY');
+  assert(files.every(f=>W24_MAINTENANCE_PATHS.includes(f.filename)&&!f.previous_filename&&
+    (f.status==='modified'||(W24_PROOFS.includes(f.filename)&&f.status==='added'))),'W24_MAINTENANCE_SCOPE_INVALID');
+  return true;
+}
+function w24GitFiles(base,head,git){
+  const rows=git('diff','--no-renames','--name-status',base,head).split(/\r?\n/).filter(Boolean).map(l=>l.split('\t'));
+  const files=rows.map(([status,filename])=>({filename,status:status==='M'?'modified':status==='A'?'added':status}));
+  if(!classifyW24Maintenance(files))return null;
+  const entry=(ref,p)=>git('ls-tree',ref,'--',p);
+  for(const f of files){
+    const before=entry(base,f.filename),after=entry(head,f.filename);
+    assert(/^100644 blob [a-f0-9]{40}\t/.test(after),'W24_HEAD_REGULAR_FILE_REQUIRED:'+f.filename);
+    assert(f.status==='added'?before==='':/^100644 blob [a-f0-9]{40}\t/.test(before),'W24_BASE_REGULAR_FILE_REQUIRED:'+f.filename);
+  }
+  for(const p of W24_PROOFS)assert(/^100644 blob [a-f0-9]{40}\t/.test(entry(head,p)),'W24_NATIVE_PROOF_REQUIRED:'+p);
+  return files;
+}
+
 const KNOWN=new Set(Object.values(GROUPS).flat());
 function classify(paths){
   const changed=[...new Set(paths)].sort();
@@ -145,6 +179,17 @@ function main(){
   // must have the same blob as the approved base, otherwise historical gates run.
   const controlExact=CONTROL_PATHS.every(p=>{const b=blob(base,p);return b&&b===blob(head,p);});
   if(!mainTarget||!controlExact||diff.some(row=>!['A','M'].includes(row[0]))||git('merge-base',base,head)!==base)result={...result,mode:'historical'};
+  // The existing regression route is reused, with an explicit maintenance
+  // disposition. Only the trusted base may classify this scope; ci.yml is the
+  // sole protected-path exception and is independently Owner-reviewed.
+  const maintenance=mainTarget&&git('merge-base',base,head)===base?w24GitFiles(base,head,git):null;
+  if(maintenance){
+    assert(CONTROL_PATHS.filter(p=>p!=='.github/workflows/ci.yml').every(p=>{const b=blob(base,p);return b&&b===blob(head,p);}), 'W24_OTHER_CONTROL_DRIFT');
+    result={mode:'product-shared-regression',maintenance_disposition:'BOUNDED_W2_W4_CURRENT_SECURITY_MAINTENANCE',
+      unknown:[],changed:maintenance.map(f=>f.filename).sort(),
+      required_regressions:['MAIN_CI','BLINE_AUTHORITY_UNCHANGED','EA5E2_GRAPH_BEHAVIOR'],
+      independent_review_required:true,maintenance_scope_exact:true};
+  }
   const proof={schema_version:'MCFT_PV02_PRODUCT_CI_APPLICABILITY_V1',status:result.mode==='product-shared-regression'?'PRODUCT_REGRESSION_REQUIRED_NO_HISTORICAL_QUALIFICATION':'HISTORICAL_OR_UNCLASSIFIED_USE_EXISTING_GATES',
     base_sha:base,base_ref:baseRef,main_target:mainTarget,head_sha:head,control_exact:controlExact,...result,production_authorized:false,historical_qualification_claimed:false};
   fs.mkdirSync('acceptance-output',{recursive:true});
@@ -153,4 +198,4 @@ function main(){
   console.log(JSON.stringify(proof));
 }
 if(require.main===module)main();
-module.exports={classify,GROUPS,CONTROL_PATHS,TEST_CONTROL_PATHS,isTestControlPath};
+module.exports={classify,GROUPS,CONTROL_PATHS,TEST_CONTROL_PATHS,isTestControlPath,classifyW24Maintenance,w24GitFiles,W24_MAINTENANCE_PATHS};
