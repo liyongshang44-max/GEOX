@@ -1,7 +1,7 @@
 // Native Commercial HTTP + real PostgreSQL, disposable hosted CI only.
 // No real device, dispatch queue, or production evidence is created by this probe.
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { randomUUID, createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import pg from "pg";
 
@@ -57,12 +57,39 @@ async function snapshot(f:Fixture){
  const queue=q.rows[0].present? (await pool.query("SELECT * FROM dispatch_queue_v1 WHERE act_task_id=$1 ORDER BY queue_id",[f.task])).rows:[];
  return JSON.stringify({rows:rows.rows,queue});
 }
+function summarizeSnapshot(value:string){
+ const state=JSON.parse(value);
+ return {sha256:createHash("sha256").update(value).digest("hex"),
+   facts:state.rows.map((r:any)=>({fact_id:r.fact_id,source:r.source,type:r.record_json?.type,
+     task:r.record_json?.payload?.act_task_id??null,plan:r.record_json?.payload?.operation_plan_id??null,
+     field:r.record_json?.payload?.execution_coverage?.ref??r.record_json?.payload?.field_id??null,
+     status:r.record_json?.payload?.status??null})),queue_count:state.queue.length};
+}
 async function denial(name:string,f:Fixture,path:string,token:string,body:object,expected?:string){
  const before=await snapshot(f);
- const res=await call(path,token,body);
- const unchanged=before===await snapshot(f);
+ console.log(JSON.stringify({event:"W4_CURRENT_PROBE_START",name,task:f.task,plan:f.plan,other_plan:f.other,before:summarizeSnapshot(before)}));
+ let res:{status:number,json:any};
+ try{res=await call(path,token,body);}
+ catch(e:any){
+   // The DB observer is independent of HTTP. Preserve evidence even on
+   // transport failure; a disconnected response never counts as denial.
+   let after:string|null=null;
+   let readbackError:string|null=null;
+   try{after=await snapshot(f);}catch(err:any){readbackError=String(err?.message??err);}
+   const result={name,status:null,error:"HTTP_TRANSPORT_FAILURE",message:String(e?.message??e),
+     cause:String(e?.cause?.code??""),unchanged:after===null?null:before===after,
+     before:summarizeSnapshot(before),after:after===null?null:summarizeSnapshot(after),
+     readback_error:readbackError,pass:false};
+   results.push(result);failures.push(name);
+   console.log(JSON.stringify({event:"W4_CURRENT_PROBE_RESULT",...result}));
+   throw e;
+ }
+ const after=await snapshot(f);
+ const unchanged=before===after;
  const ok=[400,401,403,404,409].includes(res.status)&&unchanged&&(!expected||res.json?.error===expected);
- results.push({name,status:res.status,error:res.json?.error??null,unchanged,pass:ok});
+ const result={name,status:res.status,error:res.json?.error??null,unchanged,pass:ok,
+   before:summarizeSnapshot(before),after:summarizeSnapshot(after)};
+ results.push(result);console.log(JSON.stringify({event:"W4_CURRENT_PROBE_RESULT",...result}));
  if(!ok)failures.push(name);
 }
 async function main(){
@@ -75,18 +102,21 @@ async function main(){
  const bound=accepted.json?.fact_id?(await pool.query("SELECT source,record_json FROM facts WHERE fact_id=$1",[accepted.json.fact_id])).rows:[];
  const row=bound[0]?.record_json?.payload;
  const valid=accepted.status===200&&bound.length===1&&bound[0].source==="api/control/ao_act"&&bound[0].record_json.type==="ao_act_receipt_v0"&&row?.act_task_id===positive.task&&row?.operation_plan_id===positive.plan&&row?.execution_coverage?.ref===field&&row?.executor_id?.id==="tok_executor_actor"&&row?.resource_usage?.water_l===null&&Object.entries(scope).every(([k,v])=>row?.[k]===v);
- results.push({name:"NATIVE_RECEIPT_EXACT_SOURCE_POSITIVE",status:accepted.status,source:bound[0]?.source??null,pass:valid});
+ const positiveResult={name:"NATIVE_RECEIPT_EXACT_SOURCE_POSITIVE",status:accepted.status,source:bound[0]?.source??null,pass:valid};
+ results.push(positiveResult);console.log(JSON.stringify({event:"W4_CURRENT_PROBE_RESULT",...positiveResult}));
  if(!valid)failures.push("NATIVE_RECEIPT_EXACT_SOURCE_POSITIVE");
  let f=await seed("wrong-caller");
  await denial("RECEIPT_WRONG_CALLER",f,"/api/v1/actions/receipt",client,f.receipt);
  f=await seed("wrong-actor");
  await denial("RECEIPT_WRONG_EXECUTOR",f,"/api/v1/actions/receipt",executor,{...f.receipt,executor_id:{...f.receipt.executor_id,id:"foreign-actor"}},"EXECUTOR_IDENTITY_MISMATCH");
- f=await seed("foreign-tenant");
- await denial("RECEIPT_CROSS_TENANT",f,"/api/v1/actions/receipt",executor,{...f.receipt,tenant_id:"tenantB"});
+ // Separate business identity tests from the preceding cross-tenant request.
+ // This preserves every test and disambiguates the crash from the prior run.
  f=await seed("wrong-plan");
  await denial("RECEIPT_OTHER_PLAN",f,"/api/v1/actions/receipt",executor,{...f.receipt,operation_plan_id:f.other});
  f=await seed("wrong-field");
  await denial("RECEIPT_OTHER_FIELD",f,"/api/v1/actions/receipt",executor,{...f.receipt,execution_coverage:{kind:"field",ref:foreignField}});
+ f=await seed("foreign-tenant");
+ await denial("RECEIPT_CROSS_TENANT",f,"/api/v1/actions/receipt",executor,{...f.receipt,tenant_id:"tenantB"});
  f=await seed("unapproved");
  await denial("SIMULATOR_UNAPPROVED_TASK",f,"/api/v1/simulators/irrigation/execute",executor,{...scope,task_id:f.task,command_id:f.task,field_id:field},"TASK_NOT_APPROVED");
  f=await seed("task-create");
