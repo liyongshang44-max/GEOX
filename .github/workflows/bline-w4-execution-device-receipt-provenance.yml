@@ -37,6 +37,14 @@ on:
       - 'scripts/governance_acceptance/ACCEPTANCE_P1_SMOKE_PREFLIGHT_IDEMPOTENT_V1.cjs'
       - 'scripts/acceptance/run_acceptance.cjs'
       - 'scripts/acceptance/p1_device_identity_fixture.cjs'
+      - 'scripts/governance_acceptance/ACCEPTANCE_BLINE_W4_CURRENT_SECURITY_INVARIANTS_V1.cjs'
+      - 'scripts/runtime_acceptance/ACCEPTANCE_BLINE_W4_CURRENT_SECURITY_INVARIANTS_V1.ts'
+      - 'apps/executor/src/lib/claim.ts'
+      - 'apps/executor/src/run_mqtt_downlink_once.ts'
+      - 'apps/server/src/domain/controlplane/irrigation_action_mapping_v1.ts'
+      - 'apps/server/src/product_projection/customer/irrigation_outcome_case_v1.ts'
+      - 'apps/server/src/domain/execution/fop_simulation_source_verifier_v1.ts'
+      - 'apps/server/src/routes/product_fop_v0.ts'
       - '.github/workflows/bline-w4-execution-device-receipt-provenance.yml'
       - '.github/workflows/ci.yml'
 
@@ -53,10 +61,22 @@ jobs:
       - run: pnpm install --no-frozen-lockfile
       - name: Build focused server dependencies
         run: pnpm --filter @geox/device-skills... build
-      - name: W4 bounded inventory and source gate
-        run: node scripts/governance_acceptance/ACCEPTANCE_BLINE_W4_EXECUTION_DEVICE_RECEIPT_PROVENANCE_V1.cjs
+      - name: W4 historical or current source boundary (distinct dispositions)
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]] && [[ "$GITHUB_BASE_REF" == main ]]; then
+            node scripts/governance_acceptance/ACCEPTANCE_BLINE_W4_CURRENT_SECURITY_INVARIANTS_V1.cjs
+          else
+            node scripts/governance_acceptance/ACCEPTANCE_BLINE_W4_EXECUTION_DEVICE_RECEIPT_PROVENANCE_V1.cjs
+          fi
       - name: W4 focused positive-negative runtime proof
         run: pnpm exec tsx scripts/runtime_acceptance/ACCEPTANCE_BLINE_W4_EXECUTION_DEVICE_RECEIPT_PROVENANCE_V1.ts
+      - name: Affected FOP plan, simulator and outcome contracts
+        run: |
+          set -euo pipefail
+          if [[ -f apps/server/src/domain/controlplane/fop_b2_plan_task_contract_v0.test.ts ]]; then
+            node --import tsx --test apps/server/src/domain/controlplane/fop_b2_plan_task_contract_v0.test.ts apps/server/src/product_projection/customer/irrigation_outcome_case_v1.test.ts
+          fi
       - name: W1 closed-domain successor preservation
         run: node scripts/governance_acceptance/ACCEPTANCE_BLINE_W1_IDENTITY_FOUNDATION_V1.cjs
       - name: W2 closed-domain successor preservation
@@ -87,7 +107,7 @@ jobs:
       - name: Prepare W4 Commercial runtime
         run: |
           set -euo pipefail
-          TOKENS_JSON="$(node -e "const f=require('./config/auth/security_acceptance_tokens.json'); f.tokens=[...(f.tokens||[]),{token:'w4_operator_receipt_token',token_id:'tok_w4_operator_receipt',actor_id:'tok_w4_operator_receipt_actor',tenant_id:'tenantA',project_id:'projectA',group_id:'groupA',role:'operator',revoked:false,allowed_field_ids:[],scopes:['ao_act.receipt.write']}]; process.stdout.write(JSON.stringify(f))")"
+          TOKENS_JSON="$(node -e "const f=require('./config/auth/security_acceptance_tokens.json'); for(const id of ['tok_executor','tok_internal_task_issuer_v1']){if(f.tokens.filter(t=>t.token_id===id&&!t.revoked).length!==1)throw Error('EXACT_SERVICE_PRINCIPAL_REQUIRED:'+id);} const issuer=f.tokens.find(t=>t.token_id==='tok_internal_task_issuer_v1'); issuer.token='w4_fixture_tok_internal_task_issuer_v1'; if(f.tokens.find(t=>t.token_id==='tok_executor').token!=='executor_token')throw Error('W4_EXECUTOR_FIXTURE_DRIFT'); f.tokens=[...(f.tokens||[]),{token:'w4_operator_receipt_token',token_id:'tok_w4_operator_receipt',actor_id:'tok_w4_operator_receipt_actor',tenant_id:'tenantA',project_id:'projectA',group_id:'groupA',role:'operator',revoked:false,allowed_field_ids:[],scopes:['ao_act.receipt.write']}]; process.stdout.write(JSON.stringify(f))")"
           cat > .env.w4 <<EOF
           GEOX_RUNTIME_ENV=pilot
           GEOX_TOKENS_JSON='$TOKENS_JSON'
@@ -96,12 +116,13 @@ jobs:
           POSTGRES_DB=landos
           GEOX_MCFT_MIGRATOR_PASSWORD=w4-mcft-migrator-strong-2026
           GEOX_RUNTIME_DATABASE_PASSWORD=w4-runtime-database-strong-2026
-          GEOX_DEPLOYMENT_SUBJECT_COMMIT=${GITHUB_SHA}
+          GEOX_DEPLOYMENT_SUBJECT_COMMIT=$(git rev-parse HEAD)
           GEOX_AO_ACT_TOKEN=tenant_a_admin_token
           GEOX_EXECUTOR_TOKEN=executor_token
           GEOX_EXECUTOR_ID=tok_executor_actor
           GEOX_EXECUTOR_ACTOR_ID=tok_executor_actor
-          GEOX_INTERNAL_TASK_ISSUER_TOKEN=tenant_a_admin_token
+          GEOX_INTERNAL_TASK_ISSUER_TOKEN=w4_fixture_tok_internal_task_issuer_v1
+          GEOX_INTERNAL_TASK_ISSUER_TOKEN_ID=tok_internal_task_issuer_v1
           GEOX_EVIDENCE_S3_BUCKET=evidence-exports-v1
           MINIO_ROOT_USER=geoxminio
           MINIO_ROOT_PASSWORD=w4-minio-strong-2026
@@ -115,12 +136,65 @@ jobs:
           GEOX_EXECUTION_ENABLE_REASON=w4-execution-device-receipt-provenance
           GEOX_DEVTOOLS_ENABLED=0
           EOF
+      - name: Materialize qualification object-store images from immutable mirrors
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          SERVER_DIGEST="sha256:14cea493d9a34af32f524e538b8346cf79f3321eff8e708c1e2960462bd8936e"
+          MC_DIGEST="sha256:a7fe349ef4bd8521fb8497f55c6042871b2ae640607cf99d9bede5e9bdf11727"
+
+          SERVER_MIRROR="ghcr.io/datalens-tech/minio:25.09@${SERVER_DIGEST}"
+          MC_MIRROR="docker.io/apecloud/mc:RELEASE.2025-08-13T08-35-41Z@${MC_DIGEST}"
+
+          LOCAL_SERVER="geox/mcft-cap09-qualification-minio:server-14cea493d9a3"
+          LOCAL_MC="geox/mcft-cap09-qualification-minio:mc-a7fe349ef4bd"
+
+          server_remote="$(
+            docker buildx imagetools inspect "$SERVER_MIRROR" |
+              awk '$1 == "Digest:" && !seen { digest=$2; seen=1 } END { if (!seen) exit 2; print digest }'
+          )"
+
+          mc_remote="$(
+            docker buildx imagetools inspect "$MC_MIRROR" |
+              awk '$1 == "Digest:" && !seen { digest=$2; seen=1 } END { if (!seen) exit 2; print digest }'
+          )"
+
+          test "$server_remote" = "$SERVER_DIGEST"
+          test "$mc_remote" = "$MC_DIGEST"
+
+          echo "SERVER_MIRROR_INDEX_DIGEST=$server_remote"
+          echo "MC_MIRROR_INDEX_DIGEST=$mc_remote"
+
+          docker pull "$SERVER_MIRROR"
+          docker pull "$MC_MIRROR"
+
+          docker tag "$SERVER_MIRROR" "$LOCAL_SERVER"
+          docker tag "$MC_MIRROR" "$LOCAL_MC"
+
+          docker image inspect "$LOCAL_SERVER" >/dev/null
+          docker image inspect "$LOCAL_MC" >/dev/null
+
+          cat > "$RUNNER_TEMP/mcft-qualification-minio.yml" <<YAML
+          services:
+            minio:
+              image: $LOCAL_SERVER
+              pull_policy: never
+            minio-init:
+              image: $LOCAL_MC
+              pull_policy: never
+          YAML
+
+          {
+            echo "GEOX_CI_MINIO_IMAGE=$LOCAL_SERVER"
+            echo "GEOX_CI_MC_IMAGE=$LOCAL_MC"
+          } >> "$GITHUB_ENV"
       - name: Start Commercial runtime
         timeout-minutes: 8
         run: |
           set -euo pipefail
-          timeout 180 docker compose --env-file .env.w4 -f docker-compose.commercial_v1.yml up -d minio minio-init
-          timeout 300 docker compose --env-file .env.w4 -f docker-compose.commercial_v1.yml up -d postgres mqtt server executor
+          timeout 180 docker compose --env-file .env.w4 -f docker-compose.commercial_v1.yml -f "$RUNNER_TEMP/mcft-qualification-minio.yml" up -d minio minio-init
+          timeout 300 docker compose --env-file .env.w4 -f docker-compose.commercial_v1.yml -f "$RUNNER_TEMP/mcft-qualification-minio.yml" up -d postgres mqtt server executor
       - name: Wait for Commercial server
         run: timeout 180 bash -lc 'until curl -fsS http://127.0.0.1:3001/api/health >/dev/null; do sleep 2; done'
       - name: W4 Commercial execution-device-receipt provenance proof
@@ -134,15 +208,16 @@ jobs:
           export GEOX_W4_READ_ONLY_TOKEN=client_token
           export GEOX_W4_EXECUTOR_TOKEN=executor_token
           pnpm exec tsx scripts/runtime_acceptance/ACCEPTANCE_BLINE_W4_COMMERCIAL_EXECUTION_DEVICE_RECEIPT_PROVENANCE_V1.ts
+          pnpm exec tsx scripts/runtime_acceptance/ACCEPTANCE_BLINE_W4_CURRENT_SECURITY_INVARIANTS_V1.ts
       - name: Runtime hygiene
         if: always()
         run: |
           SERVER_LOG=/tmp/bline-w4-server.log
           EXECUTOR_LOG=/tmp/bline-w4-executor.log
-          docker compose --env-file .env.w4 -f docker-compose.commercial_v1.yml logs server > "$SERVER_LOG" 2>&1 || true
-          docker compose --env-file .env.w4 -f docker-compose.commercial_v1.yml logs executor > "$EXECUTOR_LOG" 2>&1 || true
+          docker compose --env-file .env.w4 -f docker-compose.commercial_v1.yml -f "$RUNNER_TEMP/mcft-qualification-minio.yml" logs server > "$SERVER_LOG" 2>&1 || true
+          docker compose --env-file .env.w4 -f docker-compose.commercial_v1.yml -f "$RUNNER_TEMP/mcft-qualification-minio.yml" logs executor > "$EXECUTOR_LOG" 2>&1 || true
           ! grep -E 'FST_ERR_REP_ALREADY_SENT|ERR_HTTP_HEADERS_SENT|Reply was already sent|reply already sent' "$SERVER_LOG"
           ! grep -E 'AUTH_SCOPE_DENIED|AUTH_ROLE_SCOPE_DENIED|EXECUTOR_IDENTITY_MISMATCH|EXECUTOR_PRINCIPAL_REQUIRED' "$EXECUTOR_LOG"
       - name: Stop Commercial runtime
         if: always()
-        run: docker compose --env-file .env.w4 -f docker-compose.commercial_v1.yml down -v --remove-orphans || true
+        run: docker compose --env-file .env.w4 -f docker-compose.commercial_v1.yml -f "$RUNNER_TEMP/mcft-qualification-minio.yml" down -v --remove-orphans || true
