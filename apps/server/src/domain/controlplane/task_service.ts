@@ -9,6 +9,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify"; //
 import type { Pool, PoolClient } from "pg"; // Postgres pool typing.
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
+import { FOP_GENERIC_RECEIPT_DENIED_V1, isFopPrivateReceiptTaskV1, isFopPrivateReceiptPlanV1 } from "./fop_private_receipt_boundary_v1.js";
 import { prepareIrrigationExecutionTestOnlyV1, type IrrigationExecutionPreparationV1 } from "./irrigation_action_mapping_v1.js"; // Stable unique ids for wrapper facts + payload hashing.
 import { requireAoActScopeV0, requireAoActAdminV0, type AoActAuthContextV0 } from "../../auth/ao_act_authz_v0.js"; // Reuse existing token/scope auth.
 import { decideDispatchCandidates, type DispatchExecutorResource } from "./dispatch_decision_strategy.js";
@@ -3548,6 +3549,7 @@ export function registerControlPlaneV1Routes(app: FastifyInstance, pool: Pool, o
     if (!(await ensureDeviceBelongsTenantOr404(pool, tenant, device_id))) return reply.status(404).send({ ok: false, error: "NOT_FOUND" });
     const taskFact = await loadLatestFactByTypeAndKey(pool, "ao_act_task_v0", "payload,act_task_id", act_task_id, tenant);
     if (!taskFact) return reply.status(404).send({ ok: false, error: "NOT_FOUND" });
+    if (isFopPrivateReceiptTaskV1(taskFact.record_json?.payload)) return reply.status(403).send({ ok: false, error: FOP_GENERIC_RECEIPT_DENIED_V1 });
     const operation_plan_id = String(taskFact.record_json?.payload?.operation_plan_id ?? "").trim();
     if (!operation_plan_id) return badRequest(reply, "MISSING_OPERATION_PLAN_ID");
     const publishedFact = await loadLatestFactByTypeAndKey(pool, "ao_act_downlink_published_v1", "payload,act_task_id", act_task_id, tenant);
@@ -3570,6 +3572,7 @@ export function registerControlPlaneV1Routes(app: FastifyInstance, pool: Pool, o
     if (bodyOperationPlanId && bodyOperationPlanId !== operation_plan_id) return badRequest(reply, "OPERATION_PLAN_ID_MISMATCH");
     const operationPlan = await loadLatestFactByTypeAndKey(pool, "operation_plan_v1", "payload,operation_plan_id", operation_plan_id, tenant);
     if (!operationPlan) return reply.status(404).send({ ok: false, error: "OPERATION_PLAN_NOT_FOUND" });
+    if (isFopPrivateReceiptPlanV1(operationPlan.record_json?.payload)) return reply.status(403).send({ ok: false, error: FOP_GENERIC_RECEIPT_DENIED_V1 });
     const planActTaskId = String(operationPlan.record_json?.payload?.act_task_id ?? "").trim();
     if (planActTaskId && planActTaskId !== act_task_id) return badRequest(reply, "OPERATION_PLAN_TASK_ID_MISMATCH");
     const existingReceipt = await loadReceiptV1ByIdempotencyKey(pool, tenant, idempotencyKey)
@@ -3995,6 +3998,7 @@ export function registerControlPlaneV1Routes(app: FastifyInstance, pool: Pool, o
     if (receiptV1Dup) return reply.status(409).send({ ok: false, error: "DUPLICATE_RECEIPT" });
     const taskFact = await loadLatestFactByTypeAndKey(pool, "ao_act_task_v0", "payload,act_task_id", task_id, tenant);
     if (!taskFact) return reply.status(404).send({ ok: false, error: "NOT_FOUND" });
+    if (isFopPrivateReceiptTaskV1(taskFact.record_json?.payload)) return reply.status(403).send({ ok: false, error: FOP_GENERIC_RECEIPT_DENIED_V1 });
     const task_act_task_id = String(taskFact.record_json?.payload?.act_task_id ?? "").trim();
     const task_command_id = String(taskFact.record_json?.payload?.command_id ?? task_act_task_id).trim() || task_act_task_id;
     if (!task_act_task_id || task_command_id !== task_act_task_id) return badRequest(reply, "TASK_COMMAND_ACT_TASK_ID_MISMATCH");
@@ -4010,6 +4014,7 @@ export function registerControlPlaneV1Routes(app: FastifyInstance, pool: Pool, o
     if (bodyOperationPlanId && bodyOperationPlanId !== operation_plan_id) return badRequest(reply, "OPERATION_PLAN_ID_MISMATCH");
     const operationPlan = await loadLatestFactByTypeAndKey(pool, "operation_plan_v1", "payload,operation_plan_id", operation_plan_id, tenant);
     if (!operationPlan) return reply.status(404).send({ ok: false, error: "OPERATION_PLAN_NOT_FOUND" });
+    if (isFopPrivateReceiptPlanV1(operationPlan.record_json?.payload)) return reply.status(403).send({ ok: false, error: FOP_GENERIC_RECEIPT_DENIED_V1 });
     const planActTaskId = String(operationPlan.record_json?.payload?.act_task_id ?? "").trim();
     if (planActTaskId && planActTaskId !== task_id) return badRequest(reply, "OPERATION_PLAN_TASK_ID_MISMATCH");
     const delegated = await fetchJson(`${hostBaseUrl(req)}/api/v1/actions/receipt`, String((req.headers as any).authorization ?? ""), {
