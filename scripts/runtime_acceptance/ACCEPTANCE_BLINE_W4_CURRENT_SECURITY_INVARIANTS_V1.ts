@@ -65,7 +65,7 @@ async function denial(name:string,f:Fixture,path:string,token:string,body:object
  results.push({name,status:res.status,error:res.json?.error??null,unchanged,pass:ok});
  if(!ok)failures.push(name);
 }
-try{
+async function main(){
  for(const id of [field,foreignField]){
    const now=Date.now();
    await pool.query("INSERT INTO field_index_v1(tenant_id,field_id,name,area_ha,status,project_id,group_id,created_ts_ms,updated_ts_ms) VALUES($1,$2,$3,1,'ACTIVE',$4,$5,$6,$6)",[scope.tenant_id,id,"W4 TEST_ONLY",scope.project_id,scope.group_id,now]);
@@ -106,4 +106,5 @@ try{
  }
  console.log(JSON.stringify({status:failures.length?"FAIL_W4_CURRENT_NATIVE_SECURITY":"PASS_W4_CURRENT_NATIVE_SECURITY",checkout_sha:env.GITHUB_SHA,evidence_class:"TEST_ONLY",production_authorized:false,physical_execution:false,fop_private_lane_applicable:fop,results,failures},null,2));
  assert.deepEqual(failures,[],"W4_CURRENT_NATIVE_SECURITY_INVARIANT_FAILED");
-} finally {await pool.end();}
+}
+main().catch(e=>{console.error(e);process.exitCode=1;}).finally(()=>pool.end());
