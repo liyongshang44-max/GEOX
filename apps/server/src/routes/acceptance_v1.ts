@@ -417,11 +417,11 @@ export function registerAcceptanceV1Routes(app: FastifyInstance, pool: Pool): vo
   app.post("/api/v1/acceptance/evaluate", async (req, reply) => {
     try {
       const auth = requireAoActAnyScopeV0(req, reply, ["acceptance.evaluate"]);
-      if (!auth) return;
-      if (!requireAcceptanceEvaluateRoleV1(reply, auth)) return;
+      if (!auth) return reply;
+      if (!requireAcceptanceEvaluateRoleV1(reply, auth)) return reply;
       const body = EvaluateRequestSchema.parse((req as any).body ?? {});
       const tenant: TenantTriple = { tenant_id: body.tenant_id, project_id: body.project_id, group_id: body.group_id };
-      if (!requireTenantMatchOr404(auth, tenant, reply)) return;
+      if (!requireTenantMatchOr404(auth, tenant, reply)) return reply;
 
       const taskFact = await loadTaskFact(pool, body.act_task_id, tenant);
       if (!taskFact) return reply.status(404).send({ ok: false, error: "TASK_NOT_FOUND" });
