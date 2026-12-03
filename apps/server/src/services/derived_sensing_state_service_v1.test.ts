@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { appendDerivedSensingStateV1 } from "./derived_sensing_state_service_v1.js";
+import { appendDerivedSensingStateV1, ensureDerivedSensingStateProjectionV1 } from "./derived_sensing_state_service_v1.js";
 
 type DerivedRow = {
   tenant_id: string;
@@ -89,4 +89,24 @@ test("appendDerivedSensingStateV1 upsert replaces partial unknown payload with c
   assert.deepEqual(stored.explanation_codes_json, ["WATER_FLOW_TRIAD_COMPLETE"]);
   assert.deepEqual(stored.source_observation_ids_json, ["obs-1", "obs-2", "obs-3"]);
   assert.deepEqual(stored.source_device_ids_json, ["dev-1"]);
+});
+
+test("preprovisioned Runtime sensing initialization is read-only and concurrent without session locks", async () => {
+  const seen: string[] = [];
+  const db = {query: async (sql: string) => {
+    seen.push(sql);
+    assert.match(sql, /^\s*SELECT\b/i);
+    assert.doesNotMatch(sql, /pg_advisory_|\b(?:CREATE|ALTER|DELETE|UPDATE|INSERT)\b/i);
+    return {rows: [sql.includes("current_user") ? {principal:"geox_runtime_v1"} : {preprovisioned:true}]};
+  }};
+  await Promise.all(Array.from({length:3},()=>ensureDerivedSensingStateProjectionV1(db as any)));
+  assert.equal(seen.length,6);
+});
+
+test("Runtime sensing initialization fails closed on missing preprovision", async () => {
+  const db = {query: async (sql: string) => {
+    assert.match(sql, /^\s*SELECT\b/i);
+    return {rows: [sql.includes("current_user") ? {principal:"geox_runtime_v1"} : {preprovisioned:false}]};
+  }};
+  await assert.rejects(ensureDerivedSensingStateProjectionV1(db as any),/DERIVED_SENSING_STATE_SCHEMA_PREPROVISION_REQUIRED/);
 });

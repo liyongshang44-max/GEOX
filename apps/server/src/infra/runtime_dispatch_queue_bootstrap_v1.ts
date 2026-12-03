@@ -35,6 +35,7 @@ export async function ensureRuntimeDispatchQueueSchemaV1(pool: Pool): Promise<vo
       publish_fact_id TEXT,
       ack_fact_id TEXT,
       receipt_fact_id TEXT,
+      dispatch_started BOOLEAN NULL,
       attempt_no INTEGER NOT NULL DEFAULT 0,
       attempt_count INTEGER NOT NULL DEFAULT 0,
       last_error TEXT,
@@ -60,6 +61,8 @@ export async function ensureRuntimeDispatchQueueSchemaV1(pool: Pool): Promise<vo
     ALTER TABLE public.dispatch_queue_v1 ADD COLUMN IF NOT EXISTS lease_expire_at BIGINT;
     ALTER TABLE public.dispatch_queue_v1 ADD COLUMN IF NOT EXISTS attempt_no INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE public.dispatch_queue_v1 ADD COLUMN IF NOT EXISTS attempt_count INTEGER NOT NULL DEFAULT 0;
+    -- Existing NULL is legacy/unknown. Never backfill or default it to FALSE.
+    ALTER TABLE public.dispatch_queue_v1 ADD COLUMN IF NOT EXISTS dispatch_started BOOLEAN;
 
     UPDATE public.dispatch_queue_v1
        SET command_id = act_task_id
@@ -80,6 +83,53 @@ export async function ensureRuntimeDispatchQueueSchemaV1(pool: Pool): Promise<vo
     END
     $dispatch_queue$;
   `);
+
+  // Canonical receipt uniqueness must be materialized by the administrative
+  // bootstrap before the guarded Runtime query shim validates the relation.
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS public.ao_act_receipt_task_guard_v1 (
+      tenant_id text NOT NULL,
+      project_id text NOT NULL,
+      group_id text NOT NULL,
+      act_task_id text NOT NULL,
+      receipt_fact_id text NOT NULL,
+      receipt_sha256 text NOT NULL,
+      first_idempotency_key text NOT NULL,
+      created_at timestamptz NOT NULL DEFAULT now(),
+      CONSTRAINT ao_act_receipt_task_guard_v1_pk PRIMARY KEY
+        (tenant_id, project_id, group_id, act_task_id),
+      CONSTRAINT ao_act_receipt_task_guard_v1_fact_unique UNIQUE (receipt_fact_id)
+    );
+    REVOKE ALL PRIVILEGES ON TABLE public.ao_act_receipt_task_guard_v1 FROM PUBLIC, geox_runtime_v1;
+    GRANT SELECT, INSERT ON TABLE public.ao_act_receipt_task_guard_v1 TO geox_runtime_v1;
+  `);
+  const fence = await pool.query(`
+    SELECT
+      EXISTS (SELECT 1 FROM pg_catalog.pg_attribute
+        WHERE attrelid='public.dispatch_queue_v1'::regclass AND attname='dispatch_started'
+          AND attnum>0 AND NOT attisdropped AND atttypid='boolean'::regtype
+          AND NOT attnotnull AND NOT atthasdef) AS nullable_boolean_no_default,
+      (SELECT count(*)::int FROM pg_catalog.pg_attribute
+        WHERE attrelid='public.ao_act_receipt_task_guard_v1'::regclass
+          AND attnum>0 AND NOT attisdropped AND attnotnull
+          AND ((attname IN ('tenant_id','project_id','group_id','act_task_id','receipt_fact_id','receipt_sha256','first_idempotency_key') AND atttypid='text'::regtype)
+            OR (attname='created_at' AND atttypid='timestamptz'::regtype))) = 8 AS exact_required_columns,
+      EXISTS (SELECT 1 FROM pg_catalog.pg_constraint
+        WHERE conrelid='public.ao_act_receipt_task_guard_v1'::regclass
+          AND conname='ao_act_receipt_task_guard_v1_pk' AND contype='p' AND convalidated
+          AND pg_catalog.pg_get_constraintdef(oid)='PRIMARY KEY (tenant_id, project_id, group_id, act_task_id)') AS scoped_primary_key,
+      EXISTS (SELECT 1 FROM pg_catalog.pg_constraint
+        WHERE conrelid='public.ao_act_receipt_task_guard_v1'::regclass
+          AND conname='ao_act_receipt_task_guard_v1_fact_unique' AND contype='u' AND convalidated
+          AND pg_catalog.pg_get_constraintdef(oid)='UNIQUE (receipt_fact_id)') AS unique_fact_id,
+      pg_catalog.has_table_privilege('geox_runtime_v1','public.ao_act_receipt_task_guard_v1','SELECT')
+        AND pg_catalog.has_table_privilege('geox_runtime_v1','public.ao_act_receipt_task_guard_v1','INSERT')
+        AND NOT pg_catalog.has_table_privilege('geox_runtime_v1','public.ao_act_receipt_task_guard_v1','UPDATE, DELETE, TRUNCATE')
+        AND NOT pg_catalog.has_schema_privilege('geox_runtime_v1','public','CREATE') AS runtime_minimum_acl
+  `);
+  if (!fence.rows[0] || Object.values(fence.rows[0]).some(value => value !== true)) {
+    throw new Error("B3A_FENCE_RECEIPT_SCHEMA_PREPROVISION_MISMATCH:" + JSON.stringify(fence.rows[0] ?? {}));
+  }
 
   const verification = await pool.query<{
     relation_exists: boolean;
