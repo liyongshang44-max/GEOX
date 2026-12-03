@@ -74,7 +74,20 @@ echo PASS NATIVE_ROWS_PRESERVED_ON_PRODUCT_UPGRADE
 case "${1:-}" in
   "") fixture=apps/server/test/manager_native_commands_v1.fixture.ts ;;
   --a07-joint-test-only) fixture=apps/server/test/manager_a07_native_joint_v1.fixture.ts ;;
+  --fop-b1-native-test-only) test "${FOP_B1_NATIVE_TEST_ONLY:-}" = 1; test "${GITHUB_REPOSITORY:-}" = liyongshang44-max/farm-decision-workspace; test "${GITHUB_HEAD_REF:-}" = acceptance/fop01b-native-b1-private; fixture=apps/server/test/fop_p16_native_business_chain_v0.fixture.ts ;;
   *) exit 2 ;;
 esac
+# B3 isolated device schema prerequisite. The platform admin owns DDL;
+# do not silently classify historical devices as simulators.
+if [[ "${FOP_B3_OUTBOX_TEST_ONLY:-}" == 1 ]]; then
+  [[ "$fixture" == apps/server/test/fop_p16_native_business_chain_v0.fixture.ts ]]
+  [[ "${GITHUB_REPOSITORY:-}" == liyongshang44-max/farm-decision-workspace && "${GITHUB_HEAD_REF:-}" == acceptance/fop01b-native-b1-private ]]
+  [[ "${GEOX_RUNTIME_ENV:-}" == test && "${NODE_ENV:-}" == test ]]
+  test "$(admin -c "SELECT current_database() || ':' || current_user")" = "$db:landos"
+  test "$(runtime -c "SELECT current_database() || ':' || current_user || ':' || has_schema_privilege(current_user,'public','CREATE')::text")" = "$db:geox_runtime_v1:false"
+  admin -c "ALTER TABLE public.device_index_v1 ADD COLUMN IF NOT EXISTS device_mode TEXT"
+  runtime -c "SELECT device_id,device_mode FROM public.device_index_v1 WHERE FALSE; SELECT device_id,field_id,bound_ts_ms FROM public.device_binding_index_v1 WHERE FALSE"
+  echo PASS_ISOLATED_B3_DEVICE_SCHEMA_PREPROVISION
+fi
 P6_TEST_ONLY=1 P6_TEST_DATABASE_URL="$admin_url" P6_TEST_RUNTIME_URL="$runtime_url" pnpm exec tsx "$fixture"
 echo P6_B_C_NATIVE_COMMANDS=PASS

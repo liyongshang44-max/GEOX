@@ -123,8 +123,7 @@ async function writeDispatchState(args: DispatchArgs, task: AoActTask, state: st
       return;
     }
     if (state === "DISPATCHED" && msg.includes("http 409") && msg.includes("OPERATION_PLAN_TERMINAL")) {
-      console.log(`WARN: dispatch state dispatched skipped act_task_id=${task.act_task_id} reason=operation_plan_terminal`);
-      return;
+      throw error;
     }
     throw error;
   }
@@ -253,12 +252,24 @@ export async function runDispatchOnce(cliArgs?: string[]): Promise<void> {
   for (const item of claimed.slice(0, args.limit)) {
     const task = toAoActTask(item, args);
     const adapterType = String(task.adapter_type ?? task.adapter_hint ?? "").trim().toLowerCase();
+    const fopTestTask = task.meta?.source === "OPERATION_PLAN_READY_V1" &&
+      task.meta.recommendation_id == null && task.meta.recommendation_fact_id == null;
+    if (fopTestTask && (adapterType !== "irrigation_simulator" ||
+        process.env.FOP_B3_EXECUTOR_TEST_ONLY !== "1" ||
+        process.env.GITHUB_ACTIONS !== "true" || process.env.RUNNER_ENVIRONMENT !== "github-hosted" ||
+        process.env.GITHUB_EVENT_NAME !== "pull_request" ||
+        process.env.GITHUB_REPOSITORY !== "liyongshang44-max/farm-decision-workspace" ||
+        process.env.GITHUB_HEAD_REF !== "acceptance/fop01b-native-b1-private" ||
+        args.baseUrl !== "http://127.0.0.1:14175" || args.limit !== 1 || args.act_task_id !== task.act_task_id)) {
+      throw new Error("FOP_EXECUTOR_ISOLATED_SIMULATOR_ONLY");
+    }
     const adapter = findAdapterByType(registry, adapterType);
     const startedAtMs = Date.now();
-    let executionStatus = "FAILED";
+    let executionStatus = "NOT_STARTED";
     let adapterTypeForLog = String((adapter as any).type ?? (adapter as any).adapter_type ?? adapterType).trim() || adapterType;
     const attemptNo = Math.max(1, Number(item?.attempt_no ?? item?.attempt_count ?? 1));
 
+    let externalExecutionPossible = false;
     try {
       const supportsInput = adapterType === "mqtt" ? task : (task.task_type || task.action_type);
       const supportsResult = typeof (adapter as any).supports === "function" ? (adapter as any).supports(supportsInput) : true;
@@ -269,6 +280,18 @@ export async function runDispatchOnce(cliArgs?: string[]): Promise<void> {
       }
 
       console.log(`INFO: claimed task act_task_id=${task.act_task_id} attempt_no=${attemptNo}`);
+      // An ambiguous start response is itself a hold, never a fabricated failure.
+      externalExecutionPossible = true;
+      const start = await httpJson(`${args.baseUrl}/api/v1/ao-act/dispatches/state`, args.token, {
+        method: "POST", body: JSON.stringify({
+          tenant_id: task.tenant_id, project_id: task.project_id, group_id: task.group_id,
+          act_task_id: task.act_task_id, command_id: task.command_id,
+          outbox_fact_id: task.outbox_fact_id, lease_token: item.lease_token,
+          state: "DISPATCHED", dispatch_protocol: "FENCED_DISPATCH_V1"
+        })
+      });
+      if (start?.ok !== true || start?.dispatch_started !== true) throw new Error("DISPATCH_START_NOT_GRANTED");
+      executionStatus = "UNKNOWN";
       await writeDispatchState(args, task, "DISPATCHED");
       const execution = await adapter.execute({
         ...task,
@@ -286,20 +309,12 @@ export async function runDispatchOnce(cliArgs?: string[]): Promise<void> {
       console.log(`INFO: adapter dispatch result act_task_id=${task.act_task_id} command_id=${task.command_id} receipt_status=${receiptStatus}`);
 
       if (execution.status === "FAILED" || receiptStatus === "FAILED") {
-        const normalizedError = normalizeDispatchError(execMeta?.reason ?? execMeta?.receipt_message ?? execMeta?.receipt_code ?? "DISPATCH_FAILED", adapterTypeForLog);
-        await appendReceiptV1(args, task, attemptNo, "FAILED", adapterTypeForLog, String(execMeta?.receipt_code ?? normalizedError.code), typeof execMeta?.receipt_message === "string" ? execMeta.receipt_message : normalizedError.message);
-        await writeDispatchState(args, task, "FAILED", {
-          failure_code: normalizedError.code,
-          failure_reason: normalizedError.reason,
-          failure_message: normalizedError.message,
-          device_offline: normalizedError.code === "DEVICE_OFFLINE",
-          attempt_no: attemptNo,
-          max_retries: 3,
-          retry_exhausted: attemptNo >= 3,
-          adapter_type: adapterTypeForLog,
-          device_context: { device_id: task.device_id ?? null, adapter_type: adapterTypeForLog, executor_id: args.executor_id, attempt_no: attemptNo }
-        });
-        console.log(`PASS: dispatch failed act_task_id=${task.act_task_id} attempt_no=${attemptNo}`);
+        if (fopTestTask) throw new Error("FOP_SIMULATION_FAILED_WITHOUT_GENERIC_RECEIPT");
+        throw new Error("ADAPTER_RESULT_REQUIRES_RECONCILIATION");
+      }
+      // A broker publish does not establish device ACK or execution.
+      if (adapterType === "mqtt") {
+        console.log(`INFO: DEVICE_RECEIPT_PENDING act_task_id=${task.act_task_id}`);
         continue;
       }
 
@@ -310,29 +325,16 @@ export async function runDispatchOnce(cliArgs?: string[]): Promise<void> {
       const normalizedError = normalizeDispatchError(error, adapterType);
       console.log(`ERROR_CODE: act_task_id=${task.act_task_id} code=${normalizedError.code} reason=${normalizedError.reason}`);
 
-      let receiptWriteError: Error | null = null;
-      try {
-        await appendReceiptV1(args, task, attemptNo, "FAILED", adapterType, normalizedError.code, normalizedError.message);
-      } catch (e: any) {
-        receiptWriteError = e instanceof Error ? e : new Error(String(e?.message ?? e));
-        console.log(`ERROR_CODE: act_task_id=${task.act_task_id} code=RECEIPT_WRITE_FAILED message=${String(receiptWriteError.message ?? receiptWriteError)}`);
+      // A FOP simulation failure must not fabricate a generic receipt or
+      // zero-valued measured resource use. Preserve the native failure for readback.
+      if (fopTestTask) throw new Error(`FOP_NATIVE_SIMULATION_HOLD:${normalizedError.message}`);
+      if (externalExecutionPossible) {
+        console.log(`WARN: EXECUTION_OUTCOME_UNKNOWN act_task_id=${task.act_task_id} automatic_redispatch=false`);
+        continue;
       }
-
-      try {
-        await writeDispatchState(args, task, "FAILED", {
-          failure_code: receiptWriteError ? "RECEIPT_WRITE_FAILED" : normalizedError.code,
-          failure_reason: receiptWriteError ? "RECEIPT_WRITE_FAILED" : normalizedError.reason,
-          failure_message: receiptWriteError ? String(receiptWriteError.message ?? receiptWriteError) : normalizedError.message,
-          device_offline: !receiptWriteError && normalizedError.code === "DEVICE_OFFLINE",
-          attempt_no: attemptNo,
-          max_retries: 3,
-          retry_exhausted: attemptNo >= 3,
-          adapter_type: adapterType,
-          device_context: { device_id: task.device_id ?? null, adapter_type: adapterType, executor_id: args.executor_id, attempt_no: attemptNo }
-        });
-      } catch (stateError: any) {
-        console.log(`WARN: dispatch state failed write not retryable act_task_id=${task.act_task_id} message=${String(stateError?.message ?? stateError)}`);
-      }
+      // The lease may have expired during validation. Never mutate another
+      // worker's claim or manufacture a receipt for a pre-send validation error.
+      console.log(`WARN: PRE_DISPATCH_VALIDATION_HOLD act_task_id=${task.act_task_id}`);
       continue;
     } finally {
       logExecutionEvent(task, adapterTypeForLog, executionStatus, startedAtMs);

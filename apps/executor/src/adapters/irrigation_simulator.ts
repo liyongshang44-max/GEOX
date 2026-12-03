@@ -99,7 +99,7 @@ export function createIrrigationSimulatorAdapter(ctx: AdapterRuntimeContext, api
     validate(task: AoActTask) {
       const taskType = String((task as any)?.task_type ?? task?.meta?.task_type ?? task?.action_type ?? "").trim().toUpperCase();
       if (taskType === "FERTILIZE") return { ok: true as const };
-      const action = normalizeIrrigationAction((task as any)?.task_type ?? task?.meta?.task_type ?? task?.action_type);
+      const action = normalizeIrrigationAction(String((task as any)?.task_type ?? "").trim() || String(task?.meta?.task_type ?? "").trim() || task?.action_type);
       if (action !== "irrigate") return { ok: false as const, reason: `UNSUPPORTED_ACTION:${String(task?.action_type ?? "")}` };
       return { ok: true as const };
     },
@@ -146,6 +146,9 @@ export function createIrrigationSimulatorAdapter(ctx: AdapterRuntimeContext, api
       }
 
       const out = await api.executeIrrigationSimulator(task);
+      if (!out?.ok || !String(out?.receipt_fact_id ?? "").trim()) {
+        return { status: "FAILED", meta: { reason: "SIMULATOR_NATIVE_RECEIPT_REQUIRED" } };
+      }
       console.log(
         `${DEBUG_PREFIX} ${JSON.stringify({
           event: "simulator_execute",
