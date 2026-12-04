@@ -8,6 +8,12 @@ on:
       - 'apps/server/src/product_projection/customer/manager_scientific_result_v1.ts'
       - 'apps/web/src/features/manager/ScientificResultPanelV1.tsx'
       - 'apps/web/src/features/customer/ManagerObserveGatewayEntry.tsx'
+      - 'apps/web/src/features/customer/pages/ManagedFieldBasemapV1*'
+      - 'apps/web/src/features/customer/pages/pdokBasemapContractV1.ts'
+      - 'apps/web/src/features/customer/pages/leafletRuntimeV1.ts'
+      - 'apps/web/src/vendor/leaflet-1.9.4/**'
+      - 'apps/web/src/features/customer/pages/ManagedFieldLandReadPanelV1.tsx'
+      - 'scripts/product/e2e01/manager-observe-basemap-browser.test.mjs'
       - 'scripts/product/e2e01/gateway-derive.mjs'
       - 'scripts/product/e2e01/build-web.mjs'
       - 'scripts/product/e2e01/prepare-gateway.mjs'
@@ -19,7 +25,7 @@ permissions:
   contents: read
 jobs:
   manager-observe-readonly:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -36,3 +42,10 @@ jobs:
       - run: node --test scripts/product/e2e01/contract.test.mjs scripts/product/e2e01/manager-observe-gateway.test.mjs
       - run: node --check scripts/product/e2e01/manager-observe-local.mjs
       - run: node scripts/product/e2e01/build-web.mjs --r1-observe
+      - id: browser_install
+        run: pnpm exec playwright install --with-deps chromium
+      - run: node scripts/product/e2e01/manager-observe-basemap-browser.test.mjs
+      - name: PDOK live public-reference capability and tile probe (external availability)
+        if: ${{ !cancelled() && steps.browser_install.outcome == 'success' }}
+        continue-on-error: true
+        run: node scripts/product/e2e01/manager-observe-basemap-browser.test.mjs --live-pdok

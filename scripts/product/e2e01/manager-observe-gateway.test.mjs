@@ -18,7 +18,7 @@ test('derivation uses exact original anchors and access-token forwarding, not mi
  ].join('\n');
  const map={'/customer/workspace':"C:/test/$&/index.html"};
  const result=deriveObserveGateway(source,map,'file:///gateway-derive.mjs');
- assert(result.includes(JSON.stringify(map)));assert(result.includes("location:'/customer/workspace'"));
+ assert(result.includes(JSON.stringify(map)));assert(result.includes("img-src 'self' data: https://tile.openstreetmap.org https://service.pdok.nl; connect-src 'self' https://service.pdok.nl"));assert(result.includes("script-src 'self'"));assert(!result.includes('https:;'));assert(result.includes("location:'/customer/workspace'"));
  assert(result.includes("const fdwService='http://127.0.0.1:14176';"));
  assert(result.includes("if(!isManagerObserveRead(method,req.url))"));
  assert(result.includes("const headers={authorization:'Bearer '+item.session.token};"));
@@ -51,3 +51,5 @@ test('weather and current condition are exact GETs; no caller-controlled coordin
  for(const suffix of ['?latitude=0','?source=test','?tenant_id=other','?','/'])assert.equal(isManagerObserveRead('GET',path+suffix),false);
  }
 });
+
+test('recorded context only exact GET',()=>{const p='/api/v1/manager/fields/field-a/recorded-context';assert.equal(isManagerObserveRead('GET',p),true);for(const m of ['POST','PUT','DELETE','HEAD'])assert.equal(isManagerObserveRead(m,p),false);for(const q of ['?','?tenant_id=x','/other'])assert.equal(isManagerObserveRead('GET',p+q),false);});
