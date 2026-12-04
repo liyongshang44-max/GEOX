@@ -215,13 +215,15 @@ export function buildUnavailableWeatherV1(input: { field_id: string; from: strin
 // No default location, cache reuse, missing-as-zero or invented forecast issue time.
 export type FieldWeatherGridPointV1={time_utc:string;temperature_c:number;precipitation_mm:number;et0_mm:number|null};
 export type FieldWeatherGridV1={source:'OPEN_METEO_FORECAST_GRID';semantics:'MODEL_GRID_ESTIMATES_NOT_FIELD_OBSERVATIONS';location:WeatherLocationV1;retrieved_at:string;provider_issue_time:null;past:FieldWeatherGridPointV1[];future:FieldWeatherGridPointV1[]};
-export async function readExactFieldWeatherGridV1(location:WeatherLocationV1,fetcher:typeof fetch=fetch,clock:()=>number=Date.now):Promise<FieldWeatherGridV1>{
+export async function readExactFieldWeatherGridV1(location:WeatherLocationV1,apiKey:string,fetcher:typeof fetch=fetch,clock:()=>number=Date.now):Promise<FieldWeatherGridV1>{
  const {latitude,longitude}=location;
  if(!Number.isFinite(latitude)||!Number.isFinite(longitude)||Math.abs(latitude)>90||Math.abs(longitude)>180)throw Error('FIELD_WEATHER_EXACT_LOCATION_REQUIRED');
  const h=3600000,t=Math.floor(clock()/h)*h,iso=(ms:number)=>new Date(ms).toISOString();
  if(!Number.isFinite(t))throw Error('FIELD_WEATHER_CLOCK_INVALID');
- const url=new URL('https://api.open-meteo.com/v1/forecast');
- for(const [k,v] of Object.entries({latitude:String(latitude),longitude:String(longitude),hourly:'temperature_2m,precipitation,et0_fao_evapotranspiration',temperature_unit:'celsius',precipitation_unit:'mm',timezone:'UTC',start_date:iso(t-24*h).slice(0,10),end_date:iso(t+24*h).slice(0,10)}))url.searchParams.set(k,v);
+ if(typeof apiKey!=='string'||!apiKey.trim()||apiKey.length>512||/\s/.test(apiKey))throw Error('FIELD_WEATHER_LICENSED_API_KEY_REQUIRED');
+ const url=new URL('https://customer-api.open-meteo.com/v1/forecast');
+ url.searchParams.set('apikey',apiKey);
+ for(const [k,v] of Object.entries({latitude:String(latitude),longitude:String(longitude),hourly:'temperature_2m,precipitation,et0_fao_evapotranspiration',temperature_unit:'celsius',precipitation_unit:'mm',timezone:'UTC',start_date:iso(t-24*h).slice(0,10),end_date:iso(t+25*h).slice(0,10)}))url.searchParams.set(k,v);
  const response=await fetcher(url,{signal:AbortSignal.timeout(8000),redirect:'error',headers:{accept:'application/json'}});
  if(!response.ok)throw Error('FIELD_WEATHER_PROVIDER_UNAVAILABLE');
  const d=await response.json() as {utc_offset_seconds?:unknown;hourly_units?:Record<string,unknown>;hourly?:Record<string,unknown>};
@@ -240,5 +242,11 @@ export async function readExactFieldWeatherGridV1(location:WeatherLocationV1,fet
   if(typeof temp!=='number'||!Number.isFinite(temp)||typeof rain!=='number'||!Number.isFinite(rain)||rain<0||!(et===null||typeof et==='number'&&Number.isFinite(et)&&et>=0))throw Error('FIELD_WEATHER_WINDOW_INCOMPLETE');
   return {time_utc:iso(ms),temperature_c:temp,precipitation_mm:rain,et0_mm:et};
  };
- return {source:'OPEN_METEO_FORECAST_GRID',semantics:'MODEL_GRID_ESTIMATES_NOT_FIELD_OBSERVATIONS',location:{latitude,longitude},retrieved_at:iso(clock()),provider_issue_time:null,past:Array.from({length:24},(_,i)=>point(t+(i-24)*h)),future:Array.from({length:24},(_,i)=>point(t+(i+1)*h))};
+ return {source:'OPEN_METEO_FORECAST_GRID',semantics:'MODEL_GRID_ESTIMATES_NOT_FIELD_OBSERVATIONS',location:{latitude,longitude},retrieved_at:iso(clock()),provider_issue_time:null,past:Array.from({length:24},(_,i)=>point(t+(i-23)*h)),future:Array.from({length:24},(_,i)=>point(t+(i+2)*h))};
+}
+
+export function validExactFieldWeatherGridV1(w:FieldWeatherGridV1,location:WeatherLocationV1):boolean{
+ const instant=(x:unknown):x is string=>typeof x==='string'&&Number.isFinite(Date.parse(x))&&new Date(Date.parse(x)).toISOString()===x;
+ const window=(points:FieldWeatherGridPointV1[])=>Array.isArray(points)&&points.length===24&&points.every((p,i)=>!!p&&instant(p.time_utc)&&Date.parse(p.time_utc)%3600000===0&&Number.isFinite(p.temperature_c)&&Number.isFinite(p.precipitation_mm)&&p.precipitation_mm>=0&&(p.et0_mm===null||Number.isFinite(p.et0_mm)&&p.et0_mm>=0)&&(i===0||Date.parse(p.time_utc)-Date.parse(points[i-1].time_utc)===3600000));
+ return !!w&&w.source==='OPEN_METEO_FORECAST_GRID'&&w.semantics==='MODEL_GRID_ESTIMATES_NOT_FIELD_OBSERVATIONS'&&w.provider_issue_time===null&&w.location?.latitude===location.latitude&&w.location?.longitude===location.longitude&&instant(w.retrieved_at)&&window(w.past)&&window(w.future)&&Date.parse(w.future[0].time_utc)-Date.parse(w.past[23].time_utc)===7200000;
 }

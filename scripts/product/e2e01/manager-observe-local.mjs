@@ -46,8 +46,10 @@ async function run(){
   const exists=async()=>{const r=await pool.query('SELECT field_id FROM public.field_index_v1 WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id=$4',[scope.tenant_id,scope.project_id,scope.group_id,field]);return r.rowCount===1;};
   const grants=directory(readPolicy,cfg.subject,exists);
   const weatherSource=process.env.GEOX_R1_OBSERVE_WEATHER_SOURCE;
-  must(!weatherSource||weatherSource==='OPEN_METEO_GRID','R1_WEATHER_SOURCE_INVALID');
-  app=createManagerObserveReadOnlyAppV1(pool,{fieldContext:weatherSource==='OPEN_METEO_GRID'?{weatherGrid:readExactFieldWeatherGridV1}:undefined,identity,issuer,canonicalTenantRef:tenant,resolveLandInventory:grants.resolveLandInventory,resolveLandGrant:async x=>['READ_FIELD_GEOMETRY','READ_SOIL_DOCUMENT','READ_CROP_REVIEW'].includes(x.action)?grants.resolveLandGrant(x):null});
+  must(!weatherSource||weatherSource==='OPEN_METEO_CUSTOMER_GRID','R1_WEATHER_SOURCE_INVALID');
+  const weatherKey=process.env.WEATHER_API_KEY;
+  must(!weatherSource||typeof weatherKey==='string'&&weatherKey.length>0&&weatherKey.length<=512&&!/\s/.test(weatherKey),'R1_WEATHER_LICENSED_API_KEY_REQUIRED');
+  app=createManagerObserveReadOnlyAppV1(pool,{fieldContext:weatherSource==='OPEN_METEO_CUSTOMER_GRID'?{weatherGrid:location=>readExactFieldWeatherGridV1(location,weatherKey)}:undefined,identity,issuer,canonicalTenantRef:tenant,resolveLandInventory:grants.resolveLandInventory,resolveLandGrant:async x=>['READ_FIELD_GEOMETRY','READ_SOIL_DOCUMENT','READ_CROP_REVIEW'].includes(x.action)?grants.resolveLandGrant(x):null});
   // Reuse existing READ_CROP_REVIEW grant. A07/A08 still require the original
   // independent display resolver ports; absent live approval, content is unavailable.
   app.addHook('onRequest',async(req,reply)=>{

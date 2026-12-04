@@ -4,11 +4,11 @@ import type {FastifyInstance} from 'fastify';
 import type {Pool,PoolClient} from 'pg';
 import {ManagerAuthorityErrorV1,type ManagerAuthorizerV1,type ManagerAuthorityV1} from '../auth/manager_authority_v1.js';
 import {validManagerPolygonV1} from '../domain/field/manager_polygon_v1.js';
-import {computeGeometryCentroidV1,type FieldWeatherGridV1,type WeatherLocationV1} from '../services/weather_provider_v1.js';
+import {computeGeometryCentroidV1,validExactFieldWeatherGridV1,type FieldWeatherGridV1,type WeatherLocationV1} from '../services/weather_provider_v1.js';
 import {PostgresCustomerProductProjectionBuilderV1} from '../product_projection/customer/customer_product_projection_builder_v1.js';
 import {assertFieldSummaryProjectionV1} from '../product_projection/customer/customer_product_projection_contracts_v1.js';
 type Scope={tenant_id:string;project_id:string;group_id:string;field_id:string;season_id:string;zone_id:string};
-type Display={scope:Scope;source_fact_ref:string;object_ref:string;approval_ref:string;valid_until:string};
+type Display={scope:Scope;source_fact_ref:string;object_ref:string;object_hash:string;approval_ref:string;valid_until:string};
 export type ManagerFieldObserveContextConfigV1={
  weatherGrid?:(location:WeatherLocationV1)=>Promise<FieldWeatherGridV1>;
  // Trusted composition supplies existing independent exact display permission.
@@ -19,8 +19,8 @@ export type ManagerFieldObserveContextConfigV1={
 const id=(v:unknown):v is string=>typeof v==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$/.test(v);
 const landKeys=['tenant_id','project_id','group_id','field_id'] as const;
 const sameLand=(s:Scope,a:ManagerAuthorityV1)=>!!s&&landKeys.every(k=>s[k]===a[k]);
-const validDisplay=(d:Display|null,a:ManagerAuthorityV1):d is Display=>!!d&&sameLand(d.scope,a)&&id(d.scope.season_id)&&id(d.scope.zone_id)&&id(d.source_fact_ref)&&id(d.object_ref)&&id(d.approval_ref)&&Number.isFinite(Date.parse(d.valid_until))&&Date.parse(d.valid_until)>Date.now()&&Date.parse(d.valid_until)<=Date.now()+60000;
-const sameDisplay=(a:Display,b:Display)=>a.approval_ref===b.approval_ref&&a.source_fact_ref===b.source_fact_ref&&a.object_ref===b.object_ref&&landKeys.every(k=>a.scope[k]===b.scope[k])&&a.scope.season_id===b.scope.season_id&&a.scope.zone_id===b.scope.zone_id;
+const validDisplay=(d:Display|null,a:ManagerAuthorityV1):d is Display=>!!d&&sameLand(d.scope,a)&&id(d.scope.season_id)&&id(d.scope.zone_id)&&id(d.source_fact_ref)&&id(d.object_ref)&&/^sha256:[a-f0-9]{64}$/.test(d.object_hash)&&id(d.approval_ref)&&Number.isFinite(Date.parse(d.valid_until))&&Date.parse(d.valid_until)>Date.now()&&Date.parse(d.valid_until)<=Date.now()+60000;
+const sameDisplay=(a:Display,b:Display)=>a.approval_ref===b.approval_ref&&a.source_fact_ref===b.source_fact_ref&&a.object_ref===b.object_ref&&a.object_hash===b.object_hash&&landKeys.every(k=>a.scope[k]===b.scope[k])&&a.scope.season_id===b.scope.season_id&&a.scope.zone_id===b.scope.zone_id;
 const unavailable=(field_id:string,reason_code:string)=>({ok:true,field_id,status:'UNAVAILABLE',reason_code,action_authority:false});
 async function locationFor(pool:Pool,a:ManagerAuthorityV1,field_id:string){
  let c:PoolClient|undefined;
@@ -50,7 +50,7 @@ export function registerManagerFieldObserveContextV1(app:FastifyInstance,pool:Po
     let weather:FieldWeatherGridV1;
     try{weather=await config.weatherGrid(location);}catch{current();return reply.send(unavailable(field_id,'WEATHER_PROVIDER_UNAVAILABLE_OR_INCOMPLETE'));}
     current();
-    if(weather.source!=='OPEN_METEO_FORECAST_GRID'||weather.semantics!=='MODEL_GRID_ESTIMATES_NOT_FIELD_OBSERVATIONS'||weather.location.latitude!==location.latitude||weather.location.longitude!==location.longitude)throw Error('WEATHER_FIELD_BINDING_MISMATCH');
+    if(!validExactFieldWeatherGridV1(weather,location))throw Error('WEATHER_FIELD_BINDING_MISMATCH');
     return reply.send({ok:true,field_id,status:'AVAILABLE',action_authority:false,weather});
    }
    const resolver=config.resolveCurrentConditionDisplay;
@@ -61,11 +61,11 @@ export function registerManagerFieldObserveContextV1(app:FastifyInstance,pool:Po
    const p=await reader.buildFieldSummaryV1({tenant_id:a.tenant_id,project_id:a.project_id,group_id:a.group_id,allowed_field_ids:[field_id],can_preview_all_fields:false},field_id);current();assertFieldSummaryProjectionV1(p);
    if(p.field_ref!==field_id||!landKeys.every(k=>p.envelope.subject_scope[k]===a[k]))throw Error('CURRENT_CONDITION_FIELD_MISMATCH');
    if(p.current_condition.status!=='AVAILABLE'||!p.current_condition.root_zone_water)return reply.send(unavailable(field_id,'MCFT_CURRENT_STATE_NOT_AVAILABLE'));
-   const s=p.envelope.subject_scope,c=p.current_condition,ref=p.envelope.source_authority_refs.find(x=>x.ref_key===c.source_ref_key);
-   if(s.season_id!==g.scope.season_id||s.zone_id!==g.scope.zone_id||!ref||ref.authority_domain!=='MCFT'||ref.source_fact_ref!==g.source_fact_ref||ref.exact_ref!==g.object_ref)throw Error('CURRENT_CONDITION_EXACT_SOURCE_MISMATCH');
+   const s=p.envelope.subject_scope,c=p.current_condition,ref=p.envelope.source_authority_refs.find(x=>x.ref_key===c.source_ref_key),digest=p.envelope.source_content_digests.find(x=>x.source_ref_key===c.source_ref_key&&x.digest_kind==='MCFT_DETERMINISM_HASH');
+   if(s.season_id!==g.scope.season_id||s.zone_id!==g.scope.zone_id||!ref||ref.authority_domain!=='MCFT'||ref.source_fact_ref!==g.source_fact_ref||ref.exact_ref!==g.object_ref||digest?.digest!==g.object_hash)throw Error('CURRENT_CONDITION_EXACT_SOURCE_MISMATCH');
    const latest=await resolver(a);current();
    if(!validDisplay(g,a)||!validDisplay(latest,a)||!sameDisplay(g,latest))return reply.send(unavailable(field_id,'MCFT_CURRENT_DISPLAY_EXPIRED'));
-   return reply.send({ok:true,field_id,status:'AVAILABLE',action_authority:false,condition:c,source:{season_id:s.season_id,zone_id:s.zone_id,object_ref:g.object_ref,source_fact_ref:g.source_fact_ref,approval_ref:g.approval_ref},freshness:'NOT_ESTABLISHED'});
+   return reply.send({ok:true,field_id,status:'AVAILABLE',action_authority:false,condition:c,source:{season_id:s.season_id,zone_id:s.zone_id,object_ref:g.object_ref,source_fact_ref:g.source_fact_ref,approval_ref:g.approval_ref,object_hash:g.object_hash,valid_until:new Date(Math.min(Date.parse(g.valid_until),Date.parse(latest.valid_until),a.valid_until_ms)).toISOString()},freshness:'NOT_ESTABLISHED'});
   }catch(e){if(e instanceof ManagerAuthorityErrorV1)return reply.code(e.status).send({ok:false,error:e.message});req.log.error({kind},'manager field observe context unavailable');return reply.code(503).send({ok:false,error:'MANAGER_FIELD_CONTEXT_UNAVAILABLE'});}
  });
 }
