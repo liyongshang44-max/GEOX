@@ -155,3 +155,31 @@ test('recorded context binds independent source display, exact scope, and no exe
  const app=createManagerObserveReadOnlyAppV1(pool,{...f.config,recordedContext:{async resolveDisplay(a,kind){if(revoke)return null;return {scope:{...scope,field_id:wrong?'other':'field-a'},actor_id:a.actor_id,credential_ref:a.credential_ref,kind,approval_ref:'approval-a',valid_until:new Date(Date.now()+10000).toISOString()};}}});
  try{const x=await read(app);assert.equal(x.statusCode,200,x.body);const v=x.json();assert.equal(v.crop.records[0].recorded_stage,'V6');assert.equal(v.devices.records[0].record_ref,'device-a');assert.equal(v.plans.records[0].receipt_fact_ref,null);assert.equal(v.execution_evidence,'NOT_ESTABLISHED');assert.equal(v.biological_stage_authority,'NOT_ESTABLISHED');assert.equal(v.action_authority,false);assert.equal(sqls.filter(s=>s==='BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY').length,3);assert.equal((await read(app,path+'?tenant_id=x')).statusCode,400);assert.equal((await read(app,root+'/other/recorded-context')).statusCode,403);const n=sqls.length;wrong=true;assert.equal((await read(app)).json().crop.reason_code,'DISPLAY_NOT_ESTABLISHED');assert.equal(sqls.length,n);wrong=false;revoke=true;assert.equal((await read(app)).json().plans.reason_code,'DISPLAY_NOT_ESTABLISHED');assert.equal(sqls.length,n);}finally{await app.close();}
 });
+
+test('case dispatch is independent of plan display and bound to the current Case and manager',async()=>{
+ const f=fixture(),scope={tenant_id:'tenant-a',project_id:'project-a',group_id:'group-a',field_id:'field-a'};
+ let mode='granted',resolutions=0,queries=0;
+ const pool={...f.pool,async query(sql:string,args:string[]){
+   assert.match(sql,/^SELECT/);assert.doesNotMatch(sql,/lease_token|downlink_topic/);
+   assert.deepEqual(args,[...Object.values(scope),'task-a','tf-a','queue-a','out-a','plan-a','dispatch-a']);
+   queries++;
+   return {rows:[{command_id:'cmd-a',state:'DISPATCHED',dispatch_started:null,lease_expires_at:null,
+     dispatch_actor:'operator-a',dispatch_recorded_at:'2026-12-01T00:00:00Z',updated_at:'2026-12-01T00:01:00Z'}]};
+ }} as unknown as Pool;
+ const app=createManagerObserveReadOnlyAppV1(pool,{...f.config,recordedContext:{resolveDisplay:async()=>null,
+   async resolveCaseDispatch(a){
+     resolutions++;
+     if(mode==='revoked'&&resolutions===2)return null;
+     return {scope:{...scope,tenant_id:mode==='wrong'?'other':scope.tenant_id},actor_id:a.actor_id,credential_ref:a.credential_ref,
+       approval_ref:'grant-a',case_id:'case-a',case_version:mode==='changed'&&resolutions===2?2:1,case_hash:'a'.repeat(64),
+       plan_id:'plan-a',task_id:'task-a',task_fact_id:'tf-a',queue_id:'queue-a',outbox_fact_id:'out-a',dispatch_fact_id:'dispatch-a',
+       valid_until:new Date(Date.now()+20000).toISOString()};
+   }}});
+ const read=async()=>{resolutions=0;return (await app.inject({method:'GET',url:root+'/field-a/recorded-context',headers:bearer})).json();};
+ try{
+   const result=await read();assert.equal(result.case_dispatch.outbox_fact_id,'out-a');assert.equal(result.case_dispatch.dispatch_started,null);
+   assert.equal(result.execution_evidence,'NOT_ESTABLISHED');assert.equal(result.plans.status,'UNAVAILABLE');
+   mode='wrong';assert.equal((await read()).case_dispatch.status,'UNAVAILABLE');assert.equal(queries,1);
+   for(mode of ['revoked','changed'])assert.equal((await read()).case_dispatch.reason_code,'CASE_DISPATCH_DISPLAY_CHANGED');
+ }finally{await app.close();}
+});
