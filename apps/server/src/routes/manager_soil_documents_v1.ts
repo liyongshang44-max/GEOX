@@ -35,7 +35,7 @@ async function transaction(req:FastifyRequest,reply:FastifyReply,pool:Pool,autho
   if(!g||!validManagerPolygonV1(g.polygon_geojson_json)||!/^\d+$/.test(String(g.updated_ts_ms)))throw new Hold(409,'P2_CONFIRMED_BOUNDARY_REQUIRED');
   const result=await fn(c,context,{geometry:g.polygon_geojson_json,updated_ts_ms:String(g.updated_ts_ms)});
   authority.assertCurrent(a,fid,action);
-  await c.query('COMMIT');return reply.send(result);
+  await c.query('COMMIT');if(!write)authority.assertCurrent(a,fid,action);return reply.send(result);
  }catch(e){if(c)await c.query('ROLLBACK').catch(()=>{});if(e instanceof ManagerAuthorityErrorV1||e instanceof Hold)return fail(reply,e.status,e.message);if(e instanceof InputError)return fail(reply,400,e.message);req.log.error({sqlstate:(e as any)?.code??null},'manager soil transaction failed');return fail(reply,500,'P2_TRANSACTION_FAILED');}finally{c?.release();}
 }
 const metadata=(r:any)=>({document_id:r.document_id,revision:r.revision,original_name:r.original_name,source_label:r.source_label,original_sha256:r.original_sha256,candidate_sha256:r.candidate_sha256,boundary_sha256:r.boundary_sha256,previous_original_sha256:r.previous_original_sha256,upload_fact_id:r.upload_fact_id,uploaded_by:r.uploaded_by,uploaded_at:r.uploaded_at,candidates:r.candidates});
@@ -73,7 +73,23 @@ export function registerManagerSoilDocumentsV1(app:FastifyInstance,pool:Pool,aut
   const row=(await c.query('INSERT INTO '+C+'(tenant_id,project_id,group_id,field_id,document_id,revision,candidate_sha256,confirmation_fact_id,confirmed_by,confirmed_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::timestamptz) RETURNING candidate_sha256,confirmation_fact_id,confirmed_by,confirmed_at',[...a.scope,d,b.revision,b.candidate_sha256,fact,a.a.actor_id,ts])).rows[0];
   return {ok:true,idempotent_replay:false,...row};
  }));
- app.get(path,(req,reply)=>run(req,reply,'READ_SOIL_DOCUMENT',async(c,a,g)=>{
+ registerManagerSoilDocumentInventoryV1(app,pool,authority);
+ app.get(path+'/:document_id/:revision/original',(req,reply)=>run(req,reply,'READ_SOIL_DOCUMENT',async(c,a)=>{
+  const p=req.params as any;if(!id(p.document_id)||! /^(?:[1-9]\d{0,8})$/.test(p.revision))throw new Hold(404,'NOT_FOUND');
+  const r=(await c.query('SELECT original_name,original_bytes,original_sha256 FROM '+R+' WHERE '+where+' AND document_id=$5 AND revision=$6',[...a.scope,p.document_id,Number(p.revision)])).rows[0];
+  if(!r)throw new Hold(404,'NOT_FOUND');if(sha256(r.original_bytes)!==r.original_sha256)throw new Hold(409,'P2_ORIGINAL_INTEGRITY_FAILURE');
+  return {ok:true,original_name:r.original_name,original_sha256:r.original_sha256,original_base64:r.original_bytes.toString('base64')};
+ }));
+}
+
+// Shared inventory GET only; original file download, upload and confirmation remain outside Observe.
+export function registerManagerSoilDocumentInventoryV1(app:FastifyInstance,pool:Pool,authority:ManagerAuthorizerV1){
+ if(!authority||typeof authority.authorize!=='function'||typeof authority.assertCurrent!=='function')throw Error('MANAGER_AUTHORITY_REQUIRED');
+ const path='/api/v1/fields/:field_id/soil-documents';
+ app.get(path,(req,reply)=>{
+  reply.header('cache-control','no-store');
+  if(Object.keys((req.query as object)??{}).length)return fail(reply,400,'MANAGER_SOIL_DOCUMENT_QUERY_INVALID');
+  return transaction(req,reply,pool,authority,'READ_SOIL_DOCUMENT',async(c,a,g)=>{
   const rows=(await c.query('SELECT '+metadataCols.split(',').map(k=>'r.'+k).join(',')+',c.confirmation_fact_id,c.confirmed_by,c.confirmed_at,c.candidate_sha256 AS confirmed_sha256,r.original_bytes FROM '+R+' r LEFT JOIN '+C+' c USING(tenant_id,project_id,group_id,field_id,document_id,revision) WHERE r.tenant_id=$1 AND r.project_id=$2 AND r.group_id=$3 AND r.field_id=$4 ORDER BY r.document_id,r.revision DESC LIMIT 1001',a.scope)).rows;
   if(rows.length>1000)throw new Hold(409,'P2_DOCUMENT_PAGINATION_REQUIRED');
   const seen=new Set<string>();
@@ -82,11 +98,6 @@ export function registerManagerSoilDocumentsV1(app:FastifyInstance,pool:Pool,aut
    const current=latest&&r.boundary_sha256===digest(g)&&r.confirmed_sha256===r.candidate_sha256&&digest(r.candidates)===r.candidate_sha256&&sha256(r.original_bytes)===r.original_sha256&&!!r.confirmation_fact_id;
    return {...metadata(r),latest_revision:latest,confirmation_fact_id:r.confirmation_fact_id,confirmed_by:r.confirmed_by,confirmed_at:r.confirmed_at,current_context_eligible:current,status:!latest?'HISTORICAL':r.boundary_sha256!==digest(g)?'BOUNDARY_CHANGED_REVIEW_REQUIRED':current?'MANAGER_CONFIRMED_ASSERTION':'PENDING_CONFIRMATION'};
   })};
- }));
- app.get(path+'/:document_id/:revision/original',(req,reply)=>run(req,reply,'READ_SOIL_DOCUMENT',async(c,a)=>{
-  const p=req.params as any;if(!id(p.document_id)||! /^(?:[1-9]\d{0,8})$/.test(p.revision))throw new Hold(404,'NOT_FOUND');
-  const r=(await c.query('SELECT original_name,original_bytes,original_sha256 FROM '+R+' WHERE '+where+' AND document_id=$5 AND revision=$6',[...a.scope,p.document_id,Number(p.revision)])).rows[0];
-  if(!r)throw new Hold(404,'NOT_FOUND');if(sha256(r.original_bytes)!==r.original_sha256)throw new Hold(409,'P2_ORIGINAL_INTEGRITY_FAILURE');
-  return {ok:true,original_name:r.original_name,original_sha256:r.original_sha256,original_base64:r.original_bytes.toString('base64')};
- }));
+  });
+ });
 }

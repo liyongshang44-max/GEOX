@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { Pool } from 'pg';
-import {digest} from '../../domain/field/soil_csv_p2_v1.js';
+import {digest,sha256} from '../../domain/field/soil_csv_p2_v1.js';
 import type { GeoxLandGrantV1, VerifiedAssertion, FormalIdentityPortV1 } from '../../auth/manager_authority_v1.js';
 import { createManagerObserveReadOnlyAppV1, MANAGER_OBSERVE_READ_PATHS_V1, type ManagerObserveReadOnlyCompositionV1 } from './manager_observe_readonly_app_v1.js';
 
@@ -21,12 +21,12 @@ function fixture(){
  const land=(field:string,action:GeoxLandGrantV1['action']):GeoxLandGrantV1=>({
    status:'ACTIVE',issuer:'fixture-idp',subject:'human-a',canonical_tenant_ref:tenant,membership_ref:membership,mapping_version:'v1',source_ref:source,actor_id:'manager-a',tenant_id:'tenant-a',project_id:'project-a',group_id:'group-a',field_id:field,action,checked_at:new Date(now()).toISOString(),valid_until:new Date(now()+20000).toISOString()});
  const config:ManagerObserveReadOnlyCompositionV1={identity,issuer:'fixture-idp',canonicalTenantRef:tenant,
-   async resolveLandGrant({field_id,action}){grants++;return !grantRevoked&&field_id==='field-a'&&['READ_FIELD_GEOMETRY','READ_CROP_REVIEW'].includes(action)?land(field_id,action):null;},
+   async resolveLandGrant({field_id,action}){grants++;return !grantRevoked&&field_id==='field-a'&&['READ_FIELD_GEOMETRY','READ_SOIL_DOCUMENT','READ_CROP_REVIEW'].includes(action)?land(field_id,action):null;},
    async resolveLandInventory(){inventoryCalls++;return {purpose:'LIST_MANAGED_FIELDS',status:'ACTIVE',issuer:'fixture-idp',subject:'human-a',canonical_tenant_ref:tenant,membership_ref:membership,mapping_version:'v1',source_ref:source,checked_at:new Date(now()).toISOString(),valid_until:new Date(now()+20000).toISOString(),grants:[]};}};
  const pool={async query(sql:string,args:unknown[]){queries++;assert.match(sql,/^SELECT field_id FROM public\.field_index_v1/);assert.deepEqual(args,['tenant-a','project-a','group-a','field-a']);return {rows:[{field_id:'field-a'}]};},async connect(){connections++;throw Error('NO_DATABASE_CONNECTION_EXPECTED');}} as unknown as Pool;
  return {pool,config,revoke:()=>{revoked=true;},revokeLand:()=>{grantRevoked=true;},expire:()=>{expired=true;},counts:()=>({queries,connections,verified,grants,inventoryCalls})};
 }
-test('exact six read routes; no command, test-only twin, client-token or science calculation surface',async()=>{
+test('exact eight read routes; no command, test-only twin, client-token or science calculation surface',async()=>{
  const f=fixture(),app=createManagerObserveReadOnlyAppV1(f.pool,f.config);
  try{await app.ready();
    for(const path of MANAGER_OBSERVE_READ_PATHS_V1){const url=path.replace(':field_id','field-a').replace(':review_id','review-a');assert.equal((await app.inject({method:'GET',url})).statusCode,401,url);for(const method of ['POST','PUT','PATCH','DELETE','HEAD'] as const)assert.equal((await app.inject({method,url,headers:bearer})).statusCode,404,method+' '+url);}
@@ -79,4 +79,37 @@ test('existing crop-review inventory reads scoped native rows only, without writ
  const pool={...f.pool,connect:async()=>client} as unknown as Pool;
  const app=createManagerObserveReadOnlyAppV1(pool,f.config);
  try{const x=await app.inject({method:'GET',url:root+'/field-a/crop-reviews',headers:bearer});assert.equal(x.statusCode,200,x.body);assert.deepEqual(x.json(),{ok:true,reviews:[{review_id:'review-a',created_at:row.created_at,intent,status:'PENDING_NATIVE_ASSESSMENT',action_authority:false}],more_history_available:false});assert.equal(queries[0],'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');assert.equal(queries.at(-1),'COMMIT');assert.ok(queries.every(sql=>!/\b(INSERT|UPDATE|DELETE|FOR UPDATE)\b/.test(sql)));}finally{await app.close();}
+});
+
+test('geometry and soil inventory reuse native readers, exact scoped read-only transactions and no file download',async()=>{
+ const f=fixture(),queries:string[]=[];
+ const polygon={type:'Polygon',coordinates:[[[1,1],[2,1],[2,2],[1,2],[1,1]]]};
+ const ts=1760000000000,scope=['tenant-a','project-a','group-a','field-a'];
+ const original=Buffer.from('retained fixture original'),candidates=[{row_number:2,sample_id:'s1',sampled_on:'2026-10-01',latitude_deg:1.5,longitude_deg:1.5,depth_top_cm:0,depth_bottom_cm:20,analyte:'ph_water',value:6.2,unit:'pH',method:'water_1_1'}];
+ const basis=digest({geometry:polygon,updated_ts_ms:String(ts)}),candidate=digest(candidates);
+ const document={document_id:'doc-a',revision:1,original_name:'soil.csv',source_label:'fixture',original_sha256:sha256(original),candidate_sha256:candidate,boundary_sha256:basis,previous_original_sha256:null,upload_fact_id:'upload-a',uploaded_by:'manager-a',uploaded_at:'2026-10-01T00:00:00.000Z',candidates,original_bytes:original,confirmation_fact_id:'confirm-a',confirmed_by:'manager-a',confirmed_at:'2026-10-01T01:00:00.000Z',confirmed_sha256:candidate};
+ let soilGranted=true;const originalGrant=f.config.resolveLandGrant!;f.config.resolveLandGrant=async x=>x.action==='READ_SOIL_DOCUMENT'&&!soilGranted?null:originalGrant(x);
+ const client={async query(sql:string,args?:unknown[]){queries.push(sql);
+  if(sql.startsWith('SELECT p.polygon_geojson_json')){assert.deepEqual(args,scope);return {rows:[{polygon_geojson_json:polygon,updated_ts_ms:ts,field_updated_ts_ms:ts}]};}
+  if(sql.startsWith('SELECT field_id FROM public.field_index_v1')){assert.deepEqual(args,scope);return {rows:[{field_id:'field-a'}]};}
+  if(sql.startsWith('SELECT polygon_geojson_json')){assert.deepEqual(args,['tenant-a','field-a']);return {rows:[{polygon_geojson_json:polygon,updated_ts_ms:ts}]};}
+  if(sql.includes('field_soil_document_revision_p2_v1')){assert.deepEqual(args,scope);return {rows:[document]};}
+  assert.ok(/^(BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY|SET LOCAL|COMMIT|ROLLBACK)/.test(sql));return {rows:[]};
+ },release(){}};
+ const pool={...f.pool,connect:async()=>client} as unknown as Pool;
+ const app=createManagerObserveReadOnlyAppV1(pool,f.config);
+ const geometry=root+'/field-a/geometry',soil='/api/v1/fields/field-a/soil-documents';
+ try{
+  const g=await app.inject({method:'GET',url:geometry,headers:bearer});assert.equal(g.statusCode,200,g.body);assert.deepEqual(g.json().geometry,polygon);
+  const d=await app.inject({method:'GET',url:soil,headers:bearer});assert.equal(d.statusCode,200,d.body);assert.equal(d.json().field_id,'field-a');assert.equal(d.json().scientific_qualification,'NOT_ESTABLISHED');assert.equal(d.json().documents[0].current_context_eligible,true);assert.equal(d.json().documents[0].status,'MANAGER_CONFIRMED_ASSERTION');assert.deepEqual(d.json().documents[0].candidates,candidates);assert.equal(d.json().documents[0].original_bytes,undefined);
+  assert.equal(queries.filter(x=>x==='BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY').length,2);
+  const n=queries.length;
+  for(const path of [geometry,soil])assert.equal((await app.inject({method:'GET',url:path+'?tenant_id=other',headers:bearer})).statusCode,400);
+  for(const path of [root+'/other/geometry','/api/v1/fields/other/soil-documents'])assert.equal((await app.inject({method:'GET',url:path,headers:bearer})).statusCode,403);
+  assert.equal((await app.inject({method:'GET',url:soil+'/doc-a/1/original',headers:bearer})).statusCode,404);
+  assert.equal((await app.inject({method:'POST',url:soil+'/doc-a/confirm',headers:bearer})).statusCode,404);
+  soilGranted=false;assert.equal((await app.inject({method:'GET',url:soil,headers:bearer})).statusCode,403);
+  f.revokeLand();for(const path of [geometry,soil])assert.equal((await app.inject({method:'GET',url:path,headers:bearer})).statusCode,403);
+  assert.equal(queries.length,n);
+ }finally{await app.close();}
 });

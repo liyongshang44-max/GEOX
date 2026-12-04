@@ -35,6 +35,7 @@ async function transaction(req:FastifyRequest,reply:FastifyReply,pool:Pool,autho
   const result=await fn(c,a);
   authority.assertCurrent(a,field,action);
   await c.query('COMMIT');
+  if(action==='READ_FIELD_GEOMETRY')authority.assertCurrent(a,field,action);
   return reply.send(result);
  }catch(e){if(c)await c.query('ROLLBACK').catch(()=>{});if(e instanceof Hold||e instanceof ManagerAuthorityErrorV1)return fail(reply,e.status,e.message);req.log.error({sqlstate:(e as any)?.code??null},'manager field command failed');return fail(reply,500,'MANAGER_FIELD_TRANSACTION_FAILED');}finally{c?.release();}
 }
@@ -89,7 +90,15 @@ export function registerManagerFieldCommandsV1(app:FastifyInstance,pool:Pool,aut
    return {ok:true,field_id:fid,update_fact_id:fact,updated_ts_ms:ts};
   });
  });
- app.get(path+'/:field_id/geometry',(req,reply)=>{
+ registerManagerFieldGeometryReadV1(app,pool,authority);
+}
+
+// Shared native GET only: no field command registration in Observe.
+export function registerManagerFieldGeometryReadV1(app:FastifyInstance,pool:Pool,authority:ManagerAuthorizerV1){
+ if(!authority||typeof authority.authorize!=='function'||typeof authority.assertCurrent!=='function')throw Error('MANAGER_AUTHORITY_REQUIRED');
+ app.get('/api/v1/manager/fields/:field_id/geometry',(req,reply)=>{
+  reply.header('cache-control','no-store');
+  if(Object.keys((req.query as object)??{}).length)return fail(reply,400,'MANAGER_FIELD_GEOMETRY_QUERY_INVALID');
   const fid=(req.params as any)?.field_id;
   return transaction(req,reply,pool,authority,'READ_FIELD_GEOMETRY',fid,async(c,a)=>{
    const row=(await c.query('SELECT p.polygon_geojson_json,p.updated_ts_ms,f.updated_ts_ms AS field_updated_ts_ms FROM public.field_index_v1 f LEFT JOIN public.field_polygon_v1 p ON p.tenant_id=f.tenant_id AND p.field_id=f.field_id WHERE f.tenant_id=$1 AND f.project_id=$2 AND f.group_id=$3 AND f.field_id=$4',scoped(a,fid))).rows[0];
