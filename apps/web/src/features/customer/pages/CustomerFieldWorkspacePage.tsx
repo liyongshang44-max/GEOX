@@ -20,6 +20,7 @@ import {
 } from "../../../design-system/product";
 import { localizedText, useLocale, type LocaleCode, type LocalizedCopy } from "../../../lib/locale";
 import "./CustomerWorkspacePage.css";
+import CustomerObservationHistory from "./CustomerObservationHistory";
 
 const COPY = {
   eyebrow: { zh: "GEOX · 地块工作区", en: "GEOX · Field workspace" },
@@ -138,6 +139,8 @@ export default function CustomerFieldWorkspacePage(): React.ReactElement {
       return () => { active = false; };
     }
     setLoading(true);
+    setResult(null);
+    setFailed(false);
     void readCustomerFieldWorkspaceV1(fieldRef)
       .then((value) => { if (active) { setResult(value); setFailed(false); } })
       .catch(() => { if (active) { setResult(null); setFailed(true); } })
@@ -146,7 +149,7 @@ export default function CustomerFieldWorkspacePage(): React.ReactElement {
   }, [fieldRef]);
 
   const pageTitle = t(COPY.title, locale);
-  if (loading) {
+  if (loading || (result && result.projection.field_ref !== fieldRef)) {
     return <ProductPageShell surface="customer" width="wide" ariaLabel={pageTitle} className="customerWorkspacePage">
       <ProductLoadingState surface="customer" label={pageTitle} description={t(COPY.lead, locale)} />
     </ProductPageShell>;
@@ -212,6 +215,8 @@ export default function CustomerFieldWorkspacePage(): React.ReactElement {
           />
         )}
       </ProductSectionCard>
+
+      <CustomerObservationHistory key={field.field_ref} fieldRef={field.field_ref} />
 
       <div className="customerWorkspaceTwoColumn">
         <ProductSectionCard title={t(COPY.changes, locale)} status={<ProductStatusBadge status={badgeStatus(field.recent_changes.status)} label={collectionLabel(field.recent_changes.status, locale)} />}>

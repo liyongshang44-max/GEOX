@@ -1,0 +1,20 @@
+name: r1-observation-history-contract
+on:
+  pull_request:
+    paths:
+      - 'apps/web/src/api/observationHistory*.ts'
+      - 'apps/web/src/features/customer/pages/CustomerObservationHistory.tsx'
+      - 'apps/web/src/features/customer/pages/CustomerFieldWorkspacePage.tsx'
+      - 'apps/web/scripts/observation-history-contract.test.mjs'
+      - '.github/workflows/r1-observation-history-contract.yml'
+permissions:
+  contents: read
+jobs:
+  r1-observation-contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: node --test apps/web/scripts/observation-history-contract.test.mjs
