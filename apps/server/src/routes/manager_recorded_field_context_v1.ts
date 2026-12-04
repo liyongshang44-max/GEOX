@@ -3,6 +3,8 @@
 import type {FastifyInstance} from 'fastify';
 import type {Pool,PoolClient} from 'pg';
 import {ManagerAuthorityErrorV1,type ManagerAuthorityV1,type ManagerAuthorizerV1} from '../auth/manager_authority_v1.js';
+import {readFopExecutionEvidenceV1} from '../product_projection/customer/fop_execution_evidence_read_v1.js';
+import type {FopReadSourcesV0} from '../product_projection/customer/irrigation_outcome_case_v1.js';
 const kinds=['crop','devices','plans'] as const;
 type Kind=typeof kinds[number];
 const keys=['tenant_id','project_id','group_id','field_id'] as const;
@@ -11,6 +13,9 @@ type Display={scope:Scope;actor_id:string;credential_ref:string;kind:Kind;approv
 export type ManagerRecordedFieldContextConfigV1={
  // Reuse approved source composition; no default grant and no policy writer.
  resolveDisplay:(authority:ManagerAuthorityV1,kind:Kind)=>Promise<Display|null>;
+ // Optional trusted existing Case reader, not a grant issuer. It must perform current
+ // authenticated Case READ and return exact source records, never test-only input.
+ resolveExecutionCase?:(input:{authority:ManagerAuthorityV1;credential:string;plan_ref:string;plan_fact_ref:string;task_ref:string|null})=>Promise<FopReadSourcesV0|null>;
 };
 const id=(x:unknown):x is string=>typeof x==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$/.test(x);
 const valid=(g:Display|null,a:ManagerAuthorityV1,k:Kind):g is Display=>!!g&&!!g.scope&&keys.every(x=>g.scope[x]===a[x])&&g.actor_id===a.actor_id&&g.credential_ref===a.credential_ref&&g.kind===k&&id(g.approval_ref)&&Number.isFinite(Date.parse(g.valid_until))&&Date.parse(g.valid_until)>Date.now()&&Date.parse(g.valid_until)<=Date.now()+60000;
@@ -55,7 +60,37 @@ export function registerManagerRecordedFieldContextV1(app:FastifyInstance,pool:P
    };
    const crop=await read('crop'),devices=await read('devices'),plans=await read('plans');current();
    const fresh=<T extends {valid_until:string|null}>(x:T)=>x.valid_until&&Date.parse(x.valid_until)<=Date.now()?unavailable('DISPLAY_EXPIRED'):x;
-   return reply.send({ok:true,field_id,action_authority:false,crop:fresh(crop),devices:fresh(devices),plans:fresh(plans),biological_stage_authority:'NOT_ESTABLISHED',alerts:'NOT_ESTABLISHED',execution_evidence:'NOT_ESTABLISHED'});
+   type Execution=Awaited<ReturnType<typeof readFopExecutionEvidenceV1>>;
+   const readExecution=async()=>{
+    if(!config?.resolveExecutionCase||plans.status!=='RECORDED'||!plans.valid_until||Date.parse(plans.valid_until)<=Date.now())return null;
+    const g=structuredClone(await config.resolveDisplay(a,'plans'));current();if(!valid(g,a,'plans'))return null;
+    const records:Execution[]=[],deadline=Math.min(Date.parse(plans.valid_until),Date.parse(g.valid_until),a.valid_until_ms);
+    // Bounded to the first ten existing authorized plan records; never discover by field/time.
+    const candidates=plans.records.slice(0,10);
+    for(const plan of candidates){
+     if(Date.now()>=deadline) return null;
+     if(!('act_task_ref' in plan)||!id(plan.record_ref)||!id(plan.source_fact_ref)||!(plan.act_task_ref===null||id(plan.act_task_ref)))continue;
+     const request={authority:a,credential:token,plan_ref:plan.record_ref,plan_fact_ref:plan.source_fact_ref,task_ref:plan.act_task_ref};
+     try{
+      const input=structuredClone(await config.resolveExecutionCase(request));current();
+      if(!input||!keys.every(k=>input.scope?.[k]===a[k]&&input.case_record?.scope?.[k]===a[k]))continue;
+      const matches=input.link_candidates.filter(x=>x.operation_plan_id===plan.record_ref&&x.operation_plan_fact_id===plan.source_fact_ref);
+      if(matches.length!==1)continue;
+      const result=await readFopExecutionEvidenceV1(pool,input,new Date().toISOString());current();
+      if(result.plan_ref!==plan.record_ref||result.plan_fact_ref!==plan.source_fact_ref||result.task_ref!==plan.act_task_ref||result.receipt_ref!==plan.receipt_fact_ref)continue;
+      const latest=await config.resolveExecutionCase(request);current();
+      // Any source drift during I/O must fail closed, including revocation or changed Case.
+      if(!latest||JSON.stringify(latest)!==JSON.stringify(input))continue;
+      records.push(result);
+     }catch(e){if(e instanceof ManagerAuthorityErrorV1)throw e;current();}
+    }
+    const latest=await config.resolveDisplay(a,'plans');current();
+    if(!valid(g,a,'plans')||!valid(latest,a,'plans')||g.approval_ref!==latest.approval_ref||Date.now()>=deadline)return null;
+    return records.length?{records,more:plans.more||plans.records.length>10,valid_until:new Date(Math.min(deadline,Date.parse(latest.valid_until))).toISOString()}:null;
+   };
+   const execution=await readExecution();current();
+   const visible=execution&&Date.parse(execution.valid_until)>Date.now()?execution:null;
+   return reply.send({ok:true,field_id,action_authority:false,crop:fresh(crop),devices:fresh(devices),plans:fresh(plans),biological_stage_authority:'NOT_ESTABLISHED',alerts:'NOT_ESTABLISHED',execution_evidence:visible?'RECORDED':'NOT_ESTABLISHED',...(visible?{execution_details:visible}:{})});
   }catch(e){if(e instanceof ManagerAuthorityErrorV1)return reply.code(e.status).send({ok:false,error:e.message});return reply.code(503).send({ok:false,error:'RECORDED_CONTEXT_UNAVAILABLE'});}
  });
 }
