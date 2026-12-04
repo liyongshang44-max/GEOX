@@ -20,6 +20,12 @@ import {
 } from "../../../design-system/product";
 import { localizedText, useLocale, type LocaleCode, type LocalizedCopy } from "../../../lib/locale";
 import "./CustomerWorkspacePage.css";
+import CustomerObservationHistory from "./CustomerObservationHistory";
+import HistoricalForecastPanelV1 from "../../manager/HistoricalForecastPanelV1";
+import AdrEvidencePanelV1 from "../../manager/AdrEvidencePanelV1";
+import ScientificResultPanelV1 from "../../manager/ScientificResultPanelV1";
+import type { AdrEvidence } from "../../../api/managerWorkspaceV1";
+import { readManagerObserveFields, readManagerObservationHistory, readManagerHistoricalForecast, readManagerReviewInventory, readManagerScientificResult, readManagerKnowledgeEvidence, type ManagerReviewInventory, type ManagerScientificView, type ManagerHistoricalForecastView, type ManagerObserveField, type ManagerObserveTransport } from "../../../api/observationHistoryContract";
 
 const COPY = {
   eyebrow: { zh: "GEOX · 客户工作台", en: "GEOX · Customer workspace" },
@@ -102,7 +108,144 @@ function reportingLabel(state: "CURRENT" | "LIMITED" | "UNAVAILABLE", locale: Lo
   return t(COPY.notResolved, locale);
 }
 
-export default function CustomerWorkspacePage(): React.ReactElement {
+// The existing FOUI entry can be composed with a verified FDW gateway session.
+// The ordinary Client route remains unchanged. Never infer Manager authority
+// from local storage, URL parameters, a Client role, or an unavailable provider.
+export type ManagerObserveSession = { sessionKey: string; transport: ManagerObserveTransport };
+export default function CustomerWorkspacePage({ manager }: { manager?: ManagerObserveSession } = {}): React.ReactElement {
+  if (manager) {
+    if (!manager.sessionKey) throw new Error("MANAGER_OBSERVE_SESSION_REQUIRED");
+    return <ManagerObserveWorkspace key={manager.sessionKey} transport={manager.transport} />;
+  }
+  return <ClientWorkspace />;
+}
+
+function ManagerObserveWorkspace({ transport }: { transport: ManagerObserveTransport }): React.ReactElement {
+  const { text: t } = useLocale();
+  const [fields, setFields] = React.useState<ManagerObserveField[] | null>(null);
+  const [failed, setFailed] = React.useState(false);
+  const [field, setField] = React.useState("");
+  const [revision, setRevision] = React.useState(0);
+  const readPage = React.useCallback((id: string, cursor: string | null) =>
+    readManagerObservationHistory(transport, id, cursor), [transport]);
+
+  React.useEffect(() => {
+    let active = true;
+    setFields(null); setField(""); setFailed(false);
+    void readManagerObserveFields(transport)
+      .then(value => { if (active) setFields(value); })
+      .catch(() => { if (active) setFailed(true); });
+    return () => { active = false; };
+  }, [transport, revision]);
+
+  function refresh() {
+    setFields(null); setField(""); setFailed(false); setRevision(v => v + 1);
+  }
+  const selected = fields?.find(f => f.field_id === field);
+  return <ProductPageShell surface="customer" width="wide" ariaLabel={t("田块观察", "Field Observe")} className="customerWorkspacePage"
+    top={<ProductPageHeader title={t("田块观察", "Field Observe")} lead={t("正式经理授权范围内的历史观测。", "Historical observations in the formal manager's authorized scope.")} />}>
+    <ProductBoundaryBanner tone="readOnly" title={t("只读观察", "Read-only Observe")}
+      description={t("田块访问与来源展示许可独立。历史观测不是当前根区状态。", "Land access and source display grants are independent. Historical observations are not current root-zone state.")} />
+    <ProductSectionCard title={t("我的田块", "My fields")}>
+      <button type="button" className="customerWorkspaceLink" onClick={refresh}>{t("重新读取田块", "Read fields again")}</button>
+      {failed ? <ProductErrorState surface="customer" title={t("田块读取失败", "Field read failed")} message={t("请核对正式经理登录及土地授权。", "Check formal manager sign-in and land grants.")} /> :
+        fields === null ? <ProductLoadingState surface="customer" label={t("读取授权田块", "Reading authorized fields")} /> :
+        fields.length === 0 ? <ProductEmptyState surface="customer" title={t("没有获授权的田块", "No authorized fields")} /> :
+        <div className="customerWorkspaceList">{fields.map(f => <article className="customerWorkspaceListItem" key={f.field_id}>
+          <div><strong>{f.name}</strong><p>{f.field_id}</p></div>
+          <button type="button" className="customerWorkspaceLink" aria-pressed={field === f.field_id} onClick={() => setField(f.field_id)}>{t("查看田块", "View field")}</button>
+        </article>)}</div>}
+    </ProductSectionCard>
+    {selected && <React.Fragment key={selected.field_id}>
+      <CustomerObservationHistory fieldRef={selected.field_id} readPage={readPage} />
+      <ManagerHistoricalForecast fieldRef={selected.field_id} transport={transport} />
+      <ManagerRecordedReviews fieldRef={selected.field_id} transport={transport} />
+    </React.Fragment>}
+    <ProductSectionCard title={t("当前根区水分状态", "Current root-zone water status")}>
+      <ProductStateBlock surface="customer" kind="unavailable" title={t("当前状态未接线", "Current state not connected")} description={t("历史点位观测不替代当前根区状态。", "Historical point observations do not substitute for current root-zone state.")} />
+    </ProductSectionCard>
+  </ProductPageShell>;
+}
+
+function ManagerHistoricalForecast({fieldRef,transport}:{fieldRef:string;transport:ManagerObserveTransport}):React.ReactElement {
+  const {text:t,locale}=useLocale();
+  const [result,setResult]=React.useState<ManagerHistoricalForecastView|null>(null);
+  const [loading,setLoading]=React.useState(true),[failed,setFailed]=React.useState(false);
+  const [runId,setRunId]=React.useState(""),[revision,setRevision]=React.useState(0);
+  React.useEffect(()=>{
+    let active=true;
+    setResult(null);setLoading(true);setFailed(false);setRunId("");
+    void readManagerHistoricalForecast(transport,fieldRef)
+      .then(value=>{if(active){setResult(value);setRunId(value.runs[0]?.forecast_ref.object_id??"");}})
+      .catch(()=>{if(active)setFailed(true);})
+      .finally(()=>{if(active)setLoading(false);});
+    return ()=>{active=false;};
+  },[transport,fieldRef,revision]);
+  const refresh=()=>{setResult(null);setRunId("");setFailed(false);setLoading(true);setRevision(v=>v+1);};
+  return <ProductSectionCard title={t("历史水分预测与情景","Historical water forecasts and scenarios")}>
+    <button type="button" className="customerWorkspaceLink" onClick={refresh}>{t("重新读取预测","Read forecasts again")}</button>
+    {loading?<ProductLoadingState surface="customer" label={t("读取历史预测","Reading historical forecasts")}/>:
+      failed||!result?<ProductErrorState surface="customer" title={t("历史预测读取失败","Forecast read failed")} message={t("未显示旧预测，请核对数据来源及授权。","Previous forecasts are not shown; check the data source and permission.")}/>:
+      <>
+        <HistoricalForecastPanelV1 language={locale==="en-US"?"en":"zh"} forecast={result} runId={runId} onRunChange={setRunId}/>
+        {result.status==="AVAILABLE"&&<p>{t("展示许可引用","Display approval reference")}: {result.approvalRef}</p>}
+      </>}
+  </ProductSectionCard>;
+}
+
+function ManagerRecordedReviews({fieldRef,transport}:{fieldRef:string;transport:ManagerObserveTransport}):React.ReactElement {
+ const {text:t}=useLocale();
+ const [inventory,setInventory]=React.useState<ManagerReviewInventory|null>(null);
+ const [failed,setFailed]=React.useState(false),[loading,setLoading]=React.useState(false);
+ const [review,setReview]=React.useState(""),[revision,setRevision]=React.useState(0);
+ React.useEffect(()=>{
+  if(!revision)return;
+  let active=true;
+  void readManagerReviewInventory(transport,fieldRef).then(value=>{if(active)setInventory(value);})
+    .catch(()=>{if(active)setFailed(true);}).finally(()=>{if(active)setLoading(false);});
+  return()=>{active=false;};
+ },[fieldRef,transport,revision]);
+ const refresh=()=>{setInventory(null);setReview("");setFailed(false);setLoading(true);setRevision(v=>v+1);};
+ return <ProductSectionCard title={t("历史农业问题","Recorded agronomic questions")}>
+  <button type="button" className="customerWorkspaceLink" onClick={refresh}>{t("读取历史问题","Read recorded questions")}</button>
+  {loading?<ProductLoadingState surface="customer" label={t("读取授权问题","Reading authorized questions")}/>:
+   failed?<ProductErrorState surface="customer" title={t("问题读取失败","Question read failed")} message={t("需要独立农业问题读取授权。","An independent crop-review read grant is required.")}/>:
+   inventory&&<>
+    {inventory.more_history_available&&<p>{t("仅显示最近100条记录。","Only the most recent 100 records are shown.")}</p>}
+    {!inventory.reviews.length?<ProductEmptyState surface="customer" title={t("授权范围内未返回历史问题","No recorded questions returned in the authorized scope")}/>:
+     <div className="customerWorkspaceList">{inventory.reviews.map(r=><article className="customerWorkspaceListItem" key={r.review_id}>
+       <div><strong>{r.review_id}</strong><p>{r.crop_codes.map(c=>c==="CORN"?t("玉米","Corn"):c==="SOYBEAN"?t("大豆","Soybean"):c).join(" / ")} · {r.target_start_date} — {r.target_end_date}</p></div>
+       <button type="button" aria-pressed={review===r.review_id} className="customerWorkspaceLink" onClick={()=>setReview(r.review_id)}>{t("查看记录","View record")}</button>
+     </article>)}</div>}
+    {inventory.reviews.some(r=>r.review_id===review)&&<ManagerRecordedReview key={review} fieldRef={fieldRef} reviewId={review} transport={transport}/>}
+   </>}
+ </ProductSectionCard>;
+}
+function ManagerRecordedReview({fieldRef,reviewId,transport}:{fieldRef:string;reviewId:string;transport:ManagerObserveTransport}):React.ReactElement {
+ const {text:t,locale}=useLocale();
+ const [scientific,setScientific]=React.useState<ManagerScientificView|null>(null),[evidence,setEvidence]=React.useState<AdrEvidence|null>(null);
+ const [kind,setKind]=React.useState<"scientific"|"evidence"|null>(null),[revision,setRevision]=React.useState(0),[loading,setLoading]=React.useState(false),[failed,setFailed]=React.useState(false);
+ React.useEffect(()=>{
+  if(!kind)return;
+  let active=true;
+  const read=kind==="scientific"?readManagerScientificResult(transport,fieldRef,reviewId).then(v=>{if(active)setScientific(v);}):readManagerKnowledgeEvidence(transport,fieldRef,reviewId).then(v=>{if(active)setEvidence(v);});
+  void read.catch(()=>{if(active)setFailed(true);}).finally(()=>{if(active)setLoading(false);});
+  return()=>{active=false;};
+ },[kind,revision,fieldRef,reviewId,transport]);
+ const read=(next:"scientific"|"evidence")=>{setScientific(null);setEvidence(null);setFailed(false);setLoading(true);setKind(next);setRevision(v=>v+1);};
+ const language=locale==="en-US"?"en":"zh";
+ return <section>
+  <p>{t("只读历史评价，不申请新评价，也不产生种植或作业建议。","Read-only recorded assessments; no new assessment or planting or execution advice.")}</p>
+  <button type="button" onClick={()=>read("scientific")}>{t("查看科学适用性与缺口","Read applicability and gaps")}</button>{" "}
+  <button type="button" onClick={()=>read("evidence")}>{t("查看农业知识证据","Read agricultural knowledge evidence")}</button>
+  {loading?<ProductLoadingState surface="customer" label={t("读取授权记录","Reading authorized record")}/>:failed?<ProductErrorState surface="customer" title={t("记录读取失败","Record read failed")} message={t("未保留旧内容，请核对独立展示许可。","Previous content cleared; check independent display rights.")}/>:<>
+    {scientific&&<ScientificResultPanelV1 key={reviewId+":"+scientific.valid_until} language={language} scientific={scientific}/>}
+    {evidence&&<AdrEvidencePanelV1 key={reviewId+":"+evidence.valid_until} language={language} evidence={evidence}/>}
+  </>}
+ </section>;
+}
+
+function ClientWorkspace(): React.ReactElement {
   const { locale } = useLocale();
   const [result, setResult] = React.useState<ProductApiSingleResponseV1<CustomerOverviewProjectionV1> | null>(null);
   const [loading, setLoading] = React.useState(true);

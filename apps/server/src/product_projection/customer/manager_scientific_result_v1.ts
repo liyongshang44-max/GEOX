@@ -69,5 +69,5 @@ export async function buildManagerScientificResultV1(j:{attempt:string;events:Ob
  const now=clock(),checked=Date.parse(g?.checked_at??''),until=Date.parse(g?.valid_until??'');
  if(!g||g.permission!=='ADR_A08_BOUNDED_DISPLAY'||g.request_sha256!==request_sha256||!code(g.approval_ref)||!Number.isFinite(checked)||!Number.isFinite(until)||checked>now||now-checked>60000||until<=now||until>checked+60000||a.valid_until_ms<=now)return {...base,display_status:'DISPLAY_PERMISSION_NOT_ESTABLISHED',assessments:[]};
  const result=projectRecordedScientificResultV1(j,review_id,basis_sha256);
- return {...result,display_status:'AUTHORIZED_RECORDED_RESULT',approval_ref:g.approval_ref};
+ return {...result,display_status:'AUTHORIZED_RECORDED_RESULT',approval_ref:g.approval_ref,valid_until:new Date(Math.min(until,a.valid_until_ms)).toISOString()};
 }

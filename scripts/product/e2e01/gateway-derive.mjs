@@ -16,3 +16,28 @@ once("fetch(fdwService+path+url.search,","fetch((isManager?managerService:fdwSer
 once("const result=await upstream.text();if(result.length>1_000_000)return abort(res,'RESPONSE_TOO_LARGE',502);","const result=await upstream.text();\n  const boundedResearchRead=isManager&&method==='GET'&&req.url==='/api/v1/manager/fields/'+field+'/research-scenarios';\n  if(boundedResearchRead?Buffer.byteLength(result,'utf8')>4_000_000:result.length>1_000_000)return abort(res,'RESPONSE_TOO_LARGE',502);");
  return s;
 }
+
+// R1 uses the original OIDC gateway but not its mixed business proxy.
+export function isManagerObserveRead(method,raw){
+ if(method!=='GET'||typeof raw!=='string'||raw.length>8192||/[\x00-\x20#\\]/.test(raw))return false;
+ if(raw==='/api/v1/manager/fields')return true;
+ if(/^\/api\/v1\/manager\/fields\/[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\/(?:historical-forecast|crop-reviews(?:\/[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\/(?:scientific-result|knowledge-evidence))?)$/.test(raw))return true;
+ const [path,query,...extra]=raw.split('?');
+ if(extra.length||!/^\/api\/v1\/manager\/fields\/[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\/observations$/.test(path))return false;
+ if(query===undefined)return true;
+ const q=new URLSearchParams(query);
+ if([...q.keys()].some(k=>k!=='limit'&&k!=='cursor')||q.getAll('limit').length>1||q.getAll('cursor').length>1)return false;
+ if(q.has('limit')&&q.get('limit')!=='50')return false;
+ const cursor=q.get('cursor');
+ return cursor===null||cursor.length>0&&cursor.length<=4096;
+}
+export function deriveObserveGateway(source,map,contractUrl){
+ let s=source;
+ function once(a,b){if(s.split(a).length!==2)throw Error('R1_GATEWAY_SOURCE_ANCHOR_MISMATCH');s=s.replace(a,()=>b);}
+ once("const fdwService='http://127.0.0.1:14174';","const fdwService='http://127.0.0.1:14176';\nconst observeAssets="+JSON.stringify(map)+";\nimport {isManagerObserveRead} from "+JSON.stringify(contractUrl)+";\n");
+ once("const url=new URL(req.url,gatewayBase),path=url.pathname,method=req.method;","const url=new URL(req.url,gatewayBase),path=url.pathname,method=req.method;\n  if(method==='GET'&&Object.hasOwn(observeAssets,req.url)){const file=observeAssets[req.url];const mime=path==='/customer/workspace'?'text/html; charset=utf-8':file.endsWith('.js')?'application/javascript':file.endsWith('.css')?'text/css':file.endsWith('.svg')?'image/svg+xml':file.endsWith('.png')?'image/png':'application/octet-stream';res.writeHead(200,{'content-type':mime,...noCache,'content-security-policy':\"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'\"});return res.end(readFileSync(file));}");
+ once("location:'/auth/complete'","location:'/customer/workspace'");
+ once("if(!path.startsWith('/api/')||!safeForward(path,method))return abort(res,'GATEWAY_ROUTE_NOT_FOUND',404);","if(!isManagerObserveRead(method,req.url))return abort(res,'R1_OBSERVE_ROUTE_DENIED',404);");
+ once("const headers={authorization:'Bearer '+item.session.token,'x-fdw-tenant-ref':JSON.stringify({issuer,id:'fdw-local-tenant-a',version:'1'})};","const headers={authorization:'Bearer '+item.session.token};");
+ return s;
+}

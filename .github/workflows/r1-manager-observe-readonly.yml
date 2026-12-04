@@ -3,6 +3,16 @@ on:
   pull_request:
     paths:
       - 'apps/server/src/modules/product/manager_observe_readonly_app_v1*'
+      - 'apps/server/src/routes/manager_observation_history_v1.ts'
+      - 'apps/server/src/routes/manager_crop_reviews_v1.ts'
+      - 'apps/server/src/product_projection/customer/manager_scientific_result_v1.ts'
+      - 'apps/web/src/features/manager/ScientificResultPanelV1.tsx'
+      - 'apps/web/src/features/customer/ManagerObserveGatewayEntry.tsx'
+      - 'scripts/product/e2e01/gateway-derive.mjs'
+      - 'scripts/product/e2e01/build-web.mjs'
+      - 'scripts/product/e2e01/prepare-gateway.mjs'
+      - 'scripts/product/e2e01/manager-observe-local.mjs'
+      - 'scripts/product/e2e01/manager-observe-gateway.test.mjs'
       - '.github/workflows/r1-manager-observe-readonly.yml'
       - 'docs/product_projection/GEOX-R1-MANAGER-OBSERVE-READONLY-V1.md'
 permissions:
@@ -22,3 +32,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @geox/server typecheck
       - run: node --import tsx --test apps/server/src/modules/product/manager_observe_readonly_app_v1.test.ts apps/server/src/product_projection/customer/field_observation_history_v1.test.ts apps/server/test/manager_historical_forecast_v1.test.ts
+      - run: pnpm --filter @geox/web typecheck
+      - run: node --test scripts/product/e2e01/contract.test.mjs scripts/product/e2e01/manager-observe-gateway.test.mjs
+      - run: node --check scripts/product/e2e01/manager-observe-local.mjs
+      - run: node scripts/product/e2e01/build-web.mjs --r1-observe

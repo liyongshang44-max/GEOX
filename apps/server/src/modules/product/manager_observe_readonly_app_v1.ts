@@ -7,6 +7,7 @@ import { createManagerAuthorizerV1 } from '../../auth/manager_authority_v1.js';
 import { registerManagerLandInventoryV1 } from '../../routes/manager_land_inventory_v1.js';
 import { registerManagerObservationHistoryV1, type ManagerObservationHistoryConfigV1 } from '../../routes/manager_observation_history_v1.js';
 import { registerManagerHistoricalForecastV1 } from '../../routes/manager_historical_forecast_v1.js';
+import { registerManagerCropReviewsV1 } from '../../routes/manager_crop_reviews_v1.js';
 import { registerManagerScientificResultV1 } from '../../routes/manager_scientific_result_v1.js';
 import { registerManagerAdrEvidenceV1 } from '../../routes/manager_adr_evidence_v1.js';
 import type { HistoricalForecastConfigV1 } from '../../product_projection/customer/manager_historical_forecast_v1.js';
@@ -24,6 +25,7 @@ export const MANAGER_OBSERVE_READ_PATHS_V1 = Object.freeze([
   '/api/v1/manager/fields',
   '/api/v1/manager/fields/:field_id/observations',
   '/api/v1/manager/fields/:field_id/historical-forecast',
+  '/api/v1/manager/fields/:field_id/crop-reviews',
   '/api/v1/manager/fields/:field_id/crop-reviews/:review_id/scientific-result',
   '/api/v1/manager/fields/:field_id/crop-reviews/:review_id/knowledge-evidence',
 ] as const);
@@ -52,6 +54,7 @@ export function createManagerObserveReadOnlyAppV1(pool: Pool, config: ManagerObs
   registerManagerLandInventoryV1(app, pool, authority);
   registerManagerObservationHistoryV1(app, pool, authority, config.observationHistory);
   registerManagerHistoricalForecastV1(app, authority, config.historicalForecast);
+  registerManagerCropReviewsV1(app, pool, authority,{inventoryOnly:true});
   registerManagerScientificResultV1(app, pool, authority, config.resolveScientificResultDisplay);
   registerManagerAdrEvidenceV1(app, pool, authority, config.resolveAdrCustomerEvidence);
   if (registered.size !== allowed.size) throw Error('MANAGER_OBSERVE_ROUTE_SET_INCOMPLETE');

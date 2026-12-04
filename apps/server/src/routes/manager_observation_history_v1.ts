@@ -23,7 +23,9 @@ export function registerManagerObservationHistoryV1(app:FastifyInstance,pool:Poo
    authority.assertCurrent(a,field_id,'READ_FIELD_GEOMETRY');
    // Grant may expire during query; do not return a result beyond that window.
    if(p.items.some(i=>!grants.some(g=>g.dataset_id===i.dataset_id&&g.approval_ref===i.data_use.approval_ref&&Date.parse(g.expires_at)>Date.now())))throw Error('DISPLAY_GRANT_EXPIRED');
-   return reply.send({ok:true,status:p.status,items:p.items,next_cursor:p.next_cursor,limitation_reason_codes:p.limitation_reason_codes,current_condition_effect:p.current_condition_effect});
+   // Return the original projection metadata as well as existing Manager fields.
+   // No browser-generated scope, pagination time or scientific authority.
+   return reply.send({ok:true,...p});
   }catch(e){
    if(e instanceof ManagerAuthorityErrorV1)return reply.code(e.status).send({ok:false,error:e.message});
    if(e instanceof CustomerProductProjectionReadErrorV1)return reply.code(e.statusCode).send({ok:false,error:e.code});
