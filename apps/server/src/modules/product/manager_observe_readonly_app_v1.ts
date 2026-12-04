@@ -6,7 +6,7 @@ import type { Pool } from 'pg';
 import { createManagerAuthorizerV1 } from '../../auth/manager_authority_v1.js';
 import {registerManagerFieldObserveContextV1,type ManagerFieldObserveContextConfigV1} from '../../routes/manager_field_observe_context_v1.js';
 import { registerManagerFieldGeometryReadV1 } from '../../routes/manager_field_commands_v1.js';
-import { registerManagerSoilDocumentInventoryV1 } from '../../routes/manager_soil_documents_v1.js';
+import { registerManagerSoilDocumentInventoryV1, type PublicSoilMapReader } from '../../routes/manager_soil_documents_v1.js';
 import {registerManagerRecordedFieldContextV1,type ManagerRecordedFieldContextConfigV1} from '../../routes/manager_recorded_field_context_v1.js';
 import { registerManagerLandInventoryV1 } from '../../routes/manager_land_inventory_v1.js';
 import { registerManagerObservationHistoryV1, type ManagerObservationHistoryConfigV1 } from '../../routes/manager_observation_history_v1.js';
@@ -20,6 +20,7 @@ import type { CustomerEvidenceResolverV1 } from '../../product_projection/custom
 
 export type ManagerObserveReadOnlyCompositionV1 = Parameters<typeof createManagerAuthorizerV1>[0] & {
   fieldContext?: ManagerFieldObserveContextConfigV1;
+  publicSoil?: PublicSoilMapReader;
   recordedContext?: ManagerRecordedFieldContextConfigV1;
   observationHistory?: ManagerObservationHistoryConfigV1;
   historicalForecast?: HistoricalForecastConfigV1;
@@ -66,7 +67,7 @@ export function createManagerObserveReadOnlyAppV1(pool: Pool, config: ManagerObs
   registerManagerFieldGeometryReadV1(app, pool, authority);
   registerManagerFieldObserveContextV1(app,pool,authority,config.fieldContext);
   registerManagerRecordedFieldContextV1(app,pool,authority,config.recordedContext);
-  registerManagerSoilDocumentInventoryV1(app, pool, authority);
+  registerManagerSoilDocumentInventoryV1(app, pool, authority, config.publicSoil);
   registerManagerObservationHistoryV1(app, pool, authority, config.observationHistory);
   registerManagerHistoricalForecastV1(app, authority, config.historicalForecast);
   registerManagerCropReviewsV1(app, pool, authority,{inventoryOnly:true});

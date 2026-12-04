@@ -83,7 +83,8 @@ export function registerManagerSoilDocumentsV1(app:FastifyInstance,pool:Pool,aut
 }
 
 // Shared inventory GET only; original file download, upload and confirmation remain outside Observe.
-export function registerManagerSoilDocumentInventoryV1(app:FastifyInstance,pool:Pool,authority:ManagerAuthorizerV1){
+export type PublicSoilMapReader = (geometry:unknown,scope:A['entity'])=>{kind:'BRO_CENTROID_MAP_UNIT';code:string;name:string;unit_id:string;source_sha256:string}|null;
+export function registerManagerSoilDocumentInventoryV1(app:FastifyInstance,pool:Pool,authority:ManagerAuthorizerV1,publicSoil?:PublicSoilMapReader){
  if(!authority||typeof authority.authorize!=='function'||typeof authority.assertCurrent!=='function')throw Error('MANAGER_AUTHORITY_REQUIRED');
  const path='/api/v1/fields/:field_id/soil-documents';
  app.get(path,(req,reply)=>{
@@ -93,7 +94,7 @@ export function registerManagerSoilDocumentInventoryV1(app:FastifyInstance,pool:
   const rows=(await c.query('SELECT '+metadataCols.split(',').map(k=>'r.'+k).join(',')+',c.confirmation_fact_id,c.confirmed_by,c.confirmed_at,c.candidate_sha256 AS confirmed_sha256,r.original_bytes FROM '+R+' r LEFT JOIN '+C+' c USING(tenant_id,project_id,group_id,field_id,document_id,revision) WHERE r.tenant_id=$1 AND r.project_id=$2 AND r.group_id=$3 AND r.field_id=$4 ORDER BY r.document_id,r.revision DESC LIMIT 1001',a.scope)).rows;
   if(rows.length>1000)throw new Hold(409,'P2_DOCUMENT_PAGINATION_REQUIRED');
   const seen=new Set<string>();
-  return {ok:true,field_id:a.fid,authority_ceiling:'MANAGER_CONFIRMED_REPORT_ASSERTION_ONLY',scientific_qualification:'NOT_ESTABLISHED',documents:rows.map(r=>{
+  return {ok:true,field_id:a.fid,...(publicSoil?{public_soil_map:publicSoil(g.geometry,a.entity)}:{}),authority_ceiling:'MANAGER_CONFIRMED_REPORT_ASSERTION_ONLY',scientific_qualification:'NOT_ESTABLISHED',documents:rows.map(r=>{
    const latest=!seen.has(r.document_id);seen.add(r.document_id);
    const current=latest&&r.boundary_sha256===digest(g)&&r.confirmed_sha256===r.candidate_sha256&&digest(r.candidates)===r.candidate_sha256&&sha256(r.original_bytes)===r.original_sha256&&!!r.confirmation_fact_id;
    return {...metadata(r),latest_revision:latest,confirmation_fact_id:r.confirmation_fact_id,confirmed_by:r.confirmed_by,confirmed_at:r.confirmed_at,current_context_eligible:current,status:!latest?'HISTORICAL':r.boundary_sha256!==digest(g)?'BOUNDARY_CHANGED_REVIEW_REQUIRED':current?'MANAGER_CONFIRMED_ASSERTION':'PENDING_CONFIRMATION'};
