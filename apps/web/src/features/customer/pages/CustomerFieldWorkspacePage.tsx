@@ -142,7 +142,10 @@ export default function CustomerFieldWorkspacePage(): React.ReactElement {
     setResult(null);
     setFailed(false);
     void readCustomerFieldWorkspaceV1(fieldRef)
-      .then((value) => { if (active) { setResult(value); setFailed(false); } })
+      .then((value) => {
+        if (value.projection.field_ref !== fieldRef) throw new Error("PRODUCT_FIELD_RESPONSE_MISMATCH");
+        if (active) { setResult(value); setFailed(false); }
+      })
       .catch(() => { if (active) { setResult(null); setFailed(true); } })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
