@@ -1,0 +1,61 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import type { Pool } from 'pg';
+import type { GeoxLandGrantV1, VerifiedAssertion, FormalIdentityPortV1 } from '../../auth/manager_authority_v1.js';
+import { createManagerObserveReadOnlyAppV1, MANAGER_OBSERVE_READ_PATHS_V1, type ManagerObserveReadOnlyCompositionV1 } from './manager_observe_readonly_app_v1.js';
+
+const tenant={issuer:'fixture-idp',id:'tenant-a',version:'v1'};
+const membership={issuer:'fixture-idp',id:'member-a',version:'v1'};
+const source={issuer:'fixture-directory',id:'grant-a',version:'v1'};
+const bearer={authorization:'Bearer isolated-formal-manager-token'};
+const root='/api/v1/manager/fields';
+function fixture(){
+ let revoked=false, grantRevoked=false, expired=false;
+ let queries=0, connections=0, verified=0, grants=0, inventoryCalls=0;
+ const now=()=>Date.now();
+ const assertion=():VerifiedAssertion=>({issuer:'fixture-idp',subject:'human-a',principal_kind:'HUMAN',canonical_tenant_ref:tenant,membership_ref:membership,membership_status:revoked?'REVOKED':'ACTIVE',mapping_version:'v1',credential_ref:'a'.repeat(64),valid_until:new Date(now()+(expired?-1000:30000)).toISOString()});
+ const identity:FormalIdentityPortV1={kind:'FORMAL_PROVIDER_NEUTRAL_IDENTITY',
+   async verify(token,requested){verified++;assert.deepEqual(requested,tenant);if(token!=='isolated-formal-manager-token')throw Error('DENIED');return {};},
+   authorize(){return assertion();},authorizeResource(){throw Error('WRITE_NOT_ALLOWED');},invalidate(){}};
+ const land=(field:string,action:GeoxLandGrantV1['action']):GeoxLandGrantV1=>({
+   status:'ACTIVE',issuer:'fixture-idp',subject:'human-a',canonical_tenant_ref:tenant,membership_ref:membership,mapping_version:'v1',source_ref:source,actor_id:'manager-a',tenant_id:'tenant-a',project_id:'project-a',group_id:'group-a',field_id:field,action,checked_at:new Date(now()).toISOString(),valid_until:new Date(now()+20000).toISOString()});
+ const config:ManagerObserveReadOnlyCompositionV1={identity,issuer:'fixture-idp',canonicalTenantRef:tenant,
+   async resolveLandGrant({field_id,action}){grants++;return !grantRevoked&&field_id==='field-a'&&['READ_FIELD_GEOMETRY','READ_CROP_REVIEW'].includes(action)?land(field_id,action):null;},
+   async resolveLandInventory(){inventoryCalls++;return {purpose:'LIST_MANAGED_FIELDS',status:'ACTIVE',issuer:'fixture-idp',subject:'human-a',canonical_tenant_ref:tenant,membership_ref:membership,mapping_version:'v1',source_ref:source,checked_at:new Date(now()).toISOString(),valid_until:new Date(now()+20000).toISOString(),grants:[]};}};
+ const pool={async query(sql:string,args:unknown[]){queries++;assert.match(sql,/^SELECT field_id FROM public\.field_index_v1/);assert.deepEqual(args,['tenant-a','project-a','group-a','field-a']);return {rows:[{field_id:'field-a'}]};},async connect(){connections++;throw Error('NO_DATABASE_CONNECTION_EXPECTED');}} as unknown as Pool;
+ return {pool,config,revoke:()=>{revoked=true;},revokeLand:()=>{grantRevoked=true;},expire:()=>{expired=true;},counts:()=>({queries,connections,verified,grants,inventoryCalls})};
+}
+test('exact five read routes; no command, test-only twin, client-token or science calculation surface',async()=>{
+ const f=fixture(),app=createManagerObserveReadOnlyAppV1(f.pool,f.config);
+ try{await app.ready();
+   for(const path of MANAGER_OBSERVE_READ_PATHS_V1){const url=path.replace(':field_id','field-a').replace(':review_id','review-a');assert.equal((await app.inject({method:'GET',url})).statusCode,401,url);for(const method of ['POST','PUT','PATCH','DELETE','HEAD'] as const)assert.equal((await app.inject({method,url,headers:bearer})).statusCode,404,method+' '+url);}
+   for(const url of ['/api/product/v1/overview',root+'/field-a/customer-native-twin',root+'/field-a/customer-native-twin/scenarios',root+'/field-a/crop-reviews/review-a/climate-context','/api/v1/ao-act/tasks'])assert.equal((await app.inject({method:'GET',url,headers:bearer})).statusCode,404,url);
+   assert.equal((await app.inject({method:'GET',url:root,headers:{authorization:'Bearer ordinary-client-token'}})).statusCode,403);
+   assert.equal(f.counts().queries,0);assert.equal(f.counts().connections,0);
+ }finally{await app.close();}
+});
+test('directory inventory is explicit; forged scope query cannot enumerate',async()=>{
+ const f=fixture(),app=createManagerObserveReadOnlyAppV1(f.pool,f.config);
+ try{const denied=await app.inject({method:'GET',url:root+'?tenant_id=other',headers:bearer});assert.equal(denied.statusCode,400);assert.equal(f.counts().verified,0);
+ const ok=await app.inject({method:'GET',url:root,headers:bearer});assert.equal(ok.statusCode,200);assert.deepEqual(ok.json(),{ok:true,fields:[]});assert.equal(f.counts().inventoryCalls,1);assert.equal(f.counts().queries,0);
+ }finally{await app.close();}
+});
+test('land grant is not scientific display permission; absent grant exposes no observation or forecast content',async()=>{
+ const f=fixture(),app=createManagerObserveReadOnlyAppV1(f.pool,f.config);
+ try{const obs=await app.inject({method:'GET',url:root+'/field-a/observations',headers:bearer});assert.equal(obs.statusCode,200);assert.equal(obs.json().status,'UNAVAILABLE');assert.deepEqual(obs.json().items,[]);assert.ok(obs.json().limitation_reason_codes.includes('OBSERVATION_CUSTOMER_DISPLAY_PERMISSION_NOT_ESTABLISHED'));assert.equal(obs.headers['cache-control'],'no-store');
+ const forecast=await app.inject({method:'GET',url:root+'/field-a/historical-forecast',headers:bearer});assert.equal(forecast.statusCode,200);assert.deepEqual(forecast.json().runs,[]);assert.equal(forecast.json().status,'UNAVAILABLE');assert.equal(forecast.json().action_authority,false);assert.equal(forecast.json().current_condition_effect,'NO_PROMOTION');
+ assert.equal(f.counts().queries,1);assert.equal(f.counts().connections,0);
+ }finally{await app.close();}
+});
+test('wrong field, forged query scope, revoked land, revoked membership and expired token fail closed before reading data',async()=>{
+ const f=fixture(),app=createManagerObserveReadOnlyAppV1(f.pool,f.config);
+ try{const read=(url:string)=>app.inject({method:'GET',url,headers:bearer});
+ assert.equal((await read(root+'/other/observations')).statusCode,403);
+ assert.equal((await read(root+'/field-a/observations?tenant_id=other')).statusCode,400);
+ f.revokeLand();assert.equal((await read(root+'/field-a/historical-forecast')).statusCode,403);
+ f.revoke();assert.equal((await read(root)).statusCode,403);assert.equal(f.counts().queries,0);assert.equal(f.counts().connections,0);
+ }finally{await app.close();}
+ const e=fixture(),expired=createManagerObserveReadOnlyAppV1(e.pool,e.config);try{e.expire();assert.equal((await expired.inject({method:'GET',url:root,headers:bearer})).statusCode,403);assert.equal(e.counts().inventoryCalls,0);}finally{await expired.close();}
+});
+test('missing authoritative inventory configuration fails at composition',()=>{const f=fixture();assert.throws(()=>createManagerObserveReadOnlyAppV1(f.pool,{...f.config,resolveLandInventory:undefined}),/MANAGER_OBSERVE_INVENTORY_PROVIDER_REQUIRED/);});
+test('composition rejects registration of an additional route',async()=>{const f=fixture(),app=createManagerObserveReadOnlyAppV1(f.pool,f.config);try{assert.throws(()=>app.post('/unexpected-write',async()=>({ok:true})),/MANAGER_OBSERVE_ROUTE_BOUNDARY_VIOLATION/);}finally{await app.close();}});
