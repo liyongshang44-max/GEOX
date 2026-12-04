@@ -37,7 +37,7 @@ export function parseKnmiDailyArchiveDisplayV1(bytes:Buffer,expectedSha:string,i
  return {source:'KNMI_DAILY_STATION_ARCHIVE' as const,source_url:KNMI_STATION_ARCHIVE_URL,source_sha256:expectedSha,selected_sha256:h.source_sha256,imported_at:importedAt,station:h.station,period:h.period,days:h.days.map(d=>({day:d.day,mean_c:d.TG===null?null:d.TG/10,min_c:d.TN===null?null:d.TN/10,max_c:d.TX===null?null:d.TX/10,precipitation_mm:d.RH===null||d.RH===-1?null:d.RH/10,precipitation_trace:d.RH===-1})),representativeness:h.representativeness,forecast_status:'UNAVAILABLE' as const,latest_live_observation_status:'UNAVAILABLE' as const};
 }
 export type KnmiDailyArchiveV1=ReturnType<typeof parseKnmiDailyArchiveDisplayV1>;
-export function bindKnmiDailyArchiveToFieldV1(h:KnmiDailyArchiveV1,location:WeatherLocationV1){
+export function bindKnmiDailyArchiveToFieldV1<T extends {station:{latitude:number;longitude:number}}>(h:T,location:WeatherLocationV1){
  if(!Number.isFinite(location.latitude)||!Number.isFinite(location.longitude)||Math.abs(location.latitude)>90||Math.abs(location.longitude)>180)throw Error('KNMI_FIELD_LOCATION');
  const rad=Math.PI/180,a=(h.station.latitude-location.latitude)*rad,b=(h.station.longitude-location.longitude)*rad;
  const q=Math.sin(a/2)**2+Math.cos(location.latitude*rad)*Math.cos(h.station.latitude*rad)*Math.sin(b/2)**2;

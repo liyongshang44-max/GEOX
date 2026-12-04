@@ -3,6 +3,7 @@
 import type {FastifyInstance} from 'fastify';
 import type {Pool,PoolClient} from 'pg';
 import {ManagerAuthorityErrorV1,type ManagerAuthorizerV1,type ManagerAuthorityV1} from '../auth/manager_authority_v1.js';
+import type {KnmiHourlyArchiveV1} from '../domain/agronomy/knmi_station_hourly_history_v1.js';
 import {bindKnmiDailyArchiveToFieldV1,type KnmiDailyArchiveV1} from '../services/knmi_historical_weather_display_v1.js';
 import {validManagerPolygonV1} from '../domain/field/manager_polygon_v1.js';
 import {computeGeometryCentroidV1,validExactFieldWeatherGridV1,type FieldWeatherGridV1,type WeatherLocationV1} from '../services/weather_provider_v1.js';
@@ -13,6 +14,7 @@ type Display={scope:Scope;source_fact_ref:string;object_ref:string;object_hash:s
 export type ManagerFieldObserveContextConfigV1={
  weatherGrid?:(location:WeatherLocationV1)=>Promise<FieldWeatherGridV1>;
  knmiDailyArchive?:KnmiDailyArchiveV1;
+ knmiHourlyArchive?:KnmiHourlyArchiveV1;
  // Trusted composition supplies existing independent exact display permission.
  // This route never issues it, and no resolver is bound by the local runner.
  resolveCurrentConditionDisplay?:(authority:ManagerAuthorityV1)=>Promise<Display|null>;
@@ -46,9 +48,12 @@ export function registerManagerFieldObserveContextV1(app:FastifyInstance,pool:Po
    const a=await authority.authorize(token,field_id,'READ_FIELD_GEOMETRY');
    const current=()=>authority.assertCurrent(a,field_id,'READ_FIELD_GEOMETRY');current();
    if(kind==='weather-context'){
-    if(!config.weatherGrid&&!config.knmiDailyArchive)return reply.send(unavailable(field_id,'WEATHER_SOURCE_NOT_BOUND'));
+    if(!config.weatherGrid&&!config.knmiDailyArchive&&!config.knmiHourlyArchive)return reply.send(unavailable(field_id,'WEATHER_SOURCE_NOT_BOUND'));
     const location=await locationFor(pool,a,field_id);current();
     if(!location)return reply.send(unavailable(field_id,'FIELD_GEOMETRY_REQUIRED'));
+    if(!config.weatherGrid&&config.knmiHourlyArchive){
+     try{const weather=bindKnmiDailyArchiveToFieldV1(config.knmiHourlyArchive,location);current();return reply.send({ok:true,field_id,status:'AVAILABLE',action_authority:false,weather});}catch(e){if(e instanceof ManagerAuthorityErrorV1)throw e;current();return reply.send(unavailable(field_id,'KNMI_STATION_HISTORY_UNAVAILABLE'));}
+    }
     if(!config.weatherGrid&&config.knmiDailyArchive){
      try{const weather=bindKnmiDailyArchiveToFieldV1(config.knmiDailyArchive,location);current();return reply.send({ok:true,field_id,status:'AVAILABLE',action_authority:false,weather});}catch(e){if(e instanceof ManagerAuthorityErrorV1)throw e;current();return reply.send(unavailable(field_id,'KNMI_STATION_HISTORY_UNAVAILABLE'));}
     }
