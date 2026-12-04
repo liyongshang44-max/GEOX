@@ -26,7 +26,7 @@ function fixture(){
  const pool={async query(sql:string,args:unknown[]){queries++;assert.match(sql,/^SELECT field_id FROM public\.field_index_v1/);assert.deepEqual(args,['tenant-a','project-a','group-a','field-a']);return {rows:[{field_id:'field-a'}]};},async connect(){connections++;throw Error('NO_DATABASE_CONNECTION_EXPECTED');}} as unknown as Pool;
  return {pool,config,revoke:()=>{revoked=true;},revokeLand:()=>{grantRevoked=true;},expire:()=>{expired=true;},counts:()=>({queries,connections,verified,grants,inventoryCalls})};
 }
-test('exact eight read routes; no command, test-only twin, client-token or science calculation surface',async()=>{
+test('exact ten read routes; no command, test-only twin, client-token or science calculation surface',async()=>{
  const f=fixture(),app=createManagerObserveReadOnlyAppV1(f.pool,f.config);
  try{await app.ready();
    for(const path of MANAGER_OBSERVE_READ_PATHS_V1){const url=path.replace(':field_id','field-a').replace(':review_id','review-a');assert.equal((await app.inject({method:'GET',url})).statusCode,401,url);for(const method of ['POST','PUT','PATCH','DELETE','HEAD'] as const)assert.equal((await app.inject({method,url,headers:bearer})).statusCode,404,method+' '+url);}
@@ -112,4 +112,34 @@ test('geometry and soil inventory reuse native readers, exact scoped read-only t
   f.revokeLand();for(const path of [geometry,soil])assert.equal((await app.inject({method:'GET',url:path,headers:bearer})).statusCode,403);
   assert.equal(queries.length,n);
  }finally{await app.close();}
+});
+
+test('context source absent or foreign scope fails closed without SQL',async()=>{
+ const f=fixture();let reads=0;
+ const app=createManagerObserveReadOnlyAppV1(f.pool,f.config);
+ try{for(const [path,reason] of [['weather-context','WEATHER_SOURCE_NOT_BOUND'],['current-condition','MCFT_CURRENT_DISPLAY_SOURCE_NOT_BOUND']]){
+  const u=root+'/field-a/'+path,res=await app.inject({method:'GET',url:u,headers:bearer});assert.equal(res.statusCode,200,res.body);assert.equal(res.json().reason_code,reason);assert.equal(res.json().action_authority,false);
+  assert.equal((await app.inject({method:'GET',url:u+'?tenant_id=other',headers:bearer})).statusCode,400);
+  assert.equal((await app.inject({method:'GET',url:root+'/other/'+path,headers:bearer})).statusCode,403);
+ }}finally{await app.close();}
+ f.config.fieldContext={resolveCurrentConditionDisplay:async()=>({scope:{tenant_id:'other',project_id:'project-a',group_id:'group-a',field_id:'field-a',season_id:'s',zone_id:'z'},source_fact_ref:'fact',object_ref:'object',object_hash:'sha256:'+'a'.repeat(64),approval_ref:'approval',valid_until:new Date(Date.now()+10000).toISOString()}),stateReader:{async buildFieldSummaryV1(){reads++;throw Error('MUST_NOT_READ');}}};
+ const next=createManagerObserveReadOnlyAppV1(f.pool,f.config);try{const res=await next.inject({method:'GET',url:root+'/field-a/current-condition',headers:bearer});assert.equal(res.statusCode,200);assert.equal(res.json().reason_code,'MCFT_CURRENT_DISPLAY_NOT_ESTABLISHED');assert.equal(reads,0);assert.equal(f.counts().connections,0);assert.equal(f.counts().queries,0);}finally{await next.close();}
+});
+test('weather reads only exact authorized stored geometry; denied field never reaches provider',async()=>{
+ const f=fixture();let calls=0;
+ const t=Math.floor(Date.now()/3600000)*3600000,points=(start:number)=>Array.from({length:24},(_,i)=>({time_utc:new Date(start+i*3600000).toISOString(),temperature_c:10,precipitation_mm:0,et0_mm:null}));
+ const shape={type:'Polygon',coordinates:[[[1,1],[2,1],[2,2],[1,2],[1,1]]]};
+ const c={async query(sql:string,args?:unknown[]){if(sql.startsWith('SELECT')){assert.deepEqual(args,['tenant-a','project-a','group-a','field-a']);return {rows:[{polygon_geojson_json:shape}]};}assert.ok(/^(BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY|SET LOCAL|COMMIT|ROLLBACK)/.test(sql));return {rows:[]};},release(){}};
+ f.config.fieldContext={weatherGrid:async location=>{calls++;assert.deepEqual(location,{latitude:1.4,longitude:1.4});return {source:'OPEN_METEO_FORECAST_GRID',semantics:'MODEL_GRID_ESTIMATES_NOT_FIELD_OBSERVATIONS',location,retrieved_at:new Date().toISOString(),provider_issue_time:null,past:points(t-23*3600000),future:points(t+2*3600000)};}};
+ const app=createManagerObserveReadOnlyAppV1({...f.pool,connect:async()=>c} as unknown as Pool,f.config);
+ try{const u=root+'/field-a/weather-context';assert.equal((await app.inject({method:'GET',url:root+'/other/weather-context',headers:bearer})).statusCode,403);assert.equal(calls,0);const ok=await app.inject({method:'GET',url:u,headers:bearer});assert.equal(ok.statusCode,200,ok.body);assert.equal(ok.json().weather.semantics,'MODEL_GRID_ESTIMATES_NOT_FIELD_OBSERVATIONS');assert.equal(calls,1);f.revokeLand();assert.equal((await app.inject({method:'GET',url:u,headers:bearer})).statusCode,403);assert.equal(calls,1);}finally{await app.close();}
+});
+test('strict grid source validates exact UTC windows and never treats missing rain as zero',async()=>{
+ const {readExactFieldWeatherGridV1}=await import('../../services/weather_provider_v1.js');
+ const now=Date.parse('2026-11-28T12:20:00Z'),h=3600000,start=Date.parse('2026-11-27T00:00:00Z'),time=Array.from({length:72},(_,i)=>new Date(start+i*h).toISOString().slice(0,16));
+ const data={utc_offset_seconds:0,hourly_units:{temperature_2m:'°C',precipitation:'mm',et0_fao_evapotranspiration:'mm'},hourly:{time,temperature_2m:time.map(()=>10),precipitation:time.map(()=>0) as (number|null)[],et0_fao_evapotranspiration:time.map(()=>null)}};
+ const location={latitude:1.4,longitude:2.4};let calls=0;
+ const fetcher:typeof fetch=async(input)=>{calls++;const u=new URL(String(input));assert.equal(u.hostname,'customer-api.open-meteo.com');assert.equal(u.searchParams.get('apikey'),'fixture-key');assert.equal(u.searchParams.get('latitude'),'1.4');assert.equal(u.searchParams.get('longitude'),'2.4');assert.equal(u.searchParams.get('timezone'),'UTC');return new Response(JSON.stringify(data));};
+ const w=await readExactFieldWeatherGridV1(location,'fixture-key',fetcher,()=>now);assert.equal(w.past.length,24);assert.equal(w.future.length,24);assert.equal(w.past[0].time_utc,'2026-11-27T13:00:00.000Z');assert.equal(w.future[0].time_utc,'2026-11-28T14:00:00.000Z');assert.equal(w.future[23].time_utc,'2026-11-29T13:00:00.000Z');assert.equal(w.provider_issue_time,null);assert.equal(w.past[0].precipitation_mm,0);assert.equal(w.past[0].et0_mm,null);
+ data.hourly.precipitation[13]=null;await assert.rejects(()=>readExactFieldWeatherGridV1(location,'fixture-key',fetcher,()=>now),/WINDOW_INCOMPLETE/);await assert.rejects(()=>readExactFieldWeatherGridV1({latitude:NaN,longitude:2.4},'fixture-key',fetcher,()=>now),/LOCATION_REQUIRED/);await assert.rejects(()=>readExactFieldWeatherGridV1(location,'',fetcher,()=>now),/LICENSED_API_KEY_REQUIRED/);assert.equal(calls,2);
 });

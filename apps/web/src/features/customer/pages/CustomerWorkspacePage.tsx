@@ -26,6 +26,7 @@ import AdrEvidencePanelV1 from "../../manager/AdrEvidencePanelV1";
 import ScientificResultPanelV1 from "../../manager/ScientificResultPanelV1";
 import type { AdrEvidence } from "../../../api/managerWorkspaceV1";
 import ManagedFieldLandReadPanelV1 from "./ManagedFieldLandReadPanelV1";
+import ManagedFieldObserveContextPanelV1 from "./ManagedFieldObserveContextPanelV1";
 import { readManagerObserveFields, readManagerObservationHistory, readManagerHistoricalForecast, readManagerReviewInventory, readManagerScientificResult, readManagerKnowledgeEvidence, type ManagerReviewInventory, type ManagerScientificView, type ManagerHistoricalForecastView, type ManagerObserveField, type ManagerObserveTransport } from "../../../api/observationHistoryContract";
 
 const COPY = {
@@ -144,7 +145,7 @@ function ManagerObserveWorkspace({ transport }: { transport: ManagerObserveTrans
   }
   const selected = fields?.find(f => f.field_id === field);
   return <ProductPageShell surface="customer" width="wide" ariaLabel={t("田块观察", "Field Observe")} className="customerWorkspacePage"
-    top={<ProductPageHeader title={t("田块观察", "Field Observe")} lead={t("正式经理授权范围内的历史观测。", "Historical observations in the formal manager's authorized scope.")} />}>
+    top={<ProductPageHeader title={t("田块观察", "Field Observe")} lead={t("查看自己管理的田块、状态、气象及已有科学证据。", "Observe your managed field, state, weather and recorded scientific evidence.")} />}>
     <ProductBoundaryBanner tone="readOnly" title={t("只读观察", "Read-only Observe")}
       description={t("田块访问与来源展示许可独立。历史观测不是当前根区状态。", "Land access and source display grants are independent. Historical observations are not current root-zone state.")} />
     <ProductSectionCard title={t("我的田块", "My fields")}>
@@ -159,13 +160,16 @@ function ManagerObserveWorkspace({ transport }: { transport: ManagerObserveTrans
     </ProductSectionCard>
     {selected && <React.Fragment key={selected.field_id}>
       <ManagedFieldLandReadPanelV1 field={selected} transport={transport} />
+      <ManagedFieldObserveContextPanelV1 fieldRef={selected.field_id} transport={transport} />
       <CustomerObservationHistory fieldRef={selected.field_id} readPage={readPage} />
       <ManagerHistoricalForecast fieldRef={selected.field_id} transport={transport} />
       <ManagerRecordedReviews fieldRef={selected.field_id} transport={transport} />
+      <ProductSectionCard title={t("作物、设备与历史作业","Crop, devices and recorded operations")}>
+        <p>{t("实际种植季与生育阶段：当前未接入经核验的本田块来源。历史农业问题不代表实际种植。","Actual season and growth stage: no verified field-specific source connected. Historical questions do not prove planting.")}</p>
+        <p>{t("设备状态及农业异常：本田块设备绑定及经理读取权限未建立。不可用不代表无设备或异常。","Devices and exceptions: field binding and manager read access not established. Unavailable does not mean no devices or exceptions.")}</p>
+        <p>{t("历史执行证据：尚未接入独立授权的 Case / Outbox / Dispatch / Receipt 来源。缺少回执不代表未执行。","Execution evidence: independent authorized Case / Outbox / Dispatch / Receipt source not connected. Missing receipt does not mean not executed.")}</p>
+      </ProductSectionCard>
     </React.Fragment>}
-    <ProductSectionCard title={t("当前根区水分状态", "Current root-zone water status")}>
-      <ProductStateBlock surface="customer" kind="unavailable" title={t("当前状态未接线", "Current state not connected")} description={t("历史点位观测不替代当前根区状态。", "Historical point observations do not substitute for current root-zone state.")} />
-    </ProductSectionCard>
   </ProductPageShell>;
 }
 
