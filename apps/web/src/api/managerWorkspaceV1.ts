@@ -26,7 +26,7 @@ export type Followup={followup_id:string;result:{baseline_review_id:string;succe
 const ident=(x:string)=>{if(!/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(x))throw new Error('INVALID_IDENTIFIER');return encodeURIComponent(x);};
 export class ManagerApiError extends Error{constructor(readonly code:string,readonly status:number,readonly unknownWrite:boolean){super(code);}}
 export function managerApi(transport:ManagerTransport){
- const call=async<T>(method:string,path:string,body?:unknown,readOnlyCalculation=false):Promise<T>=>{
+ async function call<T>(method:string,path:string,body?:unknown,readOnlyCalculation=false):Promise<T>{
   const write=method!=='GET'&&!readOnlyCalculation;let response:Response;
   try{response=await transport(path,{method,cache:'no-store',redirect:'error',headers:{accept:'application/json',...(body!==undefined?{'content-type':'application/json'}:{})},...(body!==undefined?{body:JSON.stringify(body)}:{})});}catch{throw new ManagerApiError('TRANSPORT_UNAVAILABLE',0,write);}
   let x:any;try{x=await response.json();}catch{throw new ManagerApiError('RESPONSE_INVALID',response.status,write);}
@@ -42,7 +42,7 @@ export function managerApi(transport:ManagerTransport){
   create:(body:{field_id:string;name:string;area_ha?:number})=>call<{field_id:string;field_access_grant_issued:false}>('POST','/api/v1/manager/fields',body),
   boundary:(id:string)=>call<Boundary>('GET',field(id)+'/geometry'),
   updateBoundary:(id:string,geometry:Geometry,expected_updated_ts_ms:number)=>call<{updated_ts_ms:number}>('PUT',field(id),{polygon_geojson:geometry,expected_updated_ts_ms}),
-  documents:(id:string)=>call<{documents:SoilDoc[]}>('GET',soil(id)),
+  documents:(id:string)=>call<{field_id:string;authority_ceiling:string;scientific_qualification:string;documents:SoilDoc[]}>('GET',soil(id)),
   upload:(id:string,body:{document_id:string;original_name:string;source_label:string;original_base64:string;previous_revision:number;previous_original_sha256:string|null})=>call<unknown>('POST',soil(id),body),
   confirm:(id:string,d:DocumentRef)=>call<unknown>('POST',soil(id)+'/'+ident(d.document_id)+'/confirm',{revision:d.revision,candidate_sha256:d.candidate_sha256,confirm:true}),
   reviews:(id:string)=>call<{reviews:Review[];more_history_available:boolean}>('GET',reviews(id)),

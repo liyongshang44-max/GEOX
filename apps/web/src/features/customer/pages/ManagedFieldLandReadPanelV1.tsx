@@ -5,7 +5,7 @@ import {ProductSectionCard} from "../../../design-system/product";
 import {useLocale} from "../../../lib/locale";
 
 type Read<T>={status:"loading"|"unavailable"}|{status:"ready";value:T};
-const ts=(value:number|null)=>value===null?"—":new Date(value).toISOString();
+const ts=(value:number|null)=>value===null||!validTs(value)?"—":new Date(value).toISOString();
 const validTs=(v:unknown)=>typeof v==="number"&&Number.isSafeInteger(v)&&v>=0&&v<=8640000000000000;
 const validText=(v:unknown)=>typeof v==="string"&&v.length>0;
 const validDoc=(d:SoilDoc)=>!!d&&validText(d.document_id)&&Number.isSafeInteger(d.revision)&&d.revision>=1&&validText(d.original_name)&&validText(d.source_label)&&/^[a-f0-9]{64}$/.test(d.original_sha256)&&/^[a-f0-9]{64}$/.test(d.candidate_sha256)&&typeof d.latest_revision==="boolean"&&typeof d.current_context_eligible==="boolean"&&["HISTORICAL","BOUNDARY_CHANGED_REVIEW_REQUIRED","MANAGER_CONFIRMED_ASSERTION","PENDING_CONFIRMATION"].includes(d.status)&&Array.isArray(d.candidates)&&d.candidates.length<=100&&d.candidates.every(p=>p&&validText(p.sample_id)&&validText(p.sampled_on)&&Number.isFinite(p.depth_top_cm)&&Number.isFinite(p.depth_bottom_cm)&&p.depth_top_cm>=0&&p.depth_bottom_cm>p.depth_top_cm&&Number.isFinite(p.value)&&validText(p.analyte)&&validText(p.unit)&&validText(p.method));
@@ -31,7 +31,7 @@ export default function ManagedFieldLandReadPanelV1({field,transport}:{field:Man
    if(active)setGeometry({status:"ready",value});
   }).catch(()=>{if(active)setGeometry({status:"unavailable"});});
   void api.documents(field.field_id).then(d=>{
-   if(!d||!Array.isArray(d.documents)||d.documents.length>1000||!d.documents.every(validDoc))throw Error("SOIL_DOCUMENT_INVALID");
+   if(!d||d.field_id!==field.field_id||d.authority_ceiling!=="MANAGER_CONFIRMED_REPORT_ASSERTION_ONLY"||d.scientific_qualification!=="NOT_ESTABLISHED"||!Array.isArray(d.documents)||d.documents.length>1000||!d.documents.every(validDoc))throw Error("SOIL_DOCUMENT_INVALID");
    if(active)setSoil({status:"ready",value:d.documents});
   }).catch(()=>{if(active)setSoil({status:"unavailable"});});
   return()=>{active=false;};
