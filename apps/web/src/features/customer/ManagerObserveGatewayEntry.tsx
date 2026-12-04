@@ -34,7 +34,7 @@ function GatewayWorkspace(){
   const n=epoch.current;
   const matches=async()=>{const current=await readSession();return Boolean(session&&current?.csrf===session.csrf&&current.expiresAt===session.expiresAt&&n===epoch.current);};
   const deny=()=>{if(n===epoch.current){++epoch.current;setSession(null);setError(true);setPending(false);}throw Error("MANAGER_SESSION_OR_SCOPE_DENIED");};
-  const landRead=/^\/api\/v1\/manager\/fields\/[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\/geometry$/.test(path)||/^\/api\/v1\/fields\/[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\/soil-documents$/.test(path);
+  const landRead=/^\/api\/v1\/manager\/fields\/[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\/(?:geometry|weather-context|current-condition)$/.test(path)||/^\/api\/v1\/fields\/[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\/soil-documents$/.test(path);
   if(init.method!=="GET"||(!landRead&&!/^\/api\/v1\/manager\/fields(?:\/[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\/(?:observations\?.+|historical-forecast|crop-reviews(?:\/[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\/(?:scientific-result|knowledge-evidence))?))?$/.test(path)))return deny();
   try{
    if(!await matches())return deny();

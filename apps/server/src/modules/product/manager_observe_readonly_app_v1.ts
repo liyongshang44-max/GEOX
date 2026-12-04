@@ -4,6 +4,7 @@
 import Fastify, { type FastifyInstance } from 'fastify';
 import type { Pool } from 'pg';
 import { createManagerAuthorizerV1 } from '../../auth/manager_authority_v1.js';
+import {registerManagerFieldObserveContextV1,type ManagerFieldObserveContextConfigV1} from '../../routes/manager_field_observe_context_v1.js';
 import { registerManagerFieldGeometryReadV1 } from '../../routes/manager_field_commands_v1.js';
 import { registerManagerSoilDocumentInventoryV1 } from '../../routes/manager_soil_documents_v1.js';
 import { registerManagerLandInventoryV1 } from '../../routes/manager_land_inventory_v1.js';
@@ -17,6 +18,7 @@ import type { ScientificResultDisplayResolverV1 } from '../../product_projection
 import type { CustomerEvidenceResolverV1 } from '../../product_projection/customer/manager_adr_evidence_v1.js';
 
 export type ManagerObserveReadOnlyCompositionV1 = Parameters<typeof createManagerAuthorizerV1>[0] & {
+  fieldContext?: ManagerFieldObserveContextConfigV1;
   observationHistory?: ManagerObservationHistoryConfigV1;
   historicalForecast?: HistoricalForecastConfigV1;
   resolveScientificResultDisplay?: ScientificResultDisplayResolverV1;
@@ -26,6 +28,8 @@ export type ManagerObserveReadOnlyCompositionV1 = Parameters<typeof createManage
 export const MANAGER_OBSERVE_READ_PATHS_V1 = Object.freeze([
   '/api/v1/manager/fields',
   '/api/v1/manager/fields/:field_id/geometry',
+  '/api/v1/manager/fields/:field_id/weather-context',
+  '/api/v1/manager/fields/:field_id/current-condition',
   '/api/v1/fields/:field_id/soil-documents',
   '/api/v1/manager/fields/:field_id/observations',
   '/api/v1/manager/fields/:field_id/historical-forecast',
@@ -57,6 +61,7 @@ export function createManagerObserveReadOnlyAppV1(pool: Pool, config: ManagerObs
   // display resolvers stay independent; absent resolver must not expose content.
   registerManagerLandInventoryV1(app, pool, authority);
   registerManagerFieldGeometryReadV1(app, pool, authority);
+  registerManagerFieldObserveContextV1(app,pool,authority,config.fieldContext);
   registerManagerSoilDocumentInventoryV1(app, pool, authority);
   registerManagerObservationHistoryV1(app, pool, authority, config.observationHistory);
   registerManagerHistoricalForecastV1(app, authority, config.historicalForecast);

@@ -42,3 +42,12 @@ test('managed field geometry and soil inventory are exact GETs, not mixed comman
  for(const method of ['POST','PUT','PATCH','DELETE','HEAD','OPTIONS'])assert.equal(isManagerObserveRead(method,path),false);
  for(const suffix of ['?tenant_id=other','?','/','/doc-a/1/original','/doc-a/confirm'])assert.equal(isManagerObserveRead('GET',path+suffix),false);}
 });
+
+test('weather and current condition are exact GETs; no caller-controlled coordinates or source',()=>{
+ for(const kind of ['weather-context','current-condition']){
+ const path='/api/v1/manager/fields/field-a/'+kind;
+ assert.equal(isManagerObserveRead('GET',path),true);
+ for(const method of ['POST','PUT','PATCH','DELETE','HEAD','OPTIONS'])assert.equal(isManagerObserveRead(method,path),false);
+ for(const suffix of ['?latitude=0','?source=test','?tenant_id=other','?','/'])assert.equal(isManagerObserveRead('GET',path+suffix),false);
+ }
+});

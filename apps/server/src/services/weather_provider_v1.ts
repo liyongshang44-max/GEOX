@@ -210,3 +210,35 @@ export function buildUnavailableWeatherV1(input: { field_id: string; from: strin
     events: [],
   };
 }
+
+// Exact field weather display, not a station observation or MCFT input.
+// No default location, cache reuse, missing-as-zero or invented forecast issue time.
+export type FieldWeatherGridPointV1={time_utc:string;temperature_c:number;precipitation_mm:number;et0_mm:number|null};
+export type FieldWeatherGridV1={source:'OPEN_METEO_FORECAST_GRID';semantics:'MODEL_GRID_ESTIMATES_NOT_FIELD_OBSERVATIONS';location:WeatherLocationV1;retrieved_at:string;provider_issue_time:null;past:FieldWeatherGridPointV1[];future:FieldWeatherGridPointV1[]};
+export async function readExactFieldWeatherGridV1(location:WeatherLocationV1,fetcher:typeof fetch=fetch,clock:()=>number=Date.now):Promise<FieldWeatherGridV1>{
+ const {latitude,longitude}=location;
+ if(!Number.isFinite(latitude)||!Number.isFinite(longitude)||Math.abs(latitude)>90||Math.abs(longitude)>180)throw Error('FIELD_WEATHER_EXACT_LOCATION_REQUIRED');
+ const h=3600000,t=Math.floor(clock()/h)*h,iso=(ms:number)=>new Date(ms).toISOString();
+ if(!Number.isFinite(t))throw Error('FIELD_WEATHER_CLOCK_INVALID');
+ const url=new URL('https://api.open-meteo.com/v1/forecast');
+ for(const [k,v] of Object.entries({latitude:String(latitude),longitude:String(longitude),hourly:'temperature_2m,precipitation,et0_fao_evapotranspiration',temperature_unit:'celsius',precipitation_unit:'mm',timezone:'UTC',start_date:iso(t-24*h).slice(0,10),end_date:iso(t+24*h).slice(0,10)}))url.searchParams.set(k,v);
+ const response=await fetcher(url,{signal:AbortSignal.timeout(8000),redirect:'error',headers:{accept:'application/json'}});
+ if(!response.ok)throw Error('FIELD_WEATHER_PROVIDER_UNAVAILABLE');
+ const d=await response.json() as {utc_offset_seconds?:unknown;hourly_units?:Record<string,unknown>;hourly?:Record<string,unknown>};
+ const units=d.hourly_units,x=d.hourly;
+ if(d.utc_offset_seconds!==0||!units||units.temperature_2m!=='°C'||units.precipitation!=='mm'||units.et0_fao_evapotranspiration!=='mm'||!x)throw Error('FIELD_WEATHER_PROVIDER_CONTRACT');
+ const times=x.time,temps=x.temperature_2m,rains=x.precipitation,ets=x.et0_fao_evapotranspiration;
+ if(!Array.isArray(times)||!Array.isArray(temps)||!Array.isArray(rains)||!Array.isArray(ets)||times.length>96||temps.length!==times.length||rains.length!==times.length||ets.length!==times.length)throw Error('FIELD_WEATHER_PROVIDER_CONTRACT');
+ const byTime=new Map<number,number>();
+ for(let i=0;i<times.length;i++){
+  const v=times[i];if(typeof v!=='string'||!/^\d{4}-\d{2}-\d{2}T\d{2}:00$/.test(v))throw Error('FIELD_WEATHER_TIME_INVALID');
+  const ms=Date.parse(v+'Z');if(!Number.isFinite(ms)||iso(ms).slice(0,16)!==v||byTime.has(ms))throw Error('FIELD_WEATHER_TIME_INVALID');byTime.set(ms,i);
+ }
+ const point=(ms:number):FieldWeatherGridPointV1=>{
+  const i=byTime.get(ms);if(i===undefined)throw Error('FIELD_WEATHER_WINDOW_INCOMPLETE');
+  const temp=temps[i],rain=rains[i],et=ets[i];
+  if(typeof temp!=='number'||!Number.isFinite(temp)||typeof rain!=='number'||!Number.isFinite(rain)||rain<0||!(et===null||typeof et==='number'&&Number.isFinite(et)&&et>=0))throw Error('FIELD_WEATHER_WINDOW_INCOMPLETE');
+  return {time_utc:iso(ms),temperature_c:temp,precipitation_mm:rain,et0_mm:et};
+ };
+ return {source:'OPEN_METEO_FORECAST_GRID',semantics:'MODEL_GRID_ESTIMATES_NOT_FIELD_OBSERVATIONS',location:{latitude,longitude},retrieved_at:iso(clock()),provider_issue_time:null,past:Array.from({length:24},(_,i)=>point(t+(i-24)*h)),future:Array.from({length:24},(_,i)=>point(t+(i+1)*h))};
+}
