@@ -10,6 +10,7 @@ on:
       - 'apps/web/src/features/customer/pages/ManagedFieldHourlyWeatherV1.tsx'
       - 'apps/web/src/features/customer/pages/ManagedFieldObserveContextPanelV1.tsx'
       - 'scripts/product/e2e01/knmi-historical-file-readback.mjs'
+      - 'scripts/product/e2e01/prepare-public-soil-reference.py'
       - 'apps/server/src/routes/manager_crop_reviews_v1.ts'
       - 'apps/server/src/routes/manager_recorded_field_context_v1.ts'
       - 'apps/server/src/services/pdok_historical_crop_reference_v1.ts'
@@ -55,6 +56,18 @@ jobs:
       - id: browser_install
         run: pnpm exec playwright install --with-deps chromium
       - run: node --import tsx scripts/product/e2e01/manager-observe-basemap-browser.test.mjs
+      - name: BRO official public soil point acquisition (source material only)
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: python scripts/product/e2e01/prepare-public-soil-reference.py "${RUNNER_TEMP}/bro-public-soil-reference"
+      - name: Retain BRO original public response
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: bro-public-soil-reference
+          path: ${{ runner.temp }}/bro-public-soil-reference/
+          if-no-files-found: ignore
+          retention-days: 30
       - name: PDOK live public-reference capability and tile probe (external availability)
         if: ${{ !cancelled() && steps.browser_install.outcome == 'success' }}
         continue-on-error: true
