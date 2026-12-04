@@ -1,6 +1,6 @@
 import React from "react";
 import ManagedFieldBasemapV1 from "./ManagedFieldBasemapV1";
-import {managerApi,parsePolygon,type Boundary,type SoilDoc} from "../../../api/managerWorkspaceV1";
+import {managerApi,parsePolygon,type Boundary,type SoilDoc,type PublicSoilMap} from "../../../api/managerWorkspaceV1";
 import type {ManagerObserveField,ManagerObserveTransport} from "../../../api/observationHistoryContract";
 import {ProductSectionCard} from "../../../design-system/product";
 import {useLocale} from "../../../lib/locale";
@@ -22,7 +22,7 @@ function BoundaryOutline({boundary}:{boundary:Boundary}){
 }
 export default function ManagedFieldLandReadPanelV1({field,transport}:{field:ManagerObserveField;transport:ManagerObserveTransport}){
  const {text:t}=useLocale(),api=React.useMemo(()=>managerApi(transport),[transport]);
- const [geometry,setGeometry]=React.useState<Read<Boundary>>({status:"loading"}),[soil,setSoil]=React.useState<Read<SoilDoc[]>>({status:"loading"}),[rev,setRev]=React.useState(0);
+ const [geometry,setGeometry]=React.useState<Read<Boundary>>({status:"loading"}),[soil,setSoil]=React.useState<Read<{documents:SoilDoc[];mapped?:PublicSoilMap|null}>>({status:"loading"}),[rev,setRev]=React.useState(0);
  React.useEffect(()=>{
   let active=true;
   setGeometry({status:"loading"});setSoil({status:"loading"});
@@ -33,7 +33,9 @@ export default function ManagedFieldLandReadPanelV1({field,transport}:{field:Man
   }).catch(()=>{if(active)setGeometry({status:"unavailable"});});
   void api.documents(field.field_id).then(d=>{
    if(!d||d.field_id!==field.field_id||d.authority_ceiling!=="MANAGER_CONFIRMED_REPORT_ASSERTION_ONLY"||d.scientific_qualification!=="NOT_ESTABLISHED"||!Array.isArray(d.documents)||d.documents.length>1000||!d.documents.every(validDoc))throw Error("SOIL_DOCUMENT_INVALID");
-   if(active)setSoil({status:"ready",value:d.documents});
+   const mapped=d.public_soil_map;
+   if(mapped && (mapped.kind!=="BRO_CENTROID_MAP_UNIT" || !validText(mapped.code) || !validText(mapped.name) || !validText(mapped.unit_id) || !/^[a-f0-9]{64}$/.test(mapped.source_sha256)))throw Error("PUBLIC_SOIL_INVALID");
+   if(active)setSoil({status:"ready",value:{documents:d.documents,mapped}});
   }).catch(()=>{if(active)setSoil({status:"unavailable"});});
   return()=>{active=false;};
  },[api,field.field_id,rev]);
@@ -47,7 +49,11 @@ export default function ManagedFieldLandReadPanelV1({field,transport}:{field:Man
  </ProductSectionCard>
  <ProductSectionCard title={t("田块土壤资料","Field soil documents")}>
  <p>{t("已确认的报告记录不等同于科学认证、模型参数或实时传感器观测。","Confirmed report assertions are not scientific qualification, model parameters or live sensor observations.")}</p>
- {soil.status==="ready"?soil.value.length===0?<p>{t("当前田块无已返回土壤资料。","No soil documents returned for this field.")}</p>:soil.value.map(d=><article key={d.document_id+":"+d.revision} style={{marginBottom:20}}>
+ {soil.status==="ready"&&soil.value.mapped&&<article><h3>{t("边界中心点的土壤图分类","Mapped soil at boundary centroid")}</h3>
+ <p>{soil.value.mapped.name} · {soil.value.mapped.code}</p>
+ <p>{t("荷兰 BRO 土壤图，比例尺 1:50,000。分类适用于查询点。","Dutch BRO soil map at 1:50,000. The class applies to the query point.")}</p>
+ <details><summary>{t("来源记录","Source record")}</summary><p>{soil.value.mapped.unit_id}</p><p style={{overflowWrap:"anywhere"}}>SHA-256 {soil.value.mapped.source_sha256}</p><a href="https://www.pdok.nl/ogc-webservices/-/article/bro-bodemkaart-sgm-" target="_blank" rel="noreferrer">PDOK · BRO Bodemkaart (CC0)</a></details></article>}
+ {soil.status==="ready"?soil.value.documents.length===0?<p>{t("当前田块尚无已返回的采样报告。","No soil documents returned for this field.")}</p>:soil.value.documents.map(d=><article key={d.document_id+":"+d.revision} style={{marginBottom:20}}>
  <h3>{d.original_name} · {t("版本","Revision")} {d.revision}</h3><p>{t("来源","Source")}: {d.source_label} · {d.status==="MANAGER_CONFIRMED_ASSERTION"?t("经理已确认报告","Manager-confirmed report"):d.status==="HISTORICAL"?t("历史版本","Historical revision"):d.status==="BOUNDARY_CHANGED_REVIEW_REQUIRED"?t("边界变更，需复核","Boundary changed; review required"):t("待确认","Pending confirmation")}</p>
  <p>{t("当前 Context 可用","Current context eligible")}: {d.current_context_eligible?t("是","Yes"):t("否","No")}</p>
  <div style={{overflowX:"auto"}}><table><thead><tr>{[t("样本","Sample"),t("采样日期","Sample date"),t("深度 cm","Depth cm"),t("测量项目","Analyte"),t("数值","Value"),t("单位","Unit"),t("方法","Method")].map(h=><th key={h}>{h}</th>)}</tr></thead><tbody>{d.candidates.map((p,i)=><tr key={i}><td>{p.sample_id}</td><td>{p.sampled_on}</td><td>{p.depth_top_cm}–{p.depth_bottom_cm}</td><td>{p.analyte}</td><td>{p.value}</td><td>{p.unit}</td><td>{p.method}</td></tr>)}</tbody></table></div>

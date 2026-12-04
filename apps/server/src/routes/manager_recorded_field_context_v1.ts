@@ -1,5 +1,6 @@
 // Read existing indexes only. Recorded assertions are not qualified current state,
 // asset enrollment, alert clearance or evidence of execution.
+import {readCaseDispatch,type ResolveCaseDispatch} from './manager_case_dispatch_read_v1.js';
 import type {FastifyInstance} from 'fastify';
 import type {Pool,PoolClient} from 'pg';
 import {ManagerAuthorityErrorV1,type ManagerAuthorityV1,type ManagerAuthorizerV1} from '../auth/manager_authority_v1.js';
@@ -10,6 +11,7 @@ type Scope=Record<typeof keys[number],string>;
 type Display={scope:Scope;actor_id:string;credential_ref:string;kind:Kind;approval_ref:string;valid_until:string};
 export type ManagerRecordedFieldContextConfigV1={
  // Reuse approved source composition; no default grant and no policy writer.
+ resolveCaseDispatch?:ResolveCaseDispatch;
  resolveDisplay:(authority:ManagerAuthorityV1,kind:Kind)=>Promise<Display|null>;
 };
 const id=(x:unknown):x is string=>typeof x==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$/.test(x);
@@ -54,8 +56,9 @@ export function registerManagerRecordedFieldContextV1(app:FastifyInstance,pool:P
     }catch(e){if(c)await c.query('ROLLBACK').catch(()=>{});if(e instanceof ManagerAuthorityErrorV1)throw e;current();return unavailable('SOURCE_READ_UNAVAILABLE');}finally{c?.release();}
    };
    const crop=await read('crop'),devices=await read('devices'),plans=await read('plans');current();
+   const case_dispatch=await readCaseDispatch(pool,a,current,config?.resolveCaseDispatch);current();
    const fresh=<T extends {valid_until:string|null}>(x:T)=>x.valid_until&&Date.parse(x.valid_until)<=Date.now()?unavailable('DISPLAY_EXPIRED'):x;
-   return reply.send({ok:true,field_id,action_authority:false,crop:fresh(crop),devices:fresh(devices),plans:fresh(plans),biological_stage_authority:'NOT_ESTABLISHED',alerts:'NOT_ESTABLISHED',execution_evidence:'NOT_ESTABLISHED'});
+   return reply.send({ok:true,field_id,action_authority:false,case_dispatch,crop:fresh(crop),devices:fresh(devices),plans:fresh(plans),biological_stage_authority:'NOT_ESTABLISHED',alerts:'NOT_ESTABLISHED',execution_evidence:'NOT_ESTABLISHED'});
   }catch(e){if(e instanceof ManagerAuthorityErrorV1)return reply.code(e.status).send({ok:false,error:e.message});return reply.code(503).send({ok:false,error:'RECORDED_CONTEXT_UNAVAILABLE'});}
  });
 }

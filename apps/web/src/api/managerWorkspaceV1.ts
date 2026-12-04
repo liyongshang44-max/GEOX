@@ -7,6 +7,7 @@ export type Boundary={field_id:string;geometry:Geometry|null;geometry_updated_ts
 export type SoilRow={row_number:number;sample_id:string;sampled_on:string;latitude_deg:number;longitude_deg:number;depth_top_cm:number;depth_bottom_cm:number;analyte:string;value:number;unit:string;method:string};
 export type SoilDoc={document_id:string;revision:number;original_name:string;source_label:string;original_sha256:string;candidate_sha256:string;candidates:SoilRow[];latest_revision:boolean;current_context_eligible:boolean;status:string};
 export type DocumentRef=Pick<SoilDoc,'document_id'|'revision'|'candidate_sha256'>;
+export type PublicSoilMap={kind:'BRO_CENTROID_MAP_UNIT';code:string;name:string;unit_id:string;source_sha256:string};
 export type ReviewIntent={review_id:string;crop_codes:string[];target_start_date:string;target_end_date:string;documents:DocumentRef[]};
 export type Review={review_id:string;created_at:string;intent:ReviewIntent;status:string;action_authority:false};
 export type NativeRef={kind:string;logical_id:string;version:string;semantic_hash:string};
@@ -42,7 +43,7 @@ export function managerApi(transport:ManagerTransport){
   create:(body:{field_id:string;name:string;area_ha?:number})=>call<{field_id:string;field_access_grant_issued:false}>('POST','/api/v1/manager/fields',body),
   boundary:(id:string)=>call<Boundary>('GET',field(id)+'/geometry'),
   updateBoundary:(id:string,geometry:Geometry,expected_updated_ts_ms:number)=>call<{updated_ts_ms:number}>('PUT',field(id),{polygon_geojson:geometry,expected_updated_ts_ms}),
-  documents:(id:string)=>call<{field_id:string;authority_ceiling:string;scientific_qualification:string;documents:SoilDoc[]}>('GET',soil(id)),
+  documents:(id:string)=>call<{field_id:string;authority_ceiling:string;scientific_qualification:string;public_soil_map?:PublicSoilMap|null;documents:SoilDoc[]}>('GET',soil(id)),
   upload:(id:string,body:{document_id:string;original_name:string;source_label:string;original_base64:string;previous_revision:number;previous_original_sha256:string|null})=>call<unknown>('POST',soil(id),body),
   confirm:(id:string,d:DocumentRef)=>call<unknown>('POST',soil(id)+'/'+ident(d.document_id)+'/confirm',{revision:d.revision,candidate_sha256:d.candidate_sha256,confirm:true}),
   reviews:(id:string)=>call<{reviews:Review[];more_history_available:boolean}>('GET',reviews(id)),
