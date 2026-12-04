@@ -3,11 +3,13 @@
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {readFile} from 'node:fs/promises';
+import {createHash} from 'node:crypto';
 import {resolve} from 'node:path';
 import {chromium} from '@playwright/test';
 const live=process.argv.includes('--live-pdok');
 if(process.argv.length!==(live?3:2))throw Error('INVALID_BASEMAP_TEST_MODE');
 const dist=resolve('apps/web/.local-manager-r1-observe/dist');
+for(const [name,hash] of [['leaflet.js','20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo='],['leaflet.css','p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=']])assert.equal(createHash('sha256').update(await readFile(resolve('apps/web/src/vendor/leaflet-1.9.4',name))).digest('base64'),hash);
 const field='basemap-fixture',ts=1760000000000,expiresAt=new Date(Date.now()+3600000).toISOString();
 const geometry={type:'Polygon',coordinates:[[[4.89,52.37],[4.891,52.37],[4.891,52.371],[4.89,52.371],[4.89,52.37]]]};
 const base='https://service.pdok.nl/hwh/luchtfotorgb/wmts/v1_0',prefix=base+'/Actueel_orthoHR/EPSG:3857/';

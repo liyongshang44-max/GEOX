@@ -175,9 +175,6 @@ importers:
       '@tanstack/react-query':
         specifier: ^5.66.8
         version: 5.96.2(react@18.3.1)
-      leaflet:
-        specifier: 1.9.4
-        version: 1.9.4
       react:
         specifier: ^18.3.1
         version: 18.3.1
@@ -197,9 +194,6 @@ importers:
       '@babel/types':
         specifier: ^7.28.5
         version: 7.29.0
-      '@types/leaflet':
-        specifier: 1.9.16
-        version: 1.9.16
       '@types/node':
         specifier: ^20.10.0
         version: 20.19.33
@@ -321,15 +315,6 @@ importers:
         version: 5.9.3
 
 packages:
-
-  '@types/geojson@7946.0.16':
-    resolution: {integrity: sha512-6C8nqWur3j98U6+lXDfTUWIfgvZU+EumvpHKcYjujKH7woYyLj2sUmff0tRhrqM7BohUw7Pz3ZB1jj2gW9Fvmg==}
-
-  '@types/leaflet@1.9.16':
-    resolution: {integrity: sha512-wzZoyySUxkgMZ0ihJ7IaUIblG8Rdc8AbbZKLneyn+QjYsj5q1QU7TEKYqwTr10BGSzY5LI7tJk9Ifo+mEjdFRw==}
-
-  leaflet@1.9.4:
-    resolution: {integrity: sha512-nxS1ynzJOmOlHp+iL3FyWqK89GtNL8U8rvlMOsQdTTssxZwCXh8N2NB3GDQOL+YR3XnWyZAxwQixURb+FA74PA==}
 
   '@aws-crypto/crc32@5.2.0':
     resolution: {integrity: sha512-nLbCWqQNgUiwwtFsen1AdzAtvuLRsQS8rYgMuxCrdKf9kOssamGLuPwyTY9wyYblNr9+1XM8v6zoDTPPSIeANg==}
@@ -2630,14 +2615,6 @@ packages:
     resolution: {integrity: sha512-gzUt/qt81nXsFGKIFcC3YnfEAx5NkunCfnDlvuBSSFS02bcXu4Lmea0AFIUwbLWxWPx3d9p8S5QoaujKcNQxcQ==}
 
 snapshots:
-
-  '@types/geojson@7946.0.16': {}
-
-  '@types/leaflet@1.9.16':
-    dependencies:
-      '@types/geojson': 7946.0.16
-
-  leaflet@1.9.4: {}
 
   '@aws-crypto/crc32@5.2.0':
     dependencies:

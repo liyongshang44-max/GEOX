@@ -10,6 +10,8 @@ on:
       - 'apps/web/src/features/customer/ManagerObserveGatewayEntry.tsx'
       - 'apps/web/src/features/customer/pages/ManagedFieldBasemapV1*'
       - 'apps/web/src/features/customer/pages/pdokBasemapContractV1.ts'
+      - 'apps/web/src/features/customer/pages/leafletRuntimeV1.ts'
+      - 'apps/web/src/vendor/leaflet-1.9.4/**'
       - 'apps/web/src/features/customer/pages/ManagedFieldLandReadPanelV1.tsx'
       - 'scripts/product/e2e01/manager-observe-basemap-browser.test.mjs'
       - 'scripts/product/e2e01/gateway-derive.mjs'

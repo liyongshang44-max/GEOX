@@ -1,6 +1,5 @@
 import React from 'react';
-import L from 'leaflet';
-import 'leaflet/dist/leaflet.css';
+import {loadLeafletV1,type LeafletMapV1,type LeafletBoundsV1,type LeafletTileLayerV1,type LeafletCoordsV1} from './leafletRuntimeV1';
 import './ManagedFieldBasemapV1.css';
 import type {Geometry} from '../../../api/managerWorkspaceV1';
 import {useLocale} from '../../../lib/locale';
@@ -9,11 +8,13 @@ type Layer='osm'|'pdok';
 type Status='loading'|'ready'|'unavailable';
 export default function ManagedFieldBasemapV1({geometry,fallback}:{geometry:Geometry;fallback:React.ReactNode}){
  const {text:t}=useLocale(),shell=React.useRef<HTMLDivElement>(null),canvas=React.useRef<HTMLDivElement>(null);
- const map=React.useRef<L.Map|null>(null),bounds=React.useRef<L.LatLngBounds|null>(null);
- const [layer,setLayer]=React.useState<Layer>('osm'),[status,setStatus]=React.useState<Status>('loading'),[retry,setRetry]=React.useState(0),[mapReady,setMapReady]=React.useState(false),[full,setFull]=React.useState(false),[fullError,setFullError]=React.useState(false);
+ const map=React.useRef<LeafletMapV1|null>(null),bounds=React.useRef<LeafletBoundsV1|null>(null),apiRef=React.useRef<Awaited<ReturnType<typeof loadLeafletV1>>|null>(null);
+ const [layer,setLayer]=React.useState<Layer>('osm'),[status,setStatus]=React.useState<Status>('loading'),[retry,setRetry]=React.useState(0),[mapReady,setMapReady]=React.useState(false),[mapAttempt,setMapAttempt]=React.useState(0),[full,setFull]=React.useState(false),[fullError,setFullError]=React.useState(false);
  React.useEffect(()=>{
-  let m:L.Map|undefined;let observer:ResizeObserver|undefined;
-  try{
+  let m:LeafletMapV1|undefined;let observer:ResizeObserver|undefined;let active=true;
+  setMapReady(false);setStatus('loading');
+  void (async()=>{try{
+   const L=await loadLeafletV1();if(!active)return;apiRef.current=L;
    if(!canvas.current||geometry.coordinates[0].some(p=>Math.abs(p[1])>85.05112878))throw Error('MAP_GEOMETRY_OUTSIDE_MERCATOR');
    m=L.map(canvas.current,{minZoom:0,maxZoom:21,worldCopyJump:false,scrollWheelZoom:true,attributionControl:true});
    // GeoJSON is already verified by the native land reader. Leaflet projects [lon,lat] itself.
@@ -22,30 +23,30 @@ export default function ManagedFieldBasemapV1({geometry,fallback}:{geometry:Geom
    const b=overlay.getBounds();if(!b.isValid())throw Error('MAP_BOUNDS_INVALID');
    bounds.current=b;map.current=m;m.fitBounds(b,{padding:[24,24],maxZoom:19,animate:false});L.control.scale({imperial:false,metric:true}).addTo(m);
    observer=new ResizeObserver(()=>m?.invalidateSize({pan:false}));observer.observe(canvas.current);setMapReady(true);
-  }catch{m?.remove();map.current=null;bounds.current=null;setMapReady(false);setStatus('unavailable');}
-  return()=>{observer?.disconnect();m?.remove();map.current=null;bounds.current=null;};
- },[geometry]);
+  }catch{m?.remove();map.current=null;bounds.current=null;apiRef.current=null;if(active){setMapReady(false);setStatus('unavailable');}}})();
+  return()=>{active=false;observer?.disconnect();m?.remove();map.current=null;bounds.current=null;apiRef.current=null;};
+ },[geometry,mapAttempt]);
  React.useEffect(()=>{
-  const m=map.current,b=bounds.current;if(!mapReady||!m||!b)return;
-  let active=true,tiles:L.TileLayer|undefined,timer:number|undefined;
+  const m=map.current,b=bounds.current,L=apiRef.current;if(!mapReady||!m||!b||!L)return;
+  let active=true,tiles:LeafletTileLayerV1|undefined,timer:number|undefined;
   const abort=new AbortController();setStatus('loading');
   const finish=(s:Status)=>{if(!active)return;setStatus(s);if(timer!==undefined){window.clearTimeout(timer);timer=undefined;}};
   // A failed/blocked service leaves the authoritative outline available; no synthetic background.
   const fail=()=>{if(!active)return;finish('unavailable');abort.abort();if(tiles&&m.hasLayer(tiles))m.removeLayer(tiles);};
-  const attach=(tile:L.TileLayer)=>{if(!active)return;tiles=tile;let loaded=0,errors=0;tile.on('loading',()=>{loaded=0;errors=0;if(timer!==undefined)window.clearTimeout(timer);timer=window.setTimeout(fail,15000);});tile.on('tileload',()=>{loaded++;});tile.on('tileerror',()=>{errors++;});tile.on('load',()=>{if(loaded>0&&errors===0)finish('ready');else fail();});tile.addTo(m);};
+  const attach=(tile:LeafletTileLayerV1)=>{if(!active)return;tiles=tile;let loaded=0,errors=0;tile.on('loading',()=>{loaded=0;errors=0;if(timer!==undefined)window.clearTimeout(timer);timer=window.setTimeout(fail,15000);});tile.on('tileload',()=>{loaded++;});tile.on('tileerror',()=>{errors++;});tile.on('load',()=>{if(loaded>0&&errors===0)finish('ready');else fail();});tile.addTo(m);};
   timer=window.setTimeout(fail,15000);
   void (async()=>{try{
    if(layer==='osm'){attach(L.tileLayer(OSM_TILES_V1,{maxNativeZoom:19,maxZoom:21,noWrap:true,keepBuffer:1,referrerPolicy:'origin',attribution:'&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'}));return;}
    const c=await loadPdokTileContractV1(abort.signal);if(!active)return;
    if(c.coverage&&(b.getWest()<c.coverage[0]||b.getSouth()<c.coverage[1]||b.getEast()>c.coverage[2]||b.getNorth()>c.coverage[3]))throw Error('PDOK_FIELD_OUTSIDE_COVERAGE');
    const tile=L.tileLayer('',{minNativeZoom:c.minZoom,maxNativeZoom:c.maxZoom,maxZoom:21,noWrap:true,keepBuffer:1,referrerPolicy:'origin',attribution:'PDOK / <a href="https://www.beeldmateriaal.nl/">Samenwerkingsverband Beeldmateriaal</a> · <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>'});
-   tile.getTileUrl=(coords:L.Coords)=>pdokTileUrlV1(c,coords.z,coords.x,coords.y);
+   tile.getTileUrl=(coords:LeafletCoordsV1)=>pdokTileUrlV1(c,coords.z,coords.x,coords.y);
    attach(tile);
   }catch{fail();}})();
   return()=>{active=false;abort.abort();if(timer!==undefined)window.clearTimeout(timer);if(tiles){tiles.off();if(m.hasLayer(tiles))m.removeLayer(tiles);}};
  },[mapReady,geometry,layer,retry]);
  React.useEffect(()=>{const change=()=>{setFull(document.fullscreenElement===shell.current);map.current?.invalidateSize({pan:false});};document.addEventListener('fullscreenchange',change);return()=>document.removeEventListener('fullscreenchange',change);},[]);
- const switchTo=(v:Layer)=>{if(!mapReady){setStatus('unavailable');return;}setStatus('loading');setLayer(v);setRetry(n=>n+1);};
+ const switchTo=(v:Layer)=>{setStatus('loading');setLayer(v);if(!mapReady)setMapAttempt(n=>n+1);else setRetry(n=>n+1);};
  const reset=()=>{if(map.current&&bounds.current)map.current.fitBounds(bounds.current,{padding:[24,24],maxZoom:layer==='pdok'?21:19,animate:false});};
  const toggleFull=async()=>{try{setFullError(false);if(document.fullscreenElement===shell.current)await document.exitFullscreen();else if(shell.current)await shell.current.requestFullscreen();}catch{setFullError(true);}};
  return <div ref={shell} className="managedFieldBasemapV1">
