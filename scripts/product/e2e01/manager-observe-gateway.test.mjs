@@ -51,3 +51,5 @@ test('weather and current condition are exact GETs; no caller-controlled coordin
  for(const suffix of ['?latitude=0','?source=test','?tenant_id=other','?','/'])assert.equal(isManagerObserveRead('GET',path+suffix),false);
  }
 });
+
+test('recorded context only exact GET',()=>{const p='/api/v1/manager/fields/field-a/recorded-context';assert.equal(isManagerObserveRead('GET',p),true);for(const m of ['POST','PUT','DELETE','HEAD'])assert.equal(isManagerObserveRead(m,p),false);for(const q of ['?','?tenant_id=x','/other'])assert.equal(isManagerObserveRead('GET',p+q),false);});

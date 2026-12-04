@@ -27,6 +27,7 @@ import ScientificResultPanelV1 from "../../manager/ScientificResultPanelV1";
 import type { AdrEvidence } from "../../../api/managerWorkspaceV1";
 import ManagedFieldLandReadPanelV1 from "./ManagedFieldLandReadPanelV1";
 import ManagedFieldObserveContextPanelV1 from "./ManagedFieldObserveContextPanelV1";
+import ManagedFieldRecordedContextPanelV1 from "./ManagedFieldRecordedContextPanelV1";
 import { readManagerObserveFields, readManagerObservationHistory, readManagerHistoricalForecast, readManagerReviewInventory, readManagerScientificResult, readManagerKnowledgeEvidence, type ManagerReviewInventory, type ManagerScientificView, type ManagerHistoricalForecastView, type ManagerObserveField, type ManagerObserveTransport } from "../../../api/observationHistoryContract";
 
 const COPY = {
@@ -164,11 +165,7 @@ function ManagerObserveWorkspace({ transport }: { transport: ManagerObserveTrans
       <CustomerObservationHistory fieldRef={selected.field_id} readPage={readPage} />
       <ManagerHistoricalForecast fieldRef={selected.field_id} transport={transport} />
       <ManagerRecordedReviews fieldRef={selected.field_id} transport={transport} />
-      <ProductSectionCard title={t("作物、设备与历史作业","Crop, devices and recorded operations")}>
-        <p>{t("实际种植季与生育阶段：当前未接入经核验的本田块来源。历史农业问题不代表实际种植。","Actual season and growth stage: no verified field-specific source connected. Historical questions do not prove planting.")}</p>
-        <p>{t("设备状态及农业异常：本田块设备绑定及经理读取权限未建立。不可用不代表无设备或异常。","Devices and exceptions: field binding and manager read access not established. Unavailable does not mean no devices or exceptions.")}</p>
-        <p>{t("历史执行证据：尚未接入独立授权的 Case / Outbox / Dispatch / Receipt 来源。缺少回执不代表未执行。","Execution evidence: independent authorized Case / Outbox / Dispatch / Receipt source not connected. Missing receipt does not mean not executed.")}</p>
-      </ProductSectionCard>
+      <ManagedFieldRecordedContextPanelV1 fieldRef={selected.field_id} transport={transport} />
     </React.Fragment>}
   </ProductPageShell>;
 }
