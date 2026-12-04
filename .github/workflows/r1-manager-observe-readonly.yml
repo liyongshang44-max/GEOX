@@ -4,11 +4,17 @@ on:
     paths:
       - 'apps/server/src/modules/product/manager_observe_readonly_app_v1*'
       - 'apps/server/src/routes/manager_observation_history_v1.ts'
+      - 'apps/server/src/routes/manager_field_observe_context_v1.ts'
+      - 'apps/server/src/services/knmi_historical_weather_display_v1*'
+      - 'apps/server/src/domain/agronomy/knmi_station_hourly_history_v1*'
+      - 'apps/web/src/features/customer/pages/ManagedFieldHourlyWeatherV1.tsx'
+      - 'apps/web/src/features/customer/pages/ManagedFieldObserveContextPanelV1.tsx'
+      - 'scripts/product/e2e01/knmi-historical-file-readback.mjs'
       - 'apps/server/src/routes/manager_crop_reviews_v1.ts'
       - 'apps/server/src/routes/manager_recorded_field_context_v1.ts'
       - 'apps/web/src/features/customer/pages/ManagedFieldRecordedContextPanelV1.tsx'
-      - 'apps/server/src/product_projection/customer/manager_scientific_result_v1.ts'
       - 'apps/server/src/product_projection/customer/fop_execution_evidence_read_v1*'
+      - 'apps/server/src/product_projection/customer/manager_scientific_result_v1.ts'
       - 'apps/web/src/features/manager/ScientificResultPanelV1.tsx'
       - 'apps/web/src/features/customer/ManagerObserveGatewayEntry.tsx'
       - 'apps/web/src/features/customer/pages/ManagedFieldBasemapV1*'
@@ -40,15 +46,15 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @geox/server typecheck
-      - run: node --import tsx --test apps/server/src/modules/product/manager_observe_readonly_app_v1.test.ts apps/server/src/product_projection/customer/field_observation_history_v1.test.ts apps/server/test/manager_historical_forecast_v1.test.ts apps/server/src/product_projection/customer/fop_execution_evidence_read_v1.test.ts
+      - run: node --import tsx --test apps/server/src/modules/product/manager_observe_readonly_app_v1.test.ts apps/server/src/product_projection/customer/field_observation_history_v1.test.ts apps/server/test/manager_historical_forecast_v1.test.ts apps/server/src/services/knmi_historical_weather_display_v1.test.ts apps/server/src/domain/agronomy/knmi_station_hourly_history_v1.test.ts apps/server/src/product_projection/customer/fop_execution_evidence_read_v1.test.ts
       - run: pnpm --filter @geox/web typecheck
       - run: node --test scripts/product/e2e01/contract.test.mjs scripts/product/e2e01/manager-observe-gateway.test.mjs
       - run: node --check scripts/product/e2e01/manager-observe-local.mjs
       - run: node scripts/product/e2e01/build-web.mjs --r1-observe
       - id: browser_install
         run: pnpm exec playwright install --with-deps chromium
-      - run: node scripts/product/e2e01/manager-observe-basemap-browser.test.mjs
+      - run: node --import tsx scripts/product/e2e01/manager-observe-basemap-browser.test.mjs
       - name: PDOK live public-reference capability and tile probe (external availability)
         if: ${{ !cancelled() && steps.browser_install.outcome == 'success' }}
         continue-on-error: true
-        run: node scripts/product/e2e01/manager-observe-basemap-browser.test.mjs --live-pdok
+        run: node --import tsx scripts/product/e2e01/manager-observe-basemap-browser.test.mjs --live-pdok

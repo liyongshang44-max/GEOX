@@ -1,0 +1,8 @@
+import test from 'node:test';import assert from 'node:assert/strict';import {createHash} from 'node:crypto';
+import {parseKnmiDailyArchiveDisplayV1,bindKnmiDailyArchiveToFieldV1} from './knmi_historical_weather_display_v1.js';
+const now=Date.parse('2026-12-04T16:00:00Z'),at=new Date(now).toISOString();
+const raw='# 340: 4.342 51.449 19.20 WOENSDRECHT\n# STN,YYYYMMDD,FG,TG,TN,TX,RH\n340,20261201,50,40,-10,100,-1\n340,20261203,40,50,0,110,12\n';
+const parse=(s=raw)=>{const b=Buffer.from(s);return parseKnmiDailyArchiveDisplayV1(b,'sha256:'+createHash('sha256').update(b).digest('hex'),at,now);};
+test('preserve trace, missing days, latest daily date, and both digests',()=>{const h=parse();assert.equal(h.days.length,30);assert.equal(h.period.end,'2026-12-03');assert.equal(h.days[27].precipitation_trace,true);assert.equal(h.days[27].precipitation_mm,null);assert.equal(h.days[28].mean_c,null);assert.equal(h.days[29].precipitation_mm,1.2);assert.notEqual(h.source_sha256,h.selected_sha256);assert.equal(h.forecast_status,'UNAVAILABLE');assert.equal(h.latest_live_observation_status,'UNAVAILABLE');});
+test('reject duplicate dates, wrong station and future day',()=>{for(const s of [raw+raw.split('\n')[2]+'\n',raw.replace('340,20261203','350,20261203'),raw.replace('20261203','20261204')])assert.throws(()=>parse(s));assert.throws(()=>parseKnmiDailyArchiveDisplayV1(Buffer.from(raw),'sha256:'+'0'.repeat(64),at,now));});
+test('explicit station distance without promotion to field measurement',()=>{const h=parse();assert.equal(bindKnmiDailyArchiveToFieldV1(h,{latitude:51.449,longitude:4.342}).distance_km,0);assert.throws(()=>bindKnmiDailyArchiveToFieldV1(h,{latitude:40,longitude:4}));assert.equal(h.representativeness,'STATION_TO_FIELD_TRANSFER_NOT_ESTABLISHED');});

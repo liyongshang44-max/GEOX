@@ -1,6 +1,8 @@
 // Isolated composition only: existing FDW identity, existing owner land policy,
 // native R1 read app. Never provisions a role, grants data rights or starts a writer.
-import {readFileSync} from 'node:fs';
+import {readFileSync,statSync} from 'node:fs';
+import {parseKnmiStationHourlyHistoryV1} from '../../../apps/server/src/domain/agronomy/knmi_station_hourly_history_v1.ts';
+import {parseKnmiDailyArchiveDisplayV1} from '../../../apps/server/src/services/knmi_historical_weather_display_v1.ts';
 import {resolve,join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {execFileSync} from 'node:child_process';
@@ -46,10 +48,22 @@ async function run(){
   const exists=async()=>{const r=await pool.query('SELECT field_id FROM public.field_index_v1 WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id=$4',[scope.tenant_id,scope.project_id,scope.group_id,field]);return r.rowCount===1;};
   const grants=directory(readPolicy,cfg.subject,exists);
   const weatherSource=process.env.GEOX_R1_OBSERVE_WEATHER_SOURCE;
-  must(!weatherSource||weatherSource==='OPEN_METEO_CUSTOMER_GRID','R1_WEATHER_SOURCE_INVALID');
+  must(!weatherSource||['OPEN_METEO_CUSTOMER_GRID','KNMI_DAILY_STATION_ARCHIVE','KNMI_HOURLY_STATION_ARCHIVE'].includes(weatherSource),'R1_WEATHER_SOURCE_INVALID');
   const weatherKey=process.env.WEATHER_API_KEY;
-  must(!weatherSource||typeof weatherKey==='string'&&weatherKey.length>0&&weatherKey.length<=512&&!/\s/.test(weatherKey),'R1_WEATHER_LICENSED_API_KEY_REQUIRED');
-  app=createManagerObserveReadOnlyAppV1(pool,{fieldContext:weatherSource==='OPEN_METEO_CUSTOMER_GRID'?{weatherGrid:location=>readExactFieldWeatherGridV1(location,weatherKey)}:undefined,identity,issuer,canonicalTenantRef:tenant,resolveLandInventory:grants.resolveLandInventory,resolveLandGrant:async x=>['READ_FIELD_GEOMETRY','READ_SOIL_DOCUMENT','READ_CROP_REVIEW'].includes(x.action)?grants.resolveLandGrant(x):null});
+  must(weatherSource!=='OPEN_METEO_CUSTOMER_GRID'||typeof weatherKey==='string'&&weatherKey.length>0&&weatherKey.length<=512&&!/\s/.test(weatherKey),'R1_WEATHER_LICENSED_API_KEY_REQUIRED');
+  let knmiDailyArchive;
+  if(weatherSource==='KNMI_DAILY_STATION_ARCHIVE'){
+   const file=process.env.GEOX_R1_KNMI_DAILY_FILE,sha=process.env.GEOX_R1_KNMI_DAILY_SHA256,at=process.env.GEOX_R1_KNMI_DAILY_IMPORTED_AT;
+   must(file&&sha&&at&&statSync(file).isFile()&&statSync(file).size<=8*1024*1024,'R1_KNMI_ARCHIVE_INPUT');
+   knmiDailyArchive=parseKnmiDailyArchiveDisplayV1(readFileSync(file),sha,at);
+  }
+  let knmiHourlyArchive;
+  if(weatherSource==='KNMI_HOURLY_STATION_ARCHIVE'){
+   const file=process.env.GEOX_R1_KNMI_HOURLY_FILE,sha=process.env.GEOX_R1_KNMI_HOURLY_SHA256,at=process.env.GEOX_R1_KNMI_HOURLY_IMPORTED_AT;
+   must(file&&sha&&at&&statSync(file).isFile()&&statSync(file).size<=2*1024*1024,'R1_KNMI_HOURLY_INPUT');
+   knmiHourlyArchive=parseKnmiStationHourlyHistoryV1(readFileSync(file),sha,at);
+  }
+  app=createManagerObserveReadOnlyAppV1(pool,{fieldContext:weatherSource==='OPEN_METEO_CUSTOMER_GRID'?{weatherGrid:location=>readExactFieldWeatherGridV1(location,weatherKey)}:knmiHourlyArchive?{knmiHourlyArchive}:knmiDailyArchive?{knmiDailyArchive}:undefined,identity,issuer,canonicalTenantRef:tenant,resolveLandInventory:grants.resolveLandInventory,resolveLandGrant:async x=>['READ_FIELD_GEOMETRY','READ_SOIL_DOCUMENT','READ_CROP_REVIEW'].includes(x.action)?grants.resolveLandGrant(x):null});
   // Reuse existing READ_CROP_REVIEW grant. A07/A08 still require the original
   // independent display resolver ports; absent live approval, content is unavailable.
   app.addHook('onRequest',async(req,reply)=>{
