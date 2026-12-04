@@ -6,6 +6,7 @@ import {readFile} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import {resolve} from 'node:path';
 import {chromium} from '@playwright/test';
+import {parseKnmiStationHourlyHistoryV1} from '../../../apps/server/src/domain/agronomy/knmi_station_hourly_history_v1.ts';
 const live=process.argv.includes('--live-pdok');
 if(process.argv.length!==(live?3:2))throw Error('INVALID_BASEMAP_TEST_MODE');
 const dist=resolve('apps/web/.local-manager-r1-observe/dist');
@@ -14,6 +15,9 @@ const field='basemap-fixture',ts=1760000000000,expiresAt=new Date(Date.now()+360
 const geometry={type:'Polygon',coordinates:[[[4.89,52.37],[4.891,52.37],[4.891,52.371],[4.89,52.371],[4.89,52.37]]]};
 const base='https://service.pdok.nl/hwh/luchtfotorgb/wmts/v1_0',prefix=base+'/Actueel_orthoHR/EPSG:3857/';
 const cap=(template=prefix+'{TileMatrix}/{TileCol}/{TileRow}.jpeg')=>'<Capabilities xmlns="http://www.opengis.net/wmts/1.0" xmlns:ows="http://www.opengis.net/ows/1.1" version="1.0.0"><Contents><Layer><ows:Identifier>Actueel_orthoHR</ows:Identifier><ows:WGS84BoundingBox><ows:LowerCorner>3 50</ows:LowerCorner><ows:UpperCorner>8 54</ows:UpperCorner></ows:WGS84BoundingBox><TileMatrixSetLink><TileMatrixSet>EPSG:3857</TileMatrixSet></TileMatrixSetLink><ResourceURL resourceType="tile" format="image/jpeg" template="'+template+'"/></Layer><TileMatrixSet><ows:Identifier>EPSG:3857</ows:Identifier><ows:SupportedCRS>urn:ogc:def:crs:EPSG::3857</ows:SupportedCRS>'+Array.from({length:22},(_,z)=>'<TileMatrix><ows:Identifier>'+z+'</ows:Identifier><ScaleDenominator>'+559082264.0287178/2**z+'</ScaleDenominator><TopLeftCorner>-20037508.342789244 20037508.342789244</TopLeftCorner><TileWidth>256</TileWidth><TileHeight>256</TileHeight><MatrixWidth>'+2**z+'</MatrixWidth><MatrixHeight>'+2**z+'</MatrixHeight></TileMatrix>').join('')+'</TileMatrixSet></Contents></Capabilities>';
+// Explicit UI fixture (not actual E2E01 weather or a spatial join). The server test separately verifies exact land geometry.
+const raw='# SOURCE: ROYAL NETHERLANDS METEOROLOGICAL INSTITUTE (KNMI)\n# 340 4.342 51.449 19.20 Woensdrecht Airport\n# STN,YYYYMMDD,HH,T,RH,U,FH,Q,SQ\n'+Array.from({length:24},(_,i)=>['340','20261104',i+1,'48',i===0?'-1':i===23?'12':'0','82','50','',''].join(',')).join('\n')+'\n';
+const rawBytes=Buffer.from(raw),hourlyFixture={...parseKnmiStationHourlyHistoryV1(rawBytes,'sha256:'+createHash('sha256').update(rawBytes).digest('hex'),'2026-12-04T00:00:00.000Z'),distance_km:5.83};
 const pixel=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGO49OAiAAULAoSjFo2SAAAAAElFTkSuQmCC','base64');
 const json=(res,status,body)=>{res.writeHead(status,{'content-type':'application/json','cache-control':'no-store'});res.end(JSON.stringify(body));};
 const csp="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://tile.openstreetmap.org https://service.pdok.nl; connect-src 'self' https://service.pdok.nl; object-src 'none'; frame-ancestors 'none'; base-uri 'none'";
@@ -24,6 +28,7 @@ const server=createServer(async(req,res)=>{try{
  if(p==='/api/v1/manager/fields')return json(res,200,{ok:true,fields:[{field_id:field,name:'Basemap fixture',area_ha:null,field_updated_ts_ms:ts}]});
  if(p==='/api/v1/manager/fields/'+field+'/geometry')return json(res,200,{field_id:field,geometry,geometry_updated_ts_ms:ts,field_updated_ts_ms:ts,ok:true});
  if(p==='/api/v1/fields/'+field+'/soil-documents')return json(res,200,{ok:true,field_id:field,authority_ceiling:'MANAGER_CONFIRMED_REPORT_ASSERTION_ONLY',scientific_qualification:'NOT_ESTABLISHED',documents:[]});
+ if(!live&&p==='/api/v1/manager/fields/'+field+'/weather-context')return json(res,200,{ok:true,field_id:field,status:'AVAILABLE',action_authority:false,weather:hourlyFixture});
  if(p==='/customer/workspace'){res.writeHead(200,{'content-type':'text/html; charset=utf-8','content-security-policy':csp});return res.end(await readFile(resolve(dist,'index.html')));}
  if(/^\/manager-assets\/assets\/[A-Za-z0-9_.-]+\.(js|css|png|svg|woff2?)$/.test(p)){const n=p.split('/').pop();res.writeHead(200,{'content-type':n.endsWith('.js')?'application/javascript':n.endsWith('.css')?'text/css':n.endsWith('.png')?'image/png':n.endsWith('.svg')?'image/svg+xml':'application/octet-stream'});return res.end(await readFile(resolve(dist,'assets',n)));}
  return json(res,503,{ok:false});
@@ -56,6 +61,7 @@ try{
  await canvas.locator('.leaflet-overlay-pane path').first().waitFor({state:'visible'});
  await canvas.locator('.leaflet-control-scale-line').first().waitFor({state:'visible'});
  await waitReady();assert.ok(osm>0);
+ if(!live){const weather=page.getByTestId('knmi-hourly-weather');await weather.waitFor({state:'visible'});assert.match(await weather.innerText(),/Woensdrecht Airport/);assert.match(await weather.innerText(),/2026-11-05T00:00:00.000Z/);assert.match(await weather.innerText(),/1\.2 mm/);assert.match(await weather.innerText(),/辐射缺测小时 24/);assert.equal(await weather.locator('svg[role=img]').count(),4);assert.match(await weather.innerText(),/未来天气：独立来源暂不可用/);await weather.getByText('逐小时观测明细',{exact:true}).click();assert.equal(await weather.locator('details').last().locator('tbody tr').count(),24);await weather.getByText('逐小时观测明细',{exact:true}).click();console.log('PASS_R1_KNMI_HOURLY_WEATHER_BROWSER_FIXTURE_NOT_CUSTOMER_DATA');}
  const button=page.getByRole('button',{name:'PDOK 航空影像',exact:true});
  // Verify both layers use the same Web Mercator transform, not merely that the SVG path changes.
  const aligned=async(host,zoom)=>page.waitForFunction(({host,zoom,geometry})=>{
