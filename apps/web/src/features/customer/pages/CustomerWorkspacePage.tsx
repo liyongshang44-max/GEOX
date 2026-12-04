@@ -22,7 +22,10 @@ import { localizedText, useLocale, type LocaleCode, type LocalizedCopy } from ".
 import "./CustomerWorkspacePage.css";
 import CustomerObservationHistory from "./CustomerObservationHistory";
 import HistoricalForecastPanelV1 from "../../manager/HistoricalForecastPanelV1";
-import { readManagerObserveFields, readManagerObservationHistory, readManagerHistoricalForecast, type ManagerHistoricalForecastView, type ManagerObserveField, type ManagerObserveTransport } from "../../../api/observationHistoryContract";
+import AdrEvidencePanelV1 from "../../manager/AdrEvidencePanelV1";
+import ScientificResultPanelV1 from "../../manager/ScientificResultPanelV1";
+import type { AdrEvidence } from "../../../api/managerWorkspaceV1";
+import { readManagerObserveFields, readManagerObservationHistory, readManagerHistoricalForecast, readManagerReviewInventory, readManagerScientificResult, readManagerKnowledgeEvidence, type ManagerReviewInventory, type ManagerScientificView, type ManagerHistoricalForecastView, type ManagerObserveField, type ManagerObserveTransport } from "../../../api/observationHistoryContract";
 
 const COPY = {
   eyebrow: { zh: "GEOX · 客户工作台", en: "GEOX · Customer workspace" },
@@ -156,6 +159,7 @@ function ManagerObserveWorkspace({ transport }: { transport: ManagerObserveTrans
     {selected && <React.Fragment key={selected.field_id}>
       <CustomerObservationHistory fieldRef={selected.field_id} readPage={readPage} />
       <ManagerHistoricalForecast fieldRef={selected.field_id} transport={transport} />
+      <ManagerRecordedReviews fieldRef={selected.field_id} transport={transport} />
     </React.Fragment>}
     <ProductSectionCard title={t("当前根区水分状态", "Current root-zone water status")}>
       <ProductStateBlock surface="customer" kind="unavailable" title={t("当前状态未接线", "Current state not connected")} description={t("历史点位观测不替代当前根区状态。", "Historical point observations do not substitute for current root-zone state.")} />
@@ -187,6 +191,58 @@ function ManagerHistoricalForecast({fieldRef,transport}:{fieldRef:string;transpo
         {result.status==="AVAILABLE"&&<p>{t("展示许可引用","Display approval reference")}: {result.approvalRef}</p>}
       </>}
   </ProductSectionCard>;
+}
+
+function ManagerRecordedReviews({fieldRef,transport}:{fieldRef:string;transport:ManagerObserveTransport}):React.ReactElement {
+ const {text:t}=useLocale();
+ const [inventory,setInventory]=React.useState<ManagerReviewInventory|null>(null);
+ const [failed,setFailed]=React.useState(false),[loading,setLoading]=React.useState(false);
+ const [review,setReview]=React.useState(""),[revision,setRevision]=React.useState(0);
+ React.useEffect(()=>{
+  if(!revision)return;
+  let active=true;
+  void readManagerReviewInventory(transport,fieldRef).then(value=>{if(active)setInventory(value);})
+    .catch(()=>{if(active)setFailed(true);}).finally(()=>{if(active)setLoading(false);});
+  return()=>{active=false;};
+ },[fieldRef,transport,revision]);
+ const refresh=()=>{setInventory(null);setReview("");setFailed(false);setLoading(true);setRevision(v=>v+1);};
+ return <ProductSectionCard title={t("历史农业问题","Recorded agronomic questions")}>
+  <button type="button" className="customerWorkspaceLink" onClick={refresh}>{t("读取历史问题","Read recorded questions")}</button>
+  {loading?<ProductLoadingState surface="customer" label={t("读取授权问题","Reading authorized questions")}/>:
+   failed?<ProductErrorState surface="customer" title={t("问题读取失败","Question read failed")} message={t("需要独立农业问题读取授权。","An independent crop-review read grant is required.")}/>:
+   inventory&&<>
+    {inventory.more_history_available&&<p>{t("仅显示最近100条记录。","Only the most recent 100 records are shown.")}</p>}
+    {!inventory.reviews.length?<ProductEmptyState surface="customer" title={t("授权范围内未返回历史问题","No recorded questions returned in the authorized scope")}/>:
+     <div className="customerWorkspaceList">{inventory.reviews.map(r=><article className="customerWorkspaceListItem" key={r.review_id}>
+       <div><strong>{r.review_id}</strong><p>{r.crop_codes.map(c=>c==="CORN"?t("玉米","Corn"):c==="SOYBEAN"?t("大豆","Soybean"):c).join(" / ")} · {r.target_start_date} — {r.target_end_date}</p></div>
+       <button type="button" aria-pressed={review===r.review_id} className="customerWorkspaceLink" onClick={()=>setReview(r.review_id)}>{t("查看记录","View record")}</button>
+     </article>)}</div>}
+    {inventory.reviews.some(r=>r.review_id===review)&&<ManagerRecordedReview key={review} fieldRef={fieldRef} reviewId={review} transport={transport}/>}
+   </>}
+ </ProductSectionCard>;
+}
+function ManagerRecordedReview({fieldRef,reviewId,transport}:{fieldRef:string;reviewId:string;transport:ManagerObserveTransport}):React.ReactElement {
+ const {text:t,locale}=useLocale();
+ const [scientific,setScientific]=React.useState<ManagerScientificView|null>(null),[evidence,setEvidence]=React.useState<AdrEvidence|null>(null);
+ const [kind,setKind]=React.useState<"scientific"|"evidence"|null>(null),[revision,setRevision]=React.useState(0),[loading,setLoading]=React.useState(false),[failed,setFailed]=React.useState(false);
+ React.useEffect(()=>{
+  if(!kind)return;
+  let active=true;
+  const read=kind==="scientific"?readManagerScientificResult(transport,fieldRef,reviewId).then(v=>{if(active)setScientific(v);}):readManagerKnowledgeEvidence(transport,fieldRef,reviewId).then(v=>{if(active)setEvidence(v);});
+  void read.catch(()=>{if(active)setFailed(true);}).finally(()=>{if(active)setLoading(false);});
+  return()=>{active=false;};
+ },[kind,revision,fieldRef,reviewId,transport]);
+ const read=(next:"scientific"|"evidence")=>{setScientific(null);setEvidence(null);setFailed(false);setLoading(true);setKind(next);setRevision(v=>v+1);};
+ const language=locale==="en-US"?"en":"zh";
+ return <section>
+  <p>{t("只读历史评价，不申请新评价，也不产生种植或作业建议。","Read-only recorded assessments; no new assessment or planting or execution advice.")}</p>
+  <button type="button" onClick={()=>read("scientific")}>{t("查看科学适用性与缺口","Read applicability and gaps")}</button>{" "}
+  <button type="button" onClick={()=>read("evidence")}>{t("查看农业知识证据","Read agricultural knowledge evidence")}</button>
+  {loading?<ProductLoadingState surface="customer" label={t("读取授权记录","Reading authorized record")}/>:failed?<ProductErrorState surface="customer" title={t("记录读取失败","Record read failed")} message={t("未保留旧内容，请核对独立展示许可。","Previous content cleared; check independent display rights.")}/>:<>
+    {scientific&&<ScientificResultPanelV1 key={reviewId+":"+scientific.valid_until} language={language} scientific={scientific}/>}
+    {evidence&&<AdrEvidencePanelV1 key={reviewId+":"+evidence.valid_until} language={language} evidence={evidence}/>}
+  </>}
+ </section>;
 }
 
 function ClientWorkspace(): React.ReactElement {

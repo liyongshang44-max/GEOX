@@ -1,4 +1,4 @@
-import type { HistoricalForecast, HistoricalForecastRun, ForecastPoint } from "./managerWorkspaceV1";
+import type { HistoricalForecast, HistoricalForecastRun, ForecastPoint, AdrEvidence, ScientificResult, NativeRef } from "./managerWorkspaceV1";
 // R1 Observe: customer display contract only. No scientific inference or write authority.
 export type ObservationRow = {
   factId: string; factHash: string; sourceRecordId: string; sourceRecordHash: string;
@@ -224,3 +224,106 @@ export function parseManagerHistoricalForecast(raw: unknown, fieldRef: string): 
 export async function readManagerHistoricalForecast(transport: ManagerObserveTransport, fieldRef: string): Promise<ManagerHistoricalForecastView> {
   return parseManagerHistoricalForecast(await managerRead(transport,managerHistoricalForecastPath(fieldRef)),fieldRef);
 }
+
+export type ManagerReviewSummary={review_id:string;created_at:string;crop_codes:string[];target_start_date:string;target_end_date:string};
+export type ManagerReviewInventory={reviews:ManagerReviewSummary[];more_history_available:boolean};
+export function managerReviewPath(fieldRef:string,reviewId?:string,kind?:"scientific-result"|"knowledge-evidence"):string {
+ const base="/api/v1/manager/fields/"+encodeURIComponent(managerFieldId(fieldRef))+"/crop-reviews";
+ if(reviewId===undefined&&kind===undefined)return base;
+ if(!kind||!["scientific-result","knowledge-evidence"].includes(kind))fail();
+ return base+"/"+encodeURIComponent(managerFieldId(reviewId))+"/"+kind;
+}
+const dateOnly=(v:unknown):string=>{const d=text(v);if(!/^\d{4}-\d{2}-\d{2}$/.test(d)||!Number.isFinite(Date.parse(d))||new Date(d).toISOString().slice(0,10)!==d)fail();return d;};
+export function parseManagerReviewInventory(raw:unknown):ManagerReviewInventory {
+ const p=obj(raw);
+ if(p.ok!==true||!Array.isArray(p.reviews)||p.reviews.length>100||typeof p.more_history_available!=="boolean")fail();
+ const seen=new Set<string>();
+ const reviews=p.reviews.map(raw=>{
+  const r=obj(raw),i=obj(r.intent),review_id=managerFieldId(r.review_id);
+  if(seen.has(review_id)||r.action_authority!==false||r.status!=="PENDING_NATIVE_ASSESSMENT"||i.review_id!==review_id||i.question_type!=="CROP_SUITABILITY_REVIEW")fail();
+  seen.add(review_id);
+  const crop_codes=strings(i.crop_codes),target_start_date=dateOnly(i.target_start_date),target_end_date=dateOnly(i.target_end_date);
+  if(crop_codes.length<2||crop_codes.length>5||new Set(crop_codes).size!==crop_codes.length||crop_codes.some(c=>!/^[A-Z][A-Z0-9_]{0,63}$/.test(c))||target_start_date>target_end_date)fail();
+  return {review_id,created_at:instant(r.created_at),crop_codes,target_start_date,target_end_date};
+ });
+ return {reviews,more_history_available:p.more_history_available};
+}
+function nativeRef(v:unknown,kind?:string):NativeRef {
+ const r=obj(v),k=text(r.kind);if(kind&&k!==kind)fail();
+ return {kind:k,logical_id:text(r.logical_id),version:text(r.version),semantic_hash:forecastHash(r.semantic_hash)};
+}
+function resultBase(raw:unknown,reviewId:string,schema:string) {
+ const p=obj(raw);
+ if(p.ok!==true||p.schema_version!==schema||p.review_id!==managerFieldId(reviewId)||p.action_authority!==false||! /^[a-f0-9]{64}$/.test(text(p.basis_sha256)))fail();
+ return p;
+}
+function currentDisplay(v:unknown):string {
+ const d=instant(v),ms=Date.parse(d);if(ms<=Date.now()||ms>Date.now()+60000)fail();return d;
+}
+const member=(v:unknown,allowed:string[]):string=>{const x=text(v);if(!allowed.includes(x))fail();return x;};
+export type ManagerScientificView=ScientificResult&{valid_until?:string;approval_ref?:string};
+export function parseManagerScientificResult(raw:unknown,reviewId:string):ManagerScientificView {
+ const p=resultBase(raw,reviewId,"geox.manager-scientific-result.v1");
+ if(p.semantics!=="HISTORICAL_RECORDED_APPLICABILITY_NOT_CURRENT_RECOMMENDATION"||!Array.isArray(p.assessments)||p.assessments.length>64)fail();
+ const display_status=member(p.display_status,["NO_COMPLETED_ASSESSMENTS","DISPLAY_PERMISSION_NOT_ESTABLISHED","AUTHORIZED_RECORDED_RESULT"]),status=forecastId(p.status);
+ const base={display_status,status,semantics:p.semantics as string,action_authority:false as const};
+ if(display_status!=="AUTHORIZED_RECORDED_RESULT"){
+  if(p.assessments.length||p.approval_ref!==undefined||p.valid_until!==undefined)fail();
+  return {...base,assessments:[]};
+ }
+ if(!p.assessments.length||!["NATIVE_ASSESSMENTS_RECORDED","NATIVE_PER_CROP_EVALUATIONS_RECORDED"].includes(status))fail();
+ const valid_until=currentDisplay(p.valid_until),approval_ref=forecastId(p.approval_ref),seen=new Set<string>();
+ const assessments=p.assessments.map(raw=>{
+  const a=obj(raw),assessment_ref=nativeRef(a.assessment_ref,"ApplicabilityAssessment");
+  if(seen.has(assessment_ref.semantic_hash)||! /^[a-f0-9]{64}$/.test(text(a.response_sha256))||!Array.isArray(a.conditions)||a.conditions.length>1000)fail();
+  seen.add(assessment_ref.semantic_hash);
+  const crop_code=a.crop_code===undefined?undefined:member(a.crop_code,["CORN","SOYBEAN"]) as "CORN"|"SOYBEAN";
+  const knowledge_ref=a.knowledge_ref===undefined?undefined:nativeRef(a.knowledge_ref);
+  return {assessment_ref,response_sha256:text(a.response_sha256),...(crop_code?{crop_code}:{}),...(knowledge_ref?{knowledge_ref}:{}),
+   transport_status:member(a.transport_status,["DIRECTLY_APPLICABLE","APPLICABLE_WITH_GOVERNED_TRANSFORM","CALIBRATION_REQUIRED","BOUNDED_EXTRAPOLATION","UNRESOLVED","CONFLICT","NOT_RELEVANT"]),
+   scientific_use_status:member(a.scientific_use_status,["QUALIFIED","PROHIBITED","REVOKED","UNQUALIFIED"]),decision_relevance:member(a.decision_relevance,["MATERIAL","NOT_RELEVANT"]),runtime_use:member(a.runtime_use,["ALLOWED","CONDITIONAL","BLOCKED"]),
+   conditions:a.conditions.map(raw=>{const c=obj(raw);return {semantic_id:forecastId(c.semantic_id),status:member(c.status,["MATCH","MISMATCH","UNKNOWN","AMBIGUOUS","TRANSFORMABLE","INVALID"])};}),
+   missing_context_semantic_ids:strings(a.missing_context_semantic_ids),required_calibration_codes:strings(a.required_calibration_codes),unsupported_constraint_codes:strings(a.unsupported_constraint_codes)};
+ });
+ return {...base,assessments,valid_until,approval_ref};
+}
+function evidenceText(v:unknown):string {
+ if(typeof v!=="string"||!v.trim()||v.length>2000||/[\x00-\x1f\x7f]|s3-private:|Bearer\s/i.test(v))fail();return v;
+}
+function evidenceStrings(v:unknown):string[]{if(!Array.isArray(v)||v.length>64)fail();return v.map(evidenceText);}
+export function parseManagerKnowledgeEvidence(raw:unknown,reviewId:string):AdrEvidence {
+ const p=resultBase(raw,reviewId,"geox.manager-adr-evidence.v1");
+ if(p.authority_class!=="RETRIEVAL_EVIDENCE_NON_SCIENTIFIC"||p.applicability_authority!==false||!Array.isArray(p.items)||p.items.length>32)fail();
+ const display_status=member(p.display_status,["NO_COMPLETED_RETRIEVAL","NO_RETRIEVED_KNOWLEDGE","DISPLAY_PERMISSION_NOT_ESTABLISHED","AUTHORIZED_RECORDED_EVIDENCE"]);
+ const question_crops=strings(p.question_crops),coverage_crops=strings(p.coverage_crops),missing_crops=strings(p.missing_crops);
+ const base={display_status,authority_class:"RETRIEVAL_EVIDENCE_NON_SCIENTIFIC" as const,action_authority:false as const,applicability_authority:false as const,question_crops,coverage_crops,missing_crops};
+ if(display_status!=="AUTHORIZED_RECORDED_EVIDENCE"){
+  if(p.items.length||coverage_crops.length||missing_crops.length||p.valid_until!==undefined||p.approval_ref!==undefined||(p.crop_retrievals!==undefined&&(!Array.isArray(p.crop_retrievals)||p.crop_retrievals.length)))fail();
+  return {...base,items:[]};
+ }
+ const valid_until=currentDisplay(p.valid_until);if(!p.items.length)fail();
+ const items=p.items.map(raw=>{
+  const i=obj(raw),publication=obj(i.publication);
+  const allowed=["doi","journal","citation","publisher","year","authors","attribution","license","license_url","modification_notice"];
+  if(Object.keys(publication).some(k=>!allowed.includes(k)))fail();
+  const safePublication=Object.fromEntries(Object.entries(publication).map(([k,v])=>[k,evidenceText(v)]));
+  if(safePublication.license!==undefined&&(safePublication.license!=="CC-BY-4.0"||safePublication.license_url!=="https://creativecommons.org/licenses/by/4.0/"||!safePublication.attribution||!safePublication.modification_notice))fail();
+  const crop_code=member(i.crop_code,question_crops),rights_checked_at=instant(i.rights_checked_at);
+  if(Date.parse(rights_checked_at)>Date.now()||Date.now()-Date.parse(rights_checked_at)>60000||!Array.isArray(i.rights_grant_refs)||!i.rights_grant_refs.length||i.rights_grant_refs.length>32)fail();
+  return {knowledge_ref:nativeRef(i.knowledge_ref,"QualifiedKnowledge"),source_ref:nativeRef(i.source_ref,"Source"),artifact_ref:nativeRef(i.artifact_ref,"SourceArtifact"),claim_ref:nativeRef(i.claim_ref,"Claim"),qualification_ref:nativeRef(i.qualification_ref,"ScientificQualificationDecision"),artifact_sha256:forecastHash(i.artifact_sha256),crop_code,source_title:evidenceText(i.source_title),publication:safePublication,summary:evidenceText(i.summary),allowed_use:evidenceText(i.allowed_use),limitations:evidenceStrings(i.limitations),conditions:evidenceStrings(i.conditions),inspection_ref:nativeRef(i.inspection_ref,"AuthorizationDecisionAudit"),rights_policy_ref:nativeRef(i.rights_policy_ref,"RightsPolicy"),rights_grant_refs:i.rights_grant_refs.map(x=>nativeRef(x,"RightsGrant")),rights_checked_at};
+ });
+ const approval_ref=p.approval_ref===undefined?undefined:text(p.approval_ref);
+ const retrieval_ref=p.retrieval_ref===undefined?undefined:nativeRef(p.retrieval_ref,"KnowledgeRetrievalResult");
+ const knowledge_release_ref=nativeRef(p.knowledge_release_ref,"KnowledgeRelease");
+ let crop_retrievals:AdrEvidence["crop_retrievals"];
+ if(p.crop_retrievals!==undefined){
+  if(!Array.isArray(p.crop_retrievals)||p.crop_retrievals.length!==2)fail();
+  crop_retrievals=p.crop_retrievals.map(raw=>{const c=obj(raw);if(!Array.isArray(c.knowledge_refs)||!c.knowledge_refs.length||c.knowledge_refs.length>32)fail();return {crop_code:member(c.crop_code,question_crops),retrieval_ref:nativeRef(c.retrieval_ref,"KnowledgeRetrievalResult"),approval_ref:text(c.approval_ref),knowledge_refs:c.knowledge_refs.map(x=>nativeRef(x,"QualifiedKnowledge"))};});
+  if(new Set(crop_retrievals.map(x=>x.crop_code)).size!==2)fail();
+ }else if(!approval_ref||!retrieval_ref)fail();
+ if(new Set(items.map(i=>i.knowledge_ref.semantic_hash)).size!==items.length||JSON.stringify([...new Set(items.map(i=>i.crop_code))].sort())!==JSON.stringify([...coverage_crops].sort())||JSON.stringify(question_crops.filter(c=>!coverage_crops.includes(c)))!==JSON.stringify(missing_crops))fail();
+ return {...base,items,valid_until,approval_ref,retrieval_ref,knowledge_release_ref,crop_retrievals};
+}
+export async function readManagerReviewInventory(transport:ManagerObserveTransport,fieldRef:string){return parseManagerReviewInventory(await managerRead(transport,managerReviewPath(fieldRef)));}
+export async function readManagerScientificResult(transport:ManagerObserveTransport,fieldRef:string,reviewId:string){return parseManagerScientificResult(await managerRead(transport,managerReviewPath(fieldRef,reviewId,"scientific-result")),reviewId);}
+export async function readManagerKnowledgeEvidence(transport:ManagerObserveTransport,fieldRef:string,reviewId:string){return parseManagerKnowledgeEvidence(await managerRead(transport,managerReviewPath(fieldRef,reviewId,"knowledge-evidence")),reviewId);}

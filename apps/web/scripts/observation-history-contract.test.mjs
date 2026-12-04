@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { observationHistoryPath, parseObservationPage, parseManagerObservationPage, managerObservationHistoryPath, readManagerObserveFields, readManagerObservationHistory, parseManagerHistoricalForecast, managerHistoricalForecastPath, readManagerHistoricalForecast } from "../src/api/observationHistoryContract.ts";
+import { observationHistoryPath, parseObservationPage, parseManagerObservationPage, managerObservationHistoryPath, readManagerObserveFields, readManagerObservationHistory, parseManagerHistoricalForecast, managerHistoricalForecastPath, readManagerHistoricalForecast, parseManagerReviewInventory, managerReviewPath, parseManagerScientificResult, parseManagerKnowledgeEvidence } from "../src/api/observationHistoryContract.ts";
 const digest = "sha256:" + "a".repeat(64);
 const t = "2026-11-01T08:00:00+08:00";
 const scope = {tenant_id:"t",project_id:"p",group_id:"g",field_id:"f",season_id:"s",zone_id:"z"};
@@ -85,4 +85,31 @@ test("P-22 native GET path contains no scope, body or write method",async()=>{
  assert.throws(()=>managerHistoricalForecastPath("f?tenant_id=x"));
  const p=await readManagerHistoricalForecast(async(path,init)=>{assert.equal(path,"/api/v1/manager/fields/f/historical-forecast");assert.equal(init.method,"GET");assert.equal(init.cache,"no-store");assert.equal(init.body,undefined);return Response.json(forecastFixture());},"f");
  assert.equal(p.status,"AVAILABLE");
+});
+
+const reviewId="review-a",basis="a".repeat(64);
+const reviewFixture=()=>({ok:true,reviews:[{review_id:reviewId,created_at:t,intent:{review_id:reviewId,question_type:"CROP_SUITABILITY_REVIEW",crop_codes:["CORN","SOYBEAN"],target_start_date:"2026-11-01",target_end_date:"2026-12-01"},status:"PENDING_NATIVE_ASSESSMENT",action_authority:false}],more_history_available:false});
+test("review inventory consumes only existing recorded IDs",()=>{
+ assert.equal(parseManagerReviewInventory(reviewFixture()).reviews[0].review_id,reviewId);
+ assert.equal(managerReviewPath("f",reviewId,"scientific-result"),"/api/v1/manager/fields/f/crop-reviews/review-a/scientific-result");
+ const r=reviewFixture();r.reviews[0].intent.review_id="foreign";assert.throws(()=>parseManagerReviewInventory(r));
+ assert.throws(()=>managerReviewPath("f","../other","knowledge-evidence"));
+});
+const sci=()=>({ok:true,schema_version:"geox.manager-scientific-result.v1",review_id:reviewId,basis_sha256:basis,status:"NATIVE_ASSESSMENTS_RECORDED",display_status:"DISPLAY_PERMISSION_NOT_ESTABLISHED",action_authority:false,semantics:"HISTORICAL_RECORDED_APPLICABILITY_NOT_CURRENT_RECOMMENDATION",assessments:[]});
+const adr=()=>({ok:true,schema_version:"geox.manager-adr-evidence.v1",review_id:reviewId,basis_sha256:basis,authority_class:"RETRIEVAL_EVIDENCE_NON_SCIENTIFIC",display_status:"DISPLAY_PERMISSION_NOT_ESTABLISHED",action_authority:false,applicability_authority:false,items:[],question_crops:["CORN","SOYBEAN"],coverage_crops:[],missing_crops:[]});
+test("A07/A08 missing grants expose no content; wrong review and authority promotion rejected",()=>{
+ assert.equal(parseManagerScientificResult(sci(),reviewId).assessments.length,0);
+ assert.equal(parseManagerKnowledgeEvidence(adr(),reviewId).items.length,0);
+ for(const [parser,fixture,key] of [[parseManagerScientificResult,sci,"assessments"],[parseManagerKnowledgeEvidence,adr,"items"]]){
+  assert.throws(()=>parser(fixture(),"other"));
+  const x=fixture();x[key]=[{}];assert.throws(()=>parser(x,reviewId));
+  const y=fixture();y.action_authority=true;assert.throws(()=>parser(y,reviewId));
+ }
+ const x=adr();x.applicability_authority=true;assert.throws(()=>parseManagerKnowledgeEvidence(x,reviewId));
+});
+test("A08 authorized recorded result keeps native statuses and enforces expiry",()=>{
+ const ref={kind:"ApplicabilityAssessment",logical_id:"assessment-a",version:"v1",semantic_hash:digest};
+ const x={...sci(),display_status:"AUTHORIZED_RECORDED_RESULT",approval_ref:"approval-a",valid_until:new Date(Date.now()+30000).toISOString(),assessments:[{assessment_ref:ref,response_sha256:basis,transport_status:"UNRESOLVED",scientific_use_status:"QUALIFIED",decision_relevance:"MATERIAL",runtime_use:"BLOCKED",conditions:[{semantic_id:"crop.code",status:"UNKNOWN"}],missing_context_semantic_ids:["soil.depth"],required_calibration_codes:[],unsupported_constraint_codes:[]}]};
+ assert.equal(parseManagerScientificResult(x,reviewId).assessments[0].conditions[0].status,"UNKNOWN");
+ assert.throws(()=>parseManagerScientificResult({...x,valid_until:new Date(Date.now()-1).toISOString()},reviewId));
 });

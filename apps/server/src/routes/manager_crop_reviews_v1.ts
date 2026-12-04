@@ -37,7 +37,7 @@ function projection(row:any){
  const {credential_ref:_credential,...audit}=row.basis.audit;
  return {review_id:row.review_id,actor_id:row.actor_id,intent_sha256:row.intent_sha256,basis:{...row.basis,audit},result:row.result,result_sha256:row.result_sha256,created_at:row.created_at};
 }
-export function registerManagerCropReviewsV1(app:FastifyInstance,pool:Pool,authority:ManagerAuthorizerV1){
+export function registerManagerCropReviewsV1(app:FastifyInstance,pool:Pool,authority:ManagerAuthorizerV1,options:{inventoryOnly?:true}={}){
  const path='/api/v1/manager/fields/:field_id/crop-reviews';
  const run=async(req:FastifyRequest,reply:FastifyReply,action:ManagerActionV1,fn:(c:PoolClient,a:ManagerAuthorityV1,scope:string[])=>Promise<unknown>)=>{
   reply.header('cache-control','no-store');
@@ -64,6 +64,15 @@ export function registerManagerCropReviewsV1(app:FastifyInstance,pool:Pool,autho
   }finally{c?.release();}
  };
  const cols='review_id,actor_id,intent_sha256,basis,result,result_sha256,created_at';
+ app.get(path,(req,reply)=>{
+  if(options.inventoryOnly&&Object.keys((req.query??{}) as object).length){reply.header('cache-control','no-store');return reply.code(400).send({ok:false,error:'QUERY_INVALID'});}
+  return run(req,reply,'READ_CROP_REVIEW',async(c,_a,s)=>{
+  const rows=(await c.query('SELECT '+cols+' FROM '+reviews+' WHERE '+where+' ORDER BY created_at DESC,review_id ASC LIMIT 101',s)).rows;
+  return {ok:true,reviews:rows.slice(0,100).map(r=>{const x=projection(r);return {review_id:x.review_id,created_at:x.created_at,intent:x.basis.intent,status:x.result.status,action_authority:false};}),more_history_available:rows.length>100};
+  });
+ });
+ // Isolated Observe mounts only the existing inventory GET.
+ if(options.inventoryOnly)return;
  app.post(path,{bodyLimit:16384},(req,reply)=>run(req,reply,'REQUEST_CROP_REVIEW',async(c,a,s)=>{
   const intent=parseIntent(req.body),scope={tenant_id:s[0],project_id:s[1],group_id:s[2],field_id:s[3]};
   const intent_sha256=digest({scope,actor_id:a.actor_id,intent});
@@ -90,10 +99,6 @@ export function registerManagerCropReviewsV1(app:FastifyInstance,pool:Pool,autho
   const result={schema_version:'geox.manager-crop-review-intent.v1',status:'PENDING_NATIVE_ASSESSMENT',basis_sha256:digest(basis),scientific_qualification:'NOT_ESTABLISHED',assessment_ref:null,action_authority:false,qualification_gaps_not_evaluated:true,missing_context:documents.length?[]:['NO_CONFIRMED_SOIL_DOCUMENT_SELECTED']};
   const saved=(await c.query('INSERT INTO '+reviews+'(tenant_id,project_id,group_id,field_id,review_id,actor_id,intent_sha256,basis,result,result_sha256,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9::jsonb,$10,$11::timestamptz) RETURNING '+cols,[...s,intent.review_id,a.actor_id,intent_sha256,JSON.stringify(basis),JSON.stringify(result),digest(result),cutoff])).rows[0];
   return {ok:true,idempotent_replay:false,...projection(saved)};
- }));
- app.get(path,(req,reply)=>run(req,reply,'READ_CROP_REVIEW',async(c,_a,s)=>{
-  const rows=(await c.query('SELECT '+cols+' FROM '+reviews+' WHERE '+where+' ORDER BY created_at DESC,review_id ASC LIMIT 101',s)).rows;
-  return {ok:true,reviews:rows.slice(0,100).map(r=>{const x=projection(r);return {review_id:x.review_id,created_at:x.created_at,intent:x.basis.intent,status:x.result.status,action_authority:false};}),more_history_available:rows.length>100};
  }));
  app.get(path+'/:review_id',(req,reply)=>run(req,reply,'READ_CROP_REVIEW',async(c,_a,s)=>{
   const review=(req.params as any)?.review_id;if(!id(review))throw new Hold(404,'NOT_FOUND');

@@ -25,11 +25,11 @@ function fixture(){
  const pool={async query(sql:string,args:unknown[]){queries++;assert.match(sql,/^SELECT field_id FROM public\.field_index_v1/);assert.deepEqual(args,['tenant-a','project-a','group-a','field-a']);return {rows:[{field_id:'field-a'}]};},async connect(){connections++;throw Error('NO_DATABASE_CONNECTION_EXPECTED');}} as unknown as Pool;
  return {pool,config,revoke:()=>{revoked=true;},revokeLand:()=>{grantRevoked=true;},expire:()=>{expired=true;},counts:()=>({queries,connections,verified,grants,inventoryCalls})};
 }
-test('exact five read routes; no command, test-only twin, client-token or science calculation surface',async()=>{
+test('exact six read routes; no command, test-only twin, client-token or science calculation surface',async()=>{
  const f=fixture(),app=createManagerObserveReadOnlyAppV1(f.pool,f.config);
  try{await app.ready();
    for(const path of MANAGER_OBSERVE_READ_PATHS_V1){const url=path.replace(':field_id','field-a').replace(':review_id','review-a');assert.equal((await app.inject({method:'GET',url})).statusCode,401,url);for(const method of ['POST','PUT','PATCH','DELETE','HEAD'] as const)assert.equal((await app.inject({method,url,headers:bearer})).statusCode,404,method+' '+url);}
-   for(const url of ['/api/product/v1/overview',root+'/field-a/customer-native-twin',root+'/field-a/customer-native-twin/scenarios',root+'/field-a/crop-reviews/review-a/climate-context','/api/v1/ao-act/tasks'])assert.equal((await app.inject({method:'GET',url,headers:bearer})).statusCode,404,url);
+   for(const url of ['/api/product/v1/overview',root+'/field-a/customer-native-twin',root+'/field-a/customer-native-twin/scenarios',root+'/field-a/crop-reviews/review-a',root+'/field-a/crop-reviews/review-a/native-assessment',root+'/field-a/crop-reviews/review-a/climate-context','/api/v1/ao-act/tasks'])assert.equal((await app.inject({method:'GET',url,headers:bearer})).statusCode,404,url);
    assert.equal((await app.inject({method:'GET',url:root,headers:{authorization:'Bearer ordinary-client-token'}})).statusCode,403);
    assert.equal(f.counts().queries,0);assert.equal(f.counts().connections,0);
  }finally{await app.close();}
@@ -53,7 +53,10 @@ test('wrong field, forged query scope, revoked land, revoked membership and expi
  try{const read=(url:string)=>app.inject({method:'GET',url,headers:bearer});
  assert.equal((await read(root+'/other/observations')).statusCode,403);
  assert.equal((await read(root+'/field-a/observations?tenant_id=other')).statusCode,400);
+ assert.equal((await read(root+'/field-a/crop-reviews?tenant_id=other')).statusCode,400);
+ assert.equal((await read(root+'/other/crop-reviews')).statusCode,403);
  f.revokeLand();assert.equal((await read(root+'/field-a/historical-forecast')).statusCode,403);
+ for(const suffix of ['/crop-reviews','/crop-reviews/review-a/scientific-result','/crop-reviews/review-a/knowledge-evidence'])assert.equal((await read(root+'/field-a'+suffix)).statusCode,403);
  f.revoke();assert.equal((await read(root)).statusCode,403);assert.equal(f.counts().queries,0);assert.equal(f.counts().connections,0);
  }finally{await app.close();}
  const e=fixture(),expired=createManagerObserveReadOnlyAppV1(e.pool,e.config);try{e.expire();assert.equal((await expired.inject({method:'GET',url:root,headers:bearer})).statusCode,403);assert.equal(e.counts().inventoryCalls,0);}finally{await expired.close();}

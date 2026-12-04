@@ -25,3 +25,13 @@ test('derivation uses exact original anchors and access-token forwarding, not mi
  assert(!result.includes('x-fdw-tenant-ref'));assert(!result.includes('safeForward(path,method)'));
  assert.throws(()=>deriveObserveGateway(source.replace("location:'/auth/complete'",""),map,'file:///gateway-derive.mjs'),/R1_GATEWAY_SOURCE_ANCHOR_MISMATCH/);
 });
+
+test('recorded review routes are GET only; no command, raw basis or scope override',()=>{
+ const base='/api/v1/manager/fields/field-a/crop-reviews';
+ for(const path of [base,base+'/review-a/scientific-result',base+'/review-a/knowledge-evidence']){
+  assert.equal(isManagerObserveRead('GET',path),true);
+  for(const method of ['POST','PUT','PATCH','DELETE','HEAD'])assert.equal(isManagerObserveRead(method,path),false);
+  assert.equal(isManagerObserveRead('GET',path+'?tenant_id=foreign'),false);
+ }
+ for(const path of [base+'/review-a',base+'/review-a/native-assessment',base+'/review-a/followups',base+'/review-a/climate-context',base+'/../scientific-result'])assert.equal(isManagerObserveRead('GET',path),false);
+});
