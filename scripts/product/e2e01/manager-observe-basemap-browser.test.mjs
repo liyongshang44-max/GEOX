@@ -30,9 +30,10 @@ const server=createServer(async(req,res)=>{try{
 }catch{if(!res.headersSent)json(res,500,{ok:false});else res.end();}});
 await new Promise((ok,fail)=>{server.once('error',fail);server.listen(0,'127.0.0.1',ok);});
 const origin='http://127.0.0.1:'+server.address().port;
-let browser,mode='good',osm=0,pdok=0,caps=0,unexpected=0;
+let browser,page,mode='good',osm=0,pdok=0,caps=0,unexpected=0;const errors=[];let stage='startup';
 try{
- browser=await chromium.launch({headless:true});const page=await browser.newPage({viewport:{width:1100,height:850}});page.setDefaultTimeout(25000);
+ browser=await chromium.launch({headless:true});page=await browser.newPage({viewport:{width:1100,height:850}});page.setDefaultTimeout(25000);
+ page.on('pageerror',e=>errors.push(String(e.message).slice(0,300)));page.on('console',msg=>{if(msg.type()==='error')errors.push(msg.text().slice(0,300));});
  await page.route('**/*',async route=>{
   const url=route.request().url(),u=new URL(url);
   if(u.origin===origin)return route.continue();
@@ -47,7 +48,7 @@ try{
   }
   unexpected++;return route.abort();
  });
- await page.goto(origin+'/customer/workspace');
+ stage='initial-osm';await page.goto(origin+'/customer/workspace');
  const canvas=page.locator('.managedFieldBasemapCanvasV1');
  const waitReady=()=>page.locator('.managedFieldBasemapV1[data-basemap-status="ready"]').waitFor({state:'visible'});
  const fallback=page.getByText('底图服务不可用，保留原生边界。可切换底图或重新尝试。',{exact:true});
@@ -57,7 +58,7 @@ try{
  await waitReady();assert.ok(osm>0);
  const button=page.getByRole('button',{name:'PDOK 航空影像',exact:true});
  if(!live){
-  const first=canvas.locator('.leaflet-overlay-pane path').first();
+  stage='zoom-and-fullscreen';const first=canvas.locator('.leaflet-overlay-pane path').first();
   const before=await first.getAttribute('d');await canvas.locator('.leaflet-control-zoom-out').click();
   await page.waitForFunction(before=>document.querySelector('.leaflet-overlay-pane path')?.getAttribute('d')!==before,before);
   await page.getByRole('button',{name:'定位田块',exact:true}).click();
@@ -66,7 +67,7 @@ try{
   await page.getByRole('button',{name:'退出全屏',exact:true}).click();
   await page.waitForFunction(()=>!document.fullscreenElement);
  }
- await button.click();
+ stage='pdok-positive';await button.click();
  await page.waitForFunction(()=>Array.from(document.querySelectorAll('img.leaflet-tile-loaded')).some(i=>i.src.startsWith('https://service.pdok.nl/')));
  await canvas.locator('img.leaflet-tile-loaded').first().waitFor({state:'visible'});
  await waitReady();assert.ok(caps>0&&pdok>0);
@@ -74,10 +75,10 @@ try{
  assert.ok(await page.getByRole('link',{name:/CC BY 4.0/}).count()>0);
  if(live){const tile=await page.locator('img.leaflet-tile-loaded').first().getAttribute('src');assert.ok(tile?.startsWith('https://service.pdok.nl/'));console.log('PDOK_PUBLIC_SAMPLE_TILE='+tile);console.log('PDOK_LIVE_CAPABILITIES_AND_PUBLIC_REFERENCE_TILES=PASS');console.log('PDOK_ACTUAL_CAPABILITIES='+caps+' TILE_REQUESTS='+pdok+' / PUBLIC_REFERENCE_FIXTURE_NOT_CUSTOMER_DATA');}
  else {
-  mode='badcap';const count=pdok;await button.click();await fallback.waitFor({state:'visible'});assert.equal(pdok,count);await page.getByRole('img',{name:'实际 WGS84 田块边界示意'}).waitFor();
-  mode='tilefail';await button.click();await fallback.waitFor({state:'visible'});assert.ok(pdok>count);
-  await page.getByRole('button',{name:'普通地图',exact:true}).click();await canvas.locator('img.leaflet-tile-loaded').first().waitFor({state:'visible'});await waitReady();assert.equal(await fallback.isVisible(),false);
+  stage='pdok-negative-capability';mode='badcap';const count=pdok;await button.click();await fallback.waitFor({state:'visible'});assert.equal(pdok,count);await page.getByRole('img',{name:'实际 WGS84 田块边界示意'}).waitFor();
+  stage='pdok-negative-tiles';mode='tilefail';await button.click();await fallback.waitFor({state:'visible'});assert.ok(pdok>count);
+  stage='osm-recovery';await page.getByRole('button',{name:'普通地图',exact:true}).click();await canvas.locator('img.leaflet-tile-loaded').first().waitFor({state:'visible'});await waitReady();assert.equal(await fallback.isVisible(),false);
   assert.equal(unexpected,0);
   console.log('PASS_R1_BASEMAP_BROWSER_FIXTURE / GEOMETRY_LAYER_SCALE_ZOOM_FULLSCREEN_SWITCH_CAPABILITIES_NEGATIVE_TILE_FAILURE_FALLBACK');
  }
-}finally{await browser?.close();await new Promise(ok=>server.close(ok));}
+}catch(e){console.error('R1_BASEMAP_BROWSER_FAILURE='+JSON.stringify({stage,osm,pdok,caps,unexpected,errors:errors.slice(-12),dom:page?await page.evaluate(()=>({status:document.querySelector('.managedFieldBasemapV1')?.getAttribute('data-basemap-status'),reason:document.querySelector('.managedFieldBasemapV1')?.getAttribute('data-basemap-reason'),leaflet:window.L?.version,tiles:document.querySelectorAll('img.leaflet-tile-loaded').length,outline:document.querySelectorAll('.leaflet-overlay-pane path').length})).catch(()=>null):null}));throw e;}finally{await browser?.close();await new Promise(ok=>server.close(ok));}

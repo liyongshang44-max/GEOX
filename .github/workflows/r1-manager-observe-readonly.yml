@@ -42,8 +42,10 @@ jobs:
       - run: node --test scripts/product/e2e01/contract.test.mjs scripts/product/e2e01/manager-observe-gateway.test.mjs
       - run: node --check scripts/product/e2e01/manager-observe-local.mjs
       - run: node scripts/product/e2e01/build-web.mjs --r1-observe
-      - run: pnpm exec playwright install --with-deps chromium
+      - id: browser_install
+        run: pnpm exec playwright install --with-deps chromium
       - run: node scripts/product/e2e01/manager-observe-basemap-browser.test.mjs
       - name: PDOK live public-reference capability and tile probe (external availability)
+        if: ${{ !cancelled() && steps.browser_install.outcome == 'success' }}
         continue-on-error: true
         run: node scripts/product/e2e01/manager-observe-basemap-browser.test.mjs --live-pdok
