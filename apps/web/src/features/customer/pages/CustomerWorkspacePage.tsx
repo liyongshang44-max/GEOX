@@ -1,0 +1,290 @@
+import React from "react";
+import { Link } from "react-router-dom";
+import {
+  readCustomerOverviewV1,
+  type CustomerOverviewProjectionV1,
+  type ProductApiSingleResponseV1,
+  type ProductCollectionStatusV1,
+} from "../../../api/productProjection";
+import {
+  ProductBoundaryBanner,
+  ProductEmptyState,
+  ProductErrorState,
+  ProductLoadingState,
+  ProductMetricTile,
+  ProductPageHeader,
+  ProductPageShell,
+  ProductSectionCard,
+  ProductStateBlock,
+  ProductStatusBadge,
+} from "../../../design-system/product";
+import { localizedText, useLocale, type LocaleCode, type LocalizedCopy } from "../../../lib/locale";
+import "./CustomerWorkspacePage.css";
+
+const COPY = {
+  eyebrow: { zh: "GEOX · 客户工作台", en: "GEOX · Customer workspace" },
+  title: { zh: "农场经营工作台", en: "Farm workspace" },
+  lead: { zh: "按授权范围查看地块、当前状态可用性、经营事项与证据覆盖。", en: "Review authorized fields, current-state availability, operating items, and evidence coverage." },
+  boundaryTitle: { zh: "只读产品投影", en: "Read-only Product Projection" },
+  boundaryDescription: { zh: "数据来自服务端授权的 FOUI Product API。该页面不创建决策、审批、任务、派发或执行记录。", en: "Data comes from the server-authorized FOUI Product API. This page does not create decisions, approvals, tasks, dispatches, or execution records." },
+  unavailableNotEmpty: { zh: "数据不可用不代表没有待处理事项，也不代表没有执行或没有结果。", en: "Unavailable data does not mean there are no open items, no execution, or no outcomes." },
+  generatedAt: { zh: "投影生成时间", en: "Projection generated at" },
+  summary: { zh: "地块覆盖", en: "Field coverage" },
+  totalFields: { zh: "授权地块", en: "Authorized fields" },
+  currentFields: { zh: "当前指针已解析", en: "Current pointers resolved" },
+  limitedFields: { zh: "受限地块", en: "Limited fields" },
+  unavailableFields: { zh: "不可用地块", en: "Unavailable fields" },
+  attention: { zh: "需要关注", en: "Attention" },
+  attentionUnavailable: { zh: "关注事项暂不可用", en: "Attention items unavailable" },
+  attentionEmpty: { zh: "当前投影未返回关注事项", en: "No attention items returned by this projection" },
+  attentionEmptyDescription: { zh: "这不是“没有风险”或“无需处理”的结论。", en: "This is not a conclusion that there is no risk or no work to do." },
+  fields: { zh: "授权地块", en: "Authorized fields" },
+  fieldsLead: { zh: "地块名称、面积与状态仅在来源提供时显示。", en: "Field names, areas, and states are shown only when provided by their sources." },
+  noFields: { zh: "当前范围未返回地块", en: "No fields returned for this scope" },
+  noFieldsDescription: { zh: "请核对当前登录身份及服务端授权范围。", en: "Check the signed-in identity and server-authorized scope." },
+  fieldNameUnavailable: { zh: "地块名称未提供", en: "Field name not provided" },
+  areaUnavailable: { zh: "面积未提供", en: "Area not provided" },
+  currentCondition: { zh: "根区状态", en: "Root-zone state" },
+  reportingState: { zh: "投影状态", en: "Projection state" },
+  attentionState: { zh: "关注标记", en: "Attention marker" },
+  openField: { zh: "打开地块工作区", en: "Open field workspace" },
+  operations: { zh: "近期作业", en: "Recent operations" },
+  operationsUnavailable: { zh: "作业集合未接入", en: "Operations collection not connected" },
+  reports: { zh: "报告", en: "Reports" },
+  reportsUnavailable: { zh: "报告集合未接入", en: "Reports collection not connected" },
+  errorTitle: { zh: "工作台暂不可用", en: "Workspace unavailable" },
+  errorMessage: { zh: "无法读取当前授权范围内的产品投影。请稍后重试或联系系统管理员。", en: "The Product Projection for the authorized scope could not be read. Retry later or contact the system administrator." },
+  unavailable: { zh: "不可用", en: "Unavailable" },
+  limited: { zh: "受限", en: "Limited" },
+  available: { zh: "可读取", en: "Available" },
+  currentResolved: { zh: "当前指针已解析（不代表时间新鲜度）", en: "Current pointer resolved (not a freshness claim)" },
+  limitedResolved: { zh: "当前状态受限", en: "Current state limited" },
+  notResolved: { zh: "当前状态不可用", en: "Current state unavailable" },
+  attentionUnknown: { zh: "未知", en: "Unknown" },
+  attentionYes: { zh: "服务端返回有关注标记", en: "Server returned an attention marker" },
+  attentionNo: { zh: "服务端返回无关注标记", en: "Server returned no attention marker" },
+  operationEmpty: { zh: "当前投影未返回作业记录", en: "No operations returned by this projection" },
+  reportEmpty: { zh: "当前投影未返回报告", en: "No reports returned by this projection" },
+} satisfies Record<string, LocalizedCopy>;
+
+function t(copy: LocalizedCopy, locale: LocaleCode): string {
+  return localizedText(copy, locale);
+}
+
+function formatTime(value: string | null | undefined, locale: LocaleCode): string {
+  if (!value) return "—";
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime())) return value;
+  return parsed.toLocaleString(locale === "en-US" ? "en-US" : "zh-CN");
+}
+
+function badgeStatus(status: ProductCollectionStatusV1): "available" | "partial" | "unavailable" {
+  if (status === "AVAILABLE") return "available";
+  if (status === "LIMITED") return "partial";
+  return "unavailable";
+}
+
+function collectionStatusLabel(status: ProductCollectionStatusV1, locale: LocaleCode): string {
+  if (status === "AVAILABLE") return t(COPY.available, locale);
+  if (status === "LIMITED") return t(COPY.limited, locale);
+  return t(COPY.unavailable, locale);
+}
+
+function conditionLabel(status: ProductCollectionStatusV1, locale: LocaleCode): string {
+  if (status === "AVAILABLE") return t(COPY.available, locale);
+  if (status === "LIMITED") return t(COPY.limited, locale);
+  return t(COPY.notResolved, locale);
+}
+
+function reportingLabel(state: "CURRENT" | "LIMITED" | "UNAVAILABLE", locale: LocaleCode): string {
+  if (state === "CURRENT") return t(COPY.currentResolved, locale);
+  if (state === "LIMITED") return t(COPY.limitedResolved, locale);
+  return t(COPY.notResolved, locale);
+}
+
+export default function CustomerWorkspacePage(): React.ReactElement {
+  const { locale } = useLocale();
+  const [result, setResult] = React.useState<ProductApiSingleResponseV1<CustomerOverviewProjectionV1> | null>(null);
+  const [loading, setLoading] = React.useState(true);
+  const [failed, setFailed] = React.useState(false);
+
+  React.useEffect(() => {
+    let active = true;
+    setLoading(true);
+    void readCustomerOverviewV1()
+      .then((value) => { if (active) { setResult(value); setFailed(false); } })
+      .catch(() => { if (active) { setResult(null); setFailed(true); } })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, []);
+
+  const title = t(COPY.title, locale);
+  if (loading) {
+    return <ProductPageShell surface="customer" width="wide" ariaLabel={title} className="customerWorkspacePage">
+      <ProductLoadingState surface="customer" label={title} description={t(COPY.lead, locale)} />
+    </ProductPageShell>;
+  }
+  if (failed || !result) {
+    return <ProductPageShell surface="customer" width="wide" ariaLabel={t(COPY.errorTitle, locale)} className="customerWorkspacePage">
+      <ProductErrorState surface="customer" title={t(COPY.errorTitle, locale)} message={t(COPY.errorMessage, locale)} />
+    </ProductPageShell>;
+  }
+
+  const overview = result.projection;
+  const summary = overview.reporting_summary;
+
+  return (
+    <ProductPageShell
+      surface="customer"
+      width="wide"
+      ariaLabel={title}
+      className="customerWorkspacePage"
+      top={<ProductPageHeader
+        eyebrow={t(COPY.eyebrow, locale)}
+        title={title}
+        lead={t(COPY.lead, locale)}
+        metadata={t(COPY.generatedAt, locale) + " · " + formatTime(result.generated_at, locale)}
+        nonclaim={t(COPY.unavailableNotEmpty, locale)}
+      />}
+    >
+      <ProductBoundaryBanner
+        tone="readOnly"
+        title={t(COPY.boundaryTitle, locale)}
+        description={t(COPY.boundaryDescription, locale)}
+        items={[
+          t(COPY.unavailableNotEmpty, locale),
+          t({ zh: "当前投影状态不构成数据新鲜度承诺。", en: "Projection state is not a data-freshness guarantee." }, locale),
+        ]}
+      />
+
+      <ProductSectionCard title={t(COPY.summary, locale)} subtitle={t(COPY.generatedAt, locale) + " · " + formatTime(result.generated_at, locale)}>
+        <div className="customerWorkspaceMetricGrid">
+          <ProductMetricTile label={t(COPY.totalFields, locale)} value={summary.total_fields} unit={locale === "en-US" ? "fields" : "块"} source="FOUI Product API" />
+          <ProductMetricTile label={t(COPY.currentFields, locale)} value={summary.current_fields} unit={locale === "en-US" ? "fields" : "块"} source="FOUI Product API" />
+          <ProductMetricTile label={t(COPY.limitedFields, locale)} value={summary.limited_fields} unit={locale === "en-US" ? "fields" : "块"} source="FOUI Product API" />
+          <ProductMetricTile label={t(COPY.unavailableFields, locale)} value={summary.unavailable_fields} unit={locale === "en-US" ? "fields" : "块"} source="FOUI Product API" />
+        </div>
+      </ProductSectionCard>
+
+      <ProductSectionCard
+        title={t(COPY.attention, locale)}
+        status={<ProductStatusBadge status={badgeStatus(overview.attention_items.status)} label={collectionStatusLabel(overview.attention_items.status, locale)} />}
+      >
+        {overview.attention_items.status !== "AVAILABLE" ? (
+          <ProductStateBlock
+            kind={overview.attention_items.status === "LIMITED" ? "degraded" : "unavailable"}
+            surface="customer"
+            title={t(COPY.attentionUnavailable, locale)}
+            description={t(COPY.unavailableNotEmpty, locale)}
+          />
+        ) : overview.attention_items.items.length === 0 ? (
+          <ProductEmptyState
+            surface="customer"
+            stateKind="empty"
+            title={t(COPY.attentionEmpty, locale)}
+            description={t(COPY.attentionEmptyDescription, locale)}
+          />
+        ) : (
+          <div className="customerWorkspaceList">
+            {overview.attention_items.items.map((item) => (
+              <article className="customerWorkspaceListItem" key={item.attention_id}>
+                <div>
+                  <strong>{item.display_title}</strong>
+                  {item.display_summary ? <p>{item.display_summary}</p> : null}
+                  <small>{formatTime(item.event_at, locale)}</small>
+                </div>
+                <ProductStatusBadge status="readOnly" label={item.triage_bucket === "WAITING" ? t({ zh: "等待中", en: "Waiting" }, locale) : item.triage_bucket === "NEEDS_REVIEW" ? t({ zh: "需要复核", en: "Needs review" }, locale) : t({ zh: "信息受限", en: "Information limited" }, locale)} />
+              </article>
+            ))}
+          </div>
+        )}
+      </ProductSectionCard>
+
+      <ProductSectionCard title={t(COPY.fields, locale)} subtitle={t(COPY.fieldsLead, locale)}>
+        {overview.field_previews.length === 0 ? (
+          <ProductEmptyState surface="customer" title={t(COPY.noFields, locale)} description={t(COPY.noFieldsDescription, locale)} />
+        ) : (
+          <div className="customerWorkspaceFieldGrid">
+            {overview.field_previews.map((field) => (
+              <article className="customerWorkspaceFieldCard" key={field.field_ref}>
+                <div className="customerWorkspaceFieldCard__top">
+                  <div>
+                    <h3>{field.identity.display_name?.trim() || t(COPY.fieldNameUnavailable, locale)}</h3>
+                    <p>{field.identity.area !== null ? String(field.identity.area) + " " + (field.identity.area_unit ?? "") : t(COPY.areaUnavailable, locale)}</p>
+                  </div>
+                  <ProductStatusBadge status={badgeStatus(field.current_condition.status)} label={conditionLabel(field.current_condition.status, locale)} />
+                </div>
+                <dl className="customerWorkspaceFacts">
+                  <div>
+                    <dt>{t(COPY.reportingState, locale)}</dt>
+                    <dd>{reportingLabel(field.reporting_state.state, locale)}</dd>
+                  </div>
+                  <div>
+                    <dt>{t(COPY.attentionState, locale)}</dt>
+                    <dd>{field.attention.has_attention === true ? t(COPY.attentionYes, locale) : field.attention.has_attention === false ? t(COPY.attentionNo, locale) : t(COPY.attentionUnknown, locale)}</dd>
+                  </div>
+                  <div>
+                    <dt>{t(COPY.currentCondition, locale)}</dt>
+                    <dd>{formatTime(field.current_condition.effective_at, locale)}</dd>
+                  </div>
+                </dl>
+                <Link className="customerWorkspaceLink" to={"/customer/workspace/fields/" + encodeURIComponent(field.field_ref)}>
+                  {t(COPY.openField, locale)}
+                </Link>
+              </article>
+            ))}
+          </div>
+        )}
+      </ProductSectionCard>
+
+      <div className="customerWorkspaceTwoColumn">
+        <ProductSectionCard
+          title={t(COPY.operations, locale)}
+          status={<ProductStatusBadge status={badgeStatus(overview.recent_operations.status)} label={collectionStatusLabel(overview.recent_operations.status, locale)} />}
+        >
+          {overview.recent_operations.status !== "AVAILABLE" ? (
+            <ProductStateBlock kind={overview.recent_operations.status === "LIMITED" ? "degraded" : "unavailable"} surface="customer" title={t(COPY.operationsUnavailable, locale)} description={t(COPY.unavailableNotEmpty, locale)} />
+          ) : overview.recent_operations.items.length === 0 ? (
+            <ProductEmptyState surface="customer" title={t(COPY.operationEmpty, locale)} description={t(COPY.unavailableNotEmpty, locale)} />
+          ) : (
+            <div className="customerWorkspaceList">
+              {overview.recent_operations.items.map((item) => (
+                <article className="customerWorkspaceListItem" key={item.operation_ref}>
+                  <div>
+                    <strong>{item.display_title}</strong>
+                    <p>{item.field_display_name || t(COPY.fieldNameUnavailable, locale)}</p>
+                    <small>{formatTime(item.event_at, locale)}</small>
+                  </div>
+                  <ProductStatusBadge status="readOnly" label={t({ zh: "记录回读", en: "Read back" }, locale)} />
+                </article>
+              ))}
+            </div>
+          )}
+        </ProductSectionCard>
+
+        <ProductSectionCard
+          title={t(COPY.reports, locale)}
+          status={<ProductStatusBadge status={badgeStatus(overview.latest_reports.status)} label={collectionStatusLabel(overview.latest_reports.status, locale)} />}
+        >
+          {overview.latest_reports.status !== "AVAILABLE" ? (
+            <ProductStateBlock kind={overview.latest_reports.status === "LIMITED" ? "degraded" : "unavailable"} surface="customer" title={t(COPY.reportsUnavailable, locale)} description={t(COPY.unavailableNotEmpty, locale)} />
+          ) : overview.latest_reports.items.length === 0 ? (
+            <ProductEmptyState surface="customer" title={t(COPY.reportEmpty, locale)} description={t(COPY.unavailableNotEmpty, locale)} />
+          ) : (
+            <div className="customerWorkspaceList">
+              {overview.latest_reports.items.map((item) => (
+                <article className="customerWorkspaceListItem" key={item.report_ref}>
+                  <div>
+                    <strong>{item.display_title}</strong>
+                    <small>{item.availability === "AVAILABLE" ? t(COPY.available, locale) : item.availability === "LIMITED" ? t(COPY.limited, locale) : t(COPY.unavailable, locale)}</small>
+                  </div>
+                  <ProductStatusBadge status="readOnly" label={t({ zh: "只读", en: "Read only" }, locale)} />
+                </article>
+              ))}
+            </div>
+          )}
+        </ProductSectionCard>
+      </div>
+    </ProductPageShell>
+  );
+}

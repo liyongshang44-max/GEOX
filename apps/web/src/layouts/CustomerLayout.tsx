@@ -11,6 +11,7 @@ type CustomerNavItem = { key: string; copy: ShellNavCopy; to?: string; disabled?
 
 const CUSTOMER_NAV_ITEMS: CustomerNavItem[] = [
   { key: "dashboard", copy: CUSTOMER_SHELL_LABELS.nav.dashboard, to: "/customer/dashboard" },
+  { key: "workspace", copy: CUSTOMER_SHELL_LABELS.nav.workspace, to: "/customer/workspace" },
   { key: "fields", copy: CUSTOMER_SHELL_LABELS.nav.fields, to: "/customer/fields" },
   { key: "operations", copy: CUSTOMER_SHELL_LABELS.nav.operations, to: "/customer/operations" },
   { key: "reports", copy: CUSTOMER_SHELL_LABELS.nav.reports, to: "/customer/reports" },
@@ -26,6 +27,8 @@ function hintOf(copy: ShellNavCopy, locale: LocaleCode): string {
 }
 
 function resolvePageTitle(pathname: string, locale: LocaleCode): string {
+  if (pathname === "/customer/workspace") return localizedText(CUSTOMER_SHELL_LABELS.titles.workspace, locale);
+  if (pathname.startsWith("/customer/workspace/fields/")) return localizedText(CUSTOMER_SHELL_LABELS.titles.fieldWorkspace, locale);
   if (pathname === "/customer/dashboard") return localizedText(CUSTOMER_SHELL_LABELS.titles.dashboard, locale);
   if (pathname === "/customer/export") return localizedText(CUSTOMER_SHELL_LABELS.titles.export, locale);
   if (pathname === "/customer/reports") return localizedText(CUSTOMER_SHELL_LABELS.titles.reports, locale);
@@ -37,6 +40,8 @@ function resolvePageTitle(pathname: string, locale: LocaleCode): string {
 }
 
 function resolveSubtitle(pathname: string, locale: LocaleCode): string {
+  if (pathname === "/customer/workspace") return localizedText(CUSTOMER_SHELL_LABELS.subtitles.workspace, locale);
+  if (pathname.startsWith("/customer/workspace/fields/")) return localizedText(CUSTOMER_SHELL_LABELS.subtitles.fieldWorkspace, locale);
   if (pathname === "/customer/dashboard") return localizedText(CUSTOMER_SHELL_LABELS.subtitles.dashboard, locale);
   if (pathname === "/customer/fields" || pathname === "/customer/fields/index") return localizedText(CUSTOMER_SHELL_LABELS.subtitles.fields, locale);
   if (pathname === "/customer/operations" || pathname === "/customer/operations/index") return localizedText(CUSTOMER_SHELL_LABELS.subtitles.operations, locale);
@@ -48,6 +53,7 @@ function resolveSubtitle(pathname: string, locale: LocaleCode): string {
 }
 
 function isItemActive(pathname: string, key: string): boolean {
+  if (key === "workspace") return pathname === "/customer/workspace" || pathname.startsWith("/customer/workspace/fields/");
   if (key === "dashboard") return pathname === "/customer/dashboard";
   if (key === "fields") return pathname === "/customer/fields" || pathname.includes("/customer/fields/");
   if (key === "operations") return pathname === "/customer/operations" || pathname.includes("/customer/operations/");

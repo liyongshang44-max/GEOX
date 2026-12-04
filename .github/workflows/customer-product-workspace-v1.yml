@@ -1,0 +1,34 @@
+name: customer-product-workspace-v1
+
+on:
+  pull_request:
+    paths:
+      - "apps/web/src/api/productProjection.ts"
+      - "apps/web/src/features/customer/pages/CustomerWorkspacePage.tsx"
+      - "apps/web/src/features/customer/pages/CustomerFieldWorkspacePage.tsx"
+      - "apps/web/src/features/customer/pages/CustomerWorkspacePage.css"
+      - "apps/web/src/app/App.tsx"
+      - "apps/web/src/layouts/CustomerLayout.tsx"
+      - "apps/web/src/lib/productSurfaceLabels.ts"
+      - "apps/web/scripts/check-customer-product-workspace.mjs"
+      - "apps/web/scripts/smoke-customer-routes.mjs"
+      - "apps/web/package.json"
+      - "docs/frontend-productization/FOUI-CUSTOMER-WORKSPACE-V1.md"
+      - ".github/workflows/customer-product-workspace-v1.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  customer-workspace-boundary:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Customer workspace boundary contract
+        run: node apps/web/scripts/check-customer-product-workspace.mjs
+      - name: Customer route smoke contract
+        run: node apps/web/scripts/smoke-customer-routes.mjs
