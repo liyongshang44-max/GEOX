@@ -44,7 +44,7 @@ async function run(){
   const identity=await createIdentity({formalIdentityModuleUrl:pathToFileURL(join(fdw.fdwCheckout,'src','formal-identity.mjs')).href,issuer,audience:'fdw-business',siteClientId:'fdw-site',siteClientSecret:fdw.keycloakClientSecret,providerConfigVersion:'fdw-local-mapping-v1',mode:'customer',tenants:{acceptance:{canonicalTenantRef:tenant,organizationRef:{issuer,id:'fdw-local-organization-a',version:'1'},requiredGroup:'/fdw-manager-a',resourceGrants:[],capabilities:[]}}});
   const exists=async()=>{const r=await pool.query('SELECT field_id FROM public.field_index_v1 WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id=$4',[scope.tenant_id,scope.project_id,scope.group_id,field]);return r.rowCount===1;};
   const grants=directory(readPolicy,cfg.subject,exists);
-  app=createManagerObserveReadOnlyAppV1(pool,{identity,issuer,canonicalTenantRef:tenant,resolveLandInventory:grants.resolveLandInventory,resolveLandGrant:async x=>['READ_FIELD_GEOMETRY','READ_CROP_REVIEW'].includes(x.action)?grants.resolveLandGrant(x):null});
+  app=createManagerObserveReadOnlyAppV1(pool,{identity,issuer,canonicalTenantRef:tenant,resolveLandInventory:grants.resolveLandInventory,resolveLandGrant:async x=>['READ_FIELD_GEOMETRY','READ_SOIL_DOCUMENT','READ_CROP_REVIEW'].includes(x.action)?grants.resolveLandGrant(x):null});
   // Reuse existing READ_CROP_REVIEW grant. A07/A08 still require the original
   // independent display resolver ports; absent live approval, content is unavailable.
   app.addHook('onRequest',async(req,reply)=>{

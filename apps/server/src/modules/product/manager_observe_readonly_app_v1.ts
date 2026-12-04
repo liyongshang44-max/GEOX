@@ -4,6 +4,8 @@
 import Fastify, { type FastifyInstance } from 'fastify';
 import type { Pool } from 'pg';
 import { createManagerAuthorizerV1 } from '../../auth/manager_authority_v1.js';
+import { registerManagerFieldGeometryReadV1 } from '../../routes/manager_field_commands_v1.js';
+import { registerManagerSoilDocumentInventoryV1 } from '../../routes/manager_soil_documents_v1.js';
 import { registerManagerLandInventoryV1 } from '../../routes/manager_land_inventory_v1.js';
 import { registerManagerObservationHistoryV1, type ManagerObservationHistoryConfigV1 } from '../../routes/manager_observation_history_v1.js';
 import { registerManagerHistoricalForecastV1 } from '../../routes/manager_historical_forecast_v1.js';
@@ -23,6 +25,8 @@ export type ManagerObserveReadOnlyCompositionV1 = Parameters<typeof createManage
 
 export const MANAGER_OBSERVE_READ_PATHS_V1 = Object.freeze([
   '/api/v1/manager/fields',
+  '/api/v1/manager/fields/:field_id/geometry',
+  '/api/v1/fields/:field_id/soil-documents',
   '/api/v1/manager/fields/:field_id/observations',
   '/api/v1/manager/fields/:field_id/historical-forecast',
   '/api/v1/manager/fields/:field_id/crop-reviews',
@@ -52,6 +56,8 @@ export function createManagerObserveReadOnlyAppV1(pool: Pool, config: ManagerObs
   // Every native reader reauthorizes the bearer and exact land grant. Scientific
   // display resolvers stay independent; absent resolver must not expose content.
   registerManagerLandInventoryV1(app, pool, authority);
+  registerManagerFieldGeometryReadV1(app, pool, authority);
+  registerManagerSoilDocumentInventoryV1(app, pool, authority);
   registerManagerObservationHistoryV1(app, pool, authority, config.observationHistory);
   registerManagerHistoricalForecastV1(app, authority, config.historicalForecast);
   registerManagerCropReviewsV1(app, pool, authority,{inventoryOnly:true});

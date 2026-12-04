@@ -35,3 +35,10 @@ test('recorded review routes are GET only; no command, raw basis or scope overri
  }
  for(const path of [base+'/review-a',base+'/review-a/native-assessment',base+'/review-a/followups',base+'/review-a/climate-context',base+'/../scientific-result'])assert.equal(isManagerObserveRead('GET',path),false);
 });
+
+test('managed field geometry and soil inventory are exact GETs, not mixed commands or original document download',()=>{
+ const paths=['/api/v1/manager/fields/field-a/geometry','/api/v1/fields/field-a/soil-documents'];
+ for(const path of paths){assert.equal(isManagerObserveRead('GET',path),true);
+ for(const method of ['POST','PUT','PATCH','DELETE','HEAD','OPTIONS'])assert.equal(isManagerObserveRead(method,path),false);
+ for(const suffix of ['?tenant_id=other','?','/','/doc-a/1/original','/doc-a/confirm'])assert.equal(isManagerObserveRead('GET',path+suffix),false);}
+});

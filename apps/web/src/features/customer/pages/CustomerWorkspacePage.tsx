@@ -25,6 +25,7 @@ import HistoricalForecastPanelV1 from "../../manager/HistoricalForecastPanelV1";
 import AdrEvidencePanelV1 from "../../manager/AdrEvidencePanelV1";
 import ScientificResultPanelV1 from "../../manager/ScientificResultPanelV1";
 import type { AdrEvidence } from "../../../api/managerWorkspaceV1";
+import ManagedFieldLandReadPanelV1 from "./ManagedFieldLandReadPanelV1";
 import { readManagerObserveFields, readManagerObservationHistory, readManagerHistoricalForecast, readManagerReviewInventory, readManagerScientificResult, readManagerKnowledgeEvidence, type ManagerReviewInventory, type ManagerScientificView, type ManagerHistoricalForecastView, type ManagerObserveField, type ManagerObserveTransport } from "../../../api/observationHistoryContract";
 
 const COPY = {
@@ -133,7 +134,7 @@ function ManagerObserveWorkspace({ transport }: { transport: ManagerObserveTrans
     let active = true;
     setFields(null); setField(""); setFailed(false);
     void readManagerObserveFields(transport)
-      .then(value => { if (active) setFields(value); })
+      .then(value => { if (active) { setFields(value); if(value.length===1)setField(value[0].field_id); } })
       .catch(() => { if (active) setFailed(true); });
     return () => { active = false; };
   }, [transport, revision]);
@@ -157,6 +158,7 @@ function ManagerObserveWorkspace({ transport }: { transport: ManagerObserveTrans
         </article>)}</div>}
     </ProductSectionCard>
     {selected && <React.Fragment key={selected.field_id}>
+      <ManagedFieldLandReadPanelV1 field={selected} transport={transport} />
       <CustomerObservationHistory fieldRef={selected.field_id} readPage={readPage} />
       <ManagerHistoricalForecast fieldRef={selected.field_id} transport={transport} />
       <ManagerRecordedReviews fieldRef={selected.field_id} transport={transport} />
