@@ -3,6 +3,7 @@
 import type {FastifyInstance} from 'fastify';
 import type {Pool,PoolClient} from 'pg';
 import {ManagerAuthorityErrorV1,type ManagerAuthorityV1,type ManagerAuthorizerV1} from '../auth/manager_authority_v1.js';
+import {bindBroPublicSoilReferenceV1,type BroPublicSoilReferenceV1} from '../services/bro_public_soil_reference_v1.js';
 import {bindPdokHistoricalCropReferenceV1,type PdokHistoricalCropBindingV1} from '../services/pdok_historical_crop_reference_v1.js';
 import {readFopExecutionEvidenceV1} from '../product_projection/customer/fop_execution_evidence_read_v1.js';
 import type {FopReadSourcesV0} from '../product_projection/customer/irrigation_outcome_case_v1.js';
@@ -15,6 +16,7 @@ export type ManagerRecordedFieldContextConfigV1={
  // Reuse approved source composition; no default grant and no policy writer.
  resolveDisplay:(authority:ManagerAuthorityV1,kind:Kind)=>Promise<Display|null>;
  publicHistoricalCrop?:PdokHistoricalCropBindingV1;
+ publicSoilReference?:BroPublicSoilReferenceV1;
  // Optional trusted existing Case reader, not a grant issuer. It must perform current
  // authenticated Case READ and return exact source records, never test-only input.
  resolveExecutionCase?:(input:{authority:ManagerAuthorityV1;credential:string;plan_ref:string;plan_fact_ref:string;task_ref:string|null})=>Promise<FopReadSourcesV0|null>;
@@ -104,12 +106,15 @@ export function registerManagerRecordedFieldContextV1(app:FastifyInstance,pool:P
      if(typeof geometry==='string')geometry=JSON.parse(geometry);
      const data=bindPdokHistoricalCropReferenceV1(binding,{tenant_id:a.tenant_id,project_id:a.project_id,group_id:a.group_id,field_id},geometry);
      await c.query('COMMIT');current();
-     return data?{...data,valid_until:new Date(a.valid_until_ms).toISOString()}:null;
+     if(!data)return null;
+     const valid_until=new Date(a.valid_until_ms).toISOString();
+     const soil=config?.publicSoilReference?bindBroPublicSoilReferenceV1(config.publicSoilReference,geometry):null;
+     return {crop:{...data,valid_until},soil:soil?{...soil,valid_until}:null};
     }catch(e){if(c)await c.query('ROLLBACK').catch(()=>{});if(e instanceof ManagerAuthorityErrorV1)throw e;current();return null;}finally{c?.release();}
    };
    const historical=await publicCrop();current();
    const visible=execution&&Date.parse(execution.valid_until)>Date.now()?execution:null;
-   return reply.send({ok:true,field_id,action_authority:false,crop:fresh(crop),devices:fresh(devices),plans:fresh(plans),biological_stage_authority:'NOT_ESTABLISHED',alerts:'NOT_ESTABLISHED',execution_evidence:visible?'RECORDED':'NOT_ESTABLISHED',...(visible?{execution_details:visible}:{}),...(historical&&Date.parse(historical.valid_until)>Date.now()?{public_historical_crop:historical}:{})});
+   return reply.send({ok:true,field_id,action_authority:false,crop:fresh(crop),devices:fresh(devices),plans:fresh(plans),biological_stage_authority:'NOT_ESTABLISHED',alerts:'NOT_ESTABLISHED',execution_evidence:visible?'RECORDED':'NOT_ESTABLISHED',...(visible?{execution_details:visible}:{}),...(historical&&Date.parse(historical.crop.valid_until)>Date.now()?{public_historical_crop:historical.crop,...(historical.soil?{public_soil_reference:historical.soil}:{})}:{})});
   }catch(e){if(e instanceof ManagerAuthorityErrorV1)return reply.code(e.status).send({ok:false,error:e.message});return reply.code(503).send({ok:false,error:'RECORDED_CONTEXT_UNAVAILABLE'});}
  });
 }

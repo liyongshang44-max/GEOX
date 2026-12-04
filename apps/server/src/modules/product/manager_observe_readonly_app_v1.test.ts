@@ -212,3 +212,24 @@ test('public historical crop uses exact source digest, receipt, geometry and aut
  changed=true;assert.equal((await read()).json().public_historical_crop,undefined);changed=false;rows=2;assert.equal((await read()).json().public_historical_crop,undefined);f.revokeLand();assert.equal((await read()).statusCode,403);
  }finally{await app.close();}
 });
+
+test('BRO regional map raw/receipt binding keeps point data separate from soil tests and denies geometry mismatch',async()=>{
+ const {parseBroPublicSoilReferenceV1,bindBroPublicSoilReferenceV1,BRO_POINT,BRO_MAP_URL,BRO_CAP_URL}=await import('../../services/bro_public_soil_reference_v1.js');
+ const g={type:'Polygon',coordinates:[[[4.37,51.49],[4.38,51.49],[4.38,51.50],[4.37,51.50],[4.37,51.49]]]};
+ const cap=Buffer.from('test-only capabilities'),p={soilcode:'cHn23t',first_soilcode:'cHn23',first_soilname:'Laarpodzolgronden; lemig fijn zand',normal_soilprofile_code:'cHn23t',normal_soilprofile_name:'Laarpodzolgronden; lemig fijn zand',maparea_id:'fixture-map',maparea_collection:'fixture collection',soilslope:'Niet opgenomen'};
+ const raw=Buffer.from(JSON.stringify({type:'FeatureCollection',crs:{type:'name',properties:{name:'urn:ogc:def:crs:OGC:1.3:CRS84'}},features:[{type:'Feature',id:'fixture-feature',geometry:g,properties:p}]}));
+ const rec={source:'BRO Bodemkaart SGM / TNO / PDOK',license:'CC BY 4.0',source_url:BRO_MAP_URL,capabilities_url:BRO_CAP_URL,raw_sha256:sha256(raw),capabilities_sha256:sha256(cap),content_type:'application/json',advertised_format:'application/json',layer:'soilarea',query_point:BRO_POINT,spatial_support:'PUBLIC_REFERENCE_POINT_LOOKUP_NOT_PARCEL_COVERAGE',retrieved_at:'2026-12-04T17:57:04.293Z',field_measurement:false,scientific_qualification:'NOT_ESTABLISHED',action_authority:false};
+ const rb=Buffer.from(JSON.stringify(rec)),hash={raw:sha256(raw),capabilities:sha256(cap),receipt:sha256(rb)};
+ const v=parseBroPublicSoilReferenceV1(raw,cap,rb,hash);assert.equal(v.soil_code,'cHn23t');assert.equal(v.field_measurement,false);assert.equal(v.scientific_qualification,'NOT_ESTABLISHED');
+ assert.equal(bindBroPublicSoilReferenceV1(v,g),v);assert.equal(bindBroPublicSoilReferenceV1(v,{type:'Polygon',coordinates:[[[1,1],[2,1],[2,2],[1,2],[1,1]]]}),null);
+ assert.throws(()=>parseBroPublicSoilReferenceV1(raw,cap,rb,{...hash,raw:'0'.repeat(64)}));assert.throws(()=>parseBroPublicSoilReferenceV1(raw,cap,Buffer.from(JSON.stringify({...rec,field_measurement:true})),hash));
+ const {parsePdokHistoricalCropReferenceV1,PDOK_CROP_ID,PDOK_CROP_URL}=await import('../../services/pdok_historical_crop_reference_v1.js');
+ const f=fixture(),scope={tenant_id:'tenant-a',project_id:'project-a',group_id:'group-a',field_id:'field-a'};
+ const cropBytes=Buffer.from(JSON.stringify({type:'Feature',id:PDOK_CROP_ID,geometry:g,properties:{category:'Bouwland',jaar:2025,gewascode:259,gewas:'Mais, snij-',status:'Definitief'}}));
+ const cropReceipt=Buffer.from(JSON.stringify({source:'RVO BRP Gewaspercelen / PDOK',source_url:PDOK_CROP_URL,license:'Public Domain Mark 1.0',source_field_id:PDOK_CROP_ID,source_year:2025,crop:'Mais, snij-',crop_code:259,source_status:'Definitief',raw_sha256:sha256(cropBytes),geometry_sha256:sha256(JSON.stringify(g)),binding_kind:'LOCAL_PUBLIC_HISTORICAL_REFERENCE_FIELD_ONLY',geox_field_id:'field_geox_e2e01_001',ownership_or_current_crop_claim:false,retrieved_at:'2026-11-27T09:55:14.000Z'}));
+ let geometry:unknown=g;
+ const client={async query(sql:string,args?:unknown[]){if(sql.startsWith('SELECT')){assert.deepEqual(args,Object.values(scope));return {rows:[{polygon_geojson_json:geometry}]};}assert.match(sql,/^(BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY|SET LOCAL|COMMIT|ROLLBACK)/);return {rows:[]};},release(){}};
+ const app=createManagerObserveReadOnlyAppV1({...f.pool,connect:async()=>client} as unknown as Pool,{...f.config,recordedContext:{resolveDisplay:async()=>null,publicHistoricalCrop:{scope,archive:parsePdokHistoricalCropReferenceV1(cropBytes,cropReceipt,sha256(cropBytes))},publicSoilReference:v}});
+ const url=root+'/field-a/recorded-context';
+ try{const out=await app.inject({method:'GET',url,headers:bearer});assert.equal(out.statusCode,200,out.body);assert.equal(out.json().public_soil_reference.soil_code,'cHn23t');assert.equal(out.json().public_soil_reference.field_measurement,false);assert.equal(out.json().crop.status,'UNAVAILABLE');geometry=null;assert.equal((await app.inject({method:'GET',url,headers:bearer})).json().public_soil_reference,undefined);f.revokeLand();assert.equal((await app.inject({method:'GET',url,headers:bearer})).statusCode,403);}finally{await app.close();}
+});
