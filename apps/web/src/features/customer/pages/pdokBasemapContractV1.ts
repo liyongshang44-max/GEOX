@@ -20,10 +20,16 @@ export function parsePdokTileContractV1(xml:string):PdokTileContractV1{
  const l=layer[0],m=matrix[0];
  if(!children(l,'TileMatrixSetLink').some(e=>value(e,'TileMatrixSet')===matrixSet)||!/(?:EPSG[:/]+(?:0\/)?3857)$/.test(value(m,'SupportedCRS')))throw Error('PDOK_GRID_MISMATCH');
  // Accept only the known official origin/path, with the exact advertised placeholders.
- const resources=children(l,'ResourceURL').filter(e=>e.getAttribute('resourceType')==='tile'&&e.getAttribute('format')==='image/jpeg');
- const templates=resources.map(e=>(e.getAttribute('template')??'').replace('{TileMatrixSet}',matrixSet).replace('{Style}','default'));
- const expected=PDOK_BASE_V1+'/'+layerId+'/'+matrixSet+'/{TileMatrix}/{TileCol}/{TileRow}.jpeg';
- if(!templates.includes(expected))throw Error('PDOK_TILE_TEMPLATE_NOT_ESTABLISHED');
+ const resources=children(l,'ResourceURL').filter(e=>e.getAttribute('resourceType')==='tile'&&['image/jpeg','image/png'].includes(e.getAttribute('format')??''));
+ const prefix=PDOK_BASE_V1+'/'+layerId+'/'+matrixSet+'/';
+ const templates=resources.map(e=>({format:e.getAttribute('format'),url:(e.getAttribute('template')??'').replace('{TileMatrixSet}',matrixSet).replace('{Style}','default').replace('/EPSG%3A3857/','/EPSG:3857/')}));
+ const validTemplates=templates.filter(x=>{
+  if(!x.url.startsWith(prefix))return false;
+  const rest=x.url.slice(prefix.length),match=/^({TileMatrix}|{TileCol}|{TileRow})\/({TileMatrix}|{TileCol}|{TileRow})\/({TileMatrix}|{TileCol}|{TileRow})\.(jpeg|jpg|png)$/.exec(rest);
+  return !!match&&new Set(match.slice(1,4)).size===3&&(x.format==='image/jpeg'?['jpeg','jpg'].includes(match[4]):match[4]==='png');
+ });
+ const expected=validTemplates.find(x=>x.format==='image/jpeg')?.url??validTemplates[0]?.url;
+ if(!expected)throw Error('PDOK_TILE_TEMPLATE_NOT_ESTABLISHED');
  const matrixIds:Record<number,string>={};
  for(const e of children(m,'TileMatrix')){
   const n=Number(value(e,'MatrixWidth')),z=Math.log2(n),identifier=value(e,'Identifier');
@@ -34,11 +40,11 @@ export function parsePdokTileContractV1(xml:string):PdokTileContractV1{
   matrixIds[z]=identifier;
  }
  const zooms=Object.keys(matrixIds).map(Number).sort((a,b)=>a-b);
- if(!zooms.length||zooms.at(-1)!<19||zooms.some((z,i)=>i>0&&z!==zooms[i-1]+1))throw Error('PDOK_MATRIX_RANGE_UNAVAILABLE');
+ if(!zooms.length||zooms[zooms.length-1]<19||zooms.some((z,i)=>i>0&&z!==zooms[i-1]+1))throw Error('PDOK_MATRIX_RANGE_UNAVAILABLE');
  let coverage:PdokTileContractV1['coverage']=null;
  const boxes=children(l,'WGS84BoundingBox');
  if(boxes.length===1){const a=value(boxes[0],'LowerCorner').split(/\s+/).map(Number),b=value(boxes[0],'UpperCorner').split(/\s+/).map(Number);if(a.length===2&&b.length===2&&[...a,...b].every(Number.isFinite)&&a[0]<b[0]&&a[1]<b[1])coverage=[a[0],a[1],b[0],b[1]];}
- return {template:expected,matrixIds,minZoom:zooms[0],maxZoom:zooms.at(-1)!,coverage};
+ return {template:expected,matrixIds,minZoom:zooms[0],maxZoom:zooms[zooms.length-1],coverage};
 }
 export async function loadPdokTileContractV1(signal:AbortSignal){
  const response=await fetch(PDOK_CAPABILITIES_V1,{credentials:'omit',redirect:'error',referrerPolicy:'origin',signal});

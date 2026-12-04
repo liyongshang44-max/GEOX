@@ -38,14 +38,14 @@ export default function ManagedFieldBasemapV1({geometry,fallback}:{geometry:Geom
    if(layer==='osm'){attach(L.tileLayer(OSM_TILES_V1,{maxNativeZoom:19,maxZoom:21,noWrap:true,keepBuffer:1,referrerPolicy:'origin',attribution:'&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'}));return;}
    const c=await loadPdokTileContractV1(abort.signal);if(!active)return;
    if(c.coverage&&(b.getWest()<c.coverage[0]||b.getSouth()<c.coverage[1]||b.getEast()>c.coverage[2]||b.getNorth()>c.coverage[3]))throw Error('PDOK_FIELD_OUTSIDE_COVERAGE');
-   const tile=L.tileLayer('',{minNativeZoom:c.minZoom,maxNativeZoom:c.maxZoom,maxZoom:21,noWrap:true,keepBuffer:1,referrerPolicy:'origin',attribution:'PDOK / <a href="https://www.pdok.nl/introductie/-/article/pdok-luchtfoto-rgb-open-">Beeldmateriaal Nederland</a> · <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>'});
+   const tile=L.tileLayer('',{minNativeZoom:c.minZoom,maxNativeZoom:c.maxZoom,maxZoom:21,noWrap:true,keepBuffer:1,referrerPolicy:'origin',attribution:'PDOK / <a href="https://www.beeldmateriaal.nl/">Samenwerkingsverband Beeldmateriaal</a> · <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>'});
    tile.getTileUrl=(coords:L.Coords)=>pdokTileUrlV1(c,coords.z,coords.x,coords.y);
    attach(tile);
   }catch{fail();}})();
   return()=>{active=false;abort.abort();if(timer!==undefined)window.clearTimeout(timer);if(tiles){tiles.off();if(m.hasLayer(tiles))m.removeLayer(tiles);}};
  },[mapReady,geometry,layer,retry]);
  React.useEffect(()=>{const change=()=>{setFull(document.fullscreenElement===shell.current);map.current?.invalidateSize({pan:false});};document.addEventListener('fullscreenchange',change);return()=>document.removeEventListener('fullscreenchange',change);},[]);
- const switchTo=(v:Layer)=>{setStatus('loading');setLayer(v);setRetry(n=>n+1);};
+ const switchTo=(v:Layer)=>{if(!mapReady){setStatus('unavailable');return;}setStatus('loading');setLayer(v);setRetry(n=>n+1);};
  const reset=()=>{if(map.current&&bounds.current)map.current.fitBounds(bounds.current,{padding:[24,24],maxZoom:layer==='pdok'?21:19,animate:false});};
  const toggleFull=async()=>{try{setFullError(false);if(document.fullscreenElement===shell.current)await document.exitFullscreen();else if(shell.current)await shell.current.requestFullscreen();}catch{setFullError(true);}};
  return <div ref={shell} className="managedFieldBasemapV1">
@@ -55,11 +55,11 @@ export default function ManagedFieldBasemapV1({geometry,fallback}:{geometry:Geom
    <button type="button" onClick={reset} disabled={!mapReady}>{t('定位田块','Fit field')}</button>
    <button type="button" onClick={()=>void toggleFull()} disabled={!document.fullscreenEnabled}>{full?t('退出全屏','Exit fullscreen'):t('全屏','Fullscreen')}</button>
   </div>
-  <div ref={canvas} className="managedFieldBasemapCanvasV1" aria-label={t('交互田块地图','Interactive field map')} style={status==='unavailable'?{position:'absolute',width:1,height:1,overflow:'hidden',visibility:'hidden'}:undefined}/>
+  <div ref={canvas} className="managedFieldBasemapCanvasV1" aria-label={t('交互田块地图','Interactive field map')} style={status==='unavailable'?{position:'absolute',overflow:'hidden',visibility:'hidden',pointerEvents:'none'}:undefined}/>
   {status==='loading'&&<p role="status">{t('正在读取底图服务…','Loading basemap…')}</p>}
   {status==='unavailable'&&<div role="status"><p>{t('底图服务不可用，保留原生边界。可切换底图或重新尝试。','Basemap unavailable; native boundary retained. Switch layers or retry.')}</p>{fallback}</div>}
   {fullError&&<p role="status">{t('浏览器未允许全屏。','Fullscreen not allowed by the browser.')}</p>}
   <p className="managedFieldBasemapNoteV1">{t('边界来自原生 WGS84 GeoJSON；底图仅供地理参考，不用于精确测绘。瓦片服务会收到当前视图的瓦片位置与浏览器来源，不发送田块编号、完整边界或 GEOX 凭据。','Boundary: native WGS84 GeoJSON. Basemap for geographic reference, not surveying. Tile providers receive viewport tile coordinates and browser origin, not field ID, full boundary or GEOX credentials.')}</p>
-  {layer==='osm'?<p className="managedFieldBasemapNoteV1">© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap contributors</a> · <a href="https://www.openstreetmap.org/fixthemap" target="_blank" rel="noreferrer">{t('报告地图问题','Report a map issue')}</a></p>:<p className="managedFieldBasemapNoteV1"><a href="https://www.pdok.nl/introductie/-/article/pdok-luchtfoto-rgb-open-" target="_blank" rel="noreferrer">PDOK / Beeldmateriaal Nederland</a> · <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">CC BY 4.0</a> · {t('最新公开航拍图层，不代表实时影像。','Latest public aerial layer, not live imagery.')}</p>}
+  {layer==='osm'?<p className="managedFieldBasemapNoteV1">© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap contributors</a> · <a href="https://www.openstreetmap.org/fixthemap" target="_blank" rel="noreferrer">{t('报告地图问题','Report a map issue')}</a></p>:<p className="managedFieldBasemapNoteV1"><a href="https://www.beeldmateriaal.nl/" target="_blank" rel="noreferrer">PDOK / Samenwerkingsverband Beeldmateriaal</a> · <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">CC BY 4.0</a> · {t('最新公开航拍图层，不代表实时影像。','Latest public aerial layer, not live imagery.')}</p>}
  </div>;
 }

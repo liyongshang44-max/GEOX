@@ -1,0 +1,80 @@
+// Product browser test with public, synthetic geometry, no customer data or live OSM traffic.
+// --live-pdok checks only a single public reference viewport, not customer acceptance.
+import assert from 'node:assert/strict';
+import {createServer} from 'node:http';
+import {readFile} from 'node:fs/promises';
+import {resolve} from 'node:path';
+import {chromium} from '@playwright/test';
+const live=process.argv.includes('--live-pdok');
+if(process.argv.length!==(live?3:2))throw Error('INVALID_BASEMAP_TEST_MODE');
+const dist=resolve('apps/web/.local-manager-r1-observe/dist');
+const field='basemap-fixture',ts=1760000000000,expiresAt=new Date(Date.now()+3600000).toISOString();
+const geometry={type:'Polygon',coordinates:[[[4.89,52.37],[4.891,52.37],[4.891,52.371],[4.89,52.371],[4.89,52.37]]]};
+const base='https://service.pdok.nl/hwh/luchtfotorgb/wmts/v1_0',prefix=base+'/Actueel_orthoHR/EPSG:3857/';
+const cap=(template=prefix+'{TileMatrix}/{TileCol}/{TileRow}.jpeg')=>'<Capabilities xmlns="http://www.opengis.net/wmts/1.0" xmlns:ows="http://www.opengis.net/ows/1.1" version="1.0.0"><Contents><Layer><ows:Identifier>Actueel_orthoHR</ows:Identifier><ows:WGS84BoundingBox><ows:LowerCorner>3 50</ows:LowerCorner><ows:UpperCorner>8 54</ows:UpperCorner></ows:WGS84BoundingBox><TileMatrixSetLink><TileMatrixSet>EPSG:3857</TileMatrixSet></TileMatrixSetLink><ResourceURL resourceType="tile" format="image/jpeg" template="'+template+'"/></Layer><TileMatrixSet><ows:Identifier>EPSG:3857</ows:Identifier><ows:SupportedCRS>urn:ogc:def:crs:EPSG::3857</ows:SupportedCRS>'+Array.from({length:22},(_,z)=>'<TileMatrix><ows:Identifier>'+z+'</ows:Identifier><ScaleDenominator>'+559082264.0287178/2**z+'</ScaleDenominator><TopLeftCorner>-20037508.342789244 20037508.342789244</TopLeftCorner><TileWidth>256</TileWidth><TileHeight>256</TileHeight><MatrixWidth>'+2**z+'</MatrixWidth><MatrixHeight>'+2**z+'</MatrixHeight></TileMatrix>').join('')+'</TileMatrixSet></Contents></Capabilities>';
+const pixel=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2ZkAAAAASUVORK5CYII=','base64');
+const json=(res,status,body)=>{res.writeHead(status,{'content-type':'application/json','cache-control':'no-store'});res.end(JSON.stringify(body));};
+const csp="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://tile.openstreetmap.org https://service.pdok.nl; connect-src 'self' https://service.pdok.nl; object-src 'none'; frame-ancestors 'none'; base-uri 'none'";
+const server=createServer(async(req,res)=>{try{
+ const u=new URL(req.url,'http://127.0.0.1'),p=u.pathname;
+ if(req.method!=='GET')return json(res,404,{ok:false});
+ if(p==='/api/session')return json(res,200,{authenticated:true,csrf:'a'.repeat(43),expiresAt});
+ if(p==='/api/v1/manager/fields')return json(res,200,{ok:true,fields:[{field_id:field,name:'Basemap fixture',area_ha:null,field_updated_ts_ms:ts}]});
+ if(p==='/api/v1/manager/fields/'+field+'/geometry')return json(res,200,{field_id:field,geometry,geometry_updated_ts_ms:ts,field_updated_ts_ms:ts,ok:true});
+ if(p==='/api/v1/fields/'+field+'/soil-documents')return json(res,200,{ok:true,field_id:field,authority_ceiling:'MANAGER_CONFIRMED_REPORT_ASSERTION_ONLY',scientific_qualification:'NOT_ESTABLISHED',documents:[]});
+ if(p==='/customer/workspace'){res.writeHead(200,{'content-type':'text/html; charset=utf-8','content-security-policy':csp});return res.end(await readFile(resolve(dist,'index.html')));}
+ if(/^\/manager-assets\/assets\/[A-Za-z0-9_.-]+\.(js|css|png|svg|woff2?)$/.test(p)){const n=p.split('/').pop();res.writeHead(200,{'content-type':n.endsWith('.js')?'application/javascript':n.endsWith('.css')?'text/css':n.endsWith('.png')?'image/png':n.endsWith('.svg')?'image/svg+xml':'application/octet-stream'});return res.end(await readFile(resolve(dist,'assets',n)));}
+ return json(res,503,{ok:false});
+}catch{if(!res.headersSent)json(res,500,{ok:false});else res.end();}});
+await new Promise((ok,fail)=>{server.once('error',fail);server.listen(0,'127.0.0.1',ok);});
+const origin='http://127.0.0.1:'+server.address().port;
+let browser,mode='good',osm=0,pdok=0,caps=0,unexpected=0;
+try{
+ browser=await chromium.launch({headless:true});const page=await browser.newPage({viewport:{width:1100,height:850}});page.setDefaultTimeout(25000);
+ await page.route('**/*',async route=>{
+  const url=route.request().url(),u=new URL(url);
+  if(u.origin===origin)return route.continue();
+  if(u.hostname==='tile.openstreetmap.org'&&/^\/\d+\/\d+\/\d+\.png$/.test(u.pathname)){osm++;return route.fulfill({status:200,contentType:'image/png',body:pixel});}
+  if(url.startsWith(base+'?')&&u.searchParams.get('request')==='GetCapabilities'&&u.searchParams.get('service')==='WMTS'){
+   caps++;if(live)return route.continue();
+   return route.fulfill({status:200,contentType:'application/xml',headers:{'access-control-allow-origin':'*'},body:mode==='badcap'?cap('https://invalid.example/{TileMatrix}/{TileCol}/{TileRow}.jpeg'):cap()});
+  }
+  if(u.origin==='https://service.pdok.nl'&&u.pathname.startsWith('/hwh/luchtfotorgb/wmts/v1_0/Actueel_orthoHR/')&&u.search===''){
+   pdok++;if(live)return route.continue();if(mode==='tilefail')return route.abort();
+   assert.match(url,/\/EPSG:3857\/\d+\/\d+\/\d+\.jpeg$/);return route.fulfill({status:200,contentType:'image/png',body:pixel});
+  }
+  unexpected++;return route.abort();
+ });
+ await page.goto(origin+'/customer/workspace');
+ const canvas=page.locator('.managedFieldBasemapCanvasV1');
+ const fallback=page.getByText('底图服务不可用，保留原生边界。可切换底图或重新尝试。',{exact:true});
+ await canvas.locator('img.leaflet-tile-loaded').first().waitFor({state:'visible'});
+ await canvas.locator('.leaflet-overlay-pane path').first().waitFor({state:'visible'});
+ await canvas.locator('.leaflet-control-scale-line').first().waitFor({state:'visible'});
+ assert.ok(osm>0);
+ const button=page.getByRole('button',{name:'PDOK 航空影像',exact:true});
+ if(!live){
+  const first=canvas.locator('.leaflet-overlay-pane path').first();
+  const before=await first.getAttribute('d');await canvas.locator('.leaflet-control-zoom-out').click();
+  await page.waitForFunction(before=>document.querySelector('.leaflet-overlay-pane path')?.getAttribute('d')!==before,before);
+  await page.getByRole('button',{name:'定位田块',exact:true}).click();
+  await page.getByRole('button',{name:'全屏',exact:true}).click();
+  await page.waitForFunction(()=>Boolean(document.fullscreenElement));
+  await page.getByRole('button',{name:'退出全屏',exact:true}).click();
+  await page.waitForFunction(()=>!document.fullscreenElement);
+ }
+ await button.click();
+ await page.waitForFunction(()=>Array.from(document.querySelectorAll('img.leaflet-tile-loaded')).some(i=>i.src.startsWith('https://service.pdok.nl/')));
+ await canvas.locator('img.leaflet-tile-loaded').first().waitFor({state:'visible'});
+ assert.ok(caps>0&&pdok>0);
+ assert.equal(await fallback.isVisible(),false);
+ assert.ok(await page.getByRole('link',{name:/CC BY 4.0/}).count()>0);
+ if(live){console.log('PDOK_LIVE_CAPABILITIES_AND_PUBLIC_REFERENCE_TILES=PASS');console.log('PDOK_ACTUAL_CAPABILITIES='+caps+' TILE_REQUESTS='+pdok+' / PUBLIC_REFERENCE_FIXTURE_NOT_CUSTOMER_DATA');}
+ else {
+  mode='badcap';const count=pdok;await button.click();await fallback.waitFor({state:'visible'});assert.equal(pdok,count);await page.getByRole('img',{name:'实际 WGS84 田块边界示意'}).waitFor();
+  mode='tilefail';await button.click();await fallback.waitFor({state:'visible'});assert.ok(pdok>count);
+  await page.getByRole('button',{name:'普通地图',exact:true}).click();await canvas.locator('img.leaflet-tile-loaded').first().waitFor({state:'visible'});assert.equal(await fallback.isVisible(),false);
+  assert.equal(unexpected,0);
+  console.log('PASS_R1_BASEMAP_BROWSER_FIXTURE / GEOMETRY_LAYER_SCALE_ZOOM_FULLSCREEN_SWITCH_CAPABILITIES_NEGATIVE_TILE_FAILURE_FALLBACK');
+ }
+}finally{await browser?.close();await new Promise(ok=>server.close(ok));}
