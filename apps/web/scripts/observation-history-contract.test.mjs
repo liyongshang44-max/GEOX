@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { observationHistoryPath, parseObservationPage } from "../src/api/observationHistoryContract.ts";
+import { observationHistoryPath, parseObservationPage, parseManagerObservationPage, managerObservationHistoryPath, readManagerObserveFields, readManagerObservationHistory } from "../src/api/observationHistoryContract.ts";
 const digest = "sha256:" + "a".repeat(64);
 const t = "2026-11-01T08:00:00+08:00";
 const scope = {tenant_id:"t",project_id:"p",group_id:"g",field_id:"f",season_id:"s",zone_id:"z"};
@@ -21,3 +21,28 @@ for(const [name,mutate] of [
  ["malformed digest",p=>p.items[0].fact_content_hash="bad"],["inconsistent count",p=>p.count=2],
  ["duplicate fact",p=>{p.items.push(p.items[0]);p.count=2;}]
 ])test("reject "+name,()=>{const f=fixture();mutate(f.projection);assert.throws(()=>parseObservationPage(f,"f"),/OBSERVATION_RESPONSE_CONTRACT_MISMATCH/);});
+
+function managerFixture() { return {ok:true,...fixture().projection}; }
+test("Manager uses identical native provenance and server as-of",()=>{
+ const raw=managerFixture();assert.deepEqual(parseManagerObservationPage(raw,"f"),parseObservationPage(fixture(),"f"));
+ assert.throws(()=>parseManagerObservationPage({...raw,ok:false},"f"));
+ assert.throws(()=>parseManagerObservationPage({ok:true,items:raw.items,status:raw.status},"f"));
+});
+for(const [name,mutate] of [
+ ["wrong field",p=>p.field_ref="other"],["cross scope",p=>p.items[0].scope.project_id="other"],
+ ["promotion",p=>p.current_condition_effect="CURRENT"],["missing permission",p=>p.items[0].data_use.customer_visible=false],
+ ["missing as-of",p=>delete p.page.as_of],["unavailable with values",p=>p.status="UNAVAILABLE"],
+ ["source digest",p=>p.items[0].source_record_hash="bad"]
+])test("Manager rejects "+name,()=>{const p=managerFixture();mutate(p);assert.throws(()=>parseManagerObservationPage(p,"f"));});
+test("Manager GET-only exact paths, no Client token or browser scope",async()=>{
+ const paths=[];const transport=async(path,init)=>{paths.push(path);assert.equal(init.method,"GET");assert.equal(init.cache,"no-store");assert.equal(init.redirect,"error");assert.equal(init.credentials,"same-origin");assert.equal(new Headers(init.headers).has("authorization"),false);return Response.json(path.endsWith("/fields")?{ok:true,fields:[{field_id:"f",name:"Field",area_ha:null,field_updated_ts_ms:1}]}:managerFixture());};
+ const fields=await readManagerObserveFields(transport);assert.equal(fields[0].field_id,"f");assert.equal((await readManagerObservationHistory(transport,fields[0].field_id,"opaque.cursor")).rows[0].factId,"fact");
+ assert.deepEqual(paths,["/api/v1/manager/fields","/api/v1/manager/fields/f/observations?limit=50&cursor=opaque.cursor"]);
+ assert.throws(()=>managerObservationHistoryPath("..",null));assert.throws(()=>managerObservationHistoryPath("f?tenant=x",null));
+});
+test("Manager denial and malformed inventory do not return data",async()=>{
+ for(const status of [401,403,503])await assert.rejects(readManagerObservationHistory(async()=>Response.json(managerFixture(),{status}),"f",null));
+ await assert.rejects(readManagerObserveFields(async()=>Response.json({ok:true,fields:[{field_id:"../other"}]})));
+ const row={field_id:"f",name:"Field",area_ha:null,field_updated_ts_ms:1};
+ await assert.rejects(readManagerObserveFields(async()=>Response.json({ok:true,fields:[row,row]})));
+});

@@ -6,17 +6,20 @@ import { ProductEmptyState, ProductErrorState, ProductLoadingState, ProductSecti
 import { useLocale } from "../../../lib/locale";
 
 type State = { kind: "loading" } | { kind: "error" } | { kind: "page"; page: ObservationPage };
-export default function CustomerObservationHistory({ fieldRef }: { fieldRef: string }) {
+export default function CustomerObservationHistory({ fieldRef, readPage = readObservationHistory }: {
+  fieldRef: string;
+  readPage?: (fieldRef: string, cursor: string | null) => Promise<ObservationPage>;
+}) {
   const { text: t } = useLocale();
   const [request, setRequest] = React.useState<{ cursor: string | null; sequence: number }>({ cursor: null, sequence: 0 });
   const [state, setState] = React.useState<State>({ kind: "loading" });
   React.useEffect(() => {
     let active = true;
-    void readObservationHistory(fieldRef, request.cursor)
+    void readPage(fieldRef, request.cursor)
       .then(page => { if (active) setState({ kind: "page", page }); })
       .catch(() => { if (active) setState({ kind: "error" }); });
     return () => { active = false; };
-  }, [fieldRef, request]);
+  }, [fieldRef, request, readPage]);
   function load(cursor: string | null) {
     // Discard previously displayed measurements before revalidation; no page cache.
     setState({ kind: "loading" });

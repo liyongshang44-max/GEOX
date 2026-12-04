@@ -20,6 +20,8 @@ import {
 } from "../../../design-system/product";
 import { localizedText, useLocale, type LocaleCode, type LocalizedCopy } from "../../../lib/locale";
 import "./CustomerWorkspacePage.css";
+import CustomerObservationHistory from "./CustomerObservationHistory";
+import { readManagerObserveFields, readManagerObservationHistory, type ManagerObserveField, type ManagerObserveTransport } from "../../../api/observationHistoryContract";
 
 const COPY = {
   eyebrow: { zh: "GEOX · 客户工作台", en: "GEOX · Customer workspace" },
@@ -102,7 +104,62 @@ function reportingLabel(state: "CURRENT" | "LIMITED" | "UNAVAILABLE", locale: Lo
   return t(COPY.notResolved, locale);
 }
 
-export default function CustomerWorkspacePage(): React.ReactElement {
+// The existing FOUI entry can be composed with a verified FDW gateway session.
+// The ordinary Client route remains unchanged. Never infer Manager authority
+// from local storage, URL parameters, a Client role, or an unavailable provider.
+export type ManagerObserveSession = { sessionKey: string; transport: ManagerObserveTransport };
+export default function CustomerWorkspacePage({ manager }: { manager?: ManagerObserveSession } = {}): React.ReactElement {
+  if (manager) {
+    if (!manager.sessionKey) throw new Error("MANAGER_OBSERVE_SESSION_REQUIRED");
+    return <ManagerObserveWorkspace key={manager.sessionKey} transport={manager.transport} />;
+  }
+  return <ClientWorkspace />;
+}
+
+function ManagerObserveWorkspace({ transport }: { transport: ManagerObserveTransport }): React.ReactElement {
+  const { text: t } = useLocale();
+  const [fields, setFields] = React.useState<ManagerObserveField[] | null>(null);
+  const [failed, setFailed] = React.useState(false);
+  const [field, setField] = React.useState("");
+  const [revision, setRevision] = React.useState(0);
+  const readPage = React.useCallback((id: string, cursor: string | null) =>
+    readManagerObservationHistory(transport, id, cursor), [transport]);
+
+  React.useEffect(() => {
+    let active = true;
+    setFields(null); setField(""); setFailed(false);
+    void readManagerObserveFields(transport)
+      .then(value => { if (active) setFields(value); })
+      .catch(() => { if (active) setFailed(true); });
+    return () => { active = false; };
+  }, [transport, revision]);
+
+  function refresh() {
+    setFields(null); setField(""); setFailed(false); setRevision(v => v + 1);
+  }
+  const selected = fields?.find(f => f.field_id === field);
+  return <ProductPageShell surface="customer" width="wide" ariaLabel={t("田块观察", "Field Observe")} className="customerWorkspacePage"
+    top={<ProductPageHeader title={t("田块观察", "Field Observe")} lead={t("正式经理授权范围内的历史观测。", "Historical observations in the formal manager's authorized scope.")} />}>
+    <ProductBoundaryBanner tone="readOnly" title={t("只读观察", "Read-only Observe")}
+      description={t("田块访问与来源展示许可独立。历史观测不是当前根区状态。", "Land access and source display grants are independent. Historical observations are not current root-zone state.")} />
+    <ProductSectionCard title={t("我的田块", "My fields")}>
+      <button type="button" className="customerWorkspaceLink" onClick={refresh}>{t("重新读取田块", "Read fields again")}</button>
+      {failed ? <ProductErrorState surface="customer" title={t("田块读取失败", "Field read failed")} message={t("请核对正式经理登录及土地授权。", "Check formal manager sign-in and land grants.")} /> :
+        fields === null ? <ProductLoadingState surface="customer" label={t("读取授权田块", "Reading authorized fields")} /> :
+        fields.length === 0 ? <ProductEmptyState surface="customer" title={t("没有获授权的田块", "No authorized fields")} /> :
+        <div className="customerWorkspaceList">{fields.map(f => <article className="customerWorkspaceListItem" key={f.field_id}>
+          <div><strong>{f.name}</strong><p>{f.field_id}</p></div>
+          <button type="button" className="customerWorkspaceLink" aria-pressed={field === f.field_id} onClick={() => setField(f.field_id)}>{t("查看田块", "View field")}</button>
+        </article>)}</div>}
+    </ProductSectionCard>
+    {selected && <CustomerObservationHistory key={selected.field_id} fieldRef={selected.field_id} readPage={readPage} />}
+    <ProductSectionCard title={t("当前根区水分状态", "Current root-zone water status")}>
+      <ProductStateBlock surface="customer" kind="unavailable" title={t("当前状态未接线", "Current state not connected")} description={t("历史点位观测不替代当前根区状态。", "Historical point observations do not substitute for current root-zone state.")} />
+    </ProductSectionCard>
+  </ProductPageShell>;
+}
+
+function ClientWorkspace(): React.ReactElement {
   const { locale } = useLocale();
   const [result, setResult] = React.useState<ProductApiSingleResponseV1<CustomerOverviewProjectionV1> | null>(null);
   const [loading, setLoading] = React.useState(true);

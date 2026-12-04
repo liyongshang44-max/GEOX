@@ -42,9 +42,14 @@ export function observationHistoryPath(fieldRef: string, cursor: string | null):
 }
 
 export function parseObservationPage(raw: unknown, fieldRef: string): ObservationPage {
-  const root = obj(raw), p = obj(root.projection), e = obj(p.envelope), scope = obj(e.subject_scope), page = obj(p.page);
-  if (root.schema_version !== "geox.product-api.response.v1" ||
-      p.schema_version !== "geox.field-observation-history-projection.v1" ||
+  const root = obj(raw);
+  if (root.schema_version !== "geox.product-api.response.v1") fail();
+  return parseObservationProjection(root.projection, fieldRef);
+}
+
+function parseObservationProjection(raw: unknown, fieldRef: string): ObservationPage {
+  const p = obj(raw), e = obj(p.envelope), scope = obj(e.subject_scope), page = obj(p.page);
+  if (p.schema_version !== "geox.field-observation-history-projection.v1" ||
       e.projection_type !== "EVIDENCE_CASE" || e.projection_semantics !== "HISTORICAL_REPLAY" ||
       e.non_authoritative !== true || e.authority_ceiling !== "NON_AUTHORITATIVE_PRODUCT_PROJECTION_ONLY" ||
       p.current_condition_effect !== "NO_PROMOTION" || p.field_ref !== fieldRef || scope.field_id !== fieldRef ||
@@ -83,4 +88,50 @@ export function parseObservationPage(raw: unknown, fieldRef: string): Observatio
       limitations: strings(i.limitations), approvalRef: text(use.approval_ref) };
   });
   return { fieldRef, status: p.status, rows, nextCursor, asOf, reasons };
+}
+
+// The same native projection, transported through the independently authorized
+// Manager endpoint. Do not synthesize a Client envelope or convert roles.
+export function parseManagerObservationPage(raw: unknown, fieldRef: string): ObservationPage {
+  const root = obj(raw);
+  if (root.ok !== true) fail();
+  return parseObservationProjection(root, fieldRef);
+}
+
+export type ManagerObserveTransport = (path: string, init: RequestInit) => Promise<Response>;
+export type ManagerObserveField = { field_id: string; name: string; area_ha: number | null; field_updated_ts_ms: number };
+const managerFieldId = (id: unknown): string => {
+  if (typeof id !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(id)) fail();
+  return id;
+};
+export function managerObservationHistoryPath(fieldRef: string, cursor: string | null): string {
+  managerFieldId(fieldRef);
+  const q = new URLSearchParams({ limit: "50" });
+  if (cursor !== null) {
+    if (!cursor || cursor.length > 4096) fail();
+    q.set("cursor", cursor);
+  }
+  return "/api/v1/manager/fields/" + encodeURIComponent(fieldRef) + "/observations?" + q.toString();
+}
+async function managerRead(transport: ManagerObserveTransport, path: string): Promise<unknown> {
+  const r = await transport(path, {method:"GET", cache:"no-store", redirect:"error", credentials:"same-origin", headers:{accept:"application/json"}});
+  if (!r.ok) throw new Error("MANAGER_OBSERVE_READ_REJECTED");
+  return r.json();
+}
+export async function readManagerObserveFields(transport: ManagerObserveTransport): Promise<ManagerObserveField[]> {
+  const root = obj(await managerRead(transport, "/api/v1/manager/fields"));
+  if (root.ok !== true || !Array.isArray(root.fields) || root.fields.length > 100) fail();
+  const seen = new Set<string>();
+  return root.fields.map(raw => {
+    const f = obj(raw), field_id = managerFieldId(f.field_id);
+    const name = f.name, area_ha = f.area_ha, field_updated_ts_ms = f.field_updated_ts_ms;
+    if (seen.has(field_id) || typeof name !== "string" ||
+        (area_ha !== null && (typeof area_ha !== "number" || !Number.isFinite(area_ha))) ||
+        typeof field_updated_ts_ms !== "number" || !Number.isSafeInteger(field_updated_ts_ms) || field_updated_ts_ms < 0) fail();
+    seen.add(field_id);
+    return {field_id, name, area_ha, field_updated_ts_ms};
+  });
+}
+export async function readManagerObservationHistory(transport: ManagerObserveTransport, fieldRef: string, cursor: string | null): Promise<ObservationPage> {
+  return parseManagerObservationPage(await managerRead(transport, managerObservationHistoryPath(fieldRef, cursor)), fieldRef);
 }
