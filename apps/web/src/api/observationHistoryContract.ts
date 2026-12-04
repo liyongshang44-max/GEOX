@@ -1,3 +1,4 @@
+import type { HistoricalForecast, HistoricalForecastRun, ForecastPoint } from "./managerWorkspaceV1";
 // R1 Observe: customer display contract only. No scientific inference or write authority.
 export type ObservationRow = {
   factId: string; factHash: string; sourceRecordId: string; sourceRecordHash: string;
@@ -134,4 +135,92 @@ export async function readManagerObserveFields(transport: ManagerObserveTranspor
 }
 export async function readManagerObservationHistory(transport: ManagerObserveTransport, fieldRef: string, cursor: string | null): Promise<ObservationPage> {
   return parseManagerObservationPage(await managerRead(transport, managerObservationHistoryPath(fieldRef, cursor)), fieldRef);
+}
+
+// P-22: consume the existing native archive projection. A missing grant is not
+// a forecast, and a historical model estimate is never a current observation.
+export function managerHistoricalForecastPath(fieldRef: string): string {
+  return "/api/v1/manager/fields/" + encodeURIComponent(managerFieldId(fieldRef)) + "/historical-forecast";
+}
+function forecastId(v: unknown): string {
+  const x = text(v);
+  if (!/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$/.test(x)) fail();
+  return x;
+}
+function forecastHash(v: unknown): string {
+  const x = text(v);
+  if (!/^sha256:[a-f0-9]{64}$/.test(x)) fail();
+  return x;
+}
+function forecastRef(v: unknown) {
+  const r = obj(v);
+  return {fact_id:forecastId(r.fact_id), object_id:forecastId(r.object_id), determinism_hash:forecastHash(r.determinism_hash)};
+}
+function forecastDecimal(v: unknown): string {
+  const x = text(v);
+  if (!/^-?\d+\.\d{6}$/.test(x) || !Number.isFinite(Number(x))) fail();
+  return x;
+}
+function forecastPoints(v: unknown, issuedAt: string, length: number): ForecastPoint[] {
+  if (!Array.isArray(v) || v.length !== length) fail();
+  return v.map((raw,i) => {
+    const p = obj(raw);
+    const target_time = instant(p.target_time);
+    if (p.horizon_hour !== i+1 || target_time !== new Date(Date.parse(issuedAt)+(i+1)*3600000).toISOString()) fail();
+    return {horizon_hour:i+1,target_time,storage_mean_mm:forecastDecimal(p.storage_mean_mm),storage_variance_mm2:forecastDecimal(p.storage_variance_mm2),available_water_fraction:forecastDecimal(p.available_water_fraction),determinism_hash:text(p.determinism_hash)};
+  });
+}
+export type ManagerHistoricalForecastView = HistoricalForecast & {
+  approvalRef?: string;
+  scope?: {tenant_id:string;project_id:string;group_id:string;field_id:string;season_id:string;zone_id:string};
+};
+export function parseManagerHistoricalForecast(raw: unknown, fieldRef: string): ManagerHistoricalForecastView {
+  managerFieldId(fieldRef);
+  const p = obj(raw);
+  if (p.ok !== true || p.semantics !== "HISTORICAL_MODEL_ESTIMATES_AND_NOT_EXECUTED_SCENARIOS" ||
+      p.action_authority !== false || p.current_condition_effect !== "NO_PROMOTION" ||
+      (p.status !== "AVAILABLE" && p.status !== "UNAVAILABLE") || !Array.isArray(p.runs) || p.runs.length>24) fail();
+  const base = {action_authority:false as const,current_condition_effect:"NO_PROMOTION" as const};
+  if (p.status === "UNAVAILABLE") {
+    if (p.runs.length || p.scope !== undefined || p.approval_ref !== undefined) fail();
+    return {...base,status:"UNAVAILABLE",runs:[]};
+  }
+  if (!p.runs.length) fail();
+  const scope = obj(p.scope);
+  const binding = {tenant_id:forecastId(scope.tenant_id),project_id:forecastId(scope.project_id),group_id:forecastId(scope.group_id),field_id:forecastId(scope.field_id),season_id:forecastId(scope.season_id),zone_id:forecastId(scope.zone_id)};
+  if (binding.field_id !== fieldRef) fail();
+  const approvalRef = forecastId(p.approval_ref);
+  const factIds = new Set<string>(), objectIds = new Set<string>();
+  const register = (ref: ReturnType<typeof forecastRef>) => {
+    if (factIds.has(ref.fact_id) || objectIds.has(ref.object_id)) fail();
+    factIds.add(ref.fact_id);objectIds.add(ref.object_id);
+    return ref;
+  };
+  const options = [["NO_ACTION","0.000000"],["IRRIGATE_NOW_15MM","15.000000"],["IRRIGATE_NOW_25MM","25.000000"]];
+  const runs: HistoricalForecastRun[] = p.runs.map(raw => {
+    const r = obj(raw), forecast_ref = register(forecastRef(r.forecast_ref)), issued_at = instant(r.issued_at);
+    if (!issued_at.endsWith(":00:00.000Z") || new Date(Date.parse(issued_at)).toISOString()!==issued_at || Date.parse(issued_at)>Date.now()) fail();
+    const status = r.status;
+    if (status !== "COMPLETED" && status !== "BLOCKED") fail();
+    const reason_codes = strings(r.reason_codes), source_posterior_ref = forecastId(r.source_posterior_ref);
+    forecastHash(r.source_posterior_hash);
+    if (status==="COMPLETED" ? reason_codes.length!==0 : !reason_codes.length) fail();
+    const points = forecastPoints(r.points,issued_at,status==="COMPLETED"?72:0);
+    let scenarios: HistoricalForecastRun["scenarios"] = null;
+    if (r.scenarios !== null) {
+      const ss = obj(r.scenarios);
+      register(forecastRef(ss.scenario_ref));
+      if (status!=="COMPLETED" || !Array.isArray(ss.options) || ss.options.length!==options.length) fail();
+      scenarios={options:ss.options.map((raw,i)=>{
+        const o=obj(raw);
+        if(o.option_id!==options[i][0]||o.requested_irrigation_mm!==options[i][1]||o.execution_status!=="NOT_EXECUTED")fail();
+        return {option_id:options[i][0],requested_irrigation_mm:options[i][1],execution_status:"NOT_EXECUTED" as const,points:forecastPoints(o.points,issued_at,72)};
+      })};
+    }
+    return {forecast_ref,issued_at,status,source_posterior_ref,reason_codes,points,scenarios};
+  });
+  return {...base,status:"AVAILABLE",scope:binding,approvalRef,runs};
+}
+export async function readManagerHistoricalForecast(transport: ManagerObserveTransport, fieldRef: string): Promise<ManagerHistoricalForecastView> {
+  return parseManagerHistoricalForecast(await managerRead(transport,managerHistoricalForecastPath(fieldRef)),fieldRef);
 }

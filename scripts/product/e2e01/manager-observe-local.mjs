@@ -45,8 +45,9 @@ async function run(){
   const exists=async()=>{const r=await pool.query('SELECT field_id FROM public.field_index_v1 WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id=$4',[scope.tenant_id,scope.project_id,scope.group_id,field]);return r.rowCount===1;};
   const grants=directory(readPolicy,cfg.subject,exists);
   app=createManagerObserveReadOnlyAppV1(pool,{identity,issuer,canonicalTenantRef:tenant,resolveLandInventory:grants.resolveLandInventory,resolveLandGrant:async x=>x.action==='READ_FIELD_GEOMETRY'?grants.resolveLandGrant(x):null});
-  // This first local consumer has only P-01/P-08. No source display grant supplied.
-  // Other native readers exist in the app but are not exposed by this composition.
+  // P-01/P-08/P-22 read surface. Neither scientific display grant is supplied
+  // by this local composition; both native routes therefore fail closed.
+  // Other native readers exist in the app but are not exposed here.
   app.addHook('onRequest',async(req,reply)=>{
    if(req.headers.host!=='127.0.0.1:14176'||!isManagerObserveRead(req.method,req.raw.url))return reply.code(403).send({ok:false,error:'R1_LOCAL_READ_SCOPE_DENIED'});
   });

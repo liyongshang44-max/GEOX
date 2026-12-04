@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { observationHistoryPath, parseObservationPage, parseManagerObservationPage, managerObservationHistoryPath, readManagerObserveFields, readManagerObservationHistory } from "../src/api/observationHistoryContract.ts";
+import { observationHistoryPath, parseObservationPage, parseManagerObservationPage, managerObservationHistoryPath, readManagerObserveFields, readManagerObservationHistory, parseManagerHistoricalForecast, managerHistoricalForecastPath, readManagerHistoricalForecast } from "../src/api/observationHistoryContract.ts";
 const digest = "sha256:" + "a".repeat(64);
 const t = "2026-11-01T08:00:00+08:00";
 const scope = {tenant_id:"t",project_id:"p",group_id:"g",field_id:"f",season_id:"s",zone_id:"z"};
@@ -45,4 +45,44 @@ test("Manager denial and malformed inventory do not return data",async()=>{
  await assert.rejects(readManagerObserveFields(async()=>Response.json({ok:true,fields:[{field_id:"../other"}]})));
  const row={field_id:"f",name:"Field",area_ha:null,field_updated_ts_ms:1};
  await assert.rejects(readManagerObserveFields(async()=>Response.json({ok:true,fields:[row,row]})));
+});
+
+const issued="2026-11-01T00:00:00.000Z";
+const fhash="sha256:"+"b".repeat(64);
+const forecastPoint=(i)=>({horizon_hour:i+1,target_time:new Date(Date.parse(issued)+(i+1)*3600000).toISOString(),storage_mean_mm:"12.345678",storage_variance_mm2:"0.000000",available_water_fraction:"0.000000",determinism_hash:fhash});
+function forecastFixture(){
+ const points=Array.from({length:72},(_,i)=>forecastPoint(i));
+ return {ok:true,semantics:"HISTORICAL_MODEL_ESTIMATES_AND_NOT_EXECUTED_SCENARIOS",action_authority:false,current_condition_effect:"NO_PROMOTION",status:"AVAILABLE",scope:{...scope},approval_ref:"approval",
+ runs:[{forecast_ref:{fact_id:"forecast-fact",object_id:"forecast",determinism_hash:fhash},issued_at:issued,status:"COMPLETED",source_posterior_ref:"posterior",source_posterior_hash:fhash,reason_codes:[],points,scenarios:{scenario_ref:{fact_id:"scenario-fact",object_id:"scenario",determinism_hash:fhash},options:[["NO_ACTION","0.000000"],["IRRIGATE_NOW_15MM","15.000000"],["IRRIGATE_NOW_25MM","25.000000"]].map(([option_id,requested_irrigation_mm])=>({option_id,requested_irrigation_mm,execution_status:"NOT_EXECUTED",points:structuredClone(points)}))}}]};
+}
+test("P-22 retains 72 forecast and 216 scenario points without calculation",()=>{
+ const f=forecastFixture(),p=parseManagerHistoricalForecast(f,"f");
+ assert.equal(p.runs[0].points.length,72);assert.equal(p.runs[0].points[0].storage_mean_mm,"12.345678");
+ assert.equal(p.runs[0].scenarios.options.flatMap(o=>o.points).length,216);
+ assert.equal(p.approvalRef,"approval");
+});
+test("P-22 distinguishes unavailable and original blocked forecast from a completed series",()=>{
+ const f=forecastFixture(),{scope,approval_ref,...rest}=f;
+ assert.deepEqual(parseManagerHistoricalForecast({...rest,status:"UNAVAILABLE",runs:[]},"f").runs,[]);
+ Object.assign(f.runs[0],{status:"BLOCKED",points:[],scenarios:null,reason_codes:["NO_FORCING"]});
+ assert.equal(parseManagerHistoricalForecast(f,"f").runs[0].status,"BLOCKED");
+});
+for(const [name,mutate] of [
+ ["wrong field",p=>p.scope.field_id="foreign"],
+ ["promotion",p=>p.current_condition_effect="CURRENT"],
+ ["action authority",p=>p.action_authority=true],
+ ["missing grant",p=>delete p.approval_ref],
+ ["unavailable containing results",p=>p.status="UNAVAILABLE"],
+ ["missing hour",p=>p.runs[0].points.pop()],
+ ["reordered hours",p=>p.runs[0].points.reverse()],
+ ["bad target time",p=>p.runs[0].points[0].target_time=issued],
+ ["nonfinite value",p=>p.runs[0].points[0].storage_mean_mm="Infinity"],
+ ["executed scenario",p=>p.runs[0].scenarios.options[0].execution_status="EXECUTED"],
+ ["duplicate native reference",p=>p.runs[0].scenarios.scenario_ref=p.runs[0].forecast_ref],
+ ["invalid hash",p=>p.runs[0].forecast_ref.determinism_hash="bad"]
+])test("P-22 rejects "+name,()=>{const p=forecastFixture();mutate(p);assert.throws(()=>parseManagerHistoricalForecast(p,"f"));});
+test("P-22 native GET path contains no scope, body or write method",async()=>{
+ assert.throws(()=>managerHistoricalForecastPath("f?tenant_id=x"));
+ const p=await readManagerHistoricalForecast(async(path,init)=>{assert.equal(path,"/api/v1/manager/fields/f/historical-forecast");assert.equal(init.method,"GET");assert.equal(init.cache,"no-store");assert.equal(init.body,undefined);return Response.json(forecastFixture());},"f");
+ assert.equal(p.status,"AVAILABLE");
 });

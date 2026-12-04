@@ -21,7 +21,8 @@ import {
 import { localizedText, useLocale, type LocaleCode, type LocalizedCopy } from "../../../lib/locale";
 import "./CustomerWorkspacePage.css";
 import CustomerObservationHistory from "./CustomerObservationHistory";
-import { readManagerObserveFields, readManagerObservationHistory, type ManagerObserveField, type ManagerObserveTransport } from "../../../api/observationHistoryContract";
+import HistoricalForecastPanelV1 from "../../manager/HistoricalForecastPanelV1";
+import { readManagerObserveFields, readManagerObservationHistory, readManagerHistoricalForecast, type ManagerHistoricalForecastView, type ManagerObserveField, type ManagerObserveTransport } from "../../../api/observationHistoryContract";
 
 const COPY = {
   eyebrow: { zh: "GEOX · 客户工作台", en: "GEOX · Customer workspace" },
@@ -152,11 +153,40 @@ function ManagerObserveWorkspace({ transport }: { transport: ManagerObserveTrans
           <button type="button" className="customerWorkspaceLink" aria-pressed={field === f.field_id} onClick={() => setField(f.field_id)}>{t("查看田块", "View field")}</button>
         </article>)}</div>}
     </ProductSectionCard>
-    {selected && <CustomerObservationHistory key={selected.field_id} fieldRef={selected.field_id} readPage={readPage} />}
+    {selected && <React.Fragment key={selected.field_id}>
+      <CustomerObservationHistory fieldRef={selected.field_id} readPage={readPage} />
+      <ManagerHistoricalForecast fieldRef={selected.field_id} transport={transport} />
+    </React.Fragment>}
     <ProductSectionCard title={t("当前根区水分状态", "Current root-zone water status")}>
       <ProductStateBlock surface="customer" kind="unavailable" title={t("当前状态未接线", "Current state not connected")} description={t("历史点位观测不替代当前根区状态。", "Historical point observations do not substitute for current root-zone state.")} />
     </ProductSectionCard>
   </ProductPageShell>;
+}
+
+function ManagerHistoricalForecast({fieldRef,transport}:{fieldRef:string;transport:ManagerObserveTransport}):React.ReactElement {
+  const {text:t,locale}=useLocale();
+  const [result,setResult]=React.useState<ManagerHistoricalForecastView|null>(null);
+  const [loading,setLoading]=React.useState(true),[failed,setFailed]=React.useState(false);
+  const [runId,setRunId]=React.useState(""),[revision,setRevision]=React.useState(0);
+  React.useEffect(()=>{
+    let active=true;
+    setResult(null);setLoading(true);setFailed(false);setRunId("");
+    void readManagerHistoricalForecast(transport,fieldRef)
+      .then(value=>{if(active){setResult(value);setRunId(value.runs[0]?.forecast_ref.object_id??"");}})
+      .catch(()=>{if(active)setFailed(true);})
+      .finally(()=>{if(active)setLoading(false);});
+    return ()=>{active=false;};
+  },[transport,fieldRef,revision]);
+  const refresh=()=>{setResult(null);setRunId("");setFailed(false);setLoading(true);setRevision(v=>v+1);};
+  return <ProductSectionCard title={t("历史水分预测与情景","Historical water forecasts and scenarios")}>
+    <button type="button" className="customerWorkspaceLink" onClick={refresh}>{t("重新读取预测","Read forecasts again")}</button>
+    {loading?<ProductLoadingState surface="customer" label={t("读取历史预测","Reading historical forecasts")}/>:
+      failed||!result?<ProductErrorState surface="customer" title={t("历史预测读取失败","Forecast read failed")} message={t("未显示旧预测，请核对数据来源及授权。","Previous forecasts are not shown; check the data source and permission.")}/>:
+      <>
+        <HistoricalForecastPanelV1 language={locale==="en-US"?"en":"zh"} forecast={result} runId={runId} onRunChange={setRunId}/>
+        {result.status==="AVAILABLE"&&<p>{t("展示许可引用","Display approval reference")}: {result.approvalRef}</p>}
+      </>}
+  </ProductSectionCard>;
 }
 
 function ClientWorkspace(): React.ReactElement {

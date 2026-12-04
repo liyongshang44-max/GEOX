@@ -21,6 +21,7 @@ once("const result=await upstream.text();if(result.length>1_000_000)return abort
 export function isManagerObserveRead(method,raw){
  if(method!=='GET'||typeof raw!=='string'||raw.length>8192||/[\x00-\x20#\\]/.test(raw))return false;
  if(raw==='/api/v1/manager/fields')return true;
+ if(/^\/api\/v1\/manager\/fields\/[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\/historical-forecast$/.test(raw))return true;
  const [path,query,...extra]=raw.split('?');
  if(extra.length||!/^\/api\/v1\/manager\/fields\/[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\/observations$/.test(path))return false;
  if(query===undefined)return true;

@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {deriveObserveGateway,isManagerObserveRead} from './gateway-derive.mjs';
-test('R1 gateway forwards only inventory and observation GETs',()=>{
+test('R1 gateway forwards only inventory, observation and historical forecast GETs',()=>{
  const base='/api/v1/manager/fields',obs=base+'/field-a/observations';
- for(const path of [base,obs,obs+'?limit=50',obs+'?limit=50&cursor=abc.def'])assert.equal(isManagerObserveRead('GET',path),true);
- for(const method of ['POST','PUT','PATCH','DELETE','HEAD','OPTIONS'])for(const path of [base,obs])assert.equal(isManagerObserveRead(method,path),false);
- for(const path of [base+'?tenant_id=x',obs+'?tenant_id=x',obs+'?limit=100',obs+'?limit=50&limit=50',obs+'?cursor=',obs+'?cursor=a&cursor=b',base+'/../fields',base+'/%66ield-a/observations',obs+'#fragment',base+'/field-a/customer-native-twin',base+'/field-a/historical-forecast','/api/cases','/api/bootstrap','/api/product/v1/overview','/api/v1/ao-act/tasks','http://127.0.0.1:14176'+obs])assert.equal(isManagerObserveRead('GET',path),false,path);
+ for(const path of [base,obs,obs+'?limit=50',obs+'?limit=50&cursor=abc.def',base+'/field-a/historical-forecast'])assert.equal(isManagerObserveRead('GET',path),true);
+ for(const method of ['POST','PUT','PATCH','DELETE','HEAD','OPTIONS'])for(const path of [base,obs,base+'/field-a/historical-forecast'])assert.equal(isManagerObserveRead(method,path),false);
+ for(const path of [base+'?tenant_id=x',obs+'?tenant_id=x',obs+'?limit=100',obs+'?limit=50&limit=50',obs+'?cursor=',obs+'?cursor=a&cursor=b',base+'/../fields',base+'/%66ield-a/observations',obs+'#fragment',base+'/field-a/customer-native-twin',base+'/field-a/historical-forecast?tenant_id=x',base+'/field-a/historical-forecast?','/api/cases','/api/bootstrap','/api/product/v1/overview','/api/v1/ao-act/tasks','http://127.0.0.1:14176'+obs])assert.equal(isManagerObserveRead('GET',path),false,path);
 });
 test('derivation uses exact original anchors and access-token forwarding, not mixed business proxy',()=>{
  const source=[
