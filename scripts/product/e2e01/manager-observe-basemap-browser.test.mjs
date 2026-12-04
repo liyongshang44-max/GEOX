@@ -14,7 +14,7 @@ const field='basemap-fixture',ts=1760000000000,expiresAt=new Date(Date.now()+360
 const geometry={type:'Polygon',coordinates:[[[4.89,52.37],[4.891,52.37],[4.891,52.371],[4.89,52.371],[4.89,52.37]]]};
 const base='https://service.pdok.nl/hwh/luchtfotorgb/wmts/v1_0',prefix=base+'/Actueel_orthoHR/EPSG:3857/';
 const cap=(template=prefix+'{TileMatrix}/{TileCol}/{TileRow}.jpeg')=>'<Capabilities xmlns="http://www.opengis.net/wmts/1.0" xmlns:ows="http://www.opengis.net/ows/1.1" version="1.0.0"><Contents><Layer><ows:Identifier>Actueel_orthoHR</ows:Identifier><ows:WGS84BoundingBox><ows:LowerCorner>3 50</ows:LowerCorner><ows:UpperCorner>8 54</ows:UpperCorner></ows:WGS84BoundingBox><TileMatrixSetLink><TileMatrixSet>EPSG:3857</TileMatrixSet></TileMatrixSetLink><ResourceURL resourceType="tile" format="image/jpeg" template="'+template+'"/></Layer><TileMatrixSet><ows:Identifier>EPSG:3857</ows:Identifier><ows:SupportedCRS>urn:ogc:def:crs:EPSG::3857</ows:SupportedCRS>'+Array.from({length:22},(_,z)=>'<TileMatrix><ows:Identifier>'+z+'</ows:Identifier><ScaleDenominator>'+559082264.0287178/2**z+'</ScaleDenominator><TopLeftCorner>-20037508.342789244 20037508.342789244</TopLeftCorner><TileWidth>256</TileWidth><TileHeight>256</TileHeight><MatrixWidth>'+2**z+'</MatrixWidth><MatrixHeight>'+2**z+'</MatrixHeight></TileMatrix>').join('')+'</TileMatrixSet></Contents></Capabilities>';
-const pixel=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2ZkAAAAASUVORK5CYII=','base64');
+const pixel=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGO49OAiAAULAoSjFo2SAAAAAElFTkSuQmCC','base64');
 const json=(res,status,body)=>{res.writeHead(status,{'content-type':'application/json','cache-control':'no-store'});res.end(JSON.stringify(body));};
 const csp="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://tile.openstreetmap.org https://service.pdok.nl; connect-src 'self' https://service.pdok.nl; object-src 'none'; frame-ancestors 'none'; base-uri 'none'";
 const server=createServer(async(req,res)=>{try{
@@ -49,11 +49,12 @@ try{
  });
  await page.goto(origin+'/customer/workspace');
  const canvas=page.locator('.managedFieldBasemapCanvasV1');
+ const waitReady=()=>page.locator('.managedFieldBasemapV1[data-basemap-status="ready"]').waitFor({state:'visible'});
  const fallback=page.getByText('底图服务不可用，保留原生边界。可切换底图或重新尝试。',{exact:true});
  await canvas.locator('img.leaflet-tile-loaded').first().waitFor({state:'visible'});
  await canvas.locator('.leaflet-overlay-pane path').first().waitFor({state:'visible'});
  await canvas.locator('.leaflet-control-scale-line').first().waitFor({state:'visible'});
- assert.ok(osm>0);
+ await waitReady();assert.ok(osm>0);
  const button=page.getByRole('button',{name:'PDOK 航空影像',exact:true});
  if(!live){
   const first=canvas.locator('.leaflet-overlay-pane path').first();
@@ -68,14 +69,14 @@ try{
  await button.click();
  await page.waitForFunction(()=>Array.from(document.querySelectorAll('img.leaflet-tile-loaded')).some(i=>i.src.startsWith('https://service.pdok.nl/')));
  await canvas.locator('img.leaflet-tile-loaded').first().waitFor({state:'visible'});
- assert.ok(caps>0&&pdok>0);
+ await waitReady();assert.ok(caps>0&&pdok>0);
  assert.equal(await fallback.isVisible(),false);
  assert.ok(await page.getByRole('link',{name:/CC BY 4.0/}).count()>0);
- if(live){console.log('PDOK_LIVE_CAPABILITIES_AND_PUBLIC_REFERENCE_TILES=PASS');console.log('PDOK_ACTUAL_CAPABILITIES='+caps+' TILE_REQUESTS='+pdok+' / PUBLIC_REFERENCE_FIXTURE_NOT_CUSTOMER_DATA');}
+ if(live){const tile=await page.locator('img.leaflet-tile-loaded').first().getAttribute('src');assert.ok(tile?.startsWith('https://service.pdok.nl/'));console.log('PDOK_PUBLIC_SAMPLE_TILE='+tile);console.log('PDOK_LIVE_CAPABILITIES_AND_PUBLIC_REFERENCE_TILES=PASS');console.log('PDOK_ACTUAL_CAPABILITIES='+caps+' TILE_REQUESTS='+pdok+' / PUBLIC_REFERENCE_FIXTURE_NOT_CUSTOMER_DATA');}
  else {
   mode='badcap';const count=pdok;await button.click();await fallback.waitFor({state:'visible'});assert.equal(pdok,count);await page.getByRole('img',{name:'实际 WGS84 田块边界示意'}).waitFor();
   mode='tilefail';await button.click();await fallback.waitFor({state:'visible'});assert.ok(pdok>count);
-  await page.getByRole('button',{name:'普通地图',exact:true}).click();await canvas.locator('img.leaflet-tile-loaded').first().waitFor({state:'visible'});assert.equal(await fallback.isVisible(),false);
+  await page.getByRole('button',{name:'普通地图',exact:true}).click();await canvas.locator('img.leaflet-tile-loaded').first().waitFor({state:'visible'});await waitReady();assert.equal(await fallback.isVisible(),false);
   assert.equal(unexpected,0);
   console.log('PASS_R1_BASEMAP_BROWSER_FIXTURE / GEOMETRY_LAYER_SCALE_ZOOM_FULLSCREEN_SWITCH_CAPABILITIES_NEGATIVE_TILE_FAILURE_FALLBACK');
  }

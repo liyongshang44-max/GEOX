@@ -49,7 +49,7 @@ export default function ManagedFieldBasemapV1({geometry,fallback}:{geometry:Geom
  const switchTo=(v:Layer)=>{setStatus('loading');setLayer(v);if(!mapReady)setMapAttempt(n=>n+1);else setRetry(n=>n+1);};
  const reset=()=>{if(map.current&&bounds.current)map.current.fitBounds(bounds.current,{padding:[24,24],maxZoom:layer==='pdok'?21:19,animate:false});};
  const toggleFull=async()=>{try{setFullError(false);if(document.fullscreenElement===shell.current)await document.exitFullscreen();else if(shell.current)await shell.current.requestFullscreen();}catch{setFullError(true);}};
- return <div ref={shell} className="managedFieldBasemapV1">
+ return <div ref={shell} className="managedFieldBasemapV1" data-basemap-status={status}>
   <div className="managedFieldBasemapControlsV1" aria-label={t('田块地图工具','Field map tools')}>
    <button type="button" aria-pressed={layer==='osm'} onClick={()=>switchTo('osm')}>{t('普通地图','Street map')}</button>
    <button type="button" aria-pressed={layer==='pdok'} onClick={()=>switchTo('pdok')}>{t('PDOK 航空影像','PDOK aerial imagery')}</button>
