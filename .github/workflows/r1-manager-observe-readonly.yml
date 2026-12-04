@@ -4,6 +4,10 @@ on:
     paths:
       - 'apps/server/src/modules/product/manager_observe_readonly_app_v1*'
       - 'apps/server/src/routes/manager_observation_history_v1.ts'
+      - 'apps/server/src/routes/manager_field_observe_context_v1.ts'
+      - 'apps/server/src/services/knmi_historical_weather_display_v1*'
+      - 'apps/web/src/features/customer/pages/ManagedFieldObserveContextPanelV1.tsx'
+      - 'scripts/product/e2e01/knmi-historical-file-readback.mjs'
       - 'apps/server/src/routes/manager_crop_reviews_v1.ts'
       - 'apps/server/src/product_projection/customer/manager_scientific_result_v1.ts'
       - 'apps/web/src/features/manager/ScientificResultPanelV1.tsx'
@@ -37,7 +41,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @geox/server typecheck
-      - run: node --import tsx --test apps/server/src/modules/product/manager_observe_readonly_app_v1.test.ts apps/server/src/product_projection/customer/field_observation_history_v1.test.ts apps/server/test/manager_historical_forecast_v1.test.ts
+      - run: node --import tsx --test apps/server/src/modules/product/manager_observe_readonly_app_v1.test.ts apps/server/src/product_projection/customer/field_observation_history_v1.test.ts apps/server/test/manager_historical_forecast_v1.test.ts apps/server/src/services/knmi_historical_weather_display_v1.test.ts
       - run: pnpm --filter @geox/web typecheck
       - run: node --test scripts/product/e2e01/contract.test.mjs scripts/product/e2e01/manager-observe-gateway.test.mjs
       - run: node --check scripts/product/e2e01/manager-observe-local.mjs
@@ -49,3 +53,18 @@ jobs:
         if: ${{ !cancelled() && steps.browser_install.outcome == 'success' }}
         continue-on-error: true
         run: node scripts/product/e2e01/manager-observe-basemap-browser.test.mjs --live-pdok
+      - name: KNMI official public archive readback (one-off, no credentials)
+        continue-on-error: true
+        run: |
+          tmp=$(mktemp -d)
+          curl --fail --silent --show-error --proto '=https' --max-time 45 --max-filesize 8000000 'https://cdn.knmi.nl/knmi/map/page/klimatologie/gegevens/daggegevens/etmgeg_340.zip' -o "$tmp/station.zip"
+          python - "$tmp" <<'PY'
+          import sys, pathlib, zipfile, hashlib
+          p=pathlib.Path(sys.argv[1]); z=p/'station.zip'
+          with zipfile.ZipFile(z) as f:
+              entries=[x for x in f.infolist() if not x.is_dir() and x.filename.lower().endswith('.txt')]
+              assert len(entries)==1 and 0<entries[0].file_size<=8*1024*1024
+              (p/'station.txt').write_bytes(f.read(entries[0]))
+          print('KNMI_ARCHIVE_ZIP_SHA256='+hashlib.sha256(z.read_bytes()).hexdigest())
+          PY
+          node --import tsx scripts/product/e2e01/knmi-historical-file-readback.mjs "$tmp/station.txt"
