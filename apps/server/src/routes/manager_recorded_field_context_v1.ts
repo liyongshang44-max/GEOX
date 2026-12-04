@@ -3,6 +3,7 @@
 import type {FastifyInstance} from 'fastify';
 import type {Pool,PoolClient} from 'pg';
 import {ManagerAuthorityErrorV1,type ManagerAuthorityV1,type ManagerAuthorizerV1} from '../auth/manager_authority_v1.js';
+import {bindPdokHistoricalCropReferenceV1,type PdokHistoricalCropBindingV1} from '../services/pdok_historical_crop_reference_v1.js';
 import {readFopExecutionEvidenceV1} from '../product_projection/customer/fop_execution_evidence_read_v1.js';
 import type {FopReadSourcesV0} from '../product_projection/customer/irrigation_outcome_case_v1.js';
 const kinds=['crop','devices','plans'] as const;
@@ -13,6 +14,7 @@ type Display={scope:Scope;actor_id:string;credential_ref:string;kind:Kind;approv
 export type ManagerRecordedFieldContextConfigV1={
  // Reuse approved source composition; no default grant and no policy writer.
  resolveDisplay:(authority:ManagerAuthorityV1,kind:Kind)=>Promise<Display|null>;
+ publicHistoricalCrop?:PdokHistoricalCropBindingV1;
  // Optional trusted existing Case reader, not a grant issuer. It must perform current
  // authenticated Case READ and return exact source records, never test-only input.
  resolveExecutionCase?:(input:{authority:ManagerAuthorityV1;credential:string;plan_ref:string;plan_fact_ref:string;task_ref:string|null})=>Promise<FopReadSourcesV0|null>;
@@ -89,8 +91,25 @@ export function registerManagerRecordedFieldContextV1(app:FastifyInstance,pool:P
     return records.length?{records,more:plans.more||plans.records.length>10,valid_until:new Date(Math.min(deadline,Date.parse(latest.valid_until))).toISOString()}:null;
    };
    const execution=await readExecution();current();
+   // Public source is independent of private crop-context authority, and only
+   // displayed for the current manager's exact recorded polygon and scope.
+   const publicCrop=async()=>{
+    const binding=config?.publicHistoricalCrop;
+    if(!binding||!keys.every(k=>binding.scope[k]===a[k]))return null;
+    let c:PoolClient|undefined;
+    try{
+     c=await pool.connect();await c.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');await c.query("SET LOCAL statement_timeout='5s'");
+     const rows=(await c.query('SELECT p.polygon_geojson_json FROM public.field_index_v1 f JOIN public.field_polygon_v1 p ON p.tenant_id=f.tenant_id AND p.field_id=f.field_id WHERE f.tenant_id=$1 AND f.project_id=$2 AND f.group_id=$3 AND f.field_id=$4',keys.map(k=>a[k]))).rows;
+     let geometry=rows.length===1?rows[0].polygon_geojson_json:null;
+     if(typeof geometry==='string')geometry=JSON.parse(geometry);
+     const data=bindPdokHistoricalCropReferenceV1(binding,a,geometry);
+     await c.query('COMMIT');current();
+     return data?{...data,valid_until:new Date(a.valid_until_ms).toISOString()}:null;
+    }catch(e){if(c)await c.query('ROLLBACK').catch(()=>{});if(e instanceof ManagerAuthorityErrorV1)throw e;current();return null;}finally{c?.release();}
+   };
+   const historical=await publicCrop();current();
    const visible=execution&&Date.parse(execution.valid_until)>Date.now()?execution:null;
-   return reply.send({ok:true,field_id,action_authority:false,crop:fresh(crop),devices:fresh(devices),plans:fresh(plans),biological_stage_authority:'NOT_ESTABLISHED',alerts:'NOT_ESTABLISHED',execution_evidence:visible?'RECORDED':'NOT_ESTABLISHED',...(visible?{execution_details:visible}:{})});
+   return reply.send({ok:true,field_id,action_authority:false,crop:fresh(crop),devices:fresh(devices),plans:fresh(plans),biological_stage_authority:'NOT_ESTABLISHED',alerts:'NOT_ESTABLISHED',execution_evidence:visible?'RECORDED':'NOT_ESTABLISHED',...(visible?{execution_details:visible}:{}),...(historical&&Date.parse(historical.valid_until)>Date.now()?{public_historical_crop:historical}:{})});
   }catch(e){if(e instanceof ManagerAuthorityErrorV1)return reply.code(e.status).send({ok:false,error:e.message});return reply.code(503).send({ok:false,error:'RECORDED_CONTEXT_UNAVAILABLE'});}
  });
 }

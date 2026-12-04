@@ -1,6 +1,7 @@
 // Isolated composition only: existing FDW identity, existing owner land policy,
 // native R1 read app. Never provisions a role, grants data rights or starts a writer.
 import {readFileSync,statSync} from 'node:fs';
+import {parsePdokHistoricalCropReferenceV1} from '../../../apps/server/src/services/pdok_historical_crop_reference_v1.ts';
 import {parseKnmiStationHourlyHistoryV1} from '../../../apps/server/src/domain/agronomy/knmi_station_hourly_history_v1.ts';
 import {parseKnmiDailyArchiveDisplayV1} from '../../../apps/server/src/services/knmi_historical_weather_display_v1.ts';
 import {resolve,join} from 'node:path';
@@ -63,7 +64,14 @@ async function run(){
    must(file&&sha&&at&&statSync(file).isFile()&&statSync(file).size<=2*1024*1024,'R1_KNMI_HOURLY_INPUT');
    knmiHourlyArchive=parseKnmiStationHourlyHistoryV1(readFileSync(file),sha,at);
   }
-  app=createManagerObserveReadOnlyAppV1(pool,{fieldContext:weatherSource==='OPEN_METEO_CUSTOMER_GRID'?{weatherGrid:location=>readExactFieldWeatherGridV1(location,weatherKey)}:knmiHourlyArchive?{knmiHourlyArchive}:knmiDailyArchive?{knmiDailyArchive}:undefined,identity,issuer,canonicalTenantRef:tenant,resolveLandInventory:grants.resolveLandInventory,resolveLandGrant:async x=>['READ_FIELD_GEOMETRY','READ_SOIL_DOCUMENT','READ_CROP_REVIEW'].includes(x.action)?grants.resolveLandGrant(x):null});
+  let publicHistoricalCrop;
+  if(process.env.GEOX_R1_PDOK_HISTORICAL_DIRECTORY){
+   const root=resolve(process.env.GEOX_R1_PDOK_HISTORICAL_DIRECTORY),raw=join(root,'PDOK-ORIGINAL.geojson'),receipt=join(root,'SOURCE-RECEIPT.json');
+   must(statSync(raw).isFile()&&statSync(raw).size<=1000000&&statSync(receipt).isFile()&&statSync(receipt).size<=16384,'R1_PDOK_HISTORICAL_INPUT');
+   const archive=parsePdokHistoricalCropReferenceV1(readFileSync(raw),readFileSync(receipt),'c0c90cffb60894fef08f2a72d0980f267736a2fc45686c46bda319ca76c5e133');
+   publicHistoricalCrop={scope:{...scope,field_id:field},archive};
+  }
+  app=createManagerObserveReadOnlyAppV1(pool,{recordedContext:publicHistoricalCrop?{resolveDisplay:async()=>null,publicHistoricalCrop}:undefined,fieldContext:weatherSource==='OPEN_METEO_CUSTOMER_GRID'?{weatherGrid:location=>readExactFieldWeatherGridV1(location,weatherKey)}:knmiHourlyArchive?{knmiHourlyArchive}:knmiDailyArchive?{knmiDailyArchive}:undefined,identity,issuer,canonicalTenantRef:tenant,resolveLandInventory:grants.resolveLandInventory,resolveLandGrant:async x=>['READ_FIELD_GEOMETRY','READ_SOIL_DOCUMENT','READ_CROP_REVIEW'].includes(x.action)?grants.resolveLandGrant(x):null});
   // Reuse existing READ_CROP_REVIEW grant. A07/A08 still require the original
   // independent display resolver ports; absent live approval, content is unavailable.
   app.addHook('onRequest',async(req,reply)=>{

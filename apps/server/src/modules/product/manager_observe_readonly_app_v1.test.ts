@@ -192,3 +192,23 @@ test('F13 existing recorded-context requires authorized exact case, preserves un
   for(const m of ['wrong','drift','test','denied'] as const){mode=m;reads=0;const q=queueReads;r=await read();v=r.json();assert.equal(v.execution_evidence,'NOT_ESTABLISHED',m+':'+r.body);assert.equal(v.execution_details,undefined);if(m!=='drift')assert.equal(queueReads,q);if(m==='denied')assert.equal(reads,0);}
  }finally{await app.close();}
 });
+
+test('public historical crop uses exact source digest, receipt, geometry and authorized field; no private crop promotion',async()=>{
+ const {parsePdokHistoricalCropReferenceV1,bindPdokHistoricalCropReferenceV1,PDOK_CROP_ID,PDOK_CROP_URL}=await import('../../services/pdok_historical_crop_reference_v1.js');
+ const f=fixture(),scope={tenant_id:'tenant-a',project_id:'project-a',group_id:'group-a',field_id:'field-a'};
+ const geometry={type:'Polygon',coordinates:[[[4.342,51.449],[4.343,51.449],[4.343,51.450],[4.342,51.450],[4.342,51.449]]]};
+ const bytes=Buffer.from(JSON.stringify({type:'Feature',id:PDOK_CROP_ID,geometry,properties:{category:'Bouwland',jaar:2025,gewascode:259,gewas:'Mais, snij-',status:'Definitief'}}));
+ const receipt={source:'RVO BRP Gewaspercelen / PDOK',source_url:PDOK_CROP_URL,license:'Public Domain Mark 1.0',source_field_id:PDOK_CROP_ID,source_year:2025,crop:'Mais, snij-',crop_code:259,source_status:'Definitief',raw_sha256:sha256(bytes),geometry_sha256:sha256(JSON.stringify(geometry)),binding_kind:'LOCAL_PUBLIC_HISTORICAL_REFERENCE_FIELD_ONLY',geox_field_id:'field_geox_e2e01_001',ownership_or_current_crop_claim:false,retrieved_at:'2026-11-27T09:55:14.000Z'};
+ const receiptBytes=Buffer.from(JSON.stringify(receipt)),archive=parsePdokHistoricalCropReferenceV1(bytes,receiptBytes,sha256(bytes));
+ assert.throws(()=>parsePdokHistoricalCropReferenceV1(bytes,receiptBytes,'0'.repeat(64)));
+ assert.throws(()=>parsePdokHistoricalCropReferenceV1(bytes,Buffer.from(JSON.stringify({...receipt,crop_code:999})),sha256(bytes)));
+ assert.equal(bindPdokHistoricalCropReferenceV1({scope,archive},{...scope,field_id:'other'},geometry),null);
+ let rows=1,reads=0,changed=false;
+ const c={async query(sql:string,args?:unknown[]){if(sql.startsWith('SELECT')){reads++;assert.deepEqual(args,Object.values(scope));return {rows:Array.from({length:rows},()=>({polygon_geojson_json:changed?{...geometry,coordinates:[[[1,1],[2,1],[2,2],[1,2],[1,1]]]}:geometry}))};}assert.match(sql,/^(BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY|SET LOCAL|COMMIT|ROLLBACK)/);return {rows:[]};},release(){}};
+ const app=createManagerObserveReadOnlyAppV1({...f.pool,connect:async()=>c} as unknown as Pool,{...f.config,recordedContext:{resolveDisplay:async()=>null,publicHistoricalCrop:{scope,archive}}});
+ const url=root+'/field-a/recorded-context',read=()=>app.inject({method:'GET',url,headers:bearer});
+ try{assert.equal((await app.inject({method:'GET',url})).statusCode,401);assert.equal((await app.inject({method:'GET',url:root+'/other/recorded-context',headers:bearer})).statusCode,403);assert.equal(reads,0);
+ const x=await read(),v=x.json();assert.equal(x.statusCode,200,x.body);assert.equal(v.public_historical_crop.source_year,2025);assert.equal(v.public_historical_crop.crop_code,259);assert.equal(v.public_historical_crop.spatial_binding,'EXACT_RECORDED_POLYGON');assert.equal(v.public_historical_crop.current_crop_authority,false);assert.equal(v.crop.status,'UNAVAILABLE');assert.equal(v.execution_evidence,'NOT_ESTABLISHED');
+ changed=true;assert.equal((await read()).json().public_historical_crop,undefined);changed=false;rows=2;assert.equal((await read()).json().public_historical_crop,undefined);f.revokeLand();assert.equal((await read()).statusCode,403);
+ }finally{await app.close();}
+});
