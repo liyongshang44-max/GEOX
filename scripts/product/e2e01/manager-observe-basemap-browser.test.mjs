@@ -30,10 +30,10 @@ const server=createServer(async(req,res)=>{try{
 }catch{if(!res.headersSent)json(res,500,{ok:false});else res.end();}});
 await new Promise((ok,fail)=>{server.once('error',fail);server.listen(0,'127.0.0.1',ok);});
 const origin='http://127.0.0.1:'+server.address().port;
-let browser,page,mode='good',osm=0,pdok=0,caps=0,unexpected=0;const errors=[];let stage='startup';
+let browser,page,mode='good',osm=0,pdok=0,caps=0,unexpected=0;const errors=[],pageErrors=[];let stage='startup';
 try{
  browser=await chromium.launch({headless:true});page=await browser.newPage({viewport:{width:1100,height:850}});page.setDefaultTimeout(25000);
- page.on('pageerror',e=>errors.push(String(e.message).slice(0,300)));page.on('console',msg=>{if(msg.type()==='error')errors.push(msg.text().slice(0,300));});
+ page.on('pageerror',e=>{pageErrors.push(String(e.message).slice(0,300));errors.push(String(e.message).slice(0,300));});page.on('console',msg=>{if(msg.type()==='error')errors.push(msg.text().slice(0,300));});
  await page.route('**/*',async route=>{
   const url=route.request().url(),u=new URL(url);
   if(u.origin===origin)return route.continue();
@@ -57,6 +57,32 @@ try{
  await canvas.locator('.leaflet-control-scale-line').first().waitFor({state:'visible'});
  await waitReady();assert.ok(osm>0);
  const button=page.getByRole('button',{name:'PDOK 航空影像',exact:true});
+ // Verify both layers use the same Web Mercator transform, not merely that the SVG path changes.
+ const aligned=async(host,zoom)=>page.waitForFunction(({host,zoom,geometry})=>{
+  const canvas=document.querySelector('.managedFieldBasemapCanvasV1'),path=canvas?.querySelector('.leaflet-overlay-pane path');
+  if(!canvas||!path||canvas.classList.contains('leaflet-zoom-anim'))return false;
+  const bounds=path.getBoundingClientRect(),points=geometry.coordinates[0];
+  for(const img of canvas.querySelectorAll('img.leaflet-tile-loaded')){
+   const u=new URL(img.src);if(u.hostname!==host||!img.complete||!img.naturalWidth)continue;
+   const m=/\/(\d+)\/(\d+)\/(\d+)\.(?:png|jpeg)$/.exec(u.pathname);if(!m)continue;
+   const [z,x,y]=m.slice(1).map(Number);if(zoom!==null&&z!==zoom)continue;
+   const r=img.getBoundingClientRect();if(r.width<=0||r.height<=0)continue;
+   const xy=points.map(([lon,lat])=>{const s=Math.sin(lat*Math.PI/180),n=2**z;return [r.left+((lon+180)/360*n-x)*r.width,r.top+((0.5-Math.log((1+s)/(1-s))/(4*Math.PI))*n-y)*r.height];});
+   const expected=[Math.min(...xy.map(p=>p[0])),Math.min(...xy.map(p=>p[1])),Math.max(...xy.map(p=>p[0])),Math.max(...xy.map(p=>p[1]))];
+   if([bounds.left,bounds.top,bounds.right,bounds.bottom].every((v,i)=>Math.abs(v-expected[i])<5))return z;
+  }
+  return false;
+ },{host,zoom,geometry});
+ const zoomSync=async(host)=>{
+  const initial=await aligned(host,null);const z=await initial.jsonValue();await initial.dispose();
+  assert.ok(Number.isInteger(z)&&z>0);
+  await canvas.locator('.leaflet-control-zoom-out').click();
+  await aligned(host,z-1);await waitReady();
+  await canvas.locator('.leaflet-control-zoom-in').click();
+  await aligned(host,z);await waitReady();
+  assert.deepEqual(pageErrors,[],'map lifecycle must not leak zoom event handlers');
+ };
+
  if(!live){
   stage='zoom-and-fullscreen';const first=canvas.locator('.leaflet-overlay-pane path').first();
   const before=await first.getAttribute('d');await canvas.locator('.leaflet-control-zoom-out').click();
@@ -75,9 +101,13 @@ try{
  assert.ok(await page.getByRole('link',{name:/CC BY 4.0/}).count()>0);
  if(live){const tile=await page.locator('img.leaflet-tile-loaded').first().getAttribute('src');assert.ok(tile?.startsWith('https://service.pdok.nl/'));console.log('PDOK_PUBLIC_SAMPLE_TILE='+tile);console.log('PDOK_LIVE_CAPABILITIES_AND_PUBLIC_REFERENCE_TILES=PASS');console.log('PDOK_ACTUAL_CAPABILITIES='+caps+' TILE_REQUESTS='+pdok+' / PUBLIC_REFERENCE_FIXTURE_NOT_CUSTOMER_DATA');}
  else {
+  stage='pdok-post-switch-zoom-alignment';await zoomSync('service.pdok.nl');
   stage='pdok-negative-capability';mode='badcap';const count=pdok;await button.click();await fallback.waitFor({state:'visible'});assert.equal(pdok,count);await page.getByRole('img',{name:'实际 WGS84 田块边界示意'}).waitFor();
   stage='pdok-negative-tiles';mode='tilefail';await button.click();await fallback.waitFor({state:'visible'});assert.ok(pdok>count);
+  await page.waitForFunction(()=>document.querySelectorAll('.managedFieldBasemapCanvasV1 .leaflet-tile-pane img').length===0);
+  assert.deepEqual(pageErrors,[],'failed tile layer must detach outside the Leaflet load callback');
   stage='osm-recovery';await page.getByRole('button',{name:'普通地图',exact:true}).click();await canvas.locator('img.leaflet-tile-loaded').first().waitFor({state:'visible'});await waitReady();assert.equal(await fallback.isVisible(),false);
+  stage='osm-post-recovery-zoom-alignment';await zoomSync('tile.openstreetmap.org');
   assert.equal(unexpected,0);
   console.log('PASS_R1_BASEMAP_BROWSER_FIXTURE / GEOMETRY_LAYER_SCALE_ZOOM_FULLSCREEN_SWITCH_CAPABILITIES_NEGATIVE_TILE_FAILURE_FALLBACK');
  }
