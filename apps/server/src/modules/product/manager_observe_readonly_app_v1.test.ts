@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { Pool } from 'pg';
+import {digest} from '../../domain/field/soil_csv_p2_v1.js';
 import type { GeoxLandGrantV1, VerifiedAssertion, FormalIdentityPortV1 } from '../../auth/manager_authority_v1.js';
 import { createManagerObserveReadOnlyAppV1, MANAGER_OBSERVE_READ_PATHS_V1, type ManagerObserveReadOnlyCompositionV1 } from './manager_observe_readonly_app_v1.js';
 
@@ -63,3 +64,19 @@ test('wrong field, forged query scope, revoked land, revoked membership and expi
 });
 test('missing authoritative inventory configuration fails at composition',()=>{const f=fixture();assert.throws(()=>createManagerObserveReadOnlyAppV1(f.pool,{...f.config,resolveLandInventory:undefined}),/MANAGER_OBSERVE_INVENTORY_PROVIDER_REQUIRED/);});
 test('composition rejects registration of an additional route',async()=>{const f=fixture(),app=createManagerObserveReadOnlyAppV1(f.pool,f.config);try{assert.throws(()=>app.post('/unexpected-write',async()=>({ok:true})),/MANAGER_OBSERVE_ROUTE_BOUNDARY_VIOLATION/);}finally{await app.close();}});
+
+test('existing crop-review inventory reads scoped native rows only, without writes',async()=>{
+ const f=fixture(),queries:string[]=[];
+ const scope={tenant_id:'tenant-a',project_id:'project-a',group_id:'group-a',field_id:'field-a'};
+ const intent={review_id:'review-a',question_type:'CROP_SUITABILITY_REVIEW',crop_codes:['CORN','SOYBEAN'],target_start_date:'2026-11-01',target_end_date:'2026-12-01',documents:[]};
+ const basis={scope,intent,audit:{credential_ref:'private-not-returned'}},result={basis_sha256:digest(basis),status:'PENDING_NATIVE_ASSESSMENT',action_authority:false};
+ const row={review_id:'review-a',actor_id:'manager-a',intent_sha256:digest({scope,actor_id:'manager-a',intent}),basis,result,result_sha256:digest(result),created_at:'2026-11-01T00:00:00.000Z'};
+ const client={async query(sql:string,args?:unknown[]){queries.push(sql);if(sql.startsWith('SELECT')){
+ assert.deepEqual(args,['tenant-a','project-a','group-a','field-a']);
+ if(sql.includes('public.field_index_v1'))return {rowCount:1,rows:[{field_id:'field-a'}]};
+ assert.match(sql,/geox_manager_v1\.field_crop_review_p3_v1/);return {rowCount:1,rows:[row]};
+ }return {rows:[]};},release(){}};
+ const pool={...f.pool,connect:async()=>client} as unknown as Pool;
+ const app=createManagerObserveReadOnlyAppV1(pool,f.config);
+ try{const x=await app.inject({method:'GET',url:root+'/field-a/crop-reviews',headers:bearer});assert.equal(x.statusCode,200,x.body);assert.deepEqual(x.json(),{ok:true,reviews:[{review_id:'review-a',created_at:row.created_at,intent,status:'PENDING_NATIVE_ASSESSMENT',action_authority:false}],more_history_available:false});assert.equal(queries[0],'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');assert.equal(queries.at(-1),'COMMIT');assert.ok(queries.every(sql=>!/\b(INSERT|UPDATE|DELETE|FOR UPDATE)\b/.test(sql)));}finally{await app.close();}
+});

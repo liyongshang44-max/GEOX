@@ -113,3 +113,15 @@ test("A08 authorized recorded result keeps native statuses and enforces expiry",
  assert.equal(parseManagerScientificResult(x,reviewId).assessments[0].conditions[0].status,"UNKNOWN");
  assert.throws(()=>parseManagerScientificResult({...x,valid_until:new Date(Date.now()-1).toISOString()},reviewId));
 });
+
+test("A07 authorized evidence preserves citation and license, rejects expiry and wrong scope",()=>{
+ const ref=(kind)=>({kind,logical_id:kind+"-a",version:"v1",semantic_hash:digest});
+ const source_title="Recorded agricultural research";
+ const item={knowledge_ref:ref("QualifiedKnowledge"),source_ref:ref("Source"),artifact_ref:ref("SourceArtifact"),claim_ref:ref("Claim"),qualification_ref:ref("ScientificQualificationDecision"),artifact_sha256:digest,crop_code:"SOYBEAN",source_title,publication:{attribution:source_title+" https://creativecommons.org/licenses/by/4.0/",license:"CC-BY-4.0",license_url:"https://creativecommons.org/licenses/by/4.0/",modification_notice:"The displayed claim summary is a paraphrase/adaptation of the cited publication; it is not the original article or a grant of underlying data or model rights."},summary:"Recorded claim summary",allowed_use:"BOUNDED_RESEARCH",limitations:["SOURCE_ONLY"],conditions:["MATCH_REQUIRED"],inspection_ref:ref("AuthorizationDecisionAudit"),rights_policy_ref:ref("RightsPolicy"),rights_grant_refs:[ref("RightsGrant")],rights_checked_at:new Date().toISOString()};
+ const x={...adr(),display_status:"AUTHORIZED_RECORDED_EVIDENCE",items:[item],coverage_crops:["SOYBEAN"],missing_crops:["CORN"],approval_ref:"approval-a",valid_until:new Date(Date.now()+30000).toISOString(),retrieval_ref:ref("KnowledgeRetrievalResult"),knowledge_release_ref:ref("KnowledgeRelease")};
+ const result=parseManagerKnowledgeEvidence(x,reviewId);
+ assert.equal(result.items[0].publication.license,"CC-BY-4.0");assert.equal(result.items[0].summary,item.summary);
+ assert.throws(()=>parseManagerKnowledgeEvidence({...x,valid_until:new Date(Date.now()-1).toISOString()},reviewId));
+ const y=structuredClone(x);y.items[0].rights_grant_refs=[];assert.throws(()=>parseManagerKnowledgeEvidence(y,reviewId));
+ const z=structuredClone(x);z.items[0].crop_code="WHEAT";assert.throws(()=>parseManagerKnowledgeEvidence(z,reviewId));
+});

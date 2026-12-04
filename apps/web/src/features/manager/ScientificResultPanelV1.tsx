@@ -1,6 +1,7 @@
 import React from 'react';
 import type {ScientificResult} from '../../api/managerWorkspaceV1';
-// Shared original manager scientific display. FOUI requires a current display lease.
+// FOUI projection of the original ManagerWorkspaceV1 scientific display. The
+// historical mixed Manager workspace is byte-preserved. Require a current lease.
 export default function ScientificResultPanelV1({language,scientific,statusLabel}:{language:'zh'|'en';scientific:ScientificResult&{valid_until?:string};statusLabel?:(status:string)=>string}){
  const tr=(zh:string,en:string)=>language==='zh'?zh:en;
  const [expired,setExpired]=React.useState(false);
