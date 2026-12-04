@@ -1,0 +1,8 @@
+.managedFieldBasemapV1 {position:relative;width:100%;background:#fff;min-width:0;}
+.managedFieldBasemapControlsV1 {display:flex;flex-wrap:wrap;gap:8px;margin:8px 0;}
+.managedFieldBasemapControlsV1 button {padding:8px 12px;border:1px solid #a7b9ae;background:#fff;border-radius:6px;color:#203d32;cursor:pointer;}
+.managedFieldBasemapControlsV1 button[aria-pressed=true] {background:#214d39;color:white;}
+.managedFieldBasemapCanvasV1 {height:clamp(300px,48vh,520px);width:100%;border:1px solid #d8e2da;border-radius:8px;box-sizing:border-box;isolation:isolate;}
+.managedFieldBasemapV1:fullscreen {padding:12px;box-sizing:border-box;display:flex;flex-direction:column;overflow:auto;}
+.managedFieldBasemapV1:fullscreen .managedFieldBasemapCanvasV1 {height:auto;flex:1;min-height:280px;}
+.managedFieldBasemapNoteV1 {font-size:12px;color:#52665b;margin:8px 0;}

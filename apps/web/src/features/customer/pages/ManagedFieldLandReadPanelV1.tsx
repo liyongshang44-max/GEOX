@@ -1,4 +1,5 @@
 import React from "react";
+import ManagedFieldBasemapV1 from "./ManagedFieldBasemapV1";
 import {managerApi,parsePolygon,type Boundary,type SoilDoc} from "../../../api/managerWorkspaceV1";
 import type {ManagerObserveField,ManagerObserveTransport} from "../../../api/observationHistoryContract";
 import {ProductSectionCard} from "../../../design-system/product";
@@ -42,7 +43,7 @@ export default function ManagedFieldLandReadPanelV1({field,transport}:{field:Man
  <p>{t("登记面积","Registered area")}: {field.area_ha===null?t("未登记","Not recorded"):field.area_ha+" ha"}</p>
  <p>{t("田块记录更新时间 UTC","Field record updated UTC")}: {ts(field.field_updated_ts_ms)}</p>
  <button type="button" className="customerWorkspaceLink" onClick={refresh}>{t("重新读取田块资料","Reload field records")}</button>
- {geometry.status==="ready"?<BoundaryOutline boundary={geometry.value}/>:<p role="status">{geometry.status==="loading"?t("读取边界中","Reading boundary"):t("边界不可用：请核对田块授权、记录及读取权限。","Boundary unavailable: check land grant, records and read access.")}</p>}
+ {geometry.status==="ready"?(geometry.value.geometry?<><ManagedFieldBasemapV1 key={field.field_id+":"+geometry.value.geometry_updated_ts_ms} geometry={geometry.value.geometry} fallback={<BoundaryOutline boundary={geometry.value}/>}/><p>{t("边界更新时间 UTC","Boundary updated UTC")}: {ts(geometry.value.geometry_updated_ts_ms)}</p></>:<BoundaryOutline boundary={geometry.value}/>):<p role="status">{geometry.status==="loading"?t("读取边界中","Reading boundary"):t("边界不可用：请核对田块授权、记录及读取权限。","Boundary unavailable: check land grant, records and read access.")}</p>}
  </ProductSectionCard>
  <ProductSectionCard title={t("田块土壤资料","Field soil documents")}>
  <p>{t("已确认的报告记录不等同于科学认证、模型参数或实时传感器观测。","Confirmed report assertions are not scientific qualification, model parameters or live sensor observations.")}</p>
