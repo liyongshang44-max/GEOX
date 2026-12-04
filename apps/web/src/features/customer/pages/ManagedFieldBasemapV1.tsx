@@ -43,7 +43,7 @@ export default function ManagedFieldBasemapV1({geometry,fallback}:{geometry:Geom
    tile.getTileUrl=(coords:LeafletCoordsV1)=>pdokTileUrlV1(c,coords.z,coords.x,coords.y);
    attach(tile);
   }catch(e){const code=e instanceof Error?e.message:'';fail(/^PDOK_[A-Z0-9_]{1,80}$/.test(code)?code:'BASEMAP_SOURCE_UNAVAILABLE');}})();
-  return()=>{active=false;abort.abort();if(timer!==undefined)window.clearTimeout(timer);if(tiles){tiles.off();if(m.hasLayer(tiles))m.removeLayer(tiles);}};
+  return()=>{active=false;abort.abort();if(timer!==undefined)window.clearTimeout(timer);if(tiles){if(m.hasLayer(tiles))m.removeLayer(tiles);tiles.off();}};
  },[mapReady,geometry,layer,retry]);
  React.useEffect(()=>{const change=()=>{setFull(document.fullscreenElement===shell.current);map.current?.invalidateSize({pan:false});};document.addEventListener('fullscreenchange',change);return()=>document.removeEventListener('fullscreenchange',change);},[]);
  const switchTo=(v:Layer)=>{setStatus('loading');setLayer(v);if(!mapReady)setMapAttempt(n=>n+1);else setRetry(n=>n+1);};
