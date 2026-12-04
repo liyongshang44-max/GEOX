@@ -104,6 +104,8 @@ try{
   stage='pdok-post-switch-zoom-alignment';await zoomSync('service.pdok.nl');
   stage='pdok-negative-capability';mode='badcap';const count=pdok;await button.click();await fallback.waitFor({state:'visible'});assert.equal(pdok,count);await page.getByRole('img',{name:'实际 WGS84 田块边界示意'}).waitFor();
   stage='pdok-negative-tiles';mode='tilefail';await button.click();await fallback.waitFor({state:'visible'});assert.ok(pdok>count);
+  await page.waitForFunction(()=>document.querySelectorAll('.managedFieldBasemapCanvasV1 .leaflet-tile-pane img').length===0);
+  assert.deepEqual(pageErrors,[],'failed tile layer must detach outside the Leaflet load callback');
   stage='osm-recovery';await page.getByRole('button',{name:'普通地图',exact:true}).click();await canvas.locator('img.leaflet-tile-loaded').first().waitFor({state:'visible'});await waitReady();assert.equal(await fallback.isVisible(),false);
   stage='osm-post-recovery-zoom-alignment';await zoomSync('tile.openstreetmap.org');
   assert.equal(unexpected,0);

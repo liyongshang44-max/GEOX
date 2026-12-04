@@ -28,12 +28,18 @@ export default function ManagedFieldBasemapV1({geometry,fallback}:{geometry:Geom
  },[geometry,mapAttempt]);
  React.useEffect(()=>{
   const m=map.current,b=bounds.current,L=apiRef.current;if(!mapReady||!m||!b||!L)return;
-  let active=true,tiles:LeafletTileLayerV1|undefined,timer:number|undefined;
+  let active=true,failed=false,tiles:LeafletTileLayerV1|undefined,timer:number|undefined;
   const abort=new AbortController();setStatus('loading');setReason('');
   const finish=(s:Status)=>{if(!active)return;setStatus(s);if(timer!==undefined){window.clearTimeout(timer);timer=undefined;}};
   // A failed/blocked service leaves the authoritative outline available; no synthetic background.
-  const fail=(code='BASEMAP_TILE_UNAVAILABLE')=>{if(!active)return;setReason(code);finish('unavailable');abort.abort();if(tiles&&m.hasLayer(tiles))m.removeLayer(tiles);};
-  const attach=(tile:LeafletTileLayerV1)=>{if(!active)return;tiles=tile;let loaded=0,errors=0;tile.on('loading',()=>{loaded=0;errors=0;if(timer!==undefined)window.clearTimeout(timer);timer=window.setTimeout(fail,15000);});tile.on('tileload',()=>{loaded++;});tile.on('tileerror',()=>{errors++;});tile.on('load',()=>{if(loaded>0&&errors===0)finish('ready');else fail();});tile.addTo(m);};
+  // Leaflet GridLayer fires load inside _tileReady, then still reads this._map.
+  // Detach only after that synchronous stack returns; never remove in its callback.
+  const detach=()=>{if(tiles){if(m.hasLayer(tiles))m.removeLayer(tiles);tiles.off();tiles=undefined;}};
+  const fail=(code='BASEMAP_TILE_UNAVAILABLE')=>{
+   if(!active||failed)return;failed=true;setReason(code);finish('unavailable');abort.abort();
+   queueMicrotask(()=>{if(active)detach();});
+  };
+  const attach=(tile:LeafletTileLayerV1)=>{if(!active||failed)return;tiles=tile;let loaded=0,errors=0;tile.on('loading',()=>{if(!active||failed)return;loaded=0;errors=0;if(timer!==undefined)window.clearTimeout(timer);timer=window.setTimeout(fail,15000);});tile.on('tileload',()=>{if(active&&!failed)loaded++;});tile.on('tileerror',()=>{if(active&&!failed)errors++;});tile.on('load',()=>{if(!active||failed)return;if(loaded>0&&errors===0)finish('ready');else fail();});tile.addTo(m);};
   timer=window.setTimeout(fail,15000);
   void (async()=>{try{
    if(layer==='osm'){attach(L.tileLayer(OSM_TILES_V1,{maxNativeZoom:19,maxZoom:21,noWrap:true,keepBuffer:1,referrerPolicy:'origin',attribution:'&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'}));return;}
@@ -43,7 +49,7 @@ export default function ManagedFieldBasemapV1({geometry,fallback}:{geometry:Geom
    tile.getTileUrl=(coords:LeafletCoordsV1)=>pdokTileUrlV1(c,coords.z,coords.x,coords.y);
    attach(tile);
   }catch(e){const code=e instanceof Error?e.message:'';fail(/^PDOK_[A-Z0-9_]{1,80}$/.test(code)?code:'BASEMAP_SOURCE_UNAVAILABLE');}})();
-  return()=>{active=false;abort.abort();if(timer!==undefined)window.clearTimeout(timer);if(tiles){if(m.hasLayer(tiles))m.removeLayer(tiles);tiles.off();}};
+  return()=>{active=false;abort.abort();if(timer!==undefined)window.clearTimeout(timer);detach();};
  },[mapReady,geometry,layer,retry]);
  React.useEffect(()=>{const change=()=>{setFull(document.fullscreenElement===shell.current);map.current?.invalidateSize({pan:false});};document.addEventListener('fullscreenchange',change);return()=>document.removeEventListener('fullscreenchange',change);},[]);
  const switchTo=(v:Layer)=>{setStatus('loading');setLayer(v);if(!mapReady)setMapAttempt(n=>n+1);else setRetry(n=>n+1);};
