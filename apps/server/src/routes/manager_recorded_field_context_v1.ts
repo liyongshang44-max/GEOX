@@ -102,7 +102,7 @@ export function registerManagerRecordedFieldContextV1(app:FastifyInstance,pool:P
      const rows=(await c.query('SELECT p.polygon_geojson_json FROM public.field_index_v1 f JOIN public.field_polygon_v1 p ON p.tenant_id=f.tenant_id AND p.field_id=f.field_id WHERE f.tenant_id=$1 AND f.project_id=$2 AND f.group_id=$3 AND f.field_id=$4',keys.map(k=>a[k]))).rows;
      let geometry=rows.length===1?rows[0].polygon_geojson_json:null;
      if(typeof geometry==='string')geometry=JSON.parse(geometry);
-     const data=bindPdokHistoricalCropReferenceV1(binding,a,geometry);
+     const data=bindPdokHistoricalCropReferenceV1(binding,{tenant_id:a.tenant_id,project_id:a.project_id,group_id:a.group_id,field_id},geometry);
      await c.query('COMMIT');current();
      return data?{...data,valid_until:new Date(a.valid_until_ms).toISOString()}:null;
     }catch(e){if(c)await c.query('ROLLBACK').catch(()=>{});if(e instanceof ManagerAuthorityErrorV1)throw e;current();return null;}finally{c?.release();}
