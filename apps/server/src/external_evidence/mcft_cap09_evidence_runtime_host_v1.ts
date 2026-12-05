@@ -352,6 +352,18 @@ export class EvidenceRuntimeHostV1 {
             }
           }
         } catch (error) {
+          // A failed renewal makes the local claim uncertain. Drop it before
+          // retry/backoff so the next cycle reacquires through durable fencing.
+          const uncertainClaim = ownerClaim;
+          ownerClaim = null;
+          if (
+            uncertainClaim
+            && previousResult?.lease_claim
+            && previousResult.lease_claim.lease_owner === uncertainClaim.lease_owner
+            && previousResult.lease_claim.fencing_token === uncertainClaim.fencing_token
+          ) {
+            previousResult = { ...previousResult, lease_claim: null };
+          }
           keepaliveError = error;
           keepaliveAbort.abort();
         }
