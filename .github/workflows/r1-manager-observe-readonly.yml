@@ -85,9 +85,39 @@ jobs:
           GRANT SELECT ON public.field_index_v1 TO geox_cook_test_writer;
           GRANT SELECT,INSERT,UPDATE ON public.external_evidence_producer_lease_v1,public.external_evidence_supply_event_v1,public.external_evidence_supply_cursor_v1 TO geox_cook_test_writer;
           SQL
-          docker run -d --name cook-test-minio -p 127.0.0.1:9000:9000 -e MINIO_ROOT_USER=cook-test-local -e MINIO_ROOT_PASSWORD=cook-test-local-secret quay.io/minio/minio:RELEASE.2025-04-22T22-12-26Z server /data
-          for n in $(seq 1 45); do if curl -fsS http://127.0.0.1:9000/minio/health/live; then exit 0; fi; sleep 1; done
-          exit 1
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.24.2'
+          cache: false
+      - name: Start private S3-compatible raw store
+        shell: bash
+        run: |
+          set -euo pipefail
+          bin="$RUNNER_TEMP/cook-minio-bin"
+          data="$RUNNER_TEMP/cook-minio-data"
+          mkdir -p "$bin" "$data"
+
+          GOBIN="$bin" go install github.com/minio/minio@RELEASE.2025-09-07T16-13-09Z
+          GOBIN="$bin" go install github.com/minio/mc@RELEASE.2025-08-13T08-35-41Z
+
+          MINIO_ROOT_USER=cook-test-local \
+          MINIO_ROOT_PASSWORD=cook-test-local-secret \
+            "$bin/minio" server --address 127.0.0.1:9000 --console-address 127.0.0.1:9001 "$data" >"$RUNNER_TEMP/cook-minio.log" 2>&1 &
+          echo "$!" > "$RUNNER_TEMP/cook-minio.pid"
+
+          for attempt in $(seq 1 90); do
+            if curl -fsS http://127.0.0.1:9000/minio/health/live >/dev/null; then break; fi
+            if [ "$attempt" = 90 ]; then
+              cat "$RUNNER_TEMP/cook-minio.log"
+              exit 1
+            fi
+            sleep 1
+          done
+
+          "$bin/mc" alias set local http://127.0.0.1:9000 cook-test-local cook-test-local-secret
+          "$bin/mc" mb --ignore-existing local/geox-cook-test-raw
+          "$bin/mc" anonymous set private local/geox-cook-test-raw
+          "$bin/mc" stat local/geox-cook-test-raw
       - name: Actual AWDB native persistence, incremental poll, customer projection (TEST_ONLY)
         env:
           GEOX_COOK_TEST_ONLY: 'YES'
@@ -96,7 +126,7 @@ jobs:
           GEOX_COOK_TEST_S3_ENDPOINT: http://127.0.0.1:9000
           GEOX_COOK_TEST_S3_ACCESS_KEY: cook-test-local
           GEOX_COOK_TEST_S3_SECRET_KEY: cook-test-local-secret
-        run: node --import tsx scripts/product/e2e01/awdb-native-persistence-test.mjs --ci-init
+        run: node --import tsx scripts/product/e2e01/awdb-native-persistence-test.mjs
       - run: pnpm --filter @geox/web typecheck
       - run: node --test scripts/product/e2e01/contract.test.mjs scripts/product/e2e01/manager-observe-gateway.test.mjs
       - run: node --check scripts/product/e2e01/manager-observe-local.mjs
@@ -108,3 +138,12 @@ jobs:
         if: ${{ !cancelled() && steps.browser_install.outcome == 'success' }}
         continue-on-error: true
         run: node --import tsx scripts/product/e2e01/manager-observe-basemap-browser.test.mjs --live-pdok
+      - name: Verify Cook raw bucket stays private and stop local store
+        if: always()
+        shell: bash
+        run: |
+          if [ -f "$RUNNER_TEMP/cook-minio.pid" ]; then
+            status="$(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:9000/geox-cook-test-raw/ || true)"
+            kill "$(cat "$RUNNER_TEMP/cook-minio.pid")" || true
+            test "$status" = 403
+          fi
