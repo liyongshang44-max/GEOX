@@ -5,7 +5,7 @@ import {semanticHashV1} from '../../domain/twin_runtime/canonical_json_v1.js';
 import type {CustomerProductReadScopeV1} from './customer_product_projection_builder_v1.js';
 import {CustomerProductProjectionReadErrorV1} from './customer_product_projection_builder_v1.js';
 import {MCFT_CAP09_EXTERNAL_FORMAL_SOIL_BINDING_ID_V1} from '../../domain/twin_runtime/external_formal_evidence_binding_profile_v1.js';
-import {isCookAwdbTestObservationV1,COOK_AWDB_TEST_SCOPE_V1,COOK_AWDB_DATASET_V1,COOK_AWDB_TEST_DB_V1} from '../../persistence/twin_runtime/postgres_external_formal_evidence_ingress_v1.js';
+import {isCookAwdbTestObservationV1,COOK_AWDB_TEST_SCOPE_V1,COOK_AWDB_DATASET_V1,COOK_AWDB_TEST_DB_V1} from '../../domain/twin_runtime/cook_awdb_test_station_binding_v1.js';
 import {assertProductProjectionEnvelopeV1} from '../contracts/product_projection_contracts_v1.js';
 
 export const OBSERVATION_HISTORY_SCHEMA_V1='geox.field-observation-history-projection.v1' as const;

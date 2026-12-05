@@ -7,6 +7,7 @@ on:
       - 'scripts/product/e2e01/awdb-native-source-probe.mjs'
       - 'scripts/product/e2e01/awdb-native-persistence-test.mjs'
       - 'apps/server/src/persistence/twin_runtime/postgres_external_formal_evidence_ingress_v1.ts'
+      - 'apps/server/src/domain/twin_runtime/cook_awdb_test_station_binding_v1.ts'
       - 'apps/server/src/external_evidence/mcft_cap09_evidence_supply_cadence_profile_v1.ts'
       - 'apps/server/src/product_projection/customer/field_observation_history_v1.ts'
       - 'apps/web/src/features/customer/pages/CustomerObservationHistory.tsx'

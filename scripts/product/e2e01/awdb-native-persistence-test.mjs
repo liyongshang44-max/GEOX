@@ -4,13 +4,13 @@
 import assert from 'node:assert/strict';
 import {Pool} from 'pg';
 import {S3Client,CreateBucketCommand} from '@aws-sdk/client-s3';
-import {readFile} from 'node:fs/promises';
 import {setTimeout as delay} from 'node:timers/promises';
 import {randomUUID} from 'node:crypto';
 import {AwdbHourlySoilDecoderV1,awdbHourlyRequestV1,createAwdbHourlyTransportV1,parseAwdbHourlyRowsV1,standardizeAwdbWeatherRowV1} from '../../../apps/server/src/external_evidence/provider/usda_awdb_hourly_provider_v1.ts';
 import {collectRetainDecodeCanonicalizeExternalEvidenceWithCompletionClockV1,collectAndRetainRawEvidenceV1} from '../../../apps/server/src/external_evidence/mcft_cap09_external_collector_canonicalizer_v1.ts';
 import {S3CompatiblePrivateRawEvidenceRetentionAdapterV1} from '../../../apps/server/src/external_evidence/s3_compatible_raw_evidence_retention_adapter_v1.ts';
-import {PostgresCookAwdbTestEvidenceIngressV1,COOK_AWDB_TEST_SCOPE_V1 as scope,COOK_AWDB_DATASET_V1 as dataset,COOK_AWDB_TEST_DB_V1 as db,COOK_AWDB_TEST_ROLE_V1 as role,prepareExternalFormalEvidenceIngressV1} from '../../../apps/server/src/persistence/twin_runtime/postgres_external_formal_evidence_ingress_v1.ts';
+import {PostgresCookAwdbTestEvidenceIngressV1,prepareExternalFormalEvidenceIngressV1} from '../../../apps/server/src/persistence/twin_runtime/postgres_external_formal_evidence_ingress_v1.ts';
+import {COOK_AWDB_TEST_SCOPE_V1 as scope,COOK_AWDB_DATASET_V1 as dataset,COOK_AWDB_TEST_DB_V1 as db,COOK_AWDB_TEST_ROLE_V1 as role} from '../../../apps/server/src/domain/twin_runtime/cook_awdb_test_station_binding_v1.ts';
 import {PostgresEvidenceProducerLeaseV1,PostgresEvidenceSupplyCursorV1} from '../../../apps/server/src/persistence/external_evidence/postgres_evidence_runtime_persistence_v1.ts';
 import {PostgresExternalFormalEvidenceVisibilityV1} from '../../../apps/server/src/persistence/external_evidence/postgres_external_formal_evidence_visibility_v1.ts';
 import {MCFT_CAP09_EVIDENCE_SUPPLY_CURSOR_CONTRACT_ID_V1} from '../../../apps/server/src/external_evidence/mcft_cap09_evidence_visibility_supply_cursor_v1.ts';
@@ -53,6 +53,7 @@ try{
       const request=awdbHourlyRequestV1(binding,start,end,requested);
       const records=await collectRetainDecodeCanonicalizeExternalEvidenceWithCompletionClockV1({dataset_id:dataset,scope,request},{transport,retention,decoder});
       assert.ok(records.length>0);assert.throws(()=>prepareExternalFormalEvidenceIngressV1(records[0]),/SCOPE_MISMATCH/);
+      if(cycles===0){await assert.rejects(()=>writer.append(records[0],{...claim,fencing_token:claim.fencing_token+1n}),/COOK_TEST_STALE_LEASE/);await assert.rejects(()=>writer.append(records[0],{...claim,scope:{...scope,field_id:'wrong'}}),/SCOPE_MISMATCH/);}
       let inserted=0;
       for(const incoming of records){
        const saved=await writer.append(incoming,claim),r=saved.record;

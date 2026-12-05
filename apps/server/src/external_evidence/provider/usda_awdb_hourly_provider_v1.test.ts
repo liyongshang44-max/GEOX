@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {AwdbHourlySoilDecoderV1,awdbHourlyRequestV1,awdbLocalHourToUtcV1,parseAwdbHourlyRowsV1,AWDB_SOURCE_POLICY} from './usda_awdb_hourly_provider_v1.js';
+import {AwdbHourlySoilDecoderV1,awdbHourlyRequestV1,awdbLocalHourToUtcV1,parseAwdbHourlyRowsV1,standardizeAwdbWeatherRowV1,AWDB_SOURCE_POLICY} from './usda_awdb_hourly_provider_v1.js';
 const binding={stationTriplet:'2198:WA:SCAN',offsetHours:-8,latitude:46.78373,longitude:-117.08008,depthInches:[2,4,8,20,40]};
 const retrieved='2026-12-05T04:00:00.000Z';
 const req=awdbHourlyRequestV1(binding,'2026-12-01','2026-12-04',retrieved);
@@ -17,4 +17,15 @@ test('invalid time, mismatched station and unbound depth fail; window limited',a
  assert.throws(()=>awdbHourlyRequestV1(binding,'2026-12-01','2026-12-31',retrieved));
  assert.throws(()=>parseAwdbHourlyRowsV1(fixture([2],'9999:WA:SCAN'),binding,retrieved));
  await assert.rejects(()=>new AwdbHourlySoilDecoderV1(binding).decodeRetainedEvidence({raw_bytes:fixture([3]),provenance}));
+});
+
+test('station weather unit conversion preserves reported time and separate temperature channels',()=>{
+ const e={elementCode:'STO',ordinal:2,heightDepth:-4,durationName:'HOURLY',storedUnitCode:'degF',derivedData:false};
+ const raw={date:'2026-12-01 00:00',value:50,qcFlag:'N',qaFlag:'R'};
+ const row={element:e,raw,observed_at:'2026-12-01T08:00:00.000Z'};
+ const v=standardizeAwdbWeatherRowV1(row);
+ assert.equal(v.value,10);assert.equal(v.unit,'degC');assert.equal(v.ordinal,2);assert.equal(v.depth_mm,101.6);
+ assert.equal(v.provider_qa_flag,'R');assert.equal(v.scientific_qualification,'NOT_ESTABLISHED');
+ const rain=standardizeAwdbWeatherRowV1({...row,element:{...e,elementCode:'PRCP',storedUnitCode:'in'},raw:{...raw,value:1}});
+ assert.equal(rain.value,25.4);assert.equal(rain.unit,'mm');assert.equal(rain.depth_mm,null);
 });
