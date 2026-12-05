@@ -4,6 +4,7 @@
 // MUST succeed before any facts transaction is opened.
 
 import crypto from "node:crypto";
+import {COOK_AWDB_TEST_SCOPE_V1,COOK_AWDB_TEST_DB_V1,COOK_AWDB_TEST_ROLE_V1,isCookAwdbTestObservationV1} from "../../domain/twin_runtime/cook_awdb_test_station_binding_v1.js";
 import type { Pool, PoolClient } from "pg";
 
 import { semanticHashV1 } from "../../domain/twin_runtime/canonical_identity_v1.js";
@@ -67,6 +68,7 @@ const AUTHORITY_BY_RECORD_TYPE_V1: Readonly<Record<string, EvidenceAuthorityV1>>
   future_weather_assumption_v1: { binding_id: MCFT_CAP09_EXTERNAL_FORMAL_FUTURE_WEATHER_BINDING_ID_V1, epistemic_class: "ASSUMED", event_time_field: "issued_at" },
   future_et0_assumption_v1: { binding_id: MCFT_CAP09_EXTERNAL_FORMAL_FUTURE_ET0_BINDING_ID_V1, epistemic_class: "ASSUMED", event_time_field: "issued_at" },
 };
+
 
 function requiredTextV1(value: unknown, code: string): string {
   if (typeof value !== "string" || !value.trim()) throw new Error(code);
@@ -145,10 +147,15 @@ function parseFactRecordV1(value: unknown): CanonicalReplayEvidenceRecordV1 {
 }
 
 export function prepareExternalFormalEvidenceIngressV1(result: CanonicalizedExternalEvidenceResultV1): PreparedExternalFormalEvidenceIngressV1 {
+  return prepareBoundExternalEvidenceIngressV1(result,false);
+}
+function prepareBoundExternalEvidenceIngressV1(result: CanonicalizedExternalEvidenceResultV1, cookTest:boolean): PreparedExternalFormalEvidenceIngressV1 {
   if (result.pipeline_version !== MCFT_CAP09_EXTERNAL_EVIDENCE_PIPELINE_VERSION_V1) throw new Error("EA5C1_EA3_PIPELINE_VERSION_REQUIRED");
   const record = result.record;
-  exactScopeV1(record, { ...MCFT_CAP09_EXTERNAL_FORMAL_SCOPE_V1 });
-  const authority = AUTHORITY_BY_RECORD_TYPE_V1[record.record_type];
+  exactScopeV1(record, cookTest?COOK_AWDB_TEST_SCOPE_V1:{ ...MCFT_CAP09_EXTERNAL_FORMAL_SCOPE_V1 });
+  if(cookTest&&!isCookAwdbTestObservationV1(record))throw new Error('COOK_TEST_AWDB_BINDING_REQUIRED');
+  if(cookTest&&(result.raw_provenance.provider_id!=='USDA_NRCS_AWDB'||result.raw_provenance.source_family!=='SCAN_HOURLY_STATION'||result.raw_provenance.use_policy_ref!=='USDA_AWDB_PUBLIC_STATION_TEST_USE_V1'||result.decoder.decoder_id!=='USDA_AWDB_SCAN_HOURLY_VWC_V1'))throw new Error('COOK_TEST_AWDB_PROVENANCE_REQUIRED');
+  const authority:EvidenceAuthorityV1|undefined = cookTest?{binding_id:record.binding_id,epistemic_class:'OBSERVED',event_time_field:'observed_at'}:AUTHORITY_BY_RECORD_TYPE_V1[record.record_type];
   if (!authority) throw new Error(`EA5C1_RECORD_TYPE_NOT_AUTHORIZED:${record.record_type}`);
   if (record.binding_id !== authority.binding_id) throw new Error(`EA5C1_BINDING_NOT_AUTHORIZED:${record.record_type}`);
   if (record.epistemic_class !== authority.epistemic_class) throw new Error(`EA5C1_EPISTEMIC_CLASS_MISMATCH:${record.record_type}`);
@@ -281,5 +288,44 @@ export class PostgresExternalFormalEvidenceIngressV1 {
     } finally {
       client.release();
     }
+  }
+}
+
+// Isolated TEST_ONLY writer composition. Reuses the same prepared-fact validator,
+// append-only transaction, deterministic identity and raw retention verification.
+// A normal production pool cannot call this path successfully.
+export class PostgresCookAwdbTestEvidenceIngressV1 {
+  constructor(private readonly pool:Pool,private readonly retentionVerifier:RawEvidenceRetentionVerificationPortV1){}
+  async append(result:CanonicalizedExternalEvidenceResultV1,claim:{scope:TwinScopeKeyV1;lease_owner:string;fencing_token:bigint}){
+    const prepared=prepareBoundExternalEvidenceIngressV1(result,true);
+    exactScopeV1(prepared.record,claim.scope);
+    await this.retentionVerifier.verifyRetainedRawEvidence(prepared.raw_proof);
+    const client=await this.pool.connect();
+    try{
+      await client.query('BEGIN');
+      const identity=(await client.query("SELECT current_database() AS db,current_user::text AS role,session_user::text AS session_role,rolsuper,rolcreatedb,rolcreaterole,rolbypassrls,rolreplication FROM pg_roles WHERE rolname=current_user")).rows[0];
+      if(identity?.db!==COOK_AWDB_TEST_DB_V1||identity.role!==COOK_AWDB_TEST_ROLE_V1||identity.session_role!==COOK_AWDB_TEST_ROLE_V1||['rolsuper','rolcreatedb','rolcreaterole','rolbypassrls','rolreplication'].some(k=>identity[k]!==false))throw Error('COOK_TEST_DATABASE_IDENTITY_REQUIRED');
+      const scope=COOK_AWDB_TEST_SCOPE_V1;
+      const lease=(await client.query('SELECT 1 FROM public.external_evidence_producer_lease_v1 WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id=$4 AND season_id=$5 AND zone_id=$6 AND lease_owner=$7 AND fencing_token=$8 AND expires_at>transaction_timestamp() FOR UPDATE',[...Object.values(scope),claim.lease_owner,claim.fencing_token.toString()])).rows;
+      if(lease.length!==1)throw Error('COOK_TEST_STALE_LEASE');
+      const existing=(await client.query('SELECT source,occurred_at,record_json FROM public.facts WHERE fact_id=$1',[prepared.fact_id])).rows;
+      if(existing.length>1)throw Error('COOK_TEST_FACT_NOT_UNIQUE');
+      if(existing.length){
+        const row=existing[0],old=parseFactRecordV1(row.record_json);
+        if(row.source!==MCFT_CAP09_EXTERNAL_FORMAL_EVIDENCE_FACT_SOURCE_V1||!isCookAwdbTestObservationV1(old)||new Date(row.occurred_at).toISOString()!==prepared.event_time)throw Error('COOK_TEST_EXISTING_FACT_IDENTITY');
+        const sample=(v:CanonicalReplayEvidenceRecordV1)=>{const q=structuredClone(v.source_payload);delete q.raw_provenance;return semanticHashV1({source:q,canonical:v.canonical_payload,binding:v.binding_id,id:v.source_record_id});};
+        // Sliding fetch windows change batch hashes. Preserve first-seen evidence
+        // for identical samples; flag actual source revisions instead of overwriting.
+        if(sample(old)!==sample(prepared.record))throw Error('COOK_TEST_SOURCE_REVISION_REQUIRES_RECONCILIATION');
+        const raw=objectRecordV1(old.source_payload.raw_provenance,'COOK_TEST_PRIOR_RAW_REQUIRED');
+        const proof={retention_ref:requiredTextV1(raw.retention_ref,'COOK_TEST_PRIOR_REF'),retained_sha256:requiredTextV1(raw.raw_sha256,'COOK_TEST_PRIOR_HASH'),retained_bytes:Number(raw.raw_bytes)};
+        await this.retentionVerifier.verifyRetainedRawEvidence(proof);
+        await client.query('COMMIT');
+        return {fact_id:prepared.fact_id,record:old,inserted:false,proof};
+      }
+      const receipt=await appendPreparedExternalFormalEvidenceUsingClientV1(client,prepared);
+      await client.query('COMMIT');
+      return {fact_id:receipt.fact_id,record:prepared.record,inserted:receipt.canonical_fact_write_count===1,proof:prepared.raw_proof};
+    }catch(e){await client.query('ROLLBACK').catch(()=>{});throw e;}finally{client.release();}
   }
 }

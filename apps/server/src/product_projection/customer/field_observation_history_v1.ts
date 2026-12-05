@@ -5,6 +5,7 @@ import {semanticHashV1} from '../../domain/twin_runtime/canonical_json_v1.js';
 import type {CustomerProductReadScopeV1} from './customer_product_projection_builder_v1.js';
 import {CustomerProductProjectionReadErrorV1} from './customer_product_projection_builder_v1.js';
 import {MCFT_CAP09_EXTERNAL_FORMAL_SOIL_BINDING_ID_V1} from '../../domain/twin_runtime/external_formal_evidence_binding_profile_v1.js';
+import {isCookAwdbTestObservationV1,COOK_AWDB_TEST_SCOPE_V1,COOK_AWDB_DATASET_V1,COOK_AWDB_TEST_DB_V1} from '../../domain/twin_runtime/cook_awdb_test_station_binding_v1.js';
 import {assertProductProjectionEnvelopeV1} from '../contracts/product_projection_contracts_v1.js';
 
 export const OBSERVATION_HISTORY_SCHEMA_V1='geox.field-observation-history-projection.v1' as const;
@@ -31,6 +32,12 @@ export class PostgresFieldObservationHistoryBuilderV1{
   const identity=await this.pool.query('SELECT field_id FROM public.field_index_v1 WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id=$4 LIMIT 2',[scope.tenant_id,scope.project_id,scope.group_id,fieldRef]);
   if(identity.rows.length!==1)fail('PRODUCT_FIELD_NOT_FOUND',404);
   const grants=(this.options.grants??[]).filter(g=>scopeKeys.every(k=>g[k]===(k==='field_id'?fieldRef:scope[k]))&&g.customer_visible===true&&g.permission==='CANONICAL_OBSERVATION_DISPLAY'&&text(g.dataset_id)&&text(g.source_use_policy_ref)&&text(g.approval_ref)&&instant(g.expires_at)&&Date.parse(g.expires_at)>Date.parse(now));
+  const cookGrant=grants.some(g=>g.dataset_id===COOK_AWDB_DATASET_V1);
+  if(cookGrant){
+   if(!scopeKeys.every(k=>COOK_AWDB_TEST_SCOPE_V1[k]===(k==='field_id'?fieldRef:scope[k])))fail('OBSERVATION_TEST_SCOPE_MISMATCH',403);
+   const db=await this.pool.query('SELECT current_database() AS db');
+   if(db.rows.length!==1||db.rows[0].db!==COOK_AWDB_TEST_DB_V1)fail('OBSERVATION_TEST_DATABASE_REQUIRED',503);
+  }
   const scopeHash=semanticHashV1({scope,fieldRef,grants});
   let status:'AVAILABLE'|'UNAVAILABLE'='AVAILABLE',limitations=['HISTORICAL_OBSERVATIONS_NOT_CURRENT_STATE','POINT_SUPPORT_NOT_ROOT_ZONE_MEAN','FUTURE_ASSUMPTIONS_EXCLUDED','NO_RISK_OR_IRRIGATION_INFERENCE'];
   let rows:any[]=[];let cursor:Cursor|null=null;
@@ -53,7 +60,7 @@ export class PostgresFieldObservationHistoryBuilderV1{
    const envelope=typeof row.record_json==='string'?JSON.parse(row.record_json):row.record_json,p=record(envelope?.payload),c=record(p.canonical_payload),source=record(p.source_payload),quality=record(p.quality),role=record(p.role_time);
    const grant=grants.find(g=>g.dataset_id===p.dataset_id&&g.source_use_policy_ref===source.use_policy_ref);
    if(!grant)throw new CustomerProductProjectionReadErrorV1('OBSERVATION_SOURCE_OR_VISIBILITY_NOT_VERIFIED',503);
-   if(!scopeKeys.every(k=>p[k]===(k==='field_id'?fieldRef:scope[k]))||!text(p.season_id)||!text(p.zone_id)||envelope.type!==TYPE||p.record_type!==TYPE||p.epistemic_class!=='OBSERVED'||p.binding_id!==MCFT_CAP09_EXTERNAL_FORMAL_SOIL_BINDING_ID_V1||p.origin_source_kind!=='EXTERNAL_PUBLIC_RESEARCH_DATASET'||!instant(role.observed_at)||!instant(role.ingested_at)||Object.values(role).some(t=>!instant(t))||!['PASS','LIMITED'].includes(quality.status)||!text(p.source_record_id)||!/^sha256:[0-9a-f]{64}$/.test(p.source_record_hash??'')||quality.canonical_payload_sha256!==semanticHashV1(c))fail('OBSERVATION_SOURCE_OR_VISIBILITY_NOT_VERIFIED',503);
+   if(!scopeKeys.every(k=>p[k]===(k==='field_id'?fieldRef:scope[k]))||!text(p.season_id)||!text(p.zone_id)||envelope.type!==TYPE||p.record_type!==TYPE||p.epistemic_class!=='OBSERVED'||(p.binding_id!==MCFT_CAP09_EXTERNAL_FORMAL_SOIL_BINDING_ID_V1&&!(cookGrant&&isCookAwdbTestObservationV1(p as never)))||p.origin_source_kind!=='EXTERNAL_PUBLIC_RESEARCH_DATASET'||!instant(role.observed_at)||!instant(role.ingested_at)||Object.values(role).some(t=>!instant(t))||!['PASS','LIMITED'].includes(quality.status)||!text(p.source_record_id)||!/^sha256:[0-9a-f]{64}$/.test(p.source_record_hash??'')||quality.canonical_payload_sha256!==semanticHashV1(c))fail('OBSERVATION_SOURCE_OR_VISIBILITY_NOT_VERIFIED',503);
    const occurred=new Date(row.occurred_at).toISOString();if(Date.parse(occurred)!==Date.parse(role.observed_at))fail('OBSERVATION_EVENT_TIME_MISMATCH',503);
    if(c.quantity_kind!=='VOLUMETRIC_WATER_CONTENT'||typeof c.value!=='number'||!Number.isFinite(c.value)||c.unit!=='fraction'||(!Number.isFinite(c.measurement_depth_mm)||c.measurement_depth_mm<=0)||c.spatial_support!=='NEAR_SITE_POINT_SUPPORT'||c.direct_field_equivalence!==false||c.direct_root_zone_equivalence!==false)fail('OBSERVATION_VALUE_CONTRACT_UNAVAILABLE',503);
    if(!Array.isArray(p.limitations)||p.limitations.some((x:unknown)=>typeof x!=='string'||/s3-private:|Bearer\s|https?:/i.test(x)))fail('OBSERVATION_LIMITATIONS_NOT_CUSTOMER_SAFE',503);
