@@ -98,7 +98,7 @@ try{
       return {attempt_contract_id:MCFT_CAP09_EVIDENCE_RUNTIME_HOST_ATTEMPT_CONTRACT_ID_V1,attempt_id,attempt_kind,status:'COMPLETED',lease_claim:claim,canonical_record_count:records.length,visible_ingress_count:records.length,evidence_supply_cursor_advance_count:records.length,twin_state_mutation:false,runtime_tick_cursor_mutation:false};
     }};
   }},
-  wait:{async waitAfterAttempt({reason}){if(watch&&!stop.signal.aborted)await delay(reason==='SUCCESS_CADENCE'?3600000:60000,undefined,{signal:stop.signal}).catch(e=>{if(e.name!=='AbortError')throw e;});},async waitForLeaseRenewal({lease_duration_seconds,signal}){try{await delay(lease_duration_seconds*1000/3,undefined,{signal});return 'DUE';}catch(e){if(e.name==='AbortError')return 'CANCELLED';throw e;}}},
+  wait:{async waitAfterAttempt({reason,signal}){if(watch){const waitSignal=AbortSignal.any([signal,stop.signal]);if(!waitSignal.aborted)await delay(reason==='SUCCESS_CADENCE'?3600000:60000,undefined,{signal:waitSignal}).catch(e=>{if(e.name!=='AbortError')throw e;});}},async waitForLeaseRenewal({lease_duration_seconds,signal}){try{await delay(lease_duration_seconds*1000/3,undefined,{signal});return 'DUE';}catch(e){if(e.name==='AbortError')return 'CANCELLED';throw e;}}},
   health:{async recordHealth(event){console.log('AWDB_HOST_HEALTH',event.status,event.detail);}},
   stop:{stopRequested:()=>stop.signal.aborted},
   failure_classifier:{classify(e){return watch&&/AWDB_HTTP_STATUS|fetch failed|ETIMEDOUT|timeout/i.test(String(e))?'RETRYABLE':'PROCESS_FATAL';}}
