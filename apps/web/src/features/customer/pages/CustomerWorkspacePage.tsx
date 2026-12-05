@@ -161,11 +161,11 @@ function ManagerObserveWorkspace({ transport }: { transport: ManagerObserveTrans
         </article>)}</div>}
     </ProductSectionCard>
     {selected && <React.Fragment key={selected.field_id}>
-      <ManagedFieldLandReadPanelV1 field={selected} transport={transport} />
+      <ManagedFieldLandReadPanelV1 field={selected} transport={transport} soilDocumentsBound={selected.field_id!==COOK_OBSERVATION_FIELD} />
       <ManagedFieldObserveContextPanelV1 fieldRef={selected.field_id} transport={transport} />
       <CustomerObservationHistory fieldRef={selected.field_id} readPage={readPage} readLatest={selected.field_id===COOK_OBSERVATION_FIELD?readLatest:undefined} />
       <ManagerHistoricalForecast fieldRef={selected.field_id} transport={transport} />
-      <ManagerRecordedReviews fieldRef={selected.field_id} transport={transport} />
+      {selected.field_id===COOK_OBSERVATION_FIELD ? <ProductSectionCard title={t("历史农业问题", "Recorded agronomic questions")}><p>{t("当前站点观察场景未绑定独立农业问题读取授权。","Independent crop-review read authorization is not bound in this station observation profile.")}</p></ProductSectionCard> : <ManagerRecordedReviews fieldRef={selected.field_id} transport={transport} />}
       <ManagedFieldRecordedContextPanelV1 fieldRef={selected.field_id} transport={transport} />
     </React.Fragment>}
   </ProductPageShell>;
