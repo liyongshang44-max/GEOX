@@ -6,6 +6,9 @@ export type ObservationRow = {
   observedAt: string; value: number; depthMm: number; quality: "PASS" | "LIMITED";
   seasonId: string; zoneId: string; limitations: string[]; approvalRef: string;
 };
+export type CookObservationView = 'latest' | 'recent';
+export const COOK_OBSERVATION_FIELD = 'field_test_cook_station_context';
+export const COOK_OBSERVATION_DEPTHS = [50.8,101.6,203.2,508,1016] as const;
 export type ObservationPage = {
   fieldRef: string; status: "AVAILABLE" | "UNAVAILABLE"; rows: ObservationRow[];
   nextCursor: string | null; asOf: string; reasons: string[];
@@ -48,13 +51,14 @@ export function parseObservationPage(raw: unknown, fieldRef: string): Observatio
   return parseObservationProjection(root.projection, fieldRef);
 }
 
-function parseObservationProjection(raw: unknown, fieldRef: string): ObservationPage {
+function parseObservationProjection(raw: unknown, fieldRef: string, view?: CookObservationView): ObservationPage {
   const p = obj(raw), e = obj(p.envelope), scope = obj(e.subject_scope), page = obj(p.page);
   if (p.schema_version !== "geox.field-observation-history-projection.v1" ||
       e.projection_type !== "EVIDENCE_CASE" || e.projection_semantics !== "HISTORICAL_REPLAY" ||
       e.non_authoritative !== true || e.authority_ceiling !== "NON_AUTHORITATIVE_PRODUCT_PROJECTION_ONLY" ||
       p.current_condition_effect !== "NO_PROMOTION" || p.field_ref !== fieldRef || scope.field_id !== fieldRef ||
-      page.order !== "OBSERVED_AT_ASC_FACT_ID_ASC" ||
+      page.order !== (view==='recent'?"OBSERVED_AT_DESC_FACT_ID_DESC":"OBSERVED_AT_ASC_FACT_ID_ASC") || page.view !== view ||
+      (view!==undefined&&fieldRef!==COOK_OBSERVATION_FIELD) ||
       (p.status !== "AVAILABLE" && p.status !== "UNAVAILABLE") ||
       !Array.isArray(p.items) || p.count !== p.items.length || p.items.length > 50) fail();
   const asOf = instant(page.as_of);
@@ -88,15 +92,18 @@ function parseObservationProjection(raw: unknown, fieldRef: string): Observation
       quality: q.status, seasonId: text(s.season_id), zoneId: text(s.zone_id),
       limitations: strings(i.limitations), approvalRef: text(use.approval_ref) };
   });
+  if(view!==undefined&&rows.some(r=>r.datasetId!=='usda_awdb_scan_2198_hourly_v1'||!COOK_OBSERVATION_DEPTHS.some(d=>d===r.depthMm)))fail();
+  if(view==='latest'&&(nextCursor!==null||new Set(rows.map(r=>r.depthMm)).size!==rows.length))fail();
+  if(view==='recent'&&rows.some((r,i)=>i>0&&Date.parse(r.observedAt)>Date.parse(rows[i-1].observedAt)))fail();
   return { fieldRef, status: p.status, rows, nextCursor, asOf, reasons };
 }
 
 // The same native projection, transported through the independently authorized
 // Manager endpoint. Do not synthesize a Client envelope or convert roles.
-export function parseManagerObservationPage(raw: unknown, fieldRef: string): ObservationPage {
+export function parseManagerObservationPage(raw: unknown, fieldRef: string, view?: CookObservationView): ObservationPage {
   const root = obj(raw);
   if (root.ok !== true) fail();
-  return parseObservationProjection(root, fieldRef);
+  return parseObservationProjection(root, fieldRef, view);
 }
 
 export type ManagerObserveTransport = (path: string, init: RequestInit) => Promise<Response>;
@@ -105,9 +112,10 @@ const managerFieldId = (id: unknown): string => {
   if (typeof id !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(id)) fail();
   return id;
 };
-export function managerObservationHistoryPath(fieldRef: string, cursor: string | null): string {
+export function managerObservationHistoryPath(fieldRef: string, cursor: string | null, view?: CookObservationView): string {
   managerFieldId(fieldRef);
   const q = new URLSearchParams({ limit: "50" });
+  if(view!==undefined){if(fieldRef!==COOK_OBSERVATION_FIELD||(view!=='recent'&&view!=='latest')||(view==='latest'&&cursor!==null))fail();q.set('view',view);}
   if (cursor !== null) {
     if (!cursor || cursor.length > 4096) fail();
     q.set("cursor", cursor);
@@ -133,8 +141,8 @@ export async function readManagerObserveFields(transport: ManagerObserveTranspor
     return {field_id, name, area_ha, field_updated_ts_ms};
   });
 }
-export async function readManagerObservationHistory(transport: ManagerObserveTransport, fieldRef: string, cursor: string | null): Promise<ObservationPage> {
-  return parseManagerObservationPage(await managerRead(transport, managerObservationHistoryPath(fieldRef, cursor)), fieldRef);
+export async function readManagerObservationHistory(transport: ManagerObserveTransport, fieldRef: string, cursor: string | null, view?: CookObservationView): Promise<ObservationPage> {
+  return parseManagerObservationPage(await managerRead(transport, managerObservationHistoryPath(fieldRef, cursor, view)), fieldRef, view);
 }
 
 // P-22: consume the existing native archive projection. A missing grant is not

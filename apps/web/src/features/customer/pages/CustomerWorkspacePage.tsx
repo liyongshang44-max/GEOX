@@ -28,7 +28,7 @@ import type { AdrEvidence } from "../../../api/managerWorkspaceV1";
 import ManagedFieldLandReadPanelV1 from "./ManagedFieldLandReadPanelV1";
 import ManagedFieldObserveContextPanelV1 from "./ManagedFieldObserveContextPanelV1";
 import ManagedFieldRecordedContextPanelV1 from "./ManagedFieldRecordedContextPanelV1";
-import { readManagerObserveFields, readManagerObservationHistory, readManagerHistoricalForecast, readManagerReviewInventory, readManagerScientificResult, readManagerKnowledgeEvidence, type ManagerReviewInventory, type ManagerScientificView, type ManagerHistoricalForecastView, type ManagerObserveField, type ManagerObserveTransport } from "../../../api/observationHistoryContract";
+import { COOK_OBSERVATION_FIELD, readManagerObserveFields, readManagerObservationHistory, readManagerHistoricalForecast, readManagerReviewInventory, readManagerScientificResult, readManagerKnowledgeEvidence, type ManagerReviewInventory, type ManagerScientificView, type ManagerHistoricalForecastView, type ManagerObserveField, type ManagerObserveTransport } from "../../../api/observationHistoryContract";
 
 const COPY = {
   eyebrow: { zh: "GEOX · 客户工作台", en: "GEOX · Customer workspace" },
@@ -130,7 +130,8 @@ function ManagerObserveWorkspace({ transport }: { transport: ManagerObserveTrans
   const [field, setField] = React.useState("");
   const [revision, setRevision] = React.useState(0);
   const readPage = React.useCallback((id: string, cursor: string | null) =>
-    readManagerObservationHistory(transport, id, cursor), [transport]);
+    readManagerObservationHistory(transport, id, cursor,id===COOK_OBSERVATION_FIELD?"recent":undefined), [transport]);
+  const readLatest=React.useCallback((id:string)=>readManagerObservationHistory(transport,id,null,"latest"),[transport]);
 
   React.useEffect(() => {
     let active = true;
@@ -162,7 +163,7 @@ function ManagerObserveWorkspace({ transport }: { transport: ManagerObserveTrans
     {selected && <React.Fragment key={selected.field_id}>
       <ManagedFieldLandReadPanelV1 field={selected} transport={transport} />
       <ManagedFieldObserveContextPanelV1 fieldRef={selected.field_id} transport={transport} />
-      <CustomerObservationHistory fieldRef={selected.field_id} readPage={readPage} />
+      <CustomerObservationHistory fieldRef={selected.field_id} readPage={readPage} readLatest={selected.field_id===COOK_OBSERVATION_FIELD?readLatest:undefined} />
       <ManagerHistoricalForecast fieldRef={selected.field_id} transport={transport} />
       <ManagerRecordedReviews fieldRef={selected.field_id} transport={transport} />
       <ManagedFieldRecordedContextPanelV1 fieldRef={selected.field_id} transport={transport} />

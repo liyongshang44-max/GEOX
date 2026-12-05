@@ -27,7 +27,8 @@ export function isManagerObserveRead(method,raw){
  if(extra.length||!/^\/api\/v1\/manager\/fields\/[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\/observations$/.test(path))return false;
  if(query===undefined)return true;
  const q=new URLSearchParams(query);
- if([...q.keys()].some(k=>k!=='limit'&&k!=='cursor')||q.getAll('limit').length>1||q.getAll('cursor').length>1)return false;
+ if([...q.keys()].some(k=>!['limit','cursor','view'].includes(k))||q.getAll('limit').length>1||q.getAll('cursor').length>1||q.getAll('view').length>1)return false;
+ if(q.has('view')&&(path!=='/api/v1/manager/fields/field_test_cook_station_context/observations'||!['latest','recent'].includes(q.get('view'))||q.get('view')==='latest'&&q.has('cursor')))return false;
  if(q.has('limit')&&q.get('limit')!=='50')return false;
  const cursor=q.get('cursor');
  return cursor===null||cursor.length>0&&cursor.length<=4096;
