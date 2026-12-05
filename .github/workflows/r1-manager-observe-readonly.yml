@@ -5,6 +5,11 @@ on:
       - 'apps/server/src/modules/product/manager_observe_readonly_app_v1*'
       - 'apps/server/src/external_evidence/provider/usda_awdb_hourly_provider_v1*'
       - 'scripts/product/e2e01/awdb-native-source-probe.mjs'
+      - 'scripts/product/e2e01/awdb-native-persistence-test.mjs'
+      - 'apps/server/src/persistence/twin_runtime/postgres_external_formal_evidence_ingress_v1.ts'
+      - 'apps/server/src/external_evidence/mcft_cap09_evidence_supply_cadence_profile_v1.ts'
+      - 'apps/server/src/product_projection/customer/field_observation_history_v1.ts'
+      - 'apps/web/src/features/customer/pages/CustomerObservationHistory.tsx'
       - 'apps/server/src/routes/manager_observation_history_v1.ts'
       - 'apps/server/src/routes/manager_field_observe_context_v1.ts'
       - 'apps/server/src/services/knmi_historical_weather_display_v1*'
@@ -40,6 +45,16 @@ permissions:
 jobs:
   manager-observe-readonly:
     runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: geox_cook_product_test
+        ports:
+          - 5432:5432
+        options: --health-cmd "pg_isready -U postgres -d geox_cook_product_test" --health-interval 5s --health-timeout 5s --health-retries 20
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -53,9 +68,31 @@ jobs:
       - run: pnpm --filter @geox/server typecheck
       - run: node --import tsx --test apps/server/src/modules/product/manager_observe_readonly_app_v1.test.ts apps/server/src/product_projection/customer/field_observation_history_v1.test.ts apps/server/test/manager_historical_forecast_v1.test.ts apps/server/src/services/knmi_historical_weather_display_v1.test.ts apps/server/src/domain/agronomy/knmi_station_hourly_history_v1.test.ts apps/server/src/product_projection/customer/fop_execution_evidence_read_v1.test.ts
       - run: node --import tsx --test apps/server/src/external_evidence/provider/usda_awdb_hourly_provider_v1.test.ts
-      - name: Actual public AWDB and NOAA native source probe (TEST_ONLY)
-        continue-on-error: true
-        run: node --import tsx scripts/product/e2e01/awdb-native-source-probe.mjs
+      - name: Cook isolated native PostgreSQL and private raw storage
+        run: |
+          set -euo pipefail
+          export PGPASSWORD=postgres
+          psql -h 127.0.0.1 -U postgres -d geox_cook_product_test -v ON_ERROR_STOP=1 -f apps/server/db/migrations/2026_08_27_mcft_cap_09_phase3_evidence_runtime_persistence.sql
+          psql -h 127.0.0.1 -U postgres -d geox_cook_product_test -v ON_ERROR_STOP=1 <<'SQL'
+          CREATE TABLE public.facts(fact_id text PRIMARY KEY,occurred_at timestamptz NOT NULL,source text NOT NULL,record_json jsonb NOT NULL);
+          CREATE TABLE public.field_index_v1(tenant_id text NOT NULL,project_id text NOT NULL,group_id text NOT NULL,field_id text NOT NULL,PRIMARY KEY(tenant_id,field_id));
+          INSERT INTO public.field_index_v1 VALUES ('tenant_test_cook','project_test_cook','group_test_cook','field_test_cook_station_context');
+          CREATE ROLE geox_cook_test_writer LOGIN PASSWORD 'cook-test-local-only' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+          GRANT SELECT,INSERT ON public.facts TO geox_cook_test_writer;
+          GRANT SELECT ON public.field_index_v1 TO geox_cook_test_writer;
+          GRANT SELECT,INSERT,UPDATE ON public.external_evidence_producer_lease_v1,public.external_evidence_supply_event_v1,public.external_evidence_supply_cursor_v1 TO geox_cook_test_writer;
+          SQL
+          docker run -d --name cook-test-minio -p 127.0.0.1:9000:9000 -e MINIO_ROOT_USER=cook-test-local -e MINIO_ROOT_PASSWORD=cook-test-local-secret minio/minio:latest server /data
+          for n in $(seq 1 45); do if curl -fsS http://127.0.0.1:9000/minio/health/live; then exit 0; fi; sleep 1; done
+          exit 1
+      - name: Actual AWDB native persistence, incremental poll, customer projection (TEST_ONLY)
+        env:
+          GEOX_COOK_TEST_ONLY: 'YES'
+          GEOX_COOK_TEST_DATABASE_URL: postgres://geox_cook_test_writer:cook-test-local-only@127.0.0.1:5432/geox_cook_product_test
+          GEOX_COOK_TEST_S3_ENDPOINT: http://127.0.0.1:9000
+          GEOX_COOK_TEST_S3_ACCESS_KEY: cook-test-local
+          GEOX_COOK_TEST_S3_SECRET_KEY: cook-test-local-secret
+        run: node --import tsx scripts/product/e2e01/awdb-native-persistence-test.mjs --ci-init
       - run: pnpm --filter @geox/web typecheck
       - run: node --test scripts/product/e2e01/contract.test.mjs scripts/product/e2e01/manager-observe-gateway.test.mjs
       - run: node --check scripts/product/e2e01/manager-observe-local.mjs

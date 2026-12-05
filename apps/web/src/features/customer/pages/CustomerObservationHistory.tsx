@@ -44,6 +44,7 @@ export default function CustomerObservationHistory({ fieldRef, readPage = readOb
          {start}
        </> : <>
          <p>{t("本页记录数", "Records on this page")}: {page.rows.length} · {t("本次分页截止", "Traversal as-of")}: <time>{page.asOf}</time></p>
+         {page.rows.length>0&&<ObservationDepthChart rows={page.rows} />}
          {page.rows.length === 0 ? <ProductEmptyState surface="customer"
            title={t("已授权查询未返回历史观测", "Authorized query returned no historical observations")} /> :
            <div className="customerWorkspaceList">{page.rows.map(row => <article className="customerWorkspaceEvidenceItem" key={row.factId}>
@@ -75,4 +76,20 @@ export default function CustomerObservationHistory({ fieldRef, readPage = readOb
        </>}
     </ProductSectionCard>
   );
+}
+
+function ObservationDepthChart({rows}:{rows:ObservationPage["rows"]}){
+ const {text:t}=useLocale();
+ const times=rows.map(r=>Date.parse(r.observedAt));const start=Math.min(...times),end=Math.max(...times);
+ const depths=[...new Set(rows.map(r=>r.depthMm))].sort((a,b)=>a-b);
+ const colors=['#2563eb','#059669','#b45309','#7c3aed','#be123c','#475569'];
+ const x=(v:number)=>42+(v-start)/Math.max(end-start,1)*518,y=(v:number)=>174-Math.max(0,Math.min(1,v))*148;
+ return <div data-testid="observation-depth-chart" style={{margin:'12px 0'}}>
+ <p>{t("本页分深度观测曲线（体积含水率 %）","By-depth observations on this page (VWC %)")}</p>
+ <svg role="img" aria-label={t("各测量深度的历史土壤水分","Historical soil moisture by measurement depth")} viewBox="0 0 580 200" width="100%">
+ {[0,.25,.5,.75,1].map(v=><g key={v}><line x1={42} x2={560} y1={y(v)} y2={y(v)} stroke="currentColor" opacity=".16"/><text x={5} y={y(v)+4} fontSize={11} fill="currentColor">{v*100}</text></g>)}
+ {depths.map((d,i)=>{const points=rows.filter(r=>r.depthMm===d).sort((a,b)=>Date.parse(a.observedAt)-Date.parse(b.observedAt));const color=colors[i%colors.length];return <g key={d}>{points.map((p,j)=><React.Fragment key={p.factId}>{j>0&&Date.parse(p.observedAt)-Date.parse(points[j-1].observedAt)<=3600000&&<line x1={x(Date.parse(points[j-1].observedAt))} y1={y(points[j-1].value)} x2={x(Date.parse(p.observedAt))} y2={y(p.value)} stroke={color} strokeWidth={2}/>}<circle cx={x(Date.parse(p.observedAt))} cy={y(p.value)} r={2.5} fill={color}><title>{p.observedAt+" · "+d+" mm · "+(p.value*100).toFixed(1)+"%"}</title></circle></React.Fragment>)}</g>})}
+ <text x={42} y={193} fontSize={10} fill="currentColor">{new Date(start).toISOString().slice(5,16).replace('T',' ')} UTC</text><text x={560} y={193} textAnchor="end" fontSize={10} fill="currentColor">{new Date(end).toISOString().slice(5,16).replace('T',' ')} UTC</text>
+ </svg>
+ <div style={{display:'flex',flexWrap:'wrap',gap:12}}>{depths.map((d,i)=><span key={d} style={{color:colors[i%colors.length]}}>{d} mm</span>)}</div></div>;
 }

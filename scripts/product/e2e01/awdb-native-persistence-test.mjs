@@ -1,0 +1,89 @@
+// Cook Farm isolated native persistence + real source polling integration.
+// Use existing PostgreSQL facts, Evidence lease/cursor, private S3 retention and
+// host lifecycle. No production credentials or automatic production start.
+import assert from 'node:assert/strict';
+import {Pool} from 'pg';
+import {S3Client,CreateBucketCommand} from '@aws-sdk/client-s3';
+import {readFile} from 'node:fs/promises';
+import {setTimeout as delay} from 'node:timers/promises';
+import {randomUUID} from 'node:crypto';
+import {AwdbHourlySoilDecoderV1,awdbHourlyRequestV1,createAwdbHourlyTransportV1,parseAwdbHourlyRowsV1,standardizeAwdbWeatherRowV1} from '../../../apps/server/src/external_evidence/provider/usda_awdb_hourly_provider_v1.ts';
+import {collectRetainDecodeCanonicalizeExternalEvidenceWithCompletionClockV1,collectAndRetainRawEvidenceV1} from '../../../apps/server/src/external_evidence/mcft_cap09_external_collector_canonicalizer_v1.ts';
+import {S3CompatiblePrivateRawEvidenceRetentionAdapterV1} from '../../../apps/server/src/external_evidence/s3_compatible_raw_evidence_retention_adapter_v1.ts';
+import {PostgresCookAwdbTestEvidenceIngressV1,COOK_AWDB_TEST_SCOPE_V1 as scope,COOK_AWDB_DATASET_V1 as dataset,COOK_AWDB_TEST_DB_V1 as db,COOK_AWDB_TEST_ROLE_V1 as role,prepareExternalFormalEvidenceIngressV1} from '../../../apps/server/src/persistence/twin_runtime/postgres_external_formal_evidence_ingress_v1.ts';
+import {PostgresEvidenceProducerLeaseV1,PostgresEvidenceSupplyCursorV1} from '../../../apps/server/src/persistence/external_evidence/postgres_evidence_runtime_persistence_v1.ts';
+import {PostgresExternalFormalEvidenceVisibilityV1} from '../../../apps/server/src/persistence/external_evidence/postgres_external_formal_evidence_visibility_v1.ts';
+import {MCFT_CAP09_EVIDENCE_SUPPLY_CURSOR_CONTRACT_ID_V1} from '../../../apps/server/src/external_evidence/mcft_cap09_evidence_visibility_supply_cursor_v1.ts';
+import {EvidenceRuntimeHostV1} from '../../../apps/server/src/external_evidence/mcft_cap09_evidence_runtime_host_v1.ts';
+import {MCFT_CAP09_EVIDENCE_RUNTIME_HOST_ATTEMPT_CONTRACT_ID_V1} from '../../../apps/server/src/external_evidence/mcft_cap09_evidence_runtime_host_attempt_v1.ts';
+import {PostgresFieldObservationHistoryBuilderV1} from '../../../apps/server/src/product_projection/customer/field_observation_history_v1.ts';
+import {semanticHashV1} from '../../../apps/server/src/domain/twin_runtime/canonical_identity_v1.ts';
+const watch=process.argv.includes('--watch'),init=process.argv.includes('--ci-init');
+if(process.env.GEOX_COOK_TEST_ONLY!=='YES')throw Error('COOK_TEST_ONLY_REQUIRED');
+const url=new URL(process.env.GEOX_COOK_TEST_DATABASE_URL);
+assert.equal(url.pathname,'/'+db);assert.equal(decodeURIComponent(url.username),role);assert.ok(['127.0.0.1','localhost'].includes(url.hostname));
+const endpoint=process.env.GEOX_COOK_TEST_S3_ENDPOINT;
+assert.ok(['127.0.0.1','localhost'].includes(new URL(endpoint).hostname));
+const bucket='geox-cook-test-raw',access=process.env.GEOX_COOK_TEST_S3_ACCESS_KEY,secret=process.env.GEOX_COOK_TEST_S3_SECRET_KEY;
+assert.ok(access&&secret);
+const pool=new Pool({connectionString:url.toString(),max:4});
+const retention=new S3CompatiblePrivateRawEvidenceRetentionAdapterV1({endpoint,bucket,region:'us-east-1',access_key_id:access,secret_access_key:secret,allow_insecure_http_for_test:true});
+const lease=new PostgresEvidenceProducerLeaseV1(pool,scope),writer=new PostgresCookAwdbTestEvidenceIngressV1(pool,retention),visibility=new PostgresExternalFormalEvidenceVisibilityV1(pool);
+const binding={stationTriplet:'2198:WA:SCAN',offsetHours:-8,latitude:46.78373,longitude:-117.08008,depthInches:[2,4,8,20,40]};
+const transport=createAwdbHourlyTransportV1(),decoder=new AwdbHourlySoilDecoderV1(binding);
+const now=()=>new Date().toISOString();
+const stop=new AbortController();process.once('SIGINT',()=>stop.abort());process.once('SIGTERM',()=>stop.abort());
+let cycles=0,firstCount=0;
+const counts=async()=>Number((await pool.query("SELECT count(*) AS n FROM public.facts WHERE record_json#>>'{payload,dataset_id}'=$1",[dataset])).rows[0].n);
+try{
+ const identity=(await pool.query('SELECT current_database() AS db,current_user AS role')).rows[0];assert.equal(identity.db,db);assert.equal(identity.role,role);
+ if(init){
+ const s3=new S3Client({endpoint,region:'us-east-1',forcePathStyle:true,credentials:{accessKeyId:access,secretAccessKey:secret}});
+ try{await s3.send(new CreateBucketCommand({Bucket:bucket}));}finally{s3.destroy();}
+ }
+ const host=new EvidenceRuntimeHostV1({
+  lease,
+  planner:{async nextAttemptPlan(){
+    if(!watch&&cycles>=2)return null;
+    const attempt_id='awdb-test-'+randomUUID(),attempt_kind='CANONICAL_WORK_ITEM_CYCLE';
+    return {attempt_id,attempt_kind,async execute(input){
+      const claim=await lease.acquireLease(input);assert.ok(claim);
+      const cursor=new PostgresEvidenceSupplyCursorV1(pool,scope,claim);
+      const requested=now(),end=new Date(Date.parse(requested)-8*3600000).toISOString().slice(0,10),start=new Date(Date.parse(end+'T00:00:00Z')-3*86400000).toISOString().slice(0,10);
+      const request=awdbHourlyRequestV1(binding,start,end,requested);
+      const records=await collectRetainDecodeCanonicalizeExternalEvidenceWithCompletionClockV1({dataset_id:dataset,scope,request},{transport,retention,decoder});
+      assert.ok(records.length>0);assert.throws(()=>prepareExternalFormalEvidenceIngressV1(records[0]),/SCOPE_MISMATCH/);
+      let inserted=0;
+      for(const incoming of records){
+       const saved=await writer.append(incoming,claim),r=saved.record;
+       const visible=await visibility.verifyCommittedEvidenceVisible({fact_id:saved.fact_id,record_type:r.record_type,source_record_id:r.source_record_id,source_record_hash:r.source_record_hash,record_semantic_sha256:semanticHashV1(r),retention_ref:saved.proof.retention_ref,raw_sha256:saved.proof.retained_sha256,raw_bytes:saved.proof.retained_bytes});
+       await cursor.advanceAfterVisibleEvidence({cursor_contract_id:MCFT_CAP09_EVIDENCE_SUPPLY_CURSOR_CONTRACT_ID_V1,visible_evidence:visible,binding_id:r.binding_id,origin_source_id:r.origin_source_id,available_to_runtime_at:r.available_to_runtime_at,role_time:r.role_time});
+       inserted+=Number(saved.inserted);
+      }
+      const total=await counts();assert.ok(total>=records.length);
+      if(cycles===0)firstCount=total;else assert.ok(total>=firstCount);
+      const cursors=(await pool.query('SELECT binding_id,event_gap_count,event_time_max_seen FROM public.external_evidence_supply_cursor_v1 ORDER BY binding_id')).rows;assert.equal(cursors.length,5);
+      console.log('AWDB_NATIVE_POSTGRES_POLL_PASS',JSON.stringify({cycle:cycles+1,fetched:records.length,inserted,existing:records.length-inserted,total,cursors}));
+      // Weather standardized and original bytes durably retained in the same native
+      // retention port. Weather fact contract and product weather projection follow.
+      const weatherReq=awdbHourlyRequestV1(binding,start,end,now(),'weather');
+      const raw=await collectAndRetainRawEvidenceV1({dataset_id:dataset,scope,request:weatherReq},{transport,retention});
+      const weather=parseAwdbHourlyRowsV1(raw.raw_bytes,binding,raw.provenance.retrieved_at).map(standardizeAwdbWeatherRowV1);
+      assert.ok(weather.length>0);console.log('AWDB_WEATHER_STANDARDIZED_RETAINED',JSON.stringify({count:weather.length,channels:[...new Set(weather.map(x=>x.element_code+':'+x.unit))],sha256:raw.provenance.raw_sha256,canonical_weather_facts_written:false}));
+      const grant={...scope,dataset_id:dataset,source_use_policy_ref:'USDA_AWDB_PUBLIC_STATION_TEST_USE_V1',approval_ref:'CTO_COOK_FARM_TEST_ONLY',customer_visible:true,permission:'CANONICAL_OBSERVATION_DISPLAY',expires_at:new Date(Date.now()+60000).toISOString()};
+      const builder=new PostgresFieldObservationHistoryBuilderV1(pool,{grants:[grant],cursorSecret:'isolated-test-cursor-secret-32chars-minimum'});
+      const readScope={...scope,allowed_field_ids:[scope.field_id],can_preview_all_fields:false};
+      const first=await builder.build(readScope,scope.field_id,{limit:50});assert.equal(first.status,'AVAILABLE');assert.ok(first.items.length);assert.deepEqual([...new Set(first.items.map(x=>x.measurement.measurement_depth_mm))].sort((a,b)=>a-b),[50.8,101.6,203.2,508,1016]);assert.equal(first.current_condition_effect,'NO_PROMOTION');
+      console.log('AWDB_NATIVE_CUSTOMER_PROJECTION_PASS',JSON.stringify({count:first.count,depths:[...new Set(first.items.map(x=>x.measurement.measurement_depth_mm))],next_cursor:!!first.next_cursor}));
+      cycles++;
+      return {attempt_contract_id:MCFT_CAP09_EVIDENCE_RUNTIME_HOST_ATTEMPT_CONTRACT_ID_V1,attempt_id,attempt_kind,status:'COMPLETED',lease_claim:claim,canonical_record_count:records.length,visible_ingress_count:records.length,evidence_supply_cursor_advance_count:records.length,twin_state_mutation:false,runtime_tick_cursor_mutation:false};
+    }};
+  }},
+  wait:{async waitAfterAttempt({reason}){if(watch&&!stop.signal.aborted)await delay(reason==='SUCCESS_CADENCE'?3600000:60000,undefined,{signal:stop.signal}).catch(e=>{if(e.name!=='AbortError')throw e;});},async waitForLeaseRenewal({lease_duration_seconds,signal}){try{await delay(lease_duration_seconds*1000/3,undefined,{signal});return 'DUE';}catch(e){if(e.name==='AbortError')return 'CANCELLED';throw e;}}},
+  health:{async recordHealth(event){console.log('AWDB_HOST_HEALTH',event.status,event.detail);}},
+  stop:{stopRequested:()=>stop.signal.aborted},
+  failure_classifier:{classify(e){return watch&&/AWDB_HTTP_STATUS|fetch failed|ETIMEDOUT|timeout/i.test(String(e))?'RETRYABLE':'PROCESS_FATAL';}}
+ });
+ const receipt=await host.run({scope,lease_owner:'cook-test-'+randomUUID(),lease_duration_seconds:300});
+ if(!watch){assert.equal(receipt.successful_cycle_count,2);console.log('PASS_COOK_NATIVE_TWO_POLL_CYCLES_TEST_ONLY');}
+}finally{await pool.end();}

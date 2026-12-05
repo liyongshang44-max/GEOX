@@ -72,3 +72,20 @@ export class AwdbHourlySoilDecoderV1 implements ExternalEvidenceDecoderPortV1{
   return drafts;
  }
 }
+
+// Retain original weather values and units; no assumption that a station
+// timestamp supplies a qualified rainfall interval or calculated ET0.
+export function standardizeAwdbWeatherRowV1(row:AwdbHourlyRowV1){
+ const {element:e,raw,observed_at}=row,v=raw.value as number;
+ let value:number,unit:string;
+ switch(e.elementCode){
+ case 'TAVG':case 'TMAX':case 'TMIN':case 'DPTP':case 'STO':need(e.storedUnitCode==='degF','AWDB_WEATHER_UNIT');value=(v-32)*5/9;unit='degC';break;
+ case 'PRCP':need(e.storedUnitCode==='in'&&v>=0,'AWDB_WEATHER_UNIT');value=v*25.4;unit='mm';break;
+ case 'WSPDV':need(e.storedUnitCode==='mph'&&v>=0,'AWDB_WEATHER_UNIT');value=v*0.44704;unit='m/s';break;
+ case 'WDIRV':need(e.storedUnitCode==='degree'&&v>=0&&v<=360,'AWDB_WEATHER_UNIT');value=v;unit='degree';break;
+ case 'RHUM':need(e.storedUnitCode==='pct'&&v>=0&&v<=100,'AWDB_WEATHER_UNIT');value=v;unit='pct';break;
+ case 'SRADV':need(e.storedUnitCode==='watt/m2'&&v>=0,'AWDB_WEATHER_UNIT');value=v;unit='W/m2';break;
+ default:throw Error('AWDB_WEATHER_CHANNEL_UNSUPPORTED');
+ }
+ return {observed_at,element_code:e.elementCode,ordinal:e.ordinal,depth_mm:e.elementCode==='STO'&&typeof e.heightDepth==='number'?Math.round(-e.heightDepth*254)/10:null,source_value:v,source_unit:e.storedUnitCode,value,unit,provider_qc_flag:raw.qcFlag??null,provider_qa_flag:raw.qaFlag??null,semantics:'STATION_REPORTED_HOURLY_VALUE_NOT_FIELD_MEASUREMENT',scientific_qualification:'NOT_ESTABLISHED'};
+}

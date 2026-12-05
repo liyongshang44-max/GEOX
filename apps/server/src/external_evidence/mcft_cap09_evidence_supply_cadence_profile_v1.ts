@@ -107,6 +107,7 @@ export const MCFT_CAP09_GFS_SIX_HOUR_ISSUE_PROFILE_V1 = profileV1({
 export function evidenceSupplyCadenceProfileForBindingV1(
   bindingId: string,
 ): EvidenceSupplyCadenceProfileV1 {
+  if(/^awdb_scan_sms_(50\.8|101\.6|203\.2|508|1016)mm_v1$/.test(bindingId))return MCFT_CAP09_HOURLY_OUTAGE_BACKFILL_PROFILE_V1;
   switch (bindingId) {
     case MCFT_CAP09_EXTERNAL_FORMAL_RAINFALL_BINDING_ID_V1:
     case MCFT_CAP09_EXTERNAL_FORMAL_HISTORICAL_ET0_BINDING_ID_V1:
