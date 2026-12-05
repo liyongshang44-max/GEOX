@@ -59,10 +59,10 @@ export type StationWeatherContextV1={source:'USDA_AWDB_STATION_HOURLY';semantics
 export async function readNoaaStationHourlyWeatherV1():Promise<StationWeatherContextV1['forecast']>{
  const client=new ControlledHttpsByteClientV1({user_agent:'GEOX-TEST-AWDB/1',max_raw_bytes:4000000,timeout_ms:15000});
  const get=async(locator:string)=>client.requestBytes({locator,allowed_final_hosts:['api.weather.gov'],expected_statuses:[200],expected_content_type_prefixes:['application/json','application/geo+json'],max_bytes:4000000,error_prefix:'NOAA'});
- const point=JSON.parse(Buffer.from((await get('https://api.weather.gov/points/46.7837,-117.0801')).bytes)).properties;
+ const point=JSON.parse(Buffer.from((await get('https://api.weather.gov/points/46.7837,-117.0801')).bytes).toString('utf8')).properties;
  check(point?.gridId==='OTX'&&point.gridX===144&&point.gridY===47,'NOAA_STATION_GRID_MISMATCH');
  const response=await get('https://api.weather.gov/gridpoints/OTX/144,47/forecast/hourly');
- const f=JSON.parse(Buffer.from(response.bytes)).properties;
+ const f=JSON.parse(Buffer.from(response.bytes).toString('utf8')).properties;
  check(f&&Number.isFinite(Date.parse(f.generatedAt))&&Array.isArray(f.periods)&&f.periods.length>0&&f.periods.length<=200,'NOAA_HOURLY_CONTRACT');
  const periods=f.periods.map((q:any)=>{
   const start=Date.parse(q.startTime),end=Date.parse(q.endTime),t=q.temperature,pop=q.probabilityOfPrecipitation?.value??null;
