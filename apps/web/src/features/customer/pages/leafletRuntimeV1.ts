@@ -4,7 +4,7 @@ import leafletJs from '../../../vendor/leaflet-1.9.4/leaflet.js?url';
 import '../../../vendor/leaflet-1.9.4/leaflet.css';
 import type {Geometry} from '../../../api/managerWorkspaceV1';
 export type LeafletBoundsV1={isValid():boolean;getWest():number;getEast():number;getSouth():number;getNorth():number};
-export type LeafletMapV1={fitBounds(b:LeafletBoundsV1,o:Record<string,unknown>):unknown;invalidateSize(o:Record<string,unknown>):unknown;remove():unknown;hasLayer(layer:LeafletTileLayerV1):boolean;removeLayer(layer:LeafletTileLayerV1):unknown};
+export type LeafletMapV1={fitBounds(b:LeafletBoundsV1,o:Record<string,unknown>):unknown;invalidateSize(o:Record<string,unknown>):unknown;stop():unknown;remove():unknown;hasLayer(layer:LeafletTileLayerV1):boolean;removeLayer(layer:LeafletTileLayerV1):unknown};
 export type LeafletCoordsV1={x:number;y:number;z:number};
 export type LeafletTileLayerV1={addTo(m:LeafletMapV1):unknown;on(name:string,fn:()=>void):unknown;off():unknown;getTileUrl(coords:LeafletCoordsV1):string};
 type Api={version:string;map(el:HTMLElement,o:Record<string,unknown>):LeafletMapV1;geoJSON(g:Geometry,o:Record<string,unknown>):{addTo(m:LeafletMapV1):{getBounds():LeafletBoundsV1}};tileLayer(url:string,o:Record<string,unknown>):LeafletTileLayerV1;control:{scale(o:Record<string,unknown>):{addTo(m:LeafletMapV1):unknown}}};

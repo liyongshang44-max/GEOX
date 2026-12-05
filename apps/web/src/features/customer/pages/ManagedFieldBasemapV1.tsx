@@ -16,15 +16,15 @@ export default function ManagedFieldBasemapV1({geometry,fallback}:{geometry:Geom
   void (async()=>{try{
    const L=await loadLeafletV1();if(!active)return;apiRef.current=L;
    if(!canvas.current||geometry.coordinates[0].some(p=>Math.abs(p[1])>85.05112878))throw Error('MAP_GEOMETRY_OUTSIDE_MERCATOR');
-   m=L.map(canvas.current,{minZoom:0,maxZoom:21,worldCopyJump:false,scrollWheelZoom:true,attributionControl:true});
+   m=L.map(canvas.current,{minZoom:0,maxZoom:21,worldCopyJump:false,scrollWheelZoom:true,attributionControl:true,zoomAnimation:false,fadeAnimation:false,markerZoomAnimation:false});
    // GeoJSON is already verified by the native land reader. Leaflet projects [lon,lat] itself.
    const overlay=L.geoJSON(geometry,{style:{color:'#ffffff',weight:5,opacity:0.9,fill:false,interactive:false}}).addTo(m);
    L.geoJSON(geometry,{style:{color:'#147d50',weight:3,fillColor:'#25a76a',fillOpacity:0.18,interactive:false}}).addTo(m);
    const b=overlay.getBounds();if(!b.isValid())throw Error('MAP_BOUNDS_INVALID');
    bounds.current=b;map.current=m;m.fitBounds(b,{padding:[24,24],maxZoom:19,animate:false});L.control.scale({imperial:false,metric:true}).addTo(m);
-   observer=new ResizeObserver(()=>m?.invalidateSize({pan:false}));observer.observe(canvas.current);setMapReady(true);
+   observer=new ResizeObserver(()=>{if(active)m?.invalidateSize({pan:false});});observer.observe(canvas.current);setMapReady(true);
   }catch{m?.remove();map.current=null;bounds.current=null;apiRef.current=null;if(active){setMapReady(false);setReason('MAP_ENGINE_UNAVAILABLE');setStatus('unavailable');}}})();
-  return()=>{active=false;observer?.disconnect();m?.remove();map.current=null;bounds.current=null;apiRef.current=null;};
+  return()=>{active=false;observer?.disconnect();m?.stop();m?.remove();map.current=null;bounds.current=null;apiRef.current=null;};
  },[geometry,mapAttempt]);
  React.useEffect(()=>{
   const m=map.current,b=bounds.current,L=apiRef.current;if(!mapReady||!m||!b||!L)return;

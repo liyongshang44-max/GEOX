@@ -50,11 +50,23 @@ test('separate historical facts source keeps native land identity and exact six-
  const historicalSource={sourceId:'archive-v1',expectedDatabase:'archive_db',expectedRole:'archive_reader',scope:srcScope,sourcePool:sourcePool as never};
  const read=(overrides:Partial<import('./field_observation_history_v1.js').ObservationHistoryOptionsV1>={})=>new PostgresFieldObservationHistoryBuilderV1(land as never,{...options,historicalSource,...overrides}).build(scope,'field-a');
  assert.equal((await read({grants:[]})).status,'UNAVAILABLE');assert.equal(connections,0);
- assert.equal((await read({historicalSource:{...historicalSource,scope:{...srcScope,field_id:'other'}}})).status,'UNAVAILABLE');assert.equal(connections,0);
- const ok=await read();assert.equal(ok.items.length,1);assert.equal(ok.items[0].scope.season_id,'season-a');assert.ok(land.calls.every(c=>c.sql.includes('field_index')));assert.ok(calls.includes('COMMIT'));
+ assert.equal((await read({historicalSource:{...historicalSource,scope:{...srcScope,field_id:'other'}}})).status,'AVAILABLE');assert.equal(connections,0);
+ const ok=await read();assert.equal(ok.items.length,1);assert.equal(ok.items[0].scope.season_id,'season-a');assert.equal(land.calls.filter(c=>c.sql.includes('FROM public.facts')).length,1);assert.ok(calls.includes('COMMIT'));
  role='owner';await assert.rejects(()=>read(),/READONLY_IDENTITY_REQUIRED/);role='archive_reader';write=true;await assert.rejects(()=>read(),/READONLY_IDENTITY_REQUIRED/);write=false;
  rows=[fact()];rows[0].record_json.payload.zone_id='different-zone';await assert.rejects(()=>read(),/OBSERVATION_SOURCE_OR_VISIBILITY_NOT_VERIFIED/);
  rows=[fact('a'),fact('b')];const builder=new PostgresFieldObservationHistoryBuilderV1(land as never,{...options,historicalSource});const first=await builder.build(scope,'field-a',{limit:1});assert.ok(first.next_cursor);
  const changed=new PostgresFieldObservationHistoryBuilderV1(land as never,{...options,historicalSource:{...historicalSource,sourceId:'different-archive'}});
  await assert.rejects(()=>changed.build(scope,'field-a',{cursor:first.next_cursor}),/CURSOR/);
+});
+
+test('unrelated archive does not mask authorized local native observations or bind their cursor; matching archive failure never falls back',async()=>{
+ const local=pool([fact('a'),fact('b')]);let connections=0;
+ const sourcePool={async connect(){connections++;throw Error('ARCHIVE_CONNECTION_FAILED');}} as never;
+ const source={sourceId:'other-archive',expectedDatabase:'archive_db',expectedRole:'archive_reader',scope:{tenant_id:'tenant-b',project_id:'project-b',group_id:'group-b',field_id:'field-b',season_id:'season-b',zone_id:'zone-b'},sourcePool};
+ const builder=new PostgresFieldObservationHistoryBuilderV1(local as never,{...options,historicalSource:source});
+ const first=await builder.build(scope,'field-a',{limit:1});assert.equal(first.items[0].fact_id,'a');assert.ok(first.next_cursor);assert.equal(connections,0);
+ const next=await new PostgresFieldObservationHistoryBuilderV1(local as never,options).build(scope,'field-a',{limit:1,cursor:first.next_cursor});assert.equal(next.items[0].fact_id,'b');
+ const before=local.calls.filter(c=>c.sql.includes('FROM public.facts')).length;
+ await assert.rejects(()=>new PostgresFieldObservationHistoryBuilderV1(local as never,{...options,historicalSource:{...source,scope:{tenant_id:'tenant-a',project_id:'project-a',group_id:'group-a',field_id:'field-a',season_id:'season-a',zone_id:'zone-a'}}}).build(scope,'field-a'),/ARCHIVE_CONNECTION_FAILED/);
+ assert.equal(connections,1);assert.equal(local.calls.filter(c=>c.sql.includes('FROM public.facts')).length,before);
 });
