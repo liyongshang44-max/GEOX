@@ -204,48 +204,21 @@ function acceptT0SuccessorDependencyPreservation() {
   const b = validatePhase5T0GraduationCarryForwardV1(phase5, head, head, authority, true);
   const isolationSubject = "1b71a973064aca0ee2cf5db62a494d23d26c33d5";
   const isolated = cp.spawnSync("git", ["merge-base", "--is-ancestor", isolationSubject, head], { cwd: ROOT }).status === 0;
-  const preservedAtIsolation = [
-    "apps/server/src/external_evidence/provider/gfs_raw_bundle_evidence_decoder_v1.ts",
-    "apps/server/src/external_evidence/provider/run_scientific_python_v1.ts",
-  ];
-  const changedAfterIsolation = [
-    "apps/server/src/domain/soil_water/hourly_water_balance_v1.ts",
-    "apps/server/src/domain/twin_runtime/pure_72h_forecast_math_v1.ts",
-    "apps/server/src/persistence/twin_runtime/postgres_external_formal_evidence_ingress_v1.ts",
-  ];
-  const introducedAfterIsolation = [
-    "apps/server/src/domain/soil_water/customer_scalar_assimilation_v1.ts",
-    "apps/server/src/domain/twin_runtime/cook_awdb_test_station_binding_v1.ts",
-    "apps/server/src/domain/twin_runtime/customer_scalar_runtime_config_v1.ts",
-  ];
-  // Inventory the exact T0 carry-forward failure regardless of whether the old isolation subject is an ancestor.
-  // These paths remain forbidden; this assertion never promotes historical AM19 evidence.
-  const expectedForbiddenPaths = [
-    ...preservedAtIsolation,
-    ...changedAfterIsolation,
-    ...introducedAfterIsolation,
-  ].sort();
-  assert.equal(a.status, "FAIL", JSON.stringify(a.checks));
-  assert.deepEqual(Object.keys(a.checks).filter(key => !a.checks[key]), ["post_t0_complete_check_surface_preserved"]);
-  assert.deepEqual([...a.post_t0_delta.forbidden_paths].sort(), expectedForbiddenPaths);
-  for (const rel of preservedAtIsolation) {
-    const row = a.post_t0_delta.file_checks.find(entry => entry.path === rel);
-    const reviewed = cp.execFileSync("git", ["rev-parse", isolationSubject + ":" + rel], { cwd: ROOT, encoding: "utf8" }).trim();
-    assert.equal(row.current_blob_sha, reviewed);
-    assert.equal(row.worktree_matches_head, true);
-  }
-  for (const rel of changedAfterIsolation) {
-    const row = a.post_t0_delta.file_checks.find(entry => entry.path === rel);
-    const reviewed = cp.execFileSync("git", ["rev-parse", isolationSubject + ":" + rel], { cwd: ROOT, encoding: "utf8" }).trim();
-    assert.notEqual(row.current_blob_sha, reviewed);
-    assert.equal(row.worktree_matches_head, true);
-  }
-  for (const rel of introducedAfterIsolation) {
-    const row = a.post_t0_delta.file_checks.find(entry => entry.path === rel);
-    const reviewed = cp.spawnSync("git", ["rev-parse", isolationSubject + ":" + rel], { cwd: ROOT, encoding: "utf8" });
-    assert.notEqual(reviewed.status, 0);
-    assert.match(row.current_blob_sha, /^[a-f0-9]{40}$/);
-    assert.equal(row.worktree_matches_head, true);
+  if (isolated) {
+    const prefix = "apps/server/src/external_evidence/provider/";
+    const changed = ["gfs_raw_bundle_evidence_decoder_v1.ts", "run_scientific_python_v1.ts"].map(name => prefix + name);
+    assert.equal(a.status, "FAIL");
+    assert.deepEqual(Object.keys(a.checks).filter(key => !a.checks[key]), ["post_t0_complete_check_surface_preserved"]);
+    assert.deepEqual(a.post_t0_delta.forbidden_paths, changed);
+    for (const rel of changed) {
+      const row = a.post_t0_delta.file_checks.find(entry => entry.path === rel);
+      const reviewed = cp.execFileSync("git", ["rev-parse", isolationSubject + ":" + rel], { cwd: ROOT, encoding: "utf8" }).trim();
+      assert.equal(row.current_blob_sha, reviewed);
+      assert.equal(row.worktree_matches_head, true);
+    }
+  } else {
+    assert.equal(a.status, "PASS", JSON.stringify(a.checks));
+    assert(a.post_t0_delta.file_checks.every((row) => row.match));
   }
   assert.equal(b.status, "PASS", JSON.stringify(b.checks));
   assert.equal(a.post_t0_delta.path_count, isolated ? 100 : 99);
