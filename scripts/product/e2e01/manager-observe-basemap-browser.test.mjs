@@ -124,7 +124,7 @@ try{
   // crop-review request would correctly be denied by the native server.
   stage='cook-observe-bounded-requests';
   const cook='field_test_cook_station_context', cookPage=await browser.newPage();
-  let forbidden=0, latest=0,recent=0,geometryReads=0,denyLand=false;
+  let forbidden=0, latest=0,recent=0,geometryReads=0,nativeTwinReads=0,denyLand=false;
   await cookPage.route(origin+'/**',async route=>{
    const u=new URL(route.request().url()), p=u.pathname;
    const reply=(status,body)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(body)});
@@ -132,6 +132,7 @@ try{
    if(p==='/api/v1/manager/fields')return reply(200,{ok:true,fields:[{field_id:cook,name:'Cook station fixture',area_ha:null,field_updated_ts_ms:ts}]});
    if(p==='/api/v1/fields/'+cook+'/soil-documents'||p.includes('/crop-reviews')){forbidden++;return reply(403,{ok:false,error:'MANAGER_AUTHORITY_DENIED'});}
    if(p==='/api/v1/manager/fields/'+cook+'/geometry'){geometryReads++;return denyLand?reply(403,{ok:false}):reply(200,{ok:true,field_id:cook,geometry:null,geometry_updated_ts_ms:null,field_updated_ts_ms:ts});}
+   if(p==='/api/v1/manager/fields/'+cook+'/customer-native-twin'){assert.equal(route.request().method(),'GET');assert.equal(u.search,'');nativeTwinReads++;return reply(503,{ok:false,error:'MANAGER_NATIVE_TWIN_UNAVAILABLE'});}
    if(p==='/api/v1/manager/fields/'+cook+'/observations'){if(u.searchParams.get('view')==='latest')latest++;if(u.searchParams.get('view')==='recent')recent++;return reply(503,{ok:false});}
    if(p.startsWith('/api/v1/manager/fields/'+cook+'/'))return reply(503,{ok:false});
    return route.continue();
@@ -144,6 +145,13 @@ try{
    assert.ok(geometryReads>0&&latest>0&&recent>0);
    assert.equal(forbidden,0);
    assert.equal(await cookPage.getByText('会话或访问权限未确认，未保留旧数据。',{exact:true}).count(),0);
+   assert.equal(nativeTwinReads,0);
+   await cookPage.getByRole('button',{name:'读取数字孪生状态与72小时预测',exact:true}).click();
+   await cookPage.getByText('原生预测或独立显示授权暂不可用。',{exact:true}).waitFor({state:'visible'});
+   assert.equal(nativeTwinReads,1);
+   assert.equal(await cookPage.getByText('会话或访问权限未确认，未保留旧数据。',{exact:true}).count(),0);
+   assert.ok(await cookPage.getByText('Cook station fixture',{exact:true}).count()>0);
+   console.log('PASS_COOK_NATIVE_TWIN_EXPLICIT_GET_TRANSPORT / UNAVAILABLE_PRESERVES_SESSION / FIXTURE_ONLY');
    denyLand=true;
    await cookPage.getByRole('button',{name:'重新读取田块资料',exact:true}).click();
    await cookPage.getByText('会话或访问权限未确认，未保留旧数据。',{exact:true}).waitFor({state:'visible'});
