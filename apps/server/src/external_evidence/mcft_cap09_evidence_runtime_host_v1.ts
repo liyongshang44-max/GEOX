@@ -90,6 +90,7 @@ export interface EvidenceRuntimeHostWaitPortV1 {
       | "ATTEMPT_REJECTED_BACKOFF";
     cycle_attempt: number;
     consecutive_failure_count: number;
+    signal: AbortSignal;
   }): Promise<void>;
   waitForLeaseRenewal?(input: {
     lease_duration_seconds: number;
@@ -304,6 +305,75 @@ export class EvidenceRuntimeHostV1 {
       }
     };
 
+    const runWithOwnerLeaseKeepaliveV1 = async <T>(
+      operation: (signal: AbortSignal) => Promise<T>,
+      healthDetail?: "ATTEMPT_IN_PROGRESS",
+    ): Promise<T> => {
+      const keepaliveAbort = new AbortController();
+      if (!ownerClaim) {
+        try {
+          return await operation(keepaliveAbort.signal);
+        } finally {
+          keepaliveAbort.abort();
+        }
+      }
+
+      const waitForLeaseRenewal = this.deps.wait.waitForLeaseRenewal;
+      if (typeof waitForLeaseRenewal !== "function") {
+        throw new Error("PHASE3_EVIDENCE_HOST_OWNER_LEASE_KEEPALIVE_REQUIRED");
+      }
+      let keepaliveError: unknown = null;
+      const keepalivePromise = (async (): Promise<void> => {
+        try {
+          while (true) {
+            const waitResult = await waitForLeaseRenewal.call(this.deps.wait, {
+              lease_duration_seconds: input.lease_duration_seconds,
+              signal: keepaliveAbort.signal,
+            });
+            if (waitResult === "CANCELLED") return;
+            if (waitResult !== "DUE") {
+              throw new Error("PHASE3_EVIDENCE_HOST_OWNER_LEASE_WAIT_RESULT_INVALID");
+            }
+            if (!ownerClaim) {
+              throw new Error("PHASE3_EVIDENCE_HOST_OWNER_CLAIM_REQUIRED");
+            }
+            ownerClaim = await this.deps.lease.renewLease({
+              claim: ownerClaim,
+              lease_duration_seconds: input.lease_duration_seconds,
+            });
+            if (healthDetail) {
+              await this.healthV1({
+                status: "HEALTHY",
+                cycle_attempt: cycleAttempt,
+                successful_cycle_count: successfulCycles,
+                consecutive_failure_count: consecutiveFailures,
+                detail: healthDetail,
+              });
+            }
+          }
+        } catch (error) {
+          keepaliveError = error;
+          keepaliveAbort.abort();
+        }
+      })();
+
+      let result: T;
+      try {
+        result = await operation(keepaliveAbort.signal);
+      } finally {
+        keepaliveAbort.abort();
+        await keepalivePromise;
+      }
+      if (keepaliveError) throw keepaliveError;
+      return result;
+    };
+
+    const waitAfterAttemptV1 = async (
+      waitInput: Omit<Parameters<EvidenceRuntimeHostWaitPortV1["waitAfterAttempt"]>[0], "signal">,
+    ): Promise<void> => runWithOwnerLeaseKeepaliveV1(
+      (signal) => this.deps.wait.waitAfterAttempt({ ...waitInput, signal }),
+    );
+
     await this.healthV1({
       status: "STARTING",
       cycle_attempt: cycleAttempt,
@@ -357,7 +427,7 @@ export class EvidenceRuntimeHostV1 {
               consecutive_failure_count: consecutiveFailures,
               detail: "LEASE_HELD_BY_OTHER_OWNER",
             });
-            await this.deps.wait.waitAfterAttempt({
+            await waitAfterAttemptV1({
               reason: "LEASE_STANDBY",
               cycle_attempt: cycleAttempt,
               consecutive_failure_count: consecutiveFailures,
@@ -430,7 +500,7 @@ export class EvidenceRuntimeHostV1 {
             "HOST_COORDINATION",
           ),
         });
-        await this.deps.wait.waitAfterAttempt({
+        await waitAfterAttemptV1({
           reason: "RETRY_BACKOFF",
           cycle_attempt: cycleAttempt,
           consecutive_failure_count: consecutiveFailures,
@@ -469,7 +539,7 @@ export class EvidenceRuntimeHostV1 {
           consecutive_failure_count: consecutiveFailures,
           detail: "PLANNER_NOT_DUE",
         });
-        await this.deps.wait.waitAfterAttempt({
+        await waitAfterAttemptV1({
           reason: "PLANNER_NOT_DUE",
           cycle_attempt: cycleAttempt,
           consecutive_failure_count: consecutiveFailures,
@@ -484,55 +554,14 @@ export class EvidenceRuntimeHostV1 {
 
       cycleAttempt += 1;
       try {
-        const waitForLeaseRenewal = this.deps.wait.waitForLeaseRenewal;
-        if (typeof waitForLeaseRenewal !== "function") {
-          throw new Error("PHASE3_EVIDENCE_HOST_INFLIGHT_LEASE_KEEPALIVE_REQUIRED");
-        }
-        const keepaliveAbort = new AbortController();
-        let keepaliveError: unknown = null;
-        const keepalivePromise = (async (): Promise<void> => {
-          try {
-            while (true) {
-              const waitResult = await waitForLeaseRenewal.call(this.deps.wait, {
-                lease_duration_seconds: input.lease_duration_seconds,
-                signal: keepaliveAbort.signal,
-              });
-              if (waitResult === "CANCELLED") return;
-              if (waitResult !== "DUE") {
-                throw new Error("PHASE3_EVIDENCE_HOST_INFLIGHT_LEASE_WAIT_RESULT_INVALID");
-              }
-              if (!ownerClaim) {
-                throw new Error("PHASE3_EVIDENCE_HOST_INFLIGHT_OWNER_CLAIM_REQUIRED");
-              }
-              ownerClaim = await this.deps.lease.renewLease({
-                claim: ownerClaim,
-                lease_duration_seconds: input.lease_duration_seconds,
-              });
-              await this.healthV1({
-                status: "HEALTHY",
-                cycle_attempt: cycleAttempt,
-                successful_cycle_count: successfulCycles,
-                consecutive_failure_count: consecutiveFailures,
-                detail: "ATTEMPT_IN_PROGRESS",
-              });
-            }
-          } catch (error) {
-            keepaliveError = error;
-          }
-        })();
-
-        let result: EvidenceRuntimeHostAttemptResultV1;
-        try {
-          result = await plan.execute({
+        const result = await runWithOwnerLeaseKeepaliveV1(
+          () => plan.execute({
             scope: input.scope,
             lease_owner: input.lease_owner,
             lease_duration_seconds: input.lease_duration_seconds,
-          });
-        } finally {
-          keepaliveAbort.abort();
-          await keepalivePromise;
-        }
-        if (keepaliveError) throw keepaliveError;
+          }),
+          "ATTEMPT_IN_PROGRESS",
+        );
         validateAttemptResultV1(plan, result);
         previousResult = result;
         if (result.lease_claim === null) {
@@ -564,7 +593,7 @@ export class EvidenceRuntimeHostV1 {
             consecutive_failure_count: consecutiveFailures,
             detail: "LEASE_HELD_BY_OTHER_OWNER",
           });
-          await this.deps.wait.waitAfterAttempt({
+          await waitAfterAttemptV1({
             reason: "LEASE_STANDBY",
             cycle_attempt: cycleAttempt,
             consecutive_failure_count: consecutiveFailures,
@@ -574,7 +603,7 @@ export class EvidenceRuntimeHostV1 {
         if(result.status==="PROVIDER_NOT_DUE"){
           notDueWaits+=1; consecutiveFailures=0;
           await this.healthV1({status:"STANDBY",cycle_attempt:cycleAttempt,successful_cycle_count:successfulCycles,consecutive_failure_count:consecutiveFailures,detail:"PROVIDER_NOT_DUE"});
-          await this.deps.wait.waitAfterAttempt({reason:"PROVIDER_NOT_DUE",cycle_attempt:cycleAttempt,consecutive_failure_count:consecutiveFailures});
+          await waitAfterAttemptV1({reason:"PROVIDER_NOT_DUE",cycle_attempt:cycleAttempt,consecutive_failure_count:consecutiveFailures});
           continue;
         }
         successfulCycles += 1;
@@ -586,7 +615,7 @@ export class EvidenceRuntimeHostV1 {
           consecutive_failure_count: consecutiveFailures,
           detail: "ATTEMPT_COMPLETED",
         });
-        await this.deps.wait.waitAfterAttempt({
+        await waitAfterAttemptV1({
           reason: "SUCCESS_CADENCE",
           cycle_attempt: cycleAttempt,
           consecutive_failure_count: consecutiveFailures,
@@ -617,7 +646,7 @@ export class EvidenceRuntimeHostV1 {
             detail: "ATTEMPT_REJECTED",
             ...sanitizedFailureEvidenceV1(error, classification, plan.attempt_kind),
           });
-          await this.deps.wait.waitAfterAttempt({
+          await waitAfterAttemptV1({
             reason: "ATTEMPT_REJECTED_BACKOFF",
             cycle_attempt: cycleAttempt,
             consecutive_failure_count: consecutiveFailures,
@@ -637,7 +666,7 @@ export class EvidenceRuntimeHostV1 {
           detail: "RETRYABLE_ATTEMPT_FAILURE",
           ...sanitizedFailureEvidenceV1(error, classification, plan.attempt_kind),
         });
-        await this.deps.wait.waitAfterAttempt({
+        await waitAfterAttemptV1({
           reason: "RETRY_BACKOFF",
           cycle_attempt: cycleAttempt,
           consecutive_failure_count: consecutiveFailures,
