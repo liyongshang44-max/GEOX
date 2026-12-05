@@ -15,6 +15,8 @@ export type ManagerFieldObserveContextConfigV1={
  weatherGrid?:(location:WeatherLocationV1)=>Promise<FieldWeatherGridV1>;
  knmiDailyArchive?:KnmiDailyArchiveV1;
  knmiHourlyArchive?:KnmiHourlyArchiveV1;
+ // A retained station archive belongs only to an explicitly bound land context.
+ weatherScope?:Pick<Scope,'tenant_id'|'project_id'|'group_id'|'field_id'>;
  // Trusted composition supplies existing independent exact display permission.
  // This route never issues it, and no resolver is bound by the local runner.
  resolveCurrentConditionDisplay?:(authority:ManagerAuthorityV1)=>Promise<Display|null>;
@@ -48,6 +50,7 @@ export function registerManagerFieldObserveContextV1(app:FastifyInstance,pool:Po
    const a=await authority.authorize(token,field_id,'READ_FIELD_GEOMETRY');
    const current=()=>authority.assertCurrent(a,field_id,'READ_FIELD_GEOMETRY');current();
    if(kind==='weather-context'){
+    if(config.weatherScope&&!landKeys.every(k=>config.weatherScope![k]===a[k]))return reply.send(unavailable(field_id,'WEATHER_SOURCE_NOT_BOUND_FOR_FIELD'));
     if(!config.weatherGrid&&!config.knmiDailyArchive&&!config.knmiHourlyArchive)return reply.send(unavailable(field_id,'WEATHER_SOURCE_NOT_BOUND'));
     const location=await locationFor(pool,a,field_id);current();
     if(!location)return reply.send(unavailable(field_id,'FIELD_GEOMETRY_REQUIRED'));
