@@ -353,7 +353,7 @@ async function main():Promise<void>{
   assert.equal(cadenceVirtualElapsedMs>300_000,true,"PHASE3_HOST_SUCCESS_CADENCE_MUST_CROSS_ORIGINAL_LEASE_WINDOW");
   assert.deepEqual([...new Set(cadenceFenceIdentities)],["host-cadence:3"],"PHASE3_HOST_SUCCESS_CADENCE_OWNER_FENCE_MUST_REMAIN_STABLE");
   assert.equal(cadenceLeaseTrace[0],"acquire");
-  assert.equal(cadenceLeaseTrace.at(-1),"release");
+  assert.equal(cadenceLeaseTrace[cadenceLeaseTrace.length-1],"release");
 
   let failedAttemptCompleted=false,failedWaitCancelled=false,failedPlannerCalls=0;
   const failedCadenceHost=new EvidenceRuntimeHostV1({
