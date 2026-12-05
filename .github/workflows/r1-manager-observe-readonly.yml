@@ -79,6 +79,8 @@ jobs:
           CREATE TABLE public.field_index_v1(tenant_id text NOT NULL,project_id text NOT NULL,group_id text NOT NULL,field_id text NOT NULL,PRIMARY KEY(tenant_id,field_id));
           INSERT INTO public.field_index_v1 VALUES ('tenant_test_cook','project_test_cook','group_test_cook','field_test_cook_station_context');
           CREATE ROLE geox_cook_test_writer LOGIN PASSWORD 'cook-test-local-only' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+          CREATE ROLE geox_cook_test_reader LOGIN PASSWORD 'cook-test-reader-local-only' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+          GRANT SELECT ON public.facts,public.field_index_v1 TO geox_cook_test_reader;
           GRANT SELECT,INSERT ON public.facts TO geox_cook_test_writer;
           GRANT SELECT ON public.field_index_v1 TO geox_cook_test_writer;
           GRANT SELECT,INSERT,UPDATE ON public.external_evidence_producer_lease_v1,public.external_evidence_supply_event_v1,public.external_evidence_supply_cursor_v1 TO geox_cook_test_writer;
@@ -90,6 +92,7 @@ jobs:
         env:
           GEOX_COOK_TEST_ONLY: 'YES'
           GEOX_COOK_TEST_DATABASE_URL: postgres://geox_cook_test_writer:cook-test-local-only@127.0.0.1:5432/geox_cook_product_test
+          GEOX_COOK_TEST_READ_DATABASE_URL: postgres://geox_cook_test_reader:cook-test-reader-local-only@127.0.0.1:5432/geox_cook_product_test
           GEOX_COOK_TEST_S3_ENDPOINT: http://127.0.0.1:9000
           GEOX_COOK_TEST_S3_ACCESS_KEY: cook-test-local
           GEOX_COOK_TEST_S3_SECRET_KEY: cook-test-local-secret
