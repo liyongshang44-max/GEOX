@@ -5,7 +5,8 @@
 import type { Pool, PoolClient } from "pg";
 import { canonicalJsonV1 } from "../../domain/twin_runtime/canonical_json_v1.js";
 import { semanticHashV1 } from "../../domain/twin_runtime/canonical_identity_v1.js";
-import type { CustomerScalarStateV1 } from "../../domain/soil_water/customer_scalar_assimilation_v1.js";
+import { readCustomerScalarStateV1,type CustomerScalarStateV1 } from "../../domain/soil_water/customer_scalar_assimilation_v1.js";
+import { COOK_AWDB_TEST_SCOPE_V1,COOK_AWDB_TEST_DB_V1,COOK_AWDB_TEST_ROLE_V1 } from "../../domain/twin_runtime/cook_awdb_test_station_binding_v1.js";
 import { validateCustomerScalarRuntimeConfigV1, type CustomerScalarRuntimeConfigV1 } from "../../domain/twin_runtime/customer_scalar_runtime_config_v1.js";
 import type { CustomerNativeParameterSourceResolutionV1 } from "../../runtime/twin_runtime/customer_native_parameter_source_resolver_v1.js";
 import { executeCustomerPure72hForecastV1 } from "../../domain/twin_runtime/pure_72h_forecast_math_v1.js";
@@ -63,7 +64,32 @@ async function insertExact(client:PoolClient,fact:{fact_id:string;occurred_at:st
   const existing=await client.query<FactRow>(`SELECT fact_id,occurred_at,source,record_json FROM public.facts WHERE fact_id=$1`,[fact.fact_id]);
   if(existing.rowCount!==1||!sameFact(existing.rows[0],fact))fail("CUSTOMER_NATIVE_FACT_IDENTITY_CONFLICT");
 }
+// Legacy I1 entry retains its exact role contract. The bounded Cook entry
+// reuses the native pair transaction and the existing restricted writer.
+export const COOK_NATIVE_RUNTIME_CHAIN_V1="test:cook-r1-native-gfs-v1" as const;
+export type CookNativeLineageV1={saved_replay_sha256:string;saved_state_ref:string;forecast_artifact_sha256:string;source_manifest_sha256:string;decoded_series_sha256:string;source_cycle:string;actual_local_available_at:string;actual_computed_at:string;reference_time_semantics:"MODEL_PROJECTED_NEXT_UTC_HOUR_NOT_OBSERVED_CURRENT_STATE"};
+type CookNativePersistResultV1=Omit<PersistCustomerNativeRuntimeResultV1,"writer_authority">&{writer_authority:"COOK_TEST_ONLY_APPEND_ONLY_EXISTING_ROLE"};
 export async function persistCustomerNativeRuntimeTestOnlyV1(input:PersistCustomerNativeRuntimeInputV1):Promise<PersistCustomerNativeRuntimeResultV1>{
+  return await persistNativePair(input,false) as PersistCustomerNativeRuntimeResultV1;
+}
+export async function persistCookCustomerNativeFirstPairTestOnlyV1(input:PersistCustomerNativeRuntimeInputV1&{cook_lineage:CookNativeLineageV1}):Promise<CookNativePersistResultV1>{
+  if(process.env.GEOX_COOK_TEST_ONLY!=="YES"||input.runtime_chain_id!==COOK_NATIVE_RUNTIME_CHAIN_V1||Object.keys(input.scope).length!==6||!exactScope(input.scope,COOK_AWDB_TEST_SCOPE_V1)||input.previous_state_record_ref!==null||input.previous_state_record_hash!==null||!input.customer_config)
+    fail("COOK_NATIVE_FIRST_PAIR_EXACT_TEST_SCOPE_REQUIRED");
+  const l=input.cook_lineage,t=iso(input.state.logical_time);
+  if(!l||l.reference_time_semantics!=="MODEL_PROJECTED_NEXT_UTC_HOUR_NOT_OBSERVED_CURRENT_STATE"||
+    ![l.saved_replay_sha256,l.forecast_artifact_sha256,l.source_manifest_sha256,l.decoded_series_sha256].every(x=>typeof x==="string"&&/^sha256:[a-f0-9]{64}$/.test(x))||
+    !/^test:sha256:[a-f0-9]{64}$/.test(l.saved_state_ref)||iso(l.source_cycle)!==l.source_cycle||iso(l.actual_local_available_at)!==l.actual_local_available_at||iso(l.actual_computed_at)!==l.actual_computed_at||
+    l.source_cycle>l.actual_local_available_at||l.actual_local_available_at>t||l.actual_computed_at<l.actual_local_available_at||Date.parse(l.actual_computed_at)>Date.now()||Date.parse(t)>Date.now()||
+    input.forecast.forcing.some(f=>f.issued_at!==l.source_cycle||f.available_at!==l.actual_local_available_at))
+    fail("COOK_NATIVE_FIRST_PAIR_LINEAGE_OR_TIME_INVALID");
+  const c=validateCustomerScalarRuntimeConfigV1(input.customer_config);
+  readCustomerScalarStateV1(input.state,c.config_hash);
+  const exact=executeCustomerPure72hForecastV1({customer_config:c.config,source:input.state,forcing:input.forecast.forcing});
+  if(semanticHashV1(exact)!==semanticHashV1(input.forecast))fail("COOK_NATIVE_FORECAST_RECOMPUTATION_MISMATCH");
+  const parameter_sources={...input.parameter_sources,cook_test_lineage:structuredClone(l)};
+  return await persistNativePair({...input,parameter_sources},true) as CookNativePersistResultV1;
+}
+async function persistNativePair(input:PersistCustomerNativeRuntimeInputV1,cook:boolean):Promise<PersistCustomerNativeRuntimeResultV1|CookNativePersistResultV1>{
   if(process.env.MCFT_I1_TEST_ONLY!=="1")fail("CUSTOMER_NATIVE_TEST_ONLY_PERSISTENCE_ENV_REQUIRED");
   if(!/^test:[A-Za-z0-9_.:-]{8,160}$/.test(input.runtime_chain_id))fail("CUSTOMER_NATIVE_RUNTIME_CHAIN_ID_INVALID");
   const state=input.state as unknown as Record<string,unknown>;const forecast=input.forecast as unknown as Record<string,unknown>;
@@ -113,8 +139,23 @@ export async function persistCustomerNativeRuntimeTestOnlyV1(input:PersistCustom
         pg_catalog.has_table_privilege(current_user,'public.facts','DELETE') AS facts_delete
        FROM pg_catalog.pg_roles role WHERE role.rolname=current_user`);
     const db=identity.rows[0];
-    if(!db||db.session_user!=="geox_runtime_v1"||db.current_user!=="geox_runtime_v1"||db.superuser||db.schema_create||!db.facts_insert)
-      fail("CUSTOMER_NATIVE_TEST_WRITER_ROLE_INVALID");
+    if(!cook){
+      if(!db||db.session_user!=="geox_runtime_v1"||db.current_user!=="geox_runtime_v1"||db.superuser||db.schema_create||!db.facts_insert)
+        fail("CUSTOMER_NATIVE_TEST_WRITER_ROLE_INVALID");
+    }else{
+      const check=await client.query(`SELECT current_database() db,
+        NOT (rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls) AS safe,
+        NOT EXISTS (SELECT 1 FROM pg_auth_members WHERE member=pg_roles.oid) AS no_membership,
+        NOT has_table_privilege(current_user,'public.facts','TRUNCATE,TRIGGER,REFERENCES') AS no_extra_facts_privilege,
+        to_regclass('public.twin_fact_visibility_epoch_v1') IS NOT NULL AND to_regclass('public.twin_fact_visibility_index_v1') IS NOT NULL AS visibility_present
+        FROM pg_roles WHERE rolname=current_user`);
+      const c=check.rows[0];
+      if(!db||db.session_user!==COOK_AWDB_TEST_ROLE_V1||db.current_user!==COOK_AWDB_TEST_ROLE_V1||db.superuser||db.schema_create||!db.facts_insert||db.facts_update||db.facts_delete||c?.db!==COOK_AWDB_TEST_DB_V1||c.safe!==true||c.no_membership!==true||c.no_extra_facts_privilege!==true)
+        fail("COOK_NATIVE_EXISTING_APPEND_ONLY_WRITER_REQUIRED");
+      if(!c.visibility_present)fail("COOK_NATIVE_CAP07_VISIBILITY_REQUIRED");
+      const meta=(await client.query(`SELECT bool_and(has_table_privilege(current_user,c.oid,'SELECT') AND NOT has_table_privilege(current_user,c.oid,'INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES')) safe,count(*)::int n FROM pg_class c JOIN pg_namespace ns ON ns.oid=c.relnamespace WHERE ns.nspname='public' AND c.relname IN ('twin_fact_visibility_epoch_v1','twin_fact_visibility_index_v1')`)).rows[0];
+      if(meta?.safe!==true||meta.n!==2)fail("COOK_NATIVE_CAP07_METADATA_READONLY_REQUIRED");
+    }
     const lockKey=[input.scope.tenant_id,input.scope.project_id,input.scope.group_id,input.scope.field_id,input.scope.season_id,input.scope.zone_id,input.runtime_chain_id].join("|");
     await client.query("SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1,0))",[lockKey]);
     const existing=await client.query<FactRow>(
@@ -137,7 +178,7 @@ export async function persistCustomerNativeRuntimeTestOnlyV1(input:PersistCustom
             AND record_json#>>'{payload,scope,field_id}'=$5
             AND record_json#>>'{payload,scope,season_id}'=$6
             AND record_json#>>'{payload,scope,zone_id}'=$7
-          ORDER BY (record_json#>>'{payload,logical_time}')::timestamptz DESC,fact_id ASC LIMIT 1 FOR UPDATE`,
+          ORDER BY (record_json#>>'{payload,logical_time}')::timestamptz DESC,fact_id ASC LIMIT 1${cook?"":" FOR UPDATE"}`,
         [input.runtime_chain_id,input.scope.tenant_id,input.scope.project_id,input.scope.group_id,input.scope.field_id,input.scope.season_id,input.scope.zone_id]);
       if(input.previous_state_record_ref===null){
         if(input.previous_state_record_hash!==null||latest.rowCount!==0)fail("CUSTOMER_NATIVE_CHAIN_INITIAL_PREDECESSOR_INVALID");
@@ -159,7 +200,7 @@ export async function persistCustomerNativeRuntimeTestOnlyV1(input:PersistCustom
     return {status,test_only:true,production_eligible:false,runtime_chain_id:input.runtime_chain_id,
       state_record:stateFact.ref,forecast_record:forecastFact.ref,previous_state_record_ref:input.previous_state_record_ref,
       visibility_metadata:"CAP07_FACT_INSERT_TRIGGER_VERIFIED",
-      writer_authority:"TEST_ONLY_GENERAL_RUNTIME_ROLE_NOT_PRODUCTION_RESTRICTED",
+      writer_authority:cook?"COOK_TEST_ONLY_APPEND_ONLY_EXISTING_ROLE":"TEST_ONLY_GENERAL_RUNTIME_ROLE_NOT_PRODUCTION_RESTRICTED",
       database_identity:{session_user:db.session_user,current_user:db.current_user,facts_insert:true,facts_update:db.facts_update,
         facts_delete:db.facts_delete,schema_create:false,superuser:false}};
   }catch(error){await client.query("ROLLBACK").catch(()=>undefined);throw error;}
