@@ -20,24 +20,25 @@ function BoundaryOutline({boundary}:{boundary:Boundary}){
  const points=ring.map(([x,y])=>[150+(x-(minX+maxX)/2)*lonScale*scale,130+((minY+maxY)/2-y)*scale].join(",")).join(" ");
  return <><svg viewBox="0 0 300 260" role="img" aria-label={t("实际 WGS84 田块边界示意","Recorded WGS84 field boundary outline")} style={{width:"100%",maxWidth:480,background:"#f5f7f6"}}><polygon points={points} fill="#d7e7d9" stroke="#24644a" strokeWidth="2"/><text x="270" y="20" fontSize="12">N ↑</text></svg><p>{t("原生边界示意（无底图，不用于精确测绘）","Native outline (no basemap; not a survey map)")}</p><p>{t("经度范围","Longitude range")}: {minX} — {maxX}; {t("纬度范围","Latitude range")}: {minY} — {maxY}</p><p>{t("边界更新时间 UTC","Boundary updated UTC")}: {ts(boundary.geometry_updated_ts_ms)}</p></>;
 }
-export default function ManagedFieldLandReadPanelV1({field,transport}:{field:ManagerObserveField;transport:ManagerObserveTransport}){
+export default function ManagedFieldLandReadPanelV1({field,transport,soilDocumentsBound=true}:{field:ManagerObserveField;transport:ManagerObserveTransport;soilDocumentsBound?:boolean}){
  const {text:t}=useLocale(),api=React.useMemo(()=>managerApi(transport),[transport]);
  const [geometry,setGeometry]=React.useState<Read<Boundary>>({status:"loading"}),[soil,setSoil]=React.useState<Read<SoilDoc[]>>({status:"loading"}),[rev,setRev]=React.useState(0);
  React.useEffect(()=>{
   let active=true;
-  setGeometry({status:"loading"});setSoil({status:"loading"});
+  setGeometry({status:"loading"});setSoil({status:soilDocumentsBound?"loading":"unavailable"});
   void api.boundary(field.field_id).then(b=>{
    if(!b||b.field_id!==field.field_id||!validTs(b.field_updated_ts_ms)||(b.geometry===null?b.geometry_updated_ts_ms!==null:!validTs(b.geometry_updated_ts_ms)))throw Error("BOUNDARY_INVALID");
    const value={...b,geometry:b.geometry===null?null:parsePolygon(JSON.stringify(b.geometry))};
    if(active)setGeometry({status:"ready",value});
   }).catch(()=>{if(active)setGeometry({status:"unavailable"});});
-  void api.documents(field.field_id).then(d=>{
+  // Cook station observation has no independent READ_SOIL_DOCUMENT grant.
+  if(soilDocumentsBound)void api.documents(field.field_id).then(d=>{
    if(!d||d.field_id!==field.field_id||d.authority_ceiling!=="MANAGER_CONFIRMED_REPORT_ASSERTION_ONLY"||d.scientific_qualification!=="NOT_ESTABLISHED"||!Array.isArray(d.documents)||d.documents.length>1000||!d.documents.every(validDoc))throw Error("SOIL_DOCUMENT_INVALID");
    if(active)setSoil({status:"ready",value:d.documents});
   }).catch(()=>{if(active)setSoil({status:"unavailable"});});
   return()=>{active=false;};
- },[api,field.field_id,rev]);
- const refresh=()=>{setGeometry({status:"loading"});setSoil({status:"loading"});setRev(v=>v+1);};
+ },[api,field.field_id,rev,soilDocumentsBound]);
+ const refresh=()=>{setGeometry({status:"loading"});setSoil({status:soilDocumentsBound?"loading":"unavailable"});setRev(v=>v+1);};
  return <>
  <ProductSectionCard title={t("田块空间边界","Field spatial boundary")}>
  <p>{t("登记面积","Registered area")}: {field.area_ha===null?t("未登记","Not recorded"):field.area_ha+" ha"}</p>

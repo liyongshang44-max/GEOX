@@ -120,5 +120,35 @@ try{
   stage='osm-post-recovery-zoom-alignment';await zoomSync('tile.openstreetmap.org');
   assert.equal(unexpected,0);
   console.log('PASS_R1_BASEMAP_BROWSER_FIXTURE / GEOMETRY_LAYER_SCALE_ZOOM_FULLSCREEN_SWITCH_CAPABILITIES_NEGATIVE_TILE_FAILURE_FALLBACK');
+  // Cook observation profile grants land + observation only. A soil-document or
+  // crop-review request would correctly be denied by the native server.
+  stage='cook-observe-bounded-requests';
+  const cook='field_test_cook_station_context', cookPage=await browser.newPage();
+  let forbidden=0, latest=0,recent=0,geometryReads=0,denyLand=false;
+  await cookPage.route(origin+'/**',async route=>{
+   const u=new URL(route.request().url()), p=u.pathname;
+   const reply=(status,body)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(body)});
+   if(p==='/api/session')return reply(200,{authenticated:true,csrf:'b'.repeat(43),expiresAt});
+   if(p==='/api/v1/manager/fields')return reply(200,{ok:true,fields:[{field_id:cook,name:'Cook station fixture',area_ha:null,field_updated_ts_ms:ts}]});
+   if(p==='/api/v1/fields/'+cook+'/soil-documents'||p.includes('/crop-reviews')){forbidden++;return reply(403,{ok:false,error:'MANAGER_AUTHORITY_DENIED'});}
+   if(p==='/api/v1/manager/fields/'+cook+'/geometry'){geometryReads++;return denyLand?reply(403,{ok:false}):reply(200,{ok:true,field_id:cook,geometry:null,geometry_updated_ts_ms:null,field_updated_ts_ms:ts});}
+   if(p==='/api/v1/manager/fields/'+cook+'/observations'){if(u.searchParams.get('view')==='latest')latest++;if(u.searchParams.get('view')==='recent')recent++;return reply(503,{ok:false});}
+   if(p.startsWith('/api/v1/manager/fields/'+cook+'/'))return reply(503,{ok:false});
+   return route.continue();
+  });
+  try{
+   await cookPage.goto(origin+'/customer/workspace');
+   await cookPage.getByText('尚无已保存的空间边界。',{exact:true}).waitFor({state:'visible'});
+   await cookPage.waitForFunction(()=>document.body.innerText.includes('当前站点观察场景未绑定独立农业问题读取授权'));
+   await cookPage.waitForFunction(()=>!document.body.innerText.includes('读取边界中'));
+   assert.ok(geometryReads>0&&latest>0&&recent>0);
+   assert.equal(forbidden,0);
+   assert.equal(await cookPage.getByText('会话或访问权限未确认，未保留旧数据。',{exact:true}).count(),0);
+   denyLand=true;
+   await cookPage.getByRole('button',{name:'重新读取田块资料',exact:true}).click();
+   await cookPage.getByText('会话或访问权限未确认，未保留旧数据。',{exact:true}).waitFor({state:'visible'});
+   assert.equal(await cookPage.getByText('Cook station fixture',{exact:true}).count(),0);
+   console.log('PASS_COOK_OBSERVE_PROFILE_NO_UNGRANTED_OPTIONAL_READ / LAND_DENIAL_CLEARS_WORKSPACE / FIXTURE_ONLY');
+  }finally{await cookPage.close();}
  }
 }catch(e){console.error('R1_BASEMAP_BROWSER_FAILURE='+JSON.stringify({stage,osm,pdok,caps,unexpected,errors:errors.slice(-12),dom:page?await page.evaluate(()=>({status:document.querySelector('.managedFieldBasemapV1')?.getAttribute('data-basemap-status'),reason:document.querySelector('.managedFieldBasemapV1')?.getAttribute('data-basemap-reason'),leaflet:window.L?.version,tiles:document.querySelectorAll('img.leaflet-tile-loaded').length,outline:document.querySelectorAll('.leaflet-overlay-pane path').length})).catch(()=>null):null}));throw e;}finally{await browser?.close();await new Promise(ok=>server.close(ok));}

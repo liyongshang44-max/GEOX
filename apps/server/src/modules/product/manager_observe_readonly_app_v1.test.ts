@@ -233,3 +233,9 @@ test('BRO regional map raw/receipt binding keeps point data separate from soil t
  const url=root+'/field-a/recorded-context';
  try{const out=await app.inject({method:'GET',url,headers:bearer});assert.equal(out.statusCode,200,out.body);assert.equal(out.json().public_soil_reference.soil_code,'cHn23t');assert.equal(out.json().public_soil_reference.field_measurement,false);assert.equal(out.json().crop.status,'UNAVAILABLE');geometry=null;assert.equal((await app.inject({method:'GET',url,headers:bearer})).json().public_soil_reference,undefined);f.revokeLand();assert.equal((await app.inject({method:'GET',url,headers:bearer})).statusCode,403);}finally{await app.close();}
 });
+
+test('optional native twin is GET-only and independently denied without display grant',async()=>{
+ const f=fixture();let reads=0;const app=createManagerObserveReadOnlyAppV1(f.pool,{...f.config,nativeTwinRead:{readApi:{readCustomerNative:async()=>{reads++;throw Error('UNGRANTED_READ');}},resolveGrant:async()=>null}});
+ try{const url=root+'/field-a/customer-native-twin';assert.equal((await app.inject({method:'GET',url})).statusCode,401);assert.equal((await app.inject({method:'GET',url,headers:bearer})).statusCode,403);for(const method of ['POST','PUT','PATCH','DELETE','HEAD'] as const)assert.equal((await app.inject({method,url,headers:bearer})).statusCode,404);assert.equal((await app.inject({method:'POST',url:url+'/scenarios',headers:bearer,payload:{}})).statusCode,404);assert.equal(reads,0);}
+ finally{await app.close();}
+});

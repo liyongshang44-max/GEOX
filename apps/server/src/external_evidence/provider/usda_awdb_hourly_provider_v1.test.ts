@@ -29,3 +29,21 @@ test('station weather unit conversion preserves reported time and separate tempe
  const rain=standardizeAwdbWeatherRowV1({...row,element:{...e,elementCode:'PRCP',storedUnitCode:'in'},raw:{...raw,value:1}});
  assert.equal(rain.value,25.4);assert.equal(rain.unit,'mm');assert.equal(rain.depth_mm,null);
 });
+
+import {createHash} from 'node:crypto';
+import {retainDecodeCookAwdbOwnerArchiveV1} from '../mcft_cap09_external_collector_canonicalizer_v1.js';
+import {prepareExternalFormalEvidenceIngressV1} from '../../persistence/twin_runtime/postgres_external_formal_evidence_ingress_v1.js';
+const hash=(b:Uint8Array)=>'sha256:'+createHash('sha256').update(b).digest('hex');
+const metadata=Buffer.from(JSON.stringify([{stationTriplet:binding.stationTriplet,latitude:binding.latitude,longitude:binding.longitude,dataTimeZone:binding.offsetHours,stationElements:JSON.parse(fixture().toString())[0].data.map((x:any)=>x.stationElement)}]));
+test('owner local archive retains exact station and observation bytes, never pretends HTTP or historical availability',async()=>{
+ const data=fixture(),calls:string[]=[];
+ const input={observation_bytes:data,observation_sha256:hash(data),station_bytes:metadata,station_sha256:hash(metadata),local_read_at:retrieved};
+ const ports={decoder:new AwdbHourlySoilDecoderV1(binding),retention:{async retainRawEvidence(i:any){calls.push(i.source_family);assert.equal(i.final_locator,'urn:geox:local-awdb-archive:'+hash(i.bytes));return {retention_class:'PRIVATE_RESTRICTED_RAW_EVIDENCE' as const,retention_ref:'s3-private://cook-test/'+i.raw_sha256,retained_sha256:i.raw_sha256,retained_bytes:i.raw_bytes,retained_at:retrieved,externally_publishable:false as const};}}};
+ const out=await retainDecodeCookAwdbOwnerArchiveV1(input,ports,()=>retrieved);
+ assert.deepEqual(calls,['SCAN_STATION_METADATA','SCAN_HOURLY_STATION']);assert.equal(out.length,5);
+ for(const x of out){assert.equal(x.record.quality.original_http_receipt,'NOT_ESTABLISHED');assert.equal(x.record.available_to_runtime_at,retrieved);assert.equal(x.record.role_time.observed_at,'2026-12-01T08:00:00.000Z');assert.equal(x.record.quality.archive_station_metadata_sha256,hash(metadata));assert.ok(x.record.limitations.includes('HISTORICAL_AVAILABILITY_NOT_ESTABLISHED'));assert.throws(()=>prepareExternalFormalEvidenceIngressV1(x),/SCOPE_MISMATCH/);}
+ calls.length=0;
+ await assert.rejects(()=>retainDecodeCookAwdbOwnerArchiveV1({...input,observation_sha256:hash(metadata)},ports,()=>retrieved),/COOK_ARCHIVE_DIGEST/);assert.equal(calls.length,0);
+ const wrong=Buffer.from(JSON.stringify([{...JSON.parse(metadata.toString())[0],dataTimeZone:-7}]));
+ await assert.rejects(()=>retainDecodeCookAwdbOwnerArchiveV1({...input,station_bytes:wrong,station_sha256:hash(wrong)},ports,()=>retrieved),/COOK_ARCHIVE_STATION_METADATA/);assert.equal(calls.length,0);
+});

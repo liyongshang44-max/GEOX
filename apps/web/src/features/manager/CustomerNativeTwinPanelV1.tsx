@@ -2,7 +2,7 @@ import React from 'react';
 import type {CustomerNativeTwin} from '../../api/managerWorkspaceV1';
 // Only rendering conversions. Missing values remain absent; no model or imputation.
 const number=(v:unknown):number|null=>((typeof v==='number'||typeof v==='string'&&v.trim()!=='')&&Number.isFinite(Number(v)))?Number(v):null;
-export default function CustomerNativeTwinPanelV1({language,result}:{language:'zh'|'en';result:CustomerNativeTwin}){
+export default function CustomerNativeTwinPanelV1({language,result,projectedReference=false}:{language:'zh'|'en';result:CustomerNativeTwin;projectedReference?:boolean}){
  const tr=(zh:string,en:string)=>language==='zh'?zh:en,n=result.native;
  const state=n.state as {storage_mm?:string;root_zone_vwc_fraction?:number;depletion_from_field_capacity_mm?:string;logical_time?:string;published_state?:{root_zone_storage_mm?:{mean?:string};root_zone_vwc_fraction?:{mean?:string};depletion_from_field_capacity_mm?:string}};
  const storage=state.storage_mm??state.published_state?.root_zone_storage_mm?.mean;
@@ -16,11 +16,11 @@ export default function CustomerNativeTwinPanelV1({language,result}:{language:'z
   <h3>{tr('原生72小时水分预测','Native 72-hour water forecast')}</h3>
   <p>{tr('隔离测试数据，不用于田间操作。点位观测不等于根区同化状态；参数不确定性尚未传播，区间未经校准。','Isolated test data, not for field operations. Point observations are distinct from root-zone assimilation; parameter uncertainty is not propagated and intervals are uncalibrated.')}</p>
   <dl style={{display:'flex',gap:24,flexWrap:'wrap'}}>
-   <div><dt>{tr('当前根区储水量','Current root-zone storage')}</dt><dd>{storage===undefined?missing:storage+' mm'}</dd></div>
-   <div><dt>{tr('当前根区体积含水率','Current root-zone volumetric water content')}</dt><dd>{vwc===undefined?missing:vwc+' m³/m³'}</dd></div>
-   <div><dt>{tr('当前水分亏缺','Current water depletion')}</dt><dd>{depletion===undefined?missing:depletion+' mm'}</dd></div>
+   <div><dt>{projectedReference?tr('基准模型根区储水量','Reference modeled root-zone storage'):tr('当前根区储水量','Current root-zone storage')}</dt><dd>{storage===undefined?missing:storage+' mm'}</dd></div>
+   <div><dt>{projectedReference?tr('基准模型根区含水率','Reference modeled root-zone volumetric water content'):tr('当前根区体积含水率','Current root-zone volumetric water content')}</dt><dd>{vwc===undefined?missing:vwc+' m³/m³'}</dd></div>
+   <div><dt>{projectedReference?tr('基准模型水分亏缺','Reference modeled water depletion'):tr('当前水分亏缺','Current water depletion')}</dt><dd>{depletion===undefined?missing:depletion+' mm'}</dd></div>
    <div><dt>{tr('状态时间 UTC','State time UTC')}</dt><dd>{state.logical_time??missing}</dd></div>
-   <div><dt>{tr('预测发布时间 UTC','Forecast issued UTC')}</dt><dd>{String(n.forecast.issued_at??missing)}</dd></div>
+   <div><dt>{projectedReference?tr('预测模型基准 UTC','Forecast model reference UTC'):tr('预测发布时间 UTC','Forecast issued UTC')}</dt><dd>{String(n.forecast.issued_at??missing)}</dd></div>
   </dl>
   {values.length>0?<figure><svg viewBox="0 0 750 290" role="img" aria-label={tr('72小时根区储水量预测及原生上下界，单位毫米','72-hour root-zone storage forecast and native interval, mm')} style={{width:'100%',maxWidth:1000}}>
    <line x1="55" x2="705" y1="235" y2="235" stroke="currentColor"/><line x1="55" x2="55" y1="40" y2="235" stroke="currentColor"/>

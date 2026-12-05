@@ -1,18 +1,27 @@
 import React from "react";
 import { readObservationHistory } from "../../../api/observationHistory";
-import type { ObservationPage } from "../../../api/observationHistoryContract";
+import { COOK_OBSERVATION_DEPTHS, type ObservationPage } from "../../../api/observationHistoryContract";
 import { ProductEmptyState, ProductErrorState, ProductLoadingState, ProductSectionCard,
   ProductStateBlock, ProductTechnicalDisclosure } from "../../../design-system/product";
 import { useLocale } from "../../../lib/locale";
 
 type State = { kind: "loading" } | { kind: "error" } | { kind: "page"; page: ObservationPage };
-export default function CustomerObservationHistory({ fieldRef, readPage = readObservationHistory }: {
+export default function CustomerObservationHistory({ fieldRef, readPage = readObservationHistory, readLatest }: {
   fieldRef: string;
   readPage?: (fieldRef: string, cursor: string | null) => Promise<ObservationPage>;
+  readLatest?: (fieldRef: string) => Promise<ObservationPage>;
 }) {
   const { text: t } = useLocale();
   const [request, setRequest] = React.useState<{ cursor: string | null; sequence: number }>({ cursor: null, sequence: 0 });
   const [state, setState] = React.useState<State>({ kind: "loading" });
+  const [latest, setLatest] = React.useState<State>({kind:"loading"});
+  React.useEffect(() => {
+    if(!readLatest)return;
+    let active=true;
+    setLatest({kind:"loading"});
+    void readLatest(fieldRef).then(page=>{if(active)setLatest({kind:"page",page});}).catch(()=>{if(active)setLatest({kind:"error"});});
+    return ()=>{active=false;};
+  },[fieldRef,request.sequence,readLatest]);
   React.useEffect(() => {
     let active = true;
     void readPage(fieldRef, request.cursor)
@@ -23,6 +32,7 @@ export default function CustomerObservationHistory({ fieldRef, readPage = readOb
   function load(cursor: string | null) {
     // Discard previously displayed measurements before revalidation; no page cache.
     setState({ kind: "loading" });
+    setLatest({ kind: "loading" });
     setRequest(r => ({ cursor, sequence: r.sequence + 1 }));
   }
   const start = <button type="button" className="customerWorkspaceLink" onClick={() => load(null)}>{t("重新读取", "Read again")}</button>;
@@ -30,6 +40,11 @@ export default function CustomerObservationHistory({ fieldRef, readPage = readOb
   return (
     <ProductSectionCard title={t("历史土壤观测", "Historical soil observations")}
       subtitle={t("已授权的历史点位体积含水率。不是当前状态、整块田平均值或根区均值。", "Authorized historical point volumetric water content, not current state, field mean or root-zone mean.")}>
+      {readLatest && (latest.kind==="page"&&latest.page.fieldRef===fieldRef&&latest.page.status==="AVAILABLE"&&page?.status==="AVAILABLE" ? <section aria-label={t("五深度最近观测","Latest observations by depth")}>
+        <h3>{t("五深度最近已授权观测（站点 TEST_ONLY）","Latest authorized station observations by depth (TEST_ONLY)")}</h3>
+        <p>{t("各深度独立时间；并非实时、整田或根区状态。查询截止：","Independent timestamps; not live, field mean or root-zone state. Read cutoff:")} <time>{latest.page.asOf}</time></p>
+        <div className="customerWorkspaceList">{COOK_OBSERVATION_DEPTHS.map(depth=>{const row=latest.page.rows.find(r=>r.depthMm===depth);return <article key={depth} className="customerWorkspaceEvidenceItem"><strong>{depth} mm · {row?(row.value*100).toFixed(1)+"%":t("暂无获授权观测","No authorized observation")}</strong>{row&&<p><time dateTime={row.observedAt}>{row.observedAt}</time> · {row.quality==="PASS"?t("来源质量通过","Source quality passed"):t("来源质量受限","Source quality limited")}</p>}</article>;})}</div>
+      </section>:latest.kind==="loading"?<ProductLoadingState surface="customer" label={t("读取最近观测","Reading latest observations")} />:<p>{t("最近观测未显示：读取、授权或来源条件未满足。","Latest observations not displayed: read, grant or source requirements are unmet.")}</p>)}
       {state.kind === "loading" ? <ProductLoadingState surface="customer" label={t("读取历史观测", "Reading historical observations")} /> :
        state.kind === "error" || !page ? <ProductErrorState surface="customer"
          title={t("历史观测读取失败", "Observation read failed")}
@@ -43,11 +58,11 @@ export default function CustomerObservationHistory({ fieldRef, readPage = readOb
              : t("当前读取条件尚未满足，不代表不存在观测。", "Read requirements are not met; this does not mean observations do not exist.")} />
          {start}
        </> : <>
-         <p>{t("本页记录数", "Records on this page")}: {page.rows.length} · {t("本次分页截止", "Traversal as-of")}: <time>{page.asOf}</time></p>
+         <p>{readLatest?t("最近记录优先 · 本页记录数","Newest first · Records on this page"):t("本页记录数", "Records on this page")}: {page.rows.length} · {t("本次分页截止", "Traversal as-of")}: <time>{page.asOf}</time></p>
          {page.rows.length>0&&<ObservationDepthChart rows={page.rows} />}
          {page.rows.length === 0 ? <ProductEmptyState surface="customer"
            title={t("已授权查询未返回历史观测", "Authorized query returned no historical observations")} /> :
-           <div className="customerWorkspaceList">{page.rows.map(row => <article className="customerWorkspaceEvidenceItem" key={row.factId}>
+           <details><summary>{t("查看本页原始观测及来源","View raw observations and sources on this page")} ({page.rows.length})</summary><div className="customerWorkspaceList">{page.rows.map(row => <article className="customerWorkspaceEvidenceItem" key={row.factId}>
              <div className="customerWorkspaceFieldCard__top">
                <strong>{row.value} fraction · {row.depthMm} mm</strong>
                <span>{row.quality === "PASS" ? t("来源质量通过", "Source quality passed") : t("来源质量受限", "Source quality limited")}</span>
@@ -67,7 +82,7 @@ export default function CustomerObservationHistory({ fieldRef, readPage = readOb
                { label: t("展示许可引用", "Display approval reference"), value: row.approvalRef },
                { label: t("来源限制", "Source limitations"), value: row.limitations.join(" · ") || t("未提供", "Not provided") },
              ]} />
-           </article>)}</div>}
+           </article>)}</div></details>}
          <div className="customerWorkspaceFieldCard__top">
            {start}
            {page.nextCursor !== null && <button type="button" className="customerWorkspaceLink"

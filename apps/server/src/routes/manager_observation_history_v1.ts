@@ -11,7 +11,8 @@ export function registerManagerObservationHistoryV1(app:FastifyInstance,pool:Poo
   const {field_id}=req.params as {field_id:string};
   if(!/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(field_id))return reply.code(404).send({ok:false,error:'NOT_FOUND'});
   const query=(req.query??{}) as Record<string,unknown>;
-  if(Object.keys(query).some(k=>!['limit','cursor'].includes(k)))return reply.code(400).send({ok:false,error:'QUERY_INVALID'});
+  if(Object.keys(query).some(k=>!['limit','cursor','view'].includes(k)))return reply.code(400).send({ok:false,error:'QUERY_INVALID'});
+  if(query.view!==undefined&&query.view!=='latest'&&query.view!=='recent')return reply.code(400).send({ok:false,error:'QUERY_INVALID'});
   const token=/^Bearer ([^\s]+)$/i.exec(String(req.headers.authorization??''))?.[1];
   if(!token)return reply.code(401).send({ok:false,error:'MANAGER_CREDENTIAL_REQUIRED'});
   try{

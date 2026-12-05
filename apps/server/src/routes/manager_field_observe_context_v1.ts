@@ -3,6 +3,7 @@
 import type {FastifyInstance} from 'fastify';
 import type {Pool,PoolClient} from 'pg';
 import {ManagerAuthorityErrorV1,type ManagerAuthorizerV1,type ManagerAuthorityV1} from '../auth/manager_authority_v1.js';
+import type {StationWeatherContextV1} from '../services/awdb_station_observation_store_v1.js';
 import type {KnmiHourlyArchiveV1} from '../domain/agronomy/knmi_station_hourly_history_v1.js';
 import {bindKnmiDailyArchiveToFieldV1,type KnmiDailyArchiveV1} from '../services/knmi_historical_weather_display_v1.js';
 import {validManagerPolygonV1} from '../domain/field/manager_polygon_v1.js';
@@ -13,6 +14,7 @@ type Scope={tenant_id:string;project_id:string;group_id:string;field_id:string;s
 type Display={scope:Scope;source_fact_ref:string;object_ref:string;object_hash:string;approval_ref:string;valid_until:string};
 export type ManagerFieldObserveContextConfigV1={
  weatherGrid?:(location:WeatherLocationV1)=>Promise<FieldWeatherGridV1>;
+ stationWeather?:{scope:Scope;read:()=>Promise<StationWeatherContextV1>};
  knmiDailyArchive?:KnmiDailyArchiveV1;
  knmiHourlyArchive?:KnmiHourlyArchiveV1;
  // Trusted composition supplies existing independent exact display permission.
@@ -48,6 +50,14 @@ export function registerManagerFieldObserveContextV1(app:FastifyInstance,pool:Po
    const a=await authority.authorize(token,field_id,'READ_FIELD_GEOMETRY');
    const current=()=>authority.assertCurrent(a,field_id,'READ_FIELD_GEOMETRY');current();
    if(kind==='weather-context'){
+    if(config.stationWeather){
+     if(!sameLand(config.stationWeather.scope,a))return reply.send(unavailable(field_id,'WEATHER_SOURCE_NOT_BOUND_FOR_FIELD'));
+     const exists=await pool.query('SELECT field_id FROM public.field_index_v1 WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id=$4',[a.tenant_id,a.project_id,a.group_id,field_id]);current();
+     if(exists.rows.length!==1)return reply.send(unavailable(field_id,'STATION_CONTEXT_NOT_BOUND'));
+     const weather=await config.stationWeather.read();current();
+     if(weather.source!=='USDA_AWDB_STATION_HOURLY'||weather.semantics!=='STATION_REPORTED_HOURLY_VALUE_NOT_FIELD_MEASUREMENT')throw Error('STATION_WEATHER_CONTEXT_MISMATCH');
+     return reply.send({ok:true,field_id,status:'AVAILABLE',action_authority:false,weather});
+    }
     if(!config.weatherGrid&&!config.knmiDailyArchive&&!config.knmiHourlyArchive)return reply.send(unavailable(field_id,'WEATHER_SOURCE_NOT_BOUND'));
     const location=await locationFor(pool,a,field_id);current();
     if(!location)return reply.send(unavailable(field_id,'FIELD_GEOMETRY_REQUIRED'));

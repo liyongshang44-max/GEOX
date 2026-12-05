@@ -39,7 +39,7 @@ function parseScenarioBody(v:unknown):ScenarioBody|null{
 }
 // Trusted composition only. Geometry permission never implies forecast display.
 // Uses the existing read service; no token exchange, Operator grant or model run.
-export function registerManagerCustomerNativeTwinV1(app:FastifyInstance,authority:ManagerAuthorizerV1,config?:ManagerNativeTwinConfigV1){
+export function registerManagerCustomerNativeTwinReadV1(app:FastifyInstance,authority:ManagerAuthorizerV1,config?:ManagerNativeTwinConfigV1){
  app.get('/api/v1/manager/fields/:field_id/customer-native-twin',async(req,reply)=>{
   reply.header('cache-control','no-store');
   const {field_id}=req.params as {field_id:string};
@@ -69,6 +69,9 @@ export function registerManagerCustomerNativeTwinV1(app:FastifyInstance,authorit
    const mapped=mapMcftFieldTwinReadErrorV1(e);return reply.code(mapped.statusCode).send({ok:false,error:mapped.code});
   }
  });
+}
+export function registerManagerCustomerNativeTwinV1(app:FastifyInstance,authority:ManagerAuthorizerV1,config?:ManagerNativeTwinConfigV1){
+ registerManagerCustomerNativeTwinReadV1(app,authority,config);
  app.post('/api/v1/manager/fields/:field_id/customer-native-twin/scenarios',{bodyLimit:65536},async(req,reply)=>{
   reply.header('cache-control','no-store');
   const {field_id}=req.params as {field_id:string};
