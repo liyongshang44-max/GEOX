@@ -62,7 +62,7 @@ export default function CustomerObservationHistory({ fieldRef, readPage = readOb
          {page.rows.length>0&&<ObservationDepthChart rows={page.rows} />}
          {page.rows.length === 0 ? <ProductEmptyState surface="customer"
            title={t("已授权查询未返回历史观测", "Authorized query returned no historical observations")} /> :
-           <div className="customerWorkspaceList">{page.rows.map(row => <article className="customerWorkspaceEvidenceItem" key={row.factId}>
+           <details><summary>{t("查看本页原始观测及来源","View raw observations and sources on this page")} ({page.rows.length})</summary><div className="customerWorkspaceList">{page.rows.map(row => <article className="customerWorkspaceEvidenceItem" key={row.factId}>
              <div className="customerWorkspaceFieldCard__top">
                <strong>{row.value} fraction · {row.depthMm} mm</strong>
                <span>{row.quality === "PASS" ? t("来源质量通过", "Source quality passed") : t("来源质量受限", "Source quality limited")}</span>
@@ -82,7 +82,7 @@ export default function CustomerObservationHistory({ fieldRef, readPage = readOb
                { label: t("展示许可引用", "Display approval reference"), value: row.approvalRef },
                { label: t("来源限制", "Source limitations"), value: row.limitations.join(" · ") || t("未提供", "Not provided") },
              ]} />
-           </article>)}</div>}
+           </article>)}</div></details>}
          <div className="customerWorkspaceFieldCard__top">
            {start}
            {page.nextCursor !== null && <button type="button" className="customerWorkspaceLink"
