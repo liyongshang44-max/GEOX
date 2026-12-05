@@ -11,7 +11,7 @@ const u=new URL(process.env.GEOX_COOK_TEST_READ_DATABASE_URL);assert.equal(u.pat
 const readPool=new Pool({connectionString:u.toString(),max:2});
 let firstWeather=0;
 try{
- await runAwdbObserveLocalV1({watch:false,async onCycle({cycle,weather}){
+ await runAwdbObserveLocalV1({watch:false,async onCycle({cycle,weather,records}){
    assert.ok(weather.fetched>0);
    if(cycle===1){assert.equal(weather.inserted,weather.fetched);firstWeather=weather.inserted;}else{assert.ok(weather.existing>=firstWeather);assert.equal(weather.inserted+weather.existing,weather.fetched);}
    const count=(await readPool.query("SELECT count(*)::int n FROM public.raw_samples s JOIN public.facts f ON f.fact_id='raw_sample:'||s.sample_id WHERE s.payload_json->>'field_id'=$1 AND f.record_json->>'type'='raw_sample_v1'",[scope.field_id])).rows[0].n;
@@ -34,6 +34,13 @@ try{
        const first=parseManagerObservationPage(response.json(),scope.field_id);
        assert.equal(first.status,'AVAILABLE');assert.ok(first.rows.length);assert.deepEqual([...new Set(first.rows.map(x=>x.depthMm))].sort((a,b)=>a-b),[50.8,101.6,203.2,508,1016]);
        assert.equal(response.json().current_condition_effect,'NO_PROMOTION');
+       const latestResponse=await app.inject({method:'GET',url:path+'?limit=50&view=latest',headers});assert.equal(latestResponse.statusCode,200,latestResponse.body);
+       const latest=parseManagerObservationPage(latestResponse.json(),scope.field_id,'latest');assert.equal(latest.status,'AVAILABLE');assert.equal(latest.nextCursor,null);assert.deepEqual(latest.rows.map(x=>x.depthMm).sort((a,b)=>a-b),[50.8,101.6,203.2,508,1016]);
+       for(const item of latest.rows){const expected=records.filter(x=>x.canonical_payload.measurement_depth_mm===item.depthMm).sort((a,b)=>Date.parse(b.role_time.observed_at)-Date.parse(a.role_time.observed_at))[0];assert.equal(Date.parse(item.observedAt),Date.parse(expected.role_time.observed_at));assert.equal(item.value,expected.canonical_payload.value);}
+       const recentResponse=await app.inject({method:'GET',url:path+'?limit=50&view=recent',headers});assert.equal(recentResponse.statusCode,200,recentResponse.body);const recent=parseManagerObservationPage(recentResponse.json(),scope.field_id,'recent');assert.equal(recent.rows.length,50);assert.ok(recent.nextCursor);assert.equal(Date.parse(recent.rows[0].observedAt),Math.max(...latest.rows.map(x=>Date.parse(x.observedAt))));
+       const nextResponse=await app.inject({method:'GET',url:path+'?limit=50&view=recent&cursor='+encodeURIComponent(recent.nextCursor),headers});assert.equal(nextResponse.statusCode,200,nextResponse.body);const next=parseManagerObservationPage(nextResponse.json(),scope.field_id,'recent');assert.equal(next.asOf,recent.asOf);assert.ok(next.rows.every(x=>!recent.rows.some(y=>y.factId===x.factId)));assert.equal((await app.inject({method:'GET',url:path+'?limit=50&cursor='+encodeURIComponent(recent.nextCursor),headers})).statusCode,400);
+       assert.equal((await app.inject({method:'GET',url:path+'?view=latest'})).statusCode,401);assert.equal((await app.inject({method:'GET',url:path+'?view=latest&cursor=x',headers})).statusCode,400);
+       console.log('AWDB_LATEST_DEPTH_AND_RECENT_HTTP_TEST_ONLY_PASS',JSON.stringify({depths:latest.rows.map(x=>({depth_mm:x.depthMm,observed_at:x.observedAt})),recent:recent.rows.length,next:next.rows.length,identity:'TEST_FIXTURE'}));
        const wx=await app.inject({method:'GET',url:'/api/v1/manager/fields/'+scope.field_id+'/weather-context',headers});assert.equal(wx.statusCode,200,wx.body);const observed=wx.json().weather;assert.equal(observed.source,'USDA_AWDB_STATION_HOURLY');assert.equal(observed.observations.length,count);assert.equal(observed.scientific_qualification,'NOT_ESTABLISHED');assert.equal(observed.forecast.status,'AVAILABLE');assert.ok(observed.forecast.periods.length>0);
        console.log('AWDB_NATIVE_WEATHER_CUSTOMER_HTTP_PASS',JSON.stringify({cycle,observations:count,forecast_periods:observed.forecast.periods.length,latest:observed.latest_observed_at}));
        console.log('AWDB_NATIVE_CUSTOMER_HTTP_PROJECTION_PASS',JSON.stringify({count:first.rows.length,depths:[...new Set(first.rows.map(x=>x.depthMm))],next_cursor:!!first.nextCursor,identity:'TEST_FIXTURE'}));

@@ -52,24 +52,27 @@ try{
       const records=await collectRetainDecodeCanonicalizeExternalEvidenceWithCompletionClockV1({dataset_id:dataset,scope,request},{transport,retention,decoder});
       assert.ok(records.length>0);assert.throws(()=>prepareExternalFormalEvidenceIngressV1(records[0]),/SCOPE_MISMATCH/);
       if(!watch&&cycles===0){await assert.rejects(()=>writer.append(records[0],{...claim,fencing_token:claim.fencing_token+1n}),/COOK_TEST_STALE_LEASE/);await assert.rejects(()=>writer.append(records[0],{...claim,scope:{...scope,field_id:'wrong'}}),/SCOPE_MISMATCH/);}
-      let inserted=0;
+      let inserted=0,advanced=0;
       for(const incoming of records){
        const saved=await writer.append(incoming,claim),r=saved.record;
        const visible=await visibility.verifyCommittedEvidenceVisible({fact_id:saved.fact_id,record_type:r.record_type,source_record_id:r.source_record_id,source_record_hash:r.source_record_hash,record_semantic_sha256:semanticHashV1(r),retention_ref:saved.proof.retention_ref,raw_sha256:saved.proof.retained_sha256,raw_bytes:saved.proof.retained_bytes});
-       await cursor.advanceAfterVisibleEvidence({cursor_contract_id:MCFT_CAP09_EVIDENCE_SUPPLY_CURSOR_CONTRACT_ID_V1,visible_evidence:visible,binding_id:r.binding_id,origin_source_id:r.origin_source_id,available_to_runtime_at:r.available_to_runtime_at,role_time:r.role_time});
+       // A matching live fetch must not recast a local archival fact as an HTTP publication.
+       if(r.quality.archive_acquisition!=='OWNER_LOCAL_FILE'){
+       await cursor.advanceAfterVisibleEvidence({cursor_contract_id:MCFT_CAP09_EVIDENCE_SUPPLY_CURSOR_CONTRACT_ID_V1,visible_evidence:visible,binding_id:r.binding_id,origin_source_id:r.origin_source_id,available_to_runtime_at:r.available_to_runtime_at,role_time:r.role_time});advanced++;
+       }
        inserted+=Number(saved.inserted);
       }
       const total=await counts();assert.ok(total>=records.length);
       if(cycles===0)firstCount=total;else assert.ok(total>=firstCount);
-      const cursors=(await pool.query('SELECT binding_id,event_gap_count,event_time_max_seen FROM public.external_evidence_supply_cursor_v1 ORDER BY binding_id')).rows;assert.equal(cursors.length,5);
+      const cursors=(await pool.query('SELECT binding_id,event_gap_count,event_time_max_seen FROM public.external_evidence_supply_cursor_v1 ORDER BY binding_id')).rows;if(!watch)assert.equal(cursors.length,5);else assert.ok(cursors.length<=5);
       console.log('AWDB_NATIVE_POSTGRES_POLL_PASS',JSON.stringify({cycle:cycles+1,fetched:records.length,inserted,existing:records.length-inserted,total,cursors}));
       const weatherReq=awdbHourlyRequestV1(binding,start,end,now(),'weather');
       const raw=await collectAndRetainRawEvidenceV1({dataset_id:dataset,scope,request:weatherReq},{transport,retention});
       const weatherReceipt=await appendAwdbStationWeatherTestV1(pool,raw,retention);
       console.log('AWDB_NATIVE_WEATHER_FACTS_PASS',JSON.stringify({cycle:cycles+1,...weatherReceipt}));
-      await onCycle?.({cycle:cycles+1,soil_count:total,weather:weatherReceipt});
+      await onCycle?.({cycle:cycles+1,soil_count:total,weather:weatherReceipt,records:records.map(x=>x.record)});
       cycles++;
-      return {attempt_contract_id:MCFT_CAP09_EVIDENCE_RUNTIME_HOST_ATTEMPT_CONTRACT_ID_V1,attempt_id,attempt_kind,status:'COMPLETED',lease_claim:claim,canonical_record_count:records.length,visible_ingress_count:records.length,evidence_supply_cursor_advance_count:records.length,twin_state_mutation:false,runtime_tick_cursor_mutation:false};
+      return {attempt_contract_id:MCFT_CAP09_EVIDENCE_RUNTIME_HOST_ATTEMPT_CONTRACT_ID_V1,attempt_id,attempt_kind,status:'COMPLETED',lease_claim:claim,canonical_record_count:records.length,visible_ingress_count:records.length,evidence_supply_cursor_advance_count:advanced,twin_state_mutation:false,runtime_tick_cursor_mutation:false};
     }};
   }},
   wait:{async waitAfterAttempt({reason}){if(watch&&!stop.signal.aborted)await delay(reason==='SUCCESS_CADENCE'?3600000:60000,undefined,{signal:stop.signal}).catch(e=>{if(e.name!=='AbortError')throw e;});},async waitForLeaseRenewal({lease_duration_seconds,signal}){try{await delay(lease_duration_seconds*1000/3,undefined,{signal});return 'DUE';}catch(e){if(e.name==='AbortError')return 'CANCELLED';throw e;}}},
