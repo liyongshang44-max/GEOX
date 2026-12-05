@@ -66,3 +66,44 @@ export function directory(readPolicy,subject,fieldExists,clock=Date.now){
   }
  };
 }
+
+// Cook station observation is a single explicit TEST_ONLY land context, not a
+// new tenant router. FDW assertion and Owner land/display permissions stay separate.
+export const cookField='field_test_cook_station_context';
+export const cookScope=Object.freeze({tenant_id:'tenant_test_cook',project_id:'project_test_cook',group_id:'group_test_cook',field_id:cookField});
+const cookDataset='usda_awdb_scan_2198_hourly_v1',cookUsePolicy='USDA_AWDB_PUBLIC_STATION_TEST_USE_V1';
+const cookRef=v=>typeof v==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$/.test(v);
+const cookExpiry=v=>typeof v==='string'&&/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/.test(v)&&Number.isFinite(Date.parse(v));
+const exactKeys=(o,keys)=>!!o&&typeof o==='object'&&!Array.isArray(o)&&Object.keys(o).length===keys.length&&keys.every(k=>Object.hasOwn(o,k));
+export function validateCookObservePolicy(p,subject){
+ if(!exactKeys(p,['schema','decision','subject','revision','scope','land','observation_display'])||p.schema!=='geox.local-owner-cook-observe.v1'||p.decision!=='AUTHORIZE_COOK_STATION_OBSERVE_TEST_ONLY'||! /^[a-f0-9-]{36}$/.test(subject)||p.subject!==subject||!Number.isSafeInteger(p.revision)||p.revision<1||
+ !exactKeys(p.scope,Object.keys(cookScope))||!Object.entries(cookScope).every(([k,v])=>p.scope[k]===v)||
+ !exactKeys(p.land,['status','action','approval_ref','expires_at'])||!['ACTIVE','REVOKED'].includes(p.land.status)||p.land.action!=='READ_FIELD_GEOMETRY'||!cookRef(p.land.approval_ref)||!cookExpiry(p.land.expires_at)||
+ !exactKeys(p.observation_display,['status','dataset_id','source_use_policy_ref','permission','approval_ref','expires_at'])||!['ACTIVE','REVOKED'].includes(p.observation_display.status)||p.observation_display.dataset_id!==cookDataset||p.observation_display.source_use_policy_ref!==cookUsePolicy||p.observation_display.permission!=='CANONICAL_OBSERVATION_DISPLAY'||!cookRef(p.observation_display.approval_ref)||!cookExpiry(p.observation_display.expires_at))throw Error('COOK_OWNER_POLICY_INVALID');
+ return p;
+}
+export function cookObserveDirectory(readPolicy,subject,fieldExists,clock=Date.now){
+ if(!/^[a-f0-9-]{36}$/.test(subject))throw Error('E2E01_SUBJECT_REQUIRED');
+ const load=()=>validateCookObservePolicy(readPolicy(),subject);
+ const refFor=p=>({issuer:'urn:geox:local-owner:cook-observe',id:p.land.approval_ref,version:String(p.revision)+':'+hash(JSON.stringify(p))});
+ const active=(p,now)=>p.land.status==='ACTIVE'&&Date.parse(p.land.expires_at)>now;
+ const assertionOk=a=>a.issuer===issuer&&a.subject===subject&&a.principal_kind==='HUMAN'&&a.membership_status==='ACTIVE'&&a.mapping_version==='fdw-local-mapping-v1'&&same(a.canonical_tenant_ref,tenant)&&same(a.membership_ref,membership);
+ const common=(a,p,now)=>({status:'ACTIVE',issuer,subject,canonical_tenant_ref:tenant,membership_ref:membership,mapping_version:a.mapping_version,source_ref:refFor(p),checked_at:new Date(now).toISOString(),valid_until:new Date(Math.min(now+15000,Date.parse(p.land.expires_at))).toISOString()});
+ const grant=(c)=>({...c,...cookScope,actor_id:'fdw_'+subject,action:'READ_FIELD_GEOMETRY'});
+ const bind=async a=>{
+  if(!assertionOk(a))return null;
+  const p=load(),now=clock();if(!active(p,now))return null;
+  const exists=await fieldExists();const after=load(),at=clock();
+  if(!exists||!same(refFor(p),refFor(after))||!active(after,at))return null;
+  return common(a,after,at);
+ };
+ return {
+  async resolveLandGrant({assertion,field_id,action}){if(field_id!==cookField||action!=='READ_FIELD_GEOMETRY')return null;const c=await bind(assertion);return c?grant(c):null;},
+  async resolveLandInventory({assertion}){const c=await bind(assertion);return c?{...c,purpose:'LIST_MANAGED_FIELDS',grants:[grant(c)]}:null;},
+  async resolveDisplayGrants(a){
+   const p=load(),now=clock(),d=p.observation_display;
+   if(!a||!Object.entries(cookScope).every(([k,v])=>a[k]===v)||a.actor_id!=='fdw_'+subject||a.action!=='READ_FIELD_GEOMETRY'||a.mapping_version!=='fdw-local-mapping-v1'||a.valid_until_ms<=now||!same(a.grant_source_ref,refFor(p))||!active(p,now)||d.status!=='ACTIVE'||Date.parse(d.expires_at)<=now)return [];
+   return [{...cookScope,dataset_id:d.dataset_id,source_use_policy_ref:d.source_use_policy_ref,approval_ref:d.approval_ref,customer_visible:true,permission:d.permission,expires_at:new Date(Math.min(Date.parse(p.land.expires_at),Date.parse(d.expires_at))).toISOString()}];
+  }
+ };
+}
