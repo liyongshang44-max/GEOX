@@ -6,6 +6,7 @@
 import { createHash } from "node:crypto";
 
 import { semanticHashV1 } from "../domain/twin_runtime/canonical_identity_v1.js";
+import { COOK_AWDB_TEST_SCOPE_V1, COOK_AWDB_DATASET_V1 } from "../domain/twin_runtime/cook_awdb_test_station_binding_v1.js";
 import type {
   CanonicalReplayEvidenceRecordV1,
   ReplayEvidenceExecutionMetadataV1,
@@ -612,7 +613,7 @@ async function collectRetainDecodeV1(
 }
 
 function canonicalizeDecodedV1(input: {
-  pipeline: ExternalEvidenceLivePipelineInputV1;
+  pipeline: Pick<ExternalEvidenceLivePipelineInputV1, "dataset_id" | "scope">;
   canonicalized_at: string;
   provenance: VerifiedRawEvidenceProvenanceV1;
   decoded: readonly GovernedDecodedEvidenceDraftV1[];
@@ -677,5 +678,81 @@ export async function collectRetainDecodeCanonicalizeExternalEvidenceWithComplet
     provenance: collected.provenance,
     decoded: collected.decoded,
     decoder: ports.decoder,
+  });
+}
+
+// Local Owner archive acquisition is NOT HTTP transport or a retained HTTP replay.
+// Fixed Cook TEST_ONLY scope. The local acquisition timestamp is not a provider
+// retrieval/publication timestamp. Missing original HTTP receipt stays explicit.
+export async function retainDecodeCookAwdbOwnerArchiveV1(
+  input: { observation_bytes: Uint8Array; observation_sha256: string;
+    station_bytes: Uint8Array; station_sha256: string; local_read_at: string },
+  ports: { retention: RawEvidenceRetentionPortV1; decoder: ExternalEvidenceDecoderPortV1 },
+  completionClock: ExternalEvidenceCompletionClockV1,
+): Promise<readonly CanonicalizedExternalEvidenceResultV1[]> {
+  const at = canonicalIso(input.local_read_at, "COOK_ARCHIVE_LOCAL_READ_AT");
+  requireCondition(ports.decoder.decoder_id === "USDA_AWDB_SCAN_HOURLY_VWC_V1"
+    && ports.decoder.decoder_version === "1", "COOK_ARCHIVE_DECODER");
+  for (const [bytes, digest] of [[input.observation_bytes, input.observation_sha256],
+    [input.station_bytes, input.station_sha256]] as const) {
+    requireCondition(bytes.byteLength > 0 && bytes.byteLength <= 4_000_000
+      && rawSha256(bytes) === digest, "COOK_ARCHIVE_DIGEST");
+  }
+  const decodeJson = (bytes: Uint8Array) => JSON.parse(new TextDecoder("utf-8", {fatal:true}).decode(bytes));
+  const station = decodeJson(input.station_bytes);
+  const data = decodeJson(input.observation_bytes);
+  requireCondition(Array.isArray(station) && station.length === 1 && station[0]?.stationTriplet === "2198:WA:SCAN"
+    && station[0].latitude === 46.78373 && station[0].longitude === -117.08008 && station[0].dataTimeZone === -8
+    && Array.isArray(station[0].stationElements), "COOK_ARCHIVE_STATION_METADATA");
+  requireCondition(Array.isArray(data) && data.length === 1 && data[0]?.stationTriplet === "2198:WA:SCAN"
+    && Array.isArray(data[0].data) && data[0].data.length === 5, "COOK_ARCHIVE_CHANNEL_SET");
+  const depths = new Set<number>();
+  for (const channel of data[0].data) {
+    const e = channel?.stationElement;
+    requireCondition(e?.elementCode === "SMS" && e.ordinal === 1 && e.durationName === "HOURLY"
+      && e.storedUnitCode === "pct" && e.derivedData === false && [2,4,8,20,40].includes(-e.heightDepth)
+      && !depths.has(-e.heightDepth), "COOK_ARCHIVE_CHANNEL");
+    depths.add(-e.heightDepth);
+    requireCondition(station[0].stationElements.some((m: any) =>
+      ["elementCode","ordinal","durationName","storedUnitCode","derivedData","heightDepth"].every(k => m[k] === e[k])),
+      "COOK_ARCHIVE_CHANNEL_METADATA_MISMATCH");
+  }
+  const retain = async (bytes: Uint8Array, digest: string, family: string) => {
+    const locator = "urn:geox:local-awdb-archive:" + digest;
+    const request_id = "cook-owner-archive:" + digest;
+    const receipt = await ports.retention.retainRawEvidence({
+      retention_class:"PRIVATE_RESTRICTED_RAW_EVIDENCE", request_id,
+      provider_id:"USDA_NRCS_AWDB", source_family:family, source_locator:locator, final_locator:locator,
+      content_type:"application/json", retrieved_at:at, available_at:at,
+      use_policy_ref:"USDA_AWDB_PUBLIC_STATION_TEST_USE_V1", raw_sha256:digest, raw_bytes:bytes.byteLength, bytes,
+    });
+    requireCondition(receipt.retention_class === "PRIVATE_RESTRICTED_RAW_EVIDENCE"
+      && receipt.retained_sha256 === digest && receipt.retained_bytes === bytes.byteLength
+      && receipt.externally_publishable === false && receipt.retention_ref.startsWith("s3-private://"),
+      "COOK_ARCHIVE_RETENTION_RECEIPT");
+    const retained_at = canonicalIso(receipt.retained_at, "COOK_ARCHIVE_RETAINED_AT");
+    const verified_at = canonicalIso(receipt.retention_verified_at ?? receipt.retained_at, "COOK_ARCHIVE_RETENTION_VERIFIED_AT");
+    requireCondition(Date.parse(verified_at) >= Math.max(Date.parse(at),Date.parse(retained_at)), "COOK_ARCHIVE_RETENTION_CAUSALITY");
+    return { request_id, provider_id:"USDA_NRCS_AWDB", source_family:family, source_locator:locator,
+      final_locator:locator, content_type:"application/json", retrieved_at:at, available_at:at,
+      raw_sha256:digest, raw_bytes:bytes.byteLength, retention_ref:receipt.retention_ref,
+      retained_at, use_policy_ref:"USDA_AWDB_PUBLIC_STATION_TEST_USE_V1" };
+  };
+  const metadata = await retain(input.station_bytes,input.station_sha256,"SCAN_STATION_METADATA");
+  const provenance = await retain(input.observation_bytes,input.observation_sha256,"SCAN_HOURLY_STATION");
+  const decoded = await ports.decoder.decodeRetainedEvidence({raw_bytes:input.observation_bytes,provenance});
+  requireCondition(decoded.length > 0 && decoded.every(d => d.role === "SOIL_MOISTURE_OBSERVATION"
+    && d.quality.status === "LIMITED" && d.quality.scientific_qualification === "NOT_ESTABLISHED"),
+    "COOK_ARCHIVE_DECODED_SCOPE");
+  const canonicalized_at = canonicalIso(completionClock(), "COOK_ARCHIVE_CANONICALIZED_AT");
+  requireCondition(Date.parse(canonicalized_at) >= Math.max(Date.parse(at),Date.parse(metadata.retained_at),Date.parse(provenance.retained_at)),
+    "COOK_ARCHIVE_CANONICALIZATION_CAUSALITY");
+  return canonicalizeDecodedV1({
+    pipeline:{dataset_id:COOK_AWDB_DATASET_V1,scope:COOK_AWDB_TEST_SCOPE_V1}, canonicalized_at,
+    provenance, decoder:ports.decoder,
+    decoded:decoded.map(d => ({...d, quality:{...d.quality,archive_acquisition:"OWNER_LOCAL_FILE",
+      original_http_receipt:"NOT_ESTABLISHED",local_archive_read_at:at,
+      archive_station_metadata_sha256:metadata.raw_sha256,archive_station_metadata_retention_ref:metadata.retention_ref},
+      limitations:[...d.limitations,"OWNER_LOCAL_ARCHIVE_HTTP_RECEIPT_NOT_ESTABLISHED","HISTORICAL_AVAILABILITY_NOT_ESTABLISHED"]})),
   });
 }
