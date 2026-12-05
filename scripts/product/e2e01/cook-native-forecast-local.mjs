@@ -6,6 +6,7 @@ import path from 'node:path';
 import os from 'node:os';
 import {createHash,randomUUID} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
+import {createRequire} from 'node:module';
 import {pathToFileURL} from 'node:url';
 import {setTimeout as sleep} from 'node:timers/promises';
 import assert from 'node:assert/strict';
@@ -160,6 +161,32 @@ async function capture(root,old,pointCount,report){
  const manifest={schema:'geox.cook-gfs-source-capture.v1',test_only:true,provider:'NOAA_NCEP_GFS_NOMADS',station,saved_state_time:old,cutoff_for_source_publication:cutoff,...selected,capture_finished_at:new Date().toISOString(),members,raw_bytes:total,production_authority:false};
  write(path.join(root,'SOURCE-MANIFEST.json'),manifest);return manifest;
 }
+
+async function readExistingPersistenceBoundary(){
+ const local=path.join(home,'GEOX-E2E01-LOCAL','cook-r1-local'),d=read(path.join(local,'deployment.json'));
+ need(d.subject===base&&d.pg_id==='46af2e6fdd7be1a1b09ce641a7b311f99fb93c1b6ea201bd08edcc23d34d6179','COOK_FORECAST_EXISTING_DB_BINDING');
+ const port=spawnSync('docker',['port',d.pg_id,'5432/tcp'],{encoding:'utf8',windowsHide:true,timeout:15000});
+ need(port.status===0&&port.stdout.trim()==='127.0.0.1:15435','COOK_FORECAST_DB_PORT');
+ const sec=spawnSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',"$ErrorActionPreference='Stop';$s=(Get-Content -Raw -LiteralPath $env:COOK_LOCAL_DPAPI).Trim()|ConvertTo-SecureString;$c=New-Object System.Management.Automation.PSCredential('local',$s);[Console]::Write($c.GetNetworkCredential().Password)"],{encoding:'utf8',windowsHide:true,timeout:30000,env:{...process.env,COOK_LOCAL_DPAPI:path.join(local,'credentials.dpapi')}});
+ need(sec.status===0,'COOK_FORECAST_EXISTING_DPAPI');
+ const password=JSON.parse(sec.stdout).reader;
+ need(/^[a-f0-9]{64}$/.test(password),'COOK_FORECAST_READER_FORMAT');
+ const require=createRequire(path.join(work,'scripts/product/e2e01/manager-observe-local.mjs')),{Pool}=require('pg');
+ const pool=new Pool({host:'127.0.0.1',port:15435,database:'geox_cook_product_test',user:'geox_cook_test_reader',password,max:1,connectionTimeoutMillis:5000,options:'-c default_transaction_read_only=on -c statement_timeout=15000'});
+ try{
+  const id=(await pool.query("SELECT current_database() db,session_user::text login,current_user::text role,current_setting('transaction_read_only') ro")).rows[0];
+  need(id.db==='geox_cook_product_test'&&id.login==='geox_cook_test_reader'&&id.role===id.login&&id.ro==='on','COOK_FORECAST_EXISTING_READER_REQUIRED');
+  const tables=(await pool.query("SELECT to_regclass('public.twin_fact_visibility_epoch_v1')::text epoch,to_regclass('public.twin_fact_visibility_index_v1')::text visibility_index,to_regclass('public.geox_schema_migration_ledger_v1')::text ledger,to_regprocedure('public.digest(bytea,text)')::text digest")).rows[0];
+  const roles=(await pool.query("SELECT rolname,rolcanlogin,rolsuper,rolinherit FROM pg_roles WHERE rolname IN ('geox_mcft_migration_owner_v1','geox_mcft_migrator_v1','geox_runtime_v1','geox_cook_test_writer','geox_cook_test_reader') ORDER BY rolname")).rows;
+  const acl=(await pool.query("SELECT has_table_privilege('geox_cook_test_writer','public.facts','INSERT') writer_insert,has_table_privilege('geox_cook_test_writer','public.facts','UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES') writer_extra,has_table_privilege('geox_cook_test_reader','public.facts','INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES') reader_extra")).rows[0];
+  let visibility=null;
+  if(tables.epoch&&tables.visibility_index&&tables.ledger){
+   visibility=(await pool.query("SELECT (SELECT count(*)::int FROM public.twin_fact_visibility_epoch_v1 WHERE status='ACTIVE') active_epochs,(SELECT count(*)::int FROM public.facts) facts,(SELECT count(*)::int FROM public.facts f WHERE NOT EXISTS(SELECT 1 FROM public.twin_fact_visibility_index_v1 v JOIN public.twin_fact_visibility_epoch_v1 e ON e.visibility_epoch_id=v.visibility_epoch_id WHERE e.status='ACTIVE' AND v.fact_id=f.fact_id)) missing")).rows[0];
+  }
+  return {identity:id,tables,roles,acl,visibility,db_mutation:false};
+ }finally{await pool.end()}
+}
+
 async function main(){
  need(process.platform==='win32'&&process.argv.length===2,'COOK_FORECAST_WINDOWS_LOCAL_ONLY');
  const root=path.join('D:\\gptdown','GEOX-Cook-GFS-'+new Date().toISOString().replace(/[^0-9TZ]/g,'')+'-'+randomUUID().slice(0,8));
@@ -177,6 +204,7 @@ async function main(){
   const python=path.join(home,'.geox','qualification','venvs','c001a5ce00000001','Scripts','python.exe'),nativeDir=path.join(work,'apps/server/src/external_evidence/provider/python');
   const check=spawnSync(python,['-I','-B','-c','import sys;sys.path.insert(0,sys.argv[1]);import mcft_cap09_gfs_scientific_core_v1;from importlib.metadata import version;assert (version("refet"),version("numpy"),version("eccodes"))==("0.4.2","1.26.4","2.47.0")',nativeDir],{encoding:'utf8',windowsHide:true,timeout:30000});
   need(check.status===0,'COOK_FORECAST_EXISTING_ASCE_ENV_REQUIRED');
+  try{report.persistence_preflight=await readExistingPersistenceBoundary();console.log('COOK_NATIVE_PERSISTENCE_PREFLIGHT='+JSON.stringify(report.persistence_preflight))}catch(e){report.persistence_preflight={status:'HOLD',reason:/^[A-Z0-9_]+$/.test(e?.message??'')?e.message:'COOK_NATIVE_METADATA_READ_UNAVAILABLE'};console.log('COOK_NATIVE_PERSISTENCE_PREFLIGHT='+JSON.stringify(report.persistence_preflight))}
   const manifest=await capture(root,old.logical_time,count,report);
   const decoded=spawnSync(python,['-I','-B','-c',pythonCode,nativeDir,root],{encoding:'utf8',windowsHide:true,timeout:900000,maxBuffer:8*1024*1024});
   if(decoded.status!==0){report.decoder_error=String(decoded.stderr??decoded.error?.message??'UNKNOWN').slice(-2500);throw Error('COOK_GFS_NATIVE_DECODE_FAILED')}
