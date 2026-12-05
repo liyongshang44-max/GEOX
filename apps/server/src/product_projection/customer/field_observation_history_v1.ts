@@ -12,7 +12,14 @@ const SOURCE='mcft_cap09_external_formal_evidence_v1';
 const TYPE='soil_moisture_observation_v1';
 const scopeKeys=['tenant_id','project_id','group_id','field_id'] as const;
 export type ObservationDisplayGrantV1={tenant_id:string;project_id:string;group_id:string;field_id:string;dataset_id:string;source_use_policy_ref:string;approval_ref:string;customer_visible:true;permission:'CANONICAL_OBSERVATION_DISPLAY';expires_at:string};
-export type ObservationHistoryOptionsV1={grants?:readonly ObservationDisplayGrantV1[];cursorSecret?:string;now?:()=>string};
+// A separate, independently authorized historical fact database. Field identity
+// still comes from the existing product land directory/database, not the archive.
+export type ObservationHistorySourceV1={
+ sourceId:string;expectedDatabase:string;expectedRole:string;
+ scope:Record<typeof scopeKeys[number]|'season_id'|'zone_id',string>;
+ sourcePool:Pick<Pool,'connect'>;
+};
+export type ObservationHistoryOptionsV1={grants?:readonly ObservationDisplayGrantV1[];cursorSecret?:string;now?:()=>string;historicalSource?:ObservationHistorySourceV1};
 export type ObservationHistoryQueryV1={limit?:unknown;cursor?:unknown};
 const fail=(code:string,status:400|403|404|503=400):never=>{throw new CustomerProductProjectionReadErrorV1(code,status);};
 const record=(v:unknown):Record<string,any>=>v&&typeof v==='object'&&!Array.isArray(v)?v as Record<string,any>:{};
@@ -31,29 +38,46 @@ export class PostgresFieldObservationHistoryBuilderV1{
   const identity=await this.pool.query('SELECT field_id FROM public.field_index_v1 WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id=$4 LIMIT 2',[scope.tenant_id,scope.project_id,scope.group_id,fieldRef]);
   if(identity.rows.length!==1)fail('PRODUCT_FIELD_NOT_FOUND',404);
   const grants=(this.options.grants??[]).filter(g=>scopeKeys.every(k=>g[k]===(k==='field_id'?fieldRef:scope[k]))&&g.customer_visible===true&&g.permission==='CANONICAL_OBSERVATION_DISPLAY'&&text(g.dataset_id)&&text(g.source_use_policy_ref)&&text(g.approval_ref)&&instant(g.expires_at)&&Date.parse(g.expires_at)>Date.parse(now));
-  const scopeHash=semanticHashV1({scope,fieldRef,grants});
+  const source=this.options.historicalSource;
+  const sourceMatches=!!source&&scopeKeys.every(k=>source.scope[k]===(k==='field_id'?fieldRef:scope[k]));
+  const scopeHash=semanticHashV1({scope,fieldRef,grants,...(source?{history_source:{id:source.sourceId,db:source.expectedDatabase,role:source.expectedRole,scope:source.scope}}:{})});
   let status:'AVAILABLE'|'UNAVAILABLE'='AVAILABLE',limitations=['HISTORICAL_OBSERVATIONS_NOT_CURRENT_STATE','POINT_SUPPORT_NOT_ROOT_ZONE_MEAN','FUTURE_ASSUMPTIONS_EXCLUDED','NO_RISK_OR_IRRIGATION_INFERENCE'];
   let rows:any[]=[];let cursor:Cursor|null=null;
   if(!grants.length){status='UNAVAILABLE';limitations.push('OBSERVATION_CUSTOMER_DISPLAY_PERMISSION_NOT_ESTABLISHED');}
+  else if(source&&!sourceMatches){status='UNAVAILABLE';limitations.push('OBSERVATION_HISTORICAL_SOURCE_SCOPE_NOT_BOUND');}
   else if(!this.options.cursorSecret||this.options.cursorSecret.length<32){status='UNAVAILABLE';limitations.push('OBSERVATION_CURSOR_SIGNING_NOT_CONFIGURED');}
   else{
    cursor=query.cursor?this.decode(String(query.cursor),scopeHash):null;
-   const result=await this.pool.query(`SELECT fact_id,occurred_at,record_json FROM public.facts
+   const sql=`SELECT fact_id,occurred_at,record_json FROM public.facts
     WHERE source=$1 AND record_json->>'type'=$2
       AND record_json#>>'{payload,tenant_id}'=$3 AND record_json#>>'{payload,project_id}'=$4
       AND record_json#>>'{payload,group_id}'=$5 AND record_json#>>'{payload,field_id}'=$6
       AND record_json#>>'{payload,dataset_id}'=ANY($7::text[]) AND occurred_at <= $8::timestamptz
       AND (record_json#>>'{payload,role_time,ingested_at}')::timestamptz <= $8::timestamptz
       AND ($9::timestamptz IS NULL OR (occurred_at,fact_id)>($9::timestamptz,$10::text))
-    ORDER BY occurred_at ASC,fact_id ASC LIMIT $11`,[SOURCE,TYPE,scope.tenant_id,scope.project_id,scope.group_id,fieldRef,grants.map(g=>g.dataset_id),cursor?.as_of??now,cursor?.time??null,cursor?.id??'',limit+1]);
-   rows=result.rows;
+      ${source?"AND record_json#>>'{payload,season_id}'=$12 AND record_json#>>'{payload,zone_id}'=$13":""}
+    ORDER BY occurred_at ASC,fact_id ASC LIMIT $11`;
+   const args=[SOURCE,TYPE,scope.tenant_id,scope.project_id,scope.group_id,fieldRef,grants.map(g=>g.dataset_id),cursor?.as_of??now,cursor?.time??null,cursor?.id??'',limit+1];
+   if(!source)rows=(await this.pool.query(sql,args)).rows;
+   else{
+    if(![source.sourceId,source.expectedDatabase,source.expectedRole,source.scope.season_id,source.scope.zone_id].every(x=>typeof x==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$/.test(x)))fail('OBSERVATION_HISTORICAL_SOURCE_CONFIG_INVALID',503);
+    const client=await source.sourcePool.connect();
+    try{
+     await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+     await client.query("SET LOCAL statement_timeout='15s'");
+     const db=(await client.query("SELECT current_database() AS db,current_user::text AS role,session_user::text AS session_role,current_setting('transaction_read_only') AS ro,rolsuper,rolcreaterole,rolcreatedb,rolbypassrls,rolreplication,has_table_privilege(current_user,'public.facts','SELECT') AS can_read,has_table_privilege(current_user,'public.facts','INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES') OR has_any_column_privilege(current_user,'public.facts','INSERT,UPDATE,REFERENCES') AS write_access FROM pg_roles WHERE rolname=current_user")).rows;
+     if(db.length!==1||db[0].db!==source.expectedDatabase||db[0].role!==source.expectedRole||db[0].session_role!==source.expectedRole||db[0].ro!=='on'||db[0].can_read!==true||!['rolsuper','rolcreaterole','rolcreatedb','rolbypassrls','rolreplication','write_access'].every(k=>db[0][k]===false))fail('OBSERVATION_HISTORICAL_SOURCE_READONLY_IDENTITY_REQUIRED',503);
+     rows=(await client.query(sql,[...args,source.scope.season_id,source.scope.zone_id])).rows;
+     await client.query('COMMIT');
+    }catch(e){await client.query('ROLLBACK').catch(()=>{});throw e;}finally{client.release();}
+   }
   }
   const selected=rows.slice(0,limit);
   const items=selected.map(row=>{
    const envelope=typeof row.record_json==='string'?JSON.parse(row.record_json):row.record_json,p=record(envelope?.payload),c=record(p.canonical_payload),source=record(p.source_payload),quality=record(p.quality),role=record(p.role_time);
    const grant=grants.find(g=>g.dataset_id===p.dataset_id&&g.source_use_policy_ref===source.use_policy_ref);
    if(!grant)throw new CustomerProductProjectionReadErrorV1('OBSERVATION_SOURCE_OR_VISIBILITY_NOT_VERIFIED',503);
-   if(!scopeKeys.every(k=>p[k]===(k==='field_id'?fieldRef:scope[k]))||!text(p.season_id)||!text(p.zone_id)||envelope.type!==TYPE||p.record_type!==TYPE||p.epistemic_class!=='OBSERVED'||p.binding_id!==MCFT_CAP09_EXTERNAL_FORMAL_SOIL_BINDING_ID_V1||p.origin_source_kind!=='EXTERNAL_PUBLIC_RESEARCH_DATASET'||!instant(role.observed_at)||!instant(role.ingested_at)||Object.values(role).some(t=>!instant(t))||!['PASS','LIMITED'].includes(quality.status)||!text(p.source_record_id)||!/^sha256:[0-9a-f]{64}$/.test(p.source_record_hash??'')||quality.canonical_payload_sha256!==semanticHashV1(c))fail('OBSERVATION_SOURCE_OR_VISIBILITY_NOT_VERIFIED',503);
+   if((this.options.historicalSource&&(['season_id','zone_id'] as const).some(k=>p[k]!==this.options.historicalSource!.scope[k]))||!scopeKeys.every(k=>p[k]===(k==='field_id'?fieldRef:scope[k]))||!text(p.season_id)||!text(p.zone_id)||envelope.type!==TYPE||p.record_type!==TYPE||p.epistemic_class!=='OBSERVED'||p.binding_id!==MCFT_CAP09_EXTERNAL_FORMAL_SOIL_BINDING_ID_V1||p.origin_source_kind!=='EXTERNAL_PUBLIC_RESEARCH_DATASET'||!instant(role.observed_at)||!instant(role.ingested_at)||Object.values(role).some(t=>!instant(t))||!['PASS','LIMITED'].includes(quality.status)||!text(p.source_record_id)||!/^sha256:[0-9a-f]{64}$/.test(p.source_record_hash??'')||quality.canonical_payload_sha256!==semanticHashV1(c))fail('OBSERVATION_SOURCE_OR_VISIBILITY_NOT_VERIFIED',503);
    const occurred=new Date(row.occurred_at).toISOString();if(Date.parse(occurred)!==Date.parse(role.observed_at))fail('OBSERVATION_EVENT_TIME_MISMATCH',503);
    if(c.quantity_kind!=='VOLUMETRIC_WATER_CONTENT'||typeof c.value!=='number'||!Number.isFinite(c.value)||c.unit!=='fraction'||(!Number.isFinite(c.measurement_depth_mm)||c.measurement_depth_mm<=0)||c.spatial_support!=='NEAR_SITE_POINT_SUPPORT'||c.direct_field_equivalence!==false||c.direct_root_zone_equivalence!==false)fail('OBSERVATION_VALUE_CONTRACT_UNAVAILABLE',503);
    if(!Array.isArray(p.limitations)||p.limitations.some((x:unknown)=>typeof x!=='string'||/s3-private:|Bearer\s|https?:/i.test(x)))fail('OBSERVATION_LIMITATIONS_NOT_CUSTOMER_SAFE',503);

@@ -42,3 +42,19 @@ test('deployment preflight: authorization revocation/expiry and missing signing 
  clock='2026-11-17T00:01:00.000Z';const expired=await b.build(scope,'field-a',{cursor:first.next_cursor});assert.equal(expired.status,'UNAVAILABLE');assert.equal(db.calls.length,before+1);assert.equal(expired.items.length,0);
  const noKey=await new PostgresFieldObservationHistoryBuilderV1(db as never,{grants:[grant],now}).build(scope,'field-a');assert.equal(noKey.status,'UNAVAILABLE');assert.ok(noKey.limitation_reason_codes.includes('OBSERVATION_CURSOR_SIGNING_NOT_CONFIGURED'));
 });
+
+test('separate historical facts source keeps native land identity and exact six-key scope; fail closed without permission or read-only source',async()=>{
+ const land=pool([]),srcScope={tenant_id:'tenant-a',project_id:'project-a',group_id:'group-a',field_id:'field-a',season_id:'season-a',zone_id:'zone-a'};
+ const calls:string[]=[];let role='archive_reader',write=false,rows=[fact()],connections=0;
+ const sourcePool={async connect(){connections++;return {async query(sql:string,args:any[]=[]){calls.push(sql);if(sql.startsWith('SELECT current_database'))return {rows:[{db:'archive_db',role,session_role:role,ro:'on',can_read:true,rolsuper:false,rolcreaterole:false,rolcreatedb:false,rolbypassrls:false,rolreplication:false,write_access:write}]};if(sql.startsWith('SELECT fact_id')){assert.match(sql,/season_id.*zone_id/);assert.deepEqual(args.slice(11),['season-a','zone-a']);return {rows};}assert.match(sql,/^(BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY|SET LOCAL|COMMIT|ROLLBACK)/);return {rows:[]};},release(){}};}};
+ const historicalSource={sourceId:'archive-v1',expectedDatabase:'archive_db',expectedRole:'archive_reader',scope:srcScope,sourcePool:sourcePool as never};
+ const read=(overrides:Partial<import('./field_observation_history_v1.js').ObservationHistoryOptionsV1>={})=>new PostgresFieldObservationHistoryBuilderV1(land as never,{...options,historicalSource,...overrides}).build(scope,'field-a');
+ assert.equal((await read({grants:[]})).status,'UNAVAILABLE');assert.equal(connections,0);
+ assert.equal((await read({historicalSource:{...historicalSource,scope:{...srcScope,field_id:'other'}}})).status,'UNAVAILABLE');assert.equal(connections,0);
+ const ok=await read();assert.equal(ok.items.length,1);assert.equal(ok.items[0].scope.season_id,'season-a');assert.ok(land.calls.every(c=>c.sql.includes('field_index')));assert.ok(calls.includes('COMMIT'));
+ role='owner';await assert.rejects(()=>read(),/READONLY_IDENTITY_REQUIRED/);role='archive_reader';write=true;await assert.rejects(()=>read(),/READONLY_IDENTITY_REQUIRED/);write=false;
+ rows=[fact()];rows[0].record_json.payload.zone_id='different-zone';await assert.rejects(()=>read(),/OBSERVATION_SOURCE_OR_VISIBILITY_NOT_VERIFIED/);
+ rows=[fact('a'),fact('b')];const builder=new PostgresFieldObservationHistoryBuilderV1(land as never,{...options,historicalSource});const first=await builder.build(scope,'field-a',{limit:1});assert.ok(first.next_cursor);
+ const changed=new PostgresFieldObservationHistoryBuilderV1(land as never,{...options,historicalSource:{...historicalSource,sourceId:'different-archive'}});
+ await assert.rejects(()=>changed.build(scope,'field-a',{cursor:first.next_cursor}),/CURSOR/);
+});

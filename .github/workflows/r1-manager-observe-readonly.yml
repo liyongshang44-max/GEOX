@@ -4,6 +4,7 @@ on:
     paths:
       - 'apps/server/src/modules/product/manager_observe_readonly_app_v1*'
       - 'apps/server/src/routes/manager_observation_history_v1.ts'
+      - 'apps/server/src/product_projection/customer/field_observation_history_v1*'
       - 'apps/server/src/routes/manager_field_observe_context_v1.ts'
       - 'apps/server/src/services/knmi_historical_weather_display_v1*'
       - 'apps/server/src/domain/agronomy/knmi_station_hourly_history_v1*'
