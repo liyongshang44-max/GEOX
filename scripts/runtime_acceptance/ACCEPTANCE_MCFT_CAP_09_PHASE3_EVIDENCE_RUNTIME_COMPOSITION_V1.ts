@@ -64,6 +64,13 @@ function qualificationLeaseV1(trace: string[] = []): EvidenceProducerLeasePortV1
   };
 }
 
+async function waitForCancelledLeaseRenewalV1(input: { signal: AbortSignal }): Promise<"DUE" | "CANCELLED"> {
+  if (input.signal.aborted) return "CANCELLED";
+  return await new Promise<"CANCELLED">((resolve) => {
+    input.signal.addEventListener("abort", () => resolve("CANCELLED"), { once: true });
+  });
+}
+
 async function main(): Promise<void> {
   const retention: RawEvidenceRetentionPortV1 = {
     async retainRawEvidence() {
@@ -281,7 +288,10 @@ async function main(): Promise<void> {
       secret_access_key: "qualification-secret", clock: () => new Date(REQUESTED),
     },
     target_planner: { async nextTarget() { return { status: "NOT_DUE" as const }; } },
-    wait: { async waitAfterAttempt(input) { assert.equal(input.reason, "PLANNER_NOT_DUE"); notDueStopped = true; } },
+    wait: {
+      async waitAfterAttempt(input) { assert.equal(input.reason, "PLANNER_NOT_DUE"); notDueStopped = true; },
+      waitForLeaseRenewal: waitForCancelledLeaseRenewalV1,
+    },
     health: { async recordHealth() {} },
     stop: { stopRequested: () => notDueStopped },
     failure_classifier: { classify: () => "FATAL" },
@@ -333,6 +343,7 @@ async function main(): Promise<void> {
         assert.equal(input.reason, "PLANNER_NOT_DUE");
         directHostPlannerWaited = true;
       },
+      waitForLeaseRenewal: waitForCancelledLeaseRenewalV1,
     },
     health: { async recordHealth() {} },
     stop: { stopRequested: () => directHostPlannerWaited },
