@@ -6,6 +6,9 @@ on:
       - 'apps/server/src/external_evidence/provider/usda_awdb_hourly_provider_v1*'
       - 'scripts/product/e2e01/awdb-native-source-probe.mjs'
       - 'scripts/product/e2e01/awdb-native-persistence-test.mjs'
+      - 'scripts/product/e2e01/awdb-observe-local.mjs'
+      - 'apps/server/src/services/awdb_station_observation_store_v1.ts'
+      - 'apps/web/src/features/customer/pages/ManagedFieldStationWeatherV1.tsx'
       - 'apps/server/src/persistence/twin_runtime/postgres_external_formal_evidence_ingress_v1.ts'
       - 'apps/server/src/domain/twin_runtime/cook_awdb_test_station_binding_v1.ts'
       - 'apps/server/src/external_evidence/mcft_cap09_evidence_supply_cadence_profile_v1.ts'
@@ -84,6 +87,12 @@ jobs:
           GRANT SELECT,INSERT ON public.facts TO geox_cook_test_writer;
           GRANT SELECT ON public.field_index_v1 TO geox_cook_test_writer;
           GRANT SELECT,INSERT,UPDATE ON public.external_evidence_producer_lease_v1,public.external_evidence_supply_event_v1,public.external_evidence_supply_cursor_v1 TO geox_cook_test_writer;
+          SQL
+          psql -h 127.0.0.1 -U postgres -d geox_cook_product_test -v ON_ERROR_STOP=1 -f apps/server/db/migrations/2026_04_16_bootstrap_alignment.sql
+          psql -h 127.0.0.1 -U postgres -d geox_cook_product_test -v ON_ERROR_STOP=1 <<'SQL'
+          ALTER TABLE public.markers ADD COLUMN IF NOT EXISTS source text;
+          GRANT SELECT,INSERT ON public.raw_samples,public.markers TO geox_cook_test_writer;
+          GRANT SELECT ON public.raw_samples TO geox_cook_test_reader;
           SQL
       - uses: actions/setup-go@v6
         with:
