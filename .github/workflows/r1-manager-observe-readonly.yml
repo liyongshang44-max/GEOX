@@ -3,6 +3,8 @@ on:
   pull_request:
     paths:
       - 'apps/server/src/modules/product/manager_observe_readonly_app_v1*'
+      - 'apps/server/src/external_evidence/provider/usda_awdb_hourly_provider_v1*'
+      - 'scripts/product/e2e01/awdb-native-source-probe.mjs'
       - 'apps/server/src/routes/manager_observation_history_v1.ts'
       - 'apps/server/src/routes/manager_field_observe_context_v1.ts'
       - 'apps/server/src/services/knmi_historical_weather_display_v1*'
@@ -50,6 +52,10 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @geox/server typecheck
       - run: node --import tsx --test apps/server/src/modules/product/manager_observe_readonly_app_v1.test.ts apps/server/src/product_projection/customer/field_observation_history_v1.test.ts apps/server/test/manager_historical_forecast_v1.test.ts apps/server/src/services/knmi_historical_weather_display_v1.test.ts apps/server/src/domain/agronomy/knmi_station_hourly_history_v1.test.ts apps/server/src/product_projection/customer/fop_execution_evidence_read_v1.test.ts
+      - run: node --import tsx --test apps/server/src/external_evidence/provider/usda_awdb_hourly_provider_v1.test.ts
+      - name: Actual public AWDB and NOAA native source probe (TEST_ONLY)
+        continue-on-error: true
+        run: node --import tsx scripts/product/e2e01/awdb-native-source-probe.mjs
       - run: pnpm --filter @geox/web typecheck
       - run: node --test scripts/product/e2e01/contract.test.mjs scripts/product/e2e01/manager-observe-gateway.test.mjs
       - run: node --check scripts/product/e2e01/manager-observe-local.mjs
