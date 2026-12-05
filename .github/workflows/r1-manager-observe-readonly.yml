@@ -6,6 +6,7 @@ on:
       - 'apps/server/src/external_evidence/provider/usda_awdb_hourly_provider_v1*'
       - 'scripts/product/e2e01/awdb-native-source-probe.mjs'
       - 'scripts/product/e2e01/awdb-native-persistence-test.mjs'
+      - 'scripts/product/e2e01/cook-observation-read-sql.test.mjs'
       - 'apps/server/src/persistence/twin_runtime/postgres_external_formal_evidence_ingress_v1.ts'
       - 'apps/server/src/domain/twin_runtime/cook_awdb_test_station_binding_v1.ts'
       - 'apps/server/src/external_evidence/mcft_cap09_evidence_supply_cadence_profile_v1.ts'
@@ -88,7 +89,7 @@ jobs:
       - name: Cook latest/recent PostgreSQL read regression (rollback fixture, not source evidence)
         env:
           GEOX_COOK_READ_SQL_TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/geox_cook_product_test
-        run: node --import tsx --test --test-name-pattern="Cook latest SQL" apps/server/src/product_projection/customer/field_observation_history_v1.test.ts
+        run: node --import tsx --test scripts/product/e2e01/cook-observation-read-sql.test.mjs
       - uses: actions/setup-go@v6
         with:
           go-version: '1.24.2'
