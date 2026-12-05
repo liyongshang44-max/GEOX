@@ -11,7 +11,7 @@ const live=process.argv.includes('--live-pdok');
 if(process.argv.length!==(live?3:2))throw Error('INVALID_BASEMAP_TEST_MODE');
 const dist=resolve('apps/web/.local-manager-r1-observe/dist');
 for(const [name,hash] of [['leaflet.js','20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo='],['leaflet.css','p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=']])assert.equal(createHash('sha256').update(await readFile(resolve('apps/web/src/vendor/leaflet-1.9.4',name))).digest('base64'),hash);
-const field='basemap-fixture',ts=1760000000000,expiresAt=new Date(Date.now()+3600000).toISOString();
+const field='basemap-fixture',referenceField='historical-reference-fixture',ts=1760000000000,expiresAt=new Date(Date.now()+3600000).toISOString();
 const geometry={type:'Polygon',coordinates:[[[4.89,52.37],[4.891,52.37],[4.891,52.371],[4.89,52.371],[4.89,52.37]]]};
 const base='https://service.pdok.nl/hwh/luchtfotorgb/wmts/v1_0',prefix=base+'/Actueel_orthoHR/EPSG:3857/';
 const cap=(template=prefix+'{TileMatrix}/{TileCol}/{TileRow}.jpeg')=>'<Capabilities xmlns="http://www.opengis.net/wmts/1.0" xmlns:ows="http://www.opengis.net/ows/1.1" version="1.0.0"><Contents><Layer><ows:Identifier>Actueel_orthoHR</ows:Identifier><ows:WGS84BoundingBox><ows:LowerCorner>3 50</ows:LowerCorner><ows:UpperCorner>8 54</ows:UpperCorner></ows:WGS84BoundingBox><TileMatrixSetLink><TileMatrixSet>EPSG:3857</TileMatrixSet></TileMatrixSetLink><ResourceURL resourceType="tile" format="image/jpeg" template="'+template+'"/></Layer><TileMatrixSet><ows:Identifier>EPSG:3857</ows:Identifier><ows:SupportedCRS>urn:ogc:def:crs:EPSG::3857</ows:SupportedCRS>'+Array.from({length:22},(_,z)=>'<TileMatrix><ows:Identifier>'+z+'</ows:Identifier><ScaleDenominator>'+559082264.0287178/2**z+'</ScaleDenominator><TopLeftCorner>-20037508.342789244 20037508.342789244</TopLeftCorner><TileWidth>256</TileWidth><TileHeight>256</TileHeight><MatrixWidth>'+2**z+'</MatrixWidth><MatrixHeight>'+2**z+'</MatrixHeight></TileMatrix>').join('')+'</TileMatrixSet></Contents></Capabilities>';
@@ -27,11 +27,15 @@ const server=createServer(async(req,res)=>{try{
  const u=new URL(req.url,'http://127.0.0.1'),p=u.pathname;
  if(req.method!=='GET')return json(res,404,{ok:false});
  if(p==='/api/session')return json(res,200,{authenticated:true,csrf:'a'.repeat(43),expiresAt});
- if(p==='/api/v1/manager/fields')return json(res,200,{ok:true,fields:[{field_id:field,name:'Basemap fixture',area_ha:null,field_updated_ts_ms:ts}]});
+ if(p==='/api/v1/manager/fields')return json(res,200,{ok:true,fields:[{field_id:field,name:'Basemap fixture',area_ha:null,field_updated_ts_ms:ts},...(!live?[{field_id:referenceField,name:'Historical reference fixture',area_ha:null,field_updated_ts_ms:ts}]:[])]});
  if(p==='/api/v1/manager/fields/'+field+'/geometry')return json(res,200,{field_id:field,geometry,geometry_updated_ts_ms:ts,field_updated_ts_ms:ts,ok:true});
  if(p==='/api/v1/fields/'+field+'/soil-documents')return json(res,200,{ok:true,field_id:field,authority_ceiling:'MANAGER_CONFIRMED_REPORT_ASSERTION_ONLY',scientific_qualification:'NOT_ESTABLISHED',documents:[]});
  if(!live&&p==='/api/v1/manager/fields/'+field+'/recorded-context')return json(res,200,recordedFixture());
  if(!live&&p==='/api/v1/manager/fields/'+field+'/weather-context')return json(res,200,{ok:true,field_id:field,status:'AVAILABLE',action_authority:false,weather:hourlyFixture});
+ if(!live&&p==='/api/v1/manager/fields/'+referenceField+'/geometry')return json(res,200,{field_id:referenceField,geometry:null,geometry_updated_ts_ms:null,field_updated_ts_ms:ts,ok:true});
+ if(!live&&p==='/api/v1/fields/'+referenceField+'/soil-documents')return json(res,200,{ok:true,field_id:referenceField,authority_ceiling:'MANAGER_CONFIRMED_REPORT_ASSERTION_ONLY',scientific_qualification:'NOT_ESTABLISHED',documents:[]});
+ if(!live&&p==='/api/v1/manager/fields/'+referenceField+'/weather-context')return json(res,200,{ok:true,field_id:referenceField,status:'UNAVAILABLE',reason_code:'WEATHER_SOURCE_NOT_BOUND_FOR_FIELD',action_authority:false});
+ if(!live&&p==='/api/v1/manager/fields/'+referenceField+'/recorded-context'){const u={status:'UNAVAILABLE',reason_code:'DISPLAY_SOURCE_NOT_BOUND',records:[],more:false,valid_until:null};return json(res,200,{ok:true,field_id:referenceField,action_authority:false,crop:u,devices:u,plans:u,biological_stage_authority:'NOT_ESTABLISHED',alerts:'NOT_ESTABLISHED',execution_evidence:'NOT_ESTABLISHED'});}
  if(p==='/customer/workspace'){res.writeHead(200,{'content-type':'text/html; charset=utf-8','content-security-policy':csp});return res.end(await readFile(resolve(dist,'index.html')));}
  if(/^\/manager-assets\/assets\/[A-Za-z0-9_.-]+\.(js|css|png|svg|woff2?)$/.test(p)){const n=p.split('/').pop();res.writeHead(200,{'content-type':n.endsWith('.js')?'application/javascript':n.endsWith('.css')?'text/css':n.endsWith('.png')?'image/png':n.endsWith('.svg')?'image/svg+xml':'application/octet-stream'});return res.end(await readFile(resolve(dist,'assets',n)));}
  return json(res,503,{ok:false});
@@ -57,6 +61,7 @@ try{
   unexpected++;return route.abort();
  });
  stage='initial-osm';await page.goto(origin+'/customer/workspace');
+ if(!live)await page.locator('article.customerWorkspaceListItem').filter({hasText:'Basemap fixture'}).getByRole('button',{name:'查看田块'}).click();
  const canvas=page.locator('.managedFieldBasemapCanvasV1');
  const waitReady=()=>page.locator('.managedFieldBasemapV1[data-basemap-status="ready"]').waitFor({state:'visible'});
  const fallback=page.getByText('底图服务不可用，保留原生边界。可切换底图或重新尝试。',{exact:true});
@@ -118,6 +123,17 @@ try{
   assert.deepEqual(pageErrors,[],'failed tile layer must detach outside the Leaflet load callback');
   stage='osm-recovery';await page.getByRole('button',{name:'普通地图',exact:true}).click();await canvas.locator('img.leaflet-tile-loaded').first().waitFor({state:'visible'});await waitReady();assert.equal(await fallback.isVisible(),false);
   stage='osm-post-recovery-zoom-alignment';await zoomSync('tile.openstreetmap.org');
+  stage='two-independent-field-switch';
+  const pick=async(name)=>page.locator('article.customerWorkspaceListItem').filter({hasText:name}).getByRole('button',{name:'查看田块'}).click();
+  const refRead=page.waitForResponse(x=>x.url().endsWith('/'+referenceField+'/weather-context'));
+  await pick('Historical reference fixture');assert.equal((await refRead).status(),200);
+  await page.getByText('尚无已保存的空间边界。',{exact:true}).waitFor({state:'visible'});
+  for(const id of ['knmi-hourly-weather','pdok-historical-crop','bro-public-soil'])await page.getByTestId(id).waitFor({state:'detached'});
+  assert.equal(await page.getByText('publish-fixture',{exact:true}).count(),0);
+  const firstRead=page.waitForResponse(x=>x.url().endsWith('/'+field+'/weather-context'));
+  await pick('Basemap fixture');assert.equal((await firstRead).status(),200);
+  for(const id of ['knmi-hourly-weather','pdok-historical-crop','bro-public-soil'])await page.getByTestId(id).waitFor({state:'visible'});
+  assert.deepEqual(pageErrors,[]);console.log('PASS_R1_TWO_INDEPENDENT_FIELDS_SAME_FOUI_SWITCH_NO_CROSS_FIELD_DATA_FIXTURE_ONLY');
   assert.equal(unexpected,0);
   console.log('PASS_R1_BASEMAP_BROWSER_FIXTURE / GEOMETRY_LAYER_SCALE_ZOOM_FULLSCREEN_SWITCH_CAPABILITIES_NEGATIVE_TILE_FAILURE_FALLBACK');
  }

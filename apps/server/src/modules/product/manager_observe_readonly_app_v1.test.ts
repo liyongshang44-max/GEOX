@@ -233,3 +233,28 @@ test('BRO regional map raw/receipt binding keeps point data separate from soil t
  const url=root+'/field-a/recorded-context';
  try{const out=await app.inject({method:'GET',url,headers:bearer});assert.equal(out.statusCode,200,out.body);assert.equal(out.json().public_soil_reference.soil_code,'cHn23t');assert.equal(out.json().public_soil_reference.field_measurement,false);assert.equal(out.json().crop.status,'UNAVAILABLE');geometry=null;assert.equal((await app.inject({method:'GET',url,headers:bearer})).json().public_soil_reference,undefined);f.revokeLand();assert.equal((await app.inject({method:'GET',url,headers:bearer})).statusCode,403);}finally{await app.close();}
 });
+
+test('two separately authorized farm scopes share the native land inventory and observation routes; no weather or source reads leak between them',async()=>{
+ const f=fixture(),a={tenant_id:'tenant-a',project_id:'project-a',group_id:'group-a',field_id:'field-a'},b={tenant_id:'tenant-b',project_id:'project-b',group_id:'group-b',field_id:'field-b'};
+ const fields=[a,b],baseGrant=f.config.resolveLandGrant;let allowB=true,sourceConnections=0,landLookups=0,weatherReads=0;
+ const grant=async(x:Parameters<typeof baseGrant>[0])=>{
+  if(x.field_id==='field-a')return baseGrant(x);
+  if(x.field_id!=='field-b'||!allowB)return null;
+  const original=await baseGrant({...x,field_id:'field-a'});return original?{...original,...b}:null;
+ };
+ const config:ManagerObserveReadOnlyCompositionV1={...f.config,resolveLandGrant:grant,
+ async resolveLandInventory(x){const inv=await f.config.resolveLandInventory!(x);assert.ok(inv);return {...inv,grants:(await Promise.all(fields.map(s=>grant({...x,field_id:s.field_id,action:'READ_FIELD_GEOMETRY'})))).filter((g):g is GeoxLandGrantV1=>g!==null)};},
+ observationHistory:{cursorSecret:'fixture-secret-32-characters-minimum',resolveDisplayGrants:async()=>[],historicalSource:{sourceId:'fixture-archive',expectedDatabase:'fixture-history',expectedRole:'fixture-readonly',scope:{...b,season_id:'fixture-season',zone_id:'fixture-zone'},sourcePool:{connect:async()=>{sourceConnections++;throw Error('MUST_NOT_READ_WITHOUT_DISPLAY_GRANT');}} as never}},
+ fieldContext:{weatherScope:a,weatherGrid:async()=>{weatherReads++;throw Error('fixture-no-provider');}}};
+ const client={async query(sql:string,args:unknown[]=[]){if(sql.includes('jsonb_to_recordset')){const bindings=JSON.parse(String(args[0]));assert.deepEqual(bindings,allowB?fields:[a]);return {rows:bindings.map((x:typeof a)=>({field_id:x.field_id,name:x.field_id,area_ha:null,field_updated_ts_ms:1}))};}
+ assert.match(sql,/^(BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY|SET LOCAL|COMMIT|ROLLBACK)/);return {rows:[]};},release(){}};
+ const pool={async query(sql:string,args:unknown[]){landLookups++;assert.match(sql,/^SELECT field_id FROM public\.field_index_v1/);const match=fields.find(s=>JSON.stringify(Object.values(s))===JSON.stringify(args));return {rows:match?[{field_id:match.field_id}]:[]};},connect:async()=>client} as unknown as Pool;
+ const app=createManagerObserveReadOnlyAppV1(pool,config);
+ const read=(url:string)=>app.inject({method:'GET',url,headers:bearer});
+ try{
+  const inventory=await read(root);assert.equal(inventory.statusCode,200,inventory.body);assert.deepEqual(inventory.json().fields.map((x:{field_id:string})=>x.field_id),['field-a','field-b']);
+  for(const s of fields){const obs=await read(root+'/'+s.field_id+'/observations');assert.equal(obs.statusCode,200,obs.body);assert.equal(obs.json().envelope.subject_scope.tenant_id,s.tenant_id);assert.equal(obs.json().field_ref,s.field_id);assert.equal(obs.json().status,'UNAVAILABLE');}
+  const weather=await read(root+'/field-b/weather-context');assert.equal(weather.statusCode,200);assert.equal(weather.json().reason_code,'WEATHER_SOURCE_NOT_BOUND_FOR_FIELD');assert.equal(weatherReads,0);assert.equal(sourceConnections,0);assert.equal(landLookups,2);
+  allowB=false;assert.equal((await read(root+'/field-b/observations')).statusCode,403);assert.equal((await read(root+'/field-b/weather-context')).statusCode,403);assert.deepEqual((await read(root)).json().fields.map((x:{field_id:string})=>x.field_id),['field-a']);assert.equal(landLookups,2);
+ }finally{await app.close();}
+});
