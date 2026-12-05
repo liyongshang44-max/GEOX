@@ -14,6 +14,7 @@ import { registerManagerHistoricalForecastV1 } from '../../routes/manager_histor
 import { registerManagerCropReviewsV1 } from '../../routes/manager_crop_reviews_v1.js';
 import { registerManagerScientificResultV1 } from '../../routes/manager_scientific_result_v1.js';
 import { registerManagerAdrEvidenceV1 } from '../../routes/manager_adr_evidence_v1.js';
+import {registerManagerCustomerNativeTwinReadV1,type ManagerNativeTwinConfigV1} from '../../routes/manager_customer_native_twin_v1.js';
 import type { HistoricalForecastConfigV1 } from '../../product_projection/customer/manager_historical_forecast_v1.js';
 import type { ScientificResultDisplayResolverV1 } from '../../product_projection/customer/manager_scientific_result_v1.js';
 import type { CustomerEvidenceResolverV1 } from '../../product_projection/customer/manager_adr_evidence_v1.js';
@@ -25,6 +26,7 @@ export type ManagerObserveReadOnlyCompositionV1 = Parameters<typeof createManage
   historicalForecast?: HistoricalForecastConfigV1;
   resolveScientificResultDisplay?: ScientificResultDisplayResolverV1;
   resolveAdrCustomerEvidence?: CustomerEvidenceResolverV1;
+  nativeTwinRead?: Omit<ManagerNativeTwinConfigV1,'scenarioAccess'>;
 };
 
 export const MANAGER_OBSERVE_READ_PATHS_V1 = Object.freeze([
@@ -52,6 +54,7 @@ export function createManagerObserveReadOnlyAppV1(pool: Pool, config: ManagerObs
   const authority = createManagerAuthorizerV1(config);
   const app = Fastify({ logger: false, exposeHeadRoutes: false });
   const allowed = new Set<string>(MANAGER_OBSERVE_READ_PATHS_V1);
+  if(config.nativeTwinRead)allowed.add('/api/v1/manager/fields/:field_id/customer-native-twin');
   const registered = new Set<string>();
   app.addHook('onRoute', route => {
     const methods = Array.isArray(route.method) ? route.method : [route.method];
@@ -72,8 +75,9 @@ export function createManagerObserveReadOnlyAppV1(pool: Pool, config: ManagerObs
   registerManagerCropReviewsV1(app, pool, authority,{inventoryOnly:true});
   registerManagerScientificResultV1(app, pool, authority, config.resolveScientificResultDisplay);
   registerManagerAdrEvidenceV1(app, pool, authority, config.resolveAdrCustomerEvidence);
+  if(config.nativeTwinRead)registerManagerCustomerNativeTwinReadV1(app,authority,config.nativeTwinRead);
   if (registered.size !== allowed.size) throw Error('MANAGER_OBSERVE_ROUTE_SET_INCOMPLETE');
-  // No TEST_ONLY customer-native twin, climate journal without independent display
+  // TEST_ONLY customer-native twin only when independently bound; no climate journal without independent display
   // permission, crop review mutation, scenario calculation, or FOP execution.
   return app;
 }

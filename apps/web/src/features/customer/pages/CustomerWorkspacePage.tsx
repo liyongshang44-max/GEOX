@@ -1,4 +1,6 @@
 import React from "react";
+import CustomerNativeTwinPanelV1 from "../../manager/CustomerNativeTwinPanelV1";
+import type {CustomerNativeTwin} from "../../../api/managerWorkspaceV1";
 import { Link } from "react-router-dom";
 import {
   readCustomerOverviewV1,
@@ -164,6 +166,7 @@ function ManagerObserveWorkspace({ transport }: { transport: ManagerObserveTrans
       <ManagedFieldLandReadPanelV1 field={selected} transport={transport} soilDocumentsBound={selected.field_id!==COOK_OBSERVATION_FIELD} />
       <ManagedFieldObserveContextPanelV1 fieldRef={selected.field_id} transport={transport} />
       <CustomerObservationHistory fieldRef={selected.field_id} readPage={readPage} readLatest={selected.field_id===COOK_OBSERVATION_FIELD?readLatest:undefined} />
+      {selected.field_id===COOK_OBSERVATION_FIELD&&<CookNativeTwinReadV1 transport={transport} /> }
       <ManagerHistoricalForecast fieldRef={selected.field_id} transport={transport} />
       {selected.field_id===COOK_OBSERVATION_FIELD ? <ProductSectionCard title={t("历史农业问题", "Recorded agronomic questions")}><p>{t("当前站点观察场景未绑定独立农业问题读取授权。","Independent crop-review read authorization is not bound in this station observation profile.")}</p></ProductSectionCard> : <ManagerRecordedReviews fieldRef={selected.field_id} transport={transport} />}
       <ManagedFieldRecordedContextPanelV1 fieldRef={selected.field_id} transport={transport} />
@@ -434,4 +437,17 @@ function ClientWorkspace(): React.ReactElement {
       </div>
     </ProductPageShell>
   );
+}
+
+// Optional privileged read is explicit, never a prerequisite to station history.
+function CookNativeTwinReadV1({transport}:{transport:ManagerObserveTransport}){
+ const {text:t}=useLocale(),[result,setResult]=React.useState<CustomerNativeTwin|null>(null),[status,setStatus]=React.useState<'idle'|'loading'|'unavailable'>('idle');
+ const load=async()=>{setResult(null);setStatus('loading');try{
+  const response=await transport('/api/v1/manager/fields/'+COOK_OBSERVATION_FIELD+'/customer-native-twin',{method:'GET',cache:'no-store',redirect:'error',credentials:'same-origin',headers:{accept:'application/json'}});
+  if(!response.ok)throw Error('TWIN_UNAVAILABLE');
+  const x=await response.json() as CustomerNativeTwin,n=x.native,scope=n.request_scope as Record<string,unknown>|undefined;
+  if(x.ok!==true||x.action_authority!==false||n.schema_version!=='mcft_customer_native_runtime_read_v1'||n.test_only!==true||n.formal_eligible!==false||n.production_eligible!==false||scope?.field_id!==COOK_OBSERVATION_FIELD||n.runtime_chain_id!=='test:cook-r1-native-gfs-v1'||!n.state_record?.object_ref||!n.forecast_record?.object_ref||!Array.isArray(n.forecast?.points)||n.forecast.points.length!==72||n.forecast.points.some((p,i)=>p.horizon_hour!==i+1||p.mass_balance_error_mm!=='0.000000'))throw Error('TWIN_CONTRACT');
+  setResult(x);setStatus('idle');
+ }catch{setStatus('unavailable');}};
+ return <ProductSectionCard title={t('Cook 原生数字孪生（TEST_ONLY）','Cook native digital twin (TEST_ONLY)')}><p>{t('模式传播至预测基准整点，不代表当前根区实测。仅在独立显示授权及原生事实配对可用时读取。','Model-projected reference hour, not measured current root-zone conditions. Read only with an independent display grant and a native persisted pair.')}</p><button type="button" disabled={status==='loading'} onClick={()=>void load()}>{t('读取数字孪生状态与72小时预测','Read twin state and 72-hour forecast')}</button>{status==='unavailable'&&<p>{t('原生预测或独立显示授权暂不可用。','Native forecast or independent display authorization unavailable.')}</p>}{result&&<CustomerNativeTwinPanelV1 language={t('zh','en')==='zh'?'zh':'en'} result={result} projectedReference />}</ProductSectionCard>;
 }
