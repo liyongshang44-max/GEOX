@@ -84,36 +84,85 @@ const py=String.raw`import json,sys,math
 from datetime import datetime
 from types import SimpleNamespace
 from importlib.metadata import version
-assert version("refet")=="0.4.2" and version("numpy")=="1.26.4" and version("eccodes")=="2.47.0", "PINNED_NATIVE_PYTHON_DEPENDENCIES_REQUIRED"
-sys.path.insert(0,sys.argv[1])
-from mcft_cap09_gfs_scientific_core_v1 import compute_asce_short_hourly_et0_v1
-a=SimpleNamespace(station_elevation_m=786.384,station_latitude=46.78373,station_longitude=-117.08008)
-out=[]
-for h in json.load(sys.stdin):
- c=h["channels"]
- t=c["TAVG"]["value"]; rh=c["RHUM"]["value"]
- ea=(rh/100.0)*0.6108*math.exp(17.27*t/(t+237.3))
- out.append(compute_asce_short_hourly_et0_v1(air_temperature_c=t,actual_vapor_pressure_kpa=ea,solar_radiation_mj_m2_h=c["SRADV"]["value"]*0.0036,wind_speed_2m=c["WSPDV"]["value"],interval_end=datetime.fromisoformat(h["end"].replace("Z","+00:00")),authority=a))
-print(json.dumps(out,allow_nan=False))
+try:
+ versions={k:version(k) for k in ("refet","numpy","eccodes")}
+ if versions!={"refet":"0.4.2","numpy":"1.26.4","eccodes":"2.47.0"}:
+  print(json.dumps({"status":"DEPENDENCY_VERSION_MISMATCH","versions":versions}))
+  sys.exit(2)
+ sys.path.insert(0,sys.argv[1])
+ from mcft_cap09_gfs_scientific_core_v1 import compute_asce_short_hourly_et0_v1
+except Exception as e:
+ print(json.dumps({"status":"DEPENDENCY_OR_IMPORT_FAILED","error_type":type(e).__name__,"error":str(e)[:500]}))
+ sys.exit(2)
+try:
+ a=SimpleNamespace(station_elevation_m=786.384,station_latitude=46.78373,station_longitude=-117.08008)
+ out=[]
+ for h in json.load(sys.stdin):
+  c=h["channels"]
+  t=c["TAVG"]["value"]; rh=c["RHUM"]["value"]
+  ea=(rh/100.0)*0.6108*math.exp(17.27*t/(t+237.3))
+  out.append(compute_asce_short_hourly_et0_v1(air_temperature_c=t,actual_vapor_pressure_kpa=ea,solar_radiation_mj_m2_h=c["SRADV"]["value"]*0.0036,wind_speed_2m=c["WSPDV"]["value"],interval_end=datetime.fromisoformat(h["end"].replace("Z","+00:00")),authority=a))
+ print(json.dumps({"status":"PASS","values":out,"versions":versions},allow_nan=False))
+except Exception as e:
+ print(json.dumps({"status":"NATIVE_CALCULATION_FAILED","interval_end":h["end"] if "h" in locals() else None,"error_type":type(e).__name__,"error":str(e)[:500]}))
+ sys.exit(3)
 `;
+
 function run(exe,args,input,timeout=30000,extra={}){
  return spawnSync(exe,args,{cwd:work,env:{...safeEnv,...extra},encoding:'utf8',input,windowsHide:true,timeout,maxBuffer:8*1024*1024});
 }
-function et0FromNative(hours){
+function discoverNativePython(parent){
+ const historic=['0a48f858d90e58da','eab73223be9338f1','ef1315711e57370d'].map(n=>path.join(parent,'venvs',n,'Scripts','python.exe'));
+ historic.push(path.join(parent,'capture-venvs','3d9184e2e5e33cb1','Scripts','python.exe'));
+ const found=[],roots=[];
+ for(const family of ['venvs','capture-venvs']){
+  const root=path.join(parent,family);
+  if(!fs.existsSync(root)){roots.push({root,status:'MISSING'});continue;}
+  try{
+   const dirs=fs.readdirSync(root,{withFileTypes:true}).filter(d=>d.isDirectory()&&/^[a-f0-9]{16}$/i.test(d.name));
+   roots.push({root,status:'READ',directories:dirs.length});
+   for(const d of dirs){
+    const dir=path.join(root,d.name),exe=path.join(dir,'Scripts','python.exe');
+    if(!fs.existsSync(exe)||!fs.existsSync(path.join(dir,'pyvenv.cfg')))continue;
+    const lib=path.join(dir,'Lib','site-packages');
+    const pinned=['refet-0.4.2.dist-info','numpy-1.26.4.dist-info','eccodes-2.47.0.dist-info'].every(x=>fs.existsSync(path.join(lib,x)));
+    found.push({exe,pinned,mtime:fs.statSync(dir).mtimeMs});
+   }
+  }catch(e){roots.push({root,status:'READ_FAILED',code:e?.code??'UNKNOWN'});}
+ }
+ found.sort((a,b)=>Number(b.pinned)-Number(a.pinned)||b.mtime-a.mtime||a.exe.localeCompare(b.exe));
+ const candidates=[...new Set([...historic.filter(x=>fs.existsSync(x)),...found.map(x=>x.exe)])];
+ return {roots,historic_missing:historic.filter(x=>!fs.existsSync(x)),candidates:candidates.slice(0,24),candidate_count:candidates.length,search_limit:24};
+}
+function et0FromNative(hours,report){
  const parent=path.join(home,'.geox','qualification');
- const venvs=['0a48f858d90e58da','eab73223be9338f1','ef1315711e57370d'].map(n=>path.join(parent,'venvs',n,'Scripts','python.exe'));
- venvs.push(path.join(parent,'capture-venvs','3d9184e2e5e33cb1','Scripts','python.exe'));
+ const inventory=discoverNativePython(parent);
+ report.asce_python={...inventory,attempts:[]};
  const nativeDir=path.join(work,'apps/server/src/external_evidence/provider/python');
  const core=path.join(nativeDir,'mcft_cap09_gfs_scientific_core_v1.py');
- for(const exe of venvs){
-  if(!fs.existsSync(exe))continue;
-  const result=run(exe,['-B','-c',py,nativeDir],JSON.stringify(hours),90000);
-  if(!result.error&&result.status===0){
-   let values;try{values=JSON.parse(result.stdout)}catch{continue}
-   if(Array.isArray(values)&&values.length===hours.length&&values.every(Number.isFinite))return {values,python:exe,core_sha256:sha(fs.readFileSync(core)),versions:{refet:'0.4.2',numpy:'1.26.4',eccodes:'2.47.0'}};
+ need(fs.existsSync(core),'COOK_NATIVE_ASCE_CORE_MISSING');
+ console.log('ASCE_EXISTING_PYTHON_CANDIDATES='+inventory.candidate_count);
+ if(!inventory.candidates.length)throw Error('COOK_NATIVE_ASCE_PYTHON_NOT_FOUND');
+ for(const exe of inventory.candidates){
+  const result=run(exe,['-B','-c',py,nativeDir],JSON.stringify(hours),30000,{PYTHONNOUSERSITE:'1',PYTHONUTF8:'1'});
+  let reply=null;
+  try{reply=JSON.parse(result.stdout.trim().split(/\r?\n/).at(-1))}catch{}
+  const attempt={python:exe,exit_code:result.status,signal:result.signal,spawn_error:result.error?.code??null,status:reply?.status??'PYTHON_PROCESS_OR_OUTPUT_FAILED'};
+  if(reply?.versions)attempt.versions=reply.versions;
+  if(reply?.error_type)attempt.error_type=reply.error_type;
+  if(reply?.error)attempt.error=String(reply.error).slice(0,500);
+  if(reply?.interval_end)attempt.interval_end=reply.interval_end;
+  if(result.stderr)attempt.stderr_tail=result.stderr.trim().slice(-800);
+  report.asce_python.attempts.push(attempt);
+  if(!result.error&&result.status===0&&reply?.status==='PASS'&&Array.isArray(reply.values)&&reply.values.length===hours.length&&reply.values.every(Number.isFinite)){
+   console.log('ASCE_EXISTING_PYTHON_REUSED=PASS');
+   return {values:reply.values,python:exe,core_sha256:sha(fs.readFileSync(core)),versions:reply.versions};
   }
+  console.log('ASCE_ATTEMPT='+JSON.stringify({python:exe,status:attempt.status,exit_code:attempt.exit_code,spawn_error:attempt.spawn_error,error_type:attempt.error_type,error:attempt.error,versions:attempt.versions}));
+  if(reply?.status==='NATIVE_CALCULATION_FAILED')throw Error('COOK_NATIVE_ASCE_CALCULATION_FAILED');
+  if(reply?.status==='PASS')throw Error('COOK_NATIVE_ASCE_RESULT_INVALID');
  }
- throw Error('COOK_NATIVE_ASCE_EXISTING_PYTHON_OR_CALCULATION_UNAVAILABLE');
+ throw Error('COOK_NATIVE_ASCE_EXISTING_DEPENDENCIES_UNAVAILABLE');
 }
 async function selftest(){
  const m=await nativeModules(),end=Date.parse('2026-12-04T08:00:00.000Z');
@@ -157,7 +206,7 @@ async function localRun(){
   need(soil.length===5&&soil.every(x=>m.isCookAwdbTestObservationV1(x.p)),'COOK_NATIVE_FIVE_DEPTH_FACTS_REQUIRED');
   report.inputs={database:identity,read_at:new Date().toISOString(),station:weather.station,weather_observation_count:weather.observations.length,latest_reported_at:weather.latest_observed_at,selected_hours:hours.length,first_interval_start:hours[0].start,last_interval_end:hours.at(-1).end,source_hashes:[...new Set(points.map(p=>p.source_sha256))],soil_context:soil.map(x=>({fact_id:x.fact_id,record_hash:m.hash(x.p),observed_at:x.p.role_time.observed_at,depth_mm:x.p.canonical_payload.measurement_depth_mm,value_fraction:x.p.canonical_payload.value,quality:x.p.quality,available_at:x.p.available_to_runtime_at??null,disposition:'CONTEXT_ONLY_NOT_ASSIMILATED'}))};
   await client.query('COMMIT');client.release();client=null;await pool.end();pool=null;
-  const et=et0FromNative(hours),result=replay(m,hours,et.values);
+  const et=et0FromNative(hours,report),result=replay(m,hours,et.values);
   const statePath=path.join(reportRoot,'NATIVE-STATE-REPLAY.json');
   fs.writeFileSync(statePath,JSON.stringify({test_only:true,production_eligible:false,operational_prediction_authorized:false,retrospective_not_live:true,source_subject:base,inputs:report.inputs,et0_engine:{python:et.python,core_sha256:et.core_sha256,versions:et.versions},result,limitations:['REPORTED_SSURGO_PRIOR_NOT_RAW_SURVEY_RECEIPT_VERIFIED','SENSITIVITY_ASSUMPTIONS_NOT_CURRENT_CROP_OR_FIELD_CALIBRATION','STATION_HOURLY_END_LABEL_RADIATION_MEAN_AND_2M_EQUIVALENT_WIND_ASSUMED','NEGATIVE_ASCE_ET0_FLOORED_ONLY_FOR_EVAPORATIVE_LOSS','NO_IRRIGATION_SCENARIO_NOT_EXECUTED_IRRIGATION_EVIDENCE','RETROSPECTIVE_CURRENTLY_AVAILABLE_INPUT_NOT_HISTORICAL_AS_OF','NO_POINT_TO_ROOT_ZONE_MAPPING','NO_ACTION_AUTHORITY']},null,2)+'\n',{flag:'wx'});
   report.state={status:'NATIVE_CAP02_RETROSPECTIVE_TEST_ONLY',logical_time:result.final_state.logical_time,state_ref:result.final_state.state_ref,initial_storage_mm:result.initial_storage_mm,storage_mm:result.final_state.published_state.root_zone_storage_mm.mean,depletion_mm:result.final_state.published_state.depletion_from_field_capacity_mm,available_water_fraction:result.final_state.published_state.available_water_fraction,zero_mass_balance_error:result.traces.every(t=>t.state.mass_balance_trace.mass_balance_error_mm==='0.000000'),hours:result.hours,negative_et0_loss_floor_count:et.values.filter(x=>x<0).length,artifact:statePath,sha256:sha(fs.readFileSync(statePath))};
