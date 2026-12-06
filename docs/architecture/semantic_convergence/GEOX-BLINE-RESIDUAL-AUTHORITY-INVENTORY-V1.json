@@ -8083,37 +8083,6 @@
       "writer_scope": "isolated Phase5 qualification database only; QUALIFICATION_REHEARSAL; no production/Formal store",
       "capability_disposition": "ADJUDICATED_EXACT_PATH_AND_FAMILY",
       "audit_note": "Introduced solely to let R00-R23 exercise real-clock scheduler/runtime failure paths without requiring perfect live provider availability. Records are explicitly marked QUALIFICATION_REHEARSAL_ONLY and are forbidden as Formal/Stage-1B evidence."
-    },
-    {
-      "surface_id": "RES-308",
-      "source_path": "apps/server/src/services/awdb_station_observation_store_v1.ts",
-      "entrypoint": "appendAwdbStationWeatherTestV1 via scripts/product/e2e01/awdb-observe-local.mjs",
-      "activation_mode": "ISOLATED_TEST_ONLY_EXTERNAL_OBSERVATION_INGRESS",
-      "writes": [
-        "delegated appendRawSampleV1: raw_samples and raw_sample_v1 facts; native runtime availability marker; no direct ledger INSERT"
-      ],
-      "reads": [
-        "exact USDA NRCS AWDB SCAN 2198 hourly retained response and digest",
-        "existing raw sample/fact and original retention proof for duplicate detection",
-        "isolated test database and login identity"
-      ],
-      "semantic_family": [
-        "evidence.raw_observation"
-      ],
-      "authority_class": "TEST_ONLY_EXTERNAL_RAW_OBSERVATION_AUTHORITY_CALLSITE",
-      "authority_owner": "APPLE_I_RAW_SAMPLE_INGRESS",
-      "direct_ledger_writer": false,
-      "runtime_reachable": "EXPLICIT_LOCAL_TEST_ONLY_COLLECTOR; NOT PRODUCTION_REGISTERED",
-      "feature_flag": "GEOX_COOK_TEST_ONLY=YES (collector entry); exact geox_cook_product_test database and geox_cook_test_writer session/current role checked in service",
-      "downstream_consumers": [
-        "native Apple I append-only raw evidence",
-        "existing manager weather-context read projection"
-      ],
-      "removal_target": "KEEP SOURCE ADAPTER ONLY; replace station-specific test binding with governed source configuration before production activation",
-      "b02_registered": false,
-      "capability_disposition": "ADJUDICATED_EXACT_PATH_AND_FAMILY",
-      "production_activation": "NOT_AUTHORIZED",
-      "audit_note": "R1 #3843 real two-cycle TEST_ONLY acceptance 47495140852: 1387 weather/soil-temperature samples persisted and repeated without duplicate facts. Native appendRawSampleV1 owns persistence. Exact scope, station/channel/unit, raw digest/retention proof and nonprivileged writer identity validated. Imported evidence has unknown QC and formal_eligible=false; no scientific qualification, forecast, decision or execution authority. The same file's weather read projection is read-only. No scan exemptions or writer-count adjustments."
     }
   ],
   "cross_branch_surfaces": [

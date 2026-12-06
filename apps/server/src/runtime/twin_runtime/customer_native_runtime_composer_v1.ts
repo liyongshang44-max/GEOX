@@ -184,7 +184,11 @@ export async function executeCustomerNativeRuntimeTestTickV1(input:TickConfigV1 
 }
 function transientPv03V1(e:unknown){
   const code=(e as {code?:unknown})?.code;
-  return typeof code==="string"&&["ECONNREFUSED","ECONNRESET","ETIMEDOUT","EPIPE","57P01","57P02","57P03","08001","08006"].includes(code);
+  // node-postgres may surface a severed pooled socket without a SQLSTATE/code.
+  // Only this exact driver message is treated as transient; other unclassified
+  // database errors remain fatal and cannot advance the logical cursor.
+  return (typeof code==="string"&&["ECONNREFUSED","ECONNRESET","ETIMEDOUT","EPIPE","57P01","57P02","57P03","08001","08006"].includes(code))||
+    (e instanceof Error&&e.message==="Connection terminated unexpectedly");
 }
 // Shared bounded polling only; caller owns database, due-time, and authority.
 export async function runCustomerNativeBoundedPollV1<T>(input:{

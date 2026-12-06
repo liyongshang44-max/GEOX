@@ -35,7 +35,7 @@ const binding={stationTriplet:'2198:WA:SCAN',offsetHours:-8,latitude:46.78373,lo
 const transport=createAwdbHourlyTransportV1(),decoder=new AwdbHourlySoilDecoderV1(binding);
 const now=()=>new Date().toISOString();
 const stop=new AbortController();process.once('SIGINT',()=>stop.abort());process.once('SIGTERM',()=>stop.abort());
-let cycles=0,firstCount=0;
+let cycles=0,firstCount=0,transientTransportRetriesThisCycle=0;
 const counts=async()=>Number((await pool.query("SELECT count(*) AS n FROM public.facts WHERE record_json#>>'{payload,dataset_id}'=$1",[dataset])).rows[0].n);
 try{
  const identity=(await pool.query('SELECT current_database() AS db,current_user AS role')).rows[0];assert.equal(identity.db,db);assert.equal(identity.role,role);
@@ -71,14 +71,15 @@ try{
       const weatherReceipt=await appendAwdbStationWeatherTestV1(pool,raw,retention);
       console.log('AWDB_NATIVE_WEATHER_FACTS_PASS',JSON.stringify({cycle:cycles+1,...weatherReceipt}));
       await onCycle?.({cycle:cycles+1,soil_count:total,weather:weatherReceipt,records:records.map(x=>x.record)});
+      transientTransportRetriesThisCycle=0;
       cycles++;
       return {attempt_contract_id:MCFT_CAP09_EVIDENCE_RUNTIME_HOST_ATTEMPT_CONTRACT_ID_V1,attempt_id,attempt_kind,status:'COMPLETED',lease_claim:claim,canonical_record_count:records.length,visible_ingress_count:records.length,evidence_supply_cursor_advance_count:advanced,twin_state_mutation:false,runtime_tick_cursor_mutation:false};
     }};
   }},
-  wait:{async waitAfterAttempt({reason,signal}){if(watch){const waitSignal=AbortSignal.any([signal,stop.signal]);if(!waitSignal.aborted)await delay(reason==='SUCCESS_CADENCE'?3600000:60000,undefined,{signal:waitSignal}).catch(e=>{if(e.name!=='AbortError')throw e;});}},async waitForLeaseRenewal({lease_duration_seconds,signal}){try{await delay(lease_duration_seconds*1000/3,undefined,{signal});return 'DUE';}catch(e){if(e.name==='AbortError')return 'CANCELLED';throw e;}}},
+  wait:{async waitAfterAttempt({reason,signal}){if(watch){const waitSignal=AbortSignal.any([signal,stop.signal]);if(!waitSignal.aborted)await delay(reason==='SUCCESS_CADENCE'?3600000:60000,undefined,{signal:waitSignal}).catch(e=>{if(e.name!=='AbortError')throw e;});}else if(reason==='RETRY_BACKOFF'){await delay(1000,undefined,{signal}).catch(e=>{if(e.name!=='AbortError')throw e;});}},async waitForLeaseRenewal({lease_duration_seconds,signal}){try{await delay(lease_duration_seconds*1000/3,undefined,{signal});return 'DUE';}catch(e){if(e.name==='AbortError')return 'CANCELLED';throw e;}}},
   health:{async recordHealth(event){console.log('AWDB_HOST_HEALTH',event.status,event.detail);}},
   stop:{stopRequested:()=>stop.signal.aborted},
-  failure_classifier:{classify(e){return watch&&/AWDB_HTTP_STATUS|fetch failed|ETIMEDOUT|timeout/i.test(String(e))?'RETRYABLE':'PROCESS_FATAL';}}
+  failure_classifier:{classify(e){const message=String(e),transient=/fetch failed|ETIMEDOUT|timeout/i.test(message)||/AWDB_HTTP_STATUS:(408|425|429|500|502|503|504)\\b/.test(message);if(!transient)return 'PROCESS_FATAL';if(watch)return 'RETRYABLE';if(transientTransportRetriesThisCycle<1){transientTransportRetriesThisCycle++;console.log('AWDB_TEST_ONLY_BOUNDED_RETRY',JSON.stringify({cycle:cycles+1,retry_ordinal:transientTransportRetriesThisCycle,max_retries_per_cycle:1}));return 'RETRYABLE';}return 'PROCESS_FATAL';}}
  });
  const receipt=await host.run({scope,lease_owner:'cook-test-'+randomUUID(),lease_duration_seconds:300});
  if(!watch){assert.equal(receipt.successful_cycle_count,2);console.log('PASS_COOK_NATIVE_TWO_POLL_CYCLES_TEST_ONLY');}
