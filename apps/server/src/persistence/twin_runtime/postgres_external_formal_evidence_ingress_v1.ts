@@ -172,6 +172,15 @@ function prepareBoundExternalEvidenceIngressV1(result: CanonicalizedExternalEvid
 
   const sourcePayload = objectRecordV1(record.source_payload, "EA5C1_SOURCE_PAYLOAD_REQUIRED");
   const raw = objectRecordV1(sourcePayload.raw_provenance, "EA5C1_RAW_PROVENANCE_REQUIRED");
+  if(cookTest && String(raw.final_locator).startsWith("urn:geox:local-awdb-archive:")) {
+    if(raw.final_locator!=="urn:geox:local-awdb-archive:"+raw.raw_sha256
+      ||result.raw_provenance.source_locator!==raw.final_locator||result.raw_provenance.final_locator!==raw.final_locator
+      ||record.quality.archive_acquisition!=="OWNER_LOCAL_FILE"||record.quality.original_http_receipt!=="NOT_ESTABLISHED"
+      ||record.quality.local_archive_read_at!==raw.retrieved_at
+      ||!record.limitations.includes("OWNER_LOCAL_ARCHIVE_HTTP_RECEIPT_NOT_ESTABLISHED")
+      ||!record.limitations.includes("HISTORICAL_AVAILABILITY_NOT_ESTABLISHED"))
+      throw Error("COOK_ARCHIVE_PROVENANCE_REQUIRED");
+  }
   const rawSha256 = requiredTextV1(raw.raw_sha256, "EA5C1_RAW_SHA256_REQUIRED");
   if (!/^sha256:[0-9a-f]{64}$/.test(rawSha256)) throw new Error("EA5C1_RAW_SHA256_INVALID");
   const rawBytes = raw.raw_bytes;

@@ -1,6 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {directory,field,scope,issuer,tenant,membership,managerRoute,createBodyAllowed,fieldActions} from './contract.mjs';
+
+test('AWDB transport retry is bounded per TEST_ONLY cycle and excludes permanent or identity failures',()=>{
+ const timeout=new DOMException('The operation was aborted due to timeout','TimeoutError');
+ assert.deepEqual(classifyAwdbTransportFailureV1(timeout,{watch:false,retry_count:0}),{classification:'RETRYABLE',retry_count:1});
+ assert.deepEqual(classifyAwdbTransportFailureV1(timeout,{watch:false,retry_count:1}),{classification:'PROCESS_FATAL',retry_count:1});
+ assert.deepEqual(classifyAwdbTransportFailureV1(new Error('AWDB_HTTP_STATUS:503'),{watch:false,retry_count:0}),{classification:'RETRYABLE',retry_count:1});
+ assert.deepEqual(classifyAwdbTransportFailureV1(new Error('AWDB_HTTP_STATUS:404'),{watch:false,retry_count:0}),{classification:'PROCESS_FATAL',retry_count:0});
+ assert.deepEqual(classifyAwdbTransportFailureV1(new Error('SCOPE_MISMATCH'),{watch:false,retry_count:0}),{classification:'PROCESS_FATAL',retry_count:0});
+ assert.deepEqual(classifyAwdbTransportFailureV1(new Error('fetch failed'),{watch:true,retry_count:0}),{classification:'RETRYABLE',retry_count:0});
+});
+
+import {classifyAwdbTransportFailureV1} from './awdb-retry-policy.mjs';
 const subject='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', a={issuer,subject,principal_kind:'HUMAN',membership_status:'ACTIVE',mapping_version:'fdw-local-mapping-v1',canonical_tenant_ref:tenant,membership_ref:membership};
 const p={schema:'geox.local-owner-land-grants.e2e01.v1',decision:'AUTHORIZE_BOUNDED_MANAGER_INTEGRATION',subject,revision:1,phase:'PREWRITE',create_status:'REVOKED',field_grants:[]};
 test('exact path and method; no action or scope escape',()=>{
@@ -122,4 +134,25 @@ test('bounded research response cap only for the admitted exact GET',()=>{
  const allowed=(method,path,result)=>permitted(managerRoute(method,path),method,{url:path},field,result,Buffer,()=>false,null);
  const data='x'.repeat(3581358);assert(allowed('GET',p,data));assert(!allowed('GET',p,'x'.repeat(4000001)));assert(!allowed('GET',p,'中'.repeat(1400000)));assert(allowed('GET',p,'x'.repeat(4000000)));
  for(const [m,x] of [['GET',p+'?x=1'],['GET',p.replace(field,'foreign')],['POST',p],['GET',p.replace('/research-scenarios','/geometry')],['GET','/api/bootstrap']]){assert(!allowed(m,x,data));assert(allowed(m,x,'x'.repeat(1000000)));}
+});
+
+import {cookObserveDirectory,cookScope,cookField,validateCookObservePolicy} from './contract.mjs';
+test('Cook station directory requires real assertion plus independent exact Owner land and source grants',async()=>{
+ const now=Date.parse('2026-12-05T08:00:00Z'),expires_at='2026-12-06T00:00:00Z';
+ let policy={schema:'geox.local-owner-cook-observe.v1',decision:'AUTHORIZE_COOK_STATION_OBSERVE_TEST_ONLY',subject,revision:1,scope:{...cookScope},land:{status:'ACTIVE',action:'READ_FIELD_GEOMETRY',approval_ref:'owner-land-test',expires_at},observation_display:{status:'REVOKED',dataset_id:'usda_awdb_scan_2198_hourly_v1',source_use_policy_ref:'USDA_AWDB_PUBLIC_STATION_TEST_USE_V1',permission:'CANONICAL_OBSERVATION_DISPLAY',approval_ref:'owner-source-test',expires_at}};
+ let exists=true;const d=cookObserveDirectory(()=>policy,subject,async()=>exists,()=>now);
+ const get=(assertion=a,field_id=cookField,action='READ_FIELD_GEOMETRY')=>d.resolveLandGrant({assertion,field_id,action});
+ const asAuthority=g=>({...g,grant_source_ref:g.source_ref,valid_until_ms:Date.parse(g.valid_until)});
+ const g=await get();assert.equal(g.field_id,cookField);assert.equal(g.tenant_id,cookScope.tenant_id);assert.equal((await d.resolveLandInventory({assertion:a})).grants.length,1);
+ assert.deepEqual(await d.resolveDisplayGrants(asAuthority(g)),[]);
+ for(const action of ['CREATE_FIELD','UPDATE_FIELD','READ_SOIL_DOCUMENT','REQUEST_CROP_REVIEW','READ_CROP_REVIEW'])assert.equal(await get(a,cookField,action),null);
+ assert.equal(await get(a,field),null);assert.equal(await get({...a,subject:'other'}),null);assert.equal(await get({...a,membership_status:'REVOKED'}),null);assert.equal(await get({...a,canonical_tenant_ref:{...tenant,id:'other'}}),null);
+ policy={...policy,revision:2,observation_display:{...policy.observation_display,status:'ACTIVE'}};
+ assert.deepEqual(await d.resolveDisplayGrants(asAuthority(g)),[]);
+ const fresh=asAuthority(await get());const display=await d.resolveDisplayGrants(fresh);assert.equal(display.length,1);assert.equal(display[0].approval_ref,'owner-source-test');assert.equal(display[0].field_id,cookField);
+ assert.deepEqual(await d.resolveDisplayGrants({...fresh,tenant_id:'other'}),[]);assert.deepEqual(await d.resolveDisplayGrants({...fresh,valid_until_ms:now}),[]);
+ policy={...policy,revision:3,land:{...policy.land,status:'REVOKED'}};assert.equal(await get(),null);assert.deepEqual(await d.resolveDisplayGrants(fresh),[]);
+ policy={...policy,revision:4,land:{...policy.land,status:'ACTIVE',expires_at:'2026-12-05T07:00:00Z'}};assert.equal(await get(),null);
+ assert.throws(()=>validateCookObservePolicy({...policy,scope:{...cookScope,field_id:field}},subject),/COOK_OWNER_POLICY_INVALID/);
+ policy={...policy,revision:5,land:{...policy.land,expires_at}};exists=false;assert.equal(await get(),null);
 });

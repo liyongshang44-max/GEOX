@@ -20,14 +20,15 @@ once("const result=await upstream.text();if(result.length>1_000_000)return abort
 // R1 uses the original OIDC gateway but not its mixed business proxy.
 export function isManagerObserveRead(method,raw){
  if(method!=='GET'||typeof raw!=='string'||raw.length>8192||/[\x00-\x20#\\]/.test(raw))return false;
- if(raw==='/api/v1/manager/fields')return true;
+ if(raw==='/api/v1/manager/fields'||raw==='/api/v1/manager/fields/field_test_cook_station_context/customer-native-twin')return true;
  if(/^\/api\/v1\/manager\/fields\/[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\/(?:geometry|weather-context|current-condition|recorded-context)$/.test(raw)||/^\/api\/v1\/fields\/[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\/soil-documents$/.test(raw))return true;
  if(/^\/api\/v1\/manager\/fields\/[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\/(?:historical-forecast|crop-reviews(?:\/[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\/(?:scientific-result|knowledge-evidence))?)$/.test(raw))return true;
  const [path,query,...extra]=raw.split('?');
  if(extra.length||!/^\/api\/v1\/manager\/fields\/[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\/observations$/.test(path))return false;
  if(query===undefined)return true;
  const q=new URLSearchParams(query);
- if([...q.keys()].some(k=>k!=='limit'&&k!=='cursor')||q.getAll('limit').length>1||q.getAll('cursor').length>1)return false;
+ if([...q.keys()].some(k=>!['limit','cursor','view'].includes(k))||q.getAll('limit').length>1||q.getAll('cursor').length>1||q.getAll('view').length>1)return false;
+ if(q.has('view')&&(path!=='/api/v1/manager/fields/field_test_cook_station_context/observations'||!['latest','recent'].includes(q.get('view'))||q.get('view')==='latest'&&q.has('cursor')))return false;
  if(q.has('limit')&&q.get('limit')!=='50')return false;
  const cursor=q.get('cursor');
  return cursor===null||cursor.length>0&&cursor.length<=4096;
