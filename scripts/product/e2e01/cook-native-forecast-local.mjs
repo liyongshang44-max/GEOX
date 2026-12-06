@@ -226,5 +226,34 @@ if(process.argv[2]==='--selftest'){
  const u=new URL(gridUrl('https://nomads.ncep.noaa.gov/cgi-bin/filter_gfs_0p25.pl?file=f&leftlon=274.74&rightlon=274.76&toplat=42.51&bottomlat=42.49'));
  assert.equal(u.searchParams.get('leftlon'),'282.99');assert.equal(u.searchParams.get('file'),'f');
  assert.throws(()=>gridUrl('https://example.org/cgi-bin/filter_gfs_0p25.pl'));
+ const m=await modules();
+ const {composeCookNativeContinuationTestOnlyV1:continueCook}=await load('persistence/twin_runtime/postgres_customer_native_runtime_repository_v1.ts');
+ const p=(value)=>({value,source_ref:'test:fixture',definition:'fixture only'});
+ const start='2026-12-05T13:00:00.000Z',end=iso(Date.parse(start)+H);
+ const config={schema_version:'mcft_customer_scalar_runtime_config_v1',test_only:true,scope:m.scope,effective_from:start,effective_until:iso(Date.parse(end)+72*H),
+  crop_stage_code:'TEST',crop_context_ref:'test:fixture',kc_decimal:'0.400000',support:{kind:'SINGLE_EFFECTIVE_ROOT_ZONE',soil_type:'fixture',support_ref:'test:fixture'},
+  hydraulic:{root_depth_mm:p('600.000000'),field_capacity_fraction:p('0.273000'),wilting_point_fraction:p('0.118000'),saturation_fraction:p('0.450000')},
+  dynamics:{runoff_fraction:'0.100000',drainage_coefficient_per_hour:'0.050000',rainfall_relative_stddev:'0.200000',crop_et_relative_stddev:'0.200000',executed_irrigation_relative_stddev:'0.200000',structural_process_stddev_mm_per_hour:'0.500000'},
+  dynamics_source_ref:'test:fixture',parameter_uncertainty:'UNKNOWN_NOT_PROPAGATED'};
+ const checked=m.validate(config);
+ const state=m.balance({customer_config:config,previous:{config_hash:checked.config_hash,logical_time:start,state_ref:'test:fixture',storage_mm:'121.000000',storage_variance_mm2:'10.000000000000'},
+  interval_start_exclusive:start,interval_end_inclusive:end,gross_rainfall_mm_decimal:'0.000000',historical_et0_mm_decimal:'0.100000',
+  crop_stage_code:config.crop_stage_code,kc_decimal:config.kc_decimal,rainfall_source_ref:'test:fixture-rain',et0_source_ref:'test:fixture-et0',irrigation_zero_source_ref:'test:fixture-zero'});
+ const oldForcing=Array.from({length:72},(_,i)=>({horizon_hour:i+1,interval_start:iso(Date.parse(end)+i*H),interval_end:iso(Date.parse(end)+(i+1)*H),target_time:iso(Date.parse(end)+(i+1)*H),
+  precipitation_assumption_mm:'0.000000',et0_assumption_mm:'0.100000',crop_stage_code:config.crop_stage_code,kc:config.kc_decimal,weather_source_ref:'test:fixture-rain',et0_source_ref:'test:fixture-et0',issued_at:start,available_at:start}));
+ const previous_forecast=m.forecast({customer_config:config,source:state,forcing:oldForcing});
+ const target=iso(Date.parse(end)+2*H),source={cycle:end,available_at:iso(Date.parse(target)-1000),manifest_sha256:'sha256:'+'a'.repeat(64),series_sha256:'sha256:'+'b'.repeat(64)};
+ const rows=Array.from({length:72},(_,i)=>({end:iso(Date.parse(target)+(i+1)*H),precip_mm:0,et0_signed_mm:0.1,temperature_c:10,rh_pct:50,wind_2m_m_s:1,solar_mj_m2:0}));
+ const input={previous_config:config,previous_state:state,previous_forecast,logical_time:target,source,rows};
+ const next=continueCook(input),prior=m.readState(state,checked.config_hash);
+ assert.equal(next.carry.storage_mm,prior.storage_mm);assert.equal(next.carry.storage_variance_mm2,prior.storage_variance_mm2);
+ assert.equal(next.bridge.length,2);assert.equal(next.state.logical_time,target);assert.equal(next.forecast.points.length,72);
+ assert.equal(next.bridge[0].forcing.available_at,start);assert.equal(next.state_semantics,'MODEL_PROPAGATED_FROM_PREVIOUS_ISSUED_FORECAST_NOT_OBSERVED');
+ assert.equal(next.assimilation,'NOT_APPLIED_POINT_SUPPORT_NOT_ROOT_ZONE');assert.equal(next.forecast.forcing[0].available_at,source.available_at);
+ assert.deepEqual(continueCook(input),next);
+ assert.throws(()=>continueCook({...input,rows:rows.slice(0,71)}),/FUTURE_INCOMPLETE/);
+ assert.throws(()=>continueCook({...input,source:{...source,available_at:iso(Date.parse(target)+H)}}),/SOURCE_OR_SCOPE/);
+ assert.throws(()=>continueCook({...input,previous_forecast:{...previous_forecast,forecast_hash:'bad'}}),/PREDECESSOR_FORECAST/);
+ console.log('PASS_COOK_NATIVE_CONTINUATION_MODEL_ONLY_FIXTURE');
  console.log('PASS_COOK_FORECAST_CAPTURE_BOUNDARY_FIXTURE_ONLY');
 }else await main();
