@@ -27,9 +27,25 @@ export default function ManagedFieldObserveContextPanelV1({fieldRef,transport}:{
    if(!response.ok)throw Error('READ_UNAVAILABLE');const v=await response.json();
    if(v?.ok!==true||v.field_id!==fieldRef||v.action_authority!==false||!['AVAILABLE','UNAVAILABLE'].includes(v.status))throw Error('RESPONSE_MISMATCH');return v;
   };
-  void read('weather-context').then(v=>{if(!active)return;if(v.status==='UNAVAILABLE'){setWeather({status:'unavailable',reason:String(v.reason_code)});return;}if(!weatherValid(v.weather)&&!dailyValid(v.weather)&&!hourlyWeatherValid(v.weather)&&!stationWeatherValid(v.weather))throw Error('WEATHER_INVALID');setWeather({status:'ready',data:v.weather});}).catch(()=>{if(active)setWeather({status:'unavailable',reason:'WEATHER_READ_UNAVAILABLE'});});
+  let forecastRetry:ReturnType<typeof window.setTimeout>|undefined;
+  const loadWeather=async()=>{
+   const v=await read('weather-context');
+   if(!active)return v;
+   if(v.status==='UNAVAILABLE'){setWeather({status:'unavailable',reason:String(v.reason_code)});return v;}
+   if(!weatherValid(v.weather)&&!dailyValid(v.weather)&&!hourlyWeatherValid(v.weather)&&!stationWeatherValid(v.weather))throw Error('WEATHER_INVALID');
+   setWeather({status:'ready',data:v.weather});
+   return v;
+  };
+  void loadWeather().then(v=>{
+   // The Cook NOAA reader deliberately starts one bounded background fetch and
+   // returns immediately. Re-read once after its 15s provider deadline so a
+   // successful cache fill can reach the already-open customer panel.
+   if(active&&v?.status==='AVAILABLE'&&v.weather?.source==='USDA_AWDB_STATION_HOURLY'&&v.weather.forecast?.status==='UNAVAILABLE'){
+    forecastRetry=window.setTimeout(()=>{void loadWeather().catch(()=>{if(active)setWeather({status:'unavailable',reason:'WEATHER_READ_UNAVAILABLE'});});},16000);
+   }
+  }).catch(()=>{if(active)setWeather({status:'unavailable',reason:'WEATHER_READ_UNAVAILABLE'});});
   void read('current-condition').then(v=>{if(!active)return;if(v.status==='UNAVAILABLE'){setState({status:'unavailable',reason:String(v.reason_code)});return;}if(!conditionValid(v))throw Error('STATE_INVALID');setState({status:'ready',data:v});}).catch(()=>{if(active)setState({status:'unavailable',reason:'MCFT_READ_UNAVAILABLE'});});
-  return()=>{active=false;};
+  return()=>{active=false;if(forecastRetry!==undefined)window.clearTimeout(forecastRetry);};
  },[fieldRef,transport,rev]);
  React.useEffect(()=>{if(state.status!=='ready')return;const timer=window.setTimeout(()=>setState({status:'unavailable',reason:'MCFT_CURRENT_DISPLAY_EXPIRED'}),Math.max(0,Date.parse(state.data.source.valid_until)-Date.now()));return()=>window.clearTimeout(timer);},[state]);
  const refresh=()=>{setWeather({status:'loading'});setState({status:'loading'});setRev(v=>v+1);};
