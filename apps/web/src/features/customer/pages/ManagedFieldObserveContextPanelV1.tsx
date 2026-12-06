@@ -27,7 +27,7 @@ export default function ManagedFieldObserveContextPanelV1({fieldRef,transport}:{
    if(!response.ok)throw Error('READ_UNAVAILABLE');const v=await response.json();
    if(v?.ok!==true||v.field_id!==fieldRef||v.action_authority!==false||!['AVAILABLE','UNAVAILABLE'].includes(v.status))throw Error('RESPONSE_MISMATCH');return v;
   };
-  let forecastRetry:ReturnType<typeof window.setTimeout>|undefined;
+  let forecastRetry:number|undefined;
   const loadWeather=async()=>{
    const v=await read('weather-context');
    if(!active)return v;
