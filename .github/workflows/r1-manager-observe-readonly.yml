@@ -1,0 +1,149 @@
+name: r1-manager-observe-readonly
+on:
+  pull_request:
+    paths:
+      - 'apps/server/src/modules/product/manager_observe_readonly_app_v1*'
+      - 'apps/server/src/external_evidence/provider/usda_awdb_hourly_provider_v1*'
+      - 'scripts/product/e2e01/awdb-native-source-probe.mjs'
+      - 'scripts/product/e2e01/awdb-native-persistence-test.mjs'
+      - 'apps/server/src/persistence/twin_runtime/postgres_external_formal_evidence_ingress_v1.ts'
+      - 'apps/server/src/domain/twin_runtime/cook_awdb_test_station_binding_v1.ts'
+      - 'apps/server/src/external_evidence/mcft_cap09_evidence_supply_cadence_profile_v1.ts'
+      - 'apps/server/src/product_projection/customer/field_observation_history_v1.ts'
+      - 'apps/web/src/features/customer/pages/CustomerObservationHistory.tsx'
+      - 'apps/server/src/routes/manager_observation_history_v1.ts'
+      - 'apps/server/src/routes/manager_field_observe_context_v1.ts'
+      - 'apps/server/src/services/knmi_historical_weather_display_v1*'
+      - 'apps/server/src/domain/agronomy/knmi_station_hourly_history_v1*'
+      - 'apps/web/src/features/customer/pages/ManagedFieldHourlyWeatherV1.tsx'
+      - 'apps/web/src/features/customer/pages/ManagedFieldObserveContextPanelV1.tsx'
+      - 'scripts/product/e2e01/knmi-historical-file-readback.mjs'
+      - 'scripts/product/e2e01/prepare-public-soil-reference.py'
+      - 'apps/server/src/routes/manager_crop_reviews_v1.ts'
+      - 'apps/server/src/routes/manager_recorded_field_context_v1.ts'
+      - 'apps/server/src/services/pdok_historical_crop_reference_v1.ts'
+      - 'apps/server/src/services/bro_public_soil_reference_v1.ts'
+      - 'apps/web/src/features/customer/pages/ManagedFieldRecordedContextPanelV1.tsx'
+      - 'apps/server/src/product_projection/customer/fop_execution_evidence_read_v1*'
+      - 'apps/server/src/product_projection/customer/manager_scientific_result_v1.ts'
+      - 'apps/web/src/features/manager/ScientificResultPanelV1.tsx'
+      - 'apps/web/src/features/customer/ManagerObserveGatewayEntry.tsx'
+      - 'apps/web/src/features/customer/pages/ManagedFieldBasemapV1*'
+      - 'apps/web/src/features/customer/pages/pdokBasemapContractV1.ts'
+      - 'apps/web/src/features/customer/pages/leafletRuntimeV1.ts'
+      - 'apps/web/src/vendor/leaflet-1.9.4/**'
+      - 'apps/web/src/features/customer/pages/ManagedFieldLandReadPanelV1.tsx'
+      - 'scripts/product/e2e01/manager-observe-basemap-browser.test.mjs'
+      - 'scripts/product/e2e01/gateway-derive.mjs'
+      - 'scripts/product/e2e01/build-web.mjs'
+      - 'scripts/product/e2e01/prepare-gateway.mjs'
+      - 'scripts/product/e2e01/manager-observe-local.mjs'
+      - 'scripts/product/e2e01/manager-observe-gateway.test.mjs'
+      - '.github/workflows/r1-manager-observe-readonly.yml'
+      - 'docs/product_projection/GEOX-R1-MANAGER-OBSERVE-READONLY-V1.md'
+permissions:
+  contents: read
+jobs:
+  manager-observe-readonly:
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: geox_cook_product_test
+        ports:
+          - 5432:5432
+        options: --health-cmd "pg_isready -U postgres -d geox_cook_product_test" --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @geox/server typecheck
+      - run: node --import tsx --test apps/server/src/modules/product/manager_observe_readonly_app_v1.test.ts apps/server/src/product_projection/customer/field_observation_history_v1.test.ts apps/server/test/manager_historical_forecast_v1.test.ts apps/server/src/services/knmi_historical_weather_display_v1.test.ts apps/server/src/domain/agronomy/knmi_station_hourly_history_v1.test.ts apps/server/src/product_projection/customer/fop_execution_evidence_read_v1.test.ts
+      - run: node --import tsx --test apps/server/src/external_evidence/provider/usda_awdb_hourly_provider_v1.test.ts
+      - name: Cook isolated native PostgreSQL and private raw storage
+        run: |
+          set -euo pipefail
+          export PGPASSWORD=postgres
+          psql -h 127.0.0.1 -U postgres -d geox_cook_product_test -v ON_ERROR_STOP=1 -f apps/server/db/migrations/2026_08_27_mcft_cap_09_phase3_evidence_runtime_persistence.sql
+          psql -h 127.0.0.1 -U postgres -d geox_cook_product_test -v ON_ERROR_STOP=1 <<'SQL'
+          CREATE TABLE public.facts(fact_id text PRIMARY KEY,occurred_at timestamptz NOT NULL,source text NOT NULL,record_json jsonb NOT NULL);
+          CREATE TABLE public.field_index_v1(tenant_id text NOT NULL,project_id text NOT NULL,group_id text NOT NULL,field_id text NOT NULL,PRIMARY KEY(tenant_id,field_id));
+          INSERT INTO public.field_index_v1 VALUES ('tenant_test_cook','project_test_cook','group_test_cook','field_test_cook_station_context');
+          CREATE ROLE geox_cook_test_writer LOGIN PASSWORD 'cook-test-local-only' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+          CREATE ROLE geox_cook_test_reader LOGIN PASSWORD 'cook-test-reader-local-only' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+          GRANT SELECT ON public.facts,public.field_index_v1 TO geox_cook_test_reader;
+          GRANT SELECT,INSERT ON public.facts TO geox_cook_test_writer;
+          GRANT SELECT ON public.field_index_v1 TO geox_cook_test_writer;
+          GRANT SELECT,INSERT,UPDATE ON public.external_evidence_producer_lease_v1,public.external_evidence_supply_event_v1,public.external_evidence_supply_cursor_v1 TO geox_cook_test_writer;
+          SQL
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.24.2'
+          cache: false
+      - name: Start private S3-compatible raw store
+        shell: bash
+        run: |
+          set -euo pipefail
+          bin="$RUNNER_TEMP/cook-minio-bin"
+          data="$RUNNER_TEMP/cook-minio-data"
+          mkdir -p "$bin" "$data"
+
+          GOBIN="$bin" go install github.com/minio/minio@RELEASE.2025-09-07T16-13-09Z
+          GOBIN="$bin" go install github.com/minio/mc@RELEASE.2025-08-13T08-35-41Z
+
+          MINIO_ROOT_USER=cook-test-local \
+          MINIO_ROOT_PASSWORD=cook-test-local-secret \
+            "$bin/minio" server --address 127.0.0.1:9000 --console-address 127.0.0.1:9001 "$data" >"$RUNNER_TEMP/cook-minio.log" 2>&1 &
+          echo "$!" > "$RUNNER_TEMP/cook-minio.pid"
+
+          for attempt in $(seq 1 90); do
+            if curl -fsS http://127.0.0.1:9000/minio/health/live >/dev/null; then break; fi
+            if [ "$attempt" = 90 ]; then
+              cat "$RUNNER_TEMP/cook-minio.log"
+              exit 1
+            fi
+            sleep 1
+          done
+
+          "$bin/mc" alias set local http://127.0.0.1:9000 cook-test-local cook-test-local-secret
+          "$bin/mc" mb --ignore-existing local/geox-cook-test-raw
+          "$bin/mc" anonymous set private local/geox-cook-test-raw
+          "$bin/mc" stat local/geox-cook-test-raw
+      - name: Actual AWDB native persistence, incremental poll, customer projection (TEST_ONLY)
+        env:
+          GEOX_COOK_TEST_ONLY: 'YES'
+          GEOX_COOK_TEST_DATABASE_URL: postgres://geox_cook_test_writer:cook-test-local-only@127.0.0.1:5432/geox_cook_product_test
+          GEOX_COOK_TEST_READ_DATABASE_URL: postgres://geox_cook_test_reader:cook-test-reader-local-only@127.0.0.1:5432/geox_cook_product_test
+          GEOX_COOK_TEST_S3_ENDPOINT: http://127.0.0.1:9000
+          GEOX_COOK_TEST_S3_ACCESS_KEY: cook-test-local
+          GEOX_COOK_TEST_S3_SECRET_KEY: cook-test-local-secret
+        run: node --import tsx scripts/product/e2e01/awdb-native-persistence-test.mjs
+      - run: pnpm --filter @geox/web typecheck
+      - run: node --test scripts/product/e2e01/contract.test.mjs scripts/product/e2e01/manager-observe-gateway.test.mjs
+      - run: node --check scripts/product/e2e01/manager-observe-local.mjs
+      - run: node scripts/product/e2e01/build-web.mjs --r1-observe
+      - id: browser_install
+        run: pnpm exec playwright install --with-deps chromium
+      - run: node --import tsx scripts/product/e2e01/manager-observe-basemap-browser.test.mjs
+      - name: PDOK live public-reference capability and tile probe (external availability)
+        if: ${{ !cancelled() && steps.browser_install.outcome == 'success' }}
+        continue-on-error: true
+        run: node --import tsx scripts/product/e2e01/manager-observe-basemap-browser.test.mjs --live-pdok
+      - name: Verify Cook raw bucket stays private and stop local store
+        if: always()
+        shell: bash
+        run: |
+          if [ -f "$RUNNER_TEMP/cook-minio.pid" ]; then
+            status="$(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:9000/geox-cook-test-raw/ || true)"
+            kill "$(cat "$RUNNER_TEMP/cook-minio.pid")" || true
+            test "$status" = 403
+          fi
