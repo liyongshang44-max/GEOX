@@ -169,9 +169,10 @@ export function composeCookNativeContinuationTestOnlyV1(input:CookNativeContinua
 export async function persistCookCustomerNativeContinuationTestOnlyV1(input:CookNativeContinuationForcingV1&{
   pool:Pool;previous_pair:CustomerNativeExactPairV1;
   parameter_sources:CustomerNativeParameterSourceResolutionV1;
+  prepared_artifact_sha256:string;expected_state_ref:string;expected_forecast_hash:string;
 }):Promise<CookNativePersistResultV1>{
   if(process.env.GEOX_COOK_TEST_ONLY!=="YES"||process.env.MCFT_I1_TEST_ONLY!=="1"||
-    Date.parse(input.logical_time)>Date.now())fail("COOK_NATIVE_CONTINUATION_TEST_ONLY_OR_NOT_DUE");
+    Date.parse(input.logical_time)>Date.now()||!/^sha256:[a-f0-9]{64}$/.test(input.prepared_artifact_sha256))fail("COOK_NATIVE_CONTINUATION_TEST_ONLY_OR_NOT_DUE");
   const old=await new PostgresFieldTwinSnapshotRepositoryV1(input.pool).withReadOnlyRequestSnapshot(COOK_AWDB_TEST_SCOPE_V1,async context=>{
     const identity=(await context.client.query("SELECT current_database() db,session_user::text login,current_user::text role")).rows[0];
     if(identity?.db!==COOK_AWDB_TEST_DB_V1||identity.login!==COOK_AWDB_TEST_ROLE_V1||identity.role!==identity.login)
@@ -181,7 +182,9 @@ export async function persistCookCustomerNativeContinuationTestOnlyV1(input:Cook
   if(!old.scenario_config)fail("COOK_NATIVE_CONTINUATION_PREDECESSOR_CONFIG_REQUIRED");
   const run=composeCookNativeContinuationTestOnlyV1({...input,previous_config:old.scenario_config,
     previous_state:old.state as unknown as CustomerScalarStateV1,previous_forecast:old.forecast as unknown as Forecast});
+  if(run.state.state_ref!==input.expected_state_ref||run.forecast.forecast_hash!==input.expected_forecast_hash)fail("COOK_NATIVE_CONTINUATION_PREPARED_RESULT_MISMATCH");
   const parameter_sources={...input.parameter_sources,cook_test_continuation_lineage:{
+    prepared_artifact_sha256:input.prepared_artifact_sha256,
     previous_pair:structuredClone(input.previous_pair),previous_state_ref:old.state.state_ref,previous_forecast_hash:old.forecast.forecast_hash,
     source:run.source,carry:run.carry,bridge:run.bridge,state_semantics:run.state_semantics,assimilation:run.assimilation,
     source_verification:"CALLER_RETAINED_GFS_DECODE_IDENTITY_NOT_INDEPENDENT_RAW_QUALIFICATION"

@@ -186,6 +186,20 @@ function transientPv03V1(e:unknown){
   const code=(e as {code?:unknown})?.code;
   return typeof code==="string"&&["ECONNREFUSED","ECONNRESET","ETIMEDOUT","EPIPE","57P01","57P02","57P03","08001","08006"].includes(code);
 }
+// Shared bounded polling only; caller owns database, due-time, and authority.
+export async function runCustomerNativeBoundedPollV1<T>(input:{
+  max_polls:number;cadence_ms:number;step:()=>Promise<T|undefined>;
+}):Promise<T|undefined>{
+  if(!Number.isInteger(input.max_polls)||input.max_polls<1||input.max_polls>100000||
+     !Number.isInteger(input.cadence_ms)||input.cadence_ms<50||input.cadence_ms>3600000)
+    throw Error("PV03_BOUNDED_LOOP_REQUIRED");
+  for(let poll=0;poll<input.max_polls;poll++){
+    const result=await input.step();
+    if(result!==undefined)return result;
+    if(poll+1<input.max_polls)await waitPv03V1(input.cadence_ms);
+  }
+  return undefined;
+}
 export async function runCustomerNativeRuntimeTestLoopV1(input:TickConfigV1 & {
   logical_until:string;cadence_ms:number;max_polls:number;clock_mode:"ACCELERATED_TEST"|"WALL_CLOCK_TEST";
   provider:(logicalTime:string)=>Promise<TickForcingV1|null>;
@@ -198,7 +212,7 @@ export async function runCustomerNativeRuntimeTestLoopV1(input:TickConfigV1 & {
   const ticks:Awaited<ReturnType<typeof executeCustomerNativeRuntimeTestTickV1>>[]=[];
   const holds:{reason:string;logical_time:string|null;observed_at:string}[]=[];
   const started_at=new Date().toISOString();
-  for(let poll=0;poll<input.max_polls;poll++){
+  const completed=await runCustomerNativeBoundedPollV1({max_polls:input.max_polls,cadence_ms:input.cadence_ms,step:async()=>{
     let logical:string|null=null;
     try{
       await requireIsolatedRuntimePv03V1(input);
@@ -220,8 +234,9 @@ export async function runCustomerNativeRuntimeTestLoopV1(input:TickConfigV1 & {
       if(!transientPv03V1(error))throw error;
       holds.push({reason:"TRANSIENT_DEPENDENCY_UNAVAILABLE_NO_ADVANCE",logical_time:logical,observed_at:new Date().toISOString()});
     }
-    if(poll+1<input.max_polls)await waitPv03V1(input.cadence_ms);
-  }
+    return undefined;
+  }});
+  if(completed!==undefined)return completed;
   return {status:"HOLD_POLL_BUDGET_EXHAUSTED" as const,started_at,finished_at:new Date().toISOString(),
     clock_mode:input.clock_mode,ticks,holds,test_only:true as const,production_eligible:false as const};
 }

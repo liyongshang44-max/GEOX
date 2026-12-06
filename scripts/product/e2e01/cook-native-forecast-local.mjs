@@ -1,4 +1,4 @@
-// Cook TEST_ONLY forecast composition; no new scientific engine, no DB writes,
+// Cook TEST_ONLY forecast composition; explicit bounded continuation append only,
 // no manager privilege or production promotion. Reuses a verified local CAP02
 // result and the original GFS byte provider, GRIB decoder, ASCE and CAP04.
 import fs from 'node:fs';
@@ -163,20 +163,21 @@ async function capture(root,old,pointCount,report,minimumCycle=null){
  write(path.join(root,'SOURCE-MANIFEST.json'),manifest);return manifest;
 }
 
-async function readExistingPersistenceBoundary(operation=null){
+async function readExistingPersistenceBoundary(operation=null,role='reader'){
+ need(role==='reader'||(role==='writer'&&operation&&process.env.GEOX_COOK_TEST_ONLY==='YES'&&process.env.MCFT_I1_TEST_ONLY==='1'),'COOK_CONTINUATION_ROLE_DENIED');
  const local=path.join(home,'GEOX-E2E01-LOCAL','cook-r1-local'),d=read(path.join(local,'deployment.json'));
  need(d.subject===base&&d.pg_id==='46af2e6fdd7be1a1b09ce641a7b311f99fb93c1b6ea201bd08edcc23d34d6179','COOK_FORECAST_EXISTING_DB_BINDING');
  const port=spawnSync('docker',['port',d.pg_id,'5432/tcp'],{encoding:'utf8',windowsHide:true,timeout:15000});
  need(port.status===0&&port.stdout.trim()==='127.0.0.1:15435','COOK_FORECAST_DB_PORT');
  const sec=spawnSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',"$ErrorActionPreference='Stop';$s=(Get-Content -Raw -LiteralPath $env:COOK_LOCAL_DPAPI).Trim()|ConvertTo-SecureString;$c=New-Object System.Management.Automation.PSCredential('local',$s);[Console]::Write($c.GetNetworkCredential().Password)"],{encoding:'utf8',windowsHide:true,timeout:30000,env:{...process.env,COOK_LOCAL_DPAPI:path.join(local,'credentials.dpapi')}});
  need(sec.status===0,'COOK_FORECAST_EXISTING_DPAPI');
- const password=JSON.parse(sec.stdout).reader;
+ const password=JSON.parse(sec.stdout)[role];
  need(/^[a-f0-9]{64}$/.test(password),'COOK_FORECAST_READER_FORMAT');
  const require=createRequire(path.join(work,'scripts/product/e2e01/manager-observe-local.mjs')),{Pool}=require('pg');
- const pool=new Pool({host:'127.0.0.1',port:15435,database:'geox_cook_product_test',user:'geox_cook_test_reader',password,max:1,connectionTimeoutMillis:5000,options:'-c default_transaction_read_only=on -c statement_timeout=15000'});
+ const pool=new Pool({host:'127.0.0.1',port:15435,database:'geox_cook_product_test',user:'geox_cook_test_'+role,password,max:1,connectionTimeoutMillis:5000,options:'-c default_transaction_read_only='+(role==='reader'?'on':'off')+' -c statement_timeout=15000'});
  try{
   const id=(await pool.query("SELECT current_database() db,session_user::text login,current_user::text role,current_setting('transaction_read_only') ro")).rows[0];
-  need(id.db==='geox_cook_product_test'&&id.login==='geox_cook_test_reader'&&id.role===id.login&&id.ro==='on','COOK_FORECAST_EXISTING_READER_REQUIRED');
+  need(id.db==='geox_cook_product_test'&&id.login==='geox_cook_test_'+role&&id.role===id.login&&id.ro===(role==='reader'?'on':'off'),'COOK_FORECAST_EXISTING_READER_REQUIRED');
   if(operation)return await operation(pool);
   const tables=(await pool.query("SELECT to_regclass('public.twin_fact_visibility_epoch_v1')::text epoch,to_regclass('public.twin_fact_visibility_index_v1')::text visibility_index,to_regclass('public.geox_schema_migration_ledger_v1')::text ledger,to_regprocedure('public.digest(bytea,text)')::text digest")).rows[0];
   const roles=(await pool.query("SELECT rolname,rolcanlogin,rolsuper,rolinherit FROM pg_roles WHERE rolname IN ('geox_mcft_migration_owner_v1','geox_mcft_migrator_v1','geox_runtime_v1','geox_cook_test_writer','geox_cook_test_reader') ORDER BY rolname")).rows;
@@ -225,12 +226,52 @@ async function main(){
 }
 // Explicit read-only preparation: latest CAP07 pair, existing public GFS
 // capture and native decoder. No automatic write or process activation.
-async function prepareContinuation(){
- need(process.platform==='win32'&&process.argv.length===4&&process.env.GEOX_COOK_TEST_ONLY==='YES','COOK_CONTINUATION_EXPLICIT_LOCAL_TEST_ONLY');
- const subject=process.argv[3];
+// Use the existing PostgreSQL advisory-lock mechanism on a separate reader
+// session for the bounded local runner. It is not an AWDB lease or a new
+// canonical scheduler. The writer's existing transactional CAS remains final.
+async function withCookContinuationRunLock(operation){
+ return readExistingPersistenceBoundary(async pool=>{
+  const client=await pool.connect(),key='cook-native-test-only-runner|test:cook-r1-native-gfs-v1';
+  let lost=false,locked=false;
+  const onError=()=>{lost=true;};
+  client.on('error',onError);
+  try{
+   const row=(await client.query('SELECT pg_try_advisory_lock(pg_catalog.hashtextextended($1,0)) AS locked',[key])).rows[0];
+   need(row?.locked===true,'COOK_CONTINUATION_RUNNER_ALREADY_ACTIVE');
+   locked=true;
+   const check=async()=>{
+    need(!lost,'COOK_CONTINUATION_RUNNER_SESSION_LOST');
+    await client.query('SELECT 1');
+    need(!lost,'COOK_CONTINUATION_RUNNER_SESSION_LOST');
+   };
+   return await operation(check);
+  }finally{
+   if(locked&&!lost)await client.query('SELECT pg_advisory_unlock(pg_catalog.hashtextextended($1,0))',[key]).catch(()=>{lost=true;});
+   client.removeListener('error',onError);client.release(lost);
+  }
+ });
+}
+function checkUnresolvedPredecessor(pair){
+ const parent=path.resolve('D:\\gptdown');
+ for(const dir of fs.readdirSync(parent,{withFileTypes:true})){
+  if(!dir.isDirectory()||!dir.name.startsWith('GEOX-Cook-Continuation-'))continue;
+  const root=path.join(parent,dir.name);
+  for(const entry of fs.readdirSync(root,{withFileTypes:true})){
+   if(!entry.isFile()||!/^WRITE-INTENT-[a-f0-9]{8}\.json$/.test(entry.name))continue;
+   const intent=read(path.join(root,entry.name));
+   if(intent.previous_pair?.state_record_ref===pair.state_record_ref&&intent.previous_pair?.state_record_hash===pair.state_record_hash)
+    throw Error('COOK_CONTINUATION_UNRESOLVED_PRIOR_WRITE_INTENT:'+path.join(root,entry.name));
+  }
+ }
+}
+function assertContinuationSubject(subject){
+ need(process.platform==='win32'&&process.env.GEOX_COOK_TEST_ONLY==='YES','COOK_CONTINUATION_EXPLICIT_LOCAL_TEST_ONLY');
  need(/^[a-f0-9]{40}$/.test(subject),'COOK_CONTINUATION_EXACT_SUBJECT_REQUIRED');
  const git=(...args)=>{const x=spawnSync('git',['-C',work,...args],{encoding:'utf8',windowsHide:true});need(x.status===0,'COOK_FORECAST_GIT');return x.stdout.trim()};
  need(git('rev-parse','HEAD')===subject&&!git('status','--porcelain','--untracked-files=no'),'COOK_CONTINUATION_CLEAN_EXACT_WORKTREE_REQUIRED');
+}
+async function prepareContinuation(subject){
+ assertContinuationSubject(subject);
  const root=path.join('D:\\gptdown','GEOX-Cook-Continuation-'+new Date().toISOString().replace(/[^0-9TZ]/g,'')+'-'+randomUUID().slice(0,8));
  fs.mkdirSync(root);
  const report={schema:'geox.cook-native-continuation-preparation.v1',test_only:true,production:'HOLD',subject,status:'HOLD',db_mutation:false,services_restarted:false};
@@ -253,6 +294,7 @@ async function prepareContinuation(){
    horizon(Date.parse(old.logical_time),Date.now());
    const previousForecast=m.forecast({customer_config:exact.scenario_config,source:exact.state,forcing:exact.forecast.forcing});
    need(m.hash(previousForecast)===m.hash(exact.forecast),'COOK_CONTINUATION_PREVIOUS_FORECAST_HASH');
+   checkUnresolvedPredecessor(pair);
    report.previous_pair=pair;report.previous_logical_time=old.logical_time;
    const previewTime=new Date().toISOString();
    const preview=await resolveCustomerNativeParameterSourcesV1({pool,scope:m.scope,logical_time:previewTime,bindings:[]});
@@ -283,6 +325,176 @@ async function prepareContinuation(){
   });
  }catch(e){report.error=String(e?.message??e).slice(0,500);process.exitCode=1}
  finally{write(path.join(root,'READBACK.json'),report);console.log(report.status);if(report.result)console.log(JSON.stringify(report.result));if(report.error)console.log(report.error);console.log('READBACK='+path.join(root,'READBACK.json'))}
+ return report.result??null;
+}
+// Validate local retained source bytes and original artifact identity before
+// requesting a write. This is a TEST_ONLY local evidence check, not formal
+// provider qualification or an independently signed acquisition receipt.
+function verifyPreparedEnvelope(subject,file,expectedSha){
+ need(/^sha256:[a-f0-9]{64}$/.test(expectedSha),'COOK_PREPARED_SHA_REQUIRED');
+ const root=path.dirname(path.resolve(file)),actualFile=path.join(root,'NATIVE-CONTINUATION-PREPARED.json');
+ need(path.resolve(file)===actualFile&&path.dirname(root).toLowerCase()===path.resolve('D:\\gptdown').toLowerCase()&&path.basename(root).startsWith('GEOX-Cook-Continuation-'),'COOK_PREPARED_DIRECTORY_REQUIRED');
+ const bytes=fs.readFileSync(actualFile);
+ need(sha(bytes)===expectedSha,'COOK_PREPARED_BYTES_MISMATCH');
+ const prepared=JSON.parse(bytes),receipt=read(path.join(root,'READBACK.json'));
+ need(prepared.schema==='geox.cook-native-continuation-prepared.v1'&&prepared.subject===subject&&prepared.test_only===true&&prepared.production_eligible===false&&prepared.formal_eligible===false&&prepared.db_mutation===false&&receipt.subject===subject&&receipt.status==='PASS_COOK_NATIVE_CONTINUATION_PREPARED_TEST_ONLY / WRITE_NOT_EXECUTED'&&receipt.result?.sha256===expectedSha,'COOK_PREPARED_RECEIPT_MISMATCH');
+ return {root,prepared,receipt};
+}
+function verifyRetainedManifest(root,prepared){
+ const source=prepared.input.source,manifestFile=path.join(root,'SOURCE-MANIFEST.json'),seriesFile=path.join(root,'NATIVE-GFS-FORCING.json');
+ const mb=fs.readFileSync(manifestFile),sb=fs.readFileSync(seriesFile);
+ need(sha(mb)===source.manifest_sha256&&sha(sb)===source.series_sha256,'COOK_PREPARED_SOURCE_DIGEST_MISMATCH');
+ const manifest=JSON.parse(mb),series=JSON.parse(sb);
+ need(manifest.schema==='geox.cook-gfs-source-capture.v1'&&manifest.provider==='NOAA_NCEP_GFS_NOMADS'&&manifest.test_only===true&&manifest.production_authority===false&&manifest.cycle===source.cycle&&manifest.saved_state_time===prepared.source_manifest_decode_window_start&&Object.keys(station).every(k=>manifest.station?.[k]===station[k]),'COOK_PREPARED_MANIFEST_SCOPE');
+ need(Number.isInteger(manifest.support_lead)&&manifest.support_lead>=0&&Number.isInteger(manifest.lead_end)&&manifest.lead_end<=120&&manifest.lead_end-manifest.support_lead===76&&Date.parse(manifest.saved_state_time)-Date.parse(manifest.cycle)===manifest.support_lead*H,'COOK_PREPARED_MANIFEST_WINDOW');
+ need(Array.isArray(series.rows)&&series.rows.length===76&&JSON.stringify(series.rows)===JSON.stringify(prepared.input.rows),'COOK_PREPARED_SERIES_MISMATCH');
+ let total=0;
+ const entries=Object.entries(manifest.members??{});
+ need(entries.length>=3*77+1&&entries.length<=3*77+20,'COOK_PREPARED_MEMBER_COUNT');
+ const receipts=fs.readFileSync(path.join(root,'CAPTURE-RECEIPTS.ndjson'),'utf8').trim().split(/\r?\n/).map(JSON.parse);
+ need(receipts.length===entries.length&&new Set(receipts.map(r=>r.name)).size===entries.length,'COOK_PREPARED_CAPTURE_RECEIPT_COUNT');
+ for(const [name,entry] of entries){
+  need(/^(directory-[0-9]+\.html|pgrb2-\d{3}\.grib2|sflux-\d{3}\.(idx|grib2))$/.test(name),'COOK_PREPARED_MEMBER_NAME');
+  const member=path.join(root,name),stat=fs.lstatSync(member);
+  need(stat.isFile()&&!stat.isSymbolicLink()&&stat.size===entry.bytes&&stat.size>0&&stat.size<=20000000,'COOK_PREPARED_MEMBER_SIZE');
+  const locator=new URL(entry.locator);
+  need(locator.protocol==='https:'&&locator.hostname==='nomads.ncep.noaa.gov'&&Number.isFinite(Date.parse(entry.retrieved_at))&&entry.retrieved_at<=source.available_at,'COOK_PREPARED_MEMBER_SOURCE_TIME');
+  const rec=receipts.find(r=>r.name===name);
+  need(rec&&Object.keys(entry).every(k=>rec[k]===entry[k])&&sha(fs.readFileSync(member))===entry.sha256,'COOK_PREPARED_MEMBER_DIGEST');
+  total+=stat.size;need(total<=1500000000,'COOK_PREPARED_BYTE_LIMIT');
+ }
+ need(total===manifest.raw_bytes&&Object.hasOwn(manifest.members,manifest.directory)&&Date.parse(manifest.capture_finished_at)<=Date.parse(source.available_at),'COOK_PREPARED_MANIFEST_TOTAL_TIME');
+ for(let lead=manifest.support_lead;lead<=manifest.lead_end;lead++){
+  const f=String(lead).padStart(3,'0');
+  for(const name of ['pgrb2-'+f+'.grib2','sflux-'+f+'.idx','sflux-'+f+'.grib2'])need(Object.hasOwn(manifest.members,name),'COOK_PREPARED_MEMBER_MISSING');
+ }
+ const python=path.join(home,'.geox','qualification','venvs','c001a5ce00000001','Scripts','python.exe'),nativeDir=path.join(work,'apps/server/src/external_evidence/provider/python');
+ const decoded=spawnSync(python,['-I','-B','-c',pythonCode,nativeDir,root],{encoding:'utf8',windowsHide:true,timeout:900000,maxBuffer:8*1024*1024});
+ need(decoded.status===0,'COOK_PREPARED_NATIVE_REDECODE_FAILED');
+ return {series,redecoded:JSON.parse(decoded.stdout)};
+}
+function exactPairRef(read){
+ return {state_record_ref:read.state_record.object_ref,state_record_hash:read.state_record.object_hash,forecast_record_ref:read.forecast_record.object_ref,forecast_record_hash:read.forecast_record.object_hash};
+}
+async function continuationRead(exactPair=null){
+ const m=await modules();
+ const {PostgresFieldTwinSnapshotRepositoryV1}=await load('repositories/field_twin_read_model/postgres_field_twin_snapshot_repository_v1.ts');
+ const {readCustomerNativeRuntimeSnapshotV1}=await load('repositories/field_twin_read_model/postgres_customer_native_runtime_read_repository_v1.ts');
+ const {COOK_NATIVE_RUNTIME_CHAIN_V1}=await load('persistence/twin_runtime/postgres_customer_native_runtime_repository_v1.ts');
+ return readExistingPersistenceBoundary(pool=>new PostgresFieldTwinSnapshotRepositoryV1(pool).withReadOnlyRequestSnapshot(m.scope,async context=>{
+  const latest=await readCustomerNativeRuntimeSnapshotV1(context,COOK_NATIVE_RUNTIME_CHAIN_V1);
+  const exact=await readCustomerNativeRuntimeSnapshotV1(context,COOK_NATIVE_RUNTIME_CHAIN_V1,exactPair??exactPairRef(latest));
+  const clock=(await context.client.query('SELECT clock_timestamp() AS now')).rows[0].now;
+  return {latest,exact,database_now:iso(Date.parse(clock))};
+ }));
+}
+function matchesCommittedPrepared(m,latest,prepared,digest){
+ const l=latest.parameter_source_resolution?.cook_test_continuation_lineage;
+ return latest.previous_state_record_ref===prepared.previous_pair.state_record_ref&&latest.state.state_ref===prepared.result.state.state_ref&&latest.forecast.forecast_hash===prepared.result.forecast.forecast_hash&&latest.state_record.logical_time===prepared.input.logical_time&&
+  l?.prepared_artifact_sha256===digest&&m.hash(l.previous_pair)===m.hash(prepared.previous_pair)&&m.hash(l.source)===m.hash(prepared.input.source);
+}
+async function commitContinuation(subject,file,digest,{verifyOnly=false,guard=null}={}){
+ assertContinuationSubject(subject);
+ const {root,prepared}=verifyPreparedEnvelope(subject,file,digest);
+ const reportPath=path.join(root,(verifyOnly?'VERIFY-':'COMMIT-')+new Date().toISOString().replace(/[^0-9TZ]/g,'')+'-'+randomUUID().slice(0,8)+'.json');
+ const report={schema:'geox.cook-native-continuation-commit-readback.v1',subject,test_only:true,production:'HOLD',prepared_sha256:digest,previous_pair:prepared.previous_pair,status:'HOLD',db_mutation:false,services_restarted:false,provider_requests:0};
+ let m;
+ try{
+  m=await modules();
+  const before=await continuationRead(prepared.previous_pair);
+  if(matchesCommittedPrepared(m,before.latest,prepared,digest)){
+   report.status='PASS_COOK_NATIVE_CONTINUATION_ALREADY_COMMITTED_READBACK_TEST_ONLY';
+   report.result={pair:exactPairRef(before.latest),logical_time:before.latest.state_record.logical_time,state_ref:before.latest.state.state_ref,forecast_hash:before.latest.forecast.forecast_hash,forecast_points:before.latest.forecast.points.length,new_facts:0};
+   return report;
+  }
+  need(!verifyOnly,'COOK_CONTINUATION_VERIFIED_COMMIT_NOT_FOUND');
+  need(typeof guard==='function','COOK_CONTINUATION_RUNNER_LOCK_REQUIRED');
+  need(m.hash(exactPairRef(before.latest))===m.hash(prepared.previous_pair),'COOK_CONTINUATION_PREDECESSOR_ADVANCED');
+  checkUnresolvedPredecessor(prepared.previous_pair);
+  const {series,redecoded}=verifyRetainedManifest(root,prepared);
+  need(m.hash(series)===m.hash(redecoded),'COOK_PREPARED_NATIVE_REDECODE_MISMATCH');
+  const {composeCookNativeContinuationTestOnlyV1,persistCookCustomerNativeContinuationTestOnlyV1}=await load('persistence/twin_runtime/postgres_customer_native_runtime_repository_v1.ts');
+  const {resolveCustomerNativeParameterSourcesV1}=await load('runtime/twin_runtime/customer_native_parameter_source_resolver_v1.ts');
+  const {runCustomerNativeBoundedPollV1}=await load('runtime/twin_runtime/customer_native_runtime_composer_v1.ts');
+  const recomputed=composeCookNativeContinuationTestOnlyV1({...prepared.input,previous_config:before.exact.scenario_config,previous_state:before.exact.state,previous_forecast:before.exact.forecast});
+  need(m.hash(recomputed)===m.hash(prepared.result),'COOK_CONTINUATION_PREPARED_RECOMPUTATION_MISMATCH');
+  const logical=Date.parse(prepared.input.logical_time);
+  const due=await runCustomerNativeBoundedPollV1({max_polls:62,cadence_ms:60000,step:async()=>{
+   const current=await continuationRead(prepared.previous_pair);
+   need(m.hash(exactPairRef(current.latest))===m.hash(prepared.previous_pair),'COOK_CONTINUATION_PREDECESSOR_ADVANCED_WHILE_WAITING');
+   const now=Date.parse(current.database_now);
+   if(now<logical){console.log('COOK_CONTINUATION_NOT_DUE='+prepared.input.logical_time);return undefined;}
+   need(now<logical+H&&Date.now()>=logical&&Date.now()<logical+H,'COOK_CONTINUATION_DUE_WINDOW_EXPIRED');
+   return current.database_now;
+  }});
+  need(due,'COOK_CONTINUATION_DUE_POLL_BUDGET');
+  const parameter_sources=await readExistingPersistenceBoundary(pool=>resolveCustomerNativeParameterSourcesV1({pool,scope:m.scope,logical_time:prepared.input.logical_time,bindings:[]}));
+  const resolution_at=new Date().toISOString();
+  need(Date.parse(resolution_at)>=logical&&Date.parse(resolution_at)<logical+H,'COOK_CONTINUATION_PARAMETER_RESOLUTION_LATE');
+  // Unknown installation/point mapping remains explicit; resolution is a
+  // present-time context read, not proof of historical source availability.
+  write(path.join(root,'PARAMETER-SOURCES-DUE-'+randomUUID().slice(0,8)+'.json'),{resolution_at,parameter_sources,time_semantics:'RESOLVED_AT_COMMIT_NOT_HISTORICAL_AVAILABILITY'});
+  need(process.env.MCFT_I1_TEST_ONLY==='1','COOK_CONTINUATION_WRITE_TEST_ONLY_ENV_REQUIRED');
+  await guard();
+  checkUnresolvedPredecessor(prepared.previous_pair);
+  write(path.join(root,'WRITE-INTENT-'+randomUUID().slice(0,8)+'.json'),{schema:'geox.cook-native-continuation-write-intent.v1',subject,prepared_sha256:digest,previous_pair:prepared.previous_pair,logical_time:prepared.input.logical_time,issued_at:new Date().toISOString(),test_only:true,write_outcome:'UNKNOWN_UNTIL_NATIVE_READBACK'});
+  report.db_mutation='UNKNOWN';
+  let persisted;
+  try{
+   persisted=await readExistingPersistenceBoundary(async pool=>{
+    const time=(await pool.query('SELECT clock_timestamp() AS now')).rows[0].now;
+    need(Date.parse(time)>=logical&&Date.parse(time)<logical+H,'COOK_CONTINUATION_DUE_WINDOW_EXPIRED');
+    await guard();
+    return persistCookCustomerNativeContinuationTestOnlyV1({...prepared.input,pool,previous_pair:prepared.previous_pair,
+     parameter_sources:{...parameter_sources,cook_parameter_resolution_at:resolution_at,cook_parameter_resolution_time_semantics:'RESOLVED_AT_COMMIT_NOT_HISTORICAL_AVAILABILITY'},
+     prepared_artifact_sha256:digest,expected_state_ref:prepared.result.state.state_ref,expected_forecast_hash:prepared.result.forecast.forecast_hash});
+   },'writer');
+  }catch(e){
+   report.write_error=String(e?.message??e).slice(0,500);
+   // Never retry a possibly committed transaction. Reconcile only by the
+   // independent reader and exact persisted prepared identity.
+   const recovered=await continuationRead(prepared.previous_pair);
+   need(matchesCommittedPrepared(m,recovered.latest,prepared,digest),'COOK_CONTINUATION_WRITE_OUTCOME_UNKNOWN_NO_RETRY');
+   report.db_mutation=true;report.status='PASS_COOK_NATIVE_CONTINUATION_RECOVERED_READBACK_TEST_ONLY';
+   report.result={pair:exactPairRef(recovered.latest),logical_time:recovered.latest.state_record.logical_time,state_ref:recovered.latest.state.state_ref,forecast_hash:recovered.latest.forecast.forecast_hash,forecast_points:72,new_facts:'UNKNOWN_RECOVERED_COMMITTED_PAIR'};
+   return report;
+  }
+  report.db_mutation=persisted.status==='INSERTED';
+  const pair=exactPairRef(persisted),after=await continuationRead(pair);
+  need(matchesCommittedPrepared(m,after.latest,prepared,digest)&&m.hash(exactPairRef(after.exact))===m.hash(pair),'COOK_CONTINUATION_POSTWRITE_READBACK_MISMATCH');
+  report.status='PASS_COOK_NATIVE_CONTINUATION_AND_READBACK_TEST_ONLY';
+  report.result={pair,logical_time:after.latest.state_record.logical_time,state_ref:after.latest.state.state_ref,forecast_hash:after.latest.forecast.forecast_hash,forecast_points:72,new_facts:persisted.status==='INSERTED'?2:0,writer_status:persisted.status,visibility_metadata:persisted.visibility_metadata,writer_authority:persisted.writer_authority};
+  return report;
+ }catch(e){report.error=String(e?.message??e).slice(0,500);process.exitCode=1;return report}
+ finally{write(reportPath,report);console.log(report.status);if(report.result)console.log(JSON.stringify(report.result));if(report.error)console.log(report.error);console.log('COMMIT_READBACK='+reportPath)}
+}
+async function runContinuation(subject,count,guard){
+ assertContinuationSubject(subject);
+ need(Number.isInteger(count)&&count>=1&&count<=2,'COOK_CONTINUATION_BOUNDED_PAIR_COUNT');
+ const {runCustomerNativeBoundedPollV1}=await load('runtime/twin_runtime/customer_native_runtime_composer_v1.ts');
+ // One or two sequential foreground pairs, independent of Manager/HTTP.
+ // A stopped process is resumed by explicit prepared artifact or fresh latest
+ // read, not by resetting state. No Collector/service activation.
+ let committed=0,nextAt=0;
+ const result=await runCustomerNativeBoundedPollV1({max_polls:422,cadence_ms:60000,step:async()=>{
+  if(Date.now()<nextAt)return undefined;
+  await guard();
+  const p=await prepareContinuation(subject);
+  if(!p)return 'HOLD_PREPARE_NO_ADVANCE';
+  const done=await commitContinuation(subject,p.artifact,p.sha256,{guard});
+  if(!done.status.startsWith('PASS_'))return 'HOLD_COMMIT_READBACK_REQUIRED';
+  committed++;
+  if(committed===count){
+   // A fresh read-only path proves the retained artifact can be reconciled
+   // without another provider request or another append.
+   const check=await commitContinuation(subject,p.artifact,p.sha256,{verifyOnly:true});
+   return check.status==='PASS_COOK_NATIVE_CONTINUATION_ALREADY_COMMITTED_READBACK_TEST_ONLY'?'PASS_COOK_NATIVE_BOUNDED_RUNTIME_TEST_ONLY':'HOLD_FINAL_READBACK';
+  }
+  nextAt=Date.parse(done.result.logical_time)+6*H;
+  return undefined;
+ }});
+ console.log((result??'HOLD_POLL_BUDGET_EXHAUSTED')+' committed_pairs='+committed);
+ if(result!=='PASS_COOK_NATIVE_BOUNDED_RUNTIME_TEST_ONLY')process.exitCode=1;
 }
 if(process.argv[2]==='--selftest'){
  assert.equal(horizon(Date.parse('2026-12-05T08:00:00Z'),Date.parse('2026-12-05T13:10:00Z')),82);
@@ -317,7 +529,24 @@ if(process.argv[2]==='--selftest'){
  assert.throws(()=>continueCook({...input,rows:rows.slice(0,71)}),/FUTURE_INCOMPLETE/);
  assert.throws(()=>continueCook({...input,source:{...source,available_at:iso(Date.parse(target)+H)}}),/SOURCE_OR_SCOPE/);
  assert.throws(()=>continueCook({...input,previous_forecast:{...previous_forecast,forecast_hash:'bad'}}),/PREDECESSOR_FORECAST/);
+ const {runCustomerNativeBoundedPollV1}=await load('runtime/twin_runtime/customer_native_runtime_composer_v1.ts');
+ let polls=0;
+ assert.equal(await runCustomerNativeBoundedPollV1({max_polls:3,cadence_ms:50,step:async()=>++polls===2?'DONE':undefined}),'DONE');
+ assert.equal(polls,2);
+ await assert.rejects(()=>runCustomerNativeBoundedPollV1({max_polls:0,cadence_ms:50,step:async()=>undefined}),/BOUNDED_LOOP_REQUIRED/);
+ const preparedFixture={previous_pair:{state_record_ref:'old',state_record_hash:'hash',forecast_record_ref:'old-f',forecast_record_hash:'hash-f'},input:{logical_time:target,source},result:next};
+ const digest='sha256:'+'c'.repeat(64);
+ const latestFixture={previous_state_record_ref:'old',state:next.state,forecast:next.forecast,state_record:{logical_time:target},parameter_source_resolution:{cook_test_continuation_lineage:{prepared_artifact_sha256:digest,previous_pair:preparedFixture.previous_pair,source}}};
+ assert.equal(matchesCommittedPrepared(m,latestFixture,preparedFixture,digest),true);
+ assert.equal(matchesCommittedPrepared(m,{...latestFixture,previous_state_record_ref:'wrong'},preparedFixture,digest),false);
+ assert.equal(matchesCommittedPrepared(m,latestFixture,preparedFixture,'sha256:'+'d'.repeat(64)),false);
+ console.log('PASS_COOK_NATIVE_BOUNDED_RUNTIME_AND_RECOVERY_IDENTITY_FIXTURE');
  console.log('PASS_COOK_NATIVE_CONTINUATION_MODEL_ONLY_FIXTURE');
  console.log('PASS_COOK_FORECAST_CAPTURE_BOUNDARY_FIXTURE_ONLY');
-}else if(process.argv[2]==='--prepare-continuation')await prepareContinuation();
+}else if(process.argv[2]==='--prepare-continuation'&&process.argv.length===4)await prepareContinuation(process.argv[3]);
+else if(process.argv[2]==='--run-continuation'&&process.argv.length===5)await withCookContinuationRunLock(guard=>runContinuation(process.argv[3],Number(process.argv[4]),guard));
+else if(process.argv[2]==='--commit-continuation'&&process.argv.length===6)
+ await withCookContinuationRunLock(guard=>commitContinuation(process.argv[3],process.argv[4],process.argv[5],{guard}));
+else if(process.argv[2]==='--verify-continuation'&&process.argv.length===6)
+ await commitContinuation(process.argv[3],process.argv[4],process.argv[5],{verifyOnly:true});
 else await main();
