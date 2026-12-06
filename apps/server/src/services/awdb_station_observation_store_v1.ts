@@ -72,6 +72,37 @@ export async function readNoaaStationHourlyWeatherV1():Promise<StationWeatherCon
  check(periods.every((q:any,i:number)=>i===0||q.start_utc===periods[i-1].end_utc),'NOAA_HOURLY_SEQUENCE');
  return {status:'AVAILABLE',source:'NOAA_NWS_HOURLY',generated_at:new Date(f.generatedAt).toISOString(),retrieved_at:new Date().toISOString(),periods};
 }
+// Only the optional public Cook forecast uses this in-process display cache.
+// Authorized reads trigger at most one refresh; no scheduler, DB writes or
+// scientific promotion. A slow/failed provider never delays stored observations.
+export function createNoaaStationHourlyDisplayReaderV1(
+ load:()=>Promise<StationWeatherContextV1['forecast']>=readNoaaStationHourlyWeatherV1,
+ clock:()=>number=Date.now,
+):()=>Promise<StationWeatherContextV1['forecast']>{
+ type Available=Extract<StationWeatherContextV1['forecast'],{status:'AVAILABLE'}>;
+ let cached:Available|null=null,pending=false,nextAttemptAt=0;
+ const usable=(value:Available,now:number):Available|null=>{
+  const retrieved=Date.parse(value.retrieved_at),generated=Date.parse(value.generated_at);
+  if(value.source!=='NOAA_NWS_HOURLY'||!Number.isFinite(retrieved)||!Number.isFinite(generated)||generated>retrieved||retrieved>now||now-retrieved>300000)return null;
+  const periods=value.periods.filter(p=>Date.parse(p.end_utc)>now);
+  return periods.length?{...value,periods}:null;
+ };
+ return async()=>{
+  const now=clock(),current=cached?usable(cached,now):null;
+  if(current)return current;
+  cached=null;
+  if(!pending&&now>=nextAttemptAt){
+   pending=true;
+   void Promise.resolve().then(load).then(value=>{
+    if(value.status==='AVAILABLE')cached=usable(value,clock());
+   }).catch(()=>{cached=null;}).finally(()=>{
+    nextAttemptAt=clock()+60000;
+    pending=false;
+   });
+  }
+  return {status:'UNAVAILABLE'};
+ };
+}
 export async function readAwdbStationWeatherTestV1(pool:Pool,forecastReader=readNoaaStationHourlyWeatherV1):Promise<StationWeatherContextV1>{
  const identity=(await pool.query('SELECT current_database() db,current_user::text role')).rows[0];
  check(identity?.db===db&&identity.role==='geox_cook_test_reader','STATION_WEATHER_TEST_READER_REQUIRED');

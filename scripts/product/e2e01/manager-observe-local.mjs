@@ -11,7 +11,7 @@ import {resolve,join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {execFileSync} from 'node:child_process';
 import {Pool} from 'pg';
-import {readAwdbStationWeatherTestV1} from '../../../apps/server/src/services/awdb_station_observation_store_v1.ts';
+import {readAwdbStationWeatherTestV1,createNoaaStationHourlyDisplayReaderV1} from '../../../apps/server/src/services/awdb_station_observation_store_v1.ts';
 import {readExactFieldWeatherGridV1} from '../../../apps/server/src/services/weather_provider_v1.ts';
 import {createManagerObserveReadOnlyAppV1} from '../../../apps/server/src/modules/product/manager_observe_readonly_app_v1.ts';
 import {directory,validatePolicy,field,scope,tenant,issuer,cookField,cookScope,validateCookObservePolicy,cookObserveDirectory} from './contract.mjs';
@@ -136,14 +136,15 @@ async function run(){
     async isCurrent(g){const c=current();return !!c&&c.sha===g.policy_sha256&&c.p.approval_ref===g.approval_ref&&g.runtime_chain_id===chain&&Date.parse(g.valid_until)>c.now;}
    };
   }
-  app=createManagerObserveReadOnlyAppV1(pool,{nativeTwinRead,observationHistory:cook?{cursorSecret,resolveDisplayGrants:grants.resolveDisplayGrants}:undefined,recordedContext:publicHistoricalCrop?{resolveDisplay:async()=>null,publicHistoricalCrop,publicSoilReference}:undefined,fieldContext:cook?{stationWeather:{scope:cookScope,read:()=>readAwdbStationWeatherTestV1(pool,async()=>({status:'UNAVAILABLE'}))}}:weatherSource==='OPEN_METEO_CUSTOMER_GRID'?{weatherGrid:location=>readExactFieldWeatherGridV1(location,weatherKey)}:knmiHourlyArchive?{knmiHourlyArchive}:knmiDailyArchive?{knmiDailyArchive}:undefined,identity,issuer,canonicalTenantRef:tenant,resolveLandInventory:grants.resolveLandInventory,resolveLandGrant:async x=>['READ_FIELD_GEOMETRY','READ_SOIL_DOCUMENT','READ_CROP_REVIEW'].includes(x.action)?grants.resolveLandGrant(x):null});
+  const readCookForecast=createNoaaStationHourlyDisplayReaderV1();
+  app=createManagerObserveReadOnlyAppV1(pool,{nativeTwinRead,observationHistory:cook?{cursorSecret,resolveDisplayGrants:grants.resolveDisplayGrants}:undefined,recordedContext:publicHistoricalCrop?{resolveDisplay:async()=>null,publicHistoricalCrop,publicSoilReference}:undefined,fieldContext:cook?{stationWeather:{scope:cookScope,read:()=>readAwdbStationWeatherTestV1(pool,readCookForecast)}}:weatherSource==='OPEN_METEO_CUSTOMER_GRID'?{weatherGrid:location=>readExactFieldWeatherGridV1(location,weatherKey)}:knmiHourlyArchive?{knmiHourlyArchive}:knmiDailyArchive?{knmiDailyArchive}:undefined,identity,issuer,canonicalTenantRef:tenant,resolveLandInventory:grants.resolveLandInventory,resolveLandGrant:async x=>['READ_FIELD_GEOMETRY','READ_SOIL_DOCUMENT','READ_CROP_REVIEW'].includes(x.action)?grants.resolveLandGrant(x):null});
   // Reuse existing READ_CROP_REVIEW grant. A07/A08 still require the original
   // independent display resolver ports; absent live approval, content is unavailable.
   app.addHook('onRequest',async(req,reply)=>{
    if(req.headers.host!=='127.0.0.1:14176'||!isManagerObserveRead(req.method,req.raw.url))return reply.code(403).send({ok:false,error:'R1_LOCAL_READ_SCOPE_DENIED'});
   });
   await app.listen({host:'127.0.0.1',port:14176});
-  console.log(cook?'R1_COOK_OBSERVE_LOCAL_READY / EXPLICIT_OWNER_POLICY / TEST_ONLY / WEATHER_PERSISTED_READ / NOAA_REFRESH_NOT_BOUND':'R1_OBSERVE_LOCAL_READY / EXISTING_LAND_POLICY / OBSERVATION_DISPLAY_GRANT_NOT_BOUND');
+  console.log(cook?'R1_COOK_OBSERVE_LOCAL_READY / EXPLICIT_OWNER_POLICY / TEST_ONLY / WEATHER_PERSISTED_READ / NOAA_ON_DEMAND_NONBLOCKING':'R1_OBSERVE_LOCAL_READY / EXISTING_LAND_POLICY / OBSERVATION_DISPLAY_GRANT_NOT_BOUND');
   let stopping=false;
   for(const sig of ['SIGINT','SIGTERM'])process.once(sig,async()=>{if(stopping)return;stopping=true;try{await app.close();await pool.end();}catch{process.exitCode=2;}});
  }catch(e){await app?.close().catch(()=>{});await pool.end().catch(()=>{});throw e;}
