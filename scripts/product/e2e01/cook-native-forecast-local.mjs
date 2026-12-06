@@ -108,7 +108,7 @@ temp=dict(w["temperature_c"]);rh=dict(w["rh_percent"]);wind=dict(w["wind_2m"]);r
 rows=[{"end":t.isoformat(timespec="milliseconds").replace("+00:00","Z"),"temperature_c":temp[t],"rh_pct":rh[t],"wind_2m_m_s":wind[t],"solar_mj_m2":sun[t],"precip_mm":rain[t],"et0_signed_mm":et[t]} for t in series["expected"]]
 print(json.dumps({"rows":rows,"solar_node":{"index":idx,"latitude":lat,"longitude":lon},"apcp_duplicate_collapses":series["apcp_semantic_duplicate_collapse_count"]},allow_nan=False))
 `;
-async function capture(root,old,pointCount,report){
+async function capture(root,old,pointCount,report,minimumCycle=null){
  const {ControlledHttpsByteClientV1}=await load('external_evidence/provider/https_external_evidence_transport_v1.ts');
  const g=await load('external_evidence/provider/gfs_nomads_live_provider_v1.ts');
  // Redirect ONLY the filter region through the existing provider's controlled
@@ -135,6 +135,7 @@ async function capture(root,old,pointCount,report){
  }
  let selected=null;
  for(const cycle of g.candidateGfsCyclesV1(old)){
+  if(minimumCycle&&cycle<minimumCycle)continue;
   const support=(Date.parse(old)-Date.parse(cycle))/H,leadEnd=support+pointCount;
   if(!Number.isInteger(support)||support<0||leadEnd>120)continue;
   const name='directory-'+cycle.replace(/[^0-9]/g,'')+'.html';
@@ -162,7 +163,7 @@ async function capture(root,old,pointCount,report){
  write(path.join(root,'SOURCE-MANIFEST.json'),manifest);return manifest;
 }
 
-async function readExistingPersistenceBoundary(){
+async function readExistingPersistenceBoundary(operation=null){
  const local=path.join(home,'GEOX-E2E01-LOCAL','cook-r1-local'),d=read(path.join(local,'deployment.json'));
  need(d.subject===base&&d.pg_id==='46af2e6fdd7be1a1b09ce641a7b311f99fb93c1b6ea201bd08edcc23d34d6179','COOK_FORECAST_EXISTING_DB_BINDING');
  const port=spawnSync('docker',['port',d.pg_id,'5432/tcp'],{encoding:'utf8',windowsHide:true,timeout:15000});
@@ -176,6 +177,7 @@ async function readExistingPersistenceBoundary(){
  try{
   const id=(await pool.query("SELECT current_database() db,session_user::text login,current_user::text role,current_setting('transaction_read_only') ro")).rows[0];
   need(id.db==='geox_cook_product_test'&&id.login==='geox_cook_test_reader'&&id.role===id.login&&id.ro==='on','COOK_FORECAST_EXISTING_READER_REQUIRED');
+  if(operation)return await operation(pool);
   const tables=(await pool.query("SELECT to_regclass('public.twin_fact_visibility_epoch_v1')::text epoch,to_regclass('public.twin_fact_visibility_index_v1')::text visibility_index,to_regclass('public.geox_schema_migration_ledger_v1')::text ledger,to_regprocedure('public.digest(bytea,text)')::text digest")).rows[0];
   const roles=(await pool.query("SELECT rolname,rolcanlogin,rolsuper,rolinherit FROM pg_roles WHERE rolname IN ('geox_mcft_migration_owner_v1','geox_mcft_migrator_v1','geox_runtime_v1','geox_cook_test_writer','geox_cook_test_reader') ORDER BY rolname")).rows;
   const acl=(await pool.query("SELECT has_table_privilege('geox_cook_test_writer','public.facts','INSERT') writer_insert,has_table_privilege('geox_cook_test_writer','public.facts','UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES') writer_extra,has_table_privilege('geox_cook_test_reader','public.facts','INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES') reader_extra")).rows[0];
@@ -221,6 +223,67 @@ async function main(){
  }catch(e){report.error=String(e?.message??e).slice(0,500);process.exitCode=1}
  finally{write(path.join(root,'READBACK.json'),report);console.log(report.status);if(report.result)console.log(JSON.stringify(report.result));if(report.error)console.log(report.error);console.log('READBACK='+path.join(root,'READBACK.json'))}
 }
+// Explicit read-only preparation: latest CAP07 pair, existing public GFS
+// capture and native decoder. No automatic write or process activation.
+async function prepareContinuation(){
+ need(process.platform==='win32'&&process.argv.length===4&&process.env.GEOX_COOK_TEST_ONLY==='YES','COOK_CONTINUATION_EXPLICIT_LOCAL_TEST_ONLY');
+ const subject=process.argv[3];
+ need(/^[a-f0-9]{40}$/.test(subject),'COOK_CONTINUATION_EXACT_SUBJECT_REQUIRED');
+ const git=(...args)=>{const x=spawnSync('git',['-C',work,...args],{encoding:'utf8',windowsHide:true});need(x.status===0,'COOK_FORECAST_GIT');return x.stdout.trim()};
+ need(git('rev-parse','HEAD')===subject&&!git('status','--porcelain','--untracked-files=no'),'COOK_CONTINUATION_CLEAN_EXACT_WORKTREE_REQUIRED');
+ const root=path.join('D:\\gptdown','GEOX-Cook-Continuation-'+new Date().toISOString().replace(/[^0-9TZ]/g,'')+'-'+randomUUID().slice(0,8));
+ fs.mkdirSync(root);
+ const report={schema:'geox.cook-native-continuation-preparation.v1',test_only:true,production:'HOLD',subject,status:'HOLD',db_mutation:false,services_restarted:false};
+ try{
+  const m=await modules();
+  const {PostgresFieldTwinSnapshotRepositoryV1}=await load('repositories/field_twin_read_model/postgres_field_twin_snapshot_repository_v1.ts');
+  const {readCustomerNativeRuntimeSnapshotV1}=await load('repositories/field_twin_read_model/postgres_customer_native_runtime_read_repository_v1.ts');
+  const {COOK_NATIVE_RUNTIME_CHAIN_V1,composeCookNativeContinuationTestOnlyV1}=await load('persistence/twin_runtime/postgres_customer_native_runtime_repository_v1.ts');
+  const {resolveCustomerNativeParameterSourcesV1}=await load('runtime/twin_runtime/customer_native_parameter_source_resolver_v1.ts');
+  await readExistingPersistenceBoundary(async pool=>{
+   const getLatest=()=>new PostgresFieldTwinSnapshotRepositoryV1(pool).withReadOnlyRequestSnapshot(m.scope,async context=>{
+    const latest=await readCustomerNativeRuntimeSnapshotV1(context,COOK_NATIVE_RUNTIME_CHAIN_V1);
+    const pair={state_record_ref:latest.state_record.object_ref,state_record_hash:latest.state_record.object_hash,forecast_record_ref:latest.forecast_record.object_ref,forecast_record_hash:latest.forecast_record.object_hash};
+    const exact=await readCustomerNativeRuntimeSnapshotV1(context,COOK_NATIVE_RUNTIME_CHAIN_V1,pair);
+    need(exact.scenario_config,'COOK_CONTINUATION_PERSISTED_CONFIG_REQUIRED');
+    return {pair,exact};
+   });
+   const {pair,exact}=await getLatest(),old=m.readState(exact.state,m.validate(exact.scenario_config).config_hash);
+   need(old.state_kind==='PRIOR_DRIVEN_NO_ASSIMILATION','COOK_CONTINUATION_PRIOR_KIND');
+   horizon(Date.parse(old.logical_time),Date.now());
+   const previousForecast=m.forecast({customer_config:exact.scenario_config,source:exact.state,forcing:exact.forecast.forcing});
+   need(m.hash(previousForecast)===m.hash(exact.forecast),'COOK_CONTINUATION_PREVIOUS_FORECAST_HASH');
+   report.previous_pair=pair;report.previous_logical_time=old.logical_time;
+   const previewTime=new Date().toISOString();
+   const preview=await resolveCustomerNativeParameterSourcesV1({pool,scope:m.scope,logical_time:previewTime,bindings:[]});
+   write(path.join(root,'PARAMETER-SOURCE-PREVIEW.json'),{status:'READ_ONLY_PREVIEW_NOT_PERSISTENCE_INPUT',result:preview});
+   const python=path.join(home,'.geox','qualification','venvs','c001a5ce00000001','Scripts','python.exe'),nativeDir=path.join(work,'apps/server/src/external_evidence/provider/python');
+   const check=spawnSync(python,['-I','-B','-c','import sys;sys.path.insert(0,sys.argv[1]);import mcft_cap09_gfs_scientific_core_v1;from importlib.metadata import version;assert (version("refet"),version("numpy"),version("eccodes"))==("0.4.2","1.26.4","2.47.0")',nativeDir],{encoding:'utf8',windowsHide:true,timeout:30000});
+   need(check.status===0,'COOK_FORECAST_EXISTING_ASCE_ENV_REQUIRED');
+   const captureStart=iso(Math.floor(Date.now()/H)*H),count=76;
+   const minimumCycle=previousForecast.forcing.map(f=>f.issued_at).sort().at(-1);
+   report.capture_window_start=captureStart;
+   const manifest=await capture(root,captureStart,count,report,minimumCycle);
+   const decoded=spawnSync(python,['-I','-B','-c',pythonCode,nativeDir,root],{encoding:'utf8',windowsHide:true,timeout:900000,maxBuffer:8*1024*1024});
+   if(decoded.status!==0){report.decoder_error=String(decoded.stderr??decoded.error?.message??'UNKNOWN').slice(-2500);throw Error('COOK_GFS_NATIVE_DECODE_FAILED')}
+   const series=JSON.parse(decoded.stdout);
+   need(Array.isArray(series.rows)&&series.rows.length===count,'COOK_GFS_DECODE_POINT_COUNT');
+   const seriesPath=path.join(root,'NATIVE-GFS-FORCING.json');write(seriesPath,series);
+   const availableAt=new Date().toISOString(),logicalTime=iso(Math.ceil(Date.parse(availableAt)/H)*H);
+   const source={cycle:manifest.cycle,available_at:availableAt,manifest_sha256:sha(fs.readFileSync(path.join(root,'SOURCE-MANIFEST.json'))),series_sha256:sha(fs.readFileSync(seriesPath))};
+   const input={logical_time:logicalTime,source,rows:series.rows};
+   const result=composeCookNativeContinuationTestOnlyV1({...input,previous_config:exact.scenario_config,previous_state:exact.state,previous_forecast:previousForecast});
+   // Never prepare an append over a chain that advanced during capture.
+   const latest=await getLatest();
+   need(m.hash(latest.pair)===m.hash(pair),'COOK_CONTINUATION_PREDECESSOR_ADVANCED_DURING_CAPTURE');
+   const artifact=path.join(root,'NATIVE-CONTINUATION-PREPARED.json');
+   write(artifact,{schema:'geox.cook-native-continuation-prepared.v1',subject,test_only:true,production_eligible:false,formal_eligible:false,previous_pair:pair,input,result,source_manifest_decode_window_start:captureStart,parameter_sources:'RESOLVE_AT_DUE_WRITE_NOT_PREVIEW',db_mutation:false});
+   report.status='PASS_COOK_NATIVE_CONTINUATION_PREPARED_TEST_ONLY / WRITE_NOT_EXECUTED';
+   report.result={artifact,sha256:sha(fs.readFileSync(artifact)),logical_time:logicalTime,source_cycle:source.cycle,source_available_at:availableAt,bridge_hours:result.bridge.length,state_ref:result.state.state_ref,forecast_hash:result.forecast.forecast_hash,forecast_points:result.forecast.points.length};
+  });
+ }catch(e){report.error=String(e?.message??e).slice(0,500);process.exitCode=1}
+ finally{write(path.join(root,'READBACK.json'),report);console.log(report.status);if(report.result)console.log(JSON.stringify(report.result));if(report.error)console.log(report.error);console.log('READBACK='+path.join(root,'READBACK.json'))}
+}
 if(process.argv[2]==='--selftest'){
  assert.equal(horizon(Date.parse('2026-12-05T08:00:00Z'),Date.parse('2026-12-05T13:10:00Z')),82);
  const u=new URL(gridUrl('https://nomads.ncep.noaa.gov/cgi-bin/filter_gfs_0p25.pl?file=f&leftlon=274.74&rightlon=274.76&toplat=42.51&bottomlat=42.49'));
@@ -256,4 +319,5 @@ if(process.argv[2]==='--selftest'){
  assert.throws(()=>continueCook({...input,previous_forecast:{...previous_forecast,forecast_hash:'bad'}}),/PREDECESSOR_FORECAST/);
  console.log('PASS_COOK_NATIVE_CONTINUATION_MODEL_ONLY_FIXTURE');
  console.log('PASS_COOK_FORECAST_CAPTURE_BOUNDARY_FIXTURE_ONLY');
-}else await main();
+}else if(process.argv[2]==='--prepare-continuation')await prepareContinuation();
+else await main();

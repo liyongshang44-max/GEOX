@@ -1,6 +1,6 @@
 // Read-only resolution of existing customer field/crop/soil/device source indexes.
 // This resolver never derives FC/PWP/root depth or treats a point sensor as a root-zone mean.
-import type { Pool } from "pg";
+import type { Pool, PoolClient, QueryResultRow } from "pg";
 import type { FieldTwinScopeV1 } from "../../domain/field_twin_read_model/contracts_v1.js";
 import { PostgresFieldTwinSnapshotRepositoryV1 } from "../../repositories/field_twin_read_model/postgres_field_twin_snapshot_repository_v1.js";
 import { mapSoilHydraulicProfileRowV1, validateSoilHydraulicProfileV1 } from "../../projections/soil_hydraulic_profile_v1.js";
@@ -43,6 +43,28 @@ function sameProfilePayload(p: CropPayload, x: Profile): boolean {
     Number(p.theta_r)===x.theta_r&&Number(p.theta_s)===x.theta_s&&Number(p.alpha_per_kpa)===x.alpha_per_kpa&&
     Number(p.n)===x.n&&Number(p.m)===x.m;
 }
+// PostgreSQL marks a transaction aborted after a failed SELECT. Optional
+// indexes may be unavailable, but CAP07 and required evidence reads must
+// never continue inside that failed transaction or hide unrelated errors.
+export async function readCustomerOptionalSourceIndexV1<Row extends QueryResultRow>(
+  client:PoolClient,index:"field_index_v1"|"device_binding_index_v1"|"soil_hydraulic_profile_index_v1",
+  blockers:Set<string>,read:()=>Promise<{rows:Row[]}>,
+):Promise<{rows:Row[]}>{
+  await client.query("SAVEPOINT customer_native_optional_index");
+  let result:{rows:Row[]};
+  try{
+    result=await read();
+  }catch(error){
+    await client.query("ROLLBACK TO SAVEPOINT customer_native_optional_index");
+    await client.query("RELEASE SAVEPOINT customer_native_optional_index");
+    const code=(error as {code?:unknown}|null)?.code;
+    if(code!=="42P01"&&code!=="42703"&&code!=="42501")throw error;
+    blockers.add("OPTIONAL_SOURCE_INDEX_UNAVAILABLE:"+index+":"+code);
+    return {rows:[]};
+  }
+  await client.query("RELEASE SAVEPOINT customer_native_optional_index");
+  return result;
+}
 export async function resolveCustomerNativeParameterSourcesV1(input:{
   pool:Pool;scope:Scope;logical_time:string;bindings:readonly CustomerSoilMeasurementBindingV1[];
 }):Promise<CustomerNativeParameterSourceResolutionV1>{
@@ -51,11 +73,11 @@ export async function resolveCustomerNativeParameterSourcesV1(input:{
   const blockers=new Set<string>();
   return new PostgresFieldTwinSnapshotRepositoryV1(input.pool).withReadOnlyRequestSnapshot(input.scope,async context=>{
     const scope=context.scope;
-    const fieldRows=await context.client.query<Record<string,unknown>>(
+    const fieldRows=await readCustomerOptionalSourceIndexV1(context.client,"field_index_v1",blockers,()=>context.client.query<Record<string,unknown>>(
       `SELECT tenant_id,project_id,group_id,field_id,status FROM public.field_index_v1
         WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id=$4 ORDER BY field_id`,
       [scope.tenant_id,scope.project_id,scope.group_id,scope.field_id],
-    ).catch(()=>({rows:[] as Record<string,unknown>[]}));
+    ));
     const fieldStatus=fieldRows.rows.length===1&&fieldRows.rows[0].tenant_id===scope.tenant_id&&
       fieldRows.rows[0].project_id===scope.project_id&&fieldRows.rows[0].group_id===scope.group_id&&
       fieldRows.rows[0].field_id===scope.field_id&&String(fieldRows.rows[0].status??"").toUpperCase()==="ACTIVE"?"EXACT":
@@ -68,11 +90,11 @@ export async function resolveCustomerNativeParameterSourcesV1(input:{
     let deviceStatus:"EXACT_FIELD_BINDING"|"MISSING"|"MISMATCH"|"AMBIGUOUS"="MISSING";
     let boundTs:number|null=null;
     if(binding){
-      const rows=await context.client.query<{tenant_id:string;device_id:string;field_id:string;bound_ts_ms:string|number}>(
+      const rows=await readCustomerOptionalSourceIndexV1(context.client,"device_binding_index_v1",blockers,()=>context.client.query<{tenant_id:string;device_id:string;field_id:string;bound_ts_ms:string|number}>(
         `SELECT tenant_id,device_id,field_id,bound_ts_ms FROM public.device_binding_index_v1
           WHERE tenant_id=$1 AND device_id=$2 ORDER BY field_id,bound_ts_ms DESC`,
         [scope.tenant_id,binding.device_id],
-      ).catch(()=>({rows:[] as {tenant_id:string;device_id:string;field_id:string;bound_ts_ms:string|number}[]}));
+      ));
       if(rows.rows.length>1)deviceStatus="AMBIGUOUS";
       else if(rows.rows.length===1){boundTs=Number(rows.rows[0].bound_ts_ms);
         deviceStatus=rows.rows[0].field_id===scope.field_id&&boundTs===Number(binding.field_bound_ts_ms)?"EXACT_FIELD_BINDING":"MISMATCH";}
@@ -117,14 +139,14 @@ export async function resolveCustomerNativeParameterSourcesV1(input:{
       crop_code:text(cropPayload?.crop_code),variety_code:text(cropPayload?.variety_code),crop_stage:text(cropPayload?.crop_stage),
       crop_status:text(cropPayload?.status),source:text(cropPayload?.source),
     };
-    const profileResult=await context.client.query<Record<string,unknown>>(
+    const profileResult=await readCustomerOptionalSourceIndexV1(context.client,"soil_hydraulic_profile_index_v1",blockers,()=>context.client.query<Record<string,unknown>>(
       `SELECT profile_id,tenant_id,project_id,group_id,field_id,zone_id,layer_depth_cm,texture_class,theta_r,theta_s,
         alpha_per_kpa,n,m,parameter_source,calibration_status,confidence_level,confidence_score,evidence_refs_json,
         source_fact_id,created_at,updated_at FROM public.soil_hydraulic_profile_index_v1
         WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id=$4 AND zone_id=$5
         ORDER BY layer_depth_cm ASC,profile_id ASC`,
       [scope.tenant_id,scope.project_id,scope.group_id,scope.field_id,scope.zone_id],
-    ).catch(()=>({rows:[] as Record<string,unknown>[]}));
+    ));
     const profiles=profileResult.rows.map(mapSoilHydraulicProfileRowV1);
     if(!profiles.length)blockers.add("SOIL_HYDRAULIC_PROFILE_NOT_FOUND_FOR_EXACT_ZONE");
     const factIds=profiles.map(p=>p.source_fact_id).filter((v):v is string=>Boolean(v));

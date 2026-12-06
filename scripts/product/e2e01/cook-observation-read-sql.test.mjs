@@ -3,6 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {Pool} from 'pg';
+import {readCustomerOptionalSourceIndexV1} from '../../../apps/server/src/runtime/twin_runtime/customer_native_parameter_source_resolver_v1.ts';
 import {semanticHashV1} from '../../../apps/server/src/domain/twin_runtime/canonical_json_v1.ts';
 import {PostgresFieldObservationHistoryBuilderV1} from '../../../apps/server/src/product_projection/customer/field_observation_history_v1.ts';
 import {COOK_AWDB_TEST_SCOPE_V1 as cookScope,COOK_AWDB_DATASET_V1 as cookDataset,COOK_AWDB_DEPTHS_V1 as cookDepths} from '../../../apps/server/src/domain/twin_runtime/cook_awdb_test_station_binding_v1.ts';
@@ -49,5 +50,29 @@ test('Cook latest SQL: actual PostgreSQL reader, independent depth times and rev
   await assert.rejects(()=>b.build(readScope,cookScope.field_id,{cursor:first.next_cursor}),/CURSOR/);
   await assert.rejects(()=>b.build(readScope,cookScope.field_id,{view:'latest',cursor:first.next_cursor}),/CURSOR/);
   const denied=await new PostgresFieldObservationHistoryBuilderV1(c,{grants:[],cursorSecret:options.cursorSecret,now}).build(readScope,cookScope.field_id,{view:'latest'});assert.equal(denied.status,'UNAVAILABLE');assert.equal(denied.items.length,0);
+ }finally{await c.query('ROLLBACK');c.release();await db.end();}
+});
+
+test('optional source index failure recovers actual PostgreSQL read-only transaction without hiding fatal errors',{skip:!process.env.GEOX_COOK_READ_SQL_TEST_DATABASE_URL},async()=>{
+ const url=new URL(process.env.GEOX_COOK_READ_SQL_TEST_DATABASE_URL);
+ assert.equal(process.env.GITHUB_ACTIONS,'true');assert.equal(url.hostname,'127.0.0.1');assert.equal(url.pathname,'/geox_cook_product_test');assert.equal(url.username,'postgres');
+ const db=new Pool({connectionString:url.toString(),max:1}),c=await db.connect();
+ try{
+  await c.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+  await c.query('SET LOCAL ROLE geox_cook_test_reader');
+  const blockers=new Set();
+  const probe=async(index,q)=>readCustomerOptionalSourceIndexV1(c,index,blockers,()=>c.query(q));
+  assert.deepEqual(await probe('field_index_v1','SELECT geox_nonexistent_fixture_column FROM public.field_index_v1'),{rows:[]});
+  assert.deepEqual(await probe('device_binding_index_v1','SELECT 1 FROM public.geox_nonexistent_optional_index_fixture'),{rows:[]});
+  assert.deepEqual(await probe('soil_hydraulic_profile_index_v1','SELECT 1 FROM pg_catalog.pg_authid WHERE false'),{rows:[]});
+  assert.deepEqual([...blockers].sort(),[
+   'OPTIONAL_SOURCE_INDEX_UNAVAILABLE:device_binding_index_v1:42P01',
+   'OPTIONAL_SOURCE_INDEX_UNAVAILABLE:field_index_v1:42703',
+   'OPTIONAL_SOURCE_INDEX_UNAVAILABLE:soil_hydraulic_profile_index_v1:42501']);
+  assert.deepEqual((await probe('field_index_v1','SELECT 1 AS value')).rows,[{value:1}]);
+  await assert.rejects(()=>probe('field_index_v1','SELECT 1/0'),e=>e.code==='22012');
+  assert.deepEqual((await c.query("SELECT current_setting('transaction_read_only') AS ro,current_setting('transaction_isolation') AS isolation")).rows,[{ro:'on',isolation:'repeatable read'}]);
+  assert.equal(blockers.size,3);
+  console.log('PASS_CUSTOMER_OPTIONAL_INDEX_REAL_PG_SAVEPOINT_READONLY_FIXTURE');
  }finally{await c.query('ROLLBACK');c.release();await db.end();}
 });
