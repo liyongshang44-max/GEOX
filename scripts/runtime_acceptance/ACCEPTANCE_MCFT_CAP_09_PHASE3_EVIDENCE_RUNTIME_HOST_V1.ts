@@ -37,6 +37,7 @@ function resultV1(input:{id:string;kind:EvidenceRuntimeHostAttemptKindV1;status:
 }
 function planV1(id:string,kind:EvidenceRuntimeHostAttemptKindV1,execute:EvidenceRuntimeHostAttemptPlanV1["execute"]):EvidenceRuntimeHostAttemptPlanV1{return {attempt_id:id,attempt_kind:kind,execute};}
 async function expectReject(fn:()=>Promise<unknown>,pattern:RegExp):Promise<void>{let caught:unknown=null;try{await fn();}catch(error){caught=error;}assert(caught instanceof Error,"PHASE3_HOST_EXPECTED_ERROR");assert.match(caught.message,pattern);}
+async function withinV1<T>(promise:Promise<T>,token:string):Promise<T>{let timer:ReturnType<typeof setTimeout>|undefined;try{return await Promise.race([promise,new Promise<T>((_,reject)=>{timer=setTimeout(()=>reject(new Error(token)),1000);})]);}finally{if(timer)clearTimeout(timer);}}
 async function waitForCancelledLeaseRenewalV1(input:{signal:AbortSignal}):Promise<"DUE"|"CANCELLED">{
   if(input.signal.aborted)return "CANCELLED";
   return await new Promise<"CANCELLED">((resolve)=>input.signal.addEventListener("abort",()=>resolve("CANCELLED"),{once:true}));
@@ -294,6 +295,110 @@ async function main():Promise<void>{
   assert.equal(providerFenceRun.not_due_wait_count,1);
   assert.deepEqual(providerFenceHealth.map(e=>[e.status,e.detail]),[["STARTING","HOST_START"],["STANDBY","PROVIDER_NOT_DUE"],["STOPPING","STOP_REQUESTED"]]);
 
+  let cadenceWaitStarted=false,cadenceRenewals=0,cadenceVirtualElapsedMs=0;
+  let resolveCadenceRenewals:()=>void=()=>{};
+  const cadenceRenewalsReached=new Promise<void>(resolve=>{resolveCadenceRenewals=resolve;});
+  const cadenceLeaseTrace:string[]=[],cadenceFenceIdentities:string[]=[];
+  const cadenceBaseMs=Date.parse("2026-08-27T02:00:00.000Z");
+  let cadenceStop=false,cadenceAttemptCount=0;
+  const cadenceLease:EvidenceProducerLeasePortV1={
+    async acquireLease(input){cadenceLeaseTrace.push("acquire");return leaseClaimV1(input.lease_owner,1);},
+    async renewLease(input){
+      cadenceLeaseTrace.push("renew");
+      cadenceFenceIdentities.push(input.claim.lease_owner+":"+input.claim.fencing_token.toString());
+      assert.equal(input.claim.lease_owner,"host-cadence");
+      assert.equal(input.claim.fencing_token,3n);
+      if(cadenceWaitStarted){cadenceRenewals+=1;cadenceVirtualElapsedMs+=100_000;}
+      const databaseNow=new Date(cadenceBaseMs+cadenceVirtualElapsedMs).toISOString();
+      const renewed={...input.claim,heartbeat_at:databaseNow,database_now:databaseNow,expires_at:new Date(Date.parse(databaseNow)+300_000).toISOString()};
+      assert(Date.parse(renewed.expires_at)>Date.parse(renewed.database_now));
+      if(cadenceRenewals===4)resolveCadenceRenewals();
+      return renewed;
+    },
+    async releaseLease(){cadenceLeaseTrace.push("release");},
+  };
+  const cadenceHost=new EvidenceRuntimeHostV1({
+    lease:cadenceLease,
+    planner:{async nextAttemptPlan(input){
+      if(input.cycle_attempt>=2)return null;
+      const id="cadence-"+String(input.cycle_attempt+1);
+      return planV1(id,"CANONICAL_WORK_ITEM_CYCLE",async()=>{
+        cadenceAttemptCount+=1;
+        return resultV1({id,kind:"CANONICAL_WORK_ITEM_CYCLE",status:"COMPLETED",owner:"host-cadence"});
+      });
+    }},
+    wait:{
+      async waitAfterAttempt(input){
+        assert.equal(input.reason,"SUCCESS_CADENCE");
+        if(input.cycle_attempt===1){
+          cadenceWaitStarted=true;
+          await withinV1(cadenceRenewalsReached,"PHASE3_HOST_SUCCESS_CADENCE_RENEWAL_TIMEOUT");
+          cadenceWaitStarted=false;
+        }else cadenceStop=true;
+      },
+      async waitForLeaseRenewal(input){
+        if(input.signal.aborted)return "CANCELLED";
+        return "DUE";
+      },
+    },
+    health:{async recordHealth(){}},
+    stop:{stopRequested:()=>cadenceStop},
+    failure_classifier:{classify:()=>"FATAL"},
+  });
+  const cadenceRun=await cadenceHost.run({scope:SCOPE,lease_owner:"host-cadence",lease_duration_seconds:300});
+  assert.equal(cadenceRun.stop_reason,"STOP_REQUESTED");
+  assert.equal(cadenceRun.successful_cycle_count,2);
+  assert.equal(cadenceAttemptCount,2,"PHASE3_HOST_SUCCESS_CADENCE_NEXT_ATTEMPT_REQUIRED");
+  assert.equal(cadenceRenewals>=4,true,"PHASE3_HOST_SUCCESS_CADENCE_LEASE_RENEWAL_COUNT_REQUIRED");
+  assert.equal(cadenceVirtualElapsedMs>300_000,true,"PHASE3_HOST_SUCCESS_CADENCE_MUST_CROSS_ORIGINAL_LEASE_WINDOW");
+  assert.deepEqual([...new Set(cadenceFenceIdentities)],["host-cadence:3"],"PHASE3_HOST_SUCCESS_CADENCE_OWNER_FENCE_MUST_REMAIN_STABLE");
+  assert.equal(cadenceLeaseTrace[0],"acquire");
+  assert.equal(cadenceLeaseTrace[cadenceLeaseTrace.length-1],"release");
+
+  let failedAttemptCompleted=false,failedWaitCancelled=false,failedPlannerCalls=0;
+  const failedCadenceHost=new EvidenceRuntimeHostV1({
+    lease:{
+      async acquireLease(input){return leaseClaimV1(input.lease_owner,1);},
+      async renewLease(input){
+        if(failedAttemptCompleted)throw new Error("PHASE3_EVIDENCE_LEASE_RENEW_STALE_FENCE");
+        return input.claim;
+      },
+      async releaseLease(){},
+    },
+    planner:{async nextAttemptPlan(input){
+      failedPlannerCalls+=1;
+      if(input.cycle_attempt>0)return null;
+      return planV1("cadence-renewal-failure","CANONICAL_WORK_ITEM_CYCLE",async()=>{
+        failedAttemptCompleted=true;
+        return resultV1({id:"cadence-renewal-failure",kind:"CANONICAL_WORK_ITEM_CYCLE",status:"COMPLETED",owner:"host-failed-cadence"});
+      });
+    }},
+    wait:{
+      async waitAfterAttempt(input){
+        assert.equal(input.reason,"SUCCESS_CADENCE");
+        await withinV1(new Promise<void>(resolve=>{
+          const onAbort=()=>{failedWaitCancelled=true;resolve();};
+          if(input.signal.aborted)onAbort();
+          else input.signal.addEventListener("abort",onAbort,{once:true});
+        }),"PHASE3_HOST_CADENCE_WAIT_ABORT_TIMEOUT");
+      },
+      async waitForLeaseRenewal(input){
+        if(input.signal.aborted)return "CANCELLED";
+        if(failedAttemptCompleted)return "DUE";
+        return await new Promise<"CANCELLED">(resolve=>input.signal.addEventListener("abort",()=>resolve("CANCELLED"),{once:true}));
+      },
+    },
+    health:{async recordHealth(){}},
+    stop:{stopRequested:()=>false},
+    failure_classifier:{classify:()=>"FATAL"},
+  });
+  await expectReject(
+    ()=>failedCadenceHost.run({scope:SCOPE,lease_owner:"host-failed-cadence",lease_duration_seconds:300}),
+    /PHASE3_EVIDENCE_LEASE_RENEW_STALE_FENCE/,
+  );
+  assert.equal(failedWaitCancelled,true,"PHASE3_HOST_CADENCE_RENEWAL_FAILURE_MUST_CANCEL_WAIT");
+  assert.equal(failedPlannerCalls,1,"PHASE3_HOST_CADENCE_RENEWAL_FAILURE_MUST_NOT_START_NEXT_ATTEMPT");
+
   const source=fs.readFileSync(path.resolve("apps/server/src/external_evidence/mcft_cap09_evidence_runtime_host_v1.ts"),"utf8");
   for(const forbidden of ["process.env","setInterval(","setTimeout(","child_process","fetch(","INSERT INTO","UPDATE ","DELETE FROM","EvidenceRuntimeCycleServiceV1","scripts/runtime_acceptance"])assert.equal(source.includes(forbidden),false,"PHASE3_HOST_FORBIDDEN_DEPENDENCY:"+forbidden);
   assert.equal(source.includes("EvidenceRuntimeHostAttemptPlanV1"),true);assert.equal(source.includes("EVIDENCE_PLANE_DURABLE_PROGRESS_SET"),true);
@@ -301,7 +406,7 @@ async function main():Promise<void>{
   assert.equal(source.includes("ATTEMPT_IN_PROGRESS"),true,"PHASE3_HOST_INFLIGHT_STRUCTURED_HEALTH_REQUIRED");
   for(const component of MCFT_CAP09_EVIDENCE_RUNTIME_DURABLE_RESTART_COMPONENTS_V1)assert.equal(source.includes(component),true);
 
-  const proof={schema_version:"geox_mcft_cap09_phase3_evidence_runtime_host_qualification_v1",status:"PASS",retryable_attempt_retried:true,host_coordination_recovery_retryable:true,host_coordination_uncertain_claim_reacquired:true,host_coordination_stale_fence_remains_fatal:true,lease_standby_waited:true,successful_attempt_waited_for_cadence:true,fatal_attempt_fail_closed:true,immediate_stop_skips_planner_and_attempt:true,planner_not_due_waits_without_attempt_or_provider:true,planner_not_due_owner_lease_keepalive_proven:true,inflight_attempt_owner_lease_keepalive_proven:true,inflight_attempt_structured_health_keepalive_proven:true,inflight_attempt_virtual_elapsed_ms:longVirtualElapsedMs,inflight_attempt_exceeded_original_lease_window:longVirtualElapsedMs>1000,owner_lease_lifecycle_host_managed:true,released_owner_claim_not_exposed_to_process_cleanup:true,provider_not_due_is_nonfailure_standby:true,heterogeneous_attempt_kinds_executed_in_single_host:executed,second_evidence_host_required:false,host_attempt_execution_seam:true,host_direct_cycle_service_dependency:false,provider_direct_call_from_host:false,database_direct_call_from_host:false,durable_restart_authority:run.durable_restart_authority,durable_restart_components:run.durable_restart_components,canonical_gfs_hourly_target_history_in_restart_authority:run.durable_restart_components.includes("CANONICAL_GFS_HOURLY_TARGET_PAIR_HISTORY"),production_activation:false,runtime_tick_cursor_mutation:false,twin_state_mutation:false,formal_v5_armed:false,graduation_effect:false};
+  const proof={schema_version:"geox_mcft_cap09_phase3_evidence_runtime_host_qualification_v1",status:"PASS",retryable_attempt_retried:true,host_coordination_recovery_retryable:true,host_coordination_uncertain_claim_reacquired:true,host_coordination_stale_fence_remains_fatal:true,lease_standby_waited:true,successful_attempt_waited_for_cadence:true,fatal_attempt_fail_closed:true,immediate_stop_skips_planner_and_attempt:true,planner_not_due_waits_without_attempt_or_provider:true,planner_not_due_owner_lease_keepalive_proven:true,inflight_attempt_owner_lease_keepalive_proven:true,inflight_attempt_structured_health_keepalive_proven:true,inflight_attempt_virtual_elapsed_ms:longVirtualElapsedMs,inflight_attempt_exceeded_original_lease_window:longVirtualElapsedMs>1000,success_cadence_owner_lease_keepalive_proven:cadenceRenewals>=4,success_cadence_virtual_elapsed_ms:cadenceVirtualElapsedMs,success_cadence_exceeded_original_lease_window:cadenceVirtualElapsedMs>300_000,success_cadence_second_attempt_started:cadenceAttemptCount===2,cadence_renewal_failure_cancels_wait:failedWaitCancelled,cadence_renewal_failure_prevents_next_attempt:failedPlannerCalls===1,owner_lease_lifecycle_host_managed:true,released_owner_claim_not_exposed_to_process_cleanup:true,provider_not_due_is_nonfailure_standby:true,heterogeneous_attempt_kinds_executed_in_single_host:executed,second_evidence_host_required:false,host_attempt_execution_seam:true,host_direct_cycle_service_dependency:false,provider_direct_call_from_host:false,database_direct_call_from_host:false,durable_restart_authority:run.durable_restart_authority,durable_restart_components:run.durable_restart_components,canonical_gfs_hourly_target_history_in_restart_authority:run.durable_restart_components.includes("CANONICAL_GFS_HOURLY_TARGET_PAIR_HISTORY"),production_activation:false,runtime_tick_cursor_mutation:false,twin_state_mutation:false,formal_v5_armed:false,graduation_effect:false};
   fs.mkdirSync(path.dirname(OUT),{recursive:true});fs.writeFileSync(OUT,JSON.stringify(proof,null,2)+"\n");console.log(JSON.stringify(proof,null,2));
 }
 main().catch(error=>{fs.mkdirSync(path.dirname(OUT),{recursive:true});fs.writeFileSync(OUT,JSON.stringify({status:"FAIL",error:error instanceof Error?error.message:String(error)},null,2)+"\n");console.error(error);process.exitCode=1;});

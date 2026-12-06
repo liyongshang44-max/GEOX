@@ -220,6 +220,7 @@ implements EvidenceRuntimeHostWaitPortV1 {
       | "ATTEMPT_REJECTED_BACKOFF";
     cycle_attempt: number;
     consecutive_failure_count: number;
+    signal: AbortSignal;
   }): Promise<void> {
     let waitMs: number;
     switch (input.reason) {
@@ -240,7 +241,16 @@ implements EvidenceRuntimeHostWaitPortV1 {
       default:
         throw new Error("PHASE5_EVIDENCE_WAIT_REASON_INVALID");
     }
-    await sleep(waitMs);
+    try {
+      await sleep(waitMs, undefined, { signal: input.signal });
+    } catch (error) {
+      if (
+        input.signal.aborted
+        && error instanceof Error
+        && error.name === "AbortError"
+      ) return;
+      throw error;
+    }
   }
 
   async waitForLeaseRenewal(input: {
