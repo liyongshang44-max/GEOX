@@ -4,8 +4,8 @@
 import assert from 'node:assert/strict';
 import {Pool} from 'pg';
 import {setTimeout as delay} from 'node:timers/promises';
-import {randomUUID} from 'node:crypto';
-import {AwdbHourlySoilDecoderV1,awdbHourlyRequestV1,createAwdbHourlyTransportV1,parseAwdbHourlyRowsV1,standardizeAwdbWeatherRowV1} from '../../../apps/server/src/external_evidence/provider/usda_awdb_hourly_provider_v1.ts';
+import {createHash,randomUUID} from 'node:crypto';
+import {AWDB_HOST,AWDB_SOURCE_POLICY,AwdbHourlySoilDecoderV1,awdbHourlyRequestV1,createAwdbHourlyTransportV1,parseAwdbHourlyRowsV1,standardizeAwdbWeatherRowV1} from '../../../apps/server/src/external_evidence/provider/usda_awdb_hourly_provider_v1.ts';
 import {collectRetainDecodeCanonicalizeExternalEvidenceWithCompletionClockV1,collectAndRetainRawEvidenceV1} from '../../../apps/server/src/external_evidence/mcft_cap09_external_collector_canonicalizer_v1.ts';
 import {S3CompatiblePrivateRawEvidenceRetentionAdapterV1} from '../../../apps/server/src/external_evidence/s3_compatible_raw_evidence_retention_adapter_v1.ts';
 import {PostgresCookAwdbTestEvidenceIngressV1,prepareExternalFormalEvidenceIngressV1} from '../../../apps/server/src/persistence/twin_runtime/postgres_external_formal_evidence_ingress_v1.ts';
@@ -15,7 +15,7 @@ import {PostgresExternalFormalEvidenceVisibilityV1} from '../../../apps/server/s
 import {MCFT_CAP09_EVIDENCE_SUPPLY_CURSOR_CONTRACT_ID_V1} from '../../../apps/server/src/external_evidence/mcft_cap09_evidence_visibility_supply_cursor_v1.ts';
 import {EvidenceRuntimeHostV1} from '../../../apps/server/src/external_evidence/mcft_cap09_evidence_runtime_host_v1.ts';
 import {MCFT_CAP09_EVIDENCE_RUNTIME_HOST_ATTEMPT_CONTRACT_ID_V1} from '../../../apps/server/src/external_evidence/mcft_cap09_evidence_runtime_host_attempt_v1.ts';
-import {appendAwdbStationWeatherTestV1} from '../../../apps/server/src/services/awdb_station_observation_store_v1.ts';
+import {appendRawSampleV1,RawSampleFactEnvelopeErrorV1} from '../../../apps/server/src/domain/sensing/raw_sample_fact_envelope_v1.ts';
 import {pathToFileURL} from 'node:url';
 import {resolve} from 'node:path';
 import {semanticHashV1} from '../../../apps/server/src/domain/twin_runtime/canonical_identity_v1.ts';
@@ -32,6 +32,49 @@ const pool=new Pool({connectionString:url.toString(),max:4});
 const retention=new S3CompatiblePrivateRawEvidenceRetentionAdapterV1({endpoint,bucket,region:'us-east-1',access_key_id:access,secret_access_key:secret,allow_insecure_http_for_test:true});
 const lease=new PostgresEvidenceProducerLeaseV1(pool,scope),writer=new PostgresCookAwdbTestEvidenceIngressV1(pool,retention),visibility=new PostgresExternalFormalEvidenceVisibilityV1(pool);
 const binding={stationTriplet:'2198:WA:SCAN',offsetHours:-8,latitude:46.78373,longitude:-117.08008,depthInches:[2,4,8,20,40]};
+const weatherCodes=['TAVG','TMAX','TMIN','PRCP','RHUM','SRADV','WSPDV','WDIRV','DPTP','STO'];
+function awdbStationObservation(row){
+ const e=row.element,x=standardizeAwdbWeatherRowV1(row);
+ if(!weatherCodes.includes(e.elementCode)||e.durationName!=='HOURLY'||!Number.isInteger(e.ordinal))throw Error('STATION_WEATHER_CHANNEL');
+ if(e.elementCode==='STO'){
+  if(typeof e.heightDepth!=='number'||!binding.depthInches.includes(-e.heightDepth)||![1,2].includes(e.ordinal))throw Error('STATION_SOIL_TEMPERATURE_DEPTH');
+ }else if(e.ordinal!==1)throw Error('STATION_WEATHER_ORDINAL');
+ const sensor='awdb:'+binding.stationTriplet+':'+e.elementCode+':'+e.ordinal+':'+(e.heightDepth??'surface');
+ const sample_id='awdb_'+createHash('sha256').update(JSON.stringify([scope,sensor,row.observed_at])).digest('hex');
+ return {sample_id,sensor,metric:'external_station_'+e.elementCode.toLowerCase(),ts_ms:Date.parse(row.observed_at),reported:row,standardized:x};
+}
+async function appendAwdbStationWeatherTestV1(pool,raw,retention){
+ const p=raw.provenance,u=new URL(p.final_locator);
+ const identity=(await pool.query("SELECT current_database() db,current_user::text role,session_user::text session_role,rolsuper,rolcreatedb,rolcreaterole,rolbypassrls,rolreplication FROM pg_roles WHERE rolname=current_user")).rows[0];
+ if(identity?.db!==db||identity.role!==role||identity.session_role!==role||['rolsuper','rolcreatedb','rolcreaterole','rolbypassrls','rolreplication'].some(k=>identity[k]!==false))throw Error('STATION_WEATHER_TEST_WRITER_REQUIRED');
+ if(p.provider_id!=='USDA_NRCS_AWDB'||p.source_family!=='SCAN_HOURLY_STATION'||p.use_policy_ref!==AWDB_SOURCE_POLICY||u.origin!=='https://'+AWDB_HOST||u.pathname!=='/awdbRestApi/services/v1/data'||u.searchParams.get('stationTriplets')!==binding.stationTriplet||u.searchParams.get('duration')!=='HOURLY'||u.searchParams.get('returnFlags')!=='true'||u.searchParams.get('elements')!=='TAVG,TMAX,TMIN,PRCP,RHUM,SRADV,WSPDV,WDIRV,DPTP,STO:*')throw Error('STATION_WEATHER_PROVENANCE');
+ if(raw.raw_bytes.byteLength!==p.raw_bytes||'sha256:'+createHash('sha256').update(raw.raw_bytes).digest('hex')!==p.raw_sha256)throw Error('STATION_WEATHER_RAW_DIGEST');
+ await retention.verifyRetainedRawEvidence({retention_ref:p.retention_ref,retained_sha256:p.raw_sha256,retained_bytes:p.raw_bytes});
+ const rows=parseAwdbHourlyRowsV1(raw.raw_bytes,binding,p.retrieved_at).map(awdbStationObservation);
+ let inserted=0,existing=0;
+ const verified=new Set([p.retention_ref+'|'+p.raw_sha256]);
+ for(const row of rows){
+  const metadata={station_triplet:binding.stationTriplet,station_latitude:binding.latitude,station_longitude:binding.longitude,source_utc_offset_hours:binding.offsetHours,season_id:scope.season_id,zone_id:scope.zone_id,reported:row.reported,standardized:row.standardized,semantic_role:'STATION_REPORTED_HOURLY_VALUE_NOT_FIELD_MEASUREMENT',scientific_qualification:'NOT_ESTABLISHED',test_only:true,formal_eligible:false};
+  const payload={station_weather:metadata,raw_provenance:p};
+  try{
+   await appendRawSampleV1(pool,{sample_id:row.sample_id,sensor_id:row.sensor,metric:row.metric,ts_ms:row.ts_ms,value:row.standardized.source_value,unit:row.standardized.source_unit,field_id:scope.field_id,project_id:scope.project_id,group_id:scope.group_id,source:'import',qc_quality:'unknown',payload},scope);
+   inserted++;
+  }catch(e){
+   if(!(e instanceof RawSampleFactEnvelopeErrorV1)||e.code!=='RAW_SAMPLE_ALREADY_EXISTS_APPEND_ONLY')throw e;
+   const previous=(await pool.query("SELECT s.*,f.source AS fact_source,f.record_json AS fact FROM public.raw_samples s JOIN public.facts f ON f.fact_id='raw_sample:'||s.sample_id WHERE s.sample_id=$1",[row.sample_id])).rows;
+   if(previous.length!==1)throw Error('STATION_WEATHER_EXISTING_FACT_REQUIRED');
+   const old=previous[0],m=old.payload_json;
+   if(old.sensor_id!==row.sensor||old.metric!==row.metric||Number(old.ts_ms)!==row.ts_ms||old.value!==row.standardized.source_value||old.source!=='import'||old.fact_source!=='import'||old.fact?.type!=='raw_sample_v1'||old.fact?.payload?.sample_id!==row.sample_id||old.fact?.payload?.value!==old.value||old.fact?.payload?.unit!==row.standardized.source_unit||m?.tenant_id!==scope.tenant_id||m?.project_id!==scope.project_id||m?.group_id!==scope.group_id||m?.field_id!==scope.field_id||old.fact?.entity?.tenant_id!==scope.tenant_id||old.fact?.entity?.field_id!==scope.field_id||semanticHashV1(m.station_weather)!==semanticHashV1(metadata))throw Error('STATION_WEATHER_SOURCE_REVISION_OR_IDENTITY_CONFLICT');
+   const prior=m.raw_provenance;
+   if(prior?.provider_id!==p.provider_id||prior?.use_policy_ref!==p.use_policy_ref||typeof prior.retention_ref!=='string'||!/^sha256:[0-9a-f]{64}$/.test(prior.raw_sha256)||!Number.isSafeInteger(prior.raw_bytes)||prior.raw_bytes<=0)throw Error('STATION_WEATHER_PRIOR_RAW_PROVENANCE');
+   const key=prior.retention_ref+'|'+prior.raw_sha256;
+   if(!verified.has(key)){await retention.verifyRetainedRawEvidence({retention_ref:prior.retention_ref,retained_sha256:prior.raw_sha256,retained_bytes:prior.raw_bytes});verified.add(key);}
+   existing++;
+  }
+ }
+ return {fetched:rows.length,inserted,existing,source_sha256:p.raw_sha256};
+}
+
 const transport=createAwdbHourlyTransportV1(),decoder=new AwdbHourlySoilDecoderV1(binding);
 const now=()=>new Date().toISOString();
 const stop=new AbortController();process.once('SIGINT',()=>stop.abort());process.once('SIGTERM',()=>stop.abort());
