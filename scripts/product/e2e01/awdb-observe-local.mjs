@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import {Pool} from 'pg';
 import {setTimeout as delay} from 'node:timers/promises';
 import {createHash,randomUUID} from 'node:crypto';
+import {classifyAwdbTransportFailureV1} from './awdb-retry-policy.mjs';
 import {AWDB_HOST,AWDB_SOURCE_POLICY,AwdbHourlySoilDecoderV1,awdbHourlyRequestV1,createAwdbHourlyTransportV1,parseAwdbHourlyRowsV1,standardizeAwdbWeatherRowV1} from '../../../apps/server/src/external_evidence/provider/usda_awdb_hourly_provider_v1.ts';
 import {collectRetainDecodeCanonicalizeExternalEvidenceWithCompletionClockV1,collectAndRetainRawEvidenceV1} from '../../../apps/server/src/external_evidence/mcft_cap09_external_collector_canonicalizer_v1.ts';
 import {S3CompatiblePrivateRawEvidenceRetentionAdapterV1} from '../../../apps/server/src/external_evidence/s3_compatible_raw_evidence_retention_adapter_v1.ts';
@@ -122,7 +123,7 @@ try{
   wait:{async waitAfterAttempt({reason,signal}){if(watch){const waitSignal=AbortSignal.any([signal,stop.signal]);if(!waitSignal.aborted)await delay(reason==='SUCCESS_CADENCE'?3600000:60000,undefined,{signal:waitSignal}).catch(e=>{if(e.name!=='AbortError')throw e;});}else if(reason==='RETRY_BACKOFF'){await delay(1000,undefined,{signal}).catch(e=>{if(e.name!=='AbortError')throw e;});}},async waitForLeaseRenewal({lease_duration_seconds,signal}){try{await delay(lease_duration_seconds*1000/3,undefined,{signal});return 'DUE';}catch(e){if(e.name==='AbortError')return 'CANCELLED';throw e;}}},
   health:{async recordHealth(event){console.log('AWDB_HOST_HEALTH',event.status,event.detail);}},
   stop:{stopRequested:()=>stop.signal.aborted},
-  failure_classifier:{classify(e){const message=String(e),transient=/fetch failed|ETIMEDOUT|timeout/i.test(message)||/AWDB_HTTP_STATUS:(408|425|429|500|502|503|504)\b/.test(message);if(!transient)return 'PROCESS_FATAL';if(watch)return 'RETRYABLE';if(transientTransportRetriesThisCycle<1){transientTransportRetriesThisCycle++;console.log('AWDB_TEST_ONLY_BOUNDED_RETRY',JSON.stringify({cycle:cycles+1,retry_ordinal:transientTransportRetriesThisCycle,max_retries_per_cycle:1}));return 'RETRYABLE';}return 'PROCESS_FATAL';}}
+  failure_classifier:{classify(e){const result=classifyAwdbTransportFailureV1(e,{watch,retry_count:transientTransportRetriesThisCycle});if(result.retry_count>transientTransportRetriesThisCycle){transientTransportRetriesThisCycle=result.retry_count;console.log('AWDB_TEST_ONLY_BOUNDED_RETRY',JSON.stringify({cycle:cycles+1,retry_ordinal:transientTransportRetriesThisCycle,max_retries_per_cycle:1}));}return result.classification;}}
  });
  const receipt=await host.run({scope,lease_owner:'cook-test-'+randomUUID(),lease_duration_seconds:300});
  if(!watch){assert.equal(receipt.successful_cycle_count,2);console.log('PASS_COOK_NATIVE_TWO_POLL_CYCLES_TEST_ONLY');}

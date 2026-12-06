@@ -1,6 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {directory,field,scope,issuer,tenant,membership,managerRoute,createBodyAllowed,fieldActions} from './contract.mjs';
+
+test('AWDB transport retry is bounded per TEST_ONLY cycle and excludes permanent or identity failures',()=>{
+ const timeout=new DOMException('The operation was aborted due to timeout','TimeoutError');
+ assert.deepEqual(classifyAwdbTransportFailureV1(timeout,{watch:false,retry_count:0}),{classification:'RETRYABLE',retry_count:1});
+ assert.deepEqual(classifyAwdbTransportFailureV1(timeout,{watch:false,retry_count:1}),{classification:'PROCESS_FATAL',retry_count:1});
+ assert.deepEqual(classifyAwdbTransportFailureV1(new Error('AWDB_HTTP_STATUS:503'),{watch:false,retry_count:0}),{classification:'RETRYABLE',retry_count:1});
+ assert.deepEqual(classifyAwdbTransportFailureV1(new Error('AWDB_HTTP_STATUS:404'),{watch:false,retry_count:0}),{classification:'PROCESS_FATAL',retry_count:0});
+ assert.deepEqual(classifyAwdbTransportFailureV1(new Error('SCOPE_MISMATCH'),{watch:false,retry_count:0}),{classification:'PROCESS_FATAL',retry_count:0});
+ assert.deepEqual(classifyAwdbTransportFailureV1(new Error('fetch failed'),{watch:true,retry_count:0}),{classification:'RETRYABLE',retry_count:0});
+});
+
+import {classifyAwdbTransportFailureV1} from './awdb-retry-policy.mjs';
 const subject='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', a={issuer,subject,principal_kind:'HUMAN',membership_status:'ACTIVE',mapping_version:'fdw-local-mapping-v1',canonical_tenant_ref:tenant,membership_ref:membership};
 const p={schema:'geox.local-owner-land-grants.e2e01.v1',decision:'AUTHORIZE_BOUNDED_MANAGER_INTEGRATION',subject,revision:1,phase:'PREWRITE',create_status:'REVOKED',field_grants:[]};
 test('exact path and method; no action or scope escape',()=>{
