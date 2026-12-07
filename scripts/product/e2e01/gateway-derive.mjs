@@ -41,5 +41,8 @@ export function deriveObserveGateway(source,map,contractUrl){
  once("location:'/auth/complete'","location:'/customer/workspace'");
  once("if(!path.startsWith('/api/')||!safeForward(path,method))return abort(res,'GATEWAY_ROUTE_NOT_FOUND',404);","if(!isManagerObserveRead(method,req.url))return abort(res,'R1_OBSERVE_ROUTE_DENIED',404);");
  once("const headers={authorization:'Bearer '+item.session.token,'x-fdw-tenant-ref':JSON.stringify({issuer,id:'fdw-local-tenant-a',version:'1'})};","const headers={authorization:'Bearer '+item.session.token};");
+ // The existing Cook reader is bounded to eight days / 4000 observations.
+ // Preserve that complete read; only its exact successful GET has a larger finite byte cap.
+ once("const result=await upstream.text();if(result.length>1_000_000)return abort(res,'RESPONSE_TOO_LARGE',502);","const result=await upstream.text();\n  const boundedCookWeatherRead=method==='GET'&&req.url==='/api/v1/manager/fields/field_test_cook_station_context/weather-context'&&upstream.status===200;\n  if(boundedCookWeatherRead?Buffer.byteLength(result,'utf8')>4_000_000:result.length>1_000_000)return abort(res,'RESPONSE_TOO_LARGE',502);");
  return s;
 }

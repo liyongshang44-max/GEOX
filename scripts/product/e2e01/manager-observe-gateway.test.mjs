@@ -14,7 +14,8 @@ test('derivation uses exact original anchors and access-token forwarding, not mi
  "location:'/auth/complete'",
  "if(!path.startsWith('/api/')||!safeForward(path,method))return abort(res,'GATEWAY_ROUTE_NOT_FOUND',404);",
  "const headers={authorization:'Bearer '+item.session.token,'x-fdw-tenant-ref':JSON.stringify({issuer,id:'fdw-local-tenant-a',version:'1'})};",
- "fetch(fdwService+path+url.search,"
+ "fetch(fdwService+path+url.search,",
+ "const result=await upstream.text();if(result.length>1_000_000)return abort(res,'RESPONSE_TOO_LARGE',502);"
  ].join('\n');
  const map={'/customer/workspace':"C:/test/$&/index.html"};
  const result=deriveObserveGateway(source,map,'file:///gateway-derive.mjs');
@@ -57,3 +58,29 @@ test('recorded context only exact GET',()=>{const p='/api/v1/manager/fields/fiel
 test('Cook latest and recent views remain exact GETs; no scope or arbitrary query expansion',()=>{const p='/api/v1/manager/fields/field_test_cook_station_context/observations';for(const q of ['?limit=50&view=latest','?limit=50&view=recent','?limit=50&view=recent&cursor=a.b'])assert.equal(isManagerObserveRead('GET',p+q),true);for(const q of ['?view=latest&cursor=a','?view=latest&view=recent','?view=unknown','?view=latest&tenant_id=x'])assert.equal(isManagerObserveRead('GET',p+q),false);assert.equal(isManagerObserveRead('GET',p.replace('field_test_cook_station_context','field-a')+'?view=latest'),false);assert.equal(isManagerObserveRead('POST',p+'?view=latest'),false);});
 
 test('Cook native twin exact GET only; no scenario or other field route',()=>{const p='/api/v1/manager/fields/field_test_cook_station_context/customer-native-twin';assert.equal(isManagerObserveRead('GET',p),true);for(const m of ['POST','PUT','PATCH','DELETE','HEAD','OPTIONS'])assert.equal(isManagerObserveRead(m,p),false);for(const u of [p+'?',p+'?scope=other',p+'/scenarios',p.replace('field_test_cook_station_context','field-other')])assert.equal(isManagerObserveRead('GET',u),false);});
+
+test('Cook weather response cap is finite and isolated to the exact successful authorized GET',()=>{
+ const source=[
+  "const fdwService='http://127.0.0.1:14174';",
+  "const url=new URL(req.url,gatewayBase),path=url.pathname,method=req.method;",
+  "location:'/auth/complete'",
+  "if(!path.startsWith('/api/')||!safeForward(path,method))return abort(res,'GATEWAY_ROUTE_NOT_FOUND',404);",
+  "const headers={authorization:'Bearer '+item.session.token,'x-fdw-tenant-ref':JSON.stringify({issuer,id:'fdw-local-tenant-a',version:'1'})};",
+  "const result=await upstream.text();if(result.length>1_000_000)return abort(res,'RESPONSE_TOO_LARGE',502);"
+ ].join('\n');
+ const derived=deriveObserveGateway(source,{},'file:///gateway-derive.mjs');
+ const guard=derived.slice(derived.indexOf('const boundedCookWeatherRead='));
+ const allow=new Function('method','req','upstream','result','Buffer','abort','res',guard+'\nreturn true;');
+ const path='/api/v1/manager/fields/field_test_cook_station_context/weather-context';
+ const run=(method,url,status,result)=>allow(method,{url},{status},result,Buffer,(_res,error,code)=>({error,code}),{});
+ const rejected={error:'RESPONSE_TOO_LARGE',code:502};
+ assert.equal(run('GET',path,200,'a'.repeat(1_000_001)),true);
+ assert.equal(run('GET',path,200,'a'.repeat(4_000_000)),true);
+ assert.deepEqual(run('GET',path,200,'a'.repeat(4_000_001)),rejected);
+ assert.deepEqual(run('GET',path,200,'中'.repeat(1_333_334)),rejected);
+ for(const [method,url,status] of [['GET',path+'?',200],['GET',path.replace('field_test_cook_station_context','field-other'),200],['GET',path.replace('weather-context','observations'),200],['POST',path,200],['GET',path,403]]) {
+  assert.equal(run(method,url,status,'a'.repeat(1_000_000)),true);
+  assert.deepEqual(run(method,url,status,'a'.repeat(1_000_001)),rejected);
+ }
+ assert.throws(()=>deriveObserveGateway(source.replace("const result=await upstream.text();if(result.length>1_000_000)return abort(res,'RESPONSE_TOO_LARGE',502);",''),{},'file:///gateway-derive.mjs'),/R1_GATEWAY_SOURCE_ANCHOR_MISMATCH/);
+});
