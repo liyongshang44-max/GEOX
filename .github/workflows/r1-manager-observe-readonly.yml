@@ -88,10 +88,30 @@ jobs:
           # Reuse the canonical Apple-I schema. It creates raw_samples and markers,
           # and its facts_replay_v1 view requires public.facts to exist first.
           psql -h 127.0.0.1 -U postgres -d geox_cook_product_test -v ON_ERROR_STOP=1 -f apps/server/db/migrations/2026_04_16_bootstrap_alignment.sql
+          # Apply the existing fact-envelope migration too: raw-sample marker persistence
+          # requires markers.source, and the series reader uses the same canonical schema.
+          psql -h 127.0.0.1 -U postgres -d geox_cook_product_test -v ON_ERROR_STOP=1 -f apps/server/db/migrations/2026_05_15_fact_envelope_v1.sql
           psql -h 127.0.0.1 -U postgres -d geox_cook_product_test -v ON_ERROR_STOP=1 <<'SQL'
           GRANT SELECT,INSERT ON public.raw_samples TO geox_cook_test_writer;
           GRANT SELECT ON public.raw_samples TO geox_cook_test_reader;
           GRANT INSERT ON public.markers TO geox_cook_test_writer;
+          GRANT SELECT (marker_id, occurred_at) ON public.markers TO geox_cook_test_writer;
+          GRANT SELECT ON public.markers TO geox_cook_test_reader;
+          BEGIN;
+          SET LOCAL ROLE geox_cook_test_writer;
+          INSERT INTO public.markers (marker_id, kind, source, payload_json, occurred_at)
+          VALUES ('r1-marker-schema-smoke', 'raw_sample_runtime_available_v1', 'system', '{}'::jsonb, clock_timestamp())
+          ON CONFLICT (marker_id) DO NOTHING
+          RETURNING marker_id, occurred_at;
+          RESET ROLE;
+          SET LOCAL ROLE geox_cook_test_reader;
+          DO $
+          BEGIN
+            IF NOT EXISTS (SELECT 1 FROM public.markers WHERE marker_id = 'r1-marker-schema-smoke' AND source = 'system') THEN
+              RAISE EXCEPTION 'R1_MARKER_SCHEMA_SMOKE_READBACK_FAILED';
+            END IF;
+          END $;
+          ROLLBACK;
           SQL
       - uses: actions/setup-go@v6
         with:
