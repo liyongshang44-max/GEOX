@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { Pool } from 'pg';
+import {createNoaaStationHourlyDisplayReaderV1,type StationWeatherContextV1} from '../../services/awdb_station_observation_store_v1.js';
 import {digest,sha256} from '../../domain/field/soil_csv_p2_v1.js';
 import type { GeoxLandGrantV1, VerifiedAssertion, FormalIdentityPortV1 } from '../../auth/manager_authority_v1.js';
 import { createManagerObserveReadOnlyAppV1, MANAGER_OBSERVE_READ_PATHS_V1, type ManagerObserveReadOnlyCompositionV1 } from './manager_observe_readonly_app_v1.js';
@@ -238,4 +239,32 @@ test('optional native twin is GET-only and independently denied without display 
  const f=fixture();let reads=0;const app=createManagerObserveReadOnlyAppV1(f.pool,{...f.config,nativeTwinRead:{readApi:{readCustomerNative:async()=>{reads++;throw Error('UNGRANTED_READ');}},resolveGrant:async()=>null}});
  try{const url=root+'/field-a/customer-native-twin';assert.equal((await app.inject({method:'GET',url})).statusCode,401);assert.equal((await app.inject({method:'GET',url,headers:bearer})).statusCode,403);for(const method of ['POST','PUT','PATCH','DELETE','HEAD'] as const)assert.equal((await app.inject({method,url,headers:bearer})).statusCode,404);assert.equal((await app.inject({method:'POST',url:url+'/scenarios',headers:bearer,payload:{}})).statusCode,404);assert.equal(reads,0);}
  finally{await app.close();}
+});
+
+test('Cook NOAA display cache accepts observed subsecond timestamp difference only; preserves timestamps and freshness',async()=>{
+ const retrieved=Date.parse('2026-12-07T01:01:56.524Z');
+ const generated=Date.parse('2026-12-07T01:01:57.000Z');
+ const forecast:Extract<StationWeatherContextV1['forecast'],{status:'AVAILABLE'}>={
+  status:'AVAILABLE',source:'NOAA_NWS_HOURLY',generated_at:new Date(generated).toISOString(),
+  retrieved_at:new Date(retrieved).toISOString(),
+  periods:[{start_utc:'2026-12-07T01:00:00.000Z',end_utc:'2026-12-07T02:00:00.000Z',temperature_c:0,precipitation_probability_pct:0,short_forecast:'Fixture'}]
+ };
+ const checkCache=async(value:typeof forecast,now:number)=>{
+  const read=createNoaaStationHourlyDisplayReaderV1(async()=>value,()=>now);
+  assert.deepEqual(await read(),{status:'UNAVAILABLE'});
+  await new Promise<void>(resolve=>setImmediate(resolve));
+  return read();
+ };
+ assert.deepEqual(await checkCache(forecast,retrieved),forecast);
+ const nearBoundary={...forecast,retrieved_at:'2026-12-07T01:01:56.001Z'};
+ assert.deepEqual(await checkCache(nearBoundary,retrieved),nearBoundary);
+ for(const value of [
+  {...forecast,retrieved_at:'2026-12-07T01:01:56.000Z'},
+  {...forecast,generated_at:'2026-12-07T01:01:57.100Z'},
+  {...forecast,generated_at:'2026-12-07T01:01:58.000Z'},
+  {...forecast,generated_at:'invalid'},
+  {...forecast,retrieved_at:'2026-12-07T01:01:56.525Z'}
+ ])assert.deepEqual(await checkCache(value,retrieved),{status:'UNAVAILABLE'});
+ assert.deepEqual(await checkCache(forecast,retrieved+300001),{status:'UNAVAILABLE'});
+ assert.deepEqual(await checkCache({...forecast,periods:[]},retrieved),{status:'UNAVAILABLE'});
 });

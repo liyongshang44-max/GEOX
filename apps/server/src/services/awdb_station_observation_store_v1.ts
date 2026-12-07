@@ -49,7 +49,10 @@ export function createNoaaStationHourlyDisplayReaderV1(
  let cached:Available|null=null,pending=false,nextAttemptAt=0;
  const usable=(value:Available,now:number):Available|null=>{
   const retrieved=Date.parse(value.retrieved_at),generated=Date.parse(value.generated_at);
-  if(value.source!=='NOAA_NWS_HOURLY'||!Number.isFinite(retrieved)||!Number.isFinite(generated)||generated>retrieved||retrieved>now||now-retrieved>300000)return null;
+  // NWS generatedAt has second precision; allow only the next whole-second
+  // boundary (<1s ahead of local retrieval) for this display cache. Preserve both timestamps.
+  const generatedTooFarAhead=generated>retrieved&&(generated%1000!==0||generated-retrieved>=1000);
+  if(value.source!=='NOAA_NWS_HOURLY'||!Number.isFinite(retrieved)||!Number.isFinite(generated)||generatedTooFarAhead||retrieved>now||now-retrieved>300000)return null;
   const periods=value.periods.filter(p=>Date.parse(p.end_utc)>now);
   return periods.length?{...value,periods}:null;
  };
