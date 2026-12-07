@@ -79,7 +79,7 @@ async function appendAwdbStationWeatherTestV1(pool,raw,retention){
 const transport=createAwdbHourlyTransportV1(),decoder=new AwdbHourlySoilDecoderV1(binding);
 const now=()=>new Date().toISOString();
 const stop=new AbortController();process.once('SIGINT',()=>stop.abort());process.once('SIGTERM',()=>stop.abort());
-let cycles=0,firstCount=0,transientTransportRetriesThisCycle=0;
+let cycles=0,firstCount=0,transientTransportRetriesThisCycle=0,previousFence=null,expectFenceAdvance=false;
 const counts=async()=>Number((await pool.query("SELECT count(*) AS n FROM public.facts WHERE record_json#>>'{payload,dataset_id}'=$1",[dataset])).rows[0].n);
 try{
  const identity=(await pool.query('SELECT current_database() AS db,current_user AS role')).rows[0];assert.equal(identity.db,db);assert.equal(identity.role,role);
@@ -90,6 +90,8 @@ try{
     const attempt_id='awdb-test-'+randomUUID(),attempt_kind='CANONICAL_WORK_ITEM_CYCLE';
     return {attempt_id,attempt_kind,async execute(input){
       const claim=await lease.acquireLease(input);assert.ok(claim);
+      if(expectFenceAdvance&&previousFence!==null&&claim.fencing_token<=previousFence)throw Error('AWDB_TEST_ONLY_LEASE_FENCE_NOT_ADVANCED_AFTER_RELEASE');
+      expectFenceAdvance=false;
       const cursor=new PostgresEvidenceSupplyCursorV1(pool,scope,claim);
       const requested=now(),end=new Date(Date.parse(requested)-8*3600000).toISOString().slice(0,10),start=new Date(Date.parse(end+'T00:00:00Z')-3*86400000).toISOString().slice(0,10);
       const request=awdbHourlyRequestV1(binding,start,end,requested);
@@ -115,9 +117,13 @@ try{
       const weatherReceipt=await appendAwdbStationWeatherTestV1(pool,raw,retention);
       console.log('AWDB_NATIVE_WEATHER_FACTS_PASS',JSON.stringify({cycle:cycles+1,...weatherReceipt}));
       await onCycle?.({cycle:cycles+1,soil_count:total,weather:weatherReceipt,records:records.map(x=>x.record)});
+      await lease.releaseLease({claim});
+      previousFence=claim.fencing_token;
+      expectFenceAdvance=true;
+      console.log('AWDB_HOST_LEASE_RELEASED_AFTER_CYCLE',JSON.stringify({cycle:cycles+1,fencing_token:claim.fencing_token.toString()}));
       transientTransportRetriesThisCycle=0;
       cycles++;
-      return {attempt_contract_id:MCFT_CAP09_EVIDENCE_RUNTIME_HOST_ATTEMPT_CONTRACT_ID_V1,attempt_id,attempt_kind,status:'COMPLETED',lease_claim:claim,canonical_record_count:records.length,visible_ingress_count:records.length,evidence_supply_cursor_advance_count:advanced,twin_state_mutation:false,runtime_tick_cursor_mutation:false};
+      return {attempt_contract_id:MCFT_CAP09_EVIDENCE_RUNTIME_HOST_ATTEMPT_CONTRACT_ID_V1,attempt_id,attempt_kind,status:'COMPLETED',lease_claim:null,canonical_record_count:records.length,visible_ingress_count:records.length,evidence_supply_cursor_advance_count:advanced,twin_state_mutation:false,runtime_tick_cursor_mutation:false};
     }};
   }},
   wait:{async waitAfterAttempt({reason,signal}){if(watch){const waitSignal=AbortSignal.any([signal,stop.signal]);if(!waitSignal.aborted)await delay(reason==='SUCCESS_CADENCE'?3600000:60000,undefined,{signal:waitSignal}).catch(e=>{if(e.name!=='AbortError')throw e;});}else if(reason==='RETRY_BACKOFF'){await delay(1000,undefined,{signal}).catch(e=>{if(e.name!=='AbortError')throw e;});}},async waitForLeaseRenewal({lease_duration_seconds,signal}){try{await delay(lease_duration_seconds*1000/3,undefined,{signal});return 'DUE';}catch(e){if(e.name==='AbortError')return 'CANCELLED';throw e;}}},
