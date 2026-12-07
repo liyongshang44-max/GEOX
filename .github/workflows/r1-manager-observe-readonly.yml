@@ -105,12 +105,9 @@ jobs:
           RETURNING marker_id, occurred_at;
           RESET ROLE;
           SET LOCAL ROLE geox_cook_test_reader;
-          DO $
-          BEGIN
-            IF NOT EXISTS (SELECT 1 FROM public.markers WHERE marker_id = 'r1-marker-schema-smoke' AND source = 'system') THEN
-              RAISE EXCEPTION 'R1_MARKER_SCHEMA_SMOKE_READBACK_FAILED';
-            END IF;
-          END $;
+          SELECT 1 / count(*)::int AS marker_readback_assertion
+          FROM public.markers
+          WHERE marker_id = 'r1-marker-schema-smoke' AND source = 'system';
           ROLLBACK;
           SQL
       - uses: actions/setup-go@v6
