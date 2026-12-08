@@ -154,7 +154,13 @@ jobs:
         run: node --import tsx scripts/product/e2e01/awdb-native-persistence-test.mjs
       - run: pnpm --filter @geox/web typecheck
       - run: node --test scripts/product/e2e01/contract.test.mjs scripts/product/e2e01/manager-observe-gateway.test.mjs
-      - run: node --check scripts/product/e2e01/manager-observe-local.mjs && node --check scripts/product/e2e01/awdb-observe-local.mjs
+      - name: Check local observe entrypoints present in this subject tree
+        shell: bash
+        run: |
+          node --check scripts/product/e2e01/manager-observe-local.mjs
+          if [ -f scripts/product/e2e01/awdb-observe-local.mjs ]; then
+            node --check scripts/product/e2e01/awdb-observe-local.mjs
+          fi
       - run: node scripts/product/e2e01/build-web.mjs --r1-observe
       - id: browser_install
         run: pnpm exec playwright install --with-deps chromium
