@@ -117,6 +117,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
    assert.equal(first.payload.targets.seasonal_irrigation_mm,null);
    const saved=await receive('POST',root+'/decision-bases',()=>page.getByRole('button',{name:'保存决策依据',exact:true}).click());
    assert.equal(saved.basis.program_fact_id,first.fact_id);assert.equal(saved.basis.action_authority,false);
+   if(joint.r2.pair){assert.deepEqual(saved.basis.source_trace.mcft.state_record,joint.r2.pair.state_record);assert.deepEqual(saved.basis.source_trace.mcft.forecast_record,joint.r2.pair.forecast_record);assert.ok(saved.basis.missing_sources.includes('EVIDENCE_QUALIFICATION'));await page.getByText('精确来源引用（仅追溯）',{exact:true}).waitFor();}
    await page.getByLabel('季节灌溉目标 mm',{exact:true}).fill('0');
    const programPath=root+'/programs/'+first.payload.program_id;
    const next=await receive('PUT',programPath,()=>page.getByRole('button',{name:'保存新版本',exact:true}).click());
@@ -136,7 +137,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
    assert.deepEqual(recovered,saved);
    await page.getByText('计划版本：'+first.fact_id,{exact:true}).waitFor();
    console.log('PASS R2_MANAGER_BROWSER_CREATE_EDIT_EXACT_HISTORY_FRESH_SESSION_BASIS_TEST_ONLY',JSON.stringify({identity:joint.realGateway?'REAL_KEYCLOAK_FDW':'ISOLATED_IDENTITY',program_id:first.payload.program_id,first_fact_id:first.fact_id,next_fact_id:next.fact_id,basis_fact_id:saved.fact_id}));
-   return;
+   return {program:next,basis:saved};
   }
   await page.goto(origin+'/manager');
   await open();
@@ -174,7 +175,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
    assert.deepEqual((await read(nativePath)).body,baseline);
    await page.getByRole('button',{name:'退出登录'}).click();await page.waitForURL(origin+'/auth/logged-out');await page.goto(origin+'/manager');assert.equal((await read(nativePath)).status,401);
    await open();await page.getByRole('button',{name:'读取历史问题'}).click();await selectReview();assert.deepEqual((await read(nativePath)).body,baseline);assert.deepEqual((await read(path)).body,successor);
-   await evidence(nativePath);await joint.revoke();await page.getByRole('button',{name:'查看农业知识证据'}).click();await page.getByText('知识内容展示权限尚未建立或已失效，请重新读取。',{exact:true}).waitFor();const denied=await read(nativePath.replace('/native-assessment','/knowledge-evidence'));assert.equal(denied.body.display_status,'DISPLAY_PERMISSION_NOT_ESTABLISHED');assert.deepEqual(denied.body.items,[]);
+   await evidence(nativePath);await joint.beforeRevoke?.();await joint.revoke();await page.getByRole('button',{name:'查看农业知识证据'}).click();await page.getByText('知识内容展示权限尚未建立或已失效，请重新读取。',{exact:true}).waitFor();const denied=await read(nativePath.replace('/native-assessment','/knowledge-evidence'));assert.equal(denied.body.display_status,'DISPLAY_PERMISSION_NOT_ESTABLISHED');assert.deepEqual(denied.body.items,[]);
    console.log('PASS_T13_NATIVE_RIGHTS_DISPLAY_AND_REVOCATION_TEST_ONLY');
    console.log('PASS_T13_REAL_BROWSER_SUPPLEMENT_SUCCESSOR_HISTORY_TEST_ONLY');
    return {baseline,successor};
