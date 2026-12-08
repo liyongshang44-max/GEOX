@@ -97,11 +97,11 @@ async function append(c:PoolClient,a:ManagerAuthorityV1,p:ProgramFactV1["payload
   if(q.rowCount!==1)throw new ProgramHoldV1(409,"PROGRAM_APPEND_FAILED");
   return {fact_id,occurred_at:now.toISOString(),source:"manager/field-program/v1",payload};
 }
-export async function createManagerProgramV1(c:PoolClient,a:ManagerAuthorityV1,input:z.infer<typeof managerProgramCreateV1>,assertCurrent:()=>void,assertReviewCurrent?:()=>void,assertSeasonCreateCurrent?:()=>void) {
+export async function createManagerProgramV1(c:PoolClient,a:ManagerAuthorityV1,input:z.infer<typeof managerProgramCreateV1>,assertCurrent:()=>void,assertReviewCurrent?:()=>void,assertSeasonCreateCurrent?:()=>void,seasonGrantSource?:ManagerAuthorityV1["grant_source_ref"]) {
   if(!a.field_id)throw new ProgramHoldV1(404,"NOT_FOUND");
   const b=managerProgramCreateV1.parse(input);
   await lockField(c,a);
-  if(b.create_planned_season&&(!b.crop_review_id||!assertSeasonCreateCurrent))throw new ProgramHoldV1(409,"PLANNED_SEASON_REVIEW_REQUIRED");
+  if(b.create_planned_season&&(!b.crop_review_id||!assertSeasonCreateCurrent||!seasonGrantSource))throw new ProgramHoldV1(409,"PLANNED_SEASON_REVIEW_REQUIRED");
   if(!b.create_planned_season)await assertSeason(c,a,b.season_id,b.crop_code);
   let crop_selection:ProgramFactV1["payload"]["crop_selection"];
   if(b.crop_review_id){
@@ -122,7 +122,7 @@ export async function createManagerProgramV1(c:PoolClient,a:ManagerAuthorityV1,i
       const ts=now.getTime();
       const name=b.name;
       const stable=createHash("sha256").update(`field_season_upsert_v1|${a.tenant_id}|${a.field_id}|${b.season_id}|${name}|${b.crop_code}|${intent.target_start_date}|${intent.target_end_date}|PLANNED`).digest("hex");
-      const record={type:"field_season_upserted_v1",entity:{tenant_id:a.tenant_id,field_id:a.field_id,season_id:b.season_id},payload:{name,crop:b.crop_code,start_date:intent.target_start_date,end_date:intent.target_end_date,status:"PLANNED",updated_ts_ms:ts,actor_id:a.actor_id,grant_source_ref:a.grant_source_ref,crop_review_id:b.crop_review_id,crop_review_basis_sha256:review.result.basis_sha256}};
+      const record={type:"field_season_upserted_v1",entity:{tenant_id:a.tenant_id,field_id:a.field_id,season_id:b.season_id},payload:{name,crop:b.crop_code,start_date:intent.target_start_date,end_date:intent.target_end_date,status:"PLANNED",updated_ts_ms:ts,actor_id:a.actor_id,grant_source_ref:seasonGrantSource,crop_review_id:b.crop_review_id,crop_review_basis_sha256:review.result.basis_sha256}};
       assertCurrent();assertReviewCurrent();assertSeasonCreateCurrent!();
       const fact=await c.query("INSERT INTO public.facts(fact_id,occurred_at,source,record_json) VALUES($1,$2::timestamptz,$3,$4::jsonb) ON CONFLICT(fact_id) DO NOTHING RETURNING fact_id",["fieldseason_"+stable,now.toISOString(),"control",JSON.stringify(record)]);
       if(fact.rowCount!==1)throw new ProgramHoldV1(409,"PLANNED_SEASON_FACT_CONFLICT");
