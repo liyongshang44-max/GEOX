@@ -1,3 +1,7 @@
+import {composeCustomerNativeRuntimeV1} from '../src/runtime/twin_runtime/customer_native_runtime_composer_v1.js';
+import {persistCustomerNativeRuntimeTestOnlyV1} from '../src/persistence/twin_runtime/postgres_customer_native_runtime_repository_v1.js';
+import type {CustomerScalarRuntimeConfigV1} from '../src/domain/twin_runtime/customer_scalar_runtime_config_v1.js';
+import type {ManagerBasisSourceSelectionV1} from '../src/domain/decision/manager_decision_time_basis_v1.js';
 import {prepareT14RealIdentityJoint} from './t14_real_identity_joint_v1.fixture.js';
 // Real native Commercial schema and CAP07 trigger; only identity/directory are injected test ports.
 import assert from 'node:assert/strict';
@@ -75,7 +79,7 @@ const climateHistory=process.env.P6_KNMI_HISTORY_SOURCE?JSON.parse(await readFil
 const climateGeometry=climateHistory?JSON.parse(await readFile(process.env.P6_PDOK_GEOMETRY!,'utf8')):null;
 const {createInspectionAuthorization}=await imp('acceptance/workbench/fixture.mjs');
 const {createAuthorityRecoveryCheckpoint,restoreAuthorityRecoveryCheckpoint}=await imp('packages/recovery-operations/src/index.mjs');
-const {publishRightsGrant,publishRightsRevocation}=await imp('packages/rights-authority/src/index.mjs');
+const {publishRightsGrant,publishRightsRevocation,evaluateRightsReadOnly}=await imp('packages/rights-authority/src/index.mjs');
 const {licensedPublicationFixture}=await imp('acceptance/derived-knowledge/fixture.mjs');
 const {initializePilotRuntime,createPilotHttpServer}=await imp('deploy/adr-pilot-host/server.mjs');
 const {boundedMemberDisplay,customerEvidenceMemberHash,customerEvidenceRequestHash}=await imp('deploy/adr-pilot-host/customer-evidence.mjs');
@@ -106,7 +110,7 @@ const stamp=new Date().toISOString();
 const policy=env.ledger.resolve(q.artifact.semanticPayload.rightsSnapshot.policyRef);
 const rights=publishRightsGrant({ledger:env.ledger,logicalId:'grant.geox-joint-test-only',version:'1',rightsPolicyRef:policy.ref,subjectRef:q.artifact.ref,grantee:{organizationId:'org-a',tenantId:'tenant-a',principalId:runtimeActor.principalId,principalType:runtimeActor.type},rules:[{operation:'DISPLAY_EXCERPT',purposes:['GEOX_CUSTOMER_EVIDENCE'],jurisdictions:['US'],obligations:['RETAIN_SOURCE_ATTRIBUTION_LICENSE_ADAPTATION_NOTICE']}],validFrom:stamp,validUntil:new Date(Date.now()+600000).toISOString(),grantorPrincipal:owner,audit:ownerAudit('joint-rights-grant',stamp)});
 const item=boundedMemberDisplay(env.ledger,k,use,'CORN');
-const dualGrants:any[]=[];
+const dualGrants:any[]=[],traceGrants:any[]=[];
 const dualMembers=dualWorld?dualWorld.members.map((m:any)=>{
  const item=boundedMemberDisplay(env.ledger,m.knowledgeRef,'CROP_ESTABLISHMENT_APPLICABILITY',m.crop==='maize'?'CORN':'SOYBEAN');
  const q=env.ledger.resolve({kind:item.artifact_ref.kind,logicalId:item.artifact_ref.logical_id,version:item.artifact_ref.version,semanticHash:item.artifact_ref.semantic_hash});
@@ -114,6 +118,9 @@ const dualMembers=dualWorld?dualWorld.members.map((m:any)=>{
  const inspection=createInspectionAuthorization({env},{knowledgeRef:m.knowledgeRef,principal:runtimeActor,roleAssignments:[role]});assert.equal(inspection.decision.allowed,true);
  const grant=publishRightsGrant({ledger:env.ledger,logicalId:'grant.t13.display.'+m.key,version:'1',rightsPolicyRef:policy.ref,subjectRef:q.ref,grantee:{organizationId:'org-a',tenantId:'tenant-a',principalId:runtimeActor.principalId,principalType:runtimeActor.type},rules:[{operation:'DISPLAY_EXCERPT',purposes:['GEOX_CUSTOMER_EVIDENCE'],jurisdictions:['US'],obligations:['RETAIN_SOURCE_ATTRIBUTION_LICENSE_ADAPTATION_NOTICE']}],validFrom:stamp,validUntil:new Date(Date.now()+600000).toISOString(),grantorPrincipal:owner,audit:ownerAudit('t13-rights-'+m.key,stamp)});
  dualGrants.push(grant);
+ // Independent rights for retaining and displaying only the derived reference
+ // metadata in this isolated source-trace fixture; not production decision use.
+ traceGrants.push(publishRightsGrant({ledger:env.ledger,logicalId:'grant.r2.trace.'+m.key,version:'1',rightsPolicyRef:policy.ref,subjectRef:q.ref,grantee:{organizationId:'org-a',tenantId:'tenant-a',principalId:runtimeActor.principalId,principalType:runtimeActor.type},rules:['RETAIN_DERIVED','DISPLAY_EXCERPT'].map(operation=>({operation,purposes:['GEOX_R2_TEST_ONLY_SOURCE_TRACE'],jurisdictions:['US'],obligations:['RETAIN_SOURCE_ATTRIBUTION_LICENSE_ADAPTATION_NOTICE']})),validFrom:stamp,validUntil:new Date(Date.now()+600000).toISOString(),grantorPrincipal:owner,audit:ownerAudit('r2-trace-rights-'+m.key,stamp)}));
  return {knowledge_ref:item.knowledge_ref,crop_code:item.crop_code,jurisdiction:'US',inspection_ref:toWireRef(inspection.recorded.ref),rights_policy_ref:toWireRef(policy.ref),evaluator_principal:owner,projection_sha256:customerEvidenceMemberHash(item)};
 }):[];
 let privateCredentials:ReturnType<typeof createIsolatedPrivateCredentialBinding>|Awaited<ReturnType<typeof createIsolatedKeycloakCredentialBinding>>|undefined;
@@ -247,7 +254,27 @@ try{
  };
  const t14=process.env.GEOX_T14_IDENTITY_JOINT==='1'?await prepareT14RealIdentityJoint({app,pool:runtime,scope:{tenant_id:t,project_id:p,group_id:g,field_id:f},subject,actorId,mappingVersion,directory:dir,realManager,adrStatePath:join(dir,'state.json')}):null;
  if(t14){assert.ok(realManager&&realConfig&&climateHistory);assert.equal(process.env.GEOX_RESTART_ISOLATED_KEYCLOAK,'1');authorityConfig.customerNativeTwin=t14.composition;}
+ let r2Selection:ManagerBasisSourceSelectionV1|null=null;
  authorityConfig.r2DecisionWorkbench='TEST_ONLY';
+ authorityConfig.r2BasisSources={select:()=>r2Selection,authorizeAdrTrace:async(a,selection)=>{
+  if(!dual||!selection.adr||a.actor_id!==actorId)return false;
+  try{
+   const core=(ref:any)=>({kind:ref.kind,logicalId:ref.logical_id,version:ref.version,semanticHash:ref.semantic_hash});
+   for(const ref of selection.adr.assessment_refs){
+    const assessment=native.ledger.resolve(core(ref));
+    if(assessment.ref.semanticHash!==ref.semantic_hash)return false;
+    const member=dualMembers.find((x:any)=>digest(core(x.knowledge_ref))===digest(assessment.semanticPayload.knowledgeRef));
+    if(!member)return false;
+    const item=boundedMemberDisplay(native.ledger,assessment.semanticPayload.knowledgeRef,'CROP_ESTABLISHMENT_APPLICABILITY',member.crop_code);
+    const artifact=core(item.artifact_ref);
+    for(const operation of ['RETAIN_DERIVED','DISPLAY_EXCERPT']){
+     const decision=evaluateRightsReadOnly({ledger:native.ledger,rightsPolicyRef:core(member.rights_policy_ref),subjectRef:artifact,actor:runtimeActor,evaluatorPrincipal:owner,operation,purpose:'GEOX_R2_TEST_ONLY_SOURCE_TRACE',jurisdiction:'US',evaluatedAt:new Date().toISOString(),enforceableObligations:['RETAIN_SOURCE_ATTRIBUTION_LICENSE_ADAPTATION_NOTICE']});
+     if(decision.outcome!=='ALLOW'||!decision.grantRefs?.length)return false;
+    }
+   }
+   return true;
+  }catch{return false;}
+ }};
  managerAuthority=registerManagerPilotModuleV1(app,runtime,authorityConfig);await app.ready();if(realManager)await realManager.start(app);
  allowCreate=true;let made=await req('POST',base,{field_id:f,name:'TEST_ONLY joint field',area_ha:2});assert.equal(made.statusCode,200,made.body);allowCreate=false;
  for(const a of ['READ_FIELD_GEOMETRY','UPDATE_FIELD','REQUEST_CROP_REVIEW','READ_CROP_REVIEW'] as const)grants.add(a);
@@ -256,9 +283,31 @@ try{
  // Reuse this isolated browser/PG joint run, not the already accepted PG race test.
  const r2Season='r2-browser-season',r2Now=Date.now();
  await admin.query("INSERT INTO public.field_season_index_v1(tenant_id,field_id,season_id,name,crop,status,created_ts_ms,updated_ts_ms) VALUES($1,$2,$3,$4,$5,$6,$7,$7)",[t,f,r2Season,'TEST_ONLY browser season','wheat','ACTIVE',r2Now]);
+ // Reuse the existing native runtime producer with controlled inputs. This
+ // is a same-scope TEST_ONLY fact pair, not actual crop/root-zone evidence.
+ const r2Scope={tenant_id:t,project_id:p,group_id:g,field_id:f,season_id:r2Season,zone_id:'r2-test-zone'};
+ const issue=new Date(Math.floor(Date.now()/3600000)*3600000).toISOString();
+ const begin=new Date(Date.parse(issue)-3600000).toISOString(),end=new Date(Date.parse(issue)+75*3600000).toISOString();
+ const param=(value:string,definition:string)=>({value,definition,source_ref:'test:r2-'+definition});
+ const config:CustomerScalarRuntimeConfigV1={schema_version:'mcft_customer_scalar_runtime_config_v1',test_only:true,scope:r2Scope,effective_from:begin,effective_until:end,crop_stage_code:'TEST_STAGE',crop_context_ref:'test:r2-crop',kc_decimal:'1.000000',support:{kind:'SINGLE_EFFECTIVE_ROOT_ZONE',soil_type:'synthetic-homogeneous',support_ref:'test:r2-root'},hydraulic:{root_depth_mm:param('400.000000','root-depth'),field_capacity_fraction:param('0.280000','fc'),wilting_point_fraction:param('0.100000','pwp'),saturation_fraction:param('0.440000','sat')},dynamics:{runoff_fraction:'0.100000',drainage_coefficient_per_hour:'0.200000',structural_process_stddev_mm_per_hour:'0.200000',rainfall_relative_stddev:'0.100000',crop_et_relative_stddev:'0.100000',executed_irrigation_relative_stddev:'0.100000'},dynamics_source_ref:'test:r2-dynamics',parameter_uncertainty:'UNKNOWN_NOT_PROPAGATED'};
+ const future=Array.from({length:72},(_,i)=>({horizon_hour:i+1,interval_start:new Date(Date.parse(issue)+i*3600000).toISOString(),interval_end:new Date(Date.parse(issue)+(i+1)*3600000).toISOString(),target_time:new Date(Date.parse(issue)+(i+1)*3600000).toISOString(),precipitation_assumption_mm:'0.000000',et0_assumption_mm:'0.100000',crop_stage_code:config.crop_stage_code,kc:config.kc_decimal,weather_source_ref:'test:r2-rain-'+i,et0_source_ref:'test:r2-et0-'+i,issued_at:issue,available_at:issue}));
+ const run=await composeCustomerNativeRuntimeV1({pool:runtime,boundary:{scope:r2Scope,slot_id:'O00',logical_time:issue,scheduler_wall_clock_observed_at:issue,interval_seconds:3600},bindings:[],customer_config:config,initialization:{kind:'WEAK_BOOTSTRAP'},historical:{interval_start:begin,interval_end:issue,available_at:issue,rainfall_mm:'0.000000',et0_mm:'1.000000',rainfall_source_ref:'test:r2-historical-rain',et0_source_ref:'test:r2-historical-et0',irrigation_zero_source_ref:'test:r2-zero-irrigation'},future});
+ const chain='test:r2-basis-'+randomBytes(12).toString('hex');
+ const oldI1=process.env.MCFT_I1_TEST_ONLY;process.env.MCFT_I1_TEST_ONLY='1';
+ let pair:Awaited<ReturnType<typeof persistCustomerNativeRuntimeTestOnlyV1>>;
+ try{pair=await persistCustomerNativeRuntimeTestOnlyV1({pool:runtime,scope:r2Scope,runtime_chain_id:chain,state:run.state,forecast:run.forecast,parameter_sources:run.parameter_source_resolution,selected_evidence_refs:run.selected_evidence_refs,previous_state_record_ref:null,previous_state_record_hash:null,customer_config:config});}
+ finally{if(oldI1===undefined)delete process.env.MCFT_I1_TEST_ONLY;else process.env.MCFT_I1_TEST_ONLY=oldI1;}
+ r2Selection={purpose:'TEST_ONLY_TRACE_CAPTURE_AND_READ',approval_ref:'test:r2-source-trace',actor_id:actorId,mapping_version:mappingVersion,valid_from:new Date().toISOString(),valid_until:new Date(Date.now()+240000).toISOString(),scope:r2Scope,mcft:{runtime_chain_id:chain,exact_pair:{state_record_ref:pair.state_record.object_ref,state_record_hash:pair.state_record.object_hash,forecast_record_ref:pair.forecast_record.object_ref,forecast_record_hash:pair.forecast_record.object_hash}}};
  const r2Actions=['READ_FIELD_PROGRAM','WRITE_FIELD_PROGRAM','CAPTURE_DECISION_BASIS','READ_DECISION_BASIS'] as const;
  for(const action of r2Actions)grants.add(action);
- await exerciseManagerBrowserRecovery(app,f,base+'/'+f+'/decision-bases',{realGateway:realManager,climate:!!climateHistory,r2:{season:r2Season,actor:actorId}});
+ const r2Browser=await exerciseManagerBrowserRecovery(app,f,base+'/'+f+'/decision-bases',{realGateway:realManager,climate:!!climateHistory,r2:{season:r2Season,actor:actorId,pair}});
+ assert.ok(r2Browser?.program&&r2Browser?.basis);
+ const sourceGrant=r2Selection;
+ // Explicit absence of source authorization must not expose a retained reference.
+ r2Selection=null;
+ assert.equal((await req('GET',base+'/'+f+'/decision-bases/'+r2Browser.basis.fact_id)).statusCode,409);
+ r2Selection=sourceGrant;
+ assert.deepEqual((await req('GET',base+'/'+f+'/decision-bases/'+r2Browser.basis.fact_id)).json().item,r2Browser.basis);
  for(const action of r2Actions)grants.delete(action);
  const saved=await req('POST',base+'/'+f+'/crop-reviews',{review_id:'review-no-soil',crop_codes:['CORN','SOYBEAN'],target_start_date:'2027-04-01',target_end_date:'2027-10-01',documents:[]});assert.equal(saved.statusCode,200,saved.body);
  const basisRow=(await admin.query("SELECT basis,result FROM geox_manager_v1.field_crop_review_p3_v1 WHERE tenant_id=$1 AND review_id=$2",[t,'review-no-soil'])).rows[0];
@@ -266,7 +315,24 @@ try{
  if(dual){
   for(const action of ['READ_SOIL_DOCUMENT','UPLOAD_SOIL_DOCUMENT','CONFIRM_SOIL_DOCUMENT'] as const)grants.add(action);
   assert.ok(dualWorld&&realManager);
-  const result=await exerciseManagerBrowserRecovery(app,f,nativePath,{realGateway:realManager,dual:true,revoke:async()=>{const at=new Date().toISOString();publishRightsRevocation({ledger:native.ledger,logicalId:'revoke.t13.display',version:'1',rightsGrantRef:dualGrants[0].ref,effectiveAt:at,reasonCodes:['TEST_ONLY'],revokerPrincipal:owner,audit:ownerAudit('t13-display-revoke',at)});}});
+  const result=await exerciseManagerBrowserRecovery(app,f,nativePath,{realGateway:realManager,dual:true,beforeRevoke:async()=>{
+   const row=(await admin.query("SELECT result FROM geox_manager_v1.field_crop_review_p3_v1 WHERE tenant_id=$1 AND review_id=$2",[t,'review-no-soil'])).rows[0];
+   const c=await runtime.connect();let journal;try{journal=await readManagerNativeReviewJournalV1(c,[t,p,g,f],'review-no-soil',row.result.basis_sha256);}finally{c.release();}
+   const assessmentRefs=journal.events.at(-1)?.details.assessment_refs;
+   assert.ok(journal.prev&&Array.isArray(assessmentRefs)&&assessmentRefs.length===6);
+   r2Selection={...sourceGrant,adr:{review_id:'review-no-soil',basis_sha256:row.result.basis_sha256,journal_sha256:journal.prev,assessment_refs:assessmentRefs}};
+   for(const action of r2Actions)grants.add(action);
+   const payload={program_id:r2Browser.program.payload.program_id,program_fact_id:r2Browser.program.fact_id,request_id:'r2-native-science-trace'};
+   const path=base+'/'+f+'/decision-bases';
+   const capture=await req('POST',path,payload);assert.equal(capture.statusCode,200,capture.body);
+   const basis=capture.json().item;assert.deepEqual(basis.basis.source_trace.adr.assessment_refs,assessmentRefs);assert.equal(basis.basis.source_trace.mcft.state_record.object_hash,pair.state_record.object_hash);
+   assert.equal(basis.basis.status,'PARTIAL');assert.equal(basis.basis.action_authority,false);assert.ok(basis.basis.missing_sources.includes('EVIDENCE_QUALIFICATION'));
+   assert.deepEqual((await req('GET',path+'/'+basis.fact_id)).json().item,basis);
+   const at=new Date().toISOString();publishRightsRevocation({ledger:native.ledger,logicalId:'revoke.r2.trace',version:'1',rightsGrantRef:traceGrants[0].ref,effectiveAt:at,reasonCodes:['TEST_ONLY'],revokerPrincipal:owner,audit:ownerAudit('r2-trace-revoke',at)});
+   assert.equal((await req('GET',path+'/'+basis.fact_id)).statusCode,409);
+   for(const action of r2Actions)grants.delete(action);r2Selection=sourceGrant;
+   console.log('PASS R2_NATIVE_MCFT_ADR_EXACT_SOURCE_TRACE_AND_REVOKED_RIGHTS_TEST_ONLY',JSON.stringify({basis_fact_id:basis.fact_id,state_ref:pair.state_record.object_ref,forecast_ref:pair.forecast_record.object_ref,assessment_count:assessmentRefs.length}));
+  },revoke:async()=>{const at=new Date().toISOString();publishRightsRevocation({ledger:native.ledger,logicalId:'revoke.t13.display',version:'1',rightsGrantRef:dualGrants[0].ref,effectiveAt:at,reasonCodes:['TEST_ONLY'],revokerPrincipal:owner,audit:ownerAudit('t13-display-revoke',at)});}});
   assert.ok(result);
   const read=await req('GET',nativePath);assert.equal(read.statusCode,200,read.body);assert.deepEqual(read.json(),result.baseline);
   const before=writes.length;const repeat=await req('POST',nativePath,{});assert.equal(repeat.statusCode,200,repeat.body);assert.deepEqual(repeat.json(),result.baseline);assert.equal(writes.length,before);
