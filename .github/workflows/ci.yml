@@ -160,6 +160,17 @@ jobs:
             -H 'X-GitHub-Api-Version: 2022-11-28' \
             -H 'Authorization: Bearer ${{ github.token }}' \
             "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/jobs/$CALLER_JOB_ID")"
+          # The single-job endpoint can omit historical step metadata. Only
+          # consult the run's job listing when the exact step is absent.
+          # Never substitute a different run/job, or a failed step.
+          if node -e 'const j=JSON.parse(process.argv[1]); process.exit((j.steps||[]).some(s=>s.name==="Frozen PR-SEC-1 caller inventory regression")?1:0)' "$HIST_JOB_JSON"; then
+            HIST_RUN_JOBS_JSON="$(curl --fail --silent --show-error \
+              -H 'Accept: application/vnd.github+json' \
+              -H 'X-GitHub-Api-Version: 2022-11-28' \
+              -H 'Authorization: Bearer ${{ github.token }}' \
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/runs/$CALLER_RUN_ID/jobs?filter=all&per_page=100")"
+            export HIST_RUN_JOBS_JSON
+          fi
           export HIST_JOB_JSON CALLER_GOV CALLER_RUN_ID CALLER_JOB_ID
 
           node <<'NODE'
@@ -174,7 +185,21 @@ jobs:
           if (j.head_sha !== expected.headSha) throw new Error(`historical caller head mismatch: ${j.head_sha}`);
           if (j.name !== 'bounded-closure') throw new Error(`historical caller job name mismatch: ${j.name}`);
           if (j.conclusion !== 'success') throw new Error(`historical caller job is not success: ${j.conclusion}`);
-          const step = (j.steps || []).find((s) => s.name === 'Frozen PR-SEC-1 caller inventory regression');
+          const stepName = 'Frozen PR-SEC-1 caller inventory regression';
+          let steps = (j.steps || []).filter(s => s.name === stepName);
+          if (steps.length === 0 && process.env.HIST_RUN_JOBS_JSON) {
+            const listing = JSON.parse(process.env.HIST_RUN_JOBS_JSON);
+            const matches = (listing.jobs || []).filter(x => x.id === expected.jobId);
+            if (matches.length !== 1) throw new Error('historical caller exact job absent or ambiguous in run listing');
+            const fallback = matches[0];
+            for (const key of ['id', 'run_id', 'head_sha', 'name', 'conclusion', 'run_attempt']) {
+              if (fallback[key] !== j[key]) throw new Error(`historical caller endpoint identity mismatch: ${key}`);
+            }
+            steps = (fallback.steps || []).filter(s => s.name === stepName);
+            console.log('CALLER_HISTORICAL_STEP_SOURCE=EXACT_RUN_JOB_LISTING');
+          }
+          if (steps.length > 1) throw new Error('historical caller inventory step ambiguous');
+          const step = steps[0];
           if (!step) throw new Error('historical production caller inventory step missing');
           if (step.conclusion !== 'success') throw new Error(`historical production caller inventory step is not success: ${step.conclusion}`);
           console.log('CALLER_HISTORICAL_MACHINE_PASS=PASS');
