@@ -55,6 +55,25 @@ export async function readCurrentManagerProgramV1(c:PoolClient,a:ManagerAuthorit
     throw new ProgramHoldV1(409,"PROGRAM_VERSION_AMBIGUOUS");
   return rowProgram(q.rows[0]);
 }
+export async function listManagerProgramInputsV1(c:PoolClient,a:ManagerAuthorityV1) {
+  const fields=await c.query("SELECT field_id FROM public.field_index_v1 WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id=$4",scope(a));
+  if(fields.rows.length!==1)throw new ProgramHoldV1(404,"NOT_FOUND");
+  const seasons=await c.query("SELECT season_id,crop FROM public.field_season_index_v1 WHERE tenant_id=$1 AND field_id=$2 ORDER BY season_id LIMIT 101",[a.tenant_id,a.field_id]);
+  if(seasons.rows.length>100)throw new ProgramHoldV1(409,"PROGRAM_SEASON_LIST_LIMIT");
+  const rows=await c.query(`SELECT DISTINCT record_json#>>'{payload,program_id}' AS program_id FROM public.facts
+    WHERE record_json->>'type'='field_program_v1' AND source='manager/field-program/v1'
+    AND record_json#>>'{payload,tenant_id}'=$1 AND record_json#>>'{payload,project_id}'=$2
+    AND record_json#>>'{payload,group_id}'=$3 AND record_json#>>'{payload,field_id}'=$4
+    ORDER BY program_id LIMIT 101`,scope(a));
+  if(rows.rows.length>100)throw new ProgramHoldV1(409,"PROGRAM_LIST_LIMIT");
+  const programs=[];
+  for(const row of rows.rows){
+    if(!id.safeParse(row.program_id).success)throw new ProgramHoldV1(409,"PROGRAM_FACT_INVALID");
+    programs.push(await readCurrentManagerProgramV1(c,a,row.program_id));
+  }
+  return {field_id:a.field_id,seasons:seasons.rows,programs};
+}
+
 async function lockField(c:PoolClient,a:ManagerAuthorityV1) {
   const q=await c.query("SELECT field_id FROM public.field_index_v1 WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id=$4 FOR UPDATE",scope(a));
   if(q.rows.length!==1)throw new ProgramHoldV1(404,"NOT_FOUND");
