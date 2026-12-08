@@ -66,7 +66,7 @@ export async function listManagerProgramInputsV1(c:PoolClient,a:ManagerAuthority
     AND record_json#>>'{payload,group_id}'=$3 AND record_json#>>'{payload,field_id}'=$4
     ORDER BY program_id LIMIT 101`,scope(a));
   if(rows.rows.length>100)throw new ProgramHoldV1(409,"PROGRAM_LIST_LIMIT");
-  const programs=[];
+  const programs:ProgramFactV1[]=[];
   for(const row of rows.rows){
     if(!id.safeParse(row.program_id).success)throw new ProgramHoldV1(409,"PROGRAM_FACT_INVALID");
     programs.push(await readCurrentManagerProgramV1(c,a,row.program_id));
