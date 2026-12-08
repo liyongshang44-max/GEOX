@@ -1,0 +1,54 @@
+import assert from "node:assert/strict";
+import {test} from "node:test";
+import type {PoolClient} from "pg";
+import type {ManagerAuthorityV1} from "../../auth/manager_authority_v1.js";
+import {managerProgramCreateV1,managerProgramEditV1,createManagerProgramV1,editManagerProgramV1,readExactManagerProgramV1} from "./manager_field_program_v1.js";
+import {captureManagerDecisionTimeBasisV1,readManagerDecisionTimeBasisV1} from "../decision/manager_decision_time_basis_v1.js";
+
+const grant:ManagerAuthorityV1={actor_id:"manager-a",tenant_id:"tenant-a",project_id:"project-a",group_id:"group-a",field_id:"field-a",action:"WRITE_FIELD_PROGRAM",credential_ref:"a".repeat(64),grant_source_ref:{issuer:"test",id:"grant-a",version:"1"},mapping_version:"1",valid_until_ms:Date.now()+60000};
+const input={name:"Wheat",season_id:"season-a",crop_code:"wheat",goal_profile:{yield_priority:"high",quality_priority:"medium",residue_priority:"low",water_saving_priority:"high",cost_priority:"high"},targets:{yield_kg_per_ha:6500,seasonal_irrigation_mm:null},constraints:{forbid_pesticide_classes:[],forbid_fertilizer_types:[],max_irrigation_mm_per_day:null,manual_approval_required_for:[],allow_night_irrigation:false},budget:{max_cost_total:null,currency:"USD"}};
+function database(){
+ const facts:any[]=[];let tick=Date.parse("2026-12-08T00:00:00.000Z");
+ const c={query:async(sql:string,args:any[]=[]):Promise<any>=>{
+  if(sql.includes("field_index_v1"))return {rows:args.join("/")===["tenant-a","project-a","group-a","field-a"].join("/")?[{field_id:"field-a"}]:[]};
+  if(sql.includes("field_season_index_v1"))return {rows:args[2]==="season-a"?[{crop:"wheat"}]:[]};
+  if(sql.includes("clock_timestamp"))return {rows:[{now:new Date(++tick)}]};
+  if(sql.includes("INSERT INTO")){facts.push({fact_id:args[0],occurred_at:args[1],source:args[2],record_json:JSON.parse(args[3])});return {rowCount:1,rows:[{fact_id:args[0]}]};}
+  if(sql.includes("field_program_transition_v1"))return {rows:[]};
+  if(sql.includes("context_snapshot_v1"))return {rows:facts.filter(x=>x.fact_id===args[0]&&x.source===args[1]&&["tenant_id","project_id","group_id","field_id"].every((k,i)=>x.record_json.payload.scope[k]===args[i+2]))};
+  if(sql.includes("field_program_v1"))return {rows:facts.filter(x=>x.record_json.type==="field_program_v1"&&["tenant_id","project_id","group_id","field_id","program_id"].every((k,i)=>x.record_json.payload[k]===args[i])&&(args.length===5||x.fact_id===args[5])).reverse().slice(0,2)};
+  throw Error("unexpected SQL");
+ }} as unknown as PoolClient;
+ return {c,facts};
+}
+test("structured goal nulls, unit fields, explicit currency and no execution-policy injection",()=>{
+ assert.equal(managerProgramCreateV1.parse(input).targets.seasonal_irrigation_mm,null);
+ assert.equal(managerProgramCreateV1.safeParse({...input,targets:{...input.targets,yield_kg_per_ha:-1}}).success,false);
+ assert.equal(managerProgramCreateV1.safeParse({...input,budget:{max_cost_total:0,currency:""}}).success,false);
+ assert.equal(managerProgramCreateV1.safeParse({...input,execution_policy:{mode:"auto_allowed"}}).success,false);
+});
+test("append-only revisions, old exact version, stale version and cross-field rejection",async()=>{
+ const {c,facts}=database();
+ const original=await createManagerProgramV1(c,grant,managerProgramCreateV1.parse(input),()=>{});
+ const {name,season_id,crop_code,...goals}=input;
+ const body=managerProgramEditV1.parse({...goals,expected_fact_id:original.fact_id,targets:{yield_kg_per_ha:7000,seasonal_irrigation_mm:0}});
+ const edited=await editManagerProgramV1(c,grant,original.payload.program_id,body,()=>{});
+ assert.equal(edited.payload.revision?.previous_fact_id,original.fact_id);
+ assert.equal(edited.payload.targets?.seasonal_irrigation_mm,0);
+ assert.equal((await readExactManagerProgramV1(c,grant,original.payload.program_id,original.fact_id)).payload.targets?.yield_kg_per_ha,6500);
+ await assert.rejects(()=>editManagerProgramV1(c,grant,original.payload.program_id,body,()=>{}),/PROGRAM_VERSION_CONFLICT/);
+ await assert.rejects(()=>readExactManagerProgramV1(c,{...grant,field_id:"field-b"},original.payload.program_id,original.fact_id),/NOT_FOUND/);
+ assert.equal(facts.length,2);
+});
+test("server-time basis is persisted as partial, frozen across edits and never invents scientific references",async()=>{
+ const {c}=database();
+ const original=await createManagerProgramV1(c,grant,managerProgramCreateV1.parse(input),()=>{});
+ const captured=await captureManagerDecisionTimeBasisV1(c,grant,original.payload.program_id,original.fact_id,()=>{});
+ assert.equal(captured.basis.status,"PARTIAL");assert.equal(captured.basis.program_source_hash,null);
+ assert.deepEqual(captured.basis.forecast_refs,[]);assert.equal(captured.basis.action_authority,false);
+ const {name,season_id,crop_code,...goals}=input;
+ await editManagerProgramV1(c,grant,original.payload.program_id,managerProgramEditV1.parse({...goals,expected_fact_id:original.fact_id,targets:{yield_kg_per_ha:8000,seasonal_irrigation_mm:50}}),()=>{});
+ assert.deepEqual(await readManagerDecisionTimeBasisV1(c,grant,captured.fact_id),captured);
+ await assert.rejects(()=>captureManagerDecisionTimeBasisV1(c,grant,original.payload.program_id,original.fact_id,()=>{}),/DECISION_PROGRAM_VERSION_CONFLICT/);
+ await assert.rejects(()=>readManagerDecisionTimeBasisV1(c,{...grant,group_id:"group-b"},captured.fact_id),/NOT_FOUND/);
+});
