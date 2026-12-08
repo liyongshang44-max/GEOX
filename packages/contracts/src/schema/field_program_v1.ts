@@ -8,6 +8,20 @@ export type FieldProgramStatusV1 =
   | "CANCELLED"
   | "ARCHIVED";
 
+// Manager-declared targets are not observed outcomes or optimization weights.
+// Null is explicitly unknown; omitted fields preserve legacy fact compatibility.
+export type FieldProgramTargetsV1 = {
+  yield_kg_per_ha: number | null;
+  seasonal_irrigation_mm: number | null;
+};
+
+export type FieldProgramRevisionV1 = {
+  previous_fact_id: string | null;
+  edited_by: string;
+  edited_at: string;
+  grant_source_ref: { issuer: string; id: string; version: string };
+};
+
 export type FieldProgramV1 = {
   type: "field_program_v1";
   payload: {
@@ -26,6 +40,8 @@ export type FieldProgramV1 = {
       water_saving_priority: ProgramPriorityV1;
       cost_priority: ProgramPriorityV1;
     };
+    targets?: FieldProgramTargetsV1 | null;
+    revision?: FieldProgramRevisionV1 | null;
     constraints: {
       forbid_pesticide_classes: string[];
       forbid_fertilizer_types: string[];
