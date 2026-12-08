@@ -6,7 +6,7 @@ import {createManagerProgramV1,editManagerProgramV1,managerProgramCreateV1,manag
 import {captureManagerDecisionTimeBasisV1,readManagerDecisionTimeBasisV1} from "../domain/decision/manager_decision_time_basis_v1.js";
 
 const id=z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/);
-const exact=z.object({program_id:id,program_fact_id:id}).strict();
+const exact=z.object({program_id:id,program_fact_id:id,request_id:id}).strict();
 const query=z.object({fact_id:id.optional()}).strict();
 const prefix="/api/v1/manager/fields/:field_id";
 const readActions=new Set<ManagerActionV1>(["READ_FIELD_PROGRAM","READ_DECISION_BASIS"]);
@@ -54,7 +54,7 @@ export function registerManagerDecisionWorkbenchV1(app:FastifyInstance,pool:Pool
  }));
  app.post(prefix+"/decision-bases",{bodyLimit:4096},(req,reply)=>run(req,reply,"CAPTURE_DECISION_BASIS",(c,a,current)=>{
    const b=exact.parse(req.body);
-   return captureManagerDecisionTimeBasisV1(c,a,b.program_id,b.program_fact_id,current);
+   return captureManagerDecisionTimeBasisV1(c,a,b.program_id,b.program_fact_id,b.request_id,current);
  }));
  app.get(prefix+"/decision-bases/:fact_id",(req,reply)=>run(req,reply,"READ_DECISION_BASIS",(c,a)=>
    readManagerDecisionTimeBasisV1(c,a,(req.params as any).fact_id)));
