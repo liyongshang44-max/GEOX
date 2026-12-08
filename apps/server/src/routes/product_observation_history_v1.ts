@@ -13,7 +13,9 @@ export function registerProductObservationHistoryRoutesV1(app:FastifyInstance,po
    const customer=resolveCustomerScope(auth),fieldRef=String((request.params as {fieldRef?:unknown}).fieldRef??'');
    if(customer.scope_mode==='DENIED'||!fieldRef){reply.code(404).send({error:'NOT_FOUND'});return;}
    if(!enforceFieldScopeOrDeny(auth,fieldRef,reply,{asNotFound:true}))return;
-   const projection=await builder.build({tenant_id:String(auth.tenant_id),project_id:String(auth.project_id),group_id:String(auth.group_id),allowed_field_ids:customer.allowed_field_ids,can_preview_all_fields:customer.can_preview_all_fields},fieldRef,request.query as {limit?:unknown;cursor?:unknown});
+   const query=(request.query??{}) as {limit?:unknown;cursor?:unknown;view?:unknown};
+   if(query.view!==undefined)throw new CustomerProductProjectionReadErrorV1('OBSERVATION_VIEW_INVALID',400);
+   const projection=await builder.build({tenant_id:String(auth.tenant_id),project_id:String(auth.project_id),group_id:String(auth.group_id),allowed_field_ids:customer.allowed_field_ids,can_preview_all_fields:customer.can_preview_all_fields},fieldRef,{limit:query.limit,cursor:query.cursor});
    const etag='"'+projection.envelope.projection_id+'"';
    reply.header('cache-control','private, no-cache, must-revalidate').header('etag',etag).header('x-geox-product-contract','FOUI_PRODUCT_PROJECTION').header('x-geox-product-authority-ceiling','NON_AUTHORITATIVE_PRODUCT_PROJECTION_ONLY');
    if(request.headers['if-none-match']===etag){reply.code(304).send();return;}

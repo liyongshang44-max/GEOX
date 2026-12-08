@@ -30,6 +30,8 @@ test('real HTTP Product route enforces authentication and resource scope; GET on
   r=await fetch(base+'/api/product/v1/fields/field-b/observations',{headers});assert.equal(r.status,404);
   r=await fetch(base+'/api/product/v1/fields/field-a/observations',{headers:{authorization:'Bearer product-history-cross-tenant-token'}});assert.equal(r.status,404);
   r=await fetch(base+'/api/product/v1/fields/field-a/observations?limit=0',{headers});assert.equal(r.status,400);
+  r=await fetch(base+'/api/product/v1/fields/field-a/observations?view=latest',{headers});assert.equal(r.status,400);
+  r=await fetch(base+'/api/product/v1/fields/field-a/observations?view=recent',{headers});assert.equal(r.status,400);
   r=await fetch(base+'/api/product/v1/fields/field-a/observations');assert.equal(r.status,401);
   r=await fetch(base+'/api/product/v1/fields/field-a/observations',{headers,method:'POST'});assert.equal(r.status,404);
  }finally{await app.close();if(before.tokens===undefined)delete process.env.GEOX_TOKENS_JSON;else process.env.GEOX_TOKENS_JSON=before.tokens;if(before.env===undefined)delete process.env.GEOX_RUNTIME_ENV;else process.env.GEOX_RUNTIME_ENV=before.env;}

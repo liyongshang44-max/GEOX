@@ -59,7 +59,12 @@ export class AwdbHourlySoilDecoderV1 implements ExternalEvidenceDecoderPortV1{
  async decodeRetainedEvidence(input:ExternalEvidenceDecoderInputV1):Promise<readonly GovernedDecodedEvidenceDraftV1[]>{
   const p=input.provenance,b=this.binding;
   const u=new URL(p.final_locator);
-  need(p.provider_id==='USDA_NRCS_AWDB'&&p.source_family==='SCAN_HOURLY_STATION'&&p.use_policy_ref===AWDB_SOURCE_POLICY&&u.origin==='https://'+AWDB_HOST&&u.pathname.endsWith('/awdbRestApi/services/v1/data')&&u.searchParams.get('stationTriplets')===b.stationTriplet&&u.searchParams.get('duration')==='HOURLY'&&u.searchParams.get('elements')==='SMS:*'&&u.searchParams.get('returnFlags')==='true','AWDB_PROVENANCE');
+  const live=u.origin==='https://'+AWDB_HOST&&u.pathname.endsWith('/awdbRestApi/services/v1/data')&&u.searchParams.get('stationTriplets')===b.stationTriplet&&u.searchParams.get('duration')==='HOURLY'&&u.searchParams.get('elements')==='SMS:*'&&u.searchParams.get('returnFlags')==='true';
+  const archive=b.stationTriplet==='2198:WA:SCAN'&&b.offsetHours===-8&&b.latitude===46.78373&&b.longitude===-117.08008
+    && JSON.stringify(b.depthInches)===JSON.stringify([2,4,8,20,40])
+    && /^sha256:[0-9a-f]{64}$/.test(p.raw_sha256)&&p.final_locator==='urn:geox:local-awdb-archive:'+p.raw_sha256
+    && p.source_locator===p.final_locator&&p.request_id==='cook-owner-archive:'+p.raw_sha256;
+  need(p.provider_id==='USDA_NRCS_AWDB'&&p.source_family==='SCAN_HOURLY_STATION'&&p.use_policy_ref===AWDB_SOURCE_POLICY&&(live||archive),'AWDB_PROVENANCE');
   const rows=parseAwdbHourlyRowsV1(input.raw_bytes,b,p.retrieved_at),drafts:GovernedDecodedEvidenceDraftV1[]=[];
   for(const {element:e,raw,observed_at} of rows){
    need(e.elementCode==='SMS'&&e.storedUnitCode==='pct'&&e.derivedData===false&&typeof e.heightDepth==='number'&&b.depthInches.includes(-e.heightDepth),'AWDB_SOIL_CHANNEL_BINDING');
