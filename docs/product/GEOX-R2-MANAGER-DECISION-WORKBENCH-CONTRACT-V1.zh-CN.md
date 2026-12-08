@@ -420,3 +420,28 @@ Information Hub 的现有能力、运行资产和已知问题记录是工程继�
 ---
 
 **本合同只冻结 R2 产品体验和权限/数据边界，不冻结新的 Runtime 架构，也不改变任何既有 domain authority。R2.0 通过后，再按工作包逐项取得实际施工授权。**
+
+
+## 15. R2.0 源码依赖分类矩阵
+
+以下分类来自 protected main 的静态源码核对。REUSE 表示已有对象/实现可复用；INTEGRATE 表示已有能力但未接入目标产品链；FIX BEFORE USE 表示存在已知缺陷，不能作为硬约束或决策依据；CONTRACT ONLY 表示只有 schema/语义合同或受限 seam；MISSING 表示目标产品能力尚未实现。分类不等于运行验收通过。
+
+| 领域 / 当前源码 | 当前分类 | 目标工作包 | 接续规则 |
+|---|---|---|---|
+| Field Program：packages/contracts/src/schema/field_program_v1.ts；apps/server/src/routes/programs_core_v1.ts；apps/web/src/features/programs/pages/ProgramNewPage.tsx；apps/web/src/api/programs.ts | REUSE + FIX/INTEGRATE | R2.1 | 复用 field_program_v1；量化目标仍写入 notes，三类 priority 被硬编码 medium，预算默认 CNY；创建使用 ao_act.task.write，当前仅 admin wildcard 覆盖；无版本化编辑 PUT/PATCH。不得另建 Production Goal DB。 |
+| Program Context：apps/server/src/context/field_program_context_projection_v1.ts；apps/server/src/domain/decision/candidate_decision_boundary_context_binding_v1.ts | SHADOW_ONLY / INTEGRATE | R2.1–R2.2 | 已有 CUSTOMER_GOAL / DECLARED_FIELD_PROGRAM 影子上下文绑定，不等于优化器消费或决策 authority；必须保留来源和兼容标记。 |
+| Planner：apps/server/src/domain/planner/compiler_v1.ts；GET /api/v1/programs/:program_id/actions | REUSE WITH FIX BEFORE USE | R2.3 | 现有固定 IRRIGATE/INSPECT/SPRAY 候选和简单规则，不消费五维目标、不比较效用；水深/体积缺面积因子，缺失用水默认0。不能直接用作灌溉硬约束或最佳方案排名。 |
+| H15 情景：apps/server/src/projections/irrigation_scenario_set_v1.ts | COMPARISON BUILDER / RUNTIME CALLER NOT LOCATED | R2.3 | 72h雨量/ET0与灌溉量比较，固定五选项，recommended_option_id=null、comparison_only=true、no_recommendation=true。需确认精确生产输入、scope和调用者。 |
+| H34 情景：apps/server/src/domain/soil_water/root_zone_irrigation_scenario_builder_v1.ts | PURE BUILDER / ACCEPTANCE CALLERS ONLY | R2.3 | 七天daily forecast、field+zone、state id、forecast determinism hash等严格输入；不可用R1 72h hourly数据直接替代。 |
+| Candidate / Eligibility / Episode：apps/server/src/contracts/canonical_decision_v1.ts；decision_eligibility_v1.ts；decision_episode_v1.ts；apps/server/src/domain/decision/decision_eligibility_runtime_v1.ts | CONTRACT ONLY / LIMITED RUNTIME SEAM | R2.2–R2.5 | CandidateDecision无production producer；B-07e无HTTP route且不创建Approval/Plan/Task；DecisionEpisode为TRACE_ONLY且assembler非production producer。先完成精确source binding与实际消费者，不复制新合同。 |
+| ADR：apps/server/src/product_projection/customer/manager_adr_evidence_v1.ts；apps/server/src/routes/manager_adr_evidence_v1.ts；ADR DecisionProblem/Applicability | REUSE READ / INTEGRATE APPLICABILITY | R2.2–R2.3 | 当前Manager evidence是retrieval-only，action/applicability authority=false；每个action须绑定field/season/zone/action_type及精确适用性结果。 |
+| Manager identity：apps/server/src/auth/manager_authority_v1.ts；apps/server/src/modules/product/registerManagerPilotModuleV1.ts | REUSE IDENTITY / MISSING DECISION COMMAND AUTHORITY | R2.0 / R2.5 | 复用正式身份、Land Grant和既有field scope；当前ManagerAction不含决策/审批动作，不能映射admin/operator或新增角色。 |
+| AO-ACT roles：apps/server/src/domain/auth/roles.ts；apps/server/src/auth/ao_act_authz_v0.ts | REUSE AUTHORITY | R2.5 | operator负责既有候选审批请求和OperationPlan创建；approver/admin负责approval.decide；保持self-approval防护与field scope。 |
+| Approval：apps/server/src/routes/control_approval_request_v1.ts；apps/server/src/domain/approval/recommendation_approval_request_builder_v1.ts；recommendation_approval_decision_builder_v1.ts | REUSE WITH ACTION ADAPTER | R2.5 / R2.7 | 当前特化request builder只接ROOT_ZONE_SCENARIO_SELECTION / IRRIGATION_CANDIDATE_FROM_SCENARIO；其他动作只增加精确source adapter，不重建审批系统。 |
+| OperationPlan：apps/server/src/domain/operations/operation_plan_from_approval_decision_builder_v1.ts | REUSE / CREATED ONLY | R2.5 | 从approved recommendation-derived decision创建CREATED；不产生transition、Task、Dispatch、Receipt、ROI或Field Memory。 |
+| FOUI：apps/server/src/routes/product_v1.ts；apps/server/src/product_projection/customer/customer_product_projection_builder_v1.ts；FOUI projection contracts | REUSE READ / MISSING ACTION CASE | R2.6 | 现有GET overview/fields/field workspace；Action Case builder NOT_IMPLEMENTED，Decision-Time/Capability Availability未绑定；只读GET/HEAD，不承载命令。 |
+| Water Ledger / Assets：FDW src/water-ledger.mjs；GEOX domain/controlplane/irrigation_action_mapping_v1.ts | REUSE DECLARED DATA / UNKNOWN AVAILABILITY | R2.4 | water ledger的calculation_authority=false、execution_authority=false；没有已核实水权/配额/水源容量。未知容量不作为可行供水。 |
+| Cost / ROI：apps/server/src/projections/program_cost_v1.ts；apps/server/src/routes/programs_core_v1.ts；apps/server/src/domain/agronomy/cost_model.ts；apps/server/src/domain/cost_model.ts | REUSE WITH FIX BEFORE AGGREGATION | R2.4–R2.5 | 修复混币汇总并区分估算/实账/假设；无汇率来源不做FX合并；固定费率和ROI假设不能展示为真实成本或已实现收益。 |
+| Human availability：apps/server/src/routes/human_executors_v1.ts；apps/server/src/domain/human_ops_v1.ts | REUSE / AVAILABILITY NOT VERIFIED | R2.4 | 已有团队、人员、能力和work assignment对象；当前可用人员、资质有效期和实时availability未证，不得推断资源容量。 |
+
+该矩阵是R2.0的源码依赖与接续分类，不是新增能力注册、架构合同或生产资格。后续每个工作包只在其范围内重新读取相关源码和最新中枢记录，不重跑全仓盘点。
