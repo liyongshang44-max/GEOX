@@ -49,10 +49,10 @@ function Workbench({transport,field}:{transport:ManagerTransport;field:string}){
   if(x.test_only!==true||x.production_eligible!==false||x.action_authority!==false)throw new ReadError("服务端资格边界不符",409,write);
   return x.item as T;
  }
- const clear=()=>{setInputs(null);setCurrent(null);setHistory(null);setBasis(null);setForm(empty());setSelectedReview(null);setShowReview(false);};
+ const clear=()=>{setInputs(null);setCurrent(null);setHistory(null);setBasis(null);setForm(empty());setSelectedReview(null);setShowReview(false);setNewSeason(false);setSeasonId('');setChosenCrop('');};
  const run=async(fn:()=>Promise<void>)=>{if(lock.current)return;lock.current=true;setBusy(true);setError("");try{await fn();}catch(e){if(alive.current){if(e instanceof ReadError){if(e.status===401||e.status===403)clear();if(e.unknownWrite)setUnknown(true);setError(e.unknownWrite?"写入结果不确定。请回读服务端记录，不要重复提交。":e.status===409?"版本或业务约束冲突："+e.message:e.message);}else setError(e instanceof Error?e.message:"未知错误");}}finally{lock.current=false;if(alive.current)setBusy(false);}};
  const load=async()=>{const x=await call<Inputs>("GET","/programs");if(x.field_id!==field||!Array.isArray(x.seasons)||!Array.isArray(x.programs)||x.programs.some(p=>p.payload.field_id!==field))throw Error("田块范围不符");if(alive.current)setInputs(x);return x;};
- const accept=(p:Program)=>{if(p.payload.field_id!==field||!id(p.fact_id)||!id(p.payload.program_id))throw Error("Program回执范围不符");if(alive.current){setCurrent(p);setForm(formOf(p));setHistory(null);setBasis(null);setSelectedReview(null);}};
+ const accept=(p:Program)=>{if(p.payload.field_id!==field||!id(p.fact_id)||!id(p.payload.program_id))throw Error("Program回执范围不符");if(alive.current){setCurrent(p);setForm(formOf(p));setHistory(null);setBasis(null);setSelectedReview(null);setNewSeason(false);setSeasonId('');setChosenCrop('');}};
  const open=async(program:string)=>accept(await call<Program>("GET","/programs/"+part(program)));
  const patch=(k:keyof Form,value:Form[keyof Form])=>setForm(v=>({...v,[k]:value}));
  const textInput=(label:string,k:keyof Form,type="text")=><label>{label}<input aria-label={label} type={type} value={String(form[k])} onChange={e=>patch(k,e.target.value)} disabled={busy}/></label>;
