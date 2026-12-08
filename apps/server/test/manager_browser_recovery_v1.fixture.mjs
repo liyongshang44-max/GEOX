@@ -107,6 +107,24 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     await click();const response=await pending;assert.equal(response.status(),200,await response.text());return (await response.json()).item;
    };
    await begin();
+   if(joint.r2.preseason){
+    await page.getByText('当前无已登记作物季。', {exact:false}).waitFor();
+    assert.equal(await page.getByRole('button',{name:'创建草稿',exact:true}).isDisabled(),true);
+    await page.getByRole('button',{name:'打开作物选择',exact:true}).click();
+    await page.getByLabel('问题标识').fill('review-no-soil');
+    await page.getByLabel('目标开始日期').fill('2027-04-01');
+    await page.getByLabel('目标结束日期').fill('2027-10-01');
+    const pending=page.waitForResponse(r=>r.url()===origin+root+'/crop-reviews'&&r.request().method()==='POST');
+    await page.getByRole('button',{name:'保存问题',exact:true}).click();
+    const response=await pending;assert.equal(response.status(),200,await response.text());
+    const created=await response.json();assert.equal(created.basis.intent.review_id,'review-no-soil');
+    assert.deepEqual(created.basis.intent.crop_codes,['CORN','SOYBEAN']);assert.equal(created.result.action_authority,false);
+    await page.getByRole('button',{name:'关联此作物选择问题到经营计划',exact:true}).click();
+    await page.getByText(/^已选择问题：review-no-soil/).waitFor();
+    assert.equal(await page.getByRole('button',{name:'创建草稿',exact:true}).isDisabled(),true);
+    console.log('PASS R2_PRESEASON_CROP_REVIEW_WITHOUT_SEASON_TEST_ONLY');
+    return {review_id:created.basis.intent.review_id,basis_sha256:created.result.basis_sha256};
+   }
    await page.getByLabel('计划名称',{exact:true}).fill('TEST_ONLY R2 browser');
    await page.getByLabel('实际作物季',{exact:true}).selectOption(joint.r2.season);
    for(const label of ['产量','品质','残留控制','节水','成本'])await page.getByLabel(label,{exact:true}).selectOption('medium');
