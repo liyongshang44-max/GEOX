@@ -91,12 +91,16 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
   if(joint?.r2){
    const root='/api/v1/manager/fields/'+field;
    const decisions=origin+'/manager/decisions';
+   const observations=[];
+   page.on('response',r=>{if(r.url()===origin+'/api/v1/manager/fields'||r.url()===origin+root+'/programs')observations.push({path:new URL(r.url()).pathname,status:r.status()});});
    const begin=async()=>{
     await page.goto(origin+'/manager');
     if(joint.realGateway)await joint.realGateway.login(page);else await page.getByRole('link',{name:'经理登录'}).click();
     await page.goto(decisions);
     await page.getByRole('heading',{name:'农场经理决策工作台',exact:true}).waitFor();
-    await page.getByLabel('实际作物季',{exact:true}).waitFor();
+    try{await page.getByLabel('实际作物季',{exact:true}).waitFor();}
+    catch(e){console.log('R2_BROWSER_INPUT_READ_DIAGNOSTIC',JSON.stringify({responses:observations,alerts:await page.getByRole('alert').allTextContents()}));throw e;}
+    assert.ok(observations.some(x=>x.path===root+'/programs'&&x.status===200),'R2_PROGRAM_INPUT_HTTP_NOT_OBSERVED');
    };
    const receive=async(method,path,click)=>{
     const pending=page.waitForResponse(r=>r.url()===origin+path&&r.request().method()===method);
