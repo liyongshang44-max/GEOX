@@ -125,6 +125,25 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     console.log('PASS R2_PRESEASON_CROP_REVIEW_WITHOUT_SEASON_TEST_ONLY');
     return {review_id:created.basis.intent.review_id,basis_sha256:created.result.basis_sha256};
    }
+   if(joint.r2.linked){
+    const expected=joint.r2.linked;
+    await page.getByRole('button',{name:'打开作物选择',exact:true}).click();
+    await page.getByRole('button',{name:'关联此作物选择问题到经营计划',exact:true}).click();
+    await page.getByText(/^已选择问题：review-no-soil/).waitFor();
+    await page.getByLabel('计划名称',{exact:true}).fill('TEST_ONLY selected crop plan');
+    await page.getByLabel('实际作物季',{exact:true}).selectOption(expected.season);
+    for(const label of ['产量','品质','残留控制','节水','成本'])await page.getByLabel(label,{exact:true}).selectOption('medium');
+    await page.getByLabel('预算币种（如 USD）',{exact:true}).fill('EUR');
+    const program=await receive('POST',root+'/programs',()=>page.getByRole('button',{name:'创建草稿',exact:true}).click());
+    assert.equal(program.payload.crop_selection.review_id,'review-no-soil');
+    assert.equal(program.payload.crop_selection.review_basis_sha256,expected.basis_sha256);
+    assert.equal(program.payload.crop_selection.selected_crop_code,'CORN');
+    await page.getByText(/^作物选择问题：review-no-soil/).waitFor();
+    const basis=await receive('POST',root+'/decision-bases',()=>page.getByRole('button',{name:'保存决策依据',exact:true}).click());
+    assert.deepEqual(basis.snapshot.assertions.find(x=>x.kind==='DECLARED_FIELD_PROGRAM').value.crop_selection,program.payload.crop_selection);
+    console.log('PASS R2_BROWSER_CROP_REVIEW_TO_PROGRAM_BASIS_TEST_ONLY');
+    return {program,basis};
+   }
    await page.getByLabel('计划名称',{exact:true}).fill('TEST_ONLY R2 browser');
    await page.getByLabel('实际作物季',{exact:true}).selectOption(joint.r2.season);
    for(const label of ['产量','品质','残留控制','节水','成本'])await page.getByLabel(label,{exact:true}).selectOption('medium');
