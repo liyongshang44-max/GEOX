@@ -34,12 +34,12 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
    if(path.startsWith('/api/v1/manager/')||/^\/api\/v1\/fields\/[A-Za-z0-9_-]+\/soil-documents(?:\/[A-Za-z0-9_-]+\/confirm)?$/.test(path)){
     if(!csrf)return json(res,401,{error:'TEST_SESSION_REQUIRED'});
     if(method!=='GET'&&req.headers['x-fdw-csrf']!==csrf)return json(res,403,{error:'TEST_CSRF_REQUIRED'});
-    if(!['GET','POST'].includes(method))return json(res,405,{error:'TEST_METHOD_DENIED'});
-    let payload; if(method==='POST'){const chunks=[];for await(const chunk of req)chunks.push(chunk);payload=Buffer.concat(chunks).toString('utf8');}
-    const response=await app.inject({method,url:path+url.search,headers:{authorization:'Bearer fixture-native',...(method==='POST'?{'content-type':'application/json'}:{})},...(payload===undefined?{}:{payload})});
+    if(!['GET','POST',...(joint?.r2?['PUT']:[])].includes(method))return json(res,405,{error:'TEST_METHOD_DENIED'});
+    let payload; if(method==='POST'||method==='PUT'){const chunks=[];for await(const chunk of req)chunks.push(chunk);payload=Buffer.concat(chunks).toString('utf8');}
+    const response=await app.inject({method,url:path+url.search,headers:{authorization:'Bearer fixture-native',...(method!=='GET'?{'content-type':'application/json'}:{})},...(payload===undefined?{}:{payload})});
     res.writeHead(response.statusCode,{'content-type':'application/json','cache-control':'no-store'});return res.end(response.body);
    }
-   if(method==='GET'&&(path==='/manager'||path==='/')){res.writeHead(200,{'content-type':'text/html; charset=utf-8'});return res.end(await readFile(resolve(dist,'index.html')));}
+   if(method==='GET'&&(path==='/manager'||path==='/'||(joint?.r2&&path==='/manager/decisions'))){res.writeHead(200,{'content-type':'text/html; charset=utf-8'});return res.end(await readFile(resolve(dist,'index.html')));}
    if(method==='GET'&&/^\/manager-assets\/assets\/[A-Za-z0-9_.-]+\.(js|css)$/.test(path)){
     const name=path.split('/').at(-1);const bytes=await readFile(resolve(dist,'assets',name));
     res.writeHead(200,{'content-type':name.endsWith('.js')?'text/javascript':'text/css'});return res.end(bytes);
@@ -88,6 +88,52 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
    await page.getByText('玉米知识尚未纳入本次发布；双作物证据不完整。',{exact:true}).waitFor();
    return [a,b];
   };
+  if(joint?.r2){
+   const root='/api/v1/manager/fields/'+field;
+   const decisions=origin+'/manager/decisions';
+   const begin=async()=>{
+    await page.goto(origin+'/manager');
+    if(joint.realGateway)await joint.realGateway.login(page);else await page.getByRole('link',{name:'经理登录'}).click();
+    await page.goto(decisions);
+    await page.getByRole('heading',{name:'农场经理决策工作台',exact:true}).waitFor();
+    await page.getByLabel('实际作物季',{exact:true}).waitFor();
+   };
+   const receive=async(method,path,click)=>{
+    const pending=page.waitForResponse(r=>r.url()===origin+path&&r.request().method()===method);
+    await click();const response=await pending;assert.equal(response.status(),200,await response.text());return (await response.json()).item;
+   };
+   await begin();
+   await page.getByLabel('计划名称',{exact:true}).fill('TEST_ONLY R2 browser');
+   await page.getByLabel('实际作物季',{exact:true}).selectOption(joint.r2.season);
+   for(const label of ['产量','品质','残留控制','节水','成本'])await page.getByLabel(label,{exact:true}).selectOption('medium');
+   await page.getByLabel('目标产量 kg/ha',{exact:true}).fill('6500');
+   await page.getByLabel('预算币种（如 USD）',{exact:true}).fill('USD');
+   const first=await receive('POST',root+'/programs',()=>page.getByRole('button',{name:'创建草稿',exact:true}).click());
+   assert.equal(first.payload.revision.edited_by,joint.r2.actor);
+   assert.equal(first.payload.targets.seasonal_irrigation_mm,null);
+   const saved=await receive('POST',root+'/decision-bases',()=>page.getByRole('button',{name:'保存决策依据',exact:true}).click());
+   assert.equal(saved.basis.program_fact_id,first.fact_id);assert.equal(saved.basis.action_authority,false);
+   await page.getByLabel('季节灌溉目标 mm',{exact:true}).fill('0');
+   const programPath=root+'/programs/'+first.payload.program_id;
+   const next=await receive('PUT',programPath,()=>page.getByRole('button',{name:'保存新版本',exact:true}).click());
+   assert.equal(next.payload.revision.previous_fact_id,first.fact_id);assert.equal(next.payload.targets.seasonal_irrigation_mm,0);
+   const old=await receive('GET',programPath+'/versions/'+first.fact_id,()=>page.getByRole('button',{name:'回读上一版本',exact:true}).click());
+   assert.deepEqual(old,first);
+   await page.getByRole('button',{name:'退出登录',exact:true}).click();
+   if(joint.realGateway)await page.waitForURL(origin+'/auth/logged-out');
+   await page.goto(origin+'/manager');
+   await page.getByRole('link',{name:'经理登录'}).waitFor();
+   assert.equal(await page.evaluate(p=>fetch(p).then(r=>r.status),root+'/decision-bases/'+saved.fact_id),401);
+   await begin();
+   await page.getByLabel('已有经营计划',{exact:true}).selectOption(first.payload.program_id);
+   await page.getByText('当前版本：'+next.fact_id,{exact:true}).waitFor();
+   await page.getByLabel('已保存依据 ID',{exact:true}).fill(saved.fact_id);
+   const recovered=await receive('GET',root+'/decision-bases/'+saved.fact_id,()=>page.getByRole('button',{name:'精确回读',exact:true}).click());
+   assert.deepEqual(recovered,saved);
+   await page.getByText('计划版本：'+first.fact_id,{exact:true}).waitFor();
+   console.log('PASS R2_MANAGER_BROWSER_CREATE_EDIT_EXACT_HISTORY_FRESH_SESSION_BASIS_TEST_ONLY',JSON.stringify({identity:joint.realGateway?'REAL_KEYCLOAK_FDW':'ISOLATED_IDENTITY',program_id:first.payload.program_id,first_fact_id:first.fact_id,next_fact_id:next.fact_id,basis_fact_id:saved.fact_id}));
+   return;
+  }
   await page.goto(origin+'/manager');
   await open();
   if(joint?.dual){
