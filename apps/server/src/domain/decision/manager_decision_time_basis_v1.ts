@@ -38,6 +38,12 @@ export type ManagerBasisSourcesV1={
  authorizeAdrTrace?:(a:ManagerAuthorityV1,selection:ManagerBasisSourceSelectionV1)=>Promise<boolean>|boolean;
 };
 const scopeKeys=["tenant_id","project_id","group_id","field_id"] as const;
+const nativeRecord=z.object({object_ref:id,object_hash:sha,source_fact_ref:id,logical_time:instant}).strict();
+const mcftTraceSchema=z.object({scope:selectionSchema.shape.scope,runtime_chain_id:z.string(),state_record:nativeRecord,forecast_record:nativeRecord,
+ visibility_epoch_id:id,semantics:z.literal("TEST_ONLY_NATIVE_PAIR_TRACE_NOT_DECISION_QUALIFIED"),freshness:z.literal("NOT_ESTABLISHED"),action_authority:z.literal(false)}).strict();
+const adrTraceSchema=z.object({review_id:id,basis_sha256:hex,journal_sha256:hex,assessment_refs:z.array(adrRef).min(1).max(64),recorded_at:instant,
+ semantics:z.literal("HISTORICAL_RECORDED_APPLICABILITY_NOT_CURRENT_DECISION_QUALIFICATION"),action_authority:z.literal(false)}).strict();
+const traceSchema=z.object({approval_ref:id,selection_identity:hex,mcft:mcftTraceSchema.nullable(),adr:adrTraceSchema.nullable(),authority_state:z.literal("TRACE_ONLY"),action_authority:z.literal(false)}).strict();
 function selectionIdentity(g:ManagerBasisSourceSelectionV1){const {valid_from,valid_until,...identity}=g;return digest(identity);}
 async function selectionFor(a:ManagerAuthorityV1,p:ProgramFactV1,config?:ManagerBasisSourcesV1){
  const raw=await config?.select(a,p);if(raw==null)return null;
@@ -51,7 +57,8 @@ async function selectionFor(a:ManagerAuthorityV1,p:ProgramFactV1,config?:Manager
 async function bindExactSources(c:PoolClient,a:ManagerAuthorityV1,p:ProgramFactV1,decisionTime:string,config?:ManagerBasisSourcesV1){
  const g=await selectionFor(a,p,config);if(!g)return null;
  const cutoff=Date.parse(decisionTime);
- let mcft=null,adr=null;
+ if(Date.parse(g.valid_from)>cutoff)throw new ProgramHoldV1(409,"DECISION_SOURCE_GRANT_AFTER_CUTOFF");
+ let mcft:z.infer<typeof mcftTraceSchema>|null=null,adr:z.infer<typeof adrTraceSchema>|null=null;
  if(g.mcft){
   const visibility=new CanonicalFactVisibilityMetadataRepositoryV1();
   const epoch=await visibility.resolveActiveEpochId(c);
@@ -63,8 +70,8 @@ async function bindExactSources(c:PoolClient,a:ManagerAuthorityV1,p:ProgramFactV
     throw new ProgramHoldV1(409,"DECISION_MCFT_SOURCE_AFTER_CUTOFF");
   // Native object hashes and exact fact identities, not a newly generated hash
   // presented as scientific authority. Zone support remains zone-specific.
-  mcft={scope:g.scope,runtime_chain_id:n.runtime_chain_id,state_record:n.state_record,forecast_record:n.forecast_record,
-    visibility_epoch_id:epoch,semantics:"TEST_ONLY_NATIVE_PAIR_TRACE_NOT_DECISION_QUALIFIED",freshness:"NOT_ESTABLISHED",action_authority:false};
+  mcft=mcftTraceSchema.parse({scope:g.scope,runtime_chain_id:n.runtime_chain_id,state_record:n.state_record,forecast_record:n.forecast_record,
+    visibility_epoch_id:epoch,semantics:"TEST_ONLY_NATIVE_PAIR_TRACE_NOT_DECISION_QUALIFIED",freshness:"NOT_ESTABLISHED",action_authority:false});
  }
  if(g.adr){
   const v=g.adr,s=scopeKeys.map(k=>String(a[k]));
@@ -78,8 +85,8 @@ async function bindExactSources(c:PoolClient,a:ManagerAuthorityV1,p:ProgramFactV
   if(digest(result.assessment_refs)!==digest(v.assessment_refs))throw new ProgramHoldV1(409,"DECISION_ADR_ASSESSMENT_REFS_MISMATCH");
   // Only exact historical source references. No licensed content, no action
   // mapping or crop/zone applicability is inferred from the review.
-  adr={review_id:v.review_id,basis_sha256:v.basis_sha256,journal_sha256:v.journal_sha256,assessment_refs:result.assessment_refs,
-   recorded_at:new Date(last).toISOString(),semantics:"HISTORICAL_RECORDED_APPLICABILITY_NOT_CURRENT_DECISION_QUALIFICATION",action_authority:false};
+  adr=adrTraceSchema.parse({review_id:v.review_id,basis_sha256:v.basis_sha256,journal_sha256:v.journal_sha256,assessment_refs:result.assessment_refs,
+   recorded_at:new Date(last).toISOString(),semantics:"HISTORICAL_RECORDED_APPLICABILITY_NOT_CURRENT_DECISION_QUALIFICATION",action_authority:false});
  }
  const current=await selectionFor(a,p,config);
  if(!current||selectionIdentity(current)!==selectionIdentity(g))throw new ProgramHoldV1(409,"DECISION_SOURCE_GRANT_CHANGED");
@@ -119,7 +126,7 @@ export async function captureManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAu
     authority_state:"TRACE_ONLY" as const,
     captured_by:a.actor_id,grant_source_ref:a.grant_source_ref,
     missing_sources:missing.filter(x=>!(trace?.mcft&&["MCFT_STATE","MCFT_FORECAST"].includes(x))&&!(trace?.adr&&x==="ADR_APPLICABILITY")),
-    state_refs:trace?.mcft?[trace.mcft.state_record.object_ref]:[],forecast_refs:trace?.mcft?[trace.mcft.forecast_record.object_ref]:[],
+    state_refs:trace?.mcft?[trace.mcft!.state_record.object_ref]:[],forecast_refs:trace?.mcft?[trace.mcft!.forecast_record.object_ref]:[],
     scenario_refs:[],knowledge_claim_refs:[],...(trace?{source_trace:trace}:{}),
     policy_refs:[],permission_refs:[],action_window_refs:[],
     uncertainty:"UNKNOWN",freshness:"NOT_ESTABLISHED",
@@ -148,7 +155,9 @@ export async function readManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAutho
     !snapshot.assertions.every(x=>x.source_ref==="field_program_fact_v1:"+basis.program_fact_id))
     throw new ProgramHoldV1(409,"DECISION_BASIS_IDENTITY_INVALID");
   if(basis.source_trace){
-    const trace=basis.source_trace;
+    const parsedTrace=traceSchema.safeParse(basis.source_trace);
+    if(!parsedTrace.success)throw new ProgramHoldV1(409,"DECISION_SOURCE_TRACE_INVALID");
+    const trace=parsedTrace.data;
     // Reauthorize the retained references, never replace them with new ones.
     // Current source rights loss denies the source-bearing read.
     const declared=snapshot.assertions.find(x=>x.kind==="DECLARED_FIELD_PROGRAM")?.value as {program_id?:string}|undefined;
@@ -158,10 +167,10 @@ export async function readManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAutho
     if(!g||selectionIdentity(g)!==trace.selection_identity||trace.approval_ref!==g.approval_ref||
       trace.authority_state!=="TRACE_ONLY"||trace.action_authority!==false||
       Boolean(trace.mcft)!==Boolean(g.mcft)||Boolean(trace.adr)!==Boolean(g.adr)||
-      (g.mcft&&(digest(trace.mcft.scope)!==digest(g.scope)||trace.mcft.runtime_chain_id!==g.mcft.runtime_chain_id||
-       trace.mcft.state_record.object_ref!==g.mcft.exact_pair.state_record_ref||trace.mcft.state_record.object_hash!==g.mcft.exact_pair.state_record_hash||
-       trace.mcft.forecast_record.object_ref!==g.mcft.exact_pair.forecast_record_ref||trace.mcft.forecast_record.object_hash!==g.mcft.exact_pair.forecast_record_hash))||
-      (g.adr&&(trace.adr.review_id!==g.adr.review_id||trace.adr.basis_sha256!==g.adr.basis_sha256||trace.adr.journal_sha256!==g.adr.journal_sha256||digest(trace.adr.assessment_refs)!==digest(g.adr.assessment_refs))))
+      (g.mcft&&(digest(trace.mcft!.scope)!==digest(g.scope)||trace.mcft!.runtime_chain_id!==g.mcft.runtime_chain_id||
+       trace.mcft!.state_record.object_ref!==g.mcft.exact_pair.state_record_ref||trace.mcft!.state_record.object_hash!==g.mcft.exact_pair.state_record_hash||
+       trace.mcft!.forecast_record.object_ref!==g.mcft.exact_pair.forecast_record_ref||trace.mcft!.forecast_record.object_hash!==g.mcft.exact_pair.forecast_record_hash))||
+      (g.adr&&(trace.adr!.review_id!==g.adr.review_id||trace.adr!.basis_sha256!==g.adr.basis_sha256||trace.adr!.journal_sha256!==g.adr.journal_sha256||digest(trace.adr!.assessment_refs)!==digest(g.adr.assessment_refs))))
       throw new ProgramHoldV1(409,"DECISION_SOURCE_TRACE_READ_UNAVAILABLE");
   }
   // Read the persisted snapshot itself, not a current Program/State/Forecast.
