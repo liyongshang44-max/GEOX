@@ -1,0 +1,61 @@
+import type {FastifyInstance,FastifyRequest,FastifyReply} from "fastify";
+import type {Pool,PoolClient} from "pg";
+import {z} from "zod";
+import {ManagerAuthorityErrorV1,type ManagerAuthorizerV1,type ManagerActionV1,type ManagerAuthorityV1} from "../auth/manager_authority_v1.js";
+import {createManagerProgramV1,editManagerProgramV1,managerProgramCreateV1,managerProgramEditV1,readExactManagerProgramV1,readCurrentManagerProgramV1,ProgramHoldV1} from "../domain/program/manager_field_program_v1.js";
+import {captureManagerDecisionTimeBasisV1,readManagerDecisionTimeBasisV1} from "../domain/decision/manager_decision_time_basis_v1.js";
+
+const id=z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/);
+const exact=z.object({program_id:id,program_fact_id:id}).strict();
+const query=z.object({fact_id:id.optional()}).strict();
+const prefix="/api/v1/manager/fields/:field_id";
+const readActions=new Set<ManagerActionV1>(["READ_FIELD_PROGRAM","READ_DECISION_BASIS"]);
+export function registerManagerDecisionWorkbenchV1(app:FastifyInstance,pool:Pool,authority:ManagerAuthorizerV1){
+ const run=async(req:FastifyRequest,reply:FastifyReply,action:ManagerActionV1,fn:(c:PoolClient,a:ManagerAuthorityV1,current:()=>void)=>Promise<unknown>)=>{
+  reply.header("cache-control","no-store");
+  const p=req.params as Record<string,unknown>;
+  if(!p || !Object.values(p).every(x=>id.safeParse(x).success)||!id.safeParse(p.field_id).success)
+    return reply.code(404).send({ok:false,error:"NOT_FOUND"});
+  if((action!=="READ_FIELD_PROGRAM"||!p.program_id)&&Object.keys((req.query??{}) as object).length)
+    return reply.code(400).send({ok:false,error:"QUERY_INVALID"});
+  const field=p.field_id as string;
+  const token=/^Bearer ([^\s]+)$/i.exec(String(req.headers.authorization??""))?.[1];
+  if(!token)return reply.code(401).send({ok:false,error:"MANAGER_CREDENTIAL_REQUIRED"});
+  let c:PoolClient|undefined;
+  try{
+   const a=await authority.authorize(token,field,action);
+   const current=()=>authority.assertCurrent(a,field,action);
+   current();
+   c=await pool.connect();
+   await c.query(readActions.has(action)?"BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY":
+      action==="CAPTURE_DECISION_BASIS"?"BEGIN ISOLATION LEVEL REPEATABLE READ":"BEGIN");
+   await c.query("SET LOCAL lock_timeout='5s'");
+   await c.query("SET LOCAL statement_timeout='15s'");
+   const result=await fn(c,a,current);
+   current();
+   await c.query("COMMIT");
+   if(readActions.has(action))current();
+   return reply.send({ok:true,test_only:true,production_eligible:false,action_authority:false,item:result});
+  }catch(e){
+   if(c)await c.query("ROLLBACK").catch(()=>{});
+   if(e instanceof ManagerAuthorityErrorV1||e instanceof ProgramHoldV1)return reply.code(e.status).send({ok:false,error:e.message});
+   if(e instanceof z.ZodError)return reply.code(400).send({ok:false,error:"INVALID_INPUT"});
+   req.log.error({sqlstate:(e as any)?.code??null},"R2 Manager transaction failed");
+   return reply.code(503).send({ok:false,error:"R2_MANAGER_UNAVAILABLE"});
+  }finally{c?.release();}
+ };
+ app.post(prefix+"/programs",{bodyLimit:32768},(req,reply)=>run(req,reply,"WRITE_FIELD_PROGRAM",(c,a,current)=>
+   createManagerProgramV1(c,a,managerProgramCreateV1.parse(req.body),current)));
+ app.put(prefix+"/programs/:program_id",{bodyLimit:32768},(req,reply)=>run(req,reply,"WRITE_FIELD_PROGRAM",(c,a,current)=>
+   editManagerProgramV1(c,a,(req.params as any).program_id,managerProgramEditV1.parse(req.body),current)));
+ app.get(prefix+"/programs/:program_id",(req,reply)=>run(req,reply,"READ_FIELD_PROGRAM",(c,a)=>{
+   const q=query.parse(req.query??{}),program=(req.params as any).program_id;
+   return q.fact_id?readExactManagerProgramV1(c,a,program,q.fact_id):readCurrentManagerProgramV1(c,a,program);
+ }));
+ app.post(prefix+"/decision-bases",{bodyLimit:4096},(req,reply)=>run(req,reply,"CAPTURE_DECISION_BASIS",(c,a,current)=>{
+   const b=exact.parse(req.body);
+   return captureManagerDecisionTimeBasisV1(c,a,b.program_id,b.program_fact_id,current);
+ }));
+ app.get(prefix+"/decision-bases/:fact_id",(req,reply)=>run(req,reply,"READ_DECISION_BASIS",(c,a)=>
+   readManagerDecisionTimeBasisV1(c,a,(req.params as any).fact_id)));
+}
