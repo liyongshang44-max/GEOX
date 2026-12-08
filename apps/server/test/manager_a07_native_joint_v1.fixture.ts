@@ -284,7 +284,7 @@ try{
  const boundary=await req('GET',base+'/'+f+'/geometry');assert.equal(boundary.statusCode,200,boundary.body);
  const updated=await req('PUT',base+'/'+f,{polygon_geojson:climateGeometry??{type:'Polygon',coordinates:[[[0,0],[2,0],[2,2],[0,2],[0,0]]]},expected_updated_ts_ms:boundary.json().field_updated_ts_ms});assert.equal(updated.statusCode,200,updated.body);
  // Reuse this isolated browser/PG joint run, not the already accepted PG race test.
- const r2Actions=['READ_FIELD_PROGRAM','WRITE_FIELD_PROGRAM','CAPTURE_DECISION_BASIS','READ_DECISION_BASIS'] as const;
+ const r2Actions=['READ_FIELD_PROGRAM','WRITE_FIELD_PROGRAM','CAPTURE_DECISION_BASIS','READ_DECISION_BASIS','CREATE_PLANNED_SEASON'] as const;
  for(const action of r2Actions)grants.add(action);
  const beforeSeason=await admin.query("SELECT season_id FROM public.field_season_index_v1 WHERE tenant_id=$1 AND field_id=$2",[t,f]);
  assert.equal(beforeSeason.rowCount,0);
@@ -292,7 +292,7 @@ try{
  assert.equal(pre?.review_id,'review-no-soil');
  assert.equal((await admin.query("SELECT season_id FROM public.field_season_index_v1 WHERE tenant_id=$1 AND field_id=$2",[t,f])).rowCount,0);
  const r2Season='r2-browser-season',r2Now=Date.now();
- await admin.query("INSERT INTO public.field_season_index_v1(tenant_id,field_id,season_id,name,crop,status,created_ts_ms,updated_ts_ms) VALUES($1,$2,$3,$4,$5,$6,$7,$7)",[t,f,r2Season,'TEST_ONLY browser season','wheat','ACTIVE',r2Now]);
+ await admin.query("INSERT INTO public.field_season_index_v1(tenant_id,field_id,season_id,name,crop,start_date,end_date,status,created_ts_ms,updated_ts_ms) VALUES($1,$2,$3,$4,$5,'2026-01-01','2026-12-31','ACTIVE',$6,$6)",[t,f,r2Season,'TEST_ONLY browser season','wheat',r2Now]);
  // Reuse the existing native runtime producer with controlled inputs. This
  // is a same-scope TEST_ONLY fact pair, not actual crop/root-zone evidence.
  const r2Scope={tenant_id:t,project_id:p,group_id:g,field_id:f,season_id:r2Season,zone_id:'r2-test-zone'};
@@ -320,29 +320,41 @@ try{
  // review-no-soil was created through the actual pre-season browser; use that exact existing record.
  const basisRow=(await admin.query("SELECT basis,result FROM geox_manager_v1.field_crop_review_p3_v1 WHERE tenant_id=$1 AND review_id=$2",[t,'review-no-soil'])).rows[0];
  assert.equal(basisRow.result.basis_sha256,pre.basis_sha256);
- // An existing planned season is a separate admitted business input. This
- // fixture inserts it explicitly in the isolated test DB, never in the
- // customer runtime. No new manager season-write authority is inferred.
+ // No seeded planned season: browser uses the actual authorized atomic command.
  const plannedSeason='r2-review-planned-season';
- await admin.query("INSERT INTO public.field_season_index_v1(tenant_id,field_id,season_id,name,crop,start_date,end_date,status,created_ts_ms,updated_ts_ms) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$9)",[t,f,plannedSeason,'TEST_ONLY planned maize','CORN','2027-04-01','2027-10-01','PLANNED',Date.now()]);
+ const plannedRows=()=>admin.query("SELECT season_id,crop,start_date,end_date,status FROM public.field_season_index_v1 WHERE tenant_id=$1 AND field_id=$2 AND season_id=$3",[t,f,plannedSeason]);
+ assert.equal((await plannedRows()).rowCount,0);
  for(const action of r2Actions)grants.add(action);
  r2Selection=null;
- const linkedInput={name:'TEST_ONLY selected crop plan',request_id:'r2-linked-crop-review',season_id:plannedSeason,crop_code:'CORN',crop_review_id:'review-no-soil',goal_profile:{yield_priority:'high',quality_priority:'medium',residue_priority:'medium',water_saving_priority:'medium',cost_priority:'high'},targets:{yield_kg_per_ha:null,seasonal_irrigation_mm:null},constraints:{forbid_pesticide_classes:[],forbid_fertilizer_types:[],max_irrigation_mm_per_day:null,manual_approval_required_for:[],allow_night_irrigation:false},budget:{max_cost_total:null,currency:'EUR'}};
+ const linkedInput={name:'TEST_ONLY selected crop plan',request_id:'r2-linked-crop-review',season_id:plannedSeason,crop_code:'CORN',crop_review_id:'review-no-soil',create_planned_season:true,goal_profile:{yield_priority:'high',quality_priority:'medium',residue_priority:'medium',water_saving_priority:'medium',cost_priority:'high'},targets:{yield_kg_per_ha:null,seasonal_irrigation_mm:null},constraints:{forbid_pesticide_classes:[],forbid_fertilizer_types:[],max_irrigation_mm_per_day:null,manual_approval_required_for:[],allow_night_irrigation:false},budget:{max_cost_total:null,currency:'EUR'}};
+ grants.delete('CREATE_PLANNED_SEASON');
+ assert.equal((await req('POST',base+'/'+f+'/programs',linkedInput)).statusCode,403);
+ assert.equal((await plannedRows()).rowCount,0);
+ grants.add('CREATE_PLANNED_SEASON');
  grants.delete('READ_CROP_REVIEW');
  assert.equal((await req('POST',base+'/'+f+'/programs',linkedInput)).statusCode,403);
  grants.add('READ_CROP_REVIEW');
  assert.equal((await req('POST',base+'/'+f+'/programs',{...linkedInput,crop_review_id:'unknown-review'})).statusCode,409);
  assert.equal((await req('POST',base+'/'+f+'/programs',{...linkedInput,season_id:r2Season,crop_code:'wheat'})).statusCode,409);
+ assert.equal((await plannedRows()).rowCount,0);
  const linked=await exerciseManagerBrowserRecovery(app,f,base+'/'+f+'/decision-bases',{realGateway:realManager,climate:!!climateHistory,r2:{linked:{season:plannedSeason,basis_sha256:pre.basis_sha256}}});
  assert.ok(linked?.program&&linked?.basis);
  const lp=linked.program;
  assert.deepEqual(lp.payload.crop_selection,{review_id:'review-no-soil',review_basis_sha256:pre.basis_sha256,selected_crop_code:'CORN',target_start_date:'2027-04-01',target_end_date:'2027-10-01',semantics:'MANAGER_SELECTED_CROP_FROM_REVIEW_INTENT_ONLY'});
  assert.equal(lp.payload.status,'DRAFT');
+ assert.deepEqual((await plannedRows()).rows,[{season_id:plannedSeason,crop:'CORN',start_date:'2027-04-01',end_date:'2027-10-01',status:'PLANNED'}]);
+ const seasonFacts=await admin.query("SELECT record_json FROM public.facts WHERE record_json->>'type'='field_season_upserted_v1' AND record_json#>>'{entity,tenant_id}'=$1 AND record_json#>>'{entity,field_id}'=$2 AND record_json#>>'{entity,season_id}'=$3",[t,f,plannedSeason]);
+ assert.equal(seasonFacts.rowCount,1);
+ assert.equal(seasonFacts.rows[0].record_json.payload.status,'PLANNED');assert.equal(seasonFacts.rows[0].record_json.payload.crop_review_basis_sha256,pre.basis_sha256);
+ assert.equal((await req('POST',base+'/'+f+'/programs',{...linkedInput,request_id:'r2-overlap-denied',season_id:'r2-overlap-season'})).statusCode,409);
+ assert.equal((await req('POST',base+'/'+f+'/programs',linkedInput)).statusCode,409);
+ assert.equal((await plannedRows()).rowCount,1);
+ console.log('PASS R2_NATIVE_PLANNED_SEASON_FACT_INDEX_AND_PROGRAM_FROM_BROWSER_TEST_ONLY');
  const lb=linked.basis;
  assert.deepEqual(lb.snapshot.assertions.find((x:any)=>x.kind==='DECLARED_FIELD_PROGRAM').value.crop_selection,lp.payload.crop_selection);
  assert.equal(lb.basis.status,'PARTIAL');assert.equal(lb.basis.action_authority,false);assert.equal(lb.basis.source_trace,undefined);
  assert.deepEqual((await req('GET',base+'/'+f+'/decision-bases/'+lb.fact_id)).json().item,lb);
- const {name:linkedName,request_id:linkedRequest,season_id:linkedSeason,crop_code:linkedCrop,crop_review_id:linkedReview,...linkedEditable}=linkedInput;
+ const {name:linkedName,request_id:linkedRequest,season_id:linkedSeason,crop_code:linkedCrop,crop_review_id:linkedReview,create_planned_season:linkedCreateSeason,...linkedEditable}=linkedInput;
  const lv=await req('PUT',base+'/'+f+'/programs/'+lp.payload.program_id,{...linkedEditable,expected_fact_id:lp.fact_id});
  assert.equal(lv.statusCode,200,lv.body);assert.deepEqual(lv.json().item.payload.crop_selection,lp.payload.crop_selection);
  assert.deepEqual((await req('GET',base+'/'+f+'/programs/'+lp.payload.program_id+'/versions/'+lp.fact_id)).json().item,lp);
