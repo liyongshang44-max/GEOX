@@ -42,6 +42,15 @@ export type FieldProgramV1 = {
     };
     targets?: FieldProgramTargetsV1 | null;
     revision?: FieldProgramRevisionV1 | null;
+    // Historical manager question identity only, not an ADR result or current qualification.
+    crop_selection?: {
+      review_id: string;
+      review_basis_sha256: string;
+      selected_crop_code: string;
+      target_start_date: string;
+      target_end_date: string;
+      semantics: "MANAGER_SELECTED_CROP_FROM_REVIEW_INTENT_ONLY";
+    };
     constraints: {
       forbid_pesticide_classes: string[];
       forbid_fertilizer_types: string[];
