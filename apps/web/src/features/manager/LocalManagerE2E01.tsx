@@ -1,6 +1,7 @@
 import React from 'react';
 import {createRoot} from 'react-dom/client';
 import ManagerWorkspaceV1 from './ManagerWorkspaceV1';
+import ManagerDecisionWorkbenchV1 from './ManagerDecisionWorkbenchV1';
 import '../../styles.css';
 type Session={authenticated:boolean;csrf?:string;expiresAt?:string};
 // Explicit local-manager test composition only. Native read API owns all values.
@@ -71,6 +72,7 @@ function LocalManager(){
  if(err)return <p>{err}</p>;
  if(!session)return <p>正在读取会话</p>;
  if(!session.authenticated)return <main><h1>GEOX 本地经理验收</h1><a href="/auth/login">经理登录</a></main>;
+ if(location.pathname==='/manager/decisions')return <><header style={{padding:12}}><strong>GEOX 农场经理 · TEST_ONLY</strong> <button onClick={()=>void logout()}>退出登录</button></header><ManagerDecisionWorkbenchV1 sessionKey={session.csrf??'session'} transport={transport}/></>;
  return <><header style={{padding:12}}><strong>GEOX 本地经理验收 · 非生产</strong> <button onClick={()=>void logout()}>退出登录</button><p>唯一授权目标：field_geox_e2e01_001。科学状态 UNKNOWN，直至真实 ADR 回执。</p><button onClick={()=>void negative()}>越权目标及租户注入拒绝验证</button><p aria-live="polite">{proof}</p></header><ManagerWorkspaceV1 language="zh" sessionKey={session.csrf??'session'} transport={transport}/>{import.meta.env.VITE_FOP_B5_NATIVE_READ_TEST_ONLY==='1'&&<NativeIrrigationOutcomePanel/>}</>;
 }
 createRoot(document.getElementById('root')!).render(<LocalManager/>);
