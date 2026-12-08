@@ -180,7 +180,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
    // workbench, without changing or replaying the completed crop review.
    if(joint.beforeRevoke){
     const decisionPage=await context.newPage();decisionPage.setDefaultTimeout(20000);
-    try{await decisionPage.goto(origin+'/manager/decisions');await joint.beforeRevoke(decisionPage,origin);}
+    try{await joint.beforeRevoke(decisionPage,origin);}
     finally{await decisionPage.close();}
    }
    await joint.revoke();await page.getByRole('button',{name:'查看农业知识证据'}).click();await page.getByText('知识内容展示权限尚未建立或已失效，请重新读取。',{exact:true}).waitFor();const denied=await read(nativePath.replace('/native-assessment','/knowledge-evidence'));assert.equal(denied.body.display_status,'DISPLAY_PERMISSION_NOT_ESTABLISHED');assert.deepEqual(denied.body.items,[]);
