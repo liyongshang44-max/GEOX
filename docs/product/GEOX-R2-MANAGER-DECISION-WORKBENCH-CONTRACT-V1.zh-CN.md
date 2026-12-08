@@ -325,12 +325,12 @@ Action Case 是组合投影，不是新的领域状态机。必须保留：
 | R2.1 | Field Program 结构化目标、预算、约束及版本化编辑 | R2.0 | 复用 field_program_v1 的最小扩展，不新建 Production Goal 数据库；同时解决 Manager 的精确 Program 命令权限和版本化写入口 |
 | R2.2 | Decision-Time Basis 精确快照及证据绑定 | R2.0 | 精确 scope/time/source refs/limitations/uncertainty |
 | R2.3 | 灌溉候选行动与情景比较 | R2.1 + R2.2 | 一个输入/输出和证据链均可复核的候选行动纵向切片 |
-| R2.4 | 多田块滚动资源分配 | R2.3 + 已验证资源 availability | 有界容量/时间窗口/冲突比较；未知资源不假装可用 |
+| R2.4 | 多田块滚动资源分配 | R2.3 + 已验证资源 availability | 限定范围、经理复核的跨田块资源优先级与时间窗口/冲突比较；未知资源不假装可用，不构建全农场自主规划器 |
 | R2.5 | Principal 决策记录、既有审批链、OperationPlan CREATED | R2.3；依赖精确 Principal/Approver/Operator 权限绑定 | 决策理由、独立审批、CREATED-only plan |
 | R2.6 | FOUI Action Case / Decision-Time / Capability Availability 与 Manager UI | R2.5 authority facts | 只读、精确关联、可追溯客户投影 |
 | R2.7 | 扩展施肥、植保、巡检、播种及作物/季节计划 | 公共决策合同成熟 | 逐动作类型增加适配器，不重建公共框架 |
 
-R2.1 与 R2.2 可并行；R2.3 依赖二者；R2.4 与 R2.5 可在候选合同稳定后并行；R2.6 依赖真实决策/审批事实；R2.7 复用公共框架逐项扩展。
+R2.1 与 R2.2 可并行；R2.3 依赖二者；R2.4 与 R2.5 可在候选合同稳定后并行。R2.4 仅做有界、经理参与的资源分配，不做自主全农场规划。R2.6 依赖真实决策/审批事实；R2.7 复用公共框架逐项扩展。
 
 ## 11. R2 Core 验收标准
 
