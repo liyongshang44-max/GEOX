@@ -10,15 +10,15 @@ import HistoricalForecastPanelV1 from './HistoricalForecastPanelV1';
 import {ProductPageShell,ProductPageHeader,ProductSectionCard} from '../../design-system/product';
 import {managerApi,ManagerApiError,parsePolygon,csvBase64,documentRef,type ClimateContext,type ManagerTransport,type ManagedField,type AdrEvidence,type ScientificResult,type HistoricalForecast,type ObservationPage,type Boundary,type SoilDoc,type Review,type Assessment,type Followup} from '../../api/managerWorkspaceV1';
 type Language='zh'|'en';
-type Props={language:Language;sessionKey:string;transport:ManagerTransport};
+type Props={language:Language;sessionKey:string;transport:ManagerTransport;cropSelectionField?:string;onCropReview?:(review:Review)=>void};
 // Explicit composition only. sessionKey MUST change at logout, principal or tenant
 // change. No legacy AuthProvider, fake session or default route registration.
 export default function ManagerWorkspaceV1(props:Props){return <Workspace key={props.sessionKey} {...props}/>;}
-function Workspace({language,transport}:Props){
+function Workspace({language,transport,cropSelectionField,onCropReview}:Props){
  const tr=(zh:string,en:string)=>language==='zh'?zh:en;
  const api=React.useMemo(()=>managerApi(transport),[transport]);
  const [lands,setLands]=React.useState<ManagedField[]|null>(null);
- const [tab,setTab]=React.useState<'land'|'soil'|'questions'|'history'>('land');
+ const [tab,setTab]=React.useState<'land'|'soil'|'questions'|'history'>(cropSelectionField?'questions':'land');
  const [fieldInput,setFieldInput]=React.useState(''),[name,setName]=React.useState(''),[area,setArea]=React.useState('');
  const [field,setField]=React.useState(''),[boundary,setBoundary]=React.useState<Boundary|null>(null),[polygon,setPolygon]=React.useState('');
  const [docs,setDocs]=React.useState<SoilDoc[]>([]),[reviews,setReviews]=React.useState<Review[]>([]),[more,setMore]=React.useState(false);
@@ -51,7 +51,7 @@ function Workspace({language,transport}:Props){
  const clearField=()=>{setResearch(null);setNativeTwin(null);setClimate(null);setForecast(null);setForecastRun('');setScientific(null);setEvidence(null);setObservations(null);setBoundary(null);setPolygon('');setDocs([]);setReviews([]);setMore(false);setSelected([]);setReview('');setAssessment(null);setFollowups([]);setDocId('');setSource('');setFile(null);setReviewId('');setFollowupId('');setSuccessor('');};
  const loadLands=async()=>{setLands(null);try{const result=await api.lands();if(!alive.current)return;setLands(result.fields);if(field&&!result.fields.some(x=>x.field_id===field)){clearField();setField('');}}catch(e){if(alive.current){clearField();setField('');}throw e;}};
  const openLand=async(id:string)=>{clearField();setField('');const b=await api.boundary(id);if(alive.current){setField(b.field_id);setFieldInput(b.field_id);setBoundary(b);setPolygon(b.geometry?JSON.stringify(b.geometry,null,2):'');}};
- React.useEffect(()=>{void run(loadLands);},[]); // fresh server read for each sessionKey mount
+ React.useEffect(()=>{void run(async()=>{if(!cropSelectionField){await loadLands();return;}const result=await api.lands();if(!alive.current)return;if(!result.fields.some(x=>x.field_id===cropSelectionField))throw Error('CROP_SELECTION_LAND_NOT_AUTHORIZED');setLands(result.fields);await openLand(cropSelectionField);await loadReviews(cropSelectionField);});},[]); // fresh server read for each sessionKey mount
  const loadBoundary=async(id:string)=>{const b=await api.boundary(id);if(!alive.current)return;setBoundary(b);setPolygon(b.geometry?JSON.stringify(b.geometry,null,2):'');};
  const loadDocs=async(id:string)=>{const d=await api.documents(id);if(!alive.current)return;setDocs(d.documents);setSelected([]);};
  const loadReviews=async(id:string)=>{const r=await api.reviews(id);if(!alive.current)return;setReviews(r.reviews);setMore(r.more_history_available);};
@@ -85,9 +85,9 @@ function Workspace({language,transport}:Props){
  const docSelection=eligible.filter(d=>selected.includes(key(d))).map(documentRef);
  const guard=(event:React.FormEvent,fn:()=>Promise<void>)=>{event.preventDefault();void run(fn);};
  const button=(zh:string,en:string,fn:()=>Promise<void>,disabled=false)=><button className="customerButton" type="button" disabled={busy||disabled} onClick={()=>void run(fn)}>{tr(zh,en)}</button>;
- return <ProductPageShell surface="customer" ariaLabel={tr('农场经理工作台','Farm manager workspace')} top={<ProductPageHeader eyebrow="GEOX" title={tr('农场经理工作台','Farm manager workspace')} lead={tr('管理土地、核对资料和跟踪农业问题。','Manage land, verify evidence and track agronomic questions.')} nonclaim={tr('资料确认不代表科学资格；本工作台不产生作业授权。','Evidence confirmation is not scientific qualification; this workspace grants no execution authority.')}/>}>
+ const content=<>
   <nav aria-label={tr('经理业务导航','Manager navigation')} className="customerFilterRow">
-   {([['land','我的土地','My land'],['soil','需要处理','Needs attention'],['questions','农业问题','Agronomic questions'],['history','历史观测','Historical observations']] as const).map(([id,zh,en])=><button key={id} type="button" className={`customerFilterButton ${tab===id?'isActive':''}`} aria-pressed={tab===id} disabled={busy} onClick={()=>setTab(id)}>{tr(zh,en)}</button>)}
+   {([['land','我的土地','My land'],['soil','需要处理','Needs attention'],['questions','农业问题','Agronomic questions'],['history','历史观测','Historical observations']] as const).filter(([id])=>!cropSelectionField||id==='soil'||id==='questions').map(([id,zh,en])=><button key={id} type="button" className={`customerFilterButton ${tab===id?'isActive':''}`} aria-pressed={tab===id} disabled={busy} onClick={()=>setTab(id)}>{tr(zh,en)}</button>)}
   </nav>
   {busy&&<p role="status">{tr('正在等待服务端回执，请勿重复操作。','Waiting for server receipt. Do not repeat the operation.')}</p>}
   {notice&&<p role="status">{notice}</p>}{error&&<div role="alert"><p>{error}</p><details><summary>{tr('技术诊断','Technical diagnostic')}</summary><code>{detail}</code></details></div>}
@@ -120,7 +120,7 @@ function Workspace({language,transport}:Props){
    {button('读取同田块研究情景','Read same-field research scenarios',async()=>{setResearch(null);const x=await api.researchScenarios(field);if(alive.current)setResearch(x);},!field)}
    {research&&<ManagerResearchScenarioPanelV1 key={field+':'+research.archive_sha256} language={language} result={research}/>}
    {more&&<p>{tr('这里只列最近100条历史问题。','Only the most recent 100 questions are listed.')}</p>}
-   {reviews.map(r=><article key={r.review_id}><h3>{r.review_id}</h3><p>{r.intent.target_start_date} – {r.intent.target_end_date} · {status(r.status)}</p>{button('查看评价进度','Read assessment status',async()=>{setReview(r.review_id);setClimate(null);setAssessment(null);setScientific(null);setEvidence(null);setFollowups([]);await loadAssessment(field,r.review_id);})}</article>)}
+   {reviews.map(r=><article key={r.review_id}><h3>{r.review_id}</h3><p>{r.intent.target_start_date} – {r.intent.target_end_date} · {status(r.status)}</p>{button('查看评价进度','Read assessment status',async()=>{setReview(r.review_id);setClimate(null);setAssessment(null);setScientific(null);setEvidence(null);setFollowups([]);await loadAssessment(field,r.review_id);})}{cropSelectionField&&onCropReview&&<button className="customerButton" type="button" disabled={busy||field!==cropSelectionField} onClick={()=>onCropReview(r)}>{tr('关联此作物选择问题到经营计划','Link this crop question to a business program')}</button>}</article>)}
    {review&&<article><h3>{tr('当前问题','Current question')}: {review}</h3>
     {assessment&&<><p>{status(assessment.status)}</p><p>{tr('原生评价引用数','Native assessment reference count')}: {assessment.assessment_refs.length}</p>{assessment.retrieval&&<p>{tr('知识候选数（非科学适用性结论）','Knowledge candidates (not a scientific applicability result)')}: {assessment.retrieval.candidate_count}</p>}<details><summary>{tr('原生引用及诊断','Native references and diagnostics')}</summary>{assessment.error_code&&<code>{assessment.error_code}</code>}<ul>{assessment.receipts.map(r=><li key={r.ref.logical_id}>{r.operation} · {r.ref.logical_id} · {r.ref.version} · {r.ref.semantic_hash}</li>)}{assessment.assessment_refs.map(ref=><li key={ref.semantic_hash}>{ref.logical_id} · {ref.version} · {ref.semantic_hash}</li>)}</ul></details></>}
     {assessment?.status==='NOT_REQUESTED'&&assessment.bounded_async_max_execution_ms!==undefined&&<p>{tr('提交后允许在当前身份和田块权限持续有效时后台评价，最长授权本次执行','Submitting authorizes this evaluation while identity and land grants remain valid, for up to')} {assessment.bounded_async_max_execution_ms/1000} {tr('秒。关闭页面不代表撤销授权；权限失效后停止新操作。','seconds. Closing the page does not revoke authorization; new operations stop when authority is invalid.')}</p>}
@@ -158,5 +158,7 @@ function Workspace({language,transport}:Props){
    {button('读取历史72小时预测及情景','Read historical 72-hour forecasts and scenarios',async()=>{setForecast(null);setForecastRun('');const x=await api.historicalForecast(field);if(alive.current){setForecast(x);setForecastRun(x.runs[0]?.forecast_ref.object_id??'');}},!field)}
    {forecast&&<HistoricalForecastPanelV1 language={language} forecast={forecast} runId={forecastRun} onRunChange={setForecastRun}/>} 
   </ProductSectionCard>}
- </ProductPageShell>;
+ </>;
+ if(cropSelectionField)return content;
+ return <ProductPageShell surface="customer" ariaLabel={tr('农场经理工作台','Farm manager workspace')} top={<ProductPageHeader eyebrow="GEOX" title={tr('农场经理工作台','Farm manager workspace')} lead={tr('管理土地、核对资料和跟踪农业问题。','Manage land, verify evidence and track agronomic questions.')} nonclaim={tr('资料确认不代表科学资格；本工作台不产生作业授权。','Evidence confirmation is not scientific qualification; this workspace grants no execution authority.')}/>}>{content}</ProductPageShell>;
 }
