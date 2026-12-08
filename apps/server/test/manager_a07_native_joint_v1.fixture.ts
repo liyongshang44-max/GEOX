@@ -284,6 +284,13 @@ try{
  const boundary=await req('GET',base+'/'+f+'/geometry');assert.equal(boundary.statusCode,200,boundary.body);
  const updated=await req('PUT',base+'/'+f,{polygon_geojson:climateGeometry??{type:'Polygon',coordinates:[[[0,0],[2,0],[2,2],[0,2],[0,0]]]},expected_updated_ts_ms:boundary.json().field_updated_ts_ms});assert.equal(updated.statusCode,200,updated.body);
  // Reuse this isolated browser/PG joint run, not the already accepted PG race test.
+ const r2Actions=['READ_FIELD_PROGRAM','WRITE_FIELD_PROGRAM','CAPTURE_DECISION_BASIS','READ_DECISION_BASIS'] as const;
+ for(const action of r2Actions)grants.add(action);
+ const beforeSeason=await admin.query("SELECT season_id FROM public.field_season_index_v1 WHERE tenant_id=$1 AND field_id=$2",[t,f]);
+ assert.equal(beforeSeason.rowCount,0);
+ const pre=await exerciseManagerBrowserRecovery(app,f,base+'/'+f+'/decision-bases',{realGateway:realManager,climate:!!climateHistory,r2:{preseason:true}});
+ assert.equal(pre?.review_id,'review-no-soil');
+ assert.equal((await admin.query("SELECT season_id FROM public.field_season_index_v1 WHERE tenant_id=$1 AND field_id=$2",[t,f])).rowCount,0);
  const r2Season='r2-browser-season',r2Now=Date.now();
  await admin.query("INSERT INTO public.field_season_index_v1(tenant_id,field_id,season_id,name,crop,status,created_ts_ms,updated_ts_ms) VALUES($1,$2,$3,$4,$5,$6,$7,$7)",[t,f,r2Season,'TEST_ONLY browser season','wheat','ACTIVE',r2Now]);
  // Reuse the existing native runtime producer with controlled inputs. This
@@ -301,8 +308,6 @@ try{
  try{pair=await persistCustomerNativeRuntimeTestOnlyV1({pool:runtime,scope:r2Scope,runtime_chain_id:chain,state:run.state,forecast:run.forecast,parameter_sources:run.parameter_source_resolution,selected_evidence_refs:run.selected_evidence_refs,previous_state_record_ref:null,previous_state_record_hash:null,customer_config:config});}
  finally{if(oldI1===undefined)delete process.env.MCFT_I1_TEST_ONLY;else process.env.MCFT_I1_TEST_ONLY=oldI1;}
  r2Selection={purpose:'TEST_ONLY_TRACE_CAPTURE_AND_READ',approval_ref:'test:r2-source-trace',actor_id:actorId,mapping_version:mappingVersion,valid_from:new Date().toISOString(),valid_until:new Date(Date.now()+240000).toISOString(),scope:r2Scope,mcft:{runtime_chain_id:chain,exact_pair:{state_record_ref:pair.state_record.object_ref,state_record_hash:pair.state_record.object_hash,forecast_record_ref:pair.forecast_record.object_ref,forecast_record_hash:pair.forecast_record.object_hash}}};
- const r2Actions=['READ_FIELD_PROGRAM','WRITE_FIELD_PROGRAM','CAPTURE_DECISION_BASIS','READ_DECISION_BASIS'] as const;
- for(const action of r2Actions)grants.add(action);
  const r2Browser=await exerciseManagerBrowserRecovery(app,f,base+'/'+f+'/decision-bases',{realGateway:realManager,climate:!!climateHistory,r2:{season:r2Season,actor:actorId,pair}});
  assert.ok(r2Browser?.program&&r2Browser?.basis);
  const sourceGrant=r2Selection;
@@ -312,8 +317,9 @@ try{
  r2Selection=sourceGrant;
  assert.deepEqual((await req('GET',base+'/'+f+'/decision-bases/'+r2Browser.basis.fact_id)).json().item,r2Browser.basis);
  for(const action of r2Actions)grants.delete(action);
- const saved=await req('POST',base+'/'+f+'/crop-reviews',{review_id:'review-no-soil',crop_codes:['CORN','SOYBEAN'],target_start_date:'2027-04-01',target_end_date:'2027-10-01',documents:[]});assert.equal(saved.statusCode,200,saved.body);
+ // review-no-soil was created through the actual pre-season browser; use that exact existing record.
  const basisRow=(await admin.query("SELECT basis,result FROM geox_manager_v1.field_crop_review_p3_v1 WHERE tenant_id=$1 AND review_id=$2",[t,'review-no-soil'])).rows[0];
+ assert.equal(basisRow.result.basis_sha256,pre.basis_sha256);
  runAdmission={approval_ref:'TEST_ONLY:joint-run',valid_until_ms:Date.parse(ownerEnd),a01:wirePrincipal(actor),a07:wirePrincipal(runtimeActor),runtime_authorization_ref:toWireRef(retrievalAuth),mapping:{manager_scope:binding.manager_scope,review_id:binding.review_id,basis_sha256:basisRow.result.basis_sha256,intent:basisRow.basis.intent,target_binding_ref:'TEST_ONLY:joint-target',decision_mapping_ref:'TEST_ONLY:joint-decision',target_ref:target,deployment_ref:binding.deployment_ref,runtime_profile_ref:binding.runtime_profile_ref,knowledge_release_ref:binding.knowledge_release_ref,decision_type:decisionType,objective_code:'FIXTURE_TRANSPORT_ONLY',use_purpose:use,decision_horizon:{duration:'P1Y'},decision_deadline:new Date(Date.now()+86400000).toISOString(),crop_action_bindings:basisRow.basis.intent.crop_codes.map((crop_code:string)=>({crop_code,action_code:crop_code}))}};
  if(dual){
   for(const action of ['READ_SOIL_DOCUMENT','UPLOAD_SOIL_DOCUMENT','CONFIRM_SOIL_DOCUMENT'] as const)grants.add(action);
