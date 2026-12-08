@@ -18,7 +18,7 @@ const sourceHead='526138b81d35688b28c9184d665b6e972899a0c0';
 const base=resolve('scripts/product/e2e01');
 const original=resolve(process.env.FDW_ORIGINAL_SOURCE??'');
 const check=()=>{assert.equal(process.env.P6_TEST_ONLY,'1');assert.equal(process.env.GITHUB_ACTIONS,'true');assert.equal(process.env.RUNNER_ENVIRONMENT,'github-hosted');assert.equal(process.env.GITHUB_EVENT_NAME,'pull_request');assert.equal(process.env.GEOX_RUNTIME_INTEGRATION_TEST_ONLY,'1');assert.equal(process.versions.node.split('.')[0],'24');};
-export async function prepareRealManagerIdentity(cfg){
+export async function prepareRealManagerIdentity(cfg,{r2=false}={}){
  check();
  assert.equal(process.env.GITHUB_REPOSITORY,'liyongshang44-max/farm-decision-workspace');
  assert.equal(process.env.GEOX_REAL_MANAGER_INTEGRATION,'1');
@@ -69,10 +69,10 @@ export async function prepareRealManagerIdentity(cfg){
    assert.equal((await fetch('http://127.0.0.1:14175/api/v1/manager/fields')).status,401);
    const dist=resolve('apps/web/.local-manager-e2e01/dist');
    const names=await readdir(join(dist,'assets'));
-   const map=Object.fromEntries([['/manager',join(dist,'index.html')],...names.map(n=>['/manager-assets/assets/'+n,join(dist,'assets',n)])]);
+   const map=Object.fromEntries([['/manager',join(dist,'index.html')],...(r2?[['/manager/decisions',join(dist,'index.html')]]:[]),...names.map(n=>['/manager-assets/assets/'+n,join(dist,'assets',n)])]);
    await mkdir(join(dir,'.local'));await writeFile(join(dir,'.local','runtime-config.json'),JSON.stringify({expectedHead:sourceHead,keycloakClientSecret:cfg.site.secret}),{mode:0o600,flag:'wx'});
    const gatewayPath=join(dir,'oidc-session-gateway-derived.mjs');
-   await writeFile(gatewayPath,deriveGateway(gateway,map,pathToFileURL(join(base,'contract.mjs')).href),{flag:'wx'});
+   await writeFile(gatewayPath,deriveGateway(gateway,map,pathToFileURL(join(base,'contract.mjs')).href,r2,true),{flag:'wx'});
    child=spawn(process.execPath,[gatewayPath],{cwd:dir,env:{...process.env,NODE_EXTRA_CA_CERTS:cfg.ca},stdio:['ignore','pipe','pipe']});
    let log='';child.stdout.on('data',b=>{log=(log+b.toString()).slice(-4096);if(log.includes('FDW_LOCAL_OIDC_GATEWAY_LISTENING'))readyMarker=true;});
    child.stderr.on('data',()=>{});child.on('error',()=>{});
