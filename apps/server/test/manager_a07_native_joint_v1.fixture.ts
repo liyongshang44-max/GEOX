@@ -318,7 +318,7 @@ try{
  if(dual){
   for(const action of ['READ_SOIL_DOCUMENT','UPLOAD_SOIL_DOCUMENT','CONFIRM_SOIL_DOCUMENT'] as const)grants.add(action);
   assert.ok(dualWorld&&realManager);
-  const result=await exerciseManagerBrowserRecovery(app,f,nativePath,{realGateway:realManager,dual:true,beforeRevoke:async()=>{
+  const result=await exerciseManagerBrowserRecovery(app,f,nativePath,{realGateway:realManager,dual:true,beforeRevoke:async(page:any,origin:string)=>{
    const row=(await admin.query("SELECT result FROM geox_manager_v1.field_crop_review_p3_v1 WHERE tenant_id=$1 AND review_id=$2",[t,'review-no-soil'])).rows[0];
    const c=await runtime.connect();let journal;try{journal=await readManagerNativeReviewJournalV1(c,[t,p,g,f],'review-no-soil',row.result.basis_sha256);}finally{c.release();}
    const assessmentRefs=journal.events.at(-1)?.details.assessment_refs;
@@ -326,16 +326,32 @@ try{
    r2Retained=[sourceGrant];
    r2Selection={...sourceGrant,adr:{review_id:'review-no-soil',basis_sha256:row.result.basis_sha256,journal_sha256:journal.prev,assessment_refs:assessmentRefs}};
    for(const action of r2Actions)grants.add(action);
-   const payload={program_id:r2Browser.program.payload.program_id,program_fact_id:r2Browser.program.fact_id,request_id:'r2-native-science-trace'};
    const path=base+'/'+f+'/decision-bases';
-   const capture=await req('POST',path,payload);assert.equal(capture.statusCode,200,capture.body);
-   const basis=capture.json().item;assert.deepEqual(basis.basis.source_trace.adr.assessment_refs,assessmentRefs);assert.equal(basis.basis.source_trace.mcft.state_record.object_hash,pair.state_record.object_hash);
+   const receive=async(method:string,endpoint:string,click:()=>Promise<void>,expected=200)=>{
+    const pending=page.waitForResponse((r:any)=>r.url()===origin+endpoint&&r.request().method()===method);
+    await click();const response=await pending;assert.equal(response.status(),expected,await response.text());return response.json();
+   };
+   await page.getByLabel('已有经营计划',{exact:true}).selectOption(r2Browser.program.payload.program_id);
+   await page.getByText('当前版本：'+r2Browser.program.fact_id,{exact:true}).waitFor();
+   const capture=await receive('POST',path,()=>page.getByRole('button',{name:'保存决策依据',exact:true}).click());
+   const basis=capture.item;assert.deepEqual(basis.basis.source_trace.adr.assessment_refs,assessmentRefs);assert.equal(basis.basis.source_trace.mcft.state_record.object_hash,pair.state_record.object_hash);
    assert.equal(basis.basis.status,'PARTIAL');assert.equal(basis.basis.action_authority,false);assert.ok(basis.basis.missing_sources.includes('EVIDENCE_QUALIFICATION'));assert.ok(basis.basis.missing_sources.includes('ADR_APPLICABILITY'));assert.ok(basis.basis.permission_refs.length);
-   assert.deepEqual((await req('GET',path+'/'+basis.fact_id)).json().item,basis);
+   assert.equal(basis.basis.program_fact_id,r2Browser.program.fact_id);
+   await page.getByText('原生评价引用数：6；未证明适用于本决策动作。',{exact:true}).waitFor();
+   await page.reload();
+   await page.getByLabel('已保存依据 ID',{exact:true}).fill(basis.fact_id);
+   const recovered=await receive('GET',path+'/'+basis.fact_id,()=>page.getByRole('button',{name:'精确回读',exact:true}).click());
+   assert.deepEqual(recovered.item,basis);
+   await page.getByText('原生评价引用数：6；未证明适用于本决策动作。',{exact:true}).waitFor();
    assert.deepEqual((await req('GET',path+'/'+r2Browser.basis.fact_id)).json().item,r2Browser.basis);
    const at=new Date().toISOString();publishRightsRevocation({ledger:native.ledger,logicalId:'revoke.r2.trace',version:'1',rightsGrantRef:traceGrants[0].ref,effectiveAt:at,reasonCodes:['TEST_ONLY'],revokerPrincipal:owner,audit:ownerAudit('r2-trace-revoke',at)});
-   assert.equal((await req('GET',path+'/'+basis.fact_id)).statusCode,409);
+   const denied=await receive('GET',path+'/'+basis.fact_id,()=>page.getByRole('button',{name:'精确回读',exact:true}).click(),409);
+   assert.equal(denied.error,'DECISION_ADR_TRACE_RIGHTS_UNAVAILABLE');
+   await page.getByRole('alert').filter({hasText:'DECISION_ADR_TRACE_RIGHTS_UNAVAILABLE'}).waitFor();
+   assert.equal(await page.getByRole('region',{name:'精确来源引用'}).count(),0);
+   assert.equal(await page.getByText('原生评价引用数：6；未证明适用于本决策动作。',{exact:true}).count(),0);
    for(const action of r2Actions)grants.delete(action);r2Selection=sourceGrant;
+   console.log('PASS R2_REAL_BROWSER_DUAL_SOURCE_CAPTURE_RELOAD_REVOKED_TRACE_CLEARED_TEST_ONLY',JSON.stringify({basis_fact_id:basis.fact_id,assessment_count:assessmentRefs.length}));
    console.log('PASS R2_NATIVE_MCFT_ADR_EXACT_SOURCE_TRACE_AND_REVOKED_RIGHTS_TEST_ONLY',JSON.stringify({basis_fact_id:basis.fact_id,state_ref:pair.state_record.object_ref,forecast_ref:pair.forecast_record.object_ref,assessment_count:assessmentRefs.length}));
   },revoke:async()=>{const at=new Date().toISOString();publishRightsRevocation({ledger:native.ledger,logicalId:'revoke.t13.display',version:'1',rightsGrantRef:dualGrants[0].ref,effectiveAt:at,reasonCodes:['TEST_ONLY'],revokerPrincipal:owner,audit:ownerAudit('t13-display-revoke',at)});}});
   assert.ok(result);
