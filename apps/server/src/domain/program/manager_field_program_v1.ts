@@ -3,6 +3,7 @@ import type { FieldProgramV1 } from "@geox/contracts";
 import type { PoolClient } from "pg";
 import { z } from "zod";
 import type { ManagerAuthorityV1 } from "../../auth/manager_authority_v1.js";
+import {loadManagerNativeReviewBasisV1} from "../../routes/manager_native_review_v1.js";
 
 const id = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/);
 const priority = z.enum(["low", "medium", "high"]);
@@ -21,7 +22,7 @@ const constraints = z.object({
 }).strict();
 const budget = z.object({max_cost_total: amount, currency: z.string().regex(/^[A-Z]{3}$/)}).strict().nullable();
 const editable = z.object({goal_profile: goals, targets, constraints, budget}).strict();
-export const managerProgramCreateV1 = editable.extend({request_id:id, season_id:id, crop_code:id, name:z.string().trim().min(1).max(256)}).strict();
+export const managerProgramCreateV1 = editable.extend({request_id:id, season_id:id, crop_code:id, name:z.string().trim().min(1).max(256),crop_review_id:id.optional()}).strict();
 export const managerProgramEditV1 = editable.extend({expected_fact_id:id}).strict();
 
 export class ProgramHoldV1 extends Error {
@@ -96,20 +97,35 @@ async function append(c:PoolClient,a:ManagerAuthorityV1,p:ProgramFactV1["payload
   if(q.rowCount!==1)throw new ProgramHoldV1(409,"PROGRAM_APPEND_FAILED");
   return {fact_id,occurred_at:now.toISOString(),source:"manager/field-program/v1",payload};
 }
-export async function createManagerProgramV1(c:PoolClient,a:ManagerAuthorityV1,input:z.infer<typeof managerProgramCreateV1>,assertCurrent:()=>void) {
+export async function createManagerProgramV1(c:PoolClient,a:ManagerAuthorityV1,input:z.infer<typeof managerProgramCreateV1>,assertCurrent:()=>void,assertReviewCurrent?:()=>void) {
   if(!a.field_id)throw new ProgramHoldV1(404,"NOT_FOUND");
   const b=managerProgramCreateV1.parse(input);
   await lockField(c,a);
   await assertSeason(c,a,b.season_id,b.crop_code);
+  let crop_selection:ProgramFactV1["payload"]["crop_selection"];
+  if(b.crop_review_id){
+    if(!assertReviewCurrent)throw new ProgramHoldV1(409,"CROP_REVIEW_READ_REQUIRED");
+    assertReviewCurrent();
+    let review;try{review=await loadManagerNativeReviewBasisV1(c,a,b.crop_review_id,false);}
+    catch{throw new ProgramHoldV1(409,"CROP_REVIEW_BASIS_UNAVAILABLE");}
+    const intent=review.basis.intent;
+    const selected=b.crop_code.toUpperCase()==="MAIZE"?"CORN":b.crop_code.toUpperCase();
+    if(!Array.isArray(intent.crop_codes)||!intent.crop_codes.includes(selected))throw new ProgramHoldV1(409,"CROP_REVIEW_CANDIDATE_MISMATCH");
+    const season=await c.query("SELECT start_date::text AS start_date,end_date::text AS end_date FROM public.field_season_index_v1 WHERE tenant_id=$1 AND field_id=$2 AND season_id=$3",[a.tenant_id,a.field_id,b.season_id]);
+    if(season.rowCount!==1||season.rows[0].start_date!==intent.target_start_date||season.rows[0].end_date!==intent.target_end_date)
+      throw new ProgramHoldV1(409,"CROP_REVIEW_SEASON_INTERVAL_MISMATCH");
+    crop_selection={review_id:b.crop_review_id,review_basis_sha256:review.result.basis_sha256,selected_crop_code:selected,target_start_date:intent.target_start_date,target_end_date:intent.target_end_date,semantics:"MANAGER_SELECTED_CROP_FROM_REVIEW_INTENT_ONLY"};
+    assertReviewCurrent();
+  }
   const programId="prg_r2_"+createHash("sha256").update(JSON.stringify([...scope(a),a.actor_id,b.request_id])).digest("hex");
   const existing=await c.query(`SELECT fact_id FROM public.facts WHERE ${predicate} LIMIT 1`,[...scope(a),programId]);
   if(existing.rows.length)throw new ProgramHoldV1(409,"PROGRAM_REQUEST_ALREADY_USED");
   return append(c,a,{
     tenant_id:a.tenant_id,project_id:a.project_id,group_id:a.group_id,field_id:a.field_id,
     program_id:programId,season_id:b.season_id,crop_code:b.crop_code,name:b.name,
-    goal_profile:b.goal_profile,targets:b.targets,constraints:b.constraints,budget:b.budget,
+    goal_profile:b.goal_profile,targets:b.targets,constraints:b.constraints,budget:b.budget,...(crop_selection?{crop_selection}:{}),
     execution_policy:{mode:"approval_required",auto_execute_allowed_task_types:[]},status:"DRAFT",created_ts:0,updated_ts:0,
-  },null,assertCurrent);
+  },null,()=>{assertCurrent();if(crop_selection)assertReviewCurrent?.();});
 }
 export async function editManagerProgramV1(c:PoolClient,a:ManagerAuthorityV1,programId:string,input:z.infer<typeof managerProgramEditV1>,assertCurrent:()=>void) {
   const b=managerProgramEditV1.parse(input);
