@@ -85,6 +85,31 @@ jobs:
           GRANT SELECT ON public.field_index_v1 TO geox_cook_test_writer;
           GRANT SELECT,INSERT,UPDATE ON public.external_evidence_producer_lease_v1,public.external_evidence_supply_event_v1,public.external_evidence_supply_cursor_v1 TO geox_cook_test_writer;
           SQL
+          # Reuse the canonical Apple-I schema. It creates raw_samples and markers,
+          # and its facts_replay_v1 view requires public.facts to exist first.
+          psql -h 127.0.0.1 -U postgres -d geox_cook_product_test -v ON_ERROR_STOP=1 -f apps/server/db/migrations/2026_04_16_bootstrap_alignment.sql
+          # Apply the existing fact-envelope migration too: raw-sample marker persistence
+          # requires markers.source, and the series reader uses the same canonical schema.
+          psql -h 127.0.0.1 -U postgres -d geox_cook_product_test -v ON_ERROR_STOP=1 -f apps/server/db/migrations/2026_05_15_fact_envelope_v1.sql
+          psql -h 127.0.0.1 -U postgres -d geox_cook_product_test -v ON_ERROR_STOP=1 <<'SQL'
+          GRANT SELECT,INSERT ON public.raw_samples TO geox_cook_test_writer;
+          GRANT SELECT ON public.raw_samples TO geox_cook_test_reader;
+          GRANT INSERT ON public.markers TO geox_cook_test_writer;
+          GRANT SELECT (marker_id, occurred_at) ON public.markers TO geox_cook_test_writer;
+          GRANT SELECT ON public.markers TO geox_cook_test_reader;
+          BEGIN;
+          SET LOCAL ROLE geox_cook_test_writer;
+          INSERT INTO public.markers (marker_id, kind, source, payload_json, occurred_at)
+          VALUES ('r1-marker-schema-smoke', 'raw_sample_runtime_available_v1', 'system', '{}'::jsonb, clock_timestamp())
+          ON CONFLICT (marker_id) DO NOTHING
+          RETURNING marker_id, occurred_at;
+          RESET ROLE;
+          SET LOCAL ROLE geox_cook_test_reader;
+          SELECT 1 / count(*)::int AS marker_readback_assertion
+          FROM public.markers
+          WHERE marker_id = 'r1-marker-schema-smoke' AND source = 'system';
+          ROLLBACK;
+          SQL
       - uses: actions/setup-go@v6
         with:
           go-version: '1.24.2'
@@ -129,7 +154,7 @@ jobs:
         run: node --import tsx scripts/product/e2e01/awdb-native-persistence-test.mjs
       - run: pnpm --filter @geox/web typecheck
       - run: node --test scripts/product/e2e01/contract.test.mjs scripts/product/e2e01/manager-observe-gateway.test.mjs
-      - run: node --check scripts/product/e2e01/manager-observe-local.mjs
+      - run: node --check scripts/product/e2e01/manager-observe-local.mjs && node --check scripts/product/e2e01/awdb-observe-local.mjs
       - run: node scripts/product/e2e01/build-web.mjs --r1-observe
       - id: browser_install
         run: pnpm exec playwright install --with-deps chromium
