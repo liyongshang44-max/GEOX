@@ -120,7 +120,7 @@ const dualMembers=dualWorld?dualWorld.members.map((m:any)=>{
  dualGrants.push(grant);
  // Independent rights for retaining and displaying only the derived reference
  // metadata in this isolated source-trace fixture; not production decision use.
- traceGrants.push(publishRightsGrant({ledger:env.ledger,logicalId:'grant.r2.trace.'+m.key,version:'1',rightsPolicyRef:policy.ref,subjectRef:q.ref,grantee:{organizationId:'org-a',tenantId:'tenant-a',principalId:runtimeActor.principalId,principalType:runtimeActor.type},rules:['RETAIN_DERIVED','DISPLAY_EXCERPT'].map(operation=>({operation,purposes:['GEOX_R2_TEST_ONLY_SOURCE_TRACE'],jurisdictions:['US'],obligations:['RETAIN_SOURCE_ATTRIBUTION_LICENSE_ADAPTATION_NOTICE']})),validFrom:stamp,validUntil:new Date(Date.now()+600000).toISOString(),grantorPrincipal:owner,audit:ownerAudit('r2-trace-rights-'+m.key,stamp)}));
+ traceGrants.push(publishRightsGrant({ledger:env.ledger,logicalId:'grant.r2.trace.'+m.key,version:'1',rightsPolicyRef:policy.ref,subjectRef:q.ref,grantee:{organizationId:'org-a',tenantId:'tenant-a',principalId:runtimeActor.principalId,principalType:runtimeActor.type},rules:['RETAIN_DERIVED','DISPLAY_EXCERPT'].map(operation=>({operation,purposes:['GEOX_R2_TEST_ONLY_SOURCE_TRACE'],jurisdictions:['US'],obligations:[]})),validFrom:stamp,validUntil:new Date(Date.now()+600000).toISOString(),grantorPrincipal:owner,audit:ownerAudit('r2-trace-rights-'+m.key,stamp)}));
  return {knowledge_ref:item.knowledge_ref,crop_code:item.crop_code,jurisdiction:'US',inspection_ref:toWireRef(inspection.recorded.ref),rights_policy_ref:toWireRef(policy.ref),evaluator_principal:owner,projection_sha256:customerEvidenceMemberHash(item)};
 }):[];
 let privateCredentials:ReturnType<typeof createIsolatedPrivateCredentialBinding>|Awaited<ReturnType<typeof createIsolatedKeycloakCredentialBinding>>|undefined;
@@ -255,25 +255,28 @@ try{
  const t14=process.env.GEOX_T14_IDENTITY_JOINT==='1'?await prepareT14RealIdentityJoint({app,pool:runtime,scope:{tenant_id:t,project_id:p,group_id:g,field_id:f},subject,actorId,mappingVersion,directory:dir,realManager,adrStatePath:join(dir,'state.json')}):null;
  if(t14){assert.ok(realManager&&realConfig&&climateHistory);assert.equal(process.env.GEOX_RESTART_ISOLATED_KEYCLOAK,'1');authorityConfig.customerNativeTwin=t14.composition;}
  let r2Selection:ManagerBasisSourceSelectionV1|null=null;
+ let r2Retained:ManagerBasisSourceSelectionV1[]=[];
  authorityConfig.r2DecisionWorkbench='TEST_ONLY';
- authorityConfig.r2BasisSources={select:()=>r2Selection,authorizeAdrTrace:async(a,selection)=>{
-  if(!dual||!selection.adr||a.actor_id!==actorId)return false;
+ authorityConfig.r2BasisSources={select:()=>r2Selection,retained:()=>r2Retained,authorizeAdrTrace:async(a,selection)=>{
+  if(!dual||!selection.adr||a.actor_id!==actorId)return null;
   try{
+   const retainedRights=new Map<string,any>();const checkedAt=new Date().toISOString();
    const core=(ref:any)=>({kind:ref.kind,logicalId:ref.logical_id,version:ref.version,semanticHash:ref.semantic_hash});
    for(const ref of selection.adr.assessment_refs){
     const assessment=native.ledger.resolve(core(ref));
-    if(assessment.ref.semanticHash!==ref.semantic_hash)return false;
+    if(assessment.ref.semanticHash!==ref.semantic_hash)return null;
     const member=dualMembers.find((x:any)=>digest(core(x.knowledge_ref))===digest(assessment.semanticPayload.knowledgeRef));
-    if(!member)return false;
+    if(!member)return null;
     const item=boundedMemberDisplay(native.ledger,assessment.semanticPayload.knowledgeRef,'CROP_ESTABLISHMENT_APPLICABILITY',member.crop_code);
     const artifact=core(item.artifact_ref);
     for(const operation of ['RETAIN_DERIVED','DISPLAY_EXCERPT']){
-     const decision=evaluateRightsReadOnly({ledger:native.ledger,rightsPolicyRef:core(member.rights_policy_ref),subjectRef:artifact,actor:runtimeActor,evaluatorPrincipal:owner,operation,purpose:'GEOX_R2_TEST_ONLY_SOURCE_TRACE',jurisdiction:'US',evaluatedAt:new Date().toISOString(),enforceableObligations:['RETAIN_SOURCE_ATTRIBUTION_LICENSE_ADAPTATION_NOTICE']});
-     if(decision.outcome!=='ALLOW'||!decision.grantRefs?.length)return false;
+     const decision=evaluateRightsReadOnly({ledger:native.ledger,rightsPolicyRef:core(member.rights_policy_ref),subjectRef:artifact,actor:runtimeActor,evaluatorPrincipal:owner,operation,purpose:'GEOX_R2_TEST_ONLY_SOURCE_TRACE',jurisdiction:'US',evaluatedAt:checkedAt,enforceableObligations:[]});
+     if(decision.outcome!=='ALLOW'||!decision.grantRefs?.length)return null;
+     for(const ref of decision.grantRefs){const wire=toWireRef(ref);retainedRights.set(digest(wire),wire);}
     }
    }
-   return true;
-  }catch{return false;}
+   return {checked_at:checkedAt,rights_grant_refs:[...retainedRights.values()]};
+  }catch{return null;}
  }};
  managerAuthority=registerManagerPilotModuleV1(app,runtime,authorityConfig);await app.ready();if(realManager)await realManager.start(app);
  allowCreate=true;let made=await req('POST',base,{field_id:f,name:'TEST_ONLY joint field',area_ha:2});assert.equal(made.statusCode,200,made.body);allowCreate=false;
@@ -320,14 +323,16 @@ try{
    const c=await runtime.connect();let journal;try{journal=await readManagerNativeReviewJournalV1(c,[t,p,g,f],'review-no-soil',row.result.basis_sha256);}finally{c.release();}
    const assessmentRefs=journal.events.at(-1)?.details.assessment_refs;
    assert.ok(journal.prev&&Array.isArray(assessmentRefs)&&assessmentRefs.length===6);
+   r2Retained=[sourceGrant];
    r2Selection={...sourceGrant,adr:{review_id:'review-no-soil',basis_sha256:row.result.basis_sha256,journal_sha256:journal.prev,assessment_refs:assessmentRefs}};
    for(const action of r2Actions)grants.add(action);
    const payload={program_id:r2Browser.program.payload.program_id,program_fact_id:r2Browser.program.fact_id,request_id:'r2-native-science-trace'};
    const path=base+'/'+f+'/decision-bases';
    const capture=await req('POST',path,payload);assert.equal(capture.statusCode,200,capture.body);
    const basis=capture.json().item;assert.deepEqual(basis.basis.source_trace.adr.assessment_refs,assessmentRefs);assert.equal(basis.basis.source_trace.mcft.state_record.object_hash,pair.state_record.object_hash);
-   assert.equal(basis.basis.status,'PARTIAL');assert.equal(basis.basis.action_authority,false);assert.ok(basis.basis.missing_sources.includes('EVIDENCE_QUALIFICATION'));
+   assert.equal(basis.basis.status,'PARTIAL');assert.equal(basis.basis.action_authority,false);assert.ok(basis.basis.missing_sources.includes('EVIDENCE_QUALIFICATION'));assert.ok(basis.basis.missing_sources.includes('ADR_APPLICABILITY'));assert.ok(basis.basis.permission_refs.length);
    assert.deepEqual((await req('GET',path+'/'+basis.fact_id)).json().item,basis);
+   assert.deepEqual((await req('GET',path+'/'+r2Browser.basis.fact_id)).json().item,r2Browser.basis);
    const at=new Date().toISOString();publishRightsRevocation({ledger:native.ledger,logicalId:'revoke.r2.trace',version:'1',rightsGrantRef:traceGrants[0].ref,effectiveAt:at,reasonCodes:['TEST_ONLY'],revokerPrincipal:owner,audit:ownerAudit('r2-trace-revoke',at)});
    assert.equal((await req('GET',path+'/'+basis.fact_id)).statusCode,409);
    for(const action of r2Actions)grants.delete(action);r2Selection=sourceGrant;
