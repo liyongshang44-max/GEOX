@@ -57,7 +57,7 @@ R2 的产品价值是把 Observe 的信息转化为可解释、可比较、可�
 - 决策队列：/manager/decisions
 - 决策详情：/manager/decisions/:decisionRef
 
-路由分类：NEW / R2 PRODUCT CONTRACTED / NOT IMPLEMENTED。
+路由分类：NEW / R2 PRODUCT CONTRACTED / NOT IMPLEMENTED。当前 apps/web/src/app/App.tsx 没有 /manager 路由或 Manager shell；这是目标产品表面，不是已存在页面。
 
 该路径是本合同提出的 R2 canonical route 候选。它不代表当前 App 已注册该路由，也不代表已有 Manager shell 已具备决策写权限。实现前须将此产品表面与现有 Canonical Frontend Blueprint 的角色分离规则对齐。
 
@@ -227,7 +227,7 @@ CURRENT_PROJECTION != HISTORICAL_REPLAY != DECISION_TIME_SNAPSHOT
 
 当前源码至少存在两类不同的情景资产：
 
-1. H15 irrigation_scenario_set_v1：72h 语义，包含 no_action、irrigate_10mm、irrigate_20mm、irrigate_22mm、delay_3d 等选项。
+1. H15 irrigation_scenario_set_v1：以72h降雨/ET0输入和72h有效灌溉量进行比较，使用水状态、灌溉需求、天气预报及 sensing window；选项为 no_action、irrigate_10mm、irrigate_20mm、irrigate_22mm、delay_3d，且 recommended_option_id 固定为 null、derivation 标记 comparison_only / no_recommendation。
 2. H34 root_zone_irrigation_scenario_builder_v1：7 天 daily forecast，固定 NO_ACTION、10/20/30mm day0 和延迟 3 天灌 20mm；要求精确 tenant/project/group/field/zone、7 个 daily forecast、source state id 和 determinism hash。
 
 两者不能仅因都叫 irrigation scenario 就互换。当前检索未发现这两个 builder 已形成 R2 Manager 的生产决策调用链。R1 Cook 72h hourly Twin 也不能未经模型合同验证就补成 H34 的 7 天 daily 输入。
@@ -322,7 +322,7 @@ Action Case 是组合投影，不是新的领域状态机。必须保留：
 | 工作包 | 内容 | 主要依赖 | 预期交付 |
 |---|---|---|---|
 | R2.0 | 产品合同、Manager Workbench 路由和角色边界 | 本合同 | 产品合同、权限矩阵、流程、验收及源码依赖 |
-| R2.1 | Field Program 结构化目标、预算、约束及版本化编辑 | R2.0 | 复用 field_program_v1 的最小扩展，不新建 Production Goal 数据库 |
+| R2.1 | Field Program 结构化目标、预算、约束及版本化编辑 | R2.0 | 复用 field_program_v1 的最小扩展，不新建 Production Goal 数据库；同时解决 Manager 的精确 Program 命令权限和版本化写入口 |
 | R2.2 | Decision-Time Basis 精确快照及证据绑定 | R2.0 | 精确 scope/time/source refs/limitations/uncertainty |
 | R2.3 | 灌溉候选行动与情景比较 | R2.1 + R2.2 | 一个输入/输出和证据链均可复核的候选行动纵向切片 |
 | R2.4 | 多田块滚动资源分配 | R2.3 + 已验证资源 availability | 有界容量/时间窗口/冲突比较；未知资源不假装可用 |
@@ -366,7 +366,7 @@ R2 Core 不是“推荐页面可打开”，而是完整、可追溯的人类决
 
 1. Manager Principal 身份到决策命令的精确权限绑定。
 2. Manager Workbench route/shell 尚未注册。
-3. Program 数值目标结构、编辑/版本化入口和权限范围不足。
+3. Program 数值目标结构、编辑/版本化入口和权限范围不足：FieldProgram schema 只有五类优先级、约束和预算，没有结构化目标产量数值字段或 zone_id；ProgramNewPage 将 target_yield 写入 notes，programs.ts 将 residue/water/cost priority 固定为 medium、预算默认 CNY；POST /api/v1/programs 要求 ao_act.task.write，当前 role matrix 仅 admin 的通配 scope 覆盖该权限；未发现正式版本化编辑 PUT/PATCH 路径。
 4. CandidateDecision 生产 producer、DecisionEpisode 生产 assembly/持久化和产品读取尚未形成完整调用链。
 5. H15 72h 与 H34 7d 灌溉情景的模型选择、scope 和 runtime caller 未收敛。
 6. Planner 水量面积换算、缺失用水默认 0 的静态缺陷。
