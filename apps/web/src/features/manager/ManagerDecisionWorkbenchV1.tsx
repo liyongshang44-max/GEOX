@@ -53,17 +53,17 @@ function Workbench({transport,field}:{transport:ManagerTransport;field:string}){
  const accept=(p:Program)=>{if(p.payload.field_id!==field||!id(p.fact_id)||!id(p.payload.program_id))throw Error("Program回执范围不符");if(alive.current){setCurrent(p);setForm(formOf(p));setHistory(null);setBasis(null);}};
  const open=async(program:string)=>accept(await call<Program>("GET","/programs/"+part(program)));
  const patch=(k:keyof Form,value:Form[keyof Form])=>setForm(v=>({...v,[k]:value}));
- const textInput=(label:string,k:keyof Form,type="text")=><label>{label}<input type={type} value={String(form[k])} onChange={e=>patch(k,e.target.value)} disabled={busy}/></label>;
+ const textInput=(label:string,k:keyof Form,type="text")=><label>{label}<input aria-label={label} type={type} value={String(form[k])} onChange={e=>patch(k,e.target.value)} disabled={busy}/></label>;
  const button=(label:string,fn:()=>Promise<void>,disabled=false)=><button className="customerButton" type="button" onClick={()=>void run(fn)} disabled={busy||disabled}>{label}</button>;
  React.useEffect(()=>{void run(async()=>{await load();});},[]);
  return <ProductPageShell surface="customer" ariaLabel="农场经理决策工作台" top={<ProductPageHeader eyebrow="GEOX · TEST_ONLY" title="农场经理决策工作台" lead="设定经营目标、约束与预算，保存可回读的决策时点依据。" nonclaim="不生成行动建议、不批准作业、不执行设备。"/>}>
  <ProductSectionCard title="经营计划">
   {button("重新读取计划及作物季",async()=>{await load();})}
   {inputs&&<><p>田块：{field}</p><label>已有经营计划<select aria-label="已有经营计划" value={current?.payload.program_id??""} disabled={busy} onChange={e=>{const v=e.target.value;if(v)void run(()=>open(v));else{setCurrent(null);setForm(empty());setHistory(null);setBasis(null);}}}><option value="">新建草稿</option>{inputs.programs.map(p=><option key={p.payload.program_id} value={p.payload.program_id}>{p.payload.name??p.payload.program_id} · {p.payload.status}</option>)}</select></label>
-  <label>计划名称<input value={form.name} onChange={e=>patch("name",e.target.value)} disabled={busy||!!current}/></label>
-  <label>实际作物季<select value={form.season} onChange={e=>patch("season",e.target.value)} disabled={busy||!!current}><option value="">选择现有作物季</option>{inputs.seasons.map(s=><option key={s.season_id} value={s.season_id}>{s.season_id} · {s.crop||"作物未知"}</option>)}</select></label>
+  <label>计划名称<input aria-label="计划名称" value={form.name} onChange={e=>patch("name",e.target.value)} disabled={busy||!!current}/></label>
+  <label>实际作物季<select aria-label="实际作物季" value={form.season} onChange={e=>patch("season",e.target.value)} disabled={busy||!!current}><option value="">选择现有作物季</option>{inputs.seasons.map(s=><option key={s.season_id} value={s.season_id}>{s.season_id} · {s.crop||"作物未知"}</option>)}</select></label>
   {!inputs.seasons.length&&<p>当前无已登记作物季，不能创建计划。</p>}
-  <h3>经营优先级</h3>{keys.map(k=><label key={k}>{labels[k]}<select value={form.priorities[k]} disabled={busy} onChange={e=>setForm(v=>({...v,priorities:{...v.priorities,[k]:e.target.value}}))}><option value="">未选择</option><option value="low">低</option><option value="medium">中</option><option value="high">高</option></select></label>)}
+  <h3>经营优先级</h3>{keys.map(k=><label key={k}>{labels[k]}<select aria-label={labels[k]} value={form.priorities[k]} disabled={busy} onChange={e=>setForm(v=>({...v,priorities:{...v.priorities,[k]:e.target.value}}))}><option value="">未选择</option><option value="low">低</option><option value="medium">中</option><option value="high">高</option></select></label>)}
   <h3>量化目标、预算及约束</h3><p>空值为未知；0 是明确的零值。优先级不是数值优化权重。</p>
   {textInput("目标产量 kg/ha","yieldTarget","number")}{textInput("季节灌溉目标 mm","irrigation","number")}{textInput("每日灌溉上限 mm","daily","number")}{textInput("预算币种（如 USD）","currency")}{textInput("预算总上限","cost","number")}{textInput("禁止农药类别（逗号分隔）","pesticides")}{textInput("禁止肥料类别（逗号分隔）","fertilizers")}{textInput("须人工审批动作（逗号分隔）","approval")}
   <label><input type="checkbox" checked={form.night} disabled={busy} onChange={e=>patch("night",e.target.checked)}/>允许夜间灌溉（声明约束，不代表执行授权）</label>
@@ -75,7 +75,7 @@ function Workbench({transport,field}:{transport:ManagerTransport;field:string}){
  <ProductSectionCard title="决策时点依据">
   <p>保存当前已持久化计划版本的精确快照。科学证据未绑定时必须保持 PARTIAL。</p>
   {button("保存决策依据",async()=>{if(!current)return;const x=await call<Basis>("POST","/decision-bases",{program_id:current.payload.program_id,program_fact_id:current.fact_id,request_id:crypto.randomUUID()});if(x.basis.program_fact_id!==current.fact_id||x.snapshot.scope.field_id!==field)throw Error("决策依据不符");if(alive.current){setBasisId(x.fact_id);setBasis(x);}},!current||unknown)}
-  <label>已保存依据 ID<input value={basisId} onChange={e=>setBasisId(e.target.value)} disabled={busy}/></label>{button("精确回读",async()=>{const x=await call<Basis>("GET","/decision-bases/"+part(basisId));if(x.fact_id!==basisId||x.snapshot.scope.field_id!==field)throw Error("依据身份不符");if(alive.current)setBasis(x);},!basisId)}
+  <label>已保存依据 ID<input aria-label="已保存依据 ID" value={basisId} onChange={e=>setBasisId(e.target.value)} disabled={busy}/></label>{button("精确回读",async()=>{const x=await call<Basis>("GET","/decision-bases/"+part(basisId));if(x.fact_id!==basisId||x.snapshot.scope.field_id!==field)throw Error("依据身份不符");if(alive.current)setBasis(x);},!basisId)}
   {basis&&<><p>状态：{basis.basis.status} · {basis.basis.decision_time}</p><p>证据截止：{basis.basis.evidence_cutoff}</p><p>计划版本：{basis.basis.program_fact_id}</p><p>缺失来源：{basis.basis.missing_sources.join("、")||"无"}</p><p>新鲜度：{basis.basis.freshness}；不确定性：{basis.basis.uncertainty}</p><details><summary>精确声明及来源</summary><pre>{JSON.stringify(basis.snapshot.assertions,null,2)}</pre></details></>}
  </ProductSectionCard>
  {busy&&<p role="status">等待服务端回执，勿重复操作。</p>}{error&&<p role="alert">{error}</p>}{unknown&&<p role="alert">未知写入结果：本会话禁止再次写入，请先核对持久化记录。</p>}
