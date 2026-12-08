@@ -70,7 +70,7 @@ async function bindExactSources(c:PoolClient,a:ManagerAuthorityV1,p:ProgramFactV
   const v=g.adr,s=scopeKeys.map(k=>String(a[k]));
   const row=await loadManagerNativeReviewBasisV1(c,a,v.review_id,false);
   const j=await readManagerNativeReviewJournalV1(c,s,v.review_id,v.basis_sha256);
-  if(row.result.basis_sha256!==v.basis_sha256||j.prev!==v.journal_sha256||Date.parse(row.created_at)>cutoff)throw new ProgramHoldV1(409,"DECISION_ADR_JOURNAL_MISMATCH");
+  if(row.result.basis_sha256!==v.basis_sha256||j.prev!==v.journal_sha256||new Date(row.created_at).getTime()>cutoff)throw new ProgramHoldV1(409,"DECISION_ADR_JOURNAL_MISMATCH");
   const times=await c.query("SELECT max(created_at) AS last_at FROM geox_manager_v1.field_native_assessment_p3p_v1 WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id=$4 AND review_id=$5",[...s,v.review_id]);
   const last=times.rows[0]?.last_at;
   if(!last||!Number.isFinite(Date.parse(String(last)))||new Date(last).getTime()>cutoff)throw new ProgramHoldV1(409,"DECISION_ADR_SOURCE_AFTER_CUTOFF");
@@ -113,7 +113,7 @@ export async function captureManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAu
   });
   const basis={
     status:"PARTIAL" as const, decision_time:decisionTime,evidence_cutoff:decisionTime,
-    program_fact_id:program.fact_id,program_fact_occurred_at:program.occurred_at,
+    program_id:program.payload.program_id,program_fact_id:program.fact_id,program_fact_occurred_at:program.occurred_at,
     program_source_hash:null,program_revision:program.payload.revision??null,
     source_binding:"EXACT_PROGRAM_FACT_VISIBLE_AT_CAPTURE" as const,
     authority_state:"TRACE_ONLY" as const,
@@ -151,7 +151,9 @@ export async function readManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAutho
     const trace=basis.source_trace;
     // Reauthorize the retained references, never replace them with new ones.
     // Current source rights loss denies the source-bearing read.
-    const p=await readExactManagerProgramV1(c,a,String(snapshot.assertions.find(x=>x.kind==="DECLARED_FIELD_PROGRAM")?.value && (snapshot.assertions.find(x=>x.kind==="DECLARED_FIELD_PROGRAM")?.value as any).program_id),basis.program_fact_id);
+    const declared=snapshot.assertions.find(x=>x.kind==="DECLARED_FIELD_PROGRAM")?.value as {program_id?:string}|undefined;
+    if(!id.safeParse(basis.program_id).success||declared?.program_id!==basis.program_id)throw new ProgramHoldV1(409,"DECISION_PROGRAM_IDENTITY_INVALID");
+    const p=await readExactManagerProgramV1(c,a,basis.program_id,basis.program_fact_id);
     const g=await selectionFor(a,p,config);
     if(!g||selectionIdentity(g)!==trace.selection_identity||trace.approval_ref!==g.approval_ref||
       trace.authority_state!=="TRACE_ONLY"||trace.action_authority!==false||
