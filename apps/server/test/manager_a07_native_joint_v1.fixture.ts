@@ -331,6 +331,7 @@ try{
     const pending=page.waitForResponse((r:any)=>r.url()===origin+endpoint&&r.request().method()===method);
     await click();const response=await pending;assert.equal(response.status(),expected,await response.text());return response.json();
    };
+   await page.goto(origin+'/manager/decisions');
    await page.getByLabel('已有经营计划',{exact:true}).selectOption(r2Browser.program.payload.program_id);
    await page.getByText('当前版本：'+r2Browser.program.fact_id,{exact:true}).waitFor();
    const capture=await receive('POST',path,()=>page.getByRole('button',{name:'保存决策依据',exact:true}).click());
