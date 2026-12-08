@@ -1,5 +1,5 @@
 import React from "react";
-import type {ManagerTransport} from "../../api/managerWorkspaceV1";
+import {managerApi,type ManagedField,type ManagerTransport} from "../../api/managerWorkspaceV1";
 import {ProductPageShell,ProductPageHeader,ProductSectionCard} from "../../design-system/product";
 
 type Priority="low"|"medium"|"high";
@@ -10,7 +10,7 @@ type Editable={goal_profile:Record<GoalKey,Priority>;targets:{yield_kg_per_ha:nu
 type Program={fact_id:string;occurred_at:string;source:string;payload:Editable&{program_id:string;field_id:string;season_id:string;crop_code:string;name?:string|null;status:string;revision?:{previous_fact_id:string|null;edited_by:string;edited_at:string}|null}};
 type Inputs={field_id:string;seasons:{season_id:string;crop:string}[];programs:Program[]};
 type Basis={fact_id:string;snapshot:{scope:{field_id:string;season_id:string};decision_time:string;assertions:{kind:string;value:unknown;source_ref:string;limitations:string[]}[]};basis:{status:string;decision_time:string;evidence_cutoff:string;program_fact_id:string;missing_sources:string[];state_refs:string[];forecast_refs:string[];knowledge_claim_refs:string[];freshness:string;uncertainty:string;action_authority:false;production_eligible:false}};
-const field="field_geox_e2e01_001", root="/api/v1/manager/fields/"+field;
+
 const id=(x:string)=>/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(x);
 const part=(x:string)=>{if(!id(x))throw Error("标识无效");return encodeURIComponent(x);};
 const scalar=(v:string)=>{if(v.trim()==="")return null;const n=Number(v);if(!Number.isFinite(n)||n<0)throw Error("数值必须为非负有限数");return n;};
@@ -26,8 +26,16 @@ function editable(v:Form):Editable{
  return {goal_profile:v.priorities as Editable["goal_profile"],targets:{yield_kg_per_ha:scalar(v.yieldTarget),seasonal_irrigation_mm:scalar(v.irrigation)},constraints:{max_irrigation_mm_per_day:scalar(v.daily),forbid_pesticide_classes:list(v.pesticides),forbid_fertilizer_types:list(v.fertilizers),manual_approval_required_for:list(v.approval),allow_night_irrigation:v.night},budget:currency?{currency,max_cost_total:cost}:null};
 }
 class ReadError extends Error{constructor(message:string,readonly status:number,readonly unknownWrite:boolean){super(message);}}
-export default function ManagerDecisionWorkbenchV1({sessionKey,transport}:{sessionKey:string;transport:ManagerTransport}){return <Workbench key={sessionKey} transport={transport}/>;}
-function Workbench({transport}:{transport:ManagerTransport}){
+export default function ManagerDecisionWorkbenchV1({sessionKey,transport}:{sessionKey:string;transport:ManagerTransport}){return <LandSelection key={sessionKey} transport={transport}/>;}
+function LandSelection({transport}:{transport:ManagerTransport}){
+ const [lands,setLands]=React.useState<ManagedField[]|null>(null),[field,setField]=React.useState(""),[error,setError]=React.useState("");
+ const alive=React.useRef(true);
+ const load=async()=>{setLands(null);setField("");setError("");try{const x=await managerApi(transport).lands();if(!Array.isArray(x.fields)||x.fields.some(f=>!id(f.field_id))||new Set(x.fields.map(f=>f.field_id)).size!==x.fields.length)throw Error("土地清单不符");if(alive.current){setLands(x.fields);if(x.fields.length===1)setField(x.fields[0].field_id);}}catch{if(alive.current)setError("无法核验已授权土地，请重新登录或重新读取。");}};
+ React.useEffect(()=>{alive.current=true;void load();return()=>{alive.current=false;};},[]);
+ return <><section className="customerFilterRow"><label>已授权土地<select aria-label="已授权土地" value={field} onChange={e=>setField(e.target.value)} disabled={!lands}><option value="">请选择土地</option>{lands?.map(f=><option key={f.field_id} value={f.field_id}>{f.name} · {f.field_id}</option>)}</select></label><button type="button" className="customerButton" onClick={()=>void load()}>重新核验土地清单</button>{error&&<p role="alert">{error}</p>}</section>{field&&lands?.some(f=>f.field_id===field)&&<Workbench key={field} field={field} transport={transport}/>}</>;
+}
+function Workbench({transport,field}:{transport:ManagerTransport;field:string}){
+ const root="/api/v1/manager/fields/"+part(field);
  const [inputs,setInputs]=React.useState<Inputs|null>(null),[form,setForm]=React.useState<Form>(empty),[current,setCurrent]=React.useState<Program|null>(null),[history,setHistory]=React.useState<Program|null>(null),[basis,setBasis]=React.useState<Basis|null>(null),[basisId,setBasisId]=React.useState(""),[error,setError]=React.useState(""),[busy,setBusy]=React.useState(false),[unknown,setUnknown]=React.useState(false);
  const lock=React.useRef(false),alive=React.useRef(true);
  React.useEffect(()=>{alive.current=true;return()=>{alive.current=false;};},[]);
