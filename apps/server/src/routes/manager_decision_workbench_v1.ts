@@ -54,8 +54,13 @@ export function registerManagerDecisionWorkbenchV1(app:FastifyInstance,pool:Pool
      throw new ProgramHoldV1(409,"CROP_REVIEW_AUTHORITY_MISMATCH");
    const check=()=>authority.assertCurrent(review,a.field_id,"READ_CROP_REVIEW");
    check();
-   const result=await createManagerProgramV1(c,a,input,current,check);
-   check();
+   const planned=input.create_planned_season?await authority.authorize(token,a.field_id,"CREATE_PLANNED_SEASON"):null;
+   if(planned&&(planned.actor_id!==a.actor_id||planned.tenant_id!==a.tenant_id||planned.project_id!==a.project_id||planned.group_id!==a.group_id||planned.field_id!==a.field_id||planned.mapping_version!==a.mapping_version))
+     throw new ProgramHoldV1(409,"PLANNED_SEASON_AUTHORITY_MISMATCH");
+   const checkSeason=planned?()=>authority.assertCurrent(planned,a.field_id,"CREATE_PLANNED_SEASON"):undefined;
+   checkSeason?.();
+   const result=await createManagerProgramV1(c,a,input,current,check,checkSeason);
+   check();checkSeason?.();
    return result;
  }));
  app.put(prefix+"/programs/:program_id",{bodyLimit:32768},(req,reply)=>run(req,reply,"WRITE_FIELD_PROGRAM",(c,a,current)=>
