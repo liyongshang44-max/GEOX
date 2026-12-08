@@ -59,7 +59,7 @@ export function registerManagerDecisionWorkbenchV1(app:FastifyInstance,pool:Pool
      throw new ProgramHoldV1(409,"PLANNED_SEASON_AUTHORITY_MISMATCH");
    const checkSeason=planned?()=>authority.assertCurrent(planned,a.field_id,"CREATE_PLANNED_SEASON"):undefined;
    checkSeason?.();
-   const result=await createManagerProgramV1(c,a,input,current,check,checkSeason);
+   const result=await createManagerProgramV1(c,a,input,current,check,checkSeason,planned?.grant_source_ref);
    check();checkSeason?.();
    return result;
  }));
