@@ -21,6 +21,9 @@ const sha=z.string().regex(/^sha256:[a-f0-9]{64}$/);
 const hex=z.string().regex(/^[a-f0-9]{64}$/);
 const instant=z.string().datetime({offset:true});
 const adrRef=z.object({kind:z.literal("ApplicabilityAssessment"),logical_id:z.string().min(1).max(256),version:z.string().min(1).max(256),semantic_hash:sha}).strict();
+const rightsGrantRef=adrRef.extend({kind:z.literal("RightsGrant")});
+const rightsProofSchema=z.object({checked_at:instant,rights_grant_refs:z.array(rightsGrantRef).min(1).max(256)}).strict();
+export type ManagerAdrTraceRightsV1=z.infer<typeof rightsProofSchema>;
 const selectionSchema=z.object({
  purpose:z.literal("TEST_ONLY_TRACE_CAPTURE_AND_READ"),approval_ref:id,actor_id:id,mapping_version:z.string().min(1),
  valid_from:instant,valid_until:instant,
@@ -33,29 +36,47 @@ const selectionSchema=z.object({
 export type ManagerBasisSourceSelectionV1=z.infer<typeof selectionSchema>;
 export type ManagerBasisSourcesV1={
  select:(a:ManagerAuthorityV1,program:ProgramFactV1)=>Promise<unknown>|unknown;
+ // Existing explicitly retained selections may authorize historical readback.
+ retained?:(a:ManagerAuthorityV1,program:ProgramFactV1)=>Promise<unknown[]>|unknown[];
  // Must independently authorize retention AND read of these exact native ADR
  // refs, with current source rights. A08 display alone is not this permission.
- authorizeAdrTrace?:(a:ManagerAuthorityV1,selection:ManagerBasisSourceSelectionV1)=>Promise<boolean>|boolean;
+ authorizeAdrTrace?:(a:ManagerAuthorityV1,selection:ManagerBasisSourceSelectionV1)=>Promise<ManagerAdrTraceRightsV1|null>|ManagerAdrTraceRightsV1|null;
 };
 const scopeKeys=["tenant_id","project_id","group_id","field_id"] as const;
 const nativeRecord=z.object({object_ref:id,object_hash:sha,source_fact_ref:id,logical_time:instant}).strict();
 const mcftTraceSchema=z.object({scope:selectionSchema.shape.scope,runtime_chain_id:z.string(),state_record:nativeRecord,forecast_record:nativeRecord,
  visibility_epoch_id:id,semantics:z.literal("TEST_ONLY_NATIVE_PAIR_TRACE_NOT_DECISION_QUALIFIED"),freshness:z.literal("NOT_ESTABLISHED"),action_authority:z.literal(false)}).strict();
 const adrTraceSchema=z.object({review_id:id,basis_sha256:hex,journal_sha256:hex,assessment_refs:z.array(adrRef).min(1).max(64),recorded_at:instant,
- semantics:z.literal("HISTORICAL_RECORDED_APPLICABILITY_NOT_CURRENT_DECISION_QUALIFICATION"),action_authority:z.literal(false)}).strict();
+ semantics:z.literal("HISTORICAL_RECORDED_APPLICABILITY_NOT_CURRENT_DECISION_QUALIFICATION"),rights_proof:rightsProofSchema,action_authority:z.literal(false)}).strict();
 const traceSchema=z.object({approval_ref:id,selection_identity:hex,mcft:mcftTraceSchema.nullable(),adr:adrTraceSchema.nullable(),authority_state:z.literal("TRACE_ONLY"),action_authority:z.literal(false)}).strict();
 function selectionIdentity(g:ManagerBasisSourceSelectionV1){const {valid_from,valid_until,...identity}=g;return digest(identity);}
-async function selectionFor(a:ManagerAuthorityV1,p:ProgramFactV1,config?:ManagerBasisSourcesV1){
- const raw=await config?.select(a,p);if(raw==null)return null;
- const parsed=selectionSchema.safeParse(raw);if(!parsed.success)throw new ProgramHoldV1(409,"DECISION_SOURCE_SELECTION_INVALID");
- const g=parsed.data,now=Date.now();
+async function selectionFor(a:ManagerAuthorityV1,p:ProgramFactV1,config?:ManagerBasisSourcesV1,retainedIdentity?:string){
+ const raw=await config?.select(a,p);
+ let g:ManagerBasisSourceSelectionV1|undefined;
+ const candidates=[...(raw==null?[]:[raw]),...(retainedIdentity?await config?.retained?.(a,p)??[]:[])];
+ if(candidates.length>100)throw new ProgramHoldV1(409,"DECISION_SOURCE_SELECTION_LIMIT");
+ for(const candidate of candidates){
+  const parsed=selectionSchema.safeParse(candidate);if(!parsed.success)throw new ProgramHoldV1(409,"DECISION_SOURCE_SELECTION_INVALID");
+  if(!retainedIdentity||selectionIdentity(parsed.data)===retainedIdentity){g=parsed.data;break;}
+ }
+ if(!g)return null;
+ const now=Date.now();
  if(!scopeKeys.every(k=>g.scope[k]===a[k])||g.scope.season_id!==p.payload.season_id||g.actor_id!==a.actor_id||g.mapping_version!==a.mapping_version||
  Date.parse(g.valid_from)>now||Date.parse(g.valid_until)<=now||a.valid_until_ms<=now||(!g.mcft&&!g.adr))throw new ProgramHoldV1(409,"DECISION_SOURCE_SCOPE_OR_GRANT_INVALID");
- if(g.adr&&(!config?.authorizeAdrTrace||!await config.authorizeAdrTrace(a,g)))throw new ProgramHoldV1(409,"DECISION_ADR_TRACE_RIGHTS_UNAVAILABLE");
- return g;
+ let rights:ManagerAdrTraceRightsV1|null=null;
+ if(g.adr){
+  const proof=rightsProofSchema.safeParse(await config?.authorizeAdrTrace?.(a,g));
+  const at=proof.success?Date.parse(proof.data.checked_at):NaN;
+  if(!proof.success||!Number.isFinite(at)||at>Date.now()||Date.now()-at>60000||
+   new Set(proof.data.rights_grant_refs.map(digest)).size!==proof.data.rights_grant_refs.length)
+   throw new ProgramHoldV1(409,"DECISION_ADR_TRACE_RIGHTS_UNAVAILABLE");
+  rights=proof.data;
+ }
+ return {g,rights};
 }
 async function bindExactSources(c:PoolClient,a:ManagerAuthorityV1,p:ProgramFactV1,decisionTime:string,config?:ManagerBasisSourcesV1){
- const g=await selectionFor(a,p,config);if(!g)return null;
+ const selected=await selectionFor(a,p,config);if(!selected)return null;
+ const {g,rights}=selected;
  const cutoff=Date.parse(decisionTime);
  if(Date.parse(g.valid_from)>cutoff)throw new ProgramHoldV1(409,"DECISION_SOURCE_GRANT_AFTER_CUTOFF");
  let mcft:z.infer<typeof mcftTraceSchema>|null=null,adr:z.infer<typeof adrTraceSchema>|null=null;
@@ -86,10 +107,10 @@ async function bindExactSources(c:PoolClient,a:ManagerAuthorityV1,p:ProgramFactV
   // Only exact historical source references. No licensed content, no action
   // mapping or crop/zone applicability is inferred from the review.
   adr=adrTraceSchema.parse({review_id:v.review_id,basis_sha256:v.basis_sha256,journal_sha256:v.journal_sha256,assessment_refs:result.assessment_refs,
-   recorded_at:new Date(last).toISOString(),semantics:"HISTORICAL_RECORDED_APPLICABILITY_NOT_CURRENT_DECISION_QUALIFICATION",action_authority:false});
+   recorded_at:new Date(last).toISOString(),semantics:"HISTORICAL_RECORDED_APPLICABILITY_NOT_CURRENT_DECISION_QUALIFICATION",rights_proof:rights,action_authority:false});
  }
  const current=await selectionFor(a,p,config);
- if(!current||selectionIdentity(current)!==selectionIdentity(g))throw new ProgramHoldV1(409,"DECISION_SOURCE_GRANT_CHANGED");
+ if(!current||selectionIdentity(current.g)!==selectionIdentity(g))throw new ProgramHoldV1(409,"DECISION_SOURCE_GRANT_CHANGED");
  return {approval_ref:g.approval_ref,selection_identity:selectionIdentity(g),mcft,adr,authority_state:"TRACE_ONLY",action_authority:false};
 }
 export async function captureManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAuthorityV1,programId:string,programFactId:string,requestId:string,assertCurrent:()=>void,config?:ManagerBasisSourcesV1) {
@@ -125,10 +146,10 @@ export async function captureManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAu
     source_binding:"EXACT_PROGRAM_FACT_VISIBLE_AT_CAPTURE" as const,
     authority_state:"TRACE_ONLY" as const,
     captured_by:a.actor_id,grant_source_ref:a.grant_source_ref,
-    missing_sources:missing.filter(x=>!(trace?.mcft&&["MCFT_STATE","MCFT_FORECAST"].includes(x))&&!(trace?.adr&&x==="ADR_APPLICABILITY")),
+    missing_sources:missing.filter(x=>!(trace?.mcft&&["MCFT_STATE","MCFT_FORECAST"].includes(x))),
     state_refs:trace?.mcft?[trace.mcft!.state_record.object_ref]:[],forecast_refs:trace?.mcft?[trace.mcft!.forecast_record.object_ref]:[],
     scenario_refs:[],knowledge_claim_refs:[],...(trace?{source_trace:trace}:{}),
-    policy_refs:[],permission_refs:[],action_window_refs:[],
+    policy_refs:[],permission_refs:trace?.adr?.rights_proof.rights_grant_refs??[],action_window_refs:[],
     uncertainty:"UNKNOWN",freshness:"NOT_ESTABLISHED",
     test_only:true,production_eligible:false,action_authority:false,
   };
@@ -163,8 +184,12 @@ export async function readManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAutho
     const declared=snapshot.assertions.find(x=>x.kind==="DECLARED_FIELD_PROGRAM")?.value as {program_id?:string}|undefined;
     if(!id.safeParse(basis.program_id).success||declared?.program_id!==basis.program_id)throw new ProgramHoldV1(409,"DECISION_PROGRAM_IDENTITY_INVALID");
     const p=await readExactManagerProgramV1(c,a,basis.program_id,basis.program_fact_id);
-    const g=await selectionFor(a,p,config);
+    const selected=await selectionFor(a,p,config,trace.selection_identity);
+    const g=selected?.g;
     if(!g||selectionIdentity(g)!==trace.selection_identity||trace.approval_ref!==g.approval_ref||
+      digest(basis.permission_refs??[])!==digest(trace.adr?.rights_proof.rights_grant_refs??[])||
+      digest(basis.state_refs)!==digest(trace.mcft?[trace.mcft.state_record.object_ref]:[])||
+      digest(basis.forecast_refs)!==digest(trace.mcft?[trace.mcft.forecast_record.object_ref]:[])||
       trace.authority_state!=="TRACE_ONLY"||trace.action_authority!==false||
       Boolean(trace.mcft)!==Boolean(g.mcft)||Boolean(trace.adr)!==Boolean(g.adr)||
       (g.mcft&&(digest(trace.mcft!.scope)!==digest(g.scope)||trace.mcft!.runtime_chain_id!==g.mcft.runtime_chain_id||
