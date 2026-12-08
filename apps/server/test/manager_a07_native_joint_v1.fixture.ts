@@ -333,14 +333,12 @@ try{
  grants.add('READ_CROP_REVIEW');
  assert.equal((await req('POST',base+'/'+f+'/programs',{...linkedInput,crop_review_id:'unknown-review'})).statusCode,409);
  assert.equal((await req('POST',base+'/'+f+'/programs',{...linkedInput,season_id:r2Season,crop_code:'wheat'})).statusCode,409);
- const linked=await req('POST',base+'/'+f+'/programs',linkedInput);
- assert.equal(linked.statusCode,200,linked.body);
- const lp=linked.json().item;
+ const linked=await exerciseManagerBrowserRecovery(app,f,base+'/'+f+'/decision-bases',{realGateway:realManager,climate:!!climateHistory,r2:{linked:{season:plannedSeason,basis_sha256:pre.basis_sha256}}});
+ assert.ok(linked?.program&&linked?.basis);
+ const lp=linked.program;
  assert.deepEqual(lp.payload.crop_selection,{review_id:'review-no-soil',review_basis_sha256:pre.basis_sha256,selected_crop_code:'CORN',target_start_date:'2027-04-01',target_end_date:'2027-10-01',semantics:'MANAGER_SELECTED_CROP_FROM_REVIEW_INTENT_ONLY'});
  assert.equal(lp.payload.status,'DRAFT');
- const lr=await req('POST',base+'/'+f+'/decision-bases',{program_id:lp.payload.program_id,program_fact_id:lp.fact_id,request_id:'r2-linked-crop-basis'});
- assert.equal(lr.statusCode,200,lr.body);
- const lb=lr.json().item;
+ const lb=linked.basis;
  assert.deepEqual(lb.snapshot.assertions.find((x:any)=>x.kind==='DECLARED_FIELD_PROGRAM').value.crop_selection,lp.payload.crop_selection);
  assert.equal(lb.basis.status,'PARTIAL');assert.equal(lb.basis.action_authority,false);assert.equal(lb.basis.source_trace,undefined);
  assert.deepEqual((await req('GET',base+'/'+f+'/decision-bases/'+lb.fact_id)).json().item,lb);
