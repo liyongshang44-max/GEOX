@@ -22,7 +22,7 @@ const constraints = z.object({
 }).strict();
 const budget = z.object({max_cost_total: amount, currency: z.string().regex(/^[A-Z]{3}$/)}).strict().nullable();
 const editable = z.object({goal_profile: goals, targets, constraints, budget}).strict();
-export const managerProgramCreateV1 = editable.extend({request_id:id, season_id:id, crop_code:id, name:z.string().trim().min(1).max(256),crop_review_id:id.optional()}).strict();
+export const managerProgramCreateV1 = editable.extend({request_id:id, season_id:id, crop_code:id, name:z.string().trim().min(1).max(256),crop_review_id:id.optional(),create_planned_season:z.literal(true).optional()}).strict();
 export const managerProgramEditV1 = editable.extend({expected_fact_id:id}).strict();
 
 export class ProgramHoldV1 extends Error {
@@ -97,23 +97,42 @@ async function append(c:PoolClient,a:ManagerAuthorityV1,p:ProgramFactV1["payload
   if(q.rowCount!==1)throw new ProgramHoldV1(409,"PROGRAM_APPEND_FAILED");
   return {fact_id,occurred_at:now.toISOString(),source:"manager/field-program/v1",payload};
 }
-export async function createManagerProgramV1(c:PoolClient,a:ManagerAuthorityV1,input:z.infer<typeof managerProgramCreateV1>,assertCurrent:()=>void,assertReviewCurrent?:()=>void) {
+export async function createManagerProgramV1(c:PoolClient,a:ManagerAuthorityV1,input:z.infer<typeof managerProgramCreateV1>,assertCurrent:()=>void,assertReviewCurrent?:()=>void,assertSeasonCreateCurrent?:()=>void) {
   if(!a.field_id)throw new ProgramHoldV1(404,"NOT_FOUND");
   const b=managerProgramCreateV1.parse(input);
   await lockField(c,a);
-  await assertSeason(c,a,b.season_id,b.crop_code);
+  if(b.create_planned_season&&(!b.crop_review_id||!assertSeasonCreateCurrent))throw new ProgramHoldV1(409,"PLANNED_SEASON_REVIEW_REQUIRED");
+  if(!b.create_planned_season)await assertSeason(c,a,b.season_id,b.crop_code);
   let crop_selection:ProgramFactV1["payload"]["crop_selection"];
   if(b.crop_review_id){
     if(!assertReviewCurrent)throw new ProgramHoldV1(409,"CROP_REVIEW_READ_REQUIRED");
     assertReviewCurrent();
-    let review;try{review=await loadManagerNativeReviewBasisV1(c,a,b.crop_review_id,false);}
+    let review;try{review=await loadManagerNativeReviewBasisV1(c,a,b.crop_review_id,b.create_planned_season===true);}
     catch{throw new ProgramHoldV1(409,"CROP_REVIEW_BASIS_UNAVAILABLE");}
     const intent=review.basis.intent;
     const selected=b.crop_code.toUpperCase()==="MAIZE"?"CORN":b.crop_code.toUpperCase();
     if(!Array.isArray(intent.crop_codes)||!intent.crop_codes.includes(selected))throw new ProgramHoldV1(409,"CROP_REVIEW_CANDIDATE_MISMATCH");
-    const season=await c.query("SELECT start_date::text AS start_date,end_date::text AS end_date FROM public.field_season_index_v1 WHERE tenant_id=$1 AND field_id=$2 AND season_id=$3",[a.tenant_id,a.field_id,b.season_id]);
-    if(season.rowCount!==1||season.rows[0].start_date!==intent.target_start_date||season.rows[0].end_date!==intent.target_end_date)
-      throw new ProgramHoldV1(409,"CROP_REVIEW_SEASON_INTERVAL_MISMATCH");
+    if(b.create_planned_season){
+      // Explicit manager choice only. Use the existing season fact and index,
+      // never replace an existing season or assert planting. Same transaction as Program.
+      assertSeasonCreateCurrent!();
+      const occupied=await c.query("SELECT 1 FROM public.field_season_index_v1 WHERE tenant_id=$1 AND field_id=$2 AND (season_id=$3 OR (status IN ('PLANNED','ACTIVE') AND start_date IS NOT NULL AND end_date IS NOT NULL AND start_date<=$5 AND end_date>=$4)) LIMIT 1",[a.tenant_id,a.field_id,b.season_id,intent.target_start_date,intent.target_end_date]);
+      if(occupied.rowCount)throw new ProgramHoldV1(409,"PLANNED_SEASON_ALREADY_EXISTS_OR_OVERLAPS");
+      const now=new Date((await c.query("SELECT clock_timestamp() AS now")).rows[0].now);
+      const ts=now.getTime();
+      const name=b.name;
+      const stable=createHash("sha256").update(`field_season_upsert_v1|${a.tenant_id}|${a.field_id}|${b.season_id}|${name}|${b.crop_code}|${intent.target_start_date}|${intent.target_end_date}|PLANNED`).digest("hex");
+      const record={type:"field_season_upserted_v1",entity:{tenant_id:a.tenant_id,field_id:a.field_id,season_id:b.season_id},payload:{name,crop:b.crop_code,start_date:intent.target_start_date,end_date:intent.target_end_date,status:"PLANNED",updated_ts_ms:ts,actor_id:a.actor_id,grant_source_ref:a.grant_source_ref,crop_review_id:b.crop_review_id,crop_review_basis_sha256:review.result.basis_sha256}};
+      assertCurrent();assertReviewCurrent();assertSeasonCreateCurrent!();
+      const fact=await c.query("INSERT INTO public.facts(fact_id,occurred_at,source,record_json) VALUES($1,$2::timestamptz,$3,$4::jsonb) ON CONFLICT(fact_id) DO NOTHING RETURNING fact_id",["fieldseason_"+stable,now.toISOString(),"control",JSON.stringify(record)]);
+      if(fact.rowCount!==1)throw new ProgramHoldV1(409,"PLANNED_SEASON_FACT_CONFLICT");
+      const index=await c.query("INSERT INTO public.field_season_index_v1(tenant_id,field_id,season_id,name,crop,start_date,end_date,status,created_ts_ms,updated_ts_ms) VALUES($1,$2,$3,$4,$5,$6,$7,'PLANNED',$8,$8) ON CONFLICT(tenant_id,field_id,season_id) DO NOTHING RETURNING season_id",[a.tenant_id,a.field_id,b.season_id,name,b.crop_code,intent.target_start_date,intent.target_end_date,ts]);
+      if(index.rowCount!==1)throw new ProgramHoldV1(409,"PLANNED_SEASON_INDEX_CONFLICT");
+    }else{
+      const season=await c.query("SELECT start_date::text AS start_date,end_date::text AS end_date FROM public.field_season_index_v1 WHERE tenant_id=$1 AND field_id=$2 AND season_id=$3",[a.tenant_id,a.field_id,b.season_id]);
+      if(season.rowCount!==1||season.rows[0].start_date!==intent.target_start_date||season.rows[0].end_date!==intent.target_end_date)
+        throw new ProgramHoldV1(409,"CROP_REVIEW_SEASON_INTERVAL_MISMATCH");
+    }
     crop_selection={review_id:b.crop_review_id,review_basis_sha256:review.result.basis_sha256,selected_crop_code:selected,target_start_date:intent.target_start_date,target_end_date:intent.target_end_date,semantics:"MANAGER_SELECTED_CROP_FROM_REVIEW_INTENT_ONLY"};
     assertReviewCurrent();
   }
@@ -125,7 +144,7 @@ export async function createManagerProgramV1(c:PoolClient,a:ManagerAuthorityV1,i
     program_id:programId,season_id:b.season_id,crop_code:b.crop_code,name:b.name,
     goal_profile:b.goal_profile,targets:b.targets,constraints:b.constraints,budget:b.budget,...(crop_selection?{crop_selection}:{}),
     execution_policy:{mode:"approval_required",auto_execute_allowed_task_types:[]},status:"DRAFT",created_ts:0,updated_ts:0,
-  },null,()=>{assertCurrent();if(crop_selection)assertReviewCurrent?.();});
+  },null,()=>{assertCurrent();if(crop_selection)assertReviewCurrent?.();if(b.create_planned_season)assertSeasonCreateCurrent?.();});
 }
 export async function editManagerProgramV1(c:PoolClient,a:ManagerAuthorityV1,programId:string,input:z.infer<typeof managerProgramEditV1>,assertCurrent:()=>void) {
   const b=managerProgramEditV1.parse(input);
