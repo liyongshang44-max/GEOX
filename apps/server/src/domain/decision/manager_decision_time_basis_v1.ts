@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import type { PoolClient } from "pg";
 import type { ManagerAuthorityV1 } from "../../auth/manager_authority_v1.js";
 import { projectFieldProgramDeclaredContextV1 } from "../../context/field_program_context_projection_v1.js";
@@ -7,7 +7,7 @@ import { ProgramHoldV1, readExactManagerProgramV1, readCurrentManagerProgramV1 }
 
 const source="manager/decision-time-basis/v1";
 const missing=["MCFT_STATE","MCFT_FORECAST","MCFT_SCENARIO","ADR_APPLICABILITY","EVIDENCE_QUALIFICATION","POLICY","ACTION_WINDOW","RESOURCE_AVAILABILITY"] as const;
-export async function captureManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAuthorityV1,programId:string,programFactId:string,assertCurrent:()=>void) {
+export async function captureManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAuthorityV1,programId:string,programFactId:string,requestId:string,assertCurrent:()=>void) {
   // Caller supplies an exact program reference, never a decision time or authority ref.
   // REPEATABLE READ transaction required by the owning command route.
   const program=await readExactManagerProgramV1(c,a,programId,programFactId);
@@ -17,7 +17,7 @@ export async function captureManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAu
   const decisionTime=new Date(clock.rows[0].now).toISOString();
   if(Date.parse(program.occurred_at)>Date.parse(decisionTime) || program.payload.updated_ts>Date.parse(decisionTime))
     throw new ProgramHoldV1(409,"DECISION_PROGRAM_FROM_FUTURE");
-  const fact_id=randomUUID();
+  const fact_id="r2_basis_"+createHash("sha256").update(JSON.stringify([a.tenant_id,a.project_id,a.group_id,a.field_id,a.actor_id,requestId])).digest("hex");
   const projected=projectFieldProgramDeclaredContextV1({
     field_program:{type:"field_program_v1",payload:program.payload},
     decision_time:decisionTime,source_ref:"field_program_fact_v1:"+program.fact_id,
@@ -45,9 +45,9 @@ export async function captureManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAu
     test_only:true,production_eligible:false,action_authority:false,
   };
   assertCurrent();
-  const q=await c.query("INSERT INTO public.facts(fact_id,occurred_at,source,record_json) VALUES($1,$2::timestamptz,$3,$4::jsonb) RETURNING fact_id",
+  const q=await c.query("INSERT INTO public.facts(fact_id,occurred_at,source,record_json) VALUES($1,$2::timestamptz,$3,$4::jsonb) ON CONFLICT(fact_id) DO NOTHING RETURNING fact_id",
     [fact_id,decisionTime,source,JSON.stringify({type:"context_snapshot_v1",payload:snapshot,basis})]);
-  if(q.rowCount!==1)throw new ProgramHoldV1(409,"DECISION_BASIS_APPEND_FAILED");
+  if(q.rowCount!==1)throw new ProgramHoldV1(409,"DECISION_BASIS_REQUEST_ALREADY_USED");
   return {fact_id,snapshot,basis};
 }
 export async function readManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAuthorityV1,factId:string) {
