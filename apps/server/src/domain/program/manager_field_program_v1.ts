@@ -116,7 +116,7 @@ export async function createManagerProgramV1(c:PoolClient,a:ManagerAuthorityV1,i
       // Explicit manager choice only. Use the existing season fact and index,
       // never replace an existing season or assert planting. Same transaction as Program.
       assertSeasonCreateCurrent!();
-      const occupied=await c.query("SELECT 1 FROM public.field_season_index_v1 WHERE tenant_id=$1 AND field_id=$2 AND (season_id=$3 OR (status IN ('PLANNED','ACTIVE') AND start_date IS NOT NULL AND end_date IS NOT NULL AND start_date<=$5 AND end_date>=$4)) LIMIT 1",[a.tenant_id,a.field_id,b.season_id,intent.target_start_date,intent.target_end_date]);
+      const occupied=await c.query("SELECT 1 FROM public.field_season_index_v1 WHERE tenant_id=$1 AND field_id=$2 AND (season_id=$3 OR (status IN ('PLANNED','ACTIVE') AND (start_date IS NULL OR end_date IS NULL OR start_date>end_date OR (start_date<=$5 AND end_date>=$4)))) LIMIT 1",[a.tenant_id,a.field_id,b.season_id,intent.target_start_date,intent.target_end_date]);
       if(occupied.rowCount)throw new ProgramHoldV1(409,"PLANNED_SEASON_ALREADY_EXISTS_OR_OVERLAPS");
       const now=new Date((await c.query("SELECT clock_timestamp() AS now")).rows[0].now);
       const ts=now.getTime();
