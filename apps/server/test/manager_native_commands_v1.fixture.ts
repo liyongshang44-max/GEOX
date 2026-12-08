@@ -89,6 +89,7 @@ try{
   const now=Date.now();
   return {contract_version:'geox.adr-a07-customer-evidence.v1',authority_class:'RETRIEVAL_EVIDENCE_NON_SCIENTIFIC',display_status:'AUTHORIZED_RECORDED_EVIDENCE',approval_ref:'TEST_ONLY_FIXTURE_DISPLAY',valid_until:new Date(now+30000).toISOString(),request,items:[{knowledge_ref:candidate,source_ref:authorityRef('Source','fixture-source'),artifact_ref:authorityRef('SourceArtifact','fixture-artifact'),claim_ref:authorityRef('Claim','fixture-claim'),qualification_ref:authorityRef('ScientificQualificationDecision','fixture-qualification'),artifact_sha256:'sha256:'+'a'.repeat(64),crop_code:'SOYBEAN',source_title:'TEST_ONLY soybean source',publication:{year:'2024',citation:'TEST_ONLY synthetic knowledge'},summary:'TEST_ONLY bounded source assertion',allowed_use:'FIXTURE',limitations:['TEST_ONLY regional model limitation'],conditions:['TEST_ONLY target conditions not verified'],inspection_ref:authorityRef('AuthorizationDecisionAudit','fixture-inspection'),rights_policy_ref:authorityRef('RightsPolicy','fixture-policy'),rights_grant_refs:[authorityRef('RightsGrant','fixture-rights')],rights_checked_at:new Date(now).toISOString()}],coverage_crops:['SOYBEAN'],action_authority:false,applicability_authority:false};
  };
+ authorityConfig.r2DecisionWorkbench='TEST_ONLY';
  registerManagerPilotModuleV1(app,runtime,authorityConfig);await app.ready();
  const create={field_id:f,name:'native fixture land',area_ha:2};
  assert.equal((await req('POST',base,create,'')).statusCode,401);
@@ -331,4 +332,54 @@ try{
  assert.equal(await nativeDigest(),before);
  proof('NATIVE_CAP07_VISIBILITY_AND_UNRELATED_DATA_PRESERVED');
  console.log('P6_NATIVE_P1_P2_HTTP=PASS');
+ // R2: this existing isolated fixture exercises real PostgreSQL, not production
+ // or a real OIDC session. The earlier native regression assertions remain unchanged.
+ active=true;
+ const r2Path=base+'/'+f;
+ const r2Season='r2-pg-season';
+ const ts=Date.now();
+ await admin.query("INSERT INTO public.field_season_index_v1(tenant_id,field_id,season_id,name,crop,status,created_ts_ms,updated_ts_ms) VALUES($1,$2,$3,$4,$5,$6,$7,$7)",[t,f,r2Season,'TEST_ONLY R2 Season','wheat','ACTIVE',ts]);
+ const r2Input={request_id:'r2-pg-create',name:'TEST_ONLY R2 Program',season_id:r2Season,crop_code:'wheat',goal_profile:{yield_priority:'high',quality_priority:'medium',residue_priority:'low',water_saving_priority:'high',cost_priority:'medium'},targets:{yield_kg_per_ha:6500,seasonal_irrigation_mm:null},constraints:{forbid_pesticide_classes:[],forbid_fertilizer_types:[],max_irrigation_mm_per_day:null,manual_approval_required_for:[],allow_night_irrigation:false},budget:{max_cost_total:null,currency:'USD'}};
+ const r2Count=async()=>Number((await admin.query("SELECT count(*) AS n FROM public.facts WHERE source IN ('manager/field-program/v1','manager/decision-time-basis/v1')")).rows[0].n);
+ const r2Before=await r2Count();
+ assert.equal((await req('POST',r2Path+'/programs',r2Input,'')).statusCode,401);
+ assert.equal((await req('POST',r2Path+'/programs',r2Input)).statusCode,403);
+ grants.add('READ_FIELD_PROGRAM');
+ const r2List=await req('GET',r2Path+'/programs');assert.equal(r2List.statusCode,200,r2List.body);
+ assert.ok(r2List.json().item.seasons.some((s:any)=>s.season_id===r2Season&&s.crop==='wheat'));
+ assert.equal((await req('POST',r2Path+'/programs',r2Input)).statusCode,403);
+ grants.add('WRITE_FIELD_PROGRAM');
+ assert.equal((await req('POST',r2Path+'/programs',{...r2Input,crop_code:'corn'})).statusCode,409);
+ assert.equal((await req('POST',r2Path+'/programs',{...r2Input,tenant_id:'foreign'})).statusCode,400);
+ const r2Create=await req('POST',r2Path+'/programs',r2Input);assert.equal(r2Create.statusCode,200,r2Create.body);
+ const r2Original=r2Create.json().item,r2ProgramPath=r2Path+'/programs/'+r2Original.payload.program_id;
+ assert.equal(r2Original.payload.targets.seasonal_irrigation_mm,null);
+ assert.equal(r2Original.payload.revision.edited_by,'p6_native_actor');
+ assert.equal((await req('POST',r2Path+'/programs',r2Input)).statusCode,409);
+ assert.equal((await req('POST',r2Path+'/decision-bases',{program_id:r2Original.payload.program_id,program_fact_id:r2Original.fact_id,request_id:'r2-pg-basis'})).statusCode,403);
+ grants.add('CAPTURE_DECISION_BASIS');grants.add('READ_DECISION_BASIS');
+ const r2Capture=await req('POST',r2Path+'/decision-bases',{program_id:r2Original.payload.program_id,program_fact_id:r2Original.fact_id,request_id:'r2-pg-basis'});
+ assert.equal(r2Capture.statusCode,200,r2Capture.body);
+ const r2Basis=r2Capture.json().item;
+ assert.equal(r2Basis.basis.status,'PARTIAL');assert.equal(r2Basis.basis.action_authority,false);
+ const {request_id,name,season_id,crop_code,...r2Editable}=r2Input;
+ const r2Edit={...r2Editable,expected_fact_id:r2Original.fact_id,targets:{yield_kg_per_ha:7000,seasonal_irrigation_mm:0}};
+ const r2Race=await Promise.all([req('PUT',r2ProgramPath,r2Edit),req('PUT',r2ProgramPath,r2Edit)]);
+ assert.deepEqual(r2Race.map(x=>x.statusCode).sort(),[200,409],r2Race.map(x=>x.body).join('\n'));
+ const r2Version=r2Race.find(x=>x.statusCode===200)!.json().item;
+ assert.equal(r2Version.payload.revision.previous_fact_id,r2Original.fact_id);
+ assert.equal(r2Version.payload.targets.seasonal_irrigation_mm,0);
+ assert.deepEqual((await req('GET',r2ProgramPath+'/versions/'+r2Original.fact_id)).json().item,r2Original);
+ assert.deepEqual((await req('GET',r2ProgramPath)).json().item,r2Version);
+ const r2BasisPath=r2Path+'/decision-bases/'+r2Basis.fact_id;
+ assert.deepEqual((await req('GET',r2BasisPath)).json().item,r2Basis);
+ assert.equal((await req('POST',r2Path+'/decision-bases',{program_id:r2Original.payload.program_id,program_fact_id:r2Original.fact_id,request_id:'r2-pg-stale'})).statusCode,409);
+ wrongGroup=true;assert.equal((await req('GET',r2ProgramPath)).statusCode,404);assert.equal((await req('GET',r2BasisPath)).statusCode,404);wrongGroup=false;
+ grants.delete('READ_DECISION_BASIS');assert.equal((await req('GET',r2BasisPath)).statusCode,403);
+ active=false;assert.equal((await req('GET',r2ProgramPath)).statusCode,403);
+ const r2Rows=await admin.query("SELECT fact_id,record_json FROM public.facts WHERE fact_id=ANY($1::text[])",[[r2Original.fact_id,r2Version.fact_id,r2Basis.fact_id]]);
+ assert.equal(r2Rows.rowCount,3);assert.equal(await r2Count(),r2Before+3);
+ assert.ok(r2Rows.rows.every(x=>!JSON.stringify(x).includes('fixture-native')));
+ proof('R2_NATIVE_PG_PROGRAM_VERSION_RACE_EXACT_HISTORY_PARTIAL_BASIS_AND_REVOKED_GRANT_TEST_ONLY');
+
 }finally{await app.close();await runtime.end();await admin.end();}
