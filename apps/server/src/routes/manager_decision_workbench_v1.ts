@@ -44,8 +44,20 @@ export function registerManagerDecisionWorkbenchV1(app:FastifyInstance,pool:Pool
    return reply.code(503).send({ok:false,error:"R2_MANAGER_UNAVAILABLE"});
   }finally{c?.release();}
  };
- app.post(prefix+"/programs",{bodyLimit:32768},(req,reply)=>run(req,reply,"WRITE_FIELD_PROGRAM",(c,a,current)=>
-   createManagerProgramV1(c,a,managerProgramCreateV1.parse(req.body),current)));
+ app.post(prefix+"/programs",{bodyLimit:32768},(req,reply)=>run(req,reply,"WRITE_FIELD_PROGRAM",async(c,a,current)=>{
+   const input=managerProgramCreateV1.parse(req.body);
+   if(!input.crop_review_id)return createManagerProgramV1(c,a,input,current);
+   const token=/^Bearer ([^\s]+)$/i.exec(String(req.headers.authorization??""))?.[1];
+   if(!token||!a.field_id)throw new ProgramHoldV1(404,"NOT_FOUND");
+   const review=await authority.authorize(token,a.field_id,"READ_CROP_REVIEW");
+   if(review.actor_id!==a.actor_id||review.tenant_id!==a.tenant_id||review.project_id!==a.project_id||review.group_id!==a.group_id||review.field_id!==a.field_id||review.mapping_version!==a.mapping_version)
+     throw new ProgramHoldV1(409,"CROP_REVIEW_AUTHORITY_MISMATCH");
+   const check=()=>authority.assertCurrent(review,a.field_id,"READ_CROP_REVIEW");
+   check();
+   const result=await createManagerProgramV1(c,a,input,current,check);
+   check();
+   return result;
+ }));
  app.put(prefix+"/programs/:program_id",{bodyLimit:32768},(req,reply)=>run(req,reply,"WRITE_FIELD_PROGRAM",(c,a,current)=>
    editManagerProgramV1(c,a,(req.params as any).program_id,managerProgramEditV1.parse(req.body),current)));
  app.get(prefix+"/programs",(req,reply)=>run(req,reply,"READ_FIELD_PROGRAM",(c,a)=>listManagerProgramInputsV1(c,a)));
