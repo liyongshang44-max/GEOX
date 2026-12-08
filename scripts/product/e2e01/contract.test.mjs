@@ -156,3 +156,27 @@ test('Cook station directory requires real assertion plus independent exact Owne
  assert.throws(()=>validateCookObservePolicy({...policy,scope:{...cookScope,field_id:field}},subject),/COOK_OWNER_POLICY_INVALID/);
  policy={...policy,revision:5,land:{...policy.land,expires_at}};exists=false;assert.equal(await get(),null);
 });
+
+test('R2 local route and existing explicit grants are opt-in and exact',async()=>{
+ const {r2FieldActions,validatePolicy}=await import('./contract.mjs');
+ const root='/api/v1/manager/fields/'+field;
+ for(const [method,path] of [['GET',root+'/programs'],['POST',root+'/programs'],['PUT',root+'/programs/prg_r2_x'],['GET',root+'/programs/prg_r2_x/versions/version-x'],['POST',root+'/decision-bases'],['GET',root+'/decision-bases/r2_basis_x']]){
+  assert.equal(managerRoute(method,path),false);
+  assert.equal(managerRoute(method,path,true),true);
+  assert.equal(managerRoute(method,path.replace(field,'foreign'),true),false);
+  assert.equal(managerRoute(method,path+'?tenant_id=foreign',true),false);
+ }
+ assert.equal(managerRoute('POST','/api/v1/ao-act/tasks',true),false);
+ let policy={...p,phase:'FIELD',create_status:'REVOKED',field_grants:['READ_FIELD_GEOMETRY'],revision:2};
+ const d=directory(()=>policy,subject,async()=>true,Date.now,true);
+ const grant=(action,field_id=field,assertion=a)=>d.resolveLandGrant({assertion,field_id,action});
+ for(const action of r2FieldActions)assert.equal(await grant(action),null);
+ policy={...policy,field_grants:['READ_FIELD_GEOMETRY','READ_FIELD_PROGRAM'],revision:3};
+ assert.throws(()=>validatePolicy(policy,subject),/E2E01_OWNER_POLICY_INVALID/);
+ assert.equal((await grant('READ_FIELD_PROGRAM')).action,'READ_FIELD_PROGRAM');
+ assert.equal(await grant('WRITE_FIELD_PROGRAM'),null);
+ assert.equal(await grant('READ_FIELD_PROGRAM','foreign'),null);
+ assert.equal(await grant('READ_FIELD_PROGRAM',field,{...a,subject:'foreign'}),null);
+ policy={...policy,field_grants:[],revision:4};
+ assert.equal(await grant('READ_FIELD_PROGRAM'),null);
+});
