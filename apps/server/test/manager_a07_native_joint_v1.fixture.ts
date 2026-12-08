@@ -17,7 +17,7 @@ const admin=new Pool({connectionString:adminUrl.href,max:1});
 const runtime=new Pool({connectionString:runtimeUrl.href,max:4});
 const app=Fastify({logger:false});
 const realConfig=process.env.GEOX_ISOLATED_KEYCLOAK_CONFIG?JSON.parse(await readFile(process.env.GEOX_ISOLATED_KEYCLOAK_CONFIG,'utf8')):null;
-const realManager=process.env.GEOX_REAL_MANAGER_INTEGRATION==='1'?await prepareRealManagerIdentity(realConfig):null;
+const realManager=process.env.GEOX_REAL_MANAGER_INTEGRATION==='1'?await prepareRealManagerIdentity(realConfig,{r2:true}):null;
 const tenant=realManager?.tenant??{issuer:'https://directory.fixture.invalid',id:'canonical-t',version:'1'};
 const member=realManager?.membership??{...tenant,id:'member'}, issuer=realManager?.issuer??'https://idp.fixture.invalid';
 const t='p6_native_t',p='p6_native_p',g='p6_native_g',f=realManager?.field??(process.env.P6_KNMI_HISTORY_SOURCE?'field_geox_e2e01_001':'p6_native_f');
@@ -247,11 +247,19 @@ try{
  };
  const t14=process.env.GEOX_T14_IDENTITY_JOINT==='1'?await prepareT14RealIdentityJoint({app,pool:runtime,scope:{tenant_id:t,project_id:p,group_id:g,field_id:f},subject,actorId,mappingVersion,directory:dir,realManager,adrStatePath:join(dir,'state.json')}):null;
  if(t14){assert.ok(realManager&&realConfig&&climateHistory);assert.equal(process.env.GEOX_RESTART_ISOLATED_KEYCLOAK,'1');authorityConfig.customerNativeTwin=t14.composition;}
+ authorityConfig.r2DecisionWorkbench='TEST_ONLY';
  managerAuthority=registerManagerPilotModuleV1(app,runtime,authorityConfig);await app.ready();if(realManager)await realManager.start(app);
  allowCreate=true;let made=await req('POST',base,{field_id:f,name:'TEST_ONLY joint field',area_ha:2});assert.equal(made.statusCode,200,made.body);allowCreate=false;
  for(const a of ['READ_FIELD_GEOMETRY','UPDATE_FIELD','REQUEST_CROP_REVIEW','READ_CROP_REVIEW'] as const)grants.add(a);
  const boundary=await req('GET',base+'/'+f+'/geometry');assert.equal(boundary.statusCode,200,boundary.body);
  const updated=await req('PUT',base+'/'+f,{polygon_geojson:climateGeometry??{type:'Polygon',coordinates:[[[0,0],[2,0],[2,2],[0,2],[0,0]]]},expected_updated_ts_ms:boundary.json().field_updated_ts_ms});assert.equal(updated.statusCode,200,updated.body);
+ // Reuse this isolated browser/PG joint run, not the already accepted PG race test.
+ const r2Season='r2-browser-season',r2Now=Date.now();
+ await admin.query("INSERT INTO public.field_season_index_v1(tenant_id,field_id,season_id,name,crop,status,created_ts_ms,updated_ts_ms) VALUES($1,$2,$3,$4,$5,$6,$7,$7)",[t,f,r2Season,'TEST_ONLY browser season','wheat','ACTIVE',r2Now]);
+ const r2Actions=['READ_FIELD_PROGRAM','WRITE_FIELD_PROGRAM','CAPTURE_DECISION_BASIS','READ_DECISION_BASIS'] as const;
+ for(const action of r2Actions)grants.add(action);
+ await exerciseManagerBrowserRecovery(app,f,base+'/'+f+'/decision-bases',{realGateway:realManager,climate:!!climateHistory,r2:{season:r2Season,actor:actorId}});
+ for(const action of r2Actions)grants.delete(action);
  const saved=await req('POST',base+'/'+f+'/crop-reviews',{review_id:'review-no-soil',crop_codes:['CORN','SOYBEAN'],target_start_date:'2027-04-01',target_end_date:'2027-10-01',documents:[]});assert.equal(saved.statusCode,200,saved.body);
  const basisRow=(await admin.query("SELECT basis,result FROM geox_manager_v1.field_crop_review_p3_v1 WHERE tenant_id=$1 AND review_id=$2",[t,'review-no-soil'])).rows[0];
  runAdmission={approval_ref:'TEST_ONLY:joint-run',valid_until_ms:Date.parse(ownerEnd),a01:wirePrincipal(actor),a07:wirePrincipal(runtimeActor),runtime_authorization_ref:toWireRef(retrievalAuth),mapping:{manager_scope:binding.manager_scope,review_id:binding.review_id,basis_sha256:basisRow.result.basis_sha256,intent:basisRow.basis.intent,target_binding_ref:'TEST_ONLY:joint-target',decision_mapping_ref:'TEST_ONLY:joint-decision',target_ref:target,deployment_ref:binding.deployment_ref,runtime_profile_ref:binding.runtime_profile_ref,knowledge_release_ref:binding.knowledge_release_ref,decision_type:decisionType,objective_code:'FIXTURE_TRANSPORT_ONLY',use_purpose:use,decision_horizon:{duration:'P1Y'},decision_deadline:new Date(Date.now()+86400000).toISOString(),crop_action_bindings:basisRow.basis.intent.crop_codes.map((crop_code:string)=>({crop_code,action_code:crop_code}))}};
