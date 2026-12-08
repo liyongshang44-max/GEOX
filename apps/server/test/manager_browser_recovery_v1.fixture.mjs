@@ -175,7 +175,15 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
    assert.deepEqual((await read(nativePath)).body,baseline);
    await page.getByRole('button',{name:'退出登录'}).click();await page.waitForURL(origin+'/auth/logged-out');await page.goto(origin+'/manager');assert.equal((await read(nativePath)).status,401);
    await open();await page.getByRole('button',{name:'读取历史问题'}).click();await selectReview();assert.deepEqual((await read(nativePath)).body,baseline);assert.deepEqual((await read(path)).body,successor);
-   await evidence(nativePath);await joint.beforeRevoke?.();await joint.revoke();await page.getByRole('button',{name:'查看农业知识证据'}).click();await page.getByText('知识内容展示权限尚未建立或已失效，请重新读取。',{exact:true}).waitFor();const denied=await read(nativePath.replace('/native-assessment','/knowledge-evidence'));assert.equal(denied.body.display_status,'DISPLAY_PERMISSION_NOT_ESTABLISHED');assert.deepEqual(denied.body.items,[]);
+   await evidence(nativePath);
+   // Reuse the actual authenticated browser session for the R2 dual-source
+   // workbench, without changing or replaying the completed crop review.
+   if(joint.beforeRevoke){
+    const decisionPage=await context.newPage();decisionPage.setDefaultTimeout(20000);
+    try{await decisionPage.goto(origin+'/manager/decisions');await joint.beforeRevoke(decisionPage,origin);}
+    finally{await decisionPage.close();}
+   }
+   await joint.revoke();await page.getByRole('button',{name:'查看农业知识证据'}).click();await page.getByText('知识内容展示权限尚未建立或已失效，请重新读取。',{exact:true}).waitFor();const denied=await read(nativePath.replace('/native-assessment','/knowledge-evidence'));assert.equal(denied.body.display_status,'DISPLAY_PERMISSION_NOT_ESTABLISHED');assert.deepEqual(denied.body.items,[]);
    console.log('PASS_T13_NATIVE_RIGHTS_DISPLAY_AND_REVOCATION_TEST_ONLY');
    console.log('PASS_T13_REAL_BROWSER_SUPPLEMENT_SUCCESSOR_HISTORY_TEST_ONLY');
    return {baseline,successor};
