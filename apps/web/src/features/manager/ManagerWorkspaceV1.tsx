@@ -11,6 +11,17 @@ import {ProductPageShell,ProductPageHeader,ProductSectionCard} from '../../desig
 import {managerApi,ManagerApiError,parsePolygon,csvBase64,documentRef,type ClimateContext,type ManagerTransport,type ManagedField,type AdrEvidence,type ScientificResult,type HistoricalForecast,type ObservationPage,type Boundary,type SoilDoc,type Review,type Assessment,type Followup} from '../../api/managerWorkspaceV1';
 type Language='zh'|'en';
 type Props={language:Language;sessionKey:string;transport:ManagerTransport;cropSelectionField?:string;onCropReview?:(review:Review)=>void};
+const economicsCrops=['CORN','SOYBEAN'] as const;
+const economicsFields=['marketable_yield_t_per_ha','sale_price_per_t','variable_cost_per_ha'] as const;
+type EconomicField=typeof economicsFields[number];
+type EconomicDraft={value:string;source_ref:string;source_date:string};
+type ProductBasis='FRESH_MASS'|'DRY_MASS'|'MARKETABLE_PRODUCT_MASS';
+const emptyEconomic=():EconomicDraft=>({value:'',source_ref:'',source_date:''});
+const parseEconomic=(v:EconomicDraft)=>{
+ if(!v.value.trim()&&!v.source_ref.trim()&&!v.source_date)return null;
+ if(!v.value.trim()||!v.source_ref.trim()||!v.source_date||!Number.isFinite(Number(v.value))||Number(v.value)<0)throw Error('CROP_ECONOMICS_SOURCE_REQUIRED');
+ return {value:Number(v.value),source_ref:v.source_ref.trim(),source_date:v.source_date};
+};
 // Explicit composition only. sessionKey MUST change at logout, principal or tenant
 // change. No legacy AuthProvider, fake session or default route registration.
 export default function ManagerWorkspaceV1(props:Props){return <Workspace key={props.sessionKey} {...props}/>;}
@@ -24,6 +35,18 @@ function Workspace({language,transport,cropSelectionField,onCropReview}:Props){
  const [docs,setDocs]=React.useState<SoilDoc[]>([]),[reviews,setReviews]=React.useState<Review[]>([]),[more,setMore]=React.useState(false);
  const [docId,setDocId]=React.useState(''),[source,setSource]=React.useState(''),[file,setFile]=React.useState<File|null>(null);
  const [selected,setSelected]=React.useState<string[]>([]),[reviewId,setReviewId]=React.useState(''),[start,setStart]=React.useState(''),[end,setEnd]=React.useState('');
+ const [economicEnabled,setEconomicEnabled]=React.useState(false),[economicCurrency,setEconomicCurrency]=React.useState(''),[economicBasis,setEconomicBasis]=React.useState<Record<string,ProductBasis|''>>({}),[economicDraft,setEconomicDraft]=React.useState<Record<string,EconomicDraft>>({});
+ const economics=()=>{
+  if(!cropSelectionField||!economicEnabled)return {};
+  const currency=economicCurrency.trim().toUpperCase();
+  if(!/^[A-Z]{3}$/.test(currency))throw Error('CROP_ECONOMICS_CURRENCY_REQUIRED');
+  return {economics:{currency,candidates:economicsCrops.map(crop_code=>{
+   const product_basis=economicBasis[crop_code];
+   if(!product_basis)throw Error('CROP_ECONOMICS_PRODUCT_BASIS_REQUIRED');
+   return {crop_code,product_basis,marketable_yield_t_per_ha:parseEconomic(economicDraft[crop_code+':marketable_yield_t_per_ha']??emptyEconomic()),sale_price_per_t:parseEconomic(economicDraft[crop_code+':sale_price_per_t']??emptyEconomic()),variable_cost_per_ha:parseEconomic(economicDraft[crop_code+':variable_cost_per_ha']??emptyEconomic())};
+  })}};
+ };
+ const editEconomic=(key:string,k:keyof EconomicDraft,v:string)=>setEconomicDraft(old=>({...old,[key]:{...(old[key]??emptyEconomic()),[k]:v}}));
  const [review,setReview]=React.useState(''),[assessment,setAssessment]=React.useState<Assessment|null>(null),[followups,setFollowups]=React.useState<Followup[]>([]),[followupId,setFollowupId]=React.useState(''),[successor,setSuccessor]=React.useState('');
  const [climate,setClimate]=React.useState<ClimateContext|null>(null);
  const [evidence,setEvidence]=React.useState<AdrEvidence|null>(null);
@@ -48,7 +71,7 @@ function Workspace({language,transport,cropSelectionField,onCropReview}:Props){
   try{await fn();}catch(e){if(!alive.current)return;const x=e instanceof ManagerApiError?e:null;if(x?.status===401){setLands(null);clearField();setField('');}setError(x?.unknownWrite?tr('提交结果不确定。请重新读取服务端记录，勿重复提交。','Write outcome unknown. Read server records before any resubmission.'):x?.status===401?tr('正式登录已失效，请重新登录。','Formal session expired; sign in again.'):x?.status===403?tr('当前身份缺少该操作的独立授权。','This operation requires an independent grant.'):x?.status===409?tr('资料或版本冲突，请重新读取后核对。','Evidence or version conflict; reload and verify.'):tr('操作未完成，请检查服务端状态。','Operation incomplete; inspect server state.'));setDetail(x?.code??(e instanceof Error?e.message:'UNKNOWN'));}
   finally{locked.current=false;if(alive.current)setBusy(false);}
  };
- const clearField=()=>{setResearch(null);setNativeTwin(null);setClimate(null);setForecast(null);setForecastRun('');setScientific(null);setEvidence(null);setObservations(null);setBoundary(null);setPolygon('');setDocs([]);setReviews([]);setMore(false);setSelected([]);setReview('');setAssessment(null);setFollowups([]);setDocId('');setSource('');setFile(null);setReviewId('');setFollowupId('');setSuccessor('');};
+ const clearField=()=>{setResearch(null);setNativeTwin(null);setClimate(null);setForecast(null);setForecastRun('');setScientific(null);setEvidence(null);setObservations(null);setBoundary(null);setPolygon('');setDocs([]);setReviews([]);setMore(false);setSelected([]);setReview('');setAssessment(null);setFollowups([]);setDocId('');setSource('');setFile(null);setReviewId('');setFollowupId('');setSuccessor('');setEconomicEnabled(false);setEconomicCurrency('');setEconomicBasis({});setEconomicDraft({});};
  const loadLands=async()=>{setLands(null);try{const result=await api.lands();if(!alive.current)return;setLands(result.fields);if(field&&!result.fields.some(x=>x.field_id===field)){clearField();setField('');}}catch(e){if(alive.current){clearField();setField('');}throw e;}};
  const openLand=async(id:string)=>{clearField();setField('');const b=await api.boundary(id);if(alive.current){setField(b.field_id);setFieldInput(b.field_id);setBoundary(b);setPolygon(b.geometry?JSON.stringify(b.geometry,null,2):'');}};
  React.useEffect(()=>{void run(async()=>{if(!cropSelectionField){await loadLands();return;}const result=await api.lands();if(!alive.current)return;if(!result.fields.some(x=>x.field_id===cropSelectionField))throw Error('CROP_SELECTION_LAND_NOT_AUTHORIZED');setLands(result.fields);await openLand(cropSelectionField);await loadReviews(cropSelectionField);});},[]); // fresh server read for each sessionKey mount
@@ -112,15 +135,23 @@ function Workspace({language,transport,cropSelectionField,onCropReview}:Props){
   </ProductSectionCard>}
   {tab==='questions'&&<ProductSectionCard title={tr('农业问题：作物适宜性','Agronomic questions: crop suitability')} subtitle={tr('首个业务场景：玉米与大豆比较。当前只提交问题，不自行给出结论。','First workflow: corn versus soybean. Submit a question without inventing conclusions.')}>
    {button('读取历史问题','Read question history',()=>loadReviews(field),!field)} {button('读取可用土检资料','Read eligible soil evidence',()=>loadDocs(field),!field)}
-   <form onSubmit={e=>guard(e,async()=>{await api.createReview(field,{review_id:reviewId,crop_codes:['CORN','SOYBEAN'],target_start_date:start,target_end_date:end,documents:docSelection});if(!alive.current)return;setNotice(tr('问题已保存，尚未完成科学评价。','Question saved; scientific assessment not completed.'));await loadReviews(field);})}><fieldset disabled={busy||!field}>
+   <form onSubmit={e=>guard(e,async()=>{await api.createReview(field,{review_id:reviewId,crop_codes:['CORN','SOYBEAN'],target_start_date:start,target_end_date:end,documents:docSelection,...economics()});if(!alive.current)return;setNotice(tr('问题已保存，尚未完成科学评价。','Question saved; scientific assessment not completed.'));await loadReviews(field);})}><fieldset disabled={busy||!field}>
     <label>{tr('问题标识','Question ID')} <input required value={reviewId} onChange={e=>setReviewId(e.target.value)}/></label><label>{tr('目标开始日期','Target start')} <input type="date" required value={start} onChange={e=>setStart(e.target.value)}/></label><label>{tr('目标结束日期','Target end')} <input type="date" required min={start} value={end} onChange={e=>setEnd(e.target.value)}/></label>
     <p>{tr('选择已确认且仍适用于当前边界的资料：','Select confirmed evidence eligible for the current boundary:')}</p>{eligible.map(d=><label key={key(d)}><input type="checkbox" checked={selected.includes(key(d))} onChange={e=>setSelected(old=>e.target.checked?[...old,key(d)]:old.filter(k=>k!==key(d)))}/>{d.original_name} / {d.revision}</label>)}
     {!eligible.length&&<p>{tr('尚无已读取的合格资料；可以保存问题，但评价可能被阻断。','No eligible evidence loaded; a question may be saved but assessment may be blocked.')}</p>}
+    {cropSelectionField&&<section aria-label="候选作物经营数据">
+      <h3>经营目标：提高利润</h3><p>请录入实际合同、销售报价、历史商品产量或经营预算中的来源及日期；未经独立验证仅作为经理声明，空白为未知。系统不会填入默认值或给出实际利润排名。</p>
+      <label><input type="checkbox" aria-label="录入候选经营数据" checked={economicEnabled} onChange={e=>setEconomicEnabled(e.target.checked)}/>录入候选经营数据</label>
+      {economicEnabled&&<><label>比较币种<input aria-label="比较币种" value={economicCurrency} maxLength={3} onChange={e=>setEconomicCurrency(e.target.value)}/></label>
+       {economicsCrops.map(crop=><fieldset key={crop}><legend>{crop==='CORN'?'玉米':'大豆'}</legend><label>商品重量口径<select aria-label={crop+' 商品重量口径'} value={economicBasis[crop]??''} onChange={e=>setEconomicBasis(old=>({...old,[crop]:e.target.value as ProductBasis|''}))}><option value="">请选择</option><option value="FRESH_MASS">鲜重</option><option value="DRY_MASS">干重</option><option value="MARKETABLE_PRODUCT_MASS">可销售商品重量</option></select></label>
+        {economicsFields.map(k=>{const key=crop+':'+k,d=economicDraft[key]??emptyEconomic(),label:Record<EconomicField,string>={marketable_yield_t_per_ha:'预计可销售产量 t/ha',sale_price_per_t:'售价 / t',variable_cost_per_ha:'可变成本 / ha'};return <div key={key}><label>{label[k]}<input type="number" min="0" step="any" aria-label={crop+' '+label[k]} value={d.value} onChange={e=>editEconomic(key,'value',e.target.value)}/></label><label>来源引用<input aria-label={key+' 来源引用'} maxLength={256} value={d.source_ref} onChange={e=>editEconomic(key,'source_ref',e.target.value)}/></label><label>来源日期<input type="date" aria-label={key+' 来源日期'} value={d.source_date} onChange={e=>editEconomic(key,'source_date',e.target.value)}/></label></div>;})}</fieldset>)}
+      </>}
+    </section>}
     <button type="submit" className="customerButton" disabled={docSelection.length>10}>{tr('保存问题','Save question')}</button></fieldset></form>
    {button('读取同田块研究情景','Read same-field research scenarios',async()=>{setResearch(null);const x=await api.researchScenarios(field);if(alive.current)setResearch(x);},!field)}
    {research&&<ManagerResearchScenarioPanelV1 key={field+':'+research.archive_sha256} language={language} result={research}/>}
    {more&&<p>{tr('这里只列最近100条历史问题。','Only the most recent 100 questions are listed.')}</p>}
-   {reviews.map(r=><article key={r.review_id}><h3>{r.review_id}</h3><p>{r.intent.target_start_date} – {r.intent.target_end_date} · {status(r.status)}</p>{button('查看评价进度','Read assessment status',async()=>{setReview(r.review_id);setClimate(null);setAssessment(null);setScientific(null);setEvidence(null);setFollowups([]);await loadAssessment(field,r.review_id);})}{cropSelectionField&&onCropReview&&<button className="customerButton" type="button" disabled={busy||field!==cropSelectionField} onClick={()=>onCropReview(r)}>{tr('关联此作物选择问题到经营计划','Link this crop question to a business program')}</button>}</article>)}
+   {reviews.map(r=><article key={r.review_id}><h3>{r.review_id}</h3><p>{r.intent.target_start_date} – {r.intent.target_end_date} · {status(r.status)}</p>{cropSelectionField&&r.economics&&<section aria-label="历史经营比较"><p>经理声明估算 · {r.economics.currency}/ha · {r.economics.status==='INCOMPLETE'?'输入不完整':'非净利润、非实际收益'}</p>{r.economics.candidates.map(c=><article key={c.crop_code}><h4>{c.crop_code}</h4><p>收入：{c.estimated_revenue_per_ha??'UNKNOWN'}；贡献毛利：{c.estimated_contribution_margin_per_ha??'UNKNOWN'}；口径：{c.product_basis}</p><details><summary>原始经营来源</summary><pre>{JSON.stringify(c,null,2)}</pre></details></article>)}<p>科学适用性、资源及实际利润尚未确定，不产生作物排名。</p></section>}{button('查看评价进度','Read assessment status',async()=>{setReview(r.review_id);setClimate(null);setAssessment(null);setScientific(null);setEvidence(null);setFollowups([]);await loadAssessment(field,r.review_id);})}{cropSelectionField&&onCropReview&&<button className="customerButton" type="button" disabled={busy||field!==cropSelectionField} onClick={()=>onCropReview(r)}>{tr('关联此作物选择问题到经营计划','Link this crop question to a business program')}</button>}</article>)}
    {review&&<article><h3>{tr('当前问题','Current question')}: {review}</h3>
     {assessment&&<><p>{status(assessment.status)}</p><p>{tr('原生评价引用数','Native assessment reference count')}: {assessment.assessment_refs.length}</p>{assessment.retrieval&&<p>{tr('知识候选数（非科学适用性结论）','Knowledge candidates (not a scientific applicability result)')}: {assessment.retrieval.candidate_count}</p>}<details><summary>{tr('原生引用及诊断','Native references and diagnostics')}</summary>{assessment.error_code&&<code>{assessment.error_code}</code>}<ul>{assessment.receipts.map(r=><li key={r.ref.logical_id}>{r.operation} · {r.ref.logical_id} · {r.ref.version} · {r.ref.semantic_hash}</li>)}{assessment.assessment_refs.map(ref=><li key={ref.semantic_hash}>{ref.logical_id} · {ref.version} · {ref.semantic_hash}</li>)}</ul></details></>}
     {assessment?.status==='NOT_REQUESTED'&&assessment.bounded_async_max_execution_ms!==undefined&&<p>{tr('提交后允许在当前身份和田块权限持续有效时后台评价，最长授权本次执行','Submitting authorizes this evaluation while identity and land grants remain valid, for up to')} {assessment.bounded_async_max_execution_ms/1000} {tr('秒。关闭页面不代表撤销授权；权限失效后停止新操作。','seconds. Closing the page does not revoke authorization; new operations stop when authority is invalid.')}</p>}
