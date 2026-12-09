@@ -3,7 +3,8 @@
 export type ManagerTransport=(path:string,init:RequestInit)=>Promise<Response>;
 export type Geometry={type:'Polygon';coordinates:number[][][]};
 export type ManagedField={field_id:string;name:string;area_ha:number|null;field_updated_ts_ms:number};
-export type Boundary={field_id:string;geometry:Geometry|null;geometry_updated_ts_ms:number|null;field_updated_ts_ms:number};
+export type BoundaryDerivedArea={area_m2:number;area_ha:number;algorithm:'GEOX_WGS84_AUTHALIC_SPHERE_POLYGON_AREA_V1';geometry_sha256:string;geometry_updated_ts_ms:number;semantics:'BOUNDARY_DERIVED_ESTIMATE_ONLY'};
+export type Boundary={field_id:string;geometry:Geometry|null;geometry_updated_ts_ms:number|null;field_updated_ts_ms:number;derived_boundary_area?:BoundaryDerivedArea|null};
 export type SoilRow={row_number:number;sample_id:string;sampled_on:string;latitude_deg:number;longitude_deg:number;depth_top_cm:number;depth_bottom_cm:number;analyte:string;value:number;unit:string;method:string};
 export type SoilDoc={document_id:string;revision:number;original_name:string;source_label:string;original_sha256:string;candidate_sha256:string;candidates:SoilRow[];latest_revision:boolean;current_context_eligible:boolean;status:string};
 export type DocumentRef=Pick<SoilDoc,'document_id'|'revision'|'candidate_sha256'>;
