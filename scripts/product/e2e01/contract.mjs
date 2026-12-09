@@ -15,6 +15,7 @@ export function managerRoute(method,path,r2=false){
   if(path===f+'/programs')return method==='GET'||method==='POST';
   if(new RegExp('^'+f+'/programs/'+id+'$').test(path))return method==='GET'||method==='PUT';
   if(new RegExp('^'+f+'/programs/'+id+'/versions/'+id+'$').test(path))return method==='GET';
+  if(new RegExp('^'+f+'/programs/'+id+'/versions/'+id+'/decision-bases$').test(path))return method==='GET';
   if(path===f+'/decision-bases')return method==='POST';
   if(new RegExp('^'+f+'/decision-bases/'+id+'$').test(path))return method==='GET';
  }
