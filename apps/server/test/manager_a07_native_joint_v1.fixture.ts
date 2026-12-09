@@ -337,7 +337,8 @@ try{
  assert.equal((await req('POST',base+'/'+f+'/programs',{...linkedInput,crop_review_id:'unknown-review'})).statusCode,409);
  assert.equal((await req('POST',base+'/'+f+'/programs',{...linkedInput,season_id:r2Season,crop_code:'wheat'})).statusCode,409);
  assert.equal((await plannedRows()).rowCount,0);
- const linked=await exerciseManagerBrowserRecovery(app,f,base+'/'+f+'/decision-bases',{realGateway:realManager,climate:!!climateHistory,r2:{linked:{season:plannedSeason,basis_sha256:pre.basis_sha256}}});
+ grants.delete('CAPTURE_DECISION_BASIS');
+ const linked=await exerciseManagerBrowserRecovery(app,f,base+'/'+f+'/decision-bases',{realGateway:realManager,climate:!!climateHistory,r2:{linked:{season:plannedSeason,basis_sha256:pre.basis_sha256,restoreCapture:()=>{grants.add('CAPTURE_DECISION_BASIS');}}}});
  assert.ok(linked?.program&&linked?.basis);
  const lp=linked.program;
  plannedSeason=lp.payload.season_id;assert.match(plannedSeason,/^season-[a-f0-9-]{36}$/);
