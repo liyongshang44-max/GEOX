@@ -22,7 +22,7 @@ const constraints = z.object({
 }).strict();
 const budget = z.object({max_cost_total: amount, currency: z.string().regex(/^[A-Z]{3}$/)}).strict().nullable();
 const editable = z.object({goal_profile: goals, targets, constraints, budget}).strict();
-export const managerProgramCreateV1 = editable.extend({request_id:id, season_id:id, crop_code:id, name:z.string().trim().min(1).max(256),crop_review_id:id.optional(),create_planned_season:z.literal(true).optional()}).strict();
+export const managerProgramCreateV1 = editable.extend({request_id:id, season_id:id, crop_code:id, name:z.string().trim().min(1).max(256),crop_review_id:id.optional(),create_planned_season:z.literal(true).optional(),selection_reason:z.string().trim().min(1).max(1000).optional()}).strict();
 export const managerProgramEditV1 = editable.extend({expected_fact_id:id}).strict();
 
 export class ProgramHoldV1 extends Error {
@@ -100,6 +100,7 @@ async function append(c:PoolClient,a:ManagerAuthorityV1,p:ProgramFactV1["payload
 export async function createManagerProgramV1(c:PoolClient,a:ManagerAuthorityV1,input:z.infer<typeof managerProgramCreateV1>,assertCurrent:()=>void,assertReviewCurrent?:()=>void,assertSeasonCreateCurrent?:()=>void,seasonGrantSource?:ManagerAuthorityV1["grant_source_ref"]) {
   if(!a.field_id)throw new ProgramHoldV1(404,"NOT_FOUND");
   const b=managerProgramCreateV1.parse(input);
+  if(b.selection_reason&&!b.crop_review_id)throw new ProgramHoldV1(400,"CROP_SELECTION_REASON_REVIEW_REQUIRED");
   await lockField(c,a);
   if(b.create_planned_season&&(!b.crop_review_id||!assertSeasonCreateCurrent||!seasonGrantSource))throw new ProgramHoldV1(409,"PLANNED_SEASON_REVIEW_REQUIRED");
   if(!b.create_planned_season)await assertSeason(c,a,b.season_id,b.crop_code);
@@ -133,7 +134,7 @@ export async function createManagerProgramV1(c:PoolClient,a:ManagerAuthorityV1,i
       if(season.rowCount!==1||season.rows[0].start_date!==intent.target_start_date||season.rows[0].end_date!==intent.target_end_date)
         throw new ProgramHoldV1(409,"CROP_REVIEW_SEASON_INTERVAL_MISMATCH");
     }
-    crop_selection={review_id:b.crop_review_id,review_basis_sha256:review.result.basis_sha256,selected_crop_code:selected,target_start_date:intent.target_start_date,target_end_date:intent.target_end_date,semantics:"MANAGER_SELECTED_CROP_FROM_REVIEW_INTENT_ONLY"};
+    crop_selection={review_id:b.crop_review_id,review_basis_sha256:review.result.basis_sha256,selected_crop_code:selected,target_start_date:intent.target_start_date,target_end_date:intent.target_end_date,semantics:"MANAGER_SELECTED_CROP_FROM_REVIEW_INTENT_ONLY",...(b.selection_reason?{business_objective:"IMPROVE_PROFIT" as const,selection_reason:b.selection_reason}:{})};
     assertReviewCurrent();
   }
   const programId="prg_r2_"+createHash("sha256").update(JSON.stringify([...scope(a),a.actor_id,b.request_id])).digest("hex");
