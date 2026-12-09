@@ -161,7 +161,22 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     assert.equal(program.payload.crop_selection.review_basis_sha256,expected.basis_sha256);
     assert.equal(program.payload.crop_selection.selected_crop_code,'CORN');assert.match(program.payload.season_id,/^season-[a-f0-9-]{36}$/);
     assert.equal(program.payload.crop_selection.selection_reason,'TEST_ONLY manager choice with incomplete economics');
-    const ar=await auto;assert.equal(ar.status(),200,await ar.text());const basis=(await ar.json()).item;
+    let ar=await auto;
+    if(expected.restoreCapture){
+     assert.equal(ar.status(),403,await ar.text());
+     await page.getByRole('alert').filter({hasText:'经营计划已保存；决策资料未确认'}).waitFor();
+     await page.reload();
+     await page.getByLabel('已有经营计划',{exact:true}).selectOption(program.payload.program_id);
+     await page.getByText('经营计划已保存，决策资料尚未确认。',{exact:true}).waitFor();
+     await expected.restoreCapture();
+     const recovered=page.waitForResponse(r=>r.url()===origin+root+'/decision-bases'&&r.request().method()==='POST');
+     await page.getByRole('button',{name:'补存当前决策资料',exact:true}).click();
+     ar=await recovered;
+     const read=await page.evaluate(p=>fetch(p).then(r=>r.json()),root+'/programs');
+     assert.equal(read.item.programs.filter(p=>p.payload.program_id===program.payload.program_id).length,1);
+     console.log('PASS R2_CUSTOMER_PARTIAL_SAVE_RECOVERY_WITHOUT_DUPLICATE_PROGRAM_TEST_ONLY');
+    }
+    assert.equal(ar.status(),200,await ar.text());const basis=(await ar.json()).item;
     assert.deepEqual(basis.snapshot.assertions.find(x=>x.kind==='DECLARED_FIELD_PROGRAM').value.crop_selection,program.payload.crop_selection);
     await page.getByText('已保存计划及当前版本的决策资料。科学或资源依据可能仍不完整。',{exact:true}).waitFor();
     await page.reload();
