@@ -162,7 +162,7 @@ function Workbench({transport,land}:{transport:ManagerTransport;land:ManagedFiel
   {!inputs.seasons.length&&!planOpen&&<p>当前无已登记作物季。请先选择种植方案。</p>}
   {planOpen&&<div className="r2PlanForm">
   <label>计划名称<input aria-label="计划名称" value={form.name} onChange={e=>patch("name",e.target.value)} disabled={busy||!!current}/></label>
-  {!newSeason&&!selectedReview&&<label>实际作物季<select aria-label="实际作物季" value={form.season} onChange={e=>patch("season",e.target.value)} disabled={busy||!!current||newSeason}><option value="">选择现有作物季</option>{inputs.seasons.filter(s=>!selectedReview||selectedReview.intent.crop_codes.includes(s.crop?.toUpperCase()==="MAIZE"?"CORN":s.crop?.toUpperCase())).map(s=><option key={s.season_id} value={s.season_id}>{cropName(s.crop||"作物未知")}</option>)}</select></label>}
+  {!newSeason&&!selectedReview&&<label>实际作物季<select aria-label="实际作物季" value={form.season} onChange={e=>patch("season",e.target.value)} disabled={busy||!!current||newSeason}><option value="">选择现有作物季</option>{inputs.seasons.map(s=><option key={s.season_id} value={s.season_id}>{cropName(s.crop||"作物未知")}</option>)}</select></label>}
   {!inputs.seasons.length&&<p>当前无已登记作物季。可先创建、评价及补充作物选择问题；确定方案后可在具备独立登记权限时新建计划季。</p>}
   <h3>经营优先级</h3><div className="r2FormGrid">{keys.map(k=><label key={k}>{labels[k]}<select aria-label={labels[k]} value={form.priorities[k]} disabled={busy} onChange={e=>setForm(v=>({...v,priorities:{...v.priorities,[k]:e.target.value}}))}><option value="">未选择</option><option value="low">低</option><option value="medium">中</option><option value="high">高</option></select></label>)}</div>
   <details><summary>作物目标与经营约束（可选）</summary><h3>量化目标、预算及约束</h3><p>空值为未知；0 是明确的零值。优先级不是数值优化权重。</p>
