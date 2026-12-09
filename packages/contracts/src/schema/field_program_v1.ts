@@ -50,6 +50,8 @@ export type FieldProgramV1 = {
       target_start_date: string;
       target_end_date: string;
       semantics: "MANAGER_SELECTED_CROP_FROM_REVIEW_INTENT_ONLY";
+      business_objective?: "IMPROVE_PROFIT";
+      selection_reason?: string;
     };
     constraints: {
       forbid_pesticide_classes: string[];
