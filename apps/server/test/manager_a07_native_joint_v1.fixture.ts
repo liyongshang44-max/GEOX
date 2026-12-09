@@ -321,7 +321,7 @@ try{
  const basisRow=(await admin.query("SELECT basis,result FROM geox_manager_v1.field_crop_review_p3_v1 WHERE tenant_id=$1 AND review_id=$2",[t,'review-no-soil'])).rows[0];
  assert.equal(basisRow.result.basis_sha256,pre.basis_sha256);
  // No seeded planned season: browser uses the actual authorized atomic command.
- const plannedSeason='r2-review-planned-season';
+ let plannedSeason='r2-review-planned-season';
  const plannedRows=()=>admin.query("SELECT season_id,crop,start_date,end_date,status FROM public.field_season_index_v1 WHERE tenant_id=$1 AND field_id=$2 AND season_id=$3",[t,f,plannedSeason]);
  assert.equal((await plannedRows()).rowCount,0);
  for(const action of r2Actions)grants.add(action);
@@ -340,7 +340,8 @@ try{
  const linked=await exerciseManagerBrowserRecovery(app,f,base+'/'+f+'/decision-bases',{realGateway:realManager,climate:!!climateHistory,r2:{linked:{season:plannedSeason,basis_sha256:pre.basis_sha256}}});
  assert.ok(linked?.program&&linked?.basis);
  const lp=linked.program;
- assert.deepEqual(lp.payload.crop_selection,{review_id:'review-no-soil',review_basis_sha256:pre.basis_sha256,selected_crop_code:'CORN',target_start_date:'2027-04-01',target_end_date:'2027-10-01',semantics:'MANAGER_SELECTED_CROP_FROM_REVIEW_INTENT_ONLY'});
+ plannedSeason=lp.payload.season_id;assert.match(plannedSeason,/^season-[a-f0-9-]{36}$/);
+ assert.deepEqual(lp.payload.crop_selection,{review_id:'review-no-soil',review_basis_sha256:pre.basis_sha256,selected_crop_code:'CORN',target_start_date:'2027-04-01',target_end_date:'2027-10-01',semantics:'MANAGER_SELECTED_CROP_FROM_REVIEW_INTENT_ONLY',business_objective:'IMPROVE_PROFIT',selection_reason:'TEST_ONLY manager choice with incomplete economics'});
  assert.equal(lp.payload.status,'DRAFT');
  assert.deepEqual((await plannedRows()).rows,[{season_id:plannedSeason,crop:'CORN',start_date:'2027-04-01',end_date:'2027-10-01',status:'PLANNED'}]);
  const seasonFacts=await admin.query("SELECT record_json FROM public.facts WHERE record_json->>'type'='field_season_upserted_v1' AND record_json#>>'{entity,tenant_id}'=$1 AND record_json#>>'{entity,field_id}'=$2 AND record_json#>>'{entity,season_id}'=$3",[t,f,plannedSeason]);
@@ -354,6 +355,9 @@ try{
  assert.deepEqual(lb.snapshot.assertions.find((x:any)=>x.kind==='DECLARED_FIELD_PROGRAM').value.crop_selection,lp.payload.crop_selection);
  assert.equal(lb.basis.status,'PARTIAL');assert.equal(lb.basis.action_authority,false);assert.equal(lb.basis.source_trace,undefined);
  assert.deepEqual((await req('GET',base+'/'+f+'/decision-bases/'+lb.fact_id)).json().item,lb);
+ const lookup=base+'/'+f+'/programs/'+lp.payload.program_id+'/versions/'+lp.fact_id+'/decision-bases';
+ assert.deepEqual((await req('GET',lookup)).json().item,lb);
+ grants.delete('READ_DECISION_BASIS');assert.equal((await req('GET',lookup)).statusCode,403);grants.add('READ_DECISION_BASIS');
  const {name:linkedName,request_id:linkedRequest,season_id:linkedSeason,crop_code:linkedCrop,crop_review_id:linkedReview,create_planned_season:linkedCreateSeason,...linkedEditable}=linkedInput;
  const lv=await req('PUT',base+'/'+f+'/programs/'+lp.payload.program_id,{...linkedEditable,expected_fact_id:lp.fact_id});
  assert.equal(lv.statusCode,200,lv.body);assert.deepEqual(lv.json().item.payload.crop_selection,lp.payload.crop_selection);
@@ -381,20 +385,25 @@ try{
    };
    await page.goto(origin+'/manager/decisions');
    await page.getByLabel('已有经营计划',{exact:true}).selectOption(r2Browser.program.payload.program_id);
+   await page.getByText('计划版本与历史',{exact:true}).click();
    await page.getByText('当前版本：'+r2Browser.program.fact_id,{exact:true}).waitFor();
+   await page.getByText('技术追溯与历史资料',{exact:true}).click();
    const capture=await receive('POST',path,()=>page.getByRole('button',{name:'保存决策依据',exact:true}).click());
    const basis=capture.item;assert.deepEqual(basis.basis.source_trace.adr.assessment_refs,assessmentRefs);assert.equal(basis.basis.source_trace.mcft.state_record.object_hash,pair.state_record.object_hash);
    assert.equal(basis.basis.status,'PARTIAL');assert.equal(basis.basis.action_authority,false);assert.ok(basis.basis.missing_sources.includes('EVIDENCE_QUALIFICATION'));assert.ok(basis.basis.missing_sources.includes('ADR_APPLICABILITY'));assert.ok(basis.basis.permission_refs.length);
    assert.equal(basis.basis.program_fact_id,r2Browser.program.fact_id);
    await page.getByText('原生评价引用数：6；未证明适用于本决策动作。',{exact:true}).waitFor();
    await page.reload();
-   await page.getByLabel('已保存依据 ID',{exact:true}).fill(basis.fact_id);
+   await page.getByLabel('已有经营计划',{exact:true}).selectOption(r2Browser.program.payload.program_id);
+   await page.getByText('已保存计划及当前版本的决策资料。科学或资源依据可能仍不完整。',{exact:true}).waitFor();
+   await page.getByText('技术追溯与历史资料',{exact:true}).click();
+   assert.equal(await page.getByLabel('已保存依据 ID',{exact:true}).inputValue(),basis.fact_id);
    const recovered=await receive('GET',path+'/'+basis.fact_id,()=>page.getByRole('button',{name:'精确回读',exact:true}).click());
    assert.deepEqual(recovered.item,basis);
    await page.getByText('原生评价引用数：6；未证明适用于本决策动作。',{exact:true}).waitFor();
    assert.deepEqual((await req('GET',path+'/'+r2Browser.basis.fact_id)).json().item,r2Browser.basis);
    const at=new Date().toISOString();publishRightsRevocation({ledger:native.ledger,logicalId:'revoke.r2.trace',version:'1',rightsGrantRef:traceGrants[0].ref,effectiveAt:at,reasonCodes:['TEST_ONLY'],revokerPrincipal:owner,audit:ownerAudit('r2-trace-revoke',at)});
-   const denied=await receive('GET',path+'/'+basis.fact_id,()=>page.getByRole('button',{name:'精确回读',exact:true}).click(),409);
+   const denied=await receive('GET',base+'/'+f+'/programs/'+r2Browser.program.payload.program_id+'/versions/'+r2Browser.program.fact_id+'/decision-bases',()=>page.getByRole('button',{name:'核对已保存资料',exact:true}).click(),409);
    assert.equal(denied.error,'DECISION_ADR_TRACE_RIGHTS_UNAVAILABLE');
    await page.getByRole('alert').filter({hasText:'DECISION_ADR_TRACE_RIGHTS_UNAVAILABLE'}).waitFor();
    assert.equal(await page.getByRole('region',{name:'精确来源引用'}).count(),0);
