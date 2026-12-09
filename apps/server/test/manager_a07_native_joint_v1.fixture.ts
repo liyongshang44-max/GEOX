@@ -389,7 +389,7 @@ try{
    await page.getByText('计划版本与历史',{exact:true}).click();
    await page.getByText('当前版本：'+r2Browser.program.fact_id,{exact:true}).waitFor();
    await page.getByText('技术追溯与历史资料',{exact:true}).click();
-   const capture=await receive('POST',path,()=>page.getByRole('button',{name:'保存决策依据',exact:true}).click());
+   const capture=await receive('POST',path,()=>page.getByRole('button',{name:'保存新的决策时点',exact:true}).click());
    const basis=capture.item;assert.deepEqual(basis.basis.source_trace.adr.assessment_refs,assessmentRefs);assert.equal(basis.basis.source_trace.mcft.state_record.object_hash,pair.state_record.object_hash);
    assert.equal(basis.basis.status,'PARTIAL');assert.equal(basis.basis.action_authority,false);assert.ok(basis.basis.missing_sources.includes('EVIDENCE_QUALIFICATION'));assert.ok(basis.basis.missing_sources.includes('ADR_APPLICABILITY'));assert.ok(basis.basis.permission_refs.length);
    assert.equal(basis.basis.program_fact_id,r2Browser.program.fact_id);
@@ -398,8 +398,8 @@ try{
    await page.getByLabel('已有经营计划',{exact:true}).selectOption(r2Browser.program.payload.program_id);
    await page.getByText('已保存计划及当前版本的决策资料。科学或资源依据可能仍不完整。',{exact:true}).waitFor();
    await page.getByText('技术追溯与历史资料',{exact:true}).click();
-   assert.equal(await page.getByLabel('已保存依据 ID',{exact:true}).inputValue(),basis.fact_id);
-   const recovered=await receive('GET',path+'/'+basis.fact_id,()=>page.getByRole('button',{name:'精确回读',exact:true}).click());
+   await page.getByText('已保存资料编号：'+basis.fact_id,{exact:true}).waitFor();
+   const recovered=await receive('GET',base+'/'+f+'/programs/'+r2Browser.program.payload.program_id+'/versions/'+r2Browser.program.fact_id+'/decision-bases',()=>page.getByRole('button',{name:'核对已保存资料',exact:true}).click());
    assert.deepEqual(recovered.item,basis);
    await page.getByText('原生评价引用数：6；未证明适用于本决策动作。',{exact:true}).waitFor();
    assert.deepEqual((await req('GET',path+'/'+r2Browser.basis.fact_id)).json().item,r2Browser.basis);
