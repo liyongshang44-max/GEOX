@@ -1,5 +1,5 @@
 import React from "react";
-import {managerApi,type ManagedField,type ManagerTransport,type Review,type Boundary,type SoilDoc,type ClimateContext,type ScientificResult,type Assessment,ManagerApiError} from "../../api/managerWorkspaceV1";
+import {managerApi,type ManagedField,type ManagerTransport,type Review,type Boundary,type RetainedPublicContext,type SoilDoc,type ClimateContext,type ScientificResult,type Assessment,ManagerApiError} from "../../api/managerWorkspaceV1";
 import ManagerWorkspaceV1 from "./ManagerWorkspaceV1";
 import './manager-decision-workbench.css';
 import {ProductPageShell,ProductPageHeader,ProductSectionCard} from "../../design-system/product";
@@ -49,17 +49,19 @@ function Workbench({transport,land}:{transport:ManagerTransport;land:ManagedFiel
  const [inputs,setInputs]=React.useState<Inputs|null>(null),[form,setForm]=React.useState<Form>(empty),[current,setCurrent]=React.useState<Program|null>(null),[history,setHistory]=React.useState<Program|null>(null),[basis,setBasis]=React.useState<Basis|null>(null),[historyBasis,setHistoryBasis]=React.useState<Basis|null>(null),[error,setError]=React.useState(""),[busy,setBusy]=React.useState(false),[unknown,setUnknown]=React.useState(false);
  const [showReview,setShowReview]=React.useState(false),[selectedReview,setSelectedReview]=React.useState<Review|null>(null),[newSeason,setNewSeason]=React.useState(false),[seasonId,setSeasonId]=React.useState(''),[chosenCrop,setChosenCrop]=React.useState('');
  const [reviews,setReviews]=React.useState<Review[]|null>(null),[viewReviewId,setViewReviewId]=React.useState(''),[boundary,setBoundary]=React.useState<Boundary|null>(null),[docs,setDocs]=React.useState<SoilDoc[]|null>(null),[contextLoading,setContextLoading]=React.useState(true),[reviewLoading,setReviewLoading]=React.useState(false),[assessmentUnknown,setAssessmentUnknown]=React.useState<string[]>([]);
+ const [recorded,setRecorded]=React.useState<RetainedPublicContext|null>(null);
  const [reviewDetail,setReviewDetail]=React.useState<{id:string;climate:ClimateContext|null;scientific:ScientificResult|null;assessment:Assessment|null}|null>(null);
  const [selectionReason,setSelectionReason]=React.useState(''),[planOpen,setPlanOpen]=React.useState(false),[basisState,setBasisState]=React.useState<'idle'|'checking'|'missing'|'saving'|'saved'|'unavailable'|'unknown'>('idle');
  const readGeneration=React.useRef(0),reviewGeneration=React.useRef(0);
  const lock=React.useRef(false),alive=React.useRef(true);
  const viewReview=reviews?.find(r=>r.review_id===viewReviewId)??null;
  const refreshOverview=async()=>{
-  const gen=++readGeneration.current;setContextLoading(true);setReviews(null);setBoundary(null);setDocs(null);setReviewDetail(null);
-  const [b,d,r]=await Promise.allSettled([api.boundary(field),api.documents(field),api.reviews(field)]);
+  const gen=++readGeneration.current;setContextLoading(true);setReviews(null);setBoundary(null);setDocs(null);setRecorded(null);setReviewDetail(null);
+  const [b,d,r,ref]=await Promise.allSettled([api.boundary(field),api.documents(field),api.reviews(field),api.recordedContext(field)]);
   if(!alive.current||gen!==readGeneration.current)return;
   setBoundary(b.status==='fulfilled'&&b.value.field_id===field?b.value:null);
   setDocs(d.status==='fulfilled'&&d.value.field_id===field?d.value.documents:null);
+  setRecorded(ref.status==='fulfilled'&&ref.value.field_id===field&&ref.value.action_authority===false?ref.value:null);
   const available=r.status==='fulfilled'?r.value.reviews:null;
   setReviews(available);if(!available)setSelectedReview(null);setViewReviewId(old=>available?.some(x=>x.review_id===old)?old:available?.length===1?available[0].review_id:'');
   setContextLoading(false);
@@ -86,7 +88,7 @@ function Workbench({transport,land}:{transport:ManagerTransport;land:ManagedFiel
   if(x.test_only!==true||x.production_eligible!==false||x.action_authority!==false)throw new ReadError("服务端资格边界不符",409,write);
   return x.item as T;
  }
- const clear=()=>{setInputs(null);setCurrent(null);setHistory(null);setHistoryBasis(null);setBasis(null);setForm(empty());setSelectedReview(null);setShowReview(false);setNewSeason(false);setSeasonId('');setChosenCrop('');setPlanOpen(false);setSelectionReason('');setBasisState('idle');setReviews(null);setBoundary(null);setDocs(null);setReviewDetail(null);setContextLoading(false);setReviewLoading(false);++readGeneration.current;++reviewGeneration.current;};
+ const clear=()=>{setInputs(null);setCurrent(null);setHistory(null);setHistoryBasis(null);setBasis(null);setForm(empty());setSelectedReview(null);setShowReview(false);setNewSeason(false);setSeasonId('');setChosenCrop('');setPlanOpen(false);setSelectionReason('');setBasisState('idle');setReviews(null);setBoundary(null);setDocs(null);setRecorded(null);setReviewDetail(null);setContextLoading(false);setReviewLoading(false);++readGeneration.current;++reviewGeneration.current;};
  const run=async(fn:()=>Promise<void>)=>{if(lock.current)return;lock.current=true;setBusy(true);setError("");try{await fn();}catch(e){if(alive.current){if(e instanceof ReadError||e instanceof ManagerApiError){if(e.status===401||e.status===403)clear();if(e.unknownWrite)setUnknown(true);setError(e.unknownWrite?"写入结果不确定。请回读服务端记录，不要重复提交。":e.status===409?"版本或业务约束冲突："+e.message:e.message);}else setError(e instanceof Error?e.message:"未知错误");}}finally{lock.current=false;if(alive.current)setBusy(false);}};
  const load=async()=>{const x=await call<Inputs>("GET","/programs");if(x.field_id!==field||!Array.isArray(x.seasons)||!Array.isArray(x.programs)||x.programs.some(p=>p.payload.field_id!==field))throw Error("田块范围不符");if(alive.current)setInputs(x);return x;};
  const accept=(p:Program)=>{if(p.payload.field_id!==field||!id(p.fact_id)||!id(p.payload.program_id))throw Error("Program回执范围不符");if(alive.current){setCurrent(p);setForm(formOf(p));setHistory(null);setHistoryBasis(null);setBasis(null);setSelectedReview(null);setNewSeason(false);setSeasonId('');setChosenCrop('');setSelectionReason('');setPlanOpen(true);setBasisState('idle');}};
@@ -124,10 +126,15 @@ function Workbench({transport,land}:{transport:ManagerTransport;land:ManagedFiel
  const activeDetail=reviewDetail?.id===viewReviewId?reviewDetail:null;
  const candidates=viewReview?.intent.crop_codes??[];
  const comparison=viewReview?.economics;
+ React.useEffect(()=>{if(!recorded)return;const dates=[recorded.public_historical_crop,recorded.public_soil_reference,recorded.public_station_history].filter(x=>!!x).map(x=>Date.parse(x!.valid_until));if(!dates.length)return;const end=Math.min(...dates);const timer=window.setTimeout(()=>setRecorded(null),Number.isFinite(end)?Math.max(0,end-Date.now()):0);return()=>window.clearTimeout(timer);},[recorded]);
  const eligible=docs?.filter(d=>d.current_context_eligible);
  const derived=boundary?.derived_boundary_area;
  const boundaryArea=derived&&derived.semantics==='BOUNDARY_DERIVED_ESTIMATE_ONLY'&&derived.geometry_updated_ts_ms===boundary?.geometry_updated_ts_ms&&Number.isFinite(derived.area_ha)&&derived.area_ha>0?derived:null;
- const facts=[['登记土地面积',valueText(land.area_ha,' ha')],['边界面积（估算）',contextLoading?'读取中':valueText(boundaryArea?.area_ha,' ha')],['土地边界',contextLoading?'读取中':boundary?.geometry?'已有边界':boundary?'未登记':'暂不可读取'],['土壤资料',contextLoading?'读取中':eligible?eligible.length+' 份可用资料':'暂不可读取'],['气候与种植窗口',reviewLoading?'读取中':activeDetail?.climate?.status==='RECORDED'?'已有站点历史（非田块预测）':'待评价'],['可用水资源','未知'],['农机及人员','待确认'],['经营预算',form.cost.trim()&&form.currency?form.cost+' '+form.currency:'未设置']];
+ const publicCrop=recorded?.public_historical_crop?.spatial_binding==='EXACT_RECORDED_POLYGON'&&recorded.public_historical_crop.current_crop_authority===false&&Date.parse(recorded.public_historical_crop.valid_until)>Date.now()?recorded.public_historical_crop:null;
+ const publicSoil=publicCrop&&recorded?.public_soil_reference?.field_measurement===false&&recorded.public_soil_reference.spatial_support==='PUBLIC_REFERENCE_POINT_LOOKUP_NOT_PARCEL_COVERAGE'&&Date.parse(recorded.public_soil_reference.valid_until)>Date.now()?recorded.public_soil_reference:null;
+ const stationRef=recorded?.public_station_history;
+ const stations=stationRef?.source==='KNMI_RETAINED_DAILY_STATION_HISTORY'&&stationRef.action_authority===false&&stationRef.future_weather_prediction===false&&stationRef.scientific_qualification==='NOT_ESTABLISHED'&&stationRef.spatial_transfer==='STATION_TO_FIELD_TRANSFER_NOT_ESTABLISHED'&&stationRef.geometry_sha256===boundaryArea?.geometry_sha256&&Date.parse(stationRef.valid_until)>Date.now()?stationRef:null;
+ const facts=[['登记土地面积',valueText(land.area_ha,' ha')],['边界面积（估算）',contextLoading?'读取中':valueText(boundaryArea?.area_ha,' ha')],['土地边界',contextLoading?'读取中':boundary?.geometry?'已有边界':boundary?'未登记':'暂不可读取'],['土壤资料',contextLoading?'读取中':eligible?eligible.length+' 份可用资料':'暂不可读取'],['历史作物',publicCrop?publicCrop.source_year+' · '+(publicCrop.crop_code===259?'青贮玉米':publicCrop.crop_label)+'（历史登记）':'未知'],['区域土壤背景',publicSoil?publicSoil.first_soil_name+'（地图参考）':'未知'],['气候与种植窗口',reviewLoading?'读取中':activeDetail?.climate?.status==='RECORDED'?'已有原生站点历史（非田块预测）':stations?'已有十年站点参考；种植窗口待评价':'待评价'],['可用水资源','未知'],['农机及人员','待确认'],['经营预算',form.cost.trim()&&form.currency?form.cost+' '+form.currency:'未设置']];
  return <ProductPageShell surface="customer" ariaLabel="农场经理决策工作台" top={<ProductPageHeader eyebrow="GEOX · TEST_ONLY" title="农场经理决策工作台" lead={(viewReview?viewReview.intent.target_start_date.slice(0,4)+' 年 · ':'')+land.name+' · 种植前经营规划'} nonclaim="仅经营规划，不批准或执行作业。"/>}>
  <div className="r2DecisionFlow">
  <nav aria-label="经营决策步骤" className="r2Steps">{['经营目标','土地条件','方案比较','确定方案','经营计划'].map((label,i)=><span key={label} aria-current={i===(current?4:planOpen?3:viewReview?2:1)?'step':undefined}><b>{i+1}</b>{label}</span>)}</nav>
@@ -136,7 +143,7 @@ function Workbench({transport,land}:{transport:ManagerTransport;land:ManagedFiel
  </ProductSectionCard>
  <ProductSectionCard title="02 土地生产条件">
   <div className="r2Metrics">{facts.map(([label,v])=><div key={label}><span>{label}</span><strong>{v}</strong></div>)}</div>
-  <details><summary>查看已掌握的资料</summary>{boundaryArea&&<p>边界面积：{valueText(boundaryArea.area_m2,' m²')}（由当前边界计算，非实际可耕种面积或登记面积，不用于确定预算可行性）。<br/>边界版本：{boundaryArea.geometry_updated_ts_ms} · 来源摘要：{boundaryArea.geometry_sha256}</p>}{eligible?.map(d=><p key={d.document_id+':'+d.revision}>{d.original_name} · {d.source_label} · {d.candidates.length} 项记录</p>)}{activeDetail?.climate?.stations.map(st=><p key={st.station_id}>{st.name} · {st.period.start} – {st.period.end}（站点资料，田块空间迁移未建立）</p>)}</details>
+  <details><summary>查看已掌握的资料</summary>{boundaryArea&&<p>边界面积：{valueText(boundaryArea.area_m2,' m²')}（由当前边界计算，非实际可耕种面积或登记面积，不用于确定预算可行性）。<br/>边界版本：{boundaryArea.geometry_updated_ts_ms} · 来源摘要：{boundaryArea.geometry_sha256}</p>}{publicCrop&&<p>历史作物：{publicCrop.source_year} · {publicCrop.crop_code===259?'青贮玉米':publicCrop.crop_label}（PDOK 最终登记，不是当前种植）。<a href={publicCrop.source_url} target="_blank" rel="noreferrer">原始来源</a></p>}{publicSoil&&<p>区域土壤：{publicSoil.first_soil_name} · {publicSoil.soil_code}（仅地图点查询，不是田块土检或实测参数）。<a href={publicSoil.source_url} target="_blank" rel="noreferrer">BRO 原始来源</a></p>}{stations&&<section aria-label="历史站点气候参考"><p>KNMI 2016–2025 十年站点资料（历史参考，非田块预测，空间迁移未建立，非 ADR 已记录评价依据）。<a href={stations.source_url} target="_blank" rel="noreferrer">原始来源</a></p>{stations.stations.map(st=><details key={st.station_id}><summary>{st.name} · {st.station_id} · {st.period.start} – {st.period.end}</summary><p>来源摘要：{st.source_sha256}</p><table><thead><tr><th>年份</th><th>日均温 °C</th><th>霜冻日（已观测）</th><th>降水下界 mm</th><th>降水缺测日</th></tr></thead><tbody>{st.years.map(y=><tr key={y.year}><td>{y.year}</td><td>{valueText(y.mean_daily_temperature_c,'')}</td><td>{y.expected_days===y.missing_by_variable.TN?'未知':y.observed_air_frost_days}</td><td>{valueText(y.observed_precipitation_lower_bound_mm,'')}</td><td>{y.missing_by_variable.RH}/{y.expected_days}</td></tr>)}</tbody></table></details>)}</section>}{eligible?.map(d=><p key={d.document_id+':'+d.revision}>{d.original_name} · {d.source_label} · {d.candidates.length} 项记录</p>)}{activeDetail?.climate?.stations.map(st=><p key={st.station_id}>{st.name} · {st.period.start} – {st.period.end}（站点资料，田块空间迁移未建立）</p>)}</details>
   {button('更新土地资料',async()=>{await refreshOverview();},contextLoading)}
  </ProductSectionCard>
  <ProductSectionCard title="03 候选种植方案">
