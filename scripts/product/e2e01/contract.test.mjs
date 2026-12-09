@@ -180,3 +180,12 @@ test('R2 local route and existing explicit grants are opt-in and exact',async()=
  policy={...policy,field_grants:[],revision:4};
  assert.equal(await grant('READ_FIELD_PROGRAM'),null);
 });
+
+test('R2 existing recorded context is exact field GET only',()=>{
+ const path='/api/v1/manager/fields/field_geox_e2e01_001/recorded-context';
+ assert.equal(managerRoute('GET',path,true),true);
+ assert.equal(managerRoute('GET',path),false);
+ for(const method of ['POST','PUT','PATCH','DELETE'])assert.equal(managerRoute(method,path,true),false);
+ assert.equal(managerRoute('GET',path+'?source=forged',true),false);
+ assert.equal(managerRoute('GET',path.replace('field_geox_e2e01_001','foreign'),true),false);
+});
