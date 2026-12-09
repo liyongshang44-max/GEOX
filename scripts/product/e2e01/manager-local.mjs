@@ -97,14 +97,14 @@ if(r2&&sourceDirectory){
   const g=JSON.parse(raw.toString('utf8')).geometry;
   must(publicHash(JSON.stringify({type:g.type,coordinates:g.coordinates}))===RETAINED_E2E02_GEOMETRY_SHA256,'R2_RETAINED_GEOMETRY');
   const inputs=['340','323','350'].map(station_id=>({station_id,original_base64:publicRead(sourceDirectory,'KNMI-'+station_id+'.csv',2000000).toString('base64')}));
-  r2RecordedContext.publicStationHistory={scope,archive:retainedKnmiStationReferenceV1(inputs)};
+  r2RecordedContext.publicStationHistory={scope:{...scope,field_id:field},archive:retainedKnmiStationReferenceV1(inputs)};
   console.log('R2_RETAINED_KNMI_SOURCE_READY=PASS');
  }catch{console.warn('R2_RETAINED_KNMI_SOURCE_UNAVAILABLE');}
 }
 if(r2&&pdokDirectory){
  try{
   const archive=parsePdokHistoricalCropReferenceV1(publicRead(pdokDirectory,'PDOK-ORIGINAL.geojson',1000000),publicRead(pdokDirectory,'SOURCE-RECEIPT.json',16384),pdokHash);
-  r2RecordedContext.publicHistoricalCrop={scope,archive};
+  r2RecordedContext.publicHistoricalCrop={scope:{...scope,field_id:field},archive};
   console.log('R2_PUBLIC_PDOK_SOURCE_READY=PASS');
  }catch{console.warn('R2_PUBLIC_PDOK_SOURCE_UNAVAILABLE');}
 }
