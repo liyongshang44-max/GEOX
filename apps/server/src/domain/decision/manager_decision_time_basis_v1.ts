@@ -159,6 +159,20 @@ export async function captureManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAu
   if(q.rowCount!==1)throw new ProgramHoldV1(409,"DECISION_BASIS_REQUEST_ALREADY_USED");
   return {fact_id,snapshot,basis};
 }
+// Customer history lookup is scoped to the exact saved program version.
+export async function readLatestManagerProgramBasisV1(c:PoolClient,a:ManagerAuthorityV1,programId:string,versionId:string,config?:ManagerBasisSourcesV1){
+  await readExactManagerProgramV1(c,a,programId,versionId);
+  const q=await c.query(`SELECT fact_id FROM public.facts
+    WHERE source=$1 AND record_json->>'type'='context_snapshot_v1'
+    AND record_json#>>'{payload,scope,tenant_id}'=$2 AND record_json#>>'{payload,scope,project_id}'=$3
+    AND record_json#>>'{payload,scope,group_id}'=$4 AND record_json#>>'{payload,scope,field_id}'=$5
+    AND record_json#>>'{basis,program_id}'=$6 AND record_json#>>'{basis,program_fact_id}'=$7
+    ORDER BY occurred_at DESC,fact_id DESC LIMIT 1`,
+    [source,a.tenant_id,a.project_id,a.group_id,a.field_id,programId,versionId]);
+  if(!q.rows.length)return null;
+  // Never fall back to an older or unqualified snapshot when rights are revoked.
+  return readManagerDecisionTimeBasisV1(c,a,String(q.rows[0].fact_id),config);
+}
 export async function readManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAuthorityV1,factId:string,config?:ManagerBasisSourcesV1) {
   const q=await c.query(`SELECT fact_id,occurred_at,record_json FROM public.facts
     WHERE fact_id=$1 AND source=$2 AND record_json->>'type'='context_snapshot_v1'
