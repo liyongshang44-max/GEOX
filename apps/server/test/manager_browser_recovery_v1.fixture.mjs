@@ -109,6 +109,13 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
    await begin();
    if(joint.r2.preseason){
     await page.getByText('当前无已登记作物季。', {exact:false}).waitFor();
+    if(joint.climate){
+     await page.getByText('已有十年站点参考；种植窗口待评价',{exact:true}).waitFor();
+     await page.getByText('查看已掌握的资料',{exact:true}).click();
+     await page.getByRole('region',{name:'历史站点气候参考'}).waitFor();
+     assert.equal(await page.getByRole('region',{name:'历史站点气候参考'}).locator('details').count(),3);
+     console.log('PASS R2_RETAINED_PUBLIC_KNMI_BROWSER_BEFORE_REVIEW_TEST_ONLY');
+    }
     assert.equal(await page.getByLabel('目标产量 kg/ha',{exact:true}).count(),0);
     await page.getByRole('button',{name:'补充资料 / 新建候选比较',exact:true}).click();
     await page.getByText('技术记录（可选）',{exact:true}).click();
