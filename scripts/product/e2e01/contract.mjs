@@ -12,6 +12,7 @@ export const r2FieldActions=Object.freeze(['READ_FIELD_PROGRAM','WRITE_FIELD_PRO
 export function managerRoute(method,path,r2=false){
  if(typeof path!=='string'||path.includes('?')||path.includes('%')||path.includes('\\'))return false;
  if(r2===true){
+  if(path===f+'/recorded-context')return method==='GET';
   if(path===f+'/programs')return method==='GET'||method==='POST';
   if(new RegExp('^'+f+'/programs/'+id+'$').test(path))return method==='GET'||method==='PUT';
   if(new RegExp('^'+f+'/programs/'+id+'/versions/'+id+'$').test(path))return method==='GET';
