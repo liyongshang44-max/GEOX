@@ -59,7 +59,7 @@ export async function readCurrentManagerProgramV1(c:PoolClient,a:ManagerAuthorit
 export async function listManagerProgramInputsV1(c:PoolClient,a:ManagerAuthorityV1) {
   const fields=await c.query("SELECT field_id FROM public.field_index_v1 WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id=$4",scope(a));
   if(fields.rows.length!==1)throw new ProgramHoldV1(404,"NOT_FOUND");
-  const seasons=await c.query("SELECT season_id,crop FROM public.field_season_index_v1 WHERE tenant_id=$1 AND field_id=$2 ORDER BY season_id LIMIT 101",[a.tenant_id,a.field_id]);
+  const seasons=await c.query("SELECT season_id,crop,start_date::text AS start_date,end_date::text AS end_date,status FROM public.field_season_index_v1 WHERE tenant_id=$1 AND field_id=$2 ORDER BY season_id LIMIT 101",[a.tenant_id,a.field_id]);
   if(seasons.rows.length>100)throw new ProgramHoldV1(409,"PROGRAM_SEASON_LIST_LIMIT");
   const rows=await c.query(`SELECT DISTINCT record_json#>>'{payload,program_id}' AS program_id FROM public.facts
     WHERE record_json->>'type'='field_program_v1' AND source='manager/field-program/v1'
