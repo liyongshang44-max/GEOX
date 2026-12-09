@@ -1,0 +1,36 @@
+/* R2 customer workflow: scoped to this workbench, not the shared design system. */
+.r2DecisionFlow { display:grid; gap:20px; color:#172e2a; }
+.r2DecisionFlow .r2Steps { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:8px; margin:4px 0 8px; }
+.r2Steps span { display:flex; gap:8px; align-items:center; font-size:.875rem; color:#576b66; min-width:0; }
+.r2Steps b { display:grid; place-items:center; width:28px; height:28px; flex:0 0 28px; border:1px solid #d8e4df; border-radius:50%; font-size:.85rem; }
+.r2Steps [aria-current=step] { color:#17694f; font-weight:650; }
+.r2Steps [aria-current=step] b { background:#17694f; color:white; border-color:#17694f; }
+.r2Goal { border-left:3px solid #17694f; padding:4px 16px; }
+.r2Goal strong { font-size:1.15rem; }
+.r2Goal p,.r2Notice { color:#52645f; line-height:1.65; }
+.r2Metrics { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:12px; }
+.r2Metrics>div { display:grid; gap:8px; padding:16px; background:#f3f7f5; border-radius:12px; min-width:0; }
+.r2Metrics span,.r2Candidate dt { color:#576b66; font-size:.85rem; }
+.r2Metrics strong { overflow-wrap:anywhere; }
+.r2Candidates { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr)); gap:16px; margin:16px 0; }
+.r2Candidate { display:flex; flex-direction:column; align-items:flex-start; padding:20px; border:1px solid #dce6e1; border-radius:14px; gap:6px; }
+.r2Candidate h3,.r2Candidate p { margin:0; }
+.r2Money { font-size:1.45rem; font-variant-numeric:tabular-nums; }
+.r2Candidate dl { display:grid; gap:4px; grid-template-columns:1fr 1fr; width:100%; margin:12px 0; }
+.r2Candidate dd { margin:0; text-align:right; overflow-wrap:anywhere; padding:4px 0; border-bottom:1px solid #edf2ef; }
+.r2Candidate dt { padding:4px 0; }
+.r2Candidate button { margin-top:auto; }
+.r2Notice { background:#f3f7f5; padding:14px; border-radius:10px; }
+.r2DecisionFlow label { display:flex; flex-direction:column; gap:6px; min-width:0; margin:8px 0; font-size:.9rem; font-weight:500; }
+.r2DecisionFlow input:not([type=checkbox]),.r2DecisionFlow select,.r2DecisionFlow textarea { font:inherit; min-width:0; max-width:100%; width:100%; padding:9px 11px; border:1px solid #cbd9d4; border-radius:8px; background:white; color:#172e2a; box-sizing:border-box; }
+.r2DecisionFlow input[type=checkbox] { width:1rem; height:1rem; }
+.r2DecisionFlow label:has(input[type=checkbox]) { flex-direction:row; align-items:center; }
+.r2DecisionFlow :is(input,select,textarea,button):focus-visible { outline:2px solid #268368; outline-offset:2px; }
+.r2FormGrid { display:grid; gap:8px 16px; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); }
+.r2DecisionFlow details { margin:12px 0; max-width:100%; overflow-wrap:anywhere; }
+.r2DecisionFlow summary { cursor:pointer; font-size:.9rem; color:#17694f; }
+.r2DecisionFlow pre { max-width:100%; overflow:auto; white-space:pre-wrap; font-size:.8rem; }
+.r2DecisionFlow fieldset { min-width:0; border:1px solid #dce6e1; border-radius:10px; padding:14px; }
+.r2PlanForm { margin-top:14px; }
+.r2DecisionFlow button { margin:5px 8px 5px 0; }
+@media(max-width:650px){.r2DecisionFlow .r2Steps{grid-template-columns:repeat(5,minmax(0,1fr));}.r2Steps span{flex-direction:column; text-align:center;font-size:.7rem;}.r2Candidate{padding:14px;}}
