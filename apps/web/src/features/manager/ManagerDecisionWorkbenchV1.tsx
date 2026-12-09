@@ -125,7 +125,9 @@ function Workbench({transport,land}:{transport:ManagerTransport;land:ManagedFiel
  const candidates=viewReview?.intent.crop_codes??[];
  const comparison=viewReview?.economics;
  const eligible=docs?.filter(d=>d.current_context_eligible);
- const facts=[['土地面积',valueText(land.area_ha,' ha')],['土地边界',contextLoading?'读取中':boundary?.geometry?'已有边界':boundary?'未登记':'暂不可读取'],['土壤资料',contextLoading?'读取中':eligible?eligible.length+' 份可用资料':'暂不可读取'],['气候与种植窗口',reviewLoading?'读取中':activeDetail?.climate?.status==='RECORDED'?'已有站点历史（非田块预测）':'待评价'],['可用水资源','未知'],['农机及人员','待确认'],['经营预算',form.cost.trim()&&form.currency?form.cost+' '+form.currency:'未设置']];
+ const derived=boundary?.derived_boundary_area;
+ const boundaryArea=derived&&derived.semantics==='BOUNDARY_DERIVED_ESTIMATE_ONLY'&&derived.geometry_updated_ts_ms===boundary?.geometry_updated_ts_ms&&Number.isFinite(derived.area_ha)&&derived.area_ha>0?derived:null;
+ const facts=[['登记土地面积',valueText(land.area_ha,' ha')],['边界面积（估算）',contextLoading?'读取中':valueText(boundaryArea?.area_ha,' ha')],['土地边界',contextLoading?'读取中':boundary?.geometry?'已有边界':boundary?'未登记':'暂不可读取'],['土壤资料',contextLoading?'读取中':eligible?eligible.length+' 份可用资料':'暂不可读取'],['气候与种植窗口',reviewLoading?'读取中':activeDetail?.climate?.status==='RECORDED'?'已有站点历史（非田块预测）':'待评价'],['可用水资源','未知'],['农机及人员','待确认'],['经营预算',form.cost.trim()&&form.currency?form.cost+' '+form.currency:'未设置']];
  return <ProductPageShell surface="customer" ariaLabel="农场经理决策工作台" top={<ProductPageHeader eyebrow="GEOX · TEST_ONLY" title="农场经理决策工作台" lead={(viewReview?viewReview.intent.target_start_date.slice(0,4)+' 年 · ':'')+land.name+' · 种植前经营规划'} nonclaim="仅经营规划，不批准或执行作业。"/>}>
  <div className="r2DecisionFlow">
  <nav aria-label="经营决策步骤" className="r2Steps">{['经营目标','土地条件','方案比较','确定方案','经营计划'].map((label,i)=><span key={label} aria-current={i===(current?4:planOpen?3:viewReview?2:1)?'step':undefined}><b>{i+1}</b>{label}</span>)}</nav>
@@ -134,7 +136,7 @@ function Workbench({transport,land}:{transport:ManagerTransport;land:ManagedFiel
  </ProductSectionCard>
  <ProductSectionCard title="02 土地生产条件">
   <div className="r2Metrics">{facts.map(([label,v])=><div key={label}><span>{label}</span><strong>{v}</strong></div>)}</div>
-  <details><summary>查看已掌握的资料</summary>{eligible?.map(d=><p key={d.document_id+':'+d.revision}>{d.original_name} · {d.source_label} · {d.candidates.length} 项记录</p>)}{activeDetail?.climate?.stations.map(st=><p key={st.station_id}>{st.name} · {st.period.start} – {st.period.end}（站点资料，田块空间迁移未建立）</p>)}</details>
+  <details><summary>查看已掌握的资料</summary>{boundaryArea&&<p>边界面积：{valueText(boundaryArea.area_m2,' m²')}（由当前边界计算，非实际可耕种面积或登记面积，不用于确定预算可行性）。<br/>边界版本：{boundaryArea.geometry_updated_ts_ms} · 来源摘要：{boundaryArea.geometry_sha256}</p>}{eligible?.map(d=><p key={d.document_id+':'+d.revision}>{d.original_name} · {d.source_label} · {d.candidates.length} 项记录</p>)}{activeDetail?.climate?.stations.map(st=><p key={st.station_id}>{st.name} · {st.period.start} – {st.period.end}（站点资料，田块空间迁移未建立）</p>)}</details>
   {button('更新土地资料',async()=>{await refreshOverview();},contextLoading)}
  </ProductSectionCard>
  <ProductSectionCard title="03 候选种植方案">
