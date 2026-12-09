@@ -160,7 +160,7 @@ test('Cook station directory requires real assertion plus independent exact Owne
 test('R2 local route and existing explicit grants are opt-in and exact',async()=>{
  const {r2FieldActions,validatePolicy}=await import('./contract.mjs');
  const root='/api/v1/manager/fields/'+field;
- for(const [method,path] of [['GET',root+'/programs'],['POST',root+'/programs'],['PUT',root+'/programs/prg_r2_x'],['GET',root+'/programs/prg_r2_x/versions/version-x'],['POST',root+'/decision-bases'],['GET',root+'/decision-bases/r2_basis_x']]){
+ for(const [method,path] of [['GET',root+'/programs'],['POST',root+'/programs'],['PUT',root+'/programs/prg_r2_x'],['GET',root+'/programs/prg_r2_x/versions/version-x'],['GET',root+'/programs/prg_r2_x/versions/version-x/decision-bases'],['POST',root+'/decision-bases'],['GET',root+'/decision-bases/r2_basis_x']]){
   assert.equal(managerRoute(method,path),false);
   assert.equal(managerRoute(method,path,true),true);
   assert.equal(managerRoute(method,path.replace(field,'foreign'),true),false);
