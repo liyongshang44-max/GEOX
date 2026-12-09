@@ -4,7 +4,11 @@ import {createOwnerPolicyNativeTwinComposition} from '../t14/owner-policy-compos
 import Fastify from 'fastify';
 import {AsyncLocalStorage} from 'node:async_hooks';
 import {diagnosticPorts} from './authority-diagnostic.mjs';
-import {readFileSync} from 'node:fs';
+import {readFileSync,statSync} from 'node:fs';
+import {createHash} from 'node:crypto';
+import {retainedKnmiStationReferenceV1,RETAINED_E2E02_GEOMETRY_SHA256} from '../../../apps/server/src/domain/agronomy/knmi_station_history_v1.ts';
+import {parsePdokHistoricalCropReferenceV1} from '../../../apps/server/src/services/pdok_historical_crop_reference_v1.ts';
+import {parseBroPublicSoilReferenceV1,BRO_ORIGINAL_HASHES} from '../../../apps/server/src/services/bro_public_soil_reference_v1.ts';
 import {qualifyAcceptedAdapter} from './fdw-adapter-binding.mjs';
 import {resolve,join} from 'node:path';
 import {pathToFileURL} from 'node:url';
@@ -76,10 +80,44 @@ if(formalArgs.length){
  const {prepareFormalRuntime}=await import('./adr-formal-runtime.mjs');
  try{formal=await prepareFormalRuntime({pool,authority:()=>authority,policyPath,kit,geoxRoot:root,args:formalArgs});}catch(e){await pool.end();throw e;}
 }
+// Optional retained public context; no new grant, DB write, ADR authority or fetch.
+const r2RecordedContext={resolveDisplay:async()=>null};
+const sourceDirectory=process.env.GEOX_R2_RETAINED_CONTEXT_DIRECTORY;
+const pdokDirectory=process.env.GEOX_R2_PDOK_SOURCE_DIRECTORY;
+const broDirectory=process.env.GEOX_R2_BRO_SOURCE_DIRECTORY;
+const publicRead=(dir,name,max)=>{const path=join(resolve(dir),name),s=statSync(path);must(s.isFile()&&s.size>0&&s.size<=max,'R2_PUBLIC_SOURCE_SIZE');return readFileSync(path);};
+const publicHash=b=>createHash('sha256').update(b).digest('hex');
+const pdokHash='c0c90cffb60894fef08f2a72d0980f267736a2fc45686c46bda319ca76c5e133';
+if(r2&&sourceDirectory){
+ try{
+  const receipt=publicRead(sourceDirectory,'RECEIPT.json',16384);
+  must(publicHash(receipt)==='3254dd54ed1c2cd9839271b6eb502f4d73079d0e4b9de38d7006f66c9fc5663a','R2_RETAINED_RECEIPT');
+  const raw=publicRead(sourceDirectory,'PDOK-ORIGINAL.geojson',1000000);
+  must(publicHash(raw)===pdokHash,'R2_RETAINED_PDOK');
+  const g=JSON.parse(raw.toString('utf8')).geometry;
+  must(publicHash(JSON.stringify({type:g.type,coordinates:g.coordinates}))===RETAINED_E2E02_GEOMETRY_SHA256,'R2_RETAINED_GEOMETRY');
+  const inputs=['340','323','350'].map(station_id=>({station_id,original_base64:publicRead(sourceDirectory,'KNMI-'+station_id+'.csv',2000000).toString('base64')}));
+  r2RecordedContext.publicStationHistory={scope,archive:retainedKnmiStationReferenceV1(inputs)};
+  console.log('R2_RETAINED_KNMI_SOURCE_READY=PASS');
+ }catch{console.warn('R2_RETAINED_KNMI_SOURCE_UNAVAILABLE');}
+}
+if(r2&&pdokDirectory){
+ try{
+  const archive=parsePdokHistoricalCropReferenceV1(publicRead(pdokDirectory,'PDOK-ORIGINAL.geojson',1000000),publicRead(pdokDirectory,'SOURCE-RECEIPT.json',16384),pdokHash);
+  r2RecordedContext.publicHistoricalCrop={scope,archive};
+  console.log('R2_PUBLIC_PDOK_SOURCE_READY=PASS');
+ }catch{console.warn('R2_PUBLIC_PDOK_SOURCE_UNAVAILABLE');}
+}
+if(r2&&broDirectory&&r2RecordedContext.publicHistoricalCrop){
+ try{
+  r2RecordedContext.publicSoilReference=parseBroPublicSoilReferenceV1(publicRead(broDirectory,'FEATURE-INFO.original',2000000),publicRead(broDirectory,'CAPABILITIES.xml',2000000),publicRead(broDirectory,'SOURCE-RECEIPT.json',16384),BRO_ORIGINAL_HASHES);
+  console.log('R2_PUBLIC_BRO_SOURCE_READY=PASS');
+ }catch{console.warn('R2_PUBLIC_BRO_SOURCE_UNAVAILABLE');}
+}
 let stopping=false,timer,poll,polling=false;
 async function shutdown(){if(stopping)return;stopping=true;clearTimeout(timer);clearInterval(poll);try{await app.close();if(formal)await formal.stop();await pool.end();process.exitCode=0;}catch{await pool.end().catch(()=>{});console.error('HOLD_FORMAL_STOP_RECONCILIATION_REQUIRED');process.exitCode=2;}}
 try{
- authority=registerManagerPilotModuleV1(app,pool,{identity:ports.identity,issuer,canonicalTenantRef:tenant,...ports.grants,...formal?.composition,...(r2?{r2DecisionWorkbench:'TEST_ONLY',r2BasisSources:{select:()=>validatePolicy(readPolicy(),cfg.subject,r2).r2_decision_basis_sources??null,retained:()=>validatePolicy(readPolicy(),cfg.subject,r2).r2_retained_basis_sources??[]}}:{}),customerNativeTwin:createOwnerPolicyNativeTwinComposition({readPolicy:()=>validatePolicy(readPolicy(),cfg.subject,r2),subject:cfg.subject,readApi:new PostgresMcftFieldTwinReadApiV1(pool)})});
+ authority=registerManagerPilotModuleV1(app,pool,{identity:ports.identity,issuer,canonicalTenantRef:tenant,...ports.grants,...formal?.composition,...(r2?{r2DecisionWorkbench:'TEST_ONLY',r2RecordedContext,r2BasisSources:{select:()=>validatePolicy(readPolicy(),cfg.subject,r2).r2_decision_basis_sources??null,retained:()=>validatePolicy(readPolicy(),cfg.subject,r2).r2_retained_basis_sources??[]}}:{}),customerNativeTwin:createOwnerPolicyNativeTwinComposition({readPolicy:()=>validatePolicy(readPolicy(),cfg.subject,r2),subject:cfg.subject,readApi:new PostgresMcftFieldTwinReadApiV1(pool)})});
  await app.listen({host:'127.0.0.1',port:14175});
  console.log('E2E01_MANAGER_LOCAL_READY / DB_ROLE_AND_LEDGER_ACL_PASS / '+(formal?'FORMAL_ADR_BOUND':'ADR_NOT_CONFIGURED')+' / WRITE_ADMITTED='+cfg.writeAdmitted);
  for(const sig of ['SIGINT','SIGTERM'])process.once(sig,()=>void shutdown());
