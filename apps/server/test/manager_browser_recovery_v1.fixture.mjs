@@ -183,7 +183,8 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     await page.getByLabel('已有经营计划',{exact:true}).selectOption(program.payload.program_id);
     await page.getByText('已保存计划及当前版本的决策资料。科学或资源依据可能仍不完整。',{exact:true}).waitFor();
     await page.getByText('技术追溯与历史资料',{exact:true}).click();
-    assert.equal(await page.getByLabel('已保存依据 ID').inputValue(),basis.fact_id);
+    await page.getByText('已保存资料编号：'+basis.fact_id,{exact:true}).waitFor();
+    assert.equal(await page.getByLabel('已保存依据 ID').count(),0);
     console.log('PASS R2_CUSTOMER_WORKFLOW_AUTOMATIC_EXACT_BASIS_RELOAD_TEST_ONLY');
     console.log('PASS R2_BROWSER_CROP_REVIEW_TO_PROGRAM_BASIS_TEST_ONLY');
     return {program,basis};
@@ -222,9 +223,8 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
    await page.getByText('已保存计划及当前版本的决策资料。科学或资源依据可能仍不完整。',{exact:true}).waitFor();
    await page.getByText('计划版本与历史',{exact:true}).click();
    await page.getByText('当前版本：'+next.fact_id,{exact:true}).waitFor();
-   await page.getByText('技术追溯与历史资料',{exact:true}).click();
-   await page.getByLabel('已保存依据 ID',{exact:true}).fill(saved.fact_id);
-   const recovered=await receive('GET',root+'/decision-bases/'+saved.fact_id,()=>page.getByRole('button',{name:'精确回读',exact:true}).click());
+   await page.getByRole('button',{name:'回读上一版本',exact:true}).click();
+   const recovered=await receive('GET',programPath+'/versions/'+first.fact_id+'/decision-bases',()=>page.getByRole('button',{name:'查看上一版本决策资料',exact:true}).click());
    assert.deepEqual(recovered,saved);
    await page.getByText('计划版本：'+first.fact_id,{exact:true}).waitFor();
    console.log('PASS R2_MANAGER_BROWSER_CREATE_EDIT_EXACT_HISTORY_FRESH_SESSION_BASIS_TEST_ONLY',JSON.stringify({identity:joint.realGateway?'REAL_KEYCLOAK_FDW':'ISOLATED_IDENTITY',program_id:first.payload.program_id,first_fact_id:first.fact_id,next_fact_id:next.fact_id,basis_fact_id:saved.fact_id}));
