@@ -58,6 +58,7 @@ import {resolve,join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {once} from 'node:events';
 import {digest} from '../src/domain/field/soil_csv_p2_v1.ts';
+import {retainedKnmiStationReferenceV1} from '../src/domain/agronomy/knmi_station_history_v1.ts';
 import {assertCompletedRecovery} from '../../../scripts/product/e2e01/adr-formal-run-admission.mjs';
 import {readManagerNativeReviewJournalV1} from '../src/routes/manager_native_review_v1.ts';
 import {createBoundedNativeReviewAdmissionV1} from '../src/domain/agronomy/e2e01_native_review_admission_v1.ts';
@@ -257,6 +258,7 @@ try{
  let r2Selection:ManagerBasisSourceSelectionV1|null=null;
  let r2Retained:ManagerBasisSourceSelectionV1[]=[];
  authorityConfig.r2DecisionWorkbench='TEST_ONLY';
+ if(climateHistory)authorityConfig.r2RecordedContext={resolveDisplay:async()=>null,publicStationHistory:{scope:{tenant_id:t,project_id:p,group_id:g,field_id:f},archive:retainedKnmiStationReferenceV1(climateHistory)}};
  authorityConfig.r2BasisSources={select:()=>r2Selection,retained:()=>r2Retained,authorizeAdrTrace:async(a,selection)=>{
   if(!dual||!selection.adr||a.actor_id!==actorId)return null;
   try{
@@ -282,6 +284,7 @@ try{
  allowCreate=true;let made=await req('POST',base,{field_id:f,name:'TEST_ONLY joint field',area_ha:2});assert.equal(made.statusCode,200,made.body);allowCreate=false;
  for(const a of ['READ_FIELD_GEOMETRY','UPDATE_FIELD','REQUEST_CROP_REVIEW','READ_CROP_REVIEW'] as const)grants.add(a);
  const boundary=await req('GET',base+'/'+f+'/geometry');assert.equal(boundary.statusCode,200,boundary.body);assert.equal(boundary.json().derived_boundary_area,null);
+ const noReference=await req('GET',base+'/'+f+'/recorded-context');assert.equal(noReference.statusCode,200,noReference.body);assert.equal(noReference.json().public_station_history,undefined);
  const updated=await req('PUT',base+'/'+f,{polygon_geojson:climateGeometry??{type:'Polygon',coordinates:[[[0,0],[2,0],[2,2],[0,2],[0,0]]]},expected_updated_ts_ms:boundary.json().field_updated_ts_ms});assert.equal(updated.statusCode,200,updated.body);
  const derivedRead=await req('GET',base+'/'+f+'/geometry');assert.equal(derivedRead.statusCode,200,derivedRead.body);
  const area=derivedRead.json().derived_boundary_area;
@@ -297,6 +300,9 @@ try{
  assert.equal(Number(unchangedArea.area_ha),2);
  grants.delete('READ_FIELD_GEOMETRY');assert.equal((await req('GET',base+'/'+f+'/geometry')).statusCode,403);grants.add('READ_FIELD_GEOMETRY');
  console.log('PASS R2_AUTHORIZED_BOUNDARY_AREA_READ_ONLY_ESTIMATE');
+ const reference=await req('GET',base+'/'+f+'/recorded-context');assert.equal(reference.statusCode,200,reference.body);
+ if(climateHistory){const h=reference.json().public_station_history;assert.equal(h.source,'KNMI_RETAINED_DAILY_STATION_HISTORY');assert.equal(h.stations.length,3);assert.deepEqual(h.stations.map((s:any)=>s.station_id),['323','340','350']);assert.equal(h.geometry_sha256,area.geometry_sha256);assert.equal(h.future_weather_prediction,false);assert.equal(h.scientific_qualification,'NOT_ESTABLISHED');assert.equal(h.spatial_transfer,'STATION_TO_FIELD_TRANSFER_NOT_ESTABLISHED');assert.equal(h.stations.find((s:any)=>s.station_id==='340').years.reduce((n:number,y:any)=>n+y.missing_by_variable.RH,0),762);assert.equal(reference.json().crop.status,'UNAVAILABLE');console.log('PASS R2_RETAINED_PUBLIC_KNMI_WITHOUT_ADR_MANIFEST_TEST_ONLY');}else assert.equal(reference.json().public_station_history,undefined);
+ grants.delete('READ_FIELD_GEOMETRY');assert.equal((await req('GET',base+'/'+f+'/recorded-context')).statusCode,403);grants.add('READ_FIELD_GEOMETRY');
 
  // Reuse this isolated browser/PG joint run, not the already accepted PG race test.
  const r2Actions=['READ_FIELD_PROGRAM','WRITE_FIELD_PROGRAM','CAPTURE_DECISION_BASIS','READ_DECISION_BASIS','CREATE_PLANNED_SEASON'] as const;
