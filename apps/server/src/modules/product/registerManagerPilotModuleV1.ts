@@ -33,7 +33,7 @@ export type ManagerPilotCompositionV1 = Parameters<typeof createManagerAuthorize
 // Trusted composition only. No environment switch or legacy credential fallback.
 export function registerManagerPilotModuleV1(app: FastifyInstance, pool: Pool, config: ManagerPilotCompositionV1) {
   const authority = createManagerAuthorizerV1(config);
-  registerManagerFieldCommandsV1(app, pool, authority);
+  registerManagerFieldCommandsV1(app, pool, authority, config.r2DecisionWorkbench==='TEST_ONLY'?{includeDerivedBoundaryArea:true}:{});
   registerManagerLandInventoryV1(app, pool, authority);
   registerManagerSoilDocumentsV1(app, pool, authority);
   registerManagerCropReviewsV1(app, pool, authority);
