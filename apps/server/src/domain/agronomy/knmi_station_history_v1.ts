@@ -43,3 +43,23 @@ export function parseKnmiStationHistoryV1(originalBase64:string,stationId:string
  });
  return {station,days,years,source_sha256:'sha256:'+sha256(bytes),period:{start,end},raw_units:{TG:'0.1 degC',TN:'0.1 degC',TX:'0.1 degC',RH:'0.1 mm; -1 denotes trace <0.05 mm'},representativeness:'STATION_TO_FIELD_TRANSFER_NOT_ESTABLISHED',future_weather_prediction:false};
 }
+
+// E2E02 retained ORIGINAL source series, already used by prepare_retained_context.py.
+// Product reference only: independently readable before ADR has recorded a manifest.
+const retainedHashes={
+ '340':'a7ff83eb20fc193634d91bb9d3ca88b53aca5b2451b3be9900e1d1bfa4dc5445',
+ '323':'04a4806210ea907de17286d69aedbbebf0a58c1f76749fe321ee91fabcd697f1',
+ '350':'d91795d0cb8d2407225b9741b703684b81f8ca1b8e93730c9ce100af0310906a'
+} as const;
+export const RETAINED_E2E02_GEOMETRY_SHA256='8d4202262136ccbff713cef151349888f516031342bb1da38a7deda90384497f';
+export function retainedKnmiStationReferenceV1(inputs:readonly {station_id:string;original_base64:string}[]){
+ if(!Array.isArray(inputs)||inputs.length!==3||new Set(inputs.map(x=>x.station_id)).size!==3)fail('KNMI_RETAINED_STATIONS');
+ const stations=inputs.map(x=>{
+  if(!Object.hasOwn(retainedHashes,x.station_id))fail('KNMI_RETAINED_STATION');
+  const h=parseKnmiStationHistoryV1(x.original_base64,x.station_id,'2016-01-01','2025-12-31');
+  if(h.source_sha256!=='sha256:'+retainedHashes[x.station_id as keyof typeof retainedHashes])fail('KNMI_RETAINED_SOURCE_HASH');
+  return {station_id:h.station.station_id,name:h.station.name,longitude:h.station.longitude,latitude:h.station.latitude,period:h.period,years:h.years,source_sha256:h.source_sha256};
+ }).sort((a,b)=>a.station_id.localeCompare(b.station_id));
+ return {source:'KNMI_RETAINED_DAILY_STATION_HISTORY' as const,source_url:'https://www.daggegevens.knmi.nl/klimatologie/daggegevens',source_artifact_id:'15293834420',geometry_sha256:RETAINED_E2E02_GEOMETRY_SHA256,stations,scientific_qualification:'NOT_ESTABLISHED' as const,spatial_transfer:'STATION_TO_FIELD_TRANSFER_NOT_ESTABLISHED' as const,future_weather_prediction:false as const,action_authority:false as const};
+}
+export type RetainedKnmiStationReferenceV1=ReturnType<typeof retainedKnmiStationReferenceV1>;
