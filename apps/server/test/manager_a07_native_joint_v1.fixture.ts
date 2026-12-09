@@ -281,8 +281,23 @@ try{
  managerAuthority=registerManagerPilotModuleV1(app,runtime,authorityConfig);await app.ready();if(realManager)await realManager.start(app);
  allowCreate=true;let made=await req('POST',base,{field_id:f,name:'TEST_ONLY joint field',area_ha:2});assert.equal(made.statusCode,200,made.body);allowCreate=false;
  for(const a of ['READ_FIELD_GEOMETRY','UPDATE_FIELD','REQUEST_CROP_REVIEW','READ_CROP_REVIEW'] as const)grants.add(a);
- const boundary=await req('GET',base+'/'+f+'/geometry');assert.equal(boundary.statusCode,200,boundary.body);
+ const boundary=await req('GET',base+'/'+f+'/geometry');assert.equal(boundary.statusCode,200,boundary.body);assert.equal(boundary.json().derived_boundary_area,null);
  const updated=await req('PUT',base+'/'+f,{polygon_geojson:climateGeometry??{type:'Polygon',coordinates:[[[0,0],[2,0],[2,2],[0,2],[0,0]]]},expected_updated_ts_ms:boundary.json().field_updated_ts_ms});assert.equal(updated.statusCode,200,updated.body);
+ const derivedRead=await req('GET',base+'/'+f+'/geometry');assert.equal(derivedRead.statusCode,200,derivedRead.body);
+ const area=derivedRead.json().derived_boundary_area;
+ const expectedArea=climateGeometry?35525.524098:6371007.1809**2*(2*Math.PI/180)*Math.sin(2*Math.PI/180);
+ assert.ok(Math.abs(area.area_m2-expectedArea)<0.1);
+ assert.equal(area.area_ha,area.area_m2/10000);
+ assert.equal(area.algorithm,'GEOX_WGS84_AUTHALIC_SPHERE_POLYGON_AREA_V1');
+ assert.equal(area.semantics,'BOUNDARY_DERIVED_ESTIMATE_ONLY');
+ assert.equal(area.geometry_updated_ts_ms,derivedRead.json().geometry_updated_ts_ms);
+ assert.match(area.geometry_sha256,/^[a-f0-9]{64}$/);
+ if(climateGeometry)assert.equal(area.geometry_sha256,'8d4202262136ccbff713cef151349888f516031342bb1da38a7deda90384497f');
+ const unchangedArea=(await admin.query("SELECT area_ha FROM public.field_index_v1 WHERE tenant_id=$1 AND field_id=$2",[t,f])).rows[0];
+ assert.equal(Number(unchangedArea.area_ha),2);
+ grants.delete('READ_FIELD_GEOMETRY');assert.equal((await req('GET',base+'/'+f+'/geometry')).statusCode,403);grants.add('READ_FIELD_GEOMETRY');
+ console.log('PASS R2_AUTHORIZED_BOUNDARY_AREA_READ_ONLY_ESTIMATE');
+
  // Reuse this isolated browser/PG joint run, not the already accepted PG race test.
  const r2Actions=['READ_FIELD_PROGRAM','WRITE_FIELD_PROGRAM','CAPTURE_DECISION_BASIS','READ_DECISION_BASIS','CREATE_PLANNED_SEASON'] as const;
  for(const action of r2Actions)grants.add(action);
