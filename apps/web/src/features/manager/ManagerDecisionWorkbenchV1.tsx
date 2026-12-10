@@ -89,7 +89,9 @@ function Workbench({transport,land}:{transport:ManagerTransport;land:ManagedFiel
  const choose=(r:Review,crop:string)=>{
   const existing=inputs?.seasons.filter(s=>matchesSeason(s,r,crop))??[];
   const draft=targetOf(r,crop);const hasTarget=!!(draft.product||draft.tonnes||draft.moisture);
+  if(!hasTarget&&!r.economics&&["CORN","SOYBEAN"].includes(cropCode(crop))){setError("请先明确该候选的生产目标及商品含水率；不需要销售价格。");return;}
   const kg=Number(draft.tonnes)*1000,moisture=Number(draft.moisture);
+  if(draft.product&&((cropCode(crop)==="CORN"&&draft.product==="SOYBEAN_GRAIN")||(cropCode(crop)==="SOYBEAN"&&draft.product!=="SOYBEAN_GRAIN"))){setError("收获商品与候选作物不符");return;}
   if(hasTarget&&(!draft.product||!draft.tonnes.trim()||!draft.moisture.trim()||!Number.isFinite(kg)||kg<=0||kg>1e9||!Number.isFinite(moisture)||moisture<0||moisture>=100)){setError("请完整确认商品类型、正数目标产量及0至不足100%的含水率");return;}
   const yieldBasis:YieldBasis|null=hasTarget&&draft.product?{product_type:draft.product,moisture_pct:moisture,semantics:"MANAGER_DECLARED_PRODUCTION_TARGET"}:null;
   setSelectedReview(r);setChosenCrop(crop);setNewSeason(existing.length!==1);setSeasonId('season-'+crypto.randomUUID());setSelectionReason('');setCurrent(null);setHistory(null);setHistoryBasis(null);setBasis(null);setBasisState('idle');setForm(v=>({...empty(),yieldTarget:yieldBasis?String(kg):"",yieldBasis,currency:v.currency,cost:v.cost,season:existing.length===1?existing[0].season_id:'',name:r.intent.target_start_date.slice(0,4)+'年'+cropName(crop)+'种植计划'}));setPlanOpen(true);setShowReview(false);
