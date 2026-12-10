@@ -194,6 +194,17 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
      assert.equal(comparison.candidates[0].marketable_yield_t_per_ha.value,40);
      assert.equal(comparison.candidates[1].estimated_contribution_margin_per_ha,null);
      console.log('PASS R2_HISTORICAL_ECONOMIC_REFERENCE_SEPARATE_FROM_DECLARATION_TEST_ONLY');
+     // Existing customer comparison: numeric external sensitivity must not be a field quote,
+     // a completed margin, or an automatic manager declaration.
+     await maize.getByText(/覆盖表4部分成本所需销量约 2\.38–3\.23 t\/ha/).waitFor();
+     await soy.getByText(/覆盖表4部分成本所需销量约 1\.16–1\.49 t\/ha/).waitFor();
+     await soy.getByText(/外部历史部分成本：522 EUR\/ha（不含氮肥）/).waitFor();
+     await soy.getByText(/KNMI 340站历史降水缺测 762 日/).waitFor();
+     await soy.getByText(/本次问题无已确认土壤报告/).waitFor();
+     assert.equal(comparison.candidates[1].variable_cost_per_ha,null);
+     assert.equal(comparison.candidates[1].estimated_contribution_margin_per_ha,null);
+     assert.equal(comparison.profit_ranking,null);
+     console.log('PASS R2_BOUNDED_HISTORICAL_PRICE_SENSITIVITY_AND_RESOURCE_GAPS_TEST_ONLY');
     }
     console.log('PASS R2_PRESEASON_CROP_REVIEW_WITHOUT_SEASON_TEST_ONLY');
     return {review_id:created.basis.intent.review_id,basis_sha256:created.result.basis_sha256};
