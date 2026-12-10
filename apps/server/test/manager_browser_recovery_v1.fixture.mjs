@@ -244,6 +244,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
    }
    if(joint.r2.linked){
     const expected=joint.r2.linked;
+    await page.getByLabel('比较周期',{exact:true}).selectOption('review-no-soil');
     await page.getByRole('button',{name:'选择玉米方案',exact:true}).click();
     await page.getByLabel('选择理由',{exact:true}).fill('TEST_ONLY manager choice with incomplete economics');
     await page.getByLabel('计划名称',{exact:true}).fill('TEST_ONLY selected crop plan');
