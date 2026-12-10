@@ -54,3 +54,16 @@ test("server-time basis is persisted as partial, frozen across edits and never i
  await assert.rejects(()=>captureManagerDecisionTimeBasisV1(c,grant,original.payload.program_id,original.fact_id,"capture-a",()=>{}),/DECISION_PROGRAM_VERSION_CONFLICT/);
  await assert.rejects(()=>readManagerDecisionTimeBasisV1(c,{...grant,group_id:"group-b"},captured.fact_id),/NOT_FOUND/);
 });
+
+test("production goal requires a positive target, explicit harvest basis and matching crop",async()=>{
+ const basis={product_type:"SILAGE_MAIZE",moisture_pct:65,semantics:"MANAGER_DECLARED_PRODUCTION_TARGET"};
+ const goal={...input,crop_code:"CORN",crop_review_id:"review-corn",selection_reason:"TEST_ONLY explicit manager target",business_objective:"ACHIEVE_PRODUCTION_TARGET",targets:{yield_kg_per_ha:45000,seasonal_irrigation_mm:null,yield_target_basis:basis},budget:null};
+ assert.equal(managerProgramCreateV1.safeParse(goal).success,true);
+ for(const targets of [{...goal.targets,yield_kg_per_ha:null},{...goal.targets,yield_kg_per_ha:0},{...goal.targets,yield_target_basis:{...basis,moisture_pct:100}},{...goal.targets,yield_target_basis:{...basis,moisture_pct:-1}},{...goal.targets,yield_target_basis:{...basis,semantics:"SCIENTIFIC_PREDICTION"}}])
+  assert.equal(managerProgramCreateV1.safeParse({...goal,targets}).success,false);
+ const {c,facts}=database();
+ await assert.rejects(()=>createManagerProgramV1(c,grant,managerProgramCreateV1.parse({...goal,crop_code:"SOYBEAN"}),()=>{}),/PRODUCTION_TARGET_CROP_MISMATCH/);
+ await assert.rejects(()=>createManagerProgramV1(c,grant,managerProgramCreateV1.parse({...goal,targets:{yield_kg_per_ha:45000,seasonal_irrigation_mm:null}}),()=>{}),/PRODUCTION_TARGET_BASIS_REQUIRED/);
+ await assert.rejects(()=>createManagerProgramV1(c,grant,managerProgramCreateV1.parse({...goal,business_objective:"IMPROVE_PROFIT"}),()=>{}),/PRODUCTION_TARGET_OBJECTIVE_REQUIRED/);
+ assert.equal(facts.length,0);
+});
