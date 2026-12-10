@@ -252,6 +252,39 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
      assert.equal(await soyReference.getByRole('link',{name:'Righini 等（2024），表5',exact:true}).getAttribute('href'),'https://doi.org/10.1002/jsfa.13458');
      assert.equal(await page.getByLabel('大豆 候选目标产量 t/ha',{exact:true}).inputValue(),'');
      assert.equal(await page.getByLabel('大豆 目标含水率 %',{exact:true}).inputValue(),'');
+     // Presentation-only transport fixture: exercise the actual R2 browser consumer without
+     // creating native objects or granting scientific rights. Native T13 proof is independent.
+     const path=root+'/crop-reviews/'+expected.review_id+'/native-assessment',sciencePath=path.replace('/native-assessment','/scientific-result');
+     let writes=0,polls=0,display=true;
+     const base={ok:true,attempt_id:'presentation-only-attempt',error_code:null,action_authority:false,receipts:[],assessment_refs:[],scientific_result_content_display_authority:'NOT_ESTABLISHED'};
+     const ref={kind:'ApplicabilityAssessment',logical_id:'presentation-only-a08',version:'1',semantic_hash:'sha256:'+'a'.repeat(64)};
+     const nativeHandler=async route=>{
+      if(route.request().method()==='POST'){writes++;assert.deepEqual(route.request().postDataJSON(),{execution_mode:'BOUNDED_ASYNC',max_execution_ms:180000});return route.fulfill({status:202,json:{...base,status:'NATIVE_EXECUTION_ACCEPTED'}});}
+      const status=writes===0?'NOT_REQUESTED':++polls===1?'NATIVE_EXECUTION_ACCEPTED':'NATIVE_PER_CROP_EVALUATIONS_RECORDED';
+      return route.fulfill({status:200,json:{...base,status,...(status==='NOT_REQUESTED'?{bounded_async_max_execution_ms:180000}:{})}});
+     };
+     const scientificHandler=route=>route.fulfill({status:200,json:{ok:true,status:'NATIVE_PER_CROP_EVALUATIONS_RECORDED',display_status:display?'AUTHORIZED_RECORDED_RESULT':'DISPLAY_PERMISSION_NOT_ESTABLISHED',action_authority:false,assessments:display?[{crop_code:'CORN',assessment_ref:ref,transport_status:'CALIBRATION_REQUIRED',runtime_use:'CONDITIONAL',scientific_use_status:'QUALIFIED',conditions:[],missing_context_semantic_ids:[],required_calibration_codes:['TEST_ONLY_CALIBRATION'],unsupported_constraint_codes:['TEST_ONLY_UNSUPPORTED']}]:[]}});
+     await page.route(origin+path,nativeHandler);await page.route(origin+sciencePath,scientificHandler);
+     const cycle=page.getByLabel('比较周期',{exact:true});await cycle.selectOption('review-no-soil');await cycle.selectOption(expected.review_id);
+     const apply=page.getByRole('button',{name:'申请科学评价',exact:true});
+     await apply.click();
+     await page.getByText('原生评价处理中',{exact:true}).first().waitFor();
+     assert.equal(await apply.isDisabled(),true);
+     const corn=page.locator('article.r2Candidate').filter({has:page.getByRole('heading',{name:'玉米',exact:true})});
+     await corn.getByText('需要当地校准',{exact:true}).waitFor();
+     await corn.getByText('来源与限制',{exact:true}).click();
+     await corn.getByText('当地校准要求：TEST_ONLY_CALIBRATION',{exact:true}).waitFor();
+     await corn.getByText('未支持条件：TEST_ONLY_UNSUPPORTED',{exact:true}).waitFor();
+     await corn.getByText('缺失上下文：本记录未列出缺失语义，不代表农业资料齐备',{exact:true}).waitFor();
+     assert.equal(await soyReference.getByText(/TEST_ONLY_CALIBRATION/).count(),0);assert.equal(writes,1);assert.ok(polls>=2);
+     display=false;await cycle.selectOption('review-no-soil');await cycle.selectOption(expected.review_id);
+     await corn.getByText('原生评价已记录，当前无可读取的授权结果',{exact:true}).waitFor();
+     assert.equal(await corn.getByText(/TEST_ONLY_CALIBRATION/).count(),0);assert.equal(writes,1);
+     await page.unroute(origin+path,nativeHandler);await page.unroute(origin+sciencePath,scientificHandler);
+     await cycle.selectOption('review-no-soil');await cycle.selectOption(expected.review_id);
+     await page.getByRole('button',{name:'申请科学评价',exact:true}).waitFor();
+     const actual=await page.evaluate(p=>fetch(p).then(r=>r.json()),path);assert.equal(actual.status,'NOT_REQUESTED');
+     console.log('PASS R2_Y3_ASYNC_CONSUMPTION_CALIBRATION_AND_DISPLAY_DENIAL_PRESENTATION_ONLY');
      const before=await page.evaluate(p=>fetch(p).then(r=>r.json()),root+'/programs');
      await page.getByLabel('大豆 收获商品',{exact:true}).selectOption('SOYBEAN_GRAIN');
      await page.getByLabel('大豆 目标含水率 %',{exact:true}).fill('13');
