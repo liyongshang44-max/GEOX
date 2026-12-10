@@ -263,7 +263,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
       const status=writes===0?'NOT_REQUESTED':++polls===1?'NATIVE_EXECUTION_ACCEPTED':'NATIVE_PER_CROP_EVALUATIONS_RECORDED';
       return route.fulfill({status:200,json:{...base,status,...(status==='NOT_REQUESTED'?{bounded_async_max_execution_ms:180000}:{})}});
      };
-     const scientificHandler=route=>route.fulfill({status:200,json:{ok:true,status:'NATIVE_PER_CROP_EVALUATIONS_RECORDED',display_status:display?'AUTHORIZED_RECORDED_RESULT':'DISPLAY_PERMISSION_NOT_ESTABLISHED',action_authority:false,assessments:display?[{crop_code:'CORN',assessment_ref:ref,transport_status:'CALIBRATION_REQUIRED',runtime_use:'CONDITIONAL',scientific_use_status:'QUALIFIED',conditions:[],missing_context_semantic_ids:[],required_calibration_codes:['TEST_ONLY_CALIBRATION'],unsupported_constraint_codes:['TEST_ONLY_UNSUPPORTED']}]:[]}});
+     const scientificHandler=route=>route.fulfill({status:200,json:{ok:true,status:'NATIVE_PER_CROP_EVALUATIONS_RECORDED',display_status:display?'AUTHORIZED_RECORDED_RESULT':'DISPLAY_PERMISSION_NOT_ESTABLISHED',action_authority:false,assessments:display?[{crop_code:'CORN',assessment_ref:ref,transport_status:'CALIBRATION_REQUIRED',runtime_use:'CONDITIONAL',scientific_use_status:'QUALIFIED',conditions:[],missing_context_semantic_ids:[],required_calibration_codes:['TEST_ONLY_CALIBRATION'],unsupported_constraint_codes:['TEST_ONLY_UNSUPPORTED']},{crop_code:'CORN',assessment_ref:{...ref,logical_id:'presentation-only-other-crop'},transport_status:'CONFLICT',runtime_use:'BLOCKED',scientific_use_status:'QUALIFIED',conditions:[{semantic_id:'crop.code',status:'MISMATCH'}],missing_context_semantic_ids:[],required_calibration_codes:[],unsupported_constraint_codes:[]}]:[]}});
      await page.route(origin+path,nativeHandler);await page.route(origin+sciencePath,scientificHandler);
      const cycle=page.getByLabel('比较周期',{exact:true});await cycle.selectOption('review-no-soil');await cycle.selectOption(expected.review_id);
      const apply=page.getByRole('button',{name:'申请科学评价',exact:true});
@@ -271,7 +271,8 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
      await page.getByText('原生评价处理中',{exact:true}).first().waitFor();
      assert.equal(await apply.isDisabled(),true);
      const corn=page.locator('article.r2Candidate').filter({has:page.getByRole('heading',{name:'玉米',exact:true})});
-     await corn.getByText('需要当地校准',{exact:true}).waitFor();
+     await corn.getByText('需要当地校准 / 其他作物知识已排除',{exact:true}).waitFor();
+     assert.equal(await corn.getByText(/已有科学冲突，须核对/).count(),0);
      await corn.getByText('来源与限制',{exact:true}).click();
      await corn.getByText('当地校准要求：TEST_ONLY_CALIBRATION',{exact:true}).waitFor();
      await corn.getByText('未支持条件：TEST_ONLY_UNSUPPORTED',{exact:true}).waitFor();
