@@ -244,17 +244,32 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
    }
    if(joint.r2.linked){
     const expected=joint.r2.linked;
-    await page.getByLabel('比较周期',{exact:true}).selectOption('review-no-soil');
+    await page.getByLabel('比较周期',{exact:true}).selectOption(expected.review_id??'review-no-soil');
+    if(expected.production){
+     const before=await page.evaluate(p=>fetch(p).then(r=>r.json()),root+'/programs');
+     await page.getByLabel('大豆 收获商品',{exact:true}).selectOption('SOYBEAN_GRAIN');
+     await page.getByLabel('大豆 目标含水率 %',{exact:true}).fill('13');
+     await page.getByLabel('大豆 候选目标产量 t/ha',{exact:true}).fill('2.8');
+     await page.getByLabel('玉米 收获商品',{exact:true}).selectOption('SILAGE_MAIZE');
+     await page.getByLabel('玉米 目标含水率 %',{exact:true}).fill('65');
+     await page.getByLabel('玉米 候选目标产量 t/ha',{exact:true}).fill('45');
+     assert.equal(await page.getByLabel('大豆 候选目标产量 t/ha',{exact:true}).inputValue(),'2.8');
+     await page.getByText('全田目标估算：90 t（登记面积，实际种植面积待确认）',{exact:true}).waitFor();
+     assert.deepEqual((await page.evaluate(p=>fetch(p).then(r=>r.json()),root+'/programs')).item,before.item);
+     assert.equal(await page.getByText('预计贡献毛利（非净利润；后续经营参考）',{exact:true}).count(),0);
+    }
     await page.getByRole('button',{name:'选择玉米方案',exact:true}).click();
     await page.getByLabel('选择理由',{exact:true}).fill('TEST_ONLY manager choice with incomplete economics');
     await page.getByLabel('计划名称',{exact:true}).fill('TEST_ONLY selected crop plan');
     for(const label of ['产量','品质','残留控制','节水','成本'])await page.getByLabel(label,{exact:true}).selectOption('medium');
     await page.getByText('作物目标与经营约束（可选）',{exact:true}).click();
-    await page.getByLabel('预算币种（如 USD）',{exact:true}).fill('EUR');
+    if(expected.production){assert.equal(await page.getByLabel('目标产量 kg/ha',{exact:true}).inputValue(),'45000');assert.equal(await page.getByLabel('预算币种（如 USD）',{exact:true}).inputValue(),'');}
+    else await page.getByLabel('预算币种（如 USD）',{exact:true}).fill('EUR');
     assert.equal(await page.getByLabel('计划作物季标识').count(),0);
     const auto=page.waitForResponse(r=>r.url()===origin+root+'/decision-bases'&&r.request().method()==='POST');
     const program=await receive('POST',root+'/programs',()=>page.getByRole('button',{name:'保存种植方案',exact:true}).click());
-    assert.equal(program.payload.crop_selection.review_id,'review-no-soil');
+    assert.equal(program.payload.crop_selection.review_id,expected.review_id??'review-no-soil');
+    if(expected.production){assert.equal(program.payload.crop_selection.business_objective,'ACHIEVE_PRODUCTION_TARGET');assert.equal(program.payload.budget,null);assert.deepEqual(program.payload.targets,{yield_kg_per_ha:45000,seasonal_irrigation_mm:null,yield_target_basis:{product_type:'SILAGE_MAIZE',moisture_pct:65,semantics:'MANAGER_DECLARED_PRODUCTION_TARGET'}});}
     assert.equal(program.payload.crop_selection.review_basis_sha256,expected.basis_sha256);
     assert.equal(program.payload.crop_selection.selected_crop_code,'CORN');assert.match(program.payload.season_id,/^season-[a-f0-9-]{36}$/);
     assert.equal(program.payload.crop_selection.selection_reason,'TEST_ONLY manager choice with incomplete economics');
@@ -275,6 +290,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     }
     assert.equal(ar.status(),200,await ar.text());const basis=(await ar.json()).item;
     assert.deepEqual(basis.snapshot.assertions.find(x=>x.kind==='DECLARED_FIELD_PROGRAM').value.crop_selection,program.payload.crop_selection);
+    if(expected.production)assert.deepEqual(basis.snapshot.assertions.find(x=>x.kind==='CUSTOMER_GOAL').value.targets,program.payload.targets);
     await page.getByText('已保存计划及当前版本的决策资料。科学或资源依据可能仍不完整。',{exact:true}).waitFor();
     await page.reload();
     await page.getByLabel('已有经营计划',{exact:true}).selectOption(program.payload.program_id);
@@ -283,6 +299,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     await page.getByText('已保存资料编号：'+basis.fact_id,{exact:true}).waitFor();
     assert.equal(await page.getByLabel('已保存依据 ID').count(),0);
     console.log('PASS R2_CUSTOMER_WORKFLOW_AUTOMATIC_EXACT_BASIS_RELOAD_TEST_ONLY');
+    if(expected.production){await page.getByText('计划版本与历史',{exact:true}).click();await page.getByText(/已保存生产目标：青贮玉米 · 45,000 kg\/ha · 含水率 65%/).waitFor();console.log('PASS R2_Y1_Y2_INDEPENDENT_TARGETS_SELECTED_PROGRAM_AND_BASIS_WITHOUT_ECONOMICS_TEST_ONLY');}
     console.log('PASS R2_BROWSER_CROP_REVIEW_TO_PROGRAM_BASIS_TEST_ONLY');
     return {program,basis};
    }
