@@ -115,6 +115,38 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
      await page.getByRole('region',{name:'历史站点气候参考'}).waitFor();
      assert.equal(await page.getByRole('region',{name:'历史站点气候参考'}).locator('details').count(),3);
      console.log('PASS R2_RETAINED_PUBLIC_KNMI_BROWSER_BEFORE_REVIEW_TEST_ONLY');
+     // Accelerate only the browser-facing expiry, preserving the real authorized GET.
+     // Denial on the following renewal is a deliberate browser negative fixture.
+     const retainedUrl=origin+root+'/recorded-context';
+     let retainedReads=0;
+     const shorten=async route=>{
+      assert.equal(route.request().method(),'GET');
+      const n=++retainedReads;
+      if(n===3){await route.fulfill({status:403,json:{ok:false,error:'TEST_ONLY_RENEWAL_DENIED'}});return;}
+      const response=await route.fetch();
+      assert.equal(response.status(),200);
+      const body=await response.json();
+      assert.equal(body.public_station_history.stations.length,3);
+      const cutoff=Date.now()+5000;
+      for(const name of ['public_historical_crop','public_soil_reference','public_station_history']){
+       if(body[name])body[name].valid_until=new Date(Math.min(Date.parse(body[name].valid_until),cutoff)).toISOString();
+      }
+      await route.fulfill({response,json:body});
+     };
+     await page.route(retainedUrl,shorten);
+     const renewed=page.waitForResponse(r=>r.url()===retainedUrl&&retainedReads===2&&r.status()===200,{timeout:15000});
+     await page.getByRole('button',{name:'更新土地资料',exact:true}).click();
+     await renewed;
+     await page.getByText('已有十年站点参考；种植窗口待评价',{exact:true}).waitFor();
+     assert.equal(await page.getByRole('region',{name:'历史站点气候参考'}).locator('details').count(),3);
+     const denied=await page.waitForResponse(r=>r.url()===retainedUrl&&r.status()===403,{timeout:15000});
+     assert.equal(denied.status(),403);
+     await page.getByText('已有十年站点参考；种植窗口待评价',{exact:true}).waitFor({state:'detached'});
+     assert.equal(retainedReads,3);
+     await page.unroute(retainedUrl,shorten);
+     await page.getByRole('button',{name:'更新土地资料',exact:true}).click();
+     await page.getByText('已有十年站点参考；种植窗口待评价',{exact:true}).waitFor();
+     console.log('PASS R2_RETAINED_CONTEXT_RENEWAL_AND_DENIAL_BROWSER_TEST_ONLY');
     }
     assert.equal(await page.getByLabel('目标产量 kg/ha',{exact:true}).count(),0);
     await page.getByRole('button',{name:'补充资料 / 新建候选比较',exact:true}).click();
