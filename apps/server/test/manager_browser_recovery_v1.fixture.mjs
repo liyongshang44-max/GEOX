@@ -205,6 +205,39 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
      assert.equal(comparison.candidates[1].estimated_contribution_margin_per_ha,null);
      assert.equal(comparison.profit_ranking,null);
      console.log('PASS R2_BOUNDED_HISTORICAL_PRICE_SENSITIVITY_AND_RESOURCE_GAPS_TEST_ONLY');
+     await maize.getByText(/27\.78 t\/ha 销量；31\.25 EUR\/t 售价/).waitFor();
+     // A second explicitly declared TEST_ONLY scenario verifies the complete comparison,
+     // without promoting the external benchmark or changing the original partial review.
+     await page.getByRole('button',{name:'补充资料 / 新建候选比较',exact:true}).click();
+     await page.getByText('技术记录（可选）',{exact:true}).click();
+     await page.getByLabel('问题标识').fill('review-complete-economics-test-only');
+     await page.getByLabel('目标开始日期').fill('2027-04-01');
+     await page.getByLabel('目标结束日期').fill('2027-10-01');
+     await page.getByLabel('录入候选经营数据',{exact:true}).check();
+     await page.getByLabel('比较币种',{exact:true}).fill('EUR');
+     await page.getByLabel('CORN 商品重量口径',{exact:true}).selectOption('MARKETABLE_PRODUCT_MASS');
+     await page.getByLabel('SOYBEAN 商品重量口径',{exact:true}).selectOption('MARKETABLE_PRODUCT_MASS');
+     await economic('CORN','marketable_yield_t_per_ha','预计可销售产量 t/ha','8');
+     await economic('CORN','sale_price_per_t','售价 / t','200');
+     await economic('CORN','variable_cost_per_ha','可变成本 / ha','1200');
+     await economic('SOYBEAN','marketable_yield_t_per_ha','预计可销售产量 t/ha','3');
+     await economic('SOYBEAN','sale_price_per_t','售价 / t','400');
+     await economic('SOYBEAN','variable_cost_per_ha','可变成本 / ha','900');
+     const completePending=page.waitForResponse(r=>r.url()===origin+root+'/crop-reviews'&&r.request().method()==='POST');
+     await page.getByRole('button',{name:'保存问题',exact:true}).click();
+     const completeResponse=await completePending;
+     assert.equal(completeResponse.status(),200,await completeResponse.text());
+     const complete=(await completeResponse.json()).result.economics;
+     assert.equal(complete.status,'DECLARED_ESTIMATES_ONLY');
+     assert.deepEqual(complete.candidates.map(x=>x.estimated_contribution_margin_per_ha),[400,300]);
+     assert.equal(complete.profit_ranking,null);assert.equal(complete.action_authority,false);
+     await page.locator('article').filter({has:page.getByRole('heading',{name:'review-complete-economics-test-only',exact:true})}).getByRole('button',{name:'使用此记录进行方案比较',exact:true}).click();
+     await page.getByText('400 EUR/ha',{exact:true}).waitFor();
+     await page.getByText('300 EUR/ha',{exact:true}).waitFor();
+     await page.getByText(/声明贡献毛利差（玉米减大豆）：100 EUR\/ha/).waitFor();
+     await page.getByLabel('比较周期',{exact:true}).selectOption('review-no-soil');
+     await page.getByText('550 EUR/ha',{exact:true}).waitFor();
+     console.log('PASS R2_COMPLETE_DECLARED_ECONOMICS_THRESHOLDS_AND_REVIEW_ISOLATION_TEST_ONLY');
     }
     console.log('PASS R2_PRESEASON_CROP_REVIEW_WITHOUT_SEASON_TEST_ONLY');
     return {review_id:created.basis.intent.review_id,basis_sha256:created.result.basis_sha256};
