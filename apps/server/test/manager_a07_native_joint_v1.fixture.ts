@@ -358,17 +358,27 @@ try{
  assert.equal((await req('POST',base+'/'+f+'/programs',{...linkedInput,crop_review_id:'unknown-review'})).statusCode,409);
  assert.equal((await req('POST',base+'/'+f+'/programs',{...linkedInput,season_id:r2Season,crop_code:'wheat'})).statusCode,409);
  assert.equal((await plannedRows()).rowCount,0);
+ let selectedReviewId=pre.review_id,selectedBasisSha=pre.basis_sha256;
+ if(climateHistory){
+  selectedReviewId='review-production-target-test-only';
+  const productionReview=await req('POST',base+'/'+f+'/crop-reviews',{review_id:selectedReviewId,crop_codes:['CORN','SOYBEAN'],target_start_date:'2027-04-01',target_end_date:'2027-10-01',documents:[]});
+  assert.equal(productionReview.statusCode,200,productionReview.body);const x=productionReview.json();assert.equal(x.basis.intent.economics,undefined);assert.equal(x.result.economics,undefined);selectedBasisSha=x.result.basis_sha256;
+  const invalid={...linkedInput,crop_review_id:selectedReviewId,business_objective:'ACHIEVE_PRODUCTION_TARGET',selection_reason:'TEST_ONLY production goal'};
+  assert.equal((await req('POST',base+'/'+f+'/programs',invalid)).statusCode,400);
+  assert.equal((await req('POST',base+'/'+f+'/programs',{...invalid,targets:{yield_kg_per_ha:45000,seasonal_irrigation_mm:null,yield_target_basis:{product_type:'SOYBEAN_GRAIN',moisture_pct:13,semantics:'MANAGER_DECLARED_PRODUCTION_TARGET'}}})).statusCode,400);
+  assert.equal((await plannedRows()).rowCount,0);
+ }
  grants.delete('CAPTURE_DECISION_BASIS');
- const linked=await exerciseManagerBrowserRecovery(app,f,base+'/'+f+'/decision-bases',{realGateway:realManager,climate:!!climateHistory,r2:{linked:{season:plannedSeason,basis_sha256:pre.basis_sha256,restoreCapture:()=>{grants.add('CAPTURE_DECISION_BASIS');}}}});
+ const linked=await exerciseManagerBrowserRecovery(app,f,base+'/'+f+'/decision-bases',{realGateway:realManager,climate:!!climateHistory,r2:{linked:{season:plannedSeason,review_id:selectedReviewId,basis_sha256:selectedBasisSha,production:!!climateHistory,restoreCapture:()=>{grants.add('CAPTURE_DECISION_BASIS');}}}});
  assert.ok(linked?.program&&linked?.basis);
  const lp=linked.program;
  plannedSeason=lp.payload.season_id;assert.match(plannedSeason,/^season-[a-f0-9-]{36}$/);
- assert.deepEqual(lp.payload.crop_selection,{review_id:'review-no-soil',review_basis_sha256:pre.basis_sha256,selected_crop_code:'CORN',target_start_date:'2027-04-01',target_end_date:'2027-10-01',semantics:'MANAGER_SELECTED_CROP_FROM_REVIEW_INTENT_ONLY',business_objective:'IMPROVE_PROFIT',selection_reason:'TEST_ONLY manager choice with incomplete economics'});
+ assert.deepEqual(lp.payload.crop_selection,{review_id:selectedReviewId,review_basis_sha256:selectedBasisSha,selected_crop_code:'CORN',target_start_date:'2027-04-01',target_end_date:'2027-10-01',semantics:'MANAGER_SELECTED_CROP_FROM_REVIEW_INTENT_ONLY',business_objective:climateHistory?'ACHIEVE_PRODUCTION_TARGET':'IMPROVE_PROFIT',selection_reason:'TEST_ONLY manager choice with incomplete economics'});
  assert.equal(lp.payload.status,'DRAFT');
  assert.deepEqual((await plannedRows()).rows,[{season_id:plannedSeason,crop:'CORN',start_date:'2027-04-01',end_date:'2027-10-01',status:'PLANNED'}]);
  const seasonFacts=await admin.query("SELECT record_json FROM public.facts WHERE record_json->>'type'='field_season_upserted_v1' AND record_json#>>'{entity,tenant_id}'=$1 AND record_json#>>'{entity,field_id}'=$2 AND record_json#>>'{entity,season_id}'=$3",[t,f,plannedSeason]);
  assert.equal(seasonFacts.rowCount,1);
- assert.equal(seasonFacts.rows[0].record_json.payload.status,'PLANNED');assert.equal(seasonFacts.rows[0].record_json.payload.crop_review_basis_sha256,pre.basis_sha256);
+ assert.equal(seasonFacts.rows[0].record_json.payload.status,'PLANNED');assert.equal(seasonFacts.rows[0].record_json.payload.crop_review_basis_sha256,selectedBasisSha);
  assert.equal((await req('POST',base+'/'+f+'/programs',{...linkedInput,request_id:'r2-overlap-denied',season_id:'r2-overlap-season'})).statusCode,409);
  assert.equal((await req('POST',base+'/'+f+'/programs',linkedInput)).statusCode,409);
  assert.equal((await plannedRows()).rowCount,1);
@@ -381,11 +391,14 @@ try{
  assert.deepEqual((await req('GET',lookup)).json().item,lb);
  grants.delete('READ_DECISION_BASIS');assert.equal((await req('GET',lookup)).statusCode,403);grants.add('READ_DECISION_BASIS');
  const {name:linkedName,request_id:linkedRequest,season_id:linkedSeason,crop_code:linkedCrop,crop_review_id:linkedReview,create_planned_season:linkedCreateSeason,...linkedEditable}=linkedInput;
- const lv=await req('PUT',base+'/'+f+'/programs/'+lp.payload.program_id,{...linkedEditable,expected_fact_id:lp.fact_id});
+ const productionEdit=climateHistory?{targets:{...lp.payload.targets,yield_kg_per_ha:44000},budget:null}:{};
+ if(climateHistory){assert.equal((await req('PUT',base+'/'+f+'/programs/'+lp.payload.program_id,{...linkedEditable,expected_fact_id:lp.fact_id})).statusCode,400);assert.deepEqual(lb.snapshot.assertions.find((x:any)=>x.kind==='CUSTOMER_GOAL').value.targets,lp.payload.targets);}
+ const lv=await req('PUT',base+'/'+f+'/programs/'+lp.payload.program_id,{...linkedEditable,...productionEdit,expected_fact_id:lp.fact_id});
  assert.equal(lv.statusCode,200,lv.body);assert.deepEqual(lv.json().item.payload.crop_selection,lp.payload.crop_selection);
+ if(climateHistory){assert.deepEqual(lv.json().item.payload.targets,productionEdit.targets);console.log('PASS R2_Y2_TARGET_REVISION_PRESERVES_HARVEST_BASIS_TEST_ONLY');}
  assert.deepEqual((await req('GET',base+'/'+f+'/programs/'+lp.payload.program_id+'/versions/'+lp.fact_id)).json().item,lp);
  assert.deepEqual((await req('GET',base+'/'+f+'/decision-bases/'+lb.fact_id)).json().item,lb);
- console.log('PASS R2_CROP_REVIEW_EXACT_PROGRAM_BASIS_AND_VERSION_LINK_TEST_ONLY',JSON.stringify({review_id:pre.review_id,program_id:lp.payload.program_id,basis_fact_id:lb.fact_id}));
+ console.log('PASS R2_CROP_REVIEW_EXACT_PROGRAM_BASIS_AND_VERSION_LINK_TEST_ONLY',JSON.stringify({review_id:selectedReviewId,program_id:lp.payload.program_id,basis_fact_id:lb.fact_id}));
  r2Selection=sourceGrant;
  for(const action of r2Actions)grants.delete(action);
  runAdmission={approval_ref:'TEST_ONLY:joint-run',valid_until_ms:Date.parse(ownerEnd),a01:wirePrincipal(actor),a07:wirePrincipal(runtimeActor),runtime_authorization_ref:toWireRef(retrievalAuth),mapping:{manager_scope:binding.manager_scope,review_id:binding.review_id,basis_sha256:basisRow.result.basis_sha256,intent:basisRow.basis.intent,target_binding_ref:'TEST_ONLY:joint-target',decision_mapping_ref:'TEST_ONLY:joint-decision',target_ref:target,deployment_ref:binding.deployment_ref,runtime_profile_ref:binding.runtime_profile_ref,knowledge_release_ref:binding.knowledge_release_ref,decision_type:decisionType,objective_code:'FIXTURE_TRANSPORT_ONLY',use_purpose:use,decision_horizon:{duration:'P1Y'},decision_deadline:new Date(Date.now()+86400000).toISOString(),crop_action_bindings:basisRow.basis.intent.crop_codes.map((crop_code:string)=>({crop_code,action_code:crop_code}))}};
