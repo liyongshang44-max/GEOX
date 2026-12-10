@@ -12,6 +12,12 @@ export type FieldProgramStatusV1 =
 // Null is explicitly unknown; omitted fields preserve legacy fact compatibility.
 export type FieldProgramTargetsV1 = {
   yield_kg_per_ha: number | null;
+  // Explicit manager harvest-product basis. Never inferred from historical yield or crop identity.
+  yield_target_basis?: {
+    product_type: "SILAGE_MAIZE" | "GRAIN_MAIZE" | "SOYBEAN_GRAIN";
+    moisture_pct: number;
+    semantics: "MANAGER_DECLARED_PRODUCTION_TARGET";
+  };
   seasonal_irrigation_mm: number | null;
 };
 
@@ -50,7 +56,7 @@ export type FieldProgramV1 = {
       target_start_date: string;
       target_end_date: string;
       semantics: "MANAGER_SELECTED_CROP_FROM_REVIEW_INTENT_ONLY";
-      business_objective?: "IMPROVE_PROFIT";
+      business_objective?: "IMPROVE_PROFIT" | "ACHIEVE_PRODUCTION_TARGET";
       selection_reason?: string;
     };
     constraints: {
