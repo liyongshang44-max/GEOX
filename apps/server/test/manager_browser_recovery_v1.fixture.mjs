@@ -182,6 +182,19 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     await page.getByText('550 EUR/ha',{exact:true}).waitFor();
     assert.equal(await page.getByLabel('目标产量 kg/ha',{exact:true}).count(),0);
     assert.equal(await page.getByLabel('问题标识').count(),0);
+    if(joint.climate){
+     const maize=page.locator('article.r2Candidate').filter({has:page.getByRole('heading',{name:'玉米',exact:true})});
+     const soy=page.locator('article.r2Candidate').filter({has:page.getByRole('heading',{name:'大豆',exact:true})});
+     await maize.getByText('来源与限制',{exact:true}).click();
+     await soy.getByText('来源与限制',{exact:true}).click();
+     await maize.getByRole('region',{name:'荷兰玉米历史产量参考'}).waitFor();
+     assert.equal(await maize.getByRole('link',{name:'原始统计'}).getAttribute('href'),'https://www.cbs.nl/en-gb/figures/detail/85636ENG');
+     assert.equal(await soy.getByRole('region',{name:'荷兰大豆历史试验来源'}).getByRole('link').getAttribute('href'),'https://eu-cap-network.ec.europa.eu/projects/practice-abstracts/variety-choice-soybean-netherlands_en');
+     assert.equal(await maize.getByText('550 EUR/ha',{exact:true}).count(),1);
+     assert.equal(comparison.candidates[0].marketable_yield_t_per_ha.value,40);
+     assert.equal(comparison.candidates[1].estimated_contribution_margin_per_ha,null);
+     console.log('PASS R2_HISTORICAL_ECONOMIC_REFERENCE_SEPARATE_FROM_DECLARATION_TEST_ONLY');
+    }
     console.log('PASS R2_PRESEASON_CROP_REVIEW_WITHOUT_SEASON_TEST_ONLY');
     return {review_id:created.basis.intent.review_id,basis_sha256:created.result.basis_sha256};
    }
