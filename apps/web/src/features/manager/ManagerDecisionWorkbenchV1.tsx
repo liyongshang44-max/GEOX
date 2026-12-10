@@ -83,11 +83,11 @@ function Workbench({transport,land}:{transport:ManagerTransport;land:ManagedFiel
   setReviewLoading(true);const rid=viewReview.review_id;
   let cancelled=false,timer:ReturnType<typeof setTimeout>|undefined;
   const current=()=>!cancelled&&alive.current&&gen===reviewGeneration.current;
+  const climateRead=Promise.allSettled([api.climateContext(field,rid)]).then(([c])=>c.status==='fulfilled'&&c.value.field_id===field&&c.value.review_id===rid?c.value:null);
   const load=async(previous?:Assessment)=>{
-   const [c,a]=await Promise.allSettled([api.climateContext(field,rid),api.assessment(field,rid)]);
+   const [climate,[a]]=await Promise.all([climateRead,Promise.allSettled([api.assessment(field,rid)])]);
    if(!current())return;
    const assessment=a.status==='fulfilled'&&(!previous||a.value.attempt_id===previous.attempt_id)?a.value:null;
-   const climate=c.status==='fulfilled'&&c.value.field_id===field&&c.value.review_id===rid?c.value:null;
    // Poll only the same recorded attempt, never POST automatically or use results from another review.
    if(assessment?.status==='NATIVE_EXECUTION_ACCEPTED'){
     setReviewDetail({id:rid,climate,scientific:null,assessment});setReviewLoading(false);
