@@ -126,7 +126,29 @@ function Workbench({transport,land}:{transport:ManagerTransport;land:ManagedFiel
  const activeDetail=reviewDetail?.id===viewReviewId?reviewDetail:null;
  const candidates=viewReview?.intent.crop_codes??[];
  const comparison=viewReview?.economics;
- React.useEffect(()=>{if(!recorded)return;const dates=[recorded.public_historical_crop,recorded.public_soil_reference,recorded.public_station_history].filter(x=>!!x).map(x=>Date.parse(x!.valid_until));if(!dates.length)return;const end=Math.min(...dates);const timer=window.setTimeout(()=>setRecorded(null),Number.isFinite(end)?Math.max(0,end-Date.now()):0);return()=>window.clearTimeout(timer);},[recorded]);
+ // Renew the existing read authority, never extend a received validity window.
+ React.useEffect(()=>{
+  if(!recorded)return;
+  const deadline=(value:RetainedPublicContext)=>{const dates=[value.public_historical_crop,value.public_soil_reference,value.public_station_history].filter(x=>!!x).map(x=>Date.parse(x!.valid_until));return dates.length?Math.min(...dates):NaN;};
+  const end=deadline(recorded);
+  const remaining=end-Date.now();
+  if(!Number.isFinite(end)||remaining<=0){setRecorded(null);return;}
+  const generation=readGeneration.current;
+  let active=true;
+  const current=()=>active&&alive.current&&generation===readGeneration.current;
+  const expire=window.setTimeout(()=>{if(current()){active=false;setRecorded(null);}},remaining);
+  // A fresh server response must establish a later, still-current grant.
+  // No retries after denial, missing references, or a slow/failed request.
+  const renew=window.setTimeout(()=>{
+   if(!current()||Date.now()>=end)return;
+   void api.recordedContext(field).then(value=>{
+    if(!current())return;
+    const nextEnd=deadline(value);
+    setRecorded(value.field_id===field&&value.action_authority===false&&Number.isFinite(nextEnd)&&nextEnd>end&&nextEnd>Date.now()?value:null);
+   },()=>{if(current())setRecorded(null);});
+  },Math.max(0,remaining-Math.min(2000,remaining/2)));
+  return()=>{active=false;window.clearTimeout(expire);window.clearTimeout(renew);};
+ },[recorded,api,field]);
  const eligible=docs?.filter(d=>d.current_context_eligible);
  const derived=boundary?.derived_boundary_area;
  const boundaryArea=derived&&derived.semantics==='BOUNDARY_DERIVED_ESTIMATE_ONLY'&&derived.geometry_updated_ts_ms===boundary?.geometry_updated_ts_ms&&Number.isFinite(derived.area_ha)&&derived.area_ha>0?derived:null;
