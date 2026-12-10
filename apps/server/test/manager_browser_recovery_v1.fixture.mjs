@@ -246,6 +246,12 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     const expected=joint.r2.linked;
     await page.getByLabel('比较周期',{exact:true}).selectOption(expected.review_id??'review-no-soil');
     if(expected.production){
+     // Public historical trial evidence is separate from the manager's target.
+     const soyReference=page.locator('article.r2Candidate').filter({has:page.getByRole('heading',{name:'大豆',exact:true})});
+     await soyReference.getByText(/Obelix 2\.51–5\.22 t\/ha、Viola 2\.01–5\.01 t\/ha（按含水率15%换算）/).waitFor();
+     assert.equal(await soyReference.getByRole('link',{name:'Righini 等（2024），表5',exact:true}).getAttribute('href'),'https://doi.org/10.1002/jsfa.13458');
+     assert.equal(await page.getByLabel('大豆 候选目标产量 t/ha',{exact:true}).inputValue(),'');
+     assert.equal(await page.getByLabel('大豆 目标含水率 %',{exact:true}).inputValue(),'');
      const before=await page.evaluate(p=>fetch(p).then(r=>r.json()),root+'/programs');
      await page.getByLabel('大豆 收获商品',{exact:true}).selectOption('SOYBEAN_GRAIN');
      await page.getByLabel('大豆 目标含水率 %',{exact:true}).fill('13');
