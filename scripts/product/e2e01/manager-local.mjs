@@ -11,6 +11,7 @@ import {parsePdokHistoricalCropReferenceV1} from '../../../apps/server/src/servi
 import {parseBroPublicSoilReferenceV1,BRO_ORIGINAL_HASHES} from '../../../apps/server/src/services/bro_public_soil_reference_v1.ts';
 import {qualifyAcceptedAdapter} from './fdw-adapter-binding.mjs';
 import {resolve,join} from 'node:path';
+import {createOwnerNativeScienceComposition} from './owner-native-science.mjs';
 import {pathToFileURL} from 'node:url';
 import {execFileSync} from 'node:child_process';
 import {createDatabasePool} from '../../../apps/server/src/infra/database.ts';
@@ -114,10 +115,12 @@ if(r2&&broDirectory&&r2RecordedContext.publicHistoricalCrop){
   console.log('R2_PUBLIC_BRO_SOURCE_READY=PASS');
  }catch{console.warn('R2_PUBLIC_BRO_SOURCE_UNAVAILABLE');}
 }
+// Explicit local configuration only. The recorded D2 checkpoint is not a live ADR service.
+const ownerNativeScientific=r2&&cfg.ownerNativeScientific?createOwnerNativeScienceComposition({adrRepo:cfg.ownerNativeScientific.adrRepo,runDirectory:cfg.ownerNativeScientific.runDirectory,readPolicy:()=>validatePolicy(readPolicy(),cfg.subject,r2)}):undefined;
 let stopping=false,timer,poll,polling=false;
 async function shutdown(){if(stopping)return;stopping=true;clearTimeout(timer);clearInterval(poll);try{await app.close();if(formal)await formal.stop();await pool.end();process.exitCode=0;}catch{await pool.end().catch(()=>{});console.error('HOLD_FORMAL_STOP_RECONCILIATION_REQUIRED');process.exitCode=2;}}
 try{
- authority=registerManagerPilotModuleV1(app,pool,{identity:ports.identity,issuer,canonicalTenantRef:tenant,...ports.grants,...formal?.composition,...(r2?{r2DecisionWorkbench:'TEST_ONLY',r2RecordedContext,r2BasisSources:{select:()=>validatePolicy(readPolicy(),cfg.subject,r2).r2_decision_basis_sources??null,retained:()=>validatePolicy(readPolicy(),cfg.subject,r2).r2_retained_basis_sources??[]}}:{}),customerNativeTwin:createOwnerPolicyNativeTwinComposition({readPolicy:()=>validatePolicy(readPolicy(),cfg.subject,r2),subject:cfg.subject,readApi:new PostgresMcftFieldTwinReadApiV1(pool)})});
+ authority=registerManagerPilotModuleV1(app,pool,{identity:ports.identity,issuer,canonicalTenantRef:tenant,...ports.grants,...formal?.composition,...(r2?{r2DecisionWorkbench:'TEST_ONLY',r2RecordedContext,ownerNativeScientific,r2BasisSources:{select:()=>validatePolicy(readPolicy(),cfg.subject,r2).r2_decision_basis_sources??null,retained:()=>validatePolicy(readPolicy(),cfg.subject,r2).r2_retained_basis_sources??[]}}:{}),customerNativeTwin:createOwnerPolicyNativeTwinComposition({readPolicy:()=>validatePolicy(readPolicy(),cfg.subject,r2),subject:cfg.subject,readApi:new PostgresMcftFieldTwinReadApiV1(pool)})});
  await app.listen({host:'127.0.0.1',port:14175});
  console.log('E2E01_MANAGER_LOCAL_READY / DB_ROLE_AND_LEDGER_ACL_PASS / '+(formal?'FORMAL_ADR_BOUND':'ADR_NOT_CONFIGURED')+' / WRITE_ADMITTED='+cfg.writeAdmitted);
  for(const sig of ['SIGINT','SIGTERM'])process.once(sig,()=>void shutdown());
