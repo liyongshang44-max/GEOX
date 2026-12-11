@@ -102,6 +102,14 @@ function Workbench({transport,land}:{transport:ManagerTransport;land:ManagedFiel
     try{const s=await api.scientificResult(field,rid);if(s.action_authority===false&&((s.display_status==='AUTHORIZED_RECORDED_RESULT'&&s.status===assessment.status)||(assessment.status==='NOT_REQUESTED'&&s.status==='OWNER_NATIVE_EVALUATIONS_RECORDED'&&s.provenance==='OWNER_NATIVE_HISTORICAL'&&['AUTHORIZED_RECORDED_RESULT','DISPLAY_PERMISSION_NOT_ESTABLISHED'].includes(s.display_status))))scientific=s;}catch{/* No current display result: fail closed. */}
    }
    if(!current())return;
+   if(scientific?.provenance==='OWNER_NATIVE_HISTORICAL'){
+    if(scientific.display_status!=='AUTHORIZED_RECORDED_RESULT'||!Number.isFinite(Date.parse(scientific.valid_until??''))||Date.parse(scientific.valid_until??'')<=Date.now())scientific={...scientific,display_status:'DISPLAY_PERMISSION_NOT_ESTABLISHED',assessments:[]};
+    else {
+     // A display grant is short-lived; do not leave scientific codes visible after expiry.
+     const end=Date.parse(scientific.valid_until!);
+     timer=setTimeout(()=>{if(current())setReviewDetail(old=>old?.id===rid&&old.scientific?.provenance==='OWNER_NATIVE_HISTORICAL'?{...old,scientific:{...old.scientific,display_status:'DISPLAY_PERMISSION_NOT_ESTABLISHED',assessments:[]}}:old);},Math.max(0,end-Date.now()));
+    }
+   }
    setReviewDetail({id:rid,climate,scientific,assessment});setReviewLoading(false);
   };
   void load();return()=>{cancelled=true;if(timer!==undefined)clearTimeout(timer);};
