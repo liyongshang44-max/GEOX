@@ -257,6 +257,8 @@ try{
  if(t14){assert.ok(realManager&&realConfig&&climateHistory);assert.equal(process.env.GEOX_RESTART_ISOLATED_KEYCLOAK,'1');authorityConfig.customerNativeTwin=t14.composition;}
  let r2Selection:ManagerBasisSourceSelectionV1|null=null;
  let r2Retained:ManagerBasisSourceSelectionV1[]=[];
+ let ownerNativeFixture:any=null,ownerNativeDisplay=false;
+ authorityConfig.ownerNativeScientific={read:async q=>ownerNativeFixture&&q.review_id===ownerNativeFixture.review_id&&q.basis_sha256===ownerNativeFixture.basis_sha256&&q.boundary_sha256===ownerNativeFixture.boundary_sha256&&digest(q.scope)===digest(ownerNativeFixture.scope)?structuredClone(ownerNativeFixture):null,resolveDisplay:async(q,a)=>ownerNativeDisplay?{permission:'ADR_A08_BOUNDED_DISPLAY',request_sha256:q.request_sha256,approval_ref:'TEST_ONLY:OWNER_NATIVE_PRESENTATION',checked_at:new Date().toISOString(),valid_until:new Date(Math.min(Date.now()+10000,a.valid_until_ms)).toISOString()}:null};
  authorityConfig.r2DecisionWorkbench='TEST_ONLY';
  if(climateHistory)authorityConfig.r2RecordedContext={resolveDisplay:async()=>null,publicStationHistory:{scope:{tenant_id:t,project_id:p,group_id:g,field_id:f},archive:retainedKnmiStationReferenceV1(climateHistory)}};
  authorityConfig.r2BasisSources={select:()=>r2Selection,retained:()=>r2Retained,authorizeAdrTrace:async(a,selection)=>{
@@ -363,6 +365,21 @@ try{
   selectedReviewId='review-production-target-test-only';
   const productionReview=await req('POST',base+'/'+f+'/crop-reviews',{review_id:selectedReviewId,crop_codes:['CORN','SOYBEAN'],target_start_date:'2027-04-01',target_end_date:'2027-10-01',documents:[]});
   assert.equal(productionReview.statusCode,200,productionReview.body);const x=productionReview.json();assert.equal(x.basis.intent.economics,undefined);assert.equal(x.result.economics,undefined);selectedBasisSha=x.result.basis_sha256;
+  // Projection-only data: this does not execute or import real D2 science, and never creates a Manager journal.
+  const sr=base+'/'+f+'/crop-reviews/'+selectedReviewId+'/scientific-result';
+  const native=sr.replace('/scientific-result','/native-assessment');
+  const makeRef=(kind:string,logical_id:string)=>({kind,logical_id,version:'1',semantic_hash:'sha256:'+'a'.repeat(64)});
+  const nativeBefore=(await req('GET',native)).json();assert.equal(nativeBefore.status,'NOT_REQUESTED');
+  ownerNativeFixture={scope:{tenant_id:t,project_id:p,group_id:g,field_id:f,actor_id:actorId,mapping_version:mappingVersion},review_id:selectedReviewId,basis_sha256:selectedBasisSha,boundary_sha256:x.basis.boundary_sha256,checkpoint_sha256:'1'.repeat(64),receipt_sha256:'2'.repeat(64),recorded_at:new Date(Date.now()-1000).toISOString(),valid_until:new Date(Date.now()+120000).toISOString(),records:['CORN','SOYBEAN'].map(crop_code=>({crop_code,assessment_ref:makeRef('ApplicabilityAssessment','test-only-owner-'+crop_code),resource:{contract_version:'adr.applicability-assessment.v1',authority_class:'SOURCE_TARGET_TRANSPORT_AUTHORITY',knowledge_ref:makeRef('QualifiedKnowledge','test-only-knowledge-'+crop_code),transport_status:'CALIBRATION_REQUIRED',scientific_use_status:'QUALIFIED',runtime_use:'CONDITIONAL',decision_relevance:'MATERIAL',condition_results:[],missing_context_semantic_ids:[],required_calibration_codes:['TEST_ONLY_CALIBRATION_'+crop_code],unsupported_constraint_codes:[]}}))};
+  const hidden=await req('GET',sr);assert.equal(hidden.statusCode,200,hidden.body);assert.equal(hidden.json().status,'OWNER_NATIVE_EVALUATIONS_RECORDED');assert.equal(hidden.json().display_status,'DISPLAY_PERMISSION_NOT_ESTABLISHED');assert.deepEqual(hidden.json().assessments,[]);assert.ok(!hidden.body.includes('TEST_ONLY_CALIBRATION_'));
+  ownerNativeDisplay=true;
+  const shown=await req('GET',sr);assert.equal(shown.statusCode,200,shown.body);const historical=shown.json();assert.equal(historical.provenance,'OWNER_NATIVE_HISTORICAL');assert.equal(historical.display_status,'AUTHORIZED_RECORDED_RESULT');assert.equal(historical.journal_sha256,null);assert.equal(historical.attempt_id,null);assert.deepEqual(historical.assessments.map((v:any)=>v.crop_code),['CORN','SOYBEAN']);assert.ok(historical.assessments.every((v:any)=>!Object.hasOwn(v,'response_sha256')));
+  grants.delete('READ_CROP_REVIEW');assert.equal((await req('GET',sr)).statusCode,403);grants.add('READ_CROP_REVIEW');
+  ownerNativeDisplay=false;assert.deepEqual((await req('GET',sr)).json().assessments,[]);
+  ownerNativeDisplay=true;const savedExpiry=ownerNativeFixture.valid_until;ownerNativeFixture.valid_until=new Date(Date.now()-1).toISOString();assert.deepEqual((await req('GET',sr)).json().assessments,[]);ownerNativeFixture.valid_until=savedExpiry;
+  const savedBasis=ownerNativeFixture.basis_sha256;ownerNativeFixture.basis_sha256='0'.repeat(64);assert.equal((await req('GET',sr)).json().display_status,'NO_COMPLETED_ASSESSMENTS');ownerNativeFixture.basis_sha256=savedBasis;
+  assert.equal((await req('GET',native)).json().status,'NOT_REQUESTED');ownerNativeFixture=null;ownerNativeDisplay=false;
+  console.log('PASS R2_Y3_OWNER_NATIVE_READ_ONLY_PROJECTION_SCOPE_AND_DISPLAY_DENIAL_TEST_ONLY');
   const invalid={...linkedInput,crop_review_id:selectedReviewId,business_objective:'ACHIEVE_PRODUCTION_TARGET',selection_reason:'TEST_ONLY production goal'};
   assert.equal((await req('POST',base+'/'+f+'/programs',invalid)).statusCode,400);
   assert.equal((await req('POST',base+'/'+f+'/programs',{...invalid,targets:{yield_kg_per_ha:45000,seasonal_irrigation_mm:null,yield_target_basis:{product_type:'SOYBEAN_GRAIN',moisture_pct:13,semantics:'MANAGER_DECLARED_PRODUCTION_TARGET'}}})).statusCode,400);
