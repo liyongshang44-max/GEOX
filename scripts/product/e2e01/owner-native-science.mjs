@@ -13,6 +13,7 @@ const basis='705fe9e14b8beb136fa3def8efe7b3a6359d63e55964faaea7a507addc36c0c2';
 const scope=Object.freeze({tenant_id:'tenant_geox_e2e01',project_id:'project_geox_e2e01',group_id:'group_geox_e2e01',field_id:'field_geox_e2e01_001',actor_id:'fdw_2bb8822d-1b7f-4ad5-9cc7-9dd99aee2083',mapping_version:'fdw-local-mapping-v1'});
 const review='review_geox_e2e01_001';
 const expiry='2026-12-13T04:39:21.263Z';
+const ownerDisplayEnd='2026-12-13T04:39:00.000Z';
 const wire=r=>({kind:r.kind,logical_id:r.logicalId,version:r.version,semantic_hash:r.semanticHash});
 const file=(path,max)=>{const s=statSync(path);must(s.isFile()&&s.size>0&&s.size<=max);return readFileSync(path);};
 export function createOwnerNativeScienceComposition({adrRepo,runDirectory,readPolicy}){
@@ -40,7 +41,7 @@ export function createOwnerNativeScienceComposition({adrRepo,runDirectory,readPo
    must(sameAuthorityRef(result.record.ref,x.assessmentRef)&&sameAuthorityRef(v.decisionProblemRef,x.problemRef)&&sameAuthorityRef(v.contextManifestRef,x.contextManifestRef)&&sameAuthorityRef(v.knowledgeRetrievalResultRef,x.retrievalRef)&&sameAuthorityRef(v.knowledgeRef,x.knowledgeRef));
    must(v.transportStatus===x.transportStatus&&v.scientificUseStatus===x.scientificUseStatus&&v.runtimeUse===x.runtimeUse&&isDeepStrictEqual(v.requiredCalibrationCodes,x.requiredCalibrationCodes)&&isDeepStrictEqual(v.missingContextSemanticIds,x.missingContextSemanticIds));
    const problem=ledger.resolve(x.problemRef).semanticPayload,datum=ledger.resolve(x.contextDatumRef).semanticPayload;
-   must(problem.targetRef?.fieldId===scope.field_id&&problem.targetRef?.tenantId===scope.tenant_id&&problem.targetRef?.organizationId==='org_geox'&&problem.decisionType==='CROP_SELECTION'&&v.usePurpose==='CROP_ESTABLISHMENT_APPLICABILITY'&&datum.semanticId==='crop.code'&&datum.epistemicClass==='ASSERTION');
+   must(problem.targetRef?.fieldId===scope.field_id&&problem.targetRef?.tenantId===scope.tenant_id&&problem.targetRef?.organizationId==='org_geox'&&problem.decisionType==='CROP_SELECTION'&&v.usePurpose==='CROP_ESTABLISHMENT_APPLICABILITY'&&datum.semanticId==='crop.code'&&datum.epistemicClass==='ASSERTION'&&datum.provenanceClass==='USER'&&datum.value===x.crop&&ledger.resolve(x.contextManifestRef).semanticPayload.datumRefs.some(r=>sameAuthorityRef(r,x.contextDatumRef)));
    return {crop_code:x.crop,assessment_ref:wire(result.record.ref),resource:{contract_version:v.contractVersion,authority_class:v.authorityClass,knowledge_ref:wire(v.knowledgeRef),transport_status:v.transportStatus,scientific_use_status:v.scientificUseStatus,runtime_use:v.runtimeUse,decision_relevance:v.decisionRelevance,condition_results:v.conditionResults.map(c=>({semantic_id:c.semanticId,status:c.status})),missing_context_semantic_ids:v.missingContextSemanticIds,required_calibration_codes:v.requiredCalibrationCodes,unsupported_constraint_codes:v.unsupportedConstraintCodes}};
   });
   return {scope:q.scope,review_id:review,basis_sha256:basis,boundary_sha256:q.boundary_sha256,checkpoint_sha256:checkpointHash,receipt_sha256:receiptHash,recorded_at:checkpoint.capturedAt,valid_until:expiry,records};
@@ -51,7 +52,7 @@ export function createOwnerNativeScienceComposition({adrRepo,runDirectory,readPo
   if(!matches(q)||q.checkpoint_sha256!==checkpointHash||q.receipt_sha256!==receiptHash)return null;
   const g=readPolicy().r2_owner_native_scientific_display;
   const now=Date.now(),end=Date.parse(g?.valid_until??'');
-  if(!g||g.status!=='ACTIVE'||g.permission!=='ADR_A08_BOUNDED_DISPLAY'||g.receipt_sha256!==receiptHash||g.checkpoint_sha256!==checkpointHash||g.basis_sha256!==basis||g.review_id!==review||!isDeepStrictEqual(g.scope,scope)||!isDeepStrictEqual(g.assessment_refs,q.assessment_refs)||typeof g.approval_ref!=='string'||!Number.isFinite(end)||end<=now||end>Date.parse(expiry)||a.valid_until_ms<=now)return null;
+  if(!g||g.status!=='ACTIVE'||g.permission!=='ADR_A08_BOUNDED_DISPLAY'||g.receipt_sha256!==receiptHash||g.checkpoint_sha256!==checkpointHash||g.basis_sha256!==basis||g.review_id!==review||!isDeepStrictEqual(g.scope,scope)||!isDeepStrictEqual(g.assessment_refs,q.assessment_refs)||g.approval_ref!=='OWNER:7612853704'||!Number.isFinite(end)||end<=now||end>Date.parse(ownerDisplayEnd)||a.valid_until_ms<=now)return null;
   return {permission:g.permission,request_sha256:q.request_sha256,approval_ref:g.approval_ref,checked_at:new Date(now).toISOString(),valid_until:new Date(Math.min(end,now+60000,a.valid_until_ms)).toISOString()};
  }
  };
