@@ -276,7 +276,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
      await corn.getByText('来源与限制',{exact:true}).click();
      await corn.getByText('当地校准要求：TEST_ONLY_CALIBRATION',{exact:true}).waitFor();
      await corn.getByText('未支持条件：TEST_ONLY_UNSUPPORTED',{exact:true}).waitFor();
-     await corn.getByText('缺失上下文：本记录未列出缺失语义，不代表农业资料齐备',{exact:true}).waitFor();
+     const noMissing=await corn.getByText('缺失上下文：本记录未列出缺失语义，不代表农业资料齐备',{exact:true}).all();assert.equal(noMissing.length,2);for(const item of noMissing)assert.equal(await item.isVisible(),true);
      assert.equal(await soyReference.getByText(/TEST_ONLY_CALIBRATION/).count(),0);assert.equal(writes,1);assert.ok(polls>=2);
      display=false;await cycle.selectOption('review-no-soil');await cycle.selectOption(expected.review_id);
      await corn.getByText('原生评价已记录，当前无可读取的授权结果',{exact:true}).waitFor();
