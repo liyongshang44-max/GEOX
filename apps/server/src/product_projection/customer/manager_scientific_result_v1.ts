@@ -93,8 +93,7 @@ export async function buildOwnerNativeScientificResultV1(req:OwnerNativeEvidence
  if(!g||g.permission!=='ADR_A08_BOUNDED_DISPLAY'||g.request_sha256!==request_sha256||!code(g.approval_ref)||!Number.isFinite(checked)||!Number.isFinite(until)||checked>after||after-checked>60000||until<=after||until>checked+60000||expiry<=after||a.valid_until_ms<=after)return denied;
  const assessments=e.records.map(x=>{
   const v=x.resource;need(obj(v)&&v.contract_version==='adr.applicability-assessment.v1'&&v.authority_class==='SOURCE_TARGET_TRANSPORT_AUTHORITY'&&transport.includes(v.transport_status)&&scientific.includes(v.scientific_use_status)&&runtime.includes(v.runtime_use)&&relevance.includes(v.decision_relevance)&&ref(v.knowledge_ref,'QualifiedKnowledge')&&Array.isArray(v.condition_results)&&v.condition_results.length<=1000);
-  const conditions=v.condition_results.map((c:unknown)=>{need(obj(c)&&code(c.semantic_id)&&condition.includes(c.status));return {semantic_id:c.semantic_id,status:c.status};});
-  return {crop_code:x.crop_code,assessment_ref:x.assessment_ref,knowledge_ref:v.knowledge_ref,transport_status:v.transport_status,scientific_use_status:v.scientific_use_status,decision_relevance:v.decision_relevance,runtime_use:v.runtime_use,conditions,missing_context_semantic_ids:codes(v.missing_context_semantic_ids),required_calibration_codes:codes(v.required_calibration_codes),unsupported_constraint_codes:codes(v.unsupported_constraint_codes)};
+  return {crop_code:x.crop_code,assessment_ref:x.assessment_ref,transport_status:v.transport_status,scientific_use_status:v.scientific_use_status,runtime_use:v.runtime_use,required_calibration_codes:codes(v.required_calibration_codes)};
  });
  return {...base,display_status:'AUTHORIZED_RECORDED_RESULT',checkpoint_sha256:e.checkpoint_sha256,receipt_sha256:e.receipt_sha256,recorded_at:e.recorded_at,approval_ref:g.approval_ref,valid_until:new Date(Math.min(until,a.valid_until_ms,expiry)).toISOString(),assessments};
 }
