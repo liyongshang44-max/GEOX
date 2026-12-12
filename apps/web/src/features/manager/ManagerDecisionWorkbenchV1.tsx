@@ -230,6 +230,7 @@ function Workbench({transport,land}:{transport:ManagerTransport;land:ManagedFiel
   const result=await call<SoilFeedback>("POST",workPath(p)+"/"+part(w.fact_id)+"/feedback",{document_id:d.document_id,revision:d.revision,candidate_sha256:d.candidate_sha256,successor_program_fact_id:p.fact_id,successor_basis_fact_id:b.fact_id,decision:feedbackDecision,reason:feedbackReason.trim()});
   const confirmed=await readFeedback(p,w);if(!confirmed||confirmed.fact_id!==result.fact_id||confirmed.feedback.successor_program_fact_id!==p.fact_id||confirmed.feedback.successor_basis_fact_id!==b.fact_id||reportKey(confirmed.feedback.report)!==reportKey(d)||confirmed.feedback.decision!==feedbackDecision)throw Error("反馈尚未取得精确回读");
  };
+ const startExistingSeason=()=>{setSelectedReview(null);setNewSeason(false);setChosenCrop("");setSeasonId("");setSelectionReason("");setCurrent(null);setBasis(null);setHistory(null);setHistoryBasis(null);setBasisState("idle");setForm(empty());setPlanOpen(true);};
  const patch=(k:keyof Form,value:Form[keyof Form])=>setForm(v=>({...v,[k]:value}));
  const textInput=(label:string,k:keyof Form,type="text")=><label>{label}<input aria-label={label} type={type} value={String(form[k])} onChange={e=>patch(k,e.target.value)} disabled={busy}/></label>;
  const button=(label:string,fn:()=>Promise<void>,disabled=false)=><button className="customerButton" type="button" onClick={()=>void run(fn)} disabled={busy||disabled}>{label}</button>;
@@ -283,7 +284,7 @@ function Workbench({transport,land}:{transport:ManagerTransport;land:ManagedFiel
  <div className="r2DecisionFlow">
  <nav aria-label="经营决策步骤" className="r2Steps">{['经营目标','土地条件','方案比较','确定方案','经营计划'].map((label,i)=><span key={label} aria-current={i===(current?4:planOpen?3:viewReview?2:1)?'step':undefined}><b>{i+1}</b>{label}</span>)}</nav>
  <ProductSectionCard title="01 确定经营目标">
-  <div className="r2Goal"><strong>确定作物生产目标</strong><p>根据已有土地条件、历史生产基准、科学评价及资源限制，由经理确认生产目标。历史参考不是本田预测，销售价格与经营收益不作为保存目标的前提。</p></div><p>已确定作物时可直接使用已有作物季制定计划；需要比较时再查看候选方案。预算和资源约束在计划中按需填写。</p>{inputs&&inputs.seasons.length>0&&!current&&<button className="customerButton" type="button" disabled={busy||unknown} onClick={()=>{setSelectedReview(null);setNewSeason(false);setChosenCrop("");setPlanOpen(true);}}>已确定作物 · 使用已有作物季</button>}
+  <div className="r2Goal"><strong>确定作物生产目标</strong><p>根据已有土地条件、历史生产基准、科学评价及资源限制，由经理确认生产目标。历史参考不是本田预测，销售价格与经营收益不作为保存目标的前提。</p></div><p>已确定作物时可直接使用已有作物季制定计划；需要比较时再查看候选方案。预算和资源约束在计划中按需填写。</p>{inputs&&inputs.seasons.length>0&&!current&&<button className="customerButton" type="button" disabled={busy||unknown} onClick={startExistingSeason}>已确定作物 · 使用已有作物季</button>}
  </ProductSectionCard>
  <ProductSectionCard title="02 土地生产条件">
   <div className="r2Metrics">{facts.map(([label,v])=><div key={label}><span>{label}</span><strong>{v}</strong></div>)}</div>
@@ -312,12 +313,12 @@ function Workbench({transport,land}:{transport:ManagerTransport;land:ManagedFiel
  </ProductSectionCard>
  <ProductSectionCard title="05 作物季经营计划">
   {inputs&&<><label>已有经营计划<select aria-label="已有经营计划" value={current?.payload.program_id??''} disabled={busy} onChange={e=>{const v=e.target.value;if(v)void run(()=>open(v));else{setCurrent(null);setSelectedReview(null);setPlanOpen(false);setForm(empty());setHistory(null);setHistoryBasis(null);setBasis(null);setBasisState('idle');}}}><option value="">选择已有计划</option>{inputs.programs.map(p=><option key={p.payload.program_id} value={p.payload.program_id}>{p.payload.name??cropName(p.payload.crop_code)} · {p.payload.status}</option>)}</select></label>
-  {!planOpen&&inputs.seasons.length>0&&<button className="customerButton" type="button" disabled={busy||unknown} onClick={()=>{setSelectedReview(null);setNewSeason(false);setPlanOpen(true);}}>为已有作物季制定计划</button>}
-  {!inputs.seasons.length&&!planOpen&&<p>当前无已登记作物季。请先选择种植方案。</p>}
+  {!planOpen&&inputs.seasons.length>0&&<button className="customerButton" type="button" disabled={busy||unknown} onClick={startExistingSeason}>为已有作物季制定计划</button>}
+  {!inputs.seasons.length&&!planOpen&&<p>当前无已登记作物季。现有新季登记仍需选定候选方案；单作物新季登记接线尚未完成。</p>}
   {planOpen&&<div className="r2PlanForm">
   <label>计划名称<input aria-label="计划名称" value={form.name} onChange={e=>patch("name",e.target.value)} disabled={busy||!!current}/></label>
   {!newSeason&&!selectedReview&&<label>实际作物季<select aria-label="实际作物季" value={form.season} onChange={e=>patch("season",e.target.value)} disabled={busy||!!current||newSeason}><option value="">选择现有作物季</option>{inputs.seasons.map(s=><option key={s.season_id} value={s.season_id}>{cropName(s.crop||"作物未知")}</option>)}</select></label>}
-  {!inputs.seasons.length&&<p>当前无已登记作物季。可先创建、评价及补充作物选择问题；确定方案后可在具备独立登记权限时新建计划季。</p>}
+  {!inputs.seasons.length&&<p>当前无已登记作物季。新季登记沿用现有独立权限，不以虚构候选代替单作物登记。</p>}
   <h3>经营优先级</h3><div className="r2FormGrid">{keys.map(k=><label key={k}>{labels[k]}<select aria-label={labels[k]} value={form.priorities[k]} disabled={busy} onChange={e=>setForm(v=>({...v,priorities:{...v.priorities,[k]:e.target.value}}))}><option value="">未选择</option><option value="low">低</option><option value="medium">中</option><option value="high">高</option></select></label>)}</div>
   <h3>生产目标</h3>{textInput("目标产量 t/ha","yieldTarget","number")}<p>计划面积尚未记录时不计算总产量。目标是经理声明，并非科学预测。</p><details><summary>作物目标与经营约束（可选）</summary><h3>预算及约束</h3>{form.yieldBasis&&<p>生产目标口径：{productLabels[form.yieldBasis.product_type]} · 含水率 {form.yieldBasis.moisture_pct}%（经理声明；修改产量沿用该口径）。</p>}<p>空值为未知；0 是明确的零值。优先级不是数值优化权重。</p>
   <div className="r2FormGrid">{textInput("预算币种（如 USD）","currency")}{textInput("预算总上限","cost","number")}{textInput("季节灌溉目标 mm","irrigation","number")}{textInput("每日灌溉上限 mm","daily","number")}{textInput("禁止农药类别（逗号分隔）","pesticides")}{textInput("禁止肥料类别（逗号分隔）","fertilizers")}{textInput("须人工审批动作（逗号分隔）","approval")}
