@@ -38,4 +38,10 @@ export async function readManagerConfirmedSoilReportV1(c:PoolClient,a:ManagerAut
  return (await loadManagerConfirmedSoilReportV1(c,a,i,requireCurrent)).metadata;
 }
 export type ManagerConfirmedSoilReportV1=Awaited<ReturnType<typeof readManagerConfirmedSoilReportV1>>;
-export type ManagerSoilReportReaderV1=(selection:ManagerSoilReportSelectionV1,requireCurrent:boolean)=>Promise<ManagerConfirmedSoilReportV1>;
+export type ManagerConfirmedSoilReportRowV1=Awaited<ReturnType<typeof loadManagerConfirmedSoilReportV1>>;
+export type ManagerSoilReportLoaderV1=(selection:ManagerSoilReportSelectionV1,requireCurrent:boolean)=>Promise<ManagerConfirmedSoilReportRowV1>;
+export type ManagerSoilReportReaderV1=((selection:ManagerSoilReportSelectionV1,requireCurrent:boolean)=>Promise<ManagerConfirmedSoilReportV1>) & {load?:ManagerSoilReportLoaderV1};
+// Raw data remains internal to the independently authorized report reader.
+export function managerSoilReportReaderV1(load:ManagerSoilReportLoaderV1):ManagerSoilReportReaderV1{
+ return Object.assign(async(selection:ManagerSoilReportSelectionV1,current:boolean)=>(await load(selection,current)).metadata,{load});
+}

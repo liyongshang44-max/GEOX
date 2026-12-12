@@ -1,7 +1,7 @@
 import type {PoolClient} from "pg";
 import type {ManagerAuthorityV1} from "../../auth/manager_authority_v1.js";
 import {digest} from "../field/soil_csv_p2_v1.js";
-import {readManagerConfirmedSoilReportV1,type ManagerSoilReportReaderV1} from "../field/manager_confirmed_soil_report_v1.js";
+import {loadManagerConfirmedSoilReportV1,managerSoilReportReaderV1} from "../field/manager_confirmed_soil_report_v1.js";
 import {readExactManagerProgramV1,readCurrentManagerProgramV1} from "./manager_field_program_v1.js";
 import {readManagerDecisionTimeBasisV1,type ManagerBasisSourcesV1} from "../decision/manager_decision_time_basis_v1.js";
 import {readPreseasonSoilWorkV1,SoilWorkHoldV1} from "./preseason_soil_work_store_v1.js";
@@ -32,7 +32,7 @@ const decisionFields=(p:Awaited<ReturnType<typeof readExactManagerProgramV1>>["p
 // The manager first saves a new Program revision and captures its ordinary basis using existing endpoints.
 export async function recordPreseasonSoilFeedbackV1(c:PoolClient,g:Grants,program:string,workId:string,raw:unknown,config?:ManagerBasisSourcesV1,write=true){
  const a=scoped(g.program);g.check();
- const soilRead:ManagerSoilReportReaderV1=(selection,current)=>readManagerConfirmedSoilReportV1(c,g.soil,selection,current);
+ const soilRead=managerSoilReportReaderV1((selection,current)=>loadManagerConfirmedSoilReportV1(c,g.soil,selection,current));
  const args=scopeKeys.map(k=>a[k]);
  if(write)need((await c.query("SELECT field_id FROM public.field_index_v1 WHERE "+reportWhere+" FOR UPDATE",args)).rowCount===1,"NOT_FOUND",404);
  const works=await readPreseasonSoilWorkV1(c,a,program,{exact:(p,f)=>readExactManagerProgramV1(c,g.program,p,f),current:p=>readCurrentManagerProgramV1(c,g.program,p),basis:f=>readManagerDecisionTimeBasisV1(c,g.basis,f,config,soilRead),check:g.check});
@@ -54,7 +54,10 @@ export async function recordPreseasonSoilFeedbackV1(c:PoolClient,g:Grants,progra
  if(!saved||b.basis.manager_soil_report!==undefined)need(b.basis.manager_soil_report!==undefined&&same(b.basis.manager_soil_report,r),"WORK_FEEDBACK_REPORT_NOT_IN_SUCCESSOR_BASIS");
  need(instant(r.uploaded_at)>instant(work.created_at)&&instant(next.occurred_at)>=instant(r.confirmed_at)&&instant(b.basis.decision_time)>=instant(next.occurred_at),"WORK_FEEDBACK_NEW_REPORT_CHRONOLOGY");
  need((same(decisionFields(old.payload),decisionFields(next.payload))?"MAINTAIN":"REVISE")===i.decision,"WORK_FEEDBACK_DECISION_MISMATCH");
- const result={work_id:workId,program_id:program,baseline_program_fact_id:old.fact_id,baseline_basis_fact_id:work.draft.basis_fact_id,successor_program_fact_id:next.fact_id,successor_basis_fact_id:b.fact_id,report:r,decision:i.decision,reason:i.reason,status:"MANAGER_FEEDBACK_RECORDED",sampling_execution:"NOT_ESTABLISHED",report_link_semantics:"MANAGER_LINKED_REPORT_NOT_SAMPLING_ACCEPTANCE",scientific_consumption:"NOT_ESTABLISHED",action_authority:false,test_only:true,production_eligible:false};
+ const diagnosis=b.basis.manager_soil_diagnosis;
+ // Existing historical feedback remains byte-compatible; new feedback keeps the actual retained result identity.
+ const includeDiagnosis=diagnosis!==undefined&&(!saved||saved.feedback?.soil_diagnosis!==undefined);
+ const result={work_id:workId,program_id:program,baseline_program_fact_id:old.fact_id,baseline_basis_fact_id:work.draft.basis_fact_id,successor_program_fact_id:next.fact_id,successor_basis_fact_id:b.fact_id,report:r,decision:i.decision,reason:i.reason,status:"MANAGER_FEEDBACK_RECORDED",sampling_execution:"NOT_ESTABLISHED",report_link_semantics:"MANAGER_LINKED_REPORT_NOT_SAMPLING_ACCEPTANCE",scientific_consumption:includeDiagnosis&&diagnosis.result.status==="REFERENCE_EVALUATED"?"TEST_ONLY_REFERENCE_EVALUATED":"NOT_ESTABLISHED",...(includeDiagnosis?{soil_diagnosis:{basis_fact_id:b.fact_id,report_sha256:diagnosis.report_sha256,result_sha256:diagnosis.result.result_sha256??null,retained_result_sha256:diagnosis.result_sha256,rule_id:diagnosis.result.rule.id,rule_version:diagnosis.result.rule.version,status:diagnosis.result.status,candidate_work:diagnosis.result.candidate_work}}:{}),action_authority:false,test_only:true,production_eligible:false};
  if(saved){
   need(saved.note_id===key&&saved.season_id===old.payload.season_id&&saved.note===i.reason&&Number.isSafeInteger(saved.created_ts)&&instant(found[0].occurred_at)===saved.created_ts&&same(saved.feedback,result),"WORK_FEEDBACK_STORED_INTEGRITY");
   g.check();return {fact_id:key,feedback:result,idempotent_replay:true};
