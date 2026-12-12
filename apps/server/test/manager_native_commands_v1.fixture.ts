@@ -5,6 +5,9 @@ import {Pool} from 'pg';
 import {createManagerAuthorizerV1,type FormalIdentityPortV1,type ManagerActionV1,type GeoxLandGrantV1} from '../src/auth/manager_authority_v1.js';
 import {registerManagerPilotModuleV1,type ManagerPilotCompositionV1} from '../src/modules/product/registerManagerPilotModuleV1.js';
 import type {AdrRefV1} from '../src/domain/agronomy/adr_review_consumer_v1.js';
+import {registerSamplingV1Routes} from '../src/routes/v1/sampling.js';
+import {requireAoActScopeV0} from '../src/auth/ao_act_authz_v0.js';
+import {readSamplingReportLinkFromPgV1} from '../src/domain/sampling/sampling_report_link_pg_v1.js';
 assert.equal(process.env.P6_TEST_ONLY,'1');
 assert.equal(process.env.GITHUB_ACTIONS,'true');
 assert.equal(process.env.RUNNER_ENVIRONMENT,'github-hosted');
@@ -409,8 +412,19 @@ try{
  assert.equal(await workCount(),workBefore+1);
  proof('FOP_NATIVE_PG_SOIL_WORK_DRAFT_IDEMPOTENT_HISTORY_AND_SCOPE_TEST_ONLY');
 
- const successorCapture=await req('POST',r2Path+'/decision-bases',{program_id:r2Original.payload.program_id,program_fact_id:r2Version.fact_id,request_id:'fop-pg-successor-basis'});
+ const captureInput={program_id:r2Original.payload.program_id,program_fact_id:r2Version.fact_id,request_id:'fop-pg-successor-basis',soil_report:{document_id:'fop-report',revision:1,candidate_sha256:newReport.candidate_sha256}};
+ grants.delete('READ_SOIL_DOCUMENT');assert.equal((await req('POST',r2Path+'/decision-bases',captureInput)).statusCode,403);grants.add('READ_SOIL_DOCUMENT');
+ assert.equal((await req('POST',r2Path+'/decision-bases',{...captureInput,soil_report:{...captureInput.soil_report,candidate_sha256:'0'.repeat(64)}})).statusCode,409);
+ assert.equal((await req('POST',r2Path+'/decision-bases',{...captureInput,soil_report:{document_id:'fop-pending',revision:1,candidate_sha256:pendingReportRes.json().candidate_sha256}})).statusCode,409);
+ const successorCapture=await req('POST',r2Path+'/decision-bases',captureInput);
  assert.equal(successorCapture.statusCode,200,successorCapture.body);const successorBasis=successorCapture.json().item;
+ assert.equal(successorBasis.basis.manager_soil_report.confirmation_fact_id,newReportConfirm.json().confirmation_fact_id);
+ assert.equal(successorBasis.basis.manager_soil_report.original_sha256,newReport.original_sha256);
+ assert.equal(successorBasis.basis.manager_soil_report.authority_ceiling,'MANAGER_CONFIRMED_REPORT_ASSERTION_ONLY');
+ assert.equal(successorBasis.basis.manager_soil_report.original_bytes,undefined);assert.equal(successorBasis.basis.manager_soil_report.candidates,undefined);
+ assert.equal(successorBasis.basis.status,'PARTIAL');assert.equal(successorBasis.basis.action_authority,false);
+ assert.deepEqual((await req('GET',r2Path+'/decision-bases/'+successorBasis.fact_id)).json().item,successorBasis);
+ grants.delete('READ_SOIL_DOCUMENT');assert.equal((await req('GET',r2Path+'/decision-bases/'+successorBasis.fact_id)).statusCode,403);grants.add('READ_SOIL_DOCUMENT');
  const feedbackIntent={document_id:'fop-report',revision:1,candidate_sha256:newReport.candidate_sha256,successor_program_fact_id:r2Version.fact_id,successor_basis_fact_id:successorBasis.fact_id,decision:'REVISE',reason:'TEST_ONLY manager revised target after reviewing soil report'};
  assert.equal((await req('GET',feedbackPath)).json().item,null);
  grants.delete('READ_SOIL_DOCUMENT');assert.equal((await req('POST',feedbackPath,feedbackIntent)).statusCode,403);grants.add('READ_SOIL_DOCUMENT');
@@ -419,6 +433,10 @@ try{
  assert.equal((await req('POST',feedbackPath,{...feedbackIntent,document_id:'fop-pending',candidate_sha256:pendingReportRes.json().candidate_sha256})).statusCode,409);
  assert.equal((await req('POST',feedbackPath,{...feedbackIntent,successor_basis_fact_id:r2Basis.fact_id})).statusCode,409);
  assert.equal((await req('POST',feedbackPath,{...feedbackIntent,document_id:'doc',candidate_sha256:doc.candidate_sha256})).statusCode,409);
+ const plainSuccessor=await req('POST',r2Path+'/decision-bases',{program_id:r2Original.payload.program_id,program_fact_id:r2Version.fact_id,request_id:'fop-pg-successor-no-report'});
+ assert.equal(plainSuccessor.statusCode,200,plainSuccessor.body);assert.equal(plainSuccessor.json().item.basis.manager_soil_report,undefined);
+ const missingBinding=await req('POST',feedbackPath,{...feedbackIntent,successor_basis_fact_id:plainSuccessor.json().item.fact_id});
+ assert.equal(missingBinding.statusCode,409,missingBinding.body);assert.equal(missingBinding.json().error,'WORK_FEEDBACK_REPORT_NOT_IN_SUCCESSOR_BASIS');
  const feedbackResult=await req('POST',feedbackPath,feedbackIntent);assert.equal(feedbackResult.statusCode,200,feedbackResult.body);
  const fb=feedbackResult.json().item;
  assert.equal(fb.feedback.report.confirmation_fact_id,newReportConfirm.json().confirmation_fact_id);
@@ -431,6 +449,7 @@ try{
  grants.delete('READ_SOIL_DOCUMENT');assert.equal((await req('GET',feedbackPath)).statusCode,403);grants.add('READ_SOIL_DOCUMENT');
  assert.equal(Number((await admin.query("SELECT count(*) AS n FROM public.facts WHERE source='manager/field-program/soil-work-feedback/v1'")).rows[0].n),1);
  proof('FOP_NATIVE_PG_CONFIRMED_REPORT_AND_MANAGER_REVISION_FEEDBACK_TEST_ONLY');
+ proof('FOP_NATIVE_PG_SUCCESSOR_BASIS_EXACT_CONFIRMED_REPORT_AND_REVOKED_READ_TEST_ONLY');
  const r2BasisPath=r2Path+'/decision-bases/'+r2Basis.fact_id;
  assert.deepEqual((await req('GET',r2BasisPath)).json().item,r2Basis);
  assert.equal((await req('POST',r2Path+'/decision-bases',{program_id:r2Original.payload.program_id,program_fact_id:r2Original.fact_id,request_id:'r2-pg-stale'})).statusCode,409);
@@ -438,8 +457,79 @@ try{
  grants.delete('READ_DECISION_BASIS');assert.equal((await req('GET',r2BasisPath)).statusCode,403);
  active=false;assert.equal((await req('GET',r2ProgramPath)).statusCode,403);
  const r2Rows=await admin.query("SELECT fact_id,record_json FROM public.facts WHERE fact_id=ANY($1::text[])",[[r2Original.fact_id,r2Version.fact_id,r2Basis.fact_id]]);
- assert.equal(r2Rows.rowCount,3);assert.equal(await r2Count(),r2Before+4);
+ assert.equal(r2Rows.rowCount,3);assert.equal(await r2Count(),r2Before+5);
  assert.ok(r2Rows.rows.every(x=>!JSON.stringify(x).includes('fixture-native')));
  proof('R2_NATIVE_PG_PROGRAM_VERSION_RACE_EXACT_HISTORY_PARTIAL_BASIS_AND_REVOKED_GRANT_TEST_ONLY');
+
+ // Asset Line: existing native Sampling routes + P2 report + FOP successor report loader.
+ // Both identities below are explicitly isolated fixtures, never a real Manager credential.
+ active=true;grants.add('READ_SOIL_DOCUMENT');
+ const samplingApp=Fastify({logger:false});
+ const oldTokens=process.env.GEOX_TOKENS_JSON;
+ const samplingActor='p6_native_actor',samplingToken='fixture-asset-native-read',collectorToken='fixture-asset-native-collector';
+ const nativeScope={tenant_id:t,project_id:p,group_id:g,field_id:f};
+ const records=[
+  {token:samplingToken,token_id:'fixture-asset-read',actor_id:samplingActor,tenant_id:t,project_id:p,group_id:g,role:'operator',scopes:['fields.read'],allowed_field_ids:[f],revoked:false},
+  {token:collectorToken,token_id:'fixture-asset-collector',actor_id:'fixture-collector',tenant_id:t,project_id:p,group_id:g,role:'operator',scopes:['telemetry.write','acceptance.evaluate'],allowed_field_ids:[f],revoked:false}
+ ];
+ const installTokens=()=>{process.env.GEOX_TOKENS_JSON=JSON.stringify({version:'ao_act_tokens_v0',tokens:records});};
+ installTokens();
+ try{
+  registerSamplingV1Routes(samplingApp,runtime);
+  const manager=createManagerAuthorizerV1(authorityConfig);
+  // This harness-only route exercises the internal reader with two independent,
+  // genuinely checked fixture identities. No production/customer route is added.
+  samplingApp.post('/fixture-asset-link',async(request,reply)=>{
+   const initial=requireAoActScopeV0(request,reply,'fields.read');if(!initial)return reply;
+   let grant;
+   try{grant=await manager.authorize('fixture-native',f,'READ_SOIL_DOCUMENT');}catch{return reply.code(403).send({error:'REPORT_AUTHORITY_DENIED'});}
+   const c=await runtime.connect();
+   try{
+    await c.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
+    const b=request.body as {selection:Parameters<typeof readSamplingReportLinkFromPgV1>[4];refs:Parameters<typeof readSamplingReportLinkFromPgV1>[5]};
+    const result=await readSamplingReportLinkFromPgV1(c,manager,grant,()=>requireAoActScopeV0(request,reply,'fields.read'),b.selection,b.refs);
+    await c.query('COMMIT');return reply.send(result);
+   }catch(e){await c.query('ROLLBACK');if(reply.sent)return reply;return reply.code(409).send({error:e instanceof Error?e.message:'ASSET_LINK_FAILED'});}
+   finally{c.release();}
+  });
+  await samplingApp.ready();
+  const sreq=(url:string,payload:unknown,token=collectorToken)=>samplingApp.inject({method:'POST',url,headers:{authorization:'Bearer '+token},payload:payload as any});
+  const planRes=await sreq('/api/v1/sampling/plan',{...nativeScope,reason:'MANUAL_REQUEST',sample_type:'SOIL',required_points:1,required_depth_cm:10,evidence_refs:[{kind:'fact_id',ref_id:savedWork.fact_id}]});
+  assert.equal(planRes.statusCode,200,planRes.body);const plan=planRes.json();
+  const collected=Date.now(),sample='asset-native-fixture-s1';
+  const receiptRes=await sreq('/api/v1/sampling/receipt',{...nativeScope,plan_id:plan.plan_id,plan_fact_id:plan.fact_id,sample_id:sample,collected_at_ts:collected,collector_actor_id:'fixture-collector',sample_type:'SOIL',depth_cm:10,location_ref:'TEST_ONLY_fixture_point',barcode:'TEST_ONLY_fixture_barcode',chain_of_custody_status:'RECORDED',evidence_refs:[{kind:'fact_id',ref_id:plan.fact_id}]});
+  assert.equal(receiptRes.statusCode,200,receiptRes.body);const receipt=receiptRes.json();
+  const assetCsv=csv.replace('s1,2026-01-01',sample+','+new Date(collected).toISOString().slice(0,10));
+  const up=await req('POST',soil,{...upload,document_id:'asset-native-report',original_name:'asset-native-report.csv',original_base64:Buffer.from(assetCsv).toString('base64')});
+  assert.equal(up.statusCode,200,up.body);const doc=up.json();
+  const cn=await req('POST',soil+'/asset-native-report/confirm',{revision:1,candidate_sha256:doc.candidate_sha256,confirm:true});
+  assert.equal(cn.statusCode,200,cn.body);
+  const labRes=await sreq('/api/v1/sampling/lab-result',{sample_id:sample,receipt_fact_id:receipt.fact_id,imported_at_ts:Date.now(),lab_name:'TEST_ONLY fixture laboratory',metrics:{ph_water:6.4},units:{ph_water:'pH'},evidence_refs:[{kind:'fact_id',ref_id:doc.upload_fact_id}],quality_status:'PASS'});
+  assert.equal(labRes.statusCode,200,labRes.body);const lab=labRes.json();
+  const accRes=await sreq('/api/v1/sampling/acceptance/evaluate',{plan_id:plan.plan_id,plan_fact_id:plan.fact_id,sample_id:sample,receipt_fact_id:receipt.fact_id,import_id:lab.import_id,lab_fact_id:lab.fact_id});
+  assert.equal(accRes.statusCode,200,accRes.body);const acc=accRes.json();assert.equal(acc.verdict,'PASS');
+  const selection={document_id:'asset-native-report',revision:1,candidate_sha256:doc.candidate_sha256};
+  const refs=[{sample_id:sample,plan_fact_id:plan.fact_id,receipt_fact_id:receipt.fact_id,lab_fact_id:lab.fact_id,acceptance_fact_id:acc.fact_id}];
+  const linkInput={selection,refs};
+  const link=()=>sreq('/fixture-asset-link',linkInput,samplingToken);
+  const beforeLink=(await admin.query("SELECT count(*)::int AS n FROM public.facts")).rows[0].n;
+  const linked=await link();assert.equal(linked.statusCode,200,linked.body);const association=linked.json();
+  assert.equal(association.status,'EXACT_SAMPLING_REPORT_ASSOCIATION');
+  assert.equal(association.upload_fact_id,doc.upload_fact_id);assert.equal(association.confirmation_fact_id,cn.json().confirmation_fact_id);
+  assert.equal(association.links[0].acceptance_fact_id,acc.fact_id);
+  assert.equal(association.scientific_qualification,'NOT_ESTABLISHED');assert.equal(association.action_authority,false);
+  assert.deepEqual((await link()).json(),association);
+  assert.equal((await sreq('/fixture-asset-link',{selection,refs:[]},samplingToken)).statusCode,409);
+  assert.equal((await sreq('/fixture-asset-link',{selection,refs:[{...refs[0],lab_fact_id:'missing-fixture-fact'}]},samplingToken)).statusCode,409);
+  assert.equal((await sreq('/fixture-asset-link',linkInput,collectorToken)).statusCode,403);
+  grants.delete('READ_SOIL_DOCUMENT');assert.equal((await link()).statusCode,403);grants.add('READ_SOIL_DOCUMENT');
+  records[0].allowed_field_ids=['foreign-field'];installTokens();assert.equal((await link()).statusCode,409);
+  records[0].allowed_field_ids=[f];records[0].group_id='foreign';installTokens();assert.equal((await link()).statusCode,409);
+  records[0].group_id=g;records[0].actor_id='foreign-actor';installTokens();assert.equal((await link()).statusCode,409);
+  records[0].actor_id=samplingActor;records[0].revoked=true;installTokens();assert.equal((await link()).statusCode,403);
+  assert.equal((await admin.query("SELECT count(*)::int AS n FROM public.facts")).rows[0].n,beforeLink);
+  proof('ASSET_NATIVE_PG_SAMPLING_REPORT_EXACT_ASSOCIATION_AND_DUAL_READ_AUTH_TEST_ONLY');
+ }finally{await samplingApp.close();if(oldTokens===undefined)delete process.env.GEOX_TOKENS_JSON;else process.env.GEOX_TOKENS_JSON=oldTokens;}
+
 
 }finally{await app.close();await runtime.end();await admin.end();}

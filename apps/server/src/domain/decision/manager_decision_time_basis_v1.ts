@@ -7,6 +7,7 @@ import { canonicalUtcInstantV1 } from "../field_twin_read_model/cursor_contracts
 import { loadManagerNativeReviewBasisV1, readManagerNativeReviewJournalV1 } from "../../routes/manager_native_review_v1.js";
 import { projectRecordedScientificResultV1 } from "../../product_projection/customer/manager_scientific_result_v1.js";
 import { digest } from "../field/soil_csv_p2_v1.js";
+import {managerSoilReportSelectionV1,type ManagerSoilReportSelectionV1,type ManagerSoilReportReaderV1} from "../field/manager_confirmed_soil_report_v1.js";
 import type { ManagerAuthorityV1 } from "../../auth/manager_authority_v1.js";
 import { projectFieldProgramDeclaredContextV1 } from "../../context/field_program_context_projection_v1.js";
 import { contextSnapshotV1Schema } from "../../contracts/canonical_context_v1.js";
@@ -113,7 +114,7 @@ async function bindExactSources(c:PoolClient,a:ManagerAuthorityV1,p:ProgramFactV
  if(!current||selectionIdentity(current.g)!==selectionIdentity(g))throw new ProgramHoldV1(409,"DECISION_SOURCE_GRANT_CHANGED");
  return {approval_ref:g.approval_ref,selection_identity:selectionIdentity(g),mcft,adr,authority_state:"TRACE_ONLY",action_authority:false};
 }
-export async function captureManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAuthorityV1,programId:string,programFactId:string,requestId:string,assertCurrent:()=>void,config?:ManagerBasisSourcesV1) {
+export async function captureManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAuthorityV1,programId:string,programFactId:string,requestId:string,assertCurrent:()=>void,config?:ManagerBasisSourcesV1,soil?:{selection:ManagerSoilReportSelectionV1;read:ManagerSoilReportReaderV1}) {
   // Caller supplies an exact program reference, never a decision time or authority ref.
   // REPEATABLE READ transaction required by the owning command route.
   const program=await readExactManagerProgramV1(c,a,programId,programFactId);
@@ -125,6 +126,8 @@ export async function captureManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAu
     throw new ProgramHoldV1(409,"DECISION_PROGRAM_FROM_FUTURE");
   const fact_id="r2_basis_"+createHash("sha256").update(JSON.stringify([a.tenant_id,a.project_id,a.group_id,a.field_id,a.actor_id,requestId])).digest("hex");
   const trace=await bindExactSources(c,a,program,decisionTime,config);
+  const soilReport=soil?await soil.read(soil.selection,true):undefined;
+  if(soilReport&&Date.parse(soilReport.confirmed_at)>Date.parse(decisionTime))throw new ProgramHoldV1(409,"DECISION_SOIL_REPORT_FROM_FUTURE");
   const projected=projectFieldProgramDeclaredContextV1({
     field_program:{type:"field_program_v1",payload:program.payload},
     decision_time:decisionTime,source_ref:"field_program_fact_v1:"+program.fact_id,
@@ -137,7 +140,7 @@ export async function captureManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAu
       value:x.kind==="CUSTOMER_GOAL"?{...program.payload.goal_profile,targets:program.payload.targets??null}:x.kind==="DECLARED_FIELD_PROGRAM"&&program.payload.crop_selection?{...(x.value as Record<string,unknown>),crop_selection:program.payload.crop_selection}:x.value,
       limitations:[...x.limitations,"DECLARED_NOT_OBSERVED"],
     })),
-    limitations:[...projected.snapshot.limitations,trace?"EXACT_SOURCE_TRACE_PARTIAL_NOT_DECISION_QUALIFIED":"PROGRAM_ONLY_PARTIAL","NO_HISTORICAL_REPLAY","NO_ACTION_AUTHORITY"],
+    limitations:[...projected.snapshot.limitations,trace?"EXACT_SOURCE_TRACE_PARTIAL_NOT_DECISION_QUALIFIED":soilReport?"PROGRAM_AND_MANAGER_REPORT_PARTIAL":"PROGRAM_ONLY_PARTIAL",...(soilReport?["MANAGER_CONFIRMED_SOIL_REPORT_TRACE_ONLY"]:[]),"NO_HISTORICAL_REPLAY","NO_ACTION_AUTHORITY"],
   });
   const basis={
     status:"PARTIAL" as const, decision_time:decisionTime,evidence_cutoff:decisionTime,
@@ -148,7 +151,7 @@ export async function captureManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAu
     captured_by:a.actor_id,grant_source_ref:a.grant_source_ref,
     missing_sources:missing.filter(x=>!(trace?.mcft&&["MCFT_STATE","MCFT_FORECAST"].includes(x))),
     state_refs:trace?.mcft?[trace.mcft!.state_record.object_ref]:[],forecast_refs:trace?.mcft?[trace.mcft!.forecast_record.object_ref]:[],
-    scenario_refs:[],knowledge_claim_refs:[],...(trace?{source_trace:trace}:{}),
+    scenario_refs:[],knowledge_claim_refs:[],...(trace?{source_trace:trace}:{}),...(soilReport?{manager_soil_report:soilReport,manager_soil_report_sha256:digest(soilReport)}:{}),
     policy_refs:[],permission_refs:trace?.adr?.rights_proof.rights_grant_refs??[],action_window_refs:[],
     uncertainty:"UNKNOWN",freshness:"NOT_ESTABLISHED",
     test_only:true,production_eligible:false,action_authority:false,
@@ -160,7 +163,7 @@ export async function captureManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAu
   return {fact_id,snapshot,basis};
 }
 // Customer history lookup is scoped to the exact saved program version.
-export async function readLatestManagerProgramBasisV1(c:PoolClient,a:ManagerAuthorityV1,programId:string,versionId:string,config?:ManagerBasisSourcesV1){
+export async function readLatestManagerProgramBasisV1(c:PoolClient,a:ManagerAuthorityV1,programId:string,versionId:string,config?:ManagerBasisSourcesV1,soilRead?:ManagerSoilReportReaderV1){
   await readExactManagerProgramV1(c,a,programId,versionId);
   const q=await c.query(`SELECT fact_id FROM public.facts
     WHERE source=$1 AND record_json->>'type'='context_snapshot_v1'
@@ -171,9 +174,9 @@ export async function readLatestManagerProgramBasisV1(c:PoolClient,a:ManagerAuth
     [source,a.tenant_id,a.project_id,a.group_id,a.field_id,programId,versionId]);
   if(!q.rows.length)return null;
   // Never fall back to an older or unqualified snapshot when rights are revoked.
-  return readManagerDecisionTimeBasisV1(c,a,String(q.rows[0].fact_id),config);
+  return readManagerDecisionTimeBasisV1(c,a,String(q.rows[0].fact_id),config,soilRead);
 }
-export async function readManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAuthorityV1,factId:string,config?:ManagerBasisSourcesV1) {
+export async function readManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAuthorityV1,factId:string,config?:ManagerBasisSourcesV1,soilRead?:ManagerSoilReportReaderV1) {
   const q=await c.query(`SELECT fact_id,occurred_at,record_json FROM public.facts
     WHERE fact_id=$1 AND source=$2 AND record_json->>'type'='context_snapshot_v1'
       AND record_json#>>'{payload,scope,tenant_id}'=$3 AND record_json#>>'{payload,scope,project_id}'=$4
@@ -189,6 +192,15 @@ export async function readManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAutho
     basis.action_authority!==false || snapshot.scope.zone_id!==null ||
     !snapshot.assertions.every(x=>x.source_ref==="field_program_fact_v1:"+basis.program_fact_id))
     throw new ProgramHoldV1(409,"DECISION_BASIS_IDENTITY_INVALID");
+  const hasSoil=snapshot.limitations.includes("MANAGER_CONFIRMED_SOIL_REPORT_TRACE_ONLY");
+  if(hasSoil!==(basis.manager_soil_report!==undefined)||hasSoil!==(basis.manager_soil_report_sha256!==undefined))throw new ProgramHoldV1(409,"DECISION_SOIL_REPORT_IDENTITY_INVALID");
+  if(hasSoil){
+    const r=basis.manager_soil_report;
+    const selection=managerSoilReportSelectionV1.safeParse({document_id:r?.document_id,revision:r?.revision,candidate_sha256:r?.candidate_sha256});
+    if(!soilRead||!selection.success||digest(r)!==basis.manager_soil_report_sha256)throw new ProgramHoldV1(409,"DECISION_SOIL_REPORT_READ_UNAVAILABLE");
+    const current=await soilRead(selection.data,false);
+    if(digest(current)!==basis.manager_soil_report_sha256||Date.parse(current.confirmed_at)>Date.parse(basis.decision_time))throw new ProgramHoldV1(409,"DECISION_SOIL_REPORT_IDENTITY_INVALID");
+  }
   if(basis.source_trace){
     const parsedTrace=traceSchema.safeParse(basis.source_trace);
     if(!parsedTrace.success)throw new ProgramHoldV1(409,"DECISION_SOURCE_TRACE_INVALID");

@@ -1,7 +1,7 @@
 import type {PoolClient} from "pg";
 import type {ManagerAuthorityV1} from "../../auth/manager_authority_v1.js";
-import {digest,sha256,parseSoilCsv} from "../field/soil_csv_p2_v1.js";
-import {validManagerPolygonV1} from "../field/manager_polygon_v1.js";
+import {digest} from "../field/soil_csv_p2_v1.js";
+import {readManagerConfirmedSoilReportV1,type ManagerSoilReportReaderV1} from "../field/manager_confirmed_soil_report_v1.js";
 import {readExactManagerProgramV1,readCurrentManagerProgramV1} from "./manager_field_program_v1.js";
 import {readManagerDecisionTimeBasisV1,type ManagerBasisSourcesV1} from "../decision/manager_decision_time_basis_v1.js";
 import {readPreseasonSoilWorkV1,SoilWorkHoldV1} from "./preseason_soil_work_store_v1.js";
@@ -26,32 +26,16 @@ function scoped(a:ManagerAuthorityV1){
 }
 const instant=(v:unknown)=>v instanceof Date?v.getTime():typeof v==="string"?Date.parse(v):NaN;
 const reportWhere="tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id=$4";
-async function report(c:PoolClient,g:Grants,i:Intent,requireCurrent:boolean){
- const s=scopeKeys.map(k=>g.soil[k]);
- const r=(await c.query("SELECT document_id,revision,original_sha256,candidate_sha256,boundary_sha256,upload_fact_id,uploaded_at,original_bytes,candidates FROM geox_manager_v1.field_soil_document_revision_p2_v1 WHERE "+reportWhere+" AND document_id=$5 AND revision=$6 LIMIT 2",[...s,i.document_id,i.revision])).rows;
- need(r.length===1,"WORK_REPORT_NOT_FOUND",404);
- const d=r[0];
- const q=(await c.query("SELECT candidate_sha256,confirmation_fact_id,confirmed_at FROM geox_manager_v1.field_soil_document_confirmation_p2_v1 WHERE "+reportWhere+" AND document_id=$5 AND revision=$6 LIMIT 2",[...s,i.document_id,i.revision])).rows;
- need(q.length===1&&q[0].candidate_sha256===d.candidate_sha256&&id(q[0].confirmation_fact_id),"WORK_REPORT_NOT_CONFIRMED");
- const confirmed=q[0];
- need(d.candidate_sha256===i.candidate_sha256&&hex(d.original_sha256)&&hex(d.boundary_sha256)&&id(d.upload_fact_id)&&Buffer.isBuffer(d.original_bytes)&&sha256(d.original_bytes)===d.original_sha256&&digest(d.candidates)===d.candidate_sha256,"WORK_REPORT_INTEGRITY");
- need(Number.isFinite(instant(d.uploaded_at))&&Number.isFinite(instant(confirmed.confirmed_at))&&instant(confirmed.confirmed_at)>=instant(d.uploaded_at),"WORK_REPORT_TIME_INVALID");
- if(requireCurrent){
-  const latest=(await c.query("SELECT revision FROM geox_manager_v1.field_soil_document_revision_p2_v1 WHERE "+reportWhere+" AND document_id=$5 ORDER BY revision DESC LIMIT 1",[...s,i.document_id])).rows[0];
-  const b=(await c.query("SELECT polygon_geojson_json,updated_ts_ms FROM public.field_polygon_v1 WHERE tenant_id=$1 AND field_id=$2 FOR SHARE",[s[0],s[3]])).rows[0];
-  need(latest?.revision===i.revision&&b&&validManagerPolygonV1(b.polygon_geojson_json)&&/^\d+$/.test(String(b.updated_ts_ms))&&digest({geometry:b.polygon_geojson_json,updated_ts_ms:String(b.updated_ts_ms)})===d.boundary_sha256,"WORK_REPORT_BASIS_CHANGED");
-  try{need(digest(parseSoilCsv(d.original_bytes,b.polygon_geojson_json,new Date().toISOString().slice(0,10)))===d.candidate_sha256,"WORK_REPORT_INTEGRITY");}catch{throw new SoilWorkHoldV1(409,"WORK_REPORT_INTEGRITY");}
- }
- return {document_id:i.document_id,revision:i.revision,original_sha256:d.original_sha256,candidate_sha256:d.candidate_sha256,boundary_sha256:d.boundary_sha256,upload_fact_id:d.upload_fact_id,confirmation_fact_id:confirmed.confirmation_fact_id,uploaded_at:new Date(d.uploaded_at).toISOString(),confirmed_at:new Date(confirmed.confirmed_at).toISOString(),authority_ceiling:"MANAGER_CONFIRMED_REPORT_ASSERTION_ONLY" as const};
-}
+
 const decisionFields=(p:Awaited<ReturnType<typeof readExactManagerProgramV1>>["payload"])=>({goal_profile:p.goal_profile,targets:p.targets??null,constraints:p.constraints,budget:p.budget??null});
 // This is a management feedback link, not proof of sampling execution or native science.
 // The manager first saves a new Program revision and captures its ordinary basis using existing endpoints.
 export async function recordPreseasonSoilFeedbackV1(c:PoolClient,g:Grants,program:string,workId:string,raw:unknown,config?:ManagerBasisSourcesV1,write=true){
  const a=scoped(g.program);g.check();
+ const soilRead:ManagerSoilReportReaderV1=(selection,current)=>readManagerConfirmedSoilReportV1(c,g.soil,selection,current);
  const args=scopeKeys.map(k=>a[k]);
  if(write)need((await c.query("SELECT field_id FROM public.field_index_v1 WHERE "+reportWhere+" FOR UPDATE",args)).rowCount===1,"NOT_FOUND",404);
- const works=await readPreseasonSoilWorkV1(c,a,program,{exact:(p,f)=>readExactManagerProgramV1(c,g.program,p,f),current:p=>readCurrentManagerProgramV1(c,g.program,p),basis:f=>readManagerDecisionTimeBasisV1(c,g.basis,f,config),check:g.check});
+ const works=await readPreseasonSoilWorkV1(c,a,program,{exact:(p,f)=>readExactManagerProgramV1(c,g.program,p,f),current:p=>readCurrentManagerProgramV1(c,g.program,p),basis:f=>readManagerDecisionTimeBasisV1(c,g.basis,f,config,soilRead),check:g.check});
  const work=works.find(w=>w.fact_id===workId);need(work,"NOT_FOUND",404);
  const key="fop_feedback_"+digest([...args,a.actor_id,program,workId]);
  const found=(await c.query("SELECT occurred_at,record_json FROM public.facts WHERE fact_id=$1 AND source=$2 AND record_json->>'type'='field_program_note_v1' AND record_json#>>'{payload,tenant_id}'=$3 AND record_json#>>'{payload,project_id}'=$4 AND record_json#>>'{payload,group_id}'=$5 AND record_json#>>'{payload,field_id}'=$6 AND record_json#>>'{payload,program_id}'=$7 AND record_json#>>'{payload,author_id}'=$8 LIMIT 2",[key,source,...args,program,a.actor_id])).rows;
@@ -60,12 +44,14 @@ export async function recordPreseasonSoilFeedbackV1(c:PoolClient,g:Grants,progra
  const saved=found[0]?.record_json?.payload;
  const i=parse(write?raw:saved?.feedback_intent);
  if(saved)need(same(saved.feedback_intent,i),"WORK_FEEDBACK_CONFLICT");
- const r=await report(c,g,i,!saved);
+ const r=await soilRead({document_id:i.document_id,revision:i.revision,candidate_sha256:i.candidate_sha256},!saved);
  const old=await readExactManagerProgramV1(c,g.program,program,work.draft.program_fact_id);
  const next=await readExactManagerProgramV1(c,g.program,program,i.successor_program_fact_id);
- const b=await readManagerDecisionTimeBasisV1(c,g.basis,i.successor_basis_fact_id,config);
+ const b=await readManagerDecisionTimeBasisV1(c,g.basis,i.successor_basis_fact_id,config,soilRead);
  need(next.source==="manager/field-program/v1"&&next.payload.status==="DRAFT"&&next.payload.season_id===old.payload.season_id&&next.payload.crop_code===old.payload.crop_code&&next.payload.revision?.previous_fact_id===old.fact_id&&next.payload.revision?.edited_by===a.actor_id,"WORK_FEEDBACK_REVISION_MISMATCH");
  need(b.fact_id!==work.draft.basis_fact_id&&b.basis.program_id===program&&b.basis.program_fact_id===next.fact_id&&b.snapshot.scope.season_id===next.payload.season_id&&b.basis.status==="PARTIAL"&&b.basis.action_authority===false,"WORK_FEEDBACK_BASIS_MISMATCH");
+ // Legacy saved feedback remains readable; newly recorded feedback requires the exact report inside the successor basis.
+ if(!saved||b.basis.manager_soil_report!==undefined)need(b.basis.manager_soil_report!==undefined&&same(b.basis.manager_soil_report,r),"WORK_FEEDBACK_REPORT_NOT_IN_SUCCESSOR_BASIS");
  need(instant(r.uploaded_at)>instant(work.created_at)&&instant(next.occurred_at)>=instant(r.confirmed_at)&&instant(b.basis.decision_time)>=instant(next.occurred_at),"WORK_FEEDBACK_NEW_REPORT_CHRONOLOGY");
  need((same(decisionFields(old.payload),decisionFields(next.payload))?"MAINTAIN":"REVISE")===i.decision,"WORK_FEEDBACK_DECISION_MISMATCH");
  const result={work_id:workId,program_id:program,baseline_program_fact_id:old.fact_id,baseline_basis_fact_id:work.draft.basis_fact_id,successor_program_fact_id:next.fact_id,successor_basis_fact_id:b.fact_id,report:r,decision:i.decision,reason:i.reason,status:"MANAGER_FEEDBACK_RECORDED",sampling_execution:"NOT_ESTABLISHED",report_link_semantics:"MANAGER_LINKED_REPORT_NOT_SAMPLING_ACCEPTANCE",scientific_consumption:"NOT_ESTABLISHED",action_authority:false,test_only:true,production_eligible:false};
