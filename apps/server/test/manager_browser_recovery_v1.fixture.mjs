@@ -286,6 +286,31 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
      await page.getByRole('button',{name:'申请科学评价',exact:true}).waitFor();
      const actual=await page.evaluate(p=>fetch(p).then(r=>r.json()),path);assert.equal(actual.status,'NOT_REQUESTED');
      console.log('PASS R2_Y3_ASYNC_CONSUMPTION_CALIBRATION_AND_DISPLAY_DENIAL_PRESENTATION_ONLY');
+     // Historical display renewal: presentation transport only, never an ADR run or a grant.
+     let historicalReads=0,historicalWrites=0,denyHistory=false,firstDeadline=0;
+     const historicalNative=route=>{if(route.request().method()!=='GET')historicalWrites++;return route.fulfill({status:200,json:{...base,status:'NOT_REQUESTED'}});};
+     const historicalScience=route=>{
+      assert.equal(route.request().method(),'GET');historicalReads++;
+      if(denyHistory)return route.fulfill({status:403,json:{ok:false,error:'TEST_ONLY_REVOKED'}});
+      const until=Date.now()+5000;if(!firstDeadline)firstDeadline=until;
+      return route.fulfill({status:200,json:{ok:true,review_id:expected.review_id,basis_sha256:'b'.repeat(64),checkpoint_sha256:'c'.repeat(64),receipt_sha256:'d'.repeat(64),status:'OWNER_NATIVE_EVALUATIONS_RECORDED',provenance:'OWNER_NATIVE_HISTORICAL',display_status:'AUTHORIZED_RECORDED_RESULT',valid_until:new Date(until).toISOString(),action_authority:false,assessments:['CORN','SOYBEAN'].map(crop_code=>({crop_code,assessment_ref:{...ref,logical_id:'historical-'+crop_code},transport_status:'CALIBRATION_REQUIRED',scientific_use_status:'QUALIFIED',runtime_use:'CONDITIONAL',required_calibration_codes:['TEST_ONLY_'+crop_code]}))}});
+     };
+     await page.route(origin+path,historicalNative);await page.route(origin+sciencePath,historicalScience);
+     await cycle.selectOption('review-no-soil');await cycle.selectOption(expected.review_id);
+     const ownerLabel='需要当地校准（Owner 原生历史评价，非经理发起）';
+     await corn.getByText(ownerLabel,{exact:true}).waitFor();
+     await soyReference.getByText(ownerLabel,{exact:true}).waitFor();
+     assert.equal(await apply.isDisabled(),true);
+     await page.waitForTimeout(Math.max(0,firstDeadline-Date.now()+150));
+     assert.ok(historicalReads>=2);assert.equal(await corn.getByText(ownerLabel,{exact:true}).isVisible(),true);assert.equal(await soyReference.getByText(ownerLabel,{exact:true}).isVisible(),true);
+     denyHistory=true;
+     await corn.getByText('Owner 原生评价已记录，当前结果展示未授权',{exact:true}).waitFor();
+     assert.equal(await soyReference.getByText('Owner 原生评价已记录，当前结果展示未授权',{exact:true}).isVisible(),true);
+     assert.equal(await corn.getByText(/TEST_ONLY_CORN/).count(),0);assert.equal(historicalWrites,0);
+     const deniedReads=historicalReads;await page.waitForTimeout(5200);assert.equal(historicalReads,deniedReads);
+     await page.unroute(origin+path,historicalNative);await page.unroute(origin+sciencePath,historicalScience);
+     await cycle.selectOption('review-no-soil');await cycle.selectOption(expected.review_id);
+     console.log('PASS R2_Y3_OWNER_HISTORICAL_RENEWAL_AND_REVOCATION_PRESENTATION_ONLY');
      const before=await page.evaluate(p=>fetch(p).then(r=>r.json()),root+'/programs');
      await page.getByLabel('大豆 收获商品',{exact:true}).selectOption('SOYBEAN_GRAIN');
      await page.getByLabel('大豆 目标含水率 %',{exact:true}).fill('13');
