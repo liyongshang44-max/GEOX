@@ -1,3 +1,4 @@
+import {evaluatePreseasonSoilAcidityV1} from '../src/domain/agronomy/preseason-soil-acidity-v1.mjs';
 // Real native Commercial schema and CAP07 trigger; only identity/directory are injected test ports.
 import assert from 'node:assert/strict';
 import Fastify from 'fastify';
@@ -569,9 +570,7 @@ try{
   const confirmation=await req('POST',w2Soil+'/'+w2Id+'/confirm',{revision:d.revision,candidate_sha256:d.candidate_sha256,confirm:true});assert.equal(confirmation.statusCode,200,confirmation.body);
   return {...d,confirmation_fact_id:confirmation.json().confirmation_fact_id,original_base64};
  };
- const low=await uploadW2(5.2,null),corrected=await uploadW2(6.2,low);
- assert.equal(low.revision,1);assert.equal(corrected.revision,2);assert.equal(corrected.previous_original_sha256,low.original_sha256);
- assert.notEqual(low.original_sha256,corrected.original_sha256);assert.notEqual(low.candidate_sha256,corrected.candidate_sha256);assert.equal(low.boundary_sha256,corrected.boundary_sha256);
+ const low=await uploadW2(5.2,null);
  const w2Manager=createManagerAuthorizerV1(authorityConfig);
  const loadW2=async(d:typeof low,current:boolean)=>{
   const grant=await w2Manager.authorize('fixture-native',assetW2Field,'READ_SOIL_DOCUMENT');
@@ -581,7 +580,25 @@ try{
    w2Manager.assertCurrent(grant,assetW2Field,'READ_SOIL_DOCUMENT');await c.query('COMMIT');return loaded;
   }catch(e){await c.query('ROLLBACK');throw e;}finally{c.release();}
  };
- const lo=await loadW2(low,false),hi=await loadW2(corrected,true);
+ const w2Scope={tenant_id:t,project_id:p,group_id:g,field_id:assetW2Field};
+ const target={test_only:true,evidence_mode:'ISOLATED_FIXTURE',region:'US-DE',soil_class:'MINERAL',crop_code:'CORN',product_type:'GRAIN_MAIZE',scope:w2Scope};
+ const evaluate=(report:Awaited<ReturnType<typeof loadW2>>)=>evaluatePreseasonSoilAcidityV1({target,report_scope:w2Scope,expected_report:report.metadata,report});
+ const lo=await loadW2(low,true),lowDiagnosis=evaluate(lo);
+ assert.equal(lowDiagnosis.status,'REFERENCE_EVALUATED');assert.equal(lowDiagnosis.assessments[0].diagnosis,'LOW_PH_RISK');assert.equal(lowDiagnosis.candidate_work.length,1);
+ assert.equal(lowDiagnosis.report_ref.confirmation_fact_id,low.confirmation_fact_id);
+ const corrected=await uploadW2(6.2,low);
+ assert.equal(low.revision,1);assert.equal(corrected.revision,2);assert.equal(corrected.previous_original_sha256,low.original_sha256);
+ assert.notEqual(low.original_sha256,corrected.original_sha256);assert.notEqual(low.candidate_sha256,corrected.candidate_sha256);assert.equal(low.boundary_sha256,corrected.boundary_sha256);
+ const hi=await loadW2(corrected,true),highDiagnosis=evaluate(hi);
+ assert.equal(highDiagnosis.status,'REFERENCE_EVALUATED');assert.equal(highDiagnosis.assessments[0].diagnosis,'AT_OR_ABOVE_TARGET_PH');assert.equal(highDiagnosis.candidate_work.length,0);
+ assert.equal(highDiagnosis.report_ref.confirmation_fact_id,corrected.confirmation_fact_id);
+ assert.notEqual(lowDiagnosis.result_sha256,highDiagnosis.result_sha256);
+ assert.deepEqual(evaluate(await loadW2(low,false)),lowDiagnosis);
+ assert.equal(evaluatePreseasonSoilAcidityV1({target:{...target,scope:{...w2Scope,field_id:'wrong-field'}},report_scope:w2Scope,expected_report:hi.metadata,report:hi}).status,'NOT_EVALUATED');
+ assert.equal(evaluatePreseasonSoilAcidityV1({target,report_scope:w2Scope,expected_report:lo.metadata,report:hi}).status,'NOT_EVALUATED');
+ assert.equal(highDiagnosis.action_authority,false);assert.equal(highDiagnosis.lime_rate,null);assert.equal(highDiagnosis.yield_prediction,null);
+ console.log('PRODUCT_W2_ADR_PG_DIAGNOSES_TEST_ONLY '+JSON.stringify({low:lowDiagnosis,corrected:highDiagnosis}));
+ proof('PRODUCT_W2_ADR_EXACT_PG_REPORT_RECOMPUTE_AND_HISTORY_TEST_ONLY');
  assert.equal(lo.original_bytes.toString('base64'),low.original_base64);assert.equal(hi.original_bytes.toString('base64'),corrected.original_base64);
  assert.equal(lo.metadata.confirmation_fact_id,low.confirmation_fact_id);assert.equal(hi.metadata.confirmation_fact_id,corrected.confirmation_fact_id);
  assert.equal(lo.candidates[0].value,5.2);assert.equal(hi.candidates[0].value,6.2);
