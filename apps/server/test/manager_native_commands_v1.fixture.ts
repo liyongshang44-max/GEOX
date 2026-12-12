@@ -362,6 +362,24 @@ try{
  assert.equal(r2Capture.statusCode,200,r2Capture.body);
  const r2Basis=r2Capture.json().item;
  assert.equal(r2Basis.basis.status,'PARTIAL');assert.equal(r2Basis.basis.action_authority,false);
+ const workPath=r2ProgramPath+'/soil-work';
+ const workIntent={request_id:'fop-pg-soil-work',expected_program_fact_id:r2Original.fact_id,basis_fact_id:r2Basis.fact_id,reason:'TEST_ONLY obtain current soil report',responsible_party:null};
+ const workCount=async()=>Number((await admin.query("SELECT count(*) AS n FROM public.facts WHERE source='manager/field-program/soil-work/v1'")).rows[0].n);
+ const workBefore=await workCount();
+ assert.equal((await req('POST',workPath,workIntent,'')).statusCode,401);
+ grants.delete('WRITE_FIELD_PROGRAM');assert.equal((await req('POST',workPath,workIntent)).statusCode,403);grants.add('WRITE_FIELD_PROGRAM');
+ grants.delete('READ_DECISION_BASIS');assert.equal((await req('POST',workPath,workIntent)).statusCode,403);grants.add('READ_DECISION_BASIS');
+ assert.equal((await req('POST',workPath,{...workIntent,executor_id:'fake'})).statusCode,400);
+ const workRace=await Promise.all([req('POST',workPath,workIntent),req('POST',workPath,workIntent)]);
+ assert.deepEqual(workRace.map(x=>x.statusCode),[200,200],workRace.map(x=>x.body).join('\n'));
+ const workItems=workRace.map(x=>x.json().item);assert.equal(workItems[0].fact_id,workItems[1].fact_id);
+ assert.deepEqual(workItems.map(x=>x.idempotent_replay).sort(),[false,true]);
+ const savedWork=workItems[0];assert.equal(savedWork.draft.status,'DRAFT');assert.equal(savedWork.draft.persisted,true);assert.equal(savedWork.draft.action_authority,false);
+ assert.equal(await workCount(),workBefore+1);
+ const workList=await req('GET',workPath);assert.equal(workList.statusCode,200,workList.body);assert.equal(workList.json().item.length,1);
+ assert.deepEqual(workList.json().item[0].draft,savedWork.draft);
+ assert.equal((await req('POST',workPath,{...workIntent,reason:'changed intent'})).statusCode,409);
+
  const {request_id,name,season_id,crop_code,...r2Editable}=r2Input;
  const r2Edit={...r2Editable,expected_fact_id:r2Original.fact_id,targets:{yield_kg_per_ha:7000,seasonal_irrigation_mm:0}};
  const r2Race=await Promise.all([req('PUT',r2ProgramPath,r2Edit),req('PUT',r2ProgramPath,r2Edit)]);
@@ -371,6 +389,15 @@ try{
  assert.equal(r2Version.payload.targets.seasonal_irrigation_mm,0);
  assert.deepEqual((await req('GET',r2ProgramPath+'/versions/'+r2Original.fact_id)).json().item,r2Original);
  assert.deepEqual((await req('GET',r2ProgramPath)).json().item,r2Version);
+
+ const workHistorical=await req('GET',workPath);assert.equal(workHistorical.statusCode,200,workHistorical.body);
+ assert.deepEqual(workHistorical.json().item[0].draft,savedWork.draft);
+ const workReplay=await req('POST',workPath,workIntent);assert.equal(workReplay.statusCode,200,workReplay.body);assert.equal(workReplay.json().item.idempotent_replay,true);
+ assert.equal((await req('POST',workPath,{...workIntent,request_id:'new-stale-work'})).statusCode,409);
+ wrongGroup=true;const foreignWork=await req('GET',workPath);assert.equal(foreignWork.statusCode,200,foreignWork.body);assert.deepEqual(foreignWork.json().item,[]);wrongGroup=false;
+ grants.delete('READ_DECISION_BASIS');assert.equal((await req('GET',workPath)).statusCode,403);grants.add('READ_DECISION_BASIS');
+ assert.equal(await workCount(),workBefore+1);
+ proof('FOP_NATIVE_PG_SOIL_WORK_DRAFT_IDEMPOTENT_HISTORY_AND_SCOPE_TEST_ONLY');
  const r2BasisPath=r2Path+'/decision-bases/'+r2Basis.fact_id;
  assert.deepEqual((await req('GET',r2BasisPath)).json().item,r2Basis);
  assert.equal((await req('POST',r2Path+'/decision-bases',{program_id:r2Original.payload.program_id,program_fact_id:r2Original.fact_id,request_id:'r2-pg-stale'})).statusCode,409);
