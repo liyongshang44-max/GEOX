@@ -382,6 +382,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
      const loResult=lo.captured.basis.manager_soil_diagnosis.result;
      assert.equal(loResult.assessments[0].diagnosis,'LOW_PH_RISK');assert.equal(loResult.candidate_work.length,1);
      await diagnosis.getByText(/pH 5\.2.*低 pH 风险/).waitFor();
+     await page.getByRole('region',{name:'生产条件评估摘要'}).getByText('待处理补测候选：1 项（非执行任务）。',{exact:true}).waitFor();
      const firstFeedback=await feedback(firstWork,lo.captured,'REVISE');
      await tab('科学');await diagnosis.getByRole('button',{name:'采用此资料需求',exact:true}).click();
      assert.equal(await page.getByRole('navigation',{name:'计划工作台分区'}).getByRole('button',{name:'工作安排',exact:true}).getAttribute('aria-pressed'),'true');
@@ -416,7 +417,13 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
      assert.notEqual(hiResult.result_sha256,loResult.result_sha256);
      await diagnosis.getByText(/pH 6\.2.*达到或高于参考目标 pH/).waitFor();
      await diagnosis.getByText(/此参考规则未触发补充检测候选/).waitFor();
+     await page.getByRole('region',{name:'生产条件评估摘要'}).getByText('待处理补测候选：0 项（非执行任务）。',{exact:true}).waitFor();
      const secondFeedback=await feedback(secondWork,hi.captured,'MAINTAIN');
+     await page.getByRole('button',{name:'核对工作反馈状态',exact:true}).click();
+     const workSummary=page.getByRole('region',{name:'准备工作反馈清单'});
+     await workSummary.getByText('报告版本 '+low.revision+' · 修订计划',{exact:true}).waitFor();
+     await workSummary.getByText('报告版本 '+corrected.revision+' · 维持计划',{exact:true}).waitFor();
+     console.log('PASS PRODUCT_SCIENCE_WORK_FEEDBACK_SUMMARY_NATIVE_READ_TEST_ONLY');
      await page.getByRole('button',{name:'退出登录',exact:true}).click();
      if(joint.realGateway)await page.waitForURL(origin+'/auth/logged-out');
      await page.goto(origin+'/manager');await page.getByRole('link',{name:'经理登录'}).waitFor();
