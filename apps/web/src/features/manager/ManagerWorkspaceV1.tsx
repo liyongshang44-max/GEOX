@@ -114,7 +114,7 @@ function Workspace({language,transport,cropSelectionField,soilOnly,onCropReview,
   </nav>
   {busy&&<p role="status">{tr('正在等待服务端回执，请勿重复操作。','Waiting for server receipt. Do not repeat the operation.')}</p>}
   {notice&&<p role="status">{notice}</p>}{error&&<div role="alert"><p>{error}</p><details><summary>{tr('技术诊断','Technical diagnostic')}</summary><code>{detail}</code></details></div>}
-  <p>{tr('当前田块','Current field')}: {field||tr('未选择','None')}</p>
+  {cropSelectionField?<details><summary>田块技术记录</summary><p>{tr('当前田块','Current field')}: {field||tr('未选择','None')}</p></details>:<p>{tr('当前田块','Current field')}: {field||tr('未选择','None')}</p>}
   {tab==='land'&&<ProductSectionCard title={tr('登记或打开田块','Register or open land')} subtitle={tr('登记后须取得独立田块访问授权。','Registration does not issue subsequent land access grants.')}>
    {button('刷新我的土地','Refresh my land',loadLands)}
    {lands!==null&&lands.length===0&&<p>{tr('当前没有已授权田块。登记后须由目录权威授予访问。','No currently authorized fields. Registration requires a separate directory grant.')}</p>}
@@ -133,7 +133,7 @@ function Workspace({language,transport,cropSelectionField,soilOnly,onCropReview,
     {d.latest_revision&&d.status==='PENDING_CONFIRMATION'&&button('确认报告记录（不是科学认证）','Confirm report assertions (not scientific qualification)',async()=>{await api.confirm(field,documentRef(d));if(alive.current){setNotice(tr('资料确认已获回执。','Confirmation acknowledged.'));await loadDocs(field);onReviewChanged?.();}})}
    </article>)}
   </ProductSectionCard>}
-  {tab==='questions'&&<ProductSectionCard title={tr('农业问题：作物适宜性','Agronomic questions: crop suitability')} subtitle={tr('首个业务场景：玉米与大豆比较。当前只提交问题，不自行给出结论。','First workflow: corn versus soybean. Submit a question without inventing conclusions.')}>
+  {tab==='questions'&&<ProductSectionCard title={tr('农业问题：作物适宜性','Agronomic questions: crop suitability')} subtitle={tr('比较玉米与大豆的生产条件、目标产量与资源限制；科学评价依据已有资料，经济数据可选。','First workflow: corn versus soybean. Submit a question without inventing conclusions.')}>
    {button('读取历史问题','Read question history',()=>loadReviews(field),!field)} {button('读取可用土检资料','Read eligible soil evidence',()=>loadDocs(field),!field)}
    <form onSubmit={e=>guard(e,async()=>{const requestReviewId=cropSelectionField&&!reviewId?crypto.randomUUID():reviewId;
     if(cropSelectionField)setReviewId(requestReviewId);
@@ -141,14 +141,14 @@ function Workspace({language,transport,cropSelectionField,soilOnly,onCropReview,
     {cropSelectionField?<details><summary>技术记录（可选）</summary><label>{tr('问题标识','Question ID')} <input value={reviewId} onChange={e=>setReviewId(e.target.value)}/></label></details>:<label>{tr('问题标识','Question ID')} <input required value={reviewId} onChange={e=>setReviewId(e.target.value)}/></label>}<label>{tr('目标开始日期','Target start')} <input type="date" required value={start} onChange={e=>setStart(e.target.value)}/></label><label>{tr('目标结束日期','Target end')} <input type="date" required min={start} value={end} onChange={e=>setEnd(e.target.value)}/></label>
     <p>{tr('选择已确认且仍适用于当前边界的资料：','Select confirmed evidence eligible for the current boundary:')}</p>{eligible.map(d=><label key={key(d)}><input type="checkbox" checked={selected.includes(key(d))} onChange={e=>setSelected(old=>e.target.checked?[...old,key(d)]:old.filter(k=>k!==key(d)))}/>{d.original_name} / {d.revision}</label>)}
     {!eligible.length&&<p>{tr('尚无已读取的合格资料；可以保存问题，但评价可能被阻断。','No eligible evidence loaded; a question may be saved but assessment may be blocked.')}</p>}
-    {cropSelectionField&&<section aria-label="候选作物经营数据">
-      <h3>经营目标：提高利润</h3><p>请录入实际合同、销售报价、历史商品产量或经营预算中的来源及日期；未经独立验证仅作为经理声明，空白为未知。系统不会填入默认值或给出实际利润排名。</p>
+    {cropSelectionField&&<details><summary>经济比较（可选）</summary><section aria-label="候选作物经营数据">
+      <h3>补充经济资料</h3><p>请录入实际合同、销售报价、历史商品产量或经营预算中的来源及日期；未经独立验证仅作为经理声明，空白为未知。系统不会填入默认值或给出实际利润排名。</p>
       <label><input type="checkbox" aria-label="录入候选经营数据" checked={economicEnabled} onChange={e=>setEconomicEnabled(e.target.checked)}/>录入候选经营数据</label>
       {economicEnabled&&<><label>比较币种<input aria-label="比较币种" value={economicCurrency} maxLength={3} onChange={e=>setEconomicCurrency(e.target.value)}/></label>
        {economicsCrops.map(crop=><fieldset key={crop}><legend>{crop==='CORN'?'玉米':'大豆'}</legend><label>商品重量口径<select aria-label={crop+' 商品重量口径'} value={economicBasis[crop]??''} onChange={e=>setEconomicBasis(old=>({...old,[crop]:e.target.value as ProductBasis|''}))}><option value="">请选择</option><option value="FRESH_MASS">鲜重</option><option value="DRY_MASS">干重</option><option value="MARKETABLE_PRODUCT_MASS">可销售商品重量</option></select></label>
         {economicsFields.map(k=>{const key=crop+':'+k,d=economicDraft[key]??emptyEconomic(),label:Record<EconomicField,string>={marketable_yield_t_per_ha:'预计可销售产量 t/ha',sale_price_per_t:'售价 / t',variable_cost_per_ha:'可变成本 / ha'};return <div key={key}><label>{label[k]}<input type="number" min="0" step="any" aria-label={crop+' '+label[k]} value={d.value} onChange={e=>editEconomic(key,'value',e.target.value)}/></label><label>来源引用<input aria-label={key+' 来源引用'} maxLength={256} value={d.source_ref} onChange={e=>editEconomic(key,'source_ref',e.target.value)}/></label><label>来源日期<input type="date" aria-label={key+' 来源日期'} value={d.source_date} onChange={e=>editEconomic(key,'source_date',e.target.value)}/></label></div>;})}</fieldset>)}
       </>}
-    </section>}
+    </section></details>}
     <button type="submit" className="customerButton" disabled={docSelection.length>10}>{tr('保存问题','Save question')}</button></fieldset></form>
    {button('读取同田块研究情景','Read same-field research scenarios',async()=>{setResearch(null);const x=await api.researchScenarios(field);if(alive.current)setResearch(x);},!field)}
    {research&&<ManagerResearchScenarioPanelV1 key={field+':'+research.archive_sha256} language={language} result={research}/>}
