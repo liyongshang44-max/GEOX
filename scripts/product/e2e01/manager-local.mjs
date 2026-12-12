@@ -16,7 +16,8 @@ import {pathToFileURL} from 'node:url';
 import {execFileSync} from 'node:child_process';
 import {createDatabasePool} from '../../../apps/server/src/infra/database.ts';
 import {registerManagerPilotModuleV1} from '../../../apps/server/src/modules/product/registerManagerPilotModuleV1.ts';
-import {managerRoute,createBodyAllowed,directory,validatePolicy,field,scope,tenant,issuer,hash} from './contract.mjs';
+import {managerRoute,createBodyAllowed,directory,validatePolicy,field,w123Field,w123ReferenceEnabled,scope,tenant,issuer,hash} from './contract.mjs';
+import {evaluatePreseasonSoilAcidityV1} from '../../../apps/server/src/domain/agronomy/preseason-soil-acidity-v1.mjs';
 const must=(v,c)=>{if(!v)throw Error(c)};
 const root=resolve(process.cwd());
 const cfg=JSON.parse(readFileSync(process.env.GEOX_E2E01_CONFIG,'utf8'));
@@ -45,7 +46,7 @@ const ledger=await pool.query("SELECT migration_id,source_sha256,physical_sha256
 must(ledger.rowCount===1&&ledger.rows[0].migration_id==='geox.manager.p2-p4.persistence.v1'&&ledger.rows[0].source_sha256===cfg.migrationSource&&ledger.rows[0].physical_sha256===cfg.migrationPhysical&&ledger.rows[0].subject_commit===cfg.migrationSubject,'DATABASE_LEDGER');
 const acl=await pool.query("SELECT c.relname, has_table_privilege(current_user,c.oid,'SELECT') r, has_table_privilege(current_user,c.oid,'INSERT') i, (has_table_privilege(current_user,c.oid,'UPDATE') OR has_any_column_privilege(current_user,c.oid,'UPDATE') OR has_table_privilege(current_user,c.oid,'DELETE') OR has_table_privilege(current_user,c.oid,'TRUNCATE') OR has_table_privilege(current_user,c.oid,'TRIGGER') OR has_any_column_privilege(current_user,c.oid,'REFERENCES')) forbidden FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='geox_manager_v1' AND c.relkind='r'");
 must(acl.rowCount===6&&acl.rows.every(x=>x.r&&!x.forbidden&&x.i===(x.relname!=='migration_ledger_v1')),'DATABASE_ACL');
-const exists=async()=>{const r=await pool.query('SELECT field_id FROM public.field_index_v1 WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id=$4',[scope.tenant_id,scope.project_id,scope.group_id,field]);return r.rowCount===1};
+const exists=async(fid=field)=>{const r=await pool.query('SELECT field_id FROM public.field_index_v1 WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id=$4',[scope.tenant_id,scope.project_id,scope.group_id,fid]);return r.rowCount===1};
 const grants=directory(readPolicy,cfg.subject,exists,Date.now,r2);
 must(cfg.writeAdmitted===false||cfg.writeAdmitted===true,'EXPLICIT_WRITE_ADMISSION_REQUIRED');
 let authority,formal;
@@ -62,7 +63,7 @@ app.addHook('preHandler',async(req,reply)=>{
   if(!await formal.current())return reply.code(503).send({ok:false,error:'FORMAL_RUN_APPROVAL_NOT_CURRENT'});
   if(req.method!=='GET'&&(formal.recovery||req.method!=='POST'||req.raw.url!=='/api/v1/manager/fields/field_geox_e2e01_001/crop-reviews/review_geox_e2e01_001/native-assessment'))return reply.code(403).send({ok:false,error:'FORMAL_WRITE_SCOPE_DENIED'});
  }
- if(req.method==='POST'&&req.raw.url==='/api/v1/manager/fields'&&!createBodyAllowed(req.body))return reply.code(403).send({ok:false,error:'E2E01_CREATE_TARGET_DENIED'});
+ if(req.method==='POST'&&req.raw.url==='/api/v1/manager/fields'&&!createBodyAllowed(req.body,r2,validatePolicy(readPolicy(),cfg.subject,r2)))return reply.code(403).send({ok:false,error:'E2E01_CREATE_TARGET_DENIED'});
  if(req.method!=='GET'&&(!cfg.writeAdmitted||validatePolicy(readPolicy(),cfg.subject,r2).phase==='PREWRITE')){
   if(req.method==='POST'&&req.raw.url==='/api/v1/manager/fields'){
    const token=/^Bearer ([^\s]+)$/i.exec(String(req.headers.authorization??''))?.[1];
@@ -116,11 +117,17 @@ if(r2&&broDirectory&&r2RecordedContext.publicHistoricalCrop){
  }catch{console.warn('R2_PUBLIC_BRO_SOURCE_UNAVAILABLE');}
 }
 // Explicit local configuration only. The recorded D2 checkpoint is not a live ADR service.
+const w123Enabled=a=>w123ReferenceEnabled(validatePolicy(readPolicy(),cfg.subject,r2),a,cfg.subject);
+const soilAcidity=(a,program,report)=>{
+ if(!w123Enabled(a)||program.payload.field_id!==w123Field||!['CORN','MAIZE'].includes(program.payload.crop_code.toUpperCase())||program.payload.targets?.yield_target_basis?.product_type!=='GRAIN_MAIZE')return null;
+ const targetScope={...scope,field_id:w123Field};
+ return evaluatePreseasonSoilAcidityV1({target:{test_only:true,evidence_mode:'ISOLATED_FIXTURE',region:'US-DE',soil_class:'MINERAL',crop_code:'CORN',product_type:'GRAIN_MAIZE',scope:targetScope},report_scope:targetScope,expected_report:report.metadata,report});
+};
 const ownerNativeScientific=r2&&cfg.ownerNativeScientific?createOwnerNativeScienceComposition({adrRepo:cfg.ownerNativeScientific.adrRepo,runDirectory:cfg.ownerNativeScientific.runDirectory,readPolicy:()=>validatePolicy(readPolicy(),cfg.subject,r2)}):undefined;
 let stopping=false,timer,poll,polling=false;
 async function shutdown(){if(stopping)return;stopping=true;clearTimeout(timer);clearInterval(poll);try{await app.close();if(formal)await formal.stop();await pool.end();process.exitCode=0;}catch{await pool.end().catch(()=>{});console.error('HOLD_FORMAL_STOP_RECONCILIATION_REQUIRED');process.exitCode=2;}}
 try{
- authority=registerManagerPilotModuleV1(app,pool,{identity:ports.identity,issuer,canonicalTenantRef:tenant,...ports.grants,...formal?.composition,...(r2?{r2DecisionWorkbench:'TEST_ONLY',r2RecordedContext,ownerNativeScientific,r2BasisSources:{select:()=>validatePolicy(readPolicy(),cfg.subject,r2).r2_decision_basis_sources??null,retained:()=>validatePolicy(readPolicy(),cfg.subject,r2).r2_retained_basis_sources??[]}}:{}),customerNativeTwin:createOwnerPolicyNativeTwinComposition({readPolicy:()=>validatePolicy(readPolicy(),cfg.subject,r2),subject:cfg.subject,readApi:new PostgresMcftFieldTwinReadApiV1(pool)})});
+ authority=registerManagerPilotModuleV1(app,pool,{identity:ports.identity,issuer,canonicalTenantRef:tenant,...ports.grants,...formal?.composition,...(r2?{r2DecisionWorkbench:'TEST_ONLY',r2RecordedContext,ownerNativeScientific,r2BasisSources:{select:a=>a.field_id===w123Field?null:validatePolicy(readPolicy(),cfg.subject,r2).r2_decision_basis_sources??null,retained:a=>a.field_id===w123Field?[]:validatePolicy(readPolicy(),cfg.subject,r2).r2_retained_basis_sources??[],evaluateSoilAcidity:soilAcidity,w3ReferenceEnabled:w123Enabled}}:{}),customerNativeTwin:createOwnerPolicyNativeTwinComposition({readPolicy:()=>validatePolicy(readPolicy(),cfg.subject,r2),subject:cfg.subject,readApi:new PostgresMcftFieldTwinReadApiV1(pool)})});
  await app.listen({host:'127.0.0.1',port:14175});
  console.log('E2E01_MANAGER_LOCAL_READY / DB_ROLE_AND_LEDGER_ACL_PASS / '+(formal?'FORMAL_ADR_BOUND':'ADR_NOT_CONFIGURED')+' / WRITE_ADMITTED='+cfg.writeAdmitted);
  for(const sig of ['SIGINT','SIGTERM'])process.once(sig,()=>void shutdown());

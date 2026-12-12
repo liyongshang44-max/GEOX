@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {directory,field,scope,issuer,tenant,membership,managerRoute,createBodyAllowed,fieldActions} from './contract.mjs';
+import {directory,field,w123Field,w123ReferenceEnabled,validatePolicy,scope,issuer,tenant,membership,managerRoute,createBodyAllowed,fieldActions} from './contract.mjs';
 
 test('AWDB transport retry is bounded per TEST_ONLY cycle and excludes permanent or identity failures',()=>{
  const timeout=new DOMException('The operation was aborted due to timeout','TimeoutError');
@@ -211,4 +211,29 @@ test('W3 calculation-only R2 exact program route; no alternate method, field or 
  assert(managerRoute('POST',p,true));assert(!managerRoute('POST',p));
  for(const m of ['GET','PUT','PATCH','DELETE','HEAD','OPTIONS'])assert(!managerRoute(m,p,true));
  for(const x of [p+'/extra',p+'?eta_mm=480',p+'%2f',p.replace(field,'other')])assert(!managerRoute('POST',x,true));
+});
+
+test('W123 explicit second TEST_ONLY land uses existing identity and independent scoped grants',async()=>{
+ let policy={...p,phase:'FIELD',create_status:'REVOKED',field_grants:['READ_FIELD_GEOMETRY'],r2_w123_test_field:{field_id:w123Field,status:'ACTIVE',create_status:'ACTIVE',field_grants:['READ_FIELD_GEOMETRY','READ_FIELD_PROGRAM','WRITE_FIELD_PROGRAM','READ_SOIL_DOCUMENT']}},created=false;
+ const d=directory(()=>policy,subject,async fid=>fid===field||fid===w123Field&&created,Date.now,true);
+ const get=(fid,action)=>d.resolveLandGrant({assertion:a,field_id:fid,action});
+ assert.equal(validatePolicy(policy,subject,true),policy);
+ assert.throws(()=>validatePolicy(policy,subject,false));
+ assert(await get(null,'CREATE_FIELD'));assert.equal(await get(w123Field,'READ_FIELD_PROGRAM'),null);
+ assert(createBodyAllowed({field_id:w123Field,name:'TEST_ONLY 100 ha corn scenario',area_ha:null},true,policy));
+ assert(!createBodyAllowed({field_id:field,name:'x'},true,policy));
+ assert(!createBodyAllowed({field_id:w123Field,name:'TEST_ONLY 100 ha corn scenario',area_ha:100},true,policy));
+ created=true;policy={...policy,revision:2,r2_w123_test_field:{...policy.r2_w123_test_field,create_status:'REVOKED'}};
+ assert.equal(await get(null,'CREATE_FIELD'),null);
+ const g=await get(w123Field,'READ_FIELD_PROGRAM');assert(w123ReferenceEnabled(policy,g,subject));
+ assert(!w123ReferenceEnabled(policy,{...g,field_id:field},subject));
+ assert(!w123ReferenceEnabled(policy,{...g,actor_id:'foreign'},subject));
+ assert.equal(await get(field,'READ_FIELD_PROGRAM'),null);
+ assert.equal(await get(w123Field,'CONFIRM_SOIL_DOCUMENT'),null);
+ assert.deepEqual((await d.resolveLandInventory({assertion:a})).grants.map(x=>x.field_id),[field,w123Field]);
+ const path='/api/v1/manager/fields/'+w123Field+'/programs/prg_r2_x/water-reference';
+ assert(managerRoute('POST',path,true));assert(!managerRoute('POST',path,false));assert(!managerRoute('GET',path,true));assert(!managerRoute('POST',path.replace(w123Field,'other'),true));assert(!managerRoute('POST',path+'?scope=other',true));
+ assert(!managerRoute('POST','/api/v1/manager/fields/'+w123Field+'/customer-native-twin/scenarios',true));
+ policy={...policy,revision:3,r2_w123_test_field:{...policy.r2_w123_test_field,status:'REVOKED',field_grants:[]}};
+ assert.equal(await get(w123Field,'READ_FIELD_PROGRAM'),null);assert(!w123ReferenceEnabled(policy,g,subject));assert.equal((await d.resolveLandInventory({assertion:a})).grants.length,1);
 });
