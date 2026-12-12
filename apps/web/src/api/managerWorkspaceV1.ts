@@ -48,6 +48,7 @@ export function managerApi(transport:ManagerTransport){
   create:(body:{field_id:string;name:string;area_ha?:number})=>call<{field_id:string;field_access_grant_issued:false}>('POST','/api/v1/manager/fields',body),
   boundary:(id:string)=>call<Boundary>('GET',field(id)+'/geometry'),
   recordedContext:(id:string)=>call<RetainedPublicContext>('GET',field(id)+'/recorded-context'),
+  updateLandDetails:(id:string,body:{name:string;area_ha:number|null;expected_updated_ts_ms:number})=>call<{field_id:string;updated_ts_ms:number}>('PUT',field(id),body),
   updateBoundary:(id:string,geometry:Geometry,expected_updated_ts_ms:number)=>call<{updated_ts_ms:number}>('PUT',field(id),{polygon_geojson:geometry,expected_updated_ts_ms}),
   documents:(id:string)=>call<{field_id:string;authority_ceiling:string;scientific_qualification:string;documents:SoilDoc[]}>('GET',soil(id)),
   upload:(id:string,body:{document_id:string;original_name:string;source_label:string;original_base64:string;previous_revision:number;previous_original_sha256:string|null})=>call<unknown>('POST',soil(id),body),

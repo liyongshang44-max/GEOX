@@ -164,6 +164,16 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     assert.equal(drawWrites,0);await archive.getByRole('button',{name:'取消导入',exact:true}).click();assert.equal(drawWrites,0);
     const unchanged=await page.evaluate(p=>fetch(p).then(r=>r.json()),root+'/geometry');assert.deepEqual(unchanged.geometry,after.geometry);assert.equal(unchanged.field_updated_ts_ms,after.field_updated_ts_ms);page.off('request',drawWatch);
     console.log('PASS PRODUCT_EXISTING_BOUNDARY_DRAW_PREVIEW_CANCEL_NO_WRITE_TEST_ONLY');
+    await archive.getByRole('button',{name:'编辑田块基本信息',exact:true}).click();
+    await archive.getByLabel('田块名称',{exact:true}).fill('TEST_ONLY independent 100 ha corn plan · verified archive');
+    await archive.getByLabel('登记面积（ha，可留空）',{exact:true}).fill('110');
+    await archive.getByRole('button',{name:'确认保存田块基本信息',exact:true}).click();
+    await archive.getByText(/田块名称及登记面积已保存并完成原生回读/).waitFor();
+    const savedLand=(await page.evaluate(()=>fetch('/api/v1/manager/fields').then(r=>r.json()))).fields.find(f=>f.field_id===field);
+    assert.equal(savedLand.name,'TEST_ONLY independent 100 ha corn plan · verified archive');assert.equal(savedLand.area_ha,110);
+    const afterLand=await page.evaluate(p=>fetch(p).then(r=>r.json()),root+'/geometry');assert.deepEqual(afterLand.geometry,after.geometry);assert.equal(afterLand.geometry_updated_ts_ms,after.geometry_updated_ts_ms);assert.equal(afterLand.field_updated_ts_ms,savedLand.field_updated_ts_ms);
+    await archive.getByText('110 ha',{exact:true}).waitFor();
+    console.log('PASS PRODUCT_FIELD_ARCHIVE_NAME_REGISTERED_AREA_NATIVE_READBACK_TEST_ONLY');
    }
    await fieldNav.getByRole('button',{name:'生产资料',exact:true}).click();
    await page.getByRole('heading',{name:'土壤报告',exact:true}).waitFor();
