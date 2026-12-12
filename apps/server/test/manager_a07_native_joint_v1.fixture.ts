@@ -339,7 +339,7 @@ try{
   const w3Probe=async(program:any)=>{
    const path=w1Root+'/programs/'+program.payload.program_id+'/water-reference';
    const input={program_fact_id:program.fact_id,eta_mm:520,flow_m3_per_h:200,operating_hours_per_day:10};
-   assert.equal((await req('POST',path,input,'')).statusCode,401);
+   assert.equal((await app.inject({method:'POST',url:path,payload:input})).statusCode,401);
    assert.equal((await req('POST',path,{...input,eta_mm:700})).statusCode,400);
    assert.equal((await req('POST',path,{...input,operating_hours_per_day:25})).statusCode,400);
    assert.equal((await req('POST',path,{...input,area_ha:100})).statusCode,400);
