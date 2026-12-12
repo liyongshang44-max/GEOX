@@ -100,23 +100,23 @@ export function registerManagerDecisionWorkbenchV1(app:FastifyInstance,pool:Pool
  };
  app.post(prefix+"/programs/:program_id/soil-work/:work_id/feedback",{bodyLimit:4096},(req,reply)=>run(req,reply,"WRITE_FIELD_PROGRAM",(c,a,current)=>soilFeedback(req,c,a,current,true)));
  app.get(prefix+"/programs/:program_id/soil-work/:work_id/feedback",(req,reply)=>run(req,reply,"READ_FIELD_PROGRAM",(c,a,current)=>soilFeedback(req,c,a,current,false)));
- app.post(prefix+"/programs",{bodyLimit:32768},(req,reply)=>run(req,reply,"WRITE_FIELD_PROGRAM",async(c,a,current)=>{
+ app.post(prefix+"/programs",{bodyLimit:32768},(req,reply)=>run(req,reply,"WRITE_FIELD_PROGRAM",async(c,a,current,addCheck)=>{
    const input=managerProgramCreateV1.parse(req.body);
-   if(!input.crop_review_id)return createManagerProgramV1(c,a,input,current);
+   if(!input.crop_review_id&&!input.create_planned_season)return createManagerProgramV1(c,a,input,current);
    const token=/^Bearer ([^\s]+)$/i.exec(String(req.headers.authorization??""))?.[1];
    if(!token||!a.field_id)throw new ProgramHoldV1(404,"NOT_FOUND");
-   const review=await authority.authorize(token,a.field_id,"READ_CROP_REVIEW");
-   if(review.actor_id!==a.actor_id||review.tenant_id!==a.tenant_id||review.project_id!==a.project_id||review.group_id!==a.group_id||review.field_id!==a.field_id||review.mapping_version!==a.mapping_version)
+   const review=input.crop_review_id?await authority.authorize(token,a.field_id,"READ_CROP_REVIEW"):null;
+   if(review&&(review.actor_id!==a.actor_id||review.tenant_id!==a.tenant_id||review.project_id!==a.project_id||review.group_id!==a.group_id||review.field_id!==a.field_id||review.mapping_version!==a.mapping_version))
      throw new ProgramHoldV1(409,"CROP_REVIEW_AUTHORITY_MISMATCH");
-   const check=()=>authority.assertCurrent(review,a.field_id,"READ_CROP_REVIEW");
-   check();
+   const check=review?()=>authority.assertCurrent(review,a.field_id,"READ_CROP_REVIEW"):undefined;
+   check?.();if(check)addCheck(check);
    const planned=input.create_planned_season?await authority.authorize(token,a.field_id,"CREATE_PLANNED_SEASON"):null;
    if(planned&&(planned.actor_id!==a.actor_id||planned.tenant_id!==a.tenant_id||planned.project_id!==a.project_id||planned.group_id!==a.group_id||planned.field_id!==a.field_id||planned.mapping_version!==a.mapping_version))
      throw new ProgramHoldV1(409,"PLANNED_SEASON_AUTHORITY_MISMATCH");
    const checkSeason=planned?()=>authority.assertCurrent(planned,a.field_id,"CREATE_PLANNED_SEASON"):undefined;
-   checkSeason?.();
+   checkSeason?.();if(checkSeason)addCheck(checkSeason);
    const result=await createManagerProgramV1(c,a,input,current,check,checkSeason,planned?.grant_source_ref);
-   check();checkSeason?.();
+   check?.();checkSeason?.();
    return result;
  }));
  app.put(prefix+"/programs/:program_id",{bodyLimit:32768},(req,reply)=>run(req,reply,"WRITE_FIELD_PROGRAM",(c,a,current)=>

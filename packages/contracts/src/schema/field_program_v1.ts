@@ -15,9 +15,11 @@ export type FieldProgramTargetsV1 = {
   // Explicit manager harvest-product basis. Never inferred from historical yield or crop identity.
   yield_target_basis?: {
     product_type: "SILAGE_MAIZE" | "GRAIN_MAIZE" | "SOYBEAN_GRAIN";
-    moisture_pct: number;
+    moisture_pct: number | null;
     semantics: "MANAGER_DECLARED_PRODUCTION_TARGET";
   };
+  // Manager-declared intended planting area, not a boundary-derived or planted area.
+  planned_area_ha?: number | null;
   seasonal_irrigation_mm: number | null;
 };
 

@@ -137,7 +137,7 @@ export async function captureManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAu
     ...projected.snapshot,
     assertions:projected.assertions.map(x=>({
       ...x,assertion_id:x.assertion_id+":"+program.fact_id,
-      value:x.kind==="CUSTOMER_GOAL"?{...program.payload.goal_profile,targets:program.payload.targets??null}:x.kind==="DECLARED_FIELD_PROGRAM"&&program.payload.crop_selection?{...(x.value as Record<string,unknown>),crop_selection:program.payload.crop_selection}:x.value,
+      value:x.kind==="CUSTOMER_GOAL"?{...program.payload.goal_profile,targets:program.payload.targets??null,...(program.payload.targets?.planned_area_ha!==undefined?{declared_target_total_kg:program.payload.targets.planned_area_ha!==null&&program.payload.targets.yield_kg_per_ha!==null?program.payload.targets.planned_area_ha*program.payload.targets.yield_kg_per_ha:null}: {})}:x.kind==="DECLARED_FIELD_PROGRAM"&&program.payload.crop_selection?{...(x.value as Record<string,unknown>),crop_selection:program.payload.crop_selection}:x.value,
       limitations:[...x.limitations,"DECLARED_NOT_OBSERVED"],
     })),
     limitations:[...projected.snapshot.limitations,trace?"EXACT_SOURCE_TRACE_PARTIAL_NOT_DECISION_QUALIFIED":soilReport?"PROGRAM_AND_MANAGER_REPORT_PARTIAL":"PROGRAM_ONLY_PARTIAL",...(soilReport?["MANAGER_CONFIRMED_SOIL_REPORT_TRACE_ONLY"]:[]),"NO_HISTORICAL_REPLAY","NO_ACTION_AUTHORITY"],

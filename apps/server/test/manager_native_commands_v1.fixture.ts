@@ -464,6 +464,34 @@ try{
  assert.equal(r2Rows.rowCount,3);assert.equal(await r2Count(),r2Before+5);
  assert.ok(r2Rows.rows.every(x=>!JSON.stringify(x).includes('fixture-native')));
  proof('R2_NATIVE_PG_PROGRAM_VERSION_RACE_EXACT_HISTORY_PARTIAL_BASIS_AND_REVOKED_GRANT_TEST_ONLY');
+ // W1: independent TEST_ONLY single-crop plan, no crop-review requirement.
+ active=true;grants.add('READ_DECISION_BASIS');grants.add('CAPTURE_DECISION_BASIS');
+ const single={...r2Input,request_id:'w1-single-corn',name:'TEST_ONLY 100 ha corn target',season_id:'w1-single-season',crop_code:'CORN',create_planned_season:true,planned_season_period:{start_date:'2028-04-01',end_date:'2028-10-01'},targets:{yield_kg_per_ha:10000,seasonal_irrigation_mm:null,planned_area_ha:100,yield_target_basis:{product_type:'GRAIN_MAIZE',moisture_pct:null,semantics:'MANAGER_DECLARED_PRODUCTION_TARGET'}},budget:null};
+ grants.delete('READ_CROP_REVIEW');grants.delete('CREATE_PLANNED_SEASON');
+ assert.equal((await req('POST',r2Path+'/programs',single)).statusCode,403);
+ grants.add('CREATE_PLANNED_SEASON');
+ assert.equal((await req('POST',r2Path+'/programs',{...single,planned_season_period:{start_date:'2028-02-30',end_date:'2028-10-01'}})).statusCode,400);
+ assert.equal((await req('POST',r2Path+'/programs',{...single,crop_review_id:'forged'})).statusCode,403);
+ await admin.query("UPDATE public.field_season_index_v1 SET status='COMPLETED' WHERE tenant_id=$1 AND field_id=$2 AND season_id=$3",[t,f,r2Season]);
+ const singleResponse=await req('POST',r2Path+'/programs',single);assert.equal(singleResponse.statusCode,200,singleResponse.body);
+ const singlePlan=singleResponse.json().item,singlePath=r2Path+'/programs/'+singlePlan.payload.program_id;
+ assert.equal(singlePlan.payload.status,'DRAFT');assert.equal(singlePlan.payload.crop_selection,undefined);assert.equal(singlePlan.payload.targets.planned_area_ha,100);assert.equal(singlePlan.payload.targets.yield_target_basis.moisture_pct,null);
+ const seasonRead=await req('GET',r2Path+'/programs');assert.equal(seasonRead.statusCode,200,seasonRead.body);assert.ok(seasonRead.json().item.seasons.some((s:any)=>s.season_id===single.season_id&&s.crop==='CORN'&&s.status==='PLANNED'));
+ assert.equal((await req('POST',r2Path+'/programs',single)).statusCode,409);
+ assert.equal((await req('POST',r2Path+'/programs',{...single,request_id:'w1-overlap',season_id:'w1-overlap'})).statusCode,409);
+ const singleBasisResponse=await req('POST',r2Path+'/decision-bases',{program_id:singlePlan.payload.program_id,program_fact_id:singlePlan.fact_id,request_id:'w1-single-basis'});
+ assert.equal(singleBasisResponse.statusCode,200,singleBasisResponse.body);
+ const sb=singleBasisResponse.json().item;const goal=sb.snapshot.assertions.find((x:any)=>x.kind==='CUSTOMER_GOAL');
+ assert.equal(goal.value.declared_target_total_kg,1000000);assert.equal(goal.value.targets.planned_area_ha,100);assert.equal(goal.value.targets.yield_target_basis.moisture_pct,null);
+ assert.equal(sb.basis.status,'PARTIAL');assert.equal(sb.basis.action_authority,false);
+ const singleEdit={goal_profile:single.goal_profile,targets:{...single.targets,yield_target_basis:{...single.targets.yield_target_basis,moisture_pct:15}},constraints:single.constraints,budget:null,expected_fact_id:singlePlan.fact_id};
+ const editSingle=await req('PUT',singlePath,singleEdit);assert.equal(editSingle.statusCode,200,editSingle.body);
+ assert.equal(editSingle.json().item.payload.targets.yield_target_basis.moisture_pct,15);
+ assert.deepEqual((await req('GET',singlePath+'/versions/'+singlePlan.fact_id)).json().item,singlePlan);
+ assert.deepEqual((await req('GET',r2Path+'/decision-bases/'+sb.fact_id)).json().item,sb);
+ assert.equal((await req('PUT',singlePath,singleEdit)).statusCode,409);
+ proof('FOP_W1_NATIVE_PG_SINGLE_CROP_PLANNED_SEASON_100HA_1000T_UNKNOWN_MOISTURE_TEST_ONLY');
+
 
  // Asset Line: existing native Sampling routes + P2 report + FOP successor report loader.
  // Both identities below are explicitly isolated fixtures, never a real Manager credential.
