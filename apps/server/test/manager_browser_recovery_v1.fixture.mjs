@@ -476,7 +476,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
       assert.equal(revised.payload.targets.seasonal_irrigation_mm,200);assert.equal(revised.payload.constraints.max_irrigation_mm_per_day,1.5);assert.equal(revised.payload.targets.yield_kg_per_ha,10000);
       await waterPlan.getByText('已保存季节水量：200,000 m³/season；已保存每日上限：1,500 m³/day。',{exact:true}).waitFor();
       await tab('科学');await diagnosis.getByText(/pH 6\.2.*达到或高于参考目标 pH/).waitFor();
-      const exactBasis=await page.evaluate(p=>fetch(p).then(r=>r.json()),programPath+'/versions/'+revised.fact_id+'/decision-bases');
+      const exactBasis=await page.evaluate(p=>fetch(p).then(r=>r.json()).then(x=>x.item),programPath+'/versions/'+revised.fact_id+'/decision-bases');
       assert.equal(exactBasis.basis.manager_soil_report.document_id,corrected.document_id);assert.equal(exactBasis.basis.manager_soil_report.revision,corrected.revision);
       await tab('资源');const supply=page.getByRole('region',{name:'季节水分与供水资源参考'});
       await supply.getByLabel('声明供水流量 m³/h').fill('200');await supply.getByLabel('声明每日可供水小时').fill('10');

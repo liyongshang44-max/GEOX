@@ -416,9 +416,21 @@ function Workbench({transport,land,entry,onLandRead}:{transport:ManagerTransport
   if(seasonal===p.payload.targets.seasonal_irrigation_mm&&daily===p.payload.constraints.max_irrigation_mm_per_day)return;
   const data=editable({...formOf(p),irrigation:asText(seasonal),daily:asText(daily)});
   const next=await call<Program>("PUT","/programs/"+part(p.payload.program_id),{...data,expected_fact_id:p.fact_id});
-  const saved=await call<Program>("GET","/programs/"+part(p.payload.program_id));
+  let saved:Program;try{saved=await call<Program>("GET","/programs/"+part(p.payload.program_id));}catch{throw new ReadError("用水计划已提交，回读未确认",0,true);}
   if(saved.fact_id!==next.fact_id||saved.payload.revision?.previous_fact_id!==p.fact_id||saved.payload.targets.seasonal_irrigation_mm!==seasonal||saved.payload.constraints.max_irrigation_mm_per_day!==daily||saved.payload.targets.yield_kg_per_ha!==p.payload.targets.yield_kg_per_ha||saved.payload.targets.planned_area_ha!==p.payload.targets.planned_area_ha){setUnknown(true);throw Error("用水计划已提交但回读不符，请核对当前版本，不重复提交");}
-  accept(saved);await load();await captureFor(saved,selection);
+  accept(saved);await captureFor(saved,selection);await load();
+ };
+ const recoverBasis=async(p:Program)=>{
+  if(await lookupBasis(p))return;
+  const previousId=p.payload.revision?.previous_fact_id;
+  if(!previousId){await captureFor(p);return;}
+  const prior=await call<Program>("GET","/programs/"+part(p.payload.program_id)+"/versions/"+part(previousId));
+  if(prior.fact_id!==previousId)throw Error("上一计划版本不符");
+  const oldBasis=await call<Basis|null>("GET","/programs/"+part(p.payload.program_id)+"/versions/"+part(previousId)+"/decision-bases");
+  if(oldBasis)verifyBasis(prior,oldBasis);
+  const r=oldBasis?.basis.manager_soil_report;
+  if(r){const fresh=await api.documents(field);if(fresh.field_id!==field||!fresh.documents.some(d=>d.latest_revision&&d.current_context_eligible&&reportKey(d)===reportKey(r)))throw Error("上一版本报告已不是当前有效报告，请通过工作安排明确关联新报告");}
+  await captureFor(p,r?{document_id:r.document_id,revision:r.revision,candidate_sha256:r.candidate_sha256}:undefined);
  };
  const startExistingSeason=()=>{setEditing(false);setSelectedReview(null);setNewSeason(false);setChosenCrop("");setSeasonId("");setSelectionReason("");setCurrent(null);setBasis(null);setHistory(null);setHistoryBasis(null);setBasisState("idle");setForm(empty());setPanel("plan");setPlanOpen(true);};
  const startSingleCrop=()=>{startExistingSeason();setNewSeason(true);setChosenCrop("CORN");setSeasonId("season-"+crypto.randomUUID());setPeriodStart("");setPeriodEnd("");setForm({...empty(),name:"玉米生产计划",yieldBasis:{product_type:"GRAIN_MAIZE",moisture_pct:null,semantics:"MANAGER_DECLARED_PRODUCTION_TARGET"}});};
@@ -651,7 +663,7 @@ function Workbench({transport,land,entry,onLandRead}:{transport:ManagerTransport
  {panel==="science"&&!current&&<ProductSectionCard title="科学评估"><p>尚未选择生产计划，不能关联当前决策依据。已有土壤报告可在生产资料中读取；全季田块预测、目标可实现性及自动推荐尚未建立。</p><button type="button" className="customerButton" onClick={()=>setPanel("data")}>查看生产资料</button></ProductSectionCard>}
  {panel==="science"&&<>{current&&<ProductSectionCard title="科学评价与资料依据">
   <section aria-label="生产条件评估摘要"><h3>当前计划的生产条件</h3><p>计划目标：{valueText(current.payload.targets.yield_kg_per_ha==null?null:current.payload.targets.yield_kg_per_ha/1000," t/ha")}；全季产量可实现性尚未建立。</p><div className="r2StageRows">{[{name:"土地",state:contextLoading?"读取中":boundary?.geometry?"已有登记边界，实际可耕面积待确认":boundary?"待补边界":"边界暂不可读取",next:"land" as const},{name:"土壤",state:docs===null?"报告有效性待核对":currentDiagnosis?.result.status==="REFERENCE_EVALUATED"?"已取得当前报告的隔离参考诊断":reportOptions.length?"已有确认报告，待关联或更新诊断":"待补有效确认报告",next:"data" as const},{name:"气候",state:stations?"已有站点历史；非田块预测":"田块气候评价待建立",next:"data" as const},{name:"作物",state:cropName(current.payload.crop_code)+"为经理计划选择；品种与适宜窗口待确认",next:"plan" as const},{name:"水分",state:"本田需水及实际蒸散未知；有界研究参考独立展示",next:"resources" as const},{name:"资源",state:"实际可用量、权利、农机及人员待核对",next:"resources" as const}].map(row=><article key={row.name}><div><strong>{row.name}</strong><p>{row.state}</p></div><button type="button" className="customerButton" disabled={busy} onClick={()=>setPanel(row.next)}>查看资料</button></article>)}</div><p>待处理补测候选：{currentDiagnosis?.result.status==="REFERENCE_EVALUATED"?newCandidates.length+" 项（非执行任务）":"尚未取得当前诊断，不能认定为零"}。</p>{button("查看准备工作及反馈",async()=>{setPanel("work");await readWorkStatuses(current);},unknown)}</section>
-  {basisState!=='saved'&&<>{button("核对已保存资料",async()=>{try{await lookupBasis(current);}catch{}},unknown)}{button("补存当前决策资料",()=>captureFor(current),unknown)}</>}
+  {basisState!=='saved'&&<>{button("核对已保存资料",async()=>{try{await lookupBasis(current);}catch{}},unknown)}{button("补存当前决策资料",()=>recoverBasis(current),unknown)}</>}
   {basis?.basis.manager_soil_diagnosis&&!currentDiagnosis&&<p>已有历史诊断，但当前报告版本尚未核对或已变化；需要更新评价。</p>}{basis?.basis.manager_soil_diagnosis&&<SoilDiagnosisView diagnosis={basis.basis.manager_soil_diagnosis} onCandidate={!!currentDiagnosis&&!busy&&!unknown&&current.payload.status==="DRAFT"?(w=>{const existing=candidateWorkFor(w);if(existing){setWorkId(existing.fact_id);setWorkReason("");setWorkFeedback(null);setReportId("");}else setWorkReason("样本 "+w.sample_id+"：补测缓冲 pH 或石灰需求，确认代表性；基于隔离测试参考诊断");setPanel("work");}):undefined}/>}
   <details><summary>技术追溯与历史资料</summary><p>科学证据未绑定时保持 PARTIAL，所有来源在读取时重新核权。</p>
   {button("保存新的决策时点",async()=>{if(!current)return;setBasis(null);setBasisState('saving');const x=await call<Basis>("POST","/decision-bases",{program_id:current.payload.program_id,program_fact_id:current.fact_id,request_id:crypto.randomUUID()});verifyBasis(current,x);await lookupBasis(current);},unknown)}
