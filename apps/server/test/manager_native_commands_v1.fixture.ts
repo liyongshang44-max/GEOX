@@ -97,6 +97,12 @@ try{
   return {contract_version:'geox.adr-a07-customer-evidence.v1',authority_class:'RETRIEVAL_EVIDENCE_NON_SCIENTIFIC',display_status:'AUTHORIZED_RECORDED_EVIDENCE',approval_ref:'TEST_ONLY_FIXTURE_DISPLAY',valid_until:new Date(now+30000).toISOString(),request,items:[{knowledge_ref:candidate,source_ref:authorityRef('Source','fixture-source'),artifact_ref:authorityRef('SourceArtifact','fixture-artifact'),claim_ref:authorityRef('Claim','fixture-claim'),qualification_ref:authorityRef('ScientificQualificationDecision','fixture-qualification'),artifact_sha256:'sha256:'+'a'.repeat(64),crop_code:'SOYBEAN',source_title:'TEST_ONLY soybean source',publication:{year:'2024',citation:'TEST_ONLY synthetic knowledge'},summary:'TEST_ONLY bounded source assertion',allowed_use:'FIXTURE',limitations:['TEST_ONLY regional model limitation'],conditions:['TEST_ONLY target conditions not verified'],inspection_ref:authorityRef('AuthorizationDecisionAudit','fixture-inspection'),rights_policy_ref:authorityRef('RightsPolicy','fixture-policy'),rights_grant_refs:[authorityRef('RightsGrant','fixture-rights')],rights_checked_at:new Date(now).toISOString()}],coverage_crops:['SOYBEAN'],action_authority:false,applicability_authority:false};
  };
  authorityConfig.r2DecisionWorkbench='TEST_ONLY';
+ // The actual ADR consumer is enabled only for this explicitly isolated, server-owned target.
+ authorityConfig.r2BasisSources={select:()=>null,evaluateSoilAcidity:(a,program,report)=>{
+  if(!assetW2Enabled||a.tenant_id!==t||a.project_id!==p||a.group_id!==g||a.field_id!==assetW2Field||program.payload.field_id!==assetW2Field||program.payload.crop_code!=='CORN'||program.payload.targets?.yield_target_basis?.product_type!=='GRAIN_MAIZE')return null;
+  const scope={tenant_id:t,project_id:p,group_id:g,field_id:assetW2Field};
+  return evaluatePreseasonSoilAcidityV1({target:{test_only:true,evidence_mode:'ISOLATED_FIXTURE',region:'US-DE',soil_class:'MINERAL',crop_code:'CORN',product_type:'GRAIN_MAIZE',scope},report_scope:scope,expected_report:report.metadata,report});
+ }};
  registerManagerPilotModuleV1(app,runtime,authorityConfig);await app.ready();
  const create={field_id:f,name:'native fixture land',area_ha:2};
  assert.equal((await req('POST',base,create,'')).statusCode,401);
@@ -598,6 +604,19 @@ try{
   const confirmation=await req('POST',w2Soil+'/'+w2Id+'/confirm',{revision:d.revision,candidate_sha256:d.candidate_sha256,confirm:true});assert.equal(confirmation.statusCode,200,confirmation.body);
   return {...d,confirmation_fact_id:confirmation.json().confirmation_fact_id,original_base64};
  };
+ const w2ProgramResponse=await req('POST',w2Path+'/programs',{...single,request_id:'w2-single-corn',season_id:'w2-isolated-season'});
+ assert.equal(w2ProgramResponse.statusCode,200,w2ProgramResponse.body);const w2Program=w2ProgramResponse.json().item;
+ const w2ProgramPath=w2Path+'/programs/'+w2Program.payload.program_id;
+ const captureW2=async(version:any,request_id:string,report?:any)=>{
+  const x=await req('POST',w2Path+'/decision-bases',{program_id:w2Program.payload.program_id,program_fact_id:version.fact_id,request_id,...(report?{soil_report:{document_id:w2Id,revision:report.revision,candidate_sha256:report.candidate_sha256}}:{})});
+  assert.equal(x.statusCode,200,x.body);return x.json().item;
+ };
+ const draftW2=async(version:any,basis:any,request_id:string,reason:string)=>{
+  const x=await req('POST',w2ProgramPath+'/soil-work',{request_id,expected_program_fact_id:version.fact_id,basis_fact_id:basis.fact_id,reason,responsible_party:null});
+  assert.equal(x.statusCode,200,x.body);return x.json().item;
+ };
+ const w2Baseline=await captureW2(w2Program,'w2-base');
+ const w2FirstWork=await draftW2(w2Program,w2Baseline,'w2-report-need','TEST_ONLY obtain current pH report');
  const low=await uploadW2(5.2,null);
  const w2Manager=createManagerAuthorizerV1(authorityConfig);
  const loadW2=async(d:typeof low,current:boolean)=>{
@@ -614,6 +633,24 @@ try{
  const lo=await loadW2(low,true),lowDiagnosis=evaluate(lo);
  assert.equal(lowDiagnosis.status,'REFERENCE_EVALUATED');assert.equal(lowDiagnosis.assessments[0].diagnosis,'LOW_PH_RISK');assert.equal(lowDiagnosis.candidate_work.length,1);
  assert.equal(lowDiagnosis.report_ref.confirmation_fact_id,low.confirmation_fact_id);
+ const editW2=async(version:any,targets:any)=>{
+  const x=await req('PUT',w2ProgramPath,{goal_profile:version.payload.goal_profile,targets,constraints:version.payload.constraints,budget:version.payload.budget,expected_fact_id:version.fact_id});
+  assert.equal(x.statusCode,200,x.body);return x.json().item;
+ };
+ const w2LowVersion=await editW2(w2Program,{...w2Program.payload.targets,seasonal_irrigation_mm:0});
+ const w2LowBasis=await captureW2(w2LowVersion,'w2-low-basis',low);
+ assert.deepEqual(w2LowBasis.basis.manager_soil_diagnosis.result,lowDiagnosis);
+ assert.equal(w2LowBasis.basis.manager_soil_diagnosis.report_sha256,w2LowBasis.basis.manager_soil_report_sha256);
+ const feedbackW2=async(work:any,version:any,basis:any,report:any,decision:'REVISE'|'MAINTAIN',reason:string)=>{
+  const path=w2ProgramPath+'/soil-work/'+work.fact_id+'/feedback';
+  const x=await req('POST',path,{document_id:w2Id,revision:report.revision,candidate_sha256:report.candidate_sha256,successor_program_fact_id:version.fact_id,successor_basis_fact_id:basis.fact_id,decision,reason});
+  assert.equal(x.statusCode,200,x.body);return {path,item:x.json().item};
+ };
+ const w2LowFeedback=await feedbackW2(w2FirstWork,w2LowVersion,w2LowBasis,low,'REVISE','TEST_ONLY manager revised declared constraint after reviewing the reference result; no scientific water prescription');
+ assert.equal(w2LowFeedback.item.feedback.soil_diagnosis.result_sha256,lowDiagnosis.result_sha256);
+ assert.equal(w2LowFeedback.item.feedback.soil_diagnosis.candidate_work.length,1);
+ assert.equal(w2LowFeedback.item.feedback.scientific_consumption,'TEST_ONLY_REFERENCE_EVALUATED');
+ const w2SecondWork=await draftW2(w2LowVersion,w2LowBasis,'w2-check-correction','TEST_ONLY review corrected report following low pH reference candidate');
  const corrected=await uploadW2(6.2,low);
  assert.equal(low.revision,1);assert.equal(corrected.revision,2);assert.equal(corrected.previous_original_sha256,low.original_sha256);
  assert.notEqual(low.original_sha256,corrected.original_sha256);assert.notEqual(low.candidate_sha256,corrected.candidate_sha256);assert.equal(low.boundary_sha256,corrected.boundary_sha256);
@@ -621,6 +658,23 @@ try{
  assert.equal(highDiagnosis.status,'REFERENCE_EVALUATED');assert.equal(highDiagnosis.assessments[0].diagnosis,'AT_OR_ABOVE_TARGET_PH');assert.equal(highDiagnosis.candidate_work.length,0);
  assert.equal(highDiagnosis.report_ref.confirmation_fact_id,corrected.confirmation_fact_id);
  assert.notEqual(lowDiagnosis.result_sha256,highDiagnosis.result_sha256);
+ const w2HighVersion=await editW2(w2LowVersion,w2LowVersion.payload.targets);
+ const w2HighBasis=await captureW2(w2HighVersion,'w2-high-basis',corrected);
+ assert.deepEqual(w2HighBasis.basis.manager_soil_diagnosis.result,highDiagnosis);
+ assert.equal(w2HighBasis.basis.manager_soil_diagnosis.result.candidate_work.length,0);
+ const w2HighFeedback=await feedbackW2(w2SecondWork,w2HighVersion,w2HighBasis,corrected,'MAINTAIN','TEST_ONLY corrected report does not trigger this reference candidate; maintain plan');
+ assert.equal(w2HighFeedback.item.feedback.soil_diagnosis.result_sha256,highDiagnosis.result_sha256);
+ assert.equal(w2HighFeedback.item.feedback.soil_diagnosis.candidate_work.length,0);
+ for(const [version,basis,feedback] of [[w2LowVersion,w2LowBasis,w2LowFeedback],[w2HighVersion,w2HighBasis,w2HighFeedback]] as const){
+  const readBasis=await req('GET',w2Path+'/decision-bases/'+basis.fact_id);assert.equal(readBasis.statusCode,200,readBasis.body);assert.deepEqual(readBasis.json().item,basis);
+  const readFeedback=await req('GET',feedback.path);assert.equal(readFeedback.statusCode,200,readFeedback.body);assert.deepEqual(readFeedback.json().item.feedback,feedback.item.feedback);
+  assert.deepEqual((await req('GET',w2ProgramPath+'/versions/'+version.fact_id)).json().item,version);
+ }
+ grants.delete('READ_SOIL_DOCUMENT');
+ assert.equal((await req('GET',w2Path+'/decision-bases/'+w2LowBasis.fact_id)).statusCode,403);
+ assert.equal((await req('GET',w2HighFeedback.path)).statusCode,403);
+ grants.add('READ_SOIL_DOCUMENT');
+ proof('FOP_W2_NATIVE_PG_ACTUAL_ADR_RESULT_SUCCESSOR_BASIS_FEEDBACK_AND_HISTORY_TEST_ONLY');
  assert.deepEqual(evaluate(await loadW2(low,false)),lowDiagnosis);
  assert.equal(evaluatePreseasonSoilAcidityV1({target:{...target,scope:{...w2Scope,field_id:'wrong-field'}},report_scope:w2Scope,expected_report:hi.metadata,report:hi}).status,'NOT_EVALUATED');
  assert.equal(evaluatePreseasonSoilAcidityV1({target,report_scope:w2Scope,expected_report:lo.metadata,report:hi}).status,'NOT_EVALUATED');
