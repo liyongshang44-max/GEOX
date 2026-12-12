@@ -319,7 +319,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
      await page.getByLabel('玉米 目标含水率 %',{exact:true}).fill('65');
      await page.getByLabel('玉米 候选目标产量 t/ha',{exact:true}).fill('45');
      assert.equal(await page.getByLabel('大豆 候选目标产量 t/ha',{exact:true}).inputValue(),'2.8');
-     await page.getByText('全田目标估算：90 t（登记面积，实际种植面积待确认）',{exact:true}).waitFor();
+     await page.getByText('计划种植面积尚未确认，目标总量待确定。登记面积和边界面积不自动作为计划面积。',{exact:true}).first().waitFor();
      assert.deepEqual((await page.evaluate(p=>fetch(p).then(r=>r.json()),root+'/programs')).item,before.item);
      assert.equal(await page.getByText('预计贡献毛利（非净利润；后续经营参考）',{exact:true}).count(),0);
     }
@@ -328,7 +328,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     await page.getByLabel('计划名称',{exact:true}).fill('TEST_ONLY selected crop plan');
     for(const label of ['产量','品质','残留控制','节水','成本'])await page.getByLabel(label,{exact:true}).selectOption('medium');
     await page.getByText('作物目标与经营约束（可选）',{exact:true}).click();
-    if(expected.production){assert.equal(await page.getByLabel('目标产量 t/ha',{exact:true}).inputValue(),'45000');assert.equal(await page.getByLabel('预算币种（如 USD）',{exact:true}).inputValue(),'');}
+    if(expected.production){assert.equal(await page.getByLabel('目标产量 t/ha',{exact:true}).inputValue(),'45');assert.equal(await page.getByLabel('预算币种（如 USD）',{exact:true}).inputValue(),'');}
     else await page.getByLabel('预算币种（如 USD）',{exact:true}).fill('EUR');
     assert.equal(await page.getByLabel('计划作物季标识').count(),0);
     const auto=page.waitForResponse(r=>r.url()===origin+root+'/decision-bases'&&r.request().method()==='POST');
