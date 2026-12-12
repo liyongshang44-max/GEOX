@@ -61,6 +61,6 @@ export async function readPreseasonSoilWorkV1(c:Db,a:Input["scope"],program:stri
  ports.check();
  const q=await c.query(`SELECT fact_id,occurred_at,record_json FROM public.facts WHERE ${where} ORDER BY occurred_at DESC,fact_id DESC LIMIT 101`,scoped(a,program));
  if(q.rows.length>100)return fail(409,"WORK_LIST_LIMIT");
- const items=[];for(const row of q.rows)items.push(await decode(row,a,program,ports));
+ const items:Awaited<ReturnType<typeof decode>>[]=[];for(const row of q.rows)items.push(await decode(row,a,program,ports));
  ports.check();return items;
 }
