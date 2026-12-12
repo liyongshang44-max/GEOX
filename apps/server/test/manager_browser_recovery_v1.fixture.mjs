@@ -398,6 +398,11 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
    await page.getByText('工作状态：已保存草案（未派发）',{exact:true}).waitFor();
    assert.equal(await page.getByRole('button',{name:'保存报告对应的后继依据',exact:true}).isEnabled(),false);
    assert.equal(await page.getByRole('button',{name:'确认并保存计划反馈',exact:true}).isEnabled(),false);
+   const feedbackPath=soilWorkPath+'/'+work.fact_id+'/feedback';
+   // The original browser grant intentionally excludes soil reads. Prove denial before the isolated report is admitted.
+   assert.equal(await page.evaluate(p=>fetch(p).then(r=>r.status),feedbackPath),403);
+   const report=joint.r2.addBrowserReport?await joint.r2.addBrowserReport():null;
+   if(report){const emptyFeedback=await receive('GET',feedbackPath,()=>page.getByRole('button',{name:'回读修订记录',exact:true}).click());assert.equal(emptyFeedback,null);}
    await page.getByLabel('季节灌溉目标 mm',{exact:true}).fill('0');
    const programPath=root+'/programs/'+first.payload.program_id;
    const next=await receive('PUT',programPath,()=>page.getByRole('button',{name:'保存新版本',exact:true}).click());
@@ -406,6 +411,28 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
    await page.getByText('计划版本与历史',{exact:true}).click();
    const old=await receive('GET',programPath+'/versions/'+first.fact_id,()=>page.getByRole('button',{name:'回读上一版本',exact:true}).click());
    assert.deepEqual(old,first);
+   let confirmedFeedback=null;
+   if(report){
+    await page.getByRole('button',{name:'刷新已确认报告',exact:true}).click();
+    const reportKey=report.document_id+':'+report.revision+':'+report.candidate_sha256;
+    await page.getByLabel('选择已确认报告',{exact:true}).selectOption(reportKey);
+    const successor=await receive('POST',root+'/decision-bases',()=>page.getByRole('button',{name:'保存报告对应的后继依据',exact:true}).click());
+    assert.equal(successor.basis.program_fact_id,next.fact_id);
+    assert.equal(successor.basis.manager_soil_report.candidate_sha256,report.candidate_sha256);
+    assert.equal(successor.basis.manager_soil_report.original_sha256,report.original_sha256);
+    assert.equal(successor.basis.manager_soil_report.confirmation_fact_id,report.confirmation_fact_id);
+    assert.equal(successor.basis.status,'PARTIAL');assert.equal(successor.basis.action_authority,false);
+    await page.getByText(/已保存报告依据：r2-browser-work-report/).waitFor();
+    await page.getByLabel('计划处理方式',{exact:true}).selectOption('REVISE');
+    await page.getByLabel('修订或维持理由',{exact:true}).fill('TEST_ONLY manager revised declared irrigation constraint after report');
+    confirmedFeedback=await receive('POST',feedbackPath,()=>page.getByRole('button',{name:'确认并保存计划反馈',exact:true}).click());
+    assert.equal(confirmedFeedback.feedback.baseline_basis_fact_id,saved.fact_id);
+    assert.equal(confirmedFeedback.feedback.successor_basis_fact_id,successor.fact_id);
+    assert.equal(confirmedFeedback.feedback.successor_program_fact_id,next.fact_id);
+    assert.equal(confirmedFeedback.feedback.sampling_execution,'NOT_ESTABLISHED');
+    assert.equal(confirmedFeedback.feedback.scientific_consumption,'NOT_ESTABLISHED');
+    await page.getByText(/经理反馈：修订计划/).waitFor();
+   }
    await page.getByRole('button',{name:'退出登录',exact:true}).click();
    if(joint.realGateway)await page.waitForURL(origin+'/auth/logged-out');
    await page.goto(origin+'/manager');
@@ -424,8 +451,13 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
    assert.deepEqual(workRows[0].draft,work.draft);
    await page.getByLabel('已保存资料工作',{exact:true}).selectOption(work.fact_id);
    await page.getByText('工作状态：已保存草案（未派发）',{exact:true}).waitFor();
-   const noFeedback=await receive('GET',soilWorkPath+'/'+work.fact_id+'/feedback',()=>page.getByRole('button',{name:'回读修订记录',exact:true}).click());
-   assert.equal(noFeedback,null);
+   if(confirmedFeedback){
+    const recoveredFeedback=await receive('GET',feedbackPath,()=>page.getByRole('button',{name:'回读修订记录',exact:true}).click());
+    assert.equal(recoveredFeedback.fact_id,confirmedFeedback.fact_id);
+    assert.deepEqual(recoveredFeedback.feedback,confirmedFeedback.feedback);
+    await page.getByText(/经理反馈：修订计划/).waitFor();
+    console.log('PASS R2_BROWSER_CONFIRMED_REPORT_SUCCESSOR_BASIS_MANAGER_FEEDBACK_TEST_ONLY');
+   }
    console.log('PASS R2_BROWSER_SOIL_WORK_DRAFT_EXACT_BASIS_AND_RELOGIN_READBACK_TEST_ONLY');
    await page.getByText('计划版本：'+first.fact_id,{exact:true}).waitFor();
    console.log('PASS R2_MANAGER_BROWSER_CREATE_EDIT_EXACT_HISTORY_FRESH_SESSION_BASIS_TEST_ONLY',JSON.stringify({identity:joint.realGateway?'REAL_KEYCLOAK_FDW':'ISOLATED_IDENTITY',program_id:first.payload.program_id,first_fact_id:first.fact_id,next_fact_id:next.fact_id,basis_fact_id:saved.fact_id}));

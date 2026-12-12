@@ -331,7 +331,22 @@ try{
  try{pair=await persistCustomerNativeRuntimeTestOnlyV1({pool:runtime,scope:r2Scope,runtime_chain_id:chain,state:run.state,forecast:run.forecast,parameter_sources:run.parameter_source_resolution,selected_evidence_refs:run.selected_evidence_refs,previous_state_record_ref:null,previous_state_record_hash:null,customer_config:config});}
  finally{if(oldI1===undefined)delete process.env.MCFT_I1_TEST_ONLY;else process.env.MCFT_I1_TEST_ONLY=oldI1;}
  r2Selection={purpose:'TEST_ONLY_TRACE_CAPTURE_AND_READ',approval_ref:'test:r2-source-trace',actor_id:actorId,mapping_version:mappingVersion,valid_from:new Date().toISOString(),valid_until:new Date(Date.now()+240000).toISOString(),scope:r2Scope,mcft:{runtime_chain_id:chain,exact_pair:{state_record_ref:pair.state_record.object_ref,state_record_hash:pair.state_record.object_hash,forecast_record_ref:pair.forecast_record.object_ref,forecast_record_hash:pair.forecast_record.object_hash}}};
- const r2Browser=await exerciseManagerBrowserRecovery(app,f,base+'/'+f+'/decision-bases',{realGateway:realManager,climate:!!climateHistory,r2:{season:r2Season,actor:actorId,pair}});
+ const soilActions=['READ_SOIL_DOCUMENT','UPLOAD_SOIL_DOCUMENT','CONFIRM_SOIL_DOCUMENT'] as const;
+ const addBrowserReport=async()=>{
+  for(const action of soilActions)grants.add(action);
+  const soil='/api/v1/fields/'+f+'/soil-documents';
+  const point=climateGeometry?'51.4962957,4.3779148':'1,1';
+  const csv='sample_id,sampled_on,latitude_deg,longitude_deg,depth_top_cm,depth_bottom_cm,analyte,value,unit,method\ns1,2026-01-01,'+point+',0,10,ph_water,6.8,pH,water_1_1\n';
+  const uploaded=await req('POST',soil,{document_id:'r2-browser-work-report',original_name:'r2-browser-work-report.csv',source_label:'TEST_ONLY isolated browser feedback fixture',original_base64:Buffer.from(csv).toString('base64'),previous_original_sha256:null,previous_revision:0});
+  assert.equal(uploaded.statusCode,200,uploaded.body);
+  const report=uploaded.json();
+  const confirmed=await req('POST',soil+'/r2-browser-work-report/confirm',{revision:1,candidate_sha256:report.candidate_sha256,confirm:true});
+  assert.equal(confirmed.statusCode,200,confirmed.body);
+  return {document_id:'r2-browser-work-report',revision:1,candidate_sha256:report.candidate_sha256,original_sha256:report.original_sha256,confirmation_fact_id:confirmed.json().confirmation_fact_id};
+ };
+ let r2Browser;
+ try{r2Browser=await exerciseManagerBrowserRecovery(app,f,base+'/'+f+'/decision-bases',{realGateway:realManager,climate:!!climateHistory,r2:{season:r2Season,actor:actorId,pair,addBrowserReport}});}
+ finally{for(const action of soilActions)grants.delete(action);}
  assert.ok(r2Browser?.program&&r2Browser?.basis);
  const sourceGrant=r2Selection;
  // Explicit absence of source authorization must not expose a retained reference.
