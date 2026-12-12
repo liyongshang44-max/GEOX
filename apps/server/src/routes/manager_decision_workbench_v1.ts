@@ -11,9 +11,13 @@ import {recordPreseasonSoilFeedbackV1} from "../domain/program/preseason_soil_fe
 
 import {managerSoilReportSelectionV1,loadManagerConfirmedSoilReportV1,managerSoilReportReaderV1,type ManagerSoilReportReaderV1} from "../domain/field/manager_confirmed_soil_report_v1.js";
 
+import {evaluateSeasonalMaizeWaterYieldReferenceV1} from "../domain/soil_water/seasonal_maize_water_yield_reference_v1.js";
+import {calculateDeclaredWaterSupplyV1} from "../domain/field/declared_water_supply_v1.js";
+
 const id=z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/);
 const exact=z.object({program_id:id,program_fact_id:id,request_id:id,soil_report:managerSoilReportSelectionV1.optional()}).strict();
 const query=z.object({fact_id:id.optional()}).strict();
+const waterReference=z.object({program_fact_id:id,eta_mm:z.union([z.literal(480),z.literal(520),z.literal(540)]),flow_m3_per_h:z.number().finite().min(0).max(1e9).nullable(),operating_hours_per_day:z.number().finite().min(0).max(24).nullable()}).strict();
 const prefix="/api/v1/manager/fields/:field_id";
 const readActions=new Set<ManagerActionV1>(["READ_FIELD_PROGRAM","READ_DECISION_BASIS"]);
 export function registerManagerDecisionWorkbenchV1(app:FastifyInstance,pool:Pool,authority:ManagerAuthorizerV1,sources?:ManagerBasisSourcesV1){
@@ -121,7 +125,20 @@ export function registerManagerDecisionWorkbenchV1(app:FastifyInstance,pool:Pool
  }));
  app.put(prefix+"/programs/:program_id",{bodyLimit:32768},(req,reply)=>run(req,reply,"WRITE_FIELD_PROGRAM",(c,a,current)=>
    editManagerProgramV1(c,a,(req.params as any).program_id,managerProgramEditV1.parse(req.body),current)));
- app.get(prefix+"/programs",(req,reply)=>run(req,reply,"READ_FIELD_PROGRAM",(c,a)=>listManagerProgramInputsV1(c,a)));
+ app.get(prefix+"/programs",(req,reply)=>run(req,reply,"READ_FIELD_PROGRAM",async(c,a)=>({...await listManagerProgramInputsV1(c,a),...(sources?.w3ReferenceEnabled?.(a)===true?{w3_reference_available:true}:{})})));
+ // Calculation-only POST, existing read grant and read-only DB transaction; no persisted facts.
+ app.post(prefix+"/programs/:program_id/water-reference",{bodyLimit:4096},(req,reply)=>run(req,reply,"READ_FIELD_PROGRAM",async(c,a)=>{
+   if(sources?.w3ReferenceEnabled?.(a)!==true)throw new ProgramHoldV1(403,"W3_REFERENCE_SCOPE_DENIED");
+   if(Object.keys((req.query??{}) as object).length)throw new ProgramHoldV1(400,"QUERY_INVALID");
+   const b=waterReference.parse(req.body),p=await readCurrentManagerProgramV1(c,a,(req.params as any).program_id);
+   if(p.fact_id!==b.program_fact_id)throw new ProgramHoldV1(409,"PROGRAM_VERSION_CONFLICT");
+   const area=p.payload.targets?.planned_area_ha;
+   if(p.payload.status!=="DRAFT"||!["CORN","MAIZE"].includes(p.payload.crop_code.toUpperCase())||p.payload.targets?.yield_target_basis?.product_type!=="GRAIN_MAIZE"||typeof area!=="number"||!Number.isFinite(area)||area<=0)throw new ProgramHoldV1(409,"W3_REFERENCE_TARGET_UNAVAILABLE");
+   // Server-owned research assumptions; manager selects an approved ETa scenario, not model coefficients.
+   const seasonal=evaluateSeasonalMaizeWaterYieldReferenceV1({area_ha:area,ym_t_per_ha:12,etm_mm:600,eta_mm:b.eta_mm});
+   const supply=calculateDeclaredWaterSupplyV1({flow_m3_per_h:b.flow_m3_per_h,operating_hours_per_day:b.operating_hours_per_day,covered_area_ha:area,source_label:"TEST_ONLY manager declared capacity"});
+   return {field_id:a.field_id,program_id:p.payload.program_id,program_fact_id:p.fact_id,seasonal,supply,declared_target_kg_per_ha:p.payload.targets?.yield_kg_per_ha??null,comparison_semantics:"NUMERIC_REFERENCE_ONLY_MOISTURE_BASIS_NOT_COMPARABLE",test_only:true,production_eligible:false,action_authority:false};
+ }));
  app.get(prefix+"/programs/:program_id/versions/:version_id",(req,reply)=>run(req,reply,"READ_FIELD_PROGRAM",(c,a)=>
    readExactManagerProgramV1(c,a,(req.params as any).program_id,(req.params as any).version_id)));
  app.get(prefix+"/programs/:program_id",(req,reply)=>run(req,reply,"READ_FIELD_PROGRAM",(c,a)=>{

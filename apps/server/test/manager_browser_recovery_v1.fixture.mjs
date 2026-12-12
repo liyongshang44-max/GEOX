@@ -135,6 +135,31 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     await page.getByText('技术追溯与历史资料',{exact:true}).click();
     await page.getByText('已保存资料编号：'+basis.fact_id,{exact:true}).waitFor();
     console.log('PASS PRODUCT_W1_BROWSER_SINGLE_CROP_100HA_1000T_UNKNOWN_MOISTURE_RELOGIN_TEST_ONLY');
+    if(joint.r2.w3){
+     const before=await joint.r2.w3.factCount(),path=root+'/programs/'+program.payload.program_id+'/water-reference';
+     const panel=page.getByRole('region',{name:'季节水分与供水资源参考'});
+     const eta=panel.getByLabel('季节蒸散参考情景'),flow=panel.getByLabel('声明供水流量 m³/h'),hours=panel.getByLabel('声明每日可供水小时');
+     const calculate=()=>receive('POST',path,()=>panel.getByRole('button',{name:'计算水分与供水参考',exact:true}).click());
+     await panel.waitFor();await flow.fill('200');await hours.fill('10');
+     for(const [e,y,total] of [[480,9,900],[520,10,1000],[540,10.5,1050]]){
+      await eta.selectOption(String(e));const x=await calculate();
+      assert.equal(x.program_fact_id,program.fact_id);assert.equal(x.seasonal.input.eta_mm,e);assert.equal(x.seasonal.input.area_ha,100);assert.equal(x.seasonal.ya_t_per_ha,y);assert.equal(x.seasonal.total_yield_t,total);
+      assert.equal(x.seasonal.field_forecast,false);assert.equal(x.supply.volume_m3_per_day,2000);assert.equal(x.supply.equivalent_depth_mm_per_day,2);assert.equal(x.supply.actual_et_mm_per_day,null);assert.equal(x.supply.water_demand_mm_per_day,null);
+      await panel.getByText('情景产量：'+y.toLocaleString('zh-CN')+' t/ha · '+total.toLocaleString('zh-CN')+' t',{exact:true}).waitFor();
+      await panel.getByText('每日理论供水：2,000 m³/day',{exact:true}).waitFor();
+      await panel.getByText('计划面积等效水深：2 mm/day',{exact:true}).waitFor();
+     }
+     await flow.fill('100');const smaller=await calculate();assert.equal(smaller.supply.volume_m3_per_day,1000);assert.equal(smaller.supply.equivalent_depth_mm_per_day,1);assert.equal(smaller.seasonal.ya_t_per_ha,10.5);
+     await panel.getByText('每日理论供水：1,000 m³/day',{exact:true}).waitFor();
+     await hours.fill('');const missing=await calculate();assert.equal(missing.supply.volume_m3_per_day,null);assert.equal(missing.supply.equivalent_depth_mm_per_day,null);
+     await panel.getByText('每日理论供水：未知',{exact:true}).waitFor();
+     await hours.fill('0');const zero=await calculate();assert.equal(zero.supply.volume_m3_per_day,0);assert.equal(zero.supply.equivalent_depth_mm_per_day,0);
+     await panel.getByText('每日理论供水：0 m³/day',{exact:true}).waitFor();
+     await hours.fill('25');assert.equal(await panel.getByRole('button',{name:'计算水分与供水参考',exact:true}).isDisabled(),true);
+     await joint.r2.w3.probe(program);
+     assert.equal(await joint.r2.w3.factCount(),before);
+     console.log('PASS PRODUCT_W3_BROWSER_REAL_SEASONAL_REFERENCE_SUPPLY_RECALCULATION_AND_NO_FACT_MUTATION_TEST_ONLY');
+    }
     if(joint.r2.w2){
      const programPath=root+'/programs/'+program.payload.program_id,workPath=programPath+'/soil-work';
      const diagnosis=page.getByRole('region',{name:'土壤酸度参考诊断'});

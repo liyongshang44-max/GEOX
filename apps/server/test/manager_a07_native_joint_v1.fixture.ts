@@ -263,7 +263,7 @@ try{
  authorityConfig.ownerNativeScientific={read:async q=>ownerNativeFixture&&q.review_id===ownerNativeFixture.review_id&&q.basis_sha256===ownerNativeFixture.basis_sha256&&q.boundary_sha256===ownerNativeFixture.boundary_sha256&&digest(q.scope)===digest(ownerNativeFixture.scope)?structuredClone(ownerNativeFixture):null,resolveDisplay:async(q,a)=>ownerNativeDisplay?{permission:'ADR_A08_BOUNDED_DISPLAY',request_sha256:q.request_sha256,approval_ref:'TEST_ONLY:OWNER_NATIVE_PRESENTATION',checked_at:new Date().toISOString(),valid_until:new Date(Math.min(Date.now()+10000,a.valid_until_ms)).toISOString()}:null};
  authorityConfig.r2DecisionWorkbench='TEST_ONLY';
  if(climateHistory)authorityConfig.r2RecordedContext={resolveDisplay:async()=>null,publicStationHistory:{scope:{tenant_id:t,project_id:p,group_id:g,field_id:f},archive:retainedKnmiStationReferenceV1(climateHistory)}};
- authorityConfig.r2BasisSources={select:()=>r2Selection,retained:()=>r2Retained,evaluateSoilAcidity:(a,program,report)=>{
+ authorityConfig.r2BasisSources={select:()=>r2Selection,retained:()=>r2Retained,w3ReferenceEnabled:a=>w1BrowserActive&&a.actor_id===actorId&&a.mapping_version===mappingVersion&&a.tenant_id===t&&a.project_id===p&&a.group_id===g&&a.field_id===w1BrowserField,evaluateSoilAcidity:(a,program,report)=>{
   if(!w1BrowserActive||a.actor_id!==actorId||a.mapping_version!==mappingVersion||a.tenant_id!==t||a.project_id!==p||a.group_id!==g||a.field_id!==w1BrowserField||program.payload.field_id!==w1BrowserField||program.payload.crop_code!=='CORN'||program.payload.targets?.yield_target_basis?.product_type!=='GRAIN_MAIZE')return null;
   const scope={tenant_id:t,project_id:p,group_id:g,field_id:w1BrowserField};
   return evaluatePreseasonSoilAcidityV1({target:{test_only:true,evidence_mode:'ISOLATED_FIXTURE',region:'US-DE',soil_class:'MINERAL',crop_code:'CORN',product_type:'GRAIN_MAIZE',scope},report_scope:scope,expected_report:report.metadata,report});
@@ -335,7 +335,19 @@ try{
    const confirmed=await req('POST',soil+'/'+document_id+'/confirm',{revision:report.revision,candidate_sha256:report.candidate_sha256,confirm:true});assert.equal(confirmed.statusCode,200,confirmed.body);
    return {...report,document_id,confirmation_fact_id:confirmed.json().confirmation_fact_id};
   };
-  const w1=await exerciseManagerBrowserRecovery(app,w1BrowserField,w1Root+'/decision-bases',{realGateway:realManager,r2:{singleCrop:true,w2:{addReport:addW2Report,revokeRead:()=>grants.delete('READ_SOIL_DOCUMENT')}}});
+  const factCount=async()=>(await admin.query("SELECT count(*)::text AS n FROM public.facts WHERE record_json#>>'{entity,tenant_id}'=$1 AND record_json#>>'{entity,field_id}'=$2 OR record_json#>>'{payload,tenant_id}'=$1 AND record_json#>>'{payload,field_id}'=$2",[t,w1BrowserField])).rows[0].n;
+  const w3Probe=async(program:any)=>{
+   const path=w1Root+'/programs/'+program.payload.program_id+'/water-reference';
+   const input={program_fact_id:program.fact_id,eta_mm:520,flow_m3_per_h:200,operating_hours_per_day:10};
+   assert.equal((await req('POST',path,input,'')).statusCode,401);
+   assert.equal((await req('POST',path,{...input,eta_mm:700})).statusCode,400);
+   assert.equal((await req('POST',path,{...input,operating_hours_per_day:25})).statusCode,400);
+   assert.equal((await req('POST',path,{...input,area_ha:100})).statusCode,400);
+   assert.equal((await req('POST',path,{...input,program_fact_id:'stale-version'})).statusCode,409);
+   assert.equal((await req('POST',base+'/'+f+'/programs/'+program.payload.program_id+'/water-reference',input)).statusCode,403);
+   grants.delete('READ_FIELD_PROGRAM');try{assert.equal((await req('POST',path,input)).statusCode,403);}finally{grants.add('READ_FIELD_PROGRAM');}
+  };
+  const w1=await exerciseManagerBrowserRecovery(app,w1BrowserField,w1Root+'/decision-bases',{realGateway:realManager,r2:{singleCrop:true,w3:{factCount,probe:w3Probe},w2:{addReport:addW2Report,revokeRead:()=>grants.delete('READ_SOIL_DOCUMENT')}}});
   assert.equal(w1.program.payload.targets.planned_area_ha,100);
   assert.equal(w1.program.payload.targets.yield_target_basis.moisture_pct,null);
   assert.equal(w1.basis.snapshot.assertions.find((x:any)=>x.kind==='CUSTOMER_GOAL').value.declared_target_total_kg,1000000);

@@ -205,3 +205,10 @@ test('R2 soil feedback is exact GET/POST only',()=>{
  for(const m of ['GET','POST']){assert(managerRoute(m,path,true));assert(!managerRoute(m,path));assert(!managerRoute(m,path.replace(field,'foreign'),true));assert(!managerRoute(m,path+'?field_id=x',true));}
  for(const m of ['PUT','PATCH','DELETE','HEAD'])assert(!managerRoute(m,path,true));
 });
+
+test('W3 calculation-only R2 exact program route; no alternate method, field or query',()=>{
+ const p='/api/v1/manager/fields/'+field+'/programs/prg_r2_x/water-reference';
+ assert(managerRoute('POST',p,true));assert(!managerRoute('POST',p));
+ for(const m of ['GET','PUT','PATCH','DELETE','HEAD','OPTIONS'])assert(!managerRoute(m,p,true));
+ for(const x of [p+'/extra',p+'?eta_mm=480',p+'%2f',p.replace(field,'other')])assert(!managerRoute('POST',x,true));
+});

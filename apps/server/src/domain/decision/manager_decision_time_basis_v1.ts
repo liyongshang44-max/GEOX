@@ -36,6 +36,8 @@ const selectionSchema=z.object({
 }).strict();
 export type ManagerBasisSourceSelectionV1=z.infer<typeof selectionSchema>;
 export type ManagerBasisSourcesV1={
+ // W3 is a trusted isolated research target, not a new field grant.
+ w3ReferenceEnabled?:(a:ManagerAuthorityV1)=>boolean;
  select:(a:ManagerAuthorityV1,program:ProgramFactV1)=>Promise<unknown>|unknown;
  // Existing explicitly retained selections may authorize historical readback.
  retained?:(a:ManagerAuthorityV1,program:ProgramFactV1)=>Promise<unknown[]>|unknown[];
