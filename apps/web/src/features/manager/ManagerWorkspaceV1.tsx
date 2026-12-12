@@ -34,6 +34,7 @@ function Workspace({language,transport,cropSelectionField,soilOnly,onCropReview,
  const [field,setField]=React.useState(''),[boundary,setBoundary]=React.useState<Boundary|null>(null),[polygon,setPolygon]=React.useState('');
  const [docs,setDocs]=React.useState<SoilDoc[]>([]),[reviews,setReviews]=React.useState<Review[]>([]),[more,setMore]=React.useState(false);
  const [docId,setDocId]=React.useState(''),[source,setSource]=React.useState(''),[file,setFile]=React.useState<File|null>(null);
+ const [docsRead,setDocsRead]=React.useState(false),[soilUncertain,setSoilUncertain]=React.useState(false),[fileKey,setFileKey]=React.useState(0);
  const [selected,setSelected]=React.useState<string[]>([]),[reviewId,setReviewId]=React.useState(''),[start,setStart]=React.useState(''),[end,setEnd]=React.useState('');
  const [economicEnabled,setEconomicEnabled]=React.useState(false),[economicCurrency,setEconomicCurrency]=React.useState(''),[economicBasis,setEconomicBasis]=React.useState<Record<string,ProductBasis|''>>({}),[economicDraft,setEconomicDraft]=React.useState<Record<string,EconomicDraft>>({});
  const economics=()=>{
@@ -71,12 +72,20 @@ function Workspace({language,transport,cropSelectionField,soilOnly,onCropReview,
   try{await fn();}catch(e){if(!alive.current)return;const x=e instanceof ManagerApiError?e:null;if(x?.status===401){setLands(null);clearField();setField('');}setError(x?.unknownWrite?tr('提交结果不确定。请重新读取服务端记录，勿重复提交。','Write outcome unknown. Read server records before any resubmission.'):x?.status===401?tr('正式登录已失效，请重新登录。','Formal session expired; sign in again.'):x?.status===403?tr('当前身份缺少该操作的独立授权。','This operation requires an independent grant.'):x?.status===409?tr('资料或版本冲突，请重新读取后核对。','Evidence or version conflict; reload and verify.'):tr('操作未完成，请检查服务端状态。','Operation incomplete; inspect server state.'));setDetail(x?.code??(e instanceof Error?e.message:'UNKNOWN'));}
   finally{locked.current=false;if(alive.current)setBusy(false);}
  };
- const clearField=()=>{setResearch(null);setNativeTwin(null);setClimate(null);setForecast(null);setForecastRun('');setScientific(null);setEvidence(null);setObservations(null);setBoundary(null);setPolygon('');setDocs([]);setReviews([]);setMore(false);setSelected([]);setReview('');setAssessment(null);setFollowups([]);setDocId('');setSource('');setFile(null);setReviewId('');setFollowupId('');setSuccessor('');setEconomicEnabled(false);setEconomicCurrency('');setEconomicBasis({});setEconomicDraft({});};
+ const clearField=()=>{setResearch(null);setNativeTwin(null);setClimate(null);setForecast(null);setForecastRun('');setScientific(null);setEvidence(null);setObservations(null);setBoundary(null);setPolygon('');setDocs([]);setDocsRead(false);setReviews([]);setMore(false);setSelected([]);setReview('');setAssessment(null);setFollowups([]);setDocId('');setSource('');setFile(null);setReviewId('');setFollowupId('');setSuccessor('');setEconomicEnabled(false);setEconomicCurrency('');setEconomicBasis({});setEconomicDraft({});};
  const loadLands=async()=>{setLands(null);try{const result=await api.lands();if(!alive.current)return;setLands(result.fields);if(field&&!result.fields.some(x=>x.field_id===field)){clearField();setField('');}}catch(e){if(alive.current){clearField();setField('');}throw e;}};
  const openLand=async(id:string)=>{clearField();setField('');const b=await api.boundary(id);if(alive.current){setField(b.field_id);setFieldInput(b.field_id);setBoundary(b);setPolygon(b.geometry?JSON.stringify(b.geometry,null,2):'');}};
  React.useEffect(()=>{void run(async()=>{if(!cropSelectionField){await loadLands();return;}const result=await api.lands();if(!alive.current)return;if(!result.fields.some(x=>x.field_id===cropSelectionField))throw Error('CROP_SELECTION_LAND_NOT_AUTHORIZED');setLands(result.fields);await openLand(cropSelectionField);if(soilOnly)await loadDocs(cropSelectionField);else await loadReviews(cropSelectionField);});},[]); // fresh server read for each sessionKey mount
  const loadBoundary=async(id:string)=>{const b=await api.boundary(id);if(!alive.current)return;setBoundary(b);setPolygon(b.geometry?JSON.stringify(b.geometry,null,2):'');};
- const loadDocs=async(id:string)=>{const d=await api.documents(id);if(!alive.current)return;setDocs(d.documents);setSelected([]);};
+ const loadDocs=async(id:string)=>{
+  if(soilOnly){setDocsRead(false);setDocs([]);setSelected([]);}
+  try{
+   const d=await api.documents(id);
+   if(d.field_id!==id||!Array.isArray(d.documents)||new Set(d.documents.map(v=>v.document_id+":"+v.revision)).size!==d.documents.length)throw Error("SOIL_INVENTORY_SCOPE_MISMATCH");
+   if(alive.current){setDocs(d.documents);setDocsRead(true);setSelected([]);}
+   return d.documents;
+  }catch(e){if(soilOnly&&alive.current){setDocs([]);setDocsRead(false);onReviewChanged?.();}throw e;}
+ };
  const loadReviews=async(id:string)=>{const r=await api.reviews(id);if(!alive.current)return;setReviews(r.reviews);setMore(r.more_history_available);};
  const loadAssessment=async(id:string,r:string)=>{const a=await api.assessment(id,r);if(alive.current)setAssessment(a);};
  // Poll only the selected attempt. Never retry POST on an uncertain outcome.
@@ -106,6 +115,39 @@ function Workspace({language,transport,cropSelectionField,soilOnly,onCropReview,
  const key=(d:SoilDoc)=>d.document_id+':'+d.revision;
  const current=docs.find(d=>d.document_id===docId&&d.latest_revision);
  const docSelection=eligible.filter(d=>selected.includes(key(d))).map(documentRef);
+ const uploadSoil=async()=>{
+  if(!file)throw Error("CSV_REQUIRED");
+  if(soilOnly&&(!docsRead||soilUncertain||!boundary?.geometry))throw Error("SOIL_READBACK_REQUIRED");
+  const chosenFile=file,target=soilOnly&&!docId?"soil-"+crypto.randomUUID():docId;
+  if(soilOnly&&docId&&!current)throw Error("SOIL_REVISION_READBACK_REQUIRED");
+  const body={document_id:target,original_name:chosenFile.name,source_label:source,original_base64:await csvBase64(chosenFile),previous_revision:current?.revision??0,previous_original_sha256:current?.original_sha256??null};
+  if(!soilOnly){await api.upload(field,body);if(alive.current){setNotice(tr("上传已获回执；须核对提取资料。","Upload acknowledged; verify extracted assertions."));await loadDocs(field);}return;}
+  const rawHash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",await chosenFile.arrayBuffer())),b=>b.toString(16).padStart(2,"0")).join("");
+  setDocId(target);let committed=false;
+  try{
+   const receipt=await api.upload(field,body);committed=true;
+   const rows=await loadDocs(field),saved=rows.find(v=>v.document_id===target&&v.revision===body.previous_revision+1&&v.latest_revision);
+   if(!saved||receipt.document_id!==target||receipt.revision!==saved.revision||receipt.original_sha256!==rawHash||saved.original_sha256!==rawHash||saved.candidate_sha256!==receipt.candidate_sha256||saved.upload_fact_id!==receipt.upload_fact_id||saved.source_label!==source||saved.original_name!==chosenFile.name||saved.status!=="PENDING_CONFIRMATION"||saved.current_context_eligible!==false)throw Error("SOIL_UPLOAD_READBACK_MISMATCH");
+   if(alive.current){setFile(null);setFileKey(k=>k+1);setNotice(tr("已保存报告版本并核对原件；请核对提取记录后确认。","Report revision saved and original checked; verify extracted records before confirmation."));onReviewChanged?.();}
+  }catch(e){
+   if(alive.current){if(committed||!(e instanceof ManagerApiError)||e.unknownWrite){setSoilUncertain(true);setDocsRead(false);setDocs([]);onReviewChanged?.();throw new ManagerApiError("SOIL_UPLOAD_READBACK_UNCERTAIN",0,true);}if(e.status===409){await loadDocs(field);onReviewChanged?.();}if(!docId)setDocId("");}
+   throw e;
+  }
+ };
+ const confirmSoil=async(d:SoilDoc)=>{
+  if(soilOnly&&(!docsRead||soilUncertain))throw Error("SOIL_READBACK_REQUIRED");
+  let committed=false;
+  try{
+   const receipt=await api.confirm(field,documentRef(d));committed=true;
+   if(!alive.current)return;
+   const rows=await loadDocs(field);
+   if(soilOnly){
+    const saved=rows.find(v=>v.document_id===d.document_id&&v.revision===d.revision&&v.latest_revision);
+    if(!saved||!saved.current_context_eligible||saved.status!=="MANAGER_CONFIRMED_ASSERTION"||saved.original_sha256!==d.original_sha256||saved.candidate_sha256!==d.candidate_sha256||receipt.candidate_sha256!==d.candidate_sha256||!receipt.confirmation_fact_id||saved.confirmation_fact_id!==receipt.confirmation_fact_id)throw Error("SOIL_CONFIRM_READBACK_MISMATCH");
+   }
+   if(alive.current){setNotice(soilOnly?tr("报告确认已完成原生回读；尚非科学评价。","Confirmation read back; not a scientific evaluation."):tr("资料确认已获回执。","Confirmation acknowledged."));onReviewChanged?.();}
+  }catch(e){if(soilOnly&&alive.current){if(committed||!(e instanceof ManagerApiError)||e.unknownWrite){setSoilUncertain(true);setDocsRead(false);setDocs([]);onReviewChanged?.();throw new ManagerApiError("SOIL_CONFIRM_READBACK_UNCERTAIN",0,true);}if(e.status===409||e.status===403){setDocsRead(false);setDocs([]);onReviewChanged?.();}}throw e;}
+ };
  const guard=(event:React.FormEvent,fn:()=>Promise<void>)=>{event.preventDefault();void run(fn);};
  const button=(zh:string,en:string,fn:()=>Promise<void>,disabled=false)=><button className="customerButton" type="button" disabled={busy||disabled} onClick={()=>void run(fn)}>{tr(zh,en)}</button>;
  const content=<>
@@ -127,10 +169,11 @@ function Workspace({language,transport,cropSelectionField,soilOnly,onCropReview,
    {field&&boundary&&<form onSubmit={e=>guard(e,async()=>{const shape=parsePolygon(polygon);setResearch(null);await api.updateBoundary(field,shape,boundary.field_updated_ts_ms);if(!alive.current)return;setNotice(tr('边界更新已获服务端回执。','Boundary update acknowledged.'));setDocs([]);setSelected([]);await loadBoundary(field);})}><fieldset disabled={busy}><p>{boundary.geometry?tr('已有确认边界','Confirmed boundary exists'):tr('尚无边界','No boundary yet')}</p><label>{tr('导入 WGS84 Polygon GeoJSON（经度、纬度）','Import WGS84 Polygon GeoJSON (longitude, latitude)')} <textarea rows={8} required value={polygon} onChange={e=>setPolygon(e.target.value)}/></label><button type="submit" className="customerButton">{tr('确认边界','Confirm boundary')}</button></fieldset></form>}
   </ProductSectionCard>}
   {tab==='soil'&&<ProductSectionCard title={tr('土壤检测资料','Soil test documents')} subtitle={tr('先读取原生记录，再上传或确认指定版本。仅接受原始 CSV。','Read native records, then upload or confirm exact revisions. Original CSV only.')}>
-   {button('读取资料','Read documents',()=>loadDocs(field),!field)}
-   <form onSubmit={e=>guard(e,async()=>{if(!file)throw Error('CSV_REQUIRED');const target=soilOnly&&!docId?'soil-'+crypto.randomUUID():docId;if(soilOnly&&!docId)setDocId(target);await api.upload(field,{document_id:target,original_name:file.name,source_label:source,original_base64:await csvBase64(file),previous_revision:current?.revision??0,previous_original_sha256:current?.original_sha256??null});if(!alive.current)return;setNotice(tr('上传已获回执；须核对提取资料。','Upload acknowledged; verify extracted assertions.'));await loadDocs(field);})}><fieldset disabled={busy||!field}>{soilOnly?<label>{tr('报告用途','Report revision')}<select value={docId} onChange={e=>{setDocId(e.target.value);const previous=docs.find(d=>d.latest_revision&&d.document_id===e.target.value);setSource(previous?.source_label??'');}}><option value="">{tr('新增报告（系统自动编号）','New report (automatic ID)')}</option>{docId&&!docs.some(d=>d.document_id===docId)&&<option value={docId}>{tr('待核对的上传记录','Pending upload readback')}</option>}{docs.filter(d=>d.latest_revision).map(d=><option key={d.document_id} value={d.document_id}>{d.original_name} · {tr('更正版本','Correct revision')} {d.revision}</option>)}</select></label>:<label>{tr('资料标识','Document ID')} <input required value={docId} onChange={e=>setDocId(e.target.value)}/></label>}<label>{tr('来源说明','Source description')} <input required value={source} onChange={e=>setSource(e.target.value)}/></label><label>CSV <input type="file" accept=".csv,text/csv" required onChange={e=>setFile(e.target.files?.[0]??null)}/></label><button type="submit" className="customerButton">{tr('上传原始资料','Upload original')}</button></fieldset></form>
-   {docs.map(d=><article key={key(d)}><h3>{d.original_name} · {tr('版本','Revision')} {d.revision}</h3><p>{d.source_label} · {status(d.status)}</p><div style={{overflowX:'auto'}}><table><thead><tr>{[tr('样本','Sample'),tr('日期','Date'),tr('坐标','Point'),tr('深度 cm','Depth cm'),tr('指标','Analyte'),tr('数值','Value'),tr('单位','Unit'),tr('方法','Method')].map(x=><th key={x}>{x}</th>)}</tr></thead><tbody>{d.candidates.map(row=><tr key={row.row_number}><td>{row.sample_id}</td><td>{row.sampled_on}</td><td>{row.longitude_deg}, {row.latitude_deg}</td><td>{row.depth_top_cm}–{row.depth_bottom_cm}</td><td>{row.analyte}</td><td>{row.value}</td><td>{row.unit}</td><td>{row.method}</td></tr>)}</tbody></table></div>
-    {d.latest_revision&&d.status==='PENDING_CONFIRMATION'&&button('确认报告记录（不是科学认证）','Confirm report assertions (not scientific qualification)',async()=>{await api.confirm(field,documentRef(d));if(alive.current){setNotice(tr('资料确认已获回执。','Confirmation acknowledged.'));await loadDocs(field);onReviewChanged?.();}})}
+   {button('读取资料','Read documents',async()=>{await loadDocs(field);if(soilOnly)onReviewChanged?.();},!field)}
+   {soilOnly&&<section aria-label="土壤报告清单状态"><p>{!docsRead?tr("当前资料尚未核对或不可读取。","Evidence not verified or unavailable."):tr("当前有效确认报告：","Current confirmed reports: ")+eligible.length+tr("；待确认：","; pending: ")+docs.filter(d=>d.latest_revision&&d.status==="PENDING_CONFIRMATION").length+tr("；历史版本：","; historical: ")+docs.filter(d=>!d.latest_revision).length}</p>{soilUncertain&&<p role="alert">{tr("提交或回读未确认，本次资料工作台不再写入。请重新读取原生记录，确认后重新打开资料页。","Write or readback uncertain. No more writes in this workspace. Read native records before reopening.")}</p>}{docsRead&&docs.length===0&&<p>{tr("未登记土壤报告。","No registered soil reports.")}</p>}</section>}
+   <form onSubmit={e=>guard(e,uploadSoil)}><fieldset disabled={busy||!field||!!soilOnly&&(!docsRead||soilUncertain||!boundary?.geometry)}>{soilOnly?<label>{tr('报告用途','Report revision')}<select value={docId} onChange={e=>{setDocId(e.target.value);const previous=docs.find(d=>d.latest_revision&&d.document_id===e.target.value);setSource(previous?.source_label??'');}}><option value="">{tr('新增报告（系统自动编号）','New report (automatic ID)')}</option>{docId&&!docs.some(d=>d.document_id===docId)&&<option value={docId}>{tr('待核对的上传记录','Pending upload readback')}</option>}{docs.filter(d=>d.latest_revision).map(d=><option key={d.document_id} value={d.document_id}>{d.original_name} · {tr('更正版本','Correct revision')} {d.revision}</option>)}</select></label>:<label>{tr('资料标识','Document ID')} <input required value={docId} onChange={e=>setDocId(e.target.value)}/></label>}<label>{tr('来源说明','Source description')} <input required value={source} onChange={e=>setSource(e.target.value)}/></label><label>CSV <input key={fileKey} type="file" accept=".csv,text/csv" required onChange={e=>setFile(e.target.files?.[0]??null)}/></label><button type="submit" className="customerButton">{tr('上传原始资料','Upload original')}</button></fieldset></form>
+   {docs.map(d=><article aria-label={soilOnly?tr('土壤报告版本','Soil report revision'):undefined} key={key(d)}><h3>{d.original_name} · {tr('版本','Revision')} {d.revision}</h3><p>{d.source_label} · {status(d.status)}</p>{soilOnly&&<><p>{d.current_context_eligible?tr('可用于当前报告关联；不代表科学认证。','Eligible for current report association; not scientific qualification.'):tr('不能作为当前有效报告关联。','Not eligible for current report association.')}</p><p>{tr('样本记录','Sample records')}：{d.candidates.length} · {tr('上传时间','Uploaded')}：{d.uploaded_at??tr('待核对','Unknown')}{d.confirmed_at?' · '+tr('确认时间','Confirmed')+'：'+d.confirmed_at:''}</p><details><summary>{tr('来源与版本追溯','Source and revision trace')}</summary><p>SHA-256: {d.original_sha256}</p><p>{tr('前一原件','Previous original')}: {d.previous_original_sha256??tr('无或未知','None or unknown')}</p><p>{tr('边界摘要','Boundary digest')}: {d.boundary_sha256??tr('待核对','Unknown')}</p></details></>}<div style={{overflowX:'auto'}}><table><thead><tr>{[tr('样本','Sample'),tr('日期','Date'),tr('坐标','Point'),tr('深度 cm','Depth cm'),tr('指标','Analyte'),tr('数值','Value'),tr('单位','Unit'),tr('方法','Method')].map(x=><th key={x}>{x}</th>)}</tr></thead><tbody>{d.candidates.map(row=><tr key={row.row_number}><td>{row.sample_id}</td><td>{row.sampled_on}</td><td>{row.longitude_deg}, {row.latitude_deg}</td><td>{row.depth_top_cm}–{row.depth_bottom_cm}</td><td>{row.analyte}</td><td>{row.value}</td><td>{row.unit}</td><td>{row.method}</td></tr>)}</tbody></table></div>
+    {d.latest_revision&&d.status==='PENDING_CONFIRMATION'&&button('确认报告记录（不是科学认证）','Confirm report assertions (not scientific qualification)',()=>confirmSoil(d),!!soilOnly&&(!docsRead||soilUncertain))}
    </article>)}
   </ProductSectionCard>}
   {tab==='questions'&&<ProductSectionCard title={tr('农业问题：作物适宜性','Agronomic questions: crop suitability')} subtitle={tr('比较玉米与大豆的生产条件、目标产量与资源限制；科学评价依据已有资料，经济数据可选。','First workflow: corn versus soybean. Submit a question without inventing conclusions.')}>
