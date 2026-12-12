@@ -177,7 +177,7 @@ function Workspace({language,transport,cropSelectionField,soilOnly,onCropReview,
    </article>)}
   </ProductSectionCard>}
   {tab==='questions'&&<ProductSectionCard title={tr('农业问题：作物适宜性','Agronomic questions: crop suitability')} subtitle={tr('比较玉米与大豆的生产条件、目标产量与资源限制；科学评价依据已有资料，经济数据可选。','First workflow: corn versus soybean. Submit a question without inventing conclusions.')}>
-   {button('读取历史问题','Read question history',()=>loadReviews(field),!field)} {button('读取可用土检资料','Read eligible soil evidence',()=>loadDocs(field),!field)}
+   {button('读取历史问题','Read question history',()=>loadReviews(field),!field)} {button('读取可用土检资料','Read eligible soil evidence',async()=>{await loadDocs(field);},!field)}
    <form onSubmit={e=>guard(e,async()=>{const requestReviewId=cropSelectionField&&!reviewId?crypto.randomUUID():reviewId;
     if(cropSelectionField)setReviewId(requestReviewId);
     await api.createReview(field,{review_id:requestReviewId,crop_codes:['CORN','SOYBEAN'],target_start_date:start,target_end_date:end,documents:docSelection,...economics()});if(!alive.current)return;if(cropSelectionField)setReviewId('');setNotice(tr('问题已保存，尚未完成科学评价。','Question saved; scientific assessment not completed.'));await loadReviews(field);if(cropSelectionField)onReviewChanged?.();})}><fieldset disabled={busy||!field}>
