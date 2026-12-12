@@ -465,6 +465,26 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
       assert.equal(writes,0);page.off('request',watch);
       console.log('PASS PRODUCT_CUSTOMER_PAGE_READONLY_CAPTURE_TEST_ONLY');
      }
+     if(joint.r2.w3){
+      await tab('资源');
+      const waterPlan=page.getByRole('region',{name:'本季用水计划'});
+      await waterPlan.getByLabel('计划季灌溉目标 mm',{exact:true}).fill('200');
+      await waterPlan.getByLabel('计划每日灌溉上限 mm',{exact:true}).fill('1.5');
+      await waterPlan.getByText('拟声明季节水量：200,000 m³/season；拟声明每日上限：1,500 m³/day。',{exact:true}).waitFor();
+      const revised=await receive('PUT',programPath,()=>waterPlan.getByRole('button',{name:'保存本季用水计划',exact:true}).click());
+      assert.equal(revised.payload.revision.previous_fact_id,hi.captured.basis.program_fact_id);
+      assert.equal(revised.payload.targets.seasonal_irrigation_mm,200);assert.equal(revised.payload.constraints.max_irrigation_mm_per_day,1.5);assert.equal(revised.payload.targets.yield_kg_per_ha,10000);
+      await waterPlan.getByText('已保存季节水量：200,000 m³/season；已保存每日上限：1,500 m³/day。',{exact:true}).waitFor();
+      await tab('科学');await diagnosis.getByText(/pH 6\.2.*达到或高于参考目标 pH/).waitFor();
+      const exactBasis=await page.evaluate(p=>fetch(p).then(r=>r.json()),programPath+'/versions/'+revised.fact_id+'/decision-bases');
+      assert.equal(exactBasis.basis.manager_soil_report.document_id,corrected.document_id);assert.equal(exactBasis.basis.manager_soil_report.revision,corrected.revision);
+      await tab('资源');const supply=page.getByRole('region',{name:'季节水分与供水资源参考'});
+      await supply.getByLabel('声明供水流量 m³/h').fill('200');await supply.getByLabel('声明每日可供水小时').fill('10');
+      await receive('POST',programPath+'/water-reference',()=>supply.getByRole('button',{name:'计算声明供水容量',exact:true}).click());
+      await supply.getByText('按设施声明和已保存每日上限取较小值：1.5 mm/day（仅理论上界，非实际可用量或科学需水）。',{exact:true}).waitFor();
+      await tab('工作');await page.getByLabel('已保存资料工作',{exact:true}).selectOption(secondWork.fact_id);await page.getByRole('button',{name:'回读修订记录',exact:true}).click();await page.getByText(/经理反馈：维持计划/).waitFor();
+      console.log('PASS PRODUCT_WATER_PLAN_NATIVE_REVISION_RETAINED_SOIL_AND_FEEDBACK_TEST_ONLY');
+     }
      joint.r2.w2.revokeRead();
      assert.equal(await page.evaluate(p=>fetch(p).then(r=>r.status),root+'/decision-bases/'+lo.captured.fact_id),403);
      assert.equal(await page.evaluate(p=>fetch(p).then(r=>r.status),secondFeedback.path),403);
