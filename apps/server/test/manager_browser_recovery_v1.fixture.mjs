@@ -384,6 +384,20 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
    await page.getByText('技术追溯与历史资料',{exact:true}).click();
    assert.equal(saved.basis.program_fact_id,first.fact_id);assert.equal(saved.basis.action_authority,false);
    if(joint.r2.pair){assert.deepEqual(saved.basis.source_trace.mcft.state_record,joint.r2.pair.state_record);assert.deepEqual(saved.basis.source_trace.mcft.forecast_record,joint.r2.pair.forecast_record);assert.ok(saved.basis.missing_sources.includes('EVIDENCE_QUALIFICATION'));await page.getByText('精确来源引用（仅追溯）',{exact:true}).waitFor();}
+   const soilWorkPath=root+'/programs/'+first.payload.program_id+'/soil-work';
+   await page.getByRole('button',{name:'读取资料工作',exact:true}).click();
+   await page.getByText('当前没有已保存的资料工作。',{exact:true}).waitFor();
+   await page.getByLabel('资料需求原因',{exact:true}).fill('TEST_ONLY confirm soil report need');
+   await page.getByLabel('责任人（声明，可选）',{exact:true}).fill('TEST_ONLY responsible party');
+   const work=await receive('POST',soilWorkPath,()=>page.getByRole('button',{name:'确认并保存资料工作草案',exact:true}).click());
+   assert.equal(work.draft.program_fact_id,first.fact_id);
+   assert.equal(work.draft.basis_fact_id,saved.fact_id);
+   assert.equal(work.draft.status,'DRAFT');
+   assert.equal(work.draft.responsible_party_semantics,'DECLARED_NOT_ASSIGNED');
+   assert.equal(work.draft.action_authority,false);
+   await page.getByText('工作状态：已保存草案（未派发）',{exact:true}).waitFor();
+   assert.equal(await page.getByRole('button',{name:'保存报告对应的后继依据',exact:true}).isEnabled(),false);
+   assert.equal(await page.getByRole('button',{name:'确认并保存计划反馈',exact:true}).isEnabled(),false);
    await page.getByLabel('季节灌溉目标 mm',{exact:true}).fill('0');
    const programPath=root+'/programs/'+first.payload.program_id;
    const next=await receive('PUT',programPath,()=>page.getByRole('button',{name:'保存新版本',exact:true}).click());
@@ -405,6 +419,14 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
    await page.getByRole('button',{name:'回读上一版本',exact:true}).click();
    const recovered=await receive('GET',programPath+'/versions/'+first.fact_id+'/decision-bases',()=>page.getByRole('button',{name:'查看上一版本决策资料',exact:true}).click());
    assert.deepEqual(recovered,saved);
+   const workRows=await receive('GET',soilWorkPath,()=>page.getByRole('button',{name:'读取资料工作',exact:true}).click());
+   assert.equal(workRows.length,1);
+   assert.deepEqual(workRows[0].draft,work.draft);
+   await page.getByLabel('已保存资料工作',{exact:true}).selectOption(work.fact_id);
+   await page.getByText('工作状态：已保存草案（未派发）',{exact:true}).waitFor();
+   const noFeedback=await receive('GET',soilWorkPath+'/'+work.fact_id+'/feedback',()=>page.getByRole('button',{name:'回读修订记录',exact:true}).click());
+   assert.equal(noFeedback,null);
+   console.log('PASS R2_BROWSER_SOIL_WORK_DRAFT_EXACT_BASIS_AND_RELOGIN_READBACK_TEST_ONLY');
    await page.getByText('计划版本：'+first.fact_id,{exact:true}).waitFor();
    console.log('PASS R2_MANAGER_BROWSER_CREATE_EDIT_EXACT_HISTORY_FRESH_SESSION_BASIS_TEST_ONLY',JSON.stringify({identity:joint.realGateway?'REAL_KEYCLOAK_FDW':'ISOLATED_IDENTITY',program_id:first.payload.program_id,first_fact_id:first.fact_id,next_fact_id:next.fact_id,basis_fact_id:saved.fact_id}));
    return {program:next,basis:saved};
