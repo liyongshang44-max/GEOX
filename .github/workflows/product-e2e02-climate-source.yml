@@ -82,7 +82,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @geox/contracts build && pnpm --filter @geox/control-kernel build && pnpm --filter @geox/device-skills build && pnpm --filter @geox/skill-registry build && pnpm --filter @geox/server build
-      - run: node scripts/product/e2e01/build-web.mjs
+      - run: node scripts/product/e2e01/build-web.mjs && node scripts/product/e2e01/build-web.mjs --r2-decide
       - run: pnpm exec playwright install --with-deps chromium
       - uses: actions/setup-node@v4
         with:
@@ -104,4 +104,5 @@ jobs:
             ${{ runner.temp }}/manager-climate.log
             ${{ runner.temp }}/manager-preseason-overview.png
             ${{ runner.temp }}/manager-preseason-work.png
+            ${{ runner.temp }}/manager-customer-*.png
           if-no-files-found: ignore

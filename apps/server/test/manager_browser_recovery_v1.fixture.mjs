@@ -12,7 +12,8 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
  assert.equal(process.env.RUNNER_ENVIRONMENT,'github-hosted');
  assert.equal(process.env.GITHUB_EVENT_NAME,'pull_request');
  assert.equal(field,joint?.r2?.singleCrop===true?'w1-browser-independent-fixture':joint?.realGateway||joint?.climate?'field_geox_e2e01_001':'p6_native_f');
- const dist=resolve('apps/web/.local-manager-e2e01/dist');
+ const customerCapture=joint?.r2?.singleCrop===true&&!!process.env.P6_KNMI_HISTORY_SOURCE&&!!process.env.RUNNER_TEMP&&!joint?.realGateway;
+ const dist=resolve(customerCapture?'apps/web/.local-manager-r2-decide/dist':'apps/web/.local-manager-e2e01/dist');
  const sessions=new Map();
  const json=(res,status,body)=>{res.writeHead(status,{'content-type':'application/json','cache-control':'no-store'});res.end(JSON.stringify(body));};
  const server=joint?.realGateway?null:createServer(async(req,res)=>{
@@ -101,7 +102,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     if(joint.realGateway)await joint.realGateway.login(page);else await page.getByRole('link',{name:'经理登录'}).click();
     // The explicit R2 build opens the farm workspace directly after OIDC callback.
     await page.getByRole('button',{name:'退出登录',exact:true}).waitFor();
-    if(joint.realGateway?.r2===true){
+    if((joint.realGateway?.r2===true||customerCapture)&&!await page.getByRole('heading',{name:'登录已恢复',exact:true}).isVisible()){
      await page.getByRole('heading',{name:'农场工作区',exact:true}).waitFor();
      assert.equal(await page.getByLabel('田块标识',{exact:true}).isVisible(),false);
      console.log('PASS PRODUCT_R2_LOGIN_FARM_ENTRY_TEST_ONLY');
@@ -440,6 +441,29 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
       const reread=await receive('GET',record.path,()=>page.getByRole('button',{name:'回读修订记录',exact:true}).click());
       assert.deepEqual(reread.feedback,record.saved.feedback);
       await page.getByText(/已记录隔离测试参考诊断/).waitFor();
+     }
+     if(customerCapture){
+      // Concentrated read-only customer page evidence, using the explicit R2 build.
+      let writes=0;const watch=r=>{if(r.url().startsWith(origin+'/api/v1/')&&r.method()!=='GET')writes++;};page.on('request',watch);
+      const capture=async(name)=>{
+       await page.evaluate(()=>document.fonts.ready);
+       const layout=await page.evaluate(()=>({viewport:innerWidth,documentWidth:document.documentElement.scrollWidth,title:document.title}));
+       await page.screenshot({path:resolve(process.env.RUNNER_TEMP,'manager-customer-'+name+'.png'),fullPage:true});
+       console.log('PRODUCT_CUSTOMER_PAGE_CAPTURE',JSON.stringify({name,...layout}));
+      };
+      await tab('工作');await page.getByRole('region',{name:'资料工作与报告'}).getByText(/经理反馈：维持计划/).waitFor();await capture('07-work-detail');
+      await page.getByRole('button',{name:'核对工作反馈状态',exact:true}).click();await page.getByRole('region',{name:'准备工作反馈清单'}).getByText('报告版本 '+corrected.revision+' · 维持计划',{exact:true}).waitFor();
+      await capture('06-work-list');
+      await tab('总览');await page.getByRole('region',{name:'耕种前准备计划'}).getByText(/隔离参考诊断：.*pH 6\.2/).waitFor();await capture('01-overview');
+      await tab('田块档案');await page.getByRole('region',{name:'已登记边界预览'}).waitFor();await capture('02-land');
+      await tab('计划',false);await page.getByRole('heading',{name:'生产计划 · 阶段与工作',exact:true}).waitFor();await capture('03-plan');
+      await tab('资料');await page.getByRole('region',{name:'生产计划报告引用'}).getByText(/引用仍对应当前有效报告/).waitFor();await page.getByRole('article',{name:'土壤报告版本'}).filter({hasText:'版本 '+corrected.revision}).waitFor();await capture('04-data');
+      await tab('资源');await page.getByRole('region',{name:'资源约束',exact:true}).waitFor();await capture('05-resources');
+      await tab('科学');await diagnosis.getByText(/pH 6\.2.*达到或高于参考目标 pH/).waitFor();await capture('08-science');
+      const viewport=page.viewportSize();await page.setViewportSize({width:390,height:844});await capture('09-mobile-science');await tab('总览');await capture('10-mobile-overview');if(viewport)await page.setViewportSize(viewport);
+      await tab('工作');await page.getByLabel('已保存资料工作',{exact:true}).selectOption(secondWork.fact_id);await page.getByRole('button',{name:'回读修订记录',exact:true}).click();await page.getByText(/经理反馈：维持计划/).waitFor();
+      assert.equal(writes,0);page.off('request',watch);
+      console.log('PASS PRODUCT_CUSTOMER_PAGE_READONLY_CAPTURE_TEST_ONLY');
      }
      joint.r2.w2.revokeRead();
      assert.equal(await page.evaluate(p=>fetch(p).then(r=>r.status),root+'/decision-bases/'+lo.captured.fact_id),403);
