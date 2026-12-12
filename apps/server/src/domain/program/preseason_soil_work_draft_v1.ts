@@ -4,7 +4,7 @@ import {createHash} from "node:crypto";
 // Program/Basis readers, never deserialized directly from a customer request.
 type Scope = {tenant_id:string;project_id:string;group_id:string;field_id:string};
 type Program = {fact_id:string;source:string;payload:Scope & {program_id:string;season_id:string;status:string}};
-type Basis = {fact_id:string;snapshot:{scope:Scope & {season_id:string|null;zone_id:string|null}};
+type Basis = {fact_id:string;snapshot:{scope:{[K in keyof Scope]:string|null} & {season_id:string|null;zone_id:string|null}};
   basis:{program_id:string;program_fact_id:string;status:string;authority_state:string;test_only:boolean;action_authority:boolean;production_eligible:boolean}};
 const keys=["tenant_id","project_id","group_id","field_id"] as const;
 const id=(v:unknown):v is string=>typeof v==="string"&&/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(v);
