@@ -24,7 +24,7 @@ function scoped(a:ManagerAuthorityV1){
  need(a.field_id&&scopeKeys.every(k=>id(a[k]))&&id(a.actor_id),"NOT_FOUND",404);
  return {tenant_id:a.tenant_id,project_id:a.project_id,group_id:a.group_id,field_id:a.field_id,actor_id:a.actor_id};
 }
-const instant=(v:unknown)=>new Date(String(v)).getTime();
+const instant=(v:unknown)=>v instanceof Date?v.getTime():typeof v==="string"?Date.parse(v):NaN;
 const reportWhere="tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id=$4";
 async function report(c:PoolClient,g:Grants,i:Intent,requireCurrent:boolean){
  const s=scopeKeys.map(k=>g.soil[k]);
