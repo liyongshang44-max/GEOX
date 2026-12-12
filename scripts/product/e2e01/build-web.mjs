@@ -14,6 +14,6 @@ mkdirSync(local);
 const entry=observe?'../src/features/customer/ManagerObserveGatewayEntry.tsx':'../src/features/manager/LocalManagerE2E01.tsx';
 writeFileSync(resolve(local,'index.html'),'<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>GEOX Manager</title><div id="root"></div><script type="module" src="'+entry+'"></script></html>');
 const {build}=await import(pathToFileURL(resolve(web,'node_modules/vite/dist/node/index.js')).href);
-await build({configFile:false,root:local,base:'/manager-assets/',esbuild:{jsx:'automatic'},resolve:{alias:{'@geox/contracts':resolve(root,'packages/contracts/src/index.ts')}},build:{outDir:dist,emptyOutDir:false}});
+await build({configFile:false,root:local,base:'/manager-assets/',esbuild:{jsx:'automatic'},define:{'import.meta.env.VITE_GEOX_R2_DECIDE':JSON.stringify(r2?'1':'0')},resolve:{alias:{'@geox/contracts':resolve(root,'packages/contracts/src/index.ts')}},build:{outDir:dist,emptyOutDir:false}});
 if(observe){const assets=resolve(dist,'assets'),matches=readdirSync(assets).filter(n=>/^leaflet-[A-Za-z0-9_-]+\.js$/.test(n));if(matches.length!==1||sha(resolve(assets,matches[0]))!==jsDigest)throw Error('R1_LEAFLET_EMITTED_JS_INTEGRITY');console.log('R1_LEAFLET_SOURCE_AND_EMITTED_JS_INTEGRITY=PASS');}
 console.log(observe?'R1_OBSERVE_FOUI_WEB_BUILT':r2?'R2_DECIDE_TEST_ONLY_WEB_BUILT':'E2E01_WEB_BUILT');

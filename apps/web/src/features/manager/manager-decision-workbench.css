@@ -55,3 +55,7 @@
 .r2StageStatus {font-size:.85rem;font-weight:600;color:#52645f;}
 .r2WorkSummary {padding:14px 16px;border:1px solid #dce6e1;border-radius:12px;margin:10px 0;}
 @media(max-width:650px){.r2StageRows article{grid-template-columns:1fr auto;}.r2StageRows article>div{grid-column:1/-1;}.r2StageRows article>button{justify-self:end;}}
+
+/* Farm-level navigation uses the same authorized field selector. */
+.r2FarmShell{max-width:1200px;margin:12px auto;padding:20px 24px;box-sizing:border-box;color:#172e2a;background:#fff;border:1px solid #dce6e1;border-radius:14px;}
+.r2FarmShell h1{margin:4px 0 8px;font-size:1.5rem}.r2FarmShell h2{font-size:1.1rem;margin:16px 0 4px}.r2FarmShell p{color:#52645f;line-height:1.55}.r2FarmShell .customerFilterRow{margin-top:12px;flex-wrap:wrap}.r2FarmShell select{max-width:100%}.r2FarmShell .r2PlanTabs{margin-top:12px}

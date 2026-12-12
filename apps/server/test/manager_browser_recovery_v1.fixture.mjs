@@ -106,10 +106,28 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     const pending=page.waitForResponse(r=>r.url()===origin+path&&r.request().method()===method);
     await click();const response=await pending;assert.equal(response.status(),200,await response.text());return (await response.json()).item;
    };
-   const tab=async(name,edit=true)=>{const b=page.getByRole("navigation",{name:"计划工作台分区"}).getByRole("button",{name,exact:true});await b.waitFor();if(await b.getAttribute("aria-pressed")!=="true")await b.click();if(name==="计划"&&edit&&!await page.getByLabel("目标产量 t/ha",{exact:true}).isVisible())await page.getByRole("button",{name:"编辑生产目标",exact:true}).click();};
+   const tab=async(name,edit=true)=>{const labels={"计划":"生产季计划","科学":"科学评估","工作":"工作安排","资料":"生产资料","资源":"资源约束"};const b=page.getByRole("navigation",{name:"计划工作台分区"}).getByRole("button",{name:labels[name]??name,exact:true});await b.waitFor();if(await b.getAttribute("aria-pressed")!=="true")await b.click();if(name==="计划"&&edit&&!await page.getByLabel("目标产量 t/ha",{exact:true}).isVisible())await page.getByRole("button",{name:"编辑生产目标",exact:true}).click();};
    const compare=()=>page.getByRole("button",{name:"需要比较作物",exact:true}).click();
    const constraints=async()=>{const detail=page.getByText("作物目标与经营约束（可选）",{exact:true});if(!await page.getByLabel("产量",{exact:true}).isVisible())await detail.click();};
    await begin();
+   const farmNav=page.getByRole('navigation',{name:'农场导航'}),fieldNav=page.getByRole('navigation',{name:'计划工作台分区'});
+   assert.equal(await farmNav.getByRole('button').count(),4);
+   assert.equal(await fieldNav.getByRole('button').count(),7);
+   await farmNav.getByRole('button',{name:'农场总览',exact:true}).click();
+   await page.getByRole('region',{name:'农场总览'}).waitFor();
+   await fieldNav.getByRole('button',{name:'田块档案',exact:true}).click();
+   await page.getByRole('region',{name:'田块档案'}).waitFor();
+   await fieldNav.getByRole('button',{name:'生产资料',exact:true}).click();
+   await page.getByRole('heading',{name:'土壤报告',exact:true}).waitFor();
+   await farmNav.getByRole('button',{name:'资源资产',exact:true}).click();
+   await page.getByRole('region',{name:'资源约束'}).waitFor();
+   await farmNav.getByRole('button',{name:'年度计划',exact:true}).click();
+   await page.getByRole('region',{name:'年度生产计划'}).waitFor();
+   await fieldNav.getByRole('button',{name:'工作安排',exact:true}).click();
+   await page.getByText(/尚未选择已保存的生产计划，不能查询/).waitFor();
+   await farmNav.getByRole('button',{name:'田块',exact:true}).click();
+   await fieldNav.getByRole('button',{name:'总览',exact:true}).click();
+   console.log('PASS PRODUCT_L1_L2_NAVIGATION_BEFORE_PROGRAM_TEST_ONLY');
    assert.equal(await page.locator("article.r2Candidate").count(),0,"comparison must be opt-in");
    if(joint.r2.singleCrop){
     await page.getByRole('button',{name:'已确定玉米 · 新建计划季',exact:true}).click();
@@ -191,7 +209,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     console.log('PASS PRODUCT_W1_BROWSER_SINGLE_CROP_100HA_1000T_UNKNOWN_MOISTURE_RELOGIN_TEST_ONLY');
     if(joint.r2.w3){
      const before=await joint.r2.w3.factCount(),path=root+'/programs/'+program.payload.program_id+'/water-reference';
-     await tab('科学');
+     await tab('资源');
      assert.equal(await page.getByLabel('季节蒸散参考情景').isVisible(),false);
      const panel=page.getByRole('region',{name:'季节水分与供水资源参考'});
      const eta=panel.getByLabel('季节蒸散参考情景'),flow=panel.getByLabel('声明供水流量 m³/h'),hours=panel.getByLabel('声明每日可供水小时');
@@ -287,7 +305,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
      await diagnosis.getByText(/pH 5\.2.*低 pH 风险/).waitFor();
      const firstFeedback=await feedback(firstWork,lo.captured,'REVISE');
      await tab('科学');await diagnosis.getByRole('button',{name:'采用此资料需求',exact:true}).click();
-     assert.equal(await page.getByRole('navigation',{name:'计划工作台分区'}).getByRole('button',{name:'工作',exact:true}).getAttribute('aria-pressed'),'true');
+     assert.equal(await page.getByRole('navigation',{name:'计划工作台分区'}).getByRole('button',{name:'工作安排',exact:true}).getAttribute('aria-pressed'),'true');
      const secondWork=await draft(null);assert.equal(secondWork.draft.basis_fact_id,lo.captured.fact_id);
      const corrected=await joint.r2.w2.addReport(6.2,low);
      const hi=await nextAndCapture(secondWork,corrected,false);
