@@ -128,7 +128,7 @@ export function registerManagerDecisionWorkbenchV1(app:FastifyInstance,pool:Pool
  app.get(prefix+"/programs",(req,reply)=>run(req,reply,"READ_FIELD_PROGRAM",async(c,a)=>({...await listManagerProgramInputsV1(c,a),...(sources?.w3ReferenceEnabled?.(a)===true?{w3_reference_available:true}:{})})));
  // Calculation-only POST, existing read grant and read-only DB transaction; no persisted facts.
  app.post(prefix+"/programs/:program_id/water-reference",{bodyLimit:4096},(req,reply)=>run(req,reply,"READ_FIELD_PROGRAM",async(c,a)=>{
-   if(sources?.w3ReferenceEnabled?.(a)!==true)throw new ProgramHoldV1(403,"W3_REFERENCE_SCOPE_DENIED");
+   if(sources?.w3ReferenceEnabled?.(a)!==true)throw new ManagerAuthorityErrorV1(403,"W3_REFERENCE_SCOPE_DENIED");
    if(Object.keys((req.query??{}) as object).length)throw new ProgramHoldV1(400,"QUERY_INVALID");
    const b=waterReference.parse(req.body),p=await readCurrentManagerProgramV1(c,a,(req.params as any).program_id);
    if(p.fact_id!==b.program_fact_id)throw new ProgramHoldV1(409,"PROGRAM_VERSION_CONFLICT");
