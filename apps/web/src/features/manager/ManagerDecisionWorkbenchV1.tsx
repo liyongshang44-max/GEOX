@@ -109,24 +109,76 @@ function WaterReferenceView({program,disabled,calculate}:{program:Program;disabl
 class ReadError extends Error{constructor(message:string,readonly status:number,readonly unknownWrite:boolean){super(message);}}
 export default function ManagerDecisionWorkbenchV1({sessionKey,transport}:{sessionKey:string;transport:ManagerTransport}){return <LandSelection key={sessionKey} transport={transport}/>;}
 type FieldPanel="overview"|"land"|"plan"|"data"|"resources"|"science"|"work"|"compare";
+// Reuse the existing per-field Program reader; no tenant-wide resource endpoint or derived authority.
+function FarmPlanReadView({lands,transport,mode,onOpen}:{lands:ManagedField[];transport:ManagerTransport;mode:"annual"|"resources";onOpen:(field:string,program:string)=>void}){
+ const [year,setYear]=React.useState(String(new Date().getFullYear()));
+ const [rows,setRows]=React.useState<{land:ManagedField;data:Inputs|null;status:string}[]|null>(null);
+ const [busy,setBusy]=React.useState(false);
+ const generation=React.useRef(0);
+ React.useEffect(()=>()=>{generation.current++;},[]);
+ const read=async()=>{
+  if(busy)return;
+  const g=++generation.current;setRows(null);setBusy(true);
+  const next:NonNullable<typeof rows>=[];
+  try{
+   // Re-read actual authorization before each bounded batch. Every Program read also enforces its own grant.
+   const inventory=await managerApi(transport).lands();
+   const allowed=inventory.fields.filter(f=>lands.some(l=>l.field_id===f.field_id));
+   if(allowed.length!==lands.length||new Set(allowed.map(f=>f.field_id)).size!==allowed.length)throw Error("授权田块范围已变化");
+   for(const land of allowed.slice(0,20)){
+    if(g!==generation.current)return;
+    try{
+     const response=await transport("/api/v1/manager/fields/"+part(land.field_id)+"/programs",{method:"GET",cache:"no-store",redirect:"error",headers:{accept:"application/json"}});
+     if(response.status===401){if(g===generation.current)setRows(null);return;}
+     if(!response.ok){next.push({land,data:null,status:response.status===403?"当前无读取权限":"暂不可读取"});continue;}
+     const x=await response.json(),d=x.item as Inputs;
+     if(x.ok!==true||x.test_only!==true||x.production_eligible!==false||x.action_authority!==false||!d||d.field_id!==land.field_id||!Array.isArray(d.seasons)||!Array.isArray(d.programs)||d.programs.some(p=>p.payload.field_id!==land.field_id||!id(p.payload.program_id)||!id(p.fact_id)))throw Error("范围或回执不符");
+     next.push({land,data:d,status:"已读取"});
+    }catch{next.push({land,data:null,status:"暂不可读取"});}
+   }
+   if(g===generation.current)setRows(next);
+  }catch{if(g===generation.current)setRows(lands.slice(0,20).map(land=>({land,data:null,status:"授权清单暂不可核对"})));}
+  finally{if(g===generation.current)setBusy(false);}
+ };
+ const matches=(season:Season|undefined)=>{if(!season?.start_date||!season.end_date)return null;return season.start_date<=year+"-12-31"&&season.end_date>=year+"-01-01";};
+ return <section aria-label={mode==="annual"?"授权田块年度计划清单":"已保存资源声明清单"}>
+  <p>按当前授权逐田块读取，最多20块；只列实际记录，不汇总不同商品、币种或重叠作物季。{mode==="resources"?"预算与用水目标是经理声明，不是库存、可用水量或执行授权。":""}</p>
+  {mode==="annual"&&<label>计划年度<input aria-label="计划年度" type="number" min="1900" max="9999" value={year} onChange={e=>setYear(e.target.value)}/></label>}
+  <button type="button" className="customerButton" disabled={busy||!lands.length} onClick={()=>void read()}>{busy?"正在读取计划…":"读取已授权田块计划"}</button>
+  {lands.length>20&&<p>仅显示前20块，另外 {lands.length-20} 块未在此批读取；可单独选择田块。</p>}
+  {!rows&&!busy&&<p>尚未读取本次清单。</p>}
+  {rows?.map(({land,data,status})=><article className="r2WorkSummary" key={land.field_id}><h3>{land.name}</h3><p>{status}</p>{data&&<>
+   {mode==="annual"&&!/^\d{4}$/.test(year)?<p>请输入四位年度。</p>:<>
+    {mode==="annual"&&data.seasons.filter(season=>matches(season)!==false).map(season=><p key={season.season_id}>{cropName(season.crop)} · {season.start_date??"开始日期待确认"} — {season.end_date??"结束日期待确认"} · {season.status}{matches(season)===null?" · 年度归属待确认":""}</p>)}
+    {data.programs.filter(p=>mode==="resources"||matches(data.seasons.find(v=>v.season_id===p.payload.season_id))!==false).map(p=>{
+     const v=p.payload,season=data.seasons.find(x=>x.season_id===v.season_id),area=v.targets.planned_area_ha,yieldKg=v.targets.yield_kg_per_ha;
+     return <section aria-label="已保存田块计划" key={v.program_id}><h4>{v.name??cropName(v.crop_code)}</h4><p>{cropName(v.crop_code)} · {v.status} · {season?.start_date??"开始日期待确认"} — {season?.end_date??"结束日期待确认"}</p>
+      {mode==="annual"?<dl><dt>计划面积</dt><dd>{valueText(area," ha")}</dd><dt>目标单产</dt><dd>{valueText(yieldKg==null?null:yieldKg/1000," t/ha")}</dd><dt>目标总产量（声明）</dt><dd>{valueText(area!=null&&yieldKg!=null&&Number.isFinite(area*yieldKg)?area*yieldKg/1000:null," t")}</dd><dt>商品及计量口径</dt><dd>{v.targets.yield_target_basis?productLabels[v.targets.yield_target_basis.product_type]+" · 含水率 "+(v.targets.yield_target_basis.moisture_pct==null?"待确认":v.targets.yield_target_basis.moisture_pct+"%"):"待确认"}</dd></dl>:<dl><dt>预算上限</dt><dd>{valueText(v.budget?.max_cost_total," "+(v.budget?.currency??""))}</dd><dt>季节灌溉目标</dt><dd>{valueText(v.targets.seasonal_irrigation_mm," mm")}</dd><dt>每日灌溉上限</dt><dd>{valueText(v.constraints.max_irrigation_mm_per_day," mm")}</dd><dt>禁止投入品</dt><dd>农药：{v.constraints.forbid_pesticide_classes.join("、")||"未声明"}；肥料：{v.constraints.forbid_fertilizer_types.join("、")||"未声明"}</dd></dl>}
+      <button type="button" className="customerButton" onClick={()=>onOpen(land.field_id,v.program_id)}>打开此田块计划</button></section>;
+    })}
+    {data.programs.filter(p=>mode==="resources"||matches(data.seasons.find(v=>v.season_id===p.payload.season_id))!==false).length===0&&<p>本次读取未返回{mode==="annual"?"该年度或日期待确认的":""}计划。</p>}
+   </>}</>}</article>)}
+ </section>;
+}
 function LandSelection({transport}:{transport:ManagerTransport}){
  const [lands,setLands]=React.useState<ManagedField[]|null>(null),[field,setField]=React.useState(""),[error,setError]=React.useState("");
  const [farmView,setFarmView]=React.useState<"overview"|"fields"|"resources"|"annual">("fields");
- const [entry,setEntry]=React.useState<{panel:FieldPanel}>({panel:"overview"});
+ const [entry,setEntry]=React.useState<{panel:FieldPanel;program?:string}>({panel:"overview"});
  const alive=React.useRef(true);
  const load=async()=>{setLands(null);setField("");setError("");try{const x=await managerApi(transport).lands();if(!Array.isArray(x.fields)||x.fields.some(f=>!id(f.field_id))||new Set(x.fields.map(f=>f.field_id)).size!==x.fields.length)throw Error("土地清单不符");if(alive.current){setLands(x.fields);if(x.fields.length===1)setField(x.fields[0].field_id);}}catch{if(alive.current)setError("无法核验已授权土地，请重新登录或重新读取。");}};
  React.useEffect(()=>{alive.current=true;void load();return()=>{alive.current=false;};},[]);
  const selectFarm=(view:typeof farmView)=>{setFarmView(view);setEntry({panel:view==="resources"?"resources":view==="annual"?"plan":"overview"});};
- return <><section className="r2FarmShell" aria-label="农场工作区"><header><p>GEOX · TEST_ONLY</p><h1>农场工作区</h1><p>仅显示当前身份获准读取的田块；农场级资产档案与跨田块计划汇总尚待接入。</p></header>
+ return <><section className="r2FarmShell" aria-label="农场工作区"><header><p>GEOX · TEST_ONLY</p><h1>农场工作区</h1><p>仅显示当前身份获准读取的田块；可逐田块查看已有计划，农场级资源档案和总量汇总尚待接入。</p></header>
  <nav className="r2PlanTabs" aria-label="农场导航">{([["overview","农场总览"],["fields","田块"],["resources","资源资产"],["annual","年度计划"]] as const).map(([key,label])=><button type="button" key={key} className="customerButton" aria-pressed={farmView===key} onClick={()=>selectFarm(key)}>{label}</button>)}</nav>
  {farmView==="overview"&&<section aria-label="农场总览"><h2>当前管理范围</h2><p>已授权田块：{lands===null?"暂未核对":lands.length+" 块"}。尚未接入农场档案及农场级统计。</p></section>}
  {farmView==="fields"&&<section aria-label="田块目录"><h2>田块目录</h2><p>打开现有田块查看档案与生产计划。已授权田块可查看原生边界并在有独立更新权限时导入边界文件。通用新建尚未开放：当前测试创建权限限定指定田块，不重新登记已存在田块。</p>{lands?.length===0&&<p>当前没有获准读取的田块。</p>}</section>}
  {farmView==="resources"&&<section aria-label="农场资源资产"><h2>资源资产</h2><p>按已授权田块查看现有计划中的水量约束和预算。农场级资源档案没有当前经理身份的独立读写接线；不能把商业端设备或人员清单当作已授权资产。</p><div className="r2FormGrid">{[["水源及灌溉","档案、配额及实际可用水量待接入"],["农机","设备档案及可用时间未接通经理读面"],["人员与承包商","人员档案与可用窗口未接通经理读面"],["种子、肥料、农药","库存、批次、可用日期未接入"],["预算及用水约束","已有生产计划可读取和编辑声明"]].map(([name,state])=><div className="r2WorkSummary" key={name}><strong>{name}</strong><p>{state}</p></div>)}</div></section>}
- {farmView==="annual"&&<section aria-label="年度生产计划"><h2>年度计划</h2><p>按田块查看现有作物季及经营计划；跨田块年度汇总和资源分配尚未实现。</p></section>}
+ {farmView==="annual"&&<section aria-label="年度生产计划"><h2>年度计划</h2><p>按年度查看现有作物季及经营计划；不虚构农场级总产量、总预算或资源分配。</p></section>}
+ {(farmView==="annual"||farmView==="resources")&&lands&&<FarmPlanReadView key={farmView+":"+lands.map(l=>l.field_id).join(",")} lands={lands} transport={transport} mode={farmView} onOpen={(field,program)=>{setField(field);setFarmView("fields");setEntry({panel:farmView==="resources"?"resources":"overview",program});}}/>}
  <div className="customerFilterRow"><label>已授权土地<select aria-label="已授权土地" value={field} onChange={e=>setField(e.target.value)} disabled={!lands}><option value="">请选择土地</option>{lands?.map(f=><option key={f.field_id} value={f.field_id}>{f.name}</option>)}</select></label><button type="button" className="customerButton" onClick={()=>void load()}>重新核验土地清单</button>{error&&<p role="alert">{error}</p>}</div></section>
  {field&&lands?.some(f=>f.field_id===field)&&<Workbench key={field} land={lands.find(f=>f.field_id===field)!} transport={transport} entry={entry} onLandRead={next=>setLands(old=>old?.map(row=>row.field_id===next.field_id?next:row)??null)}/>}</>;
 }
-function Workbench({transport,land,entry,onLandRead}:{transport:ManagerTransport;land:ManagedField;entry:{panel:FieldPanel};onLandRead:(land:ManagedField)=>void}){
+function Workbench({transport,land,entry,onLandRead}:{transport:ManagerTransport;land:ManagedField;entry:{panel:FieldPanel;program?:string};onLandRead:(land:ManagedField)=>void}){
  const [panel,setPanel]=React.useState<FieldPanel>(entry.panel);
  React.useEffect(()=>setPanel(entry.panel),[entry]);
  const field=land.field_id;
@@ -400,6 +452,8 @@ function Workbench({transport,land,entry,onLandRead}:{transport:ManagerTransport
   setRecoveryState("unconfirmed");
  };
  React.useEffect(()=>{void run(async()=>{const x=await load();await reconcilePending(x);});void refreshOverview();},[]);
+ const openedEntry=React.useRef<typeof entry|null>(null);
+ React.useEffect(()=>{if(!entry.program||busy||unknown||!inputs||openedEntry.current===entry)return;openedEntry.current=entry;if(!inputs.programs.some(p=>p.payload.program_id===entry.program)){setError("该计划已不在当前授权清单，请重新核对。");return;}const requested=entry.program;void run(async()=>{await open(requested);if(alive.current)setPanel(entry.panel);});},[entry,inputs,busy,unknown]);
  const restoreDraft=()=>{const p=pendingRef.current;if(!p||recoveryState!=="unconfirmed")return;startExistingSeason();setNewSeason(true);setChosenCrop("CORN");setSeasonId(p.seasonId);setPeriodStart(p.start);setPeriodEnd(p.end);setForm(p.form);setRecoveryState("restored");setUnknown(false);};
  const activeDetail=reviewDetail?.id===viewReviewId?reviewDetail:null;
  const candidates=viewReview?.intent.crop_codes??[];
