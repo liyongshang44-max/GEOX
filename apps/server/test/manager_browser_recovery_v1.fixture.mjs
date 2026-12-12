@@ -186,6 +186,16 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
       assert.ok(!rows.some(x=>x.fact_id===w.fact_id));return w;
      };
      const nextAndCapture=async(work,report,revise)=>{
+      if(!revise){
+       await tab('工作');await page.getByRole('button',{name:'刷新已确认报告',exact:true}).click();
+       await page.getByLabel('选择已确认报告',{exact:true}).selectOption(report.document_id+':'+report.revision+':'+report.candidate_sha256);
+       const capturedResponse=page.waitForResponse(r=>r.url()===origin+root+'/decision-bases'&&r.request().method()==='POST'&&!!r.request().postDataJSON()?.soil_report);
+       const next=await receive('PUT',programPath,()=>page.getByRole('button',{name:'采用报告并更新计划依据',exact:true}).click());
+       assert.equal(next.payload.revision.previous_fact_id,work.draft.program_fact_id);
+       const response=await capturedResponse;assert.equal(response.status(),200,await response.text());const captured=(await response.json()).item;
+       assert.equal(captured.basis.program_fact_id,next.fact_id);assert.equal(captured.basis.manager_soil_report.confirmation_fact_id,report.confirmation_fact_id);assert.equal(captured.basis.manager_soil_report.revision,report.revision);assert.equal(captured.basis.manager_soil_diagnosis.result.status,'REFERENCE_EVALUATED');
+       await diagnosis.waitFor();return {next,captured};
+      }
       await tab('计划');
       if(revise){
        const constraint=page.getByLabel('季节灌溉目标 mm',{exact:true});
