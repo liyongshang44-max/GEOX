@@ -136,6 +136,7 @@ export default function FieldGisMap({
   acceptancePoints = [],
   labels,
   onSelectObject,
+  boundaryDrawing,
 }: {
   polygonGeoJson: any;
   plannedGeoJson?: any;
@@ -147,6 +148,7 @@ export default function FieldGisMap({
   acceptancePoints?: AcceptancePoint[];
   labels?: any;
   onSelectObject?: (obj: any) => void;
+  boundaryDrawing?: {points: Array<[number, number]>; onPoint: (point: [number, number]) => void};
 }): React.ReactElement {
   const markerPoints = markers.map((m) => ({ lon: Number(m.lon), lat: Number(m.lat) })).filter((p) => Number.isFinite(p.lon) && Number.isFinite(p.lat));
   const validMarkers = markers.filter((m) => Number.isFinite(Number(m.lon)) && Number.isFinite(Number(m.lat)));
@@ -280,7 +282,16 @@ export default function FieldGisMap({
           );
         })}
       </div>
-      <svg viewBox={`0 0 ${w} ${h}`} style={{ width: "100%", maxWidth: "100%", height: 420, display: "block" }}>
+      <svg viewBox={`0 0 ${w} ${h}`} aria-label={boundaryDrawing ? "边界绘制图" : undefined} style={{ width: "100%", maxWidth: "100%", height: 420, display: "block", cursor: boundaryDrawing ? "crosshair" : undefined }} onClick={boundaryDrawing && computedBounds ? e => {
+        const matrix=e.currentTarget.getScreenCTM();if(!matrix)return;
+        const point=e.currentTarget.createSVGPoint();point.x=e.clientX;point.y=e.clientY;
+        const p=point.matrixTransform(matrix.inverse());
+        if(p.x<pad||p.x>w-pad||p.y<pad||p.y>h-pad)return;
+        const lon=bounds.minLon+(p.x-pad)/(w-pad*2)*Math.max(0.000001,bounds.maxLon-bounds.minLon);
+        const lat=bounds.minLat+(1-(p.y-pad)/(h-pad*2))*Math.max(0.000001,bounds.maxLat-bounds.minLat);
+        if(!Number.isFinite(lon)||!Number.isFinite(lat)||Math.abs(lon)>180||Math.abs(lat)>90)return;
+        boundaryDrawing.onPoint([Number(lon.toFixed(8)),Number(lat.toFixed(8))]);
+      } : undefined}>
         <rect x="0" y="0" width={w} height={h} fill="#f8fafc" />
 
         {isLayerVisible("boundary") ? polygonPaths.map((path, i) => (
@@ -294,6 +305,7 @@ export default function FieldGisMap({
           />
         )) : null}
 
+        {boundaryDrawing&&<g pointerEvents="none" aria-label="未保存绘制顶点"><polyline points={boundaryDrawing.points.map(([lon,lat])=>{const p=proj(lon,lat);return `${p.x},${p.y}`;}).join(" ")} fill="none" stroke="#b45309" strokeWidth={3}/>{boundaryDrawing.points.map(([lon,lat],i)=>{const p=proj(lon,lat);return <circle key={i} cx={p.x} cy={p.y} r={5} fill="#b45309"/>;})}</g>}
         {isLayerVisible("planned") ? plannedPaths.map((path, i) => (
           <path
             key={`planned_${i}`}

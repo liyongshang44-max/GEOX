@@ -153,6 +153,17 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     const after=await page.evaluate(p=>fetch(p).then(r=>r.json()),root+'/geometry');
     assert.deepEqual(after.geometry,candidate);assert.ok(after.field_updated_ts_ms>before.field_updated_ts_ms);
     console.log('PASS PRODUCT_FIELD_BOUNDARY_IMPORT_NATIVE_VERSION_READBACK_TEST_ONLY');
+    await archive.getByRole('button',{name:'绘制边界草案',exact:true}).click();
+    const svg=archive.getByLabel('边界绘制图',{exact:true});await svg.waitFor();
+    let drawWrites=0;const drawWatch=r=>{if(r.url()===origin+root&&r.method()==='PUT')drawWrites++;};page.on('request',drawWatch);
+    await svg.scrollIntoViewIfNeeded();
+    for(const [x,y] of [[160,80],[650,90],[640,330],[170,320]]){await svg.evaluate((el,[x,y])=>{const p=el.createSVGPoint();p.x=x;p.y=y;const q=p.matrixTransform(el.getScreenCTM());el.dispatchEvent(new MouseEvent('click',{bubbles:true,clientX:q.x,clientY:q.y}));},[x,y]);}
+    await archive.getByText('已绘制 4 个顶点',{exact:true}).waitFor();
+    await archive.getByRole('button',{name:'撤销顶点',exact:true}).click();await archive.getByText('已绘制 3 个顶点',{exact:true}).waitFor();
+    await archive.getByRole('button',{name:'完成绘制并预览',exact:true}).click();await archive.getByRole('region',{name:'待确认边界预览'}).waitFor();
+    assert.equal(drawWrites,0);await archive.getByRole('button',{name:'取消导入',exact:true}).click();assert.equal(drawWrites,0);
+    const unchanged=await page.evaluate(p=>fetch(p).then(r=>r.json()),root+'/geometry');assert.deepEqual(unchanged.geometry,after.geometry);assert.equal(unchanged.field_updated_ts_ms,after.field_updated_ts_ms);page.off('request',drawWatch);
+    console.log('PASS PRODUCT_EXISTING_BOUNDARY_DRAW_PREVIEW_CANCEL_NO_WRITE_TEST_ONLY');
    }
    await fieldNav.getByRole('button',{name:'生产资料',exact:true}).click();
    await page.getByRole('heading',{name:'土壤报告',exact:true}).waitFor();

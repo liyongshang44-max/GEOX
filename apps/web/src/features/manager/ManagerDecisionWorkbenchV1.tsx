@@ -121,7 +121,7 @@ function LandSelection({transport}:{transport:ManagerTransport}){
  <nav className="r2PlanTabs" aria-label="农场导航">{([["overview","农场总览"],["fields","田块"],["resources","资源资产"],["annual","年度计划"]] as const).map(([key,label])=><button type="button" key={key} className="customerButton" aria-pressed={farmView===key} onClick={()=>selectFarm(key)}>{label}</button>)}</nav>
  {farmView==="overview"&&<section aria-label="农场总览"><h2>当前管理范围</h2><p>已授权田块：{lands===null?"暂未核对":lands.length+" 块"}。尚未接入农场档案及农场级统计。</p></section>}
  {farmView==="fields"&&<section aria-label="田块目录"><h2>田块目录</h2><p>打开现有田块查看档案与生产计划。已授权田块可查看原生边界并在有独立更新权限时导入边界文件。通用新建尚未开放：当前测试创建权限限定指定田块，不重新登记已存在田块。</p>{lands?.length===0&&<p>当前没有获准读取的田块。</p>}</section>}
- {farmView==="resources"&&<section aria-label="农场资源资产"><h2>资源资产</h2><p>水源与灌溉设施档案、农机、人员及投入品库存：农场级登记和可用量汇总待接入。可进入已授权田块的资源约束，使用现有有界供水容量计算。</p></section>}
+ {farmView==="resources"&&<section aria-label="农场资源资产"><h2>资源资产</h2><p>按已授权田块查看现有计划中的水量约束和预算。农场级资源档案没有当前经理身份的独立读写接线；不能把商业端设备或人员清单当作已授权资产。</p><div className="r2FormGrid">{[["水源及灌溉","档案、配额及实际可用水量待接入"],["农机","设备档案及可用时间未接通经理读面"],["人员与承包商","人员档案与可用窗口未接通经理读面"],["种子、肥料、农药","库存、批次、可用日期未接入"],["预算及用水约束","已有生产计划可读取和编辑声明"]].map(([name,state])=><div className="r2WorkSummary" key={name}><strong>{name}</strong><p>{state}</p></div>)}</div></section>}
  {farmView==="annual"&&<section aria-label="年度生产计划"><h2>年度计划</h2><p>按田块查看现有作物季及经营计划；跨田块年度汇总和资源分配尚未实现。</p></section>}
  <div className="customerFilterRow"><label>已授权土地<select aria-label="已授权土地" value={field} onChange={e=>setField(e.target.value)} disabled={!lands}><option value="">请选择土地</option>{lands?.map(f=><option key={f.field_id} value={f.field_id}>{f.name}</option>)}</select></label><button type="button" className="customerButton" onClick={()=>void load()}>重新核验土地清单</button>{error&&<p role="alert">{error}</p>}</div></section>
  {field&&lands?.some(f=>f.field_id===field)&&<Workbench key={field} land={lands.find(f=>f.field_id===field)!} transport={transport} entry={entry}/>}</>;
@@ -143,6 +143,7 @@ function Workbench({transport,land,entry}:{transport:ManagerTransport;land:Manag
  const [recorded,setRecorded]=React.useState<RetainedPublicContext|null>(null);
  const [boundaryDraft,setBoundaryDraft]=React.useState<{geometry:Geometry;version:number;filename:string}|null>(null);
  const [boundaryNotice,setBoundaryNotice]=React.useState("");
+ const [drawing,setDrawing]=React.useState<{version:number;points:Array<[number,number]>}|null>(null);
  const [boundaryUncertain,setBoundaryUncertain]=React.useState(false);
  const [contextRead,setContextRead]=React.useState({boundary:"尚未核对",docs:"尚未核对",reviews:"尚未核对",reference:"尚未核对"});
  const readStatus=(x:PromiseSettledResult<unknown>,valid:boolean)=>x.status==="fulfilled"&&valid?"已读取":x.status==="rejected"&&x.reason instanceof ManagerApiError&&x.reason.status===403?"当前无读取权限":x.status==="rejected"&&x.reason instanceof ManagerApiError&&x.reason.status===401?"登录已失效":"暂不可读取";
@@ -317,7 +318,7 @@ function Workbench({transport,land,entry}:{transport:ManagerTransport;land:Manag
  const patch=(k:keyof Form,value:Form[keyof Form])=>setForm(v=>({...v,[k]:value}));
  const textInput=(label:string,k:keyof Form,type="text")=><label>{label}<input aria-label={label} type={type} value={String(form[k])} onChange={e=>patch(k,e.target.value)} disabled={busy}/></label>;
  const importBoundary=async(file:File)=>{
-  setBoundaryDraft(null);setBoundaryNotice("");
+  setBoundaryDraft(null);setDrawing(null);setBoundaryNotice("");
   if(!boundary||contextLoading||unknown||boundaryUncertain||!inputs||inputs.programs.length)throw Error("当前不能编辑边界");
   if(!/\.(geojson|json)$/i.test(file.name)||file.size===0||file.size>65536)throw Error("请选择不超过64 KiB的GeoJSON文件");
   const raw=JSON.parse(await file.text());
@@ -325,21 +326,31 @@ function Workbench({transport,land,entry}:{transport:ManagerTransport;land:Manag
   if(geometry.coordinates[0].length>501)throw Error("当前仅支持最多500个顶点的单环边界");
   if(alive.current)setBoundaryDraft({geometry,version:boundary.field_updated_ts_ms,filename:file.name});
  };
+ const previewDrawing=async()=>{
+  if(!drawing||!boundary?.geometry||drawing.version!==boundary.field_updated_ts_ms||drawing.points.length<3||drawing.points.length>500)throw Error("请核对边界版本及至少三个顶点");
+  const geometry=parsePolygon(JSON.stringify({type:"Polygon",coordinates:[[...drawing.points,drawing.points[0]]]}));
+  setBoundaryDraft({geometry,version:drawing.version,filename:"地图绘制草案"});setDrawing(null);
+ };
  const confirmBoundary=async()=>{
   const draft=boundaryDraft;
   if(!draft||!boundary||draft.version!==boundary.field_updated_ts_ms||contextLoading||unknown||boundaryUncertain||!inputs||inputs.programs.length)throw Error("边界或计划状态已变化，请重新核对");
   setBoundaryNotice("");
-  // Reuse the native optimistic-version command. A 200 is not a successful readback.
+  // Check the latest program read before a write; the server remains the authority.
+  const latest=await load();if(latest.programs.length){setBoundaryDraft(null);throw Error("已有经营计划，请停止边界修改");}
+  const observed=await api.boundary(field);if(observed.field_id!==field||observed.field_updated_ts_ms!==draft.version){setBoundaryDraft(null);await refreshOverview();throw Error("边界版本变化，请重新导入或绘制");}
+  // A write receipt is not a successful readback. Keep phases separate.
+  let committed=false;
   try{
-   const result=await api.updateBoundary(field,draft.geometry,draft.version);
+   const result=await api.updateBoundary(field,draft.geometry,draft.version);committed=true;
    setBoundaryDraft(null);
    const read=await api.boundary(field);
    if(read.field_id!==field||read.field_updated_ts_ms!==result.updated_ts_ms||JSON.stringify(read.geometry?.coordinates)!==JSON.stringify(draft.geometry.coordinates)){setBoundaryUncertain(true);throw Error("已收到更新回执，但未取得精确边界回读；不要重复提交");}
    await refreshOverview();if(alive.current)setBoundaryNotice("边界已保存并完成原生回读。登记面积不随边界自动改写。");
   }catch(e){
-   if(e instanceof ManagerApiError&&e.status===403&&!e.unknownWrite){setBoundaryDraft(null);setBoundaryNotice("当前没有独立田块更新权限，边界未获更新授权。");return;}
-   if(e instanceof ManagerApiError&&e.status===409&&!e.unknownWrite){setBoundaryDraft(null);await refreshOverview();setBoundaryNotice("边界版本冲突，已重新读取，请核对后重新导入。");return;}
-   setBoundaryUncertain(true);setBoundaryDraft(null);await refreshOverview();throw e;
+   if(!committed&&e instanceof ManagerApiError&&e.status===403&&!e.unknownWrite){setBoundaryDraft(null);setBoundaryNotice("当前没有独立田块更新权限，边界未获更新授权。");return;}
+   if(!committed&&e instanceof ManagerApiError&&e.status===409&&!e.unknownWrite){setBoundaryDraft(null);await refreshOverview();setBoundaryNotice("边界版本冲突，已重新读取，请核对后重新导入。");return;}
+   if(!committed&&e instanceof ManagerApiError&&e.status===400&&!e.unknownWrite){setBoundaryNotice("边界未通过原生校验，请调整或重新导入；未获得保存回执。");return;}
+   setBoundaryUncertain(true);setBoundaryDraft(null);await refreshOverview();if(committed)throw Error("边界更新已获回执，但回读未确认；请勿重复提交");throw e;
   }
  };
  const button=(label:string,fn:()=>Promise<void>,disabled=false)=><button className="customerButton" type="button" onClick={()=>void run(fn)} disabled={busy||disabled}>{label}</button>;
@@ -483,7 +494,7 @@ function Workbench({transport,land,entry}:{transport:ManagerTransport;land:Manag
   {showReview&&<div className="r2Support"><ManagerWorkspaceV1 key={field} sessionKey={field} language="zh" transport={transport} cropSelectionField={field} onReviewChanged={()=>void refreshOverview()} onCropReview={r=>{setViewReviewId(r.review_id);setShowReview(false);setSelectedReview(null);setPlanOpen(false);setCurrent(null);setHistory(null);setHistoryBasis(null);setBasis(null);setBasisState('idle');void refreshOverview();}}/></div>}
  </ProductSectionCard>
 </>}
- {panel==="land"&&<ProductSectionCard title="田块档案"><section aria-label="田块档案"><h3>{land.name}</h3><div className="r2Metrics"><div><span>登记面积</span><strong>{valueText(land.area_ha," ha")}</strong></div><div><span>边界面积（估算）</span><strong>{contextLoading?"读取中":valueText(boundaryArea?.area_ha," ha")}</strong></div><div><span>实际可耕面积</span><strong>待确认</strong></div></div><p>边界：{contextLoading?"读取中":boundary?.geometry?"已有登记边界":boundary?"待登记边界":contextRead.boundary}。登记面积、边界估算与计划种植面积分别维护。</p><p>实际可耕面积待确认；地形、排水、障碍、土地使用限制的客户维护入口尚待接入。底图定位和地图直接绘制尚待接入。</p>{button("重新读取田块档案",()=>refreshOverview(),contextLoading)}{boundary?.geometry&&<section aria-label="已登记边界预览"><h4>原生边界图</h4><p>仅边界轮廓，不是卫星底图或精确测绘。</p><FieldGisMap polygonGeoJson={boundary.geometry} heatGeoJson={null} markers={[]} trajectorySegments={[]}/></section>}
+ {panel==="land"&&<ProductSectionCard title="田块档案"><section aria-label="田块档案"><h3>{land.name}</h3><div className="r2Metrics"><div><span>登记面积</span><strong>{valueText(land.area_ha," ha")}</strong></div><div><span>边界面积（估算）</span><strong>{contextLoading?"读取中":valueText(boundaryArea?.area_ha," ha")}</strong></div><div><span>实际可耕面积</span><strong>待确认</strong></div></div><p>边界：{contextLoading?"读取中":boundary?.geometry?"已有登记边界":boundary?"待登记边界":contextRead.boundary}。登记面积、边界估算与计划种植面积分别维护。</p><p>实际可耕面积待确认；地形、排水、障碍、土地使用限制的客户维护入口尚待接入。有原生边界时可在现有坐标范围内绘制修订草案；无边界先导入文件。外部底图尚未开放。</p>{button("重新读取田块档案",()=>refreshOverview(),contextLoading)}{boundary?.geometry&&<section aria-label="已登记边界预览"><h4>原生边界图</h4><p>仅边界轮廓，不是卫星底图或精确测绘。</p><FieldGisMap polygonGeoJson={boundary.geometry} heatGeoJson={null} markers={[]} trajectorySegments={[]} boundaryDrawing={drawing&&!busy&&!contextLoading&&drawing.version===boundary.field_updated_ts_ms&&inputs?.programs.length===0&&!unknown&&!boundaryUncertain?{points:drawing.points,onPoint:point=>setDrawing(old=>old&&old.points.length<500&&!old.points.some(p=>p[0]===point[0]&&p[1]===point[1])?{...old,points:[...old.points,point]}:old)}:undefined}/>{inputs?.programs.length===0&&!unknown&&!boundaryUncertain&&<><p>绘制仅在当前原生边界附近进行，不是卫星定位或测量。草案不写入，须另行确认。</p>{!drawing?<button type="button" className="customerButton" disabled={busy||contextLoading} onClick={()=>{setBoundaryDraft(null);setBoundaryNotice("");setDrawing({version:boundary.field_updated_ts_ms,points:[]});}}>绘制边界草案</button>:<><p role="status">已绘制 {drawing.points.length} 个顶点</p><button type="button" className="customerButton" disabled={busy||drawing.points.length===0} onClick={()=>setDrawing(old=>old?{...old,points:old.points.slice(0,-1)}:old)}>撤销顶点</button>{button("完成绘制并预览",previewDrawing,drawing.points.length<3||drawing.version!==boundary.field_updated_ts_ms)}<button type="button" className="customerButton" disabled={busy} onClick={()=>setDrawing(null)}>取消绘制</button></>}</>}</section>}
  {boundary&&inputs&&inputs.programs.length===0&&!boundaryUncertain&&!unknown&&<section aria-label="导入田块边界"><h4>导入边界文件</h4><p>仅支持WGS84单环Polygon或包含该Polygon的单个Feature。上传预览不会写入，确认后由服务端校验形状、更新权限及版本。</p><label>选择边界文件<input aria-label="选择边界文件" type="file" accept=".geojson,.json,application/geo+json,application/json" disabled={busy||contextLoading} onChange={e=>{const file=e.target.files?.[0];e.target.value="";if(file)void run(()=>importBoundary(file));}}/></label>{boundaryDraft&&<><p>待确认：{boundaryDraft.filename} · {boundaryDraft.geometry.coordinates[0].length-1} 个顶点</p><section aria-label="待确认边界预览"><FieldGisMap polygonGeoJson={boundaryDraft.geometry} heatGeoJson={null} markers={[]} trajectorySegments={[]}/></section>{button("确认保存边界",confirmBoundary,boundaryDraft.version!==boundary.field_updated_ts_ms||contextLoading)}<button type="button" className="customerButton" disabled={busy} onClick={()=>setBoundaryDraft(null)}>取消导入</button></>}</section>}
  {inputs&&inputs.programs.length>0&&<p>已有经营计划；本轮不开放可能使现有科学与计划依据失效的边界修改。</p>}{boundaryUncertain&&<p role="alert">边界提交或回读尚未确认，本会话不再提交边界更新；请核对服务端记录。</p>}{boundaryNotice&&<p role="status">{boundaryNotice}</p>}{boundaryArea&&<details><summary>边界来源与版本</summary><p>边界面积 {valueText(boundaryArea.area_m2," m²")} · 版本 {boundaryArea.geometry_updated_ts_ms}</p></details>}</section></ProductSectionCard>}
  {panel==="plan"&&!current&&!planOpen&&<ProductSectionCard title="生产季与年度计划"><p>{inputs===null?"作物季与计划暂未核对。":inputs.seasons.length?"已读取作物季，可继续已有计划或新建计划。":"尚无已登记作物季。"}</p>{inputs?.seasons.map(s=><p key={s.season_id}>{cropName(s.crop)} · {s.start_date??"开始日期待确认"} — {s.end_date??"结束日期待确认"} · {s.status}</p>)}<p>品种正式档案与熟期选择尚待接入；无需补齐科学参数或预算才能建立草案。</p></ProductSectionCard>}
