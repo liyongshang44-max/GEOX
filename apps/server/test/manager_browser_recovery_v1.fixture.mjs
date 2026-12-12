@@ -148,7 +148,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
      await page.getByText('已有十年站点参考；种植窗口待评价',{exact:true}).waitFor();
      console.log('PASS R2_RETAINED_CONTEXT_RENEWAL_AND_DENIAL_BROWSER_TEST_ONLY');
     }
-    assert.equal(await page.getByLabel('目标产量 kg/ha',{exact:true}).count(),0);
+    assert.equal(await page.getByLabel('目标产量 t/ha',{exact:true}).count(),0);
     await page.getByRole('button',{name:'补充资料 / 新建候选比较',exact:true}).click();
     await page.getByText('技术记录（可选）',{exact:true}).click();
     await page.getByLabel('问题标识').fill('review-no-soil');
@@ -180,7 +180,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     await page.getByRole('button',{name:'使用此记录进行方案比较',exact:true}).click();
     await page.getByRole('button',{name:'选择玉米方案',exact:true}).waitFor();
     await page.getByText('550 EUR/ha',{exact:true}).waitFor();
-    assert.equal(await page.getByLabel('目标产量 kg/ha',{exact:true}).count(),0);
+    assert.equal(await page.getByLabel('目标产量 t/ha',{exact:true}).count(),0);
     assert.equal(await page.getByLabel('问题标识').count(),0);
     if(joint.climate){
      const maize=page.locator('article.r2Candidate').filter({has:page.getByRole('heading',{name:'玉米',exact:true})});
@@ -328,7 +328,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     await page.getByLabel('计划名称',{exact:true}).fill('TEST_ONLY selected crop plan');
     for(const label of ['产量','品质','残留控制','节水','成本'])await page.getByLabel(label,{exact:true}).selectOption('medium');
     await page.getByText('作物目标与经营约束（可选）',{exact:true}).click();
-    if(expected.production){assert.equal(await page.getByLabel('目标产量 kg/ha',{exact:true}).inputValue(),'45000');assert.equal(await page.getByLabel('预算币种（如 USD）',{exact:true}).inputValue(),'');}
+    if(expected.production){assert.equal(await page.getByLabel('目标产量 t/ha',{exact:true}).inputValue(),'45000');assert.equal(await page.getByLabel('预算币种（如 USD）',{exact:true}).inputValue(),'');}
     else await page.getByLabel('预算币种（如 USD）',{exact:true}).fill('EUR');
     assert.equal(await page.getByLabel('计划作物季标识').count(),0);
     const auto=page.waitForResponse(r=>r.url()===origin+root+'/decision-bases'&&r.request().method()==='POST');
@@ -364,7 +364,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     await page.getByText('已保存资料编号：'+basis.fact_id,{exact:true}).waitFor();
     assert.equal(await page.getByLabel('已保存依据 ID').count(),0);
     console.log('PASS R2_CUSTOMER_WORKFLOW_AUTOMATIC_EXACT_BASIS_RELOAD_TEST_ONLY');
-    if(expected.production){await page.getByText('计划版本与历史',{exact:true}).click();await page.getByText(/已保存生产目标：青贮玉米 · 45,000 kg\/ha · 含水率 65%/).waitFor();console.log('PASS R2_Y1_Y2_INDEPENDENT_TARGETS_SELECTED_PROGRAM_AND_BASIS_WITHOUT_ECONOMICS_TEST_ONLY');}
+    if(expected.production){await page.getByText('计划版本与历史',{exact:true}).click();await page.getByText(/已保存生产目标：青贮玉米 · 45 t\/ha · 含水率 65%/).waitFor();console.log('PASS R2_Y1_Y2_INDEPENDENT_TARGETS_SELECTED_PROGRAM_AND_BASIS_WITHOUT_ECONOMICS_TEST_ONLY');}
     console.log('PASS R2_BROWSER_CROP_REVIEW_TO_PROGRAM_BASIS_TEST_ONLY');
     return {program,basis};
    }
@@ -373,7 +373,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
    await page.getByLabel('实际作物季',{exact:true}).selectOption(joint.r2.season);
    for(const label of ['产量','品质','残留控制','节水','成本'])await page.getByLabel(label,{exact:true}).selectOption('medium');
    await page.getByText('作物目标与经营约束（可选）',{exact:true}).click();
-   await page.getByLabel('目标产量 kg/ha',{exact:true}).fill('6500');
+   await page.getByLabel('目标产量 t/ha',{exact:true}).fill('6.5');
    await page.getByLabel('预算币种（如 USD）',{exact:true}).fill('USD');
    const auto=page.waitForResponse(r=>r.url()===origin+root+'/decision-bases'&&r.request().method()==='POST');
    const first=await receive('POST',root+'/programs',()=>page.getByRole('button',{name:'保存种植方案',exact:true}).click());
