@@ -362,6 +362,34 @@ try{
  assert.equal(r2Capture.statusCode,200,r2Capture.body);
  const r2Basis=r2Capture.json().item;
  assert.equal(r2Basis.basis.status,'PARTIAL');assert.equal(r2Basis.basis.action_authority,false);
+ const workPath=r2ProgramPath+'/soil-work';
+ const workIntent={request_id:'fop-pg-soil-work',expected_program_fact_id:r2Original.fact_id,basis_fact_id:r2Basis.fact_id,reason:'TEST_ONLY obtain current soil report',responsible_party:null};
+ const workCount=async()=>Number((await admin.query("SELECT count(*) AS n FROM public.facts WHERE source='manager/field-program/soil-work/v1'")).rows[0].n);
+ const workBefore=await workCount();
+ assert.equal((await req('POST',workPath,workIntent,'')).statusCode,401);
+ grants.delete('WRITE_FIELD_PROGRAM');assert.equal((await req('POST',workPath,workIntent)).statusCode,403);grants.add('WRITE_FIELD_PROGRAM');
+ grants.delete('READ_DECISION_BASIS');assert.equal((await req('POST',workPath,workIntent)).statusCode,403);grants.add('READ_DECISION_BASIS');
+ assert.equal((await req('POST',workPath,{...workIntent,executor_id:'fake'})).statusCode,400);
+ const workRace=await Promise.all([req('POST',workPath,workIntent),req('POST',workPath,workIntent)]);
+ assert.deepEqual(workRace.map(x=>x.statusCode),[200,200],workRace.map(x=>x.body).join('\n'));
+ const workItems=workRace.map(x=>x.json().item);assert.equal(workItems[0].fact_id,workItems[1].fact_id);
+ assert.deepEqual(workItems.map(x=>x.idempotent_replay).sort(),[false,true]);
+ const savedWork=workItems[0];assert.equal(savedWork.draft.status,'DRAFT');assert.equal(savedWork.draft.persisted,true);assert.equal(savedWork.draft.action_authority,false);
+ assert.equal(await workCount(),workBefore+1);
+ const workList=await req('GET',workPath);assert.equal(workList.statusCode,200,workList.body);assert.equal(workList.json().item.length,1);
+ assert.deepEqual(workList.json().item[0].draft,savedWork.draft);
+ assert.equal((await req('POST',workPath,{...workIntent,reason:'changed intent'})).statusCode,409);
+
+
+ // Upload and confirm an isolated report after the work draft, through the existing P2 route.
+ grants.add('UPLOAD_SOIL_DOCUMENT');grants.add('CONFIRM_SOIL_DOCUMENT');grants.add('READ_SOIL_DOCUMENT');
+ const feedbackPath=workPath+'/'+savedWork.fact_id+'/feedback';
+ const newReportRes=await req('POST',soil,{...upload,document_id:'fop-report',original_name:'fop-report.csv',original_base64:Buffer.from(csv.replace('6.4','6.8')).toString('base64')});
+ assert.equal(newReportRes.statusCode,200,newReportRes.body);const newReport=newReportRes.json();
+ const newReportConfirm=await req('POST',soil+'/fop-report/confirm',{revision:1,candidate_sha256:newReport.candidate_sha256,confirm:true});
+ assert.equal(newReportConfirm.statusCode,200,newReportConfirm.body);
+ const pendingReportRes=await req('POST',soil,{...upload,document_id:'fop-pending',original_name:'pending.csv',original_base64:Buffer.from(csv.replace('6.4','6.9')).toString('base64')});
+ assert.equal(pendingReportRes.statusCode,200,pendingReportRes.body);
  const {request_id,name,season_id,crop_code,...r2Editable}=r2Input;
  const r2Edit={...r2Editable,expected_fact_id:r2Original.fact_id,targets:{yield_kg_per_ha:7000,seasonal_irrigation_mm:0}};
  const r2Race=await Promise.all([req('PUT',r2ProgramPath,r2Edit),req('PUT',r2ProgramPath,r2Edit)]);
@@ -371,6 +399,54 @@ try{
  assert.equal(r2Version.payload.targets.seasonal_irrigation_mm,0);
  assert.deepEqual((await req('GET',r2ProgramPath+'/versions/'+r2Original.fact_id)).json().item,r2Original);
  assert.deepEqual((await req('GET',r2ProgramPath)).json().item,r2Version);
+
+ const workHistorical=await req('GET',workPath);assert.equal(workHistorical.statusCode,200,workHistorical.body);
+ assert.deepEqual(workHistorical.json().item[0].draft,savedWork.draft);
+ const workReplay=await req('POST',workPath,workIntent);assert.equal(workReplay.statusCode,200,workReplay.body);assert.equal(workReplay.json().item.idempotent_replay,true);
+ assert.equal((await req('POST',workPath,{...workIntent,request_id:'new-stale-work'})).statusCode,409);
+ wrongGroup=true;const foreignWork=await req('GET',workPath);assert.equal(foreignWork.statusCode,200,foreignWork.body);assert.deepEqual(foreignWork.json().item,[]);wrongGroup=false;
+ grants.delete('READ_DECISION_BASIS');assert.equal((await req('GET',workPath)).statusCode,403);grants.add('READ_DECISION_BASIS');
+ assert.equal(await workCount(),workBefore+1);
+ proof('FOP_NATIVE_PG_SOIL_WORK_DRAFT_IDEMPOTENT_HISTORY_AND_SCOPE_TEST_ONLY');
+
+ const captureInput={program_id:r2Original.payload.program_id,program_fact_id:r2Version.fact_id,request_id:'fop-pg-successor-basis',soil_report:{document_id:'fop-report',revision:1,candidate_sha256:newReport.candidate_sha256}};
+ grants.delete('READ_SOIL_DOCUMENT');assert.equal((await req('POST',r2Path+'/decision-bases',captureInput)).statusCode,403);grants.add('READ_SOIL_DOCUMENT');
+ assert.equal((await req('POST',r2Path+'/decision-bases',{...captureInput,soil_report:{...captureInput.soil_report,candidate_sha256:'0'.repeat(64)}})).statusCode,409);
+ assert.equal((await req('POST',r2Path+'/decision-bases',{...captureInput,soil_report:{document_id:'fop-pending',revision:1,candidate_sha256:pendingReportRes.json().candidate_sha256}})).statusCode,409);
+ const successorCapture=await req('POST',r2Path+'/decision-bases',captureInput);
+ assert.equal(successorCapture.statusCode,200,successorCapture.body);const successorBasis=successorCapture.json().item;
+ assert.equal(successorBasis.basis.manager_soil_report.confirmation_fact_id,newReportConfirm.json().confirmation_fact_id);
+ assert.equal(successorBasis.basis.manager_soil_report.original_sha256,newReport.original_sha256);
+ assert.equal(successorBasis.basis.manager_soil_report.authority_ceiling,'MANAGER_CONFIRMED_REPORT_ASSERTION_ONLY');
+ assert.equal(successorBasis.basis.manager_soil_report.original_bytes,undefined);assert.equal(successorBasis.basis.manager_soil_report.candidates,undefined);
+ assert.equal(successorBasis.basis.status,'PARTIAL');assert.equal(successorBasis.basis.action_authority,false);
+ assert.deepEqual((await req('GET',r2Path+'/decision-bases/'+successorBasis.fact_id)).json().item,successorBasis);
+ grants.delete('READ_SOIL_DOCUMENT');assert.equal((await req('GET',r2Path+'/decision-bases/'+successorBasis.fact_id)).statusCode,403);grants.add('READ_SOIL_DOCUMENT');
+ const feedbackIntent={document_id:'fop-report',revision:1,candidate_sha256:newReport.candidate_sha256,successor_program_fact_id:r2Version.fact_id,successor_basis_fact_id:successorBasis.fact_id,decision:'REVISE',reason:'TEST_ONLY manager revised target after reviewing soil report'};
+ assert.equal((await req('GET',feedbackPath)).json().item,null);
+ grants.delete('READ_SOIL_DOCUMENT');assert.equal((await req('POST',feedbackPath,feedbackIntent)).statusCode,403);grants.add('READ_SOIL_DOCUMENT');
+ assert.equal((await req('POST',feedbackPath,{...feedbackIntent,decision:'MAINTAIN'})).statusCode,409);
+ assert.equal((await req('POST',feedbackPath,{...feedbackIntent,candidate_sha256:'0'.repeat(64)})).statusCode,409);
+ assert.equal((await req('POST',feedbackPath,{...feedbackIntent,document_id:'fop-pending',candidate_sha256:pendingReportRes.json().candidate_sha256})).statusCode,409);
+ assert.equal((await req('POST',feedbackPath,{...feedbackIntent,successor_basis_fact_id:r2Basis.fact_id})).statusCode,409);
+ assert.equal((await req('POST',feedbackPath,{...feedbackIntent,document_id:'doc',candidate_sha256:doc.candidate_sha256})).statusCode,409);
+ const plainSuccessor=await req('POST',r2Path+'/decision-bases',{program_id:r2Original.payload.program_id,program_fact_id:r2Version.fact_id,request_id:'fop-pg-successor-no-report'});
+ assert.equal(plainSuccessor.statusCode,200,plainSuccessor.body);assert.equal(plainSuccessor.json().item.basis.manager_soil_report,undefined);
+ const missingBinding=await req('POST',feedbackPath,{...feedbackIntent,successor_basis_fact_id:plainSuccessor.json().item.fact_id});
+ assert.equal(missingBinding.statusCode,409,missingBinding.body);assert.equal(missingBinding.json().error,'WORK_FEEDBACK_REPORT_NOT_IN_SUCCESSOR_BASIS');
+ const feedbackResult=await req('POST',feedbackPath,feedbackIntent);assert.equal(feedbackResult.statusCode,200,feedbackResult.body);
+ const fb=feedbackResult.json().item;
+ assert.equal(fb.feedback.report.confirmation_fact_id,newReportConfirm.json().confirmation_fact_id);
+ assert.equal(fb.feedback.baseline_basis_fact_id,r2Basis.fact_id);assert.equal(fb.feedback.successor_basis_fact_id,successorBasis.fact_id);
+ assert.equal(fb.feedback.sampling_execution,'NOT_ESTABLISHED');assert.equal(fb.feedback.scientific_consumption,'NOT_ESTABLISHED');assert.equal(fb.feedback.action_authority,false);
+ const fbReplay=await req('POST',feedbackPath,feedbackIntent);assert.equal(fbReplay.statusCode,200,fbReplay.body);assert.equal(fbReplay.json().item.idempotent_replay,true);
+ assert.equal((await req('POST',feedbackPath,{...feedbackIntent,reason:'changed'})).statusCode,409);
+ const fbRead=await req('GET',feedbackPath);assert.equal(fbRead.statusCode,200,fbRead.body);assert.deepEqual(fbRead.json().item.feedback,fb.feedback);
+ wrongGroup=true;assert.equal((await req('GET',feedbackPath)).statusCode,404);wrongGroup=false;
+ grants.delete('READ_SOIL_DOCUMENT');assert.equal((await req('GET',feedbackPath)).statusCode,403);grants.add('READ_SOIL_DOCUMENT');
+ assert.equal(Number((await admin.query("SELECT count(*) AS n FROM public.facts WHERE source='manager/field-program/soil-work-feedback/v1'")).rows[0].n),1);
+ proof('FOP_NATIVE_PG_CONFIRMED_REPORT_AND_MANAGER_REVISION_FEEDBACK_TEST_ONLY');
+ proof('FOP_NATIVE_PG_SUCCESSOR_BASIS_EXACT_CONFIRMED_REPORT_AND_REVOKED_READ_TEST_ONLY');
  const r2BasisPath=r2Path+'/decision-bases/'+r2Basis.fact_id;
  assert.deepEqual((await req('GET',r2BasisPath)).json().item,r2Basis);
  assert.equal((await req('POST',r2Path+'/decision-bases',{program_id:r2Original.payload.program_id,program_fact_id:r2Original.fact_id,request_id:'r2-pg-stale'})).statusCode,409);
@@ -378,7 +454,7 @@ try{
  grants.delete('READ_DECISION_BASIS');assert.equal((await req('GET',r2BasisPath)).statusCode,403);
  active=false;assert.equal((await req('GET',r2ProgramPath)).statusCode,403);
  const r2Rows=await admin.query("SELECT fact_id,record_json FROM public.facts WHERE fact_id=ANY($1::text[])",[[r2Original.fact_id,r2Version.fact_id,r2Basis.fact_id]]);
- assert.equal(r2Rows.rowCount,3);assert.equal(await r2Count(),r2Before+3);
+ assert.equal(r2Rows.rowCount,3);assert.equal(await r2Count(),r2Before+5);
  assert.ok(r2Rows.rows.every(x=>!JSON.stringify(x).includes('fixture-native')));
  proof('R2_NATIVE_PG_PROGRAM_VERSION_RACE_EXACT_HISTORY_PARTIAL_BASIS_AND_REVOKED_GRANT_TEST_ONLY');
 

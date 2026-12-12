@@ -5,13 +5,19 @@ import {ManagerAuthorityErrorV1,type ManagerAuthorizerV1,type ManagerActionV1,ty
 import {createManagerProgramV1,editManagerProgramV1,managerProgramCreateV1,managerProgramEditV1,readExactManagerProgramV1,readCurrentManagerProgramV1,listManagerProgramInputsV1,ProgramHoldV1} from "../domain/program/manager_field_program_v1.js";
 import {captureManagerDecisionTimeBasisV1,readManagerDecisionTimeBasisV1,readLatestManagerProgramBasisV1,type ManagerBasisSourcesV1} from "../domain/decision/manager_decision_time_basis_v1.js";
 
+import {savePreseasonSoilWorkV1,readPreseasonSoilWorkV1,SoilWorkHoldV1} from "../domain/program/preseason_soil_work_store_v1.js";
+
+import {recordPreseasonSoilFeedbackV1} from "../domain/program/preseason_soil_feedback_v1.js";
+
+import {managerSoilReportSelectionV1,readManagerConfirmedSoilReportV1,type ManagerSoilReportReaderV1} from "../domain/field/manager_confirmed_soil_report_v1.js";
+
 const id=z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/);
-const exact=z.object({program_id:id,program_fact_id:id,request_id:id}).strict();
+const exact=z.object({program_id:id,program_fact_id:id,request_id:id,soil_report:managerSoilReportSelectionV1.optional()}).strict();
 const query=z.object({fact_id:id.optional()}).strict();
 const prefix="/api/v1/manager/fields/:field_id";
 const readActions=new Set<ManagerActionV1>(["READ_FIELD_PROGRAM","READ_DECISION_BASIS"]);
 export function registerManagerDecisionWorkbenchV1(app:FastifyInstance,pool:Pool,authority:ManagerAuthorizerV1,sources?:ManagerBasisSourcesV1){
- const run=async(req:FastifyRequest,reply:FastifyReply,action:ManagerActionV1,fn:(c:PoolClient,a:ManagerAuthorityV1,current:()=>void)=>Promise<unknown>)=>{
+ const run=async(req:FastifyRequest,reply:FastifyReply,action:ManagerActionV1,fn:(c:PoolClient,a:ManagerAuthorityV1,current:()=>void,addCheck:(check:()=>void)=>void)=>Promise<unknown>)=>{
   reply.header("cache-control","no-store");
   const p=req.params as Record<string,unknown>;
   if(!p || !Object.values(p).every(x=>id.safeParse(x).success)||!id.safeParse(p.field_id).success)
@@ -24,26 +30,76 @@ export function registerManagerDecisionWorkbenchV1(app:FastifyInstance,pool:Pool
   let c:PoolClient|undefined;
   try{
    const a=await authority.authorize(token,field,action);
-   const current=()=>authority.assertCurrent(a,field,action);
+   const checks:(()=>void)[]=[];
+   const current=()=>{authority.assertCurrent(a,field,action);checks.forEach(check=>check());};
    current();
    c=await pool.connect();
    await c.query(readActions.has(action)?"BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY":
       action==="CAPTURE_DECISION_BASIS"?"BEGIN ISOLATION LEVEL REPEATABLE READ":"BEGIN");
    await c.query("SET LOCAL lock_timeout='5s'");
    await c.query("SET LOCAL statement_timeout='15s'");
-   const result=await fn(c,a,current);
+   const result=await fn(c,a,current,check=>checks.push(check));
    current();
    await c.query("COMMIT");
    if(readActions.has(action))current();
    return reply.send({ok:true,test_only:true,production_eligible:false,action_authority:false,item:result});
   }catch(e){
    if(c)await c.query("ROLLBACK").catch(()=>{});
-   if(e instanceof ManagerAuthorityErrorV1||e instanceof ProgramHoldV1)return reply.code(e.status).send({ok:false,error:e.message});
+   if(e instanceof ManagerAuthorityErrorV1||e instanceof ProgramHoldV1||e instanceof SoilWorkHoldV1)return reply.code(e.status).send({ok:false,error:e.message});
    if(e instanceof z.ZodError)return reply.code(400).send({ok:false,error:"INVALID_INPUT"});
    req.log.error({sqlstate:(e as any)?.code??null},"R2 Manager transaction failed");
    return reply.code(503).send({ok:false,error:"R2_MANAGER_UNAVAILABLE"});
   }finally{c?.release();}
  };
+ // Planning-only notes reuse the existing Program write/read and Basis read grants.
+ // No Task, SamplingPlan, executor, new role or execution permission is created.
+ // Report-bearing basis access requires a separately verified current soil read grant.
+ const soilReader=(req:FastifyRequest,c:PoolClient,a:ManagerAuthorityV1,addCheck:(check:()=>void)=>void):ManagerSoilReportReaderV1=>async(selection,requireCurrent)=>{
+   const token=/^Bearer ([^\s]+)$/i.exec(String(req.headers.authorization??""))?.[1];
+   if(!token||!a.field_id)throw new ProgramHoldV1(404,"NOT_FOUND");
+   const field=a.field_id,g=await authority.authorize(token,field,"READ_SOIL_DOCUMENT");
+   if(g.actor_id!==a.actor_id||g.tenant_id!==a.tenant_id||g.project_id!==a.project_id||g.group_id!==a.group_id||g.field_id!==field||g.mapping_version!==a.mapping_version)throw new ProgramHoldV1(409,"WORK_READ_AUTHORITY_MISMATCH");
+   const check=()=>authority.assertCurrent(g,field,"READ_SOIL_DOCUMENT");
+   check();addCheck(check);
+   const report=await readManagerConfirmedSoilReportV1(c,g,selection,requireCurrent);
+   check();return report;
+ };
+ const workPorts=async(req:FastifyRequest,c:PoolClient,a:ManagerAuthorityV1,current:()=>void,addCheck:(check:()=>void)=>void)=>{
+   const token=/^Bearer ([^\s]+)$/i.exec(String(req.headers.authorization??""))?.[1];
+   if(!token||!a.field_id||Object.keys((req.query??{}) as object).length)throw new ProgramHoldV1(400,"WORK_REQUEST_INVALID");
+   const field=a.field_id;
+   const grants=await Promise.all([authority.authorize(token,field,"READ_FIELD_PROGRAM"),authority.authorize(token,field,"READ_DECISION_BASIS")]);
+   for(const g of grants)if(g.actor_id!==a.actor_id||g.tenant_id!==a.tenant_id||g.project_id!==a.project_id||g.group_id!==a.group_id||g.field_id!==field||g.mapping_version!==a.mapping_version)throw new ProgramHoldV1(409,"WORK_READ_AUTHORITY_MISMATCH");
+   const check=()=>{current();authority.assertCurrent(grants[0],field,"READ_FIELD_PROGRAM");authority.assertCurrent(grants[1],field,"READ_DECISION_BASIS");};
+   check();
+   return {scope:{tenant_id:a.tenant_id,project_id:a.project_id,group_id:a.group_id,field_id:field,actor_id:a.actor_id},ports:{
+     exact:(program:string,fact:string)=>readExactManagerProgramV1(c,grants[0],program,fact),
+     current:(program:string)=>readCurrentManagerProgramV1(c,grants[0],program),
+     basis:(fact:string)=>readManagerDecisionTimeBasisV1(c,grants[1],fact,sources,soilReader(req,c,a,addCheck)),
+     check,
+   }};
+ };
+ app.post(prefix+"/programs/:program_id/soil-work",{bodyLimit:4096},(req,reply)=>run(req,reply,"WRITE_FIELD_PROGRAM",async(c,a,current,addCheck)=>{
+   const w=await workPorts(req,c,a,current,addCheck);
+   return savePreseasonSoilWorkV1(c,w.scope,(req.params as any).program_id,req.body,w.ports);
+ }));
+ app.get(prefix+"/programs/:program_id/soil-work",(req,reply)=>run(req,reply,"READ_FIELD_PROGRAM",async(c,a,current,addCheck)=>{
+   const w=await workPorts(req,c,a,current,addCheck);
+   return readPreseasonSoilWorkV1(c,w.scope,(req.params as any).program_id,w.ports);
+ }));
+ const soilFeedback=async(req:FastifyRequest,c:PoolClient,a:ManagerAuthorityV1,current:()=>void,write:boolean)=>{
+   const token=/^Bearer ([^\s]+)$/i.exec(String(req.headers.authorization??""))?.[1];
+   if(!token||!a.field_id||Object.keys((req.query??{}) as object).length)throw new ProgramHoldV1(400,"WORK_REQUEST_INVALID");
+   const field=a.field_id;
+   const actions=["READ_FIELD_PROGRAM","READ_DECISION_BASIS","READ_SOIL_DOCUMENT"] as const;
+   const grants=await Promise.all(actions.map(action=>authority.authorize(token,field,action)));
+   for(const g of grants)if(g.actor_id!==a.actor_id||g.tenant_id!==a.tenant_id||g.project_id!==a.project_id||g.group_id!==a.group_id||g.field_id!==field||g.mapping_version!==a.mapping_version)throw new ProgramHoldV1(409,"WORK_READ_AUTHORITY_MISMATCH");
+   const check=()=>{current();grants.forEach((g,i)=>authority.assertCurrent(g,field,actions[i]));};
+   const p=req.params as {program_id:string;work_id:string};
+   return recordPreseasonSoilFeedbackV1(c,{program:grants[0],basis:grants[1],soil:grants[2],check},p.program_id,p.work_id,req.body,sources,write);
+ };
+ app.post(prefix+"/programs/:program_id/soil-work/:work_id/feedback",{bodyLimit:4096},(req,reply)=>run(req,reply,"WRITE_FIELD_PROGRAM",(c,a,current)=>soilFeedback(req,c,a,current,true)));
+ app.get(prefix+"/programs/:program_id/soil-work/:work_id/feedback",(req,reply)=>run(req,reply,"READ_FIELD_PROGRAM",(c,a,current)=>soilFeedback(req,c,a,current,false)));
  app.post(prefix+"/programs",{bodyLimit:32768},(req,reply)=>run(req,reply,"WRITE_FIELD_PROGRAM",async(c,a,current)=>{
    const input=managerProgramCreateV1.parse(req.body);
    if(!input.crop_review_id)return createManagerProgramV1(c,a,input,current);
@@ -72,12 +128,12 @@ export function registerManagerDecisionWorkbenchV1(app:FastifyInstance,pool:Pool
    const q=query.parse(req.query??{}),program=(req.params as any).program_id;
    return q.fact_id?readExactManagerProgramV1(c,a,program,q.fact_id):readCurrentManagerProgramV1(c,a,program);
  }));
- app.post(prefix+"/decision-bases",{bodyLimit:4096},(req,reply)=>run(req,reply,"CAPTURE_DECISION_BASIS",(c,a,current)=>{
+ app.post(prefix+"/decision-bases",{bodyLimit:4096},(req,reply)=>run(req,reply,"CAPTURE_DECISION_BASIS",(c,a,current,addCheck)=>{
    const b=exact.parse(req.body);
-   return captureManagerDecisionTimeBasisV1(c,a,b.program_id,b.program_fact_id,b.request_id,current,sources);
+   return captureManagerDecisionTimeBasisV1(c,a,b.program_id,b.program_fact_id,b.request_id,current,sources,b.soil_report?{selection:b.soil_report,read:soilReader(req,c,a,addCheck)}:undefined);
  }));
- app.get(prefix+"/programs/:program_id/versions/:version_id/decision-bases",(req,reply)=>run(req,reply,"READ_DECISION_BASIS",(c,a)=>
-   readLatestManagerProgramBasisV1(c,a,(req.params as any).program_id,(req.params as any).version_id,sources)));
- app.get(prefix+"/decision-bases/:fact_id",(req,reply)=>run(req,reply,"READ_DECISION_BASIS",(c,a)=>
-   readManagerDecisionTimeBasisV1(c,a,(req.params as any).fact_id,sources)));
+ app.get(prefix+"/programs/:program_id/versions/:version_id/decision-bases",(req,reply)=>run(req,reply,"READ_DECISION_BASIS",(c,a,current,addCheck)=>
+   readLatestManagerProgramBasisV1(c,a,(req.params as any).program_id,(req.params as any).version_id,sources,soilReader(req,c,a,addCheck))));
+ app.get(prefix+"/decision-bases/:fact_id",(req,reply)=>run(req,reply,"READ_DECISION_BASIS",(c,a,current,addCheck)=>
+   readManagerDecisionTimeBasisV1(c,a,(req.params as any).fact_id,sources,soilReader(req,c,a,addCheck))));
 }
