@@ -57,6 +57,9 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
   const page=await context.newPage();page.setDefaultTimeout(20000);
   const open=async()=>{
    if(joint?.realGateway)await joint.realGateway.login(page);else await page.getByRole('link',{name:'经理登录'}).click();
+   await page.getByRole('button',{name:'退出登录',exact:true}).waitFor();
+   const legacy=page.getByText('研发验收辅助（非经理常规入口）',{exact:true});
+   if(await legacy.isVisible()){await legacy.click();await page.getByRole('button',{name:'打开旧验收工具',exact:true}).click();}
    await page.getByRole('button',{name:'打开土地档案',exact:true}).click();
    await page.getByText('已有确认边界',{exact:true}).waitFor();
    await page.getByRole('button',{name:'农业问题',exact:true}).click();
@@ -96,6 +99,12 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
    const begin=async()=>{
     await page.goto(origin+'/manager');
     if(joint.realGateway)await joint.realGateway.login(page);else await page.getByRole('link',{name:'经理登录'}).click();
+    // The explicit R2 build opens the farm workspace directly after OIDC callback.
+    await page.getByRole('button',{name:'退出登录',exact:true}).waitFor();
+    if(await page.getByRole('heading',{name:'农场工作区',exact:true}).isVisible()){
+     assert.equal(await page.getByLabel('田块标识',{exact:true}).isVisible(),false);
+     console.log('PASS PRODUCT_R2_LOGIN_FARM_ENTRY_TEST_ONLY');
+    }
     await page.goto(decisions);
     await page.getByRole('heading',{name:'农场经理决策工作台',exact:true}).waitFor();
     try{await page.getByLabel('已有经营计划',{exact:true}).waitFor();}
