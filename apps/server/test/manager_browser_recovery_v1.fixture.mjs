@@ -11,7 +11,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
  assert.equal(process.env.GITHUB_ACTIONS,'true');
  assert.equal(process.env.RUNNER_ENVIRONMENT,'github-hosted');
  assert.equal(process.env.GITHUB_EVENT_NAME,'pull_request');
- assert.equal(field,joint?.realGateway||joint?.climate?'field_geox_e2e01_001':'p6_native_f');
+ assert.equal(field,joint?.r2?.singleCrop===true?'w1-browser-independent-fixture':joint?.realGateway||joint?.climate?'field_geox_e2e01_001':'p6_native_f');
  const dist=resolve('apps/web/.local-manager-e2e01/dist');
  const sessions=new Map();
  const json=(res,status,body)=>{res.writeHead(status,{'content-type':'application/json','cache-control':'no-store'});res.end(JSON.stringify(body));};
