@@ -17,7 +17,12 @@ type Editable={goal_profile:Record<GoalKey,Priority>;targets:{yield_kg_per_ha:nu
 type Program={fact_id:string;occurred_at:string;source:string;payload:Editable&{program_id:string;field_id:string;season_id:string;crop_code:string;name?:string|null;status:string;crop_selection?:{review_id:string;review_basis_sha256:string;selected_crop_code:string;target_start_date:string;target_end_date:string;semantics:string;business_objective?:'IMPROVE_PROFIT'|'ACHIEVE_PRODUCTION_TARGET';selection_reason?:string};revision?:{previous_fact_id:string|null;edited_by:string;edited_at:string}|null}};
 type Season={season_id:string;crop:string;start_date:string|null;end_date:string|null;status:string};
 type Inputs={field_id:string;seasons:Season[];programs:Program[]};
-type Basis={fact_id:string;snapshot:{scope:{field_id:string;season_id:string};decision_time:string;assertions:{kind:string;value:unknown;source_ref:string;limitations:string[]}[]};basis:{status:string;decision_time:string;evidence_cutoff:string;program_fact_id:string;missing_sources:string[];state_refs:string[];forecast_refs:string[];knowledge_claim_refs:string[];freshness:string;uncertainty:string;action_authority:false;production_eligible:false;source_trace?:{approval_ref:string;authority_state:'TRACE_ONLY';mcft:{scope:{season_id:string;zone_id:string};state_record:{object_ref:string;object_hash:string;logical_time:string};forecast_record:{object_ref:string;object_hash:string;logical_time:string};semantics:string}|null;adr:{review_id:string;journal_sha256:string;assessment_refs:{logical_id:string;version:string;semantic_hash:string}[];recorded_at:string;semantics:string}|null}}};
+type ReportRef={document_id:string;revision:number;candidate_sha256:string};
+type ReportEvidence=ReportRef&{original_sha256:string;boundary_sha256:string;uploaded_at:string;confirmed_at:string;authority_ceiling:"MANAGER_CONFIRMED_REPORT_ASSERTION_ONLY"};
+type SoilWork={fact_id:string;created_at:string;draft:{work_id:string;scope:{field_id:string};program_id:string;program_fact_id:string;basis_fact_id:string;season_id:string;kind:"SOIL_SURVEY";status:"DRAFT";reason:string;responsible_party:string|null;responsible_party_semantics:"DECLARED_NOT_ASSIGNED";expected_deliverable:"SOIL_TEST_REPORT";persisted:true;action_authority:false;test_only:true;production_eligible:false}};
+type SoilFeedback={fact_id:string;feedback:{work_id:string;program_id:string;baseline_program_fact_id:string;baseline_basis_fact_id:string;successor_program_fact_id:string;successor_basis_fact_id:string;report:ReportEvidence;decision:"REVISE"|"MAINTAIN";reason:string;status:"MANAGER_FEEDBACK_RECORDED";sampling_execution:"NOT_ESTABLISHED";scientific_consumption:"NOT_ESTABLISHED";action_authority:false;test_only:true;production_eligible:false}};
+const reportKey=(d:ReportRef)=>d.document_id+":"+d.revision+":"+d.candidate_sha256;
+type Basis={fact_id:string;snapshot:{scope:{field_id:string;season_id:string};decision_time:string;assertions:{kind:string;value:unknown;source_ref:string;limitations:string[]}[]};basis:{manager_soil_report?:ReportEvidence;status:string;decision_time:string;evidence_cutoff:string;program_fact_id:string;missing_sources:string[];state_refs:string[];forecast_refs:string[];knowledge_claim_refs:string[];freshness:string;uncertainty:string;action_authority:false;production_eligible:false;source_trace?:{approval_ref:string;authority_state:'TRACE_ONLY';mcft:{scope:{season_id:string;zone_id:string};state_record:{object_ref:string;object_hash:string;logical_time:string};forecast_record:{object_ref:string;object_hash:string;logical_time:string};semantics:string}|null;adr:{review_id:string;journal_sha256:string;assessment_refs:{logical_id:string;version:string;semantic_hash:string}[];recorded_at:string;semantics:string}|null}}};
 
 const cropName=(x:string)=>({CORN:'玉米',MAIZE:'玉米',SOYBEAN:'大豆',WHEAT:'小麦'} as Record<string,string>)[x.toUpperCase()]??x;
 const cropCode=(x:string)=>x.toUpperCase()==='MAIZE'?'CORN':x.toUpperCase();
@@ -69,6 +74,13 @@ function Workbench({transport,land}:{transport:ManagerTransport;land:ManagedFiel
  const [selectionReason,setSelectionReason]=React.useState(''),[planOpen,setPlanOpen]=React.useState(false),[basisState,setBasisState]=React.useState<'idle'|'checking'|'missing'|'saving'|'saved'|'unavailable'|'unknown'>('idle');
  const readGeneration=React.useRef(0),reviewGeneration=React.useRef(0);
  const lock=React.useRef(false),alive=React.useRef(true);
+ const [workList,setWorkList]=React.useState<{program:string;items:SoilWork[]}|null>(null),[workId,setWorkId]=React.useState(""),[workReason,setWorkReason]=React.useState(""),[responsible,setResponsible]=React.useState(""),[reportId,setReportId]=React.useState(""),[feedbackDecision,setFeedbackDecision]=React.useState<"REVISE"|"MAINTAIN">("REVISE"),[feedbackReason,setFeedbackReason]=React.useState(""),[workFeedback,setWorkFeedback]=React.useState<SoilFeedback|null>(null);
+ const workRequest=React.useRef<{intent:string;id:string}|null>(null);
+ const workProgram=current?.payload.program_id??"";
+ const resetWork=()=>{setWorkList(null);setWorkId("");setWorkReason("");setResponsible("");setReportId("");setFeedbackDecision("REVISE");setFeedbackReason("");setWorkFeedback(null);workRequest.current=null;};
+ React.useEffect(()=>{resetWork();},[workProgram]);
+ const workItems=workList?.program===workProgram?workList.items:null;
+ const selectedWork=workItems?.find(w=>w.fact_id===workId)??null;
  const viewReview=reviews?.find(r=>r.review_id===viewReviewId)??null;
  const refreshOverview=async()=>{
   const gen=++readGeneration.current;setContextLoading(true);setReviews(null);setBoundary(null);setDocs(null);setRecorded(null);setReviewDetail(null);
@@ -150,7 +162,7 @@ function Workbench({transport,land}:{transport:ManagerTransport;land:ManagedFiel
   if(x.test_only!==true||x.production_eligible!==false||x.action_authority!==false)throw new ReadError("服务端资格边界不符",409,write);
   return x.item as T;
  }
- const clear=()=>{setTargetDrafts({});setInputs(null);setCurrent(null);setHistory(null);setHistoryBasis(null);setBasis(null);setForm(empty());setSelectedReview(null);setShowReview(false);setNewSeason(false);setSeasonId('');setChosenCrop('');setPlanOpen(false);setSelectionReason('');setBasisState('idle');setReviews(null);setBoundary(null);setDocs(null);setRecorded(null);setReviewDetail(null);setContextLoading(false);setReviewLoading(false);++readGeneration.current;++reviewGeneration.current;};
+ const clear=()=>{resetWork();setTargetDrafts({});setInputs(null);setCurrent(null);setHistory(null);setHistoryBasis(null);setBasis(null);setForm(empty());setSelectedReview(null);setShowReview(false);setNewSeason(false);setSeasonId('');setChosenCrop('');setPlanOpen(false);setSelectionReason('');setBasisState('idle');setReviews(null);setBoundary(null);setDocs(null);setRecorded(null);setReviewDetail(null);setContextLoading(false);setReviewLoading(false);++readGeneration.current;++reviewGeneration.current;};
  const run=async(fn:()=>Promise<void>)=>{if(lock.current)return;lock.current=true;setBusy(true);setError("");try{await fn();}catch(e){if(alive.current){if(e instanceof ReadError||e instanceof ManagerApiError){if(e.status===401||e.status===403)clear();if(e.unknownWrite)setUnknown(true);setError(e.unknownWrite?"写入结果不确定。请回读服务端记录，不要重复提交。":e.status===409?"版本或业务约束冲突："+e.message:e.message);}else setError(e instanceof Error?e.message:"未知错误");}}finally{lock.current=false;if(alive.current)setBusy(false);}};
  const load=async()=>{const x=await call<Inputs>("GET","/programs");if(x.field_id!==field||!Array.isArray(x.seasons)||!Array.isArray(x.programs)||x.programs.some(p=>p.payload.field_id!==field))throw Error("田块范围不符");if(alive.current)setInputs(x);return x;};
  const accept=(p:Program)=>{if(p.payload.field_id!==field||!id(p.fact_id)||!id(p.payload.program_id))throw Error("Program回执范围不符");if(alive.current){setCurrent(p);setForm(formOf(p));setHistory(null);setHistoryBasis(null);setBasis(null);setSelectedReview(null);setNewSeason(false);setSeasonId('');setChosenCrop('');setSelectionReason('');setPlanOpen(true);setBasisState('idle');}};
@@ -181,6 +193,41 @@ function Workbench({transport,land}:{transport:ManagerTransport;land:ManagedFiel
   }
  };
  const open=async(program:string)=>{const p=await call<Program>("GET","/programs/"+part(program));accept(p);try{await lookupBasis(p);}catch{/* Independent basis access may be denied. */}};
+ const workPath=(p:Program)=>"/programs/"+part(p.payload.program_id)+"/soil-work";
+ const validWork=(p:Program,w:SoilWork)=>!!w&&id(w.fact_id)&&w.draft?.work_id===w.fact_id&&w.draft.scope?.field_id===field&&w.draft.program_id===p.payload.program_id&&w.draft.season_id===p.payload.season_id&&id(w.draft.program_fact_id)&&id(w.draft.basis_fact_id)&&w.draft.kind==="SOIL_SURVEY"&&w.draft.status==="DRAFT"&&w.draft.persisted===true&&w.draft.test_only===true&&w.draft.action_authority===false&&w.draft.production_eligible===false&&w.draft.responsible_party_semantics==="DECLARED_NOT_ASSIGNED";
+ const loadWork=async(p:Program)=>{setWorkList(null);setWorkFeedback(null);const rows=await call<SoilWork[]>("GET",workPath(p));if(!Array.isArray(rows)||rows.some(w=>!validWork(p,w)))throw Error("资料工作范围或状态不符");if(alive.current){setWorkList({program:p.payload.program_id,items:rows});setWorkId(old=>rows.some(w=>w.fact_id===old)?old:"");}return rows;};
+ const saveWork=async(p:Program,b:Basis)=>{
+  verifyBasis(p,b);const reason=workReason.trim(),responsible_party=responsible.trim()||null;
+  if(!reason||reason.length>1000||responsible_party&&responsible_party.length>256)throw Error("请填写资料需求原因及可选责任人");
+  const intent={expected_program_fact_id:p.fact_id,basis_fact_id:b.fact_id,reason,responsible_party};
+  const identity=JSON.stringify(intent);if(workRequest.current&&workRequest.current.intent!==identity)throw Error("前一次草案尚未核对，不能变更重提");
+  if(!workRequest.current)workRequest.current={intent:identity,id:crypto.randomUUID()};
+  const w=await call<SoilWork>("POST",workPath(p),{...intent,request_id:workRequest.current.id});
+  if(!validWork(p,w)||w.draft.program_fact_id!==p.fact_id||w.draft.basis_fact_id!==b.fact_id||w.draft.reason!==reason||w.draft.responsible_party!==responsible_party)throw Error("资料工作回执不符");
+  if(!((await loadWork(p)).some(x=>x.fact_id===w.fact_id)))throw Error("草案已回执但未取得精确回读，请先核对，不重复创建");
+  if(alive.current){setWorkId(w.fact_id);setWorkReason("");setResponsible("");workRequest.current=null;}
+ };
+ const readFeedback=async(p:Program,w:SoilWork)=>{
+  setWorkFeedback(null);const x=await call<SoilFeedback|null>("GET",workPath(p)+"/"+part(w.fact_id)+"/feedback");
+  if(x){const f=x.feedback;if(!id(x.fact_id)||f?.work_id!==w.fact_id||f.program_id!==p.payload.program_id||f.baseline_program_fact_id!==w.draft.program_fact_id||f.baseline_basis_fact_id!==w.draft.basis_fact_id||f.status!=="MANAGER_FEEDBACK_RECORDED"||f.action_authority!==false||f.production_eligible!==false||f.test_only!==true||f.sampling_execution!=="NOT_ESTABLISHED"||f.scientific_consumption!=="NOT_ESTABLISHED")throw Error("反馈回执范围不符");}
+  if(alive.current)setWorkFeedback(x);return x;
+ };
+ const captureReportBasis=async(p:Program,w:SoilWork,d:SoilDoc)=>{
+  if(p.payload.revision?.previous_fact_id!==w.draft.program_fact_id)throw Error("请先从该工作对应计划保存直接后继版本");
+  const selection:ReportRef={document_id:d.document_id,revision:d.revision,candidate_sha256:d.candidate_sha256};
+  setBasis(null);setBasisState("saving");setWorkFeedback(null);
+  try{const x=await call<Basis>("POST","/decision-bases",{program_id:p.payload.program_id,program_fact_id:p.fact_id,request_id:crypto.randomUUID(),soil_report:selection});verifyBasis(p,x);
+   const saved=await call<Basis>("GET","/decision-bases/"+part(x.fact_id));verifyBasis(p,saved);
+   if(saved.fact_id!==x.fact_id||!saved.basis.manager_soil_report||reportKey(saved.basis.manager_soil_report)!==reportKey(selection)||saved.basis.manager_soil_report.authority_ceiling!=="MANAGER_CONFIRMED_REPORT_ASSERTION_ONLY"||saved.basis.status!=="PARTIAL")throw Error("报告尚未进入精确后继依据");
+   if(alive.current){setBasis(saved);setBasisState("saved");}
+  }catch(e){if(alive.current)setBasisState(e instanceof ReadError&&e.unknownWrite?"unknown":"unavailable");throw e;}
+ };
+ const saveFeedback=async(p:Program,w:SoilWork,b:Basis)=>{
+  verifyBasis(p,b);const d=b.basis.manager_soil_report;
+  if(!d||d.authority_ceiling!=="MANAGER_CONFIRMED_REPORT_ASSERTION_ONLY"||p.payload.revision?.previous_fact_id!==w.draft.program_fact_id||!feedbackReason.trim())throw Error("请先确认报告依据及修订或维持理由");
+  const result=await call<SoilFeedback>("POST",workPath(p)+"/"+part(w.fact_id)+"/feedback",{document_id:d.document_id,revision:d.revision,candidate_sha256:d.candidate_sha256,successor_program_fact_id:p.fact_id,successor_basis_fact_id:b.fact_id,decision:feedbackDecision,reason:feedbackReason.trim()});
+  const confirmed=await readFeedback(p,w);if(!confirmed||confirmed.fact_id!==result.fact_id||confirmed.feedback.successor_program_fact_id!==p.fact_id||confirmed.feedback.successor_basis_fact_id!==b.fact_id||reportKey(confirmed.feedback.report)!==reportKey(d)||confirmed.feedback.decision!==feedbackDecision)throw Error("反馈尚未取得精确回读");
+ };
  const patch=(k:keyof Form,value:Form[keyof Form])=>setForm(v=>({...v,[k]:value}));
  const textInput=(label:string,k:keyof Form,type="text")=><label>{label}<input aria-label={label} type={type} value={String(form[k])} onChange={e=>patch(k,e.target.value)} disabled={busy}/></label>;
  const button=(label:string,fn:()=>Promise<void>,disabled=false)=><button className="customerButton" type="button" onClick={()=>void run(fn)} disabled={busy||disabled}>{label}</button>;
@@ -216,6 +263,10 @@ function Workbench({transport,land}:{transport:ManagerTransport;land:ManagedFiel
   return()=>{active=false;window.clearTimeout(expire);window.clearTimeout(renew);};
  },[recorded,api,field]);
  const eligible=docs?.filter(d=>d.current_context_eligible);
+ const reportOptions=eligible?.filter(d=>d.latest_revision)??[];
+ const selectedReport=reportOptions.find(d=>reportKey(d)===reportId);
+ const successor=!!selectedWork&&current?.payload.revision?.previous_fact_id===selectedWork.draft.program_fact_id;
+ const exactReportBasis=!!basis?.basis.manager_soil_report&&!!current&&basis.basis.program_fact_id===current.fact_id&&basis.basis.status==="PARTIAL";
  const derived=boundary?.derived_boundary_area;
  const boundaryArea=derived&&derived.semantics==='BOUNDARY_DERIVED_ESTIMATE_ONLY'&&derived.geometry_updated_ts_ms===boundary?.geometry_updated_ts_ms&&Number.isFinite(derived.area_ha)&&derived.area_ha>0?derived:null;
  const publicCrop=recorded?.public_historical_crop?.spatial_binding==='EXACT_RECORDED_POLYGON'&&recorded.public_historical_crop.current_crop_authority===false&&!!boundaryArea&&recorded.public_historical_crop.geometry_sha256==='sha256:'+boundaryArea.geometry_sha256&&Date.parse(recorded.public_historical_crop.valid_until)>Date.now()?recorded.public_historical_crop:null;
@@ -280,6 +331,32 @@ function Workbench({transport,land}:{transport:ManagerTransport;land:ManagedFiel
   {basis&&<p>已保存资料编号：{basis.fact_id}</p>}
   {basis&&<><p>状态：{basis.basis.status} · {basis.basis.decision_time}</p><p>证据截止：{basis.basis.evidence_cutoff}</p><p>计划版本：{basis.basis.program_fact_id}</p><p>缺失来源：{basis.basis.missing_sources.join("、")||"无"}</p><p>新鲜度：{basis.basis.freshness}；不确定性：{basis.basis.uncertainty}</p>{basis.basis.source_trace&&<section aria-label="精确来源引用"><h3>精确来源引用（仅追溯）</h3><p>以下为原生对象身份及历史依据，不代表当前根区观测、科学资格或行动建议。</p>{basis.basis.source_trace.mcft&&<><p>MCFT 模型状态 · 作物季 {basis.basis.source_trace.mcft.scope.season_id} · 区域 {basis.basis.source_trace.mcft.scope.zone_id}</p><p>状态 {basis.basis.source_trace.mcft.state_record.object_ref} · {basis.basis.source_trace.mcft.state_record.logical_time}</p><p>预测 {basis.basis.source_trace.mcft.forecast_record.object_ref} · {basis.basis.source_trace.mcft.forecast_record.logical_time}</p></>}{basis.basis.source_trace.adr&&<><p>ADR 历史适用性评价 · {basis.basis.source_trace.adr.review_id} · {basis.basis.source_trace.adr.recorded_at}</p><p>原生评价引用数：{basis.basis.source_trace.adr.assessment_refs.length}；未证明适用于本决策动作。</p></>}<details><summary>对象 hash 与时点</summary><pre>{JSON.stringify(basis.basis.source_trace,null,2)}</pre></details></section>}<details><summary>精确声明及来源</summary><pre>{JSON.stringify(basis.snapshot.assertions,null,2)}</pre></details></>}
  </details></ProductSectionCard>}
+ {current&&<ProductSectionCard title="补充资料与计划修订">
+  <p>确认需要取得的资料，保存工作草案，取得新报告后修订或维持计划。此流程不派发采样、不建立科学资格，也不代表实际现场作业完成。</p>
+  {button("读取资料工作",()=>loadWork(current).then(()=>{}))}
+  {workItems===null?<p>尚未核对当前计划的资料工作。</p>:workItems.length===0?<p>当前没有已保存的资料工作。</p>:<label>已保存资料工作<select aria-label="已保存资料工作" value={selectedWork?.fact_id??""} disabled={busy} onChange={e=>{setWorkId(e.target.value);setReportId("");setWorkFeedback(null);setFeedbackReason("");}}><option value="">选择工作</option>{workItems.map(w=><option key={w.fact_id} value={w.fact_id}>{w.draft.reason} · {w.created_at.slice(0,10)}</option>)}</select></label>}
+  <h3>确认土壤调查与检测需求</h3>
+  <label>资料需求原因<input aria-label="资料需求原因" maxLength={1000} value={workReason} disabled={busy||unknown} onChange={e=>setWorkReason(e.target.value)}/></label>
+  <label>责任人（声明，可选）<input aria-label="责任人（声明，可选）" maxLength={256} value={responsible} disabled={busy||unknown} onChange={e=>setResponsible(e.target.value)}/></label>
+  <p>预期交付物：土壤检测报告；责任人声明不是人员指派。</p>
+  {button("确认并保存资料工作草案",async()=>{if(!basis)throw Error("请先保存当前计划依据");await saveWork(current,basis);},unknown||current.payload.status!=="DRAFT"||basisState!=="saved"||!basis||basis.basis.program_fact_id!==current.fact_id||basis.basis.status!=="PARTIAL"||!workReason.trim())}
+  {selectedWork&&<section aria-label="资料工作与报告">
+   <p>工作状态：已保存草案（未派发）</p><p>需求：{selectedWork.draft.reason}；责任人：{selectedWork.draft.responsible_party??"未指定"}</p>
+   <p>原计划版本：{selectedWork.draft.program_fact_id}；原决策依据：{selectedWork.draft.basis_fact_id}</p>
+   {button("回读修订记录",()=>readFeedback(current,selectedWork).then(()=>{}))}
+   {workFeedback?<><p>经理反馈：{workFeedback.feedback.decision==="REVISE"?"修订计划":"维持计划"}；{workFeedback.feedback.reason}</p><p>报告版本：{workFeedback.feedback.report.document_id} / {workFeedback.feedback.report.revision}；后继计划：{workFeedback.feedback.successor_program_fact_id}；后继依据：{workFeedback.feedback.successor_basis_fact_id}</p><p>科学消费与采样执行：尚未建立。</p></>:<>
+    <h3>已取得资料及影响</h3><p>仅可关联已确认、当前有效的土检报告。取得报告后，请使用上方“保存新版本”形成原计划的直接后继；可修改或维持经营目标。</p>
+    {button("刷新已确认报告",async()=>{setDocs(null);setReportId("");const x=await api.documents(field);if(x.field_id!==field)throw Error("报告范围不符");if(alive.current)setDocs(x.documents);})}
+    {docs===null?<p>报告尚未核对。</p>:reportOptions.length===0?<p>没有当前有效的已确认报告；资料缺口仍存在。</p>:<label>选择已确认报告<select aria-label="选择已确认报告" value={reportId} disabled={busy||unknown} onChange={e=>setReportId(e.target.value)}><option value="">请选择</option>{reportOptions.map(d=><option key={reportKey(d)} value={reportKey(d)}>{d.original_name} · 版本 {d.revision}</option>)}</select></label>}
+    {successor?<p>已读取直接后继计划版本。</p>:<p>尚未取得该草案对应的直接后继计划版本。</p>}
+    {button("保存报告对应的后继依据",async()=>{if(!selectedReport)throw Error("请选择报告");await captureReportBasis(current,selectedWork,selectedReport);},unknown||!successor||!selectedReport)}
+    {exactReportBasis&&<p>已保存报告依据：{basis!.basis.manager_soil_report!.document_id} / {basis!.basis.manager_soil_report!.revision}；仅经理确认声明，科学消费未建立。</p>}
+    <label>计划处理方式<select aria-label="计划处理方式" value={feedbackDecision} disabled={busy||unknown} onChange={e=>setFeedbackDecision(e.target.value as "REVISE"|"MAINTAIN")}><option value="REVISE">修订计划</option><option value="MAINTAIN">维持计划</option></select></label>
+    <label>修订或维持理由<input aria-label="修订或维持理由" maxLength={1000} value={feedbackReason} disabled={busy||unknown} onChange={e=>setFeedbackReason(e.target.value)}/></label>
+    {button("确认并保存计划反馈",async()=>{if(!basis)throw Error("请先保存后继依据");await saveFeedback(current,selectedWork,basis);},unknown||!successor||!exactReportBasis||!feedbackReason.trim())}
+   </>}
+  </section>}
+ </ProductSectionCard>}
  </div>
  {busy&&<p role="status">等待服务端回执，勿重复操作。</p>}{error&&<p role="alert">{error}</p>}{unknown&&<p role="alert">未知写入结果：本会话禁止再次写入，请先核对持久化记录。</p>}
  </ProductPageShell>;
