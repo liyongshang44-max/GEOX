@@ -1,0 +1,186 @@
+import { createHash, randomUUID } from "node:crypto";
+import type { FieldProgramV1 } from "@geox/contracts";
+import type { PoolClient } from "pg";
+import { z } from "zod";
+import type { ManagerAuthorityV1 } from "../../auth/manager_authority_v1.js";
+import {loadManagerNativeReviewBasisV1} from "../../routes/manager_native_review_v1.js";
+
+const id = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/);
+const priority = z.enum(["low", "medium", "high"]);
+const amount = z.number().finite().nonnegative().nullable();
+const goals = z.object({
+  yield_priority: priority, quality_priority: priority, residue_priority: priority,
+  water_saving_priority: priority, cost_priority: priority,
+}).strict();
+const yieldTargetBasis = z.object({product_type:z.enum(["SILAGE_MAIZE","GRAIN_MAIZE","SOYBEAN_GRAIN"]),moisture_pct:z.number().finite().min(0).lt(100).nullable(),semantics:z.literal("MANAGER_DECLARED_PRODUCTION_TARGET")}).strict();
+const targets = z.object({yield_kg_per_ha: amount, seasonal_irrigation_mm: amount,planned_area_ha:z.number().finite().positive().max(1e9).nullable().optional(),yield_target_basis:yieldTargetBasis.optional()}).strict().superRefine((t,ctx)=>{
+ if(t.yield_target_basis&&(t.yield_kg_per_ha===null||t.yield_kg_per_ha<=0||t.yield_kg_per_ha>1e9))ctx.addIssue({code:z.ZodIssueCode.custom,message:"PRODUCTION_TARGET_POSITIVE_YIELD_REQUIRED"});
+});
+function assertYieldTargetCrop(t:z.infer<typeof targets>,crop:string,production:boolean){
+ const basis=t.yield_target_basis,code=crop.toUpperCase()==="MAIZE"?"CORN":crop.toUpperCase();
+ if(production&&!basis)throw new ProgramHoldV1(400,"PRODUCTION_TARGET_BASIS_REQUIRED");
+ if(basis&&((basis.product_type==="SOYBEAN_GRAIN"&&code!=="SOYBEAN")||(basis.product_type!=="SOYBEAN_GRAIN"&&code!=="CORN")))throw new ProgramHoldV1(400,"PRODUCTION_TARGET_CROP_MISMATCH");
+}
+const constraints = z.object({
+  forbid_pesticide_classes: z.array(id).max(100),
+  forbid_fertilizer_types: z.array(id).max(100),
+  max_irrigation_mm_per_day: amount,
+  manual_approval_required_for: z.array(id).max(100),
+  allow_night_irrigation: z.boolean(),
+}).strict();
+const budget = z.object({max_cost_total: amount, currency: z.string().regex(/^[A-Z]{3}$/)}).strict().nullable();
+const editable = z.object({goal_profile: goals, targets, constraints, budget}).strict();
+const date=z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(x=>Number.isFinite(Date.parse(x))&&new Date(x).toISOString().slice(0,10)===x);
+const plannedPeriod=z.object({start_date:date,end_date:date}).strict().refine(x=>x.start_date<=x.end_date);
+export const managerProgramCreateV1 = editable.extend({request_id:id, season_id:id, crop_code:id, name:z.string().trim().min(1).max(256),crop_review_id:id.optional(),create_planned_season:z.literal(true).optional(),planned_season_period:plannedPeriod.optional(),selection_reason:z.string().trim().min(1).max(1000).optional(),business_objective:z.enum(["IMPROVE_PROFIT","ACHIEVE_PRODUCTION_TARGET"]).optional()}).strict();
+export const managerProgramEditV1 = editable.extend({expected_fact_id:id}).strict();
+
+export class ProgramHoldV1 extends Error {
+  constructor(readonly status: 400|404|409|503, code:string) { super(code); }
+}
+export type ProgramFactV1 = { fact_id:string; occurred_at:string; source:string; payload:FieldProgramV1["payload"] & {name?:string|null} };
+const predicate = `record_json->>'type'='field_program_v1'
+ AND record_json#>>'{payload,tenant_id}'=$1
+ AND record_json#>>'{payload,project_id}'=$2
+ AND record_json#>>'{payload,group_id}'=$3
+ AND record_json#>>'{payload,field_id}'=$4
+ AND record_json#>>'{payload,program_id}'=$5`;
+const scope = (a:ManagerAuthorityV1) => [a.tenant_id,a.project_id,a.group_id,a.field_id];
+function rowProgram(row:any):ProgramFactV1 {
+  const p=row.record_json?.payload;
+  const timestamp = new Date(row.occurred_at).toISOString();
+  if (!p || !id.safeParse(p.program_id).success || !id.safeParse(p.season_id).success || !id.safeParse(p.crop_code).success ||
+      !goals.safeParse(p.goal_profile).success || !Number.isFinite(p.created_ts) || !Number.isFinite(p.updated_ts))
+    throw new ProgramHoldV1(409,"PROGRAM_FACT_INVALID");
+  return {fact_id:String(row.fact_id),occurred_at:timestamp,source:String(row.source),payload:p};
+}
+export async function readExactManagerProgramV1(c:PoolClient,a:ManagerAuthorityV1,programId:string,factId:string) {
+  const q=await c.query(`SELECT fact_id,occurred_at,source,record_json FROM public.facts WHERE ${predicate} AND fact_id=$6 LIMIT 2`,[...scope(a),programId,factId]);
+  if(q.rows.length!==1)throw new ProgramHoldV1(404,"NOT_FOUND");
+  return rowProgram(q.rows[0]);
+}
+export async function readCurrentManagerProgramV1(c:PoolClient,a:ManagerAuthorityV1,programId:string) {
+  const q=await c.query(`SELECT fact_id,occurred_at,source,record_json FROM public.facts WHERE ${predicate} ORDER BY occurred_at DESC, fact_id DESC LIMIT 2`,[...scope(a),programId]);
+  if(!q.rows.length)throw new ProgramHoldV1(404,"NOT_FOUND");
+  if(q.rows.length>1 && new Date(q.rows[0].occurred_at).getTime()===new Date(q.rows[1].occurred_at).getTime())
+    throw new ProgramHoldV1(409,"PROGRAM_VERSION_AMBIGUOUS");
+  return rowProgram(q.rows[0]);
+}
+export async function listManagerProgramInputsV1(c:PoolClient,a:ManagerAuthorityV1) {
+  const fields=await c.query("SELECT field_id FROM public.field_index_v1 WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id=$4",scope(a));
+  if(fields.rows.length!==1)throw new ProgramHoldV1(404,"NOT_FOUND");
+  const seasons=await c.query("SELECT season_id,crop,start_date::text AS start_date,end_date::text AS end_date,status FROM public.field_season_index_v1 WHERE tenant_id=$1 AND field_id=$2 ORDER BY season_id LIMIT 101",[a.tenant_id,a.field_id]);
+  if(seasons.rows.length>100)throw new ProgramHoldV1(409,"PROGRAM_SEASON_LIST_LIMIT");
+  const rows=await c.query(`SELECT DISTINCT record_json#>>'{payload,program_id}' AS program_id FROM public.facts
+    WHERE record_json->>'type'='field_program_v1' AND source='manager/field-program/v1'
+    AND record_json#>>'{payload,tenant_id}'=$1 AND record_json#>>'{payload,project_id}'=$2
+    AND record_json#>>'{payload,group_id}'=$3 AND record_json#>>'{payload,field_id}'=$4
+    ORDER BY program_id LIMIT 101`,scope(a));
+  if(rows.rows.length>100)throw new ProgramHoldV1(409,"PROGRAM_LIST_LIMIT");
+  const programs:ProgramFactV1[]=[];
+  for(const row of rows.rows){
+    if(!id.safeParse(row.program_id).success)throw new ProgramHoldV1(409,"PROGRAM_FACT_INVALID");
+    programs.push(await readCurrentManagerProgramV1(c,a,row.program_id));
+  }
+  return {field_id:a.field_id,seasons:seasons.rows,programs};
+}
+
+async function lockField(c:PoolClient,a:ManagerAuthorityV1) {
+  const q=await c.query("SELECT field_id FROM public.field_index_v1 WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id=$4 FOR UPDATE",scope(a));
+  if(q.rows.length!==1)throw new ProgramHoldV1(404,"NOT_FOUND");
+}
+async function assertSeason(c:PoolClient,a:ManagerAuthorityV1,season:string,crop:string) {
+  const q=await c.query("SELECT crop FROM public.field_season_index_v1 WHERE tenant_id=$1 AND field_id=$2 AND season_id=$3",[a.tenant_id,a.field_id,season]);
+  if(q.rows.length!==1 || q.rows[0].crop!==crop)throw new ProgramHoldV1(409,"PROGRAM_SEASON_CROP_NOT_BOUND");
+}
+async function append(c:PoolClient,a:ManagerAuthorityV1,p:ProgramFactV1["payload"],previous:string|null,assertCurrent:()=>void):Promise<ProgramFactV1> {
+  const clock=await c.query("SELECT clock_timestamp() AS now");
+  const now=new Date(clock.rows[0].now);
+  const ts=now.getTime(),fact_id=randomUUID();
+  if(!Number.isFinite(ts) || (previous!==null && ts<=p.updated_ts))throw new ProgramHoldV1(409,"PROGRAM_CLOCK_NOT_ADVANCING");
+  const payload={...p,created_ts:previous===null?ts:p.created_ts,updated_ts:ts,revision:{
+    previous_fact_id:previous,edited_by:a.actor_id,edited_at:now.toISOString(),grant_source_ref:a.grant_source_ref,
+  }};
+  assertCurrent();
+  const q=await c.query("INSERT INTO public.facts(fact_id,occurred_at,source,record_json) VALUES($1,$2::timestamptz,$3,$4::jsonb) RETURNING fact_id",
+    [fact_id,now.toISOString(),"manager/field-program/v1",JSON.stringify({type:"field_program_v1",payload})]);
+  if(q.rowCount!==1)throw new ProgramHoldV1(409,"PROGRAM_APPEND_FAILED");
+  return {fact_id,occurred_at:now.toISOString(),source:"manager/field-program/v1",payload};
+}
+export async function createManagerProgramV1(c:PoolClient,a:ManagerAuthorityV1,input:z.infer<typeof managerProgramCreateV1>,assertCurrent:()=>void,assertReviewCurrent?:()=>void,assertSeasonCreateCurrent?:()=>void,seasonGrantSource?:ManagerAuthorityV1["grant_source_ref"]) {
+  if(!a.field_id)throw new ProgramHoldV1(404,"NOT_FOUND");
+  const b=managerProgramCreateV1.parse(input);
+  if(b.planned_season_period&&(!b.create_planned_season||b.crop_review_id))throw new ProgramHoldV1(400,"PLANNED_SEASON_PERIOD_CONFLICT");
+  if(b.create_planned_season&&!b.crop_review_id&&!b.planned_season_period)throw new ProgramHoldV1(400,"PLANNED_SEASON_PERIOD_REQUIRED");
+  if((b.selection_reason||b.business_objective)&&!b.crop_review_id)throw new ProgramHoldV1(400,"CROP_SELECTION_REASON_REVIEW_REQUIRED");
+  if(b.business_objective==="ACHIEVE_PRODUCTION_TARGET"&&!b.selection_reason)throw new ProgramHoldV1(400,"PRODUCTION_TARGET_REASON_REQUIRED");
+  assertYieldTargetCrop(b.targets,b.crop_code,b.business_objective==="ACHIEVE_PRODUCTION_TARGET");
+  if(b.targets.yield_target_basis&&b.crop_review_id&&b.business_objective!=="ACHIEVE_PRODUCTION_TARGET")throw new ProgramHoldV1(400,"PRODUCTION_TARGET_OBJECTIVE_REQUIRED");
+  await lockField(c,a);
+  if(b.create_planned_season&&(!assertSeasonCreateCurrent||!seasonGrantSource))throw new ProgramHoldV1(409,"PLANNED_SEASON_CREATE_AUTHORITY_REQUIRED");
+  if(!b.create_planned_season)await assertSeason(c,a,b.season_id,b.crop_code);
+  const createPlannedSeason=async(period:{start_date:string;end_date:string},reviewRef?:{id:string;hash:string})=>{
+      // Explicit manager choice only. Use the existing season fact and index,
+      // never replace an existing season or assert planting. Same transaction as Program.
+      assertSeasonCreateCurrent!();
+      const occupied=await c.query("SELECT 1 FROM public.field_season_index_v1 WHERE tenant_id=$1 AND field_id=$2 AND (season_id=$3 OR (status IN ('PLANNED','ACTIVE') AND (start_date IS NULL OR end_date IS NULL OR start_date>end_date OR (start_date<=$5 AND end_date>=$4)))) LIMIT 1",[a.tenant_id,a.field_id,b.season_id,period.start_date,period.end_date]);
+      if(occupied.rowCount)throw new ProgramHoldV1(409,"PLANNED_SEASON_ALREADY_EXISTS_OR_OVERLAPS");
+      const now=new Date((await c.query("SELECT clock_timestamp() AS now")).rows[0].now);
+      const ts=now.getTime();
+      const name=b.name;
+      const stable=createHash("sha256").update(`field_season_upsert_v1|${a.tenant_id}|${a.field_id}|${b.season_id}|${name}|${b.crop_code}|${period.start_date}|${period.end_date}|PLANNED`).digest("hex");
+      const record={type:"field_season_upserted_v1",entity:{tenant_id:a.tenant_id,field_id:a.field_id,season_id:b.season_id},payload:{name,crop:b.crop_code,start_date:period.start_date,end_date:period.end_date,status:"PLANNED",updated_ts_ms:ts,actor_id:a.actor_id,grant_source_ref:seasonGrantSource,...(reviewRef?{crop_review_id:reviewRef.id,crop_review_basis_sha256:reviewRef.hash}:{planning_semantics:"MANAGER_DECLARED_SINGLE_CROP_PLANNED_SEASON"})}};
+      assertCurrent();assertReviewCurrent?.();assertSeasonCreateCurrent!();
+      const fact=await c.query("INSERT INTO public.facts(fact_id,occurred_at,source,record_json) VALUES($1,$2::timestamptz,$3,$4::jsonb) ON CONFLICT(fact_id) DO NOTHING RETURNING fact_id",["fieldseason_"+stable,now.toISOString(),"control",JSON.stringify(record)]);
+      if(fact.rowCount!==1)throw new ProgramHoldV1(409,"PLANNED_SEASON_FACT_CONFLICT");
+      const index=await c.query("INSERT INTO public.field_season_index_v1(tenant_id,field_id,season_id,name,crop,start_date,end_date,status,created_ts_ms,updated_ts_ms) VALUES($1,$2,$3,$4,$5,$6,$7,'PLANNED',$8,$8) ON CONFLICT(tenant_id,field_id,season_id) DO NOTHING RETURNING season_id",[a.tenant_id,a.field_id,b.season_id,name,b.crop_code,period.start_date,period.end_date,ts]);
+      if(index.rowCount!==1)throw new ProgramHoldV1(409,"PLANNED_SEASON_INDEX_CONFLICT");
+  };
+  let crop_selection:ProgramFactV1["payload"]["crop_selection"];
+  if(b.crop_review_id){
+    if(!assertReviewCurrent)throw new ProgramHoldV1(409,"CROP_REVIEW_READ_REQUIRED");
+    assertReviewCurrent();
+    let review;try{review=await loadManagerNativeReviewBasisV1(c,a,b.crop_review_id,b.create_planned_season===true);}
+    catch{throw new ProgramHoldV1(409,"CROP_REVIEW_BASIS_UNAVAILABLE");}
+    const intent=review.basis.intent;
+    const selected=b.crop_code.toUpperCase()==="MAIZE"?"CORN":b.crop_code.toUpperCase();
+    if(!Array.isArray(intent.crop_codes)||!intent.crop_codes.includes(selected))throw new ProgramHoldV1(409,"CROP_REVIEW_CANDIDATE_MISMATCH");
+    if(b.create_planned_season){
+      await createPlannedSeason({start_date:intent.target_start_date,end_date:intent.target_end_date},{id:b.crop_review_id,hash:review.result.basis_sha256});
+    }else{
+      const season=await c.query("SELECT start_date::text AS start_date,end_date::text AS end_date FROM public.field_season_index_v1 WHERE tenant_id=$1 AND field_id=$2 AND season_id=$3",[a.tenant_id,a.field_id,b.season_id]);
+      if(season.rowCount!==1||season.rows[0].start_date!==intent.target_start_date||season.rows[0].end_date!==intent.target_end_date)
+        throw new ProgramHoldV1(409,"CROP_REVIEW_SEASON_INTERVAL_MISMATCH");
+    }
+    crop_selection={review_id:b.crop_review_id,review_basis_sha256:review.result.basis_sha256,selected_crop_code:selected,target_start_date:intent.target_start_date,target_end_date:intent.target_end_date,semantics:"MANAGER_SELECTED_CROP_FROM_REVIEW_INTENT_ONLY",...(b.selection_reason?{business_objective:b.business_objective??"IMPROVE_PROFIT",selection_reason:b.selection_reason}:{})};
+    assertReviewCurrent();
+  }
+  if(b.create_planned_season&&!b.crop_review_id)await createPlannedSeason(b.planned_season_period!);
+  const programId="prg_r2_"+createHash("sha256").update(JSON.stringify([...scope(a),a.actor_id,b.request_id])).digest("hex");
+  const existing=await c.query(`SELECT fact_id FROM public.facts WHERE ${predicate} LIMIT 1`,[...scope(a),programId]);
+  if(existing.rows.length)throw new ProgramHoldV1(409,"PROGRAM_REQUEST_ALREADY_USED");
+  return append(c,a,{
+    tenant_id:a.tenant_id,project_id:a.project_id,group_id:a.group_id,field_id:a.field_id,
+    program_id:programId,season_id:b.season_id,crop_code:b.crop_code,name:b.name,
+    goal_profile:b.goal_profile,targets:b.targets,constraints:b.constraints,budget:b.budget,...(crop_selection?{crop_selection}:{}),
+    execution_policy:{mode:"approval_required",auto_execute_allowed_task_types:[]},status:"DRAFT",created_ts:0,updated_ts:0,
+  },null,()=>{assertCurrent();if(crop_selection)assertReviewCurrent?.();if(b.create_planned_season)assertSeasonCreateCurrent?.();});
+}
+export async function editManagerProgramV1(c:PoolClient,a:ManagerAuthorityV1,programId:string,input:z.infer<typeof managerProgramEditV1>,assertCurrent:()=>void) {
+  const b=managerProgramEditV1.parse(input);
+  await lockField(c,a);
+  const old=await readCurrentManagerProgramV1(c,a,programId);
+  if(old.fact_id!==b.expected_fact_id)throw new ProgramHoldV1(409,"PROGRAM_VERSION_CONFLICT");
+  // R2.1 edits only manager-created draft goals, never active execution policies or legacy ownership.
+  if(old.source!=="manager/field-program/v1" || !old.payload.revision || old.payload.status!=="DRAFT" || old.payload.execution_policy?.mode!=="approval_required" ||
+     old.payload.execution_policy?.auto_execute_allowed_task_types?.length!==0)
+    throw new ProgramHoldV1(409,"PROGRAM_NOT_EDITABLE_IN_R2");
+  const transitions=await c.query(`SELECT 1 FROM public.facts WHERE record_json->>'type'='field_program_transition_v1'
+   AND record_json#>>'{payload,tenant_id}'=$1 AND record_json#>>'{payload,project_id}'=$2
+   AND record_json#>>'{payload,group_id}'=$3 AND record_json#>>'{payload,program_id}'=$4 LIMIT 1`,[a.tenant_id,a.project_id,a.group_id,programId]);
+  if(transitions.rows.length)throw new ProgramHoldV1(409,"PROGRAM_TRANSITION_PRESENT");
+  assertYieldTargetCrop(b.targets,old.payload.crop_code,old.payload.crop_selection?.business_objective==="ACHIEVE_PRODUCTION_TARGET"||!!old.payload.targets?.yield_target_basis);
+  if(b.targets.yield_target_basis&&old.payload.crop_selection&&old.payload.crop_selection.business_objective!=="ACHIEVE_PRODUCTION_TARGET")throw new ProgramHoldV1(400,"PRODUCTION_TARGET_OBJECTIVE_REQUIRED");
+  await assertSeason(c,a,old.payload.season_id,old.payload.crop_code);
+  return append(c,a,{...old.payload,goal_profile:b.goal_profile,targets:{...b.targets,...(b.targets.planned_area_ha===undefined&&old.payload.targets?.planned_area_ha!==undefined?{planned_area_ha:old.payload.targets.planned_area_ha}:{})},constraints:b.constraints,budget:b.budget},old.fact_id,assertCurrent);
+}

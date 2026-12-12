@@ -3,6 +3,8 @@
 import type {FastifyInstance} from 'fastify';
 import type {Pool,PoolClient} from 'pg';
 import {ManagerAuthorityErrorV1,type ManagerAuthorityV1,type ManagerAuthorizerV1} from '../auth/manager_authority_v1.js';
+import {sha256} from '../domain/field/soil_csv_p2_v1.js';
+import type {RetainedKnmiStationReferenceV1} from '../domain/agronomy/knmi_station_history_v1.js';
 import {bindBroPublicSoilReferenceV1,type BroPublicSoilReferenceV1} from '../services/bro_public_soil_reference_v1.js';
 import {bindPdokHistoricalCropReferenceV1,type PdokHistoricalCropBindingV1} from '../services/pdok_historical_crop_reference_v1.js';
 import {readFopExecutionEvidenceV1} from '../product_projection/customer/fop_execution_evidence_read_v1.js';
@@ -17,6 +19,7 @@ export type ManagerRecordedFieldContextConfigV1={
  resolveDisplay:(authority:ManagerAuthorityV1,kind:Kind)=>Promise<Display|null>;
  publicHistoricalCrop?:PdokHistoricalCropBindingV1;
  publicSoilReference?:BroPublicSoilReferenceV1;
+ publicStationHistory?:{scope:Scope;archive:RetainedKnmiStationReferenceV1};
  // Optional trusted existing Case reader, not a grant issuer. It must perform current
  // authenticated Case READ and return exact source records, never test-only input.
  resolveExecutionCase?:(input:{authority:ManagerAuthorityV1;credential:string;plan_ref:string;plan_fact_ref:string;task_ref:string|null})=>Promise<FopReadSourcesV0|null>;
@@ -97,24 +100,28 @@ export function registerManagerRecordedFieldContextV1(app:FastifyInstance,pool:P
    // displayed for the current manager's exact recorded polygon and scope.
    const publicCrop=async()=>{
     const binding=config?.publicHistoricalCrop;
-    if(!binding||!keys.every(k=>binding.scope[k]===a[k]))return null;
+    const stationBinding=config?.publicStationHistory;
+    const cropScoped=!!binding&&keys.every(k=>binding.scope[k]===a[k]);
+    const stationsScoped=!!stationBinding&&keys.every(k=>stationBinding.scope[k]===a[k]);
+    if(!cropScoped&&!stationsScoped)return null;
     let c:PoolClient|undefined;
     try{
      c=await pool.connect();await c.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');await c.query("SET LOCAL statement_timeout='5s'");
      const rows=(await c.query('SELECT p.polygon_geojson_json FROM public.field_index_v1 f JOIN public.field_polygon_v1 p ON p.tenant_id=f.tenant_id AND p.field_id=f.field_id WHERE f.tenant_id=$1 AND f.project_id=$2 AND f.group_id=$3 AND f.field_id=$4',keys.map(k=>a[k]))).rows;
      let geometry=rows.length===1?rows[0].polygon_geojson_json:null;
      if(typeof geometry==='string')geometry=JSON.parse(geometry);
-     const data=bindPdokHistoricalCropReferenceV1(binding,{tenant_id:a.tenant_id,project_id:a.project_id,group_id:a.group_id,field_id},geometry);
+     const data=cropScoped&&binding?bindPdokHistoricalCropReferenceV1(binding,{tenant_id:a.tenant_id,project_id:a.project_id,group_id:a.group_id,field_id},geometry):null;
+     const stationData=stationsScoped&&stationBinding&&geometry?.type==='Polygon'&&sha256(JSON.stringify({type:geometry.type,coordinates:geometry.coordinates}))===stationBinding.archive.geometry_sha256?stationBinding.archive:null;
      await c.query('COMMIT');current();
-     if(!data)return null;
+     if(!data&&!stationData)return null;
      const valid_until=new Date(a.valid_until_ms).toISOString();
-     const soil=config?.publicSoilReference?bindBroPublicSoilReferenceV1(config.publicSoilReference,geometry):null;
-     return {crop:{...data,valid_until},soil:soil?{...soil,valid_until}:null};
+     const soil=data&&config?.publicSoilReference?bindBroPublicSoilReferenceV1(config.publicSoilReference,geometry):null;
+     return {crop:data?{...data,valid_until}:null,soil:soil?{...soil,valid_until}:null,stations:stationData?{...stationData,valid_until}:null};
     }catch(e){if(c)await c.query('ROLLBACK').catch(()=>{});if(e instanceof ManagerAuthorityErrorV1)throw e;current();return null;}finally{c?.release();}
    };
    const historical=await publicCrop();current();
    const visible=execution&&Date.parse(execution.valid_until)>Date.now()?execution:null;
-   return reply.send({ok:true,field_id,action_authority:false,crop:fresh(crop),devices:fresh(devices),plans:fresh(plans),biological_stage_authority:'NOT_ESTABLISHED',alerts:'NOT_ESTABLISHED',execution_evidence:visible?'RECORDED':'NOT_ESTABLISHED',...(visible?{execution_details:visible}:{}),...(historical&&Date.parse(historical.crop.valid_until)>Date.now()?{public_historical_crop:historical.crop,...(historical.soil?{public_soil_reference:historical.soil}:{})}:{})});
+   return reply.send({ok:true,field_id,action_authority:false,crop:fresh(crop),devices:fresh(devices),plans:fresh(plans),biological_stage_authority:'NOT_ESTABLISHED',alerts:'NOT_ESTABLISHED',execution_evidence:visible?'RECORDED':'NOT_ESTABLISHED',...(visible?{execution_details:visible}:{}),...(historical?.crop&&Date.parse(historical.crop.valid_until)>Date.now()?{public_historical_crop:historical.crop,...(historical.soil?{public_soil_reference:historical.soil}:{})}:{}),...(historical?.stations&&Date.parse(historical.stations.valid_until)>Date.now()?{public_station_history:historical.stations}:{})});
   }catch(e){if(e instanceof ManagerAuthorityErrorV1)return reply.code(e.status).send({ok:false,error:e.message});return reply.code(503).send({ok:false,error:'RECORDED_CONTEXT_UNAVAILABLE'});}
  });
 }

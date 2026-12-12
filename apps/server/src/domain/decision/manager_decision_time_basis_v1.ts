@@ -1,0 +1,262 @@
+import { createHash } from "node:crypto";
+import type { PoolClient } from "pg";
+import { z } from "zod";
+import { CanonicalFactVisibilityMetadataRepositoryV1 } from "../../repositories/field_twin_read_model/canonical_fact_visibility_metadata_repository_v1.js";
+import { readCustomerNativeRuntimeSnapshotV1 } from "../../repositories/field_twin_read_model/postgres_customer_native_runtime_read_repository_v1.js";
+import { canonicalUtcInstantV1 } from "../field_twin_read_model/cursor_contracts_v1.js";
+import { loadManagerNativeReviewBasisV1, readManagerNativeReviewJournalV1 } from "../../routes/manager_native_review_v1.js";
+import { projectRecordedScientificResultV1 } from "../../product_projection/customer/manager_scientific_result_v1.js";
+import { digest } from "../field/soil_csv_p2_v1.js";
+import {managerSoilReportSelectionV1,type ManagerSoilReportSelectionV1,type ManagerSoilReportReaderV1,type ManagerConfirmedSoilReportRowV1} from "../field/manager_confirmed_soil_report_v1.js";
+import type { ManagerAuthorityV1 } from "../../auth/manager_authority_v1.js";
+import { projectFieldProgramDeclaredContextV1 } from "../../context/field_program_context_projection_v1.js";
+import { contextSnapshotV1Schema } from "../../contracts/canonical_context_v1.js";
+import { ProgramHoldV1, readExactManagerProgramV1, readCurrentManagerProgramV1, type ProgramFactV1 } from "../program/manager_field_program_v1.js";
+
+const source="manager/decision-time-basis/v1";
+const missing=["MCFT_STATE","MCFT_FORECAST","MCFT_SCENARIO","ADR_APPLICABILITY","EVIDENCE_QUALIFICATION","POLICY","ACTION_WINDOW","RESOURCE_AVAILABILITY"] as const;
+// A trusted composition selects existing native objects. No browser-supplied
+// authority, no implicit display-to-decision permission, no scientific calculation.
+const id=z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/);
+const sha=z.string().regex(/^sha256:[a-f0-9]{64}$/);
+const hex=z.string().regex(/^[a-f0-9]{64}$/);
+const instant=z.string().datetime({offset:true});
+const adrRef=z.object({kind:z.literal("ApplicabilityAssessment"),logical_id:z.string().min(1).max(256),version:z.string().min(1).max(256),semantic_hash:sha}).strict();
+const rightsGrantRef=adrRef.extend({kind:z.literal("RightsGrant")});
+const rightsProofSchema=z.object({checked_at:instant,rights_grant_refs:z.array(rightsGrantRef).min(1).max(256)}).strict();
+export type ManagerAdrTraceRightsV1=z.infer<typeof rightsProofSchema>;
+const selectionSchema=z.object({
+ purpose:z.literal("TEST_ONLY_TRACE_CAPTURE_AND_READ"),approval_ref:id,actor_id:id,mapping_version:z.string().min(1),
+ valid_from:instant,valid_until:instant,
+ scope:z.object({tenant_id:id,project_id:id,group_id:id,field_id:id,season_id:id,zone_id:id}).strict(),
+ mcft:z.object({runtime_chain_id:z.string().regex(/^test:[A-Za-z0-9_.:-]{8,160}$/),exact_pair:z.object({
+ state_record_ref:z.string().regex(/^mcft_customer_state_[a-f0-9]{24}$/),state_record_hash:sha,
+ forecast_record_ref:z.string().regex(/^mcft_customer_forecast_[a-f0-9]{24}$/),forecast_record_hash:sha}).strict()}).strict().optional(),
+ adr:z.object({review_id:id,basis_sha256:hex,journal_sha256:hex,assessment_refs:z.array(adrRef).min(1).max(64)}).strict().optional(),
+}).strict();
+export type ManagerBasisSourceSelectionV1=z.infer<typeof selectionSchema>;
+export type ManagerBasisSourcesV1={
+ // W3 is a trusted isolated research target, not a new field grant.
+ w3ReferenceEnabled?:(a:ManagerAuthorityV1)=>boolean;
+ select:(a:ManagerAuthorityV1,program:ProgramFactV1)=>Promise<unknown>|unknown;
+ // Existing explicitly retained selections may authorize historical readback.
+ retained?:(a:ManagerAuthorityV1,program:ProgramFactV1)=>Promise<unknown[]>|unknown[];
+ // Must independently authorize retention AND read of these exact native ADR
+ // refs, with current source rights. A08 display alone is not this permission.
+ authorizeAdrTrace?:(a:ManagerAuthorityV1,selection:ManagerBasisSourceSelectionV1)=>Promise<ManagerAdrTraceRightsV1|null>|ManagerAdrTraceRightsV1|null;
+ // Product composition calls the exact ADR W2 consumer for explicitly isolated test targets only; null otherwise.
+ evaluateSoilAcidity?:(a:ManagerAuthorityV1,program:ProgramFactV1,report:ManagerConfirmedSoilReportRowV1)=>Promise<unknown>|unknown;
+};
+const scopeKeys=["tenant_id","project_id","group_id","field_id"] as const;
+const nativeRecord=z.object({object_ref:id,object_hash:sha,source_fact_ref:id,logical_time:instant}).strict();
+const mcftTraceSchema=z.object({scope:selectionSchema.shape.scope,runtime_chain_id:z.string(),state_record:nativeRecord,forecast_record:nativeRecord,
+ visibility_epoch_id:id,semantics:z.literal("TEST_ONLY_NATIVE_PAIR_TRACE_NOT_DECISION_QUALIFIED"),freshness:z.literal("NOT_ESTABLISHED"),action_authority:z.literal(false)}).strict();
+const adrTraceSchema=z.object({review_id:id,basis_sha256:hex,journal_sha256:hex,assessment_refs:z.array(adrRef).min(1).max(64),recorded_at:instant,
+ semantics:z.literal("HISTORICAL_RECORDED_APPLICABILITY_NOT_CURRENT_DECISION_QUALIFICATION"),rights_proof:rightsProofSchema,action_authority:z.literal(false)}).strict();
+const traceSchema=z.object({approval_ref:id,selection_identity:hex,mcft:mcftTraceSchema.nullable(),adr:adrTraceSchema.nullable(),authority_state:z.literal("TRACE_ONLY"),action_authority:z.literal(false)}).strict();
+function selectionIdentity(g:ManagerBasisSourceSelectionV1){const {valid_from,valid_until,...identity}=g;return digest(identity);}
+async function selectionFor(a:ManagerAuthorityV1,p:ProgramFactV1,config?:ManagerBasisSourcesV1,retainedIdentity?:string){
+ const raw=await config?.select(a,p);
+ let g:ManagerBasisSourceSelectionV1|undefined;
+ const candidates=[...(raw==null?[]:[raw]),...(retainedIdentity?await config?.retained?.(a,p)??[]:[])];
+ if(candidates.length>100)throw new ProgramHoldV1(409,"DECISION_SOURCE_SELECTION_LIMIT");
+ for(const candidate of candidates){
+  const parsed=selectionSchema.safeParse(candidate);if(!parsed.success)throw new ProgramHoldV1(409,"DECISION_SOURCE_SELECTION_INVALID");
+  if(!retainedIdentity||selectionIdentity(parsed.data)===retainedIdentity){g=parsed.data;break;}
+ }
+ if(!g)return null;
+ const now=Date.now();
+ if(!scopeKeys.every(k=>g.scope[k]===a[k])||g.scope.season_id!==p.payload.season_id||g.actor_id!==a.actor_id||g.mapping_version!==a.mapping_version||
+ Date.parse(g.valid_from)>now||Date.parse(g.valid_until)<=now||a.valid_until_ms<=now||(!g.mcft&&!g.adr))throw new ProgramHoldV1(409,"DECISION_SOURCE_SCOPE_OR_GRANT_INVALID");
+ let rights:ManagerAdrTraceRightsV1|null=null;
+ if(g.adr){
+  const proof=rightsProofSchema.safeParse(await config?.authorizeAdrTrace?.(a,g));
+  const at=proof.success?Date.parse(proof.data.checked_at):NaN;
+  if(!proof.success||!Number.isFinite(at)||at>Date.now()||Date.now()-at>60000||
+   new Set(proof.data.rights_grant_refs.map(digest)).size!==proof.data.rights_grant_refs.length)
+   throw new ProgramHoldV1(409,"DECISION_ADR_TRACE_RIGHTS_UNAVAILABLE");
+  rights=proof.data;
+ }
+ return {g,rights};
+}
+async function bindExactSources(c:PoolClient,a:ManagerAuthorityV1,p:ProgramFactV1,decisionTime:string,config?:ManagerBasisSourcesV1){
+ const selected=await selectionFor(a,p,config);if(!selected)return null;
+ const {g,rights}=selected;
+ const cutoff=Date.parse(decisionTime);
+ if(Date.parse(g.valid_from)>cutoff)throw new ProgramHoldV1(409,"DECISION_SOURCE_GRANT_AFTER_CUTOFF");
+ let mcft:z.infer<typeof mcftTraceSchema>|null=null,adr:z.infer<typeof adrTraceSchema>|null=null;
+ if(g.mcft){
+  const visibility=new CanonicalFactVisibilityMetadataRepositoryV1();
+  const epoch=await visibility.resolveActiveEpochId(c);
+  const snapshot=await visibility.resolveCurrentVisibilitySnapshot(c,epoch);
+  const n=await readCustomerNativeRuntimeSnapshotV1({client:c,scope:g.scope,response_started_at:canonicalUtcInstantV1(decisionTime),canonical_visibility_snapshot:snapshot},g.mcft.runtime_chain_id,g.mcft.exact_pair);
+  const before=(v:unknown)=>typeof v==="string"&&Number.isFinite(Date.parse(v))&&Date.parse(v)<=cutoff;
+  if(!before(n.state_record.logical_time)||!before(n.forecast_record.logical_time)||!Array.isArray(n.forecast.forcing)||
+     n.forecast.forcing.length!==72||!n.forecast.forcing.every((x:any)=>before(x?.issued_at)&&before(x?.available_at)))
+    throw new ProgramHoldV1(409,"DECISION_MCFT_SOURCE_AFTER_CUTOFF");
+  // Native object hashes and exact fact identities, not a newly generated hash
+  // presented as scientific authority. Zone support remains zone-specific.
+  mcft=mcftTraceSchema.parse({scope:g.scope,runtime_chain_id:n.runtime_chain_id,state_record:n.state_record,forecast_record:n.forecast_record,
+    visibility_epoch_id:epoch,semantics:"TEST_ONLY_NATIVE_PAIR_TRACE_NOT_DECISION_QUALIFIED",freshness:"NOT_ESTABLISHED",action_authority:false});
+ }
+ if(g.adr){
+  const v=g.adr,s=scopeKeys.map(k=>String(a[k]));
+  const row=await loadManagerNativeReviewBasisV1(c,a,v.review_id,false);
+  const j=await readManagerNativeReviewJournalV1(c,s,v.review_id,v.basis_sha256);
+  if(row.result.basis_sha256!==v.basis_sha256||j.prev!==v.journal_sha256||new Date(row.created_at).getTime()>cutoff)throw new ProgramHoldV1(409,"DECISION_ADR_JOURNAL_MISMATCH");
+  const times=await c.query("SELECT max(created_at) AS last_at FROM geox_manager_v1.field_native_assessment_p3p_v1 WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id=$4 AND review_id=$5",[...s,v.review_id]);
+  const last=times.rows[0]?.last_at;
+  if(!last||!Number.isFinite(Date.parse(String(last)))||new Date(last).getTime()>cutoff)throw new ProgramHoldV1(409,"DECISION_ADR_SOURCE_AFTER_CUTOFF");
+  const result=projectRecordedScientificResultV1(j,v.review_id,v.basis_sha256);
+  if(digest(result.assessment_refs)!==digest(v.assessment_refs))throw new ProgramHoldV1(409,"DECISION_ADR_ASSESSMENT_REFS_MISMATCH");
+  // Only exact historical source references. No licensed content, no action
+  // mapping or crop/zone applicability is inferred from the review.
+  adr=adrTraceSchema.parse({review_id:v.review_id,basis_sha256:v.basis_sha256,journal_sha256:v.journal_sha256,assessment_refs:result.assessment_refs,
+   recorded_at:new Date(last).toISOString(),semantics:"HISTORICAL_RECORDED_APPLICABILITY_NOT_CURRENT_DECISION_QUALIFICATION",rights_proof:rights,action_authority:false});
+ }
+ const current=await selectionFor(a,p,config);
+ if(!current||selectionIdentity(current.g)!==selectionIdentity(g))throw new ProgramHoldV1(409,"DECISION_SOURCE_GRANT_CHANGED");
+ return {approval_ref:g.approval_ref,selection_identity:selectionIdentity(g),mcft,adr,authority_state:"TRACE_ONLY",action_authority:false};
+}
+const soilDiagnosisRefKeys=["document_id","revision","original_sha256","candidate_sha256","boundary_sha256","upload_fact_id","confirmation_fact_id"] as const;
+async function evaluateSoilDiagnosis(a:ManagerAuthorityV1,p:ProgramFactV1,report:ManagerConfirmedSoilReportRowV1,config?:ManagerBasisSourcesV1){
+ const raw=await config?.evaluateSoilAcidity?.(a,p,report);
+ if(raw==null)return undefined;
+ const r=raw as Record<string,any>;
+ const bad=()=>{throw new ProgramHoldV1(409,"DECISION_SOIL_DIAGNOSIS_INVALID");};
+ if(typeof r!=="object"||Array.isArray(r)||r.test_only!==true||r.action_authority!==false||!Array.isArray(r.assessments)||!Array.isArray(r.candidate_work)||!r.rule||r.rule.id!=="UD-DE-MINERAL-GRAIN-CORN-WATER-PH"||r.rule.version!=="1")return bad();
+ if(r.status==="REFERENCE_EVALUATED"){
+  const {result_sha256,...payload}=r;
+  const crop=p.payload.crop_code.toUpperCase();
+  if(!hex.safeParse(result_sha256).success||digest(payload)!==result_sha256||!scopeKeys.every(k=>r.scope?.[k]===a[k])||
+     !soilDiagnosisRefKeys.every(k=>r.report_ref?.[k]===report.metadata[k])||
+     (crop!=="CORN"&&crop!=="MAIZE")||p.payload.targets?.yield_target_basis?.product_type!=="GRAIN_MAIZE"||
+     r.evidence_mode!=="ISOLATED_FIXTURE"||r.scientific_qualification!=="NOT_ESTABLISHED"||r.lime_rate!==null||r.yield_prediction!==null||
+     r.assessments.length<1||r.assessments.length>100||r.candidate_work.some((w:any)=>w?.dispatch_authority!==false||w?.status!=="CANDIDATE_ONLY"||w?.source_confirmation_fact_id!==report.metadata.confirmation_fact_id))return bad();
+ }else if(r.status!=="NOT_EVALUATED"||typeof r.reason_code!=="string"||r.assessments.length!==0||r.candidate_work.length!==0)return bad();
+ return {report_sha256:digest(report.metadata),result_sha256:digest(r),result:r};
+}
+export async function captureManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAuthorityV1,programId:string,programFactId:string,requestId:string,assertCurrent:()=>void,config?:ManagerBasisSourcesV1,soil?:{selection:ManagerSoilReportSelectionV1;read:ManagerSoilReportReaderV1}) {
+  // Caller supplies an exact program reference, never a decision time or authority ref.
+  // REPEATABLE READ transaction required by the owning command route.
+  const program=await readExactManagerProgramV1(c,a,programId,programFactId);
+  const current=await readCurrentManagerProgramV1(c,a,programId);
+  if(current.fact_id!==program.fact_id)throw new ProgramHoldV1(409,"DECISION_PROGRAM_VERSION_CONFLICT");
+  const clock=await c.query("SELECT clock_timestamp() AS now");
+  const decisionTime=new Date(clock.rows[0].now).toISOString();
+  if(Date.parse(program.occurred_at)>Date.parse(decisionTime) || program.payload.updated_ts>Date.parse(decisionTime))
+    throw new ProgramHoldV1(409,"DECISION_PROGRAM_FROM_FUTURE");
+  const fact_id="r2_basis_"+createHash("sha256").update(JSON.stringify([a.tenant_id,a.project_id,a.group_id,a.field_id,a.actor_id,requestId])).digest("hex");
+  const trace=await bindExactSources(c,a,program,decisionTime,config);
+  const loaded=soil&&config?.evaluateSoilAcidity&&soil.read.load?await soil.read.load(soil.selection,true):undefined;
+  const soilReport=loaded?.metadata??(soil?await soil.read(soil.selection,true):undefined);
+  const soilDiagnosis=loaded?await evaluateSoilDiagnosis(a,program,loaded,config):undefined;
+  if(soilReport&&Date.parse(soilReport.confirmed_at)>Date.parse(decisionTime))throw new ProgramHoldV1(409,"DECISION_SOIL_REPORT_FROM_FUTURE");
+  const projected=projectFieldProgramDeclaredContextV1({
+    field_program:{type:"field_program_v1",payload:program.payload},
+    decision_time:decisionTime,source_ref:"field_program_fact_v1:"+program.fact_id,
+    snapshot_id:"context_snapshot:field_program_fact:"+program.fact_id+":"+fact_id,
+  });
+  const snapshot=contextSnapshotV1Schema.parse({
+    ...projected.snapshot,
+    assertions:projected.assertions.map(x=>({
+      ...x,assertion_id:x.assertion_id+":"+program.fact_id,
+      value:x.kind==="CUSTOMER_GOAL"?{...program.payload.goal_profile,targets:program.payload.targets??null,...(program.payload.targets?.planned_area_ha!==undefined?{declared_target_total_kg:program.payload.targets.planned_area_ha!==null&&program.payload.targets.yield_kg_per_ha!==null?program.payload.targets.planned_area_ha*program.payload.targets.yield_kg_per_ha:null}: {})}:x.kind==="DECLARED_FIELD_PROGRAM"&&program.payload.crop_selection?{...(x.value as Record<string,unknown>),crop_selection:program.payload.crop_selection}:x.value,
+      limitations:[...x.limitations,"DECLARED_NOT_OBSERVED"],
+    })),
+    limitations:[...projected.snapshot.limitations,trace?"EXACT_SOURCE_TRACE_PARTIAL_NOT_DECISION_QUALIFIED":soilReport?"PROGRAM_AND_MANAGER_REPORT_PARTIAL":"PROGRAM_ONLY_PARTIAL",...(soilReport?["MANAGER_CONFIRMED_SOIL_REPORT_TRACE_ONLY"]:[]),...(soilDiagnosis?["TEST_ONLY_SOIL_REFERENCE_RESULT_RETAINED"]:[]),"NO_HISTORICAL_REPLAY","NO_ACTION_AUTHORITY"],
+  });
+  const basis={
+    status:"PARTIAL" as const, decision_time:decisionTime,evidence_cutoff:decisionTime,
+    program_id:program.payload.program_id,program_fact_id:program.fact_id,program_fact_occurred_at:program.occurred_at,
+    program_source_hash:null,program_revision:program.payload.revision??null,
+    source_binding:"EXACT_PROGRAM_FACT_VISIBLE_AT_CAPTURE" as const,
+    authority_state:"TRACE_ONLY" as const,
+    captured_by:a.actor_id,grant_source_ref:a.grant_source_ref,
+    missing_sources:missing.filter(x=>!(trace?.mcft&&["MCFT_STATE","MCFT_FORECAST"].includes(x))),
+    state_refs:trace?.mcft?[trace.mcft!.state_record.object_ref]:[],forecast_refs:trace?.mcft?[trace.mcft!.forecast_record.object_ref]:[],
+    scenario_refs:[],knowledge_claim_refs:[],...(trace?{source_trace:trace}:{}),...(soilReport?{manager_soil_report:soilReport,manager_soil_report_sha256:digest(soilReport)}:{}),...(soilDiagnosis?{manager_soil_diagnosis:soilDiagnosis}:{}),
+    policy_refs:[],permission_refs:trace?.adr?.rights_proof.rights_grant_refs??[],action_window_refs:[],
+    uncertainty:"UNKNOWN",freshness:"NOT_ESTABLISHED",
+    test_only:true,production_eligible:false,action_authority:false,
+  };
+  assertCurrent();
+  const q=await c.query("INSERT INTO public.facts(fact_id,occurred_at,source,record_json) VALUES($1,$2::timestamptz,$3,$4::jsonb) ON CONFLICT(fact_id) DO NOTHING RETURNING fact_id",
+    [fact_id,decisionTime,source,JSON.stringify({type:"context_snapshot_v1",payload:snapshot,basis})]);
+  if(q.rowCount!==1)throw new ProgramHoldV1(409,"DECISION_BASIS_REQUEST_ALREADY_USED");
+  return {fact_id,snapshot,basis};
+}
+// Customer history lookup is scoped to the exact saved program version.
+export async function readLatestManagerProgramBasisV1(c:PoolClient,a:ManagerAuthorityV1,programId:string,versionId:string,config?:ManagerBasisSourcesV1,soilRead?:ManagerSoilReportReaderV1){
+  await readExactManagerProgramV1(c,a,programId,versionId);
+  const q=await c.query(`SELECT fact_id FROM public.facts
+    WHERE source=$1 AND record_json->>'type'='context_snapshot_v1'
+    AND record_json#>>'{payload,scope,tenant_id}'=$2 AND record_json#>>'{payload,scope,project_id}'=$3
+    AND record_json#>>'{payload,scope,group_id}'=$4 AND record_json#>>'{payload,scope,field_id}'=$5
+    AND record_json#>>'{basis,program_id}'=$6 AND record_json#>>'{basis,program_fact_id}'=$7
+    ORDER BY occurred_at DESC,fact_id DESC LIMIT 1`,
+    [source,a.tenant_id,a.project_id,a.group_id,a.field_id,programId,versionId]);
+  if(!q.rows.length)return null;
+  // Never fall back to an older or unqualified snapshot when rights are revoked.
+  return readManagerDecisionTimeBasisV1(c,a,String(q.rows[0].fact_id),config,soilRead);
+}
+export async function readManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAuthorityV1,factId:string,config?:ManagerBasisSourcesV1,soilRead?:ManagerSoilReportReaderV1) {
+  const q=await c.query(`SELECT fact_id,occurred_at,record_json FROM public.facts
+    WHERE fact_id=$1 AND source=$2 AND record_json->>'type'='context_snapshot_v1'
+      AND record_json#>>'{payload,scope,tenant_id}'=$3 AND record_json#>>'{payload,scope,project_id}'=$4
+      AND record_json#>>'{payload,scope,group_id}'=$5 AND record_json#>>'{payload,scope,field_id}'=$6 LIMIT 2`,
+    [factId,source,a.tenant_id,a.project_id,a.group_id,a.field_id]);
+  if(q.rows.length!==1)throw new ProgramHoldV1(404,"NOT_FOUND");
+  const row=q.rows[0],record=row.record_json;
+  const snapshot=contextSnapshotV1Schema.parse(record.payload);
+  const basis=record.basis;
+  if(!basis || snapshot.decision_time!==basis.decision_time || basis.decision_time!==basis.evidence_cutoff ||
+    new Date(row.occurred_at).toISOString()!==basis.decision_time || basis.status!=="PARTIAL" ||
+    basis.authority_state!=="TRACE_ONLY" || basis.test_only!==true || basis.production_eligible!==false ||
+    basis.action_authority!==false || snapshot.scope.zone_id!==null ||
+    !snapshot.assertions.every(x=>x.source_ref==="field_program_fact_v1:"+basis.program_fact_id))
+    throw new ProgramHoldV1(409,"DECISION_BASIS_IDENTITY_INVALID");
+  const hasSoil=snapshot.limitations.includes("MANAGER_CONFIRMED_SOIL_REPORT_TRACE_ONLY");
+  if(hasSoil!==(basis.manager_soil_report!==undefined)||hasSoil!==(basis.manager_soil_report_sha256!==undefined))throw new ProgramHoldV1(409,"DECISION_SOIL_REPORT_IDENTITY_INVALID");
+  const hasDiagnosis=snapshot.limitations.includes("TEST_ONLY_SOIL_REFERENCE_RESULT_RETAINED");
+  if(hasDiagnosis!==(basis.manager_soil_diagnosis!==undefined)||(hasDiagnosis&&!hasSoil))throw new ProgramHoldV1(409,"DECISION_SOIL_DIAGNOSIS_IDENTITY_INVALID");
+  if(hasSoil){
+    const r=basis.manager_soil_report;
+    const selection=managerSoilReportSelectionV1.safeParse({document_id:r?.document_id,revision:r?.revision,candidate_sha256:r?.candidate_sha256});
+    if(!soilRead||!selection.success||digest(r)!==basis.manager_soil_report_sha256)throw new ProgramHoldV1(409,"DECISION_SOIL_REPORT_READ_UNAVAILABLE");
+    const loaded=hasDiagnosis&&soilRead.load?await soilRead.load(selection.data,false):undefined;
+    const current=loaded?.metadata??await soilRead(selection.data,false);
+    if(digest(current)!==basis.manager_soil_report_sha256||Date.parse(current.confirmed_at)>Date.parse(basis.decision_time))throw new ProgramHoldV1(409,"DECISION_SOIL_REPORT_IDENTITY_INVALID");
+    if(hasDiagnosis){
+      if(!loaded||!config?.evaluateSoilAcidity)throw new ProgramHoldV1(409,"DECISION_SOIL_DIAGNOSIS_READ_UNAVAILABLE");
+      const p=await readExactManagerProgramV1(c,a,basis.program_id,basis.program_fact_id);
+      const verified=await evaluateSoilDiagnosis(a,p,loaded,config);
+      if(!verified||digest(verified)!==digest(basis.manager_soil_diagnosis))throw new ProgramHoldV1(409,"DECISION_SOIL_DIAGNOSIS_IDENTITY_INVALID");
+    }
+  }
+  if(basis.source_trace){
+    const parsedTrace=traceSchema.safeParse(basis.source_trace);
+    if(!parsedTrace.success)throw new ProgramHoldV1(409,"DECISION_SOURCE_TRACE_INVALID");
+    const trace=parsedTrace.data;
+    // Reauthorize the retained references, never replace them with new ones.
+    // Current source rights loss denies the source-bearing read.
+    const declared=snapshot.assertions.find(x=>x.kind==="DECLARED_FIELD_PROGRAM")?.value as {program_id?:string}|undefined;
+    if(!id.safeParse(basis.program_id).success||declared?.program_id!==basis.program_id)throw new ProgramHoldV1(409,"DECISION_PROGRAM_IDENTITY_INVALID");
+    const p=await readExactManagerProgramV1(c,a,basis.program_id,basis.program_fact_id);
+    const selected=await selectionFor(a,p,config,trace.selection_identity);
+    const g=selected?.g;
+    if(!g||selectionIdentity(g)!==trace.selection_identity||trace.approval_ref!==g.approval_ref||
+      digest(basis.permission_refs??[])!==digest(trace.adr?.rights_proof.rights_grant_refs??[])||
+      digest(basis.state_refs)!==digest(trace.mcft?[trace.mcft.state_record.object_ref]:[])||
+      digest(basis.forecast_refs)!==digest(trace.mcft?[trace.mcft.forecast_record.object_ref]:[])||
+      trace.authority_state!=="TRACE_ONLY"||trace.action_authority!==false||
+      Boolean(trace.mcft)!==Boolean(g.mcft)||Boolean(trace.adr)!==Boolean(g.adr)||
+      (g.mcft&&(digest(trace.mcft!.scope)!==digest(g.scope)||trace.mcft!.runtime_chain_id!==g.mcft.runtime_chain_id||
+       trace.mcft!.state_record.object_ref!==g.mcft.exact_pair.state_record_ref||trace.mcft!.state_record.object_hash!==g.mcft.exact_pair.state_record_hash||
+       trace.mcft!.forecast_record.object_ref!==g.mcft.exact_pair.forecast_record_ref||trace.mcft!.forecast_record.object_hash!==g.mcft.exact_pair.forecast_record_hash))||
+      (g.adr&&(trace.adr!.review_id!==g.adr.review_id||trace.adr!.basis_sha256!==g.adr.basis_sha256||trace.adr!.journal_sha256!==g.adr.journal_sha256||digest(trace.adr!.assessment_refs)!==digest(g.adr.assessment_refs))))
+      throw new ProgramHoldV1(409,"DECISION_SOURCE_TRACE_READ_UNAVAILABLE");
+  }
+  // Read the persisted snapshot itself, not a current Program/State/Forecast.
+  return {fact_id:String(row.fact_id),snapshot,basis};
+}

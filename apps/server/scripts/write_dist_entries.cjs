@@ -12,6 +12,12 @@ const base = path.resolve(__dirname, "..");
 const dist = path.join(base, "dist");
 fs.mkdirSync(dist, { recursive: true });
 
+// Byte-identical ADR #238 research consumer; package beside its TypeScript callers.
+const acidityRelative = path.join("src", "domain", "agronomy", "preseason-soil-acidity-v1.mjs");
+const acidityDest = path.join(dist, "apps", "server", acidityRelative);
+fs.mkdirSync(path.dirname(acidityDest), { recursive: true });
+fs.copyFileSync(path.join(base, acidityRelative), acidityDest);
+
 const entries = [
   {
     name: "server.js",

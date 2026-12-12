@@ -100,5 +100,8 @@ jobs:
         if: always()
         with:
           name: e2e02-manager-climate-browser-receipts
-          path: ${{ runner.temp }}/manager-climate.log
+          path: |
+            ${{ runner.temp }}/manager-climate.log
+            ${{ runner.temp }}/manager-preseason-overview.png
+            ${{ runner.temp }}/manager-preseason-work.png
           if-no-files-found: ignore

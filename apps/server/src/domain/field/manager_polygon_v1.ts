@@ -15,3 +15,22 @@ export function validManagerPolygonV1(v:any):boolean{
  }
  return Math.abs(s)>1e-14;
 }
+
+// Product display reuses MCFT00_GEOMETRY_AND_HASH.cjs polygonAreaM2's
+// GEOX_WGS84_AUTHALIC_SPHERE_POLYGON_AREA_V1, on the bounded simple WGS84 ring.
+// No change to the frozen validator or to registered/cultivated area.
+export function managerBoundaryDerivedAreaM2V1(v:unknown):number|null{
+ if(!validManagerPolygonV1(v))return null;
+ const ring=(v as {coordinates:number[][][]}).coordinates[0],radius=6371007.1809;
+ let sum=0;
+ for(let i=0;i<ring.length-1;i++){
+  const lon1=ring[i][0]*Math.PI/180,lat1=ring[i][1]*Math.PI/180;
+  const lon2=ring[i+1][0]*Math.PI/180,lat2=ring[i+1][1]*Math.PI/180;
+  let delta=lon2-lon1;
+  if(delta>Math.PI)delta-=2*Math.PI;
+  if(delta< -Math.PI)delta+=2*Math.PI;
+  sum+=delta*(2+Math.sin(lat1)+Math.sin(lat2));
+ }
+ const area=Math.round(Math.abs(sum)*radius*radius/2*1e6)/1e6;
+ return Number.isFinite(area)&&area>0?area:null;
+}

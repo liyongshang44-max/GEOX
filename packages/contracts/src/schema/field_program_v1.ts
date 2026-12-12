@@ -8,6 +8,28 @@ export type FieldProgramStatusV1 =
   | "CANCELLED"
   | "ARCHIVED";
 
+// Manager-declared targets are not observed outcomes or optimization weights.
+// Null is explicitly unknown; omitted fields preserve legacy fact compatibility.
+export type FieldProgramTargetsV1 = {
+  yield_kg_per_ha: number | null;
+  // Explicit manager harvest-product basis. Never inferred from historical yield or crop identity.
+  yield_target_basis?: {
+    product_type: "SILAGE_MAIZE" | "GRAIN_MAIZE" | "SOYBEAN_GRAIN";
+    moisture_pct: number | null;
+    semantics: "MANAGER_DECLARED_PRODUCTION_TARGET";
+  };
+  // Manager-declared intended planting area, not a boundary-derived or planted area.
+  planned_area_ha?: number | null;
+  seasonal_irrigation_mm: number | null;
+};
+
+export type FieldProgramRevisionV1 = {
+  previous_fact_id: string | null;
+  edited_by: string;
+  edited_at: string;
+  grant_source_ref: { issuer: string; id: string; version: string };
+};
+
 export type FieldProgramV1 = {
   type: "field_program_v1";
   payload: {
@@ -25,6 +47,19 @@ export type FieldProgramV1 = {
       residue_priority: ProgramPriorityV1;
       water_saving_priority: ProgramPriorityV1;
       cost_priority: ProgramPriorityV1;
+    };
+    targets?: FieldProgramTargetsV1 | null;
+    revision?: FieldProgramRevisionV1 | null;
+    // Historical manager question identity only, not an ADR result or current qualification.
+    crop_selection?: {
+      review_id: string;
+      review_basis_sha256: string;
+      selected_crop_code: string;
+      target_start_date: string;
+      target_end_date: string;
+      semantics: "MANAGER_SELECTED_CROP_FROM_REVIEW_INTENT_ONLY";
+      business_objective?: "IMPROVE_PROFIT" | "ACHIEVE_PRODUCTION_TARGET";
+      selection_reason?: string;
     };
     constraints: {
       forbid_pesticide_classes: string[];

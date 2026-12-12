@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {directory,field,scope,issuer,tenant,membership,managerRoute,createBodyAllowed,fieldActions} from './contract.mjs';
+import {directory,field,w123Field,w123ReferenceEnabled,validatePolicy,scope,issuer,tenant,membership,managerRoute,createBodyAllowed,fieldActions} from './contract.mjs';
 
 test('AWDB transport retry is bounded per TEST_ONLY cycle and excludes permanent or identity failures',()=>{
  const timeout=new DOMException('The operation was aborted due to timeout','TimeoutError');
@@ -155,4 +155,85 @@ test('Cook station directory requires real assertion plus independent exact Owne
  policy={...policy,revision:4,land:{...policy.land,status:'ACTIVE',expires_at:'2026-12-05T07:00:00Z'}};assert.equal(await get(),null);
  assert.throws(()=>validateCookObservePolicy({...policy,scope:{...cookScope,field_id:field}},subject),/COOK_OWNER_POLICY_INVALID/);
  policy={...policy,revision:5,land:{...policy.land,expires_at}};exists=false;assert.equal(await get(),null);
+});
+
+test('R2 local route and existing explicit grants are opt-in and exact',async()=>{
+ const {r2FieldActions,validatePolicy}=await import('./contract.mjs');
+ const root='/api/v1/manager/fields/'+field;
+ for(const [method,path] of [['GET',root+'/programs'],['POST',root+'/programs'],['PUT',root+'/programs/prg_r2_x'],['GET',root+'/programs/prg_r2_x/versions/version-x'],['GET',root+'/programs/prg_r2_x/versions/version-x/decision-bases'],['POST',root+'/decision-bases'],['GET',root+'/decision-bases/r2_basis_x']]){
+  assert.equal(managerRoute(method,path),false);
+  assert.equal(managerRoute(method,path,true),true);
+  assert.equal(managerRoute(method,path.replace(field,'foreign'),true),false);
+  assert.equal(managerRoute(method,path+'?tenant_id=foreign',true),false);
+ }
+ assert.equal(managerRoute('POST','/api/v1/ao-act/tasks',true),false);
+ let policy={...p,phase:'FIELD',create_status:'REVOKED',field_grants:['READ_FIELD_GEOMETRY'],revision:2};
+ const d=directory(()=>policy,subject,async()=>true,Date.now,true);
+ const grant=(action,field_id=field,assertion=a)=>d.resolveLandGrant({assertion,field_id,action});
+ for(const action of r2FieldActions)assert.equal(await grant(action),null);
+ policy={...policy,field_grants:['READ_FIELD_GEOMETRY','READ_FIELD_PROGRAM'],revision:3};
+ assert.throws(()=>validatePolicy(policy,subject),/E2E01_OWNER_POLICY_INVALID/);
+ assert.equal((await grant('READ_FIELD_PROGRAM')).action,'READ_FIELD_PROGRAM');
+ assert.equal(await grant('WRITE_FIELD_PROGRAM'),null);
+ assert.equal(await grant('READ_FIELD_PROGRAM','foreign'),null);
+ assert.equal(await grant('READ_FIELD_PROGRAM',field,{...a,subject:'foreign'}),null);
+ policy={...policy,field_grants:[],revision:4};
+ assert.equal(await grant('READ_FIELD_PROGRAM'),null);
+});
+
+test('R2 existing recorded context is exact field GET only',()=>{
+ const path='/api/v1/manager/fields/field_geox_e2e01_001/recorded-context';
+ assert.equal(managerRoute('GET',path,true),true);
+ assert.equal(managerRoute('GET',path),false);
+ for(const method of ['POST','PUT','PATCH','DELETE'])assert.equal(managerRoute(method,path,true),false);
+ assert.equal(managerRoute('GET',path+'?source=forged',true),false);
+ assert.equal(managerRoute('GET',path.replace('field_geox_e2e01_001','foreign'),true),false);
+});
+
+
+test('R2 soil work is exact-field GET/POST only and never a dispatch route',()=>{
+ const path='/api/v1/manager/fields/'+field+'/programs/prg_r2_x/soil-work';
+ for(const m of ['GET','POST']){assert(managerRoute(m,path,true));assert(!managerRoute(m,path));}
+ for(const m of ['PUT','PATCH','DELETE','HEAD','OPTIONS'])assert(!managerRoute(m,path,true));
+ for(const p of [path+'/dispatch',path+'?scope=other',path+'%2f',path.replace(field,'other'),path.replace('prg_r2_x','..')])for(const m of ['GET','POST'])assert(!managerRoute(m,p,true));
+ assert(!managerRoute('POST','/api/v1/ao-act/tasks',true));
+});
+
+
+test('R2 soil feedback is exact GET/POST only',()=>{
+ const path='/api/v1/manager/fields/'+field+'/programs/prg_r2_x/soil-work/work-1/feedback';
+ for(const m of ['GET','POST']){assert(managerRoute(m,path,true));assert(!managerRoute(m,path));assert(!managerRoute(m,path.replace(field,'foreign'),true));assert(!managerRoute(m,path+'?field_id=x',true));}
+ for(const m of ['PUT','PATCH','DELETE','HEAD'])assert(!managerRoute(m,path,true));
+});
+
+test('W3 calculation-only R2 exact program route; no alternate method, field or query',()=>{
+ const p='/api/v1/manager/fields/'+field+'/programs/prg_r2_x/water-reference';
+ assert(managerRoute('POST',p,true));assert(!managerRoute('POST',p));
+ for(const m of ['GET','PUT','PATCH','DELETE','HEAD','OPTIONS'])assert(!managerRoute(m,p,true));
+ for(const x of [p+'/extra',p+'?eta_mm=480',p+'%2f',p.replace(field,'other')])assert(!managerRoute('POST',x,true));
+});
+
+test('W123 explicit second TEST_ONLY land uses existing identity and independent scoped grants',async()=>{
+ let policy={...p,phase:'FIELD',create_status:'REVOKED',field_grants:['READ_FIELD_GEOMETRY'],r2_w123_test_field:{field_id:w123Field,status:'ACTIVE',create_status:'ACTIVE',field_grants:['READ_FIELD_GEOMETRY','READ_FIELD_PROGRAM','WRITE_FIELD_PROGRAM','READ_SOIL_DOCUMENT']}},created=false;
+ const d=directory(()=>policy,subject,async fid=>fid===field||fid===w123Field&&created,Date.now,true);
+ const get=(fid,action)=>d.resolveLandGrant({assertion:a,field_id:fid,action});
+ assert.equal(validatePolicy(policy,subject,true),policy);
+ assert.throws(()=>validatePolicy(policy,subject,false));
+ assert(await get(null,'CREATE_FIELD'));assert.equal(await get(w123Field,'READ_FIELD_PROGRAM'),null);
+ assert(createBodyAllowed({field_id:w123Field,name:'TEST_ONLY 100 ha corn scenario',area_ha:null},true,policy));
+ assert(!createBodyAllowed({field_id:field,name:'x'},true,policy));
+ assert(!createBodyAllowed({field_id:w123Field,name:'TEST_ONLY 100 ha corn scenario',area_ha:100},true,policy));
+ created=true;policy={...policy,revision:2,r2_w123_test_field:{...policy.r2_w123_test_field,create_status:'REVOKED'}};
+ assert.equal(await get(null,'CREATE_FIELD'),null);
+ const g=await get(w123Field,'READ_FIELD_PROGRAM');assert(w123ReferenceEnabled(policy,g,subject));
+ assert(!w123ReferenceEnabled(policy,{...g,field_id:field},subject));
+ assert(!w123ReferenceEnabled(policy,{...g,actor_id:'foreign'},subject));
+ assert.equal(await get(field,'READ_FIELD_PROGRAM'),null);
+ assert.equal(await get(w123Field,'CONFIRM_SOIL_DOCUMENT'),null);
+ assert.deepEqual((await d.resolveLandInventory({assertion:a})).grants.map(x=>x.field_id),[field,w123Field]);
+ const path='/api/v1/manager/fields/'+w123Field+'/programs/prg_r2_x/water-reference';
+ assert(managerRoute('POST',path,true));assert(!managerRoute('POST',path,false));assert(!managerRoute('GET',path,true));assert(!managerRoute('POST',path.replace(w123Field,'other'),true));assert(!managerRoute('POST',path+'?scope=other',true));
+ assert(!managerRoute('POST','/api/v1/manager/fields/'+w123Field+'/customer-native-twin/scenarios',true));
+ policy={...policy,revision:3,r2_w123_test_field:{...policy.r2_w123_test_field,status:'REVOKED',field_grants:[]}};
+ assert.equal(await get(w123Field,'READ_FIELD_PROGRAM'),null);assert(!w123ReferenceEnabled(policy,g,subject));assert.equal((await d.resolveLandInventory({assertion:a})).grants.length,1);
 });

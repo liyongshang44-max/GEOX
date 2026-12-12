@@ -4,18 +4,26 @@ import {createOwnerPolicyNativeTwinComposition} from '../t14/owner-policy-compos
 import Fastify from 'fastify';
 import {AsyncLocalStorage} from 'node:async_hooks';
 import {diagnosticPorts} from './authority-diagnostic.mjs';
-import {readFileSync} from 'node:fs';
+import {readFileSync,statSync} from 'node:fs';
+import {createHash} from 'node:crypto';
+import {retainedKnmiStationReferenceV1,RETAINED_E2E02_GEOMETRY_SHA256} from '../../../apps/server/src/domain/agronomy/knmi_station_history_v1.ts';
+import {parsePdokHistoricalCropReferenceV1} from '../../../apps/server/src/services/pdok_historical_crop_reference_v1.ts';
+import {parseBroPublicSoilReferenceV1,BRO_ORIGINAL_HASHES} from '../../../apps/server/src/services/bro_public_soil_reference_v1.ts';
 import {qualifyAcceptedAdapter} from './fdw-adapter-binding.mjs';
 import {resolve,join} from 'node:path';
+import {createOwnerNativeScienceComposition} from './owner-native-science.mjs';
 import {pathToFileURL} from 'node:url';
 import {execFileSync} from 'node:child_process';
 import {createDatabasePool} from '../../../apps/server/src/infra/database.ts';
 import {registerManagerPilotModuleV1} from '../../../apps/server/src/modules/product/registerManagerPilotModuleV1.ts';
-import {managerRoute,createBodyAllowed,directory,validatePolicy,field,scope,tenant,issuer,hash} from './contract.mjs';
+import {managerRoute,createBodyAllowed,directory,validatePolicy,field,w123Field,w123ReferenceEnabled,scope,tenant,issuer,hash} from './contract.mjs';
+import {evaluatePreseasonSoilAcidityV1} from '../../../apps/server/src/domain/agronomy/preseason-soil-acidity-v1.mjs';
 const must=(v,c)=>{if(!v)throw Error(c)};
 const root=resolve(process.cwd());
 const cfg=JSON.parse(readFileSync(process.env.GEOX_E2E01_CONFIG,'utf8'));
 const kit=resolve(cfg.fdwKit), policyPath=resolve(cfg.ownerPolicy);
+const r2=cfg.r2DecisionWorkbench==='TEST_ONLY';
+must(cfg.r2DecisionWorkbench===undefined||r2,'R2_MODE_INVALID');
 const fdw=JSON.parse(readFileSync(join(kit,'.local','runtime-config.json'),'utf8'));
 const expected='526138b81d35688b28c9184d665b6e972899a0c0';
 must(fdw.expectedHead===expected&&fdw.keycloakUserAndGroupsConfirmed===true&&fdw.revocationEvidenceConfirmed===true&&fdw.keycloakClientSecret,'FDW_CONFIG');
@@ -30,7 +38,7 @@ const url=new URL(process.env.GEOX_E2E01_DATABASE_URL);
 must(['postgres:','postgresql:'].includes(url.protocol)&&url.hostname==='127.0.0.1'&&url.port==='15435'&&url.pathname==='/landos'&&url.username==='geox_runtime_v1'&&url.password&&!url.search&&!url.hash,'DATABASE_BINDING');
 const pool=createDatabasePool(url.toString());
 const readPolicy=()=>JSON.parse(readFileSync(policyPath,'utf8'));
-validatePolicy(readPolicy(),cfg.subject);
+validatePolicy(readPolicy(),cfg.subject,r2);
 const check=await pool.query("SELECT current_database() db,session_user::text AS session_id,current_user::text AS current_id, NOT (rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls) safe, NOT pg_has_role(rolname,'geox_product_migration_owner_v1','MEMBER') separated, NOT has_schema_privilege(rolname,'geox_manager_v1','CREATE') no_create FROM pg_roles WHERE rolname=current_user");
 const c=check.rows[0];
 must(c?.db==='landos'&&c.session_id==='geox_runtime_v1'&&c.current_id===c.session_id&&c.safe&&c.separated&&c.no_create,'DATABASE_ROLE');
@@ -38,24 +46,25 @@ const ledger=await pool.query("SELECT migration_id,source_sha256,physical_sha256
 must(ledger.rowCount===1&&ledger.rows[0].migration_id==='geox.manager.p2-p4.persistence.v1'&&ledger.rows[0].source_sha256===cfg.migrationSource&&ledger.rows[0].physical_sha256===cfg.migrationPhysical&&ledger.rows[0].subject_commit===cfg.migrationSubject,'DATABASE_LEDGER');
 const acl=await pool.query("SELECT c.relname, has_table_privilege(current_user,c.oid,'SELECT') r, has_table_privilege(current_user,c.oid,'INSERT') i, (has_table_privilege(current_user,c.oid,'UPDATE') OR has_any_column_privilege(current_user,c.oid,'UPDATE') OR has_table_privilege(current_user,c.oid,'DELETE') OR has_table_privilege(current_user,c.oid,'TRUNCATE') OR has_table_privilege(current_user,c.oid,'TRIGGER') OR has_any_column_privilege(current_user,c.oid,'REFERENCES')) forbidden FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='geox_manager_v1' AND c.relkind='r'");
 must(acl.rowCount===6&&acl.rows.every(x=>x.r&&!x.forbidden&&x.i===(x.relname!=='migration_ledger_v1')),'DATABASE_ACL');
-const exists=async()=>{const r=await pool.query('SELECT field_id FROM public.field_index_v1 WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id=$4',[scope.tenant_id,scope.project_id,scope.group_id,field]);return r.rowCount===1};
-const grants=directory(readPolicy,cfg.subject,exists);
+const exists=async(fid=field)=>{const r=await pool.query('SELECT field_id FROM public.field_index_v1 WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id=$4',[scope.tenant_id,scope.project_id,scope.group_id,fid]);return r.rowCount===1};
+const grants=directory(readPolicy,cfg.subject,exists,Date.now,r2);
 must(cfg.writeAdmitted===false||cfg.writeAdmitted===true,'EXPLICIT_WRITE_ADMISSION_REQUIRED');
 let authority,formal;
 const formalArgs=process.argv.slice(2);
 must(formalArgs.length===0||['--formal-run','--formal-recover-readonly'].includes(formalArgs[0]),'FORMAL_MODE_INVALID');
+must(!r2||formalArgs.length===0,'R2_FORMAL_RUN_EXCLUDED');
 const app=Fastify({logger:false,bodyLimit:100000,exposeHeadRoutes:false});
 app.addHook('onRequest',async(req,reply)=>{
  if(req.headers.host!=='127.0.0.1:14175')return reply.code(403).send({ok:false,error:'LOCAL_HOST_REQUIRED'});
- if(!managerRoute(req.method,req.raw.url))return reply.code(403).send({ok:false,error:'E2E01_ROUTE_OR_SCOPE_DENIED'});
+ if(!managerRoute(req.method,req.raw.url,r2))return reply.code(403).send({ok:false,error:'E2E01_ROUTE_OR_SCOPE_DENIED'});
 });
 app.addHook('preHandler',async(req,reply)=>{
  if(formal){
   if(!await formal.current())return reply.code(503).send({ok:false,error:'FORMAL_RUN_APPROVAL_NOT_CURRENT'});
   if(req.method!=='GET'&&(formal.recovery||req.method!=='POST'||req.raw.url!=='/api/v1/manager/fields/field_geox_e2e01_001/crop-reviews/review_geox_e2e01_001/native-assessment'))return reply.code(403).send({ok:false,error:'FORMAL_WRITE_SCOPE_DENIED'});
  }
- if(req.method==='POST'&&req.raw.url==='/api/v1/manager/fields'&&!createBodyAllowed(req.body))return reply.code(403).send({ok:false,error:'E2E01_CREATE_TARGET_DENIED'});
- if(req.method!=='GET'&&(!cfg.writeAdmitted||validatePolicy(readPolicy(),cfg.subject).phase==='PREWRITE')){
+ if(req.method==='POST'&&req.raw.url==='/api/v1/manager/fields'&&!createBodyAllowed(req.body,r2,validatePolicy(readPolicy(),cfg.subject,r2)))return reply.code(403).send({ok:false,error:'E2E01_CREATE_TARGET_DENIED'});
+ if(req.method!=='GET'&&(!cfg.writeAdmitted||validatePolicy(readPolicy(),cfg.subject,r2).phase==='PREWRITE')){
   if(req.method==='POST'&&req.raw.url==='/api/v1/manager/fields'){
    const token=/^Bearer ([^\s]+)$/i.exec(String(req.headers.authorization??''))?.[1];
    if(!token)return reply.code(401).send({ok:false,error:'MANAGER_CREDENTIAL_REQUIRED'});
@@ -73,10 +82,52 @@ if(formalArgs.length){
  const {prepareFormalRuntime}=await import('./adr-formal-runtime.mjs');
  try{formal=await prepareFormalRuntime({pool,authority:()=>authority,policyPath,kit,geoxRoot:root,args:formalArgs});}catch(e){await pool.end();throw e;}
 }
+// Optional retained public context; no new grant, DB write, ADR authority or fetch.
+const r2RecordedContext={resolveDisplay:async()=>null};
+const sourceDirectory=process.env.GEOX_R2_RETAINED_CONTEXT_DIRECTORY;
+const pdokDirectory=process.env.GEOX_R2_PDOK_SOURCE_DIRECTORY;
+const broDirectory=process.env.GEOX_R2_BRO_SOURCE_DIRECTORY;
+const publicRead=(dir,name,max)=>{const path=join(resolve(dir),name),s=statSync(path);must(s.isFile()&&s.size>0&&s.size<=max,'R2_PUBLIC_SOURCE_SIZE');return readFileSync(path);};
+const publicHash=b=>createHash('sha256').update(b).digest('hex');
+const pdokHash='c0c90cffb60894fef08f2a72d0980f267736a2fc45686c46bda319ca76c5e133';
+if(r2&&sourceDirectory){
+ try{
+  const receipt=publicRead(sourceDirectory,'RECEIPT.json',16384);
+  must(publicHash(receipt)==='3254dd54ed1c2cd9839271b6eb502f4d73079d0e4b9de38d7006f66c9fc5663a','R2_RETAINED_RECEIPT');
+  const raw=publicRead(sourceDirectory,'PDOK-ORIGINAL.geojson',1000000);
+  must(publicHash(raw)===pdokHash,'R2_RETAINED_PDOK');
+  const g=JSON.parse(raw.toString('utf8')).geometry;
+  must(publicHash(JSON.stringify({type:g.type,coordinates:g.coordinates}))===RETAINED_E2E02_GEOMETRY_SHA256,'R2_RETAINED_GEOMETRY');
+  const inputs=['340','323','350'].map(station_id=>({station_id,original_base64:publicRead(sourceDirectory,'KNMI-'+station_id+'.csv',2000000).toString('base64')}));
+  r2RecordedContext.publicStationHistory={scope:{...scope,field_id:field},archive:retainedKnmiStationReferenceV1(inputs)};
+  console.log('R2_RETAINED_KNMI_SOURCE_READY=PASS');
+ }catch{console.warn('R2_RETAINED_KNMI_SOURCE_UNAVAILABLE');}
+}
+if(r2&&pdokDirectory){
+ try{
+  const archive=parsePdokHistoricalCropReferenceV1(publicRead(pdokDirectory,'PDOK-ORIGINAL.geojson',1000000),publicRead(pdokDirectory,'SOURCE-RECEIPT.json',16384),pdokHash);
+  r2RecordedContext.publicHistoricalCrop={scope:{...scope,field_id:field},archive};
+  console.log('R2_PUBLIC_PDOK_SOURCE_READY=PASS');
+ }catch{console.warn('R2_PUBLIC_PDOK_SOURCE_UNAVAILABLE');}
+}
+if(r2&&broDirectory&&r2RecordedContext.publicHistoricalCrop){
+ try{
+  r2RecordedContext.publicSoilReference=parseBroPublicSoilReferenceV1(publicRead(broDirectory,'FEATURE-INFO.original',2000000),publicRead(broDirectory,'CAPABILITIES.xml',2000000),publicRead(broDirectory,'SOURCE-RECEIPT.json',16384),BRO_ORIGINAL_HASHES);
+  console.log('R2_PUBLIC_BRO_SOURCE_READY=PASS');
+ }catch{console.warn('R2_PUBLIC_BRO_SOURCE_UNAVAILABLE');}
+}
+// Explicit local configuration only. The recorded D2 checkpoint is not a live ADR service.
+const w123Enabled=a=>w123ReferenceEnabled(validatePolicy(readPolicy(),cfg.subject,r2),a,cfg.subject);
+const soilAcidity=(a,program,report)=>{
+ if(!w123Enabled(a)||program.payload.field_id!==w123Field||!['CORN','MAIZE'].includes(program.payload.crop_code.toUpperCase())||program.payload.targets?.yield_target_basis?.product_type!=='GRAIN_MAIZE')return null;
+ const targetScope={...scope,field_id:w123Field};
+ return evaluatePreseasonSoilAcidityV1({target:{test_only:true,evidence_mode:'ISOLATED_FIXTURE',region:'US-DE',soil_class:'MINERAL',crop_code:'CORN',product_type:'GRAIN_MAIZE',scope:targetScope},report_scope:targetScope,expected_report:report.metadata,report});
+};
+const ownerNativeScientific=r2&&cfg.ownerNativeScientific?createOwnerNativeScienceComposition({adrRepo:cfg.ownerNativeScientific.adrRepo,runDirectory:cfg.ownerNativeScientific.runDirectory,readPolicy:()=>validatePolicy(readPolicy(),cfg.subject,r2)}):undefined;
 let stopping=false,timer,poll,polling=false;
 async function shutdown(){if(stopping)return;stopping=true;clearTimeout(timer);clearInterval(poll);try{await app.close();if(formal)await formal.stop();await pool.end();process.exitCode=0;}catch{await pool.end().catch(()=>{});console.error('HOLD_FORMAL_STOP_RECONCILIATION_REQUIRED');process.exitCode=2;}}
 try{
- authority=registerManagerPilotModuleV1(app,pool,{identity:ports.identity,issuer,canonicalTenantRef:tenant,...ports.grants,...formal?.composition,customerNativeTwin:createOwnerPolicyNativeTwinComposition({readPolicy:()=>validatePolicy(readPolicy(),cfg.subject),subject:cfg.subject,readApi:new PostgresMcftFieldTwinReadApiV1(pool)})});
+ authority=registerManagerPilotModuleV1(app,pool,{identity:ports.identity,issuer,canonicalTenantRef:tenant,...ports.grants,...formal?.composition,...(r2?{r2DecisionWorkbench:'TEST_ONLY',r2RecordedContext,ownerNativeScientific,r2BasisSources:{select:a=>a.field_id===w123Field?null:validatePolicy(readPolicy(),cfg.subject,r2).r2_decision_basis_sources??null,retained:a=>a.field_id===w123Field?[]:validatePolicy(readPolicy(),cfg.subject,r2).r2_retained_basis_sources??[],evaluateSoilAcidity:soilAcidity,w3ReferenceEnabled:w123Enabled}}:{}),customerNativeTwin:createOwnerPolicyNativeTwinComposition({readPolicy:()=>validatePolicy(readPolicy(),cfg.subject,r2),subject:cfg.subject,readApi:new PostgresMcftFieldTwinReadApiV1(pool)})});
  await app.listen({host:'127.0.0.1',port:14175});
  console.log('E2E01_MANAGER_LOCAL_READY / DB_ROLE_AND_LEDGER_ACL_PASS / '+(formal?'FORMAL_ADR_BOUND':'ADR_NOT_CONFIGURED')+' / WRITE_ADMITTED='+cfg.writeAdmitted);
  for(const sig of ['SIGINT','SIGTERM'])process.once(sig,()=>void shutdown());

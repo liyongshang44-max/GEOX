@@ -132,6 +132,8 @@ export function registerProgramsCoreV1Routes(app: FastifyInstance, pool: Pool, o
     const body = parsedBody.data;
     const now = Date.now();
     const program_id = String(body.program_id ?? `prg_${randomUUID().replace(/-/g, "")}`).trim();
+    // R2 Manager-owned versions cannot be recreated through the legacy create command.
+    if (program_id.startsWith("prg_r2_")) return reply.status(409).send({ ok: false, error: "PROGRAM_ID_RESERVED_FOR_MANAGER" });
     const field_id = String(body.field_id ?? "").trim();
     const season_id = String(body.season_id ?? "").trim();
     const crop_code = String(body.crop_code || "corn").trim();

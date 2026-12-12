@@ -2,7 +2,7 @@
 import type {FastifyInstance,FastifyRequest,FastifyReply} from 'fastify';
 import type {Pool,PoolClient} from 'pg';
 import {ManagerAuthorityErrorV1,type ManagerAuthorizerV1,type ManagerAuthorityV1,type ManagerActionV1} from '../auth/manager_authority_v1.js';
-import {validManagerPolygonV1} from '../domain/field/manager_polygon_v1.js';
+import {validManagerPolygonV1,managerBoundaryDerivedAreaM2V1} from '../domain/field/manager_polygon_v1.js';
 import {digest,sha256} from '../domain/field/soil_csv_p2_v1.js';
 const id=(x:unknown):x is string=>typeof x==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(x);
 const obj=(x:unknown):x is Record<string,unknown>=>!!x&&typeof x==='object'&&!Array.isArray(x);
@@ -39,7 +39,7 @@ async function transaction(req:FastifyRequest,reply:FastifyReply,pool:Pool,autho
   return reply.send(result);
  }catch(e){if(c)await c.query('ROLLBACK').catch(()=>{});if(e instanceof Hold||e instanceof ManagerAuthorityErrorV1)return fail(reply,e.status,e.message);req.log.error({sqlstate:(e as any)?.code??null},'manager field command failed');return fail(reply,500,'MANAGER_FIELD_TRANSACTION_FAILED');}finally{c?.release();}
 }
-export function registerManagerFieldCommandsV1(app:FastifyInstance,pool:Pool,authority:ManagerAuthorizerV1){
+export function registerManagerFieldCommandsV1(app:FastifyInstance,pool:Pool,authority:ManagerAuthorizerV1,options:{includeDerivedBoundaryArea?:true}={}){
  if(!authority||typeof authority.authorize!=='function'||typeof authority.assertCurrent!=='function')throw Error('MANAGER_AUTHORITY_REQUIRED');
  // A distinct domain command path avoids collision with legacy AO-ACT token routes.
  const path='/api/v1/manager/fields';
@@ -90,11 +90,11 @@ export function registerManagerFieldCommandsV1(app:FastifyInstance,pool:Pool,aut
    return {ok:true,field_id:fid,update_fact_id:fact,updated_ts_ms:ts};
   });
  });
- registerManagerFieldGeometryReadV1(app,pool,authority);
+ registerManagerFieldGeometryReadV1(app,pool,authority,options);
 }
 
 // Shared native GET only: no field command registration in Observe.
-export function registerManagerFieldGeometryReadV1(app:FastifyInstance,pool:Pool,authority:ManagerAuthorizerV1){
+export function registerManagerFieldGeometryReadV1(app:FastifyInstance,pool:Pool,authority:ManagerAuthorizerV1,options:{includeDerivedBoundaryArea?:true}={}){
  if(!authority||typeof authority.authorize!=='function'||typeof authority.assertCurrent!=='function')throw Error('MANAGER_AUTHORITY_REQUIRED');
  app.get('/api/v1/manager/fields/:field_id/geometry',(req,reply)=>{
   reply.header('cache-control','no-store');
@@ -108,9 +108,10 @@ export function registerManagerFieldGeometryReadV1(app:FastifyInstance,pool:Pool
    // An authorized newly registered field has no polygon yet. Return its
    // actual optimistic-concurrency version so a manager can confirm the first
    // boundary without an admin DB query. Existing invalid geometry still fails.
-   if(geometry==null&&row.updated_ts_ms==null)return {ok:true,field_id:fid,geometry:null,geometry_updated_ts_ms:null,field_updated_ts_ms:Number(row.field_updated_ts_ms)};
+   if(geometry==null&&row.updated_ts_ms==null)return {ok:true,field_id:fid,geometry:null,geometry_updated_ts_ms:null,field_updated_ts_ms:Number(row.field_updated_ts_ms),...(options.includeDerivedBoundaryArea?{derived_boundary_area:null}:{})};
    if(!validManagerPolygonV1(geometry))throw new Hold(422,'EMPTY_OR_UNSUPPORTED_PILOT_GEOMETRY');
-   return {ok:true,field_id:fid,geometry,geometry_updated_ts_ms:Number(row.updated_ts_ms),field_updated_ts_ms:Number(row.field_updated_ts_ms)};
+   const derivedArea=options.includeDerivedBoundaryArea?managerBoundaryDerivedAreaM2V1(geometry):null;
+   return {ok:true,field_id:fid,geometry,geometry_updated_ts_ms:Number(row.updated_ts_ms),field_updated_ts_ms:Number(row.field_updated_ts_ms),...(options.includeDerivedBoundaryArea?{derived_boundary_area:derivedArea===null?null:{area_m2:derivedArea,area_ha:derivedArea/10000,algorithm:'GEOX_WGS84_AUTHALIC_SPHERE_POLYGON_AREA_V1',geometry_sha256:sha256(JSON.stringify({type:geometry.type,coordinates:geometry.coordinates})),geometry_updated_ts_ms:Number(row.updated_ts_ms),semantics:'BOUNDARY_DERIVED_ESTIMATE_ONLY'}}:{})};
   });
  });
 }

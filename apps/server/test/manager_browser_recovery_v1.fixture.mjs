@@ -11,7 +11,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
  assert.equal(process.env.GITHUB_ACTIONS,'true');
  assert.equal(process.env.RUNNER_ENVIRONMENT,'github-hosted');
  assert.equal(process.env.GITHUB_EVENT_NAME,'pull_request');
- assert.equal(field,joint?.realGateway||joint?.climate?'field_geox_e2e01_001':'p6_native_f');
+ assert.equal(field,joint?.r2?.singleCrop===true?'w1-browser-independent-fixture':joint?.realGateway||joint?.climate?'field_geox_e2e01_001':'p6_native_f');
  const dist=resolve('apps/web/.local-manager-e2e01/dist');
  const sessions=new Map();
  const json=(res,status,body)=>{res.writeHead(status,{'content-type':'application/json','cache-control':'no-store'});res.end(JSON.stringify(body));};
@@ -34,12 +34,12 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
    if(path.startsWith('/api/v1/manager/')||/^\/api\/v1\/fields\/[A-Za-z0-9_-]+\/soil-documents(?:\/[A-Za-z0-9_-]+\/confirm)?$/.test(path)){
     if(!csrf)return json(res,401,{error:'TEST_SESSION_REQUIRED'});
     if(method!=='GET'&&req.headers['x-fdw-csrf']!==csrf)return json(res,403,{error:'TEST_CSRF_REQUIRED'});
-    if(!['GET','POST'].includes(method))return json(res,405,{error:'TEST_METHOD_DENIED'});
-    let payload; if(method==='POST'){const chunks=[];for await(const chunk of req)chunks.push(chunk);payload=Buffer.concat(chunks).toString('utf8');}
-    const response=await app.inject({method,url:path+url.search,headers:{authorization:'Bearer fixture-native',...(method==='POST'?{'content-type':'application/json'}:{})},...(payload===undefined?{}:{payload})});
+    if(!['GET','POST',...(joint?.r2?['PUT']:[])].includes(method))return json(res,405,{error:'TEST_METHOD_DENIED'});
+    let payload; if(method==='POST'||method==='PUT'){const chunks=[];for await(const chunk of req)chunks.push(chunk);payload=Buffer.concat(chunks).toString('utf8');}
+    const response=await app.inject({method,url:path+url.search,headers:{authorization:'Bearer fixture-native',...(method!=='GET'?{'content-type':'application/json'}:{})},...(payload===undefined?{}:{payload})});
     res.writeHead(response.statusCode,{'content-type':'application/json','cache-control':'no-store'});return res.end(response.body);
    }
-   if(method==='GET'&&(path==='/manager'||path==='/')){res.writeHead(200,{'content-type':'text/html; charset=utf-8'});return res.end(await readFile(resolve(dist,'index.html')));}
+   if(method==='GET'&&(path==='/manager'||path==='/'||(joint?.r2&&path==='/manager/decisions'))){res.writeHead(200,{'content-type':'text/html; charset=utf-8'});return res.end(await readFile(resolve(dist,'index.html')));}
    if(method==='GET'&&/^\/manager-assets\/assets\/[A-Za-z0-9_.-]+\.(js|css)$/.test(path)){
     const name=path.split('/').at(-1);const bytes=await readFile(resolve(dist,'assets',name));
     res.writeHead(200,{'content-type':name.endsWith('.js')?'text/javascript':'text/css'});return res.end(bytes);
@@ -57,6 +57,9 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
   const page=await context.newPage();page.setDefaultTimeout(20000);
   const open=async()=>{
    if(joint?.realGateway)await joint.realGateway.login(page);else await page.getByRole('link',{name:'经理登录'}).click();
+   await page.getByRole('button',{name:'退出登录',exact:true}).waitFor();
+   const legacy=page.getByText('研发验收辅助（非经理常规入口）',{exact:true});
+   if(await legacy.isVisible()){await legacy.click();await page.getByRole('button',{name:'打开旧验收工具',exact:true}).click();}
    await page.getByRole('button',{name:'打开土地档案',exact:true}).click();
    await page.getByText('已有确认边界',{exact:true}).waitFor();
    await page.getByRole('button',{name:'农业问题',exact:true}).click();
@@ -88,6 +91,695 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
    await page.getByText('玉米知识尚未纳入本次发布；双作物证据不完整。',{exact:true}).waitFor();
    return [a,b];
   };
+  if(joint?.r2){
+   const root='/api/v1/manager/fields/'+field;
+   const decisions=origin+'/manager/decisions';
+   const observations=[];
+   page.on('response',r=>{if(r.url()===origin+'/api/v1/manager/fields'||r.url()===origin+root+'/programs')observations.push({path:new URL(r.url()).pathname,status:r.status()});});
+   const begin=async()=>{
+    await page.goto(origin+'/manager');
+    if(joint.realGateway)await joint.realGateway.login(page);else await page.getByRole('link',{name:'经理登录'}).click();
+    // The explicit R2 build opens the farm workspace directly after OIDC callback.
+    await page.getByRole('button',{name:'退出登录',exact:true}).waitFor();
+    if(joint.realGateway?.r2===true){
+     await page.getByRole('heading',{name:'农场工作区',exact:true}).waitFor();
+     assert.equal(await page.getByLabel('田块标识',{exact:true}).isVisible(),false);
+     console.log('PASS PRODUCT_R2_LOGIN_FARM_ENTRY_TEST_ONLY');
+    }
+    await page.goto(decisions);
+    await page.getByRole('heading',{name:'农场经理决策工作台',exact:true}).waitFor();
+    try{await page.getByLabel('已有经营计划',{exact:true}).waitFor();}
+    catch(e){console.log('R2_BROWSER_INPUT_READ_DIAGNOSTIC',JSON.stringify({responses:observations,alerts:await page.getByRole('alert').allTextContents()}));throw e;}
+    assert.ok(observations.some(x=>x.path===root+'/programs'&&x.status===200),'R2_PROGRAM_INPUT_HTTP_NOT_OBSERVED');
+   };
+   const receive=async(method,path,click)=>{
+    const pending=page.waitForResponse(r=>r.url()===origin+path&&r.request().method()===method);
+    await click();const response=await pending;assert.equal(response.status(),200,await response.text());return (await response.json()).item;
+   };
+   const tab=async(name,edit=true)=>{const labels={"计划":"生产季计划","科学":"科学评估","工作":"工作安排","资料":"生产资料","资源":"资源约束"};const b=page.getByRole("navigation",{name:"计划工作台分区"}).getByRole("button",{name:labels[name]??name,exact:true});await b.waitFor();if(await b.getAttribute("aria-pressed")!=="true")await b.click();if(name==="计划"&&edit&&!await page.getByLabel("目标产量 t/ha",{exact:true}).isVisible())await page.getByRole("button",{name:"编辑生产目标",exact:true}).click();};
+   const compare=()=>page.getByRole("button",{name:"需要比较作物",exact:true}).click();
+   const constraints=async()=>{const detail=page.getByText("作物目标与经营约束（可选）",{exact:true});if(!await page.getByLabel("产量",{exact:true}).isVisible())await detail.click();};
+   await begin();
+   const farmNav=page.getByRole('navigation',{name:'农场导航'}),fieldNav=page.getByRole('navigation',{name:'计划工作台分区'});
+   assert.equal(await farmNav.getByRole('button').count(),4);
+   assert.equal(await fieldNav.getByRole('button').count(),7);
+   await farmNav.getByRole('button',{name:'农场总览',exact:true}).click();
+   await page.getByRole('region',{name:'农场总览'}).waitFor();
+   await fieldNav.getByRole('button',{name:'田块档案',exact:true}).click();
+   const archive=page.getByRole('region',{name:'田块档案'});
+   await archive.waitFor();
+   // Transport fault only: distinguish denied reads from an authorized empty record.
+   const geometryUrl=origin+root+'/geometry';
+   const deniedGeometry=route=>route.fulfill({status:403,json:{ok:false,error:'TEST_ONLY_GEOMETRY_READ_DENIED'}});
+   await page.route(geometryUrl,deniedGeometry);
+   await archive.getByRole('button',{name:'重新读取田块档案',exact:true}).click();
+   await archive.getByText(/边界：当前无读取权限/).waitFor();
+   await page.unroute(geometryUrl,deniedGeometry);
+   await archive.getByRole('button',{name:'重新读取田块档案',exact:true}).click();
+   await archive.getByText(/边界：已有登记边界|边界：待登记边界/).waitFor();
+   if(joint.r2.singleCrop){
+    const before=await page.evaluate(p=>fetch(p).then(r=>r.json()),root+'/geometry');
+    await archive.getByRole('region',{name:'已登记边界预览'}).waitFor();
+    const candidate={type:'Polygon',coordinates:[before.geometry.coordinates[0].map(([x,y])=>[x===-75.4895?-75.4894:x,y])]};
+    const upload=archive.getByLabel('选择边界文件',{exact:true});
+    let writes=0;const watch=r=>{if(r.url()===origin+root&&r.method()==='PUT')writes++;};
+    page.on('request',watch);
+    await upload.setInputFiles({name:'field.geojson',mimeType:'application/geo+json',buffer:Buffer.from(JSON.stringify(candidate))});
+    await archive.getByRole('region',{name:'待确认边界预览'}).waitFor();
+    assert.equal(writes,0);
+    await archive.getByRole('button',{name:'确认保存边界',exact:true}).click();
+    await archive.getByText(/边界已保存并完成原生回读/).waitFor();
+    assert.equal(writes,1);page.off('request',watch);
+    const after=await page.evaluate(p=>fetch(p).then(r=>r.json()),root+'/geometry');
+    assert.deepEqual(after.geometry,candidate);assert.ok(after.field_updated_ts_ms>before.field_updated_ts_ms);
+    console.log('PASS PRODUCT_FIELD_BOUNDARY_IMPORT_NATIVE_VERSION_READBACK_TEST_ONLY');
+    await archive.getByRole('button',{name:'绘制边界草案',exact:true}).click();
+    const svg=archive.getByLabel('边界绘制图',{exact:true});await svg.waitFor();
+    let drawWrites=0;const drawWatch=r=>{if(r.url()===origin+root&&r.method()==='PUT')drawWrites++;};page.on('request',drawWatch);
+    await svg.scrollIntoViewIfNeeded();
+    for(const [x,y] of [[160,80],[650,90],[640,330],[170,320]]){await svg.evaluate((el,[x,y])=>{const p=el.createSVGPoint();p.x=x;p.y=y;const q=p.matrixTransform(el.getScreenCTM());el.dispatchEvent(new MouseEvent('click',{bubbles:true,clientX:q.x,clientY:q.y}));},[x,y]);}
+    await archive.getByText('已绘制 4 个顶点',{exact:true}).waitFor();
+    await archive.getByRole('button',{name:'撤销顶点',exact:true}).click();await archive.getByText('已绘制 3 个顶点',{exact:true}).waitFor();
+    await archive.getByRole('button',{name:'完成绘制并预览',exact:true}).click();await archive.getByRole('region',{name:'待确认边界预览'}).waitFor();
+    assert.equal(drawWrites,0);await archive.getByRole('button',{name:'取消导入',exact:true}).click();assert.equal(drawWrites,0);
+    const unchanged=await page.evaluate(p=>fetch(p).then(r=>r.json()),root+'/geometry');assert.deepEqual(unchanged.geometry,after.geometry);assert.equal(unchanged.field_updated_ts_ms,after.field_updated_ts_ms);page.off('request',drawWatch);
+    console.log('PASS PRODUCT_EXISTING_BOUNDARY_DRAW_PREVIEW_CANCEL_NO_WRITE_TEST_ONLY');
+    await archive.getByRole('button',{name:'编辑田块基本信息',exact:true}).click();
+    await archive.getByLabel('田块名称',{exact:true}).fill('TEST_ONLY independent 100 ha corn plan · verified archive');
+    await archive.getByLabel('登记面积（ha，可留空）',{exact:true}).fill('110');
+    await archive.getByRole('button',{name:'确认保存田块基本信息',exact:true}).click();
+    await archive.getByText(/田块名称及登记面积已保存并完成原生回读/).waitFor();
+    const savedLand=(await page.evaluate(()=>fetch('/api/v1/manager/fields').then(r=>r.json()))).fields.find(f=>f.field_id===field);
+    assert.equal(savedLand.name,'TEST_ONLY independent 100 ha corn plan · verified archive');assert.equal(savedLand.area_ha,110);
+    const afterLand=await page.evaluate(p=>fetch(p).then(r=>r.json()),root+'/geometry');assert.deepEqual(afterLand.geometry,after.geometry);assert.equal(afterLand.geometry_updated_ts_ms,after.geometry_updated_ts_ms);assert.equal(afterLand.field_updated_ts_ms,savedLand.field_updated_ts_ms);
+    await archive.getByText('110 ha',{exact:true}).waitFor();
+    console.log('PASS PRODUCT_FIELD_ARCHIVE_NAME_REGISTERED_AREA_NATIVE_READBACK_TEST_ONLY');
+   }
+   await fieldNav.getByRole('button',{name:'生产资料',exact:true}).click();
+   await page.getByRole('heading',{name:'土壤报告',exact:true}).waitFor();
+   await farmNav.getByRole('button',{name:'资源资产',exact:true}).click();
+   await page.getByRole('region',{name:'资源约束'}).waitFor();
+   await farmNav.getByRole('button',{name:'年度计划',exact:true}).click();
+   await page.getByRole('region',{name:'年度生产计划'}).waitFor();
+   await fieldNav.getByRole('button',{name:'工作安排',exact:true}).click();
+   await page.getByText(/尚未选择已保存的生产计划，不能查询/).waitFor();
+   await farmNav.getByRole('button',{name:'田块',exact:true}).click();
+   await fieldNav.getByRole('button',{name:'总览',exact:true}).click();
+   console.log('PASS PRODUCT_L1_L2_NAVIGATION_BEFORE_PROGRAM_TEST_ONLY');
+   assert.equal(await page.locator("article.r2Candidate").count(),0,"comparison must be opt-in");
+   if(joint.r2.singleCrop){
+    await page.getByRole('button',{name:'已确定玉米 · 新建计划季',exact:true}).click();
+    await page.getByLabel('计划开始日期',{exact:true}).fill('2028-04-01');
+    await page.getByLabel('计划结束日期',{exact:true}).fill('2028-10-01');
+    await page.getByLabel('计划种植面积 ha',{exact:true}).fill('100');
+    await page.getByLabel('目标产量 t/ha',{exact:true}).fill('10');
+    assert.equal(await page.getByLabel('计划收获商品',{exact:true}).inputValue(),'GRAIN_MAIZE');
+    assert.equal(await page.getByLabel('计划计量含水率 %',{exact:true}).inputValue(),'');
+    await constraints();for(const label of ['产量','品质','残留控制','节水','成本'])await page.getByLabel(label,{exact:true}).selectOption('medium');
+    await page.getByText('目标总产量：1,000 t（经理声明目标，非科学预测）',{exact:true}).waitFor();
+    // Explicit browser transport fault: no real POST reaches the server on the first attempt.
+    const programUrl=origin+root+'/programs',save=()=>page.getByRole('button',{name:'保存种植方案',exact:true}).click();
+    let rejected=0,firstIntent;
+    const expired=async route=>{
+     if(route.request().method()!=='POST')return route.continue();
+     rejected++;firstIntent=route.request().postDataJSON();
+     return route.fulfill({status:401,json:{ok:false,error:'SESSION_REQUIRED'}});
+    };
+    await page.route(programUrl,expired);await save();
+    await page.getByRole('link',{name:'经理登录',exact:true}).waitFor();
+    await page.getByRole('alert').filter({hasText:'登录已失效'}).waitFor();
+    assert.equal(rejected,1);
+    await page.unroute(programUrl,expired);
+    // Underlying fixture session is intentionally unchanged: this is a 401 UI recovery
+    // test, not a claim to reproduce the Owner's exact session expiry.
+    await page.goto(origin+'/manager');
+    await page.getByRole('link',{name:'返回生产计划',exact:true}).click();
+    await page.getByRole('button',{name:'恢复上次草案',exact:true}).click();
+    assert.equal(await page.getByLabel('计划种植面积 ha',{exact:true}).inputValue(),'100');
+    assert.equal(await page.getByLabel('目标产量 t/ha',{exact:true}).inputValue(),'10');
+    assert.equal(await page.getByLabel('计划开始日期',{exact:true}).inputValue(),'2028-04-01');
+    assert.equal(await page.getByLabel('计划计量含水率 %',{exact:true}).inputValue(),'');
+    let secondIntent,interrupted=false;
+    const lostRead=async route=>{
+     if(route.request().method()==='POST'){secondIntent=route.request().postDataJSON();return route.continue();}
+     if(secondIntent&&!interrupted){interrupted=true;return route.fulfill({status:401,json:{ok:false,error:'SESSION_REQUIRED'}});}
+     return route.continue();
+    };
+    await page.route(programUrl,lostRead);
+    const auto=page.waitForResponse(r=>r.url()===origin+root+'/decision-bases'&&r.request().method()==='POST');
+    const program=await receive('POST',root+'/programs',save);
+    assert.equal(secondIntent.request_id,firstIntent.request_id);assert.equal(secondIntent.season_id,firstIntent.season_id);
+    assert.equal(program.payload.crop_code,'CORN');assert.equal(program.payload.crop_selection,undefined);
+    assert.equal(program.payload.targets.planned_area_ha,100);assert.equal(program.payload.targets.yield_kg_per_ha,10000);
+    assert.equal(program.payload.targets.yield_target_basis.moisture_pct,null);
+    const ar=await auto;assert.equal(ar.status(),200,await ar.text());const basis=(await ar.json()).item;
+    assert.equal(basis.snapshot.assertions.find(x=>x.kind==='CUSTOMER_GOAL').value.declared_target_total_kg,1000000);
+    assert.equal(basis.basis.status,'PARTIAL');assert.equal(basis.basis.action_authority,false);
+    await page.getByRole('link',{name:'经理登录',exact:true}).waitFor();assert.equal(interrupted,true);
+    await page.unroute(programUrl,lostRead);
+    let recoveryWrites=0;const observeRecovery=r=>{if(r.url()===programUrl&&r.method()==='POST')recoveryWrites++;};
+    page.on('request',observeRecovery);
+    await page.reload();
+    await page.getByText('已找到上次保存的计划，未重复创建。',{exact:true}).waitFor();
+    await page.getByText('已保存计划及当前版本的决策资料。科学或资源依据可能仍不完整。',{exact:true}).waitFor();
+    const recoveredList=await page.evaluate(p=>fetch(p).then(r=>r.json()),root+'/programs');
+    assert.equal(recoveredList.item.programs.filter(p=>p.payload.season_id===secondIntent.season_id).length,1);
+    assert.equal(recoveryWrites,0);page.off('request',observeRecovery);
+    console.log('PASS PRODUCT_SESSION_401_DRAFT_RECOVERY_AND_COMMITTED_PLAN_READBACK_NO_REPLAY_TEST_ONLY');
+    const farm=page.getByRole('navigation',{name:'农场导航'});
+    await farm.getByRole('button',{name:'年度计划',exact:true}).click();
+    const annual=page.getByRole('region',{name:'授权田块年度计划清单'});
+    await annual.getByLabel('计划年度',{exact:true}).fill('2028');
+    let overviewWrites=0;const overviewWatch=r=>{if(r.url().startsWith(origin+'/api/v1/manager/')&&r.method()!=='GET')overviewWrites++;};page.on('request',overviewWatch);
+    await annual.getByRole('button',{name:'读取已授权田块计划',exact:true}).click();
+    const row=annual.getByRole('region',{name:'已保存田块计划'});
+    await row.getByText('1,000 t',{exact:true}).waitFor();
+    await row.getByText('100 ha',{exact:true}).waitFor();
+    await annual.getByLabel('计划年度',{exact:true}).fill('2027');
+    await annual.getByText('本次读取未返回该年度或日期待确认的计划。',{exact:true}).waitFor();
+    await farm.getByRole('button',{name:'资源资产',exact:true}).click();
+    const resources=page.getByRole('region',{name:'已保存资源声明清单'});
+    await resources.getByRole('button',{name:'读取已授权田块计划',exact:true}).click();
+    const resRow=resources.getByRole('region',{name:'已保存田块计划'});
+    await resRow.getByText('预算上限',{exact:true}).waitFor();
+    await resRow.getByRole('button',{name:'打开此田块计划',exact:true}).click();
+    await page.getByRole('region',{name:'资源约束',exact:true}).waitFor();
+    await tab('总览');
+    assert.equal(overviewWrites,0);page.off('request',overviewWatch);
+    console.log('PASS PRODUCT_FARM_ANNUAL_AND_RESOURCE_NATIVE_PLAN_READ_NO_WRITE_TEST_ONLY');
+    await page.getByRole('region',{name:'已保存生产目标'}).getByText('1,000 t',{exact:true}).waitFor();
+    await page.getByRole('region',{name:'耕种前准备计划'}).getByText('土壤检测',{exact:true}).waitFor();
+    await tab('计划',false);
+    assert.equal(await page.getByLabel('目标产量 t/ha',{exact:true}).count(),0);
+    await page.getByRole('heading',{name:'生产计划 · 阶段与工作',exact:true}).waitFor();
+    await tab('总览');
+    if(process.env.P6_KNMI_HISTORY_SOURCE&&process.env.RUNNER_TEMP)await page.screenshot({path:resolve(process.env.RUNNER_TEMP,'manager-preseason-overview.png'),fullPage:true});
+    assert.equal(await page.getByRole('navigation',{name:'计划工作台分区'}).getByRole('button',{name:'总览',exact:true}).getAttribute('aria-pressed'),'true');
+    assert.equal(await page.getByLabel('季节蒸散参考情景').isVisible(),false);
+    await page.getByRole('button',{name:'退出登录',exact:true}).click();
+    if(joint.realGateway)await page.waitForURL(origin+'/auth/logged-out');
+    await begin();
+    await page.getByLabel('已有经营计划',{exact:true}).selectOption(program.payload.program_id);
+    await tab('计划');
+    await page.getByText('目标总产量：1,000 t（经理声明目标，非科学预测）',{exact:true}).waitFor();
+    assert.equal(await page.getByLabel('计划计量含水率 %',{exact:true}).inputValue(),'');
+    await tab('科学');await page.getByText('技术追溯与历史资料',{exact:true}).click();
+    await page.getByText('已保存资料编号：'+basis.fact_id,{exact:true}).waitFor();
+    console.log('PASS PRODUCT_W1_BROWSER_SINGLE_CROP_100HA_1000T_UNKNOWN_MOISTURE_RELOGIN_TEST_ONLY');
+    if(joint.r2.w3){
+     const before=await joint.r2.w3.factCount(),path=root+'/programs/'+program.payload.program_id+'/water-reference';
+     await tab('资源');
+     assert.equal(await page.getByLabel('季节蒸散参考情景').isVisible(),false);
+     const panel=page.getByRole('region',{name:'季节水分与供水资源参考'});
+     const eta=panel.getByLabel('季节蒸散参考情景'),flow=panel.getByLabel('声明供水流量 m³/h'),hours=panel.getByLabel('声明每日可供水小时');
+     const calculate=()=>receive('POST',path,()=>panel.getByRole('button',{name:'计算水分与供水参考',exact:true}).click());
+     await panel.waitFor();await flow.fill('200');await hours.fill('10');
+     const supplyOnly=await receive('POST',path,()=>panel.getByRole('button',{name:'计算声明供水容量',exact:true}).click());
+     assert.equal(supplyOnly.supply.volume_m3_per_day,2000);
+     await panel.getByText('每日理论供水：2,000 m³/day',{exact:true}).waitFor();
+     assert.equal(await panel.getByText(/情景产量：/).isVisible(),false);
+     await page.getByText('独立研究情景 · TEST_ONLY（非经理生产参数）',{exact:true}).click();
+     for(const [e,y,total] of [[480,9,900],[520,10,1000],[540,10.5,1050]]){
+      await eta.selectOption(String(e));const x=await calculate();
+      assert.equal(x.program_fact_id,program.fact_id);assert.equal(x.seasonal.input.eta_mm,e);assert.equal(x.seasonal.input.area_ha,100);assert.equal(x.seasonal.ya_t_per_ha,y);assert.equal(x.seasonal.total_yield_t,total);
+      assert.equal(x.seasonal.field_forecast,false);assert.equal(x.supply.volume_m3_per_day,2000);assert.equal(x.supply.equivalent_depth_mm_per_day,2);assert.equal(x.supply.actual_et_mm_per_day,null);assert.equal(x.supply.water_demand_mm_per_day,null);
+      await panel.getByText('情景产量：'+y.toLocaleString('zh-CN')+' t/ha · '+total.toLocaleString('zh-CN')+' t',{exact:true}).waitFor();
+      await panel.getByText('每日理论供水：2,000 m³/day',{exact:true}).waitFor();
+      await panel.getByText('计划面积等效水深：2 mm/day',{exact:true}).waitFor();
+     }
+     await flow.fill('100');const smaller=await calculate();assert.equal(smaller.supply.volume_m3_per_day,1000);assert.equal(smaller.supply.equivalent_depth_mm_per_day,1);assert.equal(smaller.seasonal.ya_t_per_ha,10.5);
+     await panel.getByText('每日理论供水：1,000 m³/day',{exact:true}).waitFor();
+     await hours.fill('');const missing=await calculate();assert.equal(missing.supply.volume_m3_per_day,null);assert.equal(missing.supply.equivalent_depth_mm_per_day,null);
+     await panel.getByText('每日理论供水：未知',{exact:true}).waitFor();
+     await hours.fill('0');const zero=await calculate();assert.equal(zero.supply.volume_m3_per_day,0);assert.equal(zero.supply.equivalent_depth_mm_per_day,0);
+     await panel.getByText('每日理论供水：0 m³/day',{exact:true}).waitFor();
+     await hours.fill('25');assert.equal(await panel.getByRole('button',{name:'计算水分与供水参考',exact:true}).isDisabled(),true);
+     await joint.r2.w3.probe(program);
+     assert.equal(await joint.r2.w3.factCount(),before);
+     console.log('PASS PRODUCT_W3_BROWSER_REAL_SEASONAL_REFERENCE_SUPPLY_RECALCULATION_AND_NO_FACT_MUTATION_TEST_ONLY');
+    }
+    if(joint.r2.w2){
+     const programPath=root+'/programs/'+program.payload.program_id,workPath=programPath+'/soil-work';
+     const diagnosis=page.getByRole('region',{name:'土壤酸度参考诊断'});
+     const draft=async(reason)=>{
+      await tab('工作');
+      const rows=await receive('GET',workPath,()=>page.getByRole('button',{name:'读取资料工作',exact:true}).click());
+      if(reason)await page.getByLabel('资料需求原因',{exact:true}).fill(reason);
+      else assert.match(await page.getByLabel('资料需求原因',{exact:true}).inputValue(),/补测缓冲 pH 或石灰需求/);
+      const w=await receive('POST',workPath,()=>page.getByRole('button',{name:'确认并保存资料工作草案',exact:true}).click());
+      assert.equal(w.draft.action_authority,false);
+      await page.getByRole('button',{name:'回读修订记录',exact:true}).waitFor();
+      await page.waitForFunction(id=>document.querySelector('select[aria-label="已保存资料工作"]')?.value===id,w.fact_id);
+      assert.ok(!rows.some(x=>x.fact_id===w.fact_id));return w;
+     };
+     const nextAndCapture=async(work,report,revise)=>{
+      if(!revise){
+       await tab('工作');await page.getByRole('button',{name:'刷新已确认报告',exact:true}).click();
+       await page.getByLabel('选择已确认报告',{exact:true}).selectOption(report.document_id+':'+report.revision+':'+report.candidate_sha256);
+       const capturedResponse=page.waitForResponse(r=>r.url()===origin+root+'/decision-bases'&&r.request().method()==='POST'&&!!r.request().postDataJSON()?.soil_report);
+       const next=await receive('PUT',programPath,()=>page.getByRole('button',{name:'采用报告并更新计划依据',exact:true}).click());
+       assert.equal(next.payload.revision.previous_fact_id,work.draft.program_fact_id);
+       const response=await capturedResponse;assert.equal(response.status(),200,await response.text());const captured=(await response.json()).item;
+       assert.equal(captured.basis.program_fact_id,next.fact_id);assert.equal(captured.basis.manager_soil_report.confirmation_fact_id,report.confirmation_fact_id);assert.equal(captured.basis.manager_soil_report.revision,report.revision);assert.equal(captured.basis.manager_soil_diagnosis.result.status,'REFERENCE_EVALUATED');
+       await diagnosis.waitFor();return {next,captured};
+      }
+      await tab('计划');
+      if(revise){
+       const constraint=page.getByLabel('季节灌溉目标 mm',{exact:true});
+       if(!await constraint.isVisible())await constraints();
+       await constraint.fill('0');
+      }
+      const next=await receive('PUT',programPath,()=>page.getByRole('button',{name:'保存新版本',exact:true}).click());
+      assert.equal(next.payload.revision.previous_fact_id,work.draft.program_fact_id);
+      await page.getByText('已保存计划及当前版本的决策资料。科学或资源依据可能仍不完整。',{exact:true}).waitFor();
+      await tab('工作');await page.getByRole('button',{name:'刷新已确认报告',exact:true}).click();
+      await page.getByLabel('选择已确认报告',{exact:true}).selectOption(report.document_id+':'+report.revision+':'+report.candidate_sha256);
+      const captured=await receive('POST',root+'/decision-bases',()=>page.getByRole('button',{name:'保存报告对应的后继依据',exact:true}).click());
+      assert.equal(captured.basis.program_fact_id,next.fact_id);
+      assert.equal(captured.basis.manager_soil_report.confirmation_fact_id,report.confirmation_fact_id);
+      assert.equal(captured.basis.manager_soil_report.revision,report.revision);
+      assert.equal(captured.basis.manager_soil_diagnosis.result.status,'REFERENCE_EVALUATED');
+      await tab('科学');await diagnosis.waitFor();
+      return {next,captured};
+     };
+     const feedback=async(work,captured,decision)=>{
+      await tab('工作');
+      const path=workPath+'/'+work.fact_id+'/feedback';
+      await page.getByLabel('计划处理方式',{exact:true}).selectOption(decision);
+      await page.getByLabel('修订或维持理由',{exact:true}).fill(decision==='REVISE'?'TEST_ONLY revise declared constraint, not an irrigation prescription':'TEST_ONLY maintain plan after corrected reference report');
+      const saved=await receive('POST',path,()=>page.getByRole('button',{name:'确认并保存计划反馈',exact:true}).click());
+      assert.equal(saved.feedback.scientific_consumption,'TEST_ONLY_REFERENCE_EVALUATED');
+      assert.equal(saved.feedback.soil_diagnosis.result_sha256,captured.basis.manager_soil_diagnosis.result.result_sha256);
+      assert.equal(saved.feedback.successor_basis_fact_id,captured.fact_id);
+      await page.getByText(decision==='REVISE'?/经理反馈：修订计划/:/经理反馈：维持计划/).waitFor();return {path,saved};
+     };
+     const firstWork=await draft('TEST_ONLY obtain exact soil report');
+     await tab('总览');await page.getByRole('region',{name:'耕种前准备计划'}).getByText(firstWork.draft.reason,{exact:true}).waitFor();
+     if(process.env.P6_KNMI_HISTORY_SOURCE&&process.env.RUNNER_TEMP)await page.screenshot({path:resolve(process.env.RUNNER_TEMP,'manager-preseason-work.png'),fullPage:true});
+     await page.getByRole('region',{name:'耕种前准备计划'}).getByText(/已保存草案 · 未派发/).waitFor();
+     const low=await joint.r2.w2.addReport(5.2,null);
+     const lo=await nextAndCapture(firstWork,low,true);
+     const loResult=lo.captured.basis.manager_soil_diagnosis.result;
+     assert.equal(loResult.assessments[0].diagnosis,'LOW_PH_RISK');assert.equal(loResult.candidate_work.length,1);
+     await diagnosis.getByText(/pH 5\.2.*低 pH 风险/).waitFor();
+     const firstFeedback=await feedback(firstWork,lo.captured,'REVISE');
+     await tab('科学');await diagnosis.getByRole('button',{name:'采用此资料需求',exact:true}).click();
+     assert.equal(await page.getByRole('navigation',{name:'计划工作台分区'}).getByRole('button',{name:'工作安排',exact:true}).getAttribute('aria-pressed'),'true');
+     const secondWork=await draft(null);assert.equal(secondWork.draft.basis_fact_id,lo.captured.fact_id);
+     const corrected=await joint.r2.w2.addReport(6.2,low);
+     const hi=await nextAndCapture(secondWork,corrected,false);
+     const hiResult=hi.captured.basis.manager_soil_diagnosis.result;
+     assert.equal(hiResult.assessments[0].diagnosis,'AT_OR_ABOVE_TARGET_PH');assert.equal(hiResult.candidate_work.length,0);
+     assert.notEqual(hiResult.result_sha256,loResult.result_sha256);
+     await diagnosis.getByText(/pH 6\.2.*达到或高于参考目标 pH/).waitFor();
+     await diagnosis.getByText(/此参考规则未触发补充检测候选/).waitFor();
+     const secondFeedback=await feedback(secondWork,hi.captured,'MAINTAIN');
+     await page.getByRole('button',{name:'退出登录',exact:true}).click();
+     if(joint.realGateway)await page.waitForURL(origin+'/auth/logged-out');
+     await page.goto(origin+'/manager');await page.getByRole('link',{name:'经理登录'}).waitFor();
+     assert.equal(await page.evaluate(p=>fetch(p).then(r=>r.status),root+'/decision-bases/'+lo.captured.fact_id),401);
+     await begin();await page.getByLabel('已有经营计划',{exact:true}).selectOption(program.payload.program_id);
+     await tab('科学');await diagnosis.getByText(/pH 6\.2.*达到或高于参考目标 pH/).waitFor();
+     await tab('计划');await page.getByText('计划版本与历史',{exact:true}).click();
+     await page.getByRole('button',{name:'回读上一版本',exact:true}).click();
+     await page.getByRole('button',{name:'查看上一版本决策资料',exact:true}).click();
+     await page.getByRole('region',{name:'土壤酸度参考诊断'}).filter({hasText:'pH 5.2'}).getByText(/低 pH 风险/).waitFor();
+     await tab('工作');await page.getByRole('button',{name:'读取资料工作',exact:true}).click();
+     for(const [work,record] of [[firstWork,firstFeedback],[secondWork,secondFeedback]]){
+      await page.getByLabel('已保存资料工作',{exact:true}).selectOption(work.fact_id);
+      const reread=await receive('GET',record.path,()=>page.getByRole('button',{name:'回读修订记录',exact:true}).click());
+      assert.deepEqual(reread.feedback,record.saved.feedback);
+      await page.getByText(/已记录隔离测试参考诊断/).waitFor();
+     }
+     joint.r2.w2.revokeRead();
+     assert.equal(await page.evaluate(p=>fetch(p).then(r=>r.status),root+'/decision-bases/'+lo.captured.fact_id),403);
+     assert.equal(await page.evaluate(p=>fetch(p).then(r=>r.status),secondFeedback.path),403);
+     await page.getByRole('button',{name:'回读修订记录',exact:true}).click();
+     await page.getByRole('alert').waitFor();
+     await page.getByRole('region',{name:'土壤酸度参考诊断'}).first().waitFor({state:'detached'});
+     console.log('PASS PRODUCT_W2_BROWSER_ACTUAL_ADR_TWO_REPORTS_CANDIDATE_WORK_FEEDBACK_RELOGIN_AND_REVOCATION_TEST_ONLY');
+    }
+    return {program,basis};
+   }
+   if(joint.r2.preseason){
+    await page.getByText('当前无已登记作物季。', {exact:false}).waitFor();
+    await page.getByRole('button',{name:'查看生产资料',exact:true}).click();
+    if(joint.climate){
+     await page.getByText('已有十年站点参考；种植窗口待评价',{exact:true}).waitFor();
+     await page.getByText('查看已掌握的资料',{exact:true}).click();
+     await page.getByRole('region',{name:'历史站点气候参考'}).waitFor();
+     assert.equal(await page.getByRole('region',{name:'历史站点气候参考'}).locator('details').count(),3);
+     console.log('PASS R2_RETAINED_PUBLIC_KNMI_BROWSER_BEFORE_REVIEW_TEST_ONLY');
+     // Accelerate only the browser-facing expiry, preserving the real authorized GET.
+     // Denial on the following renewal is a deliberate browser negative fixture.
+     const retainedUrl=origin+root+'/recorded-context';
+     let retainedReads=0;
+     const shorten=async route=>{
+      assert.equal(route.request().method(),'GET');
+      const n=++retainedReads;
+      if(n===3){await route.fulfill({status:403,json:{ok:false,error:'TEST_ONLY_RENEWAL_DENIED'}});return;}
+      const response=await route.fetch();
+      assert.equal(response.status(),200);
+      const body=await response.json();
+      assert.equal(body.public_station_history.stations.length,3);
+      const cutoff=Date.now()+5000;
+      for(const name of ['public_historical_crop','public_soil_reference','public_station_history']){
+       if(body[name])body[name].valid_until=new Date(Math.min(Date.parse(body[name].valid_until),cutoff)).toISOString();
+      }
+      await route.fulfill({response,json:body});
+     };
+     await page.route(retainedUrl,shorten);
+     const renewed=page.waitForResponse(r=>r.url()===retainedUrl&&retainedReads===2&&r.status()===200,{timeout:15000});
+     await page.getByRole('button',{name:'更新土地资料',exact:true}).click();
+     await renewed;
+     await page.getByText('已有十年站点参考；种植窗口待评价',{exact:true}).waitFor();
+     assert.equal(await page.getByRole('region',{name:'历史站点气候参考'}).locator('details').count(),3);
+     const denied=await page.waitForResponse(r=>r.url()===retainedUrl&&r.status()===403,{timeout:15000});
+     assert.equal(denied.status(),403);
+     await page.getByText('已有十年站点参考；种植窗口待评价',{exact:true}).waitFor({state:'detached'});
+     assert.equal(retainedReads,3);
+     await page.unroute(retainedUrl,shorten);
+     await page.getByRole('button',{name:'更新土地资料',exact:true}).click();
+     await page.getByText('已有十年站点参考；种植窗口待评价',{exact:true}).waitFor();
+     console.log('PASS R2_RETAINED_CONTEXT_RENEWAL_AND_DENIAL_BROWSER_TEST_ONLY');
+    }
+    assert.equal(await page.getByLabel('目标产量 t/ha',{exact:true}).count(),0);
+    await compare();
+    await page.getByRole('button',{name:'补充资料 / 新建候选比较',exact:true}).click();
+    await page.getByText('技术记录（可选）',{exact:true}).click();
+    await page.getByLabel('问题标识').fill('review-no-soil');
+    await page.getByLabel('目标开始日期').fill('2027-04-01');
+    await page.getByLabel('目标结束日期').fill('2027-10-01');
+    await page.getByText('经济比较（可选）',{exact:true}).click();await page.getByLabel('录入候选经营数据',{exact:true}).check();
+    await page.getByLabel('比较币种',{exact:true}).fill('EUR');
+    await page.getByLabel('CORN 商品重量口径',{exact:true}).selectOption('FRESH_MASS');
+    await page.getByLabel('SOYBEAN 商品重量口径',{exact:true}).selectOption('MARKETABLE_PRODUCT_MASS');
+    const economic=async(crop,k,label,value)=>{
+     await page.getByLabel(crop+' '+label,{exact:true}).fill(value);
+     await page.getByLabel(crop+':'+k+' 来源引用',{exact:true}).fill('TEST_ONLY:'+crop+':'+k);
+     await page.getByLabel(crop+':'+k+' 来源日期',{exact:true}).fill('2026-01-01');
+    };
+    await economic('CORN','marketable_yield_t_per_ha','预计可销售产量 t/ha','40');
+    await economic('CORN','sale_price_per_t','售价 / t','45');
+    await economic('CORN','variable_cost_per_ha','可变成本 / ha','1250');
+    await economic('SOYBEAN','marketable_yield_t_per_ha','预计可销售产量 t/ha','3');
+    await economic('SOYBEAN','sale_price_per_t','售价 / t','480');
+    const pending=page.waitForResponse(r=>r.url()===origin+root+'/crop-reviews'&&r.request().method()==='POST');
+    await page.getByRole('button',{name:'保存问题',exact:true}).click();
+    const response=await pending;assert.equal(response.status(),200,await response.text());
+    const created=await response.json();assert.equal(created.basis.intent.review_id,'review-no-soil');
+    assert.deepEqual(created.basis.intent.crop_codes,['CORN','SOYBEAN']);assert.equal(created.result.action_authority,false);
+    const comparison=created.result.economics;assert.equal(comparison.status,'INCOMPLETE');assert.equal(comparison.profit_ranking,null);assert.equal(comparison.candidates[0].estimated_revenue_per_ha,1800);assert.equal(comparison.candidates[0].estimated_contribution_margin_per_ha,550);assert.equal(comparison.candidates[1].estimated_contribution_margin_per_ha,null);
+    assert.equal(created.basis.intent.economics.candidates[0].marketable_yield_t_per_ha.source_ref,'TEST_ONLY:CORN:marketable_yield_t_per_ha');
+    await page.getByRole('region',{name:'历史经营比较'}).getByText(/贡献毛利：550/).waitFor();
+    console.log('PASS R2_BROWSER_DECLARED_ECONOMICS_EXACT_SOURCES_AND_UNKNOWN_MARGIN_TEST_ONLY');
+    await page.getByRole('button',{name:'使用此记录进行方案比较',exact:true}).click();
+    await page.getByRole('button',{name:'选择玉米方案',exact:true}).waitFor();
+    await page.getByText('550 EUR/ha',{exact:true}).waitFor();
+    assert.equal(await page.getByLabel('目标产量 t/ha',{exact:true}).count(),0);
+    assert.equal(await page.getByLabel('问题标识').count(),0);
+    if(joint.climate){
+     const maize=page.locator('article.r2Candidate').filter({has:page.getByRole('heading',{name:'玉米',exact:true})});
+     const soy=page.locator('article.r2Candidate').filter({has:page.getByRole('heading',{name:'大豆',exact:true})});
+     await maize.getByText('来源与限制',{exact:true}).click();
+     await soy.getByText('来源与限制',{exact:true}).click();
+     await maize.getByRole('region',{name:'荷兰玉米历史产量参考'}).waitFor();
+     assert.equal(await maize.getByRole('link',{name:'原始统计'}).getAttribute('href'),'https://www.cbs.nl/en-gb/figures/detail/85636ENG');
+     assert.equal(await soy.getByRole('region',{name:'荷兰大豆历史试验来源'}).getByRole('link').getAttribute('href'),'https://eu-cap-network.ec.europa.eu/projects/practice-abstracts/variety-choice-soybean-netherlands_en');
+     assert.equal(await maize.getByText('550 EUR/ha',{exact:true}).count(),1);
+     assert.equal(comparison.candidates[0].marketable_yield_t_per_ha.value,40);
+     assert.equal(comparison.candidates[1].estimated_contribution_margin_per_ha,null);
+     console.log('PASS R2_HISTORICAL_ECONOMIC_REFERENCE_SEPARATE_FROM_DECLARATION_TEST_ONLY');
+     // Existing customer comparison: numeric external sensitivity must not be a field quote,
+     // a completed margin, or an automatic manager declaration.
+     await maize.getByText(/覆盖表4部分成本所需销量约 2\.38–3\.23 t\/ha/).waitFor();
+     await soy.getByText(/覆盖表4部分成本所需销量约 1\.16–1\.49 t\/ha/).waitFor();
+     await soy.getByText(/外部历史部分成本：522 EUR\/ha（不含氮肥）/).waitFor();
+     await soy.getByText(/KNMI 340站历史降水缺测 762 日/).waitFor();
+     await soy.getByText(/本次问题无已确认土壤报告/).waitFor();
+     assert.equal(comparison.candidates[1].variable_cost_per_ha,null);
+     assert.equal(comparison.candidates[1].estimated_contribution_margin_per_ha,null);
+     assert.equal(comparison.profit_ranking,null);
+     console.log('PASS R2_BOUNDED_HISTORICAL_PRICE_SENSITIVITY_AND_RESOURCE_GAPS_TEST_ONLY');
+     await maize.getByText(/27\.78 t\/ha 销量；31\.25 EUR\/t 售价/).waitFor();
+     // A second explicitly declared TEST_ONLY scenario verifies the complete comparison,
+     // without promoting the external benchmark or changing the original partial review.
+     await page.getByRole('button',{name:'补充资料 / 新建候选比较',exact:true}).click();
+     await page.getByText('技术记录（可选）',{exact:true}).click();
+     await page.getByLabel('问题标识').fill('review-complete-economics-test-only');
+     await page.getByLabel('目标开始日期').fill('2027-04-01');
+     await page.getByLabel('目标结束日期').fill('2027-10-01');
+     await page.getByText('经济比较（可选）',{exact:true}).click();await page.getByLabel('录入候选经营数据',{exact:true}).check();
+     await page.getByLabel('比较币种',{exact:true}).fill('EUR');
+     await page.getByLabel('CORN 商品重量口径',{exact:true}).selectOption('MARKETABLE_PRODUCT_MASS');
+     await page.getByLabel('SOYBEAN 商品重量口径',{exact:true}).selectOption('MARKETABLE_PRODUCT_MASS');
+     await economic('CORN','marketable_yield_t_per_ha','预计可销售产量 t/ha','8');
+     await economic('CORN','sale_price_per_t','售价 / t','200');
+     await economic('CORN','variable_cost_per_ha','可变成本 / ha','1200');
+     await economic('SOYBEAN','marketable_yield_t_per_ha','预计可销售产量 t/ha','3');
+     await economic('SOYBEAN','sale_price_per_t','售价 / t','400');
+     await economic('SOYBEAN','variable_cost_per_ha','可变成本 / ha','900');
+     const completePending=page.waitForResponse(r=>r.url()===origin+root+'/crop-reviews'&&r.request().method()==='POST');
+     await page.getByRole('button',{name:'保存问题',exact:true}).click();
+     const completeResponse=await completePending;
+     assert.equal(completeResponse.status(),200,await completeResponse.text());
+     const complete=(await completeResponse.json()).result.economics;
+     assert.equal(complete.status,'DECLARED_ESTIMATES_ONLY');
+     assert.deepEqual(complete.candidates.map(x=>x.estimated_contribution_margin_per_ha),[400,300]);
+     assert.equal(complete.profit_ranking,null);assert.equal(complete.action_authority,false);
+     await page.locator('article').filter({has:page.getByRole('heading',{name:'review-complete-economics-test-only',exact:true})}).getByRole('button',{name:'使用此记录进行方案比较',exact:true}).click();
+     await page.getByText('400 EUR/ha',{exact:true}).waitFor();
+     await page.getByText('300 EUR/ha',{exact:true}).waitFor();
+     await page.getByText(/声明贡献毛利差（玉米减大豆）：100 EUR\/ha/).waitFor();
+     await page.getByLabel('比较周期',{exact:true}).selectOption('review-no-soil');
+     await page.getByText('550 EUR/ha',{exact:true}).waitFor();
+     console.log('PASS R2_COMPLETE_DECLARED_ECONOMICS_THRESHOLDS_AND_REVIEW_ISOLATION_TEST_ONLY');
+    }
+    console.log('PASS R2_PRESEASON_CROP_REVIEW_WITHOUT_SEASON_TEST_ONLY');
+    return {review_id:created.basis.intent.review_id,basis_sha256:created.result.basis_sha256};
+   }
+   if(joint.r2.linked){
+    await compare();
+    const expected=joint.r2.linked;
+    await page.getByLabel('比较周期',{exact:true}).selectOption(expected.review_id??'review-no-soil');
+    if(expected.production){
+     // Public historical trial evidence is separate from the manager's target.
+     const soyReference=page.locator('article.r2Candidate').filter({has:page.getByRole('heading',{name:'大豆',exact:true})});
+     await soyReference.getByText(/Obelix 2\.51–5\.22 t\/ha、Viola 2\.01–5\.01 t\/ha（按含水率15%换算）/).waitFor();
+     assert.equal(await soyReference.getByRole('link',{name:'Righini 等（2024），表5',exact:true}).getAttribute('href'),'https://doi.org/10.1002/jsfa.13458');
+     assert.equal(await page.getByLabel('大豆 候选目标产量 t/ha',{exact:true}).inputValue(),'');
+     assert.equal(await page.getByLabel('大豆 目标含水率 %',{exact:true}).inputValue(),'');
+     // Presentation-only transport fixture: exercise the actual R2 browser consumer without
+     // creating native objects or granting scientific rights. Native T13 proof is independent.
+     const path=root+'/crop-reviews/'+expected.review_id+'/native-assessment',sciencePath=path.replace('/native-assessment','/scientific-result');
+     let writes=0,polls=0,display=true;
+     const base={ok:true,attempt_id:'presentation-only-attempt',error_code:null,action_authority:false,receipts:[],assessment_refs:[],scientific_result_content_display_authority:'NOT_ESTABLISHED'};
+     const ref={kind:'ApplicabilityAssessment',logical_id:'presentation-only-a08',version:'1',semantic_hash:'sha256:'+'a'.repeat(64)};
+     const nativeHandler=async route=>{
+      if(route.request().method()==='POST'){writes++;assert.deepEqual(route.request().postDataJSON(),{execution_mode:'BOUNDED_ASYNC',max_execution_ms:180000});return route.fulfill({status:202,json:{...base,status:'NATIVE_EXECUTION_ACCEPTED'}});}
+      const status=writes===0?'NOT_REQUESTED':++polls===1?'NATIVE_EXECUTION_ACCEPTED':'NATIVE_PER_CROP_EVALUATIONS_RECORDED';
+      return route.fulfill({status:200,json:{...base,status,...(status==='NOT_REQUESTED'?{bounded_async_max_execution_ms:180000}:{})}});
+     };
+     const scientificHandler=route=>route.fulfill({status:200,json:{ok:true,status:'NATIVE_PER_CROP_EVALUATIONS_RECORDED',display_status:display?'AUTHORIZED_RECORDED_RESULT':'DISPLAY_PERMISSION_NOT_ESTABLISHED',action_authority:false,assessments:display?[{crop_code:'CORN',assessment_ref:ref,transport_status:'CALIBRATION_REQUIRED',runtime_use:'CONDITIONAL',scientific_use_status:'QUALIFIED',conditions:[],missing_context_semantic_ids:[],required_calibration_codes:['TEST_ONLY_CALIBRATION'],unsupported_constraint_codes:['TEST_ONLY_UNSUPPORTED']},{crop_code:'CORN',assessment_ref:{...ref,logical_id:'presentation-only-other-crop'},transport_status:'CONFLICT',runtime_use:'BLOCKED',scientific_use_status:'QUALIFIED',conditions:[{semantic_id:'crop.code',status:'MISMATCH'}],missing_context_semantic_ids:[],required_calibration_codes:[],unsupported_constraint_codes:[]}]:[]}});
+     await page.route(origin+path,nativeHandler);await page.route(origin+sciencePath,scientificHandler);
+     const cycle=page.getByLabel('比较周期',{exact:true});await cycle.selectOption('review-no-soil');await cycle.selectOption(expected.review_id);
+     const apply=page.getByRole('button',{name:'申请科学评价',exact:true});
+     await apply.click();
+     await page.getByText('原生评价处理中',{exact:true}).first().waitFor();
+     assert.equal(await apply.isDisabled(),true);
+     const corn=page.locator('article.r2Candidate').filter({has:page.getByRole('heading',{name:'玉米',exact:true})});
+     await corn.getByText('需要当地校准 / 其他作物知识已排除',{exact:true}).waitFor();
+     assert.equal(await corn.getByText(/已有科学冲突，须核对/).count(),0);
+     await corn.getByText('来源与限制',{exact:true}).click();
+     await corn.getByText('当地校准要求：TEST_ONLY_CALIBRATION',{exact:true}).waitFor();
+     await corn.getByText('未支持条件：TEST_ONLY_UNSUPPORTED',{exact:true}).waitFor();
+     const noMissing=await corn.getByText('缺失上下文：本记录未列出缺失语义，不代表农业资料齐备',{exact:true}).all();assert.equal(noMissing.length,2);for(const item of noMissing)assert.equal(await item.isVisible(),true);
+     assert.equal(await soyReference.getByText(/TEST_ONLY_CALIBRATION/).count(),0);assert.equal(writes,1);assert.ok(polls>=2);
+     display=false;await cycle.selectOption('review-no-soil');await cycle.selectOption(expected.review_id);
+     await corn.getByText('原生评价已记录，当前无可读取的授权结果',{exact:true}).waitFor();
+     assert.equal(await corn.getByText(/TEST_ONLY_CALIBRATION/).count(),0);assert.equal(writes,1);
+     await page.unroute(origin+path,nativeHandler);await page.unroute(origin+sciencePath,scientificHandler);
+     await cycle.selectOption('review-no-soil');await cycle.selectOption(expected.review_id);
+     await page.getByRole('button',{name:'申请科学评价',exact:true}).waitFor();
+     const actual=await page.evaluate(p=>fetch(p).then(r=>r.json()),path);assert.equal(actual.status,'NOT_REQUESTED');
+     console.log('PASS R2_Y3_ASYNC_CONSUMPTION_CALIBRATION_AND_DISPLAY_DENIAL_PRESENTATION_ONLY');
+     // Historical display renewal: presentation transport only, never an ADR run or a grant.
+     let historicalReads=0,historicalWrites=0,denyHistory=false,firstDeadline=0;
+     const historicalNative=route=>{if(route.request().method()!=='GET')historicalWrites++;return route.fulfill({status:200,json:{...base,status:'NOT_REQUESTED'}});};
+     const historicalScience=route=>{
+      assert.equal(route.request().method(),'GET');historicalReads++;
+      if(denyHistory)return route.fulfill({status:403,json:{ok:false,error:'TEST_ONLY_REVOKED'}});
+      const until=Date.now()+5000;if(!firstDeadline)firstDeadline=until;
+      return route.fulfill({status:200,json:{ok:true,review_id:expected.review_id,basis_sha256:'b'.repeat(64),checkpoint_sha256:'c'.repeat(64),receipt_sha256:'d'.repeat(64),status:'OWNER_NATIVE_EVALUATIONS_RECORDED',provenance:'OWNER_NATIVE_HISTORICAL',display_status:'AUTHORIZED_RECORDED_RESULT',valid_until:new Date(until).toISOString(),action_authority:false,assessments:['CORN','SOYBEAN'].map(crop_code=>({crop_code,assessment_ref:{...ref,logical_id:'historical-'+crop_code},transport_status:'CALIBRATION_REQUIRED',scientific_use_status:'QUALIFIED',runtime_use:'CONDITIONAL',required_calibration_codes:['TEST_ONLY_'+crop_code]}))}});
+     };
+     await page.route(origin+path,historicalNative);await page.route(origin+sciencePath,historicalScience);
+     await cycle.selectOption('review-no-soil');await cycle.selectOption(expected.review_id);
+     const ownerLabel='需要当地校准（Owner 原生历史评价，非经理发起）';
+     await corn.getByText(ownerLabel,{exact:true}).waitFor();
+     await soyReference.getByText(ownerLabel,{exact:true}).waitFor();
+     assert.equal(await apply.isDisabled(),true);
+     await page.waitForTimeout(Math.max(0,firstDeadline-Date.now()+150));
+     assert.ok(historicalReads>=2);assert.equal(await corn.getByText(ownerLabel,{exact:true}).isVisible(),true);assert.equal(await soyReference.getByText(ownerLabel,{exact:true}).isVisible(),true);
+     denyHistory=true;
+     await corn.getByText('Owner 原生评价已记录，当前结果展示未授权',{exact:true}).waitFor();
+     assert.equal(await soyReference.getByText('Owner 原生评价已记录，当前结果展示未授权',{exact:true}).isVisible(),true);
+     assert.equal(await corn.getByText(/TEST_ONLY_CORN/).count(),0);assert.equal(historicalWrites,0);
+     const deniedReads=historicalReads;await page.waitForTimeout(5200);assert.equal(historicalReads,deniedReads);
+     await page.unroute(origin+path,historicalNative);await page.unroute(origin+sciencePath,historicalScience);
+     await cycle.selectOption('review-no-soil');await cycle.selectOption(expected.review_id);
+     console.log('PASS R2_Y3_OWNER_HISTORICAL_RENEWAL_AND_REVOCATION_PRESENTATION_ONLY');
+     const before=await page.evaluate(p=>fetch(p).then(r=>r.json()),root+'/programs');
+     await page.getByLabel('大豆 收获商品',{exact:true}).selectOption('SOYBEAN_GRAIN');
+     await page.getByLabel('大豆 目标含水率 %',{exact:true}).fill('13');
+     await page.getByLabel('大豆 候选目标产量 t/ha',{exact:true}).fill('2.8');
+     await page.getByLabel('玉米 收获商品',{exact:true}).selectOption('SILAGE_MAIZE');
+     await page.getByLabel('玉米 目标含水率 %',{exact:true}).fill('65');
+     await page.getByLabel('玉米 候选目标产量 t/ha',{exact:true}).fill('45');
+     assert.equal(await page.getByLabel('大豆 候选目标产量 t/ha',{exact:true}).inputValue(),'2.8');
+     await page.getByText('计划种植面积尚未确认，目标总量待确定。登记面积和边界面积不自动作为计划面积。',{exact:true}).first().waitFor();
+     assert.deepEqual((await page.evaluate(p=>fetch(p).then(r=>r.json()),root+'/programs')).item,before.item);
+     assert.equal(await page.getByText('预计贡献毛利（非净利润；后续经营参考）',{exact:true}).count(),0);
+    }
+    await page.getByRole('button',{name:'选择玉米方案',exact:true}).click();
+    await page.getByLabel('选择理由',{exact:true}).fill('TEST_ONLY manager choice with incomplete economics');
+    await page.getByLabel('计划名称',{exact:true}).fill('TEST_ONLY selected crop plan');
+    await constraints();for(const label of ['产量','品质','残留控制','节水','成本'])await page.getByLabel(label,{exact:true}).selectOption('medium');
+    await constraints();
+    if(expected.production){assert.equal(await page.getByLabel('目标产量 t/ha',{exact:true}).inputValue(),'45');assert.equal(await page.getByLabel('预算币种（如 USD）',{exact:true}).inputValue(),'');}
+    else await page.getByLabel('预算币种（如 USD）',{exact:true}).fill('EUR');
+    assert.equal(await page.getByLabel('计划作物季标识').count(),0);
+    const auto=page.waitForResponse(r=>r.url()===origin+root+'/decision-bases'&&r.request().method()==='POST');
+    const program=await receive('POST',root+'/programs',()=>page.getByRole('button',{name:'保存种植方案',exact:true}).click());
+    assert.equal(program.payload.crop_selection.review_id,expected.review_id??'review-no-soil');
+    if(expected.production){assert.equal(program.payload.crop_selection.business_objective,'ACHIEVE_PRODUCTION_TARGET');assert.equal(program.payload.budget,null);assert.deepEqual(program.payload.targets,{yield_kg_per_ha:45000,seasonal_irrigation_mm:null,yield_target_basis:{product_type:'SILAGE_MAIZE',moisture_pct:65,semantics:'MANAGER_DECLARED_PRODUCTION_TARGET'}});}
+    assert.equal(program.payload.crop_selection.review_basis_sha256,expected.basis_sha256);
+    assert.equal(program.payload.crop_selection.selected_crop_code,'CORN');assert.match(program.payload.season_id,/^season-[a-f0-9-]{36}$/);
+    assert.equal(program.payload.crop_selection.selection_reason,'TEST_ONLY manager choice with incomplete economics');
+    let ar=await auto;
+    if(expected.restoreCapture){
+     assert.equal(ar.status(),403,await ar.text());
+     await page.getByRole('alert').filter({hasText:'经营计划已保存；决策资料未确认'}).waitFor();
+     await page.reload();
+     await page.getByLabel('已有经营计划',{exact:true}).selectOption(program.payload.program_id);
+     await page.getByText('经营计划已保存，决策资料尚未确认。',{exact:true}).waitFor();
+     await expected.restoreCapture();
+     const recovered=page.waitForResponse(r=>r.url()===origin+root+'/decision-bases'&&r.request().method()==='POST');
+     await tab('科学');await page.getByRole('button',{name:'补存当前决策资料',exact:true}).click();
+     ar=await recovered;
+     const read=await page.evaluate(p=>fetch(p).then(r=>r.json()),root+'/programs');
+     assert.equal(read.item.programs.filter(p=>p.payload.program_id===program.payload.program_id).length,1);
+     console.log('PASS R2_CUSTOMER_PARTIAL_SAVE_RECOVERY_WITHOUT_DUPLICATE_PROGRAM_TEST_ONLY');
+    }
+    assert.equal(ar.status(),200,await ar.text());const basis=(await ar.json()).item;
+    assert.deepEqual(basis.snapshot.assertions.find(x=>x.kind==='DECLARED_FIELD_PROGRAM').value.crop_selection,program.payload.crop_selection);
+    if(expected.production)assert.deepEqual(basis.snapshot.assertions.find(x=>x.kind==='CUSTOMER_GOAL').value.targets,program.payload.targets);
+    await page.getByText('已保存计划及当前版本的决策资料。科学或资源依据可能仍不完整。',{exact:true}).waitFor();
+    await page.reload();
+    await page.getByLabel('已有经营计划',{exact:true}).selectOption(program.payload.program_id);
+    await page.getByText('已保存计划及当前版本的决策资料。科学或资源依据可能仍不完整。',{exact:true}).waitFor();
+    await tab('科学');await page.getByText('技术追溯与历史资料',{exact:true}).click();
+    await page.getByText('已保存资料编号：'+basis.fact_id,{exact:true}).waitFor();
+    assert.equal(await page.getByLabel('已保存依据 ID').count(),0);
+    console.log('PASS R2_CUSTOMER_WORKFLOW_AUTOMATIC_EXACT_BASIS_RELOAD_TEST_ONLY');
+    if(expected.production){await tab('计划');await page.getByText('计划版本与历史',{exact:true}).click();await page.getByText(/已保存生产目标：青贮玉米 · 45 t\/ha · 含水率 65%/).waitFor();console.log('PASS R2_Y1_Y2_INDEPENDENT_TARGETS_SELECTED_PROGRAM_AND_BASIS_WITHOUT_ECONOMICS_TEST_ONLY');}
+    console.log('PASS R2_BROWSER_CROP_REVIEW_TO_PROGRAM_BASIS_TEST_ONLY');
+    return {program,basis};
+   }
+   await page.getByRole('button',{name:'为已有作物季制定计划',exact:true}).click();
+   await page.getByLabel('计划名称',{exact:true}).fill('TEST_ONLY R2 browser');
+   await page.getByLabel('实际作物季',{exact:true}).selectOption(joint.r2.season);
+   await constraints();for(const label of ['产量','品质','残留控制','节水','成本'])await page.getByLabel(label,{exact:true}).selectOption('medium');
+   await constraints();
+   await page.getByLabel('目标产量 t/ha',{exact:true}).fill('6.5');
+   await page.getByLabel('预算币种（如 USD）',{exact:true}).fill('USD');
+   const auto=page.waitForResponse(r=>r.url()===origin+root+'/decision-bases'&&r.request().method()==='POST');
+   const first=await receive('POST',root+'/programs',()=>page.getByRole('button',{name:'保存种植方案',exact:true}).click());
+   assert.equal(first.payload.revision.edited_by,joint.r2.actor);
+   assert.equal(first.payload.targets.seasonal_irrigation_mm,null);
+   const ar=await auto;assert.equal(ar.status(),200,await ar.text());const saved=(await ar.json()).item;
+   await page.getByText('已保存计划及当前版本的决策资料。科学或资源依据可能仍不完整。',{exact:true}).waitFor();
+   await tab('科学');await page.getByText('技术追溯与历史资料',{exact:true}).click();
+   assert.equal(saved.basis.program_fact_id,first.fact_id);assert.equal(saved.basis.action_authority,false);
+   if(joint.r2.pair){assert.deepEqual(saved.basis.source_trace.mcft.state_record,joint.r2.pair.state_record);assert.deepEqual(saved.basis.source_trace.mcft.forecast_record,joint.r2.pair.forecast_record);assert.ok(saved.basis.missing_sources.includes('EVIDENCE_QUALIFICATION'));await page.getByText('精确来源引用（仅追溯）',{exact:true}).waitFor();}
+   const soilWorkPath=root+'/programs/'+first.payload.program_id+'/soil-work';
+   await tab('工作');await page.getByRole('button',{name:'读取资料工作',exact:true}).click();
+   await page.getByText('当前没有已保存的资料工作。',{exact:true}).waitFor();
+   await page.getByLabel('资料需求原因',{exact:true}).fill('TEST_ONLY confirm soil report need');
+   await page.getByLabel('责任人（声明，可选）',{exact:true}).fill('TEST_ONLY responsible party');
+   const work=await receive('POST',soilWorkPath,()=>page.getByRole('button',{name:'确认并保存资料工作草案',exact:true}).click());
+   assert.equal(work.draft.program_fact_id,first.fact_id);
+   assert.equal(work.draft.basis_fact_id,saved.fact_id);
+   assert.equal(work.draft.status,'DRAFT');
+   assert.equal(work.draft.responsible_party_semantics,'DECLARED_NOT_ASSIGNED');
+   assert.equal(work.draft.action_authority,false);
+   await page.getByText('工作状态：已保存草案（未派发）',{exact:true}).waitFor();
+   assert.equal(await page.getByRole('button',{name:'保存报告对应的后继依据',exact:true}).isEnabled(),false);
+   assert.equal(await page.getByRole('button',{name:'确认并保存计划反馈',exact:true}).isEnabled(),false);
+   const feedbackPath=soilWorkPath+'/'+work.fact_id+'/feedback';
+   // The original browser grant intentionally excludes soil reads. Prove denial before the isolated report is admitted.
+   assert.equal(await page.evaluate(p=>fetch(p).then(r=>r.status),feedbackPath),403);
+   const report=joint.r2.addBrowserReport?await joint.r2.addBrowserReport():null;
+   if(report){const emptyFeedback=await receive('GET',feedbackPath,()=>page.getByRole('button',{name:'回读修订记录',exact:true}).click());assert.equal(emptyFeedback,null);}
+   await tab('计划');await constraints();await page.getByLabel('季节灌溉目标 mm',{exact:true}).fill('0');
+   const programPath=root+'/programs/'+first.payload.program_id;
+   const next=await receive('PUT',programPath,()=>page.getByRole('button',{name:'保存新版本',exact:true}).click());
+   assert.equal(next.payload.revision.previous_fact_id,first.fact_id);assert.equal(next.payload.targets.seasonal_irrigation_mm,0);
+   await page.getByText('已保存计划及当前版本的决策资料。科学或资源依据可能仍不完整。',{exact:true}).waitFor();
+   await tab('计划');await page.getByText('计划版本与历史',{exact:true}).click();
+   const old=await receive('GET',programPath+'/versions/'+first.fact_id,()=>page.getByRole('button',{name:'回读上一版本',exact:true}).click());
+   assert.deepEqual(old,first);
+   let confirmedFeedback=null;
+   if(report){
+    await tab('工作');await page.getByRole('button',{name:'刷新已确认报告',exact:true}).click();
+    const reportKey=report.document_id+':'+report.revision+':'+report.candidate_sha256;
+    await page.getByLabel('选择已确认报告',{exact:true}).selectOption(reportKey);
+    const successor=await receive('POST',root+'/decision-bases',()=>page.getByRole('button',{name:'保存报告对应的后继依据',exact:true}).click());
+    assert.equal(successor.basis.program_fact_id,next.fact_id);
+    assert.equal(successor.basis.manager_soil_report.candidate_sha256,report.candidate_sha256);
+    assert.equal(successor.basis.manager_soil_report.original_sha256,report.original_sha256);
+    assert.equal(successor.basis.manager_soil_report.confirmation_fact_id,report.confirmation_fact_id);
+    assert.equal(successor.basis.status,'PARTIAL');assert.equal(successor.basis.action_authority,false);
+    await page.getByText(/^已保存报告依据：/).waitFor();
+    await page.getByLabel('计划处理方式',{exact:true}).selectOption('REVISE');
+    await page.getByLabel('修订或维持理由',{exact:true}).fill('TEST_ONLY manager revised declared irrigation constraint after report');
+    confirmedFeedback=await receive('POST',feedbackPath,()=>page.getByRole('button',{name:'确认并保存计划反馈',exact:true}).click());
+    assert.equal(confirmedFeedback.feedback.baseline_basis_fact_id,saved.fact_id);
+    assert.equal(confirmedFeedback.feedback.successor_basis_fact_id,successor.fact_id);
+    assert.equal(confirmedFeedback.feedback.successor_program_fact_id,next.fact_id);
+    assert.equal(confirmedFeedback.feedback.sampling_execution,'NOT_ESTABLISHED');
+    assert.equal(confirmedFeedback.feedback.scientific_consumption,'NOT_ESTABLISHED');
+    await page.getByText(/经理反馈：修订计划/).waitFor();
+   }
+   await page.getByRole('button',{name:'退出登录',exact:true}).click();
+   if(joint.realGateway)await page.waitForURL(origin+'/auth/logged-out');
+   await page.goto(origin+'/manager');
+   await page.getByRole('link',{name:'经理登录'}).waitFor();
+   assert.equal(await page.evaluate(p=>fetch(p).then(r=>r.status),root+'/decision-bases/'+saved.fact_id),401);
+   await begin();
+   await page.getByLabel('已有经营计划',{exact:true}).selectOption(first.payload.program_id);
+   await page.getByText('已保存计划及当前版本的决策资料。科学或资源依据可能仍不完整。',{exact:true}).waitFor();
+   await tab('计划');await page.getByText('计划版本与历史',{exact:true}).click();
+   await page.getByText('当前版本：'+next.fact_id,{exact:true}).waitFor();
+   await page.getByRole('button',{name:'回读上一版本',exact:true}).click();
+   const recovered=await receive('GET',programPath+'/versions/'+first.fact_id+'/decision-bases',()=>page.getByRole('button',{name:'查看上一版本决策资料',exact:true}).click());
+   assert.deepEqual(recovered,saved);
+   await tab('工作');const workRows=await receive('GET',soilWorkPath,()=>page.getByRole('button',{name:'读取资料工作',exact:true}).click());
+   assert.equal(workRows.length,1);
+   assert.deepEqual(workRows[0].draft,work.draft);
+   await page.getByLabel('已保存资料工作',{exact:true}).selectOption(work.fact_id);
+   await page.getByText('工作状态：已保存草案（未派发）',{exact:true}).waitFor();
+   if(confirmedFeedback){
+    const recoveredFeedback=await receive('GET',feedbackPath,()=>page.getByRole('button',{name:'回读修订记录',exact:true}).click());
+    assert.equal(recoveredFeedback.fact_id,confirmedFeedback.fact_id);
+    assert.deepEqual(recoveredFeedback.feedback,confirmedFeedback.feedback);
+    await page.getByText(/经理反馈：修订计划/).waitFor();
+    console.log('PASS R2_BROWSER_CONFIRMED_REPORT_SUCCESSOR_BASIS_MANAGER_FEEDBACK_TEST_ONLY');
+   }
+   console.log('PASS R2_BROWSER_SOIL_WORK_DRAFT_EXACT_BASIS_AND_RELOGIN_READBACK_TEST_ONLY');
+   await tab('计划');await page.getByText('计划版本与历史',{exact:true}).click();await page.getByText('计划版本：'+first.fact_id,{exact:true}).waitFor();
+   console.log('PASS R2_MANAGER_BROWSER_CREATE_EDIT_EXACT_HISTORY_FRESH_SESSION_BASIS_TEST_ONLY',JSON.stringify({identity:joint.realGateway?'REAL_KEYCLOAK_FDW':'ISOLATED_IDENTITY',program_id:first.payload.program_id,first_fact_id:first.fact_id,next_fact_id:next.fact_id,basis_fact_id:saved.fact_id}));
+   return {program:next,basis:saved};
+  }
   await page.goto(origin+'/manager');
   await open();
   if(joint?.dual){
@@ -124,7 +816,15 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
    assert.deepEqual((await read(nativePath)).body,baseline);
    await page.getByRole('button',{name:'退出登录'}).click();await page.waitForURL(origin+'/auth/logged-out');await page.goto(origin+'/manager');assert.equal((await read(nativePath)).status,401);
    await open();await page.getByRole('button',{name:'读取历史问题'}).click();await selectReview();assert.deepEqual((await read(nativePath)).body,baseline);assert.deepEqual((await read(path)).body,successor);
-   await evidence(nativePath);await joint.revoke();await page.getByRole('button',{name:'查看农业知识证据'}).click();await page.getByText('知识内容展示权限尚未建立或已失效，请重新读取。',{exact:true}).waitFor();const denied=await read(nativePath.replace('/native-assessment','/knowledge-evidence'));assert.equal(denied.body.display_status,'DISPLAY_PERMISSION_NOT_ESTABLISHED');assert.deepEqual(denied.body.items,[]);
+   await evidence(nativePath);
+   // Reuse the actual authenticated browser session for the R2 dual-source
+   // workbench, without changing or replaying the completed crop review.
+   if(joint.beforeRevoke){
+    const decisionPage=await context.newPage();decisionPage.setDefaultTimeout(20000);
+    try{await joint.beforeRevoke(decisionPage,origin);}
+    finally{await decisionPage.close();}
+   }
+   await joint.revoke();await page.getByRole('button',{name:'查看农业知识证据'}).click();await page.getByText('知识内容展示权限尚未建立或已失效，请重新读取。',{exact:true}).waitFor();const denied=await read(nativePath.replace('/native-assessment','/knowledge-evidence'));assert.equal(denied.body.display_status,'DISPLAY_PERMISSION_NOT_ESTABLISHED');assert.deepEqual(denied.body.items,[]);
    console.log('PASS_T13_NATIVE_RIGHTS_DISPLAY_AND_REVOCATION_TEST_ONLY');
    console.log('PASS_T13_REAL_BROWSER_SUPPLEMENT_SUCCESSOR_HISTORY_TEST_ONLY');
    return {baseline,successor};
