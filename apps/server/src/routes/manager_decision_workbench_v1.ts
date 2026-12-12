@@ -9,7 +9,7 @@ import {savePreseasonSoilWorkV1,readPreseasonSoilWorkV1,SoilWorkHoldV1} from "..
 
 import {recordPreseasonSoilFeedbackV1} from "../domain/program/preseason_soil_feedback_v1.js";
 
-import {managerSoilReportSelectionV1,readManagerConfirmedSoilReportV1,type ManagerSoilReportReaderV1} from "../domain/field/manager_confirmed_soil_report_v1.js";
+import {managerSoilReportSelectionV1,loadManagerConfirmedSoilReportV1,managerSoilReportReaderV1,type ManagerSoilReportReaderV1} from "../domain/field/manager_confirmed_soil_report_v1.js";
 
 const id=z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/);
 const exact=z.object({program_id:id,program_fact_id:id,request_id:id,soil_report:managerSoilReportSelectionV1.optional()}).strict();
@@ -54,16 +54,16 @@ export function registerManagerDecisionWorkbenchV1(app:FastifyInstance,pool:Pool
  // Planning-only notes reuse the existing Program write/read and Basis read grants.
  // No Task, SamplingPlan, executor, new role or execution permission is created.
  // Report-bearing basis access requires a separately verified current soil read grant.
- const soilReader=(req:FastifyRequest,c:PoolClient,a:ManagerAuthorityV1,addCheck:(check:()=>void)=>void):ManagerSoilReportReaderV1=>async(selection,requireCurrent)=>{
+ const soilReader=(req:FastifyRequest,c:PoolClient,a:ManagerAuthorityV1,addCheck:(check:()=>void)=>void):ManagerSoilReportReaderV1=>managerSoilReportReaderV1(async(selection,requireCurrent)=>{
    const token=/^Bearer ([^\s]+)$/i.exec(String(req.headers.authorization??""))?.[1];
    if(!token||!a.field_id)throw new ProgramHoldV1(404,"NOT_FOUND");
    const field=a.field_id,g=await authority.authorize(token,field,"READ_SOIL_DOCUMENT");
    if(g.actor_id!==a.actor_id||g.tenant_id!==a.tenant_id||g.project_id!==a.project_id||g.group_id!==a.group_id||g.field_id!==field||g.mapping_version!==a.mapping_version)throw new ProgramHoldV1(409,"WORK_READ_AUTHORITY_MISMATCH");
    const check=()=>authority.assertCurrent(g,field,"READ_SOIL_DOCUMENT");
    check();addCheck(check);
-   const report=await readManagerConfirmedSoilReportV1(c,g,selection,requireCurrent);
+   const report=await loadManagerConfirmedSoilReportV1(c,g,selection,requireCurrent);
    check();return report;
- };
+ });
  const workPorts=async(req:FastifyRequest,c:PoolClient,a:ManagerAuthorityV1,current:()=>void,addCheck:(check:()=>void)=>void)=>{
    const token=/^Bearer ([^\s]+)$/i.exec(String(req.headers.authorization??""))?.[1];
    if(!token||!a.field_id||Object.keys((req.query??{}) as object).length)throw new ProgramHoldV1(400,"WORK_REQUEST_INVALID");
