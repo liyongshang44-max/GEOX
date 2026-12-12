@@ -10,7 +10,7 @@ import HistoricalForecastPanelV1 from './HistoricalForecastPanelV1';
 import {ProductPageShell,ProductPageHeader,ProductSectionCard} from '../../design-system/product';
 import {managerApi,ManagerApiError,parsePolygon,csvBase64,documentRef,type ClimateContext,type ManagerTransport,type ManagedField,type AdrEvidence,type ScientificResult,type HistoricalForecast,type ObservationPage,type Boundary,type SoilDoc,type Review,type Assessment,type Followup} from '../../api/managerWorkspaceV1';
 type Language='zh'|'en';
-type Props={language:Language;sessionKey:string;transport:ManagerTransport;cropSelectionField?:string;onCropReview?:(review:Review)=>void;onReviewChanged?:()=>void};
+type Props={language:Language;sessionKey:string;transport:ManagerTransport;cropSelectionField?:string;soilOnly?:boolean;onCropReview?:(review:Review)=>void;onReviewChanged?:()=>void};
 const economicsCrops=['CORN','SOYBEAN'] as const;
 const economicsFields=['marketable_yield_t_per_ha','sale_price_per_t','variable_cost_per_ha'] as const;
 type EconomicField=typeof economicsFields[number];
@@ -25,11 +25,11 @@ const parseEconomic=(v:EconomicDraft)=>{
 // Explicit composition only. sessionKey MUST change at logout, principal or tenant
 // change. No legacy AuthProvider, fake session or default route registration.
 export default function ManagerWorkspaceV1(props:Props){return <Workspace key={props.sessionKey} {...props}/>;}
-function Workspace({language,transport,cropSelectionField,onCropReview,onReviewChanged}:Props){
+function Workspace({language,transport,cropSelectionField,soilOnly,onCropReview,onReviewChanged}:Props){
  const tr=(zh:string,en:string)=>language==='zh'?zh:en;
  const api=React.useMemo(()=>managerApi(transport),[transport]);
  const [lands,setLands]=React.useState<ManagedField[]|null>(null);
- const [tab,setTab]=React.useState<'land'|'soil'|'questions'|'history'>(cropSelectionField?'questions':'land');
+ const [tab,setTab]=React.useState<'land'|'soil'|'questions'|'history'>(soilOnly?'soil':cropSelectionField?'questions':'land');
  const [fieldInput,setFieldInput]=React.useState(''),[name,setName]=React.useState(''),[area,setArea]=React.useState('');
  const [field,setField]=React.useState(''),[boundary,setBoundary]=React.useState<Boundary|null>(null),[polygon,setPolygon]=React.useState('');
  const [docs,setDocs]=React.useState<SoilDoc[]>([]),[reviews,setReviews]=React.useState<Review[]>([]),[more,setMore]=React.useState(false);
@@ -74,7 +74,7 @@ function Workspace({language,transport,cropSelectionField,onCropReview,onReviewC
  const clearField=()=>{setResearch(null);setNativeTwin(null);setClimate(null);setForecast(null);setForecastRun('');setScientific(null);setEvidence(null);setObservations(null);setBoundary(null);setPolygon('');setDocs([]);setReviews([]);setMore(false);setSelected([]);setReview('');setAssessment(null);setFollowups([]);setDocId('');setSource('');setFile(null);setReviewId('');setFollowupId('');setSuccessor('');setEconomicEnabled(false);setEconomicCurrency('');setEconomicBasis({});setEconomicDraft({});};
  const loadLands=async()=>{setLands(null);try{const result=await api.lands();if(!alive.current)return;setLands(result.fields);if(field&&!result.fields.some(x=>x.field_id===field)){clearField();setField('');}}catch(e){if(alive.current){clearField();setField('');}throw e;}};
  const openLand=async(id:string)=>{clearField();setField('');const b=await api.boundary(id);if(alive.current){setField(b.field_id);setFieldInput(b.field_id);setBoundary(b);setPolygon(b.geometry?JSON.stringify(b.geometry,null,2):'');}};
- React.useEffect(()=>{void run(async()=>{if(!cropSelectionField){await loadLands();return;}const result=await api.lands();if(!alive.current)return;if(!result.fields.some(x=>x.field_id===cropSelectionField))throw Error('CROP_SELECTION_LAND_NOT_AUTHORIZED');setLands(result.fields);await openLand(cropSelectionField);await loadReviews(cropSelectionField);});},[]); // fresh server read for each sessionKey mount
+ React.useEffect(()=>{void run(async()=>{if(!cropSelectionField){await loadLands();return;}const result=await api.lands();if(!alive.current)return;if(!result.fields.some(x=>x.field_id===cropSelectionField))throw Error('CROP_SELECTION_LAND_NOT_AUTHORIZED');setLands(result.fields);await openLand(cropSelectionField);if(soilOnly)await loadDocs(cropSelectionField);else await loadReviews(cropSelectionField);});},[]); // fresh server read for each sessionKey mount
  const loadBoundary=async(id:string)=>{const b=await api.boundary(id);if(!alive.current)return;setBoundary(b);setPolygon(b.geometry?JSON.stringify(b.geometry,null,2):'');};
  const loadDocs=async(id:string)=>{const d=await api.documents(id);if(!alive.current)return;setDocs(d.documents);setSelected([]);};
  const loadReviews=async(id:string)=>{const r=await api.reviews(id);if(!alive.current)return;setReviews(r.reviews);setMore(r.more_history_available);};
@@ -110,7 +110,7 @@ function Workspace({language,transport,cropSelectionField,onCropReview,onReviewC
  const button=(zh:string,en:string,fn:()=>Promise<void>,disabled=false)=><button className="customerButton" type="button" disabled={busy||disabled} onClick={()=>void run(fn)}>{tr(zh,en)}</button>;
  const content=<>
   <nav aria-label={tr('经理业务导航','Manager navigation')} className="customerFilterRow">
-   {([['land','我的土地','My land'],['soil','需要处理','Needs attention'],['questions','农业问题','Agronomic questions'],['history','历史观测','Historical observations']] as const).filter(([id])=>!cropSelectionField||id==='soil'||id==='questions').map(([id,zh,en])=><button key={id} type="button" className={`customerFilterButton ${tab===id?'isActive':''}`} aria-pressed={tab===id} disabled={busy} onClick={()=>setTab(id)}>{tr(zh,en)}</button>)}
+   {([['land','我的土地','My land'],['soil','需要处理','Needs attention'],['questions','农业问题','Agronomic questions'],['history','历史观测','Historical observations']] as const).filter(([id])=>soilOnly?id==='soil':!cropSelectionField||id==='soil'||id==='questions').map(([id,zh,en])=><button key={id} type="button" className={`customerFilterButton ${tab===id?'isActive':''}`} aria-pressed={tab===id} disabled={busy} onClick={()=>setTab(id)}>{tr(zh,en)}</button>)}
   </nav>
   {busy&&<p role="status">{tr('正在等待服务端回执，请勿重复操作。','Waiting for server receipt. Do not repeat the operation.')}</p>}
   {notice&&<p role="status">{notice}</p>}{error&&<div role="alert"><p>{error}</p><details><summary>{tr('技术诊断','Technical diagnostic')}</summary><code>{detail}</code></details></div>}
@@ -130,7 +130,7 @@ function Workspace({language,transport,cropSelectionField,onCropReview,onReviewC
    {button('读取资料','Read documents',()=>loadDocs(field),!field)}
    <form onSubmit={e=>guard(e,async()=>{if(!file)throw Error('CSV_REQUIRED');await api.upload(field,{document_id:docId,original_name:file.name,source_label:source,original_base64:await csvBase64(file),previous_revision:current?.revision??0,previous_original_sha256:current?.original_sha256??null});if(!alive.current)return;setNotice(tr('上传已获回执；须核对提取资料。','Upload acknowledged; verify extracted assertions.'));await loadDocs(field);})}><fieldset disabled={busy||!field}><label>{tr('资料标识','Document ID')} <input required value={docId} onChange={e=>setDocId(e.target.value)}/></label><label>{tr('来源说明','Source description')} <input required value={source} onChange={e=>setSource(e.target.value)}/></label><label>CSV <input type="file" accept=".csv,text/csv" required onChange={e=>setFile(e.target.files?.[0]??null)}/></label><button type="submit" className="customerButton">{tr('上传原始资料','Upload original')}</button></fieldset></form>
    {docs.map(d=><article key={key(d)}><h3>{d.original_name} · {tr('版本','Revision')} {d.revision}</h3><p>{d.source_label} · {status(d.status)}</p><div style={{overflowX:'auto'}}><table><thead><tr>{[tr('样本','Sample'),tr('日期','Date'),tr('坐标','Point'),tr('深度 cm','Depth cm'),tr('指标','Analyte'),tr('数值','Value'),tr('单位','Unit'),tr('方法','Method')].map(x=><th key={x}>{x}</th>)}</tr></thead><tbody>{d.candidates.map(row=><tr key={row.row_number}><td>{row.sample_id}</td><td>{row.sampled_on}</td><td>{row.longitude_deg}, {row.latitude_deg}</td><td>{row.depth_top_cm}–{row.depth_bottom_cm}</td><td>{row.analyte}</td><td>{row.value}</td><td>{row.unit}</td><td>{row.method}</td></tr>)}</tbody></table></div>
-    {d.latest_revision&&d.status==='PENDING_CONFIRMATION'&&button('确认报告记录（不是科学认证）','Confirm report assertions (not scientific qualification)',async()=>{await api.confirm(field,documentRef(d));if(alive.current){setNotice(tr('资料确认已获回执。','Confirmation acknowledged.'));await loadDocs(field);}})}
+    {d.latest_revision&&d.status==='PENDING_CONFIRMATION'&&button('确认报告记录（不是科学认证）','Confirm report assertions (not scientific qualification)',async()=>{await api.confirm(field,documentRef(d));if(alive.current){setNotice(tr('资料确认已获回执。','Confirmation acknowledged.'));await loadDocs(field);onReviewChanged?.();}})}
    </article>)}
   </ProductSectionCard>}
   {tab==='questions'&&<ProductSectionCard title={tr('农业问题：作物适宜性','Agronomic questions: crop suitability')} subtitle={tr('首个业务场景：玉米与大豆比较。当前只提交问题，不自行给出结论。','First workflow: corn versus soybean. Submit a question without inventing conclusions.')}>

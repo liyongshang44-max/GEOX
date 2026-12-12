@@ -34,3 +34,13 @@
 .r2PlanForm { margin-top:14px; }
 .r2DecisionFlow button { margin:5px 8px 5px 0; }
 @media(max-width:650px){.r2DecisionFlow .r2Steps{grid-template-columns:repeat(5,minmax(0,1fr));}.r2Steps span{flex-direction:column; text-align:center;font-size:.7rem;}.r2Candidate{padding:14px;}}
+
+/* Plan-centered navigation; existing cards retain their original styles. */
+.r2PlanPicker {display:flex;gap:8px;align-items:end;flex-wrap:wrap;}
+.r2PlanPicker label {flex:1 1 240px;}
+.r2PlanSummary {grid-template-columns:repeat(3,minmax(0,1fr));margin:16px 0;}
+.r2PlanSummary strong {font-size:clamp(1.1rem,3vw,1.65rem);font-variant-numeric:tabular-nums;}
+.r2PlanTabs {display:flex;gap:8px;flex-wrap:wrap;border-bottom:1px solid #dce6e1;padding:0 0 8px;}
+.r2PlanTabs button[aria-pressed=true] {background:#17694f;color:white;border-color:#17694f;}
+.r2Research {border:1px solid #dce6e1;border-radius:12px;padding:14px;}
+@media(max-width:650px){.r2PlanSummary>div{padding:10px;}.r2PlanTabs button{flex:1;min-width:52px;}}
