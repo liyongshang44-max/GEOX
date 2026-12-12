@@ -28,6 +28,7 @@ const t='p6_native_t',p='p6_native_p',g='p6_native_g',f=realManager?.field??(pro
 const subject=realManager?.subject??'human-native',actorId=realManager?'fdw_'+subject:'p6_native_actor',mappingVersion=realManager?'fdw-local-mapping-v1':'1';
 const issued=new WeakSet<object>();let active=true,allowCreate=false,wrongGroup=false;
 const grants=new Set<ManagerActionV1>();
+ const w1BrowserField='w1-browser-independent-fixture';let w1BrowserActive=false;
 let inventoryMode:'normal'|'unavailable'|'stale'|'other-subject'|'duplicate'|'wrong-action'='normal';
 const identity:FormalIdentityPortV1={kind:'FORMAL_PROVIDER_NEUTRAL_IDENTITY',
  async verify(token,requested){assert.deepEqual(requested,tenant);if(token!=='fixture-native'||!active)throw Error('deny');const ctx={};issued.add(ctx);return ctx;},
@@ -37,13 +38,13 @@ const identity:FormalIdentityPortV1={kind:'FORMAL_PROVIDER_NEUTRAL_IDENTITY',
 };
 const authorityConfig:ManagerPilotCompositionV1={identity:realManager?.identity??identity,issuer,canonicalTenantRef:tenant,async resolveLandGrant({assertion,field_id,action}){
  if(assertion.subject!==subject||assertion.mapping_version!==mappingVersion)return null;
- if(action==='CREATE_FIELD'?!allowCreate:field_id!==f||!grants.has(action))return null;
+ if(action==='CREATE_FIELD'?!allowCreate:field_id!==(w1BrowserActive?w1BrowserField:f)||!grants.has(action))return null;
  const now=Date.now();return {status:'ACTIVE',issuer,subject,canonical_tenant_ref:tenant,membership_ref:member,mapping_version:mappingVersion,source_ref:{...tenant,id:'grant'},actor_id:actorId,tenant_id:t,project_id:p,group_id:wrongGroup?'other':g,field_id,action,checked_at:new Date(now).toISOString(),valid_until:new Date(now+30000).toISOString()} as GeoxLandGrantV1;
 }};
 authorityConfig.resolveLandInventory=async({assertion})=>{
  if(inventoryMode==='unavailable')throw Error('directory unavailable');
  const now=Date.now(),checked=inventoryMode==='stale'?now-70000:now;
- const grant=await authorityConfig.resolveLandGrant({assertion,field_id:f,action:'READ_FIELD_GEOMETRY'});
+ const grant=await authorityConfig.resolveLandGrant({assertion,field_id:w1BrowserActive?w1BrowserField:f,action:'READ_FIELD_GEOMETRY'});
  const items=grant?[{...grant,action:inventoryMode==='wrong-action'?'UPDATE_FIELD' as const:grant.action}]:[];
  return {purpose:'LIST_MANAGED_FIELDS',status:'ACTIVE',issuer,subject:inventoryMode==='other-subject'?'other':subject,canonical_tenant_ref:tenant,membership_ref:member,mapping_version:mappingVersion,source_ref:{...tenant,id:'inventory'},checked_at:new Date(checked).toISOString(),valid_until:new Date(checked+30000).toISOString(),grants:inventoryMode==='duplicate'?[...items,...items]:items};
 };
@@ -309,6 +310,21 @@ try{
  // Reuse this isolated browser/PG joint run, not the already accepted PG race test.
  const r2Actions=['READ_FIELD_PROGRAM','WRITE_FIELD_PROGRAM','CAPTURE_DECISION_BASIS','READ_DECISION_BASIS','CREATE_PLANNED_SEASON'] as const;
  for(const action of r2Actions)grants.add(action);
+ // Separate 100 ha target fixture; original climate/real-field-shaped fixture remains unchanged.
+ w1BrowserActive=true;
+ try{
+  allowCreate=true;
+  const createdW1=await req('POST',base,{field_id:w1BrowserField,name:'TEST_ONLY independent 100 ha corn plan',area_ha:null});
+  assert.equal(createdW1.statusCode,200,createdW1.body);allowCreate=false;
+  const w1Root=base+'/'+w1BrowserField;
+  const geom=await req('GET',w1Root+'/geometry');assert.equal(geom.statusCode,200,geom.body);
+  const updatedW1=await req('PUT',w1Root,{polygon_geojson:{type:'Polygon',coordinates:[[[-75.5,39],[-75.4895,39],[-75.4895,39.0105],[-75.5,39.0105],[-75.5,39]]]},expected_updated_ts_ms:geom.json().field_updated_ts_ms});
+  assert.equal(updatedW1.statusCode,200,updatedW1.body);
+  const w1=await exerciseManagerBrowserRecovery(app,w1BrowserField,w1Root+'/decision-bases',{realGateway:realManager,r2:{singleCrop:true}});
+  assert.equal(w1.program.payload.targets.planned_area_ha,100);
+  assert.equal(w1.program.payload.targets.yield_target_basis.moisture_pct,null);
+  assert.equal(w1.basis.snapshot.assertions.find((x:any)=>x.kind==='CUSTOMER_GOAL').value.declared_target_total_kg,1000000);
+ }finally{w1BrowserActive=false;allowCreate=false;}
  const beforeSeason=await admin.query("SELECT season_id FROM public.field_season_index_v1 WHERE tenant_id=$1 AND field_id=$2",[t,f]);
  assert.equal(beforeSeason.rowCount,0);
  const pre=await exerciseManagerBrowserRecovery(app,f,base+'/'+f+'/decision-bases',{realGateway:realManager,climate:!!climateHistory,r2:{preseason:true}});

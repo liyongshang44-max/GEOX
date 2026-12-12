@@ -107,6 +107,36 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     await click();const response=await pending;assert.equal(response.status(),200,await response.text());return (await response.json()).item;
    };
    await begin();
+   if(joint.r2.singleCrop){
+    await page.getByRole('button',{name:'已确定玉米 · 新建计划季',exact:true}).click();
+    await page.getByLabel('计划开始日期',{exact:true}).fill('2028-04-01');
+    await page.getByLabel('计划结束日期',{exact:true}).fill('2028-10-01');
+    await page.getByLabel('计划种植面积 ha',{exact:true}).fill('100');
+    await page.getByLabel('目标产量 t/ha',{exact:true}).fill('10');
+    assert.equal(await page.getByLabel('计划收获商品',{exact:true}).inputValue(),'GRAIN_MAIZE');
+    assert.equal(await page.getByLabel('计划计量含水率 %',{exact:true}).inputValue(),'');
+    for(const label of ['产量','品质','残留控制','节水','成本'])await page.getByLabel(label,{exact:true}).selectOption('medium');
+    await page.getByText('目标总产量：1,000 t（经理声明目标，非科学预测）',{exact:true}).waitFor();
+    const auto=page.waitForResponse(r=>r.url()===origin+root+'/decision-bases'&&r.request().method()==='POST');
+    const program=await receive('POST',root+'/programs',()=>page.getByRole('button',{name:'保存种植方案',exact:true}).click());
+    assert.equal(program.payload.crop_code,'CORN');assert.equal(program.payload.crop_selection,undefined);
+    assert.equal(program.payload.targets.planned_area_ha,100);assert.equal(program.payload.targets.yield_kg_per_ha,10000);
+    assert.equal(program.payload.targets.yield_target_basis.moisture_pct,null);
+    const ar=await auto;assert.equal(ar.status(),200,await ar.text());const basis=(await ar.json()).item;
+    assert.equal(basis.snapshot.assertions.find(x=>x.kind==='CUSTOMER_GOAL').value.declared_target_total_kg,1000000);
+    assert.equal(basis.basis.status,'PARTIAL');assert.equal(basis.basis.action_authority,false);
+    await page.getByText('已保存计划及当前版本的决策资料。科学或资源依据可能仍不完整。',{exact:true}).waitFor();
+    await page.getByRole('button',{name:'退出登录',exact:true}).click();
+    if(joint.realGateway)await page.waitForURL(origin+'/auth/logged-out');
+    await begin();
+    await page.getByLabel('已有经营计划',{exact:true}).selectOption(program.payload.program_id);
+    await page.getByText('目标总产量：1,000 t（经理声明目标，非科学预测）',{exact:true}).waitFor();
+    assert.equal(await page.getByLabel('计划计量含水率 %',{exact:true}).inputValue(),'');
+    await page.getByText('技术追溯与历史资料',{exact:true}).click();
+    await page.getByText('已保存资料编号：'+basis.fact_id,{exact:true}).waitFor();
+    console.log('PASS PRODUCT_W1_BROWSER_SINGLE_CROP_100HA_1000T_UNKNOWN_MOISTURE_RELOGIN_TEST_ONLY');
+    return {program,basis};
+   }
    if(joint.r2.preseason){
     await page.getByText('当前无已登记作物季。', {exact:false}).waitFor();
     if(joint.climate){
