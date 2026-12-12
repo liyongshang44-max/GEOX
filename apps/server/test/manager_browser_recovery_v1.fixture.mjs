@@ -137,6 +137,23 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
    await page.unroute(geometryUrl,deniedGeometry);
    await archive.getByRole('button',{name:'重新读取田块档案',exact:true}).click();
    await archive.getByText(/边界：已有登记边界|边界：待登记边界/).waitFor();
+   if(joint.r2.singleCrop){
+    const before=await page.evaluate(p=>fetch(p).then(r=>r.json()),root+'/geometry');
+    await archive.getByRole('region',{name:'已登记边界预览'}).waitFor();
+    const candidate={type:'Polygon',coordinates:[before.geometry.coordinates[0].map(([x,y])=>[x===-75.4895?-75.4894:x,y])]};
+    const upload=archive.getByLabel('选择边界文件',{exact:true});
+    let writes=0;const watch=r=>{if(r.url()===origin+root&&r.method()==='PUT')writes++;};
+    page.on('request',watch);
+    await upload.setInputFiles({name:'field.geojson',mimeType:'application/geo+json',buffer:Buffer.from(JSON.stringify(candidate))});
+    await archive.getByRole('region',{name:'待确认边界预览'}).waitFor();
+    assert.equal(writes,0);
+    await archive.getByRole('button',{name:'确认保存边界',exact:true}).click();
+    await archive.getByText(/边界已保存并完成原生回读/).waitFor();
+    assert.equal(writes,1);page.off('request',watch);
+    const after=await page.evaluate(p=>fetch(p).then(r=>r.json()),root+'/geometry');
+    assert.deepEqual(after.geometry,candidate);assert.ok(after.field_updated_ts_ms>before.field_updated_ts_ms);
+    console.log('PASS PRODUCT_FIELD_BOUNDARY_IMPORT_NATIVE_VERSION_READBACK_TEST_ONLY');
+   }
    await fieldNav.getByRole('button',{name:'生产资料',exact:true}).click();
    await page.getByRole('heading',{name:'土壤报告',exact:true}).waitFor();
    await farmNav.getByRole('button',{name:'资源资产',exact:true}).click();
