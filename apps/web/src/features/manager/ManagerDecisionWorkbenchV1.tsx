@@ -26,9 +26,10 @@ type SoilDiagnosis={report_sha256:string;result_sha256:string;result:SoilDiagnos
 type FeedbackDiagnosis={basis_fact_id:string;report_sha256:string;result_sha256:string|null;retained_result_sha256:string;rule_id:string;rule_version:string;status:SoilDiagnosisResult["status"];candidate_work:SoilCandidate[]};
 const isSha=(x:unknown)=>typeof x==="string"&&/^[0-9a-f]{64}$/.test(x);
 const candidateValid=(w:SoilCandidate)=>w?.kind==="SOIL_LAB_FOLLOWUP"&&w.status==="CANDIDATE_ONLY"&&w.dispatch_authority===false&&typeof w.sample_id==="string"&&Array.isArray(w.requested_tests)&&w.requested_tests.includes("BUFFER_PH_OR_LIME_REQUIREMENT");
+const soilDiagnosisNames:Record<string,string>={LOW_PH_RISK:"低 pH 风险",AT_CRITICAL_PH:"达到临界 pH",BELOW_TARGET_PH:"低于目标 pH",AT_OR_ABOVE_TARGET_PH:"达到或高于参考目标 pH"};
 function SoilDiagnosisView({diagnosis,onCandidate}:{diagnosis:SoilDiagnosis;onCandidate?:(w:SoilCandidate)=>void}){
  const r=diagnosis.result;
- const names:Record<string,string>={LOW_PH_RISK:"低 pH 风险",AT_CRITICAL_PH:"达到临界 pH",BELOW_TARGET_PH:"低于目标 pH",AT_OR_ABOVE_TARGET_PH:"达到或高于参考目标 pH"};
+ const names=soilDiagnosisNames;
  return <section aria-label="土壤酸度参考诊断"><h3>土壤酸度参考诊断（隔离测试）</h3><p>美国特拉华州矿质土籽粒玉米参考；非本田适用性或石灰处方。</p>{r.status==="NOT_EVALUATED"?<p>未评价：{r.reason_code}</p>:<><p>报告版本：{r.report_ref?.revision}；临界 pH {r.rule.critical_ph}，目标 pH {r.rule.target_ph}。</p><ul>{r.assessments.map(a=><li key={a.row_number}>样本 {a.sample_id}：pH {a.value}（{a.method}） · {names[a.diagnosis]??a.diagnosis}</li>)}</ul>{r.candidate_work.length===0?<p>此参考规则未触发补充检测候选；不代表土壤全部适宜。</p>:r.candidate_work.map(w=><div key={w.row_number}><p>候选工作：样本 {w.sample_id} 补测缓冲 pH 或石灰需求；需确认样本代表性。</p>{onCandidate&&<button type="button" className="customerButton" onClick={()=>onCandidate(w)}>采用此资料需求</button>}</div>)}</>}<p>科学资格未建立；不产生石灰用量、产量预测或作业权限。<a href="https://www.udel.edu/academics/colleges/canr/cooperative-extension/fact-sheets/measurement-management-pH/" target="_blank" rel="noreferrer">参考来源</a></p><details><summary>精确科学结果引用</summary><p>报告摘要：{diagnosis.report_sha256}</p><p>保留结果摘要：{diagnosis.result_sha256}</p></details></section>;
 }
 type SoilFeedback={fact_id:string;feedback:{work_id:string;program_id:string;baseline_program_fact_id:string;baseline_basis_fact_id:string;successor_program_fact_id:string;successor_basis_fact_id:string;report:ReportEvidence;decision:"REVISE"|"MAINTAIN";reason:string;status:"MANAGER_FEEDBACK_RECORDED";sampling_execution:"NOT_ESTABLISHED";scientific_consumption:"NOT_ESTABLISHED"|"TEST_ONLY_REFERENCE_EVALUATED";soil_diagnosis?:FeedbackDiagnosis;action_authority:false;test_only:true;production_eligible:false}};
@@ -360,7 +361,7 @@ function Workbench({transport,land}:{transport:ManagerTransport;land:ManagedFiel
  const newCandidates=candidateWorks.filter(w=>!candidateWorkFor(w));
  const planRows=[
   {name:"土地条件",status:contextLoading?"读取中":boundary?.geometry?"已有登记边界":boundary?"待登记边界":"暂不可读取",description:boundaryArea?"边界估算 "+valueText(boundaryArea.area_ha," ha")+"；与计划面积独立。":"实际可耕面积仍需核实。",action:"data" as const},
-  {name:"土壤检测",status:docs===null?"资料状态待核对":reportOptions.length?reportOptions.length+" 份当前确认报告":"待取得报告",description:currentDiagnosis?.result.status==="REFERENCE_EVALUATED"?"已有隔离参考诊断；非本田科学资格。":reportOptions.length?"报告已确认，科学评价仍待关联或更新。":"取得原始检测报告，确认代表性、位置及检测方法。",action:"data" as const},
+  {name:"土壤检测",status:docs===null?"资料状态待核对":reportOptions.length?reportOptions.length+" 份当前确认报告":"待取得报告",description:currentDiagnosis?.result.status==="REFERENCE_EVALUATED"?"隔离参考诊断："+currentDiagnosis.result.assessments.map(a=>"样本 "+a.sample_id+" pH "+a.value+" · "+(soilDiagnosisNames[a.diagnosis]??"结果待核对")).join("；")+"。非本田科学资格。":reportOptions.length?"报告已确认，科学评价仍待关联或更新。":"取得原始检测报告，确认代表性、位置及检测方法。",action:"data" as const},
   {name:"品种及种植窗口",status:"待确认",description:"品种正式名称、用途及熟期未核实。历史气候参考不等于本季适宜播种窗口。",action:"data" as const},
   {name:"水资源与设备",status:"待确认",description:"供水许可、实际可用量、需求及设备能力尚未建立。",action:"science" as const},
   {name:"播种准备",status:"待规划",description:"待土地、品种和资源条件核实后确定具体措施及作业窗口；尚未安排。",action:"plan" as const}

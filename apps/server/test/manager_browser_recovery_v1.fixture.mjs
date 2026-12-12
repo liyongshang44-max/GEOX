@@ -136,7 +136,8 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     await page.unroute(programUrl,expired);
     // Underlying fixture session is intentionally unchanged: this is a 401 UI recovery
     // test, not a claim to reproduce the Owner's exact session expiry.
-    await page.reload();
+    await page.goto(origin+'/manager');
+    await page.getByRole('link',{name:'返回生产计划',exact:true}).click();
     await page.getByRole('button',{name:'恢复上次草案',exact:true}).click();
     assert.equal(await page.getByLabel('计划种植面积 ha',{exact:true}).inputValue(),'100');
     assert.equal(await page.getByLabel('目标产量 t/ha',{exact:true}).inputValue(),'10');
@@ -175,6 +176,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     assert.equal(await page.getByLabel('目标产量 t/ha',{exact:true}).count(),0);
     await page.getByRole('heading',{name:'生产计划 · 阶段与工作',exact:true}).waitFor();
     await tab('总览');
+    if(process.env.P6_KNMI_HISTORY_SOURCE&&process.env.RUNNER_TEMP)await page.screenshot({path:resolve(process.env.RUNNER_TEMP,'manager-preseason-overview.png'),fullPage:true});
     assert.equal(await page.getByRole('navigation',{name:'计划工作台分区'}).getByRole('button',{name:'总览',exact:true}).getAttribute('aria-pressed'),'true');
     assert.equal(await page.getByLabel('季节蒸散参考情景').isVisible(),false);
     await page.getByRole('button',{name:'退出登录',exact:true}).click();
@@ -276,6 +278,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
      };
      const firstWork=await draft('TEST_ONLY obtain exact soil report');
      await tab('总览');await page.getByRole('region',{name:'耕种前准备计划'}).getByText(firstWork.draft.reason,{exact:true}).waitFor();
+     if(process.env.P6_KNMI_HISTORY_SOURCE&&process.env.RUNNER_TEMP)await page.screenshot({path:resolve(process.env.RUNNER_TEMP,'manager-preseason-work.png'),fullPage:true});
      await page.getByRole('region',{name:'耕种前准备计划'}).getByText(/已保存草案 · 未派发/).waitFor();
      const low=await joint.r2.w2.addReport(5.2,null);
      const lo=await nextAndCapture(firstWork,low,true);
