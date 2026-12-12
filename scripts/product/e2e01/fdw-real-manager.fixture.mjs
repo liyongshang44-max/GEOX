@@ -72,7 +72,28 @@ export async function prepareRealManagerIdentity(cfg,{r2=false}={}){
    const map=Object.fromEntries([['/manager',join(dist,'index.html')],...(r2?[['/manager/decisions',join(dist,'index.html')]]:[]),...names.map(n=>['/manager-assets/assets/'+n,join(dist,'assets',n)])]);
    await mkdir(join(dir,'.local'));await writeFile(join(dir,'.local','runtime-config.json'),JSON.stringify({expectedHead:sourceHead,keycloakClientSecret:cfg.site.secret}),{mode:0o600,flag:'wx'});
    const gatewayPath=join(dir,'oidc-session-gateway-derived.mjs');
-   await writeFile(gatewayPath,deriveGateway(gateway,map,pathToFileURL(join(base,'contract.mjs')).href,r2,true),{flag:'wx'});
+   let contractUrl=pathToFileURL(join(base,'contract.mjs')).href;
+   if(r2){
+    // Only in this existing isolated CI fixture: map the single distinct W1 field
+    // to the original route grammar. The server still checks its independent grant.
+    const fixtureContract=join(dir,'w1-fixture-contract.mjs');
+    const source=`import {managerRoute as original,field} from ${JSON.stringify(contractUrl)};
+export {field};
+const extra='w1-browser-independent-fixture';
+const roots=['/api/v1/manager/fields/','/api/v1/fields/'];
+export function managerRoute(method,path,r2){
+ if(original(method,path,r2))return true;
+ if(r2!==true||typeof path!=='string')return false;
+ for(const root of roots){
+  const prefix=root+extra;
+  if(path===prefix||path.startsWith(prefix+'/'))return original(method,root+field+path.slice(prefix.length),r2);
+ }
+ return false;
+}`;
+    await writeFile(fixtureContract,source,{flag:'wx'});
+    contractUrl=pathToFileURL(fixtureContract).href;
+   }
+   await writeFile(gatewayPath,deriveGateway(gateway,map,contractUrl,r2,true),{flag:'wx'});
    child=spawn(process.execPath,[gatewayPath],{cwd:dir,env:{...process.env,NODE_EXTRA_CA_CERTS:cfg.ca},stdio:['ignore','pipe','pipe']});
    let log='';child.stdout.on('data',b=>{log=(log+b.toString()).slice(-4096);if(log.includes('FDW_LOCAL_OIDC_GATEWAY_LISTENING'))readyMarker=true;});
    child.stderr.on('data',()=>{});child.on('error',()=>{});
