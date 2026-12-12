@@ -85,7 +85,7 @@ function Workbench({transport,land}:{transport:ManagerTransport;land:ManagedFiel
   const gen=++reviewGeneration.current;setReviewDetail(null);setReviewLoading(false);
   if(!viewReview||contextLoading)return;
   setReviewLoading(true);const rid=viewReview.review_id;
-  let cancelled=false,timer:ReturnType<typeof setTimeout>|undefined;
+  let cancelled=false,timer:ReturnType<typeof setTimeout>|undefined,renewTimer:ReturnType<typeof setTimeout>|undefined;
   const current=()=>!cancelled&&alive.current&&gen===reviewGeneration.current;
   const climateRead=Promise.allSettled([api.climateContext(field,rid)]).then(([c])=>c.status==='fulfilled'&&c.value.field_id===field&&c.value.review_id===rid?c.value:null);
   const load=async(previous?:Assessment)=>{
@@ -103,16 +103,33 @@ function Workbench({transport,land}:{transport:ManagerTransport;land:ManagedFiel
    }
    if(!current())return;
    if(scientific?.provenance==='OWNER_NATIVE_HISTORICAL'){
-    if(scientific.display_status!=='AUTHORIZED_RECORDED_RESULT'||!Number.isFinite(Date.parse(scientific.valid_until??''))||Date.parse(scientific.valid_until??'')<=Date.now())scientific={...scientific,display_status:'DISPLAY_PERMISSION_NOT_ESTABLISHED',assessments:[]};
-    else {
-     // A display grant is short-lived; do not leave scientific codes visible after expiry.
-     const end=Date.parse(scientific.valid_until!);
-     timer=setTimeout(()=>{if(current())setReviewDetail(old=>old?.id===rid&&old.scientific?.provenance==='OWNER_NATIVE_HISTORICAL'?{...old,scientific:{...old.scientific,display_status:'DISPLAY_PERMISSION_NOT_ESTABLISHED',assessments:[]}}:old);},Math.max(0,end-Date.now()));
-    }
+    // The current response only grants a short read window. Revalidate via the
+    // same GET; never extend locally or POST another native evaluation.
+    type Historical=ScientificResult&{review_id?:string;basis_sha256?:string;checkpoint_sha256?:string;receipt_sha256?:string};
+    const denied=(s:ScientificResult):ScientificResult=>({...s,display_status:'DISPLAY_PERMISSION_NOT_ESTABLISHED',assessments:[]});
+    const identity=(s:Historical)=>JSON.stringify([s.review_id,s.basis_sha256,s.checkpoint_sha256,s.receipt_sha256,s.assessments.map(a=>[a.crop_code,a.assessment_ref.kind,a.assessment_ref.logical_id,a.assessment_ref.version,a.assessment_ref.semantic_hash])]);
+    const valid=(s:Historical)=>s.provenance==='OWNER_NATIVE_HISTORICAL'&&s.status==='OWNER_NATIVE_EVALUATIONS_RECORDED'&&s.display_status==='AUTHORIZED_RECORDED_RESULT'&&s.action_authority===false&&s.review_id===rid&&!!s.basis_sha256&&!!s.checkpoint_sha256&&!!s.receipt_sha256&&s.assessments.length===2&&s.assessments[0].crop_code==='CORN'&&s.assessments[1].crop_code==='SOYBEAN'&&Number.isFinite(Date.parse(s.valid_until??''))&&Date.parse(s.valid_until??'')>Date.now();
+    const publish=(s:ScientificResult)=>{if(current())setReviewDetail(old=>old?.id===rid&&old.scientific?.provenance==='OWNER_NATIVE_HISTORICAL'?{...old,scientific:s}:old);};
+    const arm=(s:Historical)=>{
+     const end=Date.parse(s.valid_until!),remaining=end-Date.now();let active=true;
+     const hide=()=>{if(!active)return;active=false;if(timer!==undefined)clearTimeout(timer);if(renewTimer!==undefined)clearTimeout(renewTimer);publish(denied(s));};
+     timer=setTimeout(hide,Math.max(0,remaining));
+     renewTimer=setTimeout(async()=>{
+      if(!current()||!active)return;
+      if(Date.now()>=end){hide();return;}
+      try{
+       const fresh:Historical=await api.scientificResult(field,rid);
+       if(!current()||!active)return;
+       if(Date.now()>=end||!valid(fresh)||Date.parse(fresh.valid_until!)<=end||identity(fresh)!==identity(s)){hide();return;}
+       active=false;if(timer!==undefined)clearTimeout(timer);publish(fresh);arm(fresh);
+      }catch{if(current())hide();}
+     },Math.max(0,remaining-Math.min(2000,remaining/2)));
+    };
+    if(valid(scientific))arm(scientific);else scientific=denied(scientific);
    }
    setReviewDetail({id:rid,climate,scientific,assessment});setReviewLoading(false);
   };
-  void load();return()=>{cancelled=true;if(timer!==undefined)clearTimeout(timer);};
+  void load();return()=>{cancelled=true;if(timer!==undefined)clearTimeout(timer);if(renewTimer!==undefined)clearTimeout(renewTimer);};
  },[viewReviewId,contextLoading, reviews]);
  const choose=(r:Review,crop:string)=>{
   const existing=inputs?.seasons.filter(s=>matchesSeason(s,r,crop))??[];
