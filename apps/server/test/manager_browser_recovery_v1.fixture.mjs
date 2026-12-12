@@ -135,6 +135,90 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     await page.getByText('技术追溯与历史资料',{exact:true}).click();
     await page.getByText('已保存资料编号：'+basis.fact_id,{exact:true}).waitFor();
     console.log('PASS PRODUCT_W1_BROWSER_SINGLE_CROP_100HA_1000T_UNKNOWN_MOISTURE_RELOGIN_TEST_ONLY');
+    if(joint.r2.w2){
+     const programPath=root+'/programs/'+program.payload.program_id,workPath=programPath+'/soil-work';
+     const diagnosis=page.getByRole('region',{name:'土壤酸度参考诊断'});
+     const draft=async(reason)=>{
+      const rows=await receive('GET',workPath,()=>page.getByRole('button',{name:'读取资料工作',exact:true}).click());
+      if(reason)await page.getByLabel('资料需求原因',{exact:true}).fill(reason);
+      else assert.match(await page.getByLabel('资料需求原因',{exact:true}).inputValue(),/补测缓冲 pH 或石灰需求/);
+      const w=await receive('POST',workPath,()=>page.getByRole('button',{name:'确认并保存资料工作草案',exact:true}).click());
+      assert.equal(w.draft.action_authority,false);
+      await page.getByRole('button',{name:'回读修订记录',exact:true}).waitFor();
+      await page.waitForFunction(id=>document.querySelector('select[aria-label="已保存资料工作"]')?.value===id,w.fact_id);
+      assert.ok(!rows.some(x=>x.fact_id===w.fact_id));return w;
+     };
+     const nextAndCapture=async(work,report,revise)=>{
+      if(revise){
+       const constraint=page.getByLabel('季节灌溉目标 mm',{exact:true});
+       if(!await constraint.isVisible())await page.getByText('作物目标与经营约束（可选）',{exact:true}).click();
+       await constraint.fill('0');
+      }
+      const next=await receive('PUT',programPath,()=>page.getByRole('button',{name:'保存新版本',exact:true}).click());
+      assert.equal(next.payload.revision.previous_fact_id,work.draft.program_fact_id);
+      await page.getByText('已保存计划及当前版本的决策资料。科学或资源依据可能仍不完整。',{exact:true}).waitFor();
+      await page.getByRole('button',{name:'刷新已确认报告',exact:true}).click();
+      await page.getByLabel('选择已确认报告',{exact:true}).selectOption(report.document_id+':'+report.revision+':'+report.candidate_sha256);
+      const captured=await receive('POST',root+'/decision-bases',()=>page.getByRole('button',{name:'保存报告对应的后继依据',exact:true}).click());
+      assert.equal(captured.basis.program_fact_id,next.fact_id);
+      assert.equal(captured.basis.manager_soil_report.confirmation_fact_id,report.confirmation_fact_id);
+      assert.equal(captured.basis.manager_soil_report.revision,report.revision);
+      assert.equal(captured.basis.manager_soil_diagnosis.result.status,'REFERENCE_EVALUATED');
+      await diagnosis.waitFor();
+      return {next,captured};
+     };
+     const feedback=async(work,captured,decision)=>{
+      const path=workPath+'/'+work.fact_id+'/feedback';
+      await page.getByLabel('计划处理方式',{exact:true}).selectOption(decision);
+      await page.getByLabel('修订或维持理由',{exact:true}).fill(decision==='REVISE'?'TEST_ONLY revise declared constraint, not an irrigation prescription':'TEST_ONLY maintain plan after corrected reference report');
+      const saved=await receive('POST',path,()=>page.getByRole('button',{name:'确认并保存计划反馈',exact:true}).click());
+      assert.equal(saved.feedback.scientific_consumption,'TEST_ONLY_REFERENCE_EVALUATED');
+      assert.equal(saved.feedback.soil_diagnosis.result_sha256,captured.basis.manager_soil_diagnosis.result.result_sha256);
+      assert.equal(saved.feedback.successor_basis_fact_id,captured.fact_id);
+      await page.getByText(decision==='REVISE'?/经理反馈：修订计划/:/经理反馈：维持计划/).waitFor();return {path,saved};
+     };
+     const firstWork=await draft('TEST_ONLY obtain exact soil report');
+     const low=await joint.r2.w2.addReport(5.2,null);
+     const lo=await nextAndCapture(firstWork,low,true);
+     const loResult=lo.captured.basis.manager_soil_diagnosis.result;
+     assert.equal(loResult.assessments[0].diagnosis,'LOW_PH_RISK');assert.equal(loResult.candidate_work.length,1);
+     await diagnosis.getByText(/pH 5\.2.*低 pH 风险/).waitFor();
+     const firstFeedback=await feedback(firstWork,lo.captured,'REVISE');
+     await diagnosis.getByRole('button',{name:'采用此资料需求',exact:true}).click();
+     const secondWork=await draft(null);assert.equal(secondWork.draft.basis_fact_id,lo.captured.fact_id);
+     const corrected=await joint.r2.w2.addReport(6.2,low);
+     const hi=await nextAndCapture(secondWork,corrected,false);
+     const hiResult=hi.captured.basis.manager_soil_diagnosis.result;
+     assert.equal(hiResult.assessments[0].diagnosis,'AT_OR_ABOVE_TARGET_PH');assert.equal(hiResult.candidate_work.length,0);
+     assert.notEqual(hiResult.result_sha256,loResult.result_sha256);
+     await diagnosis.getByText(/pH 6\.2.*达到或高于参考目标 pH/).waitFor();
+     await diagnosis.getByText(/此参考规则未触发补充检测候选/).waitFor();
+     const secondFeedback=await feedback(secondWork,hi.captured,'MAINTAIN');
+     await page.getByRole('button',{name:'退出登录',exact:true}).click();
+     if(joint.realGateway)await page.waitForURL(origin+'/auth/logged-out');
+     await page.goto(origin+'/manager');await page.getByRole('link',{name:'经理登录'}).waitFor();
+     assert.equal(await page.evaluate(p=>fetch(p).then(r=>r.status),root+'/decision-bases/'+lo.captured.fact_id),401);
+     await begin();await page.getByLabel('已有经营计划',{exact:true}).selectOption(program.payload.program_id);
+     await diagnosis.getByText(/pH 6\.2.*达到或高于参考目标 pH/).waitFor();
+     await page.getByText('计划版本与历史',{exact:true}).click();
+     await page.getByRole('button',{name:'回读上一版本',exact:true}).click();
+     await page.getByRole('button',{name:'查看上一版本决策资料',exact:true}).click();
+     await page.getByRole('region',{name:'土壤酸度参考诊断'}).filter({hasText:'pH 5.2'}).getByText(/低 pH 风险/).waitFor();
+     await page.getByRole('button',{name:'读取资料工作',exact:true}).click();
+     for(const [work,record] of [[firstWork,firstFeedback],[secondWork,secondFeedback]]){
+      await page.getByLabel('已保存资料工作',{exact:true}).selectOption(work.fact_id);
+      const reread=await receive('GET',record.path,()=>page.getByRole('button',{name:'回读修订记录',exact:true}).click());
+      assert.deepEqual(reread.feedback,record.saved.feedback);
+      await page.getByText(/已记录隔离测试参考诊断/).waitFor();
+     }
+     joint.r2.w2.revokeRead();
+     assert.equal(await page.evaluate(p=>fetch(p).then(r=>r.status),root+'/decision-bases/'+lo.captured.fact_id),403);
+     assert.equal(await page.evaluate(p=>fetch(p).then(r=>r.status),secondFeedback.path),403);
+     await page.getByRole('button',{name:'回读修订记录',exact:true}).click();
+     await page.getByRole('alert').waitFor();
+     await page.getByRole('region',{name:'土壤酸度参考诊断'}).first().waitFor({state:'detached'});
+     console.log('PASS PRODUCT_W2_BROWSER_ACTUAL_ADR_TWO_REPORTS_CANDIDATE_WORK_FEEDBACK_RELOGIN_AND_REVOCATION_TEST_ONLY');
+    }
     return {program,basis};
    }
    if(joint.r2.preseason){

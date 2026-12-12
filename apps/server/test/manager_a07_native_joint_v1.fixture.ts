@@ -65,6 +65,7 @@ import {readManagerNativeReviewJournalV1} from '../src/routes/manager_native_rev
 import {createBoundedNativeReviewAdmissionV1} from '../src/domain/agronomy/e2e01_native_review_admission_v1.ts';
 import {createE2E01CustomerDisplayAdmissionV1} from '../src/product_projection/customer/e2e01_customer_display_admission_v1.ts';
 import {exerciseManagerBrowserRecovery} from './manager_browser_recovery_v1.fixture.mjs';
+import {evaluatePreseasonSoilAcidityV1} from '../src/domain/agronomy/preseason-soil-acidity-v1.mjs';
 import {prepareRealManagerIdentity} from '../../../scripts/product/e2e01/fdw-real-manager.fixture.mjs';
 assert.equal(process.env.GITHUB_EVENT_NAME,'pull_request');
 assert.equal(process.versions.node.split('.')[0],'24');
@@ -262,7 +263,11 @@ try{
  authorityConfig.ownerNativeScientific={read:async q=>ownerNativeFixture&&q.review_id===ownerNativeFixture.review_id&&q.basis_sha256===ownerNativeFixture.basis_sha256&&q.boundary_sha256===ownerNativeFixture.boundary_sha256&&digest(q.scope)===digest(ownerNativeFixture.scope)?structuredClone(ownerNativeFixture):null,resolveDisplay:async(q,a)=>ownerNativeDisplay?{permission:'ADR_A08_BOUNDED_DISPLAY',request_sha256:q.request_sha256,approval_ref:'TEST_ONLY:OWNER_NATIVE_PRESENTATION',checked_at:new Date().toISOString(),valid_until:new Date(Math.min(Date.now()+10000,a.valid_until_ms)).toISOString()}:null};
  authorityConfig.r2DecisionWorkbench='TEST_ONLY';
  if(climateHistory)authorityConfig.r2RecordedContext={resolveDisplay:async()=>null,publicStationHistory:{scope:{tenant_id:t,project_id:p,group_id:g,field_id:f},archive:retainedKnmiStationReferenceV1(climateHistory)}};
- authorityConfig.r2BasisSources={select:()=>r2Selection,retained:()=>r2Retained,authorizeAdrTrace:async(a,selection)=>{
+ authorityConfig.r2BasisSources={select:()=>r2Selection,retained:()=>r2Retained,evaluateSoilAcidity:(a,program,report)=>{
+  if(!w1BrowserActive||a.actor_id!==actorId||a.mapping_version!==mappingVersion||a.tenant_id!==t||a.project_id!==p||a.group_id!==g||a.field_id!==w1BrowserField||program.payload.field_id!==w1BrowserField||program.payload.crop_code!=='CORN'||program.payload.targets?.yield_target_basis?.product_type!=='GRAIN_MAIZE')return null;
+  const scope={tenant_id:t,project_id:p,group_id:g,field_id:w1BrowserField};
+  return evaluatePreseasonSoilAcidityV1({target:{test_only:true,evidence_mode:'ISOLATED_FIXTURE',region:'US-DE',soil_class:'MINERAL',crop_code:'CORN',product_type:'GRAIN_MAIZE',scope},report_scope:scope,expected_report:report.metadata,report});
+ },authorizeAdrTrace:async(a,selection)=>{
   if(!dual||!selection.adr||a.actor_id!==actorId)return null;
   try{
    const retainedRights=new Map<string,any>();const checkedAt=new Date().toISOString();
@@ -320,11 +325,21 @@ try{
   const geom=await req('GET',w1Root+'/geometry');assert.equal(geom.statusCode,200,geom.body);
   const updatedW1=await req('PUT',w1Root,{polygon_geojson:{type:'Polygon',coordinates:[[[-75.5,39],[-75.4895,39],[-75.4895,39.0105],[-75.5,39.0105],[-75.5,39]]]},expected_updated_ts_ms:geom.json().field_updated_ts_ms});
   assert.equal(updatedW1.statusCode,200,updatedW1.body);
-  const w1=await exerciseManagerBrowserRecovery(app,w1BrowserField,w1Root+'/decision-bases',{realGateway:realManager,r2:{singleCrop:true}});
+  const w2SoilActions=['READ_SOIL_DOCUMENT','UPLOAD_SOIL_DOCUMENT','CONFIRM_SOIL_DOCUMENT'] as const;
+  const addW2Report=async(ph:number,previous:any)=>{
+   for(const action of w2SoilActions)grants.add(action);
+   const soil='/api/v1/fields/'+w1BrowserField+'/soil-documents',document_id='w2-browser-ph-correction';
+   const csv='sample_id,sampled_on,latitude_deg,longitude_deg,depth_top_cm,depth_bottom_cm,analyte,value,unit,method\nw2-browser-s1,2026-01-01,39.005,-75.495,0,20,ph_water,'+ph+',pH,water_1_1\n';
+   const uploaded=await req('POST',soil,{document_id,original_name:'test-only-browser-corn-ph.csv',source_label:'TEST_ONLY synthetic correction, not measured soil improvement',original_base64:Buffer.from(csv).toString('base64'),previous_original_sha256:previous?.original_sha256??null,previous_revision:previous?.revision??0});
+   assert.equal(uploaded.statusCode,200,uploaded.body);const report=uploaded.json();
+   const confirmed=await req('POST',soil+'/'+document_id+'/confirm',{revision:report.revision,candidate_sha256:report.candidate_sha256,confirm:true});assert.equal(confirmed.statusCode,200,confirmed.body);
+   return {...report,document_id,confirmation_fact_id:confirmed.json().confirmation_fact_id};
+  };
+  const w1=await exerciseManagerBrowserRecovery(app,w1BrowserField,w1Root+'/decision-bases',{realGateway:realManager,r2:{singleCrop:true,w2:{addReport:addW2Report,revokeRead:()=>grants.delete('READ_SOIL_DOCUMENT')}}});
   assert.equal(w1.program.payload.targets.planned_area_ha,100);
   assert.equal(w1.program.payload.targets.yield_target_basis.moisture_pct,null);
   assert.equal(w1.basis.snapshot.assertions.find((x:any)=>x.kind==='CUSTOMER_GOAL').value.declared_target_total_kg,1000000);
- }finally{w1BrowserActive=false;allowCreate=false;}
+ }finally{w1BrowserActive=false;allowCreate=false;for(const action of ['READ_SOIL_DOCUMENT','UPLOAD_SOIL_DOCUMENT','CONFIRM_SOIL_DOCUMENT'] as const)grants.delete(action);}
  const beforeSeason=await admin.query("SELECT season_id FROM public.field_season_index_v1 WHERE tenant_id=$1 AND field_id=$2",[t,f]);
  assert.equal(beforeSeason.rowCount,0);
  const pre=await exerciseManagerBrowserRecovery(app,f,base+'/'+f+'/decision-bases',{realGateway:realManager,climate:!!climateHistory,r2:{preseason:true}});
