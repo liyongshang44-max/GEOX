@@ -12,8 +12,8 @@ const goals = z.object({
   yield_priority: priority, quality_priority: priority, residue_priority: priority,
   water_saving_priority: priority, cost_priority: priority,
 }).strict();
-const yieldTargetBasis = z.object({product_type:z.enum(["SILAGE_MAIZE","GRAIN_MAIZE","SOYBEAN_GRAIN"]),moisture_pct:z.number().finite().min(0).lt(100),semantics:z.literal("MANAGER_DECLARED_PRODUCTION_TARGET")}).strict();
-const targets = z.object({yield_kg_per_ha: amount, seasonal_irrigation_mm: amount,yield_target_basis:yieldTargetBasis.optional()}).strict().superRefine((t,ctx)=>{
+const yieldTargetBasis = z.object({product_type:z.enum(["SILAGE_MAIZE","GRAIN_MAIZE","SOYBEAN_GRAIN"]),moisture_pct:z.number().finite().min(0).lt(100).nullable(),semantics:z.literal("MANAGER_DECLARED_PRODUCTION_TARGET")}).strict();
+const targets = z.object({yield_kg_per_ha: amount, seasonal_irrigation_mm: amount,planned_area_ha:z.number().finite().positive().max(1e9).nullable().optional(),yield_target_basis:yieldTargetBasis.optional()}).strict().superRefine((t,ctx)=>{
  if(t.yield_target_basis&&(t.yield_kg_per_ha===null||t.yield_kg_per_ha<=0||t.yield_kg_per_ha>1e9))ctx.addIssue({code:z.ZodIssueCode.custom,message:"PRODUCTION_TARGET_POSITIVE_YIELD_REQUIRED"});
 });
 function assertYieldTargetCrop(t:z.infer<typeof targets>,crop:string,production:boolean){
@@ -30,7 +30,9 @@ const constraints = z.object({
 }).strict();
 const budget = z.object({max_cost_total: amount, currency: z.string().regex(/^[A-Z]{3}$/)}).strict().nullable();
 const editable = z.object({goal_profile: goals, targets, constraints, budget}).strict();
-export const managerProgramCreateV1 = editable.extend({request_id:id, season_id:id, crop_code:id, name:z.string().trim().min(1).max(256),crop_review_id:id.optional(),create_planned_season:z.literal(true).optional(),selection_reason:z.string().trim().min(1).max(1000).optional(),business_objective:z.enum(["IMPROVE_PROFIT","ACHIEVE_PRODUCTION_TARGET"]).optional()}).strict();
+const date=z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(x=>Number.isFinite(Date.parse(x))&&new Date(x).toISOString().slice(0,10)===x);
+const plannedPeriod=z.object({start_date:date,end_date:date}).strict().refine(x=>x.start_date<=x.end_date);
+export const managerProgramCreateV1 = editable.extend({request_id:id, season_id:id, crop_code:id, name:z.string().trim().min(1).max(256),crop_review_id:id.optional(),create_planned_season:z.literal(true).optional(),planned_season_period:plannedPeriod.optional(),selection_reason:z.string().trim().min(1).max(1000).optional(),business_objective:z.enum(["IMPROVE_PROFIT","ACHIEVE_PRODUCTION_TARGET"]).optional()}).strict();
 export const managerProgramEditV1 = editable.extend({expected_fact_id:id}).strict();
 
 export class ProgramHoldV1 extends Error {
@@ -108,13 +110,32 @@ async function append(c:PoolClient,a:ManagerAuthorityV1,p:ProgramFactV1["payload
 export async function createManagerProgramV1(c:PoolClient,a:ManagerAuthorityV1,input:z.infer<typeof managerProgramCreateV1>,assertCurrent:()=>void,assertReviewCurrent?:()=>void,assertSeasonCreateCurrent?:()=>void,seasonGrantSource?:ManagerAuthorityV1["grant_source_ref"]) {
   if(!a.field_id)throw new ProgramHoldV1(404,"NOT_FOUND");
   const b=managerProgramCreateV1.parse(input);
+  if(b.planned_season_period&&(!b.create_planned_season||b.crop_review_id))throw new ProgramHoldV1(400,"PLANNED_SEASON_PERIOD_CONFLICT");
+  if(b.create_planned_season&&!b.crop_review_id&&!b.planned_season_period)throw new ProgramHoldV1(400,"PLANNED_SEASON_PERIOD_REQUIRED");
   if((b.selection_reason||b.business_objective)&&!b.crop_review_id)throw new ProgramHoldV1(400,"CROP_SELECTION_REASON_REVIEW_REQUIRED");
   if(b.business_objective==="ACHIEVE_PRODUCTION_TARGET"&&!b.selection_reason)throw new ProgramHoldV1(400,"PRODUCTION_TARGET_REASON_REQUIRED");
   assertYieldTargetCrop(b.targets,b.crop_code,b.business_objective==="ACHIEVE_PRODUCTION_TARGET");
   if(b.targets.yield_target_basis&&b.crop_review_id&&b.business_objective!=="ACHIEVE_PRODUCTION_TARGET")throw new ProgramHoldV1(400,"PRODUCTION_TARGET_OBJECTIVE_REQUIRED");
   await lockField(c,a);
-  if(b.create_planned_season&&(!b.crop_review_id||!assertSeasonCreateCurrent||!seasonGrantSource))throw new ProgramHoldV1(409,"PLANNED_SEASON_REVIEW_REQUIRED");
+  if(b.create_planned_season&&(!assertSeasonCreateCurrent||!seasonGrantSource))throw new ProgramHoldV1(409,"PLANNED_SEASON_CREATE_AUTHORITY_REQUIRED");
   if(!b.create_planned_season)await assertSeason(c,a,b.season_id,b.crop_code);
+  const createPlannedSeason=async(period:{start_date:string;end_date:string},reviewRef?:{id:string;hash:string})=>{
+      // Explicit manager choice only. Use the existing season fact and index,
+      // never replace an existing season or assert planting. Same transaction as Program.
+      assertSeasonCreateCurrent!();
+      const occupied=await c.query("SELECT 1 FROM public.field_season_index_v1 WHERE tenant_id=$1 AND field_id=$2 AND (season_id=$3 OR (status IN ('PLANNED','ACTIVE') AND (start_date IS NULL OR end_date IS NULL OR start_date>end_date OR (start_date<=$5 AND end_date>=$4)))) LIMIT 1",[a.tenant_id,a.field_id,b.season_id,period.start_date,period.end_date]);
+      if(occupied.rowCount)throw new ProgramHoldV1(409,"PLANNED_SEASON_ALREADY_EXISTS_OR_OVERLAPS");
+      const now=new Date((await c.query("SELECT clock_timestamp() AS now")).rows[0].now);
+      const ts=now.getTime();
+      const name=b.name;
+      const stable=createHash("sha256").update(`field_season_upsert_v1|${a.tenant_id}|${a.field_id}|${b.season_id}|${name}|${b.crop_code}|${period.start_date}|${period.end_date}|PLANNED`).digest("hex");
+      const record={type:"field_season_upserted_v1",entity:{tenant_id:a.tenant_id,field_id:a.field_id,season_id:b.season_id},payload:{name,crop:b.crop_code,start_date:period.start_date,end_date:period.end_date,status:"PLANNED",updated_ts_ms:ts,actor_id:a.actor_id,grant_source_ref:seasonGrantSource,...(reviewRef?{crop_review_id:reviewRef.id,crop_review_basis_sha256:reviewRef.hash}:{planning_semantics:"MANAGER_DECLARED_SINGLE_CROP_PLANNED_SEASON"})}};
+      assertCurrent();assertReviewCurrent?.();assertSeasonCreateCurrent!();
+      const fact=await c.query("INSERT INTO public.facts(fact_id,occurred_at,source,record_json) VALUES($1,$2::timestamptz,$3,$4::jsonb) ON CONFLICT(fact_id) DO NOTHING RETURNING fact_id",["fieldseason_"+stable,now.toISOString(),"control",JSON.stringify(record)]);
+      if(fact.rowCount!==1)throw new ProgramHoldV1(409,"PLANNED_SEASON_FACT_CONFLICT");
+      const index=await c.query("INSERT INTO public.field_season_index_v1(tenant_id,field_id,season_id,name,crop,start_date,end_date,status,created_ts_ms,updated_ts_ms) VALUES($1,$2,$3,$4,$5,$6,$7,'PLANNED',$8,$8) ON CONFLICT(tenant_id,field_id,season_id) DO NOTHING RETURNING season_id",[a.tenant_id,a.field_id,b.season_id,name,b.crop_code,period.start_date,period.end_date,ts]);
+      if(index.rowCount!==1)throw new ProgramHoldV1(409,"PLANNED_SEASON_INDEX_CONFLICT");
+  };
   let crop_selection:ProgramFactV1["payload"]["crop_selection"];
   if(b.crop_review_id){
     if(!assertReviewCurrent)throw new ProgramHoldV1(409,"CROP_REVIEW_READ_REQUIRED");
@@ -125,21 +146,7 @@ export async function createManagerProgramV1(c:PoolClient,a:ManagerAuthorityV1,i
     const selected=b.crop_code.toUpperCase()==="MAIZE"?"CORN":b.crop_code.toUpperCase();
     if(!Array.isArray(intent.crop_codes)||!intent.crop_codes.includes(selected))throw new ProgramHoldV1(409,"CROP_REVIEW_CANDIDATE_MISMATCH");
     if(b.create_planned_season){
-      // Explicit manager choice only. Use the existing season fact and index,
-      // never replace an existing season or assert planting. Same transaction as Program.
-      assertSeasonCreateCurrent!();
-      const occupied=await c.query("SELECT 1 FROM public.field_season_index_v1 WHERE tenant_id=$1 AND field_id=$2 AND (season_id=$3 OR (status IN ('PLANNED','ACTIVE') AND (start_date IS NULL OR end_date IS NULL OR start_date>end_date OR (start_date<=$5 AND end_date>=$4)))) LIMIT 1",[a.tenant_id,a.field_id,b.season_id,intent.target_start_date,intent.target_end_date]);
-      if(occupied.rowCount)throw new ProgramHoldV1(409,"PLANNED_SEASON_ALREADY_EXISTS_OR_OVERLAPS");
-      const now=new Date((await c.query("SELECT clock_timestamp() AS now")).rows[0].now);
-      const ts=now.getTime();
-      const name=b.name;
-      const stable=createHash("sha256").update(`field_season_upsert_v1|${a.tenant_id}|${a.field_id}|${b.season_id}|${name}|${b.crop_code}|${intent.target_start_date}|${intent.target_end_date}|PLANNED`).digest("hex");
-      const record={type:"field_season_upserted_v1",entity:{tenant_id:a.tenant_id,field_id:a.field_id,season_id:b.season_id},payload:{name,crop:b.crop_code,start_date:intent.target_start_date,end_date:intent.target_end_date,status:"PLANNED",updated_ts_ms:ts,actor_id:a.actor_id,grant_source_ref:seasonGrantSource,crop_review_id:b.crop_review_id,crop_review_basis_sha256:review.result.basis_sha256}};
-      assertCurrent();assertReviewCurrent();assertSeasonCreateCurrent!();
-      const fact=await c.query("INSERT INTO public.facts(fact_id,occurred_at,source,record_json) VALUES($1,$2::timestamptz,$3,$4::jsonb) ON CONFLICT(fact_id) DO NOTHING RETURNING fact_id",["fieldseason_"+stable,now.toISOString(),"control",JSON.stringify(record)]);
-      if(fact.rowCount!==1)throw new ProgramHoldV1(409,"PLANNED_SEASON_FACT_CONFLICT");
-      const index=await c.query("INSERT INTO public.field_season_index_v1(tenant_id,field_id,season_id,name,crop,start_date,end_date,status,created_ts_ms,updated_ts_ms) VALUES($1,$2,$3,$4,$5,$6,$7,'PLANNED',$8,$8) ON CONFLICT(tenant_id,field_id,season_id) DO NOTHING RETURNING season_id",[a.tenant_id,a.field_id,b.season_id,name,b.crop_code,intent.target_start_date,intent.target_end_date,ts]);
-      if(index.rowCount!==1)throw new ProgramHoldV1(409,"PLANNED_SEASON_INDEX_CONFLICT");
+      await createPlannedSeason({start_date:intent.target_start_date,end_date:intent.target_end_date},{id:b.crop_review_id,hash:review.result.basis_sha256});
     }else{
       const season=await c.query("SELECT start_date::text AS start_date,end_date::text AS end_date FROM public.field_season_index_v1 WHERE tenant_id=$1 AND field_id=$2 AND season_id=$3",[a.tenant_id,a.field_id,b.season_id]);
       if(season.rowCount!==1||season.rows[0].start_date!==intent.target_start_date||season.rows[0].end_date!==intent.target_end_date)
@@ -148,6 +155,7 @@ export async function createManagerProgramV1(c:PoolClient,a:ManagerAuthorityV1,i
     crop_selection={review_id:b.crop_review_id,review_basis_sha256:review.result.basis_sha256,selected_crop_code:selected,target_start_date:intent.target_start_date,target_end_date:intent.target_end_date,semantics:"MANAGER_SELECTED_CROP_FROM_REVIEW_INTENT_ONLY",...(b.selection_reason?{business_objective:b.business_objective??"IMPROVE_PROFIT",selection_reason:b.selection_reason}:{})};
     assertReviewCurrent();
   }
+  if(b.create_planned_season&&!b.crop_review_id)await createPlannedSeason(b.planned_season_period!);
   const programId="prg_r2_"+createHash("sha256").update(JSON.stringify([...scope(a),a.actor_id,b.request_id])).digest("hex");
   const existing=await c.query(`SELECT fact_id FROM public.facts WHERE ${predicate} LIMIT 1`,[...scope(a),programId]);
   if(existing.rows.length)throw new ProgramHoldV1(409,"PROGRAM_REQUEST_ALREADY_USED");
@@ -174,5 +182,5 @@ export async function editManagerProgramV1(c:PoolClient,a:ManagerAuthorityV1,pro
   assertYieldTargetCrop(b.targets,old.payload.crop_code,old.payload.crop_selection?.business_objective==="ACHIEVE_PRODUCTION_TARGET"||!!old.payload.targets?.yield_target_basis);
   if(b.targets.yield_target_basis&&old.payload.crop_selection&&old.payload.crop_selection.business_objective!=="ACHIEVE_PRODUCTION_TARGET")throw new ProgramHoldV1(400,"PRODUCTION_TARGET_OBJECTIVE_REQUIRED");
   await assertSeason(c,a,old.payload.season_id,old.payload.crop_code);
-  return append(c,a,{...old.payload,goal_profile:b.goal_profile,targets:b.targets,constraints:b.constraints,budget:b.budget},old.fact_id,assertCurrent);
+  return append(c,a,{...old.payload,goal_profile:b.goal_profile,targets:{...b.targets,...(b.targets.planned_area_ha===undefined&&old.payload.targets?.planned_area_ha!==undefined?{planned_area_ha:old.payload.targets.planned_area_ha}:{})},constraints:b.constraints,budget:b.budget},old.fact_id,assertCurrent);
 }
