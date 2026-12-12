@@ -101,7 +101,8 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     if(joint.realGateway)await joint.realGateway.login(page);else await page.getByRole('link',{name:'经理登录'}).click();
     // The explicit R2 build opens the farm workspace directly after OIDC callback.
     await page.getByRole('button',{name:'退出登录',exact:true}).waitFor();
-    if(await page.getByRole('heading',{name:'农场工作区',exact:true}).isVisible()){
+    if(joint.realGateway?.r2===true){
+     await page.getByRole('heading',{name:'农场工作区',exact:true}).waitFor();
      assert.equal(await page.getByLabel('田块标识',{exact:true}).isVisible(),false);
      console.log('PASS PRODUCT_R2_LOGIN_FARM_ENTRY_TEST_ONLY');
     }
@@ -125,7 +126,17 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
    await farmNav.getByRole('button',{name:'农场总览',exact:true}).click();
    await page.getByRole('region',{name:'农场总览'}).waitFor();
    await fieldNav.getByRole('button',{name:'田块档案',exact:true}).click();
-   await page.getByRole('region',{name:'田块档案'}).waitFor();
+   const archive=page.getByRole('region',{name:'田块档案'});
+   await archive.waitFor();
+   // Transport fault only: distinguish denied reads from an authorized empty record.
+   const geometryUrl=origin+root+'/geometry';
+   const deniedGeometry=route=>route.fulfill({status:403,json:{ok:false,error:'TEST_ONLY_GEOMETRY_READ_DENIED'}});
+   await page.route(geometryUrl,deniedGeometry);
+   await archive.getByRole('button',{name:'重新读取田块档案',exact:true}).click();
+   await archive.getByText(/边界：当前无读取权限/).waitFor();
+   await page.unroute(geometryUrl,deniedGeometry);
+   await archive.getByRole('button',{name:'重新读取田块档案',exact:true}).click();
+   await archive.getByText(/边界：已有登记边界|边界：待登记边界/).waitFor();
    await fieldNav.getByRole('button',{name:'生产资料',exact:true}).click();
    await page.getByRole('heading',{name:'土壤报告',exact:true}).waitFor();
    await farmNav.getByRole('button',{name:'资源资产',exact:true}).click();

@@ -67,7 +67,12 @@ export async function prepareRealManagerIdentity(cfg,{r2=false}={}){
   async function start(app){
    await app.listen({host:'127.0.0.1',port:14175});
    assert.equal((await fetch('http://127.0.0.1:14175/api/v1/manager/fields')).status,401);
-   const dist=resolve('apps/web/.local-manager-e2e01/dist');
+   // Use the identical explicit R2 build mode as the Owner's local product.
+   // This is the existing isolated browser fixture; reuse the same checkout's build across modes.
+   const dist=resolve(r2?'apps/web/.local-manager-r2-decide/dist':'apps/web/.local-manager-e2e01/dist');
+   if(r2){
+    try{await readFile(join(dist,'index.html'));}catch(e){if(e.code!=='ENOENT')throw e;execFileSync(process.execPath,[join(base,'build-web.mjs'),'--r2-decide'],{stdio:'inherit'});}
+   }
    const names=await readdir(join(dist,'assets'));
    const map=Object.fromEntries([['/manager',join(dist,'index.html')],...(r2?[['/manager/decisions',join(dist,'index.html')]]:[]),...names.map(n=>['/manager-assets/assets/'+n,join(dist,'assets',n)])]);
    await mkdir(join(dir,'.local'));await writeFile(join(dir,'.local','runtime-config.json'),JSON.stringify({expectedHead:sourceHead,keycloakClientSecret:cfg.site.secret}),{mode:0o600,flag:'wx'});
@@ -117,6 +122,6 @@ export function managerRoute(method,path,r2){
    const raw=await response.text();
    return {statusCode:response.status(),body:raw,json:()=>JSON.parse(raw)};
   }
-  return {identity,subject:cfg.site.subject,field,issuer,tenant,membership,origin,allowed,login,start,request,relogin,close};
+  return {identity,subject:cfg.site.subject,field,issuer,tenant,membership,origin,allowed,login,start,request,relogin,close,r2};
  }catch(e){await close();throw e;}
 }
