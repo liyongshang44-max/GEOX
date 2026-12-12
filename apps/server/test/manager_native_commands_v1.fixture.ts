@@ -418,6 +418,7 @@ try{
  assert.equal(successorBasis.basis.manager_soil_report.confirmation_fact_id,newReportConfirm.json().confirmation_fact_id);
  assert.equal(successorBasis.basis.manager_soil_report.original_sha256,newReport.original_sha256);
  assert.equal(successorBasis.basis.manager_soil_report.authority_ceiling,'MANAGER_CONFIRMED_REPORT_ASSERTION_ONLY');
+ assert.equal(successorBasis.basis.manager_soil_report.original_bytes,undefined);assert.equal(successorBasis.basis.manager_soil_report.candidates,undefined);
  assert.equal(successorBasis.basis.status,'PARTIAL');assert.equal(successorBasis.basis.action_authority,false);
  assert.deepEqual((await req('GET',r2Path+'/decision-bases/'+successorBasis.fact_id)).json().item,successorBasis);
  grants.delete('READ_SOIL_DOCUMENT');assert.equal((await req('GET',r2Path+'/decision-bases/'+successorBasis.fact_id)).statusCode,403);grants.add('READ_SOIL_DOCUMENT');
