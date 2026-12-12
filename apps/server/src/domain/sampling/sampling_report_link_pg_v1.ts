@@ -15,7 +15,7 @@ function need(ok:unknown,code:string):asserts ok{if(!ok)throw new Error(code);}
 // and after reading. readSamplingAuthority must re-authorize the actual native
 // caller (not a Manager grant translated into an AO-ACT context).
 export async function readSamplingReportLinkFromPgV1(c:PoolClient,authority:ManagerAuthorizerV1,soil:ManagerAuthorityV1,readSamplingAuthority:()=>AoActAuthContextV0|null,selection:ManagerSoilReportSelectionV1,refs:Refs){
- const field=soil.field_id;
+ const field=soil.field_id??'';
  need(field&&soil.action==='READ_SOIL_DOCUMENT','SAMPLING_LINK_REPORT_AUTHORITY');
  let nativeIdentity:string|undefined;
  function check(){

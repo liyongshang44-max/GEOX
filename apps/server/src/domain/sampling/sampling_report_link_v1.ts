@@ -36,7 +36,8 @@ export async function readSamplingReportLinkV1(scope:Scope,report:Report,refs:re
  const groups=new Map<string,Candidate[]>();
  for(const c of report.candidates){need(id(c.sample_id)&&id(c.analyte)&&typeof c.value==='number'&&Number.isFinite(c.value)&&typeof c.unit==='string'&&typeof c.method==='string','SAMPLING_LINK_CANDIDATE_INVALID');const g=groups.get(c.sample_id)??[];need(!g.some(r=>r.analyte===c.analyte),'SAMPLING_LINK_DUPLICATE_ANALYTE');g.push(c);groups.set(c.sample_id,g);}
  need(Array.isArray(refs)&&refs.length===groups.size,'SAMPLING_LINK_SAMPLE_COVERAGE');
- const seen=new Set<string>(),used=new Set<string>(),links=[];
+ const seen=new Set<string>(),used=new Set<string>();
+ const links:Array<Ref & {collector_actor_id:string;collected_at_ts:number;barcode:string;location_ref:string;depth_cm:number;lab_name:string|null}>=[];
  for(const ref of refs){
   need(ref&&Object.keys(ref).length===5&&id(ref.sample_id)&&groups.has(ref.sample_id)&&!seen.has(ref.sample_id),'SAMPLING_LINK_SAMPLE_COVERAGE');seen.add(ref.sample_id);
   for(const fid of [ref.receipt_fact_id,ref.lab_fact_id,ref.acceptance_fact_id]){need(id(fid)&&!used.has(fid),'SAMPLING_LINK_DUPLICATE_FACT');used.add(fid);}
@@ -49,7 +50,7 @@ export async function readSamplingReportLinkV1(scope:Scope,report:Report,refs:re
   need(time(p.created_at_ts)&&time(r.collected_at_ts)&&time(l.imported_at_ts)&&time(a.evaluated_at_ts)&&p.created_at_ts<=r.collected_at_ts&&r.collected_at_ts<=l.imported_at_ts&&l.imported_at_ts<=a.evaluated_at_ts,'SAMPLING_LINK_TIME');
   const rows=groups.get(ref.sample_id)!;
   need(obj(l.metrics)&&obj(l.units)&&rows.every(c=>c.sampled_on===new Date(r.collected_at_ts as number).toISOString().slice(0,10)&&Object.hasOwn(l.metrics as object,c.analyte)&&Object.hasOwn(l.units as object,c.analyte)&&same((l.metrics as Record<string,unknown>)[c.analyte],c.value)&&(l.units as Record<string,unknown>)[c.analyte]===c.unit),'SAMPLING_LINK_RESULT_MISMATCH');
-  links.push({sample_id:ref.sample_id,plan_fact_id:ref.plan_fact_id,receipt_fact_id:ref.receipt_fact_id,lab_fact_id:ref.lab_fact_id,acceptance_fact_id:ref.acceptance_fact_id,collector_actor_id:r.collector_actor_id,collected_at_ts:r.collected_at_ts,barcode:r.barcode,location_ref:r.location_ref,depth_cm:r.depth_cm,lab_name:l.lab_name??null});
+  links.push({sample_id:ref.sample_id,plan_fact_id:ref.plan_fact_id,receipt_fact_id:ref.receipt_fact_id,lab_fact_id:ref.lab_fact_id,acceptance_fact_id:ref.acceptance_fact_id,collector_actor_id:r.collector_actor_id,collected_at_ts:r.collected_at_ts,barcode:r.barcode,location_ref:r.location_ref,depth_cm:r.depth_cm,lab_name:typeof l.lab_name==='string'?l.lab_name:null});
  }
  links.sort((a,b)=>a.sample_id.localeCompare(b.sample_id));
  return {document_id:report.document_id,revision:report.revision,original_sha256:report.original_sha256,candidate_sha256:report.candidate_sha256,boundary_sha256:report.boundary_sha256,upload_fact_id:report.upload_fact_id,confirmation_fact_id:report.confirmation_fact_id,links,status:'EXACT_SAMPLING_REPORT_ASSOCIATION',report_support:'MANAGER_CONFIRMED_REPORT_ASSERTION_ONLY',sample_position_depth_method:'REPORT_ASSERTION_NOT_INDEPENDENTLY_VERIFIED',field_execution:'NOT_INDEPENDENTLY_VERIFIED',scientific_qualification:'NOT_ESTABLISHED',action_authority:false};

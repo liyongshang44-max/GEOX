@@ -512,6 +512,12 @@ try{
   const refs=[{sample_id:sample,plan_fact_id:plan.fact_id,receipt_fact_id:receipt.fact_id,lab_fact_id:lab.fact_id,acceptance_fact_id:acc.fact_id}];
   const linkInput={selection,refs};
   const link=()=>sreq('/fixture-asset-link',linkInput,samplingToken);
+  const badLabRes=await sreq('/api/v1/sampling/lab-result',{sample_id:sample,receipt_fact_id:receipt.fact_id,imported_at_ts:Date.now(),lab_name:'TEST_ONLY rejected laboratory result',metrics:{ph_water:6.4},units:{ph_water:'pH'},evidence_refs:[{kind:'fact_id',ref_id:doc.upload_fact_id}],quality_status:'INVALID'});
+  assert.equal(badLabRes.statusCode,200,badLabRes.body);const badLab=badLabRes.json();
+  const badAccRes=await sreq('/api/v1/sampling/acceptance/evaluate',{plan_id:plan.plan_id,plan_fact_id:plan.fact_id,sample_id:sample,receipt_fact_id:receipt.fact_id,import_id:badLab.import_id,lab_fact_id:badLab.fact_id});
+  assert.equal(badAccRes.statusCode,200,badAccRes.body);const badAcc=badAccRes.json();assert.equal(badAcc.verdict,'FAIL');
+  const badLink=await sreq('/fixture-asset-link',{selection,refs:[{...refs[0],lab_fact_id:badLab.fact_id,acceptance_fact_id:badAcc.fact_id}]},samplingToken);
+  assert.equal(badLink.statusCode,409,badLink.body);assert.equal(badLink.json().error,'SAMPLING_LINK_QUALITY');
   const beforeLink=(await admin.query("SELECT count(*)::int AS n FROM public.facts")).rows[0].n;
   const linked=await link();assert.equal(linked.statusCode,200,linked.body);const association=linked.json();
   assert.equal(association.status,'EXACT_SAMPLING_REPORT_ASSOCIATION');
