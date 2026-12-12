@@ -5,6 +5,8 @@ import {Pool} from 'pg';
 import {createManagerAuthorizerV1,type FormalIdentityPortV1,type ManagerActionV1,type GeoxLandGrantV1} from '../src/auth/manager_authority_v1.js';
 import {registerManagerPilotModuleV1,type ManagerPilotCompositionV1} from '../src/modules/product/registerManagerPilotModuleV1.js';
 import type {AdrRefV1} from '../src/domain/agronomy/adr_review_consumer_v1.js';
+import {loadManagerConfirmedSoilReportV1} from '../src/domain/field/manager_confirmed_soil_report_v1.js';
+import {calculateDeclaredWaterSupplyV1} from '../src/domain/field/declared_water_supply_v1.js';
 import {registerSamplingV1Routes} from '../src/routes/v1/sampling.js';
 import {requireAoActScopeV0} from '../src/auth/ao_act_authz_v0.js';
 import {readSamplingReportLinkFromPgV1} from '../src/domain/sampling/sampling_report_link_pg_v1.js';
@@ -21,6 +23,7 @@ const app=Fastify({logger:false});
 const tenant={issuer:'https://directory.fixture.invalid',id:'canonical-t',version:'1'};
 const member={...tenant,id:'member'}, issuer='https://idp.fixture.invalid';
 const t='p6_native_t',p='p6_native_p',g='p6_native_g',f='p6_native_f';
+const assetW2Field='asset-w2-independent-fixture';let assetW2Enabled=false;
 const issued=new WeakSet<object>();let active=true,allowCreate=false,wrongGroup=false;
 const grants=new Set<ManagerActionV1>();
 let inventoryMode:'normal'|'unavailable'|'stale'|'other-subject'|'duplicate'|'wrong-action'='normal';
@@ -31,7 +34,7 @@ const identity:FormalIdentityPortV1={kind:'FORMAL_PROVIDER_NEUTRAL_IDENTITY',
  invalidate(ctx){issued.delete(ctx as object);}
 };
 const authorityConfig:ManagerPilotCompositionV1={identity,issuer,canonicalTenantRef:tenant,async resolveLandGrant({field_id,action}){
- if(action==='CREATE_FIELD'?!allowCreate:field_id!==f||!grants.has(action))return null;
+ if(action==='CREATE_FIELD'?!allowCreate:(field_id!==f&&!(assetW2Enabled&&field_id===assetW2Field))||!grants.has(action))return null;
  const now=Date.now();return {status:'ACTIVE',issuer,subject:'human-native',canonical_tenant_ref:tenant,membership_ref:member,mapping_version:'1',source_ref:{...tenant,id:'grant'},actor_id:'p6_native_actor',tenant_id:t,project_id:p,group_id:wrongGroup?'other':g,field_id,action,checked_at:new Date(now).toISOString(),valid_until:new Date(now+30000).toISOString()} as GeoxLandGrantV1;
 }};
 authorityConfig.resolveLandInventory=async({assertion})=>{
@@ -537,5 +540,70 @@ try{
   proof('ASSET_NATIVE_PG_SAMPLING_REPORT_EXACT_ASSOCIATION_AND_DUAL_READ_AUTH_TEST_ONLY');
  }finally{await samplingApp.close();if(oldTokens===undefined)delete process.env.GEOX_TOKENS_JSON;else process.env.GEOX_TOKENS_JSON=oldTokens;}
 
+
+
+ // W1/W2: separate synthetic field, no change to any existing field or real customer.
+ active=true;allowCreate=true;
+ const w2Path=base+'/'+assetW2Field,w2Soil='/api/v1/fields/'+assetW2Field+'/soil-documents';
+ const w2Created=await req('POST',base,{field_id:assetW2Field,name:'TEST_ONLY independent corn acidity scenario',area_ha:null});
+ assert.equal(w2Created.statusCode,200,w2Created.body);assert.equal(w2Created.json().field_access_grant_issued,false);
+ grants.add('READ_FIELD_GEOMETRY');
+ assert.equal((await req('GET',w2Path+'/geometry')).statusCode,403);
+ assetW2Enabled=true;grants.add('UPDATE_FIELD');grants.add('UPLOAD_SOIL_DOCUMENT');grants.add('CONFIRM_SOIL_DOCUMENT');grants.add('READ_SOIL_DOCUMENT');
+ const emptyW2=await req('GET',w2Path+'/geometry');assert.equal(emptyW2.statusCode,200,emptyW2.body);
+ const w2Geo={type:'Polygon',coordinates:[[[-75.5,39],[-75.4895,39],[-75.4895,39.0105],[-75.5,39.0105],[-75.5,39]]]};
+ const setW2=await req('PUT',w2Path,{polygon_geojson:w2Geo,expected_updated_ts_ms:emptyW2.json().field_updated_ts_ms});
+ assert.equal(setW2.statusCode,200,setW2.body);
+ const w2Boundary=await req('GET',w2Path+'/geometry');assert.equal(w2Boundary.statusCode,200,w2Boundary.body);
+ const w2Area=w2Boundary.json().derived_boundary_area;
+ assert.equal(w2Area.semantics,'BOUNDARY_DERIVED_ESTIMATE_ONLY');assert.ok(w2Area.area_ha>100);
+ const registered=(await runtime.query("SELECT area_ha FROM public.field_index_v1 WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id=$4",[t,p,g,assetW2Field])).rows[0];
+ assert.equal(registered.area_ha,null);
+ console.log('ASSET_W1_AREA_INPUT_TEST_ONLY '+JSON.stringify({field_id:assetW2Field,boundary:w2Area,registered_area_ha:null,confirmed_arable_area_ha:null,planned_area_ha:100,planned_area_source:'DECLARED_SCENARIO_NOT_PERSISTED_PROGRAM'}));
+ const w2Id='asset-w2-corn-ph-correction';
+ const w2Csv=(ph:number)=>'sample_id,sampled_on,latitude_deg,longitude_deg,depth_top_cm,depth_bottom_cm,analyte,value,unit,method\nasset-w2-s1,2026-01-01,39.005,-75.495,0,20,ph_water,'+ph+',pH,water_1_1\n';
+ const uploadW2=async(ph:number,previous:any)=>{
+  const original_base64=Buffer.from(w2Csv(ph)).toString('base64');
+  const response=await req('POST',w2Soil,{document_id:w2Id,original_name:'test-only-corn-ph.csv',source_label:'TEST_ONLY synthetic correction; not measured soil or field improvement',original_base64,previous_original_sha256:previous?.original_sha256??null,previous_revision:previous?.revision??0});
+  assert.equal(response.statusCode,200,response.body);const d=response.json();
+  const confirmation=await req('POST',w2Soil+'/'+w2Id+'/confirm',{revision:d.revision,candidate_sha256:d.candidate_sha256,confirm:true});assert.equal(confirmation.statusCode,200,confirmation.body);
+  return {...d,confirmation_fact_id:confirmation.json().confirmation_fact_id,original_base64};
+ };
+ const low=await uploadW2(5.2,null),corrected=await uploadW2(6.2,low);
+ assert.equal(low.revision,1);assert.equal(corrected.revision,2);assert.equal(corrected.previous_original_sha256,low.original_sha256);
+ assert.notEqual(low.original_sha256,corrected.original_sha256);assert.notEqual(low.candidate_sha256,corrected.candidate_sha256);assert.equal(low.boundary_sha256,corrected.boundary_sha256);
+ const w2Manager=createManagerAuthorizerV1(authorityConfig);
+ const loadW2=async(d:typeof low,current:boolean)=>{
+  const grant=await w2Manager.authorize('fixture-native',assetW2Field,'READ_SOIL_DOCUMENT');
+  const c=await runtime.connect();
+  try{await c.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
+   const loaded=await loadManagerConfirmedSoilReportV1(c,grant,{document_id:w2Id,revision:d.revision,candidate_sha256:d.candidate_sha256},current);
+   w2Manager.assertCurrent(grant,assetW2Field,'READ_SOIL_DOCUMENT');await c.query('COMMIT');return loaded;
+  }catch(e){await c.query('ROLLBACK');throw e;}finally{c.release();}
+ };
+ const lo=await loadW2(low,false),hi=await loadW2(corrected,true);
+ assert.equal(lo.original_bytes.toString('base64'),low.original_base64);assert.equal(hi.original_bytes.toString('base64'),corrected.original_base64);
+ assert.equal(lo.metadata.confirmation_fact_id,low.confirmation_fact_id);assert.equal(hi.metadata.confirmation_fact_id,corrected.confirmation_fact_id);
+ assert.equal(lo.candidates[0].value,5.2);assert.equal(hi.candidates[0].value,6.2);
+ assert.deepEqual({...lo.candidates[0],value:6.2},hi.candidates[0]);
+ await assert.rejects(loadW2(low,true),/WORK_REPORT_BASIS_CHANGED/);
+ grants.delete('READ_SOIL_DOCUMENT');await assert.rejects(loadW2(corrected,true));grants.add('READ_SOIL_DOCUMENT');
+ for(const [d,loaded] of [[low,lo],[corrected,hi]] as const){
+  const readOriginal=await req('GET',w2Soil+'/'+w2Id+'/'+d.revision+'/original');assert.equal(readOriginal.statusCode,200,readOriginal.body);assert.equal(readOriginal.json().original_base64,d.original_base64);
+  console.log('ASSET_W2_EXACT_P2_REPORT_TEST_ONLY '+JSON.stringify({scope:{tenant_id:t,project_id:p,group_id:g,field_id:assetW2Field},...loaded.metadata,candidates:loaded.candidates,source_label:d.source_label,original_base64:d.original_base64,previous_original_sha256:d.previous_original_sha256}));
+ }
+ proof('ASSET_W2_NATIVE_PG_CORRECTED_PH_REPORT_EXACT_HISTORY_AND_READ_AUTH_TEST_ONLY');
+ // W3: purely declared supply, not a water-ledger observation or an ET/irrigation calculation.
+ const supplyInput={flow_m3_per_h:200,operating_hours_per_day:10,covered_area_ha:100,source_label:'TEST_ONLY declared scenario; no measured pump capacity or water right'};
+ const supply=calculateDeclaredWaterSupplyV1(supplyInput);
+ assert.equal(supply.volume_m3_per_day,2000);assert.equal(supply.equivalent_depth_mm_per_day,2);
+ assert.equal(supply.water_demand_mm_per_day,null);assert.equal(supply.actual_et_mm_per_day,null);assert.equal(supply.execution_authority,false);
+ assert.equal(calculateDeclaredWaterSupplyV1({...supplyInput,flow_m3_per_h:null}).volume_m3_per_day,null);
+ assert.equal(calculateDeclaredWaterSupplyV1({...supplyInput,covered_area_ha:null}).equivalent_depth_mm_per_day,null);
+ assert.equal(calculateDeclaredWaterSupplyV1({...supplyInput,operating_hours_per_day:0}).equivalent_depth_mm_per_day,0);
+ assert.throws(()=>calculateDeclaredWaterSupplyV1({...supplyInput,operating_hours_per_day:25}),/INPUT_INVALID/);
+ assert.throws(()=>calculateDeclaredWaterSupplyV1({...supplyInput,covered_area_ha:0}),/INPUT_INVALID/);
+ console.log('ASSET_W3_DECLARED_WATER_SUPPLY_TEST_ONLY '+JSON.stringify(supply));
+ proof('ASSET_W3_DECLARED_SUPPLY_ARITHMETIC_AND_UNKNOWN_SEMANTICS_TEST_ONLY');
 
 }finally{await app.close();await runtime.end();await admin.end();}
