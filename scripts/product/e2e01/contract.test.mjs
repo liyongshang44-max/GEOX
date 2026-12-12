@@ -198,3 +198,10 @@ test('R2 soil work is exact-field GET/POST only and never a dispatch route',()=>
  for(const p of [path+'/dispatch',path+'?scope=other',path+'%2f',path.replace(field,'other'),path.replace('prg_r2_x','..')])for(const m of ['GET','POST'])assert(!managerRoute(m,p,true));
  assert(!managerRoute('POST','/api/v1/ao-act/tasks',true));
 });
+
+
+test('R2 soil feedback is exact GET/POST only',()=>{
+ const path='/api/v1/manager/fields/'+field+'/programs/prg_r2_x/soil-work/work-1/feedback';
+ for(const m of ['GET','POST']){assert(managerRoute(m,path,true));assert(!managerRoute(m,path));assert(!managerRoute(m,path.replace(field,'foreign'),true));assert(!managerRoute(m,path+'?field_id=x',true));}
+ for(const m of ['PUT','PATCH','DELETE','HEAD'])assert(!managerRoute(m,path,true));
+});

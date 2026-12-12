@@ -7,6 +7,8 @@ import {captureManagerDecisionTimeBasisV1,readManagerDecisionTimeBasisV1,readLat
 
 import {savePreseasonSoilWorkV1,readPreseasonSoilWorkV1,SoilWorkHoldV1} from "../domain/program/preseason_soil_work_store_v1.js";
 
+import {recordPreseasonSoilFeedbackV1} from "../domain/program/preseason_soil_feedback_v1.js";
+
 const id=z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/);
 const exact=z.object({program_id:id,program_fact_id:id,request_id:id}).strict();
 const query=z.object({fact_id:id.optional()}).strict();
@@ -71,6 +73,19 @@ export function registerManagerDecisionWorkbenchV1(app:FastifyInstance,pool:Pool
    const w=await workPorts(req,c,a,current);
    return readPreseasonSoilWorkV1(c,w.scope,(req.params as any).program_id,w.ports);
  }));
+ const soilFeedback=async(req:FastifyRequest,c:PoolClient,a:ManagerAuthorityV1,current:()=>void,write:boolean)=>{
+   const token=/^Bearer ([^\s]+)$/i.exec(String(req.headers.authorization??""))?.[1];
+   if(!token||!a.field_id||Object.keys((req.query??{}) as object).length)throw new ProgramHoldV1(400,"WORK_REQUEST_INVALID");
+   const field=a.field_id;
+   const actions=["READ_FIELD_PROGRAM","READ_DECISION_BASIS","READ_SOIL_DOCUMENT"] as const;
+   const grants=await Promise.all(actions.map(action=>authority.authorize(token,field,action)));
+   for(const g of grants)if(g.actor_id!==a.actor_id||g.tenant_id!==a.tenant_id||g.project_id!==a.project_id||g.group_id!==a.group_id||g.field_id!==field||g.mapping_version!==a.mapping_version)throw new ProgramHoldV1(409,"WORK_READ_AUTHORITY_MISMATCH");
+   const check=()=>{current();grants.forEach((g,i)=>authority.assertCurrent(g,field,actions[i]));};
+   const p=req.params as {program_id:string;work_id:string};
+   return recordPreseasonSoilFeedbackV1(c,{program:grants[0],basis:grants[1],soil:grants[2],check},p.program_id,p.work_id,req.body,sources,write);
+ };
+ app.post(prefix+"/programs/:program_id/soil-work/:work_id/feedback",{bodyLimit:4096},(req,reply)=>run(req,reply,"WRITE_FIELD_PROGRAM",(c,a,current)=>soilFeedback(req,c,a,current,true)));
+ app.get(prefix+"/programs/:program_id/soil-work/:work_id/feedback",(req,reply)=>run(req,reply,"READ_FIELD_PROGRAM",(c,a,current)=>soilFeedback(req,c,a,current,false)));
  app.post(prefix+"/programs",{bodyLimit:32768},(req,reply)=>run(req,reply,"WRITE_FIELD_PROGRAM",async(c,a,current)=>{
    const input=managerProgramCreateV1.parse(req.body);
    if(!input.crop_review_id)return createManagerProgramV1(c,a,input,current);
