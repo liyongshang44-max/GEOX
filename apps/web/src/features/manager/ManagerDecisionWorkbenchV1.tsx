@@ -19,6 +19,8 @@ type Season={season_id:string;crop:string;start_date:string|null;end_date:string
 type Inputs={field_id:string;seasons:Season[];programs:Program[]};
 type Basis={fact_id:string;snapshot:{scope:{field_id:string;season_id:string};decision_time:string;assertions:{kind:string;value:unknown;source_ref:string;limitations:string[]}[]};basis:{status:string;decision_time:string;evidence_cutoff:string;program_fact_id:string;missing_sources:string[];state_refs:string[];forecast_refs:string[];knowledge_claim_refs:string[];freshness:string;uncertainty:string;action_authority:false;production_eligible:false;source_trace?:{approval_ref:string;authority_state:'TRACE_ONLY';mcft:{scope:{season_id:string;zone_id:string};state_record:{object_ref:string;object_hash:string;logical_time:string};forecast_record:{object_ref:string;object_hash:string;logical_time:string};semantics:string}|null;adr:{review_id:string;journal_sha256:string;assessment_refs:{logical_id:string;version:string;semantic_hash:string}[];recorded_at:string;semantics:string}|null}}};
 
+type SoilWork={fact_id:string;created_at:string;draft:{work_id:string;scope:{field_id:string};program_id:string;program_fact_id:string;basis_fact_id:string;season_id:string;status:'DRAFT';reason:string;responsible_party:string|null;persisted:true;action_authority:false;expected_deliverable:'SOIL_TEST_REPORT';responsible_party_semantics:'DECLARED_NOT_ASSIGNED';scientific_qualification:'NOT_ESTABLISHED'}};
+type SoilFeedback={fact_id:string;feedback:{work_id:string;program_id:string;successor_program_fact_id:string;successor_basis_fact_id:string;report:{document_id:string;revision:number;candidate_sha256:string;confirmation_fact_id:string;authority_ceiling:string};decision:'REVISE'|'MAINTAIN';reason:string;sampling_execution:'NOT_ESTABLISHED';scientific_consumption:'NOT_ESTABLISHED';status:'MANAGER_FEEDBACK_RECORDED';action_authority:false}};
 const cropName=(x:string)=>({CORN:'玉米',MAIZE:'玉米',SOYBEAN:'大豆',WHEAT:'小麦'} as Record<string,string>)[x.toUpperCase()]??x;
 const cropCode=(x:string)=>x.toUpperCase()==='MAIZE'?'CORN':x.toUpperCase();
 const matchesSeason=(s:Season,r:Review,crop:string)=>cropCode(s.crop??'')===cropCode(crop)&&s.start_date===r.intent.target_start_date&&s.end_date===r.intent.target_end_date&&['PLANNED','ACTIVE'].includes(s.status);
@@ -60,6 +62,12 @@ function Workbench({transport,land}:{transport:ManagerTransport;land:ManagedFiel
  const [showReview,setShowReview]=React.useState(false),[selectedReview,setSelectedReview]=React.useState<Review|null>(null),[newSeason,setNewSeason]=React.useState(false),[seasonId,setSeasonId]=React.useState(''),[chosenCrop,setChosenCrop]=React.useState('');
  const [reviews,setReviews]=React.useState<Review[]|null>(null),[viewReviewId,setViewReviewId]=React.useState(''),[boundary,setBoundary]=React.useState<Boundary|null>(null),[docs,setDocs]=React.useState<SoilDoc[]|null>(null),[contextLoading,setContextLoading]=React.useState(true),[reviewLoading,setReviewLoading]=React.useState(false),[assessmentUnknown,setAssessmentUnknown]=React.useState<string[]>([]);
  const [recorded,setRecorded]=React.useState<RetainedPublicContext|null>(null);
+ const [workRead,setWorkRead]=React.useState<{programFact:string;items:SoilWork[]}|null>(null);
+ const [workReason,setWorkReason]=React.useState(''),[workParty,setWorkParty]=React.useState('');
+ const [workChoice,setWorkChoice]=React.useState(''),[reportChoice,setReportChoice]=React.useState('');
+ const [feedbackDecision,setFeedbackDecision]=React.useState<''|'REVISE'|'MAINTAIN'>(''),[feedbackReason,setFeedbackReason]=React.useState('');
+ const [feedbackRead,setFeedbackRead]=React.useState<{programFact:string;workId:string;item:SoilFeedback|null}|null>(null);
+ React.useEffect(()=>{setWorkRead(null);setWorkReason('');setWorkParty('');setWorkChoice('');setReportChoice('');setFeedbackDecision('');setFeedbackReason('');setFeedbackRead(null);},[current?.fact_id]);
  // Drafts are isolated per review and crop; nothing is persisted until manager selects and saves a Program.
  const [targetDrafts,setTargetDrafts]=React.useState<Record<string,TargetDraft>>({});
  const targetKey=(r:Review,crop:string)=>JSON.stringify([r.review_id,cropCode(crop)]);
@@ -85,7 +93,7 @@ function Workbench({transport,land}:{transport:ManagerTransport;land:ManagedFiel
   const gen=++reviewGeneration.current;setReviewDetail(null);setReviewLoading(false);
   if(!viewReview||contextLoading)return;
   setReviewLoading(true);const rid=viewReview.review_id;
-  let cancelled=false,timer:ReturnType<typeof setTimeout>|undefined;
+  let cancelled=false,timer:ReturnType<typeof setTimeout>|undefined,renewTimer:ReturnType<typeof setTimeout>|undefined;
   const current=()=>!cancelled&&alive.current&&gen===reviewGeneration.current;
   const climateRead=Promise.allSettled([api.climateContext(field,rid)]).then(([c])=>c.status==='fulfilled'&&c.value.field_id===field&&c.value.review_id===rid?c.value:null);
   const load=async(previous?:Assessment)=>{
@@ -103,16 +111,33 @@ function Workbench({transport,land}:{transport:ManagerTransport;land:ManagedFiel
    }
    if(!current())return;
    if(scientific?.provenance==='OWNER_NATIVE_HISTORICAL'){
-    if(scientific.display_status!=='AUTHORIZED_RECORDED_RESULT'||!Number.isFinite(Date.parse(scientific.valid_until??''))||Date.parse(scientific.valid_until??'')<=Date.now())scientific={...scientific,display_status:'DISPLAY_PERMISSION_NOT_ESTABLISHED',assessments:[]};
-    else {
-     // A display grant is short-lived; do not leave scientific codes visible after expiry.
-     const end=Date.parse(scientific.valid_until!);
-     timer=setTimeout(()=>{if(current())setReviewDetail(old=>old?.id===rid&&old.scientific?.provenance==='OWNER_NATIVE_HISTORICAL'?{...old,scientific:{...old.scientific,display_status:'DISPLAY_PERMISSION_NOT_ESTABLISHED',assessments:[]}}:old);},Math.max(0,end-Date.now()));
-    }
+    // The current response only grants a short read window. Revalidate via the
+    // same GET; never extend locally or POST another native evaluation.
+    type Historical=ScientificResult&{review_id?:string;basis_sha256?:string;checkpoint_sha256?:string;receipt_sha256?:string};
+    const denied=(s:ScientificResult):ScientificResult=>({...s,display_status:'DISPLAY_PERMISSION_NOT_ESTABLISHED',assessments:[]});
+    const identity=(s:Historical)=>JSON.stringify([s.review_id,s.basis_sha256,s.checkpoint_sha256,s.receipt_sha256,s.assessments.map(a=>[a.crop_code,a.assessment_ref.kind,a.assessment_ref.logical_id,a.assessment_ref.version,a.assessment_ref.semantic_hash])]);
+    const valid=(s:Historical)=>s.provenance==='OWNER_NATIVE_HISTORICAL'&&s.status==='OWNER_NATIVE_EVALUATIONS_RECORDED'&&s.display_status==='AUTHORIZED_RECORDED_RESULT'&&s.action_authority===false&&s.review_id===rid&&!!s.basis_sha256&&!!s.checkpoint_sha256&&!!s.receipt_sha256&&s.assessments.length===2&&s.assessments[0].crop_code==='CORN'&&s.assessments[1].crop_code==='SOYBEAN'&&Number.isFinite(Date.parse(s.valid_until??''))&&Date.parse(s.valid_until??'')>Date.now();
+    const publish=(s:ScientificResult)=>{if(current())setReviewDetail(old=>old?.id===rid&&old.scientific?.provenance==='OWNER_NATIVE_HISTORICAL'?{...old,scientific:s}:old);};
+    const arm=(s:Historical)=>{
+     const end=Date.parse(s.valid_until!),remaining=end-Date.now();let active=true;
+     const hide=()=>{if(!active)return;active=false;if(timer!==undefined)clearTimeout(timer);if(renewTimer!==undefined)clearTimeout(renewTimer);publish(denied(s));};
+     timer=setTimeout(hide,Math.max(0,remaining));
+     renewTimer=setTimeout(async()=>{
+      if(!current()||!active)return;
+      if(Date.now()>=end){hide();return;}
+      try{
+       const fresh:Historical=await api.scientificResult(field,rid);
+       if(!current()||!active)return;
+       if(Date.now()>=end||!valid(fresh)||Date.parse(fresh.valid_until!)<=end||identity(fresh)!==identity(s)){hide();return;}
+       active=false;if(timer!==undefined)clearTimeout(timer);publish(fresh);arm(fresh);
+      }catch{if(current())hide();}
+     },Math.max(0,remaining-Math.min(2000,remaining/2)));
+    };
+    if(valid(scientific))arm(scientific);else scientific=denied(scientific);
    }
    setReviewDetail({id:rid,climate,scientific,assessment});setReviewLoading(false);
   };
-  void load();return()=>{cancelled=true;if(timer!==undefined)clearTimeout(timer);};
+  void load();return()=>{cancelled=true;if(timer!==undefined)clearTimeout(timer);if(renewTimer!==undefined)clearTimeout(renewTimer);};
  },[viewReviewId,contextLoading, reviews]);
  const choose=(r:Review,crop:string)=>{
   const existing=inputs?.seasons.filter(s=>matchesSeason(s,r,crop))??[];
@@ -164,6 +189,30 @@ function Workbench({transport,land}:{transport:ManagerTransport;land:ManagedFiel
   }
  };
  const open=async(program:string)=>{const p=await call<Program>("GET","/programs/"+part(program));accept(p);try{await lookupBasis(p);}catch{/* Independent basis access may be denied. */}};
+ // FOP accepted endpoints: planning notes and manager feedback only.
+ // Existing Program/Basis readers and the shared write lock remain authoritative.
+ const workPath=(p:Program)=>'/programs/'+part(p.payload.program_id)+'/soil-work';
+ const validWork=(p:Program,w:SoilWork)=>id(w.fact_id)&&w.fact_id===w.draft.work_id&&w.draft.scope.field_id===field&&w.draft.program_id===p.payload.program_id&&w.draft.season_id===p.payload.season_id&&w.draft.status==='DRAFT'&&w.draft.persisted===true&&w.draft.action_authority===false&&w.draft.responsible_party_semantics==='DECLARED_NOT_ASSIGNED'&&w.draft.scientific_qualification==='NOT_ESTABLISHED';
+ const readWorks=async(p:Program)=>{
+  setWorkRead(null);setFeedbackRead(null);
+  const items=await call<SoilWork[]>('GET',workPath(p));
+  if(!Array.isArray(items)||items.some(w=>!validWork(p,w)))throw Error('生产准备工作范围或回执不符');
+  if(alive.current){setWorkRead({programFact:p.fact_id,items});setWorkChoice(old=>items.some(w=>w.fact_id===old)?old:'');}
+  return items;
+ };
+ const readFeedback=async(p:Program,w:SoilWork)=>{
+  setFeedbackRead(null);
+  const item=await call<SoilFeedback|null>('GET',workPath(p)+'/'+part(w.fact_id)+'/feedback');
+  if(item&&(!id(item.fact_id)||item.feedback.work_id!==w.fact_id||item.feedback.program_id!==p.payload.program_id||item.feedback.action_authority!==false||item.feedback.scientific_consumption!=='NOT_ESTABLISHED'||item.feedback.sampling_execution!=='NOT_ESTABLISHED'))throw Error('反馈记录范围或权限不符');
+  if(alive.current)setFeedbackRead({programFact:p.fact_id,workId:w.fact_id,item});
+  return item;
+ };
+ const visibleWorks=current&&workRead?.programFact===current.fact_id?workRead.items:null;
+ const selectedWork=visibleWorks?.find(w=>w.fact_id===workChoice);
+ const selectedFeedback=current&&feedbackRead?.programFact===current.fact_id&&feedbackRead.workId===workChoice?feedbackRead: null;
+ const reportOptions=docs?.filter(d=>d.latest_revision&&d.current_context_eligible)??[];
+ const selectedReport=reportOptions.find(d=>JSON.stringify([d.document_id,d.revision,d.candidate_sha256])===reportChoice);
+ const basisReady=!!current&&!!basis&&basisState==='saved'&&basis.basis.program_fact_id===current.fact_id&&basis.basis.status==='PARTIAL';
  const patch=(k:keyof Form,value:Form[keyof Form])=>setForm(v=>({...v,[k]:value}));
  const textInput=(label:string,k:keyof Form,type="text")=><label>{label}<input aria-label={label} type={type} value={String(form[k])} onChange={e=>patch(k,e.target.value)} disabled={busy}/></label>;
  const button=(label:string,fn:()=>Promise<void>,disabled=false)=><button className="customerButton" type="button" onClick={()=>void run(fn)} disabled={busy||disabled}>{label}</button>;
@@ -263,6 +312,33 @@ function Workbench({transport,land}:{transport:ManagerTransport;land:ManagedFiel
   {basis&&<p>已保存资料编号：{basis.fact_id}</p>}
   {basis&&<><p>状态：{basis.basis.status} · {basis.basis.decision_time}</p><p>证据截止：{basis.basis.evidence_cutoff}</p><p>计划版本：{basis.basis.program_fact_id}</p><p>缺失来源：{basis.basis.missing_sources.join("、")||"无"}</p><p>新鲜度：{basis.basis.freshness}；不确定性：{basis.basis.uncertainty}</p>{basis.basis.source_trace&&<section aria-label="精确来源引用"><h3>精确来源引用（仅追溯）</h3><p>以下为原生对象身份及历史依据，不代表当前根区观测、科学资格或行动建议。</p>{basis.basis.source_trace.mcft&&<><p>MCFT 模型状态 · 作物季 {basis.basis.source_trace.mcft.scope.season_id} · 区域 {basis.basis.source_trace.mcft.scope.zone_id}</p><p>状态 {basis.basis.source_trace.mcft.state_record.object_ref} · {basis.basis.source_trace.mcft.state_record.logical_time}</p><p>预测 {basis.basis.source_trace.mcft.forecast_record.object_ref} · {basis.basis.source_trace.mcft.forecast_record.logical_time}</p></>}{basis.basis.source_trace.adr&&<><p>ADR 历史适用性评价 · {basis.basis.source_trace.adr.review_id} · {basis.basis.source_trace.adr.recorded_at}</p><p>原生评价引用数：{basis.basis.source_trace.adr.assessment_refs.length}；未证明适用于本决策动作。</p></>}<details><summary>对象 hash 与时点</summary><pre>{JSON.stringify(basis.basis.source_trace,null,2)}</pre></details></section>}<details><summary>精确声明及来源</summary><pre>{JSON.stringify(basis.snapshot.assertions,null,2)}</pre></details></>}
  </details></ProductSectionCard>}
+ {current&&<ProductSectionCard title="06 生产准备与资料反馈">
+  <p>以当前经营计划及其决策资料为依据。此处仅记录经理声明的土壤调查与检测需求，不是采样方案、现场派发或科学推荐。</p>
+  {button("读取生产准备工作",()=>readWorks(current).then(()=>{}))}
+  {visibleWorks===null?<p>尚未读取本计划的准备工作。</p>:visibleWorks.length===0?<p>暂无已记录准备工作。</p>:<><label>已保存准备工作<select aria-label="已保存准备工作" value={workChoice} disabled={busy} onChange={e=>{setWorkChoice(e.target.value);setFeedbackRead(null);setReportChoice('');setFeedbackDecision('');setFeedbackReason('');}}><option value="">选择工作</option>{visibleWorks.map(w=><option key={w.fact_id} value={w.fact_id}>{w.draft.reason} · {w.created_at}</option>)}</select></label></>}
+  {basisReady&&current.payload.status==='DRAFT'&&<><label>土壤资料获取理由<textarea aria-label="土壤资料获取理由" maxLength={1000} value={workReason} disabled={busy||unknown} onChange={e=>setWorkReason(e.target.value)}/></label><label>拟负责人员或单位（可选，未指派）<input aria-label="拟负责人员或单位" maxLength={256} value={workParty} disabled={busy||unknown} onChange={e=>setWorkParty(e.target.value)}/></label>{button("确认并保存资料获取工作",async()=>{
+    if(!basisReady||!basis||!workReason.trim())throw Error('先确认当前版本决策资料及工作理由');
+    const saved=await call<SoilWork>('POST',workPath(current),{request_id:crypto.randomUUID(),expected_program_fact_id:current.fact_id,basis_fact_id:basis.fact_id,reason:workReason.trim(),responsible_party:workParty.trim()||null});
+    if(!validWork(current,saved)||saved.draft.program_fact_id!==current.fact_id||saved.draft.basis_fact_id!==basis.fact_id){setUnknown(true);throw Error('准备工作写入回执不符，请先回读');}
+    setWorkReason('');setWorkParty('');
+    const items=await readWorks(current);if(!items.some(w=>w.fact_id===saved.fact_id))throw Error('已取得保存回执，尚未确认回读；不要重复保存');
+    setWorkChoice(saved.fact_id);
+   },unknown||!workReason.trim())}</>}
+  {!basisReady&&<p>当前计划的决策资料未确认，暂不能保存新的资料获取工作。</p>}
+  {selectedWork&&<section aria-label="准备工作详情"><h3>土壤调查与检测</h3><p>工作理由：{selectedWork.draft.reason}</p><p>拟负责人：{selectedWork.draft.responsible_party??'未声明'}（未指派）</p><p>工作依据：{selectedWork.draft.program_fact_id} / {selectedWork.draft.basis_fact_id}</p><p>预期资料：土壤检测报告。采样执行、科学消费及实际生产影响尚未建立。</p>
+   {button("读取资料反馈与修订记录",()=>readFeedback(current,selectedWork).then(()=>{}))}
+   {selectedFeedback?.item?<><h3>已记录经理反馈</h3><p>{selectedFeedback.item.feedback.decision==='REVISE'?'修订计划':'维持计划'}：{selectedFeedback.item.feedback.reason}</p><p>报告：{selectedFeedback.item.feedback.report.document_id} · 版本 {selectedFeedback.item.feedback.report.revision}</p><p>后继计划版本：{selectedFeedback.item.feedback.successor_program_fact_id}；决策资料：{selectedFeedback.item.feedback.successor_basis_fact_id}</p><p>仅经理关联的报告与决策记录；不是采样验收或科学消费证明。</p></>:<p>{selectedFeedback?'尚无已保存反馈。':'尚未读取反馈。'}</p>}
+   {selectedFeedback&&!selectedFeedback.item&&<><p>先使用“补充资料 / 新建候选比较”中的现有土壤资料入口取得并确认真实报告，再按报告保存新计划版本及其决策资料。只有工作原版本的直接后继可记录反馈。</p>
+   {basisReady&&current.payload.revision?.previous_fact_id===selectedWork.draft.program_fact_id?<><label>已确认的土壤报告<select aria-label="已确认的土壤报告" disabled={busy||unknown} value={reportChoice} onChange={e=>setReportChoice(e.target.value)}><option value="">选择当前有效报告</option>{reportOptions.map(d=><option key={d.document_id+':'+d.revision} value={JSON.stringify([d.document_id,d.revision,d.candidate_sha256])}>{d.original_name} · 版本 {d.revision}</option>)}</select></label>
+   <label>经理决策影响<select aria-label="经理决策影响" disabled={busy||unknown} value={feedbackDecision} onChange={e=>setFeedbackDecision(e.target.value as typeof feedbackDecision)}><option value="">请选择</option><option value="REVISE">修订计划</option><option value="MAINTAIN">有依据地维持计划</option></select></label><label>反馈理由<textarea aria-label="反馈理由" maxLength={1000} disabled={busy||unknown} value={feedbackReason} onChange={e=>setFeedbackReason(e.target.value)}/></label>
+   {button("保存资料反馈",async()=>{
+    if(!basis||!basisReady||!selectedReport||!feedbackDecision||!feedbackReason.trim())throw Error('请选择精确报告、后继依据及反馈理由');
+    const saved=await call<SoilFeedback>('POST',workPath(current)+'/'+part(selectedWork.fact_id)+'/feedback',{document_id:selectedReport.document_id,revision:selectedReport.revision,candidate_sha256:selectedReport.candidate_sha256,successor_program_fact_id:current.fact_id,successor_basis_fact_id:basis.fact_id,decision:feedbackDecision,reason:feedbackReason.trim()});
+    if(saved.feedback.work_id!==selectedWork.fact_id||saved.feedback.successor_program_fact_id!==current.fact_id||saved.feedback.successor_basis_fact_id!==basis.fact_id||saved.feedback.action_authority!==false){setUnknown(true);throw Error('反馈回执不符，请先回读');}
+    const item=await readFeedback(current,selectedWork);if(!item||item.fact_id!==saved.fact_id)throw Error('反馈已回执，尚未取得精确回读；不要重复保存');
+   },unknown||!selectedReport||!feedbackDecision||!feedbackReason.trim())}</>:<p>当前尚未具备工作原版本的直接后继计划与决策资料，不可保存反馈。</p>}</>}
+  </section>}
+ </ProductSectionCard>}
  </div>
  {busy&&<p role="status">等待服务端回执，勿重复操作。</p>}{error&&<p role="alert">{error}</p>}{unknown&&<p role="alert">未知写入结果：本会话禁止再次写入，请先核对持久化记录。</p>}
  </ProductPageShell>;
