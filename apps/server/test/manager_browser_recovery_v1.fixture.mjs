@@ -377,7 +377,8 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
      await page.getByRole('button',{name:'重新读取作物季档案',exact:true}).click();await box.getByRole('button',{name:'历史生产实绩',exact:true}).click();await box.getByLabel('资料所属作物季',{exact:true}).selectOption(joint.r2.intake.season);
      const hist=box.getByRole('region',{name:'历史生产实绩',exact:true});await hist.getByRole('button',{name:'录入资料',exact:true}).click();await hist.getByLabel('实际收获商品',{exact:true}).fill('TEST_ONLY grain');await hist.getByLabel('实际播种日期',{exact:true}).fill('2024-04-10');await hist.getByLabel('实际收获日期',{exact:true}).fill('2024-10-10');await hist.getByLabel('实际播种面积 ha',{exact:true}).fill('98');await hist.getByLabel('实际收获面积 ha',{exact:true}).fill('97');await hist.getByLabel('实际收获重量',{exact:true}).fill('800');await hist.getByLabel('重量单位',{exact:true}).selectOption('t');await fillSource(hist,'TEST_ONLY historical fixture','2024-10-11');await saveInput(hist,root+'/historical-production/'+joint.r2.intake.season);
      await hist.getByRole('button',{name:'返回当前生产计划',exact:true}).click();await page.getByText('计划版本与历史',{exact:true}).waitFor();
-     console.log('PASS PRODUCT_MANAGER_NATIVE_INTAKE_SAVE_CORRECT_REVOKE_AND_RETURN_PLAN_TEST_ONLY');
+     const savedConditions=page.getByRole('region',{name:'当前计划的实际生产资料'});await savedConditions.getByText(/计划面积超过已声明可耕面积/).waitFor();await savedConditions.getByText(/TEST_ONLY seed/).waitFor();await savedConditions.getByText(/2,000 m³\/day/).waitFor();
+     console.log('PASS PRODUCT_MANAGER_NATIVE_INTAKE_SAVE_CORRECT_REVOKE_AND_RETURN_PLAN_TEST_ONLY');console.log('PASS PRODUCT_PLAN_CONSUMES_CURRENT_SEASON_DECLARATIONS_WITHOUT_PROMOTION_TEST_ONLY');
     }
     if(joint.r2.w3){
      const before=await joint.r2.w3.factCount(),path=root+'/programs/'+program.payload.program_id+'/water-reference';
