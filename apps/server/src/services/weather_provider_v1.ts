@@ -1,3 +1,5 @@
+import {validManagerPolygonV1} from '../domain/field/manager_polygon_v1.js';
+import {digest} from '../domain/field/soil_csv_p2_v1.js';
 export type WeatherEventType = "RAIN" | "FORECAST_RAIN" | "UNKNOWN";
 
 export type WeatherEventV1 = {
@@ -249,4 +251,51 @@ export function validExactFieldWeatherGridV1(w:FieldWeatherGridV1,location:Weath
  const instant=(x:unknown):x is string=>typeof x==='string'&&Number.isFinite(Date.parse(x))&&new Date(Date.parse(x)).toISOString()===x;
  const window=(points:FieldWeatherGridPointV1[])=>Array.isArray(points)&&points.length===24&&points.every((p,i)=>!!p&&instant(p.time_utc)&&Date.parse(p.time_utc)%3600000===0&&Number.isFinite(p.temperature_c)&&Number.isFinite(p.precipitation_mm)&&p.precipitation_mm>=0&&(p.et0_mm===null||Number.isFinite(p.et0_mm)&&p.et0_mm>=0)&&(i===0||Date.parse(p.time_utc)-Date.parse(points[i-1].time_utc)===3600000));
  return !!w&&w.source==='OPEN_METEO_FORECAST_GRID'&&w.semantics==='MODEL_GRID_ESTIMATES_NOT_FIELD_OBSERVATIONS'&&w.provider_issue_time===null&&w.location?.latitude===location.latitude&&w.location?.longitude===location.longitude&&instant(w.retrieved_at)&&window(w.past)&&window(w.future)&&Date.parse(w.future[0].time_utc)-Date.parse(w.past[23].time_utc)===7200000;
+}
+
+// Trusted composition binds one exact current field/boundary. No grant issuer,
+// timer, background requests or persistence. An existing authorized host calls read.
+export type FieldWeatherRefreshBindingV1={
+ tenant_id:string;project_id:string;group_id:string;field_id:string;
+ geometry:unknown;updated_ts_ms:string;boundary_sha256:string;
+};
+export function createExactFieldWeatherRefreshV1(binding:FieldWeatherRefreshBindingV1,ports:{
+ assertCurrent:(binding:Readonly<FieldWeatherRefreshBindingV1>)=>void|Promise<void>;
+ loadApiKey:()=>string|Promise<string>;fetcher:typeof fetch;clock?:()=>number;
+}){
+ const b=structuredClone(binding),hour=3600000;
+ if(!b||![b.tenant_id,b.project_id,b.group_id,b.field_id].every(x=>typeof x==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(x))||
+ !validManagerPolygonV1(b.geometry)||typeof b.updated_ts_ms!=='string'||!/^\d+$/.test(b.updated_ts_ms)||
+ digest({geometry:b.geometry,updated_ts_ms:b.updated_ts_ms})!==b.boundary_sha256||
+ typeof ports.assertCurrent!=='function'||typeof ports.loadApiKey!=='function'||typeof ports.fetcher!=='function')throw Error('FIELD_WEATHER_REFRESH_BINDING_REQUIRED');
+ const location=computeGeometryCentroidV1(b.geometry);
+ if(!location)throw Error('FIELD_WEATHER_EXACT_LOCATION_REQUIRED');
+ const clock=ports.clock??Date.now;
+ let lastNow=-Infinity;
+ const now=()=>{const t=clock();if(!Number.isSafeInteger(t)||t<lastNow)throw Error('FIELD_WEATHER_REFRESH_CLOCK_INVALID');lastNow=t;return t;};
+ const current=async()=>{await ports.assertCurrent(structuredClone(b));};
+ let cache:{value:FieldWeatherGridV1;until:number}|null=null,retryAt=0,inFlight:Promise<FieldWeatherGridV1>|null=null;
+ const refresh=async()=>{
+  await current();const start=now(),key=await ports.loadApiKey();await current();
+  const value=await readExactFieldWeatherGridV1(location,key,async(input,init)=>{
+   await current();const r=await ports.fetcher(input,init);await current();return r;
+  },now);
+  await current();const end=now();
+  if(!validExactFieldWeatherGridV1(value,location)||Date.parse(value.retrieved_at)<start||Date.parse(value.retrieved_at)>end||
+   Date.parse(value.past[23].time_utc)!==Math.floor(start/hour)*hour||Math.floor(end/hour)!==Math.floor(start/hour))throw Error('FIELD_WEATHER_REFRESH_WINDOW_CHANGED');
+  cache={value:structuredClone(value),until:Math.min(end+300000,(Math.floor(start/hour)+1)*hour)};
+  retryAt=0;return value;
+ };
+ async function read(){
+  await current();const t=now();
+  if(cache&&t<cache.until){await current();if(cache&&now()<cache.until)return structuredClone(cache.value);}
+  if(!inFlight){
+   if(now()<retryAt)throw Error('FIELD_WEATHER_REFRESH_COOLDOWN');
+   inFlight=refresh().catch(e=>{cache=null;retryAt=now()+60000;throw e;}).finally(()=>{inFlight=null;});
+  }
+  const value=await inFlight;await current();
+  if(!cache||now()>=cache.until)throw Error('FIELD_WEATHER_REFRESH_EXPIRED');
+  return structuredClone(value);
+ }
+ return {read};
 }

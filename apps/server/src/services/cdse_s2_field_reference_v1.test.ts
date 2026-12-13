@@ -2,8 +2,8 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {deflateSync} from 'node:zlib';
-import {digest} from '../domain/field/soil_csv_p2_v1.js';
-import {readCdseS2FieldReferenceV1,readCdseS2FieldSeriesV1,type S2FieldRequestV1,type S2FieldPortsV1} from './cdse_s2_field_reference_v1.js';
+import {digest,sha256} from '../domain/field/soil_csv_p2_v1.js';
+import {prepareCdseS2SpatialIndexRequestV1,readCdseS2FieldReferenceV1,readCdseS2FieldSeriesV1,type S2FieldRequestV1,type S2FieldPortsV1} from './cdse_s2_field_reference_v1.js';
 const id='S2B_MSIL2A_20251210T105309_N0511_R051_T31UET_20251210T130000';
 const id2='S2A_MSIL2A_20251211T105509_N0511_R051_T31UET_20251211T140000';
 const start='2025-12-10T00:00:00.000Z',end='2025-12-11T00:00:00.000Z';
@@ -37,3 +37,21 @@ test('actual evalscript selects exact product and masks cloud/no-data; no silent
 test('selected scene series shares one catalog, keeps precise chronological products and decodes each map',async()=>{const f=fixture({twoScenes:true}),{scene_id,...q}=request();const r=await readCdseS2FieldSeriesV1({...q,to:'2025-12-12T00:00:00.000Z',scene_ids:[id2,id]},f.ports);assert.deepEqual(r.rows.map(x=>x.scene.scene_id),[id,id2]);assert.deepEqual(r.rows.map(x=>x.ndvi),[0.42,0.37]);assert.equal(f.calls.length,5);assert.equal(f.calls.filter(x=>x.url.endsWith('/search')).length,1);assert.ok(r.rows.every(x=>x.status==='SCENE_REFERENCE_AVAILABLE'&&x.rgb_valid_pixels===35));console.log('S2_SERIES_FIXTURE_RECEIPT='+JSON.stringify({selected:r.rows.map(x=>x.scene.scene_id),calls:f.calls.length,real_provider:false}));});
 test('selection is bounded before transmission; unknown scene rejected before processing',async()=>{const f=fixture(),{scene_id,...q}=request();await assert.rejects(readCdseS2FieldSeriesV1({...q,scene_ids:[id,id+'.SAFE']},f.ports),/SERIES_SELECTION_INVALID/);assert.equal(f.calls.length,0);await assert.rejects(readCdseS2FieldSeriesV1({...q,scene_ids:[id,id2]},f.ports),/SCENE_NOT_IN_CATALOG/);assert.equal(f.calls.length,1);});
 test('PNG body corruption and decoded coverage mismatch deny scene result',async()=>{for(const [o,code] of [[{corruptImage:true},/RGB_CHUNK_CRC/],[{wrongAlpha:true},/RGB_STATISTICS_COVERAGE_MISMATCH/]] as const)await assert.rejects(readCdseS2FieldReferenceV1(request(),fixture(o).ports),code);});
+
+test('offline joint spatial NDVI/NDMI preparation reuses exact scene selection and masks',()=>{
+ const q=request(),bytes=Buffer.from(JSON.stringify({type:'FeatureCollection',features:[{collection:'sentinel-2-l2a',id,properties:{datetime:'2025-12-10T10:53:09Z'}}]})),retained={bytes,sha256:sha256(bytes)};
+ const p=prepareCdseS2SpatialIndexRequestV1(q.boundary,retained,id);
+ assert.equal(p.status,'PREPARED_NOT_ACQUIRED');assert.equal(p.real_provider,false);assert.equal(p.grid.nominal_resolution_m,20);
+ assert.equal(p.request_sha256,digest(p.body));assert.equal(p.body.output.responses[0].format.type,'image/tiff');assert.equal(p.bands.length,4);
+ const ctx=vm.createContext({});vm.runInContext(p.body.evalscript,ctx);
+ const pixel=(s:object)=>JSON.parse(vm.runInContext('JSON.stringify(evaluatePixel(['+JSON.stringify(s)+']))',ctx));
+ const a=pixel({B08:0.6,B04:0.2,B11:0.3,SCL:4,dataMask:1});
+ assert.ok(Math.abs(a[0]-0.5)<1e-9);assert.ok(Math.abs(a[1]-1/3)<1e-9);assert.deepEqual(a.slice(2),[1,1]);
+ assert.deepEqual(pixel({B08:0.6,B04:0.2,SCL:4,dataMask:1}).slice(1),[-9999,1,0]);
+ for(const x of [{B08:0.6,B04:0.2,B11:0.3,SCL:9,dataMask:1},{B08:0,B04:0,B11:0,SCL:4,dataMask:1},{B08:0.6,B04:0.2,B11:0.3,SCL:4,dataMask:0}])assert.deepEqual(pixel(x),[-9999,-9999,0,0]);
+ assert.equal(vm.runInContext(`preProcessScenes({scenes:{tiles:[{productId:'other'},{productId:'${id}.SAFE'}]}}).scenes.tiles.length`,ctx),1);
+ assert.throws(()=>vm.runInContext(`preProcessScenes({scenes:{tiles:[{productId:'${id}'},{productId:'${id}'}]}})`,ctx),/AMBIGUOUS/);
+ assert.throws(()=>prepareCdseS2SpatialIndexRequestV1(q.boundary,{...retained,sha256:'0'.repeat(64)},id),/CATALOG_BYTES/);
+ assert.throws(()=>prepareCdseS2SpatialIndexRequestV1(q.boundary,retained,id2),/EXACT_SCENE/);
+ assert.throws(()=>prepareCdseS2SpatialIndexRequestV1({...q.boundary,boundary_sha256:'0'.repeat(64)},retained,id),/BOUNDARY_INVALID/);
+});

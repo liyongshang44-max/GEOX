@@ -268,3 +268,28 @@ test('Cook NOAA display cache accepts observed subsecond timestamp difference on
  assert.deepEqual(await checkCache(forecast,retrieved+300001),{status:'UNAVAILABLE'});
  assert.deepEqual(await checkCache({...forecast,periods:[]},retrieved),{status:'UNAVAILABLE'});
 });
+
+test('exact field weather refresh reuses provider, bounds requests, fails closed on revocation and expiry',async()=>{
+ const {createExactFieldWeatherRefreshV1}=await import('../../services/weather_provider_v1.js');
+ const {digest}=await import('../../domain/field/soil_csv_p2_v1.js');
+ const geometry={type:'Polygon',coordinates:[[[4,51],[4.001,51],[4.001,51.001],[4,51.001],[4,51]]]},updated_ts_ms='1795773340642';
+ const b={tenant_id:'fixture',project_id:'fixture',group_id:'fixture',field_id:'fixture',geometry,updated_ts_ms,boundary_sha256:digest({geometry,updated_ts_ms})};
+ let now=Date.parse('2026-11-28T12:10:00Z'),allowed=true,calls=0,keys=0,fail=false;
+ const fetcher:typeof fetch=async input=>{
+  calls++;assert.equal(new URL(String(input)).hostname,'customer-api.open-meteo.com');
+  if(fail)return new Response('',{status:503});
+  const t=Math.floor(now/3600000)*3600000, time=Array.from({length:49},(_,i)=>new Date(t+(i-23)*3600000).toISOString().slice(0,16));
+  return new Response(JSON.stringify({utc_offset_seconds:0,hourly_units:{temperature_2m:'°C',precipitation:'mm',et0_fao_evapotranspiration:'mm'},hourly:{time,temperature_2m:time.map(()=>12),precipitation:time.map(()=>0),et0_fao_evapotranspiration:time.map(()=>null)}}),{headers:{'content-type':'application/json'}});
+ };
+ const ports={assertCurrent:(x:unknown)=>{assert.deepEqual(x,b);if(!allowed)throw Error('REVOKED');},loadApiKey:()=>{keys++;return 'fixture-key';},fetcher,clock:()=>now};
+ assert.throws(()=>createExactFieldWeatherRefreshV1({...b,boundary_sha256:'0'.repeat(64)},ports),/BINDING_REQUIRED/);
+ const reader=createExactFieldWeatherRefreshV1(b,ports);
+ assert.equal(calls,0);assert.equal(keys,0);
+ const [a,z]=await Promise.all([reader.read(),reader.read()]);assert.deepEqual(a,z);assert.equal(calls,1);assert.equal(keys,1);
+ assert.equal(a.provider_issue_time,null);assert.equal(a.semantics,'MODEL_GRID_ESTIMATES_NOT_FIELD_OBSERVATIONS');
+ a.past[0].temperature_c=999;assert.equal((await reader.read()).past[0].temperature_c,12);assert.equal(calls,1);
+ allowed=false;await assert.rejects(reader.read(),/REVOKED/);assert.equal(calls,1);allowed=true;
+ now+=300001;fail=true;await assert.rejects(reader.read(),/PROVIDER_UNAVAILABLE/);assert.equal(calls,2);
+ await assert.rejects(reader.read(),/COOLDOWN/);assert.equal(calls,2);
+ now+=60001;fail=false;assert.equal((await reader.read()).past.length,24);assert.equal(calls,3);
+});
