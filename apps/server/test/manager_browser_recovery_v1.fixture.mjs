@@ -134,7 +134,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
    assert.equal(await farmNav.isVisible(),false);
    await fieldNav.getByRole('button',{name:'总览',exact:true}).click();assert.equal(await page.getByRole('button',{name:'已确定玉米 · 新建计划季',exact:true}).isVisible(),false);
    await fieldNav.getByRole('button',{name:'田块档案',exact:true}).click();
-   const archive=page.getByRole('region',{name:'田块档案'});
+   const archive=page.getByRole('region',{name:'田块档案',exact:true});
    await archive.waitFor();
    // Transport fault only: distinguish denied reads from an authorized empty record.
    const geometryUrl=origin+root+'/geometry';
@@ -182,14 +182,48 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     const afterLand=await page.evaluate(p=>fetch(p).then(r=>r.json()),root+'/geometry');assert.deepEqual(afterLand.geometry,after.geometry);assert.equal(afterLand.geometry_updated_ts_ms,after.geometry_updated_ts_ms);assert.equal(afterLand.field_updated_ts_ms,savedLand.field_updated_ts_ms);
     await archive.getByText('110 ha',{exact:true}).waitFor();
     console.log('PASS PRODUCT_FIELD_ARCHIVE_NAME_REGISTERED_AREA_NATIVE_READBACK_TEST_ONLY');
+    if(joint.r2.intake){
+     joint.r2.intake.enableArchive();
+     const longArchive=page.getByRole('region',{name:'长期田块档案',exact:true});
+     await longArchive.getByRole('button',{name:'重新读取长期档案',exact:true}).click();
+     await longArchive.getByRole('button',{name:'录入长期可耕面积',exact:true}).click();
+     await longArchive.getByLabel('长期实际可耕面积 ha',{exact:true}).fill('98');
+     await longArchive.getByLabel('长期面积资料来源',{exact:true}).fill('TEST_ONLY long-term survey');
+     await longArchive.getByLabel('长期面积资料日期',{exact:true}).fill('2026-01-01');
+     const longPath=root+'/asset-archive';
+     const first=await receive('POST',longPath,()=>longArchive.getByRole('button',{name:'保存长期档案',exact:true}).click());assert.ok(first.fact_id);
+     await longArchive.getByText('长期档案已保存并回读确认',{exact:true}).waitFor();
+     await longArchive.getByRole('region',{name:'当前长期档案'}).getByText('实际可耕面积：98 ha',{exact:true}).waitFor();
+     await longArchive.getByRole('button',{name:'更正长期可耕面积',exact:true}).click();
+     await longArchive.getByLabel('长期实际可耕面积 ha',{exact:true}).fill('97');
+     await longArchive.getByLabel('长期档案更正原因',{exact:true}).fill('TEST_ONLY correction');
+     const next=await receive('POST',longPath,()=>longArchive.getByRole('button',{name:'保存长期档案',exact:true}).click());assert.notEqual(next.fact_id,first.fact_id);
+     await longArchive.getByRole('region',{name:'当前长期档案'}).getByText('实际可耕面积：97 ha',{exact:true}).waitFor();
+     const saveArchive=async(source,reason)=>{await longArchive.getByLabel('长期资料来源',{exact:true}).fill(source);await longArchive.getByLabel('长期资料日期',{exact:true}).fill('2026-01-01');await longArchive.getByLabel('长期档案更正原因',{exact:true}).fill(reason);const x=await receive('POST',longPath,()=>longArchive.getByRole('button',{name:'保存长期档案',exact:true}).click());assert.ok(x.fact_id);await longArchive.getByText('长期档案已保存并回读确认',{exact:true}).waitFor();return x;};
+     await longArchive.getByRole('button',{name:'录入土地使用资料',exact:true}).click();
+     await longArchive.getByLabel('土地使用类型',{exact:true}).selectOption('LEASED');await longArchive.getByLabel('土地使用凭证名称或编号',{exact:true}).fill('TEST_ONLY lease');
+     await longArchive.getByLabel('土地使用开始日期',{exact:true}).fill('2026-01-01');await longArchive.getByLabel('土地使用结束日期',{exact:true}).fill('2030-12-31');
+     await longArchive.getByLabel('长期资料原件',{exact:true}).setInputFiles({name:'lease.txt',mimeType:'text/plain',buffer:Buffer.from('TEST_ONLY lease original')});await longArchive.getByText('lease.txt',{exact:true}).waitFor();
+     await saveArchive('TEST_ONLY lease declaration','TEST_ONLY add land use');
+     await longArchive.getByRole('button',{name:'录入测绘资料',exact:true}).click();await longArchive.getByLabel('测绘方式',{exact:true}).selectOption('GNSS');await longArchive.getByLabel('测绘日期',{exact:true}).fill('2026-01-01');await longArchive.getByLabel('声明测绘精度 m',{exact:true}).fill('0.2');
+     await saveArchive('TEST_ONLY GNSS survey','TEST_ONLY add survey');
+     await longArchive.getByRole('button',{name:'录入供水设施',exact:true}).click();await longArchive.getByLabel('设施供水来源或名称',{exact:true}).fill('TEST_ONLY supply');await longArchive.getByLabel('设施声明流量 m³/h',{exact:true}).fill('200');await longArchive.getByLabel('供水许可凭证',{exact:true}).fill('TEST_ONLY permit');await longArchive.getByLabel('声明配额 m³',{exact:true}).fill('30000');await longArchive.getByLabel('配额开始日期',{exact:true}).fill('2028-01-01');await longArchive.getByLabel('配额结束日期',{exact:true}).fill('2028-12-31');await saveArchive('TEST_ONLY supply declaration','TEST_ONLY add facility');
+     const beforeFacility=(await page.evaluate(p=>fetch(p).then(r=>r.json()),longPath)).item;
+     await longArchive.getByRole('button',{name:'更正供水设施 1 · TEST_ONLY supply',exact:true}).click();await longArchive.getByLabel('声明配额 m³',{exact:true}).fill('31000');await saveArchive('TEST_ONLY supply declaration','TEST_ONLY correct facility');
+     const full=(await page.evaluate(p=>fetch(p).then(r=>r.json()),longPath)).item;assert.equal(full.current.intent.arable.area_ha,97);assert.equal(full.current.intent.land_use.use_kind,'LEASED');assert.equal(full.current.intent.land_use.reference,'TEST_ONLY lease');assert.equal(full.current.intent.land_use.document.original.base64,Buffer.from('TEST_ONLY lease original').toString('base64'));assert.equal(full.current.intent.boundary_survey.method,'GNSS');assert.equal(full.current.intent.boundary_survey.reported_accuracy_m,0.2);assert.equal(full.survey_boundary_current,true);assert.equal(full.current.intent.water_facilities.length,1);assert.equal(full.current.intent.water_facilities[0].facility_ref,beforeFacility.current.intent.water_facilities[0].facility_ref);assert.equal(full.current.intent.water_facilities[0].reported_quota_m3,31000);assert.equal(full.versions.find(v=>v.fact_id===beforeFacility.current.fact_id).intent.water_facilities[0].reported_quota_m3,30000);assert.equal(full.legal_entitlement,'NOT_VERIFIED');assert.equal(full.measured_water_availability,'NOT_ESTABLISHED');
+     const raw=await page.evaluate(p=>fetch(p).then(r=>r.json()),root+'/programs');assert.equal(raw.item.seasons.length,0);
+     console.log('PASS PRODUCT_LONG_TERM_ARABLE_WITHOUT_SEASON_SAVE_CORRECT_READ_TEST_ONLY');console.log('PASS PRODUCT_LONG_TERM_LAND_SURVEY_FACILITY_ORIGINAL_AND_REVISION_WITHOUT_SEASON_TEST_ONLY');
+    }
    }
    await fieldNav.getByRole('button',{name:'生产资料',exact:true}).click();
    await page.getByRole('heading',{name:'土壤报告',exact:true}).waitFor();
    const sourceCatalog=page.getByRole('region',{name:'生产资料来源目录'});
    for(const name of ['已有档案与经理声明','公共数据','现场自动观测','现场调查与实验室检测','历史作业与实际生产结果','系统派生与科学评价'])await sourceCatalog.getByText(name,{exact:true}).waitFor();
-   assert.equal(await sourceCatalog.getByText('客户读面待接入',{exact:true}).count(),2);
+   assert.equal(await sourceCatalog.getByText('客户读面待接入',{exact:true}).count(),1);
+   await sourceCatalog.getByText('按历史季授权读取',{exact:true}).waitFor();
+   if(joint.r2.singleCrop||joint.r2.preseason)await page.getByRole('region',{name:'生产资料录入'}).getByText('尚无可选作物季；长期可耕面积可在田块档案录入。',{exact:true}).waitFor();
    await sourceCatalog.getByRole('button',{name:'查看田块档案',exact:true}).click();
-   await page.getByRole('region',{name:'田块档案'}).waitFor();
+   await page.getByRole('region',{name:'田块档案',exact:true}).waitFor();
    await fieldNav.getByRole('button',{name:'生产资料',exact:true}).click();
    await page.getByRole('region',{name:'生产资料来源目录'}).getByRole('button',{name:'查看科学评估',exact:true}).click();
    await page.getByText(/尚未选择生产计划，不能关联当前决策依据/).waitFor();
@@ -329,7 +363,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     const seasonArchive=page.getByRole('region',{name:'作物季档案与历史生产资料'});
     await seasonArchive.getByRole('button',{name:'重新读取作物季档案',exact:true}).click();
     await seasonArchive.getByRole('region',{name:'已保存季节生产目标'}).filter({hasText:'TEST_ONLY-CORN-VAR-01'}).getByText(/计划面积 100 ha · 目标单产 10 t\/ha/).waitFor();
-    await seasonArchive.getByText(/实际前茬、实播及实收、投入/).waitFor();
+    await seasonArchive.getByText(/在本页上方按合法作物季录入实际生产记录/).waitFor();
     await tab('总览');
     assert.equal(overviewWrites,0);
     console.log('PASS PRODUCT_FARM_SOURCE_AND_REGISTERED_SEASON_READ_NO_WRITE_TEST_ONLY');page.off('request',overviewWatch);
@@ -354,13 +388,33 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     const currentContext=page.getByRole('region',{name:'当前生产计划'});await currentContext.getByRole('button',{name:'查看计划工作',exact:true}).click();
     await page.getByRole('heading',{name:'生产准备工作与修订反馈',exact:true}).waitFor();
     await currentContext.getByRole('button',{name:'返回当前计划',exact:true}).click();
-    await page.getByText('计划版本与历史',{exact:true}).waitFor();await page.getByRole('region',{name:'当前计划下一步'}).getByRole('button').waitFor();assert.equal(customerNavWrites,0);page.off('request',customerNavWatch);console.log('PASS PRODUCT_MANAGER_DISCOVER_SAVED_PLAN_AND_WORK_DIRECT_NO_WRITE_TEST_ONLY');
+    await page.getByText('计划版本与历史',{exact:true}).waitFor();const nextActions=page.getByRole('region',{name:'当前计划下一步'});await nextActions.getByRole('button',{name:'核对实际生产资料',exact:true}).waitFor();assert.equal(await nextActions.getByRole('button').count(),2);assert.equal(customerNavWrites,0);page.off('request',customerNavWatch);console.log('PASS PRODUCT_MANAGER_DISCOVER_SAVED_PLAN_AND_WORK_DIRECT_NO_WRITE_TEST_ONLY');
     await tab('计划');
     await page.getByText('目标总产量：1,000 t（经理声明目标，非科学预测）',{exact:true}).waitFor();
     assert.equal(await page.getByLabel('计划计量含水率 %',{exact:true}).inputValue(),'');
     await tab('科学');await page.getByText('技术追溯与历史资料',{exact:true}).click();
     await page.getByText('已保存资料编号：'+basis.fact_id,{exact:true}).waitFor();
     console.log('PASS PRODUCT_W1_BROWSER_SINGLE_CROP_100HA_1000T_UNKNOWN_MOISTURE_RELOGIN_TEST_ONLY');
+    if(joint.r2.intake){
+     await joint.r2.intake.enable();await tab('资料',false);
+     const box=page.getByRole('region',{name:'生产资料录入'}),arable=box.getByRole('region',{name:'实际可耕面积',exact:true});
+     const inputsPath=root+'/seasons/'+program.payload.season_id+'/production-inputs';
+     const fillSource=async(panel,source,day='2026-01-01')=>{await panel.getByLabel('资料来源或凭证名称',{exact:true}).fill(source);await panel.getByLabel('资料日期',{exact:true}).fill(day);};
+     const saveInput=async(panel,path=inputsPath)=>{const x=await receive('POST',path,()=>panel.getByRole('button',{name:'保存资料',exact:true}).click());assert.ok(x.fact_id);await panel.getByText('已保存并回读确认',{exact:true}).waitFor();return x;};
+     await arable.getByRole('button',{name:'录入资料',exact:true}).click();await arable.getByLabel('实际可耕面积 ha',{exact:true}).fill('98');await fillSource(arable,'TEST_ONLY isolated survey');
+     const archived=await page.evaluate(p=>fetch(p).then(r=>r.json()),root+'/asset-archive');assert.ok(archived.item.current.fact_id);
+     await arable.getByRole('button',{name:'引用当前长期档案',exact:true}).click();await arable.getByText('已选择长期档案，尚未保存。',{exact:true}).waitFor();await arable.getByRole('button',{name:'采用档案可耕面积',exact:true}).click();assert.equal(await arable.getByLabel('实际可耕面积 ha',{exact:true}).inputValue(),'97');await arable.getByLabel('实际可耕面积 ha',{exact:true}).fill('98');
+     const first=await saveInput(arable);const linked=await page.evaluate(p=>fetch(p).then(r=>r.json()),inputsPath);assert.equal(linked.item.current.intent.long_term_archive_fact_id,archived.item.current.fact_id);await arable.getByRole('button',{name:'更正资料',exact:true}).click();await arable.getByLabel('实际可耕面积 ha',{exact:true}).fill('97');await arable.getByLabel('本次更正原因',{exact:true}).fill('TEST_ONLY correction');const second=await saveInput(arable);assert.notEqual(first.fact_id,second.fact_id);await arable.getByRole('region',{name:'当前保存资料'}).getByText('实际可耕面积：97 ha',{exact:true}).waitFor();await arable.getByText('资料版本与更正历史',{exact:true}).click();await arable.getByText('实际可耕面积：98 ha',{exact:true}).waitFor();await arable.getByText('资料版本与更正历史',{exact:true}).click();
+     await box.getByRole('button',{name:'种子资料',exact:true}).click();const seed=box.getByRole('region',{name:'种子资料',exact:true});await seed.getByRole('button',{name:'录入资料',exact:true}).click();await seed.getByLabel('品种正式名称',{exact:true}).fill('TEST_ONLY seed');await fillSource(seed,'TEST_ONLY supplier label');await seed.getByLabel('本次更正原因',{exact:true}).fill('TEST_ONLY add seed');await saveInput(seed);
+     await box.getByRole('button',{name:'实际供水资料',exact:true}).click();const water=box.getByRole('region',{name:'实际供水资料',exact:true});await water.getByRole('button',{name:'录入资料',exact:true}).click();await water.getByRole('button',{name:'引用当前长期档案',exact:true}).click();await water.getByRole('button',{name:'采用设施声明作为本季录入起点',exact:true}).click();assert.equal(await water.getByLabel('供水来源',{exact:true}).inputValue(),'TEST_ONLY supply');assert.equal(await water.getByLabel('供水流量 m³/h',{exact:true}).inputValue(),'200');assert.equal(await water.getByLabel('每日可供水小时',{exact:true}).inputValue(),'');await water.getByLabel('每日可供水小时',{exact:true}).fill('10');await water.getByLabel('覆盖面积 ha',{exact:true}).fill('100');await water.getByLabel('可供水开始日期',{exact:true}).fill('2028-04-01');await water.getByLabel('可供水结束日期',{exact:true}).fill('2028-10-01');await fillSource(water,'TEST_ONLY supply declaration');await water.getByLabel('本次更正原因',{exact:true}).fill('TEST_ONLY add water');await saveInput(water);
+     const preserved=await page.evaluate(p=>fetch(p).then(r=>r.json()),inputsPath);assert.equal(preserved.item.current.intent.long_term_archive_fact_id,archived.item.current.fact_id);console.log('PASS PRODUCT_EXPLICIT_LONG_TERM_ARCHIVE_SEASON_REFERENCE_PRESERVED_TEST_ONLY');
+     joint.r2.intake.revoke();await water.getByRole('button',{name:'重新读取资料',exact:true}).click();await water.getByText('当前没有此项资料的授权',{exact:true}).waitFor();assert.equal(await water.getByText(/供水来源：TEST_ONLY supply/).count(),0);joint.r2.intake.restore();
+     await page.getByRole('button',{name:'重新读取作物季档案',exact:true}).click();await box.getByRole('button',{name:'历史生产实绩',exact:true}).click();await box.getByLabel('资料所属作物季',{exact:true}).selectOption(joint.r2.intake.season);
+     const hist=box.getByRole('region',{name:'历史生产实绩',exact:true});await hist.getByRole('button',{name:'录入资料',exact:true}).click();await hist.getByLabel('实际收获商品',{exact:true}).fill('TEST_ONLY grain');await hist.getByLabel('实际播种日期',{exact:true}).fill('2024-04-10');await hist.getByLabel('实际收获日期',{exact:true}).fill('2024-10-10');await hist.getByLabel('实际播种面积 ha',{exact:true}).fill('98');await hist.getByLabel('实际收获面积 ha',{exact:true}).fill('97');await hist.getByLabel('实际收获重量',{exact:true}).fill('800');await hist.getByLabel('重量单位',{exact:true}).selectOption('t');await fillSource(hist,'TEST_ONLY historical fixture','2024-10-11');await saveInput(hist,root+'/historical-production/'+joint.r2.intake.season);
+     await hist.getByRole('button',{name:'返回当前生产计划',exact:true}).click();await page.getByText('计划版本与历史',{exact:true}).waitFor();
+     const savedConditions=page.getByRole('region',{name:'当前计划的实际生产资料'});await savedConditions.getByText(/计划面积超过已声明可耕面积/).waitFor();await savedConditions.getByText(/TEST_ONLY seed/).waitFor();await savedConditions.getByText(/2,000 m³\/day/).waitFor();const archiveSummary=savedConditions.getByRole('region',{name:'本季引用的长期生产资料'});await archiveSummary.getByText(/土地使用：TEST_ONLY lease/).waitFor();await archiveSummary.getByText(/测绘资料：2026-01-01/).waitFor();await archiveSummary.getByText(/供水设施：TEST_ONLY supply/).waitFor();
+     console.log('PASS PRODUCT_MANAGER_NATIVE_INTAKE_SAVE_CORRECT_REVOKE_AND_RETURN_PLAN_TEST_ONLY');console.log('PASS PRODUCT_PLAN_CONSUMES_CURRENT_SEASON_DECLARATIONS_WITHOUT_PROMOTION_TEST_ONLY');
+    }
     if(joint.r2.w3){
      const before=await joint.r2.w3.factCount(),path=root+'/programs/'+program.payload.program_id+'/water-reference';
      await tab('资源');
@@ -403,9 +457,12 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
       const rows=await receive('GET',workPath,()=>page.getByRole('button',{name:'刷新工作与反馈',exact:true}).click());
       if(reason)await page.getByLabel('资料需求原因',{exact:true}).fill(reason);
       else assert.match(await page.getByLabel('资料需求原因',{exact:true}).inputValue(),/补测缓冲 pH 或石灰需求/);
+      await page.getByLabel('预计开始日期',{exact:true}).fill('2028-03-01');await page.getByLabel('预计完成日期',{exact:true}).fill('2028-03-05');await page.getByLabel('所需资源（可选）',{exact:true}).fill('TEST_ONLY laboratory quotation');
       const w=await receive('POST',workPath,()=>page.getByRole('button',{name:'确认并保存资料工作草案',exact:true}).click());
+      assert.deepEqual(w.draft.declared_work_window,{start_date:'2028-03-01',end_date:'2028-03-05'});assert.equal(w.draft.declared_resource_need,'TEST_ONLY laboratory quotation');assert.equal(w.draft.work_window_semantics,'MANAGER_DECLARED_NOT_SCIENTIFIC_WINDOW');assert.equal(w.draft.resource_need_semantics,'DECLARED_NOT_RESERVED_OR_CONFIRMED');
       assert.equal(w.draft.action_authority,false);
       await page.getByRole('button',{name:'回读修订记录',exact:true}).waitFor();
+      await page.getByText('预计工作日期：2028-03-01 — 2028-03-05（经理安排）',{exact:true}).waitFor();await page.getByText('资源需求：TEST_ONLY laboratory quotation（未预约、未确认可用）',{exact:true}).waitFor();console.log('PASS PRODUCT_WORK_WINDOW_RESOURCE_NEED_BROWSER_TEST_ONLY');
       await page.waitForFunction(id=>document.querySelector('select[aria-label="已保存资料工作"]')?.value===id,w.fact_id);
       assert.ok(!rows.some(x=>x.fact_id===w.fact_id));return w;
      };

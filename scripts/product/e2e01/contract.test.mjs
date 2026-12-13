@@ -271,6 +271,21 @@ test('P0 production inputs exact R2 original-field route only',()=>{
  for(const m of ['PUT','PATCH','DELETE','HEAD','OPTIONS'])assert(!managerRoute(m,path,true));
 });
 
+test('long-lived field archive uses exact existing field and independent rights',async()=>{
+ const path='/api/v1/manager/fields/'+field+'/asset-archive';
+ assert(managerRoute('GET',path,true));assert(managerRoute('POST',path,true));
+ assert(!managerRoute('PUT',path,true));assert(!managerRoute('GET',path,false));
+ assert(!managerRoute('GET',path.replace(field,w123Field),true));assert(!managerRoute('GET',path+'?season_id=forged',true));
+ let policy={...p,phase:'FIELD',create_status:'REVOKED',revision:2,field_grants:['READ_FIELD_GEOMETRY','READ_FIELD_ASSET_ARCHIVE','WRITE_FIELD_ASSET_ARCHIVE']};
+ const d=directory(()=>policy,subject,async()=>true,Date.now,true);
+ const grant=(action,field_id=field)=>d.resolveLandGrant({assertion:a,field_id,action});
+ assert(await grant('READ_FIELD_ASSET_ARCHIVE'));assert(await grant('WRITE_FIELD_ASSET_ARCHIVE'));
+ assert.equal(await grant('READ_PRODUCTION_INPUTS'),null);
+ assert.equal(await grant('READ_FIELD_ASSET_ARCHIVE',w123Field),null);
+ policy={...policy,revision:3,field_grants:['READ_FIELD_GEOMETRY']};
+ assert.equal(await grant('READ_FIELD_ASSET_ARCHIVE'),null);assert.equal(await grant('WRITE_FIELD_ASSET_ARCHIVE'),null);
+});
+
 test('Deere exact TEST_ONLY field grants without inheritance or arbitrary creation',async()=>{
  const dp={field_id:deereField,status:'ACTIVE',create_status:'ACTIVE',field_grants:['READ_FIELD_GEOMETRY','UPDATE_FIELD'],receipt_sha256:'f91ad21780db8efb2be6be7dcf1fb1f26f76111232da5f11721793f05d1fe33b',geometry_sha256:'a'.repeat(64)};
  let policy={...p,revision:2,phase:'FIELD',create_status:'REVOKED',field_grants:['READ_FIELD_GEOMETRY'],r2_deere_test_field:dp};

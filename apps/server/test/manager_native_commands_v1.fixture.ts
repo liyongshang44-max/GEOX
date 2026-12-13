@@ -29,6 +29,7 @@ const tenant={issuer:'https://directory.fixture.invalid',id:'canonical-t',versio
 const member={...tenant,id:'member'}, issuer='https://idp.fixture.invalid';
 const t='p6_native_t',p='p6_native_p',g='p6_native_g',f='p6_native_f';
 const assetW2Field='asset-w2-independent-fixture';let assetW2Enabled=false;
+const archiveField='asset-archive-no-season-fixture';let archiveEnabled=false;
 const deereImportField='asset-deere-independent-fixture';let deereImportEnabled=false;
 const issued=new WeakSet<object>();let active=true,allowCreate=false,wrongGroup=false;
 const grants=new Set<ManagerActionV1>();
@@ -40,7 +41,7 @@ const identity:FormalIdentityPortV1={kind:'FORMAL_PROVIDER_NEUTRAL_IDENTITY',
  invalidate(ctx){issued.delete(ctx as object);}
 };
 const authorityConfig:ManagerPilotCompositionV1={identity,issuer,canonicalTenantRef:tenant,async resolveLandGrant({field_id,action}){
- if(action==='CREATE_FIELD'?!allowCreate:(field_id!==f&&!(assetW2Enabled&&field_id===assetW2Field)&&!(deereImportEnabled&&field_id===deereImportField))||!grants.has(action))return null;
+ if(action==='CREATE_FIELD'?!allowCreate:(field_id!==f&&!(assetW2Enabled&&field_id===assetW2Field)&&!(archiveEnabled&&field_id===archiveField)&&!(deereImportEnabled&&field_id===deereImportField))||!grants.has(action))return null;
  const now=Date.now();return {status:'ACTIVE',issuer,subject:'human-native',canonical_tenant_ref:tenant,membership_ref:member,mapping_version:'1',source_ref:{...tenant,id:'grant'},actor_id:'p6_native_actor',tenant_id:t,project_id:p,group_id:wrongGroup?'other':g,field_id,action,checked_at:new Date(now).toISOString(),valid_until:new Date(now+30000).toISOString()} as GeoxLandGrantV1;
 }};
 authorityConfig.resolveLandInventory=async({assertion})=>{
@@ -663,7 +664,17 @@ try{
  assert.equal(w2LowFeedback.item.feedback.soil_diagnosis.result_sha256,lowDiagnosis.result_sha256);
  assert.equal(w2LowFeedback.item.feedback.soil_diagnosis.candidate_work.length,1);
  assert.equal(w2LowFeedback.item.feedback.scientific_consumption,'TEST_ONLY_REFERENCE_EVALUATED');
- const w2SecondWork=await draftW2(w2LowVersion,w2LowBasis,'w2-check-correction','TEST_ONLY review corrected report following low pH reference candidate');
+ const w2Window={start_date:'2027-02-01',end_date:'2027-02-05'};
+ const w2DeclaredIntent={request_id:'w2-check-correction',expected_program_fact_id:w2LowVersion.fact_id,basis_fact_id:w2LowBasis.fact_id,reason:'TEST_ONLY review corrected report following low pH reference candidate',responsible_party:null,declared_work_window:w2Window,declared_resource_need:'TEST_ONLY request laboratory quotation'};
+ const w2WorkResponse=await req('POST',w2ProgramPath+'/soil-work',w2DeclaredIntent);assert.equal(w2WorkResponse.statusCode,200,w2WorkResponse.body);
+ const w2SecondWork=w2WorkResponse.json().item;
+ assert.deepEqual(w2SecondWork.draft.declared_work_window,w2Window);assert.equal(w2SecondWork.draft.declared_resource_need,w2DeclaredIntent.declared_resource_need);
+ assert.equal(w2SecondWork.draft.work_window_semantics,'MANAGER_DECLARED_NOT_SCIENTIFIC_WINDOW');assert.equal(w2SecondWork.draft.resource_need_semantics,'DECLARED_NOT_RESERVED_OR_CONFIRMED');
+ assert.equal(w2SecondWork.draft.action_authority,false);assert.equal(w2SecondWork.draft.status,'DRAFT');
+ const w2Replay=await req('POST',w2ProgramPath+'/soil-work',w2DeclaredIntent);assert.equal(w2Replay.statusCode,200,w2Replay.body);assert.equal(w2Replay.json().item.idempotent_replay,true);
+ assert.equal((await req('POST',w2ProgramPath+'/soil-work',{...w2DeclaredIntent,declared_resource_need:'different need'})).statusCode,409);
+ assert.equal((await req('POST',w2ProgramPath+'/soil-work',{...w2DeclaredIntent,declared_work_window:{start_date:'2027-02-30',end_date:'2027-03-01'}})).statusCode,400);
+
  const corrected=await uploadW2(6.2,low);
  assert.equal(low.revision,1);assert.equal(corrected.revision,2);assert.equal(corrected.previous_original_sha256,low.original_sha256);
  assert.notEqual(low.original_sha256,corrected.original_sha256);assert.notEqual(low.candidate_sha256,corrected.candidate_sha256);assert.equal(low.boundary_sha256,corrected.boundary_sha256);
@@ -689,6 +700,12 @@ try{
  assert.equal((await req('GET',w2HighFeedback.path)).statusCode,403);
  grants.add('READ_SOIL_DOCUMENT');
  proof('FOP_W2_NATIVE_PG_ACTUAL_ADR_RESULT_SUCCESSOR_BASIS_FEEDBACK_AND_HISTORY_TEST_ONLY');
+ const w2WorkRead=await req('GET',w2ProgramPath+'/soil-work');assert.equal(w2WorkRead.statusCode,200,w2WorkRead.body);
+ const w2Items=w2WorkRead.json().item;
+ assert.deepEqual(w2Items.find((x:any)=>x.fact_id===w2SecondWork.fact_id).draft,w2SecondWork.draft);
+ assert.deepEqual(w2Items.find((x:any)=>x.fact_id===w2FirstWork.fact_id).draft,w2FirstWork.draft);
+ assert.equal(Object.hasOwn(w2FirstWork.draft,'declared_work_window'),false);
+ proof('FOP_NATIVE_PG_DECLARED_WORK_WINDOW_RESOURCE_NEED_LEGACY_FEEDBACK_TEST_ONLY');
  proof('FOP_NATIVE_PG_VARIETY_ONLY_REVISE_MAINTAIN_REJECTED_AND_HISTORY_TEST_ONLY');
  assert.deepEqual(evaluate(await loadW2(low,false)),lowDiagnosis);
  assert.equal(evaluatePreseasonSoilAcidityV1({target:{...w2Target,scope:{...w2Scope,field_id:'wrong-field'}},report_scope:w2Scope,expected_report:hi.metadata,report:hi}).status,'NOT_EVALUATED');
@@ -853,7 +870,47 @@ try{
  console.log('ASSET_P0_PRODUCTION_INPUTS_TEST_ONLY '+JSON.stringify({versions:item.versions.map((x:any)=>({fact_id:x.fact_id,previous_fact_id:x.previous_fact_id,original_sha256:x.original_sha256})),arable:item.current.intent.arable.area_ha,water:item.water_supply.volume_m3_per_day}));
  proof('ASSET_P0_NATIVE_PG_SEASON_INPUTS_SAVE_CORRECT_READ_SCOPE_TEST_ONLY');
 
+ { // Keep all new fixture locals scoped independently of earlier acceptance lanes.
+ // Long-lived declaration before a production season exists; reuse original native field and facts.
+ archiveEnabled=true;allowCreate=true;const archivePath=base+'/'+archiveField+'/asset-archive';
+ const registered=await req('POST',base,{field_id:archiveField,name:'TEST_ONLY long-lived archive',area_ha:null});assert.equal(registered.statusCode,200,registered.body);allowCreate=false;
+ const noSeason=async()=>Number((await admin.query('SELECT count(*) FROM public.field_season_index_v1 WHERE tenant_id=$1 AND field_id=$2',[t,archiveField])).rows[0].count);
+ assert.equal(await noSeason(),0);
+ const archiveDoc={provenance:{...prov,source_kind:'RETAINED_ORIGINAL'},original:{name:'synthetic-lease.txt',media_type:'text/plain',base64:Buffer.from('TEST_ONLY synthetic document, not a legal permit').toString('base64')}};
+ const longInput={request_id:'archive-first',expected_fact_id:null,correction_reason:null,land_use:{use_kind:'LEASED',reference:'synthetic lease',valid_from:'2026-01-01',valid_until:null,document:archiveDoc},boundary_survey:null,arable:null,water_facilities:[{facility_ref:'fixture-facility',water_source:'TEST_ONLY well declaration',flow_m3_per_h:200,permit_ref:null,reported_quota_m3:null,quota_period_start:null,quota_period_end:null,valid_from:null,valid_until:null,document:{provenance:prov,original:null}}]};
+ assert.equal((await req('GET',archivePath,undefined,'')).statusCode,401);
+ assert.equal((await req('GET',archivePath)).statusCode,403);
+ grants.add('WRITE_FIELD_ASSET_ARCHIVE');assert.equal((await req('POST',archivePath,longInput)).statusCode,403);
+ grants.add('READ_FIELD_ASSET_ARCHIVE');assert.equal((await req('GET',archivePath)).json().item.current,null);
+ const ar1=await req('POST',archivePath,longInput);assert.equal(ar1.statusCode,200,ar1.body);const archiveId=ar1.json().item.fact_id;
+ assert.deepEqual((await req('POST',archivePath,longInput)).json().item,{fact_id:archiveId,idempotent_replay:true});
+ const longCorrection={...longInput,request_id:'archive-correct',expected_fact_id:archiveId,correction_reason:'TEST_ONLY corrected declared pump capacity',water_facilities:[{...longInput.water_facilities[0],flow_m3_per_h:150}]};
+ const ar2=await req('POST',archivePath,longCorrection);assert.equal(ar2.statusCode,200,ar2.body);
+ const rr=await req('GET',archivePath);assert.equal(rr.statusCode,200,rr.body);
+ const ar=rr.json().item;assert.equal(ar.versions.length,2);assert.equal(ar.current.intent.water_facilities[0].flow_m3_per_h,150);assert.equal(ar.versions[0].intent.water_facilities[0].flow_m3_per_h,200);
+ assert.equal(ar.current.original_hashes.land_use,ar.versions[0].original_hashes.land_use);assert.equal(ar.versions[0].intent.land_use.document.original.base64,undefined);assert.equal(ar.versions[0].intent.land_use.document.original.sha256,ar.current.original_hashes.land_use);assert.equal(ar.current.intent.land_use.document.original.base64,archiveDoc.original.base64);
+ assert.equal(ar.legal_entitlement,'NOT_VERIFIED');assert.equal(ar.shared_allocation,'NOT_ESTABLISHED');assert.equal(ar.action_authority,false);
+ assert.equal(await noSeason(),0);assert.equal((await req('POST',archivePath,{...longCorrection,request_id:'archive-stale'})).statusCode,409);
+ wrongGroup=true;assert.equal((await req('GET',archivePath)).statusCode,404);wrongGroup=false;
+ archiveEnabled=false;assert.equal((await req('GET',archivePath)).statusCode,403);archiveEnabled=true;
+ // Existing season can reference only a current archive of the same field and separately authorized reader.
+ grants.add('WRITE_PRODUCTION_INPUTS');grants.add('READ_PRODUCTION_INPUTS');
+ const refCandidate={...changedInputs,request_id:'archive-cross-field-ref',expected_fact_id:item.current.fact_id,long_term_archive_fact_id:ar.current.fact_id};
+ assert.equal((await req('POST',inputs,refCandidate)).statusCode,409);
+ const otherArchive=base+'/'+assetW2Field+'/asset-archive';
+ const other1=await req('POST',otherArchive,{...longInput,request_id:'archive-w2-ref'});assert.equal(other1.statusCode,200,other1.body);
+ const validRef={...refCandidate,request_id:'archive-valid-ref',long_term_archive_fact_id:other1.json().item.fact_id};
+ grants.delete('READ_FIELD_ASSET_ARCHIVE');assert.equal((await req('POST',inputs,validRef)).statusCode,403);
+ grants.add('READ_FIELD_ASSET_ARCHIVE');const linked=await req('POST',inputs,validRef);assert.equal(linked.statusCode,200,linked.body);
+ assert.equal((await req('GET',inputs)).json().item.current.intent.long_term_archive_fact_id,validRef.long_term_archive_fact_id);
+ grants.delete('READ_FIELD_ASSET_ARCHIVE');assert.equal((await req('POST',inputs,validRef)).statusCode,403);grants.add('READ_FIELD_ASSET_ARCHIVE');
+ grants.delete('WRITE_FIELD_ASSET_ARCHIVE');assert.equal((await req('POST',archivePath,longCorrection)).statusCode,403);
+ assert.equal((await admin.query("SELECT count(*)::int AS n FROM public.facts WHERE source='manager/field-asset-archive/v1'")).rows[0].n,3);
+ proof('ASSET_P0_NATIVE_PG_LONG_TERM_ARCHIVE_WITHOUT_SEASON_AND_EXACT_SEASON_REFERENCE_TEST_ONLY');
+ }
 
+
+ { // Deere isolated fixture locals.
  // Synthetic schema-only fixture; actual owner originals stay outside GitHub.
  const previewOrg='123',previewField='00000000-0000-0000-0000-000000000001',previewBoundary='00000000-0000-0000-0000-000000000002';
  const previewRoot='/organizations/'+previewOrg+'/fields/'+previewField,previewHost='https://sandboxapi.deere.com/platform',previewUri=previewHost+previewRoot,previewOrgUri=previewHost+'/organizations/'+previewOrg;
@@ -917,4 +974,6 @@ try{
  }
 
 
+
+ }
 }finally{await app.close();await runtime.end();await admin.end();}

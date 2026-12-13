@@ -1,10 +1,10 @@
 import {isDeepStrictEqual} from "node:util";
-import {preparePreseasonSoilWorkDraftV1} from "./preseason_soil_work_draft_v1.js";
+import {preparePreseasonSoilWorkDraftV1,parseDeclaredSoilWorkDetailsV1,type DeclaredSoilWorkDetailsV1} from "./preseason_soil_work_draft_v1.js";
 
 type Input=Parameters<typeof preparePreseasonSoilWorkDraftV1>[0];
 type Draft=ReturnType<typeof preparePreseasonSoilWorkDraftV1>;
 type Saved=Omit<Draft,"persisted"> & {persisted:true};
-type Intent={request_id:string;expected_program_fact_id:string;basis_fact_id:string;reason:string;responsible_party:string|null};
+type Intent={request_id:string;expected_program_fact_id:string;basis_fact_id:string;reason:string;responsible_party:string|null}&DeclaredSoilWorkDetailsV1;
 type Db={query:(sql:string,args?:any[])=>Promise<{rows:any[];rowCount:number|null}>};
 type Ports={exact:(program:string,fact:string)=>Promise<Input["currentProgram"]>;current:(program:string)=>Promise<Input["currentProgram"]>;basis:(fact:string)=>Promise<Input["basis"]>;check:()=>void};
 const source="manager/field-program/soil-work/v1";
@@ -16,8 +16,9 @@ function parse(raw:unknown):Intent{
  if(!raw||typeof raw!=="object"||Array.isArray(raw))return fail(400,"WORK_INTENT_INVALID");
  const x=raw as Record<string,unknown>;
  const label=(v:unknown,n:number):v is string=>typeof v==="string"&&v.length>0&&v.length<=n&&v===v.trim()&&!/[\x00-\x1f\x7f]/.test(v);
- if(Object.keys(x).length!==5||!id(x.request_id)||!id(x.expected_program_fact_id)||!id(x.basis_fact_id)||!label(x.reason,1000)||!(x.responsible_party===null||label(x.responsible_party,256)))return fail(400,"WORK_INTENT_INVALID");
- return {request_id:x.request_id,expected_program_fact_id:x.expected_program_fact_id,basis_fact_id:x.basis_fact_id,reason:x.reason,responsible_party:x.responsible_party};
+ if(Object.keys(x).some(k=>!["request_id","expected_program_fact_id","basis_fact_id","reason","responsible_party","declared_work_window","declared_resource_need"].includes(k))||!id(x.request_id)||!id(x.expected_program_fact_id)||!id(x.basis_fact_id)||!label(x.reason,1000)||!(x.responsible_party===null||label(x.responsible_party,256)))return fail(400,"WORK_INTENT_INVALID");
+ try{return {request_id:x.request_id,expected_program_fact_id:x.expected_program_fact_id,basis_fact_id:x.basis_fact_id,reason:x.reason,responsible_party:x.responsible_party,...parseDeclaredSoilWorkDetailsV1(x)};}
+ catch{return fail(400,"WORK_INTENT_INVALID");}
 }
 const scoped=(a:Input["scope"],program:string)=>[source,...scopeKeys.map(k=>a[k]),program,a.actor_id];
 const where=`source=$1 AND record_json->>'type'='field_program_note_v1' AND record_json#>>'{payload,tenant_id}'=$2 AND record_json#>>'{payload,project_id}'=$3 AND record_json#>>'{payload,group_id}'=$4 AND record_json#>>'{payload,field_id}'=$5 AND record_json#>>'{payload,program_id}'=$6 AND record_json#>>'{payload,author_id}'=$7`;
