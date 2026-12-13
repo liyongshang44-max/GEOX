@@ -164,7 +164,7 @@ export function registerManagerDecisionWorkbenchV1(app:FastifyInstance,pool:Pool
    if(!q.view)return q.fact_id?readExactManagerProgramV1(c,a,program,q.fact_id):readCurrentManagerProgramV1(c,a,program);
    const p=await readCurrentManagerProgramV1(c,a,program);
    if(p.fact_id!==q.fact_id||p.payload.status!=="DRAFT"||p.source!=="manager/field-program/v1")throw new ProgramHoldV1(409,"PRODUCTION_PLAN_VERSION_CONFLICT");
-   const token=/^Bearer ([^\\s]+)$/i.exec(String(req.headers.authorization??""))?.[1],field=a.field_id;
+   const token=/^Bearer ([^\s]+)$/i.exec(String(req.headers.authorization??""))?.[1],field=a.field_id;
    if(!token||!field)throw new ManagerAuthorityErrorV1(403,"PRODUCTION_PLAN_SCOPE_DENIED");
    const grant=async(action:ManagerActionV1)=>{
      let g:ManagerAuthorityV1;
