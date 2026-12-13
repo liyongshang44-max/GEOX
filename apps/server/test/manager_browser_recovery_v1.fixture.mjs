@@ -558,6 +558,11 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
       const waterPlan=page.getByRole('region',{name:'本季用水计划'});
       await waterPlan.getByLabel('计划季灌溉目标 mm',{exact:true}).fill('200');
       await waterPlan.getByLabel('计划每日灌溉上限 mm',{exact:true}).fill('1.5');
+      let keptWater=false;
+      page.once('dialog',async dialog=>{keptWater=dialog.type()==='confirm'&&dialog.message().includes('用水计划');await dialog.dismiss();});
+      await tab('总览');assert.ok(keptWater);
+      assert.equal(await waterPlan.getByLabel('计划季灌溉目标 mm').inputValue(),'200');
+      console.log('PASS PRODUCT_CANCEL_NAVIGATION_PRESERVES_WATER_DRAFT_TEST_ONLY');
       await waterPlan.getByText('拟声明季节水量：200,000 m³/season；拟声明每日上限：1,500 m³/day。',{exact:true}).waitFor();
       const revised=await receive('PUT',programPath,()=>waterPlan.getByRole('button',{name:'保存本季用水计划',exact:true}).click());
       assert.equal(revised.payload.revision.previous_fact_id,hi.captured.basis.program_fact_id);
@@ -580,6 +585,11 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
      await page.getByRole('button',{name:'人工录入检测资料',exact:true}).click();
      await page.getByLabel('来源说明',{exact:true}).fill('TEST_ONLY manual transcription source record');
      const manual=page.getByRole('region',{name:'人工录入检测资料'});
+     let cancelled=false;
+     page.once('dialog',async dialog=>{cancelled=dialog.type()==='confirm'&&dialog.message().includes('土检资料');await dialog.dismiss();});
+     await tab('总览');assert.ok(cancelled);assert.equal(await manual.isVisible(),true);
+     assert.equal(await page.getByLabel('来源说明',{exact:true}).inputValue(),'TEST_ONLY manual transcription source record');
+     console.log('PASS PRODUCT_CANCEL_NAVIGATION_PRESERVES_SOIL_DRAFT_TEST_ONLY');
      for(const [label,value] of [['样本编号','w2-manual-s1'],['采样日期','2026-01-01'],['纬度（WGS84）','39.005'],['经度（WGS84）','-75.495'],['深度起点 cm','0'],['深度终点 cm','20'],['实测记录数值','3.2']])await manual.getByLabel(label,{exact:true}).fill(value);
      await manual.getByLabel('指标、单位与检测方法',{exact:true}).selectOption('organic_matter');
      assert.equal(await manual.getByRole('button',{name:'保存人工录入资料',exact:true}).isDisabled(),true);

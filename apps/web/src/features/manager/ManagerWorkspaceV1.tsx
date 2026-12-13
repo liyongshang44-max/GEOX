@@ -10,7 +10,7 @@ import HistoricalForecastPanelV1 from './HistoricalForecastPanelV1';
 import {ProductPageShell,ProductPageHeader,ProductSectionCard} from '../../design-system/product';
 import {managerApi,ManagerApiError,parsePolygon,csvBase64,documentRef,type ClimateContext,type ManagerTransport,type ManagedField,type AdrEvidence,type ScientificResult,type HistoricalForecast,type ObservationPage,type Boundary,type SoilDoc,type Review,type Assessment,type Followup} from '../../api/managerWorkspaceV1';
 type Language='zh'|'en';
-type Props={language:Language;sessionKey:string;transport:ManagerTransport;cropSelectionField?:string;soilOnly?:boolean;onCropReview?:(review:Review)=>void;onReviewChanged?:()=>void};
+type Props={language:Language;sessionKey:string;transport:ManagerTransport;cropSelectionField?:string;soilOnly?:boolean;soilDraft?:React.MutableRefObject<boolean>;onCropReview?:(review:Review)=>void;onReviewChanged?:()=>void};
 // A manager transcription is an original USER assertion artifact, not a laboratory's original file.
 // Use the existing P2 CSV contract, versioning, confirmation and server-side validation.
 const transcriptionPrefix='经理人工转录（非实验室原件）：';
@@ -46,7 +46,7 @@ const parseEconomic=(v:EconomicDraft)=>{
 // Explicit composition only. sessionKey MUST change at logout, principal or tenant
 // change. No legacy AuthProvider, fake session or default route registration.
 export default function ManagerWorkspaceV1(props:Props){return <Workspace key={props.sessionKey} {...props}/>;}
-function Workspace({language,transport,cropSelectionField,soilOnly,onCropReview,onReviewChanged}:Props){
+function Workspace({language,transport,cropSelectionField,soilOnly,soilDraft,onCropReview,onReviewChanged}:Props){
  const tr=(zh:string,en:string)=>language==='zh'?zh:en;
  const api=React.useMemo(()=>managerApi(transport),[transport]);
  const [lands,setLands]=React.useState<ManagedField[]|null>(null);
@@ -79,6 +79,11 @@ function Workspace({language,transport,cropSelectionField,soilOnly,onCropReview,
  const [research,setResearch]=React.useState<ManagerResearchResult|null>(null);
  const [nativeTwin,setNativeTwin]=React.useState<CustomerNativeTwin|null>(null);
  const [forecast,setForecast]=React.useState<HistoricalForecast|null>(null),[forecastRun,setForecastRun]=React.useState('');
+ React.useLayoutEffect(()=>{
+  if(!soilOnly||!soilDraft)return;
+  soilDraft.current=manualMode||!!file;
+  return()=>{soilDraft.current=false;};
+ },[soilOnly,soilDraft,manualMode,file]);
  const [busy,setBusy]=React.useState(false),[notice,setNotice]=React.useState(''),[error,setError]=React.useState(''),[detail,setDetail]=React.useState('');
  const locked=React.useRef(false),alive=React.useRef(true);
  React.useEffect(()=>{alive.current=true;return()=>{alive.current=false;};},[]);
