@@ -544,6 +544,35 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
       await tab('工作');await page.getByLabel('已保存资料工作',{exact:true}).selectOption(secondWork.fact_id);await page.getByRole('button',{name:'回读修订记录',exact:true}).click();await page.getByText(/经理反馈：维持计划/).waitFor();
       console.log('PASS PRODUCT_WATER_PLAN_NATIVE_REVISION_RETAINED_SOIL_AND_FEEDBACK_TEST_ONLY');
      }
+     // An ordinary manager can transcribe an already-held result without preparing a CSV.
+     // Retain the two earlier original-file reports, work links and plan history unchanged.
+     await tab('资料');
+     await page.getByLabel('报告用途',{exact:true}).selectOption('');
+     await page.getByRole('button',{name:'人工录入检测资料',exact:true}).click();
+     await page.getByLabel('来源说明',{exact:true}).fill('TEST_ONLY manual transcription source record');
+     const manual=page.getByRole('region',{name:'人工录入检测资料'});
+     for(const [label,value] of [['样本编号','w2-manual-s1'],['采样日期','2026-01-01'],['纬度（WGS84）','39.005'],['经度（WGS84）','-75.495'],['深度起点 cm','0'],['深度终点 cm','20'],['实测记录数值','3.2']])await manual.getByLabel(label,{exact:true}).fill(value);
+     await manual.getByLabel('指标、单位与检测方法',{exact:true}).selectOption('organic_matter');
+     assert.equal(await manual.getByRole('button',{name:'保存人工录入资料',exact:true}).isDisabled(),true);
+     await manual.getByLabel('已按真实来源核对数值、单位、方法及采样信息',{exact:true}).check();
+     const manualPending=page.waitForResponse(r=>r.url()===origin+soil&&r.request().method()==='POST');
+     await manual.getByRole('button',{name:'保存人工录入资料',exact:true}).click();
+     const manualResponse=await manualPending;assert.equal(manualResponse.status(),200,await manualResponse.text());const manualSaved=await manualResponse.json();
+     assert.equal(manualSaved.original_name,'manager-transcription.csv');assert.equal(manualSaved.source_label,'经理人工转录（非实验室原件）：TEST_ONLY manual transcription source record');
+     await page.getByText('已保存人工录入资料并核对回读；请核对记录后确认。',{exact:true}).waitFor();
+     const manualCard=page.getByRole('article',{name:'土壤报告版本'}).filter({hasText:'manager-transcription.csv'});
+     await manualCard.getByText('w2-manual-s1',{exact:true}).waitFor();
+     const manualConfirm=page.waitForResponse(r=>r.url()===origin+soil+'/'+manualSaved.document_id+'/confirm'&&r.request().method()==='POST');
+     await manualCard.getByRole('button',{name:'确认报告记录（不是科学认证）',exact:true}).click();
+     const manualConfirmed=await manualConfirm;assert.equal(manualConfirmed.status(),200,await manualConfirmed.text());
+     await page.getByRole('button',{name:'读取资料',exact:true}).click();
+     const manualRecords=await page.evaluate(p=>fetch(p).then(r=>r.json()),soil);
+     const savedManual=manualRecords.documents.find(d=>d.document_id===manualSaved.document_id&&d.latest_revision);
+     assert.equal(savedManual.current_context_eligible,true);assert.equal(savedManual.original_sha256,manualSaved.original_sha256);
+     assert.equal(savedManual.candidates[0].analyte,'organic_matter');assert.equal(savedManual.candidates[0].value,3.2);assert.equal(savedManual.candidates[0].unit,'percent_mass');assert.equal(savedManual.candidates[0].method,'loss_on_ignition');assert.equal(savedManual.candidates[0].laboratory_identity_verified,false);
+     assert.equal(manualRecords.documents.find(d=>d.document_id===low.document_id&&d.revision===corrected.revision).current_context_eligible,true);
+     await tab('工作');await page.getByLabel('已保存资料工作',{exact:true}).selectOption(secondWork.fact_id);
+     console.log('PASS PRODUCT_MANAGER_TRANSCRIPTION_NATIVE_PG_SAVE_CONFIRM_READBACK_TEST_ONLY');
      joint.r2.w2.revokeRead();
      assert.equal(await page.evaluate(p=>fetch(p).then(r=>r.status),root+'/decision-bases/'+lo.captured.fact_id),403);
      assert.equal(await page.evaluate(p=>fetch(p).then(r=>r.status),secondFeedback.path),403);
