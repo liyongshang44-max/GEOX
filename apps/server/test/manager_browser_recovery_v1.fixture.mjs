@@ -386,7 +386,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
       await tab('工作');
       const backToWork=page.getByRole('button',{name:'返回工作清单',exact:true});
       if(await backToWork.isVisible())await backToWork.click();
-      const rows=await receive('GET',workPath,()=>page.getByRole('button',{name:'读取资料工作',exact:true}).click());
+      const rows=await receive('GET',workPath,()=>page.getByRole('button',{name:'刷新工作与反馈',exact:true}).click());
       if(reason)await page.getByLabel('资料需求原因',{exact:true}).fill(reason);
       else assert.match(await page.getByLabel('资料需求原因',{exact:true}).inputValue(),/补测缓冲 pH 或石灰需求/);
       const w=await receive('POST',workPath,()=>page.getByRole('button',{name:'确认并保存资料工作草案',exact:true}).click());
@@ -488,7 +488,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
      const secondFeedback=await feedback(secondWork,hi.captured,'MAINTAIN');
      assert.equal(await page.getByLabel('资料需求原因',{exact:true}).isVisible(),false);
      await page.getByRole('button',{name:'返回工作清单',exact:true}).click();
-     await page.getByRole('button',{name:'核对工作反馈状态',exact:true}).click();
+     await page.getByRole('button',{name:'刷新工作与反馈',exact:true}).click();
      const workSummary=page.getByRole('region',{name:'准备工作反馈清单'});
      await workSummary.getByText('报告版本 '+low.revision+' · 修订计划',{exact:true}).waitFor();
      await workSummary.getByText('报告版本 '+corrected.revision+' · 维持计划',{exact:true}).waitFor();
@@ -515,7 +515,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
      await page.getByRole('button',{name:'回读上一版本',exact:true}).click();
      await page.getByRole('button',{name:'查看上一版本决策资料',exact:true}).click();
      await page.getByRole('region',{name:'土壤酸度参考诊断'}).filter({hasText:'pH 5.2'}).getByText(/低 pH 风险/).waitFor();
-     await tab('工作');await page.getByRole('button',{name:'读取资料工作',exact:true}).click();
+     await tab('工作');await page.getByRole('button',{name:'刷新工作与反馈',exact:true}).click();
      for(const [work,record] of [[firstWork,firstFeedback],[secondWork,secondFeedback]]){
       await page.getByLabel('已保存资料工作',{exact:true}).selectOption(work.fact_id);
       const reread=await receive('GET',record.path,()=>page.getByRole('button',{name:'回读修订记录',exact:true}).click());
@@ -533,7 +533,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
       };
       await tab('工作');await page.getByRole('region',{name:'资料工作与报告'}).getByText(/经理反馈：维持计划/).waitFor();await capture('07-work-detail');
       await page.getByRole('button',{name:'返回工作清单',exact:true}).click();
-      await page.getByRole('button',{name:'核对工作反馈状态',exact:true}).click();await page.getByRole('region',{name:'准备工作反馈清单'}).getByText('报告版本 '+corrected.revision+' · 维持计划',{exact:true}).waitFor();
+      await page.getByRole('button',{name:'刷新工作与反馈',exact:true}).click();await page.getByRole('region',{name:'准备工作反馈清单'}).getByText('报告版本 '+corrected.revision+' · 维持计划',{exact:true}).waitFor();
       await capture('06-work-list');
       await tab('总览');await page.getByRole('region',{name:'耕种前准备计划'}).getByText(/隔离参考诊断：.*pH 6\.2/).waitFor();await capture('01-overview');
       await tab('田块档案');await page.getByRole('region',{name:'已登记边界预览'}).waitFor();await capture('02-land');
@@ -541,7 +541,14 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
       await tab('资料');await page.getByRole('region',{name:'生产计划报告引用'}).getByText(/引用仍对应当前有效报告/).waitFor();await page.getByRole('article',{name:'土壤报告版本'}).filter({hasText:'版本 '+corrected.revision}).waitFor();await capture('04-data');
       await tab('资源');await page.getByRole('region',{name:'资源约束',exact:true}).waitFor();await capture('05-resources');
       await tab('科学');await diagnosis.getByText(/pH 6\.2.*达到或高于参考目标 pH/).waitFor();await capture('08-science');
-      const viewport=page.viewportSize();await page.setViewportSize({width:390,height:844});await capture('09-mobile-science');await tab('总览');await capture('10-mobile-overview');if(viewport)await page.setViewportSize(viewport);
+      const viewport=page.viewportSize();await page.setViewportSize({width:390,height:844});await capture('09-mobile-science');await tab('总览');await capture('10-mobile-overview');
+      await farmGo('资源资产');
+      if(joint.r2.resources)await page.getByRole('region',{name:'田块设备档案'}).getByText('授权范围内未返回当前绑定设备。',{exact:true}).waitFor();
+      assert.equal(await fieldNav.isVisible(),false);
+      await capture('11-mobile-farm-resources');
+      if(viewport)await page.setViewportSize(viewport);
+      await capture('12-farm-resources');
+      await farmGo('田块');await enterField();
       await tab('工作');await page.getByLabel('已保存资料工作',{exact:true}).selectOption(secondWork.fact_id);await page.getByRole('button',{name:'回读修订记录',exact:true}).click();await page.getByText(/经理反馈：维持计划/).waitFor();
       assert.equal(writes,0);page.off('request',watch);
       console.log('PASS PRODUCT_CUSTOMER_PAGE_READONLY_CAPTURE_TEST_ONLY');
@@ -888,7 +895,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
    assert.equal(saved.basis.program_fact_id,first.fact_id);assert.equal(saved.basis.action_authority,false);
    if(joint.r2.pair){assert.deepEqual(saved.basis.source_trace.mcft.state_record,joint.r2.pair.state_record);assert.deepEqual(saved.basis.source_trace.mcft.forecast_record,joint.r2.pair.forecast_record);assert.ok(saved.basis.missing_sources.includes('EVIDENCE_QUALIFICATION'));await page.getByText('精确来源引用（仅追溯）',{exact:true}).waitFor();}
    const soilWorkPath=root+'/programs/'+first.payload.program_id+'/soil-work';
-   await tab('工作');await page.getByRole('button',{name:'读取资料工作',exact:true}).click();
+   await tab('工作');await page.getByRole('button',{name:'刷新工作与反馈',exact:true}).click();
    await page.getByText('当前没有已保存的资料工作。',{exact:true}).waitFor();
    await page.getByLabel('资料需求原因',{exact:true}).fill('TEST_ONLY confirm soil report need');
    await page.getByLabel('责任人（声明，可选）',{exact:true}).fill('TEST_ONLY responsible party');
@@ -949,7 +956,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
    await page.getByRole('button',{name:'回读上一版本',exact:true}).click();
    const recovered=await receive('GET',programPath+'/versions/'+first.fact_id+'/decision-bases',()=>page.getByRole('button',{name:'查看上一版本决策资料',exact:true}).click());
    assert.deepEqual(recovered,saved);
-   await tab('工作');const workRows=await receive('GET',soilWorkPath,()=>page.getByRole('button',{name:'读取资料工作',exact:true}).click());
+   await tab('工作');const workRows=await receive('GET',soilWorkPath,()=>page.getByRole('button',{name:'刷新工作与反馈',exact:true}).click());
    assert.equal(workRows.length,1);
    assert.deepEqual(workRows[0].draft,work.draft);
    await page.getByLabel('已保存资料工作',{exact:true}).selectOption(work.fact_id);
