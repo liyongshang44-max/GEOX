@@ -182,6 +182,26 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     const afterLand=await page.evaluate(p=>fetch(p).then(r=>r.json()),root+'/geometry');assert.deepEqual(afterLand.geometry,after.geometry);assert.equal(afterLand.geometry_updated_ts_ms,after.geometry_updated_ts_ms);assert.equal(afterLand.field_updated_ts_ms,savedLand.field_updated_ts_ms);
     await archive.getByText('110 ha',{exact:true}).waitFor();
     console.log('PASS PRODUCT_FIELD_ARCHIVE_NAME_REGISTERED_AREA_NATIVE_READBACK_TEST_ONLY');
+    if(joint.r2.intake){
+     joint.r2.intake.enableArchive();
+     const longArchive=page.getByRole('region',{name:'长期田块档案',exact:true});
+     await longArchive.getByRole('button',{name:'重新读取长期档案',exact:true}).click();
+     await longArchive.getByRole('button',{name:'录入长期可耕面积',exact:true}).click();
+     await longArchive.getByLabel('长期实际可耕面积 ha',{exact:true}).fill('98');
+     await longArchive.getByLabel('长期面积资料来源',{exact:true}).fill('TEST_ONLY long-term survey');
+     await longArchive.getByLabel('长期面积资料日期',{exact:true}).fill('2026-01-01');
+     const longPath=root+'/asset-archive';
+     const first=await receive('POST',longPath,()=>longArchive.getByRole('button',{name:'保存长期档案',exact:true}).click());assert.ok(first.fact_id);
+     await longArchive.getByText('长期档案已保存并回读确认',{exact:true}).waitFor();
+     await longArchive.getByRole('region',{name:'当前长期档案'}).getByText('实际可耕面积：98 ha',{exact:true}).waitFor();
+     await longArchive.getByRole('button',{name:'更正长期可耕面积',exact:true}).click();
+     await longArchive.getByLabel('长期实际可耕面积 ha',{exact:true}).fill('97');
+     await longArchive.getByLabel('长期档案更正原因',{exact:true}).fill('TEST_ONLY correction');
+     const next=await receive('POST',longPath,()=>longArchive.getByRole('button',{name:'保存长期档案',exact:true}).click());assert.notEqual(next.fact_id,first.fact_id);
+     await longArchive.getByRole('region',{name:'当前长期档案'}).getByText('实际可耕面积：97 ha',{exact:true}).waitFor();
+     const raw=await page.evaluate(p=>fetch(p).then(r=>r.json()),root+'/programs');assert.equal(raw.item.seasons.length,0);
+     console.log('PASS PRODUCT_LONG_TERM_ARABLE_WITHOUT_SEASON_SAVE_CORRECT_READ_TEST_ONLY');
+    }
    }
    await fieldNav.getByRole('button',{name:'生产资料',exact:true}).click();
    await page.getByRole('heading',{name:'土壤报告',exact:true}).waitFor();
@@ -189,7 +209,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
    for(const name of ['已有档案与经理声明','公共数据','现场自动观测','现场调查与实验室检测','历史作业与实际生产结果','系统派生与科学评价'])await sourceCatalog.getByText(name,{exact:true}).waitFor();
    assert.equal(await sourceCatalog.getByText('客户读面待接入',{exact:true}).count(),1);
    await sourceCatalog.getByText('按历史季授权读取',{exact:true}).waitFor();
-   if(joint.r2.singleCrop||joint.r2.preseason)await page.getByRole('region',{name:'生产资料录入'}).getByText('尚无可选作物季；长期档案待接入。',{exact:true}).waitFor();
+   if(joint.r2.singleCrop||joint.r2.preseason)await page.getByRole('region',{name:'生产资料录入'}).getByText('尚无可选作物季；长期可耕面积可在田块档案录入。',{exact:true}).waitFor();
    await sourceCatalog.getByRole('button',{name:'查看田块档案',exact:true}).click();
    await page.getByRole('region',{name:'田块档案'}).waitFor();
    await fieldNav.getByRole('button',{name:'生产资料',exact:true}).click();
