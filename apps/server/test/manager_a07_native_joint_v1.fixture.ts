@@ -262,7 +262,9 @@ try{
  let ownerNativeFixture:any=null,ownerNativeDisplay=false;
  authorityConfig.ownerNativeScientific={read:async q=>ownerNativeFixture&&q.review_id===ownerNativeFixture.review_id&&q.basis_sha256===ownerNativeFixture.basis_sha256&&q.boundary_sha256===ownerNativeFixture.boundary_sha256&&digest(q.scope)===digest(ownerNativeFixture.scope)?structuredClone(ownerNativeFixture):null,resolveDisplay:async(q,a)=>ownerNativeDisplay?{permission:'ADR_A08_BOUNDED_DISPLAY',request_sha256:q.request_sha256,approval_ref:'TEST_ONLY:OWNER_NATIVE_PRESENTATION',checked_at:new Date().toISOString(),valid_until:new Date(Math.min(Date.now()+10000,a.valid_until_ms)).toISOString()}:null};
  authorityConfig.r2DecisionWorkbench='TEST_ONLY';
- if(climateHistory)authorityConfig.r2RecordedContext={resolveDisplay:async()=>null,publicStationHistory:{scope:{tenant_id:t,project_id:p,group_id:g,field_id:f},archive:retainedKnmiStationReferenceV1(climateHistory)}};
+ let s2Fixture:import('../src/services/retained_s2_field_reference_v1.js').RetainedS2FieldReferenceV1|null=null;let s2Display=true;
+ authorityConfig.r2RecordedContext={resolveDisplay:async()=>null,resolveS2Reference:async a=>s2Display&&a.field_id===f?s2Fixture:null};
+ if(climateHistory)authorityConfig.r2RecordedContext.publicStationHistory={scope:{tenant_id:t,project_id:p,group_id:g,field_id:f},archive:retainedKnmiStationReferenceV1(climateHistory)};
  authorityConfig.r2BasisSources={select:()=>r2Selection,retained:()=>r2Retained,w3ReferenceEnabled:a=>w1BrowserActive&&a.actor_id===actorId&&a.mapping_version===mappingVersion&&a.tenant_id===t&&a.project_id===p&&a.group_id===g&&a.field_id===w1BrowserField,evaluateSoilAcidity:(a,program,report)=>{
   if(!w1BrowserActive||a.actor_id!==actorId||a.mapping_version!==mappingVersion||a.tenant_id!==t||a.project_id!==p||a.group_id!==g||a.field_id!==w1BrowserField||program.payload.field_id!==w1BrowserField||program.payload.crop_code!=='CORN'||program.payload.targets?.yield_target_basis?.product_type!=='GRAIN_MAIZE')return null;
   const scope={tenant_id:t,project_id:p,group_id:g,field_id:w1BrowserField};
@@ -361,7 +363,17 @@ try{
  }finally{w1BrowserActive=false;allowCreate=false;grants.delete('READ_FIELD_RESOURCES');for(const action of ['READ_SOIL_DOCUMENT','UPLOAD_SOIL_DOCUMENT','CONFIRM_SOIL_DOCUMENT'] as const)grants.delete(action);}
  const beforeSeason=await admin.query("SELECT season_id FROM public.field_season_index_v1 WHERE tenant_id=$1 AND field_id=$2",[t,f]);
  assert.equal(beforeSeason.rowCount,0);
- const pre=await exerciseManagerBrowserRecovery(app,f,base+'/'+f+'/decision-bases',{realGateway:realManager,climate:!!climateHistory,r2:{preseason:true}});
+ // Isolated customer transport fixture, never represented as a real satellite acquisition.
+ const s2Geometry=derivedRead.json().geometry,version=String(derivedRead.json().geometry_updated_ts_ms);
+ const ring=s2Geometry.coordinates[0],xs=ring.map((v:number[])=>v[0]),ys=ring.map((v:number[])=>v[1]);
+ const testPng='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jP1sAAAAASUVORK5CYII=';
+ s2Fixture={scope:{tenant_id:t,project_id:p,group_id:g,field_id:f},source:'CDSE_SENTINEL_2_L2A',boundary_version:version,boundary_sha256:digest({geometry:s2Geometry,updated_ts_ms:version}),receipt_sha256s:['a'.repeat(64)],grid:{bbox:[Math.min(...xs),Math.min(...ys),Math.max(...xs),Math.max(...ys)],crs:'EPSG:4326',width:1,height:1,nominal_resolution_m:10,resolution_basis:'APPROXIMATE_WGS84_GRID'},test_only:true,field_measurement:false,scientific_qualification:'NOT_ESTABLISHED',action_authority:false,rows:[{scene_id:'S2A_MSIL2A_20251101T000000_N0513_R051_T31UET_20251101T120000.SAFE',sensing_time_utc:'2025-11-01T00:00:00.000Z',status:'NO_VALID_PIXELS',ndvi:null,valid_coverage:0,valid_pixels:0,geometry_pixels:1,statistics_sha256:'b'.repeat(64),rgb_sha256:null,rgb_base64:null},{scene_id:'S2A_MSIL2A_20251102T000000_N0513_R051_T31UET_20251102T120000.SAFE',sensing_time_utc:'2025-11-02T00:00:00.000Z',status:'SCENE_REFERENCE_AVAILABLE',ndvi:0.4,valid_coverage:1,valid_pixels:1,geometry_pixels:1,statistics_sha256:'c'.repeat(64),rgb_sha256:'d'.repeat(64),rgb_base64:testPng}]};
+ const s2path=base+'/'+f+'/recorded-context';
+ assert.equal((await req('GET',s2path)).json().retained_s2_reference.rows.length,2);
+ s2Display=false;assert.equal((await req('GET',s2path)).json().retained_s2_reference,undefined);s2Display=true;
+ const savedS2=s2Fixture;s2Fixture={...savedS2,boundary_version:'0'};assert.equal((await req('GET',s2path)).json().retained_s2_reference,undefined);s2Fixture=savedS2;
+ const pre=await exerciseManagerBrowserRecovery(app,f,base+'/'+f+'/decision-bases',{realGateway:realManager,climate:!!climateHistory,r2:{preseason:true,s2:{revoke:()=>{s2Display=false;},restore:()=>{s2Display=true;}}}});
+ s2Display=false;
  assert.equal(pre?.review_id,'review-no-soil');
  assert.equal((await admin.query("SELECT season_id FROM public.field_season_index_v1 WHERE tenant_id=$1 AND field_id=$2",[t,f])).rowCount,0);
  const r2Season='r2-browser-season',r2Now=Date.now();

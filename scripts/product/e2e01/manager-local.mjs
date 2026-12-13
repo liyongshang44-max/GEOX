@@ -6,6 +6,7 @@ import {AsyncLocalStorage} from 'node:async_hooks';
 import {diagnosticPorts} from './authority-diagnostic.mjs';
 import {readFileSync,statSync} from 'node:fs';
 import {createHash} from 'node:crypto';
+import {readRetainedS2FieldReferenceV1} from '../../../apps/server/src/services/retained_s2_field_reference_v1.ts';
 import {retainedKnmiStationReferenceV1,RETAINED_E2E02_GEOMETRY_SHA256} from '../../../apps/server/src/domain/agronomy/knmi_station_history_v1.ts';
 import {parsePdokHistoricalCropReferenceV1} from '../../../apps/server/src/services/pdok_historical_crop_reference_v1.ts';
 import {parseBroPublicSoilReferenceV1,BRO_ORIGINAL_HASHES} from '../../../apps/server/src/services/bro_public_soil_reference_v1.ts';
@@ -115,6 +116,18 @@ if(r2&&broDirectory&&r2RecordedContext.publicHistoricalCrop){
   r2RecordedContext.publicSoilReference=parseBroPublicSoilReferenceV1(publicRead(broDirectory,'FEATURE-INFO.original',2000000),publicRead(broDirectory,'CAPABILITIES.xml',2000000),publicRead(broDirectory,'SOURCE-RECEIPT.json',16384),BRO_ORIGINAL_HASHES);
   console.log('R2_PUBLIC_BRO_SOURCE_READY=PASS');
  }catch{console.warn('R2_PUBLIC_BRO_SOURCE_UNAVAILABLE');}
+}
+// Owner-retained source files stay local. Existing explicit policy must select the
+// exact receipt hashes for this Manager and field; no default display or online fetch.
+if(r2&&cfg.ownerS2Reference){
+ try{
+  const retained=readRetainedS2FieldReferenceV1(cfg.ownerS2Reference.receipts,{...scope,field_id:field});
+  r2RecordedContext.resolveS2Reference=async a=>{
+   const p=validatePolicy(readPolicy(),cfg.subject,r2),sel=p.r2_s2_reference_display;
+   return p.phase==='FIELD'&&sel?.status==='ACTIVE'&&sel.field_id===field&&a.actor_id==='fdw_'+cfg.subject&&a.mapping_version==='fdw-local-mapping-v1'&&Object.entries(retained.scope).every(([k,v])=>a[k]===v)&&Array.isArray(sel.receipt_sha256s)&&JSON.stringify(sel.receipt_sha256s)===JSON.stringify(retained.receipt_sha256s)?retained:null;
+  };
+  console.log('R2_RETAINED_S2_SOURCE_READY=PASS');
+ }catch{console.warn('R2_RETAINED_S2_SOURCE_UNAVAILABLE');}
 }
 // Explicit local configuration only. The recorded D2 checkpoint is not a live ADR service.
 const w123Enabled=a=>w123ReferenceEnabled(validatePolicy(readPolicy(),cfg.subject,r2),a,cfg.subject);

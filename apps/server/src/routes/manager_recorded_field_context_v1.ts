@@ -3,7 +3,8 @@
 import type {FastifyInstance} from 'fastify';
 import type {Pool,PoolClient} from 'pg';
 import {ManagerAuthorityErrorV1,type ManagerAuthorityV1,type ManagerAuthorizerV1} from '../auth/manager_authority_v1.js';
-import {sha256} from '../domain/field/soil_csv_p2_v1.js';
+import {sha256,digest} from '../domain/field/soil_csv_p2_v1.js';
+import type {RetainedS2FieldReferenceV1} from '../services/retained_s2_field_reference_v1.js';
 import type {RetainedKnmiStationReferenceV1} from '../domain/agronomy/knmi_station_history_v1.js';
 import {bindBroPublicSoilReferenceV1,type BroPublicSoilReferenceV1} from '../services/bro_public_soil_reference_v1.js';
 import {bindPdokHistoricalCropReferenceV1,type PdokHistoricalCropBindingV1} from '../services/pdok_historical_crop_reference_v1.js';
@@ -20,6 +21,8 @@ export type ManagerRecordedFieldContextConfigV1={
  publicHistoricalCrop?:PdokHistoricalCropBindingV1;
  publicSoilReference?:BroPublicSoilReferenceV1;
  publicStationHistory?:{scope:Scope;archive:RetainedKnmiStationReferenceV1};
+ // Trusted local source-use/display selection, not inferred from land permission.
+ resolveS2Reference?:(authority:ManagerAuthorityV1)=>Promise<RetainedS2FieldReferenceV1|null>;
  // Optional trusted existing Case reader, not a grant issuer. It must perform current
  // authenticated Case READ and return exact source records, never test-only input.
  resolveExecutionCase?:(input:{authority:ManagerAuthorityV1;credential:string;plan_ref:string;plan_fact_ref:string;task_ref:string|null})=>Promise<FopReadSourcesV0|null>;
@@ -120,8 +123,26 @@ export function registerManagerRecordedFieldContextV1(app:FastifyInstance,pool:P
     }catch(e){if(c)await c.query('ROLLBACK').catch(()=>{});if(e instanceof ManagerAuthorityErrorV1)throw e;current();return null;}finally{c?.release();}
    };
    const historical=await publicCrop();current();
+   const satellite=async()=>{
+    if(!config?.resolveS2Reference)return null;
+    let c:PoolClient|undefined;
+    try{
+     const data=await config.resolveS2Reference(a);current();
+     if(!data||!keys.every(k=>data.scope[k]===a[k])||data.test_only!==true||data.action_authority!==false||data.field_measurement!==false||data.scientific_qualification!=='NOT_ESTABLISHED')return null;
+     c=await pool.connect();await c.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');await c.query("SET LOCAL statement_timeout='5s'");
+     const rows=(await c.query('SELECT p.polygon_geojson_json,p.updated_ts_ms FROM public.field_index_v1 f JOIN public.field_polygon_v1 p ON p.tenant_id=f.tenant_id AND p.field_id=f.field_id WHERE f.tenant_id=$1 AND f.project_id=$2 AND f.group_id=$3 AND f.field_id=$4',keys.map(k=>a[k]))).rows;
+     await c.query('COMMIT');c.release();c=undefined;current();
+     if(rows.length!==1)return null;const v=rows[0],geometry=typeof v.polygon_geojson_json==='string'?JSON.parse(v.polygon_geojson_json):v.polygon_geojson_json,version=String(v.updated_ts_ms);
+     if(geometry?.type!=='Polygon'||version!==data.boundary_version||digest({geometry,updated_ts_ms:version})!==data.boundary_sha256)return null;
+     const next=await authority.authorize(token,field_id,'READ_FIELD_GEOMETRY');current();authority.assertCurrent(next,field_id,'READ_FIELD_GEOMETRY');
+     if(!keys.every(k=>a[k]===next[k])||a.actor_id!==next.actor_id||a.credential_ref!==next.credential_ref||a.mapping_version!==next.mapping_version)return null;
+     const again=await config.resolveS2Reference(next);current();if(!again||JSON.stringify(again)!==JSON.stringify(data))return null;
+     return {...data,geometry_sha256:sha256(JSON.stringify({type:geometry.type,coordinates:geometry.coordinates})),valid_until:new Date(Math.min(a.valid_until_ms,next.valid_until_ms)).toISOString()};
+    }catch(e){if(c)await c.query('ROLLBACK').catch(()=>{});if(e instanceof ManagerAuthorityErrorV1)throw e;current();return null;}finally{c?.release();}
+   };
+   const s2=await satellite();current();
    const visible=execution&&Date.parse(execution.valid_until)>Date.now()?execution:null;
-   return reply.send({ok:true,field_id,action_authority:false,crop:fresh(crop),devices:fresh(devices),plans:fresh(plans),biological_stage_authority:'NOT_ESTABLISHED',alerts:'NOT_ESTABLISHED',execution_evidence:visible?'RECORDED':'NOT_ESTABLISHED',...(visible?{execution_details:visible}:{}),...(historical?.crop&&Date.parse(historical.crop.valid_until)>Date.now()?{public_historical_crop:historical.crop,...(historical.soil?{public_soil_reference:historical.soil}:{})}:{}),...(historical?.stations&&Date.parse(historical.stations.valid_until)>Date.now()?{public_station_history:historical.stations}:{})});
+   return reply.send({ok:true,field_id,action_authority:false,crop:fresh(crop),devices:fresh(devices),plans:fresh(plans),biological_stage_authority:'NOT_ESTABLISHED',alerts:'NOT_ESTABLISHED',execution_evidence:visible?'RECORDED':'NOT_ESTABLISHED',...(visible?{execution_details:visible}:{}),...(historical?.crop&&Date.parse(historical.crop.valid_until)>Date.now()?{public_historical_crop:historical.crop,...(historical.soil?{public_soil_reference:historical.soil}:{})}:{}),...(historical?.stations&&Date.parse(historical.stations.valid_until)>Date.now()?{public_station_history:historical.stations}:{}),...(s2&&Date.parse(s2.valid_until)>Date.now()?{retained_s2_reference:s2}:{})});
   }catch(e){if(e instanceof ManagerAuthorityErrorV1)return reply.code(e.status).send({ok:false,error:e.message});return reply.code(503).send({ok:false,error:'RECORDED_CONTEXT_UNAVAILABLE'});}
  });
 }

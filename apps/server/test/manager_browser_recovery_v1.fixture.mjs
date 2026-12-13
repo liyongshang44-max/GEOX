@@ -207,6 +207,16 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
    await farmNav.getByRole('button',{name:'田块',exact:true}).click();
    await fieldNav.getByRole('button',{name:'总览',exact:true}).click();
    console.log('PASS PRODUCT_L1_L2_NAVIGATION_BEFORE_PROGRAM_TEST_ONLY');
+   if(joint.r2.s2){
+    const monitor=page.getByRole('region',{name:'田块监测'}),s2=monitor.getByRole('region',{name:'Sentinel-2 历史卫星参考'});
+    await monitor.getByRole('button',{name:'重新核对监测资料',exact:true}).click();
+    await s2.getByText(/NDVI：0.4000；有效覆盖率：100.0%/).waitFor();
+    await s2.getByLabel('卫星观测日期').selectOption({label:'2025-11-01 · 无有效观测'});
+    await s2.getByText(/该日期无可显示的有效地图/).waitFor();assert.equal(await s2.getByLabel('Sentinel-2 RGB 田块地图').count(),0);
+    joint.r2.s2.revoke();await monitor.getByRole('button',{name:'重新核对监测资料',exact:true}).click();await monitor.getByText(/尚无可展示的当前边界参考/).waitFor();assert.equal(await s2.count(),0);
+    joint.r2.s2.restore();await monitor.getByRole('button',{name:'重新核对监测资料',exact:true}).click();await s2.getByText(/NDVI：0.4000/).waitFor();
+    console.log('PASS PRODUCT_S2_RETAINED_DATES_NO_DATA_REVOKE_BROWSER_TEST_ONLY');
+   }
    assert.equal(await page.locator("article.r2Candidate").count(),0,"comparison must be opt-in");
    if(joint.r2.singleCrop){
     await page.getByRole('button',{name:'已确定玉米 · 新建计划季',exact:true}).click();

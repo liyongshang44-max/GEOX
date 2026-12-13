@@ -1,5 +1,5 @@
 import React from "react";
-import {managerApi,type FieldResources,type ManagedField,type ManagerTransport,type Review,type Boundary,type RetainedPublicContext,type SoilDoc,type ClimateContext,type ScientificResult,type Assessment,ManagerApiError} from "../../api/managerWorkspaceV1";
+import {managerApi,type FieldResources,type ManagedField,type ManagerTransport,type Review,type Boundary,type RetainedPublicContext,type RetainedS2Reference,type SoilDoc,type ClimateContext,type ScientificResult,type Assessment,ManagerApiError} from "../../api/managerWorkspaceV1";
 import ManagerWorkspaceV1 from "./ManagerWorkspaceV1";
 import FieldGisMap from "../../components/FieldGisMap";
 import {parsePolygon,type Geometry} from "../../api/managerWorkspaceV1";
@@ -200,6 +200,28 @@ function FieldDeviceReadView({field,transport}:{field:string;transport:ManagerTr
   return()=>{alive=false;++serial;if(timer!==undefined)clearTimeout(timer);document.removeEventListener("visibilitychange",visibility);};
  },[field,transport,request]);
  return <section aria-label="田块设备档案"><h3>当前田块设备档案</h3><p>仅读取独立授权的当前唯一绑定设备；不代表在线、安装位置、可用性或控制权。切换田块或重新读取时清除旧清单。</p><button type="button" className="customerButton" onClick={refresh}>读取设备档案</button><p role="status">{state.status}</p>{state.data&&<>{state.data.devices.length===0?<p>授权范围内未返回当前绑定设备。</p>:state.data.devices.map(d=><article className="r2WorkSummary" key={d.device_id} aria-label="已绑定设备"><h4>{d.display_name||d.device_id}</h4><dl><dt>设备标识</dt><dd>{d.device_id}</dd><dt>类型</dt><dd>{d.device_mode??"未知"}</dd><dt>能力</dt><dd>{d.capabilities===null?"能力未知":d.capabilities.join("、")||"未登记能力"}</dd><dt>绑定时间</dt><dd>{new Date(d.bound_ts_ms).toISOString()}</dd><dt>能力更新时间</dt><dd>{d.capability_updated_ts_ms===null?"未知":new Date(d.capability_updated_ts_ms).toISOString()}</dd></dl><p>来源：当前设备绑定记录；安装及实际可用性未知。</p></article>)}</>}</section>;
+}
+function SatelliteFieldReference({data,geometry}:{data:RetainedS2Reference;geometry:Geometry}){
+ const [selected,setSelected]=React.useState("");
+ const row=data.rows.find(r=>r.scene_id===selected)??[...data.rows].reverse().find(r=>r.status==="SCENE_REFERENCE_AVAILABLE")??data.rows[data.rows.length-1];
+ const canvas=React.useRef<HTMLCanvasElement>(null),[drawn,setDrawn]=React.useState("");
+ const imageKey=row?.rgb_sha256??"";
+ React.useEffect(()=>{
+  let active=true;setDrawn("");const el=canvas.current;
+  if(!el||!row?.rgb_base64||!imageKey)return;
+  const ctx=el.getContext("2d");if(!ctx)return;ctx.clearRect(0,0,el.width,el.height);
+  void (async()=>{let bitmap:ImageBitmap|undefined;try{
+   const bytes=Uint8Array.from(atob(row.rgb_base64!),c=>c.charCodeAt(0));
+   bitmap=await createImageBitmap(new Blob([bytes],{type:"image/png"}));
+   if(!active||bitmap.width!==data.grid.width||bitmap.height!==data.grid.height)return;
+   const scale=Math.max(1,Math.floor(320/Math.max(bitmap.width,bitmap.height)));
+   el.width=bitmap.width*scale;el.height=bitmap.height*scale;ctx.imageSmoothingEnabled=false;ctx.drawImage(bitmap,0,0,el.width,el.height);
+   const [west,south,east,north]=data.grid.bbox;
+   ctx.beginPath();geometry.coordinates[0].forEach(([lon,lat],i)=>{const x=(lon-west)/(east-west)*el.width,y=(north-lat)/(north-south)*el.height;if(i===0)ctx.moveTo(x,y);else ctx.lineTo(x,y);});ctx.closePath();ctx.lineWidth=3;ctx.strokeStyle="#111";ctx.stroke();ctx.lineWidth=1;ctx.strokeStyle="#fff";ctx.stroke();setDrawn(imageKey);
+  }catch{if(active)setDrawn("");}finally{bitmap?.close();}})();
+  return()=>{active=false;ctx.clearRect(0,0,el.width,el.height);};
+ },[imageKey,row?.rgb_base64,data.grid.width,data.grid.height,data.grid.bbox.join(","),geometry]);
+ return <section aria-label="Sentinel-2 历史卫星参考"><h3>Sentinel-2 历史卫星参考</h3><p>Copernicus Data Space · L2A · 原始观测日期（UTC），非实时监测或科学诊断。有效覆盖率针对本田边界，不等于瓦片无云率。</p><p>有效日期 {data.rows.filter(r=>r.status==="SCENE_REFERENCE_AVAILABLE").length} / 已核对日期 {data.rows.length}</p><label>卫星观测日期<select aria-label="卫星观测日期" value={row?.scene_id??""} onChange={e=>setSelected(e.target.value)}>{data.rows.map(r=><option key={r.scene_id} value={r.scene_id}>{r.sensing_time_utc.slice(0,10)} · {r.status==="SCENE_REFERENCE_AVAILABLE"?"有效地图":"无有效观测"}</option>)}</select></label>{row&&<><p>采集时间：{row.sensing_time_utc}</p><p>NDVI：{row.ndvi===null?"无有效观测":row.ndvi.toFixed(4)}；有效覆盖率：{row.valid_coverage===null?"未知":(row.valid_coverage*100).toFixed(1)+"%"}{row.geometry_pixels!==null?"（"+row.valid_pixels+"/"+row.geometry_pixels+" 像元）":""}</p>{row.rgb_base64?<><canvas key={imageKey} ref={canvas} aria-label="Sentinel-2 RGB 田块地图" style={{maxWidth:"100%",display:"block",background:"#e3e5e7"}}/>{drawn===imageKey?<p role="status">原始 RGB 地图已解码，白线为同一 WGS84 边界。</p>:<p>地图正在解码或暂不可读取。</p>}<p>{data.grid.width} × {data.grid.height} 像元，约 10 m 网格；透明区域不代表作物缺失。</p></>:<p>该日期无可显示的有效地图，不用其他日期替代。</p>}<details><summary>原始来源与范围</summary><p>产品：{row.scene_id}</p><p>统计 SHA256：{row.statistics_sha256}</p><p>RGB SHA256：{row.rgb_sha256??"无"}</p><p>边界版本：{data.boundary_version}</p></details></>}<p>不据此推断作物生育期、土壤水分、产量或执行建议。</p></section>;
 }
 function LandSelection({transport}:{transport:ManagerTransport}){
  const [lands,setLands]=React.useState<ManagedField[]|null>(null),[field,setField]=React.useState(""),[error,setError]=React.useState("");
@@ -556,7 +578,7 @@ function Workbench({transport,land,entry,onLandRead}:{transport:ManagerTransport
  // Renew the existing read authority, never extend a received validity window.
  React.useEffect(()=>{
   if(!recorded)return;
-  const deadline=(value:RetainedPublicContext)=>{const dates=[value.public_historical_crop,value.public_soil_reference,value.public_station_history].filter(x=>!!x).map(x=>Date.parse(x!.valid_until));return dates.length?Math.min(...dates):NaN;};
+  const deadline=(value:RetainedPublicContext)=>{const dates=[value.public_historical_crop,value.public_soil_reference,value.public_station_history,value.retained_s2_reference].filter(x=>!!x).map(x=>Date.parse(x!.valid_until));return dates.length?Math.min(...dates):NaN;};
   const end=deadline(recorded);
   const remaining=end-Date.now();
   if(!Number.isFinite(end)||remaining<=0){setRecorded(null);return;}
@@ -586,6 +608,8 @@ function Workbench({transport,land,entry,onLandRead}:{transport:ManagerTransport
  const boundaryArea=derived&&derived.semantics==='BOUNDARY_DERIVED_ESTIMATE_ONLY'&&derived.geometry_updated_ts_ms===boundary?.geometry_updated_ts_ms&&Number.isFinite(derived.area_ha)&&derived.area_ha>0?derived:null;
  const publicCrop=recorded?.public_historical_crop?.spatial_binding==='EXACT_RECORDED_POLYGON'&&recorded.public_historical_crop.current_crop_authority===false&&!!boundaryArea&&recorded.public_historical_crop.geometry_sha256==='sha256:'+boundaryArea.geometry_sha256&&Date.parse(recorded.public_historical_crop.valid_until)>Date.now()?recorded.public_historical_crop:null;
  const publicSoil=publicCrop&&recorded?.public_soil_reference?.field_measurement===false&&recorded.public_soil_reference.spatial_support==='PUBLIC_REFERENCE_POINT_LOOKUP_NOT_PARCEL_COVERAGE'&&Date.parse(recorded.public_soil_reference.valid_until)>Date.now()?recorded.public_soil_reference:null;
+ const s2Ref=recorded?.retained_s2_reference;
+ const satellite=s2Ref?.source==="CDSE_SENTINEL_2_L2A"&&s2Ref.scope?.field_id===field&&s2Ref.action_authority===false&&s2Ref.test_only===true&&s2Ref.field_measurement===false&&s2Ref.scientific_qualification==="NOT_ESTABLISHED"&&s2Ref.geometry_sha256===boundaryArea?.geometry_sha256&&s2Ref.boundary_version===String(boundary?.geometry_updated_ts_ms)&&Date.parse(s2Ref.valid_until)>Date.now()&&Array.isArray(s2Ref.rows)&&s2Ref.rows.length>0&&s2Ref.rows.length<=6?s2Ref:null;
  const stationRef=recorded?.public_station_history;
  const stations=stationRef?.source==='KNMI_RETAINED_DAILY_STATION_HISTORY'&&stationRef.action_authority===false&&stationRef.future_weather_prediction===false&&stationRef.scientific_qualification==='NOT_ESTABLISHED'&&stationRef.spatial_transfer==='STATION_TO_FIELD_TRANSFER_NOT_ESTABLISHED'&&stationRef.geometry_sha256===boundaryArea?.geometry_sha256&&Date.parse(stationRef.valid_until)>Date.now()?stationRef:null;
  const nearestRecordedStation=stations?.stations.find(s=>s.station_id==='340');
@@ -661,6 +685,7 @@ function Workbench({transport,land,entry,onLandRead}:{transport:ManagerTransport
  {current?<><p>本轮规划阶段：耕种前准备；实际作物生育阶段尚未确认。目标可实现性尚未建立。</p><div className="r2NextAction"><strong>建议下一步</strong><button className="customerButton" type="button" disabled={busy||unknown} onClick={followNext}>{nextStep().label}</button></div>{stageView}</>:<><p>先确认生产目标，再结合已有资料安排季前准备。</p><button className="customerButton" type="button" disabled={busy} onClick={()=>setPanel("data")}>查看生产资料</button></>}
  {current&&<button className="customerButton" type="button" disabled={busy} onClick={()=>setPanel("data")}>查看生产资料</button>}
  </ProductSectionCard>}
+ {panel==="overview"&&<ProductSectionCard title="田块监测"><section aria-label="田块监测"><p>按已授权当前田块读取历史遥感资料，无需先创建生产计划。</p>{satellite&&boundary?.geometry?<SatelliteFieldReference key={field+":"+satellite.boundary_version+":"+satellite.receipt_sha256s.join(",")} data={satellite} geometry={boundary.geometry}/>:<p>Sentinel-2：{contextLoading?"读取中":"尚无可展示的当前边界参考（来源、权限或边界待核对）"}。</p>}{button("重新核对监测资料",refreshOverview,contextLoading)}</section></ProductSectionCard>}
  {current&&(["overview","data","science","plan"].includes(panel))&&<ProductSectionCard title="资料与决策衔接">{journey}</ProductSectionCard>}
  {panel==="plan"&&current&&<ProductSectionCard title="生产计划 · 阶段与工作">{stageView}<button className="customerButton" type="button" disabled={busy||unknown} onClick={()=>setEditing(v=>!v)}>{editing?"收起生产目标编辑":"编辑生产目标"}</button></ProductSectionCard>}
  {panel==="plan"&&current&&<ProductSectionCard title="版本与历史">  {current&&<details><summary>计划版本与历史</summary><p>当前版本：{current.fact_id}</p>{current.payload.targets?.yield_target_basis&&<p>已保存生产目标：{productLabels[current.payload.targets.yield_target_basis.product_type]} · {valueText(current.payload.targets.yield_kg_per_ha==null?null:current.payload.targets.yield_kg_per_ha/1000," t/ha")} · 含水率 {current.payload.targets.yield_target_basis.moisture_pct===null?"待确认":current.payload.targets.yield_target_basis.moisture_pct+"%"} · 经理声明</p>}<p>时间：{current.occurred_at}</p><p>编辑者：{current.payload.revision?.edited_by??"未知"}</p>{current.payload.crop_selection&&<p>作物选择问题：{current.payload.crop_selection.review_id} · {current.payload.crop_selection.selected_crop_code}（经理声明，仅追溯）</p>}{current.payload.crop_selection?.selection_reason&&<p>选择理由：{current.payload.crop_selection.selection_reason}</p>}{button("重新读取当前版本",()=>open(current.payload.program_id))}{current.payload.revision?.previous_fact_id&&button("回读上一版本",async()=>{const p=await call<Program>("GET","/programs/"+part(current.payload.program_id)+"/versions/"+part(current.payload.revision!.previous_fact_id!));if(p.fact_id!==current.payload.revision!.previous_fact_id)throw Error("历史版本不符");if(alive.current){setHistory(p);setHistoryBasis(null);}})}</details>}
