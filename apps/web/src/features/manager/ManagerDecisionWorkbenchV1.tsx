@@ -375,7 +375,7 @@ function SeasonInputSummary({field,season,program,transport,onOpen}:{field:strin
   const read=async()=>{const n=++serial;try{
    const x=await getSeasonIntake(transport,field,season,false);if(!live||serial!==n||document.visibilityState==="hidden")return;
    setView(x);setStatus(x.current?"已读取本季保存资料":"本季尚无保存资料");setLinked(null);setLinkStatus("");
-   if(x.current?.intent?.long_term_archive_fact_id){try{const archive=await readFieldArchive(transport,field);if(live&&serial===n&&document.visibilityState!=="hidden"){setLinked(archive);setLinkStatus("");}}catch(e){if(live&&serial===n)setLinkStatus(intakeError(e));}}
+   if(x.current?.intent?.long_term_archive_fact_id){try{const archive=await readFieldArchive(transport,field);if(live&&serial===n&&String(document.visibilityState)!=="hidden"){setLinked(archive);setLinkStatus("");}}catch(e){if(live&&serial===n)setLinkStatus(intakeError(e));}}
   }catch(e){if(live&&serial===n){setView(null);setLinked(null);setLinkStatus("");setStatus(intakeError(e));}}
   if(live&&serial===n&&document.visibilityState!=="hidden")timer=setTimeout(()=>void read(),10000);};
   const visibility=()=>{++serial;if(timer!==undefined)clearTimeout(timer);setView(null);setLinked(null);setLinkStatus("");setStatus("待重新核对本季资料");if(document.visibilityState!=="hidden")void read();};
