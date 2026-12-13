@@ -134,7 +134,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
    assert.equal(await farmNav.isVisible(),false);
    await fieldNav.getByRole('button',{name:'总览',exact:true}).click();assert.equal(await page.getByRole('button',{name:'已确定玉米 · 新建计划季',exact:true}).isVisible(),false);
    await fieldNav.getByRole('button',{name:'田块档案',exact:true}).click();
-   const archive=page.getByRole('region',{name:'田块档案'});
+   const archive=page.getByRole('region',{name:'田块档案',exact:true});
    await archive.waitFor();
    // Transport fault only: distinguish denied reads from an authorized empty record.
    const geometryUrl=origin+root+'/geometry';
@@ -211,7 +211,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
    await sourceCatalog.getByText('按历史季授权读取',{exact:true}).waitFor();
    if(joint.r2.singleCrop||joint.r2.preseason)await page.getByRole('region',{name:'生产资料录入'}).getByText('尚无可选作物季；长期可耕面积可在田块档案录入。',{exact:true}).waitFor();
    await sourceCatalog.getByRole('button',{name:'查看田块档案',exact:true}).click();
-   await page.getByRole('region',{name:'田块档案'}).waitFor();
+   await page.getByRole('region',{name:'田块档案',exact:true}).waitFor();
    await fieldNav.getByRole('button',{name:'生产资料',exact:true}).click();
    await page.getByRole('region',{name:'生产资料来源目录'}).getByRole('button',{name:'查看科学评估',exact:true}).click();
    await page.getByText(/尚未选择生产计划，不能关联当前决策依据/).waitFor();
