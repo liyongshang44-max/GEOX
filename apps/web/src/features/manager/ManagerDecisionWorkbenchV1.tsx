@@ -579,13 +579,14 @@ function Workbench({transport,land,entry,onLandRead}:{transport:ManagerTransport
   {name:"水资源与设备",status:current?.payload.targets.seasonal_irrigation_mm!=null||current?.payload.constraints.max_irrigation_mm_per_day!=null?"已声明用水计划；资源待核实":"待确认",description:(current?.payload.targets.seasonal_irrigation_mm!=null||current?.payload.constraints.max_irrigation_mm_per_day!=null?"季节目标 "+valueText(current.payload.targets.seasonal_irrigation_mm," mm")+"；每日上限 "+valueText(current.payload.constraints.max_irrigation_mm_per_day," mm")+"。":"")+"供水许可、实际可用量、需求及设备能力尚未建立。",action:"resources" as const},
   {name:"播种准备",status:"待规划",description:"待土地、品种和资源条件核实后确定具体措施及作业窗口；尚未安排。",action:"plan" as const}
  ];
- const pendingFeedback=workItems?.find(w=>feedbackReads[w.fact_id]?.status==="missing"&&current?.payload.revision?.previous_fact_id===w.draft.program_fact_id&&!!basis?.basis.manager_soil_report&&basis.basis.program_fact_id===current.fact_id&&reportOptions.some(d=>reportKey(d)===reportKey(basis.basis.manager_soil_report!)&&Date.parse(d.uploaded_at)>Date.parse(w.created_at)));
+ const pendingFeedback=workItems?.find(w=>feedbackReads[w.fact_id]?.status==="missing"&&!!current&&current.payload.revision?.previous_fact_id===w.draft.program_fact_id&&!!basis?.basis.manager_soil_report&&basis.basis.program_fact_id===current.fact_id&&reportOptions.some(d=>reportKey(d)===reportKey(basis.basis.manager_soil_report!)&&!!d.uploaded_at&&Date.parse(d.uploaded_at)>Date.parse(w.created_at)));
  const nextStep=()=>{
   if(contextLoading||!boundary||docs===null)return {label:"核对当前生产资料",panel:"data" as const};
   if(!boundary.geometry)return {label:"核对田块边界",panel:"land" as const};
   if(!current)return {label:"制定生产目标",panel:"plan" as const};
   if(basisState!=="saved")return {label:"核对已保存计划资料",panel:"science" as const};
   if(pendingFeedback)return {label:"确认本次报告后的计划反馈",panel:"work" as const};
+  if(workItems?.some(w=>!feedbackReads[w.fact_id]||feedbackReads[w.fact_id].status==="denied"||feedbackReads[w.fact_id].status==="unavailable"))return {label:"核对资料工作反馈状态",panel:"work" as const};
   if(newCandidates.length)return {label:"查看科学诊断及补测候选",panel:"science" as const};
   if(candidateWorks.length&&workItems!==null)return {label:"补充或确认后续土检报告",panel:"data" as const};
   if(workItems===null)return {label:"核对准备工作",panel:"work" as const};
@@ -596,7 +597,7 @@ function Workbench({transport,land,entry,onLandRead}:{transport:ManagerTransport
  };
  const followNext=()=>{const next=nextStep();if(!current&&next.panel==="plan"){startSingleCrop();return;}if(current&&next.panel==="plan")setEditing(true);if(next.panel==="work"){if(!workReason.trim()&&!workItems?.length)setWorkReason(reportOptions.length?"核对已确认土检报告及生产条件":"取得土壤检测报告，确认采样代表性及生产条件");if(pendingFeedback)setWorkId(pendingFeedback.fact_id);else if(workItems?.length===1)setWorkId(workItems[0].fact_id);if(reportOptions.length===1)setReportId(reportKey(reportOptions[0]));}setPanel(next.panel);};
  const openFeedbackHistory=async(p:Program,w:SoilWork)=>{
-  const record=await readFeedback(p,w);if(!record)throw Error("该工作尚无已保存反馈");
+  setHistory(null);setHistoryBasis(null);const record=await readFeedback(p,w);if(!record)throw Error("该工作尚无已保存反馈");
   const f=record.feedback;
   const historical=await call<Program>("GET","/programs/"+part(p.payload.program_id)+"/versions/"+part(f.successor_program_fact_id));
   if(historical.fact_id!==f.successor_program_fact_id||historical.payload.program_id!==p.payload.program_id||historical.payload.field_id!==field||historical.payload.season_id!==p.payload.season_id||historical.payload.revision?.previous_fact_id!==w.draft.program_fact_id)throw Error("工作关联计划版本不符");
@@ -607,7 +608,7 @@ function Workbench({transport,land,entry,onLandRead}:{transport:ManagerTransport
  const journey=current&&<section aria-label="生产资料与决策进度"><h3>生产资料与决策进度</h3><p>同一生产计划的资料工作、报告、科学影响与经理修订记录。未核对不等于未完成；现场执行独立。</p>
  {workItems===null?<p>工作清单待核对。</p>:workItems.length===0?<p>尚无已保存资料工作。</p>:workItems.map(w=>{
   const record=feedbackReads[w.fact_id]?.value;const f=record?.feedback;
-  const available=reportOptions.filter(d=>Date.parse(d.uploaded_at)>Date.parse(w.created_at));
+  const available=reportOptions.filter(d=>!!d.uploaded_at&&Date.parse(d.uploaded_at)>Date.parse(w.created_at));
   const report=f?docs?.find(d=>reportKey(d)===reportKey(f.report)):undefined;
   return <article className="r2WorkSummary" key={w.fact_id}><strong>{w.draft.reason}</strong><p>{feedbackStatus(w)}</p>
   <p>{f?"关联资料："+(report?.original_name??"已记录报告")+" · V"+f.report.revision+(docs===null?"（有效性待核对）":report?.current_context_eligible?"（当前有效）":"（历史或当前不可用）"):docs===null?"资料待核对":available.length?"有 "+available.length+" 份工作创建后上传的有效报告，尚未确认关联":"待取得工作创建后的有效报告"}</p>
