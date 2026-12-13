@@ -87,3 +87,51 @@
 .r2FarmShell dl{display:grid;grid-template-columns:minmax(86px,auto) 1fr;gap:10px 20px}
 .r2FarmShell dd{margin:0}.r2FarmShell dt{color:#52645f}
 @media(max-width:680px){.r2FarmShell .r2Connections{grid-template-columns:minmax(0,1fr)}}
+
+/* Farm overview and field navigation. No changes outside the R2 customer view. */
+.r2CustomerApp{color:#17372e;background:#f5f7f6;min-height:90vh;font:16px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
+.r2CustomerApp *{box-sizing:border-box}
+.r2CustomerApp .r2FarmShell{position:relative;max-width:1720px;margin:10px auto;padding:26px 3% 48px calc(210px + 3%);min-height:90vh;background:transparent;border:0}
+.gxRail{position:absolute;inset:0 auto 0 0;width:210px;background:#103c33;color:white;display:flex;flex-direction:column;gap:8px;padding:28px 16px;border-radius:16px}
+.gxRail strong,.gxRail button,.gxStats>div,.gxName,.r2FarmShell>header{display:flex;align-items:center;gap:12px}
+.gxRail strong{letter-spacing:2px;font-size:24px;padding:0 12px}.gxRail strong svg{width:34px;color:#c4ef97}
+.gxRail>span{color:#cee1d9;font-size:14px;padding:10px 12px 22px}
+.r2CustomerApp .gxRail button{display:flex;justify-content:flex-start;color:#e5f3ec;background:transparent;border:0;padding:14px;font-size:15px;width:100%;border-radius:10px}
+.gxRail button svg,.gxStats svg{width:20px;height:20px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linejoin:round;stroke-linecap:round;flex:none}
+.r2CustomerApp .gxRail button:hover{background:#ffffff18}
+.r2CustomerApp .gxRail button[aria-pressed=true]{background:#c4ef97;color:#103c33}
+.r2FarmShell>header{justify-content:space-between;margin-bottom:20px}
+.r2FarmShell>header h1{margin:0;font-size:clamp(22px,2vw,30px)}
+.r2FarmShell>header .customerButton,.r2CustomerApp .gxRow .customerButton:hover{background:#11694f;color:white;border:0;border-radius:9px;padding:10px 17px}
+.r2CustomerApp .gxRow .customerButton:hover{padding:8px 12px}
+.gxSummary,.gxStats,.gxSplit,.gxRow{display:grid;gap:18px;min-width:0}
+.gxSummary{margin-top:16px}.gxStats{grid-template-columns:repeat(4,minmax(0,1fr))}.gxSplit{grid-template-columns:minmax(0,1.8fr) minmax(285px,1fr)}
+.gxCard,.gxStats>div,.r2FarmShell>section:not(.gxSummary),.r2FarmShell>.customerFilterRow{border:1px solid #e1ebe5;border-radius:16px;background:white;padding:20px;min-width:0}
+.r2FarmShell>section:not(.gxSummary){margin-top:14px}.gxStats>div{color:#536c61;font-size:14px;padding:18px 15px}
+.gxStats strong{display:block;color:#17372e;font-size:clamp(17px,1.6vw,26px)}
+.gxStats svg{background:#e5f4eb;color:#18764f;width:42px;height:42px;padding:10px;border-radius:12px}
+.gxStats>div:nth-child(2) svg{background:#e8f0fa;color:#376ba5}.gxStats>div:nth-child(3) svg{background:#efebfb;color:#735aa2}.gxStats>div:last-child svg{background:#fef1d8;color:#a76a09}
+.r2FarmShell .gxCard h2{margin:0 0 14px;font-size:18px}
+.gxMap svg{width:100%;display:block;min-height:220px;max-height:360px;background:#e4f0e5;border-radius:10px}
+.gxMap g{cursor:pointer}.gxMap g:hover polygon,.gxMap g:focus polygon{stroke:#103c33;stroke-width:4}
+.gxMap p,.gxQueue p{font-size:14px;margin:8px 0 0}
+.gxQueue{max-height:370px;overflow:auto}.gxQueue article{padding:16px 0;border-top:1px solid #e1ebe5}
+.gxQueue button,.gxName{background:none;border:0;text-align:left;color:#11694f;font:inherit;font-weight:600;cursor:pointer;padding:8px 0;overflow-wrap:anywhere}
+.gxQueue button{display:block;font-size:15px}.gxName span{color:#11694f;background:#e9f5ef;border-radius:9px;min-width:32px;text-align:center;padding:4px}
+.gxRow{grid-template-columns:minmax(0,2fr) minmax(0,1fr) auto auto;align-items:center;border-top:1px solid #e1ebe5;padding:10px 0}
+.gxRow .customerButton{padding:8px 12px}.gxObservation{padding:12px;background:#ecf6ed;border-radius:10px;color:#155541}
+.r2CustomerApp .r2DecisionFlow>.r2PlanTabs{padding:6px;background:#e8efeb;border-radius:12px;gap:4px}
+.r2CustomerApp .r2PlanTabs .customerButton{border:0;background:transparent;box-shadow:none;border-radius:9px;padding:10px 15px;color:#38594d}
+.r2CustomerApp .r2PlanTabs button[aria-pressed=true]{background:#11694f;color:white}
+.r2CustomerApp .r2DecisionFlow details>summary{cursor:pointer;color:#17694f}
+.r2CustomerApp .r2DecisionFlow details{margin-block:12px}
+.r2CustomerApp .r2DecisionFlow>*,.r2CustomerApp .r2Metrics>div{border-radius:14px}
+.r2CustomerApp .r2Breadcrumb{padding-top:18px}
+@media(max-width:1150px){.gxStats{grid-template-columns:repeat(2,minmax(0,1fr))}.gxStats,.gxSummary,.gxSplit{gap:12px}}
+@media(max-width:980px){.r2CustomerApp .r2FarmShell{padding:0 12px 28px}.gxRail{position:static;flex-direction:row;align-items:center;width:100%;padding:10px;gap:5px;margin-bottom:16px;order:-1}.r2FarmShell{display:flex;flex-direction:column}.gxRail>span{display:none}.r2CustomerApp .gxRail button{justify-content:center;padding:10px 5px}.gxRail strong{font-size:18px}.gxRail strong svg{width:25px}}
+@media(max-width:740px){.gxSplit{grid-template-columns:minmax(0,1fr)}.gxRail strong,.gxRail button svg{display:none}.r2CustomerApp .gxRail button{font-size:14px;white-space:nowrap}.gxRail{gap:2px;padding:6px}.gxStats>div{padding:12px 9px;gap:6px}.gxStats svg{width:30px;height:30px;padding:6px}.gxStats strong{font-size:16px}.gxCard{padding:15px}.gxRow{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;font-size:14px}.gxRow>span{text-align:right}.gxName{grid-column:1/-1}.gxRow>span{grid-column:1/-1;text-align:left}.r2CustomerApp .r2DecisionFlow>.r2PlanTabs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}.r2CustomerApp .r2PlanTabs .customerButton{font-size:14px;padding:9px 2px;min-width:0}.gxFacts{grid-template-columns:repeat(2,minmax(0,1fr))}.gxQueue{max-height:none}}
+@media(max-width:395px){.gxStats svg{display:none}.r2CustomerApp .gxRail button{font-size:13px;min-width:0;padding:10px 2px}}
+.gxPlanLinks{display:flex;flex-wrap:wrap;gap:0 12px;align-items:center;justify-content:space-between}.gxPlanLinks button+button{font-weight:400}.gxQueue button:hover,.gxName:hover{text-decoration:underline}
+.r2CustomerApp .r2Breadcrumb{background:#103c33;border-radius:12px;color:white;padding:14px 20px;overflow-wrap:anywhere}
+.r2CustomerApp .r2Breadcrumb .customerButton{background:#c4ef97;color:#103c33;border:0}
+.r2CustomerApp .gxFacts>div{background:#eef6ef;border:1px solid #deebe2;padding:16px}

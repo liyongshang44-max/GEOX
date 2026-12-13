@@ -97,8 +97,8 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
    const decisions=origin+'/manager/decisions';
    const observations=[];
    page.on('response',r=>{if(r.url()===origin+'/api/v1/manager/fields'||r.url()===origin+root+'/programs')observations.push({path:new URL(r.url()).pathname,status:r.status()});});
-   const enterField=async()=>{await page.getByRole('button',{name:'打开所选田块',exact:true}).waitFor();await page.getByLabel('已授权土地',{exact:true}).selectOption(field);await page.getByRole('button',{name:'打开所选田块',exact:true}).click();await page.getByRole('heading',{name:'农场经理决策工作台',exact:true}).waitFor();};
-   const farmGo=async(name)=>{const back=page.getByRole('button',{name:'返回农场',exact:true});if(await back.isVisible())await back.click();await page.getByRole('navigation',{name:'农场导航'}).getByRole('button',{name,exact:true}).click();assert.equal(await page.getByRole('heading',{name:'农场经理决策工作台',exact:true}).isVisible(),false);};
+   const enterField=async()=>{await page.getByRole('navigation',{name:'农场导航'}).getByRole('button',{name:'田块',exact:true}).click();await page.getByRole('button',{name:'打开所选田块',exact:true}).waitFor();await page.getByLabel('已授权土地',{exact:true}).selectOption(field);await page.getByRole('button',{name:'打开所选田块',exact:true}).click();await page.getByRole('navigation',{name:'计划工作台分区'}).waitFor();};
+   const farmGo=async(name)=>{const back=page.getByRole('button',{name:'返回农场',exact:true});if(await back.isVisible())await back.click();await page.getByRole('navigation',{name:'农场导航'}).getByRole('button',{name,exact:true}).click();assert.equal(await page.getByRole('navigation',{name:'计划工作台分区'}).isVisible(),false);};
    const begin=async()=>{
     await page.goto(origin+'/manager');
     if(joint.realGateway)await joint.realGateway.login(page);else await page.getByRole('link',{name:'经理登录'}).click();
@@ -129,6 +129,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
    await farmGo('农场总览');
    assert.equal(await farmNav.getByRole('button').count(),4);
    await page.getByRole('region',{name:'农场总览'}).waitFor();
+   await page.getByRole('region',{name:'田块目录'}).waitFor();await page.getByText(/块已显示/).waitFor();
    await farmGo('田块');await enterField();
    assert.equal(await farmNav.isVisible(),false);
    await fieldNav.getByRole('button',{name:'总览',exact:true}).click();assert.equal(await page.getByRole('button',{name:'已确定玉米 · 新建计划季',exact:true}).isVisible(),false);
@@ -219,6 +220,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
    if(joint.r2.s2){
     const monitor=page.getByRole('region',{name:'田块监测'}),s2=monitor.getByRole('region',{name:'Sentinel-2 历史卫星参考'});
     await monitor.getByRole('button',{name:'重新核对监测资料',exact:true}).click();
+    await s2.getByText('同步状态与来源',{exact:true}).click();
     await s2.getByText(/同步状态：本次已处理部分场景，仍有待处理/).waitFor();
     await s2.getByText(/最近完成目录检查：2025-11-05T12:00:00.000Z/).waitFor();
     await s2.getByText(/最近有效影像：2025-11-03T00:00:00.000Z/).waitFor();
@@ -310,12 +312,16 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     await row.getByText('100 ha',{exact:true}).waitFor();
     await annual.getByLabel('计划年度',{exact:true}).fill('2027');
     await annual.getByText('本次读取未返回该年度或日期待确认的计划。',{exact:true}).waitFor();
+    await annual.getByLabel('计划年度',{exact:true}).fill('2028');
+    await row.getByRole('button',{name:'打开此田块计划',exact:true}).click();
+    await page.getByText('计划版本与历史',{exact:true}).waitFor();
+    assert.equal(await fieldNav.getByRole('button',{name:'生产季计划',exact:true}).getAttribute('aria-pressed'),'true');
     await farmGo('资源资产');
     const resources=page.getByRole('region',{name:'已保存资源声明清单'});
     await resources.getByRole('button',{name:'刷新计划',exact:true}).click();
     const resRow=resources.getByRole('region',{name:'已保存田块计划'});
     await resRow.getByText('预算上限',{exact:true}).waitFor();
-    await resRow.getByRole('button',{name:'打开此田块计划',exact:true}).click();
+    await resRow.getByRole('button',{name:'查看此计划的资源约束',exact:true}).click();
     await page.getByRole('region',{name:'资源约束',exact:true}).waitFor();
     await farmGo('资源资产');
     await page.getByRole('region',{name:'John Deere 数据连接'}).getByText(/未连接 · 最近成功时间未知/).waitFor();
