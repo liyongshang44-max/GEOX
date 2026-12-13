@@ -19,8 +19,8 @@ const seed=z.object({crop_code:id,variety_name:label,supplier:label.nullable(),l
  if((v.original!==null)!==(v.provenance.source_kind==='RETAINED_ORIGINAL')||(v.maturity_system===null)!==(v.maturity_value===null))c.addIssue({code:z.ZodIssueCode.custom,message:'SEED_SOURCE_OR_MATURITY_MISMATCH'});
 });
 const water=z.object({facility_ref:label.nullable(),water_source:label,flow_m3_per_h:amount.nullable(),operating_hours_per_day:z.number().finite().min(0).max(24).nullable(),covered_area_ha:amount.positive().nullable(),valid_from:day,valid_until:day,provenance:provenance.extend({source_kind:z.enum(['MANAGER_DECLARATION','MANAGER_TRANSCRIPTION']),source_ref:label.refine(x=>x.length<=200)})}).strict().refine(x=>x.valid_from<=x.valid_until);
-const input=z.object({request_id:id,expected_fact_id:id.nullable(),correction_reason:label.nullable(),arable:arable.nullable(),seed:seed.nullable(),water:water.nullable()}).strict().superRefine((v,c)=>{
- if((v.expected_fact_id===null)!==(v.correction_reason===null)||v.expected_fact_id===null&&v.arable===null&&v.seed===null&&v.water===null)c.addIssue({code:z.ZodIssueCode.custom,message:'PRODUCTION_INPUT_REVISION_INVALID'});
+const input=z.object({request_id:id,expected_fact_id:id.nullable(),correction_reason:label.nullable(),arable:arable.nullable(),seed:seed.nullable(),water:water.nullable(),long_term_archive_fact_id:id.nullable().optional()}).strict().superRefine((v,c)=>{
+ if((v.expected_fact_id===null)!==(v.correction_reason===null)||v.expected_fact_id===null&&v.arable===null&&v.seed===null&&v.water===null&&!v.long_term_archive_fact_id)c.addIssue({code:z.ZodIssueCode.custom,message:'PRODUCTION_INPUT_REVISION_INVALID'});
 });
 type Input=z.infer<typeof input>;
 const source='manager/production-inputs/v1',type='manager_production_inputs_v1';
@@ -29,19 +29,22 @@ class Hold extends Error{constructor(readonly status:400|404|409,code:string){su
 function need(ok:unknown,code:string,status:400|404|409=409):asserts ok{if(!ok)throw new Hold(status,code);}
 const originalHash=(v:Input)=>v.seed?.original?sha256(Buffer.from(v.seed.original.base64,'base64')):null;
 const factId=(a:ManagerAuthorityV1,s:string,r:string)=>'asset_inputs_'+digest([...scope(a),s,r]);
-async function bind(c:PoolClient,a:ManagerAuthorityV1,s:string,write:boolean){
+async function bindLand(c:PoolClient,a:ManagerAuthorityV1,write:boolean){
  const f=await c.query('SELECT field_id FROM public.field_index_v1 WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id=$4'+(write?' FOR UPDATE':''),scope(a));
  need(f.rows.length===1,'NOT_FOUND',404);
- const q=await c.query('SELECT season_id,crop,start_date::text,end_date::text,status FROM public.field_season_index_v1 WHERE tenant_id=$1 AND field_id=$2 AND season_id=$3'+(write?' FOR SHARE':''),[a.tenant_id,a.field_id,s]);
- need(q.rows.length===1,'NOT_FOUND',404);
- const season=q.rows[0];need(id.safeParse(season.crop).success&&day.safeParse(season.start_date).success&&day.safeParse(season.end_date).success&&season.start_date<=season.end_date&&['PLANNED','ACTIVE','CLOSED','COMPLETED'].includes(season.status),'PRODUCTION_INPUT_SEASON_INVALID');
  const p=await c.query('SELECT polygon_geojson_json FROM public.field_polygon_v1 WHERE tenant_id=$1 AND field_id=$2'+(write?' FOR SHARE':''),[a.tenant_id,a.field_id]);
  need(p.rows.length<=1,'PRODUCTION_INPUT_BOUNDARY_AMBIGUOUS');
  let geo=p.rows[0]?.polygon_geojson_json??null;if(typeof geo==='string')geo=JSON.parse(geo);
  need(geo===null||validManagerPolygonV1(geo),'PRODUCTION_INPUT_BOUNDARY_INVALID');
  const m2=geo===null?null:managerBoundaryDerivedAreaM2V1(geo);
  need(geo===null||m2!==null&&Number.isFinite(m2)&&m2>0,'PRODUCTION_INPUT_BOUNDARY_AREA_INVALID');
- const boundary=geo===null?null:{sha256:sha256(JSON.stringify({type:geo.type,coordinates:geo.coordinates})),estimated_area_ha:m2!/10000};
+ return geo===null?null:{sha256:sha256(JSON.stringify({type:geo.type,coordinates:geo.coordinates})),estimated_area_ha:m2!/10000};
+}
+async function bind(c:PoolClient,a:ManagerAuthorityV1,s:string,write:boolean){
+ const boundary=await bindLand(c,a,write);
+ const q=await c.query('SELECT season_id,crop,start_date::text,end_date::text,status FROM public.field_season_index_v1 WHERE tenant_id=$1 AND field_id=$2 AND season_id=$3'+(write?' FOR SHARE':''),[a.tenant_id,a.field_id,s]);
+ need(q.rows.length===1,'NOT_FOUND',404);
+ const season=q.rows[0];need(id.safeParse(season.crop).success&&day.safeParse(season.start_date).success&&day.safeParse(season.end_date).success&&season.start_date<=season.end_date&&['PLANNED','ACTIVE','CLOSED','COMPLETED'].includes(season.status),'PRODUCTION_INPUT_SEASON_INVALID');
  return {season,boundary};
 }
 function validate(v:Input,b:Awaited<ReturnType<typeof bind>>){
@@ -63,7 +66,85 @@ async function history(c:PoolClient,a:ManagerAuthorityV1,s:string){
   return {fact_id:String(row.fact_id),occurred_at:at,actor_id:p.actor_id as string,previous_fact_id:p.previous_fact_id as string|null,intent:v.data,original_sha256:p.original_sha256 as string|null};
  });
 }
+
+// Long-lived field declarations, independent of any season or Program.
+// Documents support a declaration, not legal entitlement, surveyed accuracy,
+// shared-farm allocation, measured water availability or execution authority.
+const archiveSource='manager/field-asset-archive/v1',archiveType='manager_field_asset_archive_v1';
+const documentary=z.object({provenance,original:original.nullable()}).strict().superRefine((v,c)=>{
+ if((v.original!==null)!==(v.provenance.source_kind==='RETAINED_ORIGINAL'))c.addIssue({code:z.ZodIssueCode.custom,message:'ARCHIVE_DOCUMENT_SOURCE_MISMATCH'});
+});
+const tenure=z.object({use_kind:z.enum(['OWNED','LEASED','OTHER','UNKNOWN']),reference:label.nullable(),valid_from:day.nullable(),valid_until:day.nullable(),document:documentary}).strict().refine(x=>!x.valid_from||!x.valid_until||x.valid_from<=x.valid_until);
+const survey=z.object({boundary_sha256:hex,method:z.enum(['GIS_IMPORT','CADASTRAL_RECORD','HAND_DRAWN','GNSS','RTK','OTHER','UNKNOWN']),survey_date:day.nullable(),reported_accuracy_m:amount.nullable(),document:documentary}).strict();
+const waterFacility=z.object({facility_ref:id,water_source:label,flow_m3_per_h:amount.nullable(),permit_ref:label.nullable(),reported_quota_m3:amount.nullable(),quota_period_start:day.nullable(),quota_period_end:day.nullable(),valid_from:day.nullable(),valid_until:day.nullable(),document:documentary}).strict().superRefine((v,c)=>{
+ if(v.valid_from&&v.valid_until&&v.valid_from>v.valid_until||v.reported_quota_m3!==null&&(!v.quota_period_start||!v.quota_period_end)||v.quota_period_start&&v.quota_period_end&&v.quota_period_start>v.quota_period_end||(v.quota_period_start===null)!==(v.quota_period_end===null))c.addIssue({code:z.ZodIssueCode.custom,message:'ARCHIVE_WATER_PERIOD_INVALID'});
+});
+const archiveInput=z.object({request_id:id,expected_fact_id:id.nullable(),correction_reason:label.nullable(),land_use:tenure.nullable(),boundary_survey:survey.nullable(),arable:arable.nullable(),water_facilities:z.array(waterFacility).max(8).nullable()}).strict().superRefine((v,c)=>{
+ const docs=[v.land_use?.document,v.boundary_survey?.document,...(v.water_facilities??[]).map(x=>x.document)];
+ const bytes=docs.reduce((n,d)=>n+(d?.original?Buffer.from(d.original.base64,'base64').length:0),0);
+ if((v.expected_fact_id===null)!==(v.correction_reason===null)||v.expected_fact_id===null&&v.land_use===null&&v.boundary_survey===null&&v.arable===null&&v.water_facilities===null||bytes>65536||v.water_facilities&&new Set(v.water_facilities.map(x=>x.facility_ref)).size!==v.water_facilities.length)c.addIssue({code:z.ZodIssueCode.custom,message:'ARCHIVE_REVISION_INVALID'});
+});
+type ArchiveInput=z.infer<typeof archiveInput>;
+const archiveFactId=(a:ManagerAuthorityV1,r:string)=>'asset_archive_'+digest([...scope(a),r]);
+const archiveHashes=(v:ArchiveInput)=>({land_use:v.land_use?.document.original?sha256(Buffer.from(v.land_use.document.original.base64,'base64')):null,boundary_survey:v.boundary_survey?.document.original?sha256(Buffer.from(v.boundary_survey.document.original.base64,'base64')):null,water_facilities:v.water_facilities?.map(w=>({facility_ref:w.facility_ref,original_sha256:w.document.original?sha256(Buffer.from(w.document.original.base64,'base64')):null}))??null});
+async function archiveHistory(c:PoolClient,a:ManagerAuthorityV1){
+ const q=await c.query("SELECT fact_id,occurred_at,record_json FROM public.facts WHERE source=$1 AND record_json->>'type'=$2 AND record_json#>>'{payload,tenant_id}'=$3 AND record_json#>>'{payload,project_id}'=$4 AND record_json#>>'{payload,group_id}'=$5 AND record_json#>>'{payload,field_id}'=$6 ORDER BY occurred_at,fact_id LIMIT 21",[archiveSource,archiveType,...scope(a)]);
+ need(q.rows.length<=20,'ARCHIVE_HISTORY_LIMIT');
+ let prev:string|null=null,prior=-Infinity;
+ return q.rows.map(row=>{
+  const p=row.record_json?.payload,v=archiveInput.safeParse(p?.intent),at=new Date(row.occurred_at).toISOString();
+  need(p&&v.success&&id.safeParse(p.actor_id).success&&p.recorded_at===at&&Date.parse(at)>prior&&p.previous_fact_id===prev&&v.data.expected_fact_id===prev&&p.intent_sha256===digest(v.data)&&digest(p.original_hashes??null)===digest(archiveHashes(v.data))&&row.fact_id===archiveFactId(a,v.data.request_id)&&p.test_only===true&&p.action_authority===false&&p.production_eligible===false,'ARCHIVE_INTEGRITY');
+  prior=Date.parse(at);prev=row.fact_id;
+  return {fact_id:String(row.fact_id),occurred_at:at,actor_id:p.actor_id as string,previous_fact_id:p.previous_fact_id as string|null,intent:v.data,original_hashes:archiveHashes(v.data)};
+ });
+}
+function checkArchive(v:ArchiveInput,b:Awaited<ReturnType<typeof bindLand>>){
+ const today=new Date().toISOString().slice(0,10);
+ for(const p of [v.land_use?.document.provenance,v.boundary_survey?.document.provenance,v.arable?.provenance,...(v.water_facilities??[]).map(w=>w.document.provenance)])need(!p||p.source_date<=today,'ARCHIVE_SOURCE_DATE_INVALID',400);
+ need(!v.boundary_survey||b&&v.boundary_survey.boundary_sha256===b.sha256,'ARCHIVE_BOUNDARY_CHANGED');
+ need(!v.boundary_survey?.survey_date||v.boundary_survey.survey_date<=today,'ARCHIVE_SURVEY_DATE_INVALID',400);
+ need(!v.arable||b&&v.arable.boundary_sha256===b.sha256,'ARCHIVE_BOUNDARY_CHANGED');
+}
+function archiveSameGrant(a:ManagerAuthorityV1,b:ManagerAuthorityV1){
+ return [...scope(a),a.actor_id,a.mapping_version,a.credential_ref].every((x,i)=>x===[...scope(b),b.actor_id,b.mapping_version,b.credential_ref][i]);
+}
+function registerArchive(app:FastifyInstance,pool:Pool,authority:ManagerAuthorizerV1){
+ const path='/api/v1/manager/fields/:field_id/asset-archive';
+ const run=async(req:FastifyRequest,reply:FastifyReply,write:boolean)=>{
+  reply.header('cache-control','no-store');
+  const p=req.params as {field_id:string};
+  if(!id.safeParse(p.field_id).success||Object.keys((req.query??{}) as object).length)return reply.code(400).send({ok:false,error:'INVALID_INPUT'});
+  const token=/^Bearer ([^\s]+)$/i.exec(String(req.headers.authorization??''))?.[1];if(!token)return reply.code(401).send({ok:false,error:'MANAGER_CREDENTIAL_REQUIRED'});
+  const action=write?'WRITE_FIELD_ASSET_ARCHIVE':'READ_FIELD_ASSET_ARCHIVE';
+  let c:PoolClient|undefined;
+  try{
+   const a=await authority.authorize(token,p.field_id,action);
+   const read=write?await authority.authorize(token,p.field_id,'READ_FIELD_ASSET_ARCHIVE'):a;
+   const check=()=>{authority.assertCurrent(a,p.field_id,action);authority.assertCurrent(read,p.field_id,'READ_FIELD_ASSET_ARCHIVE');if(!archiveSameGrant(a,read))throw new ManagerAuthorityErrorV1(403,'ARCHIVE_GRANT_SCOPE_CHANGED');};check();
+   c=await pool.connect();await c.query(write?'BEGIN':'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');await c.query("SET LOCAL lock_timeout='5s'");await c.query("SET LOCAL statement_timeout='15s'");
+   const b=await bindLand(c,a,write),versions=await archiveHistory(c,a),prev=versions.at(-1)??null;
+   let result:unknown;
+   if(write){
+    const v=archiveInput.parse(req.body),fid=archiveFactId(a,v.request_id),old=versions.find(x=>x.fact_id===fid);
+    if(old){need(old.actor_id===a.actor_id&&digest(old.intent)===digest(v),'ARCHIVE_REQUEST_CONFLICT');result={fact_id:fid,idempotent_replay:true};}
+    else{
+     checkArchive(v,b);need(versions.length<20,'ARCHIVE_HISTORY_LIMIT');need((prev?.fact_id??null)===v.expected_fact_id,'ARCHIVE_VERSION_CONFLICT');
+     const now=new Date((await c.query('SELECT clock_timestamp() AS now')).rows[0].now).toISOString();need(!prev||Date.parse(now)>Date.parse(prev.occurred_at),'ARCHIVE_CLOCK_NOT_ADVANCING');
+     const payload={tenant_id:a.tenant_id,project_id:a.project_id,group_id:a.group_id,field_id:a.field_id,actor_id:a.actor_id,grant_source_ref:a.grant_source_ref,recorded_at:now,previous_fact_id:v.expected_fact_id,intent:v,intent_sha256:digest(v),original_hashes:archiveHashes(v),semantics:'MANAGER_DECLARED_LONG_TERM_FIELD_ARCHIVE_ONLY',test_only:true,action_authority:false,production_eligible:false};
+     check();const saved=await c.query('INSERT INTO public.facts(fact_id,occurred_at,source,record_json) VALUES($1,$2::timestamptz,$3,$4::jsonb) ON CONFLICT(fact_id) DO NOTHING RETURNING fact_id',[fid,now,archiveSource,JSON.stringify({type:archiveType,payload})]);need(saved.rowCount===1,'ARCHIVE_REQUEST_CONFLICT');result={fact_id:fid,idempotent_replay:false};
+    }
+   }else{
+    result={field_id:a.field_id,boundary:b,current:prev,versions,arable_boundary_current:prev?.intent.arable?prev.intent.arable.boundary_sha256===b?.sha256:null,survey_boundary_current:prev?.intent.boundary_survey?prev.intent.boundary_survey.boundary_sha256===b?.sha256:null,semantics:'MANAGER_DECLARED_LONG_TERM_FIELD_ARCHIVE_ONLY',legal_entitlement:'NOT_VERIFIED',shared_allocation:'NOT_ESTABLISHED',measured_water_availability:'NOT_ESTABLISHED',action_authority:false};
+   }
+   check();await c.query('COMMIT');if(!write)check();return reply.send({ok:true,test_only:true,production_eligible:false,item:result});
+  }catch(e){if(c)await c.query('ROLLBACK').catch(()=>{});if(e instanceof ManagerAuthorityErrorV1||e instanceof Hold)return reply.code(e.status).send({ok:false,error:e.message});if(e instanceof z.ZodError)return reply.code(400).send({ok:false,error:'INVALID_INPUT'});req.log.error({sqlstate:(e as any)?.code??null},'field asset archive transaction failed');return reply.code(503).send({ok:false,error:'ARCHIVE_UNAVAILABLE'});}finally{c?.release();}
+ };
+ app.get(path,(req,reply)=>run(req,reply,false));
+ app.post(path,{bodyLimit:150000},(req,reply)=>run(req,reply,true));
+}
+
 export function registerManagerProductionInputsV1(app:FastifyInstance,pool:Pool,authority:ManagerAuthorizerV1){
+ registerArchive(app,pool,authority);
  const path='/api/v1/manager/fields/:field_id/seasons/:season_id/production-inputs';
  const run=async(req:FastifyRequest,reply:FastifyReply,write:boolean)=>{
   reply.header('cache-control','no-store');
@@ -74,7 +155,8 @@ export function registerManagerProductionInputsV1(app:FastifyInstance,pool:Pool,
   let c:PoolClient|undefined;
   try{
    const a=await authority.authorize(token,p.field_id,action);
-   const check=()=>authority.assertCurrent(a,p.field_id,action);check();
+   let archiveRead:ManagerAuthorityV1|undefined;
+   const check=()=>{authority.assertCurrent(a,p.field_id,action);if(archiveRead){authority.assertCurrent(archiveRead,p.field_id,'READ_FIELD_ASSET_ARCHIVE');if(!archiveSameGrant(a,archiveRead))throw new ManagerAuthorityErrorV1(403,'ARCHIVE_GRANT_SCOPE_CHANGED');}};check();
    c=await pool.connect();await c.query(write?'BEGIN':'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');await c.query("SET LOCAL lock_timeout='5s'");await c.query("SET LOCAL statement_timeout='15s'");
    const b=await bind(c,a,p.season_id,write),versions=await history(c,a,p.season_id),prev=versions.at(-1)??null;
    let result:unknown;
@@ -82,6 +164,7 @@ export function registerManagerProductionInputsV1(app:FastifyInstance,pool:Pool,
     const v=input.parse(req.body),fid=factId(a,p.season_id,v.request_id),old=versions.find(x=>x.fact_id===fid);
     if(old){need(old.actor_id===a.actor_id&&digest(old.intent)===digest(v),'PRODUCTION_INPUT_REQUEST_CONFLICT');result={fact_id:fid,idempotent_replay:true};}
     else{
+     if(v.long_term_archive_fact_id){archiveRead=await authority.authorize(token,p.field_id,'READ_FIELD_ASSET_ARCHIVE');check();const selected=(await archiveHistory(c,a)).at(-1);need(selected?.fact_id===v.long_term_archive_fact_id,'ARCHIVE_REFERENCE_NOT_CURRENT');}
      validate(v,b);need(versions.length<20,'PRODUCTION_INPUT_HISTORY_LIMIT');need((prev?.fact_id??null)===v.expected_fact_id,'PRODUCTION_INPUT_VERSION_CONFLICT');
      const now=new Date((await c.query('SELECT clock_timestamp() AS now')).rows[0].now).toISOString();need(!prev||Date.parse(now)>Date.parse(prev.occurred_at),'PRODUCTION_INPUT_CLOCK_NOT_ADVANCING');
      const payload={tenant_id:a.tenant_id,project_id:a.project_id,group_id:a.group_id,field_id:a.field_id,season_id:p.season_id,actor_id:a.actor_id,grant_source_ref:a.grant_source_ref,recorded_at:now,previous_fact_id:v.expected_fact_id,intent:v,intent_sha256:digest(v),original_sha256:originalHash(v),semantics:'MANAGER_DECLARED_SEASONAL_INPUTS_ONLY',test_only:true,action_authority:false,production_eligible:false};
