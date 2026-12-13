@@ -1,6 +1,8 @@
 import {evaluatePreseasonSoilAcidityV1} from '../src/domain/agronomy/preseason-soil-acidity-v1.mjs';
 // Real native Commercial schema and CAP07 trigger; only identity/directory are injected test ports.
 import assert from 'node:assert/strict';
+import {readFileSync as readAssetSample} from 'node:fs';
+import {replayDeereSandboxSampleV1} from '../src/adapters/external_operations/john_deere/deere_sandbox_sample_replay_v1.js';
 import Fastify from 'fastify';
 import {Pool} from 'pg';
 import {createManagerAuthorizerV1,type FormalIdentityPortV1,type ManagerActionV1,type GeoxLandGrantV1} from '../src/auth/manager_authority_v1.js';
@@ -704,5 +706,31 @@ try{
  assert.throws(()=>calculateDeclaredWaterSupplyV1({...supplyInput,covered_area_ha:0}),/INPUT_INVALID/);
  console.log('ASSET_W3_DECLARED_WATER_SUPPLY_TEST_ONLY '+JSON.stringify(supply));
  proof('ASSET_W3_DECLARED_SUPPLY_ARITHMETIC_AND_UNKNOWN_SEMANTICS_TEST_ONLY');
+
+
+ // Restore the original #3346 byte-frozen vendor sample in the existing test lane.
+ // This is not a live connection or a customer-authorized field assignment.
+ const deereBytes=readAssetSample(new URL('../../../fixtures/external_operations/john_deere/single_product_rx_v1.json',import.meta.url));
+ const deereBefore=(await runtime.query('SELECT count(*)::int AS n FROM public.facts')).rows[0].n;
+ const deere=replayDeereSandboxSampleV1(deereBytes);
+ assert.equal(deere.authority_state,'SOURCE_EVIDENCE_ONLY');
+ assert.equal(deere.provider.provider_id,'JOHN_DEERE_OPERATIONS_CENTER');
+ assert.equal(deere.provider.environment,'SANDBOX');
+ assert.equal(deere.external_identity.external_operation_id,'fa05d132-67f2-4587-aa84-e91bc981edc5');
+ assert.equal(deere.external_identity.canonical_field_id,null);
+ assert.equal(deere.provenance.source_fact_id,null);
+ assert.equal(deere.provenance.retrieved_at,null);
+ assert.equal(deere.provenance.available_to_runtime_at,null);
+ assert.equal(deere.measurements.length,2);
+ const deereTarget=deere.measurements.find(x=>x.role==='TARGET')!;
+ const deereResult=deere.measurements.find(x=>x.role==='RESULT')!;
+ assert.equal(deereTarget.quantities.find(x=>x.quantity_kind==='TOTAL_MATERIAL')?.value,582.7427610445322);
+ assert.equal(deereResult.quantities.find(x=>x.quantity_kind==='TOTAL_MATERIAL')?.value,590.9000000000001);
+ assert.equal(deereResult.quantities.find(x=>x.quantity_kind==='APPLIED_AREA')?.unit,'ha');
+ assert.ok(Object.values(deere.semantic_boundaries).every(x=>x===false));
+ assert.throws(()=>replayDeereSandboxSampleV1(Buffer.concat([deereBytes,Buffer.from(' ')])),/HASH_MISMATCH/);
+ assert.equal((await runtime.query('SELECT count(*)::int AS n FROM public.facts')).rows[0].n,deereBefore);
+ console.log('ASSET_DEERE_SANDBOX_SOURCE_REPLAY_TEST_ONLY '+JSON.stringify(deere));
+ proof('ASSET_DEERE_EXACT_SOURCE_REPLAY_NO_AUTHORITY_PROMOTION_TEST_ONLY');
 
 }finally{await app.close();await runtime.end();await admin.end();}
