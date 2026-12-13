@@ -814,4 +814,38 @@ try{
  proof('FOP_NATIVE_PG_HISTORICAL_PRODUCTION_DECLARATION_CORRECTION_REPLAY_SCOPE_TEST_ONLY');
 
 
+ // Asset P0: real PG under existing isolated identity, not a real customer declaration.
+ active=true;wrongGroup=false;assetW2Enabled=true;
+ const inputs=w2Path+'/seasons/w2-isolated-season/production-inputs';
+ grants.delete('READ_PRODUCTION_INPUTS');grants.delete('WRITE_PRODUCTION_INPUTS');
+ assert.equal((await req('GET',inputs)).statusCode,403);
+ grants.add('READ_PRODUCTION_INPUTS');
+ const firstInputs=await req('GET',inputs);assert.equal(firstInputs.statusCode,200,firstInputs.body);
+ const emptyInputs=firstInputs.json().item;assert.equal(emptyInputs.current,null);
+ const prov={source_kind:'MANAGER_DECLARATION',source_ref:'TEST_ONLY fixture declaration',source_date:'2026-01-01'};
+ const labelBytes=Buffer.from('TEST_ONLY synthetic maize seed label; not a real supplier product');
+ const intake={request_id:'asset-inputs-first',expected_fact_id:null,correction_reason:null,arable:{area_ha:99,boundary_sha256:emptyInputs.boundary.sha256,provenance:prov},seed:{crop_code:'CORN',variety_name:'TEST_ONLY cultivar',supplier:'TEST_ONLY supplier',lot_code:'fixture-lot',label_version:'fixture-v1',maturity_system:null,maturity_value:null,provenance:{...prov,source_kind:'RETAINED_ORIGINAL'},original:{name:'fixture-label.txt',media_type:'text/plain',base64:labelBytes.toString('base64')}},water:{facility_ref:null,water_source:'TEST_ONLY declared supply',flow_m3_per_h:200,operating_hours_per_day:10,covered_area_ha:100,valid_from:'2028-04-01',valid_until:'2028-10-01',provenance:prov}};
+ assert.equal((await req('POST',inputs,intake)).statusCode,403);
+ grants.add('WRITE_PRODUCTION_INPUTS');
+ const createdInputs=await req('POST',inputs,intake);assert.equal(createdInputs.statusCode,200,createdInputs.body);
+ const inputId=createdInputs.json().item.fact_id;
+ assert.deepEqual((await req('POST',inputs,intake)).json().item,{fact_id:inputId,idempotent_replay:true});
+ const changedInputs={...intake,request_id:'asset-inputs-correct',expected_fact_id:inputId,correction_reason:'TEST_ONLY corrected declaration',arable:{...intake.arable,area_ha:98},water:{...intake.water,flow_m3_per_h:150}};
+ const savedInputs=await req('POST',inputs,changedInputs);assert.equal(savedInputs.statusCode,200,savedInputs.body);
+ const stored=await req('GET',inputs);assert.equal(stored.statusCode,200,stored.body);const item=stored.json().item;
+ assert.equal(item.versions.length,2);assert.equal(item.versions[0].fact_id,inputId);
+ assert.equal(item.current.intent.arable.area_ha,98);assert.equal(item.versions[0].intent.arable.area_ha,99);
+ assert.equal(item.current.intent.seed.original.base64,labelBytes.toString('base64'));assert.match(item.current.original_sha256,/^[a-f0-9]{64}$/);
+ assert.equal(item.water_supply.volume_m3_per_day,1500);assert.equal(item.water_supply.equivalent_depth_mm_per_day,1.5);
+ assert.equal(item.arable_boundary_current,true);assert.equal(item.arable_exceeds_boundary_estimate,false);assert.equal(item.action_authority,false);
+ assert.equal((await req('POST',inputs,{...changedInputs,request_id:'asset-stale'})).statusCode,409);
+ assert.equal((await req('POST',inputs,{...changedInputs,request_id:'asset-bad',expected_fact_id:item.current.fact_id,water:{...intake.water,operating_hours_per_day:25}})).statusCode,400);
+ assert.equal((await req('GET',inputs.replace('w2-isolated-season','missing-season'))).statusCode,404);
+ wrongGroup=true;assert.equal((await req('GET',inputs)).statusCode,404);wrongGroup=false;
+ grants.delete('READ_PRODUCTION_INPUTS');assert.equal((await req('GET',inputs)).statusCode,403);grants.add('READ_PRODUCTION_INPUTS');
+ grants.delete('WRITE_PRODUCTION_INPUTS');assert.equal((await req('POST',inputs,changedInputs)).statusCode,403);
+ assert.equal((await admin.query("SELECT count(*)::int AS n FROM public.facts WHERE source='manager/production-inputs/v1'")).rows[0].n,2);
+ console.log('ASSET_P0_PRODUCTION_INPUTS_TEST_ONLY '+JSON.stringify({versions:item.versions.map((x:any)=>({fact_id:x.fact_id,previous_fact_id:x.previous_fact_id,original_sha256:x.original_sha256})),arable:item.current.intent.arable.area_ha,water:item.water_supply.volume_m3_per_day}));
+ proof('ASSET_P0_NATIVE_PG_SEASON_INPUTS_SAVE_CORRECT_READ_SCOPE_TEST_ONLY');
+
 }finally{await app.close();await runtime.end();await admin.end();}
