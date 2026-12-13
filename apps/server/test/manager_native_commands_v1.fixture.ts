@@ -633,11 +633,13 @@ try{
  const lo=await loadW2(low,true),lowDiagnosis=evaluate(lo);
  assert.equal(lowDiagnosis.status,'REFERENCE_EVALUATED');assert.equal(lowDiagnosis.assessments[0].diagnosis,'LOW_PH_RISK');assert.equal(lowDiagnosis.candidate_work.length,1);
  assert.equal(lowDiagnosis.report_ref.confirmation_fact_id,low.confirmation_fact_id);
- const editW2=async(version:any,targets:any)=>{
-  const x=await req('PUT',w2ProgramPath,{goal_profile:version.payload.goal_profile,targets,constraints:version.payload.constraints,budget:version.payload.budget,expected_fact_id:version.fact_id});
+ const editW2=async(version:any,targets:any,variety_code?:string|null)=>{
+  const x=await req('PUT',w2ProgramPath,{goal_profile:version.payload.goal_profile,targets,constraints:version.payload.constraints,budget:version.payload.budget,expected_fact_id:version.fact_id,...(variety_code===undefined?{}:{variety_code})});
   assert.equal(x.statusCode,200,x.body);return x.json().item;
  };
- const w2LowVersion=await editW2(w2Program,{...w2Program.payload.targets,seasonal_irrigation_mm:0});
+ // Variety-only revision: unchanged targets/constraints must not classify as MAINTAIN.
+ const w2LowVersion=await editW2(w2Program,w2Program.payload.targets,'TEST_ONLY_DECLARED_VARIETY_A');
+ assert.equal(w2LowVersion.payload.variety_code,'TEST_ONLY_DECLARED_VARIETY_A');assert.deepEqual(w2LowVersion.payload.targets,w2Program.payload.targets);assert.deepEqual(w2LowVersion.payload.constraints,w2Program.payload.constraints);
  const w2LowBasis=await captureW2(w2LowVersion,'w2-low-basis',low);
  assert.deepEqual(w2LowBasis.basis.manager_soil_diagnosis.result,lowDiagnosis);
  assert.equal(w2LowBasis.basis.manager_soil_diagnosis.report_sha256,w2LowBasis.basis.manager_soil_report_sha256);
@@ -646,7 +648,10 @@ try{
   const x=await req('POST',path,{document_id:w2Id,revision:report.revision,candidate_sha256:report.candidate_sha256,successor_program_fact_id:version.fact_id,successor_basis_fact_id:basis.fact_id,decision,reason});
   assert.equal(x.statusCode,200,x.body);return {path,item:x.json().item};
  };
- const w2LowFeedback=await feedbackW2(w2FirstWork,w2LowVersion,w2LowBasis,low,'REVISE','TEST_ONLY manager revised declared constraint after reviewing the reference result; no scientific water prescription');
+ const varietyOnlyWrong=await req('POST',w2ProgramPath+'/soil-work/'+w2FirstWork.fact_id+'/feedback',{document_id:w2Id,revision:low.revision,candidate_sha256:low.candidate_sha256,successor_program_fact_id:w2LowVersion.fact_id,successor_basis_fact_id:w2LowBasis.fact_id,decision:'MAINTAIN',reason:'TEST_ONLY incorrect unchanged plan'});
+ assert.equal(varietyOnlyWrong.statusCode,409,varietyOnlyWrong.body);assert.equal(varietyOnlyWrong.json().error,'WORK_FEEDBACK_DECISION_MISMATCH');
+ const w2LowFeedback=await feedbackW2(w2FirstWork,w2LowVersion,w2LowBasis,low,'REVISE','TEST_ONLY manager changed declared variety; this is not a scientific variety recommendation');
+ assert.equal(w2LowFeedback.item.feedback.decision_fields_version,'DECLARED_PROGRAM_INPUTS_WITH_VARIETY_V1');
  assert.equal(w2LowFeedback.item.feedback.soil_diagnosis.result_sha256,lowDiagnosis.result_sha256);
  assert.equal(w2LowFeedback.item.feedback.soil_diagnosis.candidate_work.length,1);
  assert.equal(w2LowFeedback.item.feedback.scientific_consumption,'TEST_ONLY_REFERENCE_EVALUATED');
@@ -659,6 +664,7 @@ try{
  assert.equal(highDiagnosis.report_ref.confirmation_fact_id,corrected.confirmation_fact_id);
  assert.notEqual(lowDiagnosis.result_sha256,highDiagnosis.result_sha256);
  const w2HighVersion=await editW2(w2LowVersion,w2LowVersion.payload.targets);
+ assert.equal(w2HighVersion.payload.variety_code,w2LowVersion.payload.variety_code);
  const w2HighBasis=await captureW2(w2HighVersion,'w2-high-basis',corrected);
  assert.deepEqual(w2HighBasis.basis.manager_soil_diagnosis.result,highDiagnosis);
  assert.equal(w2HighBasis.basis.manager_soil_diagnosis.result.candidate_work.length,0);
@@ -675,6 +681,7 @@ try{
  assert.equal((await req('GET',w2HighFeedback.path)).statusCode,403);
  grants.add('READ_SOIL_DOCUMENT');
  proof('FOP_W2_NATIVE_PG_ACTUAL_ADR_RESULT_SUCCESSOR_BASIS_FEEDBACK_AND_HISTORY_TEST_ONLY');
+ proof('FOP_NATIVE_PG_VARIETY_ONLY_REVISE_MAINTAIN_REJECTED_AND_HISTORY_TEST_ONLY');
  assert.deepEqual(evaluate(await loadW2(low,false)),lowDiagnosis);
  assert.equal(evaluatePreseasonSoilAcidityV1({target:{...w2Target,scope:{...w2Scope,field_id:'wrong-field'}},report_scope:w2Scope,expected_report:hi.metadata,report:hi}).status,'NOT_EVALUATED');
  assert.equal(evaluatePreseasonSoilAcidityV1({target:w2Target,report_scope:w2Scope,expected_report:lo.metadata,report:hi}).status,'NOT_EVALUATED');

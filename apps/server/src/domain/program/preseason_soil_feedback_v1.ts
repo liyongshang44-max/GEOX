@@ -27,7 +27,8 @@ function scoped(a:ManagerAuthorityV1){
 const instant=(v:unknown)=>v instanceof Date?v.getTime():typeof v==="string"?Date.parse(v):NaN;
 const reportWhere="tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id=$4";
 
-const decisionFields=(p:Awaited<ReturnType<typeof readExactManagerProgramV1>>["payload"])=>({goal_profile:p.goal_profile,targets:p.targets??null,constraints:p.constraints,budget:p.budget??null});
+const decisionFieldsVersion="DECLARED_PROGRAM_INPUTS_WITH_VARIETY_V1";
+const decisionFields=(p:Awaited<ReturnType<typeof readExactManagerProgramV1>>["payload"],includeVariety:boolean)=>({goal_profile:p.goal_profile,targets:p.targets??null,constraints:p.constraints,budget:p.budget??null,...(includeVariety?{variety_code:p.variety_code??null}:{})});
 // This is a management feedback link, not proof of sampling execution or native science.
 // The manager first saves a new Program revision and captures its ordinary basis using existing endpoints.
 export async function recordPreseasonSoilFeedbackV1(c:PoolClient,g:Grants,program:string,workId:string,raw:unknown,config?:ManagerBasisSourcesV1,write=true){
@@ -53,11 +54,16 @@ export async function recordPreseasonSoilFeedbackV1(c:PoolClient,g:Grants,progra
  // Legacy saved feedback remains readable; newly recorded feedback requires the exact report inside the successor basis.
  if(!saved||b.basis.manager_soil_report!==undefined)need(b.basis.manager_soil_report!==undefined&&same(b.basis.manager_soil_report,r),"WORK_FEEDBACK_REPORT_NOT_IN_SUCCESSOR_BASIS");
  need(instant(r.uploaded_at)>instant(work.created_at)&&instant(next.occurred_at)>=instant(r.confirmed_at)&&instant(b.basis.decision_time)>=instant(next.occurred_at),"WORK_FEEDBACK_NEW_REPORT_CHRONOLOGY");
- need((same(decisionFields(old.payload),decisionFields(next.payload))?"MAINTAIN":"REVISE")===i.decision,"WORK_FEEDBACK_DECISION_MISMATCH");
+ // Preserve the exact historical comparison for records written before variety was editable.
+ // All new feedback includes the manager-declared variety (omitted and null mean unknown).
+ const savedComparison=saved?.feedback?.decision_fields_version;
+ need(!saved||savedComparison===undefined||savedComparison===decisionFieldsVersion,"WORK_FEEDBACK_STORED_INTEGRITY");
+ const includeVariety=!saved||savedComparison===decisionFieldsVersion;
+ need((same(decisionFields(old.payload,includeVariety),decisionFields(next.payload,includeVariety))?"MAINTAIN":"REVISE")===i.decision,"WORK_FEEDBACK_DECISION_MISMATCH");
  const diagnosis=b.basis.manager_soil_diagnosis;
  // Existing historical feedback remains byte-compatible; new feedback keeps the actual retained result identity.
  const includeDiagnosis=diagnosis!==undefined&&(!saved||saved.feedback?.soil_diagnosis!==undefined);
- const result={work_id:workId,program_id:program,baseline_program_fact_id:old.fact_id,baseline_basis_fact_id:work.draft.basis_fact_id,successor_program_fact_id:next.fact_id,successor_basis_fact_id:b.fact_id,report:r,decision:i.decision,reason:i.reason,status:"MANAGER_FEEDBACK_RECORDED",sampling_execution:"NOT_ESTABLISHED",report_link_semantics:"MANAGER_LINKED_REPORT_NOT_SAMPLING_ACCEPTANCE",scientific_consumption:includeDiagnosis&&diagnosis.result.status==="REFERENCE_EVALUATED"?"TEST_ONLY_REFERENCE_EVALUATED":"NOT_ESTABLISHED",...(includeDiagnosis?{soil_diagnosis:{basis_fact_id:b.fact_id,report_sha256:diagnosis.report_sha256,result_sha256:diagnosis.result.result_sha256??null,retained_result_sha256:diagnosis.result_sha256,rule_id:diagnosis.result.rule.id,rule_version:diagnosis.result.rule.version,status:diagnosis.result.status,candidate_work:diagnosis.result.candidate_work}}:{}),action_authority:false,test_only:true,production_eligible:false};
+ const result={work_id:workId,program_id:program,baseline_program_fact_id:old.fact_id,baseline_basis_fact_id:work.draft.basis_fact_id,successor_program_fact_id:next.fact_id,successor_basis_fact_id:b.fact_id,report:r,decision:i.decision,...(includeVariety?{decision_fields_version:decisionFieldsVersion}:{}),reason:i.reason,status:"MANAGER_FEEDBACK_RECORDED",sampling_execution:"NOT_ESTABLISHED",report_link_semantics:"MANAGER_LINKED_REPORT_NOT_SAMPLING_ACCEPTANCE",scientific_consumption:includeDiagnosis&&diagnosis.result.status==="REFERENCE_EVALUATED"?"TEST_ONLY_REFERENCE_EVALUATED":"NOT_ESTABLISHED",...(includeDiagnosis?{soil_diagnosis:{basis_fact_id:b.fact_id,report_sha256:diagnosis.report_sha256,result_sha256:diagnosis.result.result_sha256??null,retained_result_sha256:diagnosis.result_sha256,rule_id:diagnosis.result.rule.id,rule_version:diagnosis.result.rule.version,status:diagnosis.result.status,candidate_work:diagnosis.result.candidate_work}}:{}),action_authority:false,test_only:true,production_eligible:false};
  if(saved){
   need(saved.note_id===key&&saved.season_id===old.payload.season_id&&saved.note===i.reason&&Number.isSafeInteger(saved.created_ts)&&instant(found[0].occurred_at)===saved.created_ts&&same(saved.feedback,result),"WORK_FEEDBACK_STORED_INTEGRITY");
   g.check();return {fact_id:key,feedback:result,idempotent_replay:true};
