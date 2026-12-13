@@ -17,6 +17,7 @@ import { registerManagerNativeReviewV1, type ManagerNativeReviewConfigV1 } from 
 import { registerManagerContextFollowupV1 } from '../../routes/manager_context_followup_v1.js';
 
 import {registerManagerRecordedFieldContextV1,type ManagerRecordedFieldContextConfigV1} from '../../routes/manager_recorded_field_context_v1.js';
+import {registerManagerFieldResourcesV1} from '../../routes/manager_field_resources_v1.js';
 import { registerManagerLandInventoryV1 } from '../../routes/manager_land_inventory_v1.js';
 
 import { registerManagerScientificResultV1 } from '../../routes/manager_scientific_result_v1.js';
@@ -49,6 +50,7 @@ export function registerManagerPilotModuleV1(app: FastifyInstance, pool: Pool, c
   registerManagerResearchScenarioV1(app,pool,authority,config.researchScenario);
   // Explicit trusted TEST_ONLY composition. Existing Observe profiles remain unchanged.
   if(config.r2DecisionWorkbench==="TEST_ONLY"){
+    registerManagerFieldResourcesV1(app,pool,authority);
     registerManagerDecisionWorkbenchV1(app,pool,authority,config.r2BasisSources);
     registerManagerRecordedFieldContextV1(app,pool,authority,config.r2RecordedContext);
   }

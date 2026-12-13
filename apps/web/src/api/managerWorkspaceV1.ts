@@ -2,6 +2,8 @@
 // composition. Never reads legacy Commercial token or stores credentials.
 export type ManagerTransport=(path:string,init:RequestInit)=>Promise<Response>;
 export type Geometry={type:'Polygon';coordinates:number[][][]};
+export type FieldDeviceResource={device_id:string;display_name:string;device_mode:string|null;bound_ts_ms:number;capabilities:string[]|null;capability_updated_ts_ms:number|null;source:'CURRENT_DEVICE_BINDING_PROJECTION';availability:null;installation:null};
+export type FieldResources={field_id:string;devices:FieldDeviceResource[];personnel:null;water_resources:null;action_authority:false};
 export type ManagedField={field_id:string;name:string;area_ha:number|null;field_updated_ts_ms:number};
 export type RetainedPublicContext={field_id:string;action_authority:false;public_historical_crop?:{source_year:number;crop_label:string;crop_code:number;source_url:string;source_sha256:string;geometry_sha256:string;spatial_binding:'EXACT_RECORDED_POLYGON';current_crop_authority:false;valid_until:string};public_soil_reference?:{first_soil_name:string;soil_code:string;source_url:string;source_sha256:string;field_measurement:false;spatial_support:'PUBLIC_REFERENCE_POINT_LOOKUP_NOT_PARCEL_COVERAGE';valid_until:string};public_station_history?:{source:'KNMI_RETAINED_DAILY_STATION_HISTORY';source_url:string;source_artifact_id:string;geometry_sha256:string;scientific_qualification:'NOT_ESTABLISHED';spatial_transfer:'STATION_TO_FIELD_TRANSFER_NOT_ESTABLISHED';future_weather_prediction:false;action_authority:false;valid_until:string;stations:{station_id:string;name:string;period:{start:string;end:string};source_sha256:string;years:{year:string;expected_days:number;missing_by_variable:Record<string,number>;mean_daily_temperature_c:number|null;observed_air_frost_days:number;observed_precipitation_lower_bound_mm:number|null}[]}[]}};
 export type BoundaryDerivedArea={area_m2:number;area_ha:number;algorithm:'GEOX_WGS84_AUTHALIC_SPHERE_POLYGON_AREA_V1';geometry_sha256:string;geometry_updated_ts_ms:number;semantics:'BOUNDARY_DERIVED_ESTIMATE_ONLY'};
@@ -48,6 +50,7 @@ export function managerApi(transport:ManagerTransport){
  return {
   lands:()=>call<{fields:ManagedField[]}>('GET','/api/v1/manager/fields'),
   create:(body:{field_id:string;name:string;area_ha?:number})=>call<{field_id:string;field_access_grant_issued:false}>('POST','/api/v1/manager/fields',body),
+  resources:(id:string)=>call<FieldResources>('GET',field(id)+'/resources'),
   boundary:(id:string)=>call<Boundary>('GET',field(id)+'/geometry'),
   recordedContext:(id:string)=>call<RetainedPublicContext>('GET',field(id)+'/recorded-context'),
   updateLandDetails:(id:string,body:{name:string;area_ha:number|null;expected_updated_ts_ms:number})=>call<{field_id:string;updated_ts_ms:number}>('PUT',field(id),body),

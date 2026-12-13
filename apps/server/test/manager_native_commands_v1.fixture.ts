@@ -740,4 +740,43 @@ try{
  console.log('ASSET_DEERE_SANDBOX_SOURCE_REPLAY_TEST_ONLY '+JSON.stringify(deere));
  proof('ASSET_DEERE_EXACT_SOURCE_REPLAY_NO_AUTHORITY_PROMOTION_TEST_ONLY');
 
+
+ // Explicit TEST_ONLY resource permission; the seeded rows are not customer assets.
+ active=true;wrongGroup=false;assetW2Enabled=true;grants.add('READ_FIELD_GEOMETRY');grants.delete('READ_FIELD_RESOURCES');
+ const resources=base+'/'+f+'/resources',otherResources=base+'/'+assetW2Field+'/resources';
+ assert.equal((await req('GET',resources,undefined,'')).statusCode,401);
+ assert.equal((await req('GET',resources)).statusCode,403); // geometry does not grant devices
+ grants.add('READ_FIELD_RESOURCES');
+ const boundAt=Date.now()-1000;
+ const dev='asset-resource-device',uncap='asset-resource-no-capability',otherDev='asset-resource-other-field';
+ for(const [tenantId,deviceId,label,fieldId] of [[t,dev,'TEST_ONLY sprayer',f],[t,uncap,'TEST_ONLY unverified device',f],[t,otherDev,'TEST_ONLY other field',assetW2Field],['asset-resource-other-tenant',dev,'TEST_ONLY foreign tenant',f]]){
+  await admin.query('INSERT INTO public.device_index_v1(tenant_id,device_id,display_name,created_ts_ms,last_credential_id,last_credential_status) VALUES($1,$2,$3,$4,$5,$6)',[tenantId,deviceId,label,boundAt,'SECRET_NOT_RETURNED_FIXTURE','ACTIVE']);
+  await admin.query('INSERT INTO public.device_binding_index_v1(tenant_id,device_id,field_id,bound_ts_ms) VALUES($1,$2,$3,$4)',[tenantId,deviceId,fieldId,boundAt]);
+ }
+ await admin.query('INSERT INTO public.device_capability(tenant_id,device_id,capabilities,updated_ts_ms) VALUES($1,$2,$3::jsonb,$4)',[t,dev,JSON.stringify(['SPRAY']),boundAt]);
+ const resourceSnapshot=async()=> (await admin.query("SELECT jsonb_build_object('facts',(SELECT count(*) FROM public.facts),'devices',(SELECT jsonb_agg(to_jsonb(d) ORDER BY tenant_id,device_id) FROM public.device_index_v1 d),'bindings',(SELECT jsonb_agg(to_jsonb(b) ORDER BY tenant_id,device_id,field_id) FROM public.device_binding_index_v1 b),'capabilities',(SELECT jsonb_agg(to_jsonb(c) ORDER BY tenant_id,device_id) FROM public.device_capability c)) AS snap")).rows[0].snap;
+ const beforeResources=await resourceSnapshot();
+ const gotResources=await req('GET',resources);assert.equal(gotResources.statusCode,200,gotResources.body);
+ const resourceBody=gotResources.json();
+ assert.deepEqual(resourceBody,{ok:true,field_id:f,devices:[{device_id:dev,display_name:'TEST_ONLY sprayer',device_mode:null,bound_ts_ms:boundAt,capabilities:['SPRAY'],capability_updated_ts_ms:boundAt,source:'CURRENT_DEVICE_BINDING_PROJECTION',availability:null,installation:null},{device_id:uncap,display_name:'TEST_ONLY unverified device',device_mode:null,bound_ts_ms:boundAt,capabilities:null,capability_updated_ts_ms:null,source:'CURRENT_DEVICE_BINDING_PROJECTION',availability:null,installation:null}],personnel:null,water_resources:null,action_authority:false});
+ assert.equal(gotResources.headers['cache-control'],'no-store');
+ assert.ok(!gotResources.body.includes('SECRET_NOT_RETURNED_FIXTURE'));
+ assert.deepEqual((await req('GET',resources)).json(),resourceBody);
+ assert.equal((await req('GET',resources+'?tenant_id=other')).statusCode,400);
+ assert.equal((await req('GET',resources+'?device_id='+otherDev)).statusCode,400);
+ assert.deepEqual((await req('GET',otherResources)).json().devices.map((x:any)=>x.device_id),[otherDev]);
+ assetW2Enabled=false;assert.equal((await req('GET',otherResources)).statusCode,403);assetW2Enabled=true;
+ wrongGroup=true;assert.equal((await req('GET',resources)).statusCode,404);wrongGroup=false;
+ active=false;assert.equal((await req('GET',resources)).statusCode,403);active=true;
+ grants.delete('READ_FIELD_RESOURCES');assert.equal((await req('GET',resources)).statusCode,403);grants.add('READ_FIELD_RESOURCES');
+ assert.deepEqual(await resourceSnapshot(),beforeResources);
+ // Native schema permits multiple bindings by tenant/device/field, so ambiguity must fail closed.
+ let duplicateInserted=false;
+ try{await admin.query('INSERT INTO public.device_binding_index_v1(tenant_id,device_id,field_id,bound_ts_ms) VALUES($1,$2,$3,$4)',[t,dev,assetW2Field,boundAt]);duplicateInserted=true;}catch(e){assert.equal((e as {code?:string}).code,'23505');}
+ if(duplicateInserted){assert.equal((await req('GET',resources)).statusCode,503);assert.equal((await req('GET',otherResources)).statusCode,503);await admin.query('DELETE FROM public.device_binding_index_v1 WHERE tenant_id=$1 AND device_id=$2 AND field_id=$3',[t,dev,assetW2Field]);}
+ await admin.query('DELETE FROM public.device_binding_index_v1 WHERE tenant_id=$1 AND device_id=$2 AND field_id=$3',[t,otherDev,assetW2Field]);
+ const emptyResources=await req('GET',otherResources);assert.equal(emptyResources.statusCode,200,emptyResources.body);assert.deepEqual(emptyResources.json().devices,[]);
+ console.log('ASSET_MANAGER_FIELD_RESOURCES_TEST_ONLY '+JSON.stringify(resourceBody));
+ proof('ASSET_MANAGER_NATIVE_PG_FIELD_DEVICE_RESOURCES_EXACT_SCOPE_REVOKE_READ_ONLY_TEST_ONLY');
+
 }finally{await app.close();await runtime.end();await admin.end();}

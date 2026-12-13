@@ -189,6 +189,17 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
    console.log('PASS PRODUCT_SOURCE_CATALOG_BEFORE_PROGRAM_TEST_ONLY');
    await farmNav.getByRole('button',{name:'资源资产',exact:true}).click();
    await page.getByRole('region',{name:'资源约束'}).waitFor();
+   if(joint.r2.resources){
+    const panel=page.getByRole('region',{name:'田块设备档案'}),url=origin+root+'/resources';
+    let writes=0;const watch=r=>{if(r.url().startsWith(origin+'/api/v1/manager/')&&r.method()!=='GET')writes++;};page.on('request',watch);
+    const refresh=async(status)=>{const pending=page.waitForResponse(r=>r.url()===url&&r.request().method()==='GET');await panel.getByRole('button',{name:'读取设备档案',exact:true}).click();const response=await pending;assert.equal(response.status(),status);return response;};
+    const got=await refresh(200);const native=await got.json();assert.equal(native.field_id,field);assert.equal(native.action_authority,false);assert.equal(native.devices[0].device_id,'w1-browser-resource-device');
+    await panel.getByText('TEST_ONLY browser sprayer',{exact:true}).waitFor();await panel.getByText('SPRAY',{exact:true}).waitFor();assert.equal(await panel.getByText('FIXTURE_SECRET_NOT_DISPLAYED',{exact:true}).count(),0);
+    joint.r2.resources.revoke();await refresh(403);await panel.getByText('当前无设备档案读取权限',{exact:true}).waitFor();assert.equal(await panel.getByRole('article',{name:'已绑定设备'}).count(),0);
+    joint.r2.resources.restore();await refresh(200);await panel.getByText('TEST_ONLY browser sprayer',{exact:true}).waitFor();
+    await joint.r2.resources.empty();await refresh(200);await panel.getByText('授权范围内未返回当前绑定设备。',{exact:true}).waitFor();assert.equal(await panel.getByRole('article',{name:'已绑定设备'}).count(),0);
+    assert.equal(writes,0);page.off('request',watch);console.log('PASS PRODUCT_NATIVE_DEVICE_RESOURCE_BROWSER_READ_REVOKE_EMPTY_NO_WRITE_TEST_ONLY');
+   }
    await farmNav.getByRole('button',{name:'年度计划',exact:true}).click();
    await page.getByRole('region',{name:'年度生产计划'}).waitFor();
    await fieldNav.getByRole('button',{name:'工作安排',exact:true}).click();
