@@ -439,7 +439,7 @@ function SeasonIntakeEditor({field,season,kind,transport,dirty,locked,onReturn}:
  const num=(k:string)=>scalar(draft[k]??"");
  const attach=async(file:File|undefined)=>{if(!file)return;if(file.size===0||file.size>65536||!["application/pdf","image/jpeg","image/png","text/plain"].includes(file.type)){setStatus("原件必须为 PDF、JPEG、PNG 或文本且不超过 64 KiB。");return;}try{const bytes=new Uint8Array(await file.arrayBuffer());let raw="";for(const byte of bytes)raw+=String.fromCharCode(byte);if(!alive.current)return;const o={name:file.name,media_type:file.type as IntakeOriginal["media_type"],base64:btoa(raw)};if(historical)setHistoricalOriginal({name:o.name,base64:o.base64});else setOriginal(o);setDraft(d=>({...d,source_kind:"RETAINED_ORIGINAL"}));}catch{setStatus("无法读取原件");}};
  const save=async()=>{
-  if(active.current||locked.current||pending||!view||!editing)return;active.current=true;locked.current=true;setBusy(true);++readSeq.current;setStatus("正在核对原版本");
+  if(active.current||locked.current||pending||archiveLoading||!view||!editing)return;active.current=true;locked.current=true;setBusy(true);++readSeq.current;setStatus("正在核对原版本");
   let request:string|null=null,acknowledged=false;
   try{
    const fresh=await get();if((fresh.current?.fact_id??null)!==base.current){setView(fresh);setEditing(false);throw Error("已保存资料发生变化，请核对最新版本后重新编辑。");}
