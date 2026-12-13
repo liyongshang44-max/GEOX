@@ -237,3 +237,36 @@ test('W123 explicit second TEST_ONLY land uses existing identity and independent
  policy={...policy,revision:3,r2_w123_test_field:{...policy.r2_w123_test_field,status:'REVOKED',field_grants:[]}};
  assert.equal(await get(w123Field,'READ_FIELD_PROGRAM'),null);assert(!w123ReferenceEnabled(policy,g,subject));assert.equal((await d.resolveLandInventory({assertion:a})).grants.length,1);
 });
+
+test('R2 historical production requires explicit field and season policy, never Program grant',async()=>{
+ const {historicalProductionAllowed}=await import('./contract.mjs');
+ const path='/api/v1/manager/fields/'+field+'/historical-production/season-2024';
+ for(const method of ['GET','POST']){
+  assert(managerRoute(method,path,true));assert(!managerRoute(method,path));assert(!managerRoute(method,path.replace(field,w123Field),true));assert(!managerRoute(method,path+'?x=1',true));
+ }
+ for(const method of ['PUT','PATCH','DELETE','HEAD','OPTIONS'])assert(!managerRoute(method,path,true));
+ let policy={...p,phase:'FIELD',create_status:'REVOKED',field_grants:['READ_FIELD_GEOMETRY','WRITE_FIELD_PROGRAM'],revision:2};
+ const d=directory(()=>policy,subject,async()=>true,Date.now,true),get=(action,fid=field)=>d.resolveLandGrant({assertion:a,field_id:fid,action});
+ assert.equal(await get('READ_HISTORICAL_PRODUCTION'),null);assert.equal(await get('WRITE_HISTORICAL_PRODUCTION'),null);
+ const selection={field_id:field,season_id:'season-2024',status:'ACTIVE',expires_at:new Date(Date.now()+60000).toISOString(),actions:['READ_HISTORICAL_PRODUCTION','WRITE_HISTORICAL_PRODUCTION']};
+ policy={...policy,revision:3,r2_historical_production:selection};
+ assert.throws(()=>validatePolicy(policy,subject,false));assert.throws(()=>validatePolicy({...policy,r2_historical_production:{...selection,field_id:w123Field}},subject,true));
+ assert.throws(()=>validatePolicy({...policy,r2_historical_production:{...selection,actions:['WRITE_HISTORICAL_PRODUCTION']}},subject,true));
+ assert.equal(await get('READ_HISTORICAL_PRODUCTION',w123Field),null);
+ const grant=await get('READ_HISTORICAL_PRODUCTION');assert(grant);
+ const bound={...grant,valid_until_ms:Date.parse(grant.valid_until),grant_source_ref:grant.source_ref};
+ assert(historicalProductionAllowed(policy,bound,'season-2024',subject));assert(!historicalProductionAllowed(policy,bound,'season-2025',subject));
+ assert(!historicalProductionAllowed(policy,{...bound,actor_id:'other'},'season-2024',subject));
+ assert(await get('WRITE_HISTORICAL_PRODUCTION'));
+ policy={...policy,revision:4,r2_historical_production:{...selection,status:'REVOKED',actions:[]}};
+ assert.equal(await get('READ_HISTORICAL_PRODUCTION'),null);assert(!historicalProductionAllowed(policy,bound,'season-2024',subject));
+});
+
+test('P0 production inputs exact R2 original-field route only',()=>{
+ const path='/api/v1/manager/fields/'+field+'/seasons/season-fixture/production-inputs';
+ for(const m of ['GET','POST']){
+  assert(managerRoute(m,path,true));assert(!managerRoute(m,path,false));
+  for(const x of [path.replace(field,w123Field),path.replace(field,'foreign'),path+'?scope=x',path+'/extra',path.replace('season-fixture','..')])assert(!managerRoute(m,x,true));
+ }
+ for(const m of ['PUT','PATCH','DELETE','HEAD','OPTIONS'])assert(!managerRoute(m,path,true));
+});
