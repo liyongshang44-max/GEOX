@@ -187,7 +187,9 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
    await page.getByRole('heading',{name:'土壤报告',exact:true}).waitFor();
    const sourceCatalog=page.getByRole('region',{name:'生产资料来源目录'});
    for(const name of ['已有档案与经理声明','公共数据','现场自动观测','现场调查与实验室检测','历史作业与实际生产结果','系统派生与科学评价'])await sourceCatalog.getByText(name,{exact:true}).waitFor();
-   assert.equal(await sourceCatalog.getByText('客户读面待接入',{exact:true}).count(),2);
+   assert.equal(await sourceCatalog.getByText('客户读面待接入',{exact:true}).count(),1);
+   await sourceCatalog.getByText('按历史季授权读取',{exact:true}).waitFor();
+   await page.getByRole('region',{name:'生产资料录入'}).getByText('尚无可选作物季；长期档案待接入。',{exact:true}).waitFor();
    await sourceCatalog.getByRole('button',{name:'查看田块档案',exact:true}).click();
    await page.getByRole('region',{name:'田块档案'}).waitFor();
    await fieldNav.getByRole('button',{name:'生产资料',exact:true}).click();
