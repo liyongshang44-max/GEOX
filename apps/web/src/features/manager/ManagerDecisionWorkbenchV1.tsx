@@ -701,7 +701,7 @@ function Workbench({transport,land,entry,onLandRead}:{transport:ManagerTransport
  {panel==="work"&&!current&&<ProductSectionCard title="工作安排"><p>尚未选择已保存的生产计划，不能查询该计划的准备工作；不能认定没有工作。</p><p>现场任务安排、移动采样回执和执行结果入口尚待接入。当前支持计划下的资料工作草案和报告反馈，不派发。</p></ProductSectionCard>}
  {panel==="work"&&<> {current&&<ProductSectionCard title="生产准备工作与修订反馈">
   <p>确认需要取得的资料，保存工作草案，取得新报告后修订或维持计划。此流程不派发采样、不建立科学资格，也不代表实际现场作业完成。</p>
-  {button("读取资料工作",()=>readWorkStatuses(current).then(()=>{}))}{button("核对工作反馈状态",()=>readWorkStatuses(current))}
+  {button("读取资料工作",()=>readWorkStatuses(current).then(()=>{}))}{button("核对工作反馈状态",async()=>{await readWorkStatuses(current);})}
    {workItems&&workItems.length>0&&<section aria-label="准备工作反馈清单"><h3>工作与经理反馈</h3><p>最多逐项核对前20项反馈；未读取不等于未完成。现场执行状态独立。</p>{workItems.map(w=><article className="r2WorkSummary" key={w.fact_id}><strong>{w.draft.reason}</strong><p>{feedbackStatus(w)}</p>{feedbackReads[w.fact_id]?.value&&<p>报告版本 {feedbackReads[w.fact_id].value!.feedback.report.revision} · {feedbackReads[w.fact_id].value!.feedback.decision==="REVISE"?"修订计划":"维持计划"}</p>}</article>)}</section>}
   {workItems===null?<p>尚未核对当前计划的资料工作。</p>:workItems.length===0?<p>当前没有已保存的资料工作。</p>:<label>已保存资料工作<select aria-label="已保存资料工作" value={selectedWork?.fact_id??""} disabled={busy} onChange={e=>{setWorkId(e.target.value);setReportId("");setFeedbackReason("");}}><option value="">选择工作</option>{workItems.map(w=><option key={w.fact_id} value={w.fact_id}>{w.draft.reason} · {w.created_at.slice(0,10)}</option>)}</select></label>}
   <h3>确认土壤调查与检测需求</h3>
