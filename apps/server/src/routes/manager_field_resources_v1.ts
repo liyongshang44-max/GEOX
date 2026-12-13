@@ -1,0 +1,55 @@
+// R2 TEST_ONLY only. Explicit independent field resource grant; no credentials,
+// tenant-wide inventory, device control, inferred availability, or runtime DDL.
+import type {FastifyInstance} from 'fastify';
+import type {Pool,PoolClient} from 'pg';
+import {ManagerAuthorityErrorV1,type ManagerAuthorizerV1,type ManagerAuthorityV1} from '../auth/manager_authority_v1.js';
+const action='READ_FIELD_RESOURCES' as const;
+const id=(v:unknown):v is string=>typeof v==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(v);
+const integer=(v:unknown):number|null=>{if(v===null||v===undefined)return null;const n=Number(v);if(!Number.isSafeInteger(n)||n<=0)throw Error('RESOURCE_TIMESTAMP_INVALID');return n;};
+const equalGrant=(a:ManagerAuthorityV1,b:ManagerAuthorityV1)=>['actor_id','tenant_id','project_id','group_id','field_id','action','credential_ref','mapping_version'].every(k=>a[k as keyof ManagerAuthorityV1]===b[k as keyof ManagerAuthorityV1])&&['issuer','id','version'].every(k=>a.grant_source_ref[k as keyof typeof a.grant_source_ref]===b.grant_source_ref[k as keyof typeof b.grant_source_ref]);
+export function registerManagerFieldResourcesV1(app:FastifyInstance,pool:Pool,authority:ManagerAuthorizerV1){
+ app.get('/api/v1/manager/fields/:field_id/resources',async(req,reply)=>{
+  reply.header('cache-control','no-store');
+  const field=(req.params as {field_id:string}).field_id;
+  if(!id(field)||Object.keys((req.query as object)??{}).length)return reply.code(400).send({ok:false,error:'MANAGER_RESOURCE_QUERY_INVALID'});
+  const token=/^Bearer ([^\s]+)$/i.exec(String(req.headers.authorization??''))?.[1];
+  if(!token)return reply.code(401).send({ok:false,error:'MANAGER_CREDENTIAL_REQUIRED'});
+  let c:PoolClient|undefined;
+  try{
+   const a=await authority.authorize(token,field,action);
+   authority.assertCurrent(a,field,action);
+   const args=[a.tenant_id,a.project_id,a.group_id,field];
+   c=await pool.connect();await c.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');await c.query("SET LOCAL statement_timeout='5s'");
+   const land=await c.query('SELECT field_id FROM public.field_index_v1 WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id=$4 LIMIT 2',args);
+   if(land.rows.length!==1){await c.query('ROLLBACK');return reply.code(404).send({ok:false,error:'NOT_FOUND'});}
+   // device_mode is absent in the original native bootstrap; never infer a default.
+   const hasMode=(await c.query("SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='device_index_v1' AND column_name='device_mode') AS present")).rows[0]?.present===true;
+   const mode=hasMode?'d.device_mode':'NULL::text';
+   const rows=(await c.query("SELECT b.device_id,d.device_id AS registered_id,d.display_name,"+mode+" AS device_mode,b.bound_ts_ms,cap.device_id AS capability_id,cap.capabilities,cap.updated_ts_ms AS capability_updated_ts_ms,(SELECT count(*)::int FROM public.device_binding_index_v1 x WHERE x.tenant_id=b.tenant_id AND x.device_id=b.device_id) AS binding_count FROM public.field_index_v1 f JOIN public.device_binding_index_v1 b ON b.tenant_id=f.tenant_id AND b.field_id=f.field_id LEFT JOIN public.device_index_v1 d ON d.tenant_id=b.tenant_id AND d.device_id=b.device_id LEFT JOIN public.device_capability cap ON cap.tenant_id=b.tenant_id AND cap.device_id=b.device_id WHERE f.tenant_id=$1 AND f.project_id=$2 AND f.group_id=$3 AND f.field_id=$4 ORDER BY b.device_id LIMIT 201",args)).rows;
+   if(rows.length>200)throw Error('RESOURCE_INVENTORY_LIMIT');
+   const seen=new Set<string>();
+   const devices=rows.map(row=>{
+    if(!id(row.device_id)||row.registered_id!==row.device_id||seen.has(row.device_id)||row.binding_count!==1||typeof row.display_name!=='string')throw Error('RESOURCE_BINDING_UNRESOLVED');
+    seen.add(row.device_id);
+    const bound=integer(row.bound_ts_ms);
+    if(bound===null||bound>Date.now())throw Error('RESOURCE_BINDING_TIME_INVALID');
+    const cap=row.capability_id===null?null:row.capabilities;
+    const capTs=integer(row.capability_updated_ts_ms);
+    if(cap!==null&&(!Array.isArray(cap)||cap.some(x=>typeof x!=='string')||capTs===null)||row.capability_id!==null&&row.capability_id!==row.device_id||cap===null&&capTs!==null)throw Error('RESOURCE_CAPABILITY_INVALID');
+    return {device_id:row.device_id,display_name:row.display_name,device_mode:row.device_mode??null,bound_ts_ms:bound,capabilities:cap,capability_updated_ts_ms:capTs,source:'CURRENT_DEVICE_BINDING_PROJECTION',availability:null,installation:null};
+   });
+   authority.assertCurrent(a,field,action);
+   await c.query('COMMIT');c.release();c=undefined;
+   // Re-resolve against the live directory before returning, not just TTL check.
+   const current=await authority.authorize(token,field,action);
+   authority.assertCurrent(a,field,action);authority.assertCurrent(current,field,action);
+   if(!equalGrant(a,current))throw new ManagerAuthorityErrorV1(403,'MANAGER_RESOURCE_GRANT_CHANGED');
+   return reply.send({ok:true,field_id:field,devices,personnel:null,water_resources:null,action_authority:false});
+  }catch(e){
+   if(c)await c.query('ROLLBACK').catch(()=>{});
+   if(e instanceof ManagerAuthorityErrorV1)return reply.code(e.status).send({ok:false,error:e.message});
+   req.log.error({sqlstate:(e as {code?:string})?.code??null},'manager resources read failed');
+   return reply.code(503).send({ok:false,error:'MANAGER_RESOURCE_READ_UNAVAILABLE'});
+  }finally{c?.release();}
+ });
+}

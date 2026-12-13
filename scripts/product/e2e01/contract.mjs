@@ -9,7 +9,7 @@ export const fieldActions=Object.freeze(['UPDATE_FIELD','READ_FIELD_GEOMETRY','R
 export const hash=x=>createHash('sha256').update(x).digest('hex');
 const base='/api/v1/manager/fields', f=base+'/'+field, soil='/api/v1/fields/'+field+'/soil-documents', id='[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}';
 // R2 is an explicit local integration mode, not an expansion of existing field grants.
-export const r2FieldActions=Object.freeze(['READ_FIELD_PROGRAM','WRITE_FIELD_PROGRAM','CAPTURE_DECISION_BASIS','READ_DECISION_BASIS','CREATE_PLANNED_SEASON']);
+export const r2FieldActions=Object.freeze(['READ_FIELD_PROGRAM','WRITE_FIELD_PROGRAM','CAPTURE_DECISION_BASIS','READ_DECISION_BASIS','CREATE_PLANNED_SEASON','READ_FIELD_RESOURCES']);
 const w123Actions=Object.freeze(['READ_FIELD_GEOMETRY','UPDATE_FIELD','READ_SOIL_DOCUMENT','UPLOAD_SOIL_DOCUMENT','CONFIRM_SOIL_DOCUMENT','READ_CROP_REVIEW',...r2FieldActions]);
 const w123Policy=p=>p?.r2_w123_test_field;
 const w123Active=p=>p.phase==='FIELD'&&w123Policy(p)?.status==='ACTIVE';
@@ -20,6 +20,7 @@ export function managerRoute(method,path,r2=false){
  if(typeof path!=='string'||path.includes('?')||path.includes('%')||path.includes('\\'))return false;
  if(r2===true){
   const w=base+'/'+w123Field,ws='/api/v1/fields/'+w123Field+'/soil-documents';
+  if(path===w+'/resources'||path===f+'/resources')return method==='GET';
   if(path===w)return method==='PUT';
   if(path===w+'/geometry'||path===w+'/recorded-context'||path===w+'/crop-reviews')return method==='GET';
   if(path===ws)return method==='GET'||method==='POST';
