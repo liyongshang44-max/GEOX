@@ -275,8 +275,15 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     await resRow.getByText('预算上限',{exact:true}).waitFor();
     await resRow.getByRole('button',{name:'打开此田块计划',exact:true}).click();
     await page.getByRole('region',{name:'资源约束',exact:true}).waitFor();
+    await farm.getByRole('button',{name:'资源资产',exact:true}).click();
+    await page.getByRole('region',{name:'连接与数据来源'}).getByRole('button',{name:'打开所选田块的资料来源',exact:true}).click();
+    const seasonArchive=page.getByRole('region',{name:'作物季档案与历史生产资料'});
+    await seasonArchive.getByRole('button',{name:'重新读取作物季档案',exact:true}).click();
+    await seasonArchive.getByRole('region',{name:'已保存季节生产目标'}).filter({hasText:'TEST_ONLY-CORN-VAR-01'}).getByText(/计划面积 100 ha · 目标单产 10 t\/ha/).waitFor();
+    await seasonArchive.getByText(/实际前茬、实播及实收、投入/).waitFor();
     await tab('总览');
-    assert.equal(overviewWrites,0);page.off('request',overviewWatch);
+    assert.equal(overviewWrites,0);
+    console.log('PASS PRODUCT_FARM_SOURCE_AND_REGISTERED_SEASON_READ_NO_WRITE_TEST_ONLY');page.off('request',overviewWatch);
     console.log('PASS PRODUCT_FARM_ANNUAL_AND_RESOURCE_NATIVE_PLAN_READ_NO_WRITE_TEST_ONLY');
     await page.getByRole('region',{name:'已保存生产目标'}).getByText('1,000 t',{exact:true}).waitFor();
     await page.getByRole('region',{name:'耕种前准备计划'}).getByText('土壤检测',{exact:true}).waitFor();
