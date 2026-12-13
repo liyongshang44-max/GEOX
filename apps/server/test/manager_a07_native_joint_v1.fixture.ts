@@ -59,7 +59,7 @@ import {resolve,join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {once} from 'node:events';
 import {digest,sha256} from '../src/domain/field/soil_csv_p2_v1.ts';
-import {readRetainedS2FieldReferenceV1} from '../src/services/retained_s2_field_reference_v1.js';
+import {readRetainedS2FieldReferenceV1,readS2IncrementalFieldReferenceV1} from '../src/services/retained_s2_field_reference_v1.js';
 import {retainedKnmiStationReferenceV1} from '../src/domain/agronomy/knmi_station_history_v1.ts';
 import {assertCompletedRecovery} from '../../../scripts/product/e2e01/adr-formal-run-admission.mjs';
 import {readManagerNativeReviewJournalV1} from '../src/routes/manager_native_review_v1.ts';
@@ -391,9 +391,25 @@ try{
   s2Fixture=readRetainedS2FieldReferenceV1(pin,scope);assert.equal(s2Fixture.rows.length,3);assert.equal(s2Fixture.rows.filter(r=>r.rgb_base64!==null).length,2);
   await writeFile(join(s2Dir,'S2-RGB-2.png'),Buffer.from('tampered'));assert.throws(()=>readRetainedS2FieldReferenceV1(pin,scope),/S2_RETAINED_ORIGINAL_INVALID/);
   console.log('PASS PRODUCT_S2_RETAINED_SOURCE_HASH_STATS_AND_RGBA_TEST_ONLY');
+  // Real incremental schema, private GET seam, synthetic originals only.
+  const seed=s2Fixture,algorithm='B08_MINUS_B04_OVER_SUM_SCL_4_5_6_POSITIVE_DENOMINATOR_NEAREST_V1';
+  const prefix='mcft-s2-test-only-v1/'+digest(scope)+'/'+seed.boundary_sha256+'/'+digest(algorithm);
+  const map=new Map<string,Buffer>(),at='2025-11-05T12:00:00.000Z';
+  const raw=(v:Buffer)=>{const hash=sha256(v);map.set(prefix+'/raw/'+hash,v);return {sha256:hash,request_sha256:sha256('fixture-request'),retrieved_at:at};};
+  const date='2025-11-04',from=date+'T00:00:00.000Z',to='2025-11-05T00:00:00.000Z',sceneId='S2A_MSIL2A_20251104T000000_N0513_R051_T31UET_20251104T120000.SAFE';
+  const cat=raw(Buffer.from(JSON.stringify({type:'FeatureCollection',features:[{id:sceneId,collection:'sentinel-2-l2a',properties:{datetime:from}}]})));
+  const stats=raw(Buffer.from(JSON.stringify({status:'OK',geometryPixelCount:1,data:[{interval:{from,to},outputs:{ndvi:{bands:{B0:{stats:{sampleCount:1,noDataCount:1,mean:null}}}}}}]})));
+  const state={schema:'S2_INCREMENTAL_TEST_ONLY_V1',scope,boundary_sha256:seed.boundary_sha256,boundary_version:version,algorithm,seed_receipts:seed.receipt_sha256s,last_catalog:cat,last_checked_at:at,last_status:'MORE_NEW_SCENES',next_due_ms:Date.parse(at)+86400000,rows:[{scene_id:sceneId,sensing_time_utc:from,status:'NO_VALID_PIXELS',ndvi:null,valid_coverage:0,statistics_sha256:stats.sha256,rgb_sha256:null,catalog_sha256:cat.sha256,available_at:at,originals:{catalog:cat,statistics:stats,rgb:null}}]};
+  const stateKey=prefix+'/state.json',putState=()=>map.set(stateKey,Buffer.from(JSON.stringify(state)));putState();
+  const objects={getObject:async(key:string)=>({status:map.has(key)?200:404,body:map.get(key)??Buffer.alloc(0)})};
+  const until=new Date(Date.now()+3600000).toISOString();
+  const combined=await readS2IncrementalFieldReferenceV1(seed,objects,until);assert.equal(combined.rows.length,4);assert.equal(combined.rows.at(-1)?.ndvi,null);assert.equal(combined.sync?.last_checked_at,at);assert.equal(combined.sync?.history_count,4);assert.equal(combined.rows.filter(r=>r.rgb_base64!==null).length,2);
+  const statKey=prefix+'/raw/'+stats.sha256,original=map.get(statKey)!;map.set(statKey,Buffer.from('tampered'));await assert.rejects(()=>readS2IncrementalFieldReferenceV1(seed,objects,until),/S2_RETAINED_ORIGINAL_INVALID/);map.set(statKey,original);
+  state.boundary_version='0';putState();await assert.rejects(()=>readS2IncrementalFieldReferenceV1(seed,objects,until),/S2_RETAINED_ORIGINAL_INVALID/);state.boundary_version=version;putState();
+  s2Fixture=combined;console.log('PASS PRODUCT_S2_INCREMENTAL_STATE_RAW_SCOPE_AND_NO_DATA_TEST_ONLY');
  }finally{await rm(s2Dir,{recursive:true,force:true});}
  const s2path=base+'/'+f+'/recorded-context';
- assert.equal((await req('GET',s2path)).json().retained_s2_reference.rows.length,3);
+ assert.equal((await req('GET',s2path)).json().retained_s2_reference.rows.length,4);
  s2Display=false;assert.equal((await req('GET',s2path)).json().retained_s2_reference,undefined);s2Display=true;
  const savedS2=s2Fixture!;s2Fixture={...savedS2,boundary_version:'0'};assert.equal((await req('GET',s2path)).json().retained_s2_reference,undefined);
  s2Fixture={...savedS2,grid:{...savedS2.grid,bbox:[0,0,1,1]}};assert.equal((await req('GET',s2path)).json().retained_s2_reference,undefined);s2Fixture=savedS2;

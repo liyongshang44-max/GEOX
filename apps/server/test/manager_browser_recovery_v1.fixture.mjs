@@ -210,6 +210,12 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
    if(joint.r2.s2){
     const monitor=page.getByRole('region',{name:'田块监测'}),s2=monitor.getByRole('region',{name:'Sentinel-2 历史卫星参考'});
     await monitor.getByRole('button',{name:'重新核对监测资料',exact:true}).click();
+    await s2.getByText(/同步状态：本次已处理部分场景，仍有待处理/).waitFor();
+    await s2.getByText(/最近完成目录检查：2025-11-05T12:00:00.000Z/).waitFor();
+    await s2.getByText(/最近有效影像：2025-11-03T00:00:00.000Z/).waitFor();
+    await s2.getByLabel('卫星观测日期').selectOption({label:'2025-11-04 · 无有效观测'});
+    await s2.getByText(/该日期无可显示的有效地图/).waitFor();
+    await s2.getByLabel('卫星观测日期').selectOption({label:'2025-11-03 · 有效地图'});
     await s2.getByText(/NDVI：0.6000；有效覆盖率：100.0%/).waitFor();
     await s2.getByText(/原始 RGB 地图已解码/).waitFor();
     await s2.getByLabel('卫星观测日期').selectOption({label:'2025-11-02 · 有效地图'});
@@ -220,6 +226,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     joint.r2.s2.revoke();await monitor.getByRole('button',{name:'重新核对监测资料',exact:true}).click();await monitor.getByText(/尚无可展示的当前边界参考/).waitFor();assert.equal(await s2.count(),0);
     joint.r2.s2.restore();await monitor.getByRole('button',{name:'重新核对监测资料',exact:true}).click();await s2.getByText(/NDVI：0.6000/).waitFor();await s2.getByText(/原始 RGB 地图已解码/).waitFor();
     console.log('PASS PRODUCT_S2_RETAINED_DATES_NO_DATA_REVOKE_BROWSER_TEST_ONLY');
+    console.log('PASS PRODUCT_S2_INCREMENTAL_STATUS_LATEST_VALID_AND_HISTORY_BROWSER_TEST_ONLY');
    }
    assert.equal(await page.locator("article.r2Candidate").count(),0,"comparison must be opt-in");
    if(joint.r2.singleCrop){

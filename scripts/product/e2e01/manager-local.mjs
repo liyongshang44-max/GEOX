@@ -6,7 +6,8 @@ import {AsyncLocalStorage} from 'node:async_hooks';
 import {diagnosticPorts} from './authority-diagnostic.mjs';
 import {readFileSync,statSync} from 'node:fs';
 import {createHash} from 'node:crypto';
-import {readRetainedS2FieldReferenceV1} from '../../../apps/server/src/services/retained_s2_field_reference_v1.ts';
+import {S3CompatiblePrivateEvidenceObjectClientV1} from '../../../apps/server/src/external_evidence/s3_compatible_private_evidence_object_client_v1.ts';
+import {readRetainedS2FieldReferenceV1,readS2IncrementalFieldReferenceV1} from '../../../apps/server/src/services/retained_s2_field_reference_v1.ts';
 import {retainedKnmiStationReferenceV1,RETAINED_E2E02_GEOMETRY_SHA256} from '../../../apps/server/src/domain/agronomy/knmi_station_history_v1.ts';
 import {parsePdokHistoricalCropReferenceV1} from '../../../apps/server/src/services/pdok_historical_crop_reference_v1.ts';
 import {parseBroPublicSoilReferenceV1,BRO_ORIGINAL_HASHES} from '../../../apps/server/src/services/bro_public_soil_reference_v1.ts';
@@ -122,9 +123,23 @@ if(r2&&broDirectory&&r2RecordedContext.publicHistoricalCrop){
 if(r2&&cfg.ownerS2Reference){
  try{
   const retained=readRetainedS2FieldReferenceV1(cfg.ownerS2Reference.receipts,{...scope,field_id:field});
+  // Separately authorized, read-only private object identity supplied by the existing host.
+  // Do not reuse the collector's write credentials or accept object keys from the browser.
+  const selectIncremental=p=>{
+   const s=p.r2_s2_incremental_display;
+   return s?.status==='ACTIVE'&&s.field_id===field&&s.boundary_sha256===retained.boundary_sha256&&s.boundary_version===retained.boundary_version&&JSON.stringify(s.receipt_sha256s)===JSON.stringify(retained.receipt_sha256s)&&typeof s.valid_until==='string'&&Number.isFinite(Date.parse(s.valid_until))&&new Date(s.valid_until).toISOString()===s.valid_until&&Date.parse(s.valid_until)>Date.now()?s:null;
+  };
+  const historicAllowed=(p,a)=>{const sel=p.r2_s2_reference_display;return p.phase==='FIELD'&&sel?.status==='ACTIVE'&&sel.field_id===field&&a.actor_id==='fdw_'+cfg.subject&&a.mapping_version==='fdw-local-mapping-v1'&&Object.entries(retained.scope).every(([k,v])=>a[k]===v)&&Array.isArray(sel.receipt_sha256s)&&JSON.stringify(sel.receipt_sha256s)===JSON.stringify(retained.receipt_sha256s);};
   r2RecordedContext.resolveS2Reference=async a=>{
-   const p=validatePolicy(readPolicy(),cfg.subject,r2),sel=p.r2_s2_reference_display;
-   return p.phase==='FIELD'&&sel?.status==='ACTIVE'&&sel.field_id===field&&a.actor_id==='fdw_'+cfg.subject&&a.mapping_version==='fdw-local-mapping-v1'&&Object.entries(retained.scope).every(([k,v])=>a[k]===v)&&Array.isArray(sel.receipt_sha256s)&&JSON.stringify(sel.receipt_sha256s)===JSON.stringify(retained.receipt_sha256s)?retained:null;
+   const p=validatePolicy(readPolicy(),cfg.subject,r2);if(!historicAllowed(p,a))return null;
+   const sel=selectIncremental(p),reader=cfg.ownerS2Reference.incrementalRead;
+   if(!sel||reader?.test_only!==true||reader.bucket!=='geox-cook-test-raw'||!process.env.GEOX_R2_S2_READ_ACCESS_KEY_ID||!process.env.GEOX_R2_S2_READ_SECRET_ACCESS_KEY)return retained;
+   try{
+    const client=new S3CompatiblePrivateEvidenceObjectClientV1({endpoint:'http://127.0.0.1:9000',bucket:reader.bucket,region:'us-east-1',access_key_id:process.env.GEOX_R2_S2_READ_ACCESS_KEY_ID,secret_access_key:process.env.GEOX_R2_S2_READ_SECRET_ACCESS_KEY,allow_insecure_http_for_test:true});
+    const assertDisplay=()=>{const current=validatePolicy(readPolicy(),cfg.subject,r2);if(!historicAllowed(current,a)||JSON.stringify(selectIncremental(current))!==JSON.stringify(sel)||Date.now()>=a.valid_until_ms)throw Error('S2_DISPLAY_REVOKED');};
+    const data=await readS2IncrementalFieldReferenceV1(retained,{getObject:async(key,statuses)=>{assertDisplay();const result=await client.getObject(key,statuses);assertDisplay();return result;}},sel.valid_until);
+    assertDisplay();return data;
+   }catch{const latest=validatePolicy(readPolicy(),cfg.subject,r2);return historicAllowed(latest,a)?retained:null;}
   };
   console.log('R2_RETAINED_S2_SOURCE_READY=PASS');
  }catch{console.warn('R2_RETAINED_S2_SOURCE_UNAVAILABLE');}

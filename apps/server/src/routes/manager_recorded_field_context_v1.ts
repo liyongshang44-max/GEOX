@@ -139,7 +139,7 @@ export function registerManagerRecordedFieldContextV1(app:FastifyInstance,pool:P
      const next=await authority.authorize(token,field_id,'READ_FIELD_GEOMETRY');current();authority.assertCurrent(next,field_id,'READ_FIELD_GEOMETRY');
      if(!keys.every(k=>a[k]===next[k])||a.actor_id!==next.actor_id||a.credential_ref!==next.credential_ref||a.mapping_version!==next.mapping_version)return null;
      const again=await config.resolveS2Reference(next);current();if(!again||JSON.stringify(again)!==JSON.stringify(data))return null;
-     return {...data,geometry_sha256:sha256(JSON.stringify({type:geometry.type,coordinates:geometry.coordinates})),valid_until:new Date(Math.min(a.valid_until_ms,next.valid_until_ms)).toISOString()};
+     return {...data,geometry_sha256:sha256(JSON.stringify({type:geometry.type,coordinates:geometry.coordinates})),valid_until:new Date(Math.min(a.valid_until_ms,next.valid_until_ms,data.sync?Date.parse(data.sync.display_valid_until):Infinity)).toISOString()};
     }catch(e){if(c)await c.query('ROLLBACK').catch(()=>{});if(e instanceof ManagerAuthorityErrorV1)throw e;current();return null;}finally{c?.release();}
    };
    const s2=await satellite();current();
