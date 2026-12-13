@@ -161,3 +161,6 @@
 
 .r2CustomerApp .r2DecisionFlow>.gxContents{display:contents}
 @media(max-width:899px){.r2CustomerApp .r2DecisionFlow>.gxLeftStack{display:contents}}
+
+.gxManagerStart{display:grid;gap:10px}.gxManagerStart h2,.gxManagerStart p{margin:0}.gxActionRow{display:flex;flex-wrap:wrap;align-items:center;gap:8px}.gxPrimaryAction.customerButton{background:#11694f;color:white;border-color:#11694f}.gxPlanChoice{display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:12px;border-top:1px solid #e1ebe5;padding:12px 0}.gxPlanChoice strong,.gxPlanContext strong{overflow-wrap:anywhere}.gxPlanContext{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;background:#eef6ef;padding:12px 16px;border:1px solid #deebe2}.gxPlanContext strong{color:#103c33}@media(max-width:650px){.gxPlanChoice{grid-template-columns:minmax(0,1fr)}.gxActionRow .customerButton{max-width:100%;white-space:normal}}
+@media(min-width:900px){.r2CustomerApp .r2DecisionFlow[data-view=overview]>.gxLeftStack{grid-row:4}.r2CustomerApp .r2DecisionFlow[data-view=overview]>:has(.r2Stage),.r2CustomerApp .r2DecisionFlow[data-view=overview]>.gxContents>:has(#field-monitor){grid-row:4}}
