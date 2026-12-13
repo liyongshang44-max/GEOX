@@ -146,13 +146,18 @@
 .r2CustomerApp .r2DecisionFlow .r2StageRows article>.customerButton{justify-self:start}
 .r2CustomerApp .r2DecisionFlow[data-view=overview],.r2CustomerApp .r2DecisionFlow[data-view=data],.r2CustomerApp .r2DecisionFlow[data-view=plan]{grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}
 .r2CustomerApp .r2DecisionFlow>*{grid-column:1/-1}
-.r2CustomerApp .r2DecisionFlow[data-view=overview]>.gxFacts+*:not([role=alert]):not(.r2Notice),.r2CustomerApp .r2DecisionFlow[data-view=overview]>:has(#field-monitor){grid-column:1}
-.r2CustomerApp .r2DecisionFlow[data-view=overview]>:has(.r2Stage){grid-column:2;grid-row:3/span 2}
-.r2CustomerApp .r2DecisionFlow[data-view=overview]:not(:has(.r2Stage))>:has(#field-monitor){grid-column:2;grid-row:3}
+.r2CustomerApp .r2DecisionFlow[data-view=overview]>.gxLeftStack{display:grid;gap:20px;grid-column:1;min-width:0}
+.r2CustomerApp .gxLeftStack>*{min-width:0}
+.r2CustomerApp .r2DecisionFlow[data-view=overview]>.gxContents>*{grid-column:1}
+.r2CustomerApp .r2DecisionFlow[data-view=overview]>:has(.r2Stage){grid-column:2;grid-row:3}
+.r2CustomerApp .r2DecisionFlow[data-view=overview]>.gxContents>:has(#field-monitor){grid-column:2;grid-row:3}
 .r2CustomerApp .r2DecisionFlow[data-view=overview] .r2StageRows{grid-template-columns:1fr;gap:6px}
 .r2CustomerApp .r2DecisionFlow[data-view=overview] .r2StageRows article{grid-template-columns:minmax(0,1fr) auto auto;align-items:center}
 .r2CustomerApp .r2DecisionFlow[data-view=overview] .r2StageRows article>div{grid-column:1}
-.r2CustomerApp .r2DecisionFlow[data-view=data]>:has([aria-label="生产资料来源目录"]),.r2CustomerApp .r2DecisionFlow[data-view=data]>:has([aria-label="作物季档案与历史生产资料"]){grid-column:auto}
-.r2CustomerApp .r2DecisionFlow[data-view=data] .r2StageRows{grid-template-columns:1fr}
+
+
 .r2CustomerApp .r2DecisionFlow[data-view=overview] .r2PlanSummary{grid-template-columns:repeat(3,minmax(0,1fr))}
 }
+
+.r2CustomerApp .r2DecisionFlow>.gxContents{display:contents}
+@media(max-width:899px){.r2CustomerApp .r2DecisionFlow>.gxLeftStack{display:contents}}
