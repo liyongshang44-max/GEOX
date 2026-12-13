@@ -886,5 +886,29 @@ try{
  assert.deepEqual((await admin.query("SELECT to_jsonb(x) AS row FROM public.field_index_v1 x WHERE tenant_id=$1 AND field_id<>$2 ORDER BY field_id",[t,deereImportField])).rows,preserved);
  allowCreate=false;grants.delete('UPDATE_FIELD');assert.equal((await req('PUT',base+'/'+deereImportField,importedBody)).statusCode,403);
  proof('ASSET_DEERE_NATIVE_P1_IMPORT_SOURCE_AND_OLD_FIELDS_PRESERVED_TEST_ONLY');
+ { // Injected transport only; no real network, no secret, no Windows DPAPI claim.
+ const {syncDeereOnceV1,target}=await import('../../../scripts/product/e2e01/deere-sync-v1.mjs');
+ let clock=Date.parse('2026-12-13T10:00:00Z'),state:any=null,rotations=0,calls=0;
+ let grant={...target,active:true,test_only:true,production_hold:true,expires_at:'2026-12-14T10:00:00Z'};
+ let credential={client_id:'fixture-client',client_secret:'fixture-secret',refresh_token:'fixture-refresh'};
+ const objects=new Map<string,Buffer>();
+ const root='https://sandboxapi.deere.com/platform/organizations/'+target.org_id+'/fields/'+target.field_id;
+ const org='https://sandboxapi.deere.com/platform/organizations/'+target.org_id, boundary='fixture-boundary';
+ const port={clock:()=>clock,readGrant:()=>grant,readState:()=>state,readCredentials:()=>credential,saveCredentials:(x:any)=>{rotations++;credential=x;},saveState:(x:any)=>{state=x;},putObject:(h:string,b:Buffer)=>{if(objects.has(h))return false;objects.set(h,b);return true;},request:async(url:string,init:any)=>{
+  calls++;let body:any;
+  if(init.method==='POST'){assert.equal(new URLSearchParams(init.body).get('refresh_token'),credential.refresh_token);body={access_token:'fixture-access',token_type:'Bearer',expires_in:3600,refresh_token:'fixture-next'};}
+  else if(url===root)body={'@type':'Field',id:target.field_id,archived:false,links:[pl('self',root),pl('owningOrganization',org),pl('activeBoundary',root+'/boundaries/'+boundary)]};
+  else if(url===root+'/boundaries')body={total:1,links:[pl('self',url)],values:[{id:boundary,active:true,archived:false,links:[pl('self',root+'/boundaries/'+boundary),pl('field',root),pl('owningOrganization',org)]}]};
+  else{assert.equal(url,root+'/fieldOperations');body={total:0,values:[],links:[pl('self',url)]};}
+  return {status:200,bytes:Buffer.from(JSON.stringify(body))};
+ }};
+ const first=await syncDeereOnceV1(port);assert.equal(first.status,'UPDATED');assert.equal(first.counts.new_objects,3);assert.equal(rotations,1);assert.equal(calls,4);
+ const early=await syncDeereOnceV1(port);assert.equal(early.status,'NOT_DUE');assert.equal(calls,4);
+ clock+=3600001;const second=await syncDeereOnceV1(port);assert.equal(second.status,'UNCHANGED');assert.equal(second.counts.new_objects,0);assert.equal(calls,8);
+ clock+=3600001;const prior=state;const denied=await syncDeereOnceV1({...port,request:async()=>({status:401,bytes:Buffer.from('{}')})});assert.equal(denied.status,'REAUTH_REQUIRED');assert.equal(state,prior);
+ grant={...grant,active:false};const revoked=await syncDeereOnceV1(port);assert.equal(revoked.status,'SOURCE_GRANT_INACTIVE');assert.equal(calls,8);
+ proof('ASSET_DEERE_BOUNDED_SYNC_REFRESH_ROTATION_INCREMENTAL_RECOVERY_TEST_ONLY');
+ }
+
 
 }finally{await app.close();await runtime.end();await admin.end();}
