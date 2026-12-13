@@ -21,7 +21,7 @@ type Season={season_id:string;crop:string;start_date:string|null;end_date:string
 type Inputs={field_id:string;seasons:Season[];programs:Program[];w3_reference_available?:true};
 type ReportRef={document_id:string;revision:number;candidate_sha256:string};
 type ReportEvidence=ReportRef&{original_sha256:string;boundary_sha256:string;uploaded_at:string;confirmed_at:string;authority_ceiling:"MANAGER_CONFIRMED_REPORT_ASSERTION_ONLY"};
-type SoilWork={fact_id:string;created_at:string;draft:{work_id:string;scope:{field_id:string};program_id:string;program_fact_id:string;basis_fact_id:string;season_id:string;kind:"SOIL_SURVEY";status:"DRAFT";reason:string;responsible_party:string|null;responsible_party_semantics:"DECLARED_NOT_ASSIGNED";expected_deliverable:"SOIL_TEST_REPORT";persisted:true;action_authority:false;test_only:true;production_eligible:false}};
+type SoilWork={fact_id:string;created_at:string;draft:{work_id:string;scope:{field_id:string};program_id:string;program_fact_id:string;basis_fact_id:string;season_id:string;kind:"SOIL_SURVEY";status:"DRAFT";reason:string;responsible_party:string|null;responsible_party_semantics:"DECLARED_NOT_ASSIGNED";declared_work_window?:{start_date:string;end_date:string};work_window_semantics?:"MANAGER_DECLARED_NOT_SCIENTIFIC_WINDOW";declared_resource_need?:string;resource_need_semantics?:"DECLARED_NOT_RESERVED_OR_CONFIRMED";expected_deliverable:"SOIL_TEST_REPORT";persisted:true;action_authority:false;test_only:true;production_eligible:false}};
 type SoilCandidate={kind:"SOIL_LAB_FOLLOWUP";status:"CANDIDATE_ONLY";sample_id:string;row_number:number;requested_tests:string[];reason_code:string;source_confirmation_fact_id:string;dispatch_authority:false};
 type SoilDiagnosisResult={status:"REFERENCE_EVALUATED"|"NOT_EVALUATED";reason_code?:string;rule:{id:string;version:string;critical_ph:number;target_ph:number;source_url:string};test_only:true;action_authority:false;scope?:{field_id:string};report_ref?:ReportRef;result_sha256?:string;assessments:{sample_id:string;row_number:number;value:number;unit:string;method:string;diagnosis:string}[];candidate_work:SoilCandidate[]};
 type SoilDiagnosis={report_sha256:string;result_sha256:string;result:SoilDiagnosisResult};
@@ -487,11 +487,11 @@ function Workbench({transport,land,entry,onLandRead,navigationGuard}:{transport:
  const [selectionReason,setSelectionReason]=React.useState(''),[planOpen,setPlanOpen]=React.useState(false),[basisState,setBasisState]=React.useState<'idle'|'checking'|'missing'|'saving'|'saved'|'unavailable'|'unknown'>('idle');
  const readGeneration=React.useRef(0),reviewGeneration=React.useRef(0);
  const lock=React.useRef(false),alive=React.useRef(true);
- const [workList,setWorkList]=React.useState<{program:string;items:SoilWork[]}|null>(null),[workId,setWorkId]=React.useState(""),[workReason,setWorkReason]=React.useState(""),[responsible,setResponsible]=React.useState(""),[reportId,setReportId]=React.useState(""),[feedbackDecision,setFeedbackDecision]=React.useState<"REVISE"|"MAINTAIN">("REVISE"),[feedbackReason,setFeedbackReason]=React.useState("");
+ const [workList,setWorkList]=React.useState<{program:string;items:SoilWork[]}|null>(null),[workId,setWorkId]=React.useState(""),[workReason,setWorkReason]=React.useState(""),[responsible,setResponsible]=React.useState(""),[workStart,setWorkStart]=React.useState(""),[workEnd,setWorkEnd]=React.useState(""),[workResource,setWorkResource]=React.useState(""),[reportId,setReportId]=React.useState(""),[feedbackDecision,setFeedbackDecision]=React.useState<"REVISE"|"MAINTAIN">("REVISE"),[feedbackReason,setFeedbackReason]=React.useState("");
  const workRequest=React.useRef<{intent:string;id:string}|null>(null);
  const [feedbackReads,setFeedbackReads]=React.useState<Record<string,{status:"saved"|"missing"|"unavailable"|"denied";value?:SoilFeedback}>>({});
  const workProgram=current?.payload.program_id??"";
- const resetWork=()=>{setWorkList(null);setWorkId("");setWorkReason("");setResponsible("");setReportId("");setFeedbackDecision("REVISE");setFeedbackReason("");setFeedbackReads({});workRequest.current=null;};
+ const resetWork=()=>{setWorkList(null);setWorkId("");setWorkReason("");setResponsible("");setWorkStart("");setWorkEnd("");setWorkResource("");setReportId("");setFeedbackDecision("REVISE");setFeedbackReason("");setFeedbackReads({});workRequest.current=null;};
  React.useEffect(()=>{resetWork();},[workProgram]);
  const workItems=workList?.program===workProgram?workList.items:null;
  const selectedWork=workItems?.find(w=>w.fact_id===workId)??null;
@@ -613,18 +613,22 @@ function Workbench({transport,land,entry,onLandRead,navigationGuard}:{transport:
  };
  const open=async(program:string)=>{const p=await call<Program>("GET","/programs/"+part(program));if(alive.current)resetWork();accept(p);setEditing(false);setPanel("plan");try{await lookupBasis(p);}catch{/* Independent basis access may be denied. */}try{await readWorkStatuses(p);}catch{/* Work read is separately authorized; unknown, never zero. */}};
  const workPath=(p:Program)=>"/programs/"+part(p.payload.program_id)+"/soil-work";
- const validWork=(p:Program,w:SoilWork)=>!!w&&id(w.fact_id)&&w.draft?.work_id===w.fact_id&&w.draft.scope?.field_id===field&&w.draft.program_id===p.payload.program_id&&w.draft.season_id===p.payload.season_id&&id(w.draft.program_fact_id)&&id(w.draft.basis_fact_id)&&w.draft.kind==="SOIL_SURVEY"&&w.draft.status==="DRAFT"&&w.draft.persisted===true&&w.draft.test_only===true&&w.draft.action_authority===false&&w.draft.production_eligible===false&&w.draft.responsible_party_semantics==="DECLARED_NOT_ASSIGNED";
+ const validWork=(p:Program,w:SoilWork)=>!!w&&id(w.fact_id)&&w.draft?.work_id===w.fact_id&&w.draft.scope?.field_id===field&&w.draft.program_id===p.payload.program_id&&w.draft.season_id===p.payload.season_id&&id(w.draft.program_fact_id)&&id(w.draft.basis_fact_id)&&w.draft.kind==="SOIL_SURVEY"&&w.draft.status==="DRAFT"&&w.draft.persisted===true&&w.draft.test_only===true&&w.draft.action_authority===false&&w.draft.production_eligible===false&&w.draft.responsible_party_semantics==="DECLARED_NOT_ASSIGNED"&&(!w.draft.declared_work_window?w.draft.work_window_semantics===undefined:w.draft.work_window_semantics==="MANAGER_DECLARED_NOT_SCIENTIFIC_WINDOW"&&typeof w.draft.declared_work_window.start_date==="string"&&typeof w.draft.declared_work_window.end_date==="string"&&w.draft.declared_work_window.start_date<=w.draft.declared_work_window.end_date)&&(!w.draft.declared_resource_need?w.draft.resource_need_semantics===undefined:w.draft.resource_need_semantics==="DECLARED_NOT_RESERVED_OR_CONFIRMED");
  const loadWork=async(p:Program)=>{setWorkList(null);setFeedbackReads({});const rows=await call<SoilWork[]>("GET",workPath(p));if(!Array.isArray(rows)||rows.some(w=>!validWork(p,w)))throw Error("资料工作范围或状态不符");if(alive.current){setWorkList({program:p.payload.program_id,items:rows});setWorkId(old=>rows.some(w=>w.fact_id===old)?old:"");}return rows;};
  const saveWork=async(p:Program,b:Basis)=>{
   verifyBasis(p,b);const reason=workReason.trim(),responsible_party=responsible.trim()||null;
   if(!reason||reason.length>1000||responsible_party&&responsible_party.length>256)throw Error("请填写资料需求原因及可选责任人");
-  const intent={expected_program_fact_id:p.fact_id,basis_fact_id:b.fact_id,reason,responsible_party};
+  const day=(x:string)=>/^\d{4}-\d{2}-\d{2}$/.test(x)&&Number.isFinite(Date.parse(x))&&new Date(x).toISOString().slice(0,10)===x;
+  if((workStart||workEnd)&&(!day(workStart)||!day(workEnd)||workStart>workEnd))throw Error("请填写有效且顺序正确的工作起止日期");
+  const resource=workResource.trim();if(resource.length>500)throw Error("资源需求不能超过500字");
+  const declared_work_window=workStart?{start_date:workStart,end_date:workEnd}:undefined;
+  const intent={expected_program_fact_id:p.fact_id,basis_fact_id:b.fact_id,reason,responsible_party,...(declared_work_window?{declared_work_window}:{}),...(resource?{declared_resource_need:resource}:{})};
   const identity=JSON.stringify(intent);if(workRequest.current&&workRequest.current.intent!==identity)throw Error("前一次草案尚未核对，不能变更重提");
   if(!workRequest.current)workRequest.current={intent:identity,id:crypto.randomUUID()};
   const w=await call<SoilWork>("POST",workPath(p),{...intent,request_id:workRequest.current.id});
-  if(!validWork(p,w)||w.draft.program_fact_id!==p.fact_id||w.draft.basis_fact_id!==b.fact_id||w.draft.reason!==reason||w.draft.responsible_party!==responsible_party)throw Error("资料工作回执不符");
+  if(!validWork(p,w)||w.draft.program_fact_id!==p.fact_id||w.draft.basis_fact_id!==b.fact_id||w.draft.reason!==reason||w.draft.responsible_party!==responsible_party||JSON.stringify(w.draft.declared_work_window??null)!==JSON.stringify(declared_work_window??null)||(w.draft.declared_resource_need??"")!==resource)throw Error("资料工作回执不符");
   if(!((await readWorkStatuses(p)).some(x=>x.fact_id===w.fact_id)))throw Error("草案已回执但未取得精确回读，请先核对，不重复创建");
-  if(alive.current){setWorkId(w.fact_id);setWorkReason("");setResponsible("");workRequest.current=null;}
+  if(alive.current){setWorkId(w.fact_id);setWorkReason("");setResponsible("");setWorkStart("");setWorkEnd("");setWorkResource("");workRequest.current=null;}
  };
  const readFeedback=async(p:Program,w:SoilWork)=>{
   setFeedbackReads(old=>{const next={...old};delete next[w.fact_id];return next;});const x=await call<SoilFeedback|null>("GET",workPath(p)+"/"+part(w.fact_id)+"/feedback");
@@ -779,13 +783,13 @@ function Workbench({transport,land,entry,onLandRead,navigationGuard}:{transport:
  };
  React.useEffect(()=>{void run(async()=>{const x=await load();await reconcilePending(x);});void refreshOverview();},[]);
  const planDirty=current?JSON.stringify(form)!==JSON.stringify(formOf(current)):planOpen;
- const confirmPlanChange=()=>!intakeLock.current&&(!(intakeDraft.current||planDirty||workReason.trim()||responsible.trim()||(!workFeedback&&feedbackReason.trim()))||window.confirm("切换计划会放弃未保存的计划或工作内容。继续吗？"));
+ const confirmPlanChange=()=>!intakeLock.current&&(!(intakeDraft.current||planDirty||workReason.trim()||responsible.trim()||workStart||workEnd||workResource.trim()||(!workFeedback&&feedbackReason.trim()))||window.confirm("切换计划会放弃未保存的计划或工作内容。继续吗？"));
  const chooseWork=(next:string)=>{
   if(next===workId)return true;
   if(!workFeedback&&feedbackReason.trim()&&!window.confirm("切换工作会放弃未保存的反馈。继续吗？"))return false;
   setWorkId(next);setReportId("");setFeedbackReason("");setFeedbackDecision("REVISE");return true;
  };
- navigationGuard.current=(discard)=>!lock.current&&!intakeLock.current&&!busy&&(!(hasPanelDraft()||discard&&(planDirty||workReason.trim()||responsible.trim()||(!workFeedback&&feedbackReason.trim())||!!landDraft||!!boundaryDraft||!!drawing||!!pending||showReview))||window.confirm("切换田块或计划可能离开未保存的内容，是否继续？"));
+ navigationGuard.current=(discard)=>!lock.current&&!intakeLock.current&&!busy&&(!(hasPanelDraft()||discard&&(planDirty||workReason.trim()||responsible.trim()||workStart||workEnd||workResource.trim()||(!workFeedback&&feedbackReason.trim())||!!landDraft||!!boundaryDraft||!!drawing||!!pending||showReview))||window.confirm("切换田块或计划可能离开未保存的内容，是否继续？"));
  const openedEntry=React.useRef<typeof entry|null>(null);
  React.useEffect(()=>{if(!entry.program||busy||unknown||!inputs||openedEntry.current===entry)return;openedEntry.current=entry;if(!inputs.programs.some(p=>p.payload.program_id===entry.program)){setError("该计划已不在当前授权清单，请重新核对。");return;}const requested=entry.program;void run(async()=>{await open(requested);if(alive.current)setPanel(entry.panel);});},[entry,inputs,busy,unknown]);
  const restoreDraft=()=>{const p=pendingRef.current;if(!p||recoveryState!=="unconfirmed")return;startExistingSeason();setNewSeason(true);setChosenCrop("CORN");setSeasonId(p.seasonId);setPeriodStart(p.start);setPeriodEnd(p.end);setForm(p.form);setRecoveryState("restored");setUnknown(false);};
@@ -887,7 +891,7 @@ function Workbench({transport,land,entry,onLandRead,navigationGuard}:{transport:
  })}
  {button("刷新资料工作进度",()=>readWorkStatuses(current).then(()=>{}))}</section>;
  const stageView=<section aria-label="耕种前准备计划" className="r2Stage"><h3>耕种前准备</h3><p>以下为季前准备情况，现场工作尚需另行确认。</p><div className="r2StageRows">{planRows.map(row=><article key={row.name}><div><strong>{row.name}</strong><p>{row.description}</p></div><span className="r2StageStatus">{row.status}</span>{row.action!=="plan"&&<button className="customerButton" type="button" disabled={busy} onClick={()=>setPanel(row.action)}>查看</button>}</article>)}</div>
- <h3>已保存准备工作</h3>{workItems===null?<p>工作记录待核对，不能认定为零。</p>:workItems.length===0?<p>尚无已保存的准备工作。</p>:workItems.map(w=><article className="r2WorkSummary" key={w.fact_id}><strong>土壤调查与检测</strong><p>{w.draft.reason}</p><p>已保存草案 · 未派发 · 负责人：{w.draft.responsible_party??"待确定"}（声明） · 期望时间：待确定</p><p>交付物：土壤检测报告；现场采样执行未建立。</p><p>{feedbackStatus(w)}</p><button className="customerButton" type="button" disabled={busy} onClick={()=>{if(chooseWork(w.fact_id))setPanel("work");}}>查看工作及反馈</button></article>)}
+ <h3>已保存准备工作</h3>{workItems===null?<p>工作记录待核对，不能认定为零。</p>:workItems.length===0?<p>尚无已保存的准备工作。</p>:workItems.map(w=><article className="r2WorkSummary" key={w.fact_id}><strong>土壤调查与检测</strong><p>{w.draft.reason}</p><p>已保存草案 · 未派发 · 负责人：{w.draft.responsible_party??"待确定"}（声明） · 期望时间：{w.draft.declared_work_window?`${w.draft.declared_work_window.start_date} — ${w.draft.declared_work_window.end_date}`:"待确定"}（经理安排）</p>{w.draft.declared_resource_need&&<p>资源需求：{w.draft.declared_resource_need}（未预约、未确认可用）</p>}<p>交付物：土壤检测报告；现场采样执行未建立。</p><p>{feedbackStatus(w)}</p><button className="customerButton" type="button" disabled={busy} onClick={()=>{if(chooseWork(w.fact_id))setPanel("work");}}>查看工作及反馈</button></article>)}
  {candidateWorks.length>0&&<section aria-label="科学候选工作"><h3>科学候选工作</h3>{candidateWorks.map(w=><p key={w.row_number}>样本 {w.sample_id}：补测缓冲 pH 或石灰需求，核对代表性。{candidateWorkFor(w)?" 已有资料工作草案。":" 尚未安排。"}</p>)}<button className="customerButton" type="button" disabled={busy} onClick={()=>setPanel("science")}>查看诊断并确认需求</button></section>}
  <details><summary>后续生产阶段（尚未规划）</summary><p>整地播种、出苗建立、生育期、成熟收获、季末复盘；本轮尚无真实计划、日期或作业回执，不生成虚构安排。</p></details>
  </section>;
@@ -1001,12 +1005,12 @@ function Workbench({transport,land,entry,onLandRead,navigationGuard}:{transport:
   {!selectedWork&&<><h3>确认土壤调查与检测需求</h3>
   <label>资料需求原因<input aria-label="资料需求原因" maxLength={1000} value={workReason} disabled={busy||unknown} onChange={e=>setWorkReason(e.target.value)}/></label>
   <label>责任人（声明，可选）<input aria-label="责任人（声明，可选）" maxLength={256} value={responsible} disabled={busy||unknown} onChange={e=>setResponsible(e.target.value)}/></label>
-  <p>预期交付物：土壤检测报告；责任人声明不是人员指派。</p>
+  <div className="r2FormGrid"><label>预计开始日期<input type="date" value={workStart} disabled={busy||unknown} onChange={e=>setWorkStart(e.target.value)}/></label><label>预计完成日期<input type="date" value={workEnd} disabled={busy||unknown} onChange={e=>setWorkEnd(e.target.value)}/></label><label>所需资源（可选）<input maxLength={500} value={workResource} disabled={busy||unknown} onChange={e=>setWorkResource(e.target.value)}/></label></div><p>预期交付物：土壤检测报告。日期为经理安排，非科学适宜窗口；责任人与资源需求不构成指派、预约或可用性确认。</p>
   {button("确认并保存资料工作草案",async()=>{if(!basis)throw Error("请先保存当前计划依据");await saveWork(current,basis);},unknown||current.payload.status!=="DRAFT"||basisState!=="saved"||!basis||basis.basis.program_fact_id!==current.fact_id||basis.basis.status!=="PARTIAL"||!workReason.trim())}
   </>}
   {selectedWork&&<section aria-label="资料工作与报告"><nav aria-label="工作路径" className="r2Breadcrumb"><button type="button" className="customerButton" disabled={busy} onClick={()=>chooseWork("")}>返回工作清单</button><span aria-hidden="true">/</span><strong>土壤调查与检测</strong></nav>
    <h3>工作详情 · 土壤调查与检测</h3><p>工作状态：已保存草案（未派发）</p><p>{feedbackStatus(selectedWork)}</p><p>预期结果：土壤检测报告；现场采样记录与实际执行结果尚未接入此客户入口。</p><p>需求：{selectedWork.draft.reason}；责任人：{selectedWork.draft.responsible_party??"未指定"}</p>
-   <details><summary>工作技术追溯</summary><p>原计划版本：{selectedWork.draft.program_fact_id}；原决策依据：{selectedWork.draft.basis_fact_id}</p></details>
+   <p>预计工作日期：{selectedWork.draft.declared_work_window?`${selectedWork.draft.declared_work_window.start_date} — ${selectedWork.draft.declared_work_window.end_date}`:"待确定"}（经理安排）</p><p>资源需求：{selectedWork.draft.declared_resource_need??"待确定"}（未预约、未确认可用）</p><details><summary>工作技术追溯</summary><p>原计划版本：{selectedWork.draft.program_fact_id}；原决策依据：{selectedWork.draft.basis_fact_id}</p></details>
    {button("回读修订记录",()=>readFeedback(current,selectedWork).then(()=>{}))}
    {workFeedback&&workFeedback.feedback.work_id===selectedWork.fact_id?<><p role="status">已保存并回读经理反馈。</p><p>经理反馈：{workFeedback.feedback.decision==="REVISE"?"修订计划":"维持计划"}；{workFeedback.feedback.reason}</p><button type="button" className="customerButton gxPrimaryAction" disabled={busy} onClick={()=>setPanel("plan")}>完成核对，返回生产计划</button><p>报告版本：{workFeedback.feedback.report.document_id} / {workFeedback.feedback.report.revision}</p><details><summary>反馈版本追溯</summary><p>后继计划：{workFeedback.feedback.successor_program_fact_id}；后继依据：{workFeedback.feedback.successor_basis_fact_id}</p></details>{workFeedback.feedback.scientific_consumption==="TEST_ONLY_REFERENCE_EVALUATED"?<p>已记录隔离测试参考诊断；候选检测工作 {workFeedback.feedback.soil_diagnosis?.candidate_work.length} 项。采样执行及科学资格尚未建立。</p>:<p>科学消费与采样执行：尚未建立。</p>}{workFeedback.feedback.soil_diagnosis&&<details><summary>反馈科学结果引用</summary><p>{workFeedback.feedback.soil_diagnosis.retained_result_sha256}</p></details>}</>:<>
     <h3>已取得资料及影响</h3><p>仅可关联已确认、当前有效的土检报告。取得报告后，可直接按当前已保存目标更新科学依据，或先在计划分区修改目标再关联报告。</p>

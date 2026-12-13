@@ -331,7 +331,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     const seasonArchive=page.getByRole('region',{name:'作物季档案与历史生产资料'});
     await seasonArchive.getByRole('button',{name:'重新读取作物季档案',exact:true}).click();
     await seasonArchive.getByRole('region',{name:'已保存季节生产目标'}).filter({hasText:'TEST_ONLY-CORN-VAR-01'}).getByText(/计划面积 100 ha · 目标单产 10 t\/ha/).waitFor();
-    await seasonArchive.getByText(/实际前茬、实播及实收、投入/).waitFor();
+    await seasonArchive.getByText(/在本页上方按合法作物季录入实际生产记录/).waitFor();
     await tab('总览');
     assert.equal(overviewWrites,0);
     console.log('PASS PRODUCT_FARM_SOURCE_AND_REGISTERED_SEASON_READ_NO_WRITE_TEST_ONLY');page.off('request',overviewWatch);
@@ -421,9 +421,12 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
       const rows=await receive('GET',workPath,()=>page.getByRole('button',{name:'刷新工作与反馈',exact:true}).click());
       if(reason)await page.getByLabel('资料需求原因',{exact:true}).fill(reason);
       else assert.match(await page.getByLabel('资料需求原因',{exact:true}).inputValue(),/补测缓冲 pH 或石灰需求/);
+      await page.getByLabel('预计开始日期',{exact:true}).fill('2028-03-01');await page.getByLabel('预计完成日期',{exact:true}).fill('2028-03-05');await page.getByLabel('所需资源（可选）',{exact:true}).fill('TEST_ONLY laboratory quotation');
       const w=await receive('POST',workPath,()=>page.getByRole('button',{name:'确认并保存资料工作草案',exact:true}).click());
+      assert.deepEqual(w.draft.declared_work_window,{start_date:'2028-03-01',end_date:'2028-03-05'});assert.equal(w.draft.declared_resource_need,'TEST_ONLY laboratory quotation');assert.equal(w.draft.work_window_semantics,'MANAGER_DECLARED_NOT_SCIENTIFIC_WINDOW');assert.equal(w.draft.resource_need_semantics,'DECLARED_NOT_RESERVED_OR_CONFIRMED');
       assert.equal(w.draft.action_authority,false);
       await page.getByRole('button',{name:'回读修订记录',exact:true}).waitFor();
+      await page.getByText('预计工作日期：2028-03-01 — 2028-03-05（经理安排）',{exact:true}).waitFor();await page.getByText('资源需求：TEST_ONLY laboratory quotation（未预约、未确认可用）',{exact:true}).waitFor();console.log('PASS PRODUCT_WORK_WINDOW_RESOURCE_NEED_BROWSER_TEST_ONLY');
       await page.waitForFunction(id=>document.querySelector('select[aria-label="已保存资料工作"]')?.value===id,w.fact_id);
       assert.ok(!rows.some(x=>x.fact_id===w.fact_id));return w;
      };
