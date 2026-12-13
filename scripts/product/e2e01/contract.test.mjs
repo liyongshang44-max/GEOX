@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {directory,field,w123Field,w123ReferenceEnabled,validatePolicy,scope,issuer,tenant,membership,managerRoute,createBodyAllowed,fieldActions} from './contract.mjs';
+import {directory,field,w123Field,deereField,w123ReferenceEnabled,validatePolicy,scope,issuer,tenant,membership,managerRoute,createBodyAllowed,fieldActions} from './contract.mjs';
 
 test('AWDB transport retry is bounded per TEST_ONLY cycle and excludes permanent or identity failures',()=>{
  const timeout=new DOMException('The operation was aborted due to timeout','TimeoutError');
@@ -269,4 +269,26 @@ test('P0 production inputs exact R2 original-field route only',()=>{
   for(const x of [path.replace(field,w123Field),path.replace(field,'foreign'),path+'?scope=x',path+'/extra',path.replace('season-fixture','..')])assert(!managerRoute(m,x,true));
  }
  for(const m of ['PUT','PATCH','DELETE','HEAD','OPTIONS'])assert(!managerRoute(m,path,true));
+});
+
+test('Deere exact TEST_ONLY field grants without inheritance or arbitrary creation',async()=>{
+ const dp={field_id:deereField,status:'ACTIVE',create_status:'ACTIVE',field_grants:['READ_FIELD_GEOMETRY','UPDATE_FIELD'],receipt_sha256:'f91ad21780db8efb2be6be7dcf1fb1f26f76111232da5f11721793f05d1fe33b',geometry_sha256:'a'.repeat(64)};
+ let policy={...p,revision:2,phase:'FIELD',create_status:'REVOKED',field_grants:['READ_FIELD_GEOMETRY'],r2_deere_test_field:dp};
+ const d=directory(()=>policy,subject,async()=>true,Date.now,true);
+ const grant=(action,field_id)=>d.resolveLandGrant({assertion:a,field_id,action});
+ assert(managerRoute('PUT','/api/v1/manager/fields/'+deereField,true));
+ assert(managerRoute('GET','/api/v1/manager/fields/'+deereField+'/geometry',true));
+ assert(!managerRoute('GET','/api/v1/manager/fields/'+deereField+'/programs',true));
+ assert(!managerRoute('PUT','/api/v1/manager/fields/'+deereField,false));
+ assert(createBodyAllowed({field_id:deereField,name:'GEOXFIELD',area_ha:null},true,policy));
+ assert(!createBodyAllowed({field_id:deereField,name:'GEOXFIELD',area_ha:1},true,policy));
+ assert(!createBodyAllowed({field_id:field,name:'overwrite'},true,policy));
+ assert(await grant('CREATE_FIELD',null));assert(await grant('UPDATE_FIELD',deereField));assert(await grant('READ_FIELD_GEOMETRY',deereField));
+ assert.equal(await grant('READ_FIELD_PROGRAM',deereField),null);
+ assert.deepEqual((await d.resolveLandInventory({assertion:a})).grants.map(x=>x.field_id),[field,deereField]);
+ policy={...policy,revision:3,r2_deere_test_field:{...dp,create_status:'REVOKED',field_grants:['READ_FIELD_GEOMETRY']}};
+ assert.equal(await grant('CREATE_FIELD',null),null);assert.equal(await grant('UPDATE_FIELD',deereField),null);assert(await grant('READ_FIELD_GEOMETRY',deereField));assert(await grant('READ_FIELD_GEOMETRY',field));
+ assert.throws(()=>validatePolicy({...policy,r2_deere_test_field:{...dp,field_grants:['WRITE_FIELD_PROGRAM']}},subject,true));
+ assert.throws(()=>validatePolicy({...policy,r2_deere_test_field:{...dp,receipt_sha256:'b'.repeat(64)}},subject,true));
+ assert.throws(()=>validatePolicy(policy,subject,false));
 });

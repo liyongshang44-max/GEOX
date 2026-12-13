@@ -16,9 +16,11 @@ import {resolve,join} from 'node:path';
 import {createOwnerNativeScienceComposition} from './owner-native-science.mjs';
 import {pathToFileURL} from 'node:url';
 import {execFileSync} from 'node:child_process';
+import {ManagerAuthorityErrorV1} from '../../../apps/server/src/auth/manager_authority_v1.ts';
+import {previewDeereOnlineFieldV1} from '../../../apps/server/src/adapters/external_operations/john_deere/deere_online_field_preview_v1.ts';
 import {createDatabasePool} from '../../../apps/server/src/infra/database.ts';
 import {registerManagerPilotModuleV1} from '../../../apps/server/src/modules/product/registerManagerPilotModuleV1.ts';
-import {managerRoute,createBodyAllowed,directory,validatePolicy,field,w123Field,w123ReferenceEnabled,historicalProductionAllowed,scope,tenant,issuer,hash} from './contract.mjs';
+import {managerRoute,createBodyAllowed,directory,validatePolicy,field,w123Field,deereField,w123ReferenceEnabled,historicalProductionAllowed,scope,tenant,issuer,hash} from './contract.mjs';
 import {evaluatePreseasonSoilAcidityV1} from '../../../apps/server/src/domain/agronomy/preseason-soil-acidity-v1.mjs';
 const must=(v,c)=>{if(!v)throw Error(c)};
 const root=resolve(process.cwd());
@@ -145,6 +147,23 @@ if(r2&&cfg.ownerS2Reference){
  }catch{console.warn('R2_RETAINED_S2_SOURCE_UNAVAILABLE');}
 }
 // Explicit local configuration only. The recorded D2 checkpoint is not a live ADR service.
+// Verify only the locally retained exact Owner-approved Deere capture, never a
+// client-supplied path, token, or source assertion. No provider HTTP here.
+const resolveDeereImport=(a,fid,action,body)=>{
+ const policy=validatePolicy(readPolicy(),cfg.subject,r2), d=policy.r2_deere_test_field;
+ const deny=()=>{throw new ManagerAuthorityErrorV1(403,'DEERE_IMPORT_SCOPE_OR_SOURCE_DENIED');};
+ if(action==='CREATE_FIELD'&&!createBodyAllowed(body,r2,policy))deny();
+ if(fid!==deereField)return undefined;
+ if(!r2||d?.status!=='ACTIVE'||a.grant_source_ref?.version!==String(policy.revision)+':'+hash(JSON.stringify(policy))||a.actor_id!=='fdw_'+cfg.subject||!Object.entries(scope).every(([k,v])=>a[k]===v)||typeof cfg.ownerDeereImportDirectory!=='string')deny();
+ if(action==='CREATE_FIELD'&&d.create_status!=='ACTIVE'||action==='UPDATE_FIELD'&&!d.field_grants.includes('UPDATE_FIELD'))deny();
+ const dir=resolve(cfg.ownerDeereImportDirectory);
+ let preview;
+ try{preview=previewDeereOnlineFieldV1({receipt:readFileSync(join(dir,'RECEIPT.json')),field:readFileSync(join(dir,'field.json')),boundaries:readFileSync(join(dir,'boundaries.json')),fieldOperations:readFileSync(join(dir,'fieldOperations.json'))});}catch{deny();}
+ const geom=preview.boundary.geometry,geoHash=hash(JSON.stringify(geom)),ext=preview.external_identity;
+ if(preview.receipt_sha256!==d.receipt_sha256||geoHash!==d.geometry_sha256||'field_deere_sandbox_'+ext.organization_id+'_'+ext.field_id!==fid)deny();
+ if(action==='UPDATE_FIELD'&&(Object.keys(body).sort().join(',')!=='expected_updated_ts_ms,polygon_geojson'||hash(JSON.stringify(body.polygon_geojson))!==geoHash))deny();
+ return {provider:'JOHN_DEERE_OPERATIONS_CENTER',environment:'SANDBOX_ENDPOINT',external_organization_id:ext.organization_id,external_field_id:ext.field_id,external_boundary_id:ext.boundary_id,receipt_sha256:preview.receipt_sha256,field_sha256:preview.original_hashes.field,boundaries_sha256:preview.original_hashes.boundaries,geometry_sha256:geoHash,source_class:'OWNER_RETAINED_ONLINE_GET_RECEIPT'};
+};
 const w123Enabled=a=>w123ReferenceEnabled(validatePolicy(readPolicy(),cfg.subject,r2),a,cfg.subject);
 const soilAcidity=(a,program,report)=>{
  if(!w123Enabled(a)||program.payload.field_id!==w123Field||!['CORN','MAIZE'].includes(program.payload.crop_code.toUpperCase())||program.payload.targets?.yield_target_basis?.product_type!=='GRAIN_MAIZE')return null;
@@ -155,7 +174,7 @@ const ownerNativeScientific=r2&&cfg.ownerNativeScientific?createOwnerNativeScien
 let stopping=false,timer,poll,polling=false;
 async function shutdown(){if(stopping)return;stopping=true;clearTimeout(timer);clearInterval(poll);try{await app.close();if(formal)await formal.stop();await pool.end();process.exitCode=0;}catch{await pool.end().catch(()=>{});console.error('HOLD_FORMAL_STOP_RECONCILIATION_REQUIRED');process.exitCode=2;}}
 try{
- authority=registerManagerPilotModuleV1(app,pool,{identity:ports.identity,issuer,canonicalTenantRef:tenant,...ports.grants,...formal?.composition,...(r2?{r2DecisionWorkbench:'TEST_ONLY',r2RecordedContext,ownerNativeScientific,r2BasisSources:{select:a=>a.field_id===w123Field?null:validatePolicy(readPolicy(),cfg.subject,r2).r2_decision_basis_sources??null,retained:a=>a.field_id===w123Field?[]:validatePolicy(readPolicy(),cfg.subject,r2).r2_retained_basis_sources??[],evaluateSoilAcidity:soilAcidity,w3ReferenceEnabled:w123Enabled,historicalProductionAllowed:(a,season)=>historicalProductionAllowed(validatePolicy(readPolicy(),cfg.subject,r2),a,season,cfg.subject)}}:{}),customerNativeTwin:createOwnerPolicyNativeTwinComposition({readPolicy:()=>validatePolicy(readPolicy(),cfg.subject,r2),subject:cfg.subject,readApi:new PostgresMcftFieldTwinReadApiV1(pool)})});
+ authority=registerManagerPilotModuleV1(app,pool,{identity:ports.identity,issuer,canonicalTenantRef:tenant,...ports.grants,...formal?.composition,...(r2?{r2DecisionWorkbench:'TEST_ONLY',r2FieldImport:resolveDeereImport,r2RecordedContext,ownerNativeScientific,r2BasisSources:{select:a=>a.field_id!==field?null:validatePolicy(readPolicy(),cfg.subject,r2).r2_decision_basis_sources??null,retained:a=>a.field_id!==field?[]:validatePolicy(readPolicy(),cfg.subject,r2).r2_retained_basis_sources??[],evaluateSoilAcidity:soilAcidity,w3ReferenceEnabled:w123Enabled,historicalProductionAllowed:(a,season)=>historicalProductionAllowed(validatePolicy(readPolicy(),cfg.subject,r2),a,season,cfg.subject)}}:{}),customerNativeTwin:createOwnerPolicyNativeTwinComposition({readPolicy:()=>validatePolicy(readPolicy(),cfg.subject,r2),subject:cfg.subject,readApi:new PostgresMcftFieldTwinReadApiV1(pool)})});
  await app.listen({host:'127.0.0.1',port:14175});
  console.log('E2E01_MANAGER_LOCAL_READY / DB_ROLE_AND_LEDGER_ACL_PASS / '+(formal?'FORMAL_ADR_BOUND':'ADR_NOT_CONFIGURED')+' / WRITE_ADMITTED='+cfg.writeAdmitted);
  for(const sig of ['SIGINT','SIGTERM'])process.once(sig,()=>void shutdown());
