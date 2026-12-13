@@ -425,6 +425,17 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
      const workSummary=page.getByRole('region',{name:'准备工作反馈清单'});
      await workSummary.getByText('报告版本 '+low.revision+' · 修订计划',{exact:true}).waitFor();
      await workSummary.getByText('报告版本 '+corrected.revision+' · 维持计划',{exact:true}).waitFor();
+     // Shared progress follows exact persisted feedback across customer sections.
+     await tab('资料');const progress=page.getByRole('region',{name:'生产资料与决策进度'});
+     await progress.getByText(new RegExp("关联资料：.*V"+low.revision+".*历史或当前不可用")).waitFor();
+     await progress.getByText(new RegExp("关联资料：.*V"+corrected.revision+".*当前有效")).waitFor();
+     const firstProgress=progress.locator('article').filter({hasText:firstWork.draft.reason});
+     await firstProgress.getByRole('button',{name:'查看关联计划与决策依据',exact:true}).click();
+     await page.getByRole('region',{name:'土壤酸度参考诊断'}).filter({hasText:'pH 5.2'}).waitFor();
+     await tab('工作');await page.getByLabel('已保存资料工作',{exact:true}).selectOption(secondWork.fact_id);
+     await page.getByRole('region',{name:'资料工作与报告'}).getByText(/经理反馈：维持计划/).waitFor();
+     assert.equal(await page.getByRole('button',{name:'确认并保存计划反馈',exact:true}).count(),0);
+     console.log('PASS PRODUCT_WORK_REPORT_DECISION_EXACT_HISTORY_CROSS_PANEL_TEST_ONLY');
      console.log('PASS PRODUCT_SCIENCE_WORK_FEEDBACK_SUMMARY_NATIVE_READ_TEST_ONLY');
      await page.getByRole('button',{name:'退出登录',exact:true}).click();
      if(joint.realGateway)await page.waitForURL(origin+'/auth/logged-out');
