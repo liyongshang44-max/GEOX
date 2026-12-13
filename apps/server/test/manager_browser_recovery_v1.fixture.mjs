@@ -555,6 +555,13 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
       await capture('11-mobile-farm-resources');
       if(viewport)await page.setViewportSize(viewport);
       await capture('12-farm-resources');
+      await page.getByRole('button',{name:'返回农场',exact:true}).click();
+      const home=page.getByRole('region',{name:'农场总览',exact:true});
+      await home.getByText(/块已显示/).waitFor();
+      await home.getByRole('button',{name:'查看工作 ›',exact:true}).first().waitFor();
+      await capture('13-farm-overview');
+      await page.setViewportSize({width:390,height:844});await capture('14-mobile-farm-overview');
+      if(viewport)await page.setViewportSize(viewport);
       await farmGo('田块');await enterField();
       await tab('工作');await page.getByLabel('已保存资料工作',{exact:true}).selectOption(secondWork.fact_id);await page.getByRole('button',{name:'回读修订记录',exact:true}).click();await page.getByText(/经理反馈：维持计划/).waitFor();
       assert.equal(writes,0);page.off('request',watch);

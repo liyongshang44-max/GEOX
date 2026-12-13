@@ -135,3 +135,24 @@
 .r2CustomerApp .r2Breadcrumb{background:#103c33;border-radius:12px;color:white;padding:14px 20px;overflow-wrap:anywhere}
 .r2CustomerApp .r2Breadcrumb .customerButton{background:#c4ef97;color:#103c33;border:0}
 .r2CustomerApp .gxFacts>div{background:#eef6ef;border:1px solid #deebe2;padding:16px}
+
+.r2CustomerApp .r2DecisionFlow[data-view=overview] .r2StageRows article,.r2CustomerApp .r2DecisionFlow[data-view=plan] .r2StageRows article{padding:12px;gap:8px}
+.r2CustomerApp .r2DecisionFlow .r2StageRows p{font-size:14px}
+.r2CustomerApp .r2DecisionFlow .r2StageRows article>div{min-width:0}
+@media(min-width:900px){
+.r2CustomerApp .r2DecisionFlow .r2StageRows{grid-template-columns:repeat(2,minmax(0,1fr));border:0;gap:12px}
+.r2CustomerApp .r2DecisionFlow .r2StageRows article{border:1px solid #e0e9e5;border-radius:12px;grid-template-columns:minmax(0,1fr) auto;align-content:start;background:#fbfcfb;padding:14px}
+.r2CustomerApp .r2DecisionFlow .r2StageRows article>div{grid-column:1/-1}
+.r2CustomerApp .r2DecisionFlow .r2StageRows article>.customerButton{justify-self:start}
+.r2CustomerApp .r2DecisionFlow[data-view=overview],.r2CustomerApp .r2DecisionFlow[data-view=data],.r2CustomerApp .r2DecisionFlow[data-view=plan]{grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}
+.r2CustomerApp .r2DecisionFlow>*{grid-column:1/-1}
+.r2CustomerApp .r2DecisionFlow[data-view=overview]>.gxFacts+*:not([role=alert]):not(.r2Notice),.r2CustomerApp .r2DecisionFlow[data-view=overview]>:has(#field-monitor){grid-column:1}
+.r2CustomerApp .r2DecisionFlow[data-view=overview]>:has(.r2Stage){grid-column:2;grid-row:3/span 2}
+.r2CustomerApp .r2DecisionFlow[data-view=overview]:not(:has(.r2Stage))>:has(#field-monitor){grid-column:2;grid-row:3}
+.r2CustomerApp .r2DecisionFlow[data-view=overview] .r2StageRows{grid-template-columns:1fr;gap:6px}
+.r2CustomerApp .r2DecisionFlow[data-view=overview] .r2StageRows article{grid-template-columns:minmax(0,1fr) auto auto;align-items:center}
+.r2CustomerApp .r2DecisionFlow[data-view=overview] .r2StageRows article>div{grid-column:1}
+.r2CustomerApp .r2DecisionFlow[data-view=data]>:has([aria-label="生产资料来源目录"]),.r2CustomerApp .r2DecisionFlow[data-view=data]>:has([aria-label="作物季档案与历史生产资料"]){grid-column:auto}
+.r2CustomerApp .r2DecisionFlow[data-view=data] .r2StageRows{grid-template-columns:1fr}
+.r2CustomerApp .r2DecisionFlow[data-view=overview] .r2PlanSummary{grid-template-columns:repeat(3,minmax(0,1fr))}
+}
