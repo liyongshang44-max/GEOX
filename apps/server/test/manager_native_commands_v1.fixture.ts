@@ -62,6 +62,7 @@ try{
  const coverage=(await admin.query("SELECT to_regclass('public.twin_fact_visibility_index_v1') IS NOT NULL AS cap07,to_regclass('geox_manager_v1.migration_ledger_v1') IS NOT NULL AS product")).rows[0];assert.deepEqual(coverage,{cap07:true,product:true});
  const before=await nativeDigest();assert.deepEqual(await cnt(),{fields:0,facts:0,revisions:0,confirmations:0});
 
+ let historicalEnabled=true;
  let nativeCalls=0,planEnabled=false;
  let pauseNextNative:Promise<void>|null=null;
  const target={organization_id:'fixture-adr-org',tenant_id:'fixture-adr-tenant',field_id:'fixture-adr-field'};
@@ -100,7 +101,7 @@ try{
  };
  authorityConfig.r2DecisionWorkbench='TEST_ONLY';
  // The actual ADR consumer is enabled only for this explicitly isolated, server-owned target.
- authorityConfig.r2BasisSources={select:()=>null,evaluateSoilAcidity:(a,program,report)=>{
+ authorityConfig.r2BasisSources={select:()=>null,historicalProductionAllowed:(a,season)=>historicalEnabled&&a.tenant_id===t&&a.project_id===p&&a.group_id===g&&a.field_id===f&&a.actor_id==='p6_native_actor'&&season==='historical-2024-fixture',evaluateSoilAcidity:(a,program,report)=>{
   if(!assetW2Enabled||a.tenant_id!==t||a.project_id!==p||a.group_id!==g||a.field_id!==assetW2Field||program.payload.field_id!==assetW2Field||program.payload.crop_code!=='CORN'||program.payload.targets?.yield_target_basis?.product_type!=='GRAIN_MAIZE')return null;
   const scope={tenant_id:t,project_id:p,group_id:g,field_id:assetW2Field};
   return evaluatePreseasonSoilAcidityV1({target:{test_only:true,evidence_mode:'ISOLATED_FIXTURE',region:'US-DE',soil_class:'MINERAL',crop_code:'CORN',product_type:'GRAIN_MAIZE',scope},report_scope:scope,expected_report:report.metadata,report});
@@ -778,5 +779,39 @@ try{
  const emptyResources=await req('GET',otherResources);assert.equal(emptyResources.statusCode,200,emptyResources.body);assert.deepEqual(emptyResources.json().devices,[]);
  console.log('ASSET_MANAGER_FIELD_RESOURCES_TEST_ONLY '+JSON.stringify(resourceBody));
  proof('ASSET_MANAGER_NATIVE_PG_FIELD_DEVICE_RESOURCES_EXACT_SCOPE_REVOKE_READ_ONLY_TEST_ONLY');
+
+ // Isolated historical declaration only; not a real harvested field or execution receipt.
+ const hs='historical-2024-fixture',historyPath=base+'/'+f+'/historical-production/'+hs;
+ await admin.query("INSERT INTO public.field_season_index_v1(tenant_id,field_id,season_id,name,crop,start_date,end_date,status,created_ts_ms,updated_ts_ms) VALUES($1,$2,$3,'TEST_ONLY historical season','CORN','2024-04-01','2024-10-31','CLOSED',$4,$4)",[t,f,hs,Date.now()]);
+ const hRecord={crop_code:'CORN',variety_code:null,product_label:'TEST_ONLY grain maize',planting_date:'2024-04-15',harvest_date:'2024-10-10',planted_area_ha:2,harvested_area_ha:1.8,harvested_mass:12,mass_unit:'t',moisture_pct:null,source_kind:'RETAINED_ORIGINAL',source_ref:'TEST_ONLY historical fixture',source_date:'2024-10-11',original_name:'fixture.txt',original_base64:Buffer.from('TEST_ONLY synthetic historical declaration').toString('base64')};
+ const hInput={request_id:'historical-request-1',expected_fact_id:null,correction_reason:null,record:hRecord};
+ assert.equal((await req('GET',historyPath,undefined,'')).statusCode,401);
+ assert.equal((await req('GET',historyPath)).statusCode,403);
+ grants.add('WRITE_HISTORICAL_PRODUCTION');
+ assert.equal((await req('POST',historyPath,hInput)).statusCode,403);
+ grants.add('READ_HISTORICAL_PRODUCTION');
+ assert.equal((await req('GET',historyPath)).json().item.current,null);
+ assert.equal((await req('POST',historyPath,{...hInput,record:{...hRecord,harvested_area_ha:3}})).statusCode,400);
+ assert.equal((await req('POST',historyPath,{...hInput,record:{...hRecord,harvest_date:'2025-01-01'}})).statusCode,400);
+ assert.equal((await req('POST',base+'/'+assetW2Field+'/historical-production/'+hs,hInput)).statusCode,403);
+ assert.equal((await req('GET',base+'/'+f+'/historical-production/not-selected')).statusCode,403);
+ const h1=await req('POST',historyPath,hInput);assert.equal(h1.statusCode,200,h1.body);const hf=h1.json().item.fact_id;
+ assert.equal((await req('POST',historyPath,hInput)).json().item.idempotent_replay,true);
+ assert.equal((await req('POST',historyPath,{...hInput,record:{...hRecord,harvested_mass:13}})).statusCode,409);
+ const h2Input={request_id:'historical-request-2',expected_fact_id:hf,correction_reason:'TEST_ONLY corrected transcribed weight',record:{...hRecord,harvested_mass:11.5,moisture_pct:15}};
+ const h2=await req('POST',historyPath,h2Input);assert.equal(h2.statusCode,200,h2.body);
+ assert.equal((await req('POST',historyPath,{...h2Input,request_id:'historical-stale'})).statusCode,409);
+ const hr=await req('GET',historyPath);assert.equal(hr.statusCode,200,hr.body);
+ assert.equal(hr.json().item.versions.length,2);assert.equal(hr.json().item.versions[0].record.harvested_mass,12);assert.equal(hr.json().item.versions[0].record.moisture_pct,null);
+ assert.equal(hr.json().item.current.record.harvested_mass,11.5);assert.equal(hr.json().item.current.record.moisture_pct,15);assert.equal(hr.json().item.current.previous_fact_id,hf);
+ assert.equal(hr.json().item.current.original_sha256,hr.json().item.versions[0].original_sha256);
+ assert.equal(hr.json().item.execution_authority,false);assert.equal(hr.json().action_authority,false);
+ const historicCount=async()=>Number((await admin.query("SELECT count(*) FROM public.facts WHERE source='manager/historical-production/v1'")).rows[0].count);
+ assert.equal(await historicCount(),2);
+ historicalEnabled=false;assert.equal((await req('GET',historyPath)).statusCode,403);assert.equal((await req('POST',historyPath,h2Input)).statusCode,403);historicalEnabled=true;
+ grants.delete('READ_HISTORICAL_PRODUCTION');assert.equal((await req('GET',historyPath)).statusCode,403);assert.equal((await req('POST',historyPath,h2Input)).statusCode,403);
+ assert.equal(await historicCount(),2);
+ proof('FOP_NATIVE_PG_HISTORICAL_PRODUCTION_DECLARATION_CORRECTION_REPLAY_SCOPE_TEST_ONLY');
+
 
 }finally{await app.close();await runtime.end();await admin.end();}

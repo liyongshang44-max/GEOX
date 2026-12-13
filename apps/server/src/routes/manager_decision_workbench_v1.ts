@@ -19,7 +19,8 @@ const exact=z.object({program_id:id,program_fact_id:id,request_id:id,soil_report
 const query=z.object({fact_id:id.optional()}).strict();
 const waterReference=z.object({program_fact_id:id,eta_mm:z.union([z.literal(480),z.literal(520),z.literal(540)]),flow_m3_per_h:z.number().finite().min(0).max(1e9).nullable(),operating_hours_per_day:z.number().finite().min(0).max(24).nullable()}).strict();
 const prefix="/api/v1/manager/fields/:field_id";
-const readActions=new Set<ManagerActionV1>(["READ_FIELD_PROGRAM","READ_DECISION_BASIS"]);
+import {readHistoricalProductionV1,saveHistoricalProductionV1} from "../domain/program/manager_historical_production_v1.js";
+const readActions=new Set<ManagerActionV1>(["READ_FIELD_PROGRAM","READ_DECISION_BASIS","READ_HISTORICAL_PRODUCTION"]);
 export function registerManagerDecisionWorkbenchV1(app:FastifyInstance,pool:Pool,authority:ManagerAuthorizerV1,sources?:ManagerBasisSourcesV1){
  const run=async(req:FastifyRequest,reply:FastifyReply,action:ManagerActionV1,fn:(c:PoolClient,a:ManagerAuthorityV1,current:()=>void,addCheck:(check:()=>void)=>void)=>Promise<unknown>)=>{
   reply.header("cache-control","no-store");
@@ -83,6 +84,19 @@ export function registerManagerDecisionWorkbenchV1(app:FastifyInstance,pool:Pool
      check,
    }};
  };
+ const historical=(req:FastifyRequest,a:ManagerAuthorityV1,current:()=>void,addCheck:(check:()=>void)=>void)=>{
+   const season=(req.params as {season_id:string}).season_id;
+   const check=()=>{if(sources?.historicalProductionAllowed?.(a,season)!==true)throw new ManagerAuthorityErrorV1(403,"HISTORICAL_PRODUCTION_SCOPE_DENIED");};
+   current();check();addCheck(check);return season;
+ };
+ app.get(prefix+"/historical-production/:season_id",(req,reply)=>run(req,reply,"READ_HISTORICAL_PRODUCTION",(c,a,current,addCheck)=>readHistoricalProductionV1(c,a,historical(req,a,current,addCheck))));
+ app.post(prefix+"/historical-production/:season_id",{bodyLimit:100000},(req,reply)=>run(req,reply,"WRITE_HISTORICAL_PRODUCTION",async(c,a,current,addCheck)=>{
+   const season=historical(req,a,current,addCheck),token=/^Bearer ([^\\s]+)$/i.exec(String(req.headers.authorization??""))?.[1];
+   if(!token||!a.field_id)throw new ManagerAuthorityErrorV1(403,"HISTORICAL_PRODUCTION_SCOPE_DENIED");
+   const g=await authority.authorize(token,a.field_id,"READ_HISTORICAL_PRODUCTION");
+   const check=()=>{authority.assertCurrent(g,a.field_id,"READ_HISTORICAL_PRODUCTION");if(g.actor_id!==a.actor_id||g.tenant_id!==a.tenant_id||g.project_id!==a.project_id||g.group_id!==a.group_id||g.field_id!==a.field_id||g.mapping_version!==a.mapping_version||sources?.historicalProductionAllowed?.(g,season)!==true)throw new ManagerAuthorityErrorV1(403,"HISTORICAL_PRODUCTION_SCOPE_DENIED");};
+   check();addCheck(check);return saveHistoricalProductionV1(c,a,season,req.body,current);
+ }));
  app.post(prefix+"/programs/:program_id/soil-work",{bodyLimit:4096},(req,reply)=>run(req,reply,"WRITE_FIELD_PROGRAM",async(c,a,current,addCheck)=>{
    const w=await workPorts(req,c,a,current,addCheck);
    return savePreseasonSoilWorkV1(c,w.scope,(req.params as any).program_id,req.body,w.ports);

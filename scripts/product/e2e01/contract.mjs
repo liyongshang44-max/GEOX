@@ -11,6 +11,12 @@ const base='/api/v1/manager/fields', f=base+'/'+field, soil='/api/v1/fields/'+fi
 // R2 is an explicit local integration mode, not an expansion of existing field grants.
 export const r2FieldActions=Object.freeze(['READ_FIELD_PROGRAM','WRITE_FIELD_PROGRAM','CAPTURE_DECISION_BASIS','READ_DECISION_BASIS','CREATE_PLANNED_SEASON','READ_FIELD_RESOURCES']);
 const w123Actions=Object.freeze(['READ_FIELD_GEOMETRY','UPDATE_FIELD','READ_SOIL_DOCUMENT','UPLOAD_SOIL_DOCUMENT','CONFIRM_SOIL_DOCUMENT','READ_CROP_REVIEW',...r2FieldActions.filter(x=>x!=='READ_FIELD_RESOURCES')]);
+const historyActions=Object.freeze(['READ_HISTORICAL_PRODUCTION','WRITE_HISTORICAL_PRODUCTION']);
+const historyPolicy=p=>p?.r2_historical_production;
+const historyActive=(p,now)=>p.phase==='FIELD'&&historyPolicy(p)?.status==='ACTIVE'&&Date.parse(historyPolicy(p).expires_at)>now;
+export function historicalProductionAllowed(p,a,season,subject,now=Date.now()){
+ const h=historyPolicy(p);return historyActive(p,now)&&h.season_id===season&&h.actions.includes(a?.action)&&a?.field_id===field&&a.actor_id==='fdw_'+subject&&a.mapping_version==='fdw-local-mapping-v1'&&Object.entries(scope).every(([k,v])=>a[k]===v)&&a.valid_until_ms>now&&a.grant_source_ref?.version===String(p.revision)+':'+hash(JSON.stringify(p));
+}
 const w123Policy=p=>p?.r2_w123_test_field;
 const w123Active=p=>p.phase==='FIELD'&&w123Policy(p)?.status==='ACTIVE';
 export function w123ReferenceEnabled(p,a,subject){
@@ -21,6 +27,7 @@ export function managerRoute(method,path,r2=false){
  if(r2===true){
   const w=base+'/'+w123Field,ws='/api/v1/fields/'+w123Field+'/soil-documents';
   if(path===f+'/resources')return method==='GET';
+  if(new RegExp('^'+f+'/historical-production/'+id+'$').test(path))return method==='GET'||method==='POST';
   if(path===w)return method==='PUT';
   if(path===w+'/geometry'||path===w+'/recorded-context'||path===w+'/crop-reviews')return method==='GET';
   if(path===ws)return method==='GET'||method==='POST';
@@ -77,6 +84,8 @@ export function validatePolicy(p,subject,r2=false){
  !Array.isArray(p.field_grants)||new Set(p.field_grants).size!==p.field_grants.length||!p.field_grants.every(a=>fieldActions.includes(a)||(r2===true&&r2FieldActions.includes(a)))||
  !['PREWRITE','CREATE','FIELD'].includes(p.phase)||p.phase==='PREWRITE'&&p.field_grants.length||
  p.phase==='CREATE'&&(p.create_status!=='ACTIVE'||p.field_grants.length)||p.phase==='FIELD'&&p.create_status!=='REVOKED')throw Error('E2E01_OWNER_POLICY_INVALID');
+ const h=historyPolicy(p);
+ if(h!==undefined&&(r2!==true||p.phase!=='FIELD'||!h||typeof h!=='object'||Array.isArray(h)||Object.keys(h).length!==5||h.field_id!==field||typeof h.season_id!=='string'||!new RegExp('^'+id+'$').test(h.season_id)||!['ACTIVE','REVOKED'].includes(h.status)||typeof h.expires_at!=='string'||!Number.isFinite(Date.parse(h.expires_at))||!Array.isArray(h.actions)||new Set(h.actions).size!==h.actions.length||!h.actions.every(x=>historyActions.includes(x))||h.actions.includes('WRITE_HISTORICAL_PRODUCTION')&&!h.actions.includes('READ_HISTORICAL_PRODUCTION')||h.status==='REVOKED'&&h.actions.length))throw Error('E2E01_HISTORICAL_PRODUCTION_POLICY_INVALID');
  const w=w123Policy(p);
  if(w!==undefined&&(r2!==true||p.phase!=='FIELD'||p.create_status!=='REVOKED'||!w||typeof w!=='object'||Array.isArray(w)||Object.keys(w).length!==4||w.field_id!==w123Field||!['ACTIVE','REVOKED'].includes(w.status)||!['ACTIVE','REVOKED'].includes(w.create_status)||!Array.isArray(w.field_grants)||new Set(w.field_grants).size!==w.field_grants.length||!w.field_grants.every(x=>w123Actions.includes(x))||w.status==='REVOKED'&&(w.create_status!=='REVOKED'||w.field_grants.length)))throw Error('E2E01_W123_TEST_POLICY_INVALID');
  return p;
@@ -94,6 +103,11 @@ export function directory(readPolicy,subject,fieldExists,clock=Date.now,r2=false
    const d=load(assertion);if(!d)return null;
    if(action==='CREATE_FIELD')return field_id===null&&((['PREWRITE','CREATE'].includes(d.p.phase)&&d.p.create_status==='ACTIVE')||(r2===true&&w123Active(d.p)&&w123Policy(d.p).create_status==='ACTIVE'))?grant(d,action,null):null;
    if(field_id===w123Field&&r2===true&&w123Active(d.p))return w123Policy(d.p).field_grants.includes(action)&&await fieldExists(w123Field)?grant(d,action,w123Field):null;
+   if(historyActions.includes(action)){
+    if(field_id!==field||!historyActive(d.p,clock())||!historyPolicy(d.p).actions.includes(action)||!await fieldExists(field))return null;
+    const next=load(assertion);if(!next||next.common.source_ref.version!==d.common.source_ref.version||!historyActive(next.p,clock()))return null;
+    const g=grant(next,action,field);return {...g,valid_until:new Date(Math.min(Date.parse(g.valid_until),Date.parse(historyPolicy(next.p).expires_at))).toISOString()};
+   }
    return field_id===field&&d.p.phase==='FIELD'&&d.p.field_grants.includes(action)&&await fieldExists(field)?grant(d,action,field):null;
   },
   async resolveLandInventory({assertion}){
