@@ -111,6 +111,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     }
     await page.goto(decisions);
     await enterField();
+    await page.getByRole('navigation',{name:'计划工作台分区'}).getByRole('button',{name:'生产季计划',exact:true}).click();
     try{await page.getByLabel('已有经营计划',{exact:true}).waitFor();}
     catch(e){console.log('R2_BROWSER_INPUT_READ_DIAGNOSTIC',JSON.stringify({responses:observations,alerts:await page.getByRole('alert').allTextContents()}));throw e;}
     assert.ok(observations.some(x=>x.path===root+'/programs'&&x.status===200),'R2_PROGRAM_INPUT_HTTP_NOT_OBSERVED');
@@ -120,7 +121,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     await click();const response=await pending;assert.equal(response.status(),200,await response.text());return (await response.json()).item;
    };
    const tab=async(name,edit=true)=>{const labels={"计划":"生产季计划","科学":"科学评估","工作":"工作安排","资料":"生产资料","资源":"资源约束"};const b=page.getByRole("navigation",{name:"计划工作台分区"}).getByRole("button",{name:labels[name]??name,exact:true});await b.waitFor();if(await b.getAttribute("aria-pressed")!=="true")await b.click();if(name==="计划"&&edit&&!await page.getByLabel("目标产量 t/ha",{exact:true}).isVisible())await page.getByRole("button",{name:"编辑生产目标",exact:true}).click();};
-   const compare=()=>page.getByRole("button",{name:"需要比较作物",exact:true}).click();
+   const compare=async()=>{await tab('计划',false);await page.getByRole("button",{name:"需要比较作物",exact:true}).click();};
    const constraints=async()=>{const detail=page.getByText("作物目标与经营约束（可选）",{exact:true});if(!await page.getByLabel("产量",{exact:true}).isVisible())await detail.click();};
    await begin();
    const farmNav=page.getByRole('navigation',{name:'农场导航'}),fieldNav=page.getByRole('navigation',{name:'计划工作台分区'});
@@ -130,6 +131,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
    await page.getByRole('region',{name:'农场总览'}).waitFor();
    await farmGo('田块');await enterField();
    assert.equal(await farmNav.isVisible(),false);
+   await fieldNav.getByRole('button',{name:'总览',exact:true}).click();assert.equal(await page.getByRole('button',{name:'已确定玉米 · 新建计划季',exact:true}).isVisible(),false);
    await fieldNav.getByRole('button',{name:'田块档案',exact:true}).click();
    const archive=page.getByRole('region',{name:'田块档案'});
    await archive.waitFor();
@@ -236,7 +238,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
    }
    assert.equal(await page.locator("article.r2Candidate").count(),0,"comparison must be opt-in");
    if(joint.r2.singleCrop){
-    await page.getByRole('button',{name:'已确定玉米 · 新建计划季',exact:true}).click();
+    await tab('计划',false);await page.getByRole('button',{name:'已确定玉米 · 新建计划季',exact:true}).click();
     await page.getByLabel('计划开始日期',{exact:true}).fill('2028-04-01');
     await page.getByLabel('计划结束日期',{exact:true}).fill('2028-10-01');
     await page.getByLabel('计划种植面积 ha',{exact:true}).fill('100');
@@ -337,7 +339,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     await page.getByRole('button',{name:'退出登录',exact:true}).click();
     if(joint.realGateway)await page.waitForURL(origin+'/auth/logged-out');
     await begin();
-    await page.getByLabel('已有经营计划',{exact:true}).selectOption(program.payload.program_id);
+    await tab('计划',false);await page.getByLabel('已有经营计划',{exact:true}).selectOption(program.payload.program_id);
     await tab('计划');
     await page.getByText('目标总产量：1,000 t（经理声明目标，非科学预测）',{exact:true}).waitFor();
     assert.equal(await page.getByLabel('计划计量含水率 %',{exact:true}).inputValue(),'');
@@ -502,7 +504,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
      if(joint.realGateway)await page.waitForURL(origin+'/auth/logged-out');
      await page.goto(origin+'/manager');await page.getByRole('link',{name:'经理登录'}).waitFor();
      assert.equal(await page.evaluate(p=>fetch(p).then(r=>r.status),root+'/decision-bases/'+lo.captured.fact_id),401);
-     await begin();await page.getByLabel('已有经营计划',{exact:true}).selectOption(program.payload.program_id);
+     await begin();await tab('计划',false);await page.getByLabel('已有经营计划',{exact:true}).selectOption(program.payload.program_id);
      await tab('科学');await diagnosis.getByText(/pH 6\.2.*达到或高于参考目标 pH/).waitFor();
      await tab('计划');await page.getByText('计划版本与历史',{exact:true}).click();
      await page.getByRole('button',{name:'回读上一版本',exact:true}).click();
@@ -836,7 +838,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
      assert.equal(ar.status(),403,await ar.text());
      await page.getByRole('alert').filter({hasText:'经营计划已保存；决策资料未确认'}).waitFor();
      await page.reload();
-     await page.getByLabel('已有经营计划',{exact:true}).selectOption(program.payload.program_id);
+     await tab('计划',false);await page.getByLabel('已有经营计划',{exact:true}).selectOption(program.payload.program_id);
      await page.getByText('经营计划已保存，决策资料尚未确认。',{exact:true}).waitFor();
      await expected.restoreCapture();
      const recovered=page.waitForResponse(r=>r.url()===origin+root+'/decision-bases'&&r.request().method()==='POST');
@@ -851,7 +853,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     if(expected.production)assert.deepEqual(basis.snapshot.assertions.find(x=>x.kind==='CUSTOMER_GOAL').value.targets,program.payload.targets);
     await page.getByText('已保存计划及当前版本的决策资料。科学或资源依据可能仍不完整。',{exact:true}).waitFor();
     await page.reload();await enterField();
-    await page.getByLabel('已有经营计划',{exact:true}).selectOption(program.payload.program_id);
+    await tab('计划',false);await page.getByLabel('已有经营计划',{exact:true}).selectOption(program.payload.program_id);
     await page.getByText('已保存计划及当前版本的决策资料。科学或资源依据可能仍不完整。',{exact:true}).waitFor();
     await tab('科学');await page.getByText('技术追溯与历史资料',{exact:true}).click();
     await page.getByText('已保存资料编号：'+basis.fact_id,{exact:true}).waitFor();
@@ -861,7 +863,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     console.log('PASS R2_BROWSER_CROP_REVIEW_TO_PROGRAM_BASIS_TEST_ONLY');
     return {program,basis};
    }
-   await page.getByRole('button',{name:'为已有作物季制定计划',exact:true}).click();
+   await tab('计划',false);await page.getByRole('button',{name:'为已有作物季制定计划',exact:true}).click();
    await page.getByLabel('计划名称',{exact:true}).fill('TEST_ONLY R2 browser');
    await page.getByLabel('实际作物季',{exact:true}).selectOption(joint.r2.season);
    await page.getByLabel('种子标签品种代码',{exact:true}).fill('TEST_ONLY-CORN-VAR-OLD');
@@ -934,7 +936,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
    await page.getByRole('link',{name:'经理登录'}).waitFor();
    assert.equal(await page.evaluate(p=>fetch(p).then(r=>r.status),root+'/decision-bases/'+saved.fact_id),401);
    await begin();
-   await page.getByLabel('已有经营计划',{exact:true}).selectOption(first.payload.program_id);
+   await tab('计划',false);await page.getByLabel('已有经营计划',{exact:true}).selectOption(first.payload.program_id);
    await page.getByText('已保存计划及当前版本的决策资料。科学或资源依据可能仍不完整。',{exact:true}).waitFor();
    await tab('计划');await page.getByText('计划版本与历史',{exact:true}).click();
    await page.getByText('当前版本：'+next.fact_id,{exact:true}).waitFor();

@@ -61,3 +61,5 @@
 .r2FarmShell h1{margin:4px 0 8px;font-size:1.5rem}.r2FarmShell h2{font-size:1.1rem;margin:16px 0 4px}.r2FarmShell p{color:#52645f;line-height:1.55}.r2FarmShell .customerFilterRow{margin-top:12px;flex-wrap:wrap}.r2FarmShell select{max-width:100%}.r2FarmShell .r2PlanTabs{margin-top:12px}
 
 .r2CustomerApp [hidden]{display:none!important}.r2CustomerApp .r2Breadcrumb{max-width:1200px;margin:12px auto 0;padding:10px 24px;display:flex;align-items:center;gap:12px;box-sizing:border-box;color:#172e2a}.r2FarmShell details{margin:8px 0;color:#52645f}.r2FarmShell summary{cursor:pointer;color:#17694f}@media(max-width:650px){.r2CustomerApp .r2Breadcrumb{padding:8px 12px}}
+
+.r2FarmShell .customerFilterRow{display:flex;align-items:end;gap:12px;flex-wrap:wrap;padding:12px 0;border-bottom:1px solid #e7eeeb}.r2FarmShell .customerFilterRow label{display:grid;gap:6px;flex:1 1 220px}.r2FarmShell .customerFilterRow select{padding:9px;border:1px solid #cbd9d4;border-radius:8px;background:#fff}
