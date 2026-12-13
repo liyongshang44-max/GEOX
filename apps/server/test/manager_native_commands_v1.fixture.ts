@@ -1,6 +1,8 @@
 import {evaluatePreseasonSoilAcidityV1} from '../src/domain/agronomy/preseason-soil-acidity-v1.mjs';
 // Real native Commercial schema and CAP07 trigger; only identity/directory are injected test ports.
 import assert from 'node:assert/strict';
+import {createHash as assetPreviewHash} from 'node:crypto';
+import {previewDeereOnlineFieldV1} from '../src/adapters/external_operations/john_deere/deere_online_field_preview_v1.js';
 import {readFileSync as readAssetSample} from 'node:fs';
 import {replayDeereSandboxSampleV1} from '../src/adapters/external_operations/john_deere/deere_sandbox_sample_replay_v1.js';
 import Fastify from 'fastify';
@@ -847,5 +849,25 @@ try{
  assert.equal((await admin.query("SELECT count(*)::int AS n FROM public.facts WHERE source='manager/production-inputs/v1'")).rows[0].n,2);
  console.log('ASSET_P0_PRODUCTION_INPUTS_TEST_ONLY '+JSON.stringify({versions:item.versions.map((x:any)=>({fact_id:x.fact_id,previous_fact_id:x.previous_fact_id,original_sha256:x.original_sha256})),arable:item.current.intent.arable.area_ha,water:item.water_supply.volume_m3_per_day}));
  proof('ASSET_P0_NATIVE_PG_SEASON_INPUTS_SAVE_CORRECT_READ_SCOPE_TEST_ONLY');
+
+
+ // Synthetic schema-only fixture; actual owner originals stay outside GitHub.
+ const previewOrg='123',previewField='00000000-0000-0000-0000-000000000001',previewBoundary='00000000-0000-0000-0000-000000000002';
+ const previewRoot='/organizations/'+previewOrg+'/fields/'+previewField,previewHost='https://sandboxapi.deere.com/platform',previewUri=previewHost+previewRoot,previewOrgUri=previewHost+'/organizations/'+previewOrg;
+ const previewAt='2026-01-01T00:00:00.000Z';
+ const pl=(rel:string,uri:string)=>({rel,uri});
+ const pb=(x:unknown)=>Buffer.from(JSON.stringify(x));
+ const previewF=pb({'@type':'Field',id:previewField,name:'Synthetic fixture',archived:false,lastModifiedTime:previewAt,links:[pl('self',previewUri),pl('owningOrganization',previewOrgUri),pl('boundaries',previewUri+'/boundaries'),pl('fieldOperation',previewUri+'/fieldOperations'),pl('activeBoundary',previewUri+'/boundaries/'+previewBoundary)]});
+ const previewB=pb({total:1,links:[pl('self',previewUri+'/boundaries')],values:[{'@type':'Boundary',id:previewBoundary,active:true,archived:false,createdTime:previewAt,modifiedTime:previewAt,sourceType:'HandDrawn',irrigated:false,area:{unit:'ha',valueAsDouble:1},workableArea:{unit:'ha',valueAsDouble:1},links:[pl('self',previewUri+'/boundaries/'+previewBoundary),pl('field',previewUri),pl('owningOrganization',previewOrgUri)],multipolygons:[{rings:[{type:'exterior',points:[{lon:1,lat:1},{lon:1.001,lat:1},{lon:1.001,lat:1.001},{lon:1,lat:1.001},{lon:1,lat:1}]}]}]}]});
+ const previewO=pb({total:0,values:[],links:[pl('self',previewUri+'/fieldOperations')]});
+ const previewReq=(name:string,path:string,original_file:string|null,bytes:Buffer)=>({name,path,original_file,method:'GET',http_status:200,started_utc:previewAt,received_utc:previewAt,bytes:bytes.length,response_sha256:assetPreviewHash('sha256').update(bytes).digest('hex')});
+ const previewR={schema:'geox.asset.deere.online-read.v1',environment:'SANDBOX_ENDPOINT',result:'ONLINE_FIELD_READ_PASS',error_code:null,test_only:true,production_hold:true,originals_retained:true,geox_db_written:false,canonical_field_binding:null,org_id:previewOrg,field_id:previewField,started_utc:previewAt,finished_utc:previewAt,boundary_page_count:1,operations_page_count:0,operations_reported_total:0,operations_next_page_present:false,requests:[previewReq('organizations','/organizations',null,pb({})),previewReq('field',previewRoot,'field.json',previewF),previewReq('boundaries',previewRoot+'/boundaries','boundaries.json',previewB),previewReq('fieldOperations',previewRoot+'/fieldOperations','fieldOperations.json',previewO)]};
+ const previewArgs={receipt:pb(previewR),field:previewF,boundaries:previewB,fieldOperations:previewO};
+ const preview=previewDeereOnlineFieldV1(previewArgs);
+ assert.equal(preview.external_identity.field_id,previewField);assert.equal(preview.boundary.geometry.coordinates[0][1][0],1.001);assert.ok(preview.boundary.derived_area_ha>0);assert.equal(preview.operations.returned_total,0);assert.equal(preview.canonical_field_binding,null);assert.equal(preview.action_authority,false);
+ assert.throws(()=>previewDeereOnlineFieldV1({...previewArgs,field:Buffer.concat([previewF,Buffer.from(' ')])}),/DEERE_PREVIEW_HASH/);
+ assert.throws(()=>previewDeereOnlineFieldV1({...previewArgs,receipt:pb({...previewR,field_id:previewBoundary})}),/DEERE_PREVIEW_REQUEST/);
+ assert.throws(()=>previewDeereOnlineFieldV1({...previewArgs,receipt:pb({...previewR,canonical_field_binding:'forged'})}),/DEERE_PREVIEW_RECEIPT/);
+ proof('ASSET_DEERE_ONLINE_RETAINED_FIELD_PREVIEW_TEST_ONLY');
 
 }finally{await app.close();await runtime.end();await admin.end();}
