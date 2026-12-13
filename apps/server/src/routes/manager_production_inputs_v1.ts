@@ -98,6 +98,13 @@ async function archiveHistory(c:PoolClient,a:ManagerAuthorityV1){
   return {fact_id:String(row.fact_id),occurred_at:at,actor_id:p.actor_id as string,previous_fact_id:p.previous_fact_id as string|null,intent:v.data,original_hashes:archiveHashes(v.data)};
  });
 }
+// Avoid exceeding the existing gateway response cap with 20 full document copies.
+// Current version keeps bytes for a correction; history returns metadata and exact hashes.
+function archiveVersionSummary(v:Awaited<ReturnType<typeof archiveHistory>>[number]){
+ const doc=(d:z.infer<typeof documentary>)=>({...d,original:d.original?{name:d.original.name,media_type:d.original.media_type,bytes:Buffer.from(d.original.base64,'base64').length,sha256:sha256(Buffer.from(d.original.base64,'base64'))}:null});
+ const i=v.intent;
+ return {...v,intent:{...i,land_use:i.land_use?{...i.land_use,document:doc(i.land_use.document)}:null,boundary_survey:i.boundary_survey?{...i.boundary_survey,document:doc(i.boundary_survey.document)}:null,water_facilities:i.water_facilities?.map(w=>({...w,document:doc(w.document)}))??null}};
+}
 function checkArchive(v:ArchiveInput,b:Awaited<ReturnType<typeof bindLand>>){
  const today=new Date().toISOString().slice(0,10);
  for(const p of [v.land_use?.document.provenance,v.boundary_survey?.document.provenance,v.arable?.provenance,...(v.water_facilities??[]).map(w=>w.document.provenance)])need(!p||p.source_date<=today,'ARCHIVE_SOURCE_DATE_INVALID',400);
@@ -134,7 +141,7 @@ function registerArchive(app:FastifyInstance,pool:Pool,authority:ManagerAuthoriz
      check();const saved=await c.query('INSERT INTO public.facts(fact_id,occurred_at,source,record_json) VALUES($1,$2::timestamptz,$3,$4::jsonb) ON CONFLICT(fact_id) DO NOTHING RETURNING fact_id',[fid,now,archiveSource,JSON.stringify({type:archiveType,payload})]);need(saved.rowCount===1,'ARCHIVE_REQUEST_CONFLICT');result={fact_id:fid,idempotent_replay:false};
     }
    }else{
-    result={field_id:a.field_id,boundary:b,current:prev,versions,arable_boundary_current:prev?.intent.arable?prev.intent.arable.boundary_sha256===b?.sha256:null,survey_boundary_current:prev?.intent.boundary_survey?prev.intent.boundary_survey.boundary_sha256===b?.sha256:null,semantics:'MANAGER_DECLARED_LONG_TERM_FIELD_ARCHIVE_ONLY',legal_entitlement:'NOT_VERIFIED',shared_allocation:'NOT_ESTABLISHED',measured_water_availability:'NOT_ESTABLISHED',action_authority:false};
+    result={field_id:a.field_id,boundary:b,current:prev,versions:versions.map(archiveVersionSummary),arable_boundary_current:prev?.intent.arable?prev.intent.arable.boundary_sha256===b?.sha256:null,survey_boundary_current:prev?.intent.boundary_survey?prev.intent.boundary_survey.boundary_sha256===b?.sha256:null,semantics:'MANAGER_DECLARED_LONG_TERM_FIELD_ARCHIVE_ONLY',legal_entitlement:'NOT_VERIFIED',shared_allocation:'NOT_ESTABLISHED',measured_water_availability:'NOT_ESTABLISHED',action_authority:false};
    }
    check();await c.query('COMMIT');if(!write)check();return reply.send({ok:true,test_only:true,production_eligible:false,item:result});
   }catch(e){if(c)await c.query('ROLLBACK').catch(()=>{});if(e instanceof ManagerAuthorityErrorV1||e instanceof Hold)return reply.code(e.status).send({ok:false,error:e.message});if(e instanceof z.ZodError)return reply.code(400).send({ok:false,error:'INVALID_INPUT'});req.log.error({sqlstate:(e as any)?.code??null},'field asset archive transaction failed');return reply.code(503).send({ok:false,error:'ARCHIVE_UNAVAILABLE'});}finally{c?.release();}
@@ -162,9 +169,10 @@ export function registerManagerProductionInputsV1(app:FastifyInstance,pool:Pool,
    let result:unknown;
    if(write){
     const v=input.parse(req.body),fid=factId(a,p.season_id,v.request_id),old=versions.find(x=>x.fact_id===fid);
+    if(v.long_term_archive_fact_id){archiveRead=await authority.authorize(token,p.field_id,'READ_FIELD_ASSET_ARCHIVE');check();}
     if(old){need(old.actor_id===a.actor_id&&digest(old.intent)===digest(v),'PRODUCTION_INPUT_REQUEST_CONFLICT');result={fact_id:fid,idempotent_replay:true};}
     else{
-     if(v.long_term_archive_fact_id){archiveRead=await authority.authorize(token,p.field_id,'READ_FIELD_ASSET_ARCHIVE');check();const selected=(await archiveHistory(c,a)).at(-1);need(selected?.fact_id===v.long_term_archive_fact_id,'ARCHIVE_REFERENCE_NOT_CURRENT');}
+     if(v.long_term_archive_fact_id){const selected=(await archiveHistory(c,a)).at(-1);need(selected?.fact_id===v.long_term_archive_fact_id,'ARCHIVE_REFERENCE_NOT_CURRENT');}
      validate(v,b);need(versions.length<20,'PRODUCTION_INPUT_HISTORY_LIMIT');need((prev?.fact_id??null)===v.expected_fact_id,'PRODUCTION_INPUT_VERSION_CONFLICT');
      const now=new Date((await c.query('SELECT clock_timestamp() AS now')).rows[0].now).toISOString();need(!prev||Date.parse(now)>Date.parse(prev.occurred_at),'PRODUCTION_INPUT_CLOCK_NOT_ADVANCING');
      const payload={tenant_id:a.tenant_id,project_id:a.project_id,group_id:a.group_id,field_id:a.field_id,season_id:p.season_id,actor_id:a.actor_id,grant_source_ref:a.grant_source_ref,recorded_at:now,previous_fact_id:v.expected_fact_id,intent:v,intent_sha256:digest(v),original_sha256:originalHash(v),semantics:'MANAGER_DECLARED_SEASONAL_INPUTS_ONLY',test_only:true,action_authority:false,production_eligible:false};

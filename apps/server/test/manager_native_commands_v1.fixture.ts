@@ -866,7 +866,7 @@ try{
  const ar2=await req('POST',archivePath,longCorrection);assert.equal(ar2.statusCode,200,ar2.body);
  const rr=await req('GET',archivePath);assert.equal(rr.statusCode,200,rr.body);
  const ar=rr.json().item;assert.equal(ar.versions.length,2);assert.equal(ar.current.intent.water_facilities[0].flow_m3_per_h,150);assert.equal(ar.versions[0].intent.water_facilities[0].flow_m3_per_h,200);
- assert.equal(ar.current.original_hashes.land_use,ar.versions[0].original_hashes.land_use);assert.equal(ar.current.intent.land_use.document.original.base64,archiveDoc.original.base64);
+ assert.equal(ar.current.original_hashes.land_use,ar.versions[0].original_hashes.land_use);assert.equal(ar.versions[0].intent.land_use.document.original.base64,undefined);assert.equal(ar.versions[0].intent.land_use.document.original.sha256,ar.current.original_hashes.land_use);assert.equal(ar.current.intent.land_use.document.original.base64,archiveDoc.original.base64);
  assert.equal(ar.legal_entitlement,'NOT_VERIFIED');assert.equal(ar.shared_allocation,'NOT_ESTABLISHED');assert.equal(ar.action_authority,false);
  assert.equal(await noSeason(),0);assert.equal((await req('POST',archivePath,{...longCorrection,request_id:'archive-stale'})).statusCode,409);
  wrongGroup=true;assert.equal((await req('GET',archivePath)).statusCode,404);wrongGroup=false;
@@ -881,6 +881,7 @@ try{
  grants.delete('READ_FIELD_ASSET_ARCHIVE');assert.equal((await req('POST',inputs,validRef)).statusCode,403);
  grants.add('READ_FIELD_ASSET_ARCHIVE');const linked=await req('POST',inputs,validRef);assert.equal(linked.statusCode,200,linked.body);
  assert.equal((await req('GET',inputs)).json().item.current.intent.long_term_archive_fact_id,validRef.long_term_archive_fact_id);
+ grants.delete('READ_FIELD_ASSET_ARCHIVE');assert.equal((await req('POST',inputs,validRef)).statusCode,403);grants.add('READ_FIELD_ASSET_ARCHIVE');
  grants.delete('WRITE_FIELD_ASSET_ARCHIVE');assert.equal((await req('POST',archivePath,longCorrection)).statusCode,403);
  assert.equal((await admin.query("SELECT count(*)::int AS n FROM public.facts WHERE source='manager/field-asset-archive/v1'")).rows[0].n,3);
  proof('ASSET_P0_NATIVE_PG_LONG_TERM_ARCHIVE_WITHOUT_SEASON_AND_EXACT_SEASON_REFERENCE_TEST_ONLY');
