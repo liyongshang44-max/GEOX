@@ -97,6 +97,8 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
    const decisions=origin+'/manager/decisions';
    const observations=[];
    page.on('response',r=>{if(r.url()===origin+'/api/v1/manager/fields'||r.url()===origin+root+'/programs')observations.push({path:new URL(r.url()).pathname,status:r.status()});});
+   const enterField=async()=>{await page.getByRole('button',{name:'打开所选田块',exact:true}).waitFor();await page.getByLabel('已授权土地',{exact:true}).selectOption(field);await page.getByRole('button',{name:'打开所选田块',exact:true}).click();await page.getByRole('heading',{name:'农场经理决策工作台',exact:true}).waitFor();};
+   const farmGo=async(name)=>{const back=page.getByRole('button',{name:'返回农场',exact:true});if(await back.isVisible())await back.click();await page.getByRole('navigation',{name:'农场导航'}).getByRole('button',{name,exact:true}).click();assert.equal(await page.getByRole('heading',{name:'农场经理决策工作台',exact:true}).isVisible(),false);};
    const begin=async()=>{
     await page.goto(origin+'/manager');
     if(joint.realGateway)await joint.realGateway.login(page);else await page.getByRole('link',{name:'经理登录'}).click();
@@ -108,7 +110,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
      console.log('PASS PRODUCT_R2_LOGIN_FARM_ENTRY_TEST_ONLY');
     }
     await page.goto(decisions);
-    await page.getByRole('heading',{name:'农场经理决策工作台',exact:true}).waitFor();
+    await enterField();
     try{await page.getByLabel('已有经营计划',{exact:true}).waitFor();}
     catch(e){console.log('R2_BROWSER_INPUT_READ_DIAGNOSTIC',JSON.stringify({responses:observations,alerts:await page.getByRole('alert').allTextContents()}));throw e;}
     assert.ok(observations.some(x=>x.path===root+'/programs'&&x.status===200),'R2_PROGRAM_INPUT_HTTP_NOT_OBSERVED');
@@ -122,10 +124,12 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
    const constraints=async()=>{const detail=page.getByText("作物目标与经营约束（可选）",{exact:true});if(!await page.getByLabel("产量",{exact:true}).isVisible())await detail.click();};
    await begin();
    const farmNav=page.getByRole('navigation',{name:'农场导航'}),fieldNav=page.getByRole('navigation',{name:'计划工作台分区'});
-   assert.equal(await farmNav.getByRole('button').count(),4);
    assert.equal(await fieldNav.getByRole('button').count(),7);
-   await farmNav.getByRole('button',{name:'农场总览',exact:true}).click();
+   await farmGo('农场总览');
+   assert.equal(await farmNav.getByRole('button').count(),4);
    await page.getByRole('region',{name:'农场总览'}).waitFor();
+   await farmGo('田块');await enterField();
+   assert.equal(await farmNav.isVisible(),false);
    await fieldNav.getByRole('button',{name:'田块档案',exact:true}).click();
    const archive=page.getByRole('region',{name:'田块档案'});
    await archive.waitFor();
@@ -187,8 +191,10 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
    await page.getByRole('region',{name:'生产资料来源目录'}).getByRole('button',{name:'查看科学评估',exact:true}).click();
    await page.getByText(/尚未选择生产计划，不能关联当前决策依据/).waitFor();
    console.log('PASS PRODUCT_SOURCE_CATALOG_BEFORE_PROGRAM_TEST_ONLY');
-   await farmNav.getByRole('button',{name:'资源资产',exact:true}).click();
-   await page.getByRole('region',{name:'资源约束'}).waitFor();
+   const automaticResource=joint.r2.resources?page.waitForResponse(r=>r.url()===origin+root+'/resources'&&r.request().method()==='GET'):null;
+   await farmGo('资源资产');
+   assert.equal(await page.getByRole('region',{name:'资源约束'}).isVisible(),false);
+   if(automaticResource)assert.equal((await automaticResource).status(),200);
    if(joint.r2.resources){
     const panel=page.getByRole('region',{name:'田块设备档案'}),url=origin+root+'/resources';
     let writes=0;const watch=r=>{if(r.url().startsWith(origin+'/api/v1/manager/')&&r.method()!=='GET')writes++;};page.on('request',watch);
@@ -200,11 +206,11 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     await joint.r2.resources.empty();await refresh(200);await panel.getByText('授权范围内未返回当前绑定设备。',{exact:true}).waitFor();assert.equal(await panel.getByRole('article',{name:'已绑定设备'}).count(),0);
     assert.equal(writes,0);page.off('request',watch);console.log('PASS PRODUCT_NATIVE_DEVICE_RESOURCE_BROWSER_READ_REVOKE_EMPTY_NO_WRITE_TEST_ONLY');
    }
-   await farmNav.getByRole('button',{name:'年度计划',exact:true}).click();
+   await farmGo('年度计划');
    await page.getByRole('region',{name:'年度生产计划'}).waitFor();
+   await farmGo('田块');await enterField();
    await fieldNav.getByRole('button',{name:'工作安排',exact:true}).click();
    await page.getByText(/尚未选择已保存的生产计划，不能查询/).waitFor();
-   await farmNav.getByRole('button',{name:'田块',exact:true}).click();
    await fieldNav.getByRole('button',{name:'总览',exact:true}).click();
    console.log('PASS PRODUCT_L1_L2_NAVIGATION_BEFORE_PROGRAM_TEST_ONLY');
    if(joint.r2.s2){
@@ -236,6 +242,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     await page.getByLabel('计划种植面积 ha',{exact:true}).fill('100');
     await page.getByLabel('种子标签品种代码',{exact:true}).fill('TEST_ONLY-CORN-VAR-01');
     await page.getByLabel('目标产量 t/ha',{exact:true}).fill('10');
+    let navWrites=0;const navWatch=r=>{if(r.url().startsWith(origin+'/api/v1/manager/')&&r.method()!=='GET')navWrites++;};page.on('request',navWatch);await farmGo('资源资产');await farmGo('田块');await enterField();assert.equal(await page.getByLabel('目标产量 t/ha',{exact:true}).inputValue(),'10');assert.equal(navWrites,0);page.off('request',navWatch);console.log('PASS PRODUCT_EXCLUSIVE_NAVIGATION_RETAINS_DRAFT_NO_WRITE_TEST_ONLY');
     assert.equal(await page.getByLabel('计划收获商品',{exact:true}).inputValue(),'GRAIN_MAIZE');
     assert.equal(await page.getByLabel('计划计量含水率 %',{exact:true}).inputValue(),'');
     await constraints();for(const label of ['产量','品质','残留控制','节水','成本'])await page.getByLabel(label,{exact:true}).selectOption('medium');
@@ -256,7 +263,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     // Underlying fixture session is intentionally unchanged: this is a 401 UI recovery
     // test, not a claim to reproduce the Owner's exact session expiry.
     await page.goto(origin+'/manager');
-    await page.getByRole('link',{name:'返回生产计划',exact:true}).click();
+    await page.getByRole('link',{name:'返回生产计划',exact:true}).click();await enterField();
     await page.getByRole('button',{name:'恢复上次草案',exact:true}).click();
     assert.equal(await page.getByLabel('计划种植面积 ha',{exact:true}).inputValue(),'100');
     assert.equal(await page.getByLabel('目标产量 t/ha',{exact:true}).inputValue(),'10');
@@ -282,7 +289,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     await page.unroute(programUrl,lostRead);
     let recoveryWrites=0;const observeRecovery=r=>{if(r.url()===programUrl&&r.method()==='POST')recoveryWrites++;};
     page.on('request',observeRecovery);
-    await page.reload();
+    await page.reload();await enterField();
     await page.getByText('已找到上次保存的计划，未重复创建。',{exact:true}).waitFor();
     await page.getByText('已保存计划及当前版本的决策资料。科学或资源依据可能仍不完整。',{exact:true}).waitFor();
     const recoveredList=await page.evaluate(p=>fetch(p).then(r=>r.json()),root+'/programs');
@@ -290,7 +297,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     assert.equal(recoveryWrites,0);page.off('request',observeRecovery);
     console.log('PASS PRODUCT_SESSION_401_DRAFT_RECOVERY_AND_COMMITTED_PLAN_READBACK_NO_REPLAY_TEST_ONLY');
     const farm=page.getByRole('navigation',{name:'农场导航'});
-    await farm.getByRole('button',{name:'年度计划',exact:true}).click();
+    await farmGo('年度计划');
     const annual=page.getByRole('region',{name:'授权田块年度计划清单'});
     await annual.getByLabel('计划年度',{exact:true}).fill('2028');
     let overviewWrites=0;const overviewWatch=r=>{if(r.url().startsWith(origin+'/api/v1/manager/')&&r.method()!=='GET')overviewWrites++;};page.on('request',overviewWatch);
@@ -300,15 +307,15 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     await row.getByText('100 ha',{exact:true}).waitFor();
     await annual.getByLabel('计划年度',{exact:true}).fill('2027');
     await annual.getByText('本次读取未返回该年度或日期待确认的计划。',{exact:true}).waitFor();
-    await farm.getByRole('button',{name:'资源资产',exact:true}).click();
+    await farmGo('资源资产');
     const resources=page.getByRole('region',{name:'已保存资源声明清单'});
     await resources.getByRole('button',{name:'读取已授权田块计划',exact:true}).click();
     const resRow=resources.getByRole('region',{name:'已保存田块计划'});
     await resRow.getByText('预算上限',{exact:true}).waitFor();
     await resRow.getByRole('button',{name:'打开此田块计划',exact:true}).click();
     await page.getByRole('region',{name:'资源约束',exact:true}).waitFor();
-    await farm.getByRole('button',{name:'资源资产',exact:true}).click();
-    await page.getByRole('region',{name:'John Deere 数据连接'}).getByText(/未建立当前客户在线连接、田块绑定或事实写入/).waitFor();
+    await farmGo('资源资产');
+    await page.getByRole('region',{name:'John Deere 数据连接'}).getByText(/未连接 · 最近成功时间未知/).waitFor();
     await page.getByRole('region',{name:'连接与数据来源'}).getByRole('button',{name:'打开所选田块的资料来源',exact:true}).click();
     const seasonArchive=page.getByRole('region',{name:'作物季档案与历史生产资料'});
     await seasonArchive.getByRole('button',{name:'重新读取作物季档案',exact:true}).click();
@@ -843,7 +850,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     assert.deepEqual(basis.snapshot.assertions.find(x=>x.kind==='DECLARED_FIELD_PROGRAM').value.crop_selection,program.payload.crop_selection);
     if(expected.production)assert.deepEqual(basis.snapshot.assertions.find(x=>x.kind==='CUSTOMER_GOAL').value.targets,program.payload.targets);
     await page.getByText('已保存计划及当前版本的决策资料。科学或资源依据可能仍不完整。',{exact:true}).waitFor();
-    await page.reload();
+    await page.reload();await enterField();
     await page.getByLabel('已有经营计划',{exact:true}).selectOption(program.payload.program_id);
     await page.getByText('已保存计划及当前版本的决策资料。科学或资源依据可能仍不完整。',{exact:true}).waitFor();
     await tab('科学');await page.getByText('技术追溯与历史资料',{exact:true}).click();
