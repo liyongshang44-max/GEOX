@@ -49,7 +49,7 @@ export function validateRgb(bytes:Buffer,width:number,height:number,expectedVali
  }
  need(visible===expectedValid,'RGB_STATISTICS_COVERAGE_MISMATCH');return visible;
 }
-async function openCdseS2FieldReferenceV1(request:S2FieldRequestV1,ports:S2FieldPortsV1){
+export async function openCdseS2FieldReferenceV1(request:S2FieldRequestV1,ports:S2FieldPortsV1){
  const q=structuredClone(request),b=q.boundary;
  need(b&&[b.tenant_id,b.project_id,b.group_id,b.field_id].every(s=>typeof s==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(s))&&validManagerPolygonV1(b.geometry)&&/^\d+$/.test(b.updated_ts_ms)&&digest({geometry:b.geometry,updated_ts_ms:b.updated_ts_ms})===b.boundary_sha256,'BOUNDARY_INVALID');
  need(iso(q.from)&&iso(q.to)&&Date.parse(q.from)<Date.parse(q.to)&&Date.parse(q.to)<=Date.now()&&Date.parse(q.to)-Date.parse(q.from)<=31*86400000,'WINDOW_INVALID');
