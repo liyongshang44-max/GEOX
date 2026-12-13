@@ -164,7 +164,8 @@ const resource=z.discriminatedUnion('kind',[
 ]);
 const sharedInput=z.object({request_id:id,expected_fact_id:id.nullable(),correction_reason:label.nullable(),resources:z.array(resource).max(20)}).strict().superRefine((v,c)=>{
  const today=new Date().toISOString().slice(0,10);
- const invalid=(v.expected_fact_id===null)!==(v.correction_reason===null)||new Set(v.resources.map(x=>x.resource_id)).size!==v.resources.length||v.resources.some(x=>{
+ const refs=v.resources.flatMap(x=>x.kind==='PERSONNEL'&&x.existing_executor_ref?['person:'+x.existing_executor_ref]:x.kind==='EQUIPMENT'&&x.existing_device_ref?['device:'+x.existing_device_ref]:x.kind==='WATER'?['water:'+x.facility_ref]:[]);
+ const invalid=new Set(refs).size!==refs.length||(v.expected_fact_id===null)!==(v.correction_reason===null)||new Set(v.resources.map(x=>x.resource_id)).size!==v.resources.length||v.resources.some(x=>{
   const windows=x.availability??[];
   return x.source_date>today||new Set(x.field_refs).size!==x.field_refs.length||windows.some((w,i)=>windows.slice(i+1).some(y=>Date.parse(w.start)<Date.parse(y.end)&&Date.parse(y.start)<Date.parse(w.end)))||
    x.kind==='STOCK'&&((x.quantity===null)!==(x.unit===null)||(x.quantity===null)!==(x.counted_on===null)||!!x.counted_on&&x.counted_on>today||x.availability!==null)||
@@ -198,14 +199,14 @@ function registerSharedResources(app:FastifyInstance,pool:Pool,authority:Manager
   try{
    const a=await authority.authorize(token,p.field_id,action),read=write?await authority.authorize(token,p.field_id,'READ_SHARED_RESOURCES'):a;
    const references=new Map<string,ManagerAuthorityV1>();
-   const check=()=>{authority.assertCurrent(a,p.field_id,action);authority.assertCurrent(read,p.field_id,'READ_SHARED_RESOURCES');if(!archiveSameGrant(a,read))throw new ManagerAuthorityErrorV1(403,'SHARED_RESOURCE_GRANT_CHANGED');for(const [field,g] of references)authority.assertCurrent(g,field,'READ_FIELD_GEOMETRY');};
+   const check=()=>{authority.assertCurrent(a,p.field_id,action);authority.assertCurrent(read,p.field_id,'READ_SHARED_RESOURCES');if(!archiveSameGrant(a,read))throw new ManagerAuthorityErrorV1(403,'SHARED_RESOURCE_GRANT_CHANGED');for(const [field,g] of references)authority.assertCurrent(g,field,'READ_SHARED_RESOURCES');};
    check();c=await pool.connect();await c.query(write?'BEGIN':'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');await c.query("SET LOCAL lock_timeout='5s'");await c.query("SET LOCAL statement_timeout='15s'");
    await bindLand(c,a,write);const versions=await sharedHistory(c,a),prev=versions.at(-1)??null;
    const v=write?sharedInput.parse(req.body):null;
    // Verify all visible references, including history; a revoked referenced field fails closed.
    const fields=new Set([...(v?.resources??[]),...versions.flatMap(x=>x.intent.resources)].flatMap(x=>x.field_refs));need(fields.size<=8,'SHARED_RESOURCE_SCOPE_LIMIT',400);
    for(const field of fields){
-    const g=await authority.authorize(token,field,'READ_FIELD_GEOMETRY');
+    const g=await authority.authorize(token,field,'READ_SHARED_RESOURCES');
     if(g.tenant_id!==a.tenant_id||g.project_id!==a.project_id||g.group_id!==a.group_id||g.actor_id!==a.actor_id||g.credential_ref!==a.credential_ref||g.mapping_version!==a.mapping_version)throw new ManagerAuthorityErrorV1(403,'SHARED_RESOURCE_REFERENCE_SCOPE');
     await bindLand(c,g,false);references.set(field,g);
    }
