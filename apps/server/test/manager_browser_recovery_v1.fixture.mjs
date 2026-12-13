@@ -178,6 +178,15 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
    }
    await fieldNav.getByRole('button',{name:'生产资料',exact:true}).click();
    await page.getByRole('heading',{name:'土壤报告',exact:true}).waitFor();
+   const sourceCatalog=page.getByRole('region',{name:'生产资料来源目录'});
+   for(const name of ['已有档案与经理声明','公共数据','现场自动观测','现场调查与实验室检测','历史作业与实际生产结果','系统派生与科学评价'])await sourceCatalog.getByText(name,{exact:true}).waitFor();
+   assert.equal(await sourceCatalog.getByText('客户读面待接入',{exact:true}).count(),2);
+   await sourceCatalog.getByRole('button',{name:'查看田块档案',exact:true}).click();
+   await page.getByRole('region',{name:'田块档案'}).waitFor();
+   await fieldNav.getByRole('button',{name:'生产资料',exact:true}).click();
+   await page.getByRole('region',{name:'生产资料来源目录'}).getByRole('button',{name:'查看科学评估',exact:true}).click();
+   await page.getByText(/尚未选择生产计划，不能关联当前决策依据/).waitFor();
+   console.log('PASS PRODUCT_SOURCE_CATALOG_BEFORE_PROGRAM_TEST_ONLY');
    await farmNav.getByRole('button',{name:'资源资产',exact:true}).click();
    await page.getByRole('region',{name:'资源约束'}).waitFor();
    await farmNav.getByRole('button',{name:'年度计划',exact:true}).click();
