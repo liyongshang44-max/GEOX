@@ -369,19 +369,23 @@ async function getSeasonIntake(transport:ManagerTransport,field:string,season:Se
   return x;
 }
 function SeasonInputSummary({field,season,program,transport,onOpen}:{field:string;season:Season;program:Program;transport:ManagerTransport;onOpen:(kind:IntakeKind)=>void}){
- const [view,setView]=React.useState<IntakeRead|null>(null),[status,setStatus]=React.useState("正在读取本季资料"),[refresh,setRefresh]=React.useState(0);
+ const [view,setView]=React.useState<IntakeRead|null>(null),[status,setStatus]=React.useState("正在读取本季资料"),[refresh,setRefresh]=React.useState(0),[linked,setLinked]=React.useState<FieldArchiveRead|null>(null),[linkStatus,setLinkStatus]=React.useState("");
  React.useEffect(()=>{
   let live=true,serial=0,timer:ReturnType<typeof setTimeout>|undefined;
   const read=async()=>{const n=++serial;try{
    const x=await getSeasonIntake(transport,field,season,false);if(!live||serial!==n||document.visibilityState==="hidden")return;
-   setView(x);setStatus(x.current?"已读取本季保存资料":"本季尚无保存资料");
-  }catch(e){if(live&&serial===n){setView(null);setStatus(intakeError(e));}}
+   setView(x);setStatus(x.current?"已读取本季保存资料":"本季尚无保存资料");setLinked(null);setLinkStatus("");
+   if(x.current?.intent?.long_term_archive_fact_id){try{const archive=await readFieldArchive(transport,field);if(live&&serial===n&&document.visibilityState!=="hidden"){setLinked(archive);setLinkStatus("");}}catch(e){if(live&&serial===n)setLinkStatus(intakeError(e));}}
+  }catch(e){if(live&&serial===n){setView(null);setLinked(null);setLinkStatus("");setStatus(intakeError(e));}}
   if(live&&serial===n&&document.visibilityState!=="hidden")timer=setTimeout(()=>void read(),10000);};
-  const visibility=()=>{++serial;if(timer!==undefined)clearTimeout(timer);setView(null);setStatus("待重新核对本季资料");if(document.visibilityState!=="hidden")void read();};
+  const visibility=()=>{++serial;if(timer!==undefined)clearTimeout(timer);setView(null);setLinked(null);setLinkStatus("");setStatus("待重新核对本季资料");if(document.visibilityState!=="hidden")void read();};
   document.addEventListener("visibilitychange",visibility);void read();
   return()=>{live=false;++serial;if(timer!==undefined)clearTimeout(timer);document.removeEventListener("visibilitychange",visibility);};
  },[field,season.season_id,season.crop,transport,refresh]);
  const a=view?.current?.intent,area=a?.arable,seed=a?.seed,water=a?.water,planned=program.payload.targets.planned_area_ha;
+ const reference=a?.long_term_archive_fact_id?linked?.versions.find(v=>v.fact_id===a.long_term_archive_fact_id):undefined;
+ const referenceCurrent=!!reference&&reference.fact_id===linked?.current?.fact_id;
+ const referenceArea=reference?.intent.arable,referenceBoundary=!!referenceArea&&referenceArea.boundary_sha256===view?.boundary?.sha256;
  const validArea=area&&view?.arable_boundary_current===true;
  const validSeed=seed&&view?.seed_crop_current===true;
  return <section aria-label="当前计划的实际生产资料" className="gxCard">
@@ -390,8 +394,8 @@ function SeasonInputSummary({field,season,program,transport,onOpen}:{field:strin
  <article><div><strong>实际可耕面积</strong><p>{area?valueText(area.area_ha," ha")+"（经理声明）":"未登记"}{area&&!validArea?"；边界已变化或待核对":""}。计划面积：{valueText(planned," ha")}。{validArea&&planned!=null?planned>area.area_ha?"计划面积超过已声明可耕面积，请核对或修订计划。":"计划面积未超过已声明可耕面积，不代表现场适宜性已确认。":""}</p></div><button className="customerButton" type="button" onClick={()=>onOpen("arable")}>核对可耕面积</button></article>
  <article><div><strong>种子及熟期</strong><p>{seed?seed.variety_name+" · "+(seed.lot_code??"批次未知")+" · "+(seed.maturity_system??"熟期体系未知")+" "+(seed.maturity_value??""):"未登记"}{seed&&!validSeed?"；作物绑定待核对":""}。当地熟期适宜性未建立。</p></div><button className="customerButton" type="button" onClick={()=>onOpen("seed")}>核对种子资料</button></article>
  <article><div><strong>供水资源</strong><p>{water?water.water_source+" · "+valueText(view.water_supply?.volume_m3_per_day," m³/day")+"（声明容量） · "+water.valid_from+" — "+water.valid_until:"未登记"}。实际供水量、需求、水权及缺口尚未建立，未知不计为零。</p></div><button className="customerButton" type="button" onClick={()=>onOpen("water")}>核对供水资料</button></article>
- </div>{view.current&&<details><summary>资料版本与来源</summary><p>资料版本：{view.current.fact_id}；保存时间：{new Date(view.current.occurred_at).toLocaleString()}</p>{[area?.provenance,seed?.provenance,water?.provenance].filter(Boolean).map((p,i)=><p key={i}>{p!.source_ref} · {p!.source_date}</p>)}</details>}<p>这里读取的是本季当前声明，不会自动修改已保存计划、科学评价或历史依据。</p></>}
- <button className="customerButton" type="button" onClick={()=>{setView(null);setStatus("正在读取本季资料");setRefresh(x=>x+1);}}>重新核对本季资料</button>
+ </div>{a?.long_term_archive_fact_id&&<section aria-label="本季引用的长期生产资料"><h4>本季引用的长期档案</h4>{reference?<><p>版本保存日期：{new Date(reference.occurred_at).toLocaleDateString()} · {referenceCurrent?"与当前档案一致":"历史版本，当前档案已有变化，请核对后明确更新"}</p>{referenceArea&&<p>档案可耕面积：{valueText(referenceArea.area_ha," ha")} · {referenceArea.provenance.source_ref} · {referenceArea.provenance.source_date} · {referenceBoundary?"边界一致":"边界待核对"}。{!area&&referenceCurrent&&referenceBoundary&&planned!=null?(planned>referenceArea.area_ha?"计划面积超过档案声明，请核对。":"计划面积未超过档案声明。"):""}</p>}{reference.intent.land_use&&<p>土地使用：{reference.intent.land_use.reference??"凭证未知"} · {reference.intent.land_use.document.provenance.source_ref} · {reference.intent.land_use.valid_from??"未知"} — {reference.intent.land_use.valid_until??"未知"}；权属未核验。</p>}{reference.intent.boundary_survey&&<p>测绘资料：{reference.intent.boundary_survey.survey_date??"日期未知"} · {reference.intent.boundary_survey.document.provenance.source_ref} · {reference.intent.boundary_survey.boundary_sha256===view.boundary?.sha256?"边界一致":"边界待核对"}</p>}{reference.intent.water_facilities?.map(w=><p key={w.facility_ref}>供水设施：{w.water_source} · {valueText(w.flow_m3_per_h," m³/h")}（声明） · {w.document.provenance.source_ref} · {w.valid_from??"未知"} — {w.valid_until??"未知"}；实际供水未确认。</p>)}</>:<p>{linkStatus||"正在核对精确档案版本；未读取或未找到时不可使用。"}</p>}<button className="customerButton" type="button" onClick={()=>onOpen("arable")}>核对本季档案引用</button></section>}{view.current&&<details><summary>资料版本与来源</summary><p>资料版本：{view.current.fact_id}；保存时间：{new Date(view.current.occurred_at).toLocaleString()}</p>{[area?.provenance,seed?.provenance,water?.provenance].filter(Boolean).map((p,i)=><p key={i}>{p!.source_ref} · {p!.source_date}</p>)}</details>}<p>这里读取的是本季当前声明，不会自动修改已保存计划、科学评价或历史依据。</p></>}
+ <button className="customerButton" type="button" onClick={()=>{setView(null);setLinked(null);setLinkStatus("");setStatus("正在读取本季资料");setRefresh(x=>x+1);}}>重新核对本季资料</button>
  </section>;
 }
 function SeasonIntakeEditor({field,season,kind,transport,dirty,locked,onReturn}:{field:string;season:Season;kind:IntakeKind;transport:ManagerTransport;dirty:React.MutableRefObject<boolean>;locked:React.MutableRefObject<boolean>;onReturn?:()=>void}){
@@ -399,9 +403,9 @@ function SeasonIntakeEditor({field,season,kind,transport,dirty,locked,onReturn}:
  const [view,setView]=React.useState<IntakeRead|null>(null),[status,setStatus]=React.useState("正在读取已保存资料"),[editing,setEditing]=React.useState(false),[busy,setBusy]=React.useState(false),[saved,setSaved]=React.useState(false);
  const [draft,setDraft]=React.useState<Record<string,string>>({}),[original,setOriginal]=React.useState<IntakeOriginal|null>(null),[historicalOriginal,setHistoricalOriginal]=React.useState<{name:string;base64:string}|null>(null);
  const [pending,setPending]=React.useState<string|null>(null);
- const [archiveChoice,setArchiveChoice]=React.useState<string|null|undefined>(undefined),[archiveStatus,setArchiveStatus]=React.useState(""),[archiveLoading,setArchiveLoading]=React.useState(false);
+ const [archiveChoice,setArchiveChoice]=React.useState<string|null|undefined>(undefined),[archiveStatus,setArchiveStatus]=React.useState(""),[archiveLoading,setArchiveLoading]=React.useState(false),[archiveView,setArchiveView]=React.useState<FieldArchiveRead|null>(null);
  const archiveSeq=React.useRef(0);
- const resetArchiveChoice=()=>{++archiveSeq.current;setArchiveChoice(undefined);setArchiveStatus("");setArchiveLoading(false);};
+ const resetArchiveChoice=()=>{++archiveSeq.current;setArchiveChoice(undefined);setArchiveView(null);setArchiveStatus("");setArchiveLoading(false);};
  const alive=React.useRef(true),active=React.useRef(false),readSeq=React.useRef(0),pendingRef=React.useRef<string|null>(null),base=React.useRef<string|null>(null);
  const updatePending=(v:string|null)=>{pendingRef.current=v;locked.current=active.current||v!==null;setPending(v);};
  const get=()=>getSeasonIntake(transport,field,season,historical);
@@ -426,11 +430,11 @@ function SeasonIntakeEditor({field,season,kind,transport,dirty,locked,onReturn}:
  };
  const selectArchive=async()=>{
   if(historical||!editing||busy||pending||archiveLoading)return;
-  const n=++archiveSeq.current;setArchiveLoading(true);setArchiveStatus("正在核对当前长期档案");setArchiveChoice(undefined);
+  const n=++archiveSeq.current;setArchiveLoading(true);setArchiveStatus("正在核对当前长期档案");setArchiveChoice(undefined);setArchiveView(null);
   try{const x=await readFieldArchive(transport,field);if(!alive.current||n!==archiveSeq.current||document.visibilityState==="hidden")return;
    if(!x.current){setArchiveStatus("尚无已保存的长期档案；未建立引用。");return;}
-   setArchiveChoice(x.current.fact_id);setArchiveStatus("已选择当前长期档案版本；保存本次资料后才建立引用。");
-  }catch(e){if(alive.current&&n===archiveSeq.current){setArchiveChoice(undefined);setArchiveStatus(intakeError(e));}}
+   setArchiveView(x);setArchiveChoice(x.current.fact_id);setArchiveStatus("已选择当前长期档案版本；保存本次资料后才建立引用。");
+  }catch(e){if(alive.current&&n===archiveSeq.current){setArchiveChoice(undefined);setArchiveView(null);setArchiveStatus(intakeError(e));}}
   finally{if(alive.current&&n===archiveSeq.current)setArchiveLoading(false);}
  };
  const fieldInput=(key:string,label:string,type="text",required=false)=><label key={key}>{label}<input type={type} step={type==="number"?"any":undefined} min={type==="number"?0:undefined} required={required} value={draft[key]??""} disabled={busy||!!pending} onChange={e=>setDraft(old=>({...old,[key]:e.target.value}))}/></label>;
@@ -476,7 +480,7 @@ function SeasonIntakeEditor({field,season,kind,transport,dirty,locked,onReturn}:
  {kind==="water"&&<>{fieldInput("facility_ref","供水设施名称或原始编号")}{fieldInput("water_source","供水来源","text",true)}{fieldInput("flow_m3_per_h","供水流量 m³/h","number")}{fieldInput("operating_hours_per_day","每日可供水小时","number")}{fieldInput("covered_area_ha","覆盖面积 ha","number")}{fieldInput("valid_from","可供水开始日期","date",true)}{fieldInput("valid_until","可供水结束日期","date",true)}</>}
  {historical&&<>{fieldInput("variety_code","历史品种代码")}{fieldInput("product_label","实际收获商品")}{fieldInput("planting_date","实际播种日期","date")}{fieldInput("harvest_date","实际收获日期","date")}{fieldInput("planted_area_ha","实际播种面积 ha","number")}{fieldInput("harvested_area_ha","实际收获面积 ha","number")}{fieldInput("harvested_mass","实际收获重量","number")}<label>重量单位<select aria-label="重量单位" value={draft.mass_unit??""} disabled={busy||!!pending} onChange={e=>setDraft(d=>({...d,mass_unit:e.target.value}))}><option value="">未知</option><option value="kg">kg</option><option value="t">t</option></select></label>{fieldInput("moisture_pct","收获含水率 %","number")}</>}
  {fieldInput("source_ref","资料来源或凭证名称","text",true)}{fieldInput("source_date","资料日期","date",true)}
- {!historical&&<section aria-label="本季长期档案引用"><p>{archiveChoice===null?"本次保存将移除当前季的档案引用，旧版本保留。":archiveChoice?"已选择长期档案，尚未保存。":asset?.long_term_archive_fact_id?"当前季已有历史档案引用；可明确更新或移除。":"尚未引用长期档案（可选）。"}</p><p>引用不复制面积、供水或权属声明，也不确认实际可用资源。</p><button type="button" className="customerButton" disabled={busy||!!pending||archiveLoading} onClick={()=>void selectArchive()}>引用当前长期档案</button>{(asset?.long_term_archive_fact_id||archiveChoice)&&<button type="button" className="customerButton" disabled={busy||!!pending||archiveLoading} onClick={()=>{resetArchiveChoice();setArchiveChoice(null);}}>移除本季档案引用</button>}{archiveStatus&&<p role="status">{archiveStatus}</p>}</section>}
+ {!historical&&<section aria-label="本季长期档案引用"><p>{archiveChoice===null?"本次保存将移除当前季的档案引用，旧版本保留。":archiveChoice?"已选择长期档案，尚未保存。":asset?.long_term_archive_fact_id?"当前季已有历史档案引用；可明确更新或移除。":"尚未引用长期档案（可选）。"}</p><p>选择档案只建立版本引用。可以主动采用适用的已登记声明，或填写本季差异；不确认实际供水、水权或法律权属。</p><button type="button" className="customerButton" disabled={busy||!!pending||archiveLoading} onClick={()=>void selectArchive()}>引用当前长期档案</button>{(asset?.long_term_archive_fact_id||archiveChoice)&&<button type="button" className="customerButton" disabled={busy||!!pending||archiveLoading} onClick={()=>{resetArchiveChoice();setArchiveChoice(null);}}>移除本季档案引用</button>}{archiveStatus&&<p role="status">{archiveStatus}</p>}{archiveView?.current&&archiveChoice===archiveView.current.fact_id&&<section aria-label="选定长期档案资料"><p>档案保存于 {new Date(archiveView.current.occurred_at).toLocaleDateString()}；当前边界核对：{archiveView.arable_boundary_current===true?"一致":"待核对"}。</p>{archiveView.current.intent.arable&&<><p>长期可耕面积：{valueText(archiveView.current.intent.arable.area_ha," ha")} · {archiveView.current.intent.arable.provenance.source_ref} · {archiveView.current.intent.arable.provenance.source_date}</p>{kind==="arable"&&archiveView.arable_boundary_current===true&&<button type="button" className="customerButton" disabled={busy||!!pending} onClick={()=>{const a=archiveView.current!.intent.arable!;setDraft(d=>({...d,area_ha:String(a.area_ha),source_ref:a.provenance.source_ref,source_date:a.provenance.source_date,source_kind:a.provenance.source_kind}));}}>采用档案可耕面积</button>}</>}{archiveView.current.intent.land_use&&<p>土地使用声明：{archiveView.current.intent.land_use.reference??"凭证未知"} · {archiveView.current.intent.land_use.valid_from??"开始未知"} — {archiveView.current.intent.land_use.valid_until??"结束未知"} · {archiveView.current.intent.land_use.document.provenance.source_ref}</p>}{archiveView.current.intent.boundary_survey&&<p>测绘：{archiveView.current.intent.boundary_survey.survey_date??"日期未知"} · {archiveView.current.intent.boundary_survey.document.provenance.source_ref} · {archiveView.survey_boundary_current===true?"当前边界一致":"边界待核对"}</p>}{archiveView.current.intent.water_facilities?.map(w=><article key={w.facility_ref}><p>{w.water_source} · 声明流量 {valueText(w.flow_m3_per_h," m³/h")} · {w.document.provenance.source_ref} · {w.document.provenance.source_date}</p>{kind==="water"&&<button type="button" className="customerButton" disabled={busy||!!pending||w.document.provenance.source_ref.length>200} onClick={()=>setDraft(d=>({...d,facility_ref:w.facility_ref,water_source:w.water_source,flow_m3_per_h:w.flow_m3_per_h==null?"":String(w.flow_m3_per_h),source_ref:w.document.provenance.source_ref,source_date:w.document.provenance.source_date,source_kind:"MANAGER_TRANSCRIPTION",operating_hours_per_day:"",covered_area_ha:"",valid_from:"",valid_until:""}))}>采用设施声明作为本季录入起点</button>}</article>)}</section>}</section>}
  {(kind==="seed"||historical)&&<label>原始凭证（可选，最大64 KiB）<input type="file" accept="application/pdf,image/jpeg,image/png,text/plain" disabled={busy||!!pending} onChange={e=>void attach(e.target.files?.[0])}/><span>{historical?historicalOriginal?.name:original?.name}</span></label>}
  {base.current&&fieldInput("reason","本次更正原因","text",true)}
  </div><div className="gxActionRow"><button type="submit" className="customerButton gxPrimaryAction" disabled={busy||!!pending||archiveLoading||kind==="arable"&&!view.boundary}>保存资料</button><button type="button" className="customerButton" disabled={busy||!!pending} onClick={()=>{resetArchiveChoice();setEditing(false);}}>取消编辑</button></div></form>}
@@ -512,7 +516,7 @@ function FieldArchiveAreaEditor({field,transport,dirty,locked}:{field:string;tra
   if(!view||pending||busy||((k==="arable"||k==="survey")&&!view.boundary))return;
   resetDraft();const a=view.current?.intent;
   const row=k==="arable"?a?.arable:k==="land"?a?.land_use:k==="survey"?a?.boundary_survey:a?.water_facilities?.find(w=>w.facility_ref===facility);
-  const r=(row??{}) as Record<string,unknown>,doc=k==="arable"?null:(r.document as FieldArchiveDocument|undefined)??null;
+  const r=(row??{}) as unknown as Record<string,unknown>,doc=k==="arable"?null:(r.document as FieldArchiveDocument|undefined)??null;
   const source=k==="arable"?a?.arable?.provenance:doc?.provenance;
   const values:Record<string,string>={};for(const [key,value] of Object.entries(r))if(typeof value==="string"||typeof value==="number")values[key]=String(value);
   baseline.current={fact:view.current?.fact_id??null,boundary:view.boundary?.sha256??null,sourceKind:source?.source_kind??"MANAGER_DECLARATION",facility};
