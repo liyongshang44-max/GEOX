@@ -73,3 +73,17 @@
 .r2CustomerApp .r2DecisionFlow,.r2CustomerApp .r2DecisionFlow>*{min-width:0;overflow-wrap:anywhere}
 .r2CustomerApp select{max-width:100%}
 @media(max-width:650px){.r2FarmShell{padding:14px}.r2CustomerApp .r2PlanTabs button{flex:1 1 40%}.r2FarmShell .customerFilterRow label{min-width:0}}
+
+.r2FarmShell .customerFilterRow label{min-width:0;grid-template-columns:minmax(0,1fr)}
+.r2FarmShell .customerFilterRow select{width:100%;min-width:0;box-sizing:border-box;text-overflow:ellipsis}
+.r2FarmShell{overflow-wrap:anywhere}
+.r2FarmShell h2{font-size:1.25rem;margin:20px 0 14px}
+.r2FarmShell h3{font-size:1rem}
+.r2DevicePanel{border:1px solid #dce6e1;border-radius:12px;padding:14px 18px}
+.r2DeviceHeader{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.r2DeviceHeader h3,.r2DevicePanel details{margin:0}
+.r2DevicePanel p{margin:6px 0}
+.r2FarmShell .r2Connections{grid-template-columns:repeat(2,minmax(0,1fr))}
+.r2FarmShell dl{display:grid;grid-template-columns:minmax(86px,auto) 1fr;gap:10px 20px}
+.r2FarmShell dd{margin:0}.r2FarmShell dt{color:#52645f}
+@media(max-width:680px){.r2FarmShell .r2Connections{grid-template-columns:minmax(0,1fr)}}

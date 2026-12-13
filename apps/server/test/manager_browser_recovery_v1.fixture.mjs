@@ -304,7 +304,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     const annual=page.getByRole('region',{name:'授权田块年度计划清单'});
     await annual.getByLabel('计划年度',{exact:true}).fill('2028');
     let overviewWrites=0;const overviewWatch=r=>{if(r.url().startsWith(origin+'/api/v1/manager/')&&r.method()!=='GET')overviewWrites++;};page.on('request',overviewWatch);
-    await annual.getByRole('button',{name:'读取已授权田块计划',exact:true}).click();
+    await annual.getByRole('button',{name:'刷新计划',exact:true}).click();
     const row=annual.getByRole('region',{name:'已保存田块计划'});
     await row.getByText('1,000 t',{exact:true}).waitFor();
     await row.getByText('100 ha',{exact:true}).waitFor();
@@ -312,7 +312,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     await annual.getByText('本次读取未返回该年度或日期待确认的计划。',{exact:true}).waitFor();
     await farmGo('资源资产');
     const resources=page.getByRole('region',{name:'已保存资源声明清单'});
-    await resources.getByRole('button',{name:'读取已授权田块计划',exact:true}).click();
+    await resources.getByRole('button',{name:'刷新计划',exact:true}).click();
     const resRow=resources.getByRole('region',{name:'已保存田块计划'});
     await resRow.getByText('预算上限',{exact:true}).waitFor();
     await resRow.getByRole('button',{name:'打开此田块计划',exact:true}).click();
@@ -530,6 +530,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
        const layout=await page.evaluate(()=>({viewport:innerWidth,documentWidth:document.documentElement.scrollWidth,title:document.title}));
        await page.screenshot({path:resolve(process.env.RUNNER_TEMP,'manager-customer-'+name+'.png'),fullPage:true});
        console.log('PRODUCT_CUSTOMER_PAGE_CAPTURE',JSON.stringify({name,...layout}));
+       assert.ok(layout.documentWidth<=layout.viewport,'Horizontal overflow on '+name);
       };
       await tab('工作');await page.getByRole('region',{name:'资料工作与报告'}).getByText(/经理反馈：维持计划/).waitFor();await capture('07-work-detail');
       await page.getByRole('button',{name:'返回工作清单',exact:true}).click();
