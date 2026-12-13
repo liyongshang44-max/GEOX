@@ -276,6 +276,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     await resRow.getByRole('button',{name:'打开此田块计划',exact:true}).click();
     await page.getByRole('region',{name:'资源约束',exact:true}).waitFor();
     await farm.getByRole('button',{name:'资源资产',exact:true}).click();
+    await page.getByRole('region',{name:'John Deere 数据连接'}).getByText(/未建立当前客户在线连接、田块绑定或事实写入/).waitFor();
     await page.getByRole('region',{name:'连接与数据来源'}).getByRole('button',{name:'打开所选田块的资料来源',exact:true}).click();
     const seasonArchive=page.getByRole('region',{name:'作物季档案与历史生产资料'});
     await seasonArchive.getByRole('button',{name:'重新读取作物季档案',exact:true}).click();
@@ -366,6 +367,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
        const constraint=page.getByLabel('季节灌溉目标 mm',{exact:true});
        if(!await constraint.isVisible())await constraints();
        await constraint.fill('0');
+       await page.getByLabel('种子标签品种代码',{exact:true}).fill('TEST_ONLY-W2-REVISED-VARIETY');
       }
       const next=await receive('PUT',programPath,()=>page.getByRole('button',{name:'保存新版本',exact:true}).click());
       assert.equal(next.payload.revision.previous_fact_id,work.draft.program_fact_id);
@@ -397,11 +399,13 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
      await page.getByRole('region',{name:'耕种前准备计划'}).getByText(/已保存草案 · 未派发/).waitFor();
      const low=await joint.r2.w2.addReport(5.2,null);
      const lo=await nextAndCapture(firstWork,low,true);
+     assert.equal(lo.next.payload.variety_code,'TEST_ONLY-W2-REVISED-VARIETY');
      const loResult=lo.captured.basis.manager_soil_diagnosis.result;
      assert.equal(loResult.assessments[0].diagnosis,'LOW_PH_RISK');assert.equal(loResult.candidate_work.length,1);
      await diagnosis.getByText(/pH 5\.2.*低 pH 风险/).waitFor();
      await page.getByRole('region',{name:'生产条件评估摘要'}).getByText('待处理补测候选：1 项（非执行任务）。',{exact:true}).waitFor();
      const firstFeedback=await feedback(firstWork,lo.captured,'REVISE');
+     assert.equal(firstFeedback.saved.feedback.decision_fields_version,'DECLARED_PROGRAM_INPUTS_WITH_VARIETY_V1');
      await tab('科学');await diagnosis.getByRole('button',{name:'采用此资料需求',exact:true}).click();
      assert.equal(await page.getByRole('navigation',{name:'计划工作台分区'}).getByRole('button',{name:'工作安排',exact:true}).getAttribute('aria-pressed'),'true');
      const secondWork=await draft(null);assert.equal(secondWork.draft.basis_fact_id,lo.captured.fact_id);
@@ -430,6 +434,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
      assert.equal(reports.documents.find(d=>d.document_id===low.document_id&&d.revision===low.revision).current_context_eligible,false);
      console.log('PASS PRODUCT_SOIL_CORRECTION_CONFIRM_NATIVE_READBACK_AND_HISTORICAL_PLAN_REFERENCE_TEST_ONLY');
      const hi=await nextAndCapture(secondWork,corrected,false);
+     assert.equal(hi.next.payload.variety_code,lo.next.payload.variety_code);
      const hiResult=hi.captured.basis.manager_soil_diagnosis.result;
      assert.equal(hiResult.assessments[0].diagnosis,'AT_OR_ABOVE_TARGET_PH');assert.equal(hiResult.candidate_work.length,0);
      assert.notEqual(hiResult.result_sha256,loResult.result_sha256);
@@ -448,6 +453,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
      const firstProgress=progress.locator('article').filter({hasText:firstWork.draft.reason});
      await firstProgress.getByRole('button',{name:'查看关联计划与决策依据',exact:true}).click();
      await page.getByRole('region',{name:'土壤酸度参考诊断'}).filter({hasText:'pH 5.2'}).waitFor();
+     await page.getByText('上一版本品种代码（经理声明）：TEST_ONLY-W2-REVISED-VARIETY',{exact:true}).waitFor();
      await tab('工作');await page.getByLabel('已保存资料工作',{exact:true}).selectOption(secondWork.fact_id);
      await page.getByRole('region',{name:'资料工作与报告'}).getByText(/经理反馈：维持计划/).waitFor();
      assert.equal(await page.getByRole('button',{name:'确认并保存计划反馈',exact:true}).count(),0);
