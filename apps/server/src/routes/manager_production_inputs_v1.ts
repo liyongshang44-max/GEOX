@@ -18,7 +18,7 @@ const arable=z.object({area_ha:amount.max(1000000),boundary_sha256:hex,provenanc
 const seed=z.object({crop_code:id,variety_name:label,supplier:label.nullable(),lot_code:label.nullable(),label_version:label.nullable(),maturity_system:label.nullable(),maturity_value:label.nullable(),provenance,original:original.nullable()}).strict().superRefine((v,c)=>{
  if((v.original!==null)!==(v.provenance.source_kind==='RETAINED_ORIGINAL')||(v.maturity_system===null)!==(v.maturity_value===null))c.addIssue({code:z.ZodIssueCode.custom,message:'SEED_SOURCE_OR_MATURITY_MISMATCH'});
 });
-const water=z.object({facility_ref:label.nullable(),water_source:label,flow_m3_per_h:amount.nullable(),operating_hours_per_day:z.number().finite().min(0).max(24).nullable(),covered_area_ha:amount.positive().nullable(),valid_from:day,valid_until:day,provenance:provenance.extend({source_kind:z.enum(['MANAGER_DECLARATION','MANAGER_TRANSCRIPTION'])})}).strict().refine(x=>x.valid_from<=x.valid_until);
+const water=z.object({facility_ref:label.nullable(),water_source:label,flow_m3_per_h:amount.nullable(),operating_hours_per_day:z.number().finite().min(0).max(24).nullable(),covered_area_ha:amount.positive().nullable(),valid_from:day,valid_until:day,provenance:provenance.extend({source_kind:z.enum(['MANAGER_DECLARATION','MANAGER_TRANSCRIPTION']),source_ref:label.refine(x=>x.length<=200)})}).strict().refine(x=>x.valid_from<=x.valid_until);
 const input=z.object({request_id:id,expected_fact_id:id.nullable(),correction_reason:label.nullable(),arable:arable.nullable(),seed:seed.nullable(),water:water.nullable()}).strict().superRefine((v,c)=>{
  if((v.expected_fact_id===null)!==(v.correction_reason===null)||v.expected_fact_id===null&&v.arable===null&&v.seed===null&&v.water===null)c.addIssue({code:z.ZodIssueCode.custom,message:'PRODUCTION_INPUT_REVISION_INVALID'});
 });
@@ -39,7 +39,9 @@ async function bind(c:PoolClient,a:ManagerAuthorityV1,s:string,write:boolean){
  need(p.rows.length<=1,'PRODUCTION_INPUT_BOUNDARY_AMBIGUOUS');
  let geo=p.rows[0]?.polygon_geojson_json??null;if(typeof geo==='string')geo=JSON.parse(geo);
  need(geo===null||validManagerPolygonV1(geo),'PRODUCTION_INPUT_BOUNDARY_INVALID');
- const boundary=geo===null?null:{sha256:sha256(JSON.stringify({type:geo.type,coordinates:geo.coordinates})),estimated_area_ha:managerBoundaryDerivedAreaM2V1(geo)!/10000};
+ const m2=geo===null?null:managerBoundaryDerivedAreaM2V1(geo);
+ need(geo===null||m2!==null&&Number.isFinite(m2)&&m2>0,'PRODUCTION_INPUT_BOUNDARY_AREA_INVALID');
+ const boundary=geo===null?null:{sha256:sha256(JSON.stringify({type:geo.type,coordinates:geo.coordinates})),estimated_area_ha:m2!/10000};
  return {season,boundary};
 }
 function validate(v:Input,b:Awaited<ReturnType<typeof bind>>){
@@ -47,7 +49,7 @@ function validate(v:Input,b:Awaited<ReturnType<typeof bind>>){
  for(const x of [v.arable,v.seed,v.water])need(!x||x.provenance.source_date<=today,'PRODUCTION_INPUT_SOURCE_DATE_INVALID',400);
  need(!v.seed||v.seed.crop_code===b.season.crop,'PRODUCTION_INPUT_CROP_MISMATCH',400);
  need(!v.arable||b.boundary&&v.arable.boundary_sha256===b.boundary.sha256,'PRODUCTION_INPUT_BOUNDARY_CHANGED');
- if(v.arable&&b.boundary)need(v.arable.area_ha<=b.boundary.estimated_area_ha,'PRODUCTION_INPUT_ARABLE_EXCEEDS_BOUNDARY_ESTIMATE',400);
+ // A geometric estimate is not an authoritative upper bound on manager-reported arable area.
  if(v.water)need(v.water.valid_from<=b.season.end_date&&v.water.valid_until>=b.season.start_date,'PRODUCTION_INPUT_WATER_PERIOD_OUTSIDE_SEASON',400);
 }
 async function history(c:PoolClient,a:ManagerAuthorityV1,s:string){
@@ -87,7 +89,7 @@ export function registerManagerProductionInputsV1(app:FastifyInstance,pool:Pool,
     }
    }else{
     const w=prev?.intent.water;
-    result={field_id:a.field_id,season:b.season,boundary:b.boundary,current:prev,versions,arable_boundary_current:prev?.intent.arable?prev.intent.arable.boundary_sha256===b.boundary?.sha256:null,seed_crop_current:prev?.intent.seed?prev.intent.seed.crop_code===b.season.crop:null,water_supply:w?calculateDeclaredWaterSupplyV1({flow_m3_per_h:w.flow_m3_per_h,operating_hours_per_day:w.operating_hours_per_day,covered_area_ha:w.covered_area_ha,source_label:w.provenance.source_ref}):null,semantics:'MANAGER_DECLARED_SEASONAL_INPUTS_ONLY',scientific_qualification:'NOT_ESTABLISHED',action_authority:false};
+    result={field_id:a.field_id,season:b.season,boundary:b.boundary,current:prev,versions,arable_boundary_current:prev?.intent.arable?prev.intent.arable.boundary_sha256===b.boundary?.sha256:null,arable_exceeds_boundary_estimate:prev?.intent.arable&&b.boundary&&prev.intent.arable.boundary_sha256===b.boundary.sha256?prev.intent.arable.area_ha>b.boundary.estimated_area_ha:null,seed_crop_current:prev?.intent.seed?prev.intent.seed.crop_code===b.season.crop:null,water_supply:w?calculateDeclaredWaterSupplyV1({flow_m3_per_h:w.flow_m3_per_h,operating_hours_per_day:w.operating_hours_per_day,covered_area_ha:w.covered_area_ha,source_label:w.provenance.source_ref}):null,semantics:'MANAGER_DECLARED_SEASONAL_INPUTS_ONLY',scientific_qualification:'NOT_ESTABLISHED',action_authority:false};
    }
    check();await c.query('COMMIT');if(!write)check();return reply.send({ok:true,test_only:true,production_eligible:false,item:result});
   }catch(e){if(c)await c.query('ROLLBACK').catch(()=>{});if(e instanceof ManagerAuthorityErrorV1||e instanceof Hold)return reply.code(e.status).send({ok:false,error:e.message});if(e instanceof z.ZodError)return reply.code(400).send({ok:false,error:'INVALID_INPUT'});req.log.error({sqlstate:(e as any)?.code??null},'production inputs transaction failed');return reply.code(503).send({ok:false,error:'PRODUCTION_INPUT_UNAVAILABLE'});}finally{c?.release();}

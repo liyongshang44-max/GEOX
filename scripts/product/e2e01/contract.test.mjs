@@ -237,3 +237,13 @@ test('W123 explicit second TEST_ONLY land uses existing identity and independent
  policy={...policy,revision:3,r2_w123_test_field:{...policy.r2_w123_test_field,status:'REVOKED',field_grants:[]}};
  assert.equal(await get(w123Field,'READ_FIELD_PROGRAM'),null);assert(!w123ReferenceEnabled(policy,g,subject));assert.equal((await d.resolveLandInventory({assertion:a})).grants.length,1);
 });
+
+
+test('P0 production inputs exact R2 original-field route only',()=>{
+ const path='/api/v1/manager/fields/'+field+'/seasons/season-fixture/production-inputs';
+ for(const m of ['GET','POST']){
+  assert(managerRoute(m,path,true));assert(!managerRoute(m,path,false));
+  for(const x of [path.replace(field,w123Field),path.replace(field,'foreign'),path+'?scope=x',path+'/extra',path.replace('season-fixture','..')])assert(!managerRoute(m,x,true));
+ }
+ for(const m of ['PUT','PATCH','DELETE','HEAD','OPTIONS'])assert(!managerRoute(m,path,true));
+});

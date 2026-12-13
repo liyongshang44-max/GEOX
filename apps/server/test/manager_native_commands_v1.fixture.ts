@@ -803,7 +803,7 @@ try{
  assert.equal(item.current.intent.arable.area_ha,98);assert.equal(item.versions[0].intent.arable.area_ha,99);
  assert.equal(item.current.intent.seed.original.base64,labelBytes.toString('base64'));assert.match(item.current.original_sha256,/^[a-f0-9]{64}$/);
  assert.equal(item.water_supply.volume_m3_per_day,1500);assert.equal(item.water_supply.equivalent_depth_mm_per_day,1.5);
- assert.equal(item.arable_boundary_current,true);assert.equal(item.action_authority,false);
+ assert.equal(item.arable_boundary_current,true);assert.equal(item.arable_exceeds_boundary_estimate,false);assert.equal(item.action_authority,false);
  assert.equal((await req('POST',inputs,{...changedInputs,request_id:'asset-stale'})).statusCode,409);
  assert.equal((await req('POST',inputs,{...changedInputs,request_id:'asset-bad',expected_fact_id:item.current.fact_id,water:{...intake.water,operating_hours_per_day:25}})).statusCode,400);
  assert.equal((await req('GET',inputs.replace('w2-isolated-season','missing-season'))).statusCode,404);
