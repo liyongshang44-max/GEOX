@@ -58,7 +58,8 @@ import {tmpdir} from 'node:os';
 import {resolve,join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {once} from 'node:events';
-import {digest} from '../src/domain/field/soil_csv_p2_v1.ts';
+import {digest,sha256} from '../src/domain/field/soil_csv_p2_v1.ts';
+import {readRetainedS2FieldReferenceV1} from '../src/services/retained_s2_field_reference_v1.js';
 import {retainedKnmiStationReferenceV1} from '../src/domain/agronomy/knmi_station_history_v1.ts';
 import {assertCompletedRecovery} from '../../../scripts/product/e2e01/adr-formal-run-admission.mjs';
 import {readManagerNativeReviewJournalV1} from '../src/routes/manager_native_review_v1.ts';
@@ -366,12 +367,36 @@ try{
  // Isolated customer transport fixture, never represented as a real satellite acquisition.
  const s2Geometry=derivedRead.json().geometry,version=String(derivedRead.json().geometry_updated_ts_ms);
  const ring=s2Geometry.coordinates[0],xs=ring.map((v:number[])=>v[0]),ys=ring.map((v:number[])=>v[1]);
- const testPng='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jP1sAAAAASUVORK5CYII=';
- s2Fixture={scope:{tenant_id:t,project_id:p,group_id:g,field_id:f},source:'CDSE_SENTINEL_2_L2A',boundary_version:version,boundary_sha256:digest({geometry:s2Geometry,updated_ts_ms:version}),receipt_sha256s:['a'.repeat(64)],grid:{bbox:[Math.min(...xs),Math.min(...ys),Math.max(...xs),Math.max(...ys)],crs:'EPSG:4326',width:1,height:1,nominal_resolution_m:10,resolution_basis:'APPROXIMATE_WGS84_GRID'},test_only:true,field_measurement:false,scientific_qualification:'NOT_ESTABLISHED',action_authority:false,rows:[{scene_id:'S2A_MSIL2A_20251101T000000_N0513_R051_T31UET_20251101T120000.SAFE',sensing_time_utc:'2025-11-01T00:00:00.000Z',status:'NO_VALID_PIXELS',ndvi:null,valid_coverage:0,valid_pixels:0,geometry_pixels:1,statistics_sha256:'b'.repeat(64),rgb_sha256:null,rgb_base64:null},{scene_id:'S2A_MSIL2A_20251102T000000_N0513_R051_T31UET_20251102T120000.SAFE',sensing_time_utc:'2025-11-02T00:00:00.000Z',status:'SCENE_REFERENCE_AVAILABLE',ndvi:0.4,valid_coverage:1,valid_pixels:1,geometry_pixels:1,statistics_sha256:'c'.repeat(64),rgb_sha256:'d'.repeat(64),rgb_base64:testPng}]};
+ // Use the actual retained-source loader, including provider-byte and RGBA validation.
+ // These three dates/pixels are explicitly synthetic test fixtures, not CDSE observations.
+ const s2Dir=await mkdtemp(join(tmpdir(),'geox-s2-display-fixture-'));
+ try{
+  const scope={tenant_id:t,project_id:p,group_id:g,field_id:f};
+  const grid={bbox:[Math.min(...xs),Math.min(...ys),Math.max(...xs),Math.max(...ys)],crs:'EPSG:4326',width:1,height:1,nominal_resolution_m:10,resolution_basis:'APPROXIMATE_WGS84_GRID'};
+  const dates=['2025-11-01','2025-11-02','2025-11-03'];
+  const pngs=[null,Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGPQCBD5DwACvAGMAXk+pwAAAABJRU5ErkJggg==','base64'),Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGMI0M37DwADpwHrk/6/0AAAAABJRU5ErkJggg==','base64')];
+  const ids=dates.map(d=>'S2A_MSIL2A_'+d.replaceAll('-','')+'T000000_N0513_R051_T31UET_'+d.replaceAll('-','')+'T120000.SAFE');
+  const requests:any[]=[],rows:any[]=[];
+  const asset=async(path:string,bytes:Buffer,ext:string)=>{const name='provider-'+String(requests.length+1).padStart(2,'0')+'.'+ext,hash=sha256(bytes);await writeFile(join(s2Dir,name),bytes);requests.push({path,http:200,asset:name,bytes:bytes.length,response_sha256:hash});return hash;};
+  const catalogHash=await asset('/catalog/v1/search',Buffer.from(JSON.stringify({type:'FeatureCollection',features:ids.map((id,i)=>({id,collection:'sentinel-2-l2a',properties:{datetime:dates[i]+'T00:00:00.000Z'}}))})),'json');
+  for(let i=0;i<dates.length;i++){
+   const from=dates[i]+'T00:00:00.000Z',to=new Date(Date.parse(from)+86400000).toISOString(),ndvi=i===0?null:i===1?0.4:0.6;
+   const stats=await asset('/statistics/v1',Buffer.from(JSON.stringify({status:'OK',geometryPixelCount:1,data:[{interval:{from,to},outputs:{ndvi:{bands:{B0:{stats:{sampleCount:1,noDataCount:i===0?1:0,mean:ndvi}}}}}}]})),'json');
+   const row:any={scene_id:ids[i],sensing_time_utc:from,status:i===0?'NO_VALID_PIXELS':'SCENE_REFERENCE_AVAILABLE',ndvi,valid_coverage:i===0?0:1,statistics_sha256:stats};
+   const png=pngs[i];if(png){const hash=await asset('/process/v1',png,'png'),file='S2-RGB-'+(i+1)+'.png';await writeFile(join(s2Dir,file),png);Object.assign(row,{valid_pixels:1,geometry_pixels:1,rgb_validation:'PNG_RGBA_DECODED_ALPHA_MATCH',rgb:{file,sha256:hash,bytes:png.length}});}
+   rows.push(row);
+  }
+  const receipt=Buffer.from(JSON.stringify({schema_version:'GEOX_MCFT_S2_OWNER_TEST_ONLY_LIVE_RECEIPT_V1',subject_sha:'3fc19d092c3967f981e4827de6cc4ab3128aecbf',scope,test_only:true,production_authorized:false,db_writes:0,owner_confirmed_source_use:true,boundary_version:version,boundary_sha256:digest({geometry:s2Geometry,updated_ts_ms:version}),grid,algorithm:'B08_MINUS_B04_OVER_SUM_SCL_4_5_6_POSITIVE_DENOMINATOR_NEAREST_V1',series_catalog_sha256:catalogHash,provider_requests:requests,rows}));
+  const path=join(s2Dir,'S2-RECEIPT.json');await writeFile(path,receipt);const pin=[{path,sha256:sha256(receipt)}];
+  s2Fixture=readRetainedS2FieldReferenceV1(pin,scope);assert.equal(s2Fixture.rows.length,3);assert.equal(s2Fixture.rows.filter(r=>r.rgb_base64!==null).length,2);
+  await writeFile(join(s2Dir,'S2-RGB-2.png'),Buffer.from('tampered'));assert.throws(()=>readRetainedS2FieldReferenceV1(pin,scope),/S2_RETAINED_ORIGINAL_INVALID/);
+  console.log('PASS PRODUCT_S2_RETAINED_SOURCE_HASH_STATS_AND_RGBA_TEST_ONLY');
+ }finally{await rm(s2Dir,{recursive:true,force:true});}
  const s2path=base+'/'+f+'/recorded-context';
- assert.equal((await req('GET',s2path)).json().retained_s2_reference.rows.length,2);
+ assert.equal((await req('GET',s2path)).json().retained_s2_reference.rows.length,3);
  s2Display=false;assert.equal((await req('GET',s2path)).json().retained_s2_reference,undefined);s2Display=true;
- const savedS2=s2Fixture;s2Fixture={...savedS2,boundary_version:'0'};assert.equal((await req('GET',s2path)).json().retained_s2_reference,undefined);s2Fixture=savedS2;
+ const savedS2=s2Fixture!;s2Fixture={...savedS2,boundary_version:'0'};assert.equal((await req('GET',s2path)).json().retained_s2_reference,undefined);
+ s2Fixture={...savedS2,grid:{...savedS2.grid,bbox:[0,0,1,1]}};assert.equal((await req('GET',s2path)).json().retained_s2_reference,undefined);s2Fixture=savedS2;
  const pre=await exerciseManagerBrowserRecovery(app,f,base+'/'+f+'/decision-bases',{realGateway:realManager,climate:!!climateHistory,r2:{preseason:true,s2:{revoke:()=>{s2Display=false;},restore:()=>{s2Display=true;}}}});
  s2Display=false;
  assert.equal(pre?.review_id,'review-no-soil');

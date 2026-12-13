@@ -134,6 +134,8 @@ export function registerManagerRecordedFieldContextV1(app:FastifyInstance,pool:P
      await c.query('COMMIT');c.release();c=undefined;current();
      if(rows.length!==1)return null;const v=rows[0],geometry=typeof v.polygon_geojson_json==='string'?JSON.parse(v.polygon_geojson_json):v.polygon_geojson_json,version=String(v.updated_ts_ms);
      if(geometry?.type!=='Polygon'||version!==data.boundary_version||digest({geometry,updated_ts_ms:version})!==data.boundary_sha256)return null;
+     const ring=geometry.coordinates[0] as number[][],xs=ring.map(p=>p[0]),ys=ring.map(p=>p[1]);
+     if(JSON.stringify(data.grid.bbox)!==JSON.stringify([Math.min(...xs),Math.min(...ys),Math.max(...xs),Math.max(...ys)]))return null;
      const next=await authority.authorize(token,field_id,'READ_FIELD_GEOMETRY');current();authority.assertCurrent(next,field_id,'READ_FIELD_GEOMETRY');
      if(!keys.every(k=>a[k]===next[k])||a.actor_id!==next.actor_id||a.credential_ref!==next.credential_ref||a.mapping_version!==next.mapping_version)return null;
      const again=await config.resolveS2Reference(next);current();if(!again||JSON.stringify(again)!==JSON.stringify(data))return null;
