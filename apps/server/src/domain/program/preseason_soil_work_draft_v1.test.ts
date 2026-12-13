@@ -52,3 +52,16 @@ test("active programs, promoted basis and injected execution fields are rejected
     const k=fixture();assert.throws(()=>preparePreseasonSoilWorkDraftV1({...k,intent:{...k.intent,...extra}}),/WORK_INTENT_INVALID/);
   }
 });
+
+test("optional manager window and resource need retain legacy draft identity and reject invalid details",()=>{
+ const i=fixture(),old=preparePreseasonSoilWorkDraftV1(i);
+ const details={declared_work_window:{start_date:"2027-02-01",end_date:"2027-02-05"},declared_resource_need:"Request laboratory sampling quotation"};
+ const d=preparePreseasonSoilWorkDraftV1({...i,intent:{...i.intent,...details}});
+ assert.equal(d.work_id,old.work_id);assert.notEqual(d.intent_sha256,old.intent_sha256);
+ assert.deepEqual(d.declared_work_window,details.declared_work_window);assert.equal(d.declared_resource_need,details.declared_resource_need);
+ assert.equal(d.work_window_semantics,"MANAGER_DECLARED_NOT_SCIENTIFIC_WINDOW");assert.equal(d.resource_need_semantics,"DECLARED_NOT_RESERVED_OR_CONFIRMED");
+ assert.equal(d.action_authority,false);assert.equal(d.status,"DRAFT");assert.equal(Object.hasOwn(old,"declared_work_window"),false);assert.equal(Object.hasOwn(old,"resource_need_semantics"),false);
+ for(const extra of [{declared_work_window:{start_date:"2027-02-30",end_date:"2027-03-01"}},{declared_work_window:{start_date:"2027-03-01",end_date:"2027-02-01"}},{declared_work_window:{...details.declared_work_window,scientific:true}},{declared_resource_need:""},{declared_resource_need:null}]){
+  assert.throws(()=>preparePreseasonSoilWorkDraftV1({...i,intent:{...i.intent,...extra}}),/WORK_INTENT_INVALID/);
+ }
+});

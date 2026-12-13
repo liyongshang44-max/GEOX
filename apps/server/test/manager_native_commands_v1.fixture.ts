@@ -658,7 +658,17 @@ try{
  assert.equal(w2LowFeedback.item.feedback.soil_diagnosis.result_sha256,lowDiagnosis.result_sha256);
  assert.equal(w2LowFeedback.item.feedback.soil_diagnosis.candidate_work.length,1);
  assert.equal(w2LowFeedback.item.feedback.scientific_consumption,'TEST_ONLY_REFERENCE_EVALUATED');
- const w2SecondWork=await draftW2(w2LowVersion,w2LowBasis,'w2-check-correction','TEST_ONLY review corrected report following low pH reference candidate');
+ const w2Window={start_date:'2027-02-01',end_date:'2027-02-05'};
+ const w2DeclaredIntent={request_id:'w2-check-correction',expected_program_fact_id:w2LowVersion.fact_id,basis_fact_id:w2LowBasis.fact_id,reason:'TEST_ONLY review corrected report following low pH reference candidate',responsible_party:null,declared_work_window:w2Window,declared_resource_need:'TEST_ONLY request laboratory quotation'};
+ const w2WorkResponse=await req('POST',w2ProgramPath+'/soil-work',w2DeclaredIntent);assert.equal(w2WorkResponse.statusCode,200,w2WorkResponse.body);
+ const w2SecondWork=w2WorkResponse.json().item;
+ assert.deepEqual(w2SecondWork.draft.declared_work_window,w2Window);assert.equal(w2SecondWork.draft.declared_resource_need,w2DeclaredIntent.declared_resource_need);
+ assert.equal(w2SecondWork.draft.work_window_semantics,'MANAGER_DECLARED_NOT_SCIENTIFIC_WINDOW');assert.equal(w2SecondWork.draft.resource_need_semantics,'DECLARED_NOT_RESERVED_OR_CONFIRMED');
+ assert.equal(w2SecondWork.draft.action_authority,false);assert.equal(w2SecondWork.draft.status,'DRAFT');
+ const w2Replay=await req('POST',w2ProgramPath+'/soil-work',w2DeclaredIntent);assert.equal(w2Replay.statusCode,200,w2Replay.body);assert.equal(w2Replay.json().item.idempotent_replay,true);
+ assert.equal((await req('POST',w2ProgramPath+'/soil-work',{...w2DeclaredIntent,declared_resource_need:'different need'})).statusCode,409);
+ assert.equal((await req('POST',w2ProgramPath+'/soil-work',{...w2DeclaredIntent,declared_work_window:{start_date:'2027-02-30',end_date:'2027-03-01'}})).statusCode,400);
+
  const corrected=await uploadW2(6.2,low);
  assert.equal(low.revision,1);assert.equal(corrected.revision,2);assert.equal(corrected.previous_original_sha256,low.original_sha256);
  assert.notEqual(low.original_sha256,corrected.original_sha256);assert.notEqual(low.candidate_sha256,corrected.candidate_sha256);assert.equal(low.boundary_sha256,corrected.boundary_sha256);
@@ -684,6 +694,12 @@ try{
  assert.equal((await req('GET',w2HighFeedback.path)).statusCode,403);
  grants.add('READ_SOIL_DOCUMENT');
  proof('FOP_W2_NATIVE_PG_ACTUAL_ADR_RESULT_SUCCESSOR_BASIS_FEEDBACK_AND_HISTORY_TEST_ONLY');
+ const w2WorkRead=await req('GET',w2ProgramPath+'/soil-work');assert.equal(w2WorkRead.statusCode,200,w2WorkRead.body);
+ const w2Items=w2WorkRead.json().item;
+ assert.deepEqual(w2Items.find((x:any)=>x.fact_id===w2SecondWork.fact_id).draft,w2SecondWork.draft);
+ assert.deepEqual(w2Items.find((x:any)=>x.fact_id===w2FirstWork.fact_id).draft,w2FirstWork.draft);
+ assert.equal(Object.hasOwn(w2FirstWork.draft,'declared_work_window'),false);
+ proof('FOP_NATIVE_PG_DECLARED_WORK_WINDOW_RESOURCE_NEED_LEGACY_FEEDBACK_TEST_ONLY');
  proof('FOP_NATIVE_PG_VARIETY_ONLY_REVISE_MAINTAIN_REJECTED_AND_HISTORY_TEST_ONLY');
  assert.deepEqual(evaluate(await loadW2(low,false)),lowDiagnosis);
  assert.equal(evaluatePreseasonSoilAcidityV1({target:{...w2Target,scope:{...w2Scope,field_id:'wrong-field'}},report_scope:w2Scope,expected_report:hi.metadata,report:hi}).status,'NOT_EVALUATED');
