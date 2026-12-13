@@ -368,7 +368,7 @@ function SeasonIntakeEditor({field,season,kind,transport,dirty,locked,onReturn}:
  const [draft,setDraft]=React.useState<Record<string,string>>({}),[original,setOriginal]=React.useState<IntakeOriginal|null>(null),[historicalOriginal,setHistoricalOriginal]=React.useState<{name:string;base64:string}|null>(null);
  const [pending,setPending]=React.useState<string|null>(null);
  const alive=React.useRef(true),active=React.useRef(false),readSeq=React.useRef(0),pendingRef=React.useRef<string|null>(null),base=React.useRef<string|null>(null);
- const updatePending=(v:string|null)=>{pendingRef.current=v;setPending(v);};
+ const updatePending=(v:string|null)=>{pendingRef.current=v;locked.current=active.current||v!==null;setPending(v);};
  const get=async()=>{
   const x=await readIntakeRequest<IntakeRead>(transport,"GET",path);
   if(x.field_id!==field||x.season?.season_id!==season.season_id||x.season.crop!==season.crop||x.scientific_qualification!=="NOT_ESTABLISHED"||x.semantics!==(historical?"MANAGER_DECLARED_HISTORICAL_PRODUCTION_ONLY":"MANAGER_DECLARED_SEASONAL_INPUTS_ONLY")||(historical?x.execution_authority!==false:x.action_authority!==false)||!Array.isArray(x.versions)||x.versions.some((v,i)=>!id(v.fact_id)||v.previous_fact_id!==(i?x.versions[i-1].fact_id:null)||(historical?!v.record:!v.intent))||((x.current?.fact_id??null)!==(x.versions.at(-1)?.fact_id??null)))throw Error("资料范围或版本不一致");
@@ -376,7 +376,7 @@ function SeasonIntakeEditor({field,season,kind,transport,dirty,locked,onReturn}:
  };
  const reconcile=async()=>{
   if(active.current)return;const n=++readSeq.current;setStatus("正在读取已保存资料");
-  try{const x=await get();if(!alive.current||n!==readSeq.current)return;setView(x);
+  try{const x=await get();if(!alive.current||n!==readSeq.current||document.visibilityState==="hidden")return;setView(x);
    if(pendingRef.current){const v=x.versions.find(v=>(historical?v.request_id:v.intent?.request_id)===pendingRef.current);if(v){updatePending(null);setEditing(false);setSaved(true);setStatus("已保存并回读确认");}else setStatus("上次保存结果尚未确认；未再次提交。");}
    else setStatus(x.current?"已读取已保存资料":"当前授权范围内尚无保存记录");
   }catch(e){if(alive.current&&n===readSeq.current){setView(null);setStatus(intakeError(e));if(e instanceof ManagerApiError&&(e.status===401||e.status===403)){setEditing(false);setDraft({});setOriginal(null);setHistoricalOriginal(null);}}}
@@ -386,7 +386,7 @@ function SeasonIntakeEditor({field,season,kind,transport,dirty,locked,onReturn}:
  const existing=view?.current,asset=existing?.intent,record=existing?.record,selected=historical?record:asset?.[kind as "arable"|"seed"|"water"];
  const begin=()=>{
   if(!view||pending||busy)return;
-  const row=(selected??{}) as Record<string,unknown>,p=(row.provenance??row) as Record<string,unknown>;
+  const row=(selected??{}) as unknown as Record<string,unknown>,p=(row.provenance??row) as Record<string,unknown>;
   const x:Record<string,string>={};for(const [k,v] of Object.entries(row))if(typeof v==="string"||typeof v==="number")x[k]=String(v);
   x.source_ref=String(p.source_ref??"");x.source_date=String(p.source_date??"");x.reason="";x.source_kind=historical?"MANAGER_TRANSCRIPTION":String(p.source_kind??"MANAGER_DECLARATION");
   if(historical&&record?.original_name&&record.original_base64){setHistoricalOriginal({name:record.original_name,base64:record.original_base64});x.source_kind="RETAINED_ORIGINAL";}else setHistoricalOriginal(null);
@@ -399,7 +399,7 @@ function SeasonIntakeEditor({field,season,kind,transport,dirty,locked,onReturn}:
  const attach=async(file:File|undefined)=>{if(!file)return;if(file.size===0||file.size>65536||!["application/pdf","image/jpeg","image/png","text/plain"].includes(file.type)){setStatus("原件必须为 PDF、JPEG、PNG 或文本且不超过 64 KiB。");return;}try{const bytes=new Uint8Array(await file.arrayBuffer());let raw="";for(const byte of bytes)raw+=String.fromCharCode(byte);if(!alive.current)return;const o={name:file.name,media_type:file.type as IntakeOriginal["media_type"],base64:btoa(raw)};if(historical)setHistoricalOriginal({name:o.name,base64:o.base64});else setOriginal(o);setDraft(d=>({...d,source_kind:"RETAINED_ORIGINAL"}));}catch{setStatus("无法读取原件");}};
  const save=async()=>{
   if(active.current||locked.current||pending||!view||!editing)return;active.current=true;locked.current=true;setBusy(true);++readSeq.current;setStatus("正在核对原版本");
-  let request:string|null=null;
+  let request:string|null=null,acknowledged=false;
   try{
    const fresh=await get();if((fresh.current?.fact_id??null)!==base.current){setView(fresh);setEditing(false);throw Error("已保存资料发生变化，请核对最新版本后重新编辑。");}
    const reason=base.current?required("reason"):null,source_ref=required("source_ref"),source_date=required("source_date");
@@ -417,11 +417,11 @@ function SeasonIntakeEditor({field,season,kind,transport,dirty,locked,onReturn}:
     body=next;
    }
    updatePending(request);setStatus("正在保存资料");const ack=await readIntakeRequest<{fact_id:string;idempotent_replay:boolean}>(transport,"POST",path,body);
-   if(!id(ack.fact_id))throw Error("保存回执不完整");
+   acknowledged=true;if(!id(ack.fact_id))throw Error("保存回执不完整");
    const result=await get();if(!result.versions.some(v=>v.fact_id===ack.fact_id&&(historical?v.request_id:v.intent?.request_id)===request))throw Error("保存回执尚未在历史中确认");
    if(alive.current){setView(result);updatePending(null);setEditing(false);setSaved(true);setStatus("已保存并回读确认");}
-  }catch(e){if(alive.current){if(e instanceof ManagerApiError&&[400,403,404,409].includes(e.status)&&!e.unknownWrite){updatePending(null);if(e.status===403){setView(null);setEditing(false);}}setStatus(pendingRef.current?"保存结果尚未确认。请重新读取，不要再次提交。":intakeError(e));}}
-  finally{active.current=false;locked.current=false;if(alive.current)setBusy(false);}
+  }catch(e){if(alive.current){if(!acknowledged&&e instanceof ManagerApiError&&[400,403,404,409].includes(e.status)&&!e.unknownWrite){updatePending(null);if(e.status===403){setView(null);setEditing(false);}}setStatus(pendingRef.current?"保存结果尚未确认。请重新读取，不要再次提交。":intakeError(e));}}
+  finally{active.current=false;locked.current=!!pendingRef.current;if(alive.current)setBusy(false);}
  };
  const summary=(v:IntakeVersion)=>{const a=v.intent,r=v.record;return historical&&r?["实际播种 "+(r.planting_date??"未知")+" · "+valueText(r.planted_area_ha," ha"),"实际收获 "+(r.harvest_date??"未知")+" · "+valueText(r.harvested_area_ha," ha"),"收获重量 "+valueText(r.harvested_mass,r.mass_unit?" "+r.mass_unit:"")+" · 含水率 "+valueText(r.moisture_pct,"%"),"来源："+r.source_ref+" · "+r.source_date]:kind==="arable"&&a?.arable?["实际可耕面积："+valueText(a.arable.area_ha," ha"),"来源："+a.arable.provenance.source_ref+" · "+a.arable.provenance.source_date]:kind==="seed"&&a?.seed?["品种："+a.seed.variety_name,"供应商："+(a.seed.supplier??"未知")+" · 批次："+(a.seed.lot_code??"未知"),"熟期："+(a.seed.maturity_system??"未知")+" "+(a.seed.maturity_value??""),"来源："+a.seed.provenance.source_ref+" · "+a.seed.provenance.source_date]:kind==="water"&&a?.water?["供水来源："+a.water.water_source,"流量 "+valueText(a.water.flow_m3_per_h," m³/h")+" · 每日 "+valueText(a.water.operating_hours_per_day," h"),"覆盖 "+valueText(a.water.covered_area_ha," ha")+" · "+a.water.valid_from+" — "+a.water.valid_until,"来源："+a.water.provenance.source_ref+" · "+a.water.provenance.source_date]:["此版本尚未登记该项"];
  };
