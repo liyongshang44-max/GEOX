@@ -241,7 +241,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
    }
    assert.equal(await page.locator("article.r2Candidate").count(),0,"comparison must be opt-in");
    if(joint.r2.singleCrop){
-    await tab('计划',false);await page.getByRole('button',{name:'已确定玉米 · 新建计划季',exact:true}).click();
+    await tab('总览',false);const newPlanStart=page.getByRole('region',{name:'现在可以做什么'});let entryWrites=0;const entryWatch=r=>{if(r.url().startsWith(origin+'/api/v1/manager/')&&r.method()!=='GET')entryWrites++;};page.on('request',entryWatch);await newPlanStart.getByRole('button',{name:'制定玉米生产计划',exact:true}).click();await page.getByLabel('计划开始日期',{exact:true}).waitFor();assert.equal(entryWrites,0);page.off('request',entryWatch);console.log('PASS PRODUCT_MANAGER_DIRECT_NEW_CORN_FORM_NO_WRITE_TEST_ONLY');
     await page.getByLabel('计划开始日期',{exact:true}).fill('2028-04-01');
     await page.getByLabel('计划结束日期',{exact:true}).fill('2028-10-01');
     await page.getByLabel('计划种植面积 ha',{exact:true}).fill('100');
@@ -354,7 +354,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     const currentContext=page.getByRole('region',{name:'当前生产计划'});await currentContext.getByRole('button',{name:'查看计划工作',exact:true}).click();
     await page.getByRole('heading',{name:'生产准备工作与修订反馈',exact:true}).waitFor();
     await currentContext.getByRole('button',{name:'返回当前计划',exact:true}).click();
-    await page.getByText('计划版本与历史',{exact:true}).waitFor();assert.equal(customerNavWrites,0);page.off('request',customerNavWatch);console.log('PASS PRODUCT_MANAGER_DISCOVER_SAVED_PLAN_AND_WORK_DIRECT_NO_WRITE_TEST_ONLY');
+    await page.getByText('计划版本与历史',{exact:true}).waitFor();await page.getByRole('region',{name:'当前计划下一步'}).getByRole('button').waitFor();assert.equal(customerNavWrites,0);page.off('request',customerNavWatch);console.log('PASS PRODUCT_MANAGER_DISCOVER_SAVED_PLAN_AND_WORK_DIRECT_NO_WRITE_TEST_ONLY');
     await tab('计划');
     await page.getByText('目标总产量：1,000 t（经理声明目标，非科学预测）',{exact:true}).waitFor();
     assert.equal(await page.getByLabel('计划计量含水率 %',{exact:true}).inputValue(),'');
