@@ -906,7 +906,13 @@ try{
  const early=await syncDeereOnceV1(port);assert.equal(early.status,'NOT_DUE');assert.equal(calls,4);
  clock+=3600001;const second=await syncDeereOnceV1(port);assert.equal(second.status,'UNCHANGED');assert.equal(second.counts.new_objects,0);assert.equal(calls,8);
  clock+=3600001;const prior=state;const denied=await syncDeereOnceV1({...port,request:async()=>({status:401,bytes:Buffer.from('{}')})});assert.equal(denied.status,'REAUTH_REQUIRED');assert.equal(state,prior);
- grant={...grant,active:false};const revoked=await syncDeereOnceV1(port);assert.equal(revoked.status,'SOURCE_GRANT_INACTIVE');assert.equal(calls,8);
+ // A second page must stay on the exact field operations endpoint.
+ const beforeBadPage=state;const badPage=await syncDeereOnceV1({...port,request:async(url:string,init:any)=>{
+  if(url===root+'/fieldOperations')return {status:200,bytes:Buffer.from(JSON.stringify({total:1,values:[],links:[pl('self',url),pl('next','https://untrusted.invalid/fieldOperations?page=2')]}))};
+  return port.request(url,init);
+ }});assert.equal(badPage.status,'OPERATION_PAGE_SCOPE');assert.equal(state,beforeBadPage);
+ const beforeRevoke=calls;
+ grant={...grant,active:false};const revoked=await syncDeereOnceV1(port);assert.equal(revoked.status,'SOURCE_GRANT_INACTIVE');assert.equal(calls,beforeRevoke);
  proof('ASSET_DEERE_BOUNDED_SYNC_REFRESH_ROTATION_INCREMENTAL_RECOVERY_TEST_ONLY');
  }
 

@@ -29,6 +29,7 @@ export async function syncDeereOnceV1(p){
   need(auth.status===200,'OAUTH_HTTP_'+auth.status);
   const tok=json(auth.bytes);need(safeToken(tok.access_token)&&String(tok.token_type).toLowerCase()==='bearer'&&Number.isFinite(tok.expires_in)&&tok.expires_in>0,'OAUTH_RESPONSE_INVALID');
   if(tok.refresh_token!==undefined){need(safeToken(tok.refresh_token),'OAUTH_REFRESH_INVALID');if(tok.refresh_token!==creds.refresh_token)await p.saveCredentials({...creds,refresh_token:tok.refresh_token});}
+  await allowed();
   const token=tok.access_token, tokenDeadline=now()+tok.expires_in*1000;
   const snapshots=[];
   const get=async(name,url)=>{
