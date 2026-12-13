@@ -849,6 +849,8 @@ try{
  console.log('ASSET_P0_PRODUCTION_INPUTS_TEST_ONLY '+JSON.stringify({versions:item.versions.map((x:any)=>({fact_id:x.fact_id,previous_fact_id:x.previous_fact_id,original_sha256:x.original_sha256})),arable:item.current.intent.arable.area_ha,water:item.water_supply.volume_m3_per_day}));
  proof('ASSET_P0_NATIVE_PG_SEASON_INPUTS_SAVE_CORRECT_READ_SCOPE_TEST_ONLY');
 
+
+ { // Keep all new fixture locals scoped independently of earlier acceptance lanes.
  // Long-lived declaration before a production season exists; reuse original native field and facts.
  archiveEnabled=true;allowCreate=true;const archivePath=base+'/'+archiveField+'/asset-archive';
  const registered=await req('POST',base,{field_id:archiveField,name:'TEST_ONLY long-lived archive',area_ha:null});assert.equal(registered.statusCode,200,registered.body);allowCreate=false;
@@ -885,5 +887,6 @@ try{
  grants.delete('WRITE_FIELD_ASSET_ARCHIVE');assert.equal((await req('POST',archivePath,longCorrection)).statusCode,403);
  assert.equal((await admin.query("SELECT count(*)::int AS n FROM public.facts WHERE source='manager/field-asset-archive/v1'")).rows[0].n,3);
  proof('ASSET_P0_NATIVE_PG_LONG_TERM_ARCHIVE_WITHOUT_SEASON_AND_EXACT_SEASON_REFERENCE_TEST_ONLY');
+ }
 
 }finally{await app.close();await runtime.end();await admin.end();}
