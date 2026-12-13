@@ -197,10 +197,11 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
    await farmGo('资源资产');
    assert.equal(await page.getByRole('region',{name:'资源约束'}).isVisible(),false);
    if(automaticResource)assert.equal((await automaticResource).status(),200);
+   if(joint.r2.s2)await page.getByRole('region',{name:'卫星数据连接'}).getByText(/本次已处理部分场景，仍有待处理.*最近检查：2025-11-05.*最近有效影像：2025-11-03/).waitFor();
    if(joint.r2.resources){
     const panel=page.getByRole('region',{name:'田块设备档案'}),url=origin+root+'/resources';
     let writes=0;const watch=r=>{if(r.url().startsWith(origin+'/api/v1/manager/')&&r.method()!=='GET')writes++;};page.on('request',watch);
-    const refresh=async(status)=>{const pending=page.waitForResponse(r=>r.url()===url&&r.request().method()==='GET');await panel.getByRole('button',{name:'读取设备档案',exact:true}).click();const response=await pending;assert.equal(response.status(),status);return response;};
+    const refresh=async(status)=>{const pending=page.waitForResponse(r=>r.url()===url&&r.request().method()==='GET');await panel.getByRole('button',{name:'刷新设备档案',exact:true}).click();const response=await pending;assert.equal(response.status(),status);return response;};
     const got=await refresh(200);const native=await got.json();assert.equal(native.field_id,field);assert.equal(native.action_authority,false);assert.equal(native.devices[0].device_id,'w1-browser-resource-device');
     await panel.getByText('TEST_ONLY browser sprayer',{exact:true}).waitFor();await panel.getByText('SPRAY',{exact:true}).waitFor();assert.equal(await panel.getByText('FIXTURE_SECRET_NOT_DISPLAYED',{exact:true}).count(),0);
     joint.r2.resources.revoke();await refresh(403);await panel.getByText('当前无设备档案读取权限',{exact:true}).waitFor();assert.equal(await panel.getByRole('article',{name:'已绑定设备'}).count(),0);
@@ -383,6 +384,8 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
      const diagnosis=page.getByRole('region',{name:'土壤酸度参考诊断'});
      const draft=async(reason)=>{
       await tab('工作');
+      const backToWork=page.getByRole('button',{name:'返回工作清单',exact:true});
+      if(await backToWork.isVisible())await backToWork.click();
       const rows=await receive('GET',workPath,()=>page.getByRole('button',{name:'读取资料工作',exact:true}).click());
       if(reason)await page.getByLabel('资料需求原因',{exact:true}).fill(reason);
       else assert.match(await page.getByLabel('资料需求原因',{exact:true}).inputValue(),/补测缓冲 pH 或石灰需求/);
@@ -483,6 +486,8 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
      await diagnosis.getByText(/此参考规则未触发补充检测候选/).waitFor();
      await page.getByRole('region',{name:'生产条件评估摘要'}).getByText('待处理补测候选：0 项（非执行任务）。',{exact:true}).waitFor();
      const secondFeedback=await feedback(secondWork,hi.captured,'MAINTAIN');
+     assert.equal(await page.getByLabel('资料需求原因',{exact:true}).isVisible(),false);
+     await page.getByRole('button',{name:'返回工作清单',exact:true}).click();
      await page.getByRole('button',{name:'核对工作反馈状态',exact:true}).click();
      const workSummary=page.getByRole('region',{name:'准备工作反馈清单'});
      await workSummary.getByText('报告版本 '+low.revision+' · 修订计划',{exact:true}).waitFor();
@@ -527,6 +532,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
        console.log('PRODUCT_CUSTOMER_PAGE_CAPTURE',JSON.stringify({name,...layout}));
       };
       await tab('工作');await page.getByRole('region',{name:'资料工作与报告'}).getByText(/经理反馈：维持计划/).waitFor();await capture('07-work-detail');
+      await page.getByRole('button',{name:'返回工作清单',exact:true}).click();
       await page.getByRole('button',{name:'核对工作反馈状态',exact:true}).click();await page.getByRole('region',{name:'准备工作反馈清单'}).getByText('报告版本 '+corrected.revision+' · 维持计划',{exact:true}).waitFor();
       await capture('06-work-list');
       await tab('总览');await page.getByRole('region',{name:'耕种前准备计划'}).getByText(/隔离参考诊断：.*pH 6\.2/).waitFor();await capture('01-overview');
@@ -837,7 +843,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     if(expected.restoreCapture){
      assert.equal(ar.status(),403,await ar.text());
      await page.getByRole('alert').filter({hasText:'经营计划已保存；决策资料未确认'}).waitFor();
-     await page.reload();
+     await page.reload();await enterField();
      await tab('计划',false);await page.getByLabel('已有经营计划',{exact:true}).selectOption(program.payload.program_id);
      await page.getByText('经营计划已保存，决策资料尚未确认。',{exact:true}).waitFor();
      await expected.restoreCapture();

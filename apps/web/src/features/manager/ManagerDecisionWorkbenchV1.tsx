@@ -200,7 +200,49 @@ function FieldDeviceReadView({field,transport}:{field:string;transport:ManagerTr
   document.addEventListener("visibilitychange",visibility);void read();
   return()=>{alive=false;++serial;if(timer!==undefined)clearTimeout(timer);document.removeEventListener("visibilitychange",visibility);};
  },[field,transport,request]);
- return <section aria-label="田块设备档案"><h3>当前田块设备档案</h3><p>当前田块绑定记录，不代表设备在线或可用。</p><details><summary>读取范围与限制</summary><p>仅读取独立授权的当前唯一绑定设备；不提供安装位置或控制权。切换田块或重新读取时清除旧清单。</p></details><button type="button" className="customerButton" onClick={refresh}>读取设备档案</button><p role="status">{state.status}</p>{state.data&&<>{state.data.devices.length===0?<p>授权范围内未返回当前绑定设备。</p>:state.data.devices.map(d=><article className="r2WorkSummary" key={d.device_id} aria-label="已绑定设备"><h4>{d.display_name||d.device_id}</h4><dl><dt>设备标识</dt><dd>{d.device_id}</dd><dt>类型</dt><dd>{d.device_mode??"未知"}</dd><dt>能力</dt><dd>{d.capabilities===null?"能力未知":d.capabilities.join("、")||"未登记能力"}</dd><dt>绑定时间</dt><dd>{new Date(d.bound_ts_ms).toISOString()}</dd><dt>能力更新时间</dt><dd>{d.capability_updated_ts_ms===null?"未知":new Date(d.capability_updated_ts_ms).toISOString()}</dd></dl><p>来源：当前设备绑定记录；安装及实际可用性未知。</p></article>)}</>}</section>;
+ return <section aria-label="田块设备档案"><h3>当前田块设备档案</h3><p>当前田块绑定记录，不代表设备在线或可用。</p><details><summary>读取范围与限制</summary><p>仅读取独立授权的当前唯一绑定设备；不提供安装位置或控制权。切换田块或重新读取时清除旧清单。</p></details><button type="button" className="customerButton" onClick={refresh}>刷新设备档案</button><p role="status">{state.status}</p>{state.data&&<>{state.data.devices.length===0?<p>授权范围内未返回当前绑定设备。</p>:state.data.devices.map(d=><article className="r2WorkSummary" key={d.device_id} aria-label="已绑定设备"><h4>{d.display_name||d.device_id}</h4><dl><dt>设备标识</dt><dd>{d.device_id}</dd><dt>类型</dt><dd>{d.device_mode??"未知"}</dd><dt>能力</dt><dd>{d.capabilities===null?"能力未知":d.capabilities.join("、")||"未登记能力"}</dd><dt>绑定时间</dt><dd>{new Date(d.bound_ts_ms).toISOString()}</dd><dt>能力更新时间</dt><dd>{d.capability_updated_ts_ms===null?"未知":new Date(d.capability_updated_ts_ms).toISOString()}</dd></dl><p>来源：当前设备绑定记录；安装及实际可用性未知。</p></article>)}</>}</section>;
+}
+function checkedSatellite(field:string,boundary:Boundary|null,recorded:RetainedPublicContext|null){
+ if(!boundary?.geometry||boundary.field_id!==field||recorded?.field_id!==field||recorded.action_authority!==false)return null;
+ const derived=boundary?.derived_boundary_area;
+ const boundaryArea=derived&&derived.semantics==='BOUNDARY_DERIVED_ESTIMATE_ONLY'&&derived.geometry_updated_ts_ms===boundary?.geometry_updated_ts_ms&&Number.isFinite(derived.area_ha)&&derived.area_ha>0?derived:null;
+ const s2Ref=recorded?.retained_s2_reference;
+ const satellite=s2Ref?.source==="CDSE_SENTINEL_2_L2A"&&s2Ref.scope?.field_id===field&&s2Ref.action_authority===false&&s2Ref.test_only===true&&s2Ref.field_measurement===false&&s2Ref.scientific_qualification==="NOT_ESTABLISHED"&&s2Ref.geometry_sha256===boundaryArea?.geometry_sha256&&s2Ref.boundary_version===String(boundary?.geometry_updated_ts_ms)&&Date.parse(s2Ref.valid_until)>Date.now()&&Array.isArray(s2Ref.rows)&&s2Ref.rows.length>0&&s2Ref.rows.length<=12&&(!s2Ref.sync||s2Ref.sync.schedule_verified===false&&Date.parse(s2Ref.sync.display_valid_until)>Date.now())?s2Ref:null;
+ return satellite;
+}
+function satelliteStatus(sync:RetainedS2Reference["sync"]){
+ return sync?({UPDATED:'已取得新场景',NO_NEW_SCENES:'本次检查无新场景',MORE_NEW_SCENES:'本次已处理部分场景，仍有待处理',RATE_LIMITED:'来源限流',SOURCE_OR_STORAGE_FAILURE:'来源或存储异常',NOT_RUN:'尚无完成检查'} as Record<string,string>)[sync.last_status]??'来源请求异常':'自动结果未连接或当前不可读取';
+}
+function SatelliteConnection({field,transport,onOpen}:{field:string;transport:ManagerTransport;onOpen:()=>void}){
+ const [summary,setSummary]=React.useState("正在读取…");
+ const [refresh,setRefresh]=React.useState(0);
+ React.useEffect(()=>{
+  let generation=0,timer:number|undefined;
+  const read=async()=>{
+   const ticket=++generation;
+   window.clearTimeout(timer);
+   setSummary("正在读取…");
+   if(document.hidden)return;
+   try{
+    const api=managerApi(transport);
+    const [boundary,recorded]=await Promise.all([api.boundary(field),api.recordedContext(field)]);
+    if(ticket!==generation)return;
+    const data=checkedSatellite(field,boundary,recorded);
+    if(!data){setSummary("暂无可展示的当前田块影像");return;}
+    const valid=[...data.rows].reverse().find(r=>r.status==="SCENE_REFERENCE_AVAILABLE");
+    const sync=data.sync;
+    const until=Math.min(Date.parse(data.valid_until),sync?Date.parse(sync.display_valid_until):Infinity);
+    setSummary("历史影像可读 · "+satelliteStatus(sync)+"。最近检查："+(sync?.last_checked_at??"未知")+"。最近有效影像："+(valid?.sensing_time_utc??"暂无")+"。持续自动同步尚未验证。");
+    timer=window.setTimeout(()=>setSummary("展示期限已到，请刷新"),Math.min(2147483647,Math.max(0,until-Date.now())));
+   }catch(e){if(ticket===generation)setSummary(e instanceof ManagerApiError&&e.status===403?"当前无读取权限":e instanceof ManagerApiError&&e.status===401?"登录已失效":"暂不可读取，请刷新");}
+  };
+  document.addEventListener("visibilitychange",read);void read();
+  return()=>{++generation;window.clearTimeout(timer);document.removeEventListener("visibilitychange",read);};
+ },[field,transport,refresh]);
+ return <section aria-label="卫星数据连接"><strong>Sentinel-2 卫星影像</strong><p role="status">{summary}</p>
+ <button type="button" className="customerButton" onClick={onOpen}>查看田块监测</button>
+ <button type="button" className="customerButton" onClick={()=>setRefresh(n=>n+1)}>刷新卫星状态</button>
+ <details><summary>影像来源与时间</summary>Copernicus Data Space · 仅查询已留存资料。时间为协调世界时，检查时间不代表成功下载，最近成功下载时间未知。无设备控制权限。</details></section>;
 }
 function SatelliteFieldReference({data,geometry}:{data:RetainedS2Reference;geometry:Geometry}){
  const [selected,setSelected]=React.useState("");
@@ -209,7 +251,7 @@ function SatelliteFieldReference({data,geometry}:{data:RetainedS2Reference;geome
  const imageKey=row?.rgb_sha256??"";
  const sync=data.sync;
  const latestValid=[...data.rows].reverse().find(r=>r.status==='SCENE_REFERENCE_AVAILABLE');
- const syncLabel=sync?({UPDATED:'已取得新场景',NO_NEW_SCENES:'本次检查无新场景',MORE_NEW_SCENES:'本次已处理部分场景，仍有待处理',RATE_LIMITED:'来源限流',SOURCE_OR_STORAGE_FAILURE:'来源或存储异常',NOT_RUN:'尚无完成检查'} as Record<string,string>)[sync.last_status]??'来源请求异常':'自动结果未连接或当前不可读取';
+ const syncLabel=satelliteStatus(sync);
  React.useEffect(()=>{
   let active=true;setDrawn("");const el=canvas.current;
   if(!el||!row?.rgb_base64||!imageKey)return;
@@ -238,15 +280,15 @@ function LandSelection({transport}:{transport:ManagerTransport}){
  React.useEffect(()=>{alive.current=true;void load();return()=>{alive.current=false;};},[]);
  const selectFarm=(view:typeof farmView)=>setFarmView(view);
  const enter=(next:string,requested?:{panel:FieldPanel;program?:string})=>{if(!lands?.some(f=>f.field_id===next))return;if(activeField&&(next!==activeField||requested?.program)&&!guard.current(true))return;setField(next);if(next!==activeField){setActiveField(next);setEntry(requested??{panel:"overview"});}else if(requested)setEntry(requested);setInField(true);};
- const returnFarm=()=>{setInField(false);setFarmView("fields");};
- return <div className="r2CustomerApp">{!inField&&<section className="r2FarmShell" aria-label="农场工作区"><header><p>GEOX · TEST_ONLY</p><h1>农场工作区</h1><p>管理田块、资源和生产计划。</p></header>
+ const returnFarm=()=>{setInField(false);};
+ return <div className="r2CustomerApp">{!inField&&<section className="r2FarmShell" aria-label="农场工作区"><header><p>GEOX · 测试环境</p><h1>农场工作区</h1><p>管理田块、资源和生产计划。</p></header>
  <nav className="r2PlanTabs" aria-label="农场导航">{([["overview","农场总览"],["fields","田块"],["resources","资源资产"],["annual","年度计划"]] as const).map(([key,label])=><button type="button" key={key} className="customerButton" aria-pressed={farmView===key} onClick={()=>selectFarm(key)}>{label}</button>)}</nav>
  {(farmView==="fields"||farmView==="resources")&&<div className="customerFilterRow"><label>已授权土地<select aria-label="已授权土地" value={field} onChange={e=>setField(e.target.value)} disabled={!lands}><option value="">请选择土地</option>{lands?.map(f=><option key={f.field_id} value={f.field_id}>{f.name}</option>)}</select></label>{farmView==="fields"&&<button type="button" className="customerButton" disabled={!field||!lands} onClick={()=>enter(field)}>打开所选田块</button>}<button type="button" className="customerButton" onClick={()=>{if(activeField&&!guard.current(true))return;setActiveField("");void load();}}>重新核验土地清单</button>{error&&<p role="alert">{error}</p>}</div>}
- {farmView==="overview"&&<section aria-label="农场总览"><h2>当前管理范围</h2><p>已授权田块：{lands===null?"暂未核对":lands.length+" 块"}。尚未接入农场档案及农场级统计。</p></section>}
+ {farmView==="overview"&&<section aria-label="农场总览"><h2>当前管理范围</h2><p>已授权田块：{lands===null?"暂未核对":lands.length+" 块"}。农场级统计待接入。</p><button className="customerButton" type="button" onClick={()=>selectFarm("fields")}>选择田块</button></section>}
  {farmView==="fields"&&<section aria-label="田块目录"><h2>田块目录</h2><p>选择田块，进入独立田块工作区。</p><details><summary>田块管理说明</summary><p>已授权田块可查看原生边界并在有独立更新权限时导入边界文件。通用新建尚未开放，不重新登记已存在田块。</p></details>{lands?.length===0&&<p>当前没有获准读取的田块。</p>}</section>}
- {farmView==="resources"&&<section aria-label="农场资源资产"><h2>资源资产</h2>{field&&lands?.some(f=>f.field_id===field)&&<FieldDeviceReadView key={field} field={field} transport={transport}/>}<section aria-label="连接与数据来源"><h3>连接与数据来源</h3><p>查看当前田块的数据来源。</p><section aria-label="John Deere 数据连接"><strong>John Deere Operations Center</strong><p>未连接 · 最近成功时间未知</p><details><summary>连接说明</summary><p>历史 Sandbox 样本转换已纳入测试候选；未建立当前客户在线连接、田块绑定或事实写入。历史样本不属于所选田块。</p><p>实际连接需取得客户合法 OAuth 及读取范围、外部田块与现有授权田块的精确绑定，以及当前数据使用和展示权限。当前未开放在线连接操作或历史样本客户读面。</p></details></section><button type="button" className="customerButton" disabled={!field} onClick={()=>enter(field,{panel:"data"})}>打开所选田块的资料来源</button>{!field&&<p>请先选择田块。</p>}</section><details><summary>资源范围说明</summary><p>按已授权田块查看现有计划中的水量约束和预算。农场级资源档案没有当前经理身份的独立读写接线；不能把商业端设备或人员清单当作已授权资产。</p></details><div className="r2FormGrid">{[["水源及灌溉","档案、配额及实际可用水量待接入"],["农机","当前绑定设备档案见上方；实际可用时间未知"],["人员与承包商","人员档案与可用窗口未接通经理读面"],["种子、肥料、农药","库存、批次、可用日期未接入"],["预算及用水约束","已有生产计划可读取和编辑声明"]].map(([name,state])=><div className="r2WorkSummary" key={name}><strong>{name}</strong><p>{state}</p></div>)}</div></section>}
- {farmView==="annual"&&<section aria-label="年度生产计划"><h2>年度计划</h2><p>按年度查看现有作物季及经营计划；不虚构农场级总产量、总预算或资源分配。</p></section>}
- {(farmView==="annual"||farmView==="resources")&&lands&&<FarmPlanReadView key={farmView+":"+lands.map(l=>l.field_id).join(",")} lands={lands} transport={transport} mode={farmView} onOpen={(field,program)=>enter(field,{panel:farmView==="resources"?"resources":"overview",program})}/>}
+ {farmView==="resources"&&<section aria-label="农场资源资产"><h2>资源资产</h2>{field&&lands?.some(f=>f.field_id===field)&&<FieldDeviceReadView key={field} field={field} transport={transport}/>}<section className="r2Connections" aria-label="连接与数据来源"><h3>连接与数据来源</h3>{field&&<SatelliteConnection key={field} field={field} transport={transport} onOpen={()=>enter(field,{panel:"overview"})}/>}<section aria-label="John Deere 数据连接"><strong>John Deere Operations Center</strong><p>未连接 · 最近成功时间未知</p><details><summary>连接说明</summary><p>历史 Sandbox 样本转换已纳入测试候选；未建立当前客户在线连接、田块绑定或事实写入。历史样本不属于所选田块。</p><p>实际连接需取得客户合法 OAuth 及读取范围、外部田块与现有授权田块的精确绑定，以及当前数据使用和展示权限。当前未开放在线连接操作或历史样本客户读面。</p></details></section><button type="button" className="customerButton" disabled={!field} onClick={()=>enter(field,{panel:"data"})}>打开所选田块的资料来源</button>{!field&&<p>请先选择田块。</p>}</section><details><summary>资源范围说明</summary><p>按已授权田块查看现有计划中的水量约束和预算。农场级资源档案没有当前经理身份的独立读写接线；不能把商业端设备或人员清单当作已授权资产。</p></details><details><summary>其他资源与接入情况</summary><div className="r2FormGrid">{[["水源及灌溉","档案、配额及实际可用水量待接入"],["农机","当前绑定设备档案见上方；实际可用时间未知"],["人员与承包商","人员和可用时间待接入"],["种子、肥料、农药","库存、批次、可用日期未接入"],["预算及用水约束","已有生产计划可读取和编辑声明"]].map(([name,state])=><div className="r2WorkSummary" key={name}><strong>{name}</strong><p>{state}</p></div>)}</div></details></section>}
+ {farmView==="annual"&&<section aria-label="年度生产计划"><h2>年度计划</h2><p>按年度查看各田块已保存的作物季和计划。</p></section>}
+ {(farmView==="annual"||farmView==="resources"&&field)&&lands&&<FarmPlanReadView key={farmView+":"+field+":"+lands.map(l=>l.field_id).join(",")} lands={farmView==="resources"?lands.filter(l=>l.field_id===field):lands} transport={transport} mode={farmView} onOpen={(field,program)=>enter(field,{panel:farmView==="resources"?"resources":"overview",program})}/>}
  </section>}
  {inField&&<nav className="r2Breadcrumb" aria-label="当前位置"><button type="button" className="customerButton" onClick={returnFarm}>返回农场</button><span aria-hidden="true">/</span><strong>{lands?.find(f=>f.field_id===activeField)?.name}</strong></nav>}
  {activeField&&lands?.some(f=>f.field_id===activeField)&&<div hidden={!inField}><Workbench key={activeField} land={lands.find(f=>f.field_id===activeField)!} transport={transport} entry={entry} navigationGuard={guard} onLandRead={next=>setLands(old=>old?.map(row=>row.field_id===next.field_id?next:row)??null)}/></div>}</div>;
@@ -408,7 +450,7 @@ function Workbench({transport,land,entry,onLandRead,navigationGuard}:{transport:
    setError("经营计划已保存；决策资料未确认："+(e instanceof Error?e.message:'未知错误')+"。只核对或补存当前版本，不重复创建计划。补存按实际采集时点记录，不回填原决定时间。");
   }
  };
- const open=async(program:string)=>{const p=await call<Program>("GET","/programs/"+part(program));accept(p);setEditing(false);setPanel('overview');try{await lookupBasis(p);}catch{/* Independent basis access may be denied. */}try{await readWorkStatuses(p);}catch{/* Work read is separately authorized; unknown, never zero. */}};
+ const open=async(program:string)=>{const p=await call<Program>("GET","/programs/"+part(program));if(alive.current)resetWork();accept(p);setEditing(false);setPanel("plan");try{await lookupBasis(p);}catch{/* Independent basis access may be denied. */}try{await readWorkStatuses(p);}catch{/* Work read is separately authorized; unknown, never zero. */}};
  const workPath=(p:Program)=>"/programs/"+part(p.payload.program_id)+"/soil-work";
  const validWork=(p:Program,w:SoilWork)=>!!w&&id(w.fact_id)&&w.draft?.work_id===w.fact_id&&w.draft.scope?.field_id===field&&w.draft.program_id===p.payload.program_id&&w.draft.season_id===p.payload.season_id&&id(w.draft.program_fact_id)&&id(w.draft.basis_fact_id)&&w.draft.kind==="SOIL_SURVEY"&&w.draft.status==="DRAFT"&&w.draft.persisted===true&&w.draft.test_only===true&&w.draft.action_authority===false&&w.draft.production_eligible===false&&w.draft.responsible_party_semantics==="DECLARED_NOT_ASSIGNED";
  const loadWork=async(p:Program)=>{setWorkList(null);setFeedbackReads({});const rows=await call<SoilWork[]>("GET",workPath(p));if(!Array.isArray(rows)||rows.some(w=>!validWork(p,w)))throw Error("资料工作范围或状态不符");if(alive.current){setWorkList({program:p.payload.program_id,items:rows});setWorkId(old=>rows.some(w=>w.fact_id===old)?old:"");}return rows;};
@@ -491,7 +533,7 @@ function Workbench({transport,land,entry,onLandRead,navigationGuard}:{transport:
   if(r){const fresh=await api.documents(field);if(fresh.field_id!==field||!fresh.documents.some(d=>d.latest_revision&&d.current_context_eligible&&reportKey(d)===reportKey(r)))throw Error("上一版本报告已不是当前有效报告，请通过工作安排明确关联新报告");}
   await captureFor(p,r?{document_id:r.document_id,revision:r.revision,candidate_sha256:r.candidate_sha256}:undefined);
  };
- const startExistingSeason=()=>{setEditing(false);setSelectedReview(null);setNewSeason(false);setChosenCrop("");setSeasonId("");setSelectionReason("");setCurrent(null);setBasis(null);setHistory(null);setHistoryBasis(null);setBasisState("idle");setForm(empty());setPanel("plan");setPlanOpen(true);};
+ const startExistingSeason=()=>{resetWork();setEditing(false);setSelectedReview(null);setNewSeason(false);setChosenCrop("");setSeasonId("");setSelectionReason("");setCurrent(null);setBasis(null);setHistory(null);setHistoryBasis(null);setBasisState("idle");setForm(empty());setPanel("plan");setPlanOpen(true);};
  const startSingleCrop=()=>{startExistingSeason();setNewSeason(true);setChosenCrop("CORN");setSeasonId("season-"+crypto.randomUUID());setPeriodStart("");setPeriodEnd("");setForm({...empty(),name:"玉米生产计划",yieldBasis:{product_type:"GRAIN_MAIZE",moisture_pct:null,semantics:"MANAGER_DECLARED_PRODUCTION_TARGET"}});};
  const patch=(k:keyof Form,value:Form[keyof Form])=>setForm(v=>({...v,[k]:value}));
  const textInput=(label:string,k:keyof Form,type="text")=><label>{label}<input aria-label={label} type={type} value={String(form[k])} onChange={e=>patch(k,e.target.value)} disabled={busy}/></label>;
@@ -575,7 +617,14 @@ function Workbench({transport,land,entry,onLandRead,navigationGuard}:{transport:
   setRecoveryState("unconfirmed");
  };
  React.useEffect(()=>{void run(async()=>{const x=await load();await reconcilePending(x);});void refreshOverview();},[]);
- navigationGuard.current=(discard)=>!lock.current&&!busy&&(!discard||!(editing||(!current&&planOpen)||!!landDraft||!!boundaryDraft||!!drawing||!!pending||showReview)||window.confirm("切换田块或计划可能离开未保存的内容，是否继续？"));
+ const planDirty=current?JSON.stringify(form)!==JSON.stringify(formOf(current)):planOpen;
+ const confirmPlanChange=()=>!(planDirty||workReason.trim()||responsible.trim()||(!workFeedback&&feedbackReason.trim()))||window.confirm("切换计划会放弃未保存的计划或工作内容。继续吗？");
+ const chooseWork=(next:string)=>{
+  if(next===workId)return true;
+  if(!workFeedback&&feedbackReason.trim()&&!window.confirm("切换工作会放弃未保存的反馈。继续吗？"))return false;
+  setWorkId(next);setReportId("");setFeedbackReason("");setFeedbackDecision("REVISE");return true;
+ };
+ navigationGuard.current=(discard)=>!lock.current&&!busy&&(!discard||!(planDirty||workReason.trim()||responsible.trim()||(!workFeedback&&feedbackReason.trim())||!!landDraft||!!boundaryDraft||!!drawing||!!pending||showReview)||window.confirm("切换田块或计划可能离开未保存的内容，是否继续？"));
  const openedEntry=React.useRef<typeof entry|null>(null);
  React.useEffect(()=>{if(!entry.program||busy||unknown||!inputs||openedEntry.current===entry)return;openedEntry.current=entry;if(!inputs.programs.some(p=>p.payload.program_id===entry.program)){setError("该计划已不在当前授权清单，请重新核对。");return;}const requested=entry.program;void run(async()=>{await open(requested);if(alive.current)setPanel(entry.panel);});},[entry,inputs,busy,unknown]);
  const restoreDraft=()=>{const p=pendingRef.current;if(!p||recoveryState!=="unconfirmed")return;startExistingSeason();setNewSeason(true);setChosenCrop("CORN");setSeasonId(p.seasonId);setPeriodStart(p.start);setPeriodEnd(p.end);setForm(p.form);setRecoveryState("restored");setUnknown(false);};
@@ -619,8 +668,7 @@ function Workbench({transport,land,entry,onLandRead,navigationGuard}:{transport:
  const boundaryArea=derived&&derived.semantics==='BOUNDARY_DERIVED_ESTIMATE_ONLY'&&derived.geometry_updated_ts_ms===boundary?.geometry_updated_ts_ms&&Number.isFinite(derived.area_ha)&&derived.area_ha>0?derived:null;
  const publicCrop=recorded?.public_historical_crop?.spatial_binding==='EXACT_RECORDED_POLYGON'&&recorded.public_historical_crop.current_crop_authority===false&&!!boundaryArea&&recorded.public_historical_crop.geometry_sha256==='sha256:'+boundaryArea.geometry_sha256&&Date.parse(recorded.public_historical_crop.valid_until)>Date.now()?recorded.public_historical_crop:null;
  const publicSoil=publicCrop&&recorded?.public_soil_reference?.field_measurement===false&&recorded.public_soil_reference.spatial_support==='PUBLIC_REFERENCE_POINT_LOOKUP_NOT_PARCEL_COVERAGE'&&Date.parse(recorded.public_soil_reference.valid_until)>Date.now()?recorded.public_soil_reference:null;
- const s2Ref=recorded?.retained_s2_reference;
- const satellite=s2Ref?.source==="CDSE_SENTINEL_2_L2A"&&s2Ref.scope?.field_id===field&&s2Ref.action_authority===false&&s2Ref.test_only===true&&s2Ref.field_measurement===false&&s2Ref.scientific_qualification==="NOT_ESTABLISHED"&&s2Ref.geometry_sha256===boundaryArea?.geometry_sha256&&s2Ref.boundary_version===String(boundary?.geometry_updated_ts_ms)&&Date.parse(s2Ref.valid_until)>Date.now()&&Array.isArray(s2Ref.rows)&&s2Ref.rows.length>0&&s2Ref.rows.length<=12&&(!s2Ref.sync||s2Ref.sync.schedule_verified===false&&Date.parse(s2Ref.sync.display_valid_until)>Date.now())?s2Ref:null;
+ const satellite=checkedSatellite(field,boundary,recorded);
  const stationRef=recorded?.public_station_history;
  const stations=stationRef?.source==='KNMI_RETAINED_DAILY_STATION_HISTORY'&&stationRef.action_authority===false&&stationRef.future_weather_prediction===false&&stationRef.scientific_qualification==='NOT_ESTABLISHED'&&stationRef.spatial_transfer==='STATION_TO_FIELD_TRANSFER_NOT_ESTABLISHED'&&stationRef.geometry_sha256===boundaryArea?.geometry_sha256&&Date.parse(stationRef.valid_until)>Date.now()?stationRef:null;
  const nearestRecordedStation=stations?.stations.find(s=>s.station_id==='340');
@@ -672,26 +720,26 @@ function Workbench({transport,land,entry,onLandRead,navigationGuard}:{transport:
   return <article className="r2WorkSummary" key={w.fact_id}><strong>{w.draft.reason}</strong><p>{feedbackStatus(w)}</p>
   <p>{f?"关联资料："+(report?.original_name??"已记录报告")+" · V"+f.report.revision+(docs===null?"（有效性待核对）":report?.current_context_eligible?"（当前有效）":"（历史或当前不可用）"):docs===null?"资料待核对":available.length?"有 "+available.length+" 份工作创建后上传的有效报告，尚未确认关联":"待取得工作创建后的有效报告"}</p>
   {f&&<><p>决策影响：{f.scientific_consumption==="TEST_ONLY_REFERENCE_EVALUATED"?"隔离参考诊断，候选 "+(f.soil_diagnosis?.candidate_work.length??0)+" 项":"科学消费尚未建立"}；经理选择{f.decision==="REVISE"?"修订":"维持"}，理由：{f.reason}</p>{button("查看关联计划与决策依据",()=>openFeedbackHistory(current,w))}</>}
-  <button type="button" className="customerButton" disabled={busy} onClick={()=>{setWorkId(w.fact_id);setReportId("");setFeedbackReason("");setPanel("work");}}>进入此资料工作</button></article>;
+  <button type="button" className="customerButton" disabled={busy} onClick={()=>{if(chooseWork(w.fact_id))setPanel("work");}}>进入此资料工作</button></article>;
  })}
  {button("刷新资料工作进度",()=>readWorkStatuses(current).then(()=>{}))}</section>;
  const stageView=<section aria-label="耕种前准备计划" className="r2Stage"><h3>耕种前准备</h3><p>当前规划范围；以下为实际已读取的条件和待确认事项，不代表现场工作已安排或执行。</p><div className="r2StageRows">{planRows.map(row=><article key={row.name}><div><strong>{row.name}</strong><p>{row.description}</p></div><span className="r2StageStatus">{row.status}</span>{row.action!=="plan"&&<button className="customerButton" type="button" disabled={busy} onClick={()=>setPanel(row.action)}>查看</button>}</article>)}</div>
- <h3>已保存准备工作</h3>{workItems===null?<p>工作记录待核对，不能认定为零。</p>:workItems.length===0?<p>尚无已保存的准备工作。</p>:workItems.map(w=><article className="r2WorkSummary" key={w.fact_id}><strong>土壤调查与检测</strong><p>{w.draft.reason}</p><p>已保存草案 · 未派发 · 负责人：{w.draft.responsible_party??"待确定"}（声明） · 期望时间：待确定</p><p>交付物：土壤检测报告；现场采样执行未建立。</p><p>{feedbackStatus(w)}</p><button className="customerButton" type="button" disabled={busy} onClick={()=>{setWorkId(w.fact_id);setReportId("");setPanel("work");}}>查看工作及反馈</button></article>)}
+ <h3>已保存准备工作</h3>{workItems===null?<p>工作记录待核对，不能认定为零。</p>:workItems.length===0?<p>尚无已保存的准备工作。</p>:workItems.map(w=><article className="r2WorkSummary" key={w.fact_id}><strong>土壤调查与检测</strong><p>{w.draft.reason}</p><p>已保存草案 · 未派发 · 负责人：{w.draft.responsible_party??"待确定"}（声明） · 期望时间：待确定</p><p>交付物：土壤检测报告；现场采样执行未建立。</p><p>{feedbackStatus(w)}</p><button className="customerButton" type="button" disabled={busy} onClick={()=>{if(chooseWork(w.fact_id))setPanel("work");}}>查看工作及反馈</button></article>)}
  {candidateWorks.length>0&&<section aria-label="科学候选工作"><h3>科学候选工作</h3>{candidateWorks.map(w=><p key={w.row_number}>样本 {w.sample_id}：补测缓冲 pH 或石灰需求，核对代表性。{candidateWorkFor(w)?" 已有资料工作草案。":" 尚未安排。"}</p>)}<button className="customerButton" type="button" disabled={busy} onClick={()=>setPanel("science")}>查看诊断并确认需求</button></section>}
  <details><summary>后续生产阶段（尚未规划）</summary><p>整地播种、出苗建立、生育期、成熟收获、季末复盘；本轮尚无真实计划、日期或作业回执，不生成虚构安排。</p></details>
  </section>;
  const facts=[['登记土地面积',valueText(land.area_ha,' ha')],['边界面积（估算）',contextLoading?'读取中':valueText(boundaryArea?.area_ha,' ha')],['土地边界',contextLoading?'读取中':boundary?.geometry?'已有边界':boundary?'未登记':'暂不可读取'],['土壤资料',contextLoading?'读取中':eligible?eligible.length+' 份可用资料':'暂不可读取'],['历史作物',publicCrop?publicCrop.source_year+' · '+(publicCrop.crop_code===259?'青贮玉米':publicCrop.crop_label)+'（历史登记）':'未知'],['区域土壤背景',publicSoil?publicSoil.first_soil_name+'（地图参考）':'未知'],['气候与种植窗口',reviewLoading?'读取中':activeDetail?.climate?.status==='RECORDED'?'已有原生站点历史（非田块预测）':stations?'已有十年站点参考；种植窗口待评价':'待评价'],['可用水资源','未知'],['农机及人员','待确认'],['经营预算',form.cost.trim()&&form.currency?form.cost+' '+form.currency:'未设置']];
- return <ProductPageShell surface="customer" ariaLabel="农场经理决策工作台" top={<ProductPageHeader eyebrow="GEOX · TEST_ONLY" title="农场经理决策工作台" lead={land.name} nonclaim="仅经营规划，不批准或执行作业。"/>}>
+ return <ProductPageShell surface="customer" ariaLabel="农场经理决策工作台" top={<ProductPageHeader eyebrow="GEOX · 测试环境" title="农场经理决策工作台" lead={land.name} nonclaim="仅经营规划，不批准或执行作业。"/>}>
  <div className="r2DecisionFlow">
  <nav className="r2PlanTabs" aria-label="计划工作台分区">{([["overview","总览"],["land","田块档案"],["plan","生产季计划"],["data","生产资料"],["resources","资源约束"],["science","科学评估"],["work","工作安排"]] as const).map(([key,label])=><button key={key} className="customerButton" type="button" aria-pressed={panel===key} disabled={busy} onClick={()=>setPanel(key)}>{label}</button>)}</nav>
- <ProductSectionCard title={current?current.payload.name??cropName(current.payload.crop_code)+"生产计划":"生产计划"}>
+ {(panel==="plan"||panel==="compare"||panel==="overview"||!!pending)&&<ProductSectionCard title={current?current.payload.name??cropName(current.payload.crop_code)+"生产计划":"生产计划"}>
  {pending&&recoveryState!=="restored"&&<section aria-label="上次计划保存核对" className="r2Notice"><p>{recoveryState==="conflict"?"上次保存涉及的作物季已存在或计划不唯一，请核对已有计划，不可重复创建。":recoveryState==="unconfirmed"?"已读取当前田块计划；上次提交未找到对应计划。可恢复本次浏览器的测试草案并核对，系统不会自动再次提交。":"上次保存尚未取得完整回读。请重新读取已有计划，不要重复提交。"}</p>{recoveryState==="idle"&&button("核对上次保存结果",async()=>{const x=await load();await reconcilePending(x);})}{recoveryState==="unconfirmed"&&<button className="customerButton" type="button" disabled={busy} onClick={restoreDraft}>恢复上次草案</button>}</section>}
  {recoveryState==="found"&&<p role="status">已找到上次保存的计划，未重复创建。</p>}
- {inputs&&(panel==="plan"||panel==="compare")&&<div className="r2PlanPicker"><label>已有经营计划<select aria-label="已有经营计划" value={current?.payload.program_id??''} disabled={busy||unknown} onChange={e=>{const v=e.target.value;if(v)void run(()=>open(v));else{startExistingSeason();setPlanOpen(false);setPanel("overview");}}}><option value="">选择已有计划或新建</option>{inputs.programs.map(p=><option key={p.payload.program_id} value={p.payload.program_id}>{p.payload.name??cropName(p.payload.crop_code)} · {p.payload.status}</option>)}</select></label>
- <button className="customerButton" type="button" disabled={busy||unknown||!!pending} onClick={startSingleCrop}>已确定玉米 · 新建计划季</button>{inputs.seasons.length>0&&<button className="customerButton" type="button" disabled={busy||unknown||!!pending} onClick={startExistingSeason}>为已有作物季制定计划</button>}
- <button className="customerButton" type="button" disabled={busy||unknown||!!pending} onClick={()=>{startExistingSeason();setPlanOpen(false);setPanel("compare");}}>需要比较作物</button></div>}
+ {inputs&&(panel==="plan"||panel==="compare")&&<div className="r2PlanPicker"><label>已有经营计划<select aria-label="已有经营计划" value={current?.payload.program_id??''} disabled={busy||unknown} onChange={e=>{const v=e.target.value;if(!confirmPlanChange())return;if(v)void run(()=>open(v));else{startExistingSeason();setPlanOpen(false);setPanel("overview");}}}><option value="">选择已有计划或新建</option>{inputs.programs.map(p=><option key={p.payload.program_id} value={p.payload.program_id}>{p.payload.name??cropName(p.payload.crop_code)} · {p.payload.status}</option>)}</select></label>
+ <button className="customerButton" type="button" disabled={busy||unknown||!!pending} onClick={()=>{if(confirmPlanChange())startSingleCrop();}}>已确定玉米 · 新建计划季</button>{inputs.seasons.length>0&&<button className="customerButton" type="button" disabled={busy||unknown||!!pending} onClick={()=>{if(confirmPlanChange())startExistingSeason();}}>为已有作物季制定计划</button>}
+ <button className="customerButton" type="button" disabled={busy||unknown||!!pending} onClick={()=>{if(!confirmPlanChange())return;startExistingSeason();setPlanOpen(false);setPanel("compare");}}>需要比较作物</button></div>}
  {current?<>{(panel==="overview"||panel==="plan")&&<section className="r2Metrics r2PlanSummary" aria-label="已保存生产目标"><div><span>计划种植面积</span><strong>{valueText(current.payload.targets.planned_area_ha," ha")}</strong></div><div><span>目标单产</span><strong>{valueText(current.payload.targets.yield_kg_per_ha==null?null:current.payload.targets.yield_kg_per_ha/1000," t/ha")}</strong></div><div><span>目标总产量</span><strong>{valueText(current.payload.targets.planned_area_ha!=null&&current.payload.targets.yield_kg_per_ha!=null?current.payload.targets.planned_area_ha*current.payload.targets.yield_kg_per_ha/1000:null," t")}</strong></div></section>}<p>{cropName(current.payload.crop_code)} · 品种代码 {current.payload.variety_code??"未录入"}（经理声明） · {inputs?.seasons.find(x=>x.season_id===current.payload.season_id)?.start_date??"日期待核对"} — {inputs?.seasons.find(x=>x.season_id===current.payload.season_id)?.end_date??"日期待核对"} · {current.payload.status==="DRAFT"?"计划草案":current.payload.status}；生产阶段需依据实际记录核对。目标可实现性尚未建立。</p><p>{basisState==='saved'?'已保存计划及当前版本的决策资料。科学或资源依据可能仍不完整。':basisState==='saving'||basisState==='checking'?'正在保存或核对决策资料…':basisState==='unknown'?'经营计划已保存，资料写入结果不确定。先核对原版本。':'经营计划已保存，决策资料尚未确认。'}</p></>:<p>尚未选择生产计划。{inputs&&!inputs.seasons.length?"当前无已登记作物季。":""}</p>}{panel==="overview"&&<button type="button" className="customerButton" disabled={busy} onClick={()=>setPanel("plan")}>{current?"查看生产季计划":"选择或制定生产计划"}</button>}
- </ProductSectionCard>
+ </ProductSectionCard>}
 
  {panel==="overview"&&<ProductSectionCard title="生产条件与下一步">
  {current?<><p>本轮规划阶段：耕种前准备；实际作物生育阶段尚未确认。目标可实现性尚未建立。</p><div className="r2NextAction"><strong>建议下一步</strong><button className="customerButton" type="button" disabled={busy||unknown} onClick={followNext}>{nextStep().label}</button></div>{stageView}</>:<><p>先确认生产目标，再结合已有资料安排季前准备。</p><button className="customerButton" type="button" disabled={busy} onClick={()=>setPanel("data")}>查看生产资料</button></>}
@@ -763,7 +811,7 @@ function Workbench({transport,land,entry,onLandRead,navigationGuard}:{transport:
  {panel==="science"&&<>{current&&<ProductSectionCard title="科学评价与资料依据">
   <section aria-label="生产条件评估摘要"><h3>当前计划的生产条件</h3><p>计划目标：{valueText(current.payload.targets.yield_kg_per_ha==null?null:current.payload.targets.yield_kg_per_ha/1000," t/ha")}；全季产量可实现性尚未建立。</p><div className="r2StageRows">{[{name:"土地",state:contextLoading?"读取中":boundary?.geometry?"已有登记边界，实际可耕面积待确认":boundary?"待补边界":"边界暂不可读取",next:"land" as const},{name:"土壤",state:docs===null?"报告有效性待核对":currentDiagnosis?.result.status==="REFERENCE_EVALUATED"?"已取得当前报告的隔离参考诊断":reportOptions.length?"已有确认报告，待关联或更新诊断":"待补有效确认报告",next:"data" as const},{name:"气候",state:stations?"已有站点历史；非田块预测":"田块气候评价待建立",next:"data" as const},{name:"作物",state:cropName(current.payload.crop_code)+"为经理计划选择；品种代码 "+(current.payload.variety_code??"未录入")+"（经理声明），正式资料与适宜窗口待确认",next:"plan" as const},{name:"水分",state:"本田需水及实际蒸散未知；有界研究参考独立展示",next:"resources" as const},{name:"资源",state:"实际可用量、权利、农机及人员待核对",next:"resources" as const}].map(row=><article key={row.name}><div><strong>{row.name}</strong><p>{row.state}</p></div><button type="button" className="customerButton" disabled={busy} onClick={()=>setPanel(row.next)}>查看资料</button></article>)}</div><p>待处理补测候选：{currentDiagnosis?.result.status==="REFERENCE_EVALUATED"?newCandidates.length+" 项（非执行任务）":"尚未取得当前诊断，不能认定为零"}。</p>{button("查看准备工作及反馈",async()=>{setPanel("work");await readWorkStatuses(current);},unknown)}</section>
   {basisState!=='saved'&&<>{button("核对已保存资料",async()=>{try{await lookupBasis(current);}catch{}},unknown)}{button("补存当前决策资料",()=>recoverBasis(current),unknown)}</>}
-  {basis?.basis.manager_soil_diagnosis&&!currentDiagnosis&&<p>已有历史诊断，但当前报告版本尚未核对或已变化；需要更新评价。</p>}{basis?.basis.manager_soil_diagnosis&&<SoilDiagnosisView diagnosis={basis.basis.manager_soil_diagnosis} onCandidate={!!currentDiagnosis&&!busy&&!unknown&&current.payload.status==="DRAFT"?(w=>{const existing=candidateWorkFor(w);if(existing){setWorkId(existing.fact_id);setWorkReason("");setReportId("");}else setWorkReason("样本 "+w.sample_id+"：补测缓冲 pH 或石灰需求，确认代表性；基于隔离测试参考诊断");setPanel("work");}):undefined}/>}
+  {basis?.basis.manager_soil_diagnosis&&!currentDiagnosis&&<p>已有历史诊断，但当前报告版本尚未核对或已变化；需要更新评价。</p>}{basis?.basis.manager_soil_diagnosis&&<SoilDiagnosisView diagnosis={basis.basis.manager_soil_diagnosis} onCandidate={!!currentDiagnosis&&!busy&&!unknown&&current.payload.status==="DRAFT"?(w=>{const existing=candidateWorkFor(w);if(existing){if(!chooseWork(existing.fact_id))return;}else if(chooseWork(""))setWorkReason("样本 "+w.sample_id+"：补测缓冲 pH 或石灰需求，确认代表性；基于隔离测试参考诊断");setPanel("work");}):undefined}/>}
   <details><summary>技术追溯与历史资料</summary><p>科学证据未绑定时保持 PARTIAL，所有来源在读取时重新核权。</p>
   {button("保存新的决策时点",async()=>{if(!current)return;setBasis(null);setBasisState('saving');const x=await call<Basis>("POST","/decision-bases",{program_id:current.payload.program_id,program_fact_id:current.fact_id,request_id:crypto.randomUUID()});verifyBasis(current,x);await lookupBasis(current);},unknown)}
   {basis&&<p>已保存资料编号：{basis.fact_id}</p>}
@@ -771,16 +819,18 @@ function Workbench({transport,land,entry,onLandRead,navigationGuard}:{transport:
  </details></ProductSectionCard>}</>}
  {panel==="work"&&!current&&<ProductSectionCard title="工作安排"><p>尚未选择已保存的生产计划，不能查询该计划的准备工作；不能认定没有工作。</p><p>现场任务安排、移动采样回执和执行结果入口尚待接入。当前支持计划下的资料工作草案和报告反馈，不派发。</p></ProductSectionCard>}
  {panel==="work"&&<> {current&&<ProductSectionCard title="生产准备工作与修订反馈">
-  <p>确认需要取得的资料，保存工作草案，取得新报告后修订或维持计划。此流程不派发采样、不建立科学资格，也不代表实际现场作业完成。</p>
+  {!selectedWork&&<><p>确认需要取得的资料，保存工作草案，取得新报告后修订或维持计划。此流程不派发采样、不建立科学资格，也不代表实际现场作业完成。</p>
   {button("读取资料工作",()=>readWorkStatuses(current).then(()=>{}))}{button("核对工作反馈状态",async()=>{await readWorkStatuses(current);})}
-   {workItems&&workItems.length>0&&<section aria-label="准备工作反馈清单"><h3>工作与经理反馈</h3><p>最多逐项核对前20项反馈；未读取不等于未完成。现场执行状态独立。</p>{workItems.map(w=><article className="r2WorkSummary" key={w.fact_id}><strong>{w.draft.reason}</strong><p>{feedbackStatus(w)}</p>{feedbackReads[w.fact_id]?.value&&<p>报告版本 {feedbackReads[w.fact_id].value!.feedback.report.revision} · {feedbackReads[w.fact_id].value!.feedback.decision==="REVISE"?"修订计划":"维持计划"}</p>}</article>)}</section>}
-  {workItems===null?<p>尚未核对当前计划的资料工作。</p>:workItems.length===0?<p>当前没有已保存的资料工作。</p>:<label>已保存资料工作<select aria-label="已保存资料工作" value={selectedWork?.fact_id??""} disabled={busy} onChange={e=>{setWorkId(e.target.value);setReportId("");setFeedbackReason("");}}><option value="">选择工作</option>{workItems.map(w=><option key={w.fact_id} value={w.fact_id}>{w.draft.reason} · {w.created_at.slice(0,10)}</option>)}</select></label>}
-  <h3>确认土壤调查与检测需求</h3>
+   {workItems&&workItems.length>0&&<section aria-label="准备工作反馈清单"><h3>工作与经理反馈</h3><p>最多逐项核对前20项反馈；未读取不等于未完成。现场执行状态独立。</p>{workItems.map(w=><article className="r2WorkSummary" key={w.fact_id}><strong>{w.draft.reason}</strong><p>{feedbackStatus(w)}</p><button type="button" className="customerButton" disabled={busy} onClick={()=>chooseWork(w.fact_id)}>查看详情</button>{feedbackReads[w.fact_id]?.value&&<p>报告版本 {feedbackReads[w.fact_id].value!.feedback.report.revision} · {feedbackReads[w.fact_id].value!.feedback.decision==="REVISE"?"修订计划":"维持计划"}</p>}</article>)}</section>}
+  </>}
+  {workItems===null?<p>尚未核对当前计划的资料工作。</p>:workItems.length===0?<p>当前没有已保存的资料工作。</p>:<label>已保存资料工作<select aria-label="已保存资料工作" value={selectedWork?.fact_id??""} disabled={busy} onChange={e=>{chooseWork(e.target.value);}}><option value="">选择工作</option>{workItems.map(w=><option key={w.fact_id} value={w.fact_id}>{w.draft.reason} · {w.created_at.slice(0,10)}</option>)}</select></label>}
+  {!selectedWork&&<><h3>确认土壤调查与检测需求</h3>
   <label>资料需求原因<input aria-label="资料需求原因" maxLength={1000} value={workReason} disabled={busy||unknown} onChange={e=>setWorkReason(e.target.value)}/></label>
   <label>责任人（声明，可选）<input aria-label="责任人（声明，可选）" maxLength={256} value={responsible} disabled={busy||unknown} onChange={e=>setResponsible(e.target.value)}/></label>
   <p>预期交付物：土壤检测报告；责任人声明不是人员指派。</p>
   {button("确认并保存资料工作草案",async()=>{if(!basis)throw Error("请先保存当前计划依据");await saveWork(current,basis);},unknown||current.payload.status!=="DRAFT"||basisState!=="saved"||!basis||basis.basis.program_fact_id!==current.fact_id||basis.basis.status!=="PARTIAL"||!workReason.trim())}
-  {selectedWork&&<section aria-label="资料工作与报告">
+  </>}
+  {selectedWork&&<section aria-label="资料工作与报告"><nav aria-label="工作路径" className="r2Breadcrumb"><button type="button" className="customerButton" disabled={busy} onClick={()=>chooseWork("")}>返回工作清单</button><span aria-hidden="true">/</span><strong>土壤调查与检测</strong></nav>
    <h3>工作详情 · 土壤调查与检测</h3><p>工作状态：已保存草案（未派发）</p><p>{feedbackStatus(selectedWork)}</p><p>预期结果：土壤检测报告；现场采样记录与实际执行结果尚未接入此客户入口。</p><p>需求：{selectedWork.draft.reason}；责任人：{selectedWork.draft.responsible_party??"未指定"}</p>
    <details><summary>工作技术追溯</summary><p>原计划版本：{selectedWork.draft.program_fact_id}；原决策依据：{selectedWork.draft.basis_fact_id}</p></details>
    {button("回读修订记录",()=>readFeedback(current,selectedWork).then(()=>{}))}
