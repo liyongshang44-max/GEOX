@@ -1,6 +1,8 @@
 import {evaluatePreseasonSoilAcidityV1} from '../src/domain/agronomy/preseason-soil-acidity-v1.mjs';
 // Real native Commercial schema and CAP07 trigger; only identity/directory are injected test ports.
 import assert from 'node:assert/strict';
+import {readFileSync as readAssetSample} from 'node:fs';
+import {replayDeereSandboxSampleV1} from '../src/adapters/external_operations/john_deere/deere_sandbox_sample_replay_v1.js';
 import Fastify from 'fastify';
 import {Pool} from 'pg';
 import {createManagerAuthorizerV1,type FormalIdentityPortV1,type ManagerActionV1,type GeoxLandGrantV1} from '../src/auth/manager_authority_v1.js';
@@ -633,11 +635,13 @@ try{
  const lo=await loadW2(low,true),lowDiagnosis=evaluate(lo);
  assert.equal(lowDiagnosis.status,'REFERENCE_EVALUATED');assert.equal(lowDiagnosis.assessments[0].diagnosis,'LOW_PH_RISK');assert.equal(lowDiagnosis.candidate_work.length,1);
  assert.equal(lowDiagnosis.report_ref.confirmation_fact_id,low.confirmation_fact_id);
- const editW2=async(version:any,targets:any)=>{
-  const x=await req('PUT',w2ProgramPath,{goal_profile:version.payload.goal_profile,targets,constraints:version.payload.constraints,budget:version.payload.budget,expected_fact_id:version.fact_id});
+ const editW2=async(version:any,targets:any,variety_code?:string|null)=>{
+  const x=await req('PUT',w2ProgramPath,{goal_profile:version.payload.goal_profile,targets,constraints:version.payload.constraints,budget:version.payload.budget,expected_fact_id:version.fact_id,...(variety_code===undefined?{}:{variety_code})});
   assert.equal(x.statusCode,200,x.body);return x.json().item;
  };
- const w2LowVersion=await editW2(w2Program,{...w2Program.payload.targets,seasonal_irrigation_mm:0});
+ // Variety-only revision: unchanged targets/constraints must not classify as MAINTAIN.
+ const w2LowVersion=await editW2(w2Program,w2Program.payload.targets,'TEST_ONLY_DECLARED_VARIETY_A');
+ assert.equal(w2LowVersion.payload.variety_code,'TEST_ONLY_DECLARED_VARIETY_A');assert.deepEqual(w2LowVersion.payload.targets,w2Program.payload.targets);assert.deepEqual(w2LowVersion.payload.constraints,w2Program.payload.constraints);
  const w2LowBasis=await captureW2(w2LowVersion,'w2-low-basis',low);
  assert.deepEqual(w2LowBasis.basis.manager_soil_diagnosis.result,lowDiagnosis);
  assert.equal(w2LowBasis.basis.manager_soil_diagnosis.report_sha256,w2LowBasis.basis.manager_soil_report_sha256);
@@ -646,7 +650,10 @@ try{
   const x=await req('POST',path,{document_id:w2Id,revision:report.revision,candidate_sha256:report.candidate_sha256,successor_program_fact_id:version.fact_id,successor_basis_fact_id:basis.fact_id,decision,reason});
   assert.equal(x.statusCode,200,x.body);return {path,item:x.json().item};
  };
- const w2LowFeedback=await feedbackW2(w2FirstWork,w2LowVersion,w2LowBasis,low,'REVISE','TEST_ONLY manager revised declared constraint after reviewing the reference result; no scientific water prescription');
+ const varietyOnlyWrong=await req('POST',w2ProgramPath+'/soil-work/'+w2FirstWork.fact_id+'/feedback',{document_id:w2Id,revision:low.revision,candidate_sha256:low.candidate_sha256,successor_program_fact_id:w2LowVersion.fact_id,successor_basis_fact_id:w2LowBasis.fact_id,decision:'MAINTAIN',reason:'TEST_ONLY incorrect unchanged plan'});
+ assert.equal(varietyOnlyWrong.statusCode,409,varietyOnlyWrong.body);assert.equal(varietyOnlyWrong.json().error,'WORK_FEEDBACK_DECISION_MISMATCH');
+ const w2LowFeedback=await feedbackW2(w2FirstWork,w2LowVersion,w2LowBasis,low,'REVISE','TEST_ONLY manager changed declared variety; this is not a scientific variety recommendation');
+ assert.equal(w2LowFeedback.item.feedback.decision_fields_version,'DECLARED_PROGRAM_INPUTS_WITH_VARIETY_V1');
  assert.equal(w2LowFeedback.item.feedback.soil_diagnosis.result_sha256,lowDiagnosis.result_sha256);
  assert.equal(w2LowFeedback.item.feedback.soil_diagnosis.candidate_work.length,1);
  assert.equal(w2LowFeedback.item.feedback.scientific_consumption,'TEST_ONLY_REFERENCE_EVALUATED');
@@ -659,6 +666,7 @@ try{
  assert.equal(highDiagnosis.report_ref.confirmation_fact_id,corrected.confirmation_fact_id);
  assert.notEqual(lowDiagnosis.result_sha256,highDiagnosis.result_sha256);
  const w2HighVersion=await editW2(w2LowVersion,w2LowVersion.payload.targets);
+ assert.equal(w2HighVersion.payload.variety_code,w2LowVersion.payload.variety_code);
  const w2HighBasis=await captureW2(w2HighVersion,'w2-high-basis',corrected);
  assert.deepEqual(w2HighBasis.basis.manager_soil_diagnosis.result,highDiagnosis);
  assert.equal(w2HighBasis.basis.manager_soil_diagnosis.result.candidate_work.length,0);
@@ -675,6 +683,7 @@ try{
  assert.equal((await req('GET',w2HighFeedback.path)).statusCode,403);
  grants.add('READ_SOIL_DOCUMENT');
  proof('FOP_W2_NATIVE_PG_ACTUAL_ADR_RESULT_SUCCESSOR_BASIS_FEEDBACK_AND_HISTORY_TEST_ONLY');
+ proof('FOP_NATIVE_PG_VARIETY_ONLY_REVISE_MAINTAIN_REJECTED_AND_HISTORY_TEST_ONLY');
  assert.deepEqual(evaluate(await loadW2(low,false)),lowDiagnosis);
  assert.equal(evaluatePreseasonSoilAcidityV1({target:{...w2Target,scope:{...w2Scope,field_id:'wrong-field'}},report_scope:w2Scope,expected_report:hi.metadata,report:hi}).status,'NOT_EVALUATED');
  assert.equal(evaluatePreseasonSoilAcidityV1({target:w2Target,report_scope:w2Scope,expected_report:lo.metadata,report:hi}).status,'NOT_EVALUATED');
@@ -704,5 +713,31 @@ try{
  assert.throws(()=>calculateDeclaredWaterSupplyV1({...supplyInput,covered_area_ha:0}),/INPUT_INVALID/);
  console.log('ASSET_W3_DECLARED_WATER_SUPPLY_TEST_ONLY '+JSON.stringify(supply));
  proof('ASSET_W3_DECLARED_SUPPLY_ARITHMETIC_AND_UNKNOWN_SEMANTICS_TEST_ONLY');
+
+
+ // Restore the original #3346 byte-frozen vendor sample in the existing test lane.
+ // This is not a live connection or a customer-authorized field assignment.
+ const deereBytes=readAssetSample(new URL('../../../fixtures/external_operations/john_deere/single_product_rx_v1.json',import.meta.url));
+ const deereBefore=(await runtime.query('SELECT count(*)::int AS n FROM public.facts')).rows[0].n;
+ const deere=replayDeereSandboxSampleV1(deereBytes);
+ assert.equal(deere.authority_state,'SOURCE_EVIDENCE_ONLY');
+ assert.equal(deere.provider.provider_id,'JOHN_DEERE_OPERATIONS_CENTER');
+ assert.equal(deere.provider.environment,'SANDBOX');
+ assert.equal(deere.external_identity.external_operation_id,'fa05d132-67f2-4587-aa84-e91bc981edc5');
+ assert.equal(deere.external_identity.canonical_field_id,null);
+ assert.equal(deere.provenance.source_fact_id,null);
+ assert.equal(deere.provenance.retrieved_at,null);
+ assert.equal(deere.provenance.available_to_runtime_at,null);
+ assert.equal(deere.measurements.length,2);
+ const deereTarget=deere.measurements.find(x=>x.role==='TARGET')!;
+ const deereResult=deere.measurements.find(x=>x.role==='RESULT')!;
+ assert.equal(deereTarget.quantities.find(x=>x.quantity_kind==='TOTAL_MATERIAL')?.value,582.7427610445322);
+ assert.equal(deereResult.quantities.find(x=>x.quantity_kind==='TOTAL_MATERIAL')?.value,590.9000000000001);
+ assert.equal(deereResult.quantities.find(x=>x.quantity_kind==='APPLIED_AREA')?.unit,'ha');
+ assert.ok(Object.values(deere.semantic_boundaries).every(x=>x===false));
+ assert.throws(()=>replayDeereSandboxSampleV1(Buffer.concat([deereBytes,Buffer.from(' ')])),/HASH_MISMATCH/);
+ assert.equal((await runtime.query('SELECT count(*)::int AS n FROM public.facts')).rows[0].n,deereBefore);
+ console.log('ASSET_DEERE_SANDBOX_SOURCE_REPLAY_TEST_ONLY '+JSON.stringify(deere));
+ proof('ASSET_DEERE_EXACT_SOURCE_REPLAY_NO_AUTHORITY_PROMOTION_TEST_ONLY');
 
 }finally{await app.close();await runtime.end();await admin.end();}
