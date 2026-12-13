@@ -904,4 +904,32 @@ try{
  proof('ASSET_P0_NATIVE_PG_LONG_TERM_ARCHIVE_WITHOUT_SEASON_AND_EXACT_SEASON_REFERENCE_TEST_ONLY');
  }
 
+
+ { // Separate fixture scope; no actual customer records.
+ const shared=base+'/'+f+'/shared-resources';
+ active=true;wrongGroup=false;assetW2Enabled=true;grants.add('READ_FIELD_GEOMETRY');
+ grants.delete('READ_SHARED_RESOURCES');grants.delete('WRITE_SHARED_RESOURCES');
+ const common={source_kind:'MANAGER_DECLARATION',source_ref:'TEST_ONLY synthetic count/schedule',source_date:'2026-01-01',field_refs:[f,assetW2Field],availability:null};
+ const sharedBody={request_id:'shared-first',expected_fact_id:null,correction_reason:null,resources:[
+ {...common,resource_id:'person-1',name:'Synthetic contractor',kind:'PERSONNEL',personnel_kind:'CONTRACTOR',existing_executor_ref:null,skills:['sampling'],availability:[{start:'2028-04-01T08:00:00Z',end:'2028-04-01T16:00:00Z',status:'AVAILABLE'}]},
+ {...common,resource_id:'stock-1',name:'Synthetic seed stock',kind:'STOCK',product_label:'fixture seed',lot_ref:'lot-1',location:null,quantity:0,unit:'kg',counted_on:'2026-01-01'},
+ {...common,resource_id:'water-1',name:'Synthetic water source',kind:'WATER',facility_ref:'facility-1',flow_m3_per_h:null,reported_quota_m3:null,quota_period_start:null,quota_period_end:null,permit_ref:null},
+ {...common,resource_id:'equipment-1',name:'Synthetic tractor',kind:'EQUIPMENT',existing_device_ref:null,condition:'MAINTENANCE',capacity:null}]};
+ assert.equal((await req('GET',shared)).statusCode,403);grants.add('WRITE_SHARED_RESOURCES');assert.equal((await req('POST',shared,sharedBody)).statusCode,403);
+ grants.add('READ_SHARED_RESOURCES');
+ assert.equal((await req('POST',shared,{...sharedBody,resources:[...sharedBody.resources,sharedBody.resources[0]]})).statusCode,400);
+ assetW2Enabled=false;assert.equal((await req('POST',shared,sharedBody)).statusCode,403);assetW2Enabled=true;
+ const first=await req('POST',shared,sharedBody);assert.equal(first.statusCode,200,first.body);const sid=first.json().item.fact_id;
+ assert.equal((await req('POST',shared,sharedBody)).json().item.idempotent_replay,true);
+ const secondBody={...sharedBody,request_id:'shared-second',expected_fact_id:sid,correction_reason:'TEST_ONLY corrected count',resources:sharedBody.resources.map(x=>x.kind==='STOCK'?{...x,quantity:12}:x)};
+ const second=await req('POST',shared,secondBody);assert.equal(second.statusCode,200,second.body);
+ const got=await req('GET',shared);assert.equal(got.statusCode,200,got.body);
+ assert.equal(got.json().item.current.intent.resources.length,4);assert.equal(got.json().item.current.intent.resources[1].quantity,12);assert.deepEqual(got.json().item.current.intent.resources[1].field_refs,[f,assetW2Field]);
+ assert.equal(got.json().item.allocation,'NOT_ESTABLISHED');assert.equal(got.json().item.versions.length,2);
+ assert.equal((await req('POST',shared,{...secondBody,request_id:'shared-stale'})).statusCode,409);
+ assetW2Enabled=false;assert.equal((await req('GET',shared)).statusCode,403);assetW2Enabled=true;
+ grants.delete('WRITE_SHARED_RESOURCES');assert.equal((await req('POST',shared,secondBody)).statusCode,403);
+ assert.equal((await admin.query("SELECT count(*)::int AS n FROM public.facts WHERE source='manager/shared-resource-inputs/v1'")).rows[0].n,2);
+ proof('ASSET_P0_NATIVE_PG_SHARED_PERSONNEL_STOCK_EQUIPMENT_WATER_INPUTS_TEST_ONLY');
+ }
 }finally{await app.close();await runtime.end();await admin.end();}
