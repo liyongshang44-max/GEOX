@@ -193,6 +193,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     await page.getByLabel('计划开始日期',{exact:true}).fill('2028-04-01');
     await page.getByLabel('计划结束日期',{exact:true}).fill('2028-10-01');
     await page.getByLabel('计划种植面积 ha',{exact:true}).fill('100');
+    await page.getByLabel('种子标签品种代码',{exact:true}).fill('TEST_ONLY-CORN-VAR-01');
     await page.getByLabel('目标产量 t/ha',{exact:true}).fill('10');
     assert.equal(await page.getByLabel('计划收获商品',{exact:true}).inputValue(),'GRAIN_MAIZE');
     assert.equal(await page.getByLabel('计划计量含水率 %',{exact:true}).inputValue(),'');
@@ -231,7 +232,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     const program=await receive('POST',root+'/programs',save);
     assert.equal(secondIntent.request_id,firstIntent.request_id);assert.equal(secondIntent.season_id,firstIntent.season_id);
     assert.equal(program.payload.crop_code,'CORN');assert.equal(program.payload.crop_selection,undefined);
-    assert.equal(program.payload.targets.planned_area_ha,100);assert.equal(program.payload.targets.yield_kg_per_ha,10000);
+    assert.equal(program.payload.targets.planned_area_ha,100);assert.equal(program.payload.targets.yield_kg_per_ha,10000);assert.equal(program.payload.variety_code,'TEST_ONLY-CORN-VAR-01');
     assert.equal(program.payload.targets.yield_target_basis.moisture_pct,null);
     const ar=await auto;assert.equal(ar.status(),200,await ar.text());const basis=(await ar.json()).item;
     assert.equal(basis.snapshot.assertions.find(x=>x.kind==='CUSTOMER_GOAL').value.declared_target_total_kg,1000000);
@@ -244,7 +245,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     await page.getByText('已找到上次保存的计划，未重复创建。',{exact:true}).waitFor();
     await page.getByText('已保存计划及当前版本的决策资料。科学或资源依据可能仍不完整。',{exact:true}).waitFor();
     const recoveredList=await page.evaluate(p=>fetch(p).then(r=>r.json()),root+'/programs');
-    assert.equal(recoveredList.item.programs.filter(p=>p.payload.season_id===secondIntent.season_id).length,1);
+    assert.equal(recoveredList.item.programs.filter(p=>p.payload.season_id===secondIntent.season_id).length,1);assert.equal(recoveredList.item.programs.find(p=>p.payload.season_id===secondIntent.season_id).payload.variety_code,'TEST_ONLY-CORN-VAR-01');
     assert.equal(recoveryWrites,0);page.off('request',observeRecovery);
     console.log('PASS PRODUCT_SESSION_401_DRAFT_RECOVERY_AND_COMMITTED_PLAN_READBACK_NO_REPLAY_TEST_ONLY');
     const farm=page.getByRole('navigation',{name:'农场导航'});
@@ -762,6 +763,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
    await page.getByRole('button',{name:'为已有作物季制定计划',exact:true}).click();
    await page.getByLabel('计划名称',{exact:true}).fill('TEST_ONLY R2 browser');
    await page.getByLabel('实际作物季',{exact:true}).selectOption(joint.r2.season);
+   await page.getByLabel('种子标签品种代码',{exact:true}).fill('TEST_ONLY-CORN-VAR-OLD');
    await constraints();for(const label of ['产量','品质','残留控制','节水','成本'])await page.getByLabel(label,{exact:true}).selectOption('medium');
    await constraints();
    await page.getByLabel('目标产量 t/ha',{exact:true}).fill('6.5');
@@ -769,6 +771,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
    const auto=page.waitForResponse(r=>r.url()===origin+root+'/decision-bases'&&r.request().method()==='POST');
    const first=await receive('POST',root+'/programs',()=>page.getByRole('button',{name:'保存种植方案',exact:true}).click());
    assert.equal(first.payload.revision.edited_by,joint.r2.actor);
+   assert.equal(first.payload.variety_code,'TEST_ONLY-CORN-VAR-OLD');
    assert.equal(first.payload.targets.seasonal_irrigation_mm,null);
    const ar=await auto;assert.equal(ar.status(),200,await ar.text());const saved=(await ar.json()).item;
    await page.getByText('已保存计划及当前版本的决策资料。科学或资源依据可能仍不完整。',{exact:true}).waitFor();
@@ -794,14 +797,14 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
    assert.equal(await page.evaluate(p=>fetch(p).then(r=>r.status),feedbackPath),403);
    const report=joint.r2.addBrowserReport?await joint.r2.addBrowserReport():null;
    if(report){const emptyFeedback=await receive('GET',feedbackPath,()=>page.getByRole('button',{name:'回读修订记录',exact:true}).click());assert.equal(emptyFeedback,null);}
-   await tab('计划');await constraints();await page.getByLabel('季节灌溉目标 mm',{exact:true}).fill('0');
+   await tab('计划');await constraints();await page.getByLabel('种子标签品种代码',{exact:true}).fill('TEST_ONLY-CORN-VAR-NEW');await page.getByLabel('季节灌溉目标 mm',{exact:true}).fill('0');
    const programPath=root+'/programs/'+first.payload.program_id;
    const next=await receive('PUT',programPath,()=>page.getByRole('button',{name:'保存新版本',exact:true}).click());
-   assert.equal(next.payload.revision.previous_fact_id,first.fact_id);assert.equal(next.payload.targets.seasonal_irrigation_mm,0);
+   assert.equal(next.payload.revision.previous_fact_id,first.fact_id);assert.equal(next.payload.targets.seasonal_irrigation_mm,0);assert.equal(next.payload.variety_code,'TEST_ONLY-CORN-VAR-NEW');
    await page.getByText('已保存计划及当前版本的决策资料。科学或资源依据可能仍不完整。',{exact:true}).waitFor();
    await tab('计划');await page.getByText('计划版本与历史',{exact:true}).click();
    const old=await receive('GET',programPath+'/versions/'+first.fact_id,()=>page.getByRole('button',{name:'回读上一版本',exact:true}).click());
-   assert.deepEqual(old,first);
+   assert.deepEqual(old,first);assert.equal(old.payload.variety_code,'TEST_ONLY-CORN-VAR-OLD');
    let confirmedFeedback=null;
    if(report){
     await tab('工作');await page.getByRole('button',{name:'刷新已确认报告',exact:true}).click();

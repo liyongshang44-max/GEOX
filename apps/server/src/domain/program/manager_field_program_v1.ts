@@ -29,7 +29,7 @@ const constraints = z.object({
   allow_night_irrigation: z.boolean(),
 }).strict();
 const budget = z.object({max_cost_total: amount, currency: z.string().regex(/^[A-Z]{3}$/)}).strict().nullable();
-const editable = z.object({goal_profile: goals, targets, constraints, budget}).strict();
+const editable = z.object({goal_profile: goals, targets, constraints, budget,variety_code:id.nullable().optional()}).strict();
 const date=z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(x=>Number.isFinite(Date.parse(x))&&new Date(x).toISOString().slice(0,10)===x);
 const plannedPeriod=z.object({start_date:date,end_date:date}).strict().refine(x=>x.start_date<=x.end_date);
 export const managerProgramCreateV1 = editable.extend({request_id:id, season_id:id, crop_code:id, name:z.string().trim().min(1).max(256),crop_review_id:id.optional(),create_planned_season:z.literal(true).optional(),planned_season_period:plannedPeriod.optional(),selection_reason:z.string().trim().min(1).max(1000).optional(),business_objective:z.enum(["IMPROVE_PROFIT","ACHIEVE_PRODUCTION_TARGET"]).optional()}).strict();
@@ -162,7 +162,7 @@ export async function createManagerProgramV1(c:PoolClient,a:ManagerAuthorityV1,i
   return append(c,a,{
     tenant_id:a.tenant_id,project_id:a.project_id,group_id:a.group_id,field_id:a.field_id,
     program_id:programId,season_id:b.season_id,crop_code:b.crop_code,name:b.name,
-    goal_profile:b.goal_profile,targets:b.targets,constraints:b.constraints,budget:b.budget,...(crop_selection?{crop_selection}:{}),
+    ...(b.variety_code===undefined?{}:{variety_code:b.variety_code}),goal_profile:b.goal_profile,targets:b.targets,constraints:b.constraints,budget:b.budget,...(crop_selection?{crop_selection}:{}),
     execution_policy:{mode:"approval_required",auto_execute_allowed_task_types:[]},status:"DRAFT",created_ts:0,updated_ts:0,
   },null,()=>{assertCurrent();if(crop_selection)assertReviewCurrent?.();if(b.create_planned_season)assertSeasonCreateCurrent?.();});
 }
@@ -182,5 +182,5 @@ export async function editManagerProgramV1(c:PoolClient,a:ManagerAuthorityV1,pro
   assertYieldTargetCrop(b.targets,old.payload.crop_code,old.payload.crop_selection?.business_objective==="ACHIEVE_PRODUCTION_TARGET"||!!old.payload.targets?.yield_target_basis);
   if(b.targets.yield_target_basis&&old.payload.crop_selection&&old.payload.crop_selection.business_objective!=="ACHIEVE_PRODUCTION_TARGET")throw new ProgramHoldV1(400,"PRODUCTION_TARGET_OBJECTIVE_REQUIRED");
   await assertSeason(c,a,old.payload.season_id,old.payload.crop_code);
-  return append(c,a,{...old.payload,goal_profile:b.goal_profile,targets:{...b.targets,...(b.targets.planned_area_ha===undefined&&old.payload.targets?.planned_area_ha!==undefined?{planned_area_ha:old.payload.targets.planned_area_ha}:{})},constraints:b.constraints,budget:b.budget},old.fact_id,assertCurrent);
+  return append(c,a,{...old.payload,...(b.variety_code===undefined?{}:{variety_code:b.variety_code}),goal_profile:b.goal_profile,targets:{...b.targets,...(b.targets.planned_area_ha===undefined&&old.payload.targets?.planned_area_ha!==undefined?{planned_area_ha:old.payload.targets.planned_area_ha}:{})},constraints:b.constraints,budget:b.budget},old.fact_id,assertCurrent);
 }

@@ -41,6 +41,22 @@ test("append-only revisions, old exact version, stale version and cross-field re
  await assert.rejects(()=>createManagerProgramV1(c,grant,managerProgramCreateV1.parse(input),()=>{}),/PROGRAM_REQUEST_ALREADY_USED/);
  assert.equal(facts.length,2);
 });
+test("manager-declared variety code is optional, versioned, preserved when omitted, and explicitly clearable",async()=>{
+ const {c,facts}=database();
+ const original=await createManagerProgramV1(c,grant,managerProgramCreateV1.parse({...input,variety_code:"P9234"}),()=>{});
+ assert.equal(original.payload.variety_code,"P9234");
+ assert.equal(managerProgramCreateV1.safeParse({...input,variety_code:"P 9234"}).success,false);
+ const {request_id,name,season_id,crop_code,...goals}=input;
+ const edited=await editManagerProgramV1(c,grant,original.payload.program_id,managerProgramEditV1.parse({...goals,expected_fact_id:original.fact_id,targets:{...input.targets,yield_kg_per_ha:7000},variety_code:"P9234-H"}),()=>{});
+ assert.equal(edited.payload.variety_code,"P9234-H");
+ assert.equal((await readExactManagerProgramV1(c,grant,original.payload.program_id,original.fact_id)).payload.variety_code,"P9234");
+ const preserved=await editManagerProgramV1(c,grant,original.payload.program_id,managerProgramEditV1.parse({...goals,expected_fact_id:edited.fact_id,targets:{...input.targets,yield_kg_per_ha:7200}}),()=>{});
+ assert.equal(preserved.payload.variety_code,"P9234-H");
+ const cleared=await editManagerProgramV1(c,grant,original.payload.program_id,managerProgramEditV1.parse({...goals,expected_fact_id:preserved.fact_id,targets:{...input.targets,yield_kg_per_ha:7300},variety_code:null}),()=>{});
+ assert.equal(cleared.payload.variety_code,null);
+ assert.equal(facts.length,4);
+});
+
 test("server-time basis is persisted as partial, frozen across edits and never invents scientific references",async()=>{
  const {c}=database();
  const original=await createManagerProgramV1(c,grant,managerProgramCreateV1.parse(input),()=>{});
