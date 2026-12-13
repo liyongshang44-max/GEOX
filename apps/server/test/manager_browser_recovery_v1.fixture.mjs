@@ -555,7 +555,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
       await capture('11-mobile-farm-resources');
       if(viewport)await page.setViewportSize(viewport);
       await capture('12-farm-resources');
-      await page.getByRole('button',{name:'返回农场',exact:true}).click();
+      await farmGo('农场总览');
       const home=page.getByRole('region',{name:'农场总览',exact:true});
       await home.getByText(/块已显示/).waitFor();
       await home.getByRole('button',{name:'查看工作 ›',exact:true}).first().waitFor();
