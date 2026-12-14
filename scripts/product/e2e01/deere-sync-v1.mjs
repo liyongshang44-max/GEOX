@@ -3,6 +3,9 @@ import {createHash} from 'node:crypto';
 export const target=Object.freeze({org_id:'9593400',field_id:'6f6c9453-a32c-432c-a285-71a7ec4099bb'});
 const host='https://sandboxapi.deere.com',root='/platform/organizations/'+target.org_id+'/fields/'+target.field_id;
 const tokenUrl='https://signin.johndeere.com/oauth2/aus78tnlaysMraFhC1t7/v1/token';
+// Exact TEST_ONLY Postman authorization configuration; do not expand scopes.
+const redirectUri='https://oauth.pstmn.io/v1/callback',scope='ag1 ag2 eq1 offline_access';
+const oauthError=bytes=>{try{const e=json(bytes)?.error;return ['invalid_grant','invalid_client','invalid_request','invalid_scope','unauthorized_client','unsupported_grant_type','server_error','temporarily_unavailable'].includes(e)?e:'UNCLASSIFIED';}catch{return 'UNCLASSIFIED';}};
 const sha=b=>createHash('sha256').update(b).digest('hex');
 const need=(x,code)=>{if(!x)throw Error(code);};
 const safeToken=x=>typeof x==='string'&&x.length>0&&x.length<=16384&&!/\s/.test(x);
@@ -24,8 +27,8 @@ export async function syncDeereOnceV1(p){
   const creds=await p.readCredentials();need(safeToken(creds?.client_id)&&safeToken(creds?.client_secret)&&safeToken(creds?.refresh_token),'CREDENTIALS_REQUIRED');
   // No retry of a refresh exchange whose outcome is uncertain.
   await allowed();counts.oauth++;
-  const auth=await p.request(tokenUrl,{method:'POST',headers:{'content-type':'application/x-www-form-urlencoded',accept:'application/json'},body:new URLSearchParams({grant_type:'refresh_token',refresh_token:creds.refresh_token,client_id:creds.client_id,client_secret:creds.client_secret}).toString()});
-  if(auth.status===400||auth.status===401)return report('REAUTH_REQUIRED',{http_status:auth.status,last_success_utc:state?.last_success_utc??null});
+  const auth=await p.request(tokenUrl,{method:'POST',headers:{'content-type':'application/x-www-form-urlencoded',accept:'application/json'},body:new URLSearchParams({grant_type:'refresh_token',refresh_token:creds.refresh_token,redirect_uri:redirectUri,scope,client_id:creds.client_id,client_secret:creds.client_secret}).toString()});
+  if(auth.status===400||auth.status===401)return report('REAUTH_REQUIRED',{http_status:auth.status,oauth_error:oauthError(auth.bytes),last_success_utc:state?.last_success_utc??null});
   need(auth.status===200,'OAUTH_HTTP_'+auth.status);
   const tok=json(auth.bytes);need(safeToken(tok.access_token)&&String(tok.token_type).toLowerCase()==='bearer'&&Number.isFinite(tok.expires_in)&&tok.expires_in>0,'OAUTH_RESPONSE_INVALID');
   if(tok.refresh_token!==undefined){need(safeToken(tok.refresh_token),'OAUTH_REFRESH_INVALID');if(tok.refresh_token!==creds.refresh_token)await p.saveCredentials({...creds,refresh_token:tok.refresh_token});}

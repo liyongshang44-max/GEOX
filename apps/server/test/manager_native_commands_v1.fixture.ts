@@ -953,7 +953,7 @@ try{
  const org='https://sandboxapi.deere.com/platform/organizations/'+target.org_id, boundary='fixture-boundary';
  const port={clock:()=>clock,readGrant:()=>grant,readState:()=>state,readCredentials:()=>credential,saveCredentials:(x:any)=>{rotations++;credential=x;},saveState:(x:any)=>{state=x;},putObject:(h:string,b:Buffer)=>{if(objects.has(h))return false;objects.set(h,b);return true;},request:async(url:string,init:any)=>{
   calls++;let body:any;
-  if(init.method==='POST'){assert.equal(new URLSearchParams(init.body).get('refresh_token'),credential.refresh_token);body={access_token:'fixture-access',token_type:'Bearer',expires_in:3600,refresh_token:'fixture-next'};}
+  if(init.method==='POST'){const form=new URLSearchParams(init.body);assert.equal(form.get('refresh_token'),credential.refresh_token);assert.equal(form.get('redirect_uri'),'https://oauth.pstmn.io/v1/callback');assert.equal(form.get('scope'),'ag1 ag2 eq1 offline_access');assert.equal(form.get('grant_type'),'refresh_token');body={access_token:'fixture-access',token_type:'Bearer',expires_in:3600,refresh_token:'fixture-next'};}
   else if(url===root)body={'@type':'Field',id:target.field_id,archived:false,links:[pl('self',root),pl('owningOrganization',org),pl('activeBoundary',root+'/boundaries/'+boundary)]};
   else if(url===root+'/boundaries')body={total:1,links:[pl('self',url)],values:[{id:boundary,active:true,archived:false,links:[pl('self',root+'/boundaries/'+boundary),pl('field',root),pl('owningOrganization',org)]}]};
   else{assert.equal(url,root+'/fieldOperations');body={total:0,values:[],links:[pl('self',url)]};}
@@ -962,7 +962,8 @@ try{
  const first=await syncDeereOnceV1(port);assert.equal(first.status,'UPDATED');assert.equal(first.counts.new_objects,3);assert.equal(rotations,1);assert.equal(calls,4);
  const early=await syncDeereOnceV1(port);assert.equal(early.status,'NOT_DUE');assert.equal(calls,4);
  clock+=3600001;const second=await syncDeereOnceV1(port);assert.equal(second.status,'UNCHANGED');assert.equal(second.counts.new_objects,0);assert.equal(calls,8);
- clock+=3600001;const prior=state;const denied=await syncDeereOnceV1({...port,request:async()=>({status:401,bytes:Buffer.from('{}')})});assert.equal(denied.status,'REAUTH_REQUIRED');assert.equal(state,prior);
+ clock+=3600001;const prior=state;const denied=await syncDeereOnceV1({...port,request:async()=>({status:401,bytes:Buffer.from('{}')})});assert.equal(denied.status,'REAUTH_REQUIRED');assert.equal(denied.oauth_error,'UNCLASSIFIED');assert.equal(state,prior);
+ const badGrant=await syncDeereOnceV1({...port,request:async()=>({status:400,bytes:Buffer.from(JSON.stringify({error:'invalid_grant',error_description:'fixture secret must not appear'}))})});assert.equal(badGrant.status,'REAUTH_REQUIRED');assert.equal(badGrant.oauth_error,'invalid_grant');assert.equal(badGrant.counts.oauth,1);assert.equal(badGrant.counts.get,0);assert.equal(state,prior);assert.ok(!JSON.stringify(badGrant).includes('fixture secret'));
  // A second page must stay on the exact field operations endpoint.
  const beforeBadPage=state;const badPage=await syncDeereOnceV1({...port,request:async(url:string,init:any)=>{
   if(url===root+'/fieldOperations')return {status:200,bytes:Buffer.from(JSON.stringify({total:1,values:[],links:[pl('self',url),pl('next','https://untrusted.invalid/fieldOperations?page=2')]}))};
