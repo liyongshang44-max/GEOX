@@ -364,3 +364,32 @@ test('V1.1 local TEST_ONLY work and first reserved creation retain independent e
  assert.equal((await grant('WRITE_FIELD_WORK_RECORD')).action,'WRITE_FIELD_WORK_RECORD');assert.equal(await grant('WRITE_FIELD_WORK_RECORD','foreign'),null);assert.equal(await grant('READ_FIELD_WORK_RECORD',field,{...a,subject:'other'}),null);
  revokeDuringRead=true;assert.equal(await grant('WRITE_FIELD_WORK_RECORD'),null);revokeDuringRead=false;assert.equal(await grant('READ_FIELD_WORK_RECORD'),null);
 });
+
+import {customerWorkspaceProfile,customerWorkspaceDirectory,customerWorkspaceRoute,customerWorkspaceCreateBodyAllowed} from './contract.mjs';
+test('independent owner-opened workspace maps real subject to separate farm and reserved field',async()=>{
+ const now=Date.parse('2026-12-14T09:00:00Z'),customerSubject='bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
+ let policy={schema:'geox.local-owner-customer-workspace.v1',decision:'AUTHORIZE_INDEPENDENT_CUSTOMER_TEST_ONLY',subject:customerSubject,farm_name:'Independent farm',revision:1,status:'ACTIVE',create_status:'ACTIVE',field_grants:['READ_FIELD_GEOMETRY','UPDATE_FIELD'],approval_ref:'owner-test',expires_at:'2026-12-15T09:00:00Z'};
+ const profile=customerWorkspaceProfile(policy,customerSubject);
+ assert.notEqual(profile.scope.tenant_id,scope.tenant_id);assert.notEqual(profile.field_id,field);assert.notEqual(profile.tenantRef.id,tenant.id);
+ assert.notEqual(customerWorkspaceProfile({...policy,subject},subject).field_id,profile.field_id);
+ const assertion={...a,subject:customerSubject,canonical_tenant_ref:profile.tenantRef,membership_ref:profile.membershipRef};
+ let exists=false;const d=customerWorkspaceDirectory(()=>policy,profile,async fid=>fid===profile.field_id&&exists,()=>now);
+ const get=(f,action,actor=assertion)=>d.resolveLandGrant({assertion:actor,field_id:f,action});
+ assert.deepEqual((await d.resolveLandInventory({assertion})).grants,[]);
+ const create=await get(null,'CREATE_FIELD');assert.equal(create.create_target_field_id,profile.field_id);assert.equal(create.project_id,profile.scope.project_id);
+ assert.equal(await get(profile.field_id,'READ_FIELD_GEOMETRY'),null);assert.equal(await get(null,'CREATE_FIELD',a),null);
+ assert.equal(await get(null,'CREATE_FIELD',{...assertion,membership_ref:membership}),null);
+ assert(customerWorkspaceCreateBodyAllowed({name:'My field'},profile));assert(!customerWorkspaceCreateBodyAllowed({name:'My field',field_id:field},profile));
+ exists=true;assert.equal(await get(null,'CREATE_FIELD'),null);
+ assert.equal((await get(profile.field_id,'READ_FIELD_GEOMETRY')).field_id,profile.field_id);
+ assert.equal((await d.resolveLandInventory({assertion})).grants.length,1);
+ assert.equal(await get(field,'READ_FIELD_GEOMETRY'),null);assert.equal(await get(profile.field_id,'WRITE_FIELD_WORK_RECORD'),null);
+ const root='/api/v1/manager/fields/';
+ assert(customerWorkspaceRoute('GET',root+profile.field_id+'/geometry',profile.field_id));
+ assert(customerWorkspaceRoute('POST',root+profile.field_id+'/work-records',profile.field_id));
+ assert(!customerWorkspaceRoute('GET',root+field+'/geometry',profile.field_id));
+ assert(!customerWorkspaceRoute('POST',root+profile.field_id+'/customer-native-twin/scenarios',profile.field_id));
+ assert(!customerWorkspaceRoute('GET','/api/bootstrap',profile.field_id));
+ policy={...policy,revision:2,status:'REVOKED',create_status:'REVOKED',field_grants:[]};
+ assert.equal(await get(profile.field_id,'READ_FIELD_GEOMETRY'),null);assert.equal(await d.resolveLandInventory({assertion}),null);
+});

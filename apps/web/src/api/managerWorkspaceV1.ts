@@ -50,7 +50,7 @@ export function managerApi(transport:ManagerTransport){
  const reviews=(id:string)=>field(id)+'/crop-reviews';
  const review=(id:string,r:string)=>reviews(id)+'/'+ident(r);
  return {
-  lands:()=>call<{fields:ManagedField[]}>('GET','/api/v1/manager/fields'),
+  lands:()=>call<{fields:ManagedField[];workspace_name?:string}>('GET','/api/v1/manager/fields'),
   create:(body:{field_id:string;name:string;area_ha?:number})=>call<{field_id:string;field_access_grant_issued:false}>('POST','/api/v1/manager/fields',body),
   resources:(id:string)=>call<FieldResources>('GET',field(id)+'/resources'),
   boundary:(id:string)=>call<Boundary>('GET',field(id)+'/geometry'),
