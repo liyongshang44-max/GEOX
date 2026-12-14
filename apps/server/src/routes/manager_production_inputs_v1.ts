@@ -150,6 +150,25 @@ function registerArchive(app:FastifyInstance,pool:Pool,authority:ManagerAuthoriz
  app.post(path,{bodyLimit:150000},(req,reply)=>run(req,reply,true));
 }
 
+// Shared readback of the already validated seasonal facts, for the original
+// GET and the O5 current-plan consumer. Caller supplies independent read authority.
+function seasonalReadback(a:ManagerAuthorityV1,b:Awaited<ReturnType<typeof bind>>,versions:Awaited<ReturnType<typeof history>>){
+ const prev=versions.at(-1)??null,w=prev?.intent.water;
+ return {field_id:a.field_id,season:b.season,boundary:b.boundary,current:prev,versions,arable_boundary_current:prev?.intent.arable?prev.intent.arable.boundary_sha256===b.boundary?.sha256:null,arable_exceeds_boundary_estimate:prev?.intent.arable&&b.boundary&&prev.intent.arable.boundary_sha256===b.boundary.sha256?prev.intent.arable.area_ha>b.boundary.estimated_area_ha:null,seed_crop_current:prev?.intent.seed?prev.intent.seed.crop_code===b.season.crop:null,water_supply:w?calculateDeclaredWaterSupplyV1({flow_m3_per_h:w.flow_m3_per_h,operating_hours_per_day:w.operating_hours_per_day,covered_area_ha:w.covered_area_ha,source_label:w.provenance.source_ref}):null,semantics:'MANAGER_DECLARED_SEASONAL_INPUTS_ONLY',scientific_qualification:'NOT_ESTABLISHED',action_authority:false};
+}
+export async function readManagerSeasonProductionInputsV1(c:PoolClient,a:ManagerAuthorityV1,season:string){
+ return seasonalReadback(a,await bind(c,a,season,false),await history(c,a,season));
+}
+// Only an explicitly selected retained archive version; do not substitute latest.
+export async function readManagerSelectedArchiveV1(c:PoolClient,a:ManagerAuthorityV1,fact:string){
+ const boundary=await bindLand(c,a,false),versions=await archiveHistory(c,a),v=versions.find(x=>x.fact_id===fact);
+ need(v,"ARCHIVE_REFERENCE_NOT_FOUND",404);
+ const summary=archiveVersionSummary(v);
+ return {fact_id:v.fact_id,occurred_at:v.occurred_at,is_current:versions.at(-1)?.fact_id===fact,
+  arable_boundary_current:v.intent.arable?v.intent.arable.boundary_sha256===boundary?.sha256:null,
+  arable:summary.intent.arable,land_use:summary.intent.land_use,water_facilities:summary.intent.water_facilities,
+  legal_entitlement:"NOT_VERIFIED",shared_allocation:"NOT_ESTABLISHED",action_authority:false};
+}
 
 // One explicitly authorized resource pool anchored to an existing land context.
 // References are declared service coverage, never a new farm, allocation or task grant.
@@ -258,8 +277,7 @@ export function registerManagerProductionInputsV1(app:FastifyInstance,pool:Pool,
      check();const saved=await c.query('INSERT INTO public.facts(fact_id,occurred_at,source,record_json) VALUES($1,$2::timestamptz,$3,$4::jsonb) ON CONFLICT(fact_id) DO NOTHING RETURNING fact_id',[fid,now,source,JSON.stringify({type,payload})]);need(saved.rowCount===1,'PRODUCTION_INPUT_REQUEST_CONFLICT');result={fact_id:fid,idempotent_replay:false};
     }
    }else{
-    const w=prev?.intent.water;
-    result={field_id:a.field_id,season:b.season,boundary:b.boundary,current:prev,versions,arable_boundary_current:prev?.intent.arable?prev.intent.arable.boundary_sha256===b.boundary?.sha256:null,arable_exceeds_boundary_estimate:prev?.intent.arable&&b.boundary&&prev.intent.arable.boundary_sha256===b.boundary.sha256?prev.intent.arable.area_ha>b.boundary.estimated_area_ha:null,seed_crop_current:prev?.intent.seed?prev.intent.seed.crop_code===b.season.crop:null,water_supply:w?calculateDeclaredWaterSupplyV1({flow_m3_per_h:w.flow_m3_per_h,operating_hours_per_day:w.operating_hours_per_day,covered_area_ha:w.covered_area_ha,source_label:w.provenance.source_ref}):null,semantics:'MANAGER_DECLARED_SEASONAL_INPUTS_ONLY',scientific_qualification:'NOT_ESTABLISHED',action_authority:false};
+    result=seasonalReadback(a,b,versions);
    }
    check();await c.query('COMMIT');if(!write)check();return reply.send({ok:true,test_only:true,production_eligible:false,item:result});
   }catch(e){if(c)await c.query('ROLLBACK').catch(()=>{});if(e instanceof ManagerAuthorityErrorV1||e instanceof Hold)return reply.code(e.status).send({ok:false,error:e.message});if(e instanceof z.ZodError)return reply.code(400).send({ok:false,error:'INVALID_INPUT'});req.log.error({sqlstate:(e as any)?.code??null},'production inputs transaction failed');return reply.code(503).send({ok:false,error:'PRODUCTION_INPUT_UNAVAILABLE'});}finally{c?.release();}

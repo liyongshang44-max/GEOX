@@ -823,6 +823,15 @@ try{
  assert.equal(hr.json().item.current.record.harvested_mass,11.5);assert.equal(hr.json().item.current.record.moisture_pct,15);assert.equal(hr.json().item.current.previous_fact_id,hf);
  assert.equal(hr.json().item.current.original_sha256,hr.json().item.versions[0].original_sha256);
  assert.equal(hr.json().item.execution_authority,false);assert.equal(hr.json().action_authority,false);
+ // Existing exact Program GET, opt-in O5 view; no writes or source rights promotion.
+ const currentSingle=(await req('GET',singlePath)).json().item;
+ const o5historyPath=singlePath+'?view=production-plan&fact_id='+currentSingle.fact_id+'&history_season_id='+hs;
+ const o5history=await req('GET',o5historyPath);assert.equal(o5history.statusCode,200,o5history.body);
+ const o5h=o5history.json().item.production_plan;assert.equal(o5h.sources.historical.fact_id,h2.json().item.fact_id);assert.equal(o5h.sources.historical.harvested_mass,11.5);assert.equal(o5h.sources.historical.moisture_pct,15);
+ assert.equal(o5h.sources.historical.original_base64,undefined);assert.equal(o5h.sources.historical.target_comparability,'NOT_ESTABLISHED');
+ assert.equal(o5h.phases.find((x:any)=>x.phase==='PREPARATION').measures.find((x:any)=>x.code==='REVIEW_HISTORICAL_PRODUCTION').status,'RECORDED_DECLARATION');
+ assert.equal((await req('GET',singlePath+'?view=production-plan&fact_id='+singlePlan.fact_id)).statusCode,409);
+ historicalEnabled=false;const noHistory=await req('GET',o5historyPath);assert.equal(noHistory.statusCode,200,noHistory.body);assert.equal(noHistory.json().item.production_plan.sources.historical,null);assert.equal(noHistory.json().item.production_plan.sources.history_status,'NOT_AUTHORIZED');historicalEnabled=true;
  const historicCount=async()=>Number((await admin.query("SELECT count(*) FROM public.facts WHERE source='manager/historical-production/v1'")).rows[0].count);
  assert.equal(await historicCount(),2);
  historicalEnabled=false;assert.equal((await req('GET',historyPath)).statusCode,403);assert.equal((await req('POST',historyPath,h2Input)).statusCode,403);historicalEnabled=true;
@@ -898,6 +907,22 @@ try{
  grants.delete('READ_FIELD_ASSET_ARCHIVE');assert.equal((await req('POST',inputs,validRef)).statusCode,403);
  grants.add('READ_FIELD_ASSET_ARCHIVE');const linked=await req('POST',inputs,validRef);assert.equal(linked.statusCode,200,linked.body);
  assert.equal((await req('GET',inputs)).json().item.current.intent.long_term_archive_fact_id,validRef.long_term_archive_fact_id);
+ const o5Current=(await req('GET',w2ProgramPath)).json().item;
+ const o5path=w2ProgramPath+'?view=production-plan&fact_id='+o5Current.fact_id;
+ const o5Before=(await admin.query('SELECT count(*)::int AS n FROM public.facts')).rows[0].n;
+ const o5r=await req('GET',o5path);assert.equal(o5r.statusCode,200,o5r.body);const o5=o5r.json().item.production_plan;
+ assert.equal(o5.program_fact_id,o5Current.fact_id);assert.equal(o5.sources.seasonal_fact_id,linked.json().item.fact_id);
+ assert.equal(o5.land.declared_arable.area_ha,98);assert.equal(o5.seed.variety_name,'TEST_ONLY cultivar');assert.equal(o5.seed.original,undefined);
+ assert.equal(o5.water.declared_supply.volume_m3_per_day,1500);assert.equal(o5.water.actual_available,null);
+ assert.equal(o5.sources.archive.fact_id,validRef.long_term_archive_fact_id);assert.equal(o5.sources.archive.water_facilities[0].flow_m3_per_h,200);
+ assert.equal(o5.sources.science.basis_fact_id,w2HighBasis.fact_id);
+ const priorWork=o5.works.find((x:any)=>x.fact_id===w2SecondWork.fact_id);assert.deepEqual(priorWork.window,w2Window);assert.equal(priorWork.status,'PREVIOUS_VERSION_DRAFT');
+ assert.ok(o5.phases.every((phase:any)=>phase.measures.every((m:any)=>m.scientific_window===null&&m.action_authority===false)));
+ grants.delete('READ_PRODUCTION_INPUTS');const noSeasonal=await req('GET',o5path);assert.equal(noSeasonal.statusCode,200,noSeasonal.body);assert.equal(noSeasonal.json().item.production_plan.seed,null);assert.equal(noSeasonal.json().item.production_plan.water,null);assert.equal(noSeasonal.json().item.production_plan.sources.seasonal_status,'NOT_AUTHORIZED');grants.add('READ_PRODUCTION_INPUTS');
+ grants.delete('READ_FIELD_ASSET_ARCHIVE');const noArchive=await req('GET',o5path);assert.equal(noArchive.statusCode,200,noArchive.body);assert.equal(noArchive.json().item.production_plan.sources.archive,null);grants.add('READ_FIELD_ASSET_ARCHIVE');
+ grants.delete('READ_DECISION_BASIS');const noBasis=await req('GET',o5path);assert.equal(noBasis.statusCode,200,noBasis.body);assert.equal(noBasis.json().item.production_plan.sources.science,null);assert.deepEqual(noBasis.json().item.production_plan.works,[]);grants.add('READ_DECISION_BASIS');
+ assert.equal((await admin.query('SELECT count(*)::int AS n FROM public.facts')).rows[0].n,o5Before);
+ proof('FOP_NATIVE_PG_O5_CURRENT_PLAN_SOURCE_WORK_CONSUMPTION_READ_ONLY_TEST_ONLY');
  grants.delete('READ_FIELD_ASSET_ARCHIVE');assert.equal((await req('POST',inputs,validRef)).statusCode,403);grants.add('READ_FIELD_ASSET_ARCHIVE');
  grants.delete('WRITE_FIELD_ASSET_ARCHIVE');assert.equal((await req('POST',archivePath,longCorrection)).statusCode,403);
  assert.equal((await admin.query("SELECT count(*)::int AS n FROM public.facts WHERE source='manager/field-asset-archive/v1'")).rows[0].n,3);
