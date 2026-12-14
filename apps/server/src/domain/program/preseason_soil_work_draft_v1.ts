@@ -1,9 +1,10 @@
 import {createHash} from "node:crypto";
+import {z} from "zod";
 
 // Internal, side-effect-free adapter. Inputs are resolved by existing scoped
 // Program/Basis readers, never deserialized directly from a customer request.
 type Scope = {tenant_id:string;project_id:string;group_id:string;field_id:string};
-type Program = {fact_id:string;source:string;payload:Scope & {program_id:string;season_id:string;status:string}};
+type Program = {fact_id:string;source:string;payload:Scope & {program_id:string;season_id:string;status:string;targets?:{planned_area_ha?:number|null}|null}};
 type Basis = {fact_id:string;snapshot:{scope:{[K in keyof Scope]:string|null} & {season_id:string|null;zone_id:string|null}};
   basis:{program_id:string;program_fact_id:string;status:string;authority_state:string;test_only:boolean;action_authority:boolean;production_eligible:boolean;manager_soil_diagnosis?:unknown;manager_soil_report?:unknown}};
 const keys=["tenant_id","project_id","group_id","field_id"] as const;
@@ -13,8 +14,28 @@ const label=(v:unknown,max:number):v is string=>typeof v==="string"&&v.length>0&
 
 // Optional manager-declared preparation dates and resource needs; neither is a
 // scientific window, reservation, assignment, or confirmation of availability.
+// Manager-declared production measures; quantities are not prescriptions.
+const area=z.number().finite().positive().max(1e8).nullable();
+const qty=z.number().finite().nonnegative().max(1e9).nullable();
+const textLabel=z.string().min(1).max(256).refine(v=>label(v,256));
+const condition=z.string().min(1).max(1000).refine(v=>label(v,1000));
+const common={area_ha:area,condition};
+export const productionMeasureIntentV1=z.discriminatedUnion("kind",[
+ z.object({...common,kind:z.literal("SOWING"),seed_rate_seeds_per_ha:qty,depth_cm:qty}).strict(),
+ z.object({...common,kind:z.literal("BASE_FERTILIZATION"),product_label:textLabel.nullable(),product_rate_kg_per_ha:qty}).strict(),
+ z.object({...common,kind:z.literal("TOP_DRESSING"),product_label:textLabel.nullable(),product_rate_kg_per_ha:qty}).strict(),
+ z.object({...common,kind:z.literal("IRRIGATION"),gross_depth_mm:qty}).strict()
+]);
+export type ProductionMeasureIntentV1=z.infer<typeof productionMeasureIntentV1>;
+export type ManagerWorkLaneV1="SOIL"|"PRODUCTION";
+function measureSummary(m:ProductionMeasureIntentV1){
+ const rate=m.kind==="SOWING"?m.seed_rate_seeds_per_ha:m.kind==="IRRIGATION"?m.gross_depth_mm:m.product_rate_kg_per_ha;
+ const total=m.area_ha===null||rate===null?null:m.area_ha*rate*(m.kind==="IRRIGATION"?10:1);
+ if(total!==null&&!Number.isFinite(total))throw Error("WORK_INTENT_INVALID");
+ return {phase:m.kind==="SOWING"||m.kind==="BASE_FERTILIZATION"?"SOWING":"CROP_MANAGEMENT",declared_quantity:total,quantity_unit:m.kind==="SOWING"?"SEEDS":m.kind==="IRRIGATION"?"M3_GROSS":"KG_PRODUCT",semantics:"MANAGER_DECLARED_ARITHMETIC_NOT_RECOMMENDATION",availability:"NOT_ESTABLISHED",scientific_window:null,action_authority:false} as const;
+}
 type ReferenceCandidateSelectionV1={reference_result_sha256:string;sample_id:string;row_number:number;source_confirmation_fact_id:string};
-export type DeclaredSoilWorkDetailsV1={declared_work_window?:{start_date:string;end_date:string};declared_resource_need?:string;reference_candidate?:ReferenceCandidateSelectionV1};
+export type DeclaredSoilWorkDetailsV1={declared_work_window?:{start_date:string;end_date:string};declared_resource_need?:string;reference_candidate?:ReferenceCandidateSelectionV1;production_measure?:ProductionMeasureIntentV1};
 const hex=(v:unknown):v is string=>typeof v==="string"&&/^[a-f0-9]{64}$/.test(v);
 const day=(v:unknown):v is string=>typeof v==="string"&&/^\d{4}-\d{2}-\d{2}$/.test(v)&&Number.isFinite(Date.parse(v))&&new Date(v).toISOString().slice(0,10)===v;
 export function parseDeclaredSoilWorkDetailsV1(i:Record<string,unknown>):DeclaredSoilWorkDetailsV1{
@@ -37,6 +58,11 @@ export function parseDeclaredSoilWorkDetailsV1(i:Record<string,unknown>):Declare
   if(Object.keys(x).length!==4||!hex(x.reference_result_sha256)||!id(x.sample_id)||typeof x.row_number!=="number"||!Number.isSafeInteger(x.row_number)||x.row_number<2||!id(x.source_confirmation_fact_id))throw Error("WORK_INTENT_INVALID");
   result.reference_candidate={reference_result_sha256:x.reference_result_sha256,sample_id:x.sample_id,row_number:x.row_number,source_confirmation_fact_id:x.source_confirmation_fact_id};
  }
+ if(Object.hasOwn(i,"production_measure")){
+  const parsed=productionMeasureIntentV1.safeParse(i.production_measure);
+  if(!parsed.success||result.reference_candidate)throw Error("WORK_INTENT_INVALID");
+  result.production_measure=parsed.data;
+ }
  return result;
 }
 // Exact selection from the server-resolved, verified retained Basis.
@@ -54,7 +80,7 @@ function bindReferenceCandidate(b:Basis,selection:ReferenceCandidateSelectionV1)
 }
 
 export function preparePreseasonSoilWorkDraftV1(input:{
-  scope:Scope & {actor_id:string}; currentProgram:Program; basis:Basis; intent:unknown;
+  scope:Scope & {actor_id:string}; currentProgram:Program; basis:Basis; intent:unknown;lane?:ManagerWorkLaneV1;
 }){
   const {scope,currentProgram:p,basis:b}=input;
   if(!keys.every(k=>id(scope[k])&&p.payload[k]===scope[k]&&b.snapshot.scope[k]===scope[k])||!id(scope.actor_id))
@@ -69,25 +95,29 @@ export function preparePreseasonSoilWorkDraftV1(input:{
   const raw=input.intent;
   if(!raw||typeof raw!=="object"||Array.isArray(raw))throw Error("WORK_INTENT_INVALID");
   const i=raw as Record<string,unknown>;
-  if(Object.keys(i).some(k=>!["request_id","expected_program_fact_id","basis_fact_id","reason","responsible_party","declared_work_window","declared_resource_need","reference_candidate"].includes(k))||
+  if(Object.keys(i).some(k=>!["request_id","expected_program_fact_id","basis_fact_id","reason","responsible_party","declared_work_window","declared_resource_need","reference_candidate","production_measure"].includes(k))||
     !id(i.request_id)||!id(i.expected_program_fact_id)||!id(i.basis_fact_id)||!label(i.reason,1000)||
     !(i.responsible_party===null||label(i.responsible_party,256)))
     throw Error("WORK_INTENT_INVALID");
   if(i.expected_program_fact_id!==p.fact_id||i.basis_fact_id!==b.fact_id)throw Error("WORK_VERSION_CONFLICT");
   const exactScope={tenant_id:scope.tenant_id,project_id:scope.project_id,group_id:scope.group_id,field_id:scope.field_id};
-  const work_id="fop_soil_"+hash([...keys.map(k=>scope[k]),scope.actor_id,i.request_id]);
+  const work_id=(input.lane==="PRODUCTION"?"fop_measure_":"fop_soil_")+hash([...keys.map(k=>scope[k]),scope.actor_id,i.request_id]);
   const provenance={program_id:p.payload.program_id,program_fact_id:p.fact_id,basis_fact_id:b.fact_id,season_id:p.payload.season_id};
   const details=parseDeclaredSoilWorkDetailsV1(i);
+  const m=details.production_measure;
+  if(Boolean(m)!==(input.lane==="PRODUCTION")||(m&&details.reference_candidate))throw Error("WORK_INTENT_INVALID");
+  if(m&&m.area_ha!==null&&p.payload.targets?.planned_area_ha!=null&&m.area_ha>p.payload.targets.planned_area_ha)throw Error("WORK_MEASURE_AREA_EXCEEDS_PLAN");
   const intent={reason:i.reason,responsible_party:i.responsible_party,...details};
   const referenceBinding=details.reference_candidate?bindReferenceCandidate(b,details.reference_candidate):undefined;
   return {work_id,intent_sha256:hash([exactScope,scope.actor_id,provenance,intent]),scope:exactScope,...provenance,
-    kind:"SOIL_SURVEY" as const,status:"DRAFT" as const,prepared_for_actor_id:scope.actor_id,
-    need_source:"MANAGER_DECLARED_DATA_NEED" as const,...intent,
+    kind:m?.kind??"SOIL_SURVEY",status:"DRAFT" as const,prepared_for_actor_id:scope.actor_id,
+    need_source:m?"MANAGER_DECLARED_PRODUCTION_MEASURE" as const:"MANAGER_DECLARED_DATA_NEED" as const,...intent,
+    ...(m?{production_measure_summary:measureSummary(m)}:{}),
     ...(referenceBinding?{reference_candidate_binding:referenceBinding}:{}),
     ...(details.declared_work_window?{work_window_semantics:"MANAGER_DECLARED_NOT_SCIENTIFIC_WINDOW" as const}:{}),
     ...(details.declared_resource_need?{resource_need_semantics:"DECLARED_NOT_RESERVED_OR_CONFIRMED" as const}:{}),
     responsible_party_semantics:"DECLARED_NOT_ASSIGNED" as const,
-    expected_deliverable:"SOIL_TEST_REPORT" as const,
+    expected_deliverable:m?"MANAGER_MEASURE_REPORT" as const:"SOIL_TEST_REPORT" as const,
     sampling_plan_fact_id:null,report_revision_ref:null,
     scientific_qualification:"NOT_ESTABLISHED" as const,
     persisted:false,action_authority:false,test_only:true,production_eligible:false};

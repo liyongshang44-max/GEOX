@@ -34,7 +34,7 @@ export function managerRoute(method,path,r2=false){
   if(path===w+'/geometry'||path===w+'/recorded-context'||path===w+'/crop-reviews')return method==='GET';
   if(path===ws)return method==='GET'||method==='POST';
   if(new RegExp('^'+ws+'/'+id+'/confirm$').test(path))return method==='POST';
-  if(path===w+'/programs'||new RegExp('^'+w+'/programs/'+id+'/soil-work(?:/'+id+'/feedback)?$').test(path))return method==='GET'||method==='POST';
+  if(path===w+'/programs'||new RegExp('^'+w+'/programs/'+id+'/(?:soil-work|production-measures)(?:/'+id+'/feedback)?$').test(path))return method==='GET'||method==='POST';
   if(new RegExp('^'+w+'/programs/'+id+'$').test(path))return method==='GET'||method==='PUT';
   if(new RegExp('^'+w+'/programs/'+id+'/water-reference$').test(path))return method==='POST';
   if(new RegExp('^'+w+'/programs/'+id+'/versions/'+id+'(?:/decision-bases)?$').test(path))return method==='GET';
@@ -44,8 +44,8 @@ export function managerRoute(method,path,r2=false){
   if(path===f+'/programs')return method==='GET'||method==='POST';
   if(new RegExp('^'+f+'/programs/'+id+'/water-reference$').test(path))return method==='POST';
   if(new RegExp('^'+f+'/programs/'+id+'$').test(path))return method==='GET'||method==='PUT';
-  if(new RegExp('^'+f+'/programs/'+id+'/soil-work$').test(path))return method==='GET'||method==='POST';
-  if(new RegExp('^'+f+'/programs/'+id+'/soil-work/'+id+'/feedback$').test(path))return method==='GET'||method==='POST';
+  if(new RegExp('^'+f+'/programs/'+id+'/(?:soil-work|production-measures)$').test(path))return method==='GET'||method==='POST';
+  if(new RegExp('^'+f+'/programs/'+id+'/(?:soil-work|production-measures)/'+id+'/feedback$').test(path))return method==='GET'||method==='POST';
   if(new RegExp('^'+f+'/programs/'+id+'/versions/'+id+'$').test(path))return method==='GET';
   if(new RegExp('^'+f+'/programs/'+id+'/versions/'+id+'/decision-bases$').test(path))return method==='GET';
   if(path===f+'/decision-bases')return method==='POST';

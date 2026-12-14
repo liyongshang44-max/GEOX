@@ -8,6 +8,7 @@ import {captureManagerDecisionTimeBasisV1,readManagerDecisionTimeBasisV1,readLat
 import {savePreseasonSoilWorkV1,readPreseasonSoilWorkV1,SoilWorkHoldV1} from "../domain/program/preseason_soil_work_store_v1.js";
 
 import {recordPreseasonSoilFeedbackV1} from "../domain/program/preseason_soil_feedback_v1.js";
+import {recordProductionMeasureFeedbackV1} from "../domain/program/manager_production_measure_feedback_v1.js";
 
 import {managerSoilReportSelectionV1,loadManagerConfirmedSoilReportV1,managerSoilReportReaderV1,type ManagerSoilReportReaderV1} from "../domain/field/manager_confirmed_soil_report_v1.js";
 
@@ -115,6 +116,17 @@ export function registerManagerDecisionWorkbenchV1(app:FastifyInstance,pool:Pool
      exact:(program:string,fact:string)=>readExactManagerProgramV1(c,grants[0],program,fact),
      current:(program:string)=>readCurrentManagerProgramV1(c,grants[0],program),
      basis:(fact:string)=>readManagerDecisionTimeBasisV1(c,grants[1],fact,cfg,sr),
+     assertCurrentMeasure:async(draft:{program_id:string;program_fact_id:string;basis_fact_id:string;season_id:string;declared_work_window?:{start_date:string;end_date:string}})=>{
+       check();
+       const latest=await readLatestManagerProgramBasisV1(c,grants[1],draft.program_id,draft.program_fact_id,cfg,sr);
+       if(latest?.fact_id!==draft.basis_fact_id)throw new SoilWorkHoldV1(409,"WORK_MEASURE_BASIS_CHANGED");
+       const saved=latest.basis.manager_production_evidence;
+       if(saved)await cfg.readProductionEvidence!(grants[1],await readExactManagerProgramV1(c,grants[0],draft.program_id,draft.program_fact_id),latest.basis.decision_time,saved.selection,"CAPTURE");
+       const period=(await listManagerProgramInputsV1(c,grants[0])).seasons.find(x=>x.season_id===draft.season_id);
+       const w=draft.declared_work_window;
+       if(!period||w&&(period.start_date&&w.start_date<period.start_date||period.end_date&&w.end_date>period.end_date))throw new SoilWorkHoldV1(409,"WORK_MEASURE_OUTSIDE_SEASON");
+       check();
+     },
      assertCurrentCandidate:async(draft:{program_id:string;program_fact_id:string;basis_fact_id:string})=>{
        check();
        const latest=await readLatestManagerProgramBasisV1(c,grants[1],draft.program_id,draft.program_fact_id,cfg,sr);
@@ -147,6 +159,21 @@ export function registerManagerDecisionWorkbenchV1(app:FastifyInstance,pool:Pool
    const w=await workPorts(req,c,a,current,addCheck);
    return readPreseasonSoilWorkV1(c,w.scope,(req.params as any).program_id,w.ports);
  }));
+ // Shared Program/Basis note store; legacy soil routes remain soil-only.
+ app.post(prefix+"/programs/:program_id/production-measures",{bodyLimit:4096},(req,reply)=>run(req,reply,"WRITE_FIELD_PROGRAM",async(c,a,current,addCheck)=>{
+   const w=await workPorts(req,c,a,current,addCheck);
+   return savePreseasonSoilWorkV1(c,w.scope,(req.params as any).program_id,req.body,w.ports,"PRODUCTION");
+ }));
+ app.get(prefix+"/programs/:program_id/production-measures",(req,reply)=>run(req,reply,"READ_FIELD_PROGRAM",async(c,a,current,addCheck)=>{
+   const w=await workPorts(req,c,a,current,addCheck);
+   return readPreseasonSoilWorkV1(c,w.scope,(req.params as any).program_id,w.ports,"PRODUCTION");
+ }));
+ const measureFeedback=async(req:FastifyRequest,c:PoolClient,a:ManagerAuthorityV1,current:()=>void,addCheck:(check:()=>void)=>void,write:boolean)=>{
+   const w=await workPorts(req,c,a,current,addCheck),p=req.params as {program_id:string;work_id:string};
+   return recordProductionMeasureFeedbackV1(c,w.scope,p.program_id,p.work_id,req.body,w.ports,write);
+ };
+ app.post(prefix+"/programs/:program_id/production-measures/:work_id/feedback",{bodyLimit:4096},(req,reply)=>run(req,reply,"WRITE_FIELD_PROGRAM",(c,a,current,addCheck)=>measureFeedback(req,c,a,current,addCheck,true)));
+ app.get(prefix+"/programs/:program_id/production-measures/:work_id/feedback",(req,reply)=>run(req,reply,"READ_FIELD_PROGRAM",(c,a,current,addCheck)=>measureFeedback(req,c,a,current,addCheck,false)));
  const soilFeedback=async(req:FastifyRequest,c:PoolClient,a:ManagerAuthorityV1,current:()=>void,addCheck:(check:()=>void)=>void,write:boolean)=>{
    const token=/^Bearer ([^\s]+)$/i.exec(String(req.headers.authorization??""))?.[1];
    if(!token||!a.field_id||Object.keys((req.query??{}) as object).length)throw new ProgramHoldV1(400,"WORK_REQUEST_INVALID");
@@ -256,21 +283,29 @@ export function registerManagerDecisionWorkbenchV1(app:FastifyInstance,pool:Pool
      const feedback=f?{fact_id:saved!.fact_id,decision:f.decision,reason:f.reason,successor_program_fact_id:f.successor_program_fact_id,successor_basis_fact_id:f.successor_basis_fact_id,report_confirmation_fact_id:f.report.confirmation_fact_id,scientific_consumption:f.scientific_consumption,sampling_execution:f.sampling_execution,relation:f.successor_program_fact_id===p.fact_id?"CURRENT_SUCCESSOR":"RETAINED_SUCCESSOR",action_authority:false}:null;
      return {fact_id:x.fact_id,program_fact_id:x.draft.program_fact_id,basis_fact_id:x.draft.basis_fact_id,measure:x.draft.kind,reason:x.draft.reason,window:x.draft.declared_work_window??null,window_semantics:x.draft.work_window_semantics??null,resource_need:x.draft.declared_resource_need??null,resource_semantics:x.draft.resource_need_semantics??null,responsible_party:x.draft.responsible_party,expected_deliverable:x.draft.expected_deliverable,status:x.draft.program_fact_id===p.fact_id?"CURRENT_VERSION_DRAFT":"PREVIOUS_VERSION_DRAFT",effective_status:feedback?"MANAGER_FEEDBACK_RECORDED":soilGrant?"AWAITING_MANAGER_FEEDBACK":"FEEDBACK_READ_UNAVAILABLE",feedback,reference_candidate_binding:x.draft.reference_candidate_binding??null,actual_result:null};
    }));
+   const measureScope={tenant_id:a.tenant_id,project_id:a.project_id,group_id:a.group_id,field_id:field,actor_id:a.actor_id};
+   const measurePorts={exact:(pr:string,fact:string)=>readExactManagerProgramV1(c,a,pr,fact),current:(pr:string)=>readCurrentManagerProgramV1(c,a,pr),basis:(fact:string)=>readManagerDecisionTimeBasisV1(c,bg!,fact,cfg,sr),check:current};
+   const measureRecords=bg?await readPreseasonSoilWorkV1(c,measureScope,program,measurePorts,"PRODUCTION"):[];
+   const productionMeasures=await Promise.all(measureRecords.map(async x=>{
+     const saved=await recordProductionMeasureFeedbackV1(c,measureScope,program,x.fact_id,undefined,measurePorts,false,measureRecords);
+     return {fact_id:x.fact_id,program_fact_id:x.draft.program_fact_id,basis_fact_id:x.draft.basis_fact_id,measure:x.draft.production_measure,summary:x.draft.production_measure_summary,window:x.draft.declared_work_window??null,window_semantics:x.draft.work_window_semantics??null,resource_need:x.draft.declared_resource_need??null,resource_semantics:x.draft.resource_need_semantics??null,responsible_party:x.draft.responsible_party,reason:x.draft.reason,status:saved?"MANAGER_FEEDBACK_RECORDED":x.draft.program_fact_id===p.fact_id?"CURRENT_VERSION_DRAFT":"PREVIOUS_VERSION_DRAFT",feedback:saved?{fact_id:saved.fact_id,...saved.feedback}:null,actual_result:null,action_authority:false};
+   }));
    const retainedProduction=retained?.manager_production_evidence?.result;
    const productionBasis=retainedProduction?{basis_fact_id:basis!.fact_id,input_sha256:retainedProduction.input_sha256,seasonal_fact_id:retainedProduction.seasonal_ref?.fact_id??null,historical_refs:retainedProduction.historical_records.map((h:any)=>({season_id:h.season_id,fact_id:h.fact_id})),seasonal_state:!sg?"NOT_CHECKED":(retainedProduction.seasonal_ref?.fact_id??null)===(v?.fact_id??null)?"MATCHES_CURRENT":"SOURCE_CHANGED_REEVALUATION_REQUIRED",history_state:!retainedProduction.historical_records.length?"NOT_SELECTED":!historical?"NOT_CHECKED":retainedProduction.historical_records.some((h:any)=>h.season_id===historical.season_id&&h.fact_id===historical.fact_id)?"SELECTED_SOURCE_MATCHES":"SELECTED_SOURCE_DIFFERS",scientific_qualification:"NOT_ESTABLISHED"}:null;
    const refs=(...values:(string|null|undefined)[])=>values.filter((x):x is string=>!!x);
    const measure=(code:string,status:string,source_fact_ids:string[],resource_need:unknown=null)=>({code,status,source_fact_ids,resource_need,scientific_window:null,actual_result:null,action_authority:false});
    const candidateMeasures=(retained?.manager_soil_diagnosis?.result?.candidate_work??[]).filter((w:any)=>w.kind==="SOIL_LAB_FOLLOWUP"&&w.status==="CANDIDATE_ONLY"&&w.dispatch_authority===false).map((w:any)=>({...measure(w.kind,"SCIENTIFIC_REFERENCE_CANDIDATE_ONLY",refs(basis?.fact_id,w.source_confirmation_fact_id),{requested_tests:w.requested_tests}),sample_id:w.sample_id,row_number:w.row_number,reason_code:w.reason_code,requires_representative_sample_confirmation:w.requires_representative_sample_confirmation,reference_result_sha256:retained.manager_soil_diagnosis.result_sha256,reference_candidate:{reference_result_sha256:retained.manager_soil_diagnosis.result_sha256,sample_id:w.sample_id,row_number:w.row_number,source_confirmation_fact_id:w.source_confirmation_fact_id},linked_work_fact_ids:works.filter(x=>x.basis_fact_id===basis?.fact_id&&x.reference_candidate_binding!==null&&x.reference_candidate_binding.sample_id===w.sample_id&&x.reference_candidate_binding.row_number===w.row_number&&x.reference_candidate_binding.source_confirmation_fact_id===w.source_confirmation_fact_id&&x.reference_candidate_binding.reference_result_sha256===retained.manager_soil_diagnosis.result_sha256).map(x=>x.fact_id)}));
+   const declaredMeasures=(phase:string)=>productionMeasures.filter(x=>x.summary?.phase===phase).map(x=>({...measure(x.measure!.kind,x.status,refs(x.fact_id,x.program_fact_id,x.basis_fact_id,x.feedback?.fact_id,x.feedback?.successor_work_fact_id),x.resource_need),declared_measure:x.measure,declared_quantity:x.summary?.declared_quantity??null,quantity_unit:x.summary?.quantity_unit??null,manager_declared_window:x.window,window_semantics:x.window_semantics,responsible_party:x.responsible_party,feedback:x.feedback}));
    const phases=[
      {phase:"PREPARATION",objective:"ESTABLISH_FIELD_AND_PRODUCTION_BASIS",measures:[measure("VERIFY_ARABLE_AREA",areaStatus,refs(p.fact_id,land?.fact_id)),measure("REVIEW_HISTORICAL_PRODUCTION",historyStatus,refs(historical?.fact_id)),measure("REVIEW_SOIL_AND_SCIENTIFIC_BASIS",science?"REFERENCE_ONLY":"AWAITING_BASIS",refs(science?.basis_fact_id)),...candidateMeasures,...works.map(x=>({...measure(x.measure,x.effective_status==="MANAGER_FEEDBACK_RECORDED"?x.effective_status:x.status,refs(x.fact_id,x.program_fact_id,x.basis_fact_id,x.feedback?.fact_id,x.feedback?.successor_basis_fact_id),x.resource_need),feedback:x.feedback,reference_candidate_binding:x.reference_candidate_binding,manager_declared_window:x.window,window_semantics:x.window_semantics,expected_deliverable:x.expected_deliverable,responsible_party:x.responsible_party}))]},
-     {phase:"SOWING",objective:"PREPARE_SEED_AND_ESTABLISH_SOWING_CONDITIONS",measures:[measure("VERIFY_SEED_AND_LOT",seed?"DECLARATION_AVAILABLE_NOT_QUALIFIED":"AWAITING_SEED",refs(seed?v?.fact_id:null)),measure("ASSESS_SOWING_CONDITIONS","AWAITING_APPLICABLE_SCIENCE",refs(science?.basis_fact_id))]},
-     {phase:"CROP_MANAGEMENT",objective:"ASSESS_NUTRITION_WATER_AND_CROP_CONDITIONS",measures:[measure("ASSESS_NUTRITION","AWAITING_APPLICABLE_SCIENCE",refs(science?.basis_fact_id)),measure("ASSESS_IRRIGATION_AND_SUPPLY",water?.declared_supply?.status==="CALCULATED_DECLARED_CAPACITY"?"DECLARED_CAPACITY_ONLY":"AWAITING_SUPPLY",refs(water?v?.fact_id:null,science?.basis_fact_id),{declared_capacity:water?.declared_supply??null,required:null,actual_available:null})]},
+     {phase:"SOWING",objective:"PREPARE_SEED_AND_ESTABLISH_SOWING_CONDITIONS",measures:[measure("VERIFY_SEED_AND_LOT",seed?"DECLARATION_AVAILABLE_NOT_QUALIFIED":"AWAITING_SEED",refs(seed?v?.fact_id:null)),measure("ASSESS_SOWING_CONDITIONS","AWAITING_APPLICABLE_SCIENCE",refs(science?.basis_fact_id)),...declaredMeasures("SOWING")]},
+     {phase:"CROP_MANAGEMENT",objective:"ASSESS_NUTRITION_WATER_AND_CROP_CONDITIONS",measures:[measure("ASSESS_NUTRITION","AWAITING_APPLICABLE_SCIENCE",refs(science?.basis_fact_id)),measure("ASSESS_IRRIGATION_AND_SUPPLY",water?.declared_supply?.status==="CALCULATED_DECLARED_CAPACITY"?"DECLARED_CAPACITY_ONLY":"AWAITING_SUPPLY",refs(water?v?.fact_id:null,science?.basis_fact_id),{declared_capacity:water?.declared_supply??null,required:null,actual_available:null}),...declaredMeasures("CROP_MANAGEMENT")]},
      {phase:"HARVEST",objective:"ESTABLISH_HARVEST_TARGET_AND_MEASUREMENT_BASIS",measures:[measure("REVIEW_TARGET_AND_HARVEST_MEASUREMENT","AWAITING_ACTUAL_HARVEST",refs(p.fact_id,historical?.fact_id))]}
    ];
    current();
    return {...p,production_plan:{semantics:"CURRENT_DECLARATIONS_AND_EXACT_WORK_READBACK_NOT_SCIENTIFIC_PLAN",program_fact_id:p.fact_id,season_id:p.payload.season_id,season_period:{start_date:season.start_date??null,end_date:season.end_date??null,semantics:"REGISTERED_SEASON_PERIOD_NOT_ACTION_WINDOW"},targets:p.payload.targets??null,
      sources:{seasonal_status:!sg?"NOT_AUTHORIZED":!seasonal?"SEASON_PERIOD_UNKNOWN":v?"RECORDED_DECLARATION":"NO_RECORD",seasonal_fact_id:v?.fact_id??null,archive_status:!archiveRef?"NOT_SELECTED":!ag?"NOT_AUTHORIZED":archive?.is_current?"SELECTED_CURRENT_DECLARATION":"SELECTED_RETAINED_VERSION",archive:archive?{fact_id:archive.fact_id,occurred_at:archive.occurred_at,is_current:archive.is_current,arable_boundary_current:archive.arable_boundary_current,water_facilities:archive.water_facilities?.map(f=>({facility_ref:f.facility_ref,water_source:f.water_source,flow_m3_per_h:f.flow_m3_per_h,valid_from:f.valid_from,valid_until:f.valid_until}))??null,legal_entitlement:archive.legal_entitlement,shared_allocation:archive.shared_allocation}:null,history_status:historyStatus,historical,basis_status:!bg?"NOT_AUTHORIZED":basis?"EXACT_REFERENCE_ONLY":"NO_RECORD",work_status:!bg?"NOT_AUTHORIZED":"READ",science,production_basis:productionBasis},
-     land:{planned_area_ha:planned,declared_arable:land,status:areaStatus},seed,water,works,phases,test_only:true,production_eligible:false,action_authority:false}};
+     land:{planned_area_ha:planned,declared_arable:land,status:areaStatus},seed,water,works,production_measures:productionMeasures,phases,test_only:true,production_eligible:false,action_authority:false}};
  }));
  app.post(prefix+"/decision-bases",{bodyLimit:4096},(req,reply)=>run(req,reply,"CAPTURE_DECISION_BASIS",(c,a,current,addCheck)=>{
    const b=exact.parse(req.body);

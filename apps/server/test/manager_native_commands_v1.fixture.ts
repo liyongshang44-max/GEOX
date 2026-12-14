@@ -1038,6 +1038,52 @@ try{
   grants.delete('READ_HISTORICAL_PRODUCTION');assert.equal((await req('GET',oldPath)).statusCode,403);grants.add('READ_HISTORICAL_PRODUCTION');
   assert.deepEqual((await req('GET',r2Path+'/decision-bases/'+sb.fact_id)).json().item,sb);
   proof('ADR_NATIVE_PG_EXACT_PRODUCTION_EVIDENCE_BASIS_CAPTURE_REPLAY_AND_SOURCE_REVOKE_TEST_ONLY');
+  const mp=singlePath+'/production-measures';
+  const draftBase={expected_program_fact_id:current.fact_id,basis_fact_id:n.fact_id,reason:'TEST_ONLY manager proposal',responsible_party:'TEST_ONLY manager',declared_resource_need:'TEST_ONLY verify stock and availability'};
+  const cases=[
+    {kind:'SOWING',area_ha:100,condition:'TEST_ONLY confirm soil temperature and seed lot',seed_rate_seeds_per_ha:70000,depth_cm:null},
+    {kind:'BASE_FERTILIZATION',area_ha:100,condition:'TEST_ONLY obtain local nutrient basis',product_label:'TEST_ONLY product',product_rate_kg_per_ha:50},
+    {kind:'TOP_DRESSING',area_ha:100,condition:'TEST_ONLY verify crop stage and nutrient status',product_label:null,product_rate_kg_per_ha:null},
+    {kind:'IRRIGATION',area_ha:100,condition:'TEST_ONLY verify root zone and available water',gross_depth_mm:10}
+  ];
+  const totals=[7000000,5000,null,10000],originals:any[]=[];
+  const season=(await req('GET',r2Path+'/programs')).json().item.seasons.find((x:any)=>x.season_id===single.season_id);
+  const window={start_date:season.start_date,end_date:season.end_date};
+  for(let k=0;k<cases.length;k++){
+    const intent={...draftBase,request_id:'o5-measure-'+k,production_measure:cases[k],declared_work_window:window};
+    const saved=await req('POST',mp,intent);assert.equal(saved.statusCode,200,saved.body);
+    const item=saved.json().item;originals.push(item);assert.equal(item.draft.production_measure_summary.declared_quantity,totals[k]);assert.equal(item.draft.action_authority,false);
+    assert.equal(item.draft.production_measure_summary.scientific_window,null);assert.equal(item.draft.production_measure_summary.availability,'NOT_ESTABLISHED');
+    assert.equal((await req('POST',mp,intent)).json().item.idempotent_replay,true);
+  }
+  assert.equal((await req('POST',mp,{...draftBase,request_id:'o5-measure-forged',production_measure:{...cases[0],action_authority:true}})).statusCode,400);
+  assert.equal((await req('POST',mp,{...draftBase,request_id:'o5-measure-area',production_measure:{...cases[0],area_ha:101}})).statusCode,409);
+  assert.equal((await req('POST',singlePath+'/soil-work',{...draftBase,request_id:'o5-measure-wrong-lane',production_measure:cases[0]})).statusCode,400);
+  const initial=await req('GET',singlePath+'?view=production-plan&fact_id='+current.fact_id+'&history_season_id='+hs);
+  assert.equal(initial.statusCode,200,initial.body);const initialPlan=initial.json().item.production_plan;
+  assert.equal(initialPlan.production_measures.length,4);assert.equal(initialPlan.phases.find((x:any)=>x.phase==='SOWING').measures.filter((m:any)=>m.declared_measure).length,2);
+  assert.equal(initialPlan.phases.find((x:any)=>x.phase==='CROP_MANAGEMENT').measures.filter((m:any)=>m.declared_measure).length,2);
+  const revised=await req('PUT',singlePath,{goal_profile:current.payload.goal_profile,targets:current.payload.targets,constraints:current.payload.constraints,budget:current.payload.budget,expected_fact_id:current.fact_id});
+  assert.equal(revised.statusCode,200,revised.body);const rev=revised.json().item;
+  const rb=await req('POST',basisPath,{...body,program_fact_id:rev.fact_id,request_id:'o5-measure-successor-basis',production_evidence:newSelection});
+  assert.equal(rb.statusCode,200,rb.body);const newBasis=rb.json().item;
+  for(let k=0;k<cases.length;k++){
+    const nextCase=k===3?{...cases[k],gross_depth_mm:5}:cases[k];
+    const successor=await req('POST',mp,{...draftBase,request_id:'o5-measure-next-'+k,expected_program_fact_id:rev.fact_id,basis_fact_id:newBasis.fact_id,production_measure:nextCase,declared_work_window:window});
+    assert.equal(successor.statusCode,200,successor.body);
+    const feedbackPath=mp+'/'+originals[k].fact_id+'/feedback',intent={successor_work_fact_id:successor.json().item.fact_id,decision:k===3?'REVISE':'MAINTAIN',reason:'TEST_ONLY manager review',manager_reported_result:'TEST_ONLY declaration; execution not verified'};
+    const wrong=await req('POST',feedbackPath,{...intent,decision:k===3?'MAINTAIN':'REVISE'});assert.equal(wrong.statusCode,409,wrong.body);
+    const f=await req('POST',feedbackPath,intent);assert.equal(f.statusCode,200,f.body);assert.equal(f.json().item.feedback.execution,'NOT_ESTABLISHED');assert.equal(f.json().item.feedback.successor_program_fact_id,rev.fact_id);
+    assert.deepEqual((await req('GET',feedbackPath)).json().item.feedback,f.json().item.feedback);
+  }
+  const finalPlan=await req('GET',singlePath+'?view=production-plan&fact_id='+rev.fact_id+'&history_season_id='+hs);assert.equal(finalPlan.statusCode,200,finalPlan.body);
+  const pm=finalPlan.json().item.production_plan.production_measures;assert.equal(pm.length,8);assert.equal(pm.filter((m:any)=>m.feedback).length,4);
+  assert.equal(pm.find((m:any)=>m.fact_id===originals[3].fact_id).feedback.decision,'REVISE');
+  assert.equal(pm.find((m:any)=>m.fact_id===originals[3].fact_id).summary.declared_quantity,10000);
+  assert.equal(pm.find((m:any)=>m.fact_id===pm.find((x:any)=>x.fact_id===originals[3].fact_id).feedback.successor_work_fact_id).summary.declared_quantity,5000);
+  grants.delete('READ_DECISION_BASIS');assert.equal((await req('GET',mp)).statusCode,403);grants.add('READ_DECISION_BASIS');
+  assert.ok((await req('GET',singlePath+'/soil-work')).json().item.every((x:any)=>x.draft.kind==='SOIL_SURVEY'));
+  proof('FOP_NATIVE_PG_O5_SOWING_NUTRITION_IRRIGATION_MEASURE_SAVE_FEEDBACK_REVISION_TEST_ONLY');
  }
 
 }finally{await app.close();await runtime.end();await admin.end();}
