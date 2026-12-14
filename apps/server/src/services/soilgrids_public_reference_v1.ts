@@ -8,7 +8,9 @@ import {insidePolygon,sha256} from '../domain/field/soil_csv_p2_v1.js';
 import {validManagerPolygonV1} from '../domain/field/manager_polygon_v1.js';
 import {computeGeometryCentroidV1} from './weather_provider_v1.js';
 
-const layers=[{property:'phh2o',depth:'0-5cm',top:0,bottom:5,unit:'pH',divisor:10},...(['wv003','wv1500'] as const).flatMap(property=>[[0,5],[5,15],[15,30]].map(([top,bottom])=>({property,depth:top+'-'+bottom+'cm',top,bottom,unit:'m3/m3',divisor:1000})))];
+type SoilGridsPropertyV1='phh2o'|'wv003'|'wv1500';
+type SoilGridsLayerV1={property:SoilGridsPropertyV1;depth:string;top:number;bottom:number;unit:string;divisor:number};
+const layers:SoilGridsLayerV1[]=[{property:'phh2o',depth:'0-5cm',top:0,bottom:5,unit:'pH',divisor:10},...(['wv003','wv1500'] as const).flatMap(property=>[[0,5],[5,15],[15,30]].map(([top,bottom])=>({property,depth:top+'-'+bottom+'cm',top,bottom,unit:'m3/m3',divisor:1000})))];
 const nativeCrs='http://www.opengis.net/def/crs/EPSG/0/152160';
 // Reuse the existing isolated scientific interpreter. No network in decoder,
 // no VRT or implicit resampling, no invented datum or missing-as-zero.
