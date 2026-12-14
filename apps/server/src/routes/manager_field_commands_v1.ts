@@ -48,8 +48,11 @@ export function registerManagerFieldCommandsV1(app:FastifyInstance,pool:Pool,aut
  const path='/api/v1/manager/fields';
  app.post(path,{bodyLimit:4096},(req,reply)=>transaction(req,reply,pool,authority,'CREATE_FIELD',null,async(c,a)=>{
   const b=req.body;
-  if(!obj(b)||Object.keys(b).some(k=>!['field_id','name','area_ha'].includes(k))||!id(b.field_id)||!name(b.name)||!(b.area_ha===undefined||area(b.area_ha)))throw new Hold(400,'P1_CREATE_BODY_INVALID');
-  const fid=b.field_id,n=b.name,ar=b.area_ha===undefined?null:b.area_ha as number|null,ts=Date.now();
+  if(!obj(b)||Object.keys(b).some(k=>!['field_id','name','area_ha'].includes(k))||!name(b.name)||!(b.area_ha===undefined||area(b.area_ha)))throw new Hold(400,'P1_CREATE_BODY_INVALID');
+  // A reserved grant pins identity server-side. Creation never issues read/update grants.
+  if(a.create_target_field_id!==undefined&&'field_id'in b&&b.field_id!==a.create_target_field_id)throw new Hold(403,'FIELD_CREATE_TARGET_MISMATCH');
+  const fid=a.create_target_field_id??b.field_id;if(!id(fid))throw new Hold(400,'P1_CREATE_BODY_INVALID');
+  const n=b.name,ar=b.area_ha===undefined?null:b.area_ha as number|null,ts=Date.now();
   const source=options.resolveImportSource?.(a,fid,'CREATE_FIELD',b);
   const fact='field_'+sha256('field_created_v1|'+a.tenant_id+'|'+fid);
   const inserted=await c.query("INSERT INTO public.field_index_v1(tenant_id,project_id,group_id,field_id,name,field_name,area_ha,area_m2,status,created_ts_ms,updated_ts_ms) VALUES($1,$2,$3,$4,$5,$5,$6,$7,'ACTIVE',$8,$8) ON CONFLICT(tenant_id,field_id) DO NOTHING RETURNING field_id",[...scoped(a,fid),n,ar,ar===null?null:ar*10000,ts]);

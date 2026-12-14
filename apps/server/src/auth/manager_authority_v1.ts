@@ -14,10 +14,13 @@ export type GeoxLandGrantV1 = {
  status:"ACTIVE"; issuer:string; subject:string; canonical_tenant_ref:ExternalRefV1; membership_ref:ExternalRefV1;
  mapping_version:string; source_ref:ExternalRefV1; actor_id:string; tenant_id:string; project_id:string; group_id:string;
  field_id:string|null; action:ManagerActionV1; checked_at:string; valid_until:string;
+ // Optional exact creation reservation supplied by the independent trusted directory.
+ create_target_field_id?:string;
 };
 export type ManagerAuthorityV1 = Readonly<{
  actor_id:string; tenant_id:string;project_id:string;group_id:string;field_id:string|null;action:ManagerActionV1;
  credential_ref:string; grant_source_ref:ExternalRefV1;mapping_version:string;valid_until_ms:number;
+ create_target_field_id?:string;
 }>;
 export class ManagerAuthorityErrorV1 extends Error {
  constructor(public readonly status:401|403|503,code:string){super(code);}
@@ -81,10 +84,10 @@ export function createManagerAuthorizerV1(config:{
  }
  function grant(a:VerifiedAssertion,g:GeoxLandGrantV1|null,field:string|null,action:ManagerActionV1,cap:number){
   const until=evidenceUntil(a,g);
-  if(!g||![g.actor_id,g.tenant_id,g.project_id,g.group_id].every(id)||g.field_id!==field||g.action!==action)throw denied();
+  if(!g||![g.actor_id,g.tenant_id,g.project_id,g.group_id].every(id)||g.field_id!==field||g.action!==action||g.create_target_field_id!==undefined&&(action!=='CREATE_FIELD'||!id(g.create_target_field_id)))throw denied();
   const output=Object.freeze({actor_id:g.actor_id,tenant_id:g.tenant_id,project_id:g.project_id,group_id:g.group_id,
    field_id:field,action,credential_ref:a.credential_ref,grant_source_ref:Object.freeze({...g.source_ref}),
-   mapping_version:g.mapping_version,valid_until_ms:Math.min(until,cap)});
+   mapping_version:g.mapping_version,valid_until_ms:Math.min(until,cap),...(g.create_target_field_id===undefined?{}:{create_target_field_id:g.create_target_field_id})});
   if(!Number.isFinite(output.valid_until_ms)||output.valid_until_ms<=clock())throw denied();
   issued.add(output);return output;
  }

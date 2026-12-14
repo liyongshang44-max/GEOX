@@ -33,6 +33,7 @@ const archiveField='asset-archive-no-season-fixture';let archiveEnabled=false;
 const deereImportField='asset-deere-independent-fixture';let deereImportEnabled=false;
 const issued=new WeakSet<object>();let active=true,allowCreate=false,wrongGroup=false;
 const grants=new Set<ManagerActionV1>();
+const firstField='v11-reserved-first-field-fixture';let firstFieldMode=false,firstReadAuthorized=false;
 let inventoryMode:'normal'|'unavailable'|'stale'|'other-subject'|'duplicate'|'wrong-action'='normal';
 const identity:FormalIdentityPortV1={kind:'FORMAL_PROVIDER_NEUTRAL_IDENTITY',
  async verify(token,requested){assert.deepEqual(requested,tenant);if(token!=='fixture-native'||!active)throw Error('deny');const ctx={};issued.add(ctx);return ctx;},
@@ -41,13 +42,16 @@ const identity:FormalIdentityPortV1={kind:'FORMAL_PROVIDER_NEUTRAL_IDENTITY',
  invalidate(ctx){issued.delete(ctx as object);}
 };
 const authorityConfig:ManagerPilotCompositionV1={identity,issuer,canonicalTenantRef:tenant,async resolveLandGrant({field_id,action}){
- if(action==='CREATE_FIELD'?!allowCreate:(field_id!==f&&!(assetW2Enabled&&field_id===assetW2Field)&&!(archiveEnabled&&field_id===archiveField)&&!(deereImportEnabled&&field_id===deereImportField))||!grants.has(action))return null;
- const now=Date.now();return {status:'ACTIVE',issuer,subject:'human-native',canonical_tenant_ref:tenant,membership_ref:member,mapping_version:'1',source_ref:{...tenant,id:'grant'},actor_id:'p6_native_actor',tenant_id:t,project_id:p,group_id:wrongGroup?'other':g,field_id,action,checked_at:new Date(now).toISOString(),valid_until:new Date(now+30000).toISOString()} as GeoxLandGrantV1;
+ if(firstFieldMode&&action!=='CREATE_FIELD'){
+  if(field_id!==firstField||action!=='READ_FIELD_GEOMETRY'||!firstReadAuthorized)return null;
+  const present=await admin.query('SELECT field_id FROM public.field_index_v1 WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id=$4',[t,p,g,firstField]);if(present.rows.length!==1)return null;
+ }else if(action==='CREATE_FIELD'?!allowCreate:(field_id!==f&&!(assetW2Enabled&&field_id===assetW2Field)&&!(archiveEnabled&&field_id===archiveField)&&!(deereImportEnabled&&field_id===deereImportField))||!grants.has(action))return null;
+ const now=Date.now();return {status:'ACTIVE',issuer,subject:'human-native',canonical_tenant_ref:tenant,membership_ref:member,mapping_version:'1',source_ref:{...tenant,id:'grant'},actor_id:'p6_native_actor',tenant_id:t,project_id:p,group_id:wrongGroup?'other':g,field_id,action,checked_at:new Date(now).toISOString(),valid_until:new Date(now+30000).toISOString(),...(firstFieldMode&&action==='CREATE_FIELD'?{create_target_field_id:firstField}:{})} as GeoxLandGrantV1;
 }};
 authorityConfig.resolveLandInventory=async({assertion})=>{
  if(inventoryMode==='unavailable')throw Error('directory unavailable');
  const now=Date.now(),checked=inventoryMode==='stale'?now-70000:now;
- const grant=await authorityConfig.resolveLandGrant({assertion,field_id:f,action:'READ_FIELD_GEOMETRY'});
+ const grant=await authorityConfig.resolveLandGrant({assertion,field_id:firstFieldMode?firstField:f,action:'READ_FIELD_GEOMETRY'});
  const items=grant?[{...grant,action:inventoryMode==='wrong-action'?'UPDATE_FIELD' as const:grant.action}]:[];
  return {purpose:'LIST_MANAGED_FIELDS',status:'ACTIVE',issuer,subject:inventoryMode==='other-subject'?'other':'human-native',canonical_tenant_ref:tenant,membership_ref:member,mapping_version:'1',source_ref:{...tenant,id:'inventory'},checked_at:new Date(checked).toISOString(),valid_until:new Date(checked+30000).toISOString(),grants:inventoryMode==='duplicate'?[...items,...items]:items};
 };
@@ -1293,4 +1297,19 @@ try{
 
 
  }
-}finally{await app.close();await runtime.end();await admin.end();}
+ // V1.1 S1: first field reservation uses pre-authorized directory rights, never an automatic grant.
+ firstFieldMode=true;firstReadAuthorized=true;active=true;allowCreate=true;wrongGroup=false;inventoryMode='normal';
+ assert.deepEqual((await req('GET',base)).json(),{ok:true,fields:[]});
+ assert.equal((await req('POST',base,{field_id:'unreserved-target',name:'not reserved'})).statusCode,403);
+ const beforeFirst=await admin.query('SELECT count(*)::int AS n FROM public.field_index_v1 WHERE tenant_id=$1 AND field_id=$2',[t,firstField]);assert.equal(beforeFirst.rows[0].n,0);
+ const firstBody={name:'TEST_ONLY first farm field',area_ha:null};
+ const firstCreate=await req('POST',base,firstBody);assert.equal(firstCreate.statusCode,200,firstCreate.body);assert.equal(firstCreate.json().field_id,firstField);assert.equal(firstCreate.json().field_access_grant_issued,false);
+ const firstReplay=await req('POST',base,firstBody);assert.equal(firstReplay.statusCode,200,firstReplay.body);assert.equal(firstReplay.json().idempotent_replay,true);
+ allowCreate=false;
+ const firstList=await req('GET',base);assert.equal(firstList.statusCode,200,firstList.body);assert.deepEqual(firstList.json().fields.map((x:any)=>x.field_id),[firstField]);
+ const firstGeometry=await req('GET',base+'/'+firstField+'/geometry');assert.equal(firstGeometry.statusCode,200,firstGeometry.body);assert.equal(firstGeometry.json().geometry,null);
+ assert.equal((await req('GET',base+'/'+f+'/geometry')).statusCode,403);
+ assert.equal((await req('POST',base,{name:'second attempt'})).statusCode,403);
+ firstReadAuthorized=false;assert.equal((await req('GET',base+'/'+firstField+'/geometry')).statusCode,403);assert.deepEqual((await req('GET',base)).json(),{ok:true,fields:[]});
+ proof('V11_FIRST_FIELD_RESERVED_ID_INDEPENDENT_DIRECTORY_READ_REVOKE_TEST_ONLY');
+ }finally{await app.close();await runtime.end();await admin.end();}
