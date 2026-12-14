@@ -1,3 +1,4 @@
+import {createHash as scienceHash} from 'node:crypto';
 import {evaluatePreseasonSoilAcidityV1} from '../src/domain/agronomy/preseason-soil-acidity-v1.mjs';
 // Real native Commercial schema and CAP07 trigger; only identity/directory are injected test ports.
 import assert from 'node:assert/strict';
@@ -64,6 +65,10 @@ try{
  const before=await nativeDigest();assert.deepEqual(await cnt(),{fields:0,facts:0,revisions:0,confirmations:0});
 
  let historicalEnabled=true;
+ // Only the isolated native PG fixture supplies synthetic scientific source facts.
+ let scienceEpoch=0,scienceReadEnabled=true;
+ const scienceSnapshots=new Map<string,unknown>();
+ const sh=(x:unknown)=>scienceHash('sha256').update(JSON.stringify(x)).digest('hex');
  let nativeCalls=0,planEnabled=false;
  let pauseNextNative:Promise<void>|null=null;
  const target={organization_id:'fixture-adr-org',tenant_id:'fixture-adr-tenant',field_id:'fixture-adr-field'};
@@ -102,7 +107,28 @@ try{
  };
  authorityConfig.r2DecisionWorkbench='TEST_ONLY';
  // The actual ADR consumer is enabled only for this explicitly isolated, server-owned target.
- authorityConfig.r2BasisSources={select:()=>null,historicalProductionAllowed:(a,season)=>historicalEnabled&&a.tenant_id===t&&a.project_id===p&&a.group_id===g&&a.field_id===f&&a.actor_id==='p6_native_actor'&&season==='historical-2024-fixture',evaluateSoilAcidity:(a,program,report)=>{
+ authorityConfig.r2BasisSources={select:()=>null,readProductionScienceInputs:(a,program,cutoff,_e,mode,retainedSelection)=>{
+  if(!scienceEpoch||program.payload.season_id!=='w1-single-season')return null;
+  const assertCurrent=()=>{
+    if(!scienceReadEnabled||!active||wrongGroup||a.tenant_id!==t||a.project_id!==p||a.group_id!==g||a.field_id!==f||a.actor_id!=='p6_native_actor'||!grants.has('READ_SOIL_DOCUMENT')||!grants.has('READ_FIELD_GEOMETRY'))throw Error('TEST_ONLY science source denied');
+  };
+  assertCurrent();
+  if(mode==='REPLAY')return retainedSelection&&scienceSnapshots.has(retainedSelection)?{selection:retainedSelection,inputs:scienceSnapshots.get(retainedSelection),assertCurrent}:null;
+  const scope={tenant_id:t,project_id:p,group_id:g,field_id:f},season_id=program.payload.season_id;
+  const mk=(id:string,body:Record<string,unknown>)=>({scope,season_id,fact_id:'science-'+scienceEpoch+'-'+id,issued_at:cutoff,content_sha256:sh([scienceEpoch,id,body]),...body});
+  const irScope={...scope,season_id,zone_id:'science-fixture-zone'},ref=(id:string)=>({ref:'science-'+scienceEpoch+'-'+id,hash:sh([scienceEpoch,id])});
+  const end=new Date(Date.parse(cutoff)+86400000).toISOString(),support=ref('hydraulic');
+  const inputs={
+    sowing:{site:mk('sowing-site',{region:'NL',reference_applicability:'REFERENCE_DOMAIN_MATCHED',season_start_date:'2028-04-01',season_end_date:'2028-10-01',texture:'HEAVY_CLAY_LOAM'}),conditions:[]},
+    nitrogen:{site:mk('n-site',{region:'NL',reference_applicability:'MAIZE_BROADCAST_REFERENCE_CONFIRMED'}),stage:mk('n-stage',{phase:'PRE_SOWING'}),history:mk('n-history',{prior_slurry_m3_ha_year:50,representative_history:true}),soil:mk('n-soil',{analyte:'NMIN_N',unit:'kg_N/ha',depth_top_cm:0,depth_bottom_cm:30,value:scienceEpoch===1?40:60,sampled_at:cutoff,timing_support:'SHORTLY_BEFORE_SOWING',representative:true}),credits:mk('n-credits',{basis:'BROADCAST_EQUIVALENT_EFFECTIVE_N_KG_HA',excludes_sampled_n:true,complete:true,residual_n_kg_ha:10,other_committed_effective_n_kg_ha:20}),fertilizer:mk('n-label',{product_label:'TEST_ONLY 27% N',form:'MINERAL_SINGLE_N',n_mass_pct:27,p2o5_mass_pct:0,k2o_mass_pct:0,effective_n_fraction:1})},
+    phosphorus_potassium:{site:mk('pk-site',{region:'NL',reference_applicability:'NL_MAIZE_PK_METHOD_CONFIRMED'}),soil:mk('pk-soil',{representative:true,depth_top_cm:0,depth_bottom_cm:10,sampled_at:cutoff,p_al:{method:'P_AL',unit:'mg_P2O5/100g_dry_soil',value:30},p_cacl2:{method:'P_CACL2',unit:'mg_P/kg_dry_soil',value:scienceEpoch===1?1:3},k_cacl2:{method:'K_CACL2',unit:'mg_K/kg_dry_soil',value:60}}),inputs:mk('pk-inputs',{complete:true,broadcast_p2o5_kg_ha:0,row_p2o5_kg_ha:5,total_row_n_kg_ha:20,committed_k2o_kg_ha:10}),p_fertilizer:mk('p-label',{product_label:'TEST_ONLY 46% P2O5',p2o5_mass_pct:46,n_mass_pct:0,k2o_mass_pct:0})},
+    // Synthetic separate root-zone reference scenario, not a real stage or forecast for this future plan.
+    irrigation:{scope:irScope,context:{scope:irScope,program_fact_id:program.fact_id,science_reference_applicability:'FAO56_STANDARD_REFERENCE_MATCHED',evidence_kind:'ISOLATED_FIXTURE',state_ref:ref('state'),forecast_ref:ref('forecast'),hydraulic_support_ref:support,issued_at:cutoff,valid_until:end,depletion_semantics:'DEPLETION_FROM_FIELD_CAPACITY_MM',capacity_semantics:'FC_MINUS_PWP_TOTAL_AVAILABLE_WATER_MM',taw_mm:120,root_depth_cm:100,daily_points:[{scope:irScope,day_start:cutoff,day_end:end,hydraulic_support_hash:support.hash,stage_ref:ref('stage-mid'),kc_ref:ref('kc-mid'),et0_ref:ref('et0-day'),depletion_ref:ref('depletion-day'),stage_status:'RESOLVED',stage_code:'MID_SEASON',stage_valid_from:cutoff,stage_valid_until:end,et0_semantics:'FAO56_GRASS_PM_DAILY_MM',kc_semantics:'RESOLVED_STAGE_SINGLE_CROP_COEFFICIENT',depletion_time_role:'END_OF_DAY_NO_ACTION_FORECAST',et0_mm_day:5,kc:1.2,depletion_mm:scienceEpoch===1?70:50}]}}
+  };
+  const selection='science-fixture-'+sh([program.fact_id,cutoff,scienceEpoch,inputs]);
+  if(mode==='CAPTURE')scienceSnapshots.set(selection,inputs);
+  return {selection,inputs,assertCurrent};
+ },historicalProductionAllowed:(a,season)=>historicalEnabled&&a.tenant_id===t&&a.project_id===p&&a.group_id===g&&a.field_id===f&&a.actor_id==='p6_native_actor'&&season==='historical-2024-fixture',evaluateSoilAcidity:(a,program,report)=>{
   if(!assetW2Enabled||a.tenant_id!==t||a.project_id!==p||a.group_id!==g||a.field_id!==assetW2Field||program.payload.field_id!==assetW2Field||program.payload.crop_code!=='CORN'||program.payload.targets?.yield_target_basis?.product_type!=='GRAIN_MAIZE')return null;
   const scope={tenant_id:t,project_id:p,group_id:g,field_id:assetW2Field};
   return evaluatePreseasonSoilAcidityV1({target:{test_only:true,evidence_mode:'ISOLATED_FIXTURE',region:'US-DE',soil_class:'MINERAL',crop_code:'CORN',product_type:'GRAIN_MAIZE',scope},report_scope:scope,expected_report:report.metadata,report});
@@ -1172,4 +1198,55 @@ try{
  grants.delete('READ_SHARED_RESOURCES');const noResources=await req('GET',planUrl);assert.equal(noResources.statusCode,200,noResources.body);assert.equal(noResources.json().item.production_plan.shared_resources.fact_id,null);
  proof('FOP_NATIVE_PG_O5_SHARED_RESOURCE_SOURCE_AND_REVOKE_TEST_ONLY');
  }
+
+ { // Actual existing PG Program/Basis/work/feedback, synthetic isolated source provider only.
+ active=true;wrongGroup=false;historicalEnabled=true;scienceReadEnabled=true;
+ grants.add('READ_FIELD_GEOMETRY');grants.add('READ_SOIL_DOCUMENT');grants.add('READ_PRODUCTION_INPUTS');grants.add('WRITE_PRODUCTION_INPUTS');grants.add('READ_HISTORICAL_PRODUCTION');grants.add('READ_DECISION_BASIS');grants.add('CAPTURE_DECISION_BASIS');grants.add('READ_FIELD_PROGRAM');grants.add('WRITE_FIELD_PROGRAM');
+ const plan=(await req('GET',singlePath)).json().item;
+ const pp=r2Path+'/seasons/'+single.season_id+'/production-inputs',bp=r2Path+'/decision-bases',mp=singlePath+'/production-measures';
+ const previous=(await req('GET',pp)).json().item.current;
+ const reviseSeed=async(request_id:string,expected_fact_id:string,fao:string)=>{
+   const original={...intake.seed.original,base64:Buffer.from('TEST_ONLY synthetic label FAO '+fao).toString('base64')};
+   const response=await req('POST',pp,{request_id,expected_fact_id,correction_reason:'TEST_ONLY corrected label',arable:null,water:null,seed:{...intake.seed,maturity_system:'FAO',maturity_value:fao,original}});assert.equal(response.statusCode,200,response.body);return response.json().item.fact_id;
+ };
+ const seedA=await reviseSeed('science-seed-v1',previous.fact_id,'220');
+ const capture=async(request_id:string,seasonal_fact_id:string)=>{
+  const response=await req('POST',bp,{program_id:plan.payload.program_id,program_fact_id:plan.fact_id,request_id,production_evidence:{seasonal_fact_id,historical:[]}});assert.equal(response.statusCode,200,response.body);return response.json().item;
+ };
+ const save=async(b:any,kind:string,science_candidate_id:string,request_id:string)=>{
+  const response=await req('POST',mp,{request_id,expected_program_fact_id:plan.fact_id,basis_fact_id:b.fact_id,reason:'TEST_ONLY select server-calculated reference',responsible_party:null,production_measure_template:kind,science_candidate_id});assert.equal(response.statusCode,200,response.body);return response.json().item;
+ };
+ scienceEpoch=1;
+ const a=await capture('science-basis-v1',seedA),science=a.basis.manager_production_science.result;
+ assert.equal(science.results.sowing.measure.seed_rate_seeds_per_ha,87500);
+ assert.equal(science.results.nitrogen.candidate.product_rate_kg_ha,407.407407);
+ assert.equal(science.results.phosphorus_potassium.phosphorus.candidate.product_rate_kg_ha,43.478261);
+ assert.equal(science.results.irrigation.candidate_work.length,1);
+ const sa=await save(a,'SOWING','SOWING_REFERENCE','science-sowing-a');
+ const na=await save(a,'BASE_FERTILIZATION','N_BASE_REFERENCE','science-n-a');
+ const pa=await save(a,'BASE_FERTILIZATION','P_BASE_REFERENCE','science-p-a');
+ const ia=await save(a,'IRRIGATION','IRRIGATION_REVIEW','science-irrigation-a');
+ assert.equal(sa.draft.production_measure.seed_rate_seeds_per_ha,87500);assert.equal(na.draft.production_measure.product_rate_kg_per_ha,407.407407);assert.equal(pa.draft.production_measure.product_rate_kg_per_ha,43.478261);assert.equal(ia.draft.production_measure.gross_depth_mm,null);assert.equal(sa.draft.action_authority,false);
+ const oldPath=bp+'/'+a.fact_id;assert.deepEqual((await req('GET',oldPath)).json().item,a);
+ scienceEpoch=2;
+ const stale=await req('POST',mp,{request_id:'science-stale',expected_program_fact_id:plan.fact_id,basis_fact_id:a.fact_id,reason:'TEST_ONLY stale source',responsible_party:null,production_measure_template:'SOWING',science_candidate_id:'SOWING_REFERENCE'});assert.equal(stale.statusCode,409,stale.body);
+ const seedB=await reviseSeed('science-seed-v2',seedA,'250');
+ const b=await capture('science-basis-v2',seedB),changed=b.basis.manager_production_science.result;
+ assert.equal(changed.results.sowing.measure.seed_rate_seeds_per_ha,82500);assert.equal(changed.results.nitrogen.candidate.product_rate_kg_ha,333.333333);assert.equal(changed.results.phosphorus_potassium.phosphorus.candidate.product_rate_kg_ha,28.26087);assert.equal(changed.results.irrigation.candidate_work.length,0);
+ assert.notEqual(changed.result_sha256,science.result_sha256);assert.deepEqual((await req('GET',oldPath)).json().item,a);
+ const sb=await save(b,'SOWING','SOWING_REFERENCE','science-sowing-b'),nb=await save(b,'BASE_FERTILIZATION','N_BASE_REFERENCE','science-n-b'),pb=await save(b,'BASE_FERTILIZATION','P_BASE_REFERENCE','science-p-b');
+ for(const [before,after] of [[sa,sb],[na,nb],[pa,pb]]){
+   const fp=mp+'/'+before.fact_id+'/feedback';
+   const response=await req('POST',fp,{successor_work_fact_id:after.fact_id,decision:'REVISE',reason:'TEST_ONLY source correction changed calculated rate',manager_reported_result:'TEST_ONLY manager declaration only'});assert.equal(response.statusCode,200,response.body);
+   assert.equal((await req('GET',fp)).statusCode,200);
+ }
+ const currentPlan=await req('GET',singlePath+'?view=production-plan&fact_id='+plan.fact_id);assert.equal(currentPlan.statusCode,200,currentPlan.body);
+ const view=currentPlan.json().item.production_plan;assert.equal(view.science_reference.result.result_sha256,changed.result_sha256);
+ assert.ok(view.source_bound_measure_templates.some((x:any)=>x.binding.science_candidate_id==='SOWING_REFERENCE'&&x.measure.seed_rate_seeds_per_ha===82500));
+ assert.ok(view.source_bound_measure_templates.some((x:any)=>x.binding.science_candidate_id==='N_BASE_REFERENCE'&&x.measure.product_rate_kg_per_ha===333.333333));
+ assert.ok(view.source_bound_measure_templates.some((x:any)=>x.binding.science_candidate_id==='P_BASE_REFERENCE'&&x.measure.product_rate_kg_per_ha===28.26087));
+ assert.ok(!view.science_reference.result.candidates.some((x:any)=>x.candidate_id==='IRRIGATION_REVIEW'));
+ proof('ADR_FOP_NATIVE_PG_SCIENCE_REFERENCE_AUTO_CALC_CAPTURE_MEASURE_REVISION_TEST_ONLY');
+ }
+
 }finally{await app.close();await runtime.end();await admin.end();}
