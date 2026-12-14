@@ -20,7 +20,7 @@ fs.copyFileSync(path.join(base, acidityRelative), acidityDest);
 // Byte-identical ADR #240 source projector, used by existing Basis routes.
 const productionEvidenceRelative = path.join("src", "domain", "agronomy", "production-evidence-v1.mjs");
 fs.copyFileSync(path.join(base, productionEvidenceRelative), path.join(dist, "apps", "server", productionEvidenceRelative));
-for (const name of ["nl-grain-maize-sowing-v1.mjs","nl-maize-n-reference-v1.mjs","maize-irrigation-reference-v1.mjs"]) {
+for (const name of ["nl-grain-maize-sowing-v1.mjs","nl-maize-n-reference-v1.mjs","maize-irrigation-reference-v1.mjs","nl-maize-pk-reference-v1.mjs","manager-production-science-reference-v1.mjs"]) {
   const rel=path.join("src","domain","agronomy",name);
   fs.copyFileSync(path.join(base,rel),path.join(dist,"apps","server",rel));
 }
