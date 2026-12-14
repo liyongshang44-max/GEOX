@@ -340,6 +340,39 @@ test('retained KNMI forecast exact binding, sixty points, liquid rain and unknow
  const reuse=await acquireNextKnmiFieldForecastV1(input,ports);assert.equal(reuse.status,'NEW_RETAINED_PAIR_CANDIDATE');assert.equal(requests,6);assert.equal(downloads,2);
  assert.equal((await acquireNextKnmiFieldForecastV1({...input,last_issue_ms:issued},ports)).status,'NO_NEW_COMPLETE_PAIR');assert.equal(requests,7);
  allowed=false;await assert.rejects(acquireNextKnmiFieldForecastV1(input,ports),/REVOKED/);assert.equal(requests,7);
+ // Existing local acquisition host seam: real filesystem, isolated provider
+ // and decoder. No external data requests, new scheduler or display publication.
+ const {runKnmiLocalForecastCycleV1}=await import('../../services/weather_provider_v1.js');
+ const fs=await import('node:fs'),os=await import('node:os'),path=await import('node:path');
+ const retainedDir=fs.mkdtempSync(path.join(os.tmpdir(),'knmi-local-cycle-test-'));
+ try{
+  allowed=true;let localNow=now;
+  const local={...ports,clock:()=>localNow};
+  const localInput={binding,retention_directory:retainedDir};
+  const before=requests,first=await runKnmiLocalForecastCycleV1(localInput,local);
+  assert.equal(first.status,'NEW_RETAINED_PAIR_CANDIDATE');assert.equal(requests,before+5);
+  if(first.status!=='NEW_RETAINED_PAIR_CANDIDATE'||!('retained_candidate_path' in first))throw Error('LOCAL_CANDIDATE_MISSING');
+  assert.equal(sha256(fs.readFileSync(first.retained_candidate_path)),first.sha256);
+  assert.equal((await runKnmiLocalForecastCycleV1(localInput,local)).status,'NOT_DUE');assert.equal(requests,before+5);
+  localNow+=hour;
+  assert.equal((await runKnmiLocalForecastCycleV1(localInput,local)).status,'NO_NEW_COMPLETE_PAIR');assert.equal(requests,before+6);
+  // Failed attempted checks persist before external I/O, including across calls.
+  localNow+=hour;let failures=0;
+  await assert.rejects(runKnmiLocalForecastCycleV1(localInput,{...local,fetcher:(async()=>{failures++;throw Error('TRANSPORT');}) as typeof fetch}),/TRANSPORT/);
+  assert.equal(failures,1);assert.equal((await runKnmiLocalForecastCycleV1(localInput,local)).status,'NOT_DUE');assert.equal(requests,before+6);
+  fs.writeFileSync(path.join(retainedDir,'KNMI-CYCLE.LOCK'),'held');
+  await assert.rejects(runKnmiLocalForecastCycleV1(localInput,local),/BUSY_OR_RECOVERY/);fs.unlinkSync(path.join(retainedDir,'KNMI-CYCLE.LOCK'));
+  allowed=false;await assert.rejects(runKnmiLocalForecastCycleV1(localInput,local),/REVOKED/);allowed=true;
+  // A different field may reuse regional originals, never the old field receipt.
+  const secondBinding={...binding,field_id:'field-b'},other={...localInput,binding:secondBinding};
+  const second=await runKnmiLocalForecastCycleV1(other,{...local,decodePair:async(o)=>Buffer.from(JSON.stringify({...pair,scope:{...scope,field_id:'field-b'},sources:pair.sources.map((s,i)=>({...s,sha256:o[i].sha256}))}))});
+  assert.equal(second.status,'NEW_RETAINED_PAIR_CANDIDATE');assert.equal(requests,before+7);assert.equal(downloads,4);
+  const third={...localInput,binding:{...binding,field_id:'field-c'}};
+  fs.writeFileSync(path.join(retainedDir,entries[0].filename),sample2);
+  await assert.rejects(runKnmiLocalForecastCycleV1(third,local),/ORIGINAL_INTEGRITY/);assert.equal(requests,before+8);
+ }finally{fs.rmSync(retainedDir,{recursive:true,force:true});}
+ allowed=false;
+
 
  const bad=Buffer.from(JSON.stringify({...pair,points:pair.points.slice(1)}));assert.throws(()=>readRetainedKnmiFieldForecastV1(bad,sha256(bad),binding,now));
  let calls=0;
