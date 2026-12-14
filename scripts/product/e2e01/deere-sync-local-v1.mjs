@@ -32,6 +32,21 @@ try{
   if(!['client_id','client_secret','refresh_token'].every(k=>typeof check[k]==='string'&&check[k].length>0&&!/\s/.test(check[k])))throw Error('INVALID_CREDENTIAL_INPUT');
   atomic(at('credentials.dpapi'),encrypted);atomic(at('grant.json'),JSON.stringify({...target,active:true,test_only:true,production_hold:true,expires_at:new Date(Date.now()+24*3600000).toISOString()}));
   console.log('DEERE_DPAPI_INITIALIZED / LOCAL_GRANT_24H / NO_NETWORK');
+ }else if(mode==='--replace-refresh-token'){
+  // Explicit recovery after a rejected refresh; never renew the source grant here.
+  const g=grant(),last=readJson(at('last-attempt.json'));
+  if(!g||g.active!==true||g.test_only!==true||g.production_hold!==true||g.org_id!==target.org_id||g.field_id!==target.field_id||!Number.isFinite(Date.parse(g.expires_at))||Date.parse(g.expires_at)<=Date.now())throw Error('SOURCE_GRANT_INACTIVE');
+  if(last.status!=='REAUTH_REQUIRED'||last.oauth_error!=='invalid_grant'||last.org_id!==target.org_id||last.field_id!==target.field_id||last.test_only!==true||last.production_hold!==true||last.counts?.get!==0)throw Error('REFRESH_RECOVERY_NOT_REQUIRED');
+  const old=JSON.parse(decrypt(readFileSync(at('credentials.dpapi'),'utf8')));
+  console.log('Enter the NEW Refresh Token from the Refresh Token field, not Access Token. Input is masked.');
+  const r=spawnSync('powershell.exe',['-NoProfile','-Command',"$ErrorActionPreference='Stop'; $s=Read-Host -Prompt refresh_token -AsSecureString; ConvertFrom-SecureString $s"],{stdin:'inherit',stdio:['inherit','pipe','inherit'],encoding:'utf8',windowsHide:true});
+  if(r.status!==0||!r.stdout.trim())throw Error('CREDENTIAL_INITIALIZATION_FAILED');
+  const next=decrypt(r.stdout.trim().split(/\r?\n/).at(-1));
+  if(typeof next!=='string'||next.length===0||next.length>16384||/\s/.test(next))throw Error('INVALID_CREDENTIAL_INPUT');
+  if(next===old.refresh_token)throw Error('REFRESH_TOKEN_UNCHANGED');
+  if(JSON.stringify(grant())!==JSON.stringify(g)||Date.parse(g.expires_at)<=Date.now())throw Error('SOURCE_GRANT_INACTIVE');
+  store({...old,refresh_token:next});
+  console.log('DEERE_REFRESH_TOKEN_REPLACED / ORIGINAL_GRANT_RETAINED / NO_NETWORK');
  }else if(mode==='--renew-grant'){
   if(!existsSync(at('credentials.dpapi')))throw Error('CREDENTIALS_REQUIRED');
   atomic(at('grant.json'),JSON.stringify({...target,active:true,test_only:true,production_hold:true,expires_at:new Date(Date.now()+24*3600000).toISOString()}));console.log('DEERE_LOCAL_GRANT_RENEWED_24H / NO_NETWORK');
@@ -49,6 +64,6 @@ try{
   });
   atomic(at('last-attempt.json'),JSON.stringify(result,null,2));console.log(JSON.stringify(result,null,2));
   if(!['UPDATED','UNCHANGED','NOT_DUE','SOURCE_GRANT_INACTIVE'].includes(result.status))process.exitCode=2;
- }else throw Error('USE_INITIALIZE_RUN_RENEW_GRANT_OR_REVOKE');
-}catch(e){const m=String(e?.message??'');console.error(/^(?:EXISTING_CREDENTIALS_DO_NOT_OVERWRITE|CREDENTIAL_INITIALIZATION_FAILED|INVALID_CREDENTIAL_INPUT|USE_INITIALIZE_RUN_RENEW_GRANT_OR_REVOKE)$/.test(m)?m:'DEERE_LOCAL_RUNNER_FAILED');process.exitCode=2;}
+ }else throw Error('USE_INITIALIZE_RUN_REPLACE_REFRESH_TOKEN_RENEW_GRANT_OR_REVOKE');
+}catch(e){const m=String(e?.message??'');console.error(/^(?:EXISTING_CREDENTIALS_DO_NOT_OVERWRITE|CREDENTIAL_INITIALIZATION_FAILED|INVALID_CREDENTIAL_INPUT|SOURCE_GRANT_INACTIVE|REFRESH_RECOVERY_NOT_REQUIRED|REFRESH_TOKEN_UNCHANGED|USE_INITIALIZE_RUN_REPLACE_REFRESH_TOKEN_RENEW_GRANT_OR_REVOKE)$/.test(m)?m:'DEERE_LOCAL_RUNNER_FAILED');process.exitCode=2;}
 finally{closeSync(lock);unlinkSync(at('cycle.lock'));}
