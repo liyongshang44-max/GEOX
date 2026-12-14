@@ -121,7 +121,7 @@ if(r2&&customer){
   };
   try{
    await current();
-   if(entry?.k===k&&Date.now()<entry.until)return {...entry.data,source_display_valid_until:s.valid_until};
+   if(entry?.k===k&&Date.now()<entry.until)return {...entry.data,source_display_valid_until:new Date(s.valid_until).toISOString()};
    if(inFlight&&attemptKey!==k)return null;
    if(!inFlight){
     if(attemptKey===k&&Date.now()<retryAt)return null;
@@ -129,7 +129,7 @@ if(r2&&customer){
     inFlight=(provider==='ISRIC_SOILGRIDS_WCS'?readCurrentSoilGridsPublicReferenceV1(b.geometry,current,python):readCurrentBroPublicSoilReferenceV1(b.geometry,current)).then(data=>{entry={k,data,until:Math.min(Date.now()+86400000,Date.parse(s.valid_until))};return data;}).finally(()=>{inFlight=null;});
    }
    const data=await inFlight;await current();
-   return {...data,source_display_valid_until:s.valid_until};
+   return {...data,source_display_valid_until:new Date(s.valid_until).toISOString()};
   }catch(e){if(e instanceof ManagerAuthorityErrorV1)throw e;return null;}
  };
  r2RecordedContext.resolvePublicSoilReference=(a,b,region)=>region.country_code==='NL'?resolvePublicEnvironment(a,b,'BRO_PUBLIC_REGIONAL_SOIL'):null;

@@ -4,17 +4,32 @@ import type { Pool, PoolClient, QueryResultRow } from "pg";
 import type { FieldTwinScopeV1 } from "../../domain/field_twin_read_model/contracts_v1.js";
 import { PostgresFieldTwinSnapshotRepositoryV1 } from "../../repositories/field_twin_read_model/postgres_field_twin_snapshot_repository_v1.js";
 import { mapSoilHydraulicProfileRowV1, validateSoilHydraulicProfileV1 } from "../../projections/soil_hydraulic_profile_v1.js";
+import { digest } from "../../domain/field/soil_csv_p2_v1.js";
 import type { CustomerSoilMeasurementBindingV1 } from "./customer_soil_evidence_ingress_v1.js";
 type Scope = FieldTwinScopeV1;
 type Profile = ReturnType<typeof mapSoilHydraulicProfileRowV1>;
 type CropPayload = Record<string, unknown>;
 type SourceFact = { fact_id: string; occurred_at: Date | string; record_json: unknown };
+export type RegionalSoilContextResolutionV1 = {
+  status:"MISSING"|"MODEL_ESTIMATE_CONTEXT_ONLY"|"STALE_BOUNDARY"|"EXPIRED"|"AMBIGUOUS"|"INVALID";
+  source:"ISRIC_SOILGRIDS_WCS"|null;license:"CC BY 4.0"|null;
+  source_basis_fact_ref:string|null;source_basis_occurred_at:string|null;
+  source_context_sha256:string|null;source_selection_sha256:string|null;source_sha256s:readonly string[];
+  source_display_valid_until:string|null;boundary_sha256:string|null;boundary_version:string|null;
+  query_point:{longitude:number;latitude:number}|null;native_crs:string|null;
+  raw_retention:"NOT_RETAINED_DISPLAY_ONLY"|"NOT_AVAILABLE";
+  spatial_support:"PUBLIC_MODEL_GRID_CELL_NOT_PARCEL_COVERAGE"|"NOT_AVAILABLE";
+  field_measurement:false;root_zone_equivalence:false;calibrated_hydraulic_parameters:false;
+  scientific_qualification:"NOT_ESTABLISHED";action_authority:false;
+  records:readonly Record<string,unknown>[];limitations:readonly string[];
+};
 export type CustomerNativeParameterSourceResolutionV1 = {
   schema_version: "mcft_customer_native_parameter_source_resolution_v1";
   status: "SOURCE_CONTEXT_RESOLVED_PARAMETERS_INCOMPLETE" | "SOURCE_CONTEXT_INCOMPLETE" | "SOURCE_CONTEXT_AMBIGUOUS";
   scope: Scope; logical_time: string;
   field: { status: "EXACT" | "MISSING" | "AMBIGUOUS"; field_id: string; project_id: string; group_id: string; source: "field_index_v1" };
   crop_context: { status: "EXACT" | "MISSING" | "AMBIGUOUS" | "INVALID"; source_fact_ref: string | null; occurred_at: string | null; time_basis: "FACT_OCCURRED_AT_ONLY" | "NOT_AVAILABLE"; crop_code: string | null; variety_code: string | null; crop_stage: string | null; crop_status: string | null; source: string | null };
+  regional_soil_context:RegionalSoilContextResolutionV1;
   soil_hydraulic_profiles: { status: "EXACT_SOURCE_FACTS" | "INDEX_ONLY" | "MISSING"; records: readonly {
     profile_id: string; layer_depth_cm: number; texture_class: string; theta_r: number; theta_s: number; alpha_per_kpa: number; n: number; m: number;
     parameter_source: string; calibration_status: string; confidence_level: string; confidence_score: number;
@@ -37,6 +52,122 @@ function parseRecord(value: unknown): Record<string, unknown> | null {
 }
 function parsePayload(value: unknown): CropPayload | null { return parseRecord(parseRecord(value)?.payload); }
 function iso(value: unknown): string | null { const d=value instanceof Date?value:new Date(String(value??""));return Number.isFinite(d.getTime())?d.toISOString():null; }
+
+const regionalSoilLimitationsV1=[
+ "REGIONAL_GRID_MODEL_ESTIMATE_NOT_FIELD_MEASUREMENT","GRID_CELL_SUPPORT_NOT_PARCEL_COVERAGE",
+ "NOT_ROOT_ZONE_SOIL_WATER","NOT_CALIBRATED_HYDRAULIC_PARAMETERS","RAW_SOURCE_NOT_RETAINED",
+] as const;
+const validShaTextV1=(v:unknown)=>typeof v==="string"&&/^(sha256:)?[a-f0-9]{64}$/.test(v);
+const canonicalTimeV1=(v:unknown)=>typeof v==="string"&&Number.isFinite(Date.parse(v))&&new Date(v).toISOString()===v;
+function regionalSoilMissingV1(status:RegionalSoilContextResolutionV1["status"]="MISSING"):RegionalSoilContextResolutionV1{
+ return {status,source:null,license:null,source_basis_fact_ref:null,source_basis_occurred_at:null,
+  source_context_sha256:null,source_selection_sha256:null,source_sha256s:[],source_display_valid_until:null,
+  boundary_sha256:null,boundary_version:null,query_point:null,native_crs:null,raw_retention:"NOT_AVAILABLE",
+  spatial_support:"NOT_AVAILABLE",field_measurement:false,root_zone_equivalence:false,calibrated_hydraulic_parameters:false,
+  scientific_qualification:"NOT_ESTABLISHED",action_authority:false,records:[],limitations:regionalSoilLimitationsV1};
+}
+async function readRegionalSoilGridContextV1(client:PoolClient,snapshot:{database_visibility_epoch_id:string;pg_snapshot_token:string},
+ scope:Scope,logicalTime:string):Promise<RegionalSoilContextResolutionV1>{
+ const result=await client.query<SourceFact>(
+  \`SELECT f.fact_id,f.occurred_at,f.record_json FROM public.facts f
+    JOIN public.twin_fact_visibility_index_v1 v ON v.fact_id=f.fact_id
+   WHERE v.visibility_epoch_id=$1 AND pg_catalog.pg_visible_in_snapshot(v.visibility_anchor_xid8,$2::pg_snapshot)
+     AND f.source='manager/decision-time-basis/v1' AND f.record_json->>'type'='context_snapshot_v1'
+     AND f.record_json#>>'{basis,test_only}'='true' AND f.record_json#>>'{basis,action_authority}'='false'
+     AND f.record_json#>>'{payload,scope,tenant_id}'=$3 AND f.record_json#>>'{payload,scope,project_id}'=$4
+     AND f.record_json#>>'{payload,scope,group_id}'=$5 AND f.record_json#>>'{payload,scope,field_id}'=$6
+     AND f.record_json#>>'{basis,manager_production_science,regional_soil_context,scope,tenant_id}'=$3
+     AND f.record_json#>>'{basis,manager_production_science,regional_soil_context,scope,project_id}'=$4
+     AND f.record_json#>>'{basis,manager_production_science,regional_soil_context,scope,group_id}'=$5
+     AND f.record_json#>>'{basis,manager_production_science,regional_soil_context,scope,field_id}'=$6
+     AND f.record_json#>>'{basis,manager_production_science,regional_soil_context,scope,season_id}'=$7
+     AND f.record_json#>>'{basis,manager_production_science,regional_soil_context,season_id}'=$7
+     AND f.occurred_at<=$8::timestamptz
+   ORDER BY f.occurred_at DESC,f.fact_id ASC LIMIT 20\`,
+  [snapshot.database_visibility_epoch_id,snapshot.pg_snapshot_token,scope.tenant_id,scope.project_id,
+   scope.group_id,scope.field_id,scope.season_id,logicalTime]);
+ const candidates=result.rows.map(row=>{
+  const record=parseRecord(row.record_json),basis=parseRecord(record?.basis),science=parseRecord(basis?.manager_production_science);
+  const context=parseRecord(science?.regional_soil_context);
+  return {row,record,basis,science,context};
+ }).filter(x=>x.record?.type==="context_snapshot_v1"&&x.context!==null);
+ if(!candidates.length)return regionalSoilMissingV1();
+ const latestTime=iso(candidates[0].row.occurred_at);
+ if(!latestTime)return regionalSoilMissingV1("INVALID");
+ const latest=candidates.filter(x=>iso(x.row.occurred_at)===latestTime);
+ const hashes=new Set(latest.map(x=>digest(x.context)));
+ if(hashes.size!==1)return regionalSoilMissingV1("AMBIGUOUS");
+ const chosen=latest[0],ctx=chosen.context!,basis=chosen.basis!,science=chosen.science!;
+ const contextHash=digest(ctx);
+ const selection=Array.isArray(science.selection)?science.selection as Record<string,unknown>[]:[];
+ const pin=selection.find(x=>x.role==="independent.public_soil_grid_reference");
+ const contextScope=parseRecord(ctx.scope);
+ const expectedScope={tenant_id:scope.tenant_id,project_id:scope.project_id,group_id:scope.group_id,field_id:scope.field_id,season_id:scope.season_id};
+ const records=Array.isArray(ctx.records)?ctx.records as Record<string,unknown>[]:[];
+ const expectedLayers=[
+  ["phh2o",0,5,"pH",10],["wv003",0,5,"m3/m3",1000],["wv003",5,15,"m3/m3",1000],
+  ["wv003",15,30,"m3/m3",1000],["wv1500",0,5,"m3/m3",1000],["wv1500",5,15,"m3/m3",1000],
+  ["wv1500",15,30,"m3/m3",1000],
+ ] as const;
+ const recordsValid=records.length===expectedLayers.length&&records.every((x,i)=>{
+  const [property,top,bottom,unit,divisor]=expectedLayers[i];
+  const bounds=x.cell_bounds_native_m,vertical=parseRecord(x.vertical_support),raw=x.original_value;
+  return x.coverage_id===property+"_"+top+"-"+bottom+"cm_mean"&&x.property===property&&
+   x.depth_top_cm===top&&x.depth_bottom_cm===bottom&&x.statistic==="MEAN"&&x.unit===unit&&
+   x.conversion_divisor===divisor&&typeof raw==="number"&&Number.isFinite(raw)&&
+   typeof x.value==="number"&&Number.isFinite(x.value)&&x.value===raw/divisor&&
+   typeof x.source_url==="string"&&x.source_url.startsWith("https://maps.isric.org/mapserv?")&&
+   validShaTextV1(x.source_sha256)&&canonicalTimeV1(x.retrieved_at)&&Date.parse(String(x.retrieved_at))<=Date.parse(logicalTime)&&
+   x.source_class==="MODEL_ESTIMATE"&&Array.isArray(bounds)&&bounds.length===4&&bounds.every(v=>typeof v==="number"&&Number.isFinite(v))&&
+   Math.abs(Number(bounds[2])-Number(bounds[0])-250)<0.001&&Math.abs(Number(bounds[3])-Number(bounds[1])-250)<0.001&&
+   vertical?.kind==="INTERVAL"&&vertical.top_mm===top*10&&vertical.bottom_mm===bottom*10;
+ });
+ const sourceDisplayUntil=ctx.source_display_valid_until;
+ const valid=basis.test_only===true&&basis.action_authority===false&&basis.decision_time===latestTime&&basis.evidence_cutoff===latestTime&&
+  science.regional_soil_context_sha256===contextHash&&pin?.ref==="sha256:"+contextHash&&pin?.sha256===contextHash&&
+  ctx.source==="ISRIC_SOILGRIDS_WCS"&&ctx.license==="CC BY 4.0"&&
+  ctx.admissibility==="REGIONAL_MODEL_CONTEXT_ONLY_NOT_DECISION_QUALIFIED"&&
+  ctx.decision_use==="CONTEXT_ONLY_NO_PARAMETER_PROMOTION"&&ctx.raw_retention==="NOT_RETAINED_DISPLAY_ONLY"&&
+  ctx.spatial_support==="PUBLIC_MODEL_GRID_CELL_NOT_PARCEL_COVERAGE"&&
+  ctx.field_measurement===false&&ctx.root_zone_equivalence===false&&ctx.calibrated_hydraulic_parameters===false&&
+  ctx.scientific_qualification==="NOT_ESTABLISHED"&&ctx.action_authority===false&&
+  ctx.hydraulic_parameter_mapping==="NOT_ESTABLISHED_PRESSURE_RETENTION_IS_NOT_ROOT_ZONE_FC_PWP"&&
+  ctx.uncertainty==="NOT_QUANTIFIED_MEAN_ONLY"&&
+  validShaTextV1(ctx.boundary_sha256)&&validShaTextV1(ctx.geometry_sha256)&&validShaTextV1(ctx.source_selection_sha256)&&
+  typeof ctx.boundary_version==="string"&&ctx.boundary_version.length>0&&
+  contextScope!==null&&Object.keys(contextScope).length===Object.keys(expectedScope).length&&
+  Object.entries(expectedScope).every(([k,v])=>contextScope[k]===v)&&ctx.season_id===scope.season_id&&
+  ctx.query_point&&typeof ctx.query_point.longitude==="number"&&Number.isFinite(ctx.query_point.longitude)&&
+  typeof ctx.query_point.latitude==="number"&&Number.isFinite(ctx.query_point.latitude)&&
+  ctx.native_crs==="http://www.opengis.net/def/crs/EPSG/0/152160"&&
+  canonicalTimeV1(sourceDisplayUntil)&&recordsValid;
+ const metadata={source_basis_fact_ref:chosen.row.fact_id,source_basis_occurred_at:latestTime,
+  source_context_sha256:contextHash,source_selection_sha256:validShaTextV1(ctx.source_selection_sha256)?String(ctx.source_selection_sha256):null,
+  source_sha256s:records.map(x=>String(x.source_sha256??"")),source_display_valid_until:canonicalTimeV1(sourceDisplayUntil)?String(sourceDisplayUntil):null,
+  boundary_sha256:validShaTextV1(ctx.boundary_sha256)?String(ctx.boundary_sha256):null,
+  boundary_version:typeof ctx.boundary_version==="string"?ctx.boundary_version:null};
+ if(!valid)return {...regionalSoilMissingV1("INVALID"),...metadata};
+ if(Date.parse(String(sourceDisplayUntil))<=Date.parse(logicalTime))return {...regionalSoilMissingV1("EXPIRED"),...metadata};
+ const polygon=await client.query<{polygon_geojson_json:unknown;updated_ts_ms:string|number}>(
+  \`SELECT p.polygon_geojson_json,p.updated_ts_ms FROM public.field_index_v1 f
+    JOIN public.field_polygon_v1 p ON p.tenant_id=f.tenant_id AND p.field_id=f.field_id
+   WHERE f.tenant_id=$1 AND f.project_id=$2 AND f.group_id=$3 AND f.field_id=$4
+     AND upper(f.status)='ACTIVE'\`,
+  [scope.tenant_id,scope.project_id,scope.group_id,scope.field_id]);
+ if(polygon.rows.length!==1)return {...regionalSoilMissingV1("STALE_BOUNDARY"),...metadata};
+ const geometry=parseRecord(polygon.rows[0].polygon_geojson_json),updated=String(polygon.rows[0].updated_ts_ms);
+ if(!geometry||!/^\d+$/.test(updated)||digest({geometry,updated_ts_ms:updated})!==ctx.boundary_sha256||
+    updated!==ctx.boundary_version||digest({type:geometry.type,coordinates:geometry.coordinates})!==ctx.geometry_sha256)
+  return {...regionalSoilMissingV1("STALE_BOUNDARY"),...metadata};
+ return {status:"MODEL_ESTIMATE_CONTEXT_ONLY",source:"ISRIC_SOILGRIDS_WCS",license:"CC BY 4.0",
+  source_basis_fact_ref:chosen.row.fact_id,source_basis_occurred_at:latestTime,source_context_sha256:contextHash,
+  source_selection_sha256:String(ctx.source_selection_sha256),source_sha256s:records.map(x=>String(x.source_sha256)),
+  source_display_valid_until:String(sourceDisplayUntil),boundary_sha256:String(ctx.boundary_sha256),boundary_version:String(ctx.boundary_version),
+  query_point:ctx.query_point as {longitude:number;latitude:number},native_crs:String(ctx.native_crs),
+  raw_retention:"NOT_RETAINED_DISPLAY_ONLY",spatial_support:"PUBLIC_MODEL_GRID_CELL_NOT_PARCEL_COVERAGE",
+  field_measurement:false,root_zone_equivalence:false,calibrated_hydraulic_parameters:false,
+  scientific_qualification:"NOT_ESTABLISHED",action_authority:false,records,limitations:regionalSoilLimitationsV1};
+}
 function sameProfilePayload(p: CropPayload, x: Profile): boolean {
   return p.profile_id===x.profile_id&&p.tenant_id===x.tenant_id&&p.project_id===x.project_id&&p.group_id===x.group_id&&
     p.field_id===x.field_id&&p.zone_id===x.zone_id&&Number(p.layer_depth_cm)===x.layer_depth_cm&&
@@ -139,6 +270,7 @@ export async function resolveCustomerNativeParameterSourcesV1(input:{
       crop_code:text(cropPayload?.crop_code),variety_code:text(cropPayload?.variety_code),crop_stage:text(cropPayload?.crop_stage),
       crop_status:text(cropPayload?.status),source:text(cropPayload?.source),
     };
+    const regionalSoilContext=await readRegionalSoilGridContextV1(context.client,context.canonical_visibility_snapshot,scope,input.logical_time);
     const profileResult=await readCustomerOptionalSourceIndexV1(context.client,"soil_hydraulic_profile_index_v1",blockers,()=>context.client.query<Record<string,unknown>>(
       `SELECT profile_id,tenant_id,project_id,group_id,field_id,zone_id,layer_depth_cm,texture_class,theta_r,theta_s,
         alpha_per_kpa,n,m,parameter_source,calibration_status,confidence_level,confidence_score,evidence_refs_json,
@@ -196,7 +328,7 @@ export async function resolveCustomerNativeParameterSourcesV1(input:{
         cropStatus==="AMBIGUOUS"||deviceStatus==="AMBIGUOUS"?"SOURCE_CONTEXT_AMBIGUOUS":"SOURCE_CONTEXT_INCOMPLETE",
       scope,logical_time:input.logical_time,
       field:{status:fieldStatus,field_id:scope.field_id,project_id:scope.project_id,group_id:scope.group_id,source:"field_index_v1"},
-      crop_context:cropContext,soil_hydraulic_profiles:{status:profileStatus,records:profileRecords},
+      crop_context:cropContext,regional_soil_context:regionalSoilContext,soil_hydraulic_profiles:{status:profileStatus,records:profileRecords},
       device_binding:{status:deviceStatus,device_id:binding?.device_id??null,binding_id:binding?.binding_id??null,
         field_bound_ts_ms:Number.isFinite(boundTs)?boundTs:null,installation_ref:binding?.installation_ref??null,
         installation_authority:"NOT_ESTABLISHED_IN_CURRENT_SCHEMA",

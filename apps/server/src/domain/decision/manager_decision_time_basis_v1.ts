@@ -152,11 +152,17 @@ async function evaluateSoilDiagnosis(a:ManagerAuthorityV1,p:ProgramFactV1,report
 export async function previewManagerProductionScienceV1(c:PoolClient,a:ManagerAuthorityV1,program:ProgramFactV1,selection:ManagerProductionEvidenceSelectionV1,config:ManagerBasisSourcesV1,soil?:{selection:ManagerSoilReportSelectionV1;read:ManagerSoilReportReaderV1}){
   if(a.action!=="READ_DECISION_BASIS"||!config.readProductionEvidence)throw new ProgramHoldV1(409,"DECISION_PRODUCTION_EVIDENCE_READ_UNAVAILABLE");
   const clock=await c.query("SELECT clock_timestamp() AS now");
-  const decisionTime=new Date(clock.rows[0].now).toISOString();
+  let decisionTime=new Date(clock.rows[0].now).toISOString();
   if(Date.parse(program.occurred_at)>Date.parse(decisionTime)||program.payload.updated_ts>Date.parse(decisionTime))throw new ProgramHoldV1(409,"DECISION_PROGRAM_FROM_FUTURE");
   const trace=await bindExactSources(c,a,program,decisionTime,config);
   const evidence=await config.readProductionEvidence(a,program,decisionTime,managerProductionEvidenceSelectionV1.parse(selection),"CAPTURE");
   const result=await evaluateProductionScienceV1(a,program,evidence,trace,withDeclaredSoilScienceReaderV1(config.readProductionScienceInputs,soil),undefined,"CURRENT");
+  const completedClock=await c.query("SELECT clock_timestamp() AS now");
+  decisionTime=new Date(completedClock.rows[0].now).toISOString();
+  const regional=result.regional_soil_context;
+  if(regional&&(!Array.isArray(regional.records)||regional.records.some((r:any)=>!r||!Number.isFinite(Date.parse(r.retrieved_at))||Date.parse(r.retrieved_at)>Date.parse(decisionTime))||
+     !Number.isFinite(Date.parse(regional.source_display_valid_until))||Date.parse(regional.source_display_valid_until)<=Date.parse(decisionTime)))
+    throw new ProgramHoldV1(409,"DECISION_SOILGRID_SOURCE_TIME_INVALID");
   // Preview cannot authorize work; capture independently reads current inputs.
   return {decision_time:decisionTime,selection,input_sha256:result.input_sha256,science_selection:result.selection,
     soil_report:soil?.selection??null,candidates:result.result.candidates.map((x:any)=>({candidate_id:x.candidate_id,measure:x.measure,action_authority:false as const})),
@@ -171,7 +177,7 @@ export async function captureManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAu
   const current=await readCurrentManagerProgramV1(c,a,programId);
   if(current.fact_id!==program.fact_id)throw new ProgramHoldV1(409,"DECISION_PROGRAM_VERSION_CONFLICT");
   const clock=await c.query("SELECT clock_timestamp() AS now");
-  const decisionTime=new Date(clock.rows[0].now).toISOString();
+  let decisionTime=new Date(clock.rows[0].now).toISOString();
   if(Date.parse(program.occurred_at)>Date.parse(decisionTime) || program.payload.updated_ts>Date.parse(decisionTime))
     throw new ProgramHoldV1(409,"DECISION_PROGRAM_FROM_FUTURE");
   const fact_id="r2_basis_"+createHash("sha256").update(JSON.stringify([a.tenant_id,a.project_id,a.group_id,a.field_id,a.actor_id,requestId])).digest("hex");
@@ -187,6 +193,12 @@ export async function captureManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAu
   const loaded=soil&&config?.evaluateSoilAcidity&&soil.read.load?await soil.read.load(soil.selection,true):undefined;
   const soilReport=loaded?.metadata??(soil?await soil.read(soil.selection,true):undefined);
   const soilDiagnosis=loaded?await evaluateSoilDiagnosis(a,program,loaded,config):undefined;
+  const completedClock=await c.query("SELECT clock_timestamp() AS now");
+  decisionTime=new Date(completedClock.rows[0].now).toISOString();
+  const regional=productionScience?.regional_soil_context;
+  if(regional&&(!Array.isArray(regional.records)||regional.records.some((r:any)=>!r||!Number.isFinite(Date.parse(r.retrieved_at))||Date.parse(r.retrieved_at)>Date.parse(decisionTime))||
+     !Number.isFinite(Date.parse(regional.source_display_valid_until))||Date.parse(regional.source_display_valid_until)<=Date.parse(decisionTime)))
+    throw new ProgramHoldV1(409,"DECISION_SOILGRID_SOURCE_TIME_INVALID");
   if(soilReport&&Date.parse(soilReport.confirmed_at)>Date.parse(decisionTime))throw new ProgramHoldV1(409,"DECISION_SOIL_REPORT_FROM_FUTURE");
   const projected=projectFieldProgramDeclaredContextV1({
     field_program:{type:"field_program_v1",payload:program.payload},

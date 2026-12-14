@@ -46,7 +46,7 @@ function verifyInputs(i:Inputs,refs:ScienceSourceSelectionV1,trace:any,p:Program
      grid.calibrated_hydraulic_parameters!==false||grid.scientific_qualification!=="NOT_ESTABLISHED"||
      grid.action_authority!==false||
      grid.hydraulic_parameter_mapping!=="NOT_ESTABLISHED_PRESSURE_RETENTION_IS_NOT_ROOT_ZONE_FC_PWP"||
-     !Number.isFinite(Date.parse(grid.source_display_valid_until??""))||
+     !time(grid.source_display_valid_until)||
      Date.parse(grid.source_display_valid_until)<=Date.parse(evidence.decision_cutoff??"")||
      !Array.isArray(records)||records.length!==7||records.some((x:any)=>!x||x.source_class!=="MODEL_ESTIMATE"||
        !["phh2o","wv003","wv1500"].includes(x.property)||!sha(x.source_sha256)||

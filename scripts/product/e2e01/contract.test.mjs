@@ -495,6 +495,37 @@ test('independent scientific source reader binds exact authorized records and pr
  const legacySelection=capture.selection.filter(x=>x.role!=='independent.region_hint');
  const legacyReplay=await reader({...actor,action:'READ_DECISION_BASIS'},program,evidence,null,'REPLAY',legacySelection);
  assert.deepEqual(legacyReplay.selection,legacySelection);
+ const gridLayers=[['phh2o',0,5,'pH',10],['wv003',0,5,'m3/m3',1000],['wv003',5,15,'m3/m3',1000],
+  ['wv003',15,30,'m3/m3',1000],['wv1500',0,5,'m3/m3',1000],['wv1500',5,15,'m3/m3',1000],
+  ['wv1500',15,30,'m3/m3',1000]];
+ const gridContext={source:'ISRIC_SOILGRIDS_WCS',license:'CC BY 4.0',attribution:'ISRIC World Soil Information / SoilGrids',
+  documentation_url:'https://docs.isric.org/globaldata/soilgrids/wcs.html',query_point:{longitude:1,latitude:2},
+  native_crs:'http://www.opengis.net/def/crs/EPSG/0/152160',scope:{...sc,season_id:'season-one'},season_id:'season-one',
+  boundary_sha256:boundary.boundary_sha256,boundary_version:boundary.boundary_version,geometry_sha256:'e'.repeat(64),
+  region_hint:boundary.region_hint,source_selection_sha256:'f'.repeat(64),source_display_valid_until:new Date(now+3600000).toISOString(),
+  admissibility:'REGIONAL_MODEL_CONTEXT_ONLY_NOT_DECISION_QUALIFIED',decision_use:'CONTEXT_ONLY_NO_PARAMETER_PROMOTION',
+  spatial_support:'PUBLIC_MODEL_GRID_CELL_NOT_PARCEL_COVERAGE',field_measurement:false,root_zone_equivalence:false,
+  calibrated_hydraulic_parameters:false,scientific_qualification:'NOT_ESTABLISHED',action_authority:false,
+  hydraulic_parameter_mapping:'NOT_ESTABLISHED_PRESSURE_RETENTION_IS_NOT_ROOT_ZONE_FC_PWP',
+  raw_retention:'NOT_RETAINED_DISPLAY_ONLY',uncertainty:'NOT_QUANTIFIED_MEAN_ONLY',
+  limitations:['REGIONAL_GRID_MODEL_ESTIMATE_NOT_FIELD_MEASUREMENT','GRID_CELL_SUPPORT_NOT_PARCEL_COVERAGE',
+   'NOT_ROOT_ZONE_SOIL_WATER','NOT_CALIBRATED_HYDRAULIC_PARAMETERS','RAW_SOURCE_NOT_RETAINED'],
+  records:gridLayers.map(([property,top,bottom,unit,divisor],i)=>({coverage_id:property+'_'+top+'-'+bottom+'cm_mean',property,
+   depth_top_cm:top,depth_bottom_cm:bottom,statistic:'MEAN',original_value:property==='phh2o'?65:250,
+   conversion_divisor:divisor,value:(property==='phh2o'?65:250)/divisor,unit,
+   source_url:'https://maps.isric.org/mapserv?COVERAGEID='+property+'_'+top+'-'+bottom+'cm_mean',
+   source_sha256:'sha256:'+('a'.repeat(63)+(i+1).toString(16)),retrieved_at:new Date(now-1000).toISOString(),
+   cell_bounds_native_m:[0,0,250,250],source_class:'MODEL_ESTIMATE',
+   vertical_support:{kind:'INTERVAL',top_mm:top*10,bottom_mm:bottom*10}}))};
+ const gridReader=createCustomerProductionScienceReader({readPolicy:()=>policy,subject:customerSubject,
+  readBundle:sha=>records.get(sha),readBoundary:async()=>boundary,readRegionalSoilGrid:async()=>gridContext,
+  assertAuthority:a=>assert.equal(a.actor_id,actor.actor_id),clock:()=>clock,rejectSource:code=>{throw Error(code);}});
+ const gridCapture=await gridReader(actor,program,evidence,null,'CAPTURE');
+ assert.deepEqual(gridCapture.inputs.regional_soil_context,gridContext);
+ assert.ok(gridCapture.selection.some(x=>x.role==='independent.public_soil_grid_reference'&&x.ref.startsWith('sha256:')));
+ const gridReplay=await gridReader({...actor,action:'READ_DECISION_BASIS'},program,evidence,null,'REPLAY',gridCapture.selection);
+ assert.deepEqual(gridReplay.selection,gridCapture.selection);
+ assert.equal(gridReplay.inputs.regional_soil_context,undefined);
  capture.assertCurrent();
  await assert.rejects(reader({...actor,field_id:field},program,evidence,null,'CAPTURE'),/CUSTOMER_PRODUCTION_SCIENCE_SOURCE_NOT_CURRENT/);
  await assert.rejects(reader(actor,program,{...evidence,scope:{...sc,project_id:'foreign'}},null,'CAPTURE'),/CUSTOMER_PRODUCTION_SCIENCE_SOURCE_NOT_CURRENT/);
