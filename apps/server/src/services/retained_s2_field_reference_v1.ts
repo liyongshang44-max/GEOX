@@ -4,7 +4,8 @@
 import {readFileSync,statSync} from 'node:fs';
 import {dirname,isAbsolute,join} from 'node:path';
 import {digest,sha256} from '../domain/field/soil_csv_p2_v1.js';
-import {validateRgb} from './cdse_s2_field_reference_v1.js';
+import {validateRgb,type S2FieldBoundaryV1} from './cdse_s2_field_reference_v1.js';
+import {validManagerPolygonV1} from '../domain/field/manager_polygon_v1.js';
 type Scope={tenant_id:string;project_id:string;group_id:string;field_id:string};
 export type RetainedS2RowV1={scene_id:string;sensing_time_utc:string;status:'SCENE_REFERENCE_AVAILABLE'|'NO_VALID_PIXELS'|'NO_SCENE_STATISTICS';ndvi:number|null;valid_coverage:number|null;valid_pixels:number|null;geometry_pixels:number|null;statistics_sha256:string;rgb_sha256:string|null;rgb_base64:string|null};
 export type S2SyncReferenceV1={last_status:string;last_checked_at:string|null;next_due_at:string;history_count:number;incremental_count:number;display_valid_until:string;schedule_verified:false};
@@ -103,4 +104,19 @@ export async function readS2IncrementalFieldReferenceV1(prior:RetainedS2FieldRef
  // Reject a concurrent state replacement; caller also rechecks manager scope/display.
  need((await get(key+'/state.json',1_000_000)).equals(raw)&&Date.parse(displayValidUntil)>Date.now());
  return {...prior,rows:rows.sort((a,b)=>a.sensing_time_utc.localeCompare(b.sensing_time_utc)||a.scene_id.localeCompare(b.scene_id)),sync:{last_status:s.last_status,last_checked_at:s.last_checked_at,next_due_at:new Date(s.next_due_ms).toISOString(),history_count:seen.size,incremental_count:s.rows.length,display_valid_until:displayValidUntil,schedule_verified:false}};
+}
+
+// Independent field with no historical seed receipts. The trusted composition
+// must first authorize the exact current boundary and its private read-only
+// prefix; an empty seed list is NOT a grant or a fabricated acquisition receipt.
+// Reuse the existing incremental reader and its original-byte verification.
+export async function readS2UnseededIncrementalFieldReferenceV1(boundary:S2FieldBoundaryV1,objects:Parameters<typeof readS2IncrementalFieldReferenceV1>[1],displayValidUntil:string){
+ const b=structuredClone(boundary),scope={tenant_id:b.tenant_id,project_id:b.project_id,group_id:b.group_id,field_id:b.field_id};
+ need(Object.values(scope).every(s=>typeof s==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(s))&&validManagerPolygonV1(b.geometry)&&/^\d+$/.test(b.updated_ts_ms)&&hex(b.boundary_sha256)&&digest({geometry:b.geometry,updated_ts_ms:b.updated_ts_ms})===b.boundary_sha256);
+ const ring=(b.geometry as {coordinates:number[][][]}).coordinates[0],xs=ring.map(p=>p[0]),ys=ring.map(p=>p[1]);
+ const bbox=[Math.min(...xs),Math.min(...ys),Math.max(...xs),Math.max(...ys)],mid=(bbox[1]+bbox[3])/2;
+ const width=Math.max(1,Math.ceil((bbox[2]-bbox[0])*111320*Math.cos(mid*Math.PI/180)/10)),height=Math.max(1,Math.ceil((bbox[3]-bbox[1])*110574/10));
+ need(Math.abs(mid)<80&&width<=512&&height<=512);
+ const prior:RetainedS2FieldReferenceV1={scope,source:'CDSE_SENTINEL_2_L2A',boundary_sha256:b.boundary_sha256,boundary_version:b.updated_ts_ms,receipt_sha256s:[],grid:{bbox,crs:'EPSG:4326',width,height,nominal_resolution_m:10,resolution_basis:'APPROXIMATE_WGS84_GRID'},rows:[],test_only:true,field_measurement:false,scientific_qualification:'NOT_ESTABLISHED',action_authority:false};
+ return readS2IncrementalFieldReferenceV1(prior,objects,displayValidUntil);
 }

@@ -296,6 +296,7 @@ test('exact field weather refresh reuses provider, bounds requests, fails closed
 
 // Run existing offline S2 fixtures through this existing R1 test entry; no additional workflow.
 import '../../services/cdse_s2_field_reference_v1.test.js';
+import '../../services/cdse_s2_incremental_v1.test.js';
 
 
 test('retained KNMI forecast exact binding, sixty points, liquid rain and unknown ET0, no observations or promotion',async()=>{
