@@ -316,6 +316,31 @@ test('retained KNMI forecast exact binding, sixty points, liquid rain and unknow
  assert.throws(()=>readRetainedKnmiFieldForecastV1(raw,'0'.repeat(64),binding,now));
  assert.throws(()=>readRetainedKnmiFieldForecastV1(raw,hash,{...binding,field_id:'other'},now));
  assert.throws(()=>readRetainedKnmiFieldForecastV1(raw,hash,binding,issued+60*hour));
+ const {selectKnmiCompleteForecastPairV1,acquireNextKnmiFieldForecastV1}=await import('../../services/weather_provider_v1.js');
+ const sample=Buffer.from([137,72,68,70,13,10,26,10,1]),sample2=Buffer.from([137,72,68,70,13,10,26,10,2]);
+ const entries=pair.sources.map(s=>({filename:s.filename,size:9}));
+ const newest=entries[0].filename.replace(cycle,iso(issued+hour).slice(0,13).replaceAll('-',''));
+ assert.equal(selectKnmiCompleteForecastPairV1({files:[{filename:newest,size:9},...entries]},now)?.issue_ms,issued);
+ assert.throws(()=>selectKnmiCompleteForecastPairV1({files:[...entries,entries[0]]},now),/DUPLICATE/);
+ let requests=0,keyReads=0,allowed=true,downloads=0;
+ const stored=new Map<string,Buffer>();
+ const ports={clock:()=>now,assertCurrent:()=>{if(!allowed)throw Error('REVOKED');},loadApiKey:()=>{keyReads++;return 'test-only-registered-api-key-not-real';},
+ fetcher:(async (url:any,init:any)=>{
+  requests++;const u=String(url);
+  if(u.includes('?maxKeys='))return Response.json({files:entries});
+  if(u.endsWith('/url'))return Response.json({temporaryDownloadUrl:'https://fixture.invalid/'+(u.includes('air-temperature')?'air':'rain')});
+  downloads++;assert.equal(init.headers,undefined);return new Response(u.endsWith('/air')?sample:sample2);
+ }) as typeof fetch,
+ readOriginal:async(file:{filename:string})=>stored.get(file.filename)??null,
+ retainOriginal:async(o:{file:{filename:string};raw:Buffer})=>{stored.set(o.file.filename,Buffer.from(o.raw));},
+ decodePair:async(o:readonly {sha256:string}[])=>Buffer.from(JSON.stringify({...pair,sources:pair.sources.map((s,i)=>({...s,sha256:o[i].sha256}))}))};
+ const input={binding,last_check_ms:now-hour,last_issue_ms:issued-hour};
+ assert.equal((await acquireNextKnmiFieldForecastV1({...input,last_check_ms:now},ports)).status,'NOT_DUE');assert.equal(requests,0);assert.equal(keyReads,0);
+ const candidate=await acquireNextKnmiFieldForecastV1(input,ports);assert.equal(candidate.status,'NEW_RETAINED_PAIR_CANDIDATE');assert.equal(requests,5);assert.equal(downloads,2);assert.equal(stored.size,2);
+ const reuse=await acquireNextKnmiFieldForecastV1(input,ports);assert.equal(reuse.status,'NEW_RETAINED_PAIR_CANDIDATE');assert.equal(requests,6);assert.equal(downloads,2);
+ assert.equal((await acquireNextKnmiFieldForecastV1({...input,last_issue_ms:issued},ports)).status,'NO_NEW_COMPLETE_PAIR');assert.equal(requests,7);
+ allowed=false;await assert.rejects(acquireNextKnmiFieldForecastV1(input,ports),/REVOKED/);assert.equal(requests,7);
+
  const bad=Buffer.from(JSON.stringify({...pair,points:pair.points.slice(1)}));assert.throws(()=>readRetainedKnmiFieldForecastV1(bad,sha256(bad),binding,now));
  let calls=0;
  const c={async query(sql:string){return {rows:sql.startsWith('SELECT')?[{polygon_geojson_json:geometry,updated_ts_ms:version}]:[]};},release(){}};

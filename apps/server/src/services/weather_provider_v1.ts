@@ -349,3 +349,82 @@ export function readRetainedKnmiFieldForecastV1(raw:Buffer,expectedSha256:string
   sources,precipitation_semantics:'LIQUID_RAINFALL_01H_ACCUMULATION_INTERVAL_ENDPOINT_NOT_VERIFIED',soil_temperature_c:null,actual_effective_rain_mm:null,
   scientific_qualification:'NOT_ESTABLISHED',action_authority:false};
 }
+
+
+// One bounded provider check for an existing authorized collector, not a timer,
+// grant issuer, or display publication. The caller owns durable cadence/lease,
+// original retention and the actual NetCDF decoder. No automatic retries.
+type KnmiFileV1={filename:string;size:number};
+type KnmiCyclePairV1={issue_ms:number;files:[KnmiFileV1,KnmiFileV1]};
+const knmiHourV1=3600000,knmiMaxFileV1=64*1024*1024;
+const knmiVariablesV1=['air-temperature-hagl','rainfall-accumulation-01h-gl'] as const;
+export function selectKnmiCompleteForecastPairV1(catalog:unknown,now:number):KnmiCyclePairV1|null{
+ const files=(catalog as {files?:unknown})?.files;
+ if(!Number.isSafeInteger(now)||!Array.isArray(files)||files.length>100)throw Error('KNMI_CATALOG_INVALID');
+ const groups=new Map<number,Map<string,KnmiFileV1>>();
+ for(const row of files){
+  const m=typeof row?.filename==='string'?/^uwcw-ha-det-nl-2km_(\d{8}T\d{2})_(air-temperature-hagl|rainfall-accumulation-01h-gl)\.nc$/.exec(row.filename):null;
+  if(!m)continue;
+  const c=m[1],iso=c.slice(0,4)+'-'+c.slice(4,6)+'-'+c.slice(6,8)+'T'+c.slice(9,11)+':00:00.000Z',issue=Date.parse(iso);
+  if(!Number.isFinite(issue)||new Date(issue).toISOString()!==iso||!Number.isSafeInteger(row.size)||row.size<=0||row.size>knmiMaxFileV1)throw Error('KNMI_CATALOG_FILE_INVALID');
+  if(issue>now||issue+60*knmiHourV1<=now)continue;
+  const g=groups.get(issue)??new Map<string,KnmiFileV1>();
+  if(g.has(m[2]))throw Error('KNMI_CATALOG_DUPLICATE');
+  g.set(m[2],{filename:row.filename,size:row.size});groups.set(issue,g);
+ }
+ for(const issue of [...groups.keys()].sort((a,b)=>b-a)){
+  const g=groups.get(issue)!,a=g.get(knmiVariablesV1[0]),b=g.get(knmiVariablesV1[1]);
+  if(a&&b)return {issue_ms:issue,files:[a,b]};
+ }
+ return null;
+}
+type KnmiOriginalV1={file:KnmiFileV1;raw:Buffer;sha256:string};
+export async function acquireNextKnmiFieldForecastV1(input:{binding:FieldWeatherRefreshBindingV1;last_check_ms:number;last_issue_ms:number},ports:{
+ clock:()=>number;assertCurrent:()=>void|Promise<void>;loadApiKey:()=>string|Promise<string>;fetcher:typeof fetch;
+ readOriginal:(file:KnmiFileV1)=>Promise<Buffer|null>;
+ retainOriginal:(original:KnmiOriginalV1)=>Promise<void>;
+ decodePair:(originals:readonly KnmiOriginalV1[],binding:FieldWeatherRefreshBindingV1,issue_ms:number)=>Promise<Buffer>;
+}){
+ const b=structuredClone(input.binding),start=ports.clock();
+ if(!Number.isSafeInteger(start)||!Number.isSafeInteger(input.last_check_ms)||!Number.isSafeInteger(input.last_issue_ms)||input.last_check_ms<0||input.last_issue_ms<0||input.last_check_ms>start||input.last_issue_ms>start||
+ !validManagerPolygonV1(b.geometry)||digest({geometry:b.geometry,updated_ts_ms:b.updated_ts_ms})!==b.boundary_sha256)throw Error('KNMI_CYCLE_BINDING_INVALID');
+ let last=start;
+ const current=async()=>{await ports.assertCurrent();const now=ports.clock();if(!Number.isSafeInteger(now)||now<last)throw Error('KNMI_CYCLE_CLOCK_INVALID');last=now;};
+ await current();
+ if(start-input.last_check_ms<knmiHourV1)return {status:'NOT_DUE' as const,checked_at_ms:null};
+ const key=await ports.loadApiKey();await current();
+ if(typeof key!=='string'||key.length<21||key.length>1024||/\s/.test(key))throw Error('KNMI_REGISTERED_KEY_REQUIRED');
+ const endpoint='https://api.dataplatform.knmi.nl/open-data/v1/datasets/uwcw-ha-det-nl-s1/versions/1.0/files';
+ const json=async(url:string)=>{await current();const r=await ports.fetcher(url,{headers:{Authorization:key},redirect:'error',signal:AbortSignal.timeout(30000)});await current();
+  if(r.status!==200)throw Error('KNMI_API_HTTP_'+r.status);const data=await r.json();await current();return data;};
+ const catalog=await json(endpoint+'?maxKeys=100&orderBy=filename&sorting=desc');
+ const pair=selectKnmiCompleteForecastPairV1(catalog,last);
+ if(!pair||pair.issue_ms<=input.last_issue_ms)return {status:'NO_NEW_COMPLETE_PAIR' as const,checked_at_ms:start};
+ const originals:KnmiOriginalV1[]=[];
+ const verify=(file:KnmiFileV1,raw:Buffer)=>{
+  if(!Buffer.isBuffer(raw)||raw.length!==file.size||!raw.subarray(0,8).equals(Buffer.from([137,72,68,70,13,10,26,10])))throw Error('KNMI_ORIGINAL_INVALID');
+  return {file,raw,sha256:sha256(raw)};
+ };
+ for(const file of pair.files){
+  await current();let raw=await ports.readOriginal(file);await current();
+  if(raw===null){
+   const data=await json(endpoint+'/'+encodeURIComponent(file.filename)+'/url'),u=new URL(data?.temporaryDownloadUrl);
+   if(u.protocol!=='https:'||u.username||u.password)throw Error('KNMI_DOWNLOAD_URL_INVALID');
+   await current();const response=await ports.fetcher(u,{redirect:'error',signal:AbortSignal.timeout(600000)});await current();
+   if(response.status!==200||!response.body)throw Error('KNMI_DOWNLOAD_HTTP_'+response.status);
+   const reader=response.body.getReader();const chunks:Buffer[]=[];let count=0;
+   try{for(;;){const v=await reader.read();if(v.done)break;count+=v.value.byteLength;if(count>file.size)throw Error('KNMI_DOWNLOAD_SIZE_EXCEEDED');chunks.push(Buffer.from(v.value));}}catch(e){await reader.cancel().catch(()=>{});throw e;}finally{reader.releaseLock();}
+   await current();raw=Buffer.concat(chunks,count);
+   const original=verify(file,raw);await current();await ports.retainOriginal(original);await current();
+   const retained=await ports.readOriginal(file);await current();
+   if(retained===null||verify(file,retained).sha256!==original.sha256)throw Error('KNMI_ORIGINAL_READBACK_MISMATCH');
+   raw=retained;
+  }
+  originals.push(verify(file,raw));
+ }
+ await current();const raw=await ports.decodePair(originals,b,pair.issue_ms);await current();
+ const hash=sha256(raw),result=readRetainedKnmiFieldForecastV1(raw,hash,b,last);
+ if(Date.parse(result.provider_issue_time)!==pair.issue_ms||!result.sources.every((s,i)=>s.filename===originals[i].file.filename&&s.sha256===originals[i].sha256))throw Error('KNMI_DECODE_SOURCE_MISMATCH');
+ await current();
+ return {status:'NEW_RETAINED_PAIR_CANDIDATE' as const,checked_at_ms:start,issue_ms:pair.issue_ms,raw,sha256:hash};
+}
