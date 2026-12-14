@@ -6,7 +6,7 @@ import {createManagerProgramV1,editManagerProgramV1,managerProgramCreateV1,manag
 import {captureManagerDecisionTimeBasisV1,readManagerDecisionTimeBasisV1,readLatestManagerProgramBasisV1,managerProductionEvidenceSelectionV1,type ManagerBasisSourcesV1} from "../domain/decision/manager_decision_time_basis_v1.js";
 
 import {savePreseasonSoilWorkV1,readPreseasonSoilWorkV1,SoilWorkHoldV1} from "../domain/program/preseason_soil_work_store_v1.js";
-import {evaluateProductionScienceV1} from "../domain/decision/manager_production_science_v1.js";
+import {evaluateProductionScienceV1,withDeclaredSoilScienceReaderV1} from "../domain/decision/manager_production_science_v1.js";
 import {prepareSourceBoundMeasureV1} from "../domain/program/preseason_soil_work_draft_v1.js";
 import {readAuthorizedManagerNativeTwinV1,type ManagerNativeTwinConfigV1} from "./manager_customer_native_twin_v1.js";
 
@@ -66,16 +66,19 @@ export function registerManagerDecisionWorkbenchV1(app:FastifyInstance,pool:Pool
  // Planning-only notes reuse the existing Program write/read and Basis read grants.
  // No Task, SamplingPlan, executor, new role or execution permission is created.
  // Report-bearing basis access requires a separately verified current soil read grant.
- const soilReader=(req:FastifyRequest,c:PoolClient,a:ManagerAuthorityV1,addCheck:(check:()=>void)=>void):ManagerSoilReportReaderV1=>managerSoilReportReaderV1(async(selection,requireCurrent)=>{
+ const soilReader=(req:FastifyRequest,c:PoolClient,a:ManagerAuthorityV1,addCheck:(check:()=>void)=>void):ManagerSoilReportReaderV1=>{
+   const reportChecks:(()=>void)[]=[];
+   return managerSoilReportReaderV1(async(selection,requireCurrent)=>{
    const token=/^Bearer ([^\s]+)$/i.exec(String(req.headers.authorization??""))?.[1];
    if(!token||!a.field_id)throw new ProgramHoldV1(404,"NOT_FOUND");
    const field=a.field_id,g=await authority.authorize(token,field,"READ_SOIL_DOCUMENT");
-   if(g.actor_id!==a.actor_id||g.tenant_id!==a.tenant_id||g.project_id!==a.project_id||g.group_id!==a.group_id||g.field_id!==field||g.mapping_version!==a.mapping_version)throw new ProgramHoldV1(409,"WORK_READ_AUTHORITY_MISMATCH");
+   if(g.actor_id!==a.actor_id||g.tenant_id!==a.tenant_id||g.project_id!==a.project_id||g.group_id!==a.group_id||g.field_id!==field||g.mapping_version!==a.mapping_version||g.credential_ref!==a.credential_ref)throw new ProgramHoldV1(409,"WORK_READ_AUTHORITY_MISMATCH");
    const check=()=>authority.assertCurrent(g,field,"READ_SOIL_DOCUMENT");
-   check();addCheck(check);
+   check();addCheck(check);reportChecks.push(check);
    const report=await loadManagerConfirmedSoilReportV1(c,g,selection,requireCurrent);
    check();return report;
- });
+   },()=>reportChecks.forEach(check=>check()));
+ };
  // Bind exact source versions with the same independent Manager read actions
  // used by the original seasonal/historical readers. No client facts or source grants.
  const sourceConfig=(req:FastifyRequest,c:PoolClient,addCheck:(check:()=>void)=>void):ManagerBasisSourcesV1=>({
@@ -135,7 +138,10 @@ export function registerManagerDecisionWorkbenchV1(app:FastifyInstance,pool:Pool
          const program=await readExactManagerProgramV1(c,grants[0],draft.program_id,draft.program_fact_id);
          const evidence=await cfg.readProductionEvidence!(grants[1],program,latest.basis.decision_time,saved.selection,"CAPTURE");
          const sc=latest.basis.manager_production_science;
-         if(sc){const currentScience=await evaluateProductionScienceV1(grants[1],program,evidence,latest.basis.source_trace??null,cfg.readProductionScienceInputs,sc,"CURRENT");
+         if(sc){
+           const selection=managerSoilReportSelectionV1.safeParse({document_id:latest.basis.manager_soil_report?.document_id,revision:latest.basis.manager_soil_report?.revision,candidate_sha256:latest.basis.manager_soil_report?.candidate_sha256});
+           const reader=withDeclaredSoilScienceReaderV1(cfg.readProductionScienceInputs,selection.success?{selection:selection.data,read:sr}:undefined);
+           const currentScience=await evaluateProductionScienceV1(grants[1],program,evidence,latest.basis.source_trace??null,reader,sc,"CURRENT");
            if(currentScience.result_sha256!==sc.result_sha256)throw new SoilWorkHoldV1(409,"WORK_SCIENCE_SOURCE_CHANGED");}
        }
        const period=(await listManagerProgramInputsV1(c,grants[0])).seasons.find(x=>x.season_id===draft.season_id);
