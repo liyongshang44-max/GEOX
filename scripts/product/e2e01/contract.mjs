@@ -225,7 +225,11 @@ export function customerWorkspaceProfile(p,subject){
  const hex64=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
  const sourceCommon=w=>['ACTIVE','REVOKED'].includes(w.status)&&w.field_id==='field_customer_'+key&&hex64(w.boundary_sha256)&&typeof w.boundary_version==='string'&&/^\d+$/.test(w.boundary_version)&&cookExpiry(w.valid_until)&&Date.parse(w.valid_until)<=Date.parse(p.expires_at)&&(w.status!=='ACTIVE'||p.status==='ACTIVE'&&p.field_grants.includes('READ_FIELD_GEOMETRY'));
  const approved=v=>typeof v==='string'&&new RegExp('^'+id+'$').test(v);
- if(Object.hasOwn(p,'r2_field_weather_source')&&(!w||!sourceCommon(w)||!(w.provider==='KNMI_RETAINED_POINT_FORECAST'&&exactKeys(w,[...weatherKeys,'source_sha256'])&&hex64(w.source_sha256)||w.provider==='OPEN_METEO_CUSTOMER_GRID'&&exactKeys(w,[...weatherKeys,'approval_ref'])&&approved(w.approval_ref))))throw Error('CUSTOMER_WEATHER_SOURCE_INVALID');
+ // Explicit independent source-use approval may cover the currently saved
+ // boundary of this authorized field, without an engineer pinning every revision.
+ // It is not implied by land READ, a provider key, or legacy exact approval.
+ const automaticWeather=w&&exactKeys(w,['status','provider','field_id','boundary_mode','approval_ref','valid_until'])&&w.provider==='OPEN_METEO_CUSTOMER_GRID'&&w.boundary_mode==='CURRENT_SAVED_BOUNDARY'&&['ACTIVE','REVOKED'].includes(w.status)&&w.field_id==='field_customer_'+key&&approved(w.approval_ref)&&w.approval_ref!==p.approval_ref&&cookExpiry(w.valid_until)&&Date.parse(w.valid_until)<=Date.parse(p.expires_at)&&(w.status!=='ACTIVE'||p.status==='ACTIVE'&&p.field_grants.includes('READ_FIELD_GEOMETRY'));
+ if(Object.hasOwn(p,'r2_field_weather_source')&&(!w||!(automaticWeather||sourceCommon(w)&&(w.provider==='KNMI_RETAINED_POINT_FORECAST'&&exactKeys(w,[...weatherKeys,'source_sha256'])&&hex64(w.source_sha256)||w.provider==='OPEN_METEO_CUSTOMER_GRID'&&exactKeys(w,[...weatherKeys,'approval_ref'])&&approved(w.approval_ref)))))throw Error('CUSTOMER_WEATHER_SOURCE_INVALID');
  const s2=p.r2_s2_reference_display;
  if(Object.hasOwn(p,'r2_s2_reference_display')&&(!exactKeys(s2,['status','field_id','boundary_sha256','boundary_version','receipt_sha256s','approval_ref','valid_until'])||!sourceCommon(s2)||!approved(s2.approval_ref)||!Array.isArray(s2.receipt_sha256s)||s2.receipt_sha256s.length<1||s2.receipt_sha256s.length>2||!s2.receipt_sha256s.every(hex64)||new Set(s2.receipt_sha256s).size!==s2.receipt_sha256s.length))throw Error('CUSTOMER_S2_SOURCE_INVALID');
  const incremental=p.r2_s2_incremental_display;
@@ -250,7 +254,14 @@ export function customerWorkspaceProfile(p,subject){
 // Existing independently selected sources only. Land READ is not external source-use permission.
 export function customerWorkspaceWeatherSelection(p,subject,b,clock=Date.now){
  const profile=customerWorkspaceProfile(p,subject),s=p.r2_field_weather_source,now=clock();
- if(!Number.isFinite(now)||p.status!=='ACTIVE'||Date.parse(p.expires_at)<=now||!p.field_grants.includes('READ_FIELD_GEOMETRY')||s?.status!=='ACTIVE'||Date.parse(s.valid_until)<=now||!b||b.field_id!==profile.field_id||!Object.entries(profile.scope).every(([k,v])=>b[k]===v)||s.boundary_sha256!==b.boundary_sha256||s.boundary_version!==b.updated_ts_ms)return null;
+ if(!Number.isFinite(now)||p.status!=='ACTIVE'||Date.parse(p.expires_at)<=now||!p.field_grants.includes('READ_FIELD_GEOMETRY')||s?.status!=='ACTIVE'||Date.parse(s.valid_until)<=now||!b||b.field_id!==profile.field_id||!Object.entries(profile.scope).every(([k,v])=>b[k]===v))return null;
+ if(s.boundary_mode==='CURRENT_SAVED_BOUNDARY'){
+  if(typeof b.updated_ts_ms!=='string'||!/^\d+$/.test(b.updated_ts_ms)||typeof b.boundary_sha256!=='string'||!(/^[a-f0-9]{64}$/).test(b.boundary_sha256))return null;
+  // Only trusted server PG binding is passed to this selector. Bind the
+  // runtime selection to that exact version; never persist a new grant here.
+  return {...s,boundary_sha256:b.boundary_sha256,boundary_version:b.updated_ts_ms};
+ }
+ if(s.boundary_sha256!==b.boundary_sha256||s.boundary_version!==b.updated_ts_ms)return null;
  return s;
 }
 export function customerWorkspaceS2Selection(p,subject,a,clock=Date.now){

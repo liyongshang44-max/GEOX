@@ -169,7 +169,11 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     await first.getByText(/已绘制 4 个顶点/).waitFor();await first.getByRole('button',{name:'撤销顶点',exact:true}).click();await first.getByText(/已绘制 3 个顶点/).waitFor();
     await map.click({position:{x:Math.floor(size.width*.30),y:Math.floor(size.height*.65)}});await first.getByText(/已绘制 4 个顶点/).waitFor();
     await first.getByRole('button',{name:'完成绘制并预览',exact:true}).click();await archive.getByRole('region',{name:'待确认边界预览'}).waitFor();assert.equal(writes,0);
+    const firstWeatherRead=page.waitForRequest(r=>r.url()===origin+root+'/weather-context'&&r.method()==='GET');
     await archive.getByRole('button',{name:'确认保存边界',exact:true}).click();await archive.getByText(/边界已保存并完成原生回读/).waitFor();assert.equal(writes,1);
+    await firstWeatherRead; // Existing authorized weather read begins after saved geometry, without another manager action.
+    await page.getByRole('region',{name:'田块天气预报',exact:true}).waitFor();
+    assert.equal(writes,1);
     const saved=await page.evaluate(p=>fetch(p).then(r=>r.json()),root+'/geometry');assert.equal(saved.geometry.type,'Polygon');assert.equal(saved.geometry.coordinates[0].length,5);assert.ok(saved.derived_boundary_area?.area_ha>0);
     await farmGo('田块');await enterField();await fieldNav.getByRole('button',{name:'田块档案',exact:true}).click();await page.getByRole('region',{name:'已登记边界预览'}).waitFor();
     const reread=await page.evaluate(p=>fetch(p).then(r=>r.json()),root+'/geometry');assert.deepEqual(reread.geometry,saved.geometry);assert.equal(reread.field_updated_ts_ms,saved.field_updated_ts_ms);assert.equal(writes,1);

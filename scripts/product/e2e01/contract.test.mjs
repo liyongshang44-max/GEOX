@@ -408,6 +408,20 @@ test('independent owner-opened workspace maps real subject to separate farm and 
  for(const bad of [{...binding,tenant_id:'tenantA'},{...binding,field_id:field},{...binding,updated_ts_ms:'124'},{...binding,boundary_sha256:'c'.repeat(64)}])assert.equal(customerWorkspaceWeatherSelection(livePolicy,customerSubject,bad,()=>now),null);
  assert.equal(customerWorkspaceWeatherSelection(livePolicy,customerSubject,binding,()=>Date.parse(live.valid_until)),null);
  assert.equal(customerWorkspaceWeatherSelection({...livePolicy,r2_field_weather_source:{...live,status:'REVOKED'}},customerSubject,binding,()=>now),null);
+ // New customers opt into an existing provider service once, before a
+ // boundary exists. A later saved PG boundary resolves the exact selection.
+ const auto={status:'ACTIVE',provider:'OPEN_METEO_CUSTOMER_GRID',field_id:profile.field_id,boundary_mode:'CURRENT_SAVED_BOUNDARY',approval_ref:'independent-auto-weather-test',valid_until:w.valid_until};
+ const automaticPolicy={...policy,r2_field_weather_source:auto};
+ assert.equal(customerWorkspaceProfile(automaticPolicy,customerSubject).field_id,profile.field_id);
+ assert.equal(customerWorkspaceWeatherSelection(automaticPolicy,customerSubject,null,()=>now),null);
+ assert.deepEqual(customerWorkspaceWeatherSelection(automaticPolicy,customerSubject,binding,()=>now),{...auto,boundary_sha256:binding.boundary_sha256,boundary_version:binding.updated_ts_ms});
+ const changedBinding={...binding,updated_ts_ms:'124',boundary_sha256:'c'.repeat(64)};
+ assert.deepEqual(customerWorkspaceWeatherSelection(automaticPolicy,customerSubject,changedBinding,()=>now),{...auto,boundary_sha256:changedBinding.boundary_sha256,boundary_version:'124'});
+ assert.equal(customerWorkspaceWeatherSelection(livePolicy,customerSubject,changedBinding,()=>now),null);
+ for(const invalid of [{...binding,field_id:field},{...binding,tenant_id:'tenantA'},{...binding,project_id:'foreign'},{...binding,boundary_sha256:'bad'},{...binding,updated_ts_ms:''}])assert.equal(customerWorkspaceWeatherSelection(automaticPolicy,customerSubject,invalid,()=>now),null);
+ assert.equal(customerWorkspaceWeatherSelection({...automaticPolicy,r2_field_weather_source:{...auto,status:'REVOKED'}},customerSubject,binding,()=>now),null);
+ assert.equal(customerWorkspaceWeatherSelection(automaticPolicy,customerSubject,binding,()=>Date.parse(auto.valid_until)),null);
+ for(const invalid of [{...auto,approval_ref:policy.approval_ref},{...auto,field_id:field},{...auto,boundary_mode:'ANY_FIELD'},{...auto,boundary_sha256:binding.boundary_sha256},{...auto,valid_until:'2026-12-16T09:00:00Z'},{...auto,provider:'KNMI_RETAINED_POINT_FORECAST'}])assert.throws(()=>customerWorkspaceProfile({...policy,r2_field_weather_source:invalid},customerSubject),/CUSTOMER_WEATHER_SOURCE_INVALID/);
  assert.throws(()=>customerWorkspaceProfile({...policy,r2_field_weather_source:{...live,approval_ref:''}},customerSubject),/CUSTOMER_WEATHER_SOURCE_INVALID/);
  assert.throws(()=>customerWorkspaceProfile({...policy,r2_field_weather_source:{...live,source_sha256:w.source_sha256}},customerSubject),/CUSTOMER_WEATHER_SOURCE_INVALID/);
  const s2={status:'ACTIVE',field_id:profile.field_id,boundary_sha256:w.boundary_sha256,boundary_version:w.boundary_version,receipt_sha256s:['d'.repeat(64)],approval_ref:'independent-s2-test',valid_until:w.valid_until};
