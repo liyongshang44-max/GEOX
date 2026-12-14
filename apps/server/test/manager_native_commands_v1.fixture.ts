@@ -973,6 +973,25 @@ try{
  assert.equal((await req('POST',w2Path+'/decision-bases',{...cmd,request_id:'o5-reject-stale-basis'})).statusCode,409);
  const successor=await req('POST',w2Path+'/decision-bases',{...cmd,request_id:'o5-new-basis',production_evidence:{seasonal_fact_id:newSave.json().item.fact_id,historical:[]}});
  assert.equal(successor.statusCode,200,successor.body);assert.equal(successor.json().item.basis.manager_production_evidence.result.seed.lot_code,'fixture-lot-corrected');assert.notEqual(successor.json().item.basis.manager_production_evidence.result.input_sha256,ev.input_sha256);
+ const nextBasis=successor.json().item,measurePath=w2ProgramPath+'/production-measures';
+ const sourceDraft={expected_program_fact_id:o5Current.fact_id,basis_fact_id:nextBasis.fact_id,reason:'TEST_ONLY manager chooses source-bound measure',responsible_party:null};
+ const auto=await req('POST',measurePath,{...sourceDraft,request_id:'o5-source-bound-sowing',production_measure_template:'SOWING'});
+ assert.equal(auto.statusCode,200,auto.body);
+ const autoWork=auto.json().item;assert.equal(autoWork.draft.production_measure.area_ha,o5Current.payload.targets.planned_area_ha);
+ assert.equal(autoWork.draft.production_measure.seed_rate_seeds_per_ha,null);
+ assert.equal(autoWork.draft.production_source_binding.seed.lot_code,'fixture-lot-corrected');
+ assert.equal(autoWork.draft.production_source_binding.seasonal_fact_id,newSave.json().item.fact_id);
+ assert.equal(autoWork.draft.production_source_binding.soil_report_confirmation_fact_id,corrected.confirmation_fact_id);
+ assert.equal(autoWork.draft.production_source_binding.action_authority,false);
+ assert.deepEqual((await req('GET',measurePath)).json().item.find((x:any)=>x.fact_id===autoWork.fact_id).draft,autoWork.draft);
+ const irrigation=await req('POST',measurePath,{...sourceDraft,request_id:'o5-bound-water-capacity',production_measure:{kind:'IRRIGATION',area_ha:98,gross_depth_mm:10,condition:'TEST_ONLY declaration'},declared_work_window:{start_date:'2028-04-01',end_date:'2028-04-02'}});
+ assert.equal(irrigation.statusCode,200,irrigation.body);
+ const connected=await req('GET',o5path);assert.equal(connected.statusCode,200,connected.body);
+ const cp=connected.json().item.production_plan;assert.equal(cp.source_bound_measure_templates.length,4);
+ const savedWater=cp.production_measures.find((x:any)=>x.fact_id===irrigation.json().item.fact_id);
+ assert.equal(savedWater.capacity_comparison.status,'EXCEEDS_DECLARED_CAPACITY');assert.equal(savedWater.capacity_comparison.required_gross_m3,9800);assert.equal(savedWater.capacity_comparison.declared_window_capacity_m3,3000);assert.equal(savedWater.capacity_comparison.gap_m3,6800);assert.equal(savedWater.capacity_comparison.actual_available_m3,null);
+ assert.equal((await req('POST',measurePath,{...sourceDraft,request_id:'o5-forged-template',production_measure_template:'SOWING',production_measure:{kind:'SOWING',area_ha:1,condition:'fake',seed_rate_seeds_per_ha:1,depth_cm:1}})).statusCode,400);
+ proof('FOP_NATIVE_PG_O5_SOURCE_BOUND_MEASURE_AND_ASSET_CAPACITY_COMPARISON_TEST_ONLY');
  grants.delete('READ_PRODUCTION_INPUTS');assert.equal((await read()).statusCode,403);grants.add('READ_PRODUCTION_INPUTS');
  proof('FOP_NATIVE_PG_ADR240_EXACT_PRODUCTION_BASIS_CAPTURE_REPLAY_REVOKE_TEST_ONLY');
  }

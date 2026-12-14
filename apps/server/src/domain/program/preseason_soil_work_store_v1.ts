@@ -16,8 +16,8 @@ function parse(raw:unknown,lane:ManagerWorkLaneV1):Intent{
  if(!raw||typeof raw!=="object"||Array.isArray(raw))return fail(400,"WORK_INTENT_INVALID");
  const x=raw as Record<string,unknown>;
  const label=(v:unknown,n:number):v is string=>typeof v==="string"&&v.length>0&&v.length<=n&&v===v.trim()&&!/[\x00-\x1f\x7f]/.test(v);
- if(Object.keys(x).some(k=>!["request_id","expected_program_fact_id","basis_fact_id","reason","responsible_party","declared_work_window","declared_resource_need","reference_candidate","production_measure"].includes(k))||!id(x.request_id)||!id(x.expected_program_fact_id)||!id(x.basis_fact_id)||!label(x.reason,1000)||!(x.responsible_party===null||label(x.responsible_party,256)))return fail(400,"WORK_INTENT_INVALID");
- try{if(Object.hasOwn(x,"production_measure")!==(lane==="PRODUCTION"))return fail(400,"WORK_INTENT_INVALID");return {request_id:x.request_id,expected_program_fact_id:x.expected_program_fact_id,basis_fact_id:x.basis_fact_id,reason:x.reason,responsible_party:x.responsible_party,...parseDeclaredSoilWorkDetailsV1(x)};}
+ if(Object.keys(x).some(k=>!["request_id","expected_program_fact_id","basis_fact_id","reason","responsible_party","declared_work_window","declared_resource_need","reference_candidate","production_measure","production_measure_template"].includes(k))||!id(x.request_id)||!id(x.expected_program_fact_id)||!id(x.basis_fact_id)||!label(x.reason,1000)||!(x.responsible_party===null||label(x.responsible_party,256)))return fail(400,"WORK_INTENT_INVALID");
+ try{if((Object.hasOwn(x,"production_measure")||Object.hasOwn(x,"production_measure_template"))!==(lane==="PRODUCTION"))return fail(400,"WORK_INTENT_INVALID");return {request_id:x.request_id,expected_program_fact_id:x.expected_program_fact_id,basis_fact_id:x.basis_fact_id,reason:x.reason,responsible_party:x.responsible_party,...parseDeclaredSoilWorkDetailsV1(x)};}
  catch{return fail(400,"WORK_INTENT_INVALID");}
 }
 const scoped=(a:Input["scope"],program:string,lane:ManagerWorkLaneV1)=>[sourceFor(lane),...scopeKeys.map(k=>a[k]),program,a.actor_id];
