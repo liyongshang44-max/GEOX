@@ -890,6 +890,9 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
       const savedHome=page.getByRole('region',{name:'已保存计划工作',exact:true}).filter({hasText:'TEST_ONLY revised resource arrangement'});await savedHome.waitFor();
       await savedHome.locator('article').filter({hasText:'资源安排：TEST_ONLY revised resource arrangement'}).getByRole('button',{name:'打开生产方案',exact:true}).click();
       await page.getByRole('region',{name:'已保存生产措施与反馈',exact:true}).getByText(/经理修订：TEST_ONLY actual manager review/).waitFor();
+      const restoredPlan=page.getByRole('region',{name:'耕种前准备计划',exact:true});
+      await page.waitForFunction(({season})=>document.querySelector('select[aria-label="选择参考历史作物季"]')?.value===season,{season:joint.r2.intake.season});
+      await restoredPlan.getByText(/选定历史季：TEST_ONLY grain/).waitFor();
       assert.equal(homeWrites,0);page.off('request',homeWatch);console.log('PASS PRODUCT_HOME_SAVED_WORK_NATIVE_READ_AND_RETURN_NO_WRITE_TEST_ONLY');
       await tab('工作');await page.getByLabel('已保存资料工作',{exact:true}).selectOption(secondWork.fact_id);
      }
