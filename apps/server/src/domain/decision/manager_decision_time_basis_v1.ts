@@ -1,3 +1,4 @@
+import {computeManagerProductionScienceReferenceV1} from "../agronomy/manager-production-science-reference-v1.mjs";
 import { createHash } from "node:crypto";
 import type { PoolClient } from "pg";
 import { z } from "zod";
@@ -40,7 +41,14 @@ export const managerProductionEvidenceSelectionV1=z.object({
  historical:z.array(z.object({season_id:id,fact_id:id}).strict()).max(8)
 }).strict().refine(x=>new Set(x.historical.map(h=>h.season_id)).size===x.historical.length);
 export type ManagerProductionEvidenceSelectionV1=z.infer<typeof managerProductionEvidenceSelectionV1>;
+// Existing composition port only: no caller-supplied scientific inputs or new grants.
+export type ManagerProductionScienceReadV1={
+ selection:string;inputs:unknown;assertCurrent:()=>void;
+};
 export type ManagerBasisSourcesV1={
+ // Provider must independently authorize every selected source and its exact history.
+ // CURRENT must resolve current sources, not the retained selection. REPLAY must resolve only the retained selection.
+ readProductionScienceInputs?:(a:ManagerAuthorityV1,p:ProgramFactV1,cutoff:string,evidence:unknown,mode:"CAPTURE"|"REPLAY"|"CURRENT",retainedSelection?:string)=>Promise<ManagerProductionScienceReadV1|null>|ManagerProductionScienceReadV1|null;
  // Request-scoped authorized source reader; never supplied by a browser or a default grant.
  readProductionEvidence?:(a:ManagerAuthorityV1,p:ProgramFactV1,cutoff:string,selection:ManagerProductionEvidenceSelectionV1,mode:"CAPTURE"|"REPLAY")=>Promise<unknown>;
  // W3 is a trusted isolated research target, not a new field grant.
@@ -144,6 +152,18 @@ async function evaluateSoilDiagnosis(a:ManagerAuthorityV1,p:ProgramFactV1,report
  }else if(r.status!=="NOT_EVALUATED"||typeof r.reason_code!=="string"||r.assessments.length!==0||r.candidate_work.length!==0)return bad();
  return {report_sha256:digest(report.metadata),result_sha256:digest(r),result:r};
 }
+export async function calculateManagerProductionScienceV1(a:ManagerAuthorityV1,p:ProgramFactV1,cutoff:string,evidence:unknown,config:ManagerBasisSourcesV1|undefined,mode:"CAPTURE"|"REPLAY"|"CURRENT",retained?:{selection:string;inputs_sha256:string;result:unknown;result_sha256:string}){
+ const provider=config?.readProductionScienceInputs;
+ if(!provider){if(retained)throw new ProgramHoldV1(409,"DECISION_PRODUCTION_SCIENCE_READ_UNAVAILABLE");return undefined;}
+ const read=await provider(a,p,cutoff,evidence,mode,mode==="REPLAY"?retained?.selection:undefined);
+ if(!read){if(retained)throw new ProgramHoldV1(409,"DECISION_PRODUCTION_SCIENCE_READ_UNAVAILABLE");return undefined;}
+ if(!id.safeParse(read.selection).success||!read.inputs||typeof read.inputs!=="object"||Array.isArray(read.inputs))throw new ProgramHoldV1(409,"DECISION_PRODUCTION_SCIENCE_SOURCE_INVALID");
+ read.assertCurrent();
+ const result=computeManagerProductionScienceReferenceV1(p,evidence,read.inputs);
+ const saved={selection:read.selection,inputs_sha256:digest(read.inputs),result,result_sha256:digest(result)};
+ if(retained&&digest(saved)!==digest(retained))throw new ProgramHoldV1(409,"DECISION_PRODUCTION_SCIENCE_SOURCE_CHANGED");
+ read.assertCurrent();return saved;
+}
 export async function captureManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAuthorityV1,programId:string,programFactId:string,requestId:string,assertCurrent:()=>void,config?:ManagerBasisSourcesV1,soil?:{selection:ManagerSoilReportSelectionV1;read:ManagerSoilReportReaderV1},productionSelection?:ManagerProductionEvidenceSelectionV1) {
   // Caller supplies an exact program reference, never a decision time or authority ref.
   // REPEATABLE READ transaction required by the owning command route.
@@ -156,12 +176,13 @@ export async function captureManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAu
     throw new ProgramHoldV1(409,"DECISION_PROGRAM_FROM_FUTURE");
   const fact_id="r2_basis_"+createHash("sha256").update(JSON.stringify([a.tenant_id,a.project_id,a.group_id,a.field_id,a.actor_id,requestId])).digest("hex");
   const trace=await bindExactSources(c,a,program,decisionTime,config);
-  let productionEvidence:unknown;
+  let productionEvidence:unknown,productionScience:Awaited<ReturnType<typeof calculateManagerProductionScienceV1>>;
   if(productionSelection!==undefined){
     const selection=managerProductionEvidenceSelectionV1.parse(productionSelection);
     if(!config?.readProductionEvidence)throw new ProgramHoldV1(409,"DECISION_PRODUCTION_EVIDENCE_READ_UNAVAILABLE");
     const result=await config.readProductionEvidence(a,program,decisionTime,selection,"CAPTURE");
     productionEvidence={selection,result,result_sha256:digest(result)};
+    productionScience=await calculateManagerProductionScienceV1(a,program,decisionTime,result,config,"CAPTURE");
   }
   const loaded=soil&&config?.evaluateSoilAcidity&&soil.read.load?await soil.read.load(soil.selection,true):undefined;
   const soilReport=loaded?.metadata??(soil?await soil.read(soil.selection,true):undefined);
@@ -179,7 +200,7 @@ export async function captureManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAu
       value:x.kind==="CUSTOMER_GOAL"?{...program.payload.goal_profile,targets:program.payload.targets??null,...(program.payload.targets?.planned_area_ha!==undefined?{declared_target_total_kg:program.payload.targets.planned_area_ha!==null&&program.payload.targets.yield_kg_per_ha!==null?program.payload.targets.planned_area_ha*program.payload.targets.yield_kg_per_ha:null}: {})}:x.kind==="DECLARED_FIELD_PROGRAM"&&program.payload.crop_selection?{...(x.value as Record<string,unknown>),crop_selection:program.payload.crop_selection}:x.value,
       limitations:[...x.limitations,"DECLARED_NOT_OBSERVED"],
     })),
-    limitations:[...projected.snapshot.limitations,trace?"EXACT_SOURCE_TRACE_PARTIAL_NOT_DECISION_QUALIFIED":soilReport?"PROGRAM_AND_MANAGER_REPORT_PARTIAL":"PROGRAM_ONLY_PARTIAL",...(soilReport?["MANAGER_CONFIRMED_SOIL_REPORT_TRACE_ONLY"]:[]),...(soilDiagnosis?["TEST_ONLY_SOIL_REFERENCE_RESULT_RETAINED"]:[]),...(productionEvidence?["MANAGER_PRODUCTION_EVIDENCE_TRACE_ONLY"]:[]),"NO_HISTORICAL_REPLAY","NO_ACTION_AUTHORITY"],
+    limitations:[...projected.snapshot.limitations,trace?"EXACT_SOURCE_TRACE_PARTIAL_NOT_DECISION_QUALIFIED":soilReport?"PROGRAM_AND_MANAGER_REPORT_PARTIAL":"PROGRAM_ONLY_PARTIAL",...(soilReport?["MANAGER_CONFIRMED_SOIL_REPORT_TRACE_ONLY"]:[]),...(soilDiagnosis?["TEST_ONLY_SOIL_REFERENCE_RESULT_RETAINED"]:[]),...(productionEvidence?["MANAGER_PRODUCTION_EVIDENCE_TRACE_ONLY"]:[]),...(productionScience?["MANAGER_PRODUCTION_SCIENCE_REFERENCE_ONLY"]:[]),"NO_HISTORICAL_REPLAY","NO_ACTION_AUTHORITY"],
   });
   const basis={
     status:"PARTIAL" as const, decision_time:decisionTime,evidence_cutoff:decisionTime,
@@ -190,7 +211,7 @@ export async function captureManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAu
     captured_by:a.actor_id,grant_source_ref:a.grant_source_ref,
     missing_sources:missing.filter(x=>!(trace?.mcft&&["MCFT_STATE","MCFT_FORECAST"].includes(x))),
     state_refs:trace?.mcft?[trace.mcft!.state_record.object_ref]:[],forecast_refs:trace?.mcft?[trace.mcft!.forecast_record.object_ref]:[],
-    scenario_refs:[],knowledge_claim_refs:[],...(trace?{source_trace:trace}:{}),...(soilReport?{manager_soil_report:soilReport,manager_soil_report_sha256:digest(soilReport)}:{}),...(soilDiagnosis?{manager_soil_diagnosis:soilDiagnosis}:{}),...(productionEvidence?{manager_production_evidence:productionEvidence}:{}),
+    scenario_refs:[],knowledge_claim_refs:[],...(trace?{source_trace:trace}:{}),...(soilReport?{manager_soil_report:soilReport,manager_soil_report_sha256:digest(soilReport)}:{}),...(soilDiagnosis?{manager_soil_diagnosis:soilDiagnosis}:{}),...(productionEvidence?{manager_production_evidence:productionEvidence}:{}),...(productionScience?{manager_production_science:productionScience}:{}),
     policy_refs:[],permission_refs:trace?.adr?.rights_proof.rights_grant_refs??[],action_window_refs:[],
     uncertainty:"UNKNOWN",freshness:"NOT_ESTABLISHED",
     test_only:true,production_eligible:false,action_authority:false,
@@ -232,6 +253,8 @@ export async function readManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAutho
     !snapshot.assertions.every(x=>x.source_ref==="field_program_fact_v1:"+basis.program_fact_id))
     throw new ProgramHoldV1(409,"DECISION_BASIS_IDENTITY_INVALID");
   const hasProduction=snapshot.limitations.includes("MANAGER_PRODUCTION_EVIDENCE_TRACE_ONLY");
+  const hasScience=snapshot.limitations.includes("MANAGER_PRODUCTION_SCIENCE_REFERENCE_ONLY");
+  if(hasScience!==(basis.manager_production_science!==undefined)||(hasScience&&!hasProduction))throw new ProgramHoldV1(409,"DECISION_PRODUCTION_SCIENCE_IDENTITY_INVALID");
   if(hasProduction!==(basis.manager_production_evidence!==undefined))throw new ProgramHoldV1(409,"DECISION_PRODUCTION_EVIDENCE_IDENTITY_INVALID");
   if(hasProduction){
     const saved=basis.manager_production_evidence;
@@ -241,6 +264,11 @@ export async function readManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAutho
     const p=await readExactManagerProgramV1(c,a,basis.program_id,basis.program_fact_id);
     const verified=await config.readProductionEvidence(a,p,basis.decision_time,selection.data,"REPLAY");
     if(digest(verified)!==saved.result_sha256)throw new ProgramHoldV1(409,"DECISION_PRODUCTION_EVIDENCE_IDENTITY_INVALID");
+    if(hasScience){
+      const retained=basis.manager_production_science;
+      if(!id.safeParse(retained?.selection).success||!hex.safeParse(retained?.inputs_sha256).success||!retained.result||digest(retained.result)!==retained.result_sha256)throw new ProgramHoldV1(409,"DECISION_PRODUCTION_SCIENCE_IDENTITY_INVALID");
+      await calculateManagerProductionScienceV1(a,p,basis.decision_time,verified,config,"REPLAY",retained);
+    }
   }
   const hasSoil=snapshot.limitations.includes("MANAGER_CONFIRMED_SOIL_REPORT_TRACE_ONLY");
   if(hasSoil!==(basis.manager_soil_report!==undefined)||hasSoil!==(basis.manager_soil_report_sha256!==undefined))throw new ProgramHoldV1(409,"DECISION_SOIL_REPORT_IDENTITY_INVALID");
