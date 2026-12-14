@@ -214,7 +214,7 @@ function FarmResourceRegister({field,transport}:{field:string;transport:ManagerT
    request=crypto.randomUUID();mark(request);
    const receipt=await readIntakeRequest<{fact_id:string}>(transport,"POST",path,{request_id:request,expected_fact_id:fresh.current?.fact_id??null,correction_reason:fresh.current?"经理新增资源声明":null,resources:[...old,row]});
    acknowledged=true;const confirmed=await get();if(!id(receipt.fact_id)||!confirmed.versions.some(v=>v.fact_id===receipt.fact_id&&v.request_id===request)||!confirmed.current?.intent.resources.some(v=>v.resource_id===resource_id))throw Error("未取得精确资源保存回执。");
-   if(alive.current){mark("");setView(document.visibilityState==="hidden"?null:confirmed);setEditing(false);setName("");setDetail("");setQuantity("");setStatus("资源登记已保存并回读确认");}
+   if(alive.current){mark("");setView(String(document.visibilityState)==="hidden"?null:confirmed);setEditing(false);setName("");setDetail("");setQuantity("");setStatus("资源登记已保存并回读确认");}
   }catch(e){if(alive.current){if(request&&!acknowledged&&e instanceof ManagerApiError&&[400,403,404,409].includes(e.status)&&!e.unknownWrite)mark("");if(e instanceof ManagerApiError&&(e.status===401||e.status===403)){setView(null);setEditing(false);}setStatus(pendingRef.current?"保存结果尚未确认，请重新读取，不要重复登记。":intakeError(e));}}
   finally{writing.current=false;if(alive.current)setBusy(false);}
  };
