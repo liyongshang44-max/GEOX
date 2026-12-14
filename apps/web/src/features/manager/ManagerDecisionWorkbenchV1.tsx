@@ -142,7 +142,7 @@ function FarmSavedWorkList({land,program,transport,onOpen}:{land:ManagedField;pr
      next.push({kind,status:rows.length?"已保存草案":"授权范围内无此类草案",rows});
     }catch(e){if(e instanceof ManagerApiError&&e.status===401){if(live&&n===seq)setLanes([]);return;}next.push({kind,status:intakeError(e),rows:[]});}
    }
-   if(live&&n===seq&&document.visibilityState!=="hidden")setLanes(next);
+   if(live&&n===seq&&String(document.visibilityState)!=="hidden")setLanes(next);
   };
   const visible=()=>{++seq;setLanes([]);if(document.visibilityState!=="hidden")void read();};
   document.addEventListener("visibilitychange",visible);void read();const timer=setInterval(()=>void read(),10000);

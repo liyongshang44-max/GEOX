@@ -6,14 +6,17 @@ import {ManagerAuthorityErrorV1,type ManagerAuthorizerV1,type ManagerAuthorityV1
 import type {StationWeatherContextV1} from '../services/awdb_station_observation_store_v1.js';
 import type {KnmiHourlyArchiveV1} from '../domain/agronomy/knmi_station_hourly_history_v1.js';
 import {bindKnmiDailyArchiveToFieldV1,type KnmiDailyArchiveV1} from '../services/knmi_historical_weather_display_v1.js';
+import {digest} from '../domain/field/soil_csv_p2_v1.js';
 import {validManagerPolygonV1} from '../domain/field/manager_polygon_v1.js';
-import {computeGeometryCentroidV1,validExactFieldWeatherGridV1,type FieldWeatherGridV1,type WeatherLocationV1} from '../services/weather_provider_v1.js';
+import {computeGeometryCentroidV1,validExactFieldWeatherGridV1,readRetainedKnmiFieldForecastV1,type FieldWeatherGridV1,type WeatherLocationV1,type FieldWeatherRefreshBindingV1} from '../services/weather_provider_v1.js';
 import {PostgresCustomerProductProjectionBuilderV1} from '../product_projection/customer/customer_product_projection_builder_v1.js';
 import {assertFieldSummaryProjectionV1} from '../product_projection/customer/customer_product_projection_contracts_v1.js';
 type Scope={tenant_id:string;project_id:string;group_id:string;field_id:string;season_id:string;zone_id:string};
 type Display={scope:Scope;source_fact_ref:string;object_ref:string;object_hash:string;approval_ref:string;valid_until:string};
 export type ManagerFieldObserveContextConfigV1={
  weatherGrid?:(location:WeatherLocationV1)=>Promise<FieldWeatherGridV1>;
+ // Optional exact-field source composition. The existing manager grant is not a provider grant.
+ boundWeatherGrid?:(binding:FieldWeatherRefreshBindingV1,authority:ManagerAuthorityV1)=>Promise<FieldWeatherGridV1|{kind:'KNMI_RETAINED';raw:Buffer;sha256:string;valid_until:string}>;
  stationWeather?:{scope:Scope;read:()=>Promise<StationWeatherContextV1>};
  knmiDailyArchive?:KnmiDailyArchiveV1;
  knmiHourlyArchive?:KnmiHourlyArchiveV1;
@@ -32,11 +35,14 @@ async function locationFor(pool:Pool,a:ManagerAuthorityV1,field_id:string){
  let c:PoolClient|undefined;
  try{
   c=await pool.connect();await c.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');await c.query("SET LOCAL statement_timeout='5s'");
-  const rows=(await c.query('SELECT p.polygon_geojson_json FROM public.field_index_v1 f JOIN public.field_polygon_v1 p ON p.tenant_id=f.tenant_id AND p.field_id=f.field_id WHERE f.tenant_id=$1 AND f.project_id=$2 AND f.group_id=$3 AND f.field_id=$4',[a.tenant_id,a.project_id,a.group_id,field_id])).rows;
+  const rows=(await c.query('SELECT p.polygon_geojson_json,p.updated_ts_ms FROM public.field_index_v1 f JOIN public.field_polygon_v1 p ON p.tenant_id=f.tenant_id AND p.field_id=f.field_id WHERE f.tenant_id=$1 AND f.project_id=$2 AND f.group_id=$3 AND f.field_id=$4',[a.tenant_id,a.project_id,a.group_id,field_id])).rows;
   let geometry=rows.length===1?rows[0].polygon_geojson_json:null;
   if(typeof geometry==='string')geometry=JSON.parse(geometry);
   const location=validManagerPolygonV1(geometry)?computeGeometryCentroidV1(geometry):null;
-  await c.query('COMMIT');return location;
+  await c.query('COMMIT');
+  const version=String(rows[0]?.updated_ts_ms??'');
+  const binding=location&&/^\d+$/.test(version)?{tenant_id:a.tenant_id,project_id:a.project_id,group_id:a.group_id,field_id,geometry,updated_ts_ms:version,boundary_sha256:digest({geometry,updated_ts_ms:version})}:null;
+  return {location,binding};
  }catch(e){if(c)await c.query('ROLLBACK').catch(()=>{});throw e;}finally{c?.release();}
 }
 export function registerManagerFieldObserveContextV1(app:FastifyInstance,pool:Pool,authority:ManagerAuthorizerV1,config:ManagerFieldObserveContextConfigV1={}){
@@ -58,19 +64,25 @@ export function registerManagerFieldObserveContextV1(app:FastifyInstance,pool:Po
      if(weather.source!=='USDA_AWDB_STATION_HOURLY'||weather.semantics!=='STATION_REPORTED_HOURLY_VALUE_NOT_FIELD_MEASUREMENT')throw Error('STATION_WEATHER_CONTEXT_MISMATCH');
      return reply.send({ok:true,field_id,status:'AVAILABLE',action_authority:false,weather});
     }
-    if(!config.weatherGrid&&!config.knmiDailyArchive&&!config.knmiHourlyArchive)return reply.send(unavailable(field_id,'WEATHER_SOURCE_NOT_BOUND'));
-    const location=await locationFor(pool,a,field_id);current();
+    if(!config.boundWeatherGrid&&!config.weatherGrid&&!config.knmiDailyArchive&&!config.knmiHourlyArchive)return reply.send(unavailable(field_id,'WEATHER_SOURCE_NOT_BOUND'));
+    const {location,binding}=await locationFor(pool,a,field_id);current();
     if(!location)return reply.send(unavailable(field_id,'FIELD_GEOMETRY_REQUIRED'));
-    if(!config.weatherGrid&&config.knmiHourlyArchive){
+    if(!config.boundWeatherGrid&&!config.weatherGrid&&config.knmiHourlyArchive){
      try{const weather=bindKnmiDailyArchiveToFieldV1(config.knmiHourlyArchive,location);current();return reply.send({ok:true,field_id,status:'AVAILABLE',action_authority:false,weather});}catch(e){if(e instanceof ManagerAuthorityErrorV1)throw e;current();return reply.send(unavailable(field_id,'KNMI_STATION_HISTORY_UNAVAILABLE'));}
     }
-    if(!config.weatherGrid&&config.knmiDailyArchive){
+    if(!config.boundWeatherGrid&&!config.weatherGrid&&config.knmiDailyArchive){
      try{const weather=bindKnmiDailyArchiveToFieldV1(config.knmiDailyArchive,location);current();return reply.send({ok:true,field_id,status:'AVAILABLE',action_authority:false,weather});}catch(e){if(e instanceof ManagerAuthorityErrorV1)throw e;current();return reply.send(unavailable(field_id,'KNMI_STATION_HISTORY_UNAVAILABLE'));}
     }
-    let weather:FieldWeatherGridV1;
-    try{weather=await config.weatherGrid!(location);}catch{current();return reply.send(unavailable(field_id,'WEATHER_PROVIDER_UNAVAILABLE_OR_INCOMPLETE'));}
+    let weather:Awaited<ReturnType<NonNullable<ManagerFieldObserveContextConfigV1['boundWeatherGrid']>>>;
+    if(config.boundWeatherGrid&&!binding)return reply.send(unavailable(field_id,'FIELD_BOUNDARY_VERSION_REQUIRED'));
+    try{weather=config.boundWeatherGrid?await config.boundWeatherGrid(binding!,a):await config.weatherGrid!(location);}catch{current();return reply.send(unavailable(field_id,'WEATHER_PROVIDER_UNAVAILABLE_OR_INCOMPLETE'));}
+    if(config.boundWeatherGrid){const next=await authority.authorize(token,field_id,'READ_FIELD_GEOMETRY');authority.assertCurrent(next,field_id,'READ_FIELD_GEOMETRY');if(!landKeys.every(k=>next[k]===a[k])||next.actor_id!==a.actor_id||next.credential_ref!==a.credential_ref||next.grant_source_ref.version!==a.grant_source_ref.version)return reply.send(unavailable(field_id,'WEATHER_DISPLAY_SCOPE_CHANGED'));const after=await locationFor(pool,next,field_id);if(after.binding?.boundary_sha256!==binding!.boundary_sha256)return reply.send(unavailable(field_id,'WEATHER_BOUNDARY_CHANGED'));}
     current();
-    if(!validExactFieldWeatherGridV1(weather,location))throw Error('WEATHER_FIELD_BINDING_MISMATCH');
+    if('kind' in weather&&weather.kind==='KNMI_RETAINED'){
+     if(!binding||!Number.isFinite(Date.parse(weather.valid_until))||Date.parse(weather.valid_until)<=Date.now())return reply.send(unavailable(field_id,'KNMI_RETAINED_SOURCE_EXPIRED'));
+     try{const retained=readRetainedKnmiFieldForecastV1(weather.raw,weather.sha256,binding,Date.now());current();return reply.send({ok:true,field_id,status:'AVAILABLE',action_authority:false,weather:retained});}catch(e){if(e instanceof ManagerAuthorityErrorV1)throw e;return reply.send(unavailable(field_id,'KNMI_RETAINED_SOURCE_INVALID_OR_EXPIRED'));}
+    }
+    if(!('source' in weather)||!validExactFieldWeatherGridV1(weather,location))throw Error('WEATHER_FIELD_BINDING_MISMATCH');
     return reply.send({ok:true,field_id,status:'AVAILABLE',action_authority:false,weather});
    }
    const resolver=config.resolveCurrentConditionDisplay;

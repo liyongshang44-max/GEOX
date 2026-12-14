@@ -49,7 +49,7 @@ export function managerRoute(method,path,r2=false){
   if(new RegExp('^'+w+'/programs/'+id+'/versions/'+id+'(?:/decision-bases)?$').test(path))return method==='GET';
   if(path===w+'/decision-bases')return method==='POST';
   if(new RegExp('^'+w+'/decision-bases/'+id+'$').test(path))return method==='GET';
-  if(path===f+'/recorded-context')return method==='GET';
+  if(path===f+'/recorded-context'||path===f+'/weather-context')return method==='GET';
   if(path===f+'/programs')return method==='GET'||method==='POST';
   if(new RegExp('^'+f+'/programs/'+id+'/water-reference$').test(path))return method==='POST';
   if(new RegExp('^'+f+'/programs/'+id+'$').test(path))return method==='GET'||method==='PUT';

@@ -268,3 +268,84 @@ test('Cook NOAA display cache accepts observed subsecond timestamp difference on
  assert.deepEqual(await checkCache(forecast,retrieved+300001),{status:'UNAVAILABLE'});
  assert.deepEqual(await checkCache({...forecast,periods:[]},retrieved),{status:'UNAVAILABLE'});
 });
+
+test('exact field weather refresh reuses provider, bounds requests, fails closed on revocation and expiry',async()=>{
+ const {createExactFieldWeatherRefreshV1}=await import('../../services/weather_provider_v1.js');
+ const {digest}=await import('../../domain/field/soil_csv_p2_v1.js');
+ const geometry={type:'Polygon',coordinates:[[[4,51],[4.001,51],[4.001,51.001],[4,51.001],[4,51]]]},updated_ts_ms='1795773340642';
+ const b={tenant_id:'fixture',project_id:'fixture',group_id:'fixture',field_id:'fixture',geometry,updated_ts_ms,boundary_sha256:digest({geometry,updated_ts_ms})};
+ let now=Date.parse('2026-11-28T12:10:00Z'),allowed=true,calls=0,keys=0,fail=false;
+ const fetcher:typeof fetch=async input=>{
+  calls++;assert.equal(new URL(String(input)).hostname,'customer-api.open-meteo.com');
+  if(fail)return new Response('',{status:503});
+  const t=Math.floor(now/3600000)*3600000, time=Array.from({length:49},(_,i)=>new Date(t+(i-23)*3600000).toISOString().slice(0,16));
+  return new Response(JSON.stringify({utc_offset_seconds:0,hourly_units:{temperature_2m:'°C',precipitation:'mm',et0_fao_evapotranspiration:'mm'},hourly:{time,temperature_2m:time.map(()=>12),precipitation:time.map(()=>0),et0_fao_evapotranspiration:time.map(()=>null)}}),{headers:{'content-type':'application/json'}});
+ };
+ const ports={assertCurrent:(x:unknown)=>{assert.deepEqual(x,b);if(!allowed)throw Error('REVOKED');},loadApiKey:()=>{keys++;return 'fixture-key';},fetcher,clock:()=>now};
+ assert.throws(()=>createExactFieldWeatherRefreshV1({...b,boundary_sha256:'0'.repeat(64)},ports),/BINDING_REQUIRED/);
+ const reader=createExactFieldWeatherRefreshV1(b,ports);
+ assert.equal(calls,0);assert.equal(keys,0);
+ const [a,z]=await Promise.all([reader.read(),reader.read()]);assert.deepEqual(a,z);assert.equal(calls,1);assert.equal(keys,1);
+ assert.equal(a.provider_issue_time,null);assert.equal(a.semantics,'MODEL_GRID_ESTIMATES_NOT_FIELD_OBSERVATIONS');
+ a.past[0].temperature_c=999;assert.equal((await reader.read()).past[0].temperature_c,12);assert.equal(calls,1);
+ allowed=false;await assert.rejects(reader.read(),/REVOKED/);assert.equal(calls,1);allowed=true;
+ now+=300001;fail=true;await assert.rejects(reader.read(),/PROVIDER_UNAVAILABLE/);assert.equal(calls,2);
+ await assert.rejects(reader.read(),/COOLDOWN/);assert.equal(calls,2);
+ now+=60001;fail=false;assert.equal((await reader.read()).past.length,24);assert.equal(calls,3);
+});
+
+// Run existing offline S2 fixtures through this existing R1 test entry; no additional workflow.
+import '../../services/cdse_s2_field_reference_v1.test.js';
+
+
+test('retained KNMI forecast exact binding, sixty points, liquid rain and unknown ET0, no observations or promotion',async()=>{
+ const {readRetainedKnmiFieldForecastV1}=await import('../../services/weather_provider_v1.js');
+ const f=fixture(),hour=3600000,issued=Math.floor(Date.now()/hour)*hour-hour;
+ const iso=(t:number)=>new Date(t).toISOString().replace('.000Z','Z');
+ const geometry={type:'Polygon',coordinates:[[[4.37,51.49],[4.39,51.49],[4.39,51.51],[4.37,51.51],[4.37,51.49]]]};
+ const scope={tenant_id:'tenant-a',project_id:'project-a',group_id:'group-a',field_id:'field-a'};
+ const version='123',binding={...scope,geometry,updated_ts_ms:version,boundary_sha256:digest({geometry,updated_ts_ms:version})};
+ const cycle=iso(issued).slice(0,13).replaceAll('-','');
+ const pair={status:'PASS_KNMI_REAL_FIELD_POINT_WEATHER_TEST_ONLY',scope,boundary_sha256:binding.boundary_sha256,boundary_version:version,source:'KNMI UWCW ha43 CC BY 4.0',forecast_reference_time:iso(issued),horizon_hours:60,whole_field_representative:false,production_authorized:false,
+ grid:{method:'INTERIOR_SCANLINE_POINT_NEAREST_GRID_CENTER_ANGULAR_MATCH',index_lat:139,index_lon:151,field_point_lon:4.379,field_point_lat:51.502,grid_lon:4.379,grid_lat:51.502,distance_m_spherical:0,whole_field_representative:false,datum_transform_verified:false},
+ sources:[{filename:'uwcw-ha-det-nl-2km_'+cycle+'_air-temperature-hagl.nc',sha256:'a'.repeat(64),variable:'air-temperature-hagl',original_units:'C',time_window:'instant',standard_name:'air_temperature'},{filename:'uwcw-ha-det-nl-2km_'+cycle+'_rainfall-accumulation-01h-gl.nc',sha256:'b'.repeat(64),variable:'rainfall-accumulation-01h-gl',original_units:'mm',time_window:'01h',standard_name:'rainfall_amount'}],
+ points:Array.from({length:60},(_,i)=>({target_time:iso(issued+(i+1)*hour),air_temperature_c:7,rainfall_mm:i===5?1:0}))};
+ const raw=Buffer.from(JSON.stringify(pair)),hash=sha256(raw),now=issued+hour;
+ const got=readRetainedKnmiFieldForecastV1(raw,hash,binding,now);
+ assert.equal(got.forecast_points.length,60);assert.equal(got.remaining_forecast_points.length,59);assert.equal(got.forecast_points[5].rainfall_mm,1);assert.equal(got.forecast_points[5].et0_mm,null);assert.deepEqual(got.past_observations,[]);assert.equal(got.action_authority,false);
+ assert.throws(()=>readRetainedKnmiFieldForecastV1(raw,'0'.repeat(64),binding,now));
+ assert.throws(()=>readRetainedKnmiFieldForecastV1(raw,hash,{...binding,field_id:'other'},now));
+ assert.throws(()=>readRetainedKnmiFieldForecastV1(raw,hash,binding,issued+60*hour));
+ const {selectKnmiCompleteForecastPairV1,acquireNextKnmiFieldForecastV1}=await import('../../services/weather_provider_v1.js');
+ const sample=Buffer.from([137,72,68,70,13,10,26,10,1]),sample2=Buffer.from([137,72,68,70,13,10,26,10,2]);
+ const entries=pair.sources.map(s=>({filename:s.filename,size:9}));
+ const newest=entries[0].filename.replace(cycle,iso(issued+hour).slice(0,13).replaceAll('-',''));
+ assert.equal(selectKnmiCompleteForecastPairV1({files:[{filename:newest,size:9},...entries]},now)?.issue_ms,issued);
+ assert.throws(()=>selectKnmiCompleteForecastPairV1({files:[...entries,entries[0]]},now),/DUPLICATE/);
+ let requests=0,keyReads=0,allowed=true,downloads=0;
+ const stored=new Map<string,Buffer>();
+ const ports={clock:()=>now,assertCurrent:()=>{if(!allowed)throw Error('REVOKED');},loadApiKey:()=>{keyReads++;return 'test-only-registered-api-key-not-real';},
+ fetcher:(async (url:any,init:any)=>{
+  requests++;const u=String(url);
+  if(u.includes('?maxKeys='))return Response.json({files:entries});
+  if(u.endsWith('/url'))return Response.json({temporaryDownloadUrl:'https://fixture.invalid/'+(u.includes('air-temperature')?'air':'rain')});
+  downloads++;assert.equal(init.headers,undefined);return new Response(u.endsWith('/air')?sample:sample2);
+ }) as typeof fetch,
+ readOriginal:async(file:{filename:string})=>stored.get(file.filename)??null,
+ retainOriginal:async(o:{file:{filename:string};raw:Buffer})=>{stored.set(o.file.filename,Buffer.from(o.raw));},
+ decodePair:async(o:readonly {sha256:string}[])=>Buffer.from(JSON.stringify({...pair,sources:pair.sources.map((s,i)=>({...s,sha256:o[i].sha256}))}))};
+ const input={binding,last_check_ms:now-hour,last_issue_ms:issued-hour};
+ assert.equal((await acquireNextKnmiFieldForecastV1({...input,last_check_ms:now},ports)).status,'NOT_DUE');assert.equal(requests,0);assert.equal(keyReads,0);
+ const candidate=await acquireNextKnmiFieldForecastV1(input,ports);assert.equal(candidate.status,'NEW_RETAINED_PAIR_CANDIDATE');assert.equal(requests,5);assert.equal(downloads,2);assert.equal(stored.size,2);
+ const reuse=await acquireNextKnmiFieldForecastV1(input,ports);assert.equal(reuse.status,'NEW_RETAINED_PAIR_CANDIDATE');assert.equal(requests,6);assert.equal(downloads,2);
+ assert.equal((await acquireNextKnmiFieldForecastV1({...input,last_issue_ms:issued},ports)).status,'NO_NEW_COMPLETE_PAIR');assert.equal(requests,7);
+ allowed=false;await assert.rejects(acquireNextKnmiFieldForecastV1(input,ports),/REVOKED/);assert.equal(requests,7);
+
+ const bad=Buffer.from(JSON.stringify({...pair,points:pair.points.slice(1)}));assert.throws(()=>readRetainedKnmiFieldForecastV1(bad,sha256(bad),binding,now));
+ let calls=0;
+ const c={async query(sql:string){return {rows:sql.startsWith('SELECT')?[{polygon_geojson_json:geometry,updated_ts_ms:version}]:[]};},release(){}};
+ f.config.fieldContext={boundWeatherGrid:async()=>{calls++;return {kind:'KNMI_RETAINED',raw,sha256:hash,valid_until:new Date(Date.now()+60000).toISOString()};}};
+ const app=createManagerObserveReadOnlyAppV1({...f.pool,connect:async()=>c} as unknown as Pool,f.config);
+ try{const url=root+'/field-a/weather-context';assert.equal((await app.inject({method:'GET',url:root+'/other/weather-context',headers:bearer})).statusCode,403);assert.equal(calls,0);
+ const ok=await app.inject({method:'GET',url,headers:bearer});assert.equal(ok.statusCode,200,ok.body);assert.equal(ok.json().weather.source,'KNMI_UWCW_RETAINED_POINT_FORECAST');assert.equal(ok.json().weather.forecast_points.length,60);f.revokeLand();assert.equal((await app.inject({method:'GET',url,headers:bearer})).statusCode,403);assert.equal(calls,1);}finally{await app.close();}
+});
