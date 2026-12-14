@@ -515,7 +515,7 @@ export async function runKnmiLocalForecastCycleV1(input:{
   await ports.assertCurrent();const now=ports.clock(),old=read(statePath,4096);
   const c:Cursor=old?JSON.parse(old.toString('utf8')):{binding_sha256:bindingKey,last_check_ms:0,last_issue_ms:0,source_sha256:null};
   if(c.binding_sha256!==bindingKey||!Number.isSafeInteger(now)||!Number.isSafeInteger(c.last_check_ms)||!Number.isSafeInteger(c.last_issue_ms)||
-   c.last_check_ms<0||c.last_issue_ms<0||c.last_issue_ms>c.last_check_ms||c.last_check_ms>now||
+   c.last_check_ms<0||c.last_issue_ms<0||c.last_issue_ms>now||c.last_check_ms>now||
    (c.last_issue_ms===0?c.source_sha256!==null:typeof c.source_sha256!=='string'||!/^[a-f0-9]{64}$/.test(c.source_sha256)))throw Error('KNMI_LOCAL_CURSOR_INVALID');
   const candidatePath=(hash:string)=>path.join(dir,'KNMI-FIELD-'+bindingKey+'-'+hash+'.json');
   if(c.source_sha256!==null){
