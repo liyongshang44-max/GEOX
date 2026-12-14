@@ -47,6 +47,12 @@ elif sys.argv[1]=="decode":
 else:
     raise ValueError("MODE")
 `;
+type SoilGridsPublicReferenceRecordV1={
+ coverage_id:string;property:SoilGridsPropertyV1;depth_top_cm:number;depth_bottom_cm:number;
+ statistic:'MEAN';original_value:number;conversion_divisor:number;value:number;unit:string;source_url:string;
+ source_sha256:string;retrieved_at:string;cell_bounds_native_m:[number,number,number,number];
+ source_class:'MODEL_ESTIMATE';vertical_support:{kind:'INTERVAL';top_mm:number;bottom_mm:number};
+};
 const finite=(v:unknown):v is number=>typeof v==='number'&&Number.isFinite(v);
 export async function readCurrentSoilGridsPublicReferenceV1(geometry:unknown,assertCurrent:()=>Promise<void>|void,python:string,fetcher:typeof fetch=fetch){
  if(!validManagerPolygonV1(geometry)||typeof python!=='string'||!python.trim())throw Error('SOILGRIDS_SOURCE_RUNTIME_UNAVAILABLE');
@@ -89,7 +95,7 @@ export async function readCurrentSoilGridsPublicReferenceV1(geometry:unknown,ass
   const rows=attempts.map(v=>{if(v.status==='rejected')throw v.reason;return v.value;});
   // All reads must succeed; missing/nodata is not zero. Decode sequentially
   // to avoid spawning seven GDAL processes on a small customer host.
-  const records=[];
+  const records:SoilGridsPublicReferenceRecordV1[]=[];
   for(const {layer,id,url,raw_sha256,retrieved_at,file} of rows){
    const v=await run('decode',file,raw_sha256),b=v?.bounds,raw=v?.raw;
    if(!Number.isInteger(raw)||raw<0||raw>(layer.property==='phh2o'?140:1000)||!Array.isArray(b)||b.length!==4||!b.every(finite)||Math.abs(b[2]-b[0]-250)>0.001||Math.abs(b[3]-b[1]-250)>0.001||x<b[0]||x>=b[2]||y<=b[1]||y>b[3])throw Error('SOILGRIDS_CELL_INVALID');
