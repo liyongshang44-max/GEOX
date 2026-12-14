@@ -2,12 +2,12 @@ import React from 'react';
 import {loadLeafletV1,type LeafletMapV1,type LeafletBoundsV1,type LeafletTileLayerV1,type LeafletCoordsV1} from './leafletRuntimeV1';
 import './ManagedFieldBasemapV1.css';
 import type {Geometry} from '../../../api/managerWorkspaceV1';
-import {useLocale} from '../../../lib/locale';
+import {useResolvedLocale} from '../../../lib/locale';
 import {OSM_TILES_V1,loadPdokTileContractV1,pdokTileUrlV1} from './pdokBasemapContractV1';
 type Layer='osm'|'pdok';
 type Status='loading'|'ready'|'unavailable';
 export default function ManagedFieldBasemapV1({geometry,fallback}:{geometry:Geometry;fallback:React.ReactNode}){
- const {text:t}=useLocale(),shell=React.useRef<HTMLDivElement>(null),canvas=React.useRef<HTMLDivElement>(null);
+ const locale=useResolvedLocale(),t=(zh:string,en:string)=>locale==='en-US'?en:zh,shell=React.useRef<HTMLDivElement>(null),canvas=React.useRef<HTMLDivElement>(null);
  const map=React.useRef<LeafletMapV1|null>(null),bounds=React.useRef<LeafletBoundsV1|null>(null),apiRef=React.useRef<Awaited<ReturnType<typeof loadLeafletV1>>|null>(null);
  const [layer,setLayer]=React.useState<Layer>('osm'),[status,setStatus]=React.useState<Status>('loading'),[reason,setReason]=React.useState(''),[retry,setRetry]=React.useState(0),[mapReady,setMapReady]=React.useState(false),[mapAttempt,setMapAttempt]=React.useState(0),[full,setFull]=React.useState(false),[fullError,setFullError]=React.useState(false);
  React.useEffect(()=>{
