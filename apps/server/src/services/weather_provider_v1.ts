@@ -1,3 +1,7 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {runScientificPythonV1} from '../external_evidence/provider/run_scientific_python_v1.js';
 import {validManagerPolygonV1} from '../domain/field/manager_polygon_v1.js';
 import {digest,sha256} from '../domain/field/soil_csv_p2_v1.js';
 export type WeatherEventType = "RAIN" | "FORECAST_RAIN" | "UNKNOWN";
@@ -427,4 +431,32 @@ export async function acquireNextKnmiFieldForecastV1(input:{binding:FieldWeather
  if(Date.parse(result.provider_issue_time)!==pair.issue_ms||!result.sources.every((s,i)=>s.filename===originals[i].file.filename&&s.sha256===originals[i].sha256))throw Error('KNMI_DECODE_SOURCE_MISMATCH');
  await current();
  return {status:'NEW_RETAINED_PAIR_CANDIDATE' as const,checked_at_ms:start,issue_ms:pair.issue_ms,raw,sha256:hash};
+}
+
+
+// Actual decoder callback for the above collector. Reuse the existing isolated
+// scientific subprocess runner; never pass provider credentials to Python.
+// Files here are disposable private scratch copies, not retained originals.
+export function createKnmiNetcdfPairDecoderV1(config:{python_executable:string;decoder_path?:string}){
+ if(!config.python_executable?.trim())throw Error('KNMI_DECODER_INTERPRETER_REQUIRED');
+ const executable=config.python_executable;
+ const driver=path.resolve(config.decoder_path??'apps/server/src/external_evidence/provider/python/mcft_knmi_netcdf_pair_decoder_v1.py');
+ return async(originals:readonly KnmiOriginalV1[],b:FieldWeatherRefreshBindingV1,issue_ms:number):Promise<Buffer>=>{
+  if(!Number.isSafeInteger(issue_ms)||issue_ms%knmiHourV1!==0||originals.length!==2||!validManagerPolygonV1(b.geometry)||digest({geometry:b.geometry,updated_ts_ms:b.updated_ts_ms})!==b.boundary_sha256)throw Error('KNMI_DECODER_INPUT_INVALID');
+  const cycle=new Date(issue_ms).toISOString().slice(0,13).replaceAll('-','');
+  for(const [i,o] of originals.entries()){
+   if(o.file.filename!=='uwcw-ha-det-nl-2km_'+cycle+'_'+knmiVariablesV1[i]+'.nc'||!Buffer.isBuffer(o.raw)||o.raw.length!==o.file.size||o.raw.length<1||o.raw.length>knmiMaxFileV1||sha256(o.raw)!==o.sha256)throw Error('KNMI_DECODER_ORIGINAL_INVALID');
+  }
+  const temp=fs.mkdtempSync(path.join(os.tmpdir(),'mcft-knmi-point-decode-'));
+  try{
+   const boundary=path.join(temp,'BOUNDARY.json'),out=path.join(temp,'WEATHER_PAIR.json');
+   fs.writeFileSync(boundary,JSON.stringify({tenant_id:b.tenant_id,project_id:b.project_id,group_id:b.group_id,field_id:b.field_id,geometry:b.geometry,boundary_sha256:b.boundary_sha256,boundary_version:b.updated_ts_ms}),{mode:0o600,flag:'wx'});
+   const files=originals.map(o=>{const p=path.join(temp,o.file.filename);fs.writeFileSync(p,o.raw,{mode:0o600,flag:'wx'});return p;});
+   try{await runScientificPythonV1(executable,[driver,boundary,String(issue_ms),files[0],originals[0].sha256,files[1],originals[1].sha256,out],{cwd:temp,maxBuffer:128*1024,timeout:60000});}
+   catch{throw Error('KNMI_NETCDF_PAIR_DECODE_FAILED');}
+   const stat=fs.statSync(out);
+   if(!stat.isFile()||stat.size<1||stat.size>128*1024)throw Error('KNMI_DECODER_OUTPUT_INVALID');
+   return fs.readFileSync(out);
+  }finally{fs.rmSync(temp,{recursive:true,force:true});}
+ };
 }
