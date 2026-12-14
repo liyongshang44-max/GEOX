@@ -150,6 +150,39 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     await weather.getByText(/来源：Open-Meteo/).waitFor();
     console.log('PASS PRODUCT_NO_SEASON_FIELD_WEATHER_NATIVE_READ_AND_SOURCE_REVOKE_TEST_ONLY');
    }
+   if(joint.r2.passiveWork){
+    const passivePath=root+'/work-records',work=page.getByRole('region',{name:'田块独立日常工作',exact:true});
+    await tab('工作',false);await work.getByText('当前无日常工作读取权限。',{exact:true}).waitFor();
+    assert.equal(await work.getByRole('button',{name:'登记日常工作',exact:true}).count(),0);
+    joint.r2.passiveWork.enable();
+    try{
+     assert.equal(await joint.r2.passiveWork.noSeason(),true);
+     await work.getByRole('button',{name:'刷新日常工作',exact:true}).click();
+     await work.getByText('授权范围内尚无日常工作记录',{exact:true}).waitFor();
+     await work.getByRole('button',{name:'登记日常工作',exact:true}).click();
+     await work.getByLabel('工作名称',{exact:true}).fill('TEST_ONLY ordinary field inspection');
+     await work.getByLabel('日常工作计划日期',{exact:true}).fill('2026-01-02');
+     await work.getByLabel('日常工作负责人',{exact:true}).fill('fixture manager');
+     const first=await receive('POST',passivePath,()=>work.getByRole('button',{name:'确认保存日常工作',exact:true}).click());
+     assert.ok(first.fact_id);
+     const row=work.locator('article').filter({hasText:'TEST_ONLY ordinary field inspection'});await row.getByText(/待完成/).waitFor();
+     await row.getByRole('button',{name:'更新工作记录',exact:true}).click();
+     await work.getByLabel('工作状态',{exact:true}).selectOption('COMPLETED');
+     await work.getByLabel('日常工作完成日期',{exact:true}).fill('2026-01-02');
+     await work.getByLabel('日常工作结果',{exact:true}).fill('TEST_ONLY manager declared observation');
+     await work.getByLabel('日常工作更新原因',{exact:true}).fill('actual observation recorded');
+     const next=await receive('POST',passivePath,()=>work.getByRole('button',{name:'确认保存日常工作',exact:true}).click());
+     assert.notEqual(next.fact_id,first.fact_id);
+     await row.getByText(/已记录完成/).waitFor();await row.getByText(/TEST_ONLY manager declared observation/).waitFor();
+     await row.getByText('历史版本',{exact:true}).click();await row.getByText(/actual observation recorded/).waitFor();
+     assert.equal(await joint.r2.passiveWork.noSeason(),true);
+     await tab('总览',false);const summary=page.getByRole('region',{name:'田块独立日常工作摘要',exact:true});await summary.getByText('TEST_ONLY ordinary field inspection',{exact:true}).waitFor();
+     await tab('工作',false);
+    }finally{joint.r2.passiveWork.revoke();}
+    await work.getByRole('button',{name:'刷新日常工作',exact:true}).click();await work.getByText('当前无日常工作读取权限。',{exact:true}).waitFor();assert.equal(await work.locator('article').count(),0);
+    await tab('总览',false);
+    console.log('PASS PRODUCT_PASSIVE_FIELD_WORK_NO_SEASON_NATIVE_BROWSER_REVISION_AND_REVOKE_TEST_ONLY');
+   }
    await fieldNav.getByRole('button',{name:'田块档案',exact:true}).click();
    const archive=page.getByRole('region',{name:'田块档案',exact:true});
    await archive.waitFor();
