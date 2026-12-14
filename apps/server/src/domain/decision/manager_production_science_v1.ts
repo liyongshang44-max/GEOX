@@ -8,7 +8,7 @@ import type {ProgramFactV1} from "../program/manager_field_program_v1.js";
 import {ProgramHoldV1} from "../program/manager_field_program_v1.js";
 type RecordValue=Record<string,any>;
 export type ScienceSourceSelectionV1=ReadonlyArray<{role:string;ref:string;sha256:string}>;
-type Inputs={sowing?:{site?:RecordValue|null;seed_quality?:RecordValue|null;conditions?:RecordValue[]};nitrogen?:{site?:RecordValue|null;history?:RecordValue|null;soil?:RecordValue|null;credits?:RecordValue|null;stage?:RecordValue|null;fertilizer?:RecordValue|null};phosphorus_potassium?:{site?:RecordValue|null;soil?:RecordValue|null;inputs?:RecordValue|null;grain_analysis?:RecordValue|null;p_fertilizer?:RecordValue|null};irrigation?:{scope?:RecordValue;context?:RecordValue|null}|null};
+type Inputs={sowing?:{site?:RecordValue|null;seed_quality?:RecordValue|null;conditions?:RecordValue[]};nitrogen?:{site?:RecordValue|null;history?:RecordValue|null;soil?:RecordValue|null;credits?:RecordValue|null;stage?:RecordValue|null;fertilizer?:RecordValue|null};phosphorus_potassium?:{site?:RecordValue|null;soil?:RecordValue|null;inputs?:RecordValue|null;grain_analysis?:RecordValue|null;p_fertilizer?:RecordValue|null};irrigation?:{scope?:RecordValue;context?:RecordValue|null}|null;regional_soil_context?:RecordValue};
 // Only the existing trusted server composition can resolve original inputs.
 // The reader MUST independently authorize each exact source, verify its
 // semantics/content hash and return a current rights check; never browser data.
@@ -27,7 +27,32 @@ function selected(refs:ScienceSourceSelectionV1,role:string,x:any,identity:"fact
  const r=refs.find(y=>y.role===role);
  if(!r||r.ref!==(identity==="fact"?x.fact_id:x.ref)||!sameHash(r.sha256,identity==="fact"?x.content_sha256:x.hash))fail();
 }
-function verifyInputs(i:Inputs,refs:ScienceSourceSelectionV1,trace:any){
+function verifyInputs(i:Inputs,refs:ScienceSourceSelectionV1,trace:any,p:ProgramFactV1,evidence:RecordValue){
+ const grid=i.regional_soil_context,pin=refs.find(r=>r.role==="independent.public_soil_grid_reference");
+ if(grid){
+  const h=digest(grid),expected={tenant_id:p.payload.tenant_id,project_id:p.payload.project_id,group_id:p.payload.group_id,field_id:p.payload.field_id,season_id:p.payload.season_id};
+  const records=grid.records;
+  if(!pin||pin.ref!=="sha256:"+h||!sameHash(pin.sha256,h)||
+     !grid.scope||Object.keys(grid.scope).length!==Object.keys(expected).length||
+     !Object.entries(expected).every(([k,v])=>grid.scope[k]===v)||grid.season_id!==p.payload.season_id||
+     grid.source!=="ISRIC_SOILGRIDS_WCS"||grid.license!=="CC BY 4.0"||
+     !sha(grid.boundary_sha256)||typeof grid.boundary_version!=="string"||!grid.boundary_version||
+     !sha(grid.geometry_sha256)||!sha(grid.source_selection_sha256)||
+     grid.admissibility!=="REGIONAL_MODEL_CONTEXT_ONLY_NOT_DECISION_QUALIFIED"||
+     grid.decision_use!=="CONTEXT_ONLY_NO_PARAMETER_PROMOTION"||
+     grid.raw_retention!=="NOT_RETAINED_DISPLAY_ONLY"||
+     grid.spatial_support!=="PUBLIC_MODEL_GRID_CELL_NOT_PARCEL_COVERAGE"||
+     grid.field_measurement!==false||grid.root_zone_equivalence!==false||
+     grid.calibrated_hydraulic_parameters!==false||grid.scientific_qualification!=="NOT_ESTABLISHED"||
+     grid.action_authority!==false||
+     grid.hydraulic_parameter_mapping!=="NOT_ESTABLISHED_PRESSURE_RETENTION_IS_NOT_ROOT_ZONE_FC_PWP"||
+     !Number.isFinite(Date.parse(grid.source_display_valid_until??""))||
+     Date.parse(grid.source_display_valid_until)<=Date.parse(evidence.decision_cutoff??"")||
+     !Array.isArray(records)||records.length!==7||records.some((x:any)=>!x||x.source_class!=="MODEL_ESTIMATE"||
+       !["phh2o","wv003","wv1500"].includes(x.property)||!sha(x.source_sha256)||
+       !Number.isFinite(x.value)||typeof x.coverage_id!=="string"||typeof x.unit!=="string"||
+       !Number.isFinite(x.depth_top_cm)||!Number.isFinite(x.depth_bottom_cm)))fail();
+ }else if(pin)fail();
  for(const k of ["site","seed_quality"] as const)selected(refs,"sowing."+k,i.sowing?.[k]);
  for(const [idx,c] of (i.sowing?.conditions??[]).entries())selected(refs,"sowing.conditions."+idx,c);
  for(const k of ["site","history","soil","credits","stage","fertilizer"] as const)selected(refs,"nitrogen."+k,i.nitrogen?.[k]);
@@ -131,26 +156,34 @@ export function withDeclaredSoilScienceReaderV1(reader:ProductionScienceReaderV1
  };
 }
 
-export async function evaluateProductionScienceV1(a:ManagerAuthorityV1,p:ProgramFactV1,evidence:unknown,trace:unknown,reader?:ProductionScienceReaderV1,retained?:{selection:ScienceSourceSelectionV1|null;input_sha256:string},mode:"CAPTURE"|"REPLAY"|"CURRENT"=retained?"REPLAY":"CAPTURE"){
+export async function evaluateProductionScienceV1(a:ManagerAuthorityV1,p:ProgramFactV1,evidence:unknown,trace:unknown,reader?:ProductionScienceReaderV1,retained?:{selection:ScienceSourceSelectionV1|null;input_sha256:string;regional_soil_context?:RecordValue;regional_soil_context_sha256?:string},mode:"CAPTURE"|"REPLAY"|"CURRENT"=retained?"REPLAY":"CAPTURE"){
  // Never replace an old missing-source snapshot with a new source on replay.
  const resolved=mode==="REPLAY"&&retained?.selection===null?null:await reader?.(a,p,evidence,trace,mode,mode==="REPLAY"?retained?.selection??undefined:undefined)??null;
  if(retained?.selection&&!resolved)fail();
  const selection=resolved?validateSelection(resolved.selection):null;
  if(retained&&digest(selection)!==digest(retained.selection))fail();
- const inputs=resolved?.inputs??{};
+ const inputs:Inputs={...(resolved?.inputs??{})};
+ if(mode==="REPLAY"&&retained?.regional_soil_context&&!retained.selection)fail();
+ if(mode==="REPLAY"&&retained?.regional_soil_context){
+  if(retained.regional_soil_context_sha256!==digest(retained.regional_soil_context))fail();
+  inputs.regional_soil_context=retained.regional_soil_context;
+ }else if(mode==="REPLAY"&&(retained?.regional_soil_context_sha256||selection?.some(r=>r.role==="independent.public_soil_grid_reference")))fail();
  if(resolved){
   if(typeof resolved.assertCurrent!=="function")fail();
   resolved.assertCurrent();
-  if(!inputs||typeof inputs!=="object"||Array.isArray(inputs)||Object.keys(inputs).some(k=>!["sowing","nitrogen","phosphorus_potassium","irrigation"].includes(k))||JSON.stringify(inputs).length>262144)fail();
-  verifyInputs(inputs,selection!,trace);
+  if(!inputs||typeof inputs!=="object"||Array.isArray(inputs)||Object.keys(inputs).some(k=>!["sowing","nitrogen","phosphorus_potassium","irrigation","regional_soil_context"].includes(k))||JSON.stringify(inputs).length>262144)fail();
+  verifyInputs(inputs,selection!,trace,p,evidence as RecordValue);
  }
  const input_sha256=digest(inputs);
  if(retained&&input_sha256!==retained.input_sha256)fail();
  const e=evidence as RecordValue,mcft=(trace as any)?.mcft;
- // The existing ADR composition owns all candidate construction. This wrapper
- // independently verifies precise source selection and native pair.
- const result=computeManagerProductionScienceReferenceV1(p,e,{...inputs,irrigation:inputs.irrigation??{scope:mcft?.scope,context:null}});
- const saved={selection,input_sha256,result,result_sha256:digest(result)};
+ // The existing ADR composition owns all candidate construction. The regional
+ // SoilGrids object is persisted as a model-only context, never as an input
+ // parameter or a substitute for measured root-zone support.
+ const {regional_soil_context:regionalSoilContext,...agronomyInputs}=inputs;
+ const result=computeManagerProductionScienceReferenceV1(p,e,{...agronomyInputs,irrigation:agronomyInputs.irrigation??{scope:mcft?.scope,context:null}});
+ const saved={selection,input_sha256,result,result_sha256:digest(result),
+  ...(regionalSoilContext?{regional_soil_context:regionalSoilContext,regional_soil_context_sha256:digest(regionalSoilContext)}:{})};
  resolved?.assertCurrent();
  return saved;
 }

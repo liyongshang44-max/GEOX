@@ -110,12 +110,14 @@ if(r2&&customer){
   if(provider==='ISRIC_SOILGRIDS_WCS'&&!python?.trim())return null;
   const k=digest({binding:b,selection:s});
   const current=async()=>{
-   authority.assertCurrent(a,customer.field_id,'READ_FIELD_GEOMETRY');
+   if(a.action==='READ_FIELD_GEOMETRY')authority.assertCurrent(a,customer.field_id,'READ_FIELD_GEOMETRY');
+   else {authority.assertCurrent(a,customer.field_id,a.action);must(customerWorkspaceProfile(readPolicy(),cfg.subject).field_grants.includes('READ_FIELD_GEOMETRY'),'CUSTOMER_ENVIRONMENT_FIELD_READ_NOT_GRANTED');}
    const before=select();must(before&&digest(before)===digest(s),'CUSTOMER_ENVIRONMENT_SOURCE_CHANGED');
    const q=await pool.query('SELECT p.polygon_geojson_json,p.updated_ts_ms FROM public.field_index_v1 f JOIN public.field_polygon_v1 p ON p.tenant_id=f.tenant_id AND p.field_id=f.field_id WHERE f.tenant_id=$1 AND f.project_id=$2 AND f.group_id=$3 AND f.field_id=$4',[b.tenant_id,b.project_id,b.group_id,b.field_id]);
    const row=q.rows[0],geometry=typeof row?.polygon_geojson_json==='string'?JSON.parse(row.polygon_geojson_json):row?.polygon_geojson_json,updated_ts_ms=String(row?.updated_ts_ms);
    const after=select();must(q.rows.length===1&&updated_ts_ms===b.updated_ts_ms&&digest({geometry,updated_ts_ms})===b.boundary_sha256&&after&&digest(after)===digest(s),'CUSTOMER_ENVIRONMENT_BOUNDARY_CHANGED');
-   authority.assertCurrent(a,customer.field_id,'READ_FIELD_GEOMETRY');
+   if(a.action==='READ_FIELD_GEOMETRY')authority.assertCurrent(a,customer.field_id,'READ_FIELD_GEOMETRY');
+   else {authority.assertCurrent(a,customer.field_id,a.action);must(customerWorkspaceProfile(readPolicy(),cfg.subject).field_grants.includes('READ_FIELD_GEOMETRY'),'CUSTOMER_ENVIRONMENT_FIELD_READ_NOT_GRANTED');}
   };
   try{
    await current();
@@ -305,7 +307,23 @@ const independentScience=customer?createCustomerProductionScienceReader({
   if(q.rows.length!==1)return null;
   const row=q.rows[0],geometry=typeof row.polygon_geojson_json==='string'?JSON.parse(row.polygon_geojson_json):row.polygon_geojson_json,updated_ts_ms=String(row.updated_ts_ms);
   if(!validManagerPolygonV1(geometry)||!/^\d+$/.test(updated_ts_ms))return null;
-  return {boundary_sha256:digest({geometry,updated_ts_ms}),boundary_version:updated_ts_ms,region_hint:resolveFieldRegionHintV1(geometry)};
+  return {...sc,geometry,updated_ts_ms,boundary_sha256:digest({geometry,updated_ts_ms}),boundary_version:updated_ts_ms,geometry_sha256:digest({type:geometry.type,coordinates:geometry.coordinates}),region_hint:resolveFieldRegionHintV1(geometry)};
+ },
+ readRegionalSoilGrid:async(a,p,b)=>{
+  const selection=customerWorkspacePublicEnvironmentSelection(readPolicy(),cfg.subject,a,b);
+  if(!selection||selection.provider!=='ISRIC_SOILGRIDS_WCS'||!r2RecordedContext.resolvePublicSoilGridReference)return null;
+  const data=await r2RecordedContext.resolvePublicSoilGridReference(a,b);
+  if(!data)return null;
+  return {...data,scope:{tenant_id:b.tenant_id,project_id:b.project_id,group_id:b.group_id,field_id:b.field_id,season_id:p.payload.season_id},
+   season_id:p.payload.season_id,boundary_sha256:b.boundary_sha256,boundary_version:b.boundary_version,
+   geometry_sha256:b.geometry_sha256,region_hint:b.region_hint??null,source_selection_sha256:digest(selection),
+   admissibility:'REGIONAL_MODEL_CONTEXT_ONLY_NOT_DECISION_QUALIFIED',
+   decision_use:'CONTEXT_ONLY_NO_PARAMETER_PROMOTION',spatial_support:'PUBLIC_MODEL_GRID_CELL_NOT_PARCEL_COVERAGE',
+   field_measurement:false,root_zone_equivalence:false,calibrated_hydraulic_parameters:false,
+   scientific_qualification:'NOT_ESTABLISHED',action_authority:false,
+   hydraulic_parameter_mapping:'NOT_ESTABLISHED_PRESSURE_RETENTION_IS_NOT_ROOT_ZONE_FC_PWP',
+   limitations:['REGIONAL_GRID_MODEL_ESTIMATE_NOT_FIELD_MEASUREMENT','GRID_CELL_SUPPORT_NOT_PARCEL_COVERAGE',
+    'NOT_ROOT_ZONE_SOIL_WATER','NOT_CALIBRATED_HYDRAULIC_PARAMETERS','RAW_SOURCE_NOT_RETAINED']};
  },
  assertAuthority:a=>authority.assertCurrent(a,customer.field_id,a.action)
 }):undefined;
