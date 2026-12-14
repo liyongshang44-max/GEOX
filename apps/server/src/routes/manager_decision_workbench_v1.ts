@@ -86,7 +86,7 @@ export function registerManagerDecisionWorkbenchV1(app:FastifyInstance,pool:Pool
        check();addCheck(check);return g;
      };
      const sg=await get("READ_PRODUCTION_INPUTS"),item=await readManagerSeasonProductionInputsV1(c,sg,program.payload.season_id);
-     const historical=[];
+     const historical:Array<{scope:typeof scope;fact_id:string;item:Awaited<ReturnType<typeof readHistoricalProductionV1>>}>=[];
      for(const h of selection.historical){const hg=await get("READ_HISTORICAL_PRODUCTION",h.season_id);historical.push({scope,fact_id:h.fact_id,item:await readHistoricalProductionV1(c,hg,h.season_id)});}
      try{return projectGeoxProductionEvidenceV1({program,decision_cutoff:cutoff,mode,seasonal:{scope,fact_id:selection.seasonal_fact_id,item},historical});}
      catch(e){throw new ProgramHoldV1(409,"DECISION_PRODUCTION_EVIDENCE_SELECTION_INVALID:"+ (e instanceof Error?e.message:"UNKNOWN"));}

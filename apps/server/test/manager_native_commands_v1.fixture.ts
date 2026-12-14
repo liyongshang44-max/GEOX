@@ -659,6 +659,13 @@ try{
  assert.equal(w2LowFeedback.item.feedback.soil_diagnosis.result_sha256,lowDiagnosis.result_sha256);
  assert.equal(w2LowFeedback.item.feedback.soil_diagnosis.candidate_work.length,1);
  assert.equal(w2LowFeedback.item.feedback.scientific_consumption,'TEST_ONLY_REFERENCE_EVALUATED');
+ const lowO5Read=await req('GET',w2ProgramPath+'?view=production-plan&fact_id='+w2LowVersion.fact_id);
+ assert.equal(lowO5Read.statusCode,200,lowO5Read.body);
+ const lowO5=lowO5Read.json().item.production_plan,lowMeasure=lowO5.phases[0].measures.find((m:any)=>m.code==='SOIL_LAB_FOLLOWUP');
+ assert.equal(lowMeasure.status,'SCIENTIFIC_REFERENCE_CANDIDATE_ONLY');assert.equal(lowMeasure.action_authority,false);assert.equal(lowMeasure.scientific_window,null);
+ assert.equal(lowMeasure.sample_id,lowDiagnosis.candidate_work[0].sample_id);assert.equal(lowMeasure.reference_result_sha256,w2LowBasis.basis.manager_soil_diagnosis.result_sha256);
+ assert.ok(lowMeasure.source_fact_ids.includes(low.confirmation_fact_id));assert.deepEqual(lowMeasure.resource_need.requested_tests,['BUFFER_PH_OR_LIME_REQUIREMENT']);
+ assert.equal(lowO5.works.find((x:any)=>x.fact_id===w2FirstWork.fact_id).feedback.decision,'REVISE');
  const w2Window={start_date:'2027-02-01',end_date:'2027-02-05'};
  const w2DeclaredIntent={request_id:'w2-check-correction',expected_program_fact_id:w2LowVersion.fact_id,basis_fact_id:w2LowBasis.fact_id,reason:'TEST_ONLY review corrected report following low pH reference candidate',responsible_party:null,declared_work_window:w2Window,declared_resource_need:'TEST_ONLY request laboratory quotation'};
  const w2WorkResponse=await req('POST',w2ProgramPath+'/soil-work',w2DeclaredIntent);assert.equal(w2WorkResponse.statusCode,200,w2WorkResponse.body);
