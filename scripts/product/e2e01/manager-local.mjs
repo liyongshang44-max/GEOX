@@ -111,13 +111,13 @@ if(r2&&customer){
   const k=digest({binding:b,selection:s});
   const current=async()=>{
    if(a.action==='READ_FIELD_GEOMETRY')authority.assertCurrent(a,customer.field_id,'READ_FIELD_GEOMETRY');
-   else {authority.assertCurrent(a,customer.field_id,a.action);must(customerWorkspaceProfile(readPolicy(),cfg.subject).field_grants.includes('READ_FIELD_GEOMETRY'),'CUSTOMER_ENVIRONMENT_FIELD_READ_NOT_GRANTED');}
+   else {authority.assertCurrent(a,customer.field_id,a.action);must(readPolicy().field_grants.includes('READ_FIELD_GEOMETRY'),'CUSTOMER_ENVIRONMENT_FIELD_READ_NOT_GRANTED');}
    const before=select();must(before&&digest(before)===digest(s),'CUSTOMER_ENVIRONMENT_SOURCE_CHANGED');
    const q=await pool.query('SELECT p.polygon_geojson_json,p.updated_ts_ms FROM public.field_index_v1 f JOIN public.field_polygon_v1 p ON p.tenant_id=f.tenant_id AND p.field_id=f.field_id WHERE f.tenant_id=$1 AND f.project_id=$2 AND f.group_id=$3 AND f.field_id=$4',[b.tenant_id,b.project_id,b.group_id,b.field_id]);
    const row=q.rows[0],geometry=typeof row?.polygon_geojson_json==='string'?JSON.parse(row.polygon_geojson_json):row?.polygon_geojson_json,updated_ts_ms=String(row?.updated_ts_ms);
    const after=select();must(q.rows.length===1&&updated_ts_ms===b.updated_ts_ms&&digest({geometry,updated_ts_ms})===b.boundary_sha256&&after&&digest(after)===digest(s),'CUSTOMER_ENVIRONMENT_BOUNDARY_CHANGED');
    if(a.action==='READ_FIELD_GEOMETRY')authority.assertCurrent(a,customer.field_id,'READ_FIELD_GEOMETRY');
-   else {authority.assertCurrent(a,customer.field_id,a.action);must(customerWorkspaceProfile(readPolicy(),cfg.subject).field_grants.includes('READ_FIELD_GEOMETRY'),'CUSTOMER_ENVIRONMENT_FIELD_READ_NOT_GRANTED');}
+   else {authority.assertCurrent(a,customer.field_id,a.action);must(readPolicy().field_grants.includes('READ_FIELD_GEOMETRY'),'CUSTOMER_ENVIRONMENT_FIELD_READ_NOT_GRANTED');}
   };
   try{
    await current();

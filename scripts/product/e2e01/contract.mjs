@@ -272,8 +272,8 @@ export function customerWorkspaceWeatherSelection(p,subject,b,clock=Date.now){
 }
 export function customerWorkspacePublicEnvironmentSelection(p,subject,a,b,clock=Date.now){
  const profile=customerWorkspaceProfile(p,subject),s=p.r2_public_environment_source,now=clock();
- const allowedAction=a?.action==='READ_FIELD_GEOMETRY'||(['CAPTURE_DECISION_BASIS','READ_DECISION_BASIS'].includes(a?.action)&&profile.field_grants.includes(a.action));
- if(!Number.isFinite(now)||p.status!=='ACTIVE'||Date.parse(p.expires_at)<=now||!p.field_grants.includes('READ_FIELD_GEOMETRY')||s?.status!=='ACTIVE'||Date.parse(s.valid_until)<=now||!a||!allowedAction||!profile.field_grants.includes(a.action)||a.actor_id!=='fdw_'+subject||a.mapping_version!=='fdw-local-mapping-v1'||a.field_id!==profile.field_id||!b||b.field_id!==profile.field_id||!Object.entries(profile.scope).every(([k,v])=>a[k]===v&&b[k]===v)||!Number.isFinite(a.valid_until_ms)||a.valid_until_ms<=now||typeof b.updated_ts_ms!=='string'||!/^\d+$/.test(b.updated_ts_ms)||typeof b.boundary_sha256!=='string'||!(/^[a-f0-9]{64}$/).test(b.boundary_sha256))return null;
+ const allowedAction=a?.action==='READ_FIELD_GEOMETRY'||(['CAPTURE_DECISION_BASIS','READ_DECISION_BASIS'].includes(a?.action)&&p.field_grants.includes(a.action));
+ if(!Number.isFinite(now)||p.status!=='ACTIVE'||Date.parse(p.expires_at)<=now||!p.field_grants.includes('READ_FIELD_GEOMETRY')||s?.status!=='ACTIVE'||Date.parse(s.valid_until)<=now||!a||!allowedAction||!p.field_grants.includes(a.action)||a.actor_id!=='fdw_'+subject||a.mapping_version!=='fdw-local-mapping-v1'||a.field_id!==profile.field_id||!b||b.field_id!==profile.field_id||!Object.entries(profile.scope).every(([k,v])=>a[k]===v&&b[k]===v)||!Number.isFinite(a.valid_until_ms)||a.valid_until_ms<=now||typeof b.updated_ts_ms!=='string'||!/^\d+$/.test(b.updated_ts_ms)||typeof b.boundary_sha256!=='string'||!(/^[a-f0-9]{64}$/).test(b.boundary_sha256))return null;
  return {...s,boundary_version:b.updated_ts_ms,boundary_sha256:b.boundary_sha256};
 }
 export function customerWorkspaceS2Selection(p,subject,a,clock=Date.now){
