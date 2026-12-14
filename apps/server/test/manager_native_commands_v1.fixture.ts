@@ -1149,6 +1149,25 @@ try{
  assert.equal(measure.resource_comparison.stock_comparison.status,'NO_DECLARED_LABEL_MATCH');
  assert.equal(measure.resource_comparison.stock_comparison.actual_available_kg,null);
  assert.equal((await admin.query('SELECT count(*)::int AS n FROM public.facts')).rows[0].n,beforeCount);
+ // A declared stock count is compared only for a unique exact label with a
+ // compatible mass unit; the original plan and Basis remain unchanged.
+ grants.add('WRITE_SHARED_RESOURCES');
+ const fertilizer={...common,resource_id:'fertilizer-1',name:'Synthetic fertilizer stock',kind:'STOCK',product_label:'TEST_ONLY product',lot_ref:'fert-lot-1',location:null,quantity:2,unit:'t',counted_on:'2026-01-01'};
+ const thirdBody={...secondBody,request_id:'shared-third',expected_fact_id:second.json().item.fact_id,resources:[...secondBody.resources,fertilizer]};
+ const third=await req('POST',shared,thirdBody);assert.equal(third.statusCode,200,third.body);
+ const currentStock=await req('GET',planUrl);assert.equal(currentStock.statusCode,200,currentStock.body);
+ const currentPlan=currentStock.json().item.production_plan;
+ const compared=currentPlan.production_measures.find((m:any)=>m.fact_id===measure.fact_id);
+ assert.equal(compared.basis_fact_id,measure.basis_fact_id);assert.equal(compared.resource_comparison.source_fact_id,third.json().item.fact_id);
+ assert.equal(compared.resource_comparison.stock_comparison.status,'EXCEEDS_DECLARED_COUNT');
+ assert.equal(compared.resource_comparison.stock_comparison.required_kg,5000);assert.equal(compared.resource_comparison.stock_comparison.declared_count_kg,2000);assert.equal(compared.resource_comparison.stock_comparison.gap_kg,3000);
+ assert.equal(compared.resource_comparison.stock_comparison.actual_available_kg,null);
+ assert.ok(currentPlan.production_measures.filter((m:any)=>m.program_fact_id!==plan.fact_id).every((m:any)=>m.resource_comparison===null));
+ const fourth=await req('POST',shared,{...thirdBody,request_id:'shared-fourth',expected_fact_id:third.json().item.fact_id,resources:[...thirdBody.resources,{...fertilizer,resource_id:'fertilizer-2',lot_ref:'fert-lot-2'}]});assert.equal(fourth.statusCode,200,fourth.body);
+ const ambiguous=await req('GET',planUrl);assert.equal(ambiguous.statusCode,200,ambiguous.body);
+ const count=ambiguous.json().item.production_plan.production_measures.find((m:any)=>m.fact_id===measure.fact_id).resource_comparison.stock_comparison;
+ assert.equal(count.status,'AMBIGUOUS_DECLARED_PRODUCT_LABEL');assert.equal(count.declared_count_kg,null);assert.equal(count.gap_kg,null);
+ grants.delete('WRITE_SHARED_RESOURCES');
  assetW2Enabled=false;const revoked=await req('GET',planUrl);assert.equal(revoked.statusCode,200,revoked.body);assert.equal(revoked.json().item.production_plan.shared_resources.fact_id,null);assetW2Enabled=true;
  grants.delete('READ_SHARED_RESOURCES');const noResources=await req('GET',planUrl);assert.equal(noResources.statusCode,200,noResources.body);assert.equal(noResources.json().item.production_plan.shared_resources.fact_id,null);
  proof('FOP_NATIVE_PG_O5_SHARED_RESOURCE_SOURCE_AND_REVOKE_TEST_ONLY');
