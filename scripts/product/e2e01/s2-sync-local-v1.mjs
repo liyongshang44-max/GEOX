@@ -1,0 +1,98 @@
+// Owner-local, single-cycle composition of the existing S2 producer.
+// No schedule registration, source grant creation/renewal, IAM mutation, DB writes,
+// display publication or production activation. Independent field only.
+import {readFileSync,lstatSync,fstatSync,openSync,closeSync,unlinkSync} from 'node:fs';
+import {resolve,dirname,join,isAbsolute} from 'node:path';
+import {homedir} from 'node:os';
+import {spawnSync} from 'node:child_process';
+import {pathToFileURL} from 'node:url';
+import {customerWorkspaceProfile} from './contract.mjs';
+import {createDatabasePool} from '../../../apps/server/src/infra/database.ts';
+import {digest,sha256} from '../../../apps/server/src/domain/field/soil_csv_p2_v1.ts';
+import {validManagerPolygonV1} from '../../../apps/server/src/domain/field/manager_polygon_v1.ts';
+import {createCdseS2IncrementalV1} from '../../../apps/server/src/services/cdse_s2_incremental_v1.ts';
+import {S3CompatiblePrivateEvidenceObjectClientV1} from '../../../apps/server/src/external_evidence/s3_compatible_private_evidence_object_client_v1.ts';
+const algorithm='B08_MINUS_B04_OVER_SUM_SCL_4_5_6_POSITIVE_DENOMINATOR_NEAREST_V1';
+const need=(v,c)=>{if(!v)throw Error(c);};
+const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
+const iso=x=>typeof x==='string'&&Number.isFinite(Date.parse(x))&&new Date(Date.parse(x)).toISOString()===x;
+const read=(f,max=65536)=>{const st=lstatSync(f);need(st.isFile()&&st.size>0&&st.size<=max,'S2_LOCAL_INPUT_INVALID');const bytes=readFileSync(f);need(bytes.length===st.size,'S2_LOCAL_INPUT_CHANGED');return bytes;};
+const json=b=>JSON.parse(b.toString('utf8').replace(/^\uFEFF/,''));
+const exact=(o,keys)=>o&&typeof o==='object'&&!Array.isArray(o)&&Object.keys(o).length===keys.length&&keys.every(k=>Object.hasOwn(o,k));
+export function independentS2PrefixV1(scope,boundaryHash){return 'mcft-s2-test-only-v1/'+digest(scope)+'/'+boundaryHash+'/'+digest(algorithm);}
+export function validateIndependentS2AcquisitionV1(g,profile,policy,now){
+ const scope={...profile.scope,field_id:profile.field_id};
+ const keys=['status','test_only','production_authorized','source_processing_retention_confirmed','single_host_exclusive_confirmed','subject','scope','boundary_sha256','boundary_version','prefix','approval_ref','valid_until'];
+ need(exact(g,keys)&&g.status==='ACTIVE'&&g.test_only===true&&g.production_authorized===false&&g.source_processing_retention_confirmed===true&&g.single_host_exclusive_confirmed===true&&g.subject===profile.subject&&exact(g.scope,Object.keys(scope))&&Object.entries(scope).every(([k,v])=>g.scope[k]===v)&&hex(g.boundary_sha256)&&typeof g.boundary_version==='string'&&/^\d+$/.test(g.boundary_version)&&g.prefix===independentS2PrefixV1(scope,g.boundary_sha256)&&typeof g.approval_ref==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(g.approval_ref)&&g.approval_ref!==policy.approval_ref&&g.approval_ref!==policy.r2_s2_reference_display?.approval_ref&&g.approval_ref!==policy.r2_s2_incremental_display?.approval_ref&&iso(g.valid_until)&&Date.parse(g.valid_until)>now&&Date.parse(g.valid_until)<=Date.parse(policy.expires_at)&&policy.status==='ACTIVE'&&policy.field_grants.includes('READ_FIELD_GEOMETRY'),'S2_INDEPENDENT_ACQUISITION_NOT_CURRENT');
+ return g;
+}
+async function main(){
+ need(process.platform==='win32'&&process.argv.length===4&&process.argv[2]==='--run'&&isAbsolute(process.argv[3]),'S2_USE_RUN_ABSOLUTE_EXISTING_CONFIG');
+ const cfgPath=resolve(process.argv[3]),cfgBytes=read(cfgPath),cfg=json(cfgBytes);
+ need(cfg.customerWorkspace==='TEST_ONLY'&&cfg.r2DecisionWorkbench==='TEST_ONLY'&&typeof cfg.ownerPolicy==='string'&&isAbsolute(cfg.ownerPolicy)&&typeof cfg.subject==='string','S2_INDEPENDENT_CUSTOMER_CONFIG_REQUIRED');
+ // Owner-operated existing configuration directory: the script never creates
+ // the selection or installs credentials. No old S2 grant or credential fallback.
+ const grantPath=join(dirname(cfgPath),'s2-acquisition-selection.json');
+ const grantBytes=read(grantPath),g=json(grantBytes),policyBytes=read(cfg.ownerPolicy),policy=json(policyBytes),profile=customerWorkspaceProfile(policy,cfg.subject);
+ validateIndependentS2AcquisitionV1(g,profile,policy,Date.now());
+ const local=join(homedir(),'GEOX-E2E01-LOCAL'),dir=join(local,'s2-independent-test-only-v1');
+ need(lstatSync(dir).isDirectory(),'S2_INDEPENDENT_LOCAL_ASSETS_REQUIRED');
+ const lockPath=join(dir,digest(g.prefix)+'.lock');
+ const unchanged=()=>{need(sha256(read(cfgPath))===sha256(cfgBytes)&&sha256(read(grantPath))===sha256(grantBytes)&&sha256(read(cfg.ownerPolicy))===sha256(policyBytes),'S2_INDEPENDENT_SELECTION_CHANGED');validateIndependentS2AcquisitionV1(g,profile,policy,Date.now());};
+ const url=new URL(process.env.GEOX_E2E01_DATABASE_URL??'');
+ need(['postgres:','postgresql:'].includes(url.protocol)&&url.hostname==='127.0.0.1'&&url.port==='15435'&&url.pathname==='/landos'&&url.username==='geox_runtime_v1'&&url.password&&!url.search&&!url.hash,'S2_DATABASE_BINDING');
+ const pool=createDatabasePool(url.toString());
+ let fd;
+ const ownsLock=()=>{try{if(fd===undefined)return false;const a=fstatSync(fd),z=lstatSync(lockPath);return a.isFile()&&z.isFile()&&a.nlink>0&&a.dev===z.dev&&a.ino===z.ino;}catch{return false;}};
+ try{
+  unchanged();try{fd=openSync(lockPath,'wx',0o600);}catch(e){if(e?.code==='EEXIST')throw Error('S2_INDEPENDENT_CYCLE_BUSY_OR_RECOVERY_REQUIRED');throw e;}
+  const boundary=async()=>{
+   const c=await pool.connect();try{
+    await c.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');await c.query("SET LOCAL statement_timeout='5s'");
+    const role=await c.query("SELECT current_database() db,session_user::text actor,current_user::text current_actor,NOT (rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls) safe FROM pg_roles WHERE rolname=current_user");
+    need(role.rowCount===1&&role.rows[0].db==='landos'&&role.rows[0].actor==='geox_runtime_v1'&&role.rows[0].current_actor===role.rows[0].actor&&role.rows[0].safe,'S2_DATABASE_ROLE');
+    const s=g.scope,rows=(await c.query('SELECT p.polygon_geojson_json,p.updated_ts_ms FROM public.field_index_v1 f JOIN public.field_polygon_v1 p ON p.tenant_id=f.tenant_id AND p.field_id=f.field_id WHERE f.tenant_id=$1 AND f.project_id=$2 AND f.group_id=$3 AND f.field_id=$4',[s.tenant_id,s.project_id,s.group_id,s.field_id])).rows;
+    need(rows.length===1,'S2_CURRENT_BOUNDARY_REQUIRED');
+    const geometry=typeof rows[0].polygon_geojson_json==='string'?JSON.parse(rows[0].polygon_geojson_json):rows[0].polygon_geojson_json,updated_ts_ms=String(rows[0].updated_ts_ms),boundary_sha256=digest({geometry,updated_ts_ms});
+    need(validManagerPolygonV1(geometry)&&updated_ts_ms===g.boundary_version&&boundary_sha256===g.boundary_sha256,'S2_CURRENT_BOUNDARY_CHANGED');
+    await c.query('COMMIT');return {...s,geometry,updated_ts_ms,boundary_sha256};
+   }catch(e){await c.query('ROLLBACK').catch(()=>{});throw e;}finally{c.release();}
+  };
+  const b=await boundary();unchanged();
+  // Reject unsupported grid before OAuth, including the existing 512 limit.
+  const ring=b.geometry.coordinates[0],xs=ring.map(p=>p[0]),ys=ring.map(p=>p[1]),mid=(Math.min(...ys)+Math.max(...ys))/2;
+  need(Math.abs(mid)<80&&Math.ceil((Math.max(...xs)-Math.min(...xs))*111320*Math.cos(mid*Math.PI/180)/10)<=512&&Math.ceil((Math.max(...ys)-Math.min(...ys))*110574/10)<=512,'S2_AOI_GRID_LIMIT');
+  const assertExclusive=key=>{need(ownsLock()&&key===g.prefix,'S2_INDEPENDENT_EXCLUSIVE_SCOPE');};
+  const assertCurrent=async(expected)=>{need(digest(expected)===digest(b),'S2_INDEPENDENT_BOUNDARY_SCOPE');unchanged();assertExclusive(g.prefix);need(digest(await boundary())===digest(b),'S2_CURRENT_BOUNDARY_CHANGED');unchanged();};
+  const health=await fetch('http://127.0.0.1:9000/minio/health/ready',{redirect:'error',signal:AbortSignal.timeout(5000)});need(health.status===200,'S2_MINIO_NOT_READY');await health.body?.cancel();await assertCurrent(b);
+  // Reuse the original Windows DPAPI mechanism. Distinct, scope-pinned writer
+  // and source credential files; no credentials in args, output or GitHub.
+  const secret=(name)=>{
+   const raw=read(join(dir,name),65536);
+   const ps="$ErrorActionPreference='Stop';$s=ConvertTo-SecureString ([Console]::In.ReadToEnd());$c=New-Object System.Management.Automation.PSCredential('local',$s);[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);[Console]::Write($c.GetNetworkCredential().Password)";
+   const x=spawnSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',ps],{input:raw.toString('utf8').trim(),encoding:'utf8',windowsHide:true,timeout:15000,maxBuffer:65536});
+   need(x.status===0&&!x.error&&typeof x.stdout==='string','S2_INDEPENDENT_DPAPI_UNAVAILABLE');return JSON.parse(x.stdout);
+  };
+  const valid=v=>typeof v==='string'&&v.length>=1&&v.length<=512&&!/[\x00-\x20\x7f]/.test(v);
+  const key=digest(g.prefix),store=secret(key+'.store.dpapi');
+  need(exact(store,['prefix','bucket','region','access_key_id','secret_access_key'])&&store.prefix===g.prefix&&store.bucket==='geox-cook-test-raw'&&store.region==='us-east-1'&&valid(store.access_key_id)&&valid(store.secret_access_key),'S2_INDEPENDENT_STORE_SCOPE');
+  const client=new S3CompatiblePrivateEvidenceObjectClientV1({endpoint:'http://127.0.0.1:9000',bucket:store.bucket,region:store.region,access_key_id:store.access_key_id,secret_access_key:store.secret_access_key,allow_insecure_http_for_test:true});
+  const counts={oauth:0,catalog:0,statistics:0,process:0,s3_get:0,s3_put:0};
+  const scopeKey=k=>need(k===g.prefix+'/state.json'||k.startsWith(g.prefix+'/raw/')&&hex(k.slice((g.prefix+'/raw/').length)),'S2_OBJECT_OUTSIDE_PREFIX');
+  const objects={async getObject(k,statuses){scopeKey(k);await assertCurrent(b);counts.s3_get++;const out=await client.getObject(k,statuses);await assertCurrent(b);return out;},async putObject(x){scopeKey(x.key);await assertCurrent(b);counts.s3_put++;const out=await client.putObject(x);await assertCurrent(b);return out;}};
+  const realFetch=async(input,init)=>{
+   await assertCurrent(b);const u=new URL(typeof input==='string'?input:input.url);need(init?.method==='POST','S2_PROVIDER_METHOD');
+   const kind=u.href==='https://identity.dataspace.copernicus.eu/auth/realms/CDSE/protocol/openid-connect/token'?'oauth':u.origin==='https://sh.dataspace.copernicus.eu'?{'/catalog/v1/search':'catalog','/statistics/v1':'statistics','/process/v1':'process'}[u.pathname]:null;
+   need(kind&&counts[kind]<(kind==='oauth'||kind==='catalog'?1:3),'S2_PROVIDER_REQUEST_BUDGET');counts[kind]++;
+   const res=await fetch(input,init);await assertCurrent(b);return res;
+  };
+  const service=createCdseS2IncrementalV1({objects,assertCurrent,assertExclusive,loadRetained:async()=>null,loadCredentials:async()=>{await assertCurrent(b);const x=secret(key+'.source.dpapi');need(exact(x,['prefix','clientId','clientSecret'])&&x.prefix===g.prefix&&valid(x.clientId)&&valid(x.clientSecret),'S2_INDEPENDENT_SOURCE_SCOPE');return {clientId:x.clientId,clientSecret:x.clientSecret};},fetch:realFetch});
+  const result=await service.cycle(b);await assertCurrent(b);
+  const state=await objects.getObject(g.prefix+'/state.json',[200,404]);await assertCurrent(b);
+  console.log(JSON.stringify({status:result.status,test_only:true,production_authorized:false,scope:g.scope,boundary_sha256:b.boundary_sha256,boundary_version:b.updated_ts_ms,prefix:g.prefix,state_sha256:state.status===200?sha256(state.body):null,counts,result,display_published:false}));
+  if(!['UPDATED','MORE_NEW_SCENES','NO_NEW_SCENES','NOT_DUE'].includes(result.status))process.exitCode=2;
+ }finally{try{await pool.end();}finally{if(fd!==undefined){const owned=ownsLock();closeSync(fd);if(owned)unlinkSync(lockPath);else{console.error('S2_INDEPENDENT_LOCK_IDENTITY_CHANGED');process.exitCode=2;}}}}
+}
+if(process.argv[1]&&pathToFileURL(resolve(process.argv[1])).href===import.meta.url){
+ try{await main();}catch(e){const m=String(e?.message??'');console.error(/^(?:S2_[A-Z0-9_]+|CUSTOMER_WORKSPACE_POLICY_INVALID)$/.test(m)?m:'S2_INDEPENDENT_LOCAL_CYCLE_FAILED');process.exitCode=2;}
+}
