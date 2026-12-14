@@ -1,4 +1,5 @@
 import {composeCustomerNativeRuntimeV1} from '../src/runtime/twin_runtime/customer_native_runtime_composer_v1.js';
+import {PostgresMcftFieldTwinReadApiV1} from '../src/services/mcft_field_twin_read_api_v1.js';
 import {persistCustomerNativeRuntimeTestOnlyV1} from '../src/persistence/twin_runtime/postgres_customer_native_runtime_repository_v1.js';
 import type {CustomerScalarRuntimeConfigV1} from '../src/domain/twin_runtime/customer_scalar_runtime_config_v1.js';
 import type {ManagerBasisSourceSelectionV1} from '../src/domain/decision/manager_decision_time_basis_v1.js';
@@ -260,6 +261,8 @@ try{
  if(t14){assert.ok(realManager&&realConfig&&climateHistory);assert.equal(process.env.GEOX_RESTART_ISOLATED_KEYCLOAK,'1');authorityConfig.customerNativeTwin=t14.composition;}
  let r2Selection:ManagerBasisSourceSelectionV1|null=null;
  let r2Retained:ManagerBasisSourceSelectionV1[]=[];
+ let r2NativeDisplay=false;
+ if(!t14)authorityConfig.customerNativeTwin={readApi:new PostgresMcftFieldTwinReadApiV1(runtime),resolveGrant:async({authority:a,request_sha256})=>r2NativeDisplay&&r2Selection?.mcft&&a.actor_id===actorId&&a.field_id===f&&a.tenant_id===t&&a.project_id===p&&a.group_id===g?{permission:"TEST_ONLY_CUSTOMER_NATIVE_TWIN_DISPLAY",request_sha256,approval_ref:"test:r2-o5-native-display",checked_at:new Date().toISOString(),valid_until:new Date(Math.min(Date.now()+10000,a.valid_until_ms)).toISOString(),scope:r2Selection.scope,runtime_chain_id:r2Selection.mcft.runtime_chain_id}:null,isCurrent:()=>r2NativeDisplay};
  let intakeHistoryEnabled=false;const intakeHistorySeason='w1-browser-historical-2024';
  let ownerNativeFixture:any=null,ownerNativeDisplay=false;
  authorityConfig.ownerNativeScientific={read:async q=>ownerNativeFixture&&q.review_id===ownerNativeFixture.review_id&&q.basis_sha256===ownerNativeFixture.basis_sha256&&q.boundary_sha256===ownerNativeFixture.boundary_sha256&&digest(q.scope)===digest(ownerNativeFixture.scope)?structuredClone(ownerNativeFixture):null,resolveDisplay:async(q,a)=>ownerNativeDisplay?{permission:'ADR_A08_BOUNDED_DISPLAY',request_sha256:q.request_sha256,approval_ref:'TEST_ONLY:OWNER_NATIVE_PRESENTATION',checked_at:new Date().toISOString(),valid_until:new Date(Math.min(Date.now()+10000,a.valid_until_ms)).toISOString()}:null};
@@ -459,6 +462,21 @@ try{
  assert.equal((await req('GET',base+'/'+f+'/decision-bases/'+r2Browser.basis.fact_id)).statusCode,409);
  r2Selection=sourceGrant;
  assert.deepEqual((await req('GET',base+'/'+f+'/decision-bases/'+r2Browser.basis.fact_id)).json().item,r2Browser.basis);
+ if(!t14){
+   const activeProgram=(await req('GET',base+'/'+f+'/programs/'+r2Browser.program.payload.program_id)).json().item;
+   const exactPlan=base+'/'+f+'/programs/'+activeProgram.payload.program_id+'?view=production-plan&fact_id='+activeProgram.fact_id;
+   const absent=await req('GET',exactPlan);assert.equal(absent.statusCode,200,absent.body);
+   assert.equal(absent.json().item.production_plan.sources.mcft_reference.forecast_points,undefined);
+   r2NativeDisplay=true;
+   const connected=await req('GET',exactPlan);assert.equal(connected.statusCode,200,connected.body);
+   const mr=connected.json().item.production_plan.sources.mcft_reference;
+   assert.equal(mr.status,'EXACT_TEST_ONLY_ZONE_FORECAST_REFERENCE');assert.equal(mr.forecast_record.object_hash,pair.forecast_record.object_hash);
+   assert.equal(mr.forecast_points.length,72);assert.equal(mr.forecast_points[71].storage_mean_mm,run.forecast.points[71].storage_mean_mm);
+   assert.equal(mr.gross_irrigation_requirement_mm,null);assert.equal(mr.action_authority,false);
+   r2NativeDisplay=false;
+   assert.equal((await req('GET',exactPlan)).json().item.production_plan.sources.mcft_reference.forecast_points,undefined);
+   console.log('PASS FOP_A07_EXACT_MCFT_NATIVE_OUTPUT_WITH_INDEPENDENT_DISPLAY_TEST_ONLY');
+ }
  for(const action of r2Actions)grants.delete(action);
  // review-no-soil was created through the actual pre-season browser; use that exact existing record.
  const basisRow=(await admin.query("SELECT basis,result FROM geox_manager_v1.field_crop_review_p3_v1 WHERE tenant_id=$1 AND review_id=$2",[t,'review-no-soil'])).rows[0];

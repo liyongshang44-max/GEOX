@@ -53,7 +53,7 @@ export function registerManagerPilotModuleV1(app: FastifyInstance, pool: Pool, c
   if(config.r2DecisionWorkbench==="TEST_ONLY"){
     registerManagerFieldResourcesV1(app,pool,authority);
     registerManagerProductionInputsV1(app,pool,authority);
-    registerManagerDecisionWorkbenchV1(app,pool,authority,config.r2BasisSources);
+    registerManagerDecisionWorkbenchV1(app,pool,authority,config.r2BasisSources,config.customerNativeTwin);
     registerManagerRecordedFieldContextV1(app,pool,authority,config.r2RecordedContext);
   }
   return authority;
