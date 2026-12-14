@@ -239,7 +239,7 @@ export function customerWorkspaceProfile(p,subject){
  // the customer. The current authorized boundary is resolved at request time.
  // This is not scientific-consumption permission, or a new grant issuer.
  const env=p.r2_public_environment_source;
- if(Object.hasOwn(p,'r2_public_environment_source')&&(!exactKeys(env,['status','provider','approval_ref','valid_until'])||env.provider!=='BRO_PUBLIC_REGIONAL_SOIL'||!['ACTIVE','REVOKED'].includes(env.status)||!approved(env.approval_ref)||[p.approval_ref,w?.approval_ref,s2?.approval_ref,incremental?.approval_ref].includes(env.approval_ref)||!cookExpiry(env.valid_until)||Date.parse(env.valid_until)>Date.parse(p.expires_at)||env.status==='ACTIVE'&&(p.status!=='ACTIVE'||!p.field_grants.includes('READ_FIELD_GEOMETRY'))))throw Error('CUSTOMER_PUBLIC_ENVIRONMENT_SOURCE_INVALID');
+ if(Object.hasOwn(p,'r2_public_environment_source')&&(!exactKeys(env,['status','provider','approval_ref','valid_until'])||!['BRO_PUBLIC_REGIONAL_SOIL','ISRIC_SOILGRIDS_WCS'].includes(env.provider)||!['ACTIVE','REVOKED'].includes(env.status)||!approved(env.approval_ref)||[p.approval_ref,w?.approval_ref,s2?.approval_ref,incremental?.approval_ref].includes(env.approval_ref)||!cookExpiry(env.valid_until)||Date.parse(env.valid_until)>Date.parse(p.expires_at)||env.status==='ACTIVE'&&(p.status!=='ACTIVE'||!p.field_grants.includes('READ_FIELD_GEOMETRY'))))throw Error('CUSTOMER_PUBLIC_ENVIRONMENT_SOURCE_INVALID');
  // Existing Owner policy, separately approved retained scientific inputs. A land,
  // weather or display approval is not a scientific source-use approval.
  if(Object.hasOwn(p,'r2_production_science_sources')){

@@ -77,23 +77,57 @@ function declaredNutrientInputs(p:ProgramFactV1,report:ManagerConfirmedSoilRepor
  }
  return {inputs,selection};
 }
+// Combine only independently read, missing roles from a confirmed report.
+// The manager declaration cannot overwrite an independent source, qualify a
+// sample, or promote a regional map estimate to laboratory evidence.
 export function withDeclaredSoilScienceReaderV1(reader:ProductionScienceReaderV1|undefined,soil?:{selection:ManagerSoilReportSelectionV1;read:ManagerSoilReportReaderV1}):ProductionScienceReaderV1|undefined{
  if(!soil?.read.load||!soil.read.assertCurrent)return reader;
  const load=soil.read.load,assertCurrent=soil.read.assertCurrent,reportSelection=soil.selection;
+ const lanes=["nitrogen","phosphorus_potassium"] as const;
+ const isSoilRole=(role:string)=>lanes.some(k=>role===k+".soil");
+ const sameRef=(a:{ref:string;sha256:string},b:{ref:string;sha256:string})=>a.ref===b.ref&&sameHash(a.sha256,b.sha256);
  return async(a,p,evidence,trace,mode,selection)=>{
-  const replayDeclared=mode==="REPLAY"&&selection?.some(r=>r.role===reportRole)===true;
-  if(!replayDeclared){
-   const supplied=await reader?.(a,p,evidence,trace,mode,selection)??null;
-   // Preserve existing independent scientific sources; do not overlay unqualified declarations.
-   if(supplied||mode==="REPLAY")return supplied;
+  const pin=mode==="REPLAY"?selection?.find(r=>r.role===reportRole):undefined;
+  if(mode==="REPLAY"&&!pin)return await reader?.(a,p,evidence,trace,mode,selection)??null;
+  let supplied:Awaited<ReturnType<ProductionScienceReaderV1>>=null;
+  if(!pin){
+   supplied=await reader?.(a,p,evidence,trace,mode,selection)??null;
+   if(supplied&&lanes.every(k=>supplied!.inputs[k]?.soil!=null))return supplied;
   }
-  if(p.payload.crop_code!=="CORN"){if(replayDeclared)fail();return null;}
+  if(p.payload.crop_code!=="CORN"){if(pin)fail();return supplied;}
   if(!scopeKeys.slice(0,4).every(k=>(p.payload as any)[k]===(a as any)[k]))fail();
   const report=await load(reportSelection,mode!=="REPLAY");
   assertCurrent();
   const declared=declaredNutrientInputs(p,report,(evidence as RecordValue)?.decision_cutoff);
-  if(!declared){if(replayDeclared)fail();return null;}
-  return {...declared,assertCurrent};
+  if(!declared){if(pin)fail();return supplied;}
+  const reportRef=declared.selection[0];
+  if(pin){
+   if(!sameRef(pin,reportRef))fail();
+   const original=(selection??[]).filter(r=>r.role!==reportRole&&!(isSoilRole(r.role)&&sameRef(r,pin)));
+   if(original.length){
+    supplied=await reader?.(a,p,evidence,trace,mode,original)??null;
+    if(!supplied||digest(supplied.selection)!==digest(original))fail();
+   }
+  }
+  if(!supplied)return {...declared,assertCurrent};
+  // Do not let an ambiguous independent source masquerade as a report role
+  // during exact replay. Existing fully independent snapshots are unchanged.
+  if(supplied.selection.some(r=>r.role===reportRole||isSoilRole(r.role)&&sameRef(r,reportRef)))fail();
+  const inputs:Inputs={...supplied.inputs};
+  const refs=[...supplied.selection];
+  const additions:typeof refs=[];
+  for(const k of lanes){
+   const value=declared.inputs[k]?.soil;
+   if(inputs[k]?.soil!=null||value==null)continue;
+   const ref=declared.selection.find(r=>r.role===k+".soil");
+   if(!ref||refs.some(r=>r.role===ref.role))fail();
+   inputs[k]={...inputs[k],soil:value};
+   additions.push(ref);
+  }
+  if(!additions.length){if(pin)fail();return supplied;}
+  const verify=()=>{supplied!.assertCurrent();assertCurrent();};
+  verify();
+  return {inputs,selection:[...refs,reportRef,...additions],assertCurrent:verify};
  };
 }
 

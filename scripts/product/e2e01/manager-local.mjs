@@ -13,6 +13,7 @@ import {readRetainedS2FieldReferenceV1,readS2IncrementalFieldReferenceV1,readS2U
 import {retainedKnmiStationReferenceV1,RETAINED_E2E02_GEOMETRY_SHA256} from '../../../apps/server/src/domain/agronomy/knmi_station_history_v1.ts';
 import {parsePdokHistoricalCropReferenceV1} from '../../../apps/server/src/services/pdok_historical_crop_reference_v1.ts';
 import {resolveFieldRegionHintV1} from '../../../apps/server/src/services/field_region_hint_v1.ts';
+import {readCurrentSoilGridsPublicReferenceV1} from '../../../apps/server/src/services/soilgrids_public_reference_v1.ts';
 import {parseBroPublicSoilReferenceV1,readCurrentBroPublicSoilReferenceV1,BRO_ORIGINAL_HASHES} from '../../../apps/server/src/services/bro_public_soil_reference_v1.ts';
 import {qualifyAcceptedAdapter} from './fdw-adapter-binding.mjs';
 import {resolve,join,dirname} from 'node:path';
@@ -102,9 +103,11 @@ if(r2&&customer){
  // One approved customer-level regional service selection, no field-coordinate
  // config or reuse of historical source bytes. No data egress on absent grant.
  let entry=null,inFlight=null,attemptKey=null,retryAt=0;
- r2RecordedContext.resolvePublicSoilReference=async(a,b,region)=>{
+ const resolvePublicEnvironment=async(a,b,provider)=>{
   const select=()=>customerWorkspacePublicEnvironmentSelection(readPolicy(),cfg.subject,a,b);
-  const s=select();if(!s||region.country_code!=='NL')return null;
+  const s=select();if(!s||s.provider!==provider)return null;
+  const python=process.env.GEOX_R2_SOILGRIDS_PYTHON;
+  if(provider==='ISRIC_SOILGRIDS_WCS'&&!python?.trim())return null;
   const k=digest({binding:b,selection:s});
   const current=async()=>{
    authority.assertCurrent(a,customer.field_id,'READ_FIELD_GEOMETRY');
@@ -121,12 +124,14 @@ if(r2&&customer){
    if(!inFlight){
     if(attemptKey===k&&Date.now()<retryAt)return null;
     attemptKey=k;retryAt=Date.now()+60000;
-    inFlight=readCurrentBroPublicSoilReferenceV1(b.geometry,current).then(data=>{entry={k,data,until:Math.min(Date.now()+86400000,Date.parse(s.valid_until))};return data;}).finally(()=>{inFlight=null;});
+    inFlight=(provider==='ISRIC_SOILGRIDS_WCS'?readCurrentSoilGridsPublicReferenceV1(b.geometry,current,python):readCurrentBroPublicSoilReferenceV1(b.geometry,current)).then(data=>{entry={k,data,until:Math.min(Date.now()+86400000,Date.parse(s.valid_until))};return data;}).finally(()=>{inFlight=null;});
    }
    const data=await inFlight;await current();
    return {...data,source_display_valid_until:s.valid_until};
   }catch(e){if(e instanceof ManagerAuthorityErrorV1)throw e;return null;}
  };
+ r2RecordedContext.resolvePublicSoilReference=(a,b,region)=>region.country_code==='NL'?resolvePublicEnvironment(a,b,'BRO_PUBLIC_REGIONAL_SOIL'):null;
+ r2RecordedContext.resolvePublicSoilGridReference=(a,b)=>resolvePublicEnvironment(a,b,'ISRIC_SOILGRIDS_WCS');
 }
 const sourceDirectory=customer?undefined:process.env.GEOX_R2_RETAINED_CONTEXT_DIRECTORY;
 const pdokDirectory=customer?undefined:process.env.GEOX_R2_PDOK_SOURCE_DIRECTORY;

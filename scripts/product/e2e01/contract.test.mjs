@@ -432,6 +432,9 @@ test('independent owner-opened workspace maps real subject to separate farm and 
  assert.equal(customerWorkspacePublicEnvironmentSelection(envPolicy,customerSubject,envActor,null,()=>now),null);
  assert.deepEqual(customerWorkspacePublicEnvironmentSelection(envPolicy,customerSubject,envActor,binding,()=>now),{...env,boundary_version:binding.updated_ts_ms,boundary_sha256:binding.boundary_sha256});
  assert.equal(customerWorkspacePublicEnvironmentSelection(envPolicy,customerSubject,envActor,changedBinding,()=>now).boundary_version,'124');
+ const globalEnv={...env,provider:'ISRIC_SOILGRIDS_WCS',approval_ref:'independent-soilgrids-test'};
+ assert.deepEqual(customerWorkspacePublicEnvironmentSelection({...policy,r2_public_environment_source:globalEnv},customerSubject,envActor,changedBinding,()=>now),{...globalEnv,boundary_version:'124',boundary_sha256:changedBinding.boundary_sha256});
+ assert.throws(()=>customerWorkspaceProfile({...policy,r2_public_environment_source:{...globalEnv,provider:'UNKNOWN'}},customerSubject),/CUSTOMER_PUBLIC_ENVIRONMENT_SOURCE_INVALID/);
  for(const bad of [{...envActor,field_id:field},{...envActor,actor_id:'other'},{...envActor,action:'READ_FIELD_PROGRAM'},{...envActor,valid_until_ms:now}])assert.equal(customerWorkspacePublicEnvironmentSelection(envPolicy,customerSubject,bad,binding,()=>now),null);
  assert.equal(customerWorkspacePublicEnvironmentSelection(envPolicy,customerSubject,envActor,{...binding,tenant_id:'tenantA'},()=>now),null);
  assert.equal(customerWorkspacePublicEnvironmentSelection({...envPolicy,r2_public_environment_source:{...env,status:'REVOKED'}},customerSubject,envActor,binding,()=>now),null);

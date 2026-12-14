@@ -133,6 +133,15 @@ try{
       const cutoff=(evidence as any).decision_cutoff;
   const scope={tenant_id:t,project_id:p,group_id:g,field_id:f},season_id=program.payload.season_id;
   const mk=(id:string,body:Record<string,unknown>)=>({scope,season_id,fact_id:'science-'+scienceEpoch+'-'+id,issued_at:cutoff,content_sha256:sh([scienceEpoch,id,body]),...body});
+  if(scienceEpoch===3){
+   // Partial independent source: the original authorized P2 report reader
+   // must contribute missing nutrient roles without replacing this input.
+   const site=mk('partial-sowing-site',{region:'NL',reference_applicability:'REFERENCE_DOMAIN_MATCHED',season_start_date:'2028-04-01',season_end_date:'2028-10-01'});
+   const refs=[{role:'sowing.site',ref:site.fact_id,sha256:site.content_sha256}];
+   const chosen={inputs:{sowing:{site}},selection:refs,assertCurrent};
+   if(mode==='CAPTURE')scienceSnapshots.set(selectionKey(refs),chosen);
+   return chosen;
+  }
   const irScope={...scope,season_id,zone_id:'science-fixture-zone'},ref=(id:string)=>({ref:'science-'+scienceEpoch+'-'+id,hash:sh([scienceEpoch,id])});
   const end=new Date(Date.parse(cutoff)+86400000).toISOString(),support=ref('hydraulic');
   const inputs={
@@ -1481,6 +1490,19 @@ try{
  const o5=await req('GET',singlePath+'?view=production-plan&fact_id='+plan.fact_id);assert.equal(o5.statusCode,200,o5.body);
  assert.equal(o5.json().item.production_plan.science_reference.result.results.nitrogen.status,'NOT_EVALUATED');
  assert.ok(!o5.json().item.production_plan.source_bound_measure_templates.some((x:any)=>x.binding.science_candidate_id==='N_BASE_REFERENCE'||x.binding.science_candidate_id==='P_BASE_REFERENCE'));
+ scienceEpoch=3;
+ const mixed=await capture(b,'adr-native-report-science-mixed'),mixedScience=mixed.basis.manager_production_science;
+ assert.deepEqual(mixedScience.selection.map((r:any)=>r.role),['sowing.site','manager_report.declared_support','nitrogen.soil','phosphorus_potassium.soil']);
+ assert.equal(mixedScience.selection[0].ref,'science-3-partial-sowing-site');
+ assert.ok(mixedScience.selection.slice(1).every((r:any)=>r.ref===b.confirmation_fact_id&&r.sha256===b.candidate_sha256));
+ assert.equal(mixedScience.result.results.nitrogen.status,'NOT_EVALUATED');
+ assert.equal(mixedScience.result.results.phosphorus_potassium.status,'NOT_EVALUATED');
+ const mixedPath=bp+'/'+mixed.fact_id,afterMixed=await cnt();
+ assert.deepEqual((await req('GET',mixedPath)).json().item,mixed);
+ assert.deepEqual((await req('GET',oldPath)).json().item,one);
+ grants.delete('READ_SOIL_DOCUMENT');assert.equal((await req('GET',mixedPath)).statusCode,403);
+ grants.add('READ_SOIL_DOCUMENT');assert.deepEqual(await cnt(),afterMixed);
+ scienceEpoch=0;
  proof('ADR_FOP_NATIVE_PG_CONFIRMED_NPK_REPORT_SOURCE_READ_CORRECTION_REPLAY_REVOKE_TEST_ONLY');
  }
 
