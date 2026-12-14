@@ -1,6 +1,8 @@
 import {evaluatePreseasonSoilAcidityV1} from '../src/domain/agronomy/preseason-soil-acidity-v1.mjs';
 // Real native Commercial schema and CAP07 trigger; only identity/directory are injected test ports.
 import assert from 'node:assert/strict';
+import {createHash as assetPreviewHash} from 'node:crypto';
+import {previewDeereOnlineFieldV1} from '../src/adapters/external_operations/john_deere/deere_online_field_preview_v1.js';
 import {readFileSync as readAssetSample} from 'node:fs';
 import {replayDeereSandboxSampleV1} from '../src/adapters/external_operations/john_deere/deere_sandbox_sample_replay_v1.js';
 import Fastify from 'fastify';
@@ -28,6 +30,7 @@ const member={...tenant,id:'member'}, issuer='https://idp.fixture.invalid';
 const t='p6_native_t',p='p6_native_p',g='p6_native_g',f='p6_native_f';
 const assetW2Field='asset-w2-independent-fixture';let assetW2Enabled=false;
 const archiveField='asset-archive-no-season-fixture';let archiveEnabled=false;
+const deereImportField='asset-deere-independent-fixture';let deereImportEnabled=false;
 const issued=new WeakSet<object>();let active=true,allowCreate=false,wrongGroup=false;
 const grants=new Set<ManagerActionV1>();
 let inventoryMode:'normal'|'unavailable'|'stale'|'other-subject'|'duplicate'|'wrong-action'='normal';
@@ -38,7 +41,7 @@ const identity:FormalIdentityPortV1={kind:'FORMAL_PROVIDER_NEUTRAL_IDENTITY',
  invalidate(ctx){issued.delete(ctx as object);}
 };
 const authorityConfig:ManagerPilotCompositionV1={identity,issuer,canonicalTenantRef:tenant,async resolveLandGrant({field_id,action}){
- if(action==='CREATE_FIELD'?!allowCreate:(field_id!==f&&!(assetW2Enabled&&field_id===assetW2Field)&&!(archiveEnabled&&field_id===archiveField))||!grants.has(action))return null;
+ if(action==='CREATE_FIELD'?!allowCreate:(field_id!==f&&!(assetW2Enabled&&field_id===assetW2Field)&&!(archiveEnabled&&field_id===archiveField)&&!(deereImportEnabled&&field_id===deereImportField))||!grants.has(action))return null;
  const now=Date.now();return {status:'ACTIVE',issuer,subject:'human-native',canonical_tenant_ref:tenant,membership_ref:member,mapping_version:'1',source_ref:{...tenant,id:'grant'},actor_id:'p6_native_actor',tenant_id:t,project_id:p,group_id:wrongGroup?'other':g,field_id,action,checked_at:new Date(now).toISOString(),valid_until:new Date(now+30000).toISOString()} as GeoxLandGrantV1;
 }};
 authorityConfig.resolveLandInventory=async({assertion})=>{
@@ -107,6 +110,8 @@ try{
   const scope={tenant_id:t,project_id:p,group_id:g,field_id:assetW2Field};
   return evaluatePreseasonSoilAcidityV1({target:{test_only:true,evidence_mode:'ISOLATED_FIXTURE',region:'US-DE',soil_class:'MINERAL',crop_code:'CORN',product_type:'GRAIN_MAIZE',scope},report_scope:scope,expected_report:report.metadata,report});
  }};
+ const importSource={provider:'JOHN_DEERE_OPERATIONS_CENTER',environment:'SANDBOX_ENDPOINT',external_organization_id:'123',external_field_id:'synthetic-external-field',external_boundary_id:'synthetic-boundary',receipt_sha256:'a'.repeat(64),field_sha256:'b'.repeat(64),boundaries_sha256:'c'.repeat(64),geometry_sha256:'d'.repeat(64),source_class:'OWNER_RETAINED_ONLINE_GET_RECEIPT'} as const;
+ authorityConfig.r2FieldImport=(_a,fid)=>fid===deereImportField?importSource:undefined;
  registerManagerPilotModuleV1(app,runtime,authorityConfig);await app.ready();
  const create={field_id:f,name:'native fixture land',area_ha:2};
  assert.equal((await req('POST',base,create,'')).statusCode,401);
@@ -1198,5 +1203,73 @@ try{
  assetW2Enabled=false;assert.equal((await req('GET',shared)).statusCode,403);assetW2Enabled=true;
  grants.delete('WRITE_SHARED_RESOURCES');grants.delete('READ_SHARED_RESOURCES');
  proof('ASSET_NATIVE_PG_FOP_IMPLEMENTATION_INPUTS_EXACT_VERSION_UNITS_AND_UNKNOWN_ACTUALS_TEST_ONLY');
+ }
+ { // Deere isolated fixture locals.
+ active=true;wrongGroup=false;
+ // Synthetic schema-only fixture; actual owner originals stay outside GitHub.
+ const previewOrg='123',previewField='00000000-0000-0000-0000-000000000001',previewBoundary='00000000-0000-0000-0000-000000000002';
+ const previewRoot='/organizations/'+previewOrg+'/fields/'+previewField,previewHost='https://sandboxapi.deere.com/platform',previewUri=previewHost+previewRoot,previewOrgUri=previewHost+'/organizations/'+previewOrg;
+ const previewAt='2026-01-01T00:00:00.000Z';
+ const pl=(rel:string,uri:string)=>({rel,uri});
+ const pb=(x:unknown)=>Buffer.from(JSON.stringify(x));
+ const previewF=pb({'@type':'Field',id:previewField,name:'Synthetic fixture',archived:false,lastModifiedTime:previewAt,links:[pl('self',previewUri),pl('owningOrganization',previewOrgUri),pl('boundaries',previewUri+'/boundaries'),pl('fieldOperation',previewUri+'/fieldOperations'),pl('activeBoundary',previewUri+'/boundaries/'+previewBoundary)]});
+ const previewB=pb({total:1,links:[pl('self',previewUri+'/boundaries')],values:[{'@type':'Boundary',id:previewBoundary,active:true,archived:false,createdTime:previewAt,modifiedTime:previewAt,sourceType:'HandDrawn',irrigated:false,area:{unit:'ha',valueAsDouble:1},workableArea:{unit:'ha',valueAsDouble:1},links:[pl('self',previewUri+'/boundaries/'+previewBoundary),pl('field',previewUri),pl('owningOrganization',previewOrgUri)],multipolygons:[{rings:[{type:'exterior',points:[{lon:1,lat:1},{lon:1.001,lat:1},{lon:1.001,lat:1.001},{lon:1,lat:1.001},{lon:1,lat:1}]}]}]}]});
+ const previewO=pb({total:0,values:[],links:[pl('self',previewUri+'/fieldOperations')]});
+ const previewReq=(name:string,path:string,original_file:string|null,bytes:Buffer)=>({name,path,original_file,method:'GET',http_status:200,started_utc:previewAt,received_utc:previewAt,bytes:bytes.length,response_sha256:assetPreviewHash('sha256').update(bytes).digest('hex')});
+ const previewR={schema:'geox.asset.deere.online-read.v1',environment:'SANDBOX_ENDPOINT',result:'ONLINE_FIELD_READ_PASS',error_code:null,test_only:true,production_hold:true,originals_retained:true,geox_db_written:false,canonical_field_binding:null,org_id:previewOrg,field_id:previewField,started_utc:previewAt,finished_utc:previewAt,boundary_page_count:1,operations_page_count:0,operations_reported_total:0,operations_next_page_present:false,requests:[previewReq('organizations','/organizations',null,pb({})),previewReq('field',previewRoot,'field.json',previewF),previewReq('boundaries',previewRoot+'/boundaries','boundaries.json',previewB),previewReq('fieldOperations',previewRoot+'/fieldOperations','fieldOperations.json',previewO)]};
+ const previewArgs={receipt:pb(previewR),field:previewF,boundaries:previewB,fieldOperations:previewO};
+ const preview=previewDeereOnlineFieldV1(previewArgs);
+ assert.equal(preview.external_identity.field_id,previewField);assert.equal(preview.boundary.geometry.coordinates[0][1][0],1.001);assert.ok(preview.boundary.derived_area_ha>0);assert.equal(preview.operations.returned_total,0);assert.equal(preview.canonical_field_binding,null);assert.equal(preview.action_authority,false);
+ assert.throws(()=>previewDeereOnlineFieldV1({...previewArgs,field:Buffer.concat([previewF,Buffer.from(' ')])}),/DEERE_PREVIEW_HASH/);
+ assert.throws(()=>previewDeereOnlineFieldV1({...previewArgs,receipt:pb({...previewR,field_id:previewBoundary})}),/DEERE_PREVIEW_REQUEST/);
+ assert.throws(()=>previewDeereOnlineFieldV1({...previewArgs,receipt:pb({...previewR,canonical_field_binding:'forged'})}),/DEERE_PREVIEW_RECEIPT/);
+ proof('ASSET_DEERE_ONLINE_RETAINED_FIELD_PREVIEW_TEST_ONLY');
+ const preserved=(await admin.query("SELECT to_jsonb(x) AS row FROM public.field_index_v1 x WHERE tenant_id=$1 AND field_id<>$2 ORDER BY field_id",[t,deereImportField])).rows;
+ deereImportEnabled=true;allowCreate=true;
+ const imported=await req('POST',base,{field_id:deereImportField,name:'Synthetic Deere import',area_ha:null});assert.equal(imported.statusCode,200,imported.body);assert.equal(imported.json().field_access_grant_issued,false);
+ const again=await req('POST',base,{field_id:deereImportField,name:'Synthetic Deere import',area_ha:null});assert.equal(again.statusCode,200,again.body);assert.equal(again.json().idempotent_replay,true);
+ grants.add('READ_FIELD_GEOMETRY');grants.add('UPDATE_FIELD');
+ const importedBefore=await req('GET',base+'/'+deereImportField+'/geometry');assert.equal(importedBefore.statusCode,200,importedBefore.body);assert.equal(importedBefore.json().geometry,null);
+ const importedBody={polygon_geojson:preview.boundary.geometry,expected_updated_ts_ms:importedBefore.json().field_updated_ts_ms};
+ const importedUpdate=await req('PUT',base+'/'+deereImportField,importedBody);assert.equal(importedUpdate.statusCode,200,importedUpdate.body);
+ const importedAfter=await req('GET',base+'/'+deereImportField+'/geometry');assert.deepEqual(importedAfter.json().geometry,preview.boundary.geometry);
+ assert.equal((await req('PUT',base+'/'+deereImportField,{...importedBody,expected_updated_ts_ms:importedAfter.json().field_updated_ts_ms})).statusCode,409);
+ const importFacts=(await admin.query("SELECT record_json FROM public.facts WHERE record_json->'entity'->>'tenant_id'=$1 AND record_json->'entity'->>'field_id'=$2 ORDER BY occurred_at",[t,deereImportField])).rows;assert.equal(importFacts.length,2);assert.ok(importFacts.every(x=>JSON.stringify(x.record_json.payload.external_source)===JSON.stringify(importSource)||Object.entries(importSource).every(([k,v])=>x.record_json.payload.external_source[k]===v)));
+ assert.deepEqual((await admin.query("SELECT to_jsonb(x) AS row FROM public.field_index_v1 x WHERE tenant_id=$1 AND field_id<>$2 ORDER BY field_id",[t,deereImportField])).rows,preserved);
+ allowCreate=false;grants.delete('UPDATE_FIELD');assert.equal((await req('PUT',base+'/'+deereImportField,importedBody)).statusCode,403);
+ proof('ASSET_DEERE_NATIVE_P1_IMPORT_SOURCE_AND_OLD_FIELDS_PRESERVED_TEST_ONLY');
+ { // Injected transport only; no real network, no secret, no Windows DPAPI claim.
+ const {syncDeereOnceV1,target}=await import('../../../scripts/product/e2e01/deere-sync-v1.mjs');
+ let clock=Date.parse('2026-12-13T10:00:00Z'),state:any=null,rotations=0,calls=0;
+ let grant={...target,active:true,test_only:true,production_hold:true,expires_at:'2026-12-14T10:00:00Z'};
+ let credential={client_id:'fixture-client',client_secret:'fixture-secret',refresh_token:'fixture-refresh'};
+ const objects=new Map<string,Buffer>();
+ const root='https://sandboxapi.deere.com/platform/organizations/'+target.org_id+'/fields/'+target.field_id;
+ const org='https://sandboxapi.deere.com/platform/organizations/'+target.org_id, boundary='fixture-boundary';
+ const port={clock:()=>clock,readGrant:()=>grant,readState:()=>state,readCredentials:()=>credential,saveCredentials:(x:any)=>{rotations++;credential=x;},saveState:(x:any)=>{state=x;},putObject:(h:string,b:Buffer)=>{if(objects.has(h))return false;objects.set(h,b);return true;},request:async(url:string,init:any)=>{
+  calls++;let body:any;
+  if(init.method==='POST'){const form=new URLSearchParams(init.body);assert.equal(form.get('refresh_token'),credential.refresh_token);assert.equal(form.get('redirect_uri'),'https://oauth.pstmn.io/v1/callback');assert.equal(form.get('scope'),'ag1 ag2 eq1 offline_access');assert.equal(form.get('grant_type'),'refresh_token');body={access_token:'fixture-access',token_type:'Bearer',expires_in:3600,refresh_token:'fixture-next'};}
+  else if(url===root)body={'@type':'Field',id:target.field_id,archived:false,links:[pl('self',root),pl('owningOrganization',org),pl('activeBoundary',root+'/boundaries/'+boundary)]};
+  else if(url===root+'/boundaries')body={total:1,links:[pl('self',url)],values:[{id:boundary,active:true,archived:false,links:[pl('self',root+'/boundaries/'+boundary),pl('field',root),pl('owningOrganization',org)]}]};
+  else{assert.equal(url,root+'/fieldOperations');body={total:0,values:[],links:[pl('self',url)]};}
+  return {status:200,bytes:Buffer.from(JSON.stringify(body))};
+ }};
+ const first=await syncDeereOnceV1(port);assert.equal(first.status,'UPDATED');assert.equal(first.counts.new_objects,3);assert.equal(rotations,1);assert.equal(calls,4);
+ const early=await syncDeereOnceV1(port);assert.equal(early.status,'NOT_DUE');assert.equal(calls,4);
+ clock+=3600001;const second=await syncDeereOnceV1(port);assert.equal(second.status,'UNCHANGED');assert.equal(second.counts.new_objects,0);assert.equal(calls,8);
+ clock+=3600001;const prior=state;const denied=await syncDeereOnceV1({...port,request:async()=>({status:401,bytes:Buffer.from('{}')})});assert.equal(denied.status,'REAUTH_REQUIRED');assert.equal(denied.oauth_error,'UNCLASSIFIED');assert.equal(state,prior);
+ const badGrant=await syncDeereOnceV1({...port,request:async()=>({status:400,bytes:Buffer.from(JSON.stringify({error:'invalid_grant',error_description:'fixture secret must not appear'}))})});assert.equal(badGrant.status,'REAUTH_REQUIRED');assert.equal(badGrant.oauth_error,'invalid_grant');assert.equal(badGrant.counts.oauth,1);assert.equal(badGrant.counts.get,0);assert.equal(state,prior);assert.ok(!JSON.stringify(badGrant).includes('fixture secret'));
+ // A second page must stay on the exact field operations endpoint.
+ const beforeBadPage=state;const badPage=await syncDeereOnceV1({...port,request:async(url:string,init:any)=>{
+  if(url===root+'/fieldOperations')return {status:200,bytes:Buffer.from(JSON.stringify({total:1,values:[],links:[pl('self',url),pl('next','https://untrusted.invalid/fieldOperations?page=2')]}))};
+  return port.request(url,init);
+ }});assert.equal(badPage.status,'OPERATION_PAGE_SCOPE');assert.equal(state,beforeBadPage);
+ const beforeRevoke=calls;
+ grant={...grant,active:false};const revoked=await syncDeereOnceV1(port);assert.equal(revoked.status,'SOURCE_GRANT_INACTIVE');assert.equal(calls,beforeRevoke);
+ proof('ASSET_DEERE_BOUNDED_SYNC_REFRESH_ROTATION_INCREMENTAL_RECOVERY_TEST_ONLY');
+ }
+
+
+
  }
 }finally{await app.close();await runtime.end();await admin.end();}

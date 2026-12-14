@@ -1,6 +1,13 @@
 import {createHash} from 'node:crypto';
 export const field='field_geox_e2e01_001';
 export const w123Field='field_test_w123_corn_100ha';
+export const deereField='field_deere_sandbox_9593400_6f6c9453-a32c-432c-a285-71a7ec4099bb';
+export const deereName='GEOXFIELD';
+const deereReceipt='f91ad21780db8efb2be6be7dcf1fb1f26f76111232da5f11721793f05d1fe33b';
+const deerePolicy=p=>p?.r2_deere_test_field;
+const deereActive=p=>p?.phase==='FIELD'&&deerePolicy(p)?.status==='ACTIVE';
+const deereActions=['READ_FIELD_GEOMETRY','UPDATE_FIELD'];
+
 export const scope=Object.freeze({tenant_id:'tenant_geox_e2e01',project_id:'project_geox_e2e01',group_id:'group_geox_e2e01'});
 export const issuer='https://auth.fdw.localhost:18443/realms/fdw-local';
 export const tenant=Object.freeze({issuer,id:'fdw-local-tenant-a',version:'1'});
@@ -26,6 +33,8 @@ export function managerRoute(method,path,r2=false){
  if(typeof path!=='string'||path.includes('?')||path.includes('%')||path.includes('\\'))return false;
  if(r2===true){
   const w=base+'/'+w123Field,ws='/api/v1/fields/'+w123Field+'/soil-documents';
+  if(path===base+'/'+deereField)return method==='PUT';
+  if(path===base+'/'+deereField+'/geometry')return method==='GET';
   if(path===f+'/asset-archive'||path===f+'/shared-resources')return method==='GET'||method==='POST';
   if(path===f+'/resources')return method==='GET';
   if(new RegExp('^'+f+'/seasons/'+id+'/production-inputs$').test(path))return method==='GET'||method==='POST';
@@ -76,8 +85,8 @@ export function managerRoute(method,path,r2=false){
  return false;
 }
 export function createBodyAllowed(body,r2=false,policy=null){
- const target=r2===true&&policy&&w123Active(policy)&&w123Policy(policy).create_status==='ACTIVE'?w123Field:field;
- return !!body&&typeof body==='object'&&!Array.isArray(body)&&body.field_id===target&&Object.keys(body).every(k=>['field_id','name','area_ha'].includes(k))&&(target!==w123Field||body.area_ha==null&&body.name==='TEST_ONLY 100 ha corn scenario');
+ const target=r2===true&&deereActive(policy)&&deerePolicy(policy).create_status==='ACTIVE'?deereField:r2===true&&policy&&w123Active(policy)&&w123Policy(policy).create_status==='ACTIVE'?w123Field:field;
+ return !!body&&typeof body==='object'&&!Array.isArray(body)&&body.field_id===target&&Object.keys(body).every(k=>['field_id','name','area_ha'].includes(k))&&(target!==w123Field||body.area_ha==null&&body.name==='TEST_ONLY 100 ha corn scenario')&&(target!==deereField||body.area_ha==null&&body.name===deereName);
 }
 const same=(a,b)=>!!a&&a.issuer===b.issuer&&a.id===b.id&&a.version===b.version;
 export function validatePolicy(p,subject,r2=false){
@@ -90,6 +99,8 @@ export function validatePolicy(p,subject,r2=false){
  if(h!==undefined&&(r2!==true||p.phase!=='FIELD'||!h||typeof h!=='object'||Array.isArray(h)||Object.keys(h).length!==5||h.field_id!==field||typeof h.season_id!=='string'||!new RegExp('^'+id+'$').test(h.season_id)||!['ACTIVE','REVOKED'].includes(h.status)||typeof h.expires_at!=='string'||!Number.isFinite(Date.parse(h.expires_at))||!Array.isArray(h.actions)||new Set(h.actions).size!==h.actions.length||!h.actions.every(x=>historyActions.includes(x))||h.actions.includes('WRITE_HISTORICAL_PRODUCTION')&&!h.actions.includes('READ_HISTORICAL_PRODUCTION')||h.status==='REVOKED'&&h.actions.length))throw Error('E2E01_HISTORICAL_PRODUCTION_POLICY_INVALID');
  const w=w123Policy(p);
  if(w!==undefined&&(r2!==true||p.phase!=='FIELD'||p.create_status!=='REVOKED'||!w||typeof w!=='object'||Array.isArray(w)||Object.keys(w).length!==4||w.field_id!==w123Field||!['ACTIVE','REVOKED'].includes(w.status)||!['ACTIVE','REVOKED'].includes(w.create_status)||!Array.isArray(w.field_grants)||new Set(w.field_grants).size!==w.field_grants.length||!w.field_grants.every(x=>w123Actions.includes(x))||w.status==='REVOKED'&&(w.create_status!=='REVOKED'||w.field_grants.length)))throw Error('E2E01_W123_TEST_POLICY_INVALID');
+ const d=deerePolicy(p);
+ if(d!==undefined&&(r2!==true||p.phase!=='FIELD'||p.create_status!=='REVOKED'||!exactKeys(d,['field_id','status','create_status','field_grants','receipt_sha256','geometry_sha256'])||d.field_id!==deereField||!['ACTIVE','REVOKED'].includes(d.status)||!['ACTIVE','REVOKED'].includes(d.create_status)||d.receipt_sha256!==deereReceipt||typeof d.geometry_sha256!=='string'||! /^[a-f0-9]{64}$/.test(d.geometry_sha256)||!Array.isArray(d.field_grants)||new Set(d.field_grants).size!==d.field_grants.length||!d.field_grants.every(x=>deereActions.includes(x))||d.status==='REVOKED'&&(d.create_status!=='REVOKED'||d.field_grants.length)||d.create_status==='ACTIVE'&&w123Active(p)&&w123Policy(p).create_status==='ACTIVE'))throw Error('E2E01_DEERE_TEST_POLICY_INVALID');
  return p;
 }
 export function directory(readPolicy,subject,fieldExists,clock=Date.now,r2=false){
@@ -103,7 +114,11 @@ export function directory(readPolicy,subject,fieldExists,clock=Date.now,r2=false
  return {
   async resolveLandGrant({assertion,field_id,action}){
    const d=load(assertion);if(!d)return null;
-   if(action==='CREATE_FIELD')return field_id===null&&((['PREWRITE','CREATE'].includes(d.p.phase)&&d.p.create_status==='ACTIVE')||(r2===true&&w123Active(d.p)&&w123Policy(d.p).create_status==='ACTIVE'))?grant(d,action,null):null;
+   if(action==='CREATE_FIELD')return field_id===null&&((['PREWRITE','CREATE'].includes(d.p.phase)&&d.p.create_status==='ACTIVE')||(r2===true&&w123Active(d.p)&&w123Policy(d.p).create_status==='ACTIVE')||(r2===true&&deereActive(d.p)&&deerePolicy(d.p).create_status==='ACTIVE'))?grant(d,action,null):null;
+   if(field_id===deereField&&r2===true&&deereActive(d.p)){
+    if(!deerePolicy(d.p).field_grants.includes(action)||!await fieldExists(deereField))return null;
+    const next=load(assertion);return next&&next.common.source_ref.version===d.common.source_ref.version&&deereActive(next.p)?grant(next,action,deereField):null;
+   }
    if(field_id===w123Field&&r2===true&&w123Active(d.p))return w123Policy(d.p).field_grants.includes(action)&&await fieldExists(w123Field)?grant(d,action,w123Field):null;
    if(historyActions.includes(action)){
     if(field_id!==field||!historyActive(d.p,clock())||!historyPolicy(d.p).actions.includes(action)||!await fieldExists(field))return null;
@@ -116,6 +131,10 @@ export function directory(readPolicy,subject,fieldExists,clock=Date.now,r2=false
    const d=load(assertion);if(!d)return null;
    const grants=d.p.phase==='FIELD'&&d.p.field_grants.includes('READ_FIELD_GEOMETRY')&&await fieldExists(field)?[grant(d,'READ_FIELD_GEOMETRY',field)]:[];
    if(r2===true&&w123Active(d.p)&&w123Policy(d.p).field_grants.includes('READ_FIELD_GEOMETRY')&&await fieldExists(w123Field))grants.push(grant(d,'READ_FIELD_GEOMETRY',w123Field));
+   if(r2===true&&deereActive(d.p)&&deerePolicy(d.p).field_grants.includes('READ_FIELD_GEOMETRY')&&await fieldExists(deereField)){
+    const next=load(assertion);if(!next||next.common.source_ref.version!==d.common.source_ref.version)return null;
+    grants.push(grant(next,'READ_FIELD_GEOMETRY',deereField));
+   }
    return {...d.common,purpose:'LIST_MANAGED_FIELDS',grants};
   }
  };
