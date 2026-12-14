@@ -136,7 +136,11 @@ export function registerManagerDecisionWorkbenchV1(app:FastifyInstance,pool:Pool
        const saved=latest.basis.manager_production_evidence;
        if(saved){
          const program=await readExactManagerProgramV1(c,grants[0],draft.program_id,draft.program_fact_id);
-         const evidence=await cfg.readProductionEvidence!(grants[1],program,latest.basis.decision_time,saved.selection,"CAPTURE");
+         const evidenceCutoff=saved.result?.decision_cutoff;
+         if(typeof evidenceCutoff!=="string"||!Number.isFinite(Date.parse(evidenceCutoff))||
+            Date.parse(evidenceCutoff)>Date.parse(latest.basis.decision_time))
+           throw new SoilWorkHoldV1(409,"WORK_SCIENCE_SOURCE_CHANGED");
+         const evidence=await cfg.readProductionEvidence!(grants[1],program,evidenceCutoff,saved.selection,"CAPTURE");
          const sc=latest.basis.manager_production_science;
          if(sc){
            const selection=managerSoilReportSelectionV1.safeParse({document_id:latest.basis.manager_soil_report?.document_id,revision:latest.basis.manager_soil_report?.revision,candidate_sha256:latest.basis.manager_soil_report?.candidate_sha256});
