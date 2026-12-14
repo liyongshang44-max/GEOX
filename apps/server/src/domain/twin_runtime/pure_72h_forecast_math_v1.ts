@@ -582,7 +582,7 @@ export function projectCustomerNativeProductionReferenceV1(input:{
 // Unmet ET means the existing model's storage constraint, not crop stress.
 export function projectCustomerNativeScenarioComparisonV1(scenario:ReturnType<typeof executePv03PersistedPredictionScenariosV1>){
  const options=scenario.options.map(o=>({scenario_id:o.scenario_id,events:o.events,modeled:summarizeProductionTrajectoryV1(o.points)}));
- const delay_comparisons=[];
+ const delay_comparisons:{earlier_scenario_id:string;later_scenario_id:string;earlier_at:string;later_at:string;same_assumed_effective_irrigation_mm:string;delay_hours:number;terminal_depletion_delta_mm:string;peak_depletion_delta_mm:string;unmet_model_et_delta_mm:string}[]=[];
  const delta=(a:string,b:string)=>formatFixedDecimalV1(parseFixedDecimalV1(a,6)-parseFixedDecimalV1(b,6),6);
  for(const earlier of options)for(const later of options){
   if(earlier.events.length!==1||later.events.length!==1)continue;
