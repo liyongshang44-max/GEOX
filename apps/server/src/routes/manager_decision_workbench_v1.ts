@@ -335,7 +335,7 @@ export function registerManagerDecisionWorkbenchV1(app:FastifyInstance,pool:Pool
    };
    const sourceBoundTemplates=basis&&retained?.manager_production_evidence&&!!sg&&!!seasonal&&(retained.manager_production_evidence.result?.seasonal_ref?.fact_id??null)===(v?.fact_id??null)?(["SOWING","BASE_FERTILIZATION","TOP_DRESSING","IRRIGATION"] as const).flatMap(kind=>{
      const selected=(retained.manager_production_science?.result?.candidates??[]).filter((x:any)=>x.measure?.kind===kind);
-     return selected.length?selected.map((x:any)=>prepareSourceBoundMeasureV1(p,basis,kind,x.candidate_id)):[prepareSourceBoundMeasureV1(p,basis,kind)];
+     return selected.length?selected.map((x:any)=>prepareSourceBoundMeasureV1(p,basis,kind,x.candidate_id)):retained.manager_production_science?[]:[prepareSourceBoundMeasureV1(p,basis,kind)];
    }):[];
    const productionMeasures=await Promise.all(measureRecords.map(async x=>{
      const saved=await recordProductionMeasureFeedbackV1(c,measureScope,program,x.fact_id,undefined,measurePorts,false,measureRecords);
