@@ -416,6 +416,16 @@ test('independent owner-opened workspace maps real subject to separate farm and 
  assert.equal(customerWorkspaceS2Selection({...satPolicy,r2_s2_reference_display:{...s2,status:'REVOKED'}},customerSubject,actor,()=>now),null);
  assert.throws(()=>customerWorkspaceProfile({...policy,r2_s2_reference_display:{...s2,receipt_sha256s:['d'.repeat(64),'d'.repeat(64)]}},customerSubject),/CUSTOMER_S2_SOURCE_INVALID/);
  assert.throws(()=>customerWorkspaceProfile({...policy,r2_s2_reference_display:{...s2,valid_until:'2026-12-16T09:00:00Z'}},customerSubject),/CUSTOMER_S2_SOURCE_INVALID/);
+ const {receipt_sha256s:unusedReceipts,...s2Common}=s2;
+ const incremental={...s2Common,provider:'CDSE_S2_UNSEEDED_INCREMENTAL'};
+ const incrementalPolicy={...policy,r2_s2_incremental_display:incremental};
+ assert.deepEqual(customerWorkspaceS2Selection(incrementalPolicy,customerSubject,actor,()=>now),incremental);
+ assert.equal(customerWorkspaceS2Selection(incrementalPolicy,customerSubject,{...actor,field_id:field},()=>now),null);
+ assert.equal(customerWorkspaceS2Selection(incrementalPolicy,customerSubject,actor,()=>Date.parse(incremental.valid_until)),null);
+ assert.equal(customerWorkspaceS2Selection({...incrementalPolicy,r2_s2_incremental_display:{...incremental,status:'REVOKED'}},customerSubject,actor,()=>now),null);
+ for(const bad of [{...incremental,field_id:field},{...incremental,approval_ref:''},{...incremental,valid_until:'2026-12-16T09:00:00Z'},{...incremental,receipt_sha256s:[]},{...incremental,provider:'UNKNOWN'}])assert.throws(()=>customerWorkspaceProfile({...policy,r2_s2_incremental_display:bad},customerSubject),/CUSTOMER_S2_INCREMENTAL_SOURCE_INVALID/);
+ assert.throws(()=>customerWorkspaceProfile({...satPolicy,r2_s2_incremental_display:incremental},customerSubject),/CUSTOMER_S2_INCREMENTAL_SOURCE_INVALID/);
+ assert.throws(()=>customerWorkspaceProfile({...policy,r2_s2_reference_display:{...s2,receipt_sha256s:[]}},customerSubject),/CUSTOMER_S2_SOURCE_INVALID/);
  assert(customerWorkspaceRoute('POST',root+profile.field_id+'/work-records',profile.field_id));
  assert(!customerWorkspaceRoute('GET',root+field+'/geometry',profile.field_id));
  assert(!customerWorkspaceRoute('POST',root+profile.field_id+'/customer-native-twin/scenarios',profile.field_id));

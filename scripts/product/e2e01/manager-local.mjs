@@ -9,7 +9,7 @@ import {createHash} from 'node:crypto';
 import {createExactFieldWeatherRefreshV1} from '../../../apps/server/src/services/weather_provider_v1.ts';
 import {digest} from '../../../apps/server/src/domain/field/soil_csv_p2_v1.ts';
 import {S3CompatiblePrivateEvidenceObjectClientV1} from '../../../apps/server/src/external_evidence/s3_compatible_private_evidence_object_client_v1.ts';
-import {readRetainedS2FieldReferenceV1,readS2IncrementalFieldReferenceV1} from '../../../apps/server/src/services/retained_s2_field_reference_v1.ts';
+import {readRetainedS2FieldReferenceV1,readS2IncrementalFieldReferenceV1,readS2UnseededIncrementalFieldReferenceV1} from '../../../apps/server/src/services/retained_s2_field_reference_v1.ts';
 import {retainedKnmiStationReferenceV1,RETAINED_E2E02_GEOMETRY_SHA256} from '../../../apps/server/src/domain/agronomy/knmi_station_history_v1.ts';
 import {parsePdokHistoricalCropReferenceV1} from '../../../apps/server/src/services/pdok_historical_crop_reference_v1.ts';
 import {parseBroPublicSoilReferenceV1,BRO_ORIGINAL_HASHES} from '../../../apps/server/src/services/bro_public_soil_reference_v1.ts';
@@ -152,19 +152,42 @@ if(r2&&!customer&&cfg.ownerS2Reference){
   console.log('R2_RETAINED_S2_SOURCE_READY=PASS');
  }catch{console.warn('R2_RETAINED_S2_SOURCE_UNAVAILABLE');}
 }
-// Independent customer uses the existing retained reader only with a distinct
-// exact selection and pinned local originals. Old collector/read credentials
-// and old regional context are never inherited. Acquisition is owned by MCFT.
+// Independent sources only: historical pinned receipts OR explicitly selected
+// unseeded incremental read. The private client is GET-only at this call site,
+// with dedicated credentials and exact derived key prefix. No producer calls.
 if(r2&&customer&&cfg.ownerS2Reference){
  r2RecordedContext.resolveS2Reference=async a=>{
   try{
    authority.assertCurrent(a,customer.field_id,'READ_FIELD_GEOMETRY');
    const sel=customerWorkspaceS2Selection(readPolicy(),cfg.subject,a);
-   if(!sel||!Array.isArray(cfg.ownerS2Reference.receipts)||JSON.stringify(cfg.ownerS2Reference.receipts.map(e=>e.sha256))!==JSON.stringify(sel.receipt_sha256s))return null;
-   const retained=readRetainedS2FieldReferenceV1(cfg.ownerS2Reference.receipts,{...customer.scope,field_id:customer.field_id});
-   authority.assertCurrent(a,customer.field_id,'READ_FIELD_GEOMETRY');
-   const next=customerWorkspaceS2Selection(readPolicy(),cfg.subject,a);
-   if(!next||digest(next)!==digest(sel)||retained.boundary_sha256!==sel.boundary_sha256||retained.boundary_version!==sel.boundary_version)return null;
+   if(!sel)return null;
+   const sc={...customer.scope,field_id:customer.field_id};
+   const assertSelection=()=>{authority.assertCurrent(a,customer.field_id,'READ_FIELD_GEOMETRY');const next=customerWorkspaceS2Selection(readPolicy(),cfg.subject,a);must(next&&digest(next)===digest(sel),'CUSTOMER_S2_SELECTION_CHANGED');};
+   let retained;
+   if(sel.provider==='CDSE_S2_UNSEEDED_INCREMENTAL'){
+    const reader=cfg.ownerS2Reference.incrementalRead;
+    const prefix='mcft-s2-test-only-v1/'+digest(sc)+'/'+sel.boundary_sha256+'/'+digest('B08_MINUS_B04_OVER_SUM_SCL_4_5_6_POSITIVE_DENOMINATOR_NEAREST_V1');
+    if(reader?.test_only!==true||reader.bucket!=='geox-cook-test-raw'||reader.prefix!==prefix||reader.approval_ref!==sel.approval_ref||!process.env.GEOX_CUSTOMER_S2_READ_ACCESS_KEY_ID||!process.env.GEOX_CUSTOMER_S2_READ_SECRET_ACCESS_KEY)return null;
+    const boundary=async()=>{
+     assertSelection();
+     const q=await pool.query('SELECT p.polygon_geojson_json,p.updated_ts_ms FROM public.field_index_v1 f JOIN public.field_polygon_v1 p ON p.tenant_id=f.tenant_id AND p.field_id=f.field_id WHERE f.tenant_id=$1 AND f.project_id=$2 AND f.group_id=$3 AND f.field_id=$4',[sc.tenant_id,sc.project_id,sc.group_id,sc.field_id]);
+     const row=q.rows[0],geometry=typeof row?.polygon_geojson_json==='string'?JSON.parse(row.polygon_geojson_json):row?.polygon_geojson_json;
+     const updated_ts_ms=String(row?.updated_ts_ms);
+     assertSelection();must(q.rows.length===1&&updated_ts_ms===sel.boundary_version&&digest({geometry,updated_ts_ms})===sel.boundary_sha256,'CUSTOMER_S2_BOUNDARY_CHANGED');
+     return {...sc,geometry,updated_ts_ms,boundary_sha256:sel.boundary_sha256};
+    };
+    const b=await boundary();
+    const client=new S3CompatiblePrivateEvidenceObjectClientV1({endpoint:'http://127.0.0.1:9000',bucket:reader.bucket,region:'us-east-1',access_key_id:process.env.GEOX_CUSTOMER_S2_READ_ACCESS_KEY_ID,secret_access_key:process.env.GEOX_CUSTOMER_S2_READ_SECRET_ACCESS_KEY,allow_insecure_http_for_test:true});
+    retained=await readS2UnseededIncrementalFieldReferenceV1(b,{getObject:async(key,statuses)=>{
+     must(key===prefix+'/state.json'||key.startsWith(prefix+'/raw/')&&/^[a-f0-9]{64}$/.test(key.slice((prefix+'/raw/').length)),'CUSTOMER_S2_OBJECT_OUTSIDE_PREFIX');
+     await boundary();const result=await client.getObject(key,statuses);await boundary();return result;
+    }},sel.valid_until);
+   }else{
+    if(!Array.isArray(cfg.ownerS2Reference.receipts)||JSON.stringify(cfg.ownerS2Reference.receipts.map(e=>e.sha256))!==JSON.stringify(sel.receipt_sha256s))return null;
+    retained=readRetainedS2FieldReferenceV1(cfg.ownerS2Reference.receipts,sc);
+   }
+   assertSelection();
+   if(retained.boundary_sha256!==sel.boundary_sha256||retained.boundary_version!==sel.boundary_version)return null;
    return {...retained,source_display_valid_until:sel.valid_until};
   }catch{return null;}
  };
