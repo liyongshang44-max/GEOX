@@ -26,7 +26,7 @@ export function managerRoute(method,path,r2=false){
  if(typeof path!=='string'||path.includes('?')||path.includes('%')||path.includes('\\'))return false;
  if(r2===true){
   const w=base+'/'+w123Field,ws='/api/v1/fields/'+w123Field+'/soil-documents';
-  if(path===f+'/asset-archive')return method==='GET'||method==='POST';
+  if(path===f+'/asset-archive'||path===f+'/shared-resources')return method==='GET'||method==='POST';
   if(path===f+'/resources')return method==='GET';
   if(new RegExp('^'+f+'/seasons/'+id+'/production-inputs$').test(path))return method==='GET'||method==='POST';
   if(new RegExp('^'+f+'/historical-production/'+id+'$').test(path))return method==='GET'||method==='POST';
