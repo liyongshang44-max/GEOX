@@ -122,7 +122,7 @@ async function readRegionalSoilGridContextV1(client:PoolClient,snapshot:{databas
    Math.abs(Number(bounds[2])-Number(bounds[0])-250)<0.001&&Math.abs(Number(bounds[3])-Number(bounds[1])-250)<0.001&&
    vertical?.kind==="INTERVAL"&&vertical.top_mm===top*10&&vertical.bottom_mm===bottom*10;
  });
- const sourceDisplayUntil=ctx.source_display_valid_until;
+ const sourceDisplayUntil=ctx.source_display_valid_until,queryPoint=parseRecord(ctx.query_point);
  const valid=basis.test_only===true&&basis.action_authority===false&&basis.decision_time===latestTime&&basis.evidence_cutoff===latestTime&&
   science.regional_soil_context_sha256===contextHash&&pin?.ref==="sha256:"+contextHash&&pin?.sha256===contextHash&&
   ctx.source==="ISRIC_SOILGRIDS_WCS"&&ctx.license==="CC BY 4.0"&&
@@ -137,8 +137,8 @@ async function readRegionalSoilGridContextV1(client:PoolClient,snapshot:{databas
   typeof ctx.boundary_version==="string"&&ctx.boundary_version.length>0&&
   contextScope!==null&&Object.keys(contextScope).length===Object.keys(expectedScope).length&&
   Object.entries(expectedScope).every(([k,v])=>contextScope[k]===v)&&ctx.season_id===scope.season_id&&
-  ctx.query_point&&typeof ctx.query_point.longitude==="number"&&Number.isFinite(ctx.query_point.longitude)&&
-  typeof ctx.query_point.latitude==="number"&&Number.isFinite(ctx.query_point.latitude)&&
+  queryPoint!==null&&typeof queryPoint.longitude==="number"&&Number.isFinite(queryPoint.longitude)&&
+  typeof queryPoint.latitude==="number"&&Number.isFinite(queryPoint.latitude)&&
   ctx.native_crs==="http://www.opengis.net/def/crs/EPSG/0/152160"&&
   canonicalTimeV1(sourceDisplayUntil)&&recordsValid;
  const metadata={source_basis_fact_ref:chosen.row.fact_id,source_basis_occurred_at:latestTime,
@@ -163,7 +163,7 @@ async function readRegionalSoilGridContextV1(client:PoolClient,snapshot:{databas
   source_basis_fact_ref:chosen.row.fact_id,source_basis_occurred_at:latestTime,source_context_sha256:contextHash,
   source_selection_sha256:String(ctx.source_selection_sha256),source_sha256s:records.map(x=>String(x.source_sha256)),
   source_display_valid_until:String(sourceDisplayUntil),boundary_sha256:String(ctx.boundary_sha256),boundary_version:String(ctx.boundary_version),
-  query_point:ctx.query_point as {longitude:number;latitude:number},native_crs:String(ctx.native_crs),
+  query_point:queryPoint as {longitude:number;latitude:number},native_crs:String(ctx.native_crs),
   raw_retention:"NOT_RETAINED_DISPLAY_ONLY",spatial_support:"PUBLIC_MODEL_GRID_CELL_NOT_PARCEL_COVERAGE",
   field_measurement:false,root_zone_equivalence:false,calibrated_hydraulic_parameters:false,
   scientific_qualification:"NOT_ESTABLISHED",action_authority:false,records,limitations:regionalSoilLimitationsV1};

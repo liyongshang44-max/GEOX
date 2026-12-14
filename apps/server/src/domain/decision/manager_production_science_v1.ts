@@ -16,6 +16,7 @@ type Inputs={sowing?:{site?:RecordValue|null;seed_quality?:RecordValue|null;cond
 export type ProductionScienceReaderV1=(a:ManagerAuthorityV1,p:ProgramFactV1,evidence:unknown,trace:unknown,mode:"CAPTURE"|"REPLAY"|"CURRENT",selection?:ScienceSourceSelectionV1)=>Promise<{inputs:Inputs;selection:ScienceSourceSelectionV1;assertCurrent:()=>void}|null>;
 const sha=(x:unknown)=>typeof x==="string"&&/^(sha256:)?[a-f0-9]{64}$/.test(x);
 const sameHash=(a:unknown,b:unknown)=>sha(a)&&sha(b)&&String(a).replace(/^sha256:/,"")===String(b).replace(/^sha256:/,"");
+const time=(v:unknown)=>typeof v==="string"&&Number.isFinite(Date.parse(v))&&new Date(v).toISOString()===v;
 const scopeKeys=["tenant_id","project_id","group_id","field_id","season_id","zone_id"];
 function fail():never{throw new ProgramHoldV1(409,"PRODUCTION_SCIENCE_SOURCE_IDENTITY_INVALID");}
 function validateSelection(refs:ScienceSourceSelectionV1){
