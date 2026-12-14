@@ -165,7 +165,7 @@ if(r2&&customer&&cfg.ownerS2Reference){
    authority.assertCurrent(a,customer.field_id,'READ_FIELD_GEOMETRY');
    const next=customerWorkspaceS2Selection(readPolicy(),cfg.subject,a);
    if(!next||digest(next)!==digest(sel)||retained.boundary_sha256!==sel.boundary_sha256||retained.boundary_version!==sel.boundary_version)return null;
-   return retained;
+   return {...retained,source_display_valid_until:sel.valid_until};
   }catch{return null;}
  };
 }

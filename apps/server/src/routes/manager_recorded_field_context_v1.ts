@@ -22,7 +22,7 @@ export type ManagerRecordedFieldContextConfigV1={
  publicSoilReference?:BroPublicSoilReferenceV1;
  publicStationHistory?:{scope:Scope;archive:RetainedKnmiStationReferenceV1};
  // Trusted local source-use/display selection, not inferred from land permission.
- resolveS2Reference?:(authority:ManagerAuthorityV1)=>Promise<RetainedS2FieldReferenceV1|null>;
+ resolveS2Reference?:(authority:ManagerAuthorityV1)=>Promise<(RetainedS2FieldReferenceV1&{source_display_valid_until?:string})|null>;
  // Optional trusted existing Case reader, not a grant issuer. It must perform current
  // authenticated Case READ and return exact source records, never test-only input.
  resolveExecutionCase?:(input:{authority:ManagerAuthorityV1;credential:string;plan_ref:string;plan_fact_ref:string;task_ref:string|null})=>Promise<FopReadSourcesV0|null>;
@@ -139,7 +139,10 @@ export function registerManagerRecordedFieldContextV1(app:FastifyInstance,pool:P
      const next=await authority.authorize(token,field_id,'READ_FIELD_GEOMETRY');current();authority.assertCurrent(next,field_id,'READ_FIELD_GEOMETRY');
      if(!keys.every(k=>a[k]===next[k])||a.actor_id!==next.actor_id||a.credential_ref!==next.credential_ref||a.mapping_version!==next.mapping_version)return null;
      const again=await config.resolveS2Reference(next);current();if(!again||JSON.stringify(again)!==JSON.stringify(data))return null;
-     return {...data,geometry_sha256:sha256(JSON.stringify({type:geometry.type,coordinates:geometry.coordinates})),valid_until:new Date(Math.min(a.valid_until_ms,next.valid_until_ms,data.sync?Date.parse(data.sync.display_valid_until):Infinity)).toISOString()};
+     const {source_display_valid_until,...reference}=data;
+     const deadline=Math.min(a.valid_until_ms,next.valid_until_ms,data.sync?Date.parse(data.sync.display_valid_until):Infinity,source_display_valid_until===undefined?Infinity:Date.parse(source_display_valid_until));
+     if(!Number.isFinite(deadline)||deadline<=Date.now())return null;
+     return {...reference,geometry_sha256:sha256(JSON.stringify({type:geometry.type,coordinates:geometry.coordinates})),valid_until:new Date(deadline).toISOString()};
     }catch(e){if(c)await c.query('ROLLBACK').catch(()=>{});if(e instanceof ManagerAuthorityErrorV1)throw e;current();return null;}finally{c?.release();}
    };
    const s2=await satellite();current();

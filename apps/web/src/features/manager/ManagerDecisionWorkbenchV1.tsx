@@ -1207,7 +1207,22 @@ function Workbench({transport,land,landChoices,entry,onLandRead,navigationGuard}
   const deadline=(value:RetainedPublicContext)=>{const dates=[value.public_historical_crop,value.public_soil_reference,value.public_station_history,value.retained_s2_reference].filter(x=>!!x).map(x=>Date.parse(x!.valid_until));return dates.length?Math.min(...dates):NaN;};
   const end=deadline(recorded);
   const remaining=end-Date.now();
-  if(!Number.isFinite(end)||remaining<=0){setRecorded(null);return;}
+  if(!Number.isFinite(end)){
+   // Authorized empty read: allow the visible monitoring page to discover newly
+   // retained sources, without a provider call, plan write or clearing other drafts.
+   if(recorded.public_historical_crop||recorded.public_soil_reference||recorded.public_station_history||recorded.retained_s2_reference){setRecorded(null);return;}
+   if(panel!=="overview"||!boundary?.geometry||boundary.field_id!==field||boundary.geometry_updated_ts_ms==null)return;
+   const generation=readGeneration.current;let active=true,pending=false,timer:number|undefined;
+   const current=()=>active&&alive.current&&generation===readGeneration.current;
+   const read=async()=>{if(!current()||pending||document.visibilityState==="hidden")return;pending=true;
+    try{const v=await api.recordedContext(field);if(current())setRecorded(v.field_id===field&&v.action_authority===false?v:null);}
+    catch{if(current())setRecorded(null);}finally{pending=false;}
+   };
+   const schedule=()=>{if(timer!==undefined)window.clearTimeout(timer);if(current()&&document.visibilityState!=="hidden")timer=window.setTimeout(()=>void read(),60000);};
+   const visible=()=>schedule();document.addEventListener("visibilitychange",visible);schedule();
+   return()=>{active=false;if(timer!==undefined)window.clearTimeout(timer);document.removeEventListener("visibilitychange",visible);};
+  }
+  if(remaining<=0){setRecorded(null);return;}
   const generation=readGeneration.current;
   let active=true;
   const current=()=>active&&alive.current&&generation===readGeneration.current;
@@ -1223,7 +1238,7 @@ function Workbench({transport,land,landChoices,entry,onLandRead,navigationGuard}
    },()=>{if(current())setRecorded(null);});
   },Math.max(0,remaining-Math.min(2000,remaining/2)));
   return()=>{active=false;window.clearTimeout(expire);window.clearTimeout(renew);};
- },[recorded,api,field]);
+ },[recorded,api,field,panel,boundary?.geometry_updated_ts_ms]);
  const eligible=docs?.filter(d=>d.current_context_eligible);
  const reportOptions=eligible?.filter(d=>d.latest_revision)??[];
  const workReports=selectedWork?reportOptions.filter(d=>!!d.uploaded_at&&Date.parse(d.uploaded_at)>Date.parse(selectedWork.created_at)):[];
