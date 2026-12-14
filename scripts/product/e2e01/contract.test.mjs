@@ -368,7 +368,7 @@ test('V1.1 local TEST_ONLY work and first reserved creation retain independent e
  revokeDuringRead=true;assert.equal(await grant('WRITE_FIELD_WORK_RECORD'),null);revokeDuringRead=false;assert.equal(await grant('READ_FIELD_WORK_RECORD'),null);
 });
 
-import {customerWorkspaceProfile,customerWorkspaceDirectory,customerWorkspaceRoute,customerWorkspaceCreateBodyAllowed,customerWorkspaceWeatherSelection,customerWorkspaceS2Selection,createCustomerProductionScienceReader} from './contract.mjs';
+import {customerWorkspaceProfile,customerWorkspaceDirectory,customerWorkspaceRoute,customerWorkspaceCreateBodyAllowed,customerWorkspaceWeatherSelection,customerWorkspacePublicEnvironmentSelection,customerWorkspaceS2Selection,createCustomerProductionScienceReader} from './contract.mjs';
 test('independent owner-opened workspace maps real subject to separate farm and reserved field',async()=>{
  const now=Date.parse('2026-12-14T09:00:00Z'),customerSubject='bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
  let policy={schema:'geox.local-owner-customer-workspace.v1',decision:'AUTHORIZE_INDEPENDENT_CUSTOMER_TEST_ONLY',subject:customerSubject,farm_name:'Independent farm',revision:1,status:'ACTIVE',create_status:'ACTIVE',field_grants:['READ_FIELD_GEOMETRY','UPDATE_FIELD'],approval_ref:'owner-test',expires_at:'2026-12-15T09:00:00Z'};
@@ -425,6 +425,17 @@ test('independent owner-opened workspace maps real subject to separate farm and 
  assert.throws(()=>customerWorkspaceProfile({...policy,r2_field_weather_source:{...live,approval_ref:''}},customerSubject),/CUSTOMER_WEATHER_SOURCE_INVALID/);
  assert.throws(()=>customerWorkspaceProfile({...policy,r2_field_weather_source:{...live,source_sha256:w.source_sha256}},customerSubject),/CUSTOMER_WEATHER_SOURCE_INVALID/);
  const s2={status:'ACTIVE',field_id:profile.field_id,boundary_sha256:w.boundary_sha256,boundary_version:w.boundary_version,receipt_sha256s:['d'.repeat(64)],approval_ref:'independent-s2-test',valid_until:w.valid_until};
+ const env={status:'ACTIVE',provider:'BRO_PUBLIC_REGIONAL_SOIL',approval_ref:'independent-regional-service-test',valid_until:w.valid_until};
+ const envActor={...profile.scope,field_id:profile.field_id,actor_id:'fdw_'+customerSubject,mapping_version:'fdw-local-mapping-v1',action:'READ_FIELD_GEOMETRY',valid_until_ms:now+15000};
+ const envPolicy={...policy,r2_public_environment_source:env};
+ assert.equal(customerWorkspacePublicEnvironmentSelection(policy,customerSubject,envActor,binding,()=>now),null);
+ assert.equal(customerWorkspacePublicEnvironmentSelection(envPolicy,customerSubject,envActor,null,()=>now),null);
+ assert.deepEqual(customerWorkspacePublicEnvironmentSelection(envPolicy,customerSubject,envActor,binding,()=>now),{...env,boundary_version:binding.updated_ts_ms,boundary_sha256:binding.boundary_sha256});
+ assert.equal(customerWorkspacePublicEnvironmentSelection(envPolicy,customerSubject,envActor,changedBinding,()=>now).boundary_version,'124');
+ for(const bad of [{...envActor,field_id:field},{...envActor,actor_id:'other'},{...envActor,action:'READ_FIELD_PROGRAM'},{...envActor,valid_until_ms:now}])assert.equal(customerWorkspacePublicEnvironmentSelection(envPolicy,customerSubject,bad,binding,()=>now),null);
+ assert.equal(customerWorkspacePublicEnvironmentSelection(envPolicy,customerSubject,envActor,{...binding,tenant_id:'tenantA'},()=>now),null);
+ assert.equal(customerWorkspacePublicEnvironmentSelection({...envPolicy,r2_public_environment_source:{...env,status:'REVOKED'}},customerSubject,envActor,binding,()=>now),null);
+ assert.throws(()=>customerWorkspaceProfile({...envPolicy,r2_public_environment_source:{...env,approval_ref:policy.approval_ref}},customerSubject),/CUSTOMER_PUBLIC_ENVIRONMENT_SOURCE_INVALID/);
  const satPolicy={...policy,r2_s2_reference_display:s2};
  const actor={...profile.scope,field_id:profile.field_id,actor_id:'fdw_'+customerSubject,mapping_version:'fdw-local-mapping-v1',valid_until_ms:now+15000};
  assert.deepEqual(customerWorkspaceS2Selection(satPolicy,customerSubject,actor,()=>now),s2);

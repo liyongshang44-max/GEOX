@@ -350,3 +350,17 @@ test('retained KNMI forecast exact binding, sixty points, liquid rain and unknow
  try{const url=root+'/field-a/weather-context';assert.equal((await app.inject({method:'GET',url:root+'/other/weather-context',headers:bearer})).statusCode,403);assert.equal(calls,0);
  const ok=await app.inject({method:'GET',url,headers:bearer});assert.equal(ok.statusCode,200,ok.body);assert.equal(ok.json().weather.source,'KNMI_UWCW_RETAINED_POINT_FORECAST');assert.equal(ok.json().weather.forecast_points.length,60);f.revokeLand();assert.equal((await app.inject({method:'GET',url,headers:bearer})).statusCode,403);assert.equal(calls,1);}finally{await app.close();}
 });
+
+// Exercise the actual pinned public region dataset; no customer coordinates or
+// provider calls are necessary to test automatic coverage selection.
+test('offline region routing uses the saved polygon, not configured test field or jurisdiction inference',async()=>{
+ const {resolveFieldRegionHintV1}=await import('../../services/field_region_hint_v1.js');
+ const square=(x:number,y:number)=>({type:'Polygon',coordinates:[[[x-.001,y-.001],[x+.001,y-.001],[x+.001,y+.001],[x-.001,y+.001],[x-.001,y-.001]]]});
+ for(const [x,y,code] of [[5.4,52.1,'NL'],[116.3,40,'CN'],[-93.6,42,'US']] as const){
+  const found=resolveFieldRegionHintV1(square(x,y));
+  assert.equal(found?.country_code,code);assert.equal(found?.action_authority,false);assert.equal(found?.scientific_qualification,'NOT_ESTABLISHED');
+ }
+ assert.equal(resolveFieldRegionHintV1(square(-30,10)),null);
+ assert.equal(resolveFieldRegionHintV1(square(179.95,10)),null);
+ assert.equal(resolveFieldRegionHintV1(null),null);
+});

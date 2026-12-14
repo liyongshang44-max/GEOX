@@ -12,7 +12,8 @@ import {S3CompatiblePrivateEvidenceObjectClientV1} from '../../../apps/server/sr
 import {readRetainedS2FieldReferenceV1,readS2IncrementalFieldReferenceV1,readS2UnseededIncrementalFieldReferenceV1} from '../../../apps/server/src/services/retained_s2_field_reference_v1.ts';
 import {retainedKnmiStationReferenceV1,RETAINED_E2E02_GEOMETRY_SHA256} from '../../../apps/server/src/domain/agronomy/knmi_station_history_v1.ts';
 import {parsePdokHistoricalCropReferenceV1} from '../../../apps/server/src/services/pdok_historical_crop_reference_v1.ts';
-import {parseBroPublicSoilReferenceV1,BRO_ORIGINAL_HASHES} from '../../../apps/server/src/services/bro_public_soil_reference_v1.ts';
+import {resolveFieldRegionHintV1} from '../../../apps/server/src/services/field_region_hint_v1.ts';
+import {parseBroPublicSoilReferenceV1,readCurrentBroPublicSoilReferenceV1,BRO_ORIGINAL_HASHES} from '../../../apps/server/src/services/bro_public_soil_reference_v1.ts';
 import {qualifyAcceptedAdapter} from './fdw-adapter-binding.mjs';
 import {resolve,join,dirname} from 'node:path';
 import {createOwnerNativeScienceComposition} from './owner-native-science.mjs';
@@ -24,7 +25,7 @@ import {validManagerPolygonV1} from '../../../apps/server/src/domain/field/manag
 import {previewDeereOnlineFieldV1} from '../../../apps/server/src/adapters/external_operations/john_deere/deere_online_field_preview_v1.ts';
 import {createDatabasePool} from '../../../apps/server/src/infra/database.ts';
 import {registerManagerPilotModuleV1} from '../../../apps/server/src/modules/product/registerManagerPilotModuleV1.ts';
-import {managerRoute,createBodyAllowed,directory,validatePolicy,field,w123Field,deereField,w123ReferenceEnabled,historicalProductionAllowed,scope,tenant,issuer,hash,customerWorkspaceProfile,customerWorkspaceDirectory,customerWorkspaceRoute,customerWorkspaceCreateBodyAllowed,customerWorkspaceWeatherSelection,customerWorkspaceS2Selection,createCustomerProductionScienceReader} from './contract.mjs';
+import {managerRoute,createBodyAllowed,directory,validatePolicy,field,w123Field,deereField,w123ReferenceEnabled,historicalProductionAllowed,scope,tenant,issuer,hash,customerWorkspaceProfile,customerWorkspaceDirectory,customerWorkspaceRoute,customerWorkspaceCreateBodyAllowed,customerWorkspaceWeatherSelection,customerWorkspacePublicEnvironmentSelection,customerWorkspaceS2Selection,createCustomerProductionScienceReader} from './contract.mjs';
 import {evaluatePreseasonSoilAcidityV1} from '../../../apps/server/src/domain/agronomy/preseason-soil-acidity-v1.mjs';
 const must=(v,c)=>{if(!v)throw Error(c)};
 const root=resolve(process.cwd());
@@ -96,6 +97,37 @@ if(formalArgs.length){
 }
 // Optional retained public context; no new grant, DB write, ADR authority or fetch.
 const r2RecordedContext={resolveDisplay:async()=>null};
+if(r2&&customer){
+ r2RecordedContext.resolveRegionHint=resolveFieldRegionHintV1;
+ // One approved customer-level regional service selection, no field-coordinate
+ // config or reuse of historical source bytes. No data egress on absent grant.
+ let entry=null,inFlight=null,attemptKey=null,retryAt=0;
+ r2RecordedContext.resolvePublicSoilReference=async(a,b,region)=>{
+  const select=()=>customerWorkspacePublicEnvironmentSelection(readPolicy(),cfg.subject,a,b);
+  const s=select();if(!s||region.country_code!=='NL')return null;
+  const k=digest({binding:b,selection:s});
+  const current=async()=>{
+   authority.assertCurrent(a,customer.field_id,'READ_FIELD_GEOMETRY');
+   const before=select();must(before&&digest(before)===digest(s),'CUSTOMER_ENVIRONMENT_SOURCE_CHANGED');
+   const q=await pool.query('SELECT p.polygon_geojson_json,p.updated_ts_ms FROM public.field_index_v1 f JOIN public.field_polygon_v1 p ON p.tenant_id=f.tenant_id AND p.field_id=f.field_id WHERE f.tenant_id=$1 AND f.project_id=$2 AND f.group_id=$3 AND f.field_id=$4',[b.tenant_id,b.project_id,b.group_id,b.field_id]);
+   const row=q.rows[0],geometry=typeof row?.polygon_geojson_json==='string'?JSON.parse(row.polygon_geojson_json):row?.polygon_geojson_json,updated_ts_ms=String(row?.updated_ts_ms);
+   const after=select();must(q.rows.length===1&&updated_ts_ms===b.updated_ts_ms&&digest({geometry,updated_ts_ms})===b.boundary_sha256&&after&&digest(after)===digest(s),'CUSTOMER_ENVIRONMENT_BOUNDARY_CHANGED');
+   authority.assertCurrent(a,customer.field_id,'READ_FIELD_GEOMETRY');
+  };
+  try{
+   await current();
+   if(entry?.k===k&&Date.now()<entry.until)return {...entry.data,source_display_valid_until:s.valid_until};
+   if(inFlight&&attemptKey!==k)return null;
+   if(!inFlight){
+    if(attemptKey===k&&Date.now()<retryAt)return null;
+    attemptKey=k;retryAt=Date.now()+60000;
+    inFlight=readCurrentBroPublicSoilReferenceV1(b.geometry,current).then(data=>{entry={k,data,until:Math.min(Date.now()+86400000,Date.parse(s.valid_until))};return data;}).finally(()=>{inFlight=null;});
+   }
+   const data=await inFlight;await current();
+   return {...data,source_display_valid_until:s.valid_until};
+  }catch(e){if(e instanceof ManagerAuthorityErrorV1)throw e;return null;}
+ };
+}
 const sourceDirectory=customer?undefined:process.env.GEOX_R2_RETAINED_CONTEXT_DIRECTORY;
 const pdokDirectory=customer?undefined:process.env.GEOX_R2_PDOK_SOURCE_DIRECTORY;
 const broDirectory=customer?undefined:process.env.GEOX_R2_BRO_SOURCE_DIRECTORY;

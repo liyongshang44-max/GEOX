@@ -25,6 +25,12 @@ for (const name of ["nl-grain-maize-sowing-v1.mjs","nl-maize-n-reference-v1.mjs"
   fs.copyFileSync(path.join(base,rel),path.join(dist,"apps","server",rel));
 }
 
+// Public offline regional routing dataset, no customer geometry or credential.
+const regionRelative=path.join("src","services","field-region-ne50m-v5.1.2.json");
+const regionDest=path.join(dist,"apps","server",regionRelative);
+fs.mkdirSync(path.dirname(regionDest),{recursive:true});
+fs.copyFileSync(path.join(base,regionRelative),regionDest);
+
 const entries = [
   {
     name: "server.js",

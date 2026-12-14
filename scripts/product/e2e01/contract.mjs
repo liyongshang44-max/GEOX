@@ -209,6 +209,7 @@ export function customerWorkspaceProfile(p,subject){
  if(p&&Object.hasOwn(p,'r2_s2_reference_display'))keys.push('r2_s2_reference_display');
  if(p&&Object.hasOwn(p,'r2_s2_incremental_display'))keys.push('r2_s2_incremental_display');
  if(p&&Object.hasOwn(p,'r2_production_science_sources'))keys.push('r2_production_science_sources');
+ if(p&&Object.hasOwn(p,'r2_public_environment_source'))keys.push('r2_public_environment_source');
  if(!exactKeys(p,keys)||
  p.schema!=='geox.local-owner-customer-workspace.v1'||p.decision!=='AUTHORIZE_INDEPENDENT_CUSTOMER_TEST_ONLY'||
  typeof subject!=='string'||!customerUuid.test(subject)||p.subject!==subject||
@@ -234,6 +235,11 @@ export function customerWorkspaceProfile(p,subject){
  if(Object.hasOwn(p,'r2_s2_reference_display')&&(!exactKeys(s2,['status','field_id','boundary_sha256','boundary_version','receipt_sha256s','approval_ref','valid_until'])||!sourceCommon(s2)||!approved(s2.approval_ref)||!Array.isArray(s2.receipt_sha256s)||s2.receipt_sha256s.length<1||s2.receipt_sha256s.length>2||!s2.receipt_sha256s.every(hex64)||new Set(s2.receipt_sha256s).size!==s2.receipt_sha256s.length))throw Error('CUSTOMER_S2_SOURCE_INVALID');
  const incremental=p.r2_s2_incremental_display;
  if(Object.hasOwn(p,'r2_s2_incremental_display')&&(Object.hasOwn(p,'r2_s2_reference_display')||!exactKeys(incremental,['status','field_id','boundary_sha256','boundary_version','approval_ref','valid_until','provider'])||incremental.provider!=='CDSE_S2_UNSEEDED_INCREMENTAL'||!sourceCommon(incremental)||!approved(incremental.approval_ref)))throw Error('CUSTOMER_S2_INCREMENTAL_SOURCE_INVALID');
+ // A platform public regional service may be explicitly selected once for
+ // the customer. The current authorized boundary is resolved at request time.
+ // This is not scientific-consumption permission, or a new grant issuer.
+ const env=p.r2_public_environment_source;
+ if(Object.hasOwn(p,'r2_public_environment_source')&&(!exactKeys(env,['status','provider','approval_ref','valid_until'])||env.provider!=='BRO_PUBLIC_REGIONAL_SOIL'||!['ACTIVE','REVOKED'].includes(env.status)||!approved(env.approval_ref)||[p.approval_ref,w?.approval_ref,s2?.approval_ref,incremental?.approval_ref].includes(env.approval_ref)||!cookExpiry(env.valid_until)||Date.parse(env.valid_until)>Date.parse(p.expires_at)||env.status==='ACTIVE'&&(p.status!=='ACTIVE'||!p.field_grants.includes('READ_FIELD_GEOMETRY'))))throw Error('CUSTOMER_PUBLIC_ENVIRONMENT_SOURCE_INVALID');
  // Existing Owner policy, separately approved retained scientific inputs. A land,
  // weather or display approval is not a scientific source-use approval.
  if(Object.hasOwn(p,'r2_production_science_sources')){
@@ -242,7 +248,7 @@ export function customerWorkspaceProfile(p,subject){
   for(const g of rows){
    if(!exactKeys(g,['status','mode','field_id','season_id','boundary_sha256','boundary_version','source_sha256','approval_ref','valid_until'])||
       !sourceCommon(g)||!['CURRENT','RETAINED'].includes(g.mode)||!approved(g.season_id)||!hex64(g.source_sha256)||!approved(g.approval_ref)||
-      [p.approval_ref,w?.approval_ref,s2?.approval_ref,incremental?.approval_ref].includes(g.approval_ref)||
+      [p.approval_ref,w?.approval_ref,s2?.approval_ref,incremental?.approval_ref,env?.approval_ref].includes(g.approval_ref)||
       g.status==='ACTIVE'&&!['READ_FIELD_PROGRAM','READ_PRODUCTION_INPUTS','READ_DECISION_BASIS'].every(x=>p.field_grants.includes(x))||
       seen.has(g.season_id+':'+g.source_sha256)||g.status==='ACTIVE'&&g.mode==='CURRENT'&&current.has(g.season_id))throw Error('CUSTOMER_PRODUCTION_SCIENCE_SOURCE_INVALID');
    seen.add(g.season_id+':'+g.source_sha256);if(g.status==='ACTIVE'&&g.mode==='CURRENT')current.add(g.season_id);
@@ -263,6 +269,11 @@ export function customerWorkspaceWeatherSelection(p,subject,b,clock=Date.now){
  }
  if(s.boundary_sha256!==b.boundary_sha256||s.boundary_version!==b.updated_ts_ms)return null;
  return s;
+}
+export function customerWorkspacePublicEnvironmentSelection(p,subject,a,b,clock=Date.now){
+ const profile=customerWorkspaceProfile(p,subject),s=p.r2_public_environment_source,now=clock();
+ if(!Number.isFinite(now)||p.status!=='ACTIVE'||Date.parse(p.expires_at)<=now||!p.field_grants.includes('READ_FIELD_GEOMETRY')||s?.status!=='ACTIVE'||Date.parse(s.valid_until)<=now||!a||a.action!=='READ_FIELD_GEOMETRY'||a.actor_id!=='fdw_'+subject||a.mapping_version!=='fdw-local-mapping-v1'||a.field_id!==profile.field_id||!b||b.field_id!==profile.field_id||!Object.entries(profile.scope).every(([k,v])=>a[k]===v&&b[k]===v)||!Number.isFinite(a.valid_until_ms)||a.valid_until_ms<=now||typeof b.updated_ts_ms!=='string'||!/^\d+$/.test(b.updated_ts_ms)||typeof b.boundary_sha256!=='string'||!(/^[a-f0-9]{64}$/).test(b.boundary_sha256))return null;
+ return {...s,boundary_version:b.updated_ts_ms,boundary_sha256:b.boundary_sha256};
 }
 export function customerWorkspaceS2Selection(p,subject,a,clock=Date.now){
  const profile=customerWorkspaceProfile(p,subject),s=p.r2_s2_incremental_display??p.r2_s2_reference_display,now=clock();
