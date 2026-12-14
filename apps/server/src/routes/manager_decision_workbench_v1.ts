@@ -3,7 +3,7 @@ import type {Pool,PoolClient} from "pg";
 import {z} from "zod";
 import {ManagerAuthorityErrorV1,type ManagerAuthorizerV1,type ManagerActionV1,type ManagerAuthorityV1} from "../auth/manager_authority_v1.js";
 import {createManagerProgramV1,editManagerProgramV1,managerProgramCreateV1,managerProgramEditV1,readExactManagerProgramV1,readCurrentManagerProgramV1,listManagerProgramInputsV1,ProgramHoldV1} from "../domain/program/manager_field_program_v1.js";
-import {captureManagerDecisionTimeBasisV1,readManagerDecisionTimeBasisV1,readLatestManagerProgramBasisV1,type ManagerBasisSourcesV1} from "../domain/decision/manager_decision_time_basis_v1.js";
+import {captureManagerDecisionTimeBasisV1,readManagerDecisionTimeBasisV1,readLatestManagerProgramBasisV1,managerProductionEvidenceSelectionV1,type ManagerBasisSourcesV1} from "../domain/decision/manager_decision_time_basis_v1.js";
 
 import {savePreseasonSoilWorkV1,readPreseasonSoilWorkV1,SoilWorkHoldV1} from "../domain/program/preseason_soil_work_store_v1.js";
 
@@ -15,12 +15,13 @@ import {evaluateSeasonalMaizeWaterYieldReferenceV1} from "../domain/soil_water/s
 import {calculateDeclaredWaterSupplyV1} from "../domain/field/declared_water_supply_v1.js";
 
 const id=z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/);
-const exact=z.object({program_id:id,program_fact_id:id,request_id:id,soil_report:managerSoilReportSelectionV1.optional()}).strict();
+const exact=z.object({program_id:id,program_fact_id:id,request_id:id,soil_report:managerSoilReportSelectionV1.optional(),production_evidence:managerProductionEvidenceSelectionV1.optional()}).strict();
 const query=z.object({fact_id:id.optional(),view:z.literal("production-plan").optional(),history_season_id:id.optional()}).strict().refine(q=>!q.view?!q.history_season_id:!!q.fact_id);
 const waterReference=z.object({program_fact_id:id,eta_mm:z.union([z.literal(480),z.literal(520),z.literal(540)]),flow_m3_per_h:z.number().finite().min(0).max(1e9).nullable(),operating_hours_per_day:z.number().finite().min(0).max(24).nullable()}).strict();
 const prefix="/api/v1/manager/fields/:field_id";
 import {readHistoricalProductionV1,saveHistoricalProductionV1} from "../domain/program/manager_historical_production_v1.js";
 import {readManagerSeasonProductionInputsV1,readManagerSelectedArchiveV1} from "./manager_production_inputs_v1.js";
+import {projectGeoxProductionEvidenceV1} from "../domain/agronomy/production-evidence-v1.mjs";
 const readActions=new Set<ManagerActionV1>(["READ_FIELD_PROGRAM","READ_DECISION_BASIS","READ_HISTORICAL_PRODUCTION"]);
 export function registerManagerDecisionWorkbenchV1(app:FastifyInstance,pool:Pool,authority:ManagerAuthorizerV1,sources?:ManagerBasisSourcesV1){
  const run=async(req:FastifyRequest,reply:FastifyReply,action:ManagerActionV1,fn:(c:PoolClient,a:ManagerAuthorityV1,current:()=>void,addCheck:(check:()=>void)=>void)=>Promise<unknown>)=>{
@@ -70,6 +71,36 @@ export function registerManagerDecisionWorkbenchV1(app:FastifyInstance,pool:Pool
    const report=await loadManagerConfirmedSoilReportV1(c,g,selection,requireCurrent);
    check();return report;
  });
+ // Bind exact source versions with the same independent Manager read actions
+ // used by the original seasonal/historical readers. No client facts or source grants.
+ const sourceConfig=(req:FastifyRequest,c:PoolClient,addCheck:(check:()=>void)=>void):ManagerBasisSourcesV1=>({
+   ...sources,select:sources?.select??(()=>null),
+   readProductionEvidence:async(a,p,cutoff,selection,mode)=>{
+     const token=/^Bearer ([^\s]+)$/i.exec(String(req.headers.authorization??""))?.[1],field=a.field_id;
+     if(!token||!field)throw new ManagerAuthorityErrorV1(403,"PRODUCTION_EVIDENCE_SCOPE_DENIED");
+     const grant=async(action:"READ_PRODUCTION_INPUTS"|"READ_HISTORICAL_PRODUCTION",season?:string)=>{
+       const g=await authority.authorize(token,field,action);
+       const check=()=>{
+         authority.assertCurrent(g,field,action);
+         if(g.actor_id!==a.actor_id||g.tenant_id!==a.tenant_id||g.project_id!==a.project_id||g.group_id!==a.group_id||g.field_id!==field||g.mapping_version!==a.mapping_version||g.credential_ref!==a.credential_ref||
+            (action==="READ_HISTORICAL_PRODUCTION"&&(!season||sources?.historicalProductionAllowed?.(g,season)!==true)))
+           throw new ManagerAuthorityErrorV1(403,"PRODUCTION_EVIDENCE_SCOPE_DENIED");
+       };
+       check();addCheck(check);return {g,check,scope:{tenant_id:g.tenant_id,project_id:g.project_id,group_id:g.group_id,field_id:field}};
+     };
+     const sg=await grant("READ_PRODUCTION_INPUTS");
+     const seasonal={scope:sg.scope,fact_id:selection.seasonal_fact_id,item:await readManagerSeasonProductionInputsV1(c,sg.g,p.payload.season_id)};
+     sg.check();
+     const historical=[];
+     for(const h of selection.historical){
+       const hg=await grant("READ_HISTORICAL_PRODUCTION",h.season_id);
+       historical.push({scope:hg.scope,fact_id:h.fact_id,item:await readHistoricalProductionV1(c,hg.g,h.season_id)});
+       hg.check();
+     }
+     try{return projectGeoxProductionEvidenceV1({program:p,decision_cutoff:cutoff,mode,seasonal,historical});}
+     catch{throw new ProgramHoldV1(409,"PRODUCTION_EVIDENCE_VERSION_OR_SCOPE_INVALID");}
+   }
+ });
  const workPorts=async(req:FastifyRequest,c:PoolClient,a:ManagerAuthorityV1,current:()=>void,addCheck:(check:()=>void)=>void)=>{
    const token=/^Bearer ([^\s]+)$/i.exec(String(req.headers.authorization??""))?.[1];
    if(!token||!a.field_id||Object.keys((req.query??{}) as object).length)throw new ProgramHoldV1(400,"WORK_REQUEST_INVALID");
@@ -81,7 +112,7 @@ export function registerManagerDecisionWorkbenchV1(app:FastifyInstance,pool:Pool
    return {scope:{tenant_id:a.tenant_id,project_id:a.project_id,group_id:a.group_id,field_id:field,actor_id:a.actor_id},ports:{
      exact:(program:string,fact:string)=>readExactManagerProgramV1(c,grants[0],program,fact),
      current:(program:string)=>readCurrentManagerProgramV1(c,grants[0],program),
-     basis:(fact:string)=>readManagerDecisionTimeBasisV1(c,grants[1],fact,sources,soilReader(req,c,a,addCheck)),
+     basis:(fact:string)=>readManagerDecisionTimeBasisV1(c,grants[1],fact,sourceConfig(req,c,addCheck),soilReader(req,c,a,addCheck)),
      check,
    }};
  };
@@ -106,7 +137,7 @@ export function registerManagerDecisionWorkbenchV1(app:FastifyInstance,pool:Pool
    const w=await workPorts(req,c,a,current,addCheck);
    return readPreseasonSoilWorkV1(c,w.scope,(req.params as any).program_id,w.ports);
  }));
- const soilFeedback=async(req:FastifyRequest,c:PoolClient,a:ManagerAuthorityV1,current:()=>void,write:boolean)=>{
+ const soilFeedback=async(req:FastifyRequest,c:PoolClient,a:ManagerAuthorityV1,current:()=>void,addCheck:(check:()=>void)=>void,write:boolean)=>{
    const token=/^Bearer ([^\s]+)$/i.exec(String(req.headers.authorization??""))?.[1];
    if(!token||!a.field_id||Object.keys((req.query??{}) as object).length)throw new ProgramHoldV1(400,"WORK_REQUEST_INVALID");
    const field=a.field_id;
@@ -115,10 +146,10 @@ export function registerManagerDecisionWorkbenchV1(app:FastifyInstance,pool:Pool
    for(const g of grants)if(g.actor_id!==a.actor_id||g.tenant_id!==a.tenant_id||g.project_id!==a.project_id||g.group_id!==a.group_id||g.field_id!==field||g.mapping_version!==a.mapping_version)throw new ProgramHoldV1(409,"WORK_READ_AUTHORITY_MISMATCH");
    const check=()=>{current();grants.forEach((g,i)=>authority.assertCurrent(g,field,actions[i]));};
    const p=req.params as {program_id:string;work_id:string};
-   return recordPreseasonSoilFeedbackV1(c,{program:grants[0],basis:grants[1],soil:grants[2],check},p.program_id,p.work_id,req.body,sources,write);
+   return recordPreseasonSoilFeedbackV1(c,{program:grants[0],basis:grants[1],soil:grants[2],check},p.program_id,p.work_id,req.body,sourceConfig(req,c,addCheck),write);
  };
- app.post(prefix+"/programs/:program_id/soil-work/:work_id/feedback",{bodyLimit:4096},(req,reply)=>run(req,reply,"WRITE_FIELD_PROGRAM",(c,a,current)=>soilFeedback(req,c,a,current,true)));
- app.get(prefix+"/programs/:program_id/soil-work/:work_id/feedback",(req,reply)=>run(req,reply,"READ_FIELD_PROGRAM",(c,a,current)=>soilFeedback(req,c,a,current,false)));
+ app.post(prefix+"/programs/:program_id/soil-work/:work_id/feedback",{bodyLimit:4096},(req,reply)=>run(req,reply,"WRITE_FIELD_PROGRAM",(c,a,current,addCheck)=>soilFeedback(req,c,a,current,addCheck,true)));
+ app.get(prefix+"/programs/:program_id/soil-work/:work_id/feedback",(req,reply)=>run(req,reply,"READ_FIELD_PROGRAM",(c,a,current,addCheck)=>soilFeedback(req,c,a,current,addCheck,false)));
  app.post(prefix+"/programs",{bodyLimit:32768},(req,reply)=>run(req,reply,"WRITE_FIELD_PROGRAM",async(c,a,current,addCheck)=>{
    const input=managerProgramCreateV1.parse(req.body);
    if(!input.crop_review_id&&!input.create_planned_season)return createManagerProgramV1(c,a,input,current);
@@ -191,10 +222,10 @@ export function registerManagerDecisionWorkbenchV1(app:FastifyInstance,pool:Pool
      historic=await readHistoricalProductionV1(c,hg,hId);historyStatus=historic.current?"RECORDED_DECLARATION":"NO_RECORD";
    }
    const bg=await grant("READ_DECISION_BASIS"),sr=soilReader(req,c,a,addCheck);
-   const basis=bg?await readLatestManagerProgramBasisV1(c,bg,program,p.fact_id,sources,sr):null;
+   const basis=bg?await readLatestManagerProgramBasisV1(c,bg,program,p.fact_id,sourceConfig(req,c,addCheck),sr):null;
    const work=bg?await readPreseasonSoilWorkV1(c,{tenant_id:a.tenant_id,project_id:a.project_id,group_id:a.group_id,field_id:field,actor_id:a.actor_id},program,{
      exact:(pr,fact)=>readExactManagerProgramV1(c,a,pr,fact),current:pr=>readCurrentManagerProgramV1(c,a,pr),
-     basis:fact=>readManagerDecisionTimeBasisV1(c,bg,fact,sources,sr),check:current
+     basis:fact=>readManagerDecisionTimeBasisV1(c,bg,fact,sourceConfig(req,c,addCheck),sr),check:current
    }):null;
    const seed=i?.seed&&seasonal?.seed_crop_current?{crop_code:i.seed.crop_code,variety_name:i.seed.variety_name,supplier:i.seed.supplier,lot_code:i.seed.lot_code,label_version:i.seed.label_version,maturity_system:i.seed.maturity_system,maturity_value:i.seed.maturity_value,provenance:i.seed.provenance,original_sha256:v?.original_sha256??null}:null;
    const land=i?.arable?(seasonal?.arable_boundary_current?{area_ha:i.arable.area_ha,provenance:i.arable.provenance,fact_id:v!.fact_id,source:"SEASON_DECLARATION"}:null):
@@ -223,10 +254,10 @@ export function registerManagerDecisionWorkbenchV1(app:FastifyInstance,pool:Pool
  }));
  app.post(prefix+"/decision-bases",{bodyLimit:4096},(req,reply)=>run(req,reply,"CAPTURE_DECISION_BASIS",(c,a,current,addCheck)=>{
    const b=exact.parse(req.body);
-   return captureManagerDecisionTimeBasisV1(c,a,b.program_id,b.program_fact_id,b.request_id,current,sources,b.soil_report?{selection:b.soil_report,read:soilReader(req,c,a,addCheck)}:undefined);
+   return captureManagerDecisionTimeBasisV1(c,a,b.program_id,b.program_fact_id,b.request_id,current,sourceConfig(req,c,addCheck),b.soil_report?{selection:b.soil_report,read:soilReader(req,c,a,addCheck)}:undefined,b.production_evidence);
  }));
  app.get(prefix+"/programs/:program_id/versions/:version_id/decision-bases",(req,reply)=>run(req,reply,"READ_DECISION_BASIS",(c,a,current,addCheck)=>
-   readLatestManagerProgramBasisV1(c,a,(req.params as any).program_id,(req.params as any).version_id,sources,soilReader(req,c,a,addCheck))));
+   readLatestManagerProgramBasisV1(c,a,(req.params as any).program_id,(req.params as any).version_id,sourceConfig(req,c,addCheck),soilReader(req,c,a,addCheck))));
  app.get(prefix+"/decision-bases/:fact_id",(req,reply)=>run(req,reply,"READ_DECISION_BASIS",(c,a,current,addCheck)=>
-   readManagerDecisionTimeBasisV1(c,a,(req.params as any).fact_id,sources,soilReader(req,c,a,addCheck))));
+   readManagerDecisionTimeBasisV1(c,a,(req.params as any).fact_id,sourceConfig(req,c,addCheck),soilReader(req,c,a,addCheck))));
 }
