@@ -143,6 +143,17 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     const archive=page.getByRole('region',{name:'田块档案',exact:true}),first=archive.getByRole('region',{name:'首次地图登记',exact:true});
     await first.getByRole('button',{name:'打开地图并绘制边界',exact:true}).click();
     await first.getByText('请放大至田块附近后绘制。',{exact:true}).waitFor();
+    const searchUrl='https://photon.komoot.io/api/**',imageryUrl='https://tiles.maps.eox.at/**';
+    let searchCalls=0;const placeFixture=route=>{searchCalls++;assert.equal(new URL(route.request().url()).searchParams.get('q'),'Fixture public place');return route.fulfill({status:200,headers:{'access-control-allow-origin':'*'},json:{type:'FeatureCollection',features:[{type:'Feature',geometry:{type:'Point',coordinates:[-75.495,39.005]},properties:{name:'Fixture public place'}}]}});};
+    await page.route(searchUrl,placeFixture);await page.route(imageryUrl,provideTile);
+    try{
+     await first.getByLabel('公开地址或地名',{exact:true}).fill('Fixture public place');assert.equal(searchCalls,0);
+     await first.getByRole('button',{name:'搜索地点',exact:true}).click();await first.getByRole('button',{name:'Fixture public place',exact:true}).click();assert.equal(searchCalls,1);
+     await first.getByRole('button',{name:'全球历史卫星图（2016）',exact:true}).click();await first.getByText('2016 年历史影像仅供定位参考，切换普通地图或适用航拍后绘制。',{exact:true}).waitFor();
+     const historic=first.getByLabel('首次田块绘制地图',{exact:true});await historic.click({position:{x:120,y:120}});await first.getByText(/已绘制 0 个顶点/).waitFor();
+     await first.getByRole('button',{name:'普通地图',exact:true}).click();await first.getByText('底图已加载，点击田块边缘绘制，拖动顶点可调整。',{exact:true}).waitFor();
+     console.log('PASS PRODUCT_PUBLIC_PLACE_SEARCH_HISTORICAL_BASEMAP_NO_BOUNDARY_WRITE_TEST_ONLY');
+    }finally{await page.unroute(searchUrl,placeFixture);await page.unroute(imageryUrl,provideTile);}
     await first.getByText('按坐标定位（可选）',{exact:true}).click();await first.getByLabel('地图定位纬度',{exact:true}).fill('39.005');await first.getByLabel('地图定位经度',{exact:true}).fill('-75.495');
     await first.getByRole('button',{name:'定位地图',exact:true}).click();
     await first.getByText('底图已加载，点击田块边缘绘制，拖动顶点可调整。',{exact:true}).waitFor();
