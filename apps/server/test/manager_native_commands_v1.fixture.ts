@@ -120,7 +120,8 @@ try{
  authorityConfig.r2FieldImport=(_a,fid)=>fid===deereImportField?importSource:undefined;
  // Explicit isolated source resolver: never installed for a real customer.
  authorityConfig.r2BasisSources!.readProductionScienceInputs=async(a,program,evidence,trace,mode,selection)=>{
-   if(program.payload.season_id==='w1-single-season'&&scienceEpoch){
+   // Disabling new synthetic captures must not erase retained independent source snapshots.
+   if(program.payload.season_id==='w1-single-season'&&(scienceEpoch||mode==='REPLAY')){
       const assertCurrent=()=>{if(!scienceReadEnabled||!active||wrongGroup||a.tenant_id!==t||a.project_id!==p||a.group_id!==g||a.field_id!==f||a.actor_id!=='p6_native_actor'||!grants.has('READ_SOIL_DOCUMENT')||!grants.has('READ_FIELD_GEOMETRY'))throw new ManagerAuthorityErrorV1(403,'TEST_ONLY_SCIENCE_SOURCE_REVOKED');};
       assertCurrent();
       if(mode==='REPLAY')return selection?scienceSnapshots.get(selectionKey(selection))??null:null;
