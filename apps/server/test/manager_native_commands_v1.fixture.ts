@@ -1545,7 +1545,7 @@ let regionalBoundarySnapshot:{geometry:any;updated_ts_ms:string}|null=null;
  const mixedPath=bp+'/'+mixed.fact_id,afterMixed=await cnt();
  assert.deepEqual((await req('GET',mixedPath)).json().item,mixed);
  assert.deepEqual((await req('GET',oldPath)).json().item,one);
- const regionalScope={tenant_id:t,project_id:p,group_id:g,field_id:f,season_id:'w1-single-season'};
+ const regionalScope={tenant_id:t,project_id:p,group_id:g,field_id:f,season_id:'w1-single-season',zone_id:'science-fixture-zone'};
  const nativeRegional=await resolveCustomerNativeParameterSourcesV1({pool:runtime,scope:regionalScope,
   logical_time:mixed.basis.decision_time,bindings:[]});
  assert.equal(nativeRegional.regional_soil_context.status,'MODEL_ESTIMATE_CONTEXT_ONLY');
