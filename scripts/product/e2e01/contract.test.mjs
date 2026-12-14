@@ -431,7 +431,7 @@ test('independent owner-opened workspace maps real subject to separate farm and 
  assert.equal(customerWorkspacePublicEnvironmentSelection(policy,customerSubject,envActor,binding,()=>now),null);
  assert.equal(customerWorkspacePublicEnvironmentSelection(envPolicy,customerSubject,envActor,null,()=>now),null);
  assert.deepEqual(customerWorkspacePublicEnvironmentSelection(envPolicy,customerSubject,envActor,binding,()=>now),{...env,boundary_version:binding.updated_ts_ms,boundary_sha256:binding.boundary_sha256});
- const basisEnvPolicy={...envPolicy,field_grants:[...policy.field_grants,'CAPTURE_DECISION_BASIS','READ_DECISION_BASIS']};
+ const basisEnvPolicy=envPolicy;
  for(const action of ['CAPTURE_DECISION_BASIS','READ_DECISION_BASIS'])
   assert.deepEqual(customerWorkspacePublicEnvironmentSelection(basisEnvPolicy,customerSubject,{...envActor,action},binding,()=>now),{...env,boundary_version:binding.updated_ts_ms,boundary_sha256:binding.boundary_sha256});
  assert.equal(customerWorkspacePublicEnvironmentSelection({...basisEnvPolicy,field_grants:['CAPTURE_DECISION_BASIS','READ_DECISION_BASIS']},customerSubject,{...envActor,action:'CAPTURE_DECISION_BASIS'},binding,()=>now),null);
