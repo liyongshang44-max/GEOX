@@ -244,6 +244,36 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     await joint.r2.resources.empty();await refresh(200);await panel.getByText('授权范围内未返回当前绑定设备。',{exact:true}).waitFor();assert.equal(await panel.getByRole('article',{name:'已绑定设备'}).count(),0);
     assert.equal(writes,0);page.off('request',watch);console.log('PASS PRODUCT_NATIVE_DEVICE_RESOURCE_BROWSER_READ_REVOKE_EMPTY_NO_WRITE_TEST_ONLY');
    }
+   if(joint.r2.sharedResources){
+    const panel=page.getByRole('region',{name:'人员设备库存供水档案',exact:true}),url=origin+root+'/shared-resources';
+    const refresh=async(code)=>{const response=page.waitForResponse(r=>r.url()===url&&r.request().method()==='GET');await panel.getByRole('button',{name:'刷新资源档案',exact:true}).click();const got=await response;assert.equal(got.status(),code);return got;};
+    await refresh(403);await panel.getByText('当前没有此项资料的授权',{exact:true}).waitFor();assert.equal(await panel.getByRole('button',{name:'登记资源',exact:true}).count(),0);
+    joint.r2.sharedResources.enable();
+    let writes=0;const watch=r=>{if(r.url()===url&&r.method()==='POST')writes++;};page.on('request',watch);
+    try{
+     const initial=await refresh(200);assert.equal((await initial.json()).item.current,null);
+     await panel.getByText('授权范围内尚无资源登记',{exact:true}).waitFor();
+     await panel.getByRole('button',{name:'登记资源',exact:true}).click();
+     await panel.getByLabel('资源类型',{exact:true}).selectOption('STOCK');
+     await panel.getByLabel('资源名称',{exact:true}).fill('TEST_ONLY browser inventory');
+     await panel.getByLabel('资源具体说明',{exact:true}).fill('TEST_ONLY seed');
+     await panel.getByLabel('声明资源数量',{exact:true}).fill('2');
+     await panel.getByLabel('库存单位',{exact:true}).selectOption('t');
+     await panel.getByLabel('资源资料来源',{exact:true}).fill('TEST_ONLY synthetic count');
+     await panel.getByLabel('资源资料日期',{exact:true}).fill('2026-01-01');
+     assert.equal(writes,0);
+     const receipt=page.waitForResponse(r=>r.url()===url&&r.request().method()==='POST');
+     await panel.getByRole('button',{name:'确认保存资源',exact:true}).click();
+     const saved=await receipt;assert.equal(saved.status(),200);const fact=(await saved.json()).item.fact_id;
+     await panel.getByText('资源登记已保存并回读确认',{exact:true}).waitFor();
+     await panel.getByText('声明换算量：2000 kg',{exact:true}).waitFor();
+     const read=await refresh(200),actual=(await read.json()).item;assert.equal(actual.current.fact_id,fact);
+     assert.equal(actual.current.intent.resources[0].field_refs[0],field);assert.equal(actual.implementation_inputs.resources[0].actual_available_quantity,null);
+     assert.equal(actual.current.intent.resources[0].quantity,2);assert.equal(writes,1);
+    }finally{page.off('request',watch);joint.r2.sharedResources.revoke();}
+    await refresh(403);await panel.getByText('当前没有此项资料的授权',{exact:true}).waitFor();assert.equal(await panel.getByText('TEST_ONLY browser inventory',{exact:true}).count(),0);
+    console.log('PASS PRODUCT_NO_SEASON_SHARED_RESOURCE_MANAGER_SAVE_READBACK_REVOKE_TEST_ONLY');
+   }
    await farmGo('年度计划');
    await page.getByRole('region',{name:'年度生产计划'}).waitFor();
    await farmGo('田块');await enterField();
