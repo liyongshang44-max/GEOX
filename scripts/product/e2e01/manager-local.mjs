@@ -19,6 +19,8 @@ import {createOwnerNativeScienceComposition} from './owner-native-science.mjs';
 import {pathToFileURL} from 'node:url';
 import {execFileSync} from 'node:child_process';
 import {ManagerAuthorityErrorV1} from '../../../apps/server/src/auth/manager_authority_v1.ts';
+import {ProgramHoldV1} from '../../../apps/server/src/domain/program/manager_field_program_v1.ts';
+import {validManagerPolygonV1} from '../../../apps/server/src/domain/field/manager_polygon_v1.ts';
 import {previewDeereOnlineFieldV1} from '../../../apps/server/src/adapters/external_operations/john_deere/deere_online_field_preview_v1.ts';
 import {createDatabasePool} from '../../../apps/server/src/infra/database.ts';
 import {registerManagerPilotModuleV1} from '../../../apps/server/src/modules/product/registerManagerPilotModuleV1.ts';
@@ -259,11 +261,13 @@ const ownerNativeScientific=!customer&&r2&&cfg.ownerNativeScientific?createOwner
 // An absent source selection returns no scientific inputs, not a fixture.
 const independentScience=customer?createCustomerProductionScienceReader({
  readPolicy,subject:cfg.subject,
- readBundle:sha=>publicRead(join(dirname(policyPath),'production-science'),sha+'.json',262144),
+ rejectSource:()=>{throw new ProgramHoldV1(409,'CUSTOMER_PRODUCTION_SCIENCE_SOURCE_NOT_CURRENT');},
+ readBundle:sha=>{try{return publicRead(join(dirname(policyPath),'production-science'),sha+'.json',262144);}catch{throw new ProgramHoldV1(409,'CUSTOMER_PRODUCTION_SCIENCE_SOURCE_UNAVAILABLE');}},
  readBoundary:async sc=>{
   const q=await pool.query('SELECT p.polygon_geojson_json,p.updated_ts_ms FROM public.field_index_v1 f JOIN public.field_polygon_v1 p ON p.tenant_id=f.tenant_id AND p.field_id=f.field_id WHERE f.tenant_id=$1 AND f.project_id=$2 AND f.group_id=$3 AND f.field_id=$4',[sc.tenant_id,sc.project_id,sc.group_id,sc.field_id]);
   if(q.rows.length!==1)return null;
   const row=q.rows[0],geometry=typeof row.polygon_geojson_json==='string'?JSON.parse(row.polygon_geojson_json):row.polygon_geojson_json,updated_ts_ms=String(row.updated_ts_ms);
+  if(!validManagerPolygonV1(geometry)||!/^\d+$/.test(updated_ts_ms))return null;
   return {boundary_sha256:digest({geometry,updated_ts_ms}),boundary_version:updated_ts_ms};
  },
  assertAuthority:a=>authority.assertCurrent(a,customer.field_id,a.action)
