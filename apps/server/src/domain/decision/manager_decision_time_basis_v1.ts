@@ -272,7 +272,11 @@ export async function readManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAutho
     if(!config?.readProductionEvidence||!selection.success||!saved.result||digest(saved.result)!==saved.result_sha256)
       throw new ProgramHoldV1(409,"DECISION_PRODUCTION_EVIDENCE_READ_UNAVAILABLE");
     const p=await readExactManagerProgramV1(c,a,basis.program_id,basis.program_fact_id);
-    const verified=await config.readProductionEvidence(a,p,basis.decision_time,selection.data,"REPLAY");
+    const evidenceCutoff=saved.result.decision_cutoff;
+    if(typeof evidenceCutoff!=="string"||!Number.isFinite(Date.parse(evidenceCutoff))||
+       Date.parse(evidenceCutoff)>Date.parse(basis.decision_time))
+      throw new ProgramHoldV1(409,"DECISION_PRODUCTION_EVIDENCE_IDENTITY_INVALID");
+    const verified=await config.readProductionEvidence(a,p,evidenceCutoff,selection.data,"REPLAY");
     if(digest(verified)!==saved.result_sha256)throw new ProgramHoldV1(409,"DECISION_PRODUCTION_EVIDENCE_IDENTITY_INVALID");
   }
   const hasSoil=snapshot.limitations.includes("MANAGER_CONFIRMED_SOIL_REPORT_TRACE_ONLY");

@@ -922,6 +922,7 @@ try{
  assert.equal(deniedPrior.statusCode,409,deniedPrior.body);
  const captured=await req('POST',r2Path+'/decision-bases',cmd);assert.equal(captured.statusCode,200,captured.body);
  const retained=captured.json().item,projection=retained.basis.manager_production_evidence.result;
+ assert.ok(Date.parse(projection.decision_cutoff)<=Date.parse(retained.basis.decision_time));
  assert.equal(projection.historical_records[0].fact_id,h2.json().item.fact_id);assert.equal(projection.historical_records[0].harvested_mass,11.5);
  assert.equal(projection.historical_records[0].original_base64,undefined);assert.equal(projection.action_authority,false);
  historicalEnabled=false;assert.equal((await req('GET',r2Path+'/decision-bases/'+retained.fact_id)).statusCode,403);historicalEnabled=true;
