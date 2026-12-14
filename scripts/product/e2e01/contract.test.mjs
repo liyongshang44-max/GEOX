@@ -479,7 +479,7 @@ test('independent scientific source reader binds exact authorized records and pr
  // Isolated contract test only. Never configure this source in a real customer workspace.
  const fixtureSite={scope:sc,season_id:'season-one',fact_id:'source-site-one',content_sha256:'b'.repeat(64),issued_at:new Date(now-1000).toISOString(),region:'NL'};
  const store=(site)=>{const bytes=Buffer.from(JSON.stringify({scope:sc,season_id:'season-one',...boundary,inputs:{sowing:{site}},selection:[{role:'sowing.site',ref:site.fact_id,sha256:site.content_sha256}]}));const sha=sourceHash(bytes);records.set(sha,bytes);return sha;};
- const first=store(fixtureSite),grant={status:'ACTIVE',mode:'CURRENT',field_id:sc.field_id,season_id:'season-one',...boundary,source_sha256:first,approval_ref:'separate-science-source-test',valid_until:'2026-12-14T10:00:00Z'};
+ const first=store(fixtureSite),grant={status:'ACTIVE',mode:'CURRENT',field_id:sc.field_id,season_id:'season-one',boundary_sha256:boundary.boundary_sha256,boundary_version:boundary.boundary_version,source_sha256:first,approval_ref:'separate-science-source-test',valid_until:'2026-12-14T10:00:00Z'};
  policy={...policy,r2_production_science_sources:[grant]};
  assert.throws(()=>customerWorkspaceProfile({...policy,r2_production_science_sources:[{...grant,approval_ref:policy.approval_ref}]},customerSubject),/CUSTOMER_PRODUCTION_SCIENCE_SOURCE_INVALID/);
  const capture=await reader(actor,program,evidence,null,'CAPTURE');
@@ -491,7 +491,7 @@ test('independent scientific source reader binds exact authorized records and pr
  boundary={boundary_sha256:'c'.repeat(64),boundary_version:'124'};
  await assert.rejects(reader(actor,program,evidence,null,'CURRENT'),/CUSTOMER_PRODUCTION_SCIENCE_SOURCE_NOT_CURRENT/);
  const next=store({...fixtureSite,fact_id:'source-site-two',content_sha256:'d'.repeat(64)});
- policy={...policy,r2_production_science_sources:[{...grant,mode:'RETAINED'},{...grant,...boundary,source_sha256:next}]};
+ policy={...policy,r2_production_science_sources:[{...grant,mode:'RETAINED'},{...grant,boundary_sha256:boundary.boundary_sha256,boundary_version:boundary.boundary_version,source_sha256:next}]};
  const old=await reader({...actor,action:'READ_DECISION_BASIS'},program,evidence,null,'REPLAY',capture.selection);assert.deepEqual(old.inputs,capture.inputs);assert.deepEqual(old.selection,capture.selection);
  const current=await reader(actor,program,evidence,null,'CURRENT');assert.equal(current.selection[0].sha256,next);assert.notDeepEqual(current.selection,capture.selection);
  policy={...policy,r2_production_science_sources:[{...grant,mode:'RETAINED',status:'REVOKED'},{...grant,...boundary,source_sha256:next}]};
@@ -499,6 +499,6 @@ test('independent scientific source reader binds exact authorized records and pr
  for(const bad of [{...fixtureSite,scope:{...sc,field_id:field}},{...fixtureSite,season_id:'other-season'},{...fixtureSite,issued_at:new Date(now+1000).toISOString()},{...fixtureSite,evidence_kind:'ISOLATED_FIXTURE'}]){
   const sha=store(bad);policy={...policy,r2_production_science_sources:[{...grant,...boundary,source_sha256:sha}]};await assert.rejects(reader(actor,program,evidence,null,'CAPTURE'),/CUSTOMER_PRODUCTION_SCIENCE_SOURCE_NOT_CURRENT/);
  }
- policy={...policy,r2_production_science_sources:[{...grant,...boundary,source_sha256:next}]};clock=now+3600001;
+ policy={...policy,r2_production_science_sources:[{...grant,boundary_sha256:boundary.boundary_sha256,boundary_version:boundary.boundary_version,source_sha256:next}]};clock=now+3600001;
  await assert.rejects(reader(actor,program,evidence,null,'CAPTURE'),/CUSTOMER_PRODUCTION_SCIENCE_SOURCE_NOT_CURRENT/);
 });

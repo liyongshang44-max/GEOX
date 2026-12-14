@@ -285,7 +285,8 @@ export function customerWorkspaceS2Selection(p,subject,a,clock=Date.now){
 // source producer, calibration authority or approval issuer.
 export function createCustomerProductionScienceReader({readPolicy,subject,readBundle,readBoundary,assertAuthority,clock=Date.now,rejectSource=()=>{throw Error('CUSTOMER_PRODUCTION_SCIENCE_SOURCE_NOT_CURRENT');}}){
  const bundleRole='independent.source_bundle',boundaryRole='independent.field_boundary';
- const deny=()=>rejectSource();
+ const deny=(code='CUSTOMER_PRODUCTION_SCIENCE_SOURCE_NOT_CURRENT')=>rejectSource(code);
+ const regionRole='independent.region_hint';
  const sha=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
  const time=v=>typeof v==='string'&&Number.isFinite(Date.parse(v))&&new Date(v).toISOString()===v;
  const isRecord=v=>v&&typeof v==='object'&&!Array.isArray(v);
@@ -307,9 +308,10 @@ export function createCustomerProductionScienceReader({readPolicy,subject,readBu
   if(!g)return null;
   if(!time(evidence?.decision_cutoff)||evidence.program_fact_id!==p.fact_id||evidence.season_id!==p.payload.season_id||!exactKeys(evidence.scope,Object.keys(sc))||!Object.entries(sc).every(([k,v])=>evidence.scope[k]===v))deny();
   const checkBoundary=async()=>{
-   if(mode==='REPLAY')return;
+   if(mode==='REPLAY')return null;
    const b=await readBoundary(sc);
    if(!b||b.boundary_sha256!==g.boundary_sha256||b.boundary_version!==g.boundary_version)deny();
+   return b;
   };
   const assertCurrent=()=>{
    assertAuthority(a);
@@ -318,7 +320,7 @@ export function createCustomerProductionScienceReader({readPolicy,subject,readBu
    const bytes=readBundle(g.source_sha256);
    if(!bytes||bytes.length<1||bytes.length>262144||hash(bytes)!==g.source_sha256)deny();
   };
-  await checkBoundary();assertCurrent();
+  const boundary=await checkBoundary();assertCurrent();
   const bytes=readBundle(g.source_sha256);
   if(!bytes||hash(bytes)!==g.source_sha256)deny();
   let bundle;try{bundle=JSON.parse(bytes.toString('utf8'));}catch{deny();}
@@ -347,9 +349,41 @@ export function createCustomerProductionScienceReader({readPolicy,subject,readBu
    }
   }
   if(!refs.length||bundle.selection.length!==refs.length||refs.some(r=>bundle.selection.filter(x=>exactKeys(x,['role','ref','sha256'])&&x.role===r.role&&x.ref===r.ref&&x.sha256===r.sha256).length!==1))deny();
-  const resolvedSelection=[{role:bundleRole,ref:'sha256:'+g.source_sha256,sha256:g.source_sha256},{role:boundaryRole,ref:'boundary:'+g.boundary_version,sha256:g.boundary_sha256},...refs];
+  const siteRegions=Object.entries(bundle.inputs).flatMap(([group,value])=>{
+   if(!isRecord(value)||value.site==null)return [];
+   if(!isRecord(value.site)||typeof value.site.region!=='string'||!value.site.region.trim())deny('CUSTOMER_PRODUCTION_SCIENCE_REGION_UNRESOLVED');
+   return [value.site.region];
+  });
+  let regionPin=null;
+  if(mode==='REPLAY'){
+   const pins=(selection??[]).filter(x=>x?.role===regionRole);
+   if(pins.length>1)deny('CUSTOMER_PRODUCTION_SCIENCE_REGION_SELECTION_INVALID');
+   if(pins.length===1){
+    const country=/^country:([A-Z]{2})$/.exec(String(pins[0].ref??''))?.[1];
+    if(!country||!sha(pins[0].sha256)||siteRegions.some(r=>r!==country))deny('CUSTOMER_PRODUCTION_SCIENCE_REGION_MISMATCH');
+    regionPin=pins[0];
+   }
+   // Legacy Basis replay without a region pin remains byte-for-byte replayable;
+   // new captures below always pin country-level applicability.
+  }else if(siteRegions.length){
+   const hint=boundary?.region_hint;
+   if(!isRecord(hint)||! /^[A-Z]{2}$/.test(hint.country_code??'')||!sha(hint.source_sha256)||
+      hint.semantics!=='COARSE_REGION_ROUTING_HINT_NOT_JURISDICTION_OR_AGRONOMIC_APPLICABILITY'||
+      hint.scientific_qualification!=='NOT_ESTABLISHED'||hint.action_authority!==false)
+    deny('CUSTOMER_PRODUCTION_SCIENCE_REGION_UNRESOLVED');
+   if(siteRegions.some(r=>! /^[A-Z]{2}$/.test(r)))deny('CUSTOMER_PRODUCTION_SCIENCE_SUBNATIONAL_REGION_NOT_VERIFIED');
+   if(siteRegions.some(r=>r!==hint.country_code))deny('CUSTOMER_PRODUCTION_SCIENCE_REGION_MISMATCH');
+   regionPin={role:regionRole,ref:'country:'+hint.country_code,sha256:hint.source_sha256};
+  }
+  const resolvedSelection=[{role:bundleRole,ref:'sha256:'+g.source_sha256,sha256:g.source_sha256},
+   {role:boundaryRole,ref:'boundary:'+g.boundary_version,sha256:g.boundary_sha256},
+   ...(regionPin?[regionPin]:[]),...refs];
   if(mode==='REPLAY'&&JSON.stringify(resolvedSelection)!==JSON.stringify(selection))deny();
-  await checkBoundary();assertCurrent();
+  const latestBoundary=await checkBoundary();
+  if(mode!=='REPLAY'&&regionPin&&(!latestBoundary?.region_hint||
+     latestBoundary.region_hint.country_code!==regionPin.ref.slice('country:'.length)||
+     latestBoundary.region_hint.source_sha256!==regionPin.sha256))deny('CUSTOMER_PRODUCTION_SCIENCE_REGION_CHANGED');
+  assertCurrent();
   return {inputs:bundle.inputs,selection:resolvedSelection,assertCurrent};
  };
 }
