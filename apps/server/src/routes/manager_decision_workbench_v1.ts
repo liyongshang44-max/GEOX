@@ -91,7 +91,7 @@ export function registerManagerDecisionWorkbenchV1(app:FastifyInstance,pool:Pool
      const sg=await grant("READ_PRODUCTION_INPUTS");
      const seasonal={scope:sg.scope,fact_id:selection.seasonal_fact_id,item:await readManagerSeasonProductionInputsV1(c,sg.g,p.payload.season_id)};
      sg.check();
-     const historical=[];
+     const historical:{scope:typeof sg.scope;fact_id:string;item:Awaited<ReturnType<typeof readHistoricalProductionV1>>}[]=[];
      for(const h of selection.historical){
        const hg=await grant("READ_HISTORICAL_PRODUCTION",h.season_id);
        historical.push({scope:hg.scope,fact_id:h.fact_id,item:await readHistoricalProductionV1(c,hg.g,h.season_id)});
