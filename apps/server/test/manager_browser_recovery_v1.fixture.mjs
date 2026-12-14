@@ -498,6 +498,18 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     await annual.getByLabel('计划年度',{exact:true}).fill('2028');
     await row.getByRole('button',{name:'打开此田块计划',exact:true}).click();
     await page.getByText('计划版本与历史',{exact:true}).waitFor();
+    const spatial=page.getByRole('region',{name:'当前计划空间资料',exact:true});
+    await spatial.getByText('已登记',{exact:true}).waitFor();
+    await spatial.getByText('100 ha',{exact:true}).waitFor();
+    await spatial.getByText('当前边界版本与资料来源',{exact:true}).click();
+    const currentGeometry=await page.evaluate(p=>fetch(p).then(r=>r.json()),root+'/geometry');
+    await spatial.getByText('边界版本：'+currentGeometry.geometry_updated_ts_ms+' · 摘要：'+currentGeometry.derived_boundary_area.geometry_sha256,{exact:true}).waitFor();
+    if(joint.r2.weather){await spatial.getByText(/来源：Open-Meteo/).waitFor();}
+    await spatial.getByText(/当前天气及卫星参考不等于已捕获的科学决策依据/).waitFor();
+    await spatial.getByRole('button',{name:'核对当前空间资料',exact:true}).click();
+    await spatial.getByText('已登记',{exact:true}).waitFor();
+    assert.equal(overviewWrites,0);
+    console.log('PASS PRODUCT_CURRENT_PLAN_SPATIAL_CONTEXT_NATIVE_READ_NO_WRITE_TEST_ONLY');
     assert.equal(await fieldNav.getByRole('button',{name:'生产季计划',exact:true}).getAttribute('aria-pressed'),'true');
     await farmGo('资源资产');
     const resources=page.getByRole('region',{name:'已保存资源声明清单'});
