@@ -37,19 +37,12 @@ function parseScenarioBody(v:unknown):ScenarioBody|null{
  }
  return structuredClone(v) as unknown as ScenarioBody;
 }
-// Trusted composition only. Geometry permission never implies forecast display.
-// Uses the existing read service; no token exchange, Operator grant or model run.
-export function registerManagerCustomerNativeTwinReadV1(app:FastifyInstance,authority:ManagerAuthorizerV1,config?:ManagerNativeTwinConfigV1){
- app.get('/api/v1/manager/fields/:field_id/customer-native-twin',async(req,reply)=>{
-  reply.header('cache-control','no-store');
-  const {field_id}=req.params as {field_id:string};
-  if(!id(field_id))return reply.code(404).send({ok:false,error:'NOT_FOUND'});
-  if(Object.keys((req.query??{}) as object).length)return reply.code(400).send({ok:false,error:'QUERY_INVALID'});
-  const token=/^Bearer ([^\s]+)$/i.exec(String(req.headers.authorization??''))?.[1];
-  if(!token)return reply.code(401).send({ok:false,error:'MANAGER_CREDENTIAL_REQUIRED'});
-  try{
-   const a=await authority.authorize(token,field_id,'READ_FIELD_GEOMETRY');
-   if(!config?.readApi.readCustomerNative)return reply.code(503).send({ok:false,error:'MANAGER_NATIVE_TWIN_UNAVAILABLE'});
+// Reused by the original display route and the bounded O5 reference projection.
+// This is display authority only, never a scientific/action grant.
+export async function readAuthorizedManagerNativeTwinV1(authority:ManagerAuthorizerV1,a:ManagerAuthorityV1,config?:ManagerNativeTwinConfigV1){
+ const field_id=a.field_id;
+ if(!field_id)throw new ManagerAuthorityErrorV1(403,'MANAGER_NATIVE_TWIN_SCOPE_DENIED');
+   if(!config?.readApi.readCustomerNative)throw new ManagerAuthorityErrorV1(503,'MANAGER_NATIVE_TWIN_UNAVAILABLE');
    const request_sha256=digest({purpose:'TEST_ONLY_CUSTOMER_NATIVE_TWIN_DISPLAY',authority:a});
    const g=structuredClone(await config.resolveGrant({authority:a,request_sha256}));
    const current=()=>{
@@ -63,7 +56,23 @@ export function registerManagerCustomerNativeTwinReadV1(app:FastifyInstance,auth
    if(!current()||(config.isCurrent&&!await config.isCurrent(g)))throw new ManagerAuthorityErrorV1(403,'MANAGER_NATIVE_TWIN_DISPLAY_EXPIRED');
    const responseScope=native.request_scope as Scope|undefined;
    if(native.schema_version!=='mcft_customer_native_runtime_read_v1'||native.test_only!==true||native.formal_eligible!==false||native.production_eligible!==false||native.runtime_chain_id!==g.runtime_chain_id||!keys.every(k=>responseScope?.[k]===g.scope[k]))throw Error('CUSTOMER_NATIVE_MANAGER_RESPONSE_MISMATCH');
-   return reply.send({ok:true,approval_ref:g.approval_ref,action_authority:false,native});
+
+ return {approval_ref:g.approval_ref,native,assertCurrent:()=>{if(!current())throw new ManagerAuthorityErrorV1(403,'MANAGER_NATIVE_TWIN_DISPLAY_EXPIRED');},assertPolicyCurrent:async()=>{if(!current()||(config.isCurrent&&!await config.isCurrent(g))||!current())throw new ManagerAuthorityErrorV1(403,'MANAGER_NATIVE_TWIN_DISPLAY_EXPIRED');}};
+}
+// Trusted composition only. Geometry permission never implies forecast display.
+// Uses the existing read service; no token exchange, Operator grant or model run.
+export function registerManagerCustomerNativeTwinReadV1(app:FastifyInstance,authority:ManagerAuthorizerV1,config?:ManagerNativeTwinConfigV1){
+ app.get('/api/v1/manager/fields/:field_id/customer-native-twin',async(req,reply)=>{
+  reply.header('cache-control','no-store');
+  const {field_id}=req.params as {field_id:string};
+  if(!id(field_id))return reply.code(404).send({ok:false,error:'NOT_FOUND'});
+  if(Object.keys((req.query??{}) as object).length)return reply.code(400).send({ok:false,error:'QUERY_INVALID'});
+  const token=/^Bearer ([^\s]+)$/i.exec(String(req.headers.authorization??''))?.[1];
+  if(!token)return reply.code(401).send({ok:false,error:'MANAGER_CREDENTIAL_REQUIRED'});
+  try{
+   const a=await authority.authorize(token,field_id,'READ_FIELD_GEOMETRY');
+   const display=await readAuthorizedManagerNativeTwinV1(authority,a,config);
+   return reply.send({ok:true,approval_ref:display.approval_ref,action_authority:false,native:display.native});
   }catch(e){
    if(e instanceof ManagerAuthorityErrorV1)return reply.code(e.status).send({ok:false,error:e.message});
    const mapped=mapMcftFieldTwinReadErrorV1(e);return reply.code(mapped.statusCode).send({ok:false,error:mapped.code});

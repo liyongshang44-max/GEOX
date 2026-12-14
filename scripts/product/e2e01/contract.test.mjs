@@ -286,6 +286,17 @@ test('long-lived field archive uses exact existing field and independent rights'
  assert.equal(await grant('READ_FIELD_ASSET_ARCHIVE'),null);assert.equal(await grant('WRITE_FIELD_ASSET_ARCHIVE'),null);
 });
 
+test('shared resource input is independently granted to the original anchor only',async()=>{
+ const path='/api/v1/manager/fields/'+field+'/shared-resources';
+ assert(managerRoute('GET',path,true));assert(managerRoute('POST',path,true));assert(!managerRoute('GET',path,false));assert(!managerRoute('GET',path.replace(field,w123Field),true));
+ let policy={...p,phase:'FIELD',create_status:'REVOKED',revision:2,field_grants:['READ_SHARED_RESOURCES','WRITE_SHARED_RESOURCES']};
+ const d=directory(()=>policy,subject,async()=>true,Date.now,true);
+ assert(await d.resolveLandGrant({assertion:a,field_id:field,action:'WRITE_SHARED_RESOURCES'}));
+ assert.equal(await d.resolveLandGrant({assertion:a,field_id:w123Field,action:'WRITE_SHARED_RESOURCES'}),null);
+ policy={...policy,revision:3,field_grants:[]};
+ assert.equal(await d.resolveLandGrant({assertion:a,field_id:field,action:'READ_SHARED_RESOURCES'}),null);
+});
+
 test('Deere exact TEST_ONLY field grants without inheritance or arbitrary creation',async()=>{
  const dp={field_id:deereField,status:'ACTIVE',create_status:'ACTIVE',field_grants:['READ_FIELD_GEOMETRY','UPDATE_FIELD'],receipt_sha256:'f91ad21780db8efb2be6be7dcf1fb1f26f76111232da5f11721793f05d1fe33b',geometry_sha256:'a'.repeat(64)};
  let policy={...p,revision:2,phase:'FIELD',create_status:'REVOKED',field_grants:['READ_FIELD_GEOMETRY'],r2_deere_test_field:dp};

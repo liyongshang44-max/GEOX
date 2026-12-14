@@ -16,8 +16,8 @@ export const fieldActions=Object.freeze(['UPDATE_FIELD','READ_FIELD_GEOMETRY','R
 export const hash=x=>createHash('sha256').update(x).digest('hex');
 const base='/api/v1/manager/fields', f=base+'/'+field, soil='/api/v1/fields/'+field+'/soil-documents', id='[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}';
 // R2 is an explicit local integration mode, not an expansion of existing field grants.
-export const r2FieldActions=Object.freeze(['READ_FIELD_PROGRAM','WRITE_FIELD_PROGRAM','CAPTURE_DECISION_BASIS','READ_DECISION_BASIS','CREATE_PLANNED_SEASON','READ_FIELD_RESOURCES','READ_PRODUCTION_INPUTS','WRITE_PRODUCTION_INPUTS','READ_FIELD_ASSET_ARCHIVE','WRITE_FIELD_ASSET_ARCHIVE']);
-const w123Actions=Object.freeze(['READ_FIELD_GEOMETRY','UPDATE_FIELD','READ_SOIL_DOCUMENT','UPLOAD_SOIL_DOCUMENT','CONFIRM_SOIL_DOCUMENT','READ_CROP_REVIEW',...r2FieldActions.filter(x=>!['READ_FIELD_RESOURCES','READ_PRODUCTION_INPUTS','WRITE_PRODUCTION_INPUTS','READ_FIELD_ASSET_ARCHIVE','WRITE_FIELD_ASSET_ARCHIVE'].includes(x))]);
+export const r2FieldActions=Object.freeze(['READ_FIELD_PROGRAM','WRITE_FIELD_PROGRAM','CAPTURE_DECISION_BASIS','READ_DECISION_BASIS','CREATE_PLANNED_SEASON','READ_FIELD_RESOURCES','READ_PRODUCTION_INPUTS','WRITE_PRODUCTION_INPUTS','READ_FIELD_ASSET_ARCHIVE','WRITE_FIELD_ASSET_ARCHIVE','READ_SHARED_RESOURCES','WRITE_SHARED_RESOURCES']);
+const w123Actions=Object.freeze(['READ_FIELD_GEOMETRY','UPDATE_FIELD','READ_SOIL_DOCUMENT','UPLOAD_SOIL_DOCUMENT','CONFIRM_SOIL_DOCUMENT','READ_CROP_REVIEW',...r2FieldActions.filter(x=>!['READ_FIELD_RESOURCES','READ_PRODUCTION_INPUTS','WRITE_PRODUCTION_INPUTS','READ_FIELD_ASSET_ARCHIVE','WRITE_FIELD_ASSET_ARCHIVE','READ_SHARED_RESOURCES','WRITE_SHARED_RESOURCES'].includes(x))]);
 const historyActions=Object.freeze(['READ_HISTORICAL_PRODUCTION','WRITE_HISTORICAL_PRODUCTION']);
 const historyPolicy=p=>p?.r2_historical_production;
 const historyActive=(p,now)=>p.phase==='FIELD'&&historyPolicy(p)?.status==='ACTIVE'&&Date.parse(historyPolicy(p).expires_at)>now;
@@ -35,7 +35,7 @@ export function managerRoute(method,path,r2=false){
   const w=base+'/'+w123Field,ws='/api/v1/fields/'+w123Field+'/soil-documents';
   if(path===base+'/'+deereField)return method==='PUT';
   if(path===base+'/'+deereField+'/geometry')return method==='GET';
-  if(path===f+'/asset-archive')return method==='GET'||method==='POST';
+  if(path===f+'/asset-archive'||path===f+'/shared-resources')return method==='GET'||method==='POST';
   if(path===f+'/resources')return method==='GET';
   if(new RegExp('^'+f+'/seasons/'+id+'/production-inputs$').test(path))return method==='GET'||method==='POST';
   if(new RegExp('^'+f+'/historical-production/'+id+'$').test(path))return method==='GET'||method==='POST';
@@ -43,7 +43,7 @@ export function managerRoute(method,path,r2=false){
   if(path===w+'/geometry'||path===w+'/recorded-context'||path===w+'/crop-reviews')return method==='GET';
   if(path===ws)return method==='GET'||method==='POST';
   if(new RegExp('^'+ws+'/'+id+'/confirm$').test(path))return method==='POST';
-  if(path===w+'/programs'||new RegExp('^'+w+'/programs/'+id+'/soil-work(?:/'+id+'/feedback)?$').test(path))return method==='GET'||method==='POST';
+  if(path===w+'/programs'||new RegExp('^'+w+'/programs/'+id+'/(?:soil-work|production-measures)(?:/'+id+'/feedback)?$').test(path))return method==='GET'||method==='POST';
   if(new RegExp('^'+w+'/programs/'+id+'$').test(path))return method==='GET'||method==='PUT';
   if(new RegExp('^'+w+'/programs/'+id+'/water-reference$').test(path))return method==='POST';
   if(new RegExp('^'+w+'/programs/'+id+'/versions/'+id+'(?:/decision-bases)?$').test(path))return method==='GET';
@@ -53,8 +53,8 @@ export function managerRoute(method,path,r2=false){
   if(path===f+'/programs')return method==='GET'||method==='POST';
   if(new RegExp('^'+f+'/programs/'+id+'/water-reference$').test(path))return method==='POST';
   if(new RegExp('^'+f+'/programs/'+id+'$').test(path))return method==='GET'||method==='PUT';
-  if(new RegExp('^'+f+'/programs/'+id+'/soil-work$').test(path))return method==='GET'||method==='POST';
-  if(new RegExp('^'+f+'/programs/'+id+'/soil-work/'+id+'/feedback$').test(path))return method==='GET'||method==='POST';
+  if(new RegExp('^'+f+'/programs/'+id+'/(?:soil-work|production-measures)$').test(path))return method==='GET'||method==='POST';
+  if(new RegExp('^'+f+'/programs/'+id+'/(?:soil-work|production-measures)/'+id+'/feedback$').test(path))return method==='GET'||method==='POST';
   if(new RegExp('^'+f+'/programs/'+id+'/versions/'+id+'$').test(path))return method==='GET';
   if(new RegExp('^'+f+'/programs/'+id+'/versions/'+id+'/decision-bases$').test(path))return method==='GET';
   if(path===f+'/decision-bases')return method==='POST';

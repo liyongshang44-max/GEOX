@@ -3,11 +3,14 @@ import type {Pool,PoolClient} from "pg";
 import {z} from "zod";
 import {ManagerAuthorityErrorV1,type ManagerAuthorizerV1,type ManagerActionV1,type ManagerAuthorityV1} from "../auth/manager_authority_v1.js";
 import {createManagerProgramV1,editManagerProgramV1,managerProgramCreateV1,managerProgramEditV1,readExactManagerProgramV1,readCurrentManagerProgramV1,listManagerProgramInputsV1,ProgramHoldV1} from "../domain/program/manager_field_program_v1.js";
-import {captureManagerDecisionTimeBasisV1,readManagerDecisionTimeBasisV1,readLatestManagerProgramBasisV1,type ManagerBasisSourcesV1} from "../domain/decision/manager_decision_time_basis_v1.js";
+import {captureManagerDecisionTimeBasisV1,readManagerDecisionTimeBasisV1,readLatestManagerProgramBasisV1,managerProductionEvidenceSelectionV1,type ManagerBasisSourcesV1} from "../domain/decision/manager_decision_time_basis_v1.js";
 
 import {savePreseasonSoilWorkV1,readPreseasonSoilWorkV1,SoilWorkHoldV1} from "../domain/program/preseason_soil_work_store_v1.js";
+import {prepareSourceBoundMeasureV1} from "../domain/program/preseason_soil_work_draft_v1.js";
+import {readAuthorizedManagerNativeTwinV1,type ManagerNativeTwinConfigV1} from "./manager_customer_native_twin_v1.js";
 
 import {recordPreseasonSoilFeedbackV1} from "../domain/program/preseason_soil_feedback_v1.js";
+import {recordProductionMeasureFeedbackV1} from "../domain/program/manager_production_measure_feedback_v1.js";
 
 import {managerSoilReportSelectionV1,loadManagerConfirmedSoilReportV1,managerSoilReportReaderV1,type ManagerSoilReportReaderV1} from "../domain/field/manager_confirmed_soil_report_v1.js";
 
@@ -15,13 +18,16 @@ import {evaluateSeasonalMaizeWaterYieldReferenceV1} from "../domain/soil_water/s
 import {calculateDeclaredWaterSupplyV1} from "../domain/field/declared_water_supply_v1.js";
 
 const id=z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/);
-const exact=z.object({program_id:id,program_fact_id:id,request_id:id,soil_report:managerSoilReportSelectionV1.optional()}).strict();
-const query=z.object({fact_id:id.optional()}).strict();
+const exact=z.object({program_id:id,program_fact_id:id,request_id:id,soil_report:managerSoilReportSelectionV1.optional(),production_evidence:managerProductionEvidenceSelectionV1.optional()}).strict();
+const query=z.object({fact_id:id.optional(),view:z.literal("production-plan").optional(),history_season_id:id.optional(),resource_anchor_field_id:id.optional()}).strict().refine(q=>!q.view?!q.history_season_id&&!q.resource_anchor_field_id:!!q.fact_id);
 const waterReference=z.object({program_fact_id:id,eta_mm:z.union([z.literal(480),z.literal(520),z.literal(540)]),flow_m3_per_h:z.number().finite().min(0).max(1e9).nullable(),operating_hours_per_day:z.number().finite().min(0).max(24).nullable()}).strict();
 const prefix="/api/v1/manager/fields/:field_id";
 import {readHistoricalProductionV1,saveHistoricalProductionV1} from "../domain/program/manager_historical_production_v1.js";
+import {readManagerSeasonProductionInputsV1,readManagerSelectedArchiveV1,readManagerPlanSharedResourcesV1} from "./manager_production_inputs_v1.js";
+// Byte-identical ADR #240 355d4047, source blob 55bc7781.
+import {projectGeoxProductionEvidenceV1} from "../domain/agronomy/production-evidence-v1.mjs";
 const readActions=new Set<ManagerActionV1>(["READ_FIELD_PROGRAM","READ_DECISION_BASIS","READ_HISTORICAL_PRODUCTION"]);
-export function registerManagerDecisionWorkbenchV1(app:FastifyInstance,pool:Pool,authority:ManagerAuthorizerV1,sources?:ManagerBasisSourcesV1){
+export function registerManagerDecisionWorkbenchV1(app:FastifyInstance,pool:Pool,authority:ManagerAuthorizerV1,sources?:ManagerBasisSourcesV1,nativeTwin?:ManagerNativeTwinConfigV1){
  const run=async(req:FastifyRequest,reply:FastifyReply,action:ManagerActionV1,fn:(c:PoolClient,a:ManagerAuthorityV1,current:()=>void,addCheck:(check:()=>void)=>void)=>Promise<unknown>)=>{
   reply.header("cache-control","no-store");
   const p=req.params as Record<string,unknown>;
@@ -69,18 +75,70 @@ export function registerManagerDecisionWorkbenchV1(app:FastifyInstance,pool:Pool
    const report=await loadManagerConfirmedSoilReportV1(c,g,selection,requireCurrent);
    check();return report;
  });
+ // Bind exact source versions with the same independent Manager read actions
+ // used by the original seasonal/historical readers. No client facts or source grants.
+ const sourceConfig=(req:FastifyRequest,c:PoolClient,addCheck:(check:()=>void)=>void):ManagerBasisSourcesV1=>({
+   ...sources,select:sources?.select??(()=>null),
+   readProductionEvidence:async(a,p,cutoff,selection,mode)=>{
+     const token=/^Bearer ([^\s]+)$/i.exec(String(req.headers.authorization??""))?.[1],field=a.field_id;
+     if(!token||!field)throw new ManagerAuthorityErrorV1(403,"PRODUCTION_EVIDENCE_SCOPE_DENIED");
+     const grant=async(action:"READ_PRODUCTION_INPUTS"|"READ_HISTORICAL_PRODUCTION",season?:string)=>{
+       const g=await authority.authorize(token,field,action);
+       const check=()=>{
+         authority.assertCurrent(g,field,action);
+         if(g.actor_id!==a.actor_id||g.tenant_id!==a.tenant_id||g.project_id!==a.project_id||g.group_id!==a.group_id||g.field_id!==field||g.mapping_version!==a.mapping_version||g.credential_ref!==a.credential_ref||
+            (action==="READ_HISTORICAL_PRODUCTION"&&(!season||sources?.historicalProductionAllowed?.(g,season)!==true)))
+           throw new ManagerAuthorityErrorV1(403,"PRODUCTION_EVIDENCE_SCOPE_DENIED");
+       };
+       check();addCheck(check);return {g,check,scope:{tenant_id:g.tenant_id,project_id:g.project_id,group_id:g.group_id,field_id:field}};
+     };
+     const sg=await grant("READ_PRODUCTION_INPUTS");
+     const seasonal={scope:sg.scope,fact_id:selection.seasonal_fact_id,item:await readManagerSeasonProductionInputsV1(c,sg.g,p.payload.season_id)};
+     sg.check();
+     const historical:{scope:typeof sg.scope;fact_id:string;item:Awaited<ReturnType<typeof readHistoricalProductionV1>>}[]=[];
+     for(const h of selection.historical){
+       const hg=await grant("READ_HISTORICAL_PRODUCTION",h.season_id);
+       historical.push({scope:hg.scope,fact_id:h.fact_id,item:await readHistoricalProductionV1(c,hg.g,h.season_id)});
+       hg.check();
+     }
+     try{return projectGeoxProductionEvidenceV1({program:p,decision_cutoff:cutoff,mode,seasonal,historical});}
+     catch{throw new ProgramHoldV1(409,"PRODUCTION_EVIDENCE_VERSION_OR_SCOPE_INVALID");}
+   }
+ });
  const workPorts=async(req:FastifyRequest,c:PoolClient,a:ManagerAuthorityV1,current:()=>void,addCheck:(check:()=>void)=>void)=>{
    const token=/^Bearer ([^\s]+)$/i.exec(String(req.headers.authorization??""))?.[1];
    if(!token||!a.field_id||Object.keys((req.query??{}) as object).length)throw new ProgramHoldV1(400,"WORK_REQUEST_INVALID");
    const field=a.field_id;
    const grants=await Promise.all([authority.authorize(token,field,"READ_FIELD_PROGRAM"),authority.authorize(token,field,"READ_DECISION_BASIS")]);
    for(const g of grants)if(g.actor_id!==a.actor_id||g.tenant_id!==a.tenant_id||g.project_id!==a.project_id||g.group_id!==a.group_id||g.field_id!==field||g.mapping_version!==a.mapping_version)throw new ProgramHoldV1(409,"WORK_READ_AUTHORITY_MISMATCH");
-   const check=()=>{current();authority.assertCurrent(grants[0],field,"READ_FIELD_PROGRAM");authority.assertCurrent(grants[1],field,"READ_DECISION_BASIS");};
+   const checkGrants=()=>{authority.assertCurrent(grants[0],field,"READ_FIELD_PROGRAM");authority.assertCurrent(grants[1],field,"READ_DECISION_BASIS");if(grants.some(g=>g.credential_ref!==a.credential_ref))throw new ProgramHoldV1(409,"WORK_READ_AUTHORITY_MISMATCH");};
+   checkGrants();addCheck(checkGrants);
+   const check=()=>{current();};
    check();
+   const cfg=sourceConfig(req,c,addCheck),sr=soilReader(req,c,a,addCheck);
    return {scope:{tenant_id:a.tenant_id,project_id:a.project_id,group_id:a.group_id,field_id:field,actor_id:a.actor_id},ports:{
      exact:(program:string,fact:string)=>readExactManagerProgramV1(c,grants[0],program,fact),
      current:(program:string)=>readCurrentManagerProgramV1(c,grants[0],program),
-     basis:(fact:string)=>readManagerDecisionTimeBasisV1(c,grants[1],fact,sources,soilReader(req,c,a,addCheck)),
+     basis:(fact:string)=>readManagerDecisionTimeBasisV1(c,grants[1],fact,cfg,sr),
+     assertCurrentMeasure:async(draft:{program_id:string;program_fact_id:string;basis_fact_id:string;season_id:string;declared_work_window?:{start_date:string;end_date:string}})=>{
+       check();
+       const latest=await readLatestManagerProgramBasisV1(c,grants[1],draft.program_id,draft.program_fact_id,cfg,sr);
+       if(latest?.fact_id!==draft.basis_fact_id)throw new SoilWorkHoldV1(409,"WORK_MEASURE_BASIS_CHANGED");
+       const saved=latest.basis.manager_production_evidence;
+       if(saved)await cfg.readProductionEvidence!(grants[1],await readExactManagerProgramV1(c,grants[0],draft.program_id,draft.program_fact_id),latest.basis.decision_time,saved.selection,"CAPTURE");
+       const period=(await listManagerProgramInputsV1(c,grants[0])).seasons.find(x=>x.season_id===draft.season_id);
+       const w=draft.declared_work_window;
+       if(!period||w&&(period.start_date&&w.start_date<period.start_date||period.end_date&&w.end_date>period.end_date))throw new SoilWorkHoldV1(409,"WORK_MEASURE_OUTSIDE_SEASON");
+       check();
+     },
+     assertCurrentCandidate:async(draft:{program_id:string;program_fact_id:string;basis_fact_id:string})=>{
+       check();
+       const latest=await readLatestManagerProgramBasisV1(c,grants[1],draft.program_id,draft.program_fact_id,cfg,sr);
+       if(latest?.fact_id!==draft.basis_fact_id)throw new SoilWorkHoldV1(409,"WORK_REFERENCE_CANDIDATE_BASIS_CHANGED");
+       const report=managerSoilReportSelectionV1.safeParse({document_id:latest.basis.manager_soil_report?.document_id,revision:latest.basis.manager_soil_report?.revision,candidate_sha256:latest.basis.manager_soil_report?.candidate_sha256});
+       if(!report.success)throw new SoilWorkHoldV1(409,"WORK_REFERENCE_CANDIDATE_REPORT_MISSING");
+       await sr(report.data,true);check();
+     },
      check,
    }};
  };
@@ -105,19 +163,35 @@ export function registerManagerDecisionWorkbenchV1(app:FastifyInstance,pool:Pool
    const w=await workPorts(req,c,a,current,addCheck);
    return readPreseasonSoilWorkV1(c,w.scope,(req.params as any).program_id,w.ports);
  }));
- const soilFeedback=async(req:FastifyRequest,c:PoolClient,a:ManagerAuthorityV1,current:()=>void,write:boolean)=>{
+ // Shared Program/Basis note store; legacy soil routes remain soil-only.
+ app.post(prefix+"/programs/:program_id/production-measures",{bodyLimit:4096},(req,reply)=>run(req,reply,"WRITE_FIELD_PROGRAM",async(c,a,current,addCheck)=>{
+   const w=await workPorts(req,c,a,current,addCheck);
+   return savePreseasonSoilWorkV1(c,w.scope,(req.params as any).program_id,req.body,w.ports,"PRODUCTION");
+ }));
+ app.get(prefix+"/programs/:program_id/production-measures",(req,reply)=>run(req,reply,"READ_FIELD_PROGRAM",async(c,a,current,addCheck)=>{
+   const w=await workPorts(req,c,a,current,addCheck);
+   return readPreseasonSoilWorkV1(c,w.scope,(req.params as any).program_id,w.ports,"PRODUCTION");
+ }));
+ const measureFeedback=async(req:FastifyRequest,c:PoolClient,a:ManagerAuthorityV1,current:()=>void,addCheck:(check:()=>void)=>void,write:boolean)=>{
+   const w=await workPorts(req,c,a,current,addCheck),p=req.params as {program_id:string;work_id:string};
+   return recordProductionMeasureFeedbackV1(c,w.scope,p.program_id,p.work_id,req.body,w.ports,write);
+ };
+ app.post(prefix+"/programs/:program_id/production-measures/:work_id/feedback",{bodyLimit:4096},(req,reply)=>run(req,reply,"WRITE_FIELD_PROGRAM",(c,a,current,addCheck)=>measureFeedback(req,c,a,current,addCheck,true)));
+ app.get(prefix+"/programs/:program_id/production-measures/:work_id/feedback",(req,reply)=>run(req,reply,"READ_FIELD_PROGRAM",(c,a,current,addCheck)=>measureFeedback(req,c,a,current,addCheck,false)));
+ const soilFeedback=async(req:FastifyRequest,c:PoolClient,a:ManagerAuthorityV1,current:()=>void,addCheck:(check:()=>void)=>void,write:boolean)=>{
    const token=/^Bearer ([^\s]+)$/i.exec(String(req.headers.authorization??""))?.[1];
    if(!token||!a.field_id||Object.keys((req.query??{}) as object).length)throw new ProgramHoldV1(400,"WORK_REQUEST_INVALID");
    const field=a.field_id;
    const actions=["READ_FIELD_PROGRAM","READ_DECISION_BASIS","READ_SOIL_DOCUMENT"] as const;
    const grants=await Promise.all(actions.map(action=>authority.authorize(token,field,action)));
    for(const g of grants)if(g.actor_id!==a.actor_id||g.tenant_id!==a.tenant_id||g.project_id!==a.project_id||g.group_id!==a.group_id||g.field_id!==field||g.mapping_version!==a.mapping_version)throw new ProgramHoldV1(409,"WORK_READ_AUTHORITY_MISMATCH");
-   const check=()=>{current();grants.forEach((g,i)=>authority.assertCurrent(g,field,actions[i]));};
+   const checkGrants=()=>grants.forEach((g,i)=>authority.assertCurrent(g,field,actions[i]));checkGrants();addCheck(checkGrants);
+   const check=()=>{current();};
    const p=req.params as {program_id:string;work_id:string};
-   return recordPreseasonSoilFeedbackV1(c,{program:grants[0],basis:grants[1],soil:grants[2],check},p.program_id,p.work_id,req.body,sources,write);
+   return recordPreseasonSoilFeedbackV1(c,{program:grants[0],basis:grants[1],soil:grants[2],check},p.program_id,p.work_id,req.body,sourceConfig(req,c,addCheck),write);
  };
- app.post(prefix+"/programs/:program_id/soil-work/:work_id/feedback",{bodyLimit:4096},(req,reply)=>run(req,reply,"WRITE_FIELD_PROGRAM",(c,a,current)=>soilFeedback(req,c,a,current,true)));
- app.get(prefix+"/programs/:program_id/soil-work/:work_id/feedback",(req,reply)=>run(req,reply,"READ_FIELD_PROGRAM",(c,a,current)=>soilFeedback(req,c,a,current,false)));
+ app.post(prefix+"/programs/:program_id/soil-work/:work_id/feedback",{bodyLimit:4096},(req,reply)=>run(req,reply,"WRITE_FIELD_PROGRAM",(c,a,current,addCheck)=>soilFeedback(req,c,a,current,addCheck,true)));
+ app.get(prefix+"/programs/:program_id/soil-work/:work_id/feedback",(req,reply)=>run(req,reply,"READ_FIELD_PROGRAM",(c,a,current,addCheck)=>soilFeedback(req,c,a,current,addCheck,false)));
  app.post(prefix+"/programs",{bodyLimit:32768},(req,reply)=>run(req,reply,"WRITE_FIELD_PROGRAM",async(c,a,current,addCheck)=>{
    const input=managerProgramCreateV1.parse(req.body);
    if(!input.crop_review_id&&!input.create_planned_season)return createManagerProgramV1(c,a,input,current);
@@ -155,16 +229,157 @@ export function registerManagerDecisionWorkbenchV1(app:FastifyInstance,pool:Pool
  }));
  app.get(prefix+"/programs/:program_id/versions/:version_id",(req,reply)=>run(req,reply,"READ_FIELD_PROGRAM",(c,a)=>
    readExactManagerProgramV1(c,a,(req.params as any).program_id,(req.params as any).version_id)));
- app.get(prefix+"/programs/:program_id",(req,reply)=>run(req,reply,"READ_FIELD_PROGRAM",(c,a)=>{
+ // O5 is an opt-in, current-version business read, not a new Planner or
+ // historical Basis replay. Independent source authorization is checked before
+ // reads and again at commit/response. No source bytes or actions are promoted.
+ app.get(prefix+"/programs/:program_id",(req,reply)=>run(req,reply,"READ_FIELD_PROGRAM",async(c,a,current,addCheck)=>{
    const q=query.parse(req.query??{}),program=(req.params as any).program_id;
-   return q.fact_id?readExactManagerProgramV1(c,a,program,q.fact_id):readCurrentManagerProgramV1(c,a,program);
+   if(!q.view)return q.fact_id?readExactManagerProgramV1(c,a,program,q.fact_id):readCurrentManagerProgramV1(c,a,program);
+   const p=await readCurrentManagerProgramV1(c,a,program);
+   if(p.fact_id!==q.fact_id||p.payload.status!=="DRAFT"||p.source!=="manager/field-program/v1")throw new ProgramHoldV1(409,"PRODUCTION_PLAN_VERSION_CONFLICT");
+   const token=/^Bearer ([^\s]+)$/i.exec(String(req.headers.authorization??""))?.[1],field=a.field_id;
+   if(!token||!field)throw new ManagerAuthorityErrorV1(403,"PRODUCTION_PLAN_SCOPE_DENIED");
+   const grant=async(action:ManagerActionV1)=>{
+     let g:ManagerAuthorityV1;
+     try{g=await authority.authorize(token,field,action);}catch(e){if(e instanceof ManagerAuthorityErrorV1&&e.status===403)return null;throw e;}
+     if(g.actor_id!==a.actor_id||g.tenant_id!==a.tenant_id||g.project_id!==a.project_id||g.group_id!==a.group_id||g.field_id!==field||g.mapping_version!==a.mapping_version||g.credential_ref!==a.credential_ref)throw new ManagerAuthorityErrorV1(403,"PRODUCTION_PLAN_SCOPE_DENIED");
+     const check=()=>authority.assertCurrent(g,field,action);check();addCheck(check);return g;
+   };
+   const catalog=await listManagerProgramInputsV1(c,a),season=catalog.seasons.find(x=>x.season_id===p.payload.season_id);
+   if(!season||season.crop!==p.payload.crop_code)throw new ProgramHoldV1(409,"PROGRAM_SEASON_CROP_NOT_BOUND");
+   const sg=await grant("READ_PRODUCTION_INPUTS");
+   // Legacy programs can have no season period: report missing rather than
+   // manufacturing dates or calling a reader that requires a valid period.
+   const seasonal=sg&&season.start_date&&season.end_date?await readManagerSeasonProductionInputsV1(c,sg,p.payload.season_id):null;
+   const v=seasonal?.current??null,i=v?.intent;
+   const archiveRef=i?.long_term_archive_fact_id??null,ag=archiveRef?await grant("READ_FIELD_ASSET_ARCHIVE"):null;
+   const archive=archiveRef&&ag?await readManagerSelectedArchiveV1(c,ag,archiveRef):null;
+   const hId=q.history_season_id,hg=hId?await grant("READ_HISTORICAL_PRODUCTION"):null;
+   let historic:Awaited<ReturnType<typeof readHistoricalProductionV1>>|null=null;
+   let historyStatus=hId?"NOT_AUTHORIZED":"NOT_SELECTED";
+   if(hId&&hg&&sources?.historicalProductionAllowed?.(hg,hId)===true){
+     const prior=catalog.seasons.find(x=>x.season_id===hId);
+     if(!prior||prior.status!=="CLOSED"||!prior.end_date||!season.start_date||prior.end_date>=season.start_date)throw new ProgramHoldV1(409,"PRODUCTION_PLAN_HISTORY_NOT_PRIOR");
+     const check=()=>{if(sources?.historicalProductionAllowed?.(hg,hId)!==true)throw new ManagerAuthorityErrorV1(403,"HISTORICAL_PRODUCTION_SCOPE_DENIED");};check();addCheck(check);
+     historic=await readHistoricalProductionV1(c,hg,hId);historyStatus=historic.current?"RECORDED_DECLARATION":"NO_RECORD";
+   }
+   const bg=await grant("READ_DECISION_BASIS"),sr=soilReader(req,c,a,addCheck),cfg=sourceConfig(req,c,addCheck);
+   const basis=bg?await readLatestManagerProgramBasisV1(c,bg,program,p.fact_id,cfg,sr):null;
+   const work=bg?await readPreseasonSoilWorkV1(c,{tenant_id:a.tenant_id,project_id:a.project_id,group_id:a.group_id,field_id:field,actor_id:a.actor_id},program,{
+     exact:(pr,fact)=>readExactManagerProgramV1(c,a,pr,fact),current:pr=>readCurrentManagerProgramV1(c,a,pr),
+     basis:fact=>readManagerDecisionTimeBasisV1(c,bg,fact,cfg,sr),check:current
+   }):null;
+   const seed=i?.seed&&seasonal?.seed_crop_current?{crop_code:i.seed.crop_code,variety_name:i.seed.variety_name,supplier:i.seed.supplier,lot_code:i.seed.lot_code,label_version:i.seed.label_version,maturity_system:i.seed.maturity_system,maturity_value:i.seed.maturity_value,provenance:i.seed.provenance,original_sha256:v?.original_sha256??null}:null;
+   const land=i?.arable?(seasonal?.arable_boundary_current?{area_ha:i.arable.area_ha,provenance:i.arable.provenance,fact_id:v!.fact_id,source:"SEASON_DECLARATION"}:null):
+      archive?.is_current&&archive.arable_boundary_current&&archive.arable?{area_ha:archive.arable.area_ha,provenance:archive.arable.provenance,fact_id:archive.fact_id,source:"SELECTED_ARCHIVE_DECLARATION"}:null;
+   const planned=p.payload.targets?.planned_area_ha??null;
+   const areaStatus=!land||planned===null?"UNKNOWN":planned>land.area_ha?"PLAN_EXCEEDS_DECLARED_ARABLE":"WITHIN_DECLARED_ARABLE";
+   const w=i?.water,water=w?{facility_ref:w.facility_ref,water_source:w.water_source,provenance:w.provenance,valid_from:w.valid_from,valid_until:w.valid_until,declared_supply:seasonal?.water_supply??null,
+     covers_season_period:!!season.start_date&&!!season.end_date&&w.valid_from<=season.start_date&&w.valid_until>=season.end_date,actual_available:null,required_m3_per_day:null,gap_m3_per_day:null}:null;
+   const hv=historic?.current,r=hv?.record;
+   const historical=hv&&r?{fact_id:hv.fact_id,occurred_at:hv.occurred_at,season_id:historic!.season.season_id,crop_code:r.crop_code,variety_code:r.variety_code,product_label:r.product_label,planting_date:r.planting_date,harvest_date:r.harvest_date,planted_area_ha:r.planted_area_ha,harvested_area_ha:r.harvested_area_ha,harvested_mass:r.harvested_mass,mass_unit:r.mass_unit,moisture_pct:r.moisture_pct,source_kind:r.source_kind,source_ref:r.source_ref,source_date:r.source_date,original_sha256:hv.original_sha256,target_comparability:"NOT_ESTABLISHED"}:null;
+   const retained=basis?.basis;
+   const science=retained?{basis_fact_id:basis!.fact_id,decision_time:retained.decision_time,authority_state:retained.authority_state,missing_sources:retained.missing_sources,soil_report_confirmation_fact_id:retained.manager_soil_report?.confirmation_fact_id??null,soil_reference_status:retained.manager_soil_diagnosis?.result?.status??null,soil_reference_result_sha256:retained.manager_soil_diagnosis?.result_sha256??null,soil_reference_candidate_count:retained.manager_soil_diagnosis?.result?.candidate_work?.length??null,mcft_trace:!!retained.source_trace?.mcft,adr_trace:!!retained.source_trace?.adr,current_scientific_qualification:"NOT_ESTABLISHED"}:null;
+   const soilGrant=bg&&work?.length?await grant("READ_SOIL_DOCUMENT"):null;
+   const works=await Promise.all((work??[]).map(async x=>{
+     const saved=soilGrant&&bg?await recordPreseasonSoilFeedbackV1(c,{program:a,basis:bg,soil:soilGrant,check:current},program,x.fact_id,undefined,cfg,false):null;
+     const f=saved?.feedback;
+     const feedback=f?{fact_id:saved!.fact_id,decision:f.decision,reason:f.reason,successor_program_fact_id:f.successor_program_fact_id,successor_basis_fact_id:f.successor_basis_fact_id,report_confirmation_fact_id:f.report.confirmation_fact_id,scientific_consumption:f.scientific_consumption,sampling_execution:f.sampling_execution,relation:f.successor_program_fact_id===p.fact_id?"CURRENT_SUCCESSOR":"RETAINED_SUCCESSOR",action_authority:false}:null;
+     return {fact_id:x.fact_id,program_fact_id:x.draft.program_fact_id,basis_fact_id:x.draft.basis_fact_id,measure:x.draft.kind,reason:x.draft.reason,window:x.draft.declared_work_window??null,window_semantics:x.draft.work_window_semantics??null,resource_need:x.draft.declared_resource_need??null,resource_semantics:x.draft.resource_need_semantics??null,responsible_party:x.draft.responsible_party,expected_deliverable:x.draft.expected_deliverable,status:x.draft.program_fact_id===p.fact_id?"CURRENT_VERSION_DRAFT":"PREVIOUS_VERSION_DRAFT",effective_status:feedback?"MANAGER_FEEDBACK_RECORDED":soilGrant?"AWAITING_MANAGER_FEEDBACK":"FEEDBACK_READ_UNAVAILABLE",feedback,reference_candidate_binding:x.draft.reference_candidate_binding??null,actual_result:null};
+   }));
+   const measureScope={tenant_id:a.tenant_id,project_id:a.project_id,group_id:a.group_id,field_id:field,actor_id:a.actor_id};
+   const measurePorts={exact:(pr:string,fact:string)=>readExactManagerProgramV1(c,a,pr,fact),current:(pr:string)=>readCurrentManagerProgramV1(c,a,pr),basis:(fact:string)=>readManagerDecisionTimeBasisV1(c,bg!,fact,cfg,sr),check:current};
+   const measureRecords=bg?await readPreseasonSoilWorkV1(c,measureScope,program,measurePorts,"PRODUCTION"):[];
+   const resourceAnchor=q.resource_anchor_field_id??field;
+   let sharedResources:Awaited<ReturnType<typeof readManagerPlanSharedResourcesV1>>|null=null;
+   try{sharedResources=await readManagerPlanSharedResourcesV1(c,authority,token,a,resourceAnchor,addCheck);}
+   catch(e){if(!(e instanceof ManagerAuthorityErrorV1)||e.status!==403)throw e;}
+   // No automatic assignment or pooling: compare a unique exact product-label
+   // match in kg/t, never infer product identity, sum lots or convert bags/count.
+   const resourceComparison=(x:typeof measureRecords[number])=>{
+     if(!sharedResources?.fact_id||x.draft.program_fact_id!==p.fact_id)return null;
+     const m=x.draft.production_measure;if(!m)return null;
+     const required=x.draft.production_measure_summary?.declared_quantity??null,window=x.draft.declared_work_window;
+     const resourceWindow=(r:typeof sharedResources.resources[number])=>{
+       if(!window||!r.availability)return "NOT_ESTABLISHED";
+       const from=Date.parse(window.start_date),to=Date.parse(window.end_date)+86400000;
+       const overlap=r.availability.filter(w=>Date.parse(w.start)<to&&Date.parse(w.end)>from);
+       return overlap.some(w=>w.status==="UNAVAILABLE")?"DECLARED_UNAVAILABLE_OVERLAP":overlap.some(w=>w.status==="AVAILABLE")?"DECLARED_AVAILABLE_OVERLAP_ONLY":"NO_DECLARED_AVAILABLE_OVERLAP";
+     };
+     const candidates=sharedResources.resources.filter(r=>r.kind==="PERSONNEL"||r.kind==="EQUIPMENT").map(r=>({resource_id:r.resource_id,kind:r.kind,name:r.name,window_status:resourceWindow(r),condition:r.kind==="EQUIPMENT"?r.condition:null,skills:r.kind==="PERSONNEL"?r.skills:null,assignment:"NOT_ESTABLISHED"}));
+     const fertilizer=m.kind==="BASE_FERTILIZATION"||m.kind==="TOP_DRESSING";
+     const stocks=sharedResources.resources.filter(r=>r.kind==="STOCK"&&fertilizer&&m.product_label!==null&&r.product_label===m.product_label);
+     const stock=stocks.length===1?stocks[0]:null;
+     const kg=stock?.kind==="STOCK"&&stock.quantity!==null?(stock.unit==="kg"?stock.quantity:stock.unit==="t"?stock.quantity*1000:null):null;
+     return {source_fact_id:sharedResources.fact_id,anchor_field_id:resourceAnchor,window_reference:"UTC_DATE_OVERLAP_NOT_FULL_WINDOW_OR_ASSIGNMENT",personnel_equipment_candidates:candidates,stock_comparison:{status:!fertilizer?"NOT_COMPARABLE_WITHOUT_EXACT_PRODUCT_UNIT":stocks.length>1?"AMBIGUOUS_DECLARED_PRODUCT_LABEL":!stock?"NO_DECLARED_LABEL_MATCH":kg===null||required===null?"DECLARATION_INCOMPLETE":required>kg?"EXCEEDS_DECLARED_COUNT":"WITHIN_DECLARED_COUNT_ONLY",resource_id:stock?.resource_id??null,matching_label:stock?.kind==="STOCK"?stock.product_label:null,counted_on:stock?.kind==="STOCK"?stock.counted_on:null,required_kg:fertilizer?required:null,declared_count_kg:kg,gap_kg:kg!==null&&required!==null?Math.max(0,required-kg):null,product_identity:"NOT_VERIFIED",actual_available_kg:null},semantics:"LIVE_DECLARED_RESOURCE_COMPARISON_NOT_BASIS_OR_ALLOCATION",action_authority:false};
+   };
+   // Only compare the exact current Asset declaration retained by the measure Basis.
+   // Arithmetic is potential capacity, never confirmed allocation or availability.
+   const capacityComparison=(x:typeof measureRecords[number])=>{
+     if(x.draft.production_measure?.kind!=="IRRIGATION")return null;
+     const m=x.draft.production_measure,required=x.draft.production_measure_summary?.declared_quantity??null,window=x.draft.declared_work_window;
+     const exact=!!basis&&x.draft.basis_fact_id===basis.fact_id&&!!v&&retained?.manager_production_evidence?.result?.seasonal_ref?.fact_id===v.fact_id;
+     const cap=exact?seasonal?.water_supply?.volume_m3_per_day??null:null;
+     const covers=!!(window&&w&&w.valid_from<=window.start_date&&w.valid_until>=window.end_date&&m.area_ha!==null&&w.covered_area_ha!==null&&m.area_ha<=w.covered_area_ha);
+     const days=window?Math.round((Date.parse(window.end_date)-Date.parse(window.start_date))/86400000)+1:null;
+     const potential=exact&&covers&&cap!==null&&days!==null?cap*days:null;
+     return {status:!exact?"EXACT_CURRENT_SOURCE_NOT_BOUND":!covers?"WINDOW_OR_DECLARED_COVERAGE_UNRESOLVED":required===null||potential===null?"DECLARATION_INCOMPLETE":required>potential?"EXCEEDS_DECLARED_CAPACITY":"WITHIN_DECLARED_CAPACITY_ONLY",seasonal_fact_id:exact?v!.fact_id:null,required_gross_m3:required,declared_daily_capacity_m3:cap,declared_window_capacity_m3:potential,gap_m3:required!==null&&potential!==null?Math.max(0,required-potential):null,minimum_declared_capacity_days:required!==null&&cap!==null&&cap>0?Math.ceil(required/cap):null,semantics:"DECLARED_CAPACITY_ARITHMETIC_NOT_RESOURCE_ALLOCATION",actual_available_m3:null,action_authority:false};
+   };
+   const sourceBoundTemplates=basis&&retained?.manager_production_evidence&&!!sg&&!!seasonal&&(retained.manager_production_evidence.result?.seasonal_ref?.fact_id??null)===(v?.fact_id??null)?(["SOWING","BASE_FERTILIZATION","TOP_DRESSING","IRRIGATION"] as const).map(kind=>prepareSourceBoundMeasureV1(p,basis,kind)):[];
+   const productionMeasures=await Promise.all(measureRecords.map(async x=>{
+     const saved=await recordProductionMeasureFeedbackV1(c,measureScope,program,x.fact_id,undefined,measurePorts,false,measureRecords);
+     return {fact_id:x.fact_id,program_fact_id:x.draft.program_fact_id,basis_fact_id:x.draft.basis_fact_id,measure:x.draft.production_measure,summary:x.draft.production_measure_summary,source_binding:x.draft.production_source_binding??null,capacity_comparison:capacityComparison(x),resource_comparison:resourceComparison(x),window:x.draft.declared_work_window??null,window_semantics:x.draft.work_window_semantics??null,resource_need:x.draft.declared_resource_need??null,resource_semantics:x.draft.resource_need_semantics??null,responsible_party:x.draft.responsible_party,reason:x.draft.reason,status:saved?"MANAGER_FEEDBACK_RECORDED":x.draft.program_fact_id===p.fact_id?"CURRENT_VERSION_DRAFT":"PREVIOUS_VERSION_DRAFT",feedback:saved?{fact_id:saved.fact_id,...saved.feedback}:null,actual_result:null,action_authority:false};
+   }));
+   const retainedProduction=retained?.manager_production_evidence?.result;
+   const productionBasis=retainedProduction?{basis_fact_id:basis!.fact_id,input_sha256:retainedProduction.input_sha256,seasonal_fact_id:retainedProduction.seasonal_ref?.fact_id??null,historical_refs:retainedProduction.historical_records.map((h:any)=>({season_id:h.season_id,fact_id:h.fact_id})),seasonal_state:!sg?"NOT_CHECKED":(retainedProduction.seasonal_ref?.fact_id??null)===(v?.fact_id??null)?"MATCHES_CURRENT":"SOURCE_CHANGED_REEVALUATION_REQUIRED",history_state:!retainedProduction.historical_records.length?"NOT_SELECTED":!historical?"NOT_CHECKED":retainedProduction.historical_records.some((h:any)=>h.season_id===historical.season_id&&h.fact_id===historical.fact_id)?"SELECTED_SOURCE_MATCHES":"SELECTED_SOURCE_DIFFERS",scientific_qualification:"NOT_ESTABLISHED"}:null;
+   const refs=(...values:(string|null|undefined)[])=>values.filter((x):x is string=>!!x);
+   const measure=(code:string,status:string,source_fact_ids:string[],resource_need:unknown=null)=>({code,status,source_fact_ids,resource_need,scientific_window:null,actual_result:null,action_authority:false});
+   const candidateMeasures=(retained?.manager_soil_diagnosis?.result?.candidate_work??[]).filter((w:any)=>w.kind==="SOIL_LAB_FOLLOWUP"&&w.status==="CANDIDATE_ONLY"&&w.dispatch_authority===false).map((w:any)=>({...measure(w.kind,"SCIENTIFIC_REFERENCE_CANDIDATE_ONLY",refs(basis?.fact_id,w.source_confirmation_fact_id),{requested_tests:w.requested_tests}),sample_id:w.sample_id,row_number:w.row_number,reason_code:w.reason_code,requires_representative_sample_confirmation:w.requires_representative_sample_confirmation,reference_result_sha256:retained.manager_soil_diagnosis.result_sha256,reference_candidate:{reference_result_sha256:retained.manager_soil_diagnosis.result_sha256,sample_id:w.sample_id,row_number:w.row_number,source_confirmation_fact_id:w.source_confirmation_fact_id},linked_work_fact_ids:works.filter(x=>x.basis_fact_id===basis?.fact_id&&x.reference_candidate_binding!==null&&x.reference_candidate_binding.sample_id===w.sample_id&&x.reference_candidate_binding.row_number===w.row_number&&x.reference_candidate_binding.source_confirmation_fact_id===w.source_confirmation_fact_id&&x.reference_candidate_binding.reference_result_sha256===retained.manager_soil_diagnosis.result_sha256).map(x=>x.fact_id)}));
+   const declaredMeasures=(phase:string)=>productionMeasures.filter(x=>x.summary?.phase===phase).map(x=>({...measure(x.measure!.kind,x.status,refs(x.fact_id,x.program_fact_id,x.basis_fact_id,x.feedback?.fact_id,x.feedback?.successor_work_fact_id),x.resource_need),declared_measure:x.measure,source_binding:x.source_binding,capacity_comparison:x.capacity_comparison,resource_comparison:x.resource_comparison,declared_quantity:x.summary?.declared_quantity??null,quantity_unit:x.summary?.quantity_unit??null,manager_declared_window:x.window,window_semantics:x.window_semantics,responsible_party:x.responsible_party,feedback:x.feedback}));
+   // Trace authority alone is NOT display authority. Use the original native
+   // display grant and service; disclose values only if it returns the exact
+   // pair already selected by this Program Basis. Never use a new/latest pair.
+   const trace=retained?.source_trace?.mcft;
+   let mcftReference:Record<string,unknown>={status:trace?"INDEPENDENT_DISPLAY_UNAVAILABLE":"NO_EXACT_BASIS_PAIR",scientific_qualification:"NOT_ESTABLISHED",action_authority:false};
+   if(trace&&nativeTwin){
+     const geo=await grant("READ_FIELD_GEOMETRY");
+     if(geo){
+       try{
+         const display=await readAuthorizedManagerNativeTwinV1(authority,geo,nativeTwin),n=display.native;
+         const scope=n.request_scope as Record<string,unknown>|undefined,stateRecord=n.state_record as Record<string,unknown>|undefined,forecastRecord=n.forecast_record as Record<string,unknown>|undefined;
+         const sameScope=(["tenant_id","project_id","group_id","field_id","season_id","zone_id"] as const).every(k=>scope?.[k]===trace.scope[k]);
+         if(sameScope&&n.runtime_chain_id===trace.runtime_chain_id&&stateRecord?.object_ref===trace.state_record.object_ref&&stateRecord?.object_hash===trace.state_record.object_hash&&forecastRecord?.object_ref===trace.forecast_record.object_ref&&forecastRecord?.object_hash===trace.forecast_record.object_hash){
+           const forecast=n.forecast as Record<string,unknown>|undefined,points=forecast?.points;
+           const state=n.state as Record<string,unknown>|undefined;
+           const decimal=(v:unknown)=>typeof v==="string"&&/^(0|[1-9][0-9]*)\.[0-9]{6}$/.test(v)?v:null;
+           if(Array.isArray(points)&&points.length===72){
+             const series=points.map((v:any)=>({horizon_hour:v.horizon_hour,target_time:v.target_time,storage_mean_mm:decimal(v.storage_mean_mm),depletion_from_field_capacity_mm:decimal(v.depletion_from_field_capacity_mm)}));
+             if(series.every((v:any,i:number)=>v.horizon_hour===i+1&&typeof v.target_time==="string"&&v.storage_mean_mm!==null&&v.depletion_from_field_capacity_mm!==null)){
+               await display.assertPolicyCurrent();addCheck(display.assertCurrent);
+               mcftReference={status:"EXACT_TEST_ONLY_ZONE_FORECAST_REFERENCE",basis_fact_id:basis!.fact_id,scope:trace.scope,approval_ref:display.approval_ref,state_record:trace.state_record,forecast_record:trace.forecast_record,initial_storage_mm:decimal(state?.storage_mm),forecast_points:series,semantics:"SIMULATED_ZONE_REFERENCE_NOT_ACTUAL_FIELD_DEMAND",scientific_qualification:"NOT_ESTABLISHED",freshness:"NOT_ESTABLISHED",gross_irrigation_requirement_mm:null,action_authority:false};
+             }
+           }
+         }else mcftReference={status:"DISPLAY_PAIR_DIFFERS_FROM_BASIS",scientific_qualification:"NOT_ESTABLISHED",action_authority:false};
+       }catch(e){if(!(e instanceof ManagerAuthorityErrorV1))throw e;}
+     }
+   }
+   const phases=[
+     {phase:"PREPARATION",objective:"ESTABLISH_FIELD_AND_PRODUCTION_BASIS",measures:[measure("VERIFY_ARABLE_AREA",areaStatus,refs(p.fact_id,land?.fact_id)),measure("REVIEW_HISTORICAL_PRODUCTION",historyStatus,refs(historical?.fact_id)),measure("REVIEW_SOIL_AND_SCIENTIFIC_BASIS",science?"REFERENCE_ONLY":"AWAITING_BASIS",refs(science?.basis_fact_id)),...candidateMeasures,...works.map(x=>({...measure(x.measure,x.effective_status==="MANAGER_FEEDBACK_RECORDED"?x.effective_status:x.status,refs(x.fact_id,x.program_fact_id,x.basis_fact_id,x.feedback?.fact_id,x.feedback?.successor_basis_fact_id),x.resource_need),feedback:x.feedback,reference_candidate_binding:x.reference_candidate_binding,manager_declared_window:x.window,window_semantics:x.window_semantics,expected_deliverable:x.expected_deliverable,responsible_party:x.responsible_party}))]},
+     {phase:"SOWING",objective:"PREPARE_SEED_AND_ESTABLISH_SOWING_CONDITIONS",measures:[measure("VERIFY_SEED_AND_LOT",seed?"DECLARATION_AVAILABLE_NOT_QUALIFIED":"AWAITING_SEED",refs(seed?v?.fact_id:null)),measure("ASSESS_SOWING_CONDITIONS","AWAITING_APPLICABLE_SCIENCE",refs(science?.basis_fact_id)),...declaredMeasures("SOWING")]},
+     {phase:"CROP_MANAGEMENT",objective:"ASSESS_NUTRITION_WATER_AND_CROP_CONDITIONS",measures:[measure("ASSESS_NUTRITION","AWAITING_APPLICABLE_SCIENCE",refs(science?.basis_fact_id)),measure("ASSESS_IRRIGATION_AND_SUPPLY",water?.declared_supply?.status==="CALCULATED_DECLARED_CAPACITY"?"DECLARED_CAPACITY_ONLY":"AWAITING_SUPPLY",refs(water?v?.fact_id:null,science?.basis_fact_id),{declared_capacity:water?.declared_supply??null,required:null,actual_available:null}),...declaredMeasures("CROP_MANAGEMENT")]},
+     {phase:"HARVEST",objective:"ESTABLISH_HARVEST_TARGET_AND_MEASUREMENT_BASIS",measures:[measure("REVIEW_TARGET_AND_HARVEST_MEASUREMENT","AWAITING_ACTUAL_HARVEST",refs(p.fact_id,historical?.fact_id))]}
+   ];
+   current();
+   return {...p,production_plan:{semantics:"CURRENT_DECLARATIONS_AND_EXACT_WORK_READBACK_NOT_SCIENTIFIC_PLAN",program_fact_id:p.fact_id,season_id:p.payload.season_id,season_period:{start_date:season.start_date??null,end_date:season.end_date??null,semantics:"REGISTERED_SEASON_PERIOD_NOT_ACTION_WINDOW"},targets:p.payload.targets??null,
+     sources:{seasonal_status:!sg?"NOT_AUTHORIZED":!seasonal?"SEASON_PERIOD_UNKNOWN":v?"RECORDED_DECLARATION":"NO_RECORD",seasonal_fact_id:v?.fact_id??null,archive_status:!archiveRef?"NOT_SELECTED":!ag?"NOT_AUTHORIZED":archive?.is_current?"SELECTED_CURRENT_DECLARATION":"SELECTED_RETAINED_VERSION",archive:archive?{fact_id:archive.fact_id,occurred_at:archive.occurred_at,is_current:archive.is_current,arable_boundary_current:archive.arable_boundary_current,water_facilities:archive.water_facilities?.map(f=>({facility_ref:f.facility_ref,water_source:f.water_source,flow_m3_per_h:f.flow_m3_per_h,valid_from:f.valid_from,valid_until:f.valid_until}))??null,legal_entitlement:archive.legal_entitlement,shared_allocation:archive.shared_allocation}:null,history_status:historyStatus,historical,basis_status:!bg?"NOT_AUTHORIZED":basis?"EXACT_REFERENCE_ONLY":"NO_RECORD",work_status:!bg?"NOT_AUTHORIZED":"READ",science,production_basis:productionBasis,mcft_reference:mcftReference},
+     land:{planned_area_ha:planned,declared_arable:land,status:areaStatus},seed,water,works,production_measures:productionMeasures,shared_resources:sharedResources??{anchor_field_id:resourceAnchor,fact_id:null,resources:[],status:"NOT_AUTHORIZED",allocation:"NOT_ESTABLISHED",action_authority:false},source_bound_measure_templates:sourceBoundTemplates,phases,test_only:true,production_eligible:false,action_authority:false}};
  }));
  app.post(prefix+"/decision-bases",{bodyLimit:4096},(req,reply)=>run(req,reply,"CAPTURE_DECISION_BASIS",(c,a,current,addCheck)=>{
    const b=exact.parse(req.body);
-   return captureManagerDecisionTimeBasisV1(c,a,b.program_id,b.program_fact_id,b.request_id,current,sources,b.soil_report?{selection:b.soil_report,read:soilReader(req,c,a,addCheck)}:undefined);
+   return captureManagerDecisionTimeBasisV1(c,a,b.program_id,b.program_fact_id,b.request_id,current,sourceConfig(req,c,addCheck),b.soil_report?{selection:b.soil_report,read:soilReader(req,c,a,addCheck)}:undefined,b.production_evidence);
  }));
  app.get(prefix+"/programs/:program_id/versions/:version_id/decision-bases",(req,reply)=>run(req,reply,"READ_DECISION_BASIS",(c,a,current,addCheck)=>
-   readLatestManagerProgramBasisV1(c,a,(req.params as any).program_id,(req.params as any).version_id,sources,soilReader(req,c,a,addCheck))));
+   readLatestManagerProgramBasisV1(c,a,(req.params as any).program_id,(req.params as any).version_id,sourceConfig(req,c,addCheck),soilReader(req,c,a,addCheck))));
  app.get(prefix+"/decision-bases/:fact_id",(req,reply)=>run(req,reply,"READ_DECISION_BASIS",(c,a,current,addCheck)=>
-   readManagerDecisionTimeBasisV1(c,a,(req.params as any).fact_id,sources,soilReader(req,c,a,addCheck))));
+   readManagerDecisionTimeBasisV1(c,a,(req.params as any).fact_id,sourceConfig(req,c,addCheck),soilReader(req,c,a,addCheck))));
 }
