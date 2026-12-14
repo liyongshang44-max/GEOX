@@ -17,6 +17,9 @@ const acidityRelative = path.join("src", "domain", "agronomy", "preseason-soil-a
 const acidityDest = path.join(dist, "apps", "server", acidityRelative);
 fs.mkdirSync(path.dirname(acidityDest), { recursive: true });
 fs.copyFileSync(path.join(base, acidityRelative), acidityDest);
+// Byte-identical ADR #240 source projector, used by existing Basis routes.
+const productionEvidenceRelative = path.join("src", "domain", "agronomy", "production-evidence-v1.mjs");
+fs.copyFileSync(path.join(base, productionEvidenceRelative), path.join(dist, "apps", "server", productionEvidenceRelative));
 
 const entries = [
   {
