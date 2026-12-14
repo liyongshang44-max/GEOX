@@ -175,11 +175,25 @@ export async function readManagerSelectedArchiveV1(c:PoolClient,a:ManagerAuthori
 const instant=z.string().datetime({offset:true});
 const windowSchema=z.object({start:instant,end:instant,status:z.enum(['AVAILABLE','UNAVAILABLE','UNKNOWN'])}).strict().refine(x=>Date.parse(x.start)<Date.parse(x.end));
 const commonResource={resource_id:id,name:label,source_ref:label,source_date:day,source_kind:z.enum(['MANAGER_DECLARATION','MANAGER_TRANSCRIPTION']),field_refs:z.array(id).min(1).max(8),availability:z.array(windowSchema).max(24).nullable()};
+// Optional implementation-specific declarations. No defaults: old fact hashes remain exact.
+const measureKind=z.enum(['SOWING','BASE_FERTILIZATION','TOP_DRESSING','IRRIGATION']);
+const validity=z.object({from:day,until:day}).strict().refine(x=>x.from<=x.until);
+const commitment=z.object({start:instant,end:instant,kind:z.enum(['WORK','MAINTENANCE','SHARED_USE']),source_ref:label}).strict().refine(x=>Date.parse(x.start)<Date.parse(x.end));
+const commitments=z.array(commitment).max(24).nullable().optional();
+const stockDetail=z.object({
+ product_kind:z.enum(['SEED','FERTILIZER','OTHER']),crop_code:id.nullable(),variety_name:label.nullable(),label_version:label.nullable(),
+ label_composition:label.nullable(),package_content:z.object({quantity:amount.positive(),unit:z.enum(['kg','L','seed'])}).strict().nullable(),
+ count_basis:z.enum(['SEED','ITEM']).nullable(),nutrient_mass_pct:z.object({n:amount.max(100).nullable(),p2o5:amount.max(100).nullable(),k2o:amount.max(100).nullable()}).strict().nullable(),
+ validity:validity.nullable(),applicable_measures:z.array(measureKind).max(4).nullable()
+}).strict().refine(x=>x.product_kind==='SEED'||x.count_basis!=='SEED'&&x.package_content?.unit!=='seed'&&x.variety_name===null)
+.refine(x=>x.product_kind==='FERTILIZER'||x.nutrient_mass_pct===null)
+.refine(x=>!x.nutrient_mass_pct||Object.values(x.nutrient_mass_pct).reduce<number>((sum,n)=>sum+(n??0),0)<=100)
+.refine(x=>!x.applicable_measures||new Set(x.applicable_measures).size===x.applicable_measures.length);
 const resource=z.discriminatedUnion('kind',[
- z.object({...commonResource,kind:z.literal('PERSONNEL'),personnel_kind:z.enum(['EMPLOYEE','CONTRACTOR','OTHER','UNKNOWN']),existing_executor_ref:id.nullable(),skills:z.array(label).max(12).nullable()}).strict(),
- z.object({...commonResource,kind:z.literal('EQUIPMENT'),existing_device_ref:id.nullable(),condition:z.enum(['READY','MAINTENANCE','UNAVAILABLE','UNKNOWN']),capacity:z.object({quantity:amount,unit:label}).strict().nullable()}).strict(),
- z.object({...commonResource,kind:z.literal('STOCK'),product_label:label,lot_ref:label.nullable(),location:label.nullable(),quantity:amount.nullable(),unit:z.enum(['kg','L','t','m3','count','bag']).nullable(),counted_on:day.nullable()}).strict(),
- z.object({...commonResource,kind:z.literal('WATER'),facility_ref:id,flow_m3_per_h:amount.nullable(),reported_quota_m3:amount.nullable(),quota_period_start:day.nullable(),quota_period_end:day.nullable(),permit_ref:label.nullable()}).strict()
+ z.object({...commonResource,kind:z.literal('PERSONNEL'),personnel_kind:z.enum(['EMPLOYEE','CONTRACTOR','OTHER','UNKNOWN']),existing_executor_ref:id.nullable(),skills:z.array(label).max(12).nullable(),applicable_measures:z.array(measureKind).max(4).nullable().optional(),declared_commitments:commitments}).strict(),
+ z.object({...commonResource,kind:z.literal('EQUIPMENT'),existing_device_ref:id.nullable(),condition:z.enum(['READY','MAINTENANCE','UNAVAILABLE','UNKNOWN']),capacity:z.object({quantity:amount,unit:label}).strict().nullable(),equipment_type:label.nullable().optional(),applicable_measures:z.array(measureKind).max(4).nullable().optional(),declared_commitments:commitments}).strict(),
+ z.object({...commonResource,kind:z.literal('STOCK'),product_label:label,lot_ref:label.nullable(),location:label.nullable(),quantity:amount.nullable(),unit:z.enum(['kg','L','t','m3','count','bag']).nullable(),counted_on:day.nullable(),implementation:stockDetail.nullable().optional()}).strict(),
+ z.object({...commonResource,kind:z.literal('WATER'),facility_ref:id,flow_m3_per_h:amount.nullable(),reported_quota_m3:amount.nullable(),quota_period_start:day.nullable(),quota_period_end:day.nullable(),permit_ref:label.nullable(),water_source:label.nullable().optional(),validity:validity.nullable().optional(),declared_irrigation_efficiency:z.number().finite().positive().max(1).nullable().optional(),declared_commitments:commitments}).strict()
 ]);
 const sharedInput=z.object({request_id:id,expected_fact_id:id.nullable(),correction_reason:label.nullable(),resources:z.array(resource).max(20)}).strict().superRefine((v,c)=>{
  const today=new Date().toISOString().slice(0,10);
@@ -188,11 +202,28 @@ const sharedInput=z.object({request_id:id,expected_fact_id:id.nullable(),correct
   const windows=x.availability??[];
   return x.source_date>today||new Set(x.field_refs).size!==x.field_refs.length||windows.some((w,i)=>windows.slice(i+1).some(y=>Date.parse(w.start)<Date.parse(y.end)&&Date.parse(y.start)<Date.parse(w.end)))||
    x.kind==='STOCK'&&((x.quantity===null)!==(x.unit===null)||(x.quantity===null)!==(x.counted_on===null)||!!x.counted_on&&x.counted_on>today||x.availability!==null)||
+   x.kind==='STOCK'&&!!x.implementation&&((x.implementation.package_content!==null&&x.unit!=='bag')||(x.implementation.count_basis!==null&&x.unit!=='count')||(x.unit==='bag'&&x.quantity!==null&&!Number.isInteger(x.quantity))||(x.implementation.package_content?.unit==='seed'&&!Number.isInteger(x.implementation.package_content.quantity))||(x.implementation.count_basis==='SEED'&&x.quantity!==null&&!Number.isInteger(x.quantity)))||
    x.kind==='WATER'&&((x.quota_period_start===null)!==(x.quota_period_end===null)||x.reported_quota_m3!==null&&!x.quota_period_start||!!x.quota_period_start&&!!x.quota_period_end&&x.quota_period_start>x.quota_period_end);
  });
  if(invalid)c.addIssue({code:z.ZodIssueCode.custom,message:'SHARED_RESOURCE_INVALID'});
 });
 type SharedInput=z.infer<typeof sharedInput>;
+// Read-only projection of declared count. Never infer availability, reservations or usage.
+export function managerSharedResourceImplementationV1(r:SharedInput['resources'][number]){
+ let declared_quantity:{quantity:number;unit:string}|null=null;
+ if(r.kind==='STOCK'&&r.quantity!==null&&r.unit!==null){
+  const d=r.implementation;
+  if(r.unit==='t')declared_quantity={quantity:r.quantity*1000,unit:'kg'};
+  else if(r.unit==='bag'&&d?.package_content)declared_quantity={quantity:r.quantity*d.package_content.quantity,unit:d.package_content.unit};
+  else if(r.unit==='count'&&d?.count_basis==='SEED')declared_quantity={quantity:r.quantity,unit:'seed'};
+  else if(r.unit!=='bag'&&r.unit!=='count')declared_quantity={quantity:r.quantity,unit:r.unit};
+ }
+ const nutrients=r.kind==='STOCK'&&r.implementation?.nutrient_mass_pct&&declared_quantity?.unit==='kg'?Object.fromEntries(Object.entries(r.implementation.nutrient_mass_pct).map(([k,v])=>[k,v===null?null:declared_quantity!.quantity*v/100])):null;
+ return {resource_id:r.resource_id,kind:r.kind,source_kind:r.source_kind,source_ref:r.source_ref,source_date:r.source_date,
+  field_refs:r.field_refs,declared_quantity,declared_nutrient_kg:nutrients,
+  actual_available_quantity:null,reserved_quantity:null,actual_consumed_quantity:null,
+  availability_verification:'NOT_ESTABLISHED',allocation:'NOT_ESTABLISHED',action_authority:false};
+}
 const sharedSource='manager/shared-resource-inputs/v1',sharedType='manager_shared_resource_inputs_v1';
 const sharedFactId=(a:ManagerAuthorityV1,r:string)=>'asset_shared_'+digest([...scope(a),r]);
 async function sharedHistory(c:PoolClient,a:ManagerAuthorityV1){
@@ -228,7 +259,8 @@ export async function readManagerPlanSharedResourcesV1(c:PoolClient,authority:Ma
  await authorizeSharedResourceReferences(c,authority,token,g,versions.flatMap(x=>x.intent.resources),references);
  check();addCheck(check);
  const current=versions.at(-1)??null;
- return {anchor_field_id:anchor,fact_id:current?.fact_id??null,occurred_at:current?.occurred_at??null,resources:current?.intent.resources.filter(x=>x.field_refs.includes(a.field_id!)).map(({field_refs,...r})=>r)??[],semantics:"CURRENT_DECLARED_RESOURCE_REFERENCE_NOT_ALLOCATION",availability_verification:"NOT_ESTABLISHED",allocation:"NOT_ESTABLISHED",action_authority:false};
+ const scoped=current?.intent.resources.filter(x=>x.field_refs.includes(a.field_id!))??[];
+ return {anchor_field_id:anchor,fact_id:current?.fact_id??null,occurred_at:current?.occurred_at??null,resources:scoped.map(({field_refs,...r})=>r),implementation_inputs:current?{source_fact_id:current.fact_id,occurred_at:current.occurred_at,resources:scoped.map(x=>{const {field_refs,...v}=managerSharedResourceImplementationV1(x);return v;})}:null,semantics:"CURRENT_DECLARED_RESOURCE_REFERENCE_NOT_ALLOCATION",availability_verification:"NOT_ESTABLISHED",allocation:"NOT_ESTABLISHED",action_authority:false};
 }
 function registerSharedResources(app:FastifyInstance,pool:Pool,authority:ManagerAuthorizerV1){
  const path='/api/v1/manager/fields/:field_id/shared-resources';
@@ -258,7 +290,7 @@ function registerSharedResources(app:FastifyInstance,pool:Pool,authority:Manager
      const payload={tenant_id:a.tenant_id,project_id:a.project_id,group_id:a.group_id,field_id:a.field_id,actor_id:a.actor_id,grant_source_ref:a.grant_source_ref,recorded_at:now,previous_fact_id:v.expected_fact_id,intent:v,intent_sha256:digest(v),semantics:'DECLARED_SHARED_RESOURCE_INPUTS_ONLY',test_only:true,action_authority:false,production_eligible:false};
      check();const saved=await c.query('INSERT INTO public.facts(fact_id,occurred_at,source,record_json) VALUES($1,$2::timestamptz,$3,$4::jsonb) ON CONFLICT(fact_id) DO NOTHING RETURNING fact_id',[fid,now,sharedSource,JSON.stringify({type:sharedType,payload})]);need(saved.rowCount===1,'SHARED_RESOURCE_REQUEST_CONFLICT');result={fact_id:fid,idempotent_replay:false};
     }
-   }else result={anchor_field_id:a.field_id,current:prev,versions:versions.map(({intent,...x})=>({...x,request_id:intent.request_id,correction_reason:intent.correction_reason,resource_count:intent.resources.length,intent_sha256:digest(intent)})),semantics:'DECLARED_SHARED_RESOURCE_INPUTS_ONLY',farm_identity:'NOT_ESTABLISHED',availability_verification:'NOT_ESTABLISHED',allocation:'NOT_ESTABLISHED',action_authority:false};
+   }else result={anchor_field_id:a.field_id,current:prev,implementation_inputs:prev?{source_fact_id:prev.fact_id,occurred_at:prev.occurred_at,resources:prev.intent.resources.map(managerSharedResourceImplementationV1)}:null,versions:versions.map(({intent,...x})=>({...x,request_id:intent.request_id,correction_reason:intent.correction_reason,resource_count:intent.resources.length,intent_sha256:digest(intent)})),semantics:'DECLARED_SHARED_RESOURCE_INPUTS_ONLY',farm_identity:'NOT_ESTABLISHED',availability_verification:'NOT_ESTABLISHED',allocation:'NOT_ESTABLISHED',action_authority:false};
    check();await c.query('COMMIT');if(!write)check();return reply.send({ok:true,test_only:true,production_eligible:false,item:result});
   }catch(e){if(c)await c.query('ROLLBACK').catch(()=>{});if(e instanceof ManagerAuthorityErrorV1||e instanceof Hold)return reply.code(e.status).send({ok:false,error:e.message});if(e instanceof z.ZodError)return reply.code(400).send({ok:false,error:'INVALID_INPUT'});req.log.error({sqlstate:(e as any)?.code??null},'shared resource transaction failed');return reply.code(503).send({ok:false,error:'SHARED_RESOURCE_UNAVAILABLE'});}finally{c?.release();}
  };

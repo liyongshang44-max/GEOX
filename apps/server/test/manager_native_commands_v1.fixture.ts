@@ -1171,5 +1171,32 @@ try{
  assetW2Enabled=false;const revoked=await req('GET',planUrl);assert.equal(revoked.statusCode,200,revoked.body);assert.equal(revoked.json().item.production_plan.shared_resources.fact_id,null);assetW2Enabled=true;
  grants.delete('READ_SHARED_RESOURCES');const noResources=await req('GET',planUrl);assert.equal(noResources.statusCode,200,noResources.body);assert.equal(noResources.json().item.production_plan.shared_resources.fact_id,null);
  proof('FOP_NATIVE_PG_O5_SHARED_RESOURCE_SOURCE_AND_REVOKE_TEST_ONLY');
+ grants.add('READ_SHARED_RESOURCES');grants.add('WRITE_SHARED_RESOURCES');
+ const rich={...secondBody,request_id:'shared-implementation',expected_fact_id:fourth.json().item.fact_id,correction_reason:'TEST_ONLY implementation details',resources:[
+ {...common,resource_id:'seed-pack',name:'Synthetic seed bag',kind:'STOCK',product_label:'TEST_ONLY seed label',lot_ref:'seed-lot',location:null,quantity:4,unit:'bag',counted_on:'2026-01-01',implementation:{product_kind:'SEED',crop_code:'CORN',variety_name:'TEST_ONLY cultivar',label_version:'label-1',label_composition:'TEST_ONLY label',package_content:{quantity:50000,unit:'seed'},count_basis:null,nutrient_mass_pct:null,validity:{from:'2026-01-01',until:'2028-04-30'},applicable_measures:['SOWING']}},
+ {...common,resource_id:'fertilizer-pack',name:'Synthetic fertilizer',kind:'STOCK',product_label:'TEST_ONLY fertilizer',lot_ref:'fertilizer-lot',location:null,quantity:2,unit:'t',counted_on:'2026-01-01',implementation:{product_kind:'FERTILIZER',crop_code:null,variety_name:null,label_version:'label-2',label_composition:'TEST_ONLY NPK label',package_content:null,count_basis:null,nutrient_mass_pct:{n:20,p2o5:10,k2o:null},validity:null,applicable_measures:['BASE_FERTILIZATION']}},
+ {...sharedBody.resources[0],applicable_measures:['SOWING'],declared_commitments:[{start:'2028-04-01T08:00:00Z',end:'2028-04-01T12:00:00Z',kind:'WORK',source_ref:'TEST_ONLY work declaration'}]},
+ {...sharedBody.resources[2],water_source:'TEST_ONLY well',validity:{from:'2028-04-01',until:'2028-04-30'},declared_irrigation_efficiency:0.8},
+ {...sharedBody.resources[3],equipment_type:'TEST_ONLY seeder',applicable_measures:['SOWING'],declared_commitments:null}
+ ]};
+ const invalidRich={...rich,resources:rich.resources.map(x=>x.resource_id==='seed-pack'?{...x,quantity:1.5}:x)};
+ assert.equal((await req('POST',shared,invalidRich)).statusCode,400);
+ const storedRich=await req('POST',shared,rich);assert.equal(storedRich.statusCode,200,storedRich.body);
+ const readRich=await req('GET',shared);assert.equal(readRich.statusCode,200,readRich.body);
+ const projection=readRich.json().item.implementation_inputs;assert.equal(projection.source_fact_id,storedRich.json().item.fact_id);
+ assert.deepEqual(projection.resources[0].declared_quantity,{quantity:200000,unit:'seed'});assert.deepEqual(projection.resources[1].declared_quantity,{quantity:2000,unit:'kg'});
+ assert.deepEqual(projection.resources[1].declared_nutrient_kg,{n:400,p2o5:200,k2o:null});
+ assert.ok(projection.resources.every((x:any)=>x.actual_available_quantity===null&&x.reserved_quantity===null&&x.actual_consumed_quantity===null&&x.action_authority===false));
+ assert.equal(readRich.json().item.current.intent.resources[3].declared_irrigation_efficiency,0.8);
+ assert.equal(readRich.json().item.versions.length,5);
+ const planRead=await req('GET',planUrl);assert.equal(planRead.statusCode,200,planRead.body);
+ const scopedInputs=planRead.json().item.production_plan.shared_resources.implementation_inputs;
+ assert.equal(scopedInputs.source_fact_id,storedRich.json().item.fact_id);
+ assert.deepEqual(scopedInputs.resources[0].declared_quantity,{quantity:200000,unit:'seed'});
+ assert.equal(scopedInputs.resources[0].field_refs,undefined);
+ assert.equal(scopedInputs.resources[1].actual_available_quantity,null);
+ assetW2Enabled=false;assert.equal((await req('GET',shared)).statusCode,403);assetW2Enabled=true;
+ grants.delete('WRITE_SHARED_RESOURCES');grants.delete('READ_SHARED_RESOURCES');
+ proof('ASSET_NATIVE_PG_FOP_IMPLEMENTATION_INPUTS_EXACT_VERSION_UNITS_AND_UNKNOWN_ACTUALS_TEST_ONLY');
  }
 }finally{await app.close();await runtime.end();await admin.end();}
