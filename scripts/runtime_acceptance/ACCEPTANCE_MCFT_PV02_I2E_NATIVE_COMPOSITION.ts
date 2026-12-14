@@ -11,8 +11,7 @@ import { spawn,execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { createServer,createConnection,type Socket } from "node:net";
 import { PV03_PARAMETER_UNITS_V1,type Pv03ParameterKeyV1,type Pv03ScientificConfigV1,type Pv03ScientificParameterV1,type Pv03SourceV1,type CustomerScalarRuntimeConfigV1 } from "../../apps/server/src/domain/twin_runtime/customer_scalar_runtime_config_v1.js";
-import { bindPv03ScientificContextV1,resolveCustomerNativeParameterSourcesV1 } from "../../apps/server/src/runtime/twin_runtime/customer_native_parameter_source_resolver_v1.js";
-import { digest } from "../../apps/server/src/domain/field/soil_csv_p2_v1.js";
+import { bindPv03ScientificContextV1 } from "../../apps/server/src/runtime/twin_runtime/customer_native_parameter_source_resolver_v1.js";
 import type { CustomerScalarObservationV1,SyntheticRootZoneOperatorV1,CustomerScalarStateV1 } from "../../apps/server/src/domain/soil_water/customer_scalar_assimilation_v1.js";
 import type { CustomerForecastForcingPointV1 } from "../../apps/server/src/domain/twin_runtime/pure_72h_forecast_math_v1.js";
 import { createHash, randomUUID } from "node:crypto";
@@ -182,48 +181,6 @@ async function main(){
     const hourStart=new Date(Date.parse(hourEnd)-3600000).toISOString();
     const nextHour=new Date(Date.parse(hourEnd)+3600000).toISOString();
     const until=new Date(Date.parse(hourEnd)+75*3600000).toISOString();
-    const regionalPolygon={type:"Polygon",coordinates:[[[0,0],[1,0],[1,1],[0,1],[0,0]]]};
-    const regionalPolygonUpdated=Date.now(),regionalPolygonUpdatedText=String(regionalPolygonUpdated);
-    await fixturePool.query(`INSERT INTO public.field_polygon_v1(tenant_id,field_id,polygon_geojson_json,updated_ts_ms)
-      VALUES($1,$2,$3::jsonb,$4) ON CONFLICT(tenant_id,field_id) DO UPDATE SET
-       polygon_geojson_json=EXCLUDED.polygon_geojson_json,updated_ts_ms=EXCLUDED.updated_ts_ms`,
-      [scope.tenant_id,scope.field_id,JSON.stringify(regionalPolygon),regionalPolygonUpdated]);
-    const regionalSelection={status:"ACTIVE",provider:"ISRIC_SOILGRIDS_WCS",approval_ref:"fixture-regional-service",
-      valid_until:until,boundary_sha256:digest({geometry:regionalPolygon,updated_ts_ms:regionalPolygonUpdatedText}),
-      boundary_version:regionalPolygonUpdatedText};
-    const regionalLayers=[["phh2o",0,5,"pH",10],["wv003",0,5,"m3/m3",1000],["wv003",5,15,"m3/m3",1000],
-      ["wv003",15,30,"m3/m3",1000],["wv1500",0,5,"m3/m3",1000],["wv1500",5,15,"m3/m3",1000],
-      ["wv1500",15,30,"m3/m3",1000]] as const;
-    const regionalContext={
-      source:"ISRIC_SOILGRIDS_WCS",license:"CC BY 4.0",attribution:"ISRIC World Soil Information / SoilGrids",
-      documentation_url:"https://docs.isric.org/globaldata/soilgrids/wcs.html",query_point:{longitude:0.5,latitude:0.5},
-      native_crs:"http://www.opengis.net/def/crs/EPSG/0/152160",
-      scope:{tenant_id:scope.tenant_id,project_id:scope.project_id,group_id:scope.group_id,field_id:scope.field_id,season_id:scope.season_id},
-      season_id:scope.season_id,boundary_sha256:regionalSelection.boundary_sha256,boundary_version:regionalPolygonUpdatedText,
-      geometry_sha256:digest({type:regionalPolygon.type,coordinates:regionalPolygon.coordinates}),region_hint:null,
-      source_selection_sha256:digest(regionalSelection),source_display_valid_until:until,
-      admissibility:"REGIONAL_MODEL_CONTEXT_ONLY_NOT_DECISION_QUALIFIED",decision_use:"CONTEXT_ONLY_NO_PARAMETER_PROMOTION",
-      spatial_support:"PUBLIC_MODEL_GRID_CELL_NOT_PARCEL_COVERAGE",field_measurement:false,root_zone_equivalence:false,
-      calibrated_hydraulic_parameters:false,scientific_qualification:"NOT_ESTABLISHED",action_authority:false,
-      hydraulic_parameter_mapping:"NOT_ESTABLISHED_PRESSURE_RETENTION_IS_NOT_ROOT_ZONE_FC_PWP",
-      raw_retention:"NOT_RETAINED_DISPLAY_ONLY",uncertainty:"NOT_QUANTIFIED_MEAN_ONLY",
-      limitations:["REGIONAL_GRID_MODEL_ESTIMATE_NOT_FIELD_MEASUREMENT","GRID_CELL_SUPPORT_NOT_PARCEL_COVERAGE",
-        "NOT_ROOT_ZONE_SOIL_WATER","NOT_CALIBRATED_HYDRAULIC_PARAMETERS","RAW_SOURCE_NOT_RETAINED"],
-      records:regionalLayers.map(([property,top,bottom,unit,divisor],i)=>({coverage_id:property+"_"+top+"-"+bottom+"cm_mean",
-        property,depth_top_cm:top,depth_bottom_cm:bottom,statistic:"MEAN",original_value:property==="phh2o"?65:250,
-        conversion_divisor:divisor,value:(property==="phh2o"?65:250)/divisor,unit,
-        source_url:"https://maps.isric.org/mapserv?COVERAGEID="+property+"_"+top+"-"+bottom+"cm_mean",
-        source_sha256:"sha256:"+sha("soilgrids-wcs-"+i),retrieved_at:hourStart,cell_bounds_native_m:[0,0,250,250],
-        source_class:"MODEL_ESTIMATE",vertical_support:{kind:"INTERVAL",top_mm:top*10,bottom_mm:bottom*10}}))};
-    const regionalContextHash=digest(regionalContext),regionalBasisFactId="basis_soilgrids_"+tag;
-    await fixturePool.query(`INSERT INTO public.facts(fact_id,occurred_at,source,record_json)
-      VALUES($1,$2::timestamptz,'manager/decision-time-basis/v1',$3::jsonb)`,
-      [regionalBasisFactId,hourEnd,JSON.stringify({type:"context_snapshot_v1",
-        payload:{scope:{tenant_id:scope.tenant_id,project_id:scope.project_id,group_id:scope.group_id,field_id:scope.field_id},decision_time:hourEnd},
-        basis:{test_only:true,action_authority:false,decision_time:hourEnd,evidence_cutoff:hourEnd,
-          manager_production_science:{selection:[{role:"independent.public_soil_grid_reference",
-            ref:"sha256:"+regionalContextHash,sha256:regionalContextHash}],
-            regional_soil_context:regionalContext,regional_soil_context_sha256:regionalContextHash}}})]);
     const param=(value:string,definition:string)=>({value,definition,source_ref:"test:fixture-"+definition});
     const config:CustomerScalarRuntimeConfigV1={
       schema_version:"mcft_customer_scalar_runtime_config_v1",test_only:true,
@@ -243,18 +200,6 @@ async function main(){
     const base={pool,boundary:{...boundary,logical_time:hourEnd,scheduler_wall_clock_observed_at:hourEnd},
       bindings:[b],customer_config:config,initialization:{kind:"WEAK_BOOTSTRAP" as const},historical:historical(hourStart,hourEnd),future:future(hourEnd)};
     const a=await composeCustomerNativeRuntimeV1(base);
-    assert.equal(a.parameter_source_resolution.regional_soil_context.status,"MODEL_ESTIMATE_CONTEXT_ONLY");
-    assert.equal(a.parameter_source_resolution.regional_soil_context.source_basis_fact_ref,regionalBasisFactId);
-    assert.equal(a.parameter_source_resolution.regional_soil_context.records.length,7);
-    assert.equal(a.parameter_source_resolution.regional_soil_context.root_zone_equivalence,false);
-    assert.equal(a.parameter_source_resolution.regional_soil_context.action_authority,false);
-    const changedRegionalPolygon={type:"Polygon",coordinates:[[[0,0],[1.1,0],[1.1,1],[0,1],[0,0]]]};
-    await fixturePool.query("UPDATE public.field_polygon_v1 SET polygon_geojson_json=$3::jsonb,updated_ts_ms=$4 WHERE tenant_id=$1 AND field_id=$2",
-      [scope.tenant_id,scope.field_id,JSON.stringify(changedRegionalPolygon),regionalPolygonUpdated+1]);
-    const staleRegional=await resolveCustomerNativeParameterSourcesV1({pool,scope,logical_time:hourEnd,bindings:[b]});
-    assert.equal(staleRegional.regional_soil_context.status,"STALE_BOUNDARY");
-    await fixturePool.query("UPDATE public.field_polygon_v1 SET polygon_geojson_json=$3::jsonb,updated_ts_ms=$4 WHERE tenant_id=$1 AND field_id=$2",
-      [scope.tenant_id,scope.field_id,JSON.stringify(regionalPolygon),regionalPolygonUpdated]);
     assert.equal(a.retained_observations.length,2);
     assert.deepEqual(a.selected_evidence_refs.sort(),accepted.map(x=>x.observation_fact_id).sort());
     assert.equal(a.assimilation,null);assert.equal(a.forecast.source_state_kind,"PRIOR_DRIVEN_NO_ASSIMILATION");

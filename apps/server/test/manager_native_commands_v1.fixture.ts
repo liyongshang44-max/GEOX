@@ -13,6 +13,8 @@ import {ManagerAuthorityErrorV1,createManagerAuthorizerV1,type FormalIdentityPor
 import {registerManagerPilotModuleV1,type ManagerPilotCompositionV1} from '../src/modules/product/registerManagerPilotModuleV1.js';
 import type {AdrRefV1} from '../src/domain/agronomy/adr_review_consumer_v1.js';
 import {loadManagerConfirmedSoilReportV1} from '../src/domain/field/manager_confirmed_soil_report_v1.js';
+import {digest} from '../src/domain/field/soil_csv_p2_v1.js';
+import {resolveCustomerNativeParameterSourcesV1} from '../src/runtime/twin_runtime/customer_native_parameter_source_resolver_v1.js';
 import {calculateDeclaredWaterSupplyV1} from '../src/domain/field/declared_water_supply_v1.js';
 import {registerSamplingV1Routes} from '../src/routes/v1/sampling.js';
 import {requireAoActScopeV0} from '../src/auth/ao_act_authz_v0.js';
@@ -74,6 +76,7 @@ try{
 
  let historicalEnabled=true;
  let scienceEnabled=false,scienceRights=true,scienceEpoch=0,scienceReadEnabled=true,includeUnmatchedIrrigation=false;
+let regionalBoundarySnapshot:{geometry:any;updated_ts_ms:string}|null=null;
  const scienceSnapshots=new Map<string,any>();
  const sh=(x:unknown)=>scienceHash('sha256').update(JSON.stringify(x)).digest('hex');
  const selectionKey=(selection:readonly {role:string;ref:string;sha256:string}[])=>JSON.stringify(selection.map(x=>[x.role,x.ref,x.sha256]));
@@ -137,8 +140,47 @@ try{
    // Partial independent source: the original authorized P2 report reader
    // must contribute missing nutrient roles without replacing this input.
    const site=mk('partial-sowing-site',{region:'NL',reference_applicability:'REFERENCE_DOMAIN_MATCHED',season_start_date:'2028-04-01',season_end_date:'2028-10-01'});
-   const refs=[{role:'sowing.site',ref:site.fact_id,sha256:site.content_sha256}];
-   const chosen={inputs:{sowing:{site}},selection:refs,assertCurrent};
+   const polygonRows=await admin.query<{polygon_geojson_json:unknown;updated_ts_ms:string|number}>(
+    `SELECT p.polygon_geojson_json,p.updated_ts_ms FROM public.field_index_v1 f
+      JOIN public.field_polygon_v1 p ON p.tenant_id=f.tenant_id AND p.field_id=f.field_id
+     WHERE f.tenant_id=$1 AND f.project_id=$2 AND f.group_id=$3 AND f.field_id=$4 AND upper(f.status)='ACTIVE'`,
+    [t,p,g,f]);
+   assert.equal(polygonRows.rows.length,1,'TEST_ONLY native field polygon required for SoilGrids binding');
+   const geometry=typeof polygonRows.rows[0].polygon_geojson_json==='string'
+    ?JSON.parse(String(polygonRows.rows[0].polygon_geojson_json)):polygonRows.rows[0].polygon_geojson_json as any;
+   const updated=String(polygonRows.rows[0].updated_ts_ms);regionalBoundarySnapshot={geometry,updated_ts_ms:updated};
+   const boundarySha=digest({geometry,updated_ts_ms:updated}),geometrySha=digest({type:geometry.type,coordinates:geometry.coordinates});
+   const displayUntil=new Date(Date.parse(cutoff)+75*3600000).toISOString();
+   const sourceSelection={status:'ACTIVE',provider:'ISRIC_SOILGRIDS_WCS',approval_ref:'p6-native-fixture-regional-source',
+    valid_until:displayUntil,boundary_sha256:boundarySha,boundary_version:updated};
+   const layers=[['phh2o',0,5,'pH',10],['wv003',0,5,'m3/m3',1000],['wv003',5,15,'m3/m3',1000],
+    ['wv003',15,30,'m3/m3',1000],['wv1500',0,5,'m3/m3',1000],['wv1500',5,15,'m3/m3',1000],
+    ['wv1500',15,30,'m3/m3',1000]] as const;
+   const regionalContext={
+    source:'ISRIC_SOILGRIDS_WCS',license:'CC BY 4.0',attribution:'ISRIC World Soil Information / SoilGrids',
+    documentation_url:'https://docs.isric.org/globaldata/soilgrids/wcs.html',query_point:{longitude:0,latitude:0},
+    native_crs:'http://www.opengis.net/def/crs/EPSG/0/152160',
+    scope:{tenant_id:t,project_id:p,group_id:g,field_id:f,season_id:program.payload.season_id},
+    season_id:program.payload.season_id,boundary_sha256:boundarySha,boundary_version:updated,geometry_sha256:geometrySha,
+    region_hint:null,source_selection_sha256:digest(sourceSelection),source_display_valid_until:displayUntil,
+    admissibility:'REGIONAL_MODEL_CONTEXT_ONLY_NOT_DECISION_QUALIFIED',decision_use:'CONTEXT_ONLY_NO_PARAMETER_PROMOTION',
+    spatial_support:'PUBLIC_MODEL_GRID_CELL_NOT_PARCEL_COVERAGE',field_measurement:false,root_zone_equivalence:false,
+    calibrated_hydraulic_parameters:false,scientific_qualification:'NOT_ESTABLISHED',action_authority:false,
+    hydraulic_parameter_mapping:'NOT_ESTABLISHED_PRESSURE_RETENTION_IS_NOT_ROOT_ZONE_FC_PWP',
+    raw_retention:'NOT_RETAINED_DISPLAY_ONLY',uncertainty:'NOT_QUANTIFIED_MEAN_ONLY',
+    limitations:['REGIONAL_GRID_MODEL_ESTIMATE_NOT_FIELD_MEASUREMENT','GRID_CELL_SUPPORT_NOT_PARCEL_COVERAGE',
+     'NOT_ROOT_ZONE_SOIL_WATER','NOT_CALIBRATED_HYDRAULIC_PARAMETERS','RAW_SOURCE_NOT_RETAINED'],
+    records:layers.map(([property,top,bottom,unit,divisor],i)=>({coverage_id:property+'_'+top+'-'+bottom+'cm_mean',
+     property,depth_top_cm:top,depth_bottom_cm:bottom,statistic:'MEAN',original_value:property==='phh2o'?65:250,
+     conversion_divisor:divisor,value:(property==='phh2o'?65:250)/divisor,unit,
+     source_url:'https://maps.isric.org/mapserv?COVERAGEID='+property+'_'+top+'-'+bottom+'cm_mean',
+     source_sha256:'sha256:'+scienceHash('sha256').update('soilgrids-p6-'+i).digest('hex'),
+     retrieved_at:cutoff,cell_bounds_native_m:[0,0,250,250],source_class:'MODEL_ESTIMATE',
+     vertical_support:{kind:'INTERVAL',top_mm:top*10,bottom_mm:bottom*10}}))};
+   const regionalHash=digest(regionalContext);
+   const refs=[{role:'sowing.site',ref:site.fact_id,sha256:site.content_sha256},
+    {role:'independent.public_soil_grid_reference',ref:'sha256:'+regionalHash,sha256:regionalHash}];
+   const chosen={inputs:{sowing:{site},regional_soil_context:regionalContext},selection:refs,assertCurrent};
    if(mode==='CAPTURE')scienceSnapshots.set(selectionKey(refs),chosen);
    return chosen;
   }
@@ -1493,14 +1535,32 @@ try{
  assert.ok(!o5.json().item.production_plan.source_bound_measure_templates.some((x:any)=>x.binding.science_candidate_id==='N_BASE_REFERENCE'||x.binding.science_candidate_id==='P_BASE_REFERENCE'));
  scienceEpoch=3;
  const mixed=await capture(b,'adr-native-report-science-mixed'),mixedScience=mixed.basis.manager_production_science;
- assert.deepEqual(mixedScience.selection.map((r:any)=>r.role),['sowing.site','manager_report.declared_support','nitrogen.soil','phosphorus_potassium.soil']);
+ assert.deepEqual(mixedScience.selection.map((r:any)=>r.role),['sowing.site','independent.public_soil_grid_reference','manager_report.declared_support','nitrogen.soil','phosphorus_potassium.soil']);
  assert.equal(mixedScience.selection[0].ref,'science-3-partial-sowing-site');
- assert.ok(mixedScience.selection.slice(1).every((r:any)=>r.ref===b.confirmation_fact_id&&r.sha256===b.candidate_sha256));
+ assert.ok(mixedScience.selection[1].ref.startsWith('sha256:'));
+ assert.ok(mixedScience.selection.slice(2).every((r:any)=>r.ref===b.confirmation_fact_id&&r.sha256===b.candidate_sha256));
+ assert.equal(mixedScience.regional_soil_context_sha256,digest(mixedScience.regional_soil_context));
  assert.equal(mixedScience.result.results.nitrogen.status,'NOT_EVALUATED');
  assert.equal(mixedScience.result.results.phosphorus_potassium.status,'NOT_EVALUATED');
  const mixedPath=bp+'/'+mixed.fact_id,afterMixed=await cnt();
  assert.deepEqual((await req('GET',mixedPath)).json().item,mixed);
  assert.deepEqual((await req('GET',oldPath)).json().item,one);
+ const regionalScope={tenant_id:t,project_id:p,group_id:g,field_id:f,season_id:'w1-single-season'};
+ const nativeRegional=await resolveCustomerNativeParameterSourcesV1({pool:runtime,scope:regionalScope,
+  logical_time:mixed.basis.decision_time,bindings:[]});
+ assert.equal(nativeRegional.regional_soil_context.status,'MODEL_ESTIMATE_CONTEXT_ONLY');
+ assert.equal(nativeRegional.regional_soil_context.source_basis_fact_ref,mixed.fact_id);
+ assert.equal(nativeRegional.regional_soil_context.records.length,7);
+ assert.equal(nativeRegional.regional_soil_context.root_zone_equivalence,false);
+ assert.equal(nativeRegional.regional_soil_context.action_authority,false);
+ assert.ok(regionalBoundarySnapshot);
+ await admin.query('UPDATE public.field_polygon_v1 SET updated_ts_ms=$3 WHERE tenant_id=$1 AND field_id=$2',
+  [t,f,Number(regionalBoundarySnapshot.updated_ts_ms)+1]);
+ const staleRegional=await resolveCustomerNativeParameterSourcesV1({pool:runtime,scope:regionalScope,
+  logical_time:mixed.basis.decision_time,bindings:[]});
+ assert.equal(staleRegional.regional_soil_context.status,'STALE_BOUNDARY');
+ await admin.query('UPDATE public.field_polygon_v1 SET updated_ts_ms=$3 WHERE tenant_id=$1 AND field_id=$2',
+  [t,f,Number(regionalBoundarySnapshot.updated_ts_ms)]);
  grants.delete('READ_SOIL_DOCUMENT');assert.equal((await req('GET',mixedPath)).statusCode,403);
  grants.add('READ_SOIL_DOCUMENT');assert.deepEqual(await cnt(),afterMixed);
  scienceEpoch=0;

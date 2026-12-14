@@ -71,17 +71,15 @@ async function readRegionalSoilGridContextV1(client:PoolClient,snapshot:{databas
  const result=await client.query<SourceFact>(
   `SELECT f.fact_id,f.occurred_at,f.record_json FROM public.facts f
     JOIN public.twin_fact_visibility_index_v1 v ON v.fact_id=f.fact_id
+   JOIN public.facts pf ON pf.fact_id=f.record_json#>>'{basis,program_fact_id}'
+   JOIN public.twin_fact_visibility_index_v1 pv ON pv.fact_id=pf.fact_id AND pv.visibility_epoch_id=$1
+     AND pg_catalog.pg_visible_in_snapshot(pv.visibility_anchor_xid8,$2::pg_snapshot)
    WHERE v.visibility_epoch_id=$1 AND pg_catalog.pg_visible_in_snapshot(v.visibility_anchor_xid8,$2::pg_snapshot)
      AND f.source='manager/decision-time-basis/v1' AND f.record_json->>'type'='context_snapshot_v1'
      AND f.record_json#>>'{basis,test_only}'='true' AND f.record_json#>>'{basis,action_authority}'='false'
      AND f.record_json#>>'{payload,scope,tenant_id}'=$3 AND f.record_json#>>'{payload,scope,project_id}'=$4
      AND f.record_json#>>'{payload,scope,group_id}'=$5 AND f.record_json#>>'{payload,scope,field_id}'=$6
-     AND f.record_json#>>'{basis,manager_production_science,regional_soil_context,scope,tenant_id}'=$3
-     AND f.record_json#>>'{basis,manager_production_science,regional_soil_context,scope,project_id}'=$4
-     AND f.record_json#>>'{basis,manager_production_science,regional_soil_context,scope,group_id}'=$5
-     AND f.record_json#>>'{basis,manager_production_science,regional_soil_context,scope,field_id}'=$6
-     AND f.record_json#>>'{basis,manager_production_science,regional_soil_context,scope,season_id}'=$7
-     AND f.record_json#>>'{basis,manager_production_science,regional_soil_context,season_id}'=$7
+     AND pf.record_json#>>'{payload,season_id}'=$7
      AND f.occurred_at<=$8::timestamptz
    ORDER BY f.occurred_at DESC,f.fact_id ASC LIMIT 20`,
   [snapshot.database_visibility_epoch_id,snapshot.pg_snapshot_token,scope.tenant_id,scope.project_id,
@@ -90,14 +88,19 @@ async function readRegionalSoilGridContextV1(client:PoolClient,snapshot:{databas
   const record=parseRecord(row.record_json),basis=parseRecord(record?.basis),science=parseRecord(basis?.manager_production_science);
   const context=parseRecord(science?.regional_soil_context);
   return {row,record,basis,science,context};
- }).filter(x=>x.record?.type==="context_snapshot_v1"&&x.context!==null);
+ }).filter(x=>x.record?.type==="context_snapshot_v1");
  if(!candidates.length)return regionalSoilMissingV1();
  const latestTime=iso(candidates[0].row.occurred_at);
  if(!latestTime)return regionalSoilMissingV1("INVALID");
  const latest=candidates.filter(x=>iso(x.row.occurred_at)===latestTime);
- const hashes=new Set(latest.map(x=>digest(x.context)));
+ const latestContexts=latest.map(x=>x.context);
+ if(latestContexts.some(x=>x===null)){
+  return latestContexts.every(x=>x===null)?regionalSoilMissingV1():regionalSoilMissingV1("AMBIGUOUS");
+ }
+ const hashes=new Set(latestContexts.map(x=>digest(x)));
  if(hashes.size!==1)return regionalSoilMissingV1("AMBIGUOUS");
  const chosen=latest[0],ctx=chosen.context!,basis=chosen.basis!,science=chosen.science!;
+ if(!basis||!science)return regionalSoilMissingV1("INVALID");
  const contextHash=digest(ctx);
  const selection=Array.isArray(science.selection)?science.selection as Record<string,unknown>[]:[];
  const pin=selection.find(x=>x.role==="independent.public_soil_grid_reference");
