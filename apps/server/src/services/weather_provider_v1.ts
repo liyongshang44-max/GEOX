@@ -1,5 +1,5 @@
 import {validManagerPolygonV1} from '../domain/field/manager_polygon_v1.js';
-import {digest} from '../domain/field/soil_csv_p2_v1.js';
+import {digest,sha256} from '../domain/field/soil_csv_p2_v1.js';
 export type WeatherEventType = "RAIN" | "FORECAST_RAIN" | "UNKNOWN";
 
 export type WeatherEventV1 = {
@@ -298,4 +298,54 @@ export function createExactFieldWeatherRefreshV1(binding:FieldWeatherRefreshBind
   return structuredClone(value);
  }
  return {read};
+}
+
+
+// A retained, exact KNMI forecast is not the Open-Meteo 24+24 window and not
+// an observation. The trusted composition pins the bytes with an independent
+// source selection; no filesystem/network/authority or default location here.
+export function readRetainedKnmiFieldForecastV1(raw:Buffer,expectedSha256:string,b:FieldWeatherRefreshBindingV1,now:number){
+ const fail=()=>{throw Error('KNMI_RETAINED_FIELD_FORECAST_INVALID');};
+ if(!Buffer.isBuffer(raw)||raw.length<1||raw.length>128*1024||!(/^[a-f0-9]{64}$/.test(expectedSha256))||sha256(raw)!==expectedSha256||
+ !Number.isSafeInteger(now)||!validManagerPolygonV1(b.geometry)||digest({geometry:b.geometry,updated_ts_ms:b.updated_ts_ms})!==b.boundary_sha256)fail();
+ const v=JSON.parse(raw.toString('utf8'));
+ const keys=['tenant_id','project_id','group_id','field_id'] as const;
+ if(v?.status!=='PASS_KNMI_REAL_FIELD_POINT_WEATHER_TEST_ONLY'||v.source!=='KNMI UWCW ha43 CC BY 4.0'||v.horizon_hours!==60||v.whole_field_representative!==false||v.production_authorized!==false||
+ !v.scope||Object.keys(v.scope).length!==4||!keys.every(k=>v.scope[k]===b[k])||v.boundary_sha256!==b.boundary_sha256||v.boundary_version!==b.updated_ts_ms)fail();
+ const g=v.grid,finite=(x:unknown):x is number=>typeof x==='number'&&Number.isFinite(x);
+ if(!g||g.method!=='INTERIOR_SCANLINE_POINT_NEAREST_GRID_CENTER_ANGULAR_MATCH'||g.whole_field_representative!==false||g.datum_transform_verified!==false||
+ !Number.isInteger(g.index_lat)||g.index_lat<0||g.index_lat>=390||!Number.isInteger(g.index_lon)||g.index_lon<0||g.index_lon>=390||
+ ![g.field_point_lon,g.field_point_lat,g.grid_lon,g.grid_lat,g.distance_m_spherical].every(finite)||g.distance_m_spherical<0||
+ g.grid_lat<49||g.grid_lat>56.002||g.grid_lon<0||g.grid_lon>11.281)fail();
+ const ring=(b.geometry as {coordinates:number[][][]}).coordinates[0];let inside=false;
+ for(let i=1;i<ring.length;i++){const [x1,y1]=ring[i-1],[x2,y2]=ring[i];if((y1>g.field_point_lat)!==(y2>g.field_point_lat)&&g.field_point_lon<(x2-x1)*(g.field_point_lat-y1)/(y2-y1)+x1)inside=!inside;}
+ if(!inside)fail();
+ const rad=Math.PI/180,dy=(g.grid_lat-g.field_point_lat)*rad,dx=(g.grid_lon-g.field_point_lon)*rad;
+ const a=Math.sin(dy/2)**2+Math.cos(g.grid_lat*rad)*Math.cos(g.field_point_lat*rad)*Math.sin(dx/2)**2;
+ const distance=2*6371229*Math.asin(Math.sqrt(Math.min(1,a)));
+ if(Math.abs(distance-g.distance_m_spherical)>1||distance>2500)fail();
+ const hour=3600000,issued=Date.parse(v.forecast_reference_time);
+ const iso=(t:number)=>new Date(t).toISOString();
+ if(typeof v.forecast_reference_time!=='string'||!Number.isFinite(issued)||issued%hour!==0||iso(issued).replace('.000Z','Z')!==v.forecast_reference_time||issued>now||issued+60*hour<=now)fail();
+ const cycle=iso(issued).slice(0,13).replaceAll('-','');
+ const expected=[['air-temperature-hagl','C','instant','air_temperature'],['rainfall-accumulation-01h-gl','mm','01h','rainfall_amount']];
+ if(!Array.isArray(v.sources)||v.sources.length!==2)fail();
+ const sources=expected.map(([variable,unit,window,standard],i)=>{
+  const s=v.sources[i];
+  if(!s||s.filename!=='uwcw-ha-det-nl-2km_'+cycle+'_'+variable+'.nc'||s.variable!==variable||s.original_units!==unit||s.time_window!==window||s.standard_name!==standard||typeof s.sha256!=='string'||!/^[a-f0-9]{64}$/.test(s.sha256))fail();
+  return {filename:s.filename as string,sha256:s.sha256 as string,variable,original_units:unit,time_window:window,standard_name:standard};
+ });
+ if(sources[0].sha256===sources[1].sha256||!Array.isArray(v.points)||v.points.length!==60)fail();
+ const points: {time_utc:string;temperature_c:number;rainfall_mm:number;et0_mm:null}[]=v.points.map((p:any,i:number)=>{
+  const t=issued+(i+1)*hour;
+  if(!p||p.target_time!==iso(t).replace('.000Z','Z')||!finite(p.air_temperature_c)||!finite(p.rainfall_mm)||p.rainfall_mm<0)fail();
+  return {time_utc:iso(t),temperature_c:p.air_temperature_c,rainfall_mm:p.rainfall_mm,et0_mm:null};
+ });
+ return {source:'KNMI_UWCW_RETAINED_POINT_FORECAST' as const,semantics:'MODEL_GRID_ESTIMATES_NOT_FIELD_OBSERVATIONS' as const,test_only:true as const,production_authorized:false as const,
+  attribution:'KNMI UWCW ha43 CC BY 4.0',source_dataset:'uwcw-ha-det-nl-s1/1.0',source_sha256:expectedSha256,scope:Object.fromEntries(keys.map(k=>[k,b[k]])),
+  boundary_sha256:b.boundary_sha256,boundary_version:b.updated_ts_ms,provider_issue_time:iso(issued),read_at:iso(now),horizon_hours:60,
+  source_latest_status:'NOT_ESTABLISHED',past_observations:[],forecast_points:points,remaining_forecast_points:points.filter(p=>Date.parse(p.time_utc)>now),
+  grid:{method:g.method,index_lat:g.index_lat,index_lon:g.index_lon,field_point_lon:g.field_point_lon,field_point_lat:g.field_point_lat,grid_lat:g.grid_lat,grid_lon:g.grid_lon,distance_m_spherical:g.distance_m_spherical,whole_field_representative:false,datum_transform_verified:false},
+  sources,precipitation_semantics:'LIQUID_RAINFALL_01H_ACCUMULATION_INTERVAL_ENDPOINT_NOT_VERIFIED',soil_temperature_c:null,actual_effective_rain_mm:null,
+  scientific_qualification:'NOT_ESTABLISHED',action_authority:false};
 }

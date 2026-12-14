@@ -8,7 +8,7 @@ import type {KnmiHourlyArchiveV1} from '../domain/agronomy/knmi_station_hourly_h
 import {bindKnmiDailyArchiveToFieldV1,type KnmiDailyArchiveV1} from '../services/knmi_historical_weather_display_v1.js';
 import {digest} from '../domain/field/soil_csv_p2_v1.js';
 import {validManagerPolygonV1} from '../domain/field/manager_polygon_v1.js';
-import {computeGeometryCentroidV1,validExactFieldWeatherGridV1,type FieldWeatherGridV1,type WeatherLocationV1,type FieldWeatherRefreshBindingV1} from '../services/weather_provider_v1.js';
+import {computeGeometryCentroidV1,validExactFieldWeatherGridV1,readRetainedKnmiFieldForecastV1,type FieldWeatherGridV1,type WeatherLocationV1,type FieldWeatherRefreshBindingV1} from '../services/weather_provider_v1.js';
 import {PostgresCustomerProductProjectionBuilderV1} from '../product_projection/customer/customer_product_projection_builder_v1.js';
 import {assertFieldSummaryProjectionV1} from '../product_projection/customer/customer_product_projection_contracts_v1.js';
 type Scope={tenant_id:string;project_id:string;group_id:string;field_id:string;season_id:string;zone_id:string};
@@ -16,7 +16,7 @@ type Display={scope:Scope;source_fact_ref:string;object_ref:string;object_hash:s
 export type ManagerFieldObserveContextConfigV1={
  weatherGrid?:(location:WeatherLocationV1)=>Promise<FieldWeatherGridV1>;
  // Optional exact-field source composition. The existing manager grant is not a provider grant.
- boundWeatherGrid?:(binding:FieldWeatherRefreshBindingV1,authority:ManagerAuthorityV1)=>Promise<FieldWeatherGridV1>;
+ boundWeatherGrid?:(binding:FieldWeatherRefreshBindingV1,authority:ManagerAuthorityV1)=>Promise<FieldWeatherGridV1|{kind:'KNMI_RETAINED';raw:Buffer;sha256:string;valid_until:string}>;
  stationWeather?:{scope:Scope;read:()=>Promise<StationWeatherContextV1>};
  knmiDailyArchive?:KnmiDailyArchiveV1;
  knmiHourlyArchive?:KnmiHourlyArchiveV1;
@@ -73,12 +73,16 @@ export function registerManagerFieldObserveContextV1(app:FastifyInstance,pool:Po
     if(!config.boundWeatherGrid&&!config.weatherGrid&&config.knmiDailyArchive){
      try{const weather=bindKnmiDailyArchiveToFieldV1(config.knmiDailyArchive,location);current();return reply.send({ok:true,field_id,status:'AVAILABLE',action_authority:false,weather});}catch(e){if(e instanceof ManagerAuthorityErrorV1)throw e;current();return reply.send(unavailable(field_id,'KNMI_STATION_HISTORY_UNAVAILABLE'));}
     }
-    let weather:FieldWeatherGridV1;
+    let weather:Awaited<ReturnType<NonNullable<ManagerFieldObserveContextConfigV1['boundWeatherGrid']>>>;
     if(config.boundWeatherGrid&&!binding)return reply.send(unavailable(field_id,'FIELD_BOUNDARY_VERSION_REQUIRED'));
     try{weather=config.boundWeatherGrid?await config.boundWeatherGrid(binding!,a):await config.weatherGrid!(location);}catch{current();return reply.send(unavailable(field_id,'WEATHER_PROVIDER_UNAVAILABLE_OR_INCOMPLETE'));}
     if(config.boundWeatherGrid){const next=await authority.authorize(token,field_id,'READ_FIELD_GEOMETRY');authority.assertCurrent(next,field_id,'READ_FIELD_GEOMETRY');if(!landKeys.every(k=>next[k]===a[k])||next.actor_id!==a.actor_id||next.credential_ref!==a.credential_ref||next.grant_source_ref.version!==a.grant_source_ref.version)return reply.send(unavailable(field_id,'WEATHER_DISPLAY_SCOPE_CHANGED'));const after=await locationFor(pool,next,field_id);if(after.binding?.boundary_sha256!==binding!.boundary_sha256)return reply.send(unavailable(field_id,'WEATHER_BOUNDARY_CHANGED'));}
     current();
-    if(!validExactFieldWeatherGridV1(weather,location))throw Error('WEATHER_FIELD_BINDING_MISMATCH');
+    if('kind' in weather&&weather.kind==='KNMI_RETAINED'){
+     if(!binding||!Number.isFinite(Date.parse(weather.valid_until))||Date.parse(weather.valid_until)<=Date.now())return reply.send(unavailable(field_id,'KNMI_RETAINED_SOURCE_EXPIRED'));
+     try{const retained=readRetainedKnmiFieldForecastV1(weather.raw,weather.sha256,binding,Date.now());current();return reply.send({ok:true,field_id,status:'AVAILABLE',action_authority:false,weather:retained});}catch(e){if(e instanceof ManagerAuthorityErrorV1)throw e;return reply.send(unavailable(field_id,'KNMI_RETAINED_SOURCE_INVALID_OR_EXPIRED'));}
+    }
+    if(!('source' in weather)||!validExactFieldWeatherGridV1(weather,location))throw Error('WEATHER_FIELD_BINDING_MISMATCH');
     return reply.send({ok:true,field_id,status:'AVAILABLE',action_authority:false,weather});
    }
    const resolver=config.resolveCurrentConditionDisplay;

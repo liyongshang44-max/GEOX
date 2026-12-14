@@ -152,7 +152,7 @@ if(r2&&cfg.ownerS2Reference){
 // again before every provider/cache use. No secret is written to a config file.
 const weatherSourceCurrent=b=>{
  const p=validatePolicy(readPolicy(),cfg.subject,r2),s=p.r2_field_weather_source;
- must(r2&&p.phase==='FIELD'&&p.field_grants.includes('READ_FIELD_GEOMETRY')&&s?.status==='ACTIVE'&&s.provider==='OPEN_METEO_CUSTOMER_GRID'&&s.field_id===field&&b.field_id===field&&Object.entries(scope).every(([k,v])=>b[k]===v)&&s.boundary_sha256===b.boundary_sha256&&s.boundary_version===b.updated_ts_ms&&typeof s.valid_until==='string'&&Number.isFinite(Date.parse(s.valid_until))&&Date.parse(s.valid_until)>Date.now(),'FIELD_WEATHER_SOURCE_NOT_CURRENT');
+ must(r2&&p.phase==='FIELD'&&p.field_grants.includes('READ_FIELD_GEOMETRY')&&s?.status==='ACTIVE'&&['OPEN_METEO_CUSTOMER_GRID','KNMI_RETAINED_POINT_FORECAST'].includes(s.provider)&&s.field_id===field&&b.field_id===field&&Object.entries(scope).every(([k,v])=>b[k]===v)&&s.boundary_sha256===b.boundary_sha256&&s.boundary_version===b.updated_ts_ms&&typeof s.valid_until==='string'&&Number.isFinite(Date.parse(s.valid_until))&&Date.parse(s.valid_until)>Date.now(),'FIELD_WEATHER_SOURCE_NOT_CURRENT');
  return s;
 };
 let weatherReader=null,weatherBindingKey=null;
@@ -160,6 +160,13 @@ const r2FieldWeather=r2&&cfg.ownerFieldWeather==='TEST_ONLY'?{boundWeatherGrid:a
  authority.assertCurrent(a,field,'READ_FIELD_GEOMETRY');
  const s=weatherSourceCurrent(b);must(a.actor_id==='fdw_'+cfg.subject&&Object.entries(scope).every(([k,v])=>a[k]===v)&&a.field_id===field,'FIELD_WEATHER_ACTOR');
  const selectionKey=digest(s),key=digest({binding:b,selectionKey});
+ if(s.provider==='KNMI_RETAINED_POINT_FORECAST'){
+  must(typeof cfg.ownerKnmiWeatherPair==='string'&&cfg.ownerKnmiWeatherPair.length>0&&typeof s.source_sha256==='string'&&/^[a-f0-9]{64}$/.test(s.source_sha256),'KNMI_RETAINED_SOURCE_REQUIRED');
+  const file=resolve(cfg.ownerKnmiWeatherPair),st=statSync(file);must(st.isFile()&&st.size>0&&st.size<=128*1024,'KNMI_RETAINED_SOURCE_SIZE');
+  const raw=readFileSync(file);must(raw.length===st.size&&createHash('sha256').update(raw).digest('hex')===s.source_sha256,'KNMI_RETAINED_SOURCE_DIGEST');
+  authority.assertCurrent(a,field,'READ_FIELD_GEOMETRY');must(digest(weatherSourceCurrent(b))===selectionKey,'FIELD_WEATHER_SOURCE_CHANGED');
+  return {kind:'KNMI_RETAINED',raw,sha256:s.source_sha256,valid_until:s.valid_until};
+ }
  if(weatherBindingKey!==key){
   weatherReader=createExactFieldWeatherRefreshV1(b,{assertCurrent:async binding=>{
    must(digest(weatherSourceCurrent(binding))===selectionKey,'FIELD_WEATHER_SOURCE_CHANGED');
