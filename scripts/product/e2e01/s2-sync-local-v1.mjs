@@ -35,6 +35,12 @@ export async function executeIndependentS2CycleV1(){
  if(receipt.cleanup_error){receipt.status='HOLD_S2_LOCAL_CYCLE';receipt.error_code??=receipt.cleanup_error;}
  return {receipt,exit_code:successStatuses.includes(receipt.status)?0:2};
 }
+export function validateIndependentS2ReadbackV1(state,b,result){
+ need(state?.status===200&&state.body?.length>0&&state.body.length<=1_000_000,'S2_INDEPENDENT_STATE_READBACK_REQUIRED');
+ const x=json(state.body),sc={tenant_id:b.tenant_id,project_id:b.project_id,group_id:b.group_id,field_id:b.field_id};
+ need(x?.schema==='S2_INCREMENTAL_TEST_ONLY_V1'&&digest(x.scope)===digest(sc)&&x.boundary_sha256===b.boundary_sha256&&x.boundary_version===b.updated_ts_ms&&x.algorithm===algorithm&&Array.isArray(x.seed_receipts)&&x.seed_receipts.length===0&&Array.isArray(x.rows)&&x.rows.length<=512&&x.last_status===result.last_status&&x.next_due_ms===result.next_due_ms&&x.last_checked_at===result.last_checked_at,'S2_INDEPENDENT_STATE_READBACK_MISMATCH');
+ return sha256(state.body);
+}
 async function main(receipt){
  need(process.platform==='win32'&&process.argv.length===4&&process.argv[2]==='--run'&&isAbsolute(process.argv[3]),'S2_USE_RUN_ABSOLUTE_EXISTING_CONFIG');
  const cfgPath=resolve(process.argv[3]),cfgBytes=read(cfgPath),cfg=json(cfgBytes);
@@ -104,7 +110,7 @@ async function main(receipt){
   const service=createCdseS2IncrementalV1({objects,assertCurrent,assertExclusive,loadRetained:async()=>null,loadCredentials:async()=>{await assertCurrent(b);const x=secret(key+'.source.dpapi');need(exact(x,['prefix','clientId','clientSecret'])&&x.prefix===g.prefix&&valid(x.clientId)&&valid(x.clientSecret),'S2_INDEPENDENT_SOURCE_SCOPE');return {clientId:x.clientId,clientSecret:x.clientSecret};},fetch:realFetch});
   receipt.stage='CYCLE';const result=await service.cycle(b);receipt.result=result;await assertCurrent(b);
   receipt.stage='STATE_READBACK';const state=await objects.getObject(g.prefix+'/state.json',[200,404]);await assertCurrent(b);
-  receipt.state_sha256=state.status===200?sha256(state.body):null;
+  receipt.state_sha256=validateIndependentS2ReadbackV1(state,b,result);
   receipt.status=result.status;receipt.stage='COMPLETE';
  }finally{
   try{await pool.end();}catch{receipt.cleanup_error='S2_DATABASE_POOL_CLOSE_FAILED';}
