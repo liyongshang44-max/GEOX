@@ -465,6 +465,11 @@ try{
  if(!t14){
    const activeProgram=(await req('GET',base+'/'+f+'/programs/'+r2Browser.program.payload.program_id)).json().item;
    const exactPlan=base+'/'+f+'/programs/'+activeProgram.payload.program_id+'?view=production-plan&fact_id='+activeProgram.fact_id;
+   // O5 also replays the existing report-bearing work history; keep its own
+   // independent read grant while testing the separate MCFT display grant.
+   assert.equal((await req('GET',exactPlan)).statusCode,403);
+   grants.add('READ_SOIL_DOCUMENT');
+   try{
    const absent=await req('GET',exactPlan);assert.equal(absent.statusCode,200,absent.body);
    assert.equal(absent.json().item.production_plan.sources.mcft_reference.forecast_points,undefined);
    r2NativeDisplay=true;
@@ -476,6 +481,7 @@ try{
    r2NativeDisplay=false;
    assert.equal((await req('GET',exactPlan)).json().item.production_plan.sources.mcft_reference.forecast_points,undefined);
    console.log('PASS FOP_A07_EXACT_MCFT_NATIVE_OUTPUT_WITH_INDEPENDENT_DISPLAY_TEST_ONLY');
+   }finally{r2NativeDisplay=false;grants.delete('READ_SOIL_DOCUMENT');}
  }
  for(const action of r2Actions)grants.delete(action);
  // review-no-soil was created through the actual pre-season browser; use that exact existing record.
