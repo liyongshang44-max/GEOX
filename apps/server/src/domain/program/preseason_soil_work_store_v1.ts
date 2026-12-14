@@ -6,7 +6,7 @@ type Draft=ReturnType<typeof preparePreseasonSoilWorkDraftV1>;
 type Saved=Omit<Draft,"persisted"> & {persisted:true};
 type Intent={request_id:string;expected_program_fact_id:string;basis_fact_id:string;reason:string;responsible_party:string|null}&DeclaredSoilWorkDetailsV1;
 type Db={query:(sql:string,args?:any[])=>Promise<{rows:any[];rowCount:number|null}>};
-type Ports={exact:(program:string,fact:string)=>Promise<Input["currentProgram"]>;current:(program:string)=>Promise<Input["currentProgram"]>;basis:(fact:string)=>Promise<Input["basis"]>;check:()=>void};
+type Ports={exact:(program:string,fact:string)=>Promise<Input["currentProgram"]>;current:(program:string)=>Promise<Input["currentProgram"]>;basis:(fact:string)=>Promise<Input["basis"]>;assertCurrentCandidate?:(draft:Saved)=>Promise<void>;check:()=>void};
 const source="manager/field-program/soil-work/v1";
 const id=(x:unknown):x is string=>typeof x==="string"&&/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(x);
 const scopeKeys=["tenant_id","project_id","group_id","field_id"] as const;
@@ -16,7 +16,7 @@ function parse(raw:unknown):Intent{
  if(!raw||typeof raw!=="object"||Array.isArray(raw))return fail(400,"WORK_INTENT_INVALID");
  const x=raw as Record<string,unknown>;
  const label=(v:unknown,n:number):v is string=>typeof v==="string"&&v.length>0&&v.length<=n&&v===v.trim()&&!/[\x00-\x1f\x7f]/.test(v);
- if(Object.keys(x).some(k=>!["request_id","expected_program_fact_id","basis_fact_id","reason","responsible_party","declared_work_window","declared_resource_need"].includes(k))||!id(x.request_id)||!id(x.expected_program_fact_id)||!id(x.basis_fact_id)||!label(x.reason,1000)||!(x.responsible_party===null||label(x.responsible_party,256)))return fail(400,"WORK_INTENT_INVALID");
+ if(Object.keys(x).some(k=>!["request_id","expected_program_fact_id","basis_fact_id","reason","responsible_party","declared_work_window","declared_resource_need","reference_candidate"].includes(k))||!id(x.request_id)||!id(x.expected_program_fact_id)||!id(x.basis_fact_id)||!label(x.reason,1000)||!(x.responsible_party===null||label(x.responsible_party,256)))return fail(400,"WORK_INTENT_INVALID");
  try{return {request_id:x.request_id,expected_program_fact_id:x.expected_program_fact_id,basis_fact_id:x.basis_fact_id,reason:x.reason,responsible_party:x.responsible_party,...parseDeclaredSoilWorkDetailsV1(x)};}
  catch{return fail(400,"WORK_INTENT_INVALID");}
 }
@@ -50,6 +50,7 @@ export async function savePreseasonSoilWorkV1(c:Db,a:Input["scope"],program:stri
   return {...existing,idempotent_replay:true};
  }
  if((await ports.current(program)).fact_id!==i.expected_program_fact_id)return fail(409,"WORK_VERSION_CONFLICT");
+ if(d.reference_candidate_binding){if(!ports.assertCurrentCandidate)return fail(409,"WORK_REFERENCE_CANDIDATE_CURRENT_CHECK_UNAVAILABLE");await ports.assertCurrentCandidate(d);}
  const now=new Date((await c.query("SELECT clock_timestamp() AS now")).rows[0]?.now),ts=now.getTime();
  if(!Number.isSafeInteger(ts)||ts<=0)return fail(409,"WORK_CLOCK_INVALID");
  const record={type:"field_program_note_v1",payload:{...d.scope,note_id:d.work_id,program_id:program,field_id:a.field_id,season_id:d.season_id,title:"Soil survey and testing",note:d.reason,tags:["preseason_soil_work"],author_id:a.actor_id,created_ts:ts,updated_ts:null,work_intent:i,work_draft:d}};

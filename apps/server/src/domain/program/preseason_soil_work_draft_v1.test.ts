@@ -65,3 +65,19 @@ test("optional manager window and resource need retain legacy draft identity and
   assert.throws(()=>preparePreseasonSoilWorkDraftV1({...i,intent:{...i.intent,...extra}}),/WORK_INTENT_INVALID/);
  }
 });
+
+test("select exact reference candidate without injecting testing scope or authority",()=>{
+ const i=fixture(),sel={reference_result_sha256:"a".repeat(64),sample_id:"sample-1",row_number:2,source_confirmation_fact_id:"report-1"};
+ const candidate={kind:"SOIL_LAB_FOLLOWUP",status:"CANDIDATE_ONLY",sample_id:sel.sample_id,row_number:sel.row_number,source_confirmation_fact_id:sel.source_confirmation_fact_id,dispatch_authority:false,requires_representative_sample_confirmation:true,requested_tests:["BUFFER_PH_OR_LIME_REQUIREMENT"],reason_code:"BELOW_TARGET_PH"};
+ const b={...i.basis,basis:{...i.basis.basis,manager_soil_report:{confirmation_fact_id:"report-1"},manager_soil_diagnosis:{result_sha256:sel.reference_result_sha256,result:{status:"REFERENCE_EVALUATED",test_only:true,action_authority:false,scientific_qualification:"NOT_ESTABLISHED",report_ref:{confirmation_fact_id:"report-1"},candidate_work:[candidate]}}}};
+ const intent={...i.intent,reference_candidate:sel};
+ const d=preparePreseasonSoilWorkDraftV1({...i,basis:b,intent});
+ assert.deepEqual(d.reference_candidate,sel);assert.deepEqual(d.reference_candidate_binding?.requested_tests,candidate.requested_tests);
+ assert.equal(d.reference_candidate_binding?.action_authority,false);assert.equal(d.status,"DRAFT");
+ assert.equal(Object.hasOwn(preparePreseasonSoilWorkDraftV1(i),"reference_candidate_binding"),false);
+ assert.throws(()=>preparePreseasonSoilWorkDraftV1({...i,intent}),/WORK_REFERENCE_CANDIDATE_MISMATCH/);
+ for(const ref of [{...sel,sample_id:"wrong"},{...sel,reference_result_sha256:"b".repeat(64)},{...sel,source_confirmation_fact_id:"wrong"}]){
+  assert.throws(()=>preparePreseasonSoilWorkDraftV1({...i,basis:b,intent:{...intent,reference_candidate:ref}}),/WORK_REFERENCE_CANDIDATE_MISMATCH/);
+ }
+ assert.throws(()=>preparePreseasonSoilWorkDraftV1({...i,basis:b,intent:{...intent,reference_candidate:{...sel,requested_tests:["fake"]}}}),/WORK_INTENT_INVALID/);
+});

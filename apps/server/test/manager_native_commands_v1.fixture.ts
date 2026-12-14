@@ -667,9 +667,17 @@ try{
  assert.ok(lowMeasure.source_fact_ids.includes(low.confirmation_fact_id));assert.deepEqual(lowMeasure.resource_need.requested_tests,['BUFFER_PH_OR_LIME_REQUIREMENT']);
  assert.equal(lowO5.works.find((x:any)=>x.fact_id===w2FirstWork.fact_id).feedback.decision,'REVISE');
  const w2Window={start_date:'2027-02-01',end_date:'2027-02-05'};
- const w2DeclaredIntent={request_id:'w2-check-correction',expected_program_fact_id:w2LowVersion.fact_id,basis_fact_id:w2LowBasis.fact_id,reason:'TEST_ONLY review corrected report following low pH reference candidate',responsible_party:null,declared_work_window:w2Window,declared_resource_need:'TEST_ONLY request laboratory quotation'};
+ const w2DeclaredIntent={request_id:'w2-check-correction',expected_program_fact_id:w2LowVersion.fact_id,basis_fact_id:w2LowBasis.fact_id,reason:'TEST_ONLY review corrected report following low pH reference candidate',responsible_party:null,declared_work_window:w2Window,declared_resource_need:'TEST_ONLY request laboratory quotation',reference_candidate:lowMeasure.reference_candidate};
  const w2WorkResponse=await req('POST',w2ProgramPath+'/soil-work',w2DeclaredIntent);assert.equal(w2WorkResponse.statusCode,200,w2WorkResponse.body);
  const w2SecondWork=w2WorkResponse.json().item;
+ assert.deepEqual(w2SecondWork.draft.reference_candidate,lowMeasure.reference_candidate);
+ assert.deepEqual(w2SecondWork.draft.reference_candidate_binding.requested_tests,['BUFFER_PH_OR_LIME_REQUIREMENT']);
+ assert.equal(w2SecondWork.draft.reference_candidate_binding.action_authority,false);
+ const linkedO5=await req('GET',w2ProgramPath+'?view=production-plan&fact_id='+w2LowVersion.fact_id);
+ assert.equal(linkedO5.statusCode,200,linkedO5.body);
+ assert.deepEqual(linkedO5.json().item.production_plan.phases[0].measures.find((m:any)=>m.code==='SOIL_LAB_FOLLOWUP').linked_work_fact_ids,[w2SecondWork.fact_id]);
+ assert.equal((await req('POST',w2ProgramPath+'/soil-work',{...w2DeclaredIntent,request_id:'w2-forged-candidate',reference_candidate:{...lowMeasure.reference_candidate,sample_id:'forged'}})).statusCode,409);
+ assert.equal((await req('POST',w2ProgramPath+'/soil-work',{...w2DeclaredIntent,request_id:'w2-injected-candidate',reference_candidate:{...lowMeasure.reference_candidate,requested_tests:['forged']}})).statusCode,400);
  assert.deepEqual(w2SecondWork.draft.declared_work_window,w2Window);assert.equal(w2SecondWork.draft.declared_resource_need,w2DeclaredIntent.declared_resource_need);
  assert.equal(w2SecondWork.draft.work_window_semantics,'MANAGER_DECLARED_NOT_SCIENTIFIC_WINDOW');assert.equal(w2SecondWork.draft.resource_need_semantics,'DECLARED_NOT_RESERVED_OR_CONFIRMED');
  assert.equal(w2SecondWork.draft.action_authority,false);assert.equal(w2SecondWork.draft.status,'DRAFT');
@@ -678,6 +686,11 @@ try{
  assert.equal((await req('POST',w2ProgramPath+'/soil-work',{...w2DeclaredIntent,declared_work_window:{start_date:'2027-02-30',end_date:'2027-03-01'}})).statusCode,400);
 
  const corrected=await uploadW2(6.2,low);
+ // New work cannot consume a corrected-away report; the old idempotent receipt remains readable.
+ assert.equal((await req('POST',w2ProgramPath+'/soil-work',{...w2DeclaredIntent,request_id:'w2-stale-candidate'})).statusCode,409);
+ const oldCandidateReplay=await req('POST',w2ProgramPath+'/soil-work',w2DeclaredIntent);
+ assert.equal(oldCandidateReplay.statusCode,200,oldCandidateReplay.body);assert.equal(oldCandidateReplay.json().item.idempotent_replay,true);
+ assert.deepEqual(oldCandidateReplay.json().item.draft,w2SecondWork.draft);
  assert.equal(low.revision,1);assert.equal(corrected.revision,2);assert.equal(corrected.previous_original_sha256,low.original_sha256);
  assert.notEqual(low.original_sha256,corrected.original_sha256);assert.notEqual(low.candidate_sha256,corrected.candidate_sha256);assert.equal(low.boundary_sha256,corrected.boundary_sha256);
  const hi=await loadW2(corrected,true),highDiagnosis=evaluate(hi);
@@ -963,6 +976,9 @@ try{
  grants.delete('READ_PRODUCTION_INPUTS');assert.equal((await read()).statusCode,403);grants.add('READ_PRODUCTION_INPUTS');
  proof('FOP_NATIVE_PG_ADR240_EXACT_PRODUCTION_BASIS_CAPTURE_REPLAY_REVOKE_TEST_ONLY');
  }
+ assert.equal(priorWork.reference_candidate_binding.source_confirmation_fact_id,low.confirmation_fact_id);
+ assert.equal(priorWork.reference_candidate_binding.reference_result_sha256,lowMeasure.reference_result_sha256);
+ proof('FOP_NATIVE_PG_O5_EXACT_REFERENCE_CANDIDATE_TO_MANAGER_WORK_FEEDBACK_TEST_ONLY');
  proof('FOP_NATIVE_PG_O5_FEEDBACK_SUCCESSOR_AND_REFERENCE_CANDIDATE_READBACK_TEST_ONLY');
  grants.delete('READ_FIELD_ASSET_ARCHIVE');assert.equal((await req('POST',inputs,validRef)).statusCode,403);grants.add('READ_FIELD_ASSET_ARCHIVE');
  grants.delete('WRITE_FIELD_ASSET_ARCHIVE');assert.equal((await req('POST',archivePath,longCorrection)).statusCode,403);
