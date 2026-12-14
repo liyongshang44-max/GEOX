@@ -50,7 +50,7 @@ else:
 type SoilGridsPublicReferenceRecordV1={
  coverage_id:string;property:SoilGridsPropertyV1;depth_top_cm:number;depth_bottom_cm:number;
  statistic:'MEAN';original_value:number;conversion_divisor:number;value:number;unit:string;source_url:string;
- source_sha256:string;retrieved_at:string;cell_bounds_native_m:[number,number,number,number];
+ source_sha256:string;retrieved_at:string;cell_bounds_native_m:number[];
  source_class:'MODEL_ESTIMATE';vertical_support:{kind:'INTERVAL';top_mm:number;bottom_mm:number};
 };
 const finite=(v:unknown):v is number=>typeof v==='number'&&Number.isFinite(v);
