@@ -318,3 +318,23 @@ test('Deere exact TEST_ONLY field grants without inheritance or arbitrary creati
  assert.throws(()=>validatePolicy({...policy,r2_deere_test_field:{...dp,receipt_sha256:'b'.repeat(64)}},subject,true));
  assert.throws(()=>validatePolicy(policy,subject,false));
 });
+
+test('V1.1 local TEST_ONLY work and first reserved creation retain independent exact directory rights',async()=>{
+ const root='/api/v1/manager/fields/'+field, work=root+'/work-records';
+ for(const method of ['GET','POST']){assert(!managerRoute(method,work));assert(managerRoute(method,work,true));assert(!managerRoute(method,work.replace(field,'foreign'),true));assert(!managerRoute(method,work+'?field_id=foreign',true));}
+ for(const method of ['PUT','PATCH','DELETE','HEAD'])assert(!managerRoute(method,work,true));
+ let policy={...p,phase:'CREATE',create_status:'ACTIVE',revision:2}, exists=false, revokeDuringRead=false;
+ const d=directory(()=>policy,subject,async(fid)=>{assert.equal(fid,field);if(revokeDuringRead)policy={...policy,revision:policy.revision+1,field_grants:[]};return exists;},Date.now,true);
+ const grant=(action,field_id=field,assertion=a)=>d.resolveLandGrant({assertion,field_id,action});
+ assert(createBodyAllowed({name:'First field'},true,policy));assert(!createBodyAllowed({name:'First field'},false,policy));assert(!createBodyAllowed({field_id:'foreign',name:'First field'},true,policy));
+ assert.equal((await grant('CREATE_FIELD',null)).create_target_field_id,field);assert.equal(await grant('READ_FIELD_GEOMETRY'),null);
+ exists=true;assert.equal(await grant('READ_FIELD_GEOMETRY'),null);assert.deepEqual((await d.resolveLandInventory({assertion:a})).grants,[]);
+ policy={...policy,phase:'FIELD',create_status:'REVOKED',field_grants:['READ_FIELD_GEOMETRY'],revision:3};
+ assert(!createBodyAllowed({name:'First field'},true,policy));assert.equal(await grant('CREATE_FIELD',null),null);assert.equal((await grant('READ_FIELD_GEOMETRY')).field_id,field);
+ assert.equal(await grant('READ_FIELD_WORK_RECORD'),null);assert.equal(await grant('WRITE_FIELD_WORK_RECORD'),null);
+ policy={...policy,revision:4,field_grants:['READ_FIELD_GEOMETRY','READ_FIELD_WORK_RECORD']};
+ assert.throws(()=>validatePolicy(policy,subject,false),/E2E01_OWNER_POLICY_INVALID/);assert.equal((await grant('READ_FIELD_WORK_RECORD')).field_id,field);assert.equal(await grant('WRITE_FIELD_WORK_RECORD'),null);
+ policy={...policy,revision:5,field_grants:['READ_FIELD_GEOMETRY','READ_FIELD_WORK_RECORD','WRITE_FIELD_WORK_RECORD']};
+ assert.equal((await grant('WRITE_FIELD_WORK_RECORD')).action,'WRITE_FIELD_WORK_RECORD');assert.equal(await grant('WRITE_FIELD_WORK_RECORD','foreign'),null);assert.equal(await grant('READ_FIELD_WORK_RECORD',field,{...a,subject:'other'}),null);
+ revokeDuringRead=true;assert.equal(await grant('WRITE_FIELD_WORK_RECORD'),null);revokeDuringRead=false;assert.equal(await grant('READ_FIELD_WORK_RECORD'),null);
+});

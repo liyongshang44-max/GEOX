@@ -35,6 +35,7 @@ const archiveField='asset-archive-no-season-fixture';let archiveEnabled=false;
 const deereImportField='asset-deere-independent-fixture';let deereImportEnabled=false;
 const issued=new WeakSet<object>();let active=true,allowCreate=false,wrongGroup=false;
 const grants=new Set<ManagerActionV1>();
+const firstField='v11-reserved-first-field-fixture';let firstFieldMode=false,firstReadAuthorized=false;
 let inventoryMode:'normal'|'unavailable'|'stale'|'other-subject'|'duplicate'|'wrong-action'='normal';
 const identity:FormalIdentityPortV1={kind:'FORMAL_PROVIDER_NEUTRAL_IDENTITY',
  async verify(token,requested){assert.deepEqual(requested,tenant);if(token!=='fixture-native'||!active)throw Error('deny');const ctx={};issued.add(ctx);return ctx;},
@@ -43,13 +44,16 @@ const identity:FormalIdentityPortV1={kind:'FORMAL_PROVIDER_NEUTRAL_IDENTITY',
  invalidate(ctx){issued.delete(ctx as object);}
 };
 const authorityConfig:ManagerPilotCompositionV1={identity,issuer,canonicalTenantRef:tenant,async resolveLandGrant({field_id,action}){
- if(action==='CREATE_FIELD'?!allowCreate:(field_id!==f&&!(assetW2Enabled&&field_id===assetW2Field)&&!(archiveEnabled&&field_id===archiveField)&&!(deereImportEnabled&&field_id===deereImportField))||!grants.has(action))return null;
- const now=Date.now();return {status:'ACTIVE',issuer,subject:'human-native',canonical_tenant_ref:tenant,membership_ref:member,mapping_version:'1',source_ref:{...tenant,id:'grant'},actor_id:'p6_native_actor',tenant_id:t,project_id:p,group_id:wrongGroup?'other':g,field_id,action,checked_at:new Date(now).toISOString(),valid_until:new Date(now+30000).toISOString()} as GeoxLandGrantV1;
+ if(firstFieldMode&&action!=='CREATE_FIELD'){
+  if(field_id!==firstField||action!=='READ_FIELD_GEOMETRY'||!firstReadAuthorized)return null;
+  const present=await admin.query('SELECT field_id FROM public.field_index_v1 WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id=$4',[t,p,g,firstField]);if(present.rows.length!==1)return null;
+ }else if(action==='CREATE_FIELD'?!allowCreate:(field_id!==f&&!(assetW2Enabled&&field_id===assetW2Field)&&!(archiveEnabled&&field_id===archiveField)&&!(deereImportEnabled&&field_id===deereImportField))||!grants.has(action))return null;
+ const now=Date.now();return {status:'ACTIVE',issuer,subject:'human-native',canonical_tenant_ref:tenant,membership_ref:member,mapping_version:'1',source_ref:{...tenant,id:'grant'},actor_id:'p6_native_actor',tenant_id:t,project_id:p,group_id:wrongGroup?'other':g,field_id,action,checked_at:new Date(now).toISOString(),valid_until:new Date(now+30000).toISOString(),...(firstFieldMode&&action==='CREATE_FIELD'?{create_target_field_id:firstField}:{})} as GeoxLandGrantV1;
 }};
 authorityConfig.resolveLandInventory=async({assertion})=>{
  if(inventoryMode==='unavailable')throw Error('directory unavailable');
  const now=Date.now(),checked=inventoryMode==='stale'?now-70000:now;
- const grant=await authorityConfig.resolveLandGrant({assertion,field_id:f,action:'READ_FIELD_GEOMETRY'});
+ const grant=await authorityConfig.resolveLandGrant({assertion,field_id:firstFieldMode?firstField:f,action:'READ_FIELD_GEOMETRY'});
  const items=grant?[{...grant,action:inventoryMode==='wrong-action'?'UPDATE_FIELD' as const:grant.action}]:[];
  return {purpose:'LIST_MANAGED_FIELDS',status:'ACTIVE',issuer,subject:inventoryMode==='other-subject'?'other':'human-native',canonical_tenant_ref:tenant,membership_ref:member,mapping_version:'1',source_ref:{...tenant,id:'inventory'},checked_at:new Date(checked).toISOString(),valid_until:new Date(checked+30000).toISOString(),grants:inventoryMode==='duplicate'?[...items,...items]:items};
 };
@@ -110,6 +114,7 @@ try{
   return {contract_version:'geox.adr-a07-customer-evidence.v1',authority_class:'RETRIEVAL_EVIDENCE_NON_SCIENTIFIC',display_status:'AUTHORIZED_RECORDED_EVIDENCE',approval_ref:'TEST_ONLY_FIXTURE_DISPLAY',valid_until:new Date(now+30000).toISOString(),request,items:[{knowledge_ref:candidate,source_ref:authorityRef('Source','fixture-source'),artifact_ref:authorityRef('SourceArtifact','fixture-artifact'),claim_ref:authorityRef('Claim','fixture-claim'),qualification_ref:authorityRef('ScientificQualificationDecision','fixture-qualification'),artifact_sha256:'sha256:'+'a'.repeat(64),crop_code:'SOYBEAN',source_title:'TEST_ONLY soybean source',publication:{year:'2024',citation:'TEST_ONLY synthetic knowledge'},summary:'TEST_ONLY bounded source assertion',allowed_use:'FIXTURE',limitations:['TEST_ONLY regional model limitation'],conditions:['TEST_ONLY target conditions not verified'],inspection_ref:authorityRef('AuthorizationDecisionAudit','fixture-inspection'),rights_policy_ref:authorityRef('RightsPolicy','fixture-policy'),rights_grant_refs:[authorityRef('RightsGrant','fixture-rights')],rights_checked_at:new Date(now).toISOString()}],coverage_crops:['SOYBEAN'],action_authority:false,applicability_authority:false};
  };
  authorityConfig.r2DecisionWorkbench='TEST_ONLY';
+ authorityConfig.r2PassiveFieldWork='TEST_ONLY';
  // The actual ADR consumer is enabled only for this explicitly isolated, server-owned target.
  authorityConfig.r2BasisSources={select:()=>null,historicalProductionAllowed:(a,season)=>historicalEnabled&&a.tenant_id===t&&a.project_id===p&&a.group_id===g&&a.field_id===f&&a.actor_id==='p6_native_actor'&&season==='historical-2024-fixture',evaluateSoilAcidity:(a,program,report)=>{
   if(!assetW2Enabled||a.tenant_id!==t||a.project_id!==p||a.group_id!==g||a.field_id!==assetW2Field||program.payload.field_id!==assetW2Field||program.payload.crop_code!=='CORN'||program.payload.targets?.yield_target_basis?.product_type!=='GRAIN_MAIZE')return null;
@@ -962,6 +967,26 @@ try{
  const registered=await req('POST',base,{field_id:archiveField,name:'TEST_ONLY long-lived archive',area_ha:null});assert.equal(registered.statusCode,200,registered.body);allowCreate=false;
  const noSeason=async()=>Number((await admin.query('SELECT count(*) FROM public.field_season_index_v1 WHERE tenant_id=$1 AND field_id=$2',[t,archiveField])).rows[0].count);
  assert.equal(await noSeason(),0);
+ // V1.1 S3: passive work on the already authorized fixture field, without a season.
+ const workPath=base+'/'+archiveField+'/work-records';
+ const firstWork={work_id:'inspection-1',request_id:'inspection-plan',expected_fact_id:null,correction_reason:null,title:'TEST_ONLY field inspection',kind:'INSPECTION',status:'PLANNED',planned_on:'2026-01-02',actual_on:null,responsible_label:'fixture manager',result:null};
+ assert.equal((await req('GET',workPath,undefined,'')).statusCode,401);
+ assert.equal((await req('GET',workPath)).statusCode,403);
+ grants.add('WRITE_FIELD_WORK_RECORD');assert.equal((await req('POST',workPath,firstWork)).statusCode,403);
+ grants.add('READ_FIELD_WORK_RECORD');assert.deepEqual((await req('GET',workPath)).json().item.current,[]);
+ const wp=await req('POST',workPath,firstWork);assert.equal(wp.statusCode,200,wp.body);const workFact=wp.json().item.fact_id;
+ assert.equal((await req('POST',workPath,firstWork)).json().item.idempotent_replay,true);
+ assert.equal((await req('POST',workPath,{...firstWork,title:'different'})).statusCode,409);
+ assert.equal((await req('POST',workPath,{...firstWork,request_id:'forbidden',dispatch:true})).statusCode,400);
+ const completedWork={...firstWork,request_id:'inspection-result',expected_fact_id:workFact,correction_reason:'actual inspection recorded',status:'COMPLETED',actual_on:'2026-01-02',result:'TEST_ONLY manager declared observation'};
+ const wc=await req('POST',workPath,completedWork);assert.equal(wc.statusCode,200,wc.body);
+ const wr=await req('GET',workPath);assert.equal(wr.statusCode,200,wr.body);assert.equal(wr.json().item.current[0].intent.status,'COMPLETED');assert.equal(wr.json().item.versions.length,2);assert.equal(wr.json().item.action_authority,false);
+ assert.equal((await req('POST',workPath,{...completedWork,request_id:'stale'})).statusCode,409);
+ wrongGroup=true;assert.equal((await req('GET',workPath)).statusCode,404);wrongGroup=false;
+ grants.delete('WRITE_FIELD_WORK_RECORD');assert.equal((await req('POST',workPath,completedWork)).statusCode,403);
+ grants.delete('READ_FIELD_WORK_RECORD');assert.equal((await req('GET',workPath)).statusCode,403);
+ assert.equal(await noSeason(),0);
+ proof('V11_PASSIVE_FIELD_WORK_WITHOUT_SEASON_EXACT_SCOPE_REPLAY_REVISION_REVOKE_TEST_ONLY');
  const archiveDoc={provenance:{...prov,source_kind:'RETAINED_ORIGINAL'},original:{name:'synthetic-lease.txt',media_type:'text/plain',base64:Buffer.from('TEST_ONLY synthetic document, not a legal permit').toString('base64')}};
  const longInput={request_id:'archive-first',expected_fact_id:null,correction_reason:null,land_use:{use_kind:'LEASED',reference:'synthetic lease',valid_from:'2026-01-01',valid_until:null,document:archiveDoc},boundary_survey:null,arable:null,water_facilities:[{facility_ref:'fixture-facility',water_source:'TEST_ONLY well declaration',flow_m3_per_h:200,permit_ref:null,reported_quota_m3:null,quota_period_start:null,quota_period_end:null,valid_from:null,valid_until:null,document:{provenance:prov,original:null}}]};
  assert.equal((await req('GET',archivePath,undefined,'')).statusCode,401);
@@ -1395,7 +1420,6 @@ try{
  proof('ADR_FOP_NATIVE_PG_SCIENCE_REFERENCE_AUTO_CALC_CAPTURE_MEASURE_REVISION_TEST_ONLY');
  }
 
-
  { // Actual PG report reader; no injected scientific provider for this scenario.
  active=true;wrongGroup=false;scienceEnabled=false;scienceEpoch=0;
  for(const action of ['READ_FIELD_GEOMETRY','READ_SOIL_DOCUMENT','UPLOAD_SOIL_DOCUMENT','CONFIRM_SOIL_DOCUMENT','READ_PRODUCTION_INPUTS','READ_DECISION_BASIS','CAPTURE_DECISION_BASIS','READ_FIELD_PROGRAM','WRITE_FIELD_PROGRAM'] as const)grants.add(action);
@@ -1447,4 +1471,20 @@ try{
  proof('ADR_FOP_NATIVE_PG_CONFIRMED_NPK_REPORT_SOURCE_READ_CORRECTION_REPLAY_REVOKE_TEST_ONLY');
  }
 
-}finally{await app.close();await runtime.end();await admin.end();}
+
+ // V1.1 S1: first field reservation uses pre-authorized directory rights, never an automatic grant.
+ firstFieldMode=true;firstReadAuthorized=true;active=true;allowCreate=true;wrongGroup=false;inventoryMode='normal';
+ assert.deepEqual((await req('GET',base)).json(),{ok:true,fields:[]});
+ assert.equal((await req('POST',base,{field_id:'unreserved-target',name:'not reserved'})).statusCode,403);
+ const beforeFirst=await admin.query('SELECT count(*)::int AS n FROM public.field_index_v1 WHERE tenant_id=$1 AND field_id=$2',[t,firstField]);assert.equal(beforeFirst.rows[0].n,0);
+ const firstBody={name:'TEST_ONLY first farm field',area_ha:null};
+ const firstCreate=await req('POST',base,firstBody);assert.equal(firstCreate.statusCode,200,firstCreate.body);assert.equal(firstCreate.json().field_id,firstField);assert.equal(firstCreate.json().field_access_grant_issued,false);
+ const firstReplay=await req('POST',base,firstBody);assert.equal(firstReplay.statusCode,200,firstReplay.body);assert.equal(firstReplay.json().idempotent_replay,true);
+ allowCreate=false;
+ const firstList=await req('GET',base);assert.equal(firstList.statusCode,200,firstList.body);assert.deepEqual(firstList.json().fields.map((x:any)=>x.field_id),[firstField]);
+ const firstGeometry=await req('GET',base+'/'+firstField+'/geometry');assert.equal(firstGeometry.statusCode,200,firstGeometry.body);assert.equal(firstGeometry.json().geometry,null);
+ assert.equal((await req('GET',base+'/'+f+'/geometry')).statusCode,403);
+ assert.equal((await req('POST',base,{name:'second attempt'})).statusCode,403);
+ firstReadAuthorized=false;assert.equal((await req('GET',base+'/'+firstField+'/geometry')).statusCode,403);assert.deepEqual((await req('GET',base)).json(),{ok:true,fields:[]});
+ proof('V11_FIRST_FIELD_RESERVED_ID_INDEPENDENT_DIRECTORY_READ_REVOKE_TEST_ONLY');
+ }finally{await app.close();await runtime.end();await admin.end();}
