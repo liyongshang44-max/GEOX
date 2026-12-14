@@ -261,9 +261,9 @@ export function customerWorkspaceS2Selection(p,subject,a,clock=Date.now){
 // Resolve the existing ProductionScienceReaderV1 port using independently
 // approved retained source records. This is a local source adapter, not a
 // source producer, calibration authority or approval issuer.
-export function createCustomerProductionScienceReader({readPolicy,subject,readBundle,readBoundary,assertAuthority,clock=Date.now}){
+export function createCustomerProductionScienceReader({readPolicy,subject,readBundle,readBoundary,assertAuthority,clock=Date.now,rejectSource=()=>{throw Error('CUSTOMER_PRODUCTION_SCIENCE_SOURCE_NOT_CURRENT');}}){
  const bundleRole='independent.source_bundle',boundaryRole='independent.field_boundary';
- const deny=()=>{throw Error('CUSTOMER_PRODUCTION_SCIENCE_SOURCE_NOT_CURRENT');};
+ const deny=()=>rejectSource();
  const sha=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
  const time=v=>typeof v==='string'&&Number.isFinite(Date.parse(v))&&new Date(v).toISOString()===v;
  const isRecord=v=>v&&typeof v==='object'&&!Array.isArray(v);
