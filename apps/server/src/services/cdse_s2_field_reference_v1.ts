@@ -149,3 +149,79 @@ function evaluatePixel(samples){const s=samples[0]||{};const ok=samples.length==
  const body={input,output:{width,height,responses:[{identifier:'default',format:{type:'image/tiff'}}]},evalscript:script};
  return {status:'PREPARED_NOT_ACQUIRED' as const,source:'CDSE_SENTINEL_2_L2A',scene_id:scene.id,sensing_time_utc,scope:{tenant_id:b.tenant_id,project_id:b.project_id,group_id:b.group_id,field_id:b.field_id},boundary_sha256:b.boundary_sha256,boundary_version:b.updated_ts_ms,catalog_sha256:retained.sha256,grid:{bbox,crs:'EPSG:4326',width,height,nominal_resolution_m:20,resolution_basis:'APPROXIMATE_WGS84_GRID'},bands:['NDVI_B08_B04','NDMI_B08_B11','NDVI_VALID_MASK','NDMI_VALID_MASK'],nodata:-9999,algorithm:'S2_JOINT_NDVI_NDMI_SCL456_NEAREST_APPROX20M_V1',request_sha256:digest(body),evalscript_sha256:sha256(script),body,test_only:true,action_authority:false,field_measurement:false,scientific_qualification:'NOT_ESTABLISHED',real_provider:false};
 }
+
+// Deliberately bounded classic GeoTIFF profile. Unsupported compression/layout,
+// missing CRS or georeference, and corrupt masks never become a map.
+type SpatialPreparedV1=ReturnType<typeof prepareCdseS2SpatialIndexRequestV1>;
+export function decodeS2SpatialIndexTiffV1(bytes:Buffer,p:SpatialPreparedV1){
+ const {width:w,height:h,bbox}=p.grid;
+ need(Buffer.isBuffer(bytes)&&bytes.length>=8&&bytes.length<=5_000_000&&Number.isInteger(w)&&w>0&&w<=512&&Number.isInteger(h)&&h>0&&h<=512,'TIFF_SIZE');
+ const order=bytes.toString('ascii',0,2);need(order==='II'||order==='MM','TIFF_ENDIAN');const le=order==='II';
+ const range=(o:number,n:number)=>need(Number.isSafeInteger(o)&&Number.isSafeInteger(n)&&o>=0&&n>=0&&o+n<=bytes.length,'TIFF_OFFSET');
+ const u16=(o:number)=>{range(o,2);return le?bytes.readUInt16LE(o):bytes.readUInt16BE(o);};
+ const u32=(o:number)=>{range(o,4);return le?bytes.readUInt32LE(o):bytes.readUInt32BE(o);};
+ const f64=(o:number)=>{range(o,8);return le?bytes.readDoubleLE(o):bytes.readDoubleBE(o);};
+ need(u16(2)===42,'TIFF_CLASSIC_REQUIRED');const ifd=u32(4);need(ifd>=8,'TIFF_IFD');const n=u16(ifd);
+ need(n>0&&n<=128,'TIFF_TAG_COUNT');range(ifd+2,n*12+4);need(u32(ifd+2+n*12)===0,'TIFF_MULTIPLE_IFD');
+ const tags=new Map<number,{type:number,count:number,offset:number}>();
+ for(let i=0;i<n;i++){const o=ifd+2+i*12,tag=u16(o),type=u16(o+2),count=u32(o+4);need(!tags.has(tag),'TIFF_DUPLICATE_TAG');
+ const sizes:Record<number,number>={1:1,2:1,3:2,4:4,5:8,6:1,7:1,8:2,9:4,10:8,11:4,12:8};
+ const size=sizes[type];need(size&&count>0&&count<=1_048_576,'TIFF_TAG_TYPE');const len=size*count,offset=len<=4?o+8:u32(o+8);range(offset,len);tags.set(tag,{type,count,offset});}
+ const nums=(tag:number,types:number[],max=512)=>{const t=tags.get(tag);need(t&&types.includes(t.type)&&t.count<=max,'TIFF_REQUIRED_TAG_'+tag);return Array.from({length:t.count},(_,i)=>t.type===3?u16(t.offset+2*i):t.type===4?u32(t.offset+4*i):f64(t.offset+8*i));};
+ const single=(tag:number,def?:number)=>{if(!tags.has(tag)&&def!==undefined)return def;const a=nums(tag,[3,4],1);return a[0];};
+ need(single(256)===w&&single(257)===h&&single(277)===4&&single(284,1)===1&&single(274,1)===1&&single(317,1)===1&&single(262)===1,'TIFF_LAYOUT');
+ need(nums(258,[3],4).join(',')==='32,32,32,32'&&nums(339,[3],4).join(',')==='3,3,3,3','TIFF_FLOAT32_BANDS');
+ need(![322,323,324,325,34264,330].some(k=>tags.has(k)),'TIFF_UNSUPPORTED_LAYOUT');
+ const compression=single(259,1);need(compression===1||compression===8||compression===32946,'TIFF_COMPRESSION');
+ const keys=nums(34735,[3],128);need(keys.length>=4&&keys[0]===1&&keys[1]===1&&keys.length===4+keys[3]*4,'TIFF_GEOKEYS');
+ const keymap=new Map<number,number>();for(let i=4;i<keys.length;i+=4){const [k,loc,count,v]=keys.slice(i,i+4);if(loc===0&&count===1){need(!keymap.has(k),'TIFF_DUPLICATE_GEOKEY');keymap.set(k,v);}}
+ need(keymap.get(1024)===2&&keymap.get(1025)===1&&keymap.get(2048)===4326,'TIFF_CRS_PIXEL_AREA');
+ const scale=nums(33550,[12],3),tie=nums(33922,[12],6),dx=(bbox[2]-bbox[0])/w,dy=(bbox[3]-bbox[1])/h;
+ const near=(a:number,b:number,tol:number)=>Number.isFinite(a)&&Math.abs(a-b)<=tol;
+ need(scale.length===3&&tie.length===6&&dx>0&&dy>0&&near(scale[0],dx,dx*1e-6)&&near(scale[1],dy,dy*1e-6)&&tie[0]===0&&tie[1]===0&&tie[2]===0&&near(tie[3],bbox[0],dx*1e-5)&&near(tie[4],bbox[3],dy*1e-5)&&Number.isFinite(tie[5]),'TIFF_GRID_MISMATCH');
+ const rows=single(278);need(rows>0&&Number.isInteger(rows),'TIFF_STRIP_ROWS');
+ const offsets=nums(273,[3,4]),counts=nums(279,[3,4]);need(offsets.length===Math.ceil(h/rows)&&counts.length===offsets.length,'TIFF_STRIP_COUNT');
+ const bandA:number[]=[] ,bandB:number[]=[];let validA=0,validB=0,sumA=0,sumB=0;const occupied:{a:number,b:number}[]=[];
+ for(let strip=0;strip<offsets.length;strip++){
+  const o=offsets[strip],nbytes=counts[strip],expected=Math.min(rows,h-strip*rows)*w*16;range(o,nbytes);need(nbytes>0&&!occupied.some(x=>o<x.b&&o+nbytes>x.a),'TIFF_STRIP_OVERLAP');occupied.push({a:o,b:o+nbytes});
+  let buf=bytes.subarray(o,o+nbytes);if(compression!==1){try{buf=inflateSync(buf,{maxOutputLength:expected});}catch{throw Error('S2_TIFF_DEFLATE');}}need(buf.length===expected,'TIFF_STRIP_LENGTH');
+  const read=(i:number)=>le?buf.readFloatLE(i):buf.readFloatBE(i);
+  for(let i=0;i<buf.length;i+=16){const a=read(i),b=read(i+4),ma=read(i+8),mb=read(i+12);
+   const valid=(v:number,m:number)=>(m===0&&v===-9999)||(m===1&&Number.isFinite(v)&&Math.abs(v)<=1);
+   need(valid(a,ma)&&valid(b,mb),'TIFF_MASK_VALUE');bandA.push(a);bandB.push(b);if(ma){validA++;sumA+=a;}if(mb){validB++;sumB+=b;}
+  }
+ }
+ need(bandA.length===w*h&&bandB.length===w*h,'TIFF_PIXEL_COUNT');
+ // Lossless float32 little-endian arrays, row-major north-to-south. Sentinel
+ // -9999 is an explicit invalid cell, not a low vegetation index.
+ const encode=(a:number[])=>{const b=Buffer.alloc(a.length*4);a.forEach((x,i)=>b.writeFloatLE(x,i*4));return b.toString('base64');};
+ return {grid:p.grid,encoding:'FLOAT32_LE_ROW_MAJOR_BASE64' as const,nodata:-9999,ndvi:{pixels:encode(bandA),valid_pixels:validA,mean:validA?sumA/validA:null},ndmi:{pixels:encode(bandB),valid_pixels:validB,mean:validB?sumB/validB:null},total_grid_pixels:w*h};
+}
+type SpatialReceiptV1={schema:'S2_SPATIAL_INDEX_TEST_ONLY_V1';scope:SpatialPreparedV1['scope'];boundary_sha256:string;boundary_version:string;scene_id:string;sensing_time_utc:string;catalog_sha256:string;request_sha256:string;evalscript_sha256:string;algorithm:string;grid:SpatialPreparedV1['grid'];original_sha256:string;original_key:string;retrieved_at:string;test_only:true;action_authority:false;field_measurement:false;scientific_qualification:'NOT_ESTABLISHED'};
+type SpatialObjectReaderV1={getObject:(key:string,allowed:readonly number[])=>Promise<{status:number;body:Buffer}>};
+type SpatialObjectWriterV1=SpatialObjectReaderV1&{putObject:(x:{key:string;body:Buffer;content_type:string;metadata:Readonly<Record<string,string>>})=>Promise<{status:number}>};
+const spatialKey=(p:SpatialPreparedV1,h:string)=>'mcft-s2-spatial-test-only-v1/'+digest(p.scope)+'/'+p.boundary_sha256+'/'+digest(p.algorithm)+'/raw/'+h;
+function spatialReceipt(p:SpatialPreparedV1,hash:string,retrieved_at:string):SpatialReceiptV1{
+ return {schema:'S2_SPATIAL_INDEX_TEST_ONLY_V1',scope:p.scope,boundary_sha256:p.boundary_sha256,boundary_version:p.boundary_version,scene_id:p.scene_id,sensing_time_utc:p.sensing_time_utc,catalog_sha256:p.catalog_sha256,request_sha256:p.request_sha256,evalscript_sha256:p.evalscript_sha256,algorithm:p.algorithm,grid:p.grid,original_sha256:hash,original_key:spatialKey(p,hash),retrieved_at,test_only:true,action_authority:false,field_measurement:false,scientific_qualification:'NOT_ESTABLISHED'};
+}
+// A trusted caller supplies the exact approved retained catalog and original
+// provider-response receipt, and independent current source/retention authority.
+// No implicit writer, live acquisition, scheduler or use of the old S2 prefix.
+export async function retainS2SpatialIndexV1(p:SpatialPreparedV1,original:{bytes:Buffer;request_sha256:string;retrieved_at:string},ports:{assertCurrent:(p:Readonly<SpatialPreparedV1>)=>void|Promise<void>;objects:SpatialObjectWriterV1}){
+ const q=structuredClone(p),bytes=Buffer.from(original.bytes);const guard=async()=>{await ports.assertCurrent(structuredClone(q));};
+ await guard();need(original.request_sha256===q.request_sha256&&digest(q.body)===q.request_sha256&&sha256(q.body.evalscript)===q.evalscript_sha256&&iso(original.retrieved_at)&&Date.parse(original.retrieved_at)<=Date.now()&&Date.parse(original.retrieved_at)>=Date.parse(q.sensing_time_utc),'SPATIAL_ORIGINAL_PROVENANCE');
+ decodeS2SpatialIndexTiffV1(bytes,q);const hash=sha256(bytes),receipt=spatialReceipt(q,hash,original.retrieved_at);
+ await guard();const prior=await ports.objects.getObject(receipt.original_key,[200,404]);await guard();
+ if(prior.status===404){await guard();need((await ports.objects.putObject({key:receipt.original_key,body:bytes,content_type:'image/tiff',metadata:{'x-amz-meta-sha256':hash}})).status===200,'SPATIAL_PUT');await guard();}
+ else need(prior.status===200&&prior.body.equals(bytes),'SPATIAL_EXISTING_OBJECT_MISMATCH');
+ await guard();const after=await ports.objects.getObject(receipt.original_key,[200]);await guard();need(after.status===200&&after.body.equals(bytes),'SPATIAL_READBACK_MISMATCH');
+ return {receipt,receipt_sha256:digest(receipt)};
+}
+// Product trusted read-side only; no URL, arbitrary browser object key or PUT.
+// Caller separately resolves a current authorized selection of the receipt.
+export async function readRetainedS2SpatialIndexV1(p:SpatialPreparedV1,selection:{receipt:SpatialReceiptV1;receipt_sha256:string},ports:{assertDisplay:(p:Readonly<SpatialPreparedV1>)=>void|Promise<void>;objects:SpatialObjectReaderV1}){
+ const q=structuredClone(p),sel=structuredClone(selection),r=sel.receipt;const guard=async()=>{await ports.assertDisplay(structuredClone(q));};
+ await guard();need(/^[a-f0-9]{64}$/.test(r.original_sha256)&&iso(r.retrieved_at)&&Date.parse(r.retrieved_at)<=Date.now()&&Date.parse(r.retrieved_at)>=Date.parse(q.sensing_time_utc)&&digest(r)===sel.receipt_sha256&&digest(spatialReceipt(q,r.original_sha256,r.retrieved_at))===sel.receipt_sha256,'SPATIAL_RECEIPT_MISMATCH');
+ const raw=await ports.objects.getObject(r.original_key,[200]);await guard();need(raw.status===200&&Buffer.isBuffer(raw.body)&&raw.body.length<=5_000_000&&sha256(raw.body)===r.original_sha256,'SPATIAL_ORIGINAL_HASH');
+ const raster=decodeS2SpatialIndexTiffV1(raw.body,q);await guard();return {...r,receipt_sha256:sel.receipt_sha256,raster,semantics:'SPATIAL_REMOTE_SENSING_INDEX_NOT_ROOT_ZONE_WATER' as const};
+}

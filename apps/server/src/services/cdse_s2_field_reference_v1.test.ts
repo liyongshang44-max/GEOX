@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {deflateSync} from 'node:zlib';
 import {digest,sha256} from '../domain/field/soil_csv_p2_v1.js';
-import {prepareCdseS2SpatialIndexRequestV1,readCdseS2FieldReferenceV1,readCdseS2FieldSeriesV1,type S2FieldRequestV1,type S2FieldPortsV1} from './cdse_s2_field_reference_v1.js';
+import {decodeS2SpatialIndexTiffV1,retainS2SpatialIndexV1,readRetainedS2SpatialIndexV1,prepareCdseS2SpatialIndexRequestV1,readCdseS2FieldReferenceV1,readCdseS2FieldSeriesV1,type S2FieldRequestV1,type S2FieldPortsV1} from './cdse_s2_field_reference_v1.js';
 const id='S2B_MSIL2A_20251210T105309_N0511_R051_T31UET_20251210T130000';
 const id2='S2A_MSIL2A_20251211T105509_N0511_R051_T31UET_20251211T140000';
 const start='2025-12-10T00:00:00.000Z',end='2025-12-11T00:00:00.000Z';
@@ -54,4 +54,33 @@ test('offline joint spatial NDVI/NDMI preparation reuses exact scene selection a
  assert.throws(()=>prepareCdseS2SpatialIndexRequestV1(q.boundary,{...retained,sha256:'0'.repeat(64)},id),/CATALOG_BYTES/);
  assert.throws(()=>prepareCdseS2SpatialIndexRequestV1(q.boundary,retained,id2),/EXACT_SCENE/);
  assert.throws(()=>prepareCdseS2SpatialIndexRequestV1({...q.boundary,boundary_sha256:'0'.repeat(64)},retained,id),/BOUNDARY_INVALID/);
+});
+
+// Classic little-endian GeoTIFF fixture; no acquired satellite data.
+function floatGeoTiff(p:ReturnType<typeof prepareCdseS2SpatialIndexRequestV1>){
+ const {width:w,height:h,bbox:b}=p.grid;
+ const tags:{k:number,type:number,v:number[]}[]=[
+ {k:256,type:4,v:[w]},{k:257,type:4,v:[h]},{k:258,type:3,v:[32,32,32,32]},{k:259,type:3,v:[1]},
+ {k:262,type:3,v:[1]},{k:273,type:4,v:[0]},{k:277,type:3,v:[4]},{k:278,type:4,v:[h]},{k:279,type:4,v:[w*h*16]},{k:284,type:3,v:[1]},{k:339,type:3,v:[3,3,3,3]},
+ {k:33550,type:12,v:[(b[2]-b[0])/w,(b[3]-b[1])/h,0]},{k:33922,type:12,v:[0,0,0,b[0],b[3],0]},{k:34735,type:3,v:[1,1,0,3,1024,0,1,2,1025,0,1,1,2048,0,1,4326]}];
+ const size=(x:number)=>x===3?2:x===4?4:8;
+ let off=8+2+tags.length*12+4;const ext=tags.reduce((n,t)=>n+(t.v.length*size(t.type)>4?t.v.length*size(t.type):0),0),start=off+ext;
+ const out=Buffer.alloc(start+w*h*16);out.write('II');out.writeUInt16LE(42,2);out.writeUInt32LE(8,4);out.writeUInt16LE(tags.length,8);
+ tags.forEach((t,i)=>{const at=10+i*12,len=t.v.length*size(t.type);out.writeUInt16LE(t.k,at);out.writeUInt16LE(t.type,at+2);out.writeUInt32LE(t.v.length,at+4);let where=at+8;if(len>4){out.writeUInt32LE(off,where);where=off;off+=len;}t.v.forEach((v,j)=>{const pos=where+j*size(t.type);if(t.type===3)out.writeUInt16LE(v,pos);else if(t.type===4)out.writeUInt32LE(t.k===273?start:v,pos);else out.writeDoubleLE(v,pos);});});
+ for(let i=0;i<w*h;i++){const at=start+i*16;out.writeFloatLE(i===0?0.5:-9999,at);out.writeFloatLE(i===0?-0.25:-9999,at+4);out.writeFloatLE(i===0?1:0,at+8);out.writeFloatLE(i===0?1:0,at+12);}
+ return {out,start};
+}
+test('spatial TIFF grid, independent mask, content-addressed original retention and product readback',async()=>{
+ const q=request(),bytes=Buffer.from(JSON.stringify({type:'FeatureCollection',features:[{collection:'sentinel-2-l2a',id,properties:{datetime:'2025-12-10T10:53:09Z'}}]})),p=prepareCdseS2SpatialIndexRequestV1(q.boundary,{bytes,sha256:sha256(bytes)},id),{out,start}=floatGeoTiff(p);
+ const v=decodeS2SpatialIndexTiffV1(out,p);assert.equal(v.ndvi.valid_pixels,1);assert.equal(v.ndmi.mean,-0.25);assert.equal(Buffer.from(v.ndvi.pixels,'base64').readFloatLE(0),0.5);
+ const bad=Buffer.from(out);bad.writeFloatLE(0,start+8);assert.throws(()=>decodeS2SpatialIndexTiffV1(bad,p),/TIFF_MASK_VALUE/);
+ assert.throws(()=>decodeS2SpatialIndexTiffV1(out,{...p,grid:{...p.grid,bbox:[p.grid.bbox[0]+0.1,...p.grid.bbox.slice(1)]}}),/TIFF_GRID_MISMATCH/);
+ const objects=new Map<string,Buffer>();let writes=0,allowed=true;const check=()=>{if(!allowed)throw Error('REVOKED');};
+ const store={async getObject(k:string){return objects.has(k)?{status:200,body:Buffer.from(objects.get(k)!)}:{status:404,body:Buffer.alloc(0)};},async putObject(x:{key:string;body:Buffer}){writes++;objects.set(x.key,Buffer.from(x.body));return {status:200};}};
+ const original={bytes:out,request_sha256:p.request_sha256,retrieved_at:'2025-12-11T00:00:00.000Z'};
+ const sel=await retainS2SpatialIndexV1(p,original,{objects:store,assertCurrent:check});assert.equal(writes,1);
+ assert.deepEqual(await retainS2SpatialIndexV1(p,original,{objects:store,assertCurrent:check}),sel);assert.equal(writes,1);
+ const result=await readRetainedS2SpatialIndexV1(p,sel,{objects:store,assertDisplay:check});assert.equal(result.raster.ndvi.mean,0.5);
+ await assert.rejects(readRetainedS2SpatialIndexV1(p,{...sel,receipt_sha256:'0'.repeat(64)},{objects:store,assertDisplay:check}),/RECEIPT_MISMATCH/);
+ allowed=false;await assert.rejects(readRetainedS2SpatialIndexV1(p,sel,{objects:store,assertDisplay:check}),/REVOKED/);
 });
