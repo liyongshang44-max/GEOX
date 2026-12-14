@@ -386,6 +386,16 @@ test('independent owner-opened workspace maps real subject to separate farm and 
  assert.equal(await get(field,'READ_FIELD_GEOMETRY'),null);assert.equal(await get(profile.field_id,'WRITE_FIELD_WORK_RECORD'),null);
  const root='/api/v1/manager/fields/';
  assert(customerWorkspaceRoute('GET',root+profile.field_id+'/geometry',profile.field_id));
+ const weatherPath=root+profile.field_id+'/weather-context';
+ assert(customerWorkspaceRoute('GET',weatherPath,profile.field_id));
+ for(const method of ['POST','PUT','PATCH','DELETE','HEAD'])assert(!customerWorkspaceRoute(method,weatherPath,profile.field_id));
+ assert(!customerWorkspaceRoute('GET',root+field+'/weather-context',profile.field_id));
+ assert(!customerWorkspaceRoute('GET',weatherPath+'?field_id='+field,profile.field_id));
+ const w={status:'ACTIVE',provider:'KNMI_RETAINED_POINT_FORECAST',field_id:profile.field_id,boundary_sha256:'a'.repeat(64),boundary_version:'123',source_sha256:'b'.repeat(64),valid_until:'2026-12-15T08:00:00Z'};
+ assert.equal(customerWorkspaceProfile({...policy,r2_field_weather_source:w},customerSubject).field_id,profile.field_id);
+ for(const invalid of [{...w,field_id:field},{...w,provider:'OPEN_METEO_CUSTOMER_GRID'},{...w,valid_until:'2026-12-16T09:00:00Z'},{...w,source_sha256:'unknown'},{...w,path:'D:/old.json'}])assert.throws(()=>customerWorkspaceProfile({...policy,r2_field_weather_source:invalid},customerSubject),/CUSTOMER_WEATHER_SOURCE_INVALID/);
+ assert.throws(()=>customerWorkspaceProfile({...policy,field_grants:[],r2_field_weather_source:w},customerSubject),/CUSTOMER_WEATHER_SOURCE_INVALID/);
+ assert.equal(customerWorkspaceProfile({...policy,r2_field_weather_source:{...w,status:'REVOKED'}},customerSubject).field_id,profile.field_id);
  assert(customerWorkspaceRoute('POST',root+profile.field_id+'/work-records',profile.field_id));
  assert(!customerWorkspaceRoute('GET',root+field+'/geometry',profile.field_id));
  assert(!customerWorkspaceRoute('POST',root+profile.field_id+'/customer-native-twin/scenarios',profile.field_id));

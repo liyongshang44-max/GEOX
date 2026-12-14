@@ -204,7 +204,9 @@ export function cookObserveDirectory(readPolicy,subject,fieldExists,clock=Date.n
 const customerUuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 export const customerWorkspaceActions=Object.freeze(['READ_FIELD_GEOMETRY','UPDATE_FIELD','READ_SOIL_DOCUMENT','UPLOAD_SOIL_DOCUMENT','CONFIRM_SOIL_DOCUMENT','READ_CROP_REVIEW','REQUEST_CROP_REVIEW',...r2FieldActions,...passiveWorkActions]);
 export function customerWorkspaceProfile(p,subject){
- if(!exactKeys(p,['schema','decision','subject','farm_name','revision','status','create_status','field_grants','approval_ref','expires_at'])||
+ const keys=['schema','decision','subject','farm_name','revision','status','create_status','field_grants','approval_ref','expires_at'];
+ if(p&&Object.hasOwn(p,'r2_field_weather_source'))keys.push('r2_field_weather_source');
+ if(!exactKeys(p,keys)||
  p.schema!=='geox.local-owner-customer-workspace.v1'||p.decision!=='AUTHORIZE_INDEPENDENT_CUSTOMER_TEST_ONLY'||
  typeof subject!=='string'||!customerUuid.test(subject)||p.subject!==subject||
  typeof p.farm_name!=='string'||!p.farm_name.trim()||p.farm_name.trim()!==p.farm_name||p.farm_name.length>128||/[\x00-\x1f]/.test(p.farm_name)||
@@ -215,6 +217,8 @@ export function customerWorkspaceProfile(p,subject){
  typeof p.approval_ref!=='string'||!new RegExp('^'+id+'$').test(p.approval_ref)||!cookExpiry(p.expires_at))throw Error('CUSTOMER_WORKSPACE_POLICY_INVALID');
  const key=hash('geox.customer.workspace.v1|'+issuer+'|'+subject).slice(0,32);
  const requiredGroup='/fdw-customer-'+subject;
+ const w=p.r2_field_weather_source;
+ if(Object.hasOwn(p,'r2_field_weather_source')&&(!exactKeys(w,['status','provider','field_id','boundary_sha256','boundary_version','source_sha256','valid_until'])||!['ACTIVE','REVOKED'].includes(w.status)||w.provider!=='KNMI_RETAINED_POINT_FORECAST'||w.field_id!=='field_customer_'+key||typeof w.boundary_sha256!=='string'||!/^[a-f0-9]{64}$/.test(w.boundary_sha256)||typeof w.source_sha256!=='string'||!/^[a-f0-9]{64}$/.test(w.source_sha256)||typeof w.boundary_version!=='string'||!/^\d+$/.test(w.boundary_version)||!cookExpiry(w.valid_until)||Date.parse(w.valid_until)>Date.parse(p.expires_at)||w.status==='ACTIVE'&&(p.status!=='ACTIVE'||!p.field_grants.includes('READ_FIELD_GEOMETRY'))))throw Error('CUSTOMER_WEATHER_SOURCE_INVALID');
  const makeRef=x=>Object.freeze({issuer,id:x,version:'1'});
  return Object.freeze({subject,farm_name:p.farm_name,requiredGroup,tenantRef:makeRef('fdw-local-customer-'+key),organizationRef:makeRef('fdw-local-customer-org-'+key),membershipRef:makeRef('group:'+requiredGroup),scope:Object.freeze({tenant_id:'tenant_customer_'+key,project_id:'farm_customer_'+key,group_id:'group_customer_'+key}),field_id:'field_customer_'+key});
 }
@@ -254,7 +258,7 @@ export function customerWorkspaceRoute(method,path,fid){
  const m=base+'/'+fid,soilPath='/api/v1/fields/'+fid+'/soil-documents';
  if(path===m)return method==='PUT';
  const suffix=path.startsWith(m+'/')?path.slice(m.length+1):null;
- if(suffix!==null&&/^(?:geometry|resources|recorded-context|work-records|asset-archive|shared-resources|programs|decision-bases|crop-reviews)(?:\/|$)/.test(suffix))return managerRoute(method,base+'/'+field+'/'+suffix,true);
+ if(suffix!==null&&/^(?:geometry|resources|recorded-context|weather-context|work-records|asset-archive|shared-resources|programs|decision-bases|crop-reviews)(?:\/|$)/.test(suffix))return managerRoute(method,base+'/'+field+'/'+suffix,true);
  if(path===soilPath||path.startsWith(soilPath+'/'))return managerRoute(method,'/api/v1/fields/'+field+'/soil-documents'+path.slice(soilPath.length),true);
  if(path.startsWith(m+'/seasons/'))return managerRoute(method,base+'/'+field+path.slice(m.length),true);
  return false;
