@@ -109,7 +109,9 @@ export function registerManagerDecisionWorkbenchV1(app:FastifyInstance,pool:Pool
    const field=a.field_id;
    const grants=await Promise.all([authority.authorize(token,field,"READ_FIELD_PROGRAM"),authority.authorize(token,field,"READ_DECISION_BASIS")]);
    for(const g of grants)if(g.actor_id!==a.actor_id||g.tenant_id!==a.tenant_id||g.project_id!==a.project_id||g.group_id!==a.group_id||g.field_id!==field||g.mapping_version!==a.mapping_version)throw new ProgramHoldV1(409,"WORK_READ_AUTHORITY_MISMATCH");
-   const check=()=>{current();authority.assertCurrent(grants[0],field,"READ_FIELD_PROGRAM");authority.assertCurrent(grants[1],field,"READ_DECISION_BASIS");};
+   const checkGrants=()=>{authority.assertCurrent(grants[0],field,"READ_FIELD_PROGRAM");authority.assertCurrent(grants[1],field,"READ_DECISION_BASIS");if(grants.some(g=>g.credential_ref!==a.credential_ref))throw new ProgramHoldV1(409,"WORK_READ_AUTHORITY_MISMATCH");};
+   checkGrants();addCheck(checkGrants);
+   const check=()=>{current();};
    check();
    const cfg=sourceConfig(req,c,addCheck),sr=soilReader(req,c,a,addCheck);
    return {scope:{tenant_id:a.tenant_id,project_id:a.project_id,group_id:a.group_id,field_id:field,actor_id:a.actor_id},ports:{
