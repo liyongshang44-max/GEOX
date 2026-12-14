@@ -387,6 +387,29 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     joint.r2.s2.restore();await monitor.getByRole('button',{name:'重新核对监测资料',exact:true}).click();await s2.getByText(/NDVI：0.6000/).waitFor();await s2.getByText(/原始 RGB 地图已解码/).waitFor();
     console.log('PASS PRODUCT_S2_RETAINED_DATES_NO_DATA_REVOKE_BROWSER_TEST_ONLY');
     console.log('PASS PRODUCT_S2_INCREMENTAL_STATUS_LATEST_VALID_AND_HISTORY_BROWSER_TEST_ONLY');
+    // Browser-only transformation of a genuine fixture response: verify the
+    // zero-observation display independently of the producer's storage test.
+    const retainedUrl=origin+root+'/recorded-context';
+    const emptyScenes=async route=>{
+     const response=await route.fetch();const body=await response.json();
+     if(body.retained_s2_reference){
+      const sat=body.retained_s2_reference;
+      body.retained_s2_reference={...sat,receipt_sha256s:[],rows:[],sync:{...sat.sync,last_status:'NO_NEW_SCENES',history_count:0,incremental_count:0}};
+     }
+     await route.fulfill({response,json:body});
+    };
+    let emptyWrites=0;const watchEmpty=r=>{if(r.url().startsWith(origin+'/api/v1/manager/')&&r.method()!=='GET')emptyWrites++;};
+    page.on('request',watchEmpty);await page.route(retainedUrl,emptyScenes);
+    try{
+     await monitor.getByRole('button',{name:'重新核对监测资料',exact:true}).click();
+     await s2.getByText('当前没有可展示的观测场景。检查状态不代表取得有效影像。',{exact:true}).waitFor();
+     await s2.getByText(/最近有效影像 · 暂无.*本次检查无新场景/).waitFor();
+     assert.equal(await s2.getByLabel('卫星观测日期').count(),0);assert.equal(await s2.getByLabel('Sentinel-2 RGB 田块地图').count(),0);
+     assert.equal(emptyWrites,0);
+    }finally{await page.unroute(retainedUrl,emptyScenes);page.off('request',watchEmpty);}
+    await monitor.getByRole('button',{name:'重新核对监测资料',exact:true}).click();
+    await s2.getByText(/NDVI：0.6000/).waitFor();await s2.getByText(/原始 RGB 地图已解码/).waitFor();
+    console.log('PASS PRODUCT_S2_EMPTY_SYNC_STATUS_NO_IMAGE_NO_WRITE_BROWSER_TEST_ONLY');
    }
    assert.equal(await page.locator("article.r2Candidate").count(),0,"comparison must be opt-in");
    if(joint.r2.singleCrop){
