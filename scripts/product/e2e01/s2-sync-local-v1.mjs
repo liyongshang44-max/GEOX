@@ -26,26 +26,39 @@ export function validateIndependentS2AcquisitionV1(g,profile,policy,now){
  need(exact(g,keys)&&g.status==='ACTIVE'&&g.test_only===true&&g.production_authorized===false&&g.source_processing_retention_confirmed===true&&g.single_host_exclusive_confirmed===true&&g.subject===profile.subject&&exact(g.scope,Object.keys(scope))&&Object.entries(scope).every(([k,v])=>g.scope[k]===v)&&hex(g.boundary_sha256)&&typeof g.boundary_version==='string'&&/^\d+$/.test(g.boundary_version)&&g.prefix===independentS2PrefixV1(scope,g.boundary_sha256)&&typeof g.approval_ref==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(g.approval_ref)&&g.approval_ref!==policy.approval_ref&&g.approval_ref!==policy.r2_s2_reference_display?.approval_ref&&g.approval_ref!==policy.r2_s2_incremental_display?.approval_ref&&iso(g.valid_until)&&Date.parse(g.valid_until)>now&&Date.parse(g.valid_until)<=Date.parse(policy.expires_at)&&policy.status==='ACTIVE'&&policy.field_grants.includes('READ_FIELD_GEOMETRY'),'S2_INDEPENDENT_ACQUISITION_NOT_CURRENT');
  return g;
 }
-async function main(){
+const successStatuses=['UPDATED','MORE_NEW_SCENES','NO_NEW_SCENES','NOT_DUE'];
+// Counters describe attempted I/O, not confirmed completion. Always emit a
+// secret-free terminal receipt, including failures before producer invocation.
+export async function executeIndependentS2CycleV1(){
+ const receipt={status:'HOLD_S2_LOCAL_CYCLE',stage:'INPUT',error_code:null,cleanup_error:null,test_only:true,production_authorized:false,minio_health:'NOT_CHECKED',counts:{oauth:0,catalog:0,statistics:0,process:0,s3_get:0,s3_put:0},state_sha256:null,result:null,display_published:false};
+ try{await main(receipt);}catch(e){const m=String(e?.message??'');receipt.status='HOLD_S2_LOCAL_CYCLE';receipt.error_code=/^(?:S2_[A-Z0-9_]+|CUSTOMER_WORKSPACE_POLICY_INVALID|CUSTOMER_S2_SOURCE_INVALID|CUSTOMER_S2_INCREMENTAL_SOURCE_INVALID|CUSTOMER_WEATHER_SOURCE_INVALID)$/.test(m)?m:'S2_INDEPENDENT_LOCAL_CYCLE_FAILED';}
+ if(receipt.cleanup_error){receipt.status='HOLD_S2_LOCAL_CYCLE';receipt.error_code??=receipt.cleanup_error;}
+ return {receipt,exit_code:successStatuses.includes(receipt.status)?0:2};
+}
+async function main(receipt){
  need(process.platform==='win32'&&process.argv.length===4&&process.argv[2]==='--run'&&isAbsolute(process.argv[3]),'S2_USE_RUN_ABSOLUTE_EXISTING_CONFIG');
  const cfgPath=resolve(process.argv[3]),cfgBytes=read(cfgPath),cfg=json(cfgBytes);
  need(cfg.customerWorkspace==='TEST_ONLY'&&cfg.r2DecisionWorkbench==='TEST_ONLY'&&typeof cfg.ownerPolicy==='string'&&isAbsolute(cfg.ownerPolicy)&&typeof cfg.subject==='string','S2_INDEPENDENT_CUSTOMER_CONFIG_REQUIRED');
  // Owner-operated existing configuration directory: the script never creates
  // the selection or installs credentials. No old S2 grant or credential fallback.
+ receipt.stage='ACQUISITION_SELECTION';
  const grantPath=join(dirname(cfgPath),'s2-acquisition-selection.json');
  const grantBytes=read(grantPath),g=json(grantBytes),policyBytes=read(cfg.ownerPolicy),policy=json(policyBytes),profile=customerWorkspaceProfile(policy,cfg.subject);
  validateIndependentS2AcquisitionV1(g,profile,policy,Date.now());
+ Object.assign(receipt,{scope:g.scope,boundary_sha256:g.boundary_sha256,boundary_version:g.boundary_version,prefix:g.prefix});
+ receipt.stage='LOCAL_ASSETS';
  const local=join(homedir(),'GEOX-E2E01-LOCAL'),dir=join(local,'s2-independent-test-only-v1');
  need(lstatSync(dir).isDirectory(),'S2_INDEPENDENT_LOCAL_ASSETS_REQUIRED');
  const lockPath=join(dir,digest(g.prefix)+'.lock');
  const unchanged=()=>{need(sha256(read(cfgPath))===sha256(cfgBytes)&&sha256(read(grantPath))===sha256(grantBytes)&&sha256(read(cfg.ownerPolicy))===sha256(policyBytes),'S2_INDEPENDENT_SELECTION_CHANGED');validateIndependentS2AcquisitionV1(g,profile,policy,Date.now());};
+ receipt.stage='DATABASE_BINDING';
  const url=new URL(process.env.GEOX_E2E01_DATABASE_URL??'');
  need(['postgres:','postgresql:'].includes(url.protocol)&&url.hostname==='127.0.0.1'&&url.port==='15435'&&url.pathname==='/landos'&&url.username==='geox_runtime_v1'&&url.password&&!url.search&&!url.hash,'S2_DATABASE_BINDING');
  const pool=createDatabasePool(url.toString());
  let fd;
  const ownsLock=()=>{try{if(fd===undefined)return false;const a=fstatSync(fd),z=lstatSync(lockPath);return a.isFile()&&z.isFile()&&a.nlink>0&&a.dev===z.dev&&a.ino===z.ino;}catch{return false;}};
  try{
-  unchanged();try{fd=openSync(lockPath,'wx',0o600);}catch(e){if(e?.code==='EEXIST')throw Error('S2_INDEPENDENT_CYCLE_BUSY_OR_RECOVERY_REQUIRED');throw e;}
+  receipt.stage='EXCLUSIVE_LOCK';unchanged();try{fd=openSync(lockPath,'wx',0o600);}catch(e){if(e?.code==='EEXIST')throw Error('S2_INDEPENDENT_CYCLE_BUSY_OR_RECOVERY_REQUIRED');throw e;}
   const boundary=async()=>{
    const c=await pool.connect();try{
     await c.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');await c.query("SET LOCAL statement_timeout='5s'");
@@ -58,13 +71,15 @@ async function main(){
     await c.query('COMMIT');return {...s,geometry,updated_ts_ms,boundary_sha256};
    }catch(e){await c.query('ROLLBACK').catch(()=>{});throw e;}finally{c.release();}
   };
-  const b=await boundary();unchanged();
+  receipt.stage='BOUNDARY';const b=await boundary();unchanged();
   // Reject unsupported grid before OAuth, including the existing 512 limit.
   const ring=b.geometry.coordinates[0],xs=ring.map(p=>p[0]),ys=ring.map(p=>p[1]),mid=(Math.min(...ys)+Math.max(...ys))/2;
   need(Math.abs(mid)<80&&Math.ceil((Math.max(...xs)-Math.min(...xs))*111320*Math.cos(mid*Math.PI/180)/10)<=512&&Math.ceil((Math.max(...ys)-Math.min(...ys))*110574/10)<=512,'S2_AOI_GRID_LIMIT');
   const assertExclusive=key=>{need(ownsLock()&&key===g.prefix,'S2_INDEPENDENT_EXCLUSIVE_SCOPE');};
   const assertCurrent=async(expected)=>{need(digest(expected)===digest(b),'S2_INDEPENDENT_BOUNDARY_SCOPE');unchanged();assertExclusive(g.prefix);need(digest(await boundary())===digest(b),'S2_CURRENT_BOUNDARY_CHANGED');unchanged();};
-  const health=await fetch('http://127.0.0.1:9000/minio/health/ready',{redirect:'error',signal:AbortSignal.timeout(5000)});need(health.status===200,'S2_MINIO_NOT_READY');await health.body?.cancel();await assertCurrent(b);
+  receipt.stage='MINIO_HEALTH';receipt.minio_health='ATTEMPTED';
+  const health=await fetch('http://127.0.0.1:9000/minio/health/ready',{redirect:'error',signal:AbortSignal.timeout(5000)});need(health.status===200,'S2_MINIO_NOT_READY');await health.body?.cancel();receipt.minio_health='PASS';await assertCurrent(b);
+  receipt.stage='STORE_CREDENTIALS';
   // Reuse the original Windows DPAPI mechanism. Distinct, scope-pinned writer
   // and source credential files; no credentials in args, output or GitHub.
   const secret=(name)=>{
@@ -77,7 +92,7 @@ async function main(){
   const key=digest(g.prefix),store=secret(key+'.store.dpapi');
   need(exact(store,['prefix','bucket','region','access_key_id','secret_access_key'])&&store.prefix===g.prefix&&store.bucket==='geox-cook-test-raw'&&store.region==='us-east-1'&&valid(store.access_key_id)&&valid(store.secret_access_key),'S2_INDEPENDENT_STORE_SCOPE');
   const client=new S3CompatiblePrivateEvidenceObjectClientV1({endpoint:'http://127.0.0.1:9000',bucket:store.bucket,region:store.region,access_key_id:store.access_key_id,secret_access_key:store.secret_access_key,allow_insecure_http_for_test:true});
-  const counts={oauth:0,catalog:0,statistics:0,process:0,s3_get:0,s3_put:0};
+  const counts=receipt.counts;
   const scopeKey=k=>need(k===g.prefix+'/state.json'||k.startsWith(g.prefix+'/raw/')&&hex(k.slice((g.prefix+'/raw/').length)),'S2_OBJECT_OUTSIDE_PREFIX');
   const objects={async getObject(k,statuses){scopeKey(k);await assertCurrent(b);counts.s3_get++;const out=await client.getObject(k,statuses);await assertCurrent(b);return out;},async putObject(x){scopeKey(x.key);await assertCurrent(b);counts.s3_put++;const out=await client.putObject(x);await assertCurrent(b);return out;}};
   const realFetch=async(input,init)=>{
@@ -87,12 +102,15 @@ async function main(){
    const res=await fetch(input,init);await assertCurrent(b);return res;
   };
   const service=createCdseS2IncrementalV1({objects,assertCurrent,assertExclusive,loadRetained:async()=>null,loadCredentials:async()=>{await assertCurrent(b);const x=secret(key+'.source.dpapi');need(exact(x,['prefix','clientId','clientSecret'])&&x.prefix===g.prefix&&valid(x.clientId)&&valid(x.clientSecret),'S2_INDEPENDENT_SOURCE_SCOPE');return {clientId:x.clientId,clientSecret:x.clientSecret};},fetch:realFetch});
-  const result=await service.cycle(b);await assertCurrent(b);
-  const state=await objects.getObject(g.prefix+'/state.json',[200,404]);await assertCurrent(b);
-  console.log(JSON.stringify({status:result.status,test_only:true,production_authorized:false,scope:g.scope,boundary_sha256:b.boundary_sha256,boundary_version:b.updated_ts_ms,prefix:g.prefix,state_sha256:state.status===200?sha256(state.body):null,counts,result,display_published:false}));
-  if(!['UPDATED','MORE_NEW_SCENES','NO_NEW_SCENES','NOT_DUE'].includes(result.status))process.exitCode=2;
- }finally{try{await pool.end();}finally{if(fd!==undefined){const owned=ownsLock();closeSync(fd);if(owned)unlinkSync(lockPath);else{console.error('S2_INDEPENDENT_LOCK_IDENTITY_CHANGED');process.exitCode=2;}}}}
+  receipt.stage='CYCLE';const result=await service.cycle(b);receipt.result=result;await assertCurrent(b);
+  receipt.stage='STATE_READBACK';const state=await objects.getObject(g.prefix+'/state.json',[200,404]);await assertCurrent(b);
+  receipt.state_sha256=state.status===200?sha256(state.body):null;
+  receipt.status=result.status;receipt.stage='COMPLETE';
+ }finally{
+  try{await pool.end();}catch{receipt.cleanup_error='S2_DATABASE_POOL_CLOSE_FAILED';}
+  if(fd!==undefined){try{const owned=ownsLock();closeSync(fd);if(owned)unlinkSync(lockPath);else receipt.cleanup_error='S2_INDEPENDENT_LOCK_IDENTITY_CHANGED';}catch{receipt.cleanup_error='S2_INDEPENDENT_LOCK_CLEANUP_FAILED';}}
+ }
 }
 if(process.argv[1]&&pathToFileURL(resolve(process.argv[1])).href===import.meta.url){
- try{await main();}catch(e){const m=String(e?.message??'');console.error(/^(?:S2_[A-Z0-9_]+|CUSTOMER_WORKSPACE_POLICY_INVALID)$/.test(m)?m:'S2_INDEPENDENT_LOCAL_CYCLE_FAILED');process.exitCode=2;}
+ const {receipt,exit_code}=await executeIndependentS2CycleV1();console.log(JSON.stringify(receipt));process.exitCode=exit_code;
 }
