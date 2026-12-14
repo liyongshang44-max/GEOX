@@ -365,7 +365,7 @@ test('V1.1 local TEST_ONLY work and first reserved creation retain independent e
  revokeDuringRead=true;assert.equal(await grant('WRITE_FIELD_WORK_RECORD'),null);revokeDuringRead=false;assert.equal(await grant('READ_FIELD_WORK_RECORD'),null);
 });
 
-import {customerWorkspaceProfile,customerWorkspaceDirectory,customerWorkspaceRoute,customerWorkspaceCreateBodyAllowed} from './contract.mjs';
+import {customerWorkspaceProfile,customerWorkspaceDirectory,customerWorkspaceRoute,customerWorkspaceCreateBodyAllowed,customerWorkspaceWeatherSelection,customerWorkspaceS2Selection} from './contract.mjs';
 test('independent owner-opened workspace maps real subject to separate farm and reserved field',async()=>{
  const now=Date.parse('2026-12-14T09:00:00Z'),customerSubject='bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
  let policy={schema:'geox.local-owner-customer-workspace.v1',decision:'AUTHORIZE_INDEPENDENT_CUSTOMER_TEST_ONLY',subject:customerSubject,farm_name:'Independent farm',revision:1,status:'ACTIVE',create_status:'ACTIVE',field_grants:['READ_FIELD_GEOMETRY','UPDATE_FIELD'],approval_ref:'owner-test',expires_at:'2026-12-15T09:00:00Z'};
@@ -396,6 +396,26 @@ test('independent owner-opened workspace maps real subject to separate farm and 
  for(const invalid of [{...w,field_id:field},{...w,provider:'OPEN_METEO_CUSTOMER_GRID'},{...w,valid_until:'2026-12-16T09:00:00Z'},{...w,source_sha256:'unknown'},{...w,path:'D:/old.json'}])assert.throws(()=>customerWorkspaceProfile({...policy,r2_field_weather_source:invalid},customerSubject),/CUSTOMER_WEATHER_SOURCE_INVALID/);
  assert.throws(()=>customerWorkspaceProfile({...policy,field_grants:[],r2_field_weather_source:w},customerSubject),/CUSTOMER_WEATHER_SOURCE_INVALID/);
  assert.equal(customerWorkspaceProfile({...policy,r2_field_weather_source:{...w,status:'REVOKED'}},customerSubject).field_id,profile.field_id);
+ const {source_sha256:unused,...common}=w;
+ const live={...common,provider:'OPEN_METEO_CUSTOMER_GRID',approval_ref:'independent-weather-test'};
+ const livePolicy={...policy,r2_field_weather_source:live};
+ const binding={...profile.scope,field_id:profile.field_id,boundary_sha256:w.boundary_sha256,updated_ts_ms:w.boundary_version};
+ assert.deepEqual(customerWorkspaceWeatherSelection(livePolicy,customerSubject,binding,()=>now),live);
+ assert.equal(customerWorkspaceWeatherSelection(policy,customerSubject,binding,()=>now),null);
+ for(const bad of [{...binding,tenant_id:'tenantA'},{...binding,field_id:field},{...binding,updated_ts_ms:'124'},{...binding,boundary_sha256:'c'.repeat(64)}])assert.equal(customerWorkspaceWeatherSelection(livePolicy,customerSubject,bad,()=>now),null);
+ assert.equal(customerWorkspaceWeatherSelection(livePolicy,customerSubject,binding,()=>Date.parse(live.valid_until)),null);
+ assert.equal(customerWorkspaceWeatherSelection({...livePolicy,r2_field_weather_source:{...live,status:'REVOKED'}},customerSubject,binding,()=>now),null);
+ assert.throws(()=>customerWorkspaceProfile({...policy,r2_field_weather_source:{...live,approval_ref:''}},customerSubject),/CUSTOMER_WEATHER_SOURCE_INVALID/);
+ assert.throws(()=>customerWorkspaceProfile({...policy,r2_field_weather_source:{...live,source_sha256:w.source_sha256}},customerSubject),/CUSTOMER_WEATHER_SOURCE_INVALID/);
+ const s2={status:'ACTIVE',field_id:profile.field_id,boundary_sha256:w.boundary_sha256,boundary_version:w.boundary_version,receipt_sha256s:['d'.repeat(64)],approval_ref:'independent-s2-test',valid_until:w.valid_until};
+ const satPolicy={...policy,r2_s2_reference_display:s2};
+ const actor={...profile.scope,field_id:profile.field_id,actor_id:'fdw_'+customerSubject,mapping_version:'fdw-local-mapping-v1',valid_until_ms:now+15000};
+ assert.deepEqual(customerWorkspaceS2Selection(satPolicy,customerSubject,actor,()=>now),s2);
+ assert.equal(customerWorkspaceS2Selection(policy,customerSubject,actor,()=>now),null);
+ for(const bad of [{...actor,actor_id:'fdw_'+subject},{...actor,field_id:field},{...actor,project_id:'projectA'},{...actor,valid_until_ms:now}])assert.equal(customerWorkspaceS2Selection(satPolicy,customerSubject,bad,()=>now),null);
+ assert.equal(customerWorkspaceS2Selection({...satPolicy,r2_s2_reference_display:{...s2,status:'REVOKED'}},customerSubject,actor,()=>now),null);
+ assert.throws(()=>customerWorkspaceProfile({...policy,r2_s2_reference_display:{...s2,receipt_sha256s:['d'.repeat(64),'d'.repeat(64)]}},customerSubject),/CUSTOMER_S2_SOURCE_INVALID/);
+ assert.throws(()=>customerWorkspaceProfile({...policy,r2_s2_reference_display:{...s2,valid_until:'2026-12-16T09:00:00Z'}},customerSubject),/CUSTOMER_S2_SOURCE_INVALID/);
  assert(customerWorkspaceRoute('POST',root+profile.field_id+'/work-records',profile.field_id));
  assert(!customerWorkspaceRoute('GET',root+field+'/geometry',profile.field_id));
  assert(!customerWorkspaceRoute('POST',root+profile.field_id+'/customer-native-twin/scenarios',profile.field_id));
