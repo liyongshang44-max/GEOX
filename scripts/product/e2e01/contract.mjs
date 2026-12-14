@@ -17,6 +17,8 @@ export const hash=x=>createHash('sha256').update(x).digest('hex');
 const base='/api/v1/manager/fields', f=base+'/'+field, soil='/api/v1/fields/'+field+'/soil-documents', id='[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}';
 // R2 is an explicit local integration mode, not an expansion of existing field grants.
 export const r2FieldActions=Object.freeze(['READ_FIELD_PROGRAM','WRITE_FIELD_PROGRAM','CAPTURE_DECISION_BASIS','READ_DECISION_BASIS','CREATE_PLANNED_SEASON','READ_FIELD_RESOURCES','READ_PRODUCTION_INPUTS','WRITE_PRODUCTION_INPUTS','READ_FIELD_ASSET_ARCHIVE','WRITE_FIELD_ASSET_ARCHIVE','READ_SHARED_RESOURCES','WRITE_SHARED_RESOURCES']);
+// Separate explicit Owner grants, never included in existing default grant arrays.
+const passiveWorkActions=Object.freeze(['READ_FIELD_WORK_RECORD','WRITE_FIELD_WORK_RECORD']);
 const w123Actions=Object.freeze(['READ_FIELD_GEOMETRY','UPDATE_FIELD','READ_SOIL_DOCUMENT','UPLOAD_SOIL_DOCUMENT','CONFIRM_SOIL_DOCUMENT','READ_CROP_REVIEW',...r2FieldActions.filter(x=>!['READ_FIELD_RESOURCES','READ_PRODUCTION_INPUTS','WRITE_PRODUCTION_INPUTS','READ_FIELD_ASSET_ARCHIVE','WRITE_FIELD_ASSET_ARCHIVE','READ_SHARED_RESOURCES','WRITE_SHARED_RESOURCES'].includes(x))]);
 const historyActions=Object.freeze(['READ_HISTORICAL_PRODUCTION','WRITE_HISTORICAL_PRODUCTION']);
 const historyPolicy=p=>p?.r2_historical_production;
@@ -35,6 +37,7 @@ export function managerRoute(method,path,r2=false){
   const w=base+'/'+w123Field,ws='/api/v1/fields/'+w123Field+'/soil-documents';
   if(path===base+'/'+deereField)return method==='PUT';
   if(path===base+'/'+deereField+'/geometry')return method==='GET';
+  if(path===f+'/work-records')return method==='GET'||method==='POST';
   if(path===f+'/asset-archive'||path===f+'/shared-resources')return method==='GET'||method==='POST';
   if(path===f+'/resources')return method==='GET';
   if(new RegExp('^'+f+'/seasons/'+id+'/production-inputs$').test(path))return method==='GET'||method==='POST';
@@ -86,13 +89,13 @@ export function managerRoute(method,path,r2=false){
 }
 export function createBodyAllowed(body,r2=false,policy=null){
  const target=r2===true&&deereActive(policy)&&deerePolicy(policy).create_status==='ACTIVE'?deereField:r2===true&&policy&&w123Active(policy)&&w123Policy(policy).create_status==='ACTIVE'?w123Field:field;
- return !!body&&typeof body==='object'&&!Array.isArray(body)&&body.field_id===target&&Object.keys(body).every(k=>['field_id','name','area_ha'].includes(k))&&(target!==w123Field||body.area_ha==null&&body.name==='TEST_ONLY 100 ha corn scenario')&&(target!==deereField||body.area_ha==null&&body.name===deereName);
+ return !!body&&typeof body==='object'&&!Array.isArray(body)&&(body.field_id===target||r2===true&&target===field&&policy?.phase==='CREATE'&&policy.create_status==='ACTIVE'&&!Object.hasOwn(body,'field_id'))&&Object.keys(body).every(k=>['field_id','name','area_ha'].includes(k))&&(target!==w123Field||body.area_ha==null&&body.name==='TEST_ONLY 100 ha corn scenario')&&(target!==deereField||body.area_ha==null&&body.name===deereName);
 }
 const same=(a,b)=>!!a&&a.issuer===b.issuer&&a.id===b.id&&a.version===b.version;
 export function validatePolicy(p,subject,r2=false){
  if(!p||p.schema!=='geox.local-owner-land-grants.e2e01.v1'||p.decision!=='AUTHORIZE_BOUNDED_MANAGER_INTEGRATION'||p.subject!==subject||
  !['REVOKED','ACTIVE'].includes(p.create_status)||!Number.isSafeInteger(p.revision)||p.revision<1||
- !Array.isArray(p.field_grants)||new Set(p.field_grants).size!==p.field_grants.length||!p.field_grants.every(a=>fieldActions.includes(a)||(r2===true&&r2FieldActions.includes(a)))||
+ !Array.isArray(p.field_grants)||new Set(p.field_grants).size!==p.field_grants.length||!p.field_grants.every(a=>fieldActions.includes(a)||(r2===true&&(r2FieldActions.includes(a)||passiveWorkActions.includes(a))))||
  !['PREWRITE','CREATE','FIELD'].includes(p.phase)||p.phase==='PREWRITE'&&p.field_grants.length||
  p.phase==='CREATE'&&(p.create_status!=='ACTIVE'||p.field_grants.length)||p.phase==='FIELD'&&p.create_status!=='REVOKED')throw Error('E2E01_OWNER_POLICY_INVALID');
  const h=historyPolicy(p);
@@ -114,7 +117,17 @@ export function directory(readPolicy,subject,fieldExists,clock=Date.now,r2=false
  return {
   async resolveLandGrant({assertion,field_id,action}){
    const d=load(assertion);if(!d)return null;
-   if(action==='CREATE_FIELD')return field_id===null&&((['PREWRITE','CREATE'].includes(d.p.phase)&&d.p.create_status==='ACTIVE')||(r2===true&&w123Active(d.p)&&w123Policy(d.p).create_status==='ACTIVE')||(r2===true&&deereActive(d.p)&&deerePolicy(d.p).create_status==='ACTIVE'))?grant(d,action,null):null;
+   if(action==='CREATE_FIELD'){
+    if(field_id!==null)return null;
+    if(['PREWRITE','CREATE'].includes(d.p.phase)&&d.p.create_status==='ACTIVE'){
+     const g=grant(d,action,null);return r2===true&&d.p.phase==='CREATE'?{...g,create_target_field_id:field}:g;
+    }
+    return r2===true&&((w123Active(d.p)&&w123Policy(d.p).create_status==='ACTIVE')||(deereActive(d.p)&&deerePolicy(d.p).create_status==='ACTIVE'))?grant(d,action,null):null;
+   }
+   if(passiveWorkActions.includes(action)){
+    if(r2!==true||field_id!==field||d.p.phase!=='FIELD'||!d.p.field_grants.includes(action)||!await fieldExists(field))return null;
+    const next=load(assertion);return next&&next.common.source_ref.version===d.common.source_ref.version&&next.p.phase==='FIELD'&&next.p.field_grants.includes(action)?grant(next,action,field):null;
+   }
    if(field_id===deereField&&r2===true&&deereActive(d.p)){
     if(!deerePolicy(d.p).field_grants.includes(action)||!await fieldExists(deereField))return null;
     const next=load(assertion);return next&&next.common.source_ref.version===d.common.source_ref.version&&deereActive(next.p)?grant(next,action,deereField):null;
