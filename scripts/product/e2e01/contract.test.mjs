@@ -368,7 +368,7 @@ test('V1.1 local TEST_ONLY work and first reserved creation retain independent e
  revokeDuringRead=true;assert.equal(await grant('WRITE_FIELD_WORK_RECORD'),null);revokeDuringRead=false;assert.equal(await grant('READ_FIELD_WORK_RECORD'),null);
 });
 
-import {customerWorkspaceProfile,customerWorkspaceDirectory,customerWorkspaceRoute,customerWorkspaceCreateBodyAllowed,customerWorkspaceWeatherSelection,customerWorkspaceS2Selection} from './contract.mjs';
+import {customerWorkspaceProfile,customerWorkspaceDirectory,customerWorkspaceRoute,customerWorkspaceCreateBodyAllowed,customerWorkspaceWeatherSelection,customerWorkspaceS2Selection,createCustomerProductionScienceReader} from './contract.mjs';
 test('independent owner-opened workspace maps real subject to separate farm and reserved field',async()=>{
  const now=Date.parse('2026-12-14T09:00:00Z'),customerSubject='bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
  let policy={schema:'geox.local-owner-customer-workspace.v1',decision:'AUTHORIZE_INDEPENDENT_CUSTOMER_TEST_ONLY',subject:customerSubject,farm_name:'Independent farm',revision:1,status:'ACTIVE',create_status:'ACTIVE',field_grants:['READ_FIELD_GEOMETRY','UPDATE_FIELD'],approval_ref:'owner-test',expires_at:'2026-12-15T09:00:00Z'};
@@ -435,4 +435,42 @@ test('independent owner-opened workspace maps real subject to separate farm and 
  assert(!customerWorkspaceRoute('GET','/api/bootstrap',profile.field_id));
  policy={...policy,revision:2,status:'REVOKED',create_status:'REVOKED',field_grants:[]};
  assert.equal(await get(profile.field_id,'READ_FIELD_GEOMETRY'),null);assert.equal(await d.resolveLandInventory({assertion}),null);
+});
+
+test('independent scientific source reader binds exact authorized records and preserves retained Basis replay',async()=>{
+ const now=Date.parse('2026-12-14T09:00:00Z'),customerSubject='bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
+ let clock=now,policy={schema:'geox.local-owner-customer-workspace.v1',decision:'AUTHORIZE_INDEPENDENT_CUSTOMER_TEST_ONLY',subject:customerSubject,farm_name:'Independent farm',revision:1,status:'ACTIVE',create_status:'REVOKED',field_grants:['READ_FIELD_GEOMETRY','READ_FIELD_PROGRAM','READ_PRODUCTION_INPUTS','READ_DECISION_BASIS','CAPTURE_DECISION_BASIS'],approval_ref:'owner-test',expires_at:'2026-12-15T09:00:00Z'};
+ const profile=customerWorkspaceProfile(policy,customerSubject),sc={...profile.scope,field_id:profile.field_id};
+ const actor={...sc,actor_id:'fdw_'+customerSubject,mapping_version:'fdw-local-mapping-v1',valid_until_ms:now+3600000,action:'CAPTURE_DECISION_BASIS'};
+ const program={fact_id:'program-version-1',payload:{...sc,season_id:'season-one'}};
+ const evidence={scope:sc,program_fact_id:program.fact_id,season_id:program.payload.season_id,decision_cutoff:new Date(now).toISOString()};
+ let boundary={boundary_sha256:'a'.repeat(64),boundary_version:'123'},boundaryReads=0,bundleReads=0;
+ const records=new Map();
+ const reader=createCustomerProductionScienceReader({readPolicy:()=>policy,subject:customerSubject,readBundle:sha=>{bundleReads++;return records.get(sha);},readBoundary:async()=>{boundaryReads++;return boundary;},assertAuthority:a=>assert.equal(a.actor_id,actor.actor_id),clock:()=>clock});
+ assert.equal(await reader(actor,program,evidence,null,'CAPTURE'),null);assert.equal(bundleReads,0);assert.equal(boundaryReads,0);
+ // Isolated contract test only. Never configure this source in a real customer workspace.
+ const fixtureSite={scope:sc,season_id:'season-one',fact_id:'source-site-one',content_sha256:'b'.repeat(64),issued_at:new Date(now-1000).toISOString(),region:'NL'};
+ const store=(site)=>{const bytes=Buffer.from(JSON.stringify({inputs:{sowing:{site}},selection:[{role:'sowing.site',ref:site.fact_id,sha256:site.content_sha256}]}));const sha=sourceHash(bytes);records.set(sha,bytes);return sha;};
+ const first=store(fixtureSite),grant={status:'ACTIVE',mode:'CURRENT',field_id:sc.field_id,season_id:'season-one',...boundary,source_sha256:first,approval_ref:'separate-science-source-test',valid_until:'2026-12-14T10:00:00Z'};
+ policy={...policy,r2_production_science_sources:[grant]};
+ assert.throws(()=>customerWorkspaceProfile({...policy,r2_production_science_sources:[{...grant,approval_ref:policy.approval_ref}]},customerSubject),/CUSTOMER_PRODUCTION_SCIENCE_SOURCE_INVALID/);
+ const capture=await reader(actor,program,evidence,null,'CAPTURE');
+ assert.deepEqual(capture.inputs.sowing.site,fixtureSite);assert.equal(capture.selection[0].sha256,first);assert.equal(capture.selection[1].sha256,boundary.boundary_sha256);assert.equal(capture.selection[2].ref,fixtureSite.fact_id);
+ capture.assertCurrent();
+ await assert.rejects(reader({...actor,field_id:field},program,evidence,null,'CAPTURE'),/CUSTOMER_PRODUCTION_SCIENCE_SOURCE_NOT_CURRENT/);
+ await assert.rejects(reader(actor,program,{...evidence,scope:{...sc,project_id:'foreign'}},null,'CAPTURE'),/CUSTOMER_PRODUCTION_SCIENCE_SOURCE_NOT_CURRENT/);
+ const original=records.get(first);records.set(first,Buffer.from('changed'));assert.throws(capture.assertCurrent,/CUSTOMER_PRODUCTION_SCIENCE_SOURCE_NOT_CURRENT/);records.set(first,original);
+ boundary={boundary_sha256:'c'.repeat(64),boundary_version:'124'};
+ await assert.rejects(reader(actor,program,evidence,null,'CURRENT'),/CUSTOMER_PRODUCTION_SCIENCE_SOURCE_NOT_CURRENT/);
+ const next=store({...fixtureSite,fact_id:'source-site-two',content_sha256:'d'.repeat(64)});
+ policy={...policy,r2_production_science_sources:[{...grant,mode:'RETAINED'},{...grant,...boundary,source_sha256:next}]};
+ const old=await reader({...actor,action:'READ_DECISION_BASIS'},program,evidence,null,'REPLAY',capture.selection);assert.deepEqual(old.inputs,capture.inputs);assert.deepEqual(old.selection,capture.selection);
+ const current=await reader(actor,program,evidence,null,'CURRENT');assert.equal(current.selection[0].sha256,next);assert.notDeepEqual(current.selection,capture.selection);
+ policy={...policy,r2_production_science_sources:[{...grant,mode:'RETAINED',status:'REVOKED'},{...grant,...boundary,source_sha256:next}]};
+ assert.equal(await reader({...actor,action:'READ_DECISION_BASIS'},program,evidence,null,'REPLAY',capture.selection),null);assert.throws(old.assertCurrent,/CUSTOMER_PRODUCTION_SCIENCE_SOURCE_NOT_CURRENT/);
+ for(const bad of [{...fixtureSite,scope:{...sc,field_id:field}},{...fixtureSite,season_id:'other-season'},{...fixtureSite,issued_at:new Date(now+1000).toISOString()},{...fixtureSite,evidence_kind:'ISOLATED_FIXTURE'}]){
+  const sha=store(bad);policy={...policy,r2_production_science_sources:[{...grant,...boundary,source_sha256:sha}]};await assert.rejects(reader(actor,program,evidence,null,'CAPTURE'),/CUSTOMER_PRODUCTION_SCIENCE_SOURCE_NOT_CURRENT/);
+ }
+ policy={...policy,r2_production_science_sources:[{...grant,...boundary,source_sha256:next}]};clock=now+3600001;
+ await assert.rejects(reader(actor,program,evidence,null,'CAPTURE'),/CUSTOMER_PRODUCTION_SCIENCE_SOURCE_NOT_CURRENT/);
 });
