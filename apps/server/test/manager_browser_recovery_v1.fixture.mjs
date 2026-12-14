@@ -749,6 +749,12 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
       const savedFeedback=await receive('POST',mp+'/'+first.fact_id+'/feedback',()=>firstCard.getByRole('button',{name:'保存反馈',exact:true}).click());assert.equal(savedFeedback.feedback.successor_work_fact_id,successor.fact_id);assert.equal(savedFeedback.feedback.execution,'NOT_ESTABLISHED');
       await measures.getByText(/经理修订：TEST_ONLY actual manager review/).waitFor();
       console.log('PASS PRODUCT_O5_SOURCE_BOUND_CANDIDATES_TEMPLATE_CONFIRM_AND_FEEDBACK_BROWSER_TEST_ONLY');
+      let homeWrites=0;const homeWatch=r=>{if(r.url().startsWith(origin+'/api/v1/manager/')&&r.method()!=='GET')homeWrites++;};page.on('request',homeWatch);
+      await farmGo('农场总览');
+      const savedHome=page.getByRole('region',{name:'已保存计划工作',exact:true}).filter({hasText:'TEST_ONLY revised resource arrangement'});await savedHome.waitFor();
+      await savedHome.locator('article').filter({hasText:'资源安排：TEST_ONLY revised resource arrangement'}).getByRole('button',{name:'打开生产方案',exact:true}).click();
+      await page.getByRole('region',{name:'已保存生产措施与反馈',exact:true}).getByText(/经理修订：TEST_ONLY actual manager review/).waitFor();
+      assert.equal(homeWrites,0);page.off('request',homeWatch);console.log('PASS PRODUCT_HOME_SAVED_WORK_NATIVE_READ_AND_RETURN_NO_WRITE_TEST_ONLY');
       await tab('工作');await page.getByLabel('已保存资料工作',{exact:true}).selectOption(secondWork.fact_id);
      }
      joint.r2.w2.revokeRead();

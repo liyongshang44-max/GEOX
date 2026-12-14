@@ -128,6 +128,29 @@ class ReadError extends Error{constructor(message:string,readonly status:number,
 export default function ManagerDecisionWorkbenchV1({sessionKey,transport}:{sessionKey:string;transport:ManagerTransport}){return <LandSelection key={sessionKey} transport={transport}/>;}
 type FieldPanel="overview"|"land"|"plan"|"data"|"resources"|"science"|"work"|"compare";
 // Reuse the existing per-field Program reader; no tenant-wide resource endpoint or derived authority.
+type FarmSavedWork={fact_id:string;created_at:string;draft:{work_id:string;scope:{field_id:string};program_id:string;program_fact_id:string;season_id:string;reason:string;responsible_party:string|null;declared_work_window?:{start_date:string;end_date:string};declared_resource_need?:string;production_measure?:{kind:string};persisted:true;action_authority:false;test_only:true;production_eligible:false}};
+function FarmSavedWorkList({land,program,transport,onOpen}:{land:ManagedField;program:Program;transport:ManagerTransport;onOpen:(work:boolean)=>void}){
+ const [lanes,setLanes]=React.useState<{kind:"soil-work"|"production-measures";status:string;rows:FarmSavedWork[]}[]>([]);
+ React.useEffect(()=>{
+  let live=true,seq=0;
+  const read=async()=>{const n=++seq;if(document.visibilityState==="hidden")return;
+   const next:typeof lanes=[];
+   for(const kind of ["soil-work","production-measures"] as const){
+    if(!live||n!==seq)return;
+    try{const rows=await readIntakeRequest<FarmSavedWork[]>(transport,"GET","/api/v1/manager/fields/"+part(land.field_id)+"/programs/"+part(program.payload.program_id)+"/"+kind);
+     if(!Array.isArray(rows)||rows.some(w=>!id(w.fact_id)||w.draft?.work_id!==w.fact_id||w.draft.scope?.field_id!==land.field_id||w.draft.program_id!==program.payload.program_id||w.draft.season_id!==program.payload.season_id||!id(w.draft.program_fact_id)||w.draft.persisted!==true||w.draft.action_authority!==false||w.draft.test_only!==true||w.draft.production_eligible!==false||typeof w.draft.reason!=="string"||kind==="production-measures"&&!Object.prototype.hasOwnProperty.call(o5KindLabels,w.draft.production_measure?.kind??"")))throw Error("工作记录范围不符");
+     next.push({kind,status:rows.length?"已保存草案":"授权范围内无此类草案",rows});
+    }catch(e){if(e instanceof ManagerApiError&&e.status===401){if(live&&n===seq)setLanes([]);return;}next.push({kind,status:intakeError(e),rows:[]});}
+   }
+   if(live&&n===seq&&document.visibilityState!=="hidden")setLanes(next);
+  };
+  const visible=()=>{++seq;setLanes([]);if(document.visibilityState!=="hidden")void read();};
+  document.addEventListener("visibilitychange",visible);void read();const timer=setInterval(()=>void read(),10000);
+  return()=>{live=false;++seq;clearInterval(timer);document.removeEventListener("visibilitychange",visible);};
+ },[land.field_id,program.payload.program_id,program.fact_id,transport]);
+ return <section aria-label="已保存计划工作"><h4>已保存工作记录</h4>{!lanes.length&&<p>正在核对授权工作记录，或会话需恢复。</p>}{lanes.map(l=><section key={l.kind}><p>{l.kind==="soil-work"?"资料工作":"生产措施"}：{l.status}</p>{l.rows.slice(0,5).map(w=><article className="r2WorkSummary" key={w.fact_id}><strong>{l.kind==="soil-work"?"土壤调查与检测":o5KindLabels[w.draft.production_measure!.kind as O5Kind]}</strong><p>{w.draft.reason} · {w.draft.program_fact_id===program.fact_id?"当前计划版本":"历史计划版本"}</p><p>{w.draft.declared_work_window?w.draft.declared_work_window.start_date+" — "+w.draft.declared_work_window.end_date:"日期待确定"} · 负责人 {w.draft.responsible_party??"待确定"}</p>{w.draft.declared_resource_need&&<p>资源安排：{w.draft.declared_resource_need}</p>}<p>已保存草案；实际执行与反馈状态请打开原记录核对。</p><button type="button" className="customerButton" onClick={()=>onOpen(l.kind==="soil-work")}>{l.kind==="soil-work"?"打开工作清单":"打开生产方案"}</button></article>)}{l.rows.length>5&&<p>另有 {l.rows.length-5} 条，打开原计划查看。</p>}</section>)}</section>;
+}
+
 function FarmPlanReadView({lands,transport,mode,onOpen}:{lands:ManagedField[];transport:ManagerTransport;mode:"annual"|"resources"|"summary";onOpen:(field:string,program:string,work?:boolean)=>void}){
  const [year,setYear]=React.useState(String(new Date().getFullYear()));
  const [rows,setRows]=React.useState<{land:ManagedField;data:Inputs|null;status:string}[]|null>(null);
@@ -160,7 +183,7 @@ function FarmPlanReadView({lands,transport,mode,onOpen}:{lands:ManagedField[];tr
  };
  React.useEffect(()=>{void read();},[]);
  const matches=(season:Season|undefined)=>{if(!season?.start_date||!season.end_date)return null;return season.start_date<=year+"-12-31"&&season.end_date>=year+"-01-01";};
- if(mode==="summary")return <div className="gxQueue" aria-live="polite">{!rows&&<p>正在核对各田块的计划…</p>}{rows?.map(({land,data,status})=><article key={land.field_id}><strong>{land.name}</strong>{!data?<p>{status}</p>:!data.programs.length?<button type="button" onClick={()=>onOpen(land.field_id,"")}>暂无已保存计划 · 制定计划 ›</button>:data.programs.map(p=><div className="gxPlanLinks" key={p.payload.program_id}><button type="button" onClick={()=>onOpen(land.field_id,p.payload.program_id)}>{p.payload.name||cropName(p.payload.crop_code)} · {p.payload.status==="DRAFT"?"草案":"查看计划"} ›</button><button type="button" onClick={()=>onOpen(land.field_id,p.payload.program_id,true)}>查看工作 ›</button></div>)}</article>)}{lands.length>20&&<p>仅核对前 20 块，其余请从目录打开。</p>}</div>;
+ if(mode==="summary")return <div className="gxQueue" aria-live="polite">{!rows&&<p>正在核对各田块的计划…</p>}{rows?.map(({land,data,status})=><article key={land.field_id}><strong>{land.name}</strong>{!data?<p>{status}</p>:!data.programs.length?<button type="button" onClick={()=>onOpen(land.field_id,"")}>暂无已保存计划 · 制定计划 ›</button>:data.programs.map((p,i)=><div key={p.payload.program_id}><div className="gxPlanLinks"><button type="button" onClick={()=>onOpen(land.field_id,p.payload.program_id)}>{p.payload.name||cropName(p.payload.crop_code)} · {p.payload.status==="DRAFT"?"草案":"查看计划"} ›</button><button type="button" onClick={()=>onOpen(land.field_id,p.payload.program_id,true)}>查看工作 ›</button></div>{i<3?<FarmSavedWorkList key={p.fact_id} land={land} program={p} transport={transport} onOpen={work=>onOpen(land.field_id,p.payload.program_id,work)}/>:<p>打开计划查看已保存工作。</p>}</div>)}</article>)}{lands.length>20&&<p>仅核对前 20 块，其余请从目录打开。</p>}</div>;
  return <section aria-label={mode==="annual"?"授权田块年度计划清单":"已保存资源声明清单"}>
   <h3>{mode==="annual"?"已保存的年度生产计划":"预算与用水计划"}</h3><details><summary>统计范围与限制</summary><p>按当前授权逐田块读取，最多20块；只列实际记录，不汇总不同商品、币种或重叠作物季。{mode==="resources"?"预算与用水目标是经理声明，不是库存、可用水量或执行授权。":""}</p></details>
   {mode==="annual"&&<label>计划年度<input aria-label="计划年度" type="number" min="1900" max="9999" value={year} onChange={e=>setYear(e.target.value)}/></label>}
