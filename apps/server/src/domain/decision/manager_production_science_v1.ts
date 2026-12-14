@@ -2,6 +2,7 @@
 // field applicability, source permission, model calibration or dispatch.
 import {computeManagerProductionScienceReferenceV1} from "../agronomy/manager-production-science-reference-v1.mjs";
 import {digest} from "../field/soil_csv_p2_v1.js";
+import type {ManagerSoilReportReaderV1,ManagerSoilReportSelectionV1,ManagerConfirmedSoilReportRowV1} from "../field/manager_confirmed_soil_report_v1.js";
 import type {ManagerAuthorityV1} from "../../auth/manager_authority_v1.js";
 import type {ProgramFactV1} from "../program/manager_field_program_v1.js";
 import {ProgramHoldV1} from "../program/manager_field_program_v1.js";
@@ -39,6 +40,63 @@ function verifyInputs(i:Inputs,refs:ScienceSourceSelectionV1,trace:any){
  for(const k of ["state_ref","forecast_ref","hydraulic_support_ref"])selected(refs,"irrigation."+k,c[k],"object");
  if(Array.isArray(c.daily_points))for(const [idx,day] of c.daily_points.entries())for(const k of ["stage_ref","kc_ref","et0_ref","depletion_ref"])selected(refs,"irrigation.daily."+idx+"."+k,day?.[k],"object");
 }
+
+// A confirmed report is a Manager declaration, not an independent lab or
+// spatial-representativeness proof. Read the exact already-authorized P2 source
+// when no independent science reader supplies a qualified source bundle.
+// Never invent a sampling instant, crop stage, local method applicability,
+// effective nutrient credit, or representative sample.
+const reportRole="manager_report.declared_support";
+function declaredNutrientInputs(p:ProgramFactV1,report:ManagerConfirmedSoilReportRowV1,cutoff:unknown){
+ const metadata=report.metadata;
+ if(typeof cutoff!=="string"||metadata.confirmed_at>cutoff||metadata.authority_ceiling!=="MANAGER_CONFIRMED_REPORT_ASSERTION_ONLY"||digest(report.candidates)!==metadata.candidate_sha256)fail();
+ const scope={tenant_id:p.payload.tenant_id,project_id:p.payload.project_id,group_id:p.payload.group_id,field_id:p.payload.field_id};
+ const n=report.candidates.filter(r=>r.analyte==="nmin_n"&&r.unit==="kg_N/ha"&&r.method==="NMIN_CACL2_0_01M");
+ const pk=report.candidates.filter(r=>r.analyte==="p_al"&&r.unit==="mg_P2O5/100g_dry_soil"&&r.method==="P_AL"||
+ r.analyte==="p_cacl2"&&r.unit==="mg_P/kg_dry_soil"&&r.method==="P_CACL2"||
+ r.analyte==="k_cacl2"&&r.unit==="mg_K/kg_dry_soil"&&r.method==="K_CACL2");
+ if(!n.length&&!pk.length)return null;
+ const common={scope,season_id:p.payload.season_id,fact_id:metadata.confirmation_fact_id,content_sha256:metadata.candidate_sha256,issued_at:metadata.confirmed_at,
+  document_id:metadata.document_id,revision:metadata.revision,original_sha256:metadata.original_sha256,authority_ceiling:metadata.authority_ceiling,
+  representative:false,laboratory_identity_verified:false,sampled_at:null,spatial_support:"REPRESENTATIVENESS_NOT_ESTABLISHED",timing_support:null};
+ const support=(r:typeof n[number])=>({sample_id:r.sample_id,sampled_on:r.sampled_on,depth_top_cm:r.depth_top_cm,depth_bottom_cm:r.depth_bottom_cm});
+ const oneN=n.length===1&&n[0].depth_top_cm===0&&[30,60].includes(n[0].depth_bottom_cm)?n[0]:null;
+ // Never combine P/K values across sample supports or select one of several.
+ const onePK=pk.length&&new Set(pk.map(r=>r.sample_id)).size===1&&pk.every(r=>r.depth_top_cm===0&&r.depth_bottom_cm===10&&digest(support(r))===digest(support(pk[0])))?pk[0]:null;
+ const pkValue=(analyte:string)=>{const r=pk.find(x=>x.analyte===analyte);return onePK&&r?{method:r.method,unit:r.unit,value:r.value}:null;};
+ const inputs:Inputs={};
+ const selection:{role:string;ref:string;sha256:string}[]=[{role:reportRole,ref:metadata.confirmation_fact_id,sha256:metadata.candidate_sha256}];
+ const add=(role:string)=>selection.push({role,ref:metadata.confirmation_fact_id,sha256:metadata.candidate_sha256});
+ if(n.length){
+  inputs.nitrogen={soil:{...common,declared_rows:n,...(oneN?{...support(oneN),analyte:"NMIN_N",unit:oneN.unit,value:oneN.value,method:oneN.method}:{})}};
+  add("nitrogen.soil");
+ }
+ if(pk.length){
+  inputs.phosphorus_potassium={soil:{...common,declared_rows:pk,...(onePK?support(onePK):{}),p_al:pkValue("p_al"),p_cacl2:pkValue("p_cacl2"),k_cacl2:pkValue("k_cacl2")}};
+  add("phosphorus_potassium.soil");
+ }
+ return {inputs,selection};
+}
+export function withDeclaredSoilScienceReaderV1(reader:ProductionScienceReaderV1|undefined,soil?:{selection:ManagerSoilReportSelectionV1;read:ManagerSoilReportReaderV1}):ProductionScienceReaderV1|undefined{
+ if(!soil?.read.load||!soil.read.assertCurrent)return reader;
+ const load=soil.read.load,assertCurrent=soil.read.assertCurrent,reportSelection=soil.selection;
+ return async(a,p,evidence,trace,mode,selection)=>{
+  const replayDeclared=mode==="REPLAY"&&selection?.some(r=>r.role===reportRole)===true;
+  if(!replayDeclared){
+   const supplied=await reader?.(a,p,evidence,trace,mode,selection)??null;
+   // Preserve existing independent scientific sources; do not overlay unqualified declarations.
+   if(supplied||mode==="REPLAY")return supplied;
+  }
+  if(p.payload.crop_code!=="CORN"){if(replayDeclared)fail();return null;}
+  if(!scopeKeys.slice(0,4).every(k=>(p.payload as any)[k]===(a as any)[k]))fail();
+  const report=await load(reportSelection,mode!=="REPLAY");
+  assertCurrent();
+  const declared=declaredNutrientInputs(p,report,(evidence as RecordValue)?.decision_cutoff);
+  if(!declared){if(replayDeclared)fail();return null;}
+  return {...declared,assertCurrent};
+ };
+}
+
 export async function evaluateProductionScienceV1(a:ManagerAuthorityV1,p:ProgramFactV1,evidence:unknown,trace:unknown,reader?:ProductionScienceReaderV1,retained?:{selection:ScienceSourceSelectionV1|null;input_sha256:string},mode:"CAPTURE"|"REPLAY"|"CURRENT"=retained?"REPLAY":"CAPTURE"){
  // Never replace an old missing-source snapshot with a new source on replay.
  const resolved=mode==="REPLAY"&&retained?.selection===null?null:await reader?.(a,p,evidence,trace,mode,mode==="REPLAY"?retained?.selection??undefined:undefined)??null;

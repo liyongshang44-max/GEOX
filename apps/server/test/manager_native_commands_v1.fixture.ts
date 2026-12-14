@@ -125,7 +125,8 @@ try{
  authorityConfig.r2FieldImport=(_a,fid)=>fid===deereImportField?importSource:undefined;
  // Explicit isolated source resolver: never installed for a real customer.
  authorityConfig.r2BasisSources!.readProductionScienceInputs=async(a,program,evidence,trace,mode,selection)=>{
-   if(program.payload.season_id==='w1-single-season'&&scienceEpoch){
+   // Disabling new synthetic captures must not erase retained independent source snapshots.
+   if(program.payload.season_id==='w1-single-season'&&(scienceEpoch||mode==='REPLAY')){
       const assertCurrent=()=>{if(!scienceReadEnabled||!active||wrongGroup||a.tenant_id!==t||a.project_id!==p||a.group_id!==g||a.field_id!==f||a.actor_id!=='p6_native_actor'||!grants.has('READ_SOIL_DOCUMENT')||!grants.has('READ_FIELD_GEOMETRY'))throw new ManagerAuthorityErrorV1(403,'TEST_ONLY_SCIENCE_SOURCE_REVOKED');};
       assertCurrent();
       if(mode==='REPLAY')return selection?scienceSnapshots.get(selectionKey(selection))??null:null;
@@ -1418,6 +1419,58 @@ try{
  assert.ok(!view.science_reference.result.candidates.some((x:any)=>x.candidate_id==='IRRIGATION_REVIEW'));
  proof('ADR_FOP_NATIVE_PG_SCIENCE_REFERENCE_AUTO_CALC_CAPTURE_MEASURE_REVISION_TEST_ONLY');
  }
+
+ { // Actual PG report reader; no injected scientific provider for this scenario.
+ active=true;wrongGroup=false;scienceEnabled=false;scienceEpoch=0;
+ for(const action of ['READ_FIELD_GEOMETRY','READ_SOIL_DOCUMENT','UPLOAD_SOIL_DOCUMENT','CONFIRM_SOIL_DOCUMENT','READ_PRODUCTION_INPUTS','READ_DECISION_BASIS','CAPTURE_DECISION_BASIS','READ_FIELD_PROGRAM','WRITE_FIELD_PROGRAM'] as const)grants.add(action);
+ const plan=(await req('GET',singlePath)).json().item;
+ const pp=r2Path+'/seasons/'+single.season_id+'/production-inputs',bp=r2Path+'/decision-bases';
+ const seed=(await req('GET',pp)).json().item.current.fact_id;
+ const reportCsv=(n:number,pc:number)=>[
+  csv.split('\n')[0],
+  'n1,2026-01-01,1,1,0,30,nmin_n,'+n+',kg_N/ha,NMIN_CACL2_0_01M',
+  'pk1,2026-01-01,1,1,0,10,p_al,30,mg_P2O5/100g_dry_soil,P_AL',
+  'pk1,2026-01-01,1,1,0,10,p_cacl2,'+pc+',mg_P/kg_dry_soil,P_CACL2',
+  'pk1,2026-01-01,1,1,0,10,k_cacl2,60,mg_K/kg_dry_soil,K_CACL2',''
+ ].join('\n');
+ const uploadReport=async(n:number,pc:number,previous?:any)=>{
+  const r=await req('POST',soil,{...upload,document_id:'science-nutrient-report',original_name:'science-nutrients.csv',source_label:'TEST_ONLY report declarations',original_base64:Buffer.from(reportCsv(n,pc)).toString('base64'),previous_revision:previous?.revision??0,previous_original_sha256:previous?.original_sha256??null});
+  assert.equal(r.statusCode,200,r.body);const d=r.json();
+  const q=await req('POST',soil+'/science-nutrient-report/confirm',{revision:d.revision,candidate_sha256:d.candidate_sha256,confirm:true});assert.equal(q.statusCode,200,q.body);
+  return {...d,confirmation_fact_id:q.json().confirmation_fact_id};
+ };
+ const body=(d:any,request_id:string)=>({program_id:plan.payload.program_id,program_fact_id:plan.fact_id,request_id,production_evidence:{seasonal_fact_id:seed,historical:[]},soil_report:{document_id:'science-nutrient-report',revision:d.revision,candidate_sha256:d.candidate_sha256}});
+ const capture=async(d:any,request_id:string)=>{
+   const x=await req('POST',bp,body(d,request_id));assert.equal(x.statusCode,200,x.body);return x.json().item;
+ };
+ const a=await uploadReport(40,1);
+ const one=await capture(a,'adr-native-report-science-a'),s1=one.basis.manager_production_science;
+ assert.deepEqual(s1.selection.map((r:any)=>r.role),['manager_report.declared_support','nitrogen.soil','phosphorus_potassium.soil']);
+ assert.ok(s1.selection.every((r:any)=>r.ref===a.confirmation_fact_id&&r.sha256===a.candidate_sha256));
+ assert.equal(s1.result.results.nitrogen.status,'NOT_EVALUATED');assert.equal(s1.result.results.phosphorus_potassium.status,'NOT_EVALUATED');
+ assert.equal(s1.result.candidates.length,0);assert.equal(s1.result.action_authority,false);
+ const oldPath=bp+'/'+one.fact_id;
+ assert.deepEqual((await req('GET',oldPath)).json().item,one);
+ const b=await uploadReport(60,3,a);
+ assert.equal((await req('POST',bp,body(a,'adr-native-report-stale'))).statusCode,409);
+ const two=await capture(b,'adr-native-report-science-b'),s2=two.basis.manager_production_science;
+ assert.ok(s2.selection.every((r:any)=>r.ref===b.confirmation_fact_id&&r.sha256===b.candidate_sha256));
+ assert.notEqual(s1.input_sha256,s2.input_sha256);assert.notEqual(s1.result_sha256,s2.result_sha256);
+ assert.equal(s2.result.candidates.length,0);assert.equal(s2.result.results.nitrogen.status,'NOT_EVALUATED');
+ assert.equal(s2.result.results.phosphorus_potassium.status,'NOT_EVALUATED');
+ assert.deepEqual((await req('GET',oldPath)).json().item,one);
+ const beforeReads=await cnt();
+ assert.deepEqual((await req('GET',bp+'/'+two.fact_id)).json().item,two);
+ grants.delete('READ_SOIL_DOCUMENT');assert.equal((await req('GET',oldPath)).statusCode,403);
+ assert.equal((await req('GET',bp+'/'+two.fact_id)).statusCode,403);
+ assert.equal((await req('POST',bp,body(b,'adr-native-report-denied'))).statusCode,403);
+ grants.add('READ_SOIL_DOCUMENT');assert.deepEqual(await cnt(),beforeReads);
+ const o5=await req('GET',singlePath+'?view=production-plan&fact_id='+plan.fact_id);assert.equal(o5.statusCode,200,o5.body);
+ assert.equal(o5.json().item.production_plan.science_reference.result.results.nitrogen.status,'NOT_EVALUATED');
+ assert.ok(!o5.json().item.production_plan.source_bound_measure_templates.some((x:any)=>x.binding.science_candidate_id==='N_BASE_REFERENCE'||x.binding.science_candidate_id==='P_BASE_REFERENCE'));
+ proof('ADR_FOP_NATIVE_PG_CONFIRMED_NPK_REPORT_SOURCE_READ_CORRECTION_REPLAY_REVOKE_TEST_ONLY');
+ }
+
 
  // V1.1 S1: first field reservation uses pre-authorized directory rights, never an automatic grant.
  firstFieldMode=true;firstReadAuthorized=true;active=true;allowCreate=true;wrongGroup=false;inventoryMode='normal';

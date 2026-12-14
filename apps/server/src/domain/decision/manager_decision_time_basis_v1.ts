@@ -7,7 +7,7 @@ import { canonicalUtcInstantV1 } from "../field_twin_read_model/cursor_contracts
 import { loadManagerNativeReviewBasisV1, readManagerNativeReviewJournalV1 } from "../../routes/manager_native_review_v1.js";
 import { projectRecordedScientificResultV1 } from "../../product_projection/customer/manager_scientific_result_v1.js";
 import { digest } from "../field/soil_csv_p2_v1.js";
-import {evaluateProductionScienceV1,type ProductionScienceReaderV1} from "./manager_production_science_v1.js";
+import {evaluateProductionScienceV1,withDeclaredSoilScienceReaderV1,type ProductionScienceReaderV1} from "./manager_production_science_v1.js";
 import {managerSoilReportSelectionV1,type ManagerSoilReportSelectionV1,type ManagerSoilReportReaderV1,type ManagerConfirmedSoilReportRowV1} from "../field/manager_confirmed_soil_report_v1.js";
 import type { ManagerAuthorityV1 } from "../../auth/manager_authority_v1.js";
 import { projectFieldProgramDeclaredContextV1 } from "../../context/field_program_context_projection_v1.js";
@@ -166,7 +166,7 @@ export async function captureManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAu
     const result=await config.readProductionEvidence(a,program,decisionTime,selection,"CAPTURE");
     productionEvidence={selection,result,result_sha256:digest(result)};
   }
-  const productionScience=productionEvidence?await evaluateProductionScienceV1(a,program,productionEvidence.result,trace,config?.readProductionScienceInputs):undefined;
+  const productionScience=productionEvidence?await evaluateProductionScienceV1(a,program,productionEvidence.result,trace,withDeclaredSoilScienceReaderV1(config?.readProductionScienceInputs,soil)):undefined;
   const loaded=soil&&config?.evaluateSoilAcidity&&soil.read.load?await soil.read.load(soil.selection,true):undefined;
   const soilReport=loaded?.metadata??(soil?await soil.read(soil.selection,true):undefined);
   const soilDiagnosis=loaded?await evaluateSoilDiagnosis(a,program,loaded,config):undefined;
@@ -292,7 +292,9 @@ export async function readManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAutho
   if(hasScience){
     const saved=basis.manager_production_science;
     const p=await readExactManagerProgramV1(c,a,basis.program_id,basis.program_fact_id);
-    const verified=await evaluateProductionScienceV1(a,p,basis.manager_production_evidence.result,basis.source_trace??null,config?.readProductionScienceInputs,saved);
+    const selection=managerSoilReportSelectionV1.safeParse({document_id:basis.manager_soil_report?.document_id,revision:basis.manager_soil_report?.revision,candidate_sha256:basis.manager_soil_report?.candidate_sha256});
+    const reader=withDeclaredSoilScienceReaderV1(config?.readProductionScienceInputs,hasSoil&&selection.success&&soilRead?{selection:selection.data,read:soilRead}:undefined);
+    const verified=await evaluateProductionScienceV1(a,p,basis.manager_production_evidence.result,basis.source_trace??null,reader,saved);
     if(digest(verified)!==digest(saved))throw new ProgramHoldV1(409,"PRODUCTION_SCIENCE_BASIS_IDENTITY_INVALID");
   }
   // Read the persisted snapshot itself, not a current Program/State/Forecast.
