@@ -13,7 +13,7 @@ function need(ok:unknown,code:string,status:400|404|409=409):asserts ok{if(!ok)t
 export const managerSoilReportSelectionV1=z.object({document_id:z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/),revision:z.number().int().positive().max(Number.MAX_SAFE_INTEGER),candidate_sha256:z.string().regex(/^[a-f0-9]{64}$/)}).strict();
 export type ManagerSoilReportSelectionV1=z.infer<typeof managerSoilReportSelectionV1>;
 // Internal exact row loader shared with Asset Line; never return its raw bytes/candidates from a route.
-export async function loadManagerConfirmedSoilReportV1(c:PoolClient,a:ManagerAuthorityV1,i:ManagerSoilReportSelectionV1,requireCurrent:boolean){
+export async function loadManagerConfirmedSoilReportV1(c:PoolClient,a:ManagerAuthorityV1,i:ManagerSoilReportSelectionV1,requireCurrent:boolean,lockBoundary=true){
  need(a.action==="READ_SOIL_DOCUMENT"&&scopeKeys.every(k=>id(a[k])),"WORK_REPORT_AUTHORITY_REQUIRED",404);
  const s=scopeKeys.map(k=>a[k]);
  const r=(await c.query("SELECT document_id,revision,original_sha256,candidate_sha256,boundary_sha256,upload_fact_id,uploaded_at,original_bytes,candidates FROM geox_manager_v1.field_soil_document_revision_p2_v1 WHERE "+reportWhere+" AND document_id=$5 AND revision=$6 LIMIT 2",[...s,i.document_id,i.revision])).rows;
@@ -26,7 +26,7 @@ export async function loadManagerConfirmedSoilReportV1(c:PoolClient,a:ManagerAut
  need(Number.isFinite(instant(d.uploaded_at))&&Number.isFinite(instant(confirmed.confirmed_at))&&instant(confirmed.confirmed_at)>=instant(d.uploaded_at),"WORK_REPORT_TIME_INVALID");
  if(requireCurrent){
   const latest=(await c.query("SELECT revision FROM geox_manager_v1.field_soil_document_revision_p2_v1 WHERE "+reportWhere+" AND document_id=$5 ORDER BY revision DESC LIMIT 1",[...s,i.document_id])).rows[0];
-  const b=(await c.query("SELECT polygon_geojson_json,updated_ts_ms FROM public.field_polygon_v1 WHERE tenant_id=$1 AND field_id=$2 FOR SHARE",[s[0],s[3]])).rows[0];
+  const b=(await c.query("SELECT polygon_geojson_json,updated_ts_ms FROM public.field_polygon_v1 WHERE tenant_id=$1 AND field_id=$2"+(lockBoundary?" FOR SHARE":""),[s[0],s[3]])).rows[0];
   need(latest?.revision===i.revision&&b&&validManagerPolygonV1(b.polygon_geojson_json)&&/^\d+$/.test(String(b.updated_ts_ms))&&digest({geometry:b.polygon_geojson_json,updated_ts_ms:String(b.updated_ts_ms)})===d.boundary_sha256,"WORK_REPORT_BASIS_CHANGED");
   try{need(digest(parseSoilCsv(d.original_bytes,b.polygon_geojson_json,new Date().toISOString().slice(0,10)))===d.candidate_sha256,"WORK_REPORT_INTEGRITY");}catch{throw new SoilWorkHoldV1(409,"WORK_REPORT_INTEGRITY");}
  }
@@ -36,6 +36,18 @@ export async function loadManagerConfirmedSoilReportV1(c:PoolClient,a:ManagerAut
 // Basis/feedback readers expose only exact metadata, not original bytes or measurement rows.
 export async function readManagerConfirmedSoilReportV1(c:PoolClient,a:ManagerAuthorityV1,i:ManagerSoilReportSelectionV1,requireCurrent:boolean){
  return (await loadManagerConfirmedSoilReportV1(c,a,i,requireCurrent)).metadata;
+}
+// Resolve current confirmations under the existing independent report read
+// grant. Full original validation remains in the exact report loader.
+export async function findCurrentManagerSoilReportSelectionsV1(c:PoolClient,a:ManagerAuthorityV1){
+ need(a.action==="READ_SOIL_DOCUMENT"&&scopeKeys.every(k=>id(a[k])),"WORK_REPORT_AUTHORITY_REQUIRED",404);
+ const s=scopeKeys.map(k=>a[k]);
+ const b=(await c.query("SELECT p.polygon_geojson_json,p.updated_ts_ms FROM public.field_index_v1 f JOIN public.field_polygon_v1 p ON p.tenant_id=f.tenant_id AND p.field_id=f.field_id WHERE f.tenant_id=$1 AND f.project_id=$2 AND f.group_id=$3 AND f.field_id=$4",s)).rows;
+ if(b.length!==1||!validManagerPolygonV1(b[0].polygon_geojson_json)||!/^\d+$/.test(String(b[0].updated_ts_ms)))return [];
+ const boundary=digest({geometry:b[0].polygon_geojson_json,updated_ts_ms:String(b[0].updated_ts_ms)});
+ const q=await c.query("SELECT r.document_id,r.revision,r.candidate_sha256 FROM geox_manager_v1.field_soil_document_revision_p2_v1 r JOIN geox_manager_v1.field_soil_document_confirmation_p2_v1 x USING(tenant_id,project_id,group_id,field_id,document_id,revision) WHERE r.tenant_id=$1 AND r.project_id=$2 AND r.group_id=$3 AND r.field_id=$4 AND r.boundary_sha256=$5 AND r.candidate_sha256=x.candidate_sha256 AND NOT EXISTS (SELECT 1 FROM geox_manager_v1.field_soil_document_revision_p2_v1 n WHERE n.tenant_id=r.tenant_id AND n.project_id=r.project_id AND n.group_id=r.group_id AND n.field_id=r.field_id AND n.document_id=r.document_id AND n.revision>r.revision) ORDER BY r.document_id LIMIT 101",[...s,boundary]);
+ need(q.rows.length<=100,"WORK_REPORT_SELECTION_LIMIT");
+ return q.rows.map(x=>managerSoilReportSelectionV1.parse({document_id:x.document_id,revision:x.revision,candidate_sha256:x.candidate_sha256}));
 }
 export type ManagerConfirmedSoilReportV1=Awaited<ReturnType<typeof readManagerConfirmedSoilReportV1>>;
 export type ManagerConfirmedSoilReportRowV1=Awaited<ReturnType<typeof loadManagerConfirmedSoilReportV1>>;

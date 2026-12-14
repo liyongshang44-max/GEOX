@@ -1387,6 +1387,13 @@ try{
  assert.equal(wrongIrrigation.statusCode,409,wrongIrrigation.body);
  includeUnmatchedIrrigation=false;
  const a=await capture('science-basis-v1',seedA),science=a.basis.manager_production_science.result;
+ const previewUrl=singlePath+'?view=production-plan&fact_id='+plan.fact_id;
+ const beforePreview=(await admin.query('SELECT count(*)::int AS n FROM public.facts')).rows[0].n;
+ const initialPreview=await req('GET',previewUrl);assert.equal(initialPreview.statusCode,200,initialPreview.body);
+ const automatic=initialPreview.json().item.production_plan.sources.current_science_preview;
+ assert.equal(automatic.status,'CURRENT_REFERENCE_PREVIEW');assert.equal(automatic.persisted,false);assert.equal(automatic.action_authority,false);
+ assert.ok(automatic.candidates.some((x:any)=>x.candidate_id==='SOWING_REFERENCE'&&x.measure.seed_rate_seeds_per_ha===87500));
+ assert.equal((await admin.query('SELECT count(*)::int AS n FROM public.facts')).rows[0].n,beforePreview);
  assert.equal(science.results.sowing.measure.seed_rate_seeds_per_ha,87500);
  assert.equal(science.results.nitrogen.candidate.product_rate_kg_ha,407.407407);
  assert.equal(science.results.phosphorus_potassium.phosphorus.candidate.product_rate_kg_ha,43.478261);
@@ -1402,6 +1409,12 @@ try{
  scienceEpoch=2;
  const stale=await req('POST',mp,{request_id:'science-stale',expected_program_fact_id:plan.fact_id,basis_fact_id:a.fact_id,reason:'TEST_ONLY stale source',responsible_party:null,production_measure_template:'SOWING',science_candidate_id:'SOWING_REFERENCE'});assert.equal(stale.statusCode,409,stale.body);
  const seedB=await reviseSeed('science-seed-v2',seedA,'250');
+ const beforeUpdatePreview=(await admin.query('SELECT count(*)::int AS n FROM public.facts')).rows[0].n;
+ const nextPreview=await req('GET',previewUrl);assert.equal(nextPreview.statusCode,200,nextPreview.body);
+ const updated=nextPreview.json().item.production_plan.sources.current_science_preview;assert.equal(updated.status,'CURRENT_REFERENCE_PREVIEW');
+ assert.ok(updated.candidates.some((x:any)=>x.candidate_id==='SOWING_REFERENCE'&&x.measure.seed_rate_seeds_per_ha===82500));
+ assert.equal((await admin.query('SELECT count(*)::int AS n FROM public.facts')).rows[0].n,beforeUpdatePreview);
+ assert.deepEqual((await req('GET',oldPath)).json().item,a);
  const b=await capture('science-basis-v2',seedB),changed=b.basis.manager_production_science.result;
  assert.equal(changed.results.sowing.measure.seed_rate_seeds_per_ha,82500);assert.equal(changed.results.nitrogen.candidate.product_rate_kg_ha,333.333333);assert.equal(changed.results.phosphorus_potassium.phosphorus.candidate.product_rate_kg_ha,28.26087);assert.equal(changed.results.irrigation.candidate_work.length,0);
  assert.notEqual(changed.result_sha256,science.result_sha256);assert.deepEqual((await req('GET',oldPath)).json().item,a);

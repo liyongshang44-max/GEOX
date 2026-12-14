@@ -147,6 +147,23 @@ async function evaluateSoilDiagnosis(a:ManagerAuthorityV1,p:ProgramFactV1,report
  }else if(r.status!=="NOT_EVALUATED"||typeof r.reason_code!=="string"||r.assessments.length!==0||r.candidate_work.length!==0)return bad();
  return {report_sha256:digest(report.metadata),result_sha256:digest(r),result:r};
 }
+// Read-only calculation over the current authorized sources. This shares the
+// capture's exact source projection and ADR consumer but cannot append a Basis.
+export async function previewManagerProductionScienceV1(c:PoolClient,a:ManagerAuthorityV1,program:ProgramFactV1,selection:ManagerProductionEvidenceSelectionV1,config:ManagerBasisSourcesV1,soil?:{selection:ManagerSoilReportSelectionV1;read:ManagerSoilReportReaderV1}){
+  if(a.action!=="READ_DECISION_BASIS"||!config.readProductionEvidence)throw new ProgramHoldV1(409,"DECISION_PRODUCTION_EVIDENCE_READ_UNAVAILABLE");
+  const clock=await c.query("SELECT clock_timestamp() AS now");
+  const decisionTime=new Date(clock.rows[0].now).toISOString();
+  if(Date.parse(program.occurred_at)>Date.parse(decisionTime)||program.payload.updated_ts>Date.parse(decisionTime))throw new ProgramHoldV1(409,"DECISION_PROGRAM_FROM_FUTURE");
+  const trace=await bindExactSources(c,a,program,decisionTime,config);
+  const evidence=await config.readProductionEvidence(a,program,decisionTime,managerProductionEvidenceSelectionV1.parse(selection),"CAPTURE");
+  const result=await evaluateProductionScienceV1(a,program,evidence,trace,withDeclaredSoilScienceReaderV1(config.readProductionScienceInputs,soil),undefined,"CURRENT");
+  // Preview cannot authorize work; capture independently reads current inputs.
+  return {decision_time:decisionTime,selection,input_sha256:result.input_sha256,science_selection:result.selection,
+    soil_report:soil?.selection??null,candidates:result.result.candidates.map((x:any)=>({candidate_id:x.candidate_id,measure:x.measure,action_authority:false as const})),
+    results:Object.fromEntries(Object.entries(result.result.results).map(([name,value]:[string,any])=>[name,{status:value?.status??"NOT_EVALUATED",reason:value?.reason??null,missing_inputs:value?.missing_inputs??[]}])) ,
+    test_only:true as const,production_eligible:false as const,action_authority:false as const,persisted:false as const};
+}
+
 export async function captureManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAuthorityV1,programId:string,programFactId:string,requestId:string,assertCurrent:()=>void,config?:ManagerBasisSourcesV1,soil?:{selection:ManagerSoilReportSelectionV1;read:ManagerSoilReportReaderV1},productionSelection?:ManagerProductionEvidenceSelectionV1) {
   // Caller supplies an exact program reference, never a decision time or authority ref.
   // REPEATABLE READ transaction required by the owning command route.
