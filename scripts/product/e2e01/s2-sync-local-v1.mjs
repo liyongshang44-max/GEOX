@@ -41,15 +41,56 @@ export function validateIndependentS2ReadbackV1(state,b,result){
  need(x?.schema==='S2_INCREMENTAL_TEST_ONLY_V1'&&digest(x.scope)===digest(sc)&&x.boundary_sha256===b.boundary_sha256&&x.boundary_version===b.updated_ts_ms&&x.algorithm===algorithm&&Array.isArray(x.seed_receipts)&&x.seed_receipts.length===0&&Array.isArray(x.rows)&&x.rows.length<=512&&x.last_status===result.last_status&&x.next_due_ms===result.next_due_ms&&x.last_checked_at===result.last_checked_at,'S2_INDEPENDENT_STATE_READBACK_MISMATCH');
  return sha256(state.body);
 }
+function openIndependentDatabase(){
+ const url=new URL(process.env.GEOX_E2E01_DATABASE_URL??'');
+ need(['postgres:','postgresql:'].includes(url.protocol)&&url.hostname==='127.0.0.1'&&url.port==='15435'&&url.pathname==='/landos'&&url.username==='geox_runtime_v1'&&url.password&&!url.search&&!url.hash,'S2_DATABASE_BINDING');
+ return createDatabasePool(url.toString());
+}
+async function readIndependentBoundary(pool,s){
+ const c=await pool.connect();try{
+  await c.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');await c.query("SET LOCAL statement_timeout='5s'");
+  const role=await c.query("SELECT current_database() db,session_user::text actor,current_user::text current_actor,NOT (rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls) safe FROM pg_roles WHERE rolname=current_user");
+  need(role.rowCount===1&&role.rows[0].db==='landos'&&role.rows[0].actor==='geox_runtime_v1'&&role.rows[0].current_actor===role.rows[0].actor&&role.rows[0].safe,'S2_DATABASE_ROLE');
+  const rows=(await c.query('SELECT p.polygon_geojson_json,p.updated_ts_ms FROM public.field_index_v1 f JOIN public.field_polygon_v1 p ON p.tenant_id=f.tenant_id AND p.field_id=f.field_id WHERE f.tenant_id=$1 AND f.project_id=$2 AND f.group_id=$3 AND f.field_id=$4',[s.tenant_id,s.project_id,s.group_id,s.field_id])).rows;
+  need(rows.length===1,'S2_CURRENT_BOUNDARY_REQUIRED');
+  const geometry=typeof rows[0].polygon_geojson_json==='string'?JSON.parse(rows[0].polygon_geojson_json):rows[0].polygon_geojson_json,updated_ts_ms=String(rows[0].updated_ts_ms),boundary_sha256=digest({geometry,updated_ts_ms});
+  need(validManagerPolygonV1(geometry)&&/^\d+$/.test(updated_ts_ms),'S2_CURRENT_BOUNDARY_INVALID');
+  await c.query('COMMIT');return {...s,geometry,updated_ts_ms,boundary_sha256};
+ }catch(e){await c.query('ROLLBACK').catch(()=>{});throw e;}finally{c.release();}
+}
+function independentGrid(b){
+ const ring=b.geometry.coordinates[0],xs=ring.map(p=>p[0]),ys=ring.map(p=>p[1]),bbox=[Math.min(...xs),Math.min(...ys),Math.max(...xs),Math.max(...ys)],mid=(bbox[1]+bbox[3])/2;
+ const width=Math.max(1,Math.ceil((bbox[2]-bbox[0])*111320*Math.cos(mid*Math.PI/180)/10)),height=Math.max(1,Math.ceil((bbox[3]-bbox[1])*110574/10));
+ return {bbox,width,height,supported:Math.abs(mid)<80&&width<=512&&height<=512};
+}
+function readIndependentCustomer(configPath){
+ need(process.platform==='win32'&&isAbsolute(configPath),'S2_INDEPENDENT_CUSTOMER_CONFIG_REQUIRED');
+ const cfgPath=resolve(configPath),cfgBytes=read(cfgPath),cfg=json(cfgBytes);
+ need(cfg.customerWorkspace==='TEST_ONLY'&&cfg.r2DecisionWorkbench==='TEST_ONLY'&&typeof cfg.ownerPolicy==='string'&&isAbsolute(cfg.ownerPolicy)&&typeof cfg.subject==='string','S2_INDEPENDENT_CUSTOMER_CONFIG_REQUIRED');
+ const policyBytes=read(cfg.ownerPolicy),policy=json(policyBytes),profile=customerWorkspaceProfile(policy,cfg.subject);
+ const assertLand=()=>{need(sha256(read(cfgPath))===sha256(cfgBytes)&&sha256(read(cfg.ownerPolicy))===sha256(policyBytes),'S2_INDEPENDENT_SELECTION_CHANGED');need(policy.status==='ACTIVE'&&Date.parse(policy.expires_at)>Date.now()&&policy.field_grants.includes('READ_FIELD_GEOMETRY'),'S2_INDEPENDENT_LAND_READ_NOT_CURRENT');};
+ assertLand();
+ return {cfgPath,cfgBytes,cfg,policyBytes,policy,profile,assertLand};
+}
+// Deployment-time local readback, not a source grant. No provider, object,
+// credential, schedule or policy writes. Coordinates remain local.
+export async function describeIndependentS2BindingV1(configPath){
+ const {cfgPath,cfg,policy,profile,assertLand}=readIndependentCustomer(configPath);
+ const scope={...profile.scope,field_id:profile.field_id},pool=openIndependentDatabase();
+ try{
+  assertLand();const b=await readIndependentBoundary(pool,scope);assertLand();
+  const grid=independentGrid(b),prefix=independentS2PrefixV1(scope,b.boundary_sha256),key=digest(prefix),dir=join(homedir(),'GEOX-E2E01-LOCAL','s2-independent-test-only-v1');
+  return {status:'S2_INDEPENDENT_BOUNDARY_BINDING_READ_ONLY',test_only:true,production_authorized:false,source_authorization_created:false,source_access_verified:false,display_published:false,schedule_registered:false,subject:profile.subject,scope,boundary_sha256:b.boundary_sha256,boundary_version:b.updated_ts_ms,land_expires_at:policy.expires_at,prefix,local_bbox:grid.bbox,grid:{width:grid.width,height:grid.height,supported:grid.supported},binding_paths:{config:cfgPath,owner_policy:cfg.ownerPolicy,acquisition_selection:join(dirname(cfgPath),'s2-acquisition-selection.json'),writer_dpapi:join(dir,key+'.store.dpapi'),source_dpapi:join(dir,key+'.source.dpapi')},required_independent_configuration:{bucket:'geox-cook-test-raw',region:'us-east-1',reader_env:['GEOX_CUSTOMER_S2_READ_ACCESS_KEY_ID','GEOX_CUSTOMER_S2_READ_SECRET_ACCESS_KEY'],weather_env:'GEOX_CUSTOMER_WEATHER_API_KEY',source_selection_required:true,weather_coverage_unverified:true}};
+ }finally{await pool.end();}
+}
 async function main(receipt){
  need(process.platform==='win32'&&process.argv.length===4&&process.argv[2]==='--run'&&isAbsolute(process.argv[3]),'S2_USE_RUN_ABSOLUTE_EXISTING_CONFIG');
- const cfgPath=resolve(process.argv[3]),cfgBytes=read(cfgPath),cfg=json(cfgBytes);
- need(cfg.customerWorkspace==='TEST_ONLY'&&cfg.r2DecisionWorkbench==='TEST_ONLY'&&typeof cfg.ownerPolicy==='string'&&isAbsolute(cfg.ownerPolicy)&&typeof cfg.subject==='string','S2_INDEPENDENT_CUSTOMER_CONFIG_REQUIRED');
+ const {cfgPath,cfgBytes,cfg,policyBytes,policy,profile}=readIndependentCustomer(process.argv[3]);
  // Owner-operated existing configuration directory: the script never creates
  // the selection or installs credentials. No old S2 grant or credential fallback.
  receipt.stage='ACQUISITION_SELECTION';
  const grantPath=join(dirname(cfgPath),'s2-acquisition-selection.json');
- const grantBytes=read(grantPath),g=json(grantBytes),policyBytes=read(cfg.ownerPolicy),policy=json(policyBytes),profile=customerWorkspaceProfile(policy,cfg.subject);
+ const grantBytes=read(grantPath),g=json(grantBytes);
  validateIndependentS2AcquisitionV1(g,profile,policy,Date.now());
  Object.assign(receipt,{scope:g.scope,boundary_sha256:g.boundary_sha256,boundary_version:g.boundary_version,prefix:g.prefix});
  receipt.stage='LOCAL_ASSETS';
@@ -58,29 +99,15 @@ async function main(receipt){
  const lockPath=join(dir,digest(g.prefix)+'.lock');
  const unchanged=()=>{need(sha256(read(cfgPath))===sha256(cfgBytes)&&sha256(read(grantPath))===sha256(grantBytes)&&sha256(read(cfg.ownerPolicy))===sha256(policyBytes),'S2_INDEPENDENT_SELECTION_CHANGED');validateIndependentS2AcquisitionV1(g,profile,policy,Date.now());};
  receipt.stage='DATABASE_BINDING';
- const url=new URL(process.env.GEOX_E2E01_DATABASE_URL??'');
- need(['postgres:','postgresql:'].includes(url.protocol)&&url.hostname==='127.0.0.1'&&url.port==='15435'&&url.pathname==='/landos'&&url.username==='geox_runtime_v1'&&url.password&&!url.search&&!url.hash,'S2_DATABASE_BINDING');
- const pool=createDatabasePool(url.toString());
+ const pool=openIndependentDatabase();
  let fd;
  const ownsLock=()=>{try{if(fd===undefined)return false;const a=fstatSync(fd),z=lstatSync(lockPath);return a.isFile()&&z.isFile()&&a.nlink>0&&a.dev===z.dev&&a.ino===z.ino;}catch{return false;}};
  try{
   receipt.stage='EXCLUSIVE_LOCK';unchanged();try{fd=openSync(lockPath,'wx',0o600);}catch(e){if(e?.code==='EEXIST')throw Error('S2_INDEPENDENT_CYCLE_BUSY_OR_RECOVERY_REQUIRED');throw e;}
-  const boundary=async()=>{
-   const c=await pool.connect();try{
-    await c.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');await c.query("SET LOCAL statement_timeout='5s'");
-    const role=await c.query("SELECT current_database() db,session_user::text actor,current_user::text current_actor,NOT (rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls) safe FROM pg_roles WHERE rolname=current_user");
-    need(role.rowCount===1&&role.rows[0].db==='landos'&&role.rows[0].actor==='geox_runtime_v1'&&role.rows[0].current_actor===role.rows[0].actor&&role.rows[0].safe,'S2_DATABASE_ROLE');
-    const s=g.scope,rows=(await c.query('SELECT p.polygon_geojson_json,p.updated_ts_ms FROM public.field_index_v1 f JOIN public.field_polygon_v1 p ON p.tenant_id=f.tenant_id AND p.field_id=f.field_id WHERE f.tenant_id=$1 AND f.project_id=$2 AND f.group_id=$3 AND f.field_id=$4',[s.tenant_id,s.project_id,s.group_id,s.field_id])).rows;
-    need(rows.length===1,'S2_CURRENT_BOUNDARY_REQUIRED');
-    const geometry=typeof rows[0].polygon_geojson_json==='string'?JSON.parse(rows[0].polygon_geojson_json):rows[0].polygon_geojson_json,updated_ts_ms=String(rows[0].updated_ts_ms),boundary_sha256=digest({geometry,updated_ts_ms});
-    need(validManagerPolygonV1(geometry)&&updated_ts_ms===g.boundary_version&&boundary_sha256===g.boundary_sha256,'S2_CURRENT_BOUNDARY_CHANGED');
-    await c.query('COMMIT');return {...s,geometry,updated_ts_ms,boundary_sha256};
-   }catch(e){await c.query('ROLLBACK').catch(()=>{});throw e;}finally{c.release();}
-  };
+  const boundary=async()=>{const b=await readIndependentBoundary(pool,g.scope);need(b.updated_ts_ms===g.boundary_version&&b.boundary_sha256===g.boundary_sha256,'S2_CURRENT_BOUNDARY_CHANGED');return b;};
   receipt.stage='BOUNDARY';const b=await boundary();unchanged();
   // Reject unsupported grid before OAuth, including the existing 512 limit.
-  const ring=b.geometry.coordinates[0],xs=ring.map(p=>p[0]),ys=ring.map(p=>p[1]),mid=(Math.min(...ys)+Math.max(...ys))/2;
-  need(Math.abs(mid)<80&&Math.ceil((Math.max(...xs)-Math.min(...xs))*111320*Math.cos(mid*Math.PI/180)/10)<=512&&Math.ceil((Math.max(...ys)-Math.min(...ys))*110574/10)<=512,'S2_AOI_GRID_LIMIT');
+  need(independentGrid(b).supported,'S2_AOI_GRID_LIMIT');
   const assertExclusive=key=>{need(ownsLock()&&key===g.prefix,'S2_INDEPENDENT_EXCLUSIVE_SCOPE');};
   const assertCurrent=async(expected)=>{need(digest(expected)===digest(b),'S2_INDEPENDENT_BOUNDARY_SCOPE');unchanged();assertExclusive(g.prefix);need(digest(await boundary())===digest(b),'S2_CURRENT_BOUNDARY_CHANGED');unchanged();};
   receipt.stage='MINIO_HEALTH';receipt.minio_health='ATTEMPTED';
@@ -118,5 +145,7 @@ async function main(receipt){
  }
 }
 if(process.argv[1]&&pathToFileURL(resolve(process.argv[1])).href===import.meta.url){
- const {receipt,exit_code}=await executeIndependentS2CycleV1();console.log(JSON.stringify(receipt));process.exitCode=exit_code;
+ if(process.argv[2]==='--binding'){
+  try{need(process.argv.length===4,'S2_USE_BINDING_ABSOLUTE_EXISTING_CONFIG');console.log(JSON.stringify(await describeIndependentS2BindingV1(process.argv[3])));}catch(e){const m=String(e?.message??'');console.log(JSON.stringify({status:'HOLD_S2_INDEPENDENT_BINDING',error_code:/^(?:S2_[A-Z0-9_]+|CUSTOMER_[A-Z0-9_]+)$/.test(m)?m:'S2_INDEPENDENT_BINDING_FAILED',test_only:true,production_authorized:false,source_authorization_created:false,source_access_verified:false}));process.exitCode=2;}
+ }else{const {receipt,exit_code}=await executeIndependentS2CycleV1();console.log(JSON.stringify(receipt));process.exitCode=exit_code;}
 }
