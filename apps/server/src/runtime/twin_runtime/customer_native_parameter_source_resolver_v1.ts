@@ -69,7 +69,7 @@ function regionalSoilMissingV1(status:RegionalSoilContextResolutionV1["status"]=
 async function readRegionalSoilGridContextV1(client:PoolClient,snapshot:{database_visibility_epoch_id:string;pg_snapshot_token:string},
  scope:Scope,logicalTime:string):Promise<RegionalSoilContextResolutionV1>{
  const result=await client.query<SourceFact>(
-  \`SELECT f.fact_id,f.occurred_at,f.record_json FROM public.facts f
+  `SELECT f.fact_id,f.occurred_at,f.record_json FROM public.facts f
     JOIN public.twin_fact_visibility_index_v1 v ON v.fact_id=f.fact_id
    WHERE v.visibility_epoch_id=$1 AND pg_catalog.pg_visible_in_snapshot(v.visibility_anchor_xid8,$2::pg_snapshot)
      AND f.source='manager/decision-time-basis/v1' AND f.record_json->>'type'='context_snapshot_v1'
@@ -83,7 +83,7 @@ async function readRegionalSoilGridContextV1(client:PoolClient,snapshot:{databas
      AND f.record_json#>>'{basis,manager_production_science,regional_soil_context,scope,season_id}'=$7
      AND f.record_json#>>'{basis,manager_production_science,regional_soil_context,season_id}'=$7
      AND f.occurred_at<=$8::timestamptz
-   ORDER BY f.occurred_at DESC,f.fact_id ASC LIMIT 20\`,
+   ORDER BY f.occurred_at DESC,f.fact_id ASC LIMIT 20`,
   [snapshot.database_visibility_epoch_id,snapshot.pg_snapshot_token,scope.tenant_id,scope.project_id,
    scope.group_id,scope.field_id,scope.season_id,logicalTime]);
  const candidates=result.rows.map(row=>{
@@ -149,10 +149,10 @@ async function readRegionalSoilGridContextV1(client:PoolClient,snapshot:{databas
  if(!valid)return {...regionalSoilMissingV1("INVALID"),...metadata};
  if(Date.parse(String(sourceDisplayUntil))<=Date.parse(logicalTime))return {...regionalSoilMissingV1("EXPIRED"),...metadata};
  const polygon=await client.query<{polygon_geojson_json:unknown;updated_ts_ms:string|number}>(
-  \`SELECT p.polygon_geojson_json,p.updated_ts_ms FROM public.field_index_v1 f
+  `SELECT p.polygon_geojson_json,p.updated_ts_ms FROM public.field_index_v1 f
     JOIN public.field_polygon_v1 p ON p.tenant_id=f.tenant_id AND p.field_id=f.field_id
    WHERE f.tenant_id=$1 AND f.project_id=$2 AND f.group_id=$3 AND f.field_id=$4
-     AND upper(f.status)='ACTIVE'\`,
+     AND upper(f.status)='ACTIVE'`,
   [scope.tenant_id,scope.project_id,scope.group_id,scope.field_id]);
  if(polygon.rows.length!==1)return {...regionalSoilMissingV1("STALE_BOUNDARY"),...metadata};
  const geometry=parseRecord(polygon.rows[0].polygon_geojson_json),updated=String(polygon.rows[0].updated_ts_ms);
