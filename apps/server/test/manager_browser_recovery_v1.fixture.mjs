@@ -133,6 +133,23 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
    await farmGo('田块');await enterField();
    assert.equal(await farmNav.isVisible(),false);
    await fieldNav.getByRole('button',{name:'总览',exact:true}).click();assert.equal(await page.getByRole('button',{name:'已确定玉米 · 新建计划季',exact:true}).isVisible(),false);
+   if(joint.r2.weather){
+    const weather=page.getByRole('region',{name:'田块天气预报',exact:true}),url=origin+root+'/weather-context';
+    await weather.getByText(/来源：Open-Meteo/).waitFor();
+    await weather.getByText('12.0 °C',{exact:true}).waitFor();
+    await weather.getByText(/逐小时预报（UTC，剩余 24 点）/).click();
+    await weather.getByRole('cell',{name:'0.25',exact:true}).first().waitFor();
+    joint.r2.weather.revoke();
+    const revoked=page.waitForResponse(r=>r.url()===url&&r.request().method()==='GET');
+    await weather.getByRole('button',{name:'刷新天气资料',exact:true}).click();
+    assert.equal((await (await revoked).json()).status,'UNAVAILABLE');
+    await weather.getByText('当前田块天气来源未授权、未配置、过期或暂不可用。',{exact:true}).waitFor();
+    assert.equal(await weather.getByText('12.0 °C',{exact:true}).count(),0);
+    joint.r2.weather.restore();
+    await weather.getByRole('button',{name:'刷新天气资料',exact:true}).click();
+    await weather.getByText(/来源：Open-Meteo/).waitFor();
+    console.log('PASS PRODUCT_NO_SEASON_FIELD_WEATHER_NATIVE_READ_AND_SOURCE_REVOKE_TEST_ONLY');
+   }
    await fieldNav.getByRole('button',{name:'田块档案',exact:true}).click();
    const archive=page.getByRole('region',{name:'田块档案',exact:true});
    await archive.waitFor();
@@ -749,6 +766,12 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
       const savedFeedback=await receive('POST',mp+'/'+first.fact_id+'/feedback',()=>firstCard.getByRole('button',{name:'保存反馈',exact:true}).click());assert.equal(savedFeedback.feedback.successor_work_fact_id,successor.fact_id);assert.equal(savedFeedback.feedback.execution,'NOT_ESTABLISHED');
       await measures.getByText(/经理修订：TEST_ONLY actual manager review/).waitFor();
       console.log('PASS PRODUCT_O5_SOURCE_BOUND_CANDIDATES_TEMPLATE_CONFIRM_AND_FEEDBACK_BROWSER_TEST_ONLY');
+      let homeWrites=0;const homeWatch=r=>{if(r.url().startsWith(origin+'/api/v1/manager/')&&r.method()!=='GET')homeWrites++;};page.on('request',homeWatch);
+      await farmGo('农场总览');
+      const savedHome=page.getByRole('region',{name:'已保存计划工作',exact:true}).filter({hasText:'TEST_ONLY revised resource arrangement'});await savedHome.waitFor();
+      await savedHome.locator('article').filter({hasText:'资源安排：TEST_ONLY revised resource arrangement'}).getByRole('button',{name:'打开生产方案',exact:true}).click();
+      await page.getByRole('region',{name:'已保存生产措施与反馈',exact:true}).getByText(/经理修订：TEST_ONLY actual manager review/).waitFor();
+      assert.equal(homeWrites,0);page.off('request',homeWatch);console.log('PASS PRODUCT_HOME_SAVED_WORK_NATIVE_READ_AND_RETURN_NO_WRITE_TEST_ONLY');
       await tab('工作');await page.getByLabel('已保存资料工作',{exact:true}).selectOption(secondWork.fact_id);
      }
      joint.r2.w2.revokeRead();

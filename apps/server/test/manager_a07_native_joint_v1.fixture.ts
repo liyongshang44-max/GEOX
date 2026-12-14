@@ -267,6 +267,16 @@ try{
  let ownerNativeFixture:any=null,ownerNativeDisplay=false;
  authorityConfig.ownerNativeScientific={read:async q=>ownerNativeFixture&&q.review_id===ownerNativeFixture.review_id&&q.basis_sha256===ownerNativeFixture.basis_sha256&&q.boundary_sha256===ownerNativeFixture.boundary_sha256&&digest(q.scope)===digest(ownerNativeFixture.scope)?structuredClone(ownerNativeFixture):null,resolveDisplay:async(q,a)=>ownerNativeDisplay?{permission:'ADR_A08_BOUNDED_DISPLAY',request_sha256:q.request_sha256,approval_ref:'TEST_ONLY:OWNER_NATIVE_PRESENTATION',checked_at:new Date().toISOString(),valid_until:new Date(Math.min(Date.now()+10000,a.valid_until_ms)).toISOString()}:null};
  authorityConfig.r2DecisionWorkbench='TEST_ONLY';
+ // Isolated fixture only, no external provider request or customer authorization.
+ let weatherFixtureEnabled=true;
+ const {computeGeometryCentroidV1}=await import('../src/services/weather_provider_v1.js');
+ if(!realManager)authorityConfig.r2FieldWeather={boundWeatherGrid:async(binding,a)=>{
+  if(!weatherFixtureEnabled||!w1BrowserActive||binding.field_id!==w1BrowserField||a.field_id!==w1BrowserField||a.actor_id!==actorId)throw Error('TEST_ONLY_WEATHER_SOURCE_UNAVAILABLE');
+  const location=computeGeometryCentroidV1(binding.geometry);if(!location)throw Error('TEST_ONLY_WEATHER_GEOMETRY');
+  const now=Date.now(),hour=3600000,t=Math.floor(now/hour)*hour;
+  const point=(ts:number)=>({time_utc:new Date(ts).toISOString(),temperature_c:12,precipitation_mm:0.25,et0_mm:null});
+  return {source:'OPEN_METEO_FORECAST_GRID',semantics:'MODEL_GRID_ESTIMATES_NOT_FIELD_OBSERVATIONS',location,retrieved_at:new Date(now).toISOString(),provider_issue_time:null,past:Array.from({length:24},(_,i)=>point(t+(i-23)*hour)),future:Array.from({length:24},(_,i)=>point(t+(i+2)*hour))};
+ }};
  let s2Fixture:import('../src/services/retained_s2_field_reference_v1.js').RetainedS2FieldReferenceV1|null=null;let s2Display=true;
  authorityConfig.r2RecordedContext={resolveDisplay:async()=>null,resolveS2Reference:async a=>s2Display&&a.field_id===f?s2Fixture:null};
  if(climateHistory)authorityConfig.r2RecordedContext.publicStationHistory={scope:{tenant_id:t,project_id:p,group_id:g,field_id:f},archive:retainedKnmiStationReferenceV1(climateHistory)};
@@ -363,7 +373,7 @@ try{
   const resourceFixture={revoke:()=>grants.delete('READ_FIELD_RESOURCES'),restore:()=>grants.add('READ_FIELD_RESOURCES'),empty:async()=>{await admin.query('DELETE FROM public.device_binding_index_v1 WHERE tenant_id=$1 AND device_id=$2 AND field_id=$3',[t,device,w1BrowserField]);}};
   const intakeFixture=!realManager?{season:intakeHistorySeason,enableArchive:()=>{grants.add('READ_FIELD_ASSET_ARCHIVE');grants.add('WRITE_FIELD_ASSET_ARCHIVE');},enable:async()=>{for(const a of ['READ_PRODUCTION_INPUTS','WRITE_PRODUCTION_INPUTS','READ_HISTORICAL_PRODUCTION','WRITE_HISTORICAL_PRODUCTION'] as const)grants.add(a);intakeHistoryEnabled=true;await admin.query("INSERT INTO public.field_season_index_v1(tenant_id,field_id,season_id,name,crop,start_date,end_date,status,created_ts_ms,updated_ts_ms) VALUES($1,$2,$3,'TEST_ONLY isolated historical season','CORN','2024-04-01','2024-10-31','CLOSED',$4,$4)",[t,w1BrowserField,intakeHistorySeason,Date.now()]);},revoke:()=>grants.delete('READ_PRODUCTION_INPUTS'),restore:()=>grants.add('READ_PRODUCTION_INPUTS')}:undefined;
   const sharedResourceFixture={enable:()=>{grants.add("READ_SHARED_RESOURCES");grants.add("WRITE_SHARED_RESOURCES");},revoke:()=>{grants.delete("READ_SHARED_RESOURCES");grants.delete("WRITE_SHARED_RESOURCES");}};
-  const w1=await exerciseManagerBrowserRecovery(app,w1BrowserField,w1Root+'/decision-bases',{realGateway:realManager,r2:{singleCrop:true,intake:intakeFixture,resources:resourceFixture,sharedResources:sharedResourceFixture,w3:{factCount,probe:w3Probe},w2:{addReport:addW2Report,revokeRead:()=>grants.delete('READ_SOIL_DOCUMENT')}}});
+  const w1=await exerciseManagerBrowserRecovery(app,w1BrowserField,w1Root+'/decision-bases',{realGateway:realManager,r2:{singleCrop:true,intake:intakeFixture,resources:resourceFixture,sharedResources:sharedResourceFixture,weather:!realManager?{revoke:()=>{weatherFixtureEnabled=false;},restore:()=>{weatherFixtureEnabled=true;}}:undefined,w3:{factCount,probe:w3Probe},w2:{addReport:addW2Report,revokeRead:()=>grants.delete('READ_SOIL_DOCUMENT')}}});
   assert.equal(w1.program.payload.targets.planned_area_ha,100);
   assert.equal(w1.program.payload.targets.yield_target_basis.moisture_pct,null);
   assert.equal(w1.basis.snapshot.assertions.find((x:any)=>x.kind==='CUSTOMER_GOAL').value.declared_target_total_kg,1000000);
