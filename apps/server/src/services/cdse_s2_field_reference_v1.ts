@@ -3,7 +3,7 @@
 // No route, scheduler, persistence, credential issuance or crop/stage authority.
 import {inflateSync} from 'node:zlib';
 import {validManagerPolygonV1} from '../domain/field/manager_polygon_v1.js';
-import {digest,sha256} from '../domain/field/soil_csv_p2_v1.js';
+import {digest,sha256,insidePolygon} from '../domain/field/soil_csv_p2_v1.js';
 const base='https://sh.dataspace.copernicus.eu';
 const collection='sentinel-2-l2a';
 const sceneId=/^S2[ABC]_MSIL2A_\d{8}T\d{6}_N\d{4}_R\d{3}_T[0-9A-Z]{5}_\d{8}T\d{6}(?:\.SAFE)?$/;
@@ -188,7 +188,7 @@ export function decodeS2SpatialIndexTiffV1(bytes:Buffer,p:SpatialPreparedV1){
   const read=(i:number)=>le?buf.readFloatLE(i):buf.readFloatBE(i);
   for(let i=0;i<buf.length;i+=16){const a=read(i),b=read(i+4),ma=read(i+8),mb=read(i+12);
    const valid=(v:number,m:number)=>(m===0&&v===-9999)||(m===1&&Number.isFinite(v)&&Math.abs(v)<=1);
-   need(valid(a,ma)&&valid(b,mb),'TIFF_MASK_VALUE');bandA.push(a);bandB.push(b);if(ma){validA++;sumA+=a;}if(mb){validB++;sumB+=b;}
+   need(valid(a,ma)&&valid(b,mb),'TIFF_MASK_VALUE');const pixel=bandA.length;if(ma||mb)need(insidePolygon(bbox[0]+(pixel%w+0.5)*dx,bbox[3]-(Math.floor(pixel/w)+0.5)*dy,p.body.input.bounds.geometry),'TIFF_VALID_PIXEL_OUTSIDE_AOI');bandA.push(a);bandB.push(b);if(ma){validA++;sumA+=a;}if(mb){validB++;sumB+=b;}
   }
  }
  need(bandA.length===w*h&&bandB.length===w*h,'TIFF_PIXEL_COUNT');
@@ -215,13 +215,37 @@ export async function retainS2SpatialIndexV1(p:SpatialPreparedV1,original:{bytes
  if(prior.status===404){await guard();need((await ports.objects.putObject({key:receipt.original_key,body:bytes,content_type:'image/tiff',metadata:{'x-amz-meta-sha256':hash}})).status===200,'SPATIAL_PUT');await guard();}
  else need(prior.status===200&&prior.body.equals(bytes),'SPATIAL_EXISTING_OBJECT_MISMATCH');
  await guard();const after=await ports.objects.getObject(receipt.original_key,[200]);await guard();need(after.status===200&&after.body.equals(bytes),'SPATIAL_READBACK_MISMATCH');
- return {receipt,receipt_sha256:digest(receipt)};
+ const receipt_sha256=digest(receipt),manifest=Buffer.from(JSON.stringify(receipt)),manifestKey=receipt.original_key.slice(0,-('raw/'+hash).length)+'receipts/'+receipt_sha256+'.json';
+ await guard();const saved=await ports.objects.getObject(manifestKey,[200,404]);await guard();
+ if(saved.status===404){need((await ports.objects.putObject({key:manifestKey,body:manifest,content_type:'application/json',metadata:{'x-amz-meta-sha256':sha256(manifest)}})).status===200,'SPATIAL_RECEIPT_PUT');await guard();}
+ else need(saved.status===200&&saved.body.equals(manifest),'SPATIAL_RECEIPT_EXISTING_MISMATCH');
+ const persisted=await ports.objects.getObject(manifestKey,[200]);await guard();need(persisted.status===200&&persisted.body.equals(manifest),'SPATIAL_RECEIPT_READBACK');
+ return {receipt,receipt_sha256};
 }
 // Product trusted read-side only; no URL, arbitrary browser object key or PUT.
 // Caller separately resolves a current authorized selection of the receipt.
 export async function readRetainedS2SpatialIndexV1(p:SpatialPreparedV1,selection:{receipt:SpatialReceiptV1;receipt_sha256:string},ports:{assertDisplay:(p:Readonly<SpatialPreparedV1>)=>void|Promise<void>;objects:SpatialObjectReaderV1}){
  const q=structuredClone(p),sel=structuredClone(selection),r=sel.receipt;const guard=async()=>{await ports.assertDisplay(structuredClone(q));};
  await guard();need(/^[a-f0-9]{64}$/.test(r.original_sha256)&&iso(r.retrieved_at)&&Date.parse(r.retrieved_at)<=Date.now()&&Date.parse(r.retrieved_at)>=Date.parse(q.sensing_time_utc)&&digest(r)===sel.receipt_sha256&&digest(spatialReceipt(q,r.original_sha256,r.retrieved_at))===sel.receipt_sha256,'SPATIAL_RECEIPT_MISMATCH');
+ const manifestKey=r.original_key.slice(0,-('raw/'+r.original_sha256).length)+'receipts/'+sel.receipt_sha256+'.json';
+ const manifest=await ports.objects.getObject(manifestKey,[200]);await guard();need(manifest.status===200&&manifest.body.length<=16000&&manifest.body.equals(Buffer.from(JSON.stringify(r))),'SPATIAL_RECEIPT_READBACK');
  const raw=await ports.objects.getObject(r.original_key,[200]);await guard();need(raw.status===200&&Buffer.isBuffer(raw.body)&&raw.body.length<=5_000_000&&sha256(raw.body)===r.original_sha256,'SPATIAL_ORIGINAL_HASH');
  const raster=decodeS2SpatialIndexTiffV1(raw.body,q);await guard();return {...r,receipt_sha256:sel.receipt_sha256,raster,semantics:'SPATIAL_REMOTE_SENSING_INDEX_NOT_ROOT_ZONE_WATER' as const};
+}
+
+// One explicitly selected product and one Process request. Trusted composition
+// must check the original catalog receipt/scope, current source allowance and
+// independent spatial writer grant. No default fetch or token acquisition.
+export async function acquireAndRetainS2SpatialIndexV1(boundary:S2FieldBoundaryV1,catalog:{bytes:Buffer;sha256:string},id:string,ports:{
+ assertCurrent:(p:Readonly<SpatialPreparedV1>)=>void|Promise<void>;
+ loadAccessToken:()=>string|Promise<string>;fetcher:typeof fetch;objects:SpatialObjectWriterV1;
+}){
+ const p=prepareCdseS2SpatialIndexRequestV1(boundary,catalog,id);
+ const guard=async()=>{await ports.assertCurrent(structuredClone(p));};
+ await guard();const token=await ports.loadAccessToken();need(typeof token==='string'&&token.length>40&&!/\s/.test(token),'TOKEN_REQUIRED');await guard();
+ const response=await ports.fetcher(base+'/process/v1',{method:'POST',redirect:'error',signal:AbortSignal.timeout(15000),headers:{authorization:'Bearer '+token,'content-type':'application/json',accept:'image/tiff'},body:JSON.stringify(p.body)});
+ await guard();need(response.ok,'HTTP_'+response.status);need(response.headers.get('content-type')?.split(';')[0]==='image/tiff','SPATIAL_RESPONSE_FORMAT');
+ const reader=response.body?.getReader();need(reader,'SPATIAL_RESPONSE_EMPTY');const chunks:Buffer[]=[];let size=0;
+ try{while(true){const part=await reader.read();if(part.done)break;size+=part.value.length;if(size>5_000_000){await reader.cancel();throw Error('S2_SPATIAL_RESPONSE_LIMIT');}chunks.push(Buffer.from(part.value));}}finally{reader.releaseLock();}
+ await guard();return retainS2SpatialIndexV1(p,{bytes:Buffer.concat(chunks),request_sha256:p.request_sha256,retrieved_at:new Date().toISOString()},ports);
 }

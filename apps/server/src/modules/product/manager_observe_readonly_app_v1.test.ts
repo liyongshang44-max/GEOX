@@ -293,3 +293,6 @@ test('exact field weather refresh reuses provider, bounds requests, fails closed
  await assert.rejects(reader.read(),/COOLDOWN/);assert.equal(calls,2);
  now+=60001;fail=false;assert.equal((await reader.read()).past.length,24);assert.equal(calls,3);
 });
+
+// Run existing offline S2 fixtures through this existing R1 test entry; no additional workflow.
+import '../../services/cdse_s2_field_reference_v1.test.js';

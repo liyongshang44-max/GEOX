@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {deflateSync} from 'node:zlib';
 import {digest,sha256} from '../domain/field/soil_csv_p2_v1.js';
-import {decodeS2SpatialIndexTiffV1,retainS2SpatialIndexV1,readRetainedS2SpatialIndexV1,prepareCdseS2SpatialIndexRequestV1,readCdseS2FieldReferenceV1,readCdseS2FieldSeriesV1,type S2FieldRequestV1,type S2FieldPortsV1} from './cdse_s2_field_reference_v1.js';
+import {acquireAndRetainS2SpatialIndexV1,decodeS2SpatialIndexTiffV1,retainS2SpatialIndexV1,readRetainedS2SpatialIndexV1,prepareCdseS2SpatialIndexRequestV1,readCdseS2FieldReferenceV1,readCdseS2FieldSeriesV1,type S2FieldRequestV1,type S2FieldPortsV1} from './cdse_s2_field_reference_v1.js';
 const id='S2B_MSIL2A_20251210T105309_N0511_R051_T31UET_20251210T130000';
 const id2='S2A_MSIL2A_20251211T105509_N0511_R051_T31UET_20251211T140000';
 const start='2025-12-10T00:00:00.000Z',end='2025-12-11T00:00:00.000Z';
@@ -78,9 +78,17 @@ test('spatial TIFF grid, independent mask, content-addressed original retention 
  const objects=new Map<string,Buffer>();let writes=0,allowed=true;const check=()=>{if(!allowed)throw Error('REVOKED');};
  const store={async getObject(k:string){return objects.has(k)?{status:200,body:Buffer.from(objects.get(k)!)}:{status:404,body:Buffer.alloc(0)};},async putObject(x:{key:string;body:Buffer}){writes++;objects.set(x.key,Buffer.from(x.body));return {status:200};}};
  const original={bytes:out,request_sha256:p.request_sha256,retrieved_at:'2025-12-11T00:00:00.000Z'};
- const sel=await retainS2SpatialIndexV1(p,original,{objects:store,assertCurrent:check});assert.equal(writes,1);
- assert.deepEqual(await retainS2SpatialIndexV1(p,original,{objects:store,assertCurrent:check}),sel);assert.equal(writes,1);
+ const sel=await retainS2SpatialIndexV1(p,original,{objects:store,assertCurrent:check});assert.equal(writes,2);
+ assert.deepEqual(await retainS2SpatialIndexV1(p,original,{objects:store,assertCurrent:check}),sel);assert.equal(writes,2);
  const result=await readRetainedS2SpatialIndexV1(p,sel,{objects:store,assertDisplay:check});assert.equal(result.raster.ndvi.mean,0.5);
  await assert.rejects(readRetainedS2SpatialIndexV1(p,{...sel,receipt_sha256:'0'.repeat(64)},{objects:store,assertDisplay:check}),/RECEIPT_MISMATCH/);
  allowed=false;await assert.rejects(readRetainedS2SpatialIndexV1(p,sel,{objects:store,assertDisplay:check}),/REVOKED/);
+});
+
+test('spatial acquisition makes one guarded Process request; missing authority produces zero calls',async()=>{
+ const q=request(),bytes=Buffer.from(JSON.stringify({type:'FeatureCollection',features:[{collection:'sentinel-2-l2a',id,properties:{datetime:'2025-12-10T10:53:09Z'}}]})),catalog={bytes,sha256:sha256(bytes)},p=prepareCdseS2SpatialIndexRequestV1(q.boundary,catalog,id),{out}=floatGeoTiff(p);
+ let allowed=false,calls=0,keys=0;const objects=new Map<string,Buffer>();
+ const ports={assertCurrent:()=>{if(!allowed)throw Error('REVOKED');},loadAccessToken:()=>{keys++;return 'x'.repeat(60);},fetcher:async(url:unknown,init?:RequestInit)=>{calls++;assert.equal(String(url),'https://sh.dataspace.copernicus.eu/process/v1');assert.equal(digest(JSON.parse(String(init?.body))),p.request_sha256);return new Response(new Uint8Array(out),{headers:{'content-type':'image/tiff'}});},objects:{async getObject(k:string){return objects.has(k)?{status:200,body:Buffer.from(objects.get(k)!)}:{status:404,body:Buffer.alloc(0)};},async putObject(x:{key:string;body:Buffer}){objects.set(x.key,Buffer.from(x.body));return {status:200};}}};
+ await assert.rejects(acquireAndRetainS2SpatialIndexV1(q.boundary,catalog,id,ports),/REVOKED/);assert.equal(keys,0);assert.equal(calls,0);
+ allowed=true;const result=await acquireAndRetainS2SpatialIndexV1(q.boundary,catalog,id,ports);assert.equal(calls,1);assert.equal(keys,1);assert.equal(objects.size,2);assert.equal(result.receipt.original_sha256,sha256(out));
 });
