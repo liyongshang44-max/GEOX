@@ -1,11 +1,10 @@
 // Owner-local, single-cycle composition of the existing S2 producer.
 // No schedule registration, source grant creation/renewal, IAM mutation, DB writes,
 // display publication or production activation. Independent field only.
-import {readFileSync,lstatSync,openSync,closeSync,unlinkSync} from 'node:fs';
+import {readFileSync,lstatSync,fstatSync,openSync,closeSync,unlinkSync} from 'node:fs';
 import {resolve,dirname,join,isAbsolute} from 'node:path';
 import {homedir} from 'node:os';
 import {spawnSync} from 'node:child_process';
-import {createHash} from 'node:crypto';
 import {pathToFileURL} from 'node:url';
 import {customerWorkspaceProfile} from './contract.mjs';
 import {createDatabasePool} from '../../../apps/server/src/infra/database.ts';
@@ -44,6 +43,7 @@ async function main(){
  need(['postgres:','postgresql:'].includes(url.protocol)&&url.hostname==='127.0.0.1'&&url.port==='15435'&&url.pathname==='/landos'&&url.username==='geox_runtime_v1'&&url.password&&!url.search&&!url.hash,'S2_DATABASE_BINDING');
  const pool=createDatabasePool(url.toString());
  let fd;
+ const ownsLock=()=>{try{if(fd===undefined)return false;const a=fstatSync(fd),z=lstatSync(lockPath);return a.isFile()&&z.isFile()&&a.nlink>0&&a.dev===z.dev&&a.ino===z.ino;}catch{return false;}};
  try{
   unchanged();try{fd=openSync(lockPath,'wx',0o600);}catch(e){if(e?.code==='EEXIST')throw Error('S2_INDEPENDENT_CYCLE_BUSY_OR_RECOVERY_REQUIRED');throw e;}
   const boundary=async()=>{
@@ -62,7 +62,7 @@ async function main(){
   // Reject unsupported grid before OAuth, including the existing 512 limit.
   const ring=b.geometry.coordinates[0],xs=ring.map(p=>p[0]),ys=ring.map(p=>p[1]),mid=(Math.min(...ys)+Math.max(...ys))/2;
   need(Math.abs(mid)<80&&Math.ceil((Math.max(...xs)-Math.min(...xs))*111320*Math.cos(mid*Math.PI/180)/10)<=512&&Math.ceil((Math.max(...ys)-Math.min(...ys))*110574/10)<=512,'S2_AOI_GRID_LIMIT');
-  const assertExclusive=key=>{need(fd!==undefined&&key===g.prefix,'S2_INDEPENDENT_EXCLUSIVE_SCOPE');};
+  const assertExclusive=key=>{need(ownsLock()&&key===g.prefix,'S2_INDEPENDENT_EXCLUSIVE_SCOPE');};
   const assertCurrent=async(expected)=>{need(digest(expected)===digest(b),'S2_INDEPENDENT_BOUNDARY_SCOPE');unchanged();assertExclusive(g.prefix);need(digest(await boundary())===digest(b),'S2_CURRENT_BOUNDARY_CHANGED');unchanged();};
   const health=await fetch('http://127.0.0.1:9000/minio/health/ready',{redirect:'error',signal:AbortSignal.timeout(5000)});need(health.status===200,'S2_MINIO_NOT_READY');await health.body?.cancel();await assertCurrent(b);
   // Reuse the original Windows DPAPI mechanism. Distinct, scope-pinned writer
@@ -91,7 +91,7 @@ async function main(){
   const state=await objects.getObject(g.prefix+'/state.json',[200,404]);await assertCurrent(b);
   console.log(JSON.stringify({status:result.status,test_only:true,production_authorized:false,scope:g.scope,boundary_sha256:b.boundary_sha256,boundary_version:b.updated_ts_ms,prefix:g.prefix,state_sha256:state.status===200?sha256(state.body):null,counts,result,display_published:false}));
   if(!['UPDATED','MORE_NEW_SCENES','NO_NEW_SCENES','NOT_DUE'].includes(result.status))process.exitCode=2;
- }finally{try{await pool.end();}finally{if(fd!==undefined){closeSync(fd);unlinkSync(lockPath);}}}
+ }finally{try{await pool.end();}finally{if(fd!==undefined){const owned=ownsLock();closeSync(fd);if(owned)unlinkSync(lockPath);else{console.error('S2_INDEPENDENT_LOCK_IDENTITY_CHANGED');process.exitCode=2;}}}}
 }
 if(process.argv[1]&&pathToFileURL(resolve(process.argv[1])).href===import.meta.url){
  try{await main();}catch(e){const m=String(e?.message??'');console.error(/^(?:S2_[A-Z0-9_]+|CUSTOMER_WORKSPACE_POLICY_INVALID)$/.test(m)?m:'S2_INDEPENDENT_LOCAL_CYCLE_FAILED');process.exitCode=2;}
