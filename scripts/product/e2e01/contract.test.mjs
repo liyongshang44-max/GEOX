@@ -84,6 +84,9 @@ test('gateway derivation preserves literal replacement bytes and imports actual 
  assert(!result.includes("['POST','PATCH'].includes(method)"));
  assert.equal(result.split("['POST','PATCH','PUT'].includes(method)").length,3);
  assert(result.includes('fetch((isManager?managerService:fdwService)+path+url.search,'));
+ const r2Map=deriveGateway(source,{},'file:///contract.mjs',true);
+ assert(r2Map.includes("img-src 'self' data: https://tile.openstreetmap.org https://service.pdok.nl https://tiles.maps.eox.at https://imagery.nationalmap.gov; connect-src 'self' https://service.pdok.nl https://api.pdok.nl https://photon.komoot.io;"));
+ assert(!r2Map.includes("img-src *"));assert(!r2Map.includes("connect-src *"));
  assert.throws(()=>deriveGateway(source.replace("location:'/auth/complete'",""),{},'file:///contract.mjs'),/GATEWAY_SOURCE_ANCHOR_MISMATCH/);
 });
 

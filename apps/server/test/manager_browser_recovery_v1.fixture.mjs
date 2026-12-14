@@ -143,6 +143,22 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     const archive=page.getByRole('region',{name:'田块档案',exact:true}),first=archive.getByRole('region',{name:'首次地图登记',exact:true});
     await first.getByRole('button',{name:'打开地图并绘制边界',exact:true}).click();
     await first.getByText('请放大至田块附近后绘制。',{exact:true}).waitFor();
+    const searchUrl='https://photon.komoot.io/api/**',imageryUrl='https://tiles.maps.eox.at/**';
+    let searchCalls=0;const placeFixture=route=>{searchCalls++;assert.equal(new URL(route.request().url()).searchParams.get('q'),'Fixture public place');return route.fulfill({status:200,headers:{'access-control-allow-origin':'*'},json:{type:'FeatureCollection',features:[{type:'Feature',geometry:{type:'Point',coordinates:[-75.495,39.005]},properties:{name:'Fixture public place'}}]}});};
+    await page.route(searchUrl,placeFixture);await page.route(imageryUrl,provideTile);
+    try{
+     await first.getByLabel('公开地址或地名',{exact:true}).fill('Fixture public place');assert.equal(searchCalls,0);
+     await first.getByRole('button',{name:'搜索地点',exact:true}).click();await first.getByRole('button',{name:'Fixture public place',exact:true}).click();assert.equal(searchCalls,1);
+     await first.getByRole('button',{name:'全球历史卫星图（2016）',exact:true}).click();await first.getByText('2016 年历史影像仅供定位参考，切换普通地图或适用航拍后绘制。',{exact:true}).waitFor();
+     const historic=first.getByLabel('首次田块绘制地图',{exact:true});await historic.click({position:{x:120,y:120}});await first.getByText(/已绘制 0 个顶点/).waitFor();
+     await first.getByRole('button',{name:'普通地图',exact:true}).click();await first.getByText('底图已加载，点击田块边缘绘制，拖动顶点可调整。',{exact:true}).waitFor();
+     console.log('PASS PRODUCT_PUBLIC_PLACE_SEARCH_HISTORICAL_BASEMAP_NO_BOUNDARY_WRITE_TEST_ONLY');
+     const naipUrl='https://imagery.nationalmap.gov/arcgis/rest/services/USGSNAIPImagery/ImageServer/exportImage?**';
+     let naipCalls=0;const naipFixture=route=>{const u=new URL(route.request().url());assert.equal(u.searchParams.get('bboxSR'),'3857');assert.equal(u.searchParams.get('imageSR'),'3857');assert.equal(u.searchParams.get('size'),'256,256');assert.equal(u.searchParams.get('f'),'image');const b=u.searchParams.get('bbox').split(',').map(Number);assert.equal(b.length,4);assert.ok(b.every(Number.isFinite)&&b[0]<b[2]&&b[1]<b[3]);naipCalls++;return provideTile(route);};
+     await page.route(naipUrl,naipFixture);
+     try{await first.getByRole('button',{name:'美国高清航拍（NAIP）',exact:true}).click();await first.getByText('底图已加载，点击田块边缘绘制，拖动顶点可调整。',{exact:true}).waitFor();assert.ok(naipCalls>0);await first.getByRole('button',{name:'普通地图',exact:true}).click();await first.getByText('底图已加载，点击田块边缘绘制，拖动顶点可调整。',{exact:true}).waitFor();}finally{await page.unroute(naipUrl,naipFixture);}
+     console.log('PASS PRODUCT_NAIP_FIXED_MERCATOR_REGIONAL_LAYER_TEST_ONLY');
+    }finally{await page.unroute(searchUrl,placeFixture);await page.unroute(imageryUrl,provideTile);}
     await first.getByText('按坐标定位（可选）',{exact:true}).click();await first.getByLabel('地图定位纬度',{exact:true}).fill('39.005');await first.getByLabel('地图定位经度',{exact:true}).fill('-75.495');
     await first.getByRole('button',{name:'定位地图',exact:true}).click();
     await first.getByText('底图已加载，点击田块边缘绘制，拖动顶点可调整。',{exact:true}).waitFor();
@@ -487,6 +503,18 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     await annual.getByLabel('计划年度',{exact:true}).fill('2028');
     await row.getByRole('button',{name:'打开此田块计划',exact:true}).click();
     await page.getByText('计划版本与历史',{exact:true}).waitFor();
+    const spatial=page.getByRole('region',{name:'当前计划空间资料',exact:true});
+    await spatial.getByText('已登记',{exact:true}).waitFor();
+    await spatial.getByText('100 ha',{exact:true}).waitFor();
+    await spatial.getByText('当前边界版本与资料来源',{exact:true}).click();
+    const currentGeometry=await page.evaluate(p=>fetch(p).then(r=>r.json()),root+'/geometry');
+    await spatial.getByText('边界版本：'+currentGeometry.geometry_updated_ts_ms+' · 摘要：'+currentGeometry.derived_boundary_area.geometry_sha256,{exact:true}).waitFor();
+    if(joint.r2.weather){await spatial.getByText(/来源：Open-Meteo/).waitFor();}
+    await spatial.getByText(/当前天气及卫星参考不等于已捕获的科学决策依据/).waitFor();
+    await spatial.getByRole('button',{name:'核对当前空间资料',exact:true}).click();
+    await spatial.getByText('已登记',{exact:true}).waitFor();
+    assert.equal(overviewWrites,0);
+    console.log('PASS PRODUCT_CURRENT_PLAN_SPATIAL_CONTEXT_NATIVE_READ_NO_WRITE_TEST_ONLY');
     assert.equal(await fieldNav.getByRole('button',{name:'生产季计划',exact:true}).getAttribute('aria-pressed'),'true');
     await farmGo('资源资产');
     const resources=page.getByRole('region',{name:'已保存资源声明清单'});
@@ -847,8 +875,8 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
       await sow.getByRole('button',{name:'确认候选工作草案',exact:true}).click();
       const saveReq=page.waitForRequest(r=>r.url()===origin+mp&&r.method()==='POST');
       const first=await receive('POST',mp,()=>sow.getByRole('button',{name:'保存候选工作草案',exact:true}).click());
-      const body=(await saveReq).postDataJSON();assert.equal(body.production_measure_template,'SOWING');assert.equal(body.production_measure,undefined);assert.equal(body.basis_fact_id,autoBasis.fact_id);assert.equal(first.draft.production_measure.seed_rate_seeds_per_ha,null);assert.equal(first.draft.production_measure.depth_cm,null);
-      const measures=plan.getByRole('region',{name:'已保存生产措施与反馈',exact:true});await measures.getByText('播种方案',{exact:true}).waitFor();
+      const body=(await saveReq).postDataJSON();assert.equal(first.draft.production_source_binding.production_evidence_sha256,autoBasis.basis.manager_production_evidence.result.input_sha256);assert.equal(first.draft.production_source_binding.seasonal_fact_id,selection.seasonal_fact_id);assert.deepEqual(first.draft.production_source_binding.history_refs,selection.historical);assert.equal(body.production_measure_template,'SOWING');assert.equal(body.production_measure,undefined);assert.equal(body.basis_fact_id,autoBasis.fact_id);assert.equal(first.draft.production_measure.seed_rate_seeds_per_ha,null);assert.equal(first.draft.production_measure.depth_cm,null);
+      const measures=plan.getByRole('region',{name:'已保存生产措施与反馈',exact:true});await measures.getByText('播种方案',{exact:true}).waitFor();await measures.getByText('精确措施依据与来源',{exact:true}).click();await measures.getByText('依据版本：'+autoBasis.fact_id+'；生产资料摘要：'+autoBasis.basis.manager_production_evidence.result.input_sha256,{exact:true}).waitFor();
       await sow.getByRole('button',{name:'确认新的后继工作草案',exact:true}).click();await sow.getByLabel('资源安排说明（可选）',{exact:true}).fill('TEST_ONLY revised resource arrangement');
       const successor=await receive('POST',mp,()=>sow.getByRole('button',{name:'保存候选工作草案',exact:true}).click());assert.notEqual(successor.fact_id,first.fact_id);
       await measures.getByText(/TEST_ONLY revised resource arrangement/).waitFor();
