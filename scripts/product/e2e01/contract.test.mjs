@@ -434,7 +434,7 @@ test('independent owner-opened workspace maps real subject to separate farm and 
  const basisEnvPolicy=envPolicy;
  for(const action of ['CAPTURE_DECISION_BASIS','READ_DECISION_BASIS'])
   assert.deepEqual(customerWorkspacePublicEnvironmentSelection(basisEnvPolicy,customerSubject,{...envActor,action},binding,()=>now),{...env,boundary_version:binding.updated_ts_ms,boundary_sha256:binding.boundary_sha256});
- assert.equal(customerWorkspacePublicEnvironmentSelection({...basisEnvPolicy,field_grants:['CAPTURE_DECISION_BASIS','READ_DECISION_BASIS']},customerSubject,{...envActor,action:'CAPTURE_DECISION_BASIS'},binding,()=>now),null);
+ assert.throws(()=>customerWorkspacePublicEnvironmentSelection({...basisEnvPolicy,field_grants:['CAPTURE_DECISION_BASIS','READ_DECISION_BASIS']},customerSubject,{...envActor,action:'CAPTURE_DECISION_BASIS'},binding,()=>now),/CUSTOMER_WORKSPACE_POLICY_INVALID/);
  assert.equal(customerWorkspacePublicEnvironmentSelection(envPolicy,customerSubject,envActor,changedBinding,()=>now).boundary_version,'124');
  const globalEnv={...env,provider:'ISRIC_SOILGRIDS_WCS',approval_ref:'independent-soilgrids-test'};
  assert.deepEqual(customerWorkspacePublicEnvironmentSelection({...policy,r2_public_environment_source:globalEnv},customerSubject,envActor,changedBinding,()=>now),{...globalEnv,boundary_version:'124',boundary_sha256:changedBinding.boundary_sha256});
