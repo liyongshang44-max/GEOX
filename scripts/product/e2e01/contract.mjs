@@ -114,6 +114,7 @@ export function directory(readPolicy,subject,fieldExists,clock=Date.now,r2=false
   return {p,common:{status:'ACTIVE',issuer,subject,canonical_tenant_ref:tenant,membership_ref:membership,mapping_version:a.mapping_version,source_ref:{issuer:'urn:geox:local-owner:e2e01',id:'explicit-land-grants',version:String(p.revision)+':'+hash(JSON.stringify(p))},checked_at:new Date(now).toISOString(),valid_until:new Date(now+15000).toISOString()}};
  };
  const grant=(d,action,fid)=>({...d.common,...scope,actor_id:'fdw_'+subject,field_id:fid,action});
+ const current=(d,assertion)=>{const next=load(assertion);return next&&next.common.source_ref.version===d.common.source_ref.version?next:null;};
  return {
   async resolveLandGrant({assertion,field_id,action}){
    const d=load(assertion);if(!d)return null;
@@ -132,23 +133,27 @@ export function directory(readPolicy,subject,fieldExists,clock=Date.now,r2=false
     if(!deerePolicy(d.p).field_grants.includes(action)||!await fieldExists(deereField))return null;
     const next=load(assertion);return next&&next.common.source_ref.version===d.common.source_ref.version&&deereActive(next.p)?grant(next,action,deereField):null;
    }
-   if(field_id===w123Field&&r2===true&&w123Active(d.p))return w123Policy(d.p).field_grants.includes(action)&&await fieldExists(w123Field)?grant(d,action,w123Field):null;
+   if(field_id===w123Field&&r2===true&&w123Active(d.p)){
+    if(!w123Policy(d.p).field_grants.includes(action)||!await fieldExists(w123Field))return null;
+    const next=current(d,assertion);return next&&w123Active(next.p)&&w123Policy(next.p).field_grants.includes(action)?grant(next,action,w123Field):null;
+   }
    if(historyActions.includes(action)){
     if(field_id!==field||!historyActive(d.p,clock())||!historyPolicy(d.p).actions.includes(action)||!await fieldExists(field))return null;
     const next=load(assertion);if(!next||next.common.source_ref.version!==d.common.source_ref.version||!historyActive(next.p,clock()))return null;
     const g=grant(next,action,field);return {...g,valid_until:new Date(Math.min(Date.parse(g.valid_until),Date.parse(historyPolicy(next.p).expires_at))).toISOString()};
    }
-   return field_id===field&&d.p.phase==='FIELD'&&d.p.field_grants.includes(action)&&await fieldExists(field)?grant(d,action,field):null;
+   if(field_id!==field||d.p.phase!=='FIELD'||!d.p.field_grants.includes(action)||!await fieldExists(field))return null;
+   const next=current(d,assertion);return next&&next.p.phase==='FIELD'&&next.p.field_grants.includes(action)?grant(next,action,field):null;
   },
   async resolveLandInventory({assertion}){
    const d=load(assertion);if(!d)return null;
-   const grants=d.p.phase==='FIELD'&&d.p.field_grants.includes('READ_FIELD_GEOMETRY')&&await fieldExists(field)?[grant(d,'READ_FIELD_GEOMETRY',field)]:[];
-   if(r2===true&&w123Active(d.p)&&w123Policy(d.p).field_grants.includes('READ_FIELD_GEOMETRY')&&await fieldExists(w123Field))grants.push(grant(d,'READ_FIELD_GEOMETRY',w123Field));
-   if(r2===true&&deereActive(d.p)&&deerePolicy(d.p).field_grants.includes('READ_FIELD_GEOMETRY')&&await fieldExists(deereField)){
-    const next=load(assertion);if(!next||next.common.source_ref.version!==d.common.source_ref.version)return null;
-    grants.push(grant(next,'READ_FIELD_GEOMETRY',deereField));
-   }
-   return {...d.common,purpose:'LIST_MANAGED_FIELDS',grants};
+   const fields=[];
+   if(d.p.phase==='FIELD'&&d.p.field_grants.includes('READ_FIELD_GEOMETRY')&&await fieldExists(field))fields.push(field);
+   if(r2===true&&w123Active(d.p)&&w123Policy(d.p).field_grants.includes('READ_FIELD_GEOMETRY')&&await fieldExists(w123Field))fields.push(w123Field);
+   if(r2===true&&deereActive(d.p)&&deerePolicy(d.p).field_grants.includes('READ_FIELD_GEOMETRY')&&await fieldExists(deereField))fields.push(deereField);
+   // A single revision must cover the entire inventory, including empty results.
+   const next=current(d,assertion);if(!next)return null;
+   return {...next.common,purpose:'LIST_MANAGED_FIELDS',grants:fields.map(fid=>grant(next,'READ_FIELD_GEOMETRY',fid))};
   }
  };
 }

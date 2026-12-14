@@ -39,6 +39,32 @@ test('explicit local owner grants independent of creation; revocation and cross 
  policy={...policy,field_grants:[],revision:4};assert.equal(await get(a,field,'UPDATE_FIELD'),null);
 });
 
+
+test('existing directory denies grants and inventory when owner policy changes during field existence check',async()=>{
+ const active={...p,phase:'FIELD',create_status:'REVOKED',field_grants:['READ_FIELD_GEOMETRY','UPDATE_FIELD'],r2_w123_test_field:{field_id:w123Field,status:'ACTIVE',create_status:'REVOKED',field_grants:['READ_FIELD_GEOMETRY','UPDATE_FIELD']}};
+ for(const [fid,action] of [[field,'READ_FIELD_GEOMETRY'],[field,'UPDATE_FIELD'],[w123Field,'READ_FIELD_GEOMETRY'],[w123Field,'UPDATE_FIELD']]){
+  let policy=structuredClone(active);
+  const d=directory(()=>policy,subject,async()=>{policy={...policy,revision:2,field_grants:[],r2_w123_test_field:{...policy.r2_w123_test_field,status:'REVOKED',field_grants:[]}};return true;},Date.now,true);
+  assert.equal(await d.resolveLandGrant({assertion:a,field_id:fid,action}),null);
+ }
+ for(const changedAt of [field,w123Field]){
+  let policy=structuredClone(active);
+  const d=directory(()=>policy,subject,async fid=>{if(fid===changedAt)policy={...policy,revision:2,field_grants:[],r2_w123_test_field:{...policy.r2_w123_test_field,status:'REVOKED',field_grants:[]}};return true;},Date.now,true);
+  assert.equal(await d.resolveLandInventory({assertion:a}),null);
+ }
+ // A same-revision content change is also denied; revision alone is not sufficient.
+ let policy=structuredClone(active);
+ const changed=directory(()=>policy,subject,async()=>{policy={...policy,field_grants:[]};return false;},Date.now,true);
+ assert.equal(await changed.resolveLandInventory({assertion:a}),null);
+ // Stable policy still permits only the explicitly granted fields/actions.
+ policy=structuredClone(active);
+ const stable=directory(()=>policy,subject,async()=>true,Date.now,true);
+ assert.deepEqual((await stable.resolveLandInventory({assertion:a})).grants.map(g=>g.field_id),[field,w123Field]);
+ assert.equal(await stable.resolveLandGrant({assertion:a,field_id:'foreign',action:'READ_FIELD_GEOMETRY'}),null);
+ assert.equal(await stable.resolveLandGrant({assertion:a,field_id:field,action:'READ_FIELD_WORK_RECORD'}),null);
+ assert.equal((await stable.resolveLandGrant({assertion:a,field_id:field,action:'UPDATE_FIELD'})).field_id,field);
+});
+
 import {deriveGateway} from './gateway-derive.mjs';
 test('gateway derivation preserves literal replacement bytes and imports actual route contract',()=>{
  const source=[
