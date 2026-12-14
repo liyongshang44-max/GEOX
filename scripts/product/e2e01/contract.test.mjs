@@ -494,7 +494,7 @@ test('independent scientific source reader binds exact authorized records and pr
  policy={...policy,r2_production_science_sources:[{...grant,mode:'RETAINED'},{...grant,boundary_sha256:boundary.boundary_sha256,boundary_version:boundary.boundary_version,source_sha256:next}]};
  const old=await reader({...actor,action:'READ_DECISION_BASIS'},program,evidence,null,'REPLAY',capture.selection);assert.deepEqual(old.inputs,capture.inputs);assert.deepEqual(old.selection,capture.selection);
  const current=await reader(actor,program,evidence,null,'CURRENT');assert.equal(current.selection[0].sha256,next);assert.notDeepEqual(current.selection,capture.selection);
- policy={...policy,r2_production_science_sources:[{...grant,mode:'RETAINED',status:'REVOKED'},{...grant,...boundary,source_sha256:next}]};
+ policy={...policy,r2_production_science_sources:[{...grant,mode:'RETAINED',status:'REVOKED'},{...grant,boundary_sha256:boundary.boundary_sha256,boundary_version:boundary.boundary_version,source_sha256:next}]};
  assert.equal(await reader({...actor,action:'READ_DECISION_BASIS'},program,evidence,null,'REPLAY',capture.selection),null);assert.throws(old.assertCurrent,/CUSTOMER_PRODUCTION_SCIENCE_SOURCE_NOT_CURRENT/);
  for(const bad of [{...fixtureSite,scope:{...sc,field_id:field}},{...fixtureSite,season_id:'other-season'},{...fixtureSite,issued_at:new Date(now+1000).toISOString()},{...fixtureSite,evidence_kind:'ISOLATED_FIXTURE'}]){
   const sha=store(bad);policy={...policy,r2_production_science_sources:[{...grant,boundary_sha256:boundary.boundary_sha256,boundary_version:boundary.boundary_version,source_sha256:sha}]};await assert.rejects(reader(actor,program,evidence,null,'CAPTURE'),/CUSTOMER_PRODUCTION_SCIENCE_SOURCE_NOT_CURRENT/);
