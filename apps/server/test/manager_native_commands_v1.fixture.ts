@@ -832,6 +832,19 @@ try{
  assert.equal(o5h.phases.find((x:any)=>x.phase==='PREPARATION').measures.find((x:any)=>x.code==='REVIEW_HISTORICAL_PRODUCTION').status,'RECORDED_DECLARATION');
  assert.equal((await req('GET',singlePath+'?view=production-plan&fact_id='+singlePlan.fact_id)).statusCode,409);
  historicalEnabled=false;const noHistory=await req('GET',o5historyPath);assert.equal(noHistory.statusCode,200,noHistory.body);assert.equal(noHistory.json().item.production_plan.sources.historical,null);assert.equal(noHistory.json().item.production_plan.sources.history_status,'NOT_AUTHORIZED');historicalEnabled=true;
+ {
+ const cmd={program_id:currentSingle.payload.program_id,program_fact_id:currentSingle.fact_id,request_id:'o5-historical-production-basis',production_evidence:{seasonal_fact_id:null,historical:[{season_id:hs,fact_id:h2.json().item.fact_id}]}};
+ grants.add('READ_PRODUCTION_INPUTS');
+ const deniedPrior=await req('POST',r2Path+'/decision-bases',{...cmd,request_id:'o5-prior-stale',production_evidence:{...cmd.production_evidence,historical:[{season_id:hs,fact_id:hf}]}});
+ assert.equal(deniedPrior.statusCode,409,deniedPrior.body);
+ const captured=await req('POST',r2Path+'/decision-bases',cmd);assert.equal(captured.statusCode,200,captured.body);
+ const retained=captured.json().item,projection=retained.basis.production_evidence.projection;
+ assert.equal(projection.historical_records[0].fact_id,h2.json().item.fact_id);assert.equal(projection.historical_records[0].harvested_mass,11.5);
+ assert.equal(projection.historical_records[0].original_base64,undefined);assert.equal(projection.action_authority,false);
+ historicalEnabled=false;assert.equal((await req('GET',r2Path+'/decision-bases/'+retained.fact_id)).statusCode,403);historicalEnabled=true;
+ assert.deepEqual((await req('GET',r2Path+'/decision-bases/'+retained.fact_id)).json().item,retained);
+ grants.delete('READ_PRODUCTION_INPUTS');
+ }
  const historicCount=async()=>Number((await admin.query("SELECT count(*) FROM public.facts WHERE source='manager/historical-production/v1'")).rows[0].count);
  assert.equal(await historicCount(),2);
  historicalEnabled=false;assert.equal((await req('GET',historyPath)).statusCode,403);assert.equal((await req('POST',historyPath,h2Input)).statusCode,403);historicalEnabled=true;
@@ -917,12 +930,33 @@ try{
  assert.equal(o5.sources.archive.fact_id,validRef.long_term_archive_fact_id);assert.equal(o5.sources.archive.water_facilities[0].flow_m3_per_h,200);
  assert.equal(o5.sources.science.basis_fact_id,w2HighBasis.fact_id);
  const priorWork=o5.works.find((x:any)=>x.fact_id===w2SecondWork.fact_id);assert.deepEqual(priorWork.window,w2Window);assert.equal(priorWork.status,'PREVIOUS_VERSION_DRAFT');
+ assert.equal(priorWork.effective_status,'MANAGER_FEEDBACK_RECORDED');assert.equal(priorWork.feedback.decision,'MAINTAIN');assert.equal(priorWork.feedback.successor_program_fact_id,o5Current.fact_id);assert.equal(priorWork.feedback.successor_basis_fact_id,w2HighBasis.fact_id);assert.equal(priorWork.feedback.sampling_execution,'NOT_ESTABLISHED');
+ assert.ok(o5.phases[0].measures.some((m:any)=>m.status==='MANAGER_FEEDBACK_RECORDED'&&m.feedback?.successor_basis_fact_id===w2HighBasis.fact_id));
+ assert.ok(!o5.phases[0].measures.some((m:any)=>m.code==='SOIL_LAB_FOLLOWUP'));
  assert.ok(o5.phases.every((phase:any)=>phase.measures.every((m:any)=>m.scientific_window===null&&m.action_authority===false)));
  grants.delete('READ_PRODUCTION_INPUTS');const noSeasonal=await req('GET',o5path);assert.equal(noSeasonal.statusCode,200,noSeasonal.body);assert.equal(noSeasonal.json().item.production_plan.seed,null);assert.equal(noSeasonal.json().item.production_plan.water,null);assert.equal(noSeasonal.json().item.production_plan.sources.seasonal_status,'NOT_AUTHORIZED');grants.add('READ_PRODUCTION_INPUTS');
  grants.delete('READ_FIELD_ASSET_ARCHIVE');const noArchive=await req('GET',o5path);assert.equal(noArchive.statusCode,200,noArchive.body);assert.equal(noArchive.json().item.production_plan.sources.archive,null);grants.add('READ_FIELD_ASSET_ARCHIVE');
  grants.delete('READ_DECISION_BASIS');const noBasis=await req('GET',o5path);assert.equal(noBasis.statusCode,200,noBasis.body);assert.equal(noBasis.json().item.production_plan.sources.science,null);assert.deepEqual(noBasis.json().item.production_plan.works,[]);grants.add('READ_DECISION_BASIS');
  assert.equal((await admin.query('SELECT count(*)::int AS n FROM public.facts')).rows[0].n,o5Before);
  proof('FOP_NATIVE_PG_O5_CURRENT_PLAN_SOURCE_WORK_CONSUMPTION_READ_ONLY_TEST_ONLY');
+ { // Capture exact current source, correct it, then replay the retained original.
+ const cmd={program_id:o5Current.payload.program_id,program_fact_id:o5Current.fact_id,request_id:'o5-exact-seed-basis',production_evidence:{seasonal_fact_id:linked.json().item.fact_id,historical:[]},soil_report:{document_id:w2Id,revision:corrected.revision,candidate_sha256:corrected.candidate_sha256}};
+ const captured=await req('POST',w2Path+'/decision-bases',cmd);assert.equal(captured.statusCode,200,captured.body);
+ const exactBasis=captured.json().item,ev=exactBasis.basis.production_evidence.projection;
+ assert.equal(ev.seasonal_ref.fact_id,linked.json().item.fact_id);assert.equal(ev.seed.lot_code,'fixture-lot');assert.equal(ev.seed.original_base64,undefined);assert.match(ev.input_sha256,/^[a-f0-9]{64}$/);
+ const read=()=>req('GET',w2Path+'/decision-bases/'+exactBasis.fact_id);
+ assert.deepEqual((await read()).json().item,exactBasis);
+ const newInput={...validRef,request_id:'o5-seed-correction',expected_fact_id:linked.json().item.fact_id,correction_reason:'TEST_ONLY seed correction',seed:{...validRef.seed,lot_code:'fixture-lot-corrected'}};
+ const newSave=await req('POST',inputs,newInput);assert.equal(newSave.statusCode,200,newSave.body);
+ assert.deepEqual((await read()).json().item,exactBasis);
+ const stalePlan=await req('GET',o5path);assert.equal(stalePlan.statusCode,200,stalePlan.body);assert.equal(stalePlan.json().item.production_plan.sources.production_basis.seasonal_state,'SOURCE_CHANGED_REEVALUATION_REQUIRED');
+ assert.equal((await req('POST',w2Path+'/decision-bases',{...cmd,request_id:'o5-reject-stale-basis'})).statusCode,409);
+ const successor=await req('POST',w2Path+'/decision-bases',{...cmd,request_id:'o5-new-basis',production_evidence:{seasonal_fact_id:newSave.json().item.fact_id,historical:[]}});
+ assert.equal(successor.statusCode,200,successor.body);assert.equal(successor.json().item.basis.production_evidence.projection.seed.lot_code,'fixture-lot-corrected');assert.notEqual(successor.json().item.basis.production_evidence.projection.input_sha256,ev.input_sha256);
+ grants.delete('READ_PRODUCTION_INPUTS');assert.equal((await read()).statusCode,403);grants.add('READ_PRODUCTION_INPUTS');
+ proof('FOP_NATIVE_PG_ADR240_EXACT_PRODUCTION_BASIS_CAPTURE_REPLAY_REVOKE_TEST_ONLY');
+ }
+ proof('FOP_NATIVE_PG_O5_FEEDBACK_SUCCESSOR_AND_REFERENCE_CANDIDATE_READBACK_TEST_ONLY');
  grants.delete('READ_FIELD_ASSET_ARCHIVE');assert.equal((await req('POST',inputs,validRef)).statusCode,403);grants.add('READ_FIELD_ASSET_ARCHIVE');
  grants.delete('WRITE_FIELD_ASSET_ARCHIVE');assert.equal((await req('POST',archivePath,longCorrection)).statusCode,403);
  assert.equal((await admin.query("SELECT count(*)::int AS n FROM public.facts WHERE source='manager/field-asset-archive/v1'")).rows[0].n,3);
