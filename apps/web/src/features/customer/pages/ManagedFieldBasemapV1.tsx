@@ -70,3 +70,71 @@ export default function ManagedFieldBasemapV1({geometry,fallback}:{geometry:Geom
   {layer==='osm'?<p className="managedFieldBasemapNoteV1">© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap contributors</a> · <a href="https://www.openstreetmap.org/fixthemap" target="_blank" rel="noreferrer">{t('报告地图问题','Report a map issue')}</a></p>:<p className="managedFieldBasemapNoteV1"><a href="https://www.beeldmateriaal.nl/" target="_blank" rel="noreferrer">PDOK / Samenwerkingsverband Beeldmateriaal</a> · <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">CC BY 4.0</a> · {t('最新公开航拍图层，不代表实时影像。','Latest public aerial layer, not live imagery.')}</p>}
  </div>;
 }
+
+
+// First-boundary editor uses the same verified Leaflet distribution and fixed existing
+// public basemap contracts. No geometry, source credential or customer ID is sent to tiles.
+type DrawPoint=[number,number];
+export function estimateDrawnAreaHaV1(points:DrawPoint[]):number|null{
+ if(points.length<3)return null;
+ const rad=Math.PI/180;let s=0;
+ for(let i=0;i<points.length;i++){const a=points[i],b=points[(i+1)%points.length],d=b[0]-a[0];if(Math.abs(d)>180||Math.abs(a[1])>85.05112878)return null;s+=d*rad*(Math.sin(a[1]*rad)+Math.sin(b[1]*rad));}
+ const ha=Math.abs(s)*6371008.8**2/2/10000;return Number.isFinite(ha)&&ha>0?ha:null;
+}
+export function FirstFieldMapV1({points,onPoints,disabled,onReady}:{points:DrawPoint[];onPoints:(p:DrawPoint[])=>void;disabled:boolean;onReady:(ready:boolean)=>void}){
+ const canvas=React.useRef<HTMLDivElement>(null),map=React.useRef<LeafletMapV1|null>(null),api=React.useRef<Awaited<ReturnType<typeof loadLeafletV1>>|null>(null);
+ const [ready,setReady]=React.useState(false),[layer,setLayer]=React.useState<Layer>('osm'),[status,setStatus]=React.useState<Status>('loading'),[zoom,setZoom]=React.useState(2),[retry,setRetry]=React.useState(0),[locating,setLocating]=React.useState(false),[notice,setNotice]=React.useState(''),[lat,setLat]=React.useState(''),[lon,setLon]=React.useState('');
+ const current=React.useRef({points,onPoints,disabled,onReady});current.current={points,onPoints,disabled,onReady};
+ const tileState=React.useRef<Status>('loading'),alive=React.useRef(false);
+ const coordinate=(p:{lat:number;lng:number}):DrawPoint|null=>Number.isFinite(p.lat)&&Number.isFinite(p.lng)&&Math.abs(p.lat)<=85.05112878&&Math.abs(p.lng)<=180?[Math.round(p.lng*1e7)/1e7,Math.round(p.lat*1e7)/1e7]:null;
+ const canEdit=()=>!current.current.disabled&&tileState.current==='ready'&&(map.current?.getZoom()??0)>=14;
+ const changeStatus=(value:Status)=>{tileState.current=value;setStatus(value);current.current.onReady(value==='ready');};
+ React.useEffect(()=>{
+  let active=true,m:LeafletMapV1|undefined,observer:ResizeObserver|undefined;alive.current=true;
+  const click=(e:{latlng:{lat:number;lng:number}})=>{if(!canEdit())return;const p=coordinate(e.latlng),old=current.current.points;if(p&&old.length<500&&!old.some(v=>v[0]===p[0]&&v[1]===p[1]))current.current.onPoints([...old,p]);};
+  const move=()=>{if(m)setZoom(m.getZoom());};
+  void (async()=>{try{const L=await loadLeafletV1();if(!active||!canvas.current)return;
+   m=L.map(canvas.current,{minZoom:2,maxZoom:21,worldCopyJump:false,scrollWheelZoom:true,attributionControl:true});
+   map.current=m;api.current=L;m.setView([0,0],2,{animate:false});m.on('click',click);m.on('zoomend',move);L.control.scale({imperial:false,metric:true}).addTo(m);
+   observer=new ResizeObserver(()=>m?.invalidateSize({pan:false}));observer.observe(canvas.current);setReady(true);
+  }catch{if(active){m?.remove();map.current=null;api.current=null;changeStatus('unavailable');setNotice('地图引擎暂不可用，可使用已有边界文件导入。');}}})();
+  return()=>{active=false;alive.current=false;observer?.disconnect();m?.off('click',click);m?.off('zoomend',move);m?.remove();map.current=null;api.current=null;};
+ },[]);
+ React.useEffect(()=>{
+  const m=map.current,L=api.current;if(!ready||!m||!L)return;
+  let active=true,tiles:LeafletTileLayerV1|undefined,timer:number|undefined,loaded=0,errors=0;
+  const abort=new AbortController();changeStatus('loading');setNotice('');
+  const clear=()=>{if(timer!==undefined){window.clearTimeout(timer);timer=undefined;}};
+  const fail=()=>{if(active){clear();changeStatus('unavailable');setNotice('当前底图未能加载或不在覆盖范围，请切换底图或重试。');}};
+  const begin=()=>{if(!active)return;loaded=0;errors=0;changeStatus('loading');clear();timer=window.setTimeout(fail,15000);};
+  const attach=(t:LeafletTileLayerV1)=>{if(!active)return;tiles=t;t.on('loading',begin);t.on('tileload',()=>{if(active)loaded++;});t.on('tileerror',()=>{if(active)errors++;});t.on('load',()=>{if(!active)return;clear();if(loaded>0&&errors===0){changeStatus('ready');setNotice('');}else fail();});t.addTo(m);};
+  begin();
+  void (async()=>{try{
+   if(layer==='osm'){attach(L.tileLayer(OSM_TILES_V1,{maxNativeZoom:19,maxZoom:21,noWrap:true,keepBuffer:1,referrerPolicy:'origin',attribution:'&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'}));return;}
+   const c=await loadPdokTileContractV1(abort.signal);if(!active)return;
+   // Never turn the Dutch aerial layer into a purported global imagery service.
+   const center=m.getCenter();if(!c.coverage||center.lng<c.coverage[0]||center.lat<c.coverage[1]||center.lng>c.coverage[2]||center.lat>c.coverage[3]){fail();return;}
+   const t=L.tileLayer('',{minNativeZoom:c.minZoom,maxNativeZoom:c.maxZoom,maxZoom:21,noWrap:true,keepBuffer:1,referrerPolicy:'origin',attribution:'PDOK / Samenwerkingsverband Beeldmateriaal · <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>'});
+   t.getTileUrl=(p:LeafletCoordsV1)=>pdokTileUrlV1(c,p.z,p.x,p.y);attach(t);
+  }catch{fail();}})();
+  return()=>{active=false;abort.abort();clear();tileState.current='loading';if(tiles){tiles.off();if(m.hasLayer(tiles))m.removeLayer(tiles);}};
+ },[ready,layer,retry]);
+ React.useEffect(()=>{
+  const m=map.current,L=api.current;if(!ready||!m||!L)return;
+  const layers:{remove():unknown}[]=[],positions=points.map(([x,y]):[number,number]=>[y,x]);
+  if(points.length>1)layers.push((points.length>=3?L.polygon(positions,{color:'#147d50',weight:3,fillOpacity:0.2,interactive:false}):L.polyline(positions,{color:'#147d50',weight:3,interactive:false})).addTo(m));
+  positions.forEach((p,i)=>{const marker=L.marker(p,{draggable:!disabled&&status==='ready'&&zoom>=14,bubblingMouseEvents:false,icon:L.divIcon({className:'gxBoundaryVertex',html:'<span style="display:block;width:12px;height:12px;border:2px solid white;border-radius:50%;background:#147d50"></span>',iconSize:[16,16],iconAnchor:[8,8]})}).addTo(m);
+   marker.on('dragend',()=>{const next=coordinate(marker.getLatLng()),old=current.current.points;if(!canEdit()||!next||old.some((v,j)=>j!==i&&v[0]===next[0]&&v[1]===next[1])){current.current.onPoints([...old]);return;}current.current.onPoints(old.map((v,j)=>j===i?next:v));});layers.push(marker);});
+  return()=>{layers.forEach(l=>l.remove());};
+ },[ready,points,disabled,status,zoom]);
+ const locate=()=>{if(!navigator.geolocation){setNotice('浏览器不支持当前位置定位。请移动地图找地。');return;}setLocating(true);navigator.geolocation.getCurrentPosition(p=>{if(!alive.current)return;setLocating(false);const next=coordinate({lat:p.coords.latitude,lng:p.coords.longitude});if(!next){setNotice('当前位置超出地图范围。');return;}map.current?.setView([next[1],next[0]],17,{animate:false});},()=>{if(alive.current){setLocating(false);setNotice('未能取得当前位置。可移动地图或输入坐标。');}},{enableHighAccuracy:false,timeout:10000,maximumAge:60000});};
+ const go=()=>{const p=lat.trim()&&lon.trim()?coordinate({lat:Number(lat),lng:Number(lon)}):null;if(!p){setNotice('请输入有效的纬度、经度。');return;}map.current?.setView([p[1],p[0]],17,{animate:false});};
+ return <div className="managedFieldBasemapV1" data-basemap-status={status}>
+  <div className="managedFieldBasemapControlsV1"><button type="button" disabled={!ready||disabled} aria-pressed={layer==='osm'} onClick={()=>{changeStatus('loading');setLayer('osm');setRetry(n=>n+1);}}>普通地图</button><button type="button" disabled={!ready||disabled} aria-pressed={layer==='pdok'} onClick={()=>{changeStatus('loading');setLayer('pdok');setRetry(n=>n+1);}}>荷兰航空影像（PDOK）</button><button type="button" disabled={!ready||disabled||locating} onClick={locate}>定位当前位置</button></div>
+  <div ref={canvas} className="managedFieldBasemapCanvasV1" aria-label="首次田块绘制地图"/>
+  <p role="status">{status==='ready'?zoom>=14?'底图已加载，点击田块边缘绘制，拖动顶点可调整。':'请放大至田块附近后绘制。':status==='loading'?'正在读取底图…':'底图暂不可用，暂停绘制。'}</p>
+  {notice&&<p role="status">{notice}</p>}
+  <details><summary>按坐标定位（可选）</summary><div className="managedFieldBasemapControlsV1"><label>纬度<input aria-label="地图定位纬度" value={lat} onChange={e=>setLat(e.target.value)}/></label><label>经度<input aria-label="地图定位经度" value={lon} onChange={e=>setLon(e.target.value)}/></label><button type="button" disabled={!ready||disabled} onClick={go}>定位地图</button></div></details>
+  <p className="managedFieldBasemapNoteV1">拖动、缩放地图查找田块；底图只供位置参考，不是测绘或权属证明。瓦片服务收到视图位置及浏览器来源，不发送田块编号、完整边界或 GEOX 凭据。PDOK 航空影像仅覆盖适用地区，不代表实时卫星影像。</p>
+ </div>;
+}

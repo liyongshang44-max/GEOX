@@ -133,6 +133,35 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
    await farmGo('田块');await enterField();
    assert.equal(await farmNav.isVisible(),false);
    await fieldNav.getByRole('button',{name:'总览',exact:true}).click();assert.equal(await page.getByRole('button',{name:'已确定玉米 · 新建计划季',exact:true}).isVisible(),false);
+   if(joint.r2.firstMap){
+    // Mock public tile transport only; Leaflet, native PUT and PG readback remain actual.
+    const tilePattern='https://tile.openstreetmap.org/**';
+    const tile=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR1sAAAAASUVORK5CYII=','base64');
+    const provideTile=route=>route.fulfill({status:200,contentType:'image/png',body:tile});
+    await page.route(tilePattern,provideTile);
+    await page.getByRole('button',{name:'登记田块边界',exact:true}).click();
+    const archive=page.getByRole('region',{name:'田块档案',exact:true}),first=archive.getByRole('region',{name:'首次地图登记',exact:true});
+    await first.getByRole('button',{name:'打开地图并绘制边界',exact:true}).click();
+    await first.getByText('请放大至田块附近后绘制。',{exact:true}).waitFor();
+    await first.getByText('按坐标定位（可选）',{exact:true}).click();await first.getByLabel('地图定位纬度',{exact:true}).fill('39.005');await first.getByLabel('地图定位经度',{exact:true}).fill('-75.495');
+    await first.getByRole('button',{name:'定位地图',exact:true}).click();
+    await first.getByText('底图已加载，点击田块边缘绘制，拖动顶点可调整。',{exact:true}).waitFor();
+    const map=first.getByLabel('首次田块绘制地图',{exact:true});await map.scrollIntoViewIfNeeded();
+    const size=await map.boundingBox();assert.ok(size&&size.width>200&&size.height>200);
+    let writes=0;const watch=r=>{if(r.url()===origin+root&&r.method()==='PUT')writes++;};page.on('request',watch);
+    for(const [x,y] of [[.30,.30],[.65,.30],[.65,.65],[.30,.65]])await map.click({position:{x:Math.floor(size.width*x),y:Math.floor(size.height*y)}});
+    await first.getByText(/已绘制 4 个顶点/).waitFor();await first.getByRole('button',{name:'撤销顶点',exact:true}).click();await first.getByText(/已绘制 3 个顶点/).waitFor();
+    await map.click({position:{x:Math.floor(size.width*.30),y:Math.floor(size.height*.65)}});await first.getByText(/已绘制 4 个顶点/).waitFor();
+    await first.getByRole('button',{name:'完成绘制并预览',exact:true}).click();await archive.getByRole('region',{name:'待确认边界预览'}).waitFor();assert.equal(writes,0);
+    await archive.getByRole('button',{name:'确认保存边界',exact:true}).click();await archive.getByText(/边界已保存并完成原生回读/).waitFor();assert.equal(writes,1);
+    const saved=await page.evaluate(p=>fetch(p).then(r=>r.json()),root+'/geometry');assert.equal(saved.geometry.type,'Polygon');assert.equal(saved.geometry.coordinates[0].length,5);assert.ok(saved.derived_boundary_area?.area_ha>0);
+    await farmGo('田块');await enterField();await fieldNav.getByRole('button',{name:'田块档案',exact:true}).click();await page.getByRole('region',{name:'已登记边界预览'}).waitFor();
+    const reread=await page.evaluate(p=>fetch(p).then(r=>r.json()),root+'/geometry');assert.deepEqual(reread.geometry,saved.geometry);assert.equal(reread.field_updated_ts_ms,saved.field_updated_ts_ms);assert.equal(writes,1);page.off('request',watch);
+    console.log('PASS PRODUCT_FIRST_FIELD_MAP_DRAW_NATIVE_SAVE_REOPEN_TEST_ONLY');
+    await page.unroute(tilePattern,provideTile);
+    // Restore the original precise synthetic fixture for all existing downstream tests.
+    await joint.r2.firstMap.restoreOriginal();await page.getByRole('button',{name:'重新读取田块档案',exact:true}).click();await tab('总览',false);
+   }
    if(joint.r2.weather){
     const weather=page.getByRole('region',{name:'田块天气预报',exact:true}),url=origin+root+'/weather-context';
     await weather.getByText(/来源：Open-Meteo/).waitFor();
