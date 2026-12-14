@@ -17,6 +17,7 @@ import { registerManagerNativeReviewV1, type ManagerNativeReviewConfigV1 } from 
 import { registerManagerContextFollowupV1 } from '../../routes/manager_context_followup_v1.js';
 
 import {registerManagerRecordedFieldContextV1,type ManagerRecordedFieldContextConfigV1} from '../../routes/manager_recorded_field_context_v1.js';
+import {registerManagerFieldWorkRecordsV1} from '../../routes/manager_field_work_records_v1.js';
 import {registerManagerProductionInputsV1} from '../../routes/manager_production_inputs_v1.js';
 import {registerManagerFieldResourcesV1} from '../../routes/manager_field_resources_v1.js';
 import { registerManagerLandInventoryV1 } from '../../routes/manager_land_inventory_v1.js';
@@ -31,7 +32,7 @@ import type { HistoricalForecastConfigV1 } from '../../product_projection/custom
 import {registerManagerAdrEvidenceV1} from '../../routes/manager_adr_evidence_v1.js';
 import type {CustomerEvidenceResolverV1} from '../../product_projection/customer/manager_adr_evidence_v1.js';
 
-export type ManagerPilotCompositionV1 = Parameters<typeof createManagerAuthorizerV1>[0] & { adrNativeReview?: ManagerNativeReviewConfigV1; resolveAdrCustomerEvidence?: CustomerEvidenceResolverV1; resolveScientificResultDisplay?: ScientificResultDisplayResolverV1; ownerNativeScientific?: OwnerNativeScientificConfigV1; observationHistory?: ManagerObservationHistoryConfigV1; customerNativeTwin?: ManagerNativeTwinConfigV1; historicalForecast?: HistoricalForecastConfigV1; researchScenario?: ManagerResearchConfigV1; r2DecisionWorkbench?: "TEST_ONLY"; r2BasisSources?: ManagerBasisSourcesV1; r2RecordedContext?: ManagerRecordedFieldContextConfigV1; r2FieldImport?: ManagerFieldImportResolverV1 };
+export type ManagerPilotCompositionV1 = Parameters<typeof createManagerAuthorizerV1>[0] & { adrNativeReview?: ManagerNativeReviewConfigV1; resolveAdrCustomerEvidence?: CustomerEvidenceResolverV1; resolveScientificResultDisplay?: ScientificResultDisplayResolverV1; ownerNativeScientific?: OwnerNativeScientificConfigV1; observationHistory?: ManagerObservationHistoryConfigV1; customerNativeTwin?: ManagerNativeTwinConfigV1; historicalForecast?: HistoricalForecastConfigV1; researchScenario?: ManagerResearchConfigV1; r2DecisionWorkbench?: "TEST_ONLY"; r2BasisSources?: ManagerBasisSourcesV1; r2RecordedContext?: ManagerRecordedFieldContextConfigV1; r2FieldImport?: ManagerFieldImportResolverV1; r2PassiveFieldWork?: 'TEST_ONLY' };
 
 // Trusted composition only. No environment switch or legacy credential fallback.
 export function registerManagerPilotModuleV1(app: FastifyInstance, pool: Pool, config: ManagerPilotCompositionV1) {
@@ -53,6 +54,7 @@ export function registerManagerPilotModuleV1(app: FastifyInstance, pool: Pool, c
   if(config.r2DecisionWorkbench==="TEST_ONLY"){
     registerManagerFieldResourcesV1(app,pool,authority);
     registerManagerProductionInputsV1(app,pool,authority);
+    if(config.r2PassiveFieldWork==='TEST_ONLY')registerManagerFieldWorkRecordsV1(app,pool,authority);
     registerManagerDecisionWorkbenchV1(app,pool,authority,config.r2BasisSources,config.customerNativeTwin);
     registerManagerRecordedFieldContextV1(app,pool,authority,config.r2RecordedContext);
   }
