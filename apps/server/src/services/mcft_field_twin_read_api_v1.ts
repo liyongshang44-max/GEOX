@@ -48,7 +48,7 @@ import {
 } from "../repositories/field_twin_read_model/postgres_field_twin_s4_repository_v1.js";
 import { PostgresFieldTwinSnapshotRepositoryV1, type PostgresFieldTwinSnapshotContextV1 } from "../repositories/field_twin_read_model/postgres_field_twin_snapshot_repository_v1.js";
 import { readCustomerNativeRuntimeSnapshotV1,type CustomerNativeExactPairV1 } from "../repositories/field_twin_read_model/postgres_customer_native_runtime_read_repository_v1.js";
-import { executePv03PersistedPredictionScenariosV1,type Pv03IrrigationScenarioV1 } from "../domain/twin_runtime/pure_72h_forecast_math_v1.js";
+import { projectCustomerNativeScenarioComparisonV1,executePv03PersistedPredictionScenariosV1,type Pv03IrrigationScenarioV1 } from "../domain/twin_runtime/pure_72h_forecast_math_v1.js";
 import { validateCustomerScalarRuntimeConfigV1,type CustomerScalarRuntimeConfigV1 } from "../domain/twin_runtime/customer_scalar_runtime_config_v1.js";
 
 export type McftFieldTwinReadRequestV1 = {
@@ -397,7 +397,7 @@ export class PostgresMcftFieldTwinReadApiV1 implements McftFieldTwinReadApiV1 {
         original_forecast:read.forecast as unknown as Parameters<typeof executePv03PersistedPredictionScenariosV1>[0]["original_forecast"],
         alternatives:request.alternatives,
       });
-      const result={...scenario,runtime_chain_id:runtimeChainId,state_record:read.state_record,forecast_record:read.forecast_record};
+      const result={...scenario,production_comparison:projectCustomerNativeScenarioComparisonV1(scenario),runtime_chain_id:runtimeChainId,state_record:read.state_record,forecast_record:read.forecast_record};
       return {...result,scenario_set_hash:semanticHashV1(result)};
     });
   }
