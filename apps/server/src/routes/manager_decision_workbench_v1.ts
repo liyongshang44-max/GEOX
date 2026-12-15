@@ -81,11 +81,28 @@ export function registerManagerDecisionWorkbenchV1(app:FastifyInstance,pool:Pool
  };
  // Bind exact source versions with the same independent Manager read actions
  // used by the original seasonal/historical readers. No client facts or source grants.
- const sourceConfig=(req:FastifyRequest,c:PoolClient,addCheck:(check:()=>void)=>void):ManagerBasisSourcesV1=>({
+ const sourceConfig=(req:FastifyRequest,c:PoolClient,addCheck:(check:()=>void)=>void):ManagerBasisSourcesV1=>{
+   // The existing authorized seasonal reader already returns the actual PG
+   // season period. Bind it to this request's exact evidence projection;
+   // do not infer it from a source bundle or accept client-supplied dates.
+   const seasonByEvidence=new WeakMap<object,{start_date:string;end_date:string}>();
+   return {
    ...sources,select:sources?.select??(()=>null),
    ...(sources?.readProductionScienceInputs?{readProductionScienceInputs:async(...args:Parameters<NonNullable<ManagerBasisSourcesV1["readProductionScienceInputs"]>>)=>{
       const resolved=await sources.readProductionScienceInputs!(...args);
-      if(resolved){resolved.assertCurrent();addCheck(resolved.assertCurrent);}
+      if(resolved){
+        resolved.assertCurrent();addCheck(resolved.assertCurrent);
+        const [,program,evidence,,mode]=args;
+        const site=resolved.inputs.sowing?.site;
+        // Historical replay retains the original admitted source and result.
+        // New previews/captures and current measure checks must match the
+        // existing authorized season, even if the site fact has the right ID.
+        if(mode!=="REPLAY"&&site){
+          const period=evidence&&typeof evidence==="object"?seasonByEvidence.get(evidence):undefined;
+          if(!period||site.season_id!==program.payload.season_id||site.season_start_date!==period.start_date||site.season_end_date!==period.end_date)
+            throw new ProgramHoldV1(409,"PRODUCTION_SCIENCE_SOWING_SEASON_CHANGED");
+        }
+      }
       return resolved;
    }}:{}),
    readProductionEvidence:async(a,p,cutoff,selection,mode)=>{
@@ -110,10 +127,15 @@ export function registerManagerDecisionWorkbenchV1(app:FastifyInstance,pool:Pool
        historical.push({scope:hg.scope,fact_id:h.fact_id,item:await readHistoricalProductionV1(c,hg.g,h.season_id)});
        hg.check();
      }
-     try{return projectGeoxProductionEvidenceV1({program:p,decision_cutoff:cutoff,mode,seasonal,historical});}
+     try{
+       const result=projectGeoxProductionEvidenceV1({program:p,decision_cutoff:cutoff,mode,seasonal,historical});
+       seasonByEvidence.set(result,{start_date:seasonal.item.season.start_date,end_date:seasonal.item.season.end_date});
+       return result;
+     }
      catch{throw new ProgramHoldV1(409,"PRODUCTION_EVIDENCE_VERSION_OR_SCOPE_INVALID");}
    }
- });
+   };
+ };
  const workPorts=async(req:FastifyRequest,c:PoolClient,a:ManagerAuthorityV1,current:()=>void,addCheck:(check:()=>void)=>void)=>{
    const token=/^Bearer ([^\s]+)$/i.exec(String(req.headers.authorization??""))?.[1];
    if(!token||!a.field_id||Object.keys((req.query??{}) as object).length)throw new ProgramHoldV1(400,"WORK_REQUEST_INVALID");
