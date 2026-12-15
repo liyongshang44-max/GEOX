@@ -22,7 +22,7 @@ export function evaluateNlGrainMaizeSowingV1({test_only,program,evidence,site=nu
   const {input_sha256,...exact}=evidence;
   if(digest(exact)!==input_sha256||evidence.semantics!=='MANAGER_DECLARED_INPUT_TRACE_ONLY'||evidence.test_only!==true||evidence.action_authority!==false)return stop('INPUT_DIGEST_OR_SEMANTICS_INVALID');
   if(p.crop_code!=='CORN'||p.targets?.yield_target_basis?.product_type!=='GRAIN_MAIZE'||evidence.crop_code!==p.crop_code||evidence.product_type!=='GRAIN_MAIZE')return stop('CROP_OR_PRODUCT_OUTSIDE_REFERENCE');
-  if(catalogSite&&site.source_rights_status!=='ADVICE_REUSE_ALLOWED_WITH_ATTRIBUTION')return stop(site.source_rights_status==='LOCAL_SOURCE_DISCOVERY_REQUIRED'?'LOCAL_SOWING_SOURCE_NOT_CATALOGUED':'SOURCE_RIGHTS_NOT_ESTABLISHED');
+  if(catalogSite&&site.source_rights_status!=='ADVICE_REUSE_ALLOWED_WITH_ATTRIBUTION')return stop(site.source_rights_status==='LOCAL_SOURCE_DISCOVERY_REQUIRED'?'LOCAL_SOWING_SOURCE_NOT_CATALOGUED':site.source_rights_status==='REGION_UNRESOLVED'?'REGION_UNRESOLVED':'SOURCE_RIGHTS_NOT_ESTABLISHED');
   if(!refOK(site,p,cutoff)||site.region!=='NL'||site.reference_applicability!=='REFERENCE_DOMAIN_MATCHED'||!day(site.season_start_date)||!day(site.season_end_date)||site.season_end_date<site.season_start_date)return stop('LOCAL_REFERENCE_DOMAIN_NOT_ESTABLISHED');
   const s=evidence.seed,area=p.targets?.planned_area_ha;
   const reasons=[],missing=[];
