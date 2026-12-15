@@ -5,7 +5,7 @@ const fixture=()=>{
  const a={tenant_id:"t",project_id:"p",group_id:"g",field_id:"f",actor_id:"manager"};
  const scope={tenant_id:"t",project_id:"p",group_id:"g",field_id:"f"};
  const p={fact_id:"p1",source:"manager/field-program/v1",payload:{...scope,program_id:"program",season_id:"season",status:"DRAFT"}};
- const b={fact_id:"b1",snapshot:{scope:{...scope,season_id:"season",zone_id:null}},basis:{program_id:"program",program_fact_id:"p1",status:"PARTIAL",authority_state:"TRACE_ONLY",test_only:true,action_authority:false,production_eligible:false}};
+ const b={fact_id:"b1",program_snapshot:{scope:{...scope,season_id:"season",zone_id:null}},basis:{program_id:"program",program_fact_id:"p1",status:"PARTIAL",authority_state:"TRACE_ONLY",test_only:true,action_authority:false,production_eligible:false}};
  const i={request_id:"req",expected_program_fact_id:"p1",basis_fact_id:"b1",reason:"Current soil report",responsible_party:null};
  const facts:any[]=[];let current="p1",allowed=true;
  const ports={exact:async(program:string,fact:string)=>{if(program!=="program"||fact!=="p1")throw Error("NOT_FOUND");return p;},current:async()=>({...p,fact_id:current}),basis:async(fact:string)=>{if(fact!=="b1")throw Error("NOT_FOUND");return b;},check:()=>{if(!allowed)throw Error("DENIED");}};
