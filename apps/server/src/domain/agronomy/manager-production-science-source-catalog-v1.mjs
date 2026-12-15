@@ -61,7 +61,7 @@ export function resolveGeoxAgriculturalRegionV1({field_geometry,boundary_sha256,
  if(!field||!/^[a-f0-9]{64}$/.test(boundary_sha256??''))return unresolved('FIELD_BOUNDARY_INVALID_OR_MISSING');
  if(!Array.isArray(features)||!features.length||features.length>1000)return unresolved('CBS_AGRICULTURAL_REGION_FEATURES_UNAVAILABLE');
  if(typeof dataset_updated_at!=='string'||!Number.isFinite(Date.parse(dataset_updated_at))||new Date(dataset_updated_at).toISOString()!==dataset_updated_at||dataset_updated_at!==CBS_AGRICULTURAL_REGIONS.source_updated_at||typeof retrieved_at!=='string'||!Number.isFinite(Date.parse(retrieved_at))||new Date(retrieved_at).toISOString()!==retrieved_at||Date.parse(dataset_updated_at)>Date.parse(retrieved_at))return unresolved('CBS_AGRICULTURAL_REGION_SOURCE_METADATA_INVALID');
- const candidates=features.filter(f=>f?.type==='Feature'&&String(f.properties?.jaarcode)==='2026'&&f.properties?.rubriek==='landbouwgebied'&&/^LB\d{4}$/.test(f.properties?.statcode??'')&&typeof f.properties?.statnaam==='string'&&geometryPolygons(f.geometry));
+ const candidates=features.filter(f=>f?.type==='Feature'&&String(f.properties?.jaarcode)==='2026'&&/^LB[A-Z0-9]{2,8}$/.test(f.properties?.statcode??'')&&typeof f.properties?.statnaam==='string'&&geometryPolygons(f.geometry));
  if(!candidates.length)return unresolved('CBS_2026_AGRICULTURAL_REGION_NOT_AVAILABLE');
  const matches=candidates.filter(f=>fullyContained(field,geometryPolygons(f.geometry)));
  if(matches.length!==1)return unresolved(matches.length?'FIELD_BOUNDARY_INTERSECTS_MULTIPLE_AGRICULTURAL_REGIONS':'NO_SINGLE_AGRICULTURAL_REGION_CONTAINS_FIELD');
@@ -72,14 +72,14 @@ export function resolveGeoxAgriculturalRegionV1({field_geometry,boundary_sha256,
 }
 const regionPinRole='independent.agricultural_region';
 const siteRoles=['sowing.site','nitrogen.site','phosphorus_potassium.site'];
-function siteRecordV2({domain,scope,season_id,region,route,boundary,issued_at}){
+function siteRecordV2({domain,scope,season_id,region,route,boundary,issued_at,applicability}){
  const rr=boundary.region_resolution;
  const body={scope,season_id,region:region?.country_code??'UNKNOWN',agricultural_region_code:region?.agricultural_region_code??null,agricultural_region_name:region?.agricultural_region_name??null,
   region_source_id:rr?.status==='MATCHED'?rr.source_id:null,region_source_version:rr?.status==='MATCHED'?rr.source_version:null,
   region_source_url:rr?.status==='MATCHED'?rr.source_url:null,region_source_license:rr?.status==='MATCHED'?rr.source_license:null,
   region_source_updated_at:rr?.status==='MATCHED'?rr.source_updated_at:null,region_source_content_sha256:rr?.status==='MATCHED'?rr.source_content_sha256:null,
   region_resolution_sha256:rr?.status==='MATCHED'?rr.resolution_sha256:null,
-  reference_applicability:'NOT_ESTABLISHED',source_catalog_version:GEOX_PRODUCTION_KNOWLEDGE_CATALOG_VERSION_V2,
+  reference_applicability:applicability,source_catalog_version:GEOX_PRODUCTION_KNOWLEDGE_CATALOG_VERSION_V2,
   source_consumer_reference:route.reference,
   source_rights_status:route.status==='REGION_UNRESOLVED'?'REGION_UNRESOLVED':route.status==='LOCAL_SOURCE_DISCOVERY_REQUIRED'?'LOCAL_SOURCE_DISCOVERY_REQUIRED':route.source_rights,
   source_id:route.source_id,source_version:route.source_version,source_url:route.source_url,source_locator:route.source_locator,
@@ -98,15 +98,15 @@ export function buildGeoxProductionScienceSiteContextV2({scope,season_id,crop_co
  const rr=boundary.region_resolution;
  if(rr?.status==='MATCHED'){
   const {resolution_sha256,...body}=rr;
-  if(rr.boundary_sha256!==boundary.boundary_sha256||rr.source_id!==CBS_AGRICULTURAL_REGIONS.id||rr.source_version!==CBS_AGRICULTURAL_REGIONS.version||rr.source_url!==CBS_AGRICULTURAL_REGIONS.url||rr.source_license!==CBS_AGRICULTURAL_REGIONS.license||rr.source_manifest_sha256!==CBS_REGION_HASH||rr.retrieved_at!==issued_at||digest(body)!==resolution_sha256)throw new Error('PRODUCTION_KNOWLEDGE_REGION_RESOLUTION_INVALID');
- }else if(rr&&rr.status!=='NOT_RESOLVED')throw new Error('PRODUCTION_KNOWLEDGE_REGION_RESOLUTION_INVALID');
+  if(rr.boundary_sha256!==boundary.boundary_sha256||rr.source_id!==CBS_AGRICULTURAL_REGIONS.id||rr.source_version!==CBS_AGRICULTURAL_REGIONS.version||rr.source_url!==CBS_AGRICULTURAL_REGIONS.url||rr.source_license!==CBS_AGRICULTURAL_REGIONS.license||rr.source_manifest_sha256!==CBS_REGION_HASH||rr.source_updated_at!==CBS_AGRICULTURAL_REGIONS.source_updated_at||!/^LB[A-Z0-9]{2,8}$/.test(rr.agricultural_region_code??'')||typeof rr.agricultural_region_name!=='string'||!rr.agricultural_region_name.trim()||!/^[a-f0-9]{64}$/.test(rr.source_content_sha256??'')||rr.retrieved_at!==issued_at||digest(body)!==resolution_sha256)throw new Error('PRODUCTION_KNOWLEDGE_REGION_RESOLUTION_INVALID');
+ }else if(rr&&(rr.status!=='NOT_RESOLVED'||rr.boundary_sha256!==boundary.boundary_sha256||rr.source_id!==CBS_AGRICULTURAL_REGIONS.id||rr.source_version!==CBS_AGRICULTURAL_REGIONS.version||rr.source_manifest_sha256!==CBS_REGION_HASH||rr.scientific_qualification!=='NOT_ESTABLISHED'||rr.action_authority!==false))throw new Error('PRODUCTION_KNOWLEDGE_REGION_RESOLUTION_INVALID');
  const region=rr?.status==='MATCHED'?{country_code:'NL',agricultural_region_code:rr.agricultural_region_code,agricultural_region_name:rr.agricultural_region_name}:null;
  const catalog=resolveGeoxProductionKnowledgeV2({country_code:region?.country_code??null,agricultural_region_code:region?.agricultural_region_code??null,agricultural_region_name:region?.agricultural_region_name??null,crop_code,product_type});
  const selection=[{role:boundaryRole,ref:'boundary:'+boundary.boundary_version,sha256:boundary.boundary_sha256}];
  if(rr?.status==='MATCHED')selection.push({role:regionPinRole,ref:'CBS-LB-2026:'+rr.agricultural_region_code+':'+encodeURIComponent(rr.agricultural_region_name)+':'+encodeURIComponent(rr.source_updated_at),sha256:rr.source_content_sha256});
  const inputs={};
- const add=(domain,rt)=>{const site=siteRecordV2({domain,scope,season_id,region,route:rt,boundary,issued_at});if(rt.source_id)selection.push({role:'independent.knowledge_source.'+domain,ref:rt.source_id+'@'+rt.source_version+'#'+rt.reference,sha256:rt.source_manifest_sha256});selection.push({role:domain+'.site',ref:site.fact_id,sha256:site.content_sha256});inputs[domain]={site};};
- add('sowing',catalog.routes.sowing);if(catalog.routes.nitrogen.source_id)add('nitrogen',catalog.routes.nitrogen);if(catalog.routes.phosphorus_potassium.source_id)add('phosphorus_potassium',catalog.routes.phosphorus_potassium);
+ const add=(domain,rt,applicability)=>{const site=siteRecordV2({domain,scope,season_id,region,route:rt,boundary,issued_at,applicability});if(rt.source_id)selection.push({role:'independent.knowledge_source.'+domain,ref:rt.source_id+'@'+rt.source_version+'#'+rt.reference,sha256:rt.source_manifest_sha256});selection.push({role:domain+'.site',ref:site.fact_id,sha256:site.content_sha256});inputs[domain]={site};};
+ add('sowing',catalog.routes.sowing,region?.country_code==='NL'&&crop_code==='CORN'?'REFERENCE_DOMAIN_MATCHED':'NOT_ESTABLISHED');if(catalog.routes.nitrogen.source_id)add('nitrogen',catalog.routes.nitrogen,'MAIZE_BROADCAST_REFERENCE_CONFIRMED');if(catalog.routes.phosphorus_potassium.source_id)add('phosphorus_potassium',catalog.routes.phosphorus_potassium,'NL_MAIZE_PK_METHOD_CONFIRMED');
  return {inputs,selection,catalog};
 }
 export function replayGeoxProductionScienceSiteContextV2({scope,season_id,crop_code,product_type,evidence,selection}={}){
@@ -117,7 +117,7 @@ export function replayGeoxProductionScienceSiteContextV2({scope,season_id,crop_c
  if(!version||!/^[a-f0-9]{64}$/.test(boundaryPin[0].sha256??''))throw new Error('PRODUCTION_KNOWLEDGE_REPLAY_SELECTION_INVALID');
  let region_resolution={status:'NOT_RESOLVED',reason:'NO_MATCHED_REGION_PIN',country_code:null,agricultural_region_code:null,agricultural_region_name:null,source_id:CBS_AGRICULTURAL_REGIONS.id,source_version:CBS_AGRICULTURAL_REGIONS.version,source_url:CBS_AGRICULTURAL_REGIONS.url,source_license:CBS_AGRICULTURAL_REGIONS.license,source_manifest_sha256:CBS_REGION_HASH,source_content_sha256:null,boundary_sha256:boundaryPin[0].sha256,spatial_relation:'NOT_ESTABLISHED',scientific_qualification:'NOT_ESTABLISHED',action_authority:false};
  if(regionPin.length){
-  const m=/^CBS-LB-2026:(LB\d{4}):([^:]+):([^:]+)$/.exec(regionPin[0].ref??'');
+  const m=/^CBS-LB-2026:(LB[A-Z0-9]{2,8}):([^:]+):([^:]+)$/.exec(regionPin[0].ref??'');
   if(!m||!/^[a-f0-9]{64}$/.test(regionPin[0].sha256??''))throw new Error('PRODUCTION_KNOWLEDGE_REPLAY_SELECTION_INVALID');
   const updated=decodeURIComponent(m[3]),retrieved=evidence?.decision_cutoff,name=decodeURIComponent(m[2]);
   const body={status:'MATCHED',country_code:'NL',agricultural_region_code:m[1],agricultural_region_name:name,source_id:CBS_AGRICULTURAL_REGIONS.id,source_version:CBS_AGRICULTURAL_REGIONS.version,source_url:CBS_AGRICULTURAL_REGIONS.url,source_license:CBS_AGRICULTURAL_REGIONS.license,source_updated_at:updated,retrieved_at:retrieved,source_manifest_sha256:CBS_REGION_HASH,source_content_sha256:regionPin[0].sha256,boundary_sha256:boundaryPin[0].sha256,spatial_relation:'FIELD_POLYGON_FULLY_CONTAINED_IN_ONE_AGRICULTURAL_REGION',geometry_semantics:CBS_AGRICULTURAL_REGIONS.geometry_semantics,scientific_qualification:'NOT_ESTABLISHED',action_authority:false};
