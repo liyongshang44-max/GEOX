@@ -316,7 +316,12 @@ export function createCustomerProductionScienceReader({readPolicy,subject,readBu
  };
  const validateRegionalSoilContext=(ctx,sc,p,evidence,b,publicSelection)=>{
   const expectedScope={...sc,season_id:p.payload.season_id},records=ctx?.records;
-  if(!isRecord(ctx)||ctx.source!=='ISRIC_SOILGRIDS_WCS'||ctx.license!=='CC BY 4.0'||
+  // Regional display context may be fetched during this read, after the
+  // immutable agronomic evidence cutoff. Its actual retrieval time is
+  // bounded by the current clock here and the final DB decision time at capture.
+  const observedAt=clock();
+  if(!Number.isFinite(observedAt)||observedAt<Date.parse(evidence.decision_cutoff)||
+     !isRecord(ctx)||ctx.source!=='ISRIC_SOILGRIDS_WCS'||ctx.license!=='CC BY 4.0'||
      ctx.admissibility!=='REGIONAL_MODEL_CONTEXT_ONLY_NOT_DECISION_QUALIFIED'||
      ctx.decision_use!=='CONTEXT_ONLY_NO_PARAMETER_PROMOTION'||
      !exactKeys(ctx.scope,Object.keys(expectedScope))||!Object.entries(expectedScope).every(([k,v])=>ctx.scope[k]===v)||
@@ -334,13 +339,14 @@ export function createCustomerProductionScienceReader({readPolicy,subject,readBu
      !sha(ctx.boundary_sha256)||!sha(ctx.geometry_sha256)||!sha(ctx.source_selection_sha256)||
      !isRecord(ctx.query_point)||!Number.isFinite(ctx.query_point.longitude)||!Number.isFinite(ctx.query_point.latitude)||
      ctx.native_crs!=='http://www.opengis.net/def/crs/EPSG/0/152160'||
-     !time(ctx.source_display_valid_until)||ctx.source_display_valid_until<=evidence.decision_cutoff||
+     !time(ctx.source_display_valid_until)||ctx.source_display_valid_until!==new Date(Date.parse(publicSelection.valid_until)).toISOString()||
+     Date.parse(ctx.source_display_valid_until)<=observedAt||
      !Array.isArray(records)||records.length!==7||records.some(x=>!isRecord(x)||x.source_class!=='MODEL_ESTIMATE'||
        !['phh2o','wv003','wv1500'].includes(x.property)||!sha(String(x.source_sha256??'').replace(/^sha256:/,''))||
        !Number.isFinite(x.value)||typeof x.coverage_id!=='string'||typeof x.unit!=='string'||
        !Number.isFinite(x.depth_top_cm)||!Number.isFinite(x.depth_bottom_cm)||
        typeof x.source_url!=='string'||!x.source_url.startsWith('https://maps.isric.org/mapserv?')||
-       !time(x.retrieved_at)||x.retrieved_at>evidence.decision_cutoff))
+       !time(x.retrieved_at)||Date.parse(x.retrieved_at)>observedAt))
     deny('CUSTOMER_PRODUCTION_SCIENCE_SOILGRID_CONTEXT_INVALID');
   const h=digest(ctx);
   return {role:soilGridRole,ref:'sha256:'+h,sha256:h};

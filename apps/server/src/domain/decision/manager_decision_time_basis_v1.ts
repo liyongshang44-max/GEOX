@@ -147,6 +147,14 @@ async function evaluateSoilDiagnosis(a:ManagerAuthorityV1,p:ProgramFactV1,report
  }else if(r.status!=="NOT_EVALUATED"||typeof r.reason_code!=="string"||r.assessments.length!==0||r.candidate_work.length!==0)return bad();
  return {report_sha256:digest(report.metadata),result_sha256:digest(r),result:r};
 }
+function assertRegionalSoilContextTime(regional:Record<string,any>|undefined,decisionTime:string){
+ if(!regional)return;
+ const finalTime=Date.parse(decisionTime);
+ if(!Number.isFinite(finalTime)||!Array.isArray(regional.records)||
+    regional.records.some((r:any)=>!r||!Number.isFinite(Date.parse(r.retrieved_at))||Date.parse(r.retrieved_at)>finalTime)||
+    !Number.isFinite(Date.parse(regional.source_display_valid_until))||Date.parse(regional.source_display_valid_until)<=finalTime)
+   throw new ProgramHoldV1(409,"DECISION_SOILGRID_SOURCE_TIME_INVALID");
+}
 // Read-only calculation over the current authorized sources. This shares the
 // capture's exact source projection and ADR consumer but cannot append a Basis.
 export async function previewManagerProductionScienceV1(c:PoolClient,a:ManagerAuthorityV1,program:ProgramFactV1,selection:ManagerProductionEvidenceSelectionV1,config:ManagerBasisSourcesV1,soil?:{selection:ManagerSoilReportSelectionV1;read:ManagerSoilReportReaderV1}){
@@ -159,10 +167,7 @@ export async function previewManagerProductionScienceV1(c:PoolClient,a:ManagerAu
   const result=await evaluateProductionScienceV1(a,program,evidence,trace,withDeclaredSoilScienceReaderV1(config.readProductionScienceInputs,soil),undefined,"CURRENT");
   const completedClock=await c.query("SELECT clock_timestamp() AS now");
   decisionTime=new Date(completedClock.rows[0].now).toISOString();
-  const regional=result.regional_soil_context;
-  if(regional&&(!Array.isArray(regional.records)||regional.records.some((r:any)=>!r||!Number.isFinite(Date.parse(r.retrieved_at))||Date.parse(r.retrieved_at)>Date.parse(decisionTime))||
-     !Number.isFinite(Date.parse(regional.source_display_valid_until))||Date.parse(regional.source_display_valid_until)<=Date.parse(decisionTime)))
-    throw new ProgramHoldV1(409,"DECISION_SOILGRID_SOURCE_TIME_INVALID");
+  assertRegionalSoilContextTime(result.regional_soil_context,decisionTime);
   // Preview cannot authorize work; capture independently reads current inputs.
   return {decision_time:decisionTime,selection,input_sha256:result.input_sha256,science_selection:result.selection,
     soil_report:soil?.selection??null,candidates:result.result.candidates.map((x:any)=>({candidate_id:x.candidate_id,measure:x.measure,action_authority:false as const})),
@@ -195,10 +200,7 @@ export async function captureManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAu
   const soilDiagnosis=loaded?await evaluateSoilDiagnosis(a,program,loaded,config):undefined;
   const completedClock=await c.query("SELECT clock_timestamp() AS now");
   decisionTime=new Date(completedClock.rows[0].now).toISOString();
-  const regional=productionScience?.regional_soil_context;
-  if(regional&&(!Array.isArray(regional.records)||regional.records.some((r:any)=>!r||!Number.isFinite(Date.parse(r.retrieved_at))||Date.parse(r.retrieved_at)>Date.parse(decisionTime))||
-     !Number.isFinite(Date.parse(regional.source_display_valid_until))||Date.parse(regional.source_display_valid_until)<=Date.parse(decisionTime)))
-    throw new ProgramHoldV1(409,"DECISION_SOILGRID_SOURCE_TIME_INVALID");
+  assertRegionalSoilContextTime(productionScience?.regional_soil_context,decisionTime);
   if(soilReport&&Date.parse(soilReport.confirmed_at)>Date.parse(decisionTime))throw new ProgramHoldV1(409,"DECISION_SOIL_REPORT_FROM_FUTURE");
   // Reuse the sole registered Canonical Context projector. Keep its output
   // unchanged; manager-specific declarations and trace metadata stay in basis.
@@ -376,6 +378,7 @@ export async function readManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAutho
   if(hasScience!==(basis.manager_production_science!==undefined)||(hasScience&&!hasProduction))throw new ProgramHoldV1(409,"PRODUCTION_SCIENCE_BASIS_IDENTITY_INVALID");
   if(hasScience){
     const saved=basis.manager_production_science;
+    assertRegionalSoilContextTime(saved?.regional_soil_context,basis.decision_time);
     const p=exactProgram;
     const selection=managerSoilReportSelectionV1.safeParse({document_id:basis.manager_soil_report?.document_id,revision:basis.manager_soil_report?.revision,candidate_sha256:basis.manager_soil_report?.candidate_sha256});
     const reader=withDeclaredSoilScienceReaderV1(config?.readProductionScienceInputs,hasSoil&&selection.success&&soilRead?{selection:selection.data,read:soilRead}:undefined);

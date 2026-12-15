@@ -156,6 +156,10 @@ let regionalBoundarySnapshot:{geometry:any;updated_ts_ms:string}|null=null;
    const layers=[['phh2o',0,5,'pH',10],['wv003',0,5,'m3/m3',1000],['wv003',5,15,'m3/m3',1000],
     ['wv003',15,30,'m3/m3',1000],['wv1500',0,5,'m3/m3',1000],['wv1500',5,15,'m3/m3',1000],
     ['wv1500',15,30,'m3/m3',1000]] as const;
+   // Isolated source completion during this request, not a backdated observation.
+   await new Promise(r=>setTimeout(r,10));
+   const retrievedAt=new Date((await admin.query("SELECT clock_timestamp() AS now")).rows[0].now).toISOString();
+   assert.ok(retrievedAt>cutoff);
    const regionalContext={
     source:'ISRIC_SOILGRIDS_WCS',license:'CC BY 4.0',attribution:'ISRIC World Soil Information / SoilGrids',
     documentation_url:'https://docs.isric.org/globaldata/soilgrids/wcs.html',query_point:{longitude:0,latitude:0},
@@ -175,7 +179,7 @@ let regionalBoundarySnapshot:{geometry:any;updated_ts_ms:string}|null=null;
      conversion_divisor:divisor,value:(property==='phh2o'?65:250)/divisor,unit,
      source_url:'https://maps.isric.org/mapserv?COVERAGEID='+property+'_'+top+'-'+bottom+'cm_mean',
      source_sha256:'sha256:'+scienceHash('sha256').update('soilgrids-p6-'+i).digest('hex'),
-     retrieved_at:cutoff,cell_bounds_native_m:[0,0,250,250],source_class:'MODEL_ESTIMATE',
+     retrieved_at:retrievedAt,cell_bounds_native_m:[0,0,250,250],source_class:'MODEL_ESTIMATE',
      vertical_support:{kind:'INTERVAL',top_mm:top*10,bottom_mm:bottom*10}}))};
    const regionalHash=digest(regionalContext);
    const refs=[{role:'sowing.site',ref:site.fact_id,sha256:site.content_sha256},
@@ -1543,6 +1547,8 @@ let regionalBoundarySnapshot:{geometry:any;updated_ts_ms:string}|null=null;
  assert.ok(mixedScience.selection[1].ref.startsWith('sha256:'));
  assert.ok(mixedScience.selection.slice(2).every((r:any)=>r.ref===b.confirmation_fact_id&&r.sha256===b.candidate_sha256));
  assert.equal(mixedScience.regional_soil_context_sha256,digest(mixedScience.regional_soil_context));
+ const scientificCutoff=mixed.basis.manager_production_evidence.result.decision_cutoff;
+ assert.ok(mixedScience.regional_soil_context.records.every((r:any)=>r.retrieved_at>scientificCutoff&&r.retrieved_at<=mixed.basis.decision_time));
  assert.equal(mixedScience.result.results.nitrogen.status,'NOT_EVALUATED');
  assert.equal(mixedScience.result.results.phosphorus_potassium.status,'NOT_EVALUATED');
  const mixedPath=bp+'/'+mixed.fact_id,afterMixed=await cnt();

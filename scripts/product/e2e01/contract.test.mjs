@@ -507,9 +507,10 @@ test('independent scientific source reader binds exact authorized records and pr
     cell_bounds_native_m:[0,0,250,250],source_class:'MODEL_ESTIMATE',
     vertical_support:{kind:'INTERVAL',top_mm:top*10,bottom_mm:bottom*10}}))};
  let publicReads=0;
+ let currentPublicGrid=publicGridContext;
  const publicOnlyReader=createCustomerProductionScienceReader({readPolicy:()=>publicOnlyPolicy,subject:customerSubject,
   readBundle:()=>{bundleReads++;return null;},readBoundary:async()=>boundary,
-  readRegionalSoilGrid:async()=>{publicReads++;return publicGridContext;},
+  readRegionalSoilGrid:async()=>{publicReads++;return currentPublicGrid;},
   assertAuthority:a=>assert.equal(a.actor_id,actor.actor_id),clock:()=>clock,rejectSource:code=>{throw Error(code);}});
  const publicCapture=await publicOnlyReader(actor,program,evidence,null,'CAPTURE');
  assert.deepEqual(publicCapture.selection.map(x=>x.role),['independent.public_soil_grid_reference']);
@@ -518,6 +519,19 @@ test('independent scientific source reader binds exact authorized records and pr
  const publicReplay=await publicOnlyReader({...actor,action:'READ_DECISION_BASIS'},program,evidence,null,'REPLAY',publicCapture.selection);
  assert.deepEqual(publicReplay.selection,publicCapture.selection);assert.deepEqual(publicReplay.inputs,{});
  assert.equal(publicReads,1);
+ // A first-use fetch completes after the fixed scientific input cutoff.
+ // Only regional model context is admitted; future and expired data still fail.
+ currentPublicGrid={...publicGridContext,records:publicGridContext.records.map(r=>({...r,retrieved_at:new Date(now+1000).toISOString()}))};
+ clock=now+2000;
+ const firstFetch=await publicOnlyReader(actor,program,evidence,null,'CAPTURE');
+ assert.deepEqual(firstFetch.inputs.regional_soil_context,currentPublicGrid);
+ assert.deepEqual(Object.keys(firstFetch.inputs),['regional_soil_context']);
+ assert.equal(evidence.decision_cutoff,new Date(now).toISOString());
+ currentPublicGrid={...currentPublicGrid,records:currentPublicGrid.records.map(r=>({...r,retrieved_at:new Date(now+3000).toISOString()}))};
+ await assert.rejects(publicOnlyReader(actor,program,evidence,null,'CURRENT'),/CUSTOMER_PRODUCTION_SCIENCE_SOILGRID_CONTEXT_INVALID/);
+ currentPublicGrid={...publicGridContext,source_display_valid_until:new Date(now+1000).toISOString()};
+ await assert.rejects(publicOnlyReader(actor,program,evidence,null,'CAPTURE'),/CUSTOMER_PRODUCTION_SCIENCE_SOILGRID_CONTEXT_INVALID/);
+ clock=now;
  const revokedPublicPolicy={...publicOnlyPolicy,r2_public_environment_source:{...publicEnvGrant,status:'REVOKED'}};
  const revokedPublicReader=createCustomerProductionScienceReader({readPolicy:()=>revokedPublicPolicy,subject:customerSubject,
   readBundle:()=>null,readBoundary:async()=>boundary,readRegionalSoilGrid:async()=>{throw Error('MUST_NOT_FETCH_REVOKED_SOURCE');},
@@ -563,12 +577,15 @@ test('independent scientific source reader binds exact authorized records and pr
  const gridReader=createCustomerProductionScienceReader({readPolicy:()=>policy,subject:customerSubject,
   readBundle:sha=>records.get(sha),readBoundary:async()=>boundary,readRegionalSoilGrid:async()=>gridContext,
   assertAuthority:a=>assert.equal(a.actor_id,actor.actor_id),clock:()=>clock,rejectSource:code=>{throw Error(code);}});
+ clock=now+2000;
+ gridContext.records=gridContext.records.map(r=>({...r,retrieved_at:new Date(now+1000).toISOString()}));
  const gridCapture=await gridReader(actor,program,evidence,null,'CAPTURE');
  assert.deepEqual(gridCapture.inputs.regional_soil_context,gridContext);
  assert.ok(gridCapture.selection.some(x=>x.role==='independent.public_soil_grid_reference'&&x.ref.startsWith('sha256:')));
  const gridReplay=await gridReader({...actor,action:'READ_DECISION_BASIS'},program,evidence,null,'REPLAY',gridCapture.selection);
  assert.deepEqual(gridReplay.selection,gridCapture.selection);
  assert.equal(gridReplay.inputs.regional_soil_context,undefined);
+ clock=now;
  capture.assertCurrent();
  await assert.rejects(reader({...actor,field_id:field},program,evidence,null,'CAPTURE'),/CUSTOMER_PRODUCTION_SCIENCE_SOURCE_NOT_CURRENT/);
  await assert.rejects(reader(actor,program,{...evidence,scope:{...sc,project_id:'foreign'}},null,'CAPTURE'),/CUSTOMER_PRODUCTION_SCIENCE_SOURCE_NOT_CURRENT/);

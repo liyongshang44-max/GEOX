@@ -108,7 +108,9 @@ if(r2&&customer){
   const s=select();if(!s||s.provider!==provider)return null;
   const python=process.env.GEOX_R2_SOILGRIDS_PYTHON;
   if(provider==='ISRIC_SOILGRIDS_WCS'&&!python?.trim())return null;
-  const k=digest({binding:b,selection:s});
+  // Geometry and science readers use different enriched binding objects.
+  // Share only the exact authorized field/version/hash, never a loose region key.
+  const k=digest({scope:{...customer.scope,field_id:customer.field_id},selection:s});
   const current=async()=>{
    if(a.action==='READ_FIELD_GEOMETRY')authority.assertCurrent(a,customer.field_id,'READ_FIELD_GEOMETRY');
    else {authority.assertCurrent(a,customer.field_id,a.action);must(readPolicy().field_grants.includes('READ_FIELD_GEOMETRY'),'CUSTOMER_ENVIRONMENT_FIELD_READ_NOT_GRANTED');}
