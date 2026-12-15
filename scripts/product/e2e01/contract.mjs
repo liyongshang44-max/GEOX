@@ -374,24 +374,26 @@ export function createCustomerProductionScienceReader({readPolicy,subject,readBu
   if(!g){
    if(typeof readBoundary!=='function')return null;
    if(mode==='REPLAY'){
+    // A retained private bundle must not fall back to automatic routing when revoked.
+    if((selection??[]).some(x=>x?.role===bundleRole))return null;
     const autoRoles=(selection??[]).filter(x=>[boundaryRole,regionRole,'sowing.site','nitrogen.site','phosphorus_potassium.site'].includes(x?.role)||String(x?.role??'').startsWith('independent.knowledge_source.'));
     if(autoRoles.length){
      const auto=replayGeoxProductionScienceSiteContextV1({scope:sc,season_id:p.payload.season_id,crop_code:p.payload.crop_code,product_type:evidence.product_type,evidence,selection:autoRoles});
      const pins=(selection??[]).filter(x=>x?.role===soilGridRole);
      if(pins.length>1)deny('CUSTOMER_PRODUCTION_SCIENCE_SOILGRID_SELECTION_INVALID');
-     let regionalSoilContext=null,soilGridPin=null;
+     let boundary=null,publicSelection=null;
      if(pins.length){
-      if(!sha(pins[0].sha256)||pins[0].ref!=='sha256:'+pins[0].sha256||!publicSourceConfigured()||!readRegionalSoilGrid)deny('CUSTOMER_PRODUCTION_SCIENCE_SOILGRID_SELECTION_INVALID');
-      const boundary=await readBoundary(sc),publicSelection=publicSelectionFor(a,boundary);if(!publicSelection)deny();
-      regionalSoilContext=await readRegionalSoilGrid(a,p,boundary);if(!regionalSoilContext)deny();
-      soilGridPin=validateRegionalSoilContext(regionalSoilContext,sc,p,evidence,boundary,publicSelection);
-      if(soilGridPin.ref!==pins[0].ref||soilGridPin.sha256!==pins[0].sha256)deny('CUSTOMER_PRODUCTION_SCIENCE_SOILGRID_SELECTION_CHANGED');
+      if(!sha(pins[0].sha256)||pins[0].ref!=='sha256:'+pins[0].sha256)deny('CUSTOMER_PRODUCTION_SCIENCE_SOILGRID_SELECTION_INVALID');
+      if(!publicSourceConfigured())return null;
+      boundary=await readBoundary(sc);publicSelection=publicSelectionFor(a,boundary);if(!publicSelection)return null;
      }
-     const resolvedSelection=[...auto.selection,...(soilGridPin?[soilGridPin]:[])];
+     // The retained Basis supplies and verifies the original regional context.
+     // Replay checks the current independent grant; it never refetches a grid cell.
+     const resolvedSelection=[...auto.selection,...pins];
      if(JSON.stringify(resolvedSelection)!==JSON.stringify(selection))deny('CUSTOMER_PRODUCTION_SCIENCE_REPLAY_SELECTION_CHANGED');
-     const assertCurrent=()=>{assertAuthority(a);if(pick(a,p,mode,selection).g)deny();};
+     const assertCurrent=()=>{assertAuthority(a);if(pick(a,p,mode,selection).g)deny();if(publicSelection){const current=publicSelectionFor(a,boundary);if(!current||digest(current)!==digest(publicSelection))deny();}};
      assertCurrent();
-     return {inputs:{...auto.inputs,...(regionalSoilContext?{regional_soil_context:regionalSoilContext}:{})},selection:resolvedSelection,assertCurrent};
+     return {inputs:auto.inputs,selection:resolvedSelection,assertCurrent};
     }
     // Legacy regional SoilGrids-only Basis replay remains unchanged.
     const pins=(selection??[]).filter(x=>x?.role===soilGridRole);
@@ -410,7 +412,7 @@ export function createCustomerProductionScienceReader({readPolicy,subject,readBu
     if(publicSelection){regionalSoilContext=await readRegionalSoilGrid(a,p,boundary);if(regionalSoilContext)soilGridPin=validateRegionalSoilContext(regionalSoilContext,sc,p,evidence,boundary,publicSelection);}
    }
    const latestBoundary=await readBoundary(sc);
-   if(!latestBoundary||latestBoundary.boundary_version!==boundary.boundary_version||latestBoundary.boundary_sha256!==boundary.boundary_sha256||digest(latestBoundary.region_hint??null)!==digest(boundary.region_hint??null))deny('CUSTOMER_PRODUCTION_SCIENCE_BOUNDARY_CHANGED');
+   if(!latestBoundary||latestBoundary.boundary_version!==boundary.boundary_version||latestBoundary.boundary_sha256!==boundary.boundary_sha256||latestBoundary.geometry_sha256!==boundary.geometry_sha256||digest(latestBoundary.region_hint??null)!==digest(boundary.region_hint??null))deny(publicSelection?'CUSTOMER_PRODUCTION_SCIENCE_SOILGRID_BOUNDARY_CHANGED':'CUSTOMER_PRODUCTION_SCIENCE_BOUNDARY_CHANGED');
    if(publicSelection){const latestSelection=publicSelectionFor(a,latestBoundary);if(!latestSelection||digest(latestSelection)!==digest(publicSelection))deny('CUSTOMER_PRODUCTION_SCIENCE_SOILGRID_BOUNDARY_CHANGED');}
    const resolvedSelection=[...auto.selection,...(soilGridPin?[soilGridPin]:[])];
    const assertCurrent=()=>{assertAuthority(a);if(pick(a,p,mode,selection).g)deny();};
