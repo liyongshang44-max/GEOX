@@ -17,6 +17,7 @@ import {findCurrentManagerSoilReportSelectionsV1,managerSoilReportSelectionV1,lo
 
 import {evaluateSeasonalMaizeWaterYieldReferenceV1} from "../domain/soil_water/seasonal_maize_water_yield_reference_v1.js";
 import {calculateDeclaredWaterSupplyV1} from "../domain/field/declared_water_supply_v1.js";
+import {digest} from "../domain/field/soil_csv_p2_v1.js";
 
 const id=z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/);
 const exact=z.object({program_id:id,program_fact_id:id,request_id:id,soil_report:managerSoilReportSelectionV1.optional(),production_evidence:managerProductionEvidenceSelectionV1.optional()}).strict();
@@ -349,6 +350,24 @@ export function registerManagerDecisionWorkbenchV1(app:FastifyInstance,pool:Pool
        }
      }
    }
+   const retainedScience=retained?.manager_production_science;
+   const currentPreview=currentScience.status==="CURRENT_REFERENCE_PREVIEW"?currentScience as any:null;
+   const savedScienceSelection=retainedScience?.selection??null;
+   const currentScienceSelection=currentPreview?.science_selection??null;
+   const savedEvidence=retained?.manager_production_evidence?.result;
+   const currentEvidenceSelection=currentPreview?.selection;
+   const sameEvidence=!!savedEvidence&&!!currentEvidenceSelection&&
+     (currentEvidenceSelection.seasonal_fact_id??null)===(savedEvidence.seasonal_ref?.fact_id??null)&&
+     digest((currentEvidenceSelection.historical??[]).map((x:any)=>({season_id:x.season_id,fact_id:x.fact_id})))===
+       digest((savedEvidence.historical_records??[]).map((x:any)=>({season_id:x.season_id,fact_id:x.fact_id})));
+   const savedSoil=retained?.manager_soil_report;
+   const savedSoilSelection=savedSoil?{document_id:savedSoil.document_id,revision:savedSoil.revision,candidate_sha256:savedSoil.candidate_sha256}:null;
+   const sameScience=Array.isArray(savedScienceSelection)&&savedScienceSelection.length>0&&Array.isArray(currentScienceSelection)&&
+     digest(savedScienceSelection)===digest(currentScienceSelection);
+   const sameSoil=digest(currentPreview?.soil_report??null)===digest(savedSoilSelection);
+   const scienceState: "NO_RETAINED_SCIENCE"|"NOT_CHECKED"|"MATCHES_CURRENT"|"SOURCE_CHANGED_REASSESSMENT_REQUIRED" =
+     !Array.isArray(savedScienceSelection)||!savedScienceSelection.length?"NO_RETAINED_SCIENCE":
+     !currentPreview?"NOT_CHECKED":sameEvidence&&sameScience&&sameSoil?"MATCHES_CURRENT":"SOURCE_CHANGED_REASSESSMENT_REQUIRED";
    const science=retained?{basis_fact_id:basis!.fact_id,decision_time:retained.decision_time,authority_state:retained.authority_state,missing_sources:retained.missing_sources,soil_report_confirmation_fact_id:retained.manager_soil_report?.confirmation_fact_id??null,soil_reference_status:retained.manager_soil_diagnosis?.result?.status??null,soil_reference_result_sha256:retained.manager_soil_diagnosis?.result_sha256??null,soil_reference_candidate_count:retained.manager_soil_diagnosis?.result?.candidate_work?.length??null,mcft_trace:!!retained.source_trace?.mcft,adr_trace:!!retained.source_trace?.adr,current_scientific_qualification:"NOT_ESTABLISHED"}:null;
    const soilGrant=bg&&work?.length?await grant("READ_SOIL_DOCUMENT"):null;
    const works=await Promise.all((work??[]).map(async x=>{
@@ -395,7 +414,7 @@ export function registerManagerDecisionWorkbenchV1(app:FastifyInstance,pool:Pool
      const potential=exact&&covers&&cap!==null&&days!==null?cap*days:null;
      return {status:!exact?"EXACT_CURRENT_SOURCE_NOT_BOUND":!covers?"WINDOW_OR_DECLARED_COVERAGE_UNRESOLVED":required===null||potential===null?"DECLARATION_INCOMPLETE":required>potential?"EXCEEDS_DECLARED_CAPACITY":"WITHIN_DECLARED_CAPACITY_ONLY",seasonal_fact_id:exact?v!.fact_id:null,required_gross_m3:required,declared_daily_capacity_m3:cap,declared_window_capacity_m3:potential,gap_m3:required!==null&&potential!==null?Math.max(0,required-potential):null,minimum_declared_capacity_days:required!==null&&cap!==null&&cap>0?Math.ceil(required/cap):null,semantics:"DECLARED_CAPACITY_ARITHMETIC_NOT_RESOURCE_ALLOCATION",actual_available_m3:null,action_authority:false};
    };
-   const sourceBoundTemplates=basis&&retained?.manager_production_evidence&&!!sg&&!!seasonal&&(retained.manager_production_evidence.result?.seasonal_ref?.fact_id??null)===(v?.fact_id??null)?(["SOWING","BASE_FERTILIZATION","TOP_DRESSING","IRRIGATION"] as const).flatMap(kind=>{
+   const sourceBoundTemplates=basis&&retained?.manager_production_evidence&&scienceState==="MATCHES_CURRENT"&&!!sg&&!!seasonal&&(retained.manager_production_evidence.result?.seasonal_ref?.fact_id??null)===(v?.fact_id??null)?(["SOWING","BASE_FERTILIZATION","TOP_DRESSING","IRRIGATION"] as const).flatMap(kind=>{
      const sc=retained.manager_production_science;
      const selected=(sc?.result?.candidates??[]).filter((x:any)=>x.measure?.kind===kind);
      return selected.length?selected.map((x:any)=>prepareSourceBoundMeasureV1(p,basis,kind,x.candidate_id)):sc?.selection?[]:[prepareSourceBoundMeasureV1(p,basis,kind)];
@@ -405,7 +424,7 @@ export function registerManagerDecisionWorkbenchV1(app:FastifyInstance,pool:Pool
      return {fact_id:x.fact_id,program_fact_id:x.draft.program_fact_id,basis_fact_id:x.draft.basis_fact_id,measure:x.draft.production_measure,summary:x.draft.production_measure_summary,source_binding:x.draft.production_source_binding??null,capacity_comparison:capacityComparison(x),resource_comparison:resourceComparison(x),window:x.draft.declared_work_window??null,window_semantics:x.draft.work_window_semantics??null,resource_need:x.draft.declared_resource_need??null,resource_semantics:x.draft.resource_need_semantics??null,responsible_party:x.draft.responsible_party,reason:x.draft.reason,status:saved?"MANAGER_FEEDBACK_RECORDED":x.draft.program_fact_id===p.fact_id?"CURRENT_VERSION_DRAFT":"PREVIOUS_VERSION_DRAFT",feedback:saved?{fact_id:saved.fact_id,...saved.feedback}:null,actual_result:null,action_authority:false};
    }));
    const retainedProduction=retained?.manager_production_evidence?.result;
-   const productionBasis=retainedProduction?{basis_fact_id:basis!.fact_id,input_sha256:retainedProduction.input_sha256,seasonal_fact_id:retainedProduction.seasonal_ref?.fact_id??null,historical_refs:retainedProduction.historical_records.map((h:any)=>({season_id:h.season_id,fact_id:h.fact_id})),seasonal_state:!sg?"NOT_CHECKED":(retainedProduction.seasonal_ref?.fact_id??null)===(v?.fact_id??null)?"MATCHES_CURRENT":"SOURCE_CHANGED_REEVALUATION_REQUIRED",history_state:!retainedProduction.historical_records.length?"NOT_SELECTED":!historical?"NOT_CHECKED":retainedProduction.historical_records.some((h:any)=>h.season_id===historical.season_id&&h.fact_id===historical.fact_id)?"SELECTED_SOURCE_MATCHES":"SELECTED_SOURCE_DIFFERS",scientific_qualification:"NOT_ESTABLISHED"}:null;
+   const productionBasis=retainedProduction?{basis_fact_id:basis!.fact_id,input_sha256:retainedProduction.input_sha256,seasonal_fact_id:retainedProduction.seasonal_ref?.fact_id??null,historical_refs:retainedProduction.historical_records.map((h:any)=>({season_id:h.season_id,fact_id:h.fact_id})),seasonal_state:!sg?"NOT_CHECKED":(retainedProduction.seasonal_ref?.fact_id??null)===(v?.fact_id??null)?"MATCHES_CURRENT":"SOURCE_CHANGED_REEVALUATION_REQUIRED",history_state:!retainedProduction.historical_records.length?"NOT_SELECTED":!historical?"NOT_CHECKED":retainedProduction.historical_records.some((h:any)=>h.season_id===historical.season_id&&h.fact_id===historical.fact_id)?"SELECTED_SOURCE_MATCHES":"SELECTED_SOURCE_DIFFERS",science_state:scienceState,reassessment_required:scienceState!=="MATCHES_CURRENT",scientific_qualification:"NOT_ESTABLISHED"}:null;
    const refs=(...values:(string|null|undefined)[])=>values.filter((x):x is string=>!!x);
    const measure=(code:string,status:string,source_fact_ids:string[],resource_need:unknown=null)=>({code,status,source_fact_ids,resource_need,scientific_window:null,actual_result:null,action_authority:false});
    const candidateMeasures=(retained?.manager_soil_diagnosis?.result?.candidate_work??[]).filter((w:any)=>w.kind==="SOIL_LAB_FOLLOWUP"&&w.status==="CANDIDATE_ONLY"&&w.dispatch_authority===false).map((w:any)=>({...measure(w.kind,"SCIENTIFIC_REFERENCE_CANDIDATE_ONLY",refs(basis?.fact_id,w.source_confirmation_fact_id),{requested_tests:w.requested_tests}),sample_id:w.sample_id,row_number:w.row_number,reason_code:w.reason_code,requires_representative_sample_confirmation:w.requires_representative_sample_confirmation,reference_result_sha256:retained.manager_soil_diagnosis.result_sha256,reference_candidate:{reference_result_sha256:retained.manager_soil_diagnosis.result_sha256,sample_id:w.sample_id,row_number:w.row_number,source_confirmation_fact_id:w.source_confirmation_fact_id},linked_work_fact_ids:works.filter(x=>x.basis_fact_id===basis?.fact_id&&x.reference_candidate_binding!==null&&x.reference_candidate_binding.sample_id===w.sample_id&&x.reference_candidate_binding.row_number===w.row_number&&x.reference_candidate_binding.source_confirmation_fact_id===w.source_confirmation_fact_id&&x.reference_candidate_binding.reference_result_sha256===retained.manager_soil_diagnosis.result_sha256).map(x=>x.fact_id)}));
