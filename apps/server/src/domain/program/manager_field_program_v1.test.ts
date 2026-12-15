@@ -69,7 +69,7 @@ test("server-time basis is persisted as partial, frozen across edits and never i
  assert.equal(captured.basis.manager_program_snapshot_sha256.length,64);
  const goal=captured.snapshot.assertions.find((x:any)=>x.kind==="CUSTOMER_GOAL");
  assert.deepEqual(goal?.value,original.payload.goal_profile);assert.equal((goal?.value as any)?.targets,undefined);
- const area=original.payload.targets.planned_area_ha??null,yieldKg=original.payload.targets.yield_kg_per_ha??null;
+ const area=original.payload.targets?.planned_area_ha ?? null,yieldKg=original.payload.targets?.yield_kg_per_ha ?? null;
  assert.equal(captured.basis.manager_program_snapshot.declared_target_total_kg,area!==null&&yieldKg!==null?area*yieldKg:null);
  assert.ok(captured.snapshot.assertions.length>0);
  assert.deepEqual(captured.basis.forecast_refs,[]);assert.equal(captured.basis.action_authority,false);
@@ -78,6 +78,24 @@ test("server-time basis is persisted as partial, frozen across edits and never i
  assert.deepEqual(await readManagerDecisionTimeBasisV1(c,grant,captured.fact_id),captured);
  await assert.rejects(()=>captureManagerDecisionTimeBasisV1(c,grant,original.payload.program_id,original.fact_id,"capture-a",()=>{}),/DECISION_PROGRAM_VERSION_CONFLICT/);
  await assert.rejects(()=>readManagerDecisionTimeBasisV1(c,{...grant,group_id:"group-b"},captured.fact_id),/NOT_FOUND/);
+});
+
+test("decision basis preserves declared total for complete targets and null for missing inputs",async()=>{
+ for(const {targets,expected} of [
+  {targets:{...input.targets,planned_area_ha:100,yield_kg_per_ha:10000},expected:1000000},
+  {targets:{...input.targets},expected:null},
+  {targets:{...input.targets,planned_area_ha:null},expected:null},
+  {targets:{...input.targets,planned_area_ha:100,yield_kg_per_ha:null},expected:null},
+ ]){
+  const {c}=database();
+  const original=await createManagerProgramV1(c,grant,managerProgramCreateV1.parse({...input,targets}),()=>{});
+  const captured=await captureManagerDecisionTimeBasisV1(c,grant,original.payload.program_id,original.fact_id,"capture-target-total",()=>{});
+  assert.deepEqual(captured.basis.manager_program_snapshot.payload.targets,original.payload.targets);
+  assert.equal(captured.basis.manager_program_snapshot.declared_target_total_kg,expected);
+  const goal=captured.snapshot.assertions.find(x=>x.kind==="CUSTOMER_GOAL");
+  assert.deepEqual(goal?.value,original.payload.goal_profile);
+  assert.deepEqual(await readManagerDecisionTimeBasisV1(c,grant,captured.fact_id),captured);
+ }
 });
 
 test("production goal requires a positive target, explicit harvest basis and matching crop",async()=>{
