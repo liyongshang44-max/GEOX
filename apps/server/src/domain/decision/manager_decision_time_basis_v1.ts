@@ -10,8 +10,6 @@ import { digest } from "../field/soil_csv_p2_v1.js";
 import {evaluateProductionScienceV1,withDeclaredSoilScienceReaderV1,type ProductionScienceReaderV1} from "./manager_production_science_v1.js";
 import {managerSoilReportSelectionV1,type ManagerSoilReportSelectionV1,type ManagerSoilReportReaderV1,type ManagerConfirmedSoilReportRowV1} from "../field/manager_confirmed_soil_report_v1.js";
 import type { ManagerAuthorityV1 } from "../../auth/manager_authority_v1.js";
-import { projectFieldProgramDeclaredContextV1 } from "../../context/field_program_context_projection_v1.js";
-import { contextSnapshotV1Schema } from "../../contracts/canonical_context_v1.js";
 import { ProgramHoldV1, readExactManagerProgramV1, readCurrentManagerProgramV1, type ProgramFactV1 } from "../program/manager_field_program_v1.js";
 
 const source="manager/decision-time-basis/v1";
@@ -200,24 +198,31 @@ export async function captureManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAu
      !Number.isFinite(Date.parse(regional.source_display_valid_until))||Date.parse(regional.source_display_valid_until)<=Date.parse(decisionTime)))
     throw new ProgramHoldV1(409,"DECISION_SOILGRID_SOURCE_TIME_INVALID");
   if(soilReport&&Date.parse(soilReport.confirmed_at)>Date.parse(decisionTime))throw new ProgramHoldV1(409,"DECISION_SOIL_REPORT_FROM_FUTURE");
-  const projected=projectFieldProgramDeclaredContextV1({
-    field_program:{type:"field_program_v1",payload:program.payload},
-    decision_time:decisionTime,source_ref:"field_program_fact_v1:"+program.fact_id,
-    snapshot_id:"context_snapshot:field_program_fact:"+program.fact_id+":"+fact_id,
-  });
-  const snapshot=contextSnapshotV1Schema.parse({
-    ...projected.snapshot,
-    assertions:projected.assertions.map(x=>({
-      ...x,assertion_id:x.assertion_id+":"+program.fact_id,
-      value:x.kind==="CUSTOMER_GOAL"?{...program.payload.goal_profile,targets:program.payload.targets??null,...(program.payload.targets?.planned_area_ha!==undefined?{declared_target_total_kg:program.payload.targets.planned_area_ha!==null&&program.payload.targets.yield_kg_per_ha!==null?program.payload.targets.planned_area_ha*program.payload.targets.yield_kg_per_ha:null}: {})}:x.kind==="DECLARED_FIELD_PROGRAM"&&program.payload.crop_selection?{...(x.value as Record<string,unknown>),crop_selection:program.payload.crop_selection}:x.value,
-      limitations:[...x.limitations,"DECLARED_NOT_OBSERVED"],
-    })),
-    limitations:[...projected.snapshot.limitations,trace?"EXACT_SOURCE_TRACE_PARTIAL_NOT_DECISION_QUALIFIED":soilReport?"PROGRAM_AND_MANAGER_REPORT_PARTIAL":"PROGRAM_ONLY_PARTIAL",...(soilReport?["MANAGER_CONFIRMED_SOIL_REPORT_TRACE_ONLY"]:[]),...(soilDiagnosis?["TEST_ONLY_SOIL_REFERENCE_RESULT_RETAINED"]:[]),...(productionEvidence?["MANAGER_PRODUCTION_EVIDENCE_TRACE_ONLY"]:[]),...(productionScience?["TEST_ONLY_PRODUCTION_SCIENCE_REFERENCE_RETAINED"]:[]),"NO_HISTORICAL_REPLAY","NO_ACTION_AUTHORITY"],
-  });
+  // Persist the exact Manager-owned Program fact as product decision-basis data.
+  // Do not instantiate or consume Canonical Context here; B-05B keeps that
+  // compatibility projector isolated until a separately authorized B-05 phase.
+  const programSnapshot={
+    scope:{tenant_id:a.tenant_id,project_id:a.project_id,group_id:a.group_id,field_id:a.field_id,season_id:program.payload.season_id,zone_id:null},
+    decision_time:decisionTime,
+    program_fact_id:program.fact_id,
+    program_fact_occurred_at:program.occurred_at,
+    source_ref:"field_program_fact_v1:"+program.fact_id,
+    payload:program.payload,
+    semantics:"EXACT_SAVED_MANAGER_PROGRAM_FACT_NOT_CANONICAL_CONTEXT" as const,
+  };
+  const sourceMarkers=[
+    ...(trace?["EXACT_SOURCE_TRACE_PARTIAL_NOT_DECISION_QUALIFIED"]:[]),
+    ...(soilReport?["MANAGER_CONFIRMED_SOIL_REPORT_TRACE_ONLY"]:[]),
+    ...(soilDiagnosis?["TEST_ONLY_SOIL_REFERENCE_RESULT_RETAINED"]:[]),
+    ...(productionEvidence?["MANAGER_PRODUCTION_EVIDENCE_TRACE_ONLY"]:[]),
+    ...(productionScience?["TEST_ONLY_PRODUCTION_SCIENCE_REFERENCE_RETAINED"]:[]),
+    "NO_HISTORICAL_REPLAY","NO_ACTION_AUTHORITY",
+  ];
   const basis={
     status:"PARTIAL" as const, decision_time:decisionTime,evidence_cutoff:decisionTime,
     program_id:program.payload.program_id,program_fact_id:program.fact_id,program_fact_occurred_at:program.occurred_at,
     program_source_hash:null,program_revision:program.payload.revision??null,
+    program_snapshot_sha256:digest(programSnapshot),source_markers:sourceMarkers,
     source_binding:"EXACT_PROGRAM_FACT_VISIBLE_AT_CAPTURE" as const,
     authority_state:"TRACE_ONLY" as const,
     captured_by:a.actor_id,grant_source_ref:a.grant_source_ref,
@@ -230,9 +235,9 @@ export async function captureManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAu
   };
   assertCurrent();
   const q=await c.query("INSERT INTO public.facts(fact_id,occurred_at,source,record_json) VALUES($1,$2::timestamptz,$3,$4::jsonb) ON CONFLICT(fact_id) DO NOTHING RETURNING fact_id",
-    [fact_id,decisionTime,source,JSON.stringify({type:"context_snapshot_v1",payload:snapshot,basis})]);
+    [fact_id,decisionTime,source,JSON.stringify({type:"manager_decision_basis_v1",program_snapshot:programSnapshot,basis})]);
   if(q.rowCount!==1)throw new ProgramHoldV1(409,"DECISION_BASIS_REQUEST_ALREADY_USED");
-  return {fact_id,snapshot,basis};
+  return {fact_id,program_snapshot:programSnapshot,basis};
 }
 // Customer history lookup is scoped to the exact saved program version.
 export async function readLatestManagerProgramBasisV1(c:PoolClient,a:ManagerAuthorityV1,programId:string,versionId:string,config?:ManagerBasisSourcesV1,soilRead?:ManagerSoilReportReaderV1){
