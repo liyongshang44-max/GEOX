@@ -1,6 +1,7 @@
 // Consume ADR's byte-identical TEST_ONLY references. This module owns no
 // field applicability, source permission, model calibration or dispatch.
 import {computeManagerProductionScienceReferenceV1} from "../agronomy/manager-production-science-reference-v1.mjs";
+import {resolveGeoxNminMethodProfileV1} from "../agronomy/nl-maize-n-method-profiles-v1.mjs";
 import {digest} from "../field/soil_csv_p2_v1.js";
 import type {ManagerSoilReportReaderV1,ManagerSoilReportSelectionV1,ManagerConfirmedSoilReportRowV1} from "../field/manager_confirmed_soil_report_v1.js";
 import type {ManagerAuthorityV1} from "../../auth/manager_authority_v1.js";
@@ -77,7 +78,7 @@ function declaredNutrientInputs(p:ProgramFactV1,report:ManagerConfirmedSoilRepor
  const metadata=report.metadata;
  if(typeof cutoff!=="string"||metadata.confirmed_at>cutoff||metadata.authority_ceiling!=="MANAGER_CONFIRMED_REPORT_ASSERTION_ONLY"||digest(report.candidates)!==metadata.candidate_sha256)fail();
  const scope={tenant_id:p.payload.tenant_id,project_id:p.payload.project_id,group_id:p.payload.group_id,field_id:p.payload.field_id};
- const n=report.candidates.filter(r=>r.analyte==="nmin_n"&&r.unit==="kg_N/ha"&&r.method==="NMIN_CACL2_0_01M");
+ const n=report.candidates.filter(r=>r.analyte==="nmin_n"&&r.unit==="kg_N/ha"&&resolveGeoxNminMethodProfileV1(r.method)!==null);
  const pk=report.candidates.filter(r=>r.analyte==="p_al"&&r.unit==="mg_P2O5/100g_dry_soil"&&r.method==="P_AL"||
  r.analyte==="p_cacl2"&&r.unit==="mg_P/kg_dry_soil"&&r.method==="P_CACL2"||
  r.analyte==="k_cacl2"&&r.unit==="mg_K/kg_dry_soil"&&r.method==="K_CACL2");
@@ -87,6 +88,7 @@ function declaredNutrientInputs(p:ProgramFactV1,report:ManagerConfirmedSoilRepor
   representative:false,laboratory_identity_verified:false,sampled_at:null,spatial_support:"REPRESENTATIVENESS_NOT_ESTABLISHED",timing_support:null};
  const support=(r:typeof n[number])=>({sample_id:r.sample_id,sampled_on:r.sampled_on,depth_top_cm:r.depth_top_cm,depth_bottom_cm:r.depth_bottom_cm});
  const oneN=n.length===1&&n[0].depth_top_cm===0&&[30,60].includes(n[0].depth_bottom_cm)?n[0]:null;
+  const oneNProfile=oneN?resolveGeoxNminMethodProfileV1(oneN.method):null;
  // Never combine P/K values across sample supports or select one of several.
  const onePK=pk.length&&new Set(pk.map(r=>r.sample_id)).size===1&&pk.every(r=>r.depth_top_cm===0&&r.depth_bottom_cm===10&&digest(support(r))===digest(support(pk[0])))?pk[0]:null;
  const pkValue=(analyte:string)=>{const r=pk.find(x=>x.analyte===analyte);return onePK&&r?{method:r.method,unit:r.unit,value:r.value}:null;};
@@ -94,7 +96,7 @@ function declaredNutrientInputs(p:ProgramFactV1,report:ManagerConfirmedSoilRepor
  const selection:{role:string;ref:string;sha256:string}[]=[{role:reportRole,ref:metadata.confirmation_fact_id,sha256:metadata.candidate_sha256}];
  const add=(role:string)=>selection.push({role,ref:metadata.confirmation_fact_id,sha256:metadata.candidate_sha256});
  if(n.length){
-  inputs.nitrogen={soil:{...common,declared_rows:n,...(oneN?{...support(oneN),analyte:"NMIN_N",unit:oneN.unit,value:oneN.value,method:oneN.method}:{})}};
+  inputs.nitrogen={soil:{...common,declared_rows:n,...(oneN&&oneNProfile?{...support(oneN),analyte:"NMIN_N",unit:oneN.unit,value:oneN.value,method:oneN.method,method_profile_id:oneNProfile.id,method_profile_sha256:oneNProfile.profile_sha256}:{})}};
   add("nitrogen.soil");
  }
  if(pk.length){
