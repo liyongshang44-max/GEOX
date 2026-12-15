@@ -1121,7 +1121,13 @@ let regionalBoundarySnapshot:{geometry:any;updated_ts_ms:string}|null=null;
  const irrigation=await req('POST',measurePath,{...sourceDraft,request_id:'o5-bound-water-capacity',production_measure:{kind:'IRRIGATION',area_ha:98,gross_depth_mm:10,condition:'TEST_ONLY declaration'},declared_work_window:{start_date:'2028-04-01',end_date:'2028-04-02'}});
  assert.equal(irrigation.statusCode,200,irrigation.body);
  const connected=await req('GET',o5path);assert.equal(connected.statusCode,200,connected.body);
- const cp=connected.json().item.production_plan;assert.equal(cp.source_bound_measure_templates.length,4);
+ const cp=connected.json().item.production_plan;
+ // A retained declaration-only Basis remains readable, but O5 must not
+ // offer scientific candidate confirmation without an exact science selection.
+ assert.equal(nextBasis.basis.manager_production_science.selection,null);
+ assert.equal(cp.sources.production_basis.science_state,'NO_RETAINED_SCIENCE');
+ assert.deepEqual(cp.source_bound_measure_templates,[]);
+ assert.equal(cp.production_measures.find((x:any)=>x.fact_id===autoWork.fact_id).measure.seed_rate_seeds_per_ha,null);
  const savedWater=cp.production_measures.find((x:any)=>x.fact_id===irrigation.json().item.fact_id);
  assert.equal(savedWater.capacity_comparison.status,'EXCEEDS_DECLARED_CAPACITY');assert.equal(savedWater.capacity_comparison.required_gross_m3,9800);assert.equal(savedWater.capacity_comparison.declared_window_capacity_m3,3000);assert.equal(savedWater.capacity_comparison.gap_m3,6800);assert.equal(savedWater.capacity_comparison.actual_available_m3,null);
  assert.equal((await req('POST',measurePath,{...sourceDraft,request_id:'o5-forged-template',production_measure_template:'SOWING',production_measure:{kind:'SOWING',area_ha:1,condition:'fake',seed_rate_seeds_per_ha:1,depth_cm:1}})).statusCode,400);
@@ -1468,8 +1474,18 @@ let regionalBoundarySnapshot:{geometry:any;updated_ts_ms:string}|null=null;
  const capture=async(request_id:string,seasonal_fact_id:string)=>{
   const response=await req('POST',bp,{program_id:plan.payload.program_id,program_fact_id:plan.fact_id,request_id,production_evidence:{seasonal_fact_id,historical:[]}});assert.equal(response.statusCode,200,response.body);return response.json().item;
  };
+ grants.add('READ_SHARED_RESOURCES');assetW2Enabled=true;
+ const scienceResources=await req('GET',base+'/'+f+'/shared-resources');
+ assert.equal(scienceResources.statusCode,200,scienceResources.body);
+ const scienceResourceFact=scienceResources.json().item.current.fact_id;
+ assert.ok(scienceResourceFact);
  const save=async(b:any,kind:string,science_candidate_id:string,request_id:string)=>{
-  const response=await req('POST',mp,{request_id,expected_program_fact_id:plan.fact_id,basis_fact_id:b.fact_id,reason:'TEST_ONLY select server-calculated reference',responsible_party:null,production_measure_template:kind,science_candidate_id});assert.equal(response.statusCode,200,response.body);return response.json().item;
+   const response=await req('POST',mp,{request_id,expected_program_fact_id:plan.fact_id,basis_fact_id:b.fact_id,reason:'TEST_ONLY select server-calculated reference',responsible_party:'TEST_ONLY manager',declared_work_window:{start_date:'2028-04-01',end_date:'2028-04-02'},production_measure_template:kind,science_candidate_id,resource_anchor_field_id:f,resource_source_fact_id:scienceResourceFact});assert.equal(response.statusCode,200,response.body);const saved=response.json().item;
+   assert.equal(saved.draft.resource_source_fact_id,scienceResourceFact);
+   assert.equal(saved.draft.resource_anchor_field_id,f);
+   assert.equal(saved.draft.basis_fact_id,b.fact_id);
+   assert.equal(saved.draft.responsible_party,'TEST_ONLY manager');
+   return saved;
  };
  scienceEpoch=1;
  includeUnmatchedIrrigation=true;
@@ -1530,6 +1546,21 @@ let regionalBoundarySnapshot:{geometry:any;updated_ts_ms:string}|null=null;
  assert.ok(view.source_bound_measure_templates.some((x:any)=>x.binding.science_candidate_id==='N_BASE_REFERENCE'&&x.measure.product_rate_kg_per_ha===333.333333));
  assert.ok(view.source_bound_measure_templates.some((x:any)=>x.binding.science_candidate_id==='P_BASE_REFERENCE'&&x.measure.product_rate_kg_per_ha===28.26087));
  assert.ok(!view.science_reference.result.candidates.some((x:any)=>x.candidate_id==='IRRIGATION_REVIEW'));
+ assert.ok(!view.source_bound_measure_templates.some((x:any)=>x.measure.kind==='IRRIGATION'));
+ for(const [before,after] of [[sa,sb],[na,nb],[pa,pb]]){
+   const prior=view.production_measures.find((x:any)=>x.fact_id===before.fact_id);
+   const current=view.production_measures.find((x:any)=>x.fact_id===after.fact_id);
+   assert.equal(prior.feedback.successor_work_fact_id,after.fact_id);
+   assert.equal(prior.feedback.successor_basis_fact_id,b.fact_id);
+   assert.equal(prior.feedback.resource_source_fact_id,scienceResourceFact);
+   assert.equal(current.resource_review.status,'CURRENT_RESOURCE_VERSION');
+   assert.equal(current.resource_comparison.source_fact_id,scienceResourceFact);
+   assert.equal(current.resource_comparison.action_authority,false);
+   assert.equal(current.resource_comparison.stock_comparison.actual_available_kg,null);
+   assert.equal(current.basis_fact_id,b.fact_id);
+   assert.equal(current.actual_result,null);
+ }
+ grants.delete('READ_SHARED_RESOURCES');
  proof('ADR_FOP_NATIVE_PG_SCIENCE_REFERENCE_AUTO_CALC_CAPTURE_MEASURE_REVISION_TEST_ONLY');
  }
 
