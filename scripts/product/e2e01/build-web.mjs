@@ -40,7 +40,7 @@ async function buildMode(mode,reuseExisting=false){
   if(!reuseExisting)throw Error('E2E01_WEB_BUILD_ALREADY_EXISTS');
   assertBuildArtifacts(dist,mode);
   if(isObserve||isR2){
-   const assets=resolve(dist,'assets'),matches=readdirSync(assets).filter(n=>/^leaflet-[A-Za-z0-9_-]+\\.js$/.test(n));
+   const assets=resolve(dist,'assets'),matches=readdirSync(assets).filter(n=>/^leaflet-[A-Za-z0-9_-]+\.js$/.test(n));
    if(matches.length!==1||sha(resolve(assets,matches[0]))!==jsDigest)throw Error('R1_LEAFLET_EMITTED_JS_INTEGRITY');
   }
   console.log(mode==='r1-observe'?'R1_OBSERVE_FOUI_WEB_READY':isR2?'R2_DECIDE_TEST_ONLY_WEB_READY':'E2E01_WEB_READY');
@@ -53,7 +53,7 @@ async function buildMode(mode,reuseExisting=false){
  await build({configFile:false,root:local,base:'/manager-assets/',esbuild:{jsx:'automatic'},define:{'import.meta.env.VITE_GEOX_R2_DECIDE':JSON.stringify(isR2?'1':'0')},resolve:{alias:{'@geox/contracts':resolve(root,'packages/contracts/src/index.ts')}},build:{outDir:dist,emptyOutDir:false}});
  assertBuildArtifacts(dist,mode);
  if(isObserve||isR2){
-  const assets=resolve(dist,'assets'),matches=readdirSync(assets).filter(n=>/^leaflet-[A-Za-z0-9_-]+\\.js$/.test(n));
+  const assets=resolve(dist,'assets'),matches=readdirSync(assets).filter(n=>/^leaflet-[A-Za-z0-9_-]+\.js$/.test(n));
   if(matches.length!==1||sha(resolve(assets,matches[0]))!==jsDigest)throw Error('R1_LEAFLET_EMITTED_JS_INTEGRITY');
   console.log('R1_LEAFLET_SOURCE_AND_EMITTED_JS_INTEGRITY=PASS');
  }
