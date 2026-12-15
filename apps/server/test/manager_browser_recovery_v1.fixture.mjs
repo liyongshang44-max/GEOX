@@ -920,6 +920,49 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
       await page.waitForFunction(({season})=>document.querySelector('select[aria-label="选择参考历史作物季"]')?.value===season,{season:joint.r2.intake.season});
       await restoredPlan.getByText(/选定历史季：TEST_ONLY grain/).waitFor();
       assert.equal(homeWrites,0);page.off('request',homeWatch);console.log('PASS PRODUCT_HOME_SAVED_WORK_NATIVE_READ_AND_RETURN_NO_WRITE_TEST_ONLY');
+      // Keep the O5 component mounted while another authorized request confirms
+      // a correction of the explicitly selected document. No page navigation.
+      const liveGeneration=restoredPlan.getByRole('region',{name:'自动生成生产候选方案',exact:true});
+      const livePicker=liveGeneration.getByLabel('候选生产方案使用的土壤报告',{exact:true});
+      const keyOf=d=>d.document_id+':'+d.revision+':'+d.candidate_sha256;
+      await livePicker.selectOption(keyOf(corrected));
+      const correctionCsv=csv.replace('ph_water,6.2,','ph_water,6.3,');
+      const correction=await page.evaluate(async({path,body})=>{
+       const r=await fetch(path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});return {status:r.status,data:await r.json()};
+      },{path:soil,body:{document_id:corrected.document_id,original_name:'test-only-browser-corn-ph-corrected.csv',source_label:'TEST_ONLY same report subsequent correction',original_base64:Buffer.from(correctionCsv).toString('base64'),previous_revision:corrected.revision,previous_original_sha256:corrected.original_sha256}});
+      assert.equal(correction.status,200,JSON.stringify(correction.data));assert.equal(correction.data.revision,corrected.revision+1);
+      const confirmedCorrection=await page.evaluate(async({path,body})=>{
+       const r=await fetch(path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});return {status:r.status,data:await r.json()};
+      },{path:soil+'/'+corrected.document_id+'/confirm',body:{revision:correction.data.revision,candidate_sha256:correction.data.candidate_sha256,confirm:true}});
+      assert.equal(confirmedCorrection.status,200,JSON.stringify(confirmedCorrection.data));
+      const freshReports=await page.evaluate(p=>fetch(p).then(r=>r.json()),soil);
+      const latest=freshReports.documents.find(d=>d.document_id===corrected.document_id&&d.latest_revision&&d.current_context_eligible);
+      assert.ok(latest);assert.equal(latest.revision,corrected.revision+1);assert.equal(latest.confirmation_fact_id,confirmedCorrection.data.confirmation_fact_id);
+      await page.waitForFunction(k=>document.querySelector('select[aria-label="候选生产方案使用的土壤报告"]')?.value===k,keyOf(latest),{timeout:30000});
+      await liveGeneration.locator('[aria-label="当前科学评价预览"]').waitFor();
+      const updateButton=liveGeneration.getByRole('button',{name:'更新候选生产方案',exact:true});
+      // Browser-facing negative readbacks only: no native facts are altered.
+      for(const mode of ['other','ambiguous','rollback','same-revision-other-hash']){
+       const alter=async route=>{const response=await route.fetch();assert.equal(response.status(),200);const x=await response.json();
+        const others=x.documents.filter(d=>d.document_id!==latest.document_id);
+        x.documents=mode==='other'?others:mode==='ambiguous'?[...others,latest,{...latest,candidate_sha256:'0'.repeat(64)}]:mode==='rollback'?[...others,{...corrected,latest_revision:true,current_context_eligible:true}]:[...others,{...latest,candidate_sha256:'0'.repeat(64)}];
+        await route.fulfill({response,json:x});
+       };
+       await page.route(origin+soil,alter);
+       await restoredPlan.getByRole('button',{name:'刷新生产方案',exact:true}).click();
+       await liveGeneration.getByText('原选择报告尚无唯一有效版本；请核对报告，系统不会自动替换。',{exact:true}).waitFor();
+       assert.equal(await updateButton.isDisabled(),true);
+       await page.unroute(origin+soil,alter);
+      }
+      await restoredPlan.getByRole('button',{name:'刷新生产方案',exact:true}).click();
+      await page.waitForFunction(k=>document.querySelector('select[aria-label="候选生产方案使用的土壤报告"]')?.value===k,keyOf(latest),{timeout:30000});
+      const oldBasis=await page.evaluate(p=>fetch(p).then(r=>r.json()).then(x=>x.item),root+'/decision-bases/'+autoBasis.fact_id);
+      const updatedBasis=await receive('POST',root+'/decision-bases',()=>updateButton.click());
+      assert.notEqual(updatedBasis.fact_id,autoBasis.fact_id);
+      assert.equal(keyOf(updatedBasis.basis.manager_soil_report),keyOf(latest));
+      const retainedOld=await page.evaluate(p=>fetch(p).then(r=>r.json()).then(x=>x.item),root+'/decision-bases/'+autoBasis.fact_id);
+      assert.deepEqual(retainedOld,oldBasis);assert.equal(keyOf(retainedOld.basis.manager_soil_report),keyOf(corrected));
+      console.log('PASS PRODUCT_O5_EXPLICIT_REPORT_CORRECTION_LIVE_PREVIEW_AND_EXACT_BASIS_TEST_ONLY');
       await tab('工作');await page.getByLabel('已保存资料工作',{exact:true}).selectOption(secondWork.fact_id);
      }
      joint.r2.w2.revokeRead();
