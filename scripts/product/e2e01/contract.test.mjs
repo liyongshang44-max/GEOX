@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {directory,field,w123Field,deereField,w123ReferenceEnabled,validatePolicy,scope,issuer,tenant,membership,managerRoute,createBodyAllowed,fieldActions,customerWorkspacePublicEnvironmentSelection,createCustomerProductionScienceReader,digest} from './contract.mjs';
+import {directory,field,w123Field,deereField,w123ReferenceEnabled,validatePolicy,scope,issuer,tenant,membership,managerRoute,createBodyAllowed,fieldActions} from './contract.mjs';
 
 test('AWDB transport retry is bounded per TEST_ONLY cycle and excludes permanent or identity failures',()=>{
  const timeout=new DOMException('The operation was aborted due to timeout','TimeoutError');
@@ -368,7 +368,7 @@ test('V1.1 local TEST_ONLY work and first reserved creation retain independent e
  revokeDuringRead=true;assert.equal(await grant('WRITE_FIELD_WORK_RECORD'),null);revokeDuringRead=false;assert.equal(await grant('READ_FIELD_WORK_RECORD'),null);
 });
 
-import {customerWorkspaceProfile,customerWorkspaceDirectory,customerWorkspaceRoute,customerWorkspaceCreateBodyAllowed,customerWorkspaceWeatherSelection,customerWorkspacePublicEnvironmentSelection,customerWorkspaceS2Selection,createCustomerProductionScienceReader} from './contract.mjs';
+import {customerWorkspaceProfile,customerWorkspaceDirectory,customerWorkspaceRoute,customerWorkspaceCreateBodyAllowed,customerWorkspaceWeatherSelection,customerWorkspacePublicEnvironmentSelection,customerWorkspaceS2Selection,createCustomerProductionScienceReader,digest} from './contract.mjs';
 test('independent owner-opened workspace maps real subject to separate farm and reserved field',async()=>{
  const now=Date.parse('2026-12-14T09:00:00Z'),customerSubject='bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
  let policy={schema:'geox.local-owner-customer-workspace.v1',decision:'AUTHORIZE_INDEPENDENT_CUSTOMER_TEST_ONLY',subject:customerSubject,farm_name:'Independent farm',revision:1,status:'ACTIVE',create_status:'ACTIVE',field_grants:['READ_FIELD_GEOMETRY','UPDATE_FIELD'],approval_ref:'owner-test',expires_at:'2026-12-15T09:00:00Z'};
