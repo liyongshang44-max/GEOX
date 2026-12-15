@@ -170,7 +170,7 @@ export async function previewManagerProductionScienceV1(c:PoolClient,a:ManagerAu
   assertRegionalSoilContextTime(result.regional_soil_context,decisionTime);
   // Preview cannot authorize work; capture independently reads current inputs.
   return {decision_time:decisionTime,selection,input_sha256:result.input_sha256,science_selection:result.selection,
-    soil_report:soil?.selection??null,candidates:result.result.candidates.map((x:any)=>({candidate_id:x.candidate_id,measure:x.measure,action_authority:false as const})),
+    soil_report:soil?.selection??null,source_catalog_version:result.result.source_catalog_version??null,source_catalog_sha256:result.result.source_catalog_sha256??null,source_artifact_status:result.result.source_artifact_status??null,source_routes:result.result.source_routes??null,candidates:result.result.candidates.map((x:any)=>({candidate_id:x.candidate_id,measure:x.measure,action_authority:false as const})),
     results:Object.fromEntries(Object.entries(result.result.results).map(([name,value]:[string,any])=>[name,{status:value?.status??"NOT_EVALUATED",reason:value?.reason??null,missing_inputs:value?.missing_inputs??[]}])) ,
     test_only:true as const,production_eligible:false as const,action_authority:false as const,persisted:false as const};
 }
