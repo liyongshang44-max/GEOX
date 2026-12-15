@@ -15,12 +15,14 @@ const SOURCE={id:'KWS-NL-MAIZE-SOWING-REFERENCE',version:'2026-12-14.v1',retriev
 export function evaluateNlGrainMaizeSowingV1({test_only,program,evidence,site=null,seed_quality=null,conditions=[]}={}){
   const p=program?.payload,cutoff=evidence?.decision_cutoff;
   const base={kind:'SOWING',source:structuredClone(SOURCE),source_parameters_sha256:digest(SOURCE),test_only:true,production_eligible:false,action_authority:false,scientific_qualification:'NOT_ESTABLISHED'};
-  const stop=reason=>{const r={...base,status:'NOT_EVALUATED',reasons:[reason],measure:null,candidate_windows:[]};return {...r,result_sha256:digest(r)};};
+  const catalogSite=site?.source_catalog_version==='GEOX_PRODUCTION_KNOWLEDGE_CATALOG_V1';
+  const stop=reason=>{const r={...base,...(catalogSite?{source_rights_status:site.source_rights_status??'NOT_ESTABLISHED'}:{}),status:'NOT_EVALUATED',reasons:[reason],measure:null,candidate_windows:[]};return {...r,result_sha256:digest(r)};};
   if(test_only!==true)return stop('TEST_ONLY_REQUIRED');
   if(!p||program.source!=='manager/field-program/v1'||p.status!=='DRAFT'||!keys.every(k=>text(p[k])&&evidence?.scope?.[k]===p[k])||!text(program.fact_id)||!text(p.program_id)||!text(p.season_id)||!time(program.occurred_at)||!time(cutoff)||program.occurred_at>cutoff||evidence.program_fact_id!==program.fact_id||evidence.program_id!==p.program_id||evidence.season_id!==p.season_id)return stop('PROGRAM_EVIDENCE_MISMATCH');
   const {input_sha256,...exact}=evidence;
   if(digest(exact)!==input_sha256||evidence.semantics!=='MANAGER_DECLARED_INPUT_TRACE_ONLY'||evidence.test_only!==true||evidence.action_authority!==false)return stop('INPUT_DIGEST_OR_SEMANTICS_INVALID');
   if(p.crop_code!=='CORN'||p.targets?.yield_target_basis?.product_type!=='GRAIN_MAIZE'||evidence.crop_code!==p.crop_code||evidence.product_type!=='GRAIN_MAIZE')return stop('CROP_OR_PRODUCT_OUTSIDE_REFERENCE');
+  if(catalogSite&&site.source_rights_status!=='ADVICE_REUSE_ALLOWED_WITH_ATTRIBUTION')return stop(site.source_rights_status==='LOCAL_SOURCE_DISCOVERY_REQUIRED'?'LOCAL_SOWING_SOURCE_NOT_CATALOGUED':'SOURCE_RIGHTS_NOT_ESTABLISHED');
   if(!refOK(site,p,cutoff)||site.region!=='NL'||site.reference_applicability!=='REFERENCE_DOMAIN_MATCHED'||!day(site.season_start_date)||!day(site.season_end_date)||site.season_end_date<site.season_start_date)return stop('LOCAL_REFERENCE_DOMAIN_NOT_ESTABLISHED');
   const s=evidence.seed,area=p.targets?.planned_area_ha;
   const reasons=[],missing=[];

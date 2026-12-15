@@ -1,7 +1,9 @@
 import {createHash} from 'node:crypto';
 // WUR Handboek Melkveehouderij 2023-2024, 2.3.3 table 2.31, 2.3.4 table 2.35;
 // CBGV 2024 section 3.4 table 3-10. Bounded reference; not a fertilizer prescription.
-const source={id:'NL-MAIZE-PK-REFERENCE',version:'WUR-2023-2024/CBGV-2024',url:'https://backend.wur.nl/sites/default/files/2025-10/Handboek_Melkveehouderij-H2-NL-2023.pdf',locator:'2.3.3 table 2.31; 2.3.4 table 2.35',k_url:'https://edepot.wur.nl/413891#page=161'};
+// Legacy source identity retained only for exact historical Basis replay.
+const legacySource={id:'NL-MAIZE-PK-REFERENCE',version:'WUR-2023-2024/CBGV-2024',url:'https://backend.wur.nl/sites/default/files/2025-10/Handboek_Melkveehouderij-H2-NL-2023.pdf',locator:'2.3.3 table 2.31; 2.3.4 table 2.35',k_url:'https://edepot.wur.nl/413891#page=161'};
+const catalogSource={id:'CBGV-MAIZE-PK-2024',version:'2024',url:'https://edepot.wur.nl/413891',locator:'section 3.3 table 3-6 and notes; section 3.4 table 3-10 and notes',last_modified:'2024-04',rights_status:'ADVICE_REUSE_ALLOWED_WITH_ATTRIBUTION',attribution:'Commissie Bemesting Grasland en Voedergewassen, Adviesbasis bemesting grasland en voedergewassen, version 2024 (last modified April 2024).'};
 const rows={0.2:{5:48,10:43,15:40,20:38,25:37,30:36,40:35,50:34},0.5:{10:38,15:35,20:34,25:32,30:31,40:30,50:29},1:{10:34,15:32,20:29,25:27,30:25,35:23,40:22,45:22,50:22,55:22,60:22,65:22,70:22},2:{15:26,20:25,25:24,30:23,35:22,40:22,45:21,50:20,55:19,60:18,65:18,70:17},3:{20:19,25:19,30:18,35:18,40:17,45:17,50:17,55:16,60:16,65:15,70:15},4:{30:14,35:14,40:13,45:13,50:13,55:13,60:12,65:12,70:12},5:{30:11,35:10,40:10,45:10,50:10,55:10,60:10,65:9,70:9}};
 const stable=v=>v===null||typeof v!=='object'?JSON.stringify(v):Array.isArray(v)?'['+v.map(stable).join(',')+']':'{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+stable(v[k])).join(',')+'}';
 const digest=v=>createHash('sha256').update(stable(v)).digest('hex');
@@ -13,6 +15,8 @@ const round=v=>Math.round(v*1e6)/1e6;
 const identity=x=>({fact_id:x.fact_id,content_sha256:x.content_sha256});
 const ref=(x,p,t)=>x&&keys.every(k=>x.scope?.[k]===p[k])&&x.season_id===p.season_id&&txt(x.fact_id)&&/^[a-f0-9]{64}$/.test(x.content_sha256)&&time(x.issued_at)&&x.issued_at<=t;
 export function evaluateNlMaizePKReferenceV1({test_only,program,evidence,site=null,soil=null,inputs=null,grain_analysis=null,p_fertilizer=null}={}){
+ const catalogSite=site?.source_catalog_version==='GEOX_PRODUCTION_KNOWLEDGE_CATALOG_V1';
+ const source=catalogSite?catalogSource:legacySource;
  const base={test_only:true,production_eligible:false,action_authority:false,scientific_qualification:'NOT_ESTABLISHED',source:{...source},source_parameters_sha256:digest(rows)};
  const finish=x=>({...x,result_sha256:digest(x)});
  const stop=reason=>finish({...base,status:'NOT_EVALUATED',reason,phosphorus:null,potassium:null});
@@ -22,6 +26,7 @@ export function evaluateNlMaizePKReferenceV1({test_only,program,evidence,site=nu
  const {input_sha256,...exact}=evidence;
  if(digest(exact)!==input_sha256||evidence.semantics!=='MANAGER_DECLARED_INPUT_TRACE_ONLY'||evidence.test_only!==true||evidence.action_authority!==false)return stop('INPUT_DIGEST_INVALID');
  const target=p.targets?.yield_target_basis,product=target?.product_type;
+ if(catalogSite&&site.source_rights_status!=='ADVICE_REUSE_ALLOWED_WITH_ATTRIBUTION')return stop('SOURCE_RIGHTS_NOT_ESTABLISHED');
  if(!['GRAIN_MAIZE','SILAGE_MAIZE'].includes(product)||product!==evidence.product_type||!ref(site,p,t)||site.region!=='NL'||site.reference_applicability!=='NL_MAIZE_PK_METHOD_CONFIRMED')return stop('REFERENCE_SCOPE_NOT_ESTABLISHED');
  const missing=[],refs={site:identity(site)};
  const lab=ref(soil,p,t)&&soil.representative===true&&soil.depth_top_cm===0&&soil.depth_bottom_cm===10&&time(soil.sampled_at)&&soil.sampled_at<=soil.issued_at&&t&&Date.parse(t)-Date.parse(soil.sampled_at)<=365*86400000;

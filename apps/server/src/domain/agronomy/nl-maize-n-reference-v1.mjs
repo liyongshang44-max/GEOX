@@ -13,15 +13,18 @@ const round=v=>Math.round(v*1e6)/1e6;
 const ref=(v,p,t)=>v&&keys.every(k=>v.scope?.[k]===p[k])&&v.season_id===p.season_id&&text(v.fact_id)&&/^[a-f0-9]{64}$/.test(v.content_sha256)&&time(v.issued_at)&&v.issued_at<=t;
 const identity=v=>({fact_id:v.fact_id,content_sha256:v.content_sha256});
 export function evaluateNlMaizeNReferenceV1({test_only,program,evidence,site=null,history=null,soil=null,credits=null,stage=null,fertilizer=null}={}){
- const base={test_only:true,source:{...source},scientific_qualification:'NOT_ESTABLISHED',action_authority:false,measures:[],nutrient:'N',phosphorus:null,potassium:null};
+ const catalogSite=site?.source_catalog_version==='GEOX_PRODUCTION_KNOWLEDGE_CATALOG_V1';
+ const base={test_only:true,source:{...source,...(catalogSite?{rights_status:'ADVICE_REUSE_ALLOWED_WITH_ATTRIBUTION',attribution:'Commissie Bemesting Grasland en Voedergewassen, Adviesbasis bemesting grasland en voedergewassen, version 2024 (last modified April 2024).'}:{})},scientific_qualification:'NOT_ESTABLISHED',action_authority:false,measures:[],nutrient:'N',phosphorus:null,potassium:null};
  const stop=(reason,missing_inputs=[])=>({...base,status:'NOT_EVALUATED',reason,missing_inputs});
  if(test_only!==true)return stop('TEST_ONLY_REQUIRED');
  const p=program?.payload,t=evidence?.decision_cutoff;
  if(!p||program.source!=='manager/field-program/v1'||p.status!=='DRAFT'||p.crop_code!=='CORN'||!keys.every(k=>text(p[k])&&p[k]===evidence?.scope?.[k])||!text(p.season_id)||!text(p.program_id)||!text(program.fact_id)||!time(t)||!time(program.occurred_at)||program.occurred_at>t||evidence.program_fact_id!==program.fact_id||evidence.program_id!==p.program_id||evidence.season_id!==p.season_id)return stop('PROGRAM_EVIDENCE_MISMATCH');
  const {input_sha256,...body}=evidence;
  if(digest(body)!==input_sha256||evidence.test_only!==true||evidence.action_authority!==false||evidence.semantics!=='MANAGER_DECLARED_INPUT_TRACE_ONLY')return stop('INPUT_DIGEST_OR_SEMANTICS_INVALID');
+ if(catalogSite&&site.source_rights_status!=='ADVICE_REUSE_ALLOWED_WITH_ATTRIBUTION')return stop('SOURCE_RIGHTS_NOT_ESTABLISHED');
  if(!ref(site,p,t)||site.region!=='NL'||site.reference_applicability!=='MAIZE_BROADCAST_REFERENCE_CONFIRMED'||evidence.product_type!=='GRAIN_MAIZE')return stop('REFERENCE_SCOPE_NOT_ESTABLISHED',['LOCAL_MAIZE_METHOD_APPLICABILITY']);
  if(!ref(stage,p,t)||!['PRE_SOWING','V3_V4'].includes(stage.phase))return stop('STAGE_NOT_ESTABLISHED',['CURRENT_STAGE']);
+ if(catalogSite&&soil?.method!=='NMIN_CACL2_0_01M')return stop('NMIN_METHOD_NOT_APPLICABLE',['NMIN_CACL2_0_01M']);
  if(!ref(soil,p,t)||soil.analyte!=='NMIN_N'||soil.unit!=='kg_N/ha'||soil.depth_top_cm!==0||soil.depth_bottom_cm!==(stage.phase==='PRE_SOWING'?30:60)||!num(soil.value)||!time(soil.sampled_at)||soil.sampled_at>soil.issued_at||soil.timing_support!==(stage.phase==='PRE_SOWING'?'SHORTLY_BEFORE_SOWING':'V3_V4_15_20_CM_FROM_ROW')||soil.representative!==true)return stop('NMIN_INPUT_NOT_APPLICABLE',[stage.phase==='PRE_SOWING'?'NMIN_0_30_CM_KG_N_HA':'NMIN_0_60_CM_KG_N_HA']);
  // Source-resolved effective credits after the Nmin sample, excluding N already measured.
  if(!ref(credits,p,t)||credits.basis!=='BROADCAST_EQUIVALENT_EFFECTIVE_N_KG_HA'||credits.excludes_sampled_n!==true||credits.complete!==true||!num(credits.residual_n_kg_ha)||!num(credits.other_committed_effective_n_kg_ha))return stop('N_CREDIT_ACCOUNT_INCOMPLETE',['PREVIOUS_CROP_RESIDUE_AND_MANURE_EFFECTIVE_N','SEASON_N_INPUT_LEDGER']);
