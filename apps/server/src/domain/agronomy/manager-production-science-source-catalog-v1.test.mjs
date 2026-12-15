@@ -19,7 +19,11 @@ test('NL grain maize resolves CBGV N/P/K with attribution and refuses unverified
  assert.equal(catalog.routes.nitrogen.consumer_scope.nitrogen[0],'GRAIN_MAIZE');
  assert.equal(catalog.routes.nitrogen.status,'METHOD_CROSSWALK_REQUIRED');
  assert.equal(catalog.routes.nitrogen.method_crosswalk_status,'NOT_ESTABLISHED');
- assert.equal(catalog.routes.nitrogen.method_crosswalk_required,'NMIN_CACL2_0_01M_TO_CBGV_NMIN');
+ assert.equal(catalog.routes.nitrogen.method_crosswalk_required,'NMIN_METHOD_PROFILE_TO_CBGV_NMIN');
+ assert.equal(catalog.routes.nitrogen.method_profiles.length,2);
+ assert.equal(catalog.routes.nitrogen.method_profiles[0].extractant,'1 M KCl');
+ assert.equal(catalog.routes.nitrogen.method_profiles[1].soil_solution_ratio,'1:10 m/v');
+ assert.equal(catalog.routes.nitrogen.method_profiles[1].license,'CC BY 4.0');
  assert.equal(catalog.routes.phosphorus_potassium.source_rights_locator,'Colophon, page 4');
  assert.deepEqual(catalog.routes.phosphorus_potassium.consumer_scope.phosphorus,['GRAIN_MAIZE','SILAGE_MAIZE']);
  assert.deepEqual(catalog.routes.phosphorus_potassium.consumer_scope.potassium,['SILAGE_MAIZE']);
@@ -40,7 +44,8 @@ test('saved boundary automatically creates deterministic consumer site inputs wi
  assert.equal(a.inputs.sowing.site.source_rights_status,'REUSE_RIGHTS_NOT_ESTABLISHED_FOR_COMMERCIAL_USE');
  assert.equal(a.inputs.nitrogen.site.source_catalog_version,GEOX_PRODUCTION_KNOWLEDGE_CATALOG_VERSION);
  assert.equal(a.inputs.nitrogen.site.source_method_crosswalk_status,'NOT_ESTABLISHED');
- assert.equal(a.inputs.nitrogen.site.source_method_crosswalk_required,'NMIN_CACL2_0_01M_TO_CBGV_NMIN');
+ assert.equal(a.inputs.nitrogen.site.source_method_crosswalk_required,'NMIN_METHOD_PROFILE_TO_CBGV_NMIN');
+ assert.equal(a.inputs.nitrogen.site.source_method_profiles.length,2);
  assert.deepEqual(a.selection,b.selection);
  assert.equal(a.inputs.nitrogen.site.content_sha256,b.inputs.nitrogen.site.content_sha256);
  assert.ok(a.selection.some(x=>x.role==='independent.field_boundary'));
