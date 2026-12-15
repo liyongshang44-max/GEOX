@@ -15,7 +15,7 @@ function database(){
   if(sql.includes("clock_timestamp"))return {rows:[{now:new Date(++tick)}]};
   if(sql.includes("INSERT INTO")){if(facts.some(x=>x.fact_id===args[0]))return {rowCount:0,rows:[]};facts.push({fact_id:args[0],occurred_at:args[1],source:args[2],record_json:JSON.parse(args[3])});return {rowCount:1,rows:[{fact_id:args[0]}]};}
   if(sql.includes("field_program_transition_v1"))return {rows:[]};
-  if(sql.includes("manager_decision_basis_v1")||sql.includes("context_snapshot_v1"))return {rows:facts.filter(x=>x.fact_id===args[0]&&x.source===args[1]&&["tenant_id","project_id","group_id","field_id"].every((k,i)=>(x.record_json.type==="manager_decision_basis_v1"?x.record_json.program_snapshot.scope[k]:x.record_json.payload.scope[k])===args[i+2]))};
+  if(sql.includes("context_snapshot_v1"))return {rows:facts.filter(x=>x.fact_id===args[0]&&x.source===args[1]&&["tenant_id","project_id","group_id","field_id"].every((k,i)=>x.record_json.payload.scope[k]===args[i+2]))};
   if(sql.includes("field_program_v1"))return {rows:facts.filter(x=>x.record_json.type==="field_program_v1"&&["tenant_id","project_id","group_id","field_id","program_id"].every((k,i)=>x.record_json.payload[k]===args[i])&&(args.length===5||x.fact_id===args[5])).reverse().slice(0,2)};
   throw Error("unexpected SQL");
  }} as unknown as PoolClient;
@@ -63,10 +63,11 @@ test("server-time basis is persisted as partial, frozen across edits and never i
  const captured=await captureManagerDecisionTimeBasisV1(c,grant,original.payload.program_id,original.fact_id,"capture-a",()=>{});
  await assert.rejects(()=>captureManagerDecisionTimeBasisV1(c,grant,original.payload.program_id,original.fact_id,"capture-a",()=>{}),/DECISION_BASIS_REQUEST_ALREADY_USED/);
  assert.equal(captured.basis.status,"PARTIAL");assert.equal(captured.basis.program_source_hash,null);
- assert.equal(captured.program_snapshot.semantics,"EXACT_SAVED_MANAGER_PROGRAM_FACT_NOT_CANONICAL_CONTEXT");
- assert.equal(captured.program_snapshot.program_fact_id,original.fact_id);
- assert.deepEqual(captured.program_snapshot.payload.targets,original.payload.targets);
- assert.equal(captured.basis.program_snapshot_sha256.length,64);
+ assert.equal(captured.basis.manager_program_snapshot.semantics,"EXACT_SAVED_MANAGER_PROGRAM_FACT_NOT_CANONICAL_CONTEXT");
+ assert.equal(captured.basis.manager_program_snapshot.program_fact_id,original.fact_id);
+ assert.deepEqual(captured.basis.manager_program_snapshot.payload.targets,original.payload.targets);
+ assert.equal(captured.basis.manager_program_snapshot_sha256.length,64);
+ assert.ok(captured.snapshot.assertions.length>0);
  assert.deepEqual(captured.basis.forecast_refs,[]);assert.equal(captured.basis.action_authority,false);
  const {request_id,name,season_id,crop_code,...goals}=input;
  await editManagerProgramV1(c,grant,original.payload.program_id,managerProgramEditV1.parse({...goals,expected_fact_id:original.fact_id,targets:{yield_kg_per_ha:8000,seasonal_irrigation_mm:50}}),()=>{});

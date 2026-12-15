@@ -50,7 +50,7 @@ export async function recordPreseasonSoilFeedbackV1(c:PoolClient,g:Grants,progra
  const next=await readExactManagerProgramV1(c,g.program,program,i.successor_program_fact_id);
  const b=await readManagerDecisionTimeBasisV1(c,g.basis,i.successor_basis_fact_id,config,soilRead);
  need(next.source==="manager/field-program/v1"&&next.payload.status==="DRAFT"&&next.payload.season_id===old.payload.season_id&&next.payload.crop_code===old.payload.crop_code&&next.payload.revision?.previous_fact_id===old.fact_id&&next.payload.revision?.edited_by===a.actor_id,"WORK_FEEDBACK_REVISION_MISMATCH");
- need(b.fact_id!==work.draft.basis_fact_id&&b.basis.program_id===program&&b.basis.program_fact_id===next.fact_id&&b.program_snapshot.scope.season_id===next.payload.season_id&&b.basis.status==="PARTIAL"&&b.basis.action_authority===false,"WORK_FEEDBACK_BASIS_MISMATCH");
+ need(b.fact_id!==work.draft.basis_fact_id&&b.basis.program_id===program&&b.basis.program_fact_id===next.fact_id&&b.snapshot.scope.season_id===next.payload.season_id&&b.basis.status==="PARTIAL"&&b.basis.action_authority===false,"WORK_FEEDBACK_BASIS_MISMATCH");
  // Legacy saved feedback remains readable; newly recorded feedback requires the exact report inside the successor basis.
  if(!saved||b.basis.manager_soil_report!==undefined)need(b.basis.manager_soil_report!==undefined&&same(b.basis.manager_soil_report,r),"WORK_FEEDBACK_REPORT_NOT_IN_SUCCESSOR_BASIS");
  need(instant(r.uploaded_at)>instant(work.created_at)&&instant(next.occurred_at)>=instant(r.confirmed_at)&&instant(b.basis.decision_time)>=instant(next.occurred_at),"WORK_FEEDBACK_NEW_REPORT_CHRONOLOGY");

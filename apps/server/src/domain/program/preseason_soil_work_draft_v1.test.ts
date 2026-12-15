@@ -6,7 +6,7 @@ const fixture=()=>({
   scope:{tenant_id:"t1",project_id:"p1",group_id:"g1",field_id:"f1",actor_id:"m1"},
   currentProgram:{fact_id:"program-fact-1",source:"manager/field-program/v1",payload:{
     tenant_id:"t1",project_id:"p1",group_id:"g1",field_id:"f1",program_id:"program-1",season_id:"season-1",status:"DRAFT"}},
-  basis:{fact_id:"basis-1",program_snapshot:{scope:{tenant_id:"t1",project_id:"p1",group_id:"g1",field_id:"f1",season_id:"season-1",zone_id:null}},
+  basis:{fact_id:"basis-1",snapshot:{scope:{tenant_id:"t1",project_id:"p1",group_id:"g1",field_id:"f1",season_id:"season-1",zone_id:null}},
     basis:{program_id:"program-1",program_fact_id:"program-fact-1",status:"PARTIAL",authority_state:"TRACE_ONLY",test_only:true,action_authority:false,production_eligible:false}},
   intent:{request_id:"request-1",expected_program_fact_id:"program-fact-1",basis_fact_id:"basis-1",reason:"Obtain current soil test report",responsible_party:null},
 });
@@ -27,12 +27,12 @@ test("same request is deterministic; modified intent keeps identity but changes 
 });
 test("cross-scope and wrong season are rejected",()=>{
   for(const k of ["tenant_id","project_id","group_id","field_id"] as const){
-    const i=fixture();i.basis.program_snapshot.scope[k]="other";
+    const i=fixture();i.basis.snapshot.scope[k]="other";
     assert.throws(()=>preparePreseasonSoilWorkDraftV1(i),/WORK_SCOPE_MISMATCH/);
     const j=fixture();j.currentProgram.payload[k]="other";
     assert.throws(()=>preparePreseasonSoilWorkDraftV1(j),/WORK_SCOPE_MISMATCH/);
   }
-  const i=fixture();i.basis.program_snapshot.scope.season_id="other";
+  const i=fixture();i.basis.snapshot.scope.season_id="other";
   assert.throws(()=>preparePreseasonSoilWorkDraftV1(i),/WORK_BASIS_MISMATCH/);
 });
 test("stale version and mismatched basis are rejected",()=>{
