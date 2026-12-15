@@ -1,3 +1,4 @@
+import {buildGeoxProductionScienceSiteContextV1,replayGeoxProductionScienceSiteContextV1} from '../../../apps/server/src/domain/agronomy/manager-production-science-source-catalog-v1.mjs';
 import {createHash} from 'node:crypto';
 export const field='field_geox_e2e01_001';
 export const w123Field='field_test_w123_corn_100ha';
@@ -368,47 +369,53 @@ export function createCustomerProductionScienceReader({readPolicy,subject,readBu
   const {g,sc}=pick(a,p,mode,selection);
   if(!time(evidence?.decision_cutoff)||evidence.program_fact_id!==p.fact_id||evidence.season_id!==p.payload.season_id||
      !exactKeys(evidence.scope,Object.keys(sc))||!Object.entries(sc).every(([k,v])=>evidence.scope[k]===v))deny();
-  // Public environmental context is independently useful. It must not be
-  // gated by a private agronomy bundle, and it never creates agronomy inputs.
+  // Resolve globally reusable regional knowledge from the saved boundary.
+  // A per-field private science bundle is optional, not a prerequisite.
   if(!g){
+   if(typeof readBoundary!=='function')return null;
    if(mode==='REPLAY'){
+    const autoRoles=(selection??[]).filter(x=>[boundaryRole,regionRole,'sowing.site','nitrogen.site','phosphorus_potassium.site'].includes(x?.role)||String(x?.role??'').startsWith('independent.knowledge_source.'));
+    if(autoRoles.length){
+     const auto=replayGeoxProductionScienceSiteContextV1({scope:sc,season_id:p.payload.season_id,crop_code:p.payload.crop_code,product_type:evidence.product_type,evidence,selection:autoRoles});
+     const pins=(selection??[]).filter(x=>x?.role===soilGridRole);
+     if(pins.length>1)deny('CUSTOMER_PRODUCTION_SCIENCE_SOILGRID_SELECTION_INVALID');
+     let regionalSoilContext=null,soilGridPin=null;
+     if(pins.length){
+      if(!sha(pins[0].sha256)||pins[0].ref!=='sha256:'+pins[0].sha256||!publicSourceConfigured()||!readRegionalSoilGrid)deny('CUSTOMER_PRODUCTION_SCIENCE_SOILGRID_SELECTION_INVALID');
+      const boundary=await readBoundary(sc),publicSelection=publicSelectionFor(a,boundary);if(!publicSelection)deny();
+      regionalSoilContext=await readRegionalSoilGrid(a,p,boundary);if(!regionalSoilContext)deny();
+      soilGridPin=validateRegionalSoilContext(regionalSoilContext,sc,p,evidence,boundary,publicSelection);
+      if(soilGridPin.ref!==pins[0].ref||soilGridPin.sha256!==pins[0].sha256)deny('CUSTOMER_PRODUCTION_SCIENCE_SOILGRID_SELECTION_CHANGED');
+     }
+     const resolvedSelection=[...auto.selection,...(soilGridPin?[soilGridPin]:[])];
+     if(JSON.stringify(resolvedSelection)!==JSON.stringify(selection))deny('CUSTOMER_PRODUCTION_SCIENCE_REPLAY_SELECTION_CHANGED');
+     const assertCurrent=()=>{assertAuthority(a);if(pick(a,p,mode,selection).g)deny();};
+     assertCurrent();
+     return {inputs:{...auto.inputs,...(regionalSoilContext?{regional_soil_context:regionalSoilContext}:{})},selection:resolvedSelection,assertCurrent};
+    }
+    // Legacy regional SoilGrids-only Basis replay remains unchanged.
     const pins=(selection??[]).filter(x=>x?.role===soilGridRole);
     if(!pins.length)return null;
-    if(pins.length!==1||selection.length!==1||!sha(pins[0].sha256)||pins[0].ref!=='sha256:'+pins[0].sha256)
-     deny('CUSTOMER_PRODUCTION_SCIENCE_SOILGRID_SELECTION_INVALID');
-    if(!publicSourceConfigured()||typeof readBoundary!=='function')return null;
-    const boundary=await readBoundary(sc),publicSelection=publicSelectionFor(a,boundary);
-    if(!publicSelection)return null;
-    const assertCurrent=()=>{
-     assertAuthority(a);
-     const current=publicSelectionFor(a,boundary);
-     if(!current||digest(current)!==digest(publicSelection))deny();
-    };
-    assertCurrent();
-    return {inputs:{},selection:[pins[0]],assertCurrent};
+    if(pins.length!==1||selection.length!==1||!sha(pins[0].sha256)||pins[0].ref!=='sha256:'+pins[0].sha256)deny('CUSTOMER_PRODUCTION_SCIENCE_SOILGRID_SELECTION_INVALID');
+    if(!publicSourceConfigured())return null;
+    const boundary=await readBoundary(sc),publicSelection=publicSelectionFor(a,boundary);if(!publicSelection)return null;
+    const assertCurrent=()=>{assertAuthority(a);const current=publicSelectionFor(a,boundary);if(!current||digest(current)!==digest(publicSelection))deny();};
+    assertCurrent();return {inputs:{},selection:[pins[0]],assertCurrent};
    }
-   if(!publicSourceConfigured()||!readRegionalSoilGrid||typeof readBoundary!=='function')return null;
-   const boundary=await readBoundary(sc),publicSelection=publicSelectionFor(a,boundary);
-   if(!publicSelection)return null;
-   const regionalSoilContext=await readRegionalSoilGrid(a,p,boundary);
-   if(!regionalSoilContext)return null;
-   const soilGridPin=validateRegionalSoilContext(regionalSoilContext,sc,p,evidence,boundary,publicSelection);
-   // A first-use request can await a remote service while the saved field is
-   // corrected. Re-read the trusted binding before admitting the context,
-   // including the public-only path with no private scientific bundle.
-   const latestBoundary=await readBoundary(sc),latestSelection=publicSelectionFor(a,latestBoundary);
-   if(!latestSelection||digest(latestSelection)!==digest(publicSelection)||
-      latestBoundary?.boundary_version!==boundary.boundary_version||
-      latestBoundary?.geometry_sha256!==boundary.geometry_sha256||
-      digest(latestBoundary?.region_hint??null)!==digest(boundary.region_hint??null))
-    deny('CUSTOMER_PRODUCTION_SCIENCE_SOILGRID_BOUNDARY_CHANGED');
-   const assertCurrent=()=>{
-    assertAuthority(a);
-    const current=publicSelectionFor(a,boundary);
-    if(!current||digest(current)!==digest(publicSelection))deny();
-   };
+   const boundary=await readBoundary(sc);if(!boundary)return null;
+   const auto=buildGeoxProductionScienceSiteContextV1({scope:sc,season_id:p.payload.season_id,crop_code:p.payload.crop_code,product_type:evidence.product_type,boundary,issued_at:evidence.decision_cutoff});
+   let regionalSoilContext=null,soilGridPin=null,publicSelection=null;
+   if(publicSourceConfigured()&&readRegionalSoilGrid){
+    publicSelection=publicSelectionFor(a,boundary);
+    if(publicSelection){regionalSoilContext=await readRegionalSoilGrid(a,p,boundary);if(regionalSoilContext)soilGridPin=validateRegionalSoilContext(regionalSoilContext,sc,p,evidence,boundary,publicSelection);}
+   }
+   const latestBoundary=await readBoundary(sc);
+   if(!latestBoundary||latestBoundary.boundary_version!==boundary.boundary_version||latestBoundary.boundary_sha256!==boundary.boundary_sha256||digest(latestBoundary.region_hint??null)!==digest(boundary.region_hint??null))deny('CUSTOMER_PRODUCTION_SCIENCE_BOUNDARY_CHANGED');
+   if(publicSelection){const latestSelection=publicSelectionFor(a,latestBoundary);if(!latestSelection||digest(latestSelection)!==digest(publicSelection))deny('CUSTOMER_PRODUCTION_SCIENCE_SOILGRID_BOUNDARY_CHANGED');}
+   const resolvedSelection=[...auto.selection,...(soilGridPin?[soilGridPin]:[])];
+   const assertCurrent=()=>{assertAuthority(a);if(pick(a,p,mode,selection).g)deny();};
    assertCurrent();
-   return {inputs:{regional_soil_context:regionalSoilContext},selection:[soilGridPin],assertCurrent};
+   return {inputs:{...auto.inputs,...(regionalSoilContext?{regional_soil_context:regionalSoilContext}:{})},selection:resolvedSelection,assertCurrent};
   }
   const checkBoundary=async()=>{
    if(mode==='REPLAY')return null;
