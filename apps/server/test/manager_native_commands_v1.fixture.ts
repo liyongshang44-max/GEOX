@@ -955,6 +955,22 @@ let regionalBoundarySnapshot:{geometry:any;updated_ts_ms:string}|null=null;
  assert.equal(hr.json().item.versions.length,2);assert.equal(hr.json().item.versions[0].record.harvested_mass,12);assert.equal(hr.json().item.versions[0].record.moisture_pct,null);
  assert.equal(hr.json().item.current.record.harvested_mass,11.5);assert.equal(hr.json().item.current.record.moisture_pct,15);assert.equal(hr.json().item.current.previous_fact_id,hf);
  assert.equal(hr.json().item.current.original_sha256,hr.json().item.versions[0].original_sha256);
+ const originalSummary=hr.json().item.versions[0].harvest_summary,correctedSummary=hr.json().item.current.harvest_summary;
+ assert.equal(originalSummary.yield_t_per_harvested_ha,12/1.8);assert.equal(originalSummary.moisture_pct,null);
+ assert.equal(correctedSummary.yield_t_per_harvested_ha,11.5/1.8);assert.equal(correctedSummary.moisture_pct,15);
+ for(const summary of [originalSummary,correctedSummary]){
+  assert.equal(summary.product_label,hRecord.product_label);assert.equal(summary.status,'CALCULATED_AS_RECORDED');
+  assert.equal(summary.semantics,'MANAGER_DECLARED_AS_RECORDED_NOT_MOISTURE_NORMALIZED');assert.equal(summary.target_comparability,'NOT_ESTABLISHED');
+ }
+ const {summarizeHistoricalHarvestV1}=await import('../src/domain/program/manager_historical_production_v1.js');
+ const summaryBase={product_label:'TEST_ONLY grain maize',moisture_pct:null,harvested_area_ha:2,harvested_mass:12000,mass_unit:'kg' as const};
+ assert.equal(summarizeHistoricalHarvestV1(summaryBase).yield_t_per_harvested_ha,6);
+ assert.equal(summarizeHistoricalHarvestV1({...summaryBase,harvested_mass:0}).yield_t_per_harvested_ha,0);
+ assert.equal(summarizeHistoricalHarvestV1({...summaryBase,harvested_area_ha:0}).reason,'HARVESTED_AREA_NOT_POSITIVE');
+ assert.equal(summarizeHistoricalHarvestV1({...summaryBase,harvested_area_ha:null}).yield_t_per_harvested_ha,null);
+ assert.equal(summarizeHistoricalHarvestV1({...summaryBase,harvested_mass:null,mass_unit:null}).reason,'HARVEST_MASS_UNKNOWN');
+ assert.equal(summarizeHistoricalHarvestV1({...summaryBase,harvested_area_ha:Number.MIN_VALUE}).reason,'YIELD_NOT_FINITE');
+ proof('FOP_NATIVE_PG_HISTORICAL_HARVEST_AS_RECORDED_YIELD_TEST_ONLY');
  assert.equal(hr.json().item.execution_authority,false);assert.equal(hr.json().action_authority,false);
  // Existing exact Program GET, opt-in O5 view; no writes or source rights promotion.
  const currentSingle=(await req('GET',singlePath)).json().item;

@@ -64,8 +64,20 @@ async function history(c:PoolClient,a:ManagerAuthorityV1,s:string,bound:Awaited<
   return {fact_id:String(row.fact_id),occurred_at:at,actor_id:p.actor_id as string,previous_fact_id:p.previous_fact_id as string|null,request_id:parsed.data.request_id,correction_reason:parsed.data.correction_reason,record:parsed.data.record,original_sha256:p.original_sha256 as string|null,semantics:"MANAGER_DECLARED_HISTORICAL_PRODUCTION_ONLY" as const};
  });
 }
+// Arithmetic of a retained declaration only. Do not normalize moisture, infer
+// a product identity, compare against a target, or qualify actual production.
+export function summarizeHistoricalHarvestV1(r:Pick<Intent["record"],"product_label"|"harvested_area_ha"|"harvested_mass"|"mass_unit"|"moisture_pct">){
+ const area=r.harvested_area_ha,mass=r.harvested_mass;
+ const raw=mass!==null&&r.mass_unit!==null&&area!==null&&area>0?(r.mass_unit==="kg"?mass/1000:mass)/area:null;
+ const yield_t_per_harvested_ha=raw!==null&&Number.isFinite(raw)?raw:null;
+ return {product_label:r.product_label,moisture_pct:r.moisture_pct,yield_t_per_harvested_ha,
+  status:yield_t_per_harvested_ha===null?"UNKNOWN" as const:"CALCULATED_AS_RECORDED" as const,
+  reason:yield_t_per_harvested_ha!==null?null:mass===null||r.mass_unit===null?"HARVEST_MASS_UNKNOWN":area===null?"HARVESTED_AREA_UNKNOWN":area<=0?"HARVESTED_AREA_NOT_POSITIVE":"YIELD_NOT_FINITE",
+  semantics:"MANAGER_DECLARED_AS_RECORDED_NOT_MOISTURE_NORMALIZED" as const,
+  target_comparability:"NOT_ESTABLISHED" as const};
+}
 export async function readHistoricalProductionV1(c:PoolClient,a:ManagerAuthorityV1,s:string){
- const bound=await season(c,a,s,false),versions=await history(c,a,s,bound);
+ const bound=await season(c,a,s,false),versions=(await history(c,a,s,bound)).map(v=>({...v,harvest_summary:summarizeHistoricalHarvestV1(v.record)}));
  return {field_id:a.field_id,season:bound,current:versions.at(-1)??null,versions,semantics:"MANAGER_DECLARED_HISTORICAL_PRODUCTION_ONLY",scientific_qualification:"NOT_ESTABLISHED",execution_authority:false};
 }
 export async function saveHistoricalProductionV1(c:PoolClient,a:ManagerAuthorityV1,s:string,raw:unknown,check:()=>void){
