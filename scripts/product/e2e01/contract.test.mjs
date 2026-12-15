@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {directory,field,w123Field,deereField,w123ReferenceEnabled,validatePolicy,scope,issuer,tenant,membership,managerRoute,createBodyAllowed,fieldActions} from './contract.mjs';
+import {directory,field,w123Field,deereField,w123ReferenceEnabled,validatePolicy,scope,issuer,tenant,membership,managerRoute,createBodyAllowed,fieldActions,customerWorkspacePublicEnvironmentSelection,createCustomerProductionScienceReader,digest} from './contract.mjs';
 
 test('AWDB transport retry is bounded per TEST_ONLY cycle and excludes permanent or identity failures',()=>{
  const timeout=new DOMException('The operation was aborted due to timeout','TimeoutError');
@@ -476,15 +476,58 @@ test('independent scientific source reader binds exact authorized records and pr
  const actor={...sc,actor_id:'fdw_'+customerSubject,mapping_version:'fdw-local-mapping-v1',valid_until_ms:now+3600000,action:'CAPTURE_DECISION_BASIS'};
  const program={fact_id:'program-version-1',payload:{...sc,season_id:'season-one'}};
  const evidence={scope:sc,program_fact_id:program.fact_id,season_id:program.payload.season_id,decision_cutoff:new Date(now).toISOString()};
- let boundary={boundary_sha256:'a'.repeat(64),boundary_version:'123',region_hint:{country_code:'NL',source_sha256:'c'.repeat(64),semantics:'COARSE_REGION_ROUTING_HINT_NOT_JURISDICTION_OR_AGRONOMIC_APPLICABILITY',scientific_qualification:'NOT_ESTABLISHED',action_authority:false}},boundaryReads=0,bundleReads=0;
+ let boundary={...sc,updated_ts_ms:'123',boundary_sha256:'a'.repeat(64),boundary_version:'123',geometry_sha256:'e'.repeat(64),region_hint:{country_code:'NL',source_sha256:'c'.repeat(64),semantics:'COARSE_REGION_ROUTING_HINT_NOT_JURISDICTION_OR_AGRONOMIC_APPLICABILITY',scientific_qualification:'NOT_ESTABLISHED',action_authority:false}},boundaryReads=0,bundleReads=0;
  const records=new Map();
+ const publicEnvGrant={status:'ACTIVE',provider:'ISRIC_SOILGRIDS_WCS',approval_ref:'public-env-source-test',valid_until:'2026-12-14T10:00:00Z'};
+ let publicOnlyPolicy={...policy,r2_public_environment_source:publicEnvGrant};
+ const publicSelection=customerWorkspacePublicEnvironmentSelection(publicOnlyPolicy,customerSubject,actor,boundary,()=>now);
+ assert.ok(publicSelection);
  const reader=createCustomerProductionScienceReader({readPolicy:()=>policy,subject:customerSubject,readBundle:sha=>{bundleReads++;return records.get(sha);},readBoundary:async()=>{boundaryReads++;return boundary;},assertAuthority:a=>assert.equal(a.actor_id,actor.actor_id),clock:()=>clock,rejectSource:code=>{throw Error(code);}});
  assert.equal(await reader(actor,program,evidence,null,'CAPTURE'),null);assert.equal(bundleReads,0);assert.equal(boundaryReads,0);
+ // Public regional model context is independently captured without a private agronomy bundle.
+ const publicGridContext={source:'ISRIC_SOILGRIDS_WCS',license:'CC BY 4.0',attribution:'ISRIC World Soil Information / SoilGrids',
+  documentation_url:'https://docs.isric.org/globaldata/soilgrids/wcs.html',query_point:{longitude:1,latitude:2},
+  native_crs:'http://www.opengis.net/def/crs/EPSG/0/152160',scope:{...sc,season_id:'season-one'},season_id:'season-one',
+  boundary_sha256:boundary.boundary_sha256,boundary_version:boundary.boundary_version,geometry_sha256:boundary.geometry_sha256,
+  region_hint:boundary.region_hint,source_selection_sha256:digest(publicSelection),source_display_valid_until:new Date(Date.parse(publicEnvGrant.valid_until)).toISOString(),
+  admissibility:'REGIONAL_MODEL_CONTEXT_ONLY_NOT_DECISION_QUALIFIED',decision_use:'CONTEXT_ONLY_NO_PARAMETER_PROMOTION',
+  spatial_support:'PUBLIC_MODEL_GRID_CELL_NOT_PARCEL_COVERAGE',field_measurement:false,root_zone_equivalence:false,
+  calibrated_hydraulic_parameters:false,scientific_qualification:'NOT_ESTABLISHED',action_authority:false,
+  hydraulic_parameter_mapping:'NOT_ESTABLISHED_PRESSURE_RETENTION_IS_NOT_ROOT_ZONE_FC_PWP',
+  raw_retention:'NOT_RETAINED_DISPLAY_ONLY',uncertainty:'NOT_QUANTIFIED_MEAN_ONLY',
+  limitations:['REGIONAL_GRID_MODEL_ESTIMATE_NOT_FIELD_MEASUREMENT','GRID_CELL_SUPPORT_NOT_PARCEL_COVERAGE',
+   'NOT_ROOT_ZONE_SOIL_WATER','NOT_CALIBRATED_HYDRAULIC_PARAMETERS','RAW_SOURCE_NOT_RETAINED'],
+  records:[['phh2o',0,5,'pH',10],['wv003',0,5,'m3/m3',1000],['wv003',5,15,'m3/m3',1000],
+   ['wv003',15,30,'m3/m3',1000],['wv1500',0,5,'m3/m3',1000],['wv1500',5,15,'m3/m3',1000],
+   ['wv1500',15,30,'m3/m3',1000]].map(([property,top,bottom,unit,divisor],i)=>({coverage_id:property+'_'+top+'-'+bottom+'cm_mean',property,
+    depth_top_cm:top,depth_bottom_cm:bottom,statistic:'MEAN',original_value:property==='phh2o'?65:250,
+    conversion_divisor:divisor,value:(property==='phh2o'?65:250)/divisor,unit,
+    source_url:'https://maps.isric.org/mapserv?COVERAGEID='+property+'_'+top+'-'+bottom+'cm_mean',
+    source_sha256:'sha256:'+('a'.repeat(63)+(i+1).toString(16)),retrieved_at:new Date(now-1000).toISOString(),
+    cell_bounds_native_m:[0,0,250,250],source_class:'MODEL_ESTIMATE',
+    vertical_support:{kind:'INTERVAL',top_mm:top*10,bottom_mm:bottom*10}}))};
+ let publicReads=0;
+ const publicOnlyReader=createCustomerProductionScienceReader({readPolicy:()=>publicOnlyPolicy,subject:customerSubject,
+  readBundle:()=>{bundleReads++;return null;},readBoundary:async()=>boundary,
+  readRegionalSoilGrid:async()=>{publicReads++;return publicGridContext;},
+  assertAuthority:a=>assert.equal(a.actor_id,actor.actor_id),clock:()=>clock,rejectSource:code=>{throw Error(code);}});
+ const publicCapture=await publicOnlyReader(actor,program,evidence,null,'CAPTURE');
+ assert.deepEqual(publicCapture.selection.map(x=>x.role),['independent.public_soil_grid_reference']);
+ assert.deepEqual(publicCapture.inputs.regional_soil_context,publicGridContext);
+ assert.equal(bundleReads,0);assert.equal(publicReads,1);
+ const publicReplay=await publicOnlyReader({...actor,action:'READ_DECISION_BASIS'},program,evidence,null,'REPLAY',publicCapture.selection);
+ assert.deepEqual(publicReplay.selection,publicCapture.selection);assert.deepEqual(publicReplay.inputs,{});
+ assert.equal(publicReads,1);
+ const revokedPublicPolicy={...publicOnlyPolicy,r2_public_environment_source:{...publicEnvGrant,status:'REVOKED'}};
+ const revokedPublicReader=createCustomerProductionScienceReader({readPolicy:()=>revokedPublicPolicy,subject:customerSubject,
+  readBundle:()=>null,readBoundary:async()=>boundary,readRegionalSoilGrid:async()=>{throw Error('MUST_NOT_FETCH_REVOKED_SOURCE');},
+  assertAuthority:a=>assert.equal(a.actor_id,actor.actor_id),clock:()=>clock,rejectSource:code=>{throw Error(code);}});
+ assert.equal(await revokedPublicReader({...actor,action:'READ_DECISION_BASIS'},program,evidence,null,'REPLAY',publicCapture.selection),null);
  // Isolated contract test only. Never configure this source in a real customer workspace.
  const fixtureSite={scope:sc,season_id:'season-one',fact_id:'source-site-one',content_sha256:'b'.repeat(64),issued_at:new Date(now-1000).toISOString(),region:'NL'};
  const store=(site)=>{const bytes=Buffer.from(JSON.stringify({scope:sc,season_id:'season-one',boundary_sha256:boundary.boundary_sha256,boundary_version:boundary.boundary_version,inputs:{sowing:{site}},selection:[{role:'sowing.site',ref:site.fact_id,sha256:site.content_sha256}]}));const sha=sourceHash(bytes);records.set(sha,bytes);return sha;};
  const first=store(fixtureSite),grant={status:'ACTIVE',mode:'CURRENT',field_id:sc.field_id,season_id:'season-one',boundary_sha256:boundary.boundary_sha256,boundary_version:boundary.boundary_version,source_sha256:first,approval_ref:'separate-science-source-test',valid_until:'2026-12-14T10:00:00Z'};
- policy={...policy,r2_production_science_sources:[grant]};
+ policy={...policy,r2_production_science_sources:[grant],r2_public_environment_source:publicEnvGrant};
  assert.throws(()=>customerWorkspaceProfile({...policy,r2_production_science_sources:[{...grant,approval_ref:policy.approval_ref}]},customerSubject),/CUSTOMER_PRODUCTION_SCIENCE_SOURCE_INVALID/);
  const capture=await reader(actor,program,evidence,null,'CAPTURE');
  assert.deepEqual(capture.inputs.sowing.site,fixtureSite);
@@ -502,7 +545,7 @@ test('independent scientific source reader binds exact authorized records and pr
   documentation_url:'https://docs.isric.org/globaldata/soilgrids/wcs.html',query_point:{longitude:1,latitude:2},
   native_crs:'http://www.opengis.net/def/crs/EPSG/0/152160',scope:{...sc,season_id:'season-one'},season_id:'season-one',
   boundary_sha256:boundary.boundary_sha256,boundary_version:boundary.boundary_version,geometry_sha256:'e'.repeat(64),
-  region_hint:boundary.region_hint,source_selection_sha256:'f'.repeat(64),source_display_valid_until:new Date(now+3600000).toISOString(),
+  region_hint:boundary.region_hint,source_selection_sha256:digest(customerWorkspacePublicEnvironmentSelection(policy,customerSubject,actor,boundary,()=>now)),source_display_valid_until:new Date(now+3600000).toISOString(),
   admissibility:'REGIONAL_MODEL_CONTEXT_ONLY_NOT_DECISION_QUALIFIED',decision_use:'CONTEXT_ONLY_NO_PARAMETER_PROMOTION',
   spatial_support:'PUBLIC_MODEL_GRID_CELL_NOT_PARCEL_COVERAGE',field_measurement:false,root_zone_equivalence:false,
   calibrated_hydraulic_parameters:false,scientific_qualification:'NOT_ESTABLISHED',action_authority:false,

@@ -14,6 +14,8 @@ export const tenant=Object.freeze({issuer,id:'fdw-local-tenant-a',version:'1'});
 export const membership=Object.freeze({issuer,id:'group:/fdw-manager-a',version:'1'});
 export const fieldActions=Object.freeze(['UPDATE_FIELD','READ_FIELD_GEOMETRY','READ_SOIL_DOCUMENT','UPLOAD_SOIL_DOCUMENT','CONFIRM_SOIL_DOCUMENT','REQUEST_CROP_REVIEW','READ_CROP_REVIEW']);
 export const hash=x=>createHash('sha256').update(x).digest('hex');
+const stable=v=>{if(v===null||typeof v!=='object')return JSON.stringify(v);if(Array.isArray(v))return '['+v.map(stable).join(',')+']';const o=v;return '{'+Object.keys(o).sort().map(k=>JSON.stringify(k)+':'+stable(o[k])).join(',')+'}';};
+export const digest=v=>hash(stable(v));
 const base='/api/v1/manager/fields', f=base+'/'+field, soil='/api/v1/fields/'+field+'/soil-documents', id='[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}';
 // R2 is an explicit local integration mode, not an expansion of existing field grants.
 export const r2FieldActions=Object.freeze(['READ_FIELD_PROGRAM','WRITE_FIELD_PROGRAM','CAPTURE_DECISION_BASIS','READ_DECISION_BASIS','CREATE_PLANNED_SEASON','READ_FIELD_RESOURCES','READ_PRODUCTION_INPUTS','WRITE_PRODUCTION_INPUTS','READ_FIELD_ASSET_ARCHIVE','WRITE_FIELD_ASSET_ARCHIVE','READ_SHARED_RESOURCES','WRITE_SHARED_RESOURCES']);
@@ -303,23 +305,102 @@ export function createCustomerProductionScienceReader({readPolicy,subject,readBu
   const g=mode==='REPLAY'?rows.find(x=>pin?.ref==='sha256:'+x.source_sha256&&pin.sha256===x.source_sha256):rows.find(x=>x.mode==='CURRENT');
   return {g,sc};
  };
+ const publicSourceConfigured=()=>{
+  const source=readPolicy().r2_public_environment_source;
+  return source?.status==='ACTIVE'&&source.provider==='ISRIC_SOILGRIDS_WCS';
+ };
+ const publicSelectionFor=(a,b)=>{
+  if(!b)return null;
+  const selection=customerWorkspacePublicEnvironmentSelection(readPolicy(),subject,a,b);
+  return selection?.provider==='ISRIC_SOILGRIDS_WCS'?selection:null;
+ };
+ const validateRegionalSoilContext=(ctx,sc,p,evidence,b,publicSelection)=>{
+  const expectedScope={...sc,season_id:p.payload.season_id},records=ctx?.records;
+  if(!isRecord(ctx)||ctx.source!=='ISRIC_SOILGRIDS_WCS'||ctx.license!=='CC BY 4.0'||
+     ctx.admissibility!=='REGIONAL_MODEL_CONTEXT_ONLY_NOT_DECISION_QUALIFIED'||
+     ctx.decision_use!=='CONTEXT_ONLY_NO_PARAMETER_PROMOTION'||
+     !exactKeys(ctx.scope,Object.keys(expectedScope))||!Object.entries(expectedScope).every(([k,v])=>ctx.scope[k]===v)||
+     ctx.season_id!==p.payload.season_id||ctx.boundary_sha256!==b?.boundary_sha256||
+     ctx.boundary_version!==b?.boundary_version||ctx.geometry_sha256!==b?.geometry_sha256||
+     digest(ctx.region_hint??null)!==digest(b?.region_hint??null)||
+     ctx.source_selection_sha256!==digest(publicSelection)||
+     ctx.raw_retention!=='NOT_RETAINED_DISPLAY_ONLY'||
+     ctx.spatial_support!=='PUBLIC_MODEL_GRID_CELL_NOT_PARCEL_COVERAGE'||
+     ctx.field_measurement!==false||ctx.root_zone_equivalence!==false||
+     ctx.calibrated_hydraulic_parameters!==false||ctx.scientific_qualification!=='NOT_ESTABLISHED'||
+     ctx.action_authority!==false||
+     ctx.hydraulic_parameter_mapping!=='NOT_ESTABLISHED_PRESSURE_RETENTION_IS_NOT_ROOT_ZONE_FC_PWP'||
+     ctx.uncertainty!=='NOT_QUANTIFIED_MEAN_ONLY'||
+     !sha(ctx.boundary_sha256)||!sha(ctx.geometry_sha256)||!sha(ctx.source_selection_sha256)||
+     !isRecord(ctx.query_point)||!Number.isFinite(ctx.query_point.longitude)||!Number.isFinite(ctx.query_point.latitude)||
+     ctx.native_crs!=='http://www.opengis.net/def/crs/EPSG/0/152160'||
+     !time(ctx.source_display_valid_until)||ctx.source_display_valid_until<=evidence.decision_cutoff||
+     !Array.isArray(records)||records.length!==7||records.some(x=>!isRecord(x)||x.source_class!=='MODEL_ESTIMATE'||
+       !['phh2o','wv003','wv1500'].includes(x.property)||!sha(String(x.source_sha256??'').replace(/^sha256:/,''))||
+       !Number.isFinite(x.value)||typeof x.coverage_id!=='string'||typeof x.unit!=='string'||
+       !Number.isFinite(x.depth_top_cm)||!Number.isFinite(x.depth_bottom_cm)||
+       typeof x.source_url!=='string'||!x.source_url.startsWith('https://maps.isric.org/mapserv?')||
+       !time(x.retrieved_at)||x.retrieved_at>evidence.decision_cutoff))
+    deny('CUSTOMER_PRODUCTION_SCIENCE_SOILGRID_CONTEXT_INVALID');
+  const h=digest(ctx);
+  return {role:soilGridRole,ref:'sha256:'+h,sha256:h};
+ };
  return async(a,p,evidence,trace,mode,selection)=>{
   if(!['CAPTURE','CURRENT','REPLAY'].includes(mode))deny();
   const {g,sc}=pick(a,p,mode,selection);
-  if(!g)return null;
-  if(!time(evidence?.decision_cutoff)||evidence.program_fact_id!==p.fact_id||evidence.season_id!==p.payload.season_id||!exactKeys(evidence.scope,Object.keys(sc))||!Object.entries(sc).every(([k,v])=>evidence.scope[k]===v))deny();
+  if(!time(evidence?.decision_cutoff)||evidence.program_fact_id!==p.fact_id||evidence.season_id!==p.payload.season_id||
+     !exactKeys(evidence.scope,Object.keys(sc))||!Object.entries(sc).every(([k,v])=>evidence.scope[k]===v))deny();
+  // Public environmental context is independently useful. It must not be
+  // gated by a private agronomy bundle, and it never creates agronomy inputs.
+  if(!g){
+   if(mode==='REPLAY'){
+    const pins=(selection??[]).filter(x=>x?.role===soilGridRole);
+    if(!pins.length)return null;
+    if(pins.length!==1||selection.length!==1||!sha(pins[0].sha256)||pins[0].ref!=='sha256:'+pins[0].sha256)
+     deny('CUSTOMER_PRODUCTION_SCIENCE_SOILGRID_SELECTION_INVALID');
+    if(!publicSourceConfigured()||typeof readBoundary!=='function')return null;
+    const boundary=await readBoundary(sc),publicSelection=publicSelectionFor(a,boundary);
+    if(!publicSelection)return null;
+    const assertCurrent=()=>{
+     assertAuthority(a);
+     const current=publicSelectionFor(a,boundary);
+     if(!current||digest(current)!==digest(publicSelection))deny();
+    };
+    assertCurrent();
+    return {inputs:{},selection:[pins[0]],assertCurrent};
+   }
+   if(!publicSourceConfigured()||!readRegionalSoilGrid||typeof readBoundary!=='function')return null;
+   const boundary=await readBoundary(sc),publicSelection=publicSelectionFor(a,boundary);
+   if(!publicSelection)return null;
+   const regionalSoilContext=await readRegionalSoilGrid(a,p,boundary);
+   if(!regionalSoilContext)return null;
+   const soilGridPin=validateRegionalSoilContext(regionalSoilContext,sc,p,evidence,boundary,publicSelection);
+   const assertCurrent=()=>{
+    assertAuthority(a);
+    const current=publicSelectionFor(a,boundary);
+    if(!current||digest(current)!==digest(publicSelection))deny();
+   };
+   assertCurrent();
+   return {inputs:{regional_soil_context:regionalSoilContext},selection:[soilGridPin],assertCurrent};
+  }
   const checkBoundary=async()=>{
    if(mode==='REPLAY')return null;
    const b=await readBoundary(sc);
    if(!b||b.boundary_sha256!==g.boundary_sha256||b.boundary_version!==g.boundary_version)deny();
    return b;
   };
+  let regionalPublicSelection=null,regionalPublicBoundary=null,regionalPublicRequired=false;
+  let soilGridPin=null,regionalSoilContext=null;
   const assertCurrent=()=>{
    assertAuthority(a);
    const current=pick(a,p,mode,selection).g;
    if(!current||JSON.stringify(current)!==JSON.stringify(g))deny();
    const bytes=readBundle(g.source_sha256);
    if(!bytes||bytes.length<1||bytes.length>262144||hash(bytes)!==g.source_sha256)deny();
+   if(regionalPublicRequired){
+    const currentPublic=publicSelectionFor(a,regionalPublicBoundary);
+    if(!currentPublic||digest(currentPublic)!==digest(regionalPublicSelection))deny();
+   }
   };
   const boundary=await checkBoundary();assertCurrent();
   const bytes=readBundle(g.source_sha256);
@@ -376,41 +457,25 @@ export function createCustomerProductionScienceReader({readPolicy,subject,readBu
    if(siteRegions.some(r=>r!==hint.country_code))deny('CUSTOMER_PRODUCTION_SCIENCE_REGION_MISMATCH');
    regionPin={role:regionRole,ref:'country:'+hint.country_code,sha256:hint.source_sha256};
   }
-  let regionalSoilContext=null,soilGridPin=null;
   if(mode==='REPLAY'){
    const pins=(selection??[]).filter(x=>x?.role===soilGridRole);
    if(pins.length>1)deny('CUSTOMER_PRODUCTION_SCIENCE_SOILGRID_SELECTION_INVALID');
    if(pins.length===1){
-    const h=pins[0].sha256;
-    if(!sha(h)||pins[0].ref!=='sha256:'+h)deny('CUSTOMER_PRODUCTION_SCIENCE_SOILGRID_SELECTION_INVALID');
+    if(!sha(pins[0].sha256)||pins[0].ref!=='sha256:'+pins[0].sha256)deny('CUSTOMER_PRODUCTION_SCIENCE_SOILGRID_SELECTION_INVALID');
     soilGridPin=pins[0];
+    if(!publicSourceConfigured()||typeof readBoundary!=='function')deny();
+    regionalPublicBoundary=await readBoundary(sc);
+    regionalPublicSelection=publicSelectionFor(a,regionalPublicBoundary);
+    if(!regionalPublicSelection)deny();
+    regionalPublicRequired=true;
    }
-  }else if(readRegionalSoilGrid){
-   regionalSoilContext=await readRegionalSoilGrid(a,p,boundary);
-   if(regionalSoilContext!=null){
-    const expectedScope={...sc,season_id:p.payload.season_id};
-    const records=regionalSoilContext.records;
-    if(!isRecord(regionalSoilContext)||regionalSoilContext.source!=='ISRIC_SOILGRIDS_WCS'||
-       regionalSoilContext.admissibility!=='REGIONAL_MODEL_CONTEXT_ONLY_NOT_DECISION_QUALIFIED'||
-       regionalSoilContext.decision_use!=='CONTEXT_ONLY_NO_PARAMETER_PROMOTION'||
-       !exactKeys(regionalSoilContext.scope,Object.keys(expectedScope))||
-       !Object.entries(expectedScope).every(([k,v])=>regionalSoilContext.scope[k]===v)||
-       regionalSoilContext.season_id!==p.payload.season_id||
-       regionalSoilContext.boundary_sha256!==g.boundary_sha256||
-       regionalSoilContext.boundary_version!==g.boundary_version||
-       regionalSoilContext.raw_retention!=='NOT_RETAINED_DISPLAY_ONLY'||
-       regionalSoilContext.spatial_support!=='PUBLIC_MODEL_GRID_CELL_NOT_PARCEL_COVERAGE'||
-       regionalSoilContext.field_measurement!==false||regionalSoilContext.root_zone_equivalence!==false||
-       regionalSoilContext.calibrated_hydraulic_parameters!==false||regionalSoilContext.scientific_qualification!=='NOT_ESTABLISHED'||
-       regionalSoilContext.action_authority!==false||
-       regionalSoilContext.hydraulic_parameter_mapping!=='NOT_ESTABLISHED_PRESSURE_RETENTION_IS_NOT_ROOT_ZONE_FC_PWP'||
-       !sha(regionalSoilContext.source_selection_sha256)||!time(regionalSoilContext.source_display_valid_until)||
-       regionalSoilContext.source_display_valid_until<=evidence.decision_cutoff||
-       !Array.isArray(records)||records.length!==7||records.some(x=>!isRecord(x)||x.source_class!=='MODEL_ESTIMATE'||
-          !['phh2o','wv003','wv1500'].includes(x.property)||!String(x.source_sha256??'').replace(/^sha256:/,'').match(/^[a-f0-9]{64}$/)))
-      deny('CUSTOMER_PRODUCTION_SCIENCE_SOILGRID_CONTEXT_INVALID');
-    const h=hash(JSON.stringify(regionalSoilContext));
-    soilGridPin={role:soilGridRole,ref:'sha256:'+h,sha256:h};
+  }else if(readRegionalSoilGrid&&boundary&&publicSourceConfigured()){
+   regionalPublicBoundary=boundary;
+   regionalPublicSelection=publicSelectionFor(a,boundary);
+   if(regionalPublicSelection){
+    regionalPublicRequired=true;
+    regionalSoilContext=await readRegionalSoilGrid(a,p,boundary);
+    if(regionalSoilContext)soilGridPin=validateRegionalSoilContext(regionalSoilContext,sc,p,evidence,boundary,regionalPublicSelection);
    }
   }
   const resolvedSelection=[{role:bundleRole,ref:'sha256:'+g.source_sha256,sha256:g.source_sha256},
