@@ -16,6 +16,10 @@ test('NL grain maize resolves CBGV N/P/K with attribution and refuses unverified
  assert.equal(catalog.routes.nitrogen.source_rights,'ADVICE_REUSE_ALLOWED_WITH_ATTRIBUTION');
  assert.equal(catalog.routes.phosphorus_potassium.source_rights,'ADVICE_REUSE_ALLOWED_WITH_ATTRIBUTION');
  assert.equal(catalog.routes.nitrogen.source_url,'https://edepot.wur.nl/413891');
+ assert.equal(catalog.routes.nitrogen.consumer_scope.nitrogen[0],'GRAIN_MAIZE');
+ assert.equal(catalog.routes.phosphorus_potassium.source_rights_locator,'Colophon, page 4');
+ assert.deepEqual(catalog.routes.phosphorus_potassium.consumer_scope.phosphorus,['GRAIN_MAIZE','SILAGE_MAIZE']);
+ assert.deepEqual(catalog.routes.phosphorus_potassium.consumer_scope.potassium,['SILAGE_MAIZE']);
  assert.equal(catalog.routes.sowing.status,'SOURCE_RIGHTS_NOT_ESTABLISHED');
  assert.equal(catalog.routes.sowing.source_rights,'REUSE_RIGHTS_NOT_ESTABLISHED_FOR_COMMERCIAL_USE');
  assert.equal(catalog.excluded_sources[0].rights_status,'PRIOR_WRITTEN_PERMISSION_REQUIRED');
