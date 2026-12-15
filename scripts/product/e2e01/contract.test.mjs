@@ -503,7 +503,16 @@ test('independent scientific source reader binds exact authorized records and pr
  const publicSelection=customerWorkspacePublicEnvironmentSelection(publicOnlyPolicy,customerSubject,actor,boundary,()=>now);
  assert.ok(publicSelection);
  const reader=createCustomerProductionScienceReader({readPolicy:()=>policy,subject:customerSubject,readBundle:sha=>{bundleReads++;return records.get(sha);},readBoundary:async()=>{boundaryReads++;return boundary;},assertAuthority:a=>assert.equal(a.actor_id,actor.actor_id),clock:()=>clock,rejectSource:code=>{throw Error(code);}});
- assert.equal(await reader(actor,program,evidence,null,'CAPTURE'),null);assert.equal(bundleReads,0);assert.equal(boundaryReads,0);
+ const automatic=await reader(actor,program,evidence,null,'CAPTURE');
+ assert.deepEqual(automatic.selection.map(x=>x.role),['independent.field_boundary','independent.region_hint','sowing.site']);
+ assert.deepEqual(automatic.selection[0],{role:'independent.field_boundary',ref:'boundary:123',sha256:boundary.boundary_sha256});
+ assert.deepEqual(automatic.selection[1],{role:'independent.region_hint',ref:'country:NL',sha256:boundary.region_hint.source_sha256});
+ assert.equal(automatic.inputs.sowing.site.source_id,null);
+ assert.equal(automatic.inputs.sowing.site.source_bytes_retained,false);
+ assert.equal(automatic.inputs.nitrogen,undefined);assert.equal(automatic.inputs.phosphorus_potassium,undefined);
+ assert.equal(bundleReads,0);assert.equal(boundaryReads,2);
+ const autoReplay=await reader({...actor,action:'READ_DECISION_BASIS'},program,evidence,null,'REPLAY',automatic.selection);
+ assert.deepEqual(autoReplay.selection,automatic.selection);assert.deepEqual(autoReplay.inputs,automatic.inputs);assert.equal(boundaryReads,2);
  // Public regional model context is independently captured without a private agronomy bundle.
  const publicGridContext={source:'ISRIC_SOILGRIDS_WCS',license:'CC BY 4.0',attribution:'ISRIC World Soil Information / SoilGrids',
   documentation_url:'https://docs.isric.org/globaldata/soilgrids/wcs.html',query_point:{longitude:1,latitude:2},
@@ -533,7 +542,8 @@ test('independent scientific source reader binds exact authorized records and pr
   readRegionalSoilGrid:async()=>{publicReads++;return currentPublicGrid;},
   assertAuthority:a=>assert.equal(a.actor_id,actor.actor_id),clock:()=>clock,rejectSource:code=>{throw Error(code);}});
  const publicCapture=await publicOnlyReader(actor,program,evidence,null,'CAPTURE');
- assert.deepEqual(publicCapture.selection.map(x=>x.role),['independent.public_soil_grid_reference']);
+ assert.deepEqual(publicCapture.selection.map(x=>x.role),[...automatic.selection.map(x=>x.role),'independent.public_soil_grid_reference']);
+ assert.deepEqual(publicCapture.selection.slice(0,-1),automatic.selection);
  assert.deepEqual(publicCapture.inputs.regional_soil_context,publicGridContext);
  assert.equal(bundleReads,0);assert.equal(publicReads,1);
  const unchangedBoundary=boundary;
@@ -556,7 +566,7 @@ test('independent scientific source reader binds exact authorized records and pr
  publicOnlyPolicy=originalPublicPolicy;
  const beforeReplayReads=publicReads;
  const publicReplay=await publicOnlyReader({...actor,action:'READ_DECISION_BASIS'},program,evidence,null,'REPLAY',publicCapture.selection);
- assert.deepEqual(publicReplay.selection,publicCapture.selection);assert.deepEqual(publicReplay.inputs,{});
+ assert.deepEqual(publicReplay.selection,publicCapture.selection);assert.deepEqual(publicReplay.inputs,automatic.inputs);
  assert.equal(publicReads,beforeReplayReads);
  // A first-use fetch completes after the fixed scientific input cutoff.
  // Only regional model context is admitted; future and expired data still fail.
@@ -564,7 +574,8 @@ test('independent scientific source reader binds exact authorized records and pr
  clock=now+2000;
  const firstFetch=await publicOnlyReader(actor,program,evidence,null,'CAPTURE');
  assert.deepEqual(firstFetch.inputs.regional_soil_context,currentPublicGrid);
- assert.deepEqual(Object.keys(firstFetch.inputs),['regional_soil_context']);
+ assert.deepEqual(Object.keys(firstFetch.inputs),[...Object.keys(automatic.inputs),'regional_soil_context']);
+ assert.deepEqual(firstFetch.inputs.sowing,automatic.inputs.sowing);
  assert.equal(evidence.decision_cutoff,new Date(now).toISOString());
  currentPublicGrid={...currentPublicGrid,records:currentPublicGrid.records.map(r=>({...r,retrieved_at:new Date(now+3000).toISOString()}))};
  await assert.rejects(publicOnlyReader(actor,program,evidence,null,'CURRENT'),/CUSTOMER_PRODUCTION_SCIENCE_SOILGRID_CONTEXT_INVALID/);
