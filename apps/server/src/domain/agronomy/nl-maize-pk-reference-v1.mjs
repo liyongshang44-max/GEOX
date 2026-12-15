@@ -1,6 +1,7 @@
 import {createHash} from 'node:crypto';
-// WUR Handboek Melkveehouderij 2023-2024, 2.3.3 table 2.31, 2.3.4 table 2.35;
-// CBGV 2024 section 3.4 table 3-10. Bounded reference; not a fertilizer prescription.
+// Legacy source identity is retained only for exact historical Basis replay.
+// New regional-catalog captures use CBGV 2024 section 3.3 table 3-6 and section 3.4 table 3-10.
+// CBGV permits reuse of its advice when the source is explicitly cited; this remains a bounded reference.
 // Legacy source identity retained only for exact historical Basis replay.
 const legacySource={id:'NL-MAIZE-PK-REFERENCE',version:'WUR-2023-2024/CBGV-2024',url:'https://backend.wur.nl/sites/default/files/2025-10/Handboek_Melkveehouderij-H2-NL-2023.pdf',locator:'2.3.3 table 2.31; 2.3.4 table 2.35',k_url:'https://edepot.wur.nl/413891#page=161'};
 const catalogSource={id:'CBGV-MAIZE-PK-2024',version:'2024',url:'https://edepot.wur.nl/413891',locator:'section 3.3 table 3-6 and notes; section 3.4 table 3-10 and notes',last_modified:'2024-04',rights_status:'ADVICE_REUSE_ALLOWED_WITH_ATTRIBUTION',attribution:'Commissie Bemesting Grasland en Voedergewassen, Adviesbasis bemesting grasland en voedergewassen, version 2024 (last modified April 2024).'};
