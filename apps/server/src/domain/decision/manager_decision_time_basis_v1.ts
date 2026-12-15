@@ -243,9 +243,15 @@ export async function captureManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAu
 export async function readLatestManagerProgramBasisV1(c:PoolClient,a:ManagerAuthorityV1,programId:string,versionId:string,config?:ManagerBasisSourcesV1,soilRead?:ManagerSoilReportReaderV1){
   await readExactManagerProgramV1(c,a,programId,versionId);
   const q=await c.query(`SELECT fact_id FROM public.facts
-    WHERE source=$1 AND record_json->>'type'='context_snapshot_v1'
-    AND record_json#>>'{payload,scope,tenant_id}'=$2 AND record_json#>>'{payload,scope,project_id}'=$3
-    AND record_json#>>'{payload,scope,group_id}'=$4 AND record_json#>>'{payload,scope,field_id}'=$5
+    WHERE source=$1 AND (
+      (record_json->>'type'='manager_decision_basis_v1'
+        AND record_json#>>'{program_snapshot,scope,tenant_id}'=$2 AND record_json#>>'{program_snapshot,scope,project_id}'=$3
+        AND record_json#>>'{program_snapshot,scope,group_id}'=$4 AND record_json#>>'{program_snapshot,scope,field_id}'=$5)
+      OR
+      (record_json->>'type'='context_snapshot_v1'
+        AND record_json#>>'{payload,scope,tenant_id}'=$2 AND record_json#>>'{payload,scope,project_id}'=$3
+        AND record_json#>>'{payload,scope,group_id}'=$4 AND record_json#>>'{payload,scope,field_id}'=$5)
+    )
     AND record_json#>>'{basis,program_id}'=$6 AND record_json#>>'{basis,program_fact_id}'=$7
     ORDER BY occurred_at DESC,fact_id DESC LIMIT 1`,
     [source,a.tenant_id,a.project_id,a.group_id,a.field_id,programId,versionId]);
@@ -255,28 +261,65 @@ export async function readLatestManagerProgramBasisV1(c:PoolClient,a:ManagerAuth
 }
 export async function readManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAuthorityV1,factId:string,config?:ManagerBasisSourcesV1,soilRead?:ManagerSoilReportReaderV1) {
   const q=await c.query(`SELECT fact_id,occurred_at,record_json FROM public.facts
-    WHERE fact_id=$1 AND source=$2 AND record_json->>'type'='context_snapshot_v1'
-      AND record_json#>>'{payload,scope,tenant_id}'=$3 AND record_json#>>'{payload,scope,project_id}'=$4
-      AND record_json#>>'{payload,scope,group_id}'=$5 AND record_json#>>'{payload,scope,field_id}'=$6 LIMIT 2`,
+    WHERE fact_id=$1 AND source=$2 AND (
+      (record_json->>'type'='manager_decision_basis_v1'
+        AND record_json#>>'{program_snapshot,scope,tenant_id}'=$3 AND record_json#>>'{program_snapshot,scope,project_id}'=$4
+        AND record_json#>>'{program_snapshot,scope,group_id}'=$5 AND record_json#>>'{program_snapshot,scope,field_id}'=$6)
+      OR
+      (record_json->>'type'='context_snapshot_v1'
+        AND record_json#>>'{payload,scope,tenant_id}'=$3 AND record_json#>>'{payload,scope,project_id}'=$4
+        AND record_json#>>'{payload,scope,group_id}'=$5 AND record_json#>>'{payload,scope,field_id}'=$6)
+    ) LIMIT 2`,
     [factId,source,a.tenant_id,a.project_id,a.group_id,a.field_id]);
   if(q.rows.length!==1)throw new ProgramHoldV1(404,"NOT_FOUND");
-  const row=q.rows[0],record=row.record_json;
-  const snapshot=contextSnapshotV1Schema.parse(record.payload);
-  const basis=record.basis;
-  if(!basis || snapshot.decision_time!==basis.decision_time || basis.decision_time!==basis.evidence_cutoff ||
+  const row=q.rows[0],record=row.record_json,basis=record.basis;
+  if(!basis || !id.safeParse(basis.program_id).success || !id.safeParse(basis.program_fact_id).success)
+    throw new ProgramHoldV1(409,"DECISION_BASIS_IDENTITY_INVALID");
+  const exactProgram=await readExactManagerProgramV1(c,a,basis.program_id,basis.program_fact_id);
+  const legacy=record.type==="context_snapshot_v1";
+  const legacySnapshot=legacy?record.payload:null;
+  const programSnapshot=legacy?{
+    scope:legacySnapshot?.scope,
+    decision_time:legacySnapshot?.decision_time,
+    program_fact_id:basis.program_fact_id,
+    program_fact_occurred_at:basis.program_fact_occurred_at,
+    source_ref:"field_program_fact_v1:"+basis.program_fact_id,
+    payload:exactProgram.payload,
+    semantics:"LEGACY_MANAGER_BASIS_REPLAY_FROM_EXACT_PROGRAM_FACT_NOT_CANONICAL_CONTEXT",
+  }:record.program_snapshot;
+  const sourceMarkers=legacy
+    ?(Array.isArray(legacySnapshot?.limitations)?legacySnapshot.limitations.filter((x:string)=>[
+      "EXACT_SOURCE_TRACE_PARTIAL_NOT_DECISION_QUALIFIED","MANAGER_CONFIRMED_SOIL_REPORT_TRACE_ONLY",
+      "TEST_ONLY_SOIL_REFERENCE_RESULT_RETAINED","MANAGER_PRODUCTION_EVIDENCE_TRACE_ONLY",
+      "TEST_ONLY_PRODUCTION_SCIENCE_REFERENCE_RETAINED","NO_HISTORICAL_REPLAY","NO_ACTION_AUTHORITY",
+    ].includes(x)):[])
+    :basis.source_markers;
+  if(!programSnapshot || !Array.isArray(sourceMarkers) || !sourceMarkers.includes("NO_HISTORICAL_REPLAY") ||
+    !sourceMarkers.includes("NO_ACTION_AUTHORITY") ||
+    programSnapshot.semantics!==(legacy?"LEGACY_MANAGER_BASIS_REPLAY_FROM_EXACT_PROGRAM_FACT_NOT_CANONICAL_CONTEXT":"EXACT_SAVED_MANAGER_PROGRAM_FACT_NOT_CANONICAL_CONTEXT") ||
+    programSnapshot.decision_time!==basis.decision_time || basis.decision_time!==basis.evidence_cutoff ||
     new Date(row.occurred_at).toISOString()!==basis.decision_time || basis.status!=="PARTIAL" ||
     basis.authority_state!=="TRACE_ONLY" || basis.test_only!==true || basis.production_eligible!==false ||
-    basis.action_authority!==false || snapshot.scope.zone_id!==null ||
-    !snapshot.assertions.every(x=>x.source_ref==="field_program_fact_v1:"+basis.program_fact_id))
-    throw new ProgramHoldV1(409,"DECISION_BASIS_IDENTITY_INVALID");
-  const hasProduction=snapshot.limitations.includes("MANAGER_PRODUCTION_EVIDENCE_TRACE_ONLY");
+    basis.action_authority!==false || programSnapshot.scope?.zone_id!==null ||
+    !scopeKeys.every(k=>programSnapshot.scope?.[k]===a[k]) ||
+    programSnapshot.scope?.season_id!==exactProgram.payload.season_id ||
+    programSnapshot.program_fact_id!==basis.program_fact_id ||
+    programSnapshot.program_fact_occurred_at!==basis.program_fact_occurred_at ||
+    programSnapshot.source_ref!=="field_program_fact_v1:"+basis.program_fact_id ||
+    programSnapshot.payload?.program_id!==basis.program_id ||
+    digest(programSnapshot.payload)!==digest(exactProgram.payload) ||
+    exactProgram.occurred_at!==basis.program_fact_occurred_at ||
+    (!legacy&&basis.program_snapshot_sha256!==digest(programSnapshot)) ||
+    (legacy&&(!Array.isArray(legacySnapshot?.assertions)||!legacySnapshot.assertions.every((x:any)=>x?.source_ref==="field_program_fact_v1:"+basis.program_fact_id)))
+  )throw new ProgramHoldV1(409,"DECISION_BASIS_IDENTITY_INVALID");
+  const hasProduction=sourceMarkers.includes("MANAGER_PRODUCTION_EVIDENCE_TRACE_ONLY");
   if(hasProduction!==(basis.manager_production_evidence!==undefined))throw new ProgramHoldV1(409,"DECISION_PRODUCTION_EVIDENCE_IDENTITY_INVALID");
   if(hasProduction){
     const saved=basis.manager_production_evidence;
     const selection=managerProductionEvidenceSelectionV1.safeParse(saved?.selection);
     if(!config?.readProductionEvidence||!selection.success||!saved.result||digest(saved.result)!==saved.result_sha256)
       throw new ProgramHoldV1(409,"DECISION_PRODUCTION_EVIDENCE_READ_UNAVAILABLE");
-    const p=await readExactManagerProgramV1(c,a,basis.program_id,basis.program_fact_id);
+    const p=exactProgram;
     const evidenceCutoff=saved.result.decision_cutoff;
     if(typeof evidenceCutoff!=="string"||!Number.isFinite(Date.parse(evidenceCutoff))||
        Date.parse(evidenceCutoff)>Date.parse(basis.decision_time))
@@ -284,9 +327,9 @@ export async function readManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAutho
     const verified=await config.readProductionEvidence(a,p,evidenceCutoff,selection.data,"REPLAY");
     if(digest(verified)!==saved.result_sha256)throw new ProgramHoldV1(409,"DECISION_PRODUCTION_EVIDENCE_IDENTITY_INVALID");
   }
-  const hasSoil=snapshot.limitations.includes("MANAGER_CONFIRMED_SOIL_REPORT_TRACE_ONLY");
+  const hasSoil=sourceMarkers.includes("MANAGER_CONFIRMED_SOIL_REPORT_TRACE_ONLY");
   if(hasSoil!==(basis.manager_soil_report!==undefined)||hasSoil!==(basis.manager_soil_report_sha256!==undefined))throw new ProgramHoldV1(409,"DECISION_SOIL_REPORT_IDENTITY_INVALID");
-  const hasDiagnosis=snapshot.limitations.includes("TEST_ONLY_SOIL_REFERENCE_RESULT_RETAINED");
+  const hasDiagnosis=sourceMarkers.includes("TEST_ONLY_SOIL_REFERENCE_RESULT_RETAINED");
   if(hasDiagnosis!==(basis.manager_soil_diagnosis!==undefined)||(hasDiagnosis&&!hasSoil))throw new ProgramHoldV1(409,"DECISION_SOIL_DIAGNOSIS_IDENTITY_INVALID");
   if(hasSoil){
     const r=basis.manager_soil_report;
@@ -297,7 +340,7 @@ export async function readManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAutho
     if(digest(current)!==basis.manager_soil_report_sha256||Date.parse(current.confirmed_at)>Date.parse(basis.decision_time))throw new ProgramHoldV1(409,"DECISION_SOIL_REPORT_IDENTITY_INVALID");
     if(hasDiagnosis){
       if(!loaded||!config?.evaluateSoilAcidity)throw new ProgramHoldV1(409,"DECISION_SOIL_DIAGNOSIS_READ_UNAVAILABLE");
-      const p=await readExactManagerProgramV1(c,a,basis.program_id,basis.program_fact_id);
+      const p=exactProgram;
       const verified=await evaluateSoilDiagnosis(a,p,loaded,config);
       if(!verified||digest(verified)!==digest(basis.manager_soil_diagnosis))throw new ProgramHoldV1(409,"DECISION_SOIL_DIAGNOSIS_IDENTITY_INVALID");
     }
@@ -308,9 +351,8 @@ export async function readManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAutho
     const trace=parsedTrace.data;
     // Reauthorize the retained references, never replace them with new ones.
     // Current source rights loss denies the source-bearing read.
-    const declared=snapshot.assertions.find(x=>x.kind==="DECLARED_FIELD_PROGRAM")?.value as {program_id?:string}|undefined;
-    if(!id.safeParse(basis.program_id).success||declared?.program_id!==basis.program_id)throw new ProgramHoldV1(409,"DECISION_PROGRAM_IDENTITY_INVALID");
-    const p=await readExactManagerProgramV1(c,a,basis.program_id,basis.program_fact_id);
+    if(programSnapshot.payload.program_id!==basis.program_id)throw new ProgramHoldV1(409,"DECISION_PROGRAM_IDENTITY_INVALID");
+    const p=exactProgram;
     const selected=await selectionFor(a,p,config,trace.selection_identity);
     const g=selected?.g;
     if(!g||selectionIdentity(g)!==trace.selection_identity||trace.approval_ref!==g.approval_ref||
@@ -325,16 +367,16 @@ export async function readManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAutho
       (g.adr&&(trace.adr!.review_id!==g.adr.review_id||trace.adr!.basis_sha256!==g.adr.basis_sha256||trace.adr!.journal_sha256!==g.adr.journal_sha256||digest(trace.adr!.assessment_refs)!==digest(g.adr.assessment_refs))))
       throw new ProgramHoldV1(409,"DECISION_SOURCE_TRACE_READ_UNAVAILABLE");
   }
-  const hasScience=snapshot.limitations.includes("TEST_ONLY_PRODUCTION_SCIENCE_REFERENCE_RETAINED");
+  const hasScience=sourceMarkers.includes("TEST_ONLY_PRODUCTION_SCIENCE_REFERENCE_RETAINED");
   if(hasScience!==(basis.manager_production_science!==undefined)||(hasScience&&!hasProduction))throw new ProgramHoldV1(409,"PRODUCTION_SCIENCE_BASIS_IDENTITY_INVALID");
   if(hasScience){
     const saved=basis.manager_production_science;
-    const p=await readExactManagerProgramV1(c,a,basis.program_id,basis.program_fact_id);
+    const p=exactProgram;
     const selection=managerSoilReportSelectionV1.safeParse({document_id:basis.manager_soil_report?.document_id,revision:basis.manager_soil_report?.revision,candidate_sha256:basis.manager_soil_report?.candidate_sha256});
     const reader=withDeclaredSoilScienceReaderV1(config?.readProductionScienceInputs,hasSoil&&selection.success&&soilRead?{selection:selection.data,read:soilRead}:undefined);
     const verified=await evaluateProductionScienceV1(a,p,basis.manager_production_evidence.result,basis.source_trace??null,reader,saved);
     if(digest(verified)!==digest(saved))throw new ProgramHoldV1(409,"PRODUCTION_SCIENCE_BASIS_IDENTITY_INVALID");
   }
   // Read the persisted snapshot itself, not a current Program/State/Forecast.
-  return {fact_id:String(row.fact_id),snapshot,basis};
+  return {fact_id:String(row.fact_id),program_snapshot:programSnapshot,basis};
 }
