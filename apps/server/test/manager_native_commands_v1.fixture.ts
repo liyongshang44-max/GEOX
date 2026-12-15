@@ -1549,6 +1549,12 @@ let regionalBoundarySnapshot:{geometry:any;updated_ts_ms:string}|null=null;
  const nativeRegional=await resolveCustomerNativeParameterSourcesV1({pool:runtime,scope:regionalScope,
   logical_time:mixed.basis.decision_time,bindings:[]});
  assert.equal(nativeRegional.regional_soil_context.status,'MODEL_ESTIMATE_CONTEXT_ONLY');
+ assert.equal(nativeRegional.regional_soil_context.source,'ISRIC_SOILGRIDS_WCS');
+ assert.equal(nativeRegional.regional_soil_context.license,'CC BY 4.0');
+ assert.equal(nativeRegional.regional_soil_context.attribution,'ISRIC World Soil Information / SoilGrids');
+ assert.equal(nativeRegional.regional_soil_context.documentation_url,'https://docs.isric.org/globaldata/soilgrids/wcs.html');
+ assert.equal(nativeRegional.regional_soil_context.source_display_valid_until,
+  (mixed.basis as any).manager_production_science.regional_soil_context.source_display_valid_until);
  assert.equal(nativeRegional.regional_soil_context.source_basis_fact_ref,mixed.fact_id);
  assert.equal(nativeRegional.regional_soil_context.records.length,7);
  assert.equal(nativeRegional.regional_soil_context.root_zone_equivalence,false);

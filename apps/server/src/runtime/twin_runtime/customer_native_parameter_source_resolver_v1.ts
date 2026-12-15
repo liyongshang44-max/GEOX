@@ -13,6 +13,7 @@ type SourceFact = { fact_id: string; occurred_at: Date | string; record_json: un
 export type RegionalSoilContextResolutionV1 = {
   status:"MISSING"|"MODEL_ESTIMATE_CONTEXT_ONLY"|"STALE_BOUNDARY"|"EXPIRED"|"AMBIGUOUS"|"INVALID";
   source:"ISRIC_SOILGRIDS_WCS"|null;license:"CC BY 4.0"|null;
+  attribution:string|null;documentation_url:string|null;
   source_basis_fact_ref:string|null;source_basis_occurred_at:string|null;
   source_context_sha256:string|null;source_selection_sha256:string|null;source_sha256s:readonly string[];
   source_display_valid_until:string|null;boundary_sha256:string|null;boundary_version:string|null;
@@ -60,7 +61,7 @@ const regionalSoilLimitationsV1=[
 const validShaTextV1=(v:unknown)=>typeof v==="string"&&/^(sha256:)?[a-f0-9]{64}$/.test(v);
 const canonicalTimeV1=(v:unknown)=>typeof v==="string"&&Number.isFinite(Date.parse(v))&&new Date(v).toISOString()===v;
 function regionalSoilMissingV1(status:RegionalSoilContextResolutionV1["status"]="MISSING"):RegionalSoilContextResolutionV1{
- return {status,source:null,license:null,source_basis_fact_ref:null,source_basis_occurred_at:null,
+ return {status,source:null,license:null,attribution:null,documentation_url:null,source_basis_fact_ref:null,source_basis_occurred_at:null,
   source_context_sha256:null,source_selection_sha256:null,source_sha256s:[],source_display_valid_until:null,
   boundary_sha256:null,boundary_version:null,query_point:null,native_crs:null,raw_retention:"NOT_AVAILABLE",
   spatial_support:"NOT_AVAILABLE",field_measurement:false,root_zone_equivalence:false,calibrated_hydraulic_parameters:false,
@@ -129,6 +130,8 @@ async function readRegionalSoilGridContextV1(client:PoolClient,snapshot:{databas
  const valid=basis.test_only===true&&basis.action_authority===false&&basis.decision_time===latestTime&&basis.evidence_cutoff===latestTime&&
   science.regional_soil_context_sha256===contextHash&&pin?.ref==="sha256:"+contextHash&&pin?.sha256===contextHash&&
   ctx.source==="ISRIC_SOILGRIDS_WCS"&&ctx.license==="CC BY 4.0"&&
+  ctx.attribution==="ISRIC World Soil Information / SoilGrids"&&
+  ctx.documentation_url==="https://docs.isric.org/globaldata/soilgrids/wcs.html"&&
   ctx.admissibility==="REGIONAL_MODEL_CONTEXT_ONLY_NOT_DECISION_QUALIFIED"&&
   ctx.decision_use==="CONTEXT_ONLY_NO_PARAMETER_PROMOTION"&&ctx.raw_retention==="NOT_RETAINED_DISPLAY_ONLY"&&
   ctx.spatial_support==="PUBLIC_MODEL_GRID_CELL_NOT_PARCEL_COVERAGE"&&
@@ -163,6 +166,7 @@ async function readRegionalSoilGridContextV1(client:PoolClient,snapshot:{databas
     updated!==ctx.boundary_version||digest({type:geometry.type,coordinates:geometry.coordinates})!==ctx.geometry_sha256)
   return {...regionalSoilMissingV1("STALE_BOUNDARY"),...metadata};
  return {status:"MODEL_ESTIMATE_CONTEXT_ONLY",source:"ISRIC_SOILGRIDS_WCS",license:"CC BY 4.0",
+  attribution:String(ctx.attribution),documentation_url:String(ctx.documentation_url),
   source_basis_fact_ref:chosen.row.fact_id,source_basis_occurred_at:latestTime,source_context_sha256:contextHash,
   source_selection_sha256:String(ctx.source_selection_sha256),source_sha256s:records.map(x=>String(x.source_sha256)),
   source_display_valid_until:String(sourceDisplayUntil),boundary_sha256:String(ctx.boundary_sha256),boundary_version:String(ctx.boundary_version),
