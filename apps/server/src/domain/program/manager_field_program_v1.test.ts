@@ -67,6 +67,10 @@ test("server-time basis is persisted as partial, frozen across edits and never i
  assert.equal(captured.basis.manager_program_snapshot.program_fact_id,original.fact_id);
  assert.deepEqual(captured.basis.manager_program_snapshot.payload.targets,original.payload.targets);
  assert.equal(captured.basis.manager_program_snapshot_sha256.length,64);
+ const goal=captured.snapshot.assertions.find((x:any)=>x.kind==="CUSTOMER_GOAL");
+ assert.deepEqual(goal?.value,original.payload.goal_profile);assert.equal((goal?.value as any)?.targets,undefined);
+ const area=original.payload.targets.planned_area_ha??null,yieldKg=original.payload.targets.yield_kg_per_ha??null;
+ assert.equal(captured.basis.manager_program_snapshot.declared_target_total_kg,area!==null&&yieldKg!==null?area*yieldKg:null);
  assert.ok(captured.snapshot.assertions.length>0);
  assert.deepEqual(captured.basis.forecast_refs,[]);assert.equal(captured.basis.action_authority,false);
  const {request_id,name,season_id,crop_code,...goals}=input;
