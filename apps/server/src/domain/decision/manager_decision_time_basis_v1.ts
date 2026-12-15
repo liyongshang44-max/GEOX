@@ -7,6 +7,8 @@ import { canonicalUtcInstantV1 } from "../field_twin_read_model/cursor_contracts
 import { loadManagerNativeReviewBasisV1, readManagerNativeReviewJournalV1 } from "../../routes/manager_native_review_v1.js";
 import { projectRecordedScientificResultV1 } from "../../product_projection/customer/manager_scientific_result_v1.js";
 import { digest } from "../field/soil_csv_p2_v1.js";
+import { projectFieldProgramDeclaredContextV1 } from "../../context/field_program_context_projection_v1.js";
+import { contextSnapshotV1Schema } from "../../contracts/canonical_context_v1.js";
 import {evaluateProductionScienceV1,withDeclaredSoilScienceReaderV1,type ProductionScienceReaderV1} from "./manager_production_science_v1.js";
 import {managerSoilReportSelectionV1,type ManagerSoilReportSelectionV1,type ManagerSoilReportReaderV1,type ManagerConfirmedSoilReportRowV1} from "../field/manager_confirmed_soil_report_v1.js";
 import type { ManagerAuthorityV1 } from "../../auth/manager_authority_v1.js";
@@ -198,10 +200,16 @@ export async function captureManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAu
      !Number.isFinite(Date.parse(regional.source_display_valid_until))||Date.parse(regional.source_display_valid_until)<=Date.parse(decisionTime)))
     throw new ProgramHoldV1(409,"DECISION_SOILGRID_SOURCE_TIME_INVALID");
   if(soilReport&&Date.parse(soilReport.confirmed_at)>Date.parse(decisionTime))throw new ProgramHoldV1(409,"DECISION_SOIL_REPORT_FROM_FUTURE");
-  // Persist the exact Manager-owned Program fact as product decision-basis data.
-  // Do not instantiate or consume Canonical Context here; B-05B keeps that
-  // compatibility projector isolated until a separately authorized B-05 phase.
-  const programSnapshot={
+  // Reuse the sole registered Canonical Context projector. Keep its output
+  // unchanged; manager-specific declarations and trace metadata stay in basis.
+  const projected=projectFieldProgramDeclaredContextV1({
+    field_program:{type:"field_program_v1",payload:program.payload},
+    decision_time:decisionTime,
+    source_ref:"field_program_fact_v1:"+program.fact_id,
+    snapshot_id:"context_snapshot:field_program_fact:"+program.fact_id+":"+fact_id,
+  });
+  const snapshot=projected.snapshot;
+  const managerProgramSnapshot={
     scope:{tenant_id:a.tenant_id,project_id:a.project_id,group_id:a.group_id,field_id:a.field_id,season_id:program.payload.season_id,zone_id:null},
     decision_time:decisionTime,
     program_fact_id:program.fact_id,
@@ -222,7 +230,7 @@ export async function captureManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAu
     status:"PARTIAL" as const, decision_time:decisionTime,evidence_cutoff:decisionTime,
     program_id:program.payload.program_id,program_fact_id:program.fact_id,program_fact_occurred_at:program.occurred_at,
     program_source_hash:null,program_revision:program.payload.revision??null,
-    program_snapshot_sha256:digest(programSnapshot),source_markers:sourceMarkers,
+    manager_program_snapshot:managerProgramSnapshot,manager_program_snapshot_sha256:digest(managerProgramSnapshot),source_markers:sourceMarkers,
     source_binding:"EXACT_PROGRAM_FACT_VISIBLE_AT_CAPTURE" as const,
     authority_state:"TRACE_ONLY" as const,
     captured_by:a.actor_id,grant_source_ref:a.grant_source_ref,
@@ -235,24 +243,18 @@ export async function captureManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAu
   };
   assertCurrent();
   const q=await c.query("INSERT INTO public.facts(fact_id,occurred_at,source,record_json) VALUES($1,$2::timestamptz,$3,$4::jsonb) ON CONFLICT(fact_id) DO NOTHING RETURNING fact_id",
-    [fact_id,decisionTime,source,JSON.stringify({type:"manager_decision_basis_v1",program_snapshot:programSnapshot,basis})]);
+    [fact_id,decisionTime,source,JSON.stringify({type:"context_snapshot_v1",payload:snapshot,basis})]);
   if(q.rowCount!==1)throw new ProgramHoldV1(409,"DECISION_BASIS_REQUEST_ALREADY_USED");
-  return {fact_id,program_snapshot:programSnapshot,basis};
+  return {fact_id,snapshot,basis};
 }
 // Customer history lookup is scoped to the exact saved program version.
 export async function readLatestManagerProgramBasisV1(c:PoolClient,a:ManagerAuthorityV1,programId:string,versionId:string,config?:ManagerBasisSourcesV1,soilRead?:ManagerSoilReportReaderV1){
   await readExactManagerProgramV1(c,a,programId,versionId);
   const q=await c.query(`SELECT fact_id FROM public.facts
-    WHERE source=$1 AND (
-      (record_json->>'type'='manager_decision_basis_v1'
-        AND record_json#>>'{program_snapshot,scope,tenant_id}'=$2 AND record_json#>>'{program_snapshot,scope,project_id}'=$3
-        AND record_json#>>'{program_snapshot,scope,group_id}'=$4 AND record_json#>>'{program_snapshot,scope,field_id}'=$5)
-      OR
-      (record_json->>'type'='context_snapshot_v1'
-        AND record_json#>>'{payload,scope,tenant_id}'=$2 AND record_json#>>'{payload,scope,project_id}'=$3
-        AND record_json#>>'{payload,scope,group_id}'=$4 AND record_json#>>'{payload,scope,field_id}'=$5)
-    )
-    AND record_json#>>'{basis,program_id}'=$6 AND record_json#>>'{basis,program_fact_id}'=$7
+    WHERE source=$1 AND record_json->>'type'='context_snapshot_v1'
+      AND record_json#>>'{payload,scope,tenant_id}'=$2 AND record_json#>>'{payload,scope,project_id}'=$3
+      AND record_json#>>'{payload,scope,group_id}'=$4 AND record_json#>>'{payload,scope,field_id}'=$5
+      AND record_json#>>'{basis,program_id}'=$6 AND record_json#>>'{basis,program_fact_id}'=$7
     ORDER BY occurred_at DESC,fact_id DESC LIMIT 1`,
     [source,a.tenant_id,a.project_id,a.group_id,a.field_id,programId,versionId]);
   if(!q.rows.length)return null;
@@ -261,56 +263,50 @@ export async function readLatestManagerProgramBasisV1(c:PoolClient,a:ManagerAuth
 }
 export async function readManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAuthorityV1,factId:string,config?:ManagerBasisSourcesV1,soilRead?:ManagerSoilReportReaderV1) {
   const q=await c.query(`SELECT fact_id,occurred_at,record_json FROM public.facts
-    WHERE fact_id=$1 AND source=$2 AND (
-      (record_json->>'type'='manager_decision_basis_v1'
-        AND record_json#>>'{program_snapshot,scope,tenant_id}'=$3 AND record_json#>>'{program_snapshot,scope,project_id}'=$4
-        AND record_json#>>'{program_snapshot,scope,group_id}'=$5 AND record_json#>>'{program_snapshot,scope,field_id}'=$6)
-      OR
-      (record_json->>'type'='context_snapshot_v1'
-        AND record_json#>>'{payload,scope,tenant_id}'=$3 AND record_json#>>'{payload,scope,project_id}'=$4
-        AND record_json#>>'{payload,scope,group_id}'=$5 AND record_json#>>'{payload,scope,field_id}'=$6)
-    ) LIMIT 2`,
+    WHERE fact_id=$1 AND source=$2 AND record_json->>'type'='context_snapshot_v1'
+      AND record_json#>>'{payload,scope,tenant_id}'=$3 AND record_json#>>'{payload,scope,project_id}'=$4
+      AND record_json#>>'{payload,scope,group_id}'=$5 AND record_json#>>'{payload,scope,field_id}'=$6 LIMIT 2`,
     [factId,source,a.tenant_id,a.project_id,a.group_id,a.field_id]);
   if(q.rows.length!==1)throw new ProgramHoldV1(404,"NOT_FOUND");
   const row=q.rows[0],record=row.record_json,basis=record.basis;
-  if(!basis || !id.safeParse(basis.program_id).success || !id.safeParse(basis.program_fact_id).success)
+  const parsedSnapshot=contextSnapshotV1Schema.safeParse(record.payload);
+  if(!basis || !parsedSnapshot.success || !id.safeParse(basis.program_id).success || !id.safeParse(basis.program_fact_id).success)
     throw new ProgramHoldV1(409,"DECISION_BASIS_IDENTITY_INVALID");
+  const snapshot=parsedSnapshot.data;
   const exactProgram=await readExactManagerProgramV1(c,a,basis.program_id,basis.program_fact_id);
-  const legacy=record.type==="context_snapshot_v1";
-  const legacySnapshot=legacy?record.payload:null;
-  const programSnapshot=legacy?{
-    scope:legacySnapshot?.scope,
-    decision_time:legacySnapshot?.decision_time,
+  const managerProgramSnapshot=basis.manager_program_snapshot??{
+    scope:snapshot.scope,
+    decision_time:snapshot.decision_time,
     program_fact_id:basis.program_fact_id,
     program_fact_occurred_at:basis.program_fact_occurred_at,
     source_ref:"field_program_fact_v1:"+basis.program_fact_id,
     payload:exactProgram.payload,
     semantics:"LEGACY_MANAGER_BASIS_REPLAY_FROM_EXACT_PROGRAM_FACT_NOT_CANONICAL_CONTEXT",
-  }:record.program_snapshot;
-  const sourceMarkers=legacy
-    ?(Array.isArray(legacySnapshot?.limitations)?legacySnapshot.limitations.filter((x:string)=>[
+  };
+  const sourceMarkers=Array.isArray(basis.source_markers)?basis.source_markers:
+    (Array.isArray(snapshot.limitations)?snapshot.limitations.filter((x:string)=>[
       "EXACT_SOURCE_TRACE_PARTIAL_NOT_DECISION_QUALIFIED","MANAGER_CONFIRMED_SOIL_REPORT_TRACE_ONLY",
       "TEST_ONLY_SOIL_REFERENCE_RESULT_RETAINED","MANAGER_PRODUCTION_EVIDENCE_TRACE_ONLY",
       "TEST_ONLY_PRODUCTION_SCIENCE_REFERENCE_RETAINED","NO_HISTORICAL_REPLAY","NO_ACTION_AUTHORITY",
-    ].includes(x)):[])
-    :basis.source_markers;
-  if(!programSnapshot || !Array.isArray(sourceMarkers) || !sourceMarkers.includes("NO_HISTORICAL_REPLAY") ||
+    ].includes(x)):[]);
+  if(!Array.isArray(sourceMarkers) || !sourceMarkers.includes("NO_HISTORICAL_REPLAY") ||
     !sourceMarkers.includes("NO_ACTION_AUTHORITY") ||
-    programSnapshot.semantics!==(legacy?"LEGACY_MANAGER_BASIS_REPLAY_FROM_EXACT_PROGRAM_FACT_NOT_CANONICAL_CONTEXT":"EXACT_SAVED_MANAGER_PROGRAM_FACT_NOT_CANONICAL_CONTEXT") ||
-    programSnapshot.decision_time!==basis.decision_time || basis.decision_time!==basis.evidence_cutoff ||
-    new Date(row.occurred_at).toISOString()!==basis.decision_time || basis.status!=="PARTIAL" ||
-    basis.authority_state!=="TRACE_ONLY" || basis.test_only!==true || basis.production_eligible!==false ||
-    basis.action_authority!==false || programSnapshot.scope?.zone_id!==null ||
-    !scopeKeys.every(k=>programSnapshot.scope?.[k]===a[k]) ||
-    programSnapshot.scope?.season_id!==exactProgram.payload.season_id ||
-    programSnapshot.program_fact_id!==basis.program_fact_id ||
-    programSnapshot.program_fact_occurred_at!==basis.program_fact_occurred_at ||
-    programSnapshot.source_ref!=="field_program_fact_v1:"+basis.program_fact_id ||
-    programSnapshot.payload?.program_id!==basis.program_id ||
-    digest(programSnapshot.payload)!==digest(exactProgram.payload) ||
+    managerProgramSnapshot.semantics!==(basis.manager_program_snapshot?"EXACT_SAVED_MANAGER_PROGRAM_FACT_NOT_CANONICAL_CONTEXT":"LEGACY_MANAGER_BASIS_REPLAY_FROM_EXACT_PROGRAM_FACT_NOT_CANONICAL_CONTEXT") ||
+    snapshot.decision_time!==basis.decision_time || managerProgramSnapshot.decision_time!==basis.decision_time ||
+    basis.decision_time!==basis.evidence_cutoff || new Date(row.occurred_at).toISOString()!==basis.decision_time ||
+    basis.status!=="PARTIAL" || basis.authority_state!=="TRACE_ONLY" || basis.test_only!==true ||
+    basis.production_eligible!==false || basis.action_authority!==false ||
+    snapshot.scope.zone_id!==null || managerProgramSnapshot.scope?.zone_id!==null ||
+    !scopeKeys.every(k=>snapshot.scope[k]===a[k]&&managerProgramSnapshot.scope?.[k]===a[k]) ||
+    managerProgramSnapshot.scope?.season_id!==exactProgram.payload.season_id ||
+    managerProgramSnapshot.program_fact_id!==basis.program_fact_id ||
+    managerProgramSnapshot.program_fact_occurred_at!==basis.program_fact_occurred_at ||
+    managerProgramSnapshot.source_ref!=="field_program_fact_v1:"+basis.program_fact_id ||
+    managerProgramSnapshot.payload?.program_id!==basis.program_id ||
+    digest(managerProgramSnapshot.payload)!==digest(exactProgram.payload) ||
     exactProgram.occurred_at!==basis.program_fact_occurred_at ||
-    (!legacy&&basis.program_snapshot_sha256!==digest(programSnapshot)) ||
-    (legacy&&(!Array.isArray(legacySnapshot?.assertions)||!legacySnapshot.assertions.every((x:any)=>x?.source_ref==="field_program_fact_v1:"+basis.program_fact_id)))
+    (basis.manager_program_snapshot&&basis.manager_program_snapshot_sha256!==digest(managerProgramSnapshot)) ||
+    !snapshot.assertions.every(x=>x.source_ref==="field_program_fact_v1:"+basis.program_fact_id)
   )throw new ProgramHoldV1(409,"DECISION_BASIS_IDENTITY_INVALID");
   const hasProduction=sourceMarkers.includes("MANAGER_PRODUCTION_EVIDENCE_TRACE_ONLY");
   if(hasProduction!==(basis.manager_production_evidence!==undefined))throw new ProgramHoldV1(409,"DECISION_PRODUCTION_EVIDENCE_IDENTITY_INVALID");
@@ -351,7 +347,8 @@ export async function readManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAutho
     const trace=parsedTrace.data;
     // Reauthorize the retained references, never replace them with new ones.
     // Current source rights loss denies the source-bearing read.
-    if(programSnapshot.payload.program_id!==basis.program_id)throw new ProgramHoldV1(409,"DECISION_PROGRAM_IDENTITY_INVALID");
+    const declared=snapshot.assertions.find(x=>x.kind==="DECLARED_FIELD_PROGRAM")?.value as {program_id?:string}|undefined;
+    if(!id.safeParse(basis.program_id).success||declared?.program_id!==basis.program_id||managerProgramSnapshot.payload.program_id!==basis.program_id)throw new ProgramHoldV1(409,"DECISION_PROGRAM_IDENTITY_INVALID");
     const p=exactProgram;
     const selected=await selectionFor(a,p,config,trace.selection_identity);
     const g=selected?.g;
