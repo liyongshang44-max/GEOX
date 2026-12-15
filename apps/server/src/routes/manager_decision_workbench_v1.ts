@@ -107,7 +107,7 @@ export function registerManagerDecisionWorkbenchV1(app:FastifyInstance,pool:Pool
              :replayGeoxProductionScienceSiteContextV1({scope:{tenant_id:a.tenant_id,project_id:a.project_id,group_id:a.group_id,field_id:a.field_id},season_id:p.payload.season_id,crop_code:p.payload.crop_code,product_type:(evidence as any)?.product_type,evidence,selection:captured});
          }
        }else{
-         const token=/^Bearer ([^\\s]+)$/i.exec(String(req.headers.authorization??""))?.[1],field=a.field_id;
+         const token=/^Bearer ([^\s]+)$/i.exec(String(req.headers.authorization??""))?.[1],field=a.field_id;
          if(!token||!field)throw new ManagerAuthorityErrorV1(403,"PRODUCTION_SCIENCE_BOUNDARY_SCOPE_DENIED");
          const g=await authority.authorize(token,field,"READ_FIELD_GEOMETRY");
          geometryCheck=()=>{
@@ -131,7 +131,7 @@ export function registerManagerDecisionWorkbenchV1(app:FastifyInstance,pool:Pool
            if(typeof geometry==="string"){try{geometry=JSON.parse(geometry);}catch{throw new ProgramHoldV1(409,"PRODUCTION_SCIENCE_FIELD_BOUNDARY_INVALID");}}
            if(!validManagerPolygonV1(geometry))throw new ProgramHoldV1(409,"PRODUCTION_SCIENCE_FIELD_BOUNDARY_INVALID");
            const boundaryVersion=String(row.updated_ts_ms),geometrySha=sha256(JSON.stringify({type:geometry.type,coordinates:geometry.coordinates}));
-           if(!/^\\d+$/.test(boundaryVersion)||!/^[a-f0-9]{64}$/.test(geometrySha))throw new ProgramHoldV1(409,"PRODUCTION_SCIENCE_FIELD_BOUNDARY_INVALID");
+           if(!/^\d+$/.test(boundaryVersion)||!/^[a-f0-9]{64}$/.test(geometrySha))throw new ProgramHoldV1(409,"PRODUCTION_SCIENCE_FIELD_BOUNDARY_INVALID");
            const scope={tenant_id:a.tenant_id,project_id:a.project_id,group_id:a.group_id,field_id:field};
            const boundarySha=digest({...scope,boundary_version:boundaryVersion,geometry_sha256:geometrySha});
            const boundary={...scope,boundary_version:boundaryVersion,boundary_sha256:boundarySha,geometry_sha256:geometrySha,geometry};
