@@ -161,7 +161,7 @@ export function registerManagerDecisionWorkbenchV1(app:FastifyInstance,pool:Pool
            automatic=buildGeoxProductionScienceSiteContextV2({scope,season_id:p.payload.season_id,crop_code:p.payload.crop_code,product_type:(evidence as any)?.product_type,boundary:{...boundary,region_resolution},issued_at:(evidence as any)?.decision_cutoff,season_start_date:period.start_date,season_end_date:period.end_date});
          }
        }
-       const strip=(items:any[]|undefined)=>(items??[]).filter(x=>!autoRole(x.role));
+       const strip=(items:readonly {role:string;ref:string;sha256:string}[]|undefined)=>(items??[]).filter(x=>!autoRole(x.role));
        const inputs:any={...(base?.inputs??{})};
        for(const [key,value] of Object.entries(automatic?.inputs??{}))inputs[key]={...(inputs[key]??{}),...(value as any)};
        const mergedSelection=[...strip(base?.selection),...(automatic?.selection??[])];
