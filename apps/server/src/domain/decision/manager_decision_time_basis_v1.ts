@@ -209,6 +209,8 @@ export async function captureManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAu
     snapshot_id:"context_snapshot:field_program_fact:"+program.fact_id+":"+fact_id,
   });
   const snapshot=projected.snapshot;
+  const plannedArea=program.payload.targets?.planned_area_ha??null;
+  const targetYield=program.payload.targets?.yield_kg_per_ha??null;
   const managerProgramSnapshot={
     scope:{tenant_id:a.tenant_id,project_id:a.project_id,group_id:a.group_id,field_id:a.field_id,season_id:program.payload.season_id,zone_id:null},
     decision_time:decisionTime,
@@ -216,6 +218,7 @@ export async function captureManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAu
     program_fact_occurred_at:program.occurred_at,
     source_ref:"field_program_fact_v1:"+program.fact_id,
     payload:program.payload,
+    declared_target_total_kg:plannedArea!==null&&targetYield!==null?plannedArea*targetYield:null,
     semantics:"EXACT_SAVED_MANAGER_PROGRAM_FACT_NOT_CANONICAL_CONTEXT" as const,
   };
   const sourceMarkers=[
@@ -274,6 +277,9 @@ export async function readManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAutho
     throw new ProgramHoldV1(409,"DECISION_BASIS_IDENTITY_INVALID");
   const snapshot=parsedSnapshot.data;
   const exactProgram=await readExactManagerProgramV1(c,a,basis.program_id,basis.program_fact_id);
+  const exactArea=exactProgram.payload.targets?.planned_area_ha??null;
+  const exactYield=exactProgram.payload.targets?.yield_kg_per_ha??null;
+  const expectedTargetTotalKg=exactArea!==null&&exactYield!==null?exactArea*exactYield:null;
   const managerProgramSnapshot=basis.manager_program_snapshot??{
     scope:snapshot.scope,
     decision_time:snapshot.decision_time,
@@ -281,6 +287,7 @@ export async function readManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAutho
     program_fact_occurred_at:basis.program_fact_occurred_at,
     source_ref:"field_program_fact_v1:"+basis.program_fact_id,
     payload:exactProgram.payload,
+    declared_target_total_kg:expectedTargetTotalKg,
     semantics:"LEGACY_MANAGER_BASIS_REPLAY_FROM_EXACT_PROGRAM_FACT_NOT_CANONICAL_CONTEXT",
   };
   const sourceMarkers=Array.isArray(basis.source_markers)?basis.source_markers:
@@ -304,6 +311,7 @@ export async function readManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAutho
     managerProgramSnapshot.source_ref!=="field_program_fact_v1:"+basis.program_fact_id ||
     managerProgramSnapshot.payload?.program_id!==basis.program_id ||
     digest(managerProgramSnapshot.payload)!==digest(exactProgram.payload) ||
+    managerProgramSnapshot.declared_target_total_kg!==expectedTargetTotalKg ||
     exactProgram.occurred_at!==basis.program_fact_occurred_at ||
     (basis.manager_program_snapshot&&basis.manager_program_snapshot_sha256!==digest(managerProgramSnapshot)) ||
     !snapshot.assertions.every(x=>x.source_ref==="field_program_fact_v1:"+basis.program_fact_id)
