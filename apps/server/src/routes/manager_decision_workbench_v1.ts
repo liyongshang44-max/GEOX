@@ -383,24 +383,40 @@ export function registerManagerDecisionWorkbenchV1(app:FastifyInstance,pool:Pool
    let sharedResources:Awaited<ReturnType<typeof readManagerPlanSharedResourcesV1>>|null=null;
    try{sharedResources=await readManagerPlanSharedResourcesV1(c,authority,token,a,resourceAnchor,addCheck);}
    catch(e){if(!(e instanceof ManagerAuthorityErrorV1)||e.status!==403)throw e;}
-   // No automatic assignment or pooling: compare a unique exact product-label
-   // match in kg/t, never infer product identity, sum lots or convert bags/count.
+   // Reuse the Asset exact-version unit projection. No pooling, actual availability,
+   // inferred lot identity, reservation, assignment or changes to the saved Basis.
    const resourceComparison=(x:typeof measureRecords[number])=>{
-     if(!sharedResources?.fact_id||x.draft.program_fact_id!==p.fact_id)return null;
+     const pool=sharedResources;
+     if(!pool?.fact_id||x.draft.program_fact_id!==p.fact_id)return null;
      const m=x.draft.production_measure;if(!m)return null;
      const required=x.draft.production_measure_summary?.declared_quantity??null,window=x.draft.declared_work_window;
-     const resourceWindow=(r:typeof sharedResources.resources[number])=>{
+     const overlaps=(w:{start:string;end:string})=>!!window&&Date.parse(w.start)<Date.parse(window.end_date)+86400000&&Date.parse(w.end)>Date.parse(window.start_date);
+     const resourceWindow=(r:typeof pool.resources[number])=>{
        if(!window||!r.availability)return "NOT_ESTABLISHED";
-       const from=Date.parse(window.start_date),to=Date.parse(window.end_date)+86400000;
-       const overlap=r.availability.filter(w=>Date.parse(w.start)<to&&Date.parse(w.end)>from);
+       const overlap=r.availability.filter(overlaps);
        return overlap.some(w=>w.status==="UNAVAILABLE")?"DECLARED_UNAVAILABLE_OVERLAP":overlap.some(w=>w.status==="AVAILABLE")?"DECLARED_AVAILABLE_OVERLAP_ONLY":"NO_DECLARED_AVAILABLE_OVERLAP";
      };
-     const candidates=sharedResources.resources.filter(r=>r.kind==="PERSONNEL"||r.kind==="EQUIPMENT").map(r=>({resource_id:r.resource_id,kind:r.kind,name:r.name,window_status:resourceWindow(r),condition:r.kind==="EQUIPMENT"?r.condition:null,skills:r.kind==="PERSONNEL"?r.skills:null,assignment:"NOT_ESTABLISHED"}));
+     const candidates=pool.resources.flatMap(r=>{
+       if(r.kind!=="PERSONNEL"&&r.kind!=="EQUIPMENT")return [];
+       const conflict=r.declared_commitments?.filter(overlaps)??[];
+       return [{resource_id:r.resource_id,kind:r.kind,name:r.name,window_status:conflict.length?"DECLARED_COMMITMENT_OVERLAP":resourceWindow(r),condition:r.kind==="EQUIPMENT"?r.condition:null,skills:r.kind==="PERSONNEL"?r.skills:null,assignment:"NOT_ESTABLISHED",declared_commitment_overlaps:conflict,applicable_measures:r.applicable_measures??null,declared_capacity:r.kind==="EQUIPMENT"?r.capacity:null}];
+     });
+     const quantities=pool.implementation_inputs?.resources??[];
+     const projected=(resourceId:string,unit:string)=>{const q=quantities.find(r=>r.resource_id===resourceId)?.declared_quantity;return q?.unit===unit?q.quantity:null;};
+     const validForWindow=(validity:{from:string;until:string}|null|undefined)=>!validity||!!window&&validity.from<=window.start_date&&validity.until>=window.end_date;
      const fertilizer=m.kind==="BASE_FERTILIZATION"||m.kind==="TOP_DRESSING";
-     const stocks=sharedResources.resources.filter(r=>r.kind==="STOCK"&&fertilizer&&m.product_label!==null&&r.product_label===m.product_label);
+     const stocks=pool.resources.filter(r=>r.kind==="STOCK"&&fertilizer&&m.product_label!==null&&r.product_label===m.product_label&&(!r.implementation||r.implementation.product_kind==="FERTILIZER"));
      const stock=stocks.length===1?stocks[0]:null;
-     const kg=stock?.kind==="STOCK"&&stock.quantity!==null?(stock.unit==="kg"?stock.quantity:stock.unit==="t"?stock.quantity*1000:null):null;
-     return {source_fact_id:sharedResources.fact_id,anchor_field_id:resourceAnchor,window_reference:"UTC_DATE_OVERLAP_NOT_FULL_WINDOW_OR_ASSIGNMENT",personnel_equipment_candidates:candidates,stock_comparison:{status:!fertilizer?"NOT_COMPARABLE_WITHOUT_EXACT_PRODUCT_UNIT":stocks.length>1?"AMBIGUOUS_DECLARED_PRODUCT_LABEL":!stock?"NO_DECLARED_LABEL_MATCH":kg===null||required===null?"DECLARATION_INCOMPLETE":required>kg?"EXCEEDS_DECLARED_COUNT":"WITHIN_DECLARED_COUNT_ONLY",resource_id:stock?.resource_id??null,matching_label:stock?.kind==="STOCK"?stock.product_label:null,counted_on:stock?.kind==="STOCK"?stock.counted_on:null,required_kg:fertilizer?required:null,declared_count_kg:kg,gap_kg:kg!==null&&required!==null?Math.max(0,required-kg):null,product_identity:"NOT_VERIFIED",actual_available_kg:null},semantics:"LIVE_DECLARED_RESOURCE_COMPARISON_NOT_BASIS_OR_ALLOCATION",action_authority:false};
+     const kg=stock?.kind==="STOCK"&&validForWindow(stock.implementation?.validity)&&(!stock.implementation?.applicable_measures||stock.implementation.applicable_measures.includes(m.kind))?projected(stock.resource_id,"kg"):null;
+     const sowing=m.kind==="SOWING";
+     const seedIdentity=seed&&seed.lot_code&&seed.label_version?seed:null;
+     const boundSeed=x.draft.production_source_binding?.seed;
+     const seedCurrent=!!seedIdentity&&(!x.draft.production_source_binding||!!boundSeed&&x.draft.production_source_binding.seasonal_fact_id===v?.fact_id&&boundSeed.crop_code===seedIdentity.crop_code&&boundSeed.variety_name===seedIdentity.variety_name&&boundSeed.lot_code===seedIdentity.lot_code&&boundSeed.original_sha256===seedIdentity.original_sha256);
+     const seedStocks=pool.resources.filter(r=>r.kind==="STOCK"&&sowing&&seedCurrent&&r.implementation?.product_kind==="SEED"&&r.implementation.crop_code===seedIdentity?.crop_code&&r.implementation.variety_name===seedIdentity?.variety_name&&r.lot_ref===seedIdentity?.lot_code&&r.implementation.label_version===seedIdentity?.label_version);
+     const seedStock=seedStocks.length===1?seedStocks[0]:null;
+     const seeds=seedStock?.kind==="STOCK"&&validForWindow(seedStock.implementation?.validity)&&(!seedStock.implementation?.applicable_measures||seedStock.implementation.applicable_measures.includes("SOWING"))?projected(seedStock.resource_id,"seed"):null;
+     const seedComparison=sowing?{status:!seedCurrent?"EXACT_CURRENT_SEED_IDENTITY_REQUIRED":seedStocks.length>1?"AMBIGUOUS_DECLARED_SEED_LOT":!seedStock?"NO_DECLARED_SEED_LOT_MATCH":seeds===null||required===null?"DECLARATION_INCOMPLETE":required>seeds?"EXCEEDS_DECLARED_COUNT":"WITHIN_DECLARED_COUNT_ONLY",seasonal_fact_id:seedCurrent?v?.fact_id??null:null,resource_id:seedStock?.resource_id??null,lot_ref:seedStock?.kind==="STOCK"?seedStock.lot_ref:null,required_seeds:required,declared_count_seeds:seeds,gap_seeds:seeds!==null&&required!==null?Math.max(0,required-seeds):null,actual_available_seeds:null,product_identity:"DECLARED_EXACT_MATCH_NOT_VERIFIED"}:null;
+     return {source_fact_id:pool.fact_id,anchor_field_id:resourceAnchor,window_reference:"UTC_DATE_OVERLAP_NOT_FULL_WINDOW_OR_ASSIGNMENT",personnel_equipment_candidates:candidates,stock_comparison:{status:!fertilizer?"NOT_COMPARABLE_WITHOUT_EXACT_PRODUCT_UNIT":stocks.length>1?"AMBIGUOUS_DECLARED_PRODUCT_LABEL":!stock?"NO_DECLARED_LABEL_MATCH":kg===null||required===null?"DECLARATION_INCOMPLETE":required>kg?"EXCEEDS_DECLARED_COUNT":"WITHIN_DECLARED_COUNT_ONLY",resource_id:stock?.resource_id??null,matching_label:stock?.kind==="STOCK"?stock.product_label:null,counted_on:stock?.kind==="STOCK"?stock.counted_on:null,required_kg:fertilizer?required:null,declared_count_kg:kg,gap_kg:kg!==null&&required!==null?Math.max(0,required-kg):null,declared_package_count:stock?.kind==="STOCK"?stock.quantity:null,package_unit:stock?.kind==="STOCK"?stock.unit:null,package_content:stock?.kind==="STOCK"?stock.implementation?.package_content??null:null,package_validity:stock?.kind==="STOCK"?stock.implementation?.validity??null:null,product_identity:"NOT_VERIFIED",actual_available_kg:null},seed_comparison:seedComparison,semantics:"LIVE_DECLARED_RESOURCE_COMPARISON_NOT_BASIS_OR_ALLOCATION",action_authority:false};
    };
    // Only compare the exact current Asset declaration retained by the measure Basis.
    // Arithmetic is potential capacity, never confirmed allocation or availability.
