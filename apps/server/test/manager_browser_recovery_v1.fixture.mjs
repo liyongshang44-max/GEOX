@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {randomUUID} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
+import {execFileSync} from 'node:child_process';
 import {resolve} from 'node:path';
 import {chromium} from '@playwright/test';
 
@@ -14,6 +15,20 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
  assert.equal(field,joint?.r2?.singleCrop===true?'w1-browser-independent-fixture':joint?.realGateway||joint?.climate?'field_geox_e2e01_001':'p6_native_f');
  const customerCapture=joint?.r2?.singleCrop===true&&!!process.env.P6_KNMI_HISTORY_SOURCE&&!!process.env.RUNNER_TEMP&&!joint?.realGateway;
  const dist=resolve(customerCapture?'apps/web/.local-manager-r2-decide/dist':'apps/web/.local-manager-e2e01/dist');
+ // The retained-climate E2E02 context selects the R2 bundle after the default
+ // workflow build step. Prepare both existing test bundles here, without editing
+ // the workflow or touching production Runtime.
+ if(customerCapture)execFileSync(process.execPath,[resolve('scripts/product/e2e01/build-web.mjs'),'--customer-capture'],{stdio:'inherit'});
+ const buildCode=customerCapture?'R2_DECIDE_TEST_BUILD_MISSING':'E2E01_TEST_BUILD_MISSING';
+ let html;
+ try{html=await readFile(resolve(dist,'index.html'),'utf8');}catch{throw Error(buildCode+'_INDEX');}
+ const refs=[...html.matchAll(/(?:src|href)="([^"]+)"/g)].map(x=>x[1].split('?')[0]);
+ const assets=refs.filter(x=>x.startsWith('/manager-assets/assets/'));
+ if(!assets.some(x=>x.endsWith('.js')))throw Error(buildCode+'_ENTRY_ASSET');
+ for(const ref of assets){
+  try{await readFile(resolve(dist,ref.slice('/manager-assets/'.length)));}catch{throw Error(buildCode+'_ASSET');}
+ }
+ console.log(customerCapture?'PASS R2_DECIDE_TEST_BUILD_ARTIFACTS_READY':'PASS E2E01_TEST_BUILD_ARTIFACTS_READY');
  const sessions=new Map();
  const json=(res,status,body)=>{res.writeHead(status,{'content-type':'application/json','cache-control':'no-store'});res.end(JSON.stringify(body));};
  const server=joint?.realGateway?null:createServer(async(req,res)=>{
