@@ -100,12 +100,16 @@ if(formalArgs.length){
 const r2RecordedContext={resolveDisplay:async()=>null};
 if(r2&&customer){
  r2RecordedContext.resolveRegionHint=resolveFieldRegionHintV1;
- // One approved customer-level regional service selection, no field-coordinate
- // config or reuse of historical source bytes. No data egress on absent grant.
- let entry=null,inFlight=null,attemptKey=null,retryAt=0;
+ // Independently approved regional services, no field-coordinate config or
+ // reuse of historical source bytes. Keep the two existing providers' bounded
+ // cache/retry state separate so reading both cannot cause repeated egress.
+ const providerState=new Map();
  const resolvePublicEnvironment=async(a,b,provider)=>{
-  const select=()=>customerWorkspacePublicEnvironmentSelection(readPolicy(),cfg.subject,a,b);
+  const select=()=>customerWorkspacePublicEnvironmentSelection(readPolicy(),cfg.subject,a,b,Date.now,provider);
   const s=select();if(!s||s.provider!==provider)return null;
+  if(provider==='BRO_PUBLIC_REGIONAL_SOIL'&&resolveFieldRegionHintV1(b.geometry)?.country_code!=='NL')return null;
+  let state=providerState.get(provider);
+  if(!state){state={entry:null,inFlight:null,attemptKey:null,retryAt:0};providerState.set(provider,state);}
   const python=process.env.GEOX_R2_SOILGRIDS_PYTHON;
   if(provider==='ISRIC_SOILGRIDS_WCS'&&!python?.trim())return null;
   // Geometry and science readers use different enriched binding objects.
@@ -123,14 +127,14 @@ if(r2&&customer){
   };
   try{
    await current();
-   if(entry?.k===k&&Date.now()<entry.until)return {...entry.data,source_display_valid_until:new Date(s.valid_until).toISOString()};
-   if(inFlight&&attemptKey!==k)return null;
-   if(!inFlight){
-    if(attemptKey===k&&Date.now()<retryAt)return null;
-    attemptKey=k;retryAt=Date.now()+60000;
-    inFlight=(provider==='ISRIC_SOILGRIDS_WCS'?readCurrentSoilGridsPublicReferenceV1(b.geometry,current,python):readCurrentBroPublicSoilReferenceV1(b.geometry,current)).then(data=>{entry={k,data,until:Math.min(Date.now()+86400000,Date.parse(s.valid_until))};return data;}).finally(()=>{inFlight=null;});
+   if(state.entry?.k===k&&Date.now()<state.entry.until)return {...state.entry.data,source_display_valid_until:new Date(s.valid_until).toISOString()};
+   if(state.inFlight&&state.attemptKey!==k)return null;
+   if(!state.inFlight){
+    if(state.attemptKey===k&&Date.now()<state.retryAt)return null;
+    state.attemptKey=k;state.retryAt=Date.now()+60000;
+    state.inFlight=(provider==='ISRIC_SOILGRIDS_WCS'?readCurrentSoilGridsPublicReferenceV1(b.geometry,current,python):readCurrentBroPublicSoilReferenceV1(b.geometry,current)).then(data=>{state.entry={k,data,until:Math.min(Date.now()+86400000,Date.parse(s.valid_until))};return data;}).finally(()=>{state.inFlight=null;});
    }
-   const data=await inFlight;await current();
+   const data=await state.inFlight;await current();
    return {...data,source_display_valid_until:new Date(s.valid_until).toISOString()};
   }catch(e){if(e instanceof ManagerAuthorityErrorV1)throw e;return null;}
  };
@@ -312,8 +316,8 @@ const independentScience=customer?createCustomerProductionScienceReader({
   return {...sc,geometry,updated_ts_ms,boundary_sha256:digest({geometry,updated_ts_ms}),boundary_version:updated_ts_ms,geometry_sha256:digest({type:geometry.type,coordinates:geometry.coordinates}),region_hint:resolveFieldRegionHintV1(geometry)};
  },
  readRegionalSoilGrid:async(a,p,b)=>{
-  const selection=customerWorkspacePublicEnvironmentSelection(readPolicy(),cfg.subject,a,b);
-  if(!selection||selection.provider!=='ISRIC_SOILGRIDS_WCS'||!r2RecordedContext.resolvePublicSoilGridReference)return null;
+  const selection=customerWorkspacePublicEnvironmentSelection(readPolicy(),cfg.subject,a,b,Date.now,'ISRIC_SOILGRIDS_WCS');
+  if(!selection||!r2RecordedContext.resolvePublicSoilGridReference)return null;
   const data=await r2RecordedContext.resolvePublicSoilGridReference(a,b);
   if(!data)return null;
   return {...data,scope:{tenant_id:b.tenant_id,project_id:b.project_id,group_id:b.group_id,field_id:b.field_id,season_id:p.payload.season_id},

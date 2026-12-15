@@ -445,6 +445,20 @@ test('independent owner-opened workspace maps real subject to separate farm and 
  const globalEnv={...env,provider:'ISRIC_SOILGRIDS_WCS',approval_ref:'independent-soilgrids-test'};
  assert.deepEqual(customerWorkspacePublicEnvironmentSelection({...policy,r2_public_environment_source:globalEnv},customerSubject,envActor,changedBinding,()=>now),{...globalEnv,boundary_version:'124',boundary_sha256:changedBinding.boundary_sha256});
  assert.throws(()=>customerWorkspaceProfile({...policy,r2_public_environment_source:{...globalEnv,provider:'UNKNOWN'}},customerSubject),/CUSTOMER_PUBLIC_ENVIRONMENT_SOURCE_INVALID/);
+ const multiEnv={...policy,r2_public_environment_source:[env,globalEnv]};
+ const selectEnv=(p,provider,b=changedBinding,at=now)=>customerWorkspacePublicEnvironmentSelection(p,customerSubject,envActor,b,()=>at,provider);
+ assert.equal(selectEnv(multiEnv,undefined),null);
+ assert.deepEqual(selectEnv(multiEnv,env.provider),{...env,boundary_version:'124',boundary_sha256:changedBinding.boundary_sha256});
+ assert.deepEqual(selectEnv(multiEnv,globalEnv.provider),{...globalEnv,boundary_version:'124',boundary_sha256:changedBinding.boundary_sha256});
+ assert.equal(selectEnv(envPolicy,globalEnv.provider),null);
+ assert.equal(selectEnv(multiEnv,'UNKNOWN'),null);
+ assert.equal(selectEnv(multiEnv,env.provider,{...binding,field_id:field}),null);
+ assert.equal(selectEnv(multiEnv,globalEnv.provider,changedBinding,Date.parse(globalEnv.valid_until)),null);
+ const revokeBro={...multiEnv,r2_public_environment_source:[{...env,status:'REVOKED'},globalEnv]};
+ assert.equal(selectEnv(revokeBro,env.provider),null);
+ assert.deepEqual(selectEnv(revokeBro,globalEnv.provider),selectEnv(multiEnv,globalEnv.provider));
+ for(const invalid of [[],[env,null],[env,env],[env,{...globalEnv,approval_ref:env.approval_ref}],[env,{...globalEnv,approval_ref:policy.approval_ref}],[env,{...globalEnv,provider:'UNKNOWN'}],[env,{...globalEnv,valid_until:'2026-12-16T09:00:00Z'}]])
+  assert.throws(()=>customerWorkspaceProfile({...multiEnv,r2_public_environment_source:invalid},customerSubject),/CUSTOMER_PUBLIC_ENVIRONMENT_SOURCE_INVALID/);
  for(const bad of [{...envActor,field_id:field},{...envActor,actor_id:'other'},{...envActor,action:'READ_FIELD_PROGRAM'},{...envActor,valid_until_ms:now}])assert.equal(customerWorkspacePublicEnvironmentSelection(envPolicy,customerSubject,bad,binding,()=>now),null);
  assert.equal(customerWorkspacePublicEnvironmentSelection(envPolicy,customerSubject,envActor,{...binding,tenant_id:'tenantA'},()=>now),null);
  assert.equal(customerWorkspacePublicEnvironmentSelection({...envPolicy,r2_public_environment_source:{...env,status:'REVOKED'}},customerSubject,envActor,binding,()=>now),null);
@@ -532,9 +546,18 @@ test('independent scientific source reader binds exact authorized records and pr
    readCount=0;await assert.rejects(movingReader(actor,program,evidence,null,mode),/CUSTOMER_PRODUCTION_SCIENCE_SOILGRID_BOUNDARY_CHANGED/);assert.equal(readCount,2);
   }
  }
+ // Adding a separately approved BRO service must not change the existing
+ // ISRIC exact selection, regional context or retained input replay.
+ const originalPublicPolicy=publicOnlyPolicy;
+ publicOnlyPolicy={...publicOnlyPolicy,r2_public_environment_source:[{...publicEnvGrant,provider:'BRO_PUBLIC_REGIONAL_SOIL',approval_ref:'separate-bro-source-test'},publicEnvGrant]};
+ const multiCapture=await publicOnlyReader(actor,program,evidence,null,'CAPTURE');
+ assert.deepEqual(multiCapture.selection,publicCapture.selection);
+ assert.deepEqual(multiCapture.inputs,publicCapture.inputs);
+ publicOnlyPolicy=originalPublicPolicy;
+ const beforeReplayReads=publicReads;
  const publicReplay=await publicOnlyReader({...actor,action:'READ_DECISION_BASIS'},program,evidence,null,'REPLAY',publicCapture.selection);
  assert.deepEqual(publicReplay.selection,publicCapture.selection);assert.deepEqual(publicReplay.inputs,{});
- assert.equal(publicReads,1);
+ assert.equal(publicReads,beforeReplayReads);
  // A first-use fetch completes after the fixed scientific input cutoff.
  // Only regional model context is admitted; future and expired data still fail.
  currentPublicGrid={...publicGridContext,records:publicGridContext.records.map(r=>({...r,retrieved_at:new Date(now+1000).toISOString()}))};

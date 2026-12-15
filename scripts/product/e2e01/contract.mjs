@@ -205,6 +205,9 @@ export function cookObserveDirectory(readPolicy,subject,fieldExists,clock=Date.n
 // IdP owns account creation; no caller-supplied subject, tenant or field id.
 const customerUuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 export const customerWorkspaceActions=Object.freeze(['READ_FIELD_GEOMETRY','UPDATE_FIELD','READ_SOIL_DOCUMENT','UPLOAD_SOIL_DOCUMENT','CONFIRM_SOIL_DOCUMENT','READ_CROP_REVIEW','REQUEST_CROP_REVIEW',...r2FieldActions,...passiveWorkActions]);
+// Backward-compatible representation of the same independent source approvals.
+// A list grants nothing by itself: each existing approval is checked separately.
+const publicEnvironmentSources=p=>Array.isArray(p?.r2_public_environment_source)?p.r2_public_environment_source:p?.r2_public_environment_source==null?[]:[p.r2_public_environment_source];
 export function customerWorkspaceProfile(p,subject){
  const keys=['schema','decision','subject','farm_name','revision','status','create_status','field_grants','approval_ref','expires_at'];
  if(p&&Object.hasOwn(p,'r2_field_weather_source'))keys.push('r2_field_weather_source');
@@ -237,11 +240,16 @@ export function customerWorkspaceProfile(p,subject){
  if(Object.hasOwn(p,'r2_s2_reference_display')&&(!exactKeys(s2,['status','field_id','boundary_sha256','boundary_version','receipt_sha256s','approval_ref','valid_until'])||!sourceCommon(s2)||!approved(s2.approval_ref)||!Array.isArray(s2.receipt_sha256s)||s2.receipt_sha256s.length<1||s2.receipt_sha256s.length>2||!s2.receipt_sha256s.every(hex64)||new Set(s2.receipt_sha256s).size!==s2.receipt_sha256s.length))throw Error('CUSTOMER_S2_SOURCE_INVALID');
  const incremental=p.r2_s2_incremental_display;
  if(Object.hasOwn(p,'r2_s2_incremental_display')&&(Object.hasOwn(p,'r2_s2_reference_display')||!exactKeys(incremental,['status','field_id','boundary_sha256','boundary_version','approval_ref','valid_until','provider'])||incremental.provider!=='CDSE_S2_UNSEEDED_INCREMENTAL'||!sourceCommon(incremental)||!approved(incremental.approval_ref)))throw Error('CUSTOMER_S2_INCREMENTAL_SOURCE_INVALID');
- // A platform public regional service may be explicitly selected once for
- // the customer. The current authorized boundary is resolved at request time.
- // This is not scientific-consumption permission, or a new grant issuer.
- const env=p.r2_public_environment_source;
- if(Object.hasOwn(p,'r2_public_environment_source')&&(!exactKeys(env,['status','provider','approval_ref','valid_until'])||!['BRO_PUBLIC_REGIONAL_SOIL','ISRIC_SOILGRIDS_WCS'].includes(env.provider)||!['ACTIVE','REVOKED'].includes(env.status)||!approved(env.approval_ref)||[p.approval_ref,w?.approval_ref,s2?.approval_ref,incremental?.approval_ref].includes(env.approval_ref)||!cookExpiry(env.valid_until)||Date.parse(env.valid_until)>Date.parse(p.expires_at)||env.status==='ACTIVE'&&(p.status!=='ACTIVE'||!p.field_grants.includes('READ_FIELD_GEOMETRY'))))throw Error('CUSTOMER_PUBLIC_ENVIRONMENT_SOURCE_INVALID');
+ // Existing provider-specific approvals can coexist. Never infer one
+ // provider's authority from another, or from the customer's land access.
+ const envs=publicEnvironmentSources(p),envApprovalRefs=new Set(),envProviders=new Set();
+ if(Object.hasOwn(p,'r2_public_environment_source')){
+  if(!envs.length||envs.length>2)throw Error('CUSTOMER_PUBLIC_ENVIRONMENT_SOURCE_INVALID');
+  for(const env of envs){
+   if(!exactKeys(env,['status','provider','approval_ref','valid_until'])||!['BRO_PUBLIC_REGIONAL_SOIL','ISRIC_SOILGRIDS_WCS'].includes(env.provider)||!['ACTIVE','REVOKED'].includes(env.status)||!approved(env.approval_ref)||[p.approval_ref,w?.approval_ref,s2?.approval_ref,incremental?.approval_ref].includes(env.approval_ref)||envApprovalRefs.has(env.approval_ref)||envProviders.has(env.provider)||!cookExpiry(env.valid_until)||Date.parse(env.valid_until)>Date.parse(p.expires_at)||env.status==='ACTIVE'&&(p.status!=='ACTIVE'||!p.field_grants.includes('READ_FIELD_GEOMETRY')))throw Error('CUSTOMER_PUBLIC_ENVIRONMENT_SOURCE_INVALID');
+   envApprovalRefs.add(env.approval_ref);envProviders.add(env.provider);
+  }
+ }
  // Existing Owner policy, separately approved retained scientific inputs. A land,
  // weather or display approval is not a scientific source-use approval.
  if(Object.hasOwn(p,'r2_production_science_sources')){
@@ -250,7 +258,7 @@ export function customerWorkspaceProfile(p,subject){
   for(const g of rows){
    if(!exactKeys(g,['status','mode','field_id','season_id','boundary_sha256','boundary_version','source_sha256','approval_ref','valid_until'])||
       !sourceCommon(g)||!['CURRENT','RETAINED'].includes(g.mode)||!approved(g.season_id)||!hex64(g.source_sha256)||!approved(g.approval_ref)||
-      [p.approval_ref,w?.approval_ref,s2?.approval_ref,incremental?.approval_ref,env?.approval_ref].includes(g.approval_ref)||
+      [p.approval_ref,w?.approval_ref,s2?.approval_ref,incremental?.approval_ref].includes(g.approval_ref)||envApprovalRefs.has(g.approval_ref)||
       g.status==='ACTIVE'&&!['READ_FIELD_PROGRAM','READ_PRODUCTION_INPUTS','READ_DECISION_BASIS'].every(x=>p.field_grants.includes(x))||
       seen.has(g.season_id+':'+g.source_sha256)||g.status==='ACTIVE'&&g.mode==='CURRENT'&&current.has(g.season_id))throw Error('CUSTOMER_PRODUCTION_SCIENCE_SOURCE_INVALID');
    seen.add(g.season_id+':'+g.source_sha256);if(g.status==='ACTIVE'&&g.mode==='CURRENT')current.add(g.season_id);
@@ -275,8 +283,11 @@ export function customerWorkspaceWeatherSelection(p,subject,b,clock=Date.now,reg
  if(s.boundary_sha256!==b.boundary_sha256||s.boundary_version!==b.updated_ts_ms)return null;
  return s;
 }
-export function customerWorkspacePublicEnvironmentSelection(p,subject,a,b,clock=Date.now){
- const profile=customerWorkspaceProfile(p,subject),s=p.r2_public_environment_source,now=clock();
+export function customerWorkspacePublicEnvironmentSelection(p,subject,a,b,clock=Date.now,provider){
+ const profile=customerWorkspaceProfile(p,subject),sources=publicEnvironmentSources(p),now=clock();
+ // Legacy single-source callers retain exact semantics; a multi-source
+ // policy is never resolved by array order or a different provider's grant.
+ const s=provider===undefined&&sources.length===1?sources[0]:sources.find(x=>x.provider===provider);
  const allowedAction=a?.action==='READ_FIELD_GEOMETRY'||['CAPTURE_DECISION_BASIS','READ_DECISION_BASIS'].includes(a?.action);
  if(!Number.isFinite(now)||p.status!=='ACTIVE'||Date.parse(p.expires_at)<=now||!p.field_grants.includes('READ_FIELD_GEOMETRY')||s?.status!=='ACTIVE'||Date.parse(s.valid_until)<=now||!a||!allowedAction||a.actor_id!=='fdw_'+subject||a.mapping_version!=='fdw-local-mapping-v1'||a.field_id!==profile.field_id||!b||b.field_id!==profile.field_id||!Object.entries(profile.scope).every(([k,v])=>a[k]===v&&b[k]===v)||!Number.isFinite(a.valid_until_ms)||a.valid_until_ms<=now||typeof b.updated_ts_ms!=='string'||!/^\d+$/.test(b.updated_ts_ms)||typeof b.boundary_sha256!=='string'||!(/^[a-f0-9]{64}$/).test(b.boundary_sha256))return null;
  return {...s,boundary_version:b.updated_ts_ms,boundary_sha256:b.boundary_sha256};
@@ -309,13 +320,11 @@ export function createCustomerProductionScienceReader({readPolicy,subject,readBu
   return {g,sc};
  };
  const publicSourceConfigured=()=>{
-  const source=readPolicy().r2_public_environment_source;
-  return source?.status==='ACTIVE'&&source.provider==='ISRIC_SOILGRIDS_WCS';
+  return publicEnvironmentSources(readPolicy()).some(source=>source?.status==='ACTIVE'&&source.provider==='ISRIC_SOILGRIDS_WCS');
  };
  const publicSelectionFor=(a,b)=>{
   if(!b)return null;
-  const selection=customerWorkspacePublicEnvironmentSelection(readPolicy(),subject,a,b,clock);
-  return selection?.provider==='ISRIC_SOILGRIDS_WCS'?selection:null;
+  return customerWorkspacePublicEnvironmentSelection(readPolicy(),subject,a,b,clock,'ISRIC_SOILGRIDS_WCS');
  };
  const validateRegionalSoilContext=(ctx,sc,p,evidence,b,publicSelection)=>{
   const expectedScope={...sc,season_id:p.payload.season_id},records=ctx?.records;
