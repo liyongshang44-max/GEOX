@@ -1525,6 +1525,20 @@ let regionalBoundarySnapshot:{geometry:any;updated_ts_ms:string}|null=null;
  assert.deepEqual((await req('GET',oldPath)).json().item,one);
  const b=await uploadReport(60,3,a);
  assert.equal((await req('POST',bp,body(a,'adr-native-report-stale'))).statusCode,409);
+ // A confirmed correction of the selected document automatically enters the
+ // current read-only science preview, without replacing the retained Basis.
+ const beforeCorrectionPreview=await cnt();
+ const correctedPreview=await req('GET',singlePath+'?view=production-plan&fact_id='+plan.fact_id);
+ assert.equal(correctedPreview.statusCode,200,correctedPreview.body);
+ const correctedPlan=correctedPreview.json().item.production_plan;
+ const corrected=correctedPlan.sources.current_science_preview;
+ assert.equal(corrected.status,'CURRENT_REFERENCE_PREVIEW');
+ assert.equal(corrected.soil_status,'CONFIRMED_REPORT_REVISION_UPDATED');
+ assert.deepEqual(corrected.soil_report,{document_id:'science-nutrient-report',revision:b.revision,candidate_sha256:b.candidate_sha256});
+ assert.ok(corrected.science_selection.every((ref:any)=>ref.ref===b.confirmation_fact_id&&ref.sha256===b.candidate_sha256));
+ assert.equal(correctedPlan.sources.production_basis.basis_fact_id,one.fact_id);
+ assert.deepEqual((await req('GET',oldPath)).json().item,one);
+ assert.deepEqual(await cnt(),beforeCorrectionPreview);
  const two=await capture(b,'adr-native-report-science-b'),s2=two.basis.manager_production_science;
  assert.ok(s2.selection.every((r:any)=>r.ref===b.confirmation_fact_id&&r.sha256===b.candidate_sha256));
  assert.notEqual(s1.input_sha256,s2.input_sha256);assert.notEqual(s1.result_sha256,s2.result_sha256);

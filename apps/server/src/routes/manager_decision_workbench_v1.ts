@@ -313,8 +313,11 @@ export function registerManagerDecisionWorkbenchV1(app:FastifyInstance,pool:Pool
          const soilGrant=await grant("READ_SOIL_DOCUMENT");
          const choices=soilGrant?await findCurrentManagerSoilReportSelectionsV1(c,soilGrant):[];
          const oldReport=retained?.manager_soil_report;
-         const chosen=oldReport?choices.find(x=>x.document_id===oldReport.document_id&&x.revision===oldReport.revision&&x.candidate_sha256===oldReport.candidate_sha256):choices.length===1?choices[0]:undefined;
-         const soilStatus=oldReport&&!chosen||!oldReport&&choices.length>1?"SOIL_REVIEW_REQUIRED":chosen?"CURRENT_REPORT_SELECTED":"NO_SELECTED_REPORT";
+         // Follow only the already selected document's confirmed current revision.
+         // A different document or ambiguous choice still requires the manager.
+         const sameDocument=oldReport?choices.filter(x=>x.document_id===oldReport.document_id):[];
+         const chosen=oldReport?sameDocument.length===1&&(sameDocument[0].revision>oldReport.revision||sameDocument[0].revision===oldReport.revision&&sameDocument[0].candidate_sha256===oldReport.candidate_sha256)?sameDocument[0]:undefined:choices.length===1?choices[0]:undefined;
+         const soilStatus=oldReport&&!chosen||!oldReport&&choices.length>1?"SOIL_REVIEW_REQUIRED":chosen?oldReport&&chosen.revision>oldReport.revision?"CONFIRMED_REPORT_REVISION_UPDATED":"CURRENT_REPORT_SELECTED":"NO_SELECTED_REPORT";
          const selection={seasonal_fact_id:v?.fact_id??null,historical:hId&&historic?.current?[{season_id:hId,fact_id:historic.current.fact_id}]:[]};
          const preview=await previewManagerProductionScienceV1(c,bg,p,selection,cfg,chosen?{selection:chosen,read:soilReader(req,c,bg,addCheck,true)}:undefined);
          currentScience={...preview,status:"CURRENT_REFERENCE_PREVIEW",soil_status:soilStatus};
