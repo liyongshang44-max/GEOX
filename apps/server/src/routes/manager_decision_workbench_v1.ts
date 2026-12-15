@@ -121,7 +121,7 @@ export function registerManagerDecisionWorkbenchV1(app:FastifyInstance,pool:Pool
            `SELECT p.polygon_geojson_json,p.updated_ts_ms
               FROM public.field_index_v1 f
               LEFT JOIN public.field_polygon_v1 p
-                ON p.tenant_id=f.tenant_id AND p.project_id=f.project_id AND p.group_id=f.group_id AND p.field_id=f.field_id
+                ON p.tenant_id=f.tenant_id AND p.field_id=f.field_id
              WHERE f.tenant_id=$1 AND f.project_id=$2 AND f.group_id=$3 AND f.field_id=$4
              LIMIT 1`,
            [a.tenant_id,a.project_id,a.group_id,field]);
