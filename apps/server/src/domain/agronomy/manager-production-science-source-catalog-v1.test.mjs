@@ -1,4 +1,5 @@
 import test from 'node:test';
+import {parseSoilCsv,header as soilCsvHeader} from '../field/soil_csv_p2_v1.ts';
 import assert from 'node:assert/strict';
 import {
  GEOX_PRODUCTION_KNOWLEDGE_CATALOG_VERSION,
@@ -78,4 +79,20 @@ test('unsupported and unresolved regions fail closed without borrowing Dutch ref
  assert.equal(unknown.inputs.sowing.site.region,'UNKNOWN');
  assert.equal(unknown.inputs.sowing.site.source_rights_status,'REGION_UNRESOLVED');
  assert.ok(!unknown.selection.some(x=>x.role==='independent.region_hint'));
+});
+
+test('soil CSV recognizes both documented Dutch Nmin method labels without qualifying them',()=>{
+ const polygon={type:'Polygon',coordinates:[[[4.9,51.9],[5.1,51.9],[5.1,52.1],[4.9,52.1],[4.9,51.9]]]};
+ for(const method of ['NMIN_CACL2_0_01M','NMIN_KCL_1M']){
+  const row=['sample-'+method,'2026-12-10','52','5','0','30','nmin_n','35','kg_N/ha',method];
+  const csv=[soilCsvHeader.join(','),row.join(',')].join('\n');
+  const parsed=parseSoilCsv(Buffer.from(csv),polygon,'2026-12-15')[0];
+  assert.equal(parsed.method,method);
+  assert.equal(parsed.unit,'kg_N/ha');
+  assert.equal(parsed.scientific_qualification,'NOT_ESTABLISHED');
+  assert.equal(parsed.laboratory_identity_verified,false);
+ }
+ const invalid=['sample-bad','2026-12-10','52','5','0','30','nmin_n','35','kg_N/ha','NMIN_UNKNOWN'];
+ const csv=[soilCsvHeader.join(','),invalid.join(',')].join('\n');
+ assert.throws(()=>parseSoilCsv(Buffer.from(csv),polygon,'2026-12-15'),/CSV_ANALYTE_UNIT_METHOD_UNSUPPORTED/);
 });
