@@ -39,6 +39,8 @@ test('saved boundary automatically creates deterministic consumer site inputs wi
  assert.equal(a.inputs.phosphorus_potassium.site.reference_applicability,'NL_MAIZE_PK_METHOD_CONFIRMED');
  assert.equal(a.inputs.sowing.site.source_rights_status,'REUSE_RIGHTS_NOT_ESTABLISHED_FOR_COMMERCIAL_USE');
  assert.equal(a.inputs.nitrogen.site.source_catalog_version,GEOX_PRODUCTION_KNOWLEDGE_CATALOG_VERSION);
+ assert.equal(a.inputs.nitrogen.site.source_method_crosswalk_status,'NOT_ESTABLISHED');
+ assert.equal(a.inputs.nitrogen.site.source_method_crosswalk_required,'NMIN_CACL2_0_01M_TO_CBGV_NMIN');
  assert.deepEqual(a.selection,b.selection);
  assert.equal(a.inputs.nitrogen.site.content_sha256,b.inputs.nitrogen.site.content_sha256);
  assert.ok(a.selection.some(x=>x.role==='independent.field_boundary'));
