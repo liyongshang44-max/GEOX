@@ -3,9 +3,14 @@ import {parseSoilCsv,header as soilCsvHeader} from '../field/soil_csv_p2_v1.ts';
 import assert from 'node:assert/strict';
 import {
  GEOX_PRODUCTION_KNOWLEDGE_CATALOG_VERSION,
+ GEOX_PRODUCTION_KNOWLEDGE_CATALOG_VERSION_V2,
+ GEOX_CBS_AGRICULTURAL_REGION_SOURCE_V1,
+ resolveGeoxAgriculturalRegionV1,
  resolveGeoxProductionKnowledgeV1,
  buildGeoxProductionScienceSiteContextV1,
- replayGeoxProductionScienceSiteContextV1
+ replayGeoxProductionScienceSiteContextV1,
+ buildGeoxProductionScienceSiteContextV2,
+ replayGeoxProductionScienceSiteContextV2
 } from './manager-production-science-source-catalog-v1.mjs';
 
 const scope={tenant_id:'customer-test',project_id:'farm-test',group_id:'group-test',field_id:'field-test'};
@@ -95,4 +100,42 @@ test('soil CSV recognizes both documented Dutch Nmin method labels without quali
  const invalid=['sample-bad','2026-12-10','52','5','0','30','nmin_n','35','kg_N/ha','NMIN_UNKNOWN'];
  const csv=[soilCsvHeader.join(','),invalid.join(',')].join('\n');
  assert.throws(()=>parseSoilCsv(Buffer.from(csv),polygon,'2026-12-15'),/CSV_ANALYTE_UNIT_METHOD_UNSUPPORTED/);
+});
+
+
+test('V2 resolves the latest CBS agricultural region from the saved field polygon and replays the exact Basis selection',()=>{
+ const geometry={type:'Polygon',coordinates:[[[4.0,52.0],[4.01,52.0],[4.01,52.01],[4.0,52.01],[4.0,52.0]]]};
+ const feature2025={type:'Feature',properties:{jaarcode:2025,statcode:'LB01',statnaam:'Noordelijk Weidegebied'},geometry:{type:'Polygon',coordinates:[[[3.8,51.8],[4.2,51.8],[4.2,52.2],[3.8,52.2],[3.8,51.8]]]}};
+ const feature2026={...feature2025,properties:{...feature2025.properties,jaarcode:2026}};
+ const boundaryV2={...scope,boundary_version:'43',boundary_sha256:'d'.repeat(64),geometry_sha256:'e'.repeat(64),geometry};
+ const rr=resolveGeoxAgriculturalRegionV1({field_geometry:geometry,boundary_sha256:boundaryV2.boundary_sha256,features:[feature2025,feature2026],dataset_updated_at:GEOX_CBS_AGRICULTURAL_REGION_SOURCE_V1.source_updated_at,retrieved_at:'2026-12-15T14:00:00.000Z'});
+ assert.equal(rr.status,'MATCHED');assert.equal(rr.country_code,'NL');assert.equal(rr.agricultural_region_code,'LB01');assert.equal(rr.source_version,'2026');
+ const built=buildGeoxProductionScienceSiteContextV2({scope,season_id:'season-test',crop_code:'CORN',product_type:'GRAIN_MAIZE',boundary:{...boundaryV2,region_resolution:rr},issued_at,season_start_date:'2026-04-01',season_end_date:'2026-10-31'});
+ assert.equal(built.catalog.catalog_version,GEOX_PRODUCTION_KNOWLEDGE_CATALOG_VERSION_V2);
+ assert.equal(built.inputs.nitrogen.site.region,'NL');
+ assert.equal(built.inputs.nitrogen.site.agricultural_region_code,'LB01');
+ assert.equal(built.inputs.nitrogen.site.agricultural_region_name,'Noordelijk Weidegebied');
+ assert.equal(built.inputs.nitrogen.site.source_method_crosswalk_status,'NOT_ESTABLISHED');
+ assert.equal(built.inputs.nitrogen.site.source_method_profiles.length,2);
+ assert.equal(built.inputs.nitrogen.site.season_start_date,'2026-04-01');
+ assert.ok(built.selection.some(x=>x.role==='independent.knowledge_catalog'));
+ assert.ok(built.selection.some(x=>x.role==='independent.agricultural_region'));
+ assert.ok(!built.selection.some(x=>x.role==='independent.region_hint'));
+ const replay=replayGeoxProductionScienceSiteContextV2({scope,season_id:'season-test',crop_code:'CORN',product_type:'GRAIN_MAIZE',evidence:{decision_cutoff:issued_at},selection:built.selection,season_start_date:'2026-04-01',season_end_date:'2026-10-31'});
+ assert.deepEqual(replay.selection,built.selection);assert.deepEqual(replay.inputs,built.inputs);
+ const changed=structuredClone(built.selection);changed.find(x=>x.role==='independent.agricultural_region').sha256='0'.repeat(64);
+ assert.throws(()=>replayGeoxProductionScienceSiteContextV2({scope,season_id:'season-test',crop_code:'CORN',product_type:'GRAIN_MAIZE',evidence:{decision_cutoff:issued_at},selection:changed,season_start_date:'2026-04-01',season_end_date:'2026-10-31'}),/REPLAY_SELECTION_CHANGED/);
+});
+test('V2 ignores coarse country hints and fails closed when the actual polygon crosses no single CBS agricultural region',()=>{
+ const geometry={type:'Polygon',coordinates:[[[4.09,52.0],[4.11,52.0],[4.11,52.01],[4.09,52.01],[4.09,52.0]]]};
+ const feature={type:'Feature',properties:{jaarcode:2026,statcode:'LB01',statnaam:'Noordelijk Weidegebied'},geometry:{type:'Polygon',coordinates:[[[3.8,51.8],[4.1,51.8],[4.1,52.2],[3.8,52.2],[3.8,51.8]]]}};
+ const boundaryV2={...scope,boundary_version:'44',boundary_sha256:'f'.repeat(64),geometry_sha256:'a'.repeat(64),geometry};
+ const rr=resolveGeoxAgriculturalRegionV1({field_geometry:geometry,boundary_sha256:boundaryV2.boundary_sha256,features:[feature],dataset_updated_at:GEOX_CBS_AGRICULTURAL_REGION_SOURCE_V1.source_updated_at,retrieved_at:'2026-12-15T14:00:00.000Z'});
+ assert.equal(rr.status,'NOT_RESOLVED');assert.equal(rr.reason,'NO_SINGLE_AGRICULTURAL_REGION_CONTAINS_FIELD');
+ const built=buildGeoxProductionScienceSiteContextV2({scope,season_id:'season-test',crop_code:'CORN',product_type:'GRAIN_MAIZE',boundary:{...boundaryV2,region_resolution:rr,region_hint:{country_code:'NL',source_sha256:'b'.repeat(64),semantics:'COARSE_REGION_ROUTING_HINT_NOT_JURISDICTION_OR_AGRONOMIC_APPLICABILITY',scientific_qualification:'NOT_ESTABLISHED',action_authority:false}},issued_at,season_start_date:'2026-04-01',season_end_date:'2026-10-31'});
+ assert.equal(built.inputs.sowing.site.region,'UNKNOWN');
+ assert.equal(built.inputs.sowing.site.source_rights_status,'REGION_UNRESOLVED');
+ assert.equal(built.inputs.nitrogen,undefined);
+ assert.equal(built.inputs.phosphorus_potassium,undefined);
+ assert.ok(!built.selection.some(x=>x.role==='independent.agricultural_region'));
 });
