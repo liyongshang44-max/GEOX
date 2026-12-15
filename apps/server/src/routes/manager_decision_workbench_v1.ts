@@ -17,7 +17,9 @@ import {findCurrentManagerSoilReportSelectionsV1,managerSoilReportSelectionV1,lo
 
 import {evaluateSeasonalMaizeWaterYieldReferenceV1} from "../domain/soil_water/seasonal_maize_water_yield_reference_v1.js";
 import {calculateDeclaredWaterSupplyV1} from "../domain/field/declared_water_supply_v1.js";
-import {digest} from "../domain/field/soil_csv_p2_v1.js";
+import {digest,sha256} from "../domain/field/soil_csv_p2_v1.js";
+import {validManagerPolygonV1} from "../domain/field/manager_polygon_v1.js";
+import {GEOX_CBS_AGRICULTURAL_REGION_SOURCE_V1,resolveGeoxAgriculturalRegionV1,buildGeoxProductionScienceSiteContextV2,replayGeoxProductionScienceSiteContextV2,replayGeoxProductionScienceSiteContextV1} from "../domain/agronomy/manager-production-science-source-catalog-v1.mjs";
 
 const id=z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/);
 const exact=z.object({program_id:id,program_fact_id:id,request_id:id,soil_report:managerSoilReportSelectionV1.optional(),production_evidence:managerProductionEvidenceSelectionV1.optional()}).strict();
@@ -89,24 +91,90 @@ export function registerManagerDecisionWorkbenchV1(app:FastifyInstance,pool:Pool
    const seasonByEvidence=new WeakMap<object,{start_date:string;end_date:string}>();
    return {
    ...sources,select:sources?.select??(()=>null),
-   ...(sources?.readProductionScienceInputs?{readProductionScienceInputs:async(...args:Parameters<NonNullable<ManagerBasisSourcesV1["readProductionScienceInputs"]>>)=>{
-      const resolved=await sources.readProductionScienceInputs!(...args);
-      if(resolved){
-        resolved.assertCurrent();addCheck(resolved.assertCurrent);
-        const [,program,evidence,,mode]=args;
-        const site=resolved.inputs.sowing?.site;
-        // Historical replay retains the original admitted source and result.
-        // New previews/captures and current measure checks must match the
-        // existing authorized season, even if the site fact has the right ID.
-        if(mode!=="REPLAY"&&site){
-          const period=evidence&&typeof evidence==="object"?seasonByEvidence.get(evidence):undefined;
-          if(!period||site.season_id!==program.payload.season_id||site.season_start_date!==period.start_date||site.season_end_date!==period.end_date)
-            throw new ProgramHoldV1(409,"PRODUCTION_SCIENCE_SOWING_SEASON_CHANGED");
-        }
-      }
-      return resolved;
-   }}:{}),
-   readProductionEvidence:async(a,p,cutoff,selection,mode)=>{
+   readProductionScienceInputs:async(a,p,evidence,trace,mode,selection)=>{
+       const autoRole=(role:string)=>role==="independent.field_boundary"||role==="independent.region_hint"||role==="independent.agricultural_region"||role==="independent.knowledge_catalog"||role.startsWith("independent.knowledge_source.")||["sowing.site","nitrogen.site","phosphorus_potassium.site"].includes(role);
+       const baseSelection=mode==="REPLAY"?(selection??[]).filter(x=>!autoRole(x.role)):selection;
+       const base=await sources?.readProductionScienceInputs?.(a,p,evidence,trace,mode,baseSelection)??null;
+       let automatic:any=null,geometryCheck:(()=>void)|undefined;
+       const period=evidence&&typeof evidence==="object"?seasonByEvidence.get(evidence):undefined;
+       if(mode==="REPLAY"){
+         const captured=(selection??[]).filter(x=>autoRole(x.role));
+         if(captured.length){
+           if(!period)throw new ProgramHoldV1(409,"PRODUCTION_SCIENCE_SOWING_SEASON_CHANGED");
+           const v2=captured.some(x=>x.role==="independent.knowledge_catalog")||captured.some(x=>x.role==="independent.agricultural_region");
+           automatic=v2
+             ?replayGeoxProductionScienceSiteContextV2({scope:{tenant_id:a.tenant_id,project_id:a.project_id,group_id:a.group_id,field_id:a.field_id},season_id:p.payload.season_id,crop_code:p.payload.crop_code,product_type:(evidence as any)?.product_type,evidence,selection:captured,season_start_date:period.start_date,season_end_date:period.end_date})
+             :replayGeoxProductionScienceSiteContextV1({scope:{tenant_id:a.tenant_id,project_id:a.project_id,group_id:a.group_id,field_id:a.field_id},season_id:p.payload.season_id,crop_code:p.payload.crop_code,product_type:(evidence as any)?.product_type,evidence,selection:captured});
+         }
+       }else{
+         const token=/^Bearer ([^\\s]+)$/i.exec(String(req.headers.authorization??""))?.[1],field=a.field_id;
+         if(!token||!field)throw new ManagerAuthorityErrorV1(403,"PRODUCTION_SCIENCE_BOUNDARY_SCOPE_DENIED");
+         const g=await authority.authorize(token,field,"READ_FIELD_GEOMETRY");
+         geometryCheck=()=>{
+           authority.assertCurrent(g,field,"READ_FIELD_GEOMETRY");
+           if(g.actor_id!==a.actor_id||g.tenant_id!==a.tenant_id||g.project_id!==a.project_id||g.group_id!==a.group_id||g.field_id!==field||g.mapping_version!==a.mapping_version||g.credential_ref!==a.credential_ref)
+             throw new ManagerAuthorityErrorV1(403,"PRODUCTION_SCIENCE_BOUNDARY_SCOPE_DENIED");
+         };
+         geometryCheck();addCheck(geometryCheck);
+         if(!period)throw new ProgramHoldV1(409,"PRODUCTION_SCIENCE_SOWING_SEASON_CHANGED");
+         const boundaryRows=await c.query<{polygon_geojson_json:unknown;updated_ts_ms:unknown}>(
+           `SELECT p.polygon_geojson_json,p.updated_ts_ms
+              FROM public.field_index_v1 f
+              LEFT JOIN public.field_polygon_v1 p
+                ON p.tenant_id=f.tenant_id AND p.project_id=f.project_id AND p.group_id=f.group_id AND p.field_id=f.field_id
+             WHERE f.tenant_id=$1 AND f.project_id=$2 AND f.group_id=$3 AND f.field_id=$4
+             LIMIT 1`,
+           [a.tenant_id,a.project_id,a.group_id,field]);
+         const row=boundaryRows.rows[0];
+         if(row?.polygon_geojson_json&&row.updated_ts_ms!==null&&row.updated_ts_ms!==undefined){
+           let geometry:any=row.polygon_geojson_json;
+           if(typeof geometry==="string"){try{geometry=JSON.parse(geometry);}catch{throw new ProgramHoldV1(409,"PRODUCTION_SCIENCE_FIELD_BOUNDARY_INVALID");}}
+           if(!validManagerPolygonV1(geometry))throw new ProgramHoldV1(409,"PRODUCTION_SCIENCE_FIELD_BOUNDARY_INVALID");
+           const boundaryVersion=String(row.updated_ts_ms),geometrySha=sha256(JSON.stringify({type:geometry.type,coordinates:geometry.coordinates}));
+           if(!/^\\d+$/.test(boundaryVersion)||!/^[a-f0-9]{64}$/.test(geometrySha))throw new ProgramHoldV1(409,"PRODUCTION_SCIENCE_FIELD_BOUNDARY_INVALID");
+           const scope={tenant_id:a.tenant_id,project_id:a.project_id,group_id:a.group_id,field_id:field};
+           const boundarySha=digest({...scope,boundary_version:boundaryVersion,geometry_sha256:geometrySha});
+           const boundary={...scope,boundary_version:boundaryVersion,boundary_sha256:boundarySha,geometry_sha256:geometrySha,geometry};
+           const bbox=(g:any)=>{
+             const points:number[][]=[];
+             const visit=(v:any)=>{if(Array.isArray(v)&&typeof v[0]==="number"&&typeof v[1]==="number"){points.push(v);return;}if(Array.isArray(v))for(const x of v)visit(x);};
+             visit(g.coordinates);if(!points.length)throw new ProgramHoldV1(409,"PRODUCTION_SCIENCE_FIELD_BOUNDARY_INVALID");
+             const xs=points.map(x=>x[0]),ys=points.map(x=>x[1]);return [Math.min(...xs),Math.min(...ys),Math.max(...xs),Math.max(...ys)];
+           };
+           let features:any[]=[],datasetUpdatedAt:string|null=null;
+           try{
+             const metaResponse=await fetch(GEOX_CBS_AGRICULTURAL_REGION_SOURCE_V1.metadata_url,{headers:{accept:"application/json"},signal:AbortSignal.timeout(12000)});
+             if(metaResponse.ok){
+               const metadata:any=await metaResponse.json();
+               const updated=metadata?.updated??metadata?.last_updated??metadata?.lastUpdated;
+               if(typeof updated==="string"&&Number.isFinite(Date.parse(updated)))datasetUpdatedAt=new Date(updated).toISOString();
+             }
+             const itemsUrl=new URL(GEOX_CBS_AGRICULTURAL_REGION_SOURCE_V1.url);
+             itemsUrl.searchParams.set("f","json");itemsUrl.searchParams.set("limit","1000");itemsUrl.searchParams.set("bbox",bbox(geometry).join(","));
+             const dataResponse=await fetch(itemsUrl,{headers:{accept:"application/geo+json, application/json"},signal:AbortSignal.timeout(12000)});
+             if(dataResponse.ok){
+               const data:any=await dataResponse.json();
+               if(Array.isArray(data?.features)&&!data.links?.some((x:any)=>x.rel==="next")&&!(Number.isFinite(data.numberMatched)&&data.numberMatched>data.features.length))features=data.features;
+             }
+           }catch{features=[];}
+           const region_resolution=resolveGeoxAgriculturalRegionV1({field_geometry:geometry,boundary_sha256:boundarySha,features,dataset_updated_at:datasetUpdatedAt,retrieved_at:new Date().toISOString()});
+           automatic=buildGeoxProductionScienceSiteContextV2({scope,season_id:p.payload.season_id,crop_code:p.payload.crop_code,product_type:(evidence as any)?.product_type,boundary:{...boundary,region_resolution},issued_at:(evidence as any)?.decision_cutoff,season_start_date:period.start_date,season_end_date:period.end_date});
+         }
+       }
+       const strip=(items:any[]|undefined)=>(items??[]).filter(x=>!autoRole(x.role));
+       const inputs:any={...(base?.inputs??{})};
+       for(const [key,value] of Object.entries(automatic?.inputs??{}))inputs[key]={...(inputs[key]??{}),...(value as any)};
+       const mergedSelection=[...strip(base?.selection),...(automatic?.selection??[])];
+       if(!base&&!automatic)return null;
+       const assertCurrent=()=>{base?.assertCurrent?.();geometryCheck?.();};
+       assertCurrent();addCheck(assertCurrent);
+       const resolved={inputs,selection:mergedSelection,assertCurrent};
+       const site=resolved.inputs.sowing?.site;
+       if(mode!=="REPLAY"&&site&&(!period||site.season_id!==p.payload.season_id||site.season_start_date!==period.start_date||site.season_end_date!==period.end_date))
+         throw new ProgramHoldV1(409,"PRODUCTION_SCIENCE_SOWING_SEASON_CHANGED");
+       return resolved;
+    },
+readProductionEvidence:async(a,p,cutoff,selection,mode)=>{
      const token=/^Bearer ([^\s]+)$/i.exec(String(req.headers.authorization??""))?.[1],field=a.field_id;
      if(!token||!field)throw new ManagerAuthorityErrorV1(403,"PRODUCTION_EVIDENCE_SCOPE_DENIED");
      const grant=async(action:"READ_PRODUCTION_INPUTS"|"READ_HISTORICAL_PRODUCTION",season?:string)=>{
