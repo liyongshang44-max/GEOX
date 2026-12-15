@@ -5,7 +5,7 @@ import {z} from "zod";
 // Program/Basis readers, never deserialized directly from a customer request.
 type Scope = {tenant_id:string;project_id:string;group_id:string;field_id:string};
 type Program = {fact_id:string;source:string;payload:Scope & {program_id:string;season_id:string;status:string;targets?:{planned_area_ha?:number|null}|null}};
-type Basis = {fact_id:string;snapshot:{scope:{[K in keyof Scope]:string|null} & {season_id:string|null;zone_id:string|null}};
+type Basis = {fact_id:string;program_snapshot:{scope:{[K in keyof Scope]:string|null} & {season_id:string|null;zone_id:string|null}};
   basis:{program_id:string;program_fact_id:string;status:string;authority_state:string;test_only:boolean;action_authority:boolean;production_eligible:boolean;manager_soil_diagnosis?:unknown;manager_soil_report?:unknown;manager_production_evidence?:unknown;manager_production_science?:unknown;source_trace?:unknown}};
 const keys=["tenant_id","project_id","group_id","field_id"] as const;
 const id=(v:unknown):v is string=>typeof v==="string"&&/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(v);
@@ -118,12 +118,12 @@ export function preparePreseasonSoilWorkDraftV1(input:{
   scope:Scope & {actor_id:string}; currentProgram:Program; basis:Basis; intent:unknown;lane?:ManagerWorkLaneV1;
 }){
   const {scope,currentProgram:p,basis:b}=input;
-  if(!keys.every(k=>id(scope[k])&&p.payload[k]===scope[k]&&b.snapshot.scope[k]===scope[k])||!id(scope.actor_id))
+  if(!keys.every(k=>id(scope[k])&&p.payload[k]===scope[k]&&b.program_snapshot.scope[k]===scope[k])||!id(scope.actor_id))
     throw Error("WORK_SCOPE_MISMATCH");
   if(!id(p.fact_id)||!id(p.payload.program_id)||!id(p.payload.season_id)||p.source!=="manager/field-program/v1"||p.payload.status!=="DRAFT")
     throw Error("WORK_PROGRAM_NOT_DRAFT");
   if(!id(b.fact_id)||b.basis.program_id!==p.payload.program_id||b.basis.program_fact_id!==p.fact_id||
-    b.snapshot.scope.season_id!==p.payload.season_id||b.snapshot.scope.zone_id!==null||
+    b.program_snapshot.scope.season_id!==p.payload.season_id||b.program_snapshot.scope.zone_id!==null||
     b.basis.status!=="PARTIAL"||b.basis.authority_state!=="TRACE_ONLY"||
     b.basis.test_only!==true||b.basis.action_authority!==false||b.basis.production_eligible!==false)
     throw Error("WORK_BASIS_MISMATCH");
