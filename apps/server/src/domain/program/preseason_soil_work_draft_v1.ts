@@ -64,7 +64,7 @@ function measureSummary(m:ProductionMeasureIntentV1){
  return {phase:m.kind==="SOWING"||m.kind==="BASE_FERTILIZATION"?"SOWING":"CROP_MANAGEMENT",declared_quantity:total,quantity_unit:m.kind==="SOWING"?"SEEDS":m.kind==="IRRIGATION"?"M3_GROSS":"KG_PRODUCT",semantics:"MANAGER_DECLARED_ARITHMETIC_NOT_RECOMMENDATION",availability:"NOT_ESTABLISHED",scientific_window:null,action_authority:false} as const;
 }
 type ReferenceCandidateSelectionV1={reference_result_sha256:string;sample_id:string;row_number:number;source_confirmation_fact_id:string};
-export type DeclaredSoilWorkDetailsV1={declared_work_window?:{start_date:string;end_date:string};declared_resource_need?:string;reference_candidate?:ReferenceCandidateSelectionV1;production_measure?:ProductionMeasureIntentV1;production_measure_template?:TemplateKind;science_candidate_id?:string};
+export type DeclaredSoilWorkDetailsV1={declared_work_window?:{start_date:string;end_date:string};declared_resource_need?:string;reference_candidate?:ReferenceCandidateSelectionV1;production_measure?:ProductionMeasureIntentV1;production_measure_template?:TemplateKind;science_candidate_id?:string;resource_anchor_field_id?:string;resource_source_fact_id?:string};
 const hex=(v:unknown):v is string=>typeof v==="string"&&/^[a-f0-9]{64}$/.test(v);
 const day=(v:unknown):v is string=>typeof v==="string"&&/^\d{4}-\d{2}-\d{2}$/.test(v)&&Number.isFinite(Date.parse(v))&&new Date(v).toISOString().slice(0,10)===v;
 export function parseDeclaredSoilWorkDetailsV1(i:Record<string,unknown>):DeclaredSoilWorkDetailsV1{
@@ -98,6 +98,10 @@ export function parseDeclaredSoilWorkDetailsV1(i:Record<string,unknown>):Declare
   result.production_measure_template=parsed.data;
  }
  if(Object.hasOwn(i,"science_candidate_id")){if(!result.production_measure_template||!id(i.science_candidate_id))throw Error("WORK_INTENT_INVALID");result.science_candidate_id=i.science_candidate_id;}
+ if(Object.hasOwn(i,"resource_anchor_field_id")||Object.hasOwn(i,"resource_source_fact_id")){
+  if(!id(i.resource_anchor_field_id)||!id(i.resource_source_fact_id)||(!result.production_measure_template&&!result.production_measure))throw Error("WORK_RESOURCE_SOURCE_REFERENCE_INVALID");
+  result.resource_anchor_field_id=i.resource_anchor_field_id;result.resource_source_fact_id=i.resource_source_fact_id;
+ }
  return result;
 }
 // Exact selection from the server-resolved, verified retained Basis.
@@ -130,7 +134,7 @@ export function preparePreseasonSoilWorkDraftV1(input:{
   const raw=input.intent;
   if(!raw||typeof raw!=="object"||Array.isArray(raw))throw Error("WORK_INTENT_INVALID");
   const i=raw as Record<string,unknown>;
-  if(Object.keys(i).some(k=>!["request_id","expected_program_fact_id","basis_fact_id","reason","responsible_party","declared_work_window","declared_resource_need","reference_candidate","production_measure","production_measure_template","science_candidate_id"].includes(k))||
+  if(Object.keys(i).some(k=>!["request_id","expected_program_fact_id","basis_fact_id","reason","responsible_party","declared_work_window","declared_resource_need","reference_candidate","production_measure","production_measure_template","science_candidate_id","resource_anchor_field_id","resource_source_fact_id"].includes(k))||
     !id(i.request_id)||!id(i.expected_program_fact_id)||!id(i.basis_fact_id)||!label(i.reason,1000)||
     !(i.responsible_party===null||label(i.responsible_party,256)))
     throw Error("WORK_INTENT_INVALID");
