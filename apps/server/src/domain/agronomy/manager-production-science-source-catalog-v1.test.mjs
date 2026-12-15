@@ -37,6 +37,8 @@ test('saved boundary automatically creates deterministic consumer site inputs wi
  assert.ok(a.selection.some(x=>x.role==='independent.field_boundary'));
  assert.ok(a.selection.some(x=>x.role==='independent.region_hint'));
  assert.ok(a.selection.some(x=>x.role==='independent.knowledge_source.nitrogen'));
+ assert.ok(a.selection.find(x=>x.role==='independent.knowledge_source.nitrogen').ref.includes('ADR#243/525a5228d53ce33f34300e4fc5c7855326162298'));
+ assert.equal(a.inputs.nitrogen.site.source_consumer_reference,'ADR#243/525a5228d53ce33f34300e4fc5c7855326162298');
  assert.ok(a.selection.some(x=>x.role==='nitrogen.site'));
 });
 
