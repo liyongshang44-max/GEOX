@@ -311,7 +311,7 @@ export function createCustomerProductionScienceReader({readPolicy,subject,readBu
  };
  const publicSelectionFor=(a,b)=>{
   if(!b)return null;
-  const selection=customerWorkspacePublicEnvironmentSelection(readPolicy(),subject,a,b);
+  const selection=customerWorkspacePublicEnvironmentSelection(readPolicy(),subject,a,b,clock);
   return selection?.provider==='ISRIC_SOILGRIDS_WCS'?selection:null;
  };
  const validateRegionalSoilContext=(ctx,sc,p,evidence,b,publicSelection)=>{
