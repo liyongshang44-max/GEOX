@@ -375,5 +375,5 @@ export async function readManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAutho
     if(digest(verified)!==digest(saved))throw new ProgramHoldV1(409,"PRODUCTION_SCIENCE_BASIS_IDENTITY_INVALID");
   }
   // Read the persisted snapshot itself, not a current Program/State/Forecast.
-  return {fact_id:String(row.fact_id),program_snapshot:programSnapshot,basis};
+  return {fact_id:String(row.fact_id),snapshot,basis:{...basis,manager_program_snapshot:managerProgramSnapshot}};
 }
