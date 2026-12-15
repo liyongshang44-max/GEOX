@@ -928,11 +928,13 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
       await livePicker.selectOption(keyOf(corrected));
       const correctionCsv=csv.replace('ph_water,6.2,','ph_water,6.3,');
       const correction=await page.evaluate(async({path,body})=>{
-       const r=await fetch(path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});return {status:r.status,data:await r.json()};
+       const session=await fetch('/api/session',{cache:'no-store'}).then(r=>r.json());if(!session.authenticated||!session.csrf)throw Error('TEST_SESSION_REQUIRED');
+       const r=await fetch(path,{method:'POST',headers:{'content-type':'application/json','x-fdw-csrf':session.csrf},body:JSON.stringify(body)});return {status:r.status,data:await r.json()};
       },{path:soil,body:{document_id:corrected.document_id,original_name:'test-only-browser-corn-ph-corrected.csv',source_label:'TEST_ONLY same report subsequent correction',original_base64:Buffer.from(correctionCsv).toString('base64'),previous_revision:corrected.revision,previous_original_sha256:corrected.original_sha256}});
       assert.equal(correction.status,200,JSON.stringify(correction.data));assert.equal(correction.data.revision,corrected.revision+1);
       const confirmedCorrection=await page.evaluate(async({path,body})=>{
-       const r=await fetch(path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});return {status:r.status,data:await r.json()};
+       const session=await fetch('/api/session',{cache:'no-store'}).then(r=>r.json());if(!session.authenticated||!session.csrf)throw Error('TEST_SESSION_REQUIRED');
+       const r=await fetch(path,{method:'POST',headers:{'content-type':'application/json','x-fdw-csrf':session.csrf},body:JSON.stringify(body)});return {status:r.status,data:await r.json()};
       },{path:soil+'/'+corrected.document_id+'/confirm',body:{revision:correction.data.revision,candidate_sha256:correction.data.candidate_sha256,confirm:true}});
       assert.equal(confirmedCorrection.status,200,JSON.stringify(confirmedCorrection.data));
       const freshReports=await page.evaluate(p=>fetch(p).then(r=>r.json()),soil);
