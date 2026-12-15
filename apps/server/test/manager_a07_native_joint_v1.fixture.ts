@@ -377,7 +377,10 @@ try{
   const w1=await exerciseManagerBrowserRecovery(app,w1BrowserField,w1Root+'/decision-bases',{realGateway:realManager,r2:{singleCrop:true,firstMap:!realManager?{restoreOriginal:seedOriginalBoundary}:undefined,intake:intakeFixture,resources:resourceFixture,sharedResources:sharedResourceFixture,passiveWork:!realManager?{enable:()=>{grants.add('READ_FIELD_WORK_RECORD');grants.add('WRITE_FIELD_WORK_RECORD');},revoke:()=>{grants.delete('READ_FIELD_WORK_RECORD');grants.delete('WRITE_FIELD_WORK_RECORD');},noSeason:async()=>Number((await admin.query('SELECT count(*) FROM public.field_season_index_v1 WHERE tenant_id=$1 AND field_id=$2',[t,w1BrowserField])).rows[0].count)===0}:undefined,weather:!realManager?{revoke:()=>{weatherFixtureEnabled=false;},restore:()=>{weatherFixtureEnabled=true;}}:undefined,w3:{factCount,probe:w3Probe},w2:{addReport:addW2Report,revokeRead:()=>grants.delete('READ_SOIL_DOCUMENT')}}});
   assert.equal(w1.program.payload.targets.planned_area_ha,100);
   assert.equal(w1.program.payload.targets.yield_target_basis.moisture_pct,null);
-  assert.equal(w1.basis.snapshot.assertions.find((x:any)=>x.kind==='CUSTOMER_GOAL').value.declared_target_total_kg,1000000);
+  assert.deepEqual(w1.basis.snapshot.assertions.find((x:any)=>x.kind==='CUSTOMER_GOAL').value,w1.program.payload.goal_profile);
+  assert.equal(w1.basis.basis.manager_program_snapshot.program_fact_id,w1.program.fact_id);
+  assert.deepEqual(w1.basis.basis.manager_program_snapshot.payload.targets,w1.program.payload.targets);
+  assert.equal(w1.basis.basis.manager_program_snapshot.declared_target_total_kg,1000000);
  }finally{w1BrowserActive=false;allowCreate=false;intakeHistoryEnabled=false;grants.delete('READ_FIELD_ASSET_ARCHIVE');grants.delete('WRITE_FIELD_ASSET_ARCHIVE');for(const a of ['READ_PRODUCTION_INPUTS','WRITE_PRODUCTION_INPUTS','READ_HISTORICAL_PRODUCTION','WRITE_HISTORICAL_PRODUCTION'] as const)grants.delete(a);grants.delete('READ_FIELD_RESOURCES');for(const action of ['READ_SOIL_DOCUMENT','UPLOAD_SOIL_DOCUMENT','CONFIRM_SOIL_DOCUMENT'] as const)grants.delete(action);}
  const beforeSeason=await admin.query("SELECT season_id FROM public.field_season_index_v1 WHERE tenant_id=$1 AND field_id=$2",[t,f]);
  assert.equal(beforeSeason.rowCount,0);
@@ -557,7 +560,10 @@ try{
  assert.equal((await plannedRows()).rowCount,1);
  console.log('PASS R2_NATIVE_PLANNED_SEASON_FACT_INDEX_AND_PROGRAM_FROM_BROWSER_TEST_ONLY');
  const lb=linked.basis;
- assert.deepEqual(lb.snapshot.assertions.find((x:any)=>x.kind==='DECLARED_FIELD_PROGRAM').value.crop_selection,lp.payload.crop_selection);
+ assert.equal(lb.snapshot.assertions.find((x:any)=>x.kind==='DECLARED_FIELD_PROGRAM').value.crop_selection,undefined);
+ assert.deepEqual(lb.snapshot.assertions.find((x:any)=>x.kind==='CUSTOMER_GOAL').value,lp.payload.goal_profile);
+ assert.equal(lb.basis.manager_program_snapshot.program_fact_id,lp.fact_id);
+ assert.deepEqual(lb.basis.manager_program_snapshot.payload.crop_selection,lp.payload.crop_selection);
  assert.equal(lb.basis.status,'PARTIAL');assert.equal(lb.basis.action_authority,false);assert.equal(lb.basis.source_trace,undefined);
  assert.deepEqual((await req('GET',base+'/'+f+'/decision-bases/'+lb.fact_id)).json().item,lb);
  const lookup=base+'/'+f+'/programs/'+lp.payload.program_id+'/versions/'+lp.fact_id+'/decision-bases';
@@ -565,7 +571,7 @@ try{
  grants.delete('READ_DECISION_BASIS');assert.equal((await req('GET',lookup)).statusCode,403);grants.add('READ_DECISION_BASIS');
  const {name:linkedName,request_id:linkedRequest,season_id:linkedSeason,crop_code:linkedCrop,crop_review_id:linkedReview,create_planned_season:linkedCreateSeason,...linkedEditable}=linkedInput;
  const productionEdit=climateHistory?{targets:{...lp.payload.targets,yield_kg_per_ha:44000},budget:null}:{};
- if(climateHistory){assert.equal((await req('PUT',base+'/'+f+'/programs/'+lp.payload.program_id,{...linkedEditable,expected_fact_id:lp.fact_id})).statusCode,400);assert.deepEqual(lb.snapshot.assertions.find((x:any)=>x.kind==='CUSTOMER_GOAL').value.targets,lp.payload.targets);}
+ if(climateHistory){assert.equal((await req('PUT',base+'/'+f+'/programs/'+lp.payload.program_id,{...linkedEditable,expected_fact_id:lp.fact_id})).statusCode,400);assert.deepEqual(lb.basis.manager_program_snapshot.payload.targets,lp.payload.targets);}
  const lv=await req('PUT',base+'/'+f+'/programs/'+lp.payload.program_id,{...linkedEditable,...productionEdit,expected_fact_id:lp.fact_id});
  assert.equal(lv.statusCode,200,lv.body);assert.deepEqual(lv.json().item.payload.crop_selection,lp.payload.crop_selection);
  if(climateHistory){assert.deepEqual(lv.json().item.payload.targets,productionEdit.targets);console.log('PASS R2_Y2_TARGET_REVISION_PRESERVES_HARVEST_BASIS_TEST_ONLY');}

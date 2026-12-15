@@ -495,7 +495,14 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     assert.equal(program.payload.targets.planned_area_ha,100);assert.equal(program.payload.targets.yield_kg_per_ha,10000);assert.equal(program.payload.variety_code,'TEST_ONLY-CORN-VAR-01');
     assert.equal(program.payload.targets.yield_target_basis.moisture_pct,null);
     const ar=await auto;assert.equal(ar.status(),200,await ar.text());const basis=(await ar.json()).item;
-    assert.equal(basis.snapshot.assertions.find(x=>x.kind==='CUSTOMER_GOAL').value.declared_target_total_kg,1000000);
+    const goal=basis.snapshot.assertions.find(x=>x.kind==='CUSTOMER_GOAL').value;
+    assert.deepEqual(goal,program.payload.goal_profile);
+    assert.equal(goal.declared_target_total_kg,undefined);
+    assert.equal(goal.targets,undefined);
+    const saved=basis.basis.manager_program_snapshot;
+    assert.equal(saved.program_fact_id,program.fact_id);
+    assert.deepEqual(saved.payload.targets,program.payload.targets);
+    assert.equal(saved.declared_target_total_kg,1000000);
     assert.equal(basis.basis.status,'PARTIAL');assert.equal(basis.basis.action_authority,false);
     await page.getByRole('link',{name:'经理登录',exact:true}).waitFor();assert.equal(interrupted,true);
     await page.unroute(programUrl,lostRead);
@@ -1175,8 +1182,12 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
      console.log('PASS R2_CUSTOMER_PARTIAL_SAVE_RECOVERY_WITHOUT_DUPLICATE_PROGRAM_TEST_ONLY');
     }
     assert.equal(ar.status(),200,await ar.text());const basis=(await ar.json()).item;
-    assert.deepEqual(basis.snapshot.assertions.find(x=>x.kind==='DECLARED_FIELD_PROGRAM').value.crop_selection,program.payload.crop_selection);
-    if(expected.production)assert.deepEqual(basis.snapshot.assertions.find(x=>x.kind==='CUSTOMER_GOAL').value.targets,program.payload.targets);
+    assert.equal(basis.snapshot.assertions.find(x=>x.kind==='DECLARED_FIELD_PROGRAM').value.crop_selection,undefined);
+    assert.deepEqual(basis.snapshot.assertions.find(x=>x.kind==='CUSTOMER_GOAL').value,program.payload.goal_profile);
+    const saved=basis.basis.manager_program_snapshot;
+    assert.equal(saved.program_fact_id,program.fact_id);
+    assert.deepEqual(saved.payload.crop_selection,program.payload.crop_selection);
+    if(expected.production)assert.deepEqual(saved.payload.targets,program.payload.targets);
     await page.getByText('已保存计划及当前版本的决策资料。科学或资源依据可能仍不完整。',{exact:true}).waitFor();
     await page.reload();await enterField();
     await tab('计划',false);await page.getByLabel('已有经营计划',{exact:true}).selectOption(program.payload.program_id);
