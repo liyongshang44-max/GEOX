@@ -12,25 +12,6 @@ const base = path.resolve(__dirname, "..");
 const dist = path.join(base, "dist");
 fs.mkdirSync(dist, { recursive: true });
 
-// Byte-identical ADR #238 research consumer; package beside its TypeScript callers.
-const acidityRelative = path.join("src", "domain", "agronomy", "preseason-soil-acidity-v1.mjs");
-const acidityDest = path.join(dist, "apps", "server", acidityRelative);
-fs.mkdirSync(path.dirname(acidityDest), { recursive: true });
-fs.copyFileSync(path.join(base, acidityRelative), acidityDest);
-// Byte-identical ADR #240 source projector, used by existing Basis routes.
-const productionEvidenceRelative = path.join("src", "domain", "agronomy", "production-evidence-v1.mjs");
-fs.copyFileSync(path.join(base, productionEvidenceRelative), path.join(dist, "apps", "server", productionEvidenceRelative));
-for (const name of ["nl-grain-maize-sowing-v1.mjs","nl-maize-n-reference-v1.mjs","maize-irrigation-reference-v1.mjs","nl-maize-pk-reference-v1.mjs","manager-production-science-reference-v1.mjs"]) {
-  const rel=path.join("src","domain","agronomy",name);
-  fs.copyFileSync(path.join(base,rel),path.join(dist,"apps","server",rel));
-}
-
-// Public offline regional routing dataset, no customer geometry or credential.
-const regionRelative=path.join("src","services","field-region-ne50m-v5.1.2.json");
-const regionDest=path.join(dist,"apps","server",regionRelative);
-fs.mkdirSync(path.dirname(regionDest),{recursive:true});
-fs.copyFileSync(path.join(base,regionRelative),regionDest);
-
 const entries = [
   {
     name: "server.js",
