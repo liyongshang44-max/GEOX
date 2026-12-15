@@ -403,6 +403,12 @@ test('independent owner-opened workspace maps real subject to separate farm and 
  const live={...common,provider:'OPEN_METEO_CUSTOMER_GRID',approval_ref:'independent-weather-test'};
  const livePolicy={...policy,r2_field_weather_source:live};
  const binding={...profile.scope,field_id:profile.field_id,boundary_sha256:w.boundary_sha256,updated_ts_ms:w.boundary_version};
+ const knmiPolicy={...policy,r2_field_weather_source:w};
+ const nlHint={country_code:'NL',source_sha256:'c'.repeat(64),semantics:'COARSE_REGION_ROUTING_HINT_NOT_JURISDICTION_OR_AGRONOMIC_APPLICABILITY',scientific_qualification:'NOT_ESTABLISHED',action_authority:false};
+ assert.deepEqual(customerWorkspaceWeatherSelection(knmiPolicy,customerSubject,binding,()=>now,nlHint),w);
+ for(const hint of [null,{...nlHint,country_code:'DE'},{...nlHint,country_code:'US'},{...nlHint,source_sha256:'unknown'},{...nlHint,action_authority:true}])
+  assert.equal(customerWorkspaceWeatherSelection(knmiPolicy,customerSubject,binding,()=>now,hint),null);
+ assert.equal(customerWorkspaceWeatherSelection(knmiPolicy,customerSubject,{...binding,boundary_sha256:'d'.repeat(64)},()=>now,nlHint),null);
  assert.deepEqual(customerWorkspaceWeatherSelection(livePolicy,customerSubject,binding,()=>now),live);
  assert.equal(customerWorkspaceWeatherSelection(policy,customerSubject,binding,()=>now),null);
  for(const bad of [{...binding,tenant_id:'tenantA'},{...binding,field_id:field},{...binding,updated_ts_ms:'124'},{...binding,boundary_sha256:'c'.repeat(64)}])assert.equal(customerWorkspaceWeatherSelection(livePolicy,customerSubject,bad,()=>now),null);
@@ -516,6 +522,16 @@ test('independent scientific source reader binds exact authorized records and pr
  assert.deepEqual(publicCapture.selection.map(x=>x.role),['independent.public_soil_grid_reference']);
  assert.deepEqual(publicCapture.inputs.regional_soil_context,publicGridContext);
  assert.equal(bundleReads,0);assert.equal(publicReads,1);
+ const unchangedBoundary=boundary;
+ for(const changed of [{...boundary,updated_ts_ms:'124',boundary_version:'124',boundary_sha256:'f'.repeat(64)},{...boundary,geometry_sha256:'f'.repeat(64)},{...boundary,region_hint:{...boundary.region_hint,country_code:'DE'}},null]){
+  let readCount=0;
+  const movingReader=createCustomerProductionScienceReader({readPolicy:()=>publicOnlyPolicy,subject:customerSubject,
+   readBundle:()=>{throw Error('UNEXPECTED_PRIVATE_BUNDLE');},readBoundary:async()=>++readCount===1?unchangedBoundary:changed,
+   readRegionalSoilGrid:async()=>publicGridContext,assertAuthority:a=>assert.equal(a.actor_id,actor.actor_id),clock:()=>clock,rejectSource:code=>{throw Error(code);}});
+  for(const mode of ['CAPTURE','CURRENT']){
+   readCount=0;await assert.rejects(movingReader(actor,program,evidence,null,mode),/CUSTOMER_PRODUCTION_SCIENCE_SOILGRID_BOUNDARY_CHANGED/);assert.equal(readCount,2);
+  }
+ }
  const publicReplay=await publicOnlyReader({...actor,action:'READ_DECISION_BASIS'},program,evidence,null,'REPLAY',publicCapture.selection);
  assert.deepEqual(publicReplay.selection,publicCapture.selection);assert.deepEqual(publicReplay.inputs,{});
  assert.equal(publicReads,1);

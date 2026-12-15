@@ -242,7 +242,7 @@ const weatherField=customer?.field_id??field;
 const weatherScope=customer?.scope??scope;
 const weatherSourceCurrent=b=>{
  const p=readPolicy();
- if(customer){const s=customerWorkspaceWeatherSelection(p,cfg.subject,b);must(r2&&cfg.ownerFieldWeather==='TEST_ONLY'&&s,'CUSTOMER_WEATHER_SOURCE_NOT_CURRENT');return s;}
+ if(customer){const region=p.r2_field_weather_source?.provider==='KNMI_RETAINED_POINT_FORECAST'&&b?.geometry?resolveFieldRegionHintV1(b.geometry):null;const s=customerWorkspaceWeatherSelection(p,cfg.subject,b,Date.now,region);must(r2&&cfg.ownerFieldWeather==='TEST_ONLY'&&s,'CUSTOMER_WEATHER_SOURCE_NOT_CURRENT');return s;}
  validatePolicy(p,cfg.subject,r2);
  const s=p.r2_field_weather_source;
  must(r2&&cfg.ownerFieldWeather==='TEST_ONLY'&&p.phase==='FIELD'&&p.field_grants.includes('READ_FIELD_GEOMETRY')&&s?.status==='ACTIVE'&&['OPEN_METEO_CUSTOMER_GRID','KNMI_RETAINED_POINT_FORECAST'].includes(s.provider)&&s.field_id===weatherField&&b.field_id===weatherField&&Object.entries(weatherScope).every(([k,v])=>b[k]===v)&&s.boundary_sha256===b.boundary_sha256&&s.boundary_version===b.updated_ts_ms&&typeof s.valid_until==='string'&&Number.isFinite(Date.parse(s.valid_until))&&Date.parse(s.valid_until)>Date.now(),'FIELD_WEATHER_SOURCE_NOT_CURRENT');

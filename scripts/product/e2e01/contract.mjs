@@ -260,9 +260,12 @@ export function customerWorkspaceProfile(p,subject){
  return Object.freeze({subject,farm_name:p.farm_name,requiredGroup,tenantRef:makeRef('fdw-local-customer-'+key),organizationRef:makeRef('fdw-local-customer-org-'+key),membershipRef:makeRef('group:'+requiredGroup),scope:Object.freeze({tenant_id:'tenant_customer_'+key,project_id:'farm_customer_'+key,group_id:'group_customer_'+key}),field_id:'field_customer_'+key});
 }
 // Existing independently selected sources only. Land READ is not external source-use permission.
-export function customerWorkspaceWeatherSelection(p,subject,b,clock=Date.now){
+export function customerWorkspaceWeatherSelection(p,subject,b,clock=Date.now,regionHint=null){
  const profile=customerWorkspaceProfile(p,subject),s=p.r2_field_weather_source,now=clock();
  if(!Number.isFinite(now)||p.status!=='ACTIVE'||Date.parse(p.expires_at)<=now||!p.field_grants.includes('READ_FIELD_GEOMETRY')||s?.status!=='ACTIVE'||Date.parse(s.valid_until)<=now||!b||b.field_id!==profile.field_id||!Object.entries(profile.scope).every(([k,v])=>b[k]===v))return null;
+ // A retained KNMI point pair is a Netherlands service, not an automatic
+ // substitute for any authorized field outside its supported region.
+ if(s.provider==='KNMI_RETAINED_POINT_FORECAST'&&(regionHint?.country_code!=='NL'||regionHint.semantics!=='COARSE_REGION_ROUTING_HINT_NOT_JURISDICTION_OR_AGRONOMIC_APPLICABILITY'||regionHint.scientific_qualification!=='NOT_ESTABLISHED'||regionHint.action_authority!==false||typeof regionHint.source_sha256!=='string'||!(/^[a-f0-9]{64}$/).test(regionHint.source_sha256)))return null;
  if(s.boundary_mode==='CURRENT_SAVED_BOUNDARY'){
   if(typeof b.updated_ts_ms!=='string'||!/^\d+$/.test(b.updated_ts_ms)||typeof b.boundary_sha256!=='string'||!(/^[a-f0-9]{64}$/).test(b.boundary_sha256))return null;
   // Only trusted server PG binding is passed to this selector. Bind the
@@ -381,6 +384,15 @@ export function createCustomerProductionScienceReader({readPolicy,subject,readBu
    const regionalSoilContext=await readRegionalSoilGrid(a,p,boundary);
    if(!regionalSoilContext)return null;
    const soilGridPin=validateRegionalSoilContext(regionalSoilContext,sc,p,evidence,boundary,publicSelection);
+   // A first-use request can await a remote service while the saved field is
+   // corrected. Re-read the trusted binding before admitting the context,
+   // including the public-only path with no private scientific bundle.
+   const latestBoundary=await readBoundary(sc),latestSelection=publicSelectionFor(a,latestBoundary);
+   if(!latestSelection||digest(latestSelection)!==digest(publicSelection)||
+      latestBoundary?.boundary_version!==boundary.boundary_version||
+      latestBoundary?.geometry_sha256!==boundary.geometry_sha256||
+      digest(latestBoundary?.region_hint??null)!==digest(boundary.region_hint??null))
+    deny('CUSTOMER_PRODUCTION_SCIENCE_SOILGRID_BOUNDARY_CHANGED');
    const assertCurrent=()=>{
     assertAuthority(a);
     const current=publicSelectionFor(a,boundary);
