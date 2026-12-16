@@ -460,3 +460,83 @@ export function createKnmiNetcdfPairDecoderV1(config:{python_executable:string;d
   }finally{fs.rmSync(temp,{recursive:true,force:true});}
  };
 }
+
+// Bounded single-cycle adapter for the existing local TEST_ONLY acquisition
+// host. No timer, provider entitlement, Manager grant, publication or production
+// activation. The trusted host supplies a private existing retention directory
+// and an independent current acquisition-authority check. Do not use a display
+// grant or the S2 grant here. A crashed lock is deliberately not stolen.
+export async function runKnmiLocalForecastCycleV1(input:{
+ binding:FieldWeatherRefreshBindingV1;retention_directory:string;
+},ports:Pick<Parameters<typeof acquireNextKnmiFieldForecastV1>[1],'clock'|'assertCurrent'|'loadApiKey'|'fetcher'|'decodePair'>){
+ const b=structuredClone(input.binding),dir=path.resolve(input.retention_directory);
+ if(!validManagerPolygonV1(b.geometry)||digest({geometry:b.geometry,updated_ts_ms:b.updated_ts_ms})!==b.boundary_sha256||
+ !fs.lstatSync(dir).isDirectory())throw Error('KNMI_LOCAL_BINDING_OR_RETENTION_INVALID');
+ const bindingKey=digest({tenant_id:b.tenant_id,project_id:b.project_id,group_id:b.group_id,field_id:b.field_id,boundary_sha256:b.boundary_sha256,updated_ts_ms:b.updated_ts_ms});
+ const lockPath=path.join(dir,'KNMI-CYCLE.LOCK'),statePath=path.join(dir,'KNMI-CURSOR-'+bindingKey+'.json');
+ const read=(name:string,max:number):Buffer|null=>{
+  let st:fs.Stats;try{st=fs.lstatSync(name);}catch(e){if((e as NodeJS.ErrnoException).code==='ENOENT')return null;throw e;}
+  if(!st.isFile()||st.size<1||st.size>max)throw Error('KNMI_LOCAL_RETAINED_FILE_INVALID');
+  const data=fs.readFileSync(name);if(data.length!==st.size)throw Error('KNMI_LOCAL_RETAINED_FILE_CHANGED');return data;
+ };
+ const replace=(name:string,data:Buffer)=>{
+  const scratch=fs.mkdtempSync(path.join(dir,'.knmi-write-'));
+  try{const f=path.join(scratch,'data'),fd=fs.openSync(f,'wx',0o600);
+   try{fs.writeFileSync(fd,data);fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
+   fs.renameSync(f,name);
+  }finally{fs.rmSync(scratch,{recursive:true,force:true});}
+  if(!read(name,data.length)?.equals(data))throw Error('KNMI_LOCAL_WRITE_READBACK_MISMATCH');
+ };
+ const immutable=(name:string,data:Buffer)=>{
+  const old=read(name,data.length);if(old!==null){if(!old.equals(data))throw Error('KNMI_LOCAL_IMMUTABLE_CONFLICT');return;}
+  replace(name,data);
+ };
+ const originalPaths=(file:KnmiFileV1)=>{
+  if(!/^uwcw-ha-det-nl-2km_\d{8}T\d{2}_(air-temperature-hagl|rainfall-accumulation-01h-gl)\.nc$/.test(file.filename))throw Error('KNMI_LOCAL_ORIGINAL_FILENAME');
+  const f=path.join(dir,file.filename);return {f,manifest:f+'.sha256'};
+ };
+ const readOriginal=async(file:KnmiFileV1)=>{
+  const {f,manifest}=originalPaths(file),raw=read(f,knmiMaxFileV1),hash=read(manifest,64);
+  if(raw===null&&hash===null)return null;
+  if(raw===null||hash===null||raw.length!==file.size||hash.toString('ascii')!==sha256(raw))throw Error('KNMI_LOCAL_ORIGINAL_INTEGRITY');
+  return raw;
+ };
+ const retainOriginal=async(o:KnmiOriginalV1)=>{
+  const {f,manifest}=originalPaths(o.file);
+  if(sha256(o.raw)!==o.sha256||o.raw.length!==o.file.size)throw Error('KNMI_LOCAL_ORIGINAL_INTEGRITY');
+  immutable(f,o.raw);immutable(manifest,Buffer.from(o.sha256,'ascii'));
+ };
+ type Cursor={binding_sha256:string;last_check_ms:number;last_issue_ms:number;source_sha256:string|null};
+ const save=(c:Cursor)=>replace(statePath,Buffer.from(JSON.stringify(c)));
+ await ports.assertCurrent();
+ let fd:number;
+ try{fd=fs.openSync(lockPath,'wx',0o600);}catch(e){if((e as NodeJS.ErrnoException).code==='EEXIST')throw Error('KNMI_LOCAL_CYCLE_BUSY_OR_RECOVERY_REQUIRED');throw e;}
+ try{
+  await ports.assertCurrent();const now=ports.clock(),old=read(statePath,4096);
+  const c:Cursor=old?JSON.parse(old.toString('utf8')):{binding_sha256:bindingKey,last_check_ms:0,last_issue_ms:0,source_sha256:null};
+  if(c.binding_sha256!==bindingKey||!Number.isSafeInteger(now)||!Number.isSafeInteger(c.last_check_ms)||!Number.isSafeInteger(c.last_issue_ms)||
+   c.last_check_ms<0||c.last_issue_ms<0||c.last_issue_ms>now||c.last_check_ms>now||
+   (c.last_issue_ms===0?c.source_sha256!==null:typeof c.source_sha256!=='string'||!/^[a-f0-9]{64}$/.test(c.source_sha256)))throw Error('KNMI_LOCAL_CURSOR_INVALID');
+  const candidatePath=(hash:string)=>path.join(dir,'KNMI-FIELD-'+bindingKey+'-'+hash+'.json');
+  if(c.source_sha256!==null){
+   const prior=read(candidatePath(c.source_sha256),128*1024);
+   if(!prior||sha256(prior)!==c.source_sha256)throw Error('KNMI_LOCAL_CANDIDATE_INTEGRITY');
+   // Check the last retained receipt at its original issue, not against today's
+   // expiry. Expiry still applies at the existing display reader.
+   const verified=readRetainedKnmiFieldForecastV1(prior,c.source_sha256,b,c.last_issue_ms);
+   if(Date.parse(verified.provider_issue_time)!==c.last_issue_ms)throw Error('KNMI_LOCAL_CANDIDATE_ISSUE');
+  }
+  if(now-c.last_check_ms<knmiHourV1)return {status:'NOT_DUE' as const,checked_at_ms:null};
+  // Persist the attempted check BEFORE provider I/O. A failure cannot reset
+  // cadence on restart; partial originals fail closed, never silently redownload.
+  await ports.assertCurrent();save({...c,last_check_ms:now});await ports.assertCurrent();
+  const result=await acquireNextKnmiFieldForecastV1({binding:b,last_check_ms:c.last_check_ms,last_issue_ms:c.last_issue_ms},{...ports,readOriginal,retainOriginal});
+  await ports.assertCurrent();
+  if(result.status!=='NEW_RETAINED_PAIR_CANDIDATE')return result;
+  const retained=candidatePath(result.sha256);
+  immutable(retained,result.raw);await ports.assertCurrent();
+  save({binding_sha256:bindingKey,last_check_ms:now,last_issue_ms:result.issue_ms,source_sha256:result.sha256});
+  await ports.assertCurrent();
+  return {...result,retained_candidate_path:retained};
+ }finally{fs.closeSync(fd);fs.unlinkSync(lockPath);}
+}
