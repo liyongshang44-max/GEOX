@@ -79,6 +79,7 @@ try{
  let wrongScienceSeason=false;
 let regionalBoundarySnapshot:{geometry:any;updated_ts_ms:string}|null=null;
  const scienceSnapshots=new Map<string,any>();
+ const sampleTimeByEpoch=new Map<number,string>();
  const sh=(x:unknown)=>scienceHash('sha256').update(JSON.stringify(x)).digest('hex');
  const selectionKey=(selection:readonly {role:string;ref:string;sha256:string}[])=>JSON.stringify(selection.map(x=>[x.role,x.ref,x.sha256]));
  let nativeCalls=0,planEnabled=false;
@@ -189,12 +190,15 @@ let regionalBoundarySnapshot:{geometry:any;updated_ts_ms:string}|null=null;
    if(mode==='CAPTURE')scienceSnapshots.set(selectionKey(refs),chosen);
    return chosen;
   }
+  // An unchanged laboratory sample has a fixed collection time across preview, capture and work checks.
+  if(!sampleTimeByEpoch.has(scienceEpoch))sampleTimeByEpoch.set(scienceEpoch,cutoff);
+  const sampled_at=sampleTimeByEpoch.get(scienceEpoch)!;
   const irScope={...scope,season_id,zone_id:'science-fixture-zone'},ref=(id:string)=>({ref:'science-'+scienceEpoch+'-'+id,hash:sh([scienceEpoch,id])});
   const end=new Date(Date.parse(cutoff)+86400000).toISOString(),support=ref('hydraulic');
   const inputs={
     sowing:{site:mk('sowing-site',{region:'NL',reference_applicability:'REFERENCE_DOMAIN_MATCHED',season_start_date:wrongScienceSeason?'2027-04-01':'2028-04-01',season_end_date:wrongScienceSeason?'2027-10-01':'2028-10-01',texture:'HEAVY_CLAY_LOAM'}),conditions:[]},
-    nitrogen:{site:mk('n-site',{region:'NL',reference_applicability:'MAIZE_BROADCAST_REFERENCE_CONFIRMED'}),stage:mk('n-stage',{phase:'PRE_SOWING'}),history:mk('n-history',{prior_slurry_m3_ha_year:50,representative_history:true}),soil:mk('n-soil',{analyte:'NMIN_N',unit:'kg_N/ha',depth_top_cm:0,depth_bottom_cm:30,value:scienceEpoch===1?40:60,sampled_at:cutoff,timing_support:'SHORTLY_BEFORE_SOWING',representative:true}),credits:mk('n-credits',{basis:'BROADCAST_EQUIVALENT_EFFECTIVE_N_KG_HA',excludes_sampled_n:true,complete:true,residual_n_kg_ha:10,other_committed_effective_n_kg_ha:20}),fertilizer:mk('n-label',{product_label:'TEST_ONLY 27% N',form:'MINERAL_SINGLE_N',n_mass_pct:27,p2o5_mass_pct:0,k2o_mass_pct:0,effective_n_fraction:1})},
-    phosphorus_potassium:{site:mk('pk-site',{region:'NL',reference_applicability:'NL_MAIZE_PK_METHOD_CONFIRMED'}),soil:mk('pk-soil',{representative:true,depth_top_cm:0,depth_bottom_cm:10,sampled_at:cutoff,p_al:{method:'P_AL',unit:'mg_P2O5/100g_dry_soil',value:30},p_cacl2:{method:'P_CACL2',unit:'mg_P/kg_dry_soil',value:scienceEpoch===1?1:3},k_cacl2:{method:'K_CACL2',unit:'mg_K/kg_dry_soil',value:60}}),inputs:mk('pk-inputs',{complete:true,broadcast_p2o5_kg_ha:0,row_p2o5_kg_ha:5,total_row_n_kg_ha:20,committed_k2o_kg_ha:10}),p_fertilizer:mk('p-label',{product_label:'TEST_ONLY 46% P2O5',p2o5_mass_pct:46,n_mass_pct:0,k2o_mass_pct:0})},
+    nitrogen:{site:mk('n-site',{region:'NL',reference_applicability:'MAIZE_BROADCAST_REFERENCE_CONFIRMED'}),stage:mk('n-stage',{phase:'PRE_SOWING'}),history:mk('n-history',{prior_slurry_m3_ha_year:50,representative_history:true}),soil:mk('n-soil',{analyte:'NMIN_N',unit:'kg_N/ha',depth_top_cm:0,depth_bottom_cm:30,value:scienceEpoch===1?40:60,sampled_at,timing_support:'SHORTLY_BEFORE_SOWING',representative:true}),credits:mk('n-credits',{basis:'BROADCAST_EQUIVALENT_EFFECTIVE_N_KG_HA',excludes_sampled_n:true,complete:true,residual_n_kg_ha:10,other_committed_effective_n_kg_ha:20}),fertilizer:mk('n-label',{product_label:'TEST_ONLY 27% N',form:'MINERAL_SINGLE_N',n_mass_pct:27,p2o5_mass_pct:0,k2o_mass_pct:0,effective_n_fraction:1})},
+    phosphorus_potassium:{site:mk('pk-site',{region:'NL',reference_applicability:'NL_MAIZE_PK_METHOD_CONFIRMED'}),soil:mk('pk-soil',{representative:true,depth_top_cm:0,depth_bottom_cm:10,sampled_at,p_al:{method:'P_AL',unit:'mg_P2O5/100g_dry_soil',value:30},p_cacl2:{method:'P_CACL2',unit:'mg_P/kg_dry_soil',value:scienceEpoch===1?1:3},k_cacl2:{method:'K_CACL2',unit:'mg_K/kg_dry_soil',value:60}}),inputs:mk('pk-inputs',{complete:true,broadcast_p2o5_kg_ha:0,row_p2o5_kg_ha:5,total_row_n_kg_ha:20,committed_k2o_kg_ha:10}),p_fertilizer:mk('p-label',{product_label:'TEST_ONLY 46% P2O5',p2o5_mass_pct:46,n_mass_pct:0,k2o_mass_pct:0})},
     // Synthetic separate root-zone reference scenario, not a real stage or forecast for this future plan.
     irrigation:{scope:irScope,context:{scope:irScope,program_fact_id:program.fact_id,science_reference_applicability:'FAO56_STANDARD_REFERENCE_MATCHED',evidence_kind:'ISOLATED_FIXTURE',state_ref:ref('state'),forecast_ref:ref('forecast'),hydraulic_support_ref:support,issued_at:cutoff,valid_until:end,depletion_semantics:'DEPLETION_FROM_FIELD_CAPACITY_MM',capacity_semantics:'FC_MINUS_PWP_TOTAL_AVAILABLE_WATER_MM',taw_mm:120,root_depth_cm:100,daily_points:[{scope:irScope,day_start:cutoff,day_end:end,hydraulic_support_hash:support.hash,stage_ref:ref('stage-mid'),kc_ref:ref('kc-mid'),et0_ref:ref('et0-day'),depletion_ref:ref('depletion-day'),stage_status:'RESOLVED',stage_code:'MID_SEASON',stage_valid_from:cutoff,stage_valid_until:end,et0_semantics:'FAO56_GRASS_PM_DAILY_MM',kc_semantics:'RESOLVED_STAGE_SINGLE_CROP_COEFFICIENT',depletion_time_role:'END_OF_DAY_NO_ACTION_FORECAST',et0_mm_day:5,kc:1.2,depletion_mm:scienceEpoch===1?70:50}]}}
   };
@@ -1483,7 +1487,12 @@ let regionalBoundarySnapshot:{geometry:any;updated_ts_ms:string}|null=null;
  };
  const seedA=await reviseSeed('science-seed-v1',previous.fact_id,'220');
  const capture=async(request_id:string,seasonal_fact_id:string)=>{
-  const response=await req('POST',bp,{program_id:plan.payload.program_id,program_fact_id:plan.fact_id,request_id,production_evidence:{seasonal_fact_id,historical:[]}});assert.equal(response.statusCode,200,response.body);return response.json().item;
+  const current=await req('GET',singlePath+'?view=production-plan&fact_id='+plan.fact_id);
+  assert.equal(current.statusCode,200,current.body);
+  const preview=current.json().item.production_plan.sources.current_science_preview;
+  assert.equal(preview.status,'CURRENT_REFERENCE_PREVIEW');
+  assert.equal(preview.selection.seasonal_fact_id,seasonal_fact_id);
+  const response=await req('POST',bp,{program_id:plan.payload.program_id,program_fact_id:plan.fact_id,request_id,...(preview.soil_report?{soil_report:preview.soil_report}:{}),production_evidence:{seasonal_fact_id,historical:[]}});assert.equal(response.statusCode,200,response.body);return response.json().item;
  };
  grants.add('READ_SHARED_RESOURCES');assetW2Enabled=true;
  const scienceResources=await req('GET',base+'/'+f+'/shared-resources');
@@ -1553,6 +1562,8 @@ let regionalBoundarySnapshot:{geometry:any;updated_ts_ms:string}|null=null;
  }
  const currentPlan=await req('GET',singlePath+'?view=production-plan&fact_id='+plan.fact_id);assert.equal(currentPlan.statusCode,200,currentPlan.body);
  const view=currentPlan.json().item.production_plan;assert.equal(view.science_reference.result.result_sha256,changed.result_sha256);
+ assert.deepEqual(view.sources.current_science_preview.science_selection,b.basis.manager_production_science.selection);
+ assert.equal(view.sources.production_basis.science_state,'MATCHES_CURRENT');
  assert.equal(view.source_bound_measure_templates.length,3);
  assert.deepEqual(view.planning_only_drafts,[]);
  assert.equal((await req('POST',mp,{request_id:'science-reject-planning-bypass',expected_program_fact_id:plan.fact_id,basis_fact_id:view.sources.production_basis.basis_fact_id,reason:'TEST_ONLY forbid downgrade',responsible_party:null,production_measure_template:'SOWING',planning_only:true})).statusCode,409);
