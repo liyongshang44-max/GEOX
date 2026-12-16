@@ -319,6 +319,7 @@ export async function readManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAutho
     !snapshot.assertions.every(x=>x.source_ref==="field_program_fact_v1:"+basis.program_fact_id)
   )throw new ProgramHoldV1(409,"DECISION_BASIS_IDENTITY_INVALID");
   const hasProduction=sourceMarkers.includes("MANAGER_PRODUCTION_EVIDENCE_TRACE_ONLY");
+  let verifiedProductionEvidence:unknown;
   if(hasProduction!==(basis.manager_production_evidence!==undefined))throw new ProgramHoldV1(409,"DECISION_PRODUCTION_EVIDENCE_IDENTITY_INVALID");
   if(hasProduction){
     const saved=basis.manager_production_evidence;
@@ -332,6 +333,8 @@ export async function readManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAutho
       throw new ProgramHoldV1(409,"DECISION_PRODUCTION_EVIDENCE_IDENTITY_INVALID");
     const verified=await config.readProductionEvidence(a,p,evidenceCutoff,selection.data,"REPLAY");
     if(digest(verified)!==saved.result_sha256)throw new ProgramHoldV1(409,"DECISION_PRODUCTION_EVIDENCE_IDENTITY_INVALID");
+    // Preserve request-local authorization and season binding on the verified projection.
+    verifiedProductionEvidence=verified;
   }
   const hasSoil=sourceMarkers.includes("MANAGER_CONFIRMED_SOIL_REPORT_TRACE_ONLY");
   if(hasSoil!==(basis.manager_soil_report!==undefined)||hasSoil!==(basis.manager_soil_report_sha256!==undefined))throw new ProgramHoldV1(409,"DECISION_SOIL_REPORT_IDENTITY_INVALID");
@@ -382,7 +385,7 @@ export async function readManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAutho
     const p=exactProgram;
     const selection=managerSoilReportSelectionV1.safeParse({document_id:basis.manager_soil_report?.document_id,revision:basis.manager_soil_report?.revision,candidate_sha256:basis.manager_soil_report?.candidate_sha256});
     const reader=withDeclaredSoilScienceReaderV1(config?.readProductionScienceInputs,hasSoil&&selection.success&&soilRead?{selection:selection.data,read:soilRead}:undefined);
-    const verified=await evaluateProductionScienceV1(a,p,basis.manager_production_evidence.result,basis.source_trace??null,reader,saved);
+    const verified=await evaluateProductionScienceV1(a,p,verifiedProductionEvidence,basis.source_trace??null,reader,saved);
     if(digest(verified)!==digest(saved))throw new ProgramHoldV1(409,"PRODUCTION_SCIENCE_BASIS_IDENTITY_INVALID");
   }
   // Read the persisted snapshot itself, not a current Program/State/Forecast.

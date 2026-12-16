@@ -976,7 +976,9 @@ let regionalBoundarySnapshot:{geometry:any;updated_ts_ms:string}|null=null;
  assert.equal(projection.historical_records[0].fact_id,h2.json().item.fact_id);assert.equal(projection.historical_records[0].harvested_mass,11.5);
  assert.equal(projection.historical_records[0].original_base64,undefined);assert.equal(projection.action_authority,false);
  historicalEnabled=false;assert.equal((await req('GET',r2Path+'/decision-bases/'+retained.fact_id)).statusCode,403);historicalEnabled=true;
- assert.deepEqual((await req('GET',r2Path+'/decision-bases/'+retained.fact_id)).json().item,retained);
+ const restoredHistoricalBasis=await req('GET',r2Path+'/decision-bases/'+retained.fact_id);
+ assert.equal(restoredHistoricalBasis.statusCode,200,restoredHistoricalBasis.body);
+ assert.deepEqual(restoredHistoricalBasis.json().item,retained);
  grants.delete('READ_PRODUCTION_INPUTS');
  }
  const historicCount=async()=>Number((await admin.query("SELECT count(*) FROM public.facts WHERE source='manager/historical-production/v1'")).rows[0].count);
