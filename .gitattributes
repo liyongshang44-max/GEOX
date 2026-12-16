@@ -20,3 +20,6 @@
 /scripts/runtime_acceptance/RETIRE_MCFT_CAP09_ARM_HOST_V1.ps1 -text !eol
 /scripts/runtime_acceptance/MCFT_CAP09_WINDOWS_LOCAL_QUALIFICATION_ENTRY_V1.ps1 -text !eol
 /scripts/runtime_acceptance/MCFT_CAP09_ATTEMPT3_WINDOWS_READONLY_INSPECTION_V1.ps1 -text !eol
+
+# Historical Deere official sandbox fixture; preserve exact original bytes.
+/fixtures/external_operations/john_deere/single_product_rx_v1.json -text -diff -merge !eol

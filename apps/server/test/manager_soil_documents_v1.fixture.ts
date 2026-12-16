@@ -6,6 +6,7 @@ import {readFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {createManagerAuthorizerV1,type FormalIdentityPortV1,type ManagerActionV1,type GeoxLandGrantV1} from '../src/auth/manager_authority_v1.js';
 import {registerManagerSoilDocumentsV1} from '../src/routes/manager_soil_documents_v1.js';
+import {loadManagerConfirmedSoilReportV1} from '../src/domain/field/manager_confirmed_soil_report_v1.js';
 import {runProductManagerMigrationV1} from '../src/infra/product_manager_migration_v1.js';
 const root=process.cwd();
 assert.equal(process.env.P6_TEST_ONLY,'1');
@@ -94,6 +95,60 @@ try{
  assert.equal(changed.json().documents[0].current_context_eligible,false);
  assert.equal((await request('POST',path+'/doc/confirm',{revision:1,candidate_sha256:doc.candidate_sha256,confirm:true})).statusCode,409);
  proof('BOUNDARY_CHANGE_INVALIDATES_CURRENT_CONTEXT_NOT_HISTORY');
+
+ // Synthetic report values exercise the existing actual PG upload/confirm/read path.
+ // Separate sample supports for N inventory and the paired P/K methods.
+ const nlCsv=(n:number,p:number)=>[
+  csv.split('\n')[0],
+  'n1,2026-01-01,1,1,0,30,nmin_n,'+n+',kg_N/ha,NMIN_CACL2_0_01M',
+  'pk1,2026-01-01,1,1,0,10,p_al,30,mg_P2O5/100g_dry_soil,P_AL',
+  'pk1,2026-01-01,1,1,0,10,p_cacl2,'+p+',mg_P/kg_dry_soil,P_CACL2',
+  'pk1,2026-01-01,1,1,0,10,k_cacl2,60,mg_K/kg_dry_soil,K_CACL2',''
+ ].join('\n');
+ const nlUpload={...upload,document_id:'nl-methods',source_label:'TEST_ONLY Dutch method declarations',original_base64:Buffer.from(nlCsv(40,1)).toString('base64')};
+ const beforeNl=await count();
+ for(const wrong of [
+  nlCsv(40,1).replace('kg_N/ha,NMIN_CACL2_0_01M','mg/kg,NMIN_CACL2_0_01M'),
+  nlCsv(40,1).replace('P_CACL2','Mehlich_3'),
+  nlCsv(40,1).replace('mg_P/kg_dry_soil','mg_P2O5/kg_dry_soil'),
+  nlCsv(40,1).replace('mg_K/kg_dry_soil','mg_K2O/kg_dry_soil'),
+  nlCsv(40,1).replace('pk1,2026-01-01,1,1,0,10,k_cacl2','pk1,2026-01-01,1,1,0,30,k_cacl2')
+ ])assert.equal((await request('POST',path,{...nlUpload,original_base64:Buffer.from(wrong).toString('base64')})).statusCode,400);
+ assert.deepEqual(await count(),beforeNl);
+ const first=await request('POST',path,nlUpload);assert.equal(first.statusCode,200,first.body);
+ const nd1=first.json();assert.equal(nd1.revision,1);
+ assert.deepEqual(nd1.candidates.map((x:any)=>[x.analyte,x.value,x.unit,x.method]),[
+ ['nmin_n',40,'kg_N/ha','NMIN_CACL2_0_01M'],['p_al',30,'mg_P2O5/100g_dry_soil','P_AL'],
+ ['p_cacl2',1,'mg_P/kg_dry_soil','P_CACL2'],['k_cacl2',60,'mg_K/kg_dry_soil','K_CACL2']]);
+ assert.ok(nd1.candidates.every((x:any)=>x.epistemic_class==='ASSERTION'&&x.provenance_class==='USER'&&x.scientific_qualification==='NOT_ESTABLISHED'&&x.laboratory_identity_verified===false));
+ const confirmNl=async(d:any)=>{
+  const r=await request('POST',path+'/nl-methods/confirm',{revision:d.revision,candidate_sha256:d.candidate_sha256,confirm:true});
+  assert.equal(r.statusCode,200,r.body);return r.json();
+ };
+ const nc1=await confirmNl(nd1);
+ const second=await request('POST',path,{...nlUpload,previous_revision:1,previous_original_sha256:nd1.original_sha256,original_base64:Buffer.from(nlCsv(60,3)).toString('base64')});
+ assert.equal(second.statusCode,200,second.body);const nd2=second.json();assert.equal(nd2.revision,2);
+ const nc2=await confirmNl(nd2);
+ assert.notEqual(nd1.candidate_sha256,nd2.candidate_sha256);assert.notEqual(nc1.confirmation_fact_id,nc2.confirmation_fact_id);
+ const sourceAuthority=await authority.authorize('fixture-valid','f','READ_SOIL_DOCUMENT');
+ const client=await runtime.connect();
+ const select=(d:any)=>({document_id:'nl-methods',revision:d.revision,candidate_sha256:d.candidate_sha256});
+ const beforeReads=await count();
+ try{
+   const a=await loadManagerConfirmedSoilReportV1(client,sourceAuthority,select(nd1),false);
+   const b=await loadManagerConfirmedSoilReportV1(client,sourceAuthority,select(nd2),true);
+   assert.equal(a.metadata.confirmation_fact_id,nc1.confirmation_fact_id);
+   assert.equal(b.metadata.confirmation_fact_id,nc2.confirmation_fact_id);
+   assert.deepEqual(a.candidates.map(x=>x.value),[40,30,1,60]);
+   assert.deepEqual(b.candidates.map(x=>x.value),[60,30,3,60]);
+   assert.equal(a.original_bytes.toString(),nlCsv(40,1));assert.equal(b.original_bytes.toString(),nlCsv(60,3));
+   assert.equal(b.metadata.authority_ceiling,'MANAGER_CONFIRMED_REPORT_ASSERTION_ONLY');
+   await assert.rejects(loadManagerConfirmedSoilReportV1(client,sourceAuthority,select(nd1),true),/WORK_REPORT_BASIS_CHANGED/);
+   await assert.rejects(loadManagerConfirmedSoilReportV1(client,sourceAuthority,{...select(nd2),candidate_sha256:'0'.repeat(64)},false),/WORK_REPORT_INTEGRITY/);
+ }finally{client.release();}
+ assert.deepEqual(await count(),beforeReads);
+ proof('ADR_NL_NMIN_PK_EXACT_REPORT_INTAKE_CORRECTION_AND_READBACK_TEST_ONLY');
+
  const rows=await admin.query("SELECT record_json FROM public.facts");
  assert.ok(rows.rows.every(x=>x.record_json.payload.credential_ref==='1'.repeat(64)&&!JSON.stringify(x).includes('fixture-valid')));
  proof('FACT_AUDIT_WITHOUT_BEARER');

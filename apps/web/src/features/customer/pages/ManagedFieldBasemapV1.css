@@ -6,3 +6,5 @@
 .managedFieldBasemapV1:fullscreen {padding:12px;box-sizing:border-box;display:flex;flex-direction:column;overflow:auto;}
 .managedFieldBasemapV1:fullscreen .managedFieldBasemapCanvasV1 {height:auto;flex:1;min-height:280px;}
 .managedFieldBasemapNoteV1 {font-size:12px;color:#52665b;margin:8px 0;}
+
+.gxPlaceSearch{padding:8px 0;min-width:0}.gxPlaceSearch label{display:grid;gap:4px;flex:1 1 160px;min-width:0}.gxPlaceSearch input,.gxPlaceSearch select{width:100%;min-width:0;padding:8px;border:1px solid #a7b9ae;border-radius:6px;font:inherit}.gxPlaceSearch .managedFieldBasemapControlsV1{align-items:end}.gxPlaceSearch ul{list-style:none;padding:0;margin:8px 0;display:grid;gap:4px}.gxPlaceSearch li button{width:100%;text-align:left;padding:8px;border:1px solid #dce6e1;border-radius:6px;background:white;color:#17372e;cursor:pointer}

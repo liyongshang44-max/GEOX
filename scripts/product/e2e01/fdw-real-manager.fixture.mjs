@@ -18,7 +18,7 @@ const sourceHead='526138b81d35688b28c9184d665b6e972899a0c0';
 const base=resolve('scripts/product/e2e01');
 const original=resolve(process.env.FDW_ORIGINAL_SOURCE??'');
 const check=()=>{assert.equal(process.env.P6_TEST_ONLY,'1');assert.equal(process.env.GITHUB_ACTIONS,'true');assert.equal(process.env.RUNNER_ENVIRONMENT,'github-hosted');assert.equal(process.env.GITHUB_EVENT_NAME,'pull_request');assert.equal(process.env.GEOX_RUNTIME_INTEGRATION_TEST_ONLY,'1');assert.equal(process.versions.node.split('.')[0],'24');};
-export async function prepareRealManagerIdentity(cfg){
+export async function prepareRealManagerIdentity(cfg,{r2=false}={}){
  check();
  assert.equal(process.env.GITHUB_REPOSITORY,'liyongshang44-max/farm-decision-workspace');
  assert.equal(process.env.GEOX_REAL_MANAGER_INTEGRATION,'1');
@@ -67,12 +67,38 @@ export async function prepareRealManagerIdentity(cfg){
   async function start(app){
    await app.listen({host:'127.0.0.1',port:14175});
    assert.equal((await fetch('http://127.0.0.1:14175/api/v1/manager/fields')).status,401);
-   const dist=resolve('apps/web/.local-manager-e2e01/dist');
+   // Use the identical explicit R2 build mode as the Owner's local product.
+   // This is the existing isolated browser fixture; reuse the same checkout's build across modes.
+   const dist=resolve(r2?'apps/web/.local-manager-r2-decide/dist':'apps/web/.local-manager-e2e01/dist');
+   if(r2){
+    try{await readFile(join(dist,'index.html'));}catch(e){if(e.code!=='ENOENT')throw e;execFileSync(process.execPath,[join(base,'build-web.mjs'),'--r2-decide'],{stdio:'inherit'});}
+   }
    const names=await readdir(join(dist,'assets'));
-   const map=Object.fromEntries([['/manager',join(dist,'index.html')],...names.map(n=>['/manager-assets/assets/'+n,join(dist,'assets',n)])]);
+   const map=Object.fromEntries([['/manager',join(dist,'index.html')],...(r2?[['/manager/decisions',join(dist,'index.html')]]:[]),...names.map(n=>['/manager-assets/assets/'+n,join(dist,'assets',n)])]);
    await mkdir(join(dir,'.local'));await writeFile(join(dir,'.local','runtime-config.json'),JSON.stringify({expectedHead:sourceHead,keycloakClientSecret:cfg.site.secret}),{mode:0o600,flag:'wx'});
    const gatewayPath=join(dir,'oidc-session-gateway-derived.mjs');
-   await writeFile(gatewayPath,deriveGateway(gateway,map,pathToFileURL(join(base,'contract.mjs')).href),{flag:'wx'});
+   let contractUrl=pathToFileURL(join(base,'contract.mjs')).href;
+   if(r2){
+    // Only in this existing isolated CI fixture: map the single distinct W1 field
+    // to the original route grammar. The server still checks its independent grant.
+    const fixtureContract=join(dir,'w1-fixture-contract.mjs');
+    const source=`import {managerRoute as original,field} from ${JSON.stringify(contractUrl)};
+export {field};
+const extra='w1-browser-independent-fixture';
+const roots=['/api/v1/manager/fields/','/api/v1/fields/'];
+export function managerRoute(method,path,r2){
+ if(original(method,path,r2))return true;
+ if(r2!==true||typeof path!=='string')return false;
+ for(const root of roots){
+  const prefix=root+extra;
+  if(path===prefix||path.startsWith(prefix+'/'))return original(method,root+field+path.slice(prefix.length),r2);
+ }
+ return false;
+}`;
+    await writeFile(fixtureContract,source,{flag:'wx'});
+    contractUrl=pathToFileURL(fixtureContract).href;
+   }
+   await writeFile(gatewayPath,deriveGateway(gateway,map,contractUrl,r2,true),{flag:'wx'});
    child=spawn(process.execPath,[gatewayPath],{cwd:dir,env:{...process.env,NODE_EXTRA_CA_CERTS:cfg.ca},stdio:['ignore','pipe','pipe']});
    let log='';child.stdout.on('data',b=>{log=(log+b.toString()).slice(-4096);if(log.includes('FDW_LOCAL_OIDC_GATEWAY_LISTENING'))readyMarker=true;});
    child.stderr.on('data',()=>{});child.on('error',()=>{});
@@ -96,6 +122,6 @@ export async function prepareRealManagerIdentity(cfg){
    const raw=await response.text();
    return {statusCode:response.status(),body:raw,json:()=>JSON.parse(raw)};
   }
-  return {identity,subject:cfg.site.subject,field,issuer,tenant,membership,origin,allowed,login,start,request,relogin,close};
+  return {identity,subject:cfg.site.subject,field,issuer,tenant,membership,origin,allowed,login,start,request,relogin,close,r2};
  }catch(e){await close();throw e;}
 }

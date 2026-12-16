@@ -1,0 +1,1672 @@
+import React from "react";
+import {managerApi,type FieldResources,type ManagedField,type ManagerTransport,type Review,type Boundary,type RetainedPublicContext,type RetainedS2Reference,type SoilDoc,type ClimateContext,type ScientificResult,type Assessment,ManagerApiError} from "../../api/managerWorkspaceV1";
+import ManagerWorkspaceV1 from "./ManagerWorkspaceV1";
+import FieldGisMap from "../../components/FieldGisMap";
+import ManagedFieldBasemapV1,{FirstFieldMapV1,estimateDrawnAreaHaV1} from "../customer/pages/ManagedFieldBasemapV1";
+import {parsePolygon,type Geometry} from "../../api/managerWorkspaceV1";
+import './manager-decision-workbench.css';
+import {ProductPageShell,ProductPageHeader,ProductSectionCard} from "../../design-system/product";
+
+type Priority="low"|"medium"|"high";
+const keys=["yield_priority","quality_priority","residue_priority","water_saving_priority","cost_priority"] as const;
+type GoalKey=typeof keys[number];
+const labels:Record<GoalKey,string>={yield_priority:"产量",quality_priority:"品质",residue_priority:"残留控制",water_saving_priority:"节水",cost_priority:"成本"};
+type HarvestProduct="SILAGE_MAIZE"|"GRAIN_MAIZE"|"SOYBEAN_GRAIN";
+type YieldBasis={product_type:HarvestProduct;moisture_pct:number|null;semantics:"MANAGER_DECLARED_PRODUCTION_TARGET"};
+type TargetDraft={product:HarvestProduct|"";moisture:string;tonnes:string};
+const blankTarget=():TargetDraft=>({product:"",moisture:"",tonnes:""});
+const productLabels:Record<HarvestProduct,string>={SILAGE_MAIZE:"青贮玉米",GRAIN_MAIZE:"籽粒玉米",SOYBEAN_GRAIN:"大豆籽粒"};
+type Editable={variety_code?:string|null;goal_profile:Record<GoalKey,Priority>;targets:{yield_kg_per_ha:number|null;seasonal_irrigation_mm:number|null;planned_area_ha?:number|null;yield_target_basis?:YieldBasis};constraints:{forbid_pesticide_classes:string[];forbid_fertilizer_types:string[];max_irrigation_mm_per_day:number|null;manual_approval_required_for:string[];allow_night_irrigation:boolean};budget:{max_cost_total:number|null;currency:string}|null};
+type Program={fact_id:string;occurred_at:string;source:string;payload:Editable&{program_id:string;field_id:string;season_id:string;crop_code:string;name?:string|null;status:string;crop_selection?:{review_id:string;review_basis_sha256:string;selected_crop_code:string;target_start_date:string;target_end_date:string;semantics:string;business_objective?:'IMPROVE_PROFIT'|'ACHIEVE_PRODUCTION_TARGET';selection_reason?:string};revision?:{previous_fact_id:string|null;edited_by:string;edited_at:string}|null}};
+type Season={season_id:string;crop:string;start_date:string|null;end_date:string|null;status:string};
+type Inputs={field_id:string;seasons:Season[];programs:Program[];w3_reference_available?:true};
+type ReportRef={document_id:string;revision:number;candidate_sha256:string};
+type ReportEvidence=ReportRef&{original_sha256:string;boundary_sha256:string;uploaded_at:string;confirmed_at:string;authority_ceiling:"MANAGER_CONFIRMED_REPORT_ASSERTION_ONLY"};
+type SoilWork={fact_id:string;created_at:string;draft:{work_id:string;scope:{field_id:string};program_id:string;program_fact_id:string;basis_fact_id:string;season_id:string;kind:"SOIL_SURVEY";status:"DRAFT";reason:string;responsible_party:string|null;responsible_party_semantics:"DECLARED_NOT_ASSIGNED";declared_work_window?:{start_date:string;end_date:string};work_window_semantics?:"MANAGER_DECLARED_NOT_SCIENTIFIC_WINDOW";declared_resource_need?:string;resource_need_semantics?:"DECLARED_NOT_RESERVED_OR_CONFIRMED";expected_deliverable:"SOIL_TEST_REPORT";persisted:true;action_authority:false;test_only:true;production_eligible:false}};
+type SoilCandidate={kind:"SOIL_LAB_FOLLOWUP";status:"CANDIDATE_ONLY";sample_id:string;row_number:number;requested_tests:string[];reason_code:string;source_confirmation_fact_id:string;dispatch_authority:false};
+type SoilDiagnosisResult={status:"REFERENCE_EVALUATED"|"NOT_EVALUATED";reason_code?:string;rule:{id:string;version:string;critical_ph:number;target_ph:number;source_url:string};test_only:true;action_authority:false;scope?:{field_id:string};report_ref?:ReportRef;result_sha256?:string;assessments:{sample_id:string;row_number:number;value:number;unit:string;method:string;diagnosis:string}[];candidate_work:SoilCandidate[]};
+type SoilDiagnosis={report_sha256:string;result_sha256:string;result:SoilDiagnosisResult};
+type FeedbackDiagnosis={basis_fact_id:string;report_sha256:string;result_sha256:string|null;retained_result_sha256:string;rule_id:string;rule_version:string;status:SoilDiagnosisResult["status"];candidate_work:SoilCandidate[]};
+const isSha=(x:unknown)=>typeof x==="string"&&/^[0-9a-f]{64}$/.test(x);
+const candidateValid=(w:SoilCandidate)=>w?.kind==="SOIL_LAB_FOLLOWUP"&&w.status==="CANDIDATE_ONLY"&&w.dispatch_authority===false&&typeof w.sample_id==="string"&&Array.isArray(w.requested_tests)&&w.requested_tests.includes("BUFFER_PH_OR_LIME_REQUIREMENT");
+const soilDiagnosisNames:Record<string,string>={LOW_PH_RISK:"低 pH 风险",AT_CRITICAL_PH:"达到临界 pH",BELOW_TARGET_PH:"低于目标 pH",AT_OR_ABOVE_TARGET_PH:"达到或高于参考目标 pH"};
+function SoilDiagnosisView({diagnosis,onCandidate}:{diagnosis:SoilDiagnosis;onCandidate?:(w:SoilCandidate)=>void}){
+ const r=diagnosis.result;
+ const names=soilDiagnosisNames;
+ return <section aria-label="土壤酸度参考诊断"><h3>土壤酸度参考诊断（隔离测试）</h3><p>美国特拉华州矿质土籽粒玉米参考；非本田适用性或石灰处方。</p>{r.status==="NOT_EVALUATED"?<p>未评价：{r.reason_code}</p>:<><p>报告版本：{r.report_ref?.revision}；临界 pH {r.rule.critical_ph}，目标 pH {r.rule.target_ph}。</p><ul>{r.assessments.map(a=><li key={a.row_number}>样本 {a.sample_id}：pH {a.value}（{a.method}） · {names[a.diagnosis]??a.diagnosis}</li>)}</ul>{r.candidate_work.length===0?<p>此参考规则未触发补充检测候选；不代表土壤全部适宜。</p>:r.candidate_work.map(w=><div key={w.row_number}><p>候选工作：样本 {w.sample_id} 补测缓冲 pH 或石灰需求；需确认样本代表性。</p>{onCandidate&&<button type="button" className="customerButton" onClick={()=>onCandidate(w)}>采用此资料需求</button>}</div>)}</>}<p>科学资格未建立；不产生石灰用量、产量预测或作业权限。<a href="https://www.udel.edu/academics/colleges/canr/cooperative-extension/fact-sheets/measurement-management-pH/" target="_blank" rel="noreferrer">参考来源</a></p><details><summary>精确科学结果引用</summary><p>报告摘要：{diagnosis.report_sha256}</p><p>保留结果摘要：{diagnosis.result_sha256}</p></details></section>;
+}
+type SoilFeedback={fact_id:string;feedback:{work_id:string;program_id:string;baseline_program_fact_id:string;baseline_basis_fact_id:string;successor_program_fact_id:string;successor_basis_fact_id:string;report:ReportEvidence;decision:"REVISE"|"MAINTAIN";reason:string;status:"MANAGER_FEEDBACK_RECORDED";sampling_execution:"NOT_ESTABLISHED";scientific_consumption:"NOT_ESTABLISHED"|"TEST_ONLY_REFERENCE_EVALUATED";soil_diagnosis?:FeedbackDiagnosis;action_authority:false;test_only:true;production_eligible:false}};
+const reportKey=(d:ReportRef)=>d.document_id+":"+d.revision+":"+d.candidate_sha256;
+// Preserve the chosen document across a confirmed correction, never silently
+// replace it with another report. Server capture still verifies exact current bytes.
+function currentPlanReport<T extends ReportRef>(choices:T[],prior?:ReportRef):T|undefined{
+ if(!prior)return choices.length===1?choices[0]:undefined;
+ const same=choices.filter(r=>r.document_id===prior.document_id);
+ return same.length===1&&(same[0].revision>prior.revision||same[0].revision===prior.revision&&same[0].candidate_sha256===prior.candidate_sha256)?same[0]:undefined;
+}
+// The plan has its own live report read; an unavailable catalog must not be
+// interpreted as permission to replace an explicitly selected report.
+async function readPlanReportDocuments(transport:ManagerTransport,field:string):Promise<SoilDoc[]|null>{
+ try{
+  const x=await managerApi(transport).documents(field);
+  if(x.field_id!==field||!Array.isArray(x.documents))throw Error("报告范围不符");
+  return x.documents;
+ }catch(e){if(e instanceof ManagerApiError&&e.status===403)return null;throw e;}
+}
+type ManagerProgramSnapshot={scope:{field_id:string;season_id:string};decision_time:string;program_fact_id:string;program_fact_occurred_at:string;source_ref:string;payload:Program["payload"];declared_target_total_kg:number|null;semantics:string};
+type Basis={fact_id:string;snapshot:{scope:{field_id:string;season_id:string};decision_time:string;assertions:{kind:string;value:unknown;source_ref:string;limitations:string[]}[]};basis:{manager_program_snapshot?:ManagerProgramSnapshot;manager_program_snapshot_sha256?:string;source_markers?:string[];manager_soil_report?:ReportEvidence;manager_soil_report_sha256?:string;manager_soil_diagnosis?:SoilDiagnosis;status:string;decision_time:string;evidence_cutoff:string;program_fact_id:string;missing_sources:string[];state_refs:string[];forecast_refs:string[];knowledge_claim_refs:string[];freshness:string;uncertainty:string;action_authority:false;production_eligible:false;source_trace?:{approval_ref:string;authority_state:'TRACE_ONLY';mcft:{scope:{season_id:string;zone_id:string};state_record:{object_ref:string;object_hash:string;logical_time:string};forecast_record:{object_ref:string;object_hash:string;logical_time:string};semantics:string}|null;adr:{review_id:string;journal_sha256:string;assessment_refs:{logical_id:string;version:string;semantic_hash:string}[];recorded_at:string;semantics:string}|null}}};
+
+const cropName=(x:string)=>({CORN:'玉米',MAIZE:'玉米',SOYBEAN:'大豆',WHEAT:'小麦'} as Record<string,string>)[x.toUpperCase()]??x;
+const cropCode=(x:string)=>x.toUpperCase()==='MAIZE'?'CORN':x.toUpperCase();
+const matchesSeason=(s:Season,r:Review,crop:string)=>cropCode(s.crop??'')===cropCode(crop)&&s.start_date===r.intent.target_start_date&&s.end_date===r.intent.target_end_date&&['PLANNED','ACTIVE'].includes(s.status);
+const scienceLabel=(s:string)=>({DIRECTLY_APPLICABLE:'直接适用',APPLICABLE_WITH_GOVERNED_TRANSFORM:'需受控转换',CALIBRATION_REQUIRED:'需要当地校准',BOUNDED_EXTRAPOLATION:'有界外推',UNRESOLVED:'未解决',CONFLICT:'存在冲突',NOT_RELEVANT:'与本问题无关',CONTEXT_REQUIRED:'需补充条件',NOT_APPLICABLE:'不适用'} as Record<string,string>)[s]??'待核对原生评价';
+// A blocked knowledge member with only crop.code=MISMATCH is an excluded other-crop source,
+// not a finding that this field has a scientific production conflict.
+const otherCropExcluded=(a:ScientificResult['assessments'][number])=>a.transport_status==='CONFLICT'&&a.runtime_use==='BLOCKED'&&a.conditions?.length===1&&a.conditions[0].semantic_id==='crop.code'&&a.conditions[0].status==='MISMATCH';
+const recordedScienceLabel=(a:ScientificResult['assessments'][number])=>otherCropExcluded(a)?'其他作物知识已排除':scienceLabel(a.transport_status);
+const valueText=(v:number|null|undefined,suffix:string)=>v==null?'未知':v.toLocaleString('zh-CN',{maximumFractionDigits:2})+suffix;
+const id=(x:string)=>/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(x);
+const part=(x:string)=>{if(!id(x))throw Error("标识无效");return encodeURIComponent(x);};
+const scalar=(v:string)=>{if(v.trim()==="")return null;const n=Number(v);if(!Number.isFinite(n)||n<0)throw Error("数值必须为非负有限数");return n;};
+const list=(v:string)=>v.split(/[,，]/).map(x=>x.trim()).filter(Boolean);
+type Form={name:string;season:string;priorities:Record<GoalKey,string>;yieldTarget:string;yieldBasis:YieldBasis|null;varietyCode:string;varietyTouched:boolean;area:string;areaTouched:boolean;irrigation:string;daily:string;currency:string;cost:string;pesticides:string;fertilizers:string;approval:string;night:boolean};
+const empty=():Form=>({name:"",season:"",priorities:{yield_priority:"medium",quality_priority:"medium",residue_priority:"medium",water_saving_priority:"medium",cost_priority:"medium"},yieldTarget:"",yieldBasis:null,varietyCode:"",varietyTouched:false,area:"",areaTouched:false,irrigation:"",daily:"",currency:"",cost:"",pesticides:"",fertilizers:"",approval:"",night:false});
+// Keep only manager-entered TEST_ONLY new-season draft inputs in the current browser tab.
+type PendingPlan={seasonId:string;requestId:string;start:string;end:string;form:Form};
+const pendingKey=(field:string)=>"geox-r2-test-plan-pending:"+field;
+function readPending(field:string):PendingPlan|null{
+ try{const raw=sessionStorage.getItem(pendingKey(field));if(!raw)return null;const p=JSON.parse(raw) as PendingPlan;
+ if(typeof p.seasonId!=="string"||typeof p.requestId!=="string"||!id(p.seasonId)||!id(p.requestId)||!/^\d{4}-\d{2}-\d{2}$/.test(p.start)||!/^\d{4}-\d{2}-\d{2}$/.test(p.end)||p.start>p.end||typeof p.form?.name!=="string"||!p.form.name.trim()||!p.form.yieldBasis||!["GRAIN_MAIZE","SILAGE_MAIZE"].includes(p.form.yieldBasis.product_type))return null;
+ const form={...p.form,varietyCode:typeof p.form.varietyCode==="string"?p.form.varietyCode:"",varietyTouched:p.form.varietyTouched===true};editable(form);return {...p,form};
+ }catch{return null;}
+}
+function rememberPending(field:string,p:PendingPlan|null){try{if(p)sessionStorage.setItem(pendingKey(field),JSON.stringify(p));else sessionStorage.removeItem(pendingKey(field));}catch{/* No browser storage: never automatically replay a write. */}}
+const asText=(v:number|null|undefined)=>v==null?"":String(v);
+const tonnesInput=(kg:number|null|undefined)=>kg==null?"":String(kg/1000);
+function formOf(p:Program):Form{const v=p.payload;return {name:v.name??"",season:v.season_id,priorities:{...v.goal_profile},yieldTarget:tonnesInput(v.targets?.yield_kg_per_ha),yieldBasis:v.targets?.yield_target_basis??null,varietyCode:v.variety_code??"",varietyTouched:false,area:asText(v.targets?.planned_area_ha),areaTouched:Object.prototype.hasOwnProperty.call(v.targets,"planned_area_ha"),irrigation:asText(v.targets?.seasonal_irrigation_mm),daily:asText(v.constraints.max_irrigation_mm_per_day),currency:v.budget?.currency??"",cost:asText(v.budget?.max_cost_total),pesticides:v.constraints.forbid_pesticide_classes.join(","),fertilizers:v.constraints.forbid_fertilizer_types.join(","),approval:v.constraints.manual_approval_required_for.join(","),night:v.constraints.allow_night_irrigation};}
+function editable(v:Form):Editable{
+ if(keys.some(k=>!["low","medium","high"].includes(v.priorities[k])))throw Error("请明确选择五项经营优先级");
+ const area=scalar(v.area);if(area!==null&&(area<=0||area>1e9))throw Error("计划面积必须为正数且不超过系统数值上限");
+ if(v.yieldBasis?.moisture_pct!=null&&(!Number.isFinite(v.yieldBasis.moisture_pct)||v.yieldBasis.moisture_pct<0||v.yieldBasis.moisture_pct>=100))throw Error("含水率必须在0至不足100%之间，未知可留空");
+ const cost=scalar(v.cost),currency=v.currency.trim().toUpperCase(),yieldTonnes=scalar(v.yieldTarget),yieldKg=yieldTonnes===null?null:yieldTonnes*1000;
+ if(yieldKg!==null&&!Number.isFinite(yieldKg))throw Error("目标产量超出数值范围");
+ if(v.yieldBasis&&(yieldKg===null||yieldKg<=0||yieldKg>1e9))throw Error("生产目标必须为正数且不超过系统数值上限");
+ if((cost!==null||currency)&&!/^[A-Z]{3}$/.test(currency))throw Error("预算必须指定三位币种代码");
+ const varietyCode=v.varietyCode.trim();if(varietyCode&&!id(varietyCode))throw Error("品种代码需使用种子标签或正式目录中的代码，且不得包含空格");
+ return { ...(varietyCode||v.varietyTouched?{variety_code:varietyCode||null}:{}),goal_profile:v.priorities as Editable["goal_profile"],targets:{yield_kg_per_ha:yieldKg,seasonal_irrigation_mm:scalar(v.irrigation),...(area!==null||v.areaTouched?{planned_area_ha:area}:{}),...(v.yieldBasis?{yield_target_basis:v.yieldBasis}:{})},constraints:{max_irrigation_mm_per_day:scalar(v.daily),forbid_pesticide_classes:list(v.pesticides),forbid_fertilizer_types:list(v.fertilizers),manual_approval_required_for:list(v.approval),allow_night_irrigation:v.night},budget:currency?{currency,max_cost_total:cost}:null};
+}
+// Use existing declared Program targets and constraints; no inferred field demand.
+const declaredVolume=(mm:number|null|undefined,area:number|null|undefined)=>mm==null||area==null||!Number.isFinite(mm)||!Number.isFinite(area)||area<=0||mm<0||!Number.isFinite(mm*area*10)?null:mm*area*10;
+function WaterPlanEditor({program,disabled,save,dirty}:{dirty:React.MutableRefObject<boolean>;program:Program;disabled:boolean;save:(seasonal:number|null,daily:number|null)=>Promise<void>}){
+ const savedSeason=program.payload.targets.seasonal_irrigation_mm,savedDaily=program.payload.constraints.max_irrigation_mm_per_day,area=program.payload.targets.planned_area_ha;
+ const [seasonal,setSeasonal]=React.useState(asText(savedSeason)),[daily,setDaily]=React.useState(asText(savedDaily));
+ const valid=(v:string)=>v.trim()===""||Number.isFinite(Number(v))&&Number(v)>=0&&Number(v)<=1e9;
+ const s=valid(seasonal)?scalar(seasonal):null,d=valid(daily)?scalar(daily):null;
+ const changed=s!==savedSeason||d!==savedDaily;
+ React.useLayoutEffect(()=>{dirty.current=seasonal!==asText(savedSeason)||daily!==asText(savedDaily);return()=>{dirty.current=false;};},[dirty,savedSeason,savedDaily,seasonal,daily]);
+ return <section aria-label="本季用水计划"><h3>本季用水计划</h3><p>按当前计划面积 {valueText(area," ha")} 换算经营声明；实际需水、可用水及许可仍须核实。</p>
+ <div className="r2FormGrid"><label>计划季灌溉目标 mm<input aria-label="计划季灌溉目标 mm" type="number" min="0" step="any" value={seasonal} disabled={disabled} onChange={e=>setSeasonal(e.target.value)}/></label><label>计划每日灌溉上限 mm<input aria-label="计划每日灌溉上限 mm" type="number" min="0" step="any" value={daily} disabled={disabled} onChange={e=>setDaily(e.target.value)}/></label></div>
+ <p>拟声明季节水量：{valueText(declaredVolume(s,area)," m³/season")}；拟声明每日上限：{valueText(declaredVolume(d,area)," m³/day")}。</p>
+ <p>已保存季节水量：{valueText(declaredVolume(savedSeason,area)," m³/season")}；已保存每日上限：{valueText(declaredVolume(savedDaily,area)," m³/day")}。</p>
+ <p>空值为未知，0为明确零值；修改仅保存计划约束的新版本，不代表灌溉方案或执行授权。已有有效报告引用将重新核对并关联。</p>
+ <button className="customerButton" type="button" disabled={disabled||!valid(seasonal)||!valid(daily)||!changed} onClick={()=>void save(s,d)}>保存本季用水计划</button>
+ </section>;
+}
+type WaterReferenceInput={program_fact_id:string;eta_mm:480|520|540;flow_m3_per_h:number|null;operating_hours_per_day:number|null};
+type WaterReference={field_id:string;program_id:string;program_fact_id:string;test_only:true;production_eligible:false;action_authority:false;declared_target_kg_per_ha:number|null;comparison_semantics:"NUMERIC_REFERENCE_ONLY_MOISTURE_BASIS_NOT_COMPARABLE";seasonal:{model:string;input:{area_ha:number;ym_t_per_ha:number;etm_mm:number;eta_mm:number};ky:number;source_url:string;source_locator:string;ya_t_per_ha:number;total_yield_t:number;test_only:true;field_forecast:false;production_eligible:false;action_authority:false;moisture_basis:"NOT_DECLARED";field_calibration:"NOT_ESTABLISHED";limitations:string[]};supply:{inputs:{flow_m3_per_h:number|null;operating_hours_per_day:number|null;covered_area_ha:number;source_label:string};volume_m3_per_day:number|null;equivalent_depth_mm_per_day:number|null;status:string;actual_supply_m3_per_day:null;water_demand_mm_per_day:null;water_deficit_mm_per_day:null;actual_et_mm_per_day:null;water_rights:"UNKNOWN";execution_authority:false;test_only:true}};
+function WaterReferenceView({program,disabled,calculate}:{program:Program;disabled:boolean;calculate:(i:WaterReferenceInput,accept:(x:WaterReference)=>void)=>void}){
+ const [eta,setEta]=React.useState<480|520|540>(520),[flow,setFlow]=React.useState(""),[hours,setHours]=React.useState(""),[result,setResult]=React.useState<WaterReference|null>(null),[showSeason,setShowSeason]=React.useState(false);
+ const alive=React.useRef(true);React.useEffect(()=>{alive.current=true;return()=>{alive.current=false;};},[]);
+ const area=program.payload.targets.planned_area_ha!;
+ const target=program.payload.targets.yield_kg_per_ha;
+ const finite=(v:number|null)=>v===null||Number.isFinite(v)&&v>=0;
+ const ready=(flow.trim()===""||Number.isFinite(Number(flow))&&Number(flow)>=0&&Number(flow)<=1e9)&&(hours.trim()===""||Number.isFinite(Number(hours))&&Number(hours)>=0&&Number(hours)<=24);
+ const submit=(research:boolean)=>{
+  setResult(null);setShowSeason(research);const input:WaterReferenceInput={program_fact_id:program.fact_id,eta_mm:research?eta:520,flow_m3_per_h:scalar(flow),operating_hours_per_day:scalar(hours)};
+  calculate(input,x=>{
+   const m=x?.seasonal,w=x?.supply;
+   if(!m||!w||x.field_id!==program.payload.field_id||x.program_id!==program.payload.program_id||x.program_fact_id!==program.fact_id||x.test_only!==true||x.production_eligible!==false||x.action_authority!==false||x.comparison_semantics!=="NUMERIC_REFERENCE_ONLY_MOISTURE_BASIS_NOT_COMPARABLE"||x.declared_target_kg_per_ha!==target||m.model!=="FAO56_EQ90_TABLE24_SEASONAL_MAIZE_REFERENCE_V1"||m.test_only!==true||m.field_forecast!==false||m.production_eligible!==false||m.action_authority!==false||m.moisture_basis!=="NOT_DECLARED"||m.field_calibration!=="NOT_ESTABLISHED"||m.input?.area_ha!==area||m.input.eta_mm!==input.eta_mm||!Number.isFinite(m.ya_t_per_ha)||!Number.isFinite(m.total_yield_t)||w.test_only!==true||w.execution_authority!==false||w.water_rights!=="UNKNOWN"||w.inputs?.covered_area_ha!==area||w.inputs.flow_m3_per_h!==input.flow_m3_per_h||w.inputs.operating_hours_per_day!==input.operating_hours_per_day||w.actual_supply_m3_per_day!==null||w.water_demand_mm_per_day!==null||w.water_deficit_mm_per_day!==null||w.actual_et_mm_per_day!==null||!finite(w.volume_m3_per_day)||!finite(w.equivalent_depth_mm_per_day))throw Error("水分参考回执范围或语义不符");
+   if(alive.current)setResult(x);
+  });
+ };
+ return <ProductSectionCard title="供水资源声明"><section aria-label="季节水分与供水资源参考">
+  <p>按已保存计划面积 {valueText(area," ha")} 计算声明设施供水容量，不代表实际供水、水权或灌溉需求；本次输入尚不持久化。</p>
+  <div className="r2FormGrid">  <label>声明供水流量 m³/h<input aria-label="声明供水流量 m³/h" type="number" min="0" step="any" value={flow} disabled={disabled} onChange={e=>{setFlow(e.target.value);setResult(null);}}/></label>
+  <label>声明每日可供水小时<input aria-label="声明每日可供水小时" type="number" min="0" max="24" step="any" value={hours} disabled={disabled} onChange={e=>{setHours(e.target.value);setResult(null);}}/></label></div>
+  <p>供水输入可留空，未知不会变为零；按声明容量计算，不视为实供水或水权。</p>
+  <button className="customerButton" type="button" disabled={disabled||!ready} onClick={()=>submit(false)}>计算声明供水容量</button>
+  {result&&<div aria-label="供水计算结果"><h3>声明供水容量</h3><p>每日理论供水：{valueText(result.supply.volume_m3_per_day," m³/day")}</p><p>计划面积等效水深：{valueText(result.supply.equivalent_depth_mm_per_day," mm/day")}</p><p>实际供应、实际蒸散、需水、缺水和水权：未知。供水容量不等于 ETa，不外推短期预测。</p>{program.payload.constraints.max_irrigation_mm_per_day!=null&&result.supply.equivalent_depth_mm_per_day!=null&&<p>按设施声明和已保存每日上限取较小值：{valueText(Math.min(program.payload.constraints.max_irrigation_mm_per_day,result.supply.equivalent_depth_mm_per_day)," mm/day")}（仅理论上界，非实际可用量或科学需水）。</p>}</div>}
+  <details className="r2Research"><summary>独立研究情景 · TEST_ONLY（非经理生产参数）</summary><p>研究参考不代表本田预测、需水或执行建议。</p><label>季节蒸散参考情景<select aria-label="季节蒸散参考情景" value={eta} disabled={disabled} onChange={e=>{setEta(Number(e.target.value) as 480|520|540);setResult(null);}}><option value={480}>较低季节蒸散 · 480 mm</option><option value={520}>中间季节蒸散 · 520 mm</option><option value={540}>较高季节蒸散 · 540 mm</option></select></label>
+  <button className="customerButton" type="button" disabled={disabled||!ready} onClick={()=>submit(true)}>计算水分与供水参考</button>
+  {result&&showSeason&&<div aria-label="水分与供水计算结果"><h3>季节产量参考</h3><p>情景产量：{valueText(result.seasonal.ya_t_per_ha," t/ha")} · {valueText(result.seasonal.total_yield_t," t")}</p><p>已保存目标：{valueText(target==null?null:target/1000," t/ha")}；含水率口径未建立，不据此判定目标可实现性。</p><p>参考参数：Ym {result.seasonal.input.ym_t_per_ha} t/ha、ETm {result.seasonal.input.etm_mm} mm、ETa {result.seasonal.input.eta_mm} mm、Ky {result.seasonal.ky}。</p><p><a href="https://www.fao.org/4/x0490e/x0490e0e.htm" target="_blank" rel="noreferrer">FAO-56 第8章式90 / 表24</a>；当地品种、生育阶段及其他胁迫未校准。</p>
+  <p>计算仅供研究，未写入计划、资料或执行任务；调整输入后需重新计算。</p></div>}</details>
+ </section></ProductSectionCard>;
+}
+class ReadError extends Error{constructor(message:string,readonly status:number,readonly unknownWrite:boolean){super(message);}}
+export default function ManagerDecisionWorkbenchV1({sessionKey,transport}:{sessionKey:string;transport:ManagerTransport}){return <LandSelection key={sessionKey} transport={transport}/>;}
+type FieldPanel="overview"|"land"|"plan"|"data"|"resources"|"science"|"work"|"compare";
+// Reuse the existing per-field Program reader; no tenant-wide resource endpoint or derived authority.
+type FarmSavedWork={fact_id:string;created_at:string;draft:{work_id:string;scope:{field_id:string};program_id:string;program_fact_id:string;season_id:string;reason:string;responsible_party:string|null;declared_work_window?:{start_date:string;end_date:string};declared_resource_need?:string;production_measure?:{kind:string};persisted:true;action_authority:false;test_only:true;production_eligible:false}};
+type FieldWeatherPoint={time_utc:string;temperature_c:number;rainfall_mm:number};
+type FieldWeatherDisplay={source:string;issue:string|null;read:string;points:FieldWeatherPoint[];label:string};
+function FieldWeatherReadView({field,boundary,transport}:{field:string;boundary:Boundary|null;transport:ManagerTransport}){
+ const [view,setView]=React.useState<FieldWeatherDisplay|null>(null),[status,setStatus]=React.useState("正在核对田块天气"),[refresh,setRefresh]=React.useState(0);
+ React.useEffect(()=>{
+  let live=true,seq=0,timer:ReturnType<typeof setTimeout>|undefined;
+  const read=async()=>{const n=++seq;setView(null);if(document.visibilityState==="hidden")return;
+   if(!boundary?.geometry||boundary.field_id!==field||boundary.geometry_updated_ts_ms==null){setStatus("登记有效边界后才能读取田块天气。");return;}
+   setStatus("正在核对田块天气");
+   try{
+    const response=await transport("/api/v1/manager/fields/"+part(field)+"/weather-context",{method:"GET",cache:"no-store",redirect:"error",headers:{accept:"application/json"}});
+    if(!response.ok)throw new ManagerApiError("FIELD_WEATHER_READ",response.status,false);
+    const x=await response.json(),w=x.weather;
+    if(x.ok!==true||x.field_id!==field||x.action_authority!==false)throw Error("天气读取范围不符");
+    if(!live||n!==seq||String(document.visibilityState)==="hidden")return;
+    if(x.status==="UNAVAILABLE"){setStatus("当前田块天气来源未授权、未配置、过期或暂不可用。");return;}
+    if(x.status!=="AVAILABLE"||!w||w.semantics!=="MODEL_GRID_ESTIMATES_NOT_FIELD_OBSERVATIONS")throw Error("尚无可展示的当前田块网格预报。");
+    const knmi=w.source==="KNMI_UWCW_RETAINED_POINT_FORECAST";
+    if(knmi&&(w.scope?.field_id!==field||String(w.boundary_version)!==String(boundary.geometry_updated_ts_ms)||w.test_only!==true||w.production_authorized!==false||w.action_authority!==false||w.source_latest_status!=="NOT_ESTABLISHED"||w.scientific_qualification!=="NOT_ESTABLISHED"||!Array.isArray(w.forecast_points)||w.forecast_points.length!==60||!Array.isArray(w.remaining_forecast_points)))throw Error("天气来源或边界版本不符");
+    if(!knmi&&w.source!=="OPEN_METEO_FORECAST_GRID")throw Error("天气来源不在本页支持范围。");
+    const raw=knmi?w.remaining_forecast_points:w.future;
+    const retrieved=knmi?w.read_at:w.retrieved_at;
+    if(!Array.isArray(raw)||raw.length>60||!Number.isFinite(Date.parse(retrieved))||knmi&&!Number.isFinite(Date.parse(w.provider_issue_time)))throw Error("天气时间范围不符");
+    const points:FieldWeatherPoint[]=raw.map((p:any,i:number)=>{const rain=knmi?p.rainfall_mm:p.precipitation_mm;if(!Number.isFinite(Date.parse(p.time_utc))||!Number.isFinite(p.temperature_c)||!Number.isFinite(rain)||rain<0||i>0&&Date.parse(p.time_utc)-Date.parse(raw[i-1].time_utc)!==3600000)throw Error("天气预报点不完整");return {time_utc:p.time_utc,temperature_c:p.temperature_c,rainfall_mm:rain};}).filter(p=>Date.parse(p.time_utc)>Date.now());
+    if(!points.length){setStatus("已有来源未包含尚未到期的预报。");return;}
+    setView({source:knmi?"KNMI UWCW ha43":"Open-Meteo",issue:w.provider_issue_time??null,read:retrieved,points,label:knmi?"模型液态降雨；原一小时累计区间端点未核实，非实测降雨。":"模型网格降水估算，非实测降雨。"});
+    setStatus("已读取当前田块适用的网格预报；尚未证明为最新发布。");
+   }catch(e){if(live&&n===seq){setView(null);setStatus(e instanceof ManagerApiError&&e.status===403?"当前无田块天气读取权限":e instanceof ManagerApiError&&e.status===401?"登录已失效":e instanceof ManagerApiError&&e.status===404?"当前服务尚未配置田块天气入口。":"田块天气暂不可读取或来源不匹配。");}}
+   finally{if(live&&n===seq&&String(document.visibilityState)!=="hidden")timer=setTimeout(()=>void read(),60000);}
+  };
+  const visible=()=>{++seq;if(timer!==undefined)clearTimeout(timer);setView(null);setStatus("返回后重新核对天气权限及来源");if(document.visibilityState!=="hidden")void read();};
+  document.addEventListener("visibilitychange",visible);void read();return()=>{live=false;++seq;if(timer!==undefined)clearTimeout(timer);document.removeEventListener("visibilitychange",visible);};
+ },[field,boundary?.geometry_updated_ts_ms,boundary?.field_updated_ts_ms,transport,refresh]);
+ return <section aria-label="田块天气预报"><h3>田块天气</h3><p role="status">{status}</p><button type="button" className="customerButton" onClick={()=>setRefresh(n=>n+1)}>刷新天气资料</button>
+ {view&&<><p>来源：{view.source} · 发布时点（UTC）：{view.issue??"未知"} · 读取时间：{view.read}</p><div className="r2Metrics"><div><span>未来首个小时气温</span><strong>{view.points[0].temperature_c.toFixed(1)} °C</strong></div><div><span>未来预报前24个时点气温范围</span><strong>{Math.min(...view.points.slice(0,24).map(p=>p.temperature_c)).toFixed(1)} — {Math.max(...view.points.slice(0,24).map(p=>p.temperature_c)).toFixed(1)} °C</strong></div></div><p>{view.label} 预报不代表全田实测、土温、有效降雨或科学作业窗口。</p><details><summary>逐小时预报（UTC，剩余 {view.points.length} 点）</summary><table><thead><tr><th>预报时点</th><th>气温 °C</th><th>降雨/降水 mm</th></tr></thead><tbody>{view.points.map(p=><tr key={p.time_utc}><td>{p.time_utc}</td><td>{p.temperature_c.toFixed(1)}</td><td>{p.rainfall_mm.toFixed(2)}</td></tr>)}</tbody></table></details></>}
+ </section>;
+}
+
+
+type PassiveFieldWorkIntent={work_id:string;request_id:string;expected_fact_id:string|null;correction_reason:string|null;title:string;kind:"INSPECTION"|"SAMPLING"|"MAINTENANCE"|"OTHER";status:"PLANNED"|"COMPLETED"|"CANCELLED";planned_on:string|null;actual_on:string|null;responsible_label:string|null;result:string|null};
+type PassiveFieldWorkRow={fact_id:string;occurred_at:string;actor_id:string;intent:PassiveFieldWorkIntent};
+type PassiveFieldWorkRead={field_id:string;current:PassiveFieldWorkRow[];versions:PassiveFieldWorkRow[];semantics:"MANAGER_DECLARED_PASSIVE_FIELD_WORK_ONLY";action_authority:false};
+const passiveKinds={INSPECTION:"巡田检查",SAMPLING:"取样",MAINTENANCE:"维护",OTHER:"其他工作"} as const;
+const passiveStates={PLANNED:"待完成",COMPLETED:"已记录完成",CANCELLED:"已取消"} as const;
+const emptyPassive=()=>({title:"",kind:"INSPECTION" as PassiveFieldWorkIntent["kind"],status:"PLANNED" as PassiveFieldWorkIntent["status"],planned_on:"",actual_on:"",responsible_label:"",result:"",correction_reason:""});
+function PassiveFieldWorkView({field,transport,summary=false,onOpen}:{field:string;transport:ManagerTransport;summary?:boolean;onOpen?:()=>void}){
+ const path="/api/v1/manager/fields/"+part(field)+"/work-records",key="geox-field-work-pending:"+field;
+ const [view,setView]=React.useState<PassiveFieldWorkRead|null>(null),[status,setStatus]=React.useState("正在核对日常工作"),[editing,setEditing]=React.useState(false),[busy,setBusy]=React.useState(false),[base,setBase]=React.useState<PassiveFieldWorkRow|null>(null),[form,setForm]=React.useState(emptyPassive);
+ const [pending,setPending]=React.useState(()=>{try{return sessionStorage.getItem(key)??"";}catch{return "";}});
+ const pendingRef=React.useRef(pending),live=React.useRef(false),generation=React.useRef(0),writing=React.useRef(false);
+ const mark=(v:string)=>{pendingRef.current=v;if(live.current)setPending(v);try{if(v)sessionStorage.setItem(key,v);else sessionStorage.removeItem(key);}catch{/* Never auto-replay. */}};
+ const get=async()=>{const x=await readIntakeRequest<PassiveFieldWorkRead>(transport,"GET",path);
+  if(x.field_id!==field||x.semantics!=="MANAGER_DECLARED_PASSIVE_FIELD_WORK_ONLY"||x.action_authority!==false||!Array.isArray(x.current)||!Array.isArray(x.versions)||[...x.current,...x.versions].some(r=>!id(r.fact_id)||!id(r.intent?.work_id)||!id(r.intent.request_id)||typeof r.intent.title!=="string"||!Object.prototype.hasOwnProperty.call(passiveKinds,r.intent.kind)||!Object.prototype.hasOwnProperty.call(passiveStates,r.intent.status))||x.current.some(r=>!x.versions.some(v=>v.fact_id===r.fact_id))||new Set(x.current.map(r=>r.intent.work_id)).size!==x.current.length)throw Error("工作记录范围或版本不符");
+  return x;};
+ const read=async()=>{const g=++generation.current;try{const x=await get();if(!live.current||g!==generation.current||document.visibilityState==="hidden")return;setView(x);
+  if(pendingRef.current){if(x.versions.some(r=>r.intent.request_id===pendingRef.current)){mark("");setEditing(false);setStatus("工作已保存并回读确认");}else setStatus("上次保存结果尚未确认，请勿重复登记。");}
+  else setStatus(x.current.length?"已读取日常工作":"授权范围内尚无日常工作记录");
+ }catch(e){if(live.current&&g===generation.current){setView(null);setStatus(e instanceof ManagerApiError&&e.status===404?"当前服务尚未接通日常工作入口。":e instanceof ManagerApiError&&e.status===403?"当前无日常工作读取权限。":intakeError(e));if(e instanceof ManagerApiError&&(e.status===401||e.status===403))setEditing(false);}}};
+ React.useEffect(()=>{live.current=true;void read();const visible=()=>{++generation.current;setView(null);setStatus("返回后重新核对日常工作权限");if(document.visibilityState!=="hidden"&&!writing.current)void read();};document.addEventListener("visibilitychange",visible);const timer=setInterval(()=>{if(document.visibilityState!=="hidden"&&!writing.current)void read();},10000);return()=>{live.current=false;++generation.current;clearInterval(timer);document.removeEventListener("visibilitychange",visible);};},[field,transport]);
+ const edit=(r:PassiveFieldWorkRow|null)=>{setBase(r);setForm(r?{title:r.intent.title,kind:r.intent.kind,status:r.intent.status,planned_on:r.intent.planned_on??"",actual_on:r.intent.actual_on??"",responsible_label:r.intent.responsible_label??"",result:r.intent.result??"",correction_reason:""}:emptyPassive());setEditing(true);};
+ const ready=!!form.title.trim()&&(!base||!!form.correction_reason.trim())&&(form.status!=="COMPLETED"||!!form.actual_on&&!!form.result.trim());
+ const save=async()=>{if(!view||!ready||writing.current||pendingRef.current)return;writing.current=true;setBusy(true);++generation.current;
+  let request="",ack=false;try{const fresh=await get();if(!live.current||document.visibilityState==="hidden")return;
+   if(base&&fresh.current.find(r=>r.intent.work_id===base.intent.work_id)?.fact_id!==base.fact_id){setView(fresh);throw Error("工作版本已变化，请重新核对后修改。");}
+   if(fresh.versions.length>=200)throw Error("当前工作档案已达到既有测试容量限制。");
+   request=crypto.randomUUID();const work_id=base?.intent.work_id??crypto.randomUUID();
+   const body:PassiveFieldWorkIntent={work_id,request_id:request,expected_fact_id:base?.fact_id??null,correction_reason:base?form.correction_reason.trim():null,title:form.title.trim(),kind:form.kind,status:form.status,planned_on:form.planned_on||null,actual_on:form.status==="COMPLETED"?form.actual_on:null,responsible_label:form.responsible_label.trim()||null,result:form.result.trim()||null};
+   mark(request);const receipt=await readIntakeRequest<{fact_id:string}>(transport,"POST",path,body);ack=true;const confirmed=await get();
+   if(!id(receipt.fact_id)||!confirmed.versions.some(r=>r.fact_id===receipt.fact_id&&r.intent.request_id===request&&r.intent.work_id===work_id&&r.intent.status===body.status)||!confirmed.current.some(r=>r.intent.work_id===work_id))throw Error("未取得匹配保存回执。");
+   mark("");if(live.current){setView(String(document.visibilityState)==="hidden"?null:confirmed);setEditing(false);setBase(null);setStatus("工作已保存并回读确认");}
+  }catch(e){if(request&&!ack&&e instanceof ManagerApiError&&[400,403,404,409].includes(e.status)&&!e.unknownWrite)mark("");if(live.current){if(e instanceof ManagerApiError&&(e.status===401||e.status===403)){setView(null);setEditing(false);}setStatus(pendingRef.current?"保存结果尚未确认，请重新读取，不要重复登记。":intakeError(e));}}
+  finally{writing.current=false;if(live.current)setBusy(false);}
+ };
+ const change=<K extends keyof typeof form>(k:K,v:(typeof form)[K])=>setForm(old=>({...old,[k]:v}));
+ return <section aria-label={summary?"田块独立日常工作摘要":"田块独立日常工作"}><h3>田块日常工作</h3><p role="status">{status}</p><p>巡田、采样、维护及其他经理记录，不依赖生产季；不派发任务，不代表独立核验的执行证据。</p>
+ {view&&[...view.current].sort((a,b)=>b.occurred_at.localeCompare(a.occurred_at)).slice(0,summary?3:200).map(r=><article className="r2WorkSummary" key={r.fact_id}><strong>{r.intent.title}</strong><p>{passiveKinds[r.intent.kind]} · {passiveStates[r.intent.status]} · 计划日期 {r.intent.planned_on??"待确定"} · 负责人 {r.intent.responsible_label??"未指定"}</p>{r.intent.actual_on&&<p>经理记录完成：{r.intent.actual_on} · {r.intent.result}</p>}{!summary&&<><button type="button" className="customerButton" disabled={busy||!!pending||editing} onClick={()=>edit(r)}>更新工作记录</button><details><summary>历史版本</summary>{view.versions.filter(v=>v.intent.work_id===r.intent.work_id).map(v=><p key={v.fact_id}>{v.occurred_at} · {passiveStates[v.intent.status]} · {v.intent.correction_reason??"首次登记"}</p>)}</details></>}</article>)}
+ {summary?<>{view&&view.current.length>3&&<p>还有 {view.current.length-3} 条记录。</p>}<button type="button" className="customerButton" onClick={onOpen}>查看或登记日常工作</button></>:<><button type="button" className="customerButton" disabled={busy} onClick={()=>void read()}>刷新日常工作</button>{view&&!editing&&<button type="button" className="customerButton" disabled={busy||!!pending} onClick={()=>edit(null)}>登记日常工作</button>}
+ {view&&editing&&<section aria-label="日常工作登记"><label>工作名称<input aria-label="工作名称" maxLength={1000} value={form.title} disabled={busy} onChange={e=>change("title",e.target.value)}/></label><label>工作类型<select aria-label="工作类型" value={form.kind} disabled={busy} onChange={e=>change("kind",e.target.value as PassiveFieldWorkIntent["kind"])}>{Object.entries(passiveKinds).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></label><label>工作状态<select aria-label="工作状态" value={form.status} disabled={busy} onChange={e=>change("status",e.target.value as PassiveFieldWorkIntent["status"])}>{Object.entries(passiveStates).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></label><label>计划日期<input aria-label="日常工作计划日期" type="date" value={form.planned_on} disabled={busy} onChange={e=>change("planned_on",e.target.value)}/></label><label>负责人<input aria-label="日常工作负责人" maxLength={1000} value={form.responsible_label} disabled={busy} onChange={e=>change("responsible_label",e.target.value)}/></label>{form.status==="COMPLETED"&&<label>实际完成日期<input aria-label="日常工作完成日期" type="date" value={form.actual_on} disabled={busy} onChange={e=>change("actual_on",e.target.value)}/></label>}<label>经理记录说明或结果<textarea aria-label="日常工作结果" maxLength={1000} value={form.result} disabled={busy} onChange={e=>change("result",e.target.value)}/></label>{base&&<label>更正或更新原因<input aria-label="日常工作更新原因" maxLength={1000} value={form.correction_reason} disabled={busy} onChange={e=>change("correction_reason",e.target.value)}/></label>}<p>服务端独立验证写入权限及版本，保存不构成派发或执行授权。</p><button type="button" className="customerButton" disabled={busy||!!pending||!ready} onClick={()=>void save()}>确认保存日常工作</button><button type="button" className="customerButton" disabled={busy||!!pending} onClick={()=>setEditing(false)}>取消编辑</button></section>}</>}
+ </section>;
+}
+
+function FarmSavedWorkList({land,program,transport,onOpen}:{land:ManagedField;program:Program;transport:ManagerTransport;onOpen:(work:boolean)=>void}){
+ const [lanes,setLanes]=React.useState<{kind:"soil-work"|"production-measures";status:string;rows:FarmSavedWork[]}[]>([]);
+ React.useEffect(()=>{
+  let live=true,seq=0;
+  const read=async()=>{const n=++seq;if(document.visibilityState==="hidden")return;
+   const next:typeof lanes=[];
+   for(const kind of ["soil-work","production-measures"] as const){
+    if(!live||n!==seq)return;
+    try{const rows=await readIntakeRequest<FarmSavedWork[]>(transport,"GET","/api/v1/manager/fields/"+part(land.field_id)+"/programs/"+part(program.payload.program_id)+"/"+kind);
+     if(!Array.isArray(rows)||rows.some(w=>!id(w.fact_id)||w.draft?.work_id!==w.fact_id||w.draft.scope?.field_id!==land.field_id||w.draft.program_id!==program.payload.program_id||w.draft.season_id!==program.payload.season_id||!id(w.draft.program_fact_id)||w.draft.persisted!==true||w.draft.action_authority!==false||w.draft.test_only!==true||w.draft.production_eligible!==false||typeof w.draft.reason!=="string"||kind==="production-measures"&&!Object.prototype.hasOwnProperty.call(o5KindLabels,w.draft.production_measure?.kind??"")))throw Error("工作记录范围不符");
+     next.push({kind,status:rows.length?"已保存草案":"授权范围内无此类草案",rows});
+    }catch(e){if(e instanceof ManagerApiError&&e.status===401){if(live&&n===seq)setLanes([]);return;}next.push({kind,status:intakeError(e),rows:[]});}
+   }
+   if(live&&n===seq&&String(document.visibilityState)!=="hidden")setLanes(next);
+  };
+  const visible=()=>{++seq;setLanes([]);if(document.visibilityState!=="hidden")void read();};
+  document.addEventListener("visibilitychange",visible);void read();const timer=setInterval(()=>void read(),10000);
+  return()=>{live=false;++seq;clearInterval(timer);document.removeEventListener("visibilitychange",visible);};
+ },[land.field_id,program.payload.program_id,program.fact_id,transport]);
+ return <section aria-label="已保存计划工作"><h4>已保存工作记录</h4>{!lanes.length&&<p>正在核对授权工作记录，或会话需恢复。</p>}{lanes.map(l=><section key={l.kind}><p>{l.kind==="soil-work"?"资料工作":"生产措施"}：{l.status}</p>{l.rows.slice(0,5).map(w=><article className="r2WorkSummary" key={w.fact_id}><strong>{l.kind==="soil-work"?"土壤调查与检测":o5KindLabels[w.draft.production_measure!.kind as O5Kind]}</strong><p>{w.draft.reason} · {w.draft.program_fact_id===program.fact_id?"当前计划版本":"历史计划版本"}</p><p>{w.draft.declared_work_window?w.draft.declared_work_window.start_date+" — "+w.draft.declared_work_window.end_date:"日期待确定"} · 负责人 {w.draft.responsible_party??"待确定"}</p>{w.draft.declared_resource_need&&<p>资源安排：{w.draft.declared_resource_need}</p>}<p>已保存草案；实际执行与反馈状态请打开原记录核对。</p><button type="button" className="customerButton" onClick={()=>onOpen(l.kind==="soil-work")}>{l.kind==="soil-work"?"打开工作清单":"打开生产方案"}</button></article>)}{l.rows.length>5&&<p>另有 {l.rows.length-5} 条，打开原计划查看。</p>}</section>)}</section>;
+}
+
+function FarmPlanReadView({lands,transport,mode,onOpen}:{lands:ManagedField[];transport:ManagerTransport;mode:"annual"|"resources"|"summary";onOpen:(field:string,program:string,work?:boolean)=>void}){
+ const [year,setYear]=React.useState(String(new Date().getFullYear()));
+ const [rows,setRows]=React.useState<{land:ManagedField;data:Inputs|null;status:string}[]|null>(null);
+ const [busy,setBusy]=React.useState(false);
+ const generation=React.useRef(0);
+ React.useEffect(()=>()=>{generation.current++;},[]);
+ const read=async()=>{
+  if(busy)return;
+  const g=++generation.current;setRows(null);setBusy(true);
+  const next:NonNullable<typeof rows>=[];
+  try{
+   // Re-read actual authorization before each bounded batch. Every Program read also enforces its own grant.
+   const inventory=await managerApi(transport).lands();
+   const allowed=inventory.fields.filter(f=>lands.some(l=>l.field_id===f.field_id));
+   if(allowed.length!==lands.length||new Set(allowed.map(f=>f.field_id)).size!==allowed.length)throw Error("授权田块范围已变化");
+   for(const land of allowed.slice(0,20)){
+    if(g!==generation.current)return;
+    try{
+     const response=await transport("/api/v1/manager/fields/"+part(land.field_id)+"/programs",{method:"GET",cache:"no-store",redirect:"error",headers:{accept:"application/json"}});
+     if(response.status===401){if(g===generation.current)setRows(null);return;}
+     if(!response.ok){next.push({land,data:null,status:response.status===403?"当前无读取权限":"暂不可读取"});continue;}
+     const x=await response.json(),d=x.item as Inputs;
+     if(x.ok!==true||x.test_only!==true||x.production_eligible!==false||x.action_authority!==false||!d||d.field_id!==land.field_id||!Array.isArray(d.seasons)||!Array.isArray(d.programs)||d.programs.some(p=>p.payload.field_id!==land.field_id||!id(p.payload.program_id)||!id(p.fact_id)))throw Error("范围或回执不符");
+     next.push({land,data:d,status:"已读取"});
+    }catch{next.push({land,data:null,status:"暂不可读取"});}
+   }
+   if(g===generation.current)setRows(next);
+  }catch{if(g===generation.current)setRows(lands.slice(0,20).map(land=>({land,data:null,status:"授权清单暂不可核对"})));}
+  finally{if(g===generation.current)setBusy(false);}
+ };
+ React.useEffect(()=>{void read();},[]);
+ const matches=(season:Season|undefined)=>{if(!season?.start_date||!season.end_date)return null;return season.start_date<=year+"-12-31"&&season.end_date>=year+"-01-01";};
+ if(mode==="summary")return <div className="gxQueue" aria-live="polite">{!rows&&<p>正在核对各田块的计划…</p>}{rows?.map(({land,data,status})=><article key={land.field_id}><strong>{land.name}</strong>{!data?<p>{status}</p>:!data.programs.length?<button type="button" onClick={()=>onOpen(land.field_id,"")}>暂无已保存计划 · 制定计划 ›</button>:data.programs.map((p,i)=><div key={p.payload.program_id}><div className="gxPlanLinks"><button type="button" onClick={()=>onOpen(land.field_id,p.payload.program_id)}>{p.payload.name||cropName(p.payload.crop_code)} · {p.payload.status==="DRAFT"?"草案":"查看计划"} ›</button><button type="button" onClick={()=>onOpen(land.field_id,p.payload.program_id,true)}>查看工作 ›</button></div>{i<3?<FarmSavedWorkList key={p.fact_id} land={land} program={p} transport={transport} onOpen={work=>onOpen(land.field_id,p.payload.program_id,work)}/>:<p>打开计划查看已保存工作。</p>}</div>)}</article>)}{lands.length>20&&<p>仅核对前 20 块，其余请从目录打开。</p>}</div>;
+ return <section aria-label={mode==="annual"?"授权田块年度计划清单":"已保存资源声明清单"}>
+  <h3>{mode==="annual"?"已保存的年度生产计划":"预算与用水计划"}</h3><details><summary>统计范围与限制</summary><p>按当前授权逐田块读取，最多20块；只列实际记录，不汇总不同商品、币种或重叠作物季。{mode==="resources"?"预算与用水目标是经理声明，不是库存、可用水量或执行授权。":""}</p></details>
+  {mode==="annual"&&<label>计划年度<input aria-label="计划年度" type="number" min="1900" max="9999" value={year} onChange={e=>setYear(e.target.value)}/></label>}
+  <button type="button" className="customerButton" disabled={busy||!lands.length} onClick={()=>void read()}>{busy?"正在读取计划…":"刷新计划"}</button>
+  {lands.length>20&&<p>仅显示前20块，另外 {lands.length-20} 块未在此批读取；可单独选择田块。</p>}
+  {!rows&&!busy&&<p>尚未读取本次清单。</p>}
+  {rows?.map(({land,data,status})=><article className="r2WorkSummary" key={land.field_id}>{mode==="annual"&&<h3>{land.name}</h3>}{!data&&<p>{status}</p>}{data&&<>
+   {mode==="annual"&&!/^\d{4}$/.test(year)?<p>请输入四位年度。</p>:<>
+    {mode==="annual"&&data.seasons.filter(season=>matches(season)!==false).map(season=><p key={season.season_id}>{cropName(season.crop)} · {season.start_date??"开始日期待确认"} — {season.end_date??"结束日期待确认"} · {season.status}{matches(season)===null?" · 年度归属待确认":""}</p>)}
+    {data.programs.filter(p=>mode==="resources"||matches(data.seasons.find(v=>v.season_id===p.payload.season_id))!==false).map(p=>{
+     const v=p.payload,season=data.seasons.find(x=>x.season_id===v.season_id),area=v.targets.planned_area_ha,yieldKg=v.targets.yield_kg_per_ha;
+     return <section aria-label="已保存田块计划" key={v.program_id}><h4>{v.name??cropName(v.crop_code)}</h4><p>{cropName(v.crop_code)} · {v.status==="DRAFT"?"草案":v.status} · {season?.start_date??"开始日期待确认"} — {season?.end_date??"结束日期待确认"}</p>
+      {mode==="annual"?<dl><dt>计划面积</dt><dd>{valueText(area," ha")}</dd><dt>目标单产</dt><dd>{valueText(yieldKg==null?null:yieldKg/1000," t/ha")}</dd><dt>目标总产量（声明）</dt><dd>{valueText(area!=null&&yieldKg!=null&&Number.isFinite(area*yieldKg)?area*yieldKg/1000:null," t")}</dd><dt>商品及计量口径</dt><dd>{v.targets.yield_target_basis?productLabels[v.targets.yield_target_basis.product_type]+" · 含水率 "+(v.targets.yield_target_basis.moisture_pct==null?"待确认":v.targets.yield_target_basis.moisture_pct+"%"):"待确认"}</dd></dl>:<dl><dt>预算上限</dt><dd>{valueText(v.budget?.max_cost_total," "+(v.budget?.currency??""))}</dd><dt>季节灌溉目标</dt><dd>{valueText(v.targets.seasonal_irrigation_mm," mm")}</dd><dt>每日灌溉上限</dt><dd>{valueText(v.constraints.max_irrigation_mm_per_day," mm")}</dd><dt>禁止投入品</dt><dd>农药：{v.constraints.forbid_pesticide_classes.join("、")||"未声明"}；肥料：{v.constraints.forbid_fertilizer_types.join("、")||"未声明"}</dd></dl>}
+      <button type="button" className="customerButton" onClick={()=>onOpen(land.field_id,v.program_id)}>{mode==="annual"?"打开此田块计划":"查看此计划的资源约束"}</button></section>;
+    })}
+    {data.programs.filter(p=>mode==="resources"||matches(data.seasons.find(v=>v.season_id===p.payload.season_id))!==false).length===0&&<p>本次读取未返回{mode==="annual"?"该年度或日期待确认的":""}计划。</p>}
+   </>}</>}</article>)}
+ </section>;
+}
+
+type FarmResourceWindow={start:string;end:string;status:string};
+type FarmResourceCommitment={start:string;end:string;kind:string;source_ref:string};
+type FarmResourceValidity={from:string;until:string};
+type FarmResourceStockDetail={product_kind:string;crop_code:string|null;variety_name:string|null;label_version:string|null;label_composition:string|null;package_content:{quantity:number;unit:string}|null;count_basis:string|null;nutrient_mass_pct:{n:number|null;p2o5:number|null;k2o:number|null}|null;validity:FarmResourceValidity|null;applicable_measures:string[]|null};
+type FarmResourceRow={resource_id:string;kind:"PERSONNEL"|"EQUIPMENT"|"STOCK"|"WATER";name:string;source_ref:string;source_date:string;source_kind:string;field_refs:string[];availability?:FarmResourceWindow[]|null;declared_commitments?:FarmResourceCommitment[]|null;skills?:string[]|null;applicable_measures?:string[]|null;capacity?:{quantity:number;unit:string}|null;equipment_type?:string|null;lot_ref?:string|null;location?:string|null;counted_on?:string|null;implementation?:FarmResourceStockDetail|null;reported_quota_m3?:number|null;quota_period_start?:string|null;quota_period_end?:string|null;permit_ref?:string|null;validity?:FarmResourceValidity|null;declared_irrigation_efficiency?:number|null;quantity?:number|null;unit?:string|null;product_label?:string;condition?:string;water_source?:string|null;flow_m3_per_h?:number|null;personnel_kind?:string;[key:string]:unknown};
+type FarmResourceRead={anchor_field_id:string;current:{fact_id:string;intent:{request_id:string;resources:FarmResourceRow[]}}|null;versions:{fact_id:string;request_id:string;occurred_at?:string;correction_reason?:string|null}[];implementation_inputs:{source_fact_id:string;resources:{resource_id:string;declared_quantity:{quantity:number;unit:string}|null;actual_available_quantity:null;reserved_quantity:null;actual_consumed_quantity:null;action_authority:false}[]}|null;semantics:string;farm_identity:string;availability_verification:string;allocation:string;action_authority:false};
+const farmResourceNames={PERSONNEL:"人员",EQUIPMENT:"设备",STOCK:"库存",WATER:"供水"} as const;
+// This is an edit of the existing declaration, never a new resource identity.
+type FarmResourceForm={kind:FarmResourceRow["kind"];name:string;source:string;date:string;detail:string;quantity:string;unit:string;draft:Record<string,string>};
+const farmTimeKey=(key:string,i:number)=>i===0?key:key+"_"+i;
+const farmLocalTime=(value:string)=>{const d=new Date(value);if(!Number.isFinite(d.getTime()))return "";return new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,23);};
+function farmResourceFormFromRow(r:FarmResourceRow):FarmResourceForm{
+ const draft:Record<string,string>={},put=(k:string,v:unknown)=>{if(v!==null&&v!==undefined)draft[k]=String(v);};
+ put("personnel_kind",r.personnel_kind);put("skills",r.skills?.join("、"));put("condition",r.condition);put("capacity",r.capacity?.quantity);put("capacity_unit",r.capacity?.unit);
+ put("lot_ref",r.lot_ref);put("location",r.location);put("counted_on",r.counted_on);const st=r.implementation;
+ if(st){put("product_kind",st.product_kind);put("crop_code",st.crop_code);put("variety_name",st.variety_name);put("label_version",st.label_version);put("label_composition",st.label_composition);put("package_quantity",st.package_content?.quantity);put("package_unit",st.package_content?.unit);put("count_basis",st.count_basis);put("n",st.nutrient_mass_pct?.n);put("p2o5",st.nutrient_mass_pct?.p2o5);put("k2o",st.nutrient_mass_pct?.k2o);put("validity_from",st.validity?.from);put("validity_until",st.validity?.until);}
+ put("quota",r.reported_quota_m3);put("quota_start",r.quota_period_start);put("quota_end",r.quota_period_end);put("permit_ref",r.permit_ref);if(r.kind==="WATER"){put("validity_from",r.validity?.from);put("validity_until",r.validity?.until);put("efficiency",r.declared_irrigation_efficiency);}
+ for(const m of st?.applicable_measures??r.applicable_measures??[])draft["measure_"+m]="1";
+ for(const [i,w] of (r.availability??[]).entries()){put(farmTimeKey("available_start",i),farmLocalTime(w.start));put(farmTimeKey("available_end",i),farmLocalTime(w.end));put(farmTimeKey("availability_status",i),w.status);}
+ for(const [i,w] of (r.declared_commitments??[]).entries()){put(farmTimeKey("commitment_start",i),farmLocalTime(w.start));put(farmTimeKey("commitment_end",i),farmLocalTime(w.end));put(farmTimeKey("commitment_kind",i),w.kind);put(farmTimeKey("commitment_source",i),w.source_ref);}
+ put("availability_rows",Math.max(1,r.availability?.length??0));put("commitment_rows",Math.max(1,r.declared_commitments?.length??0));
+ return {kind:r.kind,name:r.name,source:r.source_ref,date:r.source_date,detail:r.kind==="STOCK"?r.product_label??"":r.kind==="EQUIPMENT"?r.equipment_type??"":r.kind==="WATER"?r.water_source??"":"",quantity:String((r.kind==="STOCK"?r.quantity:r.kind==="WATER"?r.flow_m3_per_h:null)??""),unit:r.unit??"kg",draft};
+}
+// Keep optional declarations absent/unknown unless the manager provides supporting facts.
+function farmResourceDetails(kind:FarmResourceRow["kind"],draft:Record<string,string>,quantity:number|null,unit:string,prior:FarmResourceRow|null=null){
+ const val=(key:string)=>draft[key]?.trim()||null;
+ const num=(key:string,max=1e9,positive=false)=>{const raw=val(key);if(raw===null)return null;const n=Number(raw);if(!Number.isFinite(n)||n<0||n>max||(positive&&n===0))throw Error("请核对资源数值及单位。");return n;};
+ const range=(start:string,end:string,local:boolean)=>{const a=val(start),b=val(end);if(a===null&&b===null)return null;if(!a||!b)throw Error("请同时填写开始和结束时间。");if(!local){if(a>b)throw Error("请核对起止日期。");return {start:a,end:b};}const x=new Date(a),y=new Date(b);if(!Number.isFinite(x.getTime())||!Number.isFinite(y.getTime())||x>=y)throw Error("请核对起止时间。");return {start:x.toISOString(),end:y.toISOString()};};
+ const measures=["SOWING","BASE_FERTILIZATION","TOP_DRESSING","IRRIGATION"].filter(k=>draft["measure_"+k]==="1");
+ const rows=(key:string)=>Math.min(24,Math.max(1,Number(draft[key]??1)||1));
+ const available:FarmResourceWindow[]=[],committed:FarmResourceCommitment[]=[];
+ if(kind!=="STOCK"){
+  for(let i=0;i<rows("availability_rows");i++){const a=farmTimeKey("available_start",i),b=farmTimeKey("available_end",i),w=range(a,b,true),old=prior?.availability?.[i];if(w)available.push({start:old&&val(a)===farmLocalTime(old.start)?old.start:w.start,end:old&&val(b)===farmLocalTime(old.end)?old.end:w.end,status:val(farmTimeKey("availability_status",i))??"UNKNOWN"});}
+  for(let i=0;i<rows("commitment_rows");i++){const a=farmTimeKey("commitment_start",i),b=farmTimeKey("commitment_end",i),w=range(a,b,true),old=prior?.declared_commitments?.[i];const source=val(farmTimeKey("commitment_source",i));if(w&&!source)throw Error("请填写已有时间承诺的来源。");if(w&&source)committed.push({start:old&&val(a)===farmLocalTime(old.start)?old.start:w.start,end:old&&val(b)===farmLocalTime(old.end)?old.end:w.end,kind:val(farmTimeKey("commitment_kind",i))??"WORK",source_ref:source});}
+  if(available.some((w,i)=>available.slice(i+1).some(y=>Date.parse(w.start)<Date.parse(y.end)&&Date.parse(y.start)<Date.parse(w.end))))throw Error("可用时间不能相互重叠。");
+ }
+ const availability=available.length?available:null,declared_commitments=committed.length?committed:null;
+ const applicable_measures=measures.length?measures:null;
+ const skills=prior?.skills&&val("skills")===prior.skills.join("、")?prior.skills:val("skills")?.split(/[、,，]/).map(x=>x.trim()).filter(Boolean)??null;
+ if(kind==="PERSONNEL"&&(skills?.length??0)>12)throw Error("技能最多登记12项。");
+ if(kind==="PERSONNEL")return {availability,declared_commitments,applicable_measures,personnel_kind:val("personnel_kind")??"UNKNOWN",skills};
+ if(kind==="EQUIPMENT"){
+  const q=num("capacity"),u=val("capacity_unit");if((q===null)!==(u===null))throw Error("设备能力需要同时填写数量和单位。");
+  return {availability,declared_commitments,applicable_measures,condition:val("condition")??"UNKNOWN",capacity:q===null?null:{quantity:q,unit:u}};
+ }
+ if(kind==="WATER"){
+  const period=range("quota_start","quota_end",false),quota=num("quota");
+  if(quota!==null&&!period)throw Error("供水额度需要对应的有效日期。");
+  const validity=range("validity_from","validity_until",false),efficiency=num("efficiency",1,true);
+  return {availability,declared_commitments,reported_quota_m3:quota,quota_period_start:period?.start??null,quota_period_end:period?.end??null,permit_ref:val("permit_ref"),validity:validity?{from:validity.start,until:validity.end}:null,declared_irrigation_efficiency:efficiency};
+ }
+ const product_kind=val("product_kind"),pack=num("package_quantity",1e9,true),packUnit=val("package_unit"),countBasis=val("count_basis"),validity=range("validity_from","validity_until",false);
+ if(pack!==null&&(quantity===null||unit!=="bag"||!product_kind||!packUnit))throw Error("请核对实际包装数量、商品类别和每包单位。");
+ if(quantity!==null&&unit==="bag"&&!Number.isInteger(quantity))throw Error("包装库存数量必须为整数。");
+ if(packUnit==="seed"&&pack!==null&&(product_kind!=="SEED"||!Number.isInteger(pack)))throw Error("每包粒数必须为整数，并属于种子。");
+ if(countBasis&&quantity!==null&&unit==="count"&&countBasis==="SEED"&&!Number.isInteger(quantity))throw Error("种子粒数必须为整数。");
+ const nutrient=product_kind==="FERTILIZER"?{n:num("n",100),p2o5:num("p2o5",100),k2o:num("k2o",100)}:null;
+ if(nutrient&&(nutrient.n??0)+(nutrient.p2o5??0)+(nutrient.k2o??0)>100)throw Error("肥料标签养分质量百分比之和不能超过100。");
+ return {availability:null,lot_ref:val("lot_ref"),location:val("location"),implementation:product_kind?{product_kind,crop_code:val("crop_code"),variety_name:product_kind==="SEED"?val("variety_name"):null,label_version:val("label_version"),label_composition:val("label_composition"),package_content:pack!==null?{quantity:pack,unit:packUnit}:null,count_basis:quantity!==null&&unit==="count"?countBasis:null,nutrient_mass_pct:nutrient&&Object.values(nutrient).some(x=>x!==null)?nutrient:null,validity:validity?{from:validity.start,until:validity.end}:null,applicable_measures}:null};
+}
+function farmResourceFormRow(form:FarmResourceForm,field:string,resource_id:string,prior:FarmResourceRow|null):FarmResourceRow{
+ const {kind,name,source,date,detail,quantity,unit,draft}=form;
+ const q=quantity.trim()===""?null:Number(quantity);if(q!==null&&(!Number.isFinite(q)||q<0||q>1e9))throw Error("请核对数量。");
+ const common={resource_id,name:name.trim(),source_ref:source.trim(),source_date:date,source_kind:prior?.source_kind??"MANAGER_DECLARATION",field_refs:prior?.field_refs??[field],availability:null};
+ let row:FarmResourceRow;
+ if(kind==="PERSONNEL")row={...common,kind,personnel_kind:"UNKNOWN",existing_executor_ref:prior?.existing_executor_ref??null,skills:null};
+ else if(kind==="EQUIPMENT")row={...common,kind,existing_device_ref:prior?.existing_device_ref??null,condition:"UNKNOWN",capacity:null,equipment_type:detail.trim()||null};
+ else if(kind==="STOCK"){if(!detail.trim())throw Error("请填写实际商品名称。");row={...common,kind,product_label:detail.trim(),lot_ref:null,location:null,quantity:q,unit:q===null?null:unit,counted_on:q===null?null:(draft.counted_on||date)};}
+ else row={...common,kind,facility_ref:prior?.facility_ref??resource_id,flow_m3_per_h:q,reported_quota_m3:null,quota_period_start:null,quota_period_end:null,permit_ref:null,water_source:detail.trim()||null};
+ return {...row,...farmResourceDetails(kind,draft,q,unit,prior)} as FarmResourceRow;
+}
+// Compare the form's projections rather than overwriting existing optional fields.
+// Unchanged values retain original bytes, including richer external declarations.
+function farmResourceMergeCorrection(original:FarmResourceRow,baseline:FarmResourceRow,proposed:FarmResourceRow):FarmResourceRow{
+ const row={...original};
+ for(const k of Object.keys(proposed))if(sourceJson(proposed[k])!==sourceJson(baseline[k]))row[k]=proposed[k];
+ return row;
+}
+function FarmResourceRegister({field,transport}:{field:string;transport:ManagerTransport}){
+ const path="/api/v1/manager/fields/"+part(field)+"/shared-resources",key="geox-manager-shared-resource-pending:"+field;
+ const [view,setView]=React.useState<FarmResourceRead|null>(null),[status,setStatus]=React.useState("正在读取资源档案"),[editing,setEditing]=React.useState(false),[busy,setBusy]=React.useState(false);
+ const [kind,setKind]=React.useState<FarmResourceRow["kind"]>("PERSONNEL"),[name,setName]=React.useState(""),[source,setSource]=React.useState(""),[date,setDate]=React.useState(""),[detail,setDetail]=React.useState(""),[quantity,setQuantity]=React.useState(""),[unit,setUnit]=React.useState("kg");
+ const [draft,setDraft]=React.useState<Record<string,string>>({}),[editBase,setEditBase]=React.useState<{fact_id:string|null;row:FarmResourceRow|null;baseline:FarmResourceRow|null}|null>(null),[reason,setReason]=React.useState("");
+ const staleEdit=!!editBase&&(view?.current?.fact_id??null)!==editBase.fact_id;
+ const closeEdit=()=>{setEditing(false);setEditBase(null);setReason("");};
+ const openEdit=(row:FarmResourceRow|null)=>{if(!view||busy||pending)return;try{
+  if(row){const f=farmResourceFormFromRow(row);const baseline=farmResourceFormRow(f,field,row.resource_id,row);setKind(f.kind);setName(f.name);setSource(f.source);setDate(f.date);setDetail(f.detail);setQuantity(f.quantity);setUnit(f.unit);setDraft(f.draft);setEditBase({fact_id:view.current?.fact_id??null,row,baseline});}
+  else{setName("");setDetail("");setQuantity("");setDraft({});setEditBase({fact_id:view.current?.fact_id??null,row:null,baseline:null});}
+  setReason("");setEditing(true);
+ }catch(e){setStatus(intakeError(e));}};
+ const option=(key:string,value:string)=>setDraft(d=>key==="product_kind"?{...d,product_kind:value,package_quantity:"",package_unit:"",count_basis:"",crop_code:"",variety_name:"",n:"",p2o5:"",k2o:""}:{...d,[key]:value});
+ const fieldInput=(key:string,title:string,type="text")=><label>{title}<input aria-label={title} type={type} step={type==="number"||type==="datetime-local"?"any":undefined} value={draft[key]??""} maxLength={300} disabled={busy} onChange={e=>option(key,e.target.value)}/></label>;
+ const fieldSelect=(key:string,title:string,values:[string,string][],defaultValue="")=><label>{title}<select aria-label={title} value={draft[key]??defaultValue} disabled={busy} onChange={e=>option(key,e.target.value)}>{values.map(([v,l])=><option key={v} value={v}>{l}</option>)}</select></label>;
+ const [pending,setPending]=React.useState(()=>{try{return sessionStorage.getItem(key)??"";}catch{return "";}});
+ const pendingRef=React.useRef(pending),alive=React.useRef(false),serial=React.useRef(0),writing=React.useRef(false);
+ const mark=(v:string)=>{pendingRef.current=v;setPending(v);try{if(v)sessionStorage.setItem(key,v);else sessionStorage.removeItem(key);}catch{/* No automatic replay. */}};
+ const get=async()=>{const x=await readIntakeRequest<FarmResourceRead>(transport,"GET",path);
+  if(x.anchor_field_id!==field||x.semantics!=="DECLARED_SHARED_RESOURCE_INPUTS_ONLY"||x.farm_identity!=="NOT_ESTABLISHED"||x.availability_verification!=="NOT_ESTABLISHED"||x.allocation!=="NOT_ESTABLISHED"||x.action_authority!==false||!Array.isArray(x.versions)||(x.current?.fact_id??null)!==(x.versions.at(-1)?.fact_id??null)||x.versions.some(v=>!id(v.fact_id)||!id(v.request_id))||x.current&&(!Array.isArray(x.current.intent.resources)||x.current.intent.resources.some(v=>!id(v.resource_id)||!Object.prototype.hasOwnProperty.call(farmResourceNames,v.kind)||!Array.isArray(v.field_refs)||typeof v.name!=="string"))||x.implementation_inputs&&(x.implementation_inputs.source_fact_id!==x.current?.fact_id||!Array.isArray(x.implementation_inputs.resources)||x.implementation_inputs.resources.some(v=>v.action_authority!==false||v.actual_available_quantity!==null||v.reserved_quantity!==null||v.actual_consumed_quantity!==null)))throw Error("资源范围或版本不一致");
+  return x;
+ };
+ const read=async()=>{const n=++serial.current;try{const x=await get();if(!alive.current||n!==serial.current||document.visibilityState==="hidden")return;setView(x);
+  if(pendingRef.current){if(x.versions.some(v=>v.request_id===pendingRef.current)){mark("");closeEdit();setStatus("资源登记已保存并回读确认");}else setStatus("上次保存结果尚未确认，请勿重复登记。");}
+  else setStatus(x.current?"已读取资源声明":"授权范围内尚无资源登记");
+ }catch(e){if(alive.current&&n===serial.current){setView(null);setStatus(intakeError(e));if(e instanceof ManagerApiError&&(e.status===401||e.status===403))closeEdit();}}};
+ React.useEffect(()=>{alive.current=true;void read();const visible=()=>{if(document.visibilityState==="hidden"){++serial.current;setView(null);setStatus("返回后重新核对资源权限");}else if(!writing.current)void read();};document.addEventListener("visibilitychange",visible);const timer=setInterval(()=>{if(!writing.current&&document.visibilityState!=="hidden")void read();},10000);return()=>{alive.current=false;++serial.current;clearInterval(timer);document.removeEventListener("visibilitychange",visible);};},[field,transport]);
+ const save=async()=>{if(!view||!editBase||staleEdit||writing.current||pendingRef.current||!name.trim()||!source.trim()||!date||editBase.row&&!reason.trim())return;writing.current=true;setBusy(true);++serial.current;
+  let acknowledged=false,request="";
+  try{const fresh=await get();if(!alive.current||document.visibilityState==="hidden")return;
+   if((fresh.current?.fact_id??null)!==editBase.fact_id){setView(fresh);throw Error("资源版本已变化，请取消编辑并重新核对当前登记。");}
+   const old=fresh.current?.intent.resources??[],prior=editBase.row;
+   if(fresh.versions.length>=20||!prior&&old.length>=20)throw Error("当前资源档案已达到既有容量限制。");
+   if(prior&&!old.some(r=>r.resource_id===prior.resource_id&&sourceJson(r)===sourceJson(prior)))throw Error("原资源版本不一致，请重新核对。");
+   const resource_id=prior?.resource_id??crypto.randomUUID(),proposed=farmResourceFormRow({kind,name,source,date,detail,quantity,unit,draft},field,resource_id,prior);
+   const row=prior&&editBase.baseline?farmResourceMergeCorrection(prior,editBase.baseline,proposed):proposed;
+   if(prior&&sourceJson(row)===sourceJson(prior))throw Error("资源声明未改变，不需要生成新版本。");
+   const resources=prior?old.map(r=>r.resource_id===resource_id?row:r):[...old,row];
+   request=crypto.randomUUID();mark(request);
+   const receipt=await readIntakeRequest<{fact_id:string}>(transport,"POST",path,{request_id:request,expected_fact_id:editBase.fact_id,correction_reason:prior?reason.trim():fresh.current?"经理新增资源声明":null,resources});
+   acknowledged=true;const confirmed=await get();if(!id(receipt.fact_id)||!confirmed.versions.some(v=>v.fact_id===receipt.fact_id&&v.request_id===request))throw Error("未取得精确资源保存回执。");
+   if(confirmed.current?.fact_id===receipt.fact_id&&sourceJson(confirmed.current.intent.resources)!==sourceJson(resources))throw Error("回读资源声明与提交不一致。");
+   if(alive.current){mark("");setView(String(document.visibilityState)==="hidden"?null:confirmed);closeEdit();setName("");setDetail("");setQuantity("");setDraft({});setStatus(confirmed.current?.fact_id!==receipt.fact_id?"保存回执已确认，资源已有后继版本，请核对最新登记。":prior?"资源更正已保存并回读确认":"资源登记已保存并回读确认");}
+  }catch(e){if(alive.current){if(request&&!acknowledged&&e instanceof ManagerApiError&&[400,403,404,409].includes(e.status)&&!e.unknownWrite)mark("");if(e instanceof ManagerApiError&&(e.status===401||e.status===403)){setView(null);closeEdit();}setStatus(pendingRef.current?"保存结果尚未确认，请重新读取，不要重复登记。":intakeError(e));}}
+  finally{writing.current=false;if(alive.current)setBusy(false);}
+ };
+ return <section aria-label="人员设备库存供水档案" className="r2DevicePanel"><h3>人员、设备、库存与供水</h3><p role="status">{status}</p><p>当前田块登记范围；不要求先建立生产季。资源声明不等于实际可用、预约或消耗。</p>
+ <button type="button" className="customerButton" disabled={busy} onClick={()=>void read()}>刷新资源档案</button>
+ {view&&<>{view.current&&<p>资源档案版本 {view.versions.length}；更正保留同一资源及既往版本。</p>}{view.versions.length>1&&<details><summary>资源版本记录</summary>{view.versions.map((v,i)=><p key={v.fact_id}>版本 {i+1} · {v.occurred_at??"时间未知"} · {v.correction_reason??"首次登记"}</p>)}</details>}{(view.current?.intent.resources??[]).map(r=>{const projection=view.implementation_inputs?.resources.find(v=>v.resource_id===r.resource_id);return <article className="r2WorkSummary" key={r.resource_id}><h4>{r.name}</h4><p>{farmResourceNames[r.kind]}{r.kind==="STOCK"?" · "+(r.product_label??"")+" · "+valueText(r.quantity,r.unit?" "+r.unit:""):r.kind==="WATER"?" · "+valueText(r.flow_m3_per_h," m³/h"):""}</p>{projection?.declared_quantity&&<p>声明换算量：{projection.declared_quantity.quantity} {projection.declared_quantity.unit}</p>}<p>实际可用量：未知。来源：{r.source_ref} · {r.source_date}</p><button type="button" className="customerButton" disabled={busy||!!pending||editing} onClick={()=>openEdit(r)}>更正资源</button></article>;})}
+ {!editing?<button type="button" className="customerButton" disabled={busy||!!pending} onClick={()=>openEdit(null)}>登记资源</button>:<section aria-label={editBase?.row?"更正资源声明":"新增资源声明"}>{staleEdit&&<p role="status">资源版本已变化，请取消编辑并重新核对当前登记。</p>}<label>资源类型<select aria-label="资源类型" value={kind} disabled={busy||!!editBase?.row} onChange={e=>{setKind(e.target.value as FarmResourceRow["kind"]);setDetail("");setQuantity("");setDraft({});}}>{Object.entries(farmResourceNames).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></label>
+ <label>资源名称<input aria-label="资源名称" value={name} maxLength={300} disabled={busy} onChange={e=>setName(e.target.value)}/></label>
+ {kind!=="PERSONNEL"&&<label>{kind==="STOCK"?"商品名称":kind==="EQUIPMENT"?"设备类型":"供水来源"}<input aria-label="资源具体说明" value={detail} maxLength={300} disabled={busy} onChange={e=>setDetail(e.target.value)}/></label>}
+ {(kind==="STOCK"||kind==="WATER")&&<label>{kind==="STOCK"?"声明库存数量（未知可留空）":"声明流量 m³/h（未知可留空）"}<input aria-label="声明资源数量" type="number" min="0" max="1000000000" step="any" value={quantity} disabled={busy} onChange={e=>setQuantity(e.target.value)}/></label>}
+ {kind==="STOCK"&&<>{fieldInput("counted_on","实际盘点日期（默认资料日期）","date")}<label>库存单位<select aria-label="库存单位" value={unit} disabled={busy} onChange={e=>{setUnit(e.target.value);setDraft(d=>({...d,package_quantity:"",package_unit:"",count_basis:""}));}}>{["kg","L","t","m3","count","bag"].map(u=><option key={u}>{u}</option>)}</select></label></>}
+ <p>以下生产条件按实际资料填写，可留空；生产计划不要求先完成资源登记。</p>
+ {kind==="PERSONNEL"&&<>{fieldSelect("personnel_kind","人员类别",[["UNKNOWN","未知"],["EMPLOYEE","雇员"],["CONTRACTOR","承包人员"],["OTHER","其他"]],"UNKNOWN")}{fieldInput("skills","技能（逗号分隔）")}</>}
+ {kind==="EQUIPMENT"&&<>{fieldSelect("condition","设备声明状态",[["UNKNOWN","未知"],["READY","就绪"],["MAINTENANCE","维护"],["UNAVAILABLE","不可用"]],"UNKNOWN")}{fieldInput("capacity","设备能力数量","number")}{fieldInput("capacity_unit","设备能力单位（如 ha/h）")}</>}
+ {kind==="STOCK"&&<>{fieldSelect("product_kind","库存商品类别",[["","未知"],["SEED","种子"],["FERTILIZER","肥料"],["OTHER","其他"]])}{fieldInput("lot_ref","批次号")}{fieldInput("location","存放位置")}{draft.product_kind==="SEED"&&<>{fieldInput("crop_code","作物代码（与生产季一致）")}{fieldInput("variety_name","品种名称")}</>}{!!draft.product_kind&&<>{fieldInput("label_version","商品标签版本")}{fieldInput("label_composition","商品标签成分")}{fieldInput("validity_from","库存有效开始日期","date")}{fieldInput("validity_until","库存有效结束日期","date")}</>}
+ {unit==="bag"&&!!draft.product_kind&&<>{fieldInput("package_quantity","每包实际数量","number")}{fieldSelect("package_unit","每包数量单位",[["","未知"],["kg","千克"],["L","升"],...(draft.product_kind==="SEED"?[["seed","粒"] as [string,string]]:[])])}</>}
+ {unit==="count"&&!!draft.product_kind&&fieldSelect("count_basis","计数依据",[["","未知"],["ITEM","件"],...(draft.product_kind==="SEED"?[["SEED","种子粒数"] as [string,string]]:[])])}
+ {draft.product_kind==="FERTILIZER"&&<>{fieldInput("n","标签 N 质量百分比","number")}{fieldInput("p2o5","标签 P₂O₅ 质量百分比","number")}{fieldInput("k2o","标签 K₂O 质量百分比","number")}</>}</>}
+ {kind==="WATER"&&<>{fieldInput("quota","声明供水额度 m³","number")}{fieldInput("quota_start","额度起始日期","date")}{fieldInput("quota_end","额度结束日期","date")}{fieldInput("permit_ref","供水许可或证明编号")}{fieldInput("validity_from","供水有效开始日期","date")}{fieldInput("validity_until","供水有效结束日期","date")}{fieldInput("efficiency","声明灌溉效率（0至1）","number")}</>}
+ {(kind==="PERSONNEL"||kind==="EQUIPMENT"||kind==="STOCK"&&!!draft.product_kind)&&<fieldset><legend>适用生产措施（按实际资料选择）</legend>{[["SOWING","播种"],["BASE_FERTILIZATION","基肥"],["TOP_DRESSING","追肥"],["IRRIGATION","灌溉"]].map(([k,l])=><label key={k}><input type="checkbox" checked={draft["measure_"+k]==="1"} disabled={busy} onChange={e=>option("measure_"+k,e.target.checked?"1":"")}/>{l}</label>)}</fieldset>}
+ {kind!=="STOCK"&&<fieldset><legend>可用时间及已有安排（当地时间）</legend>
+ {Array.from({length:Number(draft.availability_rows??1)},(_,i)=><div key={"a"+i}>{fieldInput(farmTimeKey("available_start",i),"可用性开始时间"+(i?" "+(i+1):""),"datetime-local")}{fieldInput(farmTimeKey("available_end",i),"可用性结束时间"+(i?" "+(i+1):""),"datetime-local")}{fieldSelect(farmTimeKey("availability_status",i),"时间可用性"+(i?" "+(i+1):""),[["UNKNOWN","未知"],["AVAILABLE","声明可用"],["UNAVAILABLE","声明不可用"]],"UNKNOWN")}<button type="button" className="customerButton" disabled={busy} onClick={()=>setDraft(d=>({...d,[farmTimeKey("available_start",i)]:"",[farmTimeKey("available_end",i)]:"",[farmTimeKey("availability_status",i)]:"UNKNOWN"}))}>清除该可用时段</button></div>)}
+ <button type="button" className="customerButton" disabled={busy||Number(draft.availability_rows??1)>=24} onClick={()=>option("availability_rows",String(Number(draft.availability_rows??1)+1))}>增加可用时段</button>
+ {Array.from({length:Number(draft.commitment_rows??1)},(_,i)=><div key={"c"+i}>{fieldInput(farmTimeKey("commitment_start",i),"已有承诺开始时间"+(i?" "+(i+1):""),"datetime-local")}{fieldInput(farmTimeKey("commitment_end",i),"已有承诺结束时间"+(i?" "+(i+1):""),"datetime-local")}{fieldSelect(farmTimeKey("commitment_kind",i),"已有承诺类别"+(i?" "+(i+1):""),[["WORK","工作"],["MAINTENANCE","维护"],["SHARED_USE","共享使用"]],"WORK")}{fieldInput(farmTimeKey("commitment_source",i),"已有承诺资料来源"+(i?" "+(i+1):""))}<button type="button" className="customerButton" disabled={busy} onClick={()=>setDraft(d=>({...d,[farmTimeKey("commitment_start",i)]:"",[farmTimeKey("commitment_end",i)]:"",[farmTimeKey("commitment_source",i)]:""}))}>清除该承诺时段</button></div>)}
+ <button type="button" className="customerButton" disabled={busy||Number(draft.commitment_rows??1)>=24} onClick={()=>option("commitment_rows",String(Number(draft.commitment_rows??1)+1))}>增加承诺时段</button></fieldset>}
+ <label>资料来源<input aria-label="资源资料来源" maxLength={300} value={source} disabled={busy} onChange={e=>setSource(e.target.value)}/></label><label>资料或盘点日期<input aria-label="资源资料日期" type="date" value={date} disabled={busy} onChange={e=>setDate(e.target.value)}/></label>
+ <p>保存前核对当前记录；服务端独立校验登记权限。未知数量不填写，不自动建立人员执行身份或设备连接。</p>{editBase?.row&&<><label>本次资源更正原因<input aria-label="本次资源更正原因" maxLength={300} value={reason} disabled={busy} onChange={e=>setReason(e.target.value)}/></label><p>保存后，引用此档案的同一生产计划将重新读取并比较资源；不覆盖原工作或自动批准执行。</p></>}<button type="button" className="customerButton" disabled={busy||!!pending||staleEdit||!editBase||!name.trim()||!source.trim()||!date||kind==="STOCK"&&!detail.trim()||!!editBase?.row&&!reason.trim()} onClick={()=>void save()}>确认保存资源</button><button type="button" className="customerButton" disabled={busy||!!pending} onClick={closeEdit}>取消登记</button></section>}</>}
+ </section>;
+}
+
+// A field-keyed read-only view: never infer resource permission from geometry.
+function FieldDeviceReadView({field,transport}:{field:string;transport:ManagerTransport}){
+ const [state,setState]=React.useState<{status:string;data?:FieldResources}>({status:"尚未读取设备档案"});
+ const [request,setRequest]=React.useState(1);
+ const refresh=()=>{setState({status:"正在核对设备档案"});setRequest(n=>n+1);};
+ React.useEffect(()=>{
+  if(!request)return;
+  let alive=true,serial=0,timer:ReturnType<typeof setTimeout>|undefined;
+  const read=async()=>{
+   const g=++serial;if(timer!==undefined)clearTimeout(timer);
+   setState({status:"正在核对设备档案"});
+   try{
+    const x=await managerApi(transport).resources(field);
+    const validTs=(v:unknown)=>typeof v==="number"&&Number.isSafeInteger(v)&&v>0&&v<=8640000000000000;
+    if(x.field_id!==field||x.action_authority!==false||x.personnel!==null||x.water_resources!==null||!Array.isArray(x.devices)||x.devices.length>200||new Set(x.devices.map(d=>d.device_id)).size!==x.devices.length||x.devices.some(d=>!id(d.device_id)||typeof d.display_name!=="string"||!(d.device_mode===null||typeof d.device_mode==="string")||!validTs(d.bound_ts_ms)||d.source!=="CURRENT_DEVICE_BINDING_PROJECTION"||d.availability!==null||d.installation!==null||!(d.capabilities===null&&d.capability_updated_ts_ms===null||Array.isArray(d.capabilities)&&d.capabilities.every(c=>typeof c==="string")&&validTs(d.capability_updated_ts_ms))))throw Error("RESOURCE_RESPONSE_MISMATCH");
+    if(alive&&g===serial&&document.visibilityState!=="hidden"){setState({status:"已读取设备档案",data:x});timer=setTimeout(()=>void read(),10000);}
+   }catch(e){if(alive&&g===serial)setState({status:e instanceof ManagerApiError&&e.status===403?"当前无设备档案读取权限":e instanceof ManagerApiError&&e.status===401?"登录已失效":"设备档案暂不可读取（含绑定歧义）"});}
+  };
+  const visibility=()=>{++serial;if(timer!==undefined)clearTimeout(timer);setState({status:"设备档案需重新核对"});if(document.visibilityState!=="hidden")void read();};
+  document.addEventListener("visibilitychange",visibility);void read();
+  return()=>{alive=false;++serial;if(timer!==undefined)clearTimeout(timer);document.removeEventListener("visibilitychange",visibility);};
+ },[field,transport,request]);
+ return <section aria-label="田块设备档案" className="r2DevicePanel">
+  <div className="r2DeviceHeader"><h3>绑定设备</h3><button type="button" className="customerButton" onClick={refresh}>刷新设备档案</button></div>
+  <p role="status">{state.data?state.data.devices.length?("已读取 "+state.data.devices.length+" 台设备，在线与可用状态未知。"):"授权范围内未返回当前绑定设备。":state.status}</p>
+  <details><summary>读取范围与限制</summary><p>仅读取当前田块获准查看的唯一绑定设备，不代表设备在线或可用。不提供安装位置或控制权。切换田块或重新读取时清除旧清单。</p></details>{state.data&&<>{state.data.devices.map(d=><article className="r2WorkSummary" key={d.device_id} aria-label="已绑定设备"><h4>{d.display_name||d.device_id}</h4><dl><dt>设备标识</dt><dd>{d.device_id}</dd><dt>类型</dt><dd>{d.device_mode??"未知"}</dd><dt>能力</dt><dd>{d.capabilities===null?"能力未知":d.capabilities.join("、")||"未登记能力"}</dd><dt>绑定时间</dt><dd>{new Date(d.bound_ts_ms).toISOString()}</dd><dt>能力更新时间</dt><dd>{d.capability_updated_ts_ms===null?"未知":new Date(d.capability_updated_ts_ms).toISOString()}</dd></dl><p>来源：当前设备绑定记录；安装及实际可用性未知。</p></article>)}</>}</section>;
+}
+function checkedSatellite(field:string,boundary:Boundary|null,recorded:RetainedPublicContext|null){
+ if(!boundary?.geometry||boundary.field_id!==field||recorded?.field_id!==field||recorded.action_authority!==false)return null;
+ const derived=boundary?.derived_boundary_area;
+ const boundaryArea=derived&&derived.semantics==='BOUNDARY_DERIVED_ESTIMATE_ONLY'&&derived.geometry_updated_ts_ms===boundary?.geometry_updated_ts_ms&&Number.isFinite(derived.area_ha)&&derived.area_ha>0?derived:null;
+ const s2Ref=recorded?.retained_s2_reference;
+ const satellite=s2Ref?.source==="CDSE_SENTINEL_2_L2A"&&s2Ref.scope?.field_id===field&&s2Ref.action_authority===false&&s2Ref.test_only===true&&s2Ref.field_measurement===false&&s2Ref.scientific_qualification==="NOT_ESTABLISHED"&&s2Ref.geometry_sha256===boundaryArea?.geometry_sha256&&s2Ref.boundary_version===String(boundary?.geometry_updated_ts_ms)&&Date.parse(s2Ref.valid_until)>Date.now()&&Array.isArray(s2Ref.rows)&&(s2Ref.rows.length>0||!!s2Ref.sync)&&s2Ref.rows.length<=12&&(!s2Ref.sync||s2Ref.sync.schedule_verified===false&&Date.parse(s2Ref.sync.display_valid_until)>Date.now())?s2Ref:null;
+ return satellite;
+}
+function satelliteStatus(sync:RetainedS2Reference["sync"]){
+ return sync?({UPDATED:'已取得新场景',NO_NEW_SCENES:'本次检查无新场景',MORE_NEW_SCENES:'本次已处理部分场景，仍有待处理',RATE_LIMITED:'来源限流',SOURCE_OR_STORAGE_FAILURE:'来源或存储异常',NOT_RUN:'尚无完成检查'} as Record<string,string>)[sync.last_status]??'来源请求异常':'自动结果未连接或当前不可读取';
+}
+function SatelliteConnection({field,transport,onOpen}:{field:string;transport:ManagerTransport;onOpen:()=>void}){
+ const [summary,setSummary]=React.useState("正在读取…");
+ const [refresh,setRefresh]=React.useState(0);
+ React.useEffect(()=>{
+  let generation=0,timer:number|undefined;
+  const read=async()=>{
+   const ticket=++generation;
+   window.clearTimeout(timer);
+   setSummary("正在读取…");
+   if(document.hidden)return;
+   try{
+    const api=managerApi(transport);
+    const [boundary,recorded]=await Promise.all([api.boundary(field),api.recordedContext(field)]);
+    if(ticket!==generation)return;
+    const data=checkedSatellite(field,boundary,recorded);
+    if(!data){setSummary("暂无可展示的当前田块影像");return;}
+    const valid=[...data.rows].reverse().find(r=>r.status==="SCENE_REFERENCE_AVAILABLE");
+    const sync=data.sync;
+    const until=Math.min(Date.parse(data.valid_until),sync?Date.parse(sync.display_valid_until):Infinity);
+    setSummary((data.rows.length?"历史影像可读":"尚无已记录场景")+" · "+satelliteStatus(sync)+"。最近检查："+(sync?.last_checked_at??"未知")+"。最近有效影像："+(valid?.sensing_time_utc??"暂无")+"。持续自动同步尚未验证。");
+    timer=window.setTimeout(()=>setSummary("展示期限已到，请刷新"),Math.min(2147483647,Math.max(0,until-Date.now())));
+   }catch(e){if(ticket===generation)setSummary(e instanceof ManagerApiError&&e.status===403?"当前无读取权限":e instanceof ManagerApiError&&e.status===401?"登录已失效":"暂不可读取，请刷新");}
+  };
+  document.addEventListener("visibilitychange",read);void read();
+  return()=>{++generation;window.clearTimeout(timer);document.removeEventListener("visibilitychange",read);};
+ },[field,transport,refresh]);
+ return <section aria-label="卫星数据连接"><strong>Sentinel-2 卫星影像</strong><p role="status">{summary}</p>
+ <button type="button" className="customerButton" onClick={onOpen}>查看田块监测</button>
+ <button type="button" className="customerButton" onClick={()=>setRefresh(n=>n+1)}>刷新卫星状态</button>
+ <details><summary>影像来源与时间</summary>Copernicus Data Space · 仅查询已留存资料。时间为协调世界时，检查时间不代表成功下载，最近成功下载时间未知。无设备控制权限。</details></section>;
+}
+function SatelliteFieldReference({data,geometry}:{data:RetainedS2Reference;geometry:Geometry}){
+ const [selected,setSelected]=React.useState("");
+ const row=data.rows.find(r=>r.scene_id===selected)??[...data.rows].reverse().find(r=>r.status==="SCENE_REFERENCE_AVAILABLE")??data.rows[data.rows.length-1];
+ const canvas=React.useRef<HTMLCanvasElement>(null),[drawn,setDrawn]=React.useState("");
+ const imageKey=row?.rgb_sha256??"";
+ const sync=data.sync;
+ const latestValid=[...data.rows].reverse().find(r=>r.status==='SCENE_REFERENCE_AVAILABLE');
+ const syncLabel=satelliteStatus(sync);
+ React.useEffect(()=>{
+  let active=true;setDrawn("");const el=canvas.current;
+  if(!el||!row?.rgb_base64||!imageKey)return;
+  const ctx=el.getContext("2d");if(!ctx)return;ctx.clearRect(0,0,el.width,el.height);
+  void (async()=>{let bitmap:ImageBitmap|undefined;try{
+   const bytes=Uint8Array.from(atob(row.rgb_base64!),c=>c.charCodeAt(0));
+   bitmap=await createImageBitmap(new Blob([bytes],{type:"image/png"}));
+   if(!active||bitmap.width!==data.grid.width||bitmap.height!==data.grid.height)return;
+   const scale=Math.max(1,Math.floor(320/Math.max(bitmap.width,bitmap.height)));
+   el.width=bitmap.width*scale;el.height=bitmap.height*scale;ctx.imageSmoothingEnabled=false;ctx.drawImage(bitmap,0,0,el.width,el.height);
+   const [west,south,east,north]=data.grid.bbox;
+   ctx.beginPath();geometry.coordinates[0].forEach(([lon,lat],i)=>{const x=(lon-west)/(east-west)*el.width,y=(north-lat)/(north-south)*el.height;if(i===0)ctx.moveTo(x,y);else ctx.lineTo(x,y);});ctx.closePath();ctx.lineWidth=3;ctx.strokeStyle="#111";ctx.stroke();ctx.lineWidth=1;ctx.strokeStyle="#fff";ctx.stroke();setDrawn(imageKey);
+  }catch{if(active)setDrawn("");}finally{bitmap?.close();}})();
+  return()=>{active=false;ctx.clearRect(0,0,el.width,el.height);};
+ },[imageKey,row?.rgb_base64,data.grid.width,data.grid.height,data.grid.bbox.join(","),geometry]);
+ return <section aria-label="Sentinel-2 历史卫星参考"><h3>Sentinel-2 历史卫星参考</h3><div className="gxObservation">最近有效影像 · {latestValid?.sensing_time_utc.slice(0,10)??"暂无"}　{syncLabel}</div><details><summary>同步状态与来源</summary><p>Copernicus Data Space · L2A · 原始观测日期（UTC），非实时监测或科学诊断。有效覆盖率针对本田边界，不等于瓦片无云率。</p><p>同步状态：{syncLabel}。最近完成目录检查：{sync?.last_checked_at??"未知"}；下次允许检查时间：{sync?.next_due_at??"未知"}（不代表已配置调度）。持续自动同步：尚未验证。</p><p>最近有效影像：{latestValid?.sensing_time_utc??"无有效观测"}；最新已展示场景采集时间：{data.rows.at(-1)?.sensing_time_utc??"未知"}。采集日期不等于同步时间。</p>{sync&&<p>已记录 {sync.history_count} 个场景，自动增量 {sync.incremental_count} 个；当前展示 {data.rows.length} 个（保留原历史地图及最近增量）。</p>}<p>有效日期 {data.rows.filter(r=>r.status==="SCENE_REFERENCE_AVAILABLE").length} / 已核对日期 {data.rows.length}</p></details>{data.rows.length===0?<p>当前没有可展示的观测场景。检查状态不代表取得有效影像。</p>:<><label>卫星观测日期<select aria-label="卫星观测日期" value={row?.scene_id??""} onChange={e=>setSelected(e.target.value)}>{data.rows.map(r=><option key={r.scene_id} value={r.scene_id}>{r.sensing_time_utc.slice(0,10)} · {r.status==="SCENE_REFERENCE_AVAILABLE"?"有效地图":"无有效观测"}</option>)}</select></label><details><summary>历史 NDVI 与有效覆盖率</summary><table><thead><tr><th>采集时间（UTC）</th><th>NDVI</th><th>有效覆盖率</th></tr></thead><tbody>{data.rows.map(r=><tr key={r.scene_id}><td>{r.sensing_time_utc}</td><td>{r.ndvi===null?"无有效观测":r.ndvi.toFixed(4)}</td><td>{r.valid_coverage===null?"未知":(r.valid_coverage*100).toFixed(1)+"%"}</td></tr>)}</tbody></table></details>{row&&<><p>观测日期：{row.sensing_time_utc.slice(0,10)}</p><p>NDVI：{row.ndvi===null?"无有效观测":row.ndvi.toFixed(4)}；有效覆盖率：{row.valid_coverage===null?"未知":(row.valid_coverage*100).toFixed(1)+"%"}{row.geometry_pixels!==null?"（"+row.valid_pixels+"/"+row.geometry_pixels+" 像元）":""}</p>{row.rgb_base64?<><canvas key={imageKey} ref={canvas} aria-label="Sentinel-2 RGB 田块地图" style={{maxWidth:"100%",display:"block",background:"#e3e5e7"}}/>{drawn===imageKey?<p role="status">原始 RGB 地图已解码，白线为同一 WGS84 边界。</p>:<p>地图正在解码或暂不可读取。</p>}<p>{data.grid.width} × {data.grid.height} 像元，约 10 m 网格；透明区域不代表作物缺失。</p></>:<p>该日期无可显示的有效地图，不用其他日期替代。</p>}<details><summary>原始来源与范围</summary><p>采集时间：{row.sensing_time_utc}</p><p>产品：{row.scene_id}</p><p>统计 SHA256：{row.statistics_sha256}</p><p>RGB SHA256：{row.rgb_sha256??"无"}</p><p>边界版本：{data.boundary_version}</p></details></>}</>}<p>不据此推断作物生育期、土壤水分、产量或执行建议。</p></section>;
+}
+function FarmOutline({fields,transport,open}:{fields:ManagedField[];transport:ManagerTransport;open:(id:string)=>void}){
+ const [shapes,setShapes]=React.useState<{land:ManagedField;ring:number[][]}[]>([]);
+ const [status,setStatus]=React.useState("正在读取田块边界…");
+ React.useEffect(()=>{
+  let live=true;
+  const load=async()=>{
+   const next:typeof shapes=[];
+   let missing=0,denied=0,failed=0;
+   for(const land of fields.slice(0,20)){
+    if(!live)return;
+    try{
+     const b=await managerApi(transport).boundary(land.field_id);
+     if(!live)return;
+     if(b.field_id!==land.field_id||b.field_updated_ts_ms!==land.field_updated_ts_ms)throw Error("范围或版本不符");
+     if(!b.geometry){missing++;continue}
+     next.push({land,ring:parsePolygon(JSON.stringify(b.geometry)).coordinates[0]});
+    }catch(e){
+     if(e instanceof ManagerApiError&&e.status===401)return;
+     if(e instanceof ManagerApiError&&e.status===403)denied++;else failed++;
+    }
+   }
+   if(live){setShapes(next);setStatus([next.length+" 块已显示",missing?"未登记 "+missing+" 块":"",denied?"无权限 "+denied+" 块":"",failed?"暂不可读 "+failed+" 块":"",fields.length>20?"仅核对前 20 块":""].filter(Boolean).join(" · "))}
+  };void load();return()=>{live=false};
+ },[fields,transport]);
+ let west=Infinity,east=-Infinity,north=-Infinity,south=Infinity;
+ for(const s of shapes)for(const [x,y] of s.ring){west=Math.min(x,west);east=Math.max(x,east);north=Math.max(y,north);south=Math.min(y,south)}
+ const ratio=Math.cos((north+south)*Math.PI/360),scale=Math.min(530/Math.max((east-west)*ratio,1e-10),245/Math.max(north-south,1e-10));
+ return <section className="gxCard gxMap"><h2>田块分布</h2>
+ {shapes.length>0?<svg viewBox="0 0 600 300" aria-label="授权田块边界图" role="group">
+ {shapes.map(({land,ring},i)=>{
+  const points=ring.map(([x,y])=>[300+(x-(west+east)/2)*ratio*scale,150+((north+south)/2-y)*scale]);
+  const x=points.map(p=>p[0]),y=points.map(p=>p[1]);
+  return <g key={land.field_id} role="button" aria-label={"打开"+land.name+"的田块总览"} tabIndex={0} onClick={()=>open(land.field_id)} onKeyDown={e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();open(land.field_id)}}}>
+  <title>{land.name}</title><polygon points={points.map(p=>p.join(",")).join(" ")} fill={["#66a275","#d6ac52","#529689","#9bb680"][i%4]} stroke="white" strokeWidth="3"/>
+  <text x={(Math.min(...x)+Math.max(...x))/2} y={(Math.min(...y)+Math.max(...y))/2} textAnchor="middle" dominantBaseline="middle" fontWeight="bold" fontSize="16" stroke="white" strokeWidth="5" paintOrder="stroke" fill="#163e30">{shapes.length===1&&land.name.length<22?land.name:i+1}</text></g>
+ })}</svg>:<p>可从下方目录直接进入田块。</p>}<p role="status">{status} · 登记边界示意</p></section>
+}
+function FarmSummary({fields,transport,open,view}:{fields:ManagedField[];transport:ManagerTransport;open:(field:string,entry?:{panel:FieldPanel;program?:string})=>void;view:"fields"|"overview"}){
+ const registered=fields.filter(l=>l.area_ha!=null&&Number.isFinite(l.area_ha)&&l.area_ha>=0);
+ const area=registered.reduce((n,l)=>n+(l.area_ha??0),0);
+ return <section aria-label={view==="overview"?"农场总览":"田块清单"} className="gxSummary">
+ {view==="overview"&&<div className="gxStats">{[["登记面积合计",registered.length===fields.length&&fields.length?area.toLocaleString("zh-CN",{maximumFractionDigits:3})+" 公顷":"待核实"],["授权田块",fields.length+" 块"],["已登记面积",registered.length+" 块"],["面积待核实",(fields.length-registered.length)+" 块"]].map(([label,value],i)=><div key={label}><svg viewBox="0 0 24 24" aria-hidden="true"><path d={["M3 9l9-5 9 5-9 5zM3 14l9 5 9-5","M3 6l6-3 6 3 6-3v15l-6 3-6-3-6 3zM9 3v15M15 6v15","M4 21L16 9M6 19C-2 6 15 6 21 3Q22 22 6 19","M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l4 2"][i]}/></svg><div>{label}<strong>{value}</strong></div></div>)}</div>}
+ {view==="overview"&&!!fields.length&&<div className="gxSplit"><FarmOutline fields={fields} transport={transport} open={open}/><section className="gxCard"><h2>生产计划与工作</h2><FarmPlanReadView mode="summary" lands={fields} transport={transport} onOpen={(fid,program,work)=>open(fid,{panel:work?"work":"plan",program:program||undefined})}/></section></div>}
+ <section className="gxCard" aria-label="田块目录"><h2>田块目录</h2>{!fields.length&&<p>当前没有获准读取的田块。</p>}
+ {fields.map((land,i)=><div className="gxRow" key={land.field_id}><button type="button" className="gxName" onClick={()=>open(land.field_id)}><span>{i+1}</span>{land.name}</button><span>{valueText(land.area_ha," 公顷")}</span><button type="button" className="customerButton" onClick={()=>open(land.field_id,{panel:"plan"})}>生产季计划</button><button type="button" className="customerButton" onClick={()=>open(land.field_id,{panel:"work"})}>工作安排</button>{view==="fields"&&<><button type="button" className="customerButton" onClick={()=>open(land.field_id,{panel:"land"})}>边界与土地资料</button><button type="button" className="customerButton" onClick={()=>open(land.field_id,{panel:"data"})}>导入生产资料</button></>}</div>)}</section></section>
+}
+function LandSelection({transport}:{transport:ManagerTransport}){
+ const [lands,setLands]=React.useState<ManagedField[]|null>(null),[field,setField]=React.useState(""),[error,setError]=React.useState(""),[workspaceName,setWorkspaceName]=React.useState("");
+ const [farmView,setFarmView]=React.useState<"overview"|"fields"|"resources"|"annual">("overview");
+ const [activeField,setActiveField]=React.useState(""),[inField,setInField]=React.useState(false);
+ const guard=React.useRef<(discard:boolean)=>boolean>(()=>true);
+ const [entry,setEntry]=React.useState<{panel:FieldPanel;program?:string}>({panel:"overview"});
+ const [firstName,setFirstName]=React.useState(""),[firstArea,setFirstArea]=React.useState(""),[firstStatus,setFirstStatus]=React.useState(""),[firstBusy,setFirstBusy]=React.useState(false);
+ const firstKey="geox-first-field-create-unconfirmed";const [firstPending,setFirstPending]=React.useState(()=>{try{return sessionStorage.getItem(firstKey)??"";}catch{return "";}});
+ const firstWriting=React.useRef(false);
+ const markFirst=(v:string)=>{setFirstPending(v);try{if(v)sessionStorage.setItem(firstKey,v);else sessionStorage.removeItem(firstKey);}catch{/* Never replay automatically. */}};
+ const alive=React.useRef(true);
+ const load=async()=>{setLands(null);setField("");setError("");setWorkspaceName("");try{const x=await managerApi(transport).lands();if(!Array.isArray(x.fields)||x.fields.some(f=>!id(f.field_id))||new Set(x.fields.map(f=>f.field_id)).size!==x.fields.length)throw Error("土地清单不符");if(alive.current){setWorkspaceName(typeof x.workspace_name==="string"?x.workspace_name:"");setLands(x.fields);if(x.fields.length===1)setField(x.fields[0].field_id);let pending="";try{pending=sessionStorage.getItem(firstKey)??"";}catch{}if(pending.startsWith("confirmed:")&&x.fields.some(f=>f.field_id===pending.slice(10))){markFirst("");setFirstStatus("田块已登记且独立读取权限已核验。");}}}catch{if(alive.current)setError("无法核验已授权土地，请重新登录或重新读取。");}};
+ React.useEffect(()=>{alive.current=true;void load();return()=>{alive.current=false;};},[]);
+ const saveFirst=async()=>{if(firstWriting.current||firstPending||!lands||lands.length!==0||!firstName.trim())return;const area=firstArea.trim()===""?null:Number(firstArea);if(area!==null&&(!Number.isFinite(area)||area<=0||area>1000000))return;
+  firstWriting.current=true;setFirstBusy(true);setFirstStatus("正在核对首次田块的独立授权");
+  let sent=false,receipt=false;try{
+   const fresh=await managerApi(transport).lands();if(!alive.current)return;if(!Array.isArray(fresh.fields)||fresh.fields.length!==0){await load();setFirstStatus("目录已变化，请先核对已有田块。");return;}
+   if(document.visibilityState==="hidden")return;markFirst("unknown");sent=true;
+   const response=await transport("/api/v1/manager/fields",{method:"POST",cache:"no-store",redirect:"error",headers:{accept:"application/json","content-type":"application/json"},body:JSON.stringify({name:firstName.trim(),...(area===null?{}:{area_ha:area})})});
+   let x:any;try{x=await response.json();}catch{throw Error("田块登记回执尚未确认");}
+   if(!response.ok||x?.ok!==true){if([400,403,404,409].includes(response.status)){markFirst("");sent=false;}throw Error(response.status===403?"当前没有首次田块登记授权，请联系工作空间管理员。":"田块登记未获确认，请核对授权及录入内容。");}
+   if(!id(x.field_id)||!id(x.creation_fact_id)||x.field_access_grant_issued!==false)throw Error("田块登记回执范围不符");receipt=true;markFirst("confirmed:"+x.field_id);
+   const current=await managerApi(transport).lands();
+   if(!Array.isArray(current.fields)||current.fields.some(f=>!id(f.field_id))||new Set(current.fields.map(f=>f.field_id)).size!==current.fields.length)throw Error("授权目录回读不符");
+   const saved=current.fields.find(f=>f.field_id===x.field_id);if(!saved){if(alive.current){setLands(current.fields);setFirstStatus("田块登记已回执，尚未取得独立读取权限；请管理员核对，不重复登记。");}return;}
+   if(alive.current){setLands(current.fields);setField(saved.field_id);setFirstStatus("田块已登记，独立读取权限已核验。请选择田块并登记边界。");setFirstName("");setFirstArea("");}markFirst("");
+  }catch(e){if(alive.current)setFirstStatus(receipt?"田块登记已回执，读取尚未确认；请重新核验目录。":sent?"登记结果尚未确认，请联系管理员核对，不要重复提交。":e instanceof Error?e.message:"暂不可登记");}
+  finally{firstWriting.current=false;if(alive.current)setFirstBusy(false);}
+ };
+ const selectFarm=(view:typeof farmView)=>setFarmView(view);
+ const enter=(next:string,requested?:{panel:FieldPanel;program?:string})=>{if(!lands?.some(f=>f.field_id===next))return;if(activeField&&(next!==activeField||requested)&&!guard.current(next!==activeField||!!requested?.program))return;setField(next);if(next!==activeField){setActiveField(next);setEntry(requested??{panel:"overview"});}else if(requested)setEntry(requested);setInField(true);window.scrollTo(0,0);};
+ const returnFarm=()=>{selectFarm("overview");setInField(false);window.scrollTo(0,0);};
+ return <div className="r2CustomerApp">{!inField&&<section className="r2FarmShell" aria-label="农场工作区"><header><h1 aria-label="农场工作区">{{overview:"农场总览",fields:"田块",resources:"资源资产",annual:"年度计划"}[farmView]}</h1>{farmView==="overview"&&<button type="button" className="customerButton" onClick={()=>selectFarm("fields")}>选择田块</button>}</header>
+ <nav className="gxRail" aria-label="农场导航"><strong><svg viewBox="0 0 36 36" fill="currentColor" aria-hidden="true"><path d="M2 16Q3 3 17 2H34Q21 5 2 16M2 20Q16 10 34 7V13Q14 17 3 27ZM6 30Q17 20 34 17V23Q23 24 13 34ZM20 34Q26 28 34 27L34 34Z"/></svg>GEOX</strong><span>{workspaceName||"农场经理"} · 测试环境</span>{([["overview","农场总览"],["fields","田块"],["resources","资源资产"],["annual","年度计划"]] as const).map(([key,label])=><button type="button" key={key} className="customerButton" aria-pressed={farmView===key} onClick={()=>selectFarm(key)}><svg viewBox="0 0 24 24" aria-hidden="true"><path d={{overview:"M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",fields:"M3 6l6-3 6 3 6-3v15l-6 3-6-3-6 3zM9 3v15M15 6v15",resources:"M3 7l9-5 9 5v10l-9 5-9-5zM3 7l9 5 9-5M12 12v10",annual:"M4 5h16v16H4zM8 3v4M16 3v4M4 10h16M8 15l3 3 5-5"}[key]}/></svg>{label}</button>)}</nav>
+ {(farmView==="resources"||farmView==="fields"&&(!lands||lands.length>0))&&<div className="customerFilterRow"><label>已授权土地<select aria-label="已授权土地" value={field} onChange={e=>setField(e.target.value)} disabled={!lands}><option value="">请选择土地</option>{lands?.map(f=><option key={f.field_id} value={f.field_id}>{f.name}</option>)}</select></label>{farmView==="fields"&&<button type="button" className="customerButton" disabled={!field||!lands} onClick={()=>enter(field)}>打开所选田块</button>}<button type="button" className="customerButton" onClick={()=>{if(activeField&&!guard.current(true))return;setActiveField("");void load();}}>重新核验土地清单</button>{error&&<p role="alert">{error}</p>}</div>}
+ {!lands&&farmView!=="fields"&&farmView!=="resources"&&(error?<p role="alert">{error} <button type="button" className="customerButton" onClick={()=>void load()}>重试</button></p>:<p>正在读取授权田块…</p>)}
+ {lands&&(farmView==="overview"||farmView==="fields")&&<FarmSummary fields={lands} transport={transport} open={enter} view={farmView}/>} 
+ {lands&&lands.length===0&&(farmView==="overview"||farmView==="fields")&&<section className="gxCard gxFirstFieldForm" aria-label="登记第一块田"><h2>登记第一块田</h2><p>为田块取一个名称。登记后可在地图上绘制边界并估算面积。</p><div className="gxFirstFieldInputs"><label>第一块田名称<input aria-label="第一块田名称" value={firstName} maxLength={256} disabled={firstBusy||!!firstPending} onChange={e=>setFirstName(e.target.value)}/></label><label>登记面积（ha，可留空）<input aria-label="首次田块登记面积" type="number" min="0.000001" max="1000000" step="any" value={firstArea} disabled={firstBusy||!!firstPending} onChange={e=>setFirstArea(e.target.value)}/></label></div><div className="gxActionRow"><button type="button" className="customerButton gxPrimaryAction" disabled={firstBusy||!!firstPending||!firstName.trim()||firstArea.trim()!==""&&(!Number.isFinite(Number(firstArea))||Number(firstArea)<=0||Number(firstArea)>1000000)} onClick={()=>void saveFirst()}>确认登记第一块田</button><button type="button" className="customerButton" disabled={firstBusy} onClick={()=>void load()}>核验登记及访问权限</button></div>{firstPending&&<p>已有未核实登记回执，禁止重复提交。</p>}<details><summary>登记与权限说明</summary><p>首次登记须已有工作空间及预留田块；登记后独立核验访问权限。</p></details></section>}
+ {firstStatus&&<p role="status">{firstStatus}</p>}
+ {farmView==="fields"&&<section><details><summary>田块管理说明</summary><p>已授权田块可查看地图及登记边界；有独立更新权限时可绘制或导入边界文件。首次登记须管理员预留，登记后独立核验访问权限，不重复登记已存在田块。</p></details></section>}
+ {farmView==="resources"&&<section aria-label="农场资源资产"><h2>田块资源</h2>{field&&lands?.some(f=>f.field_id===field)&&<><FarmResourceRegister key={"shared:"+field} field={field} transport={transport}/><FieldDeviceReadView key={field} field={field} transport={transport}/></>}<section className="r2Connections" aria-label="连接与数据来源"><h3>连接与数据来源</h3>{field&&<SatelliteConnection key={field} field={field} transport={transport} onOpen={()=>{enter(field,{panel:"overview"});requestAnimationFrame(()=>document.getElementById("field-monitor")?.scrollIntoView({block:"start"}));}}/>}<section aria-label="John Deere 数据连接"><strong>John Deere Operations Center</strong><p>未连接 · 最近成功时间未知</p><details><summary>连接说明</summary><p>历史 Sandbox 样本转换已纳入测试候选；未建立当前客户在线连接、田块绑定或事实写入。历史样本不属于所选田块。</p><p>实际连接需取得客户合法 OAuth 及读取范围、外部田块与现有授权田块的精确绑定，以及当前数据使用和展示权限。当前未开放在线连接操作或历史样本客户读面。</p></details></section><button type="button" className="customerButton" disabled={!field} onClick={()=>enter(field,{panel:"data"})}>打开所选田块的资料来源</button>{!field&&<p>请先选择田块。</p>}</section><details><summary>资源范围说明</summary><p>按已授权田块维护资源声明及查看现有计划中的水量约束和预算。农场统一资源归属尚未建立；设备绑定及声明分开。</p></details><details><summary>其他资源与接入情况</summary><div className="r2FormGrid">{[["水源及灌溉","声明档案见上方；实际可用水量未知"],["农机","当前绑定设备档案见上方；实际可用时间未知"],["人员与承包商","人员声明见上方；实际可用时间未知"],["种子、肥料、农药","库存声明见上方；批次与实际可用日期待核对"],["预算及用水约束","已有生产计划可读取和编辑声明"]].map(([name,state])=><div className="r2WorkSummary" key={name}><strong>{name}</strong><p>{state}</p></div>)}</div></details></section>}
+ {farmView==="annual"&&<section aria-label="年度生产计划"><p>按年度查看各田块已保存的作物季和计划。</p></section>}
+ {(farmView==="annual"||farmView==="resources"&&field)&&lands&&<FarmPlanReadView key={farmView+":"+field+":"+lands.map(l=>l.field_id).join(",")} lands={farmView==="resources"?lands.filter(l=>l.field_id===field):lands} transport={transport} mode={farmView} onOpen={(field,program)=>enter(field,{panel:farmView==="resources"?"resources":"plan",program})}/>}
+ </section>}
+ {inField&&<nav className="r2Breadcrumb" aria-label="当前位置"><button type="button" className="customerButton" title="回到农场总览" onClick={returnFarm}>返回农场</button><span aria-hidden="true">/</span><strong>{lands?.find(f=>f.field_id===activeField)?.name}</strong></nav>}
+ {activeField&&lands?.some(f=>f.field_id===activeField)&&<div hidden={!inField}><Workbench key={activeField} land={lands.find(f=>f.field_id===activeField)!} landChoices={lands} transport={transport} entry={entry} navigationGuard={guard} onLandRead={next=>setLands(old=>old?.map(row=>row.field_id===next.field_id?next:row)??null)}/></div>}</div>;
+}
+
+type IntakeSource={source_kind:"MANAGER_DECLARATION"|"MANAGER_TRANSCRIPTION"|"RETAINED_ORIGINAL";source_ref:string;source_date:string};
+type IntakeOriginal={name:string;media_type:"application/pdf"|"image/jpeg"|"image/png"|"text/plain";base64:string};
+type SeasonalIntent={request_id:string;expected_fact_id:string|null;correction_reason:string|null;long_term_archive_fact_id?:string|null;arable:{area_ha:number;boundary_sha256:string;provenance:IntakeSource}|null;seed:{crop_code:string;variety_name:string;supplier:string|null;lot_code:string|null;label_version:string|null;maturity_system:string|null;maturity_value:string|null;provenance:IntakeSource;original:IntakeOriginal|null}|null;water:{facility_ref:string|null;water_source:string;flow_m3_per_h:number|null;operating_hours_per_day:number|null;covered_area_ha:number|null;valid_from:string;valid_until:string;provenance:IntakeSource}|null};
+type HistoryRecord={crop_code:string;variety_code:string|null;product_label:string|null;planting_date:string|null;harvest_date:string|null;planted_area_ha:number|null;harvested_area_ha:number|null;harvested_mass:number|null;mass_unit:"kg"|"t"|null;moisture_pct:number|null;source_kind:"MANAGER_TRANSCRIPTION"|"RETAINED_ORIGINAL";source_ref:string;source_date:string;original_name:string|null;original_base64:string|null};
+type IntakeVersion={fact_id:string;occurred_at:string;previous_fact_id:string|null;original_sha256:string|null;request_id?:string;correction_reason?:string|null;record?:HistoryRecord;intent?:SeasonalIntent};
+type IntakeRead={field_id:string;season:Season;current:IntakeVersion|null;versions:IntakeVersion[];semantics:string;scientific_qualification:string;action_authority?:false;execution_authority?:false;boundary?:{sha256:string;estimated_area_ha:number}|null;arable_boundary_current?:boolean|null;arable_exceeds_boundary_estimate?:boolean|null;seed_crop_current?:boolean|null;water_supply?:{volume_m3_per_day:number|null;equivalent_depth_mm_per_day:number|null}|null};
+type IntakeKind="arable"|"seed"|"water"|"history";
+const intakeNames:Record<IntakeKind,string>={arable:"实际可耕面积",seed:"种子资料",water:"实际供水资料",history:"历史生产实绩"};
+const readIntakeRequest=async<T,>(transport:ManagerTransport,method:"GET"|"POST",path:string,body?:unknown):Promise<T>=>{
+ let response:Response;try{response=await transport(path,{method,cache:"no-store",redirect:"error",headers:{accept:"application/json",...(method==="POST"?{"content-type":"application/json"}:{})},...(method==="POST"?{body:JSON.stringify(body)}:{})});}catch{throw new ManagerApiError("通信中断",0,method==="POST");}
+ let x:any;try{x=await response.json();}catch{throw new ManagerApiError("回执无法解析",response.status,method==="POST");}
+ if(!response.ok||x?.ok!==true)throw new ManagerApiError(String(x?.error??"请求未完成"),response.status,method==="POST"&&response.status>=500);
+ if(x.test_only!==true||x.production_eligible!==false||(x.action_authority!==undefined&&x.action_authority!==false))throw new ManagerApiError("返回范围不符",409,method==="POST");
+ return x.item as T;
+};
+const intakeError=(e:unknown)=>e instanceof ManagerApiError?e.status===401?"登录已失效":e.status===403?"当前没有此项资料的授权":e.status===404?"未找到合法作物季或资料入口":e.status===409?"版本或业务条件冲突，请重新读取核对":e.status===400?"请核对录入内容、日期及来源":"暂不可读取或保存":e instanceof Error?e.message:"暂不可读取或保存";
+async function getSeasonIntake(transport:ManagerTransport,field:string,season:Season,historical:boolean){
+ const path="/api/v1/manager/fields/"+part(field)+(historical?"/historical-production/"+part(season.season_id):"/seasons/"+part(season.season_id)+"/production-inputs");
+  const x=await readIntakeRequest<IntakeRead>(transport,"GET",path);
+  if(x.field_id!==field||x.season?.season_id!==season.season_id||x.season.crop!==season.crop||x.scientific_qualification!=="NOT_ESTABLISHED"||x.semantics!==(historical?"MANAGER_DECLARED_HISTORICAL_PRODUCTION_ONLY":"MANAGER_DECLARED_SEASONAL_INPUTS_ONLY")||(historical?x.execution_authority!==false:x.action_authority!==false)||!Array.isArray(x.versions)||x.versions.some((v,i)=>!id(v.fact_id)||v.previous_fact_id!==(i?x.versions[i-1].fact_id:null)||(historical?!v.record:!v.intent))||((x.current?.fact_id??null)!==(x.versions.at(-1)?.fact_id??null)))throw Error("资料范围或版本不一致");
+  return x;
+}
+type O5Work={fact_id:string;program_fact_id:string;basis_fact_id:string;measure:string;reason:string;window:{start_date:string;end_date:string}|null;resource_need:string|null;responsible_party:string|null;expected_deliverable:string;status:"CURRENT_VERSION_DRAFT"|"PREVIOUS_VERSION_DRAFT";actual_result:null};
+type O5Kind="SOWING"|"BASE_FERTILIZATION"|"TOP_DRESSING"|"IRRIGATION";
+type O5ReferenceCandidate={reference_result_sha256:string;sample_id:string;row_number:number;source_confirmation_fact_id:string};
+type O5Binding={program_fact_id:string;basis_fact_id:string;production_evidence_sha256:string;seasonal_fact_id:string|null;history_refs?:{season_id:string;fact_id:string}[];soil_report_confirmation_fact_id?:string|null;soil_reference_result_sha256?:string|null;mcft_trace?:{scope:{field_id:string;season_id:string;zone_id:string};state_record:{object_ref:string;object_hash:string;logical_time:string};forecast_record:{object_ref:string;object_hash:string;logical_time:string};semantics:string}|null;adr_trace?:{review_id:string;assessment_refs:{logical_id:string;version:string;semantic_hash:string}[];semantics:string}|null;missing_scientific_inputs:string[];scientific_qualification:string;science_candidate_id?:string;science_result_sha256?:string;science_bundle_sha256?:string;scientific_reference?:{basis_fact_id:string;result_sha256:string;source_selection:{role:string;ref:string;sha256:string}[]|null;semantics:string;result:unknown};action_authority:false};
+ // The source projection comes from the existing server Basis, not current
+ // map/provider data. Keep historical references distinct from the latest view.
+const sourceJson=(v:unknown):string=>v===null||typeof v!=="object"?JSON.stringify(v)??"undefined":Array.isArray(v)?"["+v.map(sourceJson).join(",")+"]":"{"+Object.keys(v).sort().map(k=>JSON.stringify(k)+":"+sourceJson((v as Record<string,unknown>)[k])).join(",")+"}";
+function exactO5Binding(a:O5Binding|undefined|null,b:O5Binding){
+ if(!a||a.action_authority!==false||b.action_authority!==false||!isSha(b.production_evidence_sha256))return false;
+ const keys=["program_fact_id","basis_fact_id","production_evidence_sha256","seasonal_fact_id","history_refs","soil_report_confirmation_fact_id","soil_reference_result_sha256","mcft_trace","adr_trace","science_candidate_id","science_result_sha256","science_bundle_sha256","scientific_reference","missing_scientific_inputs","scientific_qualification"] as const;
+ return keys.every(k=>sourceJson(a[k]??null)===sourceJson(b[k]??null));
+}
+function O5SourceDetails({binding}:{binding:O5Binding}){
+ return <details><summary>精确措施依据与来源</summary><p>计划版本：{binding.program_fact_id}</p><p>依据版本：{binding.basis_fact_id}；生产资料摘要：{binding.production_evidence_sha256}</p><p>本季资料版本：{binding.seasonal_fact_id??"未绑定"}</p>{binding.history_refs?.map(h=><p key={h.season_id}>历史季：{h.season_id} · {h.fact_id}</p>)}<p>土检确认版本：{binding.soil_report_confirmation_fact_id??"未绑定"}；诊断摘要：{binding.soil_reference_result_sha256??"未绑定"}</p>{binding.mcft_trace?<><p>模型精确支持域：{binding.mcft_trace.scope.field_id} / {binding.mcft_trace.scope.season_id} / {binding.mcft_trace.scope.zone_id}（分区模拟，不是整田实测）</p><p>状态：{binding.mcft_trace.state_record.object_ref} · {binding.mcft_trace.state_record.object_hash}</p><p>预报：{binding.mcft_trace.forecast_record.object_ref} · {binding.mcft_trace.forecast_record.object_hash} · {binding.mcft_trace.forecast_record.logical_time}</p></>:<p>尚未绑定精确模型来源。</p>}{binding.adr_trace&&<p>ADR 原评价引用：{binding.adr_trace.review_id} · {binding.adr_trace.assessment_refs.map(x=>x.logical_id+"@"+x.version+" · "+x.semantic_hash).join("；")}</p>}{binding.science_candidate_id&&<><p>科学参考候选：{binding.science_candidate_id} · {binding.science_result_sha256??"未知"}；结果组合：{binding.science_bundle_sha256??"未知"}</p>{binding.scientific_reference?.source_selection?.length?<ul>{binding.scientific_reference.source_selection.map(x=><li key={x.role}>{x.role} · {x.ref} · {x.sha256}</li>)}</ul>:<p>未提供可追溯的科学输入选择。</p>}</>}<p>当前地图、天气或卫星展示不是这条措施的已保存科学输入；未绑定的当前资料不得替代上述来源。</p></details>;
+}
+type O5Template={planning_only?:true;measure:{kind:O5Kind;area_ha:number|null;condition:string;seed_rate_seeds_per_ha?:number|null;depth_cm?:number|null;product_label?:string|null;product_rate_kg_per_ha?:number|null;gross_depth_mm?:number|null};binding:O5Binding};
+type O5Feedback={fact_id:string;successor_work_fact_id:string;successor_program_fact_id:string;successor_basis_fact_id:string;resource_anchor_field_id?:string|null;resource_source_fact_id?:string|null;decision:"REVISE"|"MAINTAIN";reason:string;manager_reported_result:string;result_semantics:string};
+type O5Saved={fact_id:string;program_fact_id:string;basis_fact_id:string;measure:O5Template["measure"];summary:{declared_quantity:number|null;quantity_unit:string}|null;source_binding:O5Template["binding"]|null;capacity_comparison:{status:string;required_gross_m3:number|null;declared_daily_capacity_m3:number|null;declared_window_capacity_m3:number|null;gap_m3:number|null;actual_available_m3:null}|null;resource_review:{status:string;saved_anchor_field_id:string|null;saved_source_fact_id:string|null;current_anchor_field_id:string;current_source_fact_id:string|null};resource_anchor_field_id:string|null;resource_source_fact_id:string|null;resource_comparison:{source_fact_id:string;anchor_field_id:string;stock_comparison:{status:string;required_kg:number|null;declared_count_kg:number|null;gap_kg:number|null;declared_package_count:number|null;package_unit:string|null;package_content:{quantity:number;unit:string}|null;actual_available_kg:null;product_identity:string};seed_comparison:{status:string;seasonal_fact_id:string|null;resource_id:string|null;lot_ref:string|null;required_seeds:number|null;declared_count_seeds:number|null;gap_seeds:number|null;actual_available_seeds:null;product_identity:string}|null;personnel_equipment_candidates:{resource_id:string;name:string;kind:string;window_status:string;condition:string|null;skills:string[]|null;assignment:string;declared_commitment_overlaps:{start:string;end:string;kind:string;source_ref:string}[];applicable_measures:string[]|null;declared_capacity:{quantity:number;unit:string}|null}[]}|null;window:{start_date:string;end_date:string}|null;resource_need:string|null;responsible_party:string|null;reason:string;status:string;feedback:O5Feedback|null;actual_result:null;action_authority:false};
+type O5ProductionBasis={basis_fact_id:string;input_sha256:string;seasonal_fact_id:string|null;historical_refs:{season_id:string;fact_id:string}[];seasonal_state:string;history_state:string;science_state?:string;reassessment_required?:boolean;scientific_qualification:string};
+type O5MCFT={status:string;basis_fact_id?:string;initial_storage_mm?:string|null;forecast_points?:{horizon_hour:number;target_time:string;storage_mean_mm:string;depletion_from_field_capacity_mm:string}[];semantics?:string;scientific_qualification:string;action_authority:false};
+type O5Measure={code:string;status:string;source_fact_ids:string[];scientific_window:null;actual_result:null;action_authority:false;reference_candidate?:O5ReferenceCandidate;linked_work_fact_ids?:string[];sample_id?:string;feedback?:{decision:string;reason:string}|null};
+type O5Selection={seasonal_fact_id:string|null;historical:{season_id:string;fact_id:string}[]};
+type O5Schedule={responsible_party:string|null;declared_work_window?:{start_date:string;end_date:string};declared_resource_need?:string;resource_anchor_field_id?:string;resource_source_fact_id?:string};
+const o5KindLabels:Record<O5Kind,string>={SOWING:"播种方案",BASE_FERTILIZATION:"基肥方案",TOP_DRESSING:"追肥方案",IRRIGATION:"灌溉方案"};
+const o5Gaps:Record<string,[string,string]>={LOCALLY_APPLICABLE_SEED_RATE_AND_DEPTH:["适宜播种密度与深度","由当地品种、土壤及群体建立评价计算；不要求经理填写推荐值。"],SOWING_DEPTH_SOIL_TEMPERATURE:["播深土温","读取现场土温传感器或指定播深实测；用于播种条件判断。"],SEEDBED_TRAFFICABILITY:["整地与通行条件","现场核对土壤含水、压实及机械通行性；用于确定能否作业。"],APPLICABLE_WEATHER_WINDOW:["适用天气窗口","等待授权天气预报与田块时空绑定；用于确定实施时间。"],LOCALLY_CALIBRATED_NUTRIENT_REQUIREMENT:["当地适用营养需求","科学模型需当地校准、产量目标和土检；不由经理填推荐剂量。"],MINERAL_N_AND_PREVIOUS_INPUTS:["矿质氮及前期投入","已有报告和历史作业自动读取；若缺，补充实际检测及投入记录。"],FERTILIZER_PRODUCT_AND_STOCK:["肥料商品及库存","读取已登记商品、规格与盘点；仅在缺少实际库存时补充。"],QUALIFIED_ROOT_ZONE_WATER_DEMAND:["合格根区水分需求","需要适用田块状态、天气与根区水量平衡；模拟参考不能直接换算灌溉量。"],ACTUAL_WATER_AVAILABILITY_AND_EFFICIENCY:["实际供水与灌溉效率","核对已登记设施、实际供水及系统效率；声明容量不是实际可供水。"]};
+
+// Map the existing ADR/MCFT result codes to real business inputs, without calculating or qualifying science in the UI.
+const o5ScienceGaps:Record<string,{text:string;intake?:IntakeKind;panel?:FieldPanel}>={
+ EXACT_PLANNED_AREA_HA:{text:"核对计划种植面积",panel:"plan"},
+ EXACT_SEED_LABEL_LOT_AND_SUPPLIER:{text:"核对实际种子标签、批次和供应商",intake:"seed"},
+ APPLICABLE_FAO_MATURITY_CLASS:{text:"核对原有种子熟期标识，科学适用性由系统评价",intake:"seed"},
+ LOT_SEEDS_PER_PACKAGE:{text:"核对包装实际粒数"},
+ LOT_FIELD_EMERGENCE_FRACTION:{text:"缺少适用的出苗率证据，不要求经理估算推荐参数"},
+ SOIL_TEXTURE_AND_DRYING_ANCHORAGE_RISK:{text:"缺少适用土壤质地及播种条件评价"},
+ VALID_FIELD_SOWING_CONDITION_FORECAST:{text:"系统尚缺合法、同田同季的播种环境预报"},
+ LOCAL_MAIZE_METHOD_APPLICABILITY:{text:"系统尚未建立当地玉米科学方法适用性"},
+ CURRENT_STAGE:{text:"当前作物生育阶段尚无合格证据"},
+ NMIN_METHOD_PROFILE:{text:"核对原报告的矿质氮检测方法",panel:"data"},
+ SOIL_REPORT_METHOD_PROFILE:{text:"核对原报告与检测方法标识",panel:"data"},
+ SOURCE_METHOD_PROFILE:{text:"系统尚未绑定适用检测方法来源"},
+ NMIN_METHOD_CROSSWALK_TO_CBGV_NMIN:{text:"科学组尚需验证检测方法与当地氮肥建议的等价关系"},
+ NMIN_0_30_CM_KG_N_HA:{text:"需要适用的0–30厘米矿质氮报告",panel:"data"},
+ NMIN_0_60_CM_KG_N_HA:{text:"需要适用的0–60厘米矿质氮报告",panel:"data"},
+ PREVIOUS_CROP_RESIDUE_AND_MANURE_EFFECTIVE_N:{text:"核对前茬及有机肥实际投入记录"},
+ SEASON_N_INPUT_LEDGER:{text:"核对本季已有养分投入记录"},
+ PRIOR_YEARS_SLURRY_M3_HA_YEAR:{text:"核对往年液态粪肥实际投入记录"},
+ SINGLE_N_FERTILIZER_LABEL:{text:"需要实际氮肥商品及标签记录",panel:"resources"},
+ SINGLE_P_FERTILIZER_LABEL:{text:"需要实际磷肥商品及标签记录",panel:"resources"},
+ PAIRED_P_AL_AND_P_CACL2_0_10CM:{text:"需要适用的0–10厘米成对磷检测报告",panel:"data"},
+ K_CACL2_0_10CM:{text:"需要适用的0–10厘米钾检测报告",panel:"data"},
+ LOCAL_P_AL_AND_P_CACL2:{text:"需要当地适用磷检测报告",panel:"data"},
+ LOCAL_K_TEST_AND_CALIBRATION:{text:"需要当地适用钾检测及科学校准",panel:"data"},
+ COMPLETE_PLACEMENT_SPECIFIC_NUTRIENT_LEDGER:{text:"核对实际养分投入及施用位置记录"},
+ REGION_UNRESOLVED:{text:"系统尚未取得适用地区识别结果"},
+ LOCAL_SOWING_SOURCE_NOT_CATALOGUED:{text:"系统尚未匹配当地播种知识来源"},
+ SOURCE_RIGHTS_NOT_ESTABLISHED:{text:"系统尚未核实知识来源使用权"},
+ LOCAL_REFERENCE_DOMAIN_NOT_ESTABLISHED:{text:"当地参考方法适用性尚未确认"},
+ REFERENCE_SCOPE_NOT_ESTABLISHED:{text:"当前地区、作物用途或方法尚未满足参考范围"},
+ CROP_OR_PRODUCT_OUTSIDE_REFERENCE:{text:"当前作物或用途不在已支持的科学参考范围"},
+ EXACT_MCFT_REFERENCE_UNAVAILABLE:{text:"系统尚缺精确MCFT状态、预报及水力支持"},
+ ROOT_ZONE_SUPPORT_NOT_COMPARABLE:{text:"根区水分及水力参数尚不具备科学可比性"},
+ VALID_DAILY_MCFT_POINTS_REQUIRED:{text:"尚缺合格逐日水量平衡输入"},
+ STAGE_ET0_OR_DEPLETION_NOT_COMPARABLE:{text:"生育期、参考蒸散或根区亏缺证据尚未满足计算条件"}
+};
+type O5CurrentScience={status:string;persisted:false;action_authority:false;production_eligible?:false;test_only?:true;decision_time?:string;selection?:O5Selection;science_selection?:{role:string;ref:string;sha256:string}[]|null;soil_report?:ReportRef|null;soil_status?:string;source_catalog_version?:string|null;source_catalog_sha256?:string|null;source_artifact_status?:string|null;source_routes?:Record<string,{status:string;source_id:string|null;source_url:string|null;source_locator:string|null;source_rights:string;source_rights_basis:string|null;source_rights_locator?:string|null;source_attribution:string|null;consumer_scope?:{nitrogen?:string[];phosphorus?:string[];potassium?:string[];grain_potassium?:string}|null;method_crosswalk_status?:string|null;method_crosswalk_required?:string|null;method_profiles?:{id:string;lab:string;extractant:string;sample_condition?:string;soil_solution_ratio?:string;analytes:string;output:string;source_url:string;source_locator:string;license:string;evidence_scope:string}[];scientific_applicability:string;production_eligible:boolean}>|null;candidates?:{candidate_id:string;measure:O5Template["measure"];action_authority:false}[];results?:Record<string,{status:string;reason:string|null;reasons?:string[];missing_inputs:string[]}>};
+type O5Plan={semantics:string;program_fact_id:string;season_id:string;season_period:{start_date:string|null;end_date:string|null;semantics:string};sources:{seasonal_status:string;seasonal_fact_id:string|null;archive_status:string;history_status:string;historical:{fact_id:string;season_id:string;product_label:string|null;harvested_mass:number|null;mass_unit:string|null;harvested_area_ha:number|null;moisture_pct:number|null;source_ref:string;source_date:string}|null;basis_status:string;work_status:string;science:{basis_fact_id:string;decision_time:string;soil_reference_status:string|null;current_scientific_qualification:string}|null;production_basis:O5ProductionBasis|null;current_science_preview?:O5CurrentScience;mcft_reference:O5MCFT};land:{planned_area_ha:number|null;declared_arable:{area_ha:number;source:string}|null;status:string};seed:{variety_name:string;lot_code:string|null;maturity_system:string|null;maturity_value:string|null}|null;water:{water_source:string;declared_supply:{volume_m3_per_day:number|null}|null;covers_season_period:boolean;actual_available:null;required_m3_per_day:null;gap_m3_per_day:null}|null;works:O5Work[];production_measures:O5Saved[];source_bound_measure_templates:O5Template[];planning_only_drafts?:O5Template[];shared_resources:{anchor_field_id:string;fact_id:string|null;resources:{resource_id:string;kind:string;name:string;product_label?:string;lot_ref?:string|null;quantity?:number|null;unit?:string|null;counted_on?:string|null;condition?:string;skills?:string[]|null;applicable_measures?:string[]|null;capacity?:{quantity:number;unit:string}|null;declared_commitments?:{start:string;end:string;kind:string;source_ref:string}[]|null;facility_ref?:string;flow_m3_per_h?:number|null;reported_quota_m3?:number|null;quota_period_start?:string|null;quota_period_end?:string|null;water_source?:string|null;validity?:{from:string;until:string}|null;declared_irrigation_efficiency?:number|null}[];implementation_inputs?:{source_fact_id:string;resources:{resource_id:string;declared_quantity:{quantity:number;unit:string}|null;declared_nutrient_kg?:Record<string,number|null>|null;actual_available_quantity:null;reserved_quantity:null;actual_consumed_quantity:null;availability_verification:string;allocation:string;action_authority:false}[]}|null;status:"NOT_AUTHORIZED"|"NO_RECORD"|"READABLE_CURRENT";allocation:string;action_authority:false};phases:{phase:string;objective:string;measures:O5Measure[]}[];test_only:true;production_eligible:false;action_authority:false};
+const o5PhaseLabels:Record<string,string>={PREPARATION:"耕种前准备",SOWING:"整地播种",CROP_MANAGEMENT:"生育期管理",HARVEST:"成熟与收获"};
+const o5MeasureLabels:Record<string,string>={VERIFY_ARABLE_AREA:"核对实际可耕面积",REVIEW_HISTORICAL_PRODUCTION:"核对历史生产实绩",REVIEW_SOIL_AND_SCIENTIFIC_BASIS:"土壤检测",SOIL_SURVEY:"土壤调查与检测",VERIFY_SEED_AND_LOT:"核对种子和熟期",ASSESS_SOWING_CONDITIONS:"评价播种条件",ASSESS_NUTRITION:"评价营养条件",ASSESS_IRRIGATION_AND_SUPPLY:"评价需水与供水条件",REVIEW_TARGET_AND_HARVEST_MEASUREMENT:"核对收获目标与计量口径"};
+const o5Status:Record<string,string>={UNKNOWN:"待核对",PLAN_EXCEEDS_DECLARED_ARABLE:"计划面积超过声明可耕面积",WITHIN_DECLARED_ARABLE:"计划面积未超过声明可耕面积",NOT_SELECTED:"尚未选择",NOT_AUTHORIZED:"当前无读取权限",NO_RECORD:"授权范围内无记录",RECORDED_DECLARATION:"已有经理声明",REFERENCE_ONLY:"已有参考依据，非科学资格",AWAITING_BASIS:"待取得评价依据",DECLARATION_AVAILABLE_NOT_QUALIFIED:"已有声明，科学适宜性未建立",AWAITING_SEED:"待补种子资料",AWAITING_APPLICABLE_SCIENCE:"待适用科学评价",DECLARED_CAPACITY_ONLY:"仅声明供水容量",AWAITING_SUPPLY:"待核对供水资料",AWAITING_ACTUAL_HARVEST:"待实际收获",CURRENT_VERSION_DRAFT:"当前计划版本草案",PREVIOUS_VERSION_DRAFT:"历史计划版本草案",SELECTED_CURRENT_DECLARATION:"当前档案引用",SELECTED_RETAINED_VERSION:"历史档案引用",SEASON_PERIOD_UNKNOWN:"作物季期间未知"};
+function O5PlanView({field,program,seasons,transport,diagnosis,basisId,disabled,onPanel,onIntake,onWork,feedback,onCapture,onTemplate,onCandidate,onFeedback,landChoices,priorReport,dirty}:{field:string;program:Program;seasons:Season[];transport:ManagerTransport;diagnosis:string|null;basisId:string|null;disabled:boolean;onPanel:(p:FieldPanel)=>void;onIntake:(kind:IntakeKind)=>void;onWork:(fact:string)=>void;feedback:(fact:string)=>string;onCapture:(selection:O5Selection,report?:ReportRef)=>Promise<void>;onTemplate:(template:O5Template,schedule:O5Schedule)=>Promise<boolean>;onCandidate:(candidate:O5ReferenceCandidate,basis:string)=>Promise<void>;onFeedback:(work:O5Saved,next:O5Saved,decision:"REVISE"|"MAINTAIN",reason:string,result:string)=>Promise<boolean>;landChoices:{field_id:string;name:string}[];priorReport?:ReportRef;dirty:React.MutableRefObject<boolean>}){
+ const [reportChoice,setReportChoice]=React.useState<ReportRef|undefined>(),[reportCatalog,setReportCatalog]=React.useState<SoilDoc[]|undefined>(),[resourceAnchor,setResourceAnchor]=React.useState(field),[scheduleKind,setScheduleKind]=React.useState<string|null>(null),[scheduleTemplate,setScheduleTemplate]=React.useState<O5Template|null>(null),[scheduleResource,setScheduleResource]=React.useState<{anchor:string;fact:string|null;status:string}|null>(null),[schedule,setSchedule]=React.useState({person:"",start:"",end:"",resources:""}),[feedbackId,setFeedbackId]=React.useState(""),[feedbackDraft,setFeedbackDraft]=React.useState({next:"",decision:"MAINTAIN" as "MAINTAIN"|"REVISE",reason:"",result:""});
+ React.useLayoutEffect(()=>{dirty.current=!!scheduleKind||!!feedbackId;return()=>{dirty.current=false;};},[scheduleKind,feedbackId,dirty]);
+ const [view,setView]=React.useState<O5Plan|null>(null),[status,setStatus]=React.useState("正在读取当前生产方案"),[historySeason,setHistorySeason]=React.useState(""),[refresh,setRefresh]=React.useState(0);
+ const historyChoiceExplicit=React.useRef(false);
+ const season=seasons.find(s=>s.season_id===program.payload.season_id);
+ const previous=seasons.filter(s=>s.status==="CLOSED"&&!!s.end_date&&!!season?.start_date&&s.end_date<season.start_date);
+ React.useEffect(()=>{
+  let live=true,seq=0,timer:ReturnType<typeof setTimeout>|undefined;
+  const read=async()=>{const n=++seq;
+   try{
+    const path="/api/v1/manager/fields/"+part(field)+"/programs/"+part(program.payload.program_id)+"?view=production-plan&fact_id="+part(program.fact_id)+(historySeason?"&history_season_id="+part(historySeason):"")+(resourceAnchor!==field?"&resource_anchor_field_id="+part(resourceAnchor):"");
+    const [p,catalog]=await Promise.all([readIntakeRequest<Program&{production_plan:O5Plan}>(transport,"GET",path),readPlanReportDocuments(transport,field).then(d=>(d??[]).filter(r=>r.latest_revision&&r.current_context_eligible),()=>undefined)]),x=p.production_plan;
+    if(p.fact_id!==program.fact_id||p.payload.field_id!==field||p.payload.program_id!==program.payload.program_id||p.payload.season_id!==program.payload.season_id||!x||x.program_fact_id!==p.fact_id||x.season_id!==p.payload.season_id||x.semantics!=="CURRENT_DECLARATIONS_AND_EXACT_WORK_READBACK_NOT_SCIENTIFIC_PLAN"||x.test_only!==true||x.action_authority!==false||x.production_eligible!==false||x.season_period?.semantics!=="REGISTERED_SEASON_PERIOD_NOT_ACTION_WINDOW"||!Array.isArray(x.phases)||!Array.isArray(x.works)||!Array.isArray(x.source_bound_measure_templates)||!Array.isArray(x.production_measures)||!x.shared_resources||x.shared_resources.action_authority!==false||x.shared_resources.anchor_field_id!==resourceAnchor||!Array.isArray(x.shared_resources.resources)||!["NOT_AUTHORIZED","NO_RECORD","READABLE_CURRENT"].includes(x.shared_resources.status)||[...x.source_bound_measure_templates,...(x.planning_only_drafts??[])].some(t=>!Object.prototype.hasOwnProperty.call(o5KindLabels,t.measure.kind)||t.binding.program_fact_id!==p.fact_id||t.binding.basis_fact_id!==x.sources.production_basis?.basis_fact_id||!isSha(t.binding.production_evidence_sha256)||t.binding.production_evidence_sha256!==x.sources.production_basis?.input_sha256||t.binding.seasonal_fact_id!==x.sources.production_basis?.seasonal_fact_id||!!t.binding.mcft_trace&&(t.binding.mcft_trace.scope.field_id!==field||t.binding.mcft_trace.scope.season_id!==p.payload.season_id)||!!t.binding.scientific_reference&&(t.binding.scientific_reference.basis_fact_id!==t.binding.basis_fact_id||t.binding.scientific_reference.result_sha256!==t.binding.science_bundle_sha256)||sourceJson(t.binding.history_refs??[])!==sourceJson(x.sources.production_basis?.historical_refs??[])||t.binding.action_authority!==false||!Array.isArray(t.binding.missing_scientific_inputs))||x.production_measures.some(m=>!id(m.fact_id)||m.action_authority!==false||m.actual_result!==null)||x.phases.some(ph=>!o5PhaseLabels[ph.phase]||!Array.isArray(ph.measures)||ph.measures.some(m=>m.action_authority!==false||m.scientific_window!==null||m.actual_result!==null||!Array.isArray(m.source_fact_ids)))||x.works.some(w=>!id(w.fact_id)||w.actual_result!==null||!["CURRENT_VERSION_DRAFT","PREVIOUS_VERSION_DRAFT"].includes(w.status)))throw Error("生产方案范围或版本不一致");
+    if(live&&n===seq&&document.visibilityState!=="hidden"){setView(x);setReportCatalog(catalog);setStatus("已读取当前计划及已授权来源");}
+   }catch(e){if(live&&n===seq){setView(null);setReportCatalog(undefined);setStatus(intakeError(e));}}
+   if(live&&n===seq&&document.visibilityState!=="hidden")timer=setTimeout(()=>void read(),10000);
+  };
+  const visibility=()=>{++seq;if(timer!==undefined)clearTimeout(timer);setView(null);setReportCatalog(undefined);setStatus("返回页面后重新核对生产方案");if(document.visibilityState!=="hidden")void read();};
+  document.addEventListener("visibilitychange",visibility);void read();return()=>{live=false;++seq;if(timer!==undefined)clearTimeout(timer);document.removeEventListener("visibilitychange",visibility);};
+ },[field,program.fact_id,program.payload.program_id,program.payload.season_id,historySeason,resourceAnchor,transport,refresh]);
+ const route=(code:string)=>{if(code==="VERIFY_ARABLE_AREA")onIntake("arable");else if(code==="VERIFY_SEED_AND_LOT")onIntake("seed");else if(code==="REVIEW_HISTORICAL_PRODUCTION")onIntake("history");else if(code==="ASSESS_IRRIGATION_AND_SUPPLY")onPanel("resources");else if(code==="REVIEW_TARGET_AND_HARVEST_MEASUREMENT")onPanel("data");else onPanel("science");};
+ const label=(s:string)=>o5Status[s]??({MANAGER_FEEDBACK_RECORDED:"已记录经理反馈",SCIENTIFIC_REFERENCE_CANDIDATE_ONLY:"科学参考候选",EXCEEDS_DECLARED_COUNT:"超过声明库存",WITHIN_DECLARED_COUNT_ONLY:"未超过声明库存",EXCEEDS_DECLARED_CAPACITY:"超过声明供水容量",WITHIN_DECLARED_CAPACITY_ONLY:"未超过声明容量",SOURCE_CHANGED_REEVALUATION_REQUIRED:"资料变化，需要重新评价",SOURCE_CHANGED_REASSESSMENT_REQUIRED:"科学来源或真实资料变化，需要重新评价",NO_RETAINED_SCIENCE:"尚未保存科学来源依据",NOT_CHECKED:"尚未完成当前来源核对",MATCHES_CURRENT:"与当前资料一致",SOURCE_RIGHTS_NOT_ESTABLISHED:"来源使用权未确认",REUSE_RIGHTS_NOT_ESTABLISHED_FOR_COMMERCIAL_USE:"商业复用权未确认",ADVICE_REUSE_ALLOWED_WITH_ATTRIBUTION:"允许复用建议，需注明来源",PRIOR_WRITTEN_PERMISSION_REQUIRED:"需要事先书面许可",LOCAL_SOURCE_DISCOVERY_REQUIRED:"尚无已匹配的当地来源",REGION_UNRESOLVED:"田块地区尚未识别",EXISTING_METHOD_DOMAIN_CANDIDATE_ONLY:"已匹配方法候选，尚未完成适用性确认",METHOD_CROSSWALK_REQUIRED:"Nmin检测方法与CBGV建议尚未建立等价关系",NMIN_METHOD_CROSSWALK_NOT_ESTABLISHED:"Nmin检测方法等价性尚未验证",PRODUCT_SCOPE_NOT_SUPPORTED:"当前作物用途不在该参考范围",EXACT_MCFT_STATE_FORECAST_HYDRAULIC_AND_DAILY_SUPPORT_REQUIRED:"等待精确MCFT科学输入",SELECTED_SOURCE_DIFFERS:"选定历史资料变化",SELECTED_SOURCE_MATCHES:"历史资料一致",DECLARED_AVAILABLE_OVERLAP_ONLY:"声明时段有重叠",DECLARED_UNAVAILABLE_OVERLAP:"声明不可用时段重叠",NO_DECLARED_AVAILABLE_OVERLAP:"无声明可用时段重叠",INDEPENDENT_DISPLAY_UNAVAILABLE:"模型独立显示权限或资料不可用",DISPLAY_PAIR_DIFFERS_FROM_BASIS:"当前模型版本与依据不同",NO_EXACT_BASIS_PAIR:"尚无精确模型依据",DECLARATION_INCOMPLETE:"声明资料不完整",EXACT_CURRENT_SEED_IDENTITY_REQUIRED:"需要核对当前季种子身份",NO_DECLARED_SEED_LOT_MATCH:"没有精确匹配的种子批次",AMBIGUOUS_DECLARED_SEED_LOT:"种子批次匹配不唯一",DECLARED_COMMITMENT_OVERLAP:"已有工作承诺时间重叠",NOT_CAPTURED:"此措施尚未绑定资源版本",RESOURCE_ANCHOR_CHANGED:"资源登记田块已切换",RESOURCE_SOURCE_CHANGED:"资源资料版本已变化",RESOURCE_SOURCE_MISSING:"原资源资料版本已不存在",CURRENT_RESOURCE_VERSION:"已绑定当前资源资料版本",READABLE_CURRENT:"已读取当前资源资料"} as Record<string,string>)[s]??"待核对";
+ const refreshAfter=async<T,>(fn:()=>Promise<T>)=>{const result=await fn();setRefresh(n=>n+1);return result;};
+ const retained=view?.sources.production_basis,selectedHistory=view?.sources.historical,historyRefs=retained?.historical_refs??[];
+ const retainedHistorySeason=historyRefs.length===1?historyRefs[0].season_id:null;
+ // Restore only the already saved exact history selection. Never choose a new season automatically.
+ React.useEffect(()=>{if(!historyChoiceExplicit.current&&!historySeason&&retainedHistorySeason&&previous.some(s=>s.season_id===retainedHistorySeason)){setView(null);setStatus("正在回读已保存的历史资料");setHistorySeason(retainedHistorySeason);}},[historySeason,retainedHistorySeason,previous]);
+ const reportChoices=reportCatalog??[];
+ const reportAnchor=reportChoice??priorReport;
+ const chosenReport=currentPlanReport(reportChoices,reportAnchor);
+ // Advance an explicit selection monotonically, including across temporary
+ // unavailability. A different document, duplicate or rollback never matches.
+ React.useEffect(()=>{if(reportChoice&&chosenReport&&chosenReport.revision>reportChoice.revision)setReportChoice(old=>old&&reportKey(old)===reportKey(reportChoice)?{document_id:chosenReport.document_id,revision:chosenReport.revision,candidate_sha256:chosenReport.candidate_sha256}:old);},[reportChoice,chosenReport]);
+ const captureReady=!!view&&reportCatalog!==undefined&&(!reportAnchor||!!chosenReport)&&(!(reportChoices.length>1)||!!chosenReport)&&["RECORDED_DECLARATION","NO_RECORD"].includes(view.sources.seasonal_status)&&(!historySeason||view.sources.history_status==="RECORDED_DECLARATION")&&(!historyRefs.length||historyRefs.length===1&&selectedHistory?.season_id===historyRefs[0].season_id);
+ const preview=view?.sources.current_science_preview;
+ const previewCandidates=preview?.status==="CURRENT_REFERENCE_PREVIEW"&&preview.persisted===false&&preview.action_authority===false&&preview.test_only===true&&preview.production_eligible===false&&!!preview.selection&&preview.selection.seasonal_fact_id===view?.sources.seasonal_fact_id&&sourceJson(preview.selection.historical)===sourceJson(selectedHistory?[{season_id:selectedHistory.season_id,fact_id:selectedHistory.fact_id}]:[])&&sourceJson(preview.soil_report??null)===sourceJson(chosenReport?{document_id:chosenReport.document_id,revision:chosenReport.revision,candidate_sha256:chosenReport.candidate_sha256}:null)&&Array.isArray(preview.candidates)&&preview.candidates.every(c=>c.action_authority===false&&Object.prototype.hasOwnProperty.call(o5KindLabels,c.measure.kind))?preview.candidates:null;
+ const currentTemplates=[...(view?.source_bound_measure_templates??[]),...(view?.planning_only_drafts??[])];
+ const templateKey=(t:O5Template)=>t.binding.science_candidate_id??t.measure.kind;
+ const templateName=(t:O5Template)=>o5KindLabels[t.measure.kind]+(t.binding.science_candidate_id==="N_BASE_REFERENCE"?" · 氮素参考":t.binding.science_candidate_id==="P_BASE_REFERENCE"?" · 磷素参考":t.binding.science_candidate_id?" · 科学参考":"");
+ const templateCurrent=!!retained&&basisId===retained.basis_fact_id&&retained.seasonal_state==="MATCHES_CURRENT"&&retained.science_state==="MATCHES_CURRENT"&&(!historySeason||retained.history_state==="SELECTED_SOURCE_MATCHES");
+ const scheduleMatches=(t:O5Template)=>!!scheduleTemplate&&exactO5Binding(t.binding,scheduleTemplate.binding)&&sourceJson(t.measure)===sourceJson(scheduleTemplate.measure);
+ const resourceMatches=!!view&&!!scheduleResource&&scheduleResource.anchor===view.shared_resources.anchor_field_id&&scheduleResource.fact===view.shared_resources.fact_id&&scheduleResource.status===view.shared_resources.status;
+ const openSchedule=(t:O5Template,prior?:O5Saved)=>{if(!view||!templateCurrent||disabled||scheduleKind)return;setScheduleTemplate(t);setScheduleResource({anchor:view.shared_resources.anchor_field_id,fact:view.shared_resources.fact_id,status:view.shared_resources.status});setScheduleKind(templateKey(t));setSchedule({person:prior?.responsible_party??"",start:prior?.window?.start_date??"",end:prior?.window?.end_date??"",resources:prior?.resource_need??""});};
+ const closeSchedule=()=>{setScheduleKind(null);setScheduleTemplate(null);setScheduleResource(null);};
+ const saveSchedule=(t:O5Template)=>{if(disabled||!view||!scheduleResource||!resourceMatches||!templateCurrent||!scheduleMatches(t)||t.binding.basis_fact_id!==view.sources.production_basis?.basis_fact_id)return;const {person,start,end,resources}=schedule;if((start||end)&&(!start||!end||start>end))return;void refreshAfter(()=>onTemplate(t,{responsible_party:person.trim()||null,...(start&&end?{declared_work_window:{start_date:start,end_date:end}}:{}),...(resources.trim()?{declared_resource_need:resources.trim()}: {}),...(scheduleResource.fact?{resource_anchor_field_id:scheduleResource.anchor,resource_source_fact_id:scheduleResource.fact}:{})})).then(ok=>{if(ok)closeSchedule();});};
+ const mcft=view?.sources.mcft_reference,points=mcft?.forecast_points;
+ return <section aria-label="耕种前准备计划" className="r2Stage"><h3>生产方案与阶段安排</h3><p role="status">{status}</p><p>根据当前计划版本及授权资料读取。措施状态不是作业批准；科学窗口、剂量、实际资源及结果尚未建立时保留未知。</p>
+ {previous.length>0&&<label>选择参考历史作物季（可选）<select aria-label="选择参考历史作物季" value={historySeason} disabled={disabled} onChange={e=>{historyChoiceExplicit.current=true;setView(null);setStatus("正在读取生产方案");setHistorySeason(e.target.value);}}><option value="">不选择历史季</option>{previous.map(s=><option key={s.season_id} value={s.season_id}>{cropName(s.crop)} · {s.start_date??"未知"} — {s.end_date}</option>)}</select></label>}
+ <button type="button" className="customerButton" disabled={disabled} onClick={()=>{setView(null);setStatus("正在读取生产方案");setRefresh(x=>x+1);}}>刷新生产方案</button>
+ {view&&<><section aria-label="自动生成生产候选方案"><h3>生成与更新生产候选方案</h3><p>已自动读取当前计划及授权来源。系统使用精确资料版本生成候选，不要求重复录入已取得的数值；没有科学依据的参数保持未知。</p>
+ <p>当前资料：{label(view.sources.seasonal_status)}；{retained?"已保存科学输入依据 · "+label(retained.seasonal_state):"尚未绑定本季生产资料到决策依据"}。</p>
+ {retained&&<p>历史资料：{label(retained.history_state)}。已有依据保留；更新将生成新的决策时点。</p>}{retained?.science_state==="SOURCE_CHANGED_REASSESSMENT_REQUIRED"&&<p role="status">当前地区知识来源、土检报告或生产资料与已保存 Basis 不同。旧措施候选已冻结；点击“更新候选生产方案”，系统将自动读取当前资料、重新评价并生成新的决策依据，保留旧版本。</p>}{retained?.science_state==="NO_RETAINED_SCIENCE"&&<p role="status">已有 Basis 尚未保存科学来源选择。更新候选生产方案即可自动绑定系统匹配的地区知识及现有真实资料。</p>}{retained&&basisId!==retained.basis_fact_id&&<p role="status">当前候选依据与已回读计划依据不同，请核对计划或更新候选方案后再保存措施。</p>}
+ {(reportChoices.length>1||reportChoices.length===1&&!chosenReport)&&<label>选择已有确认土壤报告<select aria-label="候选生产方案使用的土壤报告" value={chosenReport?reportKey(chosenReport):""} disabled={disabled} onChange={e=>{const r=reportChoices.find(d=>reportKey(d)===e.target.value);if(r)setReportChoice({document_id:r.document_id,revision:r.revision,candidate_sha256:r.candidate_sha256});}}><option value="">请选择已保存报告</option>{reportChoices.map(r=><option key={reportKey(r)} value={reportKey(r)}>{r.original_name} · 版本 {r.revision}</option>)}</select></label>}{chosenReport&&<p>科学评价引用现有报告：{chosenReport.original_name} · 版本 {chosenReport.revision}。{priorReport&&chosenReport.document_id===priorReport.document_id&&chosenReport.revision>priorReport.revision?"已读取同一报告的确认更正；保存新依据不会覆盖旧版本。":""}</p>}
+ {reportCatalog===undefined&&<p>报告目录尚未核对，请等待刷新。</p>}{reportAnchor&&!chosenReport&&reportCatalog!==undefined&&<p>原选择报告尚无唯一有效版本；请核对报告，系统不会自动替换。</p>}
+ {!captureReady&&<p>{historyRefs.length?"请先核对原来引用的历史季，不能在更新时默默丢弃。": "本季资料或选定历史资料暂不可读取；不能伪造输入。"} </p>}
+ <button type="button" className="customerButton gxPrimaryAction" disabled={disabled||!captureReady} onClick={()=>void refreshAfter(()=>onCapture({seasonal_fact_id:view.sources.seasonal_fact_id,historical:selectedHistory?[{season_id:selectedHistory.season_id,fact_id:selectedHistory.fact_id}]:[]},chosenReport?{document_id:chosenReport.document_id,revision:chosenReport.revision,candidate_sha256:chosenReport.candidate_sha256}:undefined))}>{retained?"更新候选生产方案":"生成候选生产方案"}</button>
+ {previewCandidates!==null?<div aria-label="当前科学评价预览"><p>系统已按当前可读取资料自动计算（{preview?.decision_time??"时间待核对"}）。以下尚未保存，不会修改已有工作或自动派发。</p>{preview?.soil_status==="SOIL_REVIEW_REQUIRED"&&<p>存在待确认的土检资料选择，未自动选取其他报告。</p>}{previewCandidates.length===0?<p>当前资料尚不足以计算具体科学措施。</p>:previewCandidates.map(c=><article key={c.candidate_id}><strong>{o5KindLabels[c.measure.kind]}{c.candidate_id==="N_BASE_REFERENCE"?" · 氮素":c.candidate_id==="P_BASE_REFERENCE"?" · 磷素":""}</strong><p>{c.measure.kind==="SOWING"?"密度 "+valueText(c.measure.seed_rate_seeds_per_ha," 粒/ha")+"；计划用种 "+valueText(c.measure.area_ha!==null&&c.measure.seed_rate_seeds_per_ha!=null?c.measure.area_ha*c.measure.seed_rate_seeds_per_ha:null," 粒")+"；深度 "+valueText(c.measure.depth_cm," cm"):c.measure.kind==="IRRIGATION"?"科学灌溉需求 "+valueText(c.measure.gross_depth_mm," mm"): (c.measure.product_label??"商品未知")+" · "+valueText(c.measure.product_rate_kg_per_ha," kg/ha")}（科学参考，非执行批准）</p></article>)}<section aria-label="当前评价缺失条件"><h4>当前评价缺失条件</h4>{Object.entries(preview?.results??{}).map(([name,result])=>{const gaps=[...new Set([...(result.missing_inputs??[]),...(result.reasons??[]),...(result.reason?[result.reason]:[])])];return <article key={name}><strong>{({sowing:"播种",nitrogen:"氮素",phosphorus_potassium:"磷钾",irrigation:"灌溉"} as Record<string,string>)[name]??name}：{({NOT_EVALUATED:"尚未评价",PARTIAL_INPUT:"资料部分具备",REFERENCE_CANDIDATE:"已有参考候选",REFERENCE_N_BUDGET:"已有氮素参考",REFERENCE_EVALUATED:"已有参考评价"} as Record<string,string>)[result.status]??"待核对"}</strong>{gaps.length?gaps.map(code=>{const gap=o5ScienceGaps[code];return <p key={code}>{gap?.text??o5Gaps[code]?.[0]??"专业评价条件待核对"}{gap?.intake&&<button type="button" className="customerButton" disabled={disabled} onClick={()=>onIntake(gap.intake!)}>查看现有资料</button>}{gap?.panel&&<button type="button" className="customerButton" disabled={disabled} onClick={()=>onPanel(gap.panel!)}>查看现有资料</button>}</p>}):<p>未列出缺项，不代表资料齐备。</p>}<details><summary>原始评价状态与缺项代码</summary><p>{result.status}；{gaps.join("、")||"无"}</p></details></article>})}<p>系统负责来源匹配及科学计算。仅在缺少实际业务记录时补充资料，不要求经理填入推荐密度、剂量或模型参数。</p></section>{preview?.source_routes&&<details><summary>地区农业知识来源与使用权</summary>{Object.entries(preview.source_routes).map(([name,route])=><p key={name}>{({sowing:"播种",nitrogen:"氮素",phosphorus_potassium:"磷钾",irrigation:"灌溉"} as Record<string,string>)[name]??name}：{label(route.status)}；{label(route.source_rights)}；{route.source_locator??"无已确认方法定位"}；{route.source_rights_basis??"未提供权利依据"}（{route.source_rights_locator??"无权利定位"}）；{route.consumer_scope?`适用用途：P ${route.consumer_scope.phosphorus?.join("、")??"—"}；K ${route.consumer_scope.potassium?.join("、")??"—"}；N ${route.consumer_scope.nitrogen?.join("、")??"—"}`:""}；{route.method_crosswalk_required?`检测方法交叉验证：${route.method_crosswalk_required}`:""}；{route.method_profiles?.map(profile=>`方法证据：${profile.lab}，${profile.extractant}${profile.sample_condition?`，${profile.sample_condition}`:""}${profile.soil_solution_ratio?`，${profile.soil_solution_ratio}`:""}，${profile.analytes}；${profile.evidence_scope}；${profile.license}`).join("；")??""}；{route.method_profiles?.[0]?.source_url?<a href={route.method_profiles[0].source_url} target="_blank" rel="noreferrer">查看Nmin方法证据</a>:""}；{route.source_url?<a href={route.source_url} target="_blank" rel="noreferrer">查看来源</a>:"尚无可用来源"}</p>)}<p>来源状态：{preview.source_artifact_status??"未提供"}。来源定位不等于原始文件已归档，也不等于该田块科学适用性已确认。</p></details>}<p>确认保存时重新读取来源；实际保存参数以新依据为准。经理另选报告后须重新计算。</p></div>:preview&&<p>当前科学预览：{preview.status==="HISTORY_REVIEW_REQUIRED"?"请核对原历史资料":preview.status==="CURRENT_REFERENCE_PREVIEW"?"所选土检报告与预览依据不同，请生成新候选":"尚无可用的当前科学来源或需要重新核对"}。</p>}
+ <p>待计算的播种密度、施肥剂量和科学灌溉需求不会由经理手工补成推荐值。</p>
+ {scheduleKind&&!currentTemplates.some(t=>templateKey(t)===scheduleKind)&&<section role="status"><p>原候选措施当前不可读取，工作草案尚未提交。请重新核对候选；不能把原安排自动转移到其他措施。</p><button type="button" className="customerButton" disabled={disabled} onClick={closeSchedule}>取消原工作草案</button></section>}
+ {view.planning_only_drafts?.length?<p>尚无适用科学建议。以下仅供经理安排待评价工作，剂量、播种量和灌溉需求均未确定。</p>:null}
+ {currentTemplates.length>0&&<div className="r2StageRows">{currentTemplates.map(t=><article key={templateKey(t)}><div><strong>{templateName(t)}</strong><p>计划面积 {valueText(t.measure.area_ha," ha")}；{t.binding.science_candidate_id?"来源绑定的科学参考，实际适用性与实施条件待核对。":"科学参数、实施窗口待适用评价。"}</p>
+ {t.measure.kind==="SOWING"?<p>播种密度 {valueText(t.measure.seed_rate_seeds_per_ha," 粒/ha")}；计划用种 {valueText(t.measure.area_ha!==null&&t.measure.seed_rate_seeds_per_ha!=null?t.measure.area_ha*t.measure.seed_rate_seeds_per_ha:null," 粒")}；深度 {valueText(t.measure.depth_cm," cm")}。</p>:t.measure.kind==="IRRIGATION"?<p>科学灌溉需求 {valueText(t.measure.gross_depth_mm," mm")}。</p>:<p>肥料商品 {t.measure.product_label??"未知"}；用量 {valueText(t.measure.product_rate_kg_per_ha," kg/ha")}。</p>}
+ <O5SourceDetails binding={t.binding}/><details><summary>影响决策的缺失信息</summary>{t.binding.missing_scientific_inputs.map(g=><p key={g}><strong>{o5Gaps[g]?.[0]??"尚待核对的科学条件"}</strong>：{o5Gaps[g]?.[1]??"由对应专业评价确定；不得猜测。"}</p>)}</details>
+ <button type="button" className="customerButton" disabled={disabled||!templateCurrent||!!scheduleKind} onClick={()=>openSchedule(t)}>{view.production_measures.some(w=>w.measure.kind===t.measure.kind&&(w.source_binding?.science_candidate_id??null)===(t.binding.science_candidate_id??null)&&w.program_fact_id===program.fact_id)?"确认新的后继工作草案":"确认候选工作草案"}</button>
+ {scheduleKind===templateKey(t)&&<section aria-label="经理工作安排">{!scheduleMatches(t)&&<p role="status">候选依据或措施参数已变化，原工作草案不能提交。请取消原草案并核对新的候选方案。</p>}{!resourceMatches&&<p role="status">资源版本或读取状态已变化，比较已刷新；请取消原工作草案并核对当前资源后再确认。</p>}<p>仅保存待评价的工作草案，不确认科学参数或作业可执行性。负责人、时间及资源为经理经营安排，可暂不填。{scheduleResource?.fact?"本次绑定打开草案时核对的资源版本；版本变化后须重新比较并创建后继措施。":"打开草案时没有可引用的共享资源版本；不会推定资源已落实。"}</p><label>负责人（可选）<input value={schedule.person} maxLength={256} onChange={e=>setSchedule(s=>({...s,person:e.target.value}))}/></label><label>经理安排开始日期<input type="date" value={schedule.start} onChange={e=>setSchedule(s=>({...s,start:e.target.value}))}/></label><label>经理安排结束日期<input type="date" value={schedule.end} onChange={e=>setSchedule(s=>({...s,end:e.target.value}))}/></label><label>资源安排说明（可选）<input value={schedule.resources} maxLength={1000} onChange={e=>setSchedule(s=>({...s,resources:e.target.value}))}/></label><button type="button" className="customerButton" disabled={disabled||!templateCurrent||!scheduleMatches(t)||!resourceMatches||!!(schedule.start||schedule.end)&&(!schedule.start||!schedule.end||schedule.start>schedule.end)} onClick={()=>saveSchedule(t)}>保存候选工作草案</button><button type="button" className="customerButton" disabled={disabled} onClick={closeSchedule}>取消</button></section>}</div></article>)}</div>}
+ </section>
+ <section aria-label="模型与资源依据"><h3>模型、资源与可执行性</h3>
+ <p>模型状态：{mcft?.status==="EXACT_TEST_ONLY_ZONE_FORECAST_REFERENCE"?"已读取精确版本的72小时隔离模拟":label(mcft?.status??"UNKNOWN")}。实际田块需水、灌溉剂量与时效资格未建立。</p>
+ {mcft?.status==="EXACT_TEST_ONLY_ZONE_FORECAST_REFERENCE"&&points?.length===72&&<><p>初始模拟储水 {mcft.initial_storage_mm??"未知"} mm；72小时储水 {points[71].storage_mean_mm} mm；亏缺 {points[71].depletion_from_field_capacity_mm} mm。非田块实测或灌溉需求。</p><details><summary>模拟参考序列</summary>{points.map(p=><p key={p.horizon_hour}>{p.target_time} · 储水 {p.storage_mean_mm} mm · 亏缺 {p.depletion_from_field_capacity_mm} mm</p>)}</details></>}
+ <label>共享资源登记田块<select aria-label="共享资源登记田块" value={resourceAnchor} disabled={disabled} onChange={e=>{setView(null);setResourceAnchor(e.target.value);}}><option value={field}>当前田块</option>{landChoices.filter(l=>l.field_id!==field).map(l=><option key={l.field_id} value={l.field_id}>{l.name}</option>)}</select></label>
+ <p>{label(view.shared_resources.status)}。共享资源比较只消费当前授权田块引用的最新事实，不自动合并不同资源池；实际可用、预留、消耗和分配仍未知。</p>
+ {view.shared_resources.resources.map((r,i)=>{const normalized=view.shared_resources.implementation_inputs?.resources.find(x=>x.resource_id===r.resource_id)?.declared_quantity;return <p key={r.resource_id}>{r.name} · {r.kind==="STOCK"?"库存 "+(r.product_label??"商品未知")+" · 声明数量 "+valueText(r.quantity,r.unit?" "+r.unit:"")+(normalized?" · 规格换算 "+valueText(normalized.quantity," "+normalized.unit):""):r.kind==="PERSONNEL"?"人员声明 · 技能 "+(r.skills?.join("、")??"未知"):r.kind==="EQUIPMENT"?"设备声明 · "+(r.condition??"状态未知")+" · 能力 "+(r.capacity?valueText(r.capacity.quantity," "+r.capacity.unit):"未知"):"供水资源声明 · 流量 "+valueText(r.flow_m3_per_h," m³/h")+" · 配额 "+valueText(r.reported_quota_m3," m³")}</p>;})}
+ </section>
+ <section aria-label="已保存生产措施与反馈"><h3>已保存生产措施与反馈</h3>{view.production_measures.length===0?<p>尚无已保存生产措施，或无权读取。</p>:view.production_measures.map(w=><article key={w.fact_id} className="r2WorkSummary"><strong>{o5KindLabels[w.measure.kind]}</strong><p>{label(w.status)} · {w.reason}</p><p>经理安排：{w.window?w.window.start_date+" — "+w.window.end_date:"待确定"}；负责人 {w.responsible_party??"待确定"}；资源 {w.resource_need??"待核对"}。未派发。</p>
+ {w.source_binding?<O5SourceDetails binding={w.source_binding}/>:<p>该措施未保存自动来源绑定，不能作为精确科学来源。</p>}<p>面积 {valueText(w.measure.area_ha," ha")}；声明总量 {valueText(w.summary?.declared_quantity,w.summary?.quantity_unit?" "+w.summary.quantity_unit:"")}（非科学推荐）。</p>
+ <p>资源版本核对：{label(w.resource_review.status)}。{w.resource_review.status==="RESOURCE_SOURCE_CHANGED"?"保存措施时引用的资源资料已变化；系统已用当前版本重新比较，原措施仍保留。":w.resource_review.status==="NOT_CAPTURED"&&view.shared_resources.fact_id?"当前资源已登记；比较不等于原措施已绑定该版本。":""}</p>
+ {view.shared_resources.fact_id&&!w.feedback&&w.program_fact_id===program.fact_id&&["RESOURCE_SOURCE_CHANGED","RESOURCE_ANCHOR_CHANGED","NOT_CAPTURED"].includes(w.resource_review.status)&&(()=>{const candidates=currentTemplates.filter(t=>t.measure.kind===w.measure.kind&&(t.binding.science_candidate_id??null)===(w.source_binding?.science_candidate_id??null));return candidates.length===1?<><button type="button" className="customerButton" disabled={disabled||!templateCurrent||!!scheduleKind} onClick={()=>openSchedule(candidates[0],w)}>按当前资源创建后继工作草案</button>{scheduleKind===templateKey(candidates[0])&&<p>已打开上方工作草案，核对资源与原安排后确认保存。</p>}</>:<p>当前尚无唯一适用候选措施；可先更新科学依据，原计划和工作记录不变。</p>;})()}
+ {w.capacity_comparison&&<p>本季供水声明容量：{label(w.capacity_comparison.status)}；窗口容量 {valueText(w.capacity_comparison.declared_window_capacity_m3," m³")}；声明差额 {valueText(w.capacity_comparison.gap_m3," m³")}。实际可用量未知。</p>}
+ {w.resource_comparison&&<>{(w.measure.kind==="BASE_FERTILIZATION"||w.measure.kind==="TOP_DRESSING")&&<p>肥料库存比较：{label(w.resource_comparison.stock_comparison.status)}；需求 {valueText(w.resource_comparison.stock_comparison.required_kg," kg")}；申报库存 {valueText(w.resource_comparison.stock_comparison.declared_count_kg," kg")}；差额 {valueText(w.resource_comparison.stock_comparison.gap_kg," kg")}。{w.resource_comparison.stock_comparison.declared_package_count!==null&&w.resource_comparison.stock_comparison.package_content&&<>包装换算：{valueText(w.resource_comparison.stock_comparison.declared_package_count,"")} {w.resource_comparison.stock_comparison.package_unit??"包"} × {valueText(w.resource_comparison.stock_comparison.package_content.quantity,"")} {w.resource_comparison.stock_comparison.package_content.unit}/包。</>}（仅申报包装数量换算，不代表实际可用库存或已扣减。）</p>}{w.resource_comparison.seed_comparison&&<p>种子批次比较：{label(w.resource_comparison.seed_comparison.status)}；当前季版本 {w.resource_comparison.seed_comparison.seasonal_fact_id??"未绑定"}；批次 {w.resource_comparison.seed_comparison.lot_ref??"未匹配"}；需求 {valueText(w.resource_comparison.seed_comparison.required_seeds," 粒")}；申报数量 {valueText(w.resource_comparison.seed_comparison.declared_count_seeds," 粒")}；差额 {valueText(w.resource_comparison.seed_comparison.gap_seeds," 粒")}。实际可用量未知，未分配、未扣减。</p>}{w.resource_comparison.personnel_equipment_candidates.map((r,i)=><div key={i}><p>{r.name}（{r.kind==="PERSONNEL"?"人员":"设备"}）：{label(r.window_status)}；{r.condition&&<>设备状态 {label(r.condition)}；</>}未分配。</p>{r.declared_commitment_overlaps.map((c,j)=><p key={j}>已声明时间冲突：{c.kind} · {c.start} — {c.end} · {c.source_ref}。此为登记承诺重叠，不代表实时占用或实际作业。</p>)}</div>)}<details><summary>资源比较版本与边界</summary><p>资源事实版本：{w.resource_comparison.source_fact_id}；登记田块：{w.resource_comparison.anchor_field_id}。</p><p>所有结果均为声明资料比较，不代表实际可用量、资源分配或作业授权。</p></details></>}
+ {w.feedback?<p>经理{w.feedback.decision==="REVISE"?"修订":"维持"}：{w.feedback.reason}；声明结果：{w.feedback.manager_reported_result}。后继工作版本：{w.feedback.successor_work_fact_id}；后继依据：{w.feedback.successor_basis_fact_id}。{w.feedback.resource_source_fact_id?"反馈采用资源资料版本："+w.feedback.resource_source_fact_id+"。":""}非执行验收。</p>:<><button type="button" className="customerButton" disabled={disabled} onClick={()=>{setFeedbackId(w.fact_id);setFeedbackDraft({next:"",decision:"MAINTAIN",reason:"",result:""});}}>记录经理反馈与后继措施</button>{feedbackId===w.fact_id&&<section><p>先保存同类后继工作草案，再选择对应记录。系统校验后继计划和依据，不覆盖旧版本。</p><label>后继措施<select aria-label="后继生产措施" value={feedbackDraft.next} onChange={e=>setFeedbackDraft(d=>({...d,next:e.target.value}))}><option value="">请选择</option>{view.production_measures.filter(n=>n.fact_id!==w.fact_id&&n.measure.kind===w.measure.kind&&n.program_fact_id===program.fact_id&&n.basis_fact_id===retained?.basis_fact_id).map((n,i)=><option key={n.fact_id} value={n.fact_id}>后继草案 {i+1} · {n.window?n.window.start_date:"日期待定"} · {n.responsible_party??"负责人待定"}</option>)}</select></label><label>反馈处理方式<select aria-label="反馈处理方式" value={feedbackDraft.decision} onChange={e=>setFeedbackDraft(d=>({...d,decision:e.target.value as "MAINTAIN"|"REVISE"}))}><option value="MAINTAIN">维持</option><option value="REVISE">修订</option></select></label><label>修订或维持原因<input aria-label="修订或维持原因" value={feedbackDraft.reason} maxLength={1000} onChange={e=>setFeedbackDraft(d=>({...d,reason:e.target.value}))}/></label><label>经理实际反馈<input aria-label="经理实际反馈" value={feedbackDraft.result} maxLength={1000} onChange={e=>setFeedbackDraft(d=>({...d,result:e.target.value}))}/></label><button type="button" className="customerButton" disabled={disabled||!feedbackDraft.next||!feedbackDraft.reason.trim()||!feedbackDraft.result.trim()} onClick={()=>{const next=view.production_measures.find(n=>n.fact_id===feedbackDraft.next&&n.program_fact_id===program.fact_id&&n.basis_fact_id===retained?.basis_fact_id);if(!next)return;void refreshAfter(()=>onFeedback(w,next,feedbackDraft.decision,feedbackDraft.reason.trim(),feedbackDraft.result.trim())).then(ok=>{if(ok)setFeedbackId("");});}}>保存反馈</button></section>}</>}
+ </article>)}</section>
+ <p>本计划登记作物季：{view.season_period.start_date??"开始日期未知"} — {view.season_period.end_date??"结束日期未知"}（非科学作业窗口）。</p><p>长期档案：{label(view.sources.archive_status)}；历史实绩：{label(view.sources.history_status)}。</p>
+ <p>可先保存生产计划及工作草案。缺失资源条件不视作零库存，不代表可实施，也不会自动分配或扣减。</p>
+ {view.shared_resources.status!=="NOT_AUTHORIZED"&&<ul aria-label="缺失资源条件">{[
+ ["种子库存",view.shared_resources.resources.some(r=>r.kind==="STOCK"&&(r as typeof r & {implementation?:{product_kind?:string}|null}).implementation?.product_kind==="SEED"&&r.quantity!=null)],
+ ["肥料库存",view.shared_resources.resources.some(r=>r.kind==="STOCK"&&(r as typeof r & {implementation?:{product_kind?:string}|null}).implementation?.product_kind==="FERTILIZER"&&r.quantity!=null)],
+ ["人员可用时间",view.shared_resources.resources.some(r=>r.kind==="PERSONNEL"&&((r as typeof r & {availability?:unknown[]|null}).availability?.length??0)>0)],
+ ["设备能力",view.shared_resources.resources.some(r=>r.kind==="EQUIPMENT"&&(r as typeof r & {capacity?:unknown}).capacity!=null)],
+ ["设备可用时间",view.shared_resources.resources.some(r=>r.kind==="EQUIPMENT"&&((r as typeof r & {availability?:unknown[]|null}).availability?.length??0)>0)],
+ ["供水流量",view.shared_resources.resources.some(r=>r.kind==="WATER"&&(r as typeof r & {flow_m3_per_h?:number|null}).flow_m3_per_h!=null)],
+ ].map(([name,present])=><li key={String(name)}>{name}：{present?"已有声明，实际可用性待核对":"缺少登记资料，实施条件待评价"}</li>)}</ul>}
+ {view.sources.historical&&<p>选定历史季：{view.sources.historical.product_label??"商品未知"} · 收获重量 {valueText(view.sources.historical.harvested_mass,view.sources.historical.mass_unit?" "+view.sources.historical.mass_unit:"")} · 实收面积 {valueText(view.sources.historical.harvested_area_ha," ha")} · 含水率 {valueText(view.sources.historical.moisture_pct,"%")} · {view.sources.historical.source_ref} · {view.sources.historical.source_date}；未建立目标可比性。</p>}
+ {view.phases.map(ph=><section key={ph.phase} aria-label={o5PhaseLabels[ph.phase]}><h3>{o5PhaseLabels[ph.phase]}</h3><div className="r2StageRows">{ph.measures.map((m,i)=>{const work=m.code==="SOIL_SURVEY"?view.works.find(w=>m.source_fact_ids.includes(w.fact_id)):undefined;return <article key={m.code+":"+i} className="r2WorkSummary"><div><strong>{o5MeasureLabels[m.code]??o5KindLabels[m.code as O5Kind]??(m.code==="SOIL_LAB_FOLLOWUP"?"补充土壤检测":"待核对措施")}</strong><p>{label(m.status)}</p>
+ {m.code==="VERIFY_ARABLE_AREA"&&<p>计划面积 {valueText(view.land.planned_area_ha," ha")}；声明可耕面积 {valueText(view.land.declared_arable?.area_ha," ha")}。非现场适宜性确认。</p>}
+ {m.code==="REVIEW_SOIL_AND_SCIENTIFIC_BASIS"&&<p>{view.sources.science&&view.sources.science.basis_fact_id===basisId&&diagnosis?diagnosis:view.sources.science?"已读当前计划参考依据；科学资格未建立。":"科学依据未取得或无权读取。"}</p>}
+ {m.code==="VERIFY_SEED_AND_LOT"&&view.seed&&<p>{view.seed.variety_name} · {view.seed.lot_code??"批次未知"} · {view.seed.maturity_system??"熟期体系未知"} {view.seed.maturity_value??""}</p>}
+ {m.code==="ASSESS_IRRIGATION_AND_SUPPLY"&&view.water&&<p>{view.water.water_source} · 声明容量 {valueText(view.water.declared_supply?.volume_m3_per_day," m³/day")} · {view.water.covers_season_period?"声明期间覆盖作物季":"声明期间不覆盖全部作物季"}；实际供水及需求未知。</p>}
+ {m.reference_candidate&&<><p>样本 {m.sample_id??"待核对"}：参考诊断触发补充检测，不是施肥剂量。</p>{m.linked_work_fact_ids?.length?<p>已关联资料工作。</p>:<button type="button" className="customerButton" disabled={disabled||!view.sources.science} onClick={()=>void refreshAfter(()=>onCandidate(m.reference_candidate!,view.sources.science!.basis_fact_id))}>确认科学候选检测工作</button>}</>}
+ {work&&<><p>{work.reason}</p><p>已保存草案 · 未派发 · 负责人：{work.responsible_party??"待确定"}（声明） · 期望时间：{work.window?work.window.start_date+" — "+work.window.end_date:"待确定"}（经理安排）</p>{work.resource_need&&<p>资源需求：{work.resource_need}（未预约、未确认可用）</p>}<p>交付物：土壤检测报告；现场采样执行未建立。</p><p>{feedback(work.fact_id)}</p></>}
+ <p>科学窗口：未建立；实际结果：未知。</p></div><button type="button" className="customerButton" disabled={disabled} onClick={()=>work?onWork(work.fact_id):route(m.code)}>{work?"查看工作及反馈":"核对所需资料"}</button></article>;})}</div></section>)}</>}
+ </section>;
+}
+function SeasonInputSummary({field,season,program,transport,onOpen}:{field:string;season:Season;program:Program;transport:ManagerTransport;onOpen:(kind:IntakeKind)=>void}){
+ const [view,setView]=React.useState<IntakeRead|null>(null),[status,setStatus]=React.useState("正在读取本季资料"),[refresh,setRefresh]=React.useState(0),[linked,setLinked]=React.useState<FieldArchiveRead|null>(null),[linkStatus,setLinkStatus]=React.useState("");
+ React.useEffect(()=>{
+  let live=true,serial=0,timer:ReturnType<typeof setTimeout>|undefined;
+  const read=async()=>{const n=++serial;try{
+   const x=await getSeasonIntake(transport,field,season,false);if(!live||serial!==n||document.visibilityState==="hidden")return;
+   setView(x);setStatus(x.current?"已读取本季保存资料":"本季尚无保存资料");setLinked(null);setLinkStatus("");
+   if(x.current?.intent?.long_term_archive_fact_id){try{const archive=await readFieldArchive(transport,field);if(live&&serial===n&&String(document.visibilityState)!=="hidden"){setLinked(archive);setLinkStatus("");}}catch(e){if(live&&serial===n)setLinkStatus(intakeError(e));}}
+  }catch(e){if(live&&serial===n){setView(null);setLinked(null);setLinkStatus("");setStatus(intakeError(e));}}
+  if(live&&serial===n&&document.visibilityState!=="hidden")timer=setTimeout(()=>void read(),10000);};
+  const visibility=()=>{++serial;if(timer!==undefined)clearTimeout(timer);setView(null);setLinked(null);setLinkStatus("");setStatus("待重新核对本季资料");if(document.visibilityState!=="hidden")void read();};
+  document.addEventListener("visibilitychange",visibility);void read();
+  return()=>{live=false;++serial;if(timer!==undefined)clearTimeout(timer);document.removeEventListener("visibilitychange",visibility);};
+ },[field,season.season_id,season.crop,transport,refresh]);
+ const a=view?.current?.intent,area=a?.arable,seed=a?.seed,water=a?.water,planned=program.payload.targets.planned_area_ha;
+ const reference=a?.long_term_archive_fact_id?linked?.versions.find(v=>v.fact_id===a.long_term_archive_fact_id):undefined;
+ const referenceCurrent=!!reference&&reference.fact_id===linked?.current?.fact_id;
+ const referenceArea=reference?.intent.arable,referenceBoundary=!!referenceArea&&referenceArea.boundary_sha256===view?.boundary?.sha256;
+ const validArea=area&&view?.arable_boundary_current===true;
+ const validSeed=seed&&view?.seed_crop_current===true;
+ return <section aria-label="当前计划的实际生产资料" className="gxCard">
+ <h3>本季生产条件与资源</h3><p role="status">{status}</p>
+ {view&&<><div className="r2StageRows">
+ <article><div><strong>实际可耕面积</strong><p>{area?valueText(area.area_ha," ha")+"（经理声明）":"未登记"}{area&&!validArea?"；边界已变化或待核对":""}。计划面积：{valueText(planned," ha")}。{validArea&&planned!=null?planned>area.area_ha?"计划面积超过已声明可耕面积，请核对或修订计划。":"计划面积未超过已声明可耕面积，不代表现场适宜性已确认。":""}</p></div><button className="customerButton" type="button" onClick={()=>onOpen("arable")}>核对可耕面积</button></article>
+ <article><div><strong>种子及熟期</strong><p>{seed?seed.variety_name+" · "+(seed.lot_code??"批次未知")+" · "+(seed.maturity_system??"熟期体系未知")+" "+(seed.maturity_value??""):"未登记"}{seed&&!validSeed?"；作物绑定待核对":""}。当地熟期适宜性未建立。</p></div><button className="customerButton" type="button" onClick={()=>onOpen("seed")}>核对种子资料</button></article>
+ <article><div><strong>供水资源</strong><p>{water?water.water_source+" · "+valueText(view.water_supply?.volume_m3_per_day," m³/day")+"（声明容量） · "+water.valid_from+" — "+water.valid_until:"未登记"}。实际供水量、需求、水权及缺口尚未建立，未知不计为零。</p></div><button className="customerButton" type="button" onClick={()=>onOpen("water")}>核对供水资料</button></article>
+ </div>{a?.long_term_archive_fact_id&&<section aria-label="本季引用的长期生产资料"><h4>本季引用的长期档案</h4>{reference?<><p>版本保存日期：{new Date(reference.occurred_at).toLocaleDateString()} · {referenceCurrent?"与当前档案一致":"历史版本，当前档案已有变化，请核对后明确更新"}</p>{referenceArea&&<p>档案可耕面积：{valueText(referenceArea.area_ha," ha")} · {referenceArea.provenance.source_ref} · {referenceArea.provenance.source_date} · {referenceBoundary?"边界一致":"边界待核对"}。{!area&&referenceCurrent&&referenceBoundary&&planned!=null?(planned>referenceArea.area_ha?"计划面积超过档案声明，请核对。":"计划面积未超过档案声明。"):""}</p>}{reference.intent.land_use&&<p>土地使用：{reference.intent.land_use.reference??"凭证未知"} · {reference.intent.land_use.document.provenance.source_ref} · {reference.intent.land_use.valid_from??"未知"} — {reference.intent.land_use.valid_until??"未知"}；权属未核验。</p>}{reference.intent.boundary_survey&&<p>测绘资料：{reference.intent.boundary_survey.survey_date??"日期未知"} · {reference.intent.boundary_survey.document.provenance.source_ref} · {reference.intent.boundary_survey.boundary_sha256===view.boundary?.sha256?"边界一致":"边界待核对"}</p>}{reference.intent.water_facilities?.map(w=><p key={w.facility_ref}>供水设施：{w.water_source} · {valueText(w.flow_m3_per_h," m³/h")}（声明） · {w.document.provenance.source_ref} · {w.valid_from??"未知"} — {w.valid_until??"未知"}；实际供水未确认。</p>)}</>:<p>{linkStatus||"正在核对精确档案版本；未读取或未找到时不可使用。"}</p>}<button className="customerButton" type="button" onClick={()=>onOpen("arable")}>核对本季档案引用</button></section>}{view.current&&<details><summary>资料版本与来源</summary><p>资料版本：{view.current.fact_id}；保存时间：{new Date(view.current.occurred_at).toLocaleString()}</p>{[area?.provenance,seed?.provenance,water?.provenance].filter(Boolean).map((p,i)=><p key={i}>{p!.source_ref} · {p!.source_date}</p>)}</details>}<p>这里读取的是本季当前声明，不会自动修改已保存计划、科学评价或历史依据。</p></>}
+ <button className="customerButton" type="button" onClick={()=>{setView(null);setLinked(null);setLinkStatus("");setStatus("正在读取本季资料");setRefresh(x=>x+1);}}>重新核对本季资料</button>
+ </section>;
+}
+function SeasonIntakeEditor({field,season,kind,transport,dirty,locked,onReturn}:{field:string;season:Season;kind:IntakeKind;transport:ManagerTransport;dirty:React.MutableRefObject<boolean>;locked:React.MutableRefObject<boolean>;onReturn?:()=>void}){
+ const historical=kind==="history",path="/api/v1/manager/fields/"+part(field)+(historical?"/historical-production/"+part(season.season_id):"/seasons/"+part(season.season_id)+"/production-inputs");
+ const [view,setView]=React.useState<IntakeRead|null>(null),[status,setStatus]=React.useState("正在读取已保存资料"),[editing,setEditing]=React.useState(false),[busy,setBusy]=React.useState(false),[saved,setSaved]=React.useState(false);
+ const [draft,setDraft]=React.useState<Record<string,string>>({}),[original,setOriginal]=React.useState<IntakeOriginal|null>(null),[historicalOriginal,setHistoricalOriginal]=React.useState<{name:string;base64:string}|null>(null);
+ const [pending,setPending]=React.useState<string|null>(null);
+ const [archiveChoice,setArchiveChoice]=React.useState<string|null|undefined>(undefined),[archiveStatus,setArchiveStatus]=React.useState(""),[archiveLoading,setArchiveLoading]=React.useState(false),[archiveView,setArchiveView]=React.useState<FieldArchiveRead|null>(null);
+ const archiveSeq=React.useRef(0);
+ const resetArchiveChoice=()=>{++archiveSeq.current;setArchiveChoice(undefined);setArchiveView(null);setArchiveStatus("");setArchiveLoading(false);};
+ const alive=React.useRef(true),active=React.useRef(false),readSeq=React.useRef(0),pendingRef=React.useRef<string|null>(null),base=React.useRef<string|null>(null);
+ const updatePending=(v:string|null)=>{pendingRef.current=v;locked.current=active.current||v!==null;setPending(v);};
+ const get=()=>getSeasonIntake(transport,field,season,historical);
+ const reconcile=async()=>{
+  if(active.current)return;const n=++readSeq.current;setStatus("正在读取已保存资料");
+  try{const x=await get();if(!alive.current||n!==readSeq.current||document.visibilityState==="hidden")return;setView(x);
+   if(pendingRef.current){const v=x.versions.find(v=>(historical?v.request_id:v.intent?.request_id)===pendingRef.current);if(v){updatePending(null);setEditing(false);setSaved(true);setStatus("已保存并回读确认");}else setStatus("上次保存结果尚未确认；未再次提交。");}
+   else setStatus(x.current?"已读取已保存资料":"当前授权范围内尚无保存记录");
+  }catch(e){if(alive.current&&n===readSeq.current){setView(null);setStatus(intakeError(e));if(e instanceof ManagerApiError&&(e.status===401||e.status===403)){setEditing(false);setDraft({});setOriginal(null);setHistoricalOriginal(null);resetArchiveChoice();}}}
+ };
+ React.useEffect(()=>{alive.current=true;void reconcile();const visible=()=>{if(document.visibilityState==="visible")void reconcile();else{++readSeq.current;resetArchiveChoice();setView(null);setStatus("返回页面后重新核对资料权限");}};document.addEventListener("visibilitychange",visible);return()=>{alive.current=false;++readSeq.current;++archiveSeq.current;document.removeEventListener("visibilitychange",visible);};},[path,transport]);
+ React.useLayoutEffect(()=>{dirty.current=editing||!!pending;return()=>{dirty.current=false;};},[editing,pending,dirty]);
+ const existing=view?.current,asset=existing?.intent,record=existing?.record,selected=historical?record:asset?.[kind as "arable"|"seed"|"water"];
+ const begin=()=>{
+  if(!view||pending||busy)return;
+  resetArchiveChoice();
+  const row=(selected??{}) as unknown as Record<string,unknown>,p=(row.provenance??row) as Record<string,unknown>;
+  const x:Record<string,string>={};for(const [k,v] of Object.entries(row))if(typeof v==="string"||typeof v==="number")x[k]=String(v);
+  x.source_ref=String(p.source_ref??"");x.source_date=String(p.source_date??"");x.reason="";x.source_kind=historical?"MANAGER_TRANSCRIPTION":String(p.source_kind??"MANAGER_DECLARATION");
+  if(historical&&record?.original_name&&record.original_base64){setHistoricalOriginal({name:record.original_name,base64:record.original_base64});x.source_kind="RETAINED_ORIGINAL";}else setHistoricalOriginal(null);
+  setOriginal(kind==="seed"?asset?.seed?.original??null:null);base.current=existing?.fact_id??null;setDraft(x);setSaved(false);setEditing(true);
+ };
+ const selectArchive=async()=>{
+  if(historical||!editing||busy||pending||archiveLoading)return;
+  const n=++archiveSeq.current;setArchiveLoading(true);setArchiveStatus("正在核对当前长期档案");setArchiveChoice(undefined);setArchiveView(null);
+  try{const x=await readFieldArchive(transport,field);if(!alive.current||n!==archiveSeq.current||document.visibilityState==="hidden")return;
+   if(!x.current){setArchiveStatus("尚无已保存的长期档案；未建立引用。");return;}
+   setArchiveView(x);setArchiveChoice(x.current.fact_id);setArchiveStatus("已选择当前长期档案版本；保存本次资料后才建立引用。");
+  }catch(e){if(alive.current&&n===archiveSeq.current){setArchiveChoice(undefined);setArchiveView(null);setArchiveStatus(intakeError(e));}}
+  finally{if(alive.current&&n===archiveSeq.current)setArchiveLoading(false);}
+ };
+ const fieldInput=(key:string,label:string,type="text",required=false)=><label key={key}>{label}<input type={type} step={type==="number"?"any":undefined} min={type==="number"?0:undefined} required={required} value={draft[key]??""} disabled={busy||!!pending} onChange={e=>setDraft(old=>({...old,[key]:e.target.value}))}/></label>;
+ const val=(k:string)=>draft[k]?.trim()||null;
+ const required=(k:string)=>{const x=val(k);if(!x)throw Error("请补齐必填资料");return x;};
+ const num=(k:string)=>scalar(draft[k]??"");
+ const attach=async(file:File|undefined)=>{if(!file)return;if(file.size===0||file.size>65536||!["application/pdf","image/jpeg","image/png","text/plain"].includes(file.type)){setStatus("原件必须为 PDF、JPEG、PNG 或文本且不超过 64 KiB。");return;}try{const bytes=new Uint8Array(await file.arrayBuffer());let raw="";for(const byte of bytes)raw+=String.fromCharCode(byte);if(!alive.current)return;const o={name:file.name,media_type:file.type as IntakeOriginal["media_type"],base64:btoa(raw)};if(historical)setHistoricalOriginal({name:o.name,base64:o.base64});else setOriginal(o);setDraft(d=>({...d,source_kind:"RETAINED_ORIGINAL"}));}catch{setStatus("无法读取原件");}};
+ const save=async()=>{
+  if(active.current||locked.current||pending||archiveLoading||!view||!editing)return;active.current=true;locked.current=true;setBusy(true);++readSeq.current;setStatus("正在核对原版本");
+  let request:string|null=null,acknowledged=false;
+  try{
+   const fresh=await get();if((fresh.current?.fact_id??null)!==base.current){setView(fresh);setEditing(false);throw Error("已保存资料发生变化，请核对最新版本后重新编辑。");}
+   const reason=base.current?required("reason"):null,source_ref=required("source_ref"),source_date=required("source_date");
+   request=crypto.randomUUID();let body:unknown;
+   if(historical){
+    const mass=num("harvested_mass"),unit=val("mass_unit");if(mass!==null&&unit!=="kg"&&unit!=="t")throw Error("请为收获重量选择单位");
+    const rec:HistoryRecord={crop_code:season.crop,variety_code:val("variety_code"),product_label:val("product_label"),planting_date:val("planting_date"),harvest_date:val("harvest_date"),planted_area_ha:num("planted_area_ha"),harvested_area_ha:num("harvested_area_ha"),harvested_mass:mass,mass_unit:mass===null?null:unit as "kg"|"t",moisture_pct:num("moisture_pct"),source_kind:historicalOriginal?"RETAINED_ORIGINAL":"MANAGER_TRANSCRIPTION",source_ref,source_date,original_name:historicalOriginal?.name??null,original_base64:historicalOriginal?.base64??null};
+    body={request_id:request,expected_fact_id:base.current,correction_reason:reason,record:rec};
+   }else{
+    const prior=fresh.current?.intent;const next:SeasonalIntent={request_id:request,expected_fact_id:base.current,correction_reason:reason,arable:prior?.arable??null,seed:prior?.seed??null,water:prior?.water??null,...(prior&&Object.prototype.hasOwnProperty.call(prior,'long_term_archive_fact_id')?{long_term_archive_fact_id:prior.long_term_archive_fact_id}: {})};
+    if(archiveChoice!==undefined)next.long_term_archive_fact_id=archiveChoice;
+    const provenance:IntakeSource={source_kind:kind==="seed"&&original?"RETAINED_ORIGINAL":draft.source_kind==="MANAGER_TRANSCRIPTION"?"MANAGER_TRANSCRIPTION":"MANAGER_DECLARATION",source_ref,source_date};
+    if(kind==="arable"){const area=num("area_ha");if(area===null||!fresh.boundary||!isSha(fresh.boundary.sha256)||fresh.boundary.sha256!==view.boundary?.sha256)throw Error("请先核对当前田块边界及实际可耕面积");next.arable={area_ha:area,boundary_sha256:fresh.boundary.sha256,provenance};}
+    if(kind==="seed")next.seed={crop_code:season.crop,variety_name:required("variety_name"),supplier:val("supplier"),lot_code:val("lot_code"),label_version:val("label_version"),maturity_system:val("maturity_system"),maturity_value:val("maturity_value"),provenance,original};
+    if(kind==="water")next.water={facility_ref:val("facility_ref"),water_source:required("water_source"),flow_m3_per_h:num("flow_m3_per_h"),operating_hours_per_day:num("operating_hours_per_day"),covered_area_ha:num("covered_area_ha"),valid_from:required("valid_from"),valid_until:required("valid_until"),provenance};
+    body=next;
+   }
+   updatePending(request);setStatus("正在保存资料");const ack=await readIntakeRequest<{fact_id:string;idempotent_replay:boolean}>(transport,"POST",path,body);
+   acknowledged=true;if(!id(ack.fact_id))throw Error("保存回执不完整");
+   const result=await get();if(!result.versions.some(v=>v.fact_id===ack.fact_id&&(historical?v.request_id:v.intent?.request_id)===request))throw Error("保存回执尚未在历史中确认");
+   if(alive.current){setView(result);updatePending(null);setEditing(false);setSaved(true);setStatus("已保存并回读确认");}
+  }catch(e){if(alive.current){if(!acknowledged&&e instanceof ManagerApiError&&[400,403,404,409].includes(e.status)&&!e.unknownWrite){updatePending(null);if(e.status===403){setView(null);setEditing(false);}}setStatus(pendingRef.current?"保存结果尚未确认。请重新读取，不要再次提交。":intakeError(e));}}
+  finally{active.current=false;locked.current=!!pendingRef.current;if(alive.current)setBusy(false);}
+ };
+ const summary=(v:IntakeVersion)=>{const a=v.intent,r=v.record;return historical&&r?["实际播种 "+(r.planting_date??"未知")+" · "+valueText(r.planted_area_ha," ha"),"实际收获 "+(r.harvest_date??"未知")+" · "+valueText(r.harvested_area_ha," ha"),"收获重量 "+valueText(r.harvested_mass,r.mass_unit?" "+r.mass_unit:"")+" · 含水率 "+valueText(r.moisture_pct,"%"),"来源："+r.source_ref+" · "+r.source_date]:kind==="arable"&&a?.arable?["实际可耕面积："+valueText(a.arable.area_ha," ha"),"来源："+a.arable.provenance.source_ref+" · "+a.arable.provenance.source_date]:kind==="seed"&&a?.seed?["品种："+a.seed.variety_name,"供应商："+(a.seed.supplier??"未知")+" · 批次："+(a.seed.lot_code??"未知"),"熟期："+(a.seed.maturity_system??"未知")+" "+(a.seed.maturity_value??""),"来源："+a.seed.provenance.source_ref+" · "+a.seed.provenance.source_date]:kind==="water"&&a?.water?["供水来源："+a.water.water_source,"流量 "+valueText(a.water.flow_m3_per_h," m³/h")+" · 每日 "+valueText(a.water.operating_hours_per_day," h"),"覆盖 "+valueText(a.water.covered_area_ha," ha")+" · "+a.water.valid_from+" — "+a.water.valid_until,"来源："+a.water.provenance.source_ref+" · "+a.water.provenance.source_date]:["此版本尚未登记该项"];
+ };
+ return <section aria-label={intakeNames[kind]} className="gxCard"><h3>{intakeNames[kind]}</h3><p>{cropName(season.crop)} · {season.start_date??"未知"} — {season.end_date??"未知"}</p><p role="status">{status}</p>
+ {view&&<>{existing&&<section aria-label="当前保存资料">{summary(existing).map((s,i)=><p key={i}>{s}</p>)}</section>}{kind==="arable"&&view.arable_boundary_current===false&&<p role="alert">原面积声明的边界已变化，需重新核对。</p>}{kind==="arable"&&view.arable_exceeds_boundary_estimate===true&&<p>声明超过边界估算，请核对；估算不是实际可耕面积。</p>}{kind==="water"&&view.water_supply&&<p>声明供水量：{valueText(view.water_supply.volume_m3_per_day," m³/day")}；不是实际供水测量或水权。</p>}{existing&&<details><summary>资料版本与更正历史</summary>{view.versions.map(v=><article key={v.fact_id}><p>{new Date(v.occurred_at).toLocaleString()} · {v.correction_reason??v.intent?.correction_reason??"首次登记"}</p>{summary(v).map((s,i)=><p key={i}>{s}</p>)}{v.original_sha256&&<p>原件已留存 · {v.original_sha256}</p>}</article>)}</details>}</>}
+ <div className="gxActionRow"><button type="button" className="customerButton" disabled={busy} onClick={()=>void reconcile()}>重新读取资料</button>{view&&!editing&&!pending&&<button type="button" className="customerButton gxPrimaryAction" onClick={begin}>{selected?"更正资料":"录入资料"}</button>}{saved&&onReturn&&<button type="button" className="customerButton" onClick={onReturn}>返回当前生产计划</button>}</div>
+ {editing&&view&&<form onSubmit={e=>{e.preventDefault();void save();}}><p>空白数值表示未知，不代表 0。保存仅为经理声明，不产生科学结论或作业权限。</p><div className="r2FormGrid">
+ {kind==="arable"&&fieldInput("area_ha","实际可耕面积 ha","number",true)}
+ {kind==="seed"&&<>{fieldInput("variety_name","品种正式名称","text",true)}{fieldInput("supplier","供应商")}{fieldInput("lot_code","种子批次")}{fieldInput("label_version","标签版本")}{fieldInput("maturity_system","熟期体系")}{fieldInput("maturity_value","熟期值")}</>}
+ {kind==="water"&&<>{fieldInput("facility_ref","供水设施名称或原始编号")}{fieldInput("water_source","供水来源","text",true)}{fieldInput("flow_m3_per_h","供水流量 m³/h","number")}{fieldInput("operating_hours_per_day","每日可供水小时","number")}{fieldInput("covered_area_ha","覆盖面积 ha","number")}{fieldInput("valid_from","可供水开始日期","date",true)}{fieldInput("valid_until","可供水结束日期","date",true)}</>}
+ {historical&&<>{fieldInput("variety_code","历史品种代码")}{fieldInput("product_label","实际收获商品")}{fieldInput("planting_date","实际播种日期","date")}{fieldInput("harvest_date","实际收获日期","date")}{fieldInput("planted_area_ha","实际播种面积 ha","number")}{fieldInput("harvested_area_ha","实际收获面积 ha","number")}{fieldInput("harvested_mass","实际收获重量","number")}<label>重量单位<select aria-label="重量单位" value={draft.mass_unit??""} disabled={busy||!!pending} onChange={e=>setDraft(d=>({...d,mass_unit:e.target.value}))}><option value="">未知</option><option value="kg">kg</option><option value="t">t</option></select></label>{fieldInput("moisture_pct","收获含水率 %","number")}</>}
+ {fieldInput("source_ref","资料来源或凭证名称","text",true)}{fieldInput("source_date","资料日期","date",true)}
+ {!historical&&<section aria-label="本季长期档案引用"><p>{archiveChoice===null?"本次保存将移除当前季的档案引用，旧版本保留。":archiveChoice?"已选择长期档案，尚未保存。":asset?.long_term_archive_fact_id?"当前季已有历史档案引用；可明确更新或移除。":"尚未引用长期档案（可选）。"}</p><p>选择档案只建立版本引用。可以主动采用适用的已登记声明，或填写本季差异；不确认实际供水、水权或法律权属。</p><button type="button" className="customerButton" disabled={busy||!!pending||archiveLoading} onClick={()=>void selectArchive()}>引用当前长期档案</button>{(asset?.long_term_archive_fact_id||archiveChoice)&&<button type="button" className="customerButton" disabled={busy||!!pending||archiveLoading} onClick={()=>{resetArchiveChoice();setArchiveChoice(null);}}>移除本季档案引用</button>}{archiveStatus&&<p role="status">{archiveStatus}</p>}{archiveView?.current&&archiveChoice===archiveView.current.fact_id&&<section aria-label="选定长期档案资料"><p>档案保存于 {new Date(archiveView.current.occurred_at).toLocaleDateString()}；当前边界核对：{archiveView.arable_boundary_current===true?"一致":"待核对"}。</p>{archiveView.current.intent.arable&&<><p>长期可耕面积：{valueText(archiveView.current.intent.arable.area_ha," ha")} · {archiveView.current.intent.arable.provenance.source_ref} · {archiveView.current.intent.arable.provenance.source_date}</p>{kind==="arable"&&archiveView.arable_boundary_current===true&&<button type="button" className="customerButton" disabled={busy||!!pending} onClick={()=>{const a=archiveView.current!.intent.arable!;setDraft(d=>({...d,area_ha:String(a.area_ha),source_ref:a.provenance.source_ref,source_date:a.provenance.source_date,source_kind:a.provenance.source_kind}));}}>采用档案可耕面积</button>}</>}{archiveView.current.intent.land_use&&<p>土地使用声明：{archiveView.current.intent.land_use.reference??"凭证未知"} · {archiveView.current.intent.land_use.valid_from??"开始未知"} — {archiveView.current.intent.land_use.valid_until??"结束未知"} · {archiveView.current.intent.land_use.document.provenance.source_ref}</p>}{archiveView.current.intent.boundary_survey&&<p>测绘：{archiveView.current.intent.boundary_survey.survey_date??"日期未知"} · {archiveView.current.intent.boundary_survey.document.provenance.source_ref} · {archiveView.survey_boundary_current===true?"当前边界一致":"边界待核对"}</p>}{archiveView.current.intent.water_facilities?.map(w=><article key={w.facility_ref}><p>{w.water_source} · 声明流量 {valueText(w.flow_m3_per_h," m³/h")} · {w.document.provenance.source_ref} · {w.document.provenance.source_date}</p>{kind==="water"&&<button type="button" className="customerButton" disabled={busy||!!pending||w.document.provenance.source_ref.length>200} onClick={()=>setDraft(d=>({...d,facility_ref:w.facility_ref,water_source:w.water_source,flow_m3_per_h:w.flow_m3_per_h==null?"":String(w.flow_m3_per_h),source_ref:w.document.provenance.source_ref,source_date:w.document.provenance.source_date,source_kind:"MANAGER_TRANSCRIPTION",operating_hours_per_day:"",covered_area_ha:"",valid_from:"",valid_until:""}))}>采用设施声明作为本季录入起点</button>}</article>)}</section>}</section>}
+ {(kind==="seed"||historical)&&<label>原始凭证（可选，最大64 KiB）<input type="file" accept="application/pdf,image/jpeg,image/png,text/plain" disabled={busy||!!pending} onChange={e=>void attach(e.target.files?.[0])}/><span>{historical?historicalOriginal?.name:original?.name}</span></label>}
+ {base.current&&fieldInput("reason","本次更正原因","text",true)}
+ </div><div className="gxActionRow"><button type="submit" className="customerButton gxPrimaryAction" disabled={busy||!!pending||archiveLoading||kind==="arable"&&!view.boundary}>保存资料</button><button type="button" className="customerButton" disabled={busy||!!pending} onClick={()=>{resetArchiveChoice();setEditing(false);}}>取消编辑</button></div></form>}
+ </section>;
+}
+
+type FieldArchiveDocument={provenance:IntakeSource;original:IntakeOriginal|null};
+type FieldArchiveIntent={request_id:string;expected_fact_id:string|null;correction_reason:string|null;land_use:{use_kind:string;reference:string|null;valid_from:string|null;valid_until:string|null;document:FieldArchiveDocument}|null;boundary_survey:{boundary_sha256:string;method:string;survey_date:string|null;reported_accuracy_m:number|null;document:FieldArchiveDocument}|null;arable:SeasonalIntent["arable"];water_facilities:{facility_ref:string;water_source:string;flow_m3_per_h:number|null;permit_ref:string|null;reported_quota_m3:number|null;quota_period_start:string|null;quota_period_end:string|null;valid_from:string|null;valid_until:string|null;document:FieldArchiveDocument}[]|null};
+type FieldArchiveVersion={fact_id:string;occurred_at:string;previous_fact_id:string|null;intent:FieldArchiveIntent;original_hashes:unknown};
+type FieldArchiveRead={field_id:string;boundary:{sha256:string;estimated_area_ha:number}|null;current:FieldArchiveVersion|null;versions:FieldArchiveVersion[];arable_boundary_current:boolean|null;survey_boundary_current:boolean|null;semantics:string;legal_entitlement:string;shared_allocation:string;measured_water_availability:string;action_authority:false};
+async function readFieldArchive(transport:ManagerTransport,field:string){
+ const x=await readIntakeRequest<FieldArchiveRead>(transport,"GET","/api/v1/manager/fields/"+part(field)+"/asset-archive");
+ if(x.field_id!==field||x.semantics!=="MANAGER_DECLARED_LONG_TERM_FIELD_ARCHIVE_ONLY"||x.legal_entitlement!=="NOT_VERIFIED"||x.shared_allocation!=="NOT_ESTABLISHED"||x.measured_water_availability!=="NOT_ESTABLISHED"||x.action_authority!==false||!Array.isArray(x.versions)||x.versions.some((v,i)=>!id(v.fact_id)||!v.intent||v.previous_fact_id!==(i?x.versions[i-1].fact_id:null))||(x.current?.fact_id??null)!==(x.versions.at(-1)?.fact_id??null)||x.boundary!==null&&(!isSha(x.boundary.sha256)||!Number.isFinite(x.boundary.estimated_area_ha)))throw Error("长期档案范围或版本不一致");
+ return x;
+}
+function FieldArchiveAreaEditor({field,transport,dirty,locked}:{field:string;transport:ManagerTransport;dirty:React.MutableRefObject<boolean>;locked:React.MutableRefObject<boolean>}){
+ const [view,setView]=React.useState<FieldArchiveRead|null>(null),[status,setStatus]=React.useState("正在读取长期档案"),[editing,setEditing]=React.useState(false),[busy,setBusy]=React.useState(false),[pending,setPending]=React.useState(false);
+ const [draft,setDraft]=React.useState<Record<string,string>>({area:"",source:"",date:"",reason:""}),[kind,setKind]=React.useState<"arable"|"land"|"survey"|"facility">("arable"),[attachment,setAttachment]=React.useState<IntakeOriginal|null>(null),[attachmentBusy,setAttachmentBusy]=React.useState(false);
+ const attachmentSeq=React.useRef(0);
+ const resetDraft=()=>{++attachmentSeq.current;setDraft({});setAttachment(null);setAttachmentBusy(false);};
+ const alive=React.useRef(true),active=React.useRef(false),serial=React.useRef(0),request=React.useRef<string|null>(null),baseline=React.useRef<{fact:string|null;boundary:string|null;sourceKind:IntakeSource["source_kind"];facility:string|null}|null>(null);
+ const setRequest=(v:string|null)=>{request.current=v;locked.current=active.current||v!==null;setPending(v!==null);};
+ const read=async()=>{
+  if(active.current)return;const n=++serial.current;
+  try{const x=await readFieldArchive(transport,field);if(!alive.current||n!==serial.current||document.visibilityState==="hidden")return;
+   setView(x);if(request.current){if(x.versions.some(v=>v.intent.request_id===request.current)){setRequest(null);setEditing(false);setStatus("长期档案已保存并回读确认");}else setStatus("上次保存结果尚未确认，请重新读取，不要再次提交。");}
+   else setStatus(x.current?"已读取长期档案":"当前授权范围内尚无长期档案");
+  }catch(e){if(alive.current&&n===serial.current){setView(null);setStatus(intakeError(e));if(e instanceof ManagerApiError&&(e.status===401||e.status===403)){setEditing(false);resetDraft();}}}
+ };
+ React.useEffect(()=>{alive.current=true;void read();const visible=()=>{if(document.visibilityState==="hidden"){++serial.current;setView(null);setStatus("返回页面后重新核对权限");}else void read();};document.addEventListener("visibilitychange",visible);const timer=setInterval(()=>{if(document.visibilityState!=="hidden")void read();},10000);return()=>{alive.current=false;++serial.current;++attachmentSeq.current;clearInterval(timer);document.removeEventListener("visibilitychange",visible);};},[field,transport]);
+ React.useLayoutEffect(()=>{dirty.current=editing||pending;return()=>{dirty.current=false;};},[editing,pending,dirty]);
+ const begin=(k:typeof kind,facility:string|null=null)=>{
+  if(!view||pending||busy||((k==="arable"||k==="survey")&&!view.boundary))return;
+  resetDraft();const a=view.current?.intent;
+  const row=k==="arable"?a?.arable:k==="land"?a?.land_use:k==="survey"?a?.boundary_survey:a?.water_facilities?.find(w=>w.facility_ref===facility);
+  const r=(row??{}) as unknown as Record<string,unknown>,doc=k==="arable"?null:(r.document as FieldArchiveDocument|undefined)??null;
+  const source=k==="arable"?a?.arable?.provenance:doc?.provenance;
+  const values:Record<string,string>={};for(const [key,value] of Object.entries(r))if(typeof value==="string"||typeof value==="number")values[key]=String(value);
+  baseline.current={fact:view.current?.fact_id??null,boundary:view.boundary?.sha256??null,sourceKind:source?.source_kind??"MANAGER_DECLARATION",facility};
+  setDraft({...values,area:a?.arable?String(a.arable.area_ha):"",source:source?.source_ref??"",date:source?.source_date??"",reason:""});setAttachment(doc?.original??null);setKind(k);setEditing(true);
+ };
+ const input=(key:string,label:string,type="text",required=false)=><label key={key}>{label}<input aria-label={label} type={type} required={required} min={type==="number"?0:undefined} step={type==="number"?"any":undefined} maxLength={type==="text"?300:undefined} value={draft[key]??""} disabled={busy||pending} onChange={e=>setDraft(d=>({...d,[key]:e.target.value}))}/></label>;
+ const select=(key:string,label:string,options:[string,string][])=><label>{label}<select aria-label={label} required value={draft[key]??""} disabled={busy||pending} onChange={e=>setDraft(d=>({...d,[key]:e.target.value}))}><option value="">请选择</option>{options.map(([value,name])=><option key={value} value={value}>{name}</option>)}</select></label>;
+ const attach=async(file:File|undefined)=>{if(!file||busy||pending)return;const n=++attachmentSeq.current;setAttachmentBusy(true);
+  try{if(file.size===0||file.size>65536||!["application/pdf","image/jpeg","image/png","text/plain"].includes(file.type)||file.name.length>300)throw Error("原件须为 PDF、JPEG、PNG 或文本，最大64 KiB。");let raw="";for(const byte of new Uint8Array(await file.arrayBuffer()))raw+=String.fromCharCode(byte);if(alive.current&&n===attachmentSeq.current)setAttachment({name:file.name,media_type:file.type as IntakeOriginal["media_type"],base64:btoa(raw)});}
+  catch(e){if(alive.current&&n===attachmentSeq.current)setStatus(intakeError(e));}finally{if(alive.current&&n===attachmentSeq.current)setAttachmentBusy(false);}
+ };
+ const save=async()=>{
+  if(active.current||locked.current||attachmentBusy||!editing||!baseline.current||!view)return;active.current=true;locked.current=true;setBusy(true);++serial.current;
+  let acknowledged=false;
+  try{
+   const b=baseline.current,fresh=await readFieldArchive(transport,field);
+   if((fresh.current?.fact_id??null)!==b.fact||(fresh.boundary?.sha256??null)!==b.boundary){setView(fresh);setEditing(false);throw Error("档案或边界已变化，请重新核对后编辑。");}
+   const val=(k:string)=>draft[k]?.trim()||null,req=(k:string)=>{const x=val(k);if(!x)throw Error("请填写必填资料。");return x;},num=(k:string)=>{const v=val(k);if(v===null)return null;const n=scalar(v);if(n===null||n>1e9)throw Error("请核对数值范围。");return n;};
+   const source=req("source"),date=req("date"),reason=b.fact?req("reason"):null;
+   const prov:IntakeSource={source_kind:attachment?"RETAINED_ORIGINAL":b.sourceKind==="MANAGER_TRANSCRIPTION"?"MANAGER_TRANSCRIPTION":"MANAGER_DECLARATION",source_ref:source,source_date:date};
+   const document:FieldArchiveDocument={provenance:prov,original:attachment};
+   const rid=crypto.randomUUID(),prev=fresh.current?.intent,body:FieldArchiveIntent={request_id:rid,expected_fact_id:b.fact,correction_reason:reason,land_use:prev?.land_use??null,boundary_survey:prev?.boundary_survey??null,water_facilities:prev?.water_facilities??null,arable:prev?.arable??null};
+   if(kind==="arable"){const area=num("area");if(area===null||area>1000000||!fresh.boundary)throw Error("请填写实际可耕面积并核对当前边界。");body.arable={area_ha:area,boundary_sha256:fresh.boundary.sha256,provenance:prov};}
+   if(kind==="land")body.land_use={use_kind:req("use_kind"),reference:val("reference"),valid_from:val("valid_from"),valid_until:val("valid_until"),document};
+   if(kind==="survey"){if(!fresh.boundary)throw Error("请先登记当前田块边界。");body.boundary_survey={boundary_sha256:fresh.boundary.sha256,method:req("method"),survey_date:val("survey_date"),reported_accuracy_m:num("reported_accuracy_m"),document};}
+   if(kind==="facility"){const facilities=[...(body.water_facilities??[])],row={facility_ref:b.facility??crypto.randomUUID(),water_source:req("water_source"),flow_m3_per_h:num("flow_m3_per_h"),permit_ref:val("permit_ref"),reported_quota_m3:num("reported_quota_m3"),quota_period_start:val("quota_period_start"),quota_period_end:val("quota_period_end"),valid_from:val("valid_from"),valid_until:val("valid_until"),document};const i=facilities.findIndex(w=>w.facility_ref===b.facility);if(b.facility&&i<0)throw Error("设施已变化，请重新读取。");if(i<0){if(facilities.length>=8)throw Error("当前档案最多保存8项供水设施。");facilities.push(row);}else facilities[i]=row;body.water_facilities=facilities;}
+   const originals=[body.land_use?.document.original,body.boundary_survey?.document.original,...(body.water_facilities??[]).map(w=>w.document.original)];
+   if(originals.reduce((n,o)=>n+(o?atob(o.base64).length:0),0)>65536)throw Error("当前档案原件合计超过64 KiB；未保存。");
+   setRequest(rid);setStatus("正在保存长期档案");const ack=await readIntakeRequest<{fact_id:string}>(transport,"POST","/api/v1/manager/fields/"+part(field)+"/asset-archive",body);acknowledged=true;
+   const confirmed=await readFieldArchive(transport,field);if(!id(ack.fact_id)||!confirmed.versions.some(v=>v.fact_id===ack.fact_id&&v.intent.request_id===rid))throw Error("长期档案回执尚未确认");
+   if(alive.current){setView(confirmed);setRequest(null);setEditing(false);setStatus("长期档案已保存并回读确认");}
+  }catch(e){if(alive.current){if(!acknowledged&&e instanceof ManagerApiError&&[400,403,404,409].includes(e.status)&&!e.unknownWrite)setRequest(null);if(e instanceof ManagerApiError&&(e.status===401||e.status===403)){setView(null);setEditing(false);resetDraft();}setStatus(request.current?"保存结果尚未确认，请重新读取，不要再次提交。":intakeError(e));}}
+  finally{active.current=false;locked.current=request.current!==null;if(alive.current)setBusy(false);}
+ };
+ const a=view?.current?.intent;
+ return <section aria-label="长期田块档案" className="gxCard"><h3>长期田块档案</h3><p>不需要先创建生产计划或作物季。长期档案是经理资料声明，不是法律权属、资源分配或实际供水量确认。</p><p role="status">{status}</p>
+ {view&&<><section aria-label="当前长期档案"><p>实际可耕面积：{a?.arable?valueText(a.arable.area_ha," ha"):"未登记"}{a?.arable&&view.arable_boundary_current!==true?"（原边界已变化或待核对）":""}</p>{a?.arable&&<p>来源：{a.arable.provenance.source_ref} · {a.arable.provenance.source_date}</p>}<p>土地使用：{a?.land_use?({OWNED:"自有声明",LEASED:"租赁声明",OTHER:"其他",UNKNOWN:"未知"} as Record<string,string>)[a.land_use.use_kind]??"待核对":"未登记"}；法律权属未核验。</p>{a?.land_use&&<p>{a.land_use.reference??"凭证待核对"} · {a.land_use.valid_from??"开始未知"} — {a.land_use.valid_until??"结束未知"} · {a.land_use.document.provenance.source_ref} · {a.land_use.document.provenance.source_date}{a.land_use.document.original?" · 已保存原件 "+a.land_use.document.original.name:""}</p>}<p>测绘资料：{a?.boundary_survey?(a.boundary_survey.survey_date??"日期未知")+" · 精度声明 "+valueText(a.boundary_survey.reported_accuracy_m," m"):"未登记"}</p>{a?.boundary_survey&&<p>测绘方式：{a.boundary_survey.method} · {a.boundary_survey.document.provenance.source_ref} · {a.boundary_survey.document.provenance.source_date}{a.boundary_survey.document.original?" · 已保存原件 "+a.boundary_survey.document.original.name:""}；{view.survey_boundary_current===true?"当前边界一致":"原测绘边界已变化或待核对"}。</p>}<p>供水设施：{a?.water_facilities==null?"未登记":a.water_facilities.length+" 项声明"}</p>{a?.water_facilities?.map(f=><article key={f.facility_ref}><strong>{f.water_source}</strong><p>声明流量：{valueText(f.flow_m3_per_h," m³/h")}；许可凭证：{f.permit_ref??"未知"}；声明配额：{valueText(f.reported_quota_m3," m³")} · {f.quota_period_start??"未知"} — {f.quota_period_end??"未知"}</p><p>资料有效期：{f.valid_from??"未知"} — {f.valid_until??"未知"} · 来源：{f.document.provenance.source_ref} · {f.document.provenance.source_date}{f.document.original?" · 已保存原件 "+f.document.original.name:""}；许可/配额未核验。</p></article>)}<p>档案可独立维护；来源、有效期和原件仅证明已登记声明，不证明法律权属、实际供水或科学适宜性。</p></section>
+ {view.versions.length>0&&<details><summary>长期档案版本与更正历史</summary>{view.versions.map(v=><article key={v.fact_id}><p>{new Date(v.occurred_at).toLocaleString()} · {v.intent.correction_reason??"首次登记"}</p><p>实际可耕面积：{v.intent.arable?valueText(v.intent.arable.area_ha," ha"):"未登记"}</p>{v.intent.land_use&&<p>土地使用：{v.intent.land_use.reference??"凭证未知"} · {v.intent.land_use.document.provenance.source_ref}</p>}{v.intent.boundary_survey&&<p>测绘：{v.intent.boundary_survey.survey_date??"未知"} · {v.intent.boundary_survey.document.provenance.source_ref}</p>}{v.intent.water_facilities?.map(w=><p key={w.facility_ref}>{w.water_source} · {valueText(w.flow_m3_per_h," m³/h")} · 配额 {valueText(w.reported_quota_m3," m³")}</p>)}</article>)}</details>}
+ {!editing&&!pending&&<div className="gxActionRow"><button type="button" className="customerButton gxPrimaryAction" disabled={!view.boundary||busy} onClick={()=>begin("arable")}>{a?.arable?"更正长期可耕面积":"录入长期可耕面积"}</button><button type="button" className="customerButton" disabled={busy} onClick={()=>begin("land")}>{a?.land_use?"更正土地使用资料":"录入土地使用资料"}</button><button type="button" className="customerButton" disabled={!view.boundary||busy} onClick={()=>begin("survey")}>{a?.boundary_survey?"更正测绘资料":"录入测绘资料"}</button><button type="button" className="customerButton" disabled={busy||(a?.water_facilities?.length??0)>=8} onClick={()=>begin("facility")}>录入供水设施</button>{a?.water_facilities?.map((w,i)=><button key={w.facility_ref} type="button" className="customerButton" disabled={busy} onClick={()=>begin("facility",w.facility_ref)}>更正供水设施 {i+1} · {w.water_source}</button>)}</div>}{!view.boundary&&<p>先登记真实田块边界，再录入可耕面积。</p>}</>}
+ <button type="button" className="customerButton" disabled={busy} onClick={()=>void read()}>重新读取长期档案</button>
+ {view&&editing&&<form onSubmit={e=>{e.preventDefault();void save();}}><h4>{kind==="arable"?"长期可耕面积":kind==="land"?"土地使用资料":kind==="survey"?"测绘资料":"供水设施资料"}</h4><div className="r2FormGrid">
+ {kind==="arable"&&input("area","长期实际可耕面积 ha","number",true)}
+ {kind==="land"&&<>{select("use_kind","土地使用类型",[["OWNED","自有声明"],["LEASED","租赁声明"],["OTHER","其他"],["UNKNOWN","未知"]])}{input("reference","土地使用凭证名称或编号")}{input("valid_from","土地使用开始日期","date")}{input("valid_until","土地使用结束日期","date")}</>}
+ {kind==="survey"&&<>{select("method","测绘方式",[["GIS_IMPORT","GIS文件导入"],["CADASTRAL_RECORD","地籍资料"],["HAND_DRAWN","手绘"],["GNSS","GNSS"],["RTK","RTK"],["OTHER","其他"],["UNKNOWN","未知"]])}{input("survey_date","测绘日期","date")}{input("reported_accuracy_m","声明测绘精度 m","number")}<p>绑定当前已登记边界，不修改几何形状。</p></>}
+ {kind==="facility"&&<>{input("water_source","设施供水来源或名称","text",true)}{input("flow_m3_per_h","设施声明流量 m³/h","number")}{input("permit_ref","供水许可凭证")}{input("reported_quota_m3","声明配额 m³","number")}{input("quota_period_start","配额开始日期","date")}{input("quota_period_end","配额结束日期","date")}{input("valid_from","设施资料开始日期","date")}{input("valid_until","设施资料结束日期","date")}<p>配额需填写对应期间；不表示实际可供水量或合法水权。</p></>}
+ {input("source",kind==="arable"?"长期面积资料来源":"长期资料来源","text",true)}{input("date",kind==="arable"?"长期面积资料日期":"长期资料日期","date",true)}
+ {kind!=="arable"&&<label>原件（可选；当前档案合计64 KiB）<input aria-label="长期资料原件" type="file" accept="application/pdf,image/jpeg,image/png,text/plain" disabled={busy||pending||attachmentBusy} onChange={e=>void attach(e.target.files?.[0])}/><span>{attachment?.name}</span></label>}
+ {baseline.current?.fact&&input("reason","长期档案更正原因","text",true)}</div><div className="gxActionRow"><button type="submit" className="customerButton gxPrimaryAction" disabled={busy||pending||attachmentBusy}>保存长期档案</button><button type="button" className="customerButton" disabled={busy||pending} onClick={()=>{resetDraft();setEditing(false);}}>取消编辑</button></div></form>}
+ </section>;
+}
+
+function ProductionIntake({field,seasons,planSeason,transport,dirty,locked,onReturn,initialKind}:{field:string;seasons:Season[];planSeason?:string;transport:ManagerTransport;dirty:React.MutableRefObject<boolean>;locked:React.MutableRefObject<boolean>;onReturn?:()=>void;initialKind:IntakeKind}){
+ const [kind,setKind]=React.useState<IntakeKind>(initialKind),[selected,setSelected]=React.useState(planSeason??"");
+ const legal=seasons.filter(s=>kind==="history"?s.status==="CLOSED"&&!!s.end_date&&s.end_date<new Date().toISOString().slice(0,10):["PLANNED","ACTIVE","CLOSED","COMPLETED"].includes(s.status));
+ const active=legal.find(s=>s.season_id===selected);
+ const change=(k:IntakeKind,s:string)=>{if(locked.current||dirty.current&&!window.confirm("切换会离开未保存资料，是否继续？"))return;setKind(k);setSelected(s);};
+ return <section aria-label="生产资料录入"><p>按实际资料类别录入或更正。当前接口绑定已登记作物季；长期土地使用、测绘、可耕面积及供水设施请在田块档案独立维护。不需要为录入而创建虚构作物季。</p><div className="gxActionRow">{(["arable","seed","water","history"] as IntakeKind[]).map(k=><button key={k} type="button" className="customerButton" aria-pressed={kind===k} onClick={()=>change(k,k==="history"?"":planSeason??selected)}>{intakeNames[k]}</button>)}</div><label>资料所属作物季<select aria-label="资料所属作物季" value={active?.season_id??""} onChange={e=>change(kind,e.target.value)}><option value="">请选择作物季</option>{legal.map(s=><option key={s.season_id} value={s.season_id}>{cropName(s.crop)} · {s.start_date??"未知"} — {s.end_date??"未知"}</option>)}</select></label>{active?<SeasonIntakeEditor key={kind+":"+active.season_id} field={field} season={active} kind={kind} transport={transport} dirty={dirty} locked={locked} onReturn={onReturn}/>:<p>{legal.length?"选择已有作物季后读取资料。":kind==="history"?"没有已登记且已结束的合法历史作物季，不能录入虚构实绩。":"尚无可选作物季；长期可耕面积可在田块档案录入。"}</p>}</section>;
+}
+
+function Workbench({transport,land,landChoices,entry,onLandRead,navigationGuard}:{transport:ManagerTransport;land:ManagedField;landChoices:ManagedField[];entry:{panel:FieldPanel;program?:string};onLandRead:(land:ManagedField)=>void;navigationGuard:React.MutableRefObject<(discard:boolean)=>boolean>}){
+ const [panel,showPanel]=React.useState<FieldPanel>(entry.panel);
+ const [intakeEntry,setIntakeEntry]=React.useState<IntakeKind>("arable");
+ const waterDraft=React.useRef(false),soilDraft=React.useRef(false),intakeDraft=React.useRef(false),intakeLock=React.useRef(false),o5Draft=React.useRef(false);
+ const hasPanelDraft=()=>waterDraft.current||soilDraft.current||intakeDraft.current||o5Draft.current;
+ const setPanel=(next:FieldPanel)=>{
+  if(intakeLock.current)return;
+  if(next!==panel&&hasPanelDraft()&&!window.confirm(waterDraft.current?"离开此页会放弃未保存的用水计划。继续吗？":soilDraft.current?"离开此页会放弃未保存的土检资料。继续吗？":"离开此页会放弃未保存的生产资料。继续吗？"))return;
+  showPanel(next);
+ };
+ React.useLayoutEffect(()=>showPanel(entry.panel),[entry]);
+ const field=land.field_id;
+ const [editing,setEditing]=React.useState(false);
+ const [pending,setPending]=React.useState<PendingPlan|null>(null);
+ const [recoveryState,setRecoveryState]=React.useState<"idle"|"unconfirmed"|"restored"|"conflict"|"found">("idle");
+ const pendingRef=React.useRef<PendingPlan|null>(null);
+ const setPendingPlan=(p:PendingPlan|null)=>{pendingRef.current=p;setPending(p);rememberPending(field,p);};
+ const api=React.useMemo(()=>managerApi(transport),[transport]);
+ const root="/api/v1/manager/fields/"+part(field);
+ const [inputs,setInputs]=React.useState<Inputs|null>(null),[form,setForm]=React.useState<Form>(empty),[current,setCurrent]=React.useState<Program|null>(null),[history,setHistory]=React.useState<Program|null>(null),[basis,setBasis]=React.useState<Basis|null>(null),[historyBasis,setHistoryBasis]=React.useState<Basis|null>(null),[error,setError]=React.useState(""),[busy,setBusy]=React.useState(false),[unknown,setUnknown]=React.useState(false);
+ const [showReview,setShowReview]=React.useState(false),[selectedReview,setSelectedReview]=React.useState<Review|null>(null),[newSeason,setNewSeason]=React.useState(false),[seasonId,setSeasonId]=React.useState(''),[chosenCrop,setChosenCrop]=React.useState(''),[periodStart,setPeriodStart]=React.useState(''),[periodEnd,setPeriodEnd]=React.useState('');
+ const [reviews,setReviews]=React.useState<Review[]|null>(null),[viewReviewId,setViewReviewId]=React.useState(''),[boundary,setBoundary]=React.useState<Boundary|null>(null),[docs,setDocs]=React.useState<SoilDoc[]|null>(null),[contextLoading,setContextLoading]=React.useState(true),[reviewLoading,setReviewLoading]=React.useState(false),[assessmentUnknown,setAssessmentUnknown]=React.useState<string[]>([]);
+ const [recorded,setRecorded]=React.useState<RetainedPublicContext|null>(null);
+ const [boundaryDraft,setBoundaryDraft]=React.useState<{geometry:Geometry;version:number;filename:string}|null>(null);
+ const [boundaryNotice,setBoundaryNotice]=React.useState("");
+ const [drawing,setDrawing]=React.useState<{version:number;points:Array<[number,number]>}|null>(null);
+ const [firstMapReady,setFirstMapReady]=React.useState(false);
+ const [mapReadVersion,setMapReadVersion]=React.useState<number|null>(null);
+ const [landDraft,setLandDraft]=React.useState<{name:string;area:string;version:number}|null>(null);
+ const [landNotice,setLandNotice]=React.useState("");
+ const [landUncertain,setLandUncertain]=React.useState(false);
+ const [boundaryUncertain,setBoundaryUncertain]=React.useState(false);
+ const [contextRead,setContextRead]=React.useState({boundary:"尚未核对",docs:"尚未核对",reviews:"尚未核对",reference:"尚未核对"});
+ const readStatus=(x:PromiseSettledResult<unknown>,valid:boolean)=>x.status==="fulfilled"&&valid?"已读取":x.status==="rejected"&&x.reason instanceof ManagerApiError&&x.reason.status===403?"当前无读取权限":x.status==="rejected"&&x.reason instanceof ManagerApiError&&x.reason.status===401?"登录已失效":"暂不可读取";
+ // Drafts are isolated per review and crop; nothing is persisted until manager selects and saves a Program.
+ const [targetDrafts,setTargetDrafts]=React.useState<Record<string,TargetDraft>>({});
+ const targetKey=(r:Review,crop:string)=>JSON.stringify([r.review_id,cropCode(crop)]);
+ const targetOf=(r:Review,crop:string)=>targetDrafts[targetKey(r,crop)]??blankTarget();
+ const updateTarget=(r:Review,crop:string,delta:Partial<TargetDraft>)=>setTargetDrafts(old=>({...old,[targetKey(r,crop)]:{...(old[targetKey(r,crop)]??blankTarget()),...delta}}));
+ const [reviewDetail,setReviewDetail]=React.useState<{id:string;climate:ClimateContext|null;scientific:ScientificResult|null;assessment:Assessment|null}|null>(null);
+ const [selectionReason,setSelectionReason]=React.useState(''),[planOpen,setPlanOpen]=React.useState(false),[basisState,setBasisState]=React.useState<'idle'|'checking'|'missing'|'saving'|'saved'|'unavailable'|'unknown'>('idle');
+ const readGeneration=React.useRef(0),reviewGeneration=React.useRef(0);
+ const lock=React.useRef(false),alive=React.useRef(true);
+ const [workList,setWorkList]=React.useState<{program:string;items:SoilWork[]}|null>(null),[workId,setWorkId]=React.useState(""),[workReason,setWorkReason]=React.useState(""),[responsible,setResponsible]=React.useState(""),[workStart,setWorkStart]=React.useState(""),[workEnd,setWorkEnd]=React.useState(""),[workResource,setWorkResource]=React.useState(""),[reportId,setReportId]=React.useState(""),[feedbackDecision,setFeedbackDecision]=React.useState<"REVISE"|"MAINTAIN">("REVISE"),[feedbackReason,setFeedbackReason]=React.useState("");
+ const workRequest=React.useRef<{intent:string;id:string}|null>(null);
+ const [feedbackReads,setFeedbackReads]=React.useState<Record<string,{status:"saved"|"missing"|"unavailable"|"denied";value?:SoilFeedback}>>({});
+ const workProgram=current?.payload.program_id??"";
+ const resetWork=()=>{setWorkList(null);setWorkId("");setWorkReason("");setResponsible("");setWorkStart("");setWorkEnd("");setWorkResource("");setReportId("");setFeedbackDecision("REVISE");setFeedbackReason("");setFeedbackReads({});workRequest.current=null;};
+ React.useEffect(()=>{resetWork();},[workProgram]);
+ const workItems=workList?.program===workProgram?workList.items:null;
+ const selectedWork=workItems?.find(w=>w.fact_id===workId)??null;
+ const workFeedback=selectedWork?feedbackReads[selectedWork.fact_id]?.value??null:null;
+ const viewReview=reviews?.find(r=>r.review_id===viewReviewId)??null;
+ const refreshOverview=async()=>{
+  const gen=++readGeneration.current;setContextLoading(true);setContextRead({boundary:"读取中",docs:"读取中",reviews:"读取中",reference:"读取中"});setReviews(null);setBoundary(null);setDocs(null);setRecorded(null);setReviewDetail(null);
+  const [b,d,r,ref]=await Promise.allSettled([api.boundary(field),api.documents(field),api.reviews(field),api.recordedContext(field)]);
+  if(!alive.current||gen!==readGeneration.current)return;
+  setContextRead({boundary:readStatus(b,b.status==="fulfilled"&&b.value.field_id===field),docs:readStatus(d,d.status==="fulfilled"&&d.value.field_id===field),reviews:readStatus(r,r.status==="fulfilled"),reference:readStatus(ref,ref.status==="fulfilled"&&ref.value.field_id===field&&ref.value.action_authority===false)});
+  setBoundary(b.status==='fulfilled'&&b.value.field_id===field?b.value:null);
+  setDocs(d.status==='fulfilled'&&d.value.field_id===field?d.value.documents:null);
+  setRecorded(ref.status==='fulfilled'&&ref.value.field_id===field&&ref.value.action_authority===false?ref.value:null);
+  const available=r.status==='fulfilled'?r.value.reviews:null;
+  setReviews(available);if(!available)setSelectedReview(null);setViewReviewId(old=>available?.some(x=>x.review_id===old)?old:available?.length===1?available[0].review_id:'');
+  setContextLoading(false);
+ };
+ React.useEffect(()=>{
+  const gen=++reviewGeneration.current;setReviewDetail(null);setReviewLoading(false);
+  if(!viewReview||contextLoading)return;
+  setReviewLoading(true);const rid=viewReview.review_id;
+  let cancelled=false,timer:ReturnType<typeof setTimeout>|undefined,renewTimer:ReturnType<typeof setTimeout>|undefined;
+  const current=()=>!cancelled&&alive.current&&gen===reviewGeneration.current;
+  const climateRead=Promise.allSettled([api.climateContext(field,rid)]).then(([c])=>c.status==='fulfilled'&&c.value.field_id===field&&c.value.review_id===rid?c.value:null);
+  const load=async(previous?:Assessment)=>{
+   const [climate,[a]]=await Promise.all([climateRead,Promise.allSettled([api.assessment(field,rid)])]);
+   if(!current())return;
+   const assessment=a.status==='fulfilled'&&(!previous||a.value.attempt_id===previous.attempt_id)?a.value:null;
+   // Poll only the same recorded attempt, never POST automatically or use results from another review.
+   if(assessment?.status==='NATIVE_EXECUTION_ACCEPTED'){
+    setReviewDetail({id:rid,climate,scientific:null,assessment});setReviewLoading(false);
+    timer=setTimeout(()=>void load(assessment),1000);return;
+   }
+   let scientific:ScientificResult|null=null;
+   if(assessment&&['NOT_REQUESTED','NATIVE_ASSESSMENTS_RECORDED','NATIVE_PER_CROP_EVALUATIONS_RECORDED'].includes(assessment.status)){
+    try{const s=await api.scientificResult(field,rid);if(s.action_authority===false&&((s.display_status==='AUTHORIZED_RECORDED_RESULT'&&s.status===assessment.status)||(assessment.status==='NOT_REQUESTED'&&s.status==='OWNER_NATIVE_EVALUATIONS_RECORDED'&&s.provenance==='OWNER_NATIVE_HISTORICAL'&&['AUTHORIZED_RECORDED_RESULT','DISPLAY_PERMISSION_NOT_ESTABLISHED'].includes(s.display_status))))scientific=s;}catch{/* No current display result: fail closed. */}
+   }
+   if(!current())return;
+   if(scientific?.provenance==='OWNER_NATIVE_HISTORICAL'){
+    // The current response only grants a short read window. Revalidate via the
+    // same GET; never extend locally or POST another native evaluation.
+    type Historical=ScientificResult&{review_id?:string;basis_sha256?:string;checkpoint_sha256?:string;receipt_sha256?:string};
+    const denied=(s:ScientificResult):ScientificResult=>({...s,display_status:'DISPLAY_PERMISSION_NOT_ESTABLISHED',assessments:[]});
+    const identity=(s:Historical)=>JSON.stringify([s.review_id,s.basis_sha256,s.checkpoint_sha256,s.receipt_sha256,s.assessments.map(a=>[a.crop_code,a.assessment_ref.kind,a.assessment_ref.logical_id,a.assessment_ref.version,a.assessment_ref.semantic_hash])]);
+    const valid=(s:Historical)=>s.provenance==='OWNER_NATIVE_HISTORICAL'&&s.status==='OWNER_NATIVE_EVALUATIONS_RECORDED'&&s.display_status==='AUTHORIZED_RECORDED_RESULT'&&s.action_authority===false&&s.review_id===rid&&!!s.basis_sha256&&!!s.checkpoint_sha256&&!!s.receipt_sha256&&s.assessments.length===2&&s.assessments[0].crop_code==='CORN'&&s.assessments[1].crop_code==='SOYBEAN'&&Number.isFinite(Date.parse(s.valid_until??''))&&Date.parse(s.valid_until??'')>Date.now();
+    const publish=(s:ScientificResult)=>{if(current())setReviewDetail(old=>old?.id===rid&&old.scientific?.provenance==='OWNER_NATIVE_HISTORICAL'?{...old,scientific:s}:old);};
+    const arm=(s:Historical)=>{
+     const end=Date.parse(s.valid_until!),remaining=end-Date.now();let active=true;
+     const hide=()=>{if(!active)return;active=false;if(timer!==undefined)clearTimeout(timer);if(renewTimer!==undefined)clearTimeout(renewTimer);publish(denied(s));};
+     timer=setTimeout(hide,Math.max(0,remaining));
+     renewTimer=setTimeout(async()=>{
+      if(!current()||!active)return;
+      if(Date.now()>=end){hide();return;}
+      try{
+       const fresh:Historical=await api.scientificResult(field,rid);
+       if(!current()||!active)return;
+       if(Date.now()>=end||!valid(fresh)||Date.parse(fresh.valid_until!)<=end||identity(fresh)!==identity(s)){hide();return;}
+       active=false;if(timer!==undefined)clearTimeout(timer);publish(fresh);arm(fresh);
+      }catch{if(current())hide();}
+     },Math.max(0,remaining-Math.min(2000,remaining/2)));
+    };
+    if(valid(scientific))arm(scientific);else scientific=denied(scientific);
+   }
+   setReviewDetail({id:rid,climate,scientific,assessment});setReviewLoading(false);
+  };
+  void load();return()=>{cancelled=true;if(timer!==undefined)clearTimeout(timer);if(renewTimer!==undefined)clearTimeout(renewTimer);};
+ },[viewReviewId,contextLoading, reviews]);
+ const choose=(r:Review,crop:string)=>{
+  const existing=inputs?.seasons.filter(s=>matchesSeason(s,r,crop))??[];
+  const draft=targetOf(r,crop);const hasTarget=!!(draft.product||draft.tonnes||draft.moisture);
+  if(!hasTarget&&!r.economics&&["CORN","SOYBEAN"].includes(cropCode(crop))){setError("请先明确该候选的生产目标与商品；含水率和销售价格可暂未知。");return;}
+  const kg=Number(draft.tonnes)*1000,moisture=draft.moisture.trim()?Number(draft.moisture):null;
+  if(draft.product&&((cropCode(crop)==="CORN"&&draft.product==="SOYBEAN_GRAIN")||(cropCode(crop)==="SOYBEAN"&&draft.product!=="SOYBEAN_GRAIN"))){setError("收获商品与候选作物不符");return;}
+  if(hasTarget&&(!draft.product||!draft.tonnes.trim()||!Number.isFinite(kg)||kg<=0||kg>1e9||(moisture!==null&&(!Number.isFinite(moisture)||moisture<0||moisture>=100)))){setError("请确认商品类型、正数目标产量；含水率未知可留空");return;}
+  const yieldBasis:YieldBasis|null=hasTarget&&draft.product?{product_type:draft.product,moisture_pct:moisture,semantics:"MANAGER_DECLARED_PRODUCTION_TARGET"}:null;
+  setSelectedReview(r);setChosenCrop(crop);setNewSeason(existing.length!==1);setSeasonId('season-'+crypto.randomUUID());setSelectionReason('');setCurrent(null);setHistory(null);setHistoryBasis(null);setBasis(null);setBasisState('idle');setForm(v=>({...empty(),yieldTarget:yieldBasis?draft.tonnes:"",yieldBasis,currency:v.currency,cost:v.cost,season:existing.length===1?existing[0].season_id:'',name:r.intent.target_start_date.slice(0,4)+'年'+cropName(crop)+'种植计划'}));setPlanOpen(true);setShowReview(false);setPanel('plan');
+ };
+ React.useEffect(()=>{alive.current=true;return()=>{alive.current=false;};},[]);
+ async function call<T>(method:string,path:string,body?:unknown,calculationOnly=false):Promise<T>{
+  const write=method!=="GET",mutation=write&&!calculationOnly;
+  let response:Response;try{response=await transport(root+path,{method,cache:"no-store",redirect:"error",headers:{accept:"application/json",...(write?{"content-type":"application/json"}:{})},...(write?{body:JSON.stringify(body)}:{})});}catch{throw new ReadError("通信中断",0,mutation);}
+  let x:any;try{x=await response.json();}catch{throw new ReadError("回执无法解析",response.status,mutation);}
+  if(!response.ok||x?.ok!==true)throw new ReadError(String(x?.error??"请求未完成"),response.status,mutation&&response.status>=500);
+  if(x.test_only!==true||x.production_eligible!==false||x.action_authority!==false)throw new ReadError("服务端资格边界不符",409,mutation);
+  return x.item as T;
+ }
+ const clear=()=>{resetWork();setTargetDrafts({});setInputs(null);setCurrent(null);setHistory(null);setHistoryBasis(null);setBasis(null);setForm(empty());setSelectedReview(null);setShowReview(false);setNewSeason(false);setSeasonId('');setChosenCrop('');setPlanOpen(false);setEditing(false);showPanel('overview');setSelectionReason('');setBasisState('idle');setReviews(null);setBoundary(null);setDocs(null);setRecorded(null);setReviewDetail(null);setContextLoading(false);setReviewLoading(false);++readGeneration.current;++reviewGeneration.current;};
+ const run=async(fn:()=>Promise<void>)=>{if(lock.current)return;lock.current=true;setBusy(true);setError("");try{await fn();}catch(e){if(alive.current){if(e instanceof ReadError||e instanceof ManagerApiError){if(e.status===401||e.status===403)clear();if(e.unknownWrite)setUnknown(true);setError(e.unknownWrite?"写入结果不确定。请回读服务端记录，不要重复提交。":e.status===409?"版本或业务约束冲突："+e.message:e.message);}else setError(e instanceof Error?e.message:"未知错误");}}finally{lock.current=false;if(alive.current)setBusy(false);}};
+ const load=async()=>{const x=await call<Inputs>("GET","/programs");if(x.field_id!==field||!Array.isArray(x.seasons)||!Array.isArray(x.programs)||x.programs.some(p=>p.payload.field_id!==field))throw Error("田块范围不符");if(alive.current)setInputs(x);return x;};
+ const accept=(p:Program)=>{if(p.payload.field_id!==field||!id(p.fact_id)||!id(p.payload.program_id))throw Error("Program回执范围不符");if(alive.current){setCurrent(p);setForm(formOf(p));setHistory(null);setHistoryBasis(null);setBasis(null);setSelectedReview(null);setNewSeason(false);setSeasonId('');setChosenCrop('');setSelectionReason('');setPlanOpen(true);setBasisState('idle');}};
+ const verifyBasis=(p:Program,x:Basis)=>{
+  const ps=x.basis.manager_program_snapshot;
+  if(!ps)throw Error("决策依据不符");
+  const area=p.payload.targets.planned_area_ha??null,yieldKg=p.payload.targets.yield_kg_per_ha??null;
+  const total=area!==null&&yieldKg!==null?area*yieldKg:null;
+  const goal=x.snapshot.assertions.find(a=>a.kind==="CUSTOMER_GOAL"),goalValue=goal?.value as Record<string,unknown>|undefined;
+  if(x.basis.program_fact_id!==p.fact_id||x.snapshot.scope.field_id!==field||x.snapshot.scope.season_id!==p.payload.season_id||
+    x.snapshot.decision_time!==x.basis.decision_time||!x.snapshot.assertions.every(a=>a.source_ref==="field_program_fact_v1:"+p.fact_id)||
+    !goalValue||goalValue.targets!==undefined||goalValue.declared_target_total_kg!==undefined||
+    ps.program_fact_id!==p.fact_id||ps.program_fact_occurred_at!==p.occurred_at||
+    ps.source_ref!=="field_program_fact_v1:"+p.fact_id||ps.scope.field_id!==field||ps.scope.season_id!==p.payload.season_id||
+    ps.payload.program_id!==p.payload.program_id||ps.payload.field_id!==field||ps.payload.season_id!==p.payload.season_id||
+    ps.payload.targets.planned_area_ha!==p.payload.targets.planned_area_ha||ps.payload.targets.yield_kg_per_ha!==p.payload.targets.yield_kg_per_ha||
+    ps.payload.targets.yield_target_basis?.moisture_pct!==p.payload.targets.yield_target_basis?.moisture_pct||
+    JSON.stringify(ps.payload.crop_selection??null)!==JSON.stringify(p.payload.crop_selection??null)||
+    ps.declared_target_total_kg!==total||!id(x.fact_id))
+    throw Error("决策依据不符");
+  const d=x.basis.manager_soil_diagnosis;if(d){const r=d.result,report=x.basis.manager_soil_report;if(!report||!isSha(d.report_sha256)||d.report_sha256!==x.basis.manager_soil_report_sha256||!isSha(d.result_sha256)||!r||r.test_only!==true||r.action_authority!==false||r.rule?.id!=="UD-DE-MINERAL-GRAIN-CORN-WATER-PH"||r.rule.version!=="1"||!Array.isArray(r.assessments)||!Array.isArray(r.candidate_work)||!r.candidate_work.every(candidateValid)||!(r.status==="REFERENCE_EVALUATED"&&r.scope?.field_id===field&&r.report_ref&&reportKey(r.report_ref)===reportKey(report)&&isSha(r.result_sha256)||r.status==="NOT_EVALUATED"&&r.assessments.length===0&&r.candidate_work.length===0))throw Error("土壤参考诊断依据不符");}
+ };
+ const lookupBasis=async(p:Program)=>{
+  setBasis(null);setBasisState('checking');
+  try{const x=await call<Basis|null>("GET","/programs/"+part(p.payload.program_id)+"/versions/"+part(p.fact_id)+"/decision-bases");
+   if(x){verifyBasis(p,x);if(alive.current){setBasis(x);setBasisState('saved');}}else if(alive.current)setBasisState('missing');
+   return x;
+  }catch(e){if(alive.current){setBasisState('unavailable');setError(e instanceof Error?e.message:'依据暂不可读取');}throw e;}
+ };
+ const captureFor=async(p:Program,soilReport?:ReportRef)=>{
+  if(!alive.current)return;
+  try{
+   const currentRead=await call<Program>('GET','/programs/'+part(p.payload.program_id));
+   if(currentRead.fact_id!==p.fact_id)throw Error('计划已变化，请重新读取当前版本');
+   const matches=(b:Basis)=>!soilReport||!!b.basis.manager_soil_report&&reportKey(b.basis.manager_soil_report)===reportKey(soilReport);
+   const existing=await lookupBasis(p);if(existing){if(!matches(existing))throw Error('当前版本已有不同报告依据');return;}
+   if(!alive.current)return;setBasisState('saving');
+   const x=await call<Basis>("POST","/decision-bases",{program_id:p.payload.program_id,program_fact_id:p.fact_id,request_id:'auto-'+p.fact_id,...(soilReport?{soil_report:soilReport}:{})});
+   verifyBasis(p,x);
+   // Re-read through the independent retained-source read permission.
+   const saved=await lookupBasis(p);if(!saved||!matches(saved))throw Error('依据写入已回执，但尚未取得精确回读');
+  }catch(e){
+   if(!alive.current)return;
+   setBasis(null);setBasisState(e instanceof ReadError&&e.unknownWrite?'unknown':'unavailable');
+   if(e instanceof ReadError&&(e.status===401||e.status===403)){try{await call<Program>('GET','/programs/'+part(p.payload.program_id));}catch(check){if(check instanceof ReadError&&(check.status===401||check.status===403))clear();}}
+   setError("经营计划已保存；决策资料未确认："+(e instanceof Error?e.message:'未知错误')+"。只核对或补存当前版本，不重复创建计划。补存按实际采集时点记录，不回填原决定时间。");
+  }
+ };
+ const open=async(program:string)=>{const p=await call<Program>("GET","/programs/"+part(program));if(alive.current)resetWork();accept(p);setEditing(false);setPanel("plan");try{await lookupBasis(p);}catch{/* Independent basis access may be denied. */}try{await readWorkStatuses(p);}catch{/* Work read is separately authorized; unknown, never zero. */}};
+ const workPath=(p:Program)=>"/programs/"+part(p.payload.program_id)+"/soil-work";
+ const validWork=(p:Program,w:SoilWork)=>!!w&&id(w.fact_id)&&w.draft?.work_id===w.fact_id&&w.draft.scope?.field_id===field&&w.draft.program_id===p.payload.program_id&&w.draft.season_id===p.payload.season_id&&id(w.draft.program_fact_id)&&id(w.draft.basis_fact_id)&&w.draft.kind==="SOIL_SURVEY"&&w.draft.status==="DRAFT"&&w.draft.persisted===true&&w.draft.test_only===true&&w.draft.action_authority===false&&w.draft.production_eligible===false&&w.draft.responsible_party_semantics==="DECLARED_NOT_ASSIGNED"&&(!w.draft.declared_work_window?w.draft.work_window_semantics===undefined:w.draft.work_window_semantics==="MANAGER_DECLARED_NOT_SCIENTIFIC_WINDOW"&&typeof w.draft.declared_work_window.start_date==="string"&&typeof w.draft.declared_work_window.end_date==="string"&&w.draft.declared_work_window.start_date<=w.draft.declared_work_window.end_date)&&(!w.draft.declared_resource_need?w.draft.resource_need_semantics===undefined:w.draft.resource_need_semantics==="DECLARED_NOT_RESERVED_OR_CONFIRMED");
+ const loadWork=async(p:Program)=>{setWorkList(null);setFeedbackReads({});const rows=await call<SoilWork[]>("GET",workPath(p));if(!Array.isArray(rows)||rows.some(w=>!validWork(p,w)))throw Error("资料工作范围或状态不符");if(alive.current){setWorkList({program:p.payload.program_id,items:rows});setWorkId(old=>rows.some(w=>w.fact_id===old)?old:"");}return rows;};
+ const saveWork=async(p:Program,b:Basis)=>{
+  verifyBasis(p,b);const reason=workReason.trim(),responsible_party=responsible.trim()||null;
+  if(!reason||reason.length>1000||responsible_party&&responsible_party.length>256)throw Error("请填写资料需求原因及可选责任人");
+  const day=(x:string)=>/^\d{4}-\d{2}-\d{2}$/.test(x)&&Number.isFinite(Date.parse(x))&&new Date(x).toISOString().slice(0,10)===x;
+  if((workStart||workEnd)&&(!day(workStart)||!day(workEnd)||workStart>workEnd))throw Error("请填写有效且顺序正确的工作起止日期");
+  const resource=workResource.trim();if(resource.length>500)throw Error("资源需求不能超过500字");
+  const declared_work_window=workStart?{start_date:workStart,end_date:workEnd}:undefined;
+  const intent={expected_program_fact_id:p.fact_id,basis_fact_id:b.fact_id,reason,responsible_party,...(declared_work_window?{declared_work_window}:{}),...(resource?{declared_resource_need:resource}:{})};
+  const identity=JSON.stringify(intent);if(workRequest.current&&workRequest.current.intent!==identity)throw Error("前一次草案尚未核对，不能变更重提");
+  if(!workRequest.current)workRequest.current={intent:identity,id:crypto.randomUUID()};
+  const w=await call<SoilWork>("POST",workPath(p),{...intent,request_id:workRequest.current.id});
+  if(!validWork(p,w)||w.draft.program_fact_id!==p.fact_id||w.draft.basis_fact_id!==b.fact_id||w.draft.reason!==reason||w.draft.responsible_party!==responsible_party||JSON.stringify(w.draft.declared_work_window??null)!==JSON.stringify(declared_work_window??null)||(w.draft.declared_resource_need??"")!==resource)throw Error("资料工作回执不符");
+  if(!((await readWorkStatuses(p)).some(x=>x.fact_id===w.fact_id)))throw Error("草案已回执但未取得精确回读，请先核对，不重复创建");
+  if(alive.current){setWorkId(w.fact_id);setWorkReason("");setResponsible("");setWorkStart("");setWorkEnd("");setWorkResource("");workRequest.current=null;}
+ };
+ const readFeedback=async(p:Program,w:SoilWork)=>{
+  setFeedbackReads(old=>{const next={...old};delete next[w.fact_id];return next;});const x=await call<SoilFeedback|null>("GET",workPath(p)+"/"+part(w.fact_id)+"/feedback");
+  if(x){const f=x.feedback;if(!id(x.fact_id)||f?.work_id!==w.fact_id||f.program_id!==p.payload.program_id||f.baseline_program_fact_id!==w.draft.program_fact_id||f.baseline_basis_fact_id!==w.draft.basis_fact_id||f.status!=="MANAGER_FEEDBACK_RECORDED"||f.action_authority!==false||f.production_eligible!==false||f.test_only!==true||f.sampling_execution!=="NOT_ESTABLISHED"||!(f.scientific_consumption==="NOT_ESTABLISHED"||f.scientific_consumption==="TEST_ONLY_REFERENCE_EVALUATED"))throw Error("反馈回执范围不符");const d=f.soil_diagnosis;if(d){if(d.basis_fact_id!==f.successor_basis_fact_id||!isSha(d.report_sha256)||!isSha(d.retained_result_sha256)||d.rule_id!=="UD-DE-MINERAL-GRAIN-CORN-WATER-PH"||d.rule_version!=="1"||!Array.isArray(d.candidate_work)||!d.candidate_work.every(candidateValid)||!(d.status==="REFERENCE_EVALUATED"&&f.scientific_consumption==="TEST_ONLY_REFERENCE_EVALUATED"&&isSha(d.result_sha256)||d.status==="NOT_EVALUATED"&&f.scientific_consumption==="NOT_ESTABLISHED"&&d.result_sha256===null&&d.candidate_work.length===0))throw Error("科学反馈引用不符");}else if(f.scientific_consumption!=="NOT_ESTABLISHED")throw Error("缺少科学反馈引用");}
+  if(alive.current){setFeedbackReads(old=>({...old,[w.fact_id]:x?{status:"saved",value:x}:{status:"missing"}}));}return x;
+ };
+ const readWorkStatuses=async(p:Program)=>{
+  const rows=await loadWork(p);
+  for(const w of rows.slice(0,20)){if(!alive.current)return rows;try{await readFeedback(p,w);}catch(e){if(e instanceof ReadError&&e.status===401)throw e;setFeedbackReads(old=>({...old,[w.fact_id]:{status:e instanceof ReadError&&e.status===403?"denied":"unavailable"}}));}}
+  return rows;
+ };
+ const captureReportBasis=async(p:Program,w:SoilWork,d:SoilDoc)=>{
+  if(p.payload.revision?.previous_fact_id!==w.draft.program_fact_id)throw Error("请先从该工作对应计划保存直接后继版本");
+  if(await readFeedback(p,w))throw Error("该工作已有经理反馈，请查看已保存记录，不重复关联");
+  if(!d.current_context_eligible||!d.latest_revision)throw Error("请选择当前有效的确认报告");
+  const selection:ReportRef={document_id:d.document_id,revision:d.revision,candidate_sha256:d.candidate_sha256};
+  setBasis(null);setBasisState("saving");
+  try{const x=await call<Basis>("POST","/decision-bases",{program_id:p.payload.program_id,program_fact_id:p.fact_id,request_id:crypto.randomUUID(),soil_report:selection});verifyBasis(p,x);
+   const saved=await call<Basis>("GET","/decision-bases/"+part(x.fact_id));verifyBasis(p,saved);
+   if(saved.fact_id!==x.fact_id||!saved.basis.manager_soil_report||reportKey(saved.basis.manager_soil_report)!==reportKey(selection)||saved.basis.manager_soil_report.authority_ceiling!=="MANAGER_CONFIRMED_REPORT_ASSERTION_ONLY"||saved.basis.status!=="PARTIAL")throw Error("报告尚未进入精确后继依据");
+   if(alive.current){setBasis(saved);setBasisState("saved");}
+  }catch(e){if(alive.current)setBasisState(e instanceof ReadError&&e.unknownWrite?"unknown":"unavailable");throw e;}
+ };
+ const saveFeedback=async(p:Program,w:SoilWork,b:Basis)=>{
+  verifyBasis(p,b);const d=b.basis.manager_soil_report;
+  if(!d||d.authority_ceiling!=="MANAGER_CONFIRMED_REPORT_ASSERTION_ONLY"||p.payload.revision?.previous_fact_id!==w.draft.program_fact_id||!feedbackReason.trim())throw Error("请先确认报告依据及修订或维持理由");
+  if(await readFeedback(p,w))return;
+  if(!reportOptions.some(r=>reportKey(r)===reportKey(d)))throw Error("报告已不对应当前有效版本，请核对资料");
+  const result=await call<SoilFeedback>("POST",workPath(p)+"/"+part(w.fact_id)+"/feedback",{document_id:d.document_id,revision:d.revision,candidate_sha256:d.candidate_sha256,successor_program_fact_id:p.fact_id,successor_basis_fact_id:b.fact_id,decision:feedbackDecision,reason:feedbackReason.trim()});
+  const confirmed=await readFeedback(p,w);if(!confirmed||confirmed.fact_id!==result.fact_id||confirmed.feedback.successor_program_fact_id!==p.fact_id||confirmed.feedback.successor_basis_fact_id!==b.fact_id||reportKey(confirmed.feedback.report)!==reportKey(d)||confirmed.feedback.decision!==feedbackDecision)throw Error("反馈尚未取得精确回读");
+ };
+ // Do not advance a direct-successor work while its feedback remains open.
+ const saveWaterPlan=async(p:Program,seasonal:number|null,daily:number|null)=>{
+  if(unknown||p.payload.status!=="DRAFT"||basisState!=="saved"||!basis)throw Error("请先核对当前计划及依据");
+  verifyBasis(p,basis);
+  const latest=await call<Program>("GET","/programs/"+part(p.payload.program_id));
+  if(latest.fact_id!==p.fact_id)throw Error("计划已变化，请重新读取当前版本");
+  const previous=await call<Basis|null>("GET","/programs/"+part(p.payload.program_id)+"/versions/"+part(p.fact_id)+"/decision-bases");
+  if(!previous||previous.fact_id!==basis.fact_id)throw Error("当前决策资料已变化，请重新核对");
+  verifyBasis(p,previous);
+  const works=await loadWork(p);
+  if(works.length>20)throw Error("工作反馈清单超过本次核对范围，请先完成工作核对");
+  for(const work of works){if(!await readFeedback(p,work))throw Error("请先完成已有资料工作的反馈，再修订用水计划");}
+  const report=previous.basis.manager_soil_report;
+  let selection:ReportRef|undefined;
+  if(report){
+   const fresh=await api.documents(field);
+   if(fresh.field_id!==field||!fresh.documents.some(d=>d.latest_revision&&d.current_context_eligible&&reportKey(d)===reportKey(report)))throw Error("当前报告已不再有效，请先核对报告关联");
+   selection={document_id:report.document_id,revision:report.revision,candidate_sha256:report.candidate_sha256};
+  }
+  if(seasonal===p.payload.targets.seasonal_irrigation_mm&&daily===p.payload.constraints.max_irrigation_mm_per_day)return;
+  const data=editable({...formOf(p),irrigation:asText(seasonal),daily:asText(daily)});
+  const next=await call<Program>("PUT","/programs/"+part(p.payload.program_id),{...data,expected_fact_id:p.fact_id});
+  let saved:Program;try{saved=await call<Program>("GET","/programs/"+part(p.payload.program_id));}catch{throw new ReadError("用水计划已提交，回读未确认",0,true);}
+  if(saved.fact_id!==next.fact_id||saved.payload.revision?.previous_fact_id!==p.fact_id||saved.payload.targets.seasonal_irrigation_mm!==seasonal||saved.payload.constraints.max_irrigation_mm_per_day!==daily||saved.payload.targets.yield_kg_per_ha!==p.payload.targets.yield_kg_per_ha||saved.payload.targets.planned_area_ha!==p.payload.targets.planned_area_ha){setUnknown(true);throw Error("用水计划已提交但回读不符，请核对当前版本，不重复提交");}
+  accept(saved);await captureFor(saved,selection);await load();
+ };
+ const recoverBasis=async(p:Program)=>{
+  if(await lookupBasis(p))return;
+  const previousId=p.payload.revision?.previous_fact_id;
+  if(!previousId){await captureFor(p);return;}
+  const prior=await call<Program>("GET","/programs/"+part(p.payload.program_id)+"/versions/"+part(previousId));
+  if(prior.fact_id!==previousId)throw Error("上一计划版本不符");
+  const oldBasis=await call<Basis|null>("GET","/programs/"+part(p.payload.program_id)+"/versions/"+part(previousId)+"/decision-bases");
+  if(oldBasis)verifyBasis(prior,oldBasis);
+  const r=oldBasis?.basis.manager_soil_report;
+  if(r){const fresh=await api.documents(field);if(fresh.field_id!==field||!fresh.documents.some(d=>d.latest_revision&&d.current_context_eligible&&reportKey(d)===reportKey(r)))throw Error("上一版本报告已不是当前有效报告，请通过工作安排明确关联新报告");}
+  await captureFor(p,r?{document_id:r.document_id,revision:r.revision,candidate_sha256:r.candidate_sha256}:undefined);
+ };
+ const startExistingSeason=()=>{resetWork();setEditing(false);setSelectedReview(null);setNewSeason(false);setChosenCrop("");setSeasonId("");setSelectionReason("");setCurrent(null);setBasis(null);setHistory(null);setHistoryBasis(null);setBasisState("idle");setForm(empty());setPanel("plan");setPlanOpen(true);};
+ const startSingleCrop=()=>{startExistingSeason();setNewSeason(true);setChosenCrop("CORN");setSeasonId("season-"+crypto.randomUUID());setPeriodStart("");setPeriodEnd("");setForm({...empty(),name:"玉米生产计划",yieldBasis:{product_type:"GRAIN_MAIZE",moisture_pct:null,semantics:"MANAGER_DECLARED_PRODUCTION_TARGET"}});};
+ const patch=(k:keyof Form,value:Form[keyof Form])=>setForm(v=>({...v,[k]:value}));
+ const textInput=(label:string,k:keyof Form,type="text")=><label>{label}<input aria-label={label} type={type} value={String(form[k])} onChange={e=>patch(k,e.target.value)} disabled={busy}/></label>;
+ const readLand=async()=>{
+  const list=await api.lands();const matches=list.fields.filter(item=>item.field_id===field);
+  if(matches.length!==1||!Number.isSafeInteger(matches[0].field_updated_ts_ms)||typeof matches[0].name!=="string"||matches[0].area_ha!==null&&!Number.isFinite(matches[0].area_ha))throw Error("当前授权田块档案不可核对");
+  if(alive.current)onLandRead(matches[0]);return matches[0];
+ };
+ const beginLandEdit=async()=>{
+  if(landUncertain||boundaryUncertain||unknown||!inputs||inputs.programs.length||contextLoading)throw Error("当前田块不开放档案编辑");
+  const observed=await readLand();
+  setDrawing(null);setBoundaryDraft(null);setLandNotice("");setLandDraft({name:observed.name,area:observed.area_ha==null?"":String(observed.area_ha),version:observed.field_updated_ts_ms});
+ };
+ const saveLandDetails=async()=>{
+  const draft=landDraft;
+  if(!draft||landUncertain||boundaryUncertain||unknown||!inputs||inputs.programs.length||contextLoading)throw Error("当前田块不开放档案编辑");
+  const name=draft.name.trim(),area_ha=draft.area.trim()===""?null:Number(draft.area);
+  if(!name||name.length>256||/[\x00-\x1f\x7f]/.test(name)||area_ha!==null&&(!Number.isFinite(area_ha)||area_ha<=0||area_ha>1000000))throw Error("请填写有效田块名称与登记面积，未知面积留空");
+  const latest=await load();if(latest.programs.length){setLandDraft(null);throw Error("已有经营计划，请停止档案修改");}
+  const observed=await readLand(),geo=await api.boundary(field);
+  if(geo.field_id!==field||geo.field_updated_ts_ms!==observed.field_updated_ts_ms||observed.field_updated_ts_ms!==draft.version){setLandDraft(null);await refreshOverview();throw Error("田块版本变化，请重新读取后编辑");}
+  if(observed.name===name&&observed.area_ha===area_ha){setLandDraft(null);setLandNotice("档案无变化，未提交更新。");return;}
+  let committed=false;
+  try{
+   const receipt=await api.updateLandDetails(field,{name,area_ha,expected_updated_ts_ms:draft.version});committed=true;setLandDraft(null);
+   const saved=await readLand(),boundaryRead=await api.boundary(field);
+   if(receipt.field_id!==field||saved.field_updated_ts_ms!==receipt.updated_ts_ms||saved.name!==name||saved.area_ha!==area_ha||boundaryRead.field_id!==field||boundaryRead.field_updated_ts_ms!==receipt.updated_ts_ms||boundaryRead.geometry_updated_ts_ms!==geo.geometry_updated_ts_ms||JSON.stringify(boundaryRead.geometry)!==JSON.stringify(geo.geometry))throw Error("档案回读与保存回执不一致");
+   await refreshOverview();if(alive.current)setLandNotice("田块名称及登记面积已保存并完成原生回读，边界未改变。");
+  }catch(e){
+   if(!committed&&e instanceof ManagerApiError&&!e.unknownWrite&&[400,403,409].includes(e.status)){setLandDraft(null);await refreshOverview();setLandNotice(e.status===403?"当前没有独立田块更新权限。":e.status===409?"档案版本冲突，请重新核对。":"档案未通过原生校验，请重新核对。");return;}
+   setLandDraft(null);setLandUncertain(true);await refreshOverview();if(committed)throw Error("档案更新已获回执但回读未确认，请勿重复提交");throw e;
+  }
+ };
+ const importBoundary=async(file:File)=>{
+  setBoundaryDraft(null);setDrawing(null);setBoundaryNotice("");
+  if(!boundary||contextLoading||unknown||boundaryUncertain||landUncertain||landDraft||!inputs||inputs.programs.length)throw Error("当前不能编辑边界");
+  if(!/\.(geojson|json)$/i.test(file.name)||file.size===0||file.size>65536)throw Error("请选择不超过64 KiB的GeoJSON文件");
+  const raw=JSON.parse(await file.text());
+  const geometry=parsePolygon(JSON.stringify(raw?.type==="Feature"?raw.geometry:raw));
+  if(geometry.coordinates[0].length>501)throw Error("当前仅支持最多500个顶点的单环边界");
+  if(alive.current)setBoundaryDraft({geometry,version:boundary.field_updated_ts_ms,filename:file.name});
+ };
+ const previewDrawing=async()=>{
+  if(!drawing||!boundary||!boundary.geometry&&!firstMapReady||drawing.version!==boundary.field_updated_ts_ms||drawing.points.length<3||drawing.points.length>500)throw Error("请核对边界版本及至少三个顶点");
+  const geometry=parsePolygon(JSON.stringify({type:"Polygon",coordinates:[[...drawing.points,drawing.points[0]]]}));
+  setBoundaryDraft({geometry,version:drawing.version,filename:"地图绘制草案"});setDrawing(null);
+ };
+ const confirmBoundary=async()=>{
+  const draft=boundaryDraft;
+  if(!draft||!boundary||draft.version!==boundary.field_updated_ts_ms||contextLoading||unknown||boundaryUncertain||landUncertain||landDraft||!inputs||inputs.programs.length)throw Error("边界或计划状态已变化，请重新核对");
+  setBoundaryNotice("");
+  // Check the latest program read before a write; the server remains the authority.
+  const latest=await load();if(latest.programs.length){setBoundaryDraft(null);throw Error("已有经营计划，请停止边界修改");}
+  const observed=await api.boundary(field);if(observed.field_id!==field||observed.field_updated_ts_ms!==draft.version){setBoundaryDraft(null);await refreshOverview();throw Error("边界版本变化，请重新导入或绘制");}
+  // A write receipt is not a successful readback. Keep phases separate.
+  let committed=false;
+  try{
+   const result=await api.updateBoundary(field,draft.geometry,draft.version);committed=true;
+   setBoundaryDraft(null);
+   const read=await api.boundary(field);
+   if(read.field_id!==field||read.field_updated_ts_ms!==result.updated_ts_ms||JSON.stringify(read.geometry?.coordinates)!==JSON.stringify(draft.geometry.coordinates)){setBoundaryUncertain(true);throw Error("已收到更新回执，但未取得精确边界回读；不要重复提交");}
+   await refreshOverview();if(alive.current)setBoundaryNotice("边界已保存并完成原生回读。登记面积不随边界自动改写。");
+  }catch(e){
+   if(!committed&&e instanceof ManagerApiError&&e.status===403&&!e.unknownWrite){setBoundaryDraft(null);setBoundaryNotice("当前没有独立田块更新权限，边界未获更新授权。");return;}
+   if(!committed&&e instanceof ManagerApiError&&e.status===409&&!e.unknownWrite){setBoundaryDraft(null);await refreshOverview();setBoundaryNotice("边界版本冲突，已重新读取，请核对后重新导入。");return;}
+   if(!committed&&e instanceof ManagerApiError&&e.status===400&&!e.unknownWrite){setBoundaryNotice("边界未通过原生校验，请调整或重新导入；未获得保存回执。");return;}
+   setBoundaryUncertain(true);setBoundaryDraft(null);await refreshOverview();if(committed)throw Error("边界更新已获回执，但回读未确认；请勿重复提交");throw e;
+  }
+ };
+ const button=(label:string,fn:()=>Promise<void>,disabled=false)=><button className="customerButton" type="button" onClick={()=>void run(fn)} disabled={busy||disabled}>{label}</button>;
+ const reconcilePending=async(x:Inputs)=>{
+  // The current authorized test scope, not browser storage, decides whether recovery is available.
+  if(x.w3_reference_available!==true)return;
+  const p=readPending(field);if(!p)return;
+  pendingRef.current=p;setPending(p);
+  const found=x.programs.filter(v=>v.payload.season_id===p.seasonId);
+  if(found.length===1&&cropCode(found[0].payload.crop_code)==="CORN"&&x.seasons.some(v=>v.season_id===p.seasonId&&v.start_date===p.start&&v.end_date===p.end&&cropCode(v.crop)==="CORN")){
+   await open(found[0].payload.program_id);if(alive.current){setPendingPlan(null);setRecoveryState("found");setUnknown(false);}return;
+  }
+  if(found.length||x.seasons.some(v=>v.season_id===p.seasonId)){setRecoveryState("conflict");return;}
+  setRecoveryState("unconfirmed");
+ };
+ React.useEffect(()=>{void run(async()=>{const x=await load();await reconcilePending(x);});void refreshOverview();},[]);
+ const planDirty=current?JSON.stringify(form)!==JSON.stringify(formOf(current)):planOpen;
+ const confirmPlanChange=()=>!intakeLock.current&&(!(intakeDraft.current||planDirty||workReason.trim()||responsible.trim()||workStart||workEnd||workResource.trim()||(!workFeedback&&feedbackReason.trim()))||window.confirm("切换计划会放弃未保存的计划或工作内容。继续吗？"));
+ const chooseWork=(next:string)=>{
+  if(next===workId)return true;
+  if(!workFeedback&&feedbackReason.trim()&&!window.confirm("切换工作会放弃未保存的反馈。继续吗？"))return false;
+  setWorkId(next);setReportId("");setFeedbackReason("");setFeedbackDecision("REVISE");return true;
+ };
+ navigationGuard.current=(discard)=>!lock.current&&!intakeLock.current&&!busy&&(!(hasPanelDraft()||discard&&(planDirty||workReason.trim()||responsible.trim()||workStart||workEnd||workResource.trim()||(!workFeedback&&feedbackReason.trim())||!!landDraft||!!boundaryDraft||!!drawing||!!pending||showReview))||window.confirm("切换田块或计划可能离开未保存的内容，是否继续？"));
+ const openedEntry=React.useRef<typeof entry|null>(null);
+ React.useEffect(()=>{if(!entry.program||busy||unknown||!inputs||openedEntry.current===entry)return;openedEntry.current=entry;if(!inputs.programs.some(p=>p.payload.program_id===entry.program)){setError("该计划已不在当前授权清单，请重新核对。");return;}const requested=entry.program;void run(async()=>{await open(requested);if(alive.current)setPanel(entry.panel);});},[entry,inputs,busy,unknown]);
+ const restoreDraft=()=>{const p=pendingRef.current;if(!p||recoveryState!=="unconfirmed")return;startExistingSeason();setNewSeason(true);setChosenCrop("CORN");setSeasonId(p.seasonId);setPeriodStart(p.start);setPeriodEnd(p.end);setForm(p.form);setRecoveryState("restored");setUnknown(false);};
+ const activeDetail=reviewDetail?.id===viewReviewId?reviewDetail:null;
+ const candidates=viewReview?.intent.crop_codes??[];
+ const comparison=viewReview?.economics;
+ // Only this existing TEST_ONLY field and two-crop review receive the explicit foreign historical sensitivity reference. Not a field estimate or a manager declaration.
+ const useHistoricalSensitivity=field==='field_geox_e2e01_001'&&candidates.length===2&&candidates.includes('CORN')&&candidates.includes('SOYBEAN');
+ // Pre-season feasibility is a statement about missing evidence, not a water forecast or an execution grant.
+
+ // Renew the existing read authority, never extend a received validity window.
+ React.useEffect(()=>{
+  if(!recorded)return;
+  const deadline=(value:RetainedPublicContext)=>{const dates=[value.public_historical_crop,value.public_soil_reference,value.public_station_history,value.retained_s2_reference].filter(x=>!!x).map(x=>Date.parse(x!.valid_until));return dates.length?Math.min(...dates):NaN;};
+  const end=deadline(recorded);
+  const remaining=end-Date.now();
+  if(!Number.isFinite(end)){
+   // Authorized empty read: allow the visible monitoring page to discover newly
+   // retained sources, without a provider call, plan write or clearing other drafts.
+   if(recorded.public_historical_crop||recorded.public_soil_reference||recorded.public_station_history||recorded.retained_s2_reference){setRecorded(null);return;}
+   if(!["overview","plan"].includes(panel)||!boundary?.geometry||boundary.field_id!==field||boundary.geometry_updated_ts_ms==null)return;
+   const generation=readGeneration.current;let active=true,pending=false,timer:number|undefined;
+   const current=()=>active&&alive.current&&generation===readGeneration.current;
+   const read=async()=>{if(!current()||pending||document.visibilityState==="hidden")return;pending=true;
+    try{const v=await api.recordedContext(field);if(current())setRecorded(v.field_id===field&&v.action_authority===false?v:null);}
+    catch{if(current())setRecorded(null);}finally{pending=false;}
+   };
+   const schedule=()=>{if(timer!==undefined)window.clearTimeout(timer);if(current()&&document.visibilityState!=="hidden")timer=window.setTimeout(()=>void read(),60000);};
+   const visible=()=>schedule();document.addEventListener("visibilitychange",visible);schedule();
+   return()=>{active=false;if(timer!==undefined)window.clearTimeout(timer);document.removeEventListener("visibilitychange",visible);};
+  }
+  if(remaining<=0){setRecorded(null);return;}
+  const generation=readGeneration.current;
+  let active=true;
+  const current=()=>active&&alive.current&&generation===readGeneration.current;
+  const expire=window.setTimeout(()=>{if(current()){active=false;setRecorded(null);}},remaining);
+  // A fresh server response must establish a later, still-current grant.
+  // No retries after denial, missing references, or a slow/failed request.
+  const renew=window.setTimeout(()=>{
+   if(!current()||Date.now()>=end)return;
+   void api.recordedContext(field).then(value=>{
+    if(!current())return;
+    const nextEnd=deadline(value);
+    setRecorded(value.field_id===field&&value.action_authority===false&&Number.isFinite(nextEnd)&&nextEnd>end&&nextEnd>Date.now()?value:null);
+   },()=>{if(current())setRecorded(null);});
+  },Math.max(0,remaining-Math.min(2000,remaining/2)));
+  return()=>{active=false;window.clearTimeout(expire);window.clearTimeout(renew);};
+ },[recorded,api,field,panel,boundary?.geometry_updated_ts_ms]);
+ const eligible=docs?.filter(d=>d.current_context_eligible);
+ const reportOptions=eligible?.filter(d=>d.latest_revision)??[];
+ const workReports=selectedWork?reportOptions.filter(d=>!!d.uploaded_at&&Date.parse(d.uploaded_at)>Date.parse(selectedWork.created_at)):[];
+ const selectedReport=workReports.find(d=>reportKey(d)===reportId);
+ const successor=!!selectedWork&&current?.payload.revision?.previous_fact_id===selectedWork.draft.program_fact_id;
+ const exactReportBasis=!!basis?.basis.manager_soil_report&&!!current&&basis.basis.program_fact_id===current.fact_id&&basis.basis.status==="PARTIAL"&&workReports.some(d=>reportKey(d)===reportKey(basis.basis.manager_soil_report!));
+ const derived=boundary?.derived_boundary_area;
+ const boundaryArea=derived&&derived.semantics==='BOUNDARY_DERIVED_ESTIMATE_ONLY'&&derived.geometry_updated_ts_ms===boundary?.geometry_updated_ts_ms&&Number.isFinite(derived.area_ha)&&derived.area_ha>0?derived:null;
+ const publicCrop=recorded?.public_historical_crop?.spatial_binding==='EXACT_RECORDED_POLYGON'&&recorded.public_historical_crop.current_crop_authority===false&&!!boundaryArea&&recorded.public_historical_crop.geometry_sha256==='sha256:'+boundaryArea.geometry_sha256&&Date.parse(recorded.public_historical_crop.valid_until)>Date.now()?recorded.public_historical_crop:null;
+ const publicSoil=(publicCrop||!!boundaryArea&&recorded?.public_soil_reference?.geometry_sha256===boundaryArea.geometry_sha256&&recorded.public_soil_reference.boundary_version===String(boundaryArea.geometry_updated_ts_ms))&&recorded?.public_soil_reference?.field_measurement===false&&recorded.public_soil_reference.spatial_support==='PUBLIC_REFERENCE_POINT_LOOKUP_NOT_PARCEL_COVERAGE'&&Date.parse(recorded.public_soil_reference.valid_until)>Date.now()?recorded.public_soil_reference:null;
+ const satellite=checkedSatellite(field,boundary,recorded);
+ const stationRef=recorded?.public_station_history;
+ const stations=stationRef?.source==='KNMI_RETAINED_DAILY_STATION_HISTORY'&&stationRef.action_authority===false&&stationRef.future_weather_prediction===false&&stationRef.scientific_qualification==='NOT_ESTABLISHED'&&stationRef.spatial_transfer==='STATION_TO_FIELD_TRANSFER_NOT_ESTABLISHED'&&stationRef.geometry_sha256===boundaryArea?.geometry_sha256&&Date.parse(stationRef.valid_until)>Date.now()?stationRef:null;
+ const nearestRecordedStation=stations?.stations.find(s=>s.station_id==='340');
+ const precipitationMissingDays=nearestRecordedStation?.years.reduce((sum,y)=>sum+(y.missing_by_variable.RH??0),0);
+ const resourceLimits='未取得田块可用水量、灌溉设施、农机及人员能力；不能确认资源可行性。'+(stations?'站点历史降水不能直接换算田块灌溉需求。':'');
+ const currentDiagnosis=!!basis?.basis.manager_soil_report&&reportOptions.some(d=>reportKey(d)===reportKey(basis.basis.manager_soil_report!))?basis.basis.manager_soil_diagnosis:null;
+ const candidateWorks=currentDiagnosis?.result.status==="REFERENCE_EVALUATED"?currentDiagnosis.result.candidate_work:[];
+ const feedbackStatus=(w:SoilWork)=>{const r=feedbackReads[w.fact_id];return r?.status==="saved"?"已记录经理反馈 · 未证明现场执行":r?.status==="missing"?"尚无经理反馈":r?.status==="denied"?"反馈无读取权限":r?.status==="unavailable"?"反馈暂不可读取":"反馈尚未核对";};
+ const candidateWorkFor=(w:SoilCandidate)=>workItems?.find(item=>item.draft.basis_fact_id===basis?.fact_id&&item.draft.reason.startsWith("样本 "+w.sample_id+"：补测缓冲 pH 或石灰需求"));
+ const newCandidates=candidateWorks.filter(w=>!candidateWorkFor(w));
+ const activeIntakeSeason=inputs?.seasons.find(s=>s.season_id===current?.payload.season_id);
+ const openIntake=(kind:IntakeKind)=>{if(busy||unknown||intakeLock.current)return;setIntakeEntry(kind);setPanel("data");};
+ const seasonInputSummary=current&&activeIntakeSeason?<SeasonInputSummary key={field+":"+activeIntakeSeason.season_id+":"+current.fact_id} field={field} season={activeIntakeSeason} program={current} transport={transport} onOpen={openIntake}/>:null;
+ const pendingFeedback=workItems?.find(w=>feedbackReads[w.fact_id]?.status==="missing"&&!!current&&current.payload.revision?.previous_fact_id===w.draft.program_fact_id&&!!basis?.basis.manager_soil_report&&basis.basis.program_fact_id===current.fact_id&&reportOptions.some(d=>reportKey(d)===reportKey(basis.basis.manager_soil_report!)&&!!d.uploaded_at&&Date.parse(d.uploaded_at)>Date.parse(w.created_at)));
+ const actionableReportWorks=workItems?.filter(w=>feedbackReads[w.fact_id]?.status==="missing"&&!!current&&(current.fact_id===w.draft.program_fact_id||current.payload.revision?.previous_fact_id===w.draft.program_fact_id)&&reportOptions.some(d=>!!d.uploaded_at&&Date.parse(d.uploaded_at)>Date.parse(w.created_at)))??[];
+ const nextStep=()=>{
+  if(contextLoading||!boundary||docs===null)return {label:"核对当前生产资料",panel:"data" as const};
+  if(!boundary.geometry)return {label:"核对田块边界",panel:"land" as const};
+  if(!current)return {label:"制定生产目标",panel:"plan" as const};
+  if(basisState!=="saved")return {label:"核对已保存计划资料",panel:"science" as const};
+  if(pendingFeedback)return {label:"确认本次报告后的计划反馈",panel:"work" as const};
+  if(workItems?.some(w=>!feedbackReads[w.fact_id]||feedbackReads[w.fact_id].status==="denied"||feedbackReads[w.fact_id].status==="unavailable"))return {label:"核对资料工作反馈状态",panel:"work" as const};
+  if(actionableReportWorks.length)return {label:"关联已确认报告并核对计划",panel:"work" as const};
+  if(newCandidates.length)return {label:"查看科学诊断及补测候选",panel:"science" as const};
+  if(candidateWorks.length&&workItems!==null)return {label:"补充或确认后续土检报告",panel:"data" as const};
+  if(workItems===null)return {label:"核对准备工作",panel:"work" as const};
+  if(!reportOptions.length)return workItems.length?{label:"补充或确认土检报告",panel:"data" as const}:{label:"确认土壤检测需求",panel:"work" as const};
+  if(!currentDiagnosis)return {label:workItems.length?"关联已确认报告并更新评价":"确认报告评价需求",panel:"work" as const};
+  if(current.payload.targets.seasonal_irrigation_mm==null||current.payload.constraints.max_irrigation_mm_per_day==null)return {label:"核对并声明本季用水计划",panel:"resources" as const};
+   return current.payload.variety_code?{label:"核对品种标签、熟期及供水资料",panel:"data" as const}:{label:"录入种子标签品种代码",panel:"plan" as const};
+ };
+ const followNext=()=>{const next=nextStep();if(!current&&next.panel==="plan"){setPanel("plan");return;}if(current&&next.panel==="plan")setEditing(true);if(next.panel==="work"){if(!workReason.trim()&&!workItems?.length)setWorkReason(reportOptions.length?"核对已确认土检报告及生产条件":"取得土壤检测报告，确认采样代表性及生产条件");const target=pendingFeedback??(actionableReportWorks.length===1?actionableReportWorks[0]:actionableReportWorks.length===0&&workItems?.length===1?workItems[0]:undefined);if(target){if(!chooseWork(target.fact_id))return;const matches=reportOptions.filter(d=>!!d.uploaded_at&&Date.parse(d.uploaded_at)>Date.parse(target.created_at));if(matches.length===1)setReportId(reportKey(matches[0]));}else if(!chooseWork(""))return;}setPanel(next.panel);};
+ const openFeedbackHistory=async(p:Program,w:SoilWork)=>{
+  setHistory(null);setHistoryBasis(null);const record=await readFeedback(p,w);if(!record)throw Error("该工作尚无已保存反馈");
+  const f=record.feedback;
+  const historical=await call<Program>("GET","/programs/"+part(p.payload.program_id)+"/versions/"+part(f.successor_program_fact_id));
+  if(historical.fact_id!==f.successor_program_fact_id||historical.payload.program_id!==p.payload.program_id||historical.payload.field_id!==field||historical.payload.season_id!==p.payload.season_id||historical.payload.revision?.previous_fact_id!==w.draft.program_fact_id)throw Error("工作关联计划版本不符");
+  const evidence=await call<Basis>("GET","/decision-bases/"+part(f.successor_basis_fact_id));verifyBasis(historical,evidence);
+  if(evidence.fact_id!==f.successor_basis_fact_id||!evidence.basis.manager_soil_report||reportKey(evidence.basis.manager_soil_report)!==reportKey(f.report)||f.soil_diagnosis&&evidence.basis.manager_soil_diagnosis?.result_sha256!==f.soil_diagnosis.retained_result_sha256)throw Error("工作关联决策资料不符");
+  if(alive.current){setHistory(historical);setHistoryBasis(evidence);setEditing(false);setPanel("plan");}
+ };
+ const journey=current&&<section aria-label="生产资料与决策进度"><h3>生产资料与决策进度</h3><p>同一生产计划的资料工作、报告、科学影响与经理修订记录。未核对不等于未完成；现场执行独立。</p>
+ {workItems===null?<p>工作清单待核对。</p>:workItems.length===0?<p>尚无已保存资料工作。</p>:workItems.map(w=>{
+  const record=feedbackReads[w.fact_id]?.value;const f=record?.feedback;
+  const available=reportOptions.filter(d=>!!d.uploaded_at&&Date.parse(d.uploaded_at)>Date.parse(w.created_at));
+  const report=f?docs?.find(d=>reportKey(d)===reportKey(f.report)):undefined;
+  return <article className="r2WorkSummary" key={w.fact_id}><strong>{w.draft.reason}</strong><p>{feedbackStatus(w)}</p>
+  <p>{f?"关联资料："+(report?.original_name??"已记录报告")+" · V"+f.report.revision+(docs===null?"（有效性待核对）":report?.current_context_eligible?"（当前有效）":"（历史或当前不可用）"):docs===null?"资料待核对":available.length?"有 "+available.length+" 份工作创建后上传的有效报告，尚未确认关联":"待取得工作创建后的有效报告"}</p>
+  {f&&<><p>决策影响：{f.scientific_consumption==="TEST_ONLY_REFERENCE_EVALUATED"?"隔离参考诊断，候选 "+(f.soil_diagnosis?.candidate_work.length??0)+" 项":"科学消费尚未建立"}；经理选择{f.decision==="REVISE"?"修订":"维持"}，理由：{f.reason}</p>{button("查看关联计划与决策依据",()=>openFeedbackHistory(current,w))}</>}
+  <button type="button" className="customerButton" disabled={busy} onClick={()=>{if(chooseWork(w.fact_id))setPanel("work");}}>进入此资料工作</button></article>;
+ })}
+ {button("刷新资料工作进度",()=>readWorkStatuses(current).then(()=>{}))}</section>;
+ const captureO5=async(selection:O5Selection,selected?:ReportRef)=>{if(!current||busy||unknown)return;await run(async()=>{const p=current,old=basis;const report=old?.basis.manager_soil_report;const fresh=await readPlanReportDocuments(transport,field);if(!alive.current)return;setDocs(fresh);const currentReports=(fresh??[]).filter(d=>d.latest_revision&&d.current_context_eligible);const chosen=selected?currentPlanReport(currentReports,selected):currentPlanReport(currentReports,report);if(selected&&(!chosen||reportKey(chosen)!==reportKey(selected)))throw Error("选定报告已变化，请核对现有报告。");if(report&&!chosen)throw Error("原土壤报告已变化，请先核对当前确认报告。");if(!chosen&&currentReports.length>1)throw Error("已有多份确认报告，请先在科学评估选择本计划适用报告，不重复录入。");setBasisState("saving");try{const x=await call<Basis>("POST","/decision-bases",{program_id:p.payload.program_id,program_fact_id:p.fact_id,request_id:crypto.randomUUID(),production_evidence:selection,...(chosen?{soil_report:{document_id:chosen.document_id,revision:chosen.revision,candidate_sha256:chosen.candidate_sha256}}:{})});verifyBasis(p,x);const saved=await lookupBasis(p);if(saved?.fact_id!==x.fact_id)throw new ReadError("已回执但新依据未确认，请重新读取。",409,true);await readWorkStatuses(p);}catch(e){if(alive.current)setBasisState("unavailable");throw e;}});};
+ const saveO5Template=async(t:O5Template,schedule:O5Schedule)=>{if(!current||busy||unknown)return false;let confirmed=false;await run(async()=>{const p=current;const path="/programs/"+part(p.payload.program_id)+"/production-measures";const x=await call<{fact_id:string}>("POST",path,{request_id:crypto.randomUUID(),expected_program_fact_id:p.fact_id,basis_fact_id:t.binding.basis_fact_id,production_measure_template:t.measure.kind,...(t.planning_only?{planning_only:true}:{}),...(t.binding.science_candidate_id?{science_candidate_id:t.binding.science_candidate_id}:{}),reason:t.planning_only?"经理声明待评价工作安排，未形成科学建议":"经理确认服务器来源候选工作草案；科学评价与实际可执行性待建立",...schedule});try{const rows=await call<{fact_id:string;draft:{program_fact_id:string;basis_fact_id:string;production_measure:{kind:string};production_source_binding?:O5Binding;planning_only?:true;resource_anchor_field_id?:string;resource_source_fact_id?:string}}[]>("GET",path);if(!id(x.fact_id)||!rows.some(r=>r.fact_id===x.fact_id&&r.draft.program_fact_id===p.fact_id&&r.draft.basis_fact_id===t.binding.basis_fact_id&&r.draft.production_measure.kind===t.measure.kind&&r.draft.planning_only===t.planning_only&&sourceJson(r.draft.production_measure)===sourceJson(t.measure)&&exactO5Binding(r.draft.production_source_binding,t.binding)&&r.draft.resource_anchor_field_id===schedule.resource_anchor_field_id&&r.draft.resource_source_fact_id===schedule.resource_source_fact_id))throw Error("未取得匹配回执");confirmed=true;}catch(e){throw new ReadError("候选措施已回执但未确认，请刷新生产方案，不要重复提交。",e instanceof ReadError?e.status:409,true);}});return confirmed;};
+ const saveO5Candidate=async(candidate:O5ReferenceCandidate,basisFact:string)=>{if(!current||busy||unknown)return;await run(async()=>{const p=current;const x=await call<{fact_id:string}>("POST","/programs/"+part(p.payload.program_id)+"/soil-work",{request_id:crypto.randomUUID(),expected_program_fact_id:p.fact_id,basis_fact_id:basisFact,reference_candidate:candidate,reason:"经理确认科学参考候选：补充检测",responsible_party:null});const rows=await readWorkStatuses(p);if(!id(x.fact_id)||!rows.some(w=>w.fact_id===x.fact_id))throw new ReadError("候选检测工作未确认，请重新读取。",409,true);});};
+ const saveO5Feedback=async(w:O5Saved,next:O5Saved,decision:"REVISE"|"MAINTAIN",reason:string,result:string)=>{if(!current||busy||unknown)return false;let confirmed=false;await run(async()=>{const path="/programs/"+part(current.payload.program_id)+"/production-measures/"+part(w.fact_id)+"/feedback";const x=await call<{fact_id:string}>("POST",path,{successor_work_fact_id:next.fact_id,decision,reason,manager_reported_result:result});try{const r=await call<{fact_id:string;feedback:Omit<O5Feedback,"fact_id">&{work_id:string;baseline_program_fact_id:string;baseline_basis_fact_id:string;action_authority:false;execution:string}}>("GET",path);if(!id(x.fact_id)||r.fact_id!==x.fact_id||r.feedback.work_id!==w.fact_id||
+ r.feedback.baseline_program_fact_id!==w.program_fact_id||r.feedback.baseline_basis_fact_id!==w.basis_fact_id||
+ r.feedback.successor_work_fact_id!==next.fact_id||r.feedback.successor_program_fact_id!==next.program_fact_id||r.feedback.successor_basis_fact_id!==next.basis_fact_id||
+ (r.feedback.resource_anchor_field_id??null)!==next.resource_anchor_field_id||(r.feedback.resource_source_fact_id??null)!==next.resource_source_fact_id||
+ r.feedback.reason!==reason||r.feedback.manager_reported_result!==result||r.feedback.action_authority!==false||r.feedback.execution!=="NOT_ESTABLISHED"||r.feedback.decision!==decision)throw Error("未取得匹配回执");confirmed=true;}catch(e){throw new ReadError("反馈已回执但未确认，请重新读取，不要重复提交。",e instanceof ReadError?e.status:409,true);}});return confirmed;};
+ const stageView=current&&<O5PlanView key={field+":"+current.fact_id} field={field} program={current} seasons={inputs?.seasons??[]} transport={transport} diagnosis={currentDiagnosis?.result.status==="REFERENCE_EVALUATED"?"隔离参考诊断："+currentDiagnosis.result.assessments.map(a=>"样本 "+a.sample_id+" pH "+a.value+" · "+(soilDiagnosisNames[a.diagnosis]??"结果待核对")).join("；")+"。非本田科学资格。":null} basisId={basis?.fact_id??null} disabled={busy||unknown} onCapture={captureO5} onTemplate={saveO5Template} onCandidate={saveO5Candidate} onFeedback={saveO5Feedback} landChoices={landChoices} priorReport={basis?.basis.manager_soil_report} dirty={o5Draft} onPanel={setPanel} onIntake={openIntake} onWork={fact=>{if(chooseWork(fact)){setPanel("work");if(current)void run(()=>readWorkStatuses(current).then(()=>{}));}}} feedback={fact=>{const w=workItems?.find(x=>x.fact_id===fact);return w?feedbackStatus(w):"反馈尚未核对";}}/>;
+ const openCustomerPlan=(program:string,destination:FieldPanel="plan")=>{if(busy||unknown||!!pending)return;if(current?.payload.program_id===program){setPanel(destination);return;}if(!confirmPlanChange())return;void run(async()=>{await open(program);if(alive.current)setPanel(destination);});};
+ const facts=[['登记土地面积',valueText(land.area_ha,' ha')],['边界面积（估算）',contextLoading?'读取中':valueText(boundaryArea?.area_ha,' ha')],['土地边界',contextLoading?'读取中':boundary?.geometry?'已有边界':boundary?'未登记':'暂不可读取'],['土壤资料',contextLoading?'读取中':eligible?eligible.length+' 份可用资料':'暂不可读取'],['历史作物',publicCrop?publicCrop.source_year+' · '+(publicCrop.crop_code===259?'青贮玉米':publicCrop.crop_label)+'（历史登记）':'未知'],['区域土壤背景',publicSoil?publicSoil.first_soil_name+'（地图参考）':'未知'],['气候与种植窗口',reviewLoading?'读取中':activeDetail?.climate?.status==='RECORDED'?'已有原生站点历史（非田块预测）':stations?'已有十年站点参考；种植窗口待评价':'待评价'],['可用水资源','未知'],['农机及人员','待确认'],['经营预算',form.cost.trim()&&form.currency?form.cost+' '+form.currency:'未设置']];
+ return <ProductPageShell surface="customer" ariaLabel="农场经理决策工作台" top={<ProductPageHeader eyebrow="GEOX · 测试环境" title={land.name} lead="田块工作区" nonclaim="仅经营规划，不批准或执行作业。"/>}>
+ <div className="r2DecisionFlow" data-view={panel}>
+ <nav className="r2PlanTabs" aria-label="计划工作台分区">{([["overview","总览"],["land","田块档案"],["plan","生产季计划"],["data","生产资料"],["resources","资源约束"],["science","科学评估"],["work","工作安排"]] as const).map(([key,label])=><button key={key} className="customerButton" type="button" aria-pressed={panel===key} disabled={busy} onClick={()=>setPanel(key)}>{label}</button>)}</nav>
+ {panel==="overview"&&<section className="gxCard gxManagerStart" aria-label="现在可以做什么"><h2>{current?"继续当前生产计划":"开始管理这块田"}</h2>
+ {current?<><p><strong>{current.payload.name??cropName(current.payload.crop_code)+"生产计划"}</strong> · {current.payload.status==="DRAFT"?"草案":current.payload.status}</p><div className="gxActionRow"><button type="button" className="customerButton gxPrimaryAction" disabled={busy||unknown} onClick={followNext}>{nextStep().label}</button><button type="button" className="customerButton" disabled={busy} onClick={()=>setPanel("plan")}>打开当前计划</button><button type="button" className="customerButton" disabled={busy} onClick={()=>setPanel("work")}>查看工作与反馈</button></div></>:inputs===null?<p role="status">正在读取已有生产计划，或暂不可读取。请先核对已有资料。</p>:inputs.programs.length>0?<><p>这块田已经有生产计划。请选择要继续管理的计划，不必重新创建。</p>{inputs.programs.map(p=><article key={p.payload.program_id} className="gxPlanChoice"><strong>{p.payload.name??cropName(p.payload.crop_code)+"生产计划"}</strong><span>{p.payload.status==="DRAFT"?"草案":p.payload.status} · {valueText(p.payload.targets.planned_area_ha," ha")}</span><button type="button" className="customerButton gxPrimaryAction" disabled={busy||unknown||!!pending} onClick={()=>openCustomerPlan(p.payload.program_id)}>继续此计划</button></article>)}</>:boundary&&!boundary.geometry?<><p>先在地图上找到土地并登记边界，之后可核对天气、土地资料和生产计划。</p><button type="button" className="customerButton gxPrimaryAction" disabled={busy||contextLoading} onClick={()=>setPanel("land")}>登记田块边界</button></>:<><p>还没有生产计划。已有田块资料可以先维护，生产目标也可以先保存为草案。</p><div className="gxActionRow"><button type="button" className="customerButton gxPrimaryAction" disabled={busy||unknown||!!pending} onClick={()=>{if(planOpen){setPanel("plan");return;}if(confirmPlanChange())startSingleCrop();}}>制定玉米生产计划</button>{inputs.seasons.length>0&&<button type="button" className="customerButton" disabled={busy||unknown||!!pending} onClick={()=>{if(confirmPlanChange())startExistingSeason();}}>使用已登记作物季</button>}<button type="button" className="customerButton" disabled={busy||unknown||!!pending} onClick={()=>{if(!confirmPlanChange())return;startExistingSeason();setPlanOpen(false);setPanel("compare");}}>比较作物方案</button></div><p className="gxHelp">新建作物季的直接录入目前仅支持玉米；其他作物使用已有作物季或已支持的候选比较，实际保存需具备相应权限。</p><div className="gxActionRow"><button type="button" className="customerButton" disabled={busy} onClick={()=>setPanel("data")}>先整理生产资料</button></div></>}
+ </section>}
+ {panel!=="overview"&&panel!=="compare"&&panel!=="land"&&<section className="gxPlanContext" aria-label="当前生产计划"><strong>{current?current.payload.name??cropName(current.payload.crop_code)+"生产计划":"尚未选择生产计划"}</strong>{current?<div className="gxActionRow">{panel!=="plan"&&<button type="button" className="customerButton" disabled={busy} onClick={()=>setPanel("plan")}>返回当前计划</button>}{panel!=="data"&&<button type="button" className="customerButton" disabled={busy} onClick={()=>setPanel("data")}>查看计划所需资料</button>}{panel!=="work"&&<button type="button" className="customerButton" disabled={busy} onClick={()=>setPanel("work")}>查看计划工作</button>}</div>:panel!=="plan"&&inputs&&inputs.programs.length>0?<div className="gxActionRow">{inputs.programs.map(p=><button key={p.payload.program_id} type="button" className="customerButton" disabled={busy||unknown||!!pending} onClick={()=>openCustomerPlan(p.payload.program_id,panel)}>使用 {p.payload.name??cropName(p.payload.crop_code)+"生产计划"}</button>)}</div>:null}</section>}
+ {panel==="overview"&&<div className="r2Metrics gxFacts">{facts.slice(0,4).map(([k,v])=><div key={k}><span>{k}</span><strong>{v}</strong></div>)}</div>}
+ {panel==="overview"&&<ProductSectionCard title="田块监测"><section id="field-monitor" aria-label="田块监测"><FieldWeatherReadView key={field+":"+(boundary?.geometry_updated_ts_ms??"unknown")} field={field} boundary={boundary} transport={transport}/><p>历史影像与植被变化</p><details><summary>监测来源与更新说明</summary><p>按已授权当前田块读取历史及增量资料，无需创建生产计划。重新核对只读取服务端留存资料，不发起卫星下载。</p></details>{satellite&&boundary?.geometry?<SatelliteFieldReference key={field+":"+satellite.boundary_version+":"+satellite.receipt_sha256s.join(",")} data={satellite} geometry={boundary.geometry}/>:<p>Sentinel-2：{contextLoading?"读取中":contextRead.reference!=="已读取"?contextRead.reference:"尚无可展示的当前边界参考（来源、权限或边界待核对）"}。</p>}{button("重新核对监测资料",refreshOverview,contextLoading)}</section></ProductSectionCard>}
+ {panel==="overview"&&<ProductSectionCard title="土地与资料"><section aria-label="田块日常资料"><p>历史作物：{facts[4][1]}；区域土壤：{facts[5][1]}。公共参考不代表当前种植或田块实测。</p><div className="gxActionRow"><button type="button" className="customerButton" disabled={busy} onClick={()=>setPanel("land")}>查看地图及土地档案</button><button type="button" className="customerButton" disabled={busy} onClick={()=>setPanel("data")}>核对及导入生产资料</button></div></section></ProductSectionCard>}
+ {panel==="overview"&&<ProductSectionCard title="日常工作"><section aria-label="田块日常工作摘要"><PassiveFieldWorkView key={field} field={field} transport={transport} summary onOpen={()=>setPanel("work")}/>{inputs===null?<p>已有计划与工作暂未核对。</p>:inputs.programs.length===0?<p>尚无已保存生产计划的工作记录。独立日常工作入口以实际授权为准。</p>:inputs.programs.slice(0,3).map(p=><section key={p.fact_id}><h3>{p.payload.name??cropName(p.payload.crop_code)}</h3><FarmSavedWorkList land={land} program={p} transport={transport} onOpen={work=>void openCustomerPlan(p.payload.program_id,work?"work":"plan")}/></section>)}<button type="button" className="customerButton" disabled={busy} onClick={()=>setPanel("work")}>打开工作安排</button></section></ProductSectionCard>}
+ <div className={panel==="overview"&&current?"gxLeftStack":"gxContents"}>
+ {(panel==="plan"||panel==="compare"||panel==="overview"||!!pending)&&<ProductSectionCard title={current?current.payload.name??cropName(current.payload.crop_code)+"生产计划":"生产计划"}>
+ {pending&&recoveryState!=="restored"&&<section aria-label="上次计划保存核对" className="r2Notice"><p>{recoveryState==="conflict"?"上次保存涉及的作物季已存在或计划不唯一，请核对已有计划，不可重复创建。":recoveryState==="unconfirmed"?"已读取当前田块计划；上次提交未找到对应计划。可恢复本次浏览器的测试草案并核对，系统不会自动再次提交。":"上次保存尚未取得完整回读。请重新读取已有计划，不要重复提交。"}</p>{recoveryState==="idle"&&button("核对上次保存结果",async()=>{const x=await load();await reconcilePending(x);})}{recoveryState==="unconfirmed"&&<button className="customerButton" type="button" disabled={busy} onClick={restoreDraft}>恢复上次草案</button>}</section>}
+ {recoveryState==="found"&&<p role="status">已找到上次保存的计划，未重复创建。</p>}
+ {inputs&&(panel==="plan"||panel==="compare")&&<div className="r2PlanPicker"><label>已有经营计划<select aria-label="已有经营计划" value={current?.payload.program_id??''} disabled={busy||unknown} onChange={e=>{const v=e.target.value;if(!confirmPlanChange())return;if(v)void run(()=>open(v));else{startExistingSeason();setPlanOpen(false);setPanel("overview");}}}><option value="">选择已有计划或新建</option>{inputs.programs.map(p=><option key={p.payload.program_id} value={p.payload.program_id}>{p.payload.name??cropName(p.payload.crop_code)} · {p.payload.status==="DRAFT"?"草案":p.payload.status}</option>)}</select></label>
+ <button className="customerButton" type="button" disabled={busy||unknown||!!pending} onClick={()=>{if(confirmPlanChange())startSingleCrop();}}>已确定玉米 · 新建计划季</button>{inputs.seasons.length>0&&<button className="customerButton" type="button" disabled={busy||unknown||!!pending} onClick={()=>{if(confirmPlanChange())startExistingSeason();}}>为已有作物季制定计划</button>}
+ <button className="customerButton" type="button" disabled={busy||unknown||!!pending} onClick={()=>{if(!confirmPlanChange())return;startExistingSeason();setPlanOpen(false);setPanel("compare");}}>需要比较作物</button></div>}
+ {current?<>{(panel==="overview"||panel==="plan")&&<section className="r2Metrics r2PlanSummary" aria-label="已保存生产目标"><div><span>计划种植面积</span><strong>{valueText(current.payload.targets.planned_area_ha," ha")}</strong></div><div><span>目标单产</span><strong>{valueText(current.payload.targets.yield_kg_per_ha==null?null:current.payload.targets.yield_kg_per_ha/1000," t/ha")}</strong></div><div><span>目标总产量</span><strong>{valueText(current.payload.targets.planned_area_ha!=null&&current.payload.targets.yield_kg_per_ha!=null?current.payload.targets.planned_area_ha*current.payload.targets.yield_kg_per_ha/1000:null," t")}</strong></div></section>}<p>{cropName(current.payload.crop_code)} · 品种代码 {current.payload.variety_code??"未录入"}（经理声明） · {inputs?.seasons.find(x=>x.season_id===current.payload.season_id)?.start_date??"日期待核对"} — {inputs?.seasons.find(x=>x.season_id===current.payload.season_id)?.end_date??"日期待核对"} · {current.payload.status==="DRAFT"?"计划草案":current.payload.status}；生产阶段需依据实际记录核对。目标可实现性尚未建立。</p><p>{basisState==='saved'?'已保存计划及当前版本的决策资料。科学或资源依据可能仍不完整。':basisState==='saving'||basisState==='checking'?'正在保存或核对决策资料…':basisState==='unknown'?'经营计划已保存，资料写入结果不确定。先核对原版本。':'经营计划已保存，决策资料尚未确认。'}</p></>:<p>{inputs===null?"计划尚未读回。":inputs.programs.length?"已有 "+inputs.programs.length+" 份计划，可继续管理。":"尚无已保存生产计划。"}{inputs&&!inputs.seasons.length?" 当前无已登记作物季。":""}</p>}{panel==="overview"&&!current&&<button type="button" className="customerButton" disabled={busy} onClick={()=>setPanel("data")}>查看生产资料</button>}
+ </ProductSectionCard>}
+
+ </div>
+
+ {panel==="overview"&&current&&<ProductSectionCard title="生产条件与下一步">
+ <><p>本轮规划阶段：耕种前准备；实际作物生育阶段尚未确认。目标可实现性尚未建立。</p>{stageView}</>
+ {current&&<button className="customerButton" type="button" disabled={busy} onClick={()=>setPanel("data")}>查看生产资料</button>}
+ </ProductSectionCard>}
+
+ {current&&panel==="data"&&<ProductSectionCard title="资料与决策衔接">{journey}</ProductSectionCard>}
+ {panel==="plan"&&current&&<ProductSectionCard title="生产计划 · 当前空间资料"><section aria-label="当前计划空间资料"><p>系统读取同一田块当前资料，不要求重复录入。当前参考与已保存决策依据分开；新观测不会自动改写历史计划、科学参数或已确认措施。</p><dl><dt>当前土地边界</dt><dd>{contextLoading?"读取中":boundary?.geometry?"已登记":"未取得"}</dd><dt>地区来源匹配</dt><dd>{boundaryArea&&recorded?.region_context?.geometry_sha256===boundaryArea.geometry_sha256&&recorded.region_context.boundary_version===String(boundaryArea.geometry_updated_ts_ms)&&Date.parse(recorded.region_context.valid_until)>Date.now()?recorded.region_context.country_code+"（区域服务候选，非当地科学适用性确认）":"待取得可用地区来源"}</dd><dt>边界面积（估算）</dt><dd>{valueText(boundaryArea?.area_ha," ha")}</dd><dt>计划种植面积</dt><dd>{valueText(current.payload.targets.planned_area_ha," ha")}{boundaryArea&&typeof current.payload.targets.planned_area_ha==="number"&&current.payload.targets.planned_area_ha>boundaryArea.area_ha?<p role="status">计划面积大于当前地图估算，请核对边界及实际可耕面积；不自动修改目标。</p>:null}</dd><dt>历史作物</dt><dd>{publicCrop?publicCrop.source_year+" · "+publicCrop.crop_label+"（公共历史登记）":"未取得当前边界适用参考"}</dd><dt>区域土壤</dt><dd>{publicSoil?publicSoil.first_soil_name+"（区域地图参考）":"未取得当前边界适用参考"}</dd><dt>确认土壤报告</dt><dd>{eligible?eligible.length+" 份可用资料":"尚未核对"}</dd><dt>卫星</dt><dd>{satellite?satelliteStatus(satellite.sync)+" · 最近有效影像："+([...satellite.rows].reverse().find(r=>r.status==="SCENE_REFERENCE_AVAILABLE")?.sensing_time_utc??"暂无"):"未取得当前边界参考"}</dd></dl>
+ {boundaryArea&&<details><summary>当前边界版本与资料来源</summary><p>边界版本：{boundaryArea.geometry_updated_ts_ms} · 摘要：{boundaryArea.geometry_sha256}</p>{publicCrop&&<p>历史作物：<a href={publicCrop.source_url} target="_blank" rel="noreferrer">原始来源</a> · {publicCrop.source_sha256}</p>}{publicSoil&&<p>区域土壤：<a href={publicSoil.source_url} target="_blank" rel="noreferrer">原始来源</a> · {publicSoil.source_sha256}</p>}{satellite&&<p>Sentinel-2 边界版本：{satellite.boundary_version} · 最近完成检查：{satellite.sync?.last_checked_at??"未知"}</p>}</details>}
+ <FieldWeatherReadView key={field+":"+current.fact_id+":"+(boundary?.geometry_updated_ts_ms??"unknown")} field={field} boundary={boundary} transport={transport}/>
+ <p>已保存依据：{basisState==="saved"&&basis?basis.basis.decision_time+" · "+basis.basis.program_fact_id:"尚未核对"}。当前天气及卫星参考不等于已捕获的科学决策依据。</p><div className="gxActionRow">{button("核对当前空间资料",refreshOverview,contextLoading)}<button type="button" className="customerButton" disabled={busy} onClick={()=>setPanel("data")}>查看生产资料及确认报告</button></div></section></ProductSectionCard>}
+ {panel==="plan"&&current&&<ProductSectionCard title="生产计划 · 阶段与工作"><section className="gxManagerStart" aria-label="当前计划下一步"><h3>下一步</h3><p>根据已保存的计划、资料和工作状态继续；不要求先完成所有科学评估。</p><div className="gxActionRow"><button type="button" className="customerButton gxPrimaryAction" disabled={busy||unknown} onClick={followNext}>{nextStep().label}</button><button type="button" className="customerButton" disabled={busy||unknown} onClick={()=>setPanel("data")}>核对实际生产资料</button></div></section>{seasonInputSummary}{stageView}<button className="customerButton" type="button" disabled={busy||unknown} onClick={()=>setEditing(v=>!v)}>{editing?"收起生产目标编辑":"编辑生产目标"}</button></ProductSectionCard>}
+ {panel==="plan"&&current&&<ProductSectionCard title="版本与历史">  {current&&<><p>当前版本 · {current.occurred_at.slice(0,10)} · {cropName(current.payload.crop_code)} · {valueText(current.payload.targets.yield_kg_per_ha==null?null:current.payload.targets.yield_kg_per_ha/1000," 吨/公顷")}</p><details><summary>计划版本与历史</summary><p>当前版本：{current.fact_id}</p>{current.payload.targets?.yield_target_basis&&<p>已保存生产目标：{productLabels[current.payload.targets.yield_target_basis.product_type]} · {valueText(current.payload.targets.yield_kg_per_ha==null?null:current.payload.targets.yield_kg_per_ha/1000," t/ha")} · 含水率 {current.payload.targets.yield_target_basis.moisture_pct===null?"待确认":current.payload.targets.yield_target_basis.moisture_pct+"%"} · 经理声明</p>}<p>时间：{current.occurred_at}</p><p>编辑者：{current.payload.revision?.edited_by??"未知"}</p>{current.payload.crop_selection&&<p>作物选择问题：{current.payload.crop_selection.review_id} · {current.payload.crop_selection.selected_crop_code}（经理声明，仅追溯）</p>}{current.payload.crop_selection?.selection_reason&&<p>选择理由：{current.payload.crop_selection.selection_reason}</p>}{button("重新读取当前版本",()=>open(current.payload.program_id))}{current.payload.revision?.previous_fact_id&&button("回读上一版本",async()=>{const p=await call<Program>("GET","/programs/"+part(current.payload.program_id)+"/versions/"+part(current.payload.revision!.previous_fact_id!));if(p.fact_id!==current.payload.revision!.previous_fact_id)throw Error("历史版本不符");if(alive.current){setHistory(p);setHistoryBasis(null);}})}</details></>}
+  {history&&<details open><summary>{history.fact_id===current?.payload.revision?.previous_fact_id?"上一版本":"工作关联版本"}（{history.occurred_at}）</summary><p>上一版本品种代码（经理声明）：{history.payload.variety_code??"未录入"}</p><p>历史目标：{valueText(history.payload.targets.planned_area_ha," ha")} · {valueText(history.payload.targets.yield_kg_per_ha==null?null:history.payload.targets.yield_kg_per_ha/1000," t/ha")}</p><details><summary>历史经营约束与精确字段</summary><pre>{JSON.stringify({variety_code:history.payload.variety_code??null,goals:history.payload.goal_profile,targets:history.payload.targets,budget:history.payload.budget,constraints:history.payload.constraints},null,2)}</pre></details>{button("查看上一版本决策资料",async()=>{setHistoryBasis(null);const x=await call<Basis|null>("GET","/programs/"+part(history.payload.program_id)+"/versions/"+part(history.fact_id)+"/decision-bases");if(x){verifyBasis(history,x);if(alive.current)setHistoryBasis(x);}else setError("该历史版本尚未保存决策资料。");})}{historyBasis&&<><p>历史决策时间：{historyBasis.basis.decision_time}</p><p>计划版本：{historyBasis.basis.program_fact_id}</p><p>缺失来源：{historyBasis.basis.missing_sources.join("、")}</p><details><summary>历史经理声明及目标（独立 Basis 元数据）</summary><p>计划面积：{valueText(historyBasis.basis.manager_program_snapshot?.payload.targets.planned_area_ha??null," ha")} · 目标单产：{valueText(historyBasis.basis.manager_program_snapshot?.payload.targets.yield_kg_per_ha==null?null:historyBasis.basis.manager_program_snapshot.payload.targets.yield_kg_per_ha/1000," t/ha")} · 声明总产量：{valueText(historyBasis.basis.manager_program_snapshot?.declared_target_total_kg==null?null:historyBasis.basis.manager_program_snapshot.declared_target_total_kg/1000," t")} · 含水率：{historyBasis.basis.manager_program_snapshot?.payload.targets.yield_target_basis?.moisture_pct==null?"待确认":historyBasis.basis.manager_program_snapshot.payload.targets.yield_target_basis.moisture_pct+"%"}</p><pre>{JSON.stringify(historyBasis.basis.manager_program_snapshot,null,2)}</pre></details><details><summary>历史 Canonical Context 投影（只读）</summary><pre>{JSON.stringify(historyBasis.snapshot.assertions,null,2)}</pre></details>{historyBasis.basis.manager_soil_diagnosis&&<SoilDiagnosisView diagnosis={historyBasis.basis.manager_soil_diagnosis}/>}</>}</details>}</ProductSectionCard>}
+ {panel==="plan"&&planOpen&&(!current||editing)&&<> {selectedReview&&!current&&<ProductSectionCard title="确认选择">
+  {selectedReview&&!current&&planOpen?<><p>已选：<strong>{cropName(chosenCrop)}</strong> · {selectedReview.intent.target_start_date} – {selectedReview.intent.target_end_date}</p><p>这是经理的计划选择，不是科学推荐或已种植事实。</p>{form.yieldBasis?<p>已选生产目标：{productLabels[form.yieldBasis.product_type]}，含水率 {form.yieldBasis.moisture_pct===null?"待确认":form.yieldBasis.moisture_pct+"%"}，{valueText(form.yieldTarget.trim()&&Number.isFinite(Number(form.yieldTarget))&&Number(form.yieldTarget)>0?Number(form.yieldTarget):null," t/ha")}；可实现性未建立。</p>:<p>本次未设置有商品口径的生产目标；沿用旧计划流程，目标仍待确认。</p>}<label>作物季安排<select aria-label="作物季安排" disabled={busy} value={newSeason?'new':form.season} onChange={e=>{setNewSeason(e.target.value==='new');patch('season',e.target.value==='new'?'':e.target.value);}}><option value="new">登记新计划作物季</option>{inputs?.seasons.filter(s=>matchesSeason(s,selectedReview,chosenCrop)).map(s=><option key={s.season_id} value={s.season_id}>使用已有{cropName(s.crop)}季 · {s.start_date} – {s.end_date}</option>)}</select></label><label>选择理由<textarea aria-label="选择理由" maxLength={1000} value={selectionReason} disabled={busy} onChange={e=>setSelectionReason(e.target.value)}/></label><button className="customerButton" type="button" disabled={busy} onClick={()=>{setSelectedReview(null);setPlanOpen(false);setNewSeason(false);setChosenCrop('');setSeasonId('');setSelectionReason('');setPanel('compare');}}>重新比较方案</button></>:null}
+ </ProductSectionCard>}
+ <ProductSectionCard title={current?"计划目标与修订":"新建生产计划"}>
+  {inputs&&<>
+  {planOpen&&<div className="r2PlanForm">
+  <label>计划名称<input aria-label="计划名称" value={form.name} onChange={e=>patch("name",e.target.value)} disabled={busy||!!current}/></label>
+  {newSeason&&!selectedReview&&!current&&<div className="r2FormGrid"><p>已确定作物：玉米（经理声明）</p><label>计划开始日期<input aria-label="计划开始日期" type="date" value={periodStart} disabled={busy} onChange={e=>setPeriodStart(e.target.value)}/></label><label>计划结束日期<input aria-label="计划结束日期" type="date" value={periodEnd} disabled={busy} onChange={e=>setPeriodEnd(e.target.value)}/></label></div>}{!newSeason&&!selectedReview&&<label>实际作物季<select aria-label="实际作物季" value={form.season} onChange={e=>patch("season",e.target.value)} disabled={busy||!!current||newSeason}><option value="">选择现有作物季</option>{inputs.seasons.map(s=><option key={s.season_id} value={s.season_id}>{cropName(s.crop||"作物未知")}</option>)}</select></label>}
+  {!inputs.seasons.length&&<p>当前无已登记作物季。新季登记沿用现有独立权限，不以虚构候选代替单作物登记。</p>}
+  <h3>生产目标</h3>{newSeason&&!selectedReview&&!current&&<p>计划面积和目标单产可留空，先保存草案；未填写单产时不保存产量计量口径。</p>}{form.yieldBasis&&<div className="r2FormGrid"><label>收获商品<select aria-label="计划收获商品" value={form.yieldBasis.product_type} disabled={busy||!!selectedReview||!!current} onChange={e=>setForm(v=>({...v,yieldBasis:v.yieldBasis?{...v.yieldBasis,product_type:e.target.value as HarvestProduct}:null}))}>{(form.yieldBasis.product_type==="SOYBEAN_GRAIN"?["SOYBEAN_GRAIN"] as const:["GRAIN_MAIZE","SILAGE_MAIZE"] as const).map(x=><option key={x} value={x}>{productLabels[x]}</option>)}</select></label><label>计量含水率 %（可暂未知）<input aria-label="计划计量含水率 %" type="number" min="0" max="99.99" step="any" disabled={busy} value={form.yieldBasis.moisture_pct??""} onChange={e=>setForm(v=>({...v,yieldBasis:v.yieldBasis?{...v.yieldBasis,moisture_pct:e.target.value===""?null:Number(e.target.value)}:null}))}/></label></div>}<label>计划种植面积 ha<input aria-label="计划种植面积 ha" type="number" min="0" step="any" value={form.area} disabled={busy} onChange={e=>setForm(v=>({...v,area:e.target.value,areaTouched:true}))}/></label><h3>品种资料（可选）</h3><label>种子标签品种代码<input aria-label="种子标签品种代码" maxLength={128} value={form.varietyCode} disabled={busy} onChange={e=>setForm(v=>({...v,varietyCode:e.target.value,varietyTouched:true}))}/></label><p>仅记录经理从种子标签或正式目录抄录的代码。供应商/版本、批次、标签原件及当地熟期评价尚未接入；此代码不等于验证后的品种身份，也不触发品种推荐或播种窗口。</p>{textInput("目标产量 t/ha","yieldTarget","number")}<p>目标总产量：{form.area.trim()&&form.yieldTarget.trim()&&Number(form.area)>0&&Number(form.yieldTarget)>0&&Number.isFinite(Number(form.area)*Number(form.yieldTarget))?valueText(Number(form.area)*Number(form.yieldTarget)," t"):"待确定"}（经理声明目标，非科学预测）</p>{form.yieldBasis?.moisture_pct===null&&<p>计量含水率待确认：仅草案目标，不进行同口径产量比较。</p>}<details><summary>作物目标与经营约束（可选）</summary>  <h3>经营优先级</h3><div className="r2FormGrid">{keys.map(k=><label key={k}>{labels[k]}<select aria-label={labels[k]} value={form.priorities[k]} disabled={busy} onChange={e=>setForm(v=>({...v,priorities:{...v.priorities,[k]:e.target.value}}))}><option value="">未选择</option><option value="low">低</option><option value="medium">中</option><option value="high">高</option></select></label>)}</div>
+<p>新计划默认五项中等优先级，可按需调整；不代表科学权重。</p><h3>预算及约束</h3>{form.yieldBasis&&<p>生产目标口径：{productLabels[form.yieldBasis.product_type]} · 含水率 {form.yieldBasis.moisture_pct===null?"待确认":form.yieldBasis.moisture_pct+"%"}（经理声明；修改产量沿用该口径）。</p>}<p>空值为未知；0 是明确的零值。优先级不是数值优化权重。</p>
+  <div className="r2FormGrid">{textInput("预算币种（如 USD）","currency")}{textInput("预算总上限","cost","number")}{textInput("季节灌溉目标 mm","irrigation","number")}{textInput("每日灌溉上限 mm","daily","number")}{textInput("禁止农药类别（逗号分隔）","pesticides")}{textInput("禁止肥料类别（逗号分隔）","fertilizers")}{textInput("须人工审批动作（逗号分隔）","approval")}
+  <label><input type="checkbox" checked={form.night} disabled={busy} onChange={e=>patch("night",e.target.checked)}/>允许夜间灌溉（声明约束，不代表执行授权）</label></div></details>
+  {!current?button("保存种植方案",async()=>{const s=newSeason?{season_id:seasonId,crop:chosenCrop}:inputs.seasons.find(x=>x.season_id===form.season);if(!s?.crop||!id(s.season_id)||!form.name.trim()||(selectedReview&&(!selectedReview.intent.crop_codes.some(c=>cropCode(c)===cropCode(s.crop))||!selectionReason.trim()||contextLoading||!reviews?.some(r=>r.review_id===selectedReview.review_id)))||(newSeason&&!selectedReview&&(!periodStart||!periodEnd||periodStart>periodEnd||!form.yieldBasis)))throw Error("请选择有效作物季及作物，并填写名称、日期或选择理由");const withoutYieldTarget=newSeason&&!selectedReview&&!form.yieldTarget.trim();const edited=editable(withoutYieldTarget?{...form,yieldBasis:null}:form);const recoverable=inputs.w3_reference_available===true&&newSeason&&!selectedReview&&cropCode(s.crop)==="CORN";const requestId=recoverable&&pendingRef.current?.seasonId===s.season_id?pendingRef.current.requestId:crypto.randomUUID();if(recoverable){setPendingPlan({seasonId:s.season_id,requestId,start:periodStart,end:periodEnd,form});setRecoveryState("idle");}const p=await call<Program>("POST","/programs",{...edited,request_id:requestId,season_id:s.season_id,crop_code:s.crop,name:form.name.trim(),...(selectedReview?{crop_review_id:selectedReview.review_id}:{}),...(newSeason?{create_planned_season:true,...(!selectedReview?{planned_season_period:{start_date:periodStart,end_date:periodEnd}}:{})}:{}),...(selectedReview&&selectionReason.trim()?{selection_reason:selectionReason.trim(),...(form.yieldBasis?{business_objective:"ACHIEVE_PRODUCTION_TARGET"}:{})}: {})});setNewSeason(false);setSeasonId("");setChosenCrop("");accept(p);setEditing(false);setPanel("overview");await captureFor(p);const confirmed=await load();if(recoverable&&confirmed.programs.some(v=>v.payload.program_id===p.payload.program_id&&v.fact_id===p.fact_id)){setPendingPlan(null);setRecoveryState("idle");}try{await loadWork(p);}catch{/* Independent work read. */}},unknown||contextLoading||(!!pending&&recoveryState!=="restored")||(!inputs.seasons.length&&!newSeason)||(newSeason&&!selectedReview&&(!periodStart||!periodEnd||periodStart>periodEnd))||(!!selectedReview&&!selectionReason.trim())):button("保存新版本",async()=>{const p=await call<Program>("PUT","/programs/"+part(current.payload.program_id),{...editable(form),expected_fact_id:current.fact_id});accept(p);await captureFor(p);await load();},unknown||current.payload.status!=="DRAFT")}
+
+  </div>}</>}
+ </ProductSectionCard>
+</>}
+ {panel==="compare"&&<> <ProductSectionCard title="候选种植方案">
+  {contextLoading?<p role="status">正在读取已有种植方案…</p>:reviews===null?<p>方案资料暂不可读取。</p>:reviews.length===0?<p>尚无已保存的候选方案，请先确定候选作物及目标周期。</p>:<label>比较周期<select aria-label="比较周期" value={viewReviewId} disabled={busy} onChange={e=>{setViewReviewId(e.target.value);setSelectedReview(null);setChosenCrop('');setNewSeason(false);setPlanOpen(false);setSelectionReason('');setCurrent(null);setHistory(null);setHistoryBasis(null);setBasis(null);setBasisState('idle');}}><option value="">选择已有方案</option>{reviews.map(r=><option key={r.review_id} value={r.review_id}>{r.intent.target_start_date} – {r.intent.target_end_date} · {r.intent.crop_codes.map(cropName).join(' / ')} · {r.created_at.slice(0,10)}</option>)}</select></label>}
+  {viewReview&&<>
+   <p>计划种植窗口：{viewReview.intent.target_start_date} – {viewReview.intent.target_end_date}</p>
+   <div className="r2Candidates">{candidates.map(code=>{const e=comparison?.candidates.find(x=>x.crop_code===code),science=activeDetail?.scientific?.assessments.filter(x=>x.crop_code===code)??[];const external=useHistoricalSensitivity?(code==='CORN'?{product:'籽粒玉米',low:140,high:190,cost:452}:code==='SOYBEAN'?{product:'大豆籽粒',low:350,high:450,cost:522}:null):null;const declaredBreakEven=e?.sale_price_per_t&&e.sale_price_per_t.value>0&&e.variable_cost_per_ha!=null?e.variable_cost_per_ha.value/e.sale_price_per_t.value:null;const declaredBreakEvenPrice=e?.marketable_yield_t_per_ha&&e.marketable_yield_t_per_ha.value>0&&e.variable_cost_per_ha!=null?e.variable_cost_per_ha.value/e.marketable_yield_t_per_ha.value:null;const draft=targetOf(viewReview,code),products:HarvestProduct[]=cropCode(code)==="CORN"?["SILAGE_MAIZE","GRAIN_MAIZE"]:cropCode(code)==="SOYBEAN"?["SOYBEAN_GRAIN"]:[];return <article key={code} className="r2Candidate">
+     <h3>{cropName(code)}</h3>{products.length>0&&<><p>经理生产目标（非科学预测）</p><label>收获商品<select aria-label={cropName(code)+" 收获商品"} value={draft.product} disabled={busy} onChange={ev=>updateTarget(viewReview,code,{product:ev.target.value as HarvestProduct|"",moisture:"",tonnes:""})}><option value="">请选择</option>{products.map(product=><option key={product} value={product}>{productLabels[product]}</option>)}</select></label><label>目标含水率 %<input type="number" min="0" max="99.99" step="any" aria-label={cropName(code)+" 目标含水率 %"} disabled={busy} value={draft.moisture} onChange={ev=>updateTarget(viewReview,code,{moisture:ev.target.value})}/></label><label>候选目标产量 t/ha<input type="number" min="0" step="any" aria-label={cropName(code)+" 候选目标产量 t/ha"} disabled={busy} value={draft.tonnes} onChange={ev=>updateTarget(viewReview,code,{tonnes:ev.target.value})}/></label><p>计划种植面积尚未确认，目标总量待确定。登记面积和边界面积不自动作为计划面积。</p><p>目标可实现性：未建立。历史产量、经理目标与实际收获分别记录。</p>{useHistoricalSensitivity&&code==="CORN"&&<p>荷兰2024–2025年历史收获量参考：青贮玉米40.3–47.3 t/ha（含水率65%）；籽粒玉米11.2–11.4 t/ha（含水率35%）。<a href="https://www.cbs.nl/en-gb/figures/detail/85636ENG" target="_blank" rel="noreferrer">CBS 85636ENG，CC BY 4.0</a>；全国历史统计，非本田可达产量。</p>}{useHistoricalSensitivity&&code==="SOYBEAN"&&<p>荷兰南北两地2018–2020年露地大豆品种试验历史籽粒产量：Obelix 2.51–5.22 t/ha、Viola 2.01–5.01 t/ha（按含水率15%换算）。<a href="https://doi.org/10.1002/jsfa.13458" target="_blank" rel="noreferrer">Righini 等（2024），表5</a> · <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">CC BY 4.0</a>（GEOX 中文摘录；g/m² × 0.01 换算为 t/ha）。仅为特定品种历史试验年度范围，不是荷兰农场平均值或本田可达产量；目标含水率不同时不可直接比较，不自动填入目标。</p>}</>}{comparison&&<><p>预计贡献毛利（非净利润；后续经营参考）</p><small>{e?'经理声明 · '+({FRESH_MASS:'鲜重',DRY_MASS:'干重',MARKETABLE_PRODUCT_MASS:'可销售商品重量'}[e.product_basis]):'尚无经营估算'}</small><strong className="r2Money">{valueText(e?.estimated_contribution_margin_per_ha,comparison?' '+comparison.currency+'/ha':'')}</strong>{(declaredBreakEven!=null||declaredBreakEvenPrice!=null)&&comparison&&<small>按本次经理声明，仅覆盖可变成本：{declaredBreakEven!=null?valueText(declaredBreakEven,' t/ha')+' 销量':''}{declaredBreakEven!=null&&declaredBreakEvenPrice!=null?'；':''}{declaredBreakEvenPrice!=null?valueText(declaredBreakEvenPrice,' '+comparison.currency+'/t')+' 售价':''}。不含固定成本。</small>}</>}
+     <dl><dt>科学适用性</dt><dd>{reviewLoading?'读取中':science.length?[...new Set(science.map(recordedScienceLabel))].join(' / ')+(activeDetail?.scientific?.provenance==='OWNER_NATIVE_HISTORICAL'?'（Owner 原生历史评价，非经理发起）':''):activeDetail?.scientific?.status==='OWNER_NATIVE_EVALUATIONS_RECORDED'?'Owner 原生评价已记录，当前结果展示未授权':activeDetail?.assessment?.status==='NATIVE_EXECUTION_ACCEPTED'?'原生评价处理中':activeDetail?.assessment?.status==='OUTCOME_RECONCILIATION_REQUIRED'?'评价结果待核对，不重复申请':activeDetail?.assessment&&['NATIVE_ASSESSMENTS_RECORDED','NATIVE_PER_CROP_EVALUATIONS_RECORDED'].includes(activeDetail.assessment.status)?'原生评价已记录，当前无可读取的授权结果':activeDetail?.assessment?.error_code==='ADR_FORMAL_PROVIDER_NOT_CONFIGURED'?'原生评价服务未接通':viewReview.intent.documents.length===0?'尚无原生评价结果；本次问题未选择已确认土壤报告':activeDetail?.assessment?.status==='NOT_REQUESTED'?'尚未申请原生评价':'尚无可读取的原生评价结果'}</dd>{comparison&&<><dt>预计商品产量</dt><dd>{valueText(e?.marketable_yield_t_per_ha?.value,' t/ha')}</dd><dt>销售价格</dt><dd>{valueText(e?.sale_price_per_t?.value,comparison?' '+comparison.currency+'/t':'')}{!e?.sale_price_per_t&&external&&<span>；外部历史：{external.low}–{external.high} EUR/t（{external.product}）</span>}</dd><dt>预计销售收入</dt><dd>{valueText(e?.estimated_revenue_per_ha,comparison?' '+comparison.currency+'/ha':'')}</dd><dt>可变生产成本</dt><dd>{valueText(e?.variable_cost_per_ha?.value,comparison?' '+comparison.currency+'/ha':'')}{!e?.variable_cost_per_ha&&external&&<span>；外部历史部分成本：{external.cost} EUR/ha（不含氮肥）</span>}</dd><dt>预算约束</dt><dd>{e?.variable_cost_per_ha!=null&&land.area_ha!=null&&form.cost.trim()&&comparison?.currency===form.currency.trim().toUpperCase()&&Number.isFinite(Number(form.cost))&&Number(form.cost)>=0?e.variable_cost_per_ha.value*land.area_ha>Number(form.cost)?'仅可变成本已超预算':'可变成本未超预算；总成本未知':'待核对'}</dd></>}<dt>用水需求、资源可行性</dt><dd>{resourceLimits}</dd><dt>主要风险</dt><dd>{science.some(x=>x.transport_status==='CONFLICT'&&!otherCropExcluded(x))?'已有科学冲突，须核对；':''}{viewReview.intent.documents.length===0?'本次问题无已确认土壤报告；':''}{comparison&&(!e||e.marketable_yield_t_per_ha==null||e.sale_price_per_t==null||e.variable_cost_per_ha==null)?'后续经营估算依据不完整；':''}水资源与作业能力尚未确认。{precipitationMissingDays!=null&&precipitationMissingDays>0?'KNMI 340站历史降水缺测 '+precipitationMissingDays+' 日；不能视为零降水。':''}{publicSoil?'BRO 为地图点参考，尚缺本田水力参数。':''}</dd></dl>
+     <details><summary>来源与限制</summary>{e?<pre>{JSON.stringify(e,null,2)}</pre>:<p>尚无本田经营估算来源。</p>}{external&&<p>外部历史价格敏感性（法国瓦兹省，2010–2014）：按来源中的商品计价吨，覆盖表4部分成本所需销量约 {valueText(external.cost/external.high,'')}–{valueText(external.cost/external.low,'')} t/ha。未计氮肥等未核对成本，非完整盈亏平衡、非本田报价或预测。来源：Marraccini 等，2020，<a href="https://doi.org/10.3390/agronomy10030330" target="_blank" rel="noreferrer">Agronomy 10(3), 330，表4</a>，<a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">CC BY 4.0</a>（GEOX 中文摘录与除法换算；含水率/商品结算口径须确认后方可代入本田估算）。</p>}{(stations||publicCrop)&&code==='CORN'&&<section aria-label="荷兰玉米历史产量参考"><p>荷兰全国历史收获总产量（吨/公顷，非本田可销售产量）：青贮玉米 2024年 40.3、2025年 47.3（标准含水率65%）；籽粒玉米 2024年 11.2、2025年 11.4（标准含水率35%）。</p><p>来源：Statistics Netherlands (CBS)，StatLine 85636ENG，2026-10-30 版本，<a href="https://www.cbs.nl/en-gb/figures/detail/85636ENG" target="_blank" rel="noreferrer">原始统计</a> · <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">CC BY 4.0</a>。GEOX 摘录并译为中文；不代表 CBS 认可本产品。两种商品口径不可混用；不自动代入收益计算。</p></section>}{(stations||publicCrop)&&code==='SOYBEAN'&&<section aria-label="荷兰大豆历史试验来源"><p><a href="https://eu-cap-network.ec.europa.eu/projects/practice-abstracts/variety-choice-soybean-netherlands_en" target="_blank" rel="noreferrer">EU CAP Network · 荷兰大豆品种试验（2017–2021 LEGVALUE项目）</a>。试验来源仅供核对，尚无可直接比较的本田商品产量或销售价格。</p></section>}{(stations||publicCrop)&&<p>经营数据来源入口：<a href="https://ec.europa.eu/eurostat/databrowser/view/apri_ap_crpouta/default/table" target="_blank" rel="noreferrer">Eurostat 历史农产品销售价格</a> · <a href="https://www.cbs.nl/nl-nl/cijfers/detail/86337NED" target="_blank" rel="noreferrer">CBS 农业投入价格</a>。未核实对应商品、田块实际报价和用量，尚不代入计算。</p>}{science.map(x=><div key={x.assessment_ref.logical_id}><p>{recordedScienceLabel(x)} · {x.runtime_use==='CONDITIONAL'?'条件适用':x.runtime_use==='BLOCKED'?'禁止使用':x.runtime_use} · {x.scientific_use_status}</p>{activeDetail?.scientific?.provenance==='OWNER_NATIVE_HISTORICAL'?<p>仅授权展示评价状态及校准要求，其他科学条件未展示。</p>:<p>缺失上下文：{x.missing_context_semantic_ids?.join('、')||'本记录未列出缺失语义，不代表农业资料齐备'}</p>}{x.required_calibration_codes.length>0&&<p>当地校准要求：{x.required_calibration_codes.join('、')}</p>}{(x.unsupported_constraint_codes?.length??0)>0&&<p>未支持条件：{x.unsupported_constraint_codes?.join('、')}</p>}</div>)}</details>
+     <button className="customerButton" type="button" disabled={busy||unknown||contextLoading||reviewLoading} onClick={()=>choose(viewReview,code)}>选择{cropName(code)}方案</button>
+   </article>})}</div>
+   <p className="r2Notice">不同商品重量不可直接按吨数排名。目标可实现性尚未建立；生产计划无需销售价格。{comparison&&<>当前不能确定净利润最高的作物。{comparison?.status==='DECLARED_ESTIMATES_ONLY'?'已有经理声明的贡献毛利情景，仍需总成本、风险与资源依据。':'缺少完整的产量、价格或成本依据。'}{comparison?.status==='DECLARED_ESTIMATES_ONLY'&&comparison.candidates.length===2&&comparison.candidates.every(x=>x.estimated_contribution_margin_per_ha!==null)&&<>本次两方案声明贡献毛利差（{cropName(comparison.candidates[0].crop_code)}减{cropName(comparison.candidates[1].crop_code)}）：{valueText(comparison.candidates[0].estimated_contribution_margin_per_ha!-comparison.candidates[1].estimated_contribution_margin_per_ha!,' '+comparison.currency+'/ha')}。仅在各自商品结算口径和成本范围一致、假设成立时有意义；不代表作物推荐。</>}科学评价不等于收益预测。</>}</p>
+   {button('申请科学评价',async()=>{const rid=viewReview.review_id;try{await api.assess(field,rid,activeDetail?.assessment?.bounded_async_max_execution_ms);}catch(e){if(e instanceof ManagerApiError){if(e.code==='ADR_FORMAL_PROVIDER_NOT_CONFIGURED'){setError('科学评价服务尚未接通，仍可继续经营方案比较。');}else{if(e.unknownWrite)setAssessmentUnknown(old=>[...old,rid]);setError(e.unknownWrite?'科学评价结果不确定，请核对已有记录；经营功能仍可使用。':'科学评价暂不可用：'+e.code);}if(e.status===401)clear();}else setError('科学评价暂不可用。');}finally{if(alive.current)await refreshOverview();}},contextLoading||reviewLoading||unknown||assessmentUnknown.includes(viewReview.review_id)||activeDetail?.scientific?.status==='OWNER_NATIVE_EVALUATIONS_RECORDED'||activeDetail?.assessment?.status!=='NOT_REQUESTED')}
+  </>}
+  <button className="customerButton" type="button" disabled={busy||unknown} onClick={()=>setShowReview(v=>!v)}>{showReview?'收起资料与候选输入':'补充资料 / 新建候选比较'}</button>
+  {showReview&&<div className="r2Support"><ManagerWorkspaceV1 key={field} sessionKey={field} language="zh" transport={transport} cropSelectionField={field} onReviewChanged={()=>void refreshOverview()} onCropReview={r=>{setViewReviewId(r.review_id);setShowReview(false);setSelectedReview(null);setPlanOpen(false);setCurrent(null);setHistory(null);setHistoryBasis(null);setBasis(null);setBasisState('idle');void refreshOverview();}}/></div>}
+ </ProductSectionCard>
+</>}
+ {panel==="land"&&<ProductSectionCard title="田块档案"><section aria-label="田块档案"><h3>{land.name}</h3><div className="r2Metrics"><div><span>登记面积</span><strong>{valueText(land.area_ha," ha")}</strong></div><div><span>边界面积（估算）</span><strong>{contextLoading?"读取中":valueText(boundaryArea?.area_ha," ha")}</strong></div><div><span>实际可耕面积</span><strong>见长期档案</strong></div><div><span>当前计划种植面积</span><strong>{current?valueText(current.payload.targets.planned_area_ha," ha"):"尚未选择计划"}</strong></div></div><p>边界：{contextLoading?"读取中":boundary?.geometry?"已有登记边界":boundary?"待登记边界":contextRead.boundary}。登记面积、边界估算与计划种植面积分别维护。</p><p>实际可耕面积可在本页长期档案独立录入；经理须核对测绘范围、不可耕区域、地形及土地使用限制。首次登记请在地图上找到土地并绘制边界；也可以导入已有边界文件。底图不代表测绘或权属。</p>{button("重新读取田块档案",async()=>{await refreshOverview();await readLand();},contextLoading)}{inputs?.programs.length===0&&boundary&&!unknown&&!boundaryUncertain&&!landUncertain&&<section aria-label="维护田块基本信息"><h4>名称与登记面积</h4>{!landDraft?button("编辑田块基本信息",beginLandEdit,contextLoading):<><label>田块名称<input aria-label="田块名称" value={landDraft.name} maxLength={256} disabled={busy} onChange={e=>setLandDraft(old=>old?{...old,name:e.target.value}:old)}/></label><label>登记面积（ha，可留空）<input aria-label="登记面积（ha，可留空）" type="number" min="0.000001" max="1000000" step="any" disabled={busy} value={landDraft.area} onChange={e=>setLandDraft(old=>old?{...old,area:e.target.value}:old)}/></label><p>仅维护登记面积，不改边界估算、实际可耕或计划面积。</p>{button("确认保存田块基本信息",saveLandDetails,contextLoading)}<button type="button" className="customerButton" disabled={busy} onClick={()=>setLandDraft(null)}>取消编辑基本信息</button></>}</section>}{landNotice&&<p role="status">{landNotice}</p>}{landUncertain&&<p role="alert">档案更新结果未确认，本会话不再提交田块修改，请核对原生记录。</p>}{boundary&&!boundary.geometry&&inputs?.programs.length===0&&!unknown&&!boundaryUncertain&&!landUncertain&&!landDraft&&<section aria-label="首次地图登记"><h4>在地图上登记田块边界</h4>{!drawing?<button type="button" className="customerButton gxPrimaryAction" disabled={busy||contextLoading} onClick={()=>{setBoundaryDraft(null);setBoundaryNotice("");setFirstMapReady(false);setDrawing({version:boundary.field_updated_ts_ms,points:[]});}}>打开地图并绘制边界</button>:<><FirstFieldMapV1 points={drawing.points} disabled={busy||contextLoading||drawing.version!==boundary.field_updated_ts_ms} onReady={setFirstMapReady} onPoints={points=>setDrawing(old=>old?{...old,points}:old)}/><p role="status">已绘制 {drawing.points.length} 个顶点 · 边界估算 {valueText(estimateDrawnAreaHaV1(drawing.points)," ha")}（非测绘）</p><button type="button" className="customerButton" disabled={busy||drawing.points.length===0} onClick={()=>setDrawing(old=>old?{...old,points:old.points.slice(0,-1)}:old)}>撤销顶点</button><button type="button" className="customerButton" disabled={busy||!drawing.points.length} onClick={()=>setDrawing(old=>old?{...old,points:[]}:old)}>重新绘制</button>{button("完成绘制并预览",previewDrawing,!firstMapReady||drawing.points.length<3||estimateDrawnAreaHaV1(drawing.points)===null||drawing.version!==boundary.field_updated_ts_ms||contextLoading)}<button type="button" className="customerButton" disabled={busy} onClick={()=>{setDrawing(null);setFirstMapReady(false);}}>取消绘制</button></>}</section>}{boundary?.geometry&&<section aria-label="已登记边界预览"><h4>田块地图与原生边界</h4>{!drawing&&boundary.geometry_updated_ts_ms!==null&&<><div className="gxActionRow"><button type="button" className="customerButton" disabled={busy||contextLoading} onClick={()=>setMapReadVersion(v=>v===boundary.geometry_updated_ts_ms?null:boundary.geometry_updated_ts_ms)}>{mapReadVersion===boundary.geometry_updated_ts_ms?"收起田块地图":"查看田块地图位置"}</button></div>{mapReadVersion===boundary.geometry_updated_ts_ms&&<ManagedFieldBasemapV1 key={field+":"+boundary.geometry_updated_ts_ms} geometry={boundary.geometry} fallback={<><p>原生边界轮廓（非地图底图或精确测绘）</p><FieldGisMap polygonGeoJson={boundary.geometry} heatGeoJson={null} markers={[]} trajectorySegments={[]}/></>}/>}</>}{(drawing||boundary.geometry_updated_ts_ms===null||mapReadVersion!==boundary.geometry_updated_ts_ms)&&<><p>原生边界轮廓（非地图底图或精确测绘）</p><FieldGisMap polygonGeoJson={boundary.geometry} heatGeoJson={null} markers={[]} trajectorySegments={[]} boundaryDrawing={drawing&&!busy&&!contextLoading&&drawing.version===boundary.field_updated_ts_ms&&inputs?.programs.length===0&&!unknown&&!boundaryUncertain&&!landUncertain&&!landDraft?{points:drawing.points,onPoint:point=>setDrawing(old=>old&&old.points.length<500&&!old.points.some(p=>p[0]===point[0]&&p[1]===point[1])?{...old,points:[...old.points,point]}:old)}:undefined}/></>}{inputs?.programs.length===0&&!unknown&&!boundaryUncertain&&!landUncertain&&!landDraft&&<><p>绘制仅在当前原生边界附近进行，不是卫星定位或测量。草案不写入，须另行确认。</p>{!drawing?<button type="button" className="customerButton" disabled={busy||contextLoading} onClick={()=>{setBoundaryDraft(null);setBoundaryNotice("");setDrawing({version:boundary.field_updated_ts_ms,points:[]});}}>绘制边界草案</button>:<><p role="status">已绘制 {drawing.points.length} 个顶点</p><button type="button" className="customerButton" disabled={busy||drawing.points.length===0} onClick={()=>setDrawing(old=>old?{...old,points:old.points.slice(0,-1)}:old)}>撤销顶点</button>{button("完成绘制并预览",previewDrawing,drawing.points.length<3||drawing.version!==boundary.field_updated_ts_ms)}<button type="button" className="customerButton" disabled={busy} onClick={()=>setDrawing(null)}>取消绘制</button></>}</>}</section>}
+ {boundary&&inputs&&inputs.programs.length===0&&!boundaryUncertain&&!unknown&&!landUncertain&&!landDraft&&<section aria-label="导入田块边界"><h4>导入边界文件（可选）</h4><p>仅支持WGS84单环Polygon或包含该Polygon的单个Feature。上传预览不会写入，确认后由服务端校验形状、更新权限及版本。</p><label>选择边界文件<input aria-label="选择边界文件" type="file" accept=".geojson,.json,application/geo+json,application/json" disabled={busy||contextLoading} onChange={e=>{const file=e.target.files?.[0];e.target.value="";if(file)void run(()=>importBoundary(file));}}/></label>{boundaryDraft&&<><p>待确认：{boundaryDraft.filename} · {boundaryDraft.geometry.coordinates[0].length-1} 个顶点</p><p>边界面积预估：{valueText(estimateDrawnAreaHaV1(boundaryDraft.geometry.coordinates[0].slice(0,-1).map(p=>[p[0],p[1]]))," ha")}（最终以保存后的原生估算为准）</p><section aria-label="待确认边界预览"><FieldGisMap polygonGeoJson={boundaryDraft.geometry} heatGeoJson={null} markers={[]} trajectorySegments={[]}/></section>{button("确认保存边界",confirmBoundary,boundaryDraft.version!==boundary.field_updated_ts_ms||contextLoading)}<button type="button" className="customerButton" disabled={busy} onClick={()=>setBoundaryDraft(null)}>取消导入</button></>}</section>}
+ {inputs&&inputs.programs.length>0&&<p>已有经营计划；本轮不开放可能使现有科学与计划依据失效的边界修改。</p>}{boundaryUncertain&&<p role="alert">边界提交或回读尚未确认，本会话不再提交边界更新；请核对服务端记录。</p>}{boundaryNotice&&<p role="status">{boundaryNotice}</p>}{boundaryArea&&<details><summary>边界来源与版本</summary><p>边界面积 {valueText(boundaryArea.area_m2," m²")} · 版本 {boundaryArea.geometry_updated_ts_ms}</p></details>}</section></ProductSectionCard>}
+ {panel==="land"&&boundary?.geometry&&!boundaryUncertain&&<ProductSectionCard title="田块监测"><FieldWeatherReadView key={field+":"+(boundary.geometry_updated_ts_ms??"unknown")} field={field} boundary={boundary} transport={transport}/></ProductSectionCard>}
+ {panel==="land"&&<ProductSectionCard title="长期土地与资源资料"><FieldArchiveAreaEditor key={field} field={field} transport={transport} dirty={intakeDraft} locked={intakeLock}/></ProductSectionCard>}
+ {panel==="plan"&&!current&&!planOpen&&<ProductSectionCard title="生产季与年度计划"><p>{inputs===null?"作物季与计划暂未核对。":inputs.seasons.length?"已读取作物季，可继续已有计划或新建计划。":"尚无已登记作物季。"}</p>{inputs?.seasons.map(s=><p key={s.season_id}>{cropName(s.crop)} · {s.start_date??"开始日期待确认"} — {s.end_date??"结束日期待确认"} · {s.status}</p>)}<p>品种正式档案与熟期选择尚待接入；无需补齐科学参数或预算才能建立草案。</p></ProductSectionCard>}
+ {panel==="data"&&<> <ProductSectionCard title="录入与更正生产资料">{inputs?<ProductionIntake key={field+":"+(current?.payload.season_id??"none")+":"+intakeEntry} initialKind={intakeEntry} field={field} seasons={inputs.seasons} planSeason={current?.payload.season_id} transport={transport} dirty={intakeDraft} locked={intakeLock} onReturn={current?()=>setPanel("plan"):undefined}/>:<p>正在核对已登记作物季，暂不能录入。</p>}</ProductSectionCard><ProductSectionCard title="生产资料来源">
+  <section aria-label="生产资料来源目录"><p>先核对已有资料及系统可读取的信息，再安排现场获取。以下按实际来源区分，不要求经理重复录入自动数据。</p>
+   <div className="r2StageRows">
+    <article><div><strong>已有档案与经理声明</strong><p>{boundary?.geometry?"已读取登记边界；实际可耕面积待确认。": "边界："+contextRead.boundary+"；实际可耕面积待确认。"} {current?.payload.variety_code?"已声明品种代码 "+current.payload.variety_code+"；正式种子资料待核实。":"正式种子资料及品种代码待补。"}</p></div><button type="button" className="customerButton" disabled={busy} onClick={()=>setPanel("land")}>查看田块档案</button></article>
+    <article><div><strong>公共数据</strong><p>{contextRead.reference==="已读取"&&!recorded?"当前有效参考暂不可读取":contextRead.reference}。历史登记：{publicCrop?publicCrop.source_year+" 年 PDOK 登记":"未取得当前有效参考"}；区域土壤：{publicSoil?publicSoil.first_soil_name:"未取得当前有效参考"}；站点气候：{stations?stations.stations.length+" 个历史站点":"未取得当前有效参考"}。公共参考不是田块实测或本季预测。</p></div>{button("核对外部参考及资料",async()=>{await refreshOverview();},contextLoading)}</article>
+    <article><div><strong>现场自动观测</strong><p>当前生产工作台尚未接入田块设备安装点、实时气象、分层水分及实测灌溉量的授权读面。不能判断没有设备或观测，也不将外部站点当作本田实测。</p></div><span className="r2StageStatus">客户读面待接入</span></article>
+    <article><div><strong>现场调查与实验室检测</strong><p>{docs===null?"土检报告："+contextRead.docs:reportOptions.length?reportOptions.length+" 份当前有效确认报告（经理确认断言）":"当前未返回有效确认报告"}。现有报告可上传和更正确认；现场采样回执及复合样覆盖范围尚未接入。</p></div>{current&&<button type="button" className="customerButton" disabled={busy} onClick={()=>setPanel("work")}>查看资料获取工作</button>}</article>
+    <article><div><strong>历史作业与实际生产结果</strong><p>{inputs===null?"作物季与计划尚未核对。":"已读取 "+inputs.seasons.length+" 项作物季及 "+inputs.programs.length+" 项经营计划。"} 登记作物季不是实际种植或前茬证明；合法历史季的实播、实收及来源可在本页录入与回读；实际投入尚未接通。</p></div><span className="r2StageStatus">按历史季授权读取</span></article>
+    <article><div><strong>系统派生与科学评价</strong><p>{currentDiagnosis?.result.status==="REFERENCE_EVALUATED"?"已有当前确认报告的隔离参考诊断；非田块科学资格。":current?"当前报告对应科学评价待核对。":"尚未选择生产计划；无法关联计划科学评价。"} 全季预测和目标可实现性尚未建立。</p></div><button type="button" className="customerButton" disabled={busy} onClick={()=>setPanel("science")}>查看科学评估</button></article>
+   </div><p>现场读面待接入与已接入但未返回资料、无读取权限、暂不可读取不同。采集设备数量及频率不由本页面预设。</p></section>
+ </ProductSectionCard><ProductSectionCard title="作物季档案与历史生产资料"><section aria-label="作物季档案与历史生产资料"><p>原生作物季登记、经理保存的生产目标、公共历史登记和实际生产结果分别呈现。计划目标不等于实际收获，登记状态不等于现场作业。</p>{publicCrop&&<p>公共历史种植登记：{publicCrop.source_year} · {publicCrop.crop_code===259?"青贮玉米":publicCrop.crop_label}（PDOK 历史参考，非本田实际前茬证明）。<a href={publicCrop.source_url} target="_blank" rel="noreferrer">原始来源</a></p>}{button("重新读取作物季档案",async()=>{setInputs(null);await load();})}{inputs===null?<p>作物季档案尚未核对或暂不可读取。</p>:inputs.seasons.length===0?<p>本次原生读取未返回作物季登记。</p>:inputs.seasons.map(s=><article className="r2WorkSummary" key={s.season_id} aria-label="已登记作物季"><strong>{cropName(s.crop)}</strong><p>{s.start_date??"开始日期待确认"} — {s.end_date??"结束日期待确认"} · 登记状态：{s.status}</p>{inputs.programs.filter(p=>p.payload.season_id===s.season_id).map(p=><section key={p.fact_id} aria-label="已保存季节生产目标"><h4>{p.payload.name??cropName(p.payload.crop_code)}</h4><p>计划面积 {valueText(p.payload.targets.planned_area_ha," ha")} · 目标单产 {valueText(p.payload.targets.yield_kg_per_ha==null?null:p.payload.targets.yield_kg_per_ha/1000," t/ha")} · 品种代码 {p.payload.variety_code??"未录入"}（经理声明）</p><button className="customerButton" type="button" disabled={busy||unknown} onClick={()=>void run(async()=>{await open(p.payload.program_id);setPanel("plan");})}>打开已保存计划</button></section>)}</article>)}<p>在本页上方按合法作物季录入实际生产记录、种子凭证、可耕面积及供水声明。未登记历史季、实际投入及长期档案仍需独立来源和授权。</p></section></ProductSectionCard><ProductSectionCard title="土地生产条件">
+  <div className="r2Metrics">{facts.filter(([label])=>!["可用水资源","农机及人员","经营预算"].includes(label)).map(([label,v])=><div key={label}><span>{label}</span><strong>{v}</strong></div>)}</div>
+  <details><summary>查看已掌握的资料</summary>{boundaryArea&&<p>边界面积：{valueText(boundaryArea.area_m2,' m²')}（由当前边界计算，非实际可耕种面积或登记面积，不用于确定预算可行性）。<br/>边界版本：{boundaryArea.geometry_updated_ts_ms} · 来源摘要：{boundaryArea.geometry_sha256}</p>}{publicCrop&&<p>历史作物：{publicCrop.source_year} · {publicCrop.crop_code===259?'青贮玉米':publicCrop.crop_label}（PDOK 最终登记，不是当前种植）。<a href={publicCrop.source_url} target="_blank" rel="noreferrer">原始来源</a></p>}{publicSoil&&<p>区域土壤：{publicSoil.first_soil_name} · {publicSoil.soil_code}（仅地图点查询，不是田块土检或实测参数）。<a href={publicSoil.source_url} target="_blank" rel="noreferrer">BRO 原始来源</a></p>}{stations&&<section aria-label="历史站点气候参考"><p>KNMI 2016–2025 十年站点资料（历史参考，非田块预测，空间迁移未建立，非 ADR 已记录评价依据）。<a href={stations.source_url} target="_blank" rel="noreferrer">原始来源</a></p>{stations.stations.map(st=><details key={st.station_id}><summary>{st.name} · {st.station_id} · {st.period.start} – {st.period.end}</summary><p>来源摘要：{st.source_sha256}</p><table><thead><tr><th>年份</th><th>日均温 °C</th><th>霜冻日（已观测）</th><th>降水下界 mm</th><th>降水缺测日</th></tr></thead><tbody>{st.years.map(y=><tr key={y.year}><td>{y.year}</td><td>{valueText(y.mean_daily_temperature_c,'')}</td><td>{y.expected_days===y.missing_by_variable.TN?'未知':y.observed_air_frost_days}</td><td>{valueText(y.observed_precipitation_lower_bound_mm,'')}</td><td>{y.missing_by_variable.RH}/{y.expected_days}</td></tr>)}</tbody></table></details>)}</section>}{eligible?.map(d=><p key={d.document_id+':'+d.revision}>{d.original_name} · {d.source_label} · {d.candidates.length} 项记录</p>)}{activeDetail?.climate?.stations.map(st=><p key={st.station_id}>{st.name} · {st.period.start} – {st.period.end}（站点资料，田块空间迁移未建立）</p>)}</details>
+  {button('更新土地资料',async()=>{await refreshOverview();},contextLoading)}
+   <section aria-label="待补生产资料"><h3>下一步需要核对的资料</h3><p>边界：{contextRead.boundary}；土检报告：{contextRead.docs}；历史农业问题：{contextRead.reviews}；外部参考：{contextRead.reference==="已读取"&&!recorded?"当前有效参考暂不可读取":contextRead.reference}。</p>{boundary&&!boundary.geometry&&<p>土地边界：待登记或核对田块范围。</p>}{docs!==null&&!eligible?.length&&<p>土壤检测：待补资料，取得并确认原始报告，保留采样位置、日期、深度、指标、单位和方法。</p>}<p>品种：{current?.payload.variety_code?`已记录代码 ${current.payload.variety_code}（经理声明）；仍需核对正式名称、供应商/版本、种子标签原件、用途与熟期体系。`:"尚未记录品种代码；需核对种子正式名称、供应商/版本、用途、熟期体系及当地试验依据。"}</p><p>前茬人工补录、历年实收、种子标签、设备点位及土壤水力资料的客户录入尚待接入。</p><p>以上是资料核对事项，不是已执行工作或科学诊断。</p></section>
+ </ProductSectionCard>
+<ProductSectionCard title="种子品种资料"><section aria-label="种子品种资料"><p>当前计划品种代码（经理声明）：{current?.payload.variety_code??"未录入"}</p><p>请取得供应商种子标签原件、正式名称、批次、用途及熟期体系；与当前计划的品种代码核对。种子标签原件可通过本页生产资料入口按季保存；当地熟期评价尚未接入，不要将种子标签上传为土检CSV。品种代码不代表身份验证、适宜性结论或播种窗口。</p>{current&&<button type="button" className="customerButton" disabled={busy||unknown||current.payload.status!=="DRAFT"} onClick={()=>{setEditing(true);setPanel("plan");}}>录入或修改品种代码</button>}</section></ProductSectionCard><ProductSectionCard title="土壤报告"><p>已有土检CSV可独立导入。新增支持原报告明确的矿质氮、P-AL、P-CaCl2、K-CaCl2规范单位与检测方法；保留原件、采样深度及确认版本。不把浓度自动换算库存量，不代表全田适用性。</p><section aria-label="生产计划报告引用"><h3>当前生产计划的报告引用</h3>{!current?<p>尚未选择生产计划；报告可独立登记和确认。</p>:basisState!=="saved"||!basis?<p>当前计划依据尚未核对。</p>:!basis.basis.manager_soil_report?<p>当前计划尚未关联确认报告；确认报告不自动改写计划。</p>:docs===null?<p>报告引用的当前有效性尚未核对。</p>:<><p>已保存依据引用：{docs.find(d=>reportKey(d)===reportKey(basis.basis.manager_soil_report!))?.original_name??"报告记录"} · 版本 {basis.basis.manager_soil_report.revision}</p><p>{reportOptions.some(d=>reportKey(d)===reportKey(basis.basis.manager_soil_report!))?"引用仍对应当前有效报告":"引用为历史或当前不可用报告；需核对后继依据"}</p></>}{current&&<button type="button" className="customerButton" disabled={busy||unknown} onClick={()=>setPanel("work")}>打开报告关联与计划修订</button>}</section><ManagerWorkspaceV1 key={field+"-soil"} sessionKey={field+"-soil"} language="zh" transport={transport} cropSelectionField={field} soilOnly soilDraft={soilDraft} onReviewChanged={()=>void refreshOverview()}/></ProductSectionCard>{!current&&<button className="customerButton" type="button" onClick={()=>setPanel("overview")}>返回生产计划</button>}</>}
+ {panel==="resources"&&<><ProductSectionCard title="资源约束">{seasonInputSummary}<section aria-label="资源约束"><p>实际可用水量、水权、供水许可、灌溉系统、人员、库存尚待核对；当前绑定设备档案可在农场资源资产入口独立授权读取，不代表实际可用性。</p><p>预算、每日灌溉上限、季节目标与投入品限制可在已保存生产计划的可选约束中编辑；声明不等于执行授权。</p>{current?<button className="customerButton" type="button" disabled={busy||unknown} onClick={()=>{setEditing(true);setPanel("plan");}}>查看计划约束</button>:<p>尚未选择已保存计划；有界供水计算需要精确计划面积和获准测试情景。</p>}{current&&<WaterPlanEditor dirty={waterDraft} key={current.fact_id} program={current} disabled={busy||unknown||basisState!=="saved"||current.payload.status!=="DRAFT"} save={(seasonal,daily)=>run(()=>saveWaterPlan(current,seasonal,daily))}/>}{current&&<dl><dt>已保存预算</dt><dd>{current.payload.budget?.max_cost_total==null?"未设置":valueText(current.payload.budget.max_cost_total," "+current.payload.budget.currency)}</dd><dt>季节灌溉目标（经理声明）</dt><dd>{valueText(current.payload.targets.seasonal_irrigation_mm," mm")}</dd><dt>每日灌溉上限（经理声明）</dt><dd>{valueText(current.payload.constraints.max_irrigation_mm_per_day," mm")}</dd></dl>}{current&&inputs?.w3_reference_available!==true&&<p>当前计划未开放供水参考计算入口。</p>}{current&&inputs?.w3_reference_available===true&&!(current.payload.status==="DRAFT"&&cropCode(current.payload.crop_code)==="CORN"&&current.payload.targets.yield_target_basis?.product_type==="GRAIN_MAIZE"&&typeof current.payload.targets.planned_area_ha==="number"&&current.payload.targets.planned_area_ha>0)&&<p>本有界供水/季节参考情景不适用于当前计划状态、作物、商品口径或缺少明确正计划面积。</p>}</section></ProductSectionCard>{current&&inputs?.w3_reference_available===true&&current.payload.status==="DRAFT"&&cropCode(current.payload.crop_code)==="CORN"&&current.payload.targets.yield_target_basis?.product_type==="GRAIN_MAIZE"&&typeof current.payload.targets.planned_area_ha==="number"&&current.payload.targets.planned_area_ha>0&&<WaterReferenceView key={current.fact_id} program={current} disabled={busy||unknown} calculate={(input,accept)=>void run(async()=>{const x=await call<WaterReference>("POST","/programs/"+part(current.payload.program_id)+"/water-reference",input,true);if(alive.current)accept(x);})}/>}</>}
+ {panel==="science"&&!current&&<ProductSectionCard title="科学评估"><p>尚未选择生产计划，不能关联当前决策依据。已有土壤报告可在生产资料中读取；全季田块预测、目标可实现性及自动推荐尚未建立。</p><button type="button" className="customerButton" onClick={()=>setPanel("data")}>查看生产资料</button><button type="button" className="customerButton" onClick={()=>setPanel("plan")}>选择或制定生产计划</button></ProductSectionCard>}
+ {panel==="science"&&<>{current&&<ProductSectionCard title="科学评价与资料依据">
+  {!pending&&<p role="status">{basisState==='saved'?'已保存计划及当前版本的决策资料。科学或资源依据可能仍不完整。':basisState==='saving'||basisState==='checking'?'正在保存或核对决策资料…':basisState==='unknown'?'经营计划已保存，资料写入结果不确定。先核对原版本。':'经营计划已保存，决策资料尚未确认。'}</p>}
+  {seasonInputSummary}<section aria-label="生产条件评估摘要"><h3>当前计划的生产条件</h3><p>计划目标：{valueText(current.payload.targets.yield_kg_per_ha==null?null:current.payload.targets.yield_kg_per_ha/1000," t/ha")}；全季产量可实现性尚未建立。</p><div className="r2StageRows">{[{name:"土地",state:contextLoading?"读取中":boundary?.geometry?"已有登记边界，实际可耕面积待确认":boundary?"待补边界":"边界暂不可读取",next:"land" as const},{name:"土壤",state:docs===null?"报告有效性待核对":currentDiagnosis?.result.status==="REFERENCE_EVALUATED"?"已取得当前报告的隔离参考诊断":reportOptions.length?"已有确认报告，待关联或更新诊断":"待补有效确认报告",next:"data" as const},{name:"气候",state:stations?"已有站点历史；非田块预测":"田块气候评价待建立",next:"data" as const},{name:"作物",state:cropName(current.payload.crop_code)+"为经理计划选择；品种代码 "+(current.payload.variety_code??"未录入")+"（经理声明），正式资料与适宜窗口待确认",next:"plan" as const},{name:"水分",state:"本田需水及实际蒸散未知；有界研究参考独立展示",next:"resources" as const},{name:"资源",state:"实际可用量、权利、农机及人员待核对",next:"resources" as const}].map(row=><article key={row.name}><div><strong>{row.name}</strong><p>{row.state}</p></div><button type="button" className="customerButton" disabled={busy} onClick={()=>setPanel(row.next)}>查看资料</button></article>)}</div><p>待处理补测候选：{currentDiagnosis?.result.status==="REFERENCE_EVALUATED"?newCandidates.length+" 项（非执行任务）":"尚未取得当前诊断，不能认定为零"}。</p>{button("查看准备工作及反馈",async()=>{setPanel("work");await readWorkStatuses(current);},unknown)}</section>
+  {basisState!=='saved'&&<>{button("核对已保存资料",async()=>{try{await lookupBasis(current);}catch{}},unknown)}{button("补存当前决策资料",()=>recoverBasis(current),unknown)}</>}
+  {basis?.basis.manager_soil_diagnosis&&!currentDiagnosis&&<p>已有历史诊断，但当前报告版本尚未核对或已变化；需要更新评价。</p>}{basis?.basis.manager_soil_diagnosis&&<SoilDiagnosisView diagnosis={basis.basis.manager_soil_diagnosis} onCandidate={!!currentDiagnosis&&!busy&&!unknown&&current.payload.status==="DRAFT"?(w=>{const existing=candidateWorkFor(w);if(existing){if(!chooseWork(existing.fact_id))return;}else if(chooseWork(""))setWorkReason("样本 "+w.sample_id+"：补测缓冲 pH 或石灰需求，确认代表性；基于隔离测试参考诊断");setPanel("work");}):undefined}/>}
+  <details><summary>技术追溯与历史资料</summary><p>科学证据未绑定时保持 PARTIAL，所有来源在读取时重新核权。</p>
+  {button("保存新的决策时点",async()=>{if(!current)return;setBasis(null);setBasisState('saving');const x=await call<Basis>("POST","/decision-bases",{program_id:current.payload.program_id,program_fact_id:current.fact_id,request_id:crypto.randomUUID()});verifyBasis(current,x);await lookupBasis(current);},unknown)}
+  {basis&&<p>已保存资料编号：{basis.fact_id}</p>}
+  {basis&&<><p>状态：{basis.basis.status} · {basis.basis.decision_time}</p><p>证据截止：{basis.basis.evidence_cutoff}</p><p>计划版本：{basis.basis.program_fact_id}</p><p>缺失来源：{basis.basis.missing_sources.join("、")||"无"}</p><p>新鲜度：{basis.basis.freshness}；不确定性：{basis.basis.uncertainty}</p>{basis.basis.source_trace&&<section aria-label="精确来源引用"><h3>精确来源引用（仅追溯）</h3><p>以下为原生对象身份及历史依据，不代表当前根区观测、科学资格或行动建议。</p>{basis.basis.source_trace.mcft&&<><p>MCFT 模型状态 · 作物季 {basis.basis.source_trace.mcft.scope.season_id} · 区域 {basis.basis.source_trace.mcft.scope.zone_id}</p><p>状态 {basis.basis.source_trace.mcft.state_record.object_ref} · {basis.basis.source_trace.mcft.state_record.logical_time}</p><p>预测 {basis.basis.source_trace.mcft.forecast_record.object_ref} · {basis.basis.source_trace.mcft.forecast_record.logical_time}</p></>}{basis.basis.source_trace.adr&&<><p>ADR 历史适用性评价 · {basis.basis.source_trace.adr.review_id} · {basis.basis.source_trace.adr.recorded_at}</p><p>原生评价引用数：{basis.basis.source_trace.adr.assessment_refs.length}；未证明适用于本决策动作。</p></>}<details><summary>对象 hash 与时点</summary><pre>{JSON.stringify(basis.basis.source_trace,null,2)}</pre></details></section>}<details><summary>经理声明及目标（独立 Basis 元数据）</summary><p>计划面积：{valueText(basis.basis.manager_program_snapshot?.payload.targets.planned_area_ha??null," ha")} · 目标单产：{valueText(basis.basis.manager_program_snapshot?.payload.targets.yield_kg_per_ha==null?null:basis.basis.manager_program_snapshot.payload.targets.yield_kg_per_ha/1000," t/ha")} · 声明总产量：{valueText(basis.basis.manager_program_snapshot?.declared_target_total_kg==null?null:basis.basis.manager_program_snapshot.declared_target_total_kg/1000," t")} · 含水率：{basis.basis.manager_program_snapshot?.payload.targets.yield_target_basis?.moisture_pct==null?"待确认":basis.basis.manager_program_snapshot.payload.targets.yield_target_basis.moisture_pct+"%"}</p><pre>{JSON.stringify(basis.basis.manager_program_snapshot,null,2)}</pre></details><details><summary>既有 Canonical Context 投影（只读）</summary><pre>{JSON.stringify(basis.snapshot.assertions,null,2)}</pre></details></>}
+ </details></ProductSectionCard>}</>}
+ {current&&(panel==="plan"||panel==="science")&&<ProductSectionCard title="资料与决策衔接">{journey}</ProductSectionCard>}
+ {panel==="work"&&<ProductSectionCard title="日常工作记录"><PassiveFieldWorkView key={field} field={field} transport={transport}/></ProductSectionCard>}
+ {panel==="work"&&!current&&<ProductSectionCard title="工作安排"><p>尚未选择已保存的生产计划，不能查询该计划的准备工作；不能认定没有工作。</p><p>现场任务安排、移动采样回执和执行结果入口尚待接入。当前支持计划下的资料工作草案和报告反馈，不派发。</p><button type="button" className="customerButton" onClick={()=>setPanel("plan")}>选择或制定生产计划</button></ProductSectionCard>}
+ {panel==="work"&&<> {current&&<ProductSectionCard title="生产准备工作与修订反馈">
+  {!selectedWork&&<><p>确认需要取得的资料，保存工作草案，取得新报告后修订或维持计划。此流程不派发采样、不建立科学资格，也不代表实际现场作业完成。</p>
+  {button("刷新工作与反馈",async()=>{await readWorkStatuses(current);})}
+   {workItems&&workItems.length>0&&<section aria-label="准备工作反馈清单"><h3>工作与经理反馈</h3><details><summary>反馈范围</summary>最多核对前20项。未读取不代表未完成，现场执行状态需另行确认。</details>{workItems.map(w=><article className="r2WorkSummary" key={w.fact_id}><strong>{w.draft.reason}</strong><p>{feedbackStatus(w)}</p><button type="button" className="customerButton" disabled={busy} onClick={()=>chooseWork(w.fact_id)}>查看详情</button>{feedbackReads[w.fact_id]?.value&&<p>报告版本 {feedbackReads[w.fact_id].value!.feedback.report.revision} · {feedbackReads[w.fact_id].value!.feedback.decision==="REVISE"?"修订计划":"维持计划"}</p>}</article>)}</section>}
+  </>}
+  {workItems===null?<p>尚未核对当前计划的资料工作。</p>:workItems.length===0?<p>当前没有已保存的资料工作。</p>:<label>已保存资料工作<select aria-label="已保存资料工作" value={selectedWork?.fact_id??""} disabled={busy} onChange={e=>{chooseWork(e.target.value);}}><option value="">选择工作</option>{workItems.map(w=><option key={w.fact_id} value={w.fact_id}>{w.draft.reason} · {w.created_at.slice(0,10)}</option>)}</select></label>}
+  {!selectedWork&&<><h3>确认土壤调查与检测需求</h3>
+  <label>资料需求原因<input aria-label="资料需求原因" maxLength={1000} value={workReason} disabled={busy||unknown} onChange={e=>setWorkReason(e.target.value)}/></label>
+  <label>责任人（声明，可选）<input aria-label="责任人（声明，可选）" maxLength={256} value={responsible} disabled={busy||unknown} onChange={e=>setResponsible(e.target.value)}/></label>
+  <div className="r2FormGrid"><label>预计开始日期<input type="date" value={workStart} disabled={busy||unknown} onChange={e=>setWorkStart(e.target.value)}/></label><label>预计完成日期<input type="date" value={workEnd} disabled={busy||unknown} onChange={e=>setWorkEnd(e.target.value)}/></label><label>所需资源（可选）<input maxLength={500} value={workResource} disabled={busy||unknown} onChange={e=>setWorkResource(e.target.value)}/></label></div><p>预期交付物：土壤检测报告。日期为经理安排，非科学适宜窗口；责任人与资源需求不构成指派、预约或可用性确认。</p>
+  {button("确认并保存资料工作草案",async()=>{if(!basis)throw Error("请先保存当前计划依据");await saveWork(current,basis);},unknown||current.payload.status!=="DRAFT"||basisState!=="saved"||!basis||basis.basis.program_fact_id!==current.fact_id||basis.basis.status!=="PARTIAL"||!workReason.trim())}
+  </>}
+  {selectedWork&&<section aria-label="资料工作与报告"><nav aria-label="工作路径" className="r2Breadcrumb"><button type="button" className="customerButton" disabled={busy} onClick={()=>chooseWork("")}>返回工作清单</button><span aria-hidden="true">/</span><strong>土壤调查与检测</strong></nav>
+   <h3>工作详情 · 土壤调查与检测</h3><p>工作状态：已保存草案（未派发）</p><p>{feedbackStatus(selectedWork)}</p><p>预期结果：土壤检测报告；现场采样记录与实际执行结果尚未接入此客户入口。</p><p>需求：{selectedWork.draft.reason}；责任人：{selectedWork.draft.responsible_party??"未指定"}</p>
+   <p>预计工作日期：{selectedWork.draft.declared_work_window?`${selectedWork.draft.declared_work_window.start_date} — ${selectedWork.draft.declared_work_window.end_date}`:"待确定"}（经理安排）</p><p>资源需求：{selectedWork.draft.declared_resource_need??"待确定"}（未预约、未确认可用）</p><details><summary>工作技术追溯</summary><p>原计划版本：{selectedWork.draft.program_fact_id}；原决策依据：{selectedWork.draft.basis_fact_id}</p></details>
+   {button("回读修订记录",()=>readFeedback(current,selectedWork).then(()=>{}))}
+   {workFeedback&&workFeedback.feedback.work_id===selectedWork.fact_id?<><p role="status">已保存并回读经理反馈。</p><p>经理反馈：{workFeedback.feedback.decision==="REVISE"?"修订计划":"维持计划"}；{workFeedback.feedback.reason}</p><button type="button" className="customerButton gxPrimaryAction" disabled={busy} onClick={()=>setPanel("plan")}>完成核对，返回生产计划</button><p>报告版本：{workFeedback.feedback.report.document_id} / {workFeedback.feedback.report.revision}</p><details><summary>反馈版本追溯</summary><p>后继计划：{workFeedback.feedback.successor_program_fact_id}；后继依据：{workFeedback.feedback.successor_basis_fact_id}</p></details>{workFeedback.feedback.scientific_consumption==="TEST_ONLY_REFERENCE_EVALUATED"?<p>已记录隔离测试参考诊断；候选检测工作 {workFeedback.feedback.soil_diagnosis?.candidate_work.length} 项。采样执行及科学资格尚未建立。</p>:<p>科学消费与采样执行：尚未建立。</p>}{workFeedback.feedback.soil_diagnosis&&<details><summary>反馈科学结果引用</summary><p>{workFeedback.feedback.soil_diagnosis.retained_result_sha256}</p></details>}</>:<>
+    <h3>已取得资料及影响</h3><p>仅可关联已确认、当前有效的土检报告。取得报告后，可直接按当前已保存目标更新科学依据，或先在计划分区修改目标再关联报告。</p>
+    {button("刷新已确认报告",async()=>{setDocs(null);setReportId("");const x=await api.documents(field);if(x.field_id!==field)throw Error("报告范围不符");if(alive.current)setDocs(x.documents);})}
+    {docs===null?<p>报告尚未核对。</p>:workReports.length===0?<p>没有此工作创建后上传且当前有效的已确认报告；资料缺口仍存在。</p>:<label>选择已确认报告<select aria-label="选择已确认报告" value={reportId} disabled={busy||unknown} onChange={e=>setReportId(e.target.value)}><option value="">请选择</option>{workReports.map(d=><option key={reportKey(d)} value={reportKey(d)}>{d.original_name} · 版本 {d.revision}</option>)}</select></label>}
+    {successor?<p>已读取直接后继计划版本。</p>:<p>尚未取得该草案对应的直接后继计划版本。</p>}
+    {button("补充或确认土检资料",async()=>{setPanel("data");})}{button("编辑生产计划",async()=>{setEditing(true);setPanel("plan");})}{current.fact_id===selectedWork.draft.program_fact_id&&button("采用报告并更新计划依据",async()=>{if(!selectedReport)throw Error("请选择报告");if(await readFeedback(current,selectedWork))throw Error("该工作已有经理反馈，不重复修订");const next=await call<Program>("PUT","/programs/"+part(current.payload.program_id),{...editable(formOf(current)),expected_fact_id:current.fact_id});accept(next);await load();await captureReportBasis(next,selectedWork,selectedReport);setPanel("science");},unknown||!selectedReport||current.payload.status!=="DRAFT")}{button("保存报告对应的后继依据",async()=>{if(!selectedReport)throw Error("请选择报告");await captureReportBasis(current,selectedWork,selectedReport);},unknown||!successor||!selectedReport)}
+    {exactReportBasis&&<p>已保存报告依据：{reportOptions.find(d=>reportKey(d)===reportKey(basis!.basis.manager_soil_report!))?.original_name??"已确认报告"} / {basis!.basis.manager_soil_report!.revision}；{basis!.basis.manager_soil_diagnosis?.result.status==="REFERENCE_EVALUATED"?"已取得隔离测试参考诊断，可在科学分区查看。":"仅经理确认声明，科学消费未建立。"}</p>}
+    {exactReportBasis&&button("查看本次科学结果",async()=>{setPanel("science");})}<p>品种代码、生产目标、经营约束或预算发生变更时选择修订计划；资料更新但声明的计划内容不变时选择维持计划。服务端核对原版本与直接后继版本。</p><label>计划处理方式<select aria-label="计划处理方式" value={feedbackDecision} disabled={busy||unknown} onChange={e=>setFeedbackDecision(e.target.value as "REVISE"|"MAINTAIN")}><option value="REVISE">修订计划</option><option value="MAINTAIN">维持计划</option></select></label>
+    <label>修订或维持理由（必填）<input required aria-label="修订或维持理由" maxLength={1000} value={feedbackReason} disabled={busy||unknown} onChange={e=>setFeedbackReason(e.target.value)}/></label>
+    {!feedbackReason.trim()&&<p>填写修订或维持理由后才能保存反馈。</p>}{button("确认并保存计划反馈",async()=>{if(!basis)throw Error("请先保存后继依据");await saveFeedback(current,selectedWork,basis);},unknown||!successor||!exactReportBasis||!feedbackReason.trim())}
+   </>}
+  </section>}
+ </ProductSectionCard>} </>}
+ </div>
+ {busy&&<p role="status">等待服务端回执，勿重复操作。</p>}{error&&<p role="alert">{error}</p>}{unknown&&<p role="alert">未知写入结果：本会话禁止再次写入，请先核对持久化记录。</p>}
+ </ProductPageShell>;
+}

@@ -1,14 +1,71 @@
+import {buildGeoxProductionScienceSiteContextV1,replayGeoxProductionScienceSiteContextV1} from '../../../apps/server/src/domain/agronomy/manager-production-science-source-catalog-v1.mjs';
 import {createHash} from 'node:crypto';
 export const field='field_geox_e2e01_001';
+export const w123Field='field_test_w123_corn_100ha';
+export const deereField='field_deere_sandbox_9593400_6f6c9453-a32c-432c-a285-71a7ec4099bb';
+export const deereName='GEOXFIELD';
+const deereReceipt='f91ad21780db8efb2be6be7dcf1fb1f26f76111232da5f11721793f05d1fe33b';
+const deerePolicy=p=>p?.r2_deere_test_field;
+const deereActive=p=>p?.phase==='FIELD'&&deerePolicy(p)?.status==='ACTIVE';
+const deereActions=['READ_FIELD_GEOMETRY','UPDATE_FIELD'];
+
 export const scope=Object.freeze({tenant_id:'tenant_geox_e2e01',project_id:'project_geox_e2e01',group_id:'group_geox_e2e01'});
 export const issuer='https://auth.fdw.localhost:18443/realms/fdw-local';
 export const tenant=Object.freeze({issuer,id:'fdw-local-tenant-a',version:'1'});
 export const membership=Object.freeze({issuer,id:'group:/fdw-manager-a',version:'1'});
 export const fieldActions=Object.freeze(['UPDATE_FIELD','READ_FIELD_GEOMETRY','READ_SOIL_DOCUMENT','UPLOAD_SOIL_DOCUMENT','CONFIRM_SOIL_DOCUMENT','REQUEST_CROP_REVIEW','READ_CROP_REVIEW']);
 export const hash=x=>createHash('sha256').update(x).digest('hex');
+const stable=v=>{if(v===null||typeof v!=='object')return JSON.stringify(v);if(Array.isArray(v))return '['+v.map(stable).join(',')+']';const o=v;return '{'+Object.keys(o).sort().map(k=>JSON.stringify(k)+':'+stable(o[k])).join(',')+'}';};
+export const digest=v=>hash(stable(v));
 const base='/api/v1/manager/fields', f=base+'/'+field, soil='/api/v1/fields/'+field+'/soil-documents', id='[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}';
-export function managerRoute(method,path){
+// R2 is an explicit local integration mode, not an expansion of existing field grants.
+export const r2FieldActions=Object.freeze(['READ_FIELD_PROGRAM','WRITE_FIELD_PROGRAM','CAPTURE_DECISION_BASIS','READ_DECISION_BASIS','CREATE_PLANNED_SEASON','READ_FIELD_RESOURCES','READ_PRODUCTION_INPUTS','WRITE_PRODUCTION_INPUTS','READ_FIELD_ASSET_ARCHIVE','WRITE_FIELD_ASSET_ARCHIVE','READ_SHARED_RESOURCES','WRITE_SHARED_RESOURCES']);
+// Separate explicit Owner grants, never included in existing default grant arrays.
+const passiveWorkActions=Object.freeze(['READ_FIELD_WORK_RECORD','WRITE_FIELD_WORK_RECORD']);
+const w123Actions=Object.freeze(['READ_FIELD_GEOMETRY','UPDATE_FIELD','READ_SOIL_DOCUMENT','UPLOAD_SOIL_DOCUMENT','CONFIRM_SOIL_DOCUMENT','READ_CROP_REVIEW',...r2FieldActions.filter(x=>!['READ_FIELD_RESOURCES','READ_PRODUCTION_INPUTS','WRITE_PRODUCTION_INPUTS','READ_FIELD_ASSET_ARCHIVE','WRITE_FIELD_ASSET_ARCHIVE','READ_SHARED_RESOURCES','WRITE_SHARED_RESOURCES'].includes(x))]);
+const historyActions=Object.freeze(['READ_HISTORICAL_PRODUCTION','WRITE_HISTORICAL_PRODUCTION']);
+const historyPolicy=p=>p?.r2_historical_production;
+const historyActive=(p,now)=>p.phase==='FIELD'&&historyPolicy(p)?.status==='ACTIVE'&&Date.parse(historyPolicy(p).expires_at)>now;
+export function historicalProductionAllowed(p,a,season,subject,now=Date.now()){
+ const h=historyPolicy(p);return historyActive(p,now)&&h.season_id===season&&h.actions.includes(a?.action)&&a?.field_id===field&&a.actor_id==='fdw_'+subject&&a.mapping_version==='fdw-local-mapping-v1'&&Object.entries(scope).every(([k,v])=>a[k]===v)&&a.valid_until_ms>now&&a.grant_source_ref?.version===String(p.revision)+':'+hash(JSON.stringify(p));
+}
+const w123Policy=p=>p?.r2_w123_test_field;
+const w123Active=p=>p.phase==='FIELD'&&w123Policy(p)?.status==='ACTIVE';
+export function w123ReferenceEnabled(p,a,subject){
+ return w123Active(p)&&a?.field_id===w123Field&&a.actor_id==='fdw_'+subject&&a.mapping_version==='fdw-local-mapping-v1'&&Object.entries(scope).every(([k,v])=>a[k]===v);
+}
+export function managerRoute(method,path,r2=false){
  if(typeof path!=='string'||path.includes('?')||path.includes('%')||path.includes('\\'))return false;
+ if(r2===true){
+  const w=base+'/'+w123Field,ws='/api/v1/fields/'+w123Field+'/soil-documents';
+  if(path===base+'/'+deereField)return method==='PUT';
+  if(path===base+'/'+deereField+'/geometry')return method==='GET';
+  if(path===f+'/work-records')return method==='GET'||method==='POST';
+  if(path===f+'/asset-archive'||path===f+'/shared-resources')return method==='GET'||method==='POST';
+  if(path===f+'/resources')return method==='GET';
+  if(new RegExp('^'+f+'/seasons/'+id+'/production-inputs$').test(path))return method==='GET'||method==='POST';
+  if(new RegExp('^'+f+'/historical-production/'+id+'$').test(path))return method==='GET'||method==='POST';
+  if(path===w)return method==='PUT';
+  if(path===w+'/geometry'||path===w+'/recorded-context'||path===w+'/crop-reviews')return method==='GET';
+  if(path===ws)return method==='GET'||method==='POST';
+  if(new RegExp('^'+ws+'/'+id+'/confirm$').test(path))return method==='POST';
+  if(path===w+'/programs'||new RegExp('^'+w+'/programs/'+id+'/(?:soil-work|production-measures)(?:/'+id+'/feedback)?$').test(path))return method==='GET'||method==='POST';
+  if(new RegExp('^'+w+'/programs/'+id+'$').test(path))return method==='GET'||method==='PUT';
+  if(new RegExp('^'+w+'/programs/'+id+'/water-reference$').test(path))return method==='POST';
+  if(new RegExp('^'+w+'/programs/'+id+'/versions/'+id+'(?:/decision-bases)?$').test(path))return method==='GET';
+  if(path===w+'/decision-bases')return method==='POST';
+  if(new RegExp('^'+w+'/decision-bases/'+id+'$').test(path))return method==='GET';
+  if(path===f+'/recorded-context'||path===f+'/weather-context')return method==='GET';
+  if(path===f+'/programs')return method==='GET'||method==='POST';
+  if(new RegExp('^'+f+'/programs/'+id+'/water-reference$').test(path))return method==='POST';
+  if(new RegExp('^'+f+'/programs/'+id+'$').test(path))return method==='GET'||method==='PUT';
+  if(new RegExp('^'+f+'/programs/'+id+'/(?:soil-work|production-measures)$').test(path))return method==='GET'||method==='POST';
+  if(new RegExp('^'+f+'/programs/'+id+'/(?:soil-work|production-measures)/'+id+'/feedback$').test(path))return method==='GET'||method==='POST';
+  if(new RegExp('^'+f+'/programs/'+id+'/versions/'+id+'$').test(path))return method==='GET';
+  if(new RegExp('^'+f+'/programs/'+id+'/versions/'+id+'/decision-bases$').test(path))return method==='GET';
+  if(path===f+'/decision-bases')return method==='POST';
+  if(new RegExp('^'+f+'/decision-bases/'+id+'$').test(path))return method==='GET';
+ }
  if(path===base)return method==='GET'||method==='POST';
  if(process.env.FOP_B1_NATIVE_TEST_ONLY==='1'&&process.env.GITHUB_REPOSITORY==='liyongshang44-max/farm-decision-workspace'&&process.env.GITHUB_HEAD_REF==='acceptance/fop01b-native-b1-private'){
   if(path===f+'/business-cases')return method==='GET'||method==='POST';
@@ -33,36 +90,73 @@ export function managerRoute(method,path){
  if(new RegExp('^'+f+'/crop-reviews/'+id+'/followups$').test(path))return method==='GET'||method==='POST';
  return false;
 }
-export function createBodyAllowed(body){
- return !!body&&typeof body==='object'&&!Array.isArray(body)&&body.field_id===field&&Object.keys(body).every(k=>['field_id','name','area_ha'].includes(k));
+export function createBodyAllowed(body,r2=false,policy=null){
+ const target=r2===true&&deereActive(policy)&&deerePolicy(policy).create_status==='ACTIVE'?deereField:r2===true&&policy&&w123Active(policy)&&w123Policy(policy).create_status==='ACTIVE'?w123Field:field;
+ return !!body&&typeof body==='object'&&!Array.isArray(body)&&(body.field_id===target||r2===true&&target===field&&policy?.phase==='CREATE'&&policy.create_status==='ACTIVE'&&!Object.hasOwn(body,'field_id'))&&Object.keys(body).every(k=>['field_id','name','area_ha'].includes(k))&&(target!==w123Field||body.area_ha==null&&body.name==='TEST_ONLY 100 ha corn scenario')&&(target!==deereField||body.area_ha==null&&body.name===deereName);
 }
 const same=(a,b)=>!!a&&a.issuer===b.issuer&&a.id===b.id&&a.version===b.version;
-export function validatePolicy(p,subject){
+export function validatePolicy(p,subject,r2=false){
  if(!p||p.schema!=='geox.local-owner-land-grants.e2e01.v1'||p.decision!=='AUTHORIZE_BOUNDED_MANAGER_INTEGRATION'||p.subject!==subject||
  !['REVOKED','ACTIVE'].includes(p.create_status)||!Number.isSafeInteger(p.revision)||p.revision<1||
- !Array.isArray(p.field_grants)||new Set(p.field_grants).size!==p.field_grants.length||!p.field_grants.every(a=>fieldActions.includes(a))||
+ !Array.isArray(p.field_grants)||new Set(p.field_grants).size!==p.field_grants.length||!p.field_grants.every(a=>fieldActions.includes(a)||(r2===true&&(r2FieldActions.includes(a)||passiveWorkActions.includes(a))))||
  !['PREWRITE','CREATE','FIELD'].includes(p.phase)||p.phase==='PREWRITE'&&p.field_grants.length||
  p.phase==='CREATE'&&(p.create_status!=='ACTIVE'||p.field_grants.length)||p.phase==='FIELD'&&p.create_status!=='REVOKED')throw Error('E2E01_OWNER_POLICY_INVALID');
+ const h=historyPolicy(p);
+ if(h!==undefined&&(r2!==true||p.phase!=='FIELD'||!h||typeof h!=='object'||Array.isArray(h)||Object.keys(h).length!==5||h.field_id!==field||typeof h.season_id!=='string'||!new RegExp('^'+id+'$').test(h.season_id)||!['ACTIVE','REVOKED'].includes(h.status)||typeof h.expires_at!=='string'||!Number.isFinite(Date.parse(h.expires_at))||!Array.isArray(h.actions)||new Set(h.actions).size!==h.actions.length||!h.actions.every(x=>historyActions.includes(x))||h.actions.includes('WRITE_HISTORICAL_PRODUCTION')&&!h.actions.includes('READ_HISTORICAL_PRODUCTION')||h.status==='REVOKED'&&h.actions.length))throw Error('E2E01_HISTORICAL_PRODUCTION_POLICY_INVALID');
+ const w=w123Policy(p);
+ if(w!==undefined&&(r2!==true||p.phase!=='FIELD'||p.create_status!=='REVOKED'||!w||typeof w!=='object'||Array.isArray(w)||Object.keys(w).length!==4||w.field_id!==w123Field||!['ACTIVE','REVOKED'].includes(w.status)||!['ACTIVE','REVOKED'].includes(w.create_status)||!Array.isArray(w.field_grants)||new Set(w.field_grants).size!==w.field_grants.length||!w.field_grants.every(x=>w123Actions.includes(x))||w.status==='REVOKED'&&(w.create_status!=='REVOKED'||w.field_grants.length)))throw Error('E2E01_W123_TEST_POLICY_INVALID');
+ const d=deerePolicy(p);
+ if(d!==undefined&&(r2!==true||p.phase!=='FIELD'||p.create_status!=='REVOKED'||!exactKeys(d,['field_id','status','create_status','field_grants','receipt_sha256','geometry_sha256'])||d.field_id!==deereField||!['ACTIVE','REVOKED'].includes(d.status)||!['ACTIVE','REVOKED'].includes(d.create_status)||d.receipt_sha256!==deereReceipt||typeof d.geometry_sha256!=='string'||! /^[a-f0-9]{64}$/.test(d.geometry_sha256)||!Array.isArray(d.field_grants)||new Set(d.field_grants).size!==d.field_grants.length||!d.field_grants.every(x=>deereActions.includes(x))||d.status==='REVOKED'&&(d.create_status!=='REVOKED'||d.field_grants.length)||d.create_status==='ACTIVE'&&w123Active(p)&&w123Policy(p).create_status==='ACTIVE'))throw Error('E2E01_DEERE_TEST_POLICY_INVALID');
  return p;
 }
-export function directory(readPolicy,subject,fieldExists,clock=Date.now){
+export function directory(readPolicy,subject,fieldExists,clock=Date.now,r2=false){
  if(!/^[a-f0-9-]{36}$/.test(subject))throw Error('E2E01_SUBJECT_REQUIRED');
  const load=a=>{
   if(a.issuer!==issuer||a.subject!==subject||a.principal_kind!=='HUMAN'||a.membership_status!=='ACTIVE'||a.mapping_version!=='fdw-local-mapping-v1'||!same(a.canonical_tenant_ref,tenant)||!same(a.membership_ref,membership))return null;
-  const p=validatePolicy(readPolicy(),subject), now=clock();
+  const p=validatePolicy(readPolicy(),subject,r2), now=clock();
   return {p,common:{status:'ACTIVE',issuer,subject,canonical_tenant_ref:tenant,membership_ref:membership,mapping_version:a.mapping_version,source_ref:{issuer:'urn:geox:local-owner:e2e01',id:'explicit-land-grants',version:String(p.revision)+':'+hash(JSON.stringify(p))},checked_at:new Date(now).toISOString(),valid_until:new Date(now+15000).toISOString()}};
  };
  const grant=(d,action,fid)=>({...d.common,...scope,actor_id:'fdw_'+subject,field_id:fid,action});
+ const current=(d,assertion)=>{const next=load(assertion);return next&&next.common.source_ref.version===d.common.source_ref.version?next:null;};
  return {
   async resolveLandGrant({assertion,field_id,action}){
    const d=load(assertion);if(!d)return null;
-   if(action==='CREATE_FIELD')return field_id===null&&['PREWRITE','CREATE'].includes(d.p.phase)&&d.p.create_status==='ACTIVE'?grant(d,action,null):null;
-   return field_id===field&&d.p.phase==='FIELD'&&d.p.field_grants.includes(action)&&await fieldExists()?grant(d,action,field):null;
+   if(action==='CREATE_FIELD'){
+    if(field_id!==null)return null;
+    if(['PREWRITE','CREATE'].includes(d.p.phase)&&d.p.create_status==='ACTIVE'){
+     const g=grant(d,action,null);return r2===true&&d.p.phase==='CREATE'?{...g,create_target_field_id:field}:g;
+    }
+    return r2===true&&((w123Active(d.p)&&w123Policy(d.p).create_status==='ACTIVE')||(deereActive(d.p)&&deerePolicy(d.p).create_status==='ACTIVE'))?grant(d,action,null):null;
+   }
+   if(passiveWorkActions.includes(action)){
+    if(r2!==true||field_id!==field||d.p.phase!=='FIELD'||!d.p.field_grants.includes(action)||!await fieldExists(field))return null;
+    const next=load(assertion);return next&&next.common.source_ref.version===d.common.source_ref.version&&next.p.phase==='FIELD'&&next.p.field_grants.includes(action)?grant(next,action,field):null;
+   }
+   if(field_id===deereField&&r2===true&&deereActive(d.p)){
+    if(!deerePolicy(d.p).field_grants.includes(action)||!await fieldExists(deereField))return null;
+    const next=load(assertion);return next&&next.common.source_ref.version===d.common.source_ref.version&&deereActive(next.p)?grant(next,action,deereField):null;
+   }
+   if(field_id===w123Field&&r2===true&&w123Active(d.p)){
+    if(!w123Policy(d.p).field_grants.includes(action)||!await fieldExists(w123Field))return null;
+    const next=current(d,assertion);return next&&w123Active(next.p)&&w123Policy(next.p).field_grants.includes(action)?grant(next,action,w123Field):null;
+   }
+   if(historyActions.includes(action)){
+    if(field_id!==field||!historyActive(d.p,clock())||!historyPolicy(d.p).actions.includes(action)||!await fieldExists(field))return null;
+    const next=load(assertion);if(!next||next.common.source_ref.version!==d.common.source_ref.version||!historyActive(next.p,clock()))return null;
+    const g=grant(next,action,field);return {...g,valid_until:new Date(Math.min(Date.parse(g.valid_until),Date.parse(historyPolicy(next.p).expires_at))).toISOString()};
+   }
+   if(field_id!==field||d.p.phase!=='FIELD'||!d.p.field_grants.includes(action)||!await fieldExists(field))return null;
+   const next=current(d,assertion);return next&&next.p.phase==='FIELD'&&next.p.field_grants.includes(action)?grant(next,action,field):null;
   },
   async resolveLandInventory({assertion}){
    const d=load(assertion);if(!d)return null;
-   const grants=d.p.phase==='FIELD'&&d.p.field_grants.includes('READ_FIELD_GEOMETRY')&&await fieldExists()?[grant(d,'READ_FIELD_GEOMETRY',field)]:[];
-   return {...d.common,purpose:'LIST_MANAGED_FIELDS',grants};
+   const fields=[];
+   if(d.p.phase==='FIELD'&&d.p.field_grants.includes('READ_FIELD_GEOMETRY')&&await fieldExists(field))fields.push(field);
+   if(r2===true&&w123Active(d.p)&&w123Policy(d.p).field_grants.includes('READ_FIELD_GEOMETRY')&&await fieldExists(w123Field))fields.push(w123Field);
+   if(r2===true&&deereActive(d.p)&&deerePolicy(d.p).field_grants.includes('READ_FIELD_GEOMETRY')&&await fieldExists(deereField))fields.push(deereField);
+   // A single revision must cover the entire inventory, including empty results.
+   const next=current(d,assertion);if(!next)return null;
+   return {...next.common,purpose:'LIST_MANAGED_FIELDS',grants:fields.map(fid=>grant(next,'READ_FIELD_GEOMETRY',fid))};
   }
  };
 }
@@ -106,4 +200,376 @@ export function cookObserveDirectory(readPolicy,subject,fieldExists,clock=Date.n
    return [{...cookScope,dataset_id:d.dataset_id,source_use_policy_ref:d.source_use_policy_ref,approval_ref:d.approval_ref,customer_visible:true,permission:d.permission,expires_at:new Date(Math.min(Date.parse(p.land.expires_at),Date.parse(d.expires_at))).toISOString()}];
   }
  };
+}
+
+// Owner-opened independent customer, explicitly local TEST_ONLY. The existing
+// IdP owns account creation; no caller-supplied subject, tenant or field id.
+const customerUuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
+export const customerWorkspaceActions=Object.freeze(['READ_FIELD_GEOMETRY','UPDATE_FIELD','READ_SOIL_DOCUMENT','UPLOAD_SOIL_DOCUMENT','CONFIRM_SOIL_DOCUMENT','READ_CROP_REVIEW','REQUEST_CROP_REVIEW',...r2FieldActions,...passiveWorkActions]);
+// Backward-compatible representation of the same independent source approvals.
+// A list grants nothing by itself: each existing approval is checked separately.
+const publicEnvironmentSources=p=>Array.isArray(p?.r2_public_environment_source)?p.r2_public_environment_source:p?.r2_public_environment_source==null?[]:[p.r2_public_environment_source];
+export function customerWorkspaceProfile(p,subject){
+ const keys=['schema','decision','subject','farm_name','revision','status','create_status','field_grants','approval_ref','expires_at'];
+ if(p&&Object.hasOwn(p,'r2_field_weather_source'))keys.push('r2_field_weather_source');
+ if(p&&Object.hasOwn(p,'r2_s2_reference_display'))keys.push('r2_s2_reference_display');
+ if(p&&Object.hasOwn(p,'r2_s2_incremental_display'))keys.push('r2_s2_incremental_display');
+ if(p&&Object.hasOwn(p,'r2_production_science_sources'))keys.push('r2_production_science_sources');
+ if(p&&Object.hasOwn(p,'r2_public_environment_source'))keys.push('r2_public_environment_source');
+ if(!exactKeys(p,keys)||
+ p.schema!=='geox.local-owner-customer-workspace.v1'||p.decision!=='AUTHORIZE_INDEPENDENT_CUSTOMER_TEST_ONLY'||
+ typeof subject!=='string'||!customerUuid.test(subject)||p.subject!==subject||
+ typeof p.farm_name!=='string'||!p.farm_name.trim()||p.farm_name.trim()!==p.farm_name||p.farm_name.length>128||/[\x00-\x1f]/.test(p.farm_name)||
+ !Number.isSafeInteger(p.revision)||p.revision<1||!['ACTIVE','REVOKED'].includes(p.status)||!['ACTIVE','REVOKED'].includes(p.create_status)||
+ !Array.isArray(p.field_grants)||new Set(p.field_grants).size!==p.field_grants.length||!p.field_grants.every(x=>customerWorkspaceActions.includes(x))||
+ p.field_grants.some(x=>x!=='READ_FIELD_GEOMETRY')&&!p.field_grants.includes('READ_FIELD_GEOMETRY')||
+ p.status==='REVOKED'&&(p.create_status!=='REVOKED'||p.field_grants.length)||
+ typeof p.approval_ref!=='string'||!new RegExp('^'+id+'$').test(p.approval_ref)||!cookExpiry(p.expires_at))throw Error('CUSTOMER_WORKSPACE_POLICY_INVALID');
+ const key=hash('geox.customer.workspace.v1|'+issuer+'|'+subject).slice(0,32);
+ const requiredGroup='/fdw-customer-'+subject;
+ const w=p.r2_field_weather_source;
+ const weatherKeys=['status','provider','field_id','boundary_sha256','boundary_version','valid_until'];
+ const hex64=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
+ const sourceCommon=w=>['ACTIVE','REVOKED'].includes(w.status)&&w.field_id==='field_customer_'+key&&hex64(w.boundary_sha256)&&typeof w.boundary_version==='string'&&/^\d+$/.test(w.boundary_version)&&cookExpiry(w.valid_until)&&Date.parse(w.valid_until)<=Date.parse(p.expires_at)&&(w.status!=='ACTIVE'||p.status==='ACTIVE'&&p.field_grants.includes('READ_FIELD_GEOMETRY'));
+ const approved=v=>typeof v==='string'&&new RegExp('^'+id+'$').test(v);
+ // Explicit independent source-use approval may cover the currently saved
+ // boundary of this authorized field, without an engineer pinning every revision.
+ // It is not implied by land READ, a provider key, or legacy exact approval.
+ const automaticWeather=w&&exactKeys(w,['status','provider','field_id','boundary_mode','approval_ref','valid_until'])&&w.provider==='OPEN_METEO_CUSTOMER_GRID'&&w.boundary_mode==='CURRENT_SAVED_BOUNDARY'&&['ACTIVE','REVOKED'].includes(w.status)&&w.field_id==='field_customer_'+key&&approved(w.approval_ref)&&w.approval_ref!==p.approval_ref&&cookExpiry(w.valid_until)&&Date.parse(w.valid_until)<=Date.parse(p.expires_at)&&(w.status!=='ACTIVE'||p.status==='ACTIVE'&&p.field_grants.includes('READ_FIELD_GEOMETRY'));
+ if(Object.hasOwn(p,'r2_field_weather_source')&&(!w||!(automaticWeather||sourceCommon(w)&&(w.provider==='KNMI_RETAINED_POINT_FORECAST'&&exactKeys(w,[...weatherKeys,'source_sha256'])&&hex64(w.source_sha256)||w.provider==='OPEN_METEO_CUSTOMER_GRID'&&exactKeys(w,[...weatherKeys,'approval_ref'])&&approved(w.approval_ref)))))throw Error('CUSTOMER_WEATHER_SOURCE_INVALID');
+ const s2=p.r2_s2_reference_display;
+ if(Object.hasOwn(p,'r2_s2_reference_display')&&(!exactKeys(s2,['status','field_id','boundary_sha256','boundary_version','receipt_sha256s','approval_ref','valid_until'])||!sourceCommon(s2)||!approved(s2.approval_ref)||!Array.isArray(s2.receipt_sha256s)||s2.receipt_sha256s.length<1||s2.receipt_sha256s.length>2||!s2.receipt_sha256s.every(hex64)||new Set(s2.receipt_sha256s).size!==s2.receipt_sha256s.length))throw Error('CUSTOMER_S2_SOURCE_INVALID');
+ const incremental=p.r2_s2_incremental_display;
+ if(Object.hasOwn(p,'r2_s2_incremental_display')&&(Object.hasOwn(p,'r2_s2_reference_display')||!exactKeys(incremental,['status','field_id','boundary_sha256','boundary_version','approval_ref','valid_until','provider'])||incremental.provider!=='CDSE_S2_UNSEEDED_INCREMENTAL'||!sourceCommon(incremental)||!approved(incremental.approval_ref)))throw Error('CUSTOMER_S2_INCREMENTAL_SOURCE_INVALID');
+ // Existing provider-specific approvals can coexist. Never infer one
+ // provider's authority from another, or from the customer's land access.
+ const envs=publicEnvironmentSources(p),envApprovalRefs=new Set(),envProviders=new Set();
+ if(Object.hasOwn(p,'r2_public_environment_source')){
+  if(!envs.length||envs.length>2)throw Error('CUSTOMER_PUBLIC_ENVIRONMENT_SOURCE_INVALID');
+  for(const env of envs){
+   if(!exactKeys(env,['status','provider','approval_ref','valid_until'])||!['BRO_PUBLIC_REGIONAL_SOIL','ISRIC_SOILGRIDS_WCS'].includes(env.provider)||!['ACTIVE','REVOKED'].includes(env.status)||!approved(env.approval_ref)||[p.approval_ref,w?.approval_ref,s2?.approval_ref,incremental?.approval_ref].includes(env.approval_ref)||envApprovalRefs.has(env.approval_ref)||envProviders.has(env.provider)||!cookExpiry(env.valid_until)||Date.parse(env.valid_until)>Date.parse(p.expires_at)||env.status==='ACTIVE'&&(p.status!=='ACTIVE'||!p.field_grants.includes('READ_FIELD_GEOMETRY')))throw Error('CUSTOMER_PUBLIC_ENVIRONMENT_SOURCE_INVALID');
+   envApprovalRefs.add(env.approval_ref);envProviders.add(env.provider);
+  }
+ }
+ // Existing Owner policy, separately approved retained scientific inputs. A land,
+ // weather or display approval is not a scientific source-use approval.
+ if(Object.hasOwn(p,'r2_production_science_sources')){
+  const rows=p.r2_production_science_sources,seen=new Set(),current=new Set();
+  if(!Array.isArray(rows)||rows.length>32)throw Error('CUSTOMER_PRODUCTION_SCIENCE_SOURCE_INVALID');
+  for(const g of rows){
+   if(!exactKeys(g,['status','mode','field_id','season_id','boundary_sha256','boundary_version','source_sha256','approval_ref','valid_until'])||
+      !sourceCommon(g)||!['CURRENT','RETAINED'].includes(g.mode)||!approved(g.season_id)||!hex64(g.source_sha256)||!approved(g.approval_ref)||
+      [p.approval_ref,w?.approval_ref,s2?.approval_ref,incremental?.approval_ref].includes(g.approval_ref)||envApprovalRefs.has(g.approval_ref)||
+      g.status==='ACTIVE'&&!['READ_FIELD_PROGRAM','READ_PRODUCTION_INPUTS','READ_DECISION_BASIS'].every(x=>p.field_grants.includes(x))||
+      seen.has(g.season_id+':'+g.source_sha256)||g.status==='ACTIVE'&&g.mode==='CURRENT'&&current.has(g.season_id))throw Error('CUSTOMER_PRODUCTION_SCIENCE_SOURCE_INVALID');
+   seen.add(g.season_id+':'+g.source_sha256);if(g.status==='ACTIVE'&&g.mode==='CURRENT')current.add(g.season_id);
+  }
+ }
+ const makeRef=x=>Object.freeze({issuer,id:x,version:'1'});
+ return Object.freeze({subject,farm_name:p.farm_name,requiredGroup,tenantRef:makeRef('fdw-local-customer-'+key),organizationRef:makeRef('fdw-local-customer-org-'+key),membershipRef:makeRef('group:'+requiredGroup),scope:Object.freeze({tenant_id:'tenant_customer_'+key,project_id:'farm_customer_'+key,group_id:'group_customer_'+key}),field_id:'field_customer_'+key});
+}
+// Existing independently selected sources only. Land READ is not external source-use permission.
+export function customerWorkspaceWeatherSelection(p,subject,b,clock=Date.now,regionHint=null){
+ const profile=customerWorkspaceProfile(p,subject),s=p.r2_field_weather_source,now=clock();
+ if(!Number.isFinite(now)||p.status!=='ACTIVE'||Date.parse(p.expires_at)<=now||!p.field_grants.includes('READ_FIELD_GEOMETRY')||s?.status!=='ACTIVE'||Date.parse(s.valid_until)<=now||!b||b.field_id!==profile.field_id||!Object.entries(profile.scope).every(([k,v])=>b[k]===v))return null;
+ // A retained KNMI point pair is a Netherlands service, not an automatic
+ // substitute for any authorized field outside its supported region.
+ if(s.provider==='KNMI_RETAINED_POINT_FORECAST'&&(regionHint?.country_code!=='NL'||regionHint.semantics!=='COARSE_REGION_ROUTING_HINT_NOT_JURISDICTION_OR_AGRONOMIC_APPLICABILITY'||regionHint.scientific_qualification!=='NOT_ESTABLISHED'||regionHint.action_authority!==false||typeof regionHint.source_sha256!=='string'||!(/^[a-f0-9]{64}$/).test(regionHint.source_sha256)))return null;
+ if(s.boundary_mode==='CURRENT_SAVED_BOUNDARY'){
+  if(typeof b.updated_ts_ms!=='string'||!/^\d+$/.test(b.updated_ts_ms)||typeof b.boundary_sha256!=='string'||!(/^[a-f0-9]{64}$/).test(b.boundary_sha256))return null;
+  // Only trusted server PG binding is passed to this selector. Bind the
+  // runtime selection to that exact version; never persist a new grant here.
+  return {...s,boundary_sha256:b.boundary_sha256,boundary_version:b.updated_ts_ms};
+ }
+ if(s.boundary_sha256!==b.boundary_sha256||s.boundary_version!==b.updated_ts_ms)return null;
+ return s;
+}
+export function customerWorkspacePublicEnvironmentSelection(p,subject,a,b,clock=Date.now,provider){
+ const profile=customerWorkspaceProfile(p,subject),sources=publicEnvironmentSources(p),now=clock();
+ // Legacy single-source callers retain exact semantics; a multi-source
+ // policy is never resolved by array order or a different provider's grant.
+ const s=provider===undefined&&sources.length===1?sources[0]:sources.find(x=>x.provider===provider);
+ const allowedAction=a?.action==='READ_FIELD_GEOMETRY'||['CAPTURE_DECISION_BASIS','READ_DECISION_BASIS'].includes(a?.action);
+ if(!Number.isFinite(now)||p.status!=='ACTIVE'||Date.parse(p.expires_at)<=now||!p.field_grants.includes('READ_FIELD_GEOMETRY')||s?.status!=='ACTIVE'||Date.parse(s.valid_until)<=now||!a||!allowedAction||a.actor_id!=='fdw_'+subject||a.mapping_version!=='fdw-local-mapping-v1'||a.field_id!==profile.field_id||!b||b.field_id!==profile.field_id||!Object.entries(profile.scope).every(([k,v])=>a[k]===v&&b[k]===v)||!Number.isFinite(a.valid_until_ms)||a.valid_until_ms<=now||typeof b.updated_ts_ms!=='string'||!/^\d+$/.test(b.updated_ts_ms)||typeof b.boundary_sha256!=='string'||!(/^[a-f0-9]{64}$/).test(b.boundary_sha256))return null;
+ return {...s,boundary_version:b.updated_ts_ms,boundary_sha256:b.boundary_sha256};
+}
+export function customerWorkspaceS2Selection(p,subject,a,clock=Date.now){
+ const profile=customerWorkspaceProfile(p,subject),s=p.r2_s2_incremental_display??p.r2_s2_reference_display,now=clock();
+ if(!Number.isFinite(now)||p.status!=='ACTIVE'||Date.parse(p.expires_at)<=now||!p.field_grants.includes('READ_FIELD_GEOMETRY')||s?.status!=='ACTIVE'||Date.parse(s.valid_until)<=now||!a||a.actor_id!=='fdw_'+subject||a.mapping_version!=='fdw-local-mapping-v1'||a.field_id!==profile.field_id||!Object.entries(profile.scope).every(([k,v])=>a[k]===v)||!Number.isFinite(a.valid_until_ms)||a.valid_until_ms<=now)return null;
+ return s;
+}
+// Resolve the existing ProductionScienceReaderV1 port using independently
+// approved retained source records. This is a local source adapter, not a
+// source producer, calibration authority or approval issuer.
+export function createCustomerProductionScienceReader({siteFromWorkbench=false,readPolicy,subject,readBundle,readBoundary,readRegionalSoilGrid,assertAuthority,clock=Date.now,rejectSource=()=>{throw Error('CUSTOMER_PRODUCTION_SCIENCE_SOURCE_NOT_CURRENT');}}){
+ const bundleRole='independent.source_bundle',boundaryRole='independent.field_boundary';
+ const deny=(code='CUSTOMER_PRODUCTION_SCIENCE_SOURCE_NOT_CURRENT')=>rejectSource(code);
+ const regionRole='independent.region_hint',soilGridRole='independent.public_soil_grid_reference';
+ const sha=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
+ const time=v=>typeof v==='string'&&Number.isFinite(Date.parse(v))&&new Date(v).toISOString()===v;
+ const isRecord=v=>v&&typeof v==='object'&&!Array.isArray(v);
+ const pick=(a,p,mode,selection)=>{
+  const policy=readPolicy(),profile=customerWorkspaceProfile(policy,subject),now=clock();
+  const sc={...profile.scope,field_id:profile.field_id};
+  if(!Number.isFinite(now)||policy.status!=='ACTIVE'||Date.parse(policy.expires_at)<=now||
+     !a||a.actor_id!=='fdw_'+subject||a.mapping_version!=='fdw-local-mapping-v1'||!Number.isFinite(a.valid_until_ms)||a.valid_until_ms<=now||
+     !['CAPTURE_DECISION_BASIS','READ_DECISION_BASIS'].includes(a.action)||!policy.field_grants.includes(a.action)||
+     !p?.payload||!Object.entries(sc).every(([k,v])=>a[k]===v&&p.payload[k]===v))deny();
+  const rows=(policy.r2_production_science_sources??[]).filter(g=>g.status==='ACTIVE'&&Date.parse(g.valid_until)>now&&g.season_id===p.payload.season_id);
+  const pin=mode==='REPLAY'?selection?.find(x=>x.role===bundleRole):null;
+  const g=mode==='REPLAY'?rows.find(x=>pin?.ref==='sha256:'+x.source_sha256&&pin.sha256===x.source_sha256):rows.find(x=>x.mode==='CURRENT');
+  return {g,sc};
+ };
+ const publicSourceConfigured=()=>{
+  return publicEnvironmentSources(readPolicy()).some(source=>source?.status==='ACTIVE'&&source.provider==='ISRIC_SOILGRIDS_WCS');
+ };
+ const publicSelectionFor=(a,b)=>{
+  if(!b)return null;
+  return customerWorkspacePublicEnvironmentSelection(readPolicy(),subject,a,b,clock,'ISRIC_SOILGRIDS_WCS');
+ };
+ const validateRegionalSoilContext=(ctx,sc,p,evidence,b,publicSelection)=>{
+  const expectedScope={...sc,season_id:p.payload.season_id},records=ctx?.records;
+  // Regional display context may be fetched during this read, after the
+  // immutable agronomic evidence cutoff. Its actual retrieval time is
+  // bounded by the current clock here and the final DB decision time at capture.
+  const observedAt=clock();
+  if(!Number.isFinite(observedAt)||observedAt<Date.parse(evidence.decision_cutoff)||
+     !isRecord(ctx)||ctx.source!=='ISRIC_SOILGRIDS_WCS'||ctx.license!=='CC BY 4.0'||
+     ctx.admissibility!=='REGIONAL_MODEL_CONTEXT_ONLY_NOT_DECISION_QUALIFIED'||
+     ctx.decision_use!=='CONTEXT_ONLY_NO_PARAMETER_PROMOTION'||
+     !exactKeys(ctx.scope,Object.keys(expectedScope))||!Object.entries(expectedScope).every(([k,v])=>ctx.scope[k]===v)||
+     ctx.season_id!==p.payload.season_id||ctx.boundary_sha256!==b?.boundary_sha256||
+     ctx.boundary_version!==b?.boundary_version||ctx.geometry_sha256!==b?.geometry_sha256||
+     digest(ctx.region_hint??null)!==digest(b?.region_hint??null)||
+     ctx.source_selection_sha256!==digest(publicSelection)||
+     ctx.raw_retention!=='NOT_RETAINED_DISPLAY_ONLY'||
+     ctx.spatial_support!=='PUBLIC_MODEL_GRID_CELL_NOT_PARCEL_COVERAGE'||
+     ctx.field_measurement!==false||ctx.root_zone_equivalence!==false||
+     ctx.calibrated_hydraulic_parameters!==false||ctx.scientific_qualification!=='NOT_ESTABLISHED'||
+     ctx.action_authority!==false||
+     ctx.hydraulic_parameter_mapping!=='NOT_ESTABLISHED_PRESSURE_RETENTION_IS_NOT_ROOT_ZONE_FC_PWP'||
+     ctx.uncertainty!=='NOT_QUANTIFIED_MEAN_ONLY'||
+     !sha(ctx.boundary_sha256)||!sha(ctx.geometry_sha256)||!sha(ctx.source_selection_sha256)||
+     !isRecord(ctx.query_point)||!Number.isFinite(ctx.query_point.longitude)||!Number.isFinite(ctx.query_point.latitude)||
+     ctx.native_crs!=='http://www.opengis.net/def/crs/EPSG/0/152160'||
+     !time(ctx.source_display_valid_until)||ctx.source_display_valid_until!==new Date(Date.parse(publicSelection.valid_until)).toISOString()||
+     Date.parse(ctx.source_display_valid_until)<=observedAt||
+     !Array.isArray(records)||records.length!==7||records.some(x=>!isRecord(x)||x.source_class!=='MODEL_ESTIMATE'||
+       !['phh2o','wv003','wv1500'].includes(x.property)||!sha(String(x.source_sha256??'').replace(/^sha256:/,''))||
+       !Number.isFinite(x.value)||typeof x.coverage_id!=='string'||typeof x.unit!=='string'||
+       !Number.isFinite(x.depth_top_cm)||!Number.isFinite(x.depth_bottom_cm)||
+       typeof x.source_url!=='string'||!x.source_url.startsWith('https://maps.isric.org/mapserv?')||
+       !time(x.retrieved_at)||Date.parse(x.retrieved_at)>observedAt))
+    deny('CUSTOMER_PRODUCTION_SCIENCE_SOILGRID_CONTEXT_INVALID');
+  const h=digest(ctx);
+  return {role:soilGridRole,ref:'sha256:'+h,sha256:h};
+ };
+ return async(a,p,evidence,trace,mode,selection)=>{
+  if(!['CAPTURE','CURRENT','REPLAY'].includes(mode))deny();
+  const {g,sc}=pick(a,p,mode,selection);
+  if(!time(evidence?.decision_cutoff)||evidence.program_fact_id!==p.fact_id||evidence.season_id!==p.payload.season_id||
+     !exactKeys(evidence.scope,Object.keys(sc))||!Object.entries(sc).every(([k,v])=>evidence.scope[k]===v))deny();
+  // Resolve globally reusable regional knowledge from the saved boundary.
+  // A per-field private science bundle is optional, not a prerequisite.
+  if(!g){
+   if(typeof readBoundary!=='function')return null;
+   if(mode==='REPLAY'){
+    // A retained private bundle must not fall back to automatic routing when revoked.
+    if((selection??[]).some(x=>x?.role===bundleRole))return null;
+    const autoRoles=(selection??[]).filter(x=>[boundaryRole,regionRole,'sowing.site','nitrogen.site','phosphorus_potassium.site'].includes(x?.role)||String(x?.role??'').startsWith('independent.knowledge_source.'));
+    if(autoRoles.length){
+     const auto=replayGeoxProductionScienceSiteContextV1({scope:sc,season_id:p.payload.season_id,crop_code:p.payload.crop_code,product_type:evidence.product_type,evidence,selection:autoRoles});
+     const pins=(selection??[]).filter(x=>x?.role===soilGridRole);
+     if(pins.length>1)deny('CUSTOMER_PRODUCTION_SCIENCE_SOILGRID_SELECTION_INVALID');
+     let boundary=null,publicSelection=null;
+     if(pins.length){
+      if(!sha(pins[0].sha256)||pins[0].ref!=='sha256:'+pins[0].sha256)deny('CUSTOMER_PRODUCTION_SCIENCE_SOILGRID_SELECTION_INVALID');
+      if(!publicSourceConfigured())return null;
+      boundary=await readBoundary(sc);publicSelection=publicSelectionFor(a,boundary);if(!publicSelection)return null;
+     }
+     // The retained Basis supplies and verifies the original regional context.
+     // Replay checks the current independent grant; it never refetches a grid cell.
+     const resolvedSelection=[...auto.selection,...pins];
+     if(digest(resolvedSelection)!==digest(selection))deny('CUSTOMER_PRODUCTION_SCIENCE_REPLAY_SELECTION_CHANGED');
+     const assertCurrent=()=>{assertAuthority(a);if(pick(a,p,mode,selection).g)deny();if(publicSelection){const current=publicSelectionFor(a,boundary);if(!current||digest(current)!==digest(publicSelection))deny();}};
+     assertCurrent();
+     return {inputs:auto.inputs,selection:resolvedSelection,assertCurrent};
+    }
+    // Legacy regional SoilGrids-only Basis replay remains unchanged.
+    const pins=(selection??[]).filter(x=>x?.role===soilGridRole);
+    if(!pins.length)return null;
+    if(pins.length!==1||selection.length!==1||!sha(pins[0].sha256)||pins[0].ref!=='sha256:'+pins[0].sha256)deny('CUSTOMER_PRODUCTION_SCIENCE_SOILGRID_SELECTION_INVALID');
+    if(!publicSourceConfigured())return null;
+    const boundary=await readBoundary(sc),publicSelection=publicSelectionFor(a,boundary);if(!publicSelection)return null;
+    const assertCurrent=()=>{assertAuthority(a);const current=publicSelectionFor(a,boundary);if(!current||digest(current)!==digest(publicSelection))deny();};
+    assertCurrent();return {inputs:{},selection:[pins[0]],assertCurrent};
+   }
+   const boundary=await readBoundary(sc);if(!boundary)return null;
+   // In the integrated workbench the authorized PG reader owns the site overlay.
+   // Keep the independent public soil grant and the boundary recheck here.
+   const auto=siteFromWorkbench?{inputs:{},selection:[]}:buildGeoxProductionScienceSiteContextV1({scope:sc,season_id:p.payload.season_id,crop_code:p.payload.crop_code,product_type:evidence.product_type,boundary,issued_at:evidence.decision_cutoff});
+   let regionalSoilContext=null,soilGridPin=null,publicSelection=null;
+   if(publicSourceConfigured()&&readRegionalSoilGrid){
+    publicSelection=publicSelectionFor(a,boundary);
+    if(publicSelection){regionalSoilContext=await readRegionalSoilGrid(a,p,boundary);if(regionalSoilContext)soilGridPin=validateRegionalSoilContext(regionalSoilContext,sc,p,evidence,boundary,publicSelection);}
+   }
+   const latestBoundary=await readBoundary(sc);
+   if(!latestBoundary||latestBoundary.boundary_version!==boundary.boundary_version||latestBoundary.boundary_sha256!==boundary.boundary_sha256||latestBoundary.geometry_sha256!==boundary.geometry_sha256||digest(latestBoundary.region_hint??null)!==digest(boundary.region_hint??null))deny(publicSelection?'CUSTOMER_PRODUCTION_SCIENCE_SOILGRID_BOUNDARY_CHANGED':'CUSTOMER_PRODUCTION_SCIENCE_BOUNDARY_CHANGED');
+   if(publicSelection){const latestSelection=publicSelectionFor(a,latestBoundary);if(!latestSelection||digest(latestSelection)!==digest(publicSelection))deny('CUSTOMER_PRODUCTION_SCIENCE_SOILGRID_BOUNDARY_CHANGED');}
+   if(siteFromWorkbench&&!soilGridPin){assertAuthority(a);if(pick(a,p,mode,selection).g)deny();return null;}
+   const resolvedSelection=[...auto.selection,...(soilGridPin?[soilGridPin]:[])];
+   const assertCurrent=()=>{assertAuthority(a);if(pick(a,p,mode,selection).g)deny();};
+   assertCurrent();
+   return {inputs:{...auto.inputs,...(regionalSoilContext?{regional_soil_context:regionalSoilContext}:{})},selection:resolvedSelection,assertCurrent};
+  }
+  const checkBoundary=async()=>{
+   if(mode==='REPLAY')return null;
+   const b=await readBoundary(sc);
+   if(!b||b.boundary_sha256!==g.boundary_sha256||b.boundary_version!==g.boundary_version)deny();
+   return b;
+  };
+  let regionalPublicSelection=null,regionalPublicBoundary=null,regionalPublicRequired=false;
+  let soilGridPin=null,regionalSoilContext=null;
+  const assertCurrent=()=>{
+   assertAuthority(a);
+   const current=pick(a,p,mode,selection).g;
+   if(!current||JSON.stringify(current)!==JSON.stringify(g))deny();
+   const bytes=readBundle(g.source_sha256);
+   if(!bytes||bytes.length<1||bytes.length>262144||hash(bytes)!==g.source_sha256)deny();
+   if(regionalPublicRequired){
+    const currentPublic=publicSelectionFor(a,regionalPublicBoundary);
+    if(!currentPublic||digest(currentPublic)!==digest(regionalPublicSelection))deny();
+   }
+  };
+  const boundary=await checkBoundary();assertCurrent();
+  const bytes=readBundle(g.source_sha256);
+  if(!bytes||hash(bytes)!==g.source_sha256)deny();
+  let bundle;try{bundle=JSON.parse(bytes.toString('utf8'));}catch{deny();}
+  if(!exactKeys(bundle,['scope','season_id','boundary_sha256','boundary_version','inputs','selection'])||!exactKeys(bundle.scope,Object.keys(sc))||!Object.entries(sc).every(([k,v])=>bundle.scope[k]===v)||bundle.season_id!==p.payload.season_id||bundle.boundary_sha256!==g.boundary_sha256||bundle.boundary_version!==g.boundary_version||!isRecord(bundle.inputs)||!Array.isArray(bundle.selection)||
+     Object.keys(bundle.inputs).some(k=>!['sowing','nitrogen','phosphorus_potassium'].includes(k))||
+     JSON.stringify(bundle.inputs).includes('ISOLATED_FIXTURE'))deny();
+  // Irrigation remains on the existing exact MCFT-pair path; no aggregate
+  // forecast, satellite mean, historical fixture or weather display substitutes.
+  const refs=[];
+  const add=(role,x)=>{
+   if(x==null)return;
+   if(!isRecord(x)||!exactKeys(x.scope,Object.keys(sc))||!Object.entries(sc).every(([k,v])=>x.scope[k]===v)||
+      x.season_id!==p.payload.season_id||typeof x.fact_id!=='string'||!new RegExp('^'+id+'$').test(x.fact_id??'')||!sha(x.content_sha256)||
+      !time(x.issued_at)||x.issued_at>evidence.decision_cutoff)deny();
+   refs.push({role,ref:x.fact_id,sha256:x.content_sha256});
+  };
+  const groups={sowing:['site','seed_quality','conditions'],nitrogen:['site','history','soil','credits','stage','fertilizer'],phosphorus_potassium:['site','soil','inputs','grain_analysis','p_fertilizer']};
+  for(const [group,keys] of Object.entries(groups)){
+   const value=bundle.inputs[group];if(value===undefined)continue;
+   if(!isRecord(value)||Object.keys(value).some(k=>!keys.includes(k)))deny();
+   for(const k of keys){
+    if(k==='conditions'){
+     const rows=value[k]??[];if(!Array.isArray(rows)||rows.length>72||rows.some(x=>!x||x.evidence_kind!=='FIELD_FORECAST'))deny();
+     rows.forEach((x,i)=>add(group+'.conditions.'+i,x));
+    }else add(group+'.'+k,value[k]);
+   }
+  }
+  if(!refs.length||bundle.selection.length!==refs.length||refs.some(r=>bundle.selection.filter(x=>exactKeys(x,['role','ref','sha256'])&&x.role===r.role&&x.ref===r.ref&&x.sha256===r.sha256).length!==1))deny();
+  const siteRegions=Object.entries(bundle.inputs).flatMap(([group,value])=>{
+   if(!isRecord(value)||value.site==null)return [];
+   if(!isRecord(value.site)||typeof value.site.region!=='string'||!value.site.region.trim())deny('CUSTOMER_PRODUCTION_SCIENCE_REGION_UNRESOLVED');
+   return [value.site.region];
+  });
+  let regionPin=null;
+  if(mode==='REPLAY'){
+   const pins=(selection??[]).filter(x=>x?.role===regionRole);
+   if(pins.length>1)deny('CUSTOMER_PRODUCTION_SCIENCE_REGION_SELECTION_INVALID');
+   if(pins.length===1){
+    const country=/^country:([A-Z]{2})$/.exec(String(pins[0].ref??''))?.[1];
+    if(!country||!sha(pins[0].sha256)||siteRegions.some(r=>r!==country))deny('CUSTOMER_PRODUCTION_SCIENCE_REGION_MISMATCH');
+    regionPin=pins[0];
+   }
+   // Legacy Basis replay without a region pin remains byte-for-byte replayable;
+   // new captures below always pin country-level applicability.
+  }else if(siteRegions.length){
+   const hint=boundary?.region_hint;
+   if(!isRecord(hint)||! /^[A-Z]{2}$/.test(hint.country_code??'')||!sha(hint.source_sha256)||
+      hint.semantics!=='COARSE_REGION_ROUTING_HINT_NOT_JURISDICTION_OR_AGRONOMIC_APPLICABILITY'||
+      hint.scientific_qualification!=='NOT_ESTABLISHED'||hint.action_authority!==false)
+    deny('CUSTOMER_PRODUCTION_SCIENCE_REGION_UNRESOLVED');
+   if(siteRegions.some(r=>! /^[A-Z]{2}$/.test(r)))deny('CUSTOMER_PRODUCTION_SCIENCE_SUBNATIONAL_REGION_NOT_VERIFIED');
+   if(siteRegions.some(r=>r!==hint.country_code))deny('CUSTOMER_PRODUCTION_SCIENCE_REGION_MISMATCH');
+   regionPin={role:regionRole,ref:'country:'+hint.country_code,sha256:hint.source_sha256};
+  }
+  if(mode==='REPLAY'){
+   const pins=(selection??[]).filter(x=>x?.role===soilGridRole);
+   if(pins.length>1)deny('CUSTOMER_PRODUCTION_SCIENCE_SOILGRID_SELECTION_INVALID');
+   if(pins.length===1){
+    if(!sha(pins[0].sha256)||pins[0].ref!=='sha256:'+pins[0].sha256)deny('CUSTOMER_PRODUCTION_SCIENCE_SOILGRID_SELECTION_INVALID');
+    soilGridPin=pins[0];
+    if(!publicSourceConfigured()||typeof readBoundary!=='function')deny();
+    regionalPublicBoundary=await readBoundary(sc);
+    regionalPublicSelection=publicSelectionFor(a,regionalPublicBoundary);
+    if(!regionalPublicSelection)deny();
+    regionalPublicRequired=true;
+   }
+  }else if(readRegionalSoilGrid&&boundary&&publicSourceConfigured()){
+   regionalPublicBoundary=boundary;
+   regionalPublicSelection=publicSelectionFor(a,boundary);
+   if(regionalPublicSelection){
+    regionalPublicRequired=true;
+    regionalSoilContext=await readRegionalSoilGrid(a,p,boundary);
+    if(regionalSoilContext)soilGridPin=validateRegionalSoilContext(regionalSoilContext,sc,p,evidence,boundary,regionalPublicSelection);
+   }
+  }
+  const resolvedSelection=[{role:bundleRole,ref:'sha256:'+g.source_sha256,sha256:g.source_sha256},
+   {role:boundaryRole,ref:'boundary:'+g.boundary_version,sha256:g.boundary_sha256},
+   ...(regionPin?[regionPin]:[]),...(soilGridPin?[soilGridPin]:[]),...refs];
+  if(mode==='REPLAY'&&digest(resolvedSelection)!==digest(selection))deny();
+  const latestBoundary=await checkBoundary();
+  if(mode!=='REPLAY'&&regionPin&&(!latestBoundary?.region_hint||
+     latestBoundary.region_hint.country_code!==regionPin.ref.slice('country:'.length)||
+     latestBoundary.region_hint.source_sha256!==regionPin.sha256))deny('CUSTOMER_PRODUCTION_SCIENCE_REGION_CHANGED');
+  if(mode!=='REPLAY'&&soilGridPin&&(!regionalSoilContext||
+     regionalSoilContext.boundary_sha256!==latestBoundary?.boundary_sha256||
+     regionalSoilContext.boundary_version!==latestBoundary?.boundary_version))deny('CUSTOMER_PRODUCTION_SCIENCE_SOILGRID_BOUNDARY_CHANGED');
+  assertCurrent();
+  return {inputs:{...bundle.inputs,...(regionalSoilContext?{regional_soil_context:regionalSoilContext}:{})},selection:resolvedSelection,assertCurrent};
+ };
+}
+export function customerWorkspaceDirectory(readPolicy,profile,fieldExists,clock=Date.now){
+ const load=a=>{
+  if(!a||a.issuer!==issuer||a.subject!==profile.subject||a.principal_kind!=='HUMAN'||a.membership_status!=='ACTIVE'||a.mapping_version!=='fdw-local-mapping-v1'||!same(a.canonical_tenant_ref,profile.tenantRef)||!same(a.membership_ref,profile.membershipRef))return null;
+  const p=readPolicy(),binding=customerWorkspaceProfile(p,profile.subject),now=clock();
+  if(binding.farm_name!==profile.farm_name||p.status!=='ACTIVE'||Date.parse(p.expires_at)<=now)return null;
+  return {p,common:{status:'ACTIVE',issuer,subject:profile.subject,canonical_tenant_ref:profile.tenantRef,membership_ref:profile.membershipRef,mapping_version:a.mapping_version,source_ref:{issuer:'urn:geox:local-owner:customer-workspace',id:p.approval_ref,version:String(p.revision)+':'+hash(JSON.stringify(p))},checked_at:new Date(now).toISOString(),valid_until:new Date(Math.min(now+15000,Date.parse(p.expires_at))).toISOString()}};
+ };
+ const current=(a,d)=>{const n=load(a);return n&&same(n.common.source_ref,d.common.source_ref)?n:null;};
+ const grant=(d,action,field_id)=>({...d.common,...profile.scope,actor_id:'fdw_'+profile.subject,field_id,action});
+ return {
+  async resolveLandGrant({assertion,field_id,action}){
+   const d=load(assertion);if(!d)return null;
+   if(action==='CREATE_FIELD'){
+    if(field_id!==null||d.p.create_status!=='ACTIVE'||await fieldExists(profile.field_id))return null;
+    const n=current(assertion,d);return n&&n.p.create_status==='ACTIVE'?{...grant(n,action,null),create_target_field_id:profile.field_id}:null;
+   }
+   if(field_id!==profile.field_id||!d.p.field_grants.includes(action)||!await fieldExists(field_id))return null;
+   const n=current(assertion,d);return n&&n.p.field_grants.includes(action)?grant(n,action,field_id):null;
+  },
+  async resolveLandInventory({assertion}){
+   const d=load(assertion);if(!d)return null;
+   const visible=d.p.field_grants.includes('READ_FIELD_GEOMETRY')&&await fieldExists(profile.field_id);
+   const n=current(assertion,d);if(!n)return null;
+   return {...n.common,purpose:'LIST_MANAGED_FIELDS',grants:visible?[grant(n,'READ_FIELD_GEOMETRY',profile.field_id)]:[]};
+  }
+ };
+}
+export function customerWorkspaceCreateBodyAllowed(body,profile){
+ return !!body&&typeof body==='object'&&!Array.isArray(body)&&Object.keys(body).every(k=>['field_id','name','area_ha'].includes(k))&&(!Object.hasOwn(body,'field_id')||body.field_id===profile.field_id);
+}
+export function customerWorkspaceRoute(method,path,fid){
+ if(typeof path!=='string'||!/^field_customer_[a-f0-9]{32}$/.test(fid)||/[\x00-\x20#%?\\]/.test(path))return false;
+ if(path===base)return method==='GET'||method==='POST';
+ const m=base+'/'+fid,soilPath='/api/v1/fields/'+fid+'/soil-documents';
+ if(path===m)return method==='PUT';
+ const suffix=path.startsWith(m+'/')?path.slice(m.length+1):null;
+ if(suffix!==null&&/^(?:geometry|resources|recorded-context|weather-context|work-records|asset-archive|shared-resources|programs|decision-bases|crop-reviews)(?:\/|$)/.test(suffix))return managerRoute(method,base+'/'+field+'/'+suffix,true);
+ if(path===soilPath||path.startsWith(soilPath+'/'))return managerRoute(method,'/api/v1/fields/'+field+'/soil-documents'+path.slice(soilPath.length),true);
+ if(path.startsWith(m+'/seasons/'))return managerRoute(method,base+'/'+field+path.slice(m.length),true);
+ return false;
 }

@@ -71,3 +71,29 @@ export async function buildManagerScientificResultV1(j:{attempt:string;events:Ob
  const result=projectRecordedScientificResultV1(j,review_id,basis_sha256);
  return {...result,display_status:'AUTHORIZED_RECORDED_RESULT',approval_ref:g.approval_ref,valid_until:new Date(Math.min(until,a.valid_until_ms)).toISOString()};
 }
+
+// A distinct historical Owner-native evidence path; never synthesize a Manager journal,
+// HTTP response hash, attempt, or transport receipt. The trusted adapter replays ADR.
+export type OwnerNativeEvidenceRequestV1={scope:{tenant_id:string;project_id:string;group_id:string;field_id:string|null;actor_id:string;mapping_version:string};review_id:string;basis_sha256:string;boundary_sha256:string};
+export type OwnerNativeEvidenceV1={checkpoint_sha256:string;receipt_sha256:string;recorded_at:string;valid_until:string;scope:OwnerNativeEvidenceRequestV1['scope'];review_id:string;basis_sha256:string;boundary_sha256:string;records:{crop_code:'CORN'|'SOYBEAN';assessment_ref:AdrRefV1;resource:Obj}[]};
+export type OwnerNativeScientificDisplayRequestV1=OwnerNativeEvidenceRequestV1&{checkpoint_sha256:string;receipt_sha256:string;assessment_refs:AdrRefV1[];provenance:'OWNER_NATIVE_HISTORICAL';request_sha256:string};
+export type OwnerNativeScientificConfigV1={read:(request:OwnerNativeEvidenceRequestV1)=>Promise<OwnerNativeEvidenceV1|null>;resolveDisplay?:(request:OwnerNativeScientificDisplayRequestV1,a:ManagerAuthorityV1)=>Promise<ScientificResultDisplayBindingV1|null>};
+export async function buildOwnerNativeScientificResultV1(req:OwnerNativeEvidenceRequestV1,a:ManagerAuthorityV1,config:OwnerNativeScientificConfigV1,clock=Date.now){
+ const e=await config.read(structuredClone(req));
+ if(!e)return null;
+ const now=clock(),expiry=Date.parse(e.valid_until),recorded=Date.parse(e.recorded_at);
+ need(digest(e.scope)===digest(req.scope)&&e.review_id===req.review_id&&e.basis_sha256===req.basis_sha256&&e.boundary_sha256===req.boundary_sha256&&hash(e.checkpoint_sha256)&&hash(e.receipt_sha256)&&Number.isFinite(recorded)&&recorded<=now&&Number.isFinite(expiry)&&expiry>recorded);
+ need(Array.isArray(e.records)&&e.records.length===2&&e.records[0].crop_code==='CORN'&&e.records[1].crop_code==='SOYBEAN'&&e.records.every(x=>ref(x.assessment_ref,'ApplicabilityAssessment'))&&new Set(e.records.map(x=>digest(x.assessment_ref))).size===2);
+ const base={schema_version:'geox.manager-scientific-result.v1',review_id:req.review_id,basis_sha256:req.basis_sha256,attempt_id:null,journal_sha256:null,status:'OWNER_NATIVE_EVALUATIONS_RECORDED',provenance:'OWNER_NATIVE_HISTORICAL' as const,action_authority:false as const,semantics:'HISTORICAL_RECORDED_APPLICABILITY_NOT_CURRENT_RECOMMENDATION' as const};
+ const denied={...base,display_status:'DISPLAY_PERMISSION_NOT_ESTABLISHED',assessments:[]};
+ if(!config.resolveDisplay||expiry<=now||a.valid_until_ms<=now)return denied;
+ const binding={...req,checkpoint_sha256:e.checkpoint_sha256,receipt_sha256:e.receipt_sha256,assessment_refs:e.records.map(x=>x.assessment_ref),provenance:'OWNER_NATIVE_HISTORICAL' as const};
+ const request_sha256=digest(binding),g=await config.resolveDisplay(structuredClone({...binding,request_sha256}),a);
+ const checked=Date.parse(g?.checked_at??''),until=Date.parse(g?.valid_until??''),after=clock();
+ if(!g||g.permission!=='ADR_A08_BOUNDED_DISPLAY'||g.request_sha256!==request_sha256||!code(g.approval_ref)||!Number.isFinite(checked)||!Number.isFinite(until)||checked>after||after-checked>60000||until<=after||until>checked+60000||expiry<=after||a.valid_until_ms<=after)return denied;
+ const assessments=e.records.map(x=>{
+  const v=x.resource;need(obj(v)&&v.contract_version==='adr.applicability-assessment.v1'&&v.authority_class==='SOURCE_TARGET_TRANSPORT_AUTHORITY'&&transport.includes(v.transport_status)&&scientific.includes(v.scientific_use_status)&&runtime.includes(v.runtime_use)&&relevance.includes(v.decision_relevance)&&ref(v.knowledge_ref,'QualifiedKnowledge')&&Array.isArray(v.condition_results)&&v.condition_results.length<=1000);
+  return {crop_code:x.crop_code,assessment_ref:x.assessment_ref,transport_status:v.transport_status,scientific_use_status:v.scientific_use_status,runtime_use:v.runtime_use,required_calibration_codes:codes(v.required_calibration_codes)};
+ });
+ return {...base,display_status:'AUTHORIZED_RECORDED_RESULT',checkpoint_sha256:e.checkpoint_sha256,receipt_sha256:e.receipt_sha256,recorded_at:e.recorded_at,approval_ref:g.approval_ref,valid_until:new Date(Math.min(until,a.valid_until_ms,expiry)).toISOString(),assessments};
+}

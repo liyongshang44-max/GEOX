@@ -4,10 +4,13 @@ import leafletJs from '../../../vendor/leaflet-1.9.4/leaflet.js?url';
 import '../../../vendor/leaflet-1.9.4/leaflet.css';
 import type {Geometry} from '../../../api/managerWorkspaceV1';
 export type LeafletBoundsV1={isValid():boolean;getWest():number;getEast():number;getSouth():number;getNorth():number};
-export type LeafletMapV1={fitBounds(b:LeafletBoundsV1,o:Record<string,unknown>):unknown;invalidateSize(o:Record<string,unknown>):unknown;remove():unknown;hasLayer(layer:LeafletTileLayerV1):boolean;removeLayer(layer:LeafletTileLayerV1):unknown};
+export type LeafletPointV1={lat:number;lng:number};
+export type LeafletMapV1={setView(p:[number,number],z:number,o?:Record<string,unknown>):unknown;getZoom():number;getCenter():LeafletPointV1;on(name:string,fn:(event:{latlng:LeafletPointV1})=>void):unknown;off(name:string,fn:(event:{latlng:LeafletPointV1})=>void):unknown;fitBounds(b:LeafletBoundsV1,o:Record<string,unknown>):unknown;invalidateSize(o:Record<string,unknown>):unknown;remove():unknown;hasLayer(layer:LeafletTileLayerV1):boolean;removeLayer(layer:LeafletTileLayerV1):unknown};
 export type LeafletCoordsV1={x:number;y:number;z:number};
 export type LeafletTileLayerV1={addTo(m:LeafletMapV1):unknown;on(name:string,fn:()=>void):unknown;off():unknown;getTileUrl(coords:LeafletCoordsV1):string};
-type Api={version:string;map(el:HTMLElement,o:Record<string,unknown>):LeafletMapV1;geoJSON(g:Geometry,o:Record<string,unknown>):{addTo(m:LeafletMapV1):{getBounds():LeafletBoundsV1}};tileLayer(url:string,o:Record<string,unknown>):LeafletTileLayerV1;control:{scale(o:Record<string,unknown>):{addTo(m:LeafletMapV1):unknown}}};
+type EditLayerV1={addTo(m:LeafletMapV1):EditLayerV1;remove():unknown};
+type EditMarkerV1={addTo(m:LeafletMapV1):EditMarkerV1;remove():unknown;on(name:string,fn:()=>void):unknown;getLatLng():LeafletPointV1};
+type Api={version:string;polyline(p:[number,number][],o:Record<string,unknown>):EditLayerV1;polygon(p:[number,number][],o:Record<string,unknown>):EditLayerV1;divIcon(o:Record<string,unknown>):unknown;marker(p:[number,number],o:Record<string,unknown>):EditMarkerV1;map(el:HTMLElement,o:Record<string,unknown>):LeafletMapV1;geoJSON(g:Geometry,o:Record<string,unknown>):{addTo(m:LeafletMapV1):{getBounds():LeafletBoundsV1}};tileLayer(url:string,o:Record<string,unknown>):LeafletTileLayerV1;control:{scale(o:Record<string,unknown>):{addTo(m:LeafletMapV1):unknown}}};
 const jsHash='sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=';
 let pending:Promise<Api>|null=null;
 function localAsset(url:string){const u=new URL(url,window.location.href);if(u.origin!==window.location.origin||!['http:','https:'].includes(u.protocol)||u.search||u.hash)throw Error('LEAFLET_ASSET_NOT_SAME_ORIGIN');return u.href;}

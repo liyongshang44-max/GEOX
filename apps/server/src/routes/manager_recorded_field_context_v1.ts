@@ -3,6 +3,12 @@
 import type {FastifyInstance} from 'fastify';
 import type {Pool,PoolClient} from 'pg';
 import {ManagerAuthorityErrorV1,type ManagerAuthorityV1,type ManagerAuthorizerV1} from '../auth/manager_authority_v1.js';
+import {sha256,digest} from '../domain/field/soil_csv_p2_v1.js';
+import {validManagerPolygonV1} from '../domain/field/manager_polygon_v1.js';
+import type {FieldRegionHintV1} from '../services/field_region_hint_v1.js';
+import type {SoilGridsPublicReferenceV1} from '../services/soilgrids_public_reference_v1.js';
+import type {RetainedS2FieldReferenceV1} from '../services/retained_s2_field_reference_v1.js';
+import type {RetainedKnmiStationReferenceV1} from '../domain/agronomy/knmi_station_history_v1.js';
 import {bindBroPublicSoilReferenceV1,type BroPublicSoilReferenceV1} from '../services/bro_public_soil_reference_v1.js';
 import {bindPdokHistoricalCropReferenceV1,type PdokHistoricalCropBindingV1} from '../services/pdok_historical_crop_reference_v1.js';
 import {readFopExecutionEvidenceV1} from '../product_projection/customer/fop_execution_evidence_read_v1.js';
@@ -17,6 +23,14 @@ export type ManagerRecordedFieldContextConfigV1={
  resolveDisplay:(authority:ManagerAuthorityV1,kind:Kind)=>Promise<Display|null>;
  publicHistoricalCrop?:PdokHistoricalCropBindingV1;
  publicSoilReference?:BroPublicSoilReferenceV1;
+ // Only trusted runtime composition; no browser coordinates, automatic grant
+ // or inference that regional routing qualifies an ADR/MCFT science source.
+ resolveRegionHint?:(geometry:unknown)=>FieldRegionHintV1|null;
+ resolvePublicSoilReference?:(a:ManagerAuthorityV1,b:Scope&{geometry:unknown;updated_ts_ms:string;boundary_sha256:string},region:FieldRegionHintV1)=>Promise<(BroPublicSoilReferenceV1&{source_display_valid_until:string})|null>;
+ resolvePublicSoilGridReference?:(a:ManagerAuthorityV1,b:Scope&{geometry:unknown;updated_ts_ms:string;boundary_sha256:string})=>Promise<(SoilGridsPublicReferenceV1&{source_display_valid_until:string})|null>;
+ publicStationHistory?:{scope:Scope;archive:RetainedKnmiStationReferenceV1};
+ // Trusted local source-use/display selection, not inferred from land permission.
+ resolveS2Reference?:(authority:ManagerAuthorityV1)=>Promise<(RetainedS2FieldReferenceV1&{source_display_valid_until?:string})|null>;
  // Optional trusted existing Case reader, not a grant issuer. It must perform current
  // authenticated Case READ and return exact source records, never test-only input.
  resolveExecutionCase?:(input:{authority:ManagerAuthorityV1;credential:string;plan_ref:string;plan_fact_ref:string;task_ref:string|null})=>Promise<FopReadSourcesV0|null>;
@@ -97,24 +111,77 @@ export function registerManagerRecordedFieldContextV1(app:FastifyInstance,pool:P
    // displayed for the current manager's exact recorded polygon and scope.
    const publicCrop=async()=>{
     const binding=config?.publicHistoricalCrop;
-    if(!binding||!keys.every(k=>binding.scope[k]===a[k]))return null;
+    const stationBinding=config?.publicStationHistory;
+    const cropScoped=!!binding&&keys.every(k=>binding.scope[k]===a[k]);
+    const stationsScoped=!!stationBinding&&keys.every(k=>stationBinding.scope[k]===a[k]);
+    if(!cropScoped&&!stationsScoped)return null;
     let c:PoolClient|undefined;
     try{
      c=await pool.connect();await c.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');await c.query("SET LOCAL statement_timeout='5s'");
      const rows=(await c.query('SELECT p.polygon_geojson_json FROM public.field_index_v1 f JOIN public.field_polygon_v1 p ON p.tenant_id=f.tenant_id AND p.field_id=f.field_id WHERE f.tenant_id=$1 AND f.project_id=$2 AND f.group_id=$3 AND f.field_id=$4',keys.map(k=>a[k]))).rows;
      let geometry=rows.length===1?rows[0].polygon_geojson_json:null;
      if(typeof geometry==='string')geometry=JSON.parse(geometry);
-     const data=bindPdokHistoricalCropReferenceV1(binding,{tenant_id:a.tenant_id,project_id:a.project_id,group_id:a.group_id,field_id},geometry);
+     const data=cropScoped&&binding?bindPdokHistoricalCropReferenceV1(binding,{tenant_id:a.tenant_id,project_id:a.project_id,group_id:a.group_id,field_id},geometry):null;
+     const stationData=stationsScoped&&stationBinding&&geometry?.type==='Polygon'&&sha256(JSON.stringify({type:geometry.type,coordinates:geometry.coordinates}))===stationBinding.archive.geometry_sha256?stationBinding.archive:null;
      await c.query('COMMIT');current();
-     if(!data)return null;
+     if(!data&&!stationData)return null;
      const valid_until=new Date(a.valid_until_ms).toISOString();
-     const soil=config?.publicSoilReference?bindBroPublicSoilReferenceV1(config.publicSoilReference,geometry):null;
-     return {crop:{...data,valid_until},soil:soil?{...soil,valid_until}:null};
+     const soil=data&&config?.publicSoilReference?bindBroPublicSoilReferenceV1(config.publicSoilReference,geometry):null;
+     return {crop:data?{...data,valid_until}:null,soil:soil?{...soil,valid_until}:null,stations:stationData?{...stationData,valid_until}:null};
     }catch(e){if(c)await c.query('ROLLBACK').catch(()=>{});if(e instanceof ManagerAuthorityErrorV1)throw e;current();return null;}finally{c?.release();}
    };
    const historical=await publicCrop();current();
+   const environment=async()=>{
+    if(!config?.resolveRegionHint)return null;
+    const binding=async()=>{
+     const rows=(await pool.query('SELECT p.polygon_geojson_json,p.updated_ts_ms FROM public.field_index_v1 f JOIN public.field_polygon_v1 p ON p.tenant_id=f.tenant_id AND p.field_id=f.field_id WHERE f.tenant_id=$1 AND f.project_id=$2 AND f.group_id=$3 AND f.field_id=$4',keys.map(k=>a[k]))).rows;
+     if(rows.length!==1)return null;
+     const row=rows[0],geometry=typeof row.polygon_geojson_json==='string'?JSON.parse(row.polygon_geojson_json):row.polygon_geojson_json,updated_ts_ms=String(row.updated_ts_ms);
+     if(!validManagerPolygonV1(geometry)||!/^\d+$/.test(updated_ts_ms))return null;
+     return {tenant_id:a.tenant_id,project_id:a.project_id,group_id:a.group_id,field_id,geometry,updated_ts_ms,boundary_sha256:digest({geometry,updated_ts_ms})};
+    };
+    try{
+     const b=await binding();current();if(!b)return null;
+     const hint=config.resolveRegionHint(b.geometry);
+     if(hint&&(hint.action_authority!==false||hint.scientific_qualification!=='NOT_ESTABLISHED'))return null;
+     const data=hint?.country_code==='NL'&&config.resolvePublicSoilReference?await config.resolvePublicSoilReference(a,b,hint):null;
+     const grid=config.resolvePublicSoilGridReference?await config.resolvePublicSoilGridReference(a,b):null;
+     current();
+     const next=await binding();current();if(!next||next.boundary_sha256!==b.boundary_sha256)return null;
+     const geometry_sha256=sha256(JSON.stringify({type:(b.geometry as any).type,coordinates:(b.geometry as any).coordinates}));
+     const valid_until=new Date(a.valid_until_ms).toISOString();
+     const region=hint?{...hint,boundary_sha256:b.boundary_sha256,boundary_version:b.updated_ts_ms,geometry_sha256,valid_until}:null;
+     const soil=data&&data.action_authority===false&&data.field_measurement===false&&data.scientific_qualification==='NOT_ESTABLISHED'&&bindBroPublicSoilReferenceV1(data,b.geometry)&&Number.isFinite(Date.parse(data.source_display_valid_until))&&Date.parse(data.source_display_valid_until)>Date.now()?{...data,boundary_sha256:b.boundary_sha256,boundary_version:b.updated_ts_ms,geometry_sha256,valid_until:new Date(Math.min(Date.parse(data.source_display_valid_until),a.valid_until_ms)).toISOString()}:null;
+     const soilGrid=grid&&grid.source==='ISRIC_SOILGRIDS_WCS'&&grid.action_authority===false&&grid.field_measurement===false&&grid.scientific_qualification==='NOT_ESTABLISHED'&&grid.raw_retention==='NOT_RETAINED_DISPLAY_ONLY'&&grid.spatial_support==='PUBLIC_MODEL_GRID_CELL_NOT_PARCEL_COVERAGE'&&Number.isFinite(Date.parse(grid.source_display_valid_until))&&Date.parse(grid.source_display_valid_until)>Date.now()?{...grid,boundary_sha256:b.boundary_sha256,boundary_version:b.updated_ts_ms,geometry_sha256,valid_until:new Date(Math.min(Date.parse(grid.source_display_valid_until),a.valid_until_ms)).toISOString()}:null;
+     return {region,soil,soilGrid};
+    }catch(e){if(e instanceof ManagerAuthorityErrorV1)throw e;current();return null;}
+   };
+   const env=await environment();current();
+   const satellite=async()=>{
+    if(!config?.resolveS2Reference)return null;
+    let c:PoolClient|undefined;
+    try{
+     const data=await config.resolveS2Reference(a);current();
+     if(!data||!keys.every(k=>data.scope[k]===a[k])||data.test_only!==true||data.action_authority!==false||data.field_measurement!==false||data.scientific_qualification!=='NOT_ESTABLISHED')return null;
+     c=await pool.connect();await c.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');await c.query("SET LOCAL statement_timeout='5s'");
+     const rows=(await c.query('SELECT p.polygon_geojson_json,p.updated_ts_ms FROM public.field_index_v1 f JOIN public.field_polygon_v1 p ON p.tenant_id=f.tenant_id AND p.field_id=f.field_id WHERE f.tenant_id=$1 AND f.project_id=$2 AND f.group_id=$3 AND f.field_id=$4',keys.map(k=>a[k]))).rows;
+     await c.query('COMMIT');c.release();c=undefined;current();
+     if(rows.length!==1)return null;const v=rows[0],geometry=typeof v.polygon_geojson_json==='string'?JSON.parse(v.polygon_geojson_json):v.polygon_geojson_json,version=String(v.updated_ts_ms);
+     if(geometry?.type!=='Polygon'||version!==data.boundary_version||digest({geometry,updated_ts_ms:version})!==data.boundary_sha256)return null;
+     const ring=geometry.coordinates[0] as number[][],xs=ring.map(p=>p[0]),ys=ring.map(p=>p[1]);
+     if(JSON.stringify(data.grid.bbox)!==JSON.stringify([Math.min(...xs),Math.min(...ys),Math.max(...xs),Math.max(...ys)]))return null;
+     const next=await authority.authorize(token,field_id,'READ_FIELD_GEOMETRY');current();authority.assertCurrent(next,field_id,'READ_FIELD_GEOMETRY');
+     if(!keys.every(k=>a[k]===next[k])||a.actor_id!==next.actor_id||a.credential_ref!==next.credential_ref||a.mapping_version!==next.mapping_version)return null;
+     const again=await config.resolveS2Reference(next);current();if(!again||JSON.stringify(again)!==JSON.stringify(data))return null;
+     const {source_display_valid_until,...reference}=data;
+     const deadline=Math.min(a.valid_until_ms,next.valid_until_ms,data.sync?Date.parse(data.sync.display_valid_until):Infinity,source_display_valid_until===undefined?Infinity:Date.parse(source_display_valid_until));
+     if(!Number.isFinite(deadline)||deadline<=Date.now())return null;
+     return {...reference,geometry_sha256:sha256(JSON.stringify({type:geometry.type,coordinates:geometry.coordinates})),valid_until:new Date(deadline).toISOString()};
+    }catch(e){if(c)await c.query('ROLLBACK').catch(()=>{});if(e instanceof ManagerAuthorityErrorV1)throw e;current();return null;}finally{c?.release();}
+   };
+   const s2=await satellite();current();
    const visible=execution&&Date.parse(execution.valid_until)>Date.now()?execution:null;
-   return reply.send({ok:true,field_id,action_authority:false,crop:fresh(crop),devices:fresh(devices),plans:fresh(plans),biological_stage_authority:'NOT_ESTABLISHED',alerts:'NOT_ESTABLISHED',execution_evidence:visible?'RECORDED':'NOT_ESTABLISHED',...(visible?{execution_details:visible}:{}),...(historical&&Date.parse(historical.crop.valid_until)>Date.now()?{public_historical_crop:historical.crop,...(historical.soil?{public_soil_reference:historical.soil}:{})}:{})});
+   return reply.send({ok:true,field_id,action_authority:false,crop:fresh(crop),devices:fresh(devices),plans:fresh(plans),biological_stage_authority:'NOT_ESTABLISHED',alerts:'NOT_ESTABLISHED',execution_evidence:visible?'RECORDED':'NOT_ESTABLISHED',...(visible?{execution_details:visible}:{}),...(historical?.crop&&Date.parse(historical.crop.valid_until)>Date.now()?{public_historical_crop:historical.crop,...(historical.soil?{public_soil_reference:historical.soil}:{})}:{}),...(env?.region&&Date.parse(env.region.valid_until)>Date.now()?{region_context:env.region}:{}),...(env?.soil&&Date.parse(env.soil.valid_until)>Date.now()?{public_soil_reference:env.soil}:{}),...(env?.soilGrid&&Date.parse(env.soilGrid.valid_until)>Date.now()?{public_soil_grid_reference:env.soilGrid}:{}),...(historical?.stations&&Date.parse(historical.stations.valid_until)>Date.now()?{public_station_history:historical.stations}:{}),...(s2&&Date.parse(s2.valid_until)>Date.now()?{retained_s2_reference:s2}:{})});
   }catch(e){if(e instanceof ManagerAuthorityErrorV1)return reply.code(e.status).send({ok:false,error:e.message});return reply.code(503).send({ok:false,error:'RECORDED_CONTEXT_UNAVAILABLE'});}
  });
 }

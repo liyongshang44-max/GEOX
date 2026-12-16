@@ -4,18 +4,41 @@ import {createOwnerPolicyNativeTwinComposition} from '../t14/owner-policy-compos
 import Fastify from 'fastify';
 import {AsyncLocalStorage} from 'node:async_hooks';
 import {diagnosticPorts} from './authority-diagnostic.mjs';
-import {readFileSync} from 'node:fs';
+import {readFileSync,statSync} from 'node:fs';
+import {createHash} from 'node:crypto';
+import {createExactFieldWeatherRefreshV1} from '../../../apps/server/src/services/weather_provider_v1.ts';
+import {digest} from '../../../apps/server/src/domain/field/soil_csv_p2_v1.ts';
+import {S3CompatiblePrivateEvidenceObjectClientV1} from '../../../apps/server/src/external_evidence/s3_compatible_private_evidence_object_client_v1.ts';
+import {readRetainedS2FieldReferenceV1,readS2IncrementalFieldReferenceV1,readS2UnseededIncrementalFieldReferenceV1} from '../../../apps/server/src/services/retained_s2_field_reference_v1.ts';
+import {retainedKnmiStationReferenceV1,RETAINED_E2E02_GEOMETRY_SHA256} from '../../../apps/server/src/domain/agronomy/knmi_station_history_v1.ts';
+import {parsePdokHistoricalCropReferenceV1} from '../../../apps/server/src/services/pdok_historical_crop_reference_v1.ts';
+import {resolveFieldRegionHintV1} from '../../../apps/server/src/services/field_region_hint_v1.ts';
+import {readCurrentSoilGridsPublicReferenceV1} from '../../../apps/server/src/services/soilgrids_public_reference_v1.ts';
+import {parseBroPublicSoilReferenceV1,readCurrentBroPublicSoilReferenceV1,BRO_ORIGINAL_HASHES} from '../../../apps/server/src/services/bro_public_soil_reference_v1.ts';
 import {qualifyAcceptedAdapter} from './fdw-adapter-binding.mjs';
-import {resolve,join} from 'node:path';
+import {resolve,join,dirname} from 'node:path';
+import {createOwnerNativeScienceComposition} from './owner-native-science.mjs';
 import {pathToFileURL} from 'node:url';
 import {execFileSync} from 'node:child_process';
+import {ManagerAuthorityErrorV1} from '../../../apps/server/src/auth/manager_authority_v1.ts';
+import {ProgramHoldV1} from '../../../apps/server/src/domain/program/manager_field_program_v1.ts';
+import {validManagerPolygonV1} from '../../../apps/server/src/domain/field/manager_polygon_v1.ts';
+import {previewDeereOnlineFieldV1} from '../../../apps/server/src/adapters/external_operations/john_deere/deere_online_field_preview_v1.ts';
 import {createDatabasePool} from '../../../apps/server/src/infra/database.ts';
 import {registerManagerPilotModuleV1} from '../../../apps/server/src/modules/product/registerManagerPilotModuleV1.ts';
-import {managerRoute,createBodyAllowed,directory,validatePolicy,field,scope,tenant,issuer,hash} from './contract.mjs';
+import {managerRoute,createBodyAllowed,directory,validatePolicy,field,w123Field,deereField,w123ReferenceEnabled,historicalProductionAllowed,scope,tenant,issuer,hash,customerWorkspaceProfile,customerWorkspaceDirectory,customerWorkspaceRoute,customerWorkspaceCreateBodyAllowed,customerWorkspaceWeatherSelection,customerWorkspacePublicEnvironmentSelection,customerWorkspaceS2Selection,createCustomerProductionScienceReader} from './contract.mjs';
+import {evaluatePreseasonSoilAcidityV1} from '../../../apps/server/src/domain/agronomy/preseason-soil-acidity-v1.mjs';
 const must=(v,c)=>{if(!v)throw Error(c)};
 const root=resolve(process.cwd());
 const cfg=JSON.parse(readFileSync(process.env.GEOX_E2E01_CONFIG,'utf8'));
 const kit=resolve(cfg.fdwKit), policyPath=resolve(cfg.ownerPolicy);
+const r2=cfg.r2DecisionWorkbench==='TEST_ONLY';
+must(cfg.r2DecisionWorkbench===undefined||r2,'R2_MODE_INVALID');
+const independent=cfg.customerWorkspace==='TEST_ONLY';
+must(cfg.customerWorkspace===undefined||independent&&r2,'CUSTOMER_WORKSPACE_MODE_INVALID');
+const readPolicy=()=>JSON.parse(readFileSync(policyPath,'utf8'));
+const customer=independent?customerWorkspaceProfile(readPolicy(),cfg.subject):null;
+const activeTenant=customer?.tenantRef??tenant, activeScope=customer?.scope??scope;
 const fdw=JSON.parse(readFileSync(join(kit,'.local','runtime-config.json'),'utf8'));
 const expected='526138b81d35688b28c9184d665b6e972899a0c0';
 must(fdw.expectedHead===expected&&fdw.keycloakUserAndGroupsConfirmed===true&&fdw.revocationEvidenceConfirmed===true&&fdw.keycloakClientSecret,'FDW_CONFIG');
@@ -25,12 +48,11 @@ const sourceDigests=JSON.parse(readFileSync(new URL('./fdw-source-digests.json',
 must(qualifyAcceptedAdapter(readFileSync(join(kit,'keycloak-identity.mjs'),'utf8'),sourceDigests.identity),'FDW_ACCEPTED_ADAPTER_DIGEST');
 console.log('FDW_PHASE4_ACCEPTED_ADAPTER_EXACT=PASS');
 const {createIdentity}=await import(pathToFileURL(join(kit,'keycloak-identity.mjs')).href);
-const identity=await createIdentity({formalIdentityModuleUrl:pathToFileURL(join(fdw.fdwCheckout,'src','formal-identity.mjs')).href,issuer,audience:'fdw-business',siteClientId:'fdw-site',siteClientSecret:fdw.keycloakClientSecret,providerConfigVersion:'fdw-local-mapping-v1',mode:'customer',tenants:{acceptance:{canonicalTenantRef:tenant,organizationRef:{issuer,id:'fdw-local-organization-a',version:'1'},requiredGroup:'/fdw-manager-a',resourceGrants:[],capabilities:['CREATE_FIELD']}}});
+const identity=await createIdentity({formalIdentityModuleUrl:pathToFileURL(join(fdw.fdwCheckout,'src','formal-identity.mjs')).href,issuer,audience:'fdw-business',siteClientId:'fdw-site',siteClientSecret:fdw.keycloakClientSecret,providerConfigVersion:'fdw-local-mapping-v1',mode:'customer',tenants:{acceptance:{canonicalTenantRef:activeTenant,organizationRef:customer?.organizationRef??{issuer,id:'fdw-local-organization-a',version:'1'},requiredGroup:customer?.requiredGroup??'/fdw-manager-a',resourceGrants:[],capabilities:['CREATE_FIELD']}}});
 const url=new URL(process.env.GEOX_E2E01_DATABASE_URL);
 must(['postgres:','postgresql:'].includes(url.protocol)&&url.hostname==='127.0.0.1'&&url.port==='15435'&&url.pathname==='/landos'&&url.username==='geox_runtime_v1'&&url.password&&!url.search&&!url.hash,'DATABASE_BINDING');
 const pool=createDatabasePool(url.toString());
-const readPolicy=()=>JSON.parse(readFileSync(policyPath,'utf8'));
-validatePolicy(readPolicy(),cfg.subject);
+if(!independent)validatePolicy(readPolicy(),cfg.subject,r2);
 const check=await pool.query("SELECT current_database() db,session_user::text AS session_id,current_user::text AS current_id, NOT (rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls) safe, NOT pg_has_role(rolname,'geox_product_migration_owner_v1','MEMBER') separated, NOT has_schema_privilege(rolname,'geox_manager_v1','CREATE') no_create FROM pg_roles WHERE rolname=current_user");
 const c=check.rows[0];
 must(c?.db==='landos'&&c.session_id==='geox_runtime_v1'&&c.current_id===c.session_id&&c.safe&&c.separated&&c.no_create,'DATABASE_ROLE');
@@ -38,24 +60,25 @@ const ledger=await pool.query("SELECT migration_id,source_sha256,physical_sha256
 must(ledger.rowCount===1&&ledger.rows[0].migration_id==='geox.manager.p2-p4.persistence.v1'&&ledger.rows[0].source_sha256===cfg.migrationSource&&ledger.rows[0].physical_sha256===cfg.migrationPhysical&&ledger.rows[0].subject_commit===cfg.migrationSubject,'DATABASE_LEDGER');
 const acl=await pool.query("SELECT c.relname, has_table_privilege(current_user,c.oid,'SELECT') r, has_table_privilege(current_user,c.oid,'INSERT') i, (has_table_privilege(current_user,c.oid,'UPDATE') OR has_any_column_privilege(current_user,c.oid,'UPDATE') OR has_table_privilege(current_user,c.oid,'DELETE') OR has_table_privilege(current_user,c.oid,'TRUNCATE') OR has_table_privilege(current_user,c.oid,'TRIGGER') OR has_any_column_privilege(current_user,c.oid,'REFERENCES')) forbidden FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='geox_manager_v1' AND c.relkind='r'");
 must(acl.rowCount===6&&acl.rows.every(x=>x.r&&!x.forbidden&&x.i===(x.relname!=='migration_ledger_v1')),'DATABASE_ACL');
-const exists=async()=>{const r=await pool.query('SELECT field_id FROM public.field_index_v1 WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id=$4',[scope.tenant_id,scope.project_id,scope.group_id,field]);return r.rowCount===1};
-const grants=directory(readPolicy,cfg.subject,exists);
+const exists=async(fid=field)=>{const r=await pool.query('SELECT field_id FROM public.field_index_v1 WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id=$4',[activeScope.tenant_id,activeScope.project_id,activeScope.group_id,fid]);return r.rowCount===1};
+const grants=customer?customerWorkspaceDirectory(readPolicy,customer,exists):directory(readPolicy,cfg.subject,exists,Date.now,r2);
 must(cfg.writeAdmitted===false||cfg.writeAdmitted===true,'EXPLICIT_WRITE_ADMISSION_REQUIRED');
 let authority,formal;
 const formalArgs=process.argv.slice(2);
 must(formalArgs.length===0||['--formal-run','--formal-recover-readonly'].includes(formalArgs[0]),'FORMAL_MODE_INVALID');
+must(!r2||formalArgs.length===0,'R2_FORMAL_RUN_EXCLUDED');
 const app=Fastify({logger:false,bodyLimit:100000,exposeHeadRoutes:false});
 app.addHook('onRequest',async(req,reply)=>{
  if(req.headers.host!=='127.0.0.1:14175')return reply.code(403).send({ok:false,error:'LOCAL_HOST_REQUIRED'});
- if(!managerRoute(req.method,req.raw.url))return reply.code(403).send({ok:false,error:'E2E01_ROUTE_OR_SCOPE_DENIED'});
+ if(!(customer?customerWorkspaceRoute(req.method,req.raw.url,customer.field_id):managerRoute(req.method,req.raw.url,r2)))return reply.code(403).send({ok:false,error:'E2E01_ROUTE_OR_SCOPE_DENIED'});
 });
 app.addHook('preHandler',async(req,reply)=>{
  if(formal){
   if(!await formal.current())return reply.code(503).send({ok:false,error:'FORMAL_RUN_APPROVAL_NOT_CURRENT'});
   if(req.method!=='GET'&&(formal.recovery||req.method!=='POST'||req.raw.url!=='/api/v1/manager/fields/field_geox_e2e01_001/crop-reviews/review_geox_e2e01_001/native-assessment'))return reply.code(403).send({ok:false,error:'FORMAL_WRITE_SCOPE_DENIED'});
  }
- if(req.method==='POST'&&req.raw.url==='/api/v1/manager/fields'&&!createBodyAllowed(req.body))return reply.code(403).send({ok:false,error:'E2E01_CREATE_TARGET_DENIED'});
- if(req.method!=='GET'&&(!cfg.writeAdmitted||validatePolicy(readPolicy(),cfg.subject).phase==='PREWRITE')){
+ if(req.method==='POST'&&req.raw.url==='/api/v1/manager/fields'&&!(customer?customerWorkspaceCreateBodyAllowed(req.body,customer):createBodyAllowed(req.body,r2,validatePolicy(readPolicy(),cfg.subject,r2))))return reply.code(403).send({ok:false,error:'E2E01_CREATE_TARGET_DENIED'});
+ if(req.method!=='GET'&&(!cfg.writeAdmitted||!customer&&validatePolicy(readPolicy(),cfg.subject,r2).phase==='PREWRITE')){
   if(req.method==='POST'&&req.raw.url==='/api/v1/manager/fields'){
    const token=/^Bearer ([^\s]+)$/i.exec(String(req.headers.authorization??''))?.[1];
    if(!token)return reply.code(401).send({ok:false,error:'MANAGER_CREDENTIAL_REQUIRED'});
@@ -67,16 +90,254 @@ app.addHook('preHandler',async(req,reply)=>{
  }
 });
 const trace=new AsyncLocalStorage();
-const ports=diagnosticPorts(identity,grants,cfg.subject,readPolicy,record=>{const request=trace.getStore();if(request)console.log(JSON.stringify({event:'E2E01_AUTHORITY_TRACE',request,...record}));});
+const ports=customer?{identity,grants}:diagnosticPorts(identity,grants,cfg.subject,readPolicy,record=>{const request=trace.getStore();if(request)console.log(JSON.stringify({event:'E2E01_AUTHORITY_TRACE',request,...record}));});
 if(formalArgs.length){
  must(cfg.writeAdmitted===true&&cfg.subject==='2bb8822d-1b7f-4ad5-9cc7-9dd99aee2083','FORMAL_MANAGER_CONFIG');
  const {prepareFormalRuntime}=await import('./adr-formal-runtime.mjs');
  try{formal=await prepareFormalRuntime({pool,authority:()=>authority,policyPath,kit,geoxRoot:root,args:formalArgs});}catch(e){await pool.end();throw e;}
 }
+// Optional retained public context; no new grant, DB write, ADR authority or fetch.
+const r2RecordedContext={resolveDisplay:async()=>null};
+if(r2&&customer){
+ r2RecordedContext.resolveRegionHint=resolveFieldRegionHintV1;
+ // Independently approved regional services, no field-coordinate config or
+ // reuse of historical source bytes. Keep the two existing providers' bounded
+ // cache/retry state separate so reading both cannot cause repeated egress.
+ const providerState=new Map();
+ const resolvePublicEnvironment=async(a,b,provider)=>{
+  const select=()=>customerWorkspacePublicEnvironmentSelection(readPolicy(),cfg.subject,a,b,Date.now,provider);
+  const s=select();if(!s||s.provider!==provider)return null;
+  if(provider==='BRO_PUBLIC_REGIONAL_SOIL'&&resolveFieldRegionHintV1(b.geometry)?.country_code!=='NL')return null;
+  let state=providerState.get(provider);
+  if(!state){state={entry:null,inFlight:null,attemptKey:null,retryAt:0};providerState.set(provider,state);}
+  const python=process.env.GEOX_R2_SOILGRIDS_PYTHON;
+  if(provider==='ISRIC_SOILGRIDS_WCS'&&!python?.trim())return null;
+  // Geometry and science readers use different enriched binding objects.
+  // Share only the exact authorized field/version/hash, never a loose region key.
+  const k=digest({scope:{...customer.scope,field_id:customer.field_id},selection:s});
+  const current=async()=>{
+   if(a.action==='READ_FIELD_GEOMETRY')authority.assertCurrent(a,customer.field_id,'READ_FIELD_GEOMETRY');
+   else {authority.assertCurrent(a,customer.field_id,a.action);must(readPolicy().field_grants.includes('READ_FIELD_GEOMETRY'),'CUSTOMER_ENVIRONMENT_FIELD_READ_NOT_GRANTED');}
+   const before=select();must(before&&digest(before)===digest(s),'CUSTOMER_ENVIRONMENT_SOURCE_CHANGED');
+   const q=await pool.query('SELECT p.polygon_geojson_json,p.updated_ts_ms FROM public.field_index_v1 f JOIN public.field_polygon_v1 p ON p.tenant_id=f.tenant_id AND p.field_id=f.field_id WHERE f.tenant_id=$1 AND f.project_id=$2 AND f.group_id=$3 AND f.field_id=$4',[b.tenant_id,b.project_id,b.group_id,b.field_id]);
+   const row=q.rows[0],geometry=typeof row?.polygon_geojson_json==='string'?JSON.parse(row.polygon_geojson_json):row?.polygon_geojson_json,updated_ts_ms=String(row?.updated_ts_ms);
+   const after=select();must(q.rows.length===1&&updated_ts_ms===b.updated_ts_ms&&digest({geometry,updated_ts_ms})===b.boundary_sha256&&after&&digest(after)===digest(s),'CUSTOMER_ENVIRONMENT_BOUNDARY_CHANGED');
+   if(a.action==='READ_FIELD_GEOMETRY')authority.assertCurrent(a,customer.field_id,'READ_FIELD_GEOMETRY');
+   else {authority.assertCurrent(a,customer.field_id,a.action);must(readPolicy().field_grants.includes('READ_FIELD_GEOMETRY'),'CUSTOMER_ENVIRONMENT_FIELD_READ_NOT_GRANTED');}
+  };
+  try{
+   await current();
+   if(state.entry?.k===k&&Date.now()<state.entry.until)return {...state.entry.data,source_display_valid_until:new Date(s.valid_until).toISOString()};
+   if(state.inFlight&&state.attemptKey!==k)return null;
+   if(!state.inFlight){
+    if(state.attemptKey===k&&Date.now()<state.retryAt)return null;
+    state.attemptKey=k;state.retryAt=Date.now()+60000;
+    state.inFlight=(provider==='ISRIC_SOILGRIDS_WCS'?readCurrentSoilGridsPublicReferenceV1(b.geometry,current,python):readCurrentBroPublicSoilReferenceV1(b.geometry,current)).then(data=>{state.entry={k,data,until:Math.min(Date.now()+86400000,Date.parse(s.valid_until))};return data;}).finally(()=>{state.inFlight=null;});
+   }
+   const data=await state.inFlight;await current();
+   return {...data,source_display_valid_until:new Date(s.valid_until).toISOString()};
+  }catch(e){if(e instanceof ManagerAuthorityErrorV1)throw e;return null;}
+ };
+ r2RecordedContext.resolvePublicSoilReference=(a,b,region)=>region.country_code==='NL'?resolvePublicEnvironment(a,b,'BRO_PUBLIC_REGIONAL_SOIL'):null;
+ r2RecordedContext.resolvePublicSoilGridReference=(a,b)=>resolvePublicEnvironment(a,b,'ISRIC_SOILGRIDS_WCS');
+}
+const sourceDirectory=customer?undefined:process.env.GEOX_R2_RETAINED_CONTEXT_DIRECTORY;
+const pdokDirectory=customer?undefined:process.env.GEOX_R2_PDOK_SOURCE_DIRECTORY;
+const broDirectory=customer?undefined:process.env.GEOX_R2_BRO_SOURCE_DIRECTORY;
+const publicRead=(dir,name,max)=>{const path=join(resolve(dir),name),s=statSync(path);must(s.isFile()&&s.size>0&&s.size<=max,'R2_PUBLIC_SOURCE_SIZE');return readFileSync(path);};
+const publicHash=b=>createHash('sha256').update(b).digest('hex');
+const pdokHash='c0c90cffb60894fef08f2a72d0980f267736a2fc45686c46bda319ca76c5e133';
+if(r2&&sourceDirectory){
+ try{
+  const receipt=publicRead(sourceDirectory,'RECEIPT.json',16384);
+  must(publicHash(receipt)==='3254dd54ed1c2cd9839271b6eb502f4d73079d0e4b9de38d7006f66c9fc5663a','R2_RETAINED_RECEIPT');
+  const raw=publicRead(sourceDirectory,'PDOK-ORIGINAL.geojson',1000000);
+  must(publicHash(raw)===pdokHash,'R2_RETAINED_PDOK');
+  const g=JSON.parse(raw.toString('utf8')).geometry;
+  must(publicHash(JSON.stringify({type:g.type,coordinates:g.coordinates}))===RETAINED_E2E02_GEOMETRY_SHA256,'R2_RETAINED_GEOMETRY');
+  const inputs=['340','323','350'].map(station_id=>({station_id,original_base64:publicRead(sourceDirectory,'KNMI-'+station_id+'.csv',2000000).toString('base64')}));
+  r2RecordedContext.publicStationHistory={scope:{...scope,field_id:field},archive:retainedKnmiStationReferenceV1(inputs)};
+  console.log('R2_RETAINED_KNMI_SOURCE_READY=PASS');
+ }catch{console.warn('R2_RETAINED_KNMI_SOURCE_UNAVAILABLE');}
+}
+if(r2&&pdokDirectory){
+ try{
+  const archive=parsePdokHistoricalCropReferenceV1(publicRead(pdokDirectory,'PDOK-ORIGINAL.geojson',1000000),publicRead(pdokDirectory,'SOURCE-RECEIPT.json',16384),pdokHash);
+  r2RecordedContext.publicHistoricalCrop={scope:{...scope,field_id:field},archive};
+  console.log('R2_PUBLIC_PDOK_SOURCE_READY=PASS');
+ }catch{console.warn('R2_PUBLIC_PDOK_SOURCE_UNAVAILABLE');}
+}
+if(r2&&broDirectory&&r2RecordedContext.publicHistoricalCrop){
+ try{
+  r2RecordedContext.publicSoilReference=parseBroPublicSoilReferenceV1(publicRead(broDirectory,'FEATURE-INFO.original',2000000),publicRead(broDirectory,'CAPABILITIES.xml',2000000),publicRead(broDirectory,'SOURCE-RECEIPT.json',16384),BRO_ORIGINAL_HASHES);
+  console.log('R2_PUBLIC_BRO_SOURCE_READY=PASS');
+ }catch{console.warn('R2_PUBLIC_BRO_SOURCE_UNAVAILABLE');}
+}
+// Owner-retained source files stay local. Existing explicit policy must select the
+// exact receipt hashes for this Manager and field; no default display or online fetch.
+if(r2&&!customer&&cfg.ownerS2Reference){
+ try{
+  const retained=readRetainedS2FieldReferenceV1(cfg.ownerS2Reference.receipts,{...scope,field_id:field});
+  // Separately authorized, read-only private object identity supplied by the existing host.
+  // Do not reuse the collector's write credentials or accept object keys from the browser.
+  const selectIncremental=p=>{
+   const s=p.r2_s2_incremental_display;
+   return s?.status==='ACTIVE'&&s.field_id===field&&s.boundary_sha256===retained.boundary_sha256&&s.boundary_version===retained.boundary_version&&JSON.stringify(s.receipt_sha256s)===JSON.stringify(retained.receipt_sha256s)&&typeof s.valid_until==='string'&&Number.isFinite(Date.parse(s.valid_until))&&new Date(s.valid_until).toISOString()===s.valid_until&&Date.parse(s.valid_until)>Date.now()?s:null;
+  };
+  const historicAllowed=(p,a)=>{const sel=p.r2_s2_reference_display;return p.phase==='FIELD'&&sel?.status==='ACTIVE'&&sel.field_id===field&&a.actor_id==='fdw_'+cfg.subject&&a.mapping_version==='fdw-local-mapping-v1'&&Object.entries(retained.scope).every(([k,v])=>a[k]===v)&&Array.isArray(sel.receipt_sha256s)&&JSON.stringify(sel.receipt_sha256s)===JSON.stringify(retained.receipt_sha256s);};
+  r2RecordedContext.resolveS2Reference=async a=>{
+   const p=validatePolicy(readPolicy(),cfg.subject,r2);if(!historicAllowed(p,a))return null;
+   const sel=selectIncremental(p),reader=cfg.ownerS2Reference.incrementalRead;
+   if(!sel||reader?.test_only!==true||reader.bucket!=='geox-cook-test-raw'||!process.env.GEOX_R2_S2_READ_ACCESS_KEY_ID||!process.env.GEOX_R2_S2_READ_SECRET_ACCESS_KEY)return retained;
+   try{
+    const client=new S3CompatiblePrivateEvidenceObjectClientV1({endpoint:'http://127.0.0.1:9000',bucket:reader.bucket,region:'us-east-1',access_key_id:process.env.GEOX_R2_S2_READ_ACCESS_KEY_ID,secret_access_key:process.env.GEOX_R2_S2_READ_SECRET_ACCESS_KEY,allow_insecure_http_for_test:true});
+    const assertDisplay=()=>{const current=validatePolicy(readPolicy(),cfg.subject,r2);if(!historicAllowed(current,a)||JSON.stringify(selectIncremental(current))!==JSON.stringify(sel)||Date.now()>=a.valid_until_ms)throw Error('S2_DISPLAY_REVOKED');};
+    const data=await readS2IncrementalFieldReferenceV1(retained,{getObject:async(key,statuses)=>{assertDisplay();const result=await client.getObject(key,statuses);assertDisplay();return result;}},sel.valid_until);
+    assertDisplay();return data;
+   }catch{const latest=validatePolicy(readPolicy(),cfg.subject,r2);return historicAllowed(latest,a)?retained:null;}
+  };
+  console.log('R2_RETAINED_S2_SOURCE_READY=PASS');
+ }catch{console.warn('R2_RETAINED_S2_SOURCE_UNAVAILABLE');}
+}
+// Independent sources only: historical pinned receipts OR explicitly selected
+// unseeded incremental read. The private client is GET-only at this call site,
+// with dedicated credentials and exact derived key prefix. No producer calls.
+if(r2&&customer&&cfg.ownerS2Reference){
+ r2RecordedContext.resolveS2Reference=async a=>{
+  try{
+   authority.assertCurrent(a,customer.field_id,'READ_FIELD_GEOMETRY');
+   const sel=customerWorkspaceS2Selection(readPolicy(),cfg.subject,a);
+   if(!sel)return null;
+   const sc={...customer.scope,field_id:customer.field_id};
+   const assertSelection=()=>{authority.assertCurrent(a,customer.field_id,'READ_FIELD_GEOMETRY');const next=customerWorkspaceS2Selection(readPolicy(),cfg.subject,a);must(next&&digest(next)===digest(sel),'CUSTOMER_S2_SELECTION_CHANGED');};
+   let retained;
+   if(sel.provider==='CDSE_S2_UNSEEDED_INCREMENTAL'){
+    const reader=cfg.ownerS2Reference.incrementalRead;
+    const prefix='mcft-s2-test-only-v1/'+digest(sc)+'/'+sel.boundary_sha256+'/'+digest('B08_MINUS_B04_OVER_SUM_SCL_4_5_6_POSITIVE_DENOMINATOR_NEAREST_V1');
+    if(reader?.test_only!==true||reader.bucket!=='geox-cook-test-raw'||reader.prefix!==prefix||reader.approval_ref!==sel.approval_ref||!process.env.GEOX_CUSTOMER_S2_READ_ACCESS_KEY_ID||!process.env.GEOX_CUSTOMER_S2_READ_SECRET_ACCESS_KEY)return null;
+    const boundary=async()=>{
+     assertSelection();
+     const q=await pool.query('SELECT p.polygon_geojson_json,p.updated_ts_ms FROM public.field_index_v1 f JOIN public.field_polygon_v1 p ON p.tenant_id=f.tenant_id AND p.field_id=f.field_id WHERE f.tenant_id=$1 AND f.project_id=$2 AND f.group_id=$3 AND f.field_id=$4',[sc.tenant_id,sc.project_id,sc.group_id,sc.field_id]);
+     const row=q.rows[0],geometry=typeof row?.polygon_geojson_json==='string'?JSON.parse(row.polygon_geojson_json):row?.polygon_geojson_json;
+     const updated_ts_ms=String(row?.updated_ts_ms);
+     assertSelection();must(q.rows.length===1&&updated_ts_ms===sel.boundary_version&&digest({geometry,updated_ts_ms})===sel.boundary_sha256,'CUSTOMER_S2_BOUNDARY_CHANGED');
+     return {...sc,geometry,updated_ts_ms,boundary_sha256:sel.boundary_sha256};
+    };
+    const b=await boundary();
+    const client=new S3CompatiblePrivateEvidenceObjectClientV1({endpoint:'http://127.0.0.1:9000',bucket:reader.bucket,region:'us-east-1',access_key_id:process.env.GEOX_CUSTOMER_S2_READ_ACCESS_KEY_ID,secret_access_key:process.env.GEOX_CUSTOMER_S2_READ_SECRET_ACCESS_KEY,allow_insecure_http_for_test:true});
+    retained=await readS2UnseededIncrementalFieldReferenceV1(b,{getObject:async(key,statuses)=>{
+     must(key===prefix+'/state.json'||key.startsWith(prefix+'/raw/')&&/^[a-f0-9]{64}$/.test(key.slice((prefix+'/raw/').length)),'CUSTOMER_S2_OBJECT_OUTSIDE_PREFIX');
+     await boundary();const result=await client.getObject(key,statuses);await boundary();return result;
+    }},sel.valid_until);
+   }else{
+    if(!Array.isArray(cfg.ownerS2Reference.receipts)||JSON.stringify(cfg.ownerS2Reference.receipts.map(e=>e.sha256))!==JSON.stringify(sel.receipt_sha256s))return null;
+    retained=readRetainedS2FieldReferenceV1(cfg.ownerS2Reference.receipts,sc);
+   }
+   assertSelection();
+   if(retained.boundary_sha256!==sel.boundary_sha256||retained.boundary_version!==sel.boundary_version)return null;
+   return {...retained,source_display_valid_until:sel.valid_until};
+  }catch{return null;}
+ };
+}
+// Explicit existing-owner source configuration only; never enabled by a Manager
+// geometry grant or presence of an API key alone. The source selection is read
+// again before every provider/cache use. No secret is written to a config file.
+const weatherField=customer?.field_id??field;
+const weatherScope=customer?.scope??scope;
+const weatherSourceCurrent=b=>{
+ const p=readPolicy();
+ if(customer){const region=p.r2_field_weather_source?.provider==='KNMI_RETAINED_POINT_FORECAST'&&b?.geometry?resolveFieldRegionHintV1(b.geometry):null;const s=customerWorkspaceWeatherSelection(p,cfg.subject,b,Date.now,region);must(r2&&cfg.ownerFieldWeather==='TEST_ONLY'&&s,'CUSTOMER_WEATHER_SOURCE_NOT_CURRENT');return s;}
+ validatePolicy(p,cfg.subject,r2);
+ const s=p.r2_field_weather_source;
+ must(r2&&cfg.ownerFieldWeather==='TEST_ONLY'&&p.phase==='FIELD'&&p.field_grants.includes('READ_FIELD_GEOMETRY')&&s?.status==='ACTIVE'&&['OPEN_METEO_CUSTOMER_GRID','KNMI_RETAINED_POINT_FORECAST'].includes(s.provider)&&s.field_id===weatherField&&b.field_id===weatherField&&Object.entries(weatherScope).every(([k,v])=>b[k]===v)&&s.boundary_sha256===b.boundary_sha256&&s.boundary_version===b.updated_ts_ms&&typeof s.valid_until==='string'&&Number.isFinite(Date.parse(s.valid_until))&&Date.parse(s.valid_until)>Date.now(),'FIELD_WEATHER_SOURCE_NOT_CURRENT');
+ return s;
+};
+let weatherReader=null,weatherBindingKey=null;
+const r2FieldWeather=r2&&(customer||cfg.ownerFieldWeather==='TEST_ONLY')?{boundWeatherGrid:async(b,a)=>{
+ authority.assertCurrent(a,weatherField,'READ_FIELD_GEOMETRY');
+ const s=weatherSourceCurrent(b);must(a.actor_id==='fdw_'+cfg.subject&&Object.entries(weatherScope).every(([k,v])=>a[k]===v)&&a.field_id===weatherField,'FIELD_WEATHER_ACTOR');
+ const selectionKey=digest(s),key=digest({binding:b,selectionKey});
+ if(s.provider==='KNMI_RETAINED_POINT_FORECAST'){
+  must(typeof cfg.ownerKnmiWeatherPair==='string'&&cfg.ownerKnmiWeatherPair.length>0&&typeof s.source_sha256==='string'&&/^[a-f0-9]{64}$/.test(s.source_sha256),'KNMI_RETAINED_SOURCE_REQUIRED');
+  const file=resolve(cfg.ownerKnmiWeatherPair),st=statSync(file);must(st.isFile()&&st.size>0&&st.size<=128*1024,'KNMI_RETAINED_SOURCE_SIZE');
+  const raw=readFileSync(file);must(raw.length===st.size&&createHash('sha256').update(raw).digest('hex')===s.source_sha256,'KNMI_RETAINED_SOURCE_DIGEST');
+  authority.assertCurrent(a,weatherField,'READ_FIELD_GEOMETRY');must(digest(weatherSourceCurrent(b))===selectionKey,'FIELD_WEATHER_SOURCE_CHANGED');
+  return {kind:'KNMI_RETAINED',raw,sha256:s.source_sha256,valid_until:s.valid_until};
+ }
+ if(weatherBindingKey!==key){
+  weatherReader=createExactFieldWeatherRefreshV1(b,{assertCurrent:async binding=>{
+   must(digest(weatherSourceCurrent(binding))===selectionKey,'FIELD_WEATHER_SOURCE_CHANGED');
+   const q=await pool.query('SELECT p.polygon_geojson_json,p.updated_ts_ms FROM public.field_index_v1 f JOIN public.field_polygon_v1 p ON p.tenant_id=f.tenant_id AND p.field_id=f.field_id WHERE f.tenant_id=$1 AND f.project_id=$2 AND f.group_id=$3 AND f.field_id=$4',[weatherScope.tenant_id,weatherScope.project_id,weatherScope.group_id,weatherField]);
+   const row=q.rows[0],geometry=typeof row?.polygon_geojson_json==='string'?JSON.parse(row.polygon_geojson_json):row?.polygon_geojson_json;
+   must(q.rows.length===1&&String(row.updated_ts_ms)===binding.updated_ts_ms&&digest({geometry,updated_ts_ms:String(row.updated_ts_ms)})===binding.boundary_sha256&&digest(weatherSourceCurrent(binding))===selectionKey,'FIELD_WEATHER_BOUNDARY_CHANGED');
+  },loadApiKey:()=>customer?(process.env.GEOX_CUSTOMER_WEATHER_API_KEY??''):(process.env.WEATHER_API_KEY??''),fetcher:fetch});
+  weatherBindingKey=key;
+ }
+ const result=await weatherReader.read();authority.assertCurrent(a,weatherField,'READ_FIELD_GEOMETRY');must(digest(weatherSourceCurrent(b))===selectionKey,'FIELD_WEATHER_SOURCE_CHANGED');return result;
+}}:undefined;
+
+// Explicit local configuration only. The recorded D2 checkpoint is not a live ADR service.
+// Verify only the locally retained exact Owner-approved Deere capture, never a
+// client-supplied path, token, or source assertion. No provider HTTP here.
+const resolveDeereImport=(a,fid,action,body)=>{
+ const policy=validatePolicy(readPolicy(),cfg.subject,r2), d=policy.r2_deere_test_field;
+ const deny=()=>{throw new ManagerAuthorityErrorV1(403,'DEERE_IMPORT_SCOPE_OR_SOURCE_DENIED');};
+ if(action==='CREATE_FIELD'&&!createBodyAllowed(body,r2,policy))deny();
+ if(fid!==deereField)return undefined;
+ if(!r2||d?.status!=='ACTIVE'||a.grant_source_ref?.version!==String(policy.revision)+':'+hash(JSON.stringify(policy))||a.actor_id!=='fdw_'+cfg.subject||!Object.entries(scope).every(([k,v])=>a[k]===v)||typeof cfg.ownerDeereImportDirectory!=='string')deny();
+ if(action==='CREATE_FIELD'&&d.create_status!=='ACTIVE'||action==='UPDATE_FIELD'&&!d.field_grants.includes('UPDATE_FIELD'))deny();
+ const dir=resolve(cfg.ownerDeereImportDirectory);
+ let preview;
+ try{preview=previewDeereOnlineFieldV1({receipt:readFileSync(join(dir,'RECEIPT.json')),field:readFileSync(join(dir,'field.json')),boundaries:readFileSync(join(dir,'boundaries.json')),fieldOperations:readFileSync(join(dir,'fieldOperations.json'))});}catch{deny();}
+ const geom=preview.boundary.geometry,geoHash=hash(JSON.stringify(geom)),ext=preview.external_identity;
+ if(preview.receipt_sha256!==d.receipt_sha256||geoHash!==d.geometry_sha256||'field_deere_sandbox_'+ext.organization_id+'_'+ext.field_id!==fid)deny();
+ if(action==='UPDATE_FIELD'&&(Object.keys(body).sort().join(',')!=='expected_updated_ts_ms,polygon_geojson'||hash(JSON.stringify(body.polygon_geojson))!==geoHash))deny();
+ return {provider:'JOHN_DEERE_OPERATIONS_CENTER',environment:'SANDBOX_ENDPOINT',external_organization_id:ext.organization_id,external_field_id:ext.field_id,external_boundary_id:ext.boundary_id,receipt_sha256:preview.receipt_sha256,field_sha256:preview.original_hashes.field,boundaries_sha256:preview.original_hashes.boundaries,geometry_sha256:geoHash,source_class:'OWNER_RETAINED_ONLINE_GET_RECEIPT'};
+};
+const w123Enabled=a=>w123ReferenceEnabled(validatePolicy(readPolicy(),cfg.subject,r2),a,cfg.subject);
+const soilAcidity=(a,program,report)=>{
+ if(!w123Enabled(a)||program.payload.field_id!==w123Field||!['CORN','MAIZE'].includes(program.payload.crop_code.toUpperCase())||program.payload.targets?.yield_target_basis?.product_type!=='GRAIN_MAIZE')return null;
+ const targetScope={...scope,field_id:w123Field};
+ return evaluatePreseasonSoilAcidityV1({target:{test_only:true,evidence_mode:'ISOLATED_FIXTURE',region:'US-DE',soil_class:'MINERAL',crop_code:'CORN',product_type:'GRAIN_MAIZE',scope:targetScope},report_scope:targetScope,expected_report:report.metadata,report});
+};
+const ownerNativeScientific=!customer&&r2&&cfg.ownerNativeScientific?createOwnerNativeScienceComposition({adrRepo:cfg.ownerNativeScientific.adrRepo,runDirectory:cfg.ownerNativeScientific.runDirectory,readPolicy:()=>validatePolicy(readPolicy(),cfg.subject,r2)}):undefined;
+// The independent customer's approved scientific input file is consumed only
+// by the existing Basis reader. Never load legacy W123/ADR historical sources.
+// An absent source selection returns no scientific inputs, not a fixture.
+const independentScience=customer?createCustomerProductionScienceReader({
+ siteFromWorkbench:true,
+ readPolicy,subject:cfg.subject,
+ rejectSource:code=>{throw new ProgramHoldV1(409,typeof code==='string'?code:'CUSTOMER_PRODUCTION_SCIENCE_SOURCE_NOT_CURRENT');},
+ readBundle:sha=>{try{return publicRead(join(dirname(policyPath),'production-science'),sha+'.json',262144);}catch{throw new ProgramHoldV1(409,'CUSTOMER_PRODUCTION_SCIENCE_SOURCE_UNAVAILABLE');}},
+ readBoundary:async sc=>{
+  const q=await pool.query('SELECT p.polygon_geojson_json,p.updated_ts_ms FROM public.field_index_v1 f JOIN public.field_polygon_v1 p ON p.tenant_id=f.tenant_id AND p.field_id=f.field_id WHERE f.tenant_id=$1 AND f.project_id=$2 AND f.group_id=$3 AND f.field_id=$4',[sc.tenant_id,sc.project_id,sc.group_id,sc.field_id]);
+  if(q.rows.length!==1)return null;
+  const row=q.rows[0],geometry=typeof row.polygon_geojson_json==='string'?JSON.parse(row.polygon_geojson_json):row.polygon_geojson_json,updated_ts_ms=String(row.updated_ts_ms);
+  if(!validManagerPolygonV1(geometry)||!/^\d+$/.test(updated_ts_ms))return null;
+  return {...sc,geometry,updated_ts_ms,boundary_sha256:digest({geometry,updated_ts_ms}),boundary_version:updated_ts_ms,geometry_sha256:digest({type:geometry.type,coordinates:geometry.coordinates}),region_hint:resolveFieldRegionHintV1(geometry)};
+ },
+ readRegionalSoilGrid:async(a,p,b)=>{
+  const selection=customerWorkspacePublicEnvironmentSelection(readPolicy(),cfg.subject,a,b,Date.now,'ISRIC_SOILGRIDS_WCS');
+  if(!selection||!r2RecordedContext.resolvePublicSoilGridReference)return null;
+  const data=await r2RecordedContext.resolvePublicSoilGridReference(a,b);
+  if(!data)return null;
+  return {...data,scope:{tenant_id:b.tenant_id,project_id:b.project_id,group_id:b.group_id,field_id:b.field_id,season_id:p.payload.season_id},
+   season_id:p.payload.season_id,boundary_sha256:b.boundary_sha256,boundary_version:b.boundary_version,
+   geometry_sha256:b.geometry_sha256,region_hint:b.region_hint??null,source_selection_sha256:digest(selection),
+   admissibility:'REGIONAL_MODEL_CONTEXT_ONLY_NOT_DECISION_QUALIFIED',
+   decision_use:'CONTEXT_ONLY_NO_PARAMETER_PROMOTION',spatial_support:'PUBLIC_MODEL_GRID_CELL_NOT_PARCEL_COVERAGE',
+   field_measurement:false,root_zone_equivalence:false,calibrated_hydraulic_parameters:false,
+   scientific_qualification:'NOT_ESTABLISHED',action_authority:false,
+   hydraulic_parameter_mapping:'NOT_ESTABLISHED_PRESSURE_RETENTION_IS_NOT_ROOT_ZONE_FC_PWP',
+   limitations:['REGIONAL_GRID_MODEL_ESTIMATE_NOT_FIELD_MEASUREMENT','GRID_CELL_SUPPORT_NOT_PARCEL_COVERAGE',
+    'NOT_ROOT_ZONE_SOIL_WATER','NOT_CALIBRATED_HYDRAULIC_PARAMETERS','RAW_SOURCE_NOT_RETAINED']};
+ },
+ assertAuthority:a=>authority.assertCurrent(a,customer.field_id,a.action)
+}):undefined;
 let stopping=false,timer,poll,polling=false;
 async function shutdown(){if(stopping)return;stopping=true;clearTimeout(timer);clearInterval(poll);try{await app.close();if(formal)await formal.stop();await pool.end();process.exitCode=0;}catch{await pool.end().catch(()=>{});console.error('HOLD_FORMAL_STOP_RECONCILIATION_REQUIRED');process.exitCode=2;}}
 try{
- authority=registerManagerPilotModuleV1(app,pool,{identity:ports.identity,issuer,canonicalTenantRef:tenant,...ports.grants,...formal?.composition,customerNativeTwin:createOwnerPolicyNativeTwinComposition({readPolicy:()=>validatePolicy(readPolicy(),cfg.subject),subject:cfg.subject,readApi:new PostgresMcftFieldTwinReadApiV1(pool)})});
+ authority=customer?registerManagerPilotModuleV1(app,pool,{identity:ports.identity,issuer,canonicalTenantRef:activeTenant,...ports.grants,customerWorkspaceName:customer.farm_name,r2DecisionWorkbench:'TEST_ONLY',r2PassiveFieldWork:'TEST_ONLY',r2FieldWeather,r2RecordedContext,r2BasisSources:{select:()=>null,readProductionScienceInputs:independentScience}}):registerManagerPilotModuleV1(app,pool,{identity:ports.identity,issuer,canonicalTenantRef:tenant,...ports.grants,...formal?.composition,...(r2?{r2DecisionWorkbench:'TEST_ONLY',r2PassiveFieldWork:'TEST_ONLY',r2FieldImport:resolveDeereImport,r2RecordedContext,r2FieldWeather,ownerNativeScientific,r2BasisSources:{select:a=>a.field_id!==field?null:validatePolicy(readPolicy(),cfg.subject,r2).r2_decision_basis_sources??null,retained:a=>a.field_id!==field?[]:validatePolicy(readPolicy(),cfg.subject,r2).r2_retained_basis_sources??[],evaluateSoilAcidity:soilAcidity,w3ReferenceEnabled:w123Enabled,historicalProductionAllowed:(a,season)=>historicalProductionAllowed(validatePolicy(readPolicy(),cfg.subject,r2),a,season,cfg.subject)}}:{}),customerNativeTwin:createOwnerPolicyNativeTwinComposition({readPolicy:()=>validatePolicy(readPolicy(),cfg.subject,r2),subject:cfg.subject,readApi:new PostgresMcftFieldTwinReadApiV1(pool)})});
  await app.listen({host:'127.0.0.1',port:14175});
  console.log('E2E01_MANAGER_LOCAL_READY / DB_ROLE_AND_LEDGER_ACL_PASS / '+(formal?'FORMAL_ADR_BOUND':'ADR_NOT_CONFIGURED')+' / WRITE_ADMITTED='+cfg.writeAdmitted);
  for(const sig of ['SIGINT','SIGTERM'])process.once(sig,()=>void shutdown());

@@ -1,0 +1,35 @@
+import {test} from 'node:test';
+import {strict as assert} from 'node:assert';
+import {createHash} from 'node:crypto';
+import {readSamplingReportLinkV1} from './sampling_report_link_v1.js';
+const sha=(x:Buffer|string)=>createHash('sha256').update(x).digest('hex');
+const stable=(x:any):string=>Array.isArray(x)?'['+x.map(stable).join(',')+']':x&&typeof x==='object'?'{'+Object.keys(x).sort().map(k=>JSON.stringify(k)+':'+stable(x[k])).join(',')+'}':JSON.stringify(x);
+function fixture(){
+ const scope={tenant_id:'fixture_t',project_id:'fixture_p',group_id:'fixture_g',field_id:'fixture_f'};
+ const candidates=[{sample_id:'s1',sampled_on:'2026-11-01',analyte:'ph_water',value:6.5,unit:'pH',method:'water_1_1',latitude_deg:52,longitude_deg:5,depth_top_cm:0,depth_bottom_cm:20}];
+ const original_bytes=Buffer.from('sample_id,sampled_on,latitude_deg,longitude_deg,depth_top_cm,depth_bottom_cm,analyte,value,unit,method\ns1,2026-11-01,52,5,0,20,ph_water,6.5,pH,water_1_1\n');
+ const report={document_id:'doc',revision:1,original_sha256:sha(original_bytes),candidate_sha256:sha(stable(candidates)),boundary_sha256:sha('fixture boundary'),upload_fact_id:'upload',confirmation_fact_id:'confirm',original_bytes,candidates};
+ const t=Date.parse('2026-11-01T10:00:00Z'),refs=[{sample_id:'s1',plan_fact_id:'plan',receipt_fact_id:'receipt',lab_fact_id:'lab',acceptance_fact_id:'accept'}];
+ const evidence=(...ids:string[])=>ids.map(ref_id=>({kind:'fact_id',ref_id}));
+ const f:Record<string,any>={};
+ const add=(fact_id:string,type:string,record:object,source='api_v1_sampling')=>f[fact_id]={fact_id,source,record_json:{type,...record}};
+ const meta={document_id:report.document_id,revision:report.revision,original_sha256:report.original_sha256,candidate_sha256:report.candidate_sha256,boundary_sha256:report.boundary_sha256,scientific_qualification:'NOT_ESTABLISHED'};
+ add('upload','field_soil_document_uploaded_p2_v1',{entity:scope,payload:meta},'control');
+ add('confirm','field_soil_document_confirmed_p2_v1',{entity:scope,payload:{...meta,upload_fact_id:'upload',confirmation_meaning:'MANAGER_CONFIRMED_REPORT_ASSERTION'}},'control');
+ add('plan','sampling_plan_v1',{...scope,plan_id:'p1',plan_fact_id:'plan',sample_type:'SOIL',created_at_ts:t-1000});
+ const chain={plan_id:'p1',plan_fact_id:'plan',sample_id:'s1',receipt_fact_id:'receipt'};
+ add('receipt','sample_receipt_v1',{...scope,...chain,sample_type:'SOIL',collector_actor_id:'collector',location_ref:'fixture-point',barcode:'fixture-barcode',depth_cm:20,collected_at_ts:t,chain_of_custody_status:'RECORDED',evidence_refs:evidence('fixture-source')});
+ add('lab','lab_result_import_v1',{...chain,lab_fact_id:'lab',import_id:'i1',imported_at_ts:t+1000,lab_name:'fixture lab',quality_status:'PASS',metrics:{ph_water:6.5},units:{ph_water:'pH'},evidence_refs:evidence('upload')});
+ add('accept','sampling_acceptance_v1',{...scope,...chain,lab_fact_id:'lab',import_id:'i1',acceptance_fact_id:'accept',evaluated_at_ts:t+2000,verdict:'PASS',evidence_refs:evidence('plan','receipt','lab','upload')});
+ return {scope,report,refs,f,run:()=>readSamplingReportLinkV1(scope,report,refs,async(id,type)=>f[id]?.record_json.type===type?f[id]:null)};
+}
+test('isolated exact report association; no scientific or action promotion',async()=>{const x=fixture(),r=await x.run();assert.equal(r.status,'EXACT_SAMPLING_REPORT_ASSOCIATION');assert.equal(r.links[0].lab_fact_id,'lab');assert.equal(r.original_sha256,x.report.original_sha256);assert.equal(r.scientific_qualification,'NOT_ESTABLISHED');assert.equal(r.action_authority,false);assert.deepEqual(await x.run(),r);});
+test('cross-field receipt denied',async()=>{const x=fixture();x.f.receipt.record_json.field_id='other';await assert.rejects(x.run(),/SCOPE/);});
+test('wrong lab/receipt join denied',async()=>{const x=fixture();x.f.lab.record_json.receipt_fact_id='other';await assert.rejects(x.run(),/CHAIN_MISMATCH/);});
+test('missing exact original source denied',async()=>{const x=fixture();x.f.lab.record_json.evidence_refs=[];await assert.rejects(x.run(),/ORIGINAL_SOURCE_MISSING/);});
+test('invalid quality or custody denied',async()=>{for(const [fact,key,val] of [['lab','quality_status','INVALID'],['receipt','chain_of_custody_status','BROKEN'],['accept','verdict','FAIL']]){const x=fixture();x.f[fact].record_json[key]=val;await assert.rejects(x.run(),/QUALITY/);}});
+test('numeric mismatch and unit mismatch denied',async()=>{for(const key of ['metrics','units']){const x=fixture();x.f.lab.record_json[key].ph_water=key==='metrics'?7:'mg/kg';await assert.rejects(x.run(),/RESULT_MISMATCH/);}});
+test('tampered report bytes denied',async()=>{const x=fixture();x.report.original_bytes=Buffer.from('wrong');await assert.rejects(x.run(),/REPORT_INTEGRITY/);});
+test('duplicate or missing sample references denied',async()=>{const x=fixture();x.refs.push(x.refs[0]);await assert.rejects(x.run(),/SAMPLE_COVERAGE/);x.refs.length=0;await assert.rejects(x.run(),/SAMPLE_COVERAGE/);});
+test('missing confirmation and wrong fact source denied',async()=>{const x=fixture();delete x.f.confirm;await assert.rejects(x.run(),/FACT_MISSING/);const y=fixture();y.f.lab.source='other';await assert.rejects(y.run(),/FACT_MISSING/);});
+test('chronology denied',async()=>{const x=fixture();x.f.lab.record_json.imported_at_ts=x.f.receipt.record_json.collected_at_ts-1;await assert.rejects(x.run(),/TIME/);});

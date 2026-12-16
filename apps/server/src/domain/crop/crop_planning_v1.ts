@@ -56,3 +56,40 @@ export function buildCropPlanCandidatesV1(params: {
     },
   ];
 }
+
+// R2 pre-season economics: explicitly declared source inputs, not the legacy
+// default candidate values, scientific predictions or realized revenue.
+import {z} from "zod";
+const declaration=z.object({
+  value:z.number().finite().nonnegative().max(1e12),
+  source_ref:z.string().trim().min(1).max(256),
+  source_date:z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(v=>Number.isFinite(Date.parse(v))&&new Date(v).toISOString().slice(0,10)===v),
+}).strict();
+export const cropEconomicsInputV1=z.object({
+  currency:z.string().regex(/^[A-Z]{3}$/),
+  candidates:z.array(z.object({
+    crop_code:z.string().regex(/^[A-Z][A-Z0-9_]{0,63}$/),
+    product_basis:z.enum(["FRESH_MASS","DRY_MASS","MARKETABLE_PRODUCT_MASS"]),
+    marketable_yield_t_per_ha:declaration.nullable(),
+    sale_price_per_t:declaration.nullable(),
+    variable_cost_per_ha:declaration.nullable(),
+  }).strict()).min(2).max(5),
+}).strict();
+export type CropEconomicsInputV1=z.infer<typeof cropEconomicsInputV1>;
+export function compareDeclaredCropEconomicsV1(input:CropEconomicsInputV1,crops:string[],cutoff:string){
+  const x=cropEconomicsInputV1.parse(input);
+  const sorted=x.candidates.slice().sort((a,b)=>a.crop_code.localeCompare(b.crop_code));
+  if(JSON.stringify(sorted.map(c=>c.crop_code))!==JSON.stringify(crops.slice().sort()))throw Error("CROP_ECONOMICS_CANDIDATES_MISMATCH");
+  const round=(v:number)=>Math.round(v*100)/100;
+  const candidates=sorted.map(c=>{
+    const inputs=[c.marketable_yield_t_per_ha,c.sale_price_per_t,c.variable_cost_per_ha];
+    if(inputs.some(v=>v&&v.source_date>cutoff.slice(0,10)))throw Error("CROP_ECONOMICS_SOURCE_FROM_FUTURE");
+    const y=c.marketable_yield_t_per_ha?.value,p=c.sale_price_per_t?.value,k=c.variable_cost_per_ha?.value;
+    const revenue=y!==undefined&&p!==undefined?round(y*p):null;
+    const margin=revenue!==null&&k!==undefined?round(revenue-k):null;
+    if((revenue!==null&&(!Number.isFinite(revenue)||Math.abs(revenue)>1e12))||(margin!==null&&(!Number.isFinite(margin)||Math.abs(margin)>1e12)))throw Error("CROP_ECONOMICS_AMOUNT_OUT_OF_RANGE");
+    return {...c,estimated_revenue_per_ha:revenue,estimated_contribution_margin_per_ha:margin};
+  });
+  return {currency:x.currency,candidates,status:candidates.every(c=>c.estimated_contribution_margin_per_ha!==null)?"DECLARED_ESTIMATES_ONLY":"INCOMPLETE",
+    objective:"IMPROVE_PROFIT",source_authority:"MANAGER_DECLARATION_ONLY",scientific_qualification:"NOT_ESTABLISHED",profit_ranking:null,action_authority:false} as const;
+}

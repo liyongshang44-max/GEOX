@@ -1,7 +1,7 @@
 // P6-B: consume FDW formal identity, never issue or exchange credentials.
  // No default production provider. A GEOX directory owner must supply the exact land grant.
 export type ExternalRefV1 = {issuer:string;id:string;version:string};
-export type ManagerActionV1 = "CREATE_FIELD"|"UPDATE_FIELD"|"READ_FIELD_GEOMETRY"|"READ_SOIL_DOCUMENT"|"UPLOAD_SOIL_DOCUMENT"|"CONFIRM_SOIL_DOCUMENT"|"REQUEST_CROP_REVIEW"|"READ_CROP_REVIEW";
+export type ManagerActionV1 = "CREATE_FIELD"|"UPDATE_FIELD"|"READ_FIELD_GEOMETRY"|"READ_SOIL_DOCUMENT"|"UPLOAD_SOIL_DOCUMENT"|"CONFIRM_SOIL_DOCUMENT"|"REQUEST_CROP_REVIEW"|"READ_CROP_REVIEW"|"READ_FIELD_PROGRAM"|"WRITE_FIELD_PROGRAM"|"CAPTURE_DECISION_BASIS"|"READ_DECISION_BASIS"|"CREATE_PLANNED_SEASON"|"READ_FIELD_RESOURCES"|"READ_HISTORICAL_PRODUCTION"|"WRITE_HISTORICAL_PRODUCTION"|"READ_PRODUCTION_INPUTS"|"WRITE_PRODUCTION_INPUTS"|"READ_FIELD_ASSET_ARCHIVE"|"WRITE_FIELD_ASSET_ARCHIVE"|"READ_SHARED_RESOURCES"|"WRITE_SHARED_RESOURCES"|"READ_FIELD_WORK_RECORD"|"WRITE_FIELD_WORK_RECORD";
 export type VerifiedAssertion = {issuer:string;subject:string;principal_kind:string;canonical_tenant_ref:ExternalRefV1;membership_ref:ExternalRefV1;membership_status:string;mapping_version:string;credential_ref:string;valid_until:string};
 export type FormalIdentityPortV1 = {
  readonly kind:"FORMAL_PROVIDER_NEUTRAL_IDENTITY";
@@ -14,10 +14,13 @@ export type GeoxLandGrantV1 = {
  status:"ACTIVE"; issuer:string; subject:string; canonical_tenant_ref:ExternalRefV1; membership_ref:ExternalRefV1;
  mapping_version:string; source_ref:ExternalRefV1; actor_id:string; tenant_id:string; project_id:string; group_id:string;
  field_id:string|null; action:ManagerActionV1; checked_at:string; valid_until:string;
+ // Optional exact creation reservation supplied by the independent trusted directory.
+ create_target_field_id?:string;
 };
 export type ManagerAuthorityV1 = Readonly<{
  actor_id:string; tenant_id:string;project_id:string;group_id:string;field_id:string|null;action:ManagerActionV1;
  credential_ref:string; grant_source_ref:ExternalRefV1;mapping_version:string;valid_until_ms:number;
+ create_target_field_id?:string;
 }>;
 export class ManagerAuthorityErrorV1 extends Error {
  constructor(public readonly status:401|403|503,code:string){super(code);}
@@ -38,7 +41,7 @@ const id=(v:unknown):v is string=>typeof v==="string"&&/^[A-Za-z0-9][A-Za-z0-9_.
 const ref=(v:ExternalRefV1|undefined)=>!!v&&[v.issuer,v.id,v.version].every(x=>typeof x==="string"&&x.trim()===x&&x.length>0&&x.length<=512);
 const same=(a:ExternalRefV1,b:ExternalRefV1)=>ref(a)&&ref(b)&&a.issuer===b.issuer&&a.id===b.id&&a.version===b.version;
 const denied=()=>new ManagerAuthorityErrorV1(403,"MANAGER_AUTHORITY_DENIED");
-const actions=new Set<ManagerActionV1>(["CREATE_FIELD","UPDATE_FIELD","READ_FIELD_GEOMETRY","READ_SOIL_DOCUMENT","UPLOAD_SOIL_DOCUMENT","CONFIRM_SOIL_DOCUMENT","REQUEST_CROP_REVIEW","READ_CROP_REVIEW"]);
+const actions=new Set<ManagerActionV1>(["CREATE_FIELD","UPDATE_FIELD","READ_FIELD_GEOMETRY","READ_SOIL_DOCUMENT","UPLOAD_SOIL_DOCUMENT","CONFIRM_SOIL_DOCUMENT","REQUEST_CROP_REVIEW","READ_CROP_REVIEW","READ_FIELD_PROGRAM","WRITE_FIELD_PROGRAM","CAPTURE_DECISION_BASIS","READ_DECISION_BASIS","CREATE_PLANNED_SEASON","READ_FIELD_RESOURCES","READ_HISTORICAL_PRODUCTION","WRITE_HISTORICAL_PRODUCTION","READ_PRODUCTION_INPUTS","WRITE_PRODUCTION_INPUTS","READ_FIELD_ASSET_ARCHIVE","WRITE_FIELD_ASSET_ARCHIVE","READ_SHARED_RESOURCES","WRITE_SHARED_RESOURCES","READ_FIELD_WORK_RECORD","WRITE_FIELD_WORK_RECORD"]);
 export function createManagerAuthorizerV1(config:{
  identity:FormalIdentityPortV1; canonicalTenantRef:ExternalRefV1; issuer:string;
  resolveLandGrant(input:{assertion:VerifiedAssertion;field_id:string|null;action:ManagerActionV1}):Promise<GeoxLandGrantV1|null>;
@@ -81,10 +84,10 @@ export function createManagerAuthorizerV1(config:{
  }
  function grant(a:VerifiedAssertion,g:GeoxLandGrantV1|null,field:string|null,action:ManagerActionV1,cap:number){
   const until=evidenceUntil(a,g);
-  if(!g||![g.actor_id,g.tenant_id,g.project_id,g.group_id].every(id)||g.field_id!==field||g.action!==action)throw denied();
+  if(!g||![g.actor_id,g.tenant_id,g.project_id,g.group_id].every(id)||g.field_id!==field||g.action!==action||g.create_target_field_id!==undefined&&(action!=='CREATE_FIELD'||!id(g.create_target_field_id)))throw denied();
   const output=Object.freeze({actor_id:g.actor_id,tenant_id:g.tenant_id,project_id:g.project_id,group_id:g.group_id,
    field_id:field,action,credential_ref:a.credential_ref,grant_source_ref:Object.freeze({...g.source_ref}),
-   mapping_version:g.mapping_version,valid_until_ms:Math.min(until,cap)});
+   mapping_version:g.mapping_version,valid_until_ms:Math.min(until,cap),...(g.create_target_field_id===undefined?{}:{create_target_field_id:g.create_target_field_id})});
   if(!Number.isFinite(output.valid_until_ms)||output.valid_until_ms<=clock())throw denied();
   issued.add(output);return output;
  }

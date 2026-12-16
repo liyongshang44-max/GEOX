@@ -1,0 +1,60 @@
+import {createHash} from 'node:crypto';
+import {resolveGeoxNminMethodProfileV1} from './nl-maize-n-method-profiles-v1.mjs';
+// TEST_ONLY. CBGV Adviesbasis bemesting grasland en voedergewassen, edition 2024,
+// section 3.2 table 3-5 (last revision September 2022). Broad maize reference.
+// Server must independently authorize and resolve every record before calling.
+const canonical=v=>v===null||typeof v!=='object'?JSON.stringify(v):Array.isArray(v)?'['+v.map(canonical).join(',')+']':'{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+canonical(v[k])).join(',')+'}';
+const digest=v=>createHash('sha256').update(canonical(v)).digest('hex');
+const source=Object.freeze({id:'CBGV-MAIZE-N-2024-3.2',version:'2024/2022-09',url:'https://edepot.wur.nl/413891',locator:'section 3.2, table 3-5 and notes',basis:'BROADCAST_EQUIVALENT_EFFECTIVE_N_KG_HA'});
+const keys=['tenant_id','project_id','group_id','field_id'];
+const text=v=>typeof v==='string'&&v.trim().length>0;
+const num=v=>typeof v==='number'&&Number.isFinite(v)&&v>=0;
+const time=v=>typeof v==='string'&&Number.isFinite(Date.parse(v))&&new Date(v).toISOString()===v;
+const round=v=>Math.round(v*1e6)/1e6;
+const ref=(v,p,t)=>v&&keys.every(k=>v.scope?.[k]===p[k])&&v.season_id===p.season_id&&text(v.fact_id)&&/^[a-f0-9]{64}$/.test(v.content_sha256)&&time(v.issued_at)&&v.issued_at<=t;
+const identity=v=>({fact_id:v.fact_id,content_sha256:v.content_sha256});
+export function evaluateNlMaizeNReferenceV1({test_only,program,evidence,site=null,history=null,soil=null,credits=null,stage=null,fertilizer=null}={}){
+ const catalogSite=['GEOX_PRODUCTION_KNOWLEDGE_CATALOG_V1','GEOX_PRODUCTION_KNOWLEDGE_CATALOG_V2'].includes(site?.source_catalog_version);
+ const base={test_only:true,source:{...source,...(catalogSite?{rights_status:'ADVICE_REUSE_ALLOWED_WITH_ATTRIBUTION',attribution:'Commissie Bemesting Grasland en Voedergewassen, Adviesbasis bemesting grasland en voedergewassen, version 2024 (last modified April 2024).'}:{})},scientific_qualification:'NOT_ESTABLISHED',action_authority:false,measures:[],nutrient:'N',phosphorus:null,potassium:null};
+ const stop=(reason,missing_inputs=[])=>({...base,status:'NOT_EVALUATED',reason,missing_inputs});
+ if(test_only!==true)return stop('TEST_ONLY_REQUIRED');
+ const p=program?.payload,t=evidence?.decision_cutoff;
+ if(!p||program.source!=='manager/field-program/v1'||p.status!=='DRAFT'||p.crop_code!=='CORN'||!keys.every(k=>text(p[k])&&p[k]===evidence?.scope?.[k])||!text(p.season_id)||!text(p.program_id)||!text(program.fact_id)||!time(t)||!time(program.occurred_at)||program.occurred_at>t||evidence.program_fact_id!==program.fact_id||evidence.program_id!==p.program_id||evidence.season_id!==p.season_id)return stop('PROGRAM_EVIDENCE_MISMATCH');
+ const {input_sha256,...body}=evidence;
+ if(digest(body)!==input_sha256||evidence.test_only!==true||evidence.action_authority!==false||evidence.semantics!=='MANAGER_DECLARED_INPUT_TRACE_ONLY')return stop('INPUT_DIGEST_OR_SEMANTICS_INVALID');
+ if(catalogSite&&site.source_rights_status!=='ADVICE_REUSE_ALLOWED_WITH_ATTRIBUTION')return stop('SOURCE_RIGHTS_NOT_ESTABLISHED');
+ if(!ref(site,p,t)||site.region!=='NL'||site.reference_applicability!=='MAIZE_BROADCAST_REFERENCE_CONFIRMED'||evidence.product_type!=='GRAIN_MAIZE')return stop('REFERENCE_SCOPE_NOT_ESTABLISHED',['LOCAL_MAIZE_METHOD_APPLICABILITY']);
+ if(!ref(stage,p,t)||!['PRE_SOWING','V3_V4'].includes(stage.phase))return stop('STAGE_NOT_ESTABLISHED',['CURRENT_STAGE']);
+ if(catalogSite){
+  const profile=resolveGeoxNminMethodProfileV1(soil?.method);
+  if(!profile)return stop('NMIN_METHOD_PROFILE_UNRECOGNIZED',['NMIN_METHOD_PROFILE']);
+  const advertised=Array.isArray(site.source_method_profiles)?site.source_method_profiles.find(x=>x?.code===soil.method):null;
+  if(!advertised||advertised.profile_sha256!==profile.profile_sha256)return stop('NMIN_METHOD_PROFILE_NOT_BOUND_TO_CATALOG',['SOURCE_METHOD_PROFILE']);
+  if(soil?.method_profile_id!==profile.id||soil?.method_profile_sha256!==profile.profile_sha256)return stop('NMIN_METHOD_PROFILE_NOT_BOUND_TO_REPORT',['SOIL_REPORT_METHOD_PROFILE']);
+  // A caller-supplied VERIFIED string cannot create a scientific crosswalk.
+  // Only a pinned ADR method profile with independent crosswalk evidence can.
+  if(profile.crosswalk_status!=='VERIFIED'||!(/^[a-f0-9]{64}$/.test(profile.crosswalk_evidence_sha256??'')))
+   return stop('NMIN_METHOD_CROSSWALK_NOT_ESTABLISHED',['NMIN_METHOD_CROSSWALK_TO_CBGV_NMIN']);
+ }
+ if(!ref(soil,p,t)||soil.analyte!=='NMIN_N'||soil.unit!=='kg_N/ha'||soil.depth_top_cm!==0||soil.depth_bottom_cm!==(stage.phase==='PRE_SOWING'?30:60)||!num(soil.value)||!time(soil.sampled_at)||soil.sampled_at>soil.issued_at||soil.timing_support!==(stage.phase==='PRE_SOWING'?'SHORTLY_BEFORE_SOWING':'V3_V4_15_20_CM_FROM_ROW')||soil.representative!==true)return stop('NMIN_INPUT_NOT_APPLICABLE',[stage.phase==='PRE_SOWING'?'NMIN_0_30_CM_KG_N_HA':'NMIN_0_60_CM_KG_N_HA']);
+ // Source-resolved effective credits after the Nmin sample, excluding N already measured.
+ if(!ref(credits,p,t)||credits.basis!=='BROADCAST_EQUIVALENT_EFFECTIVE_N_KG_HA'||credits.excludes_sampled_n!==true||credits.complete!==true||!num(credits.residual_n_kg_ha)||!num(credits.other_committed_effective_n_kg_ha))return stop('N_CREDIT_ACCOUNT_INCOMPLETE',['PREVIOUS_CROP_RESIDUE_AND_MANURE_EFFECTIVE_N','SEASON_N_INPUT_LEDGER']);
+ let gross,kind,timing,historyRef=null;
+ if(stage.phase==='PRE_SOWING'){
+  if(!ref(history,p,t)||!num(history.prior_slurry_m3_ha_year)||history.representative_history!==true)return stop('MANURE_HISTORY_REQUIRED',['PRIOR_YEARS_SLURRY_M3_HA_YEAR']);
+  historyRef=identity(history);const m=history.prior_slurry_m3_ha_year;
+  gross=m>=50?[180,180]:m<=10?[205,205]:[180,205];
+  kind='BASE_FERTILIZATION';timing='AT_SOWING_BROADCAST_REFERENCE';
+ }else{
+  if(stage.exceptionally_cold_wet_spring!==true||stage.low_mineralization_concern!==true)return stop('SECOND_APPLICATION_CONDITIONS_NOT_ESTABLISHED');
+  if(credits.residual_n_kg_ha!==0)return stop('LATE_RESIDUAL_CREDIT_METHOD_NOT_ESTABLISHED');
+  gross=soil.value<175?[210,210]:[soil.value,soil.value];kind='TOPDRESSING';timing='BEFORE_V6_CONDITIONAL_REVIEW';
+ }
+ const remaining=gross.map(v=>round(Math.max(0,v-soil.value-credits.residual_n_kg_ha-credits.other_committed_effective_n_kg_ha)));
+ const exact=remaining[0]===remaining[1]?remaining[0]:null;
+ // Only pure N, verified mineral label; no automatic compound fertilizer allocation.
+ const labelOK=ref(fertilizer,p,t)&&fertilizer.form==='MINERAL_SINGLE_N'&&num(fertilizer.n_mass_pct)&&fertilizer.n_mass_pct>0&&fertilizer.n_mass_pct<=100&&fertilizer.p2o5_mass_pct===0&&fertilizer.k2o_mass_pct===0&&fertilizer.effective_n_fraction===1;
+ const product=labelOK?remaining.map(v=>round(v/(fertilizer.n_mass_pct/100))):null;
+ const result={...base,status:'REFERENCE_N_BUDGET',scope:evidence.scope,program_fact_id:program.fact_id,season_id:p.season_id,input_sha256,decision_cutoff:t,refs:{site:identity(site),stage:identity(stage),soil:identity(soil),credits:identity(credits),history:historyRef,fertilizer:labelOK?identity(fertilizer):null},soil_nmin_kg_n_ha:soil.value,residual_n_credit_kg_ha:credits.residual_n_kg_ha,other_effective_n_credit_kg_ha:credits.other_committed_effective_n_kg_ha,reference_baseline_kg_n_ha:gross,remaining_effective_n_kg_ha:remaining,candidate:remaining[1]>0?{kind,timing,effective_n_kg_ha:exact,effective_n_range_kg_ha:remaining,product_rate_kg_ha:product&&exact!==null?product[0]:null,product_rate_range_kg_ha:product}:null,missing_inputs:[...(!labelOK?['SINGLE_N_FERTILIZER_LABEL']:[]),'LOCAL_P_AL_AND_P_CACL2','LOCAL_K_TEST_AND_CALIBRATION','CURRENT_REGULATORY_AND_OPERATIONAL_LIMITS'],limitations:['ECONOMIC_REFERENCE_NOT_CROP_UPTAKE_OR_YIELD_MODEL','NO_AUTOMATIC_SPLIT_OR_APPLICATION','NO_REGULATORY_COMPLIANCE_ASSERTION','NO_PHOSPHORUS_OR_POTASSIUM_DOSE','CREDITS_REQUIRE_INDEPENDENT_METHOD_AND_NO_DOUBLE_COUNT','INTERMEDIATE_MANURE_HISTORY_RETURNS_RANGE_NOT_INTERPOLATED_OPTIMUM']};
+ return {...result,result_sha256:digest(result)};
+}
