@@ -83,7 +83,8 @@ export function registerManagerFieldObserveContextV1(app:FastifyInstance,pool:Po
      try{const retained=readRetainedKnmiFieldForecastV1(weather.raw,weather.sha256,binding,Date.now());current();return reply.send({ok:true,field_id,status:'AVAILABLE',action_authority:false,weather:retained});}catch(e){if(e instanceof ManagerAuthorityErrorV1)throw e;return reply.send(unavailable(field_id,'KNMI_RETAINED_SOURCE_INVALID_OR_EXPIRED'));}
     }
     if(!('source' in weather)||!validExactFieldWeatherGridV1(weather,location))throw Error('WEATHER_FIELD_BINDING_MISMATCH');
-    return reply.send({ok:true,field_id,status:'AVAILABLE',action_authority:false,weather});
+    const savedBoundary=config.boundWeatherGrid&&binding?{version:binding.updated_ts_ms,sha256:binding.boundary_sha256}:undefined;
+    return reply.send({ok:true,field_id,status:'AVAILABLE',action_authority:false,...(savedBoundary?{saved_boundary:savedBoundary}:{}),weather});
    }
    const resolver=config.resolveCurrentConditionDisplay;
    if(!resolver)return reply.send(unavailable(field_id,'MCFT_CURRENT_DISPLAY_SOURCE_NOT_BOUND'));

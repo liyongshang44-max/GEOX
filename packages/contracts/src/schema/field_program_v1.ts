@@ -27,6 +27,7 @@ export type FieldProgramRevisionV1 = {
   previous_fact_id: string | null;
   edited_by: string;
   edited_at: string;
+  reason?: string;
   grant_source_ref: { issuer: string; id: string; version: string };
 };
 

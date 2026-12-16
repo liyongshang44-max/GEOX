@@ -33,7 +33,7 @@ const editable = z.object({goal_profile: goals, targets, constraints, budget,var
 const date=z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(x=>Number.isFinite(Date.parse(x))&&new Date(x).toISOString().slice(0,10)===x);
 const plannedPeriod=z.object({start_date:date,end_date:date}).strict().refine(x=>x.start_date<=x.end_date);
 export const managerProgramCreateV1 = editable.extend({request_id:id, season_id:id, crop_code:id, name:z.string().trim().min(1).max(256),crop_review_id:id.optional(),create_planned_season:z.literal(true).optional(),planned_season_period:plannedPeriod.optional(),selection_reason:z.string().trim().min(1).max(1000).optional(),business_objective:z.enum(["IMPROVE_PROFIT","ACHIEVE_PRODUCTION_TARGET"]).optional()}).strict();
-export const managerProgramEditV1 = editable.extend({expected_fact_id:id}).strict();
+export const managerProgramEditV1 = editable.extend({expected_fact_id:id,revision_reason:z.string().trim().min(1).max(1000).optional()}).strict();
 
 export class ProgramHoldV1 extends Error {
   constructor(readonly status: 400|404|409|503, code:string) { super(code); }
@@ -93,13 +93,14 @@ async function assertSeason(c:PoolClient,a:ManagerAuthorityV1,season:string,crop
   const q=await c.query("SELECT crop FROM public.field_season_index_v1 WHERE tenant_id=$1 AND field_id=$2 AND season_id=$3",[a.tenant_id,a.field_id,season]);
   if(q.rows.length!==1 || q.rows[0].crop!==crop)throw new ProgramHoldV1(409,"PROGRAM_SEASON_CROP_NOT_BOUND");
 }
-async function append(c:PoolClient,a:ManagerAuthorityV1,p:ProgramFactV1["payload"],previous:string|null,assertCurrent:()=>void):Promise<ProgramFactV1> {
+async function append(c:PoolClient,a:ManagerAuthorityV1,p:ProgramFactV1["payload"],previous:string|null,assertCurrent:()=>void,revisionReason?:string):Promise<ProgramFactV1> {
   const clock=await c.query("SELECT clock_timestamp() AS now");
   const now=new Date(clock.rows[0].now);
   const ts=now.getTime(),fact_id=randomUUID();
   if(!Number.isFinite(ts) || (previous!==null && ts<=p.updated_ts))throw new ProgramHoldV1(409,"PROGRAM_CLOCK_NOT_ADVANCING");
   const payload={...p,created_ts:previous===null?ts:p.created_ts,updated_ts:ts,revision:{
     previous_fact_id:previous,edited_by:a.actor_id,edited_at:now.toISOString(),grant_source_ref:a.grant_source_ref,
+    ...(revisionReason===undefined?{}:{reason:revisionReason}),
   }};
   assertCurrent();
   const q=await c.query("INSERT INTO public.facts(fact_id,occurred_at,source,record_json) VALUES($1,$2::timestamptz,$3,$4::jsonb) RETURNING fact_id",
@@ -182,5 +183,5 @@ export async function editManagerProgramV1(c:PoolClient,a:ManagerAuthorityV1,pro
   assertYieldTargetCrop(b.targets,old.payload.crop_code,old.payload.crop_selection?.business_objective==="ACHIEVE_PRODUCTION_TARGET"||!!old.payload.targets?.yield_target_basis);
   if(b.targets.yield_target_basis&&old.payload.crop_selection&&old.payload.crop_selection.business_objective!=="ACHIEVE_PRODUCTION_TARGET")throw new ProgramHoldV1(400,"PRODUCTION_TARGET_OBJECTIVE_REQUIRED");
   await assertSeason(c,a,old.payload.season_id,old.payload.crop_code);
-  return append(c,a,{...old.payload,...(b.variety_code===undefined?{}:{variety_code:b.variety_code}),goal_profile:b.goal_profile,targets:{...b.targets,...(b.targets.planned_area_ha===undefined&&old.payload.targets?.planned_area_ha!==undefined?{planned_area_ha:old.payload.targets.planned_area_ha}:{})},constraints:b.constraints,budget:b.budget},old.fact_id,assertCurrent);
+  return append(c,a,{...old.payload,...(b.variety_code===undefined?{}:{variety_code:b.variety_code}),goal_profile:b.goal_profile,targets:{...b.targets,...(b.targets.planned_area_ha===undefined&&old.payload.targets?.planned_area_ha!==undefined?{planned_area_ha:old.payload.targets.planned_area_ha}:{})},constraints:b.constraints,budget:b.budget},old.fact_id,assertCurrent,b.revision_reason);
 }
