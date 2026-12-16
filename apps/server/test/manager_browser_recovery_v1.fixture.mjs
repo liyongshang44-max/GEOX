@@ -1064,6 +1064,31 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
      await page.getByRole('region',{name:'土壤酸度参考诊断'}).first().waitFor({state:'detached'});
      console.log('PASS PRODUCT_W2_BROWSER_ACTUAL_ADR_TWO_REPORTS_CANDIDATE_WORK_FEEDBACK_RELOGIN_AND_REVOCATION_TEST_ONLY');
     }
+
+    // A separate nonoverlapping TEST_ONLY season exercises the customer's real draft path.
+    // Do not use the positive W1 target or the field boundary as a fallback.
+    await page.reload();await enterField();await tab('计划',false);
+    await page.getByRole('button',{name:'已确定玉米 · 新建计划季',exact:true}).click();
+    const blankDraftName='TEST_ONLY corn draft without area or yield';
+    await page.getByLabel('计划名称',{exact:true}).fill(blankDraftName);
+    await page.getByLabel('计划开始日期',{exact:true}).fill('2040-04-01');
+    await page.getByLabel('计划结束日期',{exact:true}).fill('2040-10-31');
+    assert.equal(await page.getByLabel('计划种植面积 ha',{exact:true}).inputValue(),'');
+    assert.equal(await page.getByLabel('目标产量 t/ha',{exact:true}).inputValue(),'');
+    const blankDraft=await receive('POST',root+'/programs',save);
+    assert.equal(blankDraft.payload.status,'DRAFT');
+    assert.equal(blankDraft.payload.crop_code,'CORN');
+    assert.equal(blankDraft.payload.targets.planned_area_ha??null,null);
+    assert.equal(blankDraft.payload.targets.yield_kg_per_ha,null);
+    assert.equal(blankDraft.payload.targets.yield_target_basis,undefined);
+    await page.getByRole('region',{name:'现在可以做什么'}).getByText(blankDraftName,{exact:true}).waitFor();
+    await page.reload();await enterField();await tab('计划',false);
+    await page.getByLabel('已有经营计划',{exact:true}).selectOption(blankDraft.payload.program_id);
+    await page.getByText('计划版本与历史',{exact:true}).waitFor();
+    const blankReadback=await page.evaluate(p=>fetch(p).then(r=>r.json()).then(x=>x.item),root+'/programs/'+blankDraft.payload.program_id);
+    assert.equal(blankReadback.fact_id,blankDraft.fact_id);
+    assert.deepEqual(blankReadback.payload.targets,blankDraft.payload.targets);
+    console.log('PASS PRODUCT_W1_DRAFT_WITHOUT_AREA_OR_YIELD_SAVE_REOPEN_TEST_ONLY');
     return {program,basis};
    }
    if(joint.r2.preseason){
