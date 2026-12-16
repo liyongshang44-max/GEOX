@@ -1085,6 +1085,30 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     await page.reload();await enterField();await tab('计划',false);
     await page.getByLabel('已有经营计划',{exact:true}).selectOption(blankDraft.payload.program_id);
     await page.getByText('计划版本与历史',{exact:true}).waitFor();
+    // Exercise the real version-bound note on the existing isolated blank draft.
+    const seedStage=page.getByRole('region',{name:'整地播种',exact:true});
+    await seedStage.getByText('核对种子和熟期',{exact:true}).waitFor();
+    await seedStage.getByText(/实际可用量未知。请核对带日期的库存凭证/).waitFor();
+    const noteReason='种子批次和实际可用量未核实，暂缓确认播种。';
+    const noteNext='核对批次标签和可用库存。';
+    const notePath=root+'/programs/'+blankDraft.payload.program_id+'/versions/'+blankDraft.fact_id+'/sowing-note';
+    await seedStage.getByRole('button',{name:'记录暂缓',exact:true}).click();
+    const saveNote=seedStage.getByRole('button',{name:'保存暂缓记录',exact:true});
+    assert.equal(await saveNote.isEnabled(),false);
+    await seedStage.getByLabel('暂缓理由',{exact:true}).fill(noteReason);
+    await seedStage.getByLabel('下一步',{exact:true}).fill(noteNext);
+    const recorded=await receive('POST',notePath,()=>saveNote.click());
+    assert.deepEqual(recorded,{field_id:blankDraft.payload.field_id,season_id:blankDraft.payload.season_id,program_id:blankDraft.payload.program_id,program_fact_id:blankDraft.fact_id,phase:'SOWING',reason:noteReason,next_step:noteNext});
+    const checkNote=async()=>{
+     const display=seedStage.getByRole('region',{name:'播种暂缓记录'});
+     await display.getByText('理由：'+noteReason,{exact:true}).waitFor();
+     await display.getByText('下一步：'+noteNext,{exact:true}).waitFor();
+    };
+    await checkNote();
+    await page.reload();await enterField();await tab('计划',false);
+    await page.getByLabel('已有经营计划',{exact:true}).selectOption(blankDraft.payload.program_id);
+    await checkNote();
+    console.log('PASS PRODUCT_SEED_GAP_NOTE_BROWSER_REOPEN');
     const blankReadback=await page.evaluate(p=>fetch(p).then(r=>r.json()).then(x=>x.item),root+'/programs/'+blankDraft.payload.program_id);
     assert.equal(blankReadback.fact_id,blankDraft.fact_id);
     assert.deepEqual(blankReadback.payload.targets,blankDraft.payload.targets);
