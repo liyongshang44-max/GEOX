@@ -3,6 +3,7 @@
 import type { PostgresFieldTwinSnapshotContextV1 } from "./postgres_field_twin_snapshot_repository_v1.js";
 import { validateCustomerScalarRuntimeConfigV1,type CustomerScalarRuntimeConfigV1 } from "../../domain/twin_runtime/customer_scalar_runtime_config_v1.js";
 import { semanticHashV1 } from "../../domain/twin_runtime/canonical_identity_v1.js";
+import { projectCustomerNativeProductionReferenceV1 } from "../../domain/twin_runtime/pure_72h_forecast_math_v1.js";
 type Row={fact_id:string;occurred_at:Date|string;source:string;record_json:unknown};
 type Scope=PostgresFieldTwinSnapshotContextV1["scope"];
 function fail(code:string):never{throw new Error(code);}
@@ -79,13 +80,16 @@ export async function readCustomerNativeRuntimeSnapshotV1(context:PostgresFieldT
   if(boundConfig&&(boundConfig.config_hash!==statePayload.config_hash||boundConfig.config_hash!==state.config_hash||
     boundConfig.config_hash!==forecastPayload.config_hash||boundConfig.config_hash!==forecast.config_hash||
     !exactScope(boundConfig.config.scope,context.scope)))fail("PV03_PERSISTED_CONFIG_BINDING_MISMATCH");
+  const production_reference=boundConfig?projectCustomerNativeProductionReferenceV1({customer_config:boundConfig.config,
+    state:state as unknown as Parameters<typeof projectCustomerNativeProductionReferenceV1>[0]["state"],
+    original_forecast:forecast as unknown as Parameters<typeof projectCustomerNativeProductionReferenceV1>[0]["original_forecast"]}):null;
   const content={
     schema_version:"mcft_customer_native_runtime_read_v1",request_scope:context.scope,runtime_chain_id:runtimeChainId,
     status:"TEST_ONLY_NOT_FOR_OPERATIONAL_USE",test_only:true,formal_eligible:false,production_eligible:false,
     state_record:{object_ref:statePayload.object_id,object_hash:statePayload.determinism_hash,source_fact_ref:stateResult.row.fact_id,logical_time:statePayload.logical_time},
     forecast_record:{object_ref:forecastPayload.object_id,object_hash:forecastPayload.determinism_hash,source_fact_ref:forecastResult.row.fact_id,logical_time:forecastPayload.logical_time},
     previous_state_record_ref:statePayload.previous_state_record_ref??null,state,
-    forecast,parameter_source_resolution:statePayload.parameter_source_resolution,
+    forecast,production_reference,parameter_source_resolution:statePayload.parameter_source_resolution,
     selected_evidence_refs:statePayload.selected_evidence_refs,
     canonical_visibility_snapshot:context.canonical_visibility_snapshot,response_started_at:context.response_started_at,
   };

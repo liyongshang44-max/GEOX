@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdirSync,writeFileSync } from "node:fs";
 import { assimilateCustomerScalarTestV1,type CustomerScalarObservationV1,type SyntheticRootZoneOperatorV1 } from "../../apps/server/src/domain/soil_water/customer_scalar_assimilation_v1.js";
-import { executeCustomerPure72hForecastV1,type CustomerForecastForcingPointV1 } from "../../apps/server/src/domain/twin_runtime/pure_72h_forecast_math_v1.js";
+import { executeCustomerPure72hForecastV1,executePv03PersistedPredictionScenariosV1,projectCustomerNativeProductionReferenceV1,projectCustomerNativeScenarioComparisonV1,type CustomerForecastForcingPointV1 } from "../../apps/server/src/domain/twin_runtime/pure_72h_forecast_math_v1.js";
 import { validateCustomerScalarRuntimeConfigV1,type CustomerScalarRuntimeConfigV1 } from "../../apps/server/src/domain/twin_runtime/customer_scalar_runtime_config_v1.js";
 import { executeCustomerHourlyWaterBalanceV1,executeHourlyWaterBalanceV1,type CustomerHourlyWaterBalanceInputV1 } from "../../apps/server/src/domain/soil_water/hourly_water_balance_v1.js";
 const start="2026-11-01T00:00:00.000Z",end="2026-11-01T01:00:00.000Z";
@@ -74,7 +74,31 @@ assert.throws(()=>executeCustomerPure72hForecastV1({customer_config:fcConfig,sou
 assert.throws(()=>executeCustomerPure72hForecastV1({customer_config:fcConfig,source:prior,forcing:forcing.map((p,i)=>i===0?{...p,available_at:"2026-11-01T01:01:00.000Z"}:p)}),/FUTURE_KNOWLEDGE/);
 assert.throws(()=>executeCustomerPure72hForecastV1({customer_config:fcConfig,source:prior,forcing:forcing.map((p,i)=>i===0?{...p,target_time:p.interval_start}:p)}),/FORCING_TIME_MISMATCH/);
 
+const production=projectCustomerNativeProductionReferenceV1({customer_config:fcConfig,state:update.applied_state,original_forecast:predicted});
+assert.equal(production.modeled_no_irrigation.gross_rain_assumption_mm,"5.000000");
+assert.equal(production.modeled_no_irrigation.effective_rain_model_mm,"4.500000");
+assert.equal(production.modeled_no_irrigation.et0_assumption_mm,"7.200000");
+assert.equal(production.modeled_no_irrigation.terminal_storage_mm,predicted.points[71].storage_mean_mm);
+assert.equal(production.current_water.depletion_mm,"0.000000");
+assert.equal(production.actual_field.net_irrigation_requirement_mm,null);
+assert.equal(production.crop_stage.epistemic_status,"ASSUMED_TEST_CONTEXT");
+assert.equal(production.spatial_support.whole_field_representative,false);
+const referenceInput={customer_config:fcConfig,state:update.applied_state,original_forecast:predicted};
+assert.deepEqual(projectCustomerNativeProductionReferenceV1(referenceInput),production);
+assert.throws(()=>projectCustomerNativeProductionReferenceV1({...referenceInput,original_forecast:{...predicted,forecast_hash:"invalid"}}),/BASELINE_MISMATCH/);
+const scenarios=executePv03PersistedPredictionScenariosV1({...referenceInput,alternatives:[
+ {scenario_id:"EARLY",events:[{application_time:end,effective_irrigation_mm:"10.000000",assumption_ref:"test:equal-dose"}]},
+ {scenario_id:"LATE",events:[{application_time:new Date(Date.parse(end)+23*3600000).toISOString(),effective_irrigation_mm:"10.000000",assumption_ref:"test:equal-dose"}]},
+ {scenario_id:"DIFFERENT",events:[{application_time:new Date(Date.parse(end)+23*3600000).toISOString(),effective_irrigation_mm:"20.000000",assumption_ref:"test:different-dose"}]}
+]});
+const comparison=projectCustomerNativeScenarioComparisonV1(scenarios);
+assert.equal(comparison.delay_comparisons.length,1);assert.equal(comparison.delay_comparisons[0].delay_hours,23);
+assert.equal(comparison.delay_comparisons[0].same_assumed_effective_irrigation_mm,"10.000000");
+assert.equal(comparison.actual_gross_irrigation_mm,null);assert.equal(comparison.action_authorized,false);
+assert.deepEqual(comparison.options[0].modeled,production.modeled_no_irrigation);
 mkdirSync("acceptance-output",{recursive:true});
+writeFileSync("acceptance-output/MCFT_FOP_NATIVE_PRODUCTION_REFERENCE.json",JSON.stringify({status:"PASS_MCFT_FOP_NATIVE_PRODUCTION_REFERENCE_TEST_ONLY",production,comparison},null,2)+"\n");
+console.log(JSON.stringify({status:"PASS_MCFT_FOP_NATIVE_PRODUCTION_REFERENCE_TEST_ONLY",production,comparison}));
 const receipt={status:"PASS",test_only:true,production:false,model:"CUSTOMER_SCALAR_V1",results:[ra,rb],continuation:next,legacy_numerical_equivalence:true,negative_cases:5,customer_assimilation:{point,invalid,update},customer_forecast:{predicted,open_loop:openLoop},forecast_negative_cases:3};
 writeFileSync("acceptance-output/MCFT_PV02_I2_AB.json",JSON.stringify(receipt,null,2)+"\n");
 console.log(JSON.stringify({status:receipt.status,test_only:true,results:receipt.results,continuation:receipt.continuation,legacy_numerical_equivalence:true,negative_cases:5,customer_assimilation:receipt.customer_assimilation,

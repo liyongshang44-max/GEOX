@@ -444,6 +444,9 @@ async function main(){
       assert.deepEqual(persistedScenario.options[0].points,readInitialBody.forecast.points);
       assert.ok(persistedScenario.options.every((x:any)=>x.points.length===72&&x.delta_from_baseline.length===72));
       assert.equal(persistedScenario.action_authorized,false);
+      assert.equal(persistedScenario.production_comparison.status,"SIMULATED_COMPARISON_NOT_IRRIGATION_RECOMMENDATION");
+      assert.equal(persistedScenario.production_comparison.delay_comparisons.length,0);
+      assert.equal(persistedScenario.production_comparison.actual_net_irrigation_mm,null);
       const managerApp=Fastify({logger:false});
       let allowScenario=true,scenarioReads=0;
       const managerAuthority={actor_id:"test-manager",...config.scope,action:"READ_FIELD_GEOMETRY" as const,credential_ref:"a".repeat(64),
@@ -516,6 +519,13 @@ async function main(){
     const finalRuntimeRead=await new PostgresMcftFieldTwinReadApiV1(pool).readCustomerNative({scope:config.scope,runtime_chain_id:runtimeChain} as any);
     assert.equal((finalRuntimeRead.state as any).logical_time,thirdHour);
     assert.equal((finalRuntimeRead.state_record as any).object_ref,resumedProcess.result.ticks[1].state_record_ref);
+    const productionReference=finalRuntimeRead.production_reference as any;
+    assert.equal(productionReference.status,"SIMULATED_ZONE_CALCULATION_ONLY");
+    assert.equal(productionReference.actual_field.net_irrigation_requirement_mm,null);
+    assert.equal(productionReference.forecast_hash,(finalRuntimeRead.forecast as any).forecast_hash);
+    assert.equal(productionReference.scope.zone_id,config.scope.zone_id);
+    assert.equal(productionReference.modeled_no_irrigation.terminal_storage_mm,(finalRuntimeRead.forecast as any).points[71].storage_mean_mm);
+    console.log(JSON.stringify({status:"PASS_MCFT_FOP_NATIVE_PG_PRODUCTION_REFERENCE_TEST_ONLY",state_record:finalRuntimeRead.state_record,forecast_record:finalRuntimeRead.forecast_record,production_reference:productionReference}));
     // Exercise real socket failures against isolated native services, without stopping
     // shared containers or fabricating dependency errors. This is client-path recovery,
     // not a database/broker process restart or a 24h wall-clock proof.

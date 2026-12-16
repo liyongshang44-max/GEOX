@@ -530,3 +530,74 @@ export function executePv03PersistedPredictionScenariosV1(input:{
     forcing:baseline.forcing,forcing_hash:baseline.forcing_hash,baseline_trajectory_hash:baseline.trajectory_hash,
     options,limitations:baseline.limitations};
 }
+
+// Existing model output, not a new water-balance model or a recommendation.
+// Controlled native inputs cannot establish actual field water demand, planting
+// suitability, physiological stress, current crop stage or real weather.
+function summarizeProductionTrajectoryV1(points:readonly Cap04ForecastPointV1[]){
+ if(points.length!==72||points.some((p,i)=>p.horizon_hour!==i+1||p.mass_balance_error_mm!=="0.000000"))throw Error("MCFT_PRODUCTION_REFERENCE_TRAJECTORY_INVALID");
+ const amount=(x:string)=>parseFixedDecimalV1(x,6),format=(x:bigint)=>formatFixedDecimalV1(x,6);
+ const sum=(key:"gross_precipitation_assumption_mm"|"effective_precipitation_mm"|"reference_et0_mm"|"requested_crop_et_mm"|"actual_crop_et_mm"|"unmet_crop_et_mm"|"drainage_mm"|"saturation_overflow_mm"|"assumed_irrigation_mm")=>format(points.reduce((n,p)=>n+amount(p[key]),0n));
+ const peak=points.reduce((a,b)=>amount(b.depletion_from_field_capacity_mm)>amount(a.depletion_from_field_capacity_mm)?b:a);
+ const last=points[71];
+ return {horizon_hours:72,window_start:points[0].interval_start,window_end:last.interval_end,
+  gross_rain_assumption_mm:sum("gross_precipitation_assumption_mm"),effective_rain_model_mm:sum("effective_precipitation_mm"),
+  et0_assumption_mm:sum("reference_et0_mm"),requested_crop_et_model_mm:sum("requested_crop_et_mm"),
+  actual_crop_et_model_mm:sum("actual_crop_et_mm"),unmet_crop_et_model_mm:sum("unmet_crop_et_mm"),
+  drainage_model_mm:sum("drainage_mm"),overflow_model_mm:sum("saturation_overflow_mm"),effective_irrigation_assumed_mm:sum("assumed_irrigation_mm"),
+  terminal_storage_mm:last.storage_mean_mm,storage_change_mm:format(amount(last.storage_mean_mm)-amount(points[0].previous_storage_mm)),
+  terminal_depletion_from_field_capacity_mm:last.depletion_from_field_capacity_mm,peak_depletion_from_field_capacity_mm:peak.depletion_from_field_capacity_mm,
+  peak_depletion_at:peak.target_time,first_unmet_model_et_at:points.find(p=>amount(p.unmet_crop_et_mm)>0n)?.target_time??null,
+  minimum_available_water_fraction:format(points.reduce((v,p)=>amount(p.available_water_fraction)<v?amount(p.available_water_fraction):v,1000000n))};
+}
+export function projectCustomerNativeProductionReferenceV1(input:{
+ customer_config:CustomerScalarRuntimeConfigV1;
+ state:CustomerScalarStateV1;
+ original_forecast:ReturnType<typeof executeCustomerPure72hForecastV1>;
+}){
+ const {config,config_hash,math_config}=validateCustomerScalarRuntimeConfigV1(input.customer_config);
+ const source=readCustomerScalarStateV1(input.state,config_hash);
+ const original=input.original_forecast;
+ const baseline=executeCustomerPure72hForecastV1({customer_config:config,source:input.state,forcing:original.forcing});
+ if(semanticHashV1(baseline)!==semanticHashV1(original))throw Error("MCFT_PRODUCTION_REFERENCE_BASELINE_MISMATCH");
+ const initial=parseFixedDecimalV1(source.storage_mm,6),capacity=parseFixedDecimalV1(math_config.field_capacity_storage_mm,6);
+ const depletion=formatFixedDecimalV1(capacity>initial?capacity-initial:0n,6);
+ const reference={
+  schema_version:"mcft_native_production_reference_v1" as const,
+  status:"SIMULATED_ZONE_CALCULATION_ONLY" as const,test_only:true as const,is_simulated:true as const,formal_eligible:false as const,production_eligible:false as const,action_authorized:false as const,
+  scope:config.scope,source_state_ref:source.state_ref,forecast_hash:baseline.forecast_hash,forcing_hash:baseline.forcing_hash,config_hash,
+  issued_at:baseline.issued_at,validity_for_current_field:"NOT_ESTABLISHED",scientific_qualification:"NOT_ESTABLISHED",
+  spatial_support:{kind:config.support.kind,reference:config.support.support_ref,root_depth_mm:math_config.root_zone_depth_mm,boundary_version:null,whole_field_representative:false},
+  crop_stage:{code:config.crop_stage_code,source_ref:config.crop_context_ref,epistemic_status:"ASSUMED_TEST_CONTEXT"},
+  current_water:{storage_mm:source.storage_mm,field_capacity_storage_mm:math_config.field_capacity_storage_mm,depletion_mm:depletion,epistemic_status:"SIMULATED"},
+  modeled_no_irrigation:summarizeProductionTrajectoryV1(baseline.points),
+  source_refs:{hydraulic:config.hydraulic,dynamics:config.dynamics_source_ref,weather:[...new Set(baseline.forcing.map(p=>p.weather_source_ref))],et0:[...new Set(baseline.forcing.map(p=>p.et0_source_ref))]},
+  actual_field:{sowing_depth_temperature:null,seedbed_moisture:null,trafficability:null,crop_stage:null,root_zone_depletion_mm:null,water_stress:null,forecast_rain_mm:null,net_irrigation_requirement_mm:null,gross_irrigation_requirement_mm:null,irrigation_window:null},
+  missing_for_actual:["SOWING_DEPTH_SOIL_TEMPERATURE_AND_MOISTURE","SEEDBED_WORKABILITY_AND_TRAFFICABILITY_EVIDENCE","CURRENT_FIELD_WEATHER_AND_LOW_TEMPERATURE_RISK","CURRENT_CROP_STAGE_AND_ROOT_SUPPORT","FIELD_CALIBRATED_HYDRAULICS_AND_LAYER_MOISTURE","APPLICABLE_ET0_KC_EFFECTIVE_RAIN_AND_STRESS_CRITERIA","IRRIGATION_TARGET_AND_VERIFIED_APPLICATION_EFFICIENCY"],
+  limitations:baseline.limitations};
+ return {...reference,calculation_hash:semanticHashV1(reference)};
+}
+// Summaries of the existing explicitly requested scenario options. A delayed
+// option is compared only to a single-event option with the exact same dose.
+// Unmet ET means the existing model's storage constraint, not crop stress.
+export function projectCustomerNativeScenarioComparisonV1(scenario:ReturnType<typeof executePv03PersistedPredictionScenariosV1>){
+ const options=scenario.options.map(o=>({scenario_id:o.scenario_id,events:o.events,modeled:summarizeProductionTrajectoryV1(o.points)}));
+ const delay_comparisons:{earlier_scenario_id:string;later_scenario_id:string;earlier_at:string;later_at:string;same_assumed_effective_irrigation_mm:string;delay_hours:number;terminal_depletion_delta_mm:string;peak_depletion_delta_mm:string;unmet_model_et_delta_mm:string}[]=[];
+ const delta=(a:string,b:string)=>formatFixedDecimalV1(parseFixedDecimalV1(a,6)-parseFixedDecimalV1(b,6),6);
+ for(const earlier of options)for(const later of options){
+  if(earlier.events.length!==1||later.events.length!==1)continue;
+  const a=earlier.events[0],b=later.events[0];
+  if(a.effective_irrigation_mm!==b.effective_irrigation_mm||a.application_time>=b.application_time)continue;
+  delay_comparisons.push({earlier_scenario_id:earlier.scenario_id,later_scenario_id:later.scenario_id,earlier_at:a.application_time,later_at:b.application_time,
+   same_assumed_effective_irrigation_mm:a.effective_irrigation_mm,delay_hours:(Date.parse(b.application_time)-Date.parse(a.application_time))/3600000,
+   terminal_depletion_delta_mm:delta(later.modeled.terminal_depletion_from_field_capacity_mm,earlier.modeled.terminal_depletion_from_field_capacity_mm),
+   peak_depletion_delta_mm:delta(later.modeled.peak_depletion_from_field_capacity_mm,earlier.modeled.peak_depletion_from_field_capacity_mm),
+   unmet_model_et_delta_mm:delta(later.modeled.unmet_crop_et_model_mm,earlier.modeled.unmet_crop_et_model_mm)});
+ }
+ const result={schema_version:"mcft_native_production_scenario_comparison_v1" as const,scope:scenario.scope,source_state_ref:scenario.source_state_ref,forecast_hash:scenario.original_forecast_hash,config_hash:scenario.config_hash,
+  issued_at:scenario.issued_at,options,delay_comparisons,status:"SIMULATED_COMPARISON_NOT_IRRIGATION_RECOMMENDATION" as const,
+  test_only:true as const,production_eligible:false as const,formal_eligible:false as const,action_authorized:false as const,
+  actual_net_irrigation_mm:null,actual_gross_irrigation_mm:null,actual_recommended_window:null,
+  reevaluate_on:["NEW_STATE_OR_FORECAST_REFERENCE","CHANGED_FORCING_OR_CROP_CONTEXT","CHANGED_HYDRAULICS_OR_ROOT_SUPPORT","VERIFIED_IRRIGATION_FEEDBACK_OR_EFFICIENCY_CHANGE"]};
+ return {...result,calculation_hash:semanticHashV1(result)};
+}
