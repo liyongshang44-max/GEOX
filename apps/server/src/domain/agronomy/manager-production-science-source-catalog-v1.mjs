@@ -63,6 +63,16 @@ const canonicalUtc=t=>typeof t==='string'&&/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{
 export function resolveGeoxAgriculturalRegionV1(input={}){
  return resolveAgriculturalRegion(input,CBS_AGRICULTURAL_REGIONS,CBS_REGION_HASH);
 }
+export async function resolveGeoxCurrentPublicAgriculturalRegionV1({field_geometry,boundary_sha256,season_start_date,season_end_date,loadEdition}={}){
+ const unresolved=reason=>({...resolveGeoxAgriculturalRegionV1({field_geometry,boundary_sha256,features:[]}),reason});
+ const validDate=x=>typeof x==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(x)&&Number.isFinite(Date.parse(x))&&new Date(x).toISOString().slice(0,10)===x;
+ // The existing public selector is pinned to the 2026 edition; historical replays are a separate path.
+ if(!validDate(season_start_date)||!validDate(season_end_date)||!isGeoxArchiveAgriculturalRegionPeriodV1(season_start_date,season_end_date))return unresolved('PUBLIC_EDITION_NOT_COVERED_FOR_SEASON');
+ const edition=await loadEdition?.();
+ if(!edition?.features?.length)return unresolved('PUBLIC_EDITION_UNAVAILABLE');
+ if(edition.features.some(f=>String(f?.properties?.jaarcode)!=='2026'))return unresolved('PUBLIC_EDITION_MISMATCH');
+ return resolveGeoxAgriculturalRegionV1({field_geometry,boundary_sha256,features:edition.features,dataset_updated_at:edition.dataset_updated_at,retrieved_at:edition.retrieved_at});
+}
 export function resolveGeoxArchiveAgriculturalRegionV1({field_geometry,boundary_sha256,bytes,acquired_at,decision_cutoff,season_start_date,season_end_date}={}){
  if(!isGeoxArchiveAgriculturalRegionPeriodV1(season_start_date,season_end_date))return resolveAgriculturalRegion({field_geometry,boundary_sha256,features:[]},CBS_ARCHIVE_SOURCE,CBS_ARCHIVE_HASH);
  const archive=readPinnedCbsArchiveRegionDerivativeV1({bytes,acquired_at,decision_cutoff});
