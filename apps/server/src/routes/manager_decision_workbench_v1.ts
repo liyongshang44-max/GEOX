@@ -1,3 +1,5 @@
+import {open} from 'node:fs/promises';
+import {isAbsolute} from 'node:path';
 import type {FastifyInstance,FastifyRequest,FastifyReply} from "fastify";
 import type {Pool,PoolClient} from "pg";
 import {z} from "zod";
@@ -19,7 +21,8 @@ import {evaluateSeasonalMaizeWaterYieldReferenceV1} from "../domain/soil_water/s
 import {calculateDeclaredWaterSupplyV1} from "../domain/field/declared_water_supply_v1.js";
 import {digest,sha256} from "../domain/field/soil_csv_p2_v1.js";
 import {validManagerPolygonV1} from "../domain/field/manager_polygon_v1.js";
-import {fetchGeoxAgriculturalRegionEditionV1,resolveGeoxAgriculturalRegionV1,buildGeoxProductionScienceSiteContextV2,replayGeoxProductionScienceSiteContextV2,replayGeoxProductionScienceSiteContextV1} from "../domain/agronomy/manager-production-science-source-catalog-v1.mjs";
+import {GEOX_CBS_ARCHIVE_REGION_REFERENCE_V1} from '../domain/agronomy/manager-cbs-archive-region-reference-v1.mjs';
+import {fetchGeoxAgriculturalRegionEditionV1,resolveGeoxAgriculturalRegionV1,resolveGeoxArchiveAgriculturalRegionV1,isGeoxArchiveAgriculturalRegionPeriodV1,buildGeoxProductionScienceSiteContextV2,replayGeoxProductionScienceSiteContextV2,replayGeoxProductionScienceSiteContextV1} from "../domain/agronomy/manager-production-science-source-catalog-v1.mjs";
 
 const id=z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/);
 const exact=z.object({program_id:id,program_fact_id:id,request_id:id,soil_report:managerSoilReportSelectionV1.optional(),production_evidence:managerProductionEvidenceSelectionV1.optional()}).strict();
@@ -84,6 +87,27 @@ export function registerManagerDecisionWorkbenchV1(app:FastifyInstance,pool:Pool
  };
  // Bind exact source versions with the same independent Manager read actions
  // used by the original seasonal/historical readers. No client facts or source grants.
+ // Only deployment configuration selects the retained source. Never use request
+ // metadata for the archive path or acquisition time. Replay never enters this branch.
+ const archivePath=process.env.GEOX_CBS_ARCHIVE_2026_RETAINED_GEOJSON;
+ const archiveAcquiredAt=process.env.GEOX_CBS_ARCHIVE_2026_ACQUIRED_AT;
+ const archiveEnabled=archivePath!==undefined||archiveAcquiredAt!==undefined;
+ const retainedArchiveBytes=async()=>{
+   if(!archivePath||!archiveAcquiredAt||!isAbsolute(archivePath))throw new Error("CBS_ARCHIVE_SERVER_CONFIG_INVALID");
+   const n=GEOX_CBS_ARCHIVE_REGION_REFERENCE_V1.derivative_byte_length;
+   const handle=await open(archivePath,"r");
+   try{
+     const stat=await handle.stat();
+     if(!stat.isFile()||stat.size!==n)throw new Error("CBS_ARCHIVE_DERIVATIVE_SIZE_INVALID");
+     const bytes=Buffer.alloc(n+1);
+     let length=0;while(length<bytes.length){
+       const {bytesRead}=await handle.read(bytes,length,bytes.length-length,length);
+       if(!bytesRead)break;length+=bytesRead;
+     }
+     if(length!==n)throw new Error("CBS_ARCHIVE_DERIVATIVE_SIZE_INVALID");
+     return bytes.subarray(0,n);
+   }finally{await handle.close();}
+ };
  // Only the public edition is shared. Field overlays and grants stay request-local.
  let edition:any=null,editionUntil=0,pending:Promise<any>|undefined;
  const publicEdition=async()=>{
@@ -149,8 +173,15 @@ export function registerManagerDecisionWorkbenchV1(app:FastifyInstance,pool:Pool
            const scope={tenant_id:a.tenant_id,project_id:a.project_id,group_id:a.group_id,field_id:field};
            const boundarySha=digest({...scope,boundary_version:boundaryVersion,geometry_sha256:geometrySha});
            const boundary={...scope,boundary_version:boundaryVersion,boundary_sha256:boundarySha,geometry_sha256:geometrySha,geometry};
-           const publicData=await publicEdition();
-           const region_resolution=resolveGeoxAgriculturalRegionV1({field_geometry:geometry,boundary_sha256:boundarySha,features:publicData?.features??[],dataset_updated_at:publicData?.dataset_updated_at,retrieved_at:publicData?.retrieved_at});
+           let region_resolution;
+           if(archiveEnabled){
+             try{
+               region_resolution=resolveGeoxArchiveAgriculturalRegionV1({field_geometry:geometry,boundary_sha256:boundarySha,bytes:isGeoxArchiveAgriculturalRegionPeriodV1(period.start_date,period.end_date)?await retainedArchiveBytes():undefined,acquired_at:archiveAcquiredAt,decision_cutoff:(evidence as any)?.decision_cutoff,season_start_date:period.start_date,season_end_date:period.end_date});
+             }catch{throw new ProgramHoldV1(409,"CBS_ARCHIVE_REFERENCE_UNAVAILABLE");}
+           }else{
+             const publicData=await publicEdition();
+             region_resolution=resolveGeoxAgriculturalRegionV1({field_geometry:geometry,boundary_sha256:boundarySha,features:publicData?.features??[],dataset_updated_at:publicData?.dataset_updated_at,retrieved_at:publicData?.retrieved_at});
+           }
            automatic=buildGeoxProductionScienceSiteContextV2({scope,season_id:p.payload.season_id,crop_code:p.payload.crop_code,product_type:(evidence as any)?.product_type,boundary:{...boundary,region_resolution},issued_at:(evidence as any)?.decision_cutoff,season_start_date:period.start_date,season_end_date:period.end_date});
          }
        }

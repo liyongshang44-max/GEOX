@@ -27,6 +27,7 @@ const metadata = Object.freeze({
   action_authority: false,
 });
 const expectedCodes = Object.freeze(["LB2002","LB2003","LB2004","LB2005","LB2006","LB2101","LB2102","LB2103","LB2104","LB2201","LB2202","LB2203","LB2204","LB2205","LB2301","LB2302","LB2303","LB2304","LB2401","LB2402","LB2501","LB2502","LB2503","LB2504","LB2505","LB2506","LB2507","LB2508","LB2601","LB2602","LB2603","LB2604","LB2605","LB2701","LB2702","LB2703","LB2704","LB2705","LB2706","LB2707","LB2708","LB2801","LB2802","LB2803","LB2804","LB2805","LB2806","LB2807","LB2808","LB2809","LB2901","LB2902","LB2903","LB3001","LB3002","LB3003","LB3004","LB3005","LB3006","LB3007","LB3008","LB3009","LB3010","LB3101","LB3102"]);
+export const isPinnedCbsArchiveRegionCodeV1 = code => expectedCodes.includes(code);
 const codesDigest = sha(JSON.stringify(expectedCodes));
 const freeze = x => {
   if (x && typeof x === 'object') {
