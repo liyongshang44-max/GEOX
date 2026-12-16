@@ -31,9 +31,15 @@ test("append-only revisions, old exact version, stale version and cross-field re
  const {c,facts}=database();
  const original=await createManagerProgramV1(c,grant,managerProgramCreateV1.parse(input),()=>{});
  const {request_id,name,season_id,crop_code,...goals}=input;
- const body=managerProgramEditV1.parse({...goals,expected_fact_id:original.fact_id,targets:{yield_kg_per_ha:7000,seasonal_irrigation_mm:0}});
+ const body=managerProgramEditV1.parse({...goals,expected_fact_id:original.fact_id,revision_reason:'  Changed sowing readiness  ',targets:{yield_kg_per_ha:7000,seasonal_irrigation_mm:0}});
  const edited=await editManagerProgramV1(c,grant,original.payload.program_id,body,()=>{});
  assert.equal(edited.payload.revision?.previous_fact_id,original.fact_id);
+ assert.equal(edited.payload.revision?.reason,'Changed sowing readiness');
+ assert.equal((await readExactManagerProgramV1(c,grant,original.payload.program_id,edited.fact_id)).payload.revision?.reason,'Changed sowing readiness');
+ assert.equal((await readExactManagerProgramV1(c,grant,original.payload.program_id,original.fact_id)).payload.revision?.reason,undefined);
+ assert.equal(managerProgramEditV1.safeParse({...body,revision_reason:' '}).success,false);
+ assert.equal(managerProgramEditV1.safeParse({...body,revision_reason:'x'.repeat(1001)}).success,false);
+ assert.equal(managerProgramCreateV1.safeParse({...input,revision_reason:'unrelated'}).success,false);
  assert.equal(edited.payload.targets?.seasonal_irrigation_mm,0);
  assert.equal((await readExactManagerProgramV1(c,grant,original.payload.program_id,original.fact_id)).payload.targets?.yield_kg_per_ha,6500);
  await assert.rejects(()=>editManagerProgramV1(c,grant,original.payload.program_id,body,()=>{}),/PROGRAM_VERSION_CONFLICT/);
