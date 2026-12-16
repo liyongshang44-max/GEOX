@@ -105,7 +105,8 @@ export function registerManagerDecisionWorkbenchV1(app:FastifyInstance,pool:Pool
    ...sources,select:sources?.select??(()=>null),
    readProductionScienceInputs:async(a,p,evidence,trace,mode,selection)=>{
        const autoRole=(role:string)=>role==="independent.field_boundary"||role==="independent.region_hint"||role==="independent.agricultural_region"||role==="independent.knowledge_catalog"||role.startsWith("independent.knowledge_source.")||["sowing.site","nitrogen.site","phosphorus_potassium.site"].includes(role);
-       const replayAutomatic=mode==="REPLAY"&&selection?.some(x=>x.role==="independent.field_boundary");
+       // Private bundle pins (including site and boundary) belong to the authorized reader.
+       const replayAutomatic=mode==="REPLAY"&&!selection?.some(x=>x.role==="independent.source_bundle")&&selection?.some(x=>x.role==="independent.field_boundary");
        const baseSelection=replayAutomatic?(selection??[]).filter(x=>!autoRole(x.role)):selection;
        const base=await sources?.readProductionScienceInputs?.(a,p,evidence,trace,mode,baseSelection)??null;
        let automatic:any=null,geometryCheck:(()=>void)|undefined;

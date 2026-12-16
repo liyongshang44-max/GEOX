@@ -301,7 +301,7 @@ export function customerWorkspaceS2Selection(p,subject,a,clock=Date.now){
 // Resolve the existing ProductionScienceReaderV1 port using independently
 // approved retained source records. This is a local source adapter, not a
 // source producer, calibration authority or approval issuer.
-export function createCustomerProductionScienceReader({readPolicy,subject,readBundle,readBoundary,readRegionalSoilGrid,assertAuthority,clock=Date.now,rejectSource=()=>{throw Error('CUSTOMER_PRODUCTION_SCIENCE_SOURCE_NOT_CURRENT');}}){
+export function createCustomerProductionScienceReader({siteFromWorkbench=false,readPolicy,subject,readBundle,readBoundary,readRegionalSoilGrid,assertAuthority,clock=Date.now,rejectSource=()=>{throw Error('CUSTOMER_PRODUCTION_SCIENCE_SOURCE_NOT_CURRENT');}}){
  const bundleRole='independent.source_bundle',boundaryRole='independent.field_boundary';
  const deny=(code='CUSTOMER_PRODUCTION_SCIENCE_SOURCE_NOT_CURRENT')=>rejectSource(code);
  const regionRole='independent.region_hint',soilGridRole='independent.public_soil_grid_reference';
@@ -390,7 +390,7 @@ export function createCustomerProductionScienceReader({readPolicy,subject,readBu
      // The retained Basis supplies and verifies the original regional context.
      // Replay checks the current independent grant; it never refetches a grid cell.
      const resolvedSelection=[...auto.selection,...pins];
-     if(JSON.stringify(resolvedSelection)!==JSON.stringify(selection))deny('CUSTOMER_PRODUCTION_SCIENCE_REPLAY_SELECTION_CHANGED');
+     if(digest(resolvedSelection)!==digest(selection))deny('CUSTOMER_PRODUCTION_SCIENCE_REPLAY_SELECTION_CHANGED');
      const assertCurrent=()=>{assertAuthority(a);if(pick(a,p,mode,selection).g)deny();if(publicSelection){const current=publicSelectionFor(a,boundary);if(!current||digest(current)!==digest(publicSelection))deny();}};
      assertCurrent();
      return {inputs:auto.inputs,selection:resolvedSelection,assertCurrent};
@@ -405,7 +405,9 @@ export function createCustomerProductionScienceReader({readPolicy,subject,readBu
     assertCurrent();return {inputs:{},selection:[pins[0]],assertCurrent};
    }
    const boundary=await readBoundary(sc);if(!boundary)return null;
-   const auto=buildGeoxProductionScienceSiteContextV1({scope:sc,season_id:p.payload.season_id,crop_code:p.payload.crop_code,product_type:evidence.product_type,boundary,issued_at:evidence.decision_cutoff});
+   // In the integrated workbench the authorized PG reader owns the site overlay.
+   // Keep the independent public soil grant and the boundary recheck here.
+   const auto=siteFromWorkbench?{inputs:{},selection:[]}:buildGeoxProductionScienceSiteContextV1({scope:sc,season_id:p.payload.season_id,crop_code:p.payload.crop_code,product_type:evidence.product_type,boundary,issued_at:evidence.decision_cutoff});
    let regionalSoilContext=null,soilGridPin=null,publicSelection=null;
    if(publicSourceConfigured()&&readRegionalSoilGrid){
     publicSelection=publicSelectionFor(a,boundary);
@@ -414,6 +416,7 @@ export function createCustomerProductionScienceReader({readPolicy,subject,readBu
    const latestBoundary=await readBoundary(sc);
    if(!latestBoundary||latestBoundary.boundary_version!==boundary.boundary_version||latestBoundary.boundary_sha256!==boundary.boundary_sha256||latestBoundary.geometry_sha256!==boundary.geometry_sha256||digest(latestBoundary.region_hint??null)!==digest(boundary.region_hint??null))deny(publicSelection?'CUSTOMER_PRODUCTION_SCIENCE_SOILGRID_BOUNDARY_CHANGED':'CUSTOMER_PRODUCTION_SCIENCE_BOUNDARY_CHANGED');
    if(publicSelection){const latestSelection=publicSelectionFor(a,latestBoundary);if(!latestSelection||digest(latestSelection)!==digest(publicSelection))deny('CUSTOMER_PRODUCTION_SCIENCE_SOILGRID_BOUNDARY_CHANGED');}
+   if(siteFromWorkbench&&!soilGridPin){assertAuthority(a);if(pick(a,p,mode,selection).g)deny();return null;}
    const resolvedSelection=[...auto.selection,...(soilGridPin?[soilGridPin]:[])];
    const assertCurrent=()=>{assertAuthority(a);if(pick(a,p,mode,selection).g)deny();};
    assertCurrent();
@@ -517,7 +520,7 @@ export function createCustomerProductionScienceReader({readPolicy,subject,readBu
   const resolvedSelection=[{role:bundleRole,ref:'sha256:'+g.source_sha256,sha256:g.source_sha256},
    {role:boundaryRole,ref:'boundary:'+g.boundary_version,sha256:g.boundary_sha256},
    ...(regionPin?[regionPin]:[]),...(soilGridPin?[soilGridPin]:[]),...refs];
-  if(mode==='REPLAY'&&JSON.stringify(resolvedSelection)!==JSON.stringify(selection))deny();
+  if(mode==='REPLAY'&&digest(resolvedSelection)!==digest(selection))deny();
   const latestBoundary=await checkBoundary();
   if(mode!=='REPLAY'&&regionPin&&(!latestBoundary?.region_hint||
      latestBoundary.region_hint.country_code!==regionPin.ref.slice('country:'.length)||

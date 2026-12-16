@@ -305,6 +305,7 @@ const ownerNativeScientific=!customer&&r2&&cfg.ownerNativeScientific?createOwner
 // by the existing Basis reader. Never load legacy W123/ADR historical sources.
 // An absent source selection returns no scientific inputs, not a fixture.
 const independentScience=customer?createCustomerProductionScienceReader({
+ siteFromWorkbench:true,
  readPolicy,subject:cfg.subject,
  rejectSource:code=>{throw new ProgramHoldV1(409,typeof code==='string'?code:'CUSTOMER_PRODUCTION_SCIENCE_SOURCE_NOT_CURRENT');},
  readBundle:sha=>{try{return publicRead(join(dirname(policyPath),'production-science'),sha+'.json',262144);}catch{throw new ProgramHoldV1(409,'CUSTOMER_PRODUCTION_SCIENCE_SOURCE_UNAVAILABLE');}},

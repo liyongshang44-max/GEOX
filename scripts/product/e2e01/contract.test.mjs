@@ -503,6 +503,8 @@ test('independent scientific source reader binds exact authorized records and pr
  const publicSelection=customerWorkspacePublicEnvironmentSelection(publicOnlyPolicy,customerSubject,actor,boundary,()=>now);
  assert.ok(publicSelection);
  const reader=createCustomerProductionScienceReader({readPolicy:()=>policy,subject:customerSubject,readBundle:sha=>{bundleReads++;return records.get(sha);},readBoundary:async()=>{boundaryReads++;return boundary;},assertAuthority:a=>assert.equal(a.actor_id,actor.actor_id),clock:()=>clock,rejectSource:code=>{throw Error(code);}});
+ const integrated=createCustomerProductionScienceReader({siteFromWorkbench:true,readPolicy:()=>policy,subject:customerSubject,readBoundary:async()=>boundary,readBundle:sha=>records.get(sha),assertAuthority:()=>{},clock:()=>clock});
+ assert.equal(await integrated(actor,program,evidence,null,'CAPTURE'),null);
  const automatic=await reader(actor,program,evidence,null,'CAPTURE');
  assert.deepEqual(automatic.selection.map(x=>x.role),['independent.field_boundary','independent.region_hint','sowing.site']);
  assert.deepEqual(automatic.selection[0],{role:'independent.field_boundary',ref:'boundary:123',sha256:boundary.boundary_sha256});
@@ -595,7 +597,11 @@ test('independent scientific source reader binds exact authorized records and pr
  assert.throws(()=>customerWorkspaceProfile({...policy,r2_production_science_sources:[{...grant,approval_ref:policy.approval_ref}]},customerSubject),/CUSTOMER_PRODUCTION_SCIENCE_SOURCE_INVALID/);
  const capture=await reader(actor,program,evidence,null,'CAPTURE');
  assert.deepEqual(capture.inputs.sowing.site,fixtureSite);
- assert.deepEqual(capture.selection.map(x=>x.role),['independent.source_bundle','independent.field_boundary','independent.region_hint','sowing.site']);
+ const integratedPrivate=await integrated(actor,program,evidence,null,'CAPTURE');
+ assert.deepEqual(integratedPrivate.selection,capture.selection);
+ const dbPins=capture.selection.map(({role,ref,sha256})=>({ref,role,sha256}));
+ assert.deepEqual((await integrated({...actor,action:'READ_DECISION_BASIS'},program,evidence,null,'REPLAY',dbPins)).selection,capture.selection);
+ assert.deepEqual(capture.selection.map(x=>x.role),['independent.source_bundle' ,'independent.field_boundary','independent.region_hint','sowing.site']);
  assert.equal(capture.selection[0].sha256,first);assert.equal(capture.selection[1].sha256,boundary.boundary_sha256);
  assert.deepEqual(capture.selection[2],{role:'independent.region_hint',ref:'country:NL',sha256:'c'.repeat(64)});
  assert.equal(capture.selection[3].ref,fixtureSite.fact_id);
