@@ -411,6 +411,46 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
      assert.equal(seedRow.lot_ref,'TEST_ONLY-L01');assert.equal(seedRow.implementation.product_kind,'SEED');assert.deepEqual(seedRow.implementation.package_content,{quantity:1000,unit:'seed'});
      assert.equal(seedRead.implementation_inputs.resources.find(r=>r.resource_id===seedRow.resource_id).actual_available_quantity,null);
      assert.equal(writes,2);
+     const seedCard=panel.getByRole('article').filter({hasText:'TEST_ONLY browser seed lot'});
+     await seedCard.getByRole('button',{name:'更正资源',exact:true}).click();
+     const correction=panel.getByRole('region',{name:'更正资源声明',exact:true});
+     assert.equal(await correction.getByLabel('声明资源数量',{exact:true}).inputValue(),'2');
+     assert.equal(await correction.getByLabel('批次号',{exact:true}).inputValue(),'TEST_ONLY-L01');
+     assert.equal(await correction.getByLabel('每包实际数量',{exact:true}).inputValue(),'1000');
+     assert.equal(await correction.getByRole('button',{name:'确认保存资源',exact:true}).isEnabled(),false);
+     await correction.getByLabel('声明资源数量',{exact:true}).fill('3');
+     await correction.getByLabel('本次资源更正原因',{exact:true}).fill('TEST_ONLY verified new count');
+     const correctedReceipt=page.waitForResponse(r=>r.url()===url&&r.request().method()==='POST');
+     await correction.getByRole('button',{name:'确认保存资源',exact:true}).click();
+     const corrected=await correctedReceipt;assert.equal(corrected.status(),200);
+     await panel.getByText('资源更正已保存并回读确认',{exact:true}).waitFor();
+     await seedCard.getByText('声明换算量：3000 seed',{exact:true}).waitFor();
+     const newer=(await (await refresh(200)).json()).item;
+     assert.notEqual(newer.current.fact_id,seedRead.current.fact_id);
+     assert.equal(newer.current.intent.expected_fact_id,seedRead.current.fact_id);
+     assert.equal(newer.current.intent.resources.length,2);
+     assert.deepEqual(newer.current.intent.resources.find(r=>r.resource_id!==seedRow.resource_id),seedRead.current.intent.resources.find(r=>r.resource_id!==seedRow.resource_id));
+     const same=newer.current.intent.resources.find(r=>r.resource_id===seedRow.resource_id);assert.equal(same.quantity,3);assert.deepEqual(same.implementation,seedRow.implementation);
+     assert.ok(newer.versions.some(v=>v.fact_id===seedRead.current.fact_id));
+     const projection=newer.implementation_inputs.resources.find(r=>r.resource_id===seedRow.resource_id);
+     assert.deepEqual(projection.declared_quantity,{quantity:3000,unit:'seed'});
+     assert.equal(projection.actual_available_quantity,null);assert.equal(projection.reserved_quantity,null);assert.equal(projection.actual_consumed_quantity,null);assert.equal(writes,3);
+     // A second authorized writer updates the same existing resource while the correction form is open.
+     await seedCard.getByRole('button',{name:'更正资源',exact:true}).click();
+     await correction.getByLabel('声明资源数量',{exact:true}).fill('5');
+     await correction.getByLabel('本次资源更正原因',{exact:true}).fill('TEST_ONLY stale correction');
+     const external=await page.evaluate(async({url,body})=>{
+       const session=await fetch('/api/session',{cache:'no-store'}).then(r=>r.json());if(!session.authenticated||!session.csrf)throw Error('TEST_SESSION_REQUIRED');
+       const r=await fetch(url,{method:'POST',headers:{'content-type':'application/json','x-fdw-csrf':session.csrf},body:JSON.stringify(body)});return {status:r.status,data:await r.json()};
+     },{url,body:{request_id:randomUUID(),expected_fact_id:newer.current.fact_id,correction_reason:'TEST_ONLY concurrent count',resources:newer.current.intent.resources.map(r=>r.resource_id===seedRow.resource_id?{...r,quantity:4}:r)}});
+     assert.equal(external.status,200,JSON.stringify(external.data));
+     await refresh(200);
+     await correction.getByText('资源版本已变化，请取消编辑并重新核对当前登记。',{exact:true}).waitFor();
+     assert.equal(await correction.getByRole('button',{name:'确认保存资源',exact:true}).isEnabled(),false);
+     await correction.getByRole('button',{name:'取消登记',exact:true}).click();
+     await seedCard.getByText('声明换算量：4000 seed',{exact:true}).waitFor();
+     assert.equal(writes,4); // one external write; zero stale-form writes
+     console.log('PASS PRODUCT_SHARED_RESOURCE_CORRECTION_CAS_PRESERVES_IDENTITY_AND_UNKNOWN_ACTUALS_TEST_ONLY');
     }finally{page.off('request',watch);joint.r2.sharedResources.revoke();}
     await refresh(403);await panel.getByText('当前没有此项资料的授权',{exact:true}).waitFor();assert.equal(await panel.getByText('TEST_ONLY browser inventory',{exact:true}).count(),0);
     console.log('PASS PRODUCT_NO_SEASON_SHARED_RESOURCE_MANAGER_SAVE_READBACK_REVOKE_TEST_ONLY');

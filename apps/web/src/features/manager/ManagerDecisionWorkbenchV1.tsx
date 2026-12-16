@@ -303,24 +303,47 @@ function FarmPlanReadView({lands,transport,mode,onOpen}:{lands:ManagedField[];tr
  </section>;
 }
 
-type FarmResourceRow={resource_id:string;kind:"PERSONNEL"|"EQUIPMENT"|"STOCK"|"WATER";name:string;source_ref:string;source_date:string;source_kind:string;field_refs:string[];quantity?:number|null;unit?:string|null;product_label?:string;condition?:string;water_source?:string|null;flow_m3_per_h?:number|null;personnel_kind?:string;[key:string]:unknown};
-type FarmResourceRead={anchor_field_id:string;current:{fact_id:string;intent:{request_id:string;resources:FarmResourceRow[]}}|null;versions:{fact_id:string;request_id:string}[];implementation_inputs:{source_fact_id:string;resources:{resource_id:string;declared_quantity:{quantity:number;unit:string}|null;actual_available_quantity:null;reserved_quantity:null;actual_consumed_quantity:null;action_authority:false}[]}|null;semantics:string;farm_identity:string;availability_verification:string;allocation:string;action_authority:false};
+type FarmResourceWindow={start:string;end:string;status:string};
+type FarmResourceCommitment={start:string;end:string;kind:string;source_ref:string};
+type FarmResourceValidity={from:string;until:string};
+type FarmResourceStockDetail={product_kind:string;crop_code:string|null;variety_name:string|null;label_version:string|null;label_composition:string|null;package_content:{quantity:number;unit:string}|null;count_basis:string|null;nutrient_mass_pct:{n:number|null;p2o5:number|null;k2o:number|null}|null;validity:FarmResourceValidity|null;applicable_measures:string[]|null};
+type FarmResourceRow={resource_id:string;kind:"PERSONNEL"|"EQUIPMENT"|"STOCK"|"WATER";name:string;source_ref:string;source_date:string;source_kind:string;field_refs:string[];availability?:FarmResourceWindow[]|null;declared_commitments?:FarmResourceCommitment[]|null;skills?:string[]|null;applicable_measures?:string[]|null;capacity?:{quantity:number;unit:string}|null;equipment_type?:string|null;lot_ref?:string|null;location?:string|null;counted_on?:string|null;implementation?:FarmResourceStockDetail|null;reported_quota_m3?:number|null;quota_period_start?:string|null;quota_period_end?:string|null;permit_ref?:string|null;validity?:FarmResourceValidity|null;declared_irrigation_efficiency?:number|null;quantity?:number|null;unit?:string|null;product_label?:string;condition?:string;water_source?:string|null;flow_m3_per_h?:number|null;personnel_kind?:string;[key:string]:unknown};
+type FarmResourceRead={anchor_field_id:string;current:{fact_id:string;intent:{request_id:string;resources:FarmResourceRow[]}}|null;versions:{fact_id:string;request_id:string;occurred_at?:string;correction_reason?:string|null}[];implementation_inputs:{source_fact_id:string;resources:{resource_id:string;declared_quantity:{quantity:number;unit:string}|null;actual_available_quantity:null;reserved_quantity:null;actual_consumed_quantity:null;action_authority:false}[]}|null;semantics:string;farm_identity:string;availability_verification:string;allocation:string;action_authority:false};
 const farmResourceNames={PERSONNEL:"人员",EQUIPMENT:"设备",STOCK:"库存",WATER:"供水"} as const;
+// This is an edit of the existing declaration, never a new resource identity.
+type FarmResourceForm={kind:FarmResourceRow["kind"];name:string;source:string;date:string;detail:string;quantity:string;unit:string;draft:Record<string,string>};
+const farmTimeKey=(key:string,i:number)=>i===0?key:key+"_"+i;
+const farmLocalTime=(value:string)=>{const d=new Date(value);if(!Number.isFinite(d.getTime()))return "";return new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,23);};
+function farmResourceFormFromRow(r:FarmResourceRow):FarmResourceForm{
+ const draft:Record<string,string>={},put=(k:string,v:unknown)=>{if(v!==null&&v!==undefined)draft[k]=String(v);};
+ put("personnel_kind",r.personnel_kind);put("skills",r.skills?.join("、"));put("condition",r.condition);put("capacity",r.capacity?.quantity);put("capacity_unit",r.capacity?.unit);
+ put("lot_ref",r.lot_ref);put("location",r.location);put("counted_on",r.counted_on);const st=r.implementation;
+ if(st){put("product_kind",st.product_kind);put("crop_code",st.crop_code);put("variety_name",st.variety_name);put("label_version",st.label_version);put("label_composition",st.label_composition);put("package_quantity",st.package_content?.quantity);put("package_unit",st.package_content?.unit);put("count_basis",st.count_basis);put("n",st.nutrient_mass_pct?.n);put("p2o5",st.nutrient_mass_pct?.p2o5);put("k2o",st.nutrient_mass_pct?.k2o);put("validity_from",st.validity?.from);put("validity_until",st.validity?.until);}
+ put("quota",r.reported_quota_m3);put("quota_start",r.quota_period_start);put("quota_end",r.quota_period_end);put("permit_ref",r.permit_ref);if(r.kind==="WATER"){put("validity_from",r.validity?.from);put("validity_until",r.validity?.until);put("efficiency",r.declared_irrigation_efficiency);}
+ for(const m of st?.applicable_measures??r.applicable_measures??[])draft["measure_"+m]="1";
+ for(const [i,w] of (r.availability??[]).entries()){put(farmTimeKey("available_start",i),farmLocalTime(w.start));put(farmTimeKey("available_end",i),farmLocalTime(w.end));put(farmTimeKey("availability_status",i),w.status);}
+ for(const [i,w] of (r.declared_commitments??[]).entries()){put(farmTimeKey("commitment_start",i),farmLocalTime(w.start));put(farmTimeKey("commitment_end",i),farmLocalTime(w.end));put(farmTimeKey("commitment_kind",i),w.kind);put(farmTimeKey("commitment_source",i),w.source_ref);}
+ put("availability_rows",Math.max(1,r.availability?.length??0));put("commitment_rows",Math.max(1,r.declared_commitments?.length??0));
+ return {kind:r.kind,name:r.name,source:r.source_ref,date:r.source_date,detail:r.kind==="STOCK"?r.product_label??"":r.kind==="EQUIPMENT"?r.equipment_type??"":r.kind==="WATER"?r.water_source??"":"",quantity:String((r.kind==="STOCK"?r.quantity:r.kind==="WATER"?r.flow_m3_per_h:null)??""),unit:r.unit??"kg",draft};
+}
 // Keep optional declarations absent/unknown unless the manager provides supporting facts.
-function farmResourceDetails(kind:FarmResourceRow["kind"],draft:Record<string,string>,quantity:number|null,unit:string){
+function farmResourceDetails(kind:FarmResourceRow["kind"],draft:Record<string,string>,quantity:number|null,unit:string,prior:FarmResourceRow|null=null){
  const val=(key:string)=>draft[key]?.trim()||null;
  const num=(key:string,max=1e9,positive=false)=>{const raw=val(key);if(raw===null)return null;const n=Number(raw);if(!Number.isFinite(n)||n<0||n>max||(positive&&n===0))throw Error("请核对资源数值及单位。");return n;};
  const range=(start:string,end:string,local:boolean)=>{const a=val(start),b=val(end);if(a===null&&b===null)return null;if(!a||!b)throw Error("请同时填写开始和结束时间。");if(!local){if(a>b)throw Error("请核对起止日期。");return {start:a,end:b};}const x=new Date(a),y=new Date(b);if(!Number.isFinite(x.getTime())||!Number.isFinite(y.getTime())||x>=y)throw Error("请核对起止时间。");return {start:x.toISOString(),end:y.toISOString()};};
  const measures=["SOWING","BASE_FERTILIZATION","TOP_DRESSING","IRRIGATION"].filter(k=>draft["measure_"+k]==="1");
- const available=kind==="STOCK"?null:range("available_start","available_end",true);
- const committed=kind==="STOCK"?null:range("commitment_start","commitment_end",true);
- const commitmentSource=val("commitment_source");
- if(committed&&!commitmentSource)throw Error("请填写已有时间承诺的来源。");
- const availability=available?[{...available,status:val("availability_status")??"UNKNOWN"}]:null;
- const declared_commitments=committed?[{...committed,kind:val("commitment_kind")??"WORK",source_ref:commitmentSource}]:null;
+ const rows=(key:string)=>Math.min(24,Math.max(1,Number(draft[key]??1)||1));
+ const available:FarmResourceWindow[]=[],committed:FarmResourceCommitment[]=[];
+ if(kind!=="STOCK"){
+  for(let i=0;i<rows("availability_rows");i++){const a=farmTimeKey("available_start",i),b=farmTimeKey("available_end",i),w=range(a,b,true),old=prior?.availability?.[i];if(w)available.push({start:old&&val(a)===farmLocalTime(old.start)?old.start:w.start,end:old&&val(b)===farmLocalTime(old.end)?old.end:w.end,status:val(farmTimeKey("availability_status",i))??"UNKNOWN"});}
+  for(let i=0;i<rows("commitment_rows");i++){const a=farmTimeKey("commitment_start",i),b=farmTimeKey("commitment_end",i),w=range(a,b,true),old=prior?.declared_commitments?.[i];const source=val(farmTimeKey("commitment_source",i));if(w&&!source)throw Error("请填写已有时间承诺的来源。");if(w&&source)committed.push({start:old&&val(a)===farmLocalTime(old.start)?old.start:w.start,end:old&&val(b)===farmLocalTime(old.end)?old.end:w.end,kind:val(farmTimeKey("commitment_kind",i))??"WORK",source_ref:source});}
+  if(available.some((w,i)=>available.slice(i+1).some(y=>Date.parse(w.start)<Date.parse(y.end)&&Date.parse(y.start)<Date.parse(w.end))))throw Error("可用时间不能相互重叠。");
+ }
+ const availability=available.length?available:null,declared_commitments=committed.length?committed:null;
  const applicable_measures=measures.length?measures:null;
- if(kind==="PERSONNEL"&&(val("skills")?.split(/[、,，]/).map(x=>x.trim()).filter(Boolean).length??0)>12)throw Error("技能最多登记12项。");
- if(kind==="PERSONNEL")return {availability,declared_commitments,applicable_measures,personnel_kind:val("personnel_kind")??"UNKNOWN",skills:val("skills")?.split(/[、,，]/).map(x=>x.trim()).filter(Boolean)??null};
+ const skills=prior?.skills&&val("skills")===prior.skills.join("、")?prior.skills:val("skills")?.split(/[、,，]/).map(x=>x.trim()).filter(Boolean)??null;
+ if(kind==="PERSONNEL"&&(skills?.length??0)>12)throw Error("技能最多登记12项。");
+ if(kind==="PERSONNEL")return {availability,declared_commitments,applicable_measures,personnel_kind:val("personnel_kind")??"UNKNOWN",skills};
  if(kind==="EQUIPMENT"){
   const q=num("capacity"),u=val("capacity_unit");if((q===null)!==(u===null))throw Error("设备能力需要同时填写数量和单位。");
   return {availability,declared_commitments,applicable_measures,condition:val("condition")??"UNKNOWN",capacity:q===null?null:{quantity:q,unit:u}};
@@ -328,24 +351,50 @@ function farmResourceDetails(kind:FarmResourceRow["kind"],draft:Record<string,st
  if(kind==="WATER"){
   const period=range("quota_start","quota_end",false),quota=num("quota");
   if(quota!==null&&!period)throw Error("供水额度需要对应的有效日期。");
-  return {availability,declared_commitments,reported_quota_m3:quota,quota_period_start:period?.start??null,quota_period_end:period?.end??null,permit_ref:val("permit_ref")};
+  const validity=range("validity_from","validity_until",false),efficiency=num("efficiency",1,true);
+  return {availability,declared_commitments,reported_quota_m3:quota,quota_period_start:period?.start??null,quota_period_end:period?.end??null,permit_ref:val("permit_ref"),validity:validity?{from:validity.start,until:validity.end}:null,declared_irrigation_efficiency:efficiency};
  }
- const product_kind=val("product_kind"),pack=num("package_quantity",1e9,true),packUnit=val("package_unit"),countBasis=val("count_basis");
+ const product_kind=val("product_kind"),pack=num("package_quantity",1e9,true),packUnit=val("package_unit"),countBasis=val("count_basis"),validity=range("validity_from","validity_until",false);
  if(pack!==null&&(quantity===null||unit!=="bag"||!product_kind||!packUnit))throw Error("请核对实际包装数量、商品类别和每包单位。");
  if(quantity!==null&&unit==="bag"&&!Number.isInteger(quantity))throw Error("包装库存数量必须为整数。");
  if(packUnit==="seed"&&pack!==null&&(product_kind!=="SEED"||!Number.isInteger(pack)))throw Error("每包粒数必须为整数，并属于种子。");
  if(countBasis&&quantity!==null&&unit==="count"&&countBasis==="SEED"&&!Number.isInteger(quantity))throw Error("种子粒数必须为整数。");
  const nutrient=product_kind==="FERTILIZER"?{n:num("n",100),p2o5:num("p2o5",100),k2o:num("k2o",100)}:null;
  if(nutrient&&(nutrient.n??0)+(nutrient.p2o5??0)+(nutrient.k2o??0)>100)throw Error("肥料标签养分质量百分比之和不能超过100。");
- return {availability:null,lot_ref:val("lot_ref"),location:val("location"),implementation:product_kind?{product_kind,crop_code:val("crop_code"),variety_name:product_kind==="SEED"?val("variety_name"):null,label_version:val("label_version"),label_composition:val("label_composition"),package_content:pack!==null?{quantity:pack,unit:packUnit}:null,count_basis:quantity!==null&&unit==="count"?countBasis:null,nutrient_mass_pct:nutrient&&Object.values(nutrient).some(x=>x!==null)?nutrient:null,validity:null,applicable_measures}:null};
+ return {availability:null,lot_ref:val("lot_ref"),location:val("location"),implementation:product_kind?{product_kind,crop_code:val("crop_code"),variety_name:product_kind==="SEED"?val("variety_name"):null,label_version:val("label_version"),label_composition:val("label_composition"),package_content:pack!==null?{quantity:pack,unit:packUnit}:null,count_basis:quantity!==null&&unit==="count"?countBasis:null,nutrient_mass_pct:nutrient&&Object.values(nutrient).some(x=>x!==null)?nutrient:null,validity:validity?{from:validity.start,until:validity.end}:null,applicable_measures}:null};
+}
+function farmResourceFormRow(form:FarmResourceForm,field:string,resource_id:string,prior:FarmResourceRow|null):FarmResourceRow{
+ const {kind,name,source,date,detail,quantity,unit,draft}=form;
+ const q=quantity.trim()===""?null:Number(quantity);if(q!==null&&(!Number.isFinite(q)||q<0||q>1e9))throw Error("请核对数量。");
+ const common={resource_id,name:name.trim(),source_ref:source.trim(),source_date:date,source_kind:prior?.source_kind??"MANAGER_DECLARATION",field_refs:prior?.field_refs??[field],availability:null};
+ let row:FarmResourceRow;
+ if(kind==="PERSONNEL")row={...common,kind,personnel_kind:"UNKNOWN",existing_executor_ref:prior?.existing_executor_ref??null,skills:null};
+ else if(kind==="EQUIPMENT")row={...common,kind,existing_device_ref:prior?.existing_device_ref??null,condition:"UNKNOWN",capacity:null,equipment_type:detail.trim()||null};
+ else if(kind==="STOCK"){if(!detail.trim())throw Error("请填写实际商品名称。");row={...common,kind,product_label:detail.trim(),lot_ref:null,location:null,quantity:q,unit:q===null?null:unit,counted_on:q===null?null:(draft.counted_on||date)};}
+ else row={...common,kind,facility_ref:prior?.facility_ref??resource_id,flow_m3_per_h:q,reported_quota_m3:null,quota_period_start:null,quota_period_end:null,permit_ref:null,water_source:detail.trim()||null};
+ return {...row,...farmResourceDetails(kind,draft,q,unit,prior)} as FarmResourceRow;
+}
+// Compare the form's projections rather than overwriting existing optional fields.
+// Unchanged values retain original bytes, including richer external declarations.
+function farmResourceMergeCorrection(original:FarmResourceRow,baseline:FarmResourceRow,proposed:FarmResourceRow):FarmResourceRow{
+ const row={...original};
+ for(const k of Object.keys(proposed))if(sourceJson(proposed[k])!==sourceJson(baseline[k]))row[k]=proposed[k];
+ return row;
 }
 function FarmResourceRegister({field,transport}:{field:string;transport:ManagerTransport}){
  const path="/api/v1/manager/fields/"+part(field)+"/shared-resources",key="geox-manager-shared-resource-pending:"+field;
  const [view,setView]=React.useState<FarmResourceRead|null>(null),[status,setStatus]=React.useState("正在读取资源档案"),[editing,setEditing]=React.useState(false),[busy,setBusy]=React.useState(false);
  const [kind,setKind]=React.useState<FarmResourceRow["kind"]>("PERSONNEL"),[name,setName]=React.useState(""),[source,setSource]=React.useState(""),[date,setDate]=React.useState(""),[detail,setDetail]=React.useState(""),[quantity,setQuantity]=React.useState(""),[unit,setUnit]=React.useState("kg");
- const [draft,setDraft]=React.useState<Record<string,string>>({});
+ const [draft,setDraft]=React.useState<Record<string,string>>({}),[editBase,setEditBase]=React.useState<{fact_id:string|null;row:FarmResourceRow|null;baseline:FarmResourceRow|null}|null>(null),[reason,setReason]=React.useState("");
+ const staleEdit=!!editBase&&(view?.current?.fact_id??null)!==editBase.fact_id;
+ const closeEdit=()=>{setEditing(false);setEditBase(null);setReason("");};
+ const openEdit=(row:FarmResourceRow|null)=>{if(!view||busy||pending)return;try{
+  if(row){const f=farmResourceFormFromRow(row);const baseline=farmResourceFormRow(f,field,row.resource_id,row);setKind(f.kind);setName(f.name);setSource(f.source);setDate(f.date);setDetail(f.detail);setQuantity(f.quantity);setUnit(f.unit);setDraft(f.draft);setEditBase({fact_id:view.current?.fact_id??null,row,baseline});}
+  else{setName("");setDetail("");setQuantity("");setDraft({});setEditBase({fact_id:view.current?.fact_id??null,row:null,baseline:null});}
+  setReason("");setEditing(true);
+ }catch(e){setStatus(intakeError(e));}};
  const option=(key:string,value:string)=>setDraft(d=>key==="product_kind"?{...d,product_kind:value,package_quantity:"",package_unit:"",count_basis:"",crop_code:"",variety_name:"",n:"",p2o5:"",k2o:""}:{...d,[key]:value});
- const fieldInput=(key:string,title:string,type="text")=><label>{title}<input aria-label={title} type={type} value={draft[key]??""} maxLength={300} disabled={busy} onChange={e=>option(key,e.target.value)}/></label>;
+ const fieldInput=(key:string,title:string,type="text")=><label>{title}<input aria-label={title} type={type} step={type==="number"||type==="datetime-local"?"any":undefined} value={draft[key]??""} maxLength={300} disabled={busy} onChange={e=>option(key,e.target.value)}/></label>;
  const fieldSelect=(key:string,title:string,values:[string,string][],defaultValue="")=><label>{title}<select aria-label={title} value={draft[key]??defaultValue} disabled={busy} onChange={e=>option(key,e.target.value)}>{values.map(([v,l])=><option key={v} value={v}>{l}</option>)}</select></label>;
  const [pending,setPending]=React.useState(()=>{try{return sessionStorage.getItem(key)??"";}catch{return "";}});
  const pendingRef=React.useRef(pending),alive=React.useRef(false),serial=React.useRef(0),writing=React.useRef(false);
@@ -355,49 +404,53 @@ function FarmResourceRegister({field,transport}:{field:string;transport:ManagerT
   return x;
  };
  const read=async()=>{const n=++serial.current;try{const x=await get();if(!alive.current||n!==serial.current||document.visibilityState==="hidden")return;setView(x);
-  if(pendingRef.current){if(x.versions.some(v=>v.request_id===pendingRef.current)){mark("");setEditing(false);setStatus("资源登记已保存并回读确认");}else setStatus("上次保存结果尚未确认，请勿重复登记。");}
+  if(pendingRef.current){if(x.versions.some(v=>v.request_id===pendingRef.current)){mark("");closeEdit();setStatus("资源登记已保存并回读确认");}else setStatus("上次保存结果尚未确认，请勿重复登记。");}
   else setStatus(x.current?"已读取资源声明":"授权范围内尚无资源登记");
- }catch(e){if(alive.current&&n===serial.current){setView(null);setStatus(intakeError(e));if(e instanceof ManagerApiError&&(e.status===401||e.status===403))setEditing(false);}}};
+ }catch(e){if(alive.current&&n===serial.current){setView(null);setStatus(intakeError(e));if(e instanceof ManagerApiError&&(e.status===401||e.status===403))closeEdit();}}};
  React.useEffect(()=>{alive.current=true;void read();const visible=()=>{if(document.visibilityState==="hidden"){++serial.current;setView(null);setStatus("返回后重新核对资源权限");}else if(!writing.current)void read();};document.addEventListener("visibilitychange",visible);const timer=setInterval(()=>{if(!writing.current&&document.visibilityState!=="hidden")void read();},10000);return()=>{alive.current=false;++serial.current;clearInterval(timer);document.removeEventListener("visibilitychange",visible);};},[field,transport]);
- const save=async()=>{if(!view||writing.current||pendingRef.current||!name.trim()||!source.trim()||!date)return;writing.current=true;setBusy(true);++serial.current;
+ const save=async()=>{if(!view||!editBase||staleEdit||writing.current||pendingRef.current||!name.trim()||!source.trim()||!date||editBase.row&&!reason.trim())return;writing.current=true;setBusy(true);++serial.current;
   let acknowledged=false,request="";
-  try{const fresh=await get();if(!alive.current||document.visibilityState==="hidden")return;if((fresh.current?.fact_id??null)!==(view.current?.fact_id??null)){setView(fresh);throw Error("资源版本已变化，请核对后重新登记。");}
-   const old=fresh.current?.intent.resources??[];if(old.length>=20||fresh.versions.length>=20)throw Error("当前资源档案已达到既有容量限制。");
-   const q=quantity.trim()===""?null:Number(quantity);if(q!==null&&(!Number.isFinite(q)||q<0||q>1e9))throw Error("请核对数量。");
-   const resource_id=crypto.randomUUID(),common={resource_id,name:name.trim(),source_ref:source.trim(),source_date:date,source_kind:"MANAGER_DECLARATION",field_refs:[field],availability:null};
-   let row:FarmResourceRow;
-   if(kind==="PERSONNEL")row={...common,kind,personnel_kind:"UNKNOWN",existing_executor_ref:null,skills:null};
-   else if(kind==="EQUIPMENT")row={...common,kind,existing_device_ref:null,condition:"UNKNOWN",capacity:null,equipment_type:detail.trim()||null};
-   else if(kind==="STOCK"){if(!detail.trim())throw Error("请填写实际商品名称。");row={...common,kind,product_label:detail.trim(),lot_ref:null,location:null,quantity:q,unit:q===null?null:unit,counted_on:q===null?null:date};}
-   else row={...common,kind,facility_ref:resource_id,flow_m3_per_h:q,reported_quota_m3:null,quota_period_start:null,quota_period_end:null,permit_ref:null,water_source:detail.trim()||null};
-   row={...row,...farmResourceDetails(kind,draft,q,unit)};
+  try{const fresh=await get();if(!alive.current||document.visibilityState==="hidden")return;
+   if((fresh.current?.fact_id??null)!==editBase.fact_id){setView(fresh);throw Error("资源版本已变化，请取消编辑并重新核对当前登记。");}
+   const old=fresh.current?.intent.resources??[],prior=editBase.row;
+   if(fresh.versions.length>=20||!prior&&old.length>=20)throw Error("当前资源档案已达到既有容量限制。");
+   if(prior&&!old.some(r=>r.resource_id===prior.resource_id&&sourceJson(r)===sourceJson(prior)))throw Error("原资源版本不一致，请重新核对。");
+   const resource_id=prior?.resource_id??crypto.randomUUID(),proposed=farmResourceFormRow({kind,name,source,date,detail,quantity,unit,draft},field,resource_id,prior);
+   const row=prior&&editBase.baseline?farmResourceMergeCorrection(prior,editBase.baseline,proposed):proposed;
+   if(prior&&sourceJson(row)===sourceJson(prior))throw Error("资源声明未改变，不需要生成新版本。");
+   const resources=prior?old.map(r=>r.resource_id===resource_id?row:r):[...old,row];
    request=crypto.randomUUID();mark(request);
-   const receipt=await readIntakeRequest<{fact_id:string}>(transport,"POST",path,{request_id:request,expected_fact_id:fresh.current?.fact_id??null,correction_reason:fresh.current?"经理新增资源声明":null,resources:[...old,row]});
-   acknowledged=true;const confirmed=await get();if(!id(receipt.fact_id)||!confirmed.versions.some(v=>v.fact_id===receipt.fact_id&&v.request_id===request)||!confirmed.current?.intent.resources.some(v=>v.resource_id===resource_id))throw Error("未取得精确资源保存回执。");
-   if(alive.current){mark("");setView(String(document.visibilityState)==="hidden"?null:confirmed);setEditing(false);setName("");setDetail("");setQuantity("");setDraft({});setStatus("资源登记已保存并回读确认");}
-  }catch(e){if(alive.current){if(request&&!acknowledged&&e instanceof ManagerApiError&&[400,403,404,409].includes(e.status)&&!e.unknownWrite)mark("");if(e instanceof ManagerApiError&&(e.status===401||e.status===403)){setView(null);setEditing(false);}setStatus(pendingRef.current?"保存结果尚未确认，请重新读取，不要重复登记。":intakeError(e));}}
+   const receipt=await readIntakeRequest<{fact_id:string}>(transport,"POST",path,{request_id:request,expected_fact_id:editBase.fact_id,correction_reason:prior?reason.trim():fresh.current?"经理新增资源声明":null,resources});
+   acknowledged=true;const confirmed=await get();if(!id(receipt.fact_id)||!confirmed.versions.some(v=>v.fact_id===receipt.fact_id&&v.request_id===request))throw Error("未取得精确资源保存回执。");
+   if(confirmed.current?.fact_id===receipt.fact_id&&sourceJson(confirmed.current.intent.resources)!==sourceJson(resources))throw Error("回读资源声明与提交不一致。");
+   if(alive.current){mark("");setView(String(document.visibilityState)==="hidden"?null:confirmed);closeEdit();setName("");setDetail("");setQuantity("");setDraft({});setStatus(confirmed.current?.fact_id!==receipt.fact_id?"保存回执已确认，资源已有后继版本，请核对最新登记。":prior?"资源更正已保存并回读确认":"资源登记已保存并回读确认");}
+  }catch(e){if(alive.current){if(request&&!acknowledged&&e instanceof ManagerApiError&&[400,403,404,409].includes(e.status)&&!e.unknownWrite)mark("");if(e instanceof ManagerApiError&&(e.status===401||e.status===403)){setView(null);closeEdit();}setStatus(pendingRef.current?"保存结果尚未确认，请重新读取，不要重复登记。":intakeError(e));}}
   finally{writing.current=false;if(alive.current)setBusy(false);}
  };
  return <section aria-label="人员设备库存供水档案" className="r2DevicePanel"><h3>人员、设备、库存与供水</h3><p role="status">{status}</p><p>当前田块登记范围；不要求先建立生产季。资源声明不等于实际可用、预约或消耗。</p>
  <button type="button" className="customerButton" disabled={busy} onClick={()=>void read()}>刷新资源档案</button>
- {view&&<>{(view.current?.intent.resources??[]).map(r=>{const projection=view.implementation_inputs?.resources.find(v=>v.resource_id===r.resource_id);return <article className="r2WorkSummary" key={r.resource_id}><h4>{r.name}</h4><p>{farmResourceNames[r.kind]}{r.kind==="STOCK"?" · "+(r.product_label??"")+" · "+valueText(r.quantity,r.unit?" "+r.unit:""):r.kind==="WATER"?" · "+valueText(r.flow_m3_per_h," m³/h"):""}</p>{projection?.declared_quantity&&<p>声明换算量：{projection.declared_quantity.quantity} {projection.declared_quantity.unit}</p>}<p>实际可用量：未知。来源：{r.source_ref} · {r.source_date}</p></article>;})}
- {!editing?<button type="button" className="customerButton" disabled={busy||!!pending} onClick={()=>setEditing(true)}>登记资源</button>:<section aria-label="新增资源声明"><label>资源类型<select aria-label="资源类型" value={kind} disabled={busy} onChange={e=>{setKind(e.target.value as FarmResourceRow["kind"]);setDetail("");setQuantity("");setDraft({});}}>{Object.entries(farmResourceNames).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></label>
+ {view&&<>{view.current&&<p>资源档案版本 {view.versions.length}；更正保留同一资源及既往版本。</p>}{view.versions.length>1&&<details><summary>资源版本记录</summary>{view.versions.map((v,i)=><p key={v.fact_id}>版本 {i+1} · {v.occurred_at??"时间未知"} · {v.correction_reason??"首次登记"}</p>)}</details>}{(view.current?.intent.resources??[]).map(r=>{const projection=view.implementation_inputs?.resources.find(v=>v.resource_id===r.resource_id);return <article className="r2WorkSummary" key={r.resource_id}><h4>{r.name}</h4><p>{farmResourceNames[r.kind]}{r.kind==="STOCK"?" · "+(r.product_label??"")+" · "+valueText(r.quantity,r.unit?" "+r.unit:""):r.kind==="WATER"?" · "+valueText(r.flow_m3_per_h," m³/h"):""}</p>{projection?.declared_quantity&&<p>声明换算量：{projection.declared_quantity.quantity} {projection.declared_quantity.unit}</p>}<p>实际可用量：未知。来源：{r.source_ref} · {r.source_date}</p><button type="button" className="customerButton" disabled={busy||!!pending||editing} onClick={()=>openEdit(r)}>更正资源</button></article>;})}
+ {!editing?<button type="button" className="customerButton" disabled={busy||!!pending} onClick={()=>openEdit(null)}>登记资源</button>:<section aria-label={editBase?.row?"更正资源声明":"新增资源声明"}>{staleEdit&&<p role="status">资源版本已变化，请取消编辑并重新核对当前登记。</p>}<label>资源类型<select aria-label="资源类型" value={kind} disabled={busy||!!editBase?.row} onChange={e=>{setKind(e.target.value as FarmResourceRow["kind"]);setDetail("");setQuantity("");setDraft({});}}>{Object.entries(farmResourceNames).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></label>
  <label>资源名称<input aria-label="资源名称" value={name} maxLength={300} disabled={busy} onChange={e=>setName(e.target.value)}/></label>
  {kind!=="PERSONNEL"&&<label>{kind==="STOCK"?"商品名称":kind==="EQUIPMENT"?"设备类型":"供水来源"}<input aria-label="资源具体说明" value={detail} maxLength={300} disabled={busy} onChange={e=>setDetail(e.target.value)}/></label>}
  {(kind==="STOCK"||kind==="WATER")&&<label>{kind==="STOCK"?"声明库存数量（未知可留空）":"声明流量 m³/h（未知可留空）"}<input aria-label="声明资源数量" type="number" min="0" max="1000000000" step="any" value={quantity} disabled={busy} onChange={e=>setQuantity(e.target.value)}/></label>}
- {kind==="STOCK"&&<label>库存单位<select aria-label="库存单位" value={unit} disabled={busy} onChange={e=>{setUnit(e.target.value);setDraft(d=>({...d,package_quantity:"",package_unit:"",count_basis:""}));}}>{["kg","L","t","m3","count","bag"].map(u=><option key={u}>{u}</option>)}</select></label>}
+ {kind==="STOCK"&&<>{fieldInput("counted_on","实际盘点日期（默认资料日期）","date")}<label>库存单位<select aria-label="库存单位" value={unit} disabled={busy} onChange={e=>{setUnit(e.target.value);setDraft(d=>({...d,package_quantity:"",package_unit:"",count_basis:""}));}}>{["kg","L","t","m3","count","bag"].map(u=><option key={u}>{u}</option>)}</select></label></>}
  <p>以下生产条件按实际资料填写，可留空；生产计划不要求先完成资源登记。</p>
  {kind==="PERSONNEL"&&<>{fieldSelect("personnel_kind","人员类别",[["UNKNOWN","未知"],["EMPLOYEE","雇员"],["CONTRACTOR","承包人员"],["OTHER","其他"]],"UNKNOWN")}{fieldInput("skills","技能（逗号分隔）")}</>}
  {kind==="EQUIPMENT"&&<>{fieldSelect("condition","设备声明状态",[["UNKNOWN","未知"],["READY","就绪"],["MAINTENANCE","维护"],["UNAVAILABLE","不可用"]],"UNKNOWN")}{fieldInput("capacity","设备能力数量","number")}{fieldInput("capacity_unit","设备能力单位（如 ha/h）")}</>}
- {kind==="STOCK"&&<>{fieldSelect("product_kind","库存商品类别",[["","未知"],["SEED","种子"],["FERTILIZER","肥料"],["OTHER","其他"]])}{fieldInput("lot_ref","批次号")}{fieldInput("location","存放位置")}{draft.product_kind==="SEED"&&<>{fieldInput("crop_code","作物代码（与生产季一致）")}{fieldInput("variety_name","品种名称")}</>}{!!draft.product_kind&&<>{fieldInput("label_version","商品标签版本")}{fieldInput("label_composition","商品标签成分")}</>}
+ {kind==="STOCK"&&<>{fieldSelect("product_kind","库存商品类别",[["","未知"],["SEED","种子"],["FERTILIZER","肥料"],["OTHER","其他"]])}{fieldInput("lot_ref","批次号")}{fieldInput("location","存放位置")}{draft.product_kind==="SEED"&&<>{fieldInput("crop_code","作物代码（与生产季一致）")}{fieldInput("variety_name","品种名称")}</>}{!!draft.product_kind&&<>{fieldInput("label_version","商品标签版本")}{fieldInput("label_composition","商品标签成分")}{fieldInput("validity_from","库存有效开始日期","date")}{fieldInput("validity_until","库存有效结束日期","date")}</>}
  {unit==="bag"&&!!draft.product_kind&&<>{fieldInput("package_quantity","每包实际数量","number")}{fieldSelect("package_unit","每包数量单位",[["","未知"],["kg","千克"],["L","升"],...(draft.product_kind==="SEED"?[["seed","粒"] as [string,string]]:[])])}</>}
  {unit==="count"&&!!draft.product_kind&&fieldSelect("count_basis","计数依据",[["","未知"],["ITEM","件"],...(draft.product_kind==="SEED"?[["SEED","种子粒数"] as [string,string]]:[])])}
  {draft.product_kind==="FERTILIZER"&&<>{fieldInput("n","标签 N 质量百分比","number")}{fieldInput("p2o5","标签 P₂O₅ 质量百分比","number")}{fieldInput("k2o","标签 K₂O 质量百分比","number")}</>}</>}
- {kind==="WATER"&&<>{fieldInput("quota","声明供水额度 m³","number")}{fieldInput("quota_start","额度起始日期","date")}{fieldInput("quota_end","额度结束日期","date")}{fieldInput("permit_ref","供水许可或证明编号")}</>}
+ {kind==="WATER"&&<>{fieldInput("quota","声明供水额度 m³","number")}{fieldInput("quota_start","额度起始日期","date")}{fieldInput("quota_end","额度结束日期","date")}{fieldInput("permit_ref","供水许可或证明编号")}{fieldInput("validity_from","供水有效开始日期","date")}{fieldInput("validity_until","供水有效结束日期","date")}{fieldInput("efficiency","声明灌溉效率（0至1）","number")}</>}
  {(kind==="PERSONNEL"||kind==="EQUIPMENT"||kind==="STOCK"&&!!draft.product_kind)&&<fieldset><legend>适用生产措施（按实际资料选择）</legend>{[["SOWING","播种"],["BASE_FERTILIZATION","基肥"],["TOP_DRESSING","追肥"],["IRRIGATION","灌溉"]].map(([k,l])=><label key={k}><input type="checkbox" checked={draft["measure_"+k]==="1"} disabled={busy} onChange={e=>option("measure_"+k,e.target.checked?"1":"")}/>{l}</label>)}</fieldset>}
- {kind!=="STOCK"&&<fieldset><legend>可用时间及已有安排（当地时间）</legend>{fieldInput("available_start","可用性开始时间","datetime-local")}{fieldInput("available_end","可用性结束时间","datetime-local")}{fieldSelect("availability_status","时间可用性",[["UNKNOWN","未知"],["AVAILABLE","声明可用"],["UNAVAILABLE","声明不可用"]],"UNKNOWN")}{fieldInput("commitment_start","已有承诺开始时间","datetime-local")}{fieldInput("commitment_end","已有承诺结束时间","datetime-local")}{fieldSelect("commitment_kind","已有承诺类别",[["WORK","工作"],["MAINTENANCE","维护"],["SHARED_USE","共享使用"]],"WORK")}{fieldInput("commitment_source","已有承诺资料来源")}</fieldset>}
+ {kind!=="STOCK"&&<fieldset><legend>可用时间及已有安排（当地时间）</legend>
+ {Array.from({length:Number(draft.availability_rows??1)},(_,i)=><div key={"a"+i}>{fieldInput(farmTimeKey("available_start",i),"可用性开始时间"+(i?" "+(i+1):""),"datetime-local")}{fieldInput(farmTimeKey("available_end",i),"可用性结束时间"+(i?" "+(i+1):""),"datetime-local")}{fieldSelect(farmTimeKey("availability_status",i),"时间可用性"+(i?" "+(i+1):""),[["UNKNOWN","未知"],["AVAILABLE","声明可用"],["UNAVAILABLE","声明不可用"]],"UNKNOWN")}<button type="button" className="customerButton" disabled={busy} onClick={()=>setDraft(d=>({...d,[farmTimeKey("available_start",i)]:"",[farmTimeKey("available_end",i)]:"",[farmTimeKey("availability_status",i)]:"UNKNOWN"}))}>清除该可用时段</button></div>)}
+ <button type="button" className="customerButton" disabled={busy||Number(draft.availability_rows??1)>=24} onClick={()=>option("availability_rows",String(Number(draft.availability_rows??1)+1))}>增加可用时段</button>
+ {Array.from({length:Number(draft.commitment_rows??1)},(_,i)=><div key={"c"+i}>{fieldInput(farmTimeKey("commitment_start",i),"已有承诺开始时间"+(i?" "+(i+1):""),"datetime-local")}{fieldInput(farmTimeKey("commitment_end",i),"已有承诺结束时间"+(i?" "+(i+1):""),"datetime-local")}{fieldSelect(farmTimeKey("commitment_kind",i),"已有承诺类别"+(i?" "+(i+1):""),[["WORK","工作"],["MAINTENANCE","维护"],["SHARED_USE","共享使用"]],"WORK")}{fieldInput(farmTimeKey("commitment_source",i),"已有承诺资料来源"+(i?" "+(i+1):"")}<button type="button" className="customerButton" disabled={busy} onClick={()=>setDraft(d=>({...d,[farmTimeKey("commitment_start",i)]:"",[farmTimeKey("commitment_end",i)]:"",[farmTimeKey("commitment_source",i)]:""}))}>清除该承诺时段</button></div>)}
+ <button type="button" className="customerButton" disabled={busy||Number(draft.commitment_rows??1)>=24} onClick={()=>option("commitment_rows",String(Number(draft.commitment_rows??1)+1))}>增加承诺时段</button></fieldset>}
  <label>资料来源<input aria-label="资源资料来源" maxLength={300} value={source} disabled={busy} onChange={e=>setSource(e.target.value)}/></label><label>资料或盘点日期<input aria-label="资源资料日期" type="date" value={date} disabled={busy} onChange={e=>setDate(e.target.value)}/></label>
- <p>保存前核对当前记录；服务端独立校验登记权限。未知数量不填写，不自动建立人员执行身份或设备连接。</p><button type="button" className="customerButton" disabled={busy||!!pending||!name.trim()||!source.trim()||!date||kind==="STOCK"&&!detail.trim()} onClick={()=>void save()}>确认保存资源</button><button type="button" className="customerButton" disabled={busy||!!pending} onClick={()=>setEditing(false)}>取消登记</button></section>}</>}
+ <p>保存前核对当前记录；服务端独立校验登记权限。未知数量不填写，不自动建立人员执行身份或设备连接。</p>{editBase?.row&&<><label>本次资源更正原因<input aria-label="本次资源更正原因" maxLength={300} value={reason} disabled={busy} onChange={e=>setReason(e.target.value)}/></label><p>保存后，引用此档案的同一生产计划将重新读取并比较资源；不覆盖原工作或自动批准执行。</p></>}<button type="button" className="customerButton" disabled={busy||!!pending||staleEdit||!editBase||!name.trim()||!source.trim()||!date||kind==="STOCK"&&!detail.trim()||!!editBase?.row&&!reason.trim()} onClick={()=>void save()}>确认保存资源</button><button type="button" className="customerButton" disabled={busy||!!pending} onClick={closeEdit}>取消登记</button></section>}</>}
  </section>;
 }
 
