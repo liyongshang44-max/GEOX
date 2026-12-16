@@ -6,6 +6,7 @@ import {
  GEOX_PRODUCTION_KNOWLEDGE_CATALOG_VERSION_V2,
  GEOX_CBS_AGRICULTURAL_REGION_SOURCE_V1,
  resolveGeoxAgriculturalRegionV1,
+ resolveGeoxCurrentPublicAgriculturalRegionV1,
  resolveGeoxProductionKnowledgeV1,
  buildGeoxProductionScienceSiteContextV1,
  replayGeoxProductionScienceSiteContextV1,
@@ -138,4 +139,19 @@ test('V2 ignores coarse country hints and fails closed when the actual polygon c
  assert.equal(built.inputs.nitrogen,undefined);
  assert.equal(built.inputs.phosphorus_potassium,undefined);
  assert.ok(!built.selection.some(x=>x.role==='independent.agricultural_region'));
+});
+ 
+test('the current public agricultural region reader only loads an edition that covers the season',async()=>{
+ const box=(x,y,w)=>({type:'Polygon',coordinates:[[[x,y],[x+w,y],[x+w,y+w],[x,y+w],[x,y]]]});
+ const geometry=box(5.71,52.73,0.001);
+ const feature={type:'Feature',properties:{jaarcode:'2026',statcode:'LB2401',statnaam:'Fixture region',rubriek:'landbouwgebied'},geometry:box(5.70,52.72,0.03)};
+ const edition={features:[feature],dataset_updated_at:GEOX_CBS_AGRICULTURAL_REGION_SOURCE_V1.source_updated_at,retrieved_at:'2026-12-16T12:00:00.000Z'};
+ let calls=0, data=edition;
+ const run=(start,end)=>resolveGeoxCurrentPublicAgriculturalRegionV1({field_geometry:geometry,boundary_sha256:'a'.repeat(64),season_start_date:start,season_end_date:end,loadEdition:async()=>{calls++;return data;}});
+ for(const [a,b] of [['2027-04-01','2027-10-31'],['2026-12-01','2027-02-01'],['2026-02-30','2026-10-31']])assert.equal((await run(a,b)).reason,'PUBLIC_EDITION_NOT_COVERED_FOR_SEASON');
+ assert.equal(calls,0);
+ assert.equal((await run('2026-04-01','2026-10-31')).agricultural_region_code,'LB2401');
+ data={...edition,features:[{...feature,properties:{...feature.properties,jaarcode:'2025'}}]};
+ assert.equal((await run('2026-04-01','2026-10-31')).reason,'PUBLIC_EDITION_MISMATCH');
+ data=null;assert.equal((await run('2026-04-01','2026-10-31')).reason,'PUBLIC_EDITION_UNAVAILABLE');assert.equal(calls,3);
 });
