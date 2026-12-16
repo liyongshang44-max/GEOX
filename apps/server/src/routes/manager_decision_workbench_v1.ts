@@ -22,7 +22,7 @@ import {calculateDeclaredWaterSupplyV1} from "../domain/field/declared_water_sup
 import {digest,sha256} from "../domain/field/soil_csv_p2_v1.js";
 import {validManagerPolygonV1} from "../domain/field/manager_polygon_v1.js";
 import {GEOX_CBS_ARCHIVE_REGION_REFERENCE_V1} from '../domain/agronomy/manager-cbs-archive-region-reference-v1.mjs';
-import {fetchGeoxAgriculturalRegionEditionV1,resolveGeoxAgriculturalRegionV1,resolveGeoxArchiveAgriculturalRegionV1,isGeoxArchiveAgriculturalRegionPeriodV1,buildGeoxProductionScienceSiteContextV2,replayGeoxProductionScienceSiteContextV2,replayGeoxProductionScienceSiteContextV1} from "../domain/agronomy/manager-production-science-source-catalog-v1.mjs";
+import {fetchGeoxAgriculturalRegionEditionV1,resolveGeoxCurrentPublicAgriculturalRegionV1,resolveGeoxArchiveAgriculturalRegionV1,isGeoxArchiveAgriculturalRegionPeriodV1,buildGeoxProductionScienceSiteContextV2,replayGeoxProductionScienceSiteContextV2,replayGeoxProductionScienceSiteContextV1} from "../domain/agronomy/manager-production-science-source-catalog-v1.mjs";
 
 const id=z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/);
 const exact=z.object({program_id:id,program_fact_id:id,request_id:id,soil_report:managerSoilReportSelectionV1.optional(),production_evidence:managerProductionEvidenceSelectionV1.optional()}).strict();
@@ -179,8 +179,7 @@ export function registerManagerDecisionWorkbenchV1(app:FastifyInstance,pool:Pool
                region_resolution=resolveGeoxArchiveAgriculturalRegionV1({field_geometry:geometry,boundary_sha256:boundarySha,bytes:isGeoxArchiveAgriculturalRegionPeriodV1(period.start_date,period.end_date)?await retainedArchiveBytes():undefined,acquired_at:archiveAcquiredAt,decision_cutoff:(evidence as any)?.decision_cutoff,season_start_date:period.start_date,season_end_date:period.end_date});
              }catch{throw new ProgramHoldV1(409,"CBS_ARCHIVE_REFERENCE_UNAVAILABLE");}
            }else{
-             const publicData=await publicEdition();
-             region_resolution=resolveGeoxAgriculturalRegionV1({field_geometry:geometry,boundary_sha256:boundarySha,features:publicData?.features??[],dataset_updated_at:publicData?.dataset_updated_at,retrieved_at:publicData?.retrieved_at});
+             region_resolution=await resolveGeoxCurrentPublicAgriculturalRegionV1({field_geometry:geometry,boundary_sha256:boundarySha,season_start_date:period.start_date,season_end_date:period.end_date,loadEdition:publicEdition});
            }
            automatic=buildGeoxProductionScienceSiteContextV2({scope,season_id:p.payload.season_id,crop_code:p.payload.crop_code,product_type:(evidence as any)?.product_type,boundary:{...boundary,region_resolution},issued_at:(evidence as any)?.decision_cutoff,season_start_date:period.start_date,season_end_date:period.end_date});
          }
