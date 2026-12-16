@@ -411,6 +411,46 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
      assert.equal(seedRow.lot_ref,'TEST_ONLY-L01');assert.equal(seedRow.implementation.product_kind,'SEED');assert.deepEqual(seedRow.implementation.package_content,{quantity:1000,unit:'seed'});
      assert.equal(seedRead.implementation_inputs.resources.find(r=>r.resource_id===seedRow.resource_id).actual_available_quantity,null);
      assert.equal(writes,2);
+     const seedCard=panel.getByRole('article').filter({hasText:'TEST_ONLY browser seed lot'});
+     await seedCard.getByRole('button',{name:'更正资源',exact:true}).click();
+     const correction=panel.getByRole('region',{name:'更正资源声明',exact:true});
+     assert.equal(await correction.getByLabel('声明资源数量',{exact:true}).inputValue(),'2');
+     assert.equal(await correction.getByLabel('批次号',{exact:true}).inputValue(),'TEST_ONLY-L01');
+     assert.equal(await correction.getByLabel('每包实际数量',{exact:true}).inputValue(),'1000');
+     assert.equal(await correction.getByRole('button',{name:'确认保存资源',exact:true}).isEnabled(),false);
+     await correction.getByLabel('声明资源数量',{exact:true}).fill('3');
+     await correction.getByLabel('本次资源更正原因',{exact:true}).fill('TEST_ONLY verified new count');
+     const correctedReceipt=page.waitForResponse(r=>r.url()===url&&r.request().method()==='POST');
+     await correction.getByRole('button',{name:'确认保存资源',exact:true}).click();
+     const corrected=await correctedReceipt;assert.equal(corrected.status(),200);
+     await panel.getByText('资源更正已保存并回读确认',{exact:true}).waitFor();
+     await seedCard.getByText('声明换算量：3000 seed',{exact:true}).waitFor();
+     const newer=(await (await refresh(200)).json()).item;
+     assert.notEqual(newer.current.fact_id,seedRead.current.fact_id);
+     assert.equal(newer.current.intent.expected_fact_id,seedRead.current.fact_id);
+     assert.equal(newer.current.intent.resources.length,2);
+     assert.deepEqual(newer.current.intent.resources.find(r=>r.resource_id!==seedRow.resource_id),seedRead.current.intent.resources.find(r=>r.resource_id!==seedRow.resource_id));
+     const same=newer.current.intent.resources.find(r=>r.resource_id===seedRow.resource_id);assert.equal(same.quantity,3);assert.deepEqual(same.implementation,seedRow.implementation);
+     assert.ok(newer.versions.some(v=>v.fact_id===seedRead.current.fact_id));
+     const projection=newer.implementation_inputs.resources.find(r=>r.resource_id===seedRow.resource_id);
+     assert.deepEqual(projection.declared_quantity,{quantity:3000,unit:'seed'});
+     assert.equal(projection.actual_available_quantity,null);assert.equal(projection.reserved_quantity,null);assert.equal(projection.actual_consumed_quantity,null);assert.equal(writes,3);
+     // A second authorized writer updates the same existing resource while the correction form is open.
+     await seedCard.getByRole('button',{name:'更正资源',exact:true}).click();
+     await correction.getByLabel('声明资源数量',{exact:true}).fill('5');
+     await correction.getByLabel('本次资源更正原因',{exact:true}).fill('TEST_ONLY stale correction');
+     const external=await page.evaluate(async({url,body})=>{
+       const session=await fetch('/api/session',{cache:'no-store'}).then(r=>r.json());if(!session.authenticated||!session.csrf)throw Error('TEST_SESSION_REQUIRED');
+       const r=await fetch(url,{method:'POST',headers:{'content-type':'application/json','x-fdw-csrf':session.csrf},body:JSON.stringify(body)});return {status:r.status,data:await r.json()};
+     },{url,body:{request_id:randomUUID(),expected_fact_id:newer.current.fact_id,correction_reason:'TEST_ONLY concurrent count',resources:newer.current.intent.resources.map(r=>r.resource_id===seedRow.resource_id?{...r,quantity:4}:r)}});
+     assert.equal(external.status,200,JSON.stringify(external.data));
+     await refresh(200);
+     await correction.getByText('资源版本已变化，请取消编辑并重新核对当前登记。',{exact:true}).waitFor();
+     assert.equal(await correction.getByRole('button',{name:'确认保存资源',exact:true}).isEnabled(),false);
+     await correction.getByRole('button',{name:'取消登记',exact:true}).click();
+     await seedCard.getByText('声明换算量：4000 seed',{exact:true}).waitFor();
+     assert.equal(writes,4); // one external write; zero stale-form writes
+     console.log('PASS PRODUCT_SHARED_RESOURCE_CORRECTION_CAS_PRESERVES_IDENTITY_AND_UNKNOWN_ACTUALS_TEST_ONLY');
     }finally{page.off('request',watch);joint.r2.sharedResources.revoke();}
     await refresh(403);await panel.getByText('当前没有此项资料的授权',{exact:true}).waitFor();assert.equal(await panel.getByText('TEST_ONLY browser inventory',{exact:true}).count(),0);
     console.log('PASS PRODUCT_NO_SEASON_SHARED_RESOURCE_MANAGER_SAVE_READBACK_REVOKE_TEST_ONLY');
@@ -921,17 +961,43 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
       const sow=generation.locator('article').filter({has:page.getByText('播种方案',{exact:true})});await sow.getByText(/播种密度 未知；深度 未知/).waitFor();
       const mp=programPath+'/production-measures';
       await sow.getByRole('button',{name:'确认候选工作草案',exact:true}).click();
+      let reviewedPool=null,changedResourceFact=null;
+      if(joint.r2.sharedResources){
+       joint.r2.sharedResources.enable();
+       reviewedPool=(await page.evaluate(p=>fetch(p).then(r=>r.json()),root+'/shared-resources')).item;
+       assert.ok(reviewedPool.current?.fact_id);
+       await plan.getByRole('button',{name:'刷新生产方案',exact:true}).click();
+       await sow.getByText('资源版本或读取状态已变化，比较已刷新；请取消原工作草案并核对当前资源后再确认。',{exact:true}).waitFor();
+       assert.equal(await sow.getByRole('button',{name:'保存候选工作草案',exact:true}).isEnabled(),false);
+       await sow.getByRole('button',{name:'取消',exact:true}).click();
+       await sow.getByRole('button',{name:'确认候选工作草案',exact:true}).click();
+      }
       const saveReq=page.waitForRequest(r=>r.url()===origin+mp&&r.method()==='POST');
       const first=await receive('POST',mp,()=>sow.getByRole('button',{name:'保存候选工作草案',exact:true}).click());
       const body=(await saveReq).postDataJSON();assert.equal(first.draft.production_source_binding.production_evidence_sha256,autoBasis.basis.manager_production_evidence.result.input_sha256);assert.equal(first.draft.production_source_binding.seasonal_fact_id,selection.seasonal_fact_id);assert.deepEqual(first.draft.production_source_binding.history_refs,selection.historical);assert.equal(body.production_measure_template,'SOWING');assert.equal(body.production_measure,undefined);assert.equal(body.basis_fact_id,autoBasis.fact_id);assert.equal(first.draft.production_measure.seed_rate_seeds_per_ha,null);assert.equal(first.draft.production_measure.depth_cm,null);
       const measures=plan.getByRole('region',{name:'已保存生产措施与反馈',exact:true});await measures.getByText('播种方案',{exact:true}).waitFor();await measures.getByText(/资源版本核对：/).waitFor();if(body.resource_source_fact_id){assert.equal(first.draft.resource_source_fact_id,body.resource_source_fact_id);assert.equal(first.draft.resource_anchor_field_id,body.resource_anchor_field_id);}await measures.getByText('精确措施依据与来源',{exact:true}).click();await measures.getByText('依据版本：'+autoBasis.fact_id+'；生产资料摘要：'+autoBasis.basis.manager_production_evidence.result.input_sha256,{exact:true}).waitFor();
-      await sow.getByRole('button',{name:'确认新的后继工作草案',exact:true}).click();await sow.getByLabel('资源安排说明（可选）',{exact:true}).fill('TEST_ONLY revised resource arrangement');
+      if(reviewedPool){
+       assert.equal(first.draft.resource_source_fact_id,reviewedPool.current.fact_id);
+       const row=reviewedPool.current.intent.resources.find(r=>r.kind==='STOCK'&&r.implementation?.product_kind==='SEED');assert.ok(row);
+       const external=await page.evaluate(async({path,body})=>{
+        const session=await fetch('/api/session',{cache:'no-store'}).then(r=>r.json());if(!session.authenticated||!session.csrf)throw Error('TEST_SESSION_REQUIRED');
+        const r=await fetch(path,{method:'POST',headers:{'content-type':'application/json','x-fdw-csrf':session.csrf},body:JSON.stringify(body)});return {status:r.status,data:await r.json()};
+       },{path:root+'/shared-resources',body:{request_id:randomUUID(),expected_fact_id:reviewedPool.current.fact_id,correction_reason:'TEST_ONLY update while plan open',resources:reviewedPool.current.intent.resources.map(r=>r.resource_id===row.resource_id?{...r,quantity:5}:r)}});
+       assert.equal(external.status,200,JSON.stringify(external.data));changedResourceFact=external.data.item.fact_id;assert.notEqual(changedResourceFact,reviewedPool.current.fact_id);
+       // The mounted O5 read loop must discover the resource change without a plan write or manual refresh.
+       let planWrites=0;const watch=r=>{if(r.url()===origin+mp&&r.method()==='POST')planWrites++;};page.on('request',watch);
+       try{await measures.getByText(/资源版本核对：资源资料版本已变化/).waitFor({timeout:25000});assert.equal(planWrites,0);}finally{page.off('request',watch);}
+       await measures.locator('article').filter({hasText:'负责人 待确定；资源 待核对'}).getByRole('button',{name:'按当前资源创建后继工作草案',exact:true}).click();
+      }else await sow.getByRole('button',{name:'确认新的后继工作草案',exact:true}).click();
+      await sow.getByLabel('资源安排说明（可选）',{exact:true}).fill('TEST_ONLY revised resource arrangement');
       const successor=await receive('POST',mp,()=>sow.getByRole('button',{name:'保存候选工作草案',exact:true}).click());assert.notEqual(successor.fact_id,first.fact_id);
+      if(changedResourceFact)assert.equal(successor.draft.resource_source_fact_id,changedResourceFact);
       await measures.getByText(/TEST_ONLY revised resource arrangement/).waitFor();
       const firstCard=measures.locator('article').filter({hasText:'负责人 待确定；资源 待核对'});await firstCard.getByRole('button',{name:'记录经理反馈与后继措施',exact:true}).click();
       await firstCard.getByLabel('后继生产措施',{exact:true}).selectOption(successor.fact_id);await firstCard.getByLabel('反馈处理方式',{exact:true}).selectOption('REVISE');await firstCard.getByLabel('修订或维持原因',{exact:true}).fill('TEST_ONLY actual manager review');await firstCard.getByLabel('经理实际反馈',{exact:true}).fill('TEST_ONLY resource change only; no execution');
       const savedFeedback=await receive('POST',mp+'/'+first.fact_id+'/feedback',()=>firstCard.getByRole('button',{name:'保存反馈',exact:true}).click());assert.equal(savedFeedback.feedback.successor_work_fact_id,successor.fact_id);assert.equal(savedFeedback.feedback.execution,'NOT_ESTABLISHED');
       await measures.getByText(/经理修订：TEST_ONLY actual manager review/).waitFor();
+      if(changedResourceFact){assert.equal(savedFeedback.feedback.resource_source_fact_id,changedResourceFact);await measures.getByText(/资源版本核对：已绑定当前资源资料版本/).waitFor();console.log('PASS PRODUCT_O5_LIVE_RESOURCE_REVISION_RECOMPARE_SUCCESSOR_EXACT_VERSION_TEST_ONLY');}
       console.log('PASS PRODUCT_O5_SOURCE_BOUND_CANDIDATES_TEMPLATE_CONFIRM_AND_FEEDBACK_BROWSER_TEST_ONLY');
       let homeWrites=0;const homeWatch=r=>{if(r.url().startsWith(origin+'/api/v1/manager/')&&r.method()!=='GET')homeWrites++;};page.on('request',homeWatch);
       await farmGo('农场总览');
@@ -941,7 +1007,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
       const restoredPlan=page.getByRole('region',{name:'耕种前准备计划',exact:true});
       await page.waitForFunction(({season})=>document.querySelector('select[aria-label="选择参考历史作物季"]')?.value===season,{season:joint.r2.intake.season});
       await restoredPlan.getByText(/选定历史季：TEST_ONLY grain/).waitFor();
-      assert.equal(homeWrites,0);page.off('request',homeWatch);console.log('PASS PRODUCT_HOME_SAVED_WORK_NATIVE_READ_AND_RETURN_NO_WRITE_TEST_ONLY');
+      assert.equal(homeWrites,0);page.off('request',homeWatch);console.log('PASS PRODUCT_HOME_SAVED_WORK_NATIVE_READ_AND_RETURN_NO_WRITE_TEST_ONLY');if(reviewedPool)joint.r2.sharedResources.revoke();
       // Keep the O5 component mounted while another authorized request confirms
       // a correction of the explicitly selected document. No page navigation.
       const liveGeneration=restoredPlan.getByRole('region',{name:'自动生成生产候选方案',exact:true});
