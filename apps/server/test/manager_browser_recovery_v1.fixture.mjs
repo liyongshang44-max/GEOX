@@ -390,6 +390,27 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
      const read=await refresh(200),actual=(await read.json()).item;assert.equal(actual.current.fact_id,fact);
      assert.equal(actual.current.intent.resources[0].field_refs[0],field);assert.equal(actual.implementation_inputs.resources[0].actual_available_quantity,null);
      assert.equal(actual.current.intent.resources[0].quantity,2);assert.equal(writes,1);
+     await panel.getByRole('button',{name:'登记资源',exact:true}).click();
+     await panel.getByLabel('资源类型',{exact:true}).selectOption('STOCK');
+     await panel.getByLabel('资源名称',{exact:true}).fill('TEST_ONLY browser seed lot');
+     await panel.getByLabel('资源具体说明',{exact:true}).fill('TEST_ONLY packaged seed');
+     await panel.getByLabel('声明资源数量',{exact:true}).fill('2');
+     await panel.getByLabel('库存单位',{exact:true}).selectOption('bag');
+     await panel.getByLabel('库存商品类别',{exact:true}).selectOption('SEED');
+     await panel.getByLabel('批次号',{exact:true}).fill('TEST_ONLY-L01');
+     await panel.getByLabel('品种名称',{exact:true}).fill('TEST_ONLY seed');
+     await panel.getByLabel('每包实际数量',{exact:true}).fill('1000');
+     await panel.getByLabel('每包数量单位',{exact:true}).selectOption('seed');
+     const seedReceipt=page.waitForResponse(r=>r.url()===url&&r.request().method()==='POST');
+     await panel.getByRole('button',{name:'确认保存资源',exact:true}).click();
+     const seedSaved=await seedReceipt;assert.equal(seedSaved.status(),200);
+     await panel.getByText('资源登记已保存并回读确认',{exact:true}).waitFor();
+     await panel.getByText('声明换算量：2000 seed',{exact:true}).waitFor();
+     const seedRead=(await (await refresh(200)).json()).item;
+     const seedRow=seedRead.current.intent.resources.find(r=>r.name==='TEST_ONLY browser seed lot');
+     assert.equal(seedRow.lot_ref,'TEST_ONLY-L01');assert.equal(seedRow.implementation.product_kind,'SEED');assert.deepEqual(seedRow.implementation.package_content,{quantity:1000,unit:'seed'});
+     assert.equal(seedRead.implementation_inputs.resources.find(r=>r.resource_id===seedRow.resource_id).actual_available_quantity,null);
+     assert.equal(writes,2);
     }finally{page.off('request',watch);joint.r2.sharedResources.revoke();}
     await refresh(403);await panel.getByText('当前没有此项资料的授权',{exact:true}).waitFor();assert.equal(await panel.getByText('TEST_ONLY browser inventory',{exact:true}).count(),0);
     console.log('PASS PRODUCT_NO_SEASON_SHARED_RESOURCE_MANAGER_SAVE_READBACK_REVOKE_TEST_ONLY');
@@ -607,6 +628,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
      const savedConditions=page.getByRole('region',{name:'当前计划的实际生产资料'});await savedConditions.getByText(/计划面积超过已声明可耕面积/).waitFor();await savedConditions.getByText(/TEST_ONLY seed/).waitFor();await savedConditions.getByText(/2,000 m³\/day/).waitFor();const archiveSummary=savedConditions.getByRole('region',{name:'本季引用的长期生产资料'});await archiveSummary.getByText(/土地使用：TEST_ONLY lease/).waitFor();await archiveSummary.getByText(/测绘资料：2026-01-01/).waitFor();await archiveSummary.getByText(/供水设施：TEST_ONLY supply/).waitFor();
      const o5=page.getByRole('region',{name:'耕种前准备计划',exact:true});
      await o5.getByText('已读取当前计划及已授权来源',{exact:true}).waitFor();await o5.getByRole('heading',{name:'整地播种',exact:true}).waitFor();await o5.getByRole('heading',{name:'生育期管理',exact:true}).waitFor();await o5.getByRole('heading',{name:'成熟与收获',exact:true}).waitFor();
+     await o5.getByText('可先保存生产计划及工作草案。缺失资源条件不视作零库存，不代表可实施，也不会自动分配或扣减。',{exact:true}).waitFor();
      await o5.getByText('计划面积超过声明可耕面积',{exact:true}).waitFor();await o5.getByText(/TEST_ONLY seed/).waitFor();await o5.getByText(/声明容量 2,000 m³\/day/).waitFor();
      let projectionWrites=0;const observeProjection=r=>{if(['POST','PUT','PATCH','DELETE'].includes(r.method())&&r.url().includes(root))projectionWrites++;};page.on('request',observeProjection);
      await o5.getByLabel('选择参考历史作物季',{exact:true}).selectOption(joint.r2.intake.season);await o5.getByText(/选定历史季：TEST_ONLY grain/).waitFor();assert.equal(projectionWrites,0);page.off('request',observeProjection);
