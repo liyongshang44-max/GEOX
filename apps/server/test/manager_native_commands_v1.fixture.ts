@@ -45,12 +45,13 @@ const identity:FormalIdentityPortV1={kind:'FORMAL_PROVIDER_NEUTRAL_IDENTITY',
  authorizeResource(ctx){assert.ok(issued.has(ctx as object)&&allowCreate);return {};},
  invalidate(ctx){issued.delete(ctx as object);}
 };
+let sowingGrantExpired=false;
 const authorityConfig:ManagerPilotCompositionV1={identity,issuer,canonicalTenantRef:tenant,async resolveLandGrant({field_id,action}){
  if(firstFieldMode&&action!=='CREATE_FIELD'){
   if(field_id!==firstField||action!=='READ_FIELD_GEOMETRY'||!firstReadAuthorized)return null;
   const present=await admin.query('SELECT field_id FROM public.field_index_v1 WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id=$4',[t,p,g,firstField]);if(present.rows.length!==1)return null;
  }else if(action==='CREATE_FIELD'?!allowCreate:(field_id!==f&&!(assetW2Enabled&&field_id===assetW2Field)&&!(archiveEnabled&&field_id===archiveField)&&!(deereImportEnabled&&field_id===deereImportField))||!grants.has(action))return null;
- const now=Date.now();return {status:'ACTIVE',issuer,subject:'human-native',canonical_tenant_ref:tenant,membership_ref:member,mapping_version:'1',source_ref:{...tenant,id:'grant'},actor_id:'p6_native_actor',tenant_id:t,project_id:p,group_id:wrongGroup?'other':g,field_id,action,checked_at:new Date(now).toISOString(),valid_until:new Date(now+30000).toISOString(),...(firstFieldMode&&action==='CREATE_FIELD'?{create_target_field_id:firstField}:{})} as GeoxLandGrantV1;
+ const now=Date.now();return {status:'ACTIVE',issuer,subject:'human-native',canonical_tenant_ref:tenant,membership_ref:member,mapping_version:'1',source_ref:{...tenant,id:'grant'},actor_id:'p6_native_actor',tenant_id:t,project_id:p,group_id:wrongGroup?'other':g,field_id,action,checked_at:new Date(now).toISOString(),valid_until:new Date(sowingGrantExpired?now-1:now+30000).toISOString(),...(firstFieldMode&&action==='CREATE_FIELD'?{create_target_field_id:firstField}:{})} as GeoxLandGrantV1;
 }};
 authorityConfig.resolveLandInventory=async({assertion})=>{
  if(inventoryMode==='unavailable')throw Error('directory unavailable');
@@ -729,6 +730,27 @@ let regionalBoundarySnapshot:{geometry:any;updated_ts_ms:string}|null=null;
  const w2ProgramResponse=await req('POST',w2Path+'/programs',{...single,request_id:'w2-single-corn',season_id:'w2-isolated-season'});
  assert.equal(w2ProgramResponse.statusCode,200,w2ProgramResponse.body);const w2Program=w2ProgramResponse.json().item;
  const w2ProgramPath=w2Path+'/programs/'+w2Program.payload.program_id;
+ {
+  const path=w2ProgramPath+'/versions/'+w2Program.fact_id+'/sowing-note';
+  const note={field_id:assetW2Field,program_id:w2Program.payload.program_id,program_fact_id:w2Program.fact_id,season_id:w2Program.payload.season_id,phase:'SOWING',reason:'批次未核',next_step:'核对标签和可用库存'};
+  const empty=await req('GET',path);assert.equal(empty.statusCode,200,empty.body);assert.equal(empty.json().item,null);
+  for(const method of ['GET','POST'] as const){
+   const body=method==='POST'?note:undefined;
+   assert.equal((await req(method,path.replace(assetW2Field,'ungranted-field'),body)).statusCode,403);
+   sowingGrantExpired=true;
+   try{assert.equal((await req(method,path,body)).statusCode,403);}finally{sowingGrantExpired=false;}
+  }
+  for(const patch of [{field_id:f},{season_id:'other'},{program_id:'other'},{program_fact_id:'other'},{phase:'OTHER'},{reason:' '},{next_step:''}]){
+   assert.equal((await req('POST',path,{...note,...patch})).statusCode,400);
+  }
+  for(let i=0;i<2;i++){
+   const saved=await req('POST',path,note);assert.equal(saved.statusCode,200,saved.body);
+   const read=await req('GET',path);assert.equal(read.statusCode,200,read.body);assert.deepEqual(read.json().item,note);
+  }
+  assert.equal((await req('POST',path,{...note,reason:'changed'})).statusCode,409);
+  assert.equal((await req('GET',w2ProgramPath)).json().item.fact_id,w2Program.fact_id);
+  console.log('SOWING_NOTE_PG_READBACK_SCOPE_EXPIRY_PASS');
+ }
  const captureW2=async(version:any,request_id:string,report?:any)=>{
   const x=await req('POST',w2Path+'/decision-bases',{program_id:w2Program.payload.program_id,program_fact_id:version.fact_id,request_id,...(report?{soil_report:{document_id:w2Id,revision:report.revision,candidate_sha256:report.candidate_sha256}}:{})});
   assert.equal(x.statusCode,200,x.body);return x.json().item;
@@ -761,6 +783,7 @@ let regionalBoundarySnapshot:{geometry:any;updated_ts_ms:string}|null=null;
  };
  // Variety-only revision: unchanged targets/constraints must not classify as MAINTAIN.
  const w2LowVersion=await editW2(w2Program,w2Program.payload.targets,'TEST_ONLY_DECLARED_VARIETY_A');
+ for(const method of ['GET','POST'] as const)assert.equal((await req(method,w2ProgramPath+'/versions/'+w2Program.fact_id+'/sowing-note',method==='POST'?{}:undefined)).statusCode,409);
  assert.equal(w2LowVersion.payload.variety_code,'TEST_ONLY_DECLARED_VARIETY_A');assert.deepEqual(w2LowVersion.payload.targets,w2Program.payload.targets);assert.deepEqual(w2LowVersion.payload.constraints,w2Program.payload.constraints);
  const w2LowBasis=await captureW2(w2LowVersion,'w2-low-basis',low);
  assert.deepEqual(w2LowBasis.basis.manager_soil_diagnosis.result,lowDiagnosis);
