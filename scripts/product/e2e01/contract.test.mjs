@@ -670,3 +670,15 @@ test('independent scientific source reader binds exact authorized records and pr
  policy={...policy,r2_production_science_sources:[{...grant,boundary_sha256:boundary.boundary_sha256,boundary_version:boundary.boundary_version,source_sha256:next}]};clock=now+3600001;
  await assert.rejects(reader(actor,program,evidence,null,'CAPTURE'),/CUSTOMER_PRODUCTION_SCIENCE_SOURCE_NOT_CURRENT/);
 });
+
+test('independent R2 manager forwards only the scoped production-plan GET query',()=>{
+ const customer='field_customer_'+'a'.repeat(32), other='field_customer_'+'b'.repeat(32);
+ const p='/api/v1/manager/fields/'+customer+'/programs/prg_r2_x';
+ const qs='?view=production-plan&fact_id=program_fact_1';
+ assert.equal(customerWorkspaceRoute('GET',p,customer),true);
+ assert.equal(customerWorkspaceRoute('GET',p+qs,customer),true);
+ assert.equal(customerWorkspaceRoute('GET',p+'?history_season_id=season-2026&fact_id=program_fact_1&view=production-plan&resource_anchor_field_id='+customer,customer),true);
+ for(const method of ['POST','PUT','PATCH','DELETE','HEAD'])assert.equal(customerWorkspaceRoute(method,p+qs,customer),false);
+ for(const request of [p.replace(customer,other)+qs,p+'/versions/v1'+qs,p+'/production-measures'+qs,p+'?fact_id=program_fact_1',p+'?view=production-plan',p+qs+'&view=production-plan',p+qs+'&fact_id=second',p+qs+'&resource_anchor_field_id='+other,p+qs+'&unexpected=1',p+qs+'&history_season_id=',p+qs+'&history_season_id='+('x'.repeat(129)),p+qs+'&',p+qs+'?extra=1',p+qs+'#hash',p+qs+'&history_season_id=%2F',p.replace('/programs/prg_r2_x','/weather-context')+qs])assert.equal(customerWorkspaceRoute('GET',request,customer),false,request);
+ assert.equal(managerRoute('GET','/api/v1/manager/fields/'+field+'/programs/prg_r2_x'+qs,true),false);
+});

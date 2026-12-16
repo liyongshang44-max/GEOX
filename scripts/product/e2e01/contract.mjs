@@ -562,8 +562,29 @@ export function customerWorkspaceDirectory(readPolicy,profile,fieldExists,clock=
 export function customerWorkspaceCreateBodyAllowed(body,profile){
  return !!body&&typeof body==='object'&&!Array.isArray(body)&&Object.keys(body).every(k=>['field_id','name','area_ha'].includes(k))&&(!Object.hasOwn(body,'field_id')||body.field_id===profile.field_id);
 }
+// The independent manager's O5 GET carries its saved fact in the query.
+// Recognize that one business read without enabling queries on other routes.
+function customerProductionPlanRead(method,path,fid){
+ if(method!=='GET'||path.length>640)return false;
+ const [pathname,query,...rest]=path.split('?');
+ const prefix=base+'/'+fid+'/programs/';
+ const identifier=new RegExp('^'+id+'$');
+ if(rest.length||!query||!pathname.startsWith(prefix)||!identifier.test(pathname.slice(prefix.length)))return false;
+ const params=new Map();
+ for(const entry of query.split('&')){
+  const [key,value,...extra]=entry.split('=');
+  if(extra.length||!value||params.has(key))return false;
+  if(key==='view'){if(value!=='production-plan')return false;}
+  else if(key==='resource_anchor_field_id'){if(value!==fid)return false;}
+  else if(key==='fact_id'||key==='history_season_id'){if(!identifier.test(value))return false;}
+  else return false;
+  params.set(key,value);
+ }
+ return params.has('view')&&params.has('fact_id');
+}
 export function customerWorkspaceRoute(method,path,fid){
- if(typeof path!=='string'||!/^field_customer_[a-f0-9]{32}$/.test(fid)||/[\x00-\x20#%?\\]/.test(path))return false;
+ if(typeof path!=='string'||!/^field_customer_[a-f0-9]{32}$/.test(fid)||/[\x00-\x20#%\\]/.test(path))return false;
+ if(path.includes('?'))return customerProductionPlanRead(method,path,fid);
  if(path===base)return method==='GET'||method==='POST';
  const m=base+'/'+fid,soilPath='/api/v1/fields/'+fid+'/soil-documents';
  if(path===m)return method==='PUT';
