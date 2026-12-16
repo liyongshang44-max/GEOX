@@ -155,6 +155,10 @@ function assertRegionalSoilContextTime(regional:Record<string,any>|undefined,dec
     !Number.isFinite(Date.parse(regional.source_display_valid_until))||Date.parse(regional.source_display_valid_until)<=finalTime)
    throw new ProgramHoldV1(409,"DECISION_SOILGRID_SOURCE_TIME_INVALID");
 }
+export async function assertManagerPlanSourcesCurrentV1(a:ManagerAuthorityV1,p:ProgramFactV1,config:ManagerBasisSourcesV1,expected?:string){
+ const current=await selectionFor(a,p,config);
+ if((current?selectionIdentity(current.g):null)!==(expected??null))throw new ProgramHoldV1(409,"DECISION_SOURCE_GRANT_CHANGED");
+}
 // Read-only calculation over the current authorized sources. This shares the
 // capture's exact source projection and ADR consumer but cannot append a Basis.
 export async function previewManagerProductionScienceV1(c:PoolClient,a:ManagerAuthorityV1,program:ProgramFactV1,selection:ManagerProductionEvidenceSelectionV1,config:ManagerBasisSourcesV1,soil?:{selection:ManagerSoilReportSelectionV1;read:ManagerSoilReportReaderV1}){
@@ -169,9 +173,9 @@ export async function previewManagerProductionScienceV1(c:PoolClient,a:ManagerAu
   decisionTime=new Date(completedClock.rows[0].now).toISOString();
   assertRegionalSoilContextTime(result.regional_soil_context,decisionTime);
   // Preview cannot authorize work; capture independently reads current inputs.
-  return {decision_time:decisionTime,selection,input_sha256:result.input_sha256,science_selection:result.selection,
+  return {decision_time:decisionTime,selection,input_sha256:result.input_sha256,science_selection:result.selection,source_selection_identity:trace?.selection_identity??null,
     soil_report:soil?.selection??null,source_catalog_version:result.result.source_catalog_version??null,source_catalog_sha256:result.result.source_catalog_sha256??null,source_artifact_status:result.result.source_artifact_status??null,source_routes:result.result.source_routes??null,candidates:result.result.candidates.map((x:any)=>({candidate_id:x.candidate_id,measure:x.measure,action_authority:false as const})),
-    results:Object.fromEntries(Object.entries(result.result.results).map(([name,value]:[string,any])=>[name,{status:value?.status??"NOT_EVALUATED",reason:value?.reason??null,missing_inputs:value?.missing_inputs??[]}])) ,
+    results:Object.fromEntries(Object.entries(result.result.results).map(([name,value]:[string,any])=>[name,{status:value?.status??"NOT_EVALUATED",reason:value?.reason??null,reasons:Array.isArray(value?.reasons)?value.reasons.filter((v:unknown)=>typeof v==="string"):[],missing_inputs:value?.missing_inputs??[]}])) ,
     test_only:true as const,production_eligible:false as const,action_authority:false as const,persisted:false as const};
 }
 
@@ -319,6 +323,7 @@ export async function readManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAutho
     !snapshot.assertions.every(x=>x.source_ref==="field_program_fact_v1:"+basis.program_fact_id)
   )throw new ProgramHoldV1(409,"DECISION_BASIS_IDENTITY_INVALID");
   const hasProduction=sourceMarkers.includes("MANAGER_PRODUCTION_EVIDENCE_TRACE_ONLY");
+  let verifiedProductionEvidence:unknown;
   if(hasProduction!==(basis.manager_production_evidence!==undefined))throw new ProgramHoldV1(409,"DECISION_PRODUCTION_EVIDENCE_IDENTITY_INVALID");
   if(hasProduction){
     const saved=basis.manager_production_evidence;
@@ -332,6 +337,8 @@ export async function readManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAutho
       throw new ProgramHoldV1(409,"DECISION_PRODUCTION_EVIDENCE_IDENTITY_INVALID");
     const verified=await config.readProductionEvidence(a,p,evidenceCutoff,selection.data,"REPLAY");
     if(digest(verified)!==saved.result_sha256)throw new ProgramHoldV1(409,"DECISION_PRODUCTION_EVIDENCE_IDENTITY_INVALID");
+    // Preserve request-local authorization and season binding on the verified projection.
+    verifiedProductionEvidence=verified;
   }
   const hasSoil=sourceMarkers.includes("MANAGER_CONFIRMED_SOIL_REPORT_TRACE_ONLY");
   if(hasSoil!==(basis.manager_soil_report!==undefined)||hasSoil!==(basis.manager_soil_report_sha256!==undefined))throw new ProgramHoldV1(409,"DECISION_SOIL_REPORT_IDENTITY_INVALID");
@@ -382,7 +389,7 @@ export async function readManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAutho
     const p=exactProgram;
     const selection=managerSoilReportSelectionV1.safeParse({document_id:basis.manager_soil_report?.document_id,revision:basis.manager_soil_report?.revision,candidate_sha256:basis.manager_soil_report?.candidate_sha256});
     const reader=withDeclaredSoilScienceReaderV1(config?.readProductionScienceInputs,hasSoil&&selection.success&&soilRead?{selection:selection.data,read:soilRead}:undefined);
-    const verified=await evaluateProductionScienceV1(a,p,basis.manager_production_evidence.result,basis.source_trace??null,reader,saved);
+    const verified=await evaluateProductionScienceV1(a,p,verifiedProductionEvidence,basis.source_trace??null,reader,saved);
     if(digest(verified)!==digest(saved))throw new ProgramHoldV1(409,"PRODUCTION_SCIENCE_BASIS_IDENTITY_INVALID");
   }
   // Read the persisted snapshot itself, not a current Program/State/Forecast.
