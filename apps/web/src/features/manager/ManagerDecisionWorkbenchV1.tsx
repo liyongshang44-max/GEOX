@@ -143,7 +143,73 @@ function WaterReferenceView({program,disabled,calculate}:{program:Program;disabl
  </section></ProductSectionCard>;
 }
 class ReadError extends Error{constructor(message:string,readonly status:number,readonly unknownWrite:boolean){super(message);}}
-export default function ManagerDecisionWorkbenchV1({sessionKey,transport}:{sessionKey:string;transport:ManagerTransport}){return <LandSelection key={sessionKey} transport={transport}/>;}
+type SowingScope={field_id:string;season_id:string;program_id:string;program_fact_id:string;phase:"SOWING"};
+type SowingNote=SowingScope&{reason:string;next_step:string};
+export type SowingNotes={
+ read:(scope:SowingScope)=>Promise<SowingNote|null>;
+ save:(note:SowingNote)=>Promise<void>;
+};
+const NotesContext=React.createContext<SowingNotes|undefined>(undefined);
+function SowingEntry({scope,disabled,editing,setEditing}:{scope:SowingScope;disabled:boolean;editing:boolean;setEditing:(v:boolean)=>void}){
+ const api=React.useContext(NotesContext);
+ const [reason,setReason]=React.useState(""),[next,setNext]=React.useState("");
+ const [saved,setSaved]=React.useState<SowingNote|null>(null);
+ const [status,setStatus]=React.useState<"reading"|"ready"|"saving"|"unknown">("reading");
+ const [retry,reload]=React.useReducer((n:number)=>n+1,0);
+ const [denied,setDenied]=React.useState(false);
+ const awaitingRead=React.useRef(false);
+ const key=JSON.stringify(scope);
+ React.useEffect(()=>{
+  if(!api)return;
+  let active=true;
+  setStatus("reading");
+  void (async()=>{
+   try{
+    const note=await api.read(scope);
+    if(!active)return;
+    if(note!==null&&(!Object.entries(scope).every(([k,v])=>note[k as keyof SowingScope]===v)||!note.reason.trim()||!note.next_step.trim()))throw Error();
+    if(awaitingRead.current&&(!note||note.reason!==reason.trim()||note.next_step!==next.trim()))throw Error();
+    awaitingRead.current=false;
+    setSaved(note);
+    if(note)setEditing(false);
+    setStatus("ready");
+   }catch{if(active)setStatus("unknown");}
+  })();
+  return()=>{active=false;};
+ },[api,key,retry,setEditing]);
+ async function submit(){
+  if(!api||disabled||status!=="ready"||saved||!reason.trim()||!next.trim())return;
+  setStatus("saving");
+  try{await api.save({...scope,reason:reason.trim(),next_step:next.trim()});awaitingRead.current=true;reload();}
+  catch(e){if(e instanceof ManagerApiError&&[401,403,409].includes(e.status))setDenied(true);else setStatus("unknown");}
+ }
+ if(denied)return <div role="alert">保存未获授权或计划版本已变化，请重新打开当前计划核对。</div>;
+ if(api&&status==="unknown")return <div role="alert">暂缓记录未能核实，请先重新读取。<button type="button" onClick={reload}>重新读取暂缓记录</button></div>;
+ if(api&&status==="reading")return <p role="status">正在核对播种暂缓记录</p>;
+ if(api&&saved)return <section aria-label="播种暂缓记录"><strong>暂缓确认播种</strong><p>理由：{saved.reason}</p><p>下一步：{saved.next_step}</p></section>;
+ if(!editing)return <button type="button" className="customerButton" disabled={disabled} onClick={()=>setEditing(true)}>记录暂缓</button>;
+ return <fieldset disabled={status==="saving"}><legend>暂缓确认播种</legend>
+  <p>只记录本版计划的经理决定，不确认库存或派发作业。</p>
+  {!api&&<p role="status">当前无法保存暂缓记录。</p>}
+  <label>暂缓理由<textarea maxLength={1000} disabled={!api} value={reason} onChange={e=>setReason(e.target.value)}/></label>
+  <label>下一步<textarea maxLength={1000} disabled={!api} value={next} onChange={e=>setNext(e.target.value)}/></label>
+  <button type="button" className="customerButton" disabled={!api||disabled||!reason.trim()||!next.trim()} onClick={()=>void submit()}>{status==="saving"?"正在保存":"保存暂缓记录"}</button>
+  <button type="button" onClick={()=>{setReason("");setNext("");setEditing(false);}}>取消</button>
+ </fieldset>;
+}
+function managerSowingNotes(transport:ManagerTransport):SowingNotes{
+ const path=(s:SowingScope)=>"/api/v1/manager/fields/"+part(s.field_id)+"/programs/"+part(s.program_id)+"/versions/"+part(s.program_fact_id)+"/sowing-note";
+ return {
+  read:scope=>readIntakeRequest<SowingNote|null>(transport,"GET",path(scope)),
+  save:async note=>{
+   const item=await readIntakeRequest<SowingNote>(transport,"POST",path(note),note);
+   if(!item||!Object.entries(note).every(([k,v])=>item[k as keyof SowingNote]===v))throw Error("暂缓记录回执不一致");
+  }
+ };
+}
+export default function ManagerDecisionWorkbenchV1({sessionKey,transport}:{sessionKey:string;transport:ManagerTransport}){
+ const notes=React.useMemo(()=>managerSowingNotes(transport),[transport,sessionKey]);
+ return <NotesContext.Provider value={notes}><LandSelection key={sessionKey} transport={transport}/></NotesContext.Provider>;}
 type FieldPanel="overview"|"land"|"plan"|"data"|"resources"|"science"|"work"|"compare";
 // Reuse the existing per-field Program reader; no tenant-wide resource endpoint or derived authority.
 type FarmSavedWork={fact_id:string;created_at:string;draft:{work_id:string;scope:{field_id:string};program_id:string;program_fact_id:string;season_id:string;reason:string;responsible_party:string|null;declared_work_window?:{start_date:string;end_date:string};declared_resource_need?:string;production_measure?:{kind:string};persisted:true;action_authority:false;test_only:true;production_eligible:false}};
@@ -735,7 +801,8 @@ const o5MeasureLabels:Record<string,string>={VERIFY_ARABLE_AREA:"核对实际可
 const o5Status:Record<string,string>={UNKNOWN:"待核对",PLAN_EXCEEDS_DECLARED_ARABLE:"计划面积超过声明可耕面积",WITHIN_DECLARED_ARABLE:"计划面积未超过声明可耕面积",NOT_SELECTED:"尚未选择",NOT_AUTHORIZED:"当前无读取权限",NO_RECORD:"授权范围内无记录",RECORDED_DECLARATION:"已有经理声明",REFERENCE_ONLY:"已有参考依据，非科学资格",AWAITING_BASIS:"待取得评价依据",DECLARATION_AVAILABLE_NOT_QUALIFIED:"已有声明，科学适宜性未建立",AWAITING_SEED:"待补种子资料",AWAITING_APPLICABLE_SCIENCE:"待适用科学评价",DECLARED_CAPACITY_ONLY:"仅声明供水容量",AWAITING_SUPPLY:"待核对供水资料",AWAITING_ACTUAL_HARVEST:"待实际收获",CURRENT_VERSION_DRAFT:"当前计划版本草案",PREVIOUS_VERSION_DRAFT:"历史计划版本草案",SELECTED_CURRENT_DECLARATION:"当前档案引用",SELECTED_RETAINED_VERSION:"历史档案引用",SEASON_PERIOD_UNKNOWN:"作物季期间未知"};
 function O5PlanView({field,program,seasons,transport,diagnosis,basisId,disabled,onPanel,onIntake,onWork,feedback,onCapture,onTemplate,onCandidate,onFeedback,landChoices,priorReport,dirty}:{field:string;program:Program;seasons:Season[];transport:ManagerTransport;diagnosis:string|null;basisId:string|null;disabled:boolean;onPanel:(p:FieldPanel)=>void;onIntake:(kind:IntakeKind)=>void;onWork:(fact:string)=>void;feedback:(fact:string)=>string;onCapture:(selection:O5Selection,report?:ReportRef)=>Promise<void>;onTemplate:(template:O5Template,schedule:O5Schedule)=>Promise<boolean>;onCandidate:(candidate:O5ReferenceCandidate,basis:string)=>Promise<void>;onFeedback:(work:O5Saved,next:O5Saved,decision:"REVISE"|"MAINTAIN",reason:string,result:string)=>Promise<boolean>;landChoices:{field_id:string;name:string}[];priorReport?:ReportRef;dirty:React.MutableRefObject<boolean>}){
  const [reportChoice,setReportChoice]=React.useState<ReportRef|undefined>(),[reportCatalog,setReportCatalog]=React.useState<SoilDoc[]|undefined>(),[resourceAnchor,setResourceAnchor]=React.useState(field),[scheduleKind,setScheduleKind]=React.useState<string|null>(null),[scheduleTemplate,setScheduleTemplate]=React.useState<O5Template|null>(null),[scheduleResource,setScheduleResource]=React.useState<{anchor:string;fact:string|null;status:string}|null>(null),[schedule,setSchedule]=React.useState({person:"",start:"",end:"",resources:""}),[feedbackId,setFeedbackId]=React.useState(""),[feedbackDraft,setFeedbackDraft]=React.useState({next:"",decision:"MAINTAIN" as "MAINTAIN"|"REVISE",reason:"",result:""});
- React.useLayoutEffect(()=>{dirty.current=!!scheduleKind||!!feedbackId;return()=>{dirty.current=false;};},[scheduleKind,feedbackId,dirty]);
+ const [editingNote,setEditingNote]=React.useState(false);
+ React.useLayoutEffect(()=>{dirty.current=editingNote||!!scheduleKind||!!feedbackId;return()=>{dirty.current=false;};},[scheduleKind,feedbackId,dirty,editingNote]);
  const [view,setView]=React.useState<O5Plan|null>(null),[status,setStatus]=React.useState("正在读取当前生产方案"),[historySeason,setHistorySeason]=React.useState(""),[refresh,setRefresh]=React.useState(0);
  const historyChoiceExplicit=React.useRef(false);
  const season=seasons.find(s=>s.season_id===program.payload.season_id);
@@ -833,6 +900,7 @@ function O5PlanView({field,program,seasons,transport,diagnosis,basisId,disabled,
  {m.code==="ASSESS_IRRIGATION_AND_SUPPLY"&&view.water&&<p>{view.water.water_source} · 声明容量 {valueText(view.water.declared_supply?.volume_m3_per_day," m³/day")} · {view.water.covers_season_period?"声明期间覆盖作物季":"声明期间不覆盖全部作物季"}；实际供水及需求未知。</p>}
  {m.reference_candidate&&<><p>样本 {m.sample_id??"待核对"}：参考诊断触发补充检测，不是施肥剂量。</p>{m.linked_work_fact_ids?.length?<p>已关联资料工作。</p>:<button type="button" className="customerButton" disabled={disabled||!view.sources.science} onClick={()=>void refreshAfter(()=>onCandidate(m.reference_candidate!,view.sources.science!.basis_fact_id))}>确认科学候选检测工作</button>}</>}
  {work&&<><p>{work.reason}</p><p>已保存草案 · 未派发 · 负责人：{work.responsible_party??"待确定"}（声明） · 期望时间：{work.window?work.window.start_date+" — "+work.window.end_date:"待确定"}（经理安排）</p>{work.resource_need&&<p>资源需求：{work.resource_need}（未预约、未确认可用）</p>}<p>交付物：土壤检测报告；现场采样执行未建立。</p><p>{feedback(work.fact_id)}</p></>}
+ {program.payload.status==="DRAFT"&&ph.phase==="SOWING"&&m.code==="VERIFY_SEED_AND_LOT"&&program.payload.field_id===field&&view.program_fact_id===program.fact_id&&view.season_id===program.payload.season_id&&<SowingEntry scope={{field_id:field,season_id:view.season_id,program_id:program.payload.program_id,program_fact_id:program.fact_id,phase:"SOWING"}} disabled={disabled} editing={editingNote} setEditing={setEditingNote}/>}
  <p>科学窗口：未建立；实际结果：未知。</p></div><button type="button" className="customerButton" disabled={disabled} onClick={()=>work?onWork(work.fact_id):route(m.code)}>{work?"查看工作及反馈":"核对所需资料"}</button></article>;})}</div></section>)}</>}
  </section>;
 }

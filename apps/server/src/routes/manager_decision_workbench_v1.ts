@@ -369,6 +369,45 @@ readProductionEvidence:async(a,p,cutoff,selection,mode)=>{
    const supply=calculateDeclaredWaterSupplyV1({flow_m3_per_h:b.flow_m3_per_h,operating_hours_per_day:b.operating_hours_per_day,covered_area_ha:area,source_label:"TEST_ONLY manager declared capacity"});
    return {field_id:a.field_id,program_id:p.payload.program_id,program_fact_id:p.fact_id,seasonal,supply,declared_target_kg_per_ha:p.payload.targets?.yield_kg_per_ha??null,comparison_semantics:"NUMERIC_REFERENCE_ONLY_MOISTURE_BASIS_NOT_COMPARABLE",test_only:true,production_eligible:false,action_authority:false};
  }));
+ const sowingPath=prefix+"/programs/:program_id/versions/:version_id/sowing-note";
+ const noteText=z.string().trim().min(1).max(1000).regex(/^[^\x00-\x09\x0b-\x1f\x7f]+$/);
+ const sowingNote=(req:FastifyRequest,reply:FastifyReply,write:boolean)=>
+  run(req,reply,write?"WRITE_FIELD_PROGRAM":"READ_FIELD_PROGRAM",async(c,a,current)=>{
+   const {field_id,program_id,version_id}=req.params as Record<string,string>;
+   z.object({}).strict().parse(req.query??{});
+   const scope=[a.tenant_id,a.project_id,a.group_id,field_id];
+   if(write){
+    const locked=await c.query("SELECT field_id FROM public.field_index_v1 WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id=$4 FOR UPDATE",scope);
+    if(locked.rowCount!==1)throw new ProgramHoldV1(404,"NOT_FOUND");
+    current();
+   }
+   const plan=await readCurrentManagerProgramV1(c,a,program_id);
+   if(plan.fact_id!==version_id||plan.payload.status!=="DRAFT"||plan.source!=="manager/field-program/v1")
+    throw new ProgramHoldV1(409,"SOWING_NOTE_VERSION_CONFLICT");
+   const schema=z.object({field_id:z.literal(field_id),program_id:z.literal(program_id),program_fact_id:z.literal(plan.fact_id),
+    season_id:z.literal(plan.payload.season_id),phase:z.literal("SOWING"),reason:noteText,next_step:noteText}).strict();
+   const input=write?schema.parse(req.body):null;
+   const source="manager/field-program/sowing-note/v1";
+   const key="sowing_"+digest([source,...scope,program_id,version_id,plan.payload.season_id,"SOWING"]);
+   const result=await c.query("SELECT record_json FROM public.facts WHERE fact_id=$1 AND source=$2",[key,source]);
+   if(result.rows.length){
+    const saved=result.rows[0].record_json?.payload;
+    const parsed=schema.safeParse(saved?.note);
+    if(!parsed.success||saved.tenant_id!==a.tenant_id||saved.project_id!==a.project_id||saved.group_id!==a.group_id||saved.field_id!==field_id)
+     throw new ProgramHoldV1(409,"SOWING_NOTE_SCOPE_CONFLICT");
+    if(input&&digest(input)!==digest(parsed.data))throw new ProgramHoldV1(409,"SOWING_NOTE_ALREADY_RECORDED");
+    return parsed.data;
+   }
+   if(!input)return null;
+   current();
+   const payload={tenant_id:a.tenant_id,project_id:a.project_id,group_id:a.group_id,field_id,program_id,
+    actor_id:a.actor_id,grant_source_ref:a.grant_source_ref,note:input};
+   await c.query("INSERT INTO public.facts(fact_id,occurred_at,source,record_json) VALUES($1,clock_timestamp(),$2,$3::jsonb)",
+    [key,source,JSON.stringify({type:"field_program_sowing_note_v1",payload})]);
+   return input;
+  });
+ app.get(sowingPath,(req,reply)=>sowingNote(req,reply,false));
+ app.post(sowingPath,{bodyLimit:16384},(req,reply)=>sowingNote(req,reply,true));
  app.get(prefix+"/programs/:program_id/versions/:version_id",(req,reply)=>run(req,reply,"READ_FIELD_PROGRAM",(c,a)=>
    readExactManagerProgramV1(c,a,(req.params as any).program_id,(req.params as any).version_id)));
  // O5 is an opt-in, current-version business read, not a new Planner or
