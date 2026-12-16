@@ -133,8 +133,28 @@ test('weather reads only exact authorized stored geometry; denied field never re
  const c={async query(sql:string,args?:unknown[]){if(sql.startsWith('SELECT')){assert.deepEqual(args,['tenant-a','project-a','group-a','field-a']);return {rows:[{polygon_geojson_json:shape}]};}assert.ok(/^(BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY|SET LOCAL|COMMIT|ROLLBACK)/.test(sql));return {rows:[]};},release(){}};
  f.config.fieldContext={weatherGrid:async location=>{calls++;assert.deepEqual(location,{latitude:1.4,longitude:1.4});return {source:'OPEN_METEO_FORECAST_GRID',semantics:'MODEL_GRID_ESTIMATES_NOT_FIELD_OBSERVATIONS',location,retrieved_at:new Date().toISOString(),provider_issue_time:null,past:points(t-23*3600000),future:points(t+2*3600000)};}};
  const app=createManagerObserveReadOnlyAppV1({...f.pool,connect:async()=>c} as unknown as Pool,f.config);
- try{const u=root+'/field-a/weather-context';assert.equal((await app.inject({method:'GET',url:root+'/other/weather-context',headers:bearer})).statusCode,403);assert.equal(calls,0);const ok=await app.inject({method:'GET',url:u,headers:bearer});assert.equal(ok.statusCode,200,ok.body);assert.equal(ok.json().weather.semantics,'MODEL_GRID_ESTIMATES_NOT_FIELD_OBSERVATIONS');assert.equal(calls,1);f.revokeLand();assert.equal((await app.inject({method:'GET',url:u,headers:bearer})).statusCode,403);assert.equal(calls,1);}finally{await app.close();}
+ try{const u=root+'/field-a/weather-context';assert.equal((await app.inject({method:'GET',url:root+'/other/weather-context',headers:bearer})).statusCode,403);assert.equal(calls,0);const ok=await app.inject({method:'GET',url:u,headers:bearer});assert.equal(ok.statusCode,200,ok.body);assert.equal(ok.json().weather.semantics,'MODEL_GRID_ESTIMATES_NOT_FIELD_OBSERVATIONS');assert.equal(ok.json().saved_boundary,undefined);assert.equal(calls,1);f.revokeLand();assert.equal((await app.inject({method:'GET',url:u,headers:bearer})).statusCode,403);assert.equal(calls,1);}finally{await app.close();}
 });
+
+test('bound grid keeps the exact saved boundary and refuses an in-flight version change',async()=>{
+ const f=fixture();let calls=0,version='10',changeOnRead=false;
+ const t=Math.floor(Date.now()/3600000)*3600000,points=(start:number)=>Array.from({length:24},(_,i)=>({time_utc:new Date(start+i*3600000).toISOString(),temperature_c:10,precipitation_mm:0,et0_mm:null}));
+ const shape={type:'Polygon',coordinates:[[[1,1],[2,1],[2,2],[1,2],[1,1]]]};
+ const c={async query(sql:string,args?:unknown[]){if(sql.startsWith('SELECT')){assert.deepEqual(args,['tenant-a','project-a','group-a','field-a']);return {rows:[{polygon_geojson_json:shape,updated_ts_ms:version}]};}assert.match(sql,/^(BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY|SET LOCAL|COMMIT|ROLLBACK)/);return {rows:[]};},release(){}};
+ f.config.fieldContext={boundWeatherGrid:async b=>{calls++;assert.equal(b.updated_ts_ms,version);if(changeOnRead)version='11';return {source:'OPEN_METEO_FORECAST_GRID',semantics:'MODEL_GRID_ESTIMATES_NOT_FIELD_OBSERVATIONS',location:{latitude:1.4,longitude:1.4},retrieved_at:new Date().toISOString(),provider_issue_time:null,past:points(t-23*3600000),future:points(t+2*3600000)};}};
+ const app=createManagerObserveReadOnlyAppV1({...f.pool,connect:async()=>c} as unknown as Pool,f.config);
+ const read=(field='field-a')=>app.inject({method:'GET',url:root+'/'+field+'/weather-context',headers:bearer});
+ try{
+  assert.equal((await read('other')).statusCode,403);assert.equal(calls,0);
+  const first=await read();assert.equal(first.statusCode,200,first.body);const firstPin=first.json().saved_boundary;
+  assert.equal(firstPin.version,'10');assert.match(firstPin.sha256,/^[a-f0-9]{64}$/);
+  changeOnRead=true;const changed=await read();assert.equal(changed.statusCode,200,changed.body);
+  assert.equal(changed.json().reason_code,'WEATHER_BOUNDARY_CHANGED');assert.equal(changed.json().weather,undefined);assert.equal(changed.json().saved_boundary,undefined);
+  changeOnRead=false;const latest=await read();assert.equal(latest.statusCode,200,latest.body);
+  assert.equal(latest.json().saved_boundary.version,'11');assert.notEqual(latest.json().saved_boundary.sha256,firstPin.sha256);
+ }finally{await app.close();}
+});
+
 test('strict grid source validates exact UTC windows and never treats missing rain as zero',async()=>{
  const {readExactFieldWeatherGridV1}=await import('../../services/weather_provider_v1.js');
  const now=Date.parse('2026-11-28T12:20:00Z'),h=3600000,start=Date.parse('2026-11-27T00:00:00Z'),time=Array.from({length:72},(_,i)=>new Date(start+i*h).toISOString().slice(0,16));
