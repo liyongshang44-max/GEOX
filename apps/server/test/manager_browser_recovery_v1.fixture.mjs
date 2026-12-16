@@ -1089,6 +1089,21 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     assert.equal(blankReadback.fact_id,blankDraft.fact_id);
     assert.deepEqual(blankReadback.payload.targets,blankDraft.payload.targets);
     console.log('PASS PRODUCT_W1_DRAFT_WITHOUT_AREA_OR_YIELD_SAVE_REOPEN_TEST_ONLY');
+    await tab('计划');
+    await page.getByLabel('计划收获商品',{exact:true}).selectOption('SILAGE_MAIZE');
+    await page.getByLabel('计划计量含水率 %',{exact:true}).fill('65');
+    await page.getByLabel('计划种植面积 ha',{exact:true}).fill('12');
+    await page.getByLabel('目标产量 t/ha',{exact:true}).fill('40');
+    const targetPath=root+'/programs/'+blankDraft.payload.program_id;
+    const completedTarget=await receive('PUT',targetPath,()=>page.getByRole('button',{name:'保存新版本',exact:true}).click());
+    assert.equal(completedTarget.payload.program_id,blankDraft.payload.program_id);
+    assert.equal(completedTarget.payload.season_id,blankDraft.payload.season_id);
+    assert.equal(completedTarget.payload.revision.previous_fact_id,blankDraft.fact_id);
+    assert.deepEqual(completedTarget.payload.targets,{...blankDraft.payload.targets,planned_area_ha:12,yield_kg_per_ha:40000,yield_target_basis:{product_type:'SILAGE_MAIZE',moisture_pct:65,semantics:'MANAGER_DECLARED_PRODUCTION_TARGET'}});
+    const originalDraft=await page.evaluate(p=>fetch(p).then(r=>r.json()).then(x=>x.item),targetPath+'/versions/'+blankDraft.fact_id);
+    assert.equal(originalDraft.fact_id,blankDraft.fact_id);
+    assert.deepEqual(originalDraft.payload.targets,blankDraft.payload.targets);
+    console.log('PASS PRODUCT_W1_DRAFT_ADD_DECLARED_TARGET_KEEP_ORIGINAL_TEST_ONLY');
     return {program,basis};
    }
    if(joint.r2.preseason){
