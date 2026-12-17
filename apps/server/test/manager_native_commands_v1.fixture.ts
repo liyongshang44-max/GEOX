@@ -1,3 +1,4 @@
+import {currentSowingWindows} from '../src/routes/manager_decision_workbench_v1.js';
 import {createHash as scienceHash} from 'node:crypto';
 import {evaluateMaizeIrrigationReferenceV1} from '../src/domain/agronomy/maize-irrigation-reference-v1.mjs';
 import {evaluatePreseasonSoilAcidityV1} from '../src/domain/agronomy/preseason-soil-acidity-v1.mjs';
@@ -1185,6 +1186,24 @@ let regionalBoundarySnapshot:{geometry:any;updated_ts_ms:string}|null=null;
  const evaluated=await req('POST',w2Path+'/decision-bases',{...cmd,request_id:'o5-adr-three-reference',production_evidence:{seasonal_fact_id:scienceSeed.json().item.fact_id,historical:[]}});
  assert.equal(evaluated.statusCode,200,evaluated.body);const sb=evaluated.json().item,sc=sb.basis.manager_production_science;
  assert.equal(sc.result.results.sowing.measure.seed_rate_seeds_per_ha,87500);assert.equal(sc.result.results.sowing.measure.depth_cm,3.5);assert.equal(sc.result.results.sowing.candidate_windows.length,0);
+ {
+  // Synthetic ADR response for the projection only. The saved basis remains unchanged.
+  const base=sc.result.results.sowing,scope={...base.scope,season_id:base.season_id};
+  const now=Date.parse('2028-04-10T00:00:00.000Z');
+  const early={start:'2028-04-10T08:00:00.000Z',end:'2028-04-10T12:00:00.000Z',condition_fact_id:'test-1',evidence_kind:'FIELD_FORECAST',status:'CONDITIONAL_REFERENCE_WINDOW'};
+  const later={...early,start:'2028-04-11T08:00:00.000Z',end:'2028-04-11T12:00:00.000Z',condition_fact_id:'test-2'};
+  const project=(windows:unknown[],at=now,patch={})=>currentSowingWindows({...base,decision_cutoff:new Date(now).toISOString(),sowing_readiness:'CONDITIONAL_WINDOW_AVAILABLE',candidate_windows:windows,...patch},scope,base.program_fact_id,'2028-04-01','2028-10-01',at);
+  assert.deepEqual(project([later,early]),[early,later]);
+  assert.deepEqual(project([later]),[later]);
+  assert.deepEqual(project([early,later],Date.parse(early.end)),[later]);
+  assert.deepEqual(project([early],now,{scope:{...scope,field_id:'other'}}),[]);
+  assert.deepEqual(project([early],now,{program_fact_id:'old'}),[]);
+  assert.deepEqual(project([early],now,{season_id:'other'}),[]);
+  assert.deepEqual(project([{...early,evidence_kind:'ISOLATED_FIXTURE'}]),[]);
+  assert.deepEqual(project([{...early,end:'2028-04-15T12:00:00.000Z'}]),[]);
+  assert.deepEqual(project([]),[]);
+  proof('FOP_CONDITIONAL_WINDOW_PROJECTION_SCOPE_EXPIRY_TEST_ONLY');
+ }
  assert.equal(sc.result.results.nitrogen.candidate.effective_n_kg_ha,110);assert.equal(sc.result.results.nitrogen.candidate.product_rate_kg_ha,407.407407);assert.equal(sc.result.results.nitrogen.phosphorus,null);assert.equal(sc.result.results.irrigation.status,'NOT_EVALUATED');assert.equal(sc.result.results.irrigation.gross_depth_mm,null);
  const scientificPlan=await req('GET',o5path);assert.equal(scientificPlan.statusCode,200,scientificPlan.body);
  assert.equal(scientificPlan.json().item.production_plan.sources.production_science.result_sha256,sc.result_sha256);

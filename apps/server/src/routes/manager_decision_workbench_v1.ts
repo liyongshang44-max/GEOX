@@ -28,6 +28,21 @@ const id=z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/);
 const exact=z.object({program_id:id,program_fact_id:id,request_id:id,soil_report:managerSoilReportSelectionV1.optional(),production_evidence:managerProductionEvidenceSelectionV1.optional()}).strict();
 const query=z.object({fact_id:id.optional(),view:z.literal("production-plan").optional(),history_season_id:id.optional(),resource_anchor_field_id:id.optional()}).strict().refine(q=>!q.view?!q.history_season_id&&!q.resource_anchor_field_id:!!q.fact_id);
 const waterReference=z.object({program_fact_id:id,eta_mm:z.union([z.literal(480),z.literal(520),z.literal(540)]),flow_m3_per_h:z.number().finite().min(0).max(1e9).nullable(),operating_hours_per_day:z.number().finite().min(0).max(24).nullable()}).strict();
+// ADR owns suitability. Never infer a sowing window from grid rainfall or an air temperature.
+export function currentSowingWindows(result:unknown,scope:Record<string,string>,version:string,
+ start:string|null|undefined,end:string|null|undefined,now:number){
+ const iso=z.string().datetime().refine(t=>Number.isFinite(Date.parse(t))&&new Date(t).toISOString()===t);
+ const parsed=z.object({status:z.literal("REFERENCE_CANDIDATE"),sowing_readiness:z.literal("CONDITIONAL_WINDOW_AVAILABLE"),
+  test_only:z.literal(true),action_authority:z.literal(false),production_eligible:z.literal(false),
+  program_fact_id:z.literal(version),season_id:z.literal(scope.season_id),scope:z.record(z.string(),z.unknown()),decision_cutoff:iso,
+  candidate_windows:z.array(z.object({start:iso,end:iso,status:z.literal("CONDITIONAL_REFERENCE_WINDOW"),
+   evidence_kind:z.string(),condition_fact_id:z.string().min(1)}))}).safeParse(result);
+ if(!parsed.success||!start||!end||!Number.isFinite(now))return [];
+ const s=parsed.data,cutoff=Date.parse(s.decision_cutoff);
+ if(cutoff>now||["tenant_id","project_id","group_id","field_id"].some(k=>!scope[k]||s.scope[k]!==scope[k]))return [];
+ return s.candidate_windows.filter(w=>w.evidence_kind==="FIELD_FORECAST"&&Date.parse(w.start)>now&&w.end>w.start&&
+  Date.parse(w.end)-cutoff<=72*3600000&&w.start.slice(0,10)>=start&&w.end.slice(0,10)<=end).sort((a,b)=>a.start.localeCompare(b.start));
+}
 const prefix="/api/v1/manager/fields/:field_id";
 import {readHistoricalProductionV1,saveHistoricalProductionV1} from "../domain/program/manager_historical_production_v1.js";
 import {readManagerSeasonProductionInputsV1,readManagerSelectedArchiveV1,readManagerPlanSharedResourcesV1} from "./manager_production_inputs_v1.js";
@@ -647,7 +662,12 @@ readProductionEvidence:async(a,p,cutoff,selection,mode)=>{
       saved_resource:x.resource_review.saved_source_fact_id,current_resource:x.resource_review.current_source_fact_id,
       review_basis:x.basis_fact_id!==basis?.fact_id&&templates.length>0};
     });
-    return {kind,program_fact_id:p.fact_id,basis_fact_id:basis?.fact_id??null,
+    const sowingWindows=kind==="SOWING"&&!changed&&scienceState==="MATCHES_CURRENT"&&
+     templates.some(t=>t.binding.science_candidate_id==="SOWING_REFERENCE")&&
+     currentPreview?.candidates?.some((t:any)=>t.candidate_id==="SOWING_REFERENCE")&&
+     currentPreview?.results?.sowing?.status==="REFERENCE_CANDIDATE"&&Array.isArray(currentPreview.results.sowing.reasons)&&!currentPreview.results.sowing.reasons.includes("NO_SUPPORTED_SOWING_WINDOW")
+     ?currentSowingWindows(retainedScience?.result?.results?.sowing,{tenant_id:a.tenant_id,project_id:a.project_id,group_id:a.group_id,field_id:field,season_id:p.payload.season_id},p.fact_id,season.start_date,season.end_date,Date.now()):[];
+    return {kind,program_fact_id:p.fact_id,basis_fact_id:basis?.fact_id??null,sowing_windows:sowingWindows,
      science:changed?"REASSESS":templates.length?"REVIEW_CANDIDATES":"UNASSESSED",
      candidates:changed?[]:templates.map(t=>t.binding.science_candidate_id),work,action_authority:false};
    };
