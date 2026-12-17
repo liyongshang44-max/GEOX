@@ -228,7 +228,18 @@ function FieldWeatherReadView({field,boundary,transport}:{field:string;boundary:
     const x=await response.json(),w=x.weather;
     if(x.ok!==true||x.field_id!==field||x.action_authority!==false)throw Error("天气读取范围不符");
     if(!live||n!==seq||String(document.visibilityState)==="hidden")return;
-    if(x.status==="UNAVAILABLE"){setStatus("当前田块天气来源未授权、未配置、过期或暂不可用。");return;}
+    if(x.status==="UNAVAILABLE"){
+     switch(x.reason_code){
+      case "WEATHER_BOUNDARY_CHANGED":setStatus("田块边界已变化，请重新打开田块。");break;
+      case "FIELD_BOUNDARY_VERSION_REQUIRED":setStatus("田块缺少边界版本，请确认边界已保存。");break;
+      case "WEATHER_WINDOW_EXPIRED":setStatus("预报时段已失效，请刷新天气资料。");break;
+      case "KNMI_RETAINED_SOURCE_EXPIRED":setStatus("天气来源已过期，请更新来源后刷新。");break;
+      case "WEATHER_SERVICE_TEMPORARILY_UNAVAILABLE":setStatus("天气服务暂不可用，请稍后刷新。");break;
+      case "WEATHER_DATA_INCOMPLETE":setStatus("天气资料不完整，请稍后刷新。");break;
+      default:setStatus("当前田块天气来源未授权、未配置、过期或暂不可用。");
+     }
+     return;
+    }
     if(x.status!=="AVAILABLE"||!w||w.semantics!=="MODEL_GRID_ESTIMATES_NOT_FIELD_OBSERVATIONS")throw Error("尚无可展示的当前田块网格预报。");
     const knmi=w.source==="KNMI_UWCW_RETAINED_POINT_FORECAST";
     if(knmi&&(w.scope?.field_id!==field||String(w.boundary_version)!==String(boundary.geometry_updated_ts_ms)||w.test_only!==true||w.production_authorized!==false||w.action_authority!==false||w.source_latest_status!=="NOT_ESTABLISHED"||w.scientific_qualification!=="NOT_ESTABLISHED"||!Array.isArray(w.forecast_points)||w.forecast_points.length!==60||!Array.isArray(w.remaining_forecast_points)))throw Error("天气来源或边界版本不符");
