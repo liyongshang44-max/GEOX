@@ -180,6 +180,21 @@ const measureKind=z.enum(['SOWING','BASE_FERTILIZATION','TOP_DRESSING','IRRIGATI
 const validity=z.object({from:day,until:day}).strict().refine(x=>x.from<=x.until);
 const commitment=z.object({start:instant,end:instant,kind:z.enum(['WORK','MAINTENANCE','SHARED_USE']),source_ref:label}).strict().refine(x=>Date.parse(x.start)<Date.parse(x.end));
 const commitments=z.array(commitment).max(24).nullable().optional();
+// A manager-confirmed stock-system export, independent of the declaration.
+const seedBalance=z.object({
+ confirmed:z.literal(true),
+ source_ref:label,version:id,as_of:day,valid_until:day,lot_ref:label,crop_code:id,variety_name:label,label_version:label,
+ basis:z.enum(['OPENING','ON_HAND']),unit:z.enum(['seed','bag']),seeds_per_bag:amount.int().positive().nullable(),
+ quantity:amount.int(),reserved:amount.int(),consumed:amount.int(),unavailable:amount.int()
+}).strict();
+function seedNet(b:z.infer<typeof seedBalance>){
+ const factor=b.unit==='bag'?b.seeds_per_bag:1;
+ if(!factor||(b.unit==='seed'&&b.seeds_per_bag!==null))return null;
+ // ON_HAND already excludes consumption. Reservations are outstanding only.
+ const net=b.quantity-(b.basis==='OPENING'?b.consumed:0)-b.reserved-b.unavailable;
+ if(net<0||![b.quantity,b.reserved,b.consumed,b.unavailable].every(n=>Number.isSafeInteger(n*factor)))return null;
+ return {available:net*factor,reserved:b.reserved*factor,consumed:b.consumed*factor};
+}
 const stockDetail=z.object({
  product_kind:z.enum(['SEED','FERTILIZER','OTHER']),crop_code:id.nullable(),variety_name:label.nullable(),label_version:label.nullable(),
  label_composition:label.nullable(),package_content:z.object({quantity:amount.positive(),unit:z.enum(['kg','L','seed'])}).strict().nullable(),
@@ -192,13 +207,19 @@ const stockDetail=z.object({
 const resource=z.discriminatedUnion('kind',[
  z.object({...commonResource,kind:z.literal('PERSONNEL'),personnel_kind:z.enum(['EMPLOYEE','CONTRACTOR','OTHER','UNKNOWN']),existing_executor_ref:id.nullable(),skills:z.array(label).max(12).nullable(),applicable_measures:z.array(measureKind).max(4).nullable().optional(),declared_commitments:commitments}).strict(),
  z.object({...commonResource,kind:z.literal('EQUIPMENT'),existing_device_ref:id.nullable(),condition:z.enum(['READY','MAINTENANCE','UNAVAILABLE','UNKNOWN']),capacity:z.object({quantity:amount,unit:label}).strict().nullable(),equipment_type:label.nullable().optional(),applicable_measures:z.array(measureKind).max(4).nullable().optional(),declared_commitments:commitments}).strict(),
- z.object({...commonResource,kind:z.literal('STOCK'),product_label:label,lot_ref:label.nullable(),location:label.nullable(),quantity:amount.nullable(),unit:z.enum(['kg','L','t','m3','count','bag']).nullable(),counted_on:day.nullable(),implementation:stockDetail.nullable().optional()}).strict(),
+ z.object({...commonResource,kind:z.literal('STOCK'),product_label:label,seed_balance:seedBalance.optional(),lot_ref:label.nullable(),location:label.nullable(),quantity:amount.nullable(),unit:z.enum(['kg','L','t','m3','count','bag']).nullable(),counted_on:day.nullable(),implementation:stockDetail.nullable().optional()}).strict(),
  z.object({...commonResource,kind:z.literal('WATER'),facility_ref:id,flow_m3_per_h:amount.nullable(),reported_quota_m3:amount.nullable(),quota_period_start:day.nullable(),quota_period_end:day.nullable(),permit_ref:label.nullable(),water_source:label.nullable().optional(),validity:validity.nullable().optional(),declared_irrigation_efficiency:z.number().finite().positive().max(1).nullable().optional(),declared_commitments:commitments}).strict()
 ]);
 const sharedInput=z.object({request_id:id,expected_fact_id:id.nullable(),correction_reason:label.nullable(),resources:z.array(resource).max(20)}).strict().superRefine((v,c)=>{
  const today=new Date().toISOString().slice(0,10);
  const refs=v.resources.flatMap(x=>x.kind==='PERSONNEL'&&x.existing_executor_ref?['person:'+x.existing_executor_ref]:x.kind==='EQUIPMENT'&&x.existing_device_ref?['device:'+x.existing_device_ref]:x.kind==='WATER'?['water:'+x.facility_ref]:[]);
  const invalid=new Set(refs).size!==refs.length||(v.expected_fact_id===null)!==(v.correction_reason===null)||new Set(v.resources.map(x=>x.resource_id)).size!==v.resources.length||v.resources.some(x=>{
+  if(x.kind==='STOCK'&&x.seed_balance){
+   const b=x.seed_balance,d=x.implementation;
+   if(d?.product_kind!=='SEED'||b.lot_ref!==x.lot_ref||b.crop_code!==d.crop_code||b.variety_name!==d.variety_name||
+      b.label_version!==d.label_version||b.as_of>today||b.as_of>b.valid_until||!seedNet(b)||
+      (b.unit==='bag'&&d.package_content&&(d.package_content.unit!=='seed'||b.seeds_per_bag!==d.package_content.quantity)))return true;
+  }
   const windows=x.availability??[];
   return x.source_date>today||new Set(x.field_refs).size!==x.field_refs.length||windows.some((w,i)=>windows.slice(i+1).some(y=>Date.parse(w.start)<Date.parse(y.end)&&Date.parse(y.start)<Date.parse(w.end)))||
    x.kind==='STOCK'&&((x.quantity===null)!==(x.unit===null)||(x.quantity===null)!==(x.counted_on===null)||!!x.counted_on&&x.counted_on>today||x.availability!==null)||
@@ -218,10 +239,17 @@ export function managerSharedResourceImplementationV1(r:SharedInput['resources']
   else if(r.unit==='count'&&d?.count_basis==='SEED')declared_quantity={quantity:r.quantity,unit:'seed'};
   else if(r.unit!=='bag'&&r.unit!=='count')declared_quantity={quantity:r.quantity,unit:r.unit};
  }
+ if(declared_quantity?.unit==='seed'&&!Number.isSafeInteger(declared_quantity.quantity))declared_quantity=null;
+ const b=r.kind==='STOCK'?r.seed_balance:undefined;
+ const net=b?seedNet(b):null;
+ const evidence=b&&net?{...b,sha256:digest(b),net_seeds:net.available,confirmation:'MANAGER_CONFIRMED_EXPORT'}:null;
  const nutrients=r.kind==='STOCK'&&r.implementation?.nutrient_mass_pct&&declared_quantity?.unit==='kg'?Object.fromEntries(Object.entries(r.implementation.nutrient_mass_pct).map(([k,v])=>[k,v===null?null:declared_quantity!.quantity*v/100])):null;
  return {resource_id:r.resource_id,kind:r.kind,source_kind:r.source_kind,source_ref:r.source_ref,source_date:r.source_date,
   field_refs:r.field_refs,declared_quantity,declared_nutrient_kg:nutrients,
-  actual_available_quantity:null,reserved_quantity:null,actual_consumed_quantity:null,
+  seed_evidence:evidence,
+  actual_available_quantity:net&&b&&b.valid_until>=new Date().toISOString().slice(0,10)?{quantity:net.available,unit:'seed'}:null,
+  reserved_quantity:net?{quantity:net.reserved,unit:'seed'}:null,
+  actual_consumed_quantity:net?{quantity:net.consumed,unit:'seed'}:null,
   availability_verification:'NOT_ESTABLISHED',allocation:'NOT_ESTABLISHED',action_authority:false};
 }
 const sharedSource='manager/shared-resource-inputs/v1',sharedType='manager_shared_resource_inputs_v1';
@@ -286,6 +314,18 @@ function registerSharedResources(app:FastifyInstance,pool:Pool,authority:Manager
     if(old){need(old.actor_id===a.actor_id&&digest(old.intent)===digest(v),'SHARED_RESOURCE_REQUEST_CONFLICT');result={fact_id:fid,idempotent_replay:true};}
     else{
      need(versions.length<20,'SHARED_RESOURCE_HISTORY_LIMIT');need((prev?.fact_id??null)===v.expected_fact_id,'SHARED_RESOURCE_VERSION_CONFLICT');
+     for(const row of v.resources){
+      if(row.kind!=='STOCK'||!row.seed_balance)continue;
+      const b=row.seed_balance;
+      const last=prev?.intent.resources.find(x=>x.resource_id===row.resource_id);
+      for(const past of versions)for(const prior of past.intent.resources){
+       if(prior.kind!=='STOCK'||!prior.seed_balance||prior.resource_id!==row.resource_id)continue;
+       const oldBalance=prior.seed_balance;
+       need(b.as_of>=oldBalance.as_of,'SEED_BALANCE_STALE');
+       if(b.source_ref===oldBalance.source_ref&&b.version===oldBalance.version)
+        need(digest(b)===digest(oldBalance)&&last?.kind==='STOCK'&&last.seed_balance&&digest(last.seed_balance)===digest(b),'SEED_BALANCE_VERSION_CONFLICT');
+      }
+     }
      const now=new Date((await c.query('SELECT clock_timestamp() AS now')).rows[0].now).toISOString();need(!prev||Date.parse(now)>Date.parse(prev.occurred_at),'SHARED_RESOURCE_CLOCK_NOT_ADVANCING');
      const payload={tenant_id:a.tenant_id,project_id:a.project_id,group_id:a.group_id,field_id:a.field_id,actor_id:a.actor_id,grant_source_ref:a.grant_source_ref,recorded_at:now,previous_fact_id:v.expected_fact_id,intent:v,intent_sha256:digest(v),semantics:'DECLARED_SHARED_RESOURCE_INPUTS_ONLY',test_only:true,action_authority:false,production_eligible:false};
      check();const saved=await c.query('INSERT INTO public.facts(fact_id,occurred_at,source,record_json) VALUES($1,$2::timestamptz,$3,$4::jsonb) ON CONFLICT(fact_id) DO NOTHING RETURNING fact_id',[fid,now,sharedSource,JSON.stringify({type:sharedType,payload})]);need(saved.rowCount===1,'SHARED_RESOURCE_REQUEST_CONFLICT');result={fact_id:fid,idempotent_replay:false};

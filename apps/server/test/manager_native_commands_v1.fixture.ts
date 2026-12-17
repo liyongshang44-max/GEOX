@@ -1423,11 +1423,28 @@ let regionalBoundarySnapshot:{geometry:any;updated_ts_ms:string}|null=null;
  assert.equal((await admin.query("SELECT count(*)::int AS n FROM public.facts")).rows[0].n,priorFacts);
  const pinned=await req('POST',sharedPlanPath+'/production-measures',{request_id:'fop-resource-pinned',expected_program_fact_id:plan.fact_id,basis_fact_id:sowingMeasure.basis_fact_id,reason:'TEST_ONLY pin current shared resource version',responsible_party:null,production_measure:sowingMeasure.measure,declared_work_window:{start_date:'2028-04-01',end_date:'2028-10-01'},resource_anchor_field_id:f,resource_source_fact_id:matched.json().item.fact_id});assert.equal(pinned.statusCode,200,pinned.body);
  assert.equal(pinned.json().item.draft.resource_anchor_field_id,f);assert.equal(pinned.json().item.draft.resource_source_fact_id,matched.json().item.fact_id);
- const changedAsset=await req('POST',shared,{...matching,request_id:'shared-resource-change-after-work',expected_fact_id:matched.json().item.fact_id,correction_reason:'TEST_ONLY inventory count correction',resources:matching.resources.map((x:any)=>x.resource_id==='seed-pack'?{...x,quantity:3}:x)});assert.equal(changedAsset.statusCode,200,changedAsset.body);
+ const exportBalance={confirmed:true,source_ref:'TEST_ONLY stock export',version:'v1',as_of:'2026-01-01',valid_until:'2028-10-01',
+  lot_ref:seedSource.lot_code,crop_code:seedSource.crop_code,variety_name:seedSource.variety_name,label_version:seedSource.label_version,
+  basis:'OPENING',unit:'bag',seeds_per_bag:50000,quantity:5,reserved:1,consumed:1,unavailable:1};
+ const withBalance=(b:unknown)=>matching.resources.map((x:any)=>x.resource_id==='seed-pack'?{...x,quantity:3,seed_balance:b}:x);
+ for(const bad of [{confirmed:false},{reserved:null},{lot_ref:'wrong-lot'},{reserved:6},{unit:'kg'},{seeds_per_bag:1}]){
+  const invalid=await req('POST',shared,{...matching,request_id:'invalid-balance',expected_fact_id:matched.json().item.fact_id,resources:withBalance({...exportBalance,...bad})});
+  assert.equal(invalid.statusCode,400,invalid.body);
+ }
+ const changedAsset=await req('POST',shared,{...matching,request_id:'shared-resource-change-after-work',expected_fact_id:matched.json().item.fact_id,correction_reason:'TEST_ONLY inventory count correction',resources:withBalance(exportBalance)});assert.equal(changedAsset.statusCode,200,changedAsset.body);
  const changedPlan=await req('GET',planUrl);assert.equal(changedPlan.statusCode,200,changedPlan.body);
  const staleSourceAttempt=await req('POST',sharedPlanPath+'/production-measures',{request_id:'fop-resource-stale-source',expected_program_fact_id:plan.fact_id,basis_fact_id:sowingMeasure.basis_fact_id,reason:'TEST_ONLY stale Asset reference rejected',responsible_party:null,production_measure:sowingMeasure.measure,declared_work_window:{start_date:'2028-04-01',end_date:'2028-10-01'},resource_anchor_field_id:f,resource_source_fact_id:matched.json().item.fact_id});assert.equal(staleSourceAttempt.statusCode,409);assert.match(staleSourceAttempt.body,/WORK_RESOURCE_SOURCE_CHANGED/);
  const changedMeasures=changedPlan.json().item.production_plan.production_measures;
  const pinnedRead=changedMeasures.find((x:any)=>x.fact_id===pinned.json().item.fact_id);assert.equal(pinnedRead.resource_review.status,'RESOURCE_SOURCE_CHANGED');assert.equal(pinnedRead.resource_comparison.seed_comparison.declared_count_seeds,150000);
+ const netComparison=pinnedRead.resource_comparison.seed_comparison;
+ assert.equal(netComparison.actual_available_seeds,100000);
+ assert.equal(netComparison.actual_gap_seeds,6900000);
+ assert.equal(netComparison.consumed_seeds,50000);
+ assert.equal(netComparison.reserved_seeds,50000);
+ assert.equal(netComparison.inventory_evidence.version,'v1');
+ assert.equal(pinnedRead.resource_comparison.source_fact_id,changedAsset.json().item.fact_id);
+ const reused=await req('POST',shared,{...matching,request_id:'reused-balance',expected_fact_id:changedAsset.json().item.fact_id,resources:withBalance({...exportBalance,consumed:2})});
+ assert.equal(reused.statusCode,409,reused.body);
  const nextPinned=await req('POST',sharedPlanPath+'/production-measures',{request_id:'fop-resource-successor',expected_program_fact_id:plan.fact_id,basis_fact_id:sowingMeasure.basis_fact_id,reason:'TEST_ONLY replan against current Asset version',responsible_party:null,production_measure:sowingMeasure.measure,declared_work_window:{start_date:'2028-04-01',end_date:'2028-10-01'},resource_anchor_field_id:f,resource_source_fact_id:changedAsset.json().item.fact_id});assert.equal(nextPinned.statusCode,200,nextPinned.body);
  const resourceFeedback=await req('POST',sharedPlanPath+'/production-measures/'+pinned.json().item.fact_id+'/feedback',{successor_work_fact_id:nextPinned.json().item.fact_id,decision:'REVISE',reason:'TEST_ONLY resource source version changed',manager_reported_result:'Recompared current declared seed stock; actual availability not verified.'});assert.equal(resourceFeedback.statusCode,200,resourceFeedback.body);
  assert.equal(resourceFeedback.json().item.feedback.resource_source_fact_id,changedAsset.json().item.fact_id);
