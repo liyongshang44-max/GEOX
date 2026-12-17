@@ -638,25 +638,6 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     await spatial.getByText('边界版本：'+currentGeometry.geometry_updated_ts_ms+' · 摘要：'+currentGeometry.derived_boundary_area.geometry_sha256,{exact:true}).waitFor();
     if(joint.r2.weather){await spatial.getByText(/来源：Open-Meteo/).waitFor();}
     await spatial.getByText(/当前天气及卫星参考不等于已捕获的科学决策依据/).waitFor();
-    if(joint.r2.s2){
-     const image=spatial.getByText(/最近有效影像：2025-11-03T00:00:00.000Z/);
-     await image.waitFor();
-     await spatial.getByText('Sentinel-2 边界版本：'+currentGeometry.geometry_updated_ts_ms+' · 最近完成检查：2025-11-05T12:00:00.000Z',{exact:true}).waitFor();
-     const reloadSpatial=async()=>{
-      const response=page.waitForResponse(r=>r.url()===origin+root+'/recorded-context'&&r.request().method()==='GET');
-      await spatial.getByRole('button',{name:'核对当前空间资料',exact:true}).click();
-      return (await response).json();
-     };
-     try{
-      joint.r2.s2.revoke();
-      assert.equal((await reloadSpatial()).retained_s2_reference??null,null);
-      await spatial.getByText('未取得当前边界参考',{exact:true}).waitFor();
-      await image.waitFor({state:'hidden'});
-     }finally{joint.r2.s2.restore();}
-     assert.ok((await reloadSpatial()).retained_s2_reference);
-     await image.waitFor();
-     console.log('PASS PRODUCT_CURRENT_PLAN_S2_EXACT_BOUNDARY_REVOKE_NO_WRITE_TEST_ONLY');
-    }
     await spatial.getByRole('button',{name:'核对当前空间资料',exact:true}).click();
     await spatial.getByText('已登记',{exact:true}).waitFor();
     assert.equal(overviewWrites,0);
@@ -1487,6 +1468,34 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     await page.getByText('已保存资料编号：'+basis.fact_id,{exact:true}).waitFor();
     assert.equal(await page.getByLabel('已保存依据 ID').count(),0);
     console.log('PASS R2_CUSTOMER_WORKFLOW_AUTOMATIC_EXACT_BASIS_RELOAD_TEST_ONLY');
+    await tab('计划',false);
+    if(joint.r2.planS2){
+     const spatial=page.getByRole('region',{name:'当前计划空间资料',exact:true});
+     let spatialWrites=0;
+     const watchSpatialWrites=r=>{if(r.url().startsWith(origin+'/api/v1/manager/')&&r.method()!=='GET')spatialWrites++;};
+     page.on('request',watchSpatialWrites);
+     await spatial.getByText('当前边界版本与资料来源',{exact:true}).click();
+     const currentGeometry=await page.evaluate(p=>fetch(p).then(r=>r.json()),root+'/geometry');
+     const image=spatial.getByText(/最近有效影像：2025-11-03T00:00:00.000Z/);
+     await image.waitFor();
+     await spatial.getByText('Sentinel-2 边界版本：'+currentGeometry.geometry_updated_ts_ms+' · 最近完成检查：2025-11-05T12:00:00.000Z',{exact:true}).waitFor();
+     const reloadSpatial=async()=>{
+      const response=page.waitForResponse(r=>r.url()===origin+root+'/recorded-context'&&r.request().method()==='GET');
+      await spatial.getByRole('button',{name:'核对当前空间资料',exact:true}).click();
+      return (await response).json();
+     };
+     try{
+      joint.r2.planS2.revoke();
+      assert.equal((await reloadSpatial()).retained_s2_reference??null,null);
+      await spatial.getByText('未取得当前边界参考',{exact:true}).waitFor();
+      await image.waitFor({state:'hidden'});
+     }finally{joint.r2.planS2.restore();}
+     assert.ok((await reloadSpatial()).retained_s2_reference);
+     await image.waitFor();
+     page.off('request',watchSpatialWrites);
+     assert.equal(spatialWrites,0);
+     console.log('PASS PRODUCT_CURRENT_PLAN_S2_EXACT_BOUNDARY_REVOKE_NO_WRITE_TEST_ONLY');
+    }
     if(expected.production){await tab('计划');await page.getByText('计划版本与历史',{exact:true}).click();await page.getByText(/已保存生产目标：青贮玉米 · 45 t\/ha · 含水率 65%/).waitFor();console.log('PASS R2_Y1_Y2_INDEPENDENT_TARGETS_SELECTED_PROGRAM_AND_BASIS_WITHOUT_ECONOMICS_TEST_ONLY');}
     console.log('PASS R2_BROWSER_CROP_REVIEW_TO_PROGRAM_BASIS_TEST_ONLY');
     return {program,basis};
