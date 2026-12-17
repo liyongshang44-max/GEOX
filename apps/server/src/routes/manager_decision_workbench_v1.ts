@@ -629,10 +629,32 @@ readProductionEvidence:async(a,p,cutoff,selection,mode)=>{
        }catch(e){if(!(e instanceof ManagerAuthorityErrorV1))throw e;}
      }
    }
+   // Read-only review tasks. Never reinterpret a previous work or manager note as a new plan.
+   const review=(kind:string)=>{
+    const templates=sourceBoundTemplates.filter(t=>t.measure.kind===kind&&t.binding.science_candidate_id);
+    const active=productionMeasures.filter(x=>x.status==="CURRENT_VERSION_DRAFT"&&x.measure?.kind===kind);
+    const changed=scienceState==="SOURCE_CHANGED_REASSESSMENT_REQUIRED"||productionBasis?.seasonal_state==="SOURCE_CHANGED_REEVALUATION_REQUIRED";
+    const work=active.map(x=>{
+     const seed=x.resource_comparison?.seed_comparison;
+     const gap=seed?.actual_gap_seeds??null;
+     const stock=x.resource_comparison?.stock_comparison;
+     const reason=gap!==null&&gap>0?"SEED_SHORTFALL":
+      x.capacity_comparison?.status==="EXCEEDS_DECLARED_CAPACITY"?"WATER_CAPACITY":
+      stock?.status==="EXCEEDS_DECLARED_COUNT"?"DECLARED_STOCK_SHORTFALL":
+      x.resource_review.status==="RESOURCE_SOURCE_CHANGED"||x.resource_review.status==="RESOURCE_ANCHOR_CHANGED"?"RESOURCE_CHANGED":
+      kind==="SOWING"&&gap===null?"SEED_UNKNOWN":null;
+     return {work_fact_id:x.fact_id,window:x.window,reason,actual_gap_seeds:gap,
+      saved_resource:x.resource_review.saved_source_fact_id,current_resource:x.resource_review.current_source_fact_id,
+      review_basis:x.basis_fact_id!==basis?.fact_id&&templates.length>0};
+    });
+    return {kind,program_fact_id:p.fact_id,basis_fact_id:basis?.fact_id??null,
+     science:changed?"REASSESS":templates.length?"REVIEW_CANDIDATES":"UNASSESSED",
+     candidates:changed?[]:templates.map(t=>t.binding.science_candidate_id),work,action_authority:false};
+   };
    const phases=[
      {phase:"PREPARATION",objective:"ESTABLISH_FIELD_AND_PRODUCTION_BASIS",measures:[measure("VERIFY_ARABLE_AREA",areaStatus,refs(p.fact_id,land?.fact_id)),measure("REVIEW_HISTORICAL_PRODUCTION",historyStatus,refs(historical?.fact_id)),measure("REVIEW_SOIL_AND_SCIENTIFIC_BASIS",science?"REFERENCE_ONLY":"AWAITING_BASIS",refs(science?.basis_fact_id)),...candidateMeasures,...works.map(x=>({...measure(x.measure,x.effective_status==="MANAGER_FEEDBACK_RECORDED"?x.effective_status:x.status,refs(x.fact_id,x.program_fact_id,x.basis_fact_id,x.feedback?.fact_id,x.feedback?.successor_basis_fact_id),x.resource_need),feedback:x.feedback,reference_candidate_binding:x.reference_candidate_binding,manager_declared_window:x.window,window_semantics:x.window_semantics,expected_deliverable:x.expected_deliverable,responsible_party:x.responsible_party}))]},
-     {phase:"SOWING",objective:"PREPARE_SEED_AND_ESTABLISH_SOWING_CONDITIONS",measures:[measure("VERIFY_SEED_AND_LOT",seed?"DECLARATION_AVAILABLE_NOT_QUALIFIED":"AWAITING_SEED",refs(seed?v?.fact_id:null)),measure("ASSESS_SOWING_CONDITIONS","AWAITING_APPLICABLE_SCIENCE",refs(science?.basis_fact_id)),...declaredMeasures("SOWING")]},
-     {phase:"CROP_MANAGEMENT",objective:"ASSESS_NUTRITION_WATER_AND_CROP_CONDITIONS",measures:[measure("ASSESS_NUTRITION","AWAITING_APPLICABLE_SCIENCE",refs(science?.basis_fact_id)),measure("ASSESS_IRRIGATION_AND_SUPPLY",water?.declared_supply?.status==="CALCULATED_DECLARED_CAPACITY"?"DECLARED_CAPACITY_ONLY":"AWAITING_SUPPLY",refs(water?v?.fact_id:null,science?.basis_fact_id),{declared_capacity:water?.declared_supply??null,required:null,actual_available:null}),...declaredMeasures("CROP_MANAGEMENT")]},
+     {phase:"SOWING",reviews:[review("SOWING")],objective:"PREPARE_SEED_AND_ESTABLISH_SOWING_CONDITIONS",measures:[measure("VERIFY_SEED_AND_LOT",seed?"DECLARATION_AVAILABLE_NOT_QUALIFIED":"AWAITING_SEED",refs(seed?v?.fact_id:null)),measure("ASSESS_SOWING_CONDITIONS","AWAITING_APPLICABLE_SCIENCE",refs(science?.basis_fact_id)),...declaredMeasures("SOWING")]},
+     {phase:"CROP_MANAGEMENT",reviews:["BASE_FERTILIZATION","TOP_DRESSING","IRRIGATION"].map(review),objective:"ASSESS_NUTRITION_WATER_AND_CROP_CONDITIONS",measures:[measure("ASSESS_NUTRITION","AWAITING_APPLICABLE_SCIENCE",refs(science?.basis_fact_id)),measure("ASSESS_IRRIGATION_AND_SUPPLY",water?.declared_supply?.status==="CALCULATED_DECLARED_CAPACITY"?"DECLARED_CAPACITY_ONLY":"AWAITING_SUPPLY",refs(water?v?.fact_id:null,science?.basis_fact_id),{declared_capacity:water?.declared_supply??null,required:null,actual_available:null}),...declaredMeasures("CROP_MANAGEMENT")]},
      {phase:"HARVEST",objective:"ESTABLISH_HARVEST_TARGET_AND_MEASUREMENT_BASIS",measures:[measure("REVIEW_TARGET_AND_HARVEST_MEASUREMENT","AWAITING_ACTUAL_HARVEST",refs(p.fact_id,historical?.fact_id))]}
    ];
    current();
