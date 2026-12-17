@@ -31,7 +31,7 @@ const sameLand=(s:Scope,a:ManagerAuthorityV1)=>!!s&&landKeys.every(k=>s[k]===a[k
 const validDisplay=(d:Display|null,a:ManagerAuthorityV1):d is Display=>!!d&&sameLand(d.scope,a)&&id(d.scope.season_id)&&id(d.scope.zone_id)&&id(d.source_fact_ref)&&id(d.object_ref)&&/^sha256:[a-f0-9]{64}$/.test(d.object_hash)&&id(d.approval_ref)&&Number.isFinite(Date.parse(d.valid_until))&&Date.parse(d.valid_until)>Date.now()&&Date.parse(d.valid_until)<=Date.now()+60000;
 const sameDisplay=(a:Display,b:Display)=>a.approval_ref===b.approval_ref&&a.source_fact_ref===b.source_fact_ref&&a.object_ref===b.object_ref&&a.object_hash===b.object_hash&&landKeys.every(k=>a.scope[k]===b.scope[k])&&a.scope.season_id===b.scope.season_id&&a.scope.zone_id===b.scope.zone_id;
 const unavailable=(field_id:string,reason_code:string)=>({ok:true,field_id,status:'UNAVAILABLE',reason_code,action_authority:false});
-async function locationFor(pool:Pool,a:ManagerAuthorityV1,field_id:string){
+export async function locationFor(pool:Pool,a:ManagerAuthorityV1,field_id:string){
  let c:PoolClient|undefined;
  try{
   c=await pool.connect();await c.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');await c.query("SET LOCAL statement_timeout='5s'");
