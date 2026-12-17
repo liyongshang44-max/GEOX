@@ -41,7 +41,14 @@ export const managerProductionEvidenceSelectionV1=z.object({
  historical:z.array(z.object({season_id:id,fact_id:id}).strict()).max(8)
 }).strict().refine(x=>new Set(x.historical.map(h=>h.season_id)).size===x.historical.length);
 export type ManagerProductionEvidenceSelectionV1=z.infer<typeof managerProductionEvidenceSelectionV1>;
+export type ManagerWeatherTraceV1={
+ source:"OPEN_METEO_FORECAST_GRID";semantics:"MODEL_GRID_ESTIMATES_NOT_FIELD_OBSERVATIONS";
+ field_id:string;season_id:string;program_fact_id:string;boundary_version:string;boundary_sha256:string;
+ retrieved_at:string;from_utc:string;until_utc:string;result_sha256:string;
+ season_overlap:"OVERLAP"|"OUTSIDE"|"UNKNOWN";action_authority:false;
+};
 export type ManagerBasisSourcesV1={
+ weatherTrace?:(a:ManagerAuthorityV1,p:ProgramFactV1)=>Promise<ManagerWeatherTraceV1|null>;
  // Existing trusted source composition only; absent means no qualified inputs.
  readProductionScienceInputs?:ProductionScienceReaderV1;
  // Request-scoped authorized source reader; never supplied by a browser or a default grant.
@@ -202,6 +209,7 @@ export async function captureManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAu
   const loaded=soil&&config?.evaluateSoilAcidity&&soil.read.load?await soil.read.load(soil.selection,true):undefined;
   const soilReport=loaded?.metadata??(soil?await soil.read(soil.selection,true):undefined);
   const soilDiagnosis=loaded?await evaluateSoilDiagnosis(a,program,loaded,config):undefined;
+  const weather=await config?.weatherTrace?.(a,program);
   const completedClock=await c.query("SELECT clock_timestamp() AS now");
   decisionTime=new Date(completedClock.rows[0].now).toISOString();
   assertRegionalSoilContextTime(productionScience?.regional_soil_context,decisionTime);
@@ -236,6 +244,7 @@ export async function captureManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAu
     "NO_HISTORICAL_REPLAY","NO_ACTION_AUTHORITY",
   ];
   const basis={
+    ...(weather&&Date.parse(weather.retrieved_at)<=Date.parse(decisionTime)&&Date.parse(weather.until_utc)>Date.parse(decisionTime)?{weather_reference:weather}:{}),
     status:"PARTIAL" as const, decision_time:decisionTime,evidence_cutoff:decisionTime,
     program_id:program.payload.program_id,program_fact_id:program.fact_id,program_fact_occurred_at:program.occurred_at,
     program_source_hash:null,program_revision:program.payload.revision??null,
@@ -393,5 +402,10 @@ export async function readManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAutho
     if(digest(verified)!==digest(saved))throw new ProgramHoldV1(409,"PRODUCTION_SCIENCE_BASIS_IDENTITY_INVALID");
   }
   // Read the persisted snapshot itself, not a current Program/State/Forecast.
-  return {fact_id:String(row.fact_id),snapshot,basis:{...basis,manager_program_snapshot:managerProgramSnapshot}};
+  // Never replace a captured reference with a different or newly available forecast.
+  const {weather_reference:priorWeather,...stored}=basis;
+  const liveWeather=priorWeather?await config?.weatherTrace?.(a,exactProgram):null;
+  const weatherReadback=!priorWeather?{}:liveWeather&&digest(priorWeather)===digest(liveWeather)&&Date.parse(liveWeather.retrieved_at)<=Date.parse(basis.decision_time)
+    ?{weather_reference:liveWeather}:{weather_reference_status:"UNAVAILABLE_OR_CHANGED"};
+  return {fact_id:String(row.fact_id),snapshot,basis:{...stored,...weatherReadback,manager_program_snapshot:managerProgramSnapshot}};
 }

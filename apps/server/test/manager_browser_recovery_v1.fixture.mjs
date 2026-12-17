@@ -218,6 +218,20 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     joint.r2.weather.restore();
     await weather.getByRole('button',{name:'刷新天气资料',exact:true}).click();
     await weather.getByText(/来源：Open-Meteo/).waitFor();
+    for(const [reason,message,fault] of [["WEATHER_BOUNDARY_CHANGED","田块边界已变化，请重新打开田块。","FIELD_WEATHER_BOUNDARY_CHANGED"],["WEATHER_WINDOW_EXPIRED","预报时段已失效，请刷新天气资料。","FIELD_WEATHER_REFRESH_WINDOW_CHANGED"],["WEATHER_SERVICE_TEMPORARILY_UNAVAILABLE","天气服务暂不可用，请稍后刷新。","FIELD_WEATHER_PROVIDER_UNAVAILABLE"],["WEATHER_DATA_INCOMPLETE","天气资料不完整，请稍后刷新。","FIELD_WEATHER_WINDOW_INCOMPLETE"]]){
+     joint.r2.weather.fault(fault);
+     try{
+      const response=page.waitForResponse(r=>r.url()===url&&r.request().method()==='GET');
+      await weather.getByRole('button',{name:'刷新天气资料',exact:true}).click();
+      const data=await (await response).json();
+      assert.equal(data.reason_code,reason);assert.equal(data.weather,undefined);
+      await weather.getByText(message,{exact:true}).waitFor();
+      assert.equal(await weather.getByText('12.0 °C',{exact:true}).count(),0);
+     }finally{joint.r2.weather.restore();}
+     await weather.getByRole('button',{name:'刷新天气资料',exact:true}).click();
+     await weather.getByText('12.0 °C',{exact:true}).waitFor();
+    }
+    console.log('PASS P0_WEATHER_PUBLIC_REASON_CLEAR_RESTORE');
     console.log('PASS PRODUCT_NO_SEASON_FIELD_WEATHER_NATIVE_READ_AND_SOURCE_REVOKE_TEST_ONLY');
    }
    if(joint.r2.passiveWork){
@@ -572,6 +586,32 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     await page.reload();await enterField();
     await page.getByText('已找到上次保存的计划，未重复创建。',{exact:true}).waitFor();
     await page.getByText('已保存计划及当前版本的决策资料。科学或资源依据可能仍不完整。',{exact:true}).waitFor();
+    if(joint.r2.weather){
+     const ref=basis.basis.weather_reference;
+     assert.equal(ref.source,'OPEN_METEO_FORECAST_GRID');
+     assert.equal(ref.program_fact_id,program.fact_id);
+     assert.equal(ref.season_id,program.payload.season_id);
+     assert.equal(ref.field_id,field);
+     assert.equal(ref.action_authority,false);
+     assert.equal(ref.season_overlap,'OUTSIDE');
+     const readWeatherBasis=()=>page.evaluate(p=>fetch(p).then(r=>r.json()).then(x=>x.item.basis),root+'/decision-bases/'+basis.fact_id);
+     assert.deepEqual((await readWeatherBasis()).weather_reference,ref);
+     joint.r2.weather.revoke();
+     try{const hidden=await readWeatherBasis();assert.equal(hidden.weather_reference,undefined);assert.equal(hidden.weather_reference_status,'UNAVAILABLE_OR_CHANGED');}
+     finally{joint.r2.weather.restore();}
+     assert.deepEqual((await readWeatherBasis()).weather_reference,ref);
+     for(const change of [()=>joint.r2.weather.revise(),()=>joint.r2.weather.fault('FIELD_WEATHER_REFRESH_EXPIRED')]){
+      change();
+      try{
+       const changed=await readWeatherBasis();
+       assert.equal(changed.weather_reference,undefined);
+       assert.equal(changed.weather_reference_status,'UNAVAILABLE_OR_CHANGED');
+      }finally{joint.r2.weather.restore();}
+      assert.deepEqual((await readWeatherBasis()).weather_reference,ref);
+     }
+     console.log('PASS P0_GRID_BASIS_REVISION_EXPIRY_RESTORE');
+     console.log('PASS P0_GRID_BASIS_CAPTURE_REOPEN_REVOKE_RESTORE');
+    }
     const recoveredList=await page.evaluate(p=>fetch(p).then(r=>r.json()),root+'/programs');
     assert.equal(recoveredList.item.programs.filter(p=>p.payload.season_id===secondIntent.season_id).length,1);assert.equal(recoveredList.item.programs.find(p=>p.payload.season_id===secondIntent.season_id).payload.variety_code,'TEST_ONLY-CORN-VAR-01');
     assert.equal(recoveryWrites,0);page.off('request',observeRecovery);
@@ -972,10 +1012,39 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
        await sow.getByRole('button',{name:'取消',exact:true}).click();
        await sow.getByRole('button',{name:'确认候选工作草案',exact:true}).click();
       }
+      const originalPlan=await page.evaluate(p=>fetch(p).then(r=>r.json()).then(x=>x.item),programPath);
+      const checkOriginal=async()=>assert.deepEqual(await page.evaluate(p=>fetch(p).then(r=>r.json()).then(x=>x.item),programPath),originalPlan);
+      const plannedDay='2028-04-15';
+      await sow.getByLabel('经理安排开始日期',{exact:true}).fill(plannedDay);
+      await sow.getByLabel('经理安排结束日期',{exact:true}).fill(plannedDay);
       const saveReq=page.waitForRequest(r=>r.url()===origin+mp&&r.method()==='POST');
       const first=await receive('POST',mp,()=>sow.getByRole('button',{name:'保存候选工作草案',exact:true}).click());
       const body=(await saveReq).postDataJSON();assert.equal(first.draft.production_source_binding.production_evidence_sha256,autoBasis.basis.manager_production_evidence.result.input_sha256);assert.equal(first.draft.production_source_binding.seasonal_fact_id,selection.seasonal_fact_id);assert.deepEqual(first.draft.production_source_binding.history_refs,selection.historical);assert.equal(body.production_measure_template,'SOWING');assert.equal(body.planning_only,true);assert.equal(first.draft.need_source,'MANAGER_DECLARED_PRODUCTION_MEASURE');assert.equal(first.draft.production_source_binding.science_candidate_id,undefined);assert.equal(autoBasis.basis.manager_production_science.result.candidates.length,0);assert.equal(body.production_measure,undefined);assert.equal(body.basis_fact_id,autoBasis.fact_id);assert.equal(first.draft.production_measure.seed_rate_seeds_per_ha,null);assert.equal(first.draft.production_measure.depth_cm,null);
       const measures=plan.getByRole('region',{name:'已保存生产措施与反馈',exact:true});await measures.getByText('播种方案',{exact:true}).waitFor();await measures.getByText(/资源版本核对：/).waitFor();if(body.resource_source_fact_id){assert.equal(first.draft.resource_source_fact_id,body.resource_source_fact_id);assert.equal(first.draft.resource_anchor_field_id,body.resource_anchor_field_id);}await measures.getByText('精确措施依据与来源',{exact:true}).click();await measures.getByText('依据版本：'+autoBasis.fact_id+'；生产资料摘要：'+autoBasis.basis.manager_production_evidence.result.input_sha256,{exact:true}).waitFor();
+      assert.equal(first.draft.program_fact_id,originalPlan.fact_id);
+      assert.deepEqual(first.draft.declared_work_window,{start_date:plannedDay,end_date:plannedDay});
+      // Isolated response variation only. No weather source or decision fact is written.
+      const forecastUrl=origin+root+'/weather-context';
+      const weatherCard=spatial.getByRole('region',{name:'田块天气预报',exact:true});
+      const geometryNow=await page.evaluate(p=>fetch(p).then(r=>r.json()),root+'/geometry');
+      let rain=0,day=plannedDay;
+      const forecastResponse=route=>route.fulfill({json:{ok:true,field_id:field,action_authority:false,status:'AVAILABLE',
+       saved_boundary:{version:String(geometryNow.geometry_updated_ts_ms),sha256:geometryNow.derived_boundary_area.geometry_sha256},
+       weather:{source:'OPEN_METEO_FORECAST_GRID',semantics:'MODEL_GRID_ESTIMATES_NOT_FIELD_OBSERVATIONS',retrieved_at:day+'T00:00:00Z',
+        future:[{time_utc:day+'T01:00:00Z',temperature_c:12,precipitation_mm:rain}]}}});
+      await page.route(forecastUrl,forecastResponse);
+      const refreshForecast=async pattern=>{
+       await weatherCard.getByRole('button',{name:'刷新天气资料',exact:true}).click();
+       await weatherCard.getByText(pattern).waitFor({timeout:12000});
+      };
+      try{
+       await refreshForecast(/播种方案.*重叠时点未报降水/);
+       rain=5;await refreshForecast(/播种方案.*1 个预报时点显示降水/);
+       day='2028-04-16';await refreshForecast(/播种方案.*当前预报未覆盖该窗口/);
+       assert.equal(await weatherCard.getByText(/个预报时点显示降水/).count(),0);
+       await checkOriginal();
+       console.log('PASS FOP_BROWSER_ISOLATED_WEATHER_WINDOW_REVIEW_NO_RESCHEDULE');
+      }finally{await page.unroute(forecastUrl,forecastResponse);}
       if(reviewedPool){
        assert.equal(first.draft.resource_source_fact_id,reviewedPool.current.fact_id);
        const row=reviewedPool.current.intent.resources.find(r=>r.kind==='STOCK'&&r.implementation?.product_kind==='SEED');assert.ok(row);
@@ -987,6 +1056,8 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
        // The mounted O5 read loop must discover the resource change without a plan write or manual refresh.
        let planWrites=0;const watch=r=>{if(r.url()===origin+mp&&r.method()==='POST')planWrites++;};page.on('request',watch);
        try{await measures.getByText(/资源版本核对：资源资料版本已变化/).waitFor({timeout:25000});assert.equal(planWrites,0);}finally{page.off('request',watch);}
+       await plan.getByText(/2028-04-15.*资源版本已变化，请重新核对安排/).waitFor();
+       await checkOriginal();
        await measures.locator('article').filter({hasText:'负责人 待确定；资源 待核对'}).getByRole('button',{name:'按当前资源创建后继工作草案',exact:true}).click();
       }else await sow.getByRole('button',{name:'确认新的后继工作草案',exact:true}).click();
       await sow.getByLabel('资源安排说明（可选）',{exact:true}).fill('TEST_ONLY revised resource arrangement');
@@ -1053,6 +1124,9 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
       assert.equal(keyOf(updatedBasis.basis.manager_soil_report),keyOf(latest));
       const retainedOld=await page.evaluate(p=>fetch(p).then(r=>r.json()).then(x=>x.item),root+'/decision-bases/'+autoBasis.fact_id);
       assert.deepEqual(retainedOld,oldBasis);assert.equal(keyOf(retainedOld.basis.manager_soil_report),keyOf(corrected));
+      await checkOriginal();
+      assert.equal(updatedBasis.basis.program_fact_id,originalPlan.fact_id);
+      if(changedResourceFact)console.log('PASS FOP_BROWSER_ONE_PLAN_SYNTHETIC_WEATHER_NATIVE_RESOURCE_REPORT_REPLAY');
       console.log('PASS PRODUCT_O5_EXPLICIT_REPORT_CORRECTION_LIVE_PREVIEW_AND_EXACT_BASIS_TEST_ONLY');
       await tab('工作');await page.getByLabel('已保存资料工作',{exact:true}).selectOption(secondWork.fact_id);
      }

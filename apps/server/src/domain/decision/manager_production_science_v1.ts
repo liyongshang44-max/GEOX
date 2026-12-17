@@ -1,6 +1,6 @@
 // Consume ADR's byte-identical TEST_ONLY references. This module owns no
 // field applicability, source permission, model calibration or dispatch.
-import {computeManagerProductionScienceReferenceV1} from "../agronomy/manager-production-science-reference-v1.mjs";
+import {computeManagerProductionScienceReferenceV1,resolveManagerTable36Pin} from "../agronomy/manager-production-science-reference-v1.mjs";
 import {resolveGeoxNminMethodProfileV1} from "../agronomy/nl-maize-n-method-profiles-v1.mjs";
 import {digest} from "../field/soil_csv_p2_v1.js";
 import type {ManagerSoilReportReaderV1,ManagerSoilReportSelectionV1,ManagerConfirmedSoilReportRowV1} from "../field/manager_confirmed_soil_report_v1.js";
@@ -161,9 +161,18 @@ export function withDeclaredSoilScienceReaderV1(reader:ProductionScienceReaderV1
 
 export async function evaluateProductionScienceV1(a:ManagerAuthorityV1,p:ProgramFactV1,evidence:unknown,trace:unknown,reader?:ProductionScienceReaderV1,retained?:{selection:ScienceSourceSelectionV1|null;input_sha256:string;regional_soil_context?:RecordValue;regional_soil_context_sha256?:string},mode:"CAPTURE"|"REPLAY"|"CURRENT"=retained?"REPLAY":"CAPTURE"){
  // Never replace an old missing-source snapshot with a new source on replay.
- const resolved=mode==="REPLAY"&&retained?.selection===null?null:await reader?.(a,p,evidence,trace,mode,mode==="REPLAY"?retained?.selection??undefined:undefined)??null;
+ // A publication pin belongs to Basis, not to the external field-data reader.
+ const publicationRole="adr.cbgv.table36";
+ const replaySelection=mode==="REPLAY"?retained?.selection?.filter(x=>x.role!==publicationRole):undefined;
+ const resolved=mode==="REPLAY"&&retained?.selection===null?null:await reader?.(a,p,evidence,trace,mode,replaySelection)??null;
  if(retained?.selection&&!resolved)fail();
- const selection=resolved?validateSelection(resolved.selection):null;
+ if(resolved?.selection.some(r=>r.role===publicationRole))fail();
+ const pkSite=resolved?.inputs?.phosphorus_potassium?.site;
+ const replayLegacy=mode==="REPLAY"&&!retained?.selection?.some(x=>x.role===publicationRole);
+ const tablePin=replayLegacy?null:resolveManagerTable36Pin(pkSite,p.payload.crop_code,(evidence as RecordValue)?.product_type);
+ if(!replayLegacy&&pkSite?.source_catalog_version==="GEOX_PRODUCTION_KNOWLEDGE_CATALOG_V2"&&
+    pkSite.reference_applicability==="NL_MAIZE_PK_METHOD_CONFIRMED"&&!tablePin)fail();
+ const selection=resolved?validateSelection(tablePin?[...resolved.selection,tablePin]:resolved.selection):null;
  if(retained&&digest(selection)!==digest(retained.selection))fail();
  const inputs:Inputs={...(resolved?.inputs??{})};
  if(mode==="REPLAY"&&retained?.regional_soil_context&&!retained.selection)fail();
@@ -184,7 +193,7 @@ export async function evaluateProductionScienceV1(a:ManagerAuthorityV1,p:Program
  // SoilGrids object is persisted as a model-only context, never as an input
  // parameter or a substitute for measured root-zone support.
  const {regional_soil_context:regionalSoilContext,...agronomyInputs}=inputs;
- const result=computeManagerProductionScienceReferenceV1(p,e,{...agronomyInputs,irrigation:agronomyInputs.irrigation??{scope:mcft?.scope,context:null}});
+ const result=computeManagerProductionScienceReferenceV1(p,e,{...agronomyInputs,irrigation:agronomyInputs.irrigation??{scope:mcft?.scope,context:null}},tablePin);
  const saved={selection,input_sha256,result,result_sha256:digest(result),
   ...(regionalSoilContext?{regional_soil_context:regionalSoilContext,regional_soil_context_sha256:digest(regionalSoilContext)}:{})};
  resolved?.assertCurrent();

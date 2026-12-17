@@ -1,3 +1,5 @@
+import {currentSowingWindows} from '../src/routes/manager_decision_workbench_v1.js';
+import {resolveGeoxProductionKnowledgeV2} from '../src/domain/agronomy/manager-production-science-source-catalog-v1.mjs';
 import {createHash as scienceHash} from 'node:crypto';
 import {evaluateMaizeIrrigationReferenceV1} from '../src/domain/agronomy/maize-irrigation-reference-v1.mjs';
 import {evaluatePreseasonSoilAcidityV1} from '../src/domain/agronomy/preseason-soil-acidity-v1.mjs';
@@ -196,10 +198,17 @@ let regionalBoundarySnapshot:{geometry:any;updated_ts_ms:string}|null=null;
   const sampled_at=sampleTimeByEpoch.get(scienceEpoch)!;
   const irScope={...scope,season_id,zone_id:'science-fixture-zone'},ref=(id:string)=>({ref:'science-'+scienceEpoch+'-'+id,hash:sh([scienceEpoch,id])});
   const end=new Date(Date.parse(cutoff)+86400000).toISOString(),support=ref('hydraulic');
+  // Epoch 1 retains the earlier unpinned reader. Epoch 2 uses the real
+  // publisher catalog with isolated, independently scoped synthetic inputs.
+  const pkCatalog=resolveGeoxProductionKnowledgeV2({country_code:'NL',crop_code:'CORN',product_type:'GRAIN_MAIZE'});
+  const pkRoute=pkCatalog.routes.phosphorus_potassium;
+  const pkSource=scienceEpoch===2?{source_catalog_version:pkCatalog.catalog_version,source_id:pkRoute.source_id,
+   source_version:pkRoute.source_version,source_rights_status:pkRoute.source_rights,
+   source_attribution:pkRoute.source_attribution,source_manifest_sha256:pkRoute.source_manifest_sha256}:{};
   const inputs={
     sowing:{site:mk('sowing-site',{region:'NL',reference_applicability:'REFERENCE_DOMAIN_MATCHED',season_start_date:wrongScienceSeason?'2027-04-01':'2028-04-01',season_end_date:wrongScienceSeason?'2027-10-01':'2028-10-01',texture:'HEAVY_CLAY_LOAM'}),conditions:[]},
     nitrogen:{site:mk('n-site',{region:'NL',reference_applicability:'MAIZE_BROADCAST_REFERENCE_CONFIRMED'}),stage:mk('n-stage',{phase:'PRE_SOWING'}),history:mk('n-history',{prior_slurry_m3_ha_year:50,representative_history:true}),soil:mk('n-soil',{analyte:'NMIN_N',unit:'kg_N/ha',depth_top_cm:0,depth_bottom_cm:30,value:scienceEpoch===1?40:60,sampled_at,timing_support:'SHORTLY_BEFORE_SOWING',representative:true}),credits:mk('n-credits',{basis:'BROADCAST_EQUIVALENT_EFFECTIVE_N_KG_HA',excludes_sampled_n:true,complete:true,residual_n_kg_ha:10,other_committed_effective_n_kg_ha:20}),fertilizer:mk('n-label',{product_label:'TEST_ONLY 27% N',form:'MINERAL_SINGLE_N',n_mass_pct:27,p2o5_mass_pct:0,k2o_mass_pct:0,effective_n_fraction:1})},
-    phosphorus_potassium:{site:mk('pk-site',{region:'NL',reference_applicability:'NL_MAIZE_PK_METHOD_CONFIRMED'}),soil:mk('pk-soil',{representative:true,depth_top_cm:0,depth_bottom_cm:10,sampled_at,p_al:{method:'P_AL',unit:'mg_P2O5/100g_dry_soil',value:30},p_cacl2:{method:'P_CACL2',unit:'mg_P/kg_dry_soil',value:scienceEpoch===1?1:3},k_cacl2:{method:'K_CACL2',unit:'mg_K/kg_dry_soil',value:60}}),inputs:mk('pk-inputs',{complete:true,broadcast_p2o5_kg_ha:0,row_p2o5_kg_ha:5,total_row_n_kg_ha:20,committed_k2o_kg_ha:10}),p_fertilizer:mk('p-label',{product_label:'TEST_ONLY 46% P2O5',p2o5_mass_pct:46,n_mass_pct:0,k2o_mass_pct:0})},
+    phosphorus_potassium:{site:mk('pk-site',{...pkSource,region:'NL',reference_applicability:'NL_MAIZE_PK_METHOD_CONFIRMED'}),soil:mk('pk-soil',{representative:true,depth_top_cm:0,depth_bottom_cm:10,sampled_at,p_al:{method:'P_AL',unit:'mg_P2O5/100g_dry_soil',value:scienceEpoch===1?30:25},p_cacl2:{method:'P_CACL2',unit:'mg_P/kg_dry_soil',value:scienceEpoch===1?1:4},k_cacl2:{method:'K_CACL2',unit:'mg_K/kg_dry_soil',value:60}}),inputs:mk('pk-inputs',{complete:true,broadcast_p2o5_kg_ha:0,row_p2o5_kg_ha:5,total_row_n_kg_ha:20,committed_k2o_kg_ha:10}),p_fertilizer:mk('p-label',{product_label:'TEST_ONLY 46% P2O5',p2o5_mass_pct:46,n_mass_pct:0,k2o_mass_pct:0})},
     // Synthetic separate root-zone reference scenario, not a real stage or forecast for this future plan.
     irrigation:{scope:irScope,context:{scope:irScope,program_fact_id:program.fact_id,science_reference_applicability:'FAO56_STANDARD_REFERENCE_MATCHED',evidence_kind:'ISOLATED_FIXTURE',state_ref:ref('state'),forecast_ref:ref('forecast'),hydraulic_support_ref:support,issued_at:cutoff,valid_until:end,depletion_semantics:'DEPLETION_FROM_FIELD_CAPACITY_MM',capacity_semantics:'FC_MINUS_PWP_TOTAL_AVAILABLE_WATER_MM',taw_mm:120,root_depth_cm:100,daily_points:[{scope:irScope,day_start:cutoff,day_end:end,hydraulic_support_hash:support.hash,stage_ref:ref('stage-mid'),kc_ref:ref('kc-mid'),et0_ref:ref('et0-day'),depletion_ref:ref('depletion-day'),stage_status:'RESOLVED',stage_code:'MID_SEASON',stage_valid_from:cutoff,stage_valid_until:end,et0_semantics:'FAO56_GRASS_PM_DAILY_MM',kc_semantics:'RESOLVED_STAGE_SINGLE_CROP_COEFFICIENT',depletion_time_role:'END_OF_DAY_NO_ACTION_FORECAST',et0_mm_day:5,kc:1.2,depletion_mm:scienceEpoch===1?70:50}]}}
   };
@@ -1185,6 +1194,24 @@ let regionalBoundarySnapshot:{geometry:any;updated_ts_ms:string}|null=null;
  const evaluated=await req('POST',w2Path+'/decision-bases',{...cmd,request_id:'o5-adr-three-reference',production_evidence:{seasonal_fact_id:scienceSeed.json().item.fact_id,historical:[]}});
  assert.equal(evaluated.statusCode,200,evaluated.body);const sb=evaluated.json().item,sc=sb.basis.manager_production_science;
  assert.equal(sc.result.results.sowing.measure.seed_rate_seeds_per_ha,87500);assert.equal(sc.result.results.sowing.measure.depth_cm,3.5);assert.equal(sc.result.results.sowing.candidate_windows.length,0);
+ {
+  // Synthetic ADR response for the projection only. The saved basis remains unchanged.
+  const base=sc.result.results.sowing,scope={...base.scope,season_id:base.season_id};
+  const now=Date.parse('2028-04-10T00:00:00.000Z');
+  const early={start:'2028-04-10T08:00:00.000Z',end:'2028-04-10T12:00:00.000Z',condition_fact_id:'test-1',evidence_kind:'FIELD_FORECAST',status:'CONDITIONAL_REFERENCE_WINDOW'};
+  const later={...early,start:'2028-04-11T08:00:00.000Z',end:'2028-04-11T12:00:00.000Z',condition_fact_id:'test-2'};
+  const project=(windows:unknown[],at=now,patch={})=>currentSowingWindows({...base,decision_cutoff:new Date(now).toISOString(),sowing_readiness:'CONDITIONAL_WINDOW_AVAILABLE',candidate_windows:windows,...patch},scope,base.program_fact_id,'2028-04-01','2028-10-01',at);
+  assert.deepEqual(project([later,early]),[early,later]);
+  assert.deepEqual(project([later]),[later]);
+  assert.deepEqual(project([early,later],Date.parse(early.end)),[later]);
+  assert.deepEqual(project([early],now,{scope:{...scope,field_id:'other'}}),[]);
+  assert.deepEqual(project([early],now,{program_fact_id:'old'}),[]);
+  assert.deepEqual(project([early],now,{season_id:'other'}),[]);
+  assert.deepEqual(project([{...early,evidence_kind:'ISOLATED_FIXTURE'}]),[]);
+  assert.deepEqual(project([{...early,end:'2028-04-15T12:00:00.000Z'}]),[]);
+  assert.deepEqual(project([]),[]);
+  proof('FOP_CONDITIONAL_WINDOW_PROJECTION_SCOPE_EXPIRY_TEST_ONLY');
+ }
  assert.equal(sc.result.results.nitrogen.candidate.effective_n_kg_ha,110);assert.equal(sc.result.results.nitrogen.candidate.product_rate_kg_ha,407.407407);assert.equal(sc.result.results.nitrogen.phosphorus,null);assert.equal(sc.result.results.irrigation.status,'NOT_EVALUATED');assert.equal(sc.result.results.irrigation.gross_depth_mm,null);
  const scientificPlan=await req('GET',o5path);assert.equal(scientificPlan.statusCode,200,scientificPlan.body);
  assert.equal(scientificPlan.json().item.production_plan.sources.production_science.result_sha256,sc.result_sha256);
@@ -1423,11 +1450,43 @@ let regionalBoundarySnapshot:{geometry:any;updated_ts_ms:string}|null=null;
  assert.equal((await admin.query("SELECT count(*)::int AS n FROM public.facts")).rows[0].n,priorFacts);
  const pinned=await req('POST',sharedPlanPath+'/production-measures',{request_id:'fop-resource-pinned',expected_program_fact_id:plan.fact_id,basis_fact_id:sowingMeasure.basis_fact_id,reason:'TEST_ONLY pin current shared resource version',responsible_party:null,production_measure:sowingMeasure.measure,declared_work_window:{start_date:'2028-04-01',end_date:'2028-10-01'},resource_anchor_field_id:f,resource_source_fact_id:matched.json().item.fact_id});assert.equal(pinned.statusCode,200,pinned.body);
  assert.equal(pinned.json().item.draft.resource_anchor_field_id,f);assert.equal(pinned.json().item.draft.resource_source_fact_id,matched.json().item.fact_id);
- const changedAsset=await req('POST',shared,{...matching,request_id:'shared-resource-change-after-work',expected_fact_id:matched.json().item.fact_id,correction_reason:'TEST_ONLY inventory count correction',resources:matching.resources.map((x:any)=>x.resource_id==='seed-pack'?{...x,quantity:3}:x)});assert.equal(changedAsset.statusCode,200,changedAsset.body);
+ const exportBalance={confirmed:true,source_ref:'TEST_ONLY stock export',version:'v1',as_of:'2026-01-01',valid_until:'2028-10-01',
+  lot_ref:seedSource.lot_code,crop_code:seedSource.crop_code,variety_name:seedSource.variety_name,label_version:seedSource.label_version,
+  basis:'OPENING',unit:'bag',seeds_per_bag:50000,quantity:5,reserved:1,consumed:1,unavailable:1};
+ const withBalance=(b:unknown)=>matching.resources.map((x:any)=>x.resource_id==='seed-pack'?{...x,quantity:3,seed_balance:b}:x);
+ for(const bad of [{confirmed:false},{reserved:null},{lot_ref:'wrong-lot'},{reserved:6},{unit:'kg'},{seeds_per_bag:1}]){
+  const invalid=await req('POST',shared,{...matching,request_id:'invalid-balance',expected_fact_id:matched.json().item.fact_id,resources:withBalance({...exportBalance,...bad})});
+  assert.equal(invalid.statusCode,400,invalid.body);
+ }
+ const changedAsset=await req('POST',shared,{...matching,request_id:'shared-resource-change-after-work',expected_fact_id:matched.json().item.fact_id,correction_reason:'TEST_ONLY inventory count correction',resources:withBalance(exportBalance)});assert.equal(changedAsset.statusCode,200,changedAsset.body);
  const changedPlan=await req('GET',planUrl);assert.equal(changedPlan.statusCode,200,changedPlan.body);
  const staleSourceAttempt=await req('POST',sharedPlanPath+'/production-measures',{request_id:'fop-resource-stale-source',expected_program_fact_id:plan.fact_id,basis_fact_id:sowingMeasure.basis_fact_id,reason:'TEST_ONLY stale Asset reference rejected',responsible_party:null,production_measure:sowingMeasure.measure,declared_work_window:{start_date:'2028-04-01',end_date:'2028-10-01'},resource_anchor_field_id:f,resource_source_fact_id:matched.json().item.fact_id});assert.equal(staleSourceAttempt.statusCode,409);assert.match(staleSourceAttempt.body,/WORK_RESOURCE_SOURCE_CHANGED/);
  const changedMeasures=changedPlan.json().item.production_plan.production_measures;
  const pinnedRead=changedMeasures.find((x:any)=>x.fact_id===pinned.json().item.fact_id);assert.equal(pinnedRead.resource_review.status,'RESOURCE_SOURCE_CHANGED');assert.equal(pinnedRead.resource_comparison.seed_comparison.declared_count_seeds,150000);
+ const seedReview=(v:any)=>v.phases.find((ph:any)=>ph.phase==='SOWING').reviews[0];
+ const beforeSeed=seedReview(consumed.json().item.production_plan);
+ const afterSeed=seedReview(changedPlan.json().item.production_plan);
+ assert.equal(beforeSeed.program_fact_id,afterSeed.program_fact_id);
+ assert.equal(beforeSeed.work.find((w:any)=>w.work_fact_id===sowingMeasure.fact_id).reason,'SEED_UNKNOWN');
+ const affected=afterSeed.work.find((w:any)=>w.work_fact_id===pinnedRead.fact_id);
+ assert.equal(affected.reason,'SEED_SHORTFALL');assert.equal(affected.actual_gap_seeds,6900000);
+ assert.equal(affected.saved_resource,matched.json().item.fact_id);assert.equal(affected.current_resource,changedAsset.json().item.fact_id);
+ console.log('FOP_RESOURCE_REVIEW_SAME_PLAN_PASS');
+ const netComparison=pinnedRead.resource_comparison.seed_comparison;
+ assert.equal(netComparison.actual_available_seeds,100000);
+ assert.equal(netComparison.actual_gap_seeds,6900000);
+ assert.equal(netComparison.consumed_seeds,50000);
+ assert.equal(netComparison.reserved_seeds,50000);
+ assert.equal(netComparison.inventory_evidence.version,'v1');
+ assert.equal(pinnedRead.resource_comparison.source_fact_id,changedAsset.json().item.fact_id);
+ const reused=await req('POST',shared,{...matching,request_id:'reused-balance',expected_fact_id:changedAsset.json().item.fact_id,resources:withBalance({...exportBalance,consumed:2})});
+ assert.equal(reused.statusCode,409,reused.body);
+ const currentBalanceRead=await req('GET',shared);
+ assert.equal(currentBalanceRead.statusCode,200,currentBalanceRead.body);
+ const currentBalanceRow=currentBalanceRead.json().item.implementation_inputs.resources.find((r:any)=>r.resource_id==='seed-pack');
+ assert.equal(currentBalanceRow.seed_evidence.sha256,netComparison.inventory_evidence.sha256);
+ assert.equal(currentBalanceRow.availability_verification,'MANAGER_CONFIRMED_EXPORT');
+ assert.deepEqual(currentBalanceRow.actual_available_quantity,{quantity:100000,unit:'seed'});
  const nextPinned=await req('POST',sharedPlanPath+'/production-measures',{request_id:'fop-resource-successor',expected_program_fact_id:plan.fact_id,basis_fact_id:sowingMeasure.basis_fact_id,reason:'TEST_ONLY replan against current Asset version',responsible_party:null,production_measure:sowingMeasure.measure,declared_work_window:{start_date:'2028-04-01',end_date:'2028-10-01'},resource_anchor_field_id:f,resource_source_fact_id:changedAsset.json().item.fact_id});assert.equal(nextPinned.statusCode,200,nextPinned.body);
  const resourceFeedback=await req('POST',sharedPlanPath+'/production-measures/'+pinned.json().item.fact_id+'/feedback',{successor_work_fact_id:nextPinned.json().item.fact_id,decision:'REVISE',reason:'TEST_ONLY resource source version changed',manager_reported_result:'Recompared current declared seed stock; actual availability not verified.'});assert.equal(resourceFeedback.statusCode,200,resourceFeedback.body);
  assert.equal(resourceFeedback.json().item.feedback.resource_source_fact_id,changedAsset.json().item.fact_id);
@@ -1593,7 +1652,15 @@ let regionalBoundarySnapshot:{geometry:any;updated_ts_ms:string}|null=null;
  assert.equal((await admin.query('SELECT count(*)::int AS n FROM public.facts')).rows[0].n,beforeUpdatePreview);
  assert.deepEqual((await req('GET',oldPath)).json().item,a);
  const b=await capture('science-basis-v2',seedB),changed=b.basis.manager_production_science.result;
- assert.equal(changed.results.sowing.measure.seed_rate_seeds_per_ha,82500);assert.equal(changed.results.nitrogen.candidate.product_rate_kg_ha,333.333333);assert.equal(changed.results.phosphorus_potassium.phosphorus.candidate.product_rate_kg_ha,28.26087);assert.equal(changed.results.irrigation.candidate_work.length,0);
+ assert.equal(changed.results.sowing.measure.seed_rate_seeds_per_ha,82500);assert.equal(changed.results.nitrogen.candidate.product_rate_kg_ha,333.333333);assert.equal(changed.results.phosphorus_potassium.phosphorus.candidate.product_rate_kg_ha,19.565217);assert.equal(changed.results.irrigation.candidate_work.length,0);
+ const publication=b.basis.manager_production_science.selection.find((x:any)=>x.role==='adr.cbgv.table36');
+ assert.equal(publication.ref,'CBGV-MAIZE-PK-2024@2024-table36-r1');
+ assert.equal(a.basis.manager_production_science.selection.some((x:any)=>x.role==='adr.cbgv.table36'),false);
+ const pkResult=changed.results.phosphorus_potassium;
+ assert.match(pkResult.source.attribution,/Commissie Bemesting/);
+ assert.equal(pkResult.source.table_sha256,pkResult.source_parameters_sha256);
+ assert.equal(pkResult.phosphorus.row_reference_no_broadcast_kg_p2o5_ha,14);
+ assert.equal(pkResult.phosphorus.candidate.p2o5_kg_ha,9);
  assert.notEqual(changed.result_sha256,science.result_sha256);assert.deepEqual((await req('GET',oldPath)).json().item,a);
  const sb=await save(b,'SOWING','SOWING_REFERENCE','science-sowing-b'),nb=await save(b,'BASE_FERTILIZATION','N_BASE_REFERENCE','science-n-b'),pb=await save(b,'BASE_FERTILIZATION','P_BASE_REFERENCE','science-p-b');
  for(const [before,after] of [[sa,sb],[na,nb],[pa,pb]]){
@@ -1601,16 +1668,25 @@ let regionalBoundarySnapshot:{geometry:any;updated_ts_ms:string}|null=null;
    const response=await req('POST',fp,{successor_work_fact_id:after.fact_id,decision:'REVISE',reason:'TEST_ONLY source correction changed calculated rate',manager_reported_result:'TEST_ONLY manager declaration only'});assert.equal(response.statusCode,200,response.body);
    assert.equal((await req('GET',fp)).statusCode,200);
  }
+ assert.deepEqual((await req('GET',bp+'/'+b.fact_id)).json().item,b);
+ assert.deepEqual((await req('GET',oldPath)).json().item,a);
+ assert.equal(pb.draft.production_measure.product_rate_kg_per_ha,19.565217);
  const currentPlan=await req('GET',previewUrl);assert.equal(currentPlan.statusCode,200,currentPlan.body);
  const view=currentPlan.json().item.production_plan;assert.equal(view.science_reference.result.result_sha256,changed.result_sha256);
  assert.deepEqual(view.sources.current_science_preview.science_selection,b.basis.manager_production_science.selection);
  assert.equal(view.sources.production_basis.science_state,'MATCHES_CURRENT');
+ const decisions=view.phases.flatMap((ph:any)=>ph.reviews??[]);
+ assert.deepEqual(decisions.find((d:any)=>d.kind==='SOWING').candidates,['SOWING_REFERENCE']);
+ assert.equal(decisions.find((d:any)=>d.kind==='BASE_FERTILIZATION').candidates.length,2);
+ assert.equal(decisions.find((d:any)=>d.kind==='IRRIGATION').science,'UNASSESSED');
+ assert.ok(decisions.every((d:any)=>d.program_fact_id===plan.fact_id&&!d.action_authority));
+ console.log('FOP_SCIENCE_REVIEW_SAME_PLAN_PASS');
  assert.equal(view.source_bound_measure_templates.length,3);
  assert.deepEqual(view.planning_only_drafts,[]);
  assert.equal((await req('POST',mp,{request_id:'science-reject-planning-bypass',expected_program_fact_id:plan.fact_id,basis_fact_id:view.sources.production_basis.basis_fact_id,reason:'TEST_ONLY forbid downgrade',responsible_party:null,production_measure_template:'SOWING',planning_only:true})).statusCode,409);
  assert.ok(view.source_bound_measure_templates.some((x:any)=>x.binding.science_candidate_id==='SOWING_REFERENCE'&&x.measure.seed_rate_seeds_per_ha===82500));
  assert.ok(view.source_bound_measure_templates.some((x:any)=>x.binding.science_candidate_id==='N_BASE_REFERENCE'&&x.measure.product_rate_kg_per_ha===333.333333));
- assert.ok(view.source_bound_measure_templates.some((x:any)=>x.binding.science_candidate_id==='P_BASE_REFERENCE'&&x.measure.product_rate_kg_per_ha===28.26087));
+ assert.ok(view.source_bound_measure_templates.some((x:any)=>x.binding.science_candidate_id==='P_BASE_REFERENCE'&&x.measure.product_rate_kg_per_ha===19.565217));
  assert.ok(!view.science_reference.result.candidates.some((x:any)=>x.candidate_id==='IRRIGATION_REVIEW'));
  assert.ok(!view.source_bound_measure_templates.some((x:any)=>x.measure.kind==='IRRIGATION'));
  for(const [before,after] of [[sa,sb],[na,nb],[pa,pb]]){

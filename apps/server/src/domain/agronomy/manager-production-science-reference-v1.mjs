@@ -2,20 +2,35 @@ import {createHash} from 'node:crypto';
 import {evaluateNlGrainMaizeSowingV1} from './nl-grain-maize-sowing-v1.mjs';
 import {evaluateMaizeIrrigationReferenceV1} from './maize-irrigation-reference-v1.mjs';
 import {evaluateNlMaizeNReferenceV1} from './nl-maize-n-reference-v1.mjs';
-import {evaluateNlMaizePKReferenceV1} from './nl-maize-pk-reference-v1.mjs';
+import {cbgvTable36Pin,evaluateNlMaizePKReferenceV1} from './nl-maize-pk-reference-v1.mjs';
 import {GEOX_PRODUCTION_KNOWLEDGE_CATALOG_VERSION,GEOX_PRODUCTION_KNOWLEDGE_CATALOG_VERSION_V2,resolveGeoxProductionKnowledgeV1,resolveGeoxProductionKnowledgeV2} from './manager-production-science-source-catalog-v1.mjs';
 const canonical=v=>v===null||typeof v!=='object'?JSON.stringify(v):Array.isArray(v)?'['+v.map(canonical).join(',')+']':'{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+canonical(v[k])).join(',')+'}';
 const digest=v=>createHash('sha256').update(canonical(v)).digest('hex');
 const versions=Object.freeze({sowing:'ADR#241/c3bb3f79969a6b3949c2b7b9fbeb4065bd577989',irrigation:'ADR#242/e143403b49929b3e2f97dfc862bc35a74b183edd',nitrogen:'ADR#243/01e5a8892dd021e2b3e5138c6e3fb7552679a625',phosphorus_potassium:'ADR#244/32fc5b6d552efdf90d0f082fe470c6e7681f44d1'});
 // Only called with independent server-resolved source records from the existing
 // Manager Basis composition. No authorization is inferred from these values.
-export function computeManagerProductionScienceReferenceV1(program,evidence,inputs){
+// Bind publisher evidence only after independent site approval. Neither an
+// NL country hint nor the retained geography-only archive grants eligibility.
+export function resolveManagerTable36Pin(site,crop_code,product_type){
+ if(site?.region!=='NL'||site.reference_applicability!=='NL_MAIZE_PK_METHOD_CONFIRMED'||
+    site.source_catalog_version!==GEOX_PRODUCTION_KNOWLEDGE_CATALOG_VERSION_V2)return null;
+ const route=resolveGeoxProductionKnowledgeV2({country_code:site.region,
+  agricultural_region_code:site.agricultural_region_code,agricultural_region_name:site.agricultural_region_name,
+  crop_code,product_type}).routes.phosphorus_potassium;
+ if(!route.source_id||route.source_rights!=='ADVICE_REUSE_ALLOWED_WITH_ATTRIBUTION'||
+    site.source_rights_status!==route.source_rights||site.source_id!==route.source_id||
+    site.source_version!==route.source_version||site.source_manifest_sha256!==route.source_manifest_sha256||
+    site.source_attribution!==route.source_attribution)return null;
+ return cbgvTable36Pin;
+}
+
+export function computeManagerProductionScienceReferenceV1(program,evidence,inputs,tablePin=null){
  const common={test_only:true,program,evidence};
  const s=inputs?.sowing??{},n=inputs?.nitrogen??{},pk=inputs?.phosphorus_potassium??{},i=inputs?.irrigation??{};
  const results={
   sowing:evaluateNlGrainMaizeSowingV1({...s,...common}),
   nitrogen:evaluateNlMaizeNReferenceV1({...n,...common}),
-  phosphorus_potassium:evaluateNlMaizePKReferenceV1({...pk,...common}),
+  phosphorus_potassium:evaluateNlMaizePKReferenceV1({...pk,...common},tablePin),
   irrigation:evaluateMaizeIrrigationReferenceV1({test_only:true,program,scope:i.scope,decision_cutoff:evidence.decision_cutoff,context:i.context})
  };
  const candidates=[],area=program.payload.targets?.planned_area_ha??null;

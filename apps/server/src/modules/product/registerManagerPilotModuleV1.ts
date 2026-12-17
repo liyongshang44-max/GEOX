@@ -56,7 +56,7 @@ export function registerManagerPilotModuleV1(app: FastifyInstance, pool: Pool, c
     registerManagerFieldResourcesV1(app,pool,authority);
     registerManagerProductionInputsV1(app,pool,authority);
     if(config.r2PassiveFieldWork==='TEST_ONLY')registerManagerFieldWorkRecordsV1(app,pool,authority);
-    registerManagerDecisionWorkbenchV1(app,pool,authority,config.r2BasisSources,config.customerNativeTwin);
+    registerManagerDecisionWorkbenchV1(app,pool,authority,config.r2BasisSources,config.customerNativeTwin,config.r2FieldWeather);
     registerManagerRecordedFieldContextV1(app,pool,authority,config.r2RecordedContext);
     if(config.r2FieldWeather?.boundWeatherGrid)registerManagerFieldObserveContextV1(app,pool,authority,config.r2FieldWeather);
   }

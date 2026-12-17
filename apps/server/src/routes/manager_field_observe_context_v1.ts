@@ -31,7 +31,21 @@ const sameLand=(s:Scope,a:ManagerAuthorityV1)=>!!s&&landKeys.every(k=>s[k]===a[k
 const validDisplay=(d:Display|null,a:ManagerAuthorityV1):d is Display=>!!d&&sameLand(d.scope,a)&&id(d.scope.season_id)&&id(d.scope.zone_id)&&id(d.source_fact_ref)&&id(d.object_ref)&&/^sha256:[a-f0-9]{64}$/.test(d.object_hash)&&id(d.approval_ref)&&Number.isFinite(Date.parse(d.valid_until))&&Date.parse(d.valid_until)>Date.now()&&Date.parse(d.valid_until)<=Date.now()+60000;
 const sameDisplay=(a:Display,b:Display)=>a.approval_ref===b.approval_ref&&a.source_fact_ref===b.source_fact_ref&&a.object_ref===b.object_ref&&a.object_hash===b.object_hash&&landKeys.every(k=>a.scope[k]===b.scope[k])&&a.scope.season_id===b.scope.season_id&&a.scope.zone_id===b.scope.zone_id;
 const unavailable=(field_id:string,reason_code:string)=>({ok:true,field_id,status:'UNAVAILABLE',reason_code,action_authority:false});
-async function locationFor(pool:Pool,a:ManagerAuthorityV1,field_id:string){
+function publicWeatherFailure(error:unknown){
+ const code=error instanceof Error?error.message:'';
+ switch(code){
+  case 'FIELD_WEATHER_BOUNDARY_CHANGED':return 'WEATHER_BOUNDARY_CHANGED';
+  case 'FIELD_WEATHER_REFRESH_EXPIRED':
+  case 'FIELD_WEATHER_REFRESH_WINDOW_CHANGED':return 'WEATHER_WINDOW_EXPIRED';
+  case 'FIELD_WEATHER_PROVIDER_UNAVAILABLE':
+  case 'FIELD_WEATHER_REFRESH_COOLDOWN':return 'WEATHER_SERVICE_TEMPORARILY_UNAVAILABLE';
+  case 'FIELD_WEATHER_PROVIDER_CONTRACT':
+  case 'FIELD_WEATHER_TIME_INVALID':
+  case 'FIELD_WEATHER_WINDOW_INCOMPLETE':return 'WEATHER_DATA_INCOMPLETE';
+  default:return 'WEATHER_PROVIDER_UNAVAILABLE_OR_INCOMPLETE';
+ }
+}
+export async function locationFor(pool:Pool,a:ManagerAuthorityV1,field_id:string){
  let c:PoolClient|undefined;
  try{
   c=await pool.connect();await c.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');await c.query("SET LOCAL statement_timeout='5s'");
@@ -75,7 +89,7 @@ export function registerManagerFieldObserveContextV1(app:FastifyInstance,pool:Po
     }
     let weather:Awaited<ReturnType<NonNullable<ManagerFieldObserveContextConfigV1['boundWeatherGrid']>>>;
     if(config.boundWeatherGrid&&!binding)return reply.send(unavailable(field_id,'FIELD_BOUNDARY_VERSION_REQUIRED'));
-    try{weather=config.boundWeatherGrid?await config.boundWeatherGrid(binding!,a):await config.weatherGrid!(location);}catch{current();return reply.send(unavailable(field_id,'WEATHER_PROVIDER_UNAVAILABLE_OR_INCOMPLETE'));}
+    try{weather=config.boundWeatherGrid?await config.boundWeatherGrid(binding!,a):await config.weatherGrid!(location);}catch(error){current();return reply.send(unavailable(field_id,publicWeatherFailure(error)));}
     if(config.boundWeatherGrid){const next=await authority.authorize(token,field_id,'READ_FIELD_GEOMETRY');authority.assertCurrent(next,field_id,'READ_FIELD_GEOMETRY');if(!landKeys.every(k=>next[k]===a[k])||next.actor_id!==a.actor_id||next.credential_ref!==a.credential_ref||next.grant_source_ref.version!==a.grant_source_ref.version)return reply.send(unavailable(field_id,'WEATHER_DISPLAY_SCOPE_CHANGED'));const after=await locationFor(pool,next,field_id);if(after.binding?.boundary_sha256!==binding!.boundary_sha256)return reply.send(unavailable(field_id,'WEATHER_BOUNDARY_CHANGED'));}
     current();
     if('kind' in weather&&weather.kind==='KNMI_RETAINED'){
