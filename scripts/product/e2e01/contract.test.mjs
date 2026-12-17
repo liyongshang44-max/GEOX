@@ -418,6 +418,13 @@ test('independent owner-opened workspace maps real subject to separate farm and 
  // boundary exists. A later saved PG boundary resolves the exact selection.
  const auto={status:'ACTIVE',provider:'OPEN_METEO_CUSTOMER_GRID',field_id:profile.field_id,boundary_mode:'CURRENT_SAVED_BOUNDARY',approval_ref:'independent-auto-weather-test',valid_until:w.valid_until};
  const automaticPolicy={...policy,r2_field_weather_source:auto};
+ const freeSource={...auto,provider:'OPEN_METEO_FREE_NONCOMMERCIAL',purpose:'PERSONAL_NONCOMMERCIAL_TEST_ONLY',approval_ref:'independent-free-test'};
+ const freePolicy={...policy,r2_field_weather_source:freeSource};
+ assert.deepEqual(customerWorkspaceWeatherSelection(freePolicy,customerSubject,binding,()=>now),{...freeSource,boundary_sha256:binding.boundary_sha256,boundary_version:binding.updated_ts_ms});
+ for(const bad of [{...auto,provider:freeSource.provider},{...freeSource,purpose:'COMMERCIAL'},{...freeSource,approval_ref:policy.approval_ref},{...freeSource,apikey:'unexpected'}])
+  assert.throws(()=>customerWorkspaceProfile({...policy,r2_field_weather_source:bad},customerSubject),/CUSTOMER_WEATHER_SOURCE_INVALID/);
+ assert.equal(customerWorkspaceWeatherSelection(freePolicy,customerSubject,binding,()=>Date.parse(freeSource.valid_until)),null);
+ assert.equal(customerWorkspaceWeatherSelection({...freePolicy,r2_field_weather_source:{...freeSource,status:'REVOKED'}},customerSubject,binding,()=>now),null);
  assert.equal(customerWorkspaceProfile(automaticPolicy,customerSubject).field_id,profile.field_id);
  assert.equal(customerWorkspaceWeatherSelection(automaticPolicy,customerSubject,null,()=>now),null);
  assert.deepEqual(customerWorkspaceWeatherSelection(automaticPolicy,customerSubject,binding,()=>now),{...auto,boundary_sha256:binding.boundary_sha256,boundary_version:binding.updated_ts_ms});

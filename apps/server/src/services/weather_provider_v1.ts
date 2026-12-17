@@ -222,13 +222,16 @@ export function buildUnavailableWeatherV1(input: { field_id: string; from: strin
 export type FieldWeatherGridPointV1={time_utc:string;temperature_c:number;precipitation_mm:number;et0_mm:number|null};
 export type FieldWeatherGridV1={source:'OPEN_METEO_FORECAST_GRID';semantics:'MODEL_GRID_ESTIMATES_NOT_FIELD_OBSERVATIONS';location:WeatherLocationV1;retrieved_at:string;provider_issue_time:null;past:FieldWeatherGridPointV1[];future:FieldWeatherGridPointV1[]};
 export async function readExactFieldWeatherGridV1(location:WeatherLocationV1,apiKey:string,fetcher:typeof fetch=fetch,clock:()=>number=Date.now):Promise<FieldWeatherGridV1>{
+ return requestExactGrid(location,apiKey,fetcher,clock,false);
+}
+async function requestExactGrid(location:WeatherLocationV1,apiKey:string,fetcher:typeof fetch,clock:()=>number,nonCommercial:boolean):Promise<FieldWeatherGridV1>{
  const {latitude,longitude}=location;
  if(!Number.isFinite(latitude)||!Number.isFinite(longitude)||Math.abs(latitude)>90||Math.abs(longitude)>180)throw Error('FIELD_WEATHER_EXACT_LOCATION_REQUIRED');
  const h=3600000,t=Math.floor(clock()/h)*h,iso=(ms:number)=>new Date(ms).toISOString();
  if(!Number.isFinite(t))throw Error('FIELD_WEATHER_CLOCK_INVALID');
- if(typeof apiKey!=='string'||!apiKey.trim()||apiKey.length>512||/\s/.test(apiKey))throw Error('FIELD_WEATHER_LICENSED_API_KEY_REQUIRED');
- const url=new URL('https://customer-api.open-meteo.com/v1/forecast');
- url.searchParams.set('apikey',apiKey);
+ if(!nonCommercial&&(typeof apiKey!=='string'||!apiKey.trim()||apiKey.length>512||/\s/.test(apiKey)))throw Error('FIELD_WEATHER_LICENSED_API_KEY_REQUIRED');
+ const url=new URL(nonCommercial?'https://api.open-meteo.com/v1/forecast':'https://customer-api.open-meteo.com/v1/forecast');
+ if(!nonCommercial)url.searchParams.set('apikey',apiKey);
  for(const [k,v] of Object.entries({latitude:String(latitude),longitude:String(longitude),hourly:'temperature_2m,precipitation,et0_fao_evapotranspiration',temperature_unit:'celsius',precipitation_unit:'mm',timezone:'UTC',start_date:iso(t-24*h).slice(0,10),end_date:iso(t+25*h).slice(0,10)}))url.searchParams.set(k,v);
  const response=await fetcher(url,{signal:AbortSignal.timeout(8000),redirect:'error',headers:{accept:'application/json'}});
  if(!response.ok)throw Error('FIELD_WEATHER_PROVIDER_UNAVAILABLE');
@@ -265,6 +268,7 @@ export type FieldWeatherRefreshBindingV1={
 };
 export function createExactFieldWeatherRefreshV1(binding:FieldWeatherRefreshBindingV1,ports:{
  assertCurrent:(binding:Readonly<FieldWeatherRefreshBindingV1>)=>void|Promise<void>;
+ nonCommercialTestOnly?:boolean;
  loadApiKey:()=>string|Promise<string>;fetcher:typeof fetch;clock?:()=>number;
 }){
  const b=structuredClone(binding),hour=3600000;
@@ -280,10 +284,10 @@ export function createExactFieldWeatherRefreshV1(binding:FieldWeatherRefreshBind
  const current=async()=>{await ports.assertCurrent(structuredClone(b));};
  let cache:{value:FieldWeatherGridV1;until:number}|null=null,retryAt=0,inFlight:Promise<FieldWeatherGridV1>|null=null;
  const refresh=async()=>{
-  await current();const start=now(),key=await ports.loadApiKey();await current();
-  const value=await readExactFieldWeatherGridV1(location,key,async(input,init)=>{
+  await current();const start=now(),free=ports.nonCommercialTestOnly===true,key=free?'':await ports.loadApiKey();await current();
+  const value=await requestExactGrid(location,key,async(input,init)=>{
    await current();const r=await ports.fetcher(input,init);await current();return r;
-  },now);
+  },now,free);
   await current();const end=now();
   if(!validExactFieldWeatherGridV1(value,location)||Date.parse(value.retrieved_at)<start||Date.parse(value.retrieved_at)>end||
    Date.parse(value.past[23].time_utc)!==Math.floor(start/hour)*hour||Math.floor(end/hour)!==Math.floor(start/hour))throw Error('FIELD_WEATHER_REFRESH_WINDOW_CHANGED');
