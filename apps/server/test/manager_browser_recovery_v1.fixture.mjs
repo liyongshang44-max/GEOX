@@ -218,9 +218,8 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     joint.r2.weather.restore();
     await weather.getByRole('button',{name:'刷新天气资料',exact:true}).click();
     await weather.getByText(/来源：Open-Meteo/).waitFor();
-    for(const [reason,message,fault] of [["WEATHER_BOUNDARY_CHANGED","田块边界已变化，请重新打开田块。"],["WEATHER_WINDOW_EXPIRED","预报时段已失效，请刷新天气资料。","FIELD_WEATHER_REFRESH_WINDOW_CHANGED"],["WEATHER_SERVICE_TEMPORARILY_UNAVAILABLE","天气服务暂不可用，请稍后刷新。","FIELD_WEATHER_PROVIDER_UNAVAILABLE"],["WEATHER_DATA_INCOMPLETE","天气资料不完整，请稍后刷新。","FIELD_WEATHER_WINDOW_INCOMPLETE"]]){
-     const boundary=async route=>route.fulfill({json:{ok:true,status:'UNAVAILABLE',field_id:field,action_authority:false,reason_code:reason}});
-     if(fault)joint.r2.weather.fault(fault);else await page.route(url,boundary);
+    for(const [reason,message,fault] of [["WEATHER_BOUNDARY_CHANGED","田块边界已变化，请重新打开田块。","FIELD_WEATHER_BOUNDARY_CHANGED"],["WEATHER_WINDOW_EXPIRED","预报时段已失效，请刷新天气资料。","FIELD_WEATHER_REFRESH_WINDOW_CHANGED"],["WEATHER_SERVICE_TEMPORARILY_UNAVAILABLE","天气服务暂不可用，请稍后刷新。","FIELD_WEATHER_PROVIDER_UNAVAILABLE"],["WEATHER_DATA_INCOMPLETE","天气资料不完整，请稍后刷新。","FIELD_WEATHER_WINDOW_INCOMPLETE"]]){
+     joint.r2.weather.fault(fault);
      try{
       const response=page.waitForResponse(r=>r.url()===url&&r.request().method()==='GET');
       await weather.getByRole('button',{name:'刷新天气资料',exact:true}).click();
@@ -228,7 +227,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
       assert.equal(data.reason_code,reason);assert.equal(data.weather,undefined);
       await weather.getByText(message,{exact:true}).waitFor();
       assert.equal(await weather.getByText('12.0 °C',{exact:true}).count(),0);
-     }finally{if(!fault)await page.unroute(url,boundary);joint.r2.weather.restore();}
+     }finally{joint.r2.weather.restore();}
      await weather.getByRole('button',{name:'刷新天气资料',exact:true}).click();
      await weather.getByText('12.0 °C',{exact:true}).waitFor();
     }

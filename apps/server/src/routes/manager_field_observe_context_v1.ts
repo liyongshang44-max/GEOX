@@ -34,6 +34,7 @@ const unavailable=(field_id:string,reason_code:string)=>({ok:true,field_id,statu
 function publicWeatherFailure(error:unknown){
  const code=error instanceof Error?error.message:'';
  switch(code){
+  case 'FIELD_WEATHER_BOUNDARY_CHANGED':return 'WEATHER_BOUNDARY_CHANGED';
   case 'FIELD_WEATHER_REFRESH_EXPIRED':
   case 'FIELD_WEATHER_REFRESH_WINDOW_CHANGED':return 'WEATHER_WINDOW_EXPIRED';
   case 'FIELD_WEATHER_PROVIDER_UNAVAILABLE':
