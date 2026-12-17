@@ -15,10 +15,26 @@ const time=v=>typeof v==='string'&&Number.isFinite(Date.parse(v))&&new Date(v).t
 const round=v=>Math.round(v*1e6)/1e6;
 const identity=x=>({fact_id:x.fact_id,content_sha256:x.content_sha256});
 const ref=(x,p,t)=>x&&keys.every(k=>x.scope?.[k]===p[k])&&x.season_id===p.season_id&&txt(x.fact_id)&&/^[a-f0-9]{64}$/.test(x.content_sha256)&&time(x.issued_at)&&x.issued_at<=t;
-export function evaluateNlMaizePKReferenceV1({test_only,program,evidence,site=null,soil=null,inputs=null,grain_analysis=null,p_fertilizer=null}={}){
- const catalogSite=site?.source_catalog_version==='GEOX_PRODUCTION_KNOWLEDGE_CATALOG_V1';
- const source=catalogSite?catalogSource:legacySource;
- const base={test_only:true,production_eligible:false,action_authority:false,scientific_qualification:'NOT_ESTABLISHED',source:{...source},source_parameters_sha256:digest(rows)};
+// CBGV, Adviesbasis bemesting grasland en voedergewassen, 2024,
+// table 3-6 (pp. 3.3-2/3), continued on 3.3-3. Colophon permits
+// reuse of the advice with explicit attribution. Digest the transcribed
+// points separately from the publisher PDF, which is not redistributed.
+const table36={...rows,4:{...rows[4],25:14},
+ 6:{35:8,40:8,45:8,50:8,55:7,60:7,65:7,70:7},
+ 7:{40:6,45:6,50:6,55:6,60:6,65:6,70:5},
+ 8:{45:0,50:0,55:0,60:0,65:0,70:0},
+ 10:{50:0,55:0,60:0,65:0,70:0,75:0}};
+const parameters=digest(table36);
+const release=Object.freeze({...catalogSource,table:'3-6',revision:'2024-table36-r1',
+ rights_locator:'Colophon',table_sha256:parameters});
+export const cbgvTable36Pin=Object.freeze({role:'adr.cbgv.table36',ref:release.id+'@'+release.revision,sha256:digest(release)});
+
+export function evaluateNlMaizePKReferenceV1({test_only,program,evidence,site=null,soil=null,inputs=null,grain_analysis=null,p_fertilizer=null}={},tablePin=null){
+ const pinned=tablePin===cbgvTable36Pin;
+ const points=pinned?table36:rows;
+ const catalogSite=pinned||site?.source_catalog_version==='GEOX_PRODUCTION_KNOWLEDGE_CATALOG_V1';
+ const source=pinned?release:catalogSite?catalogSource:legacySource;
+ const base={test_only:true,production_eligible:false,action_authority:false,scientific_qualification:'NOT_ESTABLISHED',source:{...source},source_parameters_sha256:pinned?parameters:digest(rows)};
  const finish=x=>({...x,result_sha256:digest(x)});
  const stop=reason=>finish({...base,status:'NOT_EVALUATED',reason,phosphorus:null,potassium:null});
  const p=program?.payload,t=evidence?.decision_cutoff;
@@ -39,7 +55,7 @@ export function evaluateNlMaizePKReferenceV1({test_only,program,evidence,site=nu
  const ledger=ref(inputs,p,t)&&inputs.complete===true&&num(inputs.broadcast_p2o5_kg_ha)&&num(inputs.row_p2o5_kg_ha)&&num(inputs.total_row_n_kg_ha)&&num(inputs.committed_k2o_kg_ha);
  if(ledger)refs.inputs=identity(inputs);else missing.push('COMPLETE_PLACEMENT_SPECIFIC_NUTRIENT_LEDGER');
  // Only tabulated zero-broadcast scenario. No rounding or interpolation, no subtraction of broadcast P from row reference.
- const pRef=pc!==null&&pa!==null&&Object.hasOwn(rows,pc)&&Object.hasOwn(rows[pc],pa)?rows[pc][pa]:null;
+ const pRef=pc!==null&&pa!==null&&Object.hasOwn(points,pc)&&Object.hasOwn(points[pc],pa)?points[pc][pa]:null;
  const pRemain=ledger&&inputs.broadcast_p2o5_kg_ha===0&&pRef!==null?round(Math.max(0,pRef-inputs.row_p2o5_kg_ha)):null;
  if(pRef===null&&pa!==null&&pc!==null)missing.push('P_TABLE_EXACT_POINT_OR_VALIDATED_INTERPOLATION');
  if(ledger&&inputs.broadcast_p2o5_kg_ha!==0)missing.push('P_BROADCAST_SCENARIO_NOT_IMPLEMENTED');
