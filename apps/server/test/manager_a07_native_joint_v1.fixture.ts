@@ -547,7 +547,7 @@ try{
   assert.equal((await plannedRows()).rowCount,0);
  }
  grants.delete('CAPTURE_DECISION_BASIS');
- const linked=await exerciseManagerBrowserRecovery(app,f,base+'/'+f+'/decision-bases',{realGateway:realManager,climate:!!climateHistory,r2:{linked:{season:plannedSeason,review_id:selectedReviewId,basis_sha256:selectedBasisSha,production:!!climateHistory,restoreCapture:()=>{grants.add('CAPTURE_DECISION_BASIS');}}}});
+ const linked=await exerciseManagerBrowserRecovery(app,f,base+'/'+f+'/decision-bases',{realGateway:realManager,climate:!!climateHistory,r2:{planS2:{revoke:()=>{s2Display=false;},restore:()=>{s2Display=true;}},linked:{season:plannedSeason,review_id:selectedReviewId,basis_sha256:selectedBasisSha,production:!!climateHistory,restoreCapture:()=>{grants.add('CAPTURE_DECISION_BASIS');}}}});
  assert.ok(linked?.program&&linked?.basis);
  const lp=linked.program;
  plannedSeason=lp.payload.season_id;assert.match(plannedSeason,/^season-[a-f0-9-]{36}$/);
