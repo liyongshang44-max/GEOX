@@ -218,6 +218,20 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     joint.r2.weather.restore();
     await weather.getByRole('button',{name:'刷新天气资料',exact:true}).click();
     await weather.getByText(/来源：Open-Meteo/).waitFor();
+    for(const [reason,message,fault] of [["WEATHER_BOUNDARY_CHANGED","田块边界已变化，请重新打开田块。","FIELD_WEATHER_BOUNDARY_CHANGED"],["WEATHER_WINDOW_EXPIRED","预报时段已失效，请刷新天气资料。","FIELD_WEATHER_REFRESH_WINDOW_CHANGED"],["WEATHER_SERVICE_TEMPORARILY_UNAVAILABLE","天气服务暂不可用，请稍后刷新。","FIELD_WEATHER_PROVIDER_UNAVAILABLE"],["WEATHER_DATA_INCOMPLETE","天气资料不完整，请稍后刷新。","FIELD_WEATHER_WINDOW_INCOMPLETE"]]){
+     joint.r2.weather.fault(fault);
+     try{
+      const response=page.waitForResponse(r=>r.url()===url&&r.request().method()==='GET');
+      await weather.getByRole('button',{name:'刷新天气资料',exact:true}).click();
+      const data=await (await response).json();
+      assert.equal(data.reason_code,reason);assert.equal(data.weather,undefined);
+      await weather.getByText(message,{exact:true}).waitFor();
+      assert.equal(await weather.getByText('12.0 °C',{exact:true}).count(),0);
+     }finally{joint.r2.weather.restore();}
+     await weather.getByRole('button',{name:'刷新天气资料',exact:true}).click();
+     await weather.getByText('12.0 °C',{exact:true}).waitFor();
+    }
+    console.log('PASS P0_WEATHER_PUBLIC_REASON_CLEAR_RESTORE');
     console.log('PASS PRODUCT_NO_SEASON_FIELD_WEATHER_NATIVE_READ_AND_SOURCE_REVOKE_TEST_ONLY');
    }
    if(joint.r2.passiveWork){
@@ -572,6 +586,32 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     await page.reload();await enterField();
     await page.getByText('已找到上次保存的计划，未重复创建。',{exact:true}).waitFor();
     await page.getByText('已保存计划及当前版本的决策资料。科学或资源依据可能仍不完整。',{exact:true}).waitFor();
+    if(joint.r2.weather){
+     const ref=basis.basis.weather_reference;
+     assert.equal(ref.source,'OPEN_METEO_FORECAST_GRID');
+     assert.equal(ref.program_fact_id,program.fact_id);
+     assert.equal(ref.season_id,program.payload.season_id);
+     assert.equal(ref.field_id,field);
+     assert.equal(ref.action_authority,false);
+     assert.equal(ref.season_overlap,'OUTSIDE');
+     const readWeatherBasis=()=>page.evaluate(p=>fetch(p).then(r=>r.json()).then(x=>x.item.basis),root+'/decision-bases/'+basis.fact_id);
+     assert.deepEqual((await readWeatherBasis()).weather_reference,ref);
+     joint.r2.weather.revoke();
+     try{const hidden=await readWeatherBasis();assert.equal(hidden.weather_reference,undefined);assert.equal(hidden.weather_reference_status,'UNAVAILABLE_OR_CHANGED');}
+     finally{joint.r2.weather.restore();}
+     assert.deepEqual((await readWeatherBasis()).weather_reference,ref);
+     for(const change of [()=>joint.r2.weather.revise(),()=>joint.r2.weather.fault('FIELD_WEATHER_REFRESH_EXPIRED')]){
+      change();
+      try{
+       const changed=await readWeatherBasis();
+       assert.equal(changed.weather_reference,undefined);
+       assert.equal(changed.weather_reference_status,'UNAVAILABLE_OR_CHANGED');
+      }finally{joint.r2.weather.restore();}
+      assert.deepEqual((await readWeatherBasis()).weather_reference,ref);
+     }
+     console.log('PASS P0_GRID_BASIS_REVISION_EXPIRY_RESTORE');
+     console.log('PASS P0_GRID_BASIS_CAPTURE_REOPEN_REVOKE_RESTORE');
+    }
     const recoveredList=await page.evaluate(p=>fetch(p).then(r=>r.json()),root+'/programs');
     assert.equal(recoveredList.item.programs.filter(p=>p.payload.season_id===secondIntent.season_id).length,1);assert.equal(recoveredList.item.programs.find(p=>p.payload.season_id===secondIntent.season_id).payload.variety_code,'TEST_ONLY-CORN-VAR-01');
     assert.equal(recoveryWrites,0);page.off('request',observeRecovery);

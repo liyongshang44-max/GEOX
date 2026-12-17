@@ -235,7 +235,11 @@ export function customerWorkspaceProfile(p,subject){
  // Explicit independent source-use approval may cover the currently saved
  // boundary of this authorized field, without an engineer pinning every revision.
  // It is not implied by land READ, a provider key, or legacy exact approval.
- const automaticWeather=w&&exactKeys(w,['status','provider','field_id','boundary_mode','approval_ref','valid_until'])&&w.provider==='OPEN_METEO_CUSTOMER_GRID'&&w.boundary_mode==='CURRENT_SAVED_BOUNDARY'&&['ACTIVE','REVOKED'].includes(w.status)&&w.field_id==='field_customer_'+key&&approved(w.approval_ref)&&w.approval_ref!==p.approval_ref&&cookExpiry(w.valid_until)&&Date.parse(w.valid_until)<=Date.parse(p.expires_at)&&(w.status!=='ACTIVE'||p.status==='ACTIVE'&&p.field_grants.includes('READ_FIELD_GEOMETRY'));
+ const autoKeys=['status','provider','field_id','boundary_mode','approval_ref','valid_until'];
+ const automaticWeather=w&&(
+  w.provider==='OPEN_METEO_CUSTOMER_GRID'&&exactKeys(w,autoKeys)||
+  w.provider==='OPEN_METEO_FREE_NONCOMMERCIAL'&&exactKeys(w,[...autoKeys,'purpose'])&&w.purpose==='PERSONAL_NONCOMMERCIAL_TEST_ONLY'
+ )&&w.boundary_mode==='CURRENT_SAVED_BOUNDARY'&&['ACTIVE','REVOKED'].includes(w.status)&&w.field_id==='field_customer_'+key&&approved(w.approval_ref)&&w.approval_ref!==p.approval_ref&&cookExpiry(w.valid_until)&&Date.parse(w.valid_until)<=Date.parse(p.expires_at)&&(w.status!=='ACTIVE'||p.status==='ACTIVE'&&p.field_grants.includes('READ_FIELD_GEOMETRY'));
  if(Object.hasOwn(p,'r2_field_weather_source')&&(!w||!(automaticWeather||sourceCommon(w)&&(w.provider==='KNMI_RETAINED_POINT_FORECAST'&&exactKeys(w,[...weatherKeys,'source_sha256'])&&hex64(w.source_sha256)||w.provider==='OPEN_METEO_CUSTOMER_GRID'&&exactKeys(w,[...weatherKeys,'approval_ref'])&&approved(w.approval_ref)))))throw Error('CUSTOMER_WEATHER_SOURCE_INVALID');
  const s2=p.r2_s2_reference_display;
  if(Object.hasOwn(p,'r2_s2_reference_display')&&(!exactKeys(s2,['status','field_id','boundary_sha256','boundary_version','receipt_sha256s','approval_ref','valid_until'])||!sourceCommon(s2)||!approved(s2.approval_ref)||!Array.isArray(s2.receipt_sha256s)||s2.receipt_sha256s.length<1||s2.receipt_sha256s.length>2||!s2.receipt_sha256s.every(hex64)||new Set(s2.receipt_sha256s).size!==s2.receipt_sha256s.length))throw Error('CUSTOMER_S2_SOURCE_INVALID');

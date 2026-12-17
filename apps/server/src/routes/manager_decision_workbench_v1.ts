@@ -1,3 +1,5 @@
+import {locationFor,type ManagerFieldObserveContextConfigV1} from "./manager_field_observe_context_v1.js";
+import {validExactFieldWeatherGridV1} from "../services/weather_provider_v1.js";
 import {open} from 'node:fs/promises';
 import {isAbsolute} from 'node:path';
 import type {FastifyInstance,FastifyRequest,FastifyReply} from "fastify";
@@ -49,7 +51,7 @@ import {readManagerSeasonProductionInputsV1,readManagerSelectedArchiveV1,readMan
 // Byte-identical ADR #240 355d4047, source blob 55bc7781.
 import {projectGeoxProductionEvidenceV1} from "../domain/agronomy/production-evidence-v1.mjs";
 const readActions=new Set<ManagerActionV1>(["READ_FIELD_PROGRAM","READ_DECISION_BASIS","READ_HISTORICAL_PRODUCTION"]);
-export function registerManagerDecisionWorkbenchV1(app:FastifyInstance,pool:Pool,authority:ManagerAuthorizerV1,sources?:ManagerBasisSourcesV1,nativeTwin?:ManagerNativeTwinConfigV1){
+export function registerManagerDecisionWorkbenchV1(app:FastifyInstance,pool:Pool,authority:ManagerAuthorizerV1,sources?:ManagerBasisSourcesV1,nativeTwin?:ManagerNativeTwinConfigV1,weatherConfig?:Pick<ManagerFieldObserveContextConfigV1,"boundWeatherGrid">){
  const run=async(req:FastifyRequest,reply:FastifyReply,action:ManagerActionV1,fn:(c:PoolClient,a:ManagerAuthorityV1,current:()=>void,addCheck:(check:()=>void)=>void)=>Promise<unknown>)=>{
   reply.header("cache-control","no-store");
   const p=req.params as Record<string,unknown>;
@@ -142,6 +144,35 @@ export function registerManagerDecisionWorkbenchV1(app:FastifyInstance,pool:Pool
    const seasonByEvidence=new WeakMap<object,{start_date:string;end_date:string}>();
    return {
    ...sources,select:sources?.select??(()=>null),
+   weatherTrace:async(a,p)=>{
+     const read=weatherConfig?.boundWeatherGrid,field=a.field_id;
+     const token=/^Bearer ([^\s]+)$/i.exec(String(req.headers.authorization??""))?.[1];
+     if(!read||!field||!token||p.payload.field_id!==field)return null;
+     const geo=async()=>{
+       const g=await authority.authorize(token,field,"READ_FIELD_GEOMETRY");
+       authority.assertCurrent(g,field,"READ_FIELD_GEOMETRY");
+       return g.actor_id===a.actor_id&&g.tenant_id===a.tenant_id&&g.project_id===a.project_id&&g.group_id===a.group_id&&g.field_id===field&&g.mapping_version===a.mapping_version&&g.credential_ref===a.credential_ref?g:null;
+     };
+     try{
+       const g=await geo();if(!g)return null;
+       const {location,binding}=await locationFor(pool,g,field);
+       if(!binding||!location)return null;
+       const grid=await read(binding,g);
+       if(!("source" in grid)||!validExactFieldWeatherGridV1(grid,location))return null;
+       const now=Date.now(),ts=Date.parse(grid.retrieved_at);
+       if(ts>now||Math.floor(ts/3600000)!==Math.floor(now/3600000)||Date.parse(grid.future[0].time_utc)!==(Math.floor(ts/3600000)+2)*3600000)return null;
+       const next=await geo();
+       if(!next||(await locationFor(pool,next,field)).binding?.boundary_sha256!==binding.boundary_sha256)return null;
+       const season=(await listManagerProgramInputsV1(c,a)).seasons.find(v=>v.season_id===p.payload.season_id&&v.crop===p.payload.crop_code);
+       if(!season)return null;
+       const from=grid.future[0].time_utc,until=grid.future[23].time_utc;
+       addCheck(()=>authority.assertCurrent(next,field,"READ_FIELD_GEOMETRY"));
+       return {source:grid.source,semantics:grid.semantics,field_id:field,season_id:p.payload.season_id,program_fact_id:p.fact_id,
+         boundary_version:binding.updated_ts_ms,boundary_sha256:binding.boundary_sha256,retrieved_at:grid.retrieved_at,
+         from_utc:from,until_utc:until,result_sha256:digest(grid),action_authority:false,
+         season_overlap:!season.start_date||!season.end_date?"UNKNOWN":until.slice(0,10)<season.start_date||from.slice(0,10)>season.end_date?"OUTSIDE":"OVERLAP"};
+     }catch{return null;}
+   },
    readProductionScienceInputs:async(a,p,evidence,trace,mode,selection)=>{
        const autoRole=(role:string)=>role==="independent.field_boundary"||role==="independent.region_hint"||role==="independent.agricultural_region"||role==="independent.knowledge_catalog"||role.startsWith("independent.knowledge_source.")||["sowing.site","nitrogen.site","phosphorus_potassium.site"].includes(role);
        // Private bundle pins (including site and boundary) belong to the authorized reader.
