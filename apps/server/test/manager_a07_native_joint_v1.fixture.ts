@@ -271,10 +271,11 @@ try{
  // Isolated fixture only, no external provider request or customer authorization.
  let weatherFixtureEnabled=true;
  const {computeGeometryCentroidV1}=await import('../src/services/weather_provider_v1.js');
+ const weatherIssueMs=Date.now();
  if(!realManager)authorityConfig.r2FieldWeather={boundWeatherGrid:async(binding,a)=>{
   if(!weatherFixtureEnabled||!w1BrowserActive||binding.field_id!==w1BrowserField||a.field_id!==w1BrowserField||a.actor_id!==actorId)throw Error('TEST_ONLY_WEATHER_SOURCE_UNAVAILABLE');
   const location=computeGeometryCentroidV1(binding.geometry);if(!location)throw Error('TEST_ONLY_WEATHER_GEOMETRY');
-  const now=Date.now(),hour=3600000,t=Math.floor(now/hour)*hour;
+  const hour=3600000,t=Math.floor(Date.now()/hour)*hour,now=Math.max(t,weatherIssueMs);
   const point=(ts:number)=>({time_utc:new Date(ts).toISOString(),temperature_c:12,precipitation_mm:0.25,et0_mm:null});
   return {source:'OPEN_METEO_FORECAST_GRID',semantics:'MODEL_GRID_ESTIMATES_NOT_FIELD_OBSERVATIONS',location,retrieved_at:new Date(now).toISOString(),provider_issue_time:null,past:Array.from({length:24},(_,i)=>point(t+(i-23)*hour)),future:Array.from({length:24},(_,i)=>point(t+(i+2)*hour))};
  }};
