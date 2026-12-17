@@ -516,11 +516,12 @@ function FarmResourceRegister({field,transport}:{field:string;transport:ManagerT
  <details><summary>导入字段说明</summary><p>source_ref 来源，version 版本，as_of 盘点日，valid_until 有效截止日（日期均为 YYYY-MM-DD），lot_ref 批次，crop_code 作物，variety_name 品种，label_version 标签版本。basis 为期初 OPENING 或在库 ON_HAND。unit 为粒 seed 或袋 bag，seeds_per_bag 按袋填每袋粒数，按粒填 null。quantity 数量、reserved 尚在预留、consumed 已消耗、unavailable 其他不可用均按同一单位填整数。缺凭据可不导入。</p></details>
  {editBase?.row?.seed_balance!=null&&<label><input type="checkbox" checked={draft.remove_balance==="yes"} onChange={e=>setDraft({...draft,remove_balance:e.target.checked?"yes":"",balance_file:"",confirm_balance:""})}/>撤销原快照，恢复未知</label>}
  {draft.remove_balance!=="yes"&&<><input aria-label="导入种子库存快照" type="file" accept=".json,application/json" onChange={async e=>{
-  const file=e.currentTarget.files?.[0];setDraft(d=>({...d,balance_file:"",confirm_balance:""}));
+  const input=e.currentTarget,file=input.files?.[0];setDraft(d=>({...d,balance_file:"",confirm_balance:""}));
   if(!file)return;
   try{
    if(file.size>8192)throw Error();
    const b=JSON.parse(await file.text());
+   if(!input.isConnected||input.files?.[0]!==file)return;
    if(!b?.source_ref||!b.version||!b.lot_ref||!["OPENING","ON_HAND"].includes(b.basis)||!["seed","bag"].includes(b.unit))throw Error();
    setDraft(d=>({...d,balance_file:JSON.stringify(b),confirm_balance:""}));
   }catch{setStatus("请核对库存快照格式和大小（JSON，最多 8 KiB）。");}
@@ -857,6 +858,8 @@ function O5PlanView({field,program,seasons,transport,diagnosis,basisId,disabled,
  // unavailability. A different document, duplicate or rollback never matches.
  React.useEffect(()=>{if(reportChoice&&chosenReport&&chosenReport.revision>reportChoice.revision)setReportChoice(old=>old&&reportKey(old)===reportKey(reportChoice)?{document_id:chosenReport.document_id,revision:chosenReport.revision,candidate_sha256:chosenReport.candidate_sha256}:old);},[reportChoice,chosenReport]);
  const captureReady=!!view&&reportCatalog!==undefined&&(!reportAnchor||!!chosenReport)&&(!(reportChoices.length>1)||!!chosenReport)&&["RECORDED_DECLARATION","NO_RECORD"].includes(view.sources.seasonal_status)&&(!historySeason||view.sources.history_status==="RECORDED_DECLARATION")&&(!historyRefs.length||historyRefs.length===1&&selectedHistory?.season_id===historyRefs[0].season_id);
+ const hasSeedBalance=view?.production_measures.some(w=>w.program_fact_id===view.program_fact_id&&
+  w.resource_comparison?.source_fact_id===view.shared_resources.fact_id&&w.resource_comparison?.seed_comparison?.actual_available_seeds!=null);
  const preview=view?.sources.current_science_preview;
  const previewCandidates=preview?.status==="CURRENT_REFERENCE_PREVIEW"&&preview.persisted===false&&preview.action_authority===false&&preview.test_only===true&&preview.production_eligible===false&&!!preview.selection&&preview.selection.seasonal_fact_id===view?.sources.seasonal_fact_id&&sourceJson(preview.selection.historical)===sourceJson(selectedHistory?[{season_id:selectedHistory.season_id,fact_id:selectedHistory.fact_id}]:[])&&sourceJson(preview.soil_report??null)===sourceJson(chosenReport?{document_id:chosenReport.document_id,revision:chosenReport.revision,candidate_sha256:chosenReport.candidate_sha256}:null)&&Array.isArray(preview.candidates)&&preview.candidates.every(c=>c.action_authority===false&&Object.prototype.hasOwnProperty.call(o5KindLabels,c.measure.kind))?preview.candidates:null;
  const currentTemplates=[...(view?.source_bound_measure_templates??[]),...(view?.planning_only_drafts??[])];
@@ -893,7 +896,7 @@ function O5PlanView({field,program,seasons,transport,diagnosis,basisId,disabled,
  <p>模型状态：{mcft?.status==="EXACT_TEST_ONLY_ZONE_FORECAST_REFERENCE"?"已读取精确版本的72小时隔离模拟":label(mcft?.status??"UNKNOWN")}。实际田块需水、灌溉剂量与时效资格未建立。</p>
  {mcft?.status==="EXACT_TEST_ONLY_ZONE_FORECAST_REFERENCE"&&points?.length===72&&<><p>初始模拟储水 {mcft.initial_storage_mm??"未知"} mm；72小时储水 {points[71].storage_mean_mm} mm；亏缺 {points[71].depletion_from_field_capacity_mm} mm。非田块实测或灌溉需求。</p><details><summary>模拟参考序列</summary>{points.map(p=><p key={p.horizon_hour}>{p.target_time} · 储水 {p.storage_mean_mm} mm · 亏缺 {p.depletion_from_field_capacity_mm} mm</p>)}</details></>}
  <label>共享资源登记田块<select aria-label="共享资源登记田块" value={resourceAnchor} disabled={disabled} onChange={e=>{setView(null);setResourceAnchor(e.target.value);}}><option value={field}>当前田块</option>{landChoices.filter(l=>l.field_id!==field).map(l=><option key={l.field_id} value={l.field_id}>{l.name}</option>)}</select></label>
- <p>{label(view.shared_resources.status)}。共享资源比较只消费当前授权田块引用的最新事实，不自动合并不同资源池；实际可用、预留、消耗和分配仍未知。</p>
+ <p>{label(view.shared_resources.status)}。共享资源比较只消费当前授权田块引用的最新事实，不自动合并不同资源池；仅有声明时，实际可用、预留、消耗和分配仍未知。种子快照按各播种措施的作业窗口分别比较。</p>
  {view.shared_resources.resources.map((r,i)=>{const normalized=view.shared_resources.implementation_inputs?.resources.find(x=>x.resource_id===r.resource_id)?.declared_quantity;return <p key={r.resource_id}>{r.name} · {r.kind==="STOCK"?"库存 "+(r.product_label??"商品未知")+" · 声明数量 "+valueText(r.quantity,r.unit?" "+r.unit:"")+(normalized?" · 规格换算 "+valueText(normalized.quantity," "+normalized.unit):""):r.kind==="PERSONNEL"?"人员声明 · 技能 "+(r.skills?.join("、")??"未知"):r.kind==="EQUIPMENT"?"设备声明 · "+(r.condition??"状态未知")+" · 能力 "+(r.capacity?valueText(r.capacity.quantity," "+r.capacity.unit):"未知"):"供水资源声明 · 流量 "+valueText(r.flow_m3_per_h," m³/h")+" · 配额 "+valueText(r.reported_quota_m3," m³")}</p>;})}
  </section>
  <section aria-label="已保存生产措施与反馈"><h3>已保存生产措施与反馈</h3>{view.production_measures.length===0?<p>尚无已保存生产措施，或无权读取。</p>:view.production_measures.map(w=><article key={w.fact_id} className="r2WorkSummary"><strong>{o5KindLabels[w.measure.kind]}</strong><p>{label(w.status)} · {w.reason}</p><p>经理安排：{w.window?w.window.start_date+" — "+w.window.end_date:"待确定"}；负责人 {w.responsible_party??"待确定"}；资源 {w.resource_need??"待核对"}。未派发。</p>
@@ -914,12 +917,12 @@ function O5PlanView({field,program,seasons,transport,diagnosis,basisId,disabled,
  ["设备能力",view.shared_resources.resources.some(r=>r.kind==="EQUIPMENT"&&(r as typeof r & {capacity?:unknown}).capacity!=null)],
  ["设备可用时间",view.shared_resources.resources.some(r=>r.kind==="EQUIPMENT"&&((r as typeof r & {availability?:unknown[]|null}).availability?.length??0)>0)],
  ["供水流量",view.shared_resources.resources.some(r=>r.kind==="WATER"&&(r as typeof r & {flow_m3_per_h?:number|null}).flow_m3_per_h!=null)],
- ].map(([name,present])=><li key={String(name)}>{name}：{present?"已有声明，实际可用性待核对":"缺少登记资料，实施条件待评价"}</li>)}</ul>}
+ ].map(([name,present])=><li key={String(name)}>{name}：{name==="种子库存"&&hasSeedBalance?"已按播种窗口比较，见对应措施":present?"已有声明，实际可用性待核对":"缺少登记资料，实施条件待评价"}</li>)}</ul>}
  {view.sources.historical&&<p>选定历史季：{view.sources.historical.product_label??"商品未知"} · 收获重量 {valueText(view.sources.historical.harvested_mass,view.sources.historical.mass_unit?" "+view.sources.historical.mass_unit:"")} · 实收面积 {valueText(view.sources.historical.harvested_area_ha," ha")} · 含水率 {valueText(view.sources.historical.moisture_pct,"%")} · {view.sources.historical.source_ref} · {view.sources.historical.source_date}；未建立目标可比性。</p>}
  {view.phases.map(ph=><section key={ph.phase} aria-label={o5PhaseLabels[ph.phase]}><h3>{o5PhaseLabels[ph.phase]}</h3><div className="r2StageRows">{ph.measures.map((m,i)=>{const work=m.code==="SOIL_SURVEY"?view.works.find(w=>m.source_fact_ids.includes(w.fact_id)):undefined;return <article key={m.code+":"+i} className="r2WorkSummary"><div><strong>{o5MeasureLabels[m.code]??o5KindLabels[m.code as O5Kind]??(m.code==="SOIL_LAB_FOLLOWUP"?"补充土壤检测":"待核对措施")}</strong><p>{label(m.status)}</p>
  {m.code==="VERIFY_ARABLE_AREA"&&<p>计划面积 {valueText(view.land.planned_area_ha," ha")}；声明可耕面积 {valueText(view.land.declared_arable?.area_ha," ha")}。非现场适宜性确认。</p>}
  {m.code==="REVIEW_SOIL_AND_SCIENTIFIC_BASIS"&&<p>{view.sources.science&&view.sources.science.basis_fact_id===basisId&&diagnosis?diagnosis:view.sources.science?"已读当前计划参考依据；科学资格未建立。":"科学依据未取得或无权读取。"}</p>}
- {m.code==="VERIFY_SEED_AND_LOT"&&<p>{!view.seed?.lot_code?"种子批次待核对。":"请核对批次标签。"}实际可用量未知。请核对带日期的库存凭证、单位和库存版本，按袋登记时确认每袋粒数，扣除预留及不可用量后再确认可调拨数量。{view.land.planned_area_ha==null?"计划面积未知，暂不计算总需求和缺口。":""}</p>}
+ {m.code==="VERIFY_SEED_AND_LOT"&&<p>{!view.seed?.lot_code?"种子批次待核对。":"请核对批次标签。"}{hasSeedBalance?"实际可用量按播种窗口列于对应措施，不能跨措施累加。":"实际可用量未知。请核对带日期的库存凭证、单位和库存版本，按袋登记时确认每袋粒数，扣除预留及不可用量后再确认可调拨数量。"}{view.land.planned_area_ha==null?"计划面积未知，暂不计算总需求和缺口。":""}</p>}
  {m.code==="VERIFY_SEED_AND_LOT"&&view.seed&&<p>{view.seed.variety_name} · {view.seed.lot_code??"批次未知"} · {view.seed.maturity_system??"熟期体系未知"} {view.seed.maturity_value??""}</p>}
  {m.code==="ASSESS_IRRIGATION_AND_SUPPLY"&&view.water&&<p>{view.water.water_source} · 声明容量 {valueText(view.water.declared_supply?.volume_m3_per_day," m³/day")} · {view.water.covers_season_period?"声明期间覆盖作物季":"声明期间不覆盖全部作物季"}；实际供水及需求未知。</p>}
  {m.reference_candidate&&<><p>样本 {m.sample_id??"待核对"}：参考诊断触发补充检测，不是施肥剂量。</p>{m.linked_work_fact_ids?.length?<p>已关联资料工作。</p>:<button type="button" className="customerButton" disabled={disabled||!view.sources.science} onClick={()=>void refreshAfter(()=>onCandidate(m.reference_candidate!,view.sources.science!.basis_fact_id))}>确认科学候选检测工作</button>}</>}

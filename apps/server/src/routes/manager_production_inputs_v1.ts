@@ -250,7 +250,7 @@ export function managerSharedResourceImplementationV1(r:SharedInput['resources']
   actual_available_quantity:net&&b&&b.valid_until>=new Date().toISOString().slice(0,10)?{quantity:net.available,unit:'seed'}:null,
   reserved_quantity:net?{quantity:net.reserved,unit:'seed'}:null,
   actual_consumed_quantity:net?{quantity:net.consumed,unit:'seed'}:null,
-  availability_verification:'NOT_ESTABLISHED',allocation:'NOT_ESTABLISHED',action_authority:false};
+  availability_verification:evidence?'MANAGER_CONFIRMED_EXPORT':'NOT_ESTABLISHED',allocation:'NOT_ESTABLISHED',action_authority:false};
 }
 const sharedSource='manager/shared-resource-inputs/v1',sharedType='manager_shared_resource_inputs_v1';
 const sharedFactId=(a:ManagerAuthorityV1,r:string)=>'asset_shared_'+digest([...scope(a),r]);
