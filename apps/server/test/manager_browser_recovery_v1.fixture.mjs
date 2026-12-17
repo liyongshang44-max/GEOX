@@ -572,6 +572,22 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     await page.reload();await enterField();
     await page.getByText('已找到上次保存的计划，未重复创建。',{exact:true}).waitFor();
     await page.getByText('已保存计划及当前版本的决策资料。科学或资源依据可能仍不完整。',{exact:true}).waitFor();
+    if(joint.r2.weather){
+     const ref=basis.basis.weather_reference;
+     assert.equal(ref.source,'OPEN_METEO_FORECAST_GRID');
+     assert.equal(ref.program_fact_id,program.fact_id);
+     assert.equal(ref.season_id,program.payload.season_id);
+     assert.equal(ref.field_id,field);
+     assert.equal(ref.action_authority,false);
+     assert.equal(ref.season_overlap,'OUTSIDE');
+     const readWeatherBasis=()=>page.evaluate(p=>fetch(p).then(r=>r.json()).then(x=>x.item.basis),root+'/decision-bases/'+basis.fact_id);
+     assert.deepEqual((await readWeatherBasis()).weather_reference,ref);
+     joint.r2.weather.revoke();
+     try{const hidden=await readWeatherBasis();assert.equal(hidden.weather_reference,undefined);assert.equal(hidden.weather_reference_status,'UNAVAILABLE_OR_CHANGED');}
+     finally{joint.r2.weather.restore();}
+     assert.deepEqual((await readWeatherBasis()).weather_reference,ref);
+     console.log('PASS P0_GRID_BASIS_CAPTURE_REOPEN_REVOKE_RESTORE');
+    }
     const recoveredList=await page.evaluate(p=>fetch(p).then(r=>r.json()),root+'/programs');
     assert.equal(recoveredList.item.programs.filter(p=>p.payload.season_id===secondIntent.season_id).length,1);assert.equal(recoveredList.item.programs.find(p=>p.payload.season_id===secondIntent.season_id).payload.variety_code,'TEST_ONLY-CORN-VAR-01');
     assert.equal(recoveryWrites,0);page.off('request',observeRecovery);
