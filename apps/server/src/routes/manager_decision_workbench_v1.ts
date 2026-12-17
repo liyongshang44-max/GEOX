@@ -145,7 +145,7 @@ export function registerManagerDecisionWorkbenchV1(app:FastifyInstance,pool:Pool
        const grid=await read(binding,g);
        if(!("source" in grid)||!validExactFieldWeatherGridV1(grid,location))return null;
        const now=Date.now(),ts=Date.parse(grid.retrieved_at);
-       if(ts>now||Math.floor(ts/3600000)!==Math.floor(now/3600000)||Date.parse(grid.future[0].time_utc)!==(Math.floor(ts/3600000)+1)*3600000)return null;
+       if(ts>now||Math.floor(ts/3600000)!==Math.floor(now/3600000)||Date.parse(grid.future[0].time_utc)!==(Math.floor(ts/3600000)+2)*3600000)return null;
        const next=await geo();
        if(!next||(await locationFor(pool,next,field)).binding?.boundary_sha256!==binding.boundary_sha256)return null;
        const season=(await listManagerProgramInputsV1(c,a)).seasons.find(v=>v.season_id===p.payload.season_id&&v.crop===p.payload.crop_code);
