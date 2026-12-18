@@ -142,9 +142,9 @@ let regionalBoundarySnapshot:{geometry:any;updated_ts_ms:string}|null=null;
       const cutoff=(evidence as any).decision_cutoff;
   const scope={tenant_id:t,project_id:p,group_id:g,field_id:f},season_id=program.payload.season_id;
   const mk=(id:string,body:Record<string,unknown>)=>({scope,season_id,fact_id:'science-'+scienceEpoch+'-'+id,issued_at:cutoff,content_sha256:sh([scienceEpoch,id,body]),...body});
-  if(scienceEpoch===5||scienceEpoch===6){
+  if(scienceEpoch===71||scienceEpoch===72){
    const site=mk('fractional-sowing-site',{issued_at:program.occurred_at,region:'NL',reference_applicability:'REFERENCE_DOMAIN_MATCHED',season_start_date:'2028-04-01',season_end_date:'2028-10-01',texture:'HEAVY_CLAY_LOAM'});
-   if(scienceEpoch===6){
+   if(scienceEpoch===71){
     const refs=[{role:'sowing.site',ref:site.fact_id,sha256:site.content_sha256}];
     const chosen={inputs:{sowing:{site,conditions:[]}},selection:refs,assertCurrent};
     if(mode==='CAPTURE')scienceSnapshots.set(selectionKey(refs),chosen);
@@ -1943,13 +1943,13 @@ let regionalBoundarySnapshot:{geometry:any;updated_ts_ms:string}|null=null;
    production_measure_template:'SOWING',science_candidate_id:'SOWING_REFERENCE',responsible_party:null,reason:'TEST_ONLY fractional seed demand comparison',
    declared_work_window:{start_date:'2028-04-01',end_date:'2028-04-02'},resource_anchor_field_id:f,resource_source_fact_id:stockFact});
    assert.equal(r.statusCode,200,r.body);return r.json().item;};
-  scienceEpoch=6;
+  scienceEpoch=71;
   const oldBasis=await capture('fractional-legacy-basis'),old=await save('fractional-legacy-work',oldBasis);
   const oldDemand=old.draft.production_measure_summary.declared_quantity;
   assert.equal(old.draft.production_measure.seed_rate_seeds_per_ha,82500);
   assert.equal(oldDemand,100.00001*82500);
   assert.ok(oldDemand>8250000&&oldDemand<8250001);
-  scienceEpoch=5;
+  scienceEpoch=72;
   const freshBasis=await capture('fractional-reviewed-basis');
   const exact=freshBasis.basis.manager_production_science.result.candidates.find((x:any)=>x.candidate_id==='SOWING_REFERENCE');
   assert.equal(exact.details.seed_requirements.seeds,8250001);

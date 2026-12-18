@@ -507,7 +507,8 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     const correctedSeed=await receive('POST',root+'/seasons/'+sowProgram.payload.season_id+'/production-inputs',()=>seed.getByRole('button',{name:'保存资料',exact:true}).click());
     assert.notEqual(correctedSeed.fact_id,originalSeed.fact_id);
     await seed.getByText('已保存并回读确认',{exact:true}).waitFor();
-    await reopenSowing();
+    await tab('计划',false);
+    await page.getByLabel('已有经营计划',{exact:true}).selectOption(sowProgram.payload.program_id);
     const correctedBasis=await receive('POST',root+'/decision-bases',()=>generate.getByRole('button',{name:/^(生成|更新)候选生产方案$/}).click());
     assert.notEqual(correctedBasis.fact_id,captured.fact_id);
     const newScientific=correctedBasis.basis.manager_production_science.result.candidates.find(x=>x.candidate_id==='SOWING_REFERENCE');
