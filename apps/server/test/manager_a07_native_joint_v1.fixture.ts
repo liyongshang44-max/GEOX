@@ -429,7 +429,7 @@ try{
    const callB=(method:'POST'|'GET',url:string,payload?:any)=>second.inject({method,url,headers:{authorization:'Bearer fixture-second'},...(payload?{payload}:{})});
    try{
     const listB=rootB+'/programs',listA=w1Root+'/programs';
-    const {season,version,baseline,stock,nextStock,firstSowingProgram}=await exerciseManagerBrowserRecovery(second,fieldB,rootB+'/decision-bases',{r2:{secondCustomer:true,
+    const {season,version,baseline,stock,nextStock,firstSowingProgram,sowStocks}=await exerciseManagerBrowserRecovery(second,fieldB,rootB+'/decision-bases',{r2:{secondCustomer:true,
      firstField:w1BrowserField,firstProgram:w1.program.payload.program_id,
      registered:async()=>{
       allowed.delete('CREATE_FIELD');
@@ -466,8 +466,9 @@ try{
     assert.equal(historyB.payload.targets.yield_kg_per_ha,null);
     assert.equal((await req('GET',rootB+'/shared-resources')).statusCode,403);
     const stocks=(await callB('GET',rootB+'/shared-resources')).json().item;
-    assert.equal(stocks.current.fact_id,nextStock);
-    assert.deepEqual(stocks.versions.map((x:any)=>x.fact_id),[stock,nextStock]);
+    assert.ok(Array.isArray(sowStocks)&&sowStocks.length===2);
+    assert.equal(stocks.current.fact_id,sowStocks[1]);
+    assert.deepEqual(stocks.versions.map((x:any)=>x.fact_id),[stock,nextStock,...sowStocks]);
     console.log('P0_2_SECOND_CUSTOMER_INVENTORY_BASELINE_RECEIPT_TEST_ONLY',JSON.stringify({season,program_id:b.payload.program_id,opening_version:version,baseline_program_version:baseline,stock_version:stock}));
     assert.equal((await callB('GET',pathA)).statusCode,403);
     assert.equal((await req('GET',pathB)).statusCode,403);
