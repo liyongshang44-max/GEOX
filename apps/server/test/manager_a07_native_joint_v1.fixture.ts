@@ -836,7 +836,7 @@ if(process.env.ADR_SOWING_PROJECTION_TEST_SOURCE){
  assert.deepEqual(first.common,second.common);
  const source=new Map<string,typeof first>([['field-a',first],['field-b',second]]);
  const retainedFields=new Set(source.keys()),fieldGrants=new Set(source.keys());
- let reservation:string|null=null,sourceUseActive=true;
+ let reservation:string|null=null,sourceUseActive=true,imitateProjectionRole=false;
  const a07Issuer='https://test-adr-multifield.invalid';
  const canonical={issuer:a07Issuer,id:'adr-multifield-test-tenant',version:'1'},member={...canonical,id:'adr-multifield-test-member'};
  const issued=new WeakSet<object>(), actorId='test-adr-multifield-manager', subject='test-adr-multifield-subject', mapping='multifield-fixture-v1';
@@ -863,7 +863,10 @@ if(process.env.ADR_SOWING_PROJECTION_TEST_SOURCE){
    if(!sourceUseActive||!retainedFields.has(id)||!projection||projection.reviewed_reference.season_id!==program.payload.season_id)return null;
    return {usage:'CUSTOMER_INTERNAL_TEST_ONLY_SOWING_REFERENCE',organization_id:'org-a',tenant_id:'tenant-a',actor_id:actorId,credential_ref:testCredential,field_grant_ref:'test-field-grant-'+id,boundary_sha256:expectedBoundary,projection};
   }});
- const auth=registerManagerPilotModuleV1(isolated,runtime,{identity:formal,issuer:a07Issuer,canonicalTenantRef:canonical,resolveLandGrant:land,r2DecisionWorkbench:'TEST_ONLY',r2BasisSources:{select:()=>null,readProductionScienceInputs:reader}});
+ const auth=registerManagerPilotModuleV1(isolated,runtime,{identity:formal,issuer:a07Issuer,canonicalTenantRef:canonical,resolveLandGrant:land,r2DecisionWorkbench:'TEST_ONLY',r2BasisSources:{select:()=>null,readProductionScienceInputs:async(...args)=>{
+  const result=await reader(...args);
+  return imitateProjectionRole&&result?{...result,inputs:structuredClone(result.inputs)}:result;
+ }}});
  const call=(method:'GET'|'POST',url:string,payload?:any,token='adr-private-multifield-fixture')=>isolated.inject({method,url,headers:{authorization:'Bearer '+token},...(payload?{payload}:{})});
  const facts=async()=>Number((await admin.query("SELECT count(*) AS n FROM public.facts WHERE record_json->'entity'->>'tenant_id'=$1",['tenant-a'])).rows[0].n);
  const outcomes:any[]=[];
@@ -907,6 +910,11 @@ if(process.env.ADR_SOWING_PROJECTION_TEST_SOURCE){
   assert.equal((await call('POST','/api/v1/manager/fields/field-c/decision-bases',left.body)).statusCode,403);
   assert.equal((await call('GET',left.basisPath,undefined,'different-tenant-credential')).statusCode,403);
   assert.equal((await call('GET',right.path+'/decision-bases/'+left.saved.fact_id)).statusCode,404);
+  imitateProjectionRole=true;
+  const forged=await call('POST',left.path+'/decision-bases',{...left.body,request_id:'deny-unissued-projection-role'});
+  assert.equal(forged.statusCode,409,forged.body);
+  assert.match(forged.body,/PRODUCTION_SCIENCE_SOURCE_IDENTITY_INVALID/);
+  imitateProjectionRole=false;
   retainedFields.delete('field-a'); // independent science use removed while land remains
   assert.equal((await call('POST',left.path+'/decision-bases',{...left.body,request_id:'denied-after-source-revoke'})).statusCode,403);
   assert.equal((await call('GET',left.basisPath)).statusCode,403);

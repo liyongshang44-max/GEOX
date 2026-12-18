@@ -7,6 +7,10 @@ export const reviewedSowingProjectionRole="independent.reviewed_sowing_projectio
 const scopeKeys=["tenant_id","project_id","group_id","field_id"] as const;
 const pinRole="sowing.reviewed_reference";
 const use="CUSTOMER_INTERNAL_TEST_ONLY_SOWING_REFERENCE";
+// An ordinary readProductionScienceInputs result cannot mint this authority
+// by supplying a new role string. Identity is registered by this trusted factory.
+const issuedReferences=new WeakMap<object,string>();
+export const isIssuedReviewedSowingProjectionV1=(reference:unknown,proofSha256:string)=>!!reference&&typeof reference==="object"&&issuedReferences.get(reference)===proofSha256;
 const sha=(s:unknown)=>typeof s==="string"&&/^[a-f0-9]{64}$/.test(s);
 const sameScope=(v:any,s:any)=>!!v&&scopeKeys.every(k=>typeof s[k]==="string"&&s[k]&&v[k]===s[k]);
 const denied=():never=>{throw new ManagerAuthorityErrorV1(403,"PRIVATE_REVIEWED_SOWING_SOURCE_DENIED");};
@@ -63,7 +67,8 @@ export function createManagerReviewedSowingReaderV1(config:{
    if(retainedPin&&retainedPin.sha256!==projectionSha)return denied();
    return {r,k,projectionSha};
   };
-  const first=resolve(),r=first.r;
+  const first=resolve(),r=structuredClone(first.r);
+  issuedReferences.set(r,first.projectionSha);
   const siteBody={scope:r.scope,season_id:r.season_id,fact_id:"reviewed-site:"+first.projectionSha,issued_at:r.issued_at,
    region:r.region,reference_applicability:"REFERENCE_DOMAIN_MATCHED",season_start_date:r.season_start_date,season_end_date:r.season_end_date,
    texture:r.soil_texture,high_drying_and_anchorage_risk:r.high_drying_and_anchorage_risk};
