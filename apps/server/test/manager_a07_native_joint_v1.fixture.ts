@@ -663,8 +663,8 @@ try{
   const planS2Start=await req('GET',s2path);
   assert.equal(planS2Start.statusCode,200,planS2Start.body);
   assert.equal(planS2Start.json().retained_s2_reference?.boundary_version,savedS2.boundary_version,'Linked plan must start with the same authorized satellite boundary version');
-  linked=await exerciseManagerBrowserRecovery(app,f,base+'/'+f+'/decision-bases',{realGateway:realManager,climate:!!climateHistory,r2:{planS2:{revoke:()=>{s2Display=false;},restore:()=>{s2Display=true;}},linked:{season:plannedSeason,review_id:selectedReviewId,basis_sha256:selectedBasisSha,production:!!climateHistory,restoreCapture:()=>{grants.add('CAPTURE_DECISION_BASIS');}}}});
- }finally{s2Display=false;}
+  linked=await exerciseManagerBrowserRecovery(app,f,base+'/'+f+'/decision-bases',{realGateway:realManager,climate:!!climateHistory,r2:{planS2:{advanceCheck:()=>{s2Fixture={...savedS2,sync:{...savedS2.sync!,last_checked_at:'2025-11-05T13:00:00.000Z'}};},revoke:()=>{s2Display=false;},restore:()=>{s2Display=true;}},linked:{season:plannedSeason,review_id:selectedReviewId,basis_sha256:selectedBasisSha,production:!!climateHistory,restoreCapture:()=>{grants.add('CAPTURE_DECISION_BASIS');}}}});
+ }finally{s2Fixture=savedS2;s2Display=false;}
  assert.ok(linked?.program&&linked?.basis);
  const lp=linked.program;
  plannedSeason=lp.payload.season_id;assert.match(plannedSeason,/^season-[a-f0-9-]{36}$/);
