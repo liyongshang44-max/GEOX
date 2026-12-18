@@ -441,8 +441,14 @@ try{
       for(const action of ['READ_SHARED_RESOURCES','WRITE_SHARED_RESOURCES','READ_PRODUCTION_INPUTS','WRITE_PRODUCTION_INPUTS','READ_DECISION_BASIS','CAPTURE_DECISION_BASIS'] as const)allowed.add(action);
      }}},undefined);
     const plans=(await callB('GET',listB)).json().item.programs;
-    assert.equal(plans.length,1);
-    const b=plans[0],a=w1.program;
+    assert.equal(plans.length,2);
+    const b=plans.find((x:any)=>x.fact_id===baseline),a=w1.program;
+    const firstSowing=plans.find((x:any)=>x.payload.program_id===firstSowingProgram);
+    assert.ok(b&&firstSowing);
+    assert.notEqual(firstSowing.payload.season_id,b.payload.season_id);
+    assert.equal(firstSowing.payload.name,'TEST_ONLY first numerical sowing');
+    assert.ok(!(await req('GET',listA)).json().item.programs.some((x:any)=>x.fact_id===firstSowing.fact_id));
+    assert.equal((await req('GET',listB+'/'+firstSowingProgram)).statusCode,403);
     assert.equal(b.fact_id,baseline);
     assert.notEqual(b.fact_id,version);
     assert.equal(b.payload.revision.previous_fact_id,version);
