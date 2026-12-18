@@ -321,8 +321,16 @@ function farmSavedWorkTiming(w:FarmSavedWork,currentFact:string,today:string){
  if(!start||!end||!valid(start)||!valid(end)||start>end)return "UNKNOWN";
  return start<=today&&today<=end?"TODAY":"OUTSIDE_TODAY";
 }
+type FarmWorkReview="NO_FEEDBACK"|"REVIEWED"|"SUPERSEDED";
+function farmSavedWorkDisplay(w:FarmSavedWork,currentFact:string,today:string,review?:FarmWorkReview){
+ const timing=farmSavedWorkTiming(w,currentFact,today);
+ if(timing!=="TODAY")return timing;
+ if(review==="SUPERSEDED"||review==="REVIEWED")return review;
+ return review==="NO_FEEDBACK"?"TODAY":"TODAY_UNVERIFIED";
+}
 function FarmSavedWorkList({land,program,transport,onOpen}:{land:ManagedField;program:Program;transport:ManagerTransport;onOpen:(work:boolean)=>void}){
  const [lanes,setLanes]=React.useState<{kind:"soil-work"|"production-measures";status:string;rows:FarmSavedWork[]}[]>([]);
+ const [review,setReview]=React.useState<{day:string;rows:Map<string,FarmWorkReview>}|null>(null);
  React.useEffect(()=>{
   let live=true,seq=0;
   const read=async()=>{const n=++seq;if(document.visibilityState==="hidden")return;
@@ -334,15 +342,34 @@ function FarmSavedWorkList({land,program,transport,onOpen}:{land:ManagedField;pr
      next.push({kind,status:rows.length?"已保存草案":"授权范围内无此类草案",rows});
     }catch(e){if(e instanceof ManagerApiError&&e.status===401){if(live&&n===seq)setLanes([]);return;}next.push({kind,status:intakeError(e),rows:[]});}
    }
-   if(live&&n===seq&&String(document.visibilityState)!=="hidden")setLanes(next);
+   if(!live||n!==seq||String(document.visibilityState)==="hidden")return;
+   const day=farmManagerLocalDay(new Date());
+   const todayRows=next.find(l=>l.kind==="production-measures")?.rows.filter(w=>farmSavedWorkTiming(w,program.fact_id,day)==="TODAY")??[];
+   const reviewed=new Map<string,FarmWorkReview>();
+   if(todayRows.length){
+    try{
+     const path="/api/v1/manager/fields/"+part(land.field_id)+"/programs/"+part(program.payload.program_id)+"?view=production-plan&fact_id="+part(program.fact_id);
+     const p=await readIntakeRequest<Program&{production_plan:O5Plan}>(transport,"GET",path),plan=p.production_plan;
+     if(p.fact_id!==program.fact_id||p.payload?.field_id!==land.field_id||p.payload.program_id!==program.payload.program_id||p.payload?.season_id!==program.payload.season_id||!plan||plan.program_fact_id!==program.fact_id||plan.season_id!==program.payload.season_id||plan.action_authority!==false||plan.test_only!==true||plan.production_eligible!==false||plan.semantics!=="CURRENT_DECLARATIONS_AND_EXACT_WORK_READBACK_NOT_SCIENTIFIC_PLAN"||!Array.isArray(plan.production_measures))throw Error("反馈核对范围不符");
+     for(const w of todayRows){
+      const linked=plan.production_measures.filter(m=>m.fact_id===w.fact_id&&m.program_fact_id===program.fact_id&&m.action_authority===false);
+      if(linked.length!==1)continue;
+      const f=linked[0].feedback;
+      if(f===null)reviewed.set(w.fact_id,"NO_FEEDBACK");
+      else if(f&&id(f.fact_id)&&id(f.successor_work_fact_id)&&(f.decision==="REVISE"||f.decision==="MAINTAIN"))reviewed.set(w.fact_id,f.decision==="REVISE"&&f.successor_work_fact_id!==w.fact_id?"SUPERSEDED":"REVIEWED");
+     }
+    }catch(e){if(e instanceof ManagerApiError&&e.status===401){if(live&&n===seq){setLanes([]);setReview(null);}return;}}
+   }
+   if(live&&n===seq&&String(document.visibilityState)!=="hidden"){setReview({day,rows:reviewed});setLanes(next);}
   };
-  const visible=()=>{++seq;setLanes([]);if(document.visibilityState!=="hidden")void read();};
+  const visible=()=>{++seq;setLanes([]);setReview(null);if(document.visibilityState!=="hidden")void read();};
   document.addEventListener("visibilitychange",visible);void read();const timer=setInterval(()=>void read(),10000);
   return()=>{live=false;++seq;clearInterval(timer);document.removeEventListener("visibilitychange",visible);};
  },[land.field_id,program.payload.program_id,program.fact_id,transport]);
  const today=farmManagerLocalDay(new Date());
- const rank={TODAY:0,OUTSIDE_TODAY:1,UNKNOWN:2,HISTORY:3} as const;
- return <section aria-label="已保存计划工作"><h4>已保存工作记录</h4><p>按当前浏览器日期 {today} 核对。标为「今日安排」的仅是当前计划版本的已保存草案；这里未判定因反馈被替代、已派发或已完成，请打开原计划核对。</p>{!lanes.length&&<p>正在核对授权工作记录，或会话需恢复。</p>}{lanes.map(l=>{const sorted=l.rows.map(w=>({w,timing:farmSavedWorkTiming(w,program.fact_id,today)})).sort((a,b)=>rank[a.timing]-rank[b.timing]);return <section key={l.kind}><p>{l.kind==="soil-work"?"资料工作":"生产措施"}：{l.status}</p>{sorted.slice(0,5).map(({w,timing})=><article className="r2WorkSummary" key={w.fact_id}><strong>{l.kind==="soil-work"?"土壤调查与检测":o5KindLabels[w.draft.production_measure!.kind as O5Kind]}</strong><p>{w.draft.reason} · {w.draft.program_fact_id===program.fact_id?"当前计划版本":"历史计划版本"}</p><p>{timing==="TODAY"?"今日安排（草案）":timing==="OUTSIDE_TODAY"?"不在今日安排":timing==="HISTORY"?"历史安排":"日期待核对"}{timing!=="UNKNOWN"&&w.draft.declared_work_window?" · "+w.draft.declared_work_window.start_date+" — "+w.draft.declared_work_window.end_date:""} · 负责人 {w.draft.responsible_party??"待确定"}</p>{w.draft.declared_resource_need&&<p>资源安排：{w.draft.declared_resource_need}</p>}<p>已保存草案；实际执行与反馈状态请打开原记录核对。</p><button type="button" className="customerButton" onClick={()=>onOpen(l.kind==="soil-work")}>{l.kind==="soil-work"?"打开工作清单":"打开生产方案"}</button></article>)}{l.rows.length>5&&<p>另有 {l.rows.length-5} 条，打开原计划查看。</p>}</section>})}</section>;
+ const rank={TODAY:0,TODAY_UNVERIFIED:1,OUTSIDE_TODAY:2,UNKNOWN:3,REVIEWED:4,SUPERSEDED:5,HISTORY:6} as const;
+ const labels={TODAY:"今日安排（草案）",TODAY_UNVERIFIED:"日期在今天，反馈待核对",OUTSIDE_TODAY:"不在今日安排",UNKNOWN:"日期待核对",HISTORY:"历史安排",SUPERSEDED:"已有后继安排",REVIEWED:"已记录经理反馈"} as const;
+ return <section aria-label="已保存计划工作"><h4>已保存工作记录</h4><p>按当前浏览器日期 {today} 核对。标为「今日安排」的仅是当前计划版本、日期覆盖今天且未查到经理反馈的生产草案，仍不代表派发、完成或执行授权。反馈无法核对时请打开原记录。</p>{!lanes.length&&<p>正在核对授权工作记录，或会话需恢复。</p>}{lanes.map(l=>{const sorted=l.rows.map(w=>({w,timing:farmSavedWorkDisplay(w,program.fact_id,today,review?.day===today?review.rows.get(w.fact_id):undefined)})).sort((a,b)=>rank[a.timing]-rank[b.timing]);return <section key={l.kind}><p>{l.kind==="soil-work"?"资料工作":"生产措施"}：{l.status}</p>{sorted.slice(0,5).map(({w,timing})=><article className="r2WorkSummary" key={w.fact_id}><strong>{l.kind==="soil-work"?"土壤调查与检测":o5KindLabels[w.draft.production_measure!.kind as O5Kind]}</strong><p>{w.draft.reason} · {w.draft.program_fact_id===program.fact_id?"当前计划版本":"历史计划版本"}</p><p>{labels[timing]}{timing!=="UNKNOWN"&&w.draft.declared_work_window?" · "+w.draft.declared_work_window.start_date+" — "+w.draft.declared_work_window.end_date:""} · 负责人 {w.draft.responsible_party??"待确定"}</p>{w.draft.declared_resource_need&&<p>资源安排：{w.draft.declared_resource_need}</p>}<p>已保存草案；实际执行与反馈状态请打开原记录核对。</p><button type="button" className="customerButton" onClick={()=>onOpen(l.kind==="soil-work")}>{l.kind==="soil-work"?"打开工作清单":"打开生产方案"}</button></article>)}{l.rows.length>5&&<p>另有 {l.rows.length-5} 条已保存记录（可能包含历史），打开原计划查看。</p>}</section>})}</section>;
 }
 
 function FarmPlanReadView({lands,transport,mode,onOpen}:{lands:ManagedField[];transport:ManagerTransport;mode:"annual"|"resources"|"summary";onOpen:(field:string,program:string,work?:boolean)=>void}){
