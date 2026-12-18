@@ -1651,8 +1651,11 @@ function Workbench({transport,land,landChoices,entry,onLandRead,navigationGuard}
   // display grant is renewed; neither a page reload nor a provider call is needed.
   const visibleMonitor=["overview","plan","land"].includes(panel)&&!!boundary?.geometry&&boundary.field_id===field&&boundary.geometry_updated_ts_ms!=null&&document.visibilityState!=="hidden";
   const renewDelay=Math.max(0,remaining-Math.min(2000,remaining/2));
-  const refreshDelay=60000;
-  const periodic=visibleMonitor&&refreshDelay<renewDelay;
+  // The endpoint can bind references to a short, rolling Manager authority.
+  // Poll before that current window ends, not after a fixed minute, while
+  // reserving time for a strict renewal if this read did not extend the grant.
+  const refreshDelay=Math.min(60000,remaining-5000);
+  const periodic=visibleMonitor&&refreshDelay>=5000&&refreshDelay<renewDelay;
   const read=window.setTimeout(()=>{
    if(!current()||Date.now()>=end||periodic&&document.visibilityState==="hidden")return;
    void api.recordedContext(field).then(value=>{
