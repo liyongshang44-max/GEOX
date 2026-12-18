@@ -824,33 +824,39 @@ try{
  console.log(JSON.stringify({status:'A07_JOINT_BROWSER_TEST_ONLY_PASS',adr_subject:'a7a058a6d4b6cce97727af3553cc21d9d79d572b',geox_subject:execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim(),retrieval_ref:boundRequest.retrieval_ref,knowledge_release_ref:boundRequest.knowledge_release_ref,basis_sha256:boundRequest.basis_sha256,journal_sha256:boundRequest.journal_sha256,knowledge_ref:item.knowledge_ref,rights_grant_ref:toWireRef(rights.ref),read_count:readCount,identity_mode:realManager?'REAL_KEYCLOAK_OIDC_ORIGINAL_FDW_GATEWAY_AND_ADAPTER':'TEST_ONLY_SESSION_AND_MANAGER_IDENTITY_PORT',service_identity_mode:realConfig?'REAL_ISOLATED_KEYCLOAK':'TEST_ONLY_PRIVATE_BINDING',action_authority:false,public_release:false}));
  }
 
-// Bounded new tenant/fields inside the same ephemeral A07 PostgreSQL. This
-// uses two immutable field projections emitted by the pinned native K04 test,
-// with separate simulated field/current-source grants. They are not grants for
-// any real account or runtime. No independent customer-local gateway changes.
+// One customer-admin request through the GEOX route and real ADR loopback;
+// shared durable state becomes the sole source for both live Manager Basis calls.
 if(process.env.ADR_SOWING_PROJECTION_TEST_SOURCE){
  const path=resolve(process.env.ADR_SOWING_PROJECTION_TEST_SOURCE);
- const expected='d96f8ab7e842aa73e25d01d5d7a83eb7a41c47de';
+ const expected='9350ac8fad06cca71df691807bb7bb6e4740825f';
  assert.equal(execFileSync('git',['rev-parse','HEAD'],{cwd:path,encoding:'utf8'}).trim(),expected);
- const {first,second}=await import(pathToFileURL(join(path,'acceptance/source-materialization/reviewed-sowing-field-projection.test.mjs')).href);
- assert.deepEqual(first.common,second.common);
- const source=new Map<string,typeof first>([['field-a',first],['field-b',second]]);
+ const {listenCustomerOriginalToBasisFixture,qualificationFixtureFields,qualificationFixtureSlot,qualificationFixtureVariety,qualificationFixtureOriginal}=await import(pathToFileURL(join(path,'acceptance/source-materialization/customer-original-to-basis.fixture.mjs')).href);
+ const {openDurableCustomerSourceStateV1}=await import(pathToFileURL(join(path,'deploy/adr-pilot-host/customer-source-durable-state.mjs')).href);
+ const statePath=join(dir,'customer-adr-private-state.json');
+ let adminAllowed=true,revokeAtNativeEntry=false;
+ const fixture=await listenCustomerOriginalToBasisFixture({
+   openState:(bootstrapLedger:any,beforePublish:any)=>openDurableCustomerSourceStateV1({statePath,bootstrapLedger,beforePublish}),
+   reopenState:(beforePublish:any)=>openDurableCustomerSourceStateV1({statePath,beforePublish}),
+   hasCurrentAdmin:()=>adminAllowed
+ });
+ type FieldFixture={scope:{tenant_id:string,project_id:string,group_id:string,field_id:string};season_id:string;boundary_sha256:string;field_grant_ref:string};
+ const source=new Map<string,FieldFixture>(qualificationFixtureFields.map((field:FieldFixture)=>[field.scope.field_id,field]));
  const retainedFields=new Set(source.keys()),fieldGrants=new Set(source.keys());
- let reservation:string|null=null,sourceUseActive=true,imitateProjectionRole=false;
+ let reservation:string|null=null,imitateProjectionRole=false;
  const a07Issuer='https://test-adr-multifield.invalid';
  const canonical={issuer:a07Issuer,id:'adr-multifield-test-tenant',version:'1'},member={...canonical,id:'adr-multifield-test-member'};
- const issued=new WeakSet<object>(), actorId='test-adr-multifield-manager', subject='test-adr-multifield-subject', mapping='multifield-fixture-v1';
+ const issued=new WeakMap<object,string>(), adminSubject='test-adr-customer-admin-subject',actorId='test-adr-multifield-manager', subject='test-adr-multifield-subject', mapping='multifield-fixture-v1';
  const testCredential='8'.repeat(64);
  const formal:FormalIdentityPortV1={kind:'FORMAL_PROVIDER_NEUTRAL_IDENTITY',
-  async verify(token,target){assert.deepEqual(target,canonical);if(token!=='adr-private-multifield-fixture')throw Error('DENIED');const ctx={};issued.add(ctx);return ctx;},
-  authorize(ctx){assert.ok(issued.has(ctx as object));return {issuer:a07Issuer,subject,canonical_tenant_ref:canonical,membership_ref:member,principal_kind:'HUMAN',membership_status:'ACTIVE',mapping_version:mapping,credential_ref:testCredential,valid_until:new Date(Date.now()+30_000).toISOString()};},
+  async verify(token,target){assert.deepEqual(target,canonical);const identity=token==='adr-private-multifield-fixture'?subject:token==='adr-private-customer-admin-fixture'?adminSubject:null;if(!identity)throw Error('DENIED');const ctx={};issued.set(ctx,identity);return ctx;},
+  authorize(ctx){assert.ok(issued.has(ctx as object));return {issuer:a07Issuer,subject:issued.get(ctx as object)!,canonical_tenant_ref:canonical,membership_ref:member,principal_kind:'HUMAN',membership_status:'ACTIVE',mapping_version:mapping,credential_ref:testCredential,valid_until:new Date(Date.now()+30_000).toISOString()};},
   authorizeResource(ctx){assert.ok(issued.has(ctx as object));},invalidate(ctx){issued.delete(ctx as object);}};
  const allowed=new Set<ManagerActionV1>(['READ_FIELD_GEOMETRY','READ_FIELD_PROGRAM','WRITE_FIELD_PROGRAM','CREATE_PLANNED_SEASON','READ_PRODUCTION_INPUTS','WRITE_PRODUCTION_INPUTS','CAPTURE_DECISION_BASIS','READ_DECISION_BASIS','READ_SOIL_DOCUMENT']);
  const land:ManagerPilotCompositionV1['resolveLandGrant']=async({assertion,field_id,action})=>{
   if(assertion.subject!==subject||assertion.mapping_version!==mapping)return null;
   if(action==='CREATE_FIELD'?field_id!==null||!reservation:!field_id||!fieldGrants.has(field_id)||!allowed.has(action))return null;
   const key=field_id??reservation!,v=source.get(key);if(!v)return null;
-  const scope=v.reviewed_reference.scope,now=Date.now();
+  const scope=v.scope,now=Date.now();
   return {status:'ACTIVE',issuer:a07Issuer,subject,canonical_tenant_ref:canonical,membership_ref:member,mapping_version:mapping,source_ref:{...canonical,id:v.field_grant_ref},actor_id:actorId,
     tenant_id:scope.tenant_id,project_id:scope.project_id,group_id:scope.group_id,field_id,action,checked_at:new Date(now).toISOString(),valid_until:new Date(now+30_000).toISOString(),...(action==='CREATE_FIELD'?{create_target_field_id:key}:{})};
  };
@@ -858,12 +864,34 @@ if(process.env.ADR_SOWING_PROJECTION_TEST_SOURCE){
  const reader=createManagerReviewedSowingReaderV1({testOnly:true,
   assertFieldAuthority(a,id){if(!fieldGrants.has(id))throw new ManagerAuthorityErrorV1(403,'PRIVATE_FIELD_DENIED');auth.assertCurrent(a,id,a.action);},
   resolveVerified({authority:a,program}){
-   const id=a.field_id!,projection=source.get(id);
-   const expectedBoundary=id==='field-a'?'a'.repeat(64):'b'.repeat(64);
-   if(!sourceUseActive||!retainedFields.has(id)||!projection||projection.reviewed_reference.season_id!==program.payload.season_id)return null;
-   return {usage:'CUSTOMER_INTERNAL_TEST_ONLY_SOWING_REFERENCE',organization_id:'org-a',tenant_id:'tenant-a',actor_id:actorId,credential_ref:testCredential,field_grant_ref:'test-field-grant-'+id,boundary_sha256:expectedBoundary,projection};
+   const id=a.field_id!,field=source.get(id);
+   if(!retainedFields.has(id)||!field||field.season_id!==program.payload.season_id)return null;
+   let projection;
+   try{projection=fixture.current(field);}catch(e:any){if(e?.code==='QUALIFIED_USE_NOT_ACTIVE')return null;throw e;}
+   return {usage:'CUSTOMER_INTERNAL_TEST_ONLY_SOWING_REFERENCE',organization_id:'org-a',tenant_id:'tenant-a',actor_id:actorId,credential_ref:testCredential,field_grant_ref:field.field_grant_ref,boundary_sha256:field.boundary_sha256,projection};
   }});
- const auth=registerManagerPilotModuleV1(isolated,runtime,{identity:formal,issuer:a07Issuer,canonicalTenantRef:canonical,resolveLandGrant:land,r2DecisionWorkbench:'TEST_ONLY',r2BasisSources:{select:()=>null,readProductionScienceInputs:async(...args)=>{
+ type PrivilegedOriginalReceipt={sourceRef:unknown;originalRef:unknown;originalHash:string;byteLength:number;mediaType:'text/plain';scientificUse:'NOT_GRANTED_BY_INTAKE'};
+ let receipt:PrivilegedOriginalReceipt|undefined;
+ const nativeOriginal=async(action:'upload'|'read',scopedGrant:{subject:string;organization_id:string;tenant_id:string},slotId:string,original_utf8:string|undefined,assertCurrent:()=>unknown)=>{
+  assert.deepEqual([scopedGrant.subject,scopedGrant.organization_id,scopedGrant.tenant_id],[adminSubject,'org-a','tenant-a']);
+  await assertCurrent();
+  if(revokeAtNativeEntry)adminAllowed=false;
+  const res=await fetch(fixture.origin+(action==='upload'?fixture.original:fixture.readback),{method:'POST',headers:{
+   authorization:'Bearer '+fixture.uploadToken,'content-type':'application/json'
+  },body:JSON.stringify(action==='upload'?{slotId,original_utf8}:{slotId})});
+  const body=await res.json();
+  if(!res.ok)throw Object.assign(Error(body.code),{code:body.code,status:res.status,statusCode:res.status});
+  await assertCurrent();
+  if(action==='upload')receipt=body;
+  return body;
+ };
+ const auth=registerManagerPilotModuleV1(isolated,runtime,{identity:formal,issuer:a07Issuer,canonicalTenantRef:canonical,resolveLandGrant:land,r2DecisionWorkbench:'TEST_ONLY',customerAdrSources:{mode:'TEST_ONLY',resolveGrant:async({assertion,action})=>{
+   if(!adminAllowed||assertion.subject!==adminSubject)return null;
+   const now=Date.now();
+   return {status:'ACTIVE',issuer:a07Issuer,subject:adminSubject,canonical_tenant_ref:canonical,membership_ref:member,mapping_version:mapping,
+    source_ref:{...canonical,id:'fixture-customer-admin-grant'},organization_id:'org-a',tenant_id:'tenant-a',checked_at:new Date(now).toISOString(),valid_until:new Date(now+30_000).toISOString(),action};
+  },uploadOriginal:({grant,slotId,original_utf8,assertCurrent})=>nativeOriginal('upload',grant,slotId,original_utf8,assertCurrent),
+   readOriginal:({grant,slotId,assertCurrent})=>nativeOriginal('read',grant,slotId,undefined,assertCurrent)},r2BasisSources:{select:()=>null,readProductionScienceInputs:async(...args)=>{
   const result=await reader(...args);
   return imitateProjectionRole&&result?{...result,inputs:structuredClone(result.inputs)}:result;
  }}});
@@ -871,8 +899,11 @@ if(process.env.ADR_SOWING_PROJECTION_TEST_SOURCE){
  const facts=async()=>Number((await admin.query("SELECT count(*) AS n FROM public.facts WHERE record_json->'entity'->>'tenant_id'=$1",['tenant-a'])).rows[0].n);
  const outcomes:any[]=[];
  try{
-  for(const [fieldId,projection] of source){
-   const path='/api/v1/manager/fields/'+fieldId, season_id=projection.reviewed_reference.season_id;
+  const adminRoute='/api/v1/manager/customer-adr-sources/originals/'+qualificationFixtureSlot;
+  const adminToken='adr-private-customer-admin-fixture', payload={original_utf8:qualificationFixtureOriginal};
+  const plans=new Map<string,{path:string;body:Record<string,any>}>();
+  for(const [fieldId,field] of source){
+   const path='/api/v1/manager/fields/'+fieldId, season_id=field.season_id;
    reservation=fieldId;
    const created=await call('POST','/api/v1/manager/fields',{name:'TEST_ONLY reviewed source '+fieldId,area_ha:20});
    assert.equal(created.statusCode,200,created.body);assert.equal(created.json().field_id,fieldId);assert.equal(created.json().field_access_grant_issued,false);
@@ -885,10 +916,43 @@ if(process.env.ADR_SOWING_PROJECTION_TEST_SOURCE){
    assert.equal(createdPlan.statusCode,200,createdPlan.body);
    const plan=createdPlan.json().item,original=Buffer.from('synthetic cultivar label '+fieldId).toString('base64');
    const input=await call('POST',path+'/seasons/'+season_id+'/production-inputs',{request_id:'seed-'+fieldId,expected_fact_id:null,correction_reason:null,
-    arable:null,water:null,seed:{crop_code:'CORN',variety_name:projection.reviewed_reference.variety_name,supplier:'TEST_ONLY supplier',lot_code:'synthetic-lot-'+fieldId,label_version:'v1',maturity_system:'FAO',maturity_value:'220',
+    arable:null,water:null,seed:{crop_code:'CORN',variety_name:qualificationFixtureVariety,supplier:'TEST_ONLY supplier',lot_code:'synthetic-lot-'+fieldId,label_version:'v1',maturity_system:'FAO',maturity_value:'220',
      provenance:{source_kind:'RETAINED_ORIGINAL',source_ref:'TEST_ONLY label',source_date:'2026-01-01'},original:{name:'label.txt',media_type:'text/plain',base64:original}}});
    assert.equal(input.statusCode,200,input.body);
    const body={program_id:plan.payload.program_id,program_fact_id:plan.fact_id,request_id:'basis-'+fieldId,production_evidence:{seasonal_fact_id:input.json().item.fact_id,historical:[]}};
+   plans.set(fieldId,{path,body});
+  }
+  await fixture.assertPreflight();
+  const initial=fixture.counts(), beforeUpload=await facts();
+  assert.equal((await call('POST',adminRoute,payload)).statusCode,403);
+  adminAllowed=false;
+  assert.equal((await call('POST',adminRoute,payload,adminToken)).statusCode,403);
+  adminAllowed=true;
+  revokeAtNativeEntry=true;
+  assert.equal((await call('POST',adminRoute,payload,adminToken)).statusCode,403);
+  assert.deepEqual(fixture.counts(),initial,'native transaction must independently reject a revoked upload');
+  revokeAtNativeEntry=false;adminAllowed=true;
+  fixture.injectFailedPublish();
+  assert.equal((await call('POST',adminRoute,payload,adminToken)).statusCode,503);
+  assert.deepEqual(fixture.counts(),initial);
+  await fixture.restart();
+  assert.equal((await fixture.read()).status,404);
+  const {submitCustomerAdrOriginalThroughManagerBrowser}=await import('./manager_browser_recovery_v1.fixture.mjs');
+  const uploaded=await submitCustomerAdrOriginalThroughManagerBrowser(isolated,{token:adminToken,slotId:qualificationFixtureSlot,originalUtf8:qualificationFixtureOriginal});
+  assert.ok(receipt);
+  assert.equal(uploaded.originalHash,receipt.originalHash);
+  assert.equal(uploaded.scientificUse,'NOT_GRANTED_BY_INTAKE');
+  assert.ok(!JSON.stringify(uploaded).includes('SourceArtifact')&&!JSON.stringify(uploaded).includes(qualificationFixtureOriginal));
+  await fixture.restart();
+  const readOriginal=await call('GET',adminRoute,undefined,adminToken);
+  assert.equal(readOriginal.statusCode,200,readOriginal.body);
+  assert.equal(readOriginal.json().originalHash,receipt.originalHash);
+  await fixture.admitAndQualify(receipt);
+  await fixture.restart();
+  assert.equal(await facts(),beforeUpload,'customer original intake and scientific review must not write plans');
+  for(const [fieldId,field] of source){
+   const projection=await fixture.confirmActivation(field);
+   const {path,body}=plans.get(fieldId)!;
    const capture=await call('POST',path+'/decision-bases',body);
    assert.equal(capture.statusCode,200,capture.body);
    const saved=capture.json().item,science=saved.basis.manager_production_science;
@@ -905,7 +969,7 @@ if(process.env.ADR_SOWING_PROJECTION_TEST_SOURCE){
    outcomes.push({fieldId,path,body,basisPath,saved,retainedPin:retainedPin.sha256,sourceHash:projection.reviewed_reference.original_sha256});
   }
   const [left,right]=outcomes;
-  assert.notEqual(left.retainedPin,right.retainedPin);assert.equal(left.sourceHash,right.sourceHash);
+  assert.notEqual(left.retainedPin,right.retainedPin);assert.equal(left.sourceHash,right.sourceHash);assert.equal(left.sourceHash,receipt.originalHash.slice(7));
   const before=await facts();
   assert.equal((await call('POST','/api/v1/manager/fields/field-c/decision-bases',left.body)).statusCode,403);
   assert.equal((await call('GET',left.basisPath,undefined,'different-tenant-credential')).statusCode,403);
@@ -921,11 +985,12 @@ if(process.env.ADR_SOWING_PROJECTION_TEST_SOURCE){
   assert.equal((await call('GET',right.basisPath)).statusCode,200);
   fieldGrants.delete('field-b');
   assert.equal((await call('GET',right.basisPath)).statusCode,403);
-  fieldGrants.add('field-b');sourceUseActive=false;
+  fieldGrants.add('field-b');await fixture.revokeScientificUse();await fixture.restart();
   assert.equal((await call('POST',right.path+'/decision-bases',{...right.body,request_id:'denied-after-shared-revoke'})).statusCode,403);
   assert.equal(await facts(),before);
-  console.log('PASS TEST_ONLY_SAME_NATIVE_REVIEWED_SOURCE_TWO_FIELD_MANAGER_BASIS_PG',{sameOriginal:true,distinctFieldPins:true,seedRequirements:[1640000,1640000],dataWritesAfterDenied:0});
- }finally{await isolated.close();}
+  assert.equal((await call('GET',right.basisPath)).statusCode,403);
+  console.log('PASS TEST_ONLY_CUSTOMER_ADMIN_UPLOAD_AFTER_RESTART_TO_TWO_MANAGER_BASES_PG',{originals:1,durableRestarts:4,sameOriginal:true,distinctFieldPins:true,seedRequirements:[1640000,1640000],dataWritesAfterDenied:0});
+ }finally{await isolated.close();await fixture.close();}
 }
 }finally{
  privateCredentials?.close();
@@ -934,3 +999,4 @@ if(process.env.ADR_SOWING_PROJECTION_TEST_SOURCE){
  delete process.env.ADR_PILOT_BOOTSTRAP_PACKAGE_B64;delete process.env.ADR_PILOT_TOKEN_BINDINGS_JSON;
  await app.close();await runtime.end();await admin.end();await rm(dir,{recursive:true,force:true});
 }
+

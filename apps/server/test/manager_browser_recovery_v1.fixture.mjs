@@ -7,6 +7,13 @@ import {execFileSync} from 'node:child_process';
 import {resolve} from 'node:path';
 import {chromium} from '@playwright/test';
 
+// Run the same administrator upload used by the two-field native fixture. The
+// returned receipt comes from the Manager POST, not from a separate test upload.
+export function submitCustomerAdrOriginalThroughManagerBrowser(app,{token,slotId,originalUtf8}){
+ assert.ok(typeof token==='string'&&token&&typeof slotId==='string'&&slotId&&typeof originalUtf8==='string');
+ return exerciseManagerBrowserRecovery(app,'p6_native_f',null,{r2:{},adrAdmin:{token,slotId,originalUtf8}});
+}
+
 export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,followup){
  assert.equal(process.env.P6_TEST_ONLY,'1');
  assert.equal(process.env.GITHUB_ACTIONS,'true');
@@ -16,11 +23,12 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
  if(secondCustomer)assert.ok(!joint.realGateway && !joint.r2.singleCrop);
  assert.equal(field,secondCustomer?'w1-second-customer':joint?.r2?.singleCrop===true?'w1-browser-independent-fixture':joint?.realGateway||joint?.climate?'field_geox_e2e01_001':'p6_native_f');
  const customerCapture=joint?.r2?.singleCrop===true&&!!process.env.P6_KNMI_HISTORY_SOURCE&&!!process.env.RUNNER_TEMP&&!joint?.realGateway;
- const dist=resolve(customerCapture?'apps/web/.local-manager-r2-decide/dist':'apps/web/.local-manager-e2e01/dist');
+ const r2Bundle=customerCapture||!!joint?.adrAdmin;
+ const dist=resolve(r2Bundle?'apps/web/.local-manager-r2-decide/dist':'apps/web/.local-manager-e2e01/dist');
  // The retained-climate E2E02 context selects the R2 bundle after the default
  // workflow build step. Prepare both existing test bundles here, without editing
  // the workflow or touching production Runtime.
- if(customerCapture)execFileSync(process.execPath,[resolve('scripts/product/e2e01/build-web.mjs'),'--customer-capture'],{stdio:'inherit'});
+ if(r2Bundle)execFileSync(process.execPath,[resolve('scripts/product/e2e01/build-web.mjs'),'--customer-capture'],{stdio:'inherit'});
  const buildCode=customerCapture?'R2_DECIDE_TEST_BUILD_MISSING':'E2E01_TEST_BUILD_MISSING';
  let html;
  try{html=await readFile(resolve(dist,'index.html'),'utf8');}catch{throw Error(buildCode+'_INDEX');}
@@ -54,7 +62,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     if(method!=='GET'&&req.headers['x-fdw-csrf']!==csrf)return json(res,403,{error:'TEST_CSRF_REQUIRED'});
     if(!['GET','POST',...(joint?.r2?['PUT']:[])].includes(method))return json(res,405,{error:'TEST_METHOD_DENIED'});
     let payload; if(method==='POST'||method==='PUT'){const chunks=[];for await(const chunk of req)chunks.push(chunk);payload=Buffer.concat(chunks).toString('utf8');}
-    const response=await app.inject({method,url:path+url.search,headers:{authorization:secondCustomer?'Bearer fixture-second':'Bearer fixture-native',...(method!=='GET'?{'content-type':'application/json'}:{})},...(payload===undefined?{}:{payload})});
+    const response=await app.inject({method,url:path+url.search,headers:{authorization:joint?.adrAdmin?'Bearer '+joint.adrAdmin.token:secondCustomer?'Bearer fixture-second':'Bearer fixture-native',...(method!=='GET'?{'content-type':'application/json'}:{})},...(payload===undefined?{}:{payload})});
     res.writeHead(response.statusCode,{'content-type':'application/json','cache-control':'no-store'});return res.end(response.body);
    }
    if(method==='GET'&&(path==='/manager'||path==='/'||(joint?.r2&&path==='/manager/decisions'))){res.writeHead(200,{'content-type':'text/html; charset=utf-8'});return res.end(await readFile(resolve(dist,'index.html')));}
@@ -73,6 +81,37 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
   const context=await browser.newContext();
   await context.route('**/*',route=>(joint?.realGateway?joint.realGateway.allowed(route.request().url()):new URL(route.request().url()).origin===origin)?route.continue():route.abort());
   const page=await context.newPage();page.setDefaultTimeout(20000);
+  if(joint?.adrAdmin){
+   const {slotId,originalUtf8}=joint.adrAdmin;
+   const originalPath='/api/v1/manager/customer-adr-sources/originals/'+encodeURIComponent(slotId);
+   const login=async()=>{
+    await page.goto(origin+'/manager/decisions');
+    await page.getByRole('link',{name:'经理登录'}).click();
+    await page.getByRole('button',{name:'退出登录',exact:true}).waitFor();
+    await page.getByText('客户管理员 · 农艺资料（仅测试）',{exact:true}).click();
+   };
+   const chooseSlot=async()=>page.getByLabel('资料编号',{exact:true}).fill(slotId);
+   await login();
+   await chooseSlot();
+   await page.getByLabel('结构化 UTF-8 原件',{exact:true}).setInputFiles({name:'sowing-parameters.json',mimeType:'application/json',buffer:Buffer.from(originalUtf8,'utf8')});
+   const postPromise=page.waitForResponse(r=>new URL(r.url()).pathname===originalPath&&r.request().method()==='POST');
+   await page.getByRole('button',{name:'上传原件',exact:true}).click();
+   const uploaded=await postPromise;
+   assert.equal(uploaded.status(),201,await uploaded.text());
+   const receipt=await uploaded.json();
+   await page.getByText('已保存原件，未取得科学使用资格。',{exact:true}).waitFor();
+   await page.getByRole('button',{name:'退出登录',exact:true}).click();
+   await login();
+   await chooseSlot();
+   const getPromise=page.waitForResponse(r=>new URL(r.url()).pathname===originalPath&&r.request().method()==='GET');
+   await page.getByRole('button',{name:'读回元数据',exact:true}).click();
+   const readback=await getPromise;
+   assert.equal(readback.status(),200,await readback.text());
+   assert.deepEqual(await readback.json(),receipt);
+   await page.getByText('已读回原件元数据。',{exact:true}).waitFor();
+   console.log('PASS CUSTOMER_ADR_ADMIN_BROWSER_UPLOAD_LOGOUT_RELOGIN_METADATA_READBACK_TEST_ONLY');
+   return receipt;
+  }
   const open=async()=>{
    if(joint?.realGateway)await joint.realGateway.login(page);else await page.getByRole('link',{name:'经理登录'}).click();
    await page.getByRole('button',{name:'退出登录',exact:true}).waitFor();
