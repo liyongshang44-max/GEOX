@@ -311,6 +311,16 @@ function PassiveFieldWorkView({field,transport,summary=false,onOpen}:{field:stri
  </section>;
 }
 
+function farmManagerLocalDay(now:Date){
+ return String(now.getFullYear()).padStart(4,"0")+"-"+String(now.getMonth()+1).padStart(2,"0")+"-"+String(now.getDate()).padStart(2,"0");
+}
+function farmSavedWorkTiming(w:FarmSavedWork,currentFact:string,today:string){
+ if(w.draft.program_fact_id!==currentFact)return "HISTORY";
+ const start=w.draft.declared_work_window?.start_date,end=w.draft.declared_work_window?.end_date;
+ const valid=(d:string|undefined)=>!!d&&/^\d{4}-\d{2}-\d{2}$/.test(d)&&Number.isFinite(Date.parse(d))&&new Date(d).toISOString().slice(0,10)===d;
+ if(!start||!end||!valid(start)||!valid(end)||start>end)return "UNKNOWN";
+ return start<=today&&today<=end?"TODAY":"OUTSIDE_TODAY";
+}
 function FarmSavedWorkList({land,program,transport,onOpen}:{land:ManagedField;program:Program;transport:ManagerTransport;onOpen:(work:boolean)=>void}){
  const [lanes,setLanes]=React.useState<{kind:"soil-work"|"production-measures";status:string;rows:FarmSavedWork[]}[]>([]);
  React.useEffect(()=>{
@@ -330,7 +340,9 @@ function FarmSavedWorkList({land,program,transport,onOpen}:{land:ManagedField;pr
   document.addEventListener("visibilitychange",visible);void read();const timer=setInterval(()=>void read(),10000);
   return()=>{live=false;++seq;clearInterval(timer);document.removeEventListener("visibilitychange",visible);};
  },[land.field_id,program.payload.program_id,program.fact_id,transport]);
- return <section aria-label="已保存计划工作"><h4>已保存工作记录</h4>{!lanes.length&&<p>正在核对授权工作记录，或会话需恢复。</p>}{lanes.map(l=><section key={l.kind}><p>{l.kind==="soil-work"?"资料工作":"生产措施"}：{l.status}</p>{l.rows.slice(0,5).map(w=><article className="r2WorkSummary" key={w.fact_id}><strong>{l.kind==="soil-work"?"土壤调查与检测":o5KindLabels[w.draft.production_measure!.kind as O5Kind]}</strong><p>{w.draft.reason} · {w.draft.program_fact_id===program.fact_id?"当前计划版本":"历史计划版本"}</p><p>{w.draft.declared_work_window?w.draft.declared_work_window.start_date+" — "+w.draft.declared_work_window.end_date:"日期待确定"} · 负责人 {w.draft.responsible_party??"待确定"}</p>{w.draft.declared_resource_need&&<p>资源安排：{w.draft.declared_resource_need}</p>}<p>已保存草案；实际执行与反馈状态请打开原记录核对。</p><button type="button" className="customerButton" onClick={()=>onOpen(l.kind==="soil-work")}>{l.kind==="soil-work"?"打开工作清单":"打开生产方案"}</button></article>)}{l.rows.length>5&&<p>另有 {l.rows.length-5} 条，打开原计划查看。</p>}</section>)}</section>;
+ const today=farmManagerLocalDay(new Date());
+ const rank={TODAY:0,OUTSIDE_TODAY:1,UNKNOWN:2,HISTORY:3} as const;
+ return <section aria-label="已保存计划工作"><h4>已保存工作记录</h4><p>按当前浏览器日期 {today} 核对。标为「今日安排」的仅是当前计划版本的已保存草案；这里未判定因反馈被替代、已派发或已完成，请打开原计划核对。</p>{!lanes.length&&<p>正在核对授权工作记录，或会话需恢复。</p>}{lanes.map(l=>{const sorted=l.rows.map(w=>({w,timing:farmSavedWorkTiming(w,program.fact_id,today)})).sort((a,b)=>rank[a.timing]-rank[b.timing]);return <section key={l.kind}><p>{l.kind==="soil-work"?"资料工作":"生产措施"}：{l.status}</p>{sorted.slice(0,5).map(({w,timing})=><article className="r2WorkSummary" key={w.fact_id}><strong>{l.kind==="soil-work"?"土壤调查与检测":o5KindLabels[w.draft.production_measure!.kind as O5Kind]}</strong><p>{w.draft.reason} · {w.draft.program_fact_id===program.fact_id?"当前计划版本":"历史计划版本"}</p><p>{timing==="TODAY"?"今日安排（草案）":timing==="OUTSIDE_TODAY"?"不在今日安排":timing==="HISTORY"?"历史安排":"日期待核对"}{timing!=="UNKNOWN"&&w.draft.declared_work_window?" · "+w.draft.declared_work_window.start_date+" — "+w.draft.declared_work_window.end_date:""} · 负责人 {w.draft.responsible_party??"待确定"}</p>{w.draft.declared_resource_need&&<p>资源安排：{w.draft.declared_resource_need}</p>}<p>已保存草案；实际执行与反馈状态请打开原记录核对。</p><button type="button" className="customerButton" onClick={()=>onOpen(l.kind==="soil-work")}>{l.kind==="soil-work"?"打开工作清单":"打开生产方案"}</button></article>)}{l.rows.length>5&&<p>另有 {l.rows.length-5} 条，打开原计划查看。</p>}</section>})}</section>;
 }
 
 function FarmPlanReadView({lands,transport,mode,onOpen}:{lands:ManagedField[];transport:ManagerTransport;mode:"annual"|"resources"|"summary";onOpen:(field:string,program:string,work?:boolean)=>void}){
