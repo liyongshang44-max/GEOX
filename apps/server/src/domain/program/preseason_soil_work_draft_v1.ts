@@ -58,7 +58,7 @@ export function prepareSourceBoundMeasureV1(p:Program,b:Basis,kind:TemplateKind,
  ...(selected?{science_candidate_id:selected.candidate_id,science_result_sha256:selected.source_result_sha256,science_bundle_sha256:science.result_sha256,science_details:selected.details,scientific_reference:{basis_fact_id:b.fact_id,result_sha256:science.result_sha256,result:science.result.results[selected.source],source_selection:science.selection,semantics:science.result.semantics}}:{}),missing_scientific_inputs:selected?(selected.details?.missing_inputs??[]):missing,scientific_qualification:"NOT_ESTABLISHED",action_authority:false};
  return {measure:m,binding};
 }
-function measureSummary(m:ProductionMeasureIntentV1){
+export function summarizeProductionMeasureV1(m:ProductionMeasureIntentV1){
  const rate=m.kind==="SOWING"?m.seed_rate_seeds_per_ha:m.kind==="IRRIGATION"?m.gross_depth_mm:m.product_rate_kg_per_ha;
  const total=m.area_ha===null||rate===null?null:m.area_ha*rate*(m.kind==="IRRIGATION"?10:1);
  if(total!==null&&!Number.isFinite(total))throw Error("WORK_INTENT_INVALID");
@@ -157,7 +157,7 @@ export function preparePreseasonSoilWorkDraftV1(input:{
   return {work_id,intent_sha256:hash([exactScope,scope.actor_id,provenance,intent]),scope:exactScope,...provenance,
     kind:m?.kind??"SOIL_SURVEY",status:"DRAFT" as const,prepared_for_actor_id:scope.actor_id,
     need_source:template?.binding.science_candidate_id?"SCIENTIFIC_REFERENCE_CANDIDATE_MANAGER_SELECTED" as const:m?"MANAGER_DECLARED_PRODUCTION_MEASURE" as const:"MANAGER_DECLARED_DATA_NEED" as const,...intent,
-    ...(m?{production_measure_summary:measureSummary(m)}:{}),
+    ...(m?{production_measure_summary:summarizeProductionMeasureV1(m)}:{}),
     ...(template?{production_measure:template.measure,production_source_binding:template.binding}:{}),
     ...(referenceBinding?{reference_candidate_binding:referenceBinding}:{}),
     ...(details.declared_work_window?{work_window_semantics:"MANAGER_DECLARED_NOT_SCIENTIFIC_WINDOW" as const}:{}),
