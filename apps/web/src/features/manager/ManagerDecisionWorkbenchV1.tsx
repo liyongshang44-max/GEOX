@@ -1586,17 +1586,30 @@ function Workbench({transport,land,landChoices,entry,onLandRead,navigationGuard}
   let active=true;
   const current=()=>active&&alive.current&&generation===readGeneration.current;
   const expire=window.setTimeout(()=>{if(current()){active=false;setRecorded(null);}},remaining);
-  // A fresh server response must establish a later, still-current grant.
-  // No retries after denial, missing references, or a slow/failed request.
-  const renew=window.setTimeout(()=>{
-   if(!current()||Date.now()>=end)return;
+  // Re-read retained context while the manager is looking at this field. A
+  // completed catalogue check or a new covered scene can arrive before the
+  // display grant is renewed; neither a page reload nor a provider call is needed.
+  const visibleMonitor=["overview","plan","land"].includes(panel)&&!!boundary?.geometry&&boundary.field_id===field&&boundary.geometry_updated_ts_ms!=null&&document.visibilityState!=="hidden";
+  const renewDelay=Math.max(0,remaining-Math.min(2000,remaining/2));
+  const refreshDelay=60000;
+  const periodic=visibleMonitor&&refreshDelay<renewDelay;
+  const read=window.setTimeout(()=>{
+   if(!current()||Date.now()>=end||periodic&&document.visibilityState==="hidden")return;
    void api.recordedContext(field).then(value=>{
-    if(!current())return;
+    if(!current()||Date.now()>=end)return;
+    if(value.field_id!==field||value.action_authority!==false){setRecorded(null);return;}
     const nextEnd=deadline(value);
-    setRecorded(value.field_id===field&&value.action_authority===false&&Number.isFinite(nextEnd)&&nextEnd>end&&nextEnd>Date.now()?value:null);
+    const empty=!value.public_historical_crop&&!value.public_soil_reference&&!value.public_station_history&&!value.retained_s2_reference;
+    // Periodic reads can replace or remove a reference within the same grant.
+    // Near expiry, only a strictly later, server-proven grant can retain data.
+    setRecorded(periodic&&empty||Number.isFinite(nextEnd)&&nextEnd>Date.now()&&(periodic||nextEnd>end)?value:null);
    },()=>{if(current())setRecorded(null);});
-  },Math.max(0,remaining-Math.min(2000,remaining/2)));
-  return()=>{active=false;window.clearTimeout(expire);window.clearTimeout(renew);};
+  },periodic?refreshDelay:renewDelay);
+  // Re-establish the timers when visibility changes, so a tab hidden before its
+  // poll resumes normal checks after it is shown without leaving it permanently idle.
+  const visible=()=>{if(current()&&document.visibilityState!=="hidden"&&Date.now()<end)setRecorded({...recorded});};
+  document.addEventListener("visibilitychange",visible);
+  return()=>{active=false;window.clearTimeout(expire);window.clearTimeout(read);document.removeEventListener("visibilitychange",visible);};
  },[recorded,api,field,panel,boundary?.geometry_updated_ts_ms]);
  const eligible=docs?.filter(d=>d.current_context_eligible);
  const reportOptions=eligible?.filter(d=>d.latest_revision)??[];
