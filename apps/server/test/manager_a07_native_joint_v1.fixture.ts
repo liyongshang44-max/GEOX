@@ -308,6 +308,12 @@ try{
    return {checked_at:checkedAt,rights_grant_refs:[...retainedRights.values()]};
   }catch{return null;}
  }};
+ // Capture only the synthetic W1 draft request, never a real manager session.
+ const drafts:Record<string,unknown>[]=[];
+ if(!realManager)app.addHook('preHandler',async request=>{
+  if(w1BrowserActive && request.method==='POST' && request.url===base+'/'+w1BrowserField+'/programs')
+   drafts.push(structuredClone(request.body as Record<string,unknown>));
+ });
  managerAuthority=registerManagerPilotModuleV1(app,runtime,authorityConfig);await app.ready();if(realManager)await realManager.start(app);
  allowCreate=true;let made=await req('POST',base,{field_id:f,name:'TEST_ONLY joint field',area_ha:2});assert.equal(made.statusCode,200,made.body);allowCreate=false;
  for(const a of ['READ_FIELD_GEOMETRY','UPDATE_FIELD','REQUEST_CROP_REVIEW','READ_CROP_REVIEW'] as const)grants.add(a);
@@ -380,6 +386,70 @@ try{
    enter:()=>{const original=[...grants];for(const action of original)if(!action.startsWith('READ_'))grants.delete(action);return ()=>{grants.clear();for(const action of original)grants.add(action);};},
    denied:async(path:string,body:any)=>{assert.equal((await req('POST',path,{...body,reason:'TEST_ONLY read-only mutation must be denied'})).statusCode,403);}
   }:undefined,firstMap:!realManager?{restoreOriginal:seedOriginalBoundary}:undefined,intake:intakeFixture,resources:resourceFixture,sharedResources:sharedResourceFixture,passiveWork:!realManager?{enable:()=>{grants.add('READ_FIELD_WORK_RECORD');grants.add('WRITE_FIELD_WORK_RECORD');},revoke:()=>{grants.delete('READ_FIELD_WORK_RECORD');grants.delete('WRITE_FIELD_WORK_RECORD');},noSeason:async()=>Number((await admin.query('SELECT count(*) FROM public.field_season_index_v1 WHERE tenant_id=$1 AND field_id=$2',[t,w1BrowserField])).rows[0].count)===0}:undefined,weather:!realManager?{revoke:()=>{weatherFixtureEnabled=false;},fault:(code:string)=>{weatherFault=code;},revise:()=>{weatherRevision=true;},restore:()=>{weatherFixtureEnabled=true;weatherFault="";weatherRevision=false;}}:undefined,w3:{factCount,probe:w3Probe},w2:{addReport:addW2Report,revokeRead:()=>grants.delete('READ_SOIL_DOCUMENT')}}});
+  if(!realManager){
+   // Same manager routes and native PG, separate directory, tenant, field and season.
+   const draft=drafts.find(x=>x.name==='TEST_ONLY corn draft without area or yield');
+   assert.ok(draft);
+   const second=Fastify({logger:false}),fieldB='w1-second-customer',rootB=base+'/'+fieldB;
+   const tenantB={...tenant,id:'canonical-b'},memberB={...member,id:'member-b'},subjectB='human-b';
+   const sessions=new WeakSet<object>();
+   const identityB:FormalIdentityPortV1={
+    kind:'FORMAL_PROVIDER_NEUTRAL_IDENTITY',
+    async verify(token,requested){
+     assert.deepEqual(requested,tenantB);
+     if(token!=='fixture-second')throw Error('deny');
+     const ctx={};sessions.add(ctx);return ctx;
+    },
+    authorize(ctx){
+     assert.ok(sessions.has(ctx as object));
+     return {issuer,subject:subjectB,principal_kind:'HUMAN',canonical_tenant_ref:tenantB,membership_ref:memberB,membership_status:'ACTIVE',mapping_version:'1',credential_ref:'4'.repeat(64),valid_until:new Date(Date.now()+30000).toISOString()};
+    },
+    authorizeResource(ctx){assert.ok(sessions.has(ctx as object));return {};},
+    invalidate(ctx){sessions.delete(ctx as object);}
+   };
+   const allowed=new Set<ManagerActionV1>(['CREATE_FIELD','READ_FIELD_GEOMETRY','READ_FIELD_PROGRAM','WRITE_FIELD_PROGRAM','CREATE_PLANNED_SEASON']);
+   registerManagerPilotModuleV1(second,runtime,{identity:identityB,issuer,canonicalTenantRef:tenantB,r2DecisionWorkbench:'TEST_ONLY',
+    async resolveLandGrant({assertion,field_id,action}){
+     if(assertion.subject!==subjectB||(action==='CREATE_FIELD'?field_id!==null:field_id!==fieldB)||!allowed.has(action))return null;
+     const now=Date.now();
+     return {status:'ACTIVE',issuer,subject:subjectB,canonical_tenant_ref:tenantB,membership_ref:memberB,mapping_version:'1',source_ref:{...tenantB,id:'grant-b'},actor_id:'actor-b',tenant_id:'p6_second_t',project_id:'p6_second_p',group_id:'p6_second_g',field_id,action,checked_at:new Date(now).toISOString(),valid_until:new Date(now+20000).toISOString()};
+    }});
+   const callB=(method:'POST'|'GET',url:string,payload?:any)=>second.inject({method,url,headers:{authorization:'Bearer fixture-second'},...(payload?{payload}:{})});
+   try{
+    const created=await callB('POST',base,{field_id:fieldB,name:'TEST_ONLY second farm',area_ha:null});
+    assert.equal(created.statusCode,200,created.body);
+    allowed.delete('CREATE_FIELD');
+    const listB=rootB+'/programs',listA=w1Root+'/programs';
+    const before=await callB('GET',listB);
+    assert.equal(before.statusCode,200,before.body);
+    assert.deepEqual(before.json().item.programs,[]);
+    assert.deepEqual(before.json().item.seasons,[]);
+    const season='second-farm-corn-2040';
+    const saved=await callB('POST',listB,{...draft,name:'TEST_ONLY second farm draft',request_id:'second-farm-draft',season_id:season});
+    assert.equal(saved.statusCode,200,saved.body);
+    const plans=(await callB('GET',listB)).json().item.programs;
+    assert.equal(plans.length,1);
+    const b=plans[0],a=w1.program;
+    assert.equal(b.payload.season_id,season);
+    assert.equal(b.payload.status,'DRAFT');
+    assert.equal(b.payload.targets.planned_area_ha??null,null);
+    assert.equal(b.payload.targets.yield_kg_per_ha,null);
+    assert.notEqual(b.fact_id,a.fact_id);
+    const pathA=listA+'/'+a.payload.program_id,pathB=listB+'/'+b.payload.program_id;
+    assert.equal((await callB('GET',pathB)).json().item.fact_id,b.fact_id);
+    assert.equal((await callB('GET',pathA)).statusCode,403);
+    assert.equal((await req('GET',pathB)).statusCode,403);
+    for(const res of [await callB('GET',listB+'/'+a.payload.program_id),await req('GET',listA+'/'+b.payload.program_id)]){
+     assert.ok([403,404].includes(res.statusCode),String(res.statusCode));
+     assert.ok(!res.body.includes(a.fact_id)&&!res.body.includes(b.fact_id));
+    }
+    assert.ok(!(await req('GET',listA)).json().item.programs.some((x:any)=>x.fact_id===b.fact_id));
+    allowed.delete('READ_FIELD_PROGRAM');
+    assert.equal((await callB('GET',pathB)).statusCode,403);
+    assert.equal((await req('GET',pathA)).statusCode,200);
+    console.log('PASS PRODUCT_SECOND_TENANT_DRAFT_REOPEN_ISOLATION_TEST_ONLY');
+   }finally{await second.close();}
+  }
   assert.equal(w1.program.payload.targets.planned_area_ha,100);
   assert.equal(w1.program.payload.targets.yield_target_basis.moisture_pct,null);
   assert.deepEqual(w1.basis.snapshot.assertions.find((x:any)=>x.kind==='CUSTOMER_GOAL').value,w1.program.payload.goal_profile);
