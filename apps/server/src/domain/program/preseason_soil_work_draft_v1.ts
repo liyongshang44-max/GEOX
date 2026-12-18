@@ -56,11 +56,22 @@ export function prepareSourceBoundMeasureV1(p:Program,b:Basis,kind:TemplateKind,
  mcft_trace:trace?.mcft?{scope:trace.mcft.scope,state_record:trace.mcft.state_record,forecast_record:trace.mcft.forecast_record,semantics:trace.mcft.semantics}:null,
  adr_trace:trace?.adr?{review_id:trace.adr.review_id,assessment_refs:trace.adr.assessment_refs,semantics:trace.adr.semantics}:null,
  ...(selected?{science_candidate_id:selected.candidate_id,science_result_sha256:selected.source_result_sha256,science_bundle_sha256:science.result_sha256,science_details:selected.details,scientific_reference:{basis_fact_id:b.fact_id,result_sha256:science.result_sha256,result:science.result.results[selected.source],source_selection:science.selection,semantics:science.result.semantics}}:{}),missing_scientific_inputs:selected?(selected.details?.missing_inputs??[]):missing,scientific_qualification:"NOT_ESTABLISHED",action_authority:false};
- return {measure:m,binding};
+ const seedRequirement=reviewedSowingSeedDemandV1(m,selected?.details,selected?science.result.results[selected.source]:null);
+ return {measure:m,binding,...(seedRequirement!==undefined?{seed_requirement_seeds:seedRequirement}:{})};
 }
-function measureSummary(m:ProductionMeasureIntentV1){
+export function reviewedSowingSeedDemandV1(m:ProductionMeasureIntentV1,details:unknown,result:unknown):number|undefined{
+ const science=result as {source?:{definition?:string;use_ceiling?:string};seed_requirements?:{seeds?:unknown}}|null|undefined;
+ if(science?.source?.definition!=="GEOX_REVIEWED_CUSTOMER_SOWING_V1")return undefined;
+ const count=(details as {seed_requirements?:{seeds?:unknown}}|null|undefined)?.seed_requirements?.seeds;
+ if(science.source.use_ceiling!=="CUSTOMER_INTERNAL_TEST_ONLY_SOWING_REFERENCE"||m.kind!=="SOWING"||
+   m.area_ha===null||m.seed_rate_seeds_per_ha===null||typeof count!=="number"||!Number.isSafeInteger(count)||count<1||
+   count!==science.seed_requirements?.seeds||count!==Math.ceil(m.area_ha*m.seed_rate_seeds_per_ha))
+   throw Error("WORK_REVIEWED_SEED_REQUIREMENT_INVALID");
+ return count;
+}
+export function summarizeProductionMeasureV1(m:ProductionMeasureIntentV1,reviewedWholeSeeds?:number){
  const rate=m.kind==="SOWING"?m.seed_rate_seeds_per_ha:m.kind==="IRRIGATION"?m.gross_depth_mm:m.product_rate_kg_per_ha;
- const total=m.area_ha===null||rate===null?null:m.area_ha*rate*(m.kind==="IRRIGATION"?10:1);
+ const total=reviewedWholeSeeds??(m.area_ha===null||rate===null?null:m.area_ha*rate*(m.kind==="IRRIGATION"?10:1));
  if(total!==null&&!Number.isFinite(total))throw Error("WORK_INTENT_INVALID");
  return {phase:m.kind==="SOWING"||m.kind==="BASE_FERTILIZATION"?"SOWING":"CROP_MANAGEMENT",declared_quantity:total,quantity_unit:m.kind==="SOWING"?"SEEDS":m.kind==="IRRIGATION"?"M3_GROSS":"KG_PRODUCT",semantics:"MANAGER_DECLARED_ARITHMETIC_NOT_RECOMMENDATION",availability:"NOT_ESTABLISHED",scientific_window:null,action_authority:false} as const;
 }
@@ -157,7 +168,7 @@ export function preparePreseasonSoilWorkDraftV1(input:{
   return {work_id,intent_sha256:hash([exactScope,scope.actor_id,provenance,intent]),scope:exactScope,...provenance,
     kind:m?.kind??"SOIL_SURVEY",status:"DRAFT" as const,prepared_for_actor_id:scope.actor_id,
     need_source:template?.binding.science_candidate_id?"SCIENTIFIC_REFERENCE_CANDIDATE_MANAGER_SELECTED" as const:m?"MANAGER_DECLARED_PRODUCTION_MEASURE" as const:"MANAGER_DECLARED_DATA_NEED" as const,...intent,
-    ...(m?{production_measure_summary:measureSummary(m)}:{}),
+    ...(m?{production_measure_summary:summarizeProductionMeasureV1(m,template?.seed_requirement_seeds)}:{}),
     ...(template?{production_measure:template.measure,production_source_binding:template.binding}:{}),
     ...(referenceBinding?{reference_candidate_binding:referenceBinding}:{}),
     ...(details.declared_work_window?{work_window_semantics:"MANAGER_DECLARED_NOT_SCIENTIFIC_WINDOW" as const}:{}),

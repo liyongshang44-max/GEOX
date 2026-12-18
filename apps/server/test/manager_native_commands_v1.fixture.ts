@@ -142,6 +142,27 @@ let regionalBoundarySnapshot:{geometry:any;updated_ts_ms:string}|null=null;
       const cutoff=(evidence as any).decision_cutoff;
   const scope={tenant_id:t,project_id:p,group_id:g,field_id:f},season_id=program.payload.season_id;
   const mk=(id:string,body:Record<string,unknown>)=>({scope,season_id,fact_id:'science-'+scienceEpoch+'-'+id,issued_at:cutoff,content_sha256:sh([scienceEpoch,id,body]),...body});
+  if(scienceEpoch===71||scienceEpoch===72){
+   const site=mk('fractional-sowing-site',{issued_at:program.occurred_at,region:'NL',reference_applicability:'REFERENCE_DOMAIN_MATCHED',season_start_date:'2028-04-01',season_end_date:'2028-10-01',texture:'HEAVY_CLAY_LOAM'});
+   if(scienceEpoch===71){
+    const refs=[{role:'sowing.site',ref:site.fact_id,sha256:site.content_sha256}];
+    const chosen={inputs:{sowing:{site,conditions:[]}},selection:refs,assertCurrent};
+    if(mode==='CAPTURE')scienceSnapshots.set(selectionKey(refs),chosen);
+    return chosen;
+   }
+   const document={schema:'GEOX_REVIEWED_CUSTOMER_SOWING_V1',scope,season_id,fact_id:'science-reviewed-sowing-1',
+    issued_at:program.occurred_at,review_ref:'synthetic-admin-review',original_sha256:sh('TEST_ONLY retained fractional agronomy rules'),source_id:'TEST_ONLY fractional sowing',source_version:'v1',source_locator:'page 1',
+    region:'NL',crop_code:'CORN',product_type:'GRAIN_MAIZE',variety_name:'TEST_ONLY cultivar',season_start_date:'2028-04-01',season_end_date:'2028-10-01',soil_texture:'HEAVY_CLAY_LOAM',
+    high_drying_and_anchorage_risk:null,density:{basis:'SOWN_SEEDS_PER_HA',range:[82000,83000]},depth_cm:[3,4]};
+   const reviewed_reference={...document,content_sha256:digest(document)};
+   const bundle=digest({source_fixture:reviewed_reference.content_sha256});
+   const refs=[{role:'independent.source_bundle',ref:'sha256:'+bundle,sha256:bundle},
+    {role:'sowing.site',ref:site.fact_id,sha256:site.content_sha256},
+    {role:'sowing.reviewed_reference',ref:reviewed_reference.fact_id,sha256:reviewed_reference.content_sha256}];
+   const chosen={inputs:{sowing:{site,reviewed_reference,conditions:[]}},selection:refs,assertCurrent};
+   if(mode==='CAPTURE')scienceSnapshots.set(selectionKey(refs),chosen);
+   return chosen;
+  }
   if(scienceEpoch===3){
    // Partial independent source: the original authorized P2 report reader
    // must contribute missing nutrient roles without replacing this input.
@@ -1663,6 +1684,33 @@ let regionalBoundarySnapshot:{geometry:any;updated_ts_ms:string}|null=null;
  assert.equal(pkResult.phosphorus.row_reference_no_broadcast_kg_p2o5_ha,14);
  assert.equal(pkResult.phosphorus.candidate.p2o5_kg_ha,9);
  assert.notEqual(changed.result_sha256,science.result_sha256);assert.deepEqual((await req('GET',oldPath)).json().item,a);
+ // A new Basis must compare its own seed demand before a successor exists.
+ const beforeCandidateCompare=(await admin.query('SELECT count(*)::int AS n FROM public.facts')).rows[0].n;
+ const withCandidateCompare=await req('GET',previewUrl);
+ assert.equal(withCandidateCompare.statusCode,200,withCandidateCompare.body);
+ const workBeforeSuccessor=withCandidateCompare.json().item.production_plan.production_measures;
+ const oldSowing=workBeforeSuccessor.find((work:any)=>work.fact_id===sa.fact_id);
+ assert.equal(oldSowing.basis_fact_id,a.fact_id);
+ assert.equal(oldSowing.summary.declared_quantity,8750000);
+ assert.equal(oldSowing.feedback,null);
+ assert.equal(workBeforeSuccessor.some((work:any)=>work.basis_fact_id===b.fact_id),false);
+ const candidateCompare=oldSowing.current_sowing_candidate_comparison;
+ assert.equal(candidateCompare.basis_fact_id,b.fact_id);
+ assert.equal(candidateCompare.resource_source_fact_id,scienceResourceFact);
+ assert.deepEqual(candidateCompare.window,sa.draft.declared_work_window);
+ assert.equal(candidateCompare.window_semantics,'SAVED_WORK_DATES_SCENARIO_ONLY');
+ assert.equal(candidateCompare.action_authority,false);
+ assert.equal(candidateCompare.seed_comparison.seasonal_fact_id,seedB);
+ assert.equal(candidateCompare.seed_comparison.required_seeds,8250000);
+ assert.equal(candidateCompare.seed_comparison.actual_available_seeds,100000);
+ assert.equal(candidateCompare.seed_comparison.actual_gap_seeds,8150000);
+ grants.delete('READ_SHARED_RESOURCES');
+ try{
+  const stockRevoked=await req('GET',previewUrl);assert.equal(stockRevoked.statusCode,200,stockRevoked.body);
+  assert.equal(stockRevoked.json().item.production_plan.production_measures.find((work:any)=>work.fact_id===sa.fact_id).current_sowing_candidate_comparison,null);
+ } finally {grants.add('READ_SHARED_RESOURCES');}
+ assert.equal((await admin.query('SELECT count(*)::int AS n FROM public.facts')).rows[0].n,beforeCandidateCompare);
+ console.log('FOP_CURRENT_SOWING_CANDIDATE_EXACT_STOCK_PRE_SAVE_READ_ONLY_TEST_ONLY');
  const sb=await save(b,'SOWING','SOWING_REFERENCE','science-sowing-b'),nb=await save(b,'BASE_FERTILIZATION','N_BASE_REFERENCE','science-n-b'),pb=await save(b,'BASE_FERTILIZATION','P_BASE_REFERENCE','science-p-b');
  for(const [before,after] of [[sa,sb],[na,nb],[pa,pb]]){
    const fp=mp+'/'+before.fact_id+'/feedback';
@@ -1695,6 +1743,7 @@ let regionalBoundarySnapshot:{geometry:any;updated_ts_ms:string}|null=null;
    const current=view.production_measures.find((x:any)=>x.fact_id===after.fact_id);
    assert.equal(prior.feedback.successor_work_fact_id,after.fact_id);
    assert.equal(prior.feedback.successor_basis_fact_id,b.fact_id);
+   assert.equal(prior.current_sowing_candidate_comparison,null);
    assert.equal(prior.feedback.resource_source_fact_id,scienceResourceFact);
    assert.equal(current.resource_review.status,'CURRENT_RESOURCE_VERSION');
    assert.equal(current.resource_comparison.source_fact_id,scienceResourceFact);
@@ -1871,6 +1920,59 @@ let regionalBoundarySnapshot:{geometry:any;updated_ts_ms:string}|null=null;
  proof('ADR_FOP_NATIVE_PG_CONFIRMED_NPK_REPORT_SOURCE_READ_CORRECTION_REPLAY_REVOKE_TEST_ONLY');
  }
 
+
+ { // Fractional-area rounding compares and persists one authoritative count.
+  active=true;wrongGroup=false;historicalEnabled=true;scienceReadEnabled=true;assetW2Enabled=true;
+  for(const grant of ['READ_FIELD_PROGRAM','WRITE_FIELD_PROGRAM','READ_DECISION_BASIS','CAPTURE_DECISION_BASIS','READ_FIELD_GEOMETRY','READ_PRODUCTION_INPUTS','READ_HISTORICAL_PRODUCTION','READ_SOIL_DOCUMENT','READ_SHARED_RESOURCES'] as const)grants.add(grant);
+  const latest=(await req('GET',singlePath)).json().item;
+  const edit=await req('PUT',singlePath,{...singleEdit,expected_fact_id:latest.fact_id,targets:{...latest.payload.targets,planned_area_ha:100.00001}});
+  assert.equal(edit.statusCode,200,edit.body);
+  const pfrac=edit.json().item,pv=singlePath+'?view=production-plan&fact_id='+pfrac.fact_id+'&history_season_id='+hs;
+  const bp=r2Path+'/decision-bases',mp=singlePath+'/production-measures';
+  const stock=await req('GET',r2Path+'/shared-resources');assert.equal(stock.statusCode,200,stock.body);
+  const stockFact=stock.json().item.current.fact_id;
+  const getPlan=async()=>{const r=await req('GET',pv);assert.equal(r.statusCode,200,r.body);assert.equal(r.json().item.fact_id,pfrac.fact_id);return r.json().item.production_plan;};
+  const capture=async(request_id:string)=>{
+   const preview=(await getPlan()).sources.current_science_preview;
+   assert.equal(preview.status,'CURRENT_REFERENCE_PREVIEW');
+   const c=await req('POST',bp,{program_id:pfrac.payload.program_id,program_fact_id:pfrac.fact_id,request_id,production_evidence:preview.selection,...(preview.soil_report?{soil_report:preview.soil_report}:{})});
+   assert.equal(c.statusCode,200,c.body);
+   return c.json().item;
+  };
+  const save=async(request_id:string,b:any)=>{const r=await req('POST',mp,{request_id,expected_program_fact_id:pfrac.fact_id,basis_fact_id:b.fact_id,
+   production_measure_template:'SOWING',science_candidate_id:'SOWING_REFERENCE',responsible_party:null,reason:'TEST_ONLY fractional seed demand comparison',
+   declared_work_window:{start_date:'2028-04-01',end_date:'2028-04-02'},resource_anchor_field_id:f,resource_source_fact_id:stockFact});
+   assert.equal(r.statusCode,200,r.body);return r.json().item;};
+  scienceEpoch=71;
+  const oldBasis=await capture('fractional-legacy-basis'),old=await save('fractional-legacy-work',oldBasis);
+  const oldDemand=old.draft.production_measure_summary.declared_quantity;
+  assert.equal(old.draft.production_measure.seed_rate_seeds_per_ha,82500);
+  assert.equal(oldDemand,100.00001*82500);
+  assert.ok(oldDemand>8250000&&oldDemand<8250001);
+  scienceEpoch=72;
+  const freshBasis=await capture('fractional-reviewed-basis');
+  const exact=freshBasis.basis.manager_production_science.result.candidates.find((x:any)=>x.candidate_id==='SOWING_REFERENCE');
+  assert.equal(exact.details.seed_requirements.seeds,8250001);
+  const beforeRead=await cnt(),proposal=await getPlan();
+  assert.equal(proposal.sources.current_science_preview.candidates.find((x:any)=>x.candidate_id==='SOWING_REFERENCE').seed_requirement_seeds,8250001);
+  assert.equal(proposal.source_bound_measure_templates.find((x:any)=>x.binding.science_candidate_id==='SOWING_REFERENCE').seed_requirement_seeds,8250001);
+  const oldView=proposal.production_measures.find((x:any)=>x.fact_id===old.fact_id);
+  assert.equal(oldView.summary.declared_quantity,oldDemand);
+  const cmp=oldView.current_sowing_candidate_comparison;
+  assert.equal(cmp.basis_fact_id,freshBasis.fact_id);
+  assert.equal(cmp.resource_source_fact_id,stockFact);
+  assert.deepEqual([cmp.seed_comparison.required_seeds,cmp.seed_comparison.actual_available_seeds,cmp.seed_comparison.actual_gap_seeds],[8250001,100000,8150001]);
+  assert.deepEqual(await cnt(),beforeRead);
+  const next=await save('fractional-reviewed-work',freshBasis);
+  assert.equal(next.draft.production_measure_summary.declared_quantity,8250001);
+  const pair=await getPlan();
+  assert.equal(pair.production_measures.find((x:any)=>x.fact_id===old.fact_id).summary.declared_quantity,oldDemand);
+  assert.equal(pair.production_measures.find((x:any)=>x.fact_id===next.fact_id).resource_comparison.seed_comparison.actual_gap_seeds,8150001);
+  assert.deepEqual((await req('GET',bp+'/'+oldBasis.fact_id)).json().item,oldBasis);
+  assert.equal(next.draft.action_authority,false);
+  scienceEpoch=0;
+  console.log('FOP_REVIEWED_SOWING_WHOLE_SEED_ACCOUNTING_EXACT_CANDIDATE_AND_SAVED_WORK_TEST_ONLY');
+ }
 
  // V1.1 S1: first field reservation uses pre-authorized directory rights, never an automatic grant.
  firstFieldMode=true;firstReadAuthorized=true;active=true;allowCreate=true;wrongGroup=false;inventoryMode='normal';
