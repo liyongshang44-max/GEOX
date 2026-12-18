@@ -261,9 +261,16 @@ export function customerWorkspaceProfile(p,subject){
   const rows=p.r2_production_science_sources,seen=new Set(),current=new Set();
   if(!Array.isArray(rows)||rows.length>32)throw Error('CUSTOMER_PRODUCTION_SCIENCE_SOURCE_INVALID');
   for(const g of rows){
-   if(!exactKeys(g,['status','mode','field_id','season_id','boundary_sha256','boundary_version','source_sha256','approval_ref','valid_until'])||
+   const review=g?.sowing_review;
+   const gKeys=['status','mode','field_id','season_id','boundary_sha256','boundary_version','source_sha256','approval_ref','valid_until'];
+   if(g&&Object.hasOwn(g,'sowing_review'))gKeys.push('sowing_review');
+   if(!exactKeys(g,gKeys)||
       !sourceCommon(g)||!['CURRENT','RETAINED'].includes(g.mode)||!approved(g.season_id)||!hex64(g.source_sha256)||!approved(g.approval_ref)||
       [p.approval_ref,w?.approval_ref,s2?.approval_ref,incremental?.approval_ref].includes(g.approval_ref)||envApprovalRefs.has(g.approval_ref)||
+      gKeys.includes('sowing_review')&&(!exactKeys(review,['status','review_ref','usage','reviewed_reference_sha256','original_sha256','valid_until'])||
+        !['ACTIVE','REVOKED'].includes(review.status)||review.usage!=='CUSTOMER_INTERNAL_TEST_ONLY_SOWING_REFERENCE'||
+        !approved(review.review_ref)||[g.approval_ref,p.approval_ref,w?.approval_ref,s2?.approval_ref,incremental?.approval_ref].includes(review.review_ref)||envApprovalRefs.has(review.review_ref)||
+        !hex64(review.reviewed_reference_sha256)||!hex64(review.original_sha256)||!cookExpiry(review.valid_until)||Date.parse(review.valid_until)>Date.parse(g.valid_until))||
       g.status==='ACTIVE'&&!['READ_FIELD_PROGRAM','READ_PRODUCTION_INPUTS','READ_DECISION_BASIS'].every(x=>p.field_grants.includes(x))||
       seen.has(g.season_id+':'+g.source_sha256)||g.status==='ACTIVE'&&g.mode==='CURRENT'&&current.has(g.season_id))throw Error('CUSTOMER_PRODUCTION_SCIENCE_SOURCE_INVALID');
    seen.add(g.season_id+':'+g.source_sha256);if(g.status==='ACTIVE'&&g.mode==='CURRENT')current.add(g.season_id);
@@ -438,6 +445,7 @@ export function createCustomerProductionScienceReader({siteFromWorkbench=false,r
    assertAuthority(a);
    const current=pick(a,p,mode,selection).g;
    if(!current||JSON.stringify(current)!==JSON.stringify(g))deny();
+   if(current.sowing_review&&(current.sowing_review.status!=='ACTIVE'||Date.parse(current.sowing_review.valid_until)<=clock()))deny('CUSTOMER_PRODUCTION_SCIENCE_REVIEW_USE_DENIED');
    const bytes=readBundle(g.source_sha256);
    if(!bytes||bytes.length<1||bytes.length>262144||hash(bytes)!==g.source_sha256)deny();
    if(regionalPublicRequired){
@@ -462,10 +470,21 @@ export function createCustomerProductionScienceReader({siteFromWorkbench=false,r
       !time(x.issued_at)||x.issued_at>evidence.decision_cutoff)deny();
    refs.push({role,ref:x.fact_id,sha256:x.content_sha256});
   };
-  const groups={sowing:['site','seed_quality','conditions'],nitrogen:['site','history','soil','credits','stage','fertilizer'],phosphorus_potassium:['site','soil','inputs','grain_analysis','p_fertilizer']};
+  if(g.sowing_review&&!isRecord(bundle.inputs.sowing))deny('CUSTOMER_PRODUCTION_SCIENCE_REVIEW_USE_DENIED');
+  const groups={sowing:['site','seed_quality','conditions','reviewed_reference'],nitrogen:['site','history','soil','credits','stage','fertilizer'],phosphorus_potassium:['site','soil','inputs','grain_analysis','p_fertilizer']};
   for(const [group,keys] of Object.entries(groups)){
    const value=bundle.inputs[group];if(value===undefined)continue;
    if(!isRecord(value)||Object.keys(value).some(k=>!keys.includes(k)))deny();
+   // Only the exact independently approved retained bundle can supply this input.
+   if(group==='sowing'&&(Object.hasOwn(value,'reviewed_reference')||g.sowing_review)){
+    const r=value.reviewed_reference,q=g.sowing_review;
+    if(!q||q.status!=='ACTIVE'||Date.parse(q.valid_until)<=clock())deny('CUSTOMER_PRODUCTION_SCIENCE_REVIEW_USE_DENIED');
+    if(!isRecord(r)||r.schema!=='GEOX_REVIEWED_CUSTOMER_SOWING_V1'||r.review_ref!==q.review_ref||
+       r.original_sha256!==q.original_sha256||r.content_sha256!==q.reviewed_reference_sha256||
+       !isRecord(value.site)||value.site.source_catalog_version!=null||
+       r.season_start_date!==value.site.season_start_date||r.season_end_date!==value.site.season_end_date)deny();
+    const {content_sha256,...entry}=r;if(digest(entry)!==content_sha256)deny();
+   }
    for(const k of keys){
     if(k==='conditions'){
      const rows=value[k]??[];if(!Array.isArray(rows)||rows.length>72||rows.some(x=>!x||x.evidence_kind!=='FIELD_FORECAST'))deny();

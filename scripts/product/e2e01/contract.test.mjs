@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {evaluateNlGrainMaizeSowingV1} from '../../../apps/server/src/domain/agronomy/nl-grain-maize-sowing-v1.mjs';
 import {directory,field,w123Field,deereField,w123ReferenceEnabled,validatePolicy,scope,issuer,tenant,membership,managerRoute,createBodyAllowed,fieldActions} from './contract.mjs';
 
 test('AWDB transport retry is bounded per TEST_ONLY cycle and excludes permanent or identity failures',()=>{
@@ -688,4 +689,87 @@ test('independent R2 manager forwards only the scoped production-plan GET query'
  for(const method of ['POST','PUT','PATCH','DELETE','HEAD'])assert.equal(customerWorkspaceRoute(method,p+qs,customer),false);
  for(const request of [p.replace(customer,other)+qs,p+'/versions/v1'+qs,p+'/production-measures'+qs,p+'?fact_id=program_fact_1',p+'?view=production-plan',p+qs+'&view=production-plan',p+qs+'&fact_id=second',p+qs+'&resource_anchor_field_id='+other,p+qs+'&unexpected=1',p+qs+'&history_season_id=',p+qs+'&history_season_id='+('x'.repeat(129)),p+qs+'&',p+qs+'?extra=1',p+qs+'#hash',p+qs+'&history_season_id=%2F',p.replace('/programs/prg_r2_x','/weather-context')+qs])assert.equal(customerWorkspaceRoute('GET',request,customer),false,request);
  assert.equal(managerRoute('GET','/api/v1/manager/fields/'+field+'/programs/prg_r2_x'+qs,true),false);
+});
+
+// Uses the real protected source-reader path and ADR evaluator, not a work/plan
+// fixture override. The approved packet is test data and never a license grant.
+test('independent reviewed sowing use changes source-derived science and keeps exact read-only replay',async()=>{
+ const instant=Date.parse('2026-12-14T09:00:00Z'),decision_cutoff=new Date(instant).toISOString();
+ const t='dddddddd-dddd-dddd-dddd-dddddddddddd';
+ const policyBase={schema:'geox.local-owner-customer-workspace.v1',decision:'AUTHORIZE_INDEPENDENT_CUSTOMER_TEST_ONLY',subject:t,
+  farm_name:'Review fixture farm',revision:1,status:'ACTIVE',create_status:'REVOKED',approval_ref:'land-right-fixture',
+  field_grants:['READ_FIELD_GEOMETRY','READ_FIELD_PROGRAM','READ_PRODUCTION_INPUTS','READ_DECISION_BASIS','CAPTURE_DECISION_BASIS'],expires_at:'2026-12-15T09:00:00Z'};
+ const profile=customerWorkspaceProfile(policyBase,t);
+ const scope={...profile.scope,field_id:profile.field_id},season_id='season-reviewed';
+ const program={source:'manager/field-program/v1',fact_id:'program-version-test',occurred_at:'2026-12-14T08:00:00.000Z',
+  payload:{...scope,season_id,program_id:'program-test',status:'DRAFT',crop_code:'CORN',targets:{planned_area_ha:20,yield_target_basis:{product_type:'GRAIN_MAIZE'}}}};
+ const actor={...scope,actor_id:'fdw_'+t,action:'CAPTURE_DECISION_BASIS',mapping_version:'fdw-local-mapping-v1',valid_until_ms:instant+3600000};
+ const readActor={...actor,action:'READ_DECISION_BASIS'};
+ const approvalEnd='2026-12-14T10:00:00Z',issued_at='2026-12-14T08:01:00.000Z';
+ const season_start_date='2027-04-01',season_end_date='2027-10-31';
+ const seed={crop_code:'CORN',variety_name:'Isolation variety',lot_code:'lot-one',supplier:'Isolation supplier',source_kind:'RETAINED_ORIGINAL',original_sha256:'e'.repeat(64),maturity_system:'FAO',maturity_value:'250'};
+ const content={scope,program_fact_id:program.fact_id,program_id:program.payload.program_id,season_id,decision_cutoff,
+  crop_code:'CORN',product_type:'GRAIN_MAIZE',semantics:'MANAGER_DECLARED_INPUT_TRACE_ONLY',test_only:true,action_authority:false,
+  seed,seasonal_ref:{fact_id:'seed-input-one',original_sha256:seed.original_sha256}};
+ const evidence={...content,input_sha256:digest(content)};
+ const boundary={...scope,updated_ts_ms:'1',boundary_version:'1',boundary_sha256:'a'.repeat(64),geometry_sha256:'0'.repeat(64),
+  region_hint:{country_code:'NL',source_sha256:'1'.repeat(64),semantics:'COARSE_REGION_ROUTING_HINT_NOT_JURISDICTION_OR_AGRONOMIC_APPLICABILITY',scientific_qualification:'NOT_ESTABLISHED',action_authority:false}};
+ const site={scope,season_id,issued_at,fact_id:'site-reviewed',content_sha256:'c'.repeat(64),region:'NL',
+  reference_applicability:'REFERENCE_DOMAIN_MATCHED',season_start_date,season_end_date,texture:'HEAVY_CLAY_LOAM'};
+ const records=new Map();
+ const make=(i,density,mutate=x=>x)=>{
+  const original_sha256=sourceHash('test-only original document version '+i);
+  const raw={schema:'GEOX_REVIEWED_CUSTOMER_SOWING_V1',scope,season_id,fact_id:'reviewed-fact-'+i,issued_at,
+   source_id:'customer-source-fixture',source_version:'v'+i,source_locator:'page 1, row 2',review_ref:'distinct-review-'+i,
+   original_sha256,region:'NL',crop_code:'CORN',product_type:'GRAIN_MAIZE',variety_name:seed.variety_name,season_start_date,season_end_date,
+   soil_texture:site.texture,high_drying_and_anchorage_risk:null,density,depth_cm:[3,5]};
+  const entry=mutate({...raw,content_sha256:digest(raw)});
+  const selection=[{role:'sowing.site',ref:site.fact_id,sha256:site.content_sha256},{role:'sowing.reviewed_reference',ref:entry.fact_id,sha256:entry.content_sha256}];
+  const bytes=Buffer.from(JSON.stringify({scope,season_id,boundary_version:'1',boundary_sha256:boundary.boundary_sha256,inputs:{sowing:{site,reviewed_reference:entry}},selection}));
+  const source_sha256=sourceHash(bytes);records.set(source_sha256,bytes);
+  return {status:'ACTIVE',mode:'CURRENT',field_id:scope.field_id,season_id,boundary_sha256:boundary.boundary_sha256,boundary_version:'1',
+   source_sha256,approval_ref:'bundle-right-'+i,valid_until:approvalEnd,sowing_review:{status:'ACTIVE',review_ref:entry.review_ref,
+    usage:'CUSTOMER_INTERNAL_TEST_ONLY_SOWING_REFERENCE',reviewed_reference_sha256:entry.content_sha256,original_sha256,valid_until:approvalEnd}};
+ };
+ const density=(lower,upper)=>({basis:'SOWN_SEEDS_PER_HA',range:[lower,upper]});
+ const v1=make(1,density(70000,80000)),v2=make(2,density(80000,90000)),plants=make(3,{basis:'ESTABLISHED_PLANTS_PER_HA',range:[71000,81000]});
+ let policy=policyBase;
+ const activate=(...grants)=>{policy={...policyBase,r2_production_science_sources:grants};};
+ const reader=createCustomerProductionScienceReader({siteFromWorkbench:true,readPolicy:()=>policy,subject:t,readBundle:s=>records.get(s),
+  readBoundary:async()=>boundary,assertAuthority:()=>{},clock:()=>instant,rejectSource:code=>{throw Error(code);}});
+ const evalSowing=x=>evaluateNlGrainMaizeSowingV1({test_only:true,program,evidence,...x.inputs.sowing});
+ const {sowing_review,...noReview}=v1;activate(noReview);
+ await assert.rejects(reader(actor,program,evidence,null,'CAPTURE'),/REVIEW_USE_DENIED/);
+ activate(v1);
+ const first=await reader(actor,program,evidence,null,'CAPTURE'), firstResult=evalSowing(first);
+ assert.equal(firstResult.seed_requirements.seeds,1500000);
+ assert.equal(firstResult.measure.depth_cm,4);
+ assert.deepEqual(firstResult.candidate_windows,[]);
+ assert.deepEqual([firstResult.source.version,firstResult.source.reference_sha256,firstResult.source.original_sha256],['v1',sowing_review.reviewed_reference_sha256,sowing_review.original_sha256]);
+ assert.equal(firstResult.action_authority,false);
+ assert.equal(firstResult.production_eligible,false);
+ await assert.rejects(reader({...actor,tenant_id:'other-tenant'},program,evidence,null,'CURRENT'),/SOURCE_NOT_CURRENT/);
+ await assert.rejects(reader({...actor,field_id:'other-field'},program,evidence,null,'CURRENT'),/SOURCE_NOT_CURRENT/);
+ const mismatched=make(4,density(80000,90000),r=>{const {content_sha256,...raw}=r;const changed={...raw,variety_name:'Other cultivar'};return {...changed,content_sha256:digest(changed)};});
+ activate(mismatched);
+ assert.equal(evalSowing(await reader(actor,program,evidence,null,'CURRENT')).measure,null);
+ const altered=make(5,density(80000,90000),r=>({...r,density:density(90000,100000)}));
+ activate(altered);
+ await assert.rejects(reader(actor,program,evidence,null,'CURRENT'),/SOURCE_NOT_CURRENT/);
+ const legacy={...v1,mode:'RETAINED'};
+ activate(v2,legacy);
+ const second=await reader(actor,program,evidence,null,'CURRENT'), secondResult=evalSowing(second);
+ assert.equal(secondResult.seed_requirements.seeds,1700000);
+ assert.notEqual(secondResult.result_sha256,firstResult.result_sha256);
+ assert.throws(first.assertCurrent,/SOURCE_NOT_CURRENT/);
+ const replay=await reader(readActor,program,evidence,null,'REPLAY',first.selection);
+ assert.deepEqual(evalSowing(replay),firstResult);
+ activate(plants,legacy);
+ const plantResult=evalSowing(await reader(actor,program,evidence,null,'CURRENT'));
+ assert.deepEqual(plantResult.reasons,['REVIEWED_REFERENCE_NOT_A_SOWN_SEED_RATE']);
+ assert.equal(plantResult.measure,null);assert.equal(plantResult.seed_requirements,undefined);
+ const rev=old=>({...old,sowing_review:{...old.sowing_review,status:'REVOKED'}});
+ activate(rev(v2),rev(legacy));
+ await assert.rejects(reader(actor,program,evidence,null,'CURRENT'),/REVIEW_USE_DENIED/);
+ await assert.rejects(reader(readActor,program,evidence,null,'REPLAY',first.selection),/REVIEW_USE_DENIED/);
 });
