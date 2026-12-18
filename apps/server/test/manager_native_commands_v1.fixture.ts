@@ -1663,6 +1663,33 @@ let regionalBoundarySnapshot:{geometry:any;updated_ts_ms:string}|null=null;
  assert.equal(pkResult.phosphorus.row_reference_no_broadcast_kg_p2o5_ha,14);
  assert.equal(pkResult.phosphorus.candidate.p2o5_kg_ha,9);
  assert.notEqual(changed.result_sha256,science.result_sha256);assert.deepEqual((await req('GET',oldPath)).json().item,a);
+ // A new Basis must compare its own seed demand before a successor exists.
+ const beforeCandidateCompare=(await admin.query('SELECT count(*)::int AS n FROM public.facts')).rows[0].n;
+ const withCandidateCompare=await req('GET',previewUrl);
+ assert.equal(withCandidateCompare.statusCode,200,withCandidateCompare.body);
+ const workBeforeSuccessor=withCandidateCompare.json().item.production_plan.production_measures;
+ const oldSowing=workBeforeSuccessor.find((work:any)=>work.fact_id===sa.fact_id);
+ assert.equal(oldSowing.basis_fact_id,a.fact_id);
+ assert.equal(oldSowing.summary.declared_quantity,8750000);
+ assert.equal(oldSowing.feedback,null);
+ assert.equal(workBeforeSuccessor.some((work:any)=>work.basis_fact_id===b.fact_id),false);
+ const candidateCompare=oldSowing.current_sowing_candidate_comparison;
+ assert.equal(candidateCompare.basis_fact_id,b.fact_id);
+ assert.equal(candidateCompare.resource_source_fact_id,scienceResourceFact);
+ assert.deepEqual(candidateCompare.window,sa.draft.declared_work_window);
+ assert.equal(candidateCompare.window_semantics,'SAVED_WORK_DATES_SCENARIO_ONLY');
+ assert.equal(candidateCompare.action_authority,false);
+ assert.equal(candidateCompare.seed_comparison.seasonal_fact_id,seedB);
+ assert.equal(candidateCompare.seed_comparison.required_seeds,8250000);
+ assert.equal(candidateCompare.seed_comparison.actual_available_seeds,100000);
+ assert.equal(candidateCompare.seed_comparison.actual_gap_seeds,8150000);
+ grants.delete('READ_SHARED_RESOURCES');
+ try{
+  const stockRevoked=await req('GET',previewUrl);assert.equal(stockRevoked.statusCode,200,stockRevoked.body);
+  assert.equal(stockRevoked.json().item.production_plan.production_measures.find((work:any)=>work.fact_id===sa.fact_id).current_sowing_candidate_comparison,null);
+ } finally {grants.add('READ_SHARED_RESOURCES');}
+ assert.equal((await admin.query('SELECT count(*)::int AS n FROM public.facts')).rows[0].n,beforeCandidateCompare);
+ console.log('FOP_CURRENT_SOWING_CANDIDATE_EXACT_STOCK_PRE_SAVE_READ_ONLY_TEST_ONLY');
  const sb=await save(b,'SOWING','SOWING_REFERENCE','science-sowing-b'),nb=await save(b,'BASE_FERTILIZATION','N_BASE_REFERENCE','science-n-b'),pb=await save(b,'BASE_FERTILIZATION','P_BASE_REFERENCE','science-p-b');
  for(const [before,after] of [[sa,sb],[na,nb],[pa,pb]]){
    const fp=mp+'/'+before.fact_id+'/feedback';
@@ -1695,6 +1722,7 @@ let regionalBoundarySnapshot:{geometry:any;updated_ts_ms:string}|null=null;
    const current=view.production_measures.find((x:any)=>x.fact_id===after.fact_id);
    assert.equal(prior.feedback.successor_work_fact_id,after.fact_id);
    assert.equal(prior.feedback.successor_basis_fact_id,b.fact_id);
+   assert.equal(prior.current_sowing_candidate_comparison,null);
    assert.equal(prior.feedback.resource_source_fact_id,scienceResourceFact);
    assert.equal(current.resource_review.status,'CURRENT_RESOURCE_VERSION');
    assert.equal(current.resource_comparison.source_fact_id,scienceResourceFact);
