@@ -6,6 +6,7 @@ import type { FastifyInstance } from "fastify";
 import type { Pool } from "pg";
 
 import { createManagerAuthorizerV1 } from "../../auth/manager_authority_v1.js";
+import {registerManagerCustomerAdrSourcesV1,type ManagerCustomerAdrSourcesConfigV1} from "../../routes/manager_customer_adr_sources_v1.js";
 import { registerManagerFieldCommandsV1,type ManagerFieldImportResolverV1 } from "../../routes/manager_field_commands_v1.js";
 import { registerManagerSoilDocumentsV1 } from "../../routes/manager_soil_documents_v1.js";
 
@@ -33,11 +34,13 @@ import type { HistoricalForecastConfigV1 } from '../../product_projection/custom
 import {registerManagerAdrEvidenceV1} from '../../routes/manager_adr_evidence_v1.js';
 import type {CustomerEvidenceResolverV1} from '../../product_projection/customer/manager_adr_evidence_v1.js';
 
-export type ManagerPilotCompositionV1 = Parameters<typeof createManagerAuthorizerV1>[0] & { adrNativeReview?: ManagerNativeReviewConfigV1; resolveAdrCustomerEvidence?: CustomerEvidenceResolverV1; resolveScientificResultDisplay?: ScientificResultDisplayResolverV1; ownerNativeScientific?: OwnerNativeScientificConfigV1; observationHistory?: ManagerObservationHistoryConfigV1; customerNativeTwin?: ManagerNativeTwinConfigV1; historicalForecast?: HistoricalForecastConfigV1; researchScenario?: ManagerResearchConfigV1; r2DecisionWorkbench?: "TEST_ONLY"; r2BasisSources?: ManagerBasisSourcesV1; r2RecordedContext?: ManagerRecordedFieldContextConfigV1; r2FieldImport?: ManagerFieldImportResolverV1; r2FieldWeather?: Pick<ManagerFieldObserveContextConfigV1,'boundWeatherGrid'>; r2PassiveFieldWork?: 'TEST_ONLY'; customerWorkspaceName?: string };
+export type ManagerPilotCompositionV1 = Omit<Parameters<typeof createManagerAuthorizerV1>[0],"resolveCustomerAdrAdminGrant"> & { customerAdrSources?:ManagerCustomerAdrSourcesConfigV1; adrNativeReview?: ManagerNativeReviewConfigV1; resolveAdrCustomerEvidence?: CustomerEvidenceResolverV1; resolveScientificResultDisplay?: ScientificResultDisplayResolverV1; ownerNativeScientific?: OwnerNativeScientificConfigV1; observationHistory?: ManagerObservationHistoryConfigV1; customerNativeTwin?: ManagerNativeTwinConfigV1; historicalForecast?: HistoricalForecastConfigV1; researchScenario?: ManagerResearchConfigV1; r2DecisionWorkbench?: "TEST_ONLY"; r2BasisSources?: ManagerBasisSourcesV1; r2RecordedContext?: ManagerRecordedFieldContextConfigV1; r2FieldImport?: ManagerFieldImportResolverV1; r2FieldWeather?: Pick<ManagerFieldObserveContextConfigV1,'boundWeatherGrid'>; r2PassiveFieldWork?: 'TEST_ONLY'; customerWorkspaceName?: string };
 
 // Trusted composition only. No environment switch or legacy credential fallback.
 export function registerManagerPilotModuleV1(app: FastifyInstance, pool: Pool, config: ManagerPilotCompositionV1) {
-  const authority = createManagerAuthorizerV1(config);
+  const customerAdrSources=config.r2DecisionWorkbench==="TEST_ONLY"&&config.customerAdrSources?.mode==="TEST_ONLY"?config.customerAdrSources:undefined;
+  const authority = createManagerAuthorizerV1({...config,resolveCustomerAdrAdminGrant:customerAdrSources?.resolveGrant});
+  if(customerAdrSources)registerManagerCustomerAdrSourcesV1(app,authority,customerAdrSources);
   registerManagerFieldCommandsV1(app, pool, authority, config.r2DecisionWorkbench==='TEST_ONLY'?{includeDerivedBoundaryArea:true,resolveImportSource:config.r2FieldImport}:{});
   registerManagerLandInventoryV1(app, pool, authority,config.customerWorkspaceName);
   registerManagerSoilDocumentsV1(app, pool, authority);
@@ -62,4 +65,5 @@ export function registerManagerPilotModuleV1(app: FastifyInstance, pool: Pool, c
   }
   return authority;
 }
+
 

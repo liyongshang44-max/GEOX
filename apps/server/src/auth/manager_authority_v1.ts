@@ -10,6 +10,17 @@ export type FormalIdentityPortV1 = {
  authorizeResource(context:unknown,request:{action:"CREATE_FIELD"}):unknown;
  invalidate(context:unknown):void;
 };
+
+export type CustomerAdrAdminActionV1 = 'INTAKE_ORIGINAL'|'READ_ORIGINAL';
+export type CustomerAdrAdminGrantV1 = {
+ status:'ACTIVE';issuer:string;subject:string;canonical_tenant_ref:ExternalRefV1;membership_ref:ExternalRefV1;
+ mapping_version:string;source_ref:ExternalRefV1;organization_id:string;tenant_id:string;
+ checked_at:string;valid_until:string;action:CustomerAdrAdminActionV1;
+};
+export type CustomerAdrAdminGrantResolverV1 = (input:{assertion:VerifiedAssertion;action:CustomerAdrAdminActionV1})=>Promise<CustomerAdrAdminGrantV1|null>;
+export type CustomerAdrAdminScopeV1 = {
+ readonly grant:Readonly<CustomerAdrAdminGrantV1>;assertCurrent():Promise<void>;
+};
 export type GeoxLandGrantV1 = {
  status:"ACTIVE"; issuer:string; subject:string; canonical_tenant_ref:ExternalRefV1; membership_ref:ExternalRefV1;
  mapping_version:string; source_ref:ExternalRefV1; actor_id:string; tenant_id:string; project_id:string; group_id:string;
@@ -34,6 +45,7 @@ export type GeoxLandInventoryV1 = {
 };
 export type ManagerInventoryAuthorityV1=Readonly<{fields:readonly ManagerAuthorityV1[];valid_until_ms:number}>;
 export type ManagerAuthorizerV1 = {
+ withCustomerAdrAdmin?<T>(credential:string,action:CustomerAdrAdminActionV1,run:(scope:CustomerAdrAdminScopeV1)=>Promise<T>):Promise<T>;
  listAuthorizedFields?(credential:string):Promise<ManagerInventoryAuthorityV1>;
  assertInventoryCurrent?(inventory:ManagerInventoryAuthorityV1):void;
  authorize(credential:string,field:string|null,action:ManagerActionV1):Promise<ManagerAuthorityV1>;assertCurrent(authority:ManagerAuthorityV1,field:string|null,action:ManagerActionV1):void};
@@ -46,6 +58,7 @@ export function createManagerAuthorizerV1(config:{
  identity:FormalIdentityPortV1; canonicalTenantRef:ExternalRefV1; issuer:string;
  resolveLandGrant(input:{assertion:VerifiedAssertion;field_id:string|null;action:ManagerActionV1}):Promise<GeoxLandGrantV1|null>;
  resolveLandInventory?(input:{assertion:VerifiedAssertion}):Promise<GeoxLandInventoryV1|null>;
+ resolveCustomerAdrAdminGrant?:CustomerAdrAdminGrantResolverV1;
  clock?:()=>number;
 }):ManagerAuthorizerV1 {
  if(config.identity?.kind!=="FORMAL_PROVIDER_NEUTRAL_IDENTITY"||!ref(config.canonicalTenantRef)||!config.issuer||typeof config.resolveLandGrant!=="function")throw new Error("MANAGER_AUTHORITY_PROVIDER_REQUIRED");
@@ -92,6 +105,25 @@ export function createManagerAuthorizerV1(config:{
   issued.add(output);return output;
  }
  return Object.freeze({
+  ...(config.resolveCustomerAdrAdminGrant?{async withCustomerAdrAdmin<T>(credential:string,action:CustomerAdrAdminActionV1,run:(scope:CustomerAdrAdminScopeV1)=>Promise<T>){
+   if(action!=='INTAKE_ORIGINAL'&&action!=='READ_ORIGINAL')throw denied();
+   return withAssertion(credential,false,async(a,refresh)=>{
+    const load=async()=>{
+     let g:CustomerAdrAdminGrantV1|null;
+     try{g=structuredClone(await config.resolveCustomerAdrAdminGrant!({assertion:structuredClone(refresh()),action}));}
+     catch(e){if(e instanceof ManagerAuthorityErrorV1)throw e;throw new ManagerAuthorityErrorV1(503,'MANAGER_DIRECTORY_UNAVAILABLE');}
+     evidenceUntil(refresh(),g);
+     if(!g||g.action!==action||!id(g.organization_id)||!id(g.tenant_id))throw denied();
+     return g;
+    };
+    const current=await load();
+    Object.freeze(current.canonical_tenant_ref);Object.freeze(current.membership_ref);Object.freeze(current.source_ref);Object.freeze(current);
+    return run({grant:current,assertCurrent:async()=>{
+     const next=await load();
+     if(next.organization_id!==current.organization_id||next.tenant_id!==current.tenant_id||!same(next.source_ref,current.source_ref))throw denied();
+    }});
+   });
+  }}:{}),
   async authorize(credential:string,field:string|null,action:ManagerActionV1){
    if(!actions.has(action)||(action==="CREATE_FIELD"?field!==null:!id(field)))throw denied();
    return withAssertion(credential,action==="CREATE_FIELD",async(a,refresh)=>{
@@ -129,3 +161,4 @@ export function createManagerAuthorizerV1(config:{
   },
  });
 }
+

@@ -1,0 +1,76 @@
+import {createHash} from 'node:crypto';
+import type {FastifyInstance,FastifyRequest,FastifyReply} from 'fastify';
+import {ManagerAuthorityErrorV1,type ManagerAuthorizerV1,type CustomerAdrAdminActionV1,type CustomerAdrAdminGrantResolverV1,type CustomerAdrAdminScopeV1} from '../auth/manager_authority_v1.js';
+
+type OriginalReceipt={originalHash:string;byteLength:number;mediaType:'text/plain';scientificUse:'NOT_GRANTED_BY_INTAKE'};
+export type ManagerCustomerAdrSourcesConfigV1={
+ mode:'TEST_ONLY';
+ resolveGrant:CustomerAdrAdminGrantResolverV1;
+ // Native storage owns transaction admission and must await assertCurrent before commit.
+ uploadOriginal(input:CustomerAdrAdminScopeV1&{slotId:string;original_utf8:string}):Promise<OriginalReceipt>;
+ readOriginal(input:CustomerAdrAdminScopeV1&{slotId:string}):Promise<OriginalReceipt>;
+};
+const originalMax=128*1024, bodyMax=256*1024;
+class InputError extends Error {
+ constructor(readonly status:number,code:string){super(code);}
+}
+const reject=(s:number,code:string):never=>{throw new InputError(s,code);};
+const originalSlot=(req:FastifyRequest)=>{
+ const slotId=(req.params as {slotId?:string})?.slotId;
+ if(typeof slotId!=='string'||!/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(slotId))return reject(400,'CUSTOMER_SOURCE_REQUEST_INVALID');
+ return slotId;
+};
+function originalBody(req:FastifyRequest){
+ if(!/^application\/json(?:;\s*charset=utf-8)?$/i.test(req.headers['content-type']??''))return reject(415,'CUSTOMER_SOURCE_MEDIA_UNSUPPORTED');
+ const b=req.body as {original_utf8?:string};
+ if(!b||typeof b!=='object'||Array.isArray(b)||Object.keys(b).length!==1||!Object.hasOwn(b,'original_utf8')||typeof b.original_utf8!=='string')return reject(400,'CUSTOMER_SOURCE_REQUEST_INVALID');
+ const raw=b.original_utf8,bytes=Buffer.from(raw,'utf8');
+ if(bytes.length>originalMax)return reject(413,'CUSTOMER_SOURCE_INPUT_TOO_LARGE');
+ let row:unknown;try{row=JSON.parse(raw);}catch{return reject(415,'CUSTOMER_SOURCE_MEDIA_UNSUPPORTED');}
+ if(bytes.toString('utf8')!==raw||typeof row!=='object'||!row||!('schema' in row)||row.schema!=='GEOX_SOWING_PARAMETER_ROW_V1'||JSON.stringify(row)!==raw)return reject(415,'CUSTOMER_SOURCE_MEDIA_UNSUPPORTED');
+ return raw;
+}
+function metadata(slotId:string,r:OriginalReceipt,raw?:string){
+ if(!r||!/^sha256:[0-9a-f]{64}$/.test(r.originalHash)||!Number.isSafeInteger(r.byteLength)||r.byteLength<1||r.byteLength>originalMax||r.mediaType!=='text/plain'||r.scientificUse!=='NOT_GRANTED_BY_INTAKE'||raw!==undefined&&(r.originalHash!=='sha256:'+createHash('sha256').update(raw).digest('hex')||r.byteLength!==Buffer.byteLength(raw)))return reject(503,'CUSTOMER_SOURCE_RECEIPT_UNCONFIRMED');
+ return {slotId,originalHash:r.originalHash,byteLength:r.byteLength,mediaType:r.mediaType,scientificUse:r.scientificUse,evidence_class:'TEST_ONLY' as const};
+}
+function nativeStatus(e:unknown):[number,string]{
+ if(e instanceof ManagerAuthorityErrorV1)return [e.status,e.message];
+ if(e instanceof InputError)return [e.status,e.message];
+ const code=String((e as {code?:unknown})?.code??'');
+ if(code.includes('EXACT_BYTES_MISMATCH')||code.includes('VERSION_CONFLICT')||code==='CUSTOMER_SOURCE_VERSION_MISMATCH')return [409,'CUSTOMER_SOURCE_VERSION_MISMATCH'];
+ if(code.includes('NOT_RETAINED'))return [404,'CUSTOMER_SOURCE_NOT_RETAINED'];
+ if(code.includes('REQUEST_INVALID'))return [400,'CUSTOMER_SOURCE_REQUEST_INVALID'];
+ if(/DENIED|RIGHTS_/.test(code))return [403,'CUSTOMER_SOURCE_SELECTION_DENIED'];
+ return [503,'CUSTOMER_SOURCE_UNAVAILABLE'];
+}
+export function registerManagerCustomerAdrSourcesV1(app:FastifyInstance,authority:ManagerAuthorizerV1,config:ManagerCustomerAdrSourcesConfigV1){
+ const withAdmin=authority.withCustomerAdrAdmin;
+ if(config.mode!=='TEST_ONLY'||!withAdmin||typeof config.resolveGrant!=='function'||typeof config.uploadOriginal!=='function'||typeof config.readOriginal!=='function')throw Error('CUSTOMER_SOURCE_COMPOSITION_REQUIRED');
+ const base='/api/v1/manager/customer-adr-sources';
+ async function run<T>(req:FastifyRequest,reply:FastifyReply,action:CustomerAdrAdminActionV1,status:number,operation:(scope:CustomerAdrAdminScopeV1)=>Promise<T>){
+  reply.header('cache-control','no-store');
+  try {
+   if((req.raw.url??'').includes('?'))return reply.code(400).send({ok:false,error:'CUSTOMER_SOURCE_REQUEST_INVALID'});
+   const m=/^Bearer ([^\s]+)$/.exec(req.headers.authorization??'');
+   if(!m)return reply.code(401).send({ok:false,error:'MANAGER_CREDENTIAL_REQUIRED'});
+   const result=await withAdmin!(m[1],action,async scope=>{
+    await scope.assertCurrent();
+    const value=await operation(scope);
+    await scope.assertCurrent();
+    return value;
+   });
+   return reply.code(status).send(result);
+  }catch(e){const [status,code]=nativeStatus(e);return reply.code(status).send({ok:false,error:code});}
+ }
+ app.get(base+'/admission',(req,reply)=>run(req,reply,'INTAKE_ORIGINAL',200,async()=>({evidence_class:'TEST_ONLY',scientificUse:'NOT_GRANTED_BY_INTAKE'})));
+ app.get(base+'/originals/:slotId',(req,reply)=>run(req,reply,'READ_ORIGINAL',200,async scope=>{
+  const slotId=originalSlot(req);
+  return metadata(slotId,await config.readOriginal({...scope,slotId}));
+ }));
+ app.post(base+'/originals/:slotId',{bodyLimit:bodyMax},(req,reply)=>run(req,reply,'INTAKE_ORIGINAL',201,async scope=>{
+  const slotId=originalSlot(req),original_utf8=originalBody(req);
+  return metadata(slotId,await config.uploadOriginal({...scope,slotId,original_utf8}),original_utf8);
+ }));
+}
+

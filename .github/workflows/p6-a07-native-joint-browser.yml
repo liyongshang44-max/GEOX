@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'apps/server/test/manager_a07_native_joint_v1.fixture.ts'
+      - 'apps/server/src/domain/decision/manager_reviewed_sowing_reader_v1.ts'
       - 'scripts/product/e2e01/adr-private-admission*.mjs'
       - 'scripts/product/e2e01/adr-formal-*'
       - 'scripts/product/e2e01/manager-local.mjs'
@@ -49,4 +50,11 @@ jobs:
       - run: node --test scripts/product/e2e01/contract.test.mjs scripts/product/e2e01/adr-private-admission.test.mjs scripts/product/e2e01/adr-formal-credential.test.mjs scripts/product/e2e01/adr-formal-run-admission.test.mjs
       - run: node --check scripts/product/e2e01/adr-formal-runtime.mjs && node --check scripts/product/e2e01/manager-local.mjs
       - run: ADR_NATIVE_SOURCE="$PWD/adr-native-source" bash scripts/product/e2e01/adr-formal-keycloak-integration.sh
-      - run: ADR_NATIVE_SOURCE="$PWD/adr-native-source" bash scripts/acceptance/p6-bc-native-commands.sh --a07-joint-test-only
+      - uses: actions/checkout@v4
+        with:
+          repository: liyongshang44-max/agronomy-deployment-runtime
+          ref: 9350ac8fad06cca71df691807bb7bb6e4740825f
+          path: adr-sowing-projection-test-source
+          persist-credentials: false
+      - run: ADR_NATIVE_SOURCE="$PWD/adr-native-source" ADR_SOWING_PROJECTION_TEST_SOURCE="$PWD/adr-sowing-projection-test-source" bash scripts/acceptance/p6-bc-native-commands.sh --a07-joint-test-only
+
