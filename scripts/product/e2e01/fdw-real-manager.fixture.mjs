@@ -116,10 +116,12 @@ export function managerRoute(method,path,r2){
    seedBrowser=await chromium.launch({headless:true});seedContext=await seedBrowser.newContext();
    await seedContext.route('**/*',r=>allowed(r.request().url())?r.continue():r.abort());
    const page=await seedContext.newPage();await page.goto(origin+'/manager');await login(page);
-   await page.waitForLoadState('networkidle');
+   // The R2 customer workbench polls even when fully ready. login() already
+   // waits for the exact Manager URL, logout control and authenticated session.
+   if(!profile)await page.waitForLoadState('networkidle');
    console.log('REAL_KEYCLOAK_MANAGER_BROWSER_OIDC=PASS');
   }
-  async function relogin(){assert.ok(seedContext);await seedContext.clearCookies();const page=await seedContext.newPage();await page.goto(origin+'/manager');await login(page);await page.waitForLoadState('networkidle');await page.close();}
+  async function relogin(){assert.ok(seedContext);await seedContext.clearCookies();const page=await seedContext.newPage();await page.goto(origin+'/manager');await login(page);if(!profile)await page.waitForLoadState('networkidle');await page.close();}
   async function request(method,path,body){
    assert.ok(seedContext);
    const s=await seedContext.request.get(origin+'/api/session');
