@@ -494,7 +494,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     assert.deepEqual(writes,[]);
     page.off('request',readOnlyWatch);
     console.log('PASS PRODUCT_SCIENTIFIC_SOWING_STOCK_FEEDBACK_SAME_PLAN_BROWSER_TEST_ONLY',JSON.stringify({field_id:field,program_id:sowProgram.payload.program_id,program_fact_id:sowProgram.fact_id,season_id:sowProgram.payload.season_id,seed_label_fact_id:originalSeed.fact_id,basis_fact_id:captured.fact_id,work_versions:[firstSowing.fact_id,sowNext.fact_id],stock_versions:[sowStock.fact_id,sowStockNext.fact_id],feedback_id:sowFeedback.fact_id??sowFeedback.feedback.fact_id??null,measure:scientific.measure,seed_requirement:1750000,net_stock:[1500000,1800000],gaps:[250000,0],dates:['2041-04-15','2041-04-17'],scientific_window:'NOT_ESTABLISHED',first_work_and_revision:'MANAGER_UI',relogin_readback:true,action_authority:false}));
-    return {season:saved.payload.season_id,version:saved.fact_id,baseline:baseline.fact_id,stock:inventory.fact_id,nextStock:nextStock.fact_id,firstSowingProgram:sowProgram.payload.program_id};
+    return {season:saved.payload.season_id,version:saved.fact_id,baseline:baseline.fact_id,stock:inventory.fact_id,nextStock:nextStock.fact_id,firstSowingProgram:sowProgram.payload.program_id,sowStocks:[sowStock.fact_id,sowStockNext.fact_id]};
    }
    await begin();
    const farmNav=page.getByRole('navigation',{name:'农场导航'}),fieldNav=page.getByRole('navigation',{name:'计划工作台分区'});
