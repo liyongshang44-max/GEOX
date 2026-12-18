@@ -413,11 +413,23 @@ try{
     const now=Date.now();
     return {purpose:'LIST_MANAGED_FIELDS',status:'ACTIVE',issuer,subject:subjectB,canonical_tenant_ref:tenantB,membership_ref:memberB,mapping_version:'1',source_ref:{...tenantB,id:'inventory-b'},checked_at:new Date(now).toISOString(),valid_until:new Date(now+30000).toISOString(),grants:grant?[grant]:[]};
    };
+   // Synthetic scoped site facts only; no provider request, no scientific result
+   // or work is seeded. The ordinary UI brings the original label and targets.
+   configB.r2BasisSources={select:()=>null,retained:()=>[],readProductionScienceInputs:async(a,plan,_evidence,_trace,mode,selected)=>{
+    const scope={tenant_id:'p6_second_t',project_id:'p6_second_p',group_id:'p6_second_g',field_id:fieldB};
+    if(plan.payload.name!=='TEST_ONLY first numerical sowing'||a.actor_id!=='actor-b'||
+      !Object.entries(scope).every(([key,value])=>a[key as keyof typeof scope]===value&&plan.payload[key as keyof typeof scope]===value))return null;
+    const input={scope,season_id:plan.payload.season_id,issued_at:plan.occurred_at,region:'NL',reference_applicability:'REFERENCE_DOMAIN_MATCHED',season_start_date:'2041-04-01',season_end_date:'2041-10-31',texture:'HEAVY_CLAY_LOAM'};
+    const sha=digest(input),ref='test-only-first-sowing-site-'+sha;
+    const selection=[{role:'sowing.site',ref,sha256:sha}];
+    if(mode==='REPLAY'&&digest(selected??[])!==digest(selection))return null;
+    return {inputs:{sowing:{site:{...input,fact_id:ref,content_sha256:sha},conditions:[]}},selection,assertCurrent:()=>assert.ok(allowed.has('READ_PRODUCTION_INPUTS'))};
+   }};
    registerManagerPilotModuleV1(second,runtime,configB);
    const callB=(method:'POST'|'GET',url:string,payload?:any)=>second.inject({method,url,headers:{authorization:'Bearer fixture-second'},...(payload?{payload}:{})});
    try{
     const listB=rootB+'/programs',listA=w1Root+'/programs';
-    const {season,version,baseline,stock,nextStock}=await exerciseManagerBrowserRecovery(second,fieldB,rootB+'/decision-bases',{r2:{secondCustomer:true,
+    const {season,version,baseline,stock,nextStock,firstSowingProgram}=await exerciseManagerBrowserRecovery(second,fieldB,rootB+'/decision-bases',{r2:{secondCustomer:true,
      firstField:w1BrowserField,firstProgram:w1.program.payload.program_id,
      registered:async()=>{
       allowed.delete('CREATE_FIELD');
@@ -429,8 +441,14 @@ try{
       for(const action of ['READ_SHARED_RESOURCES','WRITE_SHARED_RESOURCES','READ_PRODUCTION_INPUTS','WRITE_PRODUCTION_INPUTS','READ_DECISION_BASIS','CAPTURE_DECISION_BASIS'] as const)allowed.add(action);
      }}},undefined);
     const plans=(await callB('GET',listB)).json().item.programs;
-    assert.equal(plans.length,1);
-    const b=plans[0],a=w1.program;
+    assert.equal(plans.length,2);
+    const b=plans.find((x:any)=>x.fact_id===baseline),a=w1.program;
+    const firstSowing=plans.find((x:any)=>x.payload.program_id===firstSowingProgram);
+    assert.ok(b&&firstSowing);
+    assert.notEqual(firstSowing.payload.season_id,b.payload.season_id);
+    assert.equal(firstSowing.payload.name,'TEST_ONLY first numerical sowing');
+    assert.ok(!(await req('GET',listA)).json().item.programs.some((x:any)=>x.fact_id===firstSowing.fact_id));
+    assert.equal((await req('GET',listB+'/'+firstSowingProgram)).statusCode,403);
     assert.equal(b.fact_id,baseline);
     assert.notEqual(b.fact_id,version);
     assert.equal(b.payload.revision.previous_fact_id,version);
