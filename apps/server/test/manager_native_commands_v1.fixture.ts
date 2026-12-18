@@ -1517,6 +1517,54 @@ let regionalBoundarySnapshot:{geometry:any;updated_ts_ms:string}|null=null;
  assert.equal(finalMeasures.find((x:any)=>x.fact_id===nextPinned.json().item.fact_id).resource_review.status,'CURRENT_RESOURCE_VERSION');
  assert.equal((await admin.query('SELECT count(*)::int AS n FROM public.facts')).rows[0].n,priorFacts+4);
  proof('FOP_NATIVE_PG_O5_RESOURCE_VERSION_CHANGE_SUCCESSOR_FEEDBACK_TEST_ONLY');
+ // Advance two exact stock versions on the same non-sowing work and plan.
+ const fertilizerBalance={confirmed:true,source_ref:'TEST_ONLY fertilizer export',version:'v1',as_of:'2026-01-01',valid_until:'2030-01-01',
+  lot_ref:'fertilizer-lot',product_label:'TEST_ONLY product',label_version:'label-2',basis:'ON_HAND',unit:'kg',
+  quantity:2300,reserved:200,consumed:1000,unavailable:100};
+ const fertilizerResources=(b:unknown)=>withBalance(exportBalance).map((r:any)=>r.resource_id==='fertilizer-pack'?{...r,fertilizer_balance:b}:r);
+ const beforeFertilizer=(await admin.query('SELECT count(*)::int AS n FROM public.facts')).rows[0].n;
+ for(const corrupt of [{confirmed:false},{reserved:2500},{lot_ref:'wrong-lot'},{product_label:'wrong-label'},{label_version:'wrong-version'},{unit:'L'}]){
+  const denied=await req('POST',shared,{...matching,request_id:'fertilizer-invalid',expected_fact_id:changedAsset.json().item.fact_id,
+   resources:fertilizerResources({...fertilizerBalance,...corrupt})});assert.equal(denied.statusCode,400,denied.body);
+ }
+ assert.equal((await admin.query('SELECT count(*)::int AS n FROM public.facts')).rows[0].n,beforeFertilizer);
+ const fertRevision=await req('POST',shared,{...matching,request_id:'fertilizer-confirmed-v1',expected_fact_id:changedAsset.json().item.fact_id,
+  resources:fertilizerResources(fertilizerBalance)});assert.equal(fertRevision.statusCode,200,fertRevision.body);
+ const opened=await req('GET',planUrl);assert.equal(opened.statusCode,200,opened.body);
+ const originalFertilizer=opened.json().item.production_plan.production_measures.find((x:any)=>x.fact_id===measure.fact_id);
+ assert.equal(originalFertilizer.program_fact_id,plan.fact_id);assert.equal(originalFertilizer.basis_fact_id,measure.basis_fact_id);
+ const fertilizerComparison=originalFertilizer.resource_comparison;
+ assert.deepEqual([fertilizerComparison.stock_comparison.declared_count_kg,fertilizerComparison.stock_comparison.actual_available_kg,
+  fertilizerComparison.stock_comparison.actual_gap_kg],[2000,2000,3000]);
+ assert.equal(fertilizerComparison.stock_comparison.inventory_evidence.version,'v1');
+ assert.equal(fertilizerComparison.personnel_equipment_candidates.find((x:any)=>x.kind==='PERSONNEL').window_status,'DECLARED_COMMITMENT_OVERLAP');
+ assert.equal(fertilizerComparison.action_authority,false);
+ const nextFertilizer=await req('POST',shared,{...matching,request_id:'fertilizer-confirmed-v2',expected_fact_id:fertRevision.json().item.fact_id,
+  resources:fertilizerResources({...fertilizerBalance,version:'v2',quantity:5500})});assert.equal(nextFertilizer.statusCode,200,nextFertilizer.body);
+ const reread=await req('GET',planUrl);assert.equal(reread.statusCode,200,reread.body);
+ const latestFertilizer=reread.json().item.production_plan.production_measures.find((x:any)=>x.fact_id===measure.fact_id);
+ assert.equal(latestFertilizer.basis_fact_id,measure.basis_fact_id);
+ assert.equal(latestFertilizer.resource_comparison.source_fact_id,nextFertilizer.json().item.fact_id);
+ assert.equal(latestFertilizer.resource_comparison.stock_comparison.actual_available_kg,5200);
+ assert.equal(latestFertilizer.resource_comparison.stock_comparison.actual_gap_kg,0);
+ const rollbackFertilizer=await req('POST',shared,{...matching,request_id:'fertilizer-old-version',expected_fact_id:nextFertilizer.json().item.fact_id,
+  resources:fertilizerResources(fertilizerBalance)});assert.equal(rollbackFertilizer.statusCode,409,rollbackFertilizer.body);
+ const fertilityPath=sharedPlanPath+'/production-measures';
+ const adjustedWindow={start_date:'2028-04-03',end_date:'2028-04-03'};
+ const adjusted={request_id:'fertilizer-shift-work',expected_program_fact_id:plan.fact_id,basis_fact_id:measure.basis_fact_id,reason:'TEST_ONLY move fertilizer work after personnel commitment',responsible_party:null,production_measure:measure.measure,declared_work_window:adjustedWindow,resource_anchor_field_id:f,resource_source_fact_id:nextFertilizer.json().item.fact_id};
+ const successor=await req('POST',fertilityPath,adjusted);assert.equal(successor.statusCode,200,successor.body);
+ const adjustedWork=successor.json().item;
+ const noted=await req('POST',fertilityPath+'/'+measure.fact_id+'/feedback',{successor_work_fact_id:adjustedWork.fact_id,decision:'REVISE',reason:'TEST_ONLY compare new stock and move after staffing commitment',manager_reported_result:'Resource and date plan revised; no execution recorded.'});assert.equal(noted.statusCode,200,noted.body);
+ const reopenedResponse=await req('GET',planUrl);assert.equal(reopenedResponse.statusCode,200,reopenedResponse.body);
+ const reopened=reopenedResponse.json().item.production_plan.production_measures;
+ const recent=reopened.find((x:any)=>x.fact_id===adjustedWork.fact_id),old=reopened.find((x:any)=>x.fact_id===measure.fact_id);
+ assert.equal(recent.program_fact_id,plan.fact_id);assert.deepEqual(recent.window,adjustedWindow);
+ assert.equal(recent.resource_comparison.stock_comparison.actual_gap_kg,0);
+ assert.equal(recent.resource_comparison.personnel_equipment_candidates.find((x:any)=>x.kind==='PERSONNEL').declared_commitment_overlaps.length,0);
+ assert.equal(old.feedback.successor_work_fact_id,adjustedWork.fact_id);
+ assert.deepEqual(old.window,originalFertilizer.window);
+ assert.equal((await admin.query('SELECT count(*)::int AS n FROM public.facts')).rows[0].n,beforeFertilizer+4);
+ proof('FOP_NATIVE_PG_BASE_FERTILIZER_EXACT_NET_KG_COMMITMENT_SAME_PLAN_TEST_ONLY');
  assetW2Enabled=false;assert.equal((await req('GET',shared)).statusCode,403);assetW2Enabled=true;
  grants.delete('WRITE_SHARED_RESOURCES');grants.delete('READ_SHARED_RESOURCES');
  proof('ASSET_NATIVE_PG_FOP_IMPLEMENTATION_INPUTS_EXACT_VERSION_UNITS_AND_UNKNOWN_ACTUALS_TEST_ONLY');

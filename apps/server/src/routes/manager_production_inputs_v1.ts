@@ -195,6 +195,12 @@ function seedNet(b:z.infer<typeof seedBalance>){
  if(net<0||![b.quantity,b.reserved,b.consumed,b.unavailable].every(n=>Number.isSafeInteger(n*factor)))return null;
  return {available:net*factor,reserved:b.reserved*factor,consumed:b.consumed*factor};
 }
+const fertilizerBalance=z.object({
+ confirmed:z.literal(true),source_ref:label,version:id,as_of:day,valid_until:day,
+ lot_ref:label,product_label:label,label_version:label,basis:z.literal('ON_HAND'),unit:z.literal('kg'),
+ quantity:amount.int().safe(),reserved:amount.int().safe(),consumed:amount.int().safe(),unavailable:amount.int().safe()
+}).strict();
+const fertilizerNet=(b:z.infer<typeof fertilizerBalance>)=>b.quantity-b.reserved-b.unavailable;
 const stockDetail=z.object({
  product_kind:z.enum(['SEED','FERTILIZER','OTHER']),crop_code:id.nullable(),variety_name:label.nullable(),label_version:label.nullable(),
  label_composition:label.nullable(),package_content:z.object({quantity:amount.positive(),unit:z.enum(['kg','L','seed'])}).strict().nullable(),
@@ -207,13 +213,18 @@ const stockDetail=z.object({
 const resource=z.discriminatedUnion('kind',[
  z.object({...commonResource,kind:z.literal('PERSONNEL'),personnel_kind:z.enum(['EMPLOYEE','CONTRACTOR','OTHER','UNKNOWN']),existing_executor_ref:id.nullable(),skills:z.array(label).max(12).nullable(),applicable_measures:z.array(measureKind).max(4).nullable().optional(),declared_commitments:commitments}).strict(),
  z.object({...commonResource,kind:z.literal('EQUIPMENT'),existing_device_ref:id.nullable(),condition:z.enum(['READY','MAINTENANCE','UNAVAILABLE','UNKNOWN']),capacity:z.object({quantity:amount,unit:label}).strict().nullable(),equipment_type:label.nullable().optional(),applicable_measures:z.array(measureKind).max(4).nullable().optional(),declared_commitments:commitments}).strict(),
- z.object({...commonResource,kind:z.literal('STOCK'),product_label:label,seed_balance:seedBalance.optional(),lot_ref:label.nullable(),location:label.nullable(),quantity:amount.nullable(),unit:z.enum(['kg','L','t','m3','count','bag']).nullable(),counted_on:day.nullable(),implementation:stockDetail.nullable().optional()}).strict(),
+ z.object({...commonResource,kind:z.literal('STOCK'),product_label:label,seed_balance:seedBalance.optional(),fertilizer_balance:fertilizerBalance.optional(),lot_ref:label.nullable(),location:label.nullable(),quantity:amount.nullable(),unit:z.enum(['kg','L','t','m3','count','bag']).nullable(),counted_on:day.nullable(),implementation:stockDetail.nullable().optional()}).strict(),
  z.object({...commonResource,kind:z.literal('WATER'),facility_ref:id,flow_m3_per_h:amount.nullable(),reported_quota_m3:amount.nullable(),quota_period_start:day.nullable(),quota_period_end:day.nullable(),permit_ref:label.nullable(),water_source:label.nullable().optional(),validity:validity.nullable().optional(),declared_irrigation_efficiency:z.number().finite().positive().max(1).nullable().optional(),declared_commitments:commitments}).strict()
 ]);
 const sharedInput=z.object({request_id:id,expected_fact_id:id.nullable(),correction_reason:label.nullable(),resources:z.array(resource).max(20)}).strict().superRefine((v,c)=>{
  const today=new Date().toISOString().slice(0,10);
  const refs=v.resources.flatMap(x=>x.kind==='PERSONNEL'&&x.existing_executor_ref?['person:'+x.existing_executor_ref]:x.kind==='EQUIPMENT'&&x.existing_device_ref?['device:'+x.existing_device_ref]:x.kind==='WATER'?['water:'+x.facility_ref]:[]);
  const invalid=new Set(refs).size!==refs.length||(v.expected_fact_id===null)!==(v.correction_reason===null)||new Set(v.resources.map(x=>x.resource_id)).size!==v.resources.length||v.resources.some(x=>{
+  if(x.kind==='STOCK'&&x.fertilizer_balance){
+   const b=x.fertilizer_balance,d=x.implementation;
+   if(d?.product_kind!=='FERTILIZER'||b.product_label!==x.product_label||b.lot_ref!==x.lot_ref||b.label_version!==d.label_version||
+     b.as_of>today||b.as_of>b.valid_until||fertilizerNet(b)<0)return true;
+  }
   if(x.kind==='STOCK'&&x.seed_balance){
    const b=x.seed_balance,d=x.implementation;
    if(d?.product_kind!=='SEED'||b.lot_ref!==x.lot_ref||b.crop_code!==d.crop_code||b.variety_name!==d.variety_name||
@@ -243,14 +254,16 @@ export function managerSharedResourceImplementationV1(r:SharedInput['resources']
  const b=r.kind==='STOCK'?r.seed_balance:undefined;
  const net=b?seedNet(b):null;
  const evidence=b&&net?{...b,sha256:digest(b),net_seeds:net.available,confirmation:'MANAGER_CONFIRMED_EXPORT'}:null;
+ const f=r.kind==='STOCK'?r.fertilizer_balance:undefined;
+ const fertilizerEvidence=f?{...f,sha256:digest(f),net_kg:fertilizerNet(f),confirmation:'MANAGER_CONFIRMED_EXPORT'}:null;
  const nutrients=r.kind==='STOCK'&&r.implementation?.nutrient_mass_pct&&declared_quantity?.unit==='kg'?Object.fromEntries(Object.entries(r.implementation.nutrient_mass_pct).map(([k,v])=>[k,v===null?null:declared_quantity!.quantity*v/100])):null;
  return {resource_id:r.resource_id,kind:r.kind,source_kind:r.source_kind,source_ref:r.source_ref,source_date:r.source_date,
   field_refs:r.field_refs,declared_quantity,declared_nutrient_kg:nutrients,
-  seed_evidence:evidence,
-  actual_available_quantity:net&&b&&b.valid_until>=new Date().toISOString().slice(0,10)?{quantity:net.available,unit:'seed'}:null,
+  seed_evidence:evidence,...(fertilizerEvidence?{fertilizer_evidence:fertilizerEvidence}:{}),
+  actual_available_quantity:net&&b&&b.valid_until>=new Date().toISOString().slice(0,10)?{quantity:net.available,unit:'seed'}:fertilizerEvidence&&fertilizerEvidence.valid_until>=new Date().toISOString().slice(0,10)?{quantity:fertilizerEvidence.net_kg,unit:'kg'}:null,
   reserved_quantity:net?{quantity:net.reserved,unit:'seed'}:null,
   actual_consumed_quantity:net?{quantity:net.consumed,unit:'seed'}:null,
-  availability_verification:evidence?'MANAGER_CONFIRMED_EXPORT':'NOT_ESTABLISHED',allocation:'NOT_ESTABLISHED',action_authority:false};
+  availability_verification:evidence||fertilizerEvidence?'MANAGER_CONFIRMED_EXPORT':'NOT_ESTABLISHED',allocation:'NOT_ESTABLISHED',action_authority:false};
 }
 const sharedSource='manager/shared-resource-inputs/v1',sharedType='manager_shared_resource_inputs_v1';
 const sharedFactId=(a:ManagerAuthorityV1,r:string)=>'asset_shared_'+digest([...scope(a),r]);
@@ -315,7 +328,19 @@ function registerSharedResources(app:FastifyInstance,pool:Pool,authority:Manager
     else{
      need(versions.length<20,'SHARED_RESOURCE_HISTORY_LIMIT');need((prev?.fact_id??null)===v.expected_fact_id,'SHARED_RESOURCE_VERSION_CONFLICT');
      for(const row of v.resources){
-      if(row.kind!=='STOCK'||!row.seed_balance)continue;
+      if(row.kind!=='STOCK')continue;
+      const fb=row.fertilizer_balance;
+      if(fb){
+       const last=prev?.intent.resources.find(x=>x.resource_id===row.resource_id);
+       for(const past of versions)for(const prior of past.intent.resources){
+        if(prior.kind!=='STOCK'||!prior.fertilizer_balance||prior.resource_id!==row.resource_id)continue;
+        const old=prior.fertilizer_balance;
+        need(fb.as_of>=old.as_of,'FERTILIZER_BALANCE_STALE');
+        if(fb.source_ref===old.source_ref&&fb.version===old.version)
+         need(digest(fb)===digest(old)&&last?.kind==='STOCK'&&last.fertilizer_balance&&digest(last.fertilizer_balance)===digest(fb),'FERTILIZER_BALANCE_VERSION_CONFLICT');
+       }
+      }
+      if(!row.seed_balance)continue;
       const b=row.seed_balance;
       const last=prev?.intent.resources.find(x=>x.resource_id===row.resource_id);
       for(const past of versions)for(const prior of past.intent.resources){
