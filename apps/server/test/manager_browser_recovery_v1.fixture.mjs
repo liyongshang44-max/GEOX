@@ -12,7 +12,9 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
  assert.equal(process.env.GITHUB_ACTIONS,'true');
  assert.equal(process.env.RUNNER_ENVIRONMENT,'github-hosted');
  assert.equal(process.env.GITHUB_EVENT_NAME,'pull_request');
- assert.equal(field,joint?.r2?.singleCrop===true?'w1-browser-independent-fixture':joint?.realGateway||joint?.climate?'field_geox_e2e01_001':'p6_native_f');
+ const secondCustomer=joint?.r2?.secondCustomer===true;
+ if(secondCustomer)assert.ok(!joint.realGateway && !joint.r2.singleCrop);
+ assert.equal(field,secondCustomer?'w1-second-customer':joint?.r2?.singleCrop===true?'w1-browser-independent-fixture':joint?.realGateway||joint?.climate?'field_geox_e2e01_001':'p6_native_f');
  const customerCapture=joint?.r2?.singleCrop===true&&!!process.env.P6_KNMI_HISTORY_SOURCE&&!!process.env.RUNNER_TEMP&&!joint?.realGateway;
  const dist=resolve(customerCapture?'apps/web/.local-manager-r2-decide/dist':'apps/web/.local-manager-e2e01/dist');
  // The retained-climate E2E02 context selects the R2 bundle after the default
@@ -52,7 +54,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     if(method!=='GET'&&req.headers['x-fdw-csrf']!==csrf)return json(res,403,{error:'TEST_CSRF_REQUIRED'});
     if(!['GET','POST',...(joint?.r2?['PUT']:[])].includes(method))return json(res,405,{error:'TEST_METHOD_DENIED'});
     let payload; if(method==='POST'||method==='PUT'){const chunks=[];for await(const chunk of req)chunks.push(chunk);payload=Buffer.concat(chunks).toString('utf8');}
-    const response=await app.inject({method,url:path+url.search,headers:{authorization:'Bearer fixture-native',...(method!=='GET'?{'content-type':'application/json'}:{})},...(payload===undefined?{}:{payload})});
+    const response=await app.inject({method,url:path+url.search,headers:{authorization:secondCustomer?'Bearer fixture-second':'Bearer fixture-native',...(method!=='GET'?{'content-type':'application/json'}:{})},...(payload===undefined?{}:{payload})});
     res.writeHead(response.statusCode,{'content-type':'application/json','cache-control':'no-store'});return res.end(response.body);
    }
    if(method==='GET'&&(path==='/manager'||path==='/'||(joint?.r2&&path==='/manager/decisions'))){res.writeHead(200,{'content-type':'text/html; charset=utf-8'});return res.end(await readFile(resolve(dist,'index.html')));}
@@ -138,6 +140,62 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
    const tab=async(name,edit=true)=>{const labels={"计划":"生产季计划","科学":"科学评估","工作":"工作安排","资料":"生产资料","资源":"资源约束"};const b=page.getByRole("navigation",{name:"计划工作台分区"}).getByRole("button",{name:labels[name]??name,exact:true});await b.waitFor();if(await b.getAttribute("aria-pressed")!=="true")await b.click();if(name==="计划"&&edit&&!await page.getByLabel("目标产量 t/ha",{exact:true}).isVisible())await page.getByRole("button",{name:"编辑生产目标",exact:true}).click();};
    const compare=async()=>{await tab('计划',false);await page.getByRole("button",{name:"需要比较作物",exact:true}).click();};
    const constraints=async()=>{const detail=page.getByText("作物目标与经营约束（可选）",{exact:true});if(!await page.getByLabel("产量",{exact:true}).isVisible())await detail.click();};
+   if(secondCustomer){
+    const login=async()=>{
+     await page.goto(origin+'/manager');
+     await page.getByRole('link',{name:'经理登录'}).click();
+     await page.getByRole('button',{name:'退出登录',exact:true}).waitFor();
+     await page.goto(decisions);
+     await page.getByRole('navigation',{name:'农场导航'}).waitFor();
+     const session=await page.evaluate(()=>fetch('/api/session').then(r=>r.json()));
+     assert.ok(session.authenticated&&session.csrf);
+     return session.csrf;
+    };
+    const firstSession=await login();
+    const fields='/api/v1/manager/fields',name='TEST_ONLY second farm draft';
+    const fieldForm=page.getByRole('region',{name:'登记第一块田',exact:true});
+    await fieldForm.getByLabel('第一块田名称',{exact:true}).fill('TEST_ONLY second farm');
+    const creation=page.waitForResponse(r=>r.url()===origin+fields&&r.request().method()==='POST');
+    await fieldForm.getByRole('button',{name:'确认登记第一块田',exact:true}).click();
+    const response=await creation;
+    assert.equal(response.status(),200,await response.text());
+    const receipt=await response.json();
+    assert.equal(receipt.field_id,field);
+    assert.equal(receipt.field_access_grant_issued,false);
+    await fieldForm.waitFor({state:'hidden'});
+    await joint.r2.registered();
+    await enterField();await tab('计划',false);
+    await page.getByLabel('已有经营计划',{exact:true}).waitFor();
+    await page.getByRole('button',{name:'已确定玉米 · 新建计划季',exact:true}).click();
+    await page.getByLabel('计划名称',{exact:true}).fill(name);
+    await page.getByLabel('计划开始日期',{exact:true}).fill('2040-04-01');
+    await page.getByLabel('计划结束日期',{exact:true}).fill('2040-10-31');
+    for(const label of ['计划种植面积 ha','目标产量 t/ha'])assert.equal(await page.getByLabel(label,{exact:true}).inputValue(),'');
+    const saved=await receive('POST',root+'/programs',()=>page.getByRole('button',{name:'保存种植方案',exact:true}).click());
+    assert.equal(saved.payload.crop_code,'CORN');assert.ok(saved.payload.season_id&&saved.fact_id);
+    const path=root+'/programs/'+saved.payload.program_id;
+    const visible=()=>page.getByRole('region',{name:'现在可以做什么',exact:true}).getByText(name,{exact:true}).waitFor();
+    await visible();
+    await page.getByRole('button',{name:'退出登录',exact:true}).click();
+    await page.getByRole('link',{name:'经理登录'}).waitFor();
+    const status=p=>page.evaluate(url=>fetch(url).then(r=>r.status),p);
+    assert.equal(await status(path),401);
+    const writes=[];
+    page.on('request',r=>{if(r.url().startsWith(origin+'/api/v1/')&&r.method()!=='GET')writes.push(r.method());});
+    assert.notEqual(await login(),firstSession);
+    await enterField();await tab('计划',false);
+    const picker=page.getByLabel('已有经营计划',{exact:true});
+    await picker.selectOption(saved.payload.program_id);
+    assert.ok(!(await picker.locator('option').evaluateAll(opts=>opts.map(o=>o.value))).includes(joint.r2.firstProgram));
+    await tab('总览',false);await visible();
+    const reopened=await page.evaluate(url=>fetch(url).then(r=>r.json()).then(x=>x.item),path);
+    assert.equal(reopened.fact_id,saved.fact_id);
+    assert.deepEqual(reopened.payload,saved.payload);
+    assert.equal(await status(fields+'/'+joint.r2.firstField+'/programs/'+joint.r2.firstProgram),403);
+    assert.deepEqual(writes,[]);
+    console.log('PASS PRODUCT_SECOND_CUSTOMER_BROWSER_REGISTER_CORN_LOGOUT_RELOGIN_NO_WRITE_TEST_ONLY');
+    return {season:saved.payload.season_id,version:saved.fact_id};
+   }
    await begin();
    const farmNav=page.getByRole('navigation',{name:'农场导航'}),fieldNav=page.getByRole('navigation',{name:'计划工作台分区'});
    assert.equal(await fieldNav.getByRole('button').count(),7);

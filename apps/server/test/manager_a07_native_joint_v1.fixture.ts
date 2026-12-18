@@ -308,12 +308,6 @@ try{
    return {checked_at:checkedAt,rights_grant_refs:[...retainedRights.values()]};
   }catch{return null;}
  }};
- // Capture only the synthetic W1 draft request, never a real manager session.
- const drafts:Record<string,unknown>[]=[];
- if(!realManager)app.addHook('preHandler',async request=>{
-  if(w1BrowserActive && request.method==='POST' && request.url===base+'/'+w1BrowserField+'/programs')
-   drafts.push(structuredClone(request.body as Record<string,unknown>));
- });
  managerAuthority=registerManagerPilotModuleV1(app,runtime,authorityConfig);await app.ready();if(realManager)await realManager.start(app);
  allowCreate=true;let made=await req('POST',base,{field_id:f,name:'TEST_ONLY joint field',area_ha:2});assert.equal(made.statusCode,200,made.body);allowCreate=false;
  for(const a of ['READ_FIELD_GEOMETRY','UPDATE_FIELD','REQUEST_CROP_REVIEW','READ_CROP_REVIEW'] as const)grants.add(a);
@@ -388,8 +382,6 @@ try{
   }:undefined,firstMap:!realManager?{restoreOriginal:seedOriginalBoundary}:undefined,intake:intakeFixture,resources:resourceFixture,sharedResources:sharedResourceFixture,passiveWork:!realManager?{enable:()=>{grants.add('READ_FIELD_WORK_RECORD');grants.add('WRITE_FIELD_WORK_RECORD');},revoke:()=>{grants.delete('READ_FIELD_WORK_RECORD');grants.delete('WRITE_FIELD_WORK_RECORD');},noSeason:async()=>Number((await admin.query('SELECT count(*) FROM public.field_season_index_v1 WHERE tenant_id=$1 AND field_id=$2',[t,w1BrowserField])).rows[0].count)===0}:undefined,weather:!realManager?{revoke:()=>{weatherFixtureEnabled=false;},fault:(code:string)=>{weatherFault=code;},revise:()=>{weatherRevision=true;},restore:()=>{weatherFixtureEnabled=true;weatherFault="";weatherRevision=false;}}:undefined,w3:{factCount,probe:w3Probe},w2:{addReport:addW2Report,revokeRead:()=>grants.delete('READ_SOIL_DOCUMENT')}}});
   if(!realManager){
    // Same manager routes and native PG, separate directory, tenant, field and season.
-   const draft=drafts.find(x=>x.name==='TEST_ONLY corn draft without area or yield');
-   assert.ok(draft);
    const second=Fastify({logger:false}),fieldB='w1-second-customer',rootB=base+'/'+fieldB;
    const tenantB={...tenant,id:'canonical-b'},memberB={...member,id:'member-b'},subjectB='human-b';
    const sessions=new WeakSet<object>();
@@ -408,28 +400,36 @@ try{
     invalidate(ctx){sessions.delete(ctx as object);}
    };
    const allowed=new Set<ManagerActionV1>(['CREATE_FIELD','READ_FIELD_GEOMETRY','READ_FIELD_PROGRAM','WRITE_FIELD_PROGRAM','CREATE_PLANNED_SEASON']);
-   registerManagerPilotModuleV1(second,runtime,{identity:identityB,issuer,canonicalTenantRef:tenantB,r2DecisionWorkbench:'TEST_ONLY',
+   const configB:ManagerPilotCompositionV1={identity:identityB,issuer,canonicalTenantRef:tenantB,r2DecisionWorkbench:'TEST_ONLY',
     async resolveLandGrant({assertion,field_id,action}){
      if(assertion.subject!==subjectB||(action==='CREATE_FIELD'?field_id!==null:field_id!==fieldB)||!allowed.has(action))return null;
      const now=Date.now();
-     return {status:'ACTIVE',issuer,subject:subjectB,canonical_tenant_ref:tenantB,membership_ref:memberB,mapping_version:'1',source_ref:{...tenantB,id:'grant-b'},actor_id:'actor-b',tenant_id:'p6_second_t',project_id:'p6_second_p',group_id:'p6_second_g',field_id,action,checked_at:new Date(now).toISOString(),valid_until:new Date(now+20000).toISOString()};
-    }});
+     return {status:'ACTIVE',issuer,subject:subjectB,canonical_tenant_ref:tenantB,membership_ref:memberB,mapping_version:'1',source_ref:{...tenantB,id:'grant-b'},...(action==='CREATE_FIELD'?{create_target_field_id:fieldB}:{}),actor_id:'actor-b',tenant_id:'p6_second_t',project_id:'p6_second_p',group_id:'p6_second_g',field_id,action,checked_at:new Date(now).toISOString(),valid_until:new Date(now+20000).toISOString()};
+    }};
+   configB.resolveLandInventory=async({assertion})=>{
+    // Independent preconfigured read grant; only list a field after its PG row exists.
+    const exists=await admin.query('SELECT 1 FROM public.field_index_v1 WHERE tenant_id=$1 AND field_id=$2',['p6_second_t',fieldB]);
+    const grant=exists.rowCount?await configB.resolveLandGrant({assertion,field_id:fieldB,action:'READ_FIELD_GEOMETRY'}):null;
+    const now=Date.now();
+    return {purpose:'LIST_MANAGED_FIELDS',status:'ACTIVE',issuer,subject:subjectB,canonical_tenant_ref:tenantB,membership_ref:memberB,mapping_version:'1',source_ref:{...tenantB,id:'inventory-b'},checked_at:new Date(now).toISOString(),valid_until:new Date(now+30000).toISOString(),grants:grant?[grant]:[]};
+   };
+   registerManagerPilotModuleV1(second,runtime,configB);
    const callB=(method:'POST'|'GET',url:string,payload?:any)=>second.inject({method,url,headers:{authorization:'Bearer fixture-second'},...(payload?{payload}:{})});
    try{
-    const created=await callB('POST',base,{field_id:fieldB,name:'TEST_ONLY second farm',area_ha:null});
-    assert.equal(created.statusCode,200,created.body);
-    allowed.delete('CREATE_FIELD');
     const listB=rootB+'/programs',listA=w1Root+'/programs';
-    const before=await callB('GET',listB);
-    assert.equal(before.statusCode,200,before.body);
-    assert.deepEqual(before.json().item.programs,[]);
-    assert.deepEqual(before.json().item.seasons,[]);
-    const season='second-farm-corn-2040';
-    const saved=await callB('POST',listB,{...draft,name:'TEST_ONLY second farm draft',request_id:'second-farm-draft',season_id:season});
-    assert.equal(saved.statusCode,200,saved.body);
+    const {season,version}=await exerciseManagerBrowserRecovery(second,fieldB,rootB+'/decision-bases',{r2:{secondCustomer:true,
+     firstField:w1BrowserField,firstProgram:w1.program.payload.program_id,
+     registered:async()=>{
+      allowed.delete('CREATE_FIELD');
+      const before=await callB('GET',listB);
+      assert.equal(before.statusCode,200,before.body);
+      assert.deepEqual(before.json().item.programs,[]);
+      assert.deepEqual(before.json().item.seasons,[]);
+     }}},undefined);
     const plans=(await callB('GET',listB)).json().item.programs;
     assert.equal(plans.length,1);
     const b=plans[0],a=w1.program;
+    assert.equal(b.fact_id,version);
     assert.equal(b.payload.season_id,season);
     assert.equal(b.payload.status,'DRAFT');
     assert.equal(b.payload.targets.planned_area_ha??null,null);
