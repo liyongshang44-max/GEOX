@@ -375,7 +375,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     assert.ok(scientific);
     assert.deepEqual([scientific.measure.kind,scientific.measure.area_ha,scientific.measure.seed_rate_seeds_per_ha,scientific.measure.depth_cm],['SOWING',20,87500,3.5]);
     assert.equal(captured.basis.manager_production_science.result.results.sowing.sowing_readiness,'WAIT_OR_CHECK');
-    const candidate=generate.locator('article').filter({has:generate.getByRole('button',{name:'确认候选工作草案',exact:true})}).filter({hasText:/播种密度 87,500/});
+    const candidate=generate.locator('article').filter({hasText:/播种密度 87,500/});
     await candidate.getByText(/计划用种 1,750,000 粒；深度 3\.5 cm/).waitFor();
     await candidate.getByRole('button',{name:'确认候选工作草案',exact:true}).click();
     const schedule=candidate.getByRole('region',{name:'经理工作安排',exact:true});
