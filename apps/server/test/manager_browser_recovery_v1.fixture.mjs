@@ -1984,6 +1984,10 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
       await spatial.getByText('未取得当前边界参考',{exact:true}).waitFor();
       await image.waitFor({state:'hidden'});
      }finally{joint.r2.planS2.restore();}
+     // Virtual minutes were used only to exercise the two automatic reads.
+     // Align browser wall time with the real API again before it evaluates
+     // the newly issued, short grant on a separate manual validation read.
+     if(joint.r2.planS2.advanceCheck)await page.clock.setSystemTime(Date.now());
      assert.ok((await reloadSpatial()).retained_s2_reference);
      await image.waitFor();
      page.off('request',watchSpatialWrites);
