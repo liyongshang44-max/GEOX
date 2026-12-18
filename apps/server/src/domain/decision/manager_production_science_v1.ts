@@ -58,9 +58,10 @@ function verifyInputs(i:Inputs,refs:ScienceSourceSelectionV1,trace:any,p:Program
  for(const k of ["site","seed_quality"] as const)selected(refs,"sowing."+k,i.sowing?.[k]);
  const reviewed=i.sowing?.reviewed_reference;
  if(reviewed!==undefined){
-  if(!reviewed||!refs.some(r=>r.role==="independent.source_bundle"&&r.ref==="sha256:"+String(r.sha256).replace(/^sha256:/,"")))fail();
+  const privateProof=refs.filter(r=>["independent.source_bundle","independent.reviewed_sowing_projection"].includes(r.role)&&r.ref==="sha256:"+String(r.sha256).replace(/^sha256:/,""));
+  if(!reviewed||privateProof.length!==1)fail();
   selected(refs,"sowing.reviewed_reference",reviewed);
- }else if(refs.some(r=>r.role==="sowing.reviewed_reference"))fail();
+ }else if(refs.some(r=>r.role==="sowing.reviewed_reference"||r.role==="independent.reviewed_sowing_projection"))fail();
  for(const [idx,c] of (i.sowing?.conditions??[]).entries())selected(refs,"sowing.conditions."+idx,c);
  for(const k of ["site","history","soil","credits","stage","fertilizer"] as const)selected(refs,"nitrogen."+k,i.nitrogen?.[k]);
  for(const k of ["site","soil","inputs","grain_analysis","p_fertilizer"] as const)selected(refs,"phosphorus_potassium."+k,i.phosphorus_potassium?.[k]);
