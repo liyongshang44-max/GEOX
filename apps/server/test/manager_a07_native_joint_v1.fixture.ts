@@ -417,7 +417,7 @@ try{
    const callB=(method:'POST'|'GET',url:string,payload?:any)=>second.inject({method,url,headers:{authorization:'Bearer fixture-second'},...(payload?{payload}:{})});
    try{
     const listB=rootB+'/programs',listA=w1Root+'/programs';
-    const {season,version,baseline,stock}=await exerciseManagerBrowserRecovery(second,fieldB,rootB+'/decision-bases',{r2:{secondCustomer:true,
+    const {season,version,baseline,stock,nextStock}=await exerciseManagerBrowserRecovery(second,fieldB,rootB+'/decision-bases',{r2:{secondCustomer:true,
      firstField:w1BrowserField,firstProgram:w1.program.payload.program_id,
      registered:async()=>{
       allowed.delete('CREATE_FIELD');
@@ -426,7 +426,7 @@ try{
       assert.deepEqual(before.json().item.programs,[]);
       assert.deepEqual(before.json().item.seasons,[]);
      },enableInventory:()=>{
-      for(const action of ['READ_SHARED_RESOURCES','WRITE_SHARED_RESOURCES','READ_PRODUCTION_INPUTS','WRITE_PRODUCTION_INPUTS'] as const)allowed.add(action);
+      for(const action of ['READ_SHARED_RESOURCES','WRITE_SHARED_RESOURCES','READ_PRODUCTION_INPUTS','WRITE_PRODUCTION_INPUTS','READ_DECISION_BASIS','CAPTURE_DECISION_BASIS'] as const)allowed.add(action);
      }}},undefined);
     const plans=(await callB('GET',listB)).json().item.programs;
     assert.equal(plans.length,1);
@@ -447,7 +447,9 @@ try{
     assert.equal(historyB.payload.targets.planned_area_ha??null,null);
     assert.equal(historyB.payload.targets.yield_kg_per_ha,null);
     assert.equal((await req('GET',rootB+'/shared-resources')).statusCode,403);
-    assert.equal((await callB('GET',rootB+'/shared-resources')).json().item.current.fact_id,stock);
+    const stocks=(await callB('GET',rootB+'/shared-resources')).json().item;
+    assert.equal(stocks.current.fact_id,nextStock);
+    assert.deepEqual(stocks.versions.map((x:any)=>x.fact_id),[stock,nextStock]);
     console.log('P0_2_SECOND_CUSTOMER_INVENTORY_BASELINE_RECEIPT_TEST_ONLY',JSON.stringify({season,program_id:b.payload.program_id,opening_version:version,baseline_program_version:baseline,stock_version:stock}));
     assert.equal((await callB('GET',pathA)).statusCode,403);
     assert.equal((await req('GET',pathB)).statusCode,403);
