@@ -1504,7 +1504,17 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
       let homeWrites=0;const homeWatch=r=>{if(r.url().startsWith(origin+'/api/v1/manager/')&&r.method()!=='GET')homeWrites++;};page.on('request',homeWatch);
       await farmGo('农场总览');
       const savedHome=page.getByRole('region',{name:'已保存计划工作',exact:true}).filter({hasText:'TEST_ONLY revised resource arrangement'});await savedHome.waitFor();
-      await savedHome.locator('article').filter({hasText:'资源安排：TEST_ONLY revised resource arrangement'}).getByRole('button',{name:'打开生产方案',exact:true}).click();
+      await savedHome.getByText(/当前浏览器日期.*仅是当前计划版本的已保存草案/).waitFor();
+       const revisedHome=savedHome.locator('article').filter({hasText:'资源安排：TEST_ONLY revised resource arrangement'});
+       const dateRange=successor.draft.declared_work_window;
+       if(dateRange?.start_date&&dateRange?.end_date){
+        const today=await page.evaluate(()=>{const now=new Date();return String(now.getFullYear()).padStart(4,'0')+'-'+String(now.getMonth()+1).padStart(2,'0')+'-'+String(now.getDate()).padStart(2,'0');});
+        const expected=dateRange.start_date<=today&&today<=dateRange.end_date?'今日安排（草案）':'不在今日安排';
+        await revisedHome.getByText(expected,{exact:false}).waitFor();
+       }else{
+        await revisedHome.getByText('日期待核对',{exact:false}).waitFor();
+       }
+       await revisedHome.getByRole('button',{name:'打开生产方案',exact:true}).click();
       await page.getByRole('region',{name:'已保存生产措施与反馈',exact:true}).getByText(/经理修订：TEST_ONLY actual manager review/).waitFor();
       const restoredPlan=page.getByRole('region',{name:'耕种前准备计划',exact:true});
       await page.waitForFunction(({season})=>document.querySelector('select[aria-label="选择参考历史作物季"]')?.value===season,{season:joint.r2.intake.season});
