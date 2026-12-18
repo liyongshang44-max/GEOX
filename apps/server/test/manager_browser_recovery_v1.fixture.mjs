@@ -639,7 +639,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
      assert.deepEqual(fertWrites,[]);
     }finally{page.off('request',fertReadOnly);}
     console.log('PASS PRODUCT_FERTILIZER_EXPORT_NET_KG_SAME_PLAN_MANAGER_BROWSER_RELOGIN_TEST_ONLY',JSON.stringify({program_fact_id:baseline.fact_id,basis_fact_id:basis.fact_id,work_fact_id:fertOriginal.fact_id,resource_fact_id:fertAsset.fact_id,requirement_kg:500,declared_stock_kg:450,net_available_kg:300,gap_kg:200,work_setup:'NATIVE_DECLARED_TEST_FIXTURE_NOT_RECOMMENDATION',intake:'MANAGER_UI',relogin_readback:true,action_authority:false}));
-    return {season:saved.payload.season_id,version:saved.fact_id,baseline:baseline.fact_id,stock:inventory.fact_id,nextStock:nextStock.fact_id,firstSowingProgram:sowProgram.payload.program_id,sowStocks:[sowStock.fact_id,sowStockNext.fact_id]};
+    return {season:saved.payload.season_id,version:saved.fact_id,baseline:baseline.fact_id,stock:inventory.fact_id,nextStock:nextStock.fact_id,firstSowingProgram:sowProgram.payload.program_id,sowStocks:[sowStock.fact_id,sowStockNext.fact_id],fertilizerAsset:fertAsset.fact_id};
    }
    await begin();
    const farmNav=page.getByRole('navigation',{name:'农场导航'}),fieldNav=page.getByRole('navigation',{name:'计划工作台分区'});
