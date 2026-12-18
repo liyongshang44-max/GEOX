@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {computeManagerProductionScienceReferenceV1} from '../../../apps/server/src/domain/agronomy/manager-production-science-reference-v1.mjs';
 import {evaluateNlGrainMaizeSowingV1} from '../../../apps/server/src/domain/agronomy/nl-grain-maize-sowing-v1.mjs';
 import {directory,field,w123Field,deereField,w123ReferenceEnabled,validatePolicy,scope,issuer,tenant,membership,managerRoute,createBodyAllowed,fieldActions} from './contract.mjs';
 
@@ -748,6 +749,14 @@ test('independent reviewed sowing use changes source-derived science and keeps e
  assert.deepEqual([firstResult.source.version,firstResult.source.reference_sha256,firstResult.source.original_sha256],['v1',sowing_review.reviewed_reference_sha256,sowing_review.original_sha256]);
  assert.equal(firstResult.action_authority,false);
  assert.equal(firstResult.production_eligible,false);
+ const aggregate=computeManagerProductionScienceReferenceV1(program,evidence,{...first.inputs,nitrogen:{site:{source_catalog_version:'GEOX_PRODUCTION_KNOWLEDGE_CATALOG_V1',region:'NL'}}});
+ assert.equal(aggregate.source_versions.sowing,'GEOX_REVIEWED_CUSTOMER_SOWING_V1');
+ assert.equal(Object.hasOwn(aggregate.source_routes,'sowing'),false);
+ assert.equal(Object.hasOwn(aggregate.knowledge_source_versions,'sowing'),false);
+ assert.ok(aggregate.source_routes.nitrogen);
+ const candidate=aggregate.candidates.find(c=>c.candidate_id==='SOWING_REFERENCE');
+ assert.equal(candidate?.details.seed_requirements.seeds,1500000);
+
  await assert.rejects(reader({...actor,tenant_id:'other-tenant'},program,evidence,null,'CURRENT'),/SOURCE_NOT_CURRENT/);
  await assert.rejects(reader({...actor,field_id:'other-field'},program,evidence,null,'CURRENT'),/SOURCE_NOT_CURRENT/);
  const mismatched=make(4,density(80000,90000),r=>{const {content_sha256,...raw}=r;const changed={...raw,variety_name:'Other cultivar'};return {...changed,content_sha256:digest(changed)};});
