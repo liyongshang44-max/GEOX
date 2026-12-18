@@ -348,8 +348,8 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     page.off('request',readOnlyWatch);
     console.log('PASS PRODUCT_SECOND_CUSTOMER_STOCK_CHANGE_WORK_FEEDBACK_RELOGIN_TEST_ONLY',JSON.stringify({season_id:saved.payload.season_id,program_id:baseline.payload.program_id,original_program_version:saved.fact_id,program_version_before_inventory:baseline.fact_id,program_version_after_feedback:baseline.fact_id,stock_versions:[inventory.fact_id,nextStock.fact_id],demand:1000000,net_stock:[800000,1200000],gaps:[200000,0],work_versions:[firstWork.fact_id,nextWork.fact_id],feedback_id:confirmed.fact_id??confirmed.feedback.fact_id??null,first_work_creation:'NATIVE_DECLARED_TEST_FIXTURE',successor_work_creation:'BROWSER_CONFIRMATION',manager_feedback:'BROWSER_CONFIRMATION',program_revised_by_inventory:false,execution:'NOT_ESTABLISHED'}));
 
-    // New season on the same isolated customer. All plan, label, Basis and
-    // measure writes in this scenario must originate from product UI controls.
+    // A single distinct scientific plan owns all new measure, inventory and revision writes below.
+    // The older declared-work scenario above remains a separate negative/reference regression.
     const firstSowingName='TEST_ONLY first numerical sowing';
     await page.getByRole('button',{name:'已确定玉米 · 新建计划季',exact:true}).click();
     for(const [title,value] of [['计划名称',firstSowingName],['计划开始日期','2041-04-01'],['计划结束日期','2041-10-31'],['计划种植面积 ha','20'],['目标产量 t/ha','10']])await page.getByLabel(title,{exact:true}).fill(value);
@@ -366,7 +366,30 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     await seed.getByText('test-only-seed-label.txt',{exact:true}).waitFor();
     const originalSeed=await receive('POST',root+'/seasons/'+sowProgram.payload.season_id+'/production-inputs',()=>seed.getByRole('button',{name:'保存资料',exact:true}).click());
     await seed.getByText('已保存并回读确认',{exact:true}).waitFor();
-    await tab('计划',false);
+    const reopenSowing=async()=>{
+     await enterField();await tab('计划',false);
+     await page.getByLabel('已有经营计划',{exact:true}).selectOption(sowProgram.payload.program_id);
+    };
+    // Use the exact batch from the first scientific measure's own season.
+    const sowLot='TEST-ONLY-FIRST-2041',sowVariety='TEST_ONLY isolated maize',sowLabel='TEST-ONLY-LABEL-2041';
+    const sowSnapshot={...snapshot,source_ref:'TEST_ONLY scientific-plan warehouse',version:'science-stock-v1',valid_until:'2041-10-31',lot_ref:sowLot,variety_name:sowVariety,label_version:sowLabel,quantity:1550000};
+    const uploadSowSnapshot=async(panel,snap)=>{
+     await panel.getByLabel('导入种子库存快照',{exact:true}).setInputFiles({name:snap.version+'.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(snap))});
+     await panel.getByLabel('已核实来源、批次、数量口径及有效期',{exact:true}).check();
+    };
+    await farmGo('资源资产');
+    await resources.getByRole('button',{name:'登记资源',exact:true}).click();
+    await resources.getByLabel('资源类型',{exact:true}).selectOption('STOCK');
+    await resources.getByLabel('库存商品类别',{exact:true}).selectOption('SEED');
+    await resources.getByLabel('库存单位',{exact:true}).selectOption('count');
+    await resources.getByLabel('计数依据',{exact:true}).selectOption('SEED');
+    const sowStockName='TEST_ONLY scientific-plan seed stock';
+    for(const [title,value] of [['资源名称',sowStockName],['资源具体说明','TEST_ONLY exact sowing batch'],['声明资源数量','1500000'],['批次号',sowLot],['品种名称',sowVariety],['作物代码（与生产季一致）','CORN'],['商品标签版本',sowLabel],['资源资料来源',sowSnapshot.source_ref],['资源资料日期',day]])await resources.getByLabel(title,{exact:true}).fill(value);
+    await uploadSowSnapshot(resources,sowSnapshot);
+    const sowStock=await receive('POST',stockPath,()=>resources.getByRole('button',{name:'确认保存资源',exact:true}).click());
+    const sowStockCard=resources.getByRole('article').filter({hasText:sowStockName});
+    await sowStockCard.getByText(/实际可用量：1500000 粒/).waitFor();
+    await reopenSowing();
     const sowPanel=page.getByRole('region',{name:'耕种前准备计划',exact:true}), generate=sowPanel.getByRole('region',{name:'自动生成生产候选方案',exact:true});
     const captured=await receive('POST',root+'/decision-bases',()=>generate.getByRole('button',{name:/^(生成|更新)候选生产方案$/}).click());
     assert.equal(captured.basis.program_fact_id,sowProgram.fact_id);
@@ -391,17 +414,86 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     assert.deepEqual(firstSowing.draft.production_measure,scientific.measure);
     assert.equal(firstSowing.draft.action_authority,false);
     assert.deepEqual(firstSowing.draft.declared_work_window,{start_date:'2041-04-15',end_date:'2041-04-15'});
+    assert.equal(firstSowing.draft.resource_source_fact_id,sowStock.fact_id);
+    const getSowPlan=async()=>{
+     const response=await get(sowView);
+     assert.equal(response.status,200,JSON.stringify(response.body));
+     const row=response.body.item,view=row.production_plan;
+     assert.deepEqual([row.fact_id,row.payload.field_id,row.payload.program_id,row.payload.season_id],[sowProgram.fact_id,field,sowProgram.payload.program_id,sowProgram.payload.season_id]);
+     assert.equal(view.action_authority,false);
+     return view;
+    };
+    const sowFirst=await getSowPlan(),sowBefore=comparison(sowFirst,firstSowing.fact_id);
+    assert.equal(sowFirst.production_measures.length,1);
+    assert.deepEqual([sowBefore.seasonal_fact_id,sowBefore.required_seeds,sowBefore.actual_available_seeds,sowBefore.actual_gap_seeds,sowBefore.inventory_evidence.version],[originalSeed.fact_id,1750000,1500000,250000,'science-stock-v1']);
+    const sowWorks=sowPanel.getByRole('region',{name:'已保存生产措施与反馈',exact:true});
+    await sowWorks.getByText(/实际缺口 250000 粒/).waitFor();
+    await farmGo('资源资产');
+    await sowStockCard.getByRole('button',{name:'更正资源',exact:true}).click();
+    const sowCorrection=resources.getByRole('region',{name:'更正资源声明',exact:true});
+    await sowCorrection.getByLabel('本次资源更正原因',{exact:true}).fill('TEST_ONLY current exact-batch warehouse balance');
+    await sowCorrection.getByLabel('声明资源数量',{exact:true}).fill('1800000');
+    await uploadSowSnapshot(sowCorrection,{...sowSnapshot,version:'science-stock-v2',quantity:1850000});
+    const sowStockNext=await receive('POST',stockPath,()=>sowCorrection.getByRole('button',{name:'确认保存资源',exact:true}).click());
+    await sowStockCard.getByText(/实际可用量：1800000 粒/).waitFor();
+    assert.notEqual(sowStockNext.fact_id,sowStock.fact_id);
+    const sowLedger=(await get(stockPath)).body.item;
+    assert.equal(sowLedger.current.intent.expected_fact_id,sowStock.fact_id);
+    assert.ok(sowLedger.versions.some(v=>v.fact_id===sowStock.fact_id));
+    await reopenSowing();
+    const sowCompared=await getSowPlan(),sowAfter=comparison(sowCompared,firstSowing.fact_id);
+    assert.deepEqual(sowCompared.production_measures.map(w=>w.fact_id),[firstSowing.fact_id]);
+    assert.deepEqual([sowAfter.seasonal_fact_id,sowAfter.resource_id,sowAfter.required_seeds,sowAfter.actual_available_seeds,sowAfter.actual_gap_seeds,sowAfter.inventory_evidence.version],[originalSeed.fact_id,sowBefore.resource_id,1750000,1800000,0,'science-stock-v2']);
+    await sowWorks.getByText(/实际缺口 0 粒/).waitFor();
+    const sowOriginal=sowWorks.getByRole('article').filter({hasText:/资源版本核对：资源资料版本已变化/});
+    await sowOriginal.getByRole('button',{name:'按当前资源创建后继工作草案',exact:true}).click();
+    await schedule.getByLabel('经理安排开始日期',{exact:true}).fill('2041-04-17');
+    await schedule.getByLabel('经理安排结束日期',{exact:true}).fill('2041-04-17');
+    const nextRequest=page.waitForRequest(r=>r.url()===origin+sowMeasures&&r.method()==='POST');
+    const sowNext=await receive('POST',sowMeasures,()=>schedule.getByRole('button',{name:'保存候选工作草案',exact:true}).click());
+    const nextWrite=(await nextRequest).postDataJSON();
+    assert.equal(nextWrite.production_measure,undefined);
+    assert.equal(nextWrite.science_candidate_id,'SOWING_REFERENCE');
+    assert.notEqual(sowNext.fact_id,firstSowing.fact_id);
+    assert.equal(sowNext.draft.basis_fact_id,captured.fact_id);
+    assert.equal(sowNext.draft.program_fact_id,sowProgram.fact_id);
+    assert.equal(sowNext.draft.resource_source_fact_id,sowStockNext.fact_id);
+    assert.deepEqual(sowNext.draft.production_measure,scientific.measure);
+    assert.deepEqual(sowNext.draft.declared_work_window,{start_date:'2041-04-17',end_date:'2041-04-17'});
+    assert.equal(sowNext.draft.action_authority,false);
+    await sowPanel.getByRole('button',{name:'刷新生产方案',exact:true}).click();
+    await sowOriginal.getByRole('button',{name:'记录经理反馈与后继措施',exact:true}).click();
+    await sowOriginal.getByLabel('后继生产措施',{exact:true}).selectOption(sowNext.fact_id);
+    await sowOriginal.getByLabel('反馈处理方式',{exact:true}).selectOption('REVISE');
+    await sowOriginal.getByLabel('修订或维持原因',{exact:true}).fill('TEST_ONLY confirmed inventory now covers the same scientific requirement');
+    await sowOriginal.getByLabel('经理实际反馈',{exact:true}).fill('TEST_ONLY planned date revised; no sowing executed');
+    const sowFeedbackPath=sowMeasures+'/'+firstSowing.fact_id+'/feedback';
+    const sowFeedback=await receive('POST',sowFeedbackPath,()=>sowOriginal.getByRole('button',{name:'保存反馈',exact:true}).click());
+    assert.equal(sowFeedback.feedback.successor_work_fact_id,sowNext.fact_id);
+    assert.equal(sowFeedback.feedback.resource_source_fact_id,sowStockNext.fact_id);
+    assert.equal(sowFeedback.feedback.execution,'NOT_ESTABLISHED');
     await page.getByRole('button',{name:'退出登录',exact:true}).click();
     await page.getByRole('link',{name:'经理登录'}).waitFor();
-    await login();await enterField();await tab('计划',false);
-    await page.getByLabel('已有经营计划',{exact:true}).selectOption(sowProgram.payload.program_id);
-    const persisted=(await get(sowView)).body.item.production_plan;
-    assert.equal(persisted.production_measures.length,1);
-    assert.equal(persisted.production_measures[0].fact_id,firstSowing.fact_id);
-    assert.deepEqual(persisted.production_measures[0].measure,scientific.measure);
-    assert.equal(persisted.action_authority,false);
-    await sowPanel.getByRole('region',{name:'已保存生产措施与反馈',exact:true}).getByText('播种方案',{exact:true}).waitFor();
-    console.log('PASS PRODUCT_FIRST_SOWING_REFERENCE_MANAGER_BROWSER_NO_MEASURE_SEED_TEST_ONLY',JSON.stringify({program_id:sowProgram.payload.program_id,program_fact_id:sowProgram.fact_id,season_id:sowProgram.payload.season_id,seed_label_fact_id:originalSeed.fact_id,basis_fact_id:captured.fact_id,work_fact_id:firstSowing.fact_id,measure:scientific.measure,seed_requirement:1750000,scientific_window:'NOT_ESTABLISHED',work_created_by:'MANAGER_UI',relogin_readback:true,action_authority:false}));
+    assert.equal(await status(sowFeedbackPath),401);
+    await login();
+    page.on('request',readOnlyWatch);
+    await reopenSowing();
+    const persisted=await getSowPlan(),oldWork=persisted.production_measures.find(w=>w.fact_id===firstSowing.fact_id),newWork=persisted.production_measures.find(w=>w.fact_id===sowNext.fact_id);
+    assert.equal(persisted.production_measures.length,2);
+    for(const [w,stockId,dd] of [[oldWork,sowStock.fact_id,'2041-04-15'],[newWork,sowStockNext.fact_id,'2041-04-17']]){
+     assert.equal(w.program_fact_id,sowProgram.fact_id);
+     assert.equal(w.basis_fact_id,captured.fact_id);
+     assert.equal(w.resource_source_fact_id,stockId);
+     assert.deepEqual(w.measure,scientific.measure);
+     assert.deepEqual(w.window,{start_date:dd,end_date:dd});
+     assert.equal(w.action_authority,false);
+     assert.equal(w.actual_result,null);
+    }
+    assert.deepEqual((await get(sowFeedbackPath)).body.item.feedback,sowFeedback.feedback);
+    assert.equal(await status(fields+'/'+joint.r2.firstField+'/programs/'+joint.r2.firstProgram),403);
+    assert.deepEqual(writes,[]);
+    page.off('request',readOnlyWatch);
+    console.log('PASS PRODUCT_SCIENTIFIC_SOWING_STOCK_FEEDBACK_SAME_PLAN_BROWSER_TEST_ONLY',JSON.stringify({field_id:field,program_id:sowProgram.payload.program_id,program_fact_id:sowProgram.fact_id,season_id:sowProgram.payload.season_id,seed_label_fact_id:originalSeed.fact_id,basis_fact_id:captured.fact_id,work_versions:[firstSowing.fact_id,sowNext.fact_id],stock_versions:[sowStock.fact_id,sowStockNext.fact_id],feedback_id:sowFeedback.fact_id??sowFeedback.feedback.fact_id??null,measure:scientific.measure,seed_requirement:1750000,net_stock:[1500000,1800000],gaps:[250000,0],dates:['2041-04-15','2041-04-17'],scientific_window:'NOT_ESTABLISHED',first_work_and_revision:'MANAGER_UI',relogin_readback:true,action_authority:false}));
     return {season:saved.payload.season_id,version:saved.fact_id,baseline:baseline.fact_id,stock:inventory.fact_id,nextStock:nextStock.fact_id,firstSowingProgram:sowProgram.payload.program_id};
    }
    await begin();
