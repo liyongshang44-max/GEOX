@@ -1511,6 +1511,10 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
         const today=await page.evaluate(()=>{const now=new Date();return String(now.getFullYear()).padStart(4,'0')+'-'+String(now.getMonth()+1).padStart(2,'0')+'-'+String(now.getDate()).padStart(2,'0');});
         const expected=dateRange.start_date<=today&&today<=dateRange.end_date?'今日安排（草案）':'不在今日安排';
         await revisedHome.getByText(expected,{exact:false}).waitFor();
+        const oldRange=first.draft.declared_work_window;
+        if(oldRange?.start_date<=today&&today<=oldRange?.end_date){
+         await savedHome.getByText('已有后继安排',{exact:false}).waitFor();
+        }
        }else{
         await revisedHome.getByText('日期待核对',{exact:false}).waitFor();
        }
