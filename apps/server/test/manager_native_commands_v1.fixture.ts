@@ -1,3 +1,4 @@
+import {reconstructManagerHistoricalNminReferenceV1} from '../src/domain/agronomy/manager-production-science-reference-v1.mjs';
 import {currentSowingWindows} from '../src/routes/manager_decision_workbench_v1.js';
 import {resolveGeoxProductionKnowledgeV2} from '../src/domain/agronomy/manager-production-science-source-catalog-v1.mjs';
 import {createHash as scienceHash} from 'node:crypto';
@@ -207,7 +208,7 @@ let regionalBoundarySnapshot:{geometry:any;updated_ts_ms:string}|null=null;
    source_attribution:pkRoute.source_attribution,source_manifest_sha256:pkRoute.source_manifest_sha256}:{};
   const inputs={
     sowing:{site:mk('sowing-site',{region:'NL',reference_applicability:'REFERENCE_DOMAIN_MATCHED',season_start_date:wrongScienceSeason?'2027-04-01':'2028-04-01',season_end_date:wrongScienceSeason?'2027-10-01':'2028-10-01',texture:'HEAVY_CLAY_LOAM'}),conditions:[]},
-    nitrogen:{site:mk('n-site',{region:'NL',reference_applicability:'MAIZE_BROADCAST_REFERENCE_CONFIRMED'}),stage:mk('n-stage',{phase:'PRE_SOWING'}),history:mk('n-history',{prior_slurry_m3_ha_year:50,representative_history:true}),soil:mk('n-soil',{analyte:'NMIN_N',unit:'kg_N/ha',depth_top_cm:0,depth_bottom_cm:30,value:scienceEpoch===1?40:60,sampled_at,timing_support:'SHORTLY_BEFORE_SOWING',representative:true}),credits:mk('n-credits',{basis:'BROADCAST_EQUIVALENT_EFFECTIVE_N_KG_HA',excludes_sampled_n:true,complete:true,residual_n_kg_ha:10,other_committed_effective_n_kg_ha:20}),fertilizer:mk('n-label',{product_label:'TEST_ONLY 27% N',form:'MINERAL_SINGLE_N',n_mass_pct:27,p2o5_mass_pct:0,k2o_mass_pct:0,effective_n_fraction:1})},
+    nitrogen:{site:mk('n-site',{region:'NL',reference_applicability:'MAIZE_BROADCAST_REFERENCE_CONFIRMED',...(scienceEpoch===4?{source_catalog_version:'UNKNOWN'}:{})}),stage:mk('n-stage',{phase:'PRE_SOWING'}),history:mk('n-history',{prior_slurry_m3_ha_year:50,representative_history:true}),soil:mk('n-soil',{analyte:'NMIN_N',unit:'kg_N/ha',depth_top_cm:0,depth_bottom_cm:30,value:scienceEpoch===1?40:60,sampled_at,timing_support:'SHORTLY_BEFORE_SOWING',representative:true}),credits:mk('n-credits',{basis:'BROADCAST_EQUIVALENT_EFFECTIVE_N_KG_HA',excludes_sampled_n:true,complete:true,residual_n_kg_ha:10,other_committed_effective_n_kg_ha:20}),fertilizer:mk('n-label',{product_label:'TEST_ONLY 27% N',form:'MINERAL_SINGLE_N',n_mass_pct:27,p2o5_mass_pct:0,k2o_mass_pct:0,effective_n_fraction:1})},
     phosphorus_potassium:{site:mk('pk-site',{...pkSource,region:'NL',reference_applicability:'NL_MAIZE_PK_METHOD_CONFIRMED'}),soil:mk('pk-soil',{representative:true,depth_top_cm:0,depth_bottom_cm:10,sampled_at,p_al:{method:'P_AL',unit:'mg_P2O5/100g_dry_soil',value:scienceEpoch===1?30:25},p_cacl2:{method:'P_CACL2',unit:'mg_P/kg_dry_soil',value:scienceEpoch===1?1:4},k_cacl2:{method:'K_CACL2',unit:'mg_K/kg_dry_soil',value:60}}),inputs:mk('pk-inputs',{complete:true,broadcast_p2o5_kg_ha:0,row_p2o5_kg_ha:5,total_row_n_kg_ha:20,committed_k2o_kg_ha:10}),p_fertilizer:mk('p-label',{product_label:'TEST_ONLY 46% P2O5',p2o5_mass_pct:46,n_mass_pct:0,k2o_mass_pct:0})},
     // Synthetic separate root-zone reference scenario, not a real stage or forecast for this future plan.
     irrigation:{scope:irScope,context:{scope:irScope,program_fact_id:program.fact_id,science_reference_applicability:'FAO56_STANDARD_REFERENCE_MATCHED',evidence_kind:'ISOLATED_FIXTURE',state_ref:ref('state'),forecast_ref:ref('forecast'),hydraulic_support_ref:support,issued_at:cutoff,valid_until:end,depletion_semantics:'DEPLETION_FROM_FIELD_CAPACITY_MM',capacity_semantics:'FC_MINUS_PWP_TOTAL_AVAILABLE_WATER_MM',taw_mm:120,root_depth_cm:100,daily_points:[{scope:irScope,day_start:cutoff,day_end:end,hydraulic_support_hash:support.hash,stage_ref:ref('stage-mid'),kc_ref:ref('kc-mid'),et0_ref:ref('et0-day'),depletion_ref:ref('depletion-day'),stage_status:'RESOLVED',stage_code:'MID_SEASON',stage_valid_from:cutoff,stage_valid_until:end,et0_semantics:'FAO56_GRASS_PM_DAILY_MM',kc_semantics:'RESOLVED_STAGE_SINGLE_CROP_COEFFICIENT',depletion_time_role:'END_OF_DAY_NO_ACTION_FORECAST',et0_mm_day:5,kc:1.2,depletion_mm:scienceEpoch===1?70:50}]}}
@@ -1702,6 +1703,55 @@ let regionalBoundarySnapshot:{geometry:any;updated_ts_ms:string}|null=null;
    assert.equal(current.basis_fact_id,b.fact_id);
    assert.equal(current.actual_result,null);
  }
+ // Upgrade replay: construct the exact old envelope from authorized isolated
+ // inputs and insert it into the native test database as an append-only row.
+ // This simulates previously persisted bytes; no real-customer or live policy.
+ scienceEpoch=4;
+ const strict=await capture('science-nmin-strict-capture',seedB);
+ const strictScience=strict.basis.manager_production_science;
+ assert.equal(strictScience.result.results.nitrogen.reason,'NMIN_CATALOG_VERSION_REQUIRED');
+ assert.equal(strictScience.result.candidates.some((x:any)=>x.source==='nitrogen'),false);
+ const selected= scienceSnapshots.get(selectionKey(strictScience.selection));
+ assert.ok(selected);
+ const old= reconstructManagerHistoricalNminReferenceV1(plan,strict.basis.manager_production_evidence.result,{...selected.inputs,irrigation:{context:null}});
+ assert.equal(old.results.nitrogen.status,'REFERENCE_N_BUDGET');
+ assert.ok(old.candidates.some((x:any)=>x.candidate_id==='N_BASE_REFERENCE'));
+ const older=await admin.query("SELECT source,occurred_at,record_json FROM public.facts WHERE fact_id=$1",[strict.fact_id]);
+ assert.equal(older.rowCount,1);
+ const row=older.rows[0],legacyId='zz_synthetic_nmin_legacy_replay';
+ const carried=structuredClone(row.record_json);
+ carried.basis.manager_production_science={...strictScience,result:old,result_sha256:digest(old)};
+ if(typeof carried.payload.snapshot_id==='string')carried.payload.snapshot_id=carried.payload.snapshot_id.replace(strict.fact_id,legacyId);
+ await admin.query("INSERT INTO public.facts(fact_id,occurred_at,source,record_json) VALUES($1,$2,$3,$4::jsonb)",[legacyId,row.occurred_at,row.source,JSON.stringify(carried)]);
+ const byId=await req('GET',bp+'/'+legacyId);
+ assert.equal(byId.statusCode,200,byId.body);
+ const history=byId.json().item;
+ assert.equal(history.basis.manager_nmin_historical_only,true);
+ assert.deepEqual(history.basis.manager_production_science,carried.basis.manager_production_science);
+ const latest=await req('GET',singlePath+'/versions/'+plan.fact_id+'/decision-bases');
+ assert.equal(latest.statusCode,200,latest.body);
+ assert.equal(latest.json().item.fact_id,legacyId);
+ const reviewed=await req('GET',previewUrl);
+ assert.equal(reviewed.statusCode,200,reviewed.body);
+ const safe=reviewed.json().item.production_plan;
+ assert.equal(safe.sources.production_basis.science_state,'SOURCE_CHANGED_REASSESSMENT_REQUIRED');
+ assert.equal(safe.sources.production_science,null);
+ assert.equal(safe.science_reference,undefined);
+ assert.equal(safe.sources.current_science_preview.results.nitrogen.reason,'NMIN_CATALOG_VERSION_REQUIRED');
+ assert.ok(!safe.source_bound_measure_templates.some((x:any)=>x.binding.science_candidate_id==='N_BASE_REFERENCE'));
+ const rowCount=(await admin.query("SELECT count(*)::int AS n FROM public.facts")).rows[0].n;
+ const denied=await req('POST',mp,{request_id:'science-deny-historical-nmin-fop',expected_program_fact_id:plan.fact_id,basis_fact_id:legacyId,reason:'TEST_ONLY historic nitrogen cannot become current work',responsible_party:null,production_measure_template:'BASE_FERTILIZATION',science_candidate_id:'N_BASE_REFERENCE'});
+ assert.equal(denied.statusCode,409,denied.body);
+ assert.match(denied.body,/WORK_SCIENCE_SOURCE_CHANGED/);
+ assert.equal((await admin.query("SELECT count(*)::int AS n FROM public.facts")).rows[0].n,rowCount);
+ scienceReadEnabled=false;
+ assert.equal((await req('GET',bp+'/'+legacyId)).statusCode,403);
+ scienceReadEnabled=true;
+ const afterUpgrade=await capture('science-nmin-strict-after-history',seedB);
+ assert.equal(afterUpgrade.basis.manager_production_science.result.results.nitrogen.reason,'NMIN_CATALOG_VERSION_REQUIRED');
+ assert.equal(afterUpgrade.basis.manager_nmin_historical_only,undefined);
+ assert.deepEqual((await req('GET',bp+'/'+legacyId)).json().item,history);
+ proof('ADR_NMIN_NATIVE_PG_RETAINED_OLD_RESULT_CURRENT_FOP_DENIED_REVOKE_TEST_ONLY');
  grants.delete('READ_SHARED_RESOURCES');
  proof('ADR_FOP_NATIVE_PG_SCIENCE_REFERENCE_AUTO_CALC_CAPTURE_MEASURE_REVISION_TEST_ONLY');
  }
