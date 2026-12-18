@@ -24,7 +24,8 @@ concurrency:
 
 jobs:
   candidate:
-    runs-on: ubuntu-latest
+    # Keep the locked Playwright Chromium on a supported runner OS.
+    runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
       - name: Checkout exact qualification subject
@@ -75,10 +76,27 @@ jobs:
         run: python "$GITHUB_WORKSPACE/scripts/runtime_acceptance/PROBE_MCFT_CAP_09_T4R1_THERMAL_BIOLOGICAL_STAGE_AUTHORITY_V1.py"
 
       - name: Install lifecycle qualification dependencies
-        if: github.event_name != 'pull_request'
         run: |
           pnpm install --frozen-lockfile
           pnpm exec playwright install --with-deps chromium
+
+      - name: Smoke-test Chromium compatibility without live inputs
+        if: github.event_name == 'pull_request'
+        run: |
+          node <<'NODE'
+          const { chromium } = require('@playwright/test');
+          (async () => {
+            const browser = await chromium.launch({ headless: true });
+            try {
+              const page = await browser.newPage({ offline: true });
+              await page.goto('about:blank');
+              if (await page.evaluate(() => 1 + 1) !== 2) throw new Error('CHROMIUM_SMOKE_FAILED');
+              console.log('PASS T4R1_PINNED_RUNNER_OFFLINE_CHROMIUM');
+            } finally {
+              await browser.close();
+            }
+          })().catch(error => { console.error(error); process.exitCode = 1; });
+          NODE
 
       - name: Adjudicate current protected-main successor-chain effectiveness
         if: github.event_name != 'pull_request'
