@@ -1932,6 +1932,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     assert.deepEqual(saved.payload.crop_selection,program.payload.crop_selection);
     if(expected.production)assert.deepEqual(saved.payload.targets,program.payload.targets);
     await page.getByText('已保存计划及当前版本的决策资料。科学或资源依据可能仍不完整。',{exact:true}).waitFor();
+    if(joint.r2.planS2?.advanceCheck)await page.clock.install();
     await page.reload();await enterField();
     await tab('计划',false);await page.getByLabel('已有经营计划',{exact:true}).selectOption(program.payload.program_id);
     await page.getByText('已保存计划及当前版本的决策资料。科学或资源依据可能仍不完整。',{exact:true}).waitFor();
@@ -1956,8 +1957,21 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
       return (await response).json();
      };
      try{
+      const pollSpatial=async()=>{
+       const response=page.waitForResponse(r=>r.url()===origin+root+'/recorded-context'&&r.request().method()==='GET');
+       await page.clock.fastForward(61000);
+       return (await response).json();
+      };
+      if(joint.r2.planS2.advanceCheck){
+       joint.r2.planS2.advanceCheck();
+       const refreshed=(await pollSpatial()).retained_s2_reference;
+       assert.equal(refreshed?.sync?.last_checked_at,'2025-11-05T13:00:00.000Z');
+       assert.equal(refreshed?.boundary_version,String(currentGeometry.geometry_updated_ts_ms));
+       await spatial.getByText('Sentinel-2 边界版本：'+currentGeometry.geometry_updated_ts_ms+' · 最近完成检查：2025-11-05T13:00:00.000Z',{exact:true}).waitFor();
+       await image.waitFor();
+      }
       joint.r2.planS2.revoke();
-      assert.equal((await reloadSpatial()).retained_s2_reference??null,null);
+      assert.equal((await (joint.r2.planS2.advanceCheck?pollSpatial():reloadSpatial())).retained_s2_reference??null,null);
       await spatial.getByText('未取得当前边界参考',{exact:true}).waitFor();
       await image.waitFor({state:'hidden'});
      }finally{joint.r2.planS2.restore();}
@@ -1965,6 +1979,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
      await image.waitFor();
      page.off('request',watchSpatialWrites);
      assert.equal(spatialWrites,0);
+     if(joint.r2.planS2.advanceCheck)console.log('PASS PRODUCT_CURRENT_PLAN_S2_VISIBLE_POLL_SAME_BOUNDARY_NO_WRITE_TEST_ONLY');
      console.log('PASS PRODUCT_CURRENT_PLAN_S2_EXACT_BOUNDARY_REVOKE_NO_WRITE_TEST_ONLY');
     }
     if(expected.production){await tab('计划');await page.getByText('计划版本与历史',{exact:true}).click();await page.getByText(/已保存生产目标：青贮玉米 · 45 t\/ha · 含水率 65%/).waitFor();console.log('PASS R2_Y1_Y2_INDEPENDENT_TARGETS_SELECTED_PROGRAM_AND_BASIS_WITHOUT_ECONOMICS_TEST_ONLY');}
