@@ -431,7 +431,7 @@ try{
    const callB=(method:'POST'|'GET',url:string,payload?:any)=>second.inject({method,url,headers:{authorization:'Bearer fixture-second'},...(payload?{payload}:{})});
    try{
     const listB=rootB+'/programs',listA=w1Root+'/programs';
-    const {season,version,baseline,stock,nextStock,firstSowingProgram,sowStocks}=await exerciseManagerBrowserRecovery(second,fieldB,rootB+'/decision-bases',{r2:{secondCustomer:true,
+    const {season,version,baseline,stock,nextStock,firstSowingProgram,sowStocks,fertilizerAsset}=await exerciseManagerBrowserRecovery(second,fieldB,rootB+'/decision-bases',{r2:{secondCustomer:true,
      firstField:w1BrowserField,firstProgram:w1.program.payload.program_id,
      registered:async()=>{
       allowed.delete('CREATE_FIELD');
@@ -469,8 +469,30 @@ try{
     assert.equal((await req('GET',rootB+'/shared-resources')).statusCode,403);
     const stocks=(await callB('GET',rootB+'/shared-resources')).json().item;
     assert.ok(Array.isArray(sowStocks)&&sowStocks.length===2);
-    assert.equal(stocks.current.fact_id,sowStocks[1]);
-    assert.deepEqual(stocks.versions.map((x:any)=>x.fact_id),[stock,nextStock,...sowStocks]);
+    assert.ok(fertilizerAsset&&!sowStocks.includes(fertilizerAsset));
+    assert.equal(stocks.current.fact_id,fertilizerAsset);
+    assert.equal(stocks.current.previous_fact_id,sowStocks[1]);
+    assert.deepEqual(stocks.versions.map((x:any)=>x.fact_id),[stock,nextStock,...sowStocks,fertilizerAsset]);
+    // Verify the exact superseded seed ledger, not the later fertilizer fact.
+    // The authorized GET above verifies the complete stored chain and scopes.
+    const priorSeed=(await admin.query("SELECT record_json->'payload' AS p FROM public.facts WHERE fact_id=$1 AND source='manager/shared-resource-inputs/v1' AND record_json->>'type'='manager_shared_resource_inputs_v1' AND record_json#>>'{payload,tenant_id}'='p6_second_t' AND record_json#>>'{payload,project_id}'='p6_second_p' AND record_json#>>'{payload,group_id}'='p6_second_g' AND record_json#>>'{payload,field_id}'=$2",[sowStocks[1],fieldB])).rows;
+    assert.equal(priorSeed.length,1);
+    const seedIntent=priorSeed[0].p.intent;
+    assert.equal(seedIntent.expected_fact_id,sowStocks[0]);
+    assert.equal(priorSeed[0].p.intent_sha256,digest(seedIntent));
+    assert.equal(stocks.versions.find((x:any)=>x.fact_id===sowStocks[1]).intent_sha256,digest(seedIntent));
+    const retainedSeed=seedIntent.resources.find((x:any)=>x.lot_ref==='TEST-ONLY-FIRST-2041');
+    assert.ok(retainedSeed);
+    assert.equal(retainedSeed.implementation.label_version,'TEST-ONLY-LABEL-2041');
+    assert.equal(retainedSeed.seed_balance.version,'science-stock-v2');
+    const latestRows=stocks.current.intent.resources;
+    assert.deepEqual(latestRows.filter((x:any)=>seedIntent.resources.some((y:any)=>y.resource_id===x.resource_id)),seedIntent.resources);
+    assert.deepEqual(stocks.implementation_inputs.resources.find((x:any)=>x.resource_id===retainedSeed.resource_id).actual_available_quantity,{quantity:1800000,unit:'seed'});
+    const fertilizerRows=latestRows.filter((x:any)=>!seedIntent.resources.some((y:any)=>y.resource_id===x.resource_id));
+    assert.equal(fertilizerRows.length,1);
+    assert.equal(fertilizerRows[0].fertilizer_balance.version,'fert-browser-v1');
+    assert.deepEqual(stocks.implementation_inputs.resources.find((x:any)=>x.resource_id===fertilizerRows[0].resource_id).actual_available_quantity,{quantity:300,unit:'kg'});
+    console.log('PASS PRODUCT_SEED_RESOURCE_HISTORY_PRESERVED_AFTER_FERTILIZER_IMPORT_TEST_ONLY');
     console.log('P0_2_SECOND_CUSTOMER_INVENTORY_BASELINE_RECEIPT_TEST_ONLY',JSON.stringify({season,program_id:b.payload.program_id,opening_version:version,baseline_program_version:baseline,stock_version:stock}));
     assert.equal((await callB('GET',pathA)).statusCode,403);
     assert.equal((await req('GET',pathB)).statusCode,403);
@@ -663,8 +685,8 @@ try{
   const planS2Start=await req('GET',s2path);
   assert.equal(planS2Start.statusCode,200,planS2Start.body);
   assert.equal(planS2Start.json().retained_s2_reference?.boundary_version,savedS2.boundary_version,'Linked plan must start with the same authorized satellite boundary version');
-  linked=await exerciseManagerBrowserRecovery(app,f,base+'/'+f+'/decision-bases',{realGateway:realManager,climate:!!climateHistory,r2:{planS2:{revoke:()=>{s2Display=false;},restore:()=>{s2Display=true;}},linked:{season:plannedSeason,review_id:selectedReviewId,basis_sha256:selectedBasisSha,production:!!climateHistory,restoreCapture:()=>{grants.add('CAPTURE_DECISION_BASIS');}}}});
- }finally{s2Display=false;}
+  linked=await exerciseManagerBrowserRecovery(app,f,base+'/'+f+'/decision-bases',{realGateway:realManager,climate:!!climateHistory,r2:{planS2:{advanceCheck:()=>{s2Fixture={...savedS2,sync:{...savedS2.sync!,last_checked_at:'2025-11-05T13:00:00.000Z'}};},revoke:()=>{s2Display=false;},restore:()=>{s2Display=true;}},linked:{season:plannedSeason,review_id:selectedReviewId,basis_sha256:selectedBasisSha,production:!!climateHistory,restoreCapture:()=>{grants.add('CAPTURE_DECISION_BASIS');}}}});
+ }finally{s2Fixture=savedS2;s2Display=false;}
  assert.ok(linked?.program&&linked?.basis);
  const lp=linked.program;
  plannedSeason=lp.payload.season_id;assert.match(plannedSeason,/^season-[a-f0-9-]{36}$/);

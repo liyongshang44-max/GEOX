@@ -81,6 +81,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
   const context=await browser.newContext();
   await context.route('**/*',route=>(joint?.realGateway?joint.realGateway.allowed(route.request().url()):new URL(route.request().url()).origin===origin)?route.continue():route.abort());
   const page=await context.newPage();page.setDefaultTimeout(20000);
+  if(joint?.r2?.planS2?.advanceCheck)await page.clock.install();
   if(joint?.adrAdmin){
    const {slotId,originalUtf8}=joint.adrAdmin;
    const originalPath='/api/v1/manager/customer-adr-sources/originals/'+encodeURIComponent(slotId);
@@ -566,7 +567,79 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     assert.deepEqual([candidateComparison.seed_comparison.required_seeds,candidateComparison.seed_comparison.actual_available_seeds,candidateComparison.seed_comparison.actual_gap_seeds],[1850000,1800000,50000]);
     assert.equal(candidateComparison.action_authority,false);
     console.log('PASS PRODUCT_CURRENT_SOWING_CANDIDATE_EXACT_STOCK_PRE_SAVE_BROWSER_TEST_ONLY',JSON.stringify({program_fact_id:sowProgram.fact_id,original_basis_fact_id:captured.fact_id,current_basis_fact_id:correctedBasis.fact_id,stock_fact_id:sowStockNext.fact_id,work_versions:preSave.production_measures.map(w=>w.fact_id),comparison_window:candidateComparison.window,required_seeds:1850000,net_stock:1800000,gap_seeds:50000,action_authority:false}));
-    return {season:saved.payload.season_id,version:saved.fact_id,baseline:baseline.fact_id,stock:inventory.fact_id,nextStock:nextStock.fact_id,firstSowingProgram:sowProgram.payload.program_id,sowStocks:[sowStock.fact_id,sowStockNext.fact_id]};
+    // Reuse the already-open second customer and saved plan. Only the starting
+    // fertilizer work is a seeded TEST_ONLY declaration, not a science result.
+    // The fertilizer export, confirmation and comparisons use normal Manager UI.
+    // The preceding sowing scenario leaves the same field workbench open.
+    // Re-select its earlier plan here; reopen() expects the farm navigation.
+    await tab('计划',false);
+    await page.getByLabel('已有经营计划',{exact:true}).selectOption(baseline.payload.program_id);
+    const fertName='TEST_ONLY browser fertilizer inventory',fertLabel='TEST_ONLY browser exact fertilizer',
+     fertLot='TEST-ONLY-FERT-BATCH-2040',fertLabelVersion='TEST-ONLY-FERT-LABEL-2040',fertDay='2040-04-12';
+    const fertOriginal=await post(measurePath,{request_id:randomUUID(),expected_program_fact_id:baseline.fact_id,basis_fact_id:basis.fact_id,
+     reason:'TEST_ONLY declared bottom fertilizer scenario; not a prescription',responsible_party:null,
+     declared_work_window:{start_date:fertDay,end_date:fertDay},production_measure:{kind:'BASE_FERTILIZATION',area_ha:20,
+      condition:'TEST_ONLY wait for locally applicable nutrition evidence',product_label:fertLabel,product_rate_kg_per_ha:25}});
+    assert.equal(fertOriginal.draft.action_authority,false);
+    assert.equal(fertOriginal.draft.production_measure_summary.declared_quantity,500);
+    const fertWorks=plan.getByRole('region',{name:'已保存生产措施与反馈',exact:true});
+    const fertCard=fertWorks.locator('article').filter({hasText:'TEST_ONLY declared bottom fertilizer scenario; not a prescription'});
+    await plan.getByRole('button',{name:'刷新生产方案',exact:true}).click();
+    await fertCard.getByText(/肥料库存比较：.*实际可用量：未知；实际差额：未知/).waitFor();
+    await farmGo('资源资产');
+    await resources.getByRole('button',{name:'登记资源',exact:true}).click();
+    await resources.getByLabel('资源类型',{exact:true}).selectOption('STOCK');
+    await resources.getByLabel('库存商品类别',{exact:true}).selectOption('FERTILIZER');
+    await resources.getByLabel('库存单位',{exact:true}).selectOption('kg');
+    const fertExport={source_ref:'TEST_ONLY manager fertilizer export',version:'fert-browser-v1',as_of:day,valid_until:'2040-10-31',
+     lot_ref:fertLot,product_label:fertLabel,label_version:fertLabelVersion,basis:'ON_HAND',unit:'kg',
+     quantity:350,reserved:40,consumed:20,unavailable:10};
+    for(const [title,value] of [['资源名称',fertName],['资源具体说明',fertLabel],['声明资源数量','450'],['批次号',fertLot],
+     ['商品标签版本',fertLabelVersion],['资源资料来源',fertExport.source_ref],['资源资料日期',day]])await resources.getByLabel(title,{exact:true}).fill(value);
+    await resources.getByLabel('导入肥料库存快照',{exact:true}).setInputFiles({name:'fertilizer-browser-v1.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(fertExport))});
+    const fertConfirmation=resources.getByLabel('已核实肥料快照来源、批次、数量口径及有效期',{exact:true});
+    assert.equal(await fertConfirmation.isChecked(),false);
+    await fertConfirmation.check();
+    const fertAsset=await receive('POST',stockPath,()=>resources.getByRole('button',{name:'确认保存资源',exact:true}).click());
+    await resources.getByText('资源登记已保存并回读确认',{exact:true}).waitFor();
+    const fertAssetCard=resources.getByRole('article').filter({hasText:fertName});
+    await fertAssetCard.getByText(/实际可用量：300 kg（经理确认的库存快照）/).waitFor();
+    await reopen();
+    const fertComparisonText=/肥料库存比较：.*需求 500 kg；申报库存 450 kg.*实际可用量：300 kg；实际差额：200 kg/;
+    await fertCard.getByText(fertComparisonText).waitFor();
+    const fertRead=async()=>{
+     const v=await getView(),w=v.production_measures.find(x=>x.fact_id===fertOriginal.fact_id);
+     assert.equal(w.program_fact_id,baseline.fact_id);assert.equal(w.basis_fact_id,basis.fact_id);
+     assert.equal(w.resource_comparison.source_fact_id,fertAsset.fact_id);
+     assert.equal(w.actual_result,null);assert.equal(w.action_authority,false);
+     const k=w.resource_comparison.stock_comparison;
+     assert.deepEqual([k.required_kg,k.declared_count_kg,k.actual_available_kg,k.actual_gap_kg],[500,450,300,200]);
+     assert.equal(k.availability_status,'MANAGER_CONFIRMED_EXPORT');
+     assert.equal(k.inventory_evidence.version,fertExport.version);
+     return w;
+    };
+    const fertBeforeLogout=await fertRead();
+    await page.getByRole('button',{name:'退出登录',exact:true}).click();
+    await page.getByRole('link',{name:'经理登录'}).waitFor();
+    assert.equal(await status(stockPath),401);
+    await login();
+    const fertWrites=[];const fertReadOnly=r=>{if(r.url().startsWith(origin+'/api/v1/manager/')&&r.method()!=='GET')fertWrites.push(r.url());};
+    page.on('request',fertReadOnly);
+    try{
+     await farmGo('资源资产');
+     await fertAssetCard.getByText(/实际可用量：300 kg（经理确认的库存快照）/).waitFor();
+     const readAsset=await get(stockPath);assert.equal(readAsset.status,200);assert.equal(readAsset.body.item.current.fact_id,fertAsset.fact_id);
+     const exactStock=readAsset.body.item.current.intent.resources.find(r=>r.name===fertName);
+     assert.deepEqual(exactStock.fertilizer_balance,{...fertExport,confirmed:true});
+     await reopen();
+     await fertCard.getByText(fertComparisonText).waitFor();
+     assert.deepEqual(await fertRead(),fertBeforeLogout);
+     assert.equal((await get(path)).body.item.fact_id,baseline.fact_id);
+     assert.equal(await status(fields+'/'+joint.r2.firstField+'/programs/'+joint.r2.firstProgram),403);
+     assert.deepEqual(fertWrites,[]);
+    }finally{page.off('request',fertReadOnly);}
+    console.log('PASS PRODUCT_FERTILIZER_EXPORT_NET_KG_SAME_PLAN_MANAGER_BROWSER_RELOGIN_TEST_ONLY',JSON.stringify({program_fact_id:baseline.fact_id,basis_fact_id:basis.fact_id,work_fact_id:fertOriginal.fact_id,resource_fact_id:fertAsset.fact_id,requirement_kg:500,declared_stock_kg:450,net_available_kg:300,gap_kg:200,work_setup:'NATIVE_DECLARED_TEST_FIXTURE_NOT_RECOMMENDATION',intake:'MANAGER_UI',relogin_readback:true,action_authority:false}));
+    return {season:saved.payload.season_id,version:saved.fact_id,baseline:baseline.fact_id,stock:inventory.fact_id,nextStock:nextStock.fact_id,firstSowingProgram:sowProgram.payload.program_id,sowStocks:[sowStock.fact_id,sowStockNext.fact_id],fertilizerAsset:fertAsset.fact_id};
    }
    await begin();
    const farmNav=page.getByRole('navigation',{name:'农场导航'}),fieldNav=page.getByRole('navigation',{name:'计划工作台分区'});
@@ -1504,7 +1577,21 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
       let homeWrites=0;const homeWatch=r=>{if(r.url().startsWith(origin+'/api/v1/manager/')&&r.method()!=='GET')homeWrites++;};page.on('request',homeWatch);
       await farmGo('农场总览');
       const savedHome=page.getByRole('region',{name:'已保存计划工作',exact:true}).filter({hasText:'TEST_ONLY revised resource arrangement'});await savedHome.waitFor();
-      await savedHome.locator('article').filter({hasText:'资源安排：TEST_ONLY revised resource arrangement'}).getByRole('button',{name:'打开生产方案',exact:true}).click();
+      await savedHome.getByText(/按当前浏览器日期 \d{4}-\d{2}-\d{2} 核对。.*仅是当前计划版本、日期覆盖今天且未查到经理反馈的生产草案，仍不代表派发、完成或执行授权。/).waitFor();
+       const revisedHome=savedHome.locator('article').filter({hasText:'资源安排：TEST_ONLY revised resource arrangement'});
+       const dateRange=successor.draft.declared_work_window;
+       if(dateRange?.start_date&&dateRange?.end_date){
+        const today=await page.evaluate(()=>{const now=new Date();return String(now.getFullYear()).padStart(4,'0')+'-'+String(now.getMonth()+1).padStart(2,'0')+'-'+String(now.getDate()).padStart(2,'0');});
+        const expected=dateRange.start_date<=today&&today<=dateRange.end_date?'今日安排（草案）':'不在今日安排';
+        await revisedHome.getByText(expected,{exact:false}).waitFor();
+        const oldRange=first.draft.declared_work_window;
+        if(oldRange?.start_date<=today&&today<=oldRange?.end_date){
+         await savedHome.getByText('已有后继安排',{exact:false}).waitFor();
+        }
+       }else{
+        await revisedHome.getByText('日期待核对',{exact:false}).waitFor();
+       }
+       await revisedHome.getByRole('button',{name:'打开生产方案',exact:true}).click();
       await page.getByRole('region',{name:'已保存生产措施与反馈',exact:true}).getByText(/经理修订：TEST_ONLY actual manager review/).waitFor();
       const restoredPlan=page.getByRole('region',{name:'耕种前准备计划',exact:true});
       await page.waitForFunction(({season})=>document.querySelector('select[aria-label="选择参考历史作物季"]')?.value===season,{season:joint.r2.intake.season});
@@ -1956,15 +2043,42 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
       return (await response).json();
      };
      try{
+      const pollSpatial=async()=>{
+       const target=origin+root+'/recorded-context';
+       let issued=false;
+       const observe=r=>{if(r.url()===target&&r.method()==='GET')issued=true;};
+       page.on('request',observe);
+       const response=page.waitForResponse(r=>r.url()===target&&r.request().method()==='GET');
+       // Advance incrementally and stop as soon as the browser issues the GET,
+       // so simulated time cannot leap over a short server display grant while
+       // the real network request is still outstanding.
+       try{
+        for(let step=0;step<62&&!issued;step++)await page.clock.runFor(1000);
+        return (await response).json();
+       }finally{page.off('request',observe);}
+      };
+      if(joint.r2.planS2.advanceCheck){
+       joint.r2.planS2.advanceCheck();
+       const refreshed=(await pollSpatial()).retained_s2_reference;
+       assert.equal(refreshed?.sync?.last_checked_at,'2025-11-05T13:00:00.000Z');
+       assert.equal(refreshed?.boundary_version,String(currentGeometry.geometry_updated_ts_ms));
+       await spatial.getByText('Sentinel-2 边界版本：'+currentGeometry.geometry_updated_ts_ms+' · 最近完成检查：2025-11-05T13:00:00.000Z',{exact:true}).waitFor();
+       await image.waitFor();
+      }
       joint.r2.planS2.revoke();
-      assert.equal((await reloadSpatial()).retained_s2_reference??null,null);
+      assert.equal((await (joint.r2.planS2.advanceCheck?pollSpatial():reloadSpatial())).retained_s2_reference??null,null);
       await spatial.getByText('未取得当前边界参考',{exact:true}).waitFor();
       await image.waitFor({state:'hidden'});
      }finally{joint.r2.planS2.restore();}
+     // Virtual minutes were used only to exercise the two automatic reads.
+     // Align browser wall time with the real API again before it evaluates
+     // the newly issued, short grant on a separate manual validation read.
+     if(joint.r2.planS2.advanceCheck)await page.clock.setSystemTime(Date.now());
      assert.ok((await reloadSpatial()).retained_s2_reference);
      await image.waitFor();
      page.off('request',watchSpatialWrites);
      assert.equal(spatialWrites,0);
+     if(joint.r2.planS2.advanceCheck)console.log('PASS PRODUCT_CURRENT_PLAN_S2_VISIBLE_POLL_SAME_BOUNDARY_NO_WRITE_TEST_ONLY');
      console.log('PASS PRODUCT_CURRENT_PLAN_S2_EXACT_BOUNDARY_REVOKE_NO_WRITE_TEST_ONLY');
     }
     if(expected.production){await tab('计划');await page.getByText('计划版本与历史',{exact:true}).click();await page.getByText(/已保存生产目标：青贮玉米 · 45 t\/ha · 含水率 65%/).waitFor();console.log('PASS R2_Y1_Y2_INDEPENDENT_TARGETS_SELECTED_PROGRAM_AND_BASIS_WITHOUT_ECONOMICS_TEST_ONLY');}
