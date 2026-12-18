@@ -1187,6 +1187,47 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     assert.equal(blankReadback.fact_id,blankDraft.fact_id);
     assert.deepEqual(blankReadback.payload.targets,blankDraft.payload.targets);
     console.log('PASS PRODUCT_W1_DRAFT_WITHOUT_AREA_OR_YIELD_SAVE_REOPEN_TEST_ONLY');
+    // Owner's concentrated read-only window: no writes on navigation or recovery.
+    if(joint.r2.readOnlyPlan){
+     const before=await joint.r2.w3.factCount();
+     const restore=joint.r2.readOnlyPlan.enter();
+     let writes=0;
+     const watch=r=>{if(r.url().startsWith(origin+'/api/v1/manager/')&&r.method()!=='GET')writes++;};
+     page.on('request',watch);
+     try{
+      await page.reload();await enterField();await tab('计划',false);
+      await page.getByLabel('已有经营计划',{exact:true}).selectOption(blankDraft.payload.program_id);
+      await checkNote();
+      const spatial=page.getByRole('region',{name:'当前计划空间资料',exact:true});
+      await spatial.getByRole('button',{name:'核对当前空间资料',exact:true}).click();
+      await tab('资料');await page.getByRole('region',{name:'生产资料来源目录',exact:true}).waitFor();
+      await tab('资源');await page.getByRole('region',{name:'资源约束',exact:true}).waitFor();
+      await tab('科学');await page.getByRole('region',{name:'当前生产计划',exact:true}).getByText(blankDraftName,{exact:true}).waitFor();
+      await tab('工作');await page.getByRole('region',{name:'当前生产计划',exact:true}).getByText(blankDraftName,{exact:true}).waitFor();
+      await tab('计划',false);await checkNote();
+      // Open another existing same-field season, then return. No note inheritance.
+      await page.getByLabel('已有经营计划',{exact:true}).selectOption(program.payload.program_id);
+      await page.getByRole('region',{name:'耕种前准备计划',exact:true}).getByText('已读取当前计划及已授权来源',{exact:true}).waitFor();
+      const otherCurrent=await page.evaluate(p=>fetch(p).then(r=>r.json()).then(x=>x.item),root+'/programs/'+program.payload.program_id);
+      assert.equal(otherCurrent.payload.program_id,program.payload.program_id);
+      assert.notEqual(otherCurrent.payload.season_id,blankDraft.payload.season_id);
+      const otherNotePath=root+'/programs/'+program.payload.program_id+'/versions/'+otherCurrent.fact_id+'/sowing-note';
+      // A non-draft plan may refuse a draft-only note reader.
+      const otherNote=await page.evaluate(async p=>{const r=await fetch(p);return {status:r.status,item:r.ok?(await r.json()).item:null};},otherNotePath);
+      assert.ok(otherNote.status===409||otherNote.status===200&&otherNote.item===null);
+      await page.getByRole('region',{name:'耕种前准备计划',exact:true}).waitFor();
+      assert.equal(await page.getByRole('region',{name:'播种暂缓记录',exact:true}).count(),0);
+      await page.getByLabel('已有经营计划',{exact:true}).selectOption(blankDraft.payload.program_id);
+      await checkNote();
+      assert.equal(writes,0);
+      await joint.r2.readOnlyPlan.denied(notePath,recorded);
+      assert.equal(await joint.r2.w3.factCount(),before);
+      const unchanged=await page.evaluate(p=>fetch(p).then(r=>r.json()).then(x=>x.item),root+'/programs/'+blankDraft.payload.program_id);
+      assert.equal(unchanged.fact_id,blankDraft.fact_id);
+      assert.deepEqual(unchanged.payload.targets,blankDraft.payload.targets);
+      console.log('PASS PRODUCT_READ_ONLY_MANAGER_WORKFLOW_REOPEN_CROSS_SEASON_NO_WRITE');
+     }finally{page.off('request',watch);restore();}
+    }
     await tab('计划');
     await page.getByLabel('计划收获商品',{exact:true}).selectOption('SILAGE_MAIZE');
     await page.getByLabel('计划计量含水率 %',{exact:true}).fill('65');
