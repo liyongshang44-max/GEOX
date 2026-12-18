@@ -569,7 +569,10 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     // Reuse the already-open second customer and saved plan. Only the starting
     // fertilizer work is a seeded TEST_ONLY declaration, not a science result.
     // The fertilizer export, confirmation and comparisons use normal Manager UI.
-    await reopen();
+    // The preceding sowing scenario leaves the same field workbench open.
+    // Re-select its earlier plan here; reopen() expects the farm navigation.
+    await tab('计划',false);
+    await page.getByLabel('已有经营计划',{exact:true}).selectOption(baseline.payload.program_id);
     const fertName='TEST_ONLY browser fertilizer inventory',fertLabel='TEST_ONLY browser exact fertilizer',
      fertLot='TEST-ONLY-FERT-BATCH-2040',fertLabelVersion='TEST-ONLY-FERT-LABEL-2040',fertDay='2040-04-12';
     const fertOriginal=await post(measurePath,{request_id:randomUUID(),expected_program_fact_id:baseline.fact_id,basis_fact_id:basis.fact_id,
