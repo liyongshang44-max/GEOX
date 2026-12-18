@@ -1,3 +1,5 @@
+import {createHash} from "node:crypto";
+import {computeManagerProductionScienceReferenceV1,reconstructManagerHistoricalNminReferenceV1} from "./manager-production-science-reference-v1.mjs";
 import test from 'node:test';
 import {parseSoilCsv,header as soilCsvHeader} from '../field/soil_csv_p2_v1.ts';
 import assert from 'node:assert/strict';
@@ -154,4 +156,68 @@ test('the current public agricultural region reader only loads an edition that c
  data={...edition,features:[{...feature,properties:{...feature.properties,jaarcode:'2025'}}]};
  assert.equal((await run('2026-04-01','2026-10-31')).reason,'PUBLIC_EDITION_MISMATCH');
  data=null;assert.equal((await run('2026-04-01','2026-10-31')).reason,'PUBLIC_EDITION_UNAVAILABLE');assert.equal(calls,3);
+});
+
+test('Manager nitrogen: invalid source versions cannot select historical arithmetic and methods stay distinct',()=>{
+ const season_id='n-test',crop_code='CORN',product_type='GRAIN_MAIZE';
+ const canonical=v=>v===null||typeof v!=='object'?JSON.stringify(v):'{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+canonical(v[k])).join(',')+'}';
+ const program={source:'manager/field-program/v1',fact_id:'program-f1',occurred_at:issued_at,
+  payload:{...scope,season_id,program_id:'program',crop_code,status:'DRAFT',targets:{yield_target_basis:{product_type}}}};
+ const e={scope,program_id:'program',program_fact_id:program.fact_id,season_id,crop_code,product_type,
+  decision_cutoff:issued_at,test_only:true,action_authority:false,semantics:'MANAGER_DECLARED_INPUT_TRACE_ONLY'};
+ const evidence={...e,input_sha256:createHash('sha256').update(canonical(e)).digest('hex')};
+ const record=(id,fields)=>({scope,season_id,fact_id:id,issued_at,content_sha256:'a'.repeat(64),...fields});
+ const geometry={type:'Polygon',coordinates:[[[4,52],[4.01,52],[4.01,52.01],[4,52.01],[4,52]]]};
+ const feature={type:'Feature',properties:{jaarcode:2026,statcode:'LB01',statnaam:'TEST_ONLY'},
+  geometry:{type:'Polygon',coordinates:[[[3.9,51.9],[4.1,51.9],[4.1,52.1],[3.9,52.1],[3.9,51.9]]]}};
+ const region_resolution=resolveGeoxAgriculturalRegionV1({field_geometry:geometry,boundary_sha256:boundary.boundary_sha256,
+  features:[feature],dataset_updated_at:GEOX_CBS_AGRICULTURAL_REGION_SOURCE_V1.source_updated_at,retrieved_at:issued_at});
+ const ctx=buildGeoxProductionScienceSiteContextV2({scope,season_id,crop_code,product_type,boundary:{...boundary,geometry,region_resolution},
+  issued_at,season_start_date:'2026-04-01',season_end_date:'2026-10-31'});
+ const {site}=ctx.inputs.nitrogen;
+ assert.equal(site.source_method_profiles.length,2);
+ for(const profile of site.source_method_profiles){
+  const soil=record('soil',{method:profile.code,method_profile_id:profile.id,method_profile_sha256:profile.profile_sha256,
+   analyte:'NMIN_N',unit:'kg_N/ha',depth_top_cm:0,depth_bottom_cm:30,value:40,sampled_at:issued_at,
+   timing_support:'SHORTLY_BEFORE_SOWING',representative:true});
+  const check=(siteChange,soilChange,reason)=>{
+   const result=computeManagerProductionScienceReferenceV1(program,evidence,{nitrogen:{
+    site:{...site,...siteChange},soil:{...soil,...soilChange},stage:record('stage',{phase:'PRE_SOWING'}),
+    history:record('history',{prior_slurry_m3_ha_year:50,representative_history:true}),
+    credits:record('ledger',{basis:'BROADCAST_EQUIVALENT_EFFECTIVE_N_KG_HA',excludes_sampled_n:true,
+     complete:true,residual_n_kg_ha:10,other_committed_effective_n_kg_ha:20})}});
+   assert.equal(result.results.nitrogen.status,'NOT_EVALUATED');
+   assert.equal(result.results.nitrogen.reason,reason);
+   assert.ok(!result.candidates.some(x=>x.source==='nitrogen'));
+  };
+  check({source_catalog_version:'UNKNOWN'},{},'NMIN_CATALOG_VERSION_REQUIRED');
+  check({source_version:'2013'},{},'NMIN_ADVICE_SOURCE_MISMATCH');
+  check({region:'US'},{},'REFERENCE_SCOPE_NOT_ESTABLISHED');
+  check({},{depth_bottom_cm:90},'NMIN_INPUT_NOT_APPLICABLE');
+  check({source_method_crosswalk_status:'VERIFIED'},{},'NMIN_METHOD_CROSSWALK_NOT_ESTABLISHED');
+ }
+});
+
+test('historical Nmin reconstruction preserves the old result but never changes current eligibility',()=>{
+ const season_id='n-replay',crop_code='CORN',product_type='GRAIN_MAIZE';
+ const canon=v=>v===null||typeof v!=='object'?JSON.stringify(v):Array.isArray(v)?'['+v.map(canon).join(',')+']':'{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+canon(v[k])).join(',')+'}';
+ const digest=v=>createHash('sha256').update(canon(v)).digest('hex');
+ const program={source:'manager/field-program/v1',fact_id:'historical-fact',occurred_at:issued_at,payload:{...scope,season_id,program_id:'historical-program',crop_code,status:'DRAFT',targets:{planned_area_ha:10}}};
+ const body={scope,program_id:program.payload.program_id,program_fact_id:program.fact_id,season_id,crop_code,product_type,decision_cutoff:issued_at,test_only:true,action_authority:false,semantics:'MANAGER_DECLARED_INPUT_TRACE_ONLY'};
+ const evidence={...body,input_sha256:digest(body)};
+ const record=(id,x)=>({scope,season_id,fact_id:id,issued_at,content_sha256:digest(x),...x});
+ const nitrogen={
+  site:record('site',{region:'NL',reference_applicability:'MAIZE_BROADCAST_REFERENCE_CONFIRMED',source_catalog_version:'UNKNOWN'}),
+  soil:record('soil',{analyte:'NMIN_N',unit:'kg_N/ha',value:40,depth_top_cm:0,depth_bottom_cm:30,sampled_at:issued_at,timing_support:'SHORTLY_BEFORE_SOWING',representative:true}),
+  stage:record('stage',{phase:'PRE_SOWING'}),history:record('history',{prior_slurry_m3_ha_year:50,representative_history:true}),
+  credits:record('credits',{basis:'BROADCAST_EQUIVALENT_EFFECTIVE_N_KG_HA',complete:true,excludes_sampled_n:true,residual_n_kg_ha:10,other_committed_effective_n_kg_ha:20})
+ };
+ const current=computeManagerProductionScienceReferenceV1(program,evidence,{nitrogen});
+ const historical=reconstructManagerHistoricalNminReferenceV1(program,evidence,{nitrogen});
+ assert.equal(historical.results.nitrogen.candidate.effective_n_kg_ha,110);
+ assert.equal(historical.results.nitrogen.action_authority,false);
+ assert.equal(current.results.nitrogen.reason,'NMIN_CATALOG_VERSION_REQUIRED');
+ assert.equal(current.candidates.some(x=>x.source==='nitrogen'),false);
+ assert.notEqual(digest(historical),digest(current));
+ assert.deepEqual(computeManagerProductionScienceReferenceV1(program,evidence,{nitrogen}),current);
 });

@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto';
-import {resolveGeoxNminMethodProfileV1} from './nl-maize-n-method-profiles-v1.mjs';
+import {GEOX_CBGV_NMIN_TARGET_METHOD_V1 as target,resolveGeoxNminMethodProfileV1} from './nl-maize-n-method-profiles-v1.mjs';
 // TEST_ONLY. CBGV Adviesbasis bemesting grasland en voedergewassen, edition 2024,
 // section 3.2 table 3-5 (last revision September 2022). Broad maize reference.
 // Server must independently authorize and resolve every record before calling.
@@ -22,15 +22,27 @@ export function evaluateNlMaizeNReferenceV1({test_only,program,evidence,site=nul
  if(!p||program.source!=='manager/field-program/v1'||p.status!=='DRAFT'||p.crop_code!=='CORN'||!keys.every(k=>text(p[k])&&p[k]===evidence?.scope?.[k])||!text(p.season_id)||!text(p.program_id)||!text(program.fact_id)||!time(t)||!time(program.occurred_at)||program.occurred_at>t||evidence.program_fact_id!==program.fact_id||evidence.program_id!==p.program_id||evidence.season_id!==p.season_id)return stop('PROGRAM_EVIDENCE_MISMATCH');
  const {input_sha256,...body}=evidence;
  if(digest(body)!==input_sha256||evidence.test_only!==true||evidence.action_authority!==false||evidence.semantics!=='MANAGER_DECLARED_INPUT_TRACE_ONLY')return stop('INPUT_DIGEST_OR_SEMANTICS_INVALID');
+ // Only records without any catalog/method claim have the historical shape.
+ // Missing, null or unknown versions must not silently select legacy arithmetic.
+ const claimsCatalog=site&&Object.keys(site).some(k=>k.startsWith('source_')||k.startsWith('region_source_'));
+ const claimsMethod=soil&&['method','method_profile_id','method_profile_sha256'].some(k=>Object.hasOwn(soil,k));
+ if(!catalogSite&&(claimsCatalog||claimsMethod))return stop('NMIN_CATALOG_VERSION_REQUIRED',['SUPPORTED_KNOWLEDGE_CATALOG']);
+ if(catalogSite&&(site.source_id!==target.source_id||site.source_version!==target.source_version||
+    site.source_url!==target.source_url))return stop('NMIN_ADVICE_SOURCE_MISMATCH',['CBGV_2024_TABLE_3_5']);
  if(catalogSite&&site.source_rights_status!=='ADVICE_REUSE_ALLOWED_WITH_ATTRIBUTION')return stop('SOURCE_RIGHTS_NOT_ESTABLISHED');
  if(!ref(site,p,t)||site.region!=='NL'||site.reference_applicability!=='MAIZE_BROADCAST_REFERENCE_CONFIRMED'||evidence.product_type!=='GRAIN_MAIZE')return stop('REFERENCE_SCOPE_NOT_ESTABLISHED',['LOCAL_MAIZE_METHOD_APPLICABILITY']);
  if(!ref(stage,p,t)||!['PRE_SOWING','V3_V4'].includes(stage.phase))return stop('STAGE_NOT_ESTABLISHED',['CURRENT_STAGE']);
  if(catalogSite){
   const profile=resolveGeoxNminMethodProfileV1(soil?.method);
   if(!profile)return stop('NMIN_METHOD_PROFILE_UNRECOGNIZED',['NMIN_METHOD_PROFILE']);
-  const advertised=Array.isArray(site.source_method_profiles)?site.source_method_profiles.find(x=>x?.code===soil.method):null;
-  if(!advertised||advertised.profile_sha256!==profile.profile_sha256)return stop('NMIN_METHOD_PROFILE_NOT_BOUND_TO_CATALOG',['SOURCE_METHOD_PROFILE']);
+  const matches=Array.isArray(site.source_method_profiles)?site.source_method_profiles.filter(x=>x?.code===soil.method):[];
+  const advertised=matches.length===1?matches[0]:null;
+  if(!advertised||digest(advertised)!==digest(profile))return stop('NMIN_METHOD_PROFILE_NOT_BOUND_TO_CATALOG',['SOURCE_METHOD_PROFILE']);
   if(soil?.method_profile_id!==profile.id||soil?.method_profile_sha256!==profile.profile_sha256)return stop('NMIN_METHOD_PROFILE_NOT_BOUND_TO_REPORT',['SOIL_REPORT_METHOD_PROFILE']);
+  if(!ref(soil,p,t))return stop('NMIN_REPORT_SCOPE_OR_TIME_INVALID',['SAME_FIELD_SEASON_REPORT']);
+  const expectedDepth=stage.phase==='PRE_SOWING'?30:60;
+  if(soil.analyte!=='NMIN_N'||soil.unit!==target.output_unit||soil.depth_top_cm!==0||soil.depth_bottom_cm!==expectedDepth)
+   return stop('NMIN_INPUT_NOT_APPLICABLE',['NMIN_0_'+expectedDepth+'_CM_KG_N_HA']);
   // A caller-supplied VERIFIED string cannot create a scientific crosswalk.
   // Only a pinned ADR method profile with independent crosswalk evidence can.
   if(profile.crosswalk_status!=='VERIFIED'||!(/^[a-f0-9]{64}$/.test(profile.crosswalk_evidence_sha256??'')))

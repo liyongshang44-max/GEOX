@@ -392,13 +392,14 @@ export async function readManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAutho
   }
   const hasScience=sourceMarkers.includes("TEST_ONLY_PRODUCTION_SCIENCE_REFERENCE_RETAINED");
   if(hasScience!==(basis.manager_production_science!==undefined)||(hasScience&&!hasProduction))throw new ProgramHoldV1(409,"PRODUCTION_SCIENCE_BASIS_IDENTITY_INVALID");
+  let nminHistoricalOnly=false;
   if(hasScience){
     const saved=basis.manager_production_science;
     assertRegionalSoilContextTime(saved?.regional_soil_context,basis.decision_time);
     const p=exactProgram;
     const selection=managerSoilReportSelectionV1.safeParse({document_id:basis.manager_soil_report?.document_id,revision:basis.manager_soil_report?.revision,candidate_sha256:basis.manager_soil_report?.candidate_sha256});
     const reader=withDeclaredSoilScienceReaderV1(config?.readProductionScienceInputs,hasSoil&&selection.success&&soilRead?{selection:selection.data,read:soilRead}:undefined);
-    const verified=await evaluateProductionScienceV1(a,p,verifiedProductionEvidence,basis.source_trace??null,reader,saved);
+    const verified=await evaluateProductionScienceV1(a,p,verifiedProductionEvidence,basis.source_trace??null,reader,saved,"REPLAY",()=>{nminHistoricalOnly=true;});
     if(digest(verified)!==digest(saved))throw new ProgramHoldV1(409,"PRODUCTION_SCIENCE_BASIS_IDENTITY_INVALID");
   }
   // Read the persisted snapshot itself, not a current Program/State/Forecast.
@@ -407,5 +408,5 @@ export async function readManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAutho
   const liveWeather=priorWeather?await config?.weatherTrace?.(a,exactProgram):null;
   const weatherReadback=!priorWeather?{}:liveWeather&&digest(priorWeather)===digest(liveWeather)&&Date.parse(liveWeather.retrieved_at)<=Date.parse(basis.decision_time)
     ?{weather_reference:liveWeather}:{weather_reference_status:"UNAVAILABLE_OR_CHANGED"};
-  return {fact_id:String(row.fact_id),snapshot,basis:{...stored,...weatherReadback,manager_program_snapshot:managerProgramSnapshot}};
+  return {fact_id:String(row.fact_id),snapshot,basis:{...stored,...weatherReadback,manager_program_snapshot:managerProgramSnapshot,...(nminHistoricalOnly?{manager_nmin_historical_only:true as const}:{})}};
 }
