@@ -376,7 +376,94 @@ try{
   const resourceFixture={revoke:()=>grants.delete('READ_FIELD_RESOURCES'),restore:()=>grants.add('READ_FIELD_RESOURCES'),empty:async()=>{await admin.query('DELETE FROM public.device_binding_index_v1 WHERE tenant_id=$1 AND device_id=$2 AND field_id=$3',[t,device,w1BrowserField]);}};
   const intakeFixture=!realManager?{season:intakeHistorySeason,enableArchive:()=>{grants.add('READ_FIELD_ASSET_ARCHIVE');grants.add('WRITE_FIELD_ASSET_ARCHIVE');},enable:async()=>{for(const a of ['READ_PRODUCTION_INPUTS','WRITE_PRODUCTION_INPUTS','READ_HISTORICAL_PRODUCTION','WRITE_HISTORICAL_PRODUCTION'] as const)grants.add(a);intakeHistoryEnabled=true;await admin.query("INSERT INTO public.field_season_index_v1(tenant_id,field_id,season_id,name,crop,start_date,end_date,status,created_ts_ms,updated_ts_ms) VALUES($1,$2,$3,'TEST_ONLY isolated historical season','CORN','2024-04-01','2024-10-31','CLOSED',$4,$4)",[t,w1BrowserField,intakeHistorySeason,Date.now()]);},revoke:()=>grants.delete('READ_PRODUCTION_INPUTS'),restore:()=>grants.add('READ_PRODUCTION_INPUTS')}:undefined;
   const sharedResourceFixture={enable:()=>{grants.add("READ_SHARED_RESOURCES");grants.add("WRITE_SHARED_RESOURCES");},revoke:()=>{grants.delete("READ_SHARED_RESOURCES");grants.delete("WRITE_SHARED_RESOURCES");}};
-  const w1=await exerciseManagerBrowserRecovery(app,w1BrowserField,w1Root+'/decision-bases',{realGateway:realManager,r2:{singleCrop:true,firstMap:!realManager?{restoreOriginal:seedOriginalBoundary}:undefined,intake:intakeFixture,resources:resourceFixture,sharedResources:sharedResourceFixture,passiveWork:!realManager?{enable:()=>{grants.add('READ_FIELD_WORK_RECORD');grants.add('WRITE_FIELD_WORK_RECORD');},revoke:()=>{grants.delete('READ_FIELD_WORK_RECORD');grants.delete('WRITE_FIELD_WORK_RECORD');},noSeason:async()=>Number((await admin.query('SELECT count(*) FROM public.field_season_index_v1 WHERE tenant_id=$1 AND field_id=$2',[t,w1BrowserField])).rows[0].count)===0}:undefined,weather:!realManager?{revoke:()=>{weatherFixtureEnabled=false;},fault:(code:string)=>{weatherFault=code;},revise:()=>{weatherRevision=true;},restore:()=>{weatherFixtureEnabled=true;weatherFault="";weatherRevision=false;}}:undefined,w3:{factCount,probe:w3Probe},w2:{addReport:addW2Report,revokeRead:()=>grants.delete('READ_SOIL_DOCUMENT')}}});
+  const w1=await exerciseManagerBrowserRecovery(app,w1BrowserField,w1Root+'/decision-bases',{realGateway:realManager,r2:{singleCrop:true,readOnlyPlan:!realManager?{
+   enter:()=>{const original=[...grants];for(const action of original)if(!action.startsWith('READ_'))grants.delete(action);return ()=>{grants.clear();for(const action of original)grants.add(action);};},
+   denied:async(path:string,body:any)=>{assert.equal((await req('POST',path,{...body,reason:'TEST_ONLY read-only mutation must be denied'})).statusCode,403);}
+  }:undefined,firstMap:!realManager?{restoreOriginal:seedOriginalBoundary}:undefined,intake:intakeFixture,resources:resourceFixture,sharedResources:sharedResourceFixture,passiveWork:!realManager?{enable:()=>{grants.add('READ_FIELD_WORK_RECORD');grants.add('WRITE_FIELD_WORK_RECORD');},revoke:()=>{grants.delete('READ_FIELD_WORK_RECORD');grants.delete('WRITE_FIELD_WORK_RECORD');},noSeason:async()=>Number((await admin.query('SELECT count(*) FROM public.field_season_index_v1 WHERE tenant_id=$1 AND field_id=$2',[t,w1BrowserField])).rows[0].count)===0}:undefined,weather:!realManager?{revoke:()=>{weatherFixtureEnabled=false;},fault:(code:string)=>{weatherFault=code;},revise:()=>{weatherRevision=true;},restore:()=>{weatherFixtureEnabled=true;weatherFault="";weatherRevision=false;}}:undefined,w3:{factCount,probe:w3Probe},w2:{addReport:addW2Report,revokeRead:()=>grants.delete('READ_SOIL_DOCUMENT')}}});
+  if(!realManager){
+   // Same manager routes and native PG, separate directory, tenant, field and season.
+   const second=Fastify({logger:false}),fieldB='w1-second-customer',rootB=base+'/'+fieldB;
+   const tenantB={...tenant,id:'canonical-b'},memberB={...member,id:'member-b'},subjectB='human-b';
+   const sessions=new WeakSet<object>();
+   const identityB:FormalIdentityPortV1={
+    kind:'FORMAL_PROVIDER_NEUTRAL_IDENTITY',
+    async verify(token,requested){
+     assert.deepEqual(requested,tenantB);
+     if(token!=='fixture-second')throw Error('deny');
+     const ctx={};sessions.add(ctx);return ctx;
+    },
+    authorize(ctx){
+     assert.ok(sessions.has(ctx as object));
+     return {issuer,subject:subjectB,principal_kind:'HUMAN',canonical_tenant_ref:tenantB,membership_ref:memberB,membership_status:'ACTIVE',mapping_version:'1',credential_ref:'4'.repeat(64),valid_until:new Date(Date.now()+30000).toISOString()};
+    },
+    authorizeResource(ctx){assert.ok(sessions.has(ctx as object));return {};},
+    invalidate(ctx){sessions.delete(ctx as object);}
+   };
+   const allowed=new Set<ManagerActionV1>(['CREATE_FIELD','READ_FIELD_GEOMETRY','READ_FIELD_PROGRAM','WRITE_FIELD_PROGRAM','CREATE_PLANNED_SEASON']);
+   const configB:ManagerPilotCompositionV1={identity:identityB,issuer,canonicalTenantRef:tenantB,r2DecisionWorkbench:'TEST_ONLY',
+    async resolveLandGrant({assertion,field_id,action}){
+     if(assertion.subject!==subjectB||(action==='CREATE_FIELD'?field_id!==null:field_id!==fieldB)||!allowed.has(action))return null;
+     const now=Date.now();
+     return {status:'ACTIVE',issuer,subject:subjectB,canonical_tenant_ref:tenantB,membership_ref:memberB,mapping_version:'1',source_ref:{...tenantB,id:'grant-b'},...(action==='CREATE_FIELD'?{create_target_field_id:fieldB}:{}),actor_id:'actor-b',tenant_id:'p6_second_t',project_id:'p6_second_p',group_id:'p6_second_g',field_id,action,checked_at:new Date(now).toISOString(),valid_until:new Date(now+20000).toISOString()};
+    }};
+   configB.resolveLandInventory=async({assertion})=>{
+    // Independent preconfigured read grant; only list a field after its PG row exists.
+    const exists=await admin.query('SELECT 1 FROM public.field_index_v1 WHERE tenant_id=$1 AND field_id=$2',['p6_second_t',fieldB]);
+    const grant=exists.rowCount?await configB.resolveLandGrant({assertion,field_id:fieldB,action:'READ_FIELD_GEOMETRY'}):null;
+    const now=Date.now();
+    return {purpose:'LIST_MANAGED_FIELDS',status:'ACTIVE',issuer,subject:subjectB,canonical_tenant_ref:tenantB,membership_ref:memberB,mapping_version:'1',source_ref:{...tenantB,id:'inventory-b'},checked_at:new Date(now).toISOString(),valid_until:new Date(now+30000).toISOString(),grants:grant?[grant]:[]};
+   };
+   registerManagerPilotModuleV1(second,runtime,configB);
+   const callB=(method:'POST'|'GET',url:string,payload?:any)=>second.inject({method,url,headers:{authorization:'Bearer fixture-second'},...(payload?{payload}:{})});
+   try{
+    const listB=rootB+'/programs',listA=w1Root+'/programs';
+    const {season,version,baseline,stock,nextStock}=await exerciseManagerBrowserRecovery(second,fieldB,rootB+'/decision-bases',{r2:{secondCustomer:true,
+     firstField:w1BrowserField,firstProgram:w1.program.payload.program_id,
+     registered:async()=>{
+      allowed.delete('CREATE_FIELD');
+      const before=await callB('GET',listB);
+      assert.equal(before.statusCode,200,before.body);
+      assert.deepEqual(before.json().item.programs,[]);
+      assert.deepEqual(before.json().item.seasons,[]);
+     },enableInventory:()=>{
+      for(const action of ['READ_SHARED_RESOURCES','WRITE_SHARED_RESOURCES','READ_PRODUCTION_INPUTS','WRITE_PRODUCTION_INPUTS','READ_DECISION_BASIS','CAPTURE_DECISION_BASIS'] as const)allowed.add(action);
+     }}},undefined);
+    const plans=(await callB('GET',listB)).json().item.programs;
+    assert.equal(plans.length,1);
+    const b=plans[0],a=w1.program;
+    assert.equal(b.fact_id,baseline);
+    assert.notEqual(b.fact_id,version);
+    assert.equal(b.payload.revision.previous_fact_id,version);
+    assert.equal(b.payload.season_id,season);
+    assert.equal(b.payload.status,'DRAFT');
+    assert.equal(b.payload.targets.planned_area_ha,20);
+    assert.equal(b.payload.targets.yield_kg_per_ha,10000);
+    assert.ok(stock);
+    assert.notEqual(b.fact_id,a.fact_id);
+    const pathA=listA+'/'+a.payload.program_id,pathB=listB+'/'+b.payload.program_id;
+    assert.equal((await callB('GET',pathB)).json().item.fact_id,b.fact_id);
+    const historyB=(await callB('GET',pathB+'/versions/'+version)).json().item;
+    assert.equal(historyB.fact_id,version);
+    assert.equal(historyB.payload.targets.planned_area_ha??null,null);
+    assert.equal(historyB.payload.targets.yield_kg_per_ha,null);
+    assert.equal((await req('GET',rootB+'/shared-resources')).statusCode,403);
+    const stocks=(await callB('GET',rootB+'/shared-resources')).json().item;
+    assert.equal(stocks.current.fact_id,nextStock);
+    assert.deepEqual(stocks.versions.map((x:any)=>x.fact_id),[stock,nextStock]);
+    console.log('P0_2_SECOND_CUSTOMER_INVENTORY_BASELINE_RECEIPT_TEST_ONLY',JSON.stringify({season,program_id:b.payload.program_id,opening_version:version,baseline_program_version:baseline,stock_version:stock}));
+    assert.equal((await callB('GET',pathA)).statusCode,403);
+    assert.equal((await req('GET',pathB)).statusCode,403);
+    for(const res of [await callB('GET',listB+'/'+a.payload.program_id),await req('GET',listA+'/'+b.payload.program_id)]){
+     assert.ok([403,404].includes(res.statusCode),String(res.statusCode));
+     assert.ok(!res.body.includes(a.fact_id)&&!res.body.includes(b.fact_id));
+    }
+    assert.ok(!(await req('GET',listA)).json().item.programs.some((x:any)=>x.fact_id===b.fact_id));
+    allowed.delete('READ_FIELD_PROGRAM');
+    assert.equal((await callB('GET',pathB)).statusCode,403);
+    assert.equal((await req('GET',pathA)).statusCode,200);
+    console.log('PASS PRODUCT_SECOND_TENANT_DRAFT_REOPEN_ISOLATION_TEST_ONLY');
+   }finally{await second.close();}
+  }
   assert.equal(w1.program.payload.targets.planned_area_ha,100);
   assert.equal(w1.program.payload.targets.yield_target_basis.moisture_pct,null);
   assert.deepEqual(w1.basis.snapshot.assertions.find((x:any)=>x.kind==='CUSTOMER_GOAL').value,w1.program.payload.goal_profile);
@@ -547,7 +634,16 @@ try{
   assert.equal((await plannedRows()).rowCount,0);
  }
  grants.delete('CAPTURE_DECISION_BASIS');
- const linked=await exerciseManagerBrowserRecovery(app,f,base+'/'+f+'/decision-bases',{realGateway:realManager,climate:!!climateHistory,r2:{linked:{season:plannedSeason,review_id:selectedReviewId,basis_sha256:selectedBasisSha,production:!!climateHistory,restoreCapture:()=>{grants.add('CAPTURE_DECISION_BASIS');}}}});
+ let linked:Awaited<ReturnType<typeof exerciseManagerBrowserRecovery>>;
+ // The prior monitor test turns display off so unrelated scenarios do not
+ // consume this reference. Re-enable it only for the linked plan read-back.
+ s2Display=true;
+ try{
+  const planS2Start=await req('GET',s2path);
+  assert.equal(planS2Start.statusCode,200,planS2Start.body);
+  assert.equal(planS2Start.json().retained_s2_reference?.boundary_version,savedS2.boundary_version,'Linked plan must start with the same authorized satellite boundary version');
+  linked=await exerciseManagerBrowserRecovery(app,f,base+'/'+f+'/decision-bases',{realGateway:realManager,climate:!!climateHistory,r2:{planS2:{revoke:()=>{s2Display=false;},restore:()=>{s2Display=true;}},linked:{season:plannedSeason,review_id:selectedReviewId,basis_sha256:selectedBasisSha,production:!!climateHistory,restoreCapture:()=>{grants.add('CAPTURE_DECISION_BASIS');}}}});
+ }finally{s2Display=false;}
  assert.ok(linked?.program&&linked?.basis);
  const lp=linked.program;
  plannedSeason=lp.payload.season_id;assert.match(plannedSeason,/^season-[a-f0-9-]{36}$/);
