@@ -163,8 +163,49 @@ jobs:
           fs.writeFileSync(resultPath,JSON.stringify(result,null,2)+'\n');
           console.log(JSON.stringify({status:'PASS',subject_sha:subject,outcome:result.qualification_outcome,adoptable_on_current_protected_main:adoptable,successor_chain_hops:gov.successor_chain_hop_count,exact_main_rerun_required:false}));
 
+      - name: Route the admitted lifecycle without granting authority
+        id: lifecycle_route
+        shell: node {0}
+        env:
+          ROLLING_EVENT: ${{ github.event_name }}
+          ROLLING_SUBJECT: ${{ github.sha }}
+        run: |
+          const fs=require('node:fs'),assert=require('node:assert/strict');
+          function route(r,sha) {
+            const b=r.protected_main_authority_context,l=r.season_lifecycle,a=r.amendment_16_effectiveness;
+            assert(r.schema_version==='geox_mcft_cap09_t4r1_persistent_lifecycle_qualification_result_v1'&&r.status==='PASS'&&r.subject_sha===sha&&b?.current_protected_main_sha===sha&&b.subject_is_current_protected_main===true&&b.successor_chain_effectiveness_adjudicated===true&&b.authority_predecessor_blobs_pinned===true&&a?.exact_main_rerun_required_after_effectiveness===false,'T4R1_ROLLING_LIFECYCLE_NOT_BOUND');
+            if(r.qualification_outcome==='ACTIVE_CANDIDATE'){
+              assert(l?.active_consumable_candidate===true&&b.live_result_eligible_for_protected_main_adoption===true&&l.authority_adoption_eligible_on_current_protected_main===true,'T4R1_ROLLING_ACTIVE_NOT_ADOPTABLE');
+              return 'active';
+            }
+            assert(r.qualification_outcome==='TERMINATED'&&r.next_frontier==='T4R1_CURRENT_SEASON_TERMINATED'&&l?.domain_state==='TERMINATED'&&l.authority_status==='RESOLVED'&&l.authority_validity==='VALID'&&l.authority_mode==='DIRECT_EVENT'&&Number.isSafeInteger(l.termination_event_id)&&l.termination_event_id>0&&/^\d{4}-\d{2}-\d{2}$/.test(l.termination_event_date??'')&&l.active_consumable_candidate===false&&l.authority_adoption_eligible_on_current_protected_main===false&&b.live_result_eligible_for_protected_main_adoption===false&&a.current_result_may_be_adopted_as_protected_main_authority===false,'T4R1_ROLLING_CONFIRMED_TERMINATION_REQUIRED');
+            for(const k of ['runtime_write_count','database_write_count','scheduler_write_count','formal_evidence_write_count'])assert.equal(r[k],0,k);
+            assert(r.formal_execution_count==='0/24'&&r.ea5e2_operational_activation_qualified===false&&r.formal_window_started===false,'T4R1_ROLLING_FORMAL_SIDE_EFFECT');
+            return 'terminated';
+          }
+          if(process.env.ROLLING_EVENT==='pull_request'){
+            const sha='a'.repeat(40);
+            const b={current_protected_main_sha:sha,subject_is_current_protected_main:true,successor_chain_effectiveness_adjudicated:true,authority_predecessor_blobs_pinned:true,live_result_eligible_for_protected_main_adoption:false};
+            const l={domain_state:'TERMINATED',authority_status:'RESOLVED',authority_validity:'VALID',authority_mode:'DIRECT_EVENT',termination_event_id:1,termination_event_date:'2040-10-27',active_consumable_candidate:false,authority_adoption_eligible_on_current_protected_main:false};
+            const r={schema_version:'geox_mcft_cap09_t4r1_persistent_lifecycle_qualification_result_v1',status:'PASS',subject_sha:sha,qualification_outcome:'TERMINATED',next_frontier:'T4R1_CURRENT_SEASON_TERMINATED',season_lifecycle:l,protected_main_authority_context:b,amendment_16_effectiveness:{exact_main_rerun_required_after_effectiveness:false,current_result_may_be_adopted_as_protected_main_authority:false},runtime_write_count:0,database_write_count:0,scheduler_write_count:0,formal_evidence_write_count:0,formal_execution_count:'0/24',ea5e2_operational_activation_qualified:false,formal_window_started:false};
+            assert.equal(route(r,sha),'terminated');
+            assert.equal(route({...r,qualification_outcome:'ACTIVE_CANDIDATE',protected_main_authority_context:{...b,live_result_eligible_for_protected_main_adoption:true},season_lifecycle:{active_consumable_candidate:true,authority_adoption_eligible_on_current_protected_main:true}},sha),'active');
+            for(const c of [{qualification_outcome:'EXPIRED'},{qualification_outcome:'CONFLICTED'},{qualification_outcome:'UNKNOWN'},{status:'FAIL'},{subject_sha:'b'.repeat(40)},{season_lifecycle:{...l,termination_event_id:null}},{season_lifecycle:{...l,active_consumable_candidate:true}},{database_write_count:1},{formal_window_started:true}])assert.throws(()=>route({...r,...c},sha));
+            console.log('PASS T4R1_ROLLING_LIFECYCLE_ROUTE_ACTIVE_TERMINATED_FAIL_CLOSED');
+          } else {
+            const sha=process.env.ROLLING_SUBJECT;
+            const r=JSON.parse(fs.readFileSync('acceptance-output/MCFT_CAP_09_T4R1_PERSISTENT_LIFECYCLE_QUALIFICATION_RESULT.json','utf8'));
+            const mode=route(r,sha);
+            if(mode==='terminated'){
+              const receipt={schema_version:'geox_mcft_cap09_t4r1_rolling_no_active_crop_v1',status:'PASS',subject_sha:sha,outcome:'SEASON_TERMINATED_NO_ACTIVE_CANDIDATE',termination_event_id:r.season_lifecycle.termination_event_id,termination_event_date:r.season_lifecycle.termination_event_date,active_candidate_generated:false,runtime_consumption_authorized:false,production_effect:false};
+              fs.writeFileSync('acceptance-output/MCFT_CAP09_T4R1_ROLLING_NO_ACTIVE_CROP.json',JSON.stringify(receipt,null,2)+'\n');
+              console.log(JSON.stringify(receipt));
+            }
+            fs.appendFileSync(process.env.GITHUB_OUTPUT,'mode='+mode+'\n');
+          }
+
       - name: Compose ephemeral fresh current-crop candidate
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && steps.lifecycle_route.outputs.mode == 'active'
         run: |
           set -euo pipefail
           cp "$RUNNER_TEMP/mcft-cap09-rolling/acceptance-output/MCFT_CAP09_T4R1_THERMAL_BIOLOGICAL_STAGE_PROBE_RESULT.json" \
@@ -172,7 +213,7 @@ jobs:
           node scripts/runtime_acceptance/COMPOSE_MCFT_CAP_09_T4R1_CURRENT_CROP_AUTHORITY_V1.cjs
 
       - name: Enforce candidate-only authority ceiling
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && steps.lifecycle_route.outputs.mode == 'active'
         shell: node {0}
         run: |
           const fs=require('fs');
@@ -191,7 +232,7 @@ jobs:
           console.log(JSON.stringify({status:'PASS',candidate_only:true,production_effect:false,stage:c.biological_stage?.resolved_biological_stage,as_of:c.biological_stage?.authority_as_of,successor_chain_effectiveness:true,exact_main_rerun_required:false}));
 
       - name: Upload ephemeral rolling candidate evidence
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && steps.lifecycle_route.outputs.mode == 'active'
         uses: actions/upload-artifact@v4
         with:
           name: mcft-cap09-t4r1-rolling-current-crop-candidate-${{ github.sha }}
@@ -202,5 +243,19 @@ jobs:
             acceptance-output/MCFT_CAP_09_T4R1_PERSISTENT_LIFECYCLE_QUALIFICATION_GOVERNANCE_RESULT.json
             acceptance-output/MCFT_CAP_09_T4R1_PERSISTENT_LIFECYCLE_QUALIFICATION_RESULT.json
             acceptance-output/MCFT_CAP09_T4R1_CURRENT_CROP_AUTHORITY_COMPOSITION_RESULT.json
+          if-no-files-found: error
+          retention-days: 3
+
+      - name: Upload terminated season evidence without an active candidate
+        if: github.event_name != 'pull_request' && steps.lifecycle_route.outputs.mode == 'terminated'
+        uses: actions/upload-artifact@v4
+        with:
+          name: mcft-cap09-t4r1-rolling-no-active-crop-${{ github.sha }}
+          path: |
+            acceptance-output/MCFT_CAP09_T4R1_ROLLING_THERMAL_SNAPSHOT_OVERLAY_PROOF.json
+            acceptance-output/MCFT_CAP09_T4R1_PROTECTED_MAIN_SUCCESSOR_CHAIN_RESULT.json
+            acceptance-output/MCFT_CAP_09_T4R1_PERSISTENT_LIFECYCLE_QUALIFICATION_GOVERNANCE_RESULT.json
+            acceptance-output/MCFT_CAP_09_T4R1_PERSISTENT_LIFECYCLE_QUALIFICATION_RESULT.json
+            acceptance-output/MCFT_CAP09_T4R1_ROLLING_NO_ACTIVE_CROP.json
           if-no-files-found: error
           retention-days: 3
