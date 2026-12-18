@@ -81,6 +81,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
   const context=await browser.newContext();
   await context.route('**/*',route=>(joint?.realGateway?joint.realGateway.allowed(route.request().url()):new URL(route.request().url()).origin===origin)?route.continue():route.abort());
   const page=await context.newPage();page.setDefaultTimeout(20000);
+  if(joint?.r2?.planS2?.advanceCheck)await page.clock.install();
   if(joint?.adrAdmin){
    const {slotId,originalUtf8}=joint.adrAdmin;
    const originalPath='/api/v1/manager/customer-adr-sources/originals/'+encodeURIComponent(slotId);
@@ -1932,7 +1933,6 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     assert.deepEqual(saved.payload.crop_selection,program.payload.crop_selection);
     if(expected.production)assert.deepEqual(saved.payload.targets,program.payload.targets);
     await page.getByText('已保存计划及当前版本的决策资料。科学或资源依据可能仍不完整。',{exact:true}).waitFor();
-    if(joint.r2.planS2?.advanceCheck)await page.clock.install();
     await page.reload();await enterField();
     await tab('计划',false);await page.getByLabel('已有经营计划',{exact:true}).selectOption(program.payload.program_id);
     await page.getByText('已保存计划及当前版本的决策资料。科学或资源依据可能仍不完整。',{exact:true}).waitFor();
@@ -1958,9 +1958,18 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
      };
      try{
       const pollSpatial=async()=>{
-       const response=page.waitForResponse(r=>r.url()===origin+root+'/recorded-context'&&r.request().method()==='GET');
-       await page.clock.fastForward(61000);
-       return (await response).json();
+       const target=origin+root+'/recorded-context';
+       let issued=false;
+       const observe=r=>{if(r.url()===target&&r.method()==='GET')issued=true;};
+       page.on('request',observe);
+       const response=page.waitForResponse(r=>r.url()===target&&r.request().method()==='GET');
+       // Advance incrementally and stop as soon as the browser issues the GET,
+       // so simulated time cannot leap over a short server display grant while
+       // the real network request is still outstanding.
+       try{
+        for(let step=0;step<62&&!issued;step++)await page.clock.runFor(1000);
+        return (await response).json();
+       }finally{page.off('request',observe);}
       };
       if(joint.r2.planS2.advanceCheck){
        joint.r2.planS2.advanceCheck();
