@@ -9,7 +9,8 @@ import {pathToFileURL} from 'node:url';
 import {randomUUID} from 'node:crypto';
 import {setTimeout as sleep} from 'node:timers/promises';
 import {chromium} from '@playwright/test';
-import {field,issuer,tenant,membership,hash} from './contract.mjs';
+import {field,issuer,tenant,membership,hash,customerWorkspaceProfile} from './contract.mjs';
+import {customerAdrLocalGatewayBinding} from './customer-adr-local-admission.mjs';
 import {deriveGateway} from './gateway-derive.mjs';
 import {qualifyAcceptedAdapter} from './fdw-adapter-binding.mjs';
 import {diagnosticPorts} from './authority-diagnostic.mjs';
@@ -18,7 +19,7 @@ const sourceHead='526138b81d35688b28c9184d665b6e972899a0c0';
 const base=resolve('scripts/product/e2e01');
 const original=resolve(process.env.FDW_ORIGINAL_SOURCE??'');
 const check=()=>{assert.equal(process.env.P6_TEST_ONLY,'1');assert.equal(process.env.GITHUB_ACTIONS,'true');assert.equal(process.env.RUNNER_ENVIRONMENT,'github-hosted');assert.equal(process.env.GITHUB_EVENT_NAME,'pull_request');assert.equal(process.env.GEOX_RUNTIME_INTEGRATION_TEST_ONLY,'1');assert.equal(process.versions.node.split('.')[0],'24');};
-export async function prepareRealManagerIdentity(cfg,{r2=false}={}){
+export async function prepareRealManagerIdentity(cfg,{r2=false,customerAdrWorkspace=null}={}){
  check();
  assert.equal(process.env.GITHUB_REPOSITORY,'liyongshang44-max/farm-decision-workspace');
  assert.equal(process.env.GEOX_REAL_MANAGER_INTEGRATION,'1');
@@ -26,6 +27,11 @@ export async function prepareRealManagerIdentity(cfg,{r2=false}={}){
  assert.equal(cfg?.site?.clientId,'fdw-site');assert.ok(cfg.site.secret&&cfg.site.password&&cfg.site.subject);
  assert.equal(cfg.site.username,'fdw-integration-manager');
  const fdw=resolve(process.env.FDW_NATIVE_SOURCE??'');
+ const profile=customerAdrWorkspace?customerWorkspaceProfile(customerAdrWorkspace.policy,cfg.site.subject):null;
+ if(profile)assert.equal(r2,true,'CUSTOMER_ADR_OIDC_REQUIRES_R2');
+ const adrEdge=profile?customerAdrLocalGatewayBinding(customerAdrWorkspace.config,profile,customerAdrWorkspace.policy):null;
+ if(profile)assert.ok(adrEdge,'CUSTOMER_ADR_OIDC_REQUIRES_EXPLICIT_EDGE');
+ const siteTenant=profile?.tenantRef??tenant; const siteMembership=profile?.membershipRef??membership;
  assert.equal(execFileSync('git',['-C',fdw,'rev-parse','HEAD'],{encoding:'utf8'}).trim(),sourceHead);
  const digests=JSON.parse(await readFile(join(base,'fdw-source-digests.json'),'utf8'));
  const originalIdentity=(await readFile(join(original,'keycloak-identity.mjs'),'utf8')).replace(/\r\n/g,'\n').trimEnd();
@@ -45,7 +51,7 @@ export async function prepareRealManagerIdentity(cfg,{r2=false}={}){
  try{
   const adapterPath=join(dir,'keycloak-identity.mjs');await writeFile(adapterPath,adapter,{flag:'wx'});
   const {createIdentity}=await import(pathToFileURL(adapterPath).href);
-  const nativeIdentity=await createIdentity({formalIdentityModuleUrl:pathToFileURL(join(fdw,'src','formal-identity.mjs')).href,issuer,audience:'fdw-business',siteClientId:'fdw-site',siteClientSecret:cfg.site.secret,providerConfigVersion:'fdw-local-mapping-v1',mode:'customer',tenants:{acceptance:{canonicalTenantRef:tenant,organizationRef:{issuer,id:'fdw-local-organization-a',version:'1'},requiredGroup:'/fdw-manager-a',resourceGrants:[],capabilities:['CREATE_FIELD']}}});
+  const nativeIdentity=await createIdentity({formalIdentityModuleUrl:pathToFileURL(join(fdw,'src','formal-identity.mjs')).href,issuer,audience:'fdw-business',siteClientId:'fdw-site',siteClientSecret:cfg.site.secret,providerConfigVersion:'fdw-local-mapping-v1',mode:'customer',tenants:{acceptance:{canonicalTenantRef:siteTenant,organizationRef:profile?.organizationRef??{issuer,id:'fdw-local-organization-a',version:'1'},requiredGroup:profile?.requiredGroup??'/fdw-manager-a',resourceGrants:[],capabilities:['CREATE_FIELD']}}});
   assert.equal(nativeIdentity.kind,'FORMAL_PROVIDER_NEUTRAL_IDENTITY');
   // Observe native FDW decisions without returning or recording credential contents.
   const identity=diagnosticPorts(nativeIdentity,{},cfg.site.subject,()=>null,
@@ -78,7 +84,7 @@ export async function prepareRealManagerIdentity(cfg,{r2=false}={}){
    await mkdir(join(dir,'.local'));await writeFile(join(dir,'.local','runtime-config.json'),JSON.stringify({expectedHead:sourceHead,keycloakClientSecret:cfg.site.secret}),{mode:0o600,flag:'wx'});
    const gatewayPath=join(dir,'oidc-session-gateway-derived.mjs');
    let contractUrl=pathToFileURL(join(base,'contract.mjs')).href;
-   if(r2){
+   if(r2&&!profile){
     // Only in this existing isolated CI fixture: map the single distinct W1 field
     // to the original route grammar. The server still checks its independent grant.
     const fixtureContract=join(dir,'w1-fixture-contract.mjs');
@@ -98,7 +104,7 @@ export function managerRoute(method,path,r2){
     await writeFile(fixtureContract,source,{flag:'wx'});
     contractUrl=pathToFileURL(fixtureContract).href;
    }
-   await writeFile(gatewayPath,deriveGateway(gateway,map,contractUrl,r2,true),{flag:'wx'});
+   await writeFile(gatewayPath,deriveGateway(gateway,map,contractUrl,r2,true,profile?.field_id??null,adrEdge),{flag:'wx'});
    child=spawn(process.execPath,[gatewayPath],{cwd:dir,env:{...process.env,NODE_EXTRA_CA_CERTS:cfg.ca},stdio:['ignore','pipe','pipe']});
    let log='';child.stdout.on('data',b=>{log=(log+b.toString()).slice(-4096);if(log.includes('FDW_LOCAL_OIDC_GATEWAY_LISTENING'))readyMarker=true;});
    child.stderr.on('data',()=>{});child.on('error',()=>{});
@@ -122,6 +128,6 @@ export function managerRoute(method,path,r2){
    const raw=await response.text();
    return {statusCode:response.status(),body:raw,json:()=>JSON.parse(raw)};
   }
-  return {identity,subject:cfg.site.subject,field,issuer,tenant,membership,origin,allowed,login,start,request,relogin,close,r2};
+  return {identity,subject:cfg.site.subject,field:profile?.field_id??field,issuer,tenant:siteTenant,membership:siteMembership,origin,allowed,login,start,request,relogin,close,r2};
  }catch(e){await close();throw e;}
 }
