@@ -55,7 +55,7 @@ export async function prepareRealManagerIdentity(cfg,{r2=false,customerAdrWorksp
   assert.equal(nativeIdentity.kind,'FORMAL_PROVIDER_NEUTRAL_IDENTITY');
   // Observe native FDW decisions without returning or recording credential contents.
   const identity=diagnosticPorts(nativeIdentity,{},cfg.site.subject,()=>null,
-   record=>console.log(JSON.stringify({event:'REAL_MANAGER_IDENTITY_TRACE',...record}))).identity;
+   record=>console.log(JSON.stringify({event:'REAL_MANAGER_IDENTITY_TRACE',...record})),{canonicalTenant:siteTenant,canonicalMembership:siteMembership}).identity;
   console.log('REAL_FDW_ADAPTER_SOURCE_AND_NATIVE_IDENTITY=PASS');
   const allowed=url=>[origin,providerOrigin].includes(new URL(url).origin);
   async function login(page){

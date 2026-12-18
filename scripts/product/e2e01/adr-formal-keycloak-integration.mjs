@@ -24,6 +24,26 @@ function call(path,{method='GET',token,form,json}={}){
  });
 }
 const admin=(await call('/realms/master/protocol/openid-connect/token',{method:'POST',form:{grant_type:'password',client_id:'admin-cli',username:'integration-admin',password:cfg.admin}})).access_token;
+// Dedicated P0-1 Keycloak-only slice. This branch never launches ADR, changes
+// client settings, or uses actual customer identity and runs in the private fixture lane only.
+if(process.env.GEOX_CUSTOMER_ADR_OIDC_INTEGRATION==='1'){
+ assert.equal(process.env.GITHUB_REPOSITORY,'liyongshang44-max/farm-decision-workspace');
+ assert.equal(process.env.GEOX_REAL_MANAGER_INTEGRATION,'1');assert.ok(cfg.site);
+ const users=await call('/admin/realms/fdw-local/users?username='+cfg.site.username+'&exact=true',{token:admin});
+ assert.equal(users.length,1);const user=users[0];assert.equal(user.enabled,true);
+ assert.match(user.id,/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+ const g='fdw-customer-'+user.id;
+ await call('/admin/realms/fdw-local/groups',{method:'POST',token:admin,json:{name:g}});
+ const groups=await call('/admin/realms/fdw-local/groups?search='+g,{token:admin});
+ const [exact,...rest]=groups.filter(x=>x.path==='/'+g);
+ assert.ok(exact?.id);assert.equal(rest.length,0);
+ await call('/admin/realms/fdw-local/users/'+user.id+'/groups/'+exact.id,{method:'PUT',token:admin});
+ const current=await call('/admin/realms/fdw-local/users/'+user.id+'/groups',{token:admin});
+ assert.ok(current.some(x=>x.id===exact.id&&x.path==='/'+g));
+ writeFileSync(process.argv[2],JSON.stringify({...cfg,subjects:{},site:{...cfg.site,subject:user.id}}),{mode:0o600});
+ console.log('ISOLATED_CUSTOMER_OIDC_MEMBERSHIP_READY_NO_ADMIN_GRANT');
+ process.exit(0);
+}
 // B1 needs actual manager identity only. Never launch ADR or reopen science.
 if(process.env.FOP_B1_NATIVE_TEST_ONLY==='1'&&process.env.GITHUB_REPOSITORY==='liyongshang44-max/farm-decision-workspace'&&process.env.GITHUB_HEAD_REF==='acceptance/fop01b-native-b1-private'){
  assert.ok(cfg.site);
