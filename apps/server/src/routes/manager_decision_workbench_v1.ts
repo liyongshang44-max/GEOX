@@ -652,7 +652,7 @@ readProductionEvidence:async(a,p,cutoff,selection,mode)=>{
      const candidate=sourceBoundTemplates.find(t=>t.measure.kind==="SOWING"&&t.binding.science_candidate_id===id);
      if(!candidate)return null;
      const comparison=resourceComparison({program_fact_id:p.fact_id,production_measure:candidate.measure,
-       production_measure_summary:summarizeProductionMeasureV1(candidate.measure),production_source_binding:candidate.binding,declared_work_window:window});
+       production_measure_summary:summarizeProductionMeasureV1(candidate.measure,candidate.seed_requirement_seeds),production_source_binding:candidate.binding,declared_work_window:window});
      if(!comparison?.seed_comparison)return null;
      return {basis_fact_id:candidate.binding.basis_fact_id,resource_source_fact_id:comparison.source_fact_id,
        window,window_semantics:"SAVED_WORK_DATES_SCENARIO_ONLY",seed_comparison:comparison.seed_comparison,action_authority:false};
