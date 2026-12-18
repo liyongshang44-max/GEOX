@@ -1,5 +1,5 @@
 import {createHash} from "node:crypto";
-import {computeManagerProductionScienceReferenceV1} from "./manager-production-science-reference-v1.mjs";
+import {computeManagerProductionScienceReferenceV1,reconstructManagerHistoricalNminReferenceV1} from "./manager-production-science-reference-v1.mjs";
 import test from 'node:test';
 import {parseSoilCsv,header as soilCsvHeader} from '../field/soil_csv_p2_v1.ts';
 import assert from 'node:assert/strict';
@@ -196,4 +196,28 @@ test('Manager nitrogen: invalid source versions cannot select historical arithme
   check({},{depth_bottom_cm:90},'NMIN_INPUT_NOT_APPLICABLE');
   check({source_method_crosswalk_status:'VERIFIED'},{},'NMIN_METHOD_CROSSWALK_NOT_ESTABLISHED');
  }
+});
+
+test('historical Nmin reconstruction preserves the old result but never changes current eligibility',()=>{
+ const season_id='n-replay',crop_code='CORN',product_type='GRAIN_MAIZE';
+ const canon=v=>v===null||typeof v!=='object'?JSON.stringify(v):Array.isArray(v)?'['+v.map(canon).join(',')+']':'{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+canon(v[k])).join(',')+'}';
+ const digest=v=>createHash('sha256').update(canon(v)).digest('hex');
+ const program={source:'manager/field-program/v1',fact_id:'historical-fact',occurred_at:issued_at,payload:{...scope,season_id,program_id:'historical-program',crop_code,status:'DRAFT',targets:{planned_area_ha:10}}};
+ const body={scope,program_id:program.payload.program_id,program_fact_id:program.fact_id,season_id,crop_code,product_type,decision_cutoff:issued_at,test_only:true,action_authority:false,semantics:'MANAGER_DECLARED_INPUT_TRACE_ONLY'};
+ const evidence={...body,input_sha256:digest(body)};
+ const record=(id,x)=>({scope,season_id,fact_id:id,issued_at,content_sha256:digest(x),...x});
+ const nitrogen={
+  site:record('site',{region:'NL',reference_applicability:'MAIZE_BROADCAST_REFERENCE_CONFIRMED',source_catalog_version:'UNKNOWN'}),
+  soil:record('soil',{analyte:'NMIN_N',unit:'kg_N/ha',value:40,depth_top_cm:0,depth_bottom_cm:30,sampled_at:issued_at,timing_support:'SHORTLY_BEFORE_SOWING',representative:true}),
+  stage:record('stage',{phase:'PRE_SOWING'}),history:record('history',{prior_slurry_m3_ha_year:50,representative_history:true}),
+  credits:record('credits',{basis:'BROADCAST_EQUIVALENT_EFFECTIVE_N_KG_HA',complete:true,excludes_sampled_n:true,residual_n_kg_ha:10,other_committed_effective_n_kg_ha:20})
+ };
+ const current=computeManagerProductionScienceReferenceV1(program,evidence,{nitrogen});
+ const historical=reconstructManagerHistoricalNminReferenceV1(program,evidence,{nitrogen});
+ assert.equal(historical.results.nitrogen.candidate.effective_n_kg_ha,110);
+ assert.equal(historical.results.nitrogen.action_authority,false);
+ assert.equal(current.results.nitrogen.reason,'NMIN_CATALOG_VERSION_REQUIRED');
+ assert.equal(current.candidates.some(x=>x.source==='nitrogen'),false);
+ assert.notEqual(digest(historical),digest(current));
+ assert.deepEqual(computeManagerProductionScienceReferenceV1(program,evidence,{nitrogen}),current);
 });

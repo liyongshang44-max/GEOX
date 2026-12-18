@@ -314,6 +314,35 @@ test('exact field weather refresh reuses provider, bounds requests, fails closed
  now+=60001;fail=false;assert.equal((await reader.read()).past.length,24);assert.equal(calls,3);
 });
 
+test('free personal weather reads two distinct saved fields without loading or sending a key',async()=>{
+ const {createExactFieldWeatherRefreshV1}=await import('../../services/weather_provider_v1.js');
+ const hour=3600000, now=Date.parse('2026-12-17T08:10:00Z'), t=Math.floor(now/hour)*hour;
+ const make=(field_id:string,longitude:number,updated_ts_ms:string)=>{
+  const geometry={type:'Polygon',coordinates:[[[longitude,51],[longitude+0.001,51],[longitude+0.001,51.001],[longitude,51.001],[longitude,51]]]};
+  return {tenant_id:'fixture',project_id:'fixture',group_id:'fixture',field_id,geometry,updated_ts_ms,boundary_sha256:digest({geometry,updated_ts_ms})};
+ };
+ const fields=[make('free-field-a',4,'1'),make('free-field-b',5,'2')];
+ const current=new Map(fields.map(b=>[b.field_id,b.boundary_sha256]));
+ const requests:URL[]=[];
+ const fetcher:typeof fetch=async(input,init)=>{
+  const url=new URL(String(input));requests.push(url);
+  assert.equal(url.origin,'https://api.open-meteo.com');assert.equal(url.pathname,'/v1/forecast');
+  assert.equal(url.searchParams.has('apikey'),false);assert.equal(init?.redirect,'error');
+  const time=Array.from({length:49},(_,i)=>new Date(t+(i-23)*hour).toISOString().slice(0,16));
+  const temperature=Number(url.searchParams.get('longitude'))<5?12:21;
+  return new Response(JSON.stringify({utc_offset_seconds:0,hourly_units:{temperature_2m:'°C',precipitation:'mm',et0_fao_evapotranspiration:'mm'},hourly:{time,temperature_2m:time.map(()=>temperature),precipitation:time.map(()=>0),et0_fao_evapotranspiration:time.map(()=>null)}}));
+ };
+ const ports={assertCurrent:(b:{field_id:string;boundary_sha256:string})=>{if(current.get(b.field_id)!==b.boundary_sha256)throw Error('NOT_CURRENT');},nonCommercialTestOnly:true,loadApiKey:()=>{throw Error('FREE_PATH_MUST_NOT_LOAD_A_KEY');},fetcher,clock:()=>now};
+ const readers=fields.map(b=>createExactFieldWeatherRefreshV1(b,ports));
+ const [a,b]=await Promise.all(readers.map(r=>r.read()));
+ assert.equal(requests.length,2);assert.notEqual(a.location.longitude,b.location.longitude);
+ assert.equal(a.future[0].temperature_c,12);assert.equal(b.future[0].temperature_c,21);
+ assert.equal(a.provider_issue_time,null);assert.equal(b.semantics,'MODEL_GRID_ESTIMATES_NOT_FIELD_OBSERVATIONS');
+ await readers[0].read();assert.equal(requests.length,2);
+ current.delete(fields[0].field_id);await assert.rejects(readers[0].read(),/NOT_CURRENT/);
+ assert.equal((await readers[1].read()).future[0].temperature_c,21);assert.equal(requests.length,2);
+});
+
 // Run existing offline S2 fixtures through this existing R1 test entry; no additional workflow.
 import '../../services/cdse_s2_field_reference_v1.test.js';
 import '../../services/cdse_s2_incremental_v1.test.js';

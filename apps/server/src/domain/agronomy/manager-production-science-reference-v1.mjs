@@ -2,6 +2,7 @@ import {createHash} from 'node:crypto';
 import {evaluateNlGrainMaizeSowingV1} from './nl-grain-maize-sowing-v1.mjs';
 import {evaluateMaizeIrrigationReferenceV1} from './maize-irrigation-reference-v1.mjs';
 import {evaluateNlMaizeNReferenceV1} from './nl-maize-n-reference-v1.mjs';
+import {evaluateNlMaizeNReferenceV1 as evaluateHistoricalNmin} from './nl-maize-n-reference-historical-evaluator-v1.mjs';
 import {cbgvTable36Pin,evaluateNlMaizePKReferenceV1} from './nl-maize-pk-reference-v1.mjs';
 import {GEOX_PRODUCTION_KNOWLEDGE_CATALOG_VERSION,GEOX_PRODUCTION_KNOWLEDGE_CATALOG_VERSION_V2,resolveGeoxProductionKnowledgeV1,resolveGeoxProductionKnowledgeV2} from './manager-production-science-source-catalog-v1.mjs';
 const canonical=v=>v===null||typeof v!=='object'?JSON.stringify(v):Array.isArray(v)?'['+v.map(canonical).join(',')+']':'{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+canonical(v[k])).join(',')+'}';
@@ -25,11 +26,19 @@ export function resolveManagerTable36Pin(site,crop_code,product_type){
 }
 
 export function computeManagerProductionScienceReferenceV1(program,evidence,inputs,tablePin=null){
+ return compute(program,evidence,inputs,tablePin,evaluateNlMaizeNReferenceV1);
+}
+// Exact old-result reconstruction only; accepted exclusively after matching
+// the original persisted envelope digest, not as a current recommendation.
+export function reconstructManagerHistoricalNminReferenceV1(program,evidence,inputs,tablePin=null){
+ return compute(program,evidence,inputs,tablePin,evaluateHistoricalNmin);
+}
+function compute(program,evidence,inputs,tablePin,evaluateN){
  const common={test_only:true,program,evidence};
  const s=inputs?.sowing??{},n=inputs?.nitrogen??{},pk=inputs?.phosphorus_potassium??{},i=inputs?.irrigation??{};
  const results={
   sowing:evaluateNlGrainMaizeSowingV1({...s,...common}),
-  nitrogen:evaluateNlMaizeNReferenceV1({...n,...common}),
+  nitrogen:evaluateN({...n,...common}),
   phosphorus_potassium:evaluateNlMaizePKReferenceV1({...pk,...common},tablePin),
   irrigation:evaluateMaizeIrrigationReferenceV1({test_only:true,program,scope:i.scope,decision_cutoff:evidence.decision_cutoff,context:i.context})
  };

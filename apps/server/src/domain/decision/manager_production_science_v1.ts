@@ -1,6 +1,6 @@
 // Consume ADR's byte-identical TEST_ONLY references. This module owns no
 // field applicability, source permission, model calibration or dispatch.
-import {computeManagerProductionScienceReferenceV1,resolveManagerTable36Pin} from "../agronomy/manager-production-science-reference-v1.mjs";
+import {computeManagerProductionScienceReferenceV1,reconstructManagerHistoricalNminReferenceV1,resolveManagerTable36Pin} from "../agronomy/manager-production-science-reference-v1.mjs";
 import {resolveGeoxNminMethodProfileV1} from "../agronomy/nl-maize-n-method-profiles-v1.mjs";
 import {digest} from "../field/soil_csv_p2_v1.js";
 import type {ManagerSoilReportReaderV1,ManagerSoilReportSelectionV1,ManagerConfirmedSoilReportRowV1} from "../field/manager_confirmed_soil_report_v1.js";
@@ -159,7 +159,7 @@ export function withDeclaredSoilScienceReaderV1(reader:ProductionScienceReaderV1
  };
 }
 
-export async function evaluateProductionScienceV1(a:ManagerAuthorityV1,p:ProgramFactV1,evidence:unknown,trace:unknown,reader?:ProductionScienceReaderV1,retained?:{selection:ScienceSourceSelectionV1|null;input_sha256:string;regional_soil_context?:RecordValue;regional_soil_context_sha256?:string},mode:"CAPTURE"|"REPLAY"|"CURRENT"=retained?"REPLAY":"CAPTURE"){
+export async function evaluateProductionScienceV1(a:ManagerAuthorityV1,p:ProgramFactV1,evidence:unknown,trace:unknown,reader?:ProductionScienceReaderV1,retained?:{selection:ScienceSourceSelectionV1|null;input_sha256:string;regional_soil_context?:RecordValue;regional_soil_context_sha256?:string;result_sha256?:string},mode:"CAPTURE"|"REPLAY"|"CURRENT"=retained?"REPLAY":"CAPTURE",onHistoricalNmin?:()=>void){
  // Never replace an old missing-source snapshot with a new source on replay.
  // A publication pin belongs to Basis, not to the external field-data reader.
  const publicationRole="adr.cbgv.table36";
@@ -193,7 +193,16 @@ export async function evaluateProductionScienceV1(a:ManagerAuthorityV1,p:Program
  // SoilGrids object is persisted as a model-only context, never as an input
  // parameter or a substitute for measured root-zone support.
  const {regional_soil_context:regionalSoilContext,...agronomyInputs}=inputs;
- const result=computeManagerProductionScienceReferenceV1(p,e,{...agronomyInputs,irrigation:agronomyInputs.irrigation??{scope:mcft?.scope,context:null}},tablePin);
+ const exactAgronomyInputs={...agronomyInputs,irrigation:agronomyInputs.irrigation??{scope:mcft?.scope,context:null}};
+ let result=computeManagerProductionScienceReferenceV1(p,e,exactAgronomyInputs,tablePin);
+ // All source, scope, selection and original input digest checks above already
+ // passed. Only read-only Basis replay may try the pinned previous Nmin evaluator.
+ if(mode==="REPLAY"&&onHistoricalNmin&&typeof retained?.result_sha256==="string"&&digest(result)!==retained.result_sha256){
+  const historical=reconstructManagerHistoricalNminReferenceV1(p,e,exactAgronomyInputs,tablePin);
+  if(digest(historical)===retained.result_sha256&&digest(historical.results.nitrogen)!==digest(result.results.nitrogen)){
+   result=historical;onHistoricalNmin();
+  }
+ }
  const saved={selection,input_sha256,result,result_sha256:digest(result),
   ...(regionalSoilContext?{regional_soil_context:regionalSoilContext,regional_soil_context_sha256:digest(regionalSoilContext)}:{})};
  resolved?.assertCurrent();
