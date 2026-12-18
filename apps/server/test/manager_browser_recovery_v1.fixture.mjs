@@ -279,6 +279,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     await plan.getByRole('button',{name:'刷新生产方案',exact:true}).click();
     const measures=plan.getByRole('region',{name:'已保存生产措施与反馈',exact:true});
     await measures.getByText(/实际缺口 200000 粒/).waitFor();
+    assert.equal(await measures.getByRole('button',{name:'按已确认库存调整原播种工作',exact:true}).count(),0);
     await farmGo('资源资产');
     const card=resources.getByRole('article').filter({hasText:'TEST_ONLY second farm seed stock'});
     await card.getByRole('button',{name:'更正资源',exact:true}).click();
@@ -304,15 +305,22 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     assert.equal(after.inventory_evidence.version,'stock-v2');
     await measures.getByText(/实际缺口 0 粒/).waitFor();
     await measures.getByText(/资源版本核对：资源资料版本已变化/).waitFor();
-    // Create the explicit declared successor via the existing route, not by
-    // relabelling a planning-only scientific template as a numeric recommendation.
-    const nextWork=await declare(nextStock.fact_id,'2040-04-17','TEST_ONLY manager reviewed stock and moved intended work date');
+    const original=measures.getByRole('article').filter({hasText:/资源版本核对：资源资料版本已变化/});
+    await original.getByRole('button',{name:'按已确认库存调整原播种工作',exact:true}).click();
+    const adjustment=original.getByRole('region',{name:'调整原播种工作',exact:true});
+    const saveAdjustment=adjustment.getByRole('button',{name:'保存调整后的工作草案',exact:true});
+    assert.equal(await saveAdjustment.isEnabled(),false);
+    await adjustment.getByLabel('调整后开始日期',{exact:true}).fill('2040-04-17');
+    await adjustment.getByLabel('调整后结束日期',{exact:true}).fill('2040-04-17');
+    const nextWork=await receive('POST',measurePath,()=>saveAdjustment.click());
+    await adjustment.waitFor({state:'hidden'});
+    assert.deepEqual(nextWork.draft.production_measure,firstWork.draft.production_measure);
+    assert.deepEqual(nextWork.draft.declared_work_window,{start_date:'2040-04-17',end_date:'2040-04-17'});
     assert.notEqual(nextWork.fact_id,firstWork.fact_id);
     assert.equal(nextWork.draft.resource_source_fact_id,nextStock.fact_id);
     assert.equal(nextWork.draft.program_fact_id,baseline.fact_id);
     assert.equal(nextWork.draft.action_authority,false);
     await plan.getByRole('button',{name:'刷新生产方案',exact:true}).click();
-    const original=measures.getByRole('article').filter({hasText:/资源版本核对：资源资料版本已变化/});
     await original.getByRole('button',{name:'记录经理反馈与后继措施',exact:true}).click();
     await original.getByLabel('后继生产措施',{exact:true}).selectOption(nextWork.fact_id);
     await original.getByLabel('反馈处理方式',{exact:true}).selectOption('REVISE');
@@ -338,7 +346,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     assert.equal(await status(fields+'/'+joint.r2.firstField+'/programs/'+joint.r2.firstProgram),403);
     assert.deepEqual(writes,[]);
     page.off('request',readOnlyWatch);
-    console.log('PASS PRODUCT_SECOND_CUSTOMER_STOCK_CHANGE_WORK_FEEDBACK_RELOGIN_TEST_ONLY',JSON.stringify({season_id:saved.payload.season_id,program_id:baseline.payload.program_id,original_program_version:saved.fact_id,program_version_before_inventory:baseline.fact_id,program_version_after_feedback:baseline.fact_id,stock_versions:[inventory.fact_id,nextStock.fact_id],demand:1000000,net_stock:[800000,1200000],gaps:[200000,0],work_versions:[firstWork.fact_id,nextWork.fact_id],feedback_id:confirmed.fact_id??confirmed.feedback.fact_id??null,work_creation:'NATIVE_DECLARED_TEST_FIXTURE',manager_feedback:'BROWSER_CONFIRMATION',program_revised_by_inventory:false,execution:'NOT_ESTABLISHED'}));
+    console.log('PASS PRODUCT_SECOND_CUSTOMER_STOCK_CHANGE_WORK_FEEDBACK_RELOGIN_TEST_ONLY',JSON.stringify({season_id:saved.payload.season_id,program_id:baseline.payload.program_id,original_program_version:saved.fact_id,program_version_before_inventory:baseline.fact_id,program_version_after_feedback:baseline.fact_id,stock_versions:[inventory.fact_id,nextStock.fact_id],demand:1000000,net_stock:[800000,1200000],gaps:[200000,0],work_versions:[firstWork.fact_id,nextWork.fact_id],feedback_id:confirmed.fact_id??confirmed.feedback.fact_id??null,first_work_creation:'NATIVE_DECLARED_TEST_FIXTURE',successor_work_creation:'BROWSER_CONFIRMATION',manager_feedback:'BROWSER_CONFIRMATION',program_revised_by_inventory:false,execution:'NOT_ESTABLISHED'}));
     return {season:saved.payload.season_id,version:saved.fact_id,baseline:baseline.fact_id,stock:inventory.fact_id,nextStock:nextStock.fact_id};
    }
    await begin();
