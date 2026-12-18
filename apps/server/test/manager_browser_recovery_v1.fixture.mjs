@@ -512,9 +512,9 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     assert.notEqual(correctedBasis.fact_id,captured.fact_id);
     const newScientific=correctedBasis.basis.manager_production_science.result.candidates.find(x=>x.candidate_id==='SOWING_REFERENCE');
     assert.equal(newScientific.measure.seed_rate_seeds_per_ha,92500);
-    const label=sowWorks.getByText(/新候选按原工作日期 2041-04-17/);
-    await label.waitFor();
-    assert.match(await label.innerText(),/需求 1,850,000 粒；实际可用 1,800,000 粒；实际缺口 50,000 粒/);
+    const updatedSowingStockLabel=sowWorks.getByText(/新候选按原工作日期 2041-04-17/);
+    await updatedSowingStockLabel.waitFor();
+    assert.match(await updatedSowingStockLabel.innerText(),/需求 1,850,000 粒；实际可用 1,800,000 粒；实际缺口 50,000 粒/);
     const preSave=await getSowPlan(),priorWork=preSave.production_measures.find(w=>w.fact_id===sowNext.fact_id);
     assert.equal(preSave.production_measures.length,2);
     assert.equal(priorWork.basis_fact_id,captured.fact_id);
