@@ -426,7 +426,7 @@ try{
       assert.deepEqual(before.json().item.programs,[]);
       assert.deepEqual(before.json().item.seasons,[]);
      },enableInventory:()=>{
-      for(const action of ['READ_SHARED_RESOURCES','WRITE_SHARED_RESOURCES','READ_PRODUCTION_INPUTS','WRITE_PRODUCTION_INPUTS','READ_DECISION_BASIS','CAPTURE_DECISION_BASIS'] as const)allowed.add(action);
+      for(const action of ['READ_SHARED_RESOURCES','WRITE_SHARED_RESOURCES','READ_PRODUCTION_INPUTS','WRITE_PRODUCTION_INPUTS','READ_DECISION_BASIS','CAPTURE_DECISION_BASIS','READ_SOIL_DOCUMENT'] as const)allowed.add(action);
      }}},undefined);
     const plans=(await callB('GET',listB)).json().item.programs;
     assert.equal(plans.length,1);
