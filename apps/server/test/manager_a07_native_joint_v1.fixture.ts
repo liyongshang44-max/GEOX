@@ -431,7 +431,7 @@ try{
    const callB=(method:'POST'|'GET',url:string,payload?:any)=>second.inject({method,url,headers:{authorization:'Bearer fixture-second'},...(payload?{payload}:{})});
    try{
     const listB=rootB+'/programs',listA=w1Root+'/programs';
-    const {season,version,baseline,stock,nextStock,firstSowingProgram,sowStocks,fertilizerAsset}=await exerciseManagerBrowserRecovery(second,fieldB,rootB+'/decision-bases',{r2:{secondCustomer:true,
+    const {season,version,baseline,stock,nextStock,firstSowingProgram,sowStocks,fertilizerAsset,personnelAsset}=await exerciseManagerBrowserRecovery(second,fieldB,rootB+'/decision-bases',{r2:{secondCustomer:true,
      firstField:w1BrowserField,firstProgram:w1.program.payload.program_id,
      registered:async()=>{
       allowed.delete('CREATE_FIELD');
@@ -471,8 +471,8 @@ try{
     assert.ok(Array.isArray(sowStocks)&&sowStocks.length===2);
     assert.ok(fertilizerAsset&&!sowStocks.includes(fertilizerAsset));
     assert.equal(stocks.current.fact_id,fertilizerAsset);
-    assert.equal(stocks.current.previous_fact_id,sowStocks[1]);
-    assert.deepEqual(stocks.versions.map((x:any)=>x.fact_id),[stock,nextStock,...sowStocks,fertilizerAsset]);
+    assert.equal(stocks.current.previous_fact_id,personnelAsset);
+    assert.deepEqual(stocks.versions.map((x:any)=>x.fact_id),[stock,nextStock,...sowStocks,personnelAsset,fertilizerAsset]);
     // Verify the exact superseded seed ledger, not the later fertilizer fact.
     // The authorized GET above verifies the complete stored chain and scopes.
     const priorSeed=(await admin.query("SELECT record_json->'payload' AS p FROM public.facts WHERE fact_id=$1 AND source='manager/shared-resource-inputs/v1' AND record_json->>'type'='manager_shared_resource_inputs_v1' AND record_json#>>'{payload,tenant_id}'='p6_second_t' AND record_json#>>'{payload,project_id}'='p6_second_p' AND record_json#>>'{payload,group_id}'='p6_second_g' AND record_json#>>'{payload,field_id}'=$2",[sowStocks[1],fieldB])).rows;
@@ -488,7 +488,10 @@ try{
     const latestRows=stocks.current.intent.resources;
     assert.deepEqual(latestRows.filter((x:any)=>seedIntent.resources.some((y:any)=>y.resource_id===x.resource_id)),seedIntent.resources);
     assert.deepEqual(stocks.implementation_inputs.resources.find((x:any)=>x.resource_id===retainedSeed.resource_id).actual_available_quantity,{quantity:1800000,unit:'seed'});
-    const fertilizerRows=latestRows.filter((x:any)=>!seedIntent.resources.some((y:any)=>y.resource_id===x.resource_id));
+    const addedRows=latestRows.filter((x:any)=>!seedIntent.resources.some((y:any)=>y.resource_id===x.resource_id));
+    assert.deepEqual(addedRows.map((x:any)=>x.kind),['PERSONNEL','STOCK']);
+    assert.equal(addedRows[0].declared_commitments.length,1);
+    const fertilizerRows=addedRows.filter((x:any)=>x.kind==='STOCK');
     assert.equal(fertilizerRows.length,1);
     assert.equal(fertilizerRows[0].fertilizer_balance.version,'fert-browser-v1');
     assert.deepEqual(stocks.implementation_inputs.resources.find((x:any)=>x.resource_id===fertilizerRows[0].resource_id).actual_available_quantity,{quantity:300,unit:'kg'});
