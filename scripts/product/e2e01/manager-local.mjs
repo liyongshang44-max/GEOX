@@ -31,6 +31,9 @@ import {evaluatePreseasonSoilAcidityV1} from '../../../apps/server/src/domain/ag
 const must=(v,c)=>{if(!v)throw Error(c)};
 const root=resolve(process.cwd());
 const cfg=JSON.parse(readFileSync(process.env.GEOX_E2E01_CONFIG,'utf8'));
+// Do not silently accept a customer ADR edge before the native organization grant
+// and single-writer backend are installed in this launcher.
+must(!Object.hasOwn(cfg,'r2CustomerAdrSourceGateway'),'CUSTOMER_ADR_LAUNCHER_NATIVE_ORG_BACKEND_REQUIRED');
 const kit=resolve(cfg.fdwKit), policyPath=resolve(cfg.ownerPolicy);
 const r2=cfg.r2DecisionWorkbench==='TEST_ONLY';
 must(cfg.r2DecisionWorkbench===undefined||r2,'R2_MODE_INVALID');
