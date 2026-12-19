@@ -24,7 +24,7 @@ const root=resolve(process.env.ADR_NATIVE_SOURCE);
 assert.equal(execFileSync('git',['-C',root,'rev-parse','HEAD'],{encoding:'utf8'}).trim(),'7d117444db876f901eff83a6add8fee4025371ec');
 assert.equal(execFileSync('git',['-C',root,'status','--porcelain','--untracked-files=no'],{encoding:'utf8'}).trim(),'');
 const {issueNativeFdWOriginalFixture}=await import(pathToFileURL(join(root,'acceptance/source-materialization/fdw-exact-native-issuer.fixture.mjs')).href);
-const dir=await mkdtemp(join(tmpdir(),'geox-actual-manager-')), originalUtf8='GEOX isolated acceptance synthetic original';
+const dir=await mkdtemp(join(tmpdir(),'geox-actual-manager-')), originalUtf8=JSON.stringify({schema:'GEOX_SOWING_PARAMETER_ROW_V1',source:'ISOLATED-FIXTURE'});
 const workspaceCfg={subject:profile.subject,fdwKit:dir,ownerPolicy:join(dir,'policy.json'),r2DecisionWorkbench:'TEST_ONLY',
  customerWorkspace:'TEST_ONLY',writeAdmitted:true,r2CustomerAdrSourceGateway:{mode:'TEST_ONLY',field_id:profile.field_id,
  route_approval_ref:'isolated-source-gateway',valid_until:until,slots:[slotId]}};
@@ -78,6 +78,10 @@ try{
  assert.ok(issued,'ACTUAL_NATIVE_TEST_GRANT_REQUIRED');
  console.log('ISOLATED_ACTUAL_MANAGER_NATIVE_GRANT_READY');
  const uploaded=await actual.request('POST',path,{original_utf8:originalUtf8});
+ if(uploaded.statusCode!==201){
+  const status=[400,401,403,404,409,413,415,429,500,502,503].includes(uploaded.statusCode)?uploaded.statusCode:'OTHER';
+  console.log('HOLD_ISOLATED_ACTUAL_MANAGER_UPLOAD_HTTP_'+status);
+ }
  assert.equal(uploaded.statusCode,201);
  assert.equal(uploaded.json().scientificUse,'NOT_GRANTED_BY_INTAKE');
  console.log('ISOLATED_ACTUAL_MANAGER_ORIGINAL_PERSISTED');
