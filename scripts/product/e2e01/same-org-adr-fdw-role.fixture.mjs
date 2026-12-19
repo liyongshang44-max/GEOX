@@ -18,7 +18,7 @@ export function createSameOrgAdrFdwRoleFixtureV1({mode,verifyFdwMembership,readA
   for(const r of directory.rows){
    if(!exactKeys(r,keys)||!['ACTIVE','REVOKED'].includes(r.status)||r.issuer!==q.issuer||!label(r.subject)||
     !validRef(r.organizationRef,r.issuer)||!validRef(r.tenantRef,r.issuer)||!validRef(r.membershipRef,r.issuer)||
-    !eq(r.organizationRef,q.organizationRef)||!eq(r.tenantRef,q.tenantRef)||operationRole.get(r.operation)!==r.role||
+    !eq(r.organizationRef,q.organizationRef)||!eq(r.tenantRef,q.tenantRef)||!operationRole.has(r.operation)||operationRole.get(r.operation)!==r.role||
     !label(r.scopeKey)||!label(r.approvalRef)||!Number.isSafeInteger(r.revision)||r.revision<1||
     !(date(r.validFrom)<date(r.validUntil)))return null;
    const identity=JSON.stringify([r.issuer,r.subject]), key=JSON.stringify([identity,r.operation,r.scopeKey]);
@@ -43,7 +43,7 @@ export function createSameOrgAdrFdwRoleFixtureV1({mode,verifyFdwMembership,readA
     !Number.isFinite(now)||!(now<date(a.valid_until)))return null;
    const before=select(beforeDirectory,q,a,now),after=select(structuredClone(readApprovedDirectory()),q,a,now);
    if(!before||!after||!eq(before,after))return null;
-   return Object.freeze({mode:'TEST_ONLY',issuer:a.issuer,subject:a.subject,organizationRef:q.organizationRef,tenantRef:q.tenantRef,
+   return Object.freeze({mode:'TEST_ONLY',issuer:a.issuer,subject:a.subject,organizationRef:Object.freeze(q.organizationRef),tenantRef:Object.freeze(q.tenantRef),
     role:after.row.role,operation:q.operation,scopeKey:q.scopeKey,approvalRef:after.row.approvalRef,
     revision:after.row.revision,directoryRevision:after.directoryRevision,
     validUntil:new Date(Math.min(date(after.row.validUntil),date(a.valid_until))).toISOString()});
