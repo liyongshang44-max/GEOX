@@ -1,8 +1,13 @@
 // Disposable acceptance only; not a runtime authority issuer or customer directory.
+// In a live fixture, inject a trusted verifier that calls FDW formal credential
+// verification and authorization for the exact tenant/field/season; pass its
+// full freshly verified assertion, not an IdP role, caller claim, or fake row.
+// An approval directory cannot mint membership, and cannot replace that path.
 import {isDeepStrictEqual as eq} from 'node:util';
 const operationRole=new Map([
  ['INTAKE_ORIGINAL','UPLOAD_ADMIN'],['READ_ORIGINAL','UPLOAD_ADMIN'],
- ['REVIEW_ORIGINAL','NATIVE_REVIEWER'],['USE_REVIEWED_IN_PLAN','MANAGER']
+ ['REVIEW_ORIGINAL','NATIVE_REVIEWER'],['APPROVE_ORIGINAL_QUALIFICATION','NATIVE_APPROVER'],
+ ['USE_REVIEWED_IN_PLAN','MANAGER']
 ]);
 const label=v=>typeof v==='string'&&/^[A-Za-z0-9._:-]{1,192}$/.test(v);
 const date=v=>typeof v==='string'&&Number.isFinite(Date.parse(v))&&new Date(v).toISOString()===v?Date.parse(v):NaN;
