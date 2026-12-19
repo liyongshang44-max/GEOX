@@ -6,7 +6,7 @@
 import {isDeepStrictEqual as eq} from 'node:util';
 const operationRole=new Map([
  ['INTAKE_ORIGINAL','UPLOAD_ADMIN'],['READ_ORIGINAL','UPLOAD_ADMIN'],
- ['REVIEW_ORIGINAL','NATIVE_REVIEWER'],['APPROVE_ORIGINAL_QUALIFICATION','NATIVE_APPROVER'],
+ ['SOURCE_FAITHFUL_REVIEW','NATIVE_REVIEWER'],['QUALIFICATION_APPROVAL','NATIVE_APPROVER'],
  ['USE_REVIEWED_IN_PLAN','MANAGER']
 ]);
 const label=v=>typeof v==='string'&&/^[A-Za-z0-9._:-]{1,192}$/.test(v);
