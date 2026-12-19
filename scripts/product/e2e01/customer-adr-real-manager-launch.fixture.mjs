@@ -1,5 +1,6 @@
 // Disposable private CI. Browser gateway delegates to actual manager-local listener.
 import assert from 'node:assert/strict';
+import {isDeepStrictEqual} from 'node:util';
 import {readFile,writeFile,mkdtemp,mkdir,rm} from 'node:fs/promises';
 import {execFileSync} from 'node:child_process';
 import {join,resolve} from 'node:path';
@@ -30,8 +31,8 @@ const workspaceCfg={subject:profile.subject,fdwKit:dir,ownerPolicy:join(dir,'pol
 const actual=await prepareRealManagerIdentity(cfg,{r2:true,customerAdrWorkspace:{config:workspaceCfg,policy}});
 let issued,admin=false,launch=false;
 const verifiedSessions=new WeakSet();
-const sameApplicant=a=>a?.issuer===issuer&&a.subject===profile.subject&&a.organization_ref?.id===org&&
- a.canonical_tenant_ref?.id===profile.tenantRef.id&&a.membership_status==='ACTIVE';
+const sameApplicant=a=>a?.issuer===issuer&&a.subject===profile.subject&&isDeepStrictEqual(a.membership_ref,profile.membershipRef)&&
+ isDeepStrictEqual(a.canonical_tenant_ref,profile.tenantRef)&&a.principal_kind==='HUMAN'&&a.membership_status==='ACTIVE';
 const guarded=createCustomerAdrGuardedBackendV1({
  originalPort:{intakeOriginal(req){assert.ok(issued);return issued.port.intakeOriginal(req);},
   readbackOriginal(req){assert.ok(issued);return issued.port.readbackOriginal(req);}},
