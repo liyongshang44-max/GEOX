@@ -488,7 +488,10 @@ try{
     const latestRows=stocks.current.intent.resources;
     assert.deepEqual(latestRows.filter((x:any)=>seedIntent.resources.some((y:any)=>y.resource_id===x.resource_id)),seedIntent.resources);
     assert.deepEqual(stocks.implementation_inputs.resources.find((x:any)=>x.resource_id===retainedSeed.resource_id).actual_available_quantity,{quantity:1800000,unit:'seed'});
-    const fertilizerRows=latestRows.filter((x:any)=>!seedIntent.resources.some((y:any)=>y.resource_id===x.resource_id));
+    const addedRows=latestRows.filter((x:any)=>!seedIntent.resources.some((y:any)=>y.resource_id===x.resource_id));
+    assert.deepEqual(addedRows.map((x:any)=>x.kind),['PERSONNEL','STOCK']);
+    assert.equal(addedRows[0].declared_commitments.length,1);
+    const fertilizerRows=addedRows.filter((x:any)=>x.kind==='STOCK');
     assert.equal(fertilizerRows.length,1);
     assert.equal(fertilizerRows[0].fertilizer_balance.version,'fert-browser-v1');
     assert.deepEqual(stocks.implementation_inputs.resources.find((x:any)=>x.resource_id===fertilizerRows[0].resource_id).actual_available_quantity,{quantity:300,unit:'kg'});
