@@ -6,6 +6,9 @@ const args=process.argv.slice(3), observe=args.includes('--r1-observe'),verifyEx
 const customerArgs=args.filter(x=>x.startsWith('--customer-config='));
 if(customerArgs.length>1||customerArgs.length&&!r2)throw Error('CUSTOMER_GATEWAY_MODE_INVALID');
 const customerCfg=customerArgs.length?JSON.parse(readFileSync(resolve(customerArgs[0].slice('--customer-config='.length)),'utf8')):null;
+// Do not silently accept a customer ADR edge before the native organization grant
+// and single-writer backend are installed in this launcher.
+if(customerCfg&&Object.hasOwn(customerCfg,'r2CustomerAdrSourceGateway'))throw Error('CUSTOMER_ADR_LAUNCHER_NATIVE_ORG_BACKEND_REQUIRED');
 if(customerCfg&&(customerCfg.customerWorkspace!=='TEST_ONLY'||customerCfg.r2DecisionWorkbench!=='TEST_ONLY'))throw Error('CUSTOMER_GATEWAY_CONFIG_INVALID');
 const customer=customerCfg?customerWorkspaceProfile(JSON.parse(readFileSync(resolve(customerCfg.ownerPolicy),'utf8')),customerCfg.subject):null;
 if(observe&&r2||!process.argv[2]||new Set(args).size!==args.length||args.some(a=>!['--r1-observe','--r2-decide','--verify-existing'].includes(a)&&!a.startsWith('--customer-config=')))throw Error('GATEWAY_MODE_INVALID');
