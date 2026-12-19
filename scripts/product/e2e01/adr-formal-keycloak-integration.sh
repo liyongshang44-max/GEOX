@@ -8,8 +8,14 @@ if [[ "${GEOX_ACTUAL_ISOLATED_MANAGER:-}" == 1 ]]; then
      -n "${GEOX_TEST_PRODUCT_BOOTSTRAP_URL:-}" && -n "${FDW_ORIGINAL_SOURCE:-}" &&
      -n "${FDW_NATIVE_SOURCE:-}" && -n "${ADR_NATIVE_SOURCE:-}" ]]
 fi
+native_keycloak=${GEOX_ACTUAL_NATIVE_KEYCLOAK:-0}
+[[ "$native_keycloak" == 0 || "$native_keycloak" == 1 ]]
+if [[ "$native_keycloak" == 1 ]]; then
+  [[ "${GEOX_ACTUAL_ISOLATED_MANAGER:-}" == 1 ]]
+fi
+native_kc_pid=
 dir=$(mktemp -d)
-cleanup(){ docker rm -f geox-int-keycloak geox-int-keycloak-pg >/dev/null 2>&1 || true; docker network rm geox-int-keycloak-net >/dev/null 2>&1 || true; rm -rf "$dir"; }
+cleanup(){ if [[ -n "$native_kc_pid" ]]; then kill -TERM "$native_kc_pid" 2>/dev/null || true; wait "$native_kc_pid" 2>/dev/null || true; fi; docker rm -f geox-int-keycloak geox-int-keycloak-pg >/dev/null 2>&1 || true; docker network rm geox-int-keycloak-net >/dev/null 2>&1 || true; rm -rf "$dir"; }
 trap cleanup EXIT
 # Use a separate container network, temporary database and generated TLS key.
 chmod 755 "$dir"
@@ -35,7 +41,11 @@ writeFileSync(join(d,'pg.env'),'POSTGRES_DB=keycloak\nPOSTGRES_USER=keycloak\nPO
 writeFileSync(join(d,'kc.env'),'KC_BOOTSTRAP_ADMIN_USERNAME=integration-admin\nKC_BOOTSTRAP_ADMIN_PASSWORD='+admin+'\nKC_DB_PASSWORD='+pg+'\n',{mode:0o600});
 JS
 docker network create geox-int-keycloak-net >/dev/null
-docker run -d --name geox-int-keycloak-pg --network geox-int-keycloak-net --env-file "$dir/pg.env" postgres:18.6 >/dev/null
+if [[ "$native_keycloak" == 1 ]]; then
+  docker run -d --name geox-int-keycloak-pg --network geox-int-keycloak-net -p 127.0.0.1:15436:5432 --env-file "$dir/pg.env" postgres:18.6 >/dev/null
+else
+  docker run -d --name geox-int-keycloak-pg --network geox-int-keycloak-net --env-file "$dir/pg.env" postgres:18.6 >/dev/null
+fi
 # The initialization server listens on a Unix socket before the final TCP
 # server starts. Do not mistake that temporary server for Keycloak readiness.
 pg_ready=0
@@ -52,7 +62,26 @@ if [[ "$pg_ready" != 1 ]]; then
   exit 1
 fi
 echo ISOLATED_KEYCLOAK_PG_TCP_READY
-docker run -d --name geox-int-keycloak --network geox-int-keycloak-net -p 127.0.0.1:18443:8443 --env-file "$dir/kc.env" -v "$dir/tls.key:/opt/keycloak/conf/tls.key:ro" -v "$dir/tls.crt:/opt/keycloak/conf/tls.crt:ro" -v "$dir/fdw-local-realm.json:/opt/keycloak/data/import/fdw-local-realm.json:ro" quay.io/keycloak/keycloak:26.8.2 start --import-realm --hostname=https://auth.fdw.localhost:18443 --https-certificate-file=/opt/keycloak/conf/tls.crt --https-certificate-key-file=/opt/keycloak/conf/tls.key --http-enabled=false --db=postgres --db-url=jdbc:postgresql://geox-int-keycloak-pg:5432/keycloak --db-username=keycloak >/dev/null
+if [[ "$native_keycloak" == 1 ]]; then
+  # Official public release asset. No GitHub credentials are sent.
+  curl -fsSL --proto '=https' --proto-redir '=https' --max-time 180     'https://github.com/keycloak/keycloak/releases/download/26.8.2/keycloak-26.8.2.tar.gz' -o "$dir/keycloak.tar.gz"
+  printf '%s  %s\n' 'dd124787283918bc597628887168333465ee2a811a389e0003569e52be7e487f' "$dir/keycloak.tar.gz" | sha256sum -c --status
+  tar -xzf "$dir/keycloak.tar.gz" -C "$dir"
+  native_home="$dir/keycloak-26.8.2"
+  mkdir -p "$native_home/data/import"
+  install -m 0600 "$dir/fdw-local-realm.json" "$native_home/data/import/fdw-local-realm.json"
+  (
+    set +x
+    set -a
+    source "$dir/kc.env"
+    set +a
+    exec "$native_home/bin/kc.sh" start --import-realm --cache=local --hostname=https://auth.fdw.localhost:18443       --http-host=127.0.0.1 --https-port=18443 --http-management-host=127.0.0.1       --https-certificate-file="$dir/tls.crt" --https-certificate-key-file="$dir/tls.key" --http-enabled=false       --db=postgres --db-url=jdbc:postgresql://127.0.0.1:15436/keycloak --db-username=keycloak
+  ) >"$dir/native-keycloak.log" 2>&1 &
+  native_kc_pid=$!
+  echo ISOLATED_KEYCLOAK_OFFICIAL_NATIVE_STARTED
+else
+  docker run -d --name geox-int-keycloak --network geox-int-keycloak-net -p 127.0.0.1:18443:8443 --env-file "$dir/kc.env" -v "$dir/tls.key:/opt/keycloak/conf/tls.key:ro" -v "$dir/tls.crt:/opt/keycloak/conf/tls.crt:ro" -v "$dir/fdw-local-realm.json:/opt/keycloak/data/import/fdw-local-realm.json:ro" quay.io/keycloak/keycloak:26.8.2 start --import-realm --hostname=https://auth.fdw.localhost:18443 --https-certificate-file=/opt/keycloak/conf/tls.crt --https-certificate-key-file=/opt/keycloak/conf/tls.key --http-enabled=false --db=postgres --db-url=jdbc:postgresql://geox-int-keycloak-pg:5432/keycloak --db-username=keycloak >/dev/null
+fi
 ready=0
 curl_status=0
 for i in $(seq 1 120); do
@@ -74,7 +103,20 @@ if [[ "$ready" != 1 ]]; then
   esac
   echo HOLD_ISOLATED_KEYCLOAK_NOT_READY
   printf 'HOLD_ISOLATED_KEYCLOAK_PROBE_%s\n' "$probe"
-  for entry in KC:geox-int-keycloak IDP_PG:geox-int-keycloak-pg; do
+  if [[ "$native_keycloak" == 1 ]]; then
+    if kill -0 "$native_kc_pid" 2>/dev/null; then
+      echo HOLD_ISOLATED_KEYCLOAK_DIAG_NATIVE_RUNNING
+    else
+      native_exit=0
+      wait "$native_kc_pid" || native_exit=$?
+      native_kc_pid=
+      printf 'HOLD_ISOLATED_KEYCLOAK_DIAG_NATIVE_EXIT_%s\n' "$native_exit"
+    fi
+    services=(IDP_PG:geox-int-keycloak-pg)
+  else
+    services=(KC:geox-int-keycloak IDP_PG:geox-int-keycloak-pg)
+  fi
+  for entry in "${services[@]}"; do
     label=${entry%%:*}
     service=${entry#*:}
     report=$(docker inspect --format '{{.State.Status}} {{.State.ExitCode}} {{.State.OOMKilled}}' "$service" 2>/dev/null) || report=''
