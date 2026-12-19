@@ -19,6 +19,7 @@ import {qualifyAcceptedAdapter} from './fdw-adapter-binding.mjs';
 import {resolve,join,dirname} from 'node:path';
 import {createOwnerNativeScienceComposition} from './owner-native-science.mjs';
 import {pathToFileURL} from 'node:url';
+import {prepareCustomerAdrManagerEntry} from './customer-adr-local-admission.mjs';
 import {execFileSync} from 'node:child_process';
 import {ManagerAuthorityErrorV1} from '../../../apps/server/src/auth/manager_authority_v1.ts';
 import {ProgramHoldV1} from '../../../apps/server/src/domain/program/manager_field_program_v1.ts';
@@ -29,6 +30,8 @@ import {registerManagerPilotModuleV1} from '../../../apps/server/src/modules/pro
 import {managerRoute,createBodyAllowed,directory,validatePolicy,field,w123Field,deereField,w123ReferenceEnabled,historicalProductionAllowed,scope,tenant,issuer,hash,customerWorkspaceProfile,customerWorkspaceDirectory,customerWorkspaceRoute,customerWorkspaceCreateBodyAllowed,customerWorkspaceWeatherSelection,customerWorkspacePublicEnvironmentSelection,customerWorkspaceS2Selection,createCustomerProductionScienceReader} from './contract.mjs';
 import {evaluatePreseasonSoilAcidityV1} from '../../../apps/server/src/domain/agronomy/preseason-soil-acidity-v1.mjs';
 const must=(v,c)=>{if(!v)throw Error(c)};
+// Only a trusted in-process host may supply the native backend. The CLI never loads a backend from config.
+export async function startManagerLocal({customerAdrBackend}={}){
 const root=resolve(process.cwd());
 const cfg=JSON.parse(readFileSync(process.env.GEOX_E2E01_CONFIG,'utf8'));
 const kit=resolve(cfg.fdwKit), policyPath=resolve(cfg.ownerPolicy);
@@ -38,6 +41,7 @@ const independent=cfg.customerWorkspace==='TEST_ONLY';
 must(cfg.customerWorkspace===undefined||independent&&r2,'CUSTOMER_WORKSPACE_MODE_INVALID');
 const readPolicy=()=>JSON.parse(readFileSync(policyPath,'utf8'));
 const customer=independent?customerWorkspaceProfile(readPolicy(),cfg.subject):null;
+const customerAdr=prepareCustomerAdrManagerEntry({config:cfg,profile:customer,readPolicy,backend:customerAdrBackend});
 const activeTenant=customer?.tenantRef??tenant, activeScope=customer?.scope??scope;
 const fdw=JSON.parse(readFileSync(join(kit,'.local','runtime-config.json'),'utf8'));
 const expected='526138b81d35688b28c9184d665b6e972899a0c0';
@@ -70,7 +74,7 @@ must(!r2||formalArgs.length===0,'R2_FORMAL_RUN_EXCLUDED');
 const app=Fastify({logger:false,bodyLimit:100000,exposeHeadRoutes:false});
 app.addHook('onRequest',async(req,reply)=>{
  if(req.headers.host!=='127.0.0.1:14175')return reply.code(403).send({ok:false,error:'LOCAL_HOST_REQUIRED'});
- if(!(customer?customerWorkspaceRoute(req.method,req.raw.url,customer.field_id):managerRoute(req.method,req.raw.url,r2)))return reply.code(403).send({ok:false,error:'E2E01_ROUTE_OR_SCOPE_DENIED'});
+ if(!(customer?(customerWorkspaceRoute(req.method,req.raw.url,customer.field_id)||customerAdr.routeAllowed(req.method,req.raw.url)):managerRoute(req.method,req.raw.url,r2)))return reply.code(403).send({ok:false,error:'E2E01_ROUTE_OR_SCOPE_DENIED'});
 });
 app.addHook('preHandler',async(req,reply)=>{
  if(formal){
@@ -340,9 +344,12 @@ const independentScience=customer?createCustomerProductionScienceReader({
 let stopping=false,timer,poll,polling=false;
 async function shutdown(){if(stopping)return;stopping=true;clearTimeout(timer);clearInterval(poll);try{await app.close();if(formal)await formal.stop();await pool.end();process.exitCode=0;}catch{await pool.end().catch(()=>{});console.error('HOLD_FORMAL_STOP_RECONCILIATION_REQUIRED');process.exitCode=2;}}
 try{
- authority=customer?registerManagerPilotModuleV1(app,pool,{identity:ports.identity,issuer,canonicalTenantRef:activeTenant,...ports.grants,customerWorkspaceName:customer.farm_name,r2DecisionWorkbench:'TEST_ONLY',r2PassiveFieldWork:'TEST_ONLY',r2FieldWeather,r2RecordedContext,r2BasisSources:{select:()=>null,readProductionScienceInputs:independentScience}}):registerManagerPilotModuleV1(app,pool,{identity:ports.identity,issuer,canonicalTenantRef:tenant,...ports.grants,...formal?.composition,...(r2?{r2DecisionWorkbench:'TEST_ONLY',r2PassiveFieldWork:'TEST_ONLY',r2FieldImport:resolveDeereImport,r2RecordedContext,r2FieldWeather,ownerNativeScientific,r2BasisSources:{select:a=>a.field_id!==field?null:validatePolicy(readPolicy(),cfg.subject,r2).r2_decision_basis_sources??null,retained:a=>a.field_id!==field?[]:validatePolicy(readPolicy(),cfg.subject,r2).r2_retained_basis_sources??[],evaluateSoilAcidity:soilAcidity,w3ReferenceEnabled:w123Enabled,historicalProductionAllowed:(a,season)=>historicalProductionAllowed(validatePolicy(readPolicy(),cfg.subject,r2),a,season,cfg.subject)}}:{}),customerNativeTwin:createOwnerPolicyNativeTwinComposition({readPolicy:()=>validatePolicy(readPolicy(),cfg.subject,r2),subject:cfg.subject,readApi:new PostgresMcftFieldTwinReadApiV1(pool)})});
+ authority=customer?registerManagerPilotModuleV1(app,pool,{identity:ports.identity,issuer,canonicalTenantRef:activeTenant,...ports.grants,customerWorkspaceName:customer.farm_name,customerAdrSources:customerAdr.customerAdrSources,r2DecisionWorkbench:'TEST_ONLY',r2PassiveFieldWork:'TEST_ONLY',r2FieldWeather,r2RecordedContext,r2BasisSources:{select:()=>null,readProductionScienceInputs:independentScience}}):registerManagerPilotModuleV1(app,pool,{identity:ports.identity,issuer,canonicalTenantRef:tenant,...ports.grants,...formal?.composition,...(r2?{r2DecisionWorkbench:'TEST_ONLY',r2PassiveFieldWork:'TEST_ONLY',r2FieldImport:resolveDeereImport,r2RecordedContext,r2FieldWeather,ownerNativeScientific,r2BasisSources:{select:a=>a.field_id!==field?null:validatePolicy(readPolicy(),cfg.subject,r2).r2_decision_basis_sources??null,retained:a=>a.field_id!==field?[]:validatePolicy(readPolicy(),cfg.subject,r2).r2_retained_basis_sources??[],evaluateSoilAcidity:soilAcidity,w3ReferenceEnabled:w123Enabled,historicalProductionAllowed:(a,season)=>historicalProductionAllowed(validatePolicy(readPolicy(),cfg.subject,r2),a,season,cfg.subject)}}:{}),customerNativeTwin:createOwnerPolicyNativeTwinComposition({readPolicy:()=>validatePolicy(readPolicy(),cfg.subject,r2),subject:cfg.subject,readApi:new PostgresMcftFieldTwinReadApiV1(pool)})});
  await app.listen({host:'127.0.0.1',port:14175});
- console.log('E2E01_MANAGER_LOCAL_READY / DB_ROLE_AND_LEDGER_ACL_PASS / '+(formal?'FORMAL_ADR_BOUND':'ADR_NOT_CONFIGURED')+' / WRITE_ADMITTED='+cfg.writeAdmitted);
+ console.log('E2E01_MANAGER_LOCAL_READY / DB_ROLE_AND_LEDGER_ACL_PASS / '+(formal?'FORMAL_ADR_BOUND':customerAdr.customerAdrSources?'CUSTOMER_ADR_TEST_ONLY_BOUND':'ADR_NOT_CONFIGURED')+' / WRITE_ADMITTED='+cfg.writeAdmitted);
  for(const sig of ['SIGINT','SIGTERM'])process.once(sig,()=>void shutdown());
  if(formal){timer=setTimeout(()=>void shutdown(),Math.max(1,formal.validUntilMs-Date.now()));timer.unref?.();poll=setInterval(async()=>{if(polling||stopping)return;polling=true;try{if(formal.stopRequested()||!await formal.current())await shutdown();}catch{await shutdown();}finally{polling=false;}},1000);poll.unref?.();}
 }catch(e){await shutdown();throw e;}
+
+}
+if(process.argv[1]&&pathToFileURL(resolve(process.argv[1])).href===import.meta.url)await startManagerLocal();
