@@ -72,15 +72,17 @@ if [[ "$ready" != 1 ]]; then
     35|51|53|54|58|59|60|64|66|77|80|82|83|90|91|98) probe=TLS ;;
     *) probe=OTHER ;;
   esac
-  printf 'HOLD_ISOLATED_KEYCLOAK_NOT_READY probe=%s\n' "$probe"
+  echo HOLD_ISOLATED_KEYCLOAK_NOT_READY
+  printf 'HOLD_ISOLATED_KEYCLOAK_PROBE_%s\n' "$probe"
   for entry in KC:geox-int-keycloak IDP_PG:geox-int-keycloak-pg; do
     label=${entry%%:*}
     service=${entry#*:}
     report=$(docker inspect --format '{{.State.Status}} {{.State.ExitCode}} {{.State.OOMKilled}}' "$service" 2>/dev/null) || report=''
     if [[ "$report" =~ ^(created|running|paused|restarting|removing|exited|dead)\ ([0-9]{1,3})\ (true|false)$ ]]; then
-      printf 'HOLD_ISOLATED_KEYCLOAK_DIAG service=%s status=%s exit=%s oom=%s\n' "$label" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}"
+      state=${BASH_REMATCH[1]}; status_code=${BASH_REMATCH[2]}; oom=${BASH_REMATCH[3]}
+      printf 'HOLD_ISOLATED_KEYCLOAK_DIAG_%s_%s_EXIT_%s_OOM_%s\n' "$label" "${state^^}" "$status_code" "${oom^^}"
     else
-      printf 'HOLD_ISOLATED_KEYCLOAK_DIAG service=%s status=unavailable\n' "$label"
+      printf 'HOLD_ISOLATED_KEYCLOAK_DIAG_%s_UNAVAILABLE\n' "$label"
     fi
   done
   exit 1
