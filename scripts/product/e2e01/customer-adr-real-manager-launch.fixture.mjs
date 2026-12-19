@@ -21,9 +21,9 @@ const profile=customerWorkspaceProfile(policy,cfg.site.subject);
 const org=profile.organizationRef.id, tenant=profile.scope.tenant_id, slotId='actual-original';
 const expected={issuer,subject:profile.subject,organizationId:org,tenantId:tenant,slotId};
 const root=resolve(process.env.ADR_NATIVE_SOURCE);
-assert.equal(execFileSync('git',['-C',root,'rev-parse','HEAD'],{encoding:'utf8'}).trim(),process.env.GEOX_ACTUAL_ADR_HEAD);
+assert.equal(execFileSync('git',['-C',root,'rev-parse','HEAD'],{encoding:'utf8'}).trim(),'7d117444db876f901eff83a6add8fee4025371ec');
 assert.equal(execFileSync('git',['-C',root,'status','--porcelain','--untracked-files=no'],{encoding:'utf8'}).trim(),'');
-const {issueNativeFdWOriginalFixture}=await import(pathToFileURL(join(root,'acceptance/source-materialization/native-fdw-original-issuance.fixture.mjs')).href);
+const {issueNativeFdWOriginalFixture}=await import(pathToFileURL(join(root,'acceptance/source-materialization/fdw-exact-native-issuer.fixture.mjs')).href);
 const dir=await mkdtemp(join(tmpdir(),'geox-actual-manager-')), originalUtf8='GEOX isolated acceptance synthetic original';
 const workspaceCfg={subject:profile.subject,fdwKit:dir,ownerPolicy:join(dir,'policy.json'),r2DecisionWorkbench:'TEST_ONLY',
  customerWorkspace:'TEST_ONLY',writeAdmitted:true,r2CustomerAdrSourceGateway:{mode:'TEST_ONLY',field_id:profile.field_id,
