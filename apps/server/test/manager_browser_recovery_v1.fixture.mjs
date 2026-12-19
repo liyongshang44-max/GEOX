@@ -574,7 +574,9 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     const saveFert=async(date)=>{
      await manual.getByRole('button',{name:'登记声明底肥工作',exact:true}).click();
      for(const [title,value] of [['底肥商品标签',fertLabel],['经理声明用量 kg/ha','25'],['底肥工作日期',date],['底肥负责人（可选）',fertPerson]])await manual.getByLabel(title,{exact:true}).fill(value);
-     return receive('POST',sowMeasures,()=>manual.getByRole('button',{name:'保存声明底肥草案',exact:true}).click());
+     const result=await receive('POST',sowMeasures,()=>manual.getByRole('button',{name:'保存声明底肥草案',exact:true}).click());
+     await manual.getByRole('button',{name:'保存声明底肥草案',exact:true}).waitFor({state:'hidden'});
+     return result;
     };
     const fertOriginal=await saveFert(fertDay);
     assert.equal(fertOriginal.draft.program_fact_id,sowProgram.fact_id);
@@ -632,6 +634,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     await fertCard.getByLabel('经理实际反馈',{exact:true}).fill('TEST_ONLY 未作业，库存缺口仍存在');
     const fertFeedback=await receive('POST',sowMeasures+'/'+fertOriginal.fact_id+'/feedback',()=>fertCard.getByRole('button',{name:'保存反馈',exact:true}).click());
     assert.equal(fertFeedback.feedback.successor_work_fact_id,fertNext.fact_id);
+    await fertCard.getByText(/经理修订：TEST_ONLY 移到不重叠日期/).waitFor();
     const fertBeforeLogout=await fertRead();
     await page.getByRole('button',{name:'退出登录',exact:true}).click();
     await page.getByRole('link',{name:'经理登录'}).waitFor();
