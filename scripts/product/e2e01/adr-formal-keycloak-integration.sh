@@ -54,8 +54,37 @@ fi
 echo ISOLATED_KEYCLOAK_PG_TCP_READY
 docker run -d --name geox-int-keycloak --network geox-int-keycloak-net -p 127.0.0.1:18443:8443 --env-file "$dir/kc.env" -v "$dir/tls.key:/opt/keycloak/conf/tls.key:ro" -v "$dir/tls.crt:/opt/keycloak/conf/tls.crt:ro" -v "$dir/fdw-local-realm.json:/opt/keycloak/data/import/fdw-local-realm.json:ro" quay.io/keycloak/keycloak:26.8.2 start --import-realm --hostname=https://auth.fdw.localhost:18443 --https-certificate-file=/opt/keycloak/conf/tls.crt --https-certificate-key-file=/opt/keycloak/conf/tls.key --http-enabled=false --db=postgres --db-url=jdbc:postgresql://geox-int-keycloak-pg:5432/keycloak --db-username=keycloak >/dev/null
 ready=0
-for i in $(seq 1 120); do if curl -fsS --noproxy '*' --cacert "$dir/tls.crt" --resolve auth.fdw.localhost:18443:127.0.0.1 https://auth.fdw.localhost:18443/realms/fdw-local/.well-known/openid-configuration >/dev/null 2>&1; then ready=1; break; fi; sleep 2; done
-[[ "$ready" == 1 ]] || { echo HOLD_ISOLATED_KEYCLOAK_NOT_READY; exit 1; }
+curl_status=0
+for i in $(seq 1 120); do
+  if curl -fsS --noproxy '*' --cacert "$dir/tls.crt" --resolve auth.fdw.localhost:18443:127.0.0.1 https://auth.fdw.localhost:18443/realms/fdw-local/.well-known/openid-configuration >/dev/null 2>&1; then
+    ready=1
+    break
+  else
+    curl_status=$?
+  fi
+  sleep 2
+done
+if [[ "$ready" != 1 ]]; then
+  case "$curl_status" in
+    7) probe=TCP ;;
+    28) probe=TIMEOUT ;;
+    22) probe=HTTP ;;
+    35|51|53|54|58|59|60|64|66|77|80|82|83|90|91|98) probe=TLS ;;
+    *) probe=OTHER ;;
+  esac
+  printf 'HOLD_ISOLATED_KEYCLOAK_NOT_READY probe=%s\n' "$probe"
+  for entry in KC:geox-int-keycloak IDP_PG:geox-int-keycloak-pg; do
+    label=${entry%%:*}
+    service=${entry#*:}
+    report=$(docker inspect --format '{{.State.Status}} {{.State.ExitCode}} {{.State.OOMKilled}}' "$service" 2>/dev/null) || report=''
+    if [[ "$report" =~ ^(created|running|paused|restarting|removing|exited|dead)\ ([0-9]{1,3})\ (true|false)$ ]]; then
+      printf 'HOLD_ISOLATED_KEYCLOAK_DIAG service=%s status=%s exit=%s oom=%s\n' "$label" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}"
+    else
+      printf 'HOLD_ISOLATED_KEYCLOAK_DIAG service=%s status=unavailable\n' "$label"
+    fi
+  done
+  exit 1
+fi
 echo ISOLATED_KEYCLOAK_26_8_2_TLS_READY
 # Trust only this disposable runner's test CA. Never disable browser or Node TLS.
 if [[ "${GEOX_REAL_MANAGER_INTEGRATION:-}" == 1 ]]; then
