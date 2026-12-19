@@ -15,7 +15,7 @@ if [[ "$native_keycloak" == 1 ]]; then
 fi
 native_kc_pid=
 dir=$(mktemp -d)
-cleanup(){ if [[ -n "$native_kc_pid" ]]; then kill -TERM "$native_kc_pid" 2>/dev/null || true; wait "$native_kc_pid" 2>/dev/null || true; fi; docker rm -f geox-int-keycloak geox-int-keycloak-pg >/dev/null 2>&1 || true; docker network rm geox-int-keycloak-net >/dev/null 2>&1 || true; rm -rf "$dir"; }
+cleanup(){ if [[ -n "$native_kc_pid" ]]; then kill -TERM "$native_kc_pid" 2>/dev/null || true; for _ in 1 2 3 4 5; do kill -0 "$native_kc_pid" 2>/dev/null || break; sleep 1; done; kill -KILL "$native_kc_pid" 2>/dev/null || true; wait "$native_kc_pid" 2>/dev/null || true; fi; docker rm -f geox-int-keycloak geox-int-keycloak-pg >/dev/null 2>&1 || true; docker network rm geox-int-keycloak-net >/dev/null 2>&1 || true; rm -rf "$dir"; }
 trap cleanup EXIT
 # Use a separate container network, temporary database and generated TLS key.
 chmod 755 "$dir"
@@ -63,6 +63,8 @@ if [[ "$pg_ready" != 1 ]]; then
 fi
 echo ISOLATED_KEYCLOAK_PG_TCP_READY
 if [[ "$native_keycloak" == 1 ]]; then
+  # Check the host's published loopback port, not just Docker-internal readiness.
+  timeout 3 bash -c ': > /dev/tcp/127.0.0.1/15436' 2>/dev/null || { echo HOLD_ISOLATED_KEYCLOAK_PG_LOOPBACK_NOT_READY; exit 1; }
   # Official public release asset. No GitHub credentials are sent.
   curl -fsSL --proto '=https' --proto-redir '=https' --max-time 180     'https://github.com/keycloak/keycloak/releases/download/26.8.2/keycloak-26.8.2.tar.gz' -o "$dir/keycloak.tar.gz"
   printf '%s  %s\n' 'dd124787283918bc597628887168333465ee2a811a389e0003569e52be7e487f' "$dir/keycloak.tar.gz" | sha256sum -c --status
@@ -75,7 +77,7 @@ if [[ "$native_keycloak" == 1 ]]; then
     set -a
     source "$dir/kc.env"
     set +a
-    exec "$native_home/bin/kc.sh" start --import-realm --cache=local --hostname=https://auth.fdw.localhost:18443       --http-host=127.0.0.1 --https-port=18443 --http-management-host=127.0.0.1       --https-certificate-file="$dir/tls.crt" --https-certificate-key-file="$dir/tls.key" --http-enabled=false       --db=postgres --db-url=jdbc:postgresql://127.0.0.1:15436/keycloak --db-username=keycloak
+    exec "$native_home/bin/kc.sh" start --import-realm --cache=local --hostname=https://auth.fdw.localhost:18443       --http-host=127.0.0.1 --https-port=18443       --https-certificate-file="$dir/tls.crt" --https-certificate-key-file="$dir/tls.key" --http-enabled=false       --db=postgres --db-url=jdbc:postgresql://127.0.0.1:15436/keycloak --db-username=keycloak
   ) >"$dir/native-keycloak.log" 2>&1 &
   native_kc_pid=$!
   echo ISOLATED_KEYCLOAK_OFFICIAL_NATIVE_STARTED
