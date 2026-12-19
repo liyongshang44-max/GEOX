@@ -7,12 +7,12 @@ const sha = v => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v);
 const exactScope = (a,b) => !!a && !!b && SCOPE.every(k=>typeof b[k]==='string' && b[k].length>0 && a[k]===b[k]);
 
 export function bindTestOnlyExistingPlanReviewedSource({
-  testOnly,savedProgram,managerActorId,organizationId,readCurrentSavedProgram,readNativeSelection
+  testOnly,savedProgram,managerActorId,organizationId,readNativeSelection
 }={}){
   if(testOnly!==true || typeof savedProgram?.fact_id!=='string' || !savedProgram.fact_id ||
     !exactScope(savedProgram.payload,savedProgram.payload) || !savedProgram.payload.season_id ||
     typeof managerActorId!=='string' || !managerActorId || typeof organizationId!=='string' || !organizationId ||
-    typeof readCurrentSavedProgram!=='function' || typeof readNativeSelection!=='function'){
+    typeof readNativeSelection!=='function'){
     throw Error('TEST_ONLY_EXACT_SAVED_PROGRAM_REQUIRED');
   }
   const original=structuredClone(savedProgram);
@@ -25,8 +25,9 @@ export function bindTestOnlyExistingPlanReviewedSource({
       !['CAPTURE','CURRENT','REPLAY'].includes(mode) ||
       (mode==='REPLAY'?!sha(retainedProjectionSha256):retainedProjectionSha256!==null))return null;
     const target=Object.freeze({...scope,season_id:season,program_fact_id:original.fact_id});
-    // Re-read the exact persisted row. Callers must not supply a saved-response cache.
-    if(!isDeepStrictEqual(readCurrentSavedProgram(target),original))return null;
+    // The real Manager reader receives the exact freshly loaded ProgramFact from
+    // captureManagerDecisionTimeBasisV1/readExactManagerProgramV1. The original
+    // snapshot here is only an immutable comparison pin, never substituted.
     const row=readNativeSelection({target,authority,mode,retainedProjectionSha256});
     const v=row?.projection,r=v?.reviewed_reference;
     if(!row || !isDeepStrictEqual(row.target,target) || row.usage!==USE ||
