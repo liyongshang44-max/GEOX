@@ -8,7 +8,7 @@ const scopeKey='test-source-field-season';
 const validFrom='2026-12-19T08:00:00.000Z',validUntil='2026-12-19T09:00:00.000Z';
 const approvals=[
  ['uploader','INTAKE_ORIGINAL','UPLOAD_ADMIN'],['uploader','READ_ORIGINAL','UPLOAD_ADMIN'],
- ['reviewer','REVIEW_ORIGINAL','NATIVE_REVIEWER'],['approver','APPROVE_ORIGINAL_QUALIFICATION','NATIVE_APPROVER'],['manager','USE_REVIEWED_IN_PLAN','MANAGER']
+ ['reviewer','SOURCE_FAITHFUL_REVIEW','NATIVE_REVIEWER'],['approver','QUALIFICATION_APPROVAL','NATIVE_APPROVER'],['manager','USE_REVIEWED_IN_PLAN','MANAGER']
 ];
 function make() {
  const directory={mode:'TEST_ONLY',revision:1,rows:approvals.map(([subject,operation,role],i)=>({
@@ -25,12 +25,12 @@ function make() {
 test('authentic verifier output is narrowed to distinct named approvals',async()=>{
  const {config,req}=make(), a=createSameOrgAdrFdwRoleFixtureV1(config);
  for(const [subject,op,role] of approvals)assert.equal((await a.authorize(subject,req(op))).role,role);
- assert.equal(await a.authorize('uploader',req('REVIEW_ORIGINAL')),null);
+ assert.equal(await a.authorize('uploader',req('SOURCE_FAITHFUL_REVIEW')),null);
  assert.equal(await a.authorize('reviewer',req('INTAKE_ORIGINAL')),null);
- assert.equal(await a.authorize('reviewer',req('APPROVE_ORIGINAL_QUALIFICATION')),null);
- assert.equal(await a.authorize('approver',req('REVIEW_ORIGINAL')),null);
+ assert.equal(await a.authorize('reviewer',req('QUALIFICATION_APPROVAL')),null);
+ assert.equal(await a.authorize('approver',req('SOURCE_FAITHFUL_REVIEW')),null);
  assert.equal(await a.authorize('approver',req('USE_REVIEWED_IN_PLAN')),null);
- assert.equal(await a.authorize('manager',req('APPROVE_ORIGINAL_QUALIFICATION')),null);
+ assert.equal(await a.authorize('manager',req('QUALIFICATION_APPROVAL')),null);
  assert.equal(await a.authorize('new-same-org-user',req('USE_REVIEWED_IN_PLAN')),null);
 });
 test('duplicate or combined approval rejects despite valid membership',async()=>{
