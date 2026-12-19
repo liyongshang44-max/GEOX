@@ -29,6 +29,7 @@ const workspaceCfg={subject:profile.subject,fdwKit:dir,ownerPolicy:join(dir,'pol
  customerWorkspace:'TEST_ONLY',writeAdmitted:true,r2CustomerAdrSourceGateway:{mode:'TEST_ONLY',field_id:profile.field_id,
  route_approval_ref:'isolated-source-gateway',valid_until:until,slots:[slotId]}};
 const actual=await prepareRealManagerIdentity(cfg,{r2:true,customerAdrWorkspace:{config:workspaceCfg,policy}});
+ console.log('ISOLATED_ACTUAL_MANAGER_FDW_INPUT_READY');
 let issued,admin=false,launch=false;
 const verifiedSessions=new WeakSet();
 const sameApplicant=a=>a?.issuer===issuer&&a.subject===profile.subject&&isDeepStrictEqual(a.membership_ref,profile.membershipRef)&&
@@ -52,6 +53,7 @@ const guarded=createCustomerAdrGuardedBackendV1({
 });
 try{
  const {runtimeDatabaseUrl,migration}=await provisionActualManagerDb();
+ console.log('ISOLATED_ACTUAL_MANAGER_PRODUCT_MIGRATION_READY');
  await mkdir(join(dir,'.local'),{mode:0o700});
  const before="if (!proof.groups.includes(group)) throw denied('MEMBERSHIP_DENIED');";
  const raw=(await readFile(join(process.env.FDW_ORIGINAL_SOURCE,'keycloak-identity.mjs'),'utf8')).replace(/\r\n/g,'\n');
@@ -68,16 +70,20 @@ try{
  process.argv.length=2;
  const {startManagerLocal}=await import('./manager-local.mjs');
  await actual.start({async listen(){await startManagerLocal({customerAdrBackend:guarded});launch=true;}});
+ console.log('ISOLATED_ACTUAL_MANAGER_BROWSER_LOGIN_READY');
  const base='/api/v1/manager/customer-adr-sources',path=base+'/originals/'+slotId;
  assert.equal((await actual.request('GET',base+'/admission')).statusCode,403);
  admin=true;
  assert.equal((await actual.request('GET',base+'/admission')).statusCode,200);
  assert.ok(issued,'ACTUAL_NATIVE_TEST_GRANT_REQUIRED');
+ console.log('ISOLATED_ACTUAL_MANAGER_NATIVE_GRANT_READY');
  const uploaded=await actual.request('POST',path,{original_utf8:originalUtf8});
  assert.equal(uploaded.statusCode,201);
  assert.equal(uploaded.json().scientificUse,'NOT_GRANTED_BY_INTAKE');
+ console.log('ISOLATED_ACTUAL_MANAGER_ORIGINAL_PERSISTED');
  await actual.relogin();
  assert.deepEqual((await actual.request('GET',path)).json(),uploaded.json());
+ console.log('ISOLATED_ACTUAL_MANAGER_RELOGIN_READBACK_READY');
  await issued.revoke();admin=false;
  assert.equal((await actual.request('POST',path,{original_utf8:originalUtf8})).statusCode,403);
  assert.equal((await actual.request('GET',path)).statusCode,403);
