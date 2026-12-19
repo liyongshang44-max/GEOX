@@ -567,31 +567,33 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     assert.deepEqual([candidateComparison.seed_comparison.required_seeds,candidateComparison.seed_comparison.actual_available_seeds,candidateComparison.seed_comparison.actual_gap_seeds],[1850000,1800000,50000]);
     assert.equal(candidateComparison.action_authority,false);
     console.log('PASS PRODUCT_CURRENT_SOWING_CANDIDATE_EXACT_STOCK_PRE_SAVE_BROWSER_TEST_ONLY',JSON.stringify({program_fact_id:sowProgram.fact_id,original_basis_fact_id:captured.fact_id,current_basis_fact_id:correctedBasis.fact_id,stock_fact_id:sowStockNext.fact_id,work_versions:preSave.production_measures.map(w=>w.fact_id),comparison_window:candidateComparison.window,required_seeds:1850000,net_stock:1800000,gap_seeds:50000,action_authority:false}));
-    // Reuse the already-open second customer and saved plan. Only the starting
-    // fertilizer work is a seeded TEST_ONLY declaration, not a science result.
-    // The fertilizer export, confirmation and comparisons use normal Manager UI.
-    // The preceding sowing scenario leaves the same field workbench open.
-    // Re-select its earlier plan here; reopen() expects the farm navigation.
-    await tab('计划',false);
-    await page.getByLabel('已有经营计划',{exact:true}).selectOption(baseline.payload.program_id);
+    // Same 2041 exact scientific sowing plan; explicit human declaration, no preseed.
     const fertName='TEST_ONLY browser fertilizer inventory',fertLabel='TEST_ONLY browser exact fertilizer',
-     fertLot='TEST-ONLY-FERT-BATCH-2040',fertLabelVersion='TEST-ONLY-FERT-LABEL-2040',fertDay='2040-04-12';
-    const fertOriginal=await post(measurePath,{request_id:randomUUID(),expected_program_fact_id:baseline.fact_id,basis_fact_id:basis.fact_id,
-     reason:'TEST_ONLY declared bottom fertilizer scenario; not a prescription',responsible_party:null,
-     declared_work_window:{start_date:fertDay,end_date:fertDay},production_measure:{kind:'BASE_FERTILIZATION',area_ha:20,
-      condition:'TEST_ONLY wait for locally applicable nutrition evidence',product_label:fertLabel,product_rate_kg_per_ha:25}});
+     fertLot='TEST-ONLY-FERT-BATCH-2041',fertLabelVersion='TEST-ONLY-FERT-LABEL-2041',fertDay='2041-04-12',laterFertDay='2041-04-14',fertPerson='TEST_ONLY fertilizer operator';
+    const fertWorks=sowWorks,manual=sowPanel.getByRole('region',{name:'声明底肥工作'});
+    const saveFert=async(date)=>{
+     await manual.getByRole('button',{name:'登记声明底肥工作',exact:true}).click();
+     for(const [title,value] of [['底肥商品标签',fertLabel],['经理声明用量 kg/ha','25'],['底肥工作日期',date],['底肥负责人（可选）',fertPerson]])await manual.getByLabel(title,{exact:true}).fill(value);
+     return receive('POST',sowMeasures,()=>manual.getByRole('button',{name:'保存声明底肥草案',exact:true}).click());
+    };
+    const fertOriginal=await saveFert(fertDay);
+    assert.equal(fertOriginal.draft.program_fact_id,sowProgram.fact_id);
+    assert.equal(fertOriginal.draft.basis_fact_id,correctedBasis.fact_id);
+    assert.equal(fertOriginal.draft.production_source_binding,undefined);
     assert.equal(fertOriginal.draft.action_authority,false);
     assert.equal(fertOriginal.draft.production_measure_summary.declared_quantity,500);
-    const fertWorks=plan.getByRole('region',{name:'已保存生产措施与反馈',exact:true});
-    const fertCard=fertWorks.locator('article').filter({hasText:'TEST_ONLY declared bottom fertilizer scenario; not a prescription'});
-    await plan.getByRole('button',{name:'刷新生产方案',exact:true}).click();
-    await fertCard.getByText(/肥料库存比较：.*实际可用量：未知；实际差额：未知/).waitFor();
+    const fertCard=fertWorks.locator('article').filter({hasText:'2041-04-12'}).filter({hasText:'基肥方案'});
     await farmGo('资源资产');
+    await resources.getByRole('button',{name:'登记资源',exact:true}).click();
+    await resources.getByLabel('资源类型',{exact:true}).selectOption('PERSONNEL');
+    for(const [title,value] of [['资源名称',fertPerson],['资源资料来源','TEST_ONLY staff roster'],['资源资料日期',day],['已有承诺开始时间','2041-04-12T08:00'],['已有承诺结束时间','2041-04-12T11:00'],['已有承诺资料来源','TEST_ONLY existing work']])await resources.getByLabel(title,{exact:true}).fill(value);
+    const personnelAsset=await receive('POST',stockPath,()=>resources.getByRole('button',{name:'确认保存资源',exact:true}).click());
+    await resources.getByText('资源登记已保存并回读确认',{exact:true}).waitFor();
     await resources.getByRole('button',{name:'登记资源',exact:true}).click();
     await resources.getByLabel('资源类型',{exact:true}).selectOption('STOCK');
     await resources.getByLabel('库存商品类别',{exact:true}).selectOption('FERTILIZER');
     await resources.getByLabel('库存单位',{exact:true}).selectOption('kg');
-    const fertExport={source_ref:'TEST_ONLY manager fertilizer export',version:'fert-browser-v1',as_of:day,valid_until:'2040-10-31',
+    const fertExport={source_ref:'TEST_ONLY manager fertilizer export',version:'fert-browser-v1',as_of:day,valid_until:'2041-10-31',
      lot_ref:fertLot,product_label:fertLabel,label_version:fertLabelVersion,basis:'ON_HAND',unit:'kg',
      quantity:350,reserved:40,consumed:20,unavailable:10};
     for(const [title,value] of [['资源名称',fertName],['资源具体说明',fertLabel],['声明资源数量','450'],['批次号',fertLot],
@@ -604,12 +606,12 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     await resources.getByText('资源登记已保存并回读确认',{exact:true}).waitFor();
     const fertAssetCard=resources.getByRole('article').filter({hasText:fertName});
     await fertAssetCard.getByText(/实际可用量：300 kg（经理确认的库存快照）/).waitFor();
-    await reopen();
+    await reopenSowing();
     const fertComparisonText=/肥料库存比较：.*需求 500 kg；申报库存 450 kg.*实际可用量：300 kg；实际差额：200 kg/;
     await fertCard.getByText(fertComparisonText).waitFor();
     const fertRead=async()=>{
-     const v=await getView(),w=v.production_measures.find(x=>x.fact_id===fertOriginal.fact_id);
-     assert.equal(w.program_fact_id,baseline.fact_id);assert.equal(w.basis_fact_id,basis.fact_id);
+     const v=await getSowPlan(),w=v.production_measures.find(x=>x.fact_id===fertOriginal.fact_id);
+     assert.equal(w.program_fact_id,sowProgram.fact_id);assert.equal(w.basis_fact_id,correctedBasis.fact_id);
      assert.equal(w.resource_comparison.source_fact_id,fertAsset.fact_id);
      assert.equal(w.actual_result,null);assert.equal(w.action_authority,false);
      const k=w.resource_comparison.stock_comparison;
@@ -618,6 +620,18 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
      assert.equal(k.inventory_evidence.version,fertExport.version);
      return w;
     };
+    const fertBefore=await fertRead();
+    assert.equal(fertBefore.resource_comparison.personnel_equipment_candidates.find(x=>x.name===fertPerson).window_status,'DECLARED_COMMITMENT_OVERLAP');
+    await fertCard.getByText(/已声明时间冲突/).waitFor();
+    const fertNext=await saveFert(laterFertDay);
+    await fertCard.getByRole('button',{name:'记录经理反馈与后继措施',exact:true}).click();
+    await fertCard.getByLabel('后继生产措施',{exact:true}).selectOption(fertNext.fact_id);
+    await fertCard.getByLabel('反馈处理方式',{exact:true}).selectOption('REVISE');
+    const fertReason='TEST_ONLY 移到不重叠日期，仍缺 200 kg';
+    await fertCard.getByLabel('修订或维持原因',{exact:true}).fill(fertReason);
+    await fertCard.getByLabel('经理实际反馈',{exact:true}).fill('TEST_ONLY 未作业，库存缺口仍存在');
+    const fertFeedback=await receive('POST',sowMeasures+'/'+fertOriginal.fact_id+'/feedback',()=>fertCard.getByRole('button',{name:'保存反馈',exact:true}).click());
+    assert.equal(fertFeedback.feedback.successor_work_fact_id,fertNext.fact_id);
     const fertBeforeLogout=await fertRead();
     await page.getByRole('button',{name:'退出登录',exact:true}).click();
     await page.getByRole('link',{name:'经理登录'}).waitFor();
@@ -631,15 +645,21 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
      const readAsset=await get(stockPath);assert.equal(readAsset.status,200);assert.equal(readAsset.body.item.current.fact_id,fertAsset.fact_id);
      const exactStock=readAsset.body.item.current.intent.resources.find(r=>r.name===fertName);
      assert.deepEqual(exactStock.fertilizer_balance,{...fertExport,confirmed:true});
-     await reopen();
+     await reopenSowing();
      await fertCard.getByText(fertComparisonText).waitFor();
      assert.deepEqual(await fertRead(),fertBeforeLogout);
-     assert.equal((await get(path)).body.item.fact_id,baseline.fact_id);
+     const unified=await getSowPlan(),newFert=unified.production_measures.find(x=>x.fact_id===fertNext.fact_id);
+     assert.equal(unified.production_measures.length,4);
+     assert.ok(unified.production_measures.some(x=>x.fact_id===firstSowing.fact_id));
+     assert.ok(unified.production_measures.some(x=>x.fact_id===sowNext.fact_id));
+     assert.equal(newFert.resource_comparison.stock_comparison.actual_gap_kg,200);
+     assert.deepEqual(newFert.resource_comparison.personnel_equipment_candidates.find(x=>x.name===fertPerson).declared_commitment_overlaps,[]);
+     assert.equal((await fertRead()).feedback.reason,fertReason);
      assert.equal(await status(fields+'/'+joint.r2.firstField+'/programs/'+joint.r2.firstProgram),403);
      assert.deepEqual(fertWrites,[]);
     }finally{page.off('request',fertReadOnly);}
-    console.log('PASS PRODUCT_FERTILIZER_EXPORT_NET_KG_SAME_PLAN_MANAGER_BROWSER_RELOGIN_TEST_ONLY',JSON.stringify({program_fact_id:baseline.fact_id,basis_fact_id:basis.fact_id,work_fact_id:fertOriginal.fact_id,resource_fact_id:fertAsset.fact_id,requirement_kg:500,declared_stock_kg:450,net_available_kg:300,gap_kg:200,work_setup:'NATIVE_DECLARED_TEST_FIXTURE_NOT_RECOMMENDATION',intake:'MANAGER_UI',relogin_readback:true,action_authority:false}));
-    return {season:saved.payload.season_id,version:saved.fact_id,baseline:baseline.fact_id,stock:inventory.fact_id,nextStock:nextStock.fact_id,firstSowingProgram:sowProgram.payload.program_id,sowStocks:[sowStock.fact_id,sowStockNext.fact_id],fertilizerAsset:fertAsset.fact_id};
+    console.log('PASS PRODUCT_SCIENCE_SOWING_AND_DECLARED_FERTILIZER_CONFLICT_REVISION_SAME_PLAN_TEST_ONLY',JSON.stringify({program_fact_id:sowProgram.fact_id,basis_fact_id:correctedBasis.fact_id,work_fact_id:fertOriginal.fact_id,resource_fact_id:fertAsset.fact_id,requirement_kg:500,declared_stock_kg:450,net_available_kg:300,gap_kg:200,work_setup:'MANAGER_UI_DECLARATION_NOT_RECOMMENDATION',intake:'MANAGER_UI',relogin_readback:true,action_authority:false}));
+    return {season:saved.payload.season_id,version:saved.fact_id,baseline:baseline.fact_id,stock:inventory.fact_id,nextStock:nextStock.fact_id,firstSowingProgram:sowProgram.payload.program_id,sowStocks:[sowStock.fact_id,sowStockNext.fact_id],fertilizerAsset:fertAsset.fact_id,personnelAsset:personnelAsset.fact_id};
    }
    await begin();
    const farmNav=page.getByRole('navigation',{name:'农场导航'}),fieldNav=page.getByRole('navigation',{name:'计划工作台分区'});
