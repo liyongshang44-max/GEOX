@@ -471,7 +471,8 @@ try{
     assert.ok(Array.isArray(sowStocks)&&sowStocks.length===2);
     assert.ok(fertilizerAsset&&!sowStocks.includes(fertilizerAsset));
     assert.equal(stocks.current.fact_id,fertilizerAsset);
-    assert.equal(stocks.current.previous_fact_id,sowStocks[1]);
+    assert.equal(stocks.current.previous_fact_id,personnelAsset);
+    assert.equal(stocks.versions.find((x:any)=>x.fact_id===personnelAsset)?.previous_fact_id,sowStocks[1]);
     assert.deepEqual(stocks.versions.map((x:any)=>x.fact_id),[stock,nextStock,...sowStocks,personnelAsset,fertilizerAsset]);
     // Verify the exact superseded seed ledger, not the later fertilizer fact.
     // The authorized GET above verifies the complete stored chain and scopes.
