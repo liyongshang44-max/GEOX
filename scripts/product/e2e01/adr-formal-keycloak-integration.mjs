@@ -24,6 +24,38 @@ function call(path,{method='GET',token,form,json}={}){
  });
 }
 const admin=(await call('/realms/master/protocol/openid-connect/token',{method:'POST',form:{grant_type:'password',client_id:'admin-cli',username:'integration-admin',password:cfg.admin}})).access_token;
+// This dedicated private test signs in through the real Manager; the legacy
+// service-account/ADR smoke below is a different acceptance lane.
+if(process.env.GEOX_ACTUAL_ISOLATED_MANAGER==='1'){
+ assert.equal(process.env.GITHUB_REPOSITORY,'liyongshang44-max/farm-decision-workspace');
+ assert.equal(process.env.P6_TEST_ONLY,'1');
+ assert.equal(process.env.GEOX_REAL_MANAGER_INTEGRATION,'1');
+ assert.notEqual(process.env.GEOX_CUSTOMER_ADR_OIDC_INTEGRATION,'1');
+ const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+ assert.equal(typeof admin,'string','ISOLATED_ACTUAL_MANAGER_ADMIN_TOKEN_REQUIRED');
+ assert.equal(cfg.site?.username,'fdw-integration-manager');
+ const base='/admin/realms/fdw-local';
+ const users=await call(base+'/users?username='+encodeURIComponent(cfg.site.username)+'&exact=true',{token:admin});
+ assert.equal(users.length,1,'ISOLATED_ACTUAL_MANAGER_UNIQUE_USER_REQUIRED');
+ const u=users[0];
+ assert.ok(u.username===cfg.site.username&&u.enabled===true&&typeof u.id==='string'&&uuid.test(u.id),'ISOLATED_ACTUAL_MANAGER_ENABLED_UID_REQUIRED');
+ const membership=base+'/users/'+u.id+'/groups';
+ const previous=await call(membership,{token:admin});
+ assert.ok(previous.length===1&&previous[0].path==='/fdw-manager-a','ISOLATED_ACTUAL_MANAGER_INITIAL_GROUP_MISMATCH');
+ console.log('ISOLATED_ACTUAL_MANAGER_AUTHENTICATED_ADMIN_USER_READY');
+ const name='fdw-customer-'+u.id,path='/'+name;
+ await call(base+'/groups',{method:'POST',token:admin,json:{name}});
+ const known=await call(base+'/groups?search='+encodeURIComponent(name)+'&exact=true',{token:admin});
+ const matches=known.filter(g=>g.name===name&&g.path===path);
+ assert.ok(matches.length===1&&typeof matches[0].id==='string'&&uuid.test(matches[0].id),'ISOLATED_ACTUAL_MANAGER_EXACT_GROUP_MISSING');
+ const group=matches[0];
+ await call(membership+'/'+group.id,{method:'PUT',token:admin});
+ const assigned=await call(membership,{token:admin});
+ assert.ok(assigned.length===2&&assigned.some(g=>g.path==='/fdw-manager-a')&&assigned.some(g=>g.path===path&&g.id===group.id),'ISOLATED_ACTUAL_MANAGER_EXACT_GROUP_NOT_ASSIGNED');
+ writeFileSync(process.argv[2],JSON.stringify({...cfg,subjects:{},site:{...cfg.site,subject:u.id}}),{mode:0o600});
+ console.log('ISOLATED_ACTUAL_MANAGER_EXACT_GROUP_READY');
+ process.exit(0);
+}
 // B1 needs actual manager identity only. Never launch ADR or reopen science.
 if(process.env.FOP_B1_NATIVE_TEST_ONLY==='1'&&process.env.GITHUB_REPOSITORY==='liyongshang44-max/farm-decision-workspace'&&process.env.GITHUB_HEAD_REF==='acceptance/fop01b-native-b1-private'){
  assert.ok(cfg.site);
