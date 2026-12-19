@@ -70,3 +70,24 @@ export function composeCustomerAdrLocalAdmission({binding,profile,readCurrentBin
   return active()&&grantCheck(assertion,grant)?grant:null;
  },uploadOriginal:method('uploadOriginal','INTAKE_ORIGINAL'),readOriginal:method('readOriginal','READ_ORIGINAL')});
 }
+
+// Composition seam for the existing Manager launch lifecycle. An executable
+// host must supply the native provider directly; no path/URL loaded from cfg
+// and no caller-supplied fallback. The route edge and provider are all-or-none.
+export function prepareCustomerAdrManagerEntry({config,profile,readPolicy,backend,clock=Date.now}={}){
+ const optedIn=config?.r2CustomerAdrSourceGateway!==undefined;
+ if(!optedIn){
+  if(backend!==undefined)throw Error('CUSTOMER_ADR_MANAGER_ENTRY_OPT_IN_REQUIRED');
+  return Object.freeze({routeAllowed:()=>false,customerAdrSources:undefined});
+ }
+ if(typeof readPolicy!=='function')throw Error('CUSTOMER_ADR_MANAGER_ENTRY_POLICY_REQUIRED');
+ const readCurrentBinding=()=>customerAdrLocalGatewayBinding(config,profile,readPolicy(),clock);
+ const binding=readCurrentBinding();
+ const customerAdrSources=composeCustomerAdrLocalAdmission({binding,profile,readCurrentBinding,backend,clock});
+ return Object.freeze({
+  routeAllowed(method,path){
+   try{return isDeepStrictEqual(binding,readCurrentBinding())&&customerAdrSourceGatewayRoute(method,path,binding,clock);}
+   catch{return false;}
+  },customerAdrSources
+ });
+}
