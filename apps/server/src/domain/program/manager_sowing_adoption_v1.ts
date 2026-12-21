@@ -149,6 +149,11 @@ export async function readSowingAdoptionHistoryV1(c:SowingFactSessionV1,a:Manage
  return rows.map(r=>({...summary(r),...(r.stock_net_at_decision===undefined?{}:{stock_basis:{warehouse_id:r.warehouse_id,lot_id:r.lot_id,stock_ref:refOnly(r.stock_ref),net_available_seeds:r.stock_net_at_decision}})}));
 }
 
+export async function readLatestSowingConfirmationV1(c:SowingFactSessionV1,a:ManagerAuthorityV1,season_id:string){
+ if(a.action!=='READ_FIELD_PROGRAM'&&a.action!=='WRITE_FIELD_PROGRAM'||!id(a.field_id))throw hold('READ_DENIED');
+ const x=(await loadHistory(c,{tenant_id:a.tenant_id,project_id:a.project_id,group_id:a.group_id,field_id:a.field_id,season_id})).at(-1);
+ return x?{...summary(x),warehouse_id:x.warehouse_id,lot_id:x.lot_id}:null;
+}
 export async function readCurrentConfirmedFieldSowingV1(c:SowingFactSessionV1,a:ManagerAuthorityV1,season_id:string,program_id:string){
  if(a.action!=='READ_FIELD_PROGRAM'&&a.action!=='WRITE_FIELD_PROGRAM'||!id(a.field_id))throw hold('READ_DENIED');
  const active=(await loadHistory(c,{tenant_id:a.tenant_id,project_id:a.project_id,group_id:a.group_id,field_id:a.field_id,season_id})).at(-1);

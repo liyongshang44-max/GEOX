@@ -31,7 +31,7 @@ import {createDatabasePool} from '../../../apps/server/src/infra/database.ts';
 import {registerManagerPilotModuleV1} from '../../../apps/server/src/modules/product/registerManagerPilotModuleV1.ts';
 import {independentFarmSetupReaderV1} from '../../../apps/server/src/routes/manager_independent_farm_setup_v1.ts';
 import {managerIndependentFarmSowingBrokerV1} from '../../../apps/server/src/domain/program/manager_independent_farm_sowing_broker_v1.ts';
-import {managerRoute,createBodyAllowed,directory,validatePolicy,field,w123Field,deereField,w123ReferenceEnabled,historicalProductionAllowed,scope,tenant,issuer,hash,customerWorkspaceProfile,customerWorkspaceDirectory,customerWorkspaceLiveRoute,customerHistoricalProductionAllowed,customerWorkspaceCreateBodyAllowed,customerAdditionalRegistrationGrantCurrent,customerAdditionalBoundaryGrantCurrent,customerAdditionalFirstSeasonGrantCurrent,customerAdditionalSeedParticipants,customerWorkspaceWeatherSelection,customerWorkspacePublicEnvironmentSelection,customerWorkspaceS2Selection,createCustomerProductionScienceReader} from './contract.mjs';
+import {managerRoute,createBodyAllowed,directory,validatePolicy,field,w123Field,deereField,w123ReferenceEnabled,historicalProductionAllowed,scope,tenant,issuer,hash,customerWorkspaceProfile,customerWorkspaceDirectory,customerWorkspaceLiveRoute,customerHistoricalProductionAllowed,customerWorkspaceCreateBodyAllowed,customerAdditionalRegistrationGrantCurrent,customerAdditionalBoundaryGrantCurrent,customerAdditionalFirstSeasonGrantCurrent,customerAdditionalSeedParticipants,customerAdditionalSeedConfirmation,customerWorkspaceWeatherSelection,customerWorkspacePublicEnvironmentSelection,customerWorkspaceS2Selection,createCustomerProductionScienceReader} from './contract.mjs';
 import {evaluatePreseasonSoilAcidityV1} from '../../../apps/server/src/domain/agronomy/preseason-soil-acidity-v1.mjs';
 const must=(v,c)=>{if(!v)throw Error(c)};
 // Only a trusted native TEST_ONLY host can supply these ports. CLI config alone cannot enable them.
@@ -110,6 +110,18 @@ const additionalDraft=customer?.additional_field_ids?.length?{
   if(cfg.writeAdmitted!==true||!customerAdditionalFirstSeasonGrantCurrent(readPolicy(),customer,a))
    throw new ManagerAuthorityErrorV1(403,'ADDITIONAL_FIELD_FIRST_SEASON_WRITE_NOT_CURRENT');
  },
+ ...(setupConfig?{async readSowingBatch(c,a,lock){
+  if(cfg.writeAdmitted!==true)return null;
+  if(lock){
+   const rows=await c.query('SELECT field_id FROM public.field_index_v1 WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id=ANY($4::text[]) ORDER BY field_id FOR UPDATE',
+    [a.tenant_id,a.project_id,a.group_id,[setupConfig.anchor,setupConfig.second]]);
+   if(rows.rowCount!==2)return null;
+  }
+  const stock=await independentFarmSetupReaderV1(c,setupConfig).stock(a);
+  if(!stock)return null;
+  const permission=customerAdditionalSeedConfirmation(readPolicy(),customer,a,stock.value);
+  return permission?{...permission,warehouse_id:stock.value.warehouse_id,lot_id:stock.value.lot_id,stock_ref:stock.ref}:null;
+ }}:{}),
  assertWriteCurrent(a){
   const p=readPolicy(),now=Date.now();
   if(cfg.writeAdmitted!==true||a.action!=='WRITE_FIELD_PROGRAM'||a.actor_id!=='fdw_'+cfg.subject||

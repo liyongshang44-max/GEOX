@@ -54,7 +54,8 @@ import {closeManagerSeasonForRecordsV1,readHistoricalProductionV1,saveHistorical
 import {readManagerSeasonProductionInputsV1,readManagerSelectedArchiveV1,readManagerPlanSharedResourcesV1} from "./manager_production_inputs_v1.js";
 // Byte-identical ADR #240 355d4047, source blob 55bc7781.
 import {projectGeoxProductionEvidenceV1} from "../domain/agronomy/production-evidence-v1.mjs";
-import {recordSowingAdoptionV1,readSowingAdoptionHistoryV1,sowingExplanationV1,type SowingExplanationV1,type StoredSowingComparisonV1} from "../domain/program/manager_sowing_adoption_v1.js";
+import {managerOperatingSeasonReaderV1} from '../domain/program/manager_operating_season_reader_v1.js';
+import {recordSowingAdoptionV1,readSowingAdoptionHistoryV1,readLatestSowingConfirmationV1,SowingAdoptionHoldV1,sowingExplanationV1,type SowingExplanationV1,type StoredSowingComparisonV1} from "../domain/program/manager_sowing_adoption_v1.js";
 
 type FarmSciencePinV1={ref:string;seeds:number;basis_fact_id:string;science_candidate_id:string;science_result_sha256:string;explanation?:SowingExplanationV1};
 type FarmSowingContextV1={c:PoolClient;authorization:ManagerAuthorityV1;bearer:string;field:string;program_id:string;program_fact_id:string;season_id:string;
@@ -74,6 +75,10 @@ export function registerManagerDecisionWorkbenchV1(app:FastifyInstance,pool:Pool
    field:(field_id:string|null)=>boolean;
    assertWriteCurrent:(a:ManagerAuthorityV1)=>void;
    assertFirstSeasonCurrent?:(a:ManagerAuthorityV1)=>void;
+   readSowingBatch?:(c:PoolClient,a:ManagerAuthorityV1,lock:boolean)=>Promise<{
+    warehouse_id:string;lot_id:string;stock_ref:ManagerAuthorityV1["grant_source_ref"];
+    source_ref:ManagerAuthorityV1["grant_source_ref"];valid_until_ms:number;
+   }|null>;
  }){
  const firstSeasonAuthority=async(req:FastifyRequest,a:ManagerAuthorityV1)=>{
   const token=/^Bearer ([^\s]+)$/i.exec(String(req.headers.authorization??""))?.[1];
@@ -544,6 +549,69 @@ readProductionEvidence:async(a,p,cutoff,selection,mode)=>{
   }));
  }
 
+ const additionalSowingContext=async(c:PoolClient,a:ManagerAuthorityV1,programId:string,lock:boolean)=>{
+  if(!a.field_id||!additionalDraft?.field(a.field_id)||!additionalDraft.readSowingBatch)
+    throw new ManagerAuthorityErrorV1(403,"ADDITIONAL_SOWING_CONFIRMATION_NOT_CURRENT");
+  if(lock)additionalDraft.assertWriteCurrent(a);
+  const batch=await additionalDraft.readSowingBatch(c,a,lock);
+  if(!batch||batch.valid_until_ms<=Date.now())throw new ManagerAuthorityErrorV1(403,"ADDITIONAL_SOWING_CONFIRMATION_NOT_CURRENT");
+  const {programs,seasons}=await listManagerProgramInputsV1(c,a);
+  const open=programs.filter(p=>seasons.some(s=>s.season_id===p.payload.season_id&&["PLANNED","ACTIVE"].includes(s.status)));
+  if(open.length!==1||open[0].payload.program_id!==programId||open[0].payload.status!=="DRAFT"||open[0].payload.crop_code!=="CORN")
+    throw new ProgramHoldV1(409,"ADDITIONAL_SOWING_REQUIRES_ONE_OPEN_CORN_PLAN");
+  const program=open[0],season=await managerOperatingSeasonReaderV1(c)({
+   tenant_id:a.tenant_id,project_id:a.project_id,group_id:a.group_id,field_id:a.field_id,season_id:program.payload.season_id
+  });
+  if(!season||season.crop!=="CORN"||!["PLANNED","ACTIVE"].includes(season.status))
+    throw new ProgramHoldV1(409,"ADDITIONAL_SOWING_REQUIRES_ONE_OPEN_CORN_PLAN");
+  return {batch,program,season};
+ };
+ const seedConfirmPath=prefix+"/programs/:program_id/sowing-demand";
+ const nativeSowingHold=(e:unknown):never=>{if(e instanceof SowingAdoptionHoldV1)throw new ProgramHoldV1(409,e.message);throw e;};
+ app.get(seedConfirmPath,(req,reply)=>run(req,reply,"READ_FIELD_PROGRAM",async(c,a,current,addCheck)=>{
+  const programId=(req.params as {program_id:string}).program_id;
+  const x=await additionalSowingContext(c,a,programId,false);
+  const active=await readLatestSowingConfirmationV1(c,a,x.season.season_id).catch(nativeSowingHold);
+  const live=await additionalDraft!.readSowingBatch!(c,a,false);
+  if(!live||digest(live)!==digest(x.batch))throw new ManagerAuthorityErrorV1(403,"ADDITIONAL_SOWING_CONFIRMATION_NOT_CURRENT");
+  addCheck(()=>{if(x.batch.valid_until_ms<=Date.now())throw new ManagerAuthorityErrorV1(403,"ADDITIONAL_SOWING_CONFIRMATION_NOT_CURRENT");});
+  current();
+  const matches=active?.program_fact_id===x.program.fact_id&&active?.warehouse_id===x.batch.warehouse_id&&active?.lot_id===x.batch.lot_id;
+  return {program_fact_id:x.program.fact_id,stock_revision:x.batch.stock_ref.version,warehouse_id:x.batch.warehouse_id,lot_id:x.batch.lot_id,
+   expected_confirmation_fact_id:active?.fact_id??null,required_seeds:matches?active.required_seeds:null,valid_until_ms:x.batch.valid_until_ms};
+ }));
+ app.post(seedConfirmPath,{bodyLimit:1024},(req,reply)=>run(req,reply,"WRITE_FIELD_PROGRAM",async(c,a,current,addCheck)=>{
+  const b=z.object({expected_program_fact_id:id,expected_confirmation_fact_id:id.nullable(),stock_revision:id,
+   required_seeds:z.number().int().safe().positive(),request_id:id}).strict().parse(req.body);
+  const programId=(req.params as {program_id:string}).program_id;
+  const x=await additionalSowingContext(c,a,programId,true);
+  if(x.program.fact_id!==b.expected_program_fact_id||x.batch.stock_ref.version!==b.stock_revision)
+    throw new ProgramHoldV1(409,"ADDITIONAL_SOWING_REFRESH_REQUIRED");
+  const approval=()=>{additionalDraft!.assertWriteCurrent(a);
+   if(x.batch.valid_until_ms<=Date.now())throw new ManagerAuthorityErrorV1(403,"ADDITIONAL_SOWING_CONFIRMATION_NOT_CURRENT");};
+  addCheck(approval);
+  const compareId="third_sowing_"+digest([a.field_id,a.actor_id,programId,b,x.batch.stock_ref,x.batch.source_ref]);
+  const declarationId="third_demand_"+digest([a.tenant_id,a.project_id,a.group_id,a.field_id,programId,x.program.fact_id,x.batch.warehouse_id,x.batch.lot_id,b.required_seeds]);
+  const check=async()=>{
+   current();
+   const live=await additionalSowingContext(c,a,programId,false);
+   if(digest([live.batch,live.program.fact_id,live.season])!==digest([x.batch,x.program.fact_id,x.season]))
+    throw new ProgramHoldV1(409,"ADDITIONAL_SOWING_REFRESH_REQUIRED");
+  };
+  try{return await recordSowingAdoptionV1(c,a,{request_id:b.request_id,season_id:x.season.season_id,program_id:programId,comparison_id:compareId},{
+   assertWriteCurrent:check,
+   async loadAndRecheckComparison(comparisonId){
+    if(comparisonId!==compareId)return null;
+    await check();
+    return {tenant_id:a.tenant_id,project_id:a.project_id,group_id:a.group_id,field_id:x.season.field_id,actor_id:a.actor_id,
+     season_id:x.season.season_id,program_id:programId,program_fact_id:x.program.fact_id,id:compareId,work_fact_id:declarationId,
+     expected_previous_fact_id:b.expected_confirmation_fact_id,scope_ref:x.batch.source_ref,
+     season_scope_ref:{issuer:"urn:geox:local:operating-season",id:x.season.season_id,version:x.season.version},stock_ref:x.batch.stock_ref,
+     warehouse_id:x.batch.warehouse_id,lot_id:x.batch.lot_id,required_seeds:b.required_seeds};
+   }
+  });}catch(e){return nativeSowingHold(e);}
+ }));
+
  const historical=(req:FastifyRequest,a:ManagerAuthorityV1,current:()=>void,addCheck:(check:()=>void)=>void)=>{
    const season=(req.params as {season_id:string}).season_id;
    const check=()=>{if(sources?.historicalProductionAllowed?.(a,season)!==true)throw new ManagerAuthorityErrorV1(403,"HISTORICAL_PRODUCTION_SCOPE_DENIED");};
@@ -764,7 +832,8 @@ readProductionEvidence:async(a,p,cutoff,selection,mode)=>{
     try{const season=await firstSeasonAuthority(req,a);addCheck(season.check);firstSeasonAvailable=true;}
     catch(e){if(!(e instanceof ManagerAuthorityErrorV1&&e.status===403))throw e;}
    }
-   return {...await listManagerProgramInputsV1(c,a),...(firstSeasonAvailable?{additional_first_season_available:true}:{}),...(additional_field_plan_access?{additional_field_plan_access}:{}),...(farmSetupAnchor===a.field_id?{farm_setup_available:true}:{}),...(activeIntakeAllowed?{active_season_declarations:await listManagerActiveSeasonDeclarationsV1(c,a),...(activeIntakeAllowed(a)===true?{active_season_intake_available:true}:{})}:{}),...(farmSowing?.mode==="TEST_ONLY"&&authority.readFarmOperationSources?{farm_sowing_available:true}:{}),...(sources?.w3ReferenceEnabled?.(a)===true?{w3_reference_available:true}:{})};
+   const additionalSowingAvailable=additional_field_plan_access==="DRAFTS_ONLY"&&!!(await additionalDraft?.readSowingBatch?.(c,a,false));
+   return {...await listManagerProgramInputsV1(c,a),...(additionalSowingAvailable?{additional_sowing_available:true}:{}),...(firstSeasonAvailable?{additional_first_season_available:true}:{}),...(additional_field_plan_access?{additional_field_plan_access}:{}),...(farmSetupAnchor===a.field_id?{farm_setup_available:true}:{}),...(activeIntakeAllowed?{active_season_declarations:await listManagerActiveSeasonDeclarationsV1(c,a),...(activeIntakeAllowed(a)===true?{active_season_intake_available:true}:{})}:{}),...(farmSowing?.mode==="TEST_ONLY"&&authority.readFarmOperationSources?{farm_sowing_available:true}:{}),...(sources?.w3ReferenceEnabled?.(a)===true?{w3_reference_available:true}:{})};
  }));
  // Calculation-only POST, existing read grant and read-only DB transaction; no persisted facts.
  app.post(prefix+"/programs/:program_id/water-reference",{bodyLimit:4096},(req,reply)=>run(req,reply,"READ_FIELD_PROGRAM",async(c,a)=>{

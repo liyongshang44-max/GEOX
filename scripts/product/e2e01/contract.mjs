@@ -244,6 +244,8 @@ export function customerWorkspaceSecondaryReadRoute(method,path,fid){
 export function customerAdditionalFieldReadRoute(method,path,fid){
  return customerWorkspaceSecondaryReadRoute(method,path,fid)&&!/[?&](?:resource_anchor_field_id|history_season_id)=/.test(path);
 }
+const additionalSeedConfirmationRoute=(method,path,fid)=>customerFieldPattern.test(fid)&&['GET','POST'].includes(method)&&
+ new RegExp('^'+base+'/'+fid+'/programs/'+id+'/sowing-demand$').test(path);
 export function customerAdditionalFieldPlanWriteRoute(method,path,fid){
  if(typeof path!=='string'||!customerFieldPattern.test(fid))return false;
  const stem=base+'/'+fid+'/programs';
@@ -275,6 +277,18 @@ export function customerAdditionalFirstSeasonGrantCurrent(p,profile,a,clock=Date
     a.grant_source_ref?.version!==String(p.revision)+':'+hash(JSON.stringify(p)))return false;
  const row=liveAdditionalFieldRows(p,fresh,now).find(x=>x.field_id===fid);
  return additionalFirstSeasonCurrent(p,row,now)&&a.grant_source_ref?.id===row.first_season_write.approval_ref;
+}
+const additionalSeedConfirmationCurrent=(p,row,now)=>additionalPlanWriteCurrent(p,row,now)&&p.r2_independent_farm_setup?.actions.includes('READ_SHARED_SEED_STOCK')&&
+ row?.stock_participation?.status==='ACTIVE'&&row.stock_participation.confirm_use===true&&Date.parse(row.stock_participation.valid_until)>now;
+export function customerAdditionalSeedConfirmation(p,profile,a,batch,clock=Date.now){
+ const now=clock(),fresh=customerWorkspaceProfile(p,profile.subject);
+ if(!['READ_FIELD_PROGRAM','WRITE_FIELD_PROGRAM'].includes(a?.action)||a.actor_id!=='fdw_'+profile.subject||
+    !Object.entries(profile.scope).every(([k,v])=>a[k]===v)||!profile.additional_plan_write_ids?.includes(a.field_id)||
+    !Number.isFinite(a.valid_until_ms)||a.valid_until_ms<=now||a.grant_source_ref?.version!==String(p.revision)+':'+hash(JSON.stringify(p)))return null;
+ const row=liveAdditionalFieldRows(p,fresh,now).find(r=>r.field_id===a.field_id);
+ if(!additionalSeedConfirmationCurrent(p,row,now)||row.stock_participation.warehouse_id!==batch.warehouse_id||row.stock_participation.lot_id!==batch.lot_id)return null;
+ return {source_ref:{issuer:'urn:geox:local-owner:customer-workspace',id:row.stock_participation.approval_ref,version:a.grant_source_ref.version},
+  valid_until_ms:Math.min(a.valid_until_ms,Date.parse(row.stock_participation.valid_until),Date.parse(row.plan_write.valid_until))};
 }
 function liveAdditionalFieldRows(p,profile,now){
  const fs=p.r2_farm_scope,g=p.r2_independent_farm_setup;
@@ -339,12 +353,18 @@ function testFarmSowingInputRoute(method,path,fid){
   method==='POST'&&new RegExp('^'+stem+'/(?:initial|candidate)$').test(path);
 }
 export function customerWorkspaceStructuralRoute(method,path,primary,secondary=null,setup=false,additional=[],additionalPlanWrites=[],additionalBoundaryWrites=[]){
- return customerWorkspaceRoute(method,path,primary)||additional.some(fid=>customerAdditionalFieldReadRoute(method,path,fid))||additionalPlanWrites.some(fid=>additional.includes(fid)&&customerAdditionalFieldPlanWriteRoute(method,path,fid))||additionalBoundaryWrites.some(fid=>additional.includes(fid)&&customerAdditionalFieldBoundaryWriteRoute(method,path,fid))||secondary!==null&&secondary!==primary&&customerFieldPattern.test(secondary)&&
+ return customerWorkspaceRoute(method,path,primary)||additional.some(fid=>customerAdditionalFieldReadRoute(method,path,fid))||additionalPlanWrites.some(fid=>additional.includes(fid)&&(customerAdditionalFieldPlanWriteRoute(method,path,fid)||additionalSeedConfirmationRoute(method,path,fid)))||additionalBoundaryWrites.some(fid=>additional.includes(fid)&&customerAdditionalFieldBoundaryWriteRoute(method,path,fid))||secondary!==null&&secondary!==primary&&customerFieldPattern.test(secondary)&&
     (customerWorkspaceSecondaryReadRoute(method,path,secondary)||customerFarmSowingRoute(method,path,primary)||
       setup&&(customerFarmSetupRoute(method,path,primary)||testFarmSowingInputRoute(method,path,primary)||testFarmSowingInputRoute(method,path,secondary)||
        method==='POST'&&path===base+'/'+secondary+'/programs'||testFarmScienceWorkRoute(method,path,secondary)||testFarmOperatingRoute(method,path,secondary)||testFarmBoundaryRoute(method,path,secondary)));
 }
 export function customerWorkspaceLiveRoute(method,path,profile,readPolicy,clock=Date.now){
+ if(profile.additional_plan_write_ids?.some(fid=>additionalSeedConfirmationRoute(method,path,fid))){
+  try{const p=readPolicy(),fresh=customerWorkspaceProfile(p,profile.subject),now=clock();
+   return liveAdditionalFieldRows(p,fresh,now).some(x=>profile.additional_plan_write_ids.includes(x.field_id)&&
+     additionalSeedConfirmationRoute(method,path,x.field_id)&&additionalSeedConfirmationCurrent(p,x,now));}
+  catch{return false;}
+ }
  if(profile.additional_boundary_write_ids?.some(fid=>customerAdditionalFieldBoundaryWriteRoute(method,path,fid))){
   try{const p=readPolicy(),fresh=customerWorkspaceProfile(p,profile.subject),now=clock();
    return liveAdditionalFieldRows(p,fresh,now).some(x=>profile.additional_boundary_write_ids.includes(x.field_id)&&
@@ -546,7 +566,8 @@ export function customerWorkspaceProfile(p,subject){
    }
    if(hasStockParticipation){
     const w=x.stock_participation;
-    if(!exactKeys(w,['status','approval_ref','valid_until','warehouse_id','lot_id'])||!['ACTIVE','REVOKED'].includes(w.status)||
+    if(!exactKeys(w,['status','approval_ref','valid_until','warehouse_id','lot_id',...(w&&Object.hasOwn(w,'confirm_use')?['confirm_use']:[])])||
+       (w.confirm_use!==undefined&&(w.confirm_use!==true||!hasWrite))||!['ACTIVE','REVOKED'].includes(w.status)||
        !customerRef(w.approval_ref)||refs.has(w.approval_ref)||!cookExpiry(w.valid_until)||
        ![w.warehouse_id,w.lot_id].every(v=>typeof v==='string'&&new RegExp('^'+id+'$').test(v))||
        Date.parse(w.valid_until)>Date.parse(x.valid_until))throw Error('CUSTOMER_ADDITIONAL_FIELD_STOCK_PARTICIPATION_INVALID');

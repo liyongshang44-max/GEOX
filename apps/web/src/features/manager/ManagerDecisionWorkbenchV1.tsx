@@ -21,7 +21,7 @@ const productLabels:Record<HarvestProduct,string>={SILAGE_MAIZE:"青贮玉米",G
 type Editable={variety_code?:string|null;goal_profile:Record<GoalKey,Priority>;targets:{yield_kg_per_ha:number|null;seasonal_irrigation_mm:number|null;planned_area_ha?:number|null;yield_target_basis?:YieldBasis};constraints:{forbid_pesticide_classes:string[];forbid_fertilizer_types:string[];max_irrigation_mm_per_day:number|null;manual_approval_required_for:string[];allow_night_irrigation:boolean};budget:{max_cost_total:number|null;currency:string}|null};
 type Program={fact_id:string;occurred_at:string;source:string;payload:Editable&{program_id:string;field_id:string;season_id:string;crop_code:string;name?:string|null;status:string;crop_selection?:{review_id:string;review_basis_sha256:string;selected_crop_code:string;target_start_date:string;target_end_date:string;semantics:string;business_objective?:'IMPROVE_PROFIT'|'ACHIEVE_PRODUCTION_TARGET';selection_reason?:string};revision?:{previous_fact_id:string|null;edited_by:string;edited_at:string;reason?:string}|null}};
 type Season={season_id:string;crop:string;start_date:string|null;end_date:string|null;status:string};
-type Inputs={additional_first_season_available?:true;additional_field_plan_access?:"DRAFTS_ONLY"|"READ_ONLY";active_season_intake_available?:true;active_season_declarations?:Record<string,string>;field_id:string;seasons:Season[];programs:Program[];w3_reference_available?:true;farm_sowing_available?:true;farm_setup_available?:true};
+type Inputs={additional_sowing_available?:true;additional_first_season_available?:true;additional_field_plan_access?:"DRAFTS_ONLY"|"READ_ONLY";active_season_intake_available?:true;active_season_declarations?:Record<string,string>;field_id:string;seasons:Season[];programs:Program[];w3_reference_available?:true;farm_sowing_available?:true;farm_setup_available?:true};
 type ReportRef={document_id:string;revision:number;candidate_sha256:string};
 type ReportEvidence=ReportRef&{original_sha256:string;boundary_sha256:string;uploaded_at:string;confirmed_at:string;authority_ceiling:"MANAGER_CONFIRMED_REPORT_ASSERTION_ONLY"};
 type SoilWork={fact_id:string;created_at:string;draft:{work_id:string;scope:{field_id:string};program_id:string;program_fact_id:string;basis_fact_id:string;season_id:string;kind:"SOIL_SURVEY";status:"DRAFT";reason:string;responsible_party:string|null;responsible_party_semantics:"DECLARED_NOT_ASSIGNED";declared_work_window?:{start_date:string;end_date:string};work_window_semantics?:"MANAGER_DECLARED_NOT_SCIENTIFIC_WINDOW";declared_resource_need?:string;resource_need_semantics?:"DECLARED_NOT_RESERVED_OR_CONFIRMED";expected_deliverable:"SOIL_TEST_REPORT";persisted:true;action_authority:false;test_only:true;production_eligible:false}};
@@ -1149,6 +1149,44 @@ function FarmSowingExplanationView({value:x,required}:{value:FarmSowingExplanati
 type FarmSowingView={active_field_seeds?:number|null;stock_scope_status?:"VERIFIED"|"DIFFERENT_BATCH"|"INCOMPLETE";may_compare?:boolean;known_subtotal_seeds:number;current_gap_seeds:number|null;stock_seeds:number|null;all_candidate_gap_seeds:number|null;
  only_this_field_gap_seeds:number|null;comparison_id:string|null;display_valid_until_ms:number;may_register_initial?:boolean;may_save_candidate?:boolean;already_adopted?:boolean;scientific_seeds?:number|null;science_explanation?:FarmSowingExplanation|null;candidate_source?:"SCIENCE"|"MANAGER_DECLARED"|null};
 type FarmSowingHistory={fact_id:string;required_seeds:number;adopted_at:string;science_explanation?:FarmSowingExplanation;stock_basis?:{warehouse_id:string;lot_id:string;net_available_seeds:number}};
+type AdditionalSowingRead={program_fact_id:string;stock_revision:string;warehouse_id:string;lot_id:string;expected_confirmation_fact_id:string|null;required_seeds:number|null;valid_until_ms:number};
+function AdditionalSowingConfirmation({field,program,fact,transport}:{field:string;program:string;fact:string;transport:ManagerTransport}){
+ const path="/api/v1/manager/fields/"+part(field)+"/programs/"+part(program)+"/sowing-demand";
+ const [view,setView]=React.useState<AdditionalSowingRead|null>(null),[qty,setQty]=React.useState(""),[busy,setBusy]=React.useState(false);
+ const [notice,setNotice]=React.useState("");
+ const refresh=React.useCallback(async()=>{
+  const x=await readIntakeRequest<AdditionalSowingRead>(transport,"GET",path);
+  if(x.program_fact_id!==fact||x.valid_until_ms<=Date.now())throw Error("STALE");
+  setView(x);return x;
+ },[transport,path,fact]);
+ React.useEffect(()=>{void refresh().catch(()=>{setView(null);setNotice("当前批次或确认权限不可用。");});},[refresh]);
+ const save=async()=>{
+  const n=Number(qty);
+  if(!view||busy||!/^\d+$/.test(qty)||!Number.isSafeInteger(n)||n<=0)return;
+  setBusy(true);setNotice("");
+  try{
+   // Re-read before posting, but never silently accept a different plan, batch or prior decision.
+   const live=await refresh();
+   if(live.stock_revision!==view.stock_revision||live.expected_confirmation_fact_id!==view.expected_confirmation_fact_id)throw Error("STALE");
+   const r=await readIntakeRequest<{fact_id:string}>(transport,"POST",path,{expected_program_fact_id:fact,stock_revision:live.stock_revision,
+    expected_confirmation_fact_id:live.expected_confirmation_fact_id,required_seeds:n,request_id:crypto.randomUUID()});
+   const checked=await refresh();
+   if(checked.expected_confirmation_fact_id!==r.fact_id||checked.required_seeds!==n)throw Error("READBACK");
+   setQty("");setNotice("本计划的同批次用量已确认。库存未分配、未扣减。");
+  }catch{await refresh().catch(()=>setView(null));setNotice("未能核对确认回执，请先查看当前记录，不要重复提交。");}
+  finally{setBusy(false);}
+ };
+ return <ProductSectionCard title="确认本田种子用量"><section aria-label="确认本田种子用量">
+  <p>这是经理确认的计划需求，不是科学推荐、实耗或库存分配。</p>
+  {view&&<fieldset disabled={busy}><legend>仓库 {view.warehouse_id} · 批次 {view.lot_id}</legend>
+   <p>{view.required_seeds===null?"当前计划用量待确认":"已确认 "+view.required_seeds+" 粒"}</p>
+   <label>计划用量（粒）<input value={qty} inputMode="numeric" onChange={e=>setQty(e.target.value)}/></label>
+   <button type="button" className="customerButton" disabled={!/^\d+$/.test(qty)||!Number.isSafeInteger(Number(qty))||Number(qty)<=0} onClick={()=>void save()}>确认同批次用量</button>
+  </fieldset>}
+  {!view&&<button type="button" className="customerButton" onClick={()=>void refresh().catch(()=>setNotice("当前批次或确认权限不可用。"))}>重新核对确认权限</button>}
+  <p role="status">{notice}</p>
+ </section></ProductSectionCard>;
+}
 function FarmSowingDecisionCard({field,program,transport}:{field:string;program:string;transport:ManagerTransport}){
  const path="/api/v1/manager/fields/"+part(field)+"/programs/"+part(program)+"/farm-sowing";
  const [view,show]=React.useState<FarmSowingView|null>(null),[preview,select]=React.useState<FarmSowingView|null>(null);
@@ -2412,7 +2450,8 @@ function Workbench({transport,land,landChoices,entry,onLandRead,navigationGuard}
 
  {current&&panel==="data"&&<ProductSectionCard title="资料与决策衔接">{journey}</ProductSectionCard>}
  {panel==="overview"&&inputs?.farm_setup_available===true&&<IndependentFarmSetupCard key={field} field={field} transport={transport} onChanged={()=>void load()}/>}
- {(panel==="plan"||panel==="compare")&&current&&inputs?.farm_sowing_available===true&&<FarmSowingDecisionCard key={field+"-"+current.fact_id} field={field} program={current.payload.program_id} transport={transport}/>}
+ {panel==="plan"&&current&&inputs?.additional_sowing_available===true&&<AdditionalSowingConfirmation key={field+"-"+current.fact_id} field={field} program={current.payload.program_id} fact={current.fact_id} transport={transport}/>}
+ {(panel==="plan"||panel==="compare")&&current&&!additionalMode&&inputs?.farm_sowing_available===true&&<FarmSowingDecisionCard key={field+"-"+current.fact_id} field={field} program={current.payload.program_id} transport={transport}/>}
  {panel==="plan"&&current&&<ProductSectionCard title="生产计划 · 当前空间资料"><section aria-label="当前计划空间资料"><p>系统读取同一田块当前资料，不要求重复录入。当前参考与已保存决策依据分开；新观测不会自动改写历史计划、科学参数或已确认措施。</p><dl><dt>当前土地边界</dt><dd>{contextLoading?"读取中":boundary?.geometry?"已登记":"未取得"}</dd><dt>地区来源匹配</dt><dd>{boundaryArea&&recorded?.region_context?.geometry_sha256===boundaryArea.geometry_sha256&&recorded.region_context.boundary_version===String(boundaryArea.geometry_updated_ts_ms)&&Date.parse(recorded.region_context.valid_until)>Date.now()?recorded.region_context.country_code+"（区域服务候选，非当地科学适用性确认）":"待取得可用地区来源"}</dd><dt>边界面积（估算）</dt><dd>{valueText(boundaryArea?.area_ha," ha")}</dd><dt>计划种植面积</dt><dd>{valueText(current.payload.targets.planned_area_ha," ha")}{boundaryArea&&typeof current.payload.targets.planned_area_ha==="number"&&current.payload.targets.planned_area_ha>boundaryArea.area_ha?<p role="status">计划面积大于当前地图估算，请核对边界及实际可耕面积；不自动修改目标。</p>:null}</dd><dt>历史作物</dt><dd>{publicCrop?publicCrop.source_year+" · "+publicCrop.crop_label+"（公共历史登记）":"未取得当前边界适用参考"}</dd><dt>区域土壤</dt><dd>{publicSoil?publicSoil.first_soil_name+"（区域地图参考）":"未取得当前边界适用参考"}</dd><dt>确认土壤报告</dt><dd>{eligible?eligible.length+" 份可用资料":"尚未核对"}</dd><dt>卫星</dt><dd>{satellite?satelliteStatus(satellite.sync)+" · 最近有效影像："+([...satellite.rows].reverse().find(r=>r.status==="SCENE_REFERENCE_AVAILABLE")?.sensing_time_utc??"暂无"):"未取得当前边界参考"}</dd></dl>
  {boundaryArea&&<details><summary>当前边界版本与资料来源</summary><p>边界版本：{boundaryArea.geometry_updated_ts_ms} · 摘要：{boundaryArea.geometry_sha256}</p>{publicCrop&&<p>历史作物：<a href={publicCrop.source_url} target="_blank" rel="noreferrer">原始来源</a> · {publicCrop.source_sha256}</p>}{publicSoil&&<p>区域土壤：<a href={publicSoil.source_url} target="_blank" rel="noreferrer">原始来源</a> · {publicSoil.source_sha256}</p>}{satellite&&<p>Sentinel-2 边界版本：{satellite.boundary_version} · 最近完成检查：{satellite.sync?.last_checked_at??"未知"}</p>}</details>}
  <FieldWeatherReadView windows={planWindows?.version===current.fact_id?planWindows:undefined} key={field+":"+current.fact_id+":"+(boundary?.geometry_updated_ts_ms??"unknown")} field={field} boundary={boundary} transport={transport}/>

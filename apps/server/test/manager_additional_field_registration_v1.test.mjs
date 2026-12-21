@@ -9,7 +9,7 @@ import {registerManagerFieldCommandsV1} from '../src/routes/manager_field_comman
 import {registerManagerDecisionWorkbenchV1} from '../src/routes/manager_decision_workbench_v1.ts';
 import {independentFarmSetupReaderV1} from '../src/routes/manager_independent_farm_setup_v1.ts';
 import {registerManagerLandInventoryV1} from '../src/routes/manager_land_inventory_v1.ts';
-import {customerWorkspaceProfile,customerWorkspaceDirectory,customerWorkspaceCreateBodyAllowed,customerAdditionalRegistrationGrantCurrent,customerAdditionalBoundaryGrantCurrent,customerAdditionalFirstSeasonGrantCurrent,customerWorkspaceStructuralRoute,customerWorkspaceLiveRoute,issuer,hash} from '../../../scripts/product/e2e01/contract.mjs';
+import {customerWorkspaceProfile,customerWorkspaceDirectory,customerWorkspaceCreateBodyAllowed,customerAdditionalRegistrationGrantCurrent,customerAdditionalBoundaryGrantCurrent,customerAdditionalFirstSeasonGrantCurrent,customerAdditionalSeedConfirmation,customerWorkspaceStructuralRoute,customerWorkspaceLiveRoute,issuer,hash} from '../../../scripts/product/e2e01/contract.mjs';
 
 const pg=process.env.GEOX_TEST_SOWING_PGLITE_MODULE;
 const browserPath=process.env.GEOX_TEST_ADDITIONAL_FIELD_CHROMIUM;
@@ -36,8 +36,8 @@ test('TEST_ONLY manager can register exact additional slots, with no inherited w
    ...(registration?{registration:{status:'ACTIVE',approval_ref:'create-'+label,valid_until:expires},boundary_write:{status:'ACTIVE',approval_ref:'boundary-'+label,valid_until:expires}}:{})});
  let policy={...basic,r2_farm_scope:{farm_id:'farm-test',revision:1,status:'ACTIVE',approval_ref:'test-farm',valid_until:expires,field_ids:[A,B],
   second_access:{status:'ACTIVE',actions:['READ_FIELD_GEOMETRY','READ_FIELD_PROGRAM'],approval_ref:'read-b',valid_until:expires}},
-  r2_independent_farm_setup:{mode:'TEST_ONLY',status:'ACTIVE',approval_ref:'test-setup',valid_until:expires,actions:['CONFIRM_FARM_DIRECTORY']},
-  r2_additional_field_reads:[...[C,D].map((fid,i)=>({...row(fid,i?'d':'c',true),plan_write:{status:'ACTIVE',approval_ref:'plan-'+i,valid_until:expires},first_season_write:{status:'ACTIVE',approval_ref:'season-'+i,valid_until:expires}})),row(E,'e',false)]};
+  r2_independent_farm_setup:{mode:'TEST_ONLY',status:'ACTIVE',approval_ref:'test-setup',valid_until:expires,actions:['CONFIRM_FARM_DIRECTORY','READ_SHARED_SEED_STOCK']},
+  r2_additional_field_reads:[...[C,D].map((fid,i)=>({...row(fid,i?'d':'c',true),plan_write:{status:'ACTIVE',approval_ref:'plan-'+i,valid_until:expires},first_season_write:{status:'ACTIVE',approval_ref:'season-'+i,valid_until:expires},...(!i?{stock_participation:{status:'ACTIVE',approval_ref:'stock-c',valid_until:expires,warehouse_id:'FIXTURE-WAREHOUSE',lot_id:'FIXTURE-LOT',confirm_use:true}}:{})})),row(E,'e',false)]};
  const malformed=structuredClone(policy);malformed.r2_additional_field_reads[0].first_season_write.approval_ref='plan-0';
  assert.throws(()=>customerWorkspaceProfile(malformed,subject),/CUSTOMER_ADDITIONAL_FIELD_FIRST_SEASON_WRITE_INVALID/);
  const overlong=structuredClone(policy);overlong.r2_additional_field_reads[0].plan_write.valid_until=new Date(now+300000).toISOString();
@@ -107,6 +107,11 @@ test('TEST_ONLY manager can register exact additional slots, with no inherited w
   assertWriteCurrent:a=>{
    if(a.grant_source_ref.version!==String(policy.revision)+':'+hash(JSON.stringify(policy)))throw new ManagerAuthorityErrorV1(403,'DRAFT_REVOKED');
   },
+  async readSowingBatch(_c,a){
+   const batch={warehouse_id:'FIXTURE-WAREHOUSE',lot_id:'FIXTURE-LOT'};
+   const permit=customerAdditionalSeedConfirmation(policy,profile,a,batch,()=>now);
+   return permit?{...permit,...batch,stock_ref:{issuer:'urn:fixture:stock',id:'fixture-stock',version:'fixture-stock-v1'}}:null;
+  },
   assertFirstSeasonCurrent:a=>{
    if(!customerAdditionalFirstSeasonGrantCurrent(policy,profile,a,()=>now))throw new ManagerAuthorityErrorV1(403,'FIRST_SEASON_REVOKED');
   }
@@ -173,6 +178,16 @@ test('TEST_ONLY manager can register exact additional slots, with no inherited w
   const saved=await posted;assert(saved.ok(),await saved.text());
   const savedPlan=(await saved.json()).item;assert.equal(savedPlan.payload.status,'DRAFT');
   assert.equal(savedPlan.payload.field_id,C);
+  await page.getByRole('navigation',{name:'计划工作台分区'}).getByRole('button',{name:'生产季计划',exact:true}).click();
+  const demandCard=page.getByRole('region',{name:'确认本田种子用量',exact:true});
+  await expect(demandCard.getByText(/批次 FIXTURE-LOT/)).toBeVisible();
+  await demandCard.getByLabel('计划用量（粒）',{exact:true}).fill('320000');
+  const demandSaved=page.waitForResponse(r=>r.request().method()==='POST'&&r.url().endsWith('/sowing-demand'));
+  await demandCard.getByRole('button',{name:'确认同批次用量',exact:true}).click();
+  const confirmed=await demandSaved;assert(confirmed.ok(),await confirmed.text());
+  await expect(demandCard.getByText('已确认 320000 粒',{exact:true})).toBeVisible();
+  await expect(demandCard.getByText(/库存未分配、未扣减/)).toBeVisible();
+  console.log('TEST_ONLY_ADDITIONAL_SOWING_CONFIRMATION_BROWSER_READBACK=PASS');
   await page.reload();
   await page.getByRole('region',{name:'田块目录'}).getByRole('button',{name:/TEST_ONLY 自助登记 C/}).click();
   await expect(page.getByText('玉米生产计划',{exact:true}).first()).toBeVisible();
