@@ -140,6 +140,8 @@ test(continuous?'R2 same original plan: science, receipt and annual accounting':
  await page.getByLabel('目标产量 t/ha').fill('10');
  await page.getByLabel('计划计量含水率 %',{exact:true}).fill('15');
  await page.getByLabel('种子标签品种代码').fill('TEST_ONLY_CULTIVAR');
+ await page.getByText('作物目标与经营约束（可选）',{exact:true}).click();
+ await page.getByLabel('每日灌溉上限 mm',{exact:true}).fill('85');
  const pa=apiResponse('POST','/'+A+'/programs');
  await action('保存种植方案').click();const p=(await (await pa).json()).item;
 
@@ -173,7 +175,9 @@ test(continuous?'R2 same original plan: science, receipt and annual accounting':
  assert.equal(science(first).candidates.some(x=>x.source==='potassium'),false);
  await expect(methods.getByText(/滴灌：补水上限 87.5 mm/)).toBeVisible();
  await expect(methods.getByText(/喷灌：补水上限 100 mm/)).toBeVisible();
- await expect(methods.getByText(/滴灌.*供水条件待核/)).toBeVisible();
+ await expect(methods.getByText(/本计划每日灌溉上限：85 mm/)).toBeVisible();
+ await expect(methods.getByText(/滴灌.*供水条件待核.*超出计划每日上限 2.5 mm/)).toBeVisible();
+ await expect(methods.getByText(/喷灌.*供水条件待核.*超出计划每日上限 15 mm/)).toBeVisible();
  // Use the same ordinary manager form, then verify the two methods share the
  // same explicitly declared facility, but only one is within its capacity.
  await action('核对实际生产资料').click();
@@ -189,8 +193,8 @@ test(continuous?'R2 same original plan: science, receipt and annual accounting':
  await water.getByRole('button',{name:'保存资料',exact:true}).click();await waterSaved;
  await expect(water.getByText('已保存并回读确认')).toBeVisible();
  await action('返回当前生产计划').click();
- await expect(methods.getByText(/滴灌.*未超过声明容量/)).toBeVisible();
- await expect(methods.getByText(/喷灌.*超出声明容量 2,000 m³/)).toBeVisible();
+ await expect(methods.getByText(/滴灌.*未超过声明容量.*超出计划每日上限 2.5 mm/)).toBeVisible();
+ await expect(methods.getByText(/喷灌.*超出声明容量 2,000 m³.*超出计划每日上限 15 mm/)).toBeVisible();
  first=await captureReviewedBasis(A,p,false);
 
  const stage=rect('耕种前准备计划');

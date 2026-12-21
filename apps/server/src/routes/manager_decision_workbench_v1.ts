@@ -989,11 +989,15 @@ readProductionEvidence:async(a,p,cutoff,selection,mode)=>{
          const preview=await previewManagerProductionScienceV1(c,bg,p,selection,cfg,chosen?{selection:chosen,read:soilReader(req,c,bg,addCheck,true)}:undefined);
          const waterOptions=preview.irrigation_method_comparison;
          const declaredDaily=seasonal.water_supply?.volume_m3_per_day??null;
+         // Compare only this single reference day's depth with this exact plan.
+         // Never treat either declared limit as water available or a dose.
+         const planDailyLimit=p.payload.constraints?.max_irrigation_mm_per_day??null;
          currentScience={...preview,status:"CURRENT_REFERENCE_PREVIEW",soil_status:soilStatus,
-           irrigation_method_comparison:waterOptions?{...waterOptions,options:waterOptions.options.map((option: {facility_ref:string;gross_upper_bound_m3:number})=>{
+           irrigation_method_comparison:waterOptions?{...waterOptions,plan_daily_limit_mm:planDailyLimit,options:waterOptions.options.map((option: {facility_ref:string;gross_upper_bound_mm:number;gross_upper_bound_m3:number})=>{
              const capacity=w&&option.facility_ref===w.facility_ref&&w.valid_from<=waterOptions.window_start.slice(0,10)&&
                w.valid_until>=waterOptions.review_before.slice(0,10)&&w.covered_area_ha!==null&&w.covered_area_ha>=waterOptions.area_ha?declaredDaily:null;
-             return {...option,declared_capacity_m3:capacity,declared_capacity_gap_m3:capacity===null?null:Math.max(0,option.gross_upper_bound_m3-capacity),actual_available_m3:null};
+             return {...option,declared_capacity_m3:capacity,declared_capacity_gap_m3:capacity===null?null:Math.max(0,option.gross_upper_bound_m3-capacity),plan_daily_limit_gap_mm:planDailyLimit===null?null:Math.max(0,option.gross_upper_bound_mm-planDailyLimit),
+               actual_available_m3:null};
            })}:null};
        }catch(e){
          if(e instanceof ManagerAuthorityErrorV1||e instanceof ProgramHoldV1||e instanceof SoilWorkHoldV1)currentScience={...currentScience,status:"SOURCE_RECHECK_REQUIRED"};
