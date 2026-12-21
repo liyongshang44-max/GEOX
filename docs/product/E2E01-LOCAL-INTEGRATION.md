@@ -31,3 +31,14 @@ credentials. The customer temporary password is not needed for readback.
 
 Readback does not create/change a user, start services, write the product
 database or establish that a customer can log in and complete farm work.
+
+### Check the built manager entry before starting services (TEST_ONLY)
+
+From the GEOX checkout root, after building the R2 manager UI, run
+`node scripts/product/e2e01/manager-web-assets.mjs --r2-decide`.
+This checks that the exact scripts and styles linked by the built HTML can
+be served by the existing gateway. Another bundle (e.g. Leaflet) does not
+substitute for a missing entry. The check does not rebuild, write a gateway
+copy, start services, or establish that identity, PostgreSQL, or private
+object storage are reachable. Regular gateway preparation applies the same
+asset check before it can write the derived gateway.
