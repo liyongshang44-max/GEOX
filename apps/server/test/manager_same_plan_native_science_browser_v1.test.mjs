@@ -47,7 +47,7 @@ test(continuous?'R2 same original plan: science, receipt and annual accounting':
  const owner={schema:'geox.local-owner-customer-workspace.v1',decision:'AUTHORIZE_INDEPENDENT_CUSTOMER_TEST_ONLY',
   subject,farm_name:'TEST_ONLY 同季审计',revision:1,status:'ACTIVE',create_status:'ACTIVE',approval_ref:'whole-season-fixture',expires_at:expires,
   field_grants:['READ_FIELD_GEOMETRY','READ_FIELD_PROGRAM','WRITE_FIELD_PROGRAM','CREATE_PLANNED_SEASON','READ_FIELD_WORK_RECORD','WRITE_FIELD_WORK_RECORD',
-   'READ_DECISION_BASIS','CAPTURE_DECISION_BASIS','READ_PRODUCTION_INPUTS','WRITE_PRODUCTION_INPUTS']};
+   'READ_DECISION_BASIS','CAPTURE_DECISION_BASIS','READ_PRODUCTION_INPUTS','WRITE_PRODUCTION_INPUTS',...(!continuous?['READ_SHARED_RESOURCES','WRITE_SHARED_RESOURCES']:[])]};
  const profile=customerWorkspaceProfile(owner,subject),A=profile.field_id;
  const d=customerWorkspaceDirectory(()=>owner,profile,async f=>(await query('SELECT field_id FROM public.field_index_v1 WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id=$4',
   [profile.scope.tenant_id,profile.scope.project_id,profile.scope.group_id,f])).rows.length===1,()=>Date.now());
@@ -232,10 +232,36 @@ test(continuous?'R2 same original plan: science, receipt and annual accounting':
  };
  const sow=continuous?await save('播种方案 · 科学参考',day(1),'确认候选工作草案'):null;
  if(sow)assert.equal(sow.draft.production_measure.seed_rate_seeds_per_ha,87500);
+ if(!continuous){
+  const path='/api/v1/manager/fields/'+A+'/shared-resources';
+  const needed=day(1);
+  const base={source_kind:'MANAGER_DECLARATION',source_ref:'TEST_ONLY resource declaration',source_date:day(0),field_refs:[A],declared_commitments:null,
+   availability:[{start:needed+'T08:00:00Z',end:needed+'T16:00:00Z',status:'AVAILABLE'}]};
+  const people={...base,kind:'PERSONNEL',personnel_kind:'EMPLOYEE',existing_executor_ref:null,skills:null};
+  const equipment={...base,kind:'EQUIPMENT',existing_device_ref:null,capacity:null,condition:'MAINTENANCE',applicable_measures:['BASE_FERTILIZATION']};
+  const response=await page.evaluate(async({path,rows})=>{
+   const auth=await (await fetch('/api/session')).json();
+   const r=await fetch(path,{method:'POST',headers:{'content-type':'application/json','x-fdw-csrf':auth.csrf},
+    body:JSON.stringify({request_id:crypto.randomUUID(),expected_fact_id:null,correction_reason:null,resources:rows})});
+   return {status:r.status,body:await r.json()};
+  },{path,rows:[{...people,resource_id:'irrigation-staff',name:'TEST_ONLY 只做灌溉',applicable_measures:['IRRIGATION']},
+   {...equipment,resource_id:'service-machine',name:'TEST_ONLY 维护设备'},
+   {...people,resource_id:'fertilizer-staff',name:'TEST_ONLY 基肥人员',applicable_measures:['BASE_FERTILIZATION'],
+    declared_commitments:[{start:needed+'T10:00:00Z',end:needed+'T11:00:00Z',kind:'WORK',source_ref:'TEST_ONLY in use'}]}]});
+  assert.equal(response.status,200,JSON.stringify(response));
+  await action('刷新生产方案').click();
+ }
  const n1=await save('基肥方案 · 氮素参考',day(1),'确认候选工作草案');
  const ir=await save('灌溉方案 · 科学参考',day(4),'确认候选工作草案');
  const measured=n=>n.draft.production_measure.product_rate_kg_per_ha;
  assert.equal(measured(n1),407.407407);assert.equal(ir.draft.production_measure.gross_depth_mm,null);
+ if(!continuous){
+  const saved=rect('已保存生产措施与反馈').locator('article').filter({has:page.getByText('基肥方案',{exact:true})});
+  await expect(saved.getByText(/TEST_ONLY 只做灌溉.*登记用途不适用于本措施/)).toBeVisible();
+  await expect(saved.getByText(/TEST_ONLY 维护设备.*设备登记状态不可投入本措施/)).toBeVisible();
+  await expect(saved.getByText(/TEST_ONLY 基肥人员.*已有工作承诺时间重叠.*未分配/)).toBeVisible();
+  await expect(saved.getByText(/已声明时间冲突.*TEST_ONLY in use/)).toBeVisible();
+ }
  const nutrientComparison=rect('原肥料安排与当前科学参考'),irrigationReview=rect('灌溉安排与当前科学参考');
  await expect(nutrientComparison).toHaveCount(0);
  await expect(irrigationReview).toHaveCount(0);

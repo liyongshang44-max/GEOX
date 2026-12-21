@@ -1068,7 +1068,13 @@ readProductionEvidence:async(a,p,cutoff,selection,mode)=>{
      const candidates=pool.resources.flatMap(r=>{
        if(r.kind!=="PERSONNEL"&&r.kind!=="EQUIPMENT")return [];
        const conflict=r.declared_commitments?.filter(overlaps)??[];
-       return [{resource_id:r.resource_id,kind:r.kind,name:r.name,window_status:conflict.length?"DECLARED_COMMITMENT_OVERLAP":resourceWindow(r),condition:r.kind==="EQUIPMENT"?r.condition:null,skills:r.kind==="PERSONNEL"?r.skills:null,assignment:"NOT_ESTABLISHED",declared_commitment_overlaps:conflict,applicable_measures:r.applicable_measures??null,declared_capacity:r.kind==="EQUIPMENT"?r.capacity:null}];
+       const measureFit=r.applicable_measures==null?"MEASURE_FIT_UNKNOWN":r.applicable_measures.includes(m.kind)?"DECLARED_MEASURE_MATCH":"DECLARED_MEASURE_MISMATCH";
+       const notReady=r.kind==="EQUIPMENT"&&(r.condition==="MAINTENANCE"||r.condition==="UNAVAILABLE");
+       // A time overlap never makes equipment ready or makes another task's
+       // resources applicable to this measure. Preserve declared conflict evidence.
+       const windowStatus=measureFit==="DECLARED_MEASURE_MISMATCH"?"DECLARED_MEASURE_MISMATCH":notReady?"DECLARED_EQUIPMENT_NOT_READY":
+         conflict.length?"DECLARED_COMMITMENT_OVERLAP":resourceWindow(r);
+       return [{resource_id:r.resource_id,kind:r.kind,name:r.name,window_status:windowStatus,measure_fit:measureFit,condition:r.kind==="EQUIPMENT"?r.condition:null,skills:r.kind==="PERSONNEL"?r.skills:null,assignment:"NOT_ESTABLISHED",declared_commitment_overlaps:conflict,applicable_measures:r.applicable_measures??null,declared_capacity:r.kind==="EQUIPMENT"?r.capacity:null}];
      });
      const quantities=pool.implementation_inputs?.resources??[];
      const projected=(resourceId:string,unit:string)=>{const q=quantities.find(r=>r.resource_id===resourceId)?.declared_quantity;return q?.unit===unit?q.quantity:null;};
