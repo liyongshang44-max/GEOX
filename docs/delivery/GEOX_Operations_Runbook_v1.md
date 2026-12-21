@@ -147,7 +147,7 @@ powershell -ExecutionPolicy Bypass -File .\backup_db.ps1 -DatabaseName landos -C
 
 - `apps/server/runtime/evidence_exports_v1`
 
-建议将该目录纳入备份清单。
+建议将该目录纳入备份清单。先暂停导出写入，备份脚本拒绝覆盖现有归档，并回显 SHA-256 供交付核对。
 
 当前推荐直接执行仓库内脚本：
 
@@ -206,6 +206,12 @@ docker compose up -d --build server
 ```
 
 ### 5.2 Evidence Export 产物恢复
+
+先用 `-VerifyOnly` 核对可信归档，不创建或替换目标目录。有备份记录的 SHA-256 时同时传入 `-ExpectedSha256`；空备份标记不能覆盖现有导出。
+
+```powershell
+powershell -File .\restore_evidence.ps1 -ArchiveFile .\backups\ops\geox_evidence_exports_20260310_000000.zip -VerifyOnly
+```
 
 如果仅恢复历史导出包，直接执行仓库内脚本恢复到：
 
