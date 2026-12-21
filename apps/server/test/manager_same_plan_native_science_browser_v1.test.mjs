@@ -158,6 +158,28 @@ test(continuous?'R2 same original plan: science, receipt and annual accounting':
  const windowReference=livePreview.getByRole('region',{name:'根区水分日末参考',exact:true});
  await expect(savedReadout).toHaveCount(0);
  await expect(nutrients).toHaveCount(0);await expect(windowReference).toHaveCount(0);
+ if(!continuous){
+  const capture=rect('自动生成生产候选方案').getByRole('button',{name:'生成候选生产方案',exact:true});
+  const count=async()=> (await query("SELECT count(*)::int AS n FROM public.facts")).rows[0].n;
+  const before=await count();
+  const grants=owner.field_grants;
+  owner.field_grants=grants.filter(g=>g!=='CAPTURE_DECISION_BASIS');
+  owner.revision++;
+  await action('刷新生产方案').click();
+  await expect(rect('生成候选方案前需核对').getByText('当前账号可查看科学预览，但无权生成或更新候选方案。',{exact:true})).toBeVisible();
+  await expect(capture).toBeDisabled();
+  await expect(livePreview.getByText('灌溉：尚未评价',{exact:true})).toBeVisible();
+  owner.field_grants=grants.filter(g=>g!=='READ_PRODUCTION_INPUTS');
+  owner.revision++;
+  await action('刷新生产方案').click();
+  await expect(rect('生成候选方案前需核对').getByText(/无权读取本季生产资料或科学依据/)).toBeVisible();
+  await expect(capture).toBeDisabled();await expect(livePreview).toHaveCount(0);
+  assert.equal(await count(),before);
+  owner.field_grants=grants;
+  owner.revision++;
+  await action('刷新生产方案').click();
+  await expect(capture).toBeEnabled();
+ }
  await native.activate(p,1);generation=1;
  let first=await captureReviewedBasis(A,p,true);
  assert.equal(science(first).results.nitrogen.candidate.effective_n_kg_ha,110);
