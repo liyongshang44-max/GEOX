@@ -12,3 +12,22 @@ P1 native creation fact field_1f8eacbb3086959bf7606eda24e4dc9b49a076aad83ade816a
 
 ### 2026-11-27 actual boundary / P3 / ADR readiness
 Operator browser receipts: boundary update success and confirmed boundary; review_geox_e2e01_001 CORN/SOYBEAN 2027-04-01–2027-10-01 persisted and history listed, no documents and zero assessment refs. Official RVO feature retrieved twice, raw SHA c0c90cffb60894fef08f2a72d0980f267736a2fc45686c46bda319ca76c5e133 and geometry SHA 8d4202262136ccbff713cef151349888f516031342bb1da38a7deda90384497f match. Read-only native reconciliation script added; execution pending. Actual ADR HTTPS /ready 200 bootstrapMode SYNTHETIC_SMOKE; formal provider not admitted. Exact-head b207e3e CI 15 SUCCESS / 5 SKIPPED including real upstream A01/A07 TEST_ONLY. Formal ADR owner must provide governed customer/pilot checkpoint, released crop-suitability scope, target binding, exact request-level authorization audits and credential delivery; cannot promote smoke state or invent soil context. No production deployment change. P2 remains independent.
+
+### Read back an interrupted independent customer opening (TEST_ONLY)
+
+If `prepare-customer-workspace.mjs --open` stops after preparing the files,
+use `--verify-open` in place of `--open`, with the same existing config,
+customer directory, username, farm name, expiry, approval reference and
+approved field actions. Use the original local FDW trusted CA and admin
+credentials. The customer temporary password is not needed for readback.
+
+- `ACCOUNT_ENABLED_MEMBERSHIP_AND_CONFIG_VERIFIED`: that account is enabled and
+  its dedicated group membership and prepared config match the approval.
+- `ACCOUNT_DISABLED_MEMBERSHIP_AND_CONFIG_VERIFIED`: the same checks passed, but
+  the account is still disabled. Readback will not enable it.
+- On missing, mismatched, revoked or expired evidence, stop and have the
+  existing administrator reconcile the attempt. Do not rerun opening under
+  a different username to work around an uncertain result.
+
+Readback does not create/change a user, start services, write the product
+database or establish that a customer can log in and complete farm work.
