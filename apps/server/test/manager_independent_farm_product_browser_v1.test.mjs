@@ -711,6 +711,35 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
  await expect(home.getByRole('button',{name:/TEST_ONLY 田块 B/})).toBeVisible();
  const pa=await addPlan(A,'TEST_ONLY 田块 A',1750000,1850000);
  const pb=await addPlan(B,'TEST_ONLY 田块 B',875000,925000);
+ if(!openid&&!scientific&&!allocationScenario&&!continuous){
+  await action('返回农场').click();
+  await nav.getByRole('button',{name:'年度计划',exact:true}).click();
+  await page.getByLabel('计划年度').fill('2041');
+  const annual=rect('授权田块年度计划清单');
+  await expect(annual.getByText('TEST_ONLY 田块 A 玉米计划',{exact:true})).toBeVisible();
+  await expect(annual.getByText('TEST_ONLY 田块 B 玉米计划',{exact:true})).toBeVisible();
+  // Release a previously authorized response after the grant changed.
+  // The final inventory must exclude B without discarding still-readable A.
+  const url='**/api/v1/manager/fields/'+B+'/programs';
+  let release,entered;
+  const barrier=new Promise(ok=>{release=ok;}),started=new Promise(ok=>{entered=ok;});
+  const hold=async route=>{const response=await route.fetch();entered(response.status());await barrier;await route.fulfill({response});};
+  await page.route(url,hold);
+  try{
+   await annual.getByRole('button',{name:'刷新计划',exact:true}).click();
+   assert.equal(await started,200);
+   await directory(false,false);
+  }finally{release();}
+  await expect(annual.getByText('田块授权范围已变化，仅显示本次仍获准读取的计划。')).toBeVisible();
+  await expect(annual.getByText('TEST_ONLY 田块 A 玉米计划',{exact:true})).toBeVisible();
+  await expect(annual.getByText('TEST_ONLY 田块 B 玉米计划',{exact:true})).toHaveCount(0);
+  await page.unroute(url,hold);
+  await directory(true,true);
+  await annual.getByRole('button',{name:'刷新计划',exact:true}).click();
+  await expect(annual.getByText('TEST_ONLY 田块 B 玉米计划',{exact:true})).toBeVisible();
+  await nav.getByRole('button',{name:'田块',exact:true}).click();
+  console.log('BROWSER_ANNUAL_FINAL_SCOPE_READBACK_OTHER_FIELD_RETAINED=PASS');
+ }
  const businessStart=businessWrites.length;
  if(scientific){
   console.log('P18_PHASE=EXISTING_SEASON_PLANS_OPENED_NO_RECREATE');

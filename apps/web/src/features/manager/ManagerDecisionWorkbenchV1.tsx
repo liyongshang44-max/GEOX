@@ -546,40 +546,60 @@ function FarmPlanReadView({lands,transport,mode,onOpen}:{lands:ManagedField[];tr
  const [year,setYear]=React.useState(String(new Date().getFullYear()));
  const [rows,setRows]=React.useState<{land:ManagedField;data:Inputs|null;status:string}[]|null>(null);
  const [busy,setBusy]=React.useState(false);
- const generation=React.useRef(0);
- React.useEffect(()=>()=>{generation.current++;},[]);
- const read=async()=>{
-  if(busy)return;
-  const g=++generation.current;setRows(null);setBusy(true);
-  const next:NonNullable<typeof rows>=[];
-  try{
-   // Re-read actual authorization before each bounded batch. Every Program read also enforces its own grant.
-   const inventory=await managerApi(transport).lands();
-   const allowed=inventory.fields.filter(f=>lands.some(l=>l.field_id===f.field_id));
-   if(allowed.length!==lands.length||new Set(allowed.map(f=>f.field_id)).size!==allowed.length)throw Error("授权田块范围已变化");
-   for(const land of allowed.slice(0,20)){
-    if(g!==generation.current)return;
-    try{
-     const response=await transport("/api/v1/manager/fields/"+part(land.field_id)+"/programs",{method:"GET",cache:"no-store",redirect:"error",headers:{accept:"application/json"}});
-     if(response.status===401){if(g===generation.current)setRows(null);return;}
-     if(!response.ok){next.push({land,data:null,status:response.status===403?"当前无读取权限":"暂不可读取"});continue;}
-     const x=await response.json(),d=x.item as Inputs;
-     if(x.ok!==true||x.test_only!==true||x.production_eligible!==false||x.action_authority!==false||!d||d.field_id!==land.field_id||!Array.isArray(d.seasons)||!Array.isArray(d.programs)||d.programs.some(p=>p.payload.field_id!==land.field_id||!id(p.payload.program_id)||!id(p.fact_id)))throw Error("范围或回执不符");
-     next.push({land,data:d,status:"已读取"});
-    }catch{next.push({land,data:null,status:"暂不可读取"});}
-   }
-   if(g===generation.current)setRows(next);
-  }catch{if(g===generation.current)setRows(lands.slice(0,20).map(land=>({land,data:null,status:"授权清单暂不可核对"})));}
-  finally{if(g===generation.current)setBusy(false);}
- };
- React.useEffect(()=>{void read();},[]);
+ const [refresh,setRefresh]=React.useState(0),[scopeStatus,setScopeStatus]=React.useState("");
+ React.useEffect(()=>{
+  let live=true,serial=0;
+  const read=async()=>{
+   const n=++serial;setRows(null);setScopeStatus("");
+   if(document.hidden){setBusy(false);return;}
+   setBusy(true);
+   const current=()=>live&&serial===n&&!document.hidden;
+   const next:NonNullable<typeof rows>=[];
+   try{
+    // Each plan read checks its own grant. Re-read the directory again
+    // before rendering a batch in case access changed during the reads.
+    const inventory=async()=>{
+     const {fields}=await managerApi(transport).lands();
+     if(!Array.isArray(fields)||fields.some(f=>!id(f.field_id))||new Set(fields.map(f=>f.field_id)).size!==fields.length)throw Error("授权田块清单不符");
+     return fields;
+    };
+    const requested=new Set(lands.map(l=>l.field_id));
+    const allowed=(await inventory()).filter(l=>requested.has(l.field_id));
+    for(const land of allowed.slice(0,20)){
+     if(!current())return;
+     try{
+      const response=await transport("/api/v1/manager/fields/"+part(land.field_id)+"/programs",{method:"GET",cache:"no-store",redirect:"error",headers:{accept:"application/json"}});
+      if(response.status===401)throw new ManagerApiError("FIELD_PLAN_READ",401,false);
+      if(!response.ok){next.push({land,data:null,status:response.status===403?"当前无计划读取权限":"暂不可读取"});continue;}
+      const x=await response.json(),d=x.item as Inputs;
+      if(x.ok!==true||x.test_only!==true||x.production_eligible!==false||x.action_authority!==false||!d||d.field_id!==land.field_id||!Array.isArray(d.seasons)||!Array.isArray(d.programs)||d.programs.some(p=>p.payload.field_id!==land.field_id||!id(p.payload.program_id)||!id(p.fact_id)))throw Error("范围或回执不符");
+      next.push({land,data:d,status:"已读取"});
+     }catch(e){
+      if(e instanceof ManagerApiError&&e.status===401)throw e;
+      next.push({land,data:null,status:"暂不可读取"});
+     }
+    }
+    if(!current())return;
+    const final=new Map((await inventory()).filter(l=>requested.has(l.field_id)).map(l=>[l.field_id,l]));
+    if(!current())return;
+    setRows(next.flatMap(row=>{const land=final.get(row.land.field_id);return land?[{...row,land}]:[];}));
+    if(!final.size)setScopeStatus("当前无可核对的授权田块计划。");
+    else if(allowed.length!==requested.size||final.size!==allowed.length||allowed.some(l=>!final.has(l.field_id)))setScopeStatus("田块授权范围已变化，仅显示本次仍获准读取的计划。");
+   }catch(e){if(current()){setRows([]);setScopeStatus(e instanceof ManagerApiError&&e.status===401?"登录已失效，未显示任何计划。":"授权清单暂不可核对，未显示任何计划。");}}
+   finally{if(current())setBusy(false);}
+  };
+  const visible=()=>void read();
+  document.addEventListener("visibilitychange",visible);void read();
+  return()=>{live=false;serial++;document.removeEventListener("visibilitychange",visible);};
+ },[lands,transport,refresh]);
+ const refreshButton=<button type="button" className="customerButton" disabled={busy||!lands.length} onClick={()=>setRefresh(n=>n+1)}>{busy?"正在读取计划…":"刷新计划"}</button>;
  const matches=(season:Season|undefined)=>{if(!season?.start_date||!season.end_date)return null;return season.start_date<=year+"-12-31"&&season.end_date>=year+"-01-01";};
- if(mode==="summary")return <div className="gxQueue" aria-live="polite">{!rows&&<p>正在核对各田块的计划…</p>}{rows?.map(({land,data,status})=><article key={land.field_id}><strong>{land.name}</strong>{!data?<p>{status}</p>:!data.programs.length?<button type="button" onClick={()=>onOpen(land.field_id,"")}>暂无已保存计划 · 制定计划 ›</button>:data.programs.map((p,i)=><div key={p.payload.program_id}><div className="gxPlanLinks"><button type="button" onClick={()=>onOpen(land.field_id,p.payload.program_id)}>{p.payload.name||cropName(p.payload.crop_code)} · {p.payload.status==="DRAFT"?"草案":"查看计划"} ›</button><button type="button" onClick={()=>onOpen(land.field_id,p.payload.program_id,true)}>查看工作 ›</button></div>{i<3?<FarmSavedWorkList key={p.fact_id} land={land} program={p} transport={transport} onOpen={work=>onOpen(land.field_id,p.payload.program_id,work)}/>:<p>打开计划查看已保存工作。</p>}</div>)}</article>)}{lands.length>20&&<p>仅核对前 20 块，其余请从目录打开。</p>}</div>;
+ if(mode==="summary")return <div className="gxQueue" aria-live="polite">{refreshButton}{scopeStatus&&<p role="status">{scopeStatus}</p>}{rows?.map(({land,data,status})=><article key={land.field_id}><strong>{land.name}</strong>{!data?<p>{status}</p>:!data.programs.length?<button type="button" onClick={()=>onOpen(land.field_id,"")}>暂无已保存计划 · 制定计划 ›</button>:data.programs.map((p,i)=><div key={p.payload.program_id}><div className="gxPlanLinks"><button type="button" onClick={()=>onOpen(land.field_id,p.payload.program_id)}>{p.payload.name||cropName(p.payload.crop_code)} · {p.payload.status==="DRAFT"?"草案":"查看计划"} ›</button><button type="button" onClick={()=>onOpen(land.field_id,p.payload.program_id,true)}>查看工作 ›</button></div>{i<3?<FarmSavedWorkList key={p.fact_id} land={land} program={p} transport={transport} onOpen={work=>onOpen(land.field_id,p.payload.program_id,work)}/>:<p>打开计划查看已保存工作。</p>}</div>)}</article>)}{lands.length>20&&<p>仅核对前 20 块，其余请从目录打开。</p>}</div>;
  return <section aria-label={mode==="annual"?"授权田块年度计划清单":"已保存资源声明清单"}>
   <h3>{mode==="annual"?"已保存的年度生产计划":"预算与用水计划"}</h3><details><summary>统计范围与限制</summary><p>按当前授权逐田块读取，最多20块；只列实际记录，不汇总不同商品、币种或重叠作物季。{mode==="resources"?"预算与用水目标是经理声明，不是库存、可用水量或执行授权。":""}</p></details>
   {mode==="annual"&&<label>计划年度<input aria-label="计划年度" type="number" min="1900" max="9999" value={year} onChange={e=>setYear(e.target.value)}/></label>}
   {mode==="annual"&&rows&&<FarmAnnualVoucherView rows={rows} year={year} transport={transport}/>}
-  <button type="button" className="customerButton" disabled={busy||!lands.length} onClick={()=>void read()}>{busy?"正在读取计划…":"刷新计划"}</button>
+  {refreshButton}{scopeStatus&&<p role="status">{scopeStatus}</p>}
   {lands.length>20&&<p>仅显示前20块，另外 {lands.length-20} 块未在此批读取；可单独选择田块。</p>}
   {!rows&&!busy&&<p>尚未读取本次清单。</p>}
   {rows?.map(({land,data,status})=><article className="r2WorkSummary" key={land.field_id}>{mode==="annual"&&<h3>{land.name}</h3>}{!data&&<p>{status}</p>}{data&&<>
