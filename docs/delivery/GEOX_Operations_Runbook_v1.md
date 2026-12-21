@@ -200,13 +200,14 @@ docker compose up -d --build server
 - `apps/server/runtime/evidence_exports_v1`
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\ops\restore_evidence.ps1 -ArchiveFile .\backups\ops\geox_evidence_exports_20260310_000000.zip
+powershell -ExecutionPolicy Bypass -File .\restore_evidence.ps1 -ArchiveFile .\backups\ops\geox_evidence_exports_20260310_000000.zip
 ```
 
 注意：
 
 - 数据库中的 job 记录与本地导出文件应尽量保持同一时间点
-- 当前版本尚未对象存储化，因此文件丢失会直接影响历史下载
+- 先暂停对本地导出目录的写入；脚本校验并解包后才替换原目录，旧目录保留在同级的 `evidence_exports_v1.before-restore-*`，确认历史下载无误前不要删除。
+- 此脚本只恢复本地导出包，不恢复 MinIO 私有原件或数据库；本地文件丢失会直接影响对应历史下载。
 
 ## 6. 日志与排障
 
