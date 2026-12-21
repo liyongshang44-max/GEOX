@@ -15,10 +15,13 @@ await mkdir(output,{recursive:true});
 
 import {reviewedSowingFarmSourcesFixture} from './reviewed_sowing_farm_sources_fixture.mjs';
 import {nativeScienceJourneyFixture} from './manager_native_science_journey_fixture.mjs';
+import {noDeviceWeatherFixture} from './manager_no_device_weather_fixture.mjs';
 import {openDisposableRecoveryV1} from './manager_disposable_postgres_recovery_fixture.mjs';
 import {verifyOriginalPlanAnnualJourney,seasonExecutionFixtureSchema} from './manager_original_plan_annual_journey_fixture.mjs';
 const acceptance=process.env.GEOX_TEST_FARM_ACCEPTANCE;
 if(acceptance&&!['midseason','midseason-intake','no-device'].includes(acceptance))throw Error('Unknown farm acceptance scenario');
+const weatherScenario=process.env.GEOX_TEST_FARM_NO_DEVICE_WEATHER==='1';
+if(weatherScenario&&(acceptance!=='no-device'||process.env.GEOX_TEST_OIDC_URL))throw Error('Weather simulation requires the isolated no-device fixture');
 const continuous=process.env.GEOX_TEST_FARM_TO_ANNUAL==='1';
 const scientific=continuous||process.env.GEOX_TEST_FARM_SCIENCE==='1';
 const allocationScenario=continuous||process.env.GEOX_TEST_FARM_ALLOCATION==='1';
@@ -32,10 +35,16 @@ const stockBin=process.env.GEOX_TEST_FARM_STOCK_PG_BIN;
 if(stockBin&&(acceptance||recoveryBin||process.env.GEOX_TEST_OIDC_URL))throw Error('Native stock runs only against the isolated two-field fixture');
 if(recoveryBin&&(acceptance!=='midseason-intake'||continuous||process.env.GEOX_TEST_OIDC_URL))throw Error('Recovery requires the focused synthetic midseason intake journey');
 test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary controls create, compare, adopt, logout, read history and revoke', {skip:!pg&&!recoveryBin&&!stockBin&&'requires isolated PGlite or disposable native PostgreSQL'},async t=>{
+ let weatherNow,releaseWeather,holdWeather;
+ if(weatherScenario){
+  weatherNow=Math.floor(Date.now()/3600_000)*3600_000+10*60_000;
+  t.mock.timers.enable({apis:['Date'],now:weatherNow});
+  holdWeather=new Promise(done=>{releaseWeather=done;});
+ }
  const db=recoveryBin||stockBin?await openDisposableRecoveryV1(recoveryBin??stockBin):new (await import(pathToFileURL(pg).href)).PGlite();
  const app=Fastify();
  let browser;
- t.after(async()=>{await browser?.close();await app.close();await db.close();});
+ t.after(async()=>{releaseWeather?.();await browser?.close();await app.close();await db.close();});
  await db.exec(`
  CREATE TABLE public.facts(fact_id text PRIMARY KEY,occurred_at timestamptz NOT NULL,source text NOT NULL,record_json jsonb NOT NULL);
  CREATE TABLE public.field_index_v1(tenant_id text,project_id text,group_id text,field_id text,name text,field_name text,area_ha numeric,area_m2 numeric,
@@ -106,6 +115,7 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
  app.addHook('onRequest',async(req,reply)=>{
   if(!req.raw.url.startsWith('/api/v1/manager/')&&!req.raw.url.startsWith('/api/v1/fields/'))return;
   if(!hasSession(req))return reply.code(401).send({ok:false});
+  if(holdWeather&&req.method==='GET'&&req.raw.url.endsWith('/weather-context'))await holdWeather;
   const csrf=sessionOf(req);
   if(req.method!=='GET'&&req.headers['x-fdw-csrf']!==csrf)return reply.code(403).send({ok:false});
   req.headers.authorization='Bearer '+(openid?issuedBearer:csrf);
@@ -150,6 +160,7 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
   if(openid&&token)await oidc.tokenRevocation(openid,token);
   return rep.header('set-cookie','geox_test=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict').send({ok:true});
  });
+ const wx=weatherScenario?noDeviceWeatherFixture({pool,A,profile,subject,policy,authority:()=>auth}):null;
  auth=registerManagerPilotModuleV1(app,pool,{clock:()=>Date.now(),
   issuer,canonicalTenantRef:profile.tenantRef,customerWorkspaceName:name,r2DecisionWorkbench:'TEST_ONLY',
   ...(acceptance==='midseason-intake'?{r2ActiveSeasonIntakeAllowed:a=>allowActiveIntake&&a.actor_id==='fdw_'+subject&&a.field_id===A}:{}),
@@ -180,6 +191,7 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
    return x&&{...x,subject:own,grants:x.grants.filter(g=>g.field_id===A).map(g=>({...g,subject:own,actor_id:'fdw_'+own,source_ref:{...g.source_ref,id:'fixture-setup-'+own}}))};
   },
   independentFarmSetup:config,farmSowing:broker,
+  ...(wx?{r2FieldWeather:wx.weather}:{}),
   ...(recoveryBin?{r2BasisSources:{select:()=>null,historicalProductionAllowed:(a,season)=>customerHistoricalProductionAllowed(policy,a,season,subject)}}:{}),
   ...(scientific?{r2BasisSources:science?{...science.sources,
    historicalProductionAllowed:(a,season)=>customerHistoricalProductionAllowed(policy,a,season,subject)}:sowingSources}:{}),
@@ -202,6 +214,10 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
  const chromium=await import('@playwright/test').then(m=>m.chromium),expect=await import('@playwright/test').then(m=>m.expect);
  browser=await chromium.launch({executablePath:process.env.GEOX_TEST_CHROMIUM??'/usr/bin/chromium',headless:true,args:['--no-sandbox']});
  const browserContext=await browser.newContext({viewport:{width:1440,height:1000}});browserContext.setDefaultTimeout(16000);const page=await browserContext.newPage();
+ if(wx){
+  await page.clock.setFixedTime(new Date(weatherNow));
+  await browserContext.route('**/*',r=>new URL(r.request().url()).origin===address?r.continue():r.abort());
+ }
  page.on('dialog',d=>d.accept());
  page.on('response',r=>{if(r.status()===403)console.log('TEST_DENIAL',r.request().method(),new URL(r.url()).pathname);});
  page.on('pageerror',e=>console.log('BROWSER_PAGE_ERROR',e.message));
@@ -371,7 +387,26 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
  if(acceptance){
   const intake=acceptance==='midseason-intake';
   const midseason=acceptance==='midseason'||intake;
-  await registerBoundary(A);
+  const tick=async advance=>{
+   if(advance){weatherNow+=advance; t.mock.timers.setTime(weatherNow);await page.clock.setFixedTime(new Date(weatherNow));}
+   return wx.loop.tick();
+  };
+  const wxCard=rect('田块天气预报');
+  if(wx){
+   await expect(wxCard.getByText('登记有效边界后才能读取田块天气。',{exact:true})).toBeVisible();
+   assert.equal(await tick(0),'WAIT_FOR_SAVED_BOUNDARY');
+   assert.equal(wx.count(),0);
+   // The foreground cannot be the first request to the synthetic provider.
+   try{
+    await registerBoundary(A);
+    assert.equal(wx.count(),0);
+    assert.equal(await tick(300000),'REFRESHED');
+    assert.equal(wx.count(),1);
+   }finally{releaseWeather();holdWeather=null;}
+   await expect(wxCard.getByText('13.0 °C',{exact:true})).toBeVisible();
+   await expect(wxCard.getByText(/模型网格降水估算，非实测降雨/)).toBeVisible();
+   assert.equal(wx.count(),1);
+  }else await registerBoundary(A);
   // An already-registered season is an explicit handoff precondition, not
   // proof that a customer can import an outside season or its growth stage.
   const existingSeason='test-existing-active-season';
@@ -434,6 +469,37 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
   await generate.click();
   const basis=(await (await nextBasis).json()).item;
   assert.equal(basis.basis.program_fact_id,plan.fact_id);
+  if(wx){
+   const w=basis.basis.weather_reference;
+   assert.equal(w?.program_fact_id,plan.fact_id);assert.equal(w.boundary_version,String(boundaries.get(A).version));
+   assert.equal(w.season_overlap,'OVERLAP');assert.equal(w.action_authority,false);
+   assert.equal(wx.count(),1);
+   assert.equal(await tick(300000),'REFRESHED');
+   assert.equal(wx.count(),2);
+   await wxCard.getByRole('button',{name:'刷新天气资料',exact:true}).click();
+   await expect(wxCard.getByText('14.0 °C',{exact:true})).toBeVisible();
+   assert.equal(wx.count(),2); // display shares background cache
+   wx.revoke();
+   assert.equal(await tick(300000),'STOPPED');
+   await wxCard.getByRole('button',{name:'刷新天气资料',exact:true}).click();
+   await expect(wxCard.getByText('当前田块天气来源未授权、未配置、过期或暂不可用。',{exact:true})).toBeVisible();
+   await expect(wxCard.getByText('14.0 °C',{exact:true})).toHaveCount(0);
+   const after=await page.evaluate(async ({field,id})=>{
+    const path='/api/v1/manager/fields/'+field;
+    const w=await fetch(path+'/weather-context').then(r=>r.json());
+    const b=await fetch(path+'/decision-bases/'+id).then(r=>r.json());
+    return {forecast:w.status,old:b.item?.basis.weather_reference_status,live:b.item?.basis.weather_reference??null};
+   },{field:A,id:basis.fact_id});
+   assert.deepEqual(after,{forecast:'UNAVAILABLE',old:'UNAVAILABLE_OR_CHANGED',live:null});
+   assert.equal(await tick(300000),'STOPPED');
+   assert.equal(wx.count(),2);
+   // Refresh the same plan after withdrawal; no weather is reconstructed
+   // and the manager can still record work using the new incomplete Basis.
+   const updated=apiResponse('POST','/'+A+'/decision-bases');await generate.click();
+   const rebuilt=(await (await updated).json()).item;
+   assert.equal(rebuilt.basis.program_fact_id,plan.fact_id);
+   assert.equal(rebuilt.basis.weather_reference,undefined);
+  }
   const result=basis.basis.manager_production_science?.result;
   assert.equal(result?.results.irrigation.status,'NOT_EVALUATED');
   assert.equal(result?.results.irrigation.candidate_work.length,0);
@@ -523,6 +589,7 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
    assert.deepEqual((await query(factsSql)).rows,before); // no re-entry on recovered database
    console.log('TEST_ONLY_DISPOSABLE_PG_17_12_COLD_RESTORE_BROWSER_READBACK=PASS; facts='+before.length+'; seasons='+seasonsBefore.length+'; revocation=403');
   }
+  if(wx)console.log('TEST_ONLY_NO_DEVICE_FIRST_BOUNDARY_TWO_WEATHER_REFRESHES_WITHDRAWAL_RELOGIN=PASS; synthetic_provider_calls='+wx.count());
   console.log('TEST_ONLY_PASS='+acceptance+';same_plan_irrigation_not_evaluated;manual_inspection_relogin;no_sowing_write');
   return;
  }
