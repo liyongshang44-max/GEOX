@@ -45,6 +45,7 @@ export type ManagerFieldImportResolverV1=(a:ManagerAuthorityV1,field_id:string,a
 export type ManagerAdditionalFieldRegistrationV1=Readonly<{
  isAdditional:(field_id:string)=>boolean;
  isCurrent:(a:ManagerAuthorityV1)=>boolean;
+ farmLockFields?:readonly [string,string];
 }>;
 export type ManagerAdditionalInitialBoundaryV1=Readonly<{
  isAdditional:(field_id:string)=>boolean;
@@ -66,6 +67,14 @@ export function registerManagerFieldCommandsV1(app:FastifyInstance,pool:Pool,aut
     throw new Hold(403,'ADDITIONAL_FIELD_REGISTRATION_NOT_CURRENT');
   };
   assertAdditional();
+  // Same ordered parent-row locks as allocation: registration and new pool
+  // commitments cannot each proceed believing the other hasn't happened.
+  if(additional?.isAdditional(fid)&&additional.farmLockFields){
+   const locked=await c.query('SELECT field_id FROM public.field_index_v1 WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id=ANY($4::text[]) ORDER BY field_id FOR UPDATE',
+    [a.tenant_id,a.project_id,a.group_id,additional.farmLockFields]);
+   if(locked.rows.length!==2)throw new Hold(409,'ADDITIONAL_FIELD_FARM_SCOPE_NOT_REGISTERED');
+   assertAdditional();
+  }
   const n=b.name,ar=b.area_ha===undefined?null:b.area_ha as number|null,ts=Date.now();
   const source=options.resolveImportSource?.(a,fid,'CREATE_FIELD',b);
   const fact='field_'+sha256('field_created_v1|'+a.tenant_id+'|'+fid);

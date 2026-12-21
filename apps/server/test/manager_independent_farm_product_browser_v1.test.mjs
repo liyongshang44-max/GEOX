@@ -748,6 +748,22 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
   await move('UNALLOCATED','SECOND',amounts.end-1950000);
   await move('FIRST','UNALLOCATED',50000);
   await expect(shelf.getByText(/未分配 50000 粒/)).toBeVisible();
+  const unassignedField='field_customer_'+'d'.repeat(32), third=[profile.scope.tenant_id,profile.scope.project_id,profile.scope.group_id,unassignedField];
+  const changeCoverage=async(insert)=>{
+   const c=await pool.connect();
+   try{
+    await c.query(insert?"INSERT INTO public.field_index_v1(tenant_id,project_id,group_id,field_id,name) VALUES($1,$2,$3,$4,'Unbound fixture field')":
+     'DELETE FROM public.field_index_v1 WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id=$4',third);
+   }finally{c.release();}
+   await keeperPage.getByRole('button',{name:'重新读取农场设置',exact:true}).click();
+  };
+  await changeCoverage(true);
+  await expect(shelf.getByText(/新增田块尚未纳入，不能把未分配库存继续划给田块/)).toBeVisible();
+  const fromPool=shelf.getByLabel('库存调出位置',{exact:true}).locator('option[value="UNALLOCATED"]');
+  await expect(fromPool).toHaveAttribute('disabled','');
+  await changeCoverage(false);
+  await expect(fromPool).not.toHaveAttribute('disabled','');
+  console.log('MULTI_FIELD_UNALLOCATED_STOCK_BROWSER_HOLD=PASS');
   await move('UNALLOCATED','SECOND',50000);
   await move('FIRST','SECOND',50000);
   await expect(shelf.getByText(/未分配 0 粒/)).toBeVisible();

@@ -69,18 +69,19 @@ async function find<T>(pool:Pick<PoolClient,'query'>|Pick<Pool,'query'>,a:Scope,
    past&&new Date(past.occurred_at).toISOString()>=ts)throw new Hold(409,'FARM_SETUP_FACT_CHAIN_CONFLICT');
  return {ref:{issuer:source,id:r.fact_id,version:r.fact_id},value:p.value as T,written_at:ts};
 }
+// Access revocation does not remove a registered field from the farm.
+async function hasOtherRegisteredField(db:Pick<Pool,'query'>|Pick<PoolClient,'query'>,a:Scope,cfg:ManagerIndependentFarmSetupV1){
+ const q=await db.query(`SELECT EXISTS(SELECT 1 FROM public.field_index_v1
+  WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id NOT IN ($4,$5)) AS present`,
+  [a.tenant_id,a.project_id,a.group_id,cfg.anchor,cfg.second]);
+ if(q.rows.length!==1||typeof q.rows[0].present!=='boolean')throw new Error('FARM_REGISTERED_FIELD_COVERAGE_UNAVAILABLE');
+ return q.rows[0].present as boolean;
+}
 export function independentFarmSetupReaderV1(pool:Pick<Pool,'query'>,cfg:ManagerIndependentFarmSetupV1){
  validateConfig(cfg);
  return {
   relation:(a:Scope)=>find<Ownership>(pool,a,cfg,'RELATION'),
-  // Access revocation does not remove a registered field from the farm.
-  async hasOtherRegisteredField(a:Scope){
-   const q=await pool.query(`SELECT EXISTS(SELECT 1 FROM public.field_index_v1
-    WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id NOT IN ($4,$5)) AS present`,
-    [a.tenant_id,a.project_id,a.group_id,cfg.anchor,cfg.second]);
-   if(q.rows.length!==1||typeof q.rows[0].present!=='boolean')throw new Error('FARM_REGISTERED_FIELD_COVERAGE_UNAVAILABLE');
-   return q.rows[0].present as boolean;
-  },
+  hasOtherRegisteredField:(a:Scope)=>hasOtherRegisteredField(pool,a,cfg),
   stock:async(a:Scope)=>{
    const land=await find<Ownership>(pool,a,cfg,'RELATION'),stock=await find<Stock>(pool,a,cfg,'STOCK');
    if(!land||!stock)return null; // the same fixed farm and two field IDs are still bound; permission revisions are independent
@@ -179,7 +180,7 @@ export function registerManagerIndependentFarmSetupV1(app:FastifyInstance,pool:P
     [a.tenant_id,a.project_id,a.group_id,[cfg.anchor,cfg.second]]);
   const perm=async(action:Action)=>gate(a,action).then(()=>true,()=>false);
   const can_manage_fields=await perm('CONFIRM_FARM_DIRECTORY'), can_register_stock=await perm('REGISTER_SHARED_STOCK');
-  let allocation:{plan_pin:string;required:[number,number];revision:string;warehouse_id:string;lot_id:string;allocated:[number,number];unallocated:number;net:number;valid_until_ms:number;last_movement:Pick<z.infer<typeof movement>,'from'|'to'|'seeds'>|null}|null=null;
+  let allocation:{plan_pin:string;required:[number,number];revision:string;warehouse_id:string;lot_id:string;allocated:[number,number];unallocated:number;net:number;valid_until_ms:number;allocation_scope:'TWO_FIELD_FARM'|'EXISTING_COMMITMENTS_ONLY';last_movement:Pick<z.infer<typeof movement>,'from'|'to'|'seeds'>|null}|null=null;
   if(relation?.value.second_read&&stock){
    try{
     const read=await gate(a,'READ_SHARED_SEED_STOCK'),write=await gate(a,'MOVE_SHARED_SEED_STOCK');
@@ -188,7 +189,8 @@ export function registerManagerIndependentFarmSetupV1(app:FastifyInstance,pool:P
      const current=await planGuard(bearer,a);
      const valid_until_ms=Math.min(Date.now()+10000,a.valid_until_ms,read.valid_until_ms,write.valid_until_ms,...current.map(x=>x.valid_until_ms));
      const allocated=stock.value.allocated??[0,0];
-     if(valid_until_ms>Date.now())allocation={...pins,valid_until_ms,revision:stock.ref.version,warehouse_id:stock.value.warehouse_id,lot_id:stock.value.lot_id,allocated,
+     if(valid_until_ms>Date.now())allocation={...pins,
+      allocation_scope:await hasOtherRegisteredField(c,a,cfg)?'EXISTING_COMMITMENTS_ONLY':'TWO_FIELD_FARM',valid_until_ms,revision:stock.ref.version,warehouse_id:stock.value.warehouse_id,lot_id:stock.value.lot_id,allocated,
       unallocated:stock.value.net_available_seeds-allocated[0]-allocated[1],net:stock.value.net_available_seeds,last_movement:stock.value.movement?{from:stock.value.movement.from,to:stock.value.movement.to,seeds:stock.value.movement.seeds}:null};
     }
    }catch(e){if(!(e instanceof ManagerAuthorityErrorV1||e instanceof ProgramHoldV1))throw e;}
@@ -219,6 +221,11 @@ export function registerManagerIndependentFarmSetupV1(app:FastifyInstance,pool:P
   const relation=await find<Ownership>(c,a,cfg,'RELATION'),stock=await find<Stock>(c,a,cfg,'STOCK');
   if(!relation?.value.second_read||!stock||relation.ref.version!==b.farm_revision||stock.ref.version!==b.expected_revision||
      stock.value.warehouse_id!==b.warehouse_id||stock.value.lot_id!==b.lot_id)throw new Hold(409,'FARM_STOCK_RELOAD_REQUIRED');
+  const checkPoolCoverage=async()=>{
+   if(b.from==='UNALLOCATED'&&await hasOtherRegisteredField(c,a,cfg))
+    throw new Hold(409,'FARM_STOCK_ADDITIONAL_FIELDS_REQUIRE_COVERAGE');
+  };
+  await checkPoolCoverage();
   const pins=await demand(c,guards,stock.value);
   if(!pins||pins.plan_pin!==b.plan_pin)throw new Hold(409,'FARM_STOCK_DEMAND_RECHECK_REQUIRED');
   const amount:[number,number]=[...(stock.value.allocated??[0,0])];
@@ -232,6 +239,7 @@ export function registerManagerIndependentFarmSetupV1(app:FastifyInstance,pool:P
   const recheck=async()=>{
    await check();
    if(!refSame(r.source_ref,(await gate(a,'READ_SETUP')).source_ref)||!refSame(s.source_ref,(await gate(a,'READ_SHARED_SEED_STOCK')).source_ref))throw denied();
+   await checkPoolCoverage();
    const live=await planGuard(bearer,a);
    if(!live.every((g,i)=>refSame(g.grant_source_ref,guards[i].grant_source_ref)))throw denied();
   };

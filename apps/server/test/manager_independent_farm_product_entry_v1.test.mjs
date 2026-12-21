@@ -197,8 +197,18 @@ for(const scientific of (native?[false]:[false,true]))test('TEST_ONLY from empty
   await req('POST',route,move(al,'FIRST','SECOND',50001),409);
   await req('POST',setup+'/stock',{...stockArgs,expected_revision:al.revision,farm_revision:readOnly,net_available_seeds:2599999},409);
   await req('POST',setup+'/stock',{...stockArgs,expected_revision:al.revision,farm_revision:readOnly,lot_id:'REPLACEMENT'},409);
+  assert.equal(al.allocation_scope,'TWO_FIELD_FARM');
+  const outsideTwo='field_customer_'+'d'.repeat(32);
+  await query("INSERT INTO public.field_index_v1(tenant_id,project_id,group_id,field_id,name) VALUES($1,$2,$3,$4,$5)",
+   [profile.scope.tenant_id,profile.scope.project_id,profile.scope.group_id,outsideTwo,'Registered third field with no stock grant']);
+  assert.equal((await readAllocation()).allocation_scope,'EXISTING_COMMITMENTS_ONLY');
   await req('POST',route,move(al,'FIRST','UNALLOCATED',50000));al=await readAllocation();
   assert.equal(al.unallocated,50000);
+  const held=await req('POST',route,move(al,'UNALLOCATED','SECOND',50000),409);
+  assert.equal(held.error,'FARM_STOCK_ADDITIONAL_FIELDS_REQUIRE_COVERAGE');
+  assert.equal((await readAllocation()).revision,al.revision);
+  await query('DELETE FROM public.field_index_v1 WHERE tenant_id=$1 AND field_id=$2',[profile.scope.tenant_id,outsideTwo]);
+  al=await readAllocation();assert.equal(al.allocation_scope,'TWO_FIELD_FARM');
   const blocker=native?await pool.connect():null;
   if(blocker){await blocker.query('BEGIN');await blocker.query('SELECT field_id FROM public.field_index_v1 ORDER BY field_id FOR UPDATE');}
   const requests=['FIRST','SECOND'].map(to=>app.inject({method:'POST',url:route,headers:{authorization:'Bearer '+session},payload:move(al,'UNALLOCATED',to,50000)}));

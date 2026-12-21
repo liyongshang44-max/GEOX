@@ -76,7 +76,7 @@ test('TEST_ONLY manager can register exact additional slots, with no inherited w
  const authorizer=createManagerAuthorizerV1({issuer,canonicalTenantRef:profile.tenantRef,clock:()=>now,...dirs,
   identity:{kind:'FORMAL_PROVIDER_NEUTRAL_IDENTITY',async verify(x){assert.equal(x,'TEST_ONLY');return {};},authorize:assertion,authorizeResource(_ctx,which){assert.equal(which.action,'CREATE_FIELD');return {};},invalidate(){}}});
  const base='/api/v1/manager/fields';
- const reg={isAdditional:fid=>profile.additional_registration_ids.includes(fid),isCurrent:g=>customerAdditionalRegistrationGrantCurrent(policy,profile,g,()=>now)};
+ const reg={farmLockFields:[A,B],isAdditional:fid=>profile.additional_registration_ids.includes(fid),isCurrent:g=>customerAdditionalRegistrationGrantCurrent(policy,profile,g,()=>now)};
  if(browserPath){
   const dist=resolve('apps/web/.local-manager-r2-decide/dist');
   app.get('/manager/decisions',async(_q,r)=>r.type('text/html').send(await readFile(join(dist,'index.html'))));

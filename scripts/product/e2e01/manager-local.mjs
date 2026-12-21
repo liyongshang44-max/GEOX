@@ -118,7 +118,8 @@ const additionalDraft=customer?.additional_field_ids?.length?{
      throw new ManagerAuthorityErrorV1(403,'ADDITIONAL_FIELD_DRAFT_WRITE_NOT_CURRENT');
  }
 }:undefined;
-const additionalRegistration=customer?.additional_registration_ids?.length?{
+const additionalRegistration=customer?.additional_registration_ids?.length&&setupConfig?{
+ farmLockFields:[setupConfig.anchor,setupConfig.second],
  isAdditional:fid=>customer.additional_registration_ids.includes(fid),
  isCurrent:a=>{
   if(cfg.writeAdmitted!==true)return false;
