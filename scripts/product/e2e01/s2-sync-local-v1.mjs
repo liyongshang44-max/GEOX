@@ -1,4 +1,4 @@
-// Owner-local, single-cycle composition of the existing S2 producer.
+// Owner-local composition of the existing S2 producer; repeat only by explicit foreground invocation.
 // No schedule registration, source grant creation/renewal, IAM mutation, DB writes,
 // display publication or production activation. Independent field only.
 import {readFileSync,lstatSync,fstatSync,openSync,closeSync,unlinkSync} from 'node:fs';
@@ -6,6 +6,7 @@ import {resolve,dirname,join,isAbsolute} from 'node:path';
 import {homedir} from 'node:os';
 import {spawnSync} from 'node:child_process';
 import {pathToFileURL} from 'node:url';
+import {setTimeout as wait} from 'node:timers/promises';
 import {customerWorkspaceProfile} from './contract.mjs';
 import {createDatabasePool} from '../../../apps/server/src/infra/database.ts';
 import {digest,sha256} from '../../../apps/server/src/domain/field/soil_csv_p2_v1.ts';
@@ -29,9 +30,9 @@ export function validateIndependentS2AcquisitionV1(g,profile,policy,now){
 const successStatuses=['UPDATED','MORE_NEW_SCENES','NO_NEW_SCENES','NOT_DUE'];
 // Counters describe attempted I/O, not confirmed completion. Always emit a
 // secret-free terminal receipt, including failures before producer invocation.
-export async function executeIndependentS2CycleV1(){
+export async function executeIndependentS2CycleV1(configPath=process.argv[3],assertWatchCurrent=()=>{}){
  const receipt={status:'HOLD_S2_LOCAL_CYCLE',stage:'INPUT',error_code:null,cleanup_error:null,test_only:true,production_authorized:false,minio_health:'NOT_CHECKED',counts:{oauth:0,catalog:0,statistics:0,process:0,s3_get:0,s3_put:0},state_sha256:null,result:null,display_published:false};
- try{await main(receipt);}catch(e){const m=String(e?.message??'');receipt.status='HOLD_S2_LOCAL_CYCLE';receipt.error_code=/^(?:S2_[A-Z0-9_]+|CUSTOMER_WORKSPACE_POLICY_INVALID|CUSTOMER_S2_SOURCE_INVALID|CUSTOMER_S2_INCREMENTAL_SOURCE_INVALID|CUSTOMER_WEATHER_SOURCE_INVALID)$/.test(m)?m:'S2_INDEPENDENT_LOCAL_CYCLE_FAILED';}
+ try{await main(receipt,configPath,assertWatchCurrent);}catch(e){const m=String(e?.message??'');receipt.status='HOLD_S2_LOCAL_CYCLE';receipt.error_code=/^(?:S2_[A-Z0-9_]+|CUSTOMER_WORKSPACE_POLICY_INVALID|CUSTOMER_S2_SOURCE_INVALID|CUSTOMER_S2_INCREMENTAL_SOURCE_INVALID|CUSTOMER_WEATHER_SOURCE_INVALID)$/.test(m)?m:'S2_INDEPENDENT_LOCAL_CYCLE_FAILED';}
  if(receipt.cleanup_error){receipt.status='HOLD_S2_LOCAL_CYCLE';receipt.error_code??=receipt.cleanup_error;}
  return {receipt,exit_code:successStatuses.includes(receipt.status)?0:2};
 }
@@ -83,9 +84,10 @@ export async function describeIndependentS2BindingV1(configPath){
   return {status:'S2_INDEPENDENT_BOUNDARY_BINDING_READ_ONLY',test_only:true,production_authorized:false,source_authorization_created:false,source_access_verified:false,display_published:false,schedule_registered:false,subject:profile.subject,scope,boundary_sha256:b.boundary_sha256,boundary_version:b.updated_ts_ms,land_expires_at:policy.expires_at,prefix,local_bbox:grid.bbox,grid:{width:grid.width,height:grid.height,supported:grid.supported},binding_paths:{config:cfgPath,owner_policy:cfg.ownerPolicy,acquisition_selection:join(dirname(cfgPath),'s2-acquisition-selection.json'),writer_dpapi:join(dir,key+'.store.dpapi'),source_dpapi:join(dir,key+'.source.dpapi')},required_independent_configuration:{bucket:'geox-cook-test-raw',region:'us-east-1',reader_env:['GEOX_CUSTOMER_S2_READ_ACCESS_KEY_ID','GEOX_CUSTOMER_S2_READ_SECRET_ACCESS_KEY'],weather_env:'GEOX_CUSTOMER_WEATHER_API_KEY',source_selection_required:true,weather_coverage_unverified:true}};
  }finally{await pool.end();}
 }
-async function main(receipt){
- need(process.platform==='win32'&&process.argv.length===4&&process.argv[2]==='--run'&&isAbsolute(process.argv[3]),'S2_USE_RUN_ABSOLUTE_EXISTING_CONFIG');
- const {cfgPath,cfgBytes,cfg,policyBytes,policy,profile}=readIndependentCustomer(process.argv[3]);
+async function main(receipt,configPath,assertWatchCurrent){
+ need(process.platform==='win32'&&typeof configPath==='string'&&isAbsolute(configPath),'S2_USE_RUN_ABSOLUTE_EXISTING_CONFIG');
+ assertWatchCurrent();
+ const {cfgPath,cfgBytes,cfg,policyBytes,policy,profile}=readIndependentCustomer(configPath);
  // Owner-operated existing configuration directory: the script never creates
  // the selection or installs credentials. No old S2 grant or credential fallback.
  receipt.stage='ACQUISITION_SELECTION';
@@ -97,7 +99,7 @@ async function main(receipt){
  const local=join(homedir(),'GEOX-E2E01-LOCAL'),dir=join(local,'s2-independent-test-only-v1');
  need(lstatSync(dir).isDirectory(),'S2_INDEPENDENT_LOCAL_ASSETS_REQUIRED');
  const lockPath=join(dir,digest(g.prefix)+'.lock');
- const unchanged=()=>{need(sha256(read(cfgPath))===sha256(cfgBytes)&&sha256(read(grantPath))===sha256(grantBytes)&&sha256(read(cfg.ownerPolicy))===sha256(policyBytes),'S2_INDEPENDENT_SELECTION_CHANGED');validateIndependentS2AcquisitionV1(g,profile,policy,Date.now());};
+ const unchanged=()=>{assertWatchCurrent();need(sha256(read(cfgPath))===sha256(cfgBytes)&&sha256(read(grantPath))===sha256(grantBytes)&&sha256(read(cfg.ownerPolicy))===sha256(policyBytes),'S2_INDEPENDENT_SELECTION_CHANGED');validateIndependentS2AcquisitionV1(g,profile,policy,Date.now());};
  receipt.stage='DATABASE_BINDING';
  const pool=openIndependentDatabase();
  let fd;
@@ -144,8 +146,43 @@ async function main(receipt){
   if(fd!==undefined){try{const owned=ownsLock();closeSync(fd);if(owned)unlinkSync(lockPath);else receipt.cleanup_error='S2_INDEPENDENT_LOCK_IDENTITY_CHANGED';}catch{receipt.cleanup_error='S2_INDEPENDENT_LOCK_CLEANUP_FAILED';}}
  }
 }
+// Use the producer's persisted due time; never shorten it, retry failed
+// cycles automatically, or extend the original acquisition authorization.
+export async function runIndependentS2ForegroundV1({untilMs,maxCycles},{clock=Date.now,sleep=wait,assertCurrent,cycle,emit=()=>{}}){
+ const start=clock();
+ need(Number.isSafeInteger(start)&&Number.isSafeInteger(untilMs)&&untilMs>start&&untilMs-start<=72*3600000&&Number.isSafeInteger(maxCycles)&&maxCycles>=1&&maxCycles<=4,'S2_FOREGROUND_WINDOW_INVALID');
+ let cycles=0,next=start,last=start;
+ const done=(status,exit_code)=>({status,cycles,exit_code,test_only:true,production_authorized:false});
+ while(cycles<maxCycles){
+  const now=clock();
+  if(!Number.isSafeInteger(now)||now<last)return done('HOLD_S2_FOREGROUND_CLOCK',2);
+  last=now;
+  if(now>=untilMs)return done('S2_FOREGROUND_WINDOW_ENDED',0);
+  try{assertCurrent();}catch{return done('HOLD_S2_FOREGROUND_AUTHORITY',2);}
+  if(next>=untilMs)return done('S2_FOREGROUND_NEXT_DUE_OUTSIDE_WINDOW',0);
+  if(now<next){await sleep(Math.min(next-now,60000));continue;}
+  const out=await cycle();cycles++;
+  emit(out.receipt);
+  if(out.exit_code!==0||!successStatuses.includes(out.receipt?.status))return done('HOLD_S2_FOREGROUND_CYCLE',2);
+  next=out.receipt.result?.next_due_ms;
+  if(!Number.isSafeInteger(next)||next<=now)return done('HOLD_S2_FOREGROUND_DUE_INVALID',2);
+ }
+ return done('S2_FOREGROUND_LIMIT_REACHED',0);
+}
+async function startForeground(configPath,validUntil,maxText){
+ need(iso(validUntil)&&/^[1-4]$/.test(maxText),'S2_FOREGROUND_WINDOW_INVALID');
+ const {cfgPath,policy,profile,assertLand}=readIndependentCustomer(configPath);
+ const grantPath=join(dirname(cfgPath),'s2-acquisition-selection.json'),raw=read(grantPath),g=json(raw),untilMs=Date.parse(validUntil);
+ validateIndependentS2AcquisitionV1(g,profile,policy,Date.now());
+ need(untilMs<=Date.parse(g.valid_until),'S2_FOREGROUND_EXCEEDS_GRANT');
+ const assertCurrent=()=>{need(Date.now()<untilMs,'S2_FOREGROUND_WINDOW_ENDED');assertLand();need(sha256(read(grantPath))===sha256(raw),'S2_INDEPENDENT_SELECTION_CHANGED');validateIndependentS2AcquisitionV1(g,profile,policy,Date.now());};
+ return runIndependentS2ForegroundV1({untilMs,maxCycles:Number(maxText)},{assertCurrent,cycle:()=>executeIndependentS2CycleV1(cfgPath,assertCurrent),emit:r=>console.log(JSON.stringify(r))});
+}
 if(process.argv[1]&&pathToFileURL(resolve(process.argv[1])).href===import.meta.url){
  if(process.argv[2]==='--binding'){
   try{need(process.argv.length===4,'S2_USE_BINDING_ABSOLUTE_EXISTING_CONFIG');console.log(JSON.stringify(await describeIndependentS2BindingV1(process.argv[3])));}catch(e){const m=String(e?.message??'');console.log(JSON.stringify({status:'HOLD_S2_INDEPENDENT_BINDING',error_code:/^(?:S2_[A-Z0-9_]+|CUSTOMER_[A-Z0-9_]+)$/.test(m)?m:'S2_INDEPENDENT_BINDING_FAILED',test_only:true,production_authorized:false,source_authorization_created:false,source_access_verified:false}));process.exitCode=2;}
- }else{const {receipt,exit_code}=await executeIndependentS2CycleV1();console.log(JSON.stringify(receipt));process.exitCode=exit_code;}
+ }else if(process.argv[2]==='--foreground'){
+  try{need(process.argv.length===6,'S2_FOREGROUND_ARGUMENTS_INVALID');const result=await startForeground(...process.argv.slice(3));console.log(JSON.stringify(result));process.exitCode=result.exit_code;}
+  catch{console.log(JSON.stringify({status:'HOLD_S2_FOREGROUND_PREFLIGHT',test_only:true,production_authorized:false}));process.exitCode=2;}
+ }else{const {receipt,exit_code}=await executeIndependentS2CycleV1(process.argv.length===4&&process.argv[2]==='--run'?process.argv[3]:null);console.log(JSON.stringify(receipt));process.exitCode=exit_code;}
 }
