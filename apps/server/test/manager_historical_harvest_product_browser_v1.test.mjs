@@ -198,6 +198,8 @@ test('R2 historical harvest: record, correct, reopen, read on original plan and 
  await expect(hist.getByText(caption+'6 t/ha。',{exact:true})).toBeVisible();
  await hist.getByRole('button',{name:'返回当前生产计划',exact:true}).click();
  const o5=rect('耕种前准备计划');
+ const priorOperating=o5.getByRole('region',{name:'往季经营参考',exact:true});
+ await expect(priorOperating).toHaveCount(0);
  const selected=page.waitForResponse(r=>r.request().method()==='GET'&&new URL(r.url()).searchParams.get('history_season_id')===historySeason);
  await o5.getByLabel('选择参考历史作物季',{exact:true}).selectOption(historySeason);
  const projection=(await (await selected).json()).item.production_plan;
@@ -206,7 +208,31 @@ test('R2 historical harvest: record, correct, reopen, read on original plan and 
  assert.equal(projection.action_authority,false);
  await expect(o5.getByText(new RegExp('5 t/ha'))).toBeVisible();
  await expect(o5.getByText(/未建立目标可比性/)).toBeVisible();
+ if(operating){
+  const op=projection.sources.historical.operating_reference;
+  assert.equal(op.bound_program_fact_id,accountingProgram.fact_id);
+  assert.deepEqual(op.years,[{year:'2024',totals:[{currency:'CNY',recorded_cost_minor:12525,recorded_sales_minor:null,recorded_difference_minor:null}]},
+    {year:'2025',totals:[{currency:'CNY',recorded_cost_minor:null,recorded_sales_minor:30065,recorded_difference_minor:null}]}]);
+  await expect(priorOperating.getByRole('region',{name:'2024 年往季收支'}).getByText('125.25 CNY',{exact:true})).toBeVisible();
+  await expect(priorOperating.getByRole('region',{name:'2025 年往季收支'}).getByText('300.65 CNY',{exact:true})).toBeVisible();
+  await expect(priorOperating.getByText(/按业务发生年份和币种分开/)).toBeVisible();
+  await expect(priorOperating.getByText('待核对',{exact:true})).toHaveCount(4);
+  const loadedPlan=(await query("SELECT record_json->'payload' AS p FROM public.facts WHERE fact_id=$1",[program.fact_id])).rows[0].p;
+  assert.equal(loadedPlan.budget??null,program.payload.budget??null);
+ }else{
+  assert.equal(projection.sources.historical.operating_reference,null);
+  await expect(priorOperating).toHaveCount(0);
+ }
+
  await page.screenshot({path:join(output,'historical-harvest-original-plan.png'),fullPage:true});
+ if(operating){
+  await o5.getByLabel('选择参考历史作物季',{exact:true}).selectOption('');
+  await expect(priorOperating).toHaveCount(0);
+  await o5.getByLabel('选择参考历史作物季',{exact:true}).selectOption(historySeason);
+  await expect(priorOperating.getByText('300.65 CNY',{exact:true})).toBeVisible();
+  console.log('PASS R2_PRIOR_SEASON_READ_ONLY_OPERATING_TOTALS_BY_CALENDAR_YEAR');
+ }
+
  await action('退出登录').click();await login();await openField();await plan();
  await page.getByLabel("已有经营计划").selectOption(program.payload.program_id);
  const reopened=await showHistory();
@@ -255,6 +281,7 @@ test('R2 historical harvest: record, correct, reopen, read on original plan and 
  assert.equal(scoped.program_fact_id,program.fact_id);
  assert.equal(scoped.sources.historical,null);
  await expect(o5.getByText(/实收单产/)).toHaveCount(0);
+ await expect(priorOperating).toHaveCount(0);
  const count=await query("SELECT COUNT(*) AS n FROM facts WHERE source='manager/historical-production/v1'");assert.equal(Number(count.rows[0].n),2);
  console.log('PASS R2_HISTORICAL_HARVEST_KG_T_READBACK_AND_REVOKED_HISTORY_TEST_ONLY');
 });

@@ -966,7 +966,13 @@ readProductionEvidence:async(a,p,cutoff,selection,mode)=>{
    const w=i?.water,water=w?{facility_ref:w.facility_ref,water_source:w.water_source,provenance:w.provenance,valid_from:w.valid_from,valid_until:w.valid_until,declared_supply:seasonal?.water_supply??null,
      covers_season_period:!!season.start_date&&!!season.end_date&&w.valid_from<=season.start_date&&w.valid_until>=season.end_date,actual_available:null,required_m3_per_day:null,gap_m3_per_day:null}:null;
    const hv=historic?.current,r=hv?.record;
-   const historical=hv&&r?{fact_id:hv.fact_id,occurred_at:hv.occurred_at,season_id:historic!.season.season_id,crop_code:r.crop_code,variety_code:r.variety_code,product_label:r.product_label,planting_date:r.planting_date,harvest_date:r.harvest_date,planted_area_ha:r.planted_area_ha,harvested_area_ha:r.harvested_area_ha,harvested_mass:r.harvested_mass,mass_unit:r.mass_unit,moisture_pct:r.moisture_pct,source_kind:r.source_kind,source_ref:r.source_ref,source_date:r.source_date,original_sha256:hv.original_sha256,harvest_summary:hv.harvest_summary,target_comparability:"NOT_ESTABLISHED"}:null;
+   // Only display annual amounts from the exact prior record already authorized
+   // above. Do not return voucher lines, copy a budget, or attach this to work.
+   const priorOperating=r?.operating?{
+     bound_program_fact_id:r.operating.program_fact_id,
+     years:(hv?.operating_years??[]).filter(y=>y.totals.length>0).map(({year,totals})=>({year,totals})),
+   }:null;
+   const historical=hv&&r?{fact_id:hv.fact_id,occurred_at:hv.occurred_at,season_id:historic!.season.season_id,crop_code:r.crop_code,variety_code:r.variety_code,product_label:r.product_label,planting_date:r.planting_date,harvest_date:r.harvest_date,planted_area_ha:r.planted_area_ha,harvested_area_ha:r.harvested_area_ha,harvested_mass:r.harvested_mass,mass_unit:r.mass_unit,moisture_pct:r.moisture_pct,source_kind:r.source_kind,source_ref:r.source_ref,source_date:r.source_date,original_sha256:hv.original_sha256,harvest_summary:hv.harvest_summary,operating_reference:priorOperating,target_comparability:"NOT_ESTABLISHED"}:null;
    const retained=basis?.basis;
    // Live candidate calculation uses the existing authorized source readers.
    // Missing data stays missing; no writes or external source grants on GET.

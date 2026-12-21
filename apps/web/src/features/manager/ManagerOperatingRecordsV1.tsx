@@ -58,10 +58,19 @@ export function OperatingRecordEditor({value,onChange,plans,bound,disabled,seaso
  </fieldset>;
 }
 const money=(n:number|null,currency:string)=>n===null?"待核对":(n/100).toLocaleString("zh-CN",{minimumFractionDigits:2,maximumFractionDigits:2})+" "+currency;
+function OperatingTotals({rows}:{rows:OperatingYear["totals"]}){
+ return <>{rows.map(x=><dl key={x.currency}><dt>已登记支出</dt><dd>{money(x.recorded_cost_minor,x.currency)}</dd><dt>已登记销售收入</dt><dd>{money(x.recorded_sales_minor,x.currency)}</dd><dt>已登记收支差额</dt><dd>{money(x.recorded_difference_minor,x.currency)}</dd></dl>)}</>;
+}
+export function PriorSeasonOperatingReference({rows}:{rows:Pick<OperatingYear,"year"|"totals">[]}){
+ return <section aria-label="往季经营参考"><h3>往季经营参考</h3>
+  <p>只读：仅列该历史季已登记的收支，按业务发生年份和币种分开。空缺不算零，登记差额不是净利润，不会写入本季预算。</p>
+  {rows.length===0?<p>该历史季没有已登记的金额。</p>:rows.map(r=><section key={r.year} aria-label={r.year+" 年往季收支"}><h4>{r.year} 年</h4><OperatingTotals rows={r.totals}/></section>)}
+ </section>;
+}
 export function OperatingYearSummary({rows}:{rows:OperatingYear[]}){
  return <div aria-label="经营记录年度明细"><p>只汇总已登记凭证。未登记不计为零；不同币种不合计；登记差额不是净利润。</p>
   {rows.map(r=><section key={r.year} aria-label={r.year+" 年经营记录"}><h4>{r.year} 年经营记录</h4>{r.harvest_in_year&&<p>该年有本季收获记录，尚未与实际结算重量自动对齐。</p>}
-   {r.totals.map(x=><dl key={x.currency}><dt>已登记支出</dt><dd>{money(x.recorded_cost_minor,x.currency)}</dd><dt>已登记销售收入</dt><dd>{money(x.recorded_sales_minor,x.currency)}</dd><dt>已登记收支差额</dt><dd>{money(x.recorded_difference_minor,x.currency)}</dd></dl>)}
+   <OperatingTotals rows={r.totals}/>
    {!!r.consumption.length&&<ul aria-label="投入消耗明细">{r.consumption.map(x=><li key={JSON.stringify([x.source_ref,x.line_ref])}>{x.item} · {x.quantity} {x.unit} · {x.occurred_on} · {x.source_ref}/{x.line_ref}</li>)}</ul>}
    {!!r.sales.length&&<ul aria-label="销售重量及凭证">{r.sales.map(x=><li key={JSON.stringify([x.source_ref,x.line_ref])}>{x.item} · {x.quantity} {x.unit} · {x.occurred_on} · {x.source_ref}/{x.line_ref}</li>)}</ul>}
   </section>)}
