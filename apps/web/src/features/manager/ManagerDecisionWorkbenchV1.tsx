@@ -1404,6 +1404,35 @@ const o5PhaseLabels:Record<string,string>={PREPARATION:"耕种前准备",SOWING:
 const o5MeasureLabels:Record<string,string>={VERIFY_ARABLE_AREA:"核对实际可耕面积",REVIEW_HISTORICAL_PRODUCTION:"核对历史生产实绩",REVIEW_SOIL_AND_SCIENTIFIC_BASIS:"土壤检测",SOIL_SURVEY:"土壤调查与检测",VERIFY_SEED_AND_LOT:"核对种子和熟期",ASSESS_SOWING_CONDITIONS:"评价播种条件",ASSESS_NUTRITION:"评价营养条件",ASSESS_IRRIGATION_AND_SUPPLY:"评价需水与供水条件",REVIEW_TARGET_AND_HARVEST_MEASUREMENT:"核对收获目标与计量口径"};
 const o5Status:Record<string,string>={UNKNOWN:"待核对",PLAN_EXCEEDS_DECLARED_ARABLE:"计划面积超过声明可耕面积",WITHIN_DECLARED_ARABLE:"计划面积未超过声明可耕面积",NOT_SELECTED:"尚未选择",NOT_AUTHORIZED:"当前无读取权限",NO_RECORD:"授权范围内无记录",RECORDED_DECLARATION:"已有经理声明",REFERENCE_ONLY:"已有参考依据，非科学资格",AWAITING_BASIS:"待取得评价依据",DECLARATION_AVAILABLE_NOT_QUALIFIED:"已有声明，科学适宜性未建立",AWAITING_SEED:"待补种子资料",AWAITING_APPLICABLE_SCIENCE:"待适用科学评价",DECLARED_CAPACITY_ONLY:"仅声明供水容量",AWAITING_SUPPLY:"待核对供水资料",AWAITING_ACTUAL_HARVEST:"待实际收获",CURRENT_VERSION_DRAFT:"当前计划版本草案",PREVIOUS_VERSION_DRAFT:"历史计划版本草案",SELECTED_CURRENT_DECLARATION:"当前档案引用",SELECTED_RETAINED_VERSION:"历史档案引用",SEASON_PERIOD_UNKNOWN:"作物季期间未知"};
 const arrangementAnchor=(fact:string)=>"geox-measure-arrangement-"+fact;
+// Read-only comparison of an exact saved work record with the already
+// validated current preview. No change to either the schedule or the Basis.
+function ScienceWorkComparison({work,candidates,reference}:{work:O5Saved;candidates:NonNullable<O5CurrentScience["candidates"]>;reference:ProductionReferenceSummary|null|undefined}){
+ const binding=work.source_binding;
+ if(!binding?.science_candidate_id||binding.action_authority!==false||binding.basis_fact_id!==work.basis_fact_id||binding.program_fact_id!==work.program_fact_id)return null;
+ const matches=candidates.filter(c=>c.candidate_id===binding.science_candidate_id&&c.measure.kind===work.measure.kind&&c.action_authority===false);
+ if(matches.length>1)return null;
+ const current=matches[0]?.measure;
+ if(binding.science_candidate_id==="IRRIGATION_REVIEW"&&work.measure.kind==="IRRIGATION"&&!current){
+  const days=reference?.irrigation_days??[];
+  if(!days.length||!days.every(d=>d.threshold_status==="BELOW_RAW"&&Number.isFinite(d.depletion_mm)&&Number.isFinite(d.raw_mm)&&d.depletion_mm<d.raw_mm))return null;
+  return <section aria-label="灌溉安排与当前科学参考"><h4>原灌溉安排需要复核</h4>
+   <p>原安排依据当时的根区水分参考。当前可比日末参考都低于阈值，未形成新的灌溉复核候选。这不等于无需灌溉。</p>
+   <p>原安排及日期没有自动取消或修改，仍由经理核对田间情况后决定。</p>
+  </section>;
+ }
+ if(!current||!["N_BASE_REFERENCE","N_TOP_REFERENCE","P_BASE_REFERENCE"].includes(binding.science_candidate_id)||
+   (work.measure.kind!=="BASE_FERTILIZATION"&&work.measure.kind!=="TOP_DRESSING"))return null;
+ const old=work.measure,valid=(v:number|null|undefined)=>typeof v==="number"&&Number.isFinite(v)&&v>=0;
+ const oldRate=old.product_rate_kg_per_ha,newRate=current.product_rate_kg_per_ha;
+ if(!old.product_label||!current.product_label||!valid(oldRate)||!valid(newRate)||
+   (old.product_label===current.product_label&&oldRate===newRate&&old.area_ha===current.area_ha))return null;
+ return <section aria-label="原肥料安排与当前科学参考"><h4>当前参考与原安排不同</h4>
+  <p>原安排：{old.product_label} · {valueText(oldRate," kg/ha")} · 计划面积 {valueText(old.area_ha," ha")}。</p>
+  <p>当前参考：{current.product_label} · {valueText(newRate," kg/ha")} · 计划面积 {valueText(current.area_ha," ha")}。</p>
+  {old.product_label!==current.product_label&&<p>商品不同，用量不能直接替换。</p>}
+  <p>这是同一计划的参考比较，未改原用量、日期或库存。核对并保存新依据后，由经理决定是否采用后继安排。</p>
+ </section>;
+}
 function arrangementDates(window:O5Saved["window"]){
  if(!window)return "日期待确定";
  return window.start_date===window.end_date?window.start_date:window.start_date+" 至 "+window.end_date;
@@ -1651,6 +1680,7 @@ function O5PlanView({onWindows,onSeasonClosed,field,program,seasons,transport,di
    {state.label==="已替代"&&<p>后继日期：<span aria-label="后继安排日期">{next?arrangementDates(next.window):"暂不可核对"}</span>
     {successorAnchor&&<> · <a href={"#"+successorAnchor} onClick={e=>{const el=document.getElementById(successorAnchor);if(el){e.preventDefault();el.focus({preventScroll:true});el.scrollIntoView({block:"nearest"});}}}>定位后继安排</a></>}</p>}
    {w.manager_review_status==="COMPLETED_REPORTED"&&<p>经理声明，不是执行验收。</p>}
+   {state.rank<5&&w.program_fact_id===program.fact_id&&previewCandidates&&<ScienceWorkComparison work={w} candidates={previewCandidates} reference={preview?.reference_summary}/>}
  {w.source_binding?<O5SourceDetails binding={w.source_binding}/>:<p>该措施未保存自动来源绑定，不能作为精确科学来源。</p>}<p>面积 {valueText(w.measure.area_ha," ha")}；声明总量 {valueText(w.summary?.declared_quantity,w.summary?.quantity_unit?" "+w.summary.quantity_unit:"")}（非科学推荐）。</p>
  <p>资源版本核对：{label(w.resource_review.status)}。{w.resource_review.status==="RESOURCE_SOURCE_CHANGED"?"保存措施时引用的资源资料已变化；系统已用当前版本重新比较，原措施仍保留。":w.resource_review.status==="NOT_CAPTURED"&&view.shared_resources.fact_id?"当前资源已登记；比较不等于原措施已绑定该版本。":""}</p>
  {view.shared_resources.fact_id&&!w.feedback&&w.program_fact_id===program.fact_id&&["RESOURCE_SOURCE_CHANGED","RESOURCE_ANCHOR_CHANGED","NOT_CAPTURED"].includes(w.resource_review.status)&&(()=>{const candidates=currentTemplates.filter(t=>t.measure.kind===w.measure.kind&&(t.binding.science_candidate_id??null)===(w.source_binding?.science_candidate_id??null));return candidates.length===1?<><button type="button" className="customerButton" disabled={disabled||!templateCurrent||!!scheduleKind} onClick={()=>openSchedule(candidates[0],w)}>按当前资源创建后继工作草案</button>{scheduleKind===templateKey(candidates[0])&&<p>已打开上方工作草案，核对资源与原安排后确认保存。</p>}</>:<p>当前尚无唯一适用候选措施；可先更新科学依据，原计划和工作记录不变。</p>;})()}

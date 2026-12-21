@@ -214,6 +214,9 @@ test(continuous?'R2 same original plan: science, receipt and annual accounting':
  const ir=await save('灌溉方案 · 科学参考',day(4),'确认候选工作草案');
  const measured=n=>n.draft.production_measure.product_rate_kg_per_ha;
  assert.equal(measured(n1),407.407407);assert.equal(ir.draft.production_measure.gross_depth_mm,null);
+ const nutrientComparison=rect('原肥料安排与当前科学参考'),irrigationReview=rect('灌溉安排与当前科学参考');
+ await expect(nutrientComparison).toHaveCount(0);
+ await expect(irrigationReview).toHaveCount(0);
  await screen('01-同计划氮素与灌溉参考.jpg');
  await native.activate(p,2);generation=2;
  await action('刷新生产方案').click();
@@ -222,6 +225,12 @@ test(continuous?'R2 same original plan: science, receipt and annual accounting':
  await expect(savedReadout.getByText(/亏缺 70 mm.*达到或超过阈值/)).toBeVisible();
  await expect(savedReadout.getByText(/不能把已保存参考当作当前建议/)).toBeVisible();
  await expect(savedReadout.getByText(new RegExp(first.fact_id))).toBeVisible();
+ await expect(nutrientComparison.getByText(/原安排：.*407.41 kg\/ha/)).toBeVisible();
+ await expect(nutrientComparison.getByText(/当前参考：.*333.33 kg\/ha/)).toBeVisible();
+ await expect(irrigationReview.getByText(/低于阈值.*不等于无需灌溉/)).toBeVisible();
+ await expect(irrigationReview.getByText(/原安排及日期没有自动取消或修改/)).toBeVisible();
+ const untouched=await query("SELECT record_json#>>'{payload,work_draft,declared_work_window,start_date}' AS old_date FROM public.facts WHERE fact_id=$1",[ir.fact_id]);
+ assert.deepEqual(untouched.rows,[{old_date:day(4)}]);
  const fresh=await captureReviewedBasis(A,p,false);
  await expect(nutrients.getByText(/剩余有效氮参考：90 kg N\/ha/)).toBeVisible();
  await expect(windowReference.getByText(/亏缺 50 mm.*低于阈值/)).toBeVisible();
@@ -264,6 +273,8 @@ test(continuous?'R2 same original plan: science, receipt and annual accounting':
    assert.equal(readback.sources.saved_science_reference,null);
    await expect(savedReadout).toHaveCount(0);
    await expect(livePreview).toHaveCount(0);
+   await expect(nutrientComparison).toHaveCount(0);
+   await expect(irrigationReview).toHaveCount(0);
    console.log('PASS SAVED_SCIENCE_READOUT_EXACT_BASIS_NO_WRITE_AND_REVOKE');
  }
 
