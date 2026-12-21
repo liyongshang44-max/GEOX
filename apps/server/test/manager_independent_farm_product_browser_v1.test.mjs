@@ -262,8 +262,33 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
  await page.getByLabel('第一块田名称').fill('TEST_ONLY 田块 A');
  await page.getByLabel('首次田块登记面积').fill('20');
  await expect(action('打开首块田边界')).toHaveCount(0);
+ const delayFirstDirectory=acceptance==='no-device';
+ const fieldRoute='**/api/v1/manager/fields';
+ let pendingReadback=false,registrationPosts=0;
+ const delayDirectory=async route=>{
+  const response=await route.fetch();
+  if(route.request().method()==='POST'){
+   registrationPosts++;pendingReadback=response.ok();
+  }else if(pendingReadback){
+   pendingReadback=false;
+   const body=await response.json();
+   await route.fulfill({response,json:{...body,fields:[]}});
+   return;
+  }
+  await route.fulfill({response});
+ };
+ if(delayFirstDirectory)await page.route(fieldRoute,delayDirectory);
  await action('确认登记第一块田').click();
  const firstBoundary=rect('首块田登记后的下一步').getByRole('button',{name:'打开首块田边界',exact:true});
+ if(delayFirstDirectory){
+  await expect(page.getByText(/尚未取得独立读取权限/)).toBeVisible();
+  await expect(firstBoundary).toHaveCount(0);
+  await page.reload();
+  await expect(page.getByText('田块已登记且独立读取权限已核验。')).toBeVisible();
+  assert.equal(registrationPosts,1);
+  await page.unroute(fieldRoute,delayDirectory);
+  console.log('TEST_ONLY_FIRST_FIELD_RECEIPT_RECONCILES_AFTER_RELOAD_WITHOUT_DUPLICATE_CREATE=PASS');
+ }
  await expect(firstBoundary).toBeVisible();
  if(acceptance){
   await firstBoundary.click();

@@ -963,10 +963,28 @@ function LandSelection({transport}:{transport:ManagerTransport}){
  const [extraName,setExtraName]=React.useState(""),[extraArea,setExtraArea]=React.useState("");
  const [firstName,setFirstName]=React.useState(""),[firstArea,setFirstArea]=React.useState(""),[firstStatus,setFirstStatus]=React.useState(""),[firstBusy,setFirstBusy]=React.useState(false);
  const firstKey="geox-first-field-create-unconfirmed";const [firstPending,setFirstPending]=React.useState(()=>{try{return sessionStorage.getItem(firstKey)??"";}catch{return "";}});
- const firstWriting=React.useRef(false);
- const markFirst=(v:string)=>{setFirstPending(v);try{if(v)sessionStorage.setItem(firstKey,v);else sessionStorage.removeItem(firstKey);}catch{/* Never replay automatically. */}};
+ const firstWriting=React.useRef(false),firstReceipt=React.useRef(firstPending);
+ const markFirst=(v:string)=>{firstReceipt.current=v;setFirstPending(v);try{if(v)sessionStorage.setItem(firstKey,v);else sessionStorage.removeItem(firstKey);}catch{/* Never replay automatically. */}};
  const alive=React.useRef(true);
- const load=async()=>{setLands(null);setRegistrationField("");setField("");setError("");setWorkspaceName("");try{const x=await managerApi(transport).lands();if(!Array.isArray(x.fields)||x.fields.some(f=>!id(f.field_id))||new Set(x.fields.map(f=>f.field_id)).size!==x.fields.length)throw Error("土地清单不符");if(alive.current){setWorkspaceName(typeof x.workspace_name==="string"?x.workspace_name:"");setRegistrationField(typeof x.additional_registration_field_id==="string"&&id(x.additional_registration_field_id)?x.additional_registration_field_id:"");setLands(x.fields);if(x.fields.length===1)setField(x.fields[0].field_id);let pending="";try{pending=sessionStorage.getItem(firstKey)??"";}catch{}if(pending.startsWith("confirmed:")&&x.fields.some(f=>f.field_id===pending.slice(10))){markFirst("");setFirstStatus("田块已登记且独立读取权限已核验。");}}}catch{if(alive.current)setError("无法核验已授权土地，请重新登录或重新读取。");}};
+ const load=async()=>{
+  setLands(null);setRegistrationField("");setField("");setError("");setWorkspaceName("");
+  try{
+   const x=await managerApi(transport).lands();
+   if(!Array.isArray(x.fields)||x.fields.some(f=>!id(f.field_id))||new Set(x.fields.map(f=>f.field_id)).size!==x.fields.length)throw Error("土地清单不符");
+   if(!alive.current)return;
+   setWorkspaceName(typeof x.workspace_name==="string"?x.workspace_name:"");
+   setRegistrationField(typeof x.additional_registration_field_id==="string"&&id(x.additional_registration_field_id)?x.additional_registration_field_id:"");
+   setLands(x.fields);if(x.fields.length===1)setField(x.fields[0].field_id);
+   const pending=firstReceipt.current,first=pending.startsWith("confirmed-first:");
+   const match=/^(?:confirmed-first|confirmed):(.+)$/.exec(pending);
+   const saved=match&&x.fields.find(f=>f.field_id===match[1]);
+   if(saved){
+    markFirst("");setField(saved.field_id);
+    if(first){setFirstFieldReady(saved.field_id);setFirstName("");setFirstArea("");}
+    setFirstStatus("田块已登记且独立读取权限已核验。");
+   }
+  }catch{if(alive.current)setError("土地清单暂不可读取，请重试。");}
+ };
  React.useEffect(()=>{alive.current=true;void load();return()=>{alive.current=false;};},[]);
  const saveField=async(target="")=>{
   const extra=!!target,name=(extra?extraName:firstName).trim(),input=extra?extraArea:firstArea;
@@ -984,7 +1002,7 @@ function LandSelection({transport}:{transport:ManagerTransport}){
    let x:any;try{x=await response.json();}catch{throw Error("田块登记回执尚未确认");}
    if(!response.ok||x?.ok!==true){if([400,403,404,409].includes(response.status)){markFirst("");sent=false;}throw Error(response.status===403?"当前没有该田块的登记授权，请联系工作空间管理员。":"田块登记未获确认，请核对授权及录入内容。");}
    if(!id(x.field_id)||extra&&x.field_id!==target||!id(x.creation_fact_id)||x.field_access_grant_issued!==false)throw Error("田块登记回执范围不符");
-   receipt=true;markFirst("confirmed:"+x.field_id);
+   receipt=true;markFirst((extra?"confirmed:":"confirmed-first:")+x.field_id);
    const current=await managerApi(transport).lands();
    if(!Array.isArray(current.fields)||current.fields.some(f=>!id(f.field_id))||new Set(current.fields.map(f=>f.field_id)).size!==current.fields.length)throw Error("授权目录回读不符");
    if(alive.current)setRegistrationField(typeof current.additional_registration_field_id==="string"&&id(current.additional_registration_field_id)?current.additional_registration_field_id:"");
