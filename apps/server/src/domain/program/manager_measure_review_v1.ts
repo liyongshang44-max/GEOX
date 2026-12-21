@@ -29,6 +29,15 @@ type Status="OPEN"|"REVIEW_REQUIRED"|"DEFERRED"|"SUPERSEDED"|"CANCELLED"|"COMPLE
 type State={status:Status;last_id:string|null;pause_id:string|null;recheck_id:string|null;observation_on:string|null};
 const blank=():State=>({status:"OPEN",last_id:null,pause_id:null,recheck_id:null,observation_on:null});
 const need=(ok:unknown,code:string)=>{if(!ok)throw new SoilWorkHoldV1(409,code);};
+function eligibleForRecheck(x:ReviewInspectionV1,pauseAt:string|null,observationOn:string|null,used:ReadonlySet<string>){
+ return !!pauseAt&&x.recorded_at>pauseAt&&!!observationOn&&x.actual_on>=observationOn&&!used.has(x.id);
+}
+export function selectableRecheckInspectionsV1<T extends ReviewInspectionV1>(state:State,events:readonly MeasureReviewEventV1[],inspections:readonly T[]):T[]{
+ if(state.status!=="DEFERRED")return [];
+ const pause=events.find(e=>e.id===state.pause_id&&e.input.action==="DEFER");
+ const used=new Set(events.flatMap(e=>e.input.action==="RECHECK"?[e.input.inspection_id]:[]));
+ return inspections.filter(x=>eligibleForRecheck(x,pause?.at??null,state.observation_on,used));
+}
 export function reduceMeasureReviewV1(rows:readonly MeasureReviewEventV1[]):State{
  let s=blank(),pauseAt:string|null=null,checked:ReviewInspectionV1|null=null,rechecks=new Set<string>();
  for(const ev of rows){
@@ -45,7 +54,7 @@ export function reduceMeasureReviewV1(rows:readonly MeasureReviewEventV1[]):Stat
     s.status="DEFERRED";s.pause_id=ev.id;s.recheck_id=null;checked=null;pauseAt=ev.at;break;
    case "RECHECK":
     need(s.status==="DEFERRED"&&i.pause_id===s.pause_id&&x?.id===i.inspection_id&&
-      !!pauseAt&&x!.recorded_at>pauseAt&&!!s.observation_on&&x!.actual_on>=s.observation_on&&!rechecks.has(i.inspection_id),"MEASURE_RECHECK_NOT_FOR_THIS_PAUSE");
+      eligibleForRecheck(x!,pauseAt,s.observation_on,rechecks),"MEASURE_RECHECK_NOT_FOR_THIS_PAUSE");
     s.recheck_id=ev.id;checked=x;rechecks.add(i.inspection_id);break;
    case "RESUME":
     need(s.status==="DEFERRED"&&i.pause_id===s.pause_id&&i.recheck_id===s.recheck_id&&!!x&&checked?.id===x.id&&checked.actual_on===x.actual_on&&checked.recorded_at===x.recorded_at,"MEASURE_RECHECK_REQUIRED");

@@ -281,7 +281,7 @@ type PassiveFieldWorkRead={field_id:string;current:PassiveFieldWorkRow[];version
 const passiveKinds={INSPECTION:"巡田检查",SAMPLING:"取样",MAINTENANCE:"维护",OTHER:"其他工作"} as const;
 const passiveStates={PLANNED:"待完成",COMPLETED:"已记录完成",CANCELLED:"已取消"} as const;
 const emptyPassive=()=>({title:"",kind:"INSPECTION" as PassiveFieldWorkIntent["kind"],status:"PLANNED" as PassiveFieldWorkIntent["status"],planned_on:"",actual_on:"",responsible_label:"",result:"",correction_reason:""});
-function PassiveFieldWorkView({field,transport,summary=false,onOpen}:{field:string;transport:ManagerTransport;summary?:boolean;onOpen?:()=>void}){
+function PassiveFieldWorkView({field,transport,summary=false,onOpen,onReturnToReview}:{field:string;transport:ManagerTransport;summary?:boolean;onOpen?:()=>void;onReturnToReview?:()=>void}){
  const path="/api/v1/manager/fields/"+part(field)+"/work-records",key="geox-field-work-pending:"+field;
  const [view,setView]=React.useState<PassiveFieldWorkRead|null>(null),[status,setStatus]=React.useState("正在核对日常工作"),[editing,setEditing]=React.useState(false),[busy,setBusy]=React.useState(false),[base,setBase]=React.useState<PassiveFieldWorkRow|null>(null),[form,setForm]=React.useState(emptyPassive);
  const [pending,setPending]=React.useState(()=>{try{return sessionStorage.getItem(key)??"";}catch{return "";}});
@@ -311,6 +311,7 @@ function PassiveFieldWorkView({field,transport,summary=false,onOpen}:{field:stri
  };
  const change=<K extends keyof typeof form>(k:K,v:(typeof form)[K])=>setForm(old=>({...old,[k]:v}));
  return <section aria-label={summary?"田块独立日常工作摘要":"田块独立日常工作"}><h3>田块日常工作</h3><p role="status">{status}</p><p>巡田、采样、维护及其他经理记录，不依赖生产季；不派发任务，不代表独立核验的执行证据。</p>
+ {onReturnToReview&&<button type="button" className="customerButton" disabled={busy||editing||!!pending} onClick={onReturnToReview}>返回原措施复核</button>}
  {view&&[...view.current].sort((a,b)=>b.occurred_at.localeCompare(a.occurred_at)).slice(0,summary?3:200).map(r=><article className="r2WorkSummary" key={r.fact_id}><strong>{r.intent.title}</strong><p>{passiveKinds[r.intent.kind]} · {passiveStates[r.intent.status]} · 计划日期 {r.intent.planned_on??"待确定"} · 负责人 {r.intent.responsible_label??"未指定"}</p>{r.intent.actual_on&&<p>经理记录完成：{r.intent.actual_on} · {r.intent.result}</p>}{!summary&&<><button type="button" className="customerButton" disabled={busy||!!pending||editing} onClick={()=>edit(r)}>更新工作记录</button><details><summary>历史版本</summary>{view.versions.filter(v=>v.intent.work_id===r.intent.work_id).map(v=><p key={v.fact_id}>{v.occurred_at} · {passiveStates[v.intent.status]} · {v.intent.correction_reason??"首次登记"}</p>)}</details></>}</article>)}
  {summary?<>{view&&view.current.length>3&&<p>还有 {view.current.length-3} 条记录。</p>}<button type="button" className="customerButton" onClick={onOpen}>查看或登记日常工作</button></>:<><button type="button" className="customerButton" disabled={busy} onClick={()=>void read()}>刷新日常工作</button>{view&&!editing&&<button type="button" className="customerButton" disabled={busy||!!pending} onClick={()=>edit(null)}>登记日常工作</button>}
  {view&&editing&&<section aria-label="日常工作登记"><label>工作名称<input aria-label="工作名称" maxLength={1000} value={form.title} disabled={busy} onChange={e=>change("title",e.target.value)}/></label><label>工作类型<select aria-label="工作类型" value={form.kind} disabled={busy} onChange={e=>change("kind",e.target.value as PassiveFieldWorkIntent["kind"])}>{Object.entries(passiveKinds).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></label><label>工作状态<select aria-label="工作状态" value={form.status} disabled={busy} onChange={e=>change("status",e.target.value as PassiveFieldWorkIntent["status"])}>{Object.entries(passiveStates).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></label><label>计划日期<input aria-label="日常工作计划日期" type="date" value={form.planned_on} disabled={busy} onChange={e=>change("planned_on",e.target.value)}/></label><label>负责人<input aria-label="日常工作负责人" maxLength={1000} value={form.responsible_label} disabled={busy} onChange={e=>change("responsible_label",e.target.value)}/></label>{form.status==="COMPLETED"&&<label>实际完成日期<input aria-label="日常工作完成日期" type="date" value={form.actual_on} disabled={busy} onChange={e=>change("actual_on",e.target.value)}/></label>}<label>经理记录说明或结果<textarea aria-label="日常工作结果" maxLength={1000} value={form.result} disabled={busy} onChange={e=>change("result",e.target.value)}/></label>{base&&<label>更正或更新原因<input aria-label="日常工作更新原因" maxLength={1000} value={form.correction_reason} disabled={busy} onChange={e=>change("correction_reason",e.target.value)}/></label>}<p>服务端独立验证写入权限及版本，保存不构成派发或执行授权。</p><button type="button" className="customerButton" disabled={busy||!!pending||!ready} onClick={()=>void save()}>确认保存日常工作</button><button type="button" className="customerButton" disabled={busy||!!pending} onClick={()=>setEditing(false)}>取消编辑</button></section>}</>}
@@ -1456,20 +1457,30 @@ const measureReviewStatus={OPEN:"原安排待执行",REVIEW_REQUIRED:"待重评"
 type MeasureReviewStatus=keyof typeof measureReviewStatus;
 const reviewActions={OBSERVE:"记录现场事实",DEFER:"暂缓该措施",RECHECK:"登记本次暂缓复查",RESUME:"恢复原安排",KEEP:"维持原安排",REVISE:"采用同类后继草案",CANCEL:"取消安排",COMPLETE:"记录经理确认完成"} as const;
 type ReviewAction=keyof typeof reviewActions;
+type ReviewInspectionChoice={id:string;title:string;actual_on:string;recorded_at:string};
+type ReviewNavigation={workId:string;onOpenFieldWork:(workId:string)=>void;onArrived:()=>void};
 type MeasureReviewView={program_id:string;program_fact_id:string;season_id:string;work_id:string;editable:boolean;action_authority:false;
  state:{status:MeasureReviewStatus;last_id:string|null;pause_id:string|null;recheck_id:string|null;observation_on:string|null};
- inspections:{id:string;title:string;actual_on:string;recorded_at:string}[];successors:{id:string;date:string|null}[];
+ inspections:ReviewInspectionChoice[];recheck_inspections:ReviewInspectionChoice[];successors:{id:string;date:string|null}[];
  events:{id:string;at:string;input:{action:ReviewAction;note:string;actual_on?:string;successor_id?:string};inspection:{id:string;actual_on:string}|null}[]};
-function MeasureReviewCard({field,program,work,transport,onChanged}:{field:string;program:Program;work:O5Saved;transport:ManagerTransport;onChanged:()=>void}){
+function MeasureReviewCard({field,program,work,transport,onChanged,openOnReturn,onArrived,onOpenFieldWork}:{field:string;program:Program;work:O5Saved;transport:ManagerTransport;onChanged:()=>void;openOnReturn:boolean;onArrived:()=>void;onOpenFieldWork:(workId:string)=>void}){
  const path="/api/v1/manager/fields/"+part(field)+"/programs/"+part(program.payload.program_id)+"/production-measures/"+part(work.fact_id)+"/review";
  const [view,setView]=React.useState<MeasureReviewView|null>(null),[error,setError]=React.useState(""),[action,setAction]=React.useState<ReviewAction>("OBSERVE");
  const [note,setNote]=React.useState(""),[date,setDate]=React.useState(""),[selected,pick]=React.useState(""),[successor,pickSuccessor]=React.useState("");
  const [busy,setBusy]=React.useState(false);
  const pending=React.useRef<{fingerprint:string;request_id:string}|null>(null),generation=React.useRef(0),expanded=React.useRef(false);
+ const detailsRef=React.useRef<HTMLDetailsElement>(null),summaryRef=React.useRef<HTMLElement>(null);
+ React.useEffect(()=>{
+  if(!openOnReturn||!detailsRef.current)return;
+  detailsRef.current.open=true;
+  summaryRef.current?.focus({preventScroll:true});
+  summaryRef.current?.scrollIntoView({block:"start"});
+  onArrived();
+ },[openOnReturn,onArrived]);
  const latest=async()=>{
   const x=await readIntakeRequest<MeasureReviewView>(transport,"GET",path);
   if(x.program_id!==program.payload.program_id||x.season_id!==program.payload.season_id||x.work_id!==work.fact_id||
-     x.program_fact_id!==work.program_fact_id||x.action_authority!==false||!Array.isArray(x.events)||!Array.isArray(x.inspections)||!Array.isArray(x.successors)||
+     x.program_fact_id!==work.program_fact_id||x.action_authority!==false||!Array.isArray(x.events)||!Array.isArray(x.inspections)||!Array.isArray(x.recheck_inspections)||!Array.isArray(x.successors)||
      !Object.prototype.hasOwnProperty.call(measureReviewStatus,x.state?.status))throw Error("复核范围不符");
   return x;
  };
@@ -1482,7 +1493,8 @@ function MeasureReviewCard({field,program,work,transport,onChanged}:{field:strin
  const options:ReviewAction[]=!view?.editable||!st||["SUPERSEDED","CANCELLED","COMPLETED_REPORTED"].includes(st.status)?[]:
   st.status==="DEFERRED"?["RECHECK",...(st.recheck_id?["RESUME" as const,...(view.successors.length?["REVISE" as const]:[])]:[]),"CANCEL"]:
   st.status==="REVIEW_REQUIRED"?["OBSERVE","DEFER","KEEP",...(view.successors.length?["REVISE" as const]:[]),"CANCEL","COMPLETE"]:["OBSERVE","CANCEL","COMPLETE"];
- const choice=view?.inspections.find(x=>x.id===selected);
+ const eligibleInspections=(action==="RECHECK"?view?.recheck_inspections:view?.inspections)??[];
+ const choice=eligibleInspections.find(x=>x.id===selected);
  const ready=!!st&&options.includes(action)&&!!note.trim()&&(action!=="OBSERVE"||!!choice||!!date)&&
   (action!=="COMPLETE"||!!date)&&(action!=="RECHECK"||!!choice)&&(action!=="REVISE"||!!successor);
  const write=async()=>{
@@ -1505,19 +1517,23 @@ function MeasureReviewCard({field,program,work,transport,onChanged}:{field:strin
   }catch(e){if(seq===generation.current){if(e instanceof ManagerApiError&&[401,403].includes(e.status))setView(null);setError(intakeError(e));}}
   finally{setBusy(false);}
  };
- return <details onToggle={e=>{expanded.current=e.currentTarget.open;if(expanded.current)void read();else ++generation.current;}}>
-  <summary>现场事实与本措施复核</summary>
+ return <details ref={detailsRef} onToggle={e=>{expanded.current=e.currentTarget.open;if(expanded.current)void read();else ++generation.current;}}>
+  <summary ref={summaryRef}>现场事实与本措施复核</summary>
   <section aria-label="现场事实与措施复核">
    <p>先记录事实，再决定。此处只管理计划草案，不构成作业授权或执行验收。</p>
    {error&&<p role="alert">{error}</p>}
    <button type="button" className="customerButton" disabled={busy} onClick={()=>void read()}>重新读取措施复核</button>
    {st&&view&&<><p role="status">措施状态：{measureReviewStatus[st.status]}</p>
     {st.status==="DEFERRED"&&!st.recheck_id&&<p>先在田块日常工作保存本次暂缓后的新巡田，再登记复查。以往复查不能恢复本次安排。</p>}
+    {st.status==="DEFERRED"&&view.editable&&!st.recheck_id&&<>
+     {view.recheck_inspections.length===0&&<p>还没有符合本次暂缓的巡田记录。</p>}
+     <button type="button" className="customerButton" disabled={busy} onClick={()=>onOpenFieldWork(work.fact_id)}>前往田块日常工作</button>
+    </>}
     {(st.status==="REVIEW_REQUIRED"||st.status==="DEFERRED"&&st.recheck_id)&&<p>只处理本措施。改期前可先保存同类后继草案，再在此采用，不覆盖原记录。</p>}
     {view.events.length>0&&<ul>{view.events.map(e=><li key={e.id}>{reviewActions[e.input.action]}：{e.input.note}{e.inspection?" · 巡田日期 "+e.inspection.actual_on:""}{e.input.actual_on&&!e.inspection?" · 发生日期 "+e.input.actual_on:""}{e.input.successor_id?" · 后继 "+e.input.successor_id:""}</li>)}</ul>}
     {options.length>0&&<fieldset disabled={busy}>
      <label>复核操作<select aria-label="复核操作" value={action} onChange={e=>{setAction(e.target.value as ReviewAction);pick("");pickSuccessor("");setDate("");}}>{options.map(k=><option key={k} value={k}>{reviewActions[k]}</option>)}</select></label>
-     {(action==="RECHECK"||action==="OBSERVE")&&<label>关联已完成巡田<select aria-label="关联已完成巡田" value={selected} onChange={e=>pick(e.target.value)}><option value="">{action==="OBSERVE"?"直接记录实际情况":"选择本次暂缓后的巡田"}</option>{view.inspections.map(x=><option key={x.id} value={x.id}>{x.actual_on} · {x.title}</option>)}</select></label>}
+     {(action==="RECHECK"||action==="OBSERVE")&&<label>关联已完成巡田<select aria-label="关联已完成巡田" value={choice?.id??""} onChange={e=>pick(e.target.value)}><option value="">{action==="OBSERVE"?"直接记录实际情况":"选择本次暂缓后的巡田"}</option>{eligibleInspections.map(x=><option key={x.id} value={x.id}>{x.actual_on} · {x.title}</option>)}</select></label>}
      {(action==="COMPLETE"||action==="OBSERVE"&&!choice)&&<label>事实发生日期<input aria-label="事实发生日期" type="date" value={date} onChange={e=>setDate(e.target.value)}/></label>}
      {action==="REVISE"&&<label>复核后继草案<select aria-label="复核后继草案" value={successor} onChange={e=>pickSuccessor(e.target.value)}><option value="">选择同类后继草案</option>{view.successors.map(x=><option key={x.id} value={x.id}>{x.date??"日期待核对"}</option>)}</select></label>}
      <label>事实或决定理由<input aria-label="事实或决定理由" maxLength={1000} value={note} onChange={e=>setNote(e.target.value)}/></label>
@@ -1527,7 +1543,7 @@ function MeasureReviewCard({field,program,work,transport,onChanged}:{field:strin
   </section>
  </details>;
 }
-function O5PlanView({onWindows,onSeasonClosed,field,program,seasons,transport,diagnosis,basisId,disabled,onPanel,onIntake,onWork,feedback,onCapture,onTemplate,onDeclaredSowingRevision,onDeclaredFertilizer,onCandidate,onFeedback,landChoices,priorReport,dirty}:{onWindows:(x:PlanWindows|null)=>void;onSeasonClosed:(season:string)=>Promise<boolean>;field:string;program:Program;seasons:Season[];transport:ManagerTransport;diagnosis:string|null;basisId:string|null;disabled:boolean;onPanel:(p:FieldPanel)=>void;onIntake:(kind:IntakeKind)=>void;onWork:(fact:string)=>void;feedback:(fact:string)=>string;onCapture:(selection:O5Selection,report?:ReportRef)=>Promise<void>;onTemplate:(template:O5Template,schedule:O5Schedule)=>Promise<boolean>;onDeclaredSowingRevision:(work:O5Saved,schedule:O5Schedule)=>Promise<boolean>;onDeclaredFertilizer:(basis:string,measure:O5Template["measure"],schedule:O5Schedule)=>Promise<boolean>;onCandidate:(candidate:O5ReferenceCandidate,basis:string)=>Promise<void>;onFeedback:(work:O5Saved,next:O5Saved,decision:"REVISE"|"MAINTAIN",reason:string,result:string)=>Promise<boolean>;landChoices:{field_id:string;name:string}[];priorReport?:ReportRef;dirty:React.MutableRefObject<boolean>}){
+function O5PlanView({onWindows,onSeasonClosed,field,program,seasons,transport,diagnosis,basisId,disabled,onPanel,onIntake,onWork,feedback,onCapture,onTemplate,onDeclaredSowingRevision,onDeclaredFertilizer,onCandidate,onFeedback,landChoices,priorReport,dirty,reviewNavigation}:{reviewNavigation:ReviewNavigation;onWindows:(x:PlanWindows|null)=>void;onSeasonClosed:(season:string)=>Promise<boolean>;field:string;program:Program;seasons:Season[];transport:ManagerTransport;diagnosis:string|null;basisId:string|null;disabled:boolean;onPanel:(p:FieldPanel)=>void;onIntake:(kind:IntakeKind)=>void;onWork:(fact:string)=>void;feedback:(fact:string)=>string;onCapture:(selection:O5Selection,report?:ReportRef)=>Promise<void>;onTemplate:(template:O5Template,schedule:O5Schedule)=>Promise<boolean>;onDeclaredSowingRevision:(work:O5Saved,schedule:O5Schedule)=>Promise<boolean>;onDeclaredFertilizer:(basis:string,measure:O5Template["measure"],schedule:O5Schedule)=>Promise<boolean>;onCandidate:(candidate:O5ReferenceCandidate,basis:string)=>Promise<void>;onFeedback:(work:O5Saved,next:O5Saved,decision:"REVISE"|"MAINTAIN",reason:string,result:string)=>Promise<boolean>;landChoices:{field_id:string;name:string}[];priorReport?:ReportRef;dirty:React.MutableRefObject<boolean>}){
  const [reportChoice,setReportChoice]=React.useState<ReportRef|undefined>(),[reportCatalog,setReportCatalog]=React.useState<SoilDoc[]|undefined>(),[resourceAnchor,setResourceAnchor]=React.useState(field),[scheduleKind,setScheduleKind]=React.useState<string|null>(null),[scheduleTemplate,setScheduleTemplate]=React.useState<O5Template|null>(null),[scheduleResource,setScheduleResource]=React.useState<{anchor:string;fact:string|null;status:string}|null>(null),[schedule,setSchedule]=React.useState({person:"",start:"",end:"",resources:""}),[feedbackId,setFeedbackId]=React.useState(""),[feedbackDraft,setFeedbackDraft]=React.useState({next:"",decision:"MAINTAIN" as "MAINTAIN"|"REVISE",reason:"",result:""});
  const [fert,setFert]=React.useState({open:false,label:"",rate:"",date:"",person:""});
  const [closeReason,setCloseReason]=React.useState(""),[closeBusy,setCloseBusy]=React.useState(false),[closeStatus,setCloseStatus]=React.useState(""),[closeUnknown,setCloseUnknown]=React.useState(false);
@@ -1701,7 +1717,7 @@ function O5PlanView({onWindows,onSeasonClosed,field,program,seasons,transport,di
   const seed=comparison.seed_comparison;
   return <p aria-label="新播种候选库存比较">新候选按原工作日期 {comparison.window.start_date} — {comparison.window.end_date} 比较：需求 {valueText(seed.required_seeds," 粒")}；实际可用 {valueText(seed.actual_available_seeds," 粒")}；实际缺口 {valueText(seed.actual_gap_seeds," 粒")}。{seed.actual_available_seeds==null?"库存量未知或快照不适用。":null}只供修订前核对，未修改原工作，也不代表新日期或作业获准。</p>;
  })()}
- {!w.feedback&&<MeasureReviewCard key={w.fact_id} field={field} program={program} work={w} transport={transport} onChanged={()=>setRefresh(n=>n+1)}/>}
+ {!w.feedback&&<MeasureReviewCard key={w.fact_id} field={field} program={program} work={w} transport={transport} onChanged={()=>setRefresh(n=>n+1)} openOnReturn={reviewNavigation.workId===w.fact_id} onArrived={reviewNavigation.onArrived} onOpenFieldWork={reviewNavigation.onOpenFieldWork}/>}
  {w.feedback?<p>经理{w.feedback.decision==="REVISE"?"修订":"维持"}：{w.feedback.reason}；声明结果：{w.feedback.manager_reported_result}。后继工作版本：{w.feedback.successor_work_fact_id}；后继依据：{w.feedback.successor_basis_fact_id}。{w.feedback.resource_source_fact_id?"反馈采用资源资料版本："+w.feedback.resource_source_fact_id+"。":""}非执行验收。</p>:w.manager_review_status?null:<><button type="button" className="customerButton" disabled={disabled} onClick={()=>{setFeedbackId(w.fact_id);setFeedbackDraft({next:"",decision:"MAINTAIN",reason:"",result:""});}}>记录经理反馈与后继措施</button>{feedbackId===w.fact_id&&<section><p>先保存同类后继工作草案，再选择对应记录。系统校验后继计划和依据，不覆盖旧版本。</p><label>后继措施<select aria-label="后继生产措施" value={feedbackDraft.next} onChange={e=>setFeedbackDraft(d=>({...d,next:e.target.value}))}><option value="">请选择</option>{view.production_measures.filter(n=>n.fact_id!==w.fact_id&&n.measure.kind===w.measure.kind&&n.program_fact_id===program.fact_id&&n.basis_fact_id===retained?.basis_fact_id).map((n,i)=><option key={n.fact_id} value={n.fact_id}>后继草案 {i+1} · {n.window?n.window.start_date:"日期待定"} · {n.responsible_party??"负责人待定"}</option>)}</select></label><label>反馈处理方式<select aria-label="反馈处理方式" value={feedbackDraft.decision} onChange={e=>setFeedbackDraft(d=>({...d,decision:e.target.value as "MAINTAIN"|"REVISE"}))}><option value="MAINTAIN">维持</option><option value="REVISE">修订</option></select></label><label>修订或维持原因<input aria-label="修订或维持原因" value={feedbackDraft.reason} maxLength={1000} onChange={e=>setFeedbackDraft(d=>({...d,reason:e.target.value}))}/></label><label>经理实际反馈<input aria-label="经理实际反馈" value={feedbackDraft.result} maxLength={1000} onChange={e=>setFeedbackDraft(d=>({...d,result:e.target.value}))}/></label><button type="button" className="customerButton" disabled={disabled||!feedbackDraft.next||!feedbackDraft.reason.trim()||!feedbackDraft.result.trim()} onClick={()=>{const next=view.production_measures.find(n=>n.fact_id===feedbackDraft.next&&n.program_fact_id===program.fact_id&&n.basis_fact_id===retained?.basis_fact_id);if(!next)return;void refreshAfter(()=>onFeedback(w,next,feedbackDraft.decision,feedbackDraft.reason.trim(),feedbackDraft.result.trim())).then(ok=>{if(ok)setFeedbackId("");});}}>保存反馈</button><button type="button" className="customerButton" disabled={disabled} onClick={()=>setFeedbackId("")}>取消反馈编辑</button></section>}</>}
  </article>;})}</section>
  <p>本计划登记作物季：{view.season_period.start_date??"开始日期未知"} — {view.season_period.end_date??"结束日期未知"}（非科学作业窗口）。</p><p>长期档案：{label(view.sources.archive_status)}；历史实绩：{label(view.sources.history_status)}。</p>
@@ -1987,9 +2003,9 @@ function Workbench({transport,land,landChoices,entry,onLandRead,navigationGuard}
  const waterDraft=React.useRef(false),soilDraft=React.useRef(false),intakeDraft=React.useRef(false),intakeLock=React.useRef(false),o5Draft=React.useRef(false);
  const hasPanelDraft=()=>waterDraft.current||soilDraft.current||intakeDraft.current||o5Draft.current;
  const setPanel=(next:FieldPanel)=>{
-  if(intakeLock.current)return;
-  if(next!==panel&&hasPanelDraft()&&!window.confirm(waterDraft.current?"离开此页会放弃未保存的用水计划。继续吗？":soilDraft.current?"离开此页会放弃未保存的土检资料。继续吗？":"离开此页会放弃未保存的生产资料。继续吗？"))return;
-  showPanel(next);
+  if(intakeLock.current)return false;
+  if(next!==panel&&hasPanelDraft()&&!window.confirm(waterDraft.current?"离开此页会放弃未保存的用水计划。继续吗？":soilDraft.current?"离开此页会放弃未保存的土检资料。继续吗？":"离开此页会放弃未保存的生产资料。继续吗？"))return false;
+  showPanel(next);return true;
  };
  React.useLayoutEffect(()=>showPanel(entry.panel),[entry]);
  const field=land.field_id;
@@ -2451,6 +2467,18 @@ function Workbench({transport,land,landChoices,entry,onLandRead,navigationGuard}
  const ongoingSeason=currentSeason?.status==="ACTIVE"&&!!currentSeason.start_date&&!!currentSeason.end_date&&
   currentSeason.start_date<=farmManagerLocalDay(new Date())&&farmManagerLocalDay(new Date())<=currentSeason.end_date;
  const [focusDailyWork,setFocusDailyWork]=React.useState(false);
+ const [reviewReturn,setReviewReturn]=React.useState<{programFact:string;workId:string}|null>(null);
+ const [reviewFocus,setReviewFocus]=React.useState<{programFact:string;workId:string}|null>(null);
+ const openFieldWorkForReview=(workId:string)=>{
+  if(!current||!setPanel("work"))return;
+  setReviewReturn({programFact:current.fact_id,workId});setFocusDailyWork(true);
+ };
+ const returnToReview=()=>{
+  if(!reviewReturn||reviewReturn.programFact!==current?.fact_id||!setPanel("plan"))return;
+  setReviewFocus(reviewReturn);setReviewReturn(null);
+ };
+ const reviewArrived=React.useCallback(()=>setReviewFocus(null),[]);
+
  React.useEffect(()=>{
   if(panel!=="work"||!focusDailyWork)return;
   const heading=document.getElementById("current-field-daily-work");
@@ -2532,7 +2560,7 @@ function Workbench({transport,land,landChoices,entry,onLandRead,navigationGuard}
  (r.feedback.resource_anchor_field_id??null)!==next.resource_anchor_field_id||(r.feedback.resource_source_fact_id??null)!==next.resource_source_fact_id||
  r.feedback.reason!==reason||r.feedback.manager_reported_result!==result||r.feedback.action_authority!==false||r.feedback.execution!=="NOT_ESTABLISHED"||r.feedback.decision!==decision)throw Error("未取得匹配回执");confirmed=true;}catch(e){throw new ReadError("反馈已回执但未确认，请重新读取，不要重复提交。",e instanceof ReadError?e.status:409,true);}});return confirmed;};
  const [planWindows,setPlanWindows]=React.useState<PlanWindows|null>(null);
- const stageView=current&&<O5PlanView onWindows={setPlanWindows} onSeasonClosed={async id=>(await load()).seasons.some(s=>s.season_id===id&&s.status==="CLOSED")} key={field+":"+current.fact_id} field={field} program={current} seasons={inputs?.seasons??[]} transport={transport} diagnosis={currentDiagnosis?.result.status==="REFERENCE_EVALUATED"?"隔离参考诊断："+currentDiagnosis.result.assessments.map(a=>"样本 "+a.sample_id+" pH "+a.value+" · "+(soilDiagnosisNames[a.diagnosis]??"结果待核对")).join("；")+"。非本田科学资格。":null} basisId={basis?.fact_id??null} disabled={busy||unknown} onCapture={captureO5} onTemplate={saveO5Template} onDeclaredSowingRevision={saveO5DeclaredSowingRevision} onDeclaredFertilizer={saveO5DeclaredFertilizer} onCandidate={saveO5Candidate} onFeedback={saveO5Feedback} landChoices={landChoices} priorReport={basis?.basis.manager_soil_report} dirty={o5Draft} onPanel={setPanel} onIntake={openIntake} onWork={fact=>{if(chooseWork(fact)){setPanel("work");if(current)void run(()=>readWorkStatuses(current).then(()=>{}));}}} feedback={fact=>{const w=workItems?.find(x=>x.fact_id===fact);return w?feedbackStatus(w):"反馈尚未核对";}}/>;
+ const stageView=current&&<O5PlanView reviewNavigation={{workId:panel==="plan"&&reviewFocus?.programFact===current.fact_id?reviewFocus.workId:"",onOpenFieldWork:openFieldWorkForReview,onArrived:reviewArrived}} onWindows={setPlanWindows} onSeasonClosed={async id=>(await load()).seasons.some(s=>s.season_id===id&&s.status==="CLOSED")} key={field+":"+current.fact_id} field={field} program={current} seasons={inputs?.seasons??[]} transport={transport} diagnosis={currentDiagnosis?.result.status==="REFERENCE_EVALUATED"?"隔离参考诊断："+currentDiagnosis.result.assessments.map(a=>"样本 "+a.sample_id+" pH "+a.value+" · "+(soilDiagnosisNames[a.diagnosis]??"结果待核对")).join("；")+"。非本田科学资格。":null} basisId={basis?.fact_id??null} disabled={busy||unknown} onCapture={captureO5} onTemplate={saveO5Template} onDeclaredSowingRevision={saveO5DeclaredSowingRevision} onDeclaredFertilizer={saveO5DeclaredFertilizer} onCandidate={saveO5Candidate} onFeedback={saveO5Feedback} landChoices={landChoices} priorReport={basis?.basis.manager_soil_report} dirty={o5Draft} onPanel={setPanel} onIntake={openIntake} onWork={fact=>{if(chooseWork(fact)){setPanel("work");if(current)void run(()=>readWorkStatuses(current).then(()=>{}));}}} feedback={fact=>{const w=workItems?.find(x=>x.fact_id===fact);return w?feedbackStatus(w):"反馈尚未核对";}}/>;
  const openCustomerPlan=(program:string,destination:FieldPanel="plan")=>{if(busy||unknown||!!pending)return;if(current?.payload.program_id===program){setPanel(destination);return;}if(!confirmPlanChange())return;void run(async()=>{await open(program);if(alive.current)setPanel(destination);});};
  const facts=[['登记土地面积',valueText(land.area_ha,' ha')],['边界面积（估算）',contextLoading?'读取中':valueText(boundaryArea?.area_ha,' ha')],['土地边界',contextLoading?'读取中':boundary?.geometry?'已有边界':boundary?'未登记':'暂不可读取'],['土壤资料',contextLoading?'读取中':eligible?eligible.length+' 份可用资料':'暂不可读取'],['历史作物',publicCrop?publicCrop.source_year+' · '+(publicCrop.crop_code===259?'青贮玉米':publicCrop.crop_label)+'（历史登记）':'未知'],['区域土壤背景',publicSoil?publicSoil.first_soil_name+'（地图参考）':'未知'],['气候与种植窗口',reviewLoading?'读取中':activeDetail?.climate?.status==='RECORDED'?'已有原生站点历史（非田块预测）':stations?'已有十年站点参考；种植窗口待评价':'待评价'],['可用水资源','未知'],['农机及人员','待确认'],['经营预算',form.cost.trim()&&form.currency?form.cost+' '+form.currency:'未设置']];
  return <ProductPageShell surface="customer" ariaLabel="农场经理决策工作台" top={<ProductPageHeader eyebrow="GEOX · 测试环境" title={land.name} lead="田块工作区" nonclaim="仅经营规划，不批准或执行作业。"/>}>
@@ -2654,7 +2682,7 @@ function Workbench({transport,land,landChoices,entry,onLandRead,navigationGuard}
  </section><p>状态：{basis.basis.status} · {basis.basis.decision_time}</p><p>证据截止：{basis.basis.evidence_cutoff}</p><p>计划版本：{basis.basis.program_fact_id}</p><p>缺失来源：{basis.basis.missing_sources.join("、")||"无"}</p><p>新鲜度：{basis.basis.freshness}；不确定性：{basis.basis.uncertainty}</p>{basis.basis.source_trace&&<section aria-label="精确来源引用"><h3>精确来源引用（仅追溯）</h3><p>以下为原生对象身份及历史依据，不代表当前根区观测、科学资格或行动建议。</p>{basis.basis.source_trace.mcft&&<><p>MCFT 模型状态 · 作物季 {basis.basis.source_trace.mcft.scope.season_id} · 区域 {basis.basis.source_trace.mcft.scope.zone_id}</p><p>状态 {basis.basis.source_trace.mcft.state_record.object_ref} · {basis.basis.source_trace.mcft.state_record.logical_time}</p><p>预测 {basis.basis.source_trace.mcft.forecast_record.object_ref} · {basis.basis.source_trace.mcft.forecast_record.logical_time}</p></>}{basis.basis.source_trace.adr&&<><p>ADR 历史适用性评价 · {basis.basis.source_trace.adr.review_id} · {basis.basis.source_trace.adr.recorded_at}</p><p>原生评价引用数：{basis.basis.source_trace.adr.assessment_refs.length}；未证明适用于本决策动作。</p></>}<details><summary>对象 hash 与时点</summary><pre>{JSON.stringify(basis.basis.source_trace,null,2)}</pre></details></section>}<details><summary>经理声明及目标（独立 Basis 元数据）</summary><p>计划面积：{valueText(basis.basis.manager_program_snapshot?.payload.targets.planned_area_ha??null," ha")} · 目标单产：{valueText(basis.basis.manager_program_snapshot?.payload.targets.yield_kg_per_ha==null?null:basis.basis.manager_program_snapshot.payload.targets.yield_kg_per_ha/1000," t/ha")} · 声明总产量：{valueText(basis.basis.manager_program_snapshot?.declared_target_total_kg==null?null:basis.basis.manager_program_snapshot.declared_target_total_kg/1000," t")} · 含水率：{basis.basis.manager_program_snapshot?.payload.targets.yield_target_basis?.moisture_pct==null?"待确认":basis.basis.manager_program_snapshot.payload.targets.yield_target_basis.moisture_pct+"%"}</p><pre>{JSON.stringify(basis.basis.manager_program_snapshot,null,2)}</pre></details><details><summary>既有 Canonical Context 投影（只读）</summary><pre>{JSON.stringify(basis.snapshot.assertions,null,2)}</pre></details></>}
  </details></ProductSectionCard>}</>}
  {current&&(panel==="plan"||panel==="science")&&<ProductSectionCard title="资料与决策衔接">{journey}</ProductSectionCard>}
- {panel==="work"&&<ProductSectionCard title="日常工作记录"><div id="current-field-daily-work" tabIndex={-1}><PassiveFieldWorkView key={field} field={field} transport={transport}/></div></ProductSectionCard>}
+ {panel==="work"&&<ProductSectionCard title="日常工作记录"><div id="current-field-daily-work" tabIndex={-1}><PassiveFieldWorkView key={field} field={field} transport={transport} onReturnToReview={reviewReturn&&reviewReturn.programFact===current?.fact_id?returnToReview:undefined}/></div></ProductSectionCard>}
  {panel==="work"&&!current&&<ProductSectionCard title="工作安排"><p>尚未选择已保存的生产计划，不能查询该计划的准备工作；不能认定没有工作。</p><p>现场任务安排、移动采样回执和执行结果入口尚待接入。当前支持计划下的资料工作草案和报告反馈，不派发。</p><button type="button" className="customerButton" onClick={()=>setPanel("plan")}>选择或制定生产计划</button></ProductSectionCard>}
  {panel==="work"&&<> {current&&<ProductSectionCard title="生产准备工作与修订反馈">
   {!selectedWork&&<><p>确认需要取得的资料，保存工作草案，取得新报告后修订或维持计划。此流程不派发采样、不建立科学资格，也不代表实际现场作业完成。</p>

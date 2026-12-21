@@ -266,8 +266,8 @@ test(executionOnly?'R2 original plan: native-shaped isolated receipt, anomaly an
  const unchangedShape=x=>({fact_id:x.fact_id,kind:x.measure.kind,window:x.window,basis:x.basis_fact_id});
  const beforeInspection=(await projection()).production_measures.map(unchangedShape);
  await screen('01-同计划已保存措施.jpg');
- const recordInspection=async(actual,title,note)=>{
-  await tab('工作安排');
+ const recordInspection=async(actual,title,note,{alreadyOpen=false}={})=>{
+  if(!alreadyOpen)await tab('工作安排');
   const work=rect('田块独立日常工作');
   await work.getByRole('button',{name:'登记日常工作',exact:true}).click();
   const entry=rect('日常工作登记');
@@ -346,6 +346,31 @@ test(executionOnly?'R2 original plan: native-shaped isolated receipt, anomaly an
   };
   const selectPlan=async()=>{await planTab();await page.getByLabel('已有经营计划').selectOption(p.payload.program_id);};
   const readReview=id=>page.evaluate(async path=>(await (await fetch(path)).json()).item,planURL+'/production-measures/'+id+'/review');
+  const assertOldInspectionDenied=async(workId,inspectionId,state)=>{
+   const path=planURL+'/production-measures/'+workId+'/review';
+   const reply=await page.evaluate(async ({path,state,inspectionId})=>{
+    const {csrf}=await (await fetch('/api/session')).json();
+    const response=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json','x-fdw-csrf':csrf},body:JSON.stringify({
+     action:'RECHECK',note:'TEST_ONLY previous inspection remains unselectable',request_id:crypto.randomUUID(),
+     expected_event_id:state.last_id,pause_id:state.pause_id,inspection_id:inspectionId,
+    })});
+    return {status:response.status,body:await response.json()};
+   },{path,state,inspectionId});
+   assert.equal(reply.status,409,JSON.stringify(reply.body));
+   assert.equal(reply.body.error,'MEASURE_RECHECK_NOT_FOR_THIS_PAUSE');
+  };
+  const inspectAndReturn=async(card,actual,title,note)=>{
+   const box=await detailFor(card);
+   await box.getByRole('button',{name:'前往田块日常工作',exact:true}).click();
+   await expect(page.locator('#current-field-daily-work')).toBeFocused();
+   await expect(rect('日常工作登记')).toHaveCount(0);
+   const saved=await recordInspection(actual,title,note,{alreadyOpen:true});
+   await rect('田块独立日常工作').getByRole('button',{name:'返回原措施复核',exact:true}).click();
+   await expect(card.getByText('现场事实与本措施复核',{exact:true})).toBeFocused();
+   await expect(box.getByLabel('关联已完成巡田').locator('option').filter({hasText:title})).toHaveAttribute('value',saved.fact_id);
+   return saved;
+  };
+
   const irrigationCard=cardFor('灌溉方案','2041-05-08');
   const savedSow=cardFor('播种方案','2041-04-15');
   await sendReview(savedSow,{action:'COMPLETE',note:'TEST_ONLY 经理声明完成，不是执行确权',day:'2041-04-15'});
@@ -354,20 +379,28 @@ test(executionOnly?'R2 original plan: native-shaped isolated receipt, anomaly an
   await sendReview(irrigationCard,{action:'DEFER',note:'第一次暂缓原灌溉安排'});
   if(process.env.GEOX_FOP_STATUS_VIEW==='1'&&process.env.GEOX_FOP_ONLY_RELOGIN_CHECK!=='1')await expect(irrigationCard.getByLabel('工作业务状态')).toHaveText('已暂缓');
   const hold1Res=await readReview(irrigation.fact_id);assert.equal(hold1Res.state.status,'DEFERRED');assert(hold1Res.state.pause_id);
-  await sendReview(irrigationCard,{action:'RECHECK',note:'此前巡田不得复用',inspection_id:inspection.fact_id,status:409});
-  const recheck1=await recordInspection('2041-05-09','TEST_ONLY 第一次暂缓后有效巡田','TEST_ONLY 已观察复查状态');
-  await selectPlan();
+  assert.deepEqual(hold1Res.recheck_inspections,[]);
+  let checkBox=await detailFor(irrigationCard);
+  await checkBox.getByLabel('复核操作').selectOption('RECHECK');
+  await expect(checkBox.getByText('还没有符合本次暂缓的巡田记录。',{exact:true})).toBeVisible();
+  await expect(checkBox.getByLabel('关联已完成巡田').locator('option')).toHaveCount(1);
+  await assertOldInspectionDenied(irrigation.fact_id,inspection.fact_id,hold1Res.state);
+  const recheck1=await inspectAndReturn(irrigationCard,'2041-05-09','TEST_ONLY 第一次暂缓后有效巡田','TEST_ONLY 已观察复查状态');
   await sendReview(irrigationCard,{action:'RECHECK',note:'第一次暂缓的复查',inspection_id:recheck1.fact_id});
   await sendReview(irrigationCard,{action:'RESUME',note:'按第一次复查恢复原草案，不发作业'});
   await sendReview(irrigationCard,{action:'OBSERVE',note:'重新观察，仍需核对灌溉安排',day:'2041-05-10'});
   await sendReview(irrigationCard,{action:'DEFER',note:'第二次暂缓，需要本次复查'});
   const hold2Res=await readReview(irrigation.fact_id);assert.notEqual(hold2Res.state.pause_id,hold1Res.state.pause_id);
-  await sendReview(irrigationCard,{action:'RECHECK',note:'拒绝旧暂停对应的复查',inspection_id:recheck1.fact_id,status:409});
+  assert.deepEqual(hold2Res.recheck_inspections,[]);
+  checkBox=await detailFor(irrigationCard);
+  await checkBox.getByLabel('复核操作').selectOption('RECHECK');
+  await expect(checkBox.getByLabel('关联已完成巡田').locator('option')).toHaveCount(1);
+  await assertOldInspectionDenied(irrigation.fact_id,recheck1.fact_id,hold2Res.state);
   const still=await readReview(irrigation.fact_id);
   assert.equal(still.events.length,hold2Res.events.length);assert.equal(still.state.recheck_id,null);
   await screen('04-旧复查拒绝且本次暂缓保留.jpg');
-  const recheck2=await recordInspection('2041-05-11','TEST_ONLY 第二次暂缓后有效巡田','TEST_ONLY 需另核用水时点');
-  await selectPlan();
+  const recheck2=await inspectAndReturn(irrigationCard,'2041-05-11','TEST_ONLY 第二次暂缓后有效巡田','TEST_ONLY 需另核用水时点');
+  console.log('PASS EXACT_MEASURE_FIELD_INSPECTION_ROUNDTRIP_AND_RECHECK_FILTER');
   await sendReview(irrigationCard,{action:'RECHECK',note:'第二次暂缓的新复查已登记',inspection_id:recheck2.fact_id});
   const template=stage.locator('article').filter({has:page.getByText('灌溉方案 · 待评价',{exact:true})}).filter({has:page.getByRole('button',{name:'确认新的后继工作草案',exact:true})});
   irrigationNext=await saveTemplate(template,successorDate,'确认新的后继工作草案');

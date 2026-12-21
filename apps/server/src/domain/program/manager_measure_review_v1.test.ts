@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
-import {reduceMeasureReviewV1,type MeasureReviewEventV1} from "./manager_measure_review_v1.js";
+import {reduceMeasureReviewV1,selectableRecheckInspectionsV1,type MeasureReviewEventV1} from "./manager_measure_review_v1.js";
 
 function event(n:number,action:MeasureReviewEventV1["input"]["action"],args:Record<string,unknown>={},inspection:MeasureReviewEventV1["inspection"]=null):MeasureReviewEventV1{
  return {id:"e"+n,work_id:"one",season_id:"season",program_fact_id:"plan",basis_fact_id:"basis",
@@ -31,6 +31,19 @@ test("facts precede review; each pause requires its own later inspection and rec
  assert.equal(reduceMeasureReviewV1([...good,event(8,"RESUME",{pause_id:"e6",recheck_id:"e7"},second)]).status,"OPEN");
  assert.throws(()=>reduceMeasureReviewV1([...run,event(7,"REVISE",{successor_id:"new",pause_id:"e6",recheck_id:"e3"},first)]),/MEASURE_RECHECK_REQUIRED/);
  assert.equal(reduceMeasureReviewV1([...good,event(8,"REVISE",{successor_id:"new",pause_id:"e6",recheck_id:"e7"},second)]).status,"SUPERSEDED");
+});
+test("the selectable recheck list uses the same current-pause rules as a save",()=>{
+ const run=[obs,pause,inspect,resume,nextObs,nextPause];
+ const state=reduceMeasureReviewV1(run);
+ const sameDay={id:"fresh",actual_on:"2041-05-10",recorded_at:"2041-05-08T00:13:00.000Z",title:"same day"};
+ const tooEarly={...sameDay,id:"before-observation",actual_on:"2041-05-09"};
+ const equalTime={...sameDay,id:"equal-time",recorded_at:nextPause.at};
+ const reused={...sameDay,id:first.id};
+ assert.deepEqual(selectableRecheckInspectionsV1(state,run,[sameDay,tooEarly,equalTime,reused]),[sameDay]);
+ const checked=event(7,"RECHECK",{pause_id:nextPause.id,inspection_id:sameDay.id},sameDay);
+ const after=[...run,checked];
+ assert.deepEqual(selectableRecheckInspectionsV1(reduceMeasureReviewV1(after),after,[sameDay]),[]);
+ assert.deepEqual(selectableRecheckInspectionsV1(reduceMeasureReviewV1([obs]),[obs],[sameDay]),[]);
 });
 test("completion and succession close only their original stream; concurrent stale events do not overwrite",()=>{
  const completed=event(1,"COMPLETE",{actual_on:"2041-05-08"});

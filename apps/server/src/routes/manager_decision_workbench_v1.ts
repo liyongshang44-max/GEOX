@@ -1,6 +1,6 @@
 import {readExactManagerRetainedS2V1,type ManagerRecordedFieldContextConfigV1} from "./manager_recorded_field_context_v1.js";
 import {readCurrentCompletedInspectionsV1} from "./manager_field_work_records_v1.js";
-import {listMeasureReviewsV1,reviewInputV1,saveMeasureReviewV1,type ReviewInspectionV1} from "../domain/program/manager_measure_review_v1.js";
+import {listMeasureReviewsV1,reviewInputV1,saveMeasureReviewV1,selectableRecheckInspectionsV1,type ReviewInspectionV1} from "../domain/program/manager_measure_review_v1.js";
 import {fieldWeatherLocationFromReaderV1,type ManagerFieldObserveContextConfigV1} from "./manager_field_observe_context_v1.js";
 import {fieldWeatherDisplayDeadlineV1,validExactFieldWeatherGridV1} from "../services/weather_provider_v1.js";
 import {open} from 'node:fs/promises';
@@ -719,8 +719,9 @@ readProductionEvidence:async(a,p,cutoff,selection,mode)=>{
      businessDraft(x.draft)!==businessDraft(work.draft)&&
     x.draft.program_fact_id===program.fact_id&&x.draft.season_id===work.draft.season_id&&Date.parse(x.created_at)>Date.parse(work.created_at)&&
     !all.get(x.fact_id)?.events.length&&![...all.values()].some(r=>r.events.some(e=>e.input.action==="REVISE"&&e.input.successor_id===x.fact_id)));
+   const state=present?.state??{status:"OPEN" as const,last_id:null,pause_id:null,recheck_id:null,observation_on:null};
    const view=()=>({program_id,program_fact_id:work.draft.program_fact_id,season_id:work.draft.season_id,work_id,editable:editable&&!edited,
-    events,state:present?.state??{status:"OPEN",last_id:null,pause_id:null,recheck_id:null,observation_on:null},inspections:selectable,
+    events,state,inspections:selectable,recheck_inspections:selectableRecheckInspectionsV1(state,events,selectable),
     successors:currentSuccessors.map(x=>({id:x.fact_id,date:x.draft.declared_work_window?.start_date??null})),action_authority:false});
    const check=async()=>{
     current();
