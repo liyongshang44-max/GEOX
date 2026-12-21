@@ -179,3 +179,21 @@ test('withdrawal during provider response never publishes a refreshed entry',asy
  now+=300000;assert.equal(await loop.tick(),'STOPPED');
  assert.equal(fetches,1);
 });
+test('preapproved weather loop waits for the first saved boundary without fetching or restarting',async()=>{
+ const start=Date.parse('2026-12-20T10:00:00Z');let now=start,fetches=0;
+ const validUntil=new Date(start+1200000).toISOString();
+ let saved=false,approved=true;
+ const loop=createLocalFieldWeatherRefreshLoopV1({approvalRef:'test',validUntil},{
+  clock:()=>now,resolve:async()=>!approved?null:saved?async()=>{fetches++;}:'WAIT_FOR_SAVED_BOUNDARY',
+ });
+ assert.equal(await loop.tick(),'WAIT_FOR_SAVED_BOUNDARY');
+ assert.equal(fetches,0);
+ saved=true;now+=299999;
+ assert.equal(await loop.tick(),'NOT_DUE');assert.equal(fetches,0);
+ now++;
+ assert.equal(await loop.tick(),'REFRESHED');assert.equal(fetches,1);
+ approved=false;now+=300000;
+ assert.equal(await loop.tick(),'STOPPED');assert.equal(fetches,1);
+ approved=true;now+=300000;
+ assert.equal(await loop.tick(),'STOPPED');assert.equal(fetches,1);
+});

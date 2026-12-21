@@ -328,7 +328,7 @@ export function createExactFieldWeatherRefreshV1(binding:FieldWeatherRefreshBind
 export function createLocalFieldWeatherRefreshLoopV1(window:{
  approvalRef:string;validUntil:string;
 },ports:{
- resolve:(approvalRef:string,validUntil:string)=>Promise<null|(()=>Promise<unknown>)>;
+ resolve:(approvalRef:string,validUntil:string)=>Promise<null|'WAIT_FOR_SAVED_BOUNDARY'|(()=>Promise<unknown>)>;
  clock?:()=>number;
 }){
  const clock=ports.clock??Date.now,cadence=300000,end=Date.parse(window.validUntil);
@@ -348,6 +348,9 @@ export function createLocalFieldWeatherRefreshLoopV1(window:{
    const beforeRead=clock();
    if(stopped||!Number.isSafeInteger(beforeRead)||beforeRead<last||beforeRead>=end){stopped=true;return 'STOPPED';}
    last=beforeRead;
+   // An active current-boundary grant may predate the manager's first saved field.
+   // Do not call the provider or terminate the window while awaiting that boundary.
+   if(read==='WAIT_FOR_SAVED_BOUNDARY')return read;
    if(!read){stopped=true;return 'STOPPED';}
    await read();
    return stopped||clock()>=end?'STOPPED':'REFRESHED';

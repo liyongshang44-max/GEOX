@@ -371,7 +371,8 @@ if(cfg.ownerFieldWeatherRefresh!==undefined){
   const p=readPolicy(),source=p.r2_field_weather_source;
   const eligible=x=>['OPEN_METEO_CUSTOMER_GRID','OPEN_METEO_FREE_NONCOMMERCIAL'].includes(x?.provider)&&x.status==='ACTIVE'&&x.approval_ref===approvalRef&&x.valid_until===validUntil;
   if(!eligible(source)||p.status!=='ACTIVE'||!p.field_grants?.includes('READ_FIELD_GEOMETRY')||Date.parse(p.expires_at)<=Date.now())return null;
-  const b=await readSavedWeatherBoundary();if(!b)return null;
+  const b=await readSavedWeatherBoundary();
+  if(!b)return source.boundary_mode==='CURRENT_SAVED_BOUNDARY'?'WAIT_FOR_SAVED_BOUNDARY':null;
   const s=customerWorkspaceWeatherSelection(readPolicy(),cfg.subject,b);if(!eligible(s))return null;
   return ()=>managerWeatherReader(b,s,digest(s)).read();
  }});
