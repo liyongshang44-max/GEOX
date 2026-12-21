@@ -6,38 +6,43 @@ import {readFile} from 'node:fs/promises';
 import {join,resolve} from 'node:path';
 import {createManagerAuthorizerV1} from '../src/auth/manager_authority_v1.ts';
 import {registerManagerFieldCommandsV1} from '../src/routes/manager_field_commands_v1.ts';
+import {registerManagerDecisionWorkbenchV1} from '../src/routes/manager_decision_workbench_v1.ts';
 import {registerManagerLandInventoryV1} from '../src/routes/manager_land_inventory_v1.ts';
-import {customerWorkspaceProfile,customerWorkspaceDirectory,customerWorkspaceCreateBodyAllowed,customerAdditionalRegistrationGrantCurrent,customerWorkspaceStructuralRoute,customerWorkspaceLiveRoute,issuer,hash} from '../../../scripts/product/e2e01/contract.mjs';
+import {customerWorkspaceProfile,customerWorkspaceDirectory,customerWorkspaceCreateBodyAllowed,customerAdditionalRegistrationGrantCurrent,customerAdditionalBoundaryGrantCurrent,customerWorkspaceStructuralRoute,customerWorkspaceLiveRoute,issuer,hash} from '../../../scripts/product/e2e01/contract.mjs';
 
 const pg=process.env.GEOX_TEST_SOWING_PGLITE_MODULE;
 const browserPath=process.env.GEOX_TEST_ADDITIONAL_FIELD_CHROMIUM;
 test('TEST_ONLY manager can register exact additional slots, with no inherited writes and no replay onto a different slot',{skip:!pg},async t=>{
  const app=Fastify(),{PGlite}=await import(pathToFileURL(pg).href),db=new PGlite();
- let browser,withdrawOnInsert=false;
+ let browser,withdrawOnInsert=false,withdrawOnPolygon=false;
  t.after(async()=>{await browser?.close();await app.close();await db.close();});
  await db.exec(`
  CREATE TABLE public.facts(fact_id text PRIMARY KEY,occurred_at timestamptz NOT NULL,source text NOT NULL,record_json jsonb NOT NULL);
  CREATE TABLE public.field_index_v1(tenant_id text,project_id text,group_id text,field_id text,name text,field_name text,
   area_ha numeric,area_m2 numeric,geojson_json jsonb,status text,created_ts_ms bigint,updated_ts_ms bigint,PRIMARY KEY(tenant_id,field_id));
- CREATE TABLE public.field_polygon_v1(tenant_id text,field_id text,polygon_geojson_json jsonb,updated_ts_ms bigint,PRIMARY KEY(tenant_id,field_id));`);
+ CREATE TABLE public.field_polygon_v1(tenant_id text,field_id text,polygon_geojson_json jsonb,updated_ts_ms bigint,PRIMARY KEY(tenant_id,field_id));
+ CREATE TABLE public.field_season_index_v1(tenant_id text,field_id text,season_id text,name text,crop text,start_date date,end_date date,status text,
+   created_ts_ms bigint,updated_ts_ms bigint,PRIMARY KEY(tenant_id,field_id,season_id));`);
  const now=Date.now(),expires=new Date(now+3600000).toISOString();
  const subject='bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
  const basic={schema:'geox.local-owner-customer-workspace.v1',decision:'AUTHORIZE_INDEPENDENT_CUSTOMER_TEST_ONLY',subject,
   farm_name:'GEOX Independent Test Farm',revision:1,status:'ACTIVE',create_status:'ACTIVE',
-  field_grants:['READ_FIELD_GEOMETRY','READ_FIELD_PROGRAM','WRITE_FIELD_PROGRAM'],approval_ref:'test-owner',expires_at:expires};
+  field_grants:['READ_FIELD_GEOMETRY','READ_FIELD_PROGRAM','WRITE_FIELD_PROGRAM','UPDATE_FIELD'],approval_ref:'test-owner',expires_at:expires};
  const A=customerWorkspaceProfile(basic,subject).field_id;
  const B='field_customer_'+hash('geox.customer.secondary.v1|'+A.slice('field_customer_'.length)).slice(0,32);
  const C='field_customer_'+'c'.repeat(32),D='field_customer_'+'d'.repeat(32),E='field_customer_'+'e'.repeat(32);
  const row=(field_id,label,registration)=>({field_id,farm_id:'farm-test',status:'ACTIVE',approval_ref:'read-'+label,valid_until:expires,
-   ...(registration?{registration:{status:'ACTIVE',approval_ref:'create-'+label,valid_until:expires}}:{})});
+   ...(registration?{registration:{status:'ACTIVE',approval_ref:'create-'+label,valid_until:expires},boundary_write:{status:'ACTIVE',approval_ref:'boundary-'+label,valid_until:expires}}:{})});
  let policy={...basic,r2_farm_scope:{farm_id:'farm-test',revision:1,status:'ACTIVE',approval_ref:'test-farm',valid_until:expires,field_ids:[A,B],
   second_access:{status:'ACTIVE',actions:['READ_FIELD_GEOMETRY','READ_FIELD_PROGRAM'],approval_ref:'read-b',valid_until:expires}},
   r2_independent_farm_setup:{mode:'TEST_ONLY',status:'ACTIVE',approval_ref:'test-setup',valid_until:expires,actions:['CONFIRM_FARM_DIRECTORY']},
   r2_additional_field_reads:[row(C,'c',true),row(D,'d',true),row(E,'e',false)]};
+ const changeD=(action,status)=>{policy={...policy,revision:policy.revision+1,r2_additional_field_reads:policy.r2_additional_field_reads.map(x=>x.field_id===D?{...x,[action]:{...x[action],status}}:x)};};
  const revokeD=()=>{policy={...policy,revision:policy.revision+1,r2_additional_field_reads:policy.r2_additional_field_reads.map(x=>x.field_id===D?{...x,registration:{...x.registration,status:'REVOKED'}}:x)};};
  const query=async(sql,values)=>{
   const r=await db.query(sql,values);
   if(withdrawOnInsert&&sql.startsWith('INSERT INTO public.field_index_v1')&&values?.[3]===D){withdrawOnInsert=false;revokeD();}
+  if(withdrawOnPolygon&&sql.startsWith("INSERT INTO public.field_polygon_v1")&&values?.[1]===D){withdrawOnPolygon=false;changeD("boundary_write","REVOKED");}
   return {...r,rowCount:r.rows.length||r.affectedRows||0};
  };
  let queue=Promise.resolve();
@@ -73,14 +78,21 @@ test('TEST_ONLY manager can register exact additional slots, with no inherited w
    if(req.method!=='GET'&&req.headers['x-fdw-csrf']!=='TEST_CSRF')return reply.code(403).send({ok:false});
    req.headers.authorization='Bearer TEST_ONLY';
   }
-  if(!customerWorkspaceStructuralRoute(req.method,req.raw.url,A,B,true,profile.additional_field_ids)||
+  if(!customerWorkspaceStructuralRoute(req.method,req.raw.url,A,B,true,profile.additional_field_ids,[],profile.additional_boundary_write_ids)||
      !customerWorkspaceLiveRoute(req.method,req.raw.url,profile,read,()=>now))return reply.code(403).send({ok:false});
  });
  app.addHook('preHandler',async(req,reply)=>{
   if(req.method==='POST'&&req.raw.url===base&&!customerWorkspaceCreateBodyAllowed(req.body,profile))return reply.code(403).send({ok:false});
  });
  registerManagerLandInventoryV1(app,pool,authorizer,profile.farm_name,reg);
- registerManagerFieldCommandsV1(app,pool,authorizer,{additionalRegistration:reg});
+ const initialBoundary={isAdditional:fid=>profile.additional_field_ids.includes(fid),isCurrent:g=>customerAdditionalBoundaryGrantCurrent(policy,profile,g,()=>now)};
+ registerManagerFieldCommandsV1(app,pool,authorizer,{additionalRegistration:reg,additionalInitialBoundary:initialBoundary});
+ registerManagerDecisionWorkbenchV1(app,pool,authorizer);
+ const polygon={type:'Polygon',coordinates:[[[5,52],[5.001,52],[5.001,52.001],[5,52.001],[5,52]]]};
+ const putBoundary=async fid=>{
+  const read=await req('GET',base+'/'+fid+'/geometry');assert.equal(read.statusCode,200,read.body);
+  return req('PUT',base+'/'+fid,{polygon_geojson:polygon,expected_updated_ts_ms:read.json().field_updated_ts_ms});
+ };
  const req=(method,url=base,payload)=>app.inject({method,url,...(payload?{payload}:{}),headers:{authorization:'Bearer TEST_ONLY'}});
  const get=()=>req('GET').then(r=>r.json());
  const initial=await get();
@@ -105,17 +117,46 @@ test('TEST_ONLY manager can register exact additional slots, with no inherited w
   const receipt=await response.json();assert.equal(receipt.field_id,C);assert.equal(receipt.field_access_grant_issued,false);
   await expect(page.getByRole('region',{name:'田块目录'}).getByRole('button',{name:/TEST_ONLY 自助登记 C/})).toBeVisible();
   await page.reload();await expect(page.getByRole('region',{name:'田块目录'}).getByRole('button',{name:/TEST_ONLY 自助登记 C/})).toBeVisible();
+  await page.getByRole('region',{name:'田块目录'}).getByRole('button',{name:/TEST_ONLY 自助登记 C/}).click();
+  await page.getByRole('navigation',{name:'计划工作台分区'}).getByRole('button',{name:'田块档案',exact:true}).click();
+  const field=page.getByRole('region',{name:'田块档案',exact:true});
+  await expect(field.getByRole('button',{name:'编辑田块基本信息',exact:true})).toHaveCount(0);
+  await field.getByLabel('选择边界文件',{exact:true}).setInputFiles({name:'TEST_ONLY-boundary.geojson',mimeType:'application/geo+json',buffer:Buffer.from(JSON.stringify(polygon))});
+  await expect(field.getByRole('region',{name:'待确认边界预览'})).toBeVisible();
+  const put=page.waitForResponse(r=>r.request().method()==='PUT'&&new URL(r.url()).pathname===base+'/'+C);
+  await field.getByRole('button',{name:'确认保存边界',exact:true}).click();
+  const write=await put;assert(write.ok(),await write.text());
+  await expect(field.getByText(/边界已保存并完成原生回读/)).toBeVisible();
+  await expect(field.getByText(/首次登记入口不能覆盖已有边界/)).toBeVisible();
+  await expect(field.getByLabel('选择边界文件',{exact:true})).toHaveCount(0);
+  console.log('TEST_ONLY_ADDITIONAL_INITIAL_BOUNDARY_BROWSER_READBACK=PASS');
   console.log('TEST_ONLY_ADDITIONAL_REGISTRATION_BROWSER_PERSISTS_NO_NEW_GRANT=PASS');
  }else{
   const r=await req('POST',base,intended);assert.equal(r.statusCode,200,r.body);assert.equal(r.json().field_access_grant_issued,false);
+  assert.equal((await req('GET',base+'/'+C+'/geometry')).json().additional_boundary_access,'INITIAL_ONLY');
+  const p=await putBoundary(C);assert.equal(p.statusCode,200,p.body);
  }
  const after=await get();assert.equal(after.fields.find(x=>x.field_id===C).area_ha,7.5);assert.equal(after.additional_registration_field_id,D);
  assert.equal((await req('POST',base,intended)).statusCode,403);
- assert.equal((await req('PUT',base+'/'+C,{expected_updated_ts_ms:0,name:'not writable'})).statusCode,403);
+ const firstGeometry=(await req('GET',base+'/'+C+'/geometry')).json();
+ assert.deepEqual(firstGeometry.geometry,polygon);
+ assert.equal(firstGeometry.additional_boundary_access,'READ_ONLY');
+ assert.equal((await req('PUT',base+'/'+C,{expected_updated_ts_ms:firstGeometry.field_updated_ts_ms,name:'not writable'})).statusCode,403);
+ const overwrite=await putBoundary(C);assert.equal(overwrite.statusCode,409,overwrite.body);
+ assert.equal(overwrite.json().error,'ADDITIONAL_FIELD_BOUNDARY_ALREADY_PRESENT');
  withdrawOnInsert=true;
  const withdrawn=await req('POST',base,{field_id:D,name:'revoked during transaction'});assert.equal(withdrawn.statusCode,403,withdrawn.body);
  const end=await get();assert.equal(end.additional_registration_field_id,undefined);
  assert.deepEqual(end.fields.map(x=>x.field_id).sort(),[A,B,C].sort());
  assert.deepEqual((await db.query("SELECT field_id FROM public.field_index_v1 ORDER BY field_id")).rows.map(r=>r.field_id),[A,B,C].sort());
- assert.equal((await db.query("SELECT count(*)::int AS n FROM facts WHERE record_json->>'type'='field_created_v1'")).rows[0].n,1);
+ changeD('registration','ACTIVE');
+ const createD=await req('POST',base,{field_id:D,name:'TEST_ONLY D'});
+ assert.equal(createD.statusCode,200,createD.body);
+ withdrawOnPolygon=true;
+ const held=await putBoundary(D);assert.equal(held.statusCode,403,held.body);
+ const dRead=(await req('GET',base+'/'+D+'/geometry')).json();
+ assert.equal(dRead.geometry,null);assert.equal(dRead.additional_boundary_access,'READ_ONLY');
+ assert.deepEqual((await db.query('SELECT field_id FROM public.field_polygon_v1')).rows.map(x=>x.field_id),[C]);
+ assert.equal((await db.query("SELECT count(*)::int AS n FROM facts WHERE record_json->>'type'='field_created_v1'")).rows[0].n,2);
+ assert.equal((await db.query("SELECT count(*)::int AS n FROM facts WHERE record_json->>'type'='field_updated_v1'")).rows[0].n,1);
 });

@@ -46,7 +46,11 @@ export type ManagerAdditionalFieldRegistrationV1=Readonly<{
  isAdditional:(field_id:string)=>boolean;
  isCurrent:(a:ManagerAuthorityV1)=>boolean;
 }>;
-export function registerManagerFieldCommandsV1(app:FastifyInstance,pool:Pool,authority:ManagerAuthorizerV1,options:{includeDerivedBoundaryArea?:true;resolveImportSource?:ManagerFieldImportResolverV1;additionalRegistration?:ManagerAdditionalFieldRegistrationV1}={}){
+export type ManagerAdditionalInitialBoundaryV1=Readonly<{
+ isAdditional:(field_id:string)=>boolean;
+ isCurrent:(a:ManagerAuthorityV1)=>boolean;
+}>;
+export function registerManagerFieldCommandsV1(app:FastifyInstance,pool:Pool,authority:ManagerAuthorizerV1,options:{includeDerivedBoundaryArea?:true;resolveImportSource?:ManagerFieldImportResolverV1;additionalRegistration?:ManagerAdditionalFieldRegistrationV1;additionalInitialBoundary?:ManagerAdditionalInitialBoundaryV1}={}){
  if(!authority||typeof authority.authorize!=='function'||typeof authority.assertCurrent!=='function')throw Error('MANAGER_AUTHORITY_REQUIRED');
  // A distinct domain command path avoids collision with legacy AO-ACT token routes.
  const path='/api/v1/manager/fields';
@@ -87,9 +91,26 @@ export function registerManagerFieldCommandsV1(app:FastifyInstance,pool:Pool,aut
    requireInput(!('name'in b)||name(b.name),'P1_NAME_INVALID');
    requireInput(!('area_ha'in b)||area(b.area_ha),'P1_AREA_INVALID');
    requireInput(!('polygon_geojson'in b)||validManagerPolygonV1(b.polygon_geojson),'P1_POLYGON_INVALID');
+   const initial=options.additionalInitialBoundary;
+   const limited=initial?.isAdditional(fid)===true;
+   const assertBoundaryGrant=()=>{
+    if(limited&&(!initial?.isCurrent(a)||Object.keys(b).sort().join(',')!=='expected_updated_ts_ms,polygon_geojson'))
+     throw new Hold(403,'ADDITIONAL_FIELD_INITIAL_BOUNDARY_ONLY');
+   };
+   assertBoundaryGrant();
    const source=options.resolveImportSource?.(a,fid,'UPDATE_FIELD',b);
    const row=(await c.query('SELECT updated_ts_ms,geojson_json FROM public.field_index_v1 WHERE '+scopeWhere+' FOR UPDATE',scoped(a,fid))).rows[0];
    if(!row)throw new Hold(404,'NOT_FOUND');
+   if(limited){
+    if(row.geojson_json!=null||(await c.query('SELECT 1 FROM public.field_polygon_v1 WHERE tenant_id=$1 AND field_id=$2',[a.tenant_id,fid])).rowCount!==0)
+     throw new Hold(409,'ADDITIONAL_FIELD_BOUNDARY_ALREADY_PRESENT');
+    // Field Program creation takes the same field row lock. Do not silently
+    // attach a first polygon to a draft that was already made without it.
+    const draft=await c.query(`SELECT 1 FROM public.facts WHERE source='manager/field-program/v1' AND record_json->>'type'='field_program_v1'
+     AND record_json#>>'{payload,tenant_id}'=$1 AND record_json#>>'{payload,project_id}'=$2
+     AND record_json#>>'{payload,group_id}'=$3 AND record_json#>>'{payload,field_id}'=$4 LIMIT 1`,scoped(a,fid));
+    if(draft.rowCount)throw new Hold(409,'ADDITIONAL_FIELD_BOUNDARY_REQUIRES_NO_PLAN_YET');
+   }
    if(source){
     const creation='field_'+sha256('field_created_v1|'+a.tenant_id+'|'+fid);
     const prior=(await c.query('SELECT record_json FROM public.facts WHERE fact_id=$1',[creation])).rows[0]?.record_json;
@@ -115,6 +136,7 @@ export function registerManagerFieldCommandsV1(app:FastifyInstance,pool:Pool,aut
    }
    await append(c,fact,ts,{type:'field_updated_v1',entity:entity(a,fid),payload:{name:'name'in b?b.name:null,area_ha:'area_ha'in b?b.area_ha:null,status:null,polygon_geojson:poly,changed_fields:changes,previous_updated_ts_ms:old,updated_ts_ms:ts,...(source?{external_source:source}:{}),...audit(a)}});
    if(source)options.resolveImportSource?.(a,fid,'UPDATE_FIELD',b);
+   assertBoundaryGrant();
    return {ok:true,field_id:fid,update_fact_id:fact,updated_ts_ms:ts};
   });
  });
@@ -122,7 +144,7 @@ export function registerManagerFieldCommandsV1(app:FastifyInstance,pool:Pool,aut
 }
 
 // Shared native GET only: no field command registration in Observe.
-export function registerManagerFieldGeometryReadV1(app:FastifyInstance,pool:Pool,authority:ManagerAuthorizerV1,options:{includeDerivedBoundaryArea?:true}={}){
+export function registerManagerFieldGeometryReadV1(app:FastifyInstance,pool:Pool,authority:ManagerAuthorizerV1,options:{includeDerivedBoundaryArea?:true;additionalInitialBoundary?:ManagerAdditionalInitialBoundaryV1}={}){
  if(!authority||typeof authority.authorize!=='function'||typeof authority.assertCurrent!=='function')throw Error('MANAGER_AUTHORITY_REQUIRED');
  app.get('/api/v1/manager/fields/:field_id/geometry',(req,reply)=>{
   reply.header('cache-control','no-store');
@@ -133,13 +155,27 @@ export function registerManagerFieldGeometryReadV1(app:FastifyInstance,pool:Pool
    if(!row)throw new Hold(404,'NOT_FOUND');
    let geometry=row.polygon_geojson_json;
    if(typeof geometry==='string'){try{geometry=JSON.parse(geometry);}catch{throw new Hold(422,'FIELD_GEOMETRY_INVALID');}}
+   let additional_boundary_access:"INITIAL_ONLY"|"READ_ONLY"|undefined;
+   const initial=options.additionalInitialBoundary;
+   if(initial?.isAdditional(fid)){
+    additional_boundary_access="READ_ONLY";
+    if(geometry==null&&row.updated_ts_ms==null){
+     const token=/^Bearer ([^\s]+)$/i.exec(String(req.headers.authorization??''))?.[1];
+     if(token)try{
+      const g=await authority.authorize(token,fid,'UPDATE_FIELD');
+      if(g.actor_id===a.actor_id&&g.credential_ref===a.credential_ref&&g.tenant_id===a.tenant_id&&g.project_id===a.project_id&&g.group_id===a.group_id&&initial.isCurrent(g))
+       additional_boundary_access="INITIAL_ONLY";
+     }catch(e){if(!(e instanceof ManagerAuthorityErrorV1&&e.status===403))throw e;}
+    }
+   }
+   const limited=additional_boundary_access?{additional_boundary_access}:{};
    // An authorized newly registered field has no polygon yet. Return its
    // actual optimistic-concurrency version so a manager can confirm the first
    // boundary without an admin DB query. Existing invalid geometry still fails.
-   if(geometry==null&&row.updated_ts_ms==null)return {ok:true,field_id:fid,geometry:null,geometry_updated_ts_ms:null,field_updated_ts_ms:Number(row.field_updated_ts_ms),...(options.includeDerivedBoundaryArea?{derived_boundary_area:null}:{})};
+   if(geometry==null&&row.updated_ts_ms==null)return {ok:true,field_id:fid,...limited,geometry:null,geometry_updated_ts_ms:null,field_updated_ts_ms:Number(row.field_updated_ts_ms),...(options.includeDerivedBoundaryArea?{derived_boundary_area:null}:{})};
    if(!validManagerPolygonV1(geometry))throw new Hold(422,'EMPTY_OR_UNSUPPORTED_PILOT_GEOMETRY');
    const derivedArea=options.includeDerivedBoundaryArea?managerBoundaryDerivedAreaM2V1(geometry):null;
-   return {ok:true,field_id:fid,geometry,geometry_updated_ts_ms:Number(row.updated_ts_ms),field_updated_ts_ms:Number(row.field_updated_ts_ms),...(options.includeDerivedBoundaryArea?{derived_boundary_area:derivedArea===null?null:{area_m2:derivedArea,area_ha:derivedArea/10000,algorithm:'GEOX_WGS84_AUTHALIC_SPHERE_POLYGON_AREA_V1',geometry_sha256:sha256(JSON.stringify({type:geometry.type,coordinates:geometry.coordinates})),geometry_updated_ts_ms:Number(row.updated_ts_ms),semantics:'BOUNDARY_DERIVED_ESTIMATE_ONLY'}}:{})};
+   return {ok:true,field_id:fid,...limited,geometry,geometry_updated_ts_ms:Number(row.updated_ts_ms),field_updated_ts_ms:Number(row.field_updated_ts_ms),...(options.includeDerivedBoundaryArea?{derived_boundary_area:derivedArea===null?null:{area_m2:derivedArea,area_ha:derivedArea/10000,algorithm:'GEOX_WGS84_AUTHALIC_SPHERE_POLYGON_AREA_V1',geometry_sha256:sha256(JSON.stringify({type:geometry.type,coordinates:geometry.coordinates})),geometry_updated_ts_ms:Number(row.updated_ts_ms),semantics:'BOUNDARY_DERIVED_ESTIMATE_ONLY'}}:{})};
   });
  });
 }
