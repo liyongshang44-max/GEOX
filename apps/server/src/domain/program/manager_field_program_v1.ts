@@ -3,6 +3,7 @@ import type { FieldProgramV1 } from "@geox/contracts";
 import type { PoolClient } from "pg";
 import { z } from "zod";
 import type { ManagerAuthorityV1 } from "../../auth/manager_authority_v1.js";
+import {validManagerPolygonV1} from "../field/manager_polygon_v1.js";
 import {loadManagerNativeReviewBasisV1} from "../../routes/manager_native_review_v1.js";
 
 const id = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/);
@@ -117,6 +118,23 @@ async function assertSeason(c:PoolClient,a:ManagerAuthorityV1,season:string,crop
   const q=await c.query("SELECT crop FROM public.field_season_index_v1 WHERE tenant_id=$1 AND field_id=$2 AND season_id=$3",[a.tenant_id,a.field_id,season]);
   if(q.rows.length!==1 || q.rows[0].crop!==crop)throw new ProgramHoldV1(409,"PROGRAM_SEASON_CROP_NOT_BOUND");
 }
+export async function additionalFieldFirstSeasonReadyV1(c:PoolClient,a:ManagerAuthorityV1){
+  const q=await c.query(`SELECT f.geojson_json, p.polygon_geojson_json,
+    EXISTS(SELECT 1 FROM public.field_season_index_v1 s WHERE s.tenant_id=f.tenant_id AND s.field_id=f.field_id) AS has_season,
+    EXISTS(SELECT 1 FROM public.facts x WHERE x.source='manager/field-program/v1' AND x.record_json->>'type'='field_program_v1'
+      AND x.record_json#>>'{payload,tenant_id}'=$1 AND x.record_json#>>'{payload,project_id}'=$2
+      AND x.record_json#>>'{payload,group_id}'=$3 AND x.record_json#>>'{payload,field_id}'=$4) AS has_program
+    FROM public.field_index_v1 f JOIN public.field_polygon_v1 p ON p.tenant_id=f.tenant_id AND p.field_id=f.field_id
+    WHERE f.tenant_id=$1 AND f.project_id=$2 AND f.group_id=$3 AND f.field_id=$4`,scope(a));
+  if(q.rows.length!==1)return false;
+  const r=q.rows[0];
+  try{
+    const parse=(v:unknown)=>typeof v==="string"?JSON.parse(v):v;
+    const boundary=parse(r.polygon_geojson_json),index=parse(r.geojson_json);
+    return !r.has_season&&!r.has_program&&validManagerPolygonV1(boundary)&&validManagerPolygonV1(index)&&
+      boundary.type===index.type&&JSON.stringify(boundary.coordinates)===JSON.stringify(index.coordinates);
+  }catch{return false;}
+}
 async function assertAdditionalDraftSeason(c:PoolClient,a:ManagerAuthorityV1,season:string,crop:string,create:boolean){
  const row=await c.query("SELECT crop,status FROM public.field_season_index_v1 WHERE tenant_id=$1 AND field_id=$2 AND season_id=$3 FOR SHARE",[a.tenant_id,a.field_id,season]);
  if(row.rows.length!==1||row.rows[0].crop!==crop||!["ACTIVE","PLANNED"].includes(row.rows[0].status))
@@ -141,7 +159,7 @@ async function append(c:PoolClient,a:ManagerAuthorityV1,p:ProgramFactV1["payload
   if(q.rowCount!==1)throw new ProgramHoldV1(409,"PROGRAM_APPEND_FAILED");
   return {fact_id,occurred_at:now.toISOString(),source:"manager/field-program/v1",payload};
 }
-export async function createManagerProgramV1(c:PoolClient,a:ManagerAuthorityV1,input:z.infer<typeof managerProgramCreateV1>,assertCurrent:()=>void,assertReviewCurrent?:()=>void,assertSeasonCreateCurrent?:()=>void,seasonGrantSource?:ManagerAuthorityV1["grant_source_ref"],assertActiveIntakeCurrent?:()=>void,additionalDraftOnly=false) {
+export async function createManagerProgramV1(c:PoolClient,a:ManagerAuthorityV1,input:z.infer<typeof managerProgramCreateV1>,assertCurrent:()=>void,assertReviewCurrent?:()=>void,assertSeasonCreateCurrent?:()=>void,seasonGrantSource?:ManagerAuthorityV1["grant_source_ref"],assertActiveIntakeCurrent?:()=>void,additionalDraftOnly=false,additionalFirstSeason=false) {
   if(!a.field_id)throw new ProgramHoldV1(404,"NOT_FOUND");
   const b=managerProgramCreateV1.parse(input);
   const intake=b.active_season_intake;
@@ -157,7 +175,11 @@ export async function createManagerProgramV1(c:PoolClient,a:ManagerAuthorityV1,i
   if(b.targets.yield_target_basis&&b.crop_review_id&&b.business_objective!=="ACHIEVE_PRODUCTION_TARGET")throw new ProgramHoldV1(400,"PRODUCTION_TARGET_OBJECTIVE_REQUIRED");
   await lockField(c,a);
   if(createsSeason&&(!assertSeasonCreateCurrent||!seasonGrantSource))throw new ProgramHoldV1(409,"PLANNED_SEASON_CREATE_AUTHORITY_REQUIRED");
-  if(additionalDraftOnly){
+  if(additionalFirstSeason){
+    if(!b.create_planned_season||intake||b.crop_review_id||b.crop_code!=="CORN")
+      throw new ProgramHoldV1(409,"ADDITIONAL_FIELD_FIRST_PLANNED_SEASON_ONLY");
+    if(!await additionalFieldFirstSeasonReadyV1(c,a))throw new ProgramHoldV1(409,"ADDITIONAL_FIELD_FIRST_SEASON_REQUIRES_BOUNDARY_AND_EMPTY_FIELD");
+  }else if(additionalDraftOnly){
     if(createsSeason||b.crop_review_id)throw new ProgramHoldV1(409,"ADDITIONAL_FIELD_OPEN_SEASON_REQUIRED");
     await assertAdditionalDraftSeason(c,a,b.season_id,b.crop_code,true);
   }else if(!createsSeason)await assertSeason(c,a,b.season_id,b.crop_code);

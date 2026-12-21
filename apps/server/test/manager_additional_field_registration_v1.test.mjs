@@ -4,17 +4,17 @@ import Fastify from 'fastify';
 import {pathToFileURL} from 'node:url';
 import {readFile} from 'node:fs/promises';
 import {join,resolve} from 'node:path';
-import {createManagerAuthorizerV1} from '../src/auth/manager_authority_v1.ts';
+import {createManagerAuthorizerV1,ManagerAuthorityErrorV1} from '../src/auth/manager_authority_v1.ts';
 import {registerManagerFieldCommandsV1} from '../src/routes/manager_field_commands_v1.ts';
 import {registerManagerDecisionWorkbenchV1} from '../src/routes/manager_decision_workbench_v1.ts';
 import {registerManagerLandInventoryV1} from '../src/routes/manager_land_inventory_v1.ts';
-import {customerWorkspaceProfile,customerWorkspaceDirectory,customerWorkspaceCreateBodyAllowed,customerAdditionalRegistrationGrantCurrent,customerAdditionalBoundaryGrantCurrent,customerWorkspaceStructuralRoute,customerWorkspaceLiveRoute,issuer,hash} from '../../../scripts/product/e2e01/contract.mjs';
+import {customerWorkspaceProfile,customerWorkspaceDirectory,customerWorkspaceCreateBodyAllowed,customerAdditionalRegistrationGrantCurrent,customerAdditionalBoundaryGrantCurrent,customerAdditionalFirstSeasonGrantCurrent,customerWorkspaceStructuralRoute,customerWorkspaceLiveRoute,issuer,hash} from '../../../scripts/product/e2e01/contract.mjs';
 
 const pg=process.env.GEOX_TEST_SOWING_PGLITE_MODULE;
 const browserPath=process.env.GEOX_TEST_ADDITIONAL_FIELD_CHROMIUM;
 test('TEST_ONLY manager can register exact additional slots, with no inherited writes and no replay onto a different slot',{skip:!pg},async t=>{
  const app=Fastify(),{PGlite}=await import(pathToFileURL(pg).href),db=new PGlite();
- let browser,withdrawOnInsert=false,withdrawOnPolygon=false;
+ let browser,withdrawOnInsert=false,withdrawOnPolygon=false,withdrawOnSeason=false;
  t.after(async()=>{await browser?.close();await app.close();await db.close();});
  await db.exec(`
  CREATE TABLE public.facts(fact_id text PRIMARY KEY,occurred_at timestamptz NOT NULL,source text NOT NULL,record_json jsonb NOT NULL);
@@ -27,7 +27,7 @@ test('TEST_ONLY manager can register exact additional slots, with no inherited w
  const subject='bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
  const basic={schema:'geox.local-owner-customer-workspace.v1',decision:'AUTHORIZE_INDEPENDENT_CUSTOMER_TEST_ONLY',subject,
   farm_name:'GEOX Independent Test Farm',revision:1,status:'ACTIVE',create_status:'ACTIVE',
-  field_grants:['READ_FIELD_GEOMETRY','READ_FIELD_PROGRAM','WRITE_FIELD_PROGRAM','UPDATE_FIELD'],approval_ref:'test-owner',expires_at:expires};
+  field_grants:['READ_FIELD_GEOMETRY','READ_FIELD_PROGRAM','WRITE_FIELD_PROGRAM','UPDATE_FIELD','CREATE_PLANNED_SEASON'],approval_ref:'test-owner',expires_at:expires};
  const A=customerWorkspaceProfile(basic,subject).field_id;
  const B='field_customer_'+hash('geox.customer.secondary.v1|'+A.slice('field_customer_'.length)).slice(0,32);
  const C='field_customer_'+'c'.repeat(32),D='field_customer_'+'d'.repeat(32),E='field_customer_'+'e'.repeat(32);
@@ -36,13 +36,20 @@ test('TEST_ONLY manager can register exact additional slots, with no inherited w
  let policy={...basic,r2_farm_scope:{farm_id:'farm-test',revision:1,status:'ACTIVE',approval_ref:'test-farm',valid_until:expires,field_ids:[A,B],
   second_access:{status:'ACTIVE',actions:['READ_FIELD_GEOMETRY','READ_FIELD_PROGRAM'],approval_ref:'read-b',valid_until:expires}},
   r2_independent_farm_setup:{mode:'TEST_ONLY',status:'ACTIVE',approval_ref:'test-setup',valid_until:expires,actions:['CONFIRM_FARM_DIRECTORY']},
-  r2_additional_field_reads:[row(C,'c',true),row(D,'d',true),row(E,'e',false)]};
+  r2_additional_field_reads:[...[C,D].map((fid,i)=>({...row(fid,i?'d':'c',true),plan_write:{status:'ACTIVE',approval_ref:'plan-'+i,valid_until:expires},first_season_write:{status:'ACTIVE',approval_ref:'season-'+i,valid_until:expires}})),row(E,'e',false)]};
+ const malformed=structuredClone(policy);malformed.r2_additional_field_reads[0].first_season_write.approval_ref='plan-0';
+ assert.throws(()=>customerWorkspaceProfile(malformed,subject),/CUSTOMER_ADDITIONAL_FIELD_FIRST_SEASON_WRITE_INVALID/);
+ const overlong=structuredClone(policy);overlong.r2_additional_field_reads[0].plan_write.valid_until=new Date(now+300000).toISOString();
+ assert.throws(()=>customerWorkspaceProfile(overlong,subject),/CUSTOMER_ADDITIONAL_FIELD_FIRST_SEASON_WRITE_INVALID/);
  const changeD=(action,status)=>{policy={...policy,revision:policy.revision+1,r2_additional_field_reads:policy.r2_additional_field_reads.map(x=>x.field_id===D?{...x,[action]:{...x[action],status}}:x)};};
  const revokeD=()=>{policy={...policy,revision:policy.revision+1,r2_additional_field_reads:policy.r2_additional_field_reads.map(x=>x.field_id===D?{...x,registration:{...x.registration,status:'REVOKED'}}:x)};};
  const query=async(sql,values)=>{
   const r=await db.query(sql,values);
   if(withdrawOnInsert&&sql.startsWith('INSERT INTO public.field_index_v1')&&values?.[3]===D){withdrawOnInsert=false;revokeD();}
   if(withdrawOnPolygon&&sql.startsWith("INSERT INTO public.field_polygon_v1")&&values?.[1]===D){withdrawOnPolygon=false;changeD("boundary_write","REVOKED");}
+  if(withdrawOnSeason&&sql.startsWith('INSERT INTO public.field_season_index_v1')&&values?.[1]===D){
+   withdrawOnSeason=false;changeD('first_season_write','REVOKED');
+  }
   return {...r,rowCount:r.rows.length||r.affectedRows||0};
  };
  let queue=Promise.resolve();
@@ -78,7 +85,7 @@ test('TEST_ONLY manager can register exact additional slots, with no inherited w
    if(req.method!=='GET'&&req.headers['x-fdw-csrf']!=='TEST_CSRF')return reply.code(403).send({ok:false});
    req.headers.authorization='Bearer TEST_ONLY';
   }
-  if(!customerWorkspaceStructuralRoute(req.method,req.raw.url,A,B,true,profile.additional_field_ids,[],profile.additional_boundary_write_ids)||
+  if(!customerWorkspaceStructuralRoute(req.method,req.raw.url,A,B,true,profile.additional_field_ids,profile.additional_plan_write_ids,profile.additional_boundary_write_ids)||
      !customerWorkspaceLiveRoute(req.method,req.raw.url,profile,read,()=>now))return reply.code(403).send({ok:false});
  });
  app.addHook('preHandler',async(req,reply)=>{
@@ -87,7 +94,15 @@ test('TEST_ONLY manager can register exact additional slots, with no inherited w
  registerManagerLandInventoryV1(app,pool,authorizer,profile.farm_name,reg);
  const initialBoundary={isAdditional:fid=>profile.additional_field_ids.includes(fid),isCurrent:g=>customerAdditionalBoundaryGrantCurrent(policy,profile,g,()=>now)};
  registerManagerFieldCommandsV1(app,pool,authorizer,{additionalRegistration:reg,additionalInitialBoundary:initialBoundary});
- registerManagerDecisionWorkbenchV1(app,pool,authorizer);
+ registerManagerDecisionWorkbenchV1(app,pool,authorizer,undefined,undefined,undefined,undefined,undefined,undefined,undefined,{
+  field:fid=>profile.additional_field_ids.includes(fid),
+  assertWriteCurrent:a=>{
+   if(a.grant_source_ref.version!==String(policy.revision)+':'+hash(JSON.stringify(policy)))throw new ManagerAuthorityErrorV1(403,'DRAFT_REVOKED');
+  },
+  assertFirstSeasonCurrent:a=>{
+   if(!customerAdditionalFirstSeasonGrantCurrent(policy,profile,a,()=>now))throw new ManagerAuthorityErrorV1(403,'FIRST_SEASON_REVOKED');
+  }
+ });
  const polygon={type:'Polygon',coordinates:[[[5,52],[5.001,52],[5.001,52.001],[5,52.001],[5,52]]]};
  const putBoundary=async fid=>{
   const read=await req('GET',base+'/'+fid+'/geometry');assert.equal(read.statusCode,200,read.body);
@@ -103,6 +118,17 @@ test('TEST_ONLY manager can register exact additional slots, with no inherited w
  assert.equal((await req('POST',base,{field_id:D,name:'cannot jump to another proposed slot'})).statusCode,403);
  wrongMembership=true;assert.equal((await req('POST',base,{field_id:C,name:'wrong member'})).statusCode,403);wrongMembership=false;
  const intended={field_id:C,name:'TEST_ONLY 自助登记 C',area_ha:7.5};
+ const datePeriod={start_date:'2027-04-01',end_date:'2027-10-01'};
+ const planBody={request_id:'first-plan',season_id:'first-season',crop_code:'CORN',name:'追加田首份计划',create_planned_season:true,planned_season_period:datePeriod,
+  goal_profile:{yield_priority:'medium',quality_priority:'medium',residue_priority:'medium',water_saving_priority:'medium',cost_priority:'medium'},
+  targets:{yield_kg_per_ha:null,seasonal_irrigation_mm:null},constraints:{forbid_pesticide_classes:[],forbid_fertilizer_types:[],max_irrigation_mm_per_day:null,manual_approval_required_for:[],allow_night_irrigation:false},budget:null};
+ const plans=fid=>base+'/'+fid+'/programs';
+ const readPlans=async fid=>{const res=await req('GET',plans(fid));assert.equal(res.statusCode,200,res.body);return res.json().item;};
+ const noBoundary=async()=>{
+  assert.equal((await readPlans(C)).additional_first_season_available,undefined);
+  const denied=await req('POST',plans(C),planBody);assert.equal(denied.statusCode,409,denied.body);
+  assert.equal(denied.json().error,'ADDITIONAL_FIELD_FIRST_SEASON_REQUIRES_BOUNDARY_AND_EMPTY_FIELD');
+ };
  if(browserPath){
   const host=await app.listen({host:'127.0.0.1',port:0}),{chromium,expect}=await import('@playwright/test');
   browser=await chromium.launch({executablePath:browserPath,headless:true,args:['--no-sandbox']});
@@ -121,6 +147,7 @@ test('TEST_ONLY manager can register exact additional slots, with no inherited w
   await page.getByRole('navigation',{name:'计划工作台分区'}).getByRole('button',{name:'田块档案',exact:true}).click();
   const field=page.getByRole('region',{name:'田块档案',exact:true});
   await expect(field.getByRole('button',{name:'编辑田块基本信息',exact:true})).toHaveCount(0);
+  await noBoundary();
   await field.getByLabel('选择边界文件',{exact:true}).setInputFiles({name:'TEST_ONLY-boundary.geojson',mimeType:'application/geo+json',buffer:Buffer.from(JSON.stringify(polygon))});
   await expect(field.getByRole('region',{name:'待确认边界预览'})).toBeVisible();
   const put=page.waitForResponse(r=>r.request().method()==='PUT'&&new URL(r.url()).pathname===base+'/'+C);
@@ -129,13 +156,42 @@ test('TEST_ONLY manager can register exact additional slots, with no inherited w
   await expect(field.getByText(/边界已保存并完成原生回读/)).toBeVisible();
   await expect(field.getByText(/首次登记入口不能覆盖已有边界/)).toBeVisible();
   await expect(field.getByLabel('选择边界文件',{exact:true})).toHaveCount(0);
+  await page.getByRole('navigation',{name:'计划工作台分区'}).getByRole('button',{name:'总览',exact:true}).click();
+  await page.getByRole('button',{name:'制定玉米生产计划',exact:true}).click();
+  await page.getByLabel('计划开始日期',{exact:true}).fill(datePeriod.start_date);
+  await page.getByLabel('计划结束日期',{exact:true}).fill(datePeriod.end_date);
+  const posted=page.waitForResponse(r=>r.request().method()==='POST'&&new URL(r.url()).pathname===plans(C));
+  await page.getByRole('button',{name:'保存种植方案',exact:true}).click();
+  const saved=await posted;assert(saved.ok(),await saved.text());
+  const savedPlan=(await saved.json()).item;assert.equal(savedPlan.payload.status,'DRAFT');
+  assert.equal(savedPlan.payload.field_id,C);
+  await page.reload();
+  await page.getByRole('region',{name:'田块目录'}).getByRole('button',{name:/TEST_ONLY 自助登记 C/}).click();
+  await expect(page.getByText('玉米生产计划',{exact:true}).first()).toBeVisible();
+  assert.equal((await readPlans(C)).programs[0].fact_id,savedPlan.fact_id);
+  console.log('TEST_ONLY_ADDITIONAL_FIRST_SEASON_BROWSER_READBACK=PASS');
   console.log('TEST_ONLY_ADDITIONAL_INITIAL_BOUNDARY_BROWSER_READBACK=PASS');
   console.log('TEST_ONLY_ADDITIONAL_REGISTRATION_BROWSER_PERSISTS_NO_NEW_GRANT=PASS');
  }else{
   const r=await req('POST',base,intended);assert.equal(r.statusCode,200,r.body);assert.equal(r.json().field_access_grant_issued,false);
   assert.equal((await req('GET',base+'/'+C+'/geometry')).json().additional_boundary_access,'INITIAL_ONLY');
+  await noBoundary();
   const p=await putBoundary(C);assert.equal(p.statusCode,200,p.body);
+  assert.equal((await readPlans(C)).additional_first_season_available,true);
+  const saved=await req('POST',plans(C),planBody);assert.equal(saved.statusCode,200,saved.body);
  }
+ const cPlans=await readPlans(C);
+ assert.equal(cPlans.additional_first_season_available,undefined);
+ assert.equal(cPlans.programs.length,1);
+ assert.equal(cPlans.seasons.length,1);
+ assert.equal(cPlans.seasons[0].status,'PLANNED');
+ assert.equal(cPlans.programs[0].payload.season_id,cPlans.seasons[0].season_id);
+ const seasonFact=(await db.query("SELECT record_json FROM facts WHERE record_json->>'type'='field_season_upserted_v1'")).rows[0].record_json;
+ assert.equal(seasonFact.payload.grant_source_ref.id,'season-0');
+ assert.equal(cPlans.programs[0].payload.revision.grant_source_ref.id,'plan-0');
+ const duplicate=await req('POST',plans(C),{...planBody,request_id:'other-request',season_id:'other-season'});
+ assert.equal(duplicate.statusCode,409,duplicate.body);
+ assert.equal(duplicate.json().error,'ADDITIONAL_FIELD_FIRST_SEASON_REQUIRES_BOUNDARY_AND_EMPTY_FIELD');
  const after=await get();assert.equal(after.fields.find(x=>x.field_id===C).area_ha,7.5);assert.equal(after.additional_registration_field_id,D);
  assert.equal((await req('POST',base,intended)).statusCode,403);
  const firstGeometry=(await req('GET',base+'/'+C+'/geometry')).json();
@@ -159,4 +215,18 @@ test('TEST_ONLY manager can register exact additional slots, with no inherited w
  assert.deepEqual((await db.query('SELECT field_id FROM public.field_polygon_v1')).rows.map(x=>x.field_id),[C]);
  assert.equal((await db.query("SELECT count(*)::int AS n FROM facts WHERE record_json->>'type'='field_created_v1'")).rows[0].n,2);
  assert.equal((await db.query("SELECT count(*)::int AS n FROM facts WHERE record_json->>'type'='field_updated_v1'")).rows[0].n,1);
+ changeD('boundary_write','ACTIVE');
+ assert.equal((await putBoundary(D)).statusCode,200);
+ changeD('first_season_write','REVOKED');
+ assert.equal((await readPlans(D)).additional_first_season_available,undefined);
+ assert.equal((await req('POST',plans(D),planBody)).statusCode,403);
+ changeD('first_season_write','ACTIVE');
+ assert.equal((await readPlans(D)).additional_first_season_available,true);
+ assert.equal((await req('POST',plans(D),{...planBody,crop_code:'SOYBEAN'})).statusCode,409);
+ assert.equal((await req('POST',plans(D),{...planBody,crop_review_id:'test-review',planned_season_period:undefined})).statusCode,409);
+ withdrawOnSeason=true;
+ const rollback=await req('POST',plans(D),planBody);assert.equal(rollback.statusCode,403,rollback.body);
+ assert.deepEqual((await readPlans(D)).programs,[]);
+ assert.deepEqual((await readPlans(D)).seasons,[]);
+ assert.equal((await db.query("SELECT count(*)::int AS n FROM facts WHERE record_json->>'type'='field_season_upserted_v1'")).rows[0].n,1);
 });

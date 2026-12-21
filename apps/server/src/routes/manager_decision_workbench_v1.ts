@@ -9,7 +9,7 @@ import type {FastifyInstance,FastifyRequest,FastifyReply} from "fastify";
 import type {Pool,PoolClient} from "pg";
 import {z} from "zod";
 import {ManagerAuthorityErrorV1,type ManagerAuthorizerV1,type ManagerActionV1,type ManagerAuthorityV1} from "../auth/manager_authority_v1.js";
-import {createManagerProgramV1,editManagerProgramV1,managerProgramCreateV1,managerProgramEditV1,readExactManagerProgramV1,readCurrentManagerProgramV1,listManagerProgramInputsV1,listManagerActiveSeasonDeclarationsV1,ProgramHoldV1} from "../domain/program/manager_field_program_v1.js";
+import {additionalFieldFirstSeasonReadyV1,createManagerProgramV1,editManagerProgramV1,managerProgramCreateV1,managerProgramEditV1,readExactManagerProgramV1,readCurrentManagerProgramV1,listManagerProgramInputsV1,listManagerActiveSeasonDeclarationsV1,ProgramHoldV1} from "../domain/program/manager_field_program_v1.js";
 import {assertManagerPlanSourcesCurrentV1,previewManagerProductionScienceV1,captureManagerDecisionTimeBasisV1,readManagerDecisionTimeBasisV1,readLatestManagerProgramBasisV1,managerProductionEvidenceSelectionV1,type ManagerBasisSourcesV1} from "../domain/decision/manager_decision_time_basis_v1.js";
 
 import {savePreseasonSoilWorkV1,readPreseasonSoilWorkV1,SoilWorkHoldV1} from "../domain/program/preseason_soil_work_store_v1.js";
@@ -73,7 +73,19 @@ const readActions=new Set<ManagerActionV1>(["READ_FIELD_PROGRAM","READ_DECISION_
 export function registerManagerDecisionWorkbenchV1(app:FastifyInstance,pool:Pool,authority:ManagerAuthorizerV1,sources?:ManagerBasisSourcesV1,nativeTwin?:ManagerNativeTwinConfigV1,weatherConfig?:Pick<ManagerFieldObserveContextConfigV1,"boundWeatherGrid">,farmSowing?:ManagerFarmSowingSourcesV1,farmSetupAnchor?:string,satelliteConfig?:Pick<ManagerRecordedFieldContextConfigV1,"resolveS2Reference">,activeIntakeAllowed?:(a:ManagerAuthorityV1)=>boolean,additionalDraft?:{
    field:(field_id:string|null)=>boolean;
    assertWriteCurrent:(a:ManagerAuthorityV1)=>void;
+   assertFirstSeasonCurrent?:(a:ManagerAuthorityV1)=>void;
  }){
+ const firstSeasonAuthority=async(req:FastifyRequest,a:ManagerAuthorityV1)=>{
+  const token=/^Bearer ([^\s]+)$/i.exec(String(req.headers.authorization??""))?.[1];
+  if(!token||!a.field_id||!additionalDraft?.assertFirstSeasonCurrent)
+    throw new ManagerAuthorityErrorV1(403,"ADDITIONAL_FIELD_FIRST_SEASON_WRITE_NOT_CURRENT");
+  const grant=await authority.authorize(token,a.field_id,"CREATE_PLANNED_SEASON");
+  if(grant.actor_id!==a.actor_id||grant.credential_ref!==a.credential_ref||grant.tenant_id!==a.tenant_id||
+     grant.project_id!==a.project_id||grant.group_id!==a.group_id||grant.field_id!==a.field_id||grant.mapping_version!==a.mapping_version)
+    throw new ManagerAuthorityErrorV1(403,"ADDITIONAL_FIELD_FIRST_SEASON_AUTHORITY_MISMATCH");
+  const check=()=>{authority.assertCurrent(grant,a.field_id,"CREATE_PLANNED_SEASON");additionalDraft.assertFirstSeasonCurrent!(grant);};
+  check();return {grant,check};
+ };
  const run=async(req:FastifyRequest,reply:FastifyReply,action:ManagerActionV1,fn:(c:PoolClient,a:ManagerAuthorityV1,current:()=>void,addCheck:(check:()=>void)=>void)=>Promise<unknown>)=>{
   reply.header("cache-control","no-store");
   const p=req.params as Record<string,unknown>;
@@ -704,7 +716,10 @@ readProductionEvidence:async(a,p,cutoff,selection,mode)=>{
    const input=managerProgramCreateV1.parse(req.body);
    if(additionalDraft?.field(a.field_id)){
      const guard=()=>additionalDraft.assertWriteCurrent(a);guard();addCheck(guard);
-     return createManagerProgramV1(c,a,input,current,undefined,undefined,undefined,undefined,true);
+     if(!input.create_planned_season)return createManagerProgramV1(c,a,input,current,undefined,undefined,undefined,undefined,true);
+     if(!additionalDraft.assertFirstSeasonCurrent)throw new ProgramHoldV1(409,"ADDITIONAL_FIELD_OPEN_SEASON_REQUIRED");
+     const season=await firstSeasonAuthority(req,a);addCheck(season.check);
+     return createManagerProgramV1(c,a,input,current,undefined,season.check,season.grant.grant_source_ref,undefined,true,true);
    }
    const checkIntake=input.active_season_intake?()=>{
      if(activeIntakeAllowed?.(a)!==true)throw new ProgramHoldV1(404,"ACTIVE_SEASON_INTAKE_NOT_ADMITTED");
@@ -732,7 +747,7 @@ readProductionEvidence:async(a,p,cutoff,selection,mode)=>{
    if(limited&&additionalDraft){const guard=()=>additionalDraft.assertWriteCurrent(a);guard();addCheck(guard);}
    return editManagerProgramV1(c,a,(req.params as any).program_id,managerProgramEditV1.parse(req.body),current,limited);
  }));
- app.get(prefix+"/programs",(req,reply)=>run(req,reply,"READ_FIELD_PROGRAM",async(c,a)=>{
+ app.get(prefix+"/programs",(req,reply)=>run(req,reply,"READ_FIELD_PROGRAM",async(c,a,_current,addCheck)=>{
    let additional_field_plan_access:"DRAFTS_ONLY"|"READ_ONLY"|undefined;
    if(additionalDraft?.field(a.field_id)){
     additional_field_plan_access="READ_ONLY";
@@ -744,7 +759,12 @@ readProductionEvidence:async(a,p,cutoff,selection,mode)=>{
       }
     }catch(e){if(!(e instanceof ManagerAuthorityErrorV1&&e.status===403))throw e;}
    }
-   return {...await listManagerProgramInputsV1(c,a),...(additional_field_plan_access?{additional_field_plan_access}:{}),...(farmSetupAnchor===a.field_id?{farm_setup_available:true}:{}),...(activeIntakeAllowed?{active_season_declarations:await listManagerActiveSeasonDeclarationsV1(c,a),...(activeIntakeAllowed(a)===true?{active_season_intake_available:true}:{})}:{}),...(farmSowing?.mode==="TEST_ONLY"&&authority.readFarmOperationSources?{farm_sowing_available:true}:{}),...(sources?.w3ReferenceEnabled?.(a)===true?{w3_reference_available:true}:{})};
+   let firstSeasonAvailable=false;
+   if(additional_field_plan_access==="DRAFTS_ONLY"&&additionalDraft?.assertFirstSeasonCurrent&&await additionalFieldFirstSeasonReadyV1(c,a)){
+    try{const season=await firstSeasonAuthority(req,a);addCheck(season.check);firstSeasonAvailable=true;}
+    catch(e){if(!(e instanceof ManagerAuthorityErrorV1&&e.status===403))throw e;}
+   }
+   return {...await listManagerProgramInputsV1(c,a),...(firstSeasonAvailable?{additional_first_season_available:true}:{}),...(additional_field_plan_access?{additional_field_plan_access}:{}),...(farmSetupAnchor===a.field_id?{farm_setup_available:true}:{}),...(activeIntakeAllowed?{active_season_declarations:await listManagerActiveSeasonDeclarationsV1(c,a),...(activeIntakeAllowed(a)===true?{active_season_intake_available:true}:{})}:{}),...(farmSowing?.mode==="TEST_ONLY"&&authority.readFarmOperationSources?{farm_sowing_available:true}:{}),...(sources?.w3ReferenceEnabled?.(a)===true?{w3_reference_available:true}:{})};
  }));
  // Calculation-only POST, existing read grant and read-only DB transaction; no persisted facts.
  app.post(prefix+"/programs/:program_id/water-reference",{bodyLimit:4096},(req,reply)=>run(req,reply,"READ_FIELD_PROGRAM",async(c,a)=>{
