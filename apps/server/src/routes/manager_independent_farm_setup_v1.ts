@@ -17,8 +17,13 @@ const stockInput=z.object({expected_revision:nullableRevision,farm_revision:id,w
  net_available_seeds:z.number().int().safe().nonnegative()}).strict();
 const quantity=z.number().int().safe().nonnegative();
 const allocations=z.tuple([quantity,quantity]);
+const allocationField=z.string().regex(/^field_customer_[a-f0-9]{32}$/);
+const fieldPosition=z.string().regex(/^FIELD:field_customer_[a-f0-9]{32}$/);
+const slot=z.union([z.enum(['UNALLOCATED','FIRST','SECOND']),fieldPosition]);
+const extraAllocations=z.array(z.object({field_id:allocationField,seeds:quantity.positive()}).strict()).max(18)
+ .refine(xs=>new Set(xs.map(x=>x.field_id)).size===xs.length);
 const movement=z.object({expected_revision:id,farm_revision:id,plan_pin:id,warehouse_id:id,lot_id:id,
- from:z.enum(['UNALLOCATED','FIRST','SECOND']),to:z.enum(['UNALLOCATED','FIRST','SECOND']),seeds:quantity.positive()}).strict()
+ from:slot,to:slot,seeds:quantity.positive()}).strict()
  .refine(x=>x.from!==x.to);
 const externalRef=z.object({issuer:z.string().min(1).max(512),id,version:id}).strict();
 const consumptionInput=z.object({expected_revision:id,farm_revision:id,voucher_ref:externalRef}).strict();
@@ -26,11 +31,16 @@ const usageVoucher=z.object({source_ref:externalRef,tenant_id:id,project_id:id,g
  field_id:id,program_id:id,program_fact_id:id,season_id:id,warehouse_id:id,lot_id:id,seeds:quantity.positive(),
  verified_by_actor_id:id,valid_until_ms:z.number().int().safe(),test_only:z.literal(true)}).strict();
 type UsageVoucher=z.infer<typeof usageVoucher>;
-const stockFact=stockInput.omit({expected_revision:true}).extend({allocated:allocations.optional(),movement:movement.optional(),consumption:usageVoucher.optional()})
- .refine(x=>!x.allocated||x.allocated[0]<=x.net_available_seeds-x.allocated[1]);
+const stockFact=stockInput.omit({expected_revision:true}).extend({allocated:allocations.optional(),additional_allocated:extraAllocations.optional(),movement:movement.optional(),consumption:usageVoucher.optional()})
+ .refine(x=>{
+  const sum=[...(x.allocated??[]),...(x.additional_allocated??[]).map(a=>a.seeds)].reduce((total,n)=>total+n,0);
+  return Number.isSafeInteger(sum)&&sum<=x.net_available_seeds;
+ });
+const allocatedTotal=(x:Pick<Stock,'allocated'|'additional_allocated'>)=>
+ (x.allocated??[]).reduce((sum,n)=>sum+n,0)+(x.additional_allocated??[]).reduce((sum,a)=>sum+a.seeds,0);
 type Action='READ_SETUP'|'CONFIRM_FARM_DIRECTORY'|'REGISTER_SHARED_STOCK'|'READ_SHARED_SEED_STOCK'|'MOVE_SHARED_SEED_STOCK'|'POST_SHARED_SEED_CONSUMPTION';
 export type FarmSetupCapabilityV1={action:Action;actor_id:string;tenant_id:string;farm_id:string;anchor:string;second:string;source_ref:ExternalRefV1;valid_until_ms:number};
-type SeedParticipantV1={field_id:string;warehouse_id:string;lot_id:string;source_ref:ExternalRefV1;valid_until_ms:number};
+type SeedParticipantV1={allocation_admitted?:boolean;field_id:string;warehouse_id:string;lot_id:string;source_ref:ExternalRefV1;valid_until_ms:number};
 export type ManagerIndependentFarmSetupV1={
  mode:'TEST_ONLY';workspace_name:'GEOX Independent Test Farm';
  farm_id:string;anchor:string;second:string;
@@ -66,7 +76,8 @@ async function find<T>(pool:Pick<PoolClient,'query'>|Pick<Pool,'query'>,a:Scope,
  const [r,past]=q.rows, p=r.record_json?.payload;
  const ts=new Date(r.occurred_at).toISOString();
  const ok=kind==='RELATION'?typeof p?.value?.second_read==='boolean'&&typeof p?.value?.second_initial_write==='boolean'&&
-   (!p.value.second_initial_write||p.value.second_read):stockFact.safeParse(p?.value).success;
+   (!p.value.second_initial_write||p.value.second_read):stockFact.safeParse(p?.value).success&&
+   !(p.value.additional_allocated??[]).some((x:{field_id:string})=>[cfg.anchor,cfg.second].includes(x.field_id));
  if(!ok||p.fact_id!==r.fact_id||p.written_at!==ts||p.previous!== (past?.fact_id??null)||
    past&&new Date(past.occurred_at).toISOString()>=ts)throw new Hold(409,'FARM_SETUP_FACT_CHAIN_CONFLICT');
  return {ref:{issuer:source,id:r.fact_id,version:r.fact_id},value:p.value as T,written_at:ts};
@@ -172,13 +183,14 @@ export function registerManagerIndependentFarmSetupV1(app:FastifyInstance,pool:P
    if(!current||current.program_fact_id!==p.fact_id||current.warehouse_id!==stock.warehouse_id||current.lot_id!==stock.lot_id)return null;
    return {season,decision:current.decision_ref,count:current.required_seeds};
  };
- type AdditionalDemandRead={field_id:string;name:string;confirmed_required_seeds:number|null};
+ type AdditionalDemandRead={field_id:string;name:string;confirmed_required_seeds:number|null;allocated_seeds:number};
+ type EligibleAllocation={field_id:string;proof:NonNullable<Awaited<ReturnType<typeof confirmedDemand>>>;source_ref:ExternalRefV1;land_refs:ExternalRefV1[]};
  const participants=async(c:PoolClient,a:ManagerAuthorityV1,bearer:string,stock:Stock,period:OperatingSeasonV1)=>{
   const resolve=cfg.resolveAdditionalSeedParticipants;
-  if(!resolve)return {rows:[],until:Infinity};
+  if(!resolve)return {rows:[],eligible:[],until:Infinity};
   const batch={warehouse_id:stock.warehouse_id,lot_id:stock.lot_id},potential=resolve(a,batch);
   if(!Array.isArray(potential)||potential.length>18||new Set(potential.map(x=>x.field_id)).size!==potential.length)throw denied();
-  const rows:AdditionalDemandRead[]=[];let until=Infinity;
+  const rows:AdditionalDemandRead[]=[],eligible:EligibleAllocation[]=[];let until=Infinity;
   for(const p of potential){
    if(!key(p.field_id)||[cfg.anchor,cfg.second].includes(p.field_id)||!externalRef.safeParse(p.source_ref).success||
       p.warehouse_id!==batch.warehouse_id||p.lot_id!==batch.lot_id||!Number.isSafeInteger(p.valid_until_ms)||p.valid_until_ms<=Date.now())throw denied();
@@ -197,19 +209,35 @@ export function registerManagerIndependentFarmSetupV1(app:FastifyInstance,pool:P
      if(e instanceof SowingAdoptionHoldV1||e instanceof ProgramHoldV1)return null;
      throw e;
     });
-    rows.push({field_id:p.field_id,name:local.rows[0].name,
-      confirmed_required_seeds:d&&samePeriod(d.season,period)?d.count:null});
+    const matched=d&&samePeriod(d.season,period)?d:null;
+    rows.push({field_id:p.field_id,name:local.rows[0].name,confirmed_required_seeds:matched?.count??null,
+     allocated_seeds:stock.additional_allocated?.find(x=>x.field_id===p.field_id)?.seeds??0});
+    if(p.allocation_admitted===true&&matched)eligible.push({field_id:p.field_id,proof:matched,source_ref:p.source_ref,land_refs:gs.map(g=>g.grant_source_ref)});
     until=Math.min(until,p.valid_until_ms,...gs.map(g=>g.valid_until_ms));
    }catch(e){if(!(e instanceof ManagerAuthorityErrorV1&&e.status===403))throw e;}
   }
   if(hash(resolve(a,batch))!==hash(potential))throw denied();
-  return {rows,until};
+  return {rows,eligible:eligible.sort((a,b)=>a.field_id.localeCompare(b.field_id)),until};
  };
  const demand=async(c:PoolClient,grants:ManagerAuthorityV1[],stock:Stock)=>{
   const result=await Promise.all(grants.map(g=>confirmedDemand(c,g,stock)));
   const [first,second]=result;
   if(!first||!second||!samePeriod(first.season,second.season))return null;
   return {plan_pin:hash(result),required:[first.count,second.count] as [number,number],period:first.season};
+ };
+ const coverage=async(c:PoolClient,a:ManagerAuthorityV1,bearer:string,stock:Stock,pins:NonNullable<Awaited<ReturnType<typeof demand>>>,lock=false)=>{
+  // Registered membership cannot be inferred from the keeper's visible directory.
+  // Lock the extra rows in the same transaction after locking the two original farm rows.
+  const q=await c.query(`SELECT field_id FROM public.field_index_v1 WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3
+   AND field_id NOT IN ($4,$5) ORDER BY field_id LIMIT 19`+(lock?' FOR UPDATE':''),
+   [a.tenant_id,a.project_id,a.group_id,cfg.anchor,cfg.second]);
+  const all:string[]=q.rows.map(r=>r.field_id);
+  const supplied=await participants(c,a,bearer,stock,pins.period);
+  const covered=all.length<=18&&all.length===supplied.eligible.length&&all.every(f=>supplied.eligible.some(p=>p.field_id===f))&&
+   (stock.additional_allocated??[]).every(r=>all.includes(r.field_id));
+  const allocation_scope:'TWO_FIELD_FARM'|'AUTHORIZED_MULTI_FIELD'|'EXISTING_COMMITMENTS_ONLY'=covered?(all.length?'AUTHORIZED_MULTI_FIELD':'TWO_FIELD_FARM'):'EXISTING_COMMITMENTS_ONLY';
+  return {...supplied,allocation_scope,plan_pin:covered&&all.length?hash([pins.plan_pin,supplied.eligible]):pins.plan_pin,
+   movable:covered?supplied.eligible.map(f=>f.field_id):[]};
  };
  app.get(path,(req,reply)=>invoke(req,reply,'READ_SETUP',async(c,a,_check,bearer)=>{
   const relation=await find<Ownership>(c,a,cfg,'RELATION');
@@ -218,20 +246,22 @@ export function registerManagerIndependentFarmSetupV1(app:FastifyInstance,pool:P
     [a.tenant_id,a.project_id,a.group_id,[cfg.anchor,cfg.second]]);
   const perm=async(action:Action)=>gate(a,action).then(()=>true,()=>false);
   const can_manage_fields=await perm('CONFIRM_FARM_DIRECTORY'), can_register_stock=await perm('REGISTER_SHARED_STOCK');
-  let allocation:{plan_pin:string;required:[number,number];revision:string;warehouse_id:string;lot_id:string;allocated:[number,number];unallocated:number;net:number;valid_until_ms:number;allocation_scope:'TWO_FIELD_FARM'|'EXISTING_COMMITMENTS_ONLY';eligible_additional_fields:AdditionalDemandRead[];last_movement:Pick<z.infer<typeof movement>,'from'|'to'|'seeds'>|null}|null=null;
+  let allocation:{plan_pin:string;required:[number,number];revision:string;warehouse_id:string;lot_id:string;allocated:[number,number];unallocated:number;net:number;valid_until_ms:number;allocation_scope:'TWO_FIELD_FARM'|'AUTHORIZED_MULTI_FIELD'|'EXISTING_COMMITMENTS_ONLY';eligible_additional_fields:(AdditionalDemandRead&{may_move:boolean})[];last_movement:Pick<z.infer<typeof movement>,'from'|'to'|'seeds'>|null}|null=null;
   if(relation?.value.second_read&&stock){
    try{
     const read=await gate(a,'READ_SHARED_SEED_STOCK'),write=await gate(a,'MOVE_SHARED_SEED_STOCK');
     const pins=await demand(c,await planGuard(bearer,a),stock.value);
     if(pins&&refSame(read.source_ref,(await gate(a,'READ_SHARED_SEED_STOCK')).source_ref)&&refSame(write.source_ref,(await gate(a,'MOVE_SHARED_SEED_STOCK')).source_ref)){
      const current=await planGuard(bearer,a);
-     const eligible=await participants(c,a,bearer,stock.value,pins.period);
+     const eligible=await coverage(c,a,bearer,stock.value,pins);
      const valid_until_ms=Math.min(Date.now()+10000,a.valid_until_ms,read.valid_until_ms,write.valid_until_ms,eligible.until,...current.map(x=>x.valid_until_ms));
      const allocated=stock.value.allocated??[0,0];
-     if(valid_until_ms>Date.now())allocation={plan_pin:pins.plan_pin,required:pins.required,
-      eligible_additional_fields:eligible.rows,
-      allocation_scope:await hasOtherRegisteredField(c,a,cfg)?'EXISTING_COMMITMENTS_ONLY':'TWO_FIELD_FARM',valid_until_ms,revision:stock.ref.version,warehouse_id:stock.value.warehouse_id,lot_id:stock.value.lot_id,allocated,
-      unallocated:stock.value.net_available_seeds-allocated[0]-allocated[1],net:stock.value.net_available_seeds,last_movement:stock.value.movement?{from:stock.value.movement.from,to:stock.value.movement.to,seeds:stock.value.movement.seeds}:null};
+     const last=stock.value.movement;
+     const mayShow=(s:string)=>!s.startsWith('FIELD:')||eligible.rows.some(r=>'FIELD:'+r.field_id===s);
+     if(valid_until_ms>Date.now())allocation={plan_pin:eligible.plan_pin,required:pins.required,
+      eligible_additional_fields:eligible.rows.map(r=>({...r,may_move:eligible.movable.includes(r.field_id)})),
+      allocation_scope:eligible.allocation_scope,valid_until_ms,revision:stock.ref.version,warehouse_id:stock.value.warehouse_id,lot_id:stock.value.lot_id,allocated,
+      unallocated:stock.value.net_available_seeds-allocatedTotal(stock.value),net:stock.value.net_available_seeds,last_movement:last&&mayShow(last.from)&&mayShow(last.to)?{from:last.from,to:last.to,seeds:last.seeds}:null};
     }
    }catch(e){if(!(e instanceof ManagerAuthorityErrorV1||e instanceof ProgramHoldV1))throw e;}
   }
@@ -249,9 +279,10 @@ export function registerManagerIndependentFarmSetupV1(app:FastifyInstance,pool:P
   const land=await find<Ownership>(c,a,cfg,'RELATION');
   if(land?.ref.version!==b.farm_revision)throw new Hold(409,'FARM_SETUP_RELOAD_REQUIRED');
   const old=await find<Stock>(c,a,cfg,'STOCK'),allocated=old?.value.allocated??[0,0] as [number,number];
-  if(allocated[0]>b.net_available_seeds-allocated[1]||
-     allocated.some(Boolean)&&(old?.value.warehouse_id!==b.warehouse_id||old?.value.lot_id!==b.lot_id))throw new Hold(409,'FARM_STOCK_ALLOCATIONS_MUST_BE_RECONCILED');
-  return save(c,a,'STOCK',b.expected_revision,{warehouse_id:b.warehouse_id,lot_id:b.lot_id,net_available_seeds:b.net_available_seeds,farm_revision:b.farm_revision,allocated},check);
+  const additional=old?.value.additional_allocated??[],reserved=old?allocatedTotal(old.value):0;
+  if(reserved>b.net_available_seeds||
+     reserved>0&&(old?.value.warehouse_id!==b.warehouse_id||old?.value.lot_id!==b.lot_id))throw new Hold(409,'FARM_STOCK_ALLOCATIONS_MUST_BE_RECONCILED');
+  return save(c,a,'STOCK',b.expected_revision,{warehouse_id:b.warehouse_id,lot_id:b.lot_id,net_available_seeds:b.net_available_seeds,farm_revision:b.farm_revision,allocated,...(additional.length?{additional_allocated:additional}:{})},check);
  }));
  app.post(path+'/allocation',{bodyLimit:2048},(req,reply)=>invoke(req,reply,'MOVE_SHARED_SEED_STOCK',async(c,a,check,bearer,setFinalCheck)=>{
   const b=movement.parse(req.body);
@@ -261,31 +292,43 @@ export function registerManagerIndependentFarmSetupV1(app:FastifyInstance,pool:P
   const relation=await find<Ownership>(c,a,cfg,'RELATION'),stock=await find<Stock>(c,a,cfg,'STOCK');
   if(!relation?.value.second_read||!stock||relation.ref.version!==b.farm_revision||stock.ref.version!==b.expected_revision||
      stock.value.warehouse_id!==b.warehouse_id||stock.value.lot_id!==b.lot_id)throw new Hold(409,'FARM_STOCK_RELOAD_REQUIRED');
-  const checkPoolCoverage=async()=>{
-   if(b.from==='UNALLOCATED'&&await hasOtherRegisteredField(c,a,cfg))
+  const validateMove=async(g:ManagerAuthorityV1[],lock=false)=>{
+   const pins=await demand(c,g,stock.value);
+   if(!pins)throw new Hold(409,'FARM_STOCK_DEMAND_RECHECK_REQUIRED');
+   const range=await coverage(c,a,bearer,stock.value,pins,lock);
+   const extra=[b.from,b.to].filter(p=>p.startsWith('FIELD:')).map(p=>p.slice(6));
+   if(range.allocation_scope==='EXISTING_COMMITMENTS_ONLY'&&(b.from==='UNALLOCATED'||extra.length))
     throw new Hold(409,'FARM_STOCK_ADDITIONAL_FIELDS_REQUIRE_COVERAGE');
+   if(extra.some(f=>!range.movable.includes(f))||range.until<=Date.now())throw denied();
+   if(range.plan_pin!==b.plan_pin)throw new Hold(409,'FARM_STOCK_DEMAND_RECHECK_REQUIRED');
+   return {pins,range};
   };
-  await checkPoolCoverage();
-  const pins=await demand(c,guards,stock.value);
-  if(!pins||pins.plan_pin!==b.plan_pin)throw new Hold(409,'FARM_STOCK_DEMAND_RECHECK_REQUIRED');
+  const {pins,range}=await validateMove(guards,true);
   const amount:[number,number]=[...(stock.value.allocated??[0,0])];
-  const index={UNALLOCATED:-1,FIRST:0,SECOND:1} as const;
-  const from=index[b.from],to=index[b.to];
-  const free=stock.value.net_available_seeds-amount[0]-amount[1];
-  const releasable=from===-1?free:Math.max(0,amount[from]-pins.required[from]);
+  const extra=new Map((stock.value.additional_allocated??[]).map(x=>[x.field_id,x.seeds]));
+  const free=stock.value.net_available_seeds-allocatedTotal(stock.value);
+  const position=(p:string):[number,number]=>p==='FIRST'?[amount[0],pins.required[0]]:p==='SECOND'?[amount[1],pins.required[1]]:
+   [extra.get(p.slice(6))??0,range.eligible.find(x=>x.field_id===p.slice(6))?.proof.count??0];
+  const [balance,required]=position(b.from);
+  const releasable=b.from==='UNALLOCATED'?free:Math.max(0,balance-required);
   if(b.seeds>releasable)throw new Hold(409,'FARM_STOCK_AVAILABLE_BALANCE_CHANGED');
-  if(from!==-1)amount[from]-=b.seeds;
-  if(to!==-1)amount[to]+=b.seeds;
+  const revise=(p:string,delta:number)=>{
+   if(p==='FIRST')amount[0]+=delta;
+   else if(p==='SECOND')amount[1]+=delta;
+   else if(p.startsWith('FIELD:'))extra.set(p.slice(6),(extra.get(p.slice(6))??0)+delta);
+  };
+  revise(b.from,-b.seeds);revise(b.to,b.seeds);
+  const additional_allocated=[...extra].filter(([,seeds])=>seeds>0).sort(([a],[b])=>a.localeCompare(b)).map(([field_id,seeds])=>({field_id,seeds}));
   const recheck=async()=>{
    await check();
    if(!refSame(r.source_ref,(await gate(a,'READ_SETUP')).source_ref)||!refSame(s.source_ref,(await gate(a,'READ_SHARED_SEED_STOCK')).source_ref))throw denied();
-   await checkPoolCoverage();
    const live=await planGuard(bearer,a);
    if(!live.every((g,i)=>refSame(g.grant_source_ref,guards[i].grant_source_ref)))throw denied();
+   await validateMove(live);
   };
   setFinalCheck(recheck);
   const {consumption:_consumption,...previous}=stock.value;
-  return save(c,a,'STOCK',b.expected_revision,{...previous,farm_revision:b.farm_revision,allocated:amount,movement:b},recheck);
+  return save(c,a,'STOCK',b.expected_revision,{...previous,farm_revision:b.farm_revision,allocated:amount,additional_allocated,movement:b},recheck);
  }));
  if(cfg.resolveTrustedUsageVoucher)app.post(path+'/stock-consumption',{bodyLimit:2048},(req,reply)=>invoke(req,reply,'POST_SHARED_SEED_CONSUMPTION',async(c,a,check,bearer,setFinalCheck)=>{
   const b=consumptionInput.parse(req.body);

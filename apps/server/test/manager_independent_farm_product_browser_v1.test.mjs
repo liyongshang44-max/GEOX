@@ -4,6 +4,8 @@ import Fastify from 'fastify';
 import {pathToFileURL} from 'node:url';
 import {registerManagerPilotModuleV1} from '../src/modules/product/registerManagerPilotModuleV1.ts';
 import {issuer,hash,customerWorkspaceProfile,customerWorkspaceDirectory,customerAdditionalSeedParticipants,customerWorkspaceLiveRoute,customerWorkspaceStructuralRoute,customerHistoricalProductionAllowed} from '../../../scripts/product/e2e01/contract.mjs';
+import {createManagerProgramV1} from '../src/domain/program/manager_field_program_v1.ts';
+import {recordSowingAdoptionV1} from '../src/domain/program/manager_sowing_adoption_v1.ts';
 import {registerManagerIndependentFarmSetupV1,independentFarmSetupReaderV1} from '../src/routes/manager_independent_farm_setup_v1.ts';
 import {managerIndependentFarmSowingBrokerV1} from '../src/domain/program/manager_independent_farm_sowing_broker_v1.ts';
 import {readFile,writeFile,mkdir} from 'node:fs/promises';
@@ -24,7 +26,8 @@ const weatherScenario=process.env.GEOX_TEST_FARM_NO_DEVICE_WEATHER==='1';
 if(weatherScenario&&(acceptance!=='no-device'||process.env.GEOX_TEST_OIDC_URL))throw Error('Weather simulation requires the isolated no-device fixture');
 const continuous=process.env.GEOX_TEST_FARM_TO_ANNUAL==='1';
 const scientific=continuous||process.env.GEOX_TEST_FARM_SCIENCE==='1';
-const allocationScenario=continuous||process.env.GEOX_TEST_FARM_ALLOCATION==='1';
+const threeFieldAllocation=process.env.GEOX_TEST_FARM_THREE_FIELD_ALLOC==='1';
+const allocationScenario=continuous||threeFieldAllocation||process.env.GEOX_TEST_FARM_ALLOCATION==='1';
 const alternate=process.env.GEOX_TEST_FARM_ALT_STOCK==='1';
 const amounts=alternate?{start:2550000,end:2650000,baseline:75000,onlyA:175000,all:225000,current:75000,allUpdated:125000}:
  {start:2500000,end:2600000,baseline:125000,onlyA:225000,all:275000,current:125000,allUpdated:175000};
@@ -84,6 +87,7 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
   r2_independent_farm_setup:{mode:'TEST_ONLY',status:'ACTIVE',approval_ref:'farm-setup-test',valid_until:expires,actions:keeper}};
  if(allocationScenario)policy.r2_additional_field_reads=[{
   field_id:thirdField,farm_id:'test-farm',status:'ACTIVE',approval_ref:'third-land',valid_until:expires,
+  ...(threeFieldAllocation?{plan_write:{status:'ACTIVE',approval_ref:'third-plan-write',valid_until:expires}}:{}),
   stock_participation:{status:'ACTIVE',approval_ref:'third-batch',valid_until:expires,warehouse_id:'GEOX-TEST-W',lot_id:'GEOX-TEST-SEEDS'}
  }];
  const read=()=>policy, profile=customerWorkspaceProfile(policy,subject);
@@ -772,7 +776,48 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
   const fromPool=shelf.getByLabel('库存调出位置',{exact:true}).locator('option[value="UNALLOCATED"]');
   await expect(fromPool).toHaveAttribute('disabled','');
   const eligible=shelf.getByLabel('批次已核准田块',{exact:true});
-  await expect(eligible.getByText('Unbound fixture field：同季同批次用量待确认',{exact:true})).toBeVisible();
+  await expect(eligible.getByText('Unbound fixture field：同季同批次用量待确认；已分配 0 粒',{exact:true})).toBeVisible();
+  if(threeFieldAllocation){
+   policy.r2_additional_field_reads[0].stock_participation.allocate_use=true;policy.revision+=1;
+   const token=[...sessions].find(([,role])=>role==='manager')?.[0];assert(token);
+   const writer=await auth.authorize(token,thirdField,'WRITE_FIELD_PROGRAM');
+   const current=()=>auth.assertCurrent(writer,thirdField,'WRITE_FIELD_PROGRAM');
+   const c=await pool.connect();
+   try{
+    await c.query('BEGIN');
+    const scope={...profile.scope,field_id:thirdField,season_id:'fixture-third-season'};
+    const {rows:[period]}=await c.query('SELECT start_date::text AS start_date,end_date::text AS end_date FROM public.field_season_index_v1 WHERE tenant_id=$1 AND field_id=$2',[scope.tenant_id,A]);
+    await c.query("INSERT INTO public.field_season_index_v1(tenant_id,field_id,season_id,name,crop,start_date,end_date,status,updated_ts_ms) VALUES($1,$2,$3,'Third season','CORN',$4,$5,'PLANNED',12)",
+     [scope.tenant_id,scope.field_id,scope.season_id,period.start_date,period.end_date]);
+    const program=await createManagerProgramV1(c,writer,{request_id:'third-browser-plan',season_id:scope.season_id,crop_code:'CORN',name:'Third fixture program',
+     goal_profile:{yield_priority:'medium',quality_priority:'medium',residue_priority:'medium',water_saving_priority:'medium',cost_priority:'medium'},
+     targets:{yield_kg_per_ha:null,seasonal_irrigation_mm:null},constraints:{forbid_pesticide_classes:[],forbid_fertilizer_types:[],max_irrigation_mm_per_day:null,manual_approval_required_for:[],allow_night_irrigation:false},budget:null},current);
+    const proof={...scope,id:'browser-third-comparison',actor_id:writer.actor_id,program_id:program.payload.program_id,program_fact_id:program.fact_id,
+      work_fact_id:'browser-third-work',expected_previous_fact_id:null,scope_ref:{issuer:'urn:fixture',id:'scope',version:'1'},
+      season_scope_ref:{issuer:'urn:fixture',id:'season',version:'1'},stock_ref:{issuer:'urn:fixture',id:'stock',version:'1'},
+      warehouse_id:'GEOX-TEST-W',lot_id:'GEOX-TEST-SEEDS',required_seeds:20000};
+    await recordSowingAdoptionV1(c,writer,{season_id:scope.season_id,program_id:program.payload.program_id,comparison_id:proof.id,request_id:'browser-third-confirm'},
+     {async assertWriteCurrent(){current();},async loadAndRecheckComparison(){return proof;}});
+    await c.query('COMMIT');
+   }catch(e){await c.query('ROLLBACK');throw e;}finally{c.release();}
+   await keeperPage.getByRole('button',{name:'重新读取农场设置',exact:true}).click();
+   const target='FIELD:'+thirdField;
+   await expect(eligible.getByText('Unbound fixture field：同季同批次已确认 20000 粒；已分配 0 粒',{exact:true})).toBeVisible();
+   await move('UNALLOCATED',target,50000);
+   await move(target,'FIRST',10000);
+   await move(target,'UNALLOCATED',20000);
+   await keeperPage.reload();
+   await keeperPage.getByRole('region',{name:'田块目录'}).getByRole('button',{name:/TEST_ONLY 田块 A/}).click();
+   await expect(eligible.getByText('Unbound fixture field：同季同批次已确认 20000 粒；已分配 20000 粒',{exact:true})).toBeVisible();
+   await expect(shelf.getByText(/未分配 20000 粒/)).toBeVisible();
+   policy.r2_additional_field_reads[0].stock_participation.status='REVOKED';policy.revision+=1;
+   await keeperPage.getByRole('button',{name:'重新读取农场设置',exact:true}).click();
+   await expect(eligible).toHaveCount(0);
+   await expect(fromPool).toHaveAttribute('disabled','');
+   await expect(shelf.getByText(/未分配 20000 粒/)).toBeVisible();
+   console.log('TEST_ONLY_THREE_FIELD_ALLOCATION_BROWSER_PERSIST_AND_REVOKE=PASS');
+   return;
+  }
   policy.r2_additional_field_reads[0].stock_participation.status='REVOKED';policy.revision+=1;
   await keeperPage.getByRole('button',{name:'重新读取农场设置',exact:true}).click();
   await expect(eligible).toHaveCount(0);

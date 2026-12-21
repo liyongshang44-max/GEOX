@@ -157,7 +157,7 @@ const farmOperationSources=grants.resolveFarmScope?{
   if(!g||g.status!=='ACTIVE'||!g.actions.includes('READ_SHARED_SEED_STOCK')||Date.parse(g.valid_until)<=now)return null;
   const stock=await setupReader.stock(customer.scope),after=await grants.resolveFarmScope({assertion,anchor_field_id:customer.field_id});
   const q=readPolicy(),final=q.r2_independent_farm_setup;
-  if(!stock||stock.value.warehouse_id!==warehouse_id||stock.value.lot_id!==lot_id||!after||after.coverage!=='COMPLETE'||JSON.stringify(after.source_ref)!==JSON.stringify(live.source_ref)||
+  if(!stock||stock.value.additional_allocated?.length||stock.value.warehouse_id!==warehouse_id||stock.value.lot_id!==lot_id||!after||after.coverage!=='COMPLETE'||JSON.stringify(after.source_ref)!==JSON.stringify(live.source_ref)||
      JSON.stringify(g)!==JSON.stringify(final)||Date.parse(final.valid_until)<=Date.now())return null;
   return {...after,purpose:'READ_SHARED_SEED_STOCK',farm_source_ref,
    source_ref:{...stock.ref,version:hash(JSON.stringify([stock.ref.version,g.approval_ref,g.valid_until]))},

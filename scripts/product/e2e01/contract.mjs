@@ -308,7 +308,7 @@ export function customerAdditionalSeedParticipants(p,profile,a,key,clock=Date.no
  return liveAdditionalFieldRows(p,fresh,now).filter(r=>profile.additional_seed_participant_ids?.includes(r.field_id)&&
    r.stock_participation?.status==='ACTIVE'&&Date.parse(r.stock_participation.valid_until)>now&&
    r.stock_participation.warehouse_id===key.warehouse_id&&r.stock_participation.lot_id===key.lot_id).map(r=>({
-     field_id:r.field_id,warehouse_id:key.warehouse_id,lot_id:key.lot_id,
+     field_id:r.field_id,warehouse_id:key.warehouse_id,lot_id:key.lot_id,allocation_admitted:r.stock_participation.allocate_use===true,
      source_ref:{issuer:'urn:geox:local-owner:customer-workspace',id:r.stock_participation.approval_ref,version:a.grant_source_ref.version},
      valid_until_ms:Math.min(a.valid_until_ms,Date.parse(r.valid_until),Date.parse(r.stock_participation.valid_until),Date.parse(setup.valid_until))
    }));
@@ -566,8 +566,8 @@ export function customerWorkspaceProfile(p,subject){
    }
    if(hasStockParticipation){
     const w=x.stock_participation;
-    if(!exactKeys(w,['status','approval_ref','valid_until','warehouse_id','lot_id',...(w&&Object.hasOwn(w,'confirm_use')?['confirm_use']:[])])||
-       (w.confirm_use!==undefined&&(w.confirm_use!==true||!hasWrite))||!['ACTIVE','REVOKED'].includes(w.status)||
+    if(!exactKeys(w,['status','approval_ref','valid_until','warehouse_id','lot_id',...(w&&Object.hasOwn(w,'confirm_use')?['confirm_use']:[]),...(w&&Object.hasOwn(w,'allocate_use')?['allocate_use']:[])])||
+       (w.confirm_use!==undefined&&(w.confirm_use!==true||!hasWrite))||(w.allocate_use!==undefined&&w.allocate_use!==true)||!['ACTIVE','REVOKED'].includes(w.status)||
        !customerRef(w.approval_ref)||refs.has(w.approval_ref)||!cookExpiry(w.valid_until)||
        ![w.warehouse_id,w.lot_id].every(v=>typeof v==='string'&&new RegExp('^'+id+'$').test(v))||
        Date.parse(w.valid_until)>Date.parse(x.valid_until))throw Error('CUSTOMER_ADDITIONAL_FIELD_STOCK_PARTICIPATION_INVALID');

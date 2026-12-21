@@ -1010,9 +1010,9 @@ const readIntakeRequest=async<T,>(transport:ManagerTransport,method:"GET"|"POST"
  if(x.test_only!==true||x.production_eligible!==false||(x.action_authority!==undefined&&x.action_authority!==false))throw new ManagerApiError("返回范围不符",409,method==="POST");
  return x.item as T;
 };
-type StockPosition="UNALLOCATED"|"FIRST"|"SECOND";
+type StockPosition="UNALLOCATED"|"FIRST"|"SECOND"|`FIELD:${string}`;
 type IndependentAllocationRead={revision:string;plan_pin:string;warehouse_id:string;lot_id:string;net:number;valid_until_ms:number;
- required:[number,number];allocated:[number,number];unallocated:number;allocation_scope:"TWO_FIELD_FARM"|"EXISTING_COMMITMENTS_ONLY";eligible_additional_fields?:{field_id:string;name:string;confirmed_required_seeds:number|null}[];last_movement:{from:StockPosition;to:StockPosition;seeds:number}|null};
+ required:[number,number];allocated:[number,number];unallocated:number;allocation_scope:"TWO_FIELD_FARM"|"AUTHORIZED_MULTI_FIELD"|"EXISTING_COMMITMENTS_ONLY";eligible_additional_fields?:{field_id:string;name:string;confirmed_required_seeds:number|null;allocated_seeds:number;may_move:boolean}[];last_movement:{from:StockPosition;to:StockPosition;seeds:number}|null};
 type IndependentSetupRead={allocation:IndependentAllocationRead|null;workspace:string;fields:(string|null)[];relation:{revision:string;second_read:boolean;second_initial_write:boolean}|null;
  stock:{revision:string;warehouse_id:string;lot_id:string;net_available_seeds:number;current:boolean}|null;can_manage_fields:boolean;can_register_stock:boolean};
 function IndependentFarmSetupCard({field,transport,onChanged}:{field:string;transport:ManagerTransport;onChanged:()=>void}){
@@ -1020,7 +1020,11 @@ function IndependentFarmSetupCard({field,transport,onChanged}:{field:string;tran
  const [snapshot,setSnapshot]=React.useState<IndependentSetupRead|null>(null),[busy,setBusy]=React.useState(false),[notice,setNotice]=React.useState("");
  const [newField,setNewField]=React.useState("");
  const [from,setFrom]=React.useState<StockPosition>("UNALLOCATED"),[to,setTo]=React.useState<StockPosition>("FIRST"),[moveSeeds,setMoveSeeds]=React.useState("");
- const positions:Record<StockPosition,string>={UNALLOCATED:"未分配库存",FIRST:"第一块田",SECOND:"第二块田"};
+ const positions:Record<string,string>={UNALLOCATED:"未分配库存",FIRST:"第一块田",SECOND:"第二块田",
+  ...Object.fromEntries((snapshot?.allocation?.eligible_additional_fields??[]).filter(x=>x.may_move).map(x=>["FIELD:"+x.field_id,x.name]))};
+ const positionLabel=(s:StockPosition)=>positions[s]??snapshot?.allocation?.eligible_additional_fields?.find(r=>"FIELD:"+r.field_id===s)?.name??"获准田块";
+ const poolHeld=snapshot?.allocation?.allocation_scope==="EXISTING_COMMITMENTS_ONLY";
+ const moveAllowed=Object.hasOwn(positions,from)&&Object.hasOwn(positions,to)&&!(from==="UNALLOCATED"&&poolHeld);
  const [readB,setReadB]=React.useState(false),[writeB,setWriteB]=React.useState(false),[warehouse,setWarehouse]=React.useState(""),[lot,setLot]=React.useState(""),[seeds,setSeeds]=React.useState("");
  const ready=React.useRef(false),setupRead=React.useRef(0);
  const load=React.useCallback(async()=>{
@@ -1061,7 +1065,7 @@ function IndependentFarmSetupCard({field,transport,onChanged}:{field:string;tran
  },[allocationRevision,allocationPin,allocationUntil,busy,path,transport]);
  const allocate=async()=>{
   const a=snapshot?.allocation,land=snapshot?.relation,qty=Number(moveSeeds);
-  if(busy||!a||!land||a.valid_until_ms<=Date.now()||from==="UNALLOCATED"&&a.allocation_scope!=="TWO_FIELD_FARM"||from===to||!/^\d+$/.test(moveSeeds)||!Number.isSafeInteger(qty)||qty<=0)return;
+  if(busy||!a||!land||a.valid_until_ms<=Date.now()||!moveAllowed||from===to||!/^\d+$/.test(moveSeeds)||!Number.isSafeInteger(qty)||qty<=0)return;
   setBusy(true);
   try{
    await readIntakeRequest(transport,"POST",path+"/allocation",{expected_revision:a.revision,farm_revision:land.revision,plan_pin:a.plan_pin,
@@ -1122,14 +1126,14 @@ function IndependentFarmSetupCard({field,transport,onChanged}:{field:string;tran
    {snapshot.allocation&&<fieldset disabled={busy}><legend>分配共享种子</legend>
     <p>批次 {snapshot.allocation.lot_id}；库存 {snapshot.allocation.net} 粒；未分配 {snapshot.allocation.unallocated} 粒。</p>
     {snapshot.allocation.allocation_scope==="EXISTING_COMMITMENTS_ONLY"&&<p>此批次只显示前两块田的既有分配。新增田块尚未纳入，不能把未分配库存继续划给田块。可以释放或调整原有分配。</p>}
-    {!!snapshot.allocation.eligible_additional_fields?.length&&<div aria-label="批次已核准田块"><p>此仓库与批次已核准下列新增田块。下列用量尚未并入分配或整场缺口。</p>
-     <ul>{snapshot.allocation.eligible_additional_fields.map(f=><li key={f.field_id}>{f.name}：{Number.isSafeInteger(f.confirmed_required_seeds)?"同季同批次已确认 "+f.confirmed_required_seeds+" 粒":"同季同批次用量待确认"}</li>)}</ul></div>}
+    {!!snapshot.allocation.eligible_additional_fields?.length&&<div aria-label="批次已核准田块"><p>下列新增田块已核对批次许可。仅在所有登记田块都获准且用量已确认时开放多田分配。</p>
+     <ul>{snapshot.allocation.eligible_additional_fields.map(f=><li key={f.field_id}>{f.name}：{Number.isSafeInteger(f.confirmed_required_seeds)?"同季同批次已确认 "+f.confirmed_required_seeds+" 粒":"同季同批次用量待确认"}；已分配 {f.allocated_seeds} 粒</li>)}</ul></div>}
     {snapshot.allocation.allocated.map((q,i)=><p key={i}>{snapshot.fields[i]}：已分配 {q} 粒，现行需求 {snapshot.allocation!.required[i]} 粒，可释放 {Math.max(0,q-snapshot.allocation!.required[i])} 粒。</p>)}
-    {snapshot.allocation.last_movement&&<p>最近一次分配变更：{positions[snapshot.allocation.last_movement.from]} → {positions[snapshot.allocation.last_movement.to]}，{snapshot.allocation.last_movement.seeds} 粒。</p>}
-    <label>从<select aria-label="库存调出位置" value={from} onChange={e=>setFrom(e.target.value as StockPosition)}>{Object.entries(positions).map(([k,n])=><option key={k} value={k} disabled={k==="UNALLOCATED"&&snapshot.allocation?.allocation_scope!=="TWO_FIELD_FARM"}>{n}</option>)}</select></label>
+    {snapshot.allocation.last_movement&&<p>最近一次分配变更：{positionLabel(snapshot.allocation.last_movement.from)} → {positionLabel(snapshot.allocation.last_movement.to)}，{snapshot.allocation.last_movement.seeds} 粒。</p>}
+    <label>从<select aria-label="库存调出位置" value={from} onChange={e=>setFrom(e.target.value as StockPosition)}>{Object.entries(positions).map(([k,n])=><option key={k} value={k} disabled={k==="UNALLOCATED"&&poolHeld}>{n}</option>)}</select></label>
     <label>到<select aria-label="库存调入位置" value={to} onChange={e=>setTo(e.target.value as StockPosition)}>{Object.entries(positions).map(([k,n])=><option key={k} value={k}>{n}</option>)}</select></label>
     <label>分配数量（粒）<input value={moveSeeds} inputMode="numeric" onChange={e=>setMoveSeeds(e.target.value)}/></label>
-    <button type="button" className="customerButton" disabled={from===to||from==="UNALLOCATED"&&snapshot.allocation.allocation_scope!=="TWO_FIELD_FARM"||!/^\d+$/.test(moveSeeds)||!Number.isSafeInteger(Number(moveSeeds))||Number(moveSeeds)<=0} onClick={()=>void allocate()}>保存种子分配</button>
+    <button type="button" className="customerButton" disabled={from===to||!moveAllowed||!/^\d+$/.test(moveSeeds)||!Number.isSafeInteger(Number(moveSeeds))||Number(moveSeeds)<=0} onClick={()=>void allocate()}>保存种子分配</button>
    </fieldset>}
   </>}</section></ProductSectionCard>;
 }

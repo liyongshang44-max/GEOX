@@ -232,7 +232,7 @@ for(const scientific of (native?[false]:[false,true]))test('TEST_ONLY from empty
   assert.deepEqual((await readAllocation()).eligible_additional_fields,[]);
   changeThird(f=>({...f,stock_participation:{...f.stock_participation,lot_id:al.lot_id}}));
   covered=await readAllocation();
-  const unknownThird={field_id:outsideTwo,name:'Registered third field',confirmed_required_seeds:null};
+  const unknownThird={field_id:outsideTwo,name:'Registered third field',confirmed_required_seeds:null,allocated_seeds:0,may_move:false};
   assert.deepEqual(covered.eligible_additional_fields,[unknownThird]);
   // The plan fixture uses the native writer; all sowing confirmations below go through the exact product route.
   const thirdScope={...profile.scope,field_id:outsideTwo,season_id:'C-2041'};
@@ -366,9 +366,42 @@ for(const scientific of (native?[false]:[false,true]))test('TEST_ONLY from empty
   const postedFacts=await query("SELECT fact_id FROM public.facts WHERE record_json#>'{payload,value,consumption}' IS NOT NULL");
   assert.equal(postedFacts.rows.length,2);
 
+  // Use the same ledger and native third-field decision made above.
+  await query("INSERT INTO public.field_index_v1(tenant_id,project_id,group_id,field_id,name) VALUES($1,$2,$3,$4,$5)",
+   [profile.scope.tenant_id,profile.scope.project_id,profile.scope.group_id,outsideTwo,'Registered third field']);
+  changeThird(f=>({...f,status:'ACTIVE',stock_participation:{...f.stock_participation,status:'ACTIVE',valid_until:expires,allocate_use:true}}));
+  const extraPos='FIELD:'+outsideTwo;
+  al=await readAllocation();assert.equal(al.allocation_scope,'AUTHORIZED_MULTI_FIELD');
+  assert.deepEqual(al.eligible_additional_fields,[{...unknownThird,confirmed_required_seeds:330000,may_move:true}]);
+  const bumped={...stockArgs,expected_revision:al.revision,farm_revision:readOnly,net_available_seeds:1250000};
+  await req('POST',setup+'/stock',bumped);
+  al=await readAllocation();
+  const allocateThird=move(al,'UNALLOCATED',extraPos,400000);
+  await req('POST',route,allocateThird);
+  await req('POST',route,allocateThird,409); // stale stock revision cannot double allocate
+  al=await readAllocation();assert.equal(al.net,1250000);assert.equal(al.unallocated,100000);
+  assert.equal(al.eligible_additional_fields[0].allocated_seeds,400000);
+  await req('POST',route,move(al,extraPos,'FIRST',70001),409);
+  await req('POST',route,move(al,extraPos,'FIRST',50000));al=await readAllocation();
+  assert.deepEqual(al.allocated,[50000,750000]);assert.equal(al.eligible_additional_fields[0].allocated_seeds,350000);
+  await req('POST',route,move(al,extraPos,'UNALLOCATED',20000));al=await readAllocation();
+  assert.equal(al.eligible_additional_fields[0].allocated_seeds,330000);
+  assert.equal(al.unallocated,120000);assert.equal(al.net,1250000);
+  await req('POST',setup+'/stock',{...bumped,expected_revision:al.revision,net_available_seeds:1129999},409);
+  await req('POST',setup+'/stock',{...bumped,expected_revision:al.revision,lot_id:'WRONG-LOT'},409);
+  const alreadyHeld=al.revision;
+  changeThird(f=>({...f,stock_participation:{...f.stock_participation,status:'REVOKED'}}));
+  al=await readAllocation();assert.equal(al.allocation_scope,'EXISTING_COMMITMENTS_ONLY');
+  assert.equal(al.unallocated,120000);assert.equal(al.last_movement,null);
+  assert.deepEqual(al.eligible_additional_fields,[]);
+  await req('POST',route,move(al,'UNALLOCATED','SECOND',1),409);
+  await req('POST',route,move(al,extraPos,'UNALLOCATED',1),409);
+  assert.equal((await readAllocation()).revision,alreadyHeld);
+  console.log('TEST_ONLY_THIRD_FIELD_ALLOCATE_TRANSFER_RELEASE_AND_REVOKE=PASS');
+
  }
  await req('POST',setup+'/directory',{expected_revision:readOnly,second_read:false,second_initial_write:false});
- assert.equal((await req('GET',base)).fields.length,1);
+ assert.deepEqual((await req('GET',base)).fields.map(x=>x.field_id).sort(),[A,...(!scientific?[outsideTwo]:[])].sort());
  assert.equal((await req('GET',setup)).item.allocation,null);
  await req('GET',b,undefined,403);
  const gated=(await req('GET',a)).item,partial=gated.view;
