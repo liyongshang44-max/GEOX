@@ -7,7 +7,7 @@ const subject='bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', now=Date.parse('2026-12-19
 const expires='2026-12-19T21:00:00Z', actions=['READ_FIELD_GEOMETRY','READ_FIELD_PROGRAM'];
 const prefix='/api/v1/manager/fields/';
 const key={warehouse_id:'warehouse-test',lot_id:'seed-batch-test'};
-function setup(){
+function setup(withAdditional=false){
  const base={schema:'geox.local-owner-customer-workspace.v1',decision:'AUTHORIZE_INDEPENDENT_CUSTOMER_TEST_ONLY',
   subject,farm_name:'Example isolated farm',revision:1,status:'ACTIVE',create_status:'REVOKED',field_grants:[...actions,'WRITE_FIELD_PROGRAM'],approval_ref:'owner-a',expires_at:expires};
  const one=customerWorkspaceProfile(base,subject),a=one.field_id;
@@ -15,9 +15,12 @@ function setup(){
  const c='field_customer_'+'c'.repeat(32), ids=new Set([a,b,c]);
  let policy={...base,r2_farm_scope:{farm_id:'farm-test',revision:1,status:'ACTIVE',approval_ref:'owner-farm-relation',valid_until:expires,field_ids:[a,b],
   second_access:{status:'ACTIVE',actions,approval_ref:'owner-b-read',valid_until:expires}}};
+ if(withAdditional)policy={...policy,farm_name:'GEOX Independent Test Farm',
+  r2_independent_farm_setup:{mode:'TEST_ONLY',status:'ACTIVE',approval_ref:'owner-test-setup',valid_until:expires,actions:['CONFIRM_FARM_DIRECTORY']},
+  r2_additional_field_reads:[{field_id:c,farm_id:'farm-test',status:'ACTIVE',approval_ref:'owner-c-read',valid_until:expires}]};
  const readPolicy=()=>policy;
  const profile=customerWorkspaceProfile(policy,subject);
- const d=customerWorkspaceDirectory(readPolicy,profile,async fid=>ids.has(fid),()=>now);
+ const d=customerWorkspaceDirectory(readPolicy,profile,async fid=>ids.has(fid),()=>now,withAdditional?{async relation(){return {ref:{id:"test-registry",version:"1"},value:{second_read:true,second_initial_write:false}};}}:null);
  const principal={issuer,subject,principal_kind:'HUMAN',canonical_tenant_ref:profile.tenantRef,membership_ref:profile.membershipRef,membership_status:'ACTIVE',
   mapping_version:'fdw-local-mapping-v1',valid_until:'2026-12-19T20:00:45Z',credential_ref:'a'.repeat(64)};
  let stockReads=0;
@@ -32,7 +35,7 @@ function setup(){
   }}
  });
  return {a,b,c,auth,ids,legacy:one,getPolicy:readPolicy,update(fn){policy=fn(policy);},stockReads:()=>stockReads,
-  route:(method,path)=>customerWorkspaceStructuralRoute(method,path,a,b)&&customerWorkspaceLiveRoute(method,path,profile,readPolicy,()=>now),
+  route:(method,path)=>customerWorkspaceStructuralRoute(method,path,a,b,withAdditional,profile.additional_field_ids)&&customerWorkspaceLiveRoute(method,path,profile,readPolicy,()=>now),
   read:()=>auth.readFarmOperationSources('fixture-manager',a,key),recheck:(previous)=>auth.recheckFarmOperationSources('fixture-manager',a,previous)};
 }
 test('actual customer directory and two ingress filters allow A/B plan reads but no C or B writes',async()=>{
@@ -167,4 +170,24 @@ test('isolated B Basis read and boundary setup each require their exact grants, 
  assert(!route('PUT',update,['READ_DECISION_BASIS']));
  assert(!route('PUT',prefix+t.c,['UPDATE_FIELD']));
  assert(!route('POST',reference,['READ_DECISION_BASIS','UPDATE_FIELD']));
+});
+
+test('local customer exact per-field read reaches third field; no writes, source access or stock promotion',async()=>{
+ const t=setup(true),bearer='fixture-manager',p=prefix+t.c+'/programs',v=t.getPolicy();
+ assert.deepEqual((await t.auth.listAuthorizedFields(bearer)).fields.map(f=>f.field_id),[t.a,t.b,t.c]);
+ for(const tail of ['/programs','/geometry','/programs/example','/programs/example?view=production-plan&fact_id=example'])assert(t.route('GET',prefix+t.c+tail));
+ const third=await t.auth.authorize(bearer,t.c,'READ_FIELD_PROGRAM');
+ assert.equal(third.grant_source_ref.id,'owner-c-read');
+ for(const action of ['WRITE_FIELD_PROGRAM','READ_DECISION_BASIS','READ_HISTORICAL_PRODUCTION','UPDATE_FIELD'])await assert.rejects(t.auth.authorize(bearer,t.c,action),/AUTHORITY_DENIED/);
+ assert(!t.route('POST',p));assert(!t.route('GET',p+'/plan?view=production-plan&fact_id=plan&resource_anchor_field_id='+t.c));
+ assert(!t.route('GET',prefix+t.c+'/weather-context'));assert(!t.route('GET',prefix+t.c+'/historical-production/season'));
+ assert.throws(()=>customerWorkspaceProfile({...v,r2_additional_field_reads:[{...v.r2_additional_field_reads[0],farm_id:'another-farm'}]},subject),/ADDITIONAL_FIELD_READ_INVALID/);
+ assert.throws(()=>customerWorkspaceProfile({...v,r2_additional_field_reads:[{...v.r2_additional_field_reads[0],approval_ref:v.approval_ref}]},subject),/ADDITIONAL_FIELD_READ_INVALID/);
+ assert.throws(()=>customerWorkspaceProfile(v,'cccccccc-cccc-cccc-cccc-cccccccccccc'),/WORKSPACE_POLICY_INVALID/);
+ assert.equal((await t.read()).coverage,'PARTIAL');assert.equal(t.stockReads(),0);
+ t.update(p=>({...p,revision:2,r2_additional_field_reads:p.r2_additional_field_reads.map(x=>({...x,valid_until:'2026-12-19T19:59:00Z'}))}));
+ assert(!t.route('GET',p));await assert.rejects(t.auth.authorize(bearer,t.c,'READ_FIELD_PROGRAM'),/AUTHORITY_DENIED/);
+ t.update(p=>({...p,revision:3,r2_additional_field_reads:p.r2_additional_field_reads.map(x=>({...x,valid_until:expires,status:'REVOKED'}))}));
+ assert.deepEqual((await t.auth.listAuthorizedFields(bearer)).fields.map(f=>f.field_id),[t.a,t.b]);
+ assert(!t.route('GET',p));assert(t.route('GET',prefix+t.a+'/programs'));
 });

@@ -23,7 +23,7 @@ import {spawnSync} from 'node:child_process';
 const assets=readdirSync(join(dist,'assets')).filter(x=>/^[A-Za-z0-9_.-]+\.(js|css|woff2?|png|svg)$/.test(x));
 if(!assets.some(x=>x.endsWith('.js'))||!existsSync(join(dist,'index.html')))throw Error('WEB_BUILD_REQUIRED');
 const map=Object.fromEntries([[observe?'/customer/workspace':r2?'/manager/decisions':'/manager',join(dist,'index.html')],...assets.map(x=>['/manager-assets/assets/'+x,join(dist,'assets',x)])]);
-s=observe?deriveObserveGateway(s,map,new URL('./gateway-derive.mjs',import.meta.url).href):deriveGateway(s,map,new URL('./contract.mjs',import.meta.url).href,r2,false,customer?.field_id??null,customer?.second_field_id??null,customer?.setup_enabled===true,adrEdge);
+s=observe?deriveObserveGateway(s,map,new URL('./gateway-derive.mjs',import.meta.url).href):deriveGateway(s,map,new URL('./contract.mjs',import.meta.url).href,r2,false,customer?.field_id??null,customer?.second_field_id??null,customer?.setup_enabled===true,adrEdge,customer?.additional_field_ids??[]);
 // The existing product gateway callback/host is 14177, not the retained R1 port.
 if(customer)s=s.replaceAll('14173','14177');
 if((observe||r2)&&spawnSync(process.execPath,['--input-type=module','--check'],{input:s,encoding:'utf8'}).status!==0)throw Error('R1_GATEWAY_SYNTAX_INVALID');

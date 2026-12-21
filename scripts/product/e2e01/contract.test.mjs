@@ -95,6 +95,11 @@ test('gateway derivation preserves literal replacement bytes and imports actual 
  const two=deriveGateway(source,{},'file:///contract.mjs',true,false,primary,secondary);
  assert(two.includes('import {customerWorkspaceStructuralRoute,field} from "file:///contract.mjs";'));
  assert(two.includes(`customerWorkspaceStructuralRoute(method,req.url,"${primary}","${secondary}")`));
+ const third='field_customer_'+'c'.repeat(32);
+ const three=deriveGateway(source,{},'file:///contract.mjs',true,false,primary,secondary,true,null,[third]);
+ assert(three.includes(`customerWorkspaceStructuralRoute(method,req.url,"${primary}","${secondary}",true,["${third}"])`));
+ assert.throws(()=>deriveGateway(source,{},'file:///contract.mjs',true,false,primary,secondary,false,null,[third]),/ADDITIONAL_GATEWAY_SCOPE_INVALID/);
+ assert.throws(()=>deriveGateway(source,{},'file:///contract.mjs',true,false,primary,secondary,true,null,[primary]),/ADDITIONAL_GATEWAY_SCOPE_INVALID/);
  assert.throws(()=>deriveGateway(source,{},'file:///contract.mjs',true,false,primary,primary),/SECONDARY_GATEWAY_SCOPE_INVALID/);
  assert.throws(()=>deriveGateway(source.replace("location:'/auth/complete'",""),{},'file:///contract.mjs'),/GATEWAY_SOURCE_ANCHOR_MISMATCH/);
 });
