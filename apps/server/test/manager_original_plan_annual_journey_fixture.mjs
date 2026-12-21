@@ -2,9 +2,10 @@ import assert from 'node:assert/strict';
 export const seasonExecutionFixtureSchema=` CREATE TABLE public.operation_plan_index_v1(tenant_id text,project_id text,group_id text,field_id text,operation_plan_id text,status text,season_id text,program_id text,act_task_id text,receipt_fact_id text,source_fact_id text,updated_ts bigint);
  CREATE TABLE public.dispatch_queue_v1(tenant_id text,project_id text,group_id text,act_task_id text,queue_id text,command_id text,task_fact_id text,outbox_fact_id text,publish_fact_id text,ack_fact_id text,receipt_fact_id text,state text,dispatch_started bool,lease_until_ts bigint);
 `;
-export async function verifyOriginalPlanAnnualJourney({p,A,fscope,day,page,query,apiResponse,rect,action,screen,planTab,open,login,expect,setCase,revokeCase,advanceClock}){
+export async function verifyOriginalPlanAnnualJourney({p,A,fscope,day,page,query,apiResponse,rect,action,screen,planTab,open,login,expect,setCase,revokeCase,advanceClock,skipExecutionFixture=false,cropLabel="玉米"}){
   const {program_id,season_id}=p.payload;
   const harvestDay=day(12),inputDay=harvestDay,saleDay=harvestDay;
+  if(!skipExecutionFixture){
   const ref={kind:'CASE',id:'fixture-case',version:1,content_hash:'sha256:'+'a'.repeat(64)};
   const fact=(fact_id,type,payload)=>({fact_id,type,payload:{...fscope,...payload}});
   const link={scope:fscope,case_ref:ref,server_verified:true,source_authority_ref:'native-plan:fixture-plan-fact',approval_request_fact_id:'request-fact',approval_decision_fact_id:'decision-fact',
@@ -37,6 +38,8 @@ export async function verifyOriginalPlanAnnualJourney({p,A,fscope,day,page,query
   await expect(execution.getByText(/暂没有可核实/)).toBeVisible({timeout:12000});
   await expect(execution.getByText(/fixture-receipt/)).toHaveCount(0);
 
+  }
+
   // Advance the three isolated clocks together, without changing database
   // season dates, inserting final product business facts, or touching a server clock.
   const future=new Date(Date.now()+18*86400000);
@@ -52,7 +55,7 @@ export async function verifyOriginalPlanAnnualJourney({p,A,fscope,day,page,query
   await page.getByLabel('资料所属作物季',{exact:true}).selectOption(season_id);
   const historic=rect('历史生产实绩');
   await historic.getByRole('button',{name:'录入资料',exact:true}).click();
-  await historic.getByLabel('实际收获商品',{exact:true}).fill('TEST_ONLY 玉米');
+  await historic.getByLabel('实际收获商品',{exact:true}).fill('TEST_ONLY '+cropLabel);
   await historic.getByLabel('实际收获日期',{exact:true}).fill(harvestDay);
   await historic.getByLabel('实际收获面积 ha',{exact:true}).fill('20');
   await historic.getByLabel('实际收获重量',{exact:true}).fill('120');
@@ -70,7 +73,7 @@ export async function verifyOriginalPlanAnnualJourney({p,A,fscope,day,page,query
   };
   await add(1,'CONSUMPTION',inputDay,'TEST_ONLY 肥料','TEST_ONLY 领用凭证', '50',null);
   await add(2,'COST',inputDay,'TEST_ONLY 肥料成本','TEST_ONLY 成本凭证',null,'120.25');
-  await add(3,'SALE',saleDay,'TEST_ONLY 玉米','TEST_ONLY 销售发票','100','300.65');
+  await add(3,'SALE',saleDay,'TEST_ONLY '+cropLabel,'TEST_ONLY 销售发票','100','300.65');
   const savedAccounting=apiResponse('POST','/historical-production/'+season_id);
   await historic.getByRole('button',{name:'保存资料',exact:true}).click();const archive=(await (await savedAccounting).json()).item;
   await expect(historic.getByText('已保存并回读确认')).toBeVisible();
@@ -91,5 +94,6 @@ export async function verifyOriginalPlanAnnualJourney({p,A,fscope,day,page,query
   await expect(annual.getByText(/TEST_ONLY 肥料 · 50 kg/)).toBeVisible();
   await screen('同一原计划-关闭至年度经营总结-TEST_ONLY.jpg');
 
-  console.log('PASS ONE_BROWSER_DB_ORIGINAL_PLAN_SCIENCE_RECEIPT_ANNUAL_TEST_ONLY='+program_id);
+  console.log((skipExecutionFixture?'PASS ONE_BROWSER_DB_ORIGINAL_PLAN_CLOSED_ACCOUNTING_TEST_ONLY=':'PASS ONE_BROWSER_DB_ORIGINAL_PLAN_SCIENCE_RECEIPT_ANNUAL_TEST_ONLY=')+program_id);
+  return archive;
 }

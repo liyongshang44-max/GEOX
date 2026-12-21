@@ -15,6 +15,7 @@ await mkdir(output,{recursive:true});
 
 import {reviewedSowingFarmSourcesFixture} from './reviewed_sowing_farm_sources_fixture.mjs';
 import {nativeScienceJourneyFixture} from './manager_native_science_journey_fixture.mjs';
+import {openDisposableRecoveryV1} from './manager_disposable_postgres_recovery_fixture.mjs';
 import {verifyOriginalPlanAnnualJourney,seasonExecutionFixtureSchema} from './manager_original_plan_annual_journey_fixture.mjs';
 const acceptance=process.env.GEOX_TEST_FARM_ACCEPTANCE;
 if(acceptance&&!['midseason','midseason-intake','no-device'].includes(acceptance))throw Error('Unknown farm acceptance scenario');
@@ -26,8 +27,11 @@ const amounts=alternate?{start:2550000,end:2650000,baseline:75000,onlyA:175000,a
  {start:2500000,end:2600000,baseline:125000,onlyA:225000,all:275000,current:125000,allUpdated:175000};
 const grain=n=>new Intl.NumberFormat('en-US').format(n)+' 粒';
 const pg=process.env.GEOX_TEST_SOWING_PGLITE_MODULE;
-test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary controls create, compare, adopt, logout, read history and revoke', {skip:!pg&&'requires isolated PGlite'},async t=>{
- const {PGlite}=await import(pathToFileURL(pg).href), db=new PGlite(), app=Fastify();
+const recoveryBin=process.env.GEOX_TEST_FARM_RECOVERY_PG_BIN;
+if(recoveryBin&&(acceptance!=='midseason-intake'||continuous||process.env.GEOX_TEST_OIDC_URL))throw Error('Recovery requires the focused synthetic midseason intake journey');
+test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary controls create, compare, adopt, logout, read history and revoke', {skip:!pg&&!recoveryBin&&'requires isolated PGlite or disposable native PostgreSQL'},async t=>{
+ const db=recoveryBin?await openDisposableRecoveryV1(recoveryBin):new (await import(pathToFileURL(pg).href)).PGlite();
+ const app=Fastify();
  let browser;
  t.after(async()=>{await browser?.close();await app.close();await db.close();});
  await db.exec(`
@@ -44,7 +48,7 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
  CREATE TABLE public.twin_fact_visibility_index_v1(fact_id text PRIMARY KEY,visibility_epoch_id text,visibility_anchor_xid8 xid8);`);
  const query=async(sql,values)=>{const r=closedClock&&sql==='SELECT clock_timestamp() AS now'
    ?await db.query('SELECT $1::timestamptz AS now',[closedClock]):await db.query(sql,values);
-   return {...r,rowCount:r.rows.length||r.affectedRows||0};};
+   return {...r,rowCount:r.rowCount??(r.rows.length||r.affectedRows||0)};};
  // PGlite is one connection; match pooled transaction boundaries without
  // interleaving two BEGIN/COMMIT sequences when the browser polls.
  let turn=Promise.resolve();
@@ -52,7 +56,7 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
   const previous=turn;let release;turn=new Promise(ok=>{release=ok;});await previous;
   return {query,release};
  }};
- const subject='bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb',expires=new Date(Date.now()+(continuous?30*86400000:3600000)).toISOString();
+ const subject='bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb',expires=new Date(Date.now()+((continuous||recoveryBin)?30*86400000:3600000)).toISOString();
  const testActions=['READ_FIELD_GEOMETRY','READ_FIELD_PROGRAM','WRITE_FIELD_PROGRAM','CREATE_PLANNED_SEASON'];
  const scienceActions=['READ_DECISION_BASIS','CAPTURE_DECISION_BASIS','READ_PRODUCTION_INPUTS','WRITE_PRODUCTION_INPUTS'];
  if(scientific||acceptance)testActions.push(...scienceActions,'UPDATE_FIELD');
@@ -174,6 +178,7 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
    return x&&{...x,subject:own,grants:x.grants.filter(g=>g.field_id===A).map(g=>({...g,subject:own,actor_id:'fdw_'+own,source_ref:{...g.source_ref,id:'fixture-setup-'+own}}))};
   },
   independentFarmSetup:config,farmSowing:broker,
+  ...(recoveryBin?{r2BasisSources:{select:()=>null,historicalProductionAllowed:(a,season)=>customerHistoricalProductionAllowed(policy,a,season,subject)}}:{}),
   ...(scientific?{r2BasisSources:science?{...science.sources,
    historicalProductionAllowed:(a,season)=>customerHistoricalProductionAllowed(policy,a,season,subject)}:sowingSources}:{}),
   ...(continuous?{r2RecordedContext:{
@@ -343,7 +348,7 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
    await action('登记在产作物季').click();
    await page.getByLabel('在产作物',{exact:true}).selectOption('SOYBEAN');
    await page.getByLabel('实际作物季开始日期',{exact:true}).fill(day(-65));
-   await page.getByLabel('预计作物季结束日期',{exact:true}).fill(day(55));
+   await page.getByLabel('预计作物季结束日期',{exact:true}).fill(day(recoveryBin?12:55));
    await page.getByLabel('经理自报生育阶段',{exact:true}).fill('TEST_ONLY 开花期');
   }else if(midseason){
    await page.getByLabel('实际作物季').selectOption(existingSeason);
@@ -428,6 +433,59 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
   assert.equal(businessWrites.filter(x=>x.method==='POST'&&x.path.endsWith('/programs')).length,intake?5:1);
   assert.equal(businessWrites.some(x=>x.path.includes('/farm-sowing')||x.path.endsWith('/production-inputs')),false);
   assert.equal((await seasons()).rowCount,1);
+  if(recoveryBin){
+   const {program_id,season_id}=plan.payload;
+   await planTab();
+   const voucher=rect('生产季内经营记录');
+   await voucher.getByRole('button',{name:'登记季内经营',exact:true}).click();
+   await voucher.getByRole('button',{name:'增加经营明细',exact:true}).click();
+   const line=voucher.getByRole('group',{name:'经营明细 1',exact:true});
+   await line.getByLabel('记录类型').selectOption('COST');
+   await line.getByLabel('业务日期').fill(day(0));
+   await line.getByLabel('项目或商品').fill('TEST_ONLY 季中巡检支出');
+   await line.getByLabel('凭证编号').fill('TEST_ONLY 恢复演练凭证');
+   await line.getByLabel('凭证行号').fill('1');
+   await line.getByLabel('凭证金额').fill('20.00');
+   const savedVoucher=apiResponse('POST','/operating-records');
+   await voucher.getByRole('button',{name:'保存季内经营',exact:true}).click();await savedVoucher;
+   await expect(voucher.getByText('20.00 CNY',{exact:true})).toBeVisible();
+
+   policy.revision++;
+   policy.r2_historical_production={field_id:A,season_id,status:'ACTIVE',approval_ref:'isolated-recovery-close',expires_at:expires,
+    actions:['READ_HISTORICAL_PRODUCTION','WRITE_HISTORICAL_PRODUCTION','CLOSE_PRODUCTION_SEASON']};
+   const archive=await verifyOriginalPlanAnnualJourney({p:plan,A,day,page,apiResponse,rect,action,screen,planTab,open,login,expect,skipExecutionFixture:true,cropLabel:'大豆',
+    async advanceClock(future){closedClock=future.toISOString();t.mock.timers.enable({apis:['Date'],now:future});await page.clock.setFixedTime(future);}});
+   // Stop all browser traffic before switching to a separate restored DB.
+   const quit=apiResponse('POST','/auth/logout');await action('退出登录').click();await quit;await page.goto('about:blank');
+   const factsSql="SELECT fact_id,occurred_at::text,source,record_json FROM public.facts ORDER BY fact_id";
+   const seasonsSql="SELECT tenant_id,field_id,season_id,crop,status,start_date::text,end_date::text FROM public.field_season_index_v1 ORDER BY tenant_id,field_id,season_id";
+   const before=(await query(factsSql)).rows;
+   const seasonsBefore=(await query(seasonsSql)).rows;
+   assert(before.length>6);assert(seasonsBefore.some(x=>x.season_id===season_id&&x.status==='CLOSED'));
+   await db.coldCopyAndRestore();
+   assert.deepEqual((await query(factsSql)).rows,before);
+   assert.deepEqual((await query(seasonsSql)).rows,seasonsBefore);
+   await page.goto(address+'/manager/decisions');await login();await open('TEST_ONLY 田块 A');await planTab();
+   await page.getByLabel('已有经营计划').selectOption(program_id);
+   await expect(rect('生产季内经营记录').getByText('20.00 CNY',{exact:true})).toBeVisible();
+   await expect(rect('原计划经营记录').getByText('120.25 CNY',{exact:true})).toBeVisible();
+   await expect(rect('原计划经营记录').getByText('300.65 CNY',{exact:true})).toBeVisible();
+   const ret=await page.evaluate(async({A,p,s})=>{
+    const path='/api/v1/manager/fields/'+A;
+    const {item}=await fetch(path+'/programs').then(r=>r.json());
+    const closed=await fetch(path+'/historical-production/'+s).then(r=>r.json());
+    return {plan:item.programs.find(v=>v.payload.program_id===p)?.fact_id,archive:closed.item.current.fact_id};
+   },{A,p:program_id,s:season_id});
+   assert.deepEqual(ret,{plan:plan.fact_id,archive:archive.fact_id});
+   policy.r2_historical_production={...policy.r2_historical_production,status:'REVOKED',actions:[]};policy.revision++;
+   const afterRevoke=await page.evaluate(async ({A,s})=>{
+    const p='/api/v1/manager/fields/'+A;
+    return [(await fetch(p+'/historical-production/'+s)).status,(await fetch(p+'/programs')).status];
+   },{A,s:season_id});
+   assert.deepEqual(afterRevoke,[403,200]);
+   assert.deepEqual((await query(factsSql)).rows,before); // no re-entry on recovered database
+   console.log('TEST_ONLY_DISPOSABLE_PG_17_12_COLD_RESTORE_BROWSER_READBACK=PASS; facts='+before.length+'; seasons='+seasonsBefore.length+'; revocation=403');
+  }
   console.log('TEST_ONLY_PASS='+acceptance+';same_plan_irrigation_not_evaluated;manual_inspection_relogin;no_sowing_write');
   return;
  }
