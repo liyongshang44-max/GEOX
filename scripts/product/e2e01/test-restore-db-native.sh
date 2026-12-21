@@ -48,7 +48,11 @@ args = sys.argv[1:]
 if args == ['inspect', '--format', '{{.Id}} {{.State.Running}}', '--', 'fixture-container']:
     print(cid + ' true')
 elif args[0] == 'cp' and args[2].startswith(cid + ':'):
-    shutil.copyfile(args[1], local_path(args[2].split(':', 1)[1]))
+    staged = Path(local_path(args[2].split(':', 1)[1]))
+    shutil.copyfile(args[1], staged)
+    if os.environ.get('FIXTURE_CORRUPT_RESTORE_COPY') == '1':
+        with staged.open('ab') as file:
+            file.write(b'fixture restore transport mismatch')
 elif args[0] == 'cp' and args[1].startswith(cid + ':'):
     dest = Path(args[2])
     assert dest.parent == root.parent
@@ -119,6 +123,28 @@ reject() { if restore "$@" >"$fixture/last.log" 2>&1; then echo 'Expected restor
 reject -DumpFile bad.dump -DatabaseName target_fixture -DbUser geox_fixture -CreateDb
 grep -q ARCHIVE_CHECK_FAILED "$fixture/last.log"
 [[ $(value target_fixture) == old_plan ]]
+digest=${before%% *}
+restore -DumpFile source.dump -DatabaseName preflight_only -DbUser geox_fixture -ExpectedSha256 "$digest" -VerifyOnly
+[[ -z $(psql_local -At -d postgres -c "SELECT datname FROM pg_database WHERE datname='preflight_only'") ]]
+[[ $(value target_fixture) == old_plan ]]
+reject -DumpFile source.dump -DatabaseName preflight_only -DbUser geox_fixture -ExpectedSha256 "$(printf '%064d' 0)" -CreateDb
+grep -q EXPECTED_HASH_MISMATCH "$fixture/last.log"
+reject -DumpFile source.dump -DatabaseName preflight_only -DbUser geox_fixture -VerifyOnly -CreateDb
+grep -q VERIFY_ONLY_CONFLICT "$fixture/last.log"
+FIXTURE_CORRUPT_RESTORE_COPY=1 reject -DumpFile source.dump -DatabaseName preflight_only -DbUser geox_fixture -CreateDb
+grep -q COPY_VERIFICATION_FAILED "$fixture/last.log"
+archive_bytes=$(wc -c < "$fixture/source.dump")
+for cut in 16 32 64 96 128; do
+  head -c "$((archive_bytes-cut))" "$fixture/source.dump" > "$fixture/truncated.dump"
+  if "$client/pg_restore" --list "$fixture/truncated.dump" >/dev/null 2>&1 &&
+     ! "$client/pg_restore" --file=/dev/null "$fixture/truncated.dump" >/dev/null 2>&1; then break; fi
+done
+"$client/pg_restore" --list "$fixture/truncated.dump" >/dev/null
+reject -DumpFile truncated.dump -DatabaseName preflight_only -DbUser geox_fixture -CreateDb
+grep -q ARCHIVE_CONTENT_CHECK_FAILED "$fixture/last.log"
+[[ -z $(psql_local -At -d postgres -c "SELECT datname FROM pg_database WHERE datname='preflight_only'") ]]
+[[ $(value target_fixture) == old_plan ]]
+echo 'PASS_TEST_ONLY_NATIVE_PG_RESTORE_PREFLIGHT_HASH_COPY_AND_TRUNCATED_BODY_NO_DB_CHANGE'
 reject -DumpFile source.dump -DatabaseName target_fixture -DbUser geox_fixture -CreateDb
 grep -q CREATE_NEW_ONLY_FAILED "$fixture/last.log"
 [[ $(value target_fixture) == old_plan ]]

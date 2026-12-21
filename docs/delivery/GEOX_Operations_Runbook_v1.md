@@ -152,18 +152,26 @@ powershell -ExecutionPolicy Bypass -File .\backup_db.ps1 -DatabaseName landos -C
 当前推荐直接执行仓库内脚本：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\ops\backup_evidence.ps1
+powershell -ExecutionPolicy Bypass -File .\backup_evidence.ps1
 ```
 
 常用参数示例：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\ops\backup_evidence.ps1 -EvidenceRoot .\apps\server\runtime\evidence_exports_v1 -BackupRoot .\backups\ops
+powershell -ExecutionPolicy Bypass -File .\backup_evidence.ps1 -EvidenceRoot .\apps\server\runtime\evidence_exports_v1 -BackupRoot .\backups\ops
 ```
 
 ## 5. 恢复
 
 ### 5.1 PostgreSQL 恢复
+
+先对可信转储执行不连接数据库的预检（仍需指定正在运行的同版本数据库容器；只在容器临时目录校验，随后清理）：
+
+```powershell
+powershell -File .\restore_db.ps1 -DumpFile .\backups\ops\geox_db_landos_20260310_000000.dump -VerifyOnly
+```
+
+如果备份交付时已独立记录 SHA-256，另传 `-ExpectedSha256` 检查是否为指定原件。工具始终比较复制前后的文件摘要并解码完整归档。预检通过不证明目标数据库权限、应用读回或 MinIO 恢复。
 
 先停止服务，避免写入冲突：
 

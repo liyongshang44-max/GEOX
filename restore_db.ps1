@@ -6,7 +6,9 @@ param(
   [string]$ContainerName = 'geox-postgres',
   [string]$DatabaseName = 'landos',
   [string]$DbUser = 'landos',
-  [switch]$CreateDb
+  [switch]$CreateDb,
+  [switch]$VerifyOnly,
+  [string]$ExpectedSha256 = ''
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -17,10 +19,15 @@ if ($ContainerName -cnotmatch '^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$' -or
     $DbUser -cnotmatch '^[A-Za-z_][A-Za-z0-9_-]{0,62}$') {
   throw 'RESTORE_DB_INVALID_TARGET'
 }
+if ($VerifyOnly -and $CreateDb) { throw 'RESTORE_DB_VERIFY_ONLY_CONFLICT' }
+if ($ExpectedSha256 -and $ExpectedSha256 -notmatch '\A[a-fA-F0-9]{64}\z') { throw 'RESTORE_DB_EXPECTED_HASH_INVALID' }
 $repo = (Resolve-Path -LiteralPath $RepoRoot).ProviderPath
 if (-not [IO.Path]::IsPathRooted($DumpFile)) { $DumpFile = Join-Path $repo $DumpFile }
 $dump = Get-Item -LiteralPath $DumpFile -Force -ErrorAction Stop
 if ($dump.PSIsContainer -or $dump.Length -le 0) { throw 'RESTORE_DB_DUMP_REQUIRED' }
+$localHash = (Get-FileHash -LiteralPath $dump.FullName -Algorithm SHA256).Hash
+if ($ExpectedSha256 -and $localHash -ine $ExpectedSha256) { throw 'RESTORE_DB_EXPECTED_HASH_MISMATCH' }
+
 
 function Invoke-DockerChecked([string]$Phase, [string[]]$CommandArguments) {
   & docker @CommandArguments
@@ -39,7 +46,18 @@ try {
   Invoke-DockerChecked 'STAGE' @('exec', $container, 'mkdir', '-m', '0700', '--', $work) | Out-Null
   $staged = $true
   Invoke-DockerChecked 'COPY' @('cp', $dump.FullName, ("${container}:$archive")) | Out-Null
+  $sum = Invoke-DockerChecked 'ARCHIVE_HASH' @('exec', $container, 'sha256sum', '--', $archive)
+  if ([string]$sum -cnotmatch ('^([a-f0-9]{64})  ' + [Regex]::Escape($archive) + '$')) { throw 'RESTORE_DB_ARCHIVE_HASH_INVALID' }
+  if ($Matches[1] -ine $localHash) { throw 'RESTORE_DB_COPY_VERIFICATION_FAILED' }
   Invoke-DockerChecked 'ARCHIVE_CHECK' @('exec', $container, 'pg_restore', '--format=custom', '--list', $archive) | Out-Null
+  # Listing only validates the catalog. Decode the archive through the target
+  # pg_restore, but send generated SQL to a discard sink, never a database.
+  Invoke-DockerChecked 'ARCHIVE_CONTENT_CHECK' @('exec', $container, 'pg_restore', '--format=custom', '--exit-on-error', '--file=/dev/null', $archive) | Out-Null
+  if ($VerifyOnly) {
+    Write-Host 'OK: archive verified; no database connection or changes'
+    return
+  }
+
 
   if ($CreateDb) {
     # PostgreSQL refuses if the name exists. Never drop a database to make room.
