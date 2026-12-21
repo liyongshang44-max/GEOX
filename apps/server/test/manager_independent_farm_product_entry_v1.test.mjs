@@ -6,6 +6,8 @@ import {registerManagerPilotModuleV1} from '../src/modules/product/registerManag
 import {issuer,hash,customerWorkspaceProfile,customerWorkspaceDirectory,customerAdditionalSeedParticipants,customerWorkspaceLiveRoute,customerWorkspaceStructuralRoute} from '../../../scripts/product/e2e01/contract.mjs';
 import {registerManagerIndependentFarmSetupV1,independentFarmSetupReaderV1} from '../src/routes/manager_independent_farm_setup_v1.ts';
 import {managerIndependentFarmSowingBrokerV1} from '../src/domain/program/manager_independent_farm_sowing_broker_v1.ts';
+import {createManagerProgramV1,editManagerProgramV1} from '../src/domain/program/manager_field_program_v1.ts';
+import {recordSowingAdoptionV1} from '../src/domain/program/manager_sowing_adoption_v1.ts';
 import {reviewedSowingFarmSourcesFixture} from './reviewed_sowing_farm_sources_fixture.mjs';
 const pg=process.env.GEOX_TEST_SOWING_PGLITE_MODULE;
 const native=process.env.GEOX_TEST_NATIVE_ALLOCATION==='1';
@@ -50,7 +52,7 @@ for(const scientific of (native?[false]:[false,true]))test('TEST_ONLY from empty
   valid_until:expires,field_ids:[A,B],second_access:{status:'ACTIVE',actions:[...testActions.slice(0,2),...(scientific?scienceActions:[])],approval_ref:'reserved-B',valid_until:expires}},
   r2_independent_farm_setup:{mode:'TEST_ONLY',status:'ACTIVE',approval_ref:'farm-setup-test',valid_until:expires,actions:keeper}};
  const participation={status:'ACTIVE',approval_ref:'owner-stock-third',valid_until:expires,warehouse_id:'EXACT-WAREHOUSE',lot_id:'EXACT-LOT'};
- if(!scientific)policy.r2_additional_field_reads=[{field_id:outsideTwo,farm_id:'test-farm',status:'ACTIVE',approval_ref:'owner-field-third',valid_until:expires,stock_participation:participation}];
+ if(!scientific)policy.r2_additional_field_reads=[{field_id:outsideTwo,farm_id:'test-farm',status:'ACTIVE',approval_ref:'owner-field-third',valid_until:expires,plan_write:{status:'ACTIVE',approval_ref:'owner-plan-third',valid_until:expires},stock_participation:participation}];
  const read=()=>policy, profile=customerWorkspaceProfile(policy,subject);
  const changeThird=update=>{policy={...policy,revision:policy.revision+1,r2_additional_field_reads:policy.r2_additional_field_reads.map(f=>update(f))};};
  let keeperEnabled=true,stockRead=true,moveEnabled=true, auth, session='normal-manager-session';
@@ -213,7 +215,36 @@ for(const scientific of (native?[false]:[false,true]))test('TEST_ONLY from empty
   assert.deepEqual((await readAllocation()).eligible_additional_fields,[]);
   changeThird(f=>({...f,stock_participation:{...f.stock_participation,lot_id:al.lot_id}}));
   covered=await readAllocation();
-  assert.deepEqual(covered.eligible_additional_fields,[{field_id:outsideTwo,name:'Registered third field'}]);
+  const unknownThird={field_id:outsideTwo,name:'Registered third field',confirmed_required_seeds:null};
+  assert.deepEqual(covered.eligible_additional_fields,[unknownThird]);
+  // Use the same native Program and decision facts as A/B, in a disposable
+  // transaction only; the production third-field confirmation route stays closed.
+  const thirdScope={...profile.scope,field_id:outsideTwo,season_id:'C-2041'};
+  const seasons='public.field_season_index_v1';
+  await query(`INSERT INTO ${seasons}(tenant_id,field_id,season_id,name,crop,start_date,end_date,status,updated_ts_ms)
+   VALUES($1,$2,$3,'Fixture third season','CORN','2041-04-01','2041-10-31','PLANNED',12)`,[thirdScope.tenant_id,outsideTwo,thirdScope.season_id]);
+  const programInput={goal_profile:{yield_priority:'high',quality_priority:'high',residue_priority:'medium',water_saving_priority:'medium',cost_priority:'medium'},
+    targets:{yield_kg_per_ha:null,seasonal_irrigation_mm:null,planned_area_ha:7.5},constraints:{forbid_pesticide_classes:[],forbid_fertilizer_types:[],max_irrigation_mm_per_day:null,manual_approval_required_for:[],allow_night_irrigation:false},budget:null};
+  const writer=await auth.authorize(session,outsideTwo,'WRITE_FIELD_PROGRAM');
+  const current=()=>auth.assertCurrent(writer,outsideTwo,'WRITE_FIELD_PROGRAM');
+  const tx=async fn=>{const c=await pool.connect();try{await c.query('BEGIN');const out=await fn(c);await c.query('COMMIT');return out;}
+   catch(e){await c.query('ROLLBACK');throw e;}finally{c.release();}};
+  const program=await tx(c=>createManagerProgramV1(c,writer,{...programInput,request_id:'third-plan',season_id:thirdScope.season_id,crop_code:'CORN',name:'Fixture third program'},current));
+  assert.deepEqual((await readAllocation()).eligible_additional_fields,[unknownThird],'draft is not a confirmation');
+  const thirdRef={issuer:'urn:fixture',id:'third-ref',version:'1'};
+  const proof={...thirdScope,actor_id:writer.actor_id,id:'third-comparison',program_id:program.payload.program_id,program_fact_id:program.fact_id,
+   work_fact_id:'third-work',expected_previous_fact_id:null,scope_ref:thirdRef,season_scope_ref:thirdRef,stock_ref:thirdRef,
+   warehouse_id:al.warehouse_id,lot_id:al.lot_id,required_seeds:320000};
+  await tx(c=>recordSowingAdoptionV1(c,writer,{season_id:thirdScope.season_id,program_id:program.payload.program_id,comparison_id:proof.id,request_id:'third-confirm'},
+   {async assertWriteCurrent(){current();},async loadAndRecheckComparison(){return proof;}}));
+  assert.deepEqual((await readAllocation()).eligible_additional_fields,[{...unknownThird,confirmed_required_seeds:320000}]);
+  await query(`UPDATE ${seasons} SET end_date='2041-10-30' WHERE tenant_id=$1 AND field_id=$2`,[thirdScope.tenant_id,outsideTwo]);
+  assert.deepEqual((await readAllocation()).eligible_additional_fields,[unknownThird],'different crop period is not included');
+  await query(`UPDATE ${seasons} SET end_date='2041-10-31' WHERE tenant_id=$1 AND field_id=$2`,[thirdScope.tenant_id,outsideTwo]);
+  const newPlan=await tx(c=>editManagerProgramV1(c,writer,program.payload.program_id,{
+    ...programInput,targets:{...programInput.targets,planned_area_ha:8},expected_fact_id:program.fact_id},current));
+  assert.notEqual(newPlan.fact_id,program.fact_id);
+  assert.deepEqual((await readAllocation()).eligible_additional_fields,[unknownThird],'old confirmation must not survive a new plan fact');
   assert.equal(covered.allocation_scope,'EXISTING_COMMITMENTS_ONLY','a binding does not enable a new move');
   // No stock participation can authorize a hidden field, or be inferred from the read grant.
   changeThird(f=>({...f,status:'REVOKED'}));assert.deepEqual((await readAllocation()).eligible_additional_fields,[]);
@@ -310,5 +341,5 @@ for(const scientific of (native?[false]:[false,true]))test('TEST_ONLY from empty
  assert.equal(gated.history.at(-1).stock_basis,undefined);
  assert.equal(partial.known_subtotal_seeds,1850000);assert.equal(partial.current_gap_seeds,null);assert.equal(partial.stock_seeds,null);
  const count=await query("SELECT record_json#>>'{payload,field_id}' AS field_id, count(*)::int AS n FROM public.facts WHERE record_json->>'type'='manager_sowing_adoption_v1' GROUP BY 1");
- assert.deepEqual(Object.fromEntries(count.rows.map(r=>[r.field_id,r.n])),{[A]:2,[B]:1});
+ assert.deepEqual(Object.fromEntries(count.rows.map(r=>[r.field_id,r.n])),{[A]:2,[B]:1,...(!scientific?{[outsideTwo]:1}:{})});
 });

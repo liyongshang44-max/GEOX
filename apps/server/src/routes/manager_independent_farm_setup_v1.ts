@@ -7,7 +7,7 @@ import {ManagerAuthorityErrorV1,type ExternalRefV1,type ManagerAuthorizerV1,type
 import {listManagerProgramInputsV1,ProgramHoldV1,type ProgramFactV1} from '../domain/program/manager_field_program_v1.js';
 import {managerOperatingSeasonReaderV1} from '../domain/program/manager_operating_season_reader_v1.js';
 import type {OperatingSeasonV1} from '../domain/program/farm_confirmed_sowing_demand_v1.js';
-import {sowingEffectiveDemandReaderV1} from '../domain/program/manager_sowing_adoption_v1.js';
+import {sowingEffectiveDemandReaderV1,SowingAdoptionHoldV1} from '../domain/program/manager_sowing_adoption_v1.js';
 
 const id=z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/);
 const nullableRevision=id.nullable();
@@ -158,12 +158,27 @@ export function registerManagerIndependentFarmSetupV1(app:FastifyInstance,pool:P
   }
   return grants;
  };
- const participants=async(c:PoolClient,a:ManagerAuthorityV1,bearer:string,stock:Stock)=>{
+ const samePeriod=(a:OperatingSeasonV1,b:OperatingSeasonV1)=>
+  a.crop===b.crop&&a.start_date===b.start_date&&a.end_date===b.end_date;
+ const confirmedDemand=async(c:PoolClient,g:ManagerAuthorityV1,stock:Stock)=>{
+   const {programs}=await listManagerProgramInputsV1(c,g);const rows:{p:ProgramFactV1;season:OperatingSeasonV1}[]=[];
+   for(const p of programs){
+    const season=await managerOperatingSeasonReaderV1(c)({...g,field_id:g.field_id!,season_id:p.payload.season_id});
+    if(!season||!['ACTIVE','PLANNED'].includes(season.status))continue;
+    rows.push({p,season});
+   }
+   if(rows.length!==1)return null;
+   const {p,season}=rows[0], [current]=await sowingEffectiveDemandReaderV1(c)({...season,program_id:p.payload.program_id,warehouse_id:stock.warehouse_id,lot_id:stock.lot_id});
+   if(!current||current.program_fact_id!==p.fact_id||current.warehouse_id!==stock.warehouse_id||current.lot_id!==stock.lot_id)return null;
+   return {season,decision:current.decision_ref,count:current.required_seeds};
+ };
+ type AdditionalDemandRead={field_id:string;name:string;confirmed_required_seeds:number|null};
+ const participants=async(c:PoolClient,a:ManagerAuthorityV1,bearer:string,stock:Stock,period:OperatingSeasonV1)=>{
   const resolve=cfg.resolveAdditionalSeedParticipants;
   if(!resolve)return {rows:[],until:Infinity};
   const batch={warehouse_id:stock.warehouse_id,lot_id:stock.lot_id},potential=resolve(a,batch);
   if(!Array.isArray(potential)||potential.length>18||new Set(potential.map(x=>x.field_id)).size!==potential.length)throw denied();
-  const rows:{field_id:string;name:string}[]=[];let until=Infinity;
+  const rows:AdditionalDemandRead[]=[];let until=Infinity;
   for(const p of potential){
    if(!key(p.field_id)||[cfg.anchor,cfg.second].includes(p.field_id)||!externalRef.safeParse(p.source_ref).success||
       p.warehouse_id!==batch.warehouse_id||p.lot_id!==batch.lot_id||!Number.isSafeInteger(p.valid_until_ms)||p.valid_until_ms<=Date.now())throw denied();
@@ -177,7 +192,13 @@ export function registerManagerIndependentFarmSetupV1(app:FastifyInstance,pool:P
     const local=await c.query('SELECT COALESCE(field_name,name) AS name FROM public.field_index_v1 WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id=$4',
      [a.tenant_id,a.project_id,a.group_id,p.field_id]);
     if(local.rows.length!==1||typeof local.rows[0].name!=='string')continue;
-    rows.push({field_id:p.field_id,name:local.rows[0].name});
+    // Not a projection of draft targets. Period, program fact and seed lot must all match.
+    const d=await confirmedDemand(c,gs[1],stock).catch(e=>{
+     if(e instanceof SowingAdoptionHoldV1||e instanceof ProgramHoldV1)return null;
+     throw e;
+    });
+    rows.push({field_id:p.field_id,name:local.rows[0].name,
+      confirmed_required_seeds:d&&samePeriod(d.season,period)?d.count:null});
     until=Math.min(until,p.valid_until_ms,...gs.map(g=>g.valid_until_ms));
    }catch(e){if(!(e instanceof ManagerAuthorityErrorV1&&e.status===403))throw e;}
   }
@@ -185,21 +206,10 @@ export function registerManagerIndependentFarmSetupV1(app:FastifyInstance,pool:P
   return {rows,until};
  };
  const demand=async(c:PoolClient,grants:ManagerAuthorityV1[],stock:Stock)=>{
-  const result=await Promise.all(grants.map(async g=>{
-   const {programs}=await listManagerProgramInputsV1(c,g);const rows:{p:ProgramFactV1;season:OperatingSeasonV1}[]=[];
-   for(const p of programs){
-    const season=await managerOperatingSeasonReaderV1(c)({...g,field_id:g.field_id!,season_id:p.payload.season_id});
-    if(!season||!['ACTIVE','PLANNED'].includes(season.status))continue;
-    rows.push({p,season});
-   }
-   if(rows.length!==1)return null;
-   const {p,season}=rows[0], [current]=await sowingEffectiveDemandReaderV1(c)({...season,program_id:p.payload.program_id,warehouse_id:stock.warehouse_id,lot_id:stock.lot_id});
-   if(!current||current.program_fact_id!==p.fact_id||current.warehouse_id!==stock.warehouse_id||current.lot_id!==stock.lot_id)return null;
-   return {season,decision:current.decision_ref,count:current.required_seeds};
-  }));
+  const result=await Promise.all(grants.map(g=>confirmedDemand(c,g,stock)));
   const [first,second]=result;
-  if(!first||!second||first.season.crop!==second.season.crop||first.season.start_date!==second.season.start_date||first.season.end_date!==second.season.end_date)return null;
-  return {plan_pin:hash(result),required:[first.count,second.count] as [number,number]};
+  if(!first||!second||!samePeriod(first.season,second.season))return null;
+  return {plan_pin:hash(result),required:[first.count,second.count] as [number,number],period:first.season};
  };
  app.get(path,(req,reply)=>invoke(req,reply,'READ_SETUP',async(c,a,_check,bearer)=>{
   const relation=await find<Ownership>(c,a,cfg,'RELATION');
@@ -208,17 +218,17 @@ export function registerManagerIndependentFarmSetupV1(app:FastifyInstance,pool:P
     [a.tenant_id,a.project_id,a.group_id,[cfg.anchor,cfg.second]]);
   const perm=async(action:Action)=>gate(a,action).then(()=>true,()=>false);
   const can_manage_fields=await perm('CONFIRM_FARM_DIRECTORY'), can_register_stock=await perm('REGISTER_SHARED_STOCK');
-  let allocation:{plan_pin:string;required:[number,number];revision:string;warehouse_id:string;lot_id:string;allocated:[number,number];unallocated:number;net:number;valid_until_ms:number;allocation_scope:'TWO_FIELD_FARM'|'EXISTING_COMMITMENTS_ONLY';eligible_additional_fields:{field_id:string;name:string}[];last_movement:Pick<z.infer<typeof movement>,'from'|'to'|'seeds'>|null}|null=null;
+  let allocation:{plan_pin:string;required:[number,number];revision:string;warehouse_id:string;lot_id:string;allocated:[number,number];unallocated:number;net:number;valid_until_ms:number;allocation_scope:'TWO_FIELD_FARM'|'EXISTING_COMMITMENTS_ONLY';eligible_additional_fields:AdditionalDemandRead[];last_movement:Pick<z.infer<typeof movement>,'from'|'to'|'seeds'>|null}|null=null;
   if(relation?.value.second_read&&stock){
    try{
     const read=await gate(a,'READ_SHARED_SEED_STOCK'),write=await gate(a,'MOVE_SHARED_SEED_STOCK');
     const pins=await demand(c,await planGuard(bearer,a),stock.value);
     if(pins&&refSame(read.source_ref,(await gate(a,'READ_SHARED_SEED_STOCK')).source_ref)&&refSame(write.source_ref,(await gate(a,'MOVE_SHARED_SEED_STOCK')).source_ref)){
      const current=await planGuard(bearer,a);
-     const eligible=await participants(c,a,bearer,stock.value);
+     const eligible=await participants(c,a,bearer,stock.value,pins.period);
      const valid_until_ms=Math.min(Date.now()+10000,a.valid_until_ms,read.valid_until_ms,write.valid_until_ms,eligible.until,...current.map(x=>x.valid_until_ms));
      const allocated=stock.value.allocated??[0,0];
-     if(valid_until_ms>Date.now())allocation={...pins,
+     if(valid_until_ms>Date.now())allocation={plan_pin:pins.plan_pin,required:pins.required,
       eligible_additional_fields:eligible.rows,
       allocation_scope:await hasOtherRegisteredField(c,a,cfg)?'EXISTING_COMMITMENTS_ONLY':'TWO_FIELD_FARM',valid_until_ms,revision:stock.ref.version,warehouse_id:stock.value.warehouse_id,lot_id:stock.value.lot_id,allocated,
       unallocated:stock.value.net_available_seeds-allocated[0]-allocated[1],net:stock.value.net_available_seeds,last_movement:stock.value.movement?{from:stock.value.movement.from,to:stock.value.movement.to,seeds:stock.value.movement.seeds}:null};

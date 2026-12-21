@@ -10,7 +10,8 @@ const text=(v:unknown)=>typeof v==='string'&&v.length>0&&v.length<=512&&v===v.tr
 const ref=(v:ExternalRefV1|undefined)=>!!v&&text(v.issuer)&&text(v.id)&&text(v.version);
 const refOnly=(r:ExternalRefV1)=>({issuer:r.issuer,id:r.id,version:r.version});
 const digest=(x:unknown)=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
-const hold=(code:string)=>new Error('SOWING_ADOPTION_'+code);
+export class SowingAdoptionHoldV1 extends Error {}
+const hold=(code:string)=>new SowingAdoptionHoldV1('SOWING_ADOPTION_'+code);
 
 export const sowingExplanationV1=z.object({
  basis_fact_id:z.string().refine(id),source_name:z.string().min(1).max(160),source_version:z.string().min(1).max(160),

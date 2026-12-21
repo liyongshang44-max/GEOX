@@ -772,7 +772,7 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
   const fromPool=shelf.getByLabel('库存调出位置',{exact:true}).locator('option[value="UNALLOCATED"]');
   await expect(fromPool).toHaveAttribute('disabled','');
   const eligible=shelf.getByLabel('批次已核准田块',{exact:true});
-  await expect(eligible.getByText('Unbound fixture field',{exact:true})).toBeVisible();
+  await expect(eligible.getByText('Unbound fixture field：同季同批次用量待确认',{exact:true})).toBeVisible();
   policy.r2_additional_field_reads[0].stock_participation.status='REVOKED';policy.revision+=1;
   await keeperPage.getByRole('button',{name:'重新读取农场设置',exact:true}).click();
   await expect(eligible).toHaveCount(0);
