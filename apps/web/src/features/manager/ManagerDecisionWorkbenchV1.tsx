@@ -922,6 +922,7 @@ function LandSelection({transport}:{transport:ManagerTransport}){
  const guard=React.useRef<(discard:boolean)=>boolean>(()=>true);
  const [entry,setEntry]=React.useState<{panel:FieldPanel;program?:string}>({panel:"overview"});
  const [registrationField,setRegistrationField]=React.useState("");
+ const [firstFieldReady,setFirstFieldReady]=React.useState("");
  const [extraName,setExtraName]=React.useState(""),[extraArea,setExtraArea]=React.useState("");
  const [firstName,setFirstName]=React.useState(""),[firstArea,setFirstArea]=React.useState(""),[firstStatus,setFirstStatus]=React.useState(""),[firstBusy,setFirstBusy]=React.useState(false);
  const firstKey="geox-first-field-create-unconfirmed";const [firstPending,setFirstPending]=React.useState(()=>{try{return sessionStorage.getItem(firstKey)??"";}catch{return "";}});
@@ -953,8 +954,8 @@ function LandSelection({transport}:{transport:ManagerTransport}){
    const saved=current.fields.find(f=>f.field_id===x.field_id);
    if(!saved){if(alive.current){setLands(current.fields);setFirstStatus("田块登记已回执，尚未取得独立读取权限；请管理员核对，不重复登记。");}return;}
    if(alive.current){setLands(current.fields);setField(saved.field_id);
-    setFirstStatus(extra?"追加田块已登记并回读；边界修改仍需独立权限。":"田块已登记，独立读取权限已核验。请选择田块并登记边界。");
-    if(extra){setExtraName("");setExtraArea("");}else{setFirstName("");setFirstArea("");}}
+    setFirstStatus(extra?"追加田块已登记并回读；边界修改仍需独立权限。":"田块已登记，独立读取权限已核验。");
+    if(extra){setExtraName("");setExtraArea("");}else{setFirstName("");setFirstArea("");setFirstFieldReady(saved.field_id);}}
    markFirst("");
   }catch(e){if(alive.current)setFirstStatus(receipt?"田块登记已回执，读取尚未确认；请重新核验目录。":sent?"登记结果尚未确认，请联系管理员核对，不要重复提交。":e instanceof Error?e.message:"暂不可登记");}
   finally{firstWriting.current=false;if(alive.current)setFirstBusy(false);}
@@ -977,6 +978,11 @@ function LandSelection({transport}:{transport:ManagerTransport}){
   </section>}
  {firstPending&&lands&&lands.length>0&&<p>上次登记尚未核实，先核对已授权土地，不要重复提交。 <button type="button" className="customerButton" disabled={firstBusy} onClick={()=>void load()}>核验登记及访问权限</button></p>}
  {firstStatus&&<p role="status">{firstStatus}</p>}
+ {firstFieldReady&&!firstBusy&&!firstPending&&lands?.some(f=>f.field_id===firstFieldReady)&&(farmView==="overview"||farmView==="fields")&&
+  <section className="gxCard" aria-label="首块田登记后的下一步"><h2>接下来，登记田块边界</h2>
+   <p>可在原田块档案绘制或导入边界。保存后，已授权的天气和空间资料才能按这块田读取；没有边界也可以先安排人工巡田。</p>
+   <button type="button" className="customerButton gxPrimaryAction" onClick={()=>enter(firstFieldReady,{panel:"land"})}>打开首块田边界</button>
+  </section>}
  {farmView==="fields"&&<section><details><summary>田块管理说明</summary><p>已授权田块可查看地图及登记边界；有独立更新权限时可绘制或导入边界文件。首次登记须管理员预留，登记后独立核验访问权限，不重复登记已存在田块。</p></details></section>}
  {farmView==="resources"&&<section aria-label="农场资源资产"><h2>田块资源</h2>{field&&lands?.some(f=>f.field_id===field)&&<><FarmResourceRegister key={"shared:"+field} field={field} transport={transport}/><FieldDeviceReadView key={field} field={field} transport={transport}/></>}<section className="r2Connections" aria-label="连接与数据来源"><h3>连接与数据来源</h3>{field&&<SatelliteConnection key={field} field={field} transport={transport} onOpen={()=>{enter(field,{panel:"overview"});requestAnimationFrame(()=>document.getElementById("field-monitor")?.scrollIntoView({block:"start"}));}}/>}<section aria-label="John Deere 数据连接"><strong>John Deere Operations Center</strong><p>未连接 · 最近成功时间未知</p><details><summary>连接说明</summary><p>历史 Sandbox 样本转换已纳入测试候选；未建立当前客户在线连接、田块绑定或事实写入。历史样本不属于所选田块。</p><p>实际连接需取得客户合法 OAuth 及读取范围、外部田块与现有授权田块的精确绑定，以及当前数据使用和展示权限。当前未开放在线连接操作或历史样本客户读面。</p></details></section><button type="button" className="customerButton" disabled={!field} onClick={()=>enter(field,{panel:"data"})}>打开所选田块的资料来源</button>{!field&&<p>请先选择田块。</p>}</section><details><summary>资源范围说明</summary><p>按已授权田块维护资源声明及查看现有计划中的水量约束和预算。农场统一资源归属尚未建立；设备绑定及声明分开。</p></details><details><summary>其他资源与接入情况</summary><div className="r2FormGrid">{[["水源及灌溉","声明档案见上方；实际可用水量未知"],["农机","当前绑定设备档案见上方；实际可用时间未知"],["人员与承包商","人员声明见上方；实际可用时间未知"],["种子、肥料、农药","库存声明见上方；批次与实际可用日期待核对"],["预算及用水约束","已有生产计划可读取和编辑声明"]].map(([name,state])=><div className="r2WorkSummary" key={name}><strong>{name}</strong><p>{state}</p></div>)}</div></details></section>}
  {farmView==="annual"&&<section aria-label="年度生产计划"><p>按年度查看各田块已保存的作物季和计划。</p></section>}

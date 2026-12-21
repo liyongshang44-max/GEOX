@@ -261,8 +261,15 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
  console.log('P18_PHASE=SETUP');
  await page.getByLabel('第一块田名称').fill('TEST_ONLY 田块 A');
  await page.getByLabel('首次田块登记面积').fill('20');
+ await expect(action('打开首块田边界')).toHaveCount(0);
  await action('确认登记第一块田').click();
- await open('TEST_ONLY 田块 A');
+ const firstBoundary=rect('首块田登记后的下一步').getByRole('button',{name:'打开首块田边界',exact:true});
+ await expect(firstBoundary).toBeVisible();
+ if(acceptance){
+  await firstBoundary.click();
+  await expect(rect('田块档案').getByLabel('选择边界文件',{exact:true})).toBeVisible();
+  await page.getByRole('navigation',{name:'计划工作台分区'}).getByRole('button',{name:'总览',exact:true}).click();
+ }else await open('TEST_ONLY 田块 A');
  await expect(setupUI).toBeVisible({timeout:10000}).catch(async e=>{console.log('BODY',await page.locator('body').innerText());throw e;});
  if(!acceptance){
  await setupUI.getByLabel('第二块田名称').fill('TEST_ONLY 田块 B');
