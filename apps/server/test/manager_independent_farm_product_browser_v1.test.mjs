@@ -434,7 +434,14 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
   if(midseason&&!intake)await query(`INSERT INTO public.field_season_index_v1 VALUES($1,$2,$3,'TEST_ONLY existing crop','CORN',$4,$5,'ACTIVE',1,1)`,
     [profile.scope.tenant_id,A,existingSeason,day(-65),day(55)]);
   await page.reload();await open('TEST_ONLY 田块 A');await planTab();
-  if(!intake)await action(midseason?'为已有作物季制定计划':'已确定玉米 · 新建计划季').click();
+  if(!intake&&!midseason)await action('已确定玉米 · 新建计划季').click();
+  if(midseason&&!intake){
+   await page.getByRole('navigation',{name:'计划工作台分区'}).getByRole('button',{name:'总览',exact:true}).click();
+   const openWork=rect('现在可以做什么');
+   await expect(openWork.getByRole('button',{name:'制定玉米生产计划',exact:true})).toHaveCount(0);
+   await openWork.getByRole('button',{name:'使用已登记的在产作物季',exact:true}).click();
+   await expect(page.getByLabel('实际作物季')).toHaveValue(existingSeason);
+  }
   if(intake){
    assert.equal((await query('SELECT count(*)::int AS n FROM public.field_season_index_v1')).rows[0].n,0);
    await page.getByRole('navigation',{name:'计划工作台分区'}).getByRole('button',{name:'总览',exact:true}).click();
@@ -483,6 +490,16 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
   }
   const seasons=()=>query('SELECT season_id,status,start_date::text AS start_date FROM public.field_season_index_v1 WHERE tenant_id=$1 AND field_id=$2',[profile.scope.tenant_id,A]);
   assert.deepEqual((await seasons()).rows,[{season_id:plan.payload.season_id,status:midseason?'ACTIVE':'PLANNED',start_date:midseason?day(-65):day(-1)}]);
+  if(midseason){
+   const nav=page.getByRole('navigation',{name:'计划工作台分区'});
+   await nav.getByRole('button',{name:'总览',exact:true}).click();
+   await expect(page.getByText('本季已登记在产。继续使用原计划和田间记录；登记状态不是科学确认。',{exact:true})).toBeVisible();
+   await expect(rect('耕种前准备计划')).toHaveCount(0);
+   const before=businessWrites.length;
+   await rect('现在可以做什么').getByRole('button',{name:'查看在产田间记录',exact:true}).click();
+   await expect(page.locator('#current-field-daily-work')).toBeFocused();
+   assert.equal(businessWrites.length,before); // Before science capture or creating any work.
+  }
   await planTab();
   const gen=rect('自动生成生产候选方案');
   const generate=gen.getByRole('button',{name:/^(生成|更新)候选生产方案$/});
@@ -524,7 +541,7 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
   const result=basis.basis.manager_production_science?.result;
   assert.equal(result?.results.irrigation.status,'NOT_EVALUATED');
   assert.equal(result?.results.irrigation.candidate_work.length,0);
-  const irrigation=rect('耕种前准备计划').locator('article').filter({has:page.getByText('灌溉方案 · 待评价',{exact:true})});
+  const irrigation=rect(midseason?'在产计划与阶段安排':'耕种前准备计划').locator('article').filter({has:page.getByText('灌溉方案 · 待评价',{exact:true})});
   await irrigation.getByRole('button',{name:'确认候选工作草案',exact:true}).click();
   const schedule=irrigation.getByRole('region',{name:'经理工作安排'});
   await schedule.getByLabel('经理安排开始日期').fill(day(1));
