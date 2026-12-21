@@ -6,7 +6,7 @@ import {ManagerAuthorityErrorV1,type ExternalRefV1,type ManagerAuthorizerV1,type
 
 import {listManagerProgramInputsV1,ProgramHoldV1,type ProgramFactV1} from '../domain/program/manager_field_program_v1.js';
 import {managerOperatingSeasonReaderV1} from '../domain/program/manager_operating_season_reader_v1.js';
-import type {OperatingSeasonV1} from '../domain/program/farm_confirmed_sowing_demand_v1.js';
+import {confirmedSeedBalanceV1,type OperatingSeasonV1} from '../domain/program/farm_confirmed_sowing_demand_v1.js';
 import {sowingEffectiveDemandReaderV1,SowingAdoptionHoldV1} from '../domain/program/manager_sowing_adoption_v1.js';
 
 const id=z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/);
@@ -246,7 +246,8 @@ export function registerManagerIndependentFarmSetupV1(app:FastifyInstance,pool:P
     [a.tenant_id,a.project_id,a.group_id,[cfg.anchor,cfg.second]]);
   const perm=async(action:Action)=>gate(a,action).then(()=>true,()=>false);
   const can_manage_fields=await perm('CONFIRM_FARM_DIRECTORY'), can_register_stock=await perm('REGISTER_SHARED_STOCK');
-  let allocation:{plan_pin:string;required:[number,number];revision:string;warehouse_id:string;lot_id:string;allocated:[number,number];unallocated:number;net:number;valid_until_ms:number;allocation_scope:'TWO_FIELD_FARM'|'AUTHORIZED_MULTI_FIELD'|'EXISTING_COMMITMENTS_ONLY';eligible_additional_fields:(AdditionalDemandRead&{may_move:boolean})[];last_movement:Pick<z.infer<typeof movement>,'from'|'to'|'seeds'>|null}|null=null;
+  type FarmPlanGap={field_count:number;season_start_date:string;season_end_date:string;crop:string;confirmed_required_seeds:number;net_available_seeds:number;gap_seeds:number};
+  let allocation:{farm_plan_gap:FarmPlanGap|null;plan_pin:string;required:[number,number];revision:string;warehouse_id:string;lot_id:string;allocated:[number,number];unallocated:number;net:number;valid_until_ms:number;allocation_scope:'TWO_FIELD_FARM'|'AUTHORIZED_MULTI_FIELD'|'EXISTING_COMMITMENTS_ONLY';eligible_additional_fields:(AdditionalDemandRead&{may_move:boolean})[];last_movement:Pick<z.infer<typeof movement>,'from'|'to'|'seeds'>|null}|null=null;
   if(relation?.value.second_read&&stock){
    try{
     const read=await gate(a,'READ_SHARED_SEED_STOCK'),write=await gate(a,'MOVE_SHARED_SEED_STOCK');
@@ -258,7 +259,11 @@ export function registerManagerIndependentFarmSetupV1(app:FastifyInstance,pool:P
      const allocated=stock.value.allocated??[0,0];
      const last=stock.value.movement;
      const mayShow=(s:string)=>!s.startsWith('FIELD:')||eligible.rows.some(r=>'FIELD:'+r.field_id===s);
-     if(valid_until_ms>Date.now())allocation={plan_pin:eligible.plan_pin,required:pins.required,
+     const balance=eligible.allocation_scope==='EXISTING_COMMITMENTS_ONLY'?null:
+      confirmedSeedBalanceV1([...pins.required,...eligible.eligible.map(f=>f.proof.count)].reduce((sum,n)=>sum+n,0),stock.value.net_available_seeds);
+     const farm_plan_gap=balance?{...balance,field_count:pins.required.length+eligible.eligible.length,
+      season_start_date:pins.period.start_date,season_end_date:pins.period.end_date,crop:pins.period.crop}:null;
+     if(valid_until_ms>Date.now())allocation={farm_plan_gap,plan_pin:eligible.plan_pin,required:pins.required,
       eligible_additional_fields:eligible.rows.map(r=>({...r,may_move:eligible.movable.includes(r.field_id)})),
       allocation_scope:eligible.allocation_scope,valid_until_ms,revision:stock.ref.version,warehouse_id:stock.value.warehouse_id,lot_id:stock.value.lot_id,allocated,
       unallocated:stock.value.net_available_seeds-allocatedTotal(stock.value),net:stock.value.net_available_seeds,last_movement:last&&mayShow(last.from)&&mayShow(last.to)?{from:last.from,to:last.to,seeds:last.seeds}:null};

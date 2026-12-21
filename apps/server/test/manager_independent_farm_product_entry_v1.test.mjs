@@ -280,6 +280,7 @@ for(const scientific of (native?[false]:[false,true]))test('TEST_ONLY from empty
   assert.notEqual(second.fact_id,first.fact_id);
   assert.deepEqual((await readAllocation()).eligible_additional_fields,[{...unknownThird,confirmed_required_seeds:330000}]);
   assert.equal(covered.allocation_scope,'EXISTING_COMMITMENTS_ONLY','a binding does not enable a new move');
+  assert.equal((await readAllocation()).farm_plan_gap,null,'no whole-farm gap without explicit batch coverage');
   // No stock participation can authorize a hidden field, or be inferred from the read grant.
   changeThird(f=>({...f,status:'REVOKED'}));assert.deepEqual((await readAllocation()).eligible_additional_fields,[]);await req('GET',thirdRoute,undefined,403);
   changeThird(f=>({...f,status:'ACTIVE',stock_participation:{...f.stock_participation,status:'REVOKED'}}));
@@ -373,6 +374,8 @@ for(const scientific of (native?[false]:[false,true]))test('TEST_ONLY from empty
   const extraPos='FIELD:'+outsideTwo;
   al=await readAllocation();assert.equal(al.allocation_scope,'AUTHORIZED_MULTI_FIELD');
   assert.deepEqual(al.eligible_additional_fields,[{...unknownThird,confirmed_required_seeds:330000,may_move:true}]);
+  assert.deepEqual(al.farm_plan_gap,{field_count:3,season_start_date:'2041-04-01',season_end_date:'2041-10-31',crop:'CORN',
+   confirmed_required_seeds:3055000,net_available_seeds:750000,gap_seeds:2305000});
   const bumped={...stockArgs,expected_revision:al.revision,farm_revision:readOnly,net_available_seeds:1250000};
   await req('POST',setup+'/stock',bumped);
   al=await readAllocation();
@@ -387,12 +390,14 @@ for(const scientific of (native?[false]:[false,true]))test('TEST_ONLY from empty
   await req('POST',route,move(al,extraPos,'UNALLOCATED',20000));al=await readAllocation();
   assert.equal(al.eligible_additional_fields[0].allocated_seeds,330000);
   assert.equal(al.unallocated,120000);assert.equal(al.net,1250000);
+  assert.deepEqual(al.farm_plan_gap,{field_count:3,season_start_date:'2041-04-01',season_end_date:'2041-10-31',crop:'CORN',
+   confirmed_required_seeds:3055000,net_available_seeds:1250000,gap_seeds:1805000},'reserves must not be deducted a second time');
   await req('POST',setup+'/stock',{...bumped,expected_revision:al.revision,net_available_seeds:1129999},409);
   await req('POST',setup+'/stock',{...bumped,expected_revision:al.revision,lot_id:'WRONG-LOT'},409);
   const alreadyHeld=al.revision;
   changeThird(f=>({...f,stock_participation:{...f.stock_participation,status:'REVOKED'}}));
   al=await readAllocation();assert.equal(al.allocation_scope,'EXISTING_COMMITMENTS_ONLY');
-  assert.equal(al.unallocated,120000);assert.equal(al.last_movement,null);
+  assert.equal(al.unallocated,120000);assert.equal(al.last_movement,null);assert.equal(al.farm_plan_gap,null);
   assert.deepEqual(al.eligible_additional_fields,[]);
   await req('POST',route,move(al,'UNALLOCATED','SECOND',1),409);
   await req('POST',route,move(al,extraPos,'UNALLOCATED',1),409);

@@ -803,6 +803,9 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
    await keeperPage.getByRole('button',{name:'重新读取农场设置',exact:true}).click();
    const target='FIELD:'+thirdField;
    await expect(eligible.getByText('Unbound fixture field：同季同批次已确认 20000 粒；已分配 0 粒',{exact:true})).toBeVisible();
+   const wholeFarmGap=shelf.getByRole('region',{name:'整场同批次计划缺口',exact:true});
+   const gapCopy=new RegExp('已确认需求 2745000 粒；台账净库存 '+amounts.end+' 粒；计划缺口 '+Math.max(0,2745000-amounts.end)+' 粒。');
+   await expect(wholeFarmGap.getByText(gapCopy)).toBeVisible();
    await move('UNALLOCATED',target,50000);
    await move(target,'FIRST',10000);
    await move(target,'UNALLOCATED',20000);
@@ -810,11 +813,15 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
    await keeperPage.getByRole('region',{name:'田块目录'}).getByRole('button',{name:/TEST_ONLY 田块 A/}).click();
    await expect(eligible.getByText('Unbound fixture field：同季同批次已确认 20000 粒；已分配 20000 粒',{exact:true})).toBeVisible();
    await expect(shelf.getByText(/未分配 20000 粒/)).toBeVisible();
+   await expect(wholeFarmGap.getByText(gapCopy)).toBeVisible();
    policy.r2_additional_field_reads[0].stock_participation.status='REVOKED';policy.revision+=1;
    await keeperPage.getByRole('button',{name:'重新读取农场设置',exact:true}).click();
    await expect(eligible).toHaveCount(0);
    await expect(fromPool).toHaveAttribute('disabled','');
    await expect(shelf.getByText(/未分配 20000 粒/)).toBeVisible();
+   await expect(wholeFarmGap).toHaveCount(0);
+   await expect(shelf.getByText('批次覆盖或确认用量不齐，暂不显示整场缺口。',{exact:true})).toBeVisible();
+   console.log('TEST_ONLY_THREE_FIELD_GAP_BROWSER_NO_DOUBLE_RESERVE_AND_REVOKE=PASS');
    console.log('TEST_ONLY_THREE_FIELD_ALLOCATION_BROWSER_PERSIST_AND_REVOKE=PASS');
    return;
   }

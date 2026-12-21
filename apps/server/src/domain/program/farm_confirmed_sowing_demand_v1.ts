@@ -27,6 +27,12 @@ const version=(s:unknown)=>typeof s==='string'&&s.length>0&&s.length<=512&&s.tri
 const ref=(r?:Readonly<ExternalRefV1>|null):r is ExternalRefV1=>!!r&&version(r.issuer)&&version(r.id)&&version(r.version);
 const sameRef=(a?:Readonly<ExternalRefV1>|null,b?:Readonly<ExternalRefV1>|null)=>ref(a)&&ref(b)&&a.issuer===b.issuer&&a.id===b.id&&a.version===b.version;
 const amount=(n:unknown):n is number=>typeof n==='number'&&Number.isSafeInteger(n)&&n>=0;
+// Reused by both the plan comparison and the keeper's batch coverage view.
+ // The caller proves complete scope; these numbers do not represent actual consumption.
+export function confirmedSeedBalanceV1(total:unknown,stock:unknown){
+ if(!amount(total)||!amount(stock))return null;
+ return {confirmed_required_seeds:total,net_available_seeds:stock,gap_seeds:Math.max(0,total-stock)};
+}
 const fieldsEqual=(a:FieldScope,b:FieldScope)=>a.tenant_id===b.tenant_id&&a.project_id===b.project_id&&a.group_id===b.group_id&&a.field_id===b.field_id;
 function sameScope(a:ManagerFarmOperationReadV1,b:ManagerFarmOperationReadV1){
  return a.farm_id===b.farm_id&&sameRef(a.scope_ref,b.scope_ref)&&a.coverage===b.coverage&&a.fields.length===b.fields.length&&
@@ -106,5 +112,5 @@ export async function readFarmConfirmedSowingDemandV1(
   operating_season:anchorPeriod?{start_date:anchorPeriod.start_date,end_date:anchorPeriod.end_date,crop:anchorPeriod.crop}:null,
   season_pins:[...periods.values()].filter(x=>inSeason(x.field_id)),
   season_scope_ref:completePeriods?{issuer:'urn:geox:fop:operating-season',id:scope.farm_id,version:createHash('sha256').update(JSON.stringify([scope.scope_ref,periodSnapshot(periods)])).digest('hex')}:null,
-  farm_confirmed_total_seeds:all?subtotal:null,verified_stock_seeds:stock,verified_stock_ref:stock!==null&&live.stock?{...live.stock.source_ref}:null,current_gap_seeds:stock===null?null:Math.max(0,subtotal-stock)};
+  farm_confirmed_total_seeds:all?subtotal:null,verified_stock_seeds:stock,verified_stock_ref:stock!==null&&live.stock?{...live.stock.source_ref}:null,current_gap_seeds:confirmedSeedBalanceV1(subtotal,stock)?.gap_seeds??null};
 }

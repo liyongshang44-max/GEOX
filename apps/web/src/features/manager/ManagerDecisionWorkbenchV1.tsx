@@ -1011,7 +1011,8 @@ const readIntakeRequest=async<T,>(transport:ManagerTransport,method:"GET"|"POST"
  return x.item as T;
 };
 type StockPosition="UNALLOCATED"|"FIRST"|"SECOND"|`FIELD:${string}`;
-type IndependentAllocationRead={revision:string;plan_pin:string;warehouse_id:string;lot_id:string;net:number;valid_until_ms:number;
+type FarmPlanGap={field_count:number;season_start_date:string;season_end_date:string;crop:string;confirmed_required_seeds:number;net_available_seeds:number;gap_seeds:number};
+type IndependentAllocationRead={farm_plan_gap?:FarmPlanGap|null;revision:string;plan_pin:string;warehouse_id:string;lot_id:string;net:number;valid_until_ms:number;
  required:[number,number];allocated:[number,number];unallocated:number;allocation_scope:"TWO_FIELD_FARM"|"AUTHORIZED_MULTI_FIELD"|"EXISTING_COMMITMENTS_ONLY";eligible_additional_fields?:{field_id:string;name:string;confirmed_required_seeds:number|null;allocated_seeds:number;may_move:boolean}[];last_movement:{from:StockPosition;to:StockPosition;seeds:number}|null};
 type IndependentSetupRead={allocation:IndependentAllocationRead|null;workspace:string;fields:(string|null)[];relation:{revision:string;second_read:boolean;second_initial_write:boolean}|null;
  stock:{revision:string;warehouse_id:string;lot_id:string;net_available_seeds:number;current:boolean}|null;can_manage_fields:boolean;can_register_stock:boolean};
@@ -1125,6 +1126,12 @@ function IndependentFarmSetupCard({field,transport,onChanged}:{field:string;tran
     </fieldset>}
    {snapshot.allocation&&<fieldset disabled={busy}><legend>分配共享种子</legend>
     <p>批次 {snapshot.allocation.lot_id}；库存 {snapshot.allocation.net} 粒；未分配 {snapshot.allocation.unallocated} 粒。</p>
+    {snapshot.allocation.farm_plan_gap?<section aria-label="整场同批次计划缺口">
+     <h4>整场同批次计划缺口</h4>
+     <p>{snapshot.allocation.farm_plan_gap.field_count} 块田 · {cropName(snapshot.allocation.farm_plan_gap.crop)} · {snapshot.allocation.farm_plan_gap.season_start_date} 至 {snapshot.allocation.farm_plan_gap.season_end_date}</p>
+     <p>已确认需求 {snapshot.allocation.farm_plan_gap.confirmed_required_seeds} 粒；台账净库存 {snapshot.allocation.farm_plan_gap.net_available_seeds} 粒；计划缺口 {snapshot.allocation.farm_plan_gap.gap_seeds} 粒。</p>
+     <p>按确认的计划总量与台账净库存对比。不再扣一次预留，不代表实际消耗或尚未播种的用量。</p>
+    </section>:<p>批次覆盖或确认用量不齐，暂不显示整场缺口。</p>}
     {snapshot.allocation.allocation_scope==="EXISTING_COMMITMENTS_ONLY"&&<p>此批次只显示前两块田的既有分配。新增田块尚未纳入，不能把未分配库存继续划给田块。可以释放或调整原有分配。</p>}
     {!!snapshot.allocation.eligible_additional_fields?.length&&<div aria-label="批次已核准田块"><p>下列新增田块已核对批次许可。仅在所有登记田块都获准且用量已确认时开放多田分配。</p>
      <ul>{snapshot.allocation.eligible_additional_fields.map(f=><li key={f.field_id}>{f.name}：{Number.isSafeInteger(f.confirmed_required_seeds)?"同季同批次已确认 "+f.confirmed_required_seeds+" 粒":"同季同批次用量待确认"}；已分配 {f.allocated_seeds} 粒</li>)}</ul></div>}
