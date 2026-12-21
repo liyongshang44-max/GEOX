@@ -141,8 +141,14 @@ test('R2 historical harvest: record, correct, reopen, read on original plan and 
  await upload(csvRow('TEST_ONLY harvest field','2024-10-30'));
  await expect(hist.getByText('表中的田块或作物季与当前选择不一致，未导入。',{exact:true})).toBeVisible();
  const originalCsv=csvRow('TEST_ONLY harvest field');
- await upload(originalCsv);
- await expect(hist.getByText(/CSV 已填入草稿，尚未写入/)).toBeVisible();
+ const bodyLine=b=>b.toString('utf8').split('\r\n')[1];
+ const multiCsv=Buffer.from('\uFEFF'+harvestCsvHeaderV1+'\r\n'+bodyLine(csvRow('not-this-field'))+'\r\n'+bodyLine(originalCsv)+'\r\n');
+ const duplicated=Buffer.from(multiCsv.toString('utf8')+bodyLine(originalCsv)+'\r\n');
+ await upload(duplicated);
+ await expect(hist.getByText(/同一田块和作物季有多条记录/)).toBeVisible();
+ await expect(hist.getByLabel('实际收获重量',{exact:true})).toHaveValue('');
+ await upload(operating?multiCsv:originalCsv);
+ await expect(hist.getByText(operating?/只填入第 3 行草稿，尚未写入/:/CSV 已填入草稿，尚未写入/)).toBeVisible();
  await expect(hist.getByLabel('实际收获商品',{exact:true})).toHaveValue('TEST_ONLY grain, maize');
  await expect(hist.getByLabel('实际收获重量',{exact:true})).toHaveValue('12000');
  await expect(hist.getByLabel('收获含水率 %',{exact:true})).toHaveValue('');
@@ -165,8 +171,16 @@ test('R2 historical harvest: record, correct, reopen, read on original plan and 
  }
  const first=await save();
  const stored=(await query("SELECT record_json->'payload' AS p FROM public.facts WHERE fact_id=$1",[first])).rows[0].p;
- assert.equal(stored.original_sha256,createHash('sha256').update(originalCsv).digest('hex'));
- assert.equal(stored.intent.record.source_kind,'RETAINED_ORIGINAL');
+ if(operating){
+  assert.equal(stored.original_sha256,null);
+  assert.equal(stored.intent.record.original_base64,null);
+  assert.equal(stored.intent.record.source_kind,'MANAGER_TRANSCRIPTION');
+  assert.equal(stored.intent.record.source_ref,'TEST_ONLY harvest.csv · CSV 第 3 行');
+  assert.equal(JSON.stringify(stored).includes('not-this-field'),false);
+ }else{
+  assert.equal(stored.original_sha256,createHash('sha256').update(originalCsv).digest('hex'));
+  assert.equal(stored.intent.record.source_kind,'RETAINED_ORIGINAL');
+ }
  const caption='实收单产（按原记录，未折算含水率）：';
  const current=hist.getByRole('region',{name:'当前保存资料'});
  await expect(current.getByText(caption+'6 t/ha。',{exact:true})).toBeVisible();

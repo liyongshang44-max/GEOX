@@ -1794,9 +1794,16 @@ function SeasonIntakeEditor({field,fieldName,season,kind,programs,transport,dirt
    const bytes=new Uint8Array(await file.arrayBuffer());
    if(!alive.current||document.hidden||ticket!==csvSerial.current)return;
    const row=harvestCsvDraftV1(new TextDecoder("utf-8",{fatal:true}).decode(bytes),{name:fieldName,start:season.start_date,end:season.end_date,today:new Date().toISOString().slice(0,10)});
-   let raw="";for(const byte of bytes)raw+=String.fromCharCode(byte);
-   setDraft(d=>({...d,...row,source_ref:file.name,source_kind:"RETAINED_ORIGINAL"}));setHistoricalOriginal({name:file.name,base64:btoa(raw)});
-   setStatus("CSV 已填入草稿，尚未写入。请核对田块、作物季、数据和单位后再保存。");
+   let sourceRef=file.name;
+   if(row.onlyRecord){let raw="";for(const byte of bytes)raw+=String.fromCharCode(byte);setHistoricalOriginal({name:file.name,base64:btoa(raw)});}
+   else{
+    // Do not copy other fields or seasons into this season's retained evidence.
+    const suffix=" · CSV 第 "+row.rowNumber+" 行";
+    if(sourceRef.length+suffix.length>500)throw Error("CSV 文件名过长，请缩短后重试。");
+    sourceRef+=suffix;setHistoricalOriginal(null);
+   }
+   setDraft(d=>({...d,...row.values,source_ref:sourceRef,source_kind:row.onlyRecord?"RETAINED_ORIGINAL":"MANAGER_TRANSCRIPTION"}));
+   setStatus(row.onlyRecord?"CSV 已填入草稿，尚未写入。请核对田块、作物季、数据和单位后再保存。":"只填入第 "+row.rowNumber+" 行草稿，尚未写入。多行表不会整份保存，请核对后确认。");
   }catch(e){if(alive.current&&ticket===csvSerial.current)setStatus(e instanceof TypeError?"CSV 不是有效的 UTF-8 文本。":intakeError(e));}
   finally{if(alive.current&&ticket===csvSerial.current)setImporting(false);}
  };
@@ -1838,7 +1845,7 @@ function SeasonIntakeEditor({field,fieldName,season,kind,programs,transport,dirt
  {kind==="seed"&&<>{fieldInput("variety_name","品种正式名称","text",true)}{fieldInput("supplier","供应商")}{fieldInput("lot_code","种子批次")}{fieldInput("label_version","标签版本")}{fieldInput("maturity_system","熟期体系")}{fieldInput("maturity_value","熟期值")}</>}
  {kind==="water"&&<>{fieldInput("facility_ref","供水设施名称或原始编号")}{fieldInput("water_source","供水来源","text",true)}{fieldInput("flow_m3_per_h","供水流量 m³/h","number")}{fieldInput("operating_hours_per_day","每日可供水小时","number")}{fieldInput("covered_area_ha","覆盖面积 ha","number")}{fieldInput("valid_from","可供水开始日期","date",true)}{fieldInput("valid_until","可供水结束日期","date",true)}</>}
  {historical&&base.current===null&&!existing&&<section aria-label="迁入既有收获记录">
-  <h4>从 CSV 填入收获资料</h4><p>一次一条，须与当前田块「{fieldName}」和已结束作物季一致。导入只填草稿；核对并点“保存资料”后才记录，不覆盖已有记录。</p>
+  <h4>从 CSV 填入收获资料</h4><p>表中可含多个田块或作物季。系统只填入与当前田块「{fieldName}」及当前已结束作物季唯一匹配的一行；须核对并保存，不覆盖已有记录。多行表只记录文件名和行号，不保存整表。</p>
   <a download="GEOX-历史收获模板.csv" href={"data:text/csv;charset=utf-8,"+encodeURIComponent("\uFEFF"+harvestCsvHeaderV1+"\r\n")}>下载历史收获 CSV 模板</a>
   <label>既有收获 CSV<input type="file" aria-label="既有收获 CSV" accept=".csv,text/csv" disabled={busy||!!pending||importing} onChange={e=>{const file=e.currentTarget.files?.[0];e.currentTarget.value="";void prepareHarvestCsv(file);}}/></label>
  </section>}
