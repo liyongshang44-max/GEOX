@@ -535,7 +535,19 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
   assert.equal(draft.draft.program_fact_id,plan.fact_id);
   assert.equal(draft.draft.planning_only,true);
   assert.equal(draft.draft.production_measure.gross_depth_mm,null);
-  await page.getByRole('navigation',{name:'计划工作台分区'}).getByRole('button',{name:'工作安排',exact:true}).click();
+  const dailyNext=rect('当前计划下一步').getByRole('button',{name:'查看在产田间记录',exact:true});
+  if(midseason){
+   const before=businessWrites.length;
+   await expect(rect('当前计划下一步').getByText(/本季已登记在产.*不必重新安排播种/)).toBeVisible();
+   await dailyNext.click();
+   await expect(page.locator('#current-field-daily-work')).toBeFocused();
+   await expect(rect('田块独立日常工作').getByRole('button',{name:'登记日常工作',exact:true})).toBeVisible();
+   assert.equal(businessWrites.length,before);
+   await expect(rect('日常工作登记')).toHaveCount(0);
+  }else{
+   await expect(dailyNext).toHaveCount(0);
+   await page.getByRole('navigation',{name:'计划工作台分区'}).getByRole('button',{name:'工作安排',exact:true}).click();
+  }
   await rect('田块独立日常工作').getByRole('button',{name:'登记日常工作',exact:true}).click();
   const entry=rect('日常工作登记');
   await entry.getByLabel('工作名称').fill('TEST_ONLY 人工巡田');
@@ -552,7 +564,8 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
   await expect(page.getByLabel('已有经营计划')).toHaveValue(plan.payload.program_id);
   if(intake)await expect(page.getByText(/经理自报生育阶段：TEST_ONLY 开花期.*不是科学确认/)).toBeVisible();
   await expect(rect('已保存生产措施与反馈').getByText('灌溉方案',{exact:true})).toBeVisible();
-  await page.getByRole('navigation',{name:'计划工作台分区'}).getByRole('button',{name:'工作安排',exact:true}).click();
+  if(midseason)await dailyNext.click();
+  else await page.getByRole('navigation',{name:'计划工作台分区'}).getByRole('button',{name:'工作安排',exact:true}).click();
   await expect(rect('田块独立日常工作').getByText('TEST_ONLY 人工巡田',{exact:true})).toBeVisible();
   assert.equal(businessWrites.filter(x=>x.method==='POST'&&x.path.endsWith('/programs')).length,intake?5:1);
   assert.equal(businessWrites.some(x=>x.path.includes('/farm-sowing')||x.path.endsWith('/production-inputs')),false);
