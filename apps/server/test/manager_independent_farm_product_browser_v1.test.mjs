@@ -565,6 +565,23 @@ test('R2 browser empty farm: ordinary controls create, compare, adopt, logout, r
   await expect(detail.getByText('TEST_ONLY 先留存巡田事实，不派作业',{exact:false})).toBeVisible();
   await screen('田检关联原计划灌溉草案-TEST_ONLY.jpg');
   console.log('FARM_ORIGINAL_PLAN_SCOPED_INSPECTION_LINKED_TO_IRRIGATION_DRAFT=PASS');
+  const operatingYear=day(0).slice(0,4),closingVoucherYear=day(12).slice(0,4);
+  const inSeason=rect('生产季内经营记录');
+  await inSeason.getByRole('button',{name:'登记季内经营',exact:true}).click();
+  await inSeason.getByRole('button',{name:'增加经营明细',exact:true}).click();
+  const voucher=inSeason.getByRole('group',{name:'经营明细 1',exact:true});
+  await voucher.getByLabel('记录类型').selectOption('COST');
+  await voucher.getByLabel('业务日期').fill(day(0));
+  await voucher.getByLabel('项目或商品').fill('TEST_ONLY 季内巡检支出');
+  await voucher.getByLabel('凭证编号').fill('TEST_ONLY 季内凭证');
+  await voucher.getByLabel('凭证行号').fill('1');
+  await voucher.getByLabel('凭证金额').fill('20.00');
+  const recorded=apiResponse('POST','/operating-records');
+  await inSeason.getByRole('button',{name:'保存季内经营',exact:true}).click();
+  assert.equal((await recorded).status(),200);
+  await expect(inSeason.getByText('20.00 CNY',{exact:true})).toBeVisible();
+  console.log('BROWSER_IN_SEASON_VOUCHER_SAVED_BEFORE_CLOSE=PASS');
+
 
   policy.revision++;
   policy.r2_historical_production={field_id:A,season_id:plan.payload.season_id,status:'ACTIVE',
@@ -573,6 +590,15 @@ test('R2 browser empty farm: ordinary controls create, compare, adopt, logout, r
    setCase(x){caseInput=x;},revokeCase(){caseAllowed=false;},async advanceClock(future){
     closedClock=future.toISOString();t.mock.timers.enable({apis:['Date'],now:future});await page.clock.setFixedTime(future);science.clear();
    }});
+  const farmAnnual=rect('农场年度经营凭证汇总');
+  await expect(farmAnnual.getByText(operatingYear===closingVoucherYear?'140.25 CNY':'120.25 CNY',{exact:true})).toBeVisible({timeout:15000});
+  await expect(farmAnnual.getByText(operatingYear===closingVoucherYear?'160.40 CNY':'180.40 CNY',{exact:true})).toBeVisible();
+  if(operatingYear!==closingVoucherYear){
+   await page.getByLabel('计划年度').fill(operatingYear);
+   await expect(farmAnnual.getByText('20.00 CNY',{exact:true})).toBeVisible();
+   await expect(farmAnnual.getByText('300.65 CNY',{exact:true})).toHaveCount(0);
+  }
+  console.log('BROWSER_ANNUAL_CARRY_SEASON_VOUCHER_WITH_CLOSED_RECORDS=PASS');
  }
 
  assert.equal(businessWrites.slice(businessStart).filter(x=>x.path.endsWith('/programs')).length,0);

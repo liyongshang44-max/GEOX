@@ -51,8 +51,10 @@ for(const scientific of (native?[false]:[false,true]))test('TEST_ONLY from empty
  const read=()=>policy, profile=customerWorkspaceProfile(policy,subject);
  let keeperEnabled=true,stockRead=true,moveEnabled=true, auth, session='normal-manager-session';
  let sourceGeneration=1, stockVersionProbe=0;
+ const vouchers=new Map();let voucherEnabled=false,postEnabled=false;
  const config={mode:'TEST_ONLY',workspace_name:name,farm_id:'test-farm',anchor:A,second:B,
-  async resolveCapability(a,action){if(!keeper.includes(action)||!keeperEnabled&&action==='REGISTER_SHARED_STOCK'||!stockRead&&action==='READ_SHARED_SEED_STOCK'||!moveEnabled&&action==='MOVE_SHARED_SEED_STOCK')return null;
+  async resolveTrustedUsageVoucher(_a,ref){return voucherEnabled?vouchers.get(ref.id)??null:null;},
+  async resolveCapability(a,action){if((!keeper.includes(action)&&!(action==='POST_SHARED_SEED_CONSUMPTION'&&postEnabled))||!keeperEnabled&&action==='REGISTER_SHARED_STOCK'||!stockRead&&action==='READ_SHARED_SEED_STOCK'||!moveEnabled&&action==='MOVE_SHARED_SEED_STOCK')return null;
    return {action,actor_id:a.actor_id,tenant_id:a.tenant_id,farm_id:'test-farm',anchor:A,second:B,source_ref:{id:'test-keeper',issuer:'fixture',version:'1'},valid_until_ms:Date.now()+30000};}};
  const store=independentFarmSetupReaderV1(pool,config);
  const exists=async f=>(await query('SELECT field_id FROM public.field_index_v1 WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id=$4',
@@ -221,6 +223,54 @@ for(const scientific of (native?[false]:[false,true]))test('TEST_ONLY from empty
   const events=await query("SELECT record_json#>>'{payload,previous}' AS previous FROM public.facts WHERE record_json#>'{payload,value,movement}' IS NOT NULL");
   assert(events.rows.length>=4&&events.rows.length<=5);assert.equal(events.rows.length,new Set(events.rows.map(x=>x.previous)).size);
   assert.equal((await req('GET',a)).item.view.current_gap_seeds,125000);
+  const endpoint=setup+'/stock-consumption';
+  const ref=id=>({issuer:'independently-verified-test-evidence',id,version:'1'});
+  const voucher=(id,seeds)=>({source_ref:ref(id),...profile.scope,farm_id:'test-farm',field_id:A,
+   program_id:planA,program_fact_id:aProgram.fact_id,season_id:'A-2041',warehouse_id:al.warehouse_id,lot_id:al.lot_id,
+   seeds,verified_by_actor_id:'independent-fixture-verifier',valid_until_ms:Date.now()+30000,test_only:true});
+  const request=id=>({expected_revision:al.revision,farm_revision:readOnly,voucher_ref:ref(id)});
+  const usage=voucher('used-1',50000);
+  vouchers.set('used-1',usage);
+  await req('POST',endpoint,request('used-1'),403);
+  postEnabled=true;
+  await req('POST',endpoint,request('used-1'),403);
+  voucherEnabled=true;
+  const invalid=[{...usage,lot_id:'WRONG-BATCH',status:409},{...usage,program_fact_id:'other-plan',status:409},{...usage,field_id:'other-field',status:403}];
+  for(const {status,...bad} of invalid){
+   vouchers.set('used-1',bad);
+   await req('POST',endpoint,request('used-1'),status);
+  }
+  vouchers.set('used-1',usage);
+  const firstRequest=request('used-1');
+  const posted=(await req('POST',endpoint,firstRequest)).item;
+  assert.equal(posted.replayed,false);
+  assert.equal((await req('POST',endpoint,firstRequest)).item.posted_revision,posted.revision);
+  al=await readAllocation();assert.equal(al.net,2550000);assert.deepEqual(al.allocated,[1800000,750000]);
+  vouchers.set('used-1',{...usage,source_ref:{...usage.source_ref,version:'2'}});
+  await req('POST',endpoint,{...firstRequest,voucher_ref:{...usage.source_ref,version:'2'}},409);
+  vouchers.set('used-1',usage);
+  for(const id of ['contend-a','contend-b'])vouchers.set(id,voucher(id,1800000));
+  const postBlocker=native?await pool.connect():null;
+  if(postBlocker){await postBlocker.query('BEGIN');await postBlocker.query('SELECT field_id FROM public.field_index_v1 ORDER BY field_id FOR UPDATE');}
+  const postings=['contend-a','contend-b'].map(id=>app.inject({method:'POST',url:endpoint,
+   headers:{authorization:'Bearer '+session},payload:request(id)}));
+  if(postBlocker){
+   let waiting=0;
+   try{
+    for(let i=0;i<60&&waiting<2;i++){
+     waiting=Number((await pool.query("SELECT count(*) AS n FROM pg_stat_activity WHERE application_name='geox-asset-isolated-allocation-test' AND wait_event_type='Lock' AND query LIKE '%FOR UPDATE%'")).rows[0].n);
+     if(waiting<2)await new Promise(resolve=>setTimeout(resolve,25));
+    }
+   }finally{await postBlocker.query('COMMIT');postBlocker.release();}
+   assert.equal(waiting,2,'both posting calls must wait on the farm lock');
+   console.log('NATIVE_PG_TWO_POSTING_LOCK_WAITERS');
+  }
+  assert.deepEqual((await Promise.all(postings)).map(x=>x.statusCode).sort(),[200,409]);
+  al=await readAllocation();assert.equal(al.net,750000);assert.deepEqual(al.allocated,[0,750000]);
+  assert.equal((await req('POST',endpoint,firstRequest)).item.replayed,true);
+  const postedFacts=await query("SELECT fact_id FROM public.facts WHERE record_json#>'{payload,value,consumption}' IS NOT NULL");
+  assert.equal(postedFacts.rows.length,2);
+
  }
  await req('POST',setup+'/directory',{expected_revision:readOnly,second_read:false,second_initial_write:false});
  assert.equal((await req('GET',base)).fields.length,1);

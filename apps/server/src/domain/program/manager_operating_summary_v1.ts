@@ -30,7 +30,7 @@ export function summarizeOperatingYearsV1(value:RecordedOperationsV1,harvestDate
    return {currency,recorded_cost_minor,recorded_sales_minor,
     recorded_difference_minor:recorded_sales_minor===null||recorded_cost_minor===null?null:recorded_sales_minor-recorded_cost_minor};
   });
-  return {year,totals,consumption:rows.filter(x=>x.kind==="CONSUMPTION"),sales:rows.filter(x=>x.kind==="SALE"),
+  return {year,totals,consumption:rows.filter(x=>x.kind==="CONSUMPTION"),costs:rows.filter(x=>x.kind==="COST"),sales:rows.filter(x=>x.kind==="SALE"),
    harvest_in_year:harvestDate?.startsWith(year+"-")??false,
    semantics:"RECORDED_LINES_ONLY_NOT_NET_PROFIT" as const};
  });

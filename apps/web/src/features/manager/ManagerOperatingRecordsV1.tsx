@@ -7,7 +7,7 @@ type Consumption=Common&{kind:"CONSUMPTION";quantity:number;unit:string};
 type Line=Consumption|Cost|Sale;
 export type OperatingRecords={program_id:string;program_fact_id:string;lines:Line[]};
 export type OperatingYear={year:string;totals:{currency:string;recorded_cost_minor:number|null;recorded_sales_minor:number|null;recorded_difference_minor:number|null}[];
- consumption:Consumption[];sales:Sale[];harvest_in_year:boolean;semantics:"RECORDED_LINES_ONLY_NOT_NET_PROFIT"};
+ consumption:Consumption[];costs?:Cost[];sales:Sale[];harvest_in_year:boolean;semantics:"RECORDED_LINES_ONLY_NOT_NET_PROFIT"};
 type Option={id:string;fact:string;name:string};
 type Draft={kind:Line["kind"];item:string;source_ref:string;line_ref:string;occurred_on:string;quantity:string;unit:string;amount:string;currency:string};
 export type OperatingDraft={plan:string;fact:string;rows:Draft[]};
@@ -20,7 +20,7 @@ export function operatingDraft(v?:OperatingRecords):OperatingDraft{
 export function operatingRecords(value:OperatingDraft):OperatingRecords|undefined{
  if(!value.plan&&!value.rows.length)return undefined;
  if(!value.plan||!value.fact||!value.rows.length)throw Error("请为经营记录选择原生产计划并填写至少一条凭证明细");
- const lines=value.rows.map(row=>{
+ const lines=value.rows.map<Line>(row=>{
   const {kind,occurred_on,quantity,amount,currency}=row;
   const item=row.item.trim(),source_ref=row.source_ref.trim(),line_ref=row.line_ref.trim();
   if(!occurred_on||!item||!source_ref||!line_ref)throw Error("请填写经营明细的日期、商品、凭证和行号");
@@ -37,7 +37,7 @@ export function operatingRecords(value:OperatingDraft):OperatingRecords|undefine
  });
  return {program_id:value.plan,program_fact_id:value.fact,lines};
 }
-export function OperatingRecordEditor({value,onChange,plans,bound,disabled}:{value:OperatingDraft;onChange:(next:OperatingDraft)=>void;plans:Option[];bound?:OperatingRecords;disabled:boolean}){
+export function OperatingRecordEditor({value,onChange,plans,bound,disabled,seasonOpen=false}:{value:OperatingDraft;onChange:(next:OperatingDraft)=>void;plans:Option[];bound?:OperatingRecords;disabled:boolean;seasonOpen?:boolean}){
  const update=(i:number,patch:Partial<Draft>)=>onChange({...value,rows:value.rows.map((r,j)=>i===j?{...r,...patch}:r)});
  if(!plans.length&&!bound&&!value.rows.length)return null;
  return <fieldset disabled={disabled}><legend>录入本季实际经营记录（选填）</legend>
@@ -48,7 +48,7 @@ export function OperatingRecordEditor({value,onChange,plans,bound,disabled}:{val
   }}><option value="">不登记经营明细</option>{bound&&!plans.some(p=>p.id===bound.program_id)&&<option value={bound.program_id}>原绑定计划</option>}
   {plans.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
   {value.rows.map((row,i)=><fieldset key={i}><legend>经营明细 {i+1}</legend>
-   <label>记录类型<select value={row.kind} onChange={e=>update(i,{kind:e.target.value as Draft["kind"],unit:"kg"})}>{Object.entries(kinds).map(([k,n])=><option key={k} value={k}>{n}</option>)}</select></label>
+   <label>记录类型<select value={row.kind} onChange={e=>update(i,{kind:e.target.value as Draft["kind"],unit:"kg"})}>{Object.entries(kinds).filter(([k])=>!seasonOpen||k!=="SALE").map(([k,n])=><option key={k} value={k}>{n}</option>)}</select></label>
    {(["item","occurred_on","source_ref","line_ref"] as const).map((k,j)=><label key={k}>{["项目或商品","业务日期","凭证编号","凭证行号"][j]}<input type={k==="occurred_on"?"date":"text"} value={row[k]} onChange={e=>update(i,{[k]:e.target.value})}/></label>)}
    {row.kind!=="COST"&&<><label>数量<input type="number" min="0" step="any" value={row.quantity} onChange={e=>update(i,{quantity:e.target.value})}/></label><label>单位<select value={row.unit} onChange={e=>update(i,{unit:e.target.value})}>{(row.kind==="SALE"?["kg","t"]:["seed","kg","t","L","m3","h","kWh"]).map(k=><option key={k}>{k}</option>)}</select></label></>}
    {row.kind!=="CONSUMPTION"&&<><label>凭证金额<input inputMode="decimal" value={row.amount} onChange={e=>update(i,{amount:e.target.value})}/></label><label>币种<select value={row.currency} onChange={e=>update(i,{currency:e.target.value})}>{["CNY","EUR","USD","GBP"].map(k=><option key={k}>{k}</option>)}</select></label></>}
@@ -66,4 +66,32 @@ export function OperatingYearSummary({rows}:{rows:OperatingYear[]}){
    {!!r.sales.length&&<ul aria-label="销售重量及凭证">{r.sales.map(x=><li key={JSON.stringify([x.source_ref,x.line_ref])}>{x.item} · {x.quantity} {x.unit} · {x.occurred_on} · {x.source_ref}/{x.line_ref}</li>)}</ul>}
   </section>)}
  </div>;
+}
+
+// Each array is one authorized field/season; streams may overlap during close.
+export function farmOperatingSubtotal(year:string,groups:readonly (readonly OperatingYear[])[]){
+ const amounts=new Map<string,{cost:number|null;sales:number|null}>();let conflicted=0;
+ for(const rows of groups){
+  const seen=new Map<string,Cost|Sale>();let conflict=false;
+  for(const r of rows.filter(x=>x.year===year)){
+   if(!Array.isArray(r.costs)||!Array.isArray(r.sales)){conflict=true;break;}
+   for(const x of [...r.costs,...r.sales]){
+    if(!x.occurred_on.startsWith(year+"-")||!Number.isSafeInteger(x.amount_minor)||x.amount_minor<0){conflict=true;break;}
+    const key=JSON.stringify([x.kind,x.source_ref,x.line_ref]);
+    const old=seen.get(key);
+    if(old&&[old.item,old.occurred_on,old.currency,old.amount_minor,old.kind==="SALE"?old.quantity:null,old.kind==="SALE"?old.unit:null].some((v,i)=>v!==[x.item,x.occurred_on,x.currency,x.amount_minor,x.kind==="SALE"?x.quantity:null,x.kind==="SALE"?x.unit:null][i])){conflict=true;break;}
+    seen.set(key,x);
+   }
+   if(conflict)break;
+  }
+  if(conflict){conflicted++;continue;}
+  for(const x of seen.values()){
+   const r=amounts.get(x.currency)??{cost:null,sales:null},k=x.kind==="COST"?"cost":"sales";
+   const next=(r[k]??0)+x.amount_minor;if(!Number.isSafeInteger(next))throw Error("金额超出汇总范围");
+   r[k]=next;amounts.set(x.currency,r);
+  }
+ }
+ return {conflicted,totals:[...amounts].sort(([a],[b])=>a.localeCompare(b)).map(([currency,r])=>({
+  currency,recorded_cost_minor:r.cost,recorded_sales_minor:r.sales,recorded_difference_minor:r.cost===null||r.sales===null?null:r.sales-r.cost
+ }))};
 }

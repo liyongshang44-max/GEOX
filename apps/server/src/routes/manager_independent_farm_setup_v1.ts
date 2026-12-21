@@ -20,15 +20,24 @@ const allocations=z.tuple([quantity,quantity]);
 const movement=z.object({expected_revision:id,farm_revision:id,plan_pin:id,warehouse_id:id,lot_id:id,
  from:z.enum(['UNALLOCATED','FIRST','SECOND']),to:z.enum(['UNALLOCATED','FIRST','SECOND']),seeds:quantity.positive()}).strict()
  .refine(x=>x.from!==x.to);
-const stockFact=stockInput.omit({expected_revision:true}).extend({allocated:allocations.optional(),movement:movement.optional()})
+const externalRef=z.object({issuer:z.string().min(1).max(512),id,version:id}).strict();
+const consumptionInput=z.object({expected_revision:id,farm_revision:id,voucher_ref:externalRef}).strict();
+const usageVoucher=z.object({source_ref:externalRef,tenant_id:id,project_id:id,group_id:id,farm_id:id,
+ field_id:id,program_id:id,program_fact_id:id,season_id:id,warehouse_id:id,lot_id:id,seeds:quantity.positive(),
+ verified_by_actor_id:id,valid_until_ms:z.number().int().safe(),test_only:z.literal(true)}).strict();
+type UsageVoucher=z.infer<typeof usageVoucher>;
+const stockFact=stockInput.omit({expected_revision:true}).extend({allocated:allocations.optional(),movement:movement.optional(),consumption:usageVoucher.optional()})
  .refine(x=>!x.allocated||x.allocated[0]<=x.net_available_seeds-x.allocated[1]);
-type Action='READ_SETUP'|'CONFIRM_FARM_DIRECTORY'|'REGISTER_SHARED_STOCK'|'READ_SHARED_SEED_STOCK'|'MOVE_SHARED_SEED_STOCK';
+type Action='READ_SETUP'|'CONFIRM_FARM_DIRECTORY'|'REGISTER_SHARED_STOCK'|'READ_SHARED_SEED_STOCK'|'MOVE_SHARED_SEED_STOCK'|'POST_SHARED_SEED_CONSUMPTION';
 export type FarmSetupCapabilityV1={action:Action;actor_id:string;tenant_id:string;farm_id:string;anchor:string;second:string;source_ref:ExternalRefV1;valid_until_ms:number};
 export type ManagerIndependentFarmSetupV1={
  mode:'TEST_ONLY';workspace_name:'GEOX Independent Test Farm';
  farm_id:string;anchor:string;second:string;
  // Explicit per-action grant from local Owner governance; a land grant does not confer these actions.
  resolveCapability(a:ManagerAuthorityV1,action:Action):Promise<FarmSetupCapabilityV1|null>;
+ // Injected only by an independently authorized TEST_ONLY custody composition.
+ // Never read voucher amounts, plan bindings, or trust flags from an HTTP body.
+ resolveTrustedUsageVoucher?(a:ManagerAuthorityV1,ref:ExternalRefV1):Promise<unknown>;
 };
 type Ownership={second_read:boolean;second_initial_write:boolean};
 type Stock=z.infer<typeof stockFact>;
@@ -99,7 +108,7 @@ export function registerManagerIndependentFarmSetupV1(app:FastifyInstance,pool:P
    await c.query(action==='READ_SETUP'?'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY':'BEGIN');
    let finalMoveCheck:(()=>Promise<void>)|undefined;
    const item=await fn(c,a,check,bearer,f=>{finalMoveCheck=f;});await check();
-   if(action==='MOVE_SHARED_SEED_STOCK')await finalMoveCheck?.();
+   if(action==='MOVE_SHARED_SEED_STOCK'||action==='POST_SHARED_SEED_CONSUMPTION')await finalMoveCheck?.();
    await c.query('COMMIT');
    return reply.send({ok:true,test_only:true,production_eligible:false,action_authority:false,item});
   }catch(e){
@@ -219,6 +228,62 @@ export function registerManagerIndependentFarmSetupV1(app:FastifyInstance,pool:P
    if(!live.every((g,i)=>refSame(g.grant_source_ref,guards[i].grant_source_ref)))throw denied();
   };
   setFinalCheck(recheck);
-  return save(c,a,'STOCK',b.expected_revision,{...stock.value,farm_revision:b.farm_revision,allocated:amount,movement:b},recheck);
+  const {consumption:_consumption,...previous}=stock.value;
+  return save(c,a,'STOCK',b.expected_revision,{...previous,farm_revision:b.farm_revision,allocated:amount,movement:b},recheck);
+ }));
+ if(cfg.resolveTrustedUsageVoucher)app.post(path+'/stock-consumption',{bodyLimit:2048},(req,reply)=>invoke(req,reply,'POST_SHARED_SEED_CONSUMPTION',async(c,a,check,bearer,setFinalCheck)=>{
+  const b=consumptionInput.parse(req.body);
+  await lockFarm(c,a);
+  const readVoucher=async()=>{
+   const v=usageVoucher.safeParse(await cfg.resolveTrustedUsageVoucher!(a,b.voucher_ref));
+   if(!v.success)throw denied();
+   const x=v.data;
+   if(!refSame(x.source_ref,b.voucher_ref)||x.valid_until_ms<=Date.now()||x.verified_by_actor_id===a.actor_id||
+     x.tenant_id!==a.tenant_id||x.project_id!==a.project_id||x.group_id!==a.group_id||
+     x.farm_id!==cfg.farm_id||![cfg.anchor,cfg.second].includes(x.field_id))throw denied();
+   return x;
+  };
+  const voucher=await readVoucher();
+  const relation=await find<Ownership>(c,a,cfg,'RELATION'),stock=await find<Stock>(c,a,cfg,'STOCK');
+  if(!relation?.value.second_read||!stock||relation.ref.version!==b.farm_revision)throw new Hold(409,'FARM_STOCK_RELOAD_REQUIRED');
+  const checkPlan=async()=>{
+   const g=await authority.authorize(bearer,voucher.field_id,'READ_FIELD_PROGRAM');
+   authority.assertCurrent(g,voucher.field_id,'READ_FIELD_PROGRAM');
+   if(g.field_id!==voucher.field_id||g.actor_id!==a.actor_id||g.credential_ref!==a.credential_ref||
+      g.tenant_id!==a.tenant_id||g.project_id!==a.project_id||g.group_id!==a.group_id)throw denied();
+   const {programs}=await listManagerProgramInputsV1(c,g);
+   if(!programs.some(p=>p.fact_id===voucher.program_fact_id&&p.payload.program_id===voucher.program_id&&p.payload.season_id===voucher.season_id))
+    throw new Hold(409,'FARM_STOCK_VOUCHER_PLAN_CHANGED');
+   return g.grant_source_ref;
+  };
+  const planGrant=await checkPlan();
+  const recheck=async()=>{
+   await check();
+   if(hash(await readVoucher())!==hash(voucher)||!refSame(planGrant,await checkPlan()))throw denied();
+  };
+  setFinalCheck(recheck);
+  const past=await c.query(`SELECT fact_id,record_json#>'{payload,value,consumption}' AS voucher
+   FROM public.facts WHERE source=$1 AND record_json->>'type'='manager_independent_farm_setup_v1'
+   AND record_json#>>'{payload,tenant_id}'=$2 AND record_json#>>'{payload,project_id}'=$3 AND record_json#>>'{payload,group_id}'=$4
+   AND record_json#>>'{payload,farm_id}'=$5 AND record_json#>>'{payload,anchor}'=$6 AND record_json#>>'{payload,second}'=$7
+   AND record_json#>>'{payload,kind}'='STOCK'
+   AND record_json#>>'{payload,value,consumption,source_ref,issuer}'=$8
+   AND record_json#>>'{payload,value,consumption,source_ref,id}'=$9 LIMIT 2`,[source,...scoped(a,cfg),voucher.source_ref.issuer,voucher.source_ref.id]);
+  if(past.rows.length){
+   if(past.rows.length!==1||hash(usageVoucher.parse(past.rows[0].voucher))!==hash(voucher))
+    throw new Hold(409,'FARM_STOCK_VOUCHER_CONFLICT');
+   return {revision:stock.ref.version,posted_revision:past.rows[0].fact_id,replayed:true};
+  }
+  if(stock.ref.version!==b.expected_revision||stock.value.warehouse_id!==voucher.warehouse_id||stock.value.lot_id!==voucher.lot_id)
+   throw new Hold(409,'FARM_STOCK_RELOAD_REQUIRED');
+  const allocated:[number,number]=[...(stock.value.allocated??[0,0])];
+  const index=voucher.field_id===cfg.anchor?0:1;
+  if(voucher.seeds>allocated[index]||voucher.seeds>stock.value.net_available_seeds)
+   throw new Hold(409,'FARM_STOCK_AVAILABLE_BALANCE_CHANGED');
+  allocated[index]-=voucher.seeds;
+  const {movement:_movement,consumption:_consumption,...previous}=stock.value;
+  const out=await save(c,a,'STOCK',b.expected_revision,{...previous,allocated,farm_revision:b.farm_revision,
+   net_available_seeds:stock.value.net_available_seeds-voucher.seeds,consumption:voucher},recheck);
+  return {...out,posted_revision:out.revision,replayed:false};
  }));
 }

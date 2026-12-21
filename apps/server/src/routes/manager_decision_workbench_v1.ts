@@ -49,6 +49,7 @@ export function currentSowingWindows(result:unknown,scope:Record<string,string>,
   Date.parse(w.end)-cutoff<=72*3600000&&w.start.slice(0,10)>=start&&w.end.slice(0,10)<=end).sort((a,b)=>a.start.localeCompare(b.start));
 }
 const prefix="/api/v1/manager/fields/:field_id";
+import {readSeasonOperatingV1,saveSeasonOperatingV1} from "../domain/program/manager_season_operating_v1.js";
 import {closeManagerSeasonForRecordsV1,readHistoricalProductionV1,saveHistoricalProductionV1} from "../domain/program/manager_historical_production_v1.js";
 import {readManagerSeasonProductionInputsV1,readManagerSelectedArchiveV1,readManagerPlanSharedResourcesV1} from "./manager_production_inputs_v1.js";
 // Byte-identical ADR #240 355d4047, source blob 55bc7781.
@@ -533,6 +534,13 @@ readProductionEvidence:async(a,p,cutoff,selection,mode)=>{
    const check=()=>{if(sources?.historicalProductionAllowed?.(a,season)!==true)throw new ManagerAuthorityErrorV1(403,"HISTORICAL_PRODUCTION_SCOPE_DENIED");};
    current();check();addCheck(check);return season;
  };
+ if(farmSetupAnchor){
+ app.get(prefix+"/programs/:program_id/operating-records",(req,reply)=>run(req,reply,"READ_FIELD_PROGRAM",(c,a)=>{
+  if(Object.keys((req.query??{}) as object).length)throw new ProgramHoldV1(400,"QUERY_INVALID");
+  return readSeasonOperatingV1(c,a,(req.params as {program_id:string}).program_id);
+ }));
+ app.post(prefix+"/programs/:program_id/operating-records",{bodyLimit:40000},(req,reply)=>run(req,reply,"WRITE_FIELD_PROGRAM",(c,a,check)=>saveSeasonOperatingV1(c,a,(req.params as {program_id:string}).program_id,req.body,check)));
+ }
  app.get(prefix+"/historical-production/:season_id",(req,reply)=>run(req,reply,"READ_HISTORICAL_PRODUCTION",(c,a,current,addCheck)=>readHistoricalProductionV1(c,a,historical(req,a,current,addCheck))));
  app.post(prefix+"/historical-production/:season_id/close",{bodyLimit:2048},(req,reply)=>run(req,reply,"CLOSE_PRODUCTION_SEASON",async(c,a,current,addCheck)=>{
    const season=historical(req,a,current,addCheck),token=/^Bearer ([^\s]+)$/i.exec(String(req.headers.authorization??""))?.[1];
