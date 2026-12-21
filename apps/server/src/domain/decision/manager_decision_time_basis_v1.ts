@@ -45,10 +45,17 @@ export type ManagerProductionEvidenceSelectionV1=z.infer<typeof managerProductio
 export type ManagerWeatherTraceV1={
  source:"OPEN_METEO_FORECAST_GRID";semantics:"MODEL_GRID_ESTIMATES_NOT_FIELD_OBSERVATIONS";
  field_id:string;season_id:string;program_fact_id:string;boundary_version:string;boundary_sha256:string;
- retrieved_at:string;from_utc:string;until_utc:string;result_sha256:string;
+ retrieved_at:string;from_utc:string;until_utc:string;result_sha256:string;source_selection_sha256?:string;source_valid_until?:string;
  season_overlap:"OVERLAP"|"OUTSIDE"|"UNKNOWN";action_authority:false;
 };
+export type ManagerSatelliteTraceV1={
+ source:"CDSE_SENTINEL_2_L2A";field_id:string;season_id:string;program_fact_id:string;
+ boundary_version:string;boundary_sha256:string;receipt_sha256s:string[];source_selection_sha256?:string;
+ rows:{scene_id:string;sensing_time_utc:string;status:string;statistics_sha256:string}[];
+ season_overlap:"OVERLAP"|"OUTSIDE"|"UNKNOWN";scientific_qualification:"NOT_ESTABLISHED";action_authority:false;
+};
 export type ManagerBasisSourcesV1={
+ satelliteTrace?:(a:ManagerAuthorityV1,p:ProgramFactV1)=>Promise<ManagerSatelliteTraceV1|null>;
  weatherTrace?:(a:ManagerAuthorityV1,p:ProgramFactV1)=>Promise<ManagerWeatherTraceV1|null>;
  // Existing trusted source composition only; absent means no qualified inputs.
  readProductionScienceInputs?:ProductionScienceReaderV1;
@@ -186,6 +193,7 @@ export async function previewManagerProductionScienceV1(c:PoolClient,a:ManagerAu
       const seeds=reviewedSowingSeedDemandV1(x.measure,x.details,(result.result.results as Record<string,unknown>)[String(x.source)]);
       return {candidate_id:x.candidate_id,measure:x.measure,...(seeds!==undefined?{seed_requirement_seeds:seeds}:{}),action_authority:false as const};
     }),
+    irrigation_method_comparison:result.result.results.irrigation?.method_comparison??null,
     results:Object.fromEntries(Object.entries(result.result.results).map(([name,value]:[string,any])=>[name,{status:value?.status??"NOT_EVALUATED",reason:value?.reason??null,reasons:Array.isArray(value?.reasons)?value.reasons.filter((v:unknown)=>typeof v==="string"):[],missing_inputs:value?.missing_inputs??[]}])) ,
     test_only:true as const,production_eligible:false as const,action_authority:false as const,persisted:false as const};
 }
@@ -214,6 +222,7 @@ export async function captureManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAu
   const soilReport=loaded?.metadata??(soil?await soil.read(soil.selection,true):undefined);
   const soilDiagnosis=loaded?await evaluateSoilDiagnosis(a,program,loaded,config):undefined;
   const weather=await config?.weatherTrace?.(a,program);
+  const satellite=await config?.satelliteTrace?.(a,program);
   const completedClock=await c.query("SELECT clock_timestamp() AS now");
   decisionTime=new Date(completedClock.rows[0].now).toISOString();
   assertRegionalSoilContextTime(productionScience?.regional_soil_context,decisionTime);
@@ -239,6 +248,7 @@ export async function captureManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAu
     declared_target_total_kg:plannedArea!==null&&targetYield!==null?plannedArea*targetYield:null,
     semantics:"EXACT_SAVED_MANAGER_PROGRAM_FACT_NOT_CANONICAL_CONTEXT" as const,
   };
+  const hasCurrentWeatherLease=(w:ManagerWeatherTraceV1)=>!w.source_valid_until||Date.parse(w.source_valid_until)>Date.parse(decisionTime);
   const sourceMarkers=[
     ...(trace?["EXACT_SOURCE_TRACE_PARTIAL_NOT_DECISION_QUALIFIED"]:[]),
     ...(soilReport?["MANAGER_CONFIRMED_SOIL_REPORT_TRACE_ONLY"]:[]),
@@ -248,7 +258,8 @@ export async function captureManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAu
     "NO_HISTORICAL_REPLAY","NO_ACTION_AUTHORITY",
   ];
   const basis={
-    ...(weather&&Date.parse(weather.retrieved_at)<=Date.parse(decisionTime)&&Date.parse(weather.until_utc)>Date.parse(decisionTime)?{weather_reference:weather}:{}),
+    ...(satellite?{satellite_reference:satellite}:{}),
+    ...(weather&&Date.parse(weather.retrieved_at)<=Date.parse(decisionTime)&&Date.parse(weather.until_utc)>Date.parse(decisionTime)&&hasCurrentWeatherLease(weather)?{weather_reference:weather}:{}),
     status:"PARTIAL" as const, decision_time:decisionTime,evidence_cutoff:decisionTime,
     program_id:program.payload.program_id,program_fact_id:program.fact_id,program_fact_occurred_at:program.occurred_at,
     program_source_hash:null,program_revision:program.payload.revision??null,
@@ -408,9 +419,11 @@ export async function readManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAutho
   }
   // Read the persisted snapshot itself, not a current Program/State/Forecast.
   // Never replace a captured reference with a different or newly available forecast.
-  const {weather_reference:priorWeather,...stored}=basis;
+  const {weather_reference:priorWeather,satellite_reference:priorSatellite,...stored}=basis;
   const liveWeather=priorWeather?await config?.weatherTrace?.(a,exactProgram):null;
-  const weatherReadback=!priorWeather?{}:liveWeather&&digest(priorWeather)===digest(liveWeather)&&Date.parse(liveWeather.retrieved_at)<=Date.parse(basis.decision_time)
+  const weatherReadback=!priorWeather?{}:liveWeather&&digest(priorWeather)===digest(liveWeather)&&Date.parse(liveWeather.retrieved_at)<=Date.parse(basis.decision_time)&&(!liveWeather.source_valid_until||Date.parse(liveWeather.source_valid_until)>Date.now())
     ?{weather_reference:liveWeather}:{weather_reference_status:"UNAVAILABLE_OR_CHANGED"};
-  return {fact_id:String(row.fact_id),snapshot,basis:{...stored,...weatherReadback,manager_program_snapshot:managerProgramSnapshot,...(nminHistoricalOnly?{manager_nmin_historical_only:true as const}:{})}};
+  const liveSatellite=priorSatellite?await config?.satelliteTrace?.(a,exactProgram):null;
+  const satelliteReadback=!priorSatellite?{}:liveSatellite&&digest(priorSatellite)===digest(liveSatellite)?{satellite_reference:liveSatellite}:{satellite_reference_status:"UNAVAILABLE_OR_CHANGED"};
+  return {fact_id:String(row.fact_id),snapshot,basis:{...stored,...weatherReadback,...satelliteReadback,manager_program_snapshot:managerProgramSnapshot,...(nminHistoricalOnly?{manager_nmin_historical_only:true as const}:{})}};
 }

@@ -1,0 +1,93 @@
+// Optional route admission for the existing TEST_ONLY customer-local gateway only.
+// Route reachability is not administrator, original-retention, or scientific-use authority.
+import {isDeepStrictEqual} from 'node:util';
+
+const ns='/api/v1/manager/customer-adr-sources';
+const slotPattern=/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
+const fieldPattern=/^field_customer_[a-f0-9]{32}$/;
+const approvalPattern=/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
+const strictTime=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/;
+const sameKeys=(v,keys)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
+const date=v=>typeof v==='string'&&strictTime.test(v)&&Number.isFinite(Date.parse(v))?Date.parse(v):NaN;
+
+function validEdge(edge,field){
+ return sameKeys(edge,['mode','field_id','route_approval_ref','valid_until','slots'])&&edge.mode==='TEST_ONLY'&&fieldPattern.test(field)&&edge.field_id===field
+  &&typeof edge.route_approval_ref==='string'&&approvalPattern.test(edge.route_approval_ref)&&Number.isFinite(date(edge.valid_until))
+  &&Array.isArray(edge.slots)&&edge.slots.length>0&&edge.slots.length<=16&&new Set(edge.slots).size===edge.slots.length&&edge.slots.every(x=>typeof x==='string'&&slotPattern.test(x));
+}
+
+export function validateCustomerAdrGatewayEdge(edge,field){
+ if(!validEdge(edge,field))throw Error('CUSTOMER_ADR_GATEWAY_TEST_ONLY_BINDING_INVALID');
+ return Object.freeze({...edge,slots:Object.freeze([...edge.slots])});
+}
+
+// The config extractor is shared by the gateway preparation and local manager composition.
+// The owner-provided workspace approval cannot silently substitute for a route opt-in.
+export function customerAdrLocalGatewayBinding(config,profile,policy,clock=Date.now){
+ const configured=config?.r2CustomerAdrSourceGateway;
+ if(configured===undefined)return null;
+ if(config?.customerWorkspace!=='TEST_ONLY'||config?.r2DecisionWorkbench!=='TEST_ONLY'||config?.writeAdmitted!==true||!profile||profile.subject!==config.subject
+   ||policy?.subject!==config.subject||policy.status!=='ACTIVE'||!validEdge(configured,profile.field_id)
+   ||configured.route_approval_ref===policy.approval_ref||date(configured.valid_until)>date(policy.expires_at)
+   ||!Number.isFinite(date(policy.expires_at))||!Number.isFinite(clock())||date(configured.valid_until)<=clock())throw Error('CUSTOMER_ADR_GATEWAY_TEST_ONLY_BINDING_INVALID');
+ return validateCustomerAdrGatewayEdge(configured,profile.field_id);
+}
+
+export function customerAdrSourceGatewayRoute(method,path,edge,clock=Date.now){
+ if(edge===null||!validEdge(edge,edge?.field_id)||date(edge.valid_until)<=clock()||!Number.isFinite(clock())||typeof path!=='string')return false;
+ if(path===ns+'/admission')return method==='GET';
+ const base=ns+'/originals/';
+ if(method!=='GET'&&method!=='POST'||!path.startsWith(base))return false;
+ const slot=path.slice(base.length);
+ return slotPattern.test(slot)&&edge.slots.includes(slot);
+}
+
+// No caller input becomes an organization, tenant, membership, or grant. The
+// separately supplied resolver/transaction ports are mandatory and must still
+// enforce native material admission independently of this route edge.
+export function composeCustomerAdrLocalAdmission({binding,profile,readCurrentBinding,backend,clock=Date.now}={}){
+ if(!binding)return undefined;
+ if(!profile||binding.field_id!==profile.field_id||typeof readCurrentBinding!=='function'||backend?.mode!=='TEST_ONLY'
+  ||typeof backend.resolveGrant!=='function'||typeof backend.uploadOriginal!=='function'||typeof backend.readOriginal!=='function')throw Error('CUSTOMER_ADR_TEST_ONLY_NATIVE_BACKEND_REQUIRED');
+ const grantCheck=(a,g)=>a&&a.issuer===profile.tenantRef.issuer&&a.principal_kind==='HUMAN'&&a.membership_status==='ACTIVE'
+  &&isDeepStrictEqual(a.canonical_tenant_ref,profile.tenantRef)&&isDeepStrictEqual(a.membership_ref,profile.membershipRef)
+  &&g?.subject===a.subject&&g.organization_id===profile.organizationRef.id&&g.tenant_id===profile.scope.tenant_id
+  &&g.source_ref?.id!==binding.route_approval_ref;
+ const active=()=>{try{return isDeepStrictEqual(binding,readCurrentBinding())&&date(binding.valid_until)>clock();}catch{return false;}};
+ const method=(port,action)=>(async input=>{
+  const denied=()=>Object.assign(Error('CUSTOMER_SOURCE_SELECTION_DENIED'),{code:'CUSTOMER_SOURCE_SELECTION_DENIED'});
+  const assertCurrent=async()=>{
+   if(!active()||input.grant?.action!==action||input.grant.organization_id!==profile.organizationRef.id||input.grant.tenant_id!==profile.scope.tenant_id
+    ||!customerAdrSourceGatewayRoute(action==='INTAKE_ORIGINAL'?'POST':'GET',ns+'/originals/'+input.slotId,binding,clock))throw denied();
+   await input.assertCurrent();
+   if(!active())throw denied();
+  };
+  await assertCurrent();return backend[port]({...input,assertCurrent});
+ });
+ return Object.freeze({mode:'TEST_ONLY',async resolveGrant({assertion,action}){
+  if(!active())return null;
+  const grant=await backend.resolveGrant({assertion,action});
+  return active()&&grantCheck(assertion,grant)?grant:null;
+ },uploadOriginal:method('uploadOriginal','INTAKE_ORIGINAL'),readOriginal:method('readOriginal','READ_ORIGINAL')});
+}
+
+// Composition seam for the existing Manager launch lifecycle. An executable
+// host must supply the native provider directly; no path/URL loaded from cfg
+// and no caller-supplied fallback. The route edge and provider are all-or-none.
+export function prepareCustomerAdrManagerEntry({config,profile,readPolicy,backend,clock=Date.now}={}){
+ const optedIn=config?.r2CustomerAdrSourceGateway!==undefined;
+ if(!optedIn){
+  if(backend!==undefined)throw Error('CUSTOMER_ADR_MANAGER_ENTRY_OPT_IN_REQUIRED');
+  return Object.freeze({routeAllowed:()=>false,customerAdrSources:undefined});
+ }
+ if(typeof readPolicy!=='function')throw Error('CUSTOMER_ADR_MANAGER_ENTRY_POLICY_REQUIRED');
+ const readCurrentBinding=()=>customerAdrLocalGatewayBinding(config,profile,readPolicy(),clock);
+ const binding=readCurrentBinding();
+ const customerAdrSources=composeCustomerAdrLocalAdmission({binding,profile,readCurrentBinding,backend,clock});
+ return Object.freeze({
+  routeAllowed(method,path){
+   try{return isDeepStrictEqual(binding,readCurrentBinding())&&customerAdrSourceGatewayRoute(method,path,binding,clock);}
+   catch{return false;}
+  },customerAdrSources
+ });
+}

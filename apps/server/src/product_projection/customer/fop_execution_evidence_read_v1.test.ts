@@ -13,3 +13,24 @@ test('no queue does not imply non-execution',async()=>{const r=await projectFopE
 test('reject wrong task, scope, outbox and unverified queue receipt',async()=>{for(const q of [{...queue,act_task_id:'other'},{...queue,tenant_id:'other'},{...queue,outbox_fact_id:'other'},{...queue,receipt_fact_id:'other'}])await assert.rejects(projectFopExecutionEvidenceReadV1(input(),q,lookup,at));await assert.rejects(projectFopExecutionEvidenceReadV1(input(),queue,async id=>id==='publish'?fact(id,'ao_act_downlink_published_v1',{act_task_id:'task',outbox_fact_id:'other'}):lookup(id),at));});
 test('reject stale case provenance and private TEST_ONLY source',async()=>{const a=input();a.facts[2].payload.business_case_source={case_ref:{...ref,version:1}};await assert.rejects(projectFopExecutionEvidenceReadV1(a,queue,lookup,at));const b=input();b.facts[2].payload.source='FOP_P16_BUSINESS_DECISION_TEST_ONLY';await assert.rejects(projectFopExecutionEvidenceReadV1(b,queue,lookup,at));});
 test('only existing verified receipt and acceptance may be displayed',async()=>{const a=input();Object.assign(a.link_candidates[0],{receipt_fact_id:'receipt',as_executed_fact_id:'as',acceptance_fact_id:'acceptance'});a.facts.push(fact('receipt','ao_act_receipt_v0',{act_task_id:'task',source_lane:'FORMAL_OPERATION'}),fact('as','as_executed_record_v1',{task_id:'task',receipt_id:'receipt',as_executed_id:'as-id'}),fact('acceptance','acceptance_result_v1',{task_id:'task',operation_plan_id:'plan',receipt_id:'receipt',as_executed_id:'as-id',verdict:'PASS',source_lane:'FORMAL_OPERATION'}));const r=await projectFopExecutionEvidenceReadV1(a,{...queue,receipt_fact_id:'receipt',state:'SUCCEEDED'},lookup,at);assert.equal(r.receipt_ref,'receipt');assert.equal(r.acceptance_ref,'acceptance');assert.equal(r.execution_state,'RECEIPT_RECORDED');});
+
+test('an intact receipt with a failed meter does not establish exact withdrawal, flow, cost, or physical acceptance',async()=>{
+ const a=input();
+ a.link_candidates[0].receipt_fact_id='partial-meter-receipt';
+ // Synthetic analog: applied depth, a withdrawal lower bound, and unknown flow have different semantics.
+ a.facts.push(fact('partial-meter-receipt','ao_act_receipt_v0',{
+  act_task_id:'task',source_lane:'FORMAL_OPERATION',
+  measurements:{applied_depth:{value:17,unit:'mm'},withdrawal:{value:125,unit:'m3',qualifier:'LOWER_BOUND'},average_flow:null,meter_status:'INCOMPLETE'}
+ }));
+ const r=await projectFopExecutionEvidenceReadV1(a,{...queue,receipt_fact_id:'partial-meter-receipt',state:'SUCCEEDED'},lookup,at);
+ assert.equal(r.execution_state,'RECEIPT_RECORDED');
+ assert.equal(r.receipt_ref,'partial-meter-receipt');
+ assert.equal(r.acceptance_ref,null);
+ assert.equal(r.acceptance_verdict,'UNKNOWN');
+ assert.equal(r.reconciliation_status,'NOT_ESTABLISHED');
+ assert.deepEqual(Object.keys(r).sort(),[
+  'acceptance_ref','acceptance_verdict','ack_ref','action_authority','as_executed_ref','case_ref',
+  'dispatch_intent_ref','dispatch_started','execution_state','lease_expired','lease_until_utc',
+  'outbox_ref','plan_fact_ref','plan_ref','publish_ref','queue_state','receipt_ref','reconciliation_status','task_ref'
+ ].sort(),'the manager readback is a receipt chain, not a quantity, cost, or outcome projection');
+});

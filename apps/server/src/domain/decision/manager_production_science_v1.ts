@@ -59,7 +59,8 @@ function verifyInputs(i:Inputs,refs:ScienceSourceSelectionV1,trace:any,p:Program
  for(const k of ["site","seed_quality"] as const)selected(refs,"sowing."+k,i.sowing?.[k]);
  const reviewed=i.sowing?.reviewed_reference;
  if(reviewed!==undefined){
-  const privateProof=refs.filter(r=>["independent.source_bundle",reviewedSowingProjectionRole].includes(r.role)&&r.ref==="sha256:"+String(r.sha256).replace(/^sha256:/,""));
+  const proofRole=refs.some(r=>r.role===reviewedSowingProjectionRole)?reviewedSowingProjectionRole:"independent.source_bundle";
+  const privateProof=refs.filter(r=>r.role===proofRole&&r.ref==="sha256:"+String(r.sha256).replace(/^sha256:/,""));
   if(!reviewed||privateProof.length!==1||privateProof[0].role===reviewedSowingProjectionRole&&!isIssuedReviewedSowingProjectionV1(reviewed,privateProof[0].sha256))fail();
   selected(refs,"sowing.reviewed_reference",reviewed);
  }else if(refs.some(r=>r.role==="sowing.reviewed_reference"||r.role===reviewedSowingProjectionRole))fail();
@@ -72,6 +73,12 @@ function verifyInputs(i:Inputs,refs:ScienceSourceSelectionV1,trace:any,p:Program
  const m=trace?.mcft;
  if(!m||!scopeKeys.every(k=>c.scope?.[k]===m.scope?.[k])||c.state_ref?.ref!==m.state_record?.object_ref||!sameHash(c.state_ref?.hash,m.state_record?.object_hash)||c.forecast_ref?.ref!==m.forecast_record?.object_ref||!sameHash(c.forecast_ref?.hash,m.forecast_record?.object_hash))fail();
  for(const k of ["state_ref","forecast_ref","hydraulic_support_ref"])selected(refs,"irrigation."+k,c[k],"object");
+ const method=c.method_comparison;
+ if(method!==undefined){
+  const {content_sha256,...payload}=method??{};
+  if(!method||!sameHash(content_sha256,digest(payload)))fail();
+  selected(refs,"irrigation.method_comparison",method);
+ }else if(refs.some(r=>r.role==="irrigation.method_comparison"))fail();
  if(Array.isArray(c.daily_points))for(const [idx,day] of c.daily_points.entries())for(const k of ["stage_ref","kc_ref","et0_ref","depletion_ref"])selected(refs,"irrigation.daily."+idx+"."+k,day?.[k],"object");
 }
 

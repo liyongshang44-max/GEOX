@@ -260,6 +260,19 @@ export function validExactFieldWeatherGridV1(w:FieldWeatherGridV1,location:Weath
  return !!w&&w.source==='OPEN_METEO_FORECAST_GRID'&&w.semantics==='MODEL_GRID_ESTIMATES_NOT_FIELD_OBSERVATIONS'&&w.provider_issue_time===null&&w.location?.latitude===location.latitude&&w.location?.longitude===location.longitude&&instant(w.retrieved_at)&&window(w.past)&&window(w.future)&&Date.parse(w.future[0].time_utc)-Date.parse(w.past[23].time_utc)===7200000;
 }
 
+// Source authority belongs to the existing local provider selection, not the
+// provider response or a manager's field grant. Legacy engineering providers
+// may omit this lease; their raw grid is never a qualified scientific input.
+export type FieldWeatherSourceLeaseV1={source_selection_sha256:string;valid_until:string};
+export function fieldWeatherDisplayDeadlineV1(grid:FieldWeatherGridV1,authorityUntil:number,lease:FieldWeatherSourceLeaseV1|undefined,now=Date.now()):number|null{
+ const read=Date.parse(grid.retrieved_at);
+ const hour=3600000;
+ if(!Number.isFinite(read)||read>now||Math.floor(read/hour)!==Math.floor(now/hour))return null;
+ if(lease!==undefined&&(!lease||typeof lease.source_selection_sha256!=='string'||!/^[a-f0-9]{64}$/.test(lease.source_selection_sha256)||typeof lease.valid_until!=='string'||!Number.isFinite(Date.parse(lease.valid_until))))return null;
+ const deadline=Math.min(authorityUntil,(Math.floor(read/hour)+1)*hour,lease?Date.parse(lease.valid_until):Infinity);
+ return Number.isFinite(deadline)&&deadline>now?deadline:null;
+}
+
 // Trusted composition binds one exact current field/boundary. No grant issuer,
 // timer, background requests or persistence. An existing authorized host calls read.
 export type FieldWeatherRefreshBindingV1={
@@ -308,6 +321,41 @@ export function createExactFieldWeatherRefreshV1(binding:FieldWeatherRefreshBind
  return {read};
 }
 
+
+// Local TEST_ONLY host cadence. Shares the existing manager reader and never
+// publishes a science input. The composition rechecks exact source/boundary
+// before every transport call; this loop neither grants nor renews access.
+export function createLocalFieldWeatherRefreshLoopV1(window:{
+ approvalRef:string;validUntil:string;
+},ports:{
+ resolve:(approvalRef:string,validUntil:string)=>Promise<null|(()=>Promise<unknown>)>;
+ clock?:()=>number;
+}){
+ const clock=ports.clock??Date.now,cadence=300000,end=Date.parse(window.validUntil);
+ const start=clock();
+ if(typeof window.approvalRef!=='string'||!window.approvalRef||
+    !Number.isSafeInteger(start)||!Number.isSafeInteger(end)||end<=start||end-start>7200000)
+  throw Error('FIELD_WEATHER_REFRESH_WINDOW_INVALID');
+ let next=start,busy=false,stopped=false,last=start;
+ async function tick(){
+  const now=clock();
+  if(stopped||!Number.isSafeInteger(now)||now<last||now>=end){stopped=true;return 'STOPPED';}
+  last=now;
+  if(busy||now<next)return 'NOT_DUE';
+  next=now+cadence;busy=true;
+  try{
+   const read=await ports.resolve(window.approvalRef,window.validUntil);
+   const beforeRead=clock();
+   if(stopped||!Number.isSafeInteger(beforeRead)||beforeRead<last||beforeRead>=end){stopped=true;return 'STOPPED';}
+   last=beforeRead;
+   if(!read){stopped=true;return 'STOPPED';}
+   await read();
+   return stopped||clock()>=end?'STOPPED':'REFRESHED';
+  }catch{return stopped?'STOPPED':'UNAVAILABLE';}
+  finally{busy=false;}
+ }
+ return {tick,stop(){stopped=true;}};
+}
 
 // A retained, exact KNMI forecast is not the Open-Meteo 24+24 window and not
 // an observation. The trusted composition pins the bytes with an independent

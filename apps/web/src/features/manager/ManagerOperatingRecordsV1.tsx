@@ -1,0 +1,69 @@
+import React from "react";
+
+type Common={line_ref:string;source_ref:string;occurred_on:string;item:string};
+type Cost=Common&{kind:"COST";amount_minor:number;currency:string};
+type Sale=Common&{kind:"SALE";quantity:number;unit:"kg"|"t";amount_minor:number;currency:string};
+type Consumption=Common&{kind:"CONSUMPTION";quantity:number;unit:string};
+type Line=Consumption|Cost|Sale;
+export type OperatingRecords={program_id:string;program_fact_id:string;lines:Line[]};
+export type OperatingYear={year:string;totals:{currency:string;recorded_cost_minor:number|null;recorded_sales_minor:number|null;recorded_difference_minor:number|null}[];
+ consumption:Consumption[];sales:Sale[];harvest_in_year:boolean;semantics:"RECORDED_LINES_ONLY_NOT_NET_PROFIT"};
+type Option={id:string;fact:string;name:string};
+type Draft={kind:Line["kind"];item:string;source_ref:string;line_ref:string;occurred_on:string;quantity:string;unit:string;amount:string;currency:string};
+export type OperatingDraft={plan:string;fact:string;rows:Draft[]};
+const kinds={CONSUMPTION:"投入消耗",COST:"已发生支出",SALE:"销售收入"};
+const blank=():Draft=>({kind:"CONSUMPTION",item:"",source_ref:"",line_ref:"",occurred_on:"",quantity:"",unit:"kg",amount:"",currency:"CNY"});
+export const emptyOperatingDraft=():OperatingDraft=>({plan:"",fact:"",rows:[]});
+export function operatingDraft(v?:OperatingRecords):OperatingDraft{
+ return v?{plan:v.program_id,fact:v.program_fact_id,rows:v.lines.map(r=>({...blank(),...r,quantity:"quantity" in r?String(r.quantity):"",amount:"amount_minor" in r?(r.amount_minor/100).toFixed(2):""}))}:emptyOperatingDraft();
+}
+export function operatingRecords(value:OperatingDraft):OperatingRecords|undefined{
+ if(!value.plan&&!value.rows.length)return undefined;
+ if(!value.plan||!value.fact||!value.rows.length)throw Error("请为经营记录选择原生产计划并填写至少一条凭证明细");
+ const lines=value.rows.map(row=>{
+  const {kind,occurred_on,quantity,amount,currency}=row;
+  const item=row.item.trim(),source_ref=row.source_ref.trim(),line_ref=row.line_ref.trim();
+  if(!occurred_on||!item||!source_ref||!line_ref)throw Error("请填写经营明细的日期、商品、凭证和行号");
+  if(kind!=="COST"&&(!Number.isFinite(Number(quantity))||Number(quantity)<=0))throw Error("请填写大于零的经营数量");
+  const common={item,source_ref,line_ref,occurred_on};
+  if(kind==="CONSUMPTION")return {...common,kind,quantity:Number(quantity),unit:row.unit};
+  if(!/^\d+(?:\.\d{1,2})?$/.test(amount))throw Error("请填写已记录金额，最多两位小数");
+  const [whole,decimal=""]=amount.split("."),amount_minor=Number(whole)*100+Number(decimal.padEnd(2,"0"));
+  if(kind==="SALE"){
+   if(row.unit!=="kg"&&row.unit!=="t")throw Error("销售仅接受 kg 或 t");
+   return {...common,kind,currency,amount_minor,quantity:Number(quantity),unit:row.unit};
+  }
+  return {...common,kind,currency,amount_minor};
+ });
+ return {program_id:value.plan,program_fact_id:value.fact,lines};
+}
+export function OperatingRecordEditor({value,onChange,plans,bound,disabled}:{value:OperatingDraft;onChange:(next:OperatingDraft)=>void;plans:Option[];bound?:OperatingRecords;disabled:boolean}){
+ const update=(i:number,patch:Partial<Draft>)=>onChange({...value,rows:value.rows.map((r,j)=>i===j?{...r,...patch}:r)});
+ if(!plans.length&&!bound&&!value.rows.length)return null;
+ return <fieldset disabled={disabled}><legend>录入本季实际经营记录（选填）</legend>
+  <p>按原凭证录入；不修改库存、不发起结算、不作为设备执行证据。</p>
+  <label>经营记录所属原计划<select aria-label="经营记录所属原计划" value={value.plan} disabled={!!bound} onChange={e=>{
+   const p=plans.find(p=>p.id===e.target.value);
+   onChange({...value,plan:p?.id??"",fact:p?.fact??""});
+  }}><option value="">不登记经营明细</option>{bound&&!plans.some(p=>p.id===bound.program_id)&&<option value={bound.program_id}>原绑定计划</option>}
+  {plans.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
+  {value.rows.map((row,i)=><fieldset key={i}><legend>经营明细 {i+1}</legend>
+   <label>记录类型<select value={row.kind} onChange={e=>update(i,{kind:e.target.value as Draft["kind"],unit:"kg"})}>{Object.entries(kinds).map(([k,n])=><option key={k} value={k}>{n}</option>)}</select></label>
+   {(["item","occurred_on","source_ref","line_ref"] as const).map((k,j)=><label key={k}>{["项目或商品","业务日期","凭证编号","凭证行号"][j]}<input type={k==="occurred_on"?"date":"text"} value={row[k]} onChange={e=>update(i,{[k]:e.target.value})}/></label>)}
+   {row.kind!=="COST"&&<><label>数量<input type="number" min="0" step="any" value={row.quantity} onChange={e=>update(i,{quantity:e.target.value})}/></label><label>单位<select value={row.unit} onChange={e=>update(i,{unit:e.target.value})}>{(row.kind==="SALE"?["kg","t"]:["seed","kg","t","L","m3","h","kWh"]).map(k=><option key={k}>{k}</option>)}</select></label></>}
+   {row.kind!=="CONSUMPTION"&&<><label>凭证金额<input inputMode="decimal" value={row.amount} onChange={e=>update(i,{amount:e.target.value})}/></label><label>币种<select value={row.currency} onChange={e=>update(i,{currency:e.target.value})}>{["CNY","EUR","USD","GBP"].map(k=><option key={k}>{k}</option>)}</select></label></>}
+   <button type="button" className="customerButton" disabled={!!bound&&value.rows.length===1} onClick={()=>onChange({...value,rows:value.rows.filter((_,j)=>j!==i)})}>删除此明细</button>
+  </fieldset>)}
+  <button type="button" className="customerButton" disabled={!value.plan||value.rows.length>=50} onClick={()=>onChange({...value,rows:[...value.rows,blank()]})}>增加经营明细</button>
+ </fieldset>;
+}
+const money=(n:number|null,currency:string)=>n===null?"待核对":(n/100).toLocaleString("zh-CN",{minimumFractionDigits:2,maximumFractionDigits:2})+" "+currency;
+export function OperatingYearSummary({rows}:{rows:OperatingYear[]}){
+ return <div aria-label="经营记录年度明细"><p>只汇总已登记凭证。未登记不计为零；不同币种不合计；登记差额不是净利润。</p>
+  {rows.map(r=><section key={r.year} aria-label={r.year+" 年经营记录"}><h4>{r.year} 年经营记录</h4>{r.harvest_in_year&&<p>该年有本季收获记录，尚未与实际结算重量自动对齐。</p>}
+   {r.totals.map(x=><dl key={x.currency}><dt>已登记支出</dt><dd>{money(x.recorded_cost_minor,x.currency)}</dd><dt>已登记销售收入</dt><dd>{money(x.recorded_sales_minor,x.currency)}</dd><dt>已登记收支差额</dt><dd>{money(x.recorded_difference_minor,x.currency)}</dd></dl>)}
+   {!!r.consumption.length&&<ul aria-label="投入消耗明细">{r.consumption.map(x=><li key={JSON.stringify([x.source_ref,x.line_ref])}>{x.item} · {x.quantity} {x.unit} · {x.occurred_on} · {x.source_ref}/{x.line_ref}</li>)}</ul>}
+   {!!r.sales.length&&<ul aria-label="销售重量及凭证">{r.sales.map(x=><li key={JSON.stringify([x.source_ref,x.line_ref])}>{x.item} · {x.quantity} {x.unit} · {x.occurred_on} · {x.source_ref}/{x.line_ref}</li>)}</ul>}
+  </section>)}
+ </div>;
+}

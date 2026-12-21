@@ -1,4 +1,5 @@
 import {createHash} from 'node:crypto';
+import {grossDepthFromNetV1} from './irrigation-depth-conversion-v1.mjs';
 const stable=v=>v===null||typeof v!=='object'?JSON.stringify(v):Array.isArray(v)?'['+v.map(stable).join(',')+']':'{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+stable(v[k])).join(',')+'}';
 const digest=v=>createHash('sha256').update(stable(v)).digest('hex');
 const time=v=>typeof v==='string'&&Number.isFinite(Date.parse(v))&&new Date(v).toISOString()===v;
@@ -37,6 +38,26 @@ export function evaluateMaizeIrrigationReferenceV1({test_only,program,scope,deci
     points.push({day_start:d.day_start,day_end:d.day_end,stage_code:d.stage_code,stage_ref:d.stage_ref,kc_ref:d.kc_ref,et0_ref:d.et0_ref,depletion_ref:d.depletion_ref,kc:d.kc,et0_mm_day:d.et0_mm_day,potential_etc_mm_day:round(etc),depletion_mm:d.depletion_mm,adjusted_p:round(fraction),raw_mm:round(raw),ks:round(ks),threshold_status:threshold?'AT_OR_ABOVE_RAW':'BELOW_RAW',net_refill_to_fc_upper_bound_mm:threshold?d.depletion_mm:null});
   }
   const first=points.find(x=>x.threshold_status==='AT_OR_ABOVE_RAW')??null;
-  const result={...base,status:'REFERENCE_EVALUATED',scope,program_fact_id:program.fact_id,decision_cutoff,evidence_kind:c.evidence_kind,state_ref:c.state_ref,forecast_ref:c.forecast_ref,hydraulic_support_ref:c.hydraulic_support_ref,taw_mm:c.taw_mm,root_depth_cm:c.root_depth_cm,points,first_threshold_forecast_time:first?.day_end??null,candidate_work:first?[{kind:'IRRIGATION_REVIEW',status:'CANDIDATE_ONLY',review_before:first.day_end,net_refill_to_fc_upper_bound_mm:first.net_refill_to_fc_upper_bound_mm,gross_depth_mm:null,dispatch_authority:false}]:[],gross_depth_mm:null,limitations:['TABLE22_P_REFERENCE_WITHOUT_LOCAL_TEXTURE_OR_STAGE_SENSITIVITY_CALIBRATION','STAGE_KC_FROM_MCFT_NOT_DEFAULTED','END_OF_DAY_THRESHOLD_NOT_EXACT_HOURLY_CROSSING','NET_REFILL_UPPER_BOUND_NOT_IRRIGATION_PRESCRIPTION','NO_ACTUAL_ET_OR_NEW_WATER_BALANCE','NO_GROSS_RATE_WITHOUT_SCENARIO_EFFICIENCY_AND_RESOURCE_CHECK']};
+  // Compare conditional gross amounts for the existing net refill upper bound.
+  // An admitted method record is not a recommendation, a booking, or proof of water availability.
+  const support=c.method_comparison;
+  const area=p.targets?.planned_area_ha;
+  const options=support?.options;
+  const usable=first&&num(area,0.001,1e6)&&support?.semantics==='VERIFIED_METHOD_EFFICIENCY_COMPARISON_TEST_ONLY'
+    &&sameScope(scope,support.scope)&&support.program_fact_id===program.fact_id
+    &&time(support.issued_at)&&support.issued_at<=decision_cutoff
+    &&time(support.valid_until)&&support.valid_until>=first.day_end
+    &&Array.isArray(options)&&options.length>=2&&options.length<=8
+    &&options.every(o=>o&&text(o.method)&&o.method.length<=64&&text(o.facility_ref)&&o.facility_ref.length<=128&&num(o.efficiency,0.01,1))
+    &&new Set(options.map(o=>o.method)).size===options.length;
+  const comparison=usable?{
+    semantics:'HYPOTHETICAL_GROSS_REFILL_UPPER_BOUND_NOT_PRESCRIPTION',
+    support_ref:support.fact_id,window_start:first.day_start,review_before:first.day_end,area_ha:area,
+    options:options.map(o=>{
+      const depth=grossDepthFromNetV1(first.net_refill_to_fc_upper_bound_mm,o.efficiency);
+      return {method:o.method,facility_ref:o.facility_ref,efficiency:o.efficiency,gross_upper_bound_mm:depth,gross_upper_bound_m3:round(depth*area*10)};
+    })
+  }:null;
+  const result={...base,status:'REFERENCE_EVALUATED',scope,program_fact_id:program.fact_id,decision_cutoff,evidence_kind:c.evidence_kind,state_ref:c.state_ref,forecast_ref:c.forecast_ref,hydraulic_support_ref:c.hydraulic_support_ref,taw_mm:c.taw_mm,root_depth_cm:c.root_depth_cm,points,first_threshold_forecast_time:first?.day_end??null,...(comparison?{method_comparison:comparison}:{}),candidate_work:first?[{kind:'IRRIGATION_REVIEW',status:'CANDIDATE_ONLY',review_before:first.day_end,net_refill_to_fc_upper_bound_mm:first.net_refill_to_fc_upper_bound_mm,gross_depth_mm:null,dispatch_authority:false}]:[],gross_depth_mm:null,limitations:['TABLE22_P_REFERENCE_WITHOUT_LOCAL_TEXTURE_OR_STAGE_SENSITIVITY_CALIBRATION','STAGE_KC_FROM_MCFT_NOT_DEFAULTED','END_OF_DAY_THRESHOLD_NOT_EXACT_HOURLY_CROSSING','NET_REFILL_UPPER_BOUND_NOT_IRRIGATION_PRESCRIPTION','NO_ACTUAL_ET_OR_NEW_WATER_BALANCE','NO_GROSS_RATE_WITHOUT_SCENARIO_EFFICIENCY_AND_RESOURCE_CHECK']};
   return finish(result);
 }

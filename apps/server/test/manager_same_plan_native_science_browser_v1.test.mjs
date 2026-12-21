@@ -1,0 +1,236 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import Fastify from 'fastify';
+import {readFile,writeFile,mkdir} from 'node:fs/promises';
+import {resolve,join} from 'node:path';
+import {pathToFileURL} from 'node:url';
+import {randomUUID} from 'node:crypto';
+import {verifyOriginalPlanAnnualJourney} from './manager_original_plan_annual_journey_fixture.mjs';
+import {registerManagerPilotModuleV1} from '../src/modules/product/registerManagerPilotModuleV1.ts';
+import {issuer,hash,customerWorkspaceProfile,customerWorkspaceDirectory,customerWorkspaceLiveRoute,customerHistoricalProductionAllowed} from '../../../scripts/product/e2e01/contract.mjs';
+import {nativeScienceJourneyFixture} from './manager_native_science_journey_fixture.mjs';
+import {reviewedSowingFarmSourcesFixture} from './reviewed_sowing_farm_sources_fixture.mjs';
+const pg=process.env.GEOX_TEST_SOWING_PGLITE_MODULE;
+const continuous=process.env.GEOX_TEST_SCIENCE_TO_ANNUAL==='1';
+const dist=resolve('apps/web/.local-manager-r2-decide/dist');
+const output=resolve(process.env.GEOX_TEST_FARM_OUTPUT??'/tmp/geox-nutrient-native-browser');
+test(continuous?'R2 same original plan: science, receipt and annual accounting':'R2 same original plan: actual browser recomputes scientific N and native-pair irrigation references',{skip:!pg&&'requires isolated PGlite'},async t=>{
+ await mkdir(output,{recursive:true});
+ const {PGlite}=await import(pathToFileURL(pg).href),db=new PGlite(),app=Fastify();
+ const chromium=(await import('@playwright/test')).chromium,expect=(await import('@playwright/test')).expect;
+ let browser;
+ t.after(async()=>{await browser?.close();await app.close();await db.close();});
+ await db.exec(`
+ CREATE TABLE public.facts(fact_id text PRIMARY KEY,occurred_at timestamptz NOT NULL,source text NOT NULL,record_json jsonb NOT NULL);
+ CREATE TABLE public.twin_fact_visibility_epoch_v1(visibility_epoch_id text PRIMARY KEY,status text);
+ INSERT INTO public.twin_fact_visibility_epoch_v1 VALUES('visibility-epoch-testing','ACTIVE');
+ CREATE TABLE public.twin_fact_visibility_index_v1(fact_id text PRIMARY KEY,visibility_epoch_id text,visibility_anchor_xid8 xid8);
+ CREATE TABLE public.field_index_v1(tenant_id text,project_id text,group_id text,field_id text,name text,field_name text,area_ha numeric,area_m2 numeric,geojson_json jsonb,
+ status text,created_ts_ms bigint,updated_ts_ms bigint,PRIMARY KEY(tenant_id,field_id));
+ CREATE TABLE public.field_polygon_v1(tenant_id text,field_id text,polygon_geojson_json jsonb,updated_ts_ms bigint);
+ CREATE TABLE public.field_season_index_v1(tenant_id text,field_id text,season_id text,name text,crop text,start_date date,end_date date,status text,created_ts_ms bigint,updated_ts_ms bigint,
+ PRIMARY KEY(tenant_id,field_id,season_id));`);
+ if(continuous)await db.exec(`
+ CREATE TABLE public.operation_plan_index_v1(tenant_id text,project_id text,group_id text,field_id text,operation_plan_id text,status text,season_id text,program_id text,act_task_id text,receipt_fact_id text,source_fact_id text,updated_ts bigint);
+ CREATE TABLE public.dispatch_queue_v1(tenant_id text,project_id text,group_id text,act_task_id text,queue_id text,command_id text,task_fact_id text,outbox_fact_id text,publish_fact_id text,ack_fact_id text,receipt_fact_id text,state text,dispatch_started bool,lease_until_ts bigint);
+ `);
+ // Only the disposable SQL fixture clock is advanced at the end of the test.
+ let closedClock=null;
+ const query=async(sql,values)=>{const r=closedClock&&sql==='SELECT clock_timestamp() AS now'
+   ?await db.query('SELECT $1::timestamptz AS now',[closedClock]):await db.query(sql,values);
+   return {...r,rowCount:r.rows.length||r.affectedRows||0};};
+
+ // PGlite uses one connection; serialize pooled transaction leases.
+ let queue=Promise.resolve();
+ const pool={query,connect:async()=>{const prior=queue;let release;queue=new Promise(ok=>{release=ok});await prior;return {query,release};}};
+ const subject='bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb',expires=new Date(Date.now()+(continuous?30*86400000:3600000)).toISOString();
+ const owner={schema:'geox.local-owner-customer-workspace.v1',decision:'AUTHORIZE_INDEPENDENT_CUSTOMER_TEST_ONLY',
+  subject,farm_name:'TEST_ONLY 同季审计',revision:1,status:'ACTIVE',create_status:'ACTIVE',approval_ref:'whole-season-fixture',expires_at:expires,
+  field_grants:['READ_FIELD_GEOMETRY','READ_FIELD_PROGRAM','WRITE_FIELD_PROGRAM','CREATE_PLANNED_SEASON','READ_FIELD_WORK_RECORD','WRITE_FIELD_WORK_RECORD',
+   'READ_DECISION_BASIS','CAPTURE_DECISION_BASIS','READ_PRODUCTION_INPUTS','WRITE_PRODUCTION_INPUTS']};
+ const profile=customerWorkspaceProfile(owner,subject),A=profile.field_id;
+ const d=customerWorkspaceDirectory(()=>owner,profile,async f=>(await query('SELECT field_id FROM public.field_index_v1 WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id=$4',
+  [profile.scope.tenant_id,profile.scope.project_id,profile.scope.group_id,f])).rows.length===1,()=>Date.now());
+ let token=null,caseInput=null,caseAllowed=true;
+ const fscope={...profile.scope,field_id:A};
+ const hasSession=req=>!!token&&req.headers.cookie?.split('; ').includes('geox_whole_test='+token);
+ app.addHook('onRequest',async(req,reply)=>{
+  if(!req.raw.url.startsWith('/api/v1/'))return;
+  if(!hasSession(req))return reply.code(401).send({ok:false});
+  if(req.method!=='GET'&&req.headers['x-fdw-csrf']!==token)return reply.code(403).send({ok:false});
+  if(!customerWorkspaceLiveRoute(req.method,req.raw.url,profile,()=>owner))return reply.code(403).send({ok:false,error:'ROUTE_DENIED'});
+  req.headers.authorization='Bearer '+token;
+ });
+ app.get('/api/session',(req,r)=>hasSession(req)?{authenticated:true,csrf:token}:r.code(401).send({authenticated:false}));
+ app.get('/auth/login',(_req,r)=>{token=randomUUID();return r.header('set-cookie','geox_whole_test='+token+'; Path=/; HttpOnly; SameSite=Strict').redirect('/manager/decisions');});
+ app.post('/auth/logout',(req,r)=>{if(!hasSession(req)||req.headers['x-fdw-csrf']!==token)return r.code(403).send();token=null;return r.header('set-cookie','geox_whole_test=; Path=/; Max-Age=0; HttpOnly').send({ok:true});});
+ app.get('/manager/decisions',async(_q,r)=>r.type('text/html').send(await readFile(join(dist,'index.html'))));
+ app.get('/manager-assets/assets/:name',async(req,r)=>{const f=req.params.name;if(!/^[a-zA-Z0-9_.-]+$/.test(f))return r.code(404).send();return r.type(f.endsWith('.js')?'application/javascript':'text/css').send(await readFile(join(dist,'assets',f)));});
+ const dateAt=offset=>new Date(Date.now()+offset*86400000).toISOString().slice(0,10);
+ let generation=0;
+ const sowing=continuous?reviewedSowingFarmSourcesFixture({fields:[A],fieldScope:profile.scope,generation:()=>generation||1,
+  seasonPeriod:()=>({start:dateAt(-1),end:dateAt(12)})}).readProductionScienceInputs:undefined;
+ const native=nativeScienceJourneyFixture({A,profile,subject,expires,query,sowing});
+ const {day}=native;
+ registerManagerPilotModuleV1(app,pool,{clock:()=>Date.now(),issuer,canonicalTenantRef:profile.tenantRef,customerWorkspaceName:owner.farm_name,r2DecisionWorkbench:'TEST_ONLY',r2PassiveFieldWork:'TEST_ONLY',
+  identity:{kind:'FORMAL_PROVIDER_NEUTRAL_IDENTITY',async verify(x){assert.equal(x,token);return x;},
+   authorize(x){assert.equal(x,token);return {issuer,subject,principal_kind:'HUMAN',canonical_tenant_ref:profile.tenantRef,membership_ref:profile.membershipRef,
+    membership_status:'ACTIVE',mapping_version:'fdw-local-mapping-v1',credential_ref:hash(x),valid_until:expires};},authorizeResource(){return {};},invalidate(){}},
+  ...d,...(continuous?{r2RecordedContext:{
+  async resolveDisplay(a,kind){return caseInput&&caseAllowed&&kind==='plans'?{scope:fscope,actor_id:a.actor_id,credential_ref:a.credential_ref,kind,
+    approval_ref:'isolated-continuous-execution-display',valid_until:new Date(Date.now()+15000).toISOString()}:null;},
+  async resolveExecutionCase(x){assert.equal(x.credential,token);return caseAllowed&&x.plan_ref==='fixture-operation'&&x.task_ref==='fixture-task'?structuredClone(caseInput):null;}
+ }}:{}),r2BasisSources:{historicalProductionAllowed:(a,season)=>continuous&&customerHistoricalProductionAllowed(owner,a,season,subject),...native.sources}});
+ const address=await app.listen({host:'127.0.0.1',port:0});
+ browser=await chromium.launch({executablePath:process.env.GEOX_TEST_CHROMIUM??'/usr/bin/chromium',headless:true,args:['--no-sandbox']});
+ const ctx=await browser.newContext({viewport:{width:1440,height:1000}});ctx.setDefaultTimeout(12000);
+ const page=await ctx.newPage();
+ page.on('response',r=>{if(r.status()>=500&&r.url().includes('/api'))void r.text().then(x=>console.log('HTTP',r.status(),r.url().split('/api/')[1],x.slice(0,190))).catch(()=>{});});
+ const action=name=>page.getByRole('button',{name,exact:true});
+ const rect=name=>page.getByRole('region',{name,exact:true});
+ const tab=name=>page.getByRole('navigation',{name:'计划工作台分区'}).getByRole('button',{name,exact:true}).click();
+ const open=async name=>{if(await action('返回农场').count())await action('返回农场').click();await rect('田块目录').getByRole('button',{name:new RegExp(name)}).click();};
+ const login=()=>page.getByRole('link',{name:'经理登录'}).click();
+ const apiResponse=(method,ends)=>page.waitForResponse(r=>r.request().method()===method&&new URL(r.url()).pathname.endsWith(ends),{timeout:10000})
+  .then(async r=>{assert(r.ok(),method+' '+ends+' '+r.status()+' '+(await r.text()).slice(0,200));return r;});
+ await page.goto(address+'/manager/decisions');await login();
+ await page.getByLabel('第一块田名称').fill('TEST_ONLY 田块 A');
+ await page.getByLabel('首次田块登记面积').fill('20');
+ await action('确认登记第一块田').click();await open('TEST_ONLY 田块 A');
+ const screen=name=>page.screenshot({path:join(output,name),fullPage:true});
+ const planTab=()=>page.getByRole('navigation',{name:'计划工作台分区'}).getByRole('button',{name:'生产季计划',exact:true}).click();
+ const captureReviewedBasis=async(field,program,initial)=>{
+
+  if(initial){
+   await planTab();
+   await page.getByLabel("已有经营计划").selectOption(program.payload.program_id);
+   await action('核对实际生产资料').click();
+   await action('种子资料').click();
+   const form=rect('种子资料');
+   await form.getByRole('button',{name:'录入资料',exact:true}).click();
+   await form.getByLabel('品种正式名称').fill('TEST_ONLY_CULTIVAR');
+   await form.getByLabel('供应商').fill('TEST_ONLY seed supplier');
+   await form.getByLabel('种子批次').fill('GEOX-TEST-SEEDS');
+   await form.getByLabel('标签版本').fill('1');
+   await form.getByLabel('资料来源或凭证名称').fill('test-pack-label');
+   await form.getByLabel('资料日期').fill(new Date().toISOString().slice(0,10));
+   await form.locator('input[type=file]').setInputFiles({name:'test-label.txt',mimeType:'text/plain',buffer:Buffer.from('TEST_ONLY retained supplier label')});
+   await expect(form.getByText('test-label.txt',{exact:true})).toBeVisible();
+   const saved=apiResponse('POST','/'+program.payload.season_id+'/production-inputs');
+   await form.getByRole('button',{name:'保存资料',exact:true}).click();await saved;
+   await expect(form.getByText('已保存并回读确认')).toBeVisible();
+   await action('返回当前生产计划').click();
+  }
+
+  const generation=rect('自动生成生产候选方案');
+  const [ack]=await Promise.all([apiResponse('POST','/'+field+'/decision-bases'),
+    generation.getByRole('button',{name:/^(生成|更新)候选生产方案$/}).click({timeout:6000})]).catch(async error=>{
+      console.log('SCIENCE_BROWSER_DEBUG',await page.locator('body').innerText());throw error;
+    });
+  const body=await ack.json();assert.equal(body.item.basis.program_fact_id,program.fact_id);
+  return body.item;
+ };
+
+ await planTab();
+ await action('已确定玉米 · 新建计划季').click();
+ await page.getByLabel('计划名称').fill('TEST_ONLY 完整季同一玉米计划');
+ await page.getByLabel('计划开始日期').fill(day(-1));
+ await page.getByLabel('计划结束日期').fill(day(continuous?12:150));
+ await page.getByLabel('计划种植面积 ha').fill('20');
+ await page.getByLabel('目标产量 t/ha').fill('10');
+ await page.getByLabel('种子标签品种代码').fill('TEST_ONLY_CULTIVAR');
+ const pa=apiResponse('POST','/'+A+'/programs');
+ await action('保存种植方案').click();const p=(await (await pa).json()).item;
+
+ if(continuous){
+   owner.revision++;
+   owner.r2_historical_production={field_id:A,season_id:p.payload.season_id,status:'ACTIVE',approval_ref:'isolated-continuous-plan-accounting',
+     expires_at:expires,actions:['READ_HISTORICAL_PRODUCTION','WRITE_HISTORICAL_PRODUCTION','CLOSE_PRODUCTION_SEASON']};
+   await page.reload();await open('TEST_ONLY 田块 A');await planTab();await page.getByLabel('已有经营计划').selectOption(p.payload.program_id);
+ }
+ const science=b=>b.basis.manager_production_science.result;
+ await expect(rect('自动生成生产候选方案').getByText('灌溉：尚未评价')).toBeVisible();
+ await native.activate(p,1);generation=1;
+ let first=await captureReviewedBasis(A,p,true);
+ assert.equal(science(first).results.nitrogen.candidate.effective_n_kg_ha,110);
+ assert.equal(science(first).results.irrigation.candidate_work.length,1);
+ assert.equal(science(first).results.irrigation.gross_depth_mm,null);
+ const methods=rect('灌溉方式用水比较');
+ await expect(methods.getByText(/滴灌：补水上限 87.5 mm/)).toBeVisible();
+ await expect(methods.getByText(/喷灌：补水上限 100 mm/)).toBeVisible();
+ await expect(methods.getByText(/滴灌.*供水条件待核/)).toBeVisible();
+ // Use the same ordinary manager form, then verify the two methods share the
+ // same explicitly declared facility, but only one is within its capacity.
+ await action('核对实际生产资料').click();
+ await action('实际供水资料').click();
+ const water=rect('实际供水资料');
+ await water.getByRole('button',{name:'录入资料',exact:true}).click();
+ const waterFields={'供水设施名称或原始编号':'test-facility','供水来源':'TEST_ONLY 工作区泵站',
+   '供水流量 m³/h':'750','每日可供水小时':'24','覆盖面积 ha':'20',
+   '可供水开始日期':day(0),'可供水结束日期':day(5),'资料来源或凭证名称':'TEST_ONLY 泵站声明',
+   '资料日期':day(0),'本次更正原因':'TEST_ONLY 补登记供水'};
+ for(const [name,value] of Object.entries(waterFields))await water.getByLabel(name,{exact:true}).fill(value);
+ const waterSaved=apiResponse('POST','/'+p.payload.season_id+'/production-inputs');
+ await water.getByRole('button',{name:'保存资料',exact:true}).click();await waterSaved;
+ await expect(water.getByText('已保存并回读确认')).toBeVisible();
+ await action('返回当前生产计划').click();
+ await expect(methods.getByText(/滴灌.*未超过声明容量/)).toBeVisible();
+ await expect(methods.getByText(/喷灌.*超出声明容量 2,000 m³/)).toBeVisible();
+ first=await captureReviewedBasis(A,p,false);
+
+ const stage=rect('耕种前准备计划');
+ const save=async(name,day,btn)=>{
+  const card=stage.locator('article').filter({has:page.getByText(name,{exact:true})});
+  await expect(card).toBeVisible();
+  await card.getByRole('button',{name:btn,exact:true}).click();
+  const form=card.getByRole('region',{name:'经理工作安排'});
+  await form.getByLabel('经理安排开始日期').fill(day);await form.getByLabel('经理安排结束日期').fill(day);
+  const ack=apiResponse('POST','/production-measures');
+  await form.getByRole('button',{name:'保存候选工作草案',exact:true}).click();
+  return (await (await ack).json()).item;
+ };
+ const sow=continuous?await save('播种方案 · 科学参考',day(1),'确认候选工作草案'):null;
+ if(sow)assert.equal(sow.draft.production_measure.seed_rate_seeds_per_ha,87500);
+ const n1=await save('基肥方案 · 氮素参考',day(1),'确认候选工作草案');
+ const ir=await save('灌溉方案 · 科学参考',day(4),'确认候选工作草案');
+ const measured=n=>n.draft.production_measure.product_rate_kg_per_ha;
+ assert.equal(measured(n1),407.407407);assert.equal(ir.draft.production_measure.gross_depth_mm,null);
+ await screen('01-同计划氮素与灌溉参考.jpg');
+ await native.activate(p,2);generation=2;
+ const fresh=await captureReviewedBasis(A,p,false);
+ assert.equal(science(fresh).results.nitrogen.candidate.effective_n_kg_ha,90);
+ assert.equal(science(fresh).results.irrigation.candidate_work.length,0);
+ await expect(methods).toHaveCount(0);
+ assert.equal(science(fresh).results.irrigation.gross_depth_mm,null);
+ const n2=await save('基肥方案 · 氮素参考',day(6),'确认新的后继工作草案');
+ assert.equal(measured(n2),333.333333);
+ assert.notEqual(n1.draft.basis_fact_id,n2.draft.basis_fact_id);
+ const works=[n1,ir,n2,...(sow?[sow]:[])];
+ const recorded=await query("SELECT record_json->'payload' AS record FROM public.facts WHERE fact_id=ANY($1::text[])",[works.map(x=>x.fact_id)]);
+ assert.equal(recorded.rows.length,works.length);
+ for(const work of works){assert.equal(work.draft.program_id,p.payload.program_id);assert.equal(work.draft.program_fact_id,p.fact_id);}
+ await screen('02-科学条件变化后重新比较.jpg');
+ const logout=apiResponse('POST','/auth/logout');
+ await action('退出登录').click();await logout;
+ await expect(page.getByRole('link',{name:'经理登录'})).toBeVisible();await login();await open('TEST_ONLY 田块 A');await planTab();
+ await page.getByLabel('已有经营计划').selectOption(p.payload.program_id);
+ const origin='/api/v1/manager/fields/'+A;
+ const hits=await page.evaluate(async ({origin,program,original})=>{
+  const works=await fetch(origin+'/programs/'+program+'/production-measures');
+  const basis=await fetch(origin+'/decision-bases/'+original);
+  return {works:(await works.json()).item,basis:(await basis.json()).item};
+ },{origin,program:p.payload.program_id,original:first.fact_id});
+ assert.equal(hits.works.length,works.length);
+ assert.deepEqual(new Set(hits.works.map(x=>x.fact_id)),new Set(works.map(x=>x.fact_id)));
+ assert.equal(science(hits.basis).results.nitrogen.candidate.effective_n_kg_ha,110);
+ assert.equal(science(hits.basis).results.irrigation.candidate_work.length,1);
+ await writeFile(join(output,'NATIVE_SCIENCE_BROWSER_TEST_ONLY.json'),JSON.stringify({plan:p.fact_id,phase0:'NOT_EVALUATED',prior_n:measured(n1),new_n:measured(n2),prior_irrigation_review:science(first).results.irrigation.candidate_work.length,new_irrigation_review:science(fresh).results.irrigation.candidate_work.length,execution_authority:false},null,2));
+ console.log('PASS ORIGINAL_PLAN_BROWSER_NATIVE_IRRIGATION_AND_NITROGEN_REEVALUATION_TEST_ONLY');
+ if(continuous){
+  await verifyOriginalPlanAnnualJourney({p,A,fscope,day,page,query,apiResponse,rect,action,screen,planTab,open,login,expect,
+   setCase(x){caseInput=x;},revokeCase(){caseAllowed=false;},async advanceClock(future){
+    closedClock=future.toISOString();t.mock.timers.enable({apis:['Date'],now:future});await page.clock.setFixedTime(future);native.clear();
+   }});
+ }
+
+});

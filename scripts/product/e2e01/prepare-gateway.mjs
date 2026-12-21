@@ -2,12 +2,15 @@
 import {readFileSync,writeFileSync,existsSync,readdirSync} from 'node:fs';
 import {resolve,join} from 'node:path';
 import {hash,customerWorkspaceProfile} from './contract.mjs';
+import {customerAdrLocalGatewayBinding} from './customer-adr-local-admission.mjs';
 const args=process.argv.slice(3), observe=args.includes('--r1-observe'),verifyExisting=args.includes('--verify-existing'),r2=args.includes('--r2-decide');
 const customerArgs=args.filter(x=>x.startsWith('--customer-config='));
 if(customerArgs.length>1||customerArgs.length&&!r2)throw Error('CUSTOMER_GATEWAY_MODE_INVALID');
 const customerCfg=customerArgs.length?JSON.parse(readFileSync(resolve(customerArgs[0].slice('--customer-config='.length)),'utf8')):null;
 if(customerCfg&&(customerCfg.customerWorkspace!=='TEST_ONLY'||customerCfg.r2DecisionWorkbench!=='TEST_ONLY'))throw Error('CUSTOMER_GATEWAY_CONFIG_INVALID');
-const customer=customerCfg?customerWorkspaceProfile(JSON.parse(readFileSync(resolve(customerCfg.ownerPolicy),'utf8')),customerCfg.subject):null;
+const policy=customerCfg?JSON.parse(readFileSync(resolve(customerCfg.ownerPolicy),'utf8')):null;
+const customer=customerCfg?customerWorkspaceProfile(policy,customerCfg.subject):null;
+const adrEdge=customerAdrLocalGatewayBinding(customerCfg,customer,policy);
 if(observe&&r2||!process.argv[2]||new Set(args).size!==args.length||args.some(a=>!['--r1-observe','--r2-decide','--verify-existing'].includes(a)&&!a.startsWith('--customer-config=')))throw Error('GATEWAY_MODE_INVALID');
 const kit=resolve(process.argv[2]), root=process.cwd(), dist=resolve(root,observe?'apps/web/.local-manager-r1-observe/dist':r2?'apps/web/.local-manager-r2-decide/dist':'apps/web/.local-manager-e2e01/dist');
 const src=join(kit,'oidc-session-gateway.mjs'), dst=join(kit,customer?'oidc-session-gateway-'+customer.field_id+'.mjs':observe?'oidc-session-gateway-r1-observe.mjs':r2?'oidc-session-gateway-r2-decide.mjs':'oidc-session-gateway-e2e01.mjs');
@@ -20,7 +23,7 @@ import {spawnSync} from 'node:child_process';
 const assets=readdirSync(join(dist,'assets')).filter(x=>/^[A-Za-z0-9_.-]+\.(js|css|woff2?|png|svg)$/.test(x));
 if(!assets.some(x=>x.endsWith('.js'))||!existsSync(join(dist,'index.html')))throw Error('WEB_BUILD_REQUIRED');
 const map=Object.fromEntries([[observe?'/customer/workspace':r2?'/manager/decisions':'/manager',join(dist,'index.html')],...assets.map(x=>['/manager-assets/assets/'+x,join(dist,'assets',x)])]);
-s=observe?deriveObserveGateway(s,map,new URL('./gateway-derive.mjs',import.meta.url).href):deriveGateway(s,map,new URL('./contract.mjs',import.meta.url).href,r2,false,customer?.field_id??null);
+s=observe?deriveObserveGateway(s,map,new URL('./gateway-derive.mjs',import.meta.url).href):deriveGateway(s,map,new URL('./contract.mjs',import.meta.url).href,r2,false,customer?.field_id??null,customer?.second_field_id??null,customer?.setup_enabled===true,adrEdge);
 // The existing product gateway callback/host is 14177, not the retained R1 port.
 if(customer)s=s.replaceAll('14173','14177');
 if((observe||r2)&&spawnSync(process.execPath,['--input-type=module','--check'],{input:s,encoding:'utf8'}).status!==0)throw Error('R1_GATEWAY_SYNTAX_INVALID');

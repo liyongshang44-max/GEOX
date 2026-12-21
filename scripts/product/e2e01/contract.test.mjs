@@ -89,6 +89,13 @@ test('gateway derivation preserves literal replacement bytes and imports actual 
  const r2Map=deriveGateway(source,{},'file:///contract.mjs',true);
  assert(r2Map.includes("img-src 'self' data: https://tile.openstreetmap.org https://service.pdok.nl https://tiles.maps.eox.at https://imagery.nationalmap.gov; connect-src 'self' https://service.pdok.nl https://api.pdok.nl https://photon.komoot.io;"));
  assert(!r2Map.includes("img-src *"));assert(!r2Map.includes("connect-src *"));
+ const primary='field_customer_'+'a'.repeat(32), secondary='field_customer_'+'b'.repeat(32);
+ const oldCustomer=deriveGateway(source,{},'file:///contract.mjs',true,false,primary);
+ assert(oldCustomer.includes(`customerWorkspaceRoute(method,req.url,"${primary}")`));
+ const two=deriveGateway(source,{},'file:///contract.mjs',true,false,primary,secondary);
+ assert(two.includes('import {customerWorkspaceStructuralRoute,field} from "file:///contract.mjs";'));
+ assert(two.includes(`customerWorkspaceStructuralRoute(method,req.url,"${primary}","${secondary}")`));
+ assert.throws(()=>deriveGateway(source,{},'file:///contract.mjs',true,false,primary,primary),/SECONDARY_GATEWAY_SCOPE_INVALID/);
  assert.throws(()=>deriveGateway(source.replace("location:'/auth/complete'",""),{},'file:///contract.mjs'),/GATEWAY_SOURCE_ANCHOR_MISMATCH/);
 });
 
@@ -370,7 +377,7 @@ test('V1.1 local TEST_ONLY work and first reserved creation retain independent e
  revokeDuringRead=true;assert.equal(await grant('WRITE_FIELD_WORK_RECORD'),null);revokeDuringRead=false;assert.equal(await grant('READ_FIELD_WORK_RECORD'),null);
 });
 
-import {customerWorkspaceProfile,customerWorkspaceDirectory,customerWorkspaceRoute,customerWorkspaceCreateBodyAllowed,customerWorkspaceWeatherSelection,customerWorkspacePublicEnvironmentSelection,customerWorkspaceS2Selection,createCustomerProductionScienceReader,digest} from './contract.mjs';
+import {customerWorkspaceProfile,customerWorkspaceDirectory,customerWorkspaceRoute,customerWorkspaceLiveRoute,customerHistoricalProductionAllowed,customerWorkspaceCreateBodyAllowed,customerWorkspaceWeatherSelection,customerWorkspacePublicEnvironmentSelection,customerWorkspaceS2Selection,createCustomerProductionScienceReader,digest} from './contract.mjs';
 test('independent owner-opened workspace maps real subject to separate farm and reserved field',async()=>{
  const now=Date.parse('2026-12-14T09:00:00Z'),customerSubject='bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
  let policy={schema:'geox.local-owner-customer-workspace.v1',decision:'AUTHORIZE_INDEPENDENT_CUSTOMER_TEST_ONLY',subject:customerSubject,farm_name:'Independent farm',revision:1,status:'ACTIVE',create_status:'ACTIVE',field_grants:['READ_FIELD_GEOMETRY','UPDATE_FIELD'],approval_ref:'owner-test',expires_at:'2026-12-15T09:00:00Z'};
@@ -781,4 +788,29 @@ test('independent reviewed sowing use changes source-derived science and keeps e
  activate(rev(v2),rev(legacy));
  await assert.rejects(reader(actor,program,evidence,null,'CURRENT'),/REVIEW_USE_DENIED/);
  await assert.rejects(reader(readActor,program,evidence,null,'REPLAY',first.selection),/REVIEW_USE_DENIED/);
+});
+
+test('independent operating summary uses only the explicit, live customer season grant',async()=>{
+ const now=Date.now(),expires=new Date(now+3600000).toISOString();
+ let p={schema:'geox.local-owner-customer-workspace.v1',decision:'AUTHORIZE_INDEPENDENT_CUSTOMER_TEST_ONLY',
+  subject,farm_name:'TEST_ONLY ledger',revision:1,status:'ACTIVE',create_status:'REVOKED',
+  field_grants:['READ_FIELD_GEOMETRY','READ_FIELD_PROGRAM'],approval_ref:'workspace-test',expires_at:expires};
+ const profile=customerWorkspaceProfile(p,subject),fid=profile.field_id,path='/api/v1/manager/fields/'+fid+'/historical-production/season-a';
+ const d=customerWorkspaceDirectory(()=>p,profile,async id=>id===fid);
+ const assertion={...a,canonical_tenant_ref:profile.tenantRef,membership_ref:profile.membershipRef};
+ const get=()=>d.resolveLandGrant({assertion,field_id:fid,action:'READ_HISTORICAL_PRODUCTION'});
+ assert.equal(await get(),null);
+ assert.equal(customerWorkspaceLiveRoute('GET',path+'/operating-summary',profile,()=>p),false);
+ p={...p,revision:2,r2_historical_production:{field_id:fid,season_id:'season-a',approval_ref:'test-history',status:'ACTIVE',expires_at:expires,actions:['READ_HISTORICAL_PRODUCTION']}};
+ const raw=await get();assert(raw);
+ const grant={...profile.scope,field_id:fid,actor_id:'fdw_'+subject,action:'READ_HISTORICAL_PRODUCTION',mapping_version:raw.mapping_version,valid_until_ms:Date.parse(raw.valid_until),grant_source_ref:raw.source_ref};
+ assert.equal(customerHistoricalProductionAllowed(p,grant,'season-a',subject),true);
+ assert.equal(customerHistoricalProductionAllowed(p,grant,'season-b',subject),false);
+ assert.equal(customerWorkspaceLiveRoute('GET',path+'/operating-summary',profile,()=>p),true);
+ for(const [method,url] of [['POST',path+'/operating-summary'],['POST',path],['GET',path+'/operating-summary?season=any'],['GET',path.replace('season-a','season-b')+'/operating-summary']])
+  assert.equal(customerWorkspaceLiveRoute(method,url,profile,()=>p),false);
+ p={...p,revision:3,r2_historical_production:{...p.r2_historical_production,status:'REVOKED',actions:[]}};
+ assert.equal(await get(),null);
+ assert.equal(customerHistoricalProductionAllowed(p,grant,'season-a',subject),false);
+ assert.equal(customerWorkspaceLiveRoute('GET',path+'/operating-summary',profile,()=>p),false);
 });

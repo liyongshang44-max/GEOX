@@ -1,7 +1,7 @@
 // P6-B: consume FDW formal identity, never issue or exchange credentials.
  // No default production provider. A GEOX directory owner must supply the exact land grant.
 export type ExternalRefV1 = {issuer:string;id:string;version:string};
-export type ManagerActionV1 = "CREATE_FIELD"|"UPDATE_FIELD"|"READ_FIELD_GEOMETRY"|"READ_SOIL_DOCUMENT"|"UPLOAD_SOIL_DOCUMENT"|"CONFIRM_SOIL_DOCUMENT"|"REQUEST_CROP_REVIEW"|"READ_CROP_REVIEW"|"READ_FIELD_PROGRAM"|"WRITE_FIELD_PROGRAM"|"CAPTURE_DECISION_BASIS"|"READ_DECISION_BASIS"|"CREATE_PLANNED_SEASON"|"READ_FIELD_RESOURCES"|"READ_HISTORICAL_PRODUCTION"|"WRITE_HISTORICAL_PRODUCTION"|"READ_PRODUCTION_INPUTS"|"WRITE_PRODUCTION_INPUTS"|"READ_FIELD_ASSET_ARCHIVE"|"WRITE_FIELD_ASSET_ARCHIVE"|"READ_SHARED_RESOURCES"|"WRITE_SHARED_RESOURCES"|"READ_FIELD_WORK_RECORD"|"WRITE_FIELD_WORK_RECORD";
+export type ManagerActionV1 = "CREATE_FIELD"|"UPDATE_FIELD"|"READ_FIELD_GEOMETRY"|"READ_SOIL_DOCUMENT"|"UPLOAD_SOIL_DOCUMENT"|"CONFIRM_SOIL_DOCUMENT"|"REQUEST_CROP_REVIEW"|"READ_CROP_REVIEW"|"READ_FIELD_PROGRAM"|"WRITE_FIELD_PROGRAM"|"CAPTURE_DECISION_BASIS"|"READ_DECISION_BASIS"|"CREATE_PLANNED_SEASON"|"CLOSE_PRODUCTION_SEASON"|"READ_FIELD_RESOURCES"|"READ_HISTORICAL_PRODUCTION"|"WRITE_HISTORICAL_PRODUCTION"|"READ_PRODUCTION_INPUTS"|"WRITE_PRODUCTION_INPUTS"|"READ_FIELD_ASSET_ARCHIVE"|"WRITE_FIELD_ASSET_ARCHIVE"|"READ_SHARED_RESOURCES"|"WRITE_SHARED_RESOURCES"|"READ_FIELD_WORK_RECORD"|"WRITE_FIELD_WORK_RECORD";
 export type VerifiedAssertion = {issuer:string;subject:string;principal_kind:string;canonical_tenant_ref:ExternalRefV1;membership_ref:ExternalRefV1;membership_status:string;mapping_version:string;credential_ref:string;valid_until:string};
 export type FormalIdentityPortV1 = {
  readonly kind:"FORMAL_PROVIDER_NEUTRAL_IDENTITY";
@@ -44,7 +44,33 @@ export type GeoxLandInventoryV1 = {
  source_ref:ExternalRefV1;checked_at:string;valid_until:string;grants:GeoxLandGrantV1[];
 };
 export type ManagerInventoryAuthorityV1=Readonly<{fields:readonly ManagerAuthorityV1[];valid_until_ms:number}>;
+// An optional read-only binding. Firm ownership must come from the existing
+// farm directory and warehouse owner, never a field grant or shared declaration.
+type SourceIdentity = Pick<GeoxLandGrantV1,'status'|'issuer'|'subject'|'canonical_tenant_ref'|'membership_ref'|'mapping_version'|'source_ref'|'checked_at'|'valid_until'>;
+type FarmFieldBinding = {tenant_id:string;project_id:string;group_id:string;field_id:string};
+export type ManagerFarmScopeSourceV1 = SourceIdentity & {
+ purpose:'MANAGER_FARM_SCOPE';farm_id:string;tenant_id:string;
+ // The source, not the UI, asserts whether enumeration was complete.
+ coverage:'COMPLETE'|'PARTIAL';fields:FarmFieldBinding[];
+};
+export type ManagerSharedSeedStockSourceV1 = SourceIdentity & {
+ purpose:'READ_SHARED_SEED_STOCK';farm_id:string;tenant_id:string;farm_source_ref:ExternalRefV1;
+ warehouse_id:string;lot_id:string;allowed_field_ids:string[];unit:'SEED';net_available_seeds:number;
+};
+export type ManagerFarmOperationSourcesV1 = {
+ resolveFarmScope(input:{assertion:VerifiedAssertion;anchor_field_id:string}):Promise<ManagerFarmScopeSourceV1|null>;
+ resolveSharedSeedStock?(input:{assertion:VerifiedAssertion;farm_id:string;farm_source_ref:ExternalRefV1;warehouse_id:string;lot_id:string}):Promise<ManagerSharedSeedStockSourceV1|null>;
+};
+export type ManagerFarmOperationReadV1 = {
+ farm_id:string;scope_ref:Readonly<ExternalRefV1>;valid_until_ms:number;coverage:'COMPLETE'|'PARTIAL';fields:readonly FarmFieldBinding[];
+ stock:Readonly<{warehouse_id:string;lot_id:string;net_available_seeds:number;source_ref:ExternalRefV1}>|null;
+};
+const sameFarmField=(a:FarmFieldBinding,b:FarmFieldBinding)=>a.tenant_id===b.tenant_id&&a.project_id===b.project_id&&a.group_id===b.group_id&&a.field_id===b.field_id;
+const allows=(v:unknown):v is string[]=>Array.isArray(v)&&v.length>0&&v.length<=100&&v.every(id)&&new Set(v).size===v.length;
+
 export type ManagerAuthorizerV1 = {
+ readFarmOperationSources?(credential:string,anchor_field_id:string,stockKey?:{warehouse_id:string;lot_id:string}):Promise<ManagerFarmOperationReadV1>;
+ recheckFarmOperationSources?(credential:string,anchor_field_id:string,saved:ManagerFarmOperationReadV1):Promise<ManagerFarmOperationReadV1>;
  withCustomerAdrAdmin?<T>(credential:string,action:CustomerAdrAdminActionV1,run:(scope:CustomerAdrAdminScopeV1)=>Promise<T>):Promise<T>;
  listAuthorizedFields?(credential:string):Promise<ManagerInventoryAuthorityV1>;
  assertInventoryCurrent?(inventory:ManagerInventoryAuthorityV1):void;
@@ -53,12 +79,13 @@ const id=(v:unknown):v is string=>typeof v==="string"&&/^[A-Za-z0-9][A-Za-z0-9_.
 const ref=(v:ExternalRefV1|undefined)=>!!v&&[v.issuer,v.id,v.version].every(x=>typeof x==="string"&&x.trim()===x&&x.length>0&&x.length<=512);
 const same=(a:ExternalRefV1,b:ExternalRefV1)=>ref(a)&&ref(b)&&a.issuer===b.issuer&&a.id===b.id&&a.version===b.version;
 const denied=()=>new ManagerAuthorityErrorV1(403,"MANAGER_AUTHORITY_DENIED");
-const actions=new Set<ManagerActionV1>(["CREATE_FIELD","UPDATE_FIELD","READ_FIELD_GEOMETRY","READ_SOIL_DOCUMENT","UPLOAD_SOIL_DOCUMENT","CONFIRM_SOIL_DOCUMENT","REQUEST_CROP_REVIEW","READ_CROP_REVIEW","READ_FIELD_PROGRAM","WRITE_FIELD_PROGRAM","CAPTURE_DECISION_BASIS","READ_DECISION_BASIS","CREATE_PLANNED_SEASON","READ_FIELD_RESOURCES","READ_HISTORICAL_PRODUCTION","WRITE_HISTORICAL_PRODUCTION","READ_PRODUCTION_INPUTS","WRITE_PRODUCTION_INPUTS","READ_FIELD_ASSET_ARCHIVE","WRITE_FIELD_ASSET_ARCHIVE","READ_SHARED_RESOURCES","WRITE_SHARED_RESOURCES","READ_FIELD_WORK_RECORD","WRITE_FIELD_WORK_RECORD"]);
+const actions=new Set<ManagerActionV1>(["CREATE_FIELD","UPDATE_FIELD","READ_FIELD_GEOMETRY","READ_SOIL_DOCUMENT","UPLOAD_SOIL_DOCUMENT","CONFIRM_SOIL_DOCUMENT","REQUEST_CROP_REVIEW","READ_CROP_REVIEW","READ_FIELD_PROGRAM","WRITE_FIELD_PROGRAM","CAPTURE_DECISION_BASIS","READ_DECISION_BASIS","CREATE_PLANNED_SEASON","CLOSE_PRODUCTION_SEASON","READ_FIELD_RESOURCES","READ_HISTORICAL_PRODUCTION","WRITE_HISTORICAL_PRODUCTION","READ_PRODUCTION_INPUTS","WRITE_PRODUCTION_INPUTS","READ_FIELD_ASSET_ARCHIVE","WRITE_FIELD_ASSET_ARCHIVE","READ_SHARED_RESOURCES","WRITE_SHARED_RESOURCES","READ_FIELD_WORK_RECORD","WRITE_FIELD_WORK_RECORD"]);
 export function createManagerAuthorizerV1(config:{
  identity:FormalIdentityPortV1; canonicalTenantRef:ExternalRefV1; issuer:string;
  resolveLandGrant(input:{assertion:VerifiedAssertion;field_id:string|null;action:ManagerActionV1}):Promise<GeoxLandGrantV1|null>;
  resolveLandInventory?(input:{assertion:VerifiedAssertion}):Promise<GeoxLandInventoryV1|null>;
  resolveCustomerAdrAdminGrant?:CustomerAdrAdminGrantResolverV1;
+ farmOperationSources?:ManagerFarmOperationSourcesV1;
  clock?:()=>number;
 }):ManagerAuthorizerV1 {
  if(config.identity?.kind!=="FORMAL_PROVIDER_NEUTRAL_IDENTITY"||!ref(config.canonicalTenantRef)||!config.issuer||typeof config.resolveLandGrant!=="function")throw new Error("MANAGER_AUTHORITY_PROVIDER_REQUIRED");
@@ -104,6 +131,90 @@ export function createManagerAuthorizerV1(config:{
   if(!Number.isFinite(output.valid_until_ms)||output.valid_until_ms<=clock())throw denied();
   issued.add(output);return output;
  }
+ async function readFarmOperationSources(credential:string,anchor_field_id:string,stockKey?:{warehouse_id:string;lot_id:string}):Promise<ManagerFarmOperationReadV1>{
+   if(!id(anchor_field_id)||stockKey!==undefined&&(!stockKey||!id(stockKey.warehouse_id)||!id(stockKey.lot_id)))throw denied();
+   const requested=stockKey?{warehouse_id:stockKey.warehouse_id,lot_id:stockKey.lot_id}:undefined;
+   const sources=config.farmOperationSources!;
+   return withAssertion(credential,false,async(_,refresh)=>{
+    const lookup=async<T>(fn:()=>Promise<T>)=>{
+     try{return structuredClone(await fn());}
+     catch(e){if(e instanceof ManagerAuthorityErrorV1)throw e;throw new ManagerAuthorityErrorV1(503,"MANAGER_DIRECTORY_UNAVAILABLE");}
+    };
+    const land=async(field_id:string,action:ManagerActionV1)=>{
+     const row=await lookup(()=>config.resolveLandGrant({assertion:structuredClone(refresh()),field_id,action}));
+     if(!row)return null;
+     const a=refresh();
+     return grant(a,row,field_id,action,Date.parse(a.valid_until));
+    };
+    const anchor=await land(anchor_field_id,"READ_FIELD_GEOMETRY");
+    if(!anchor)throw denied();
+    const scope=async()=>{
+     const s=await lookup(()=>sources.resolveFarmScope({assertion:structuredClone(refresh()),anchor_field_id}));
+     const until=evidenceUntil(refresh(),s);
+     if(!s||s.purpose!=="MANAGER_FARM_SCOPE"||!id(s.farm_id)||s.tenant_id!==anchor.tenant_id||
+       !["COMPLETE","PARTIAL"].includes(s.coverage)||!Array.isArray(s.fields)||!allows(s.fields.map(f=>f?.field_id))||
+       s.fields.some(f=>!f||f.tenant_id!==s.tenant_id||!id(f.project_id)||!id(f.group_id))||
+       !s.fields.some(f=>sameFarmField(f,{...anchor,field_id:anchor_field_id})))throw denied();
+     return {s,until};
+    };
+    const initial=await scope();
+    const visible=async(s:ManagerFarmScopeSourceV1)=>{
+     const authorized: Array<{field:FarmFieldBinding;geometry:ManagerAuthorityV1;program:ManagerAuthorityV1}>=[];
+     for(const f of s.fields){
+      const g=await land(f.field_id,"READ_FIELD_GEOMETRY");
+      if(!g||!sameFarmField(f,{...g,field_id:f.field_id}))continue;
+      const p=await land(f.field_id,"READ_FIELD_PROGRAM");
+      if(!p||!sameFarmField(f,{...p,field_id:f.field_id})||g.actor_id!==anchor.actor_id||p.actor_id!==anchor.actor_id)continue;
+      // Only project business scope, never provider extras.
+      authorized.push({field:{tenant_id:f.tenant_id,project_id:f.project_id,group_id:f.group_id,field_id:f.field_id},geometry:g,program:p});
+     }
+     if(!authorized.some(f=>f.field.field_id===anchor_field_id))throw denied();
+     return authorized;
+    };
+    const first=await visible(initial.s);
+    const stock=async(s:ManagerFarmScopeSourceV1,list:typeof first)=>{
+     if(!requested||!sources.resolveSharedSeedStock||s.coverage!=="COMPLETE"||s.fields.length!==list.length)return null;
+     const b=await lookup(()=>sources.resolveSharedSeedStock!({assertion:structuredClone(refresh()),farm_id:s.farm_id,farm_source_ref:{...s.source_ref},...requested}));
+     if(!b)return null;
+     const until=evidenceUntil(refresh(),b);
+     if(b.purpose!=="READ_SHARED_SEED_STOCK"||b.farm_id!==s.farm_id||b.tenant_id!==s.tenant_id||
+        !same(b.farm_source_ref,s.source_ref)||b.warehouse_id!==requested.warehouse_id||b.lot_id!==requested.lot_id||
+        !allows(b.allowed_field_ids)||!list.every(({field})=>b.allowed_field_ids.includes(field.field_id))||
+        !b.allowed_field_ids.every(fid=>s.fields.some(f=>f.field_id===fid))||
+        b.unit!=="SEED"||!Number.isSafeInteger(b.net_available_seeds)||b.net_available_seeds<0)throw denied();
+     return {warehouse_id:b.warehouse_id,lot_id:b.lot_id,net_available_seeds:b.net_available_seeds,source_ref:{...b.source_ref},until};
+    };
+    const observed=await stock(initial.s,first);
+    const checked=await scope();
+    if(!same(initial.s.source_ref,checked.s.source_ref)||initial.s.farm_id!==checked.s.farm_id||
+       initial.s.coverage!==checked.s.coverage||initial.s.fields.length!==checked.s.fields.length||
+       !initial.s.fields.every((f,i)=>sameFarmField(f,checked.s.fields[i])))throw denied();
+    const nextStock=await stock(checked.s,first);
+    if((observed===null)!==(nextStock===null)||observed&&nextStock&&
+       (!same(observed.source_ref,nextStock.source_ref)||observed.net_available_seeds!==nextStock.net_available_seeds))throw denied();
+    const next=await visible(checked.s);
+    if(first.length!==next.length||first.some((f,i)=>!sameFarmField(f.field,next[i].field)||
+      !same(f.geometry.grant_source_ref,next[i].geometry.grant_source_ref)||!same(f.program.grant_source_ref,next[i].program.grant_source_ref)))throw denied();
+    const expires=Math.min(initial.until,checked.until,anchor.valid_until_ms,observed?.until??Infinity,nextStock?.until??Infinity,
+      ...[...first,...next].flatMap(f=>[f.geometry.valid_until_ms,f.program.valid_until_ms]));
+    if(expires<=clock())throw denied();
+    return {farm_id:checked.s.farm_id,scope_ref:Object.freeze({...checked.s.source_ref}),valid_until_ms:expires,coverage:checked.s.coverage==="COMPLETE"&&next.length===checked.s.fields.length?"COMPLETE":"PARTIAL",
+      fields:next.map(f=>f.field),stock:nextStock?{warehouse_id:nextStock.warehouse_id,lot_id:nextStock.lot_id,
+       net_available_seeds:nextStock.net_available_seeds,source_ref:nextStock.source_ref}:null};
+   });
+ }
+ async function recheckFarmOperationSources(credential:string,anchor:string,saved:ManagerFarmOperationReadV1){
+  // Caller loads a saved server-side comparison; browser-supplied evidence is not accepted by a route.
+  if(saved?.coverage!=="COMPLETE"||!saved.stock||!Number.isFinite(saved.valid_until_ms)||saved.valid_until_ms<=clock()||
+     !Array.isArray(saved.fields)||!saved.fields.some(f=>f.field_id===anchor))throw denied();
+  const live=await readFarmOperationSources(credential,anchor,{warehouse_id:saved.stock.warehouse_id,lot_id:saved.stock.lot_id});
+  if(live.coverage!=="COMPLETE"||!live.stock||!same(saved.scope_ref,live.scope_ref)||saved.farm_id!==live.farm_id||
+     saved.fields.length!==live.fields.length||!saved.fields.every((f,i)=>sameFarmField(f,live.fields[i]))||
+     saved.stock.warehouse_id!==live.stock.warehouse_id||saved.stock.lot_id!==live.stock.lot_id||
+     !same(saved.stock.source_ref,live.stock.source_ref)||saved.stock.net_available_seeds!==live.stock.net_available_seeds||
+     saved.valid_until_ms<=clock())throw denied();
+  return live;
+ }
  return Object.freeze({
   ...(config.resolveCustomerAdrAdminGrant?{async withCustomerAdrAdmin<T>(credential:string,action:CustomerAdrAdminActionV1,run:(scope:CustomerAdrAdminScopeV1)=>Promise<T>){
    if(action!=='INTAKE_ORIGINAL'&&action!=='READ_ORIGINAL')throw denied();
@@ -124,6 +235,7 @@ export function createManagerAuthorizerV1(config:{
     }});
    });
   }}:{}),
+ ...(config.farmOperationSources?{readFarmOperationSources,recheckFarmOperationSources}:{}),
   async authorize(credential:string,field:string|null,action:ManagerActionV1){
    if(!actions.has(action)||(action==="CREATE_FIELD"?field!==null:!id(field)))throw denied();
    return withAssertion(credential,action==="CREATE_FIELD",async(a,refresh)=>{

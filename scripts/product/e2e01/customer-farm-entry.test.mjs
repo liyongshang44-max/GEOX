@@ -1,0 +1,170 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {customerWorkspaceProfile,customerWorkspaceDirectory,customerWorkspaceStructuralRoute,customerWorkspaceLiveRoute,hash,issuer} from './contract.mjs';
+import {createManagerAuthorizerV1} from '../../../apps/server/src/auth/manager_authority_v1.ts';
+import {readFarmConfirmedSowingDemandV1} from '../../../apps/server/src/domain/program/farm_confirmed_sowing_demand_v1.ts';
+const subject='bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', now=Date.parse('2026-12-19T20:00:00Z');
+const expires='2026-12-19T21:00:00Z', actions=['READ_FIELD_GEOMETRY','READ_FIELD_PROGRAM'];
+const prefix='/api/v1/manager/fields/';
+const key={warehouse_id:'warehouse-test',lot_id:'seed-batch-test'};
+function setup(){
+ const base={schema:'geox.local-owner-customer-workspace.v1',decision:'AUTHORIZE_INDEPENDENT_CUSTOMER_TEST_ONLY',
+  subject,farm_name:'Example isolated farm',revision:1,status:'ACTIVE',create_status:'REVOKED',field_grants:[...actions,'WRITE_FIELD_PROGRAM'],approval_ref:'owner-a',expires_at:expires};
+ const one=customerWorkspaceProfile(base,subject),a=one.field_id;
+ const b='field_customer_'+hash('geox.customer.secondary.v1|'+a.slice('field_customer_'.length)).slice(0,32);
+ const c='field_customer_'+'c'.repeat(32), ids=new Set([a,b,c]);
+ let policy={...base,r2_farm_scope:{farm_id:'farm-test',revision:1,status:'ACTIVE',approval_ref:'owner-farm-relation',valid_until:expires,field_ids:[a,b],
+  second_access:{status:'ACTIVE',actions,approval_ref:'owner-b-read',valid_until:expires}}};
+ const readPolicy=()=>policy;
+ const profile=customerWorkspaceProfile(policy,subject);
+ const d=customerWorkspaceDirectory(readPolicy,profile,async fid=>ids.has(fid),()=>now);
+ const principal={issuer,subject,principal_kind:'HUMAN',canonical_tenant_ref:profile.tenantRef,membership_ref:profile.membershipRef,membership_status:'ACTIVE',
+  mapping_version:'fdw-local-mapping-v1',valid_until:'2026-12-19T20:00:45Z',credential_ref:'a'.repeat(64)};
+ let stockReads=0;
+ const auth=createManagerAuthorizerV1({issuer,canonicalTenantRef:profile.tenantRef,clock:()=>now,
+  identity:{kind:'FORMAL_PROVIDER_NEUTRAL_IDENTITY',async verify(credential){assert.equal(credential,'fixture-manager');return principal;},
+   authorize(p){return p;},authorizeResource(){throw Error('no creation');},invalidate(){}},
+  resolveLandGrant:d.resolveLandGrant,resolveLandInventory:d.resolveLandInventory,
+  farmOperationSources:{resolveFarmScope:d.resolveFarmScope,async resolveSharedSeedStock(input){
+   stockReads++;return {...principal,status:'ACTIVE',purpose:'READ_SHARED_SEED_STOCK',farm_id:input.farm_id,tenant_id:profile.scope.tenant_id,
+    checked_at:new Date(now).toISOString(),source_ref:{issuer:'fixture-seed-owner',id:'registry-batch',version:'STOCK-V1'},
+    farm_source_ref:input.farm_source_ref,...key,unit:'SEED',allowed_field_ids:[a,b],net_available_seeds:2500000};
+  }}
+ });
+ return {a,b,c,auth,ids,legacy:one,getPolicy:readPolicy,update(fn){policy=fn(policy);},stockReads:()=>stockReads,
+  route:(method,path)=>customerWorkspaceStructuralRoute(method,path,a,b)&&customerWorkspaceLiveRoute(method,path,profile,readPolicy,()=>now),
+  read:()=>auth.readFarmOperationSources('fixture-manager',a,key),recheck:(previous)=>auth.recheckFarmOperationSources('fixture-manager',a,previous)};
+}
+test('actual customer directory and two ingress filters allow A/B plan reads but no C or B writes',async()=>{
+ const t=setup(), bearer='fixture-manager';
+ assert.deepEqual((await t.auth.listAuthorizedFields(bearer)).fields.map(f=>f.field_id),[t.a,t.b]);
+ for(const f of [t.a,t.b]){assert.equal(t.route('GET',prefix+f+'/programs'),true);assert.equal((await t.auth.authorize(bearer,f,'READ_FIELD_PROGRAM')).field_id,f);}
+ assert.equal(t.route('GET',prefix+t.c+'/programs'),false);
+ assert.equal(t.route('POST',prefix+t.b+'/programs'),false);
+ for(const [method,tail] of [['GET','/farm-sowing'],['POST','/farm-sowing/preview'],['POST','/farm-sowing']]){
+  assert(t.route(method,prefix+t.a+'/programs/plan'+tail));
+  assert(!t.route(method,prefix+t.b+'/programs/plan'+tail));
+ }
+ assert(!t.route('DELETE',prefix+t.a+'/programs/plan/farm-sowing'));
+ assert(!t.route('GET',prefix+t.a+'/programs/plan/farm-sowing?field_id='+t.b));
+ assert.equal(t.route('GET',prefix+t.b+'/programs/plan?view=production-plan&fact_id=F&resource_anchor_field_id='+t.a),false);
+ assert.equal(customerWorkspaceStructuralRoute('GET',prefix+t.b+'/programs',t.legacy.field_id),false);
+ for(const [f,act] of [[t.c,'READ_FIELD_PROGRAM'],[t.b,'WRITE_FIELD_PROGRAM']])await assert.rejects(t.auth.authorize(bearer,f,act),/AUTHORITY_DENIED/);
+ const data=await t.read();assert.equal(data.coverage,'COMPLETE');assert.equal(data.stock.net_available_seeds,2500000);assert.equal(t.stockReads(),2);
+ assert.equal(data.valid_until_ms,now+15000);
+});
+test('source version survives the product directory, and old server-side confirmation fails after directory changes',async()=>{
+ const t=setup(),v1=await t.read();assert.equal((await t.recheck(v1)).scope_ref.version,v1.scope_ref.version);
+ t.update(p=>({...p,r2_farm_scope:{...p.r2_farm_scope,revision:2}}));
+ const v2=await t.read();assert.notEqual(v2.scope_ref.version,v1.scope_ref.version);assert.deepEqual(v2.stock,v1.stock);
+ await assert.rejects(t.recheck(v1),/AUTHORITY_DENIED/);assert.deepEqual(await t.recheck(v2),v2);
+ await assert.rejects(t.recheck({...v2,valid_until_ms:now}),/AUTHORITY_DENIED/);
+});
+test('removing B access without changing its farm membership removes its list/grant/route and never reads stock',async()=>{
+ const t=setup();t.update(p=>({...p,r2_farm_scope:{...p.r2_farm_scope,second_access:{...p.r2_farm_scope.second_access,status:'REVOKED',actions:[]}}}));
+ assert.deepEqual((await t.auth.listAuthorizedFields('fixture-manager')).fields.map(f=>f.field_id),[t.a]);
+ assert(!t.route('GET',prefix+t.b+'/programs'));assert(t.route('GET',prefix+t.a+'/programs'));
+ await assert.rejects(t.auth.authorize('fixture-manager',t.b,'READ_FIELD_PROGRAM'),/AUTHORITY_DENIED/);
+ const view=await t.read();assert.equal(view.coverage,'PARTIAL');assert.deepEqual(view.fields.map(f=>f.field_id),[t.a]);assert.equal(view.stock,null);assert.equal(t.stockReads(),0);
+});
+test('absent B or contradictory owner policy never implies permission or full coverage',async()=>{
+ const t=setup();t.ids.delete(t.b);assert.equal((await t.read()).coverage,'PARTIAL');assert.equal(t.stockReads(),0);
+ t.update(p=>({...p,r2_farm_scope:{...p.r2_farm_scope,field_ids:[t.a,t.c]}}));
+ assert.equal(t.route('GET',prefix+t.b+'/programs'),false);
+ await assert.rejects(t.read(),/DIRECTORY_UNAVAILABLE/);
+});
+const choices=t=>[{field_id:t.a,season_id:'A-2041',program_id:'A-plan'},{field_id:t.b,season_id:'B-2041',program_id:'B-plan'}];
+const confirmed=(query,id,required)=>({...query,state:'EFFECTIVE',decision:'MANAGER_ADOPTED_SOWING',unit:'SEED',
+ required_seeds:required,program_fact_id:id+'-plan-fact',decision_ref:{issuer:'fixture-fop-decisions',id,version:'1'}});
+const sameSeason=async q=>({...q,start_date:'2041-04-01',end_date:'2041-10-31',crop:'CORN',status:'PLANNED',version:'1'});
+const readDemand=(t,reader,seasonReader=sameSeason,selections=choices(t))=>readFarmConfirmedSowingDemandV1(t.auth,'fixture-manager',t.a,selections,key,reader,()=>now,seasonReader);
+test('only A changes its explicit FOP confirmation; B reads the existing one without Basis rights or a write',async()=>{
+ const t=setup();
+ await assert.rejects(t.auth.authorize('fixture-manager',t.b,'READ_DECISION_BASIS'),/AUTHORITY_DENIED/);
+ await assert.rejects(t.auth.authorize('fixture-manager',t.b,'READ_PRODUCTION_INPUTS'),/AUTHORITY_DENIED/);
+ await assert.rejects(t.auth.authorize('fixture-manager',t.b,'WRITE_FIELD_PROGRAM'),/AUTHORITY_DENIED/);
+ let latestA='A-original';
+ const reader=async q=>q.field_id===t.a?[confirmed(q,latestA,latestA==='A-original'?1750000:1850000)]:[confirmed(q,'B-existing-confirmation',875000)];
+ const before=await readDemand(t,reader);
+ assert.equal(before.farm_confirmed_total_seeds,2625000);assert.equal(before.current_gap_seeds,125000);
+ latestA='A-adopted';
+ const after=await readDemand(t,reader);
+ assert.equal(after.known_subtotal_seeds,2725000);assert.equal(after.farm_confirmed_total_seeds,2725000);
+ assert.equal(after.verified_stock_seeds,2500000);assert.equal(after.current_gap_seeds,225000);
+ assert.deepEqual(after.known[1],before.known[1]);
+});
+test('missing, draft, stale season or ambiguous B cannot become 87.5万, zero or a whole-farm gap',async()=>{
+ const t=setup();
+ assert.equal((await readDemand(t,undefined)).current_gap_seeds,null);
+ for(const bValue of [
+  ()=>[],q=>[{...confirmed(q,'draft',875000),state:'DRAFT'}],
+  q=>[{...confirmed(q,'B-previous-season',875000),season_id:'B-2040'}],
+  q=>[confirmed(q,'B-existing',875000),confirmed(q,'B-conflicting',900000)],
+  q=>[{...confirmed(q,'B-other-seed-batch',875000),lot_id:'different-batch'}],
+ ]){
+  const r=await readDemand(t,async q=>q.field_id===t.a?[confirmed(q,'A-adopted',1850000)]:bValue(q));
+  assert.deepEqual(r.known.map(x=>x.field_id),[t.a]);assert.equal(r.state,'PARTIAL');assert.equal(r.known_subtotal_seeds,1850000);
+  assert.equal(r.farm_confirmed_total_seeds,null);assert.equal(r.current_gap_seeds,null);assert.equal(r.verified_stock_seeds,null);
+ }
+});
+test('revoked B plan-read preserves A subtotal without requesting any B fact',async()=>{
+ const t=setup();
+ t.update(p=>({...p,r2_farm_scope:{...p.r2_farm_scope,second_access:{...p.r2_farm_scope.second_access,actions:['READ_FIELD_GEOMETRY']}}}));
+ const requested=[];
+ const v=await readDemand(t,async q=>{requested.push(q.field_id);return [confirmed(q,'A-adopted',1850000)];});
+ assert.deepEqual(requested,[t.a,t.a]);assert.equal(v.known_subtotal_seeds,1850000);
+ assert.equal(v.current_gap_seeds,null);assert.equal(t.stockReads(),0);
+});
+test('effective decision or scope changes during the read cause reevaluation',async()=>{
+ const t=setup();let aReads=0;
+ await assert.rejects(()=>readDemand(t,async q=>{
+  if(q.field_id===t.a)return [confirmed(q,'A-change-'+(++aReads),1850000)];
+  return [confirmed(q,'B-existing',875000)];
+ }),/FOP_FARM_DEMAND_REEVALUATION_REQUIRED/);
+ let versionBumped=false;
+ await assert.rejects(()=>readDemand(t,async q=>{
+  if(!versionBumped){versionBumped=true;t.update(p=>({...p,r2_farm_scope:{...p.r2_farm_scope,revision:2}}));}
+  return [confirmed(q,q.field_id===t.a?'A-adopted':'B-existing',q.field_id===t.a?1850000:875000)];
+ }),/FOP_FARM_DEMAND_REEVALUATION_REQUIRED/);
+});
+test('A-2041 with B-2040 never reports 5万; distinct matching 2041 local IDs still give 22.5万',async()=>{
+ const t=setup(),calls=[];
+ const reader=async q=>{calls.push(q.season_id);return [confirmed(q,q.season_id,q.field_id===t.a?1850000:q.season_id==='B-2040'?700000:875000)];};
+ const seasons=async q=>q.season_id==='B-2040'?{...await sameSeason(q),start_date:'2040-04-01',end_date:'2040-10-31',status:'PLANNED'}:sameSeason(q);
+ const wrong=choices(t).map(p=>p.field_id===t.b?{...p,season_id:'B-2040'}:p);
+ const stale=await readDemand(t,reader,seasons,wrong);
+ assert.equal(stale.state,'PARTIAL');assert.equal(stale.known_subtotal_seeds,1850000);
+ assert.equal(stale.current_gap_seeds,null);assert.equal(stale.verified_stock_seeds,null);
+ assert.equal(stale.season_scope_ref,null);assert(!calls.includes('B-2040'));assert.equal(t.stockReads(),0);
+ const correct=await readDemand(t,reader,seasons);
+ assert.equal(correct.farm_confirmed_total_seeds,2725000);assert.equal(correct.current_gap_seeds,225000);
+ assert.deepEqual(correct.season_pins.map(x=>x.season_id),['A-2041','B-2041']);assert(correct.season_scope_ref);
+});
+test('unverified or changing calendar records cannot certify a farm total',async()=>{
+ const t=setup(),reader=async q=>[confirmed(q,q.season_id,q.field_id===t.a?1850000:875000)];
+ const absent=await readDemand(t,reader,async q=>q.field_id===t.b?null:sameSeason(q));assert.equal(absent.current_gap_seeds,null);
+ let sequence=0;
+ await assert.rejects(readDemand(t,reader,async q=>({...await sameSeason(q),version:String(++sequence)})),/FOP_FARM_DEMAND_REEVALUATION_REQUIRED/);
+});
+
+test('isolated B Basis read and boundary setup each require their exact grants, not mere plan access',()=>{
+ const t=setup();
+ const reference=prefix+t.b+'/programs/P/versions/F/decision-bases';
+ const update=prefix+t.b;
+ const route=(method,path,opts)=>{
+  const p=t.getPolicy(),policy={...p,farm_name:'GEOX Independent Test Farm',field_grants:[...p.field_grants,'UPDATE_FIELD','READ_DECISION_BASIS','CAPTURE_DECISION_BASIS'],
+    r2_farm_scope:{...p.r2_farm_scope,second_access:{...p.r2_farm_scope.second_access,actions:[...actions,...opts]}},
+    r2_independent_farm_setup:{mode:'TEST_ONLY',status:'ACTIVE',approval_ref:'test-only-setup',valid_until:expires,actions:['READ_SETUP','CONFIRM_FARM_DIRECTORY']},
+  };
+  const x=customerWorkspaceProfile(policy,subject);
+  return customerWorkspaceStructuralRoute(method,path,t.a,t.b,true)&&customerWorkspaceLiveRoute(method,path,x,()=>policy,()=>now);
+ };
+ assert(!t.route('GET',reference));assert(!t.route('PUT',update));
+ assert(route('GET',reference,['READ_DECISION_BASIS']));
+ assert(!route('GET',reference,['CAPTURE_DECISION_BASIS']));
+ assert(!route('GET',reference,[]));
+ assert(route('PUT',update,['UPDATE_FIELD']));
+ assert(!route('PUT',update,['READ_DECISION_BASIS']));
+ assert(!route('PUT',prefix+t.c,['UPDATE_FIELD']));
+ assert(!route('POST',reference,['READ_DECISION_BASIS','UPDATE_FIELD']));
+});
