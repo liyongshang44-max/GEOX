@@ -15,6 +15,14 @@ function scoped(a:ManagerAuthorityV1,fid:string){return [a.tenant_id,a.project_i
 const scopeWhere='tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id=$4';
 function entity(a:ManagerAuthorityV1,fid:string){return {tenant_id:a.tenant_id,project_id:a.project_id,group_id:a.group_id,field_id:fid};}
 function audit(a:ManagerAuthorityV1){return {actor_id:a.actor_id,credential_ref:a.credential_ref,grant_source_ref:a.grant_source_ref,mapping_version:a.mapping_version};}
+// Use the same persisted prerequisites for the UI capability and the locked write.
+async function additionalInitialBoundaryHold(c:PoolClient,a:ManagerAuthorityV1,fid:string,hasBoundary:boolean){
+ if(hasBoundary)return 'ADDITIONAL_FIELD_BOUNDARY_ALREADY_PRESENT';
+ const draft=await c.query(`SELECT 1 FROM public.facts WHERE source='manager/field-program/v1' AND record_json->>'type'='field_program_v1'
+  AND record_json#>>'{payload,tenant_id}'=$1 AND record_json#>>'{payload,project_id}'=$2
+  AND record_json#>>'{payload,group_id}'=$3 AND record_json#>>'{payload,field_id}'=$4 LIMIT 1`,scoped(a,fid));
+ return draft.rowCount?'ADDITIONAL_FIELD_BOUNDARY_REQUIRES_NO_PLAN_YET':null;
+}
 async function append(c:PoolClient,fact:string,ts:number,record:object){
  const r=await c.query('INSERT INTO public.facts(fact_id,occurred_at,source,record_json) VALUES($1,$2::timestamptz,$3,$4::jsonb) ON CONFLICT(fact_id) DO NOTHING RETURNING fact_id',[fact,new Date(ts).toISOString(),'control',JSON.stringify(record)]);
  if(r.rowCount!==1)throw new Hold(409,'FIELD_FACT_CONFLICT');
@@ -111,14 +119,10 @@ export function registerManagerFieldCommandsV1(app:FastifyInstance,pool:Pool,aut
    const row=(await c.query('SELECT updated_ts_ms,geojson_json FROM public.field_index_v1 WHERE '+scopeWhere+' FOR UPDATE',scoped(a,fid))).rows[0];
    if(!row)throw new Hold(404,'NOT_FOUND');
    if(limited){
-    if(row.geojson_json!=null||(await c.query('SELECT 1 FROM public.field_polygon_v1 WHERE tenant_id=$1 AND field_id=$2',[a.tenant_id,fid])).rowCount!==0)
-     throw new Hold(409,'ADDITIONAL_FIELD_BOUNDARY_ALREADY_PRESENT');
-    // Field Program creation takes the same field row lock. Do not silently
-    // attach a first polygon to a draft that was already made without it.
-    const draft=await c.query(`SELECT 1 FROM public.facts WHERE source='manager/field-program/v1' AND record_json->>'type'='field_program_v1'
-     AND record_json#>>'{payload,tenant_id}'=$1 AND record_json#>>'{payload,project_id}'=$2
-     AND record_json#>>'{payload,group_id}'=$3 AND record_json#>>'{payload,field_id}'=$4 LIMIT 1`,scoped(a,fid));
-    if(draft.rowCount)throw new Hold(409,'ADDITIONAL_FIELD_BOUNDARY_REQUIRES_NO_PLAN_YET');
+    // Program creation takes the same field row lock.
+    const hasBoundary=row.geojson_json!=null||(await c.query('SELECT 1 FROM public.field_polygon_v1 WHERE tenant_id=$1 AND field_id=$2',[a.tenant_id,fid])).rowCount!==0;
+    const hold=await additionalInitialBoundaryHold(c,a,fid,hasBoundary);
+    if(hold)throw new Hold(409,hold);
    }
    if(source){
     const creation='field_'+sha256('field_created_v1|'+a.tenant_id+'|'+fid);
@@ -160,19 +164,21 @@ export function registerManagerFieldGeometryReadV1(app:FastifyInstance,pool:Pool
   if(Object.keys((req.query as object)??{}).length)return fail(reply,400,'MANAGER_FIELD_GEOMETRY_QUERY_INVALID');
   const fid=(req.params as any)?.field_id;
   return transaction(req,reply,pool,authority,'READ_FIELD_GEOMETRY',fid,async(c,a)=>{
-   const row=(await c.query('SELECT p.polygon_geojson_json,p.updated_ts_ms,f.updated_ts_ms AS field_updated_ts_ms FROM public.field_index_v1 f LEFT JOIN public.field_polygon_v1 p ON p.tenant_id=f.tenant_id AND p.field_id=f.field_id WHERE f.tenant_id=$1 AND f.project_id=$2 AND f.group_id=$3 AND f.field_id=$4',scoped(a,fid))).rows[0];
+   const initial=options.additionalInitialBoundary;
+   const additional=initial?.isAdditional(fid)===true;
+   const boundaryFlag=additional?',(f.geojson_json IS NOT NULL OR p.field_id IS NOT NULL) AS has_any_boundary':'';
+   const row=(await c.query('SELECT p.polygon_geojson_json,p.updated_ts_ms,f.updated_ts_ms AS field_updated_ts_ms'+boundaryFlag+' FROM public.field_index_v1 f LEFT JOIN public.field_polygon_v1 p ON p.tenant_id=f.tenant_id AND p.field_id=f.field_id WHERE f.tenant_id=$1 AND f.project_id=$2 AND f.group_id=$3 AND f.field_id=$4',scoped(a,fid))).rows[0];
    if(!row)throw new Hold(404,'NOT_FOUND');
    let geometry=row.polygon_geojson_json;
    if(typeof geometry==='string'){try{geometry=JSON.parse(geometry);}catch{throw new Hold(422,'FIELD_GEOMETRY_INVALID');}}
    let additional_boundary_access:"INITIAL_ONLY"|"READ_ONLY"|undefined;
-   const initial=options.additionalInitialBoundary;
-   if(initial?.isAdditional(fid)){
+   if(initial&&additional){
     additional_boundary_access="READ_ONLY";
-    if(geometry==null&&row.updated_ts_ms==null){
+    if(row.has_any_boundary===false&&geometry==null&&row.updated_ts_ms==null){
      const token=/^Bearer ([^\s]+)$/i.exec(String(req.headers.authorization??''))?.[1];
      if(token)try{
       const g=await authority.authorize(token,fid,'UPDATE_FIELD');
-      if(g.actor_id===a.actor_id&&g.credential_ref===a.credential_ref&&g.tenant_id===a.tenant_id&&g.project_id===a.project_id&&g.group_id===a.group_id&&initial.isCurrent(g))
+      if(g.actor_id===a.actor_id&&g.credential_ref===a.credential_ref&&g.tenant_id===a.tenant_id&&g.project_id===a.project_id&&g.group_id===a.group_id&&initial.isCurrent(g)&&!(await additionalInitialBoundaryHold(c,a,fid,false))&&initial.isCurrent(g))
        additional_boundary_access="INITIAL_ONLY";
      }catch(e){if(!(e instanceof ManagerAuthorityErrorV1&&e.status===403))throw e;}
     }

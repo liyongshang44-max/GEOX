@@ -240,6 +240,21 @@ test('TEST_ONLY manager can register exact additional slots, with no inherited w
  assert.equal((await db.query("SELECT count(*)::int AS n FROM facts WHERE record_json->>'type'='field_created_v1'")).rows[0].n,2);
  assert.equal((await db.query("SELECT count(*)::int AS n FROM facts WHERE record_json->>'type'='field_updated_v1'")).rows[0].n,1);
  changeD('boundary_write','ACTIVE');
+ const capability=async()=>{const r=await req('GET',base+'/'+D+'/geometry');assert.equal(r.statusCode,200,r.body);return r.json().additional_boundary_access;};
+ assert.equal(await capability(),'INITIAL_ONLY');
+ // A legacy field-index polygon (without a canonical polygon row) must
+ // not advertise an empty writable slot or be silently overwritten.
+ await db.query('UPDATE public.field_index_v1 SET geojson_json=$2 WHERE field_id=$1',[D,JSON.stringify(polygon)]);
+ assert.equal(await capability(),'READ_ONLY');
+ assert.equal((await putBoundary(D)).json().error,'ADDITIONAL_FIELD_BOUNDARY_ALREADY_PRESENT');
+ await db.query('UPDATE public.field_index_v1 SET geojson_json=NULL WHERE field_id=$1',[D]);
+ // Imported/older data can already have a plan and no boundary. This must
+ // not offer initial-only editing; unrelated field plans must not block D.
+ await db.query("INSERT INTO public.facts VALUES ('fixture-existing-plan',now(),'manager/field-program/v1',$1::jsonb)",[JSON.stringify({type:'field_program_v1',payload:{...profile.scope,field_id:D}})]);
+ assert.equal(await capability(),'READ_ONLY');
+ assert.equal((await putBoundary(D)).json().error,'ADDITIONAL_FIELD_BOUNDARY_REQUIRES_NO_PLAN_YET');
+ await db.query("DELETE FROM public.facts WHERE fact_id='fixture-existing-plan'");
+ assert.equal(await capability(),'INITIAL_ONLY');
  assert.equal((await putBoundary(D)).statusCode,200);
  changeD('first_season_write','REVOKED');
  assert.equal((await readPlans(D)).additional_first_season_available,undefined);
