@@ -587,9 +587,13 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
   assert.equal(businessWrites.filter(x=>x.method==='POST'&&x.path.endsWith('/programs')).length,intake?5:1);
   assert.equal(businessWrites.some(x=>x.path.includes('/farm-sowing')||x.path.endsWith('/production-inputs')),false);
   assert.equal((await seasons()).rowCount,1);
-  if(recoveryBin){
+  if(intake){
    const {program_id,season_id}=plan.payload;
-   await planTab();
+   const beforeOperating=businessWrites.length;
+   await rect('田块独立日常工作').getByRole('button',{name:'查看本计划季内经营',exact:true}).click();
+   await expect(page.getByLabel('当前计划季内经营入口',{exact:true})).toBeFocused();
+   assert.equal(businessWrites.length,beforeOperating);
+   assert.equal(await page.getByLabel('已有经营计划').inputValue(),program_id);
    const voucher=rect('生产季内经营记录');
    await voucher.getByRole('button',{name:'登记季内经营',exact:true}).click();
    await voucher.getByRole('button',{name:'增加经营明细',exact:true}).click();
@@ -603,7 +607,30 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
    const savedVoucher=apiResponse('POST','/operating-records');
    await voucher.getByRole('button',{name:'保存季内经营',exact:true}).click();await savedVoucher;
    await expect(voucher.getByText('20.00 CNY',{exact:true})).toBeVisible();
-
+   if(!recoveryBin){
+    await voucher.getByRole('button',{name:'登记季内经营',exact:true}).click();
+    const operating='/api/v1/manager/fields/'+A+'/programs/'+program_id+'/operating-records';
+    const current=await page.evaluate(async path=>(await (await fetch(path)).json()).item.current,operating);
+    const concurrent=await page.evaluate(async({path,prev})=>{
+     const session=await (await fetch('/api/session')).json(),records=structuredClone(prev.records);
+     records.lines.push({...records.lines[0],item:'TEST_ONLY 另一笔支出',source_ref:'TEST_ONLY 并发凭证',amount_minor:500});
+     const result=await fetch(path,{method:'POST',headers:{'content-type':'application/json','x-fdw-csrf':session.csrf},
+      body:JSON.stringify({request_id:crypto.randomUUID(),expected_fact_id:prev.fact_id,records})});
+     return {status:result.status,body:await result.json()};
+    },{path:operating,prev:current});
+    assert.equal(concurrent.status,200,JSON.stringify(concurrent));
+    await voucher.getByRole('button',{name:'重新读取季内经营',exact:true}).click();
+    await expect(voucher.getByText('25.00 CNY',{exact:true})).toBeVisible();
+    await expect(voucher.getByRole('alert')).toContainText('为保留最新凭证');
+    await expect(voucher.getByRole('button',{name:'保存季内经营',exact:true})).toBeDisabled();
+    await voucher.getByRole('button',{name:'取消编辑',exact:true}).click();
+    await voucher.getByRole('button',{name:'登记季内经营',exact:true}).click();
+    await expect(voucher.getByRole('group',{name:'经营明细 2',exact:true}).getByLabel('项目或商品')).toHaveValue('TEST_ONLY 另一笔支出');
+    await voucher.getByRole('button',{name:'取消编辑',exact:true}).click();
+   }
+  }
+  if(recoveryBin){
+   const {program_id,season_id}=plan.payload;
    policy.revision++;
    policy.r2_historical_production={field_id:A,season_id,status:'ACTIVE',approval_ref:'isolated-recovery-close',expires_at:expires,
     actions:['READ_HISTORICAL_PRODUCTION','WRITE_HISTORICAL_PRODUCTION','CLOSE_PRODUCTION_SEASON']};
