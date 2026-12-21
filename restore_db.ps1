@@ -1,49 +1,64 @@
-# GEOX/scripts/ops/restore_db.ps1
-# Ops1: restore a PostgreSQL custom dump file via pg_restore inside docker container.
-
+# Restore a trusted PostgreSQL custom-format dump to the explicitly selected database.
+[CmdletBinding()]
 param(
-  [string]$RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path, # Resolve repository root from script location by default.
-  [string]$DumpFile, # Require input dump file path.
-  [string]$ContainerName = "geox-postgres", # Default postgres container name.
-  [string]$DatabaseName = "landos", # Default target database name.
-  [string]$DbUser = "landos", # Default postgres user.
-  [switch]$CreateDb  # Optionally create the target db before restoring.
+  [string]$RepoRoot = $PSScriptRoot,
+  [Parameter(Mandatory)][string]$DumpFile,
+  [string]$ContainerName = 'geox-postgres',
+  [string]$DatabaseName = 'landos',
+  [string]$DbUser = 'landos',
+  [switch]$CreateDb
 )
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
 
-Set-StrictMode -Version Latest # Enforce strict PowerShell semantics.
-$ErrorActionPreference = "Stop" # Stop immediately on any error.
+# Pass arguments directly; neither database names nor paths are shell programs.
+if ($ContainerName -cnotmatch '^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$' -or
+    $DatabaseName -cnotmatch '^[A-Za-z_][A-Za-z0-9_-]{0,62}$' -or
+    $DbUser -cnotmatch '^[A-Za-z_][A-Za-z0-9_-]{0,62}$') {
+  throw 'RESTORE_DB_INVALID_TARGET'
+}
+$repo = (Resolve-Path -LiteralPath $RepoRoot).ProviderPath
+if (-not [IO.Path]::IsPathRooted($DumpFile)) { $DumpFile = Join-Path $repo $DumpFile }
+$dump = Get-Item -LiteralPath $DumpFile -Force -ErrorAction Stop
+if ($dump.PSIsContainer -or $dump.Length -le 0) { throw 'RESTORE_DB_DUMP_REQUIRED' }
 
-function Assert([bool]$cond, [string]$msg){ # Define simple assertion helper.
-  if (-not $cond) { throw ("ASSERT_FAIL: " + $msg) } # Throw descriptive error on failed assertion.
-} # End assertion helper.
+function Invoke-DockerChecked([string]$Phase, [string[]]$CommandArguments) {
+  & docker @CommandArguments
+  if ($LASTEXITCODE -ne 0) { throw ('RESTORE_DB_' + $Phase + '_FAILED: exit=' + $LASTEXITCODE) }
+}
 
-Assert (-not [string]::IsNullOrWhiteSpace($DumpFile)) "DumpFile is required" # Require caller provide dund file path.
-$repoRootResolved = (Resolve-Path $RepoRoot).Path # Normalize repo root to absolute path.
-$dumpPathResolved = if ([System.IO.Path]::IsPathRooted($DumpFile)) { $DumpFile } else { Join-Path $repoRootResolved $DumpFile } # Normalize dump path to absolute path.
-Assert (Test-Path $dumpPathResolved) ("dump file not found: " + $dumpPathResolved) # Require dump file to exist.
-$containerId = (& docker ps -q -f "name=^${ContainerName}$").Trim() # Query running container id by exact name.
-Assert (-not [string]::IsNullOrWhiteSpace($containerId)) ("postgres container not running: " + $ContainerName) # Require running postgres container.
+# Resolve a stable running container ID before staging any bytes. A new container
+# reusing the name during the run must not receive this restore.
+$running = Invoke-DockerChecked 'CONTAINER_LOOKUP' @('inspect', '--format', '{{.Id}} {{.State.Running}}', '--', $ContainerName)
+if ([string]$running -cnotmatch '^([a-f0-9]{64}) true$') { throw 'RESTORE_DB_CONTAINER_NOT_RUNNING' }
+$container = $Matches[1]
+$work = '/tmp/geox-restore-' + [Guid]::NewGuid().ToString('N')
+$archive = $work + '/archive.dump'
+$staged = $false
+try {
+  Invoke-DockerChecked 'STAGE' @('exec', $container, 'mkdir', '-m', '0700', '--', $work) | Out-Null
+  $staged = $true
+  Invoke-DockerChecked 'COPY' @('cp', $dump.FullName, ("${container}:$archive")) | Out-Null
+  Invoke-DockerChecked 'ARCHIVE_CHECK' @('exec', $container, 'pg_restore', '--format=custom', '--list', $archive) | Out-Null
 
-$dumpInContainer = "/tmp/geox_ops_restore.job.dump" # Use stable temp path inside container for piped dump.
-& docker cp $dumpPathResolved "${ContainerName}:$dumpInContainer" | Out-Null # Copy dump file into the container before restore.
+  if ($CreateDb) {
+    # PostgreSQL refuses if the name exists. Never drop a database to make room.
+    Invoke-DockerChecked 'CREATE_NEW_ONLY' @('exec', $container, 'createdb', "--username=$DbUser", '--no-password', '--', $DatabaseName) | Out-Null
+  }
+  $restoreArgs = @('exec', $container, 'pg_restore', '--format=custom', "--username=$DbUser",
+    "--dbname=$DatabaseName", '--no-password', '--single-transaction', '--exit-on-error', '--no-owner')
+  if (-not $CreateDb) { $restoreArgs += @('--clean', '--if-exists') }
+  Invoke-DockerChecked 'RESTORE_TRANSACTION' ($restoreArgs + @($archive)) | Out-Null
+} finally {
+  if ($staged) {
+    # Cleanup cannot hide the main failure or imply a failed restore succeeded.
+    try {
+      Invoke-DockerChecked 'CLEANUP' @('exec', $container, 'rm', '-rf', '--', $work) | Out-Null
+    } catch {
+      Write-Warning ('Disposable restore staging needs cleanup: ' + $work)
+    }
+  }
+}
 
-if ($CreateDb) { # Optionally create target db when requested.
-  & docker exec $ContainerName sh -lc ("dropdb -U {0} --if-exists {1} && createdb -U {0} {1}" -f $DbUser, $DatabaseName) | Out-Null # Recreate target db from scratch.
-} # End optional create-db branch.
-
-$stderrFile = Join-Path $env:TEMP ("geox_restore_stderr_" + [guid]::NewGuid().ToString("N") + ".txt") # Use temp file to capture restore stderr.
-try { # Enforce cleanup for temp file and container payload.
-  $args = @(
-    "exec", $ContainerName, "sh", "-lc", ("pg_restore -U {0} -d {1} --clean --if-exists --no-owner $dumpInContainer" -f $DbUser, $DatabaseName)
-  )  # Build docker exec command for pg_restore.
-  &docker @args 2> $stderrFile | Out-Null # Run restore and capture stderr for diagnostics.
-  $exitCode = $LASTEXITCODE # Capture command exit code.
-  $stderr = if (Test-Path $stderrFile) { [System.IO.File]::ReadAllText($stderrFile) } else { "" } # Read captured diagnostics.
-  if ($exitCode -ne 0) { throw ("RESTORE_DB_FAILED: exit=" + $exitCode + " stderr=" + $stderr) } # Fail on non-zero restore exit.
-} finally { # Always clean temp artifacts.
-  if (Test-Path $stderrFile) { Remove-Item -Force $stderrFile } # Remove temp stderr file.
-  & docker exec $ContainerName sh -lc ("rm -f $dumpInContainer") | Out-Null # Remove temp dump file from container.
-} # End restore cleanup.
-
-Write-Host ("OK: db restored from " + $dumpPathResolved) # Print success marker with input path.
-Write-Host ("OK: database=" + $DatabaseName) # Print target db for audit trail.
+Write-Host ('OK: db restored from ' + $dump.FullName)
+Write-Host ('OK: database=' + $DatabaseName)

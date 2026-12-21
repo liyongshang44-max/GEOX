@@ -124,15 +124,17 @@ curl.exe -sS "http://127.0.0.1:3001/api/v1/openapi.json"
 当前推荐直接执行仓库内脚本：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\ops\backup_db.ps1
+powershell -ExecutionPolicy Bypass -File .\backup_db.ps1
 ```
 
 常用参数示例：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\ops\backup_db.ps1 -BackupRoot .\backups\ops
-powershell -ExecutionPolicy Bypass -File .\scripts\ops\backup_db.ps1 -DatabaseName landos -ContainerName geox-postgres
+powershell -ExecutionPolicy Bypass -File .\backup_db.ps1 -BackupRoot .\backups\ops
+powershell -ExecutionPolicy Bypass -File .\backup_db.ps1 -DatabaseName landos -ContainerName geox-postgres
 ```
+
+备份先生成并检查归档，再校验复制后的 SHA-256，最后发布到输出路径。指定的输出文件若已存在，必须另选文件名；失败不会覆盖旧备份。
 
 建议频率：
 
@@ -178,14 +180,16 @@ docker compose up -d postgres
 恢复示例：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\ops\restore_db.ps1 -DumpFile .\backups\ops\geox_db_landos_20260310_000000.dump
+powershell -ExecutionPolicy Bypass -File .\restore_db.ps1 -DumpFile .\backups\ops\geox_db_landos_20260310_000000.dump
 ```
 
 如需恢复到指定数据库：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\ops\restore_db.ps1 -DumpFile .\backups\ops\geox_db_landos_20260310_000000.dump -DatabaseName dandos -ContainerName geox-postgres
+powershell -ExecutionPolicy Bypass -File .\restore_db.ps1 -DumpFile .\backups\ops\geox_db_landos_20260310_000000.dump -DatabaseName dandos -ContainerName geox-postgres
 ```
+
+只使用可信的自定义格式转储。先验证归档，再在单一事务内恢复，任一数据库操作失败会回滚。使用 `-CreateDb` 时必须选一个不存在的数据库名，脚本不会删除已有数据库；若新库已建但恢复失败，可能留下新建的空库，先检查再处理。切勿把成功回执当作应用联验。
 
 恢复完成后重新启动服务：
 
