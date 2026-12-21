@@ -1820,6 +1820,8 @@ function SeasonIntakeEditor({field,fieldName,season,kind,programs,transport,dirt
  const [pending,setPending]=React.useState<string|null>(null);
  const [operating,setOperating]=React.useState(emptyOperatingDraft);
  const [importing,setImporting]=React.useState(false),csvSerial=React.useRef(0);
+ const [harvestPreview,setHarvestPreview]=React.useState<{row:ReturnType<typeof harvestCsvDraftV1>;sourceRef:string;original:{name:string;base64:string}|null;field:string;seasonId:string;fieldName:string;start:string|null;end:string|null}|null>(null);
+ const clearHarvestPreview=()=>{++csvSerial.current;setImporting(false);setHarvestPreview(null);};
  const [archiveChoice,setArchiveChoice]=React.useState<string|null|undefined>(undefined),[archiveStatus,setArchiveStatus]=React.useState(""),[archiveLoading,setArchiveLoading]=React.useState(false),[archiveView,setArchiveView]=React.useState<FieldArchiveRead|null>(null);
  const archiveSeq=React.useRef(0);
  const resetArchiveChoice=()=>{++archiveSeq.current;setArchiveChoice(undefined);setArchiveView(null);setArchiveStatus("");setArchiveLoading(false);};
@@ -1828,17 +1830,17 @@ function SeasonIntakeEditor({field,fieldName,season,kind,programs,transport,dirt
  const get=()=>getSeasonIntake(transport,field,season,historical);
  const reconcile=async()=>{
   if(active.current)return;const n=++readSeq.current;setStatus("正在读取已保存资料");
-  try{const x=await get();if(!alive.current||n!==readSeq.current||document.visibilityState==="hidden")return;setView(x);
+  try{const x=await get();if(!alive.current||n!==readSeq.current||document.visibilityState==="hidden")return;setView(x);if(historical&&x.current)clearHarvestPreview();
    if(pendingRef.current){const v=x.versions.find(v=>(historical?v.request_id:v.intent?.request_id)===pendingRef.current);if(v){updatePending(null);setEditing(false);setSaved(true);setStatus("已保存并回读确认");}else setStatus("上次保存结果尚未确认；未再次提交。");}
    else setStatus(x.current?"已读取已保存资料":"当前授权范围内尚无保存记录");
-  }catch(e){if(alive.current&&n===readSeq.current){setView(null);setStatus(intakeError(e));if(e instanceof ManagerApiError&&(e.status===401||e.status===403)){setEditing(false);setDraft({});setOriginal(null);setHistoricalOriginal(null);resetArchiveChoice();}}}
+  }catch(e){if(alive.current&&n===readSeq.current){setView(null);setStatus(intakeError(e));if(e instanceof ManagerApiError&&(e.status===401||e.status===403)){setEditing(false);setDraft({});setOriginal(null);setHistoricalOriginal(null);clearHarvestPreview();resetArchiveChoice();}}}
  };
- React.useEffect(()=>{alive.current=true;void reconcile();const visible=()=>{if(document.visibilityState==="visible")void reconcile();else{++readSeq.current;resetArchiveChoice();setView(null);setStatus("返回页面后重新核对资料权限");}};document.addEventListener("visibilitychange",visible);return()=>{alive.current=false;++readSeq.current;++archiveSeq.current;document.removeEventListener("visibilitychange",visible);};},[path,transport]);
+ React.useEffect(()=>{alive.current=true;void reconcile();const visible=()=>{if(document.visibilityState==="visible")void reconcile();else{++readSeq.current;clearHarvestPreview();resetArchiveChoice();setView(null);setStatus("返回页面后重新核对资料权限");}};document.addEventListener("visibilitychange",visible);return()=>{alive.current=false;++readSeq.current;++csvSerial.current;++archiveSeq.current;document.removeEventListener("visibilitychange",visible);};},[path,transport]);
  React.useLayoutEffect(()=>{dirty.current=editing||!!pending;return()=>{dirty.current=false;};},[editing,pending,dirty]);
  const existing=view?.current,asset=existing?.intent,record=existing?.record,selected=historical?record:asset?.[kind as "arable"|"seed"|"water"];
  const begin=()=>{
   if(!view||pending||busy)return;
-  resetArchiveChoice();
+  resetArchiveChoice();clearHarvestPreview();
   setOperating(operatingDraft(record?.operating));
   const row=(selected??{}) as unknown as Record<string,unknown>,p=(row.provenance??row) as Record<string,unknown>;
   const x:Record<string,string>={};for(const [k,v] of Object.entries(row))if(typeof v==="string"||typeof v==="number")x[k]=String(v);
@@ -1862,27 +1864,37 @@ function SeasonIntakeEditor({field,fieldName,season,kind,programs,transport,dirt
  const attach=async(file:File|undefined)=>{if(!file)return;if(file.size===0||file.size>65536||!["application/pdf","image/jpeg","image/png","text/plain"].includes(file.type)){setStatus("原件必须为 PDF、JPEG、PNG 或文本且不超过 64 KiB。");return;}try{const bytes=new Uint8Array(await file.arrayBuffer());let raw="";for(const byte of bytes)raw+=String.fromCharCode(byte);if(!alive.current)return;const o={name:file.name,media_type:file.type as IntakeOriginal["media_type"],base64:btoa(raw)};if(historical)setHistoricalOriginal({name:o.name,base64:o.base64});else setOriginal(o);setDraft(d=>({...d,source_kind:"RETAINED_ORIGINAL"}));}catch{setStatus("无法读取原件");}};
  const prepareHarvestCsv=async(file:File|undefined)=>{
   if(!file||!historical||base.current!==null||!view||view.current||busy||pending||importing)return;
-  const ticket=++csvSerial.current;setImporting(true);
+  const ticket=++csvSerial.current;setImporting(true);setHarvestPreview(null);
   try{
    if(!/\.csv$/i.test(file.name)||!file.size||file.size>65536||file.name.length>500||/[\x00-\x1f\x7f]/.test(file.name))throw Error("请选择不超过 64 KiB 的 UTF-8 CSV。");
    const bytes=new Uint8Array(await file.arrayBuffer());
    if(!alive.current||document.hidden||ticket!==csvSerial.current)return;
    const row=harvestCsvDraftV1(new TextDecoder("utf-8",{fatal:true}).decode(bytes),{name:fieldName,start:season.start_date,end:season.end_date,today:new Date().toISOString().slice(0,10)});
-   let sourceRef=file.name;
-   if(row.onlyRecord){let raw="";for(const byte of bytes)raw+=String.fromCharCode(byte);setHistoricalOriginal({name:file.name,base64:btoa(raw)});}
+   let sourceRef=file.name,csvOriginal:{name:string;base64:string}|null=null;
+   if(row.onlyRecord){let raw="";for(const byte of bytes)raw+=String.fromCharCode(byte);csvOriginal={name:file.name,base64:btoa(raw)};}
    else{
     // Do not copy other fields or seasons into this season's retained evidence.
     const suffix=" · CSV 第 "+row.rowNumber+" 行";
     if(sourceRef.length+suffix.length>500)throw Error("CSV 文件名过长，请缩短后重试。");
-    sourceRef+=suffix;setHistoricalOriginal(null);
+    sourceRef+=suffix;
    }
-   setDraft(d=>({...d,...row.values,source_ref:sourceRef,source_kind:row.onlyRecord?"RETAINED_ORIGINAL":"MANAGER_TRANSCRIPTION"}));
-   setStatus(row.onlyRecord?"CSV 已填入草稿，尚未写入。请核对田块、作物季、数据和单位后再保存。":"只填入第 "+row.rowNumber+" 行草稿，尚未写入。多行表不会整份保存，请核对后确认。");
+   setHarvestPreview({row,sourceRef,original:csvOriginal,field,seasonId:season.season_id,fieldName,start:season.start_date,end:season.end_date});
+   setStatus("CSV 已读取，未改动现有草稿。");
   }catch(e){if(alive.current&&ticket===csvSerial.current)setStatus(e instanceof TypeError?"CSV 不是有效的 UTF-8 文本。":intakeError(e));}
   finally{if(alive.current&&ticket===csvSerial.current)setImporting(false);}
  };
+ const applyHarvestCsv=()=>{
+  const p=harvestPreview;
+  if(!p||document.hidden||!editing||busy||pending||importing||!view||view.current||base.current!==null)return;
+  if(p.field!==field||p.fieldName!==fieldName||p.seasonId!==season.season_id||p.start!==season.start_date||p.end!==season.end_date){
+   clearHarvestPreview();setStatus("田块或作物季已变化，请重新选择 CSV。");return;
+  }
+  setHistoricalOriginal(p.original);
+  setDraft(d=>({...d,...p.row.values,source_ref:p.sourceRef,source_kind:p.original?"RETAINED_ORIGINAL":"MANAGER_TRANSCRIPTION"}));
+  clearHarvestPreview();setStatus("已采用 CSV 第 "+p.row.rowNumber+" 行，尚未保存。");
+ };
  const save=async()=>{
-  if(active.current||locked.current||pending||archiveLoading||importing||!view||!editing)return;active.current=true;locked.current=true;setBusy(true);++readSeq.current;setStatus("正在核对原版本");
+  if(active.current||locked.current||pending||archiveLoading||importing||harvestPreview||!view||!editing)return;active.current=true;locked.current=true;setBusy(true);++readSeq.current;setStatus("正在核对原版本");
   let request:string|null=null,acknowledged=false;
   try{
    const fresh=await get();if((fresh.current?.fact_id??null)!==base.current){setView(fresh);setEditing(false);throw Error("已保存资料发生变化，请核对最新版本后重新编辑。");}
@@ -1922,6 +1934,13 @@ function SeasonIntakeEditor({field,fieldName,season,kind,programs,transport,dirt
   <h4>从 CSV 填入收获资料</h4><p>表中可含多个田块或作物季。系统只填入与当前田块「{fieldName}」及当前已结束作物季唯一匹配的一行；须核对并保存，不覆盖已有记录。多行表只记录文件名和行号，不保存整表。</p>
   <a download="GEOX-历史收获模板.csv" href={"data:text/csv;charset=utf-8,"+encodeURIComponent("\uFEFF"+harvestCsvHeaderV1+"\r\n")}>下载历史收获 CSV 模板</a>
   <label>既有收获 CSV<input type="file" aria-label="既有收获 CSV" accept=".csv,text/csv" disabled={busy||!!pending||importing} onChange={e=>{const file=e.currentTarget.files?.[0];e.currentTarget.value="";void prepareHarvestCsv(file);}}/></label>
+  {harvestPreview&&<section aria-label="CSV 收获记录预览">
+   <p>第 {harvestPreview.row.rowNumber} 行 · {harvestPreview.fieldName} · {harvestPreview.start} — {harvestPreview.end}</p>
+   <p>{harvestPreview.row.values.product_label} · {harvestPreview.row.values.harvest_date} · {harvestPreview.row.values.harvested_area_ha} ha · {harvestPreview.row.values.harvested_mass} {harvestPreview.row.values.mass_unit}</p>
+   <p>含水率：{harvestPreview.row.values.moisture_pct?harvestPreview.row.values.moisture_pct+"%":"未知"} · 资料日期：{harvestPreview.row.values.source_date}</p>
+   <p>采用后将替换草稿中的收获数值及来源，不会直接保存。{harvestPreview.row.onlyRecord?"单行表随保存留存为原件。":"多行表不会整份保存。"}</p>
+   <div className="gxActionRow"><button type="button" className="customerButton" onClick={applyHarvestCsv}>采用这一行到草稿</button><button type="button" className="customerButton" onClick={()=>{clearHarvestPreview();setStatus("已取消 CSV 预览，草稿未改动。");}}>保留原草稿</button></div>
+  </section>}
  </section>}
  {historical&&<>{fieldInput("variety_code","历史品种代码")}{fieldInput("product_label","实际收获商品")}{fieldInput("planting_date","实际播种日期","date")}{fieldInput("harvest_date","实际收获日期","date")}{fieldInput("planted_area_ha","实际播种面积 ha","number")}{fieldInput("harvested_area_ha","实际收获面积 ha","number")}{fieldInput("harvested_mass","实际收获重量","number")}<label>重量单位<select aria-label="重量单位" value={draft.mass_unit??""} disabled={busy||!!pending} onChange={e=>setDraft(d=>({...d,mass_unit:e.target.value}))}><option value="">未知</option><option value="kg">kg</option><option value="t">t</option></select></label>{fieldInput("moisture_pct","收获含水率 %","number")}</>}
  {historical&&<OperatingRecordEditor value={operating} onChange={setOperating} bound={record?.operating} disabled={busy||!!pending}
@@ -1930,7 +1949,7 @@ function SeasonIntakeEditor({field,fieldName,season,kind,programs,transport,dirt
  {!historical&&<section aria-label="本季长期档案引用"><p>{archiveChoice===null?"本次保存将移除当前季的档案引用，旧版本保留。":archiveChoice?"已选择长期档案，尚未保存。":asset?.long_term_archive_fact_id?"当前季已有历史档案引用；可明确更新或移除。":"尚未引用长期档案（可选）。"}</p><p>选择档案只建立版本引用。可以主动采用适用的已登记声明，或填写本季差异；不确认实际供水、水权或法律权属。</p><button type="button" className="customerButton" disabled={busy||!!pending||archiveLoading} onClick={()=>void selectArchive()}>引用当前长期档案</button>{(asset?.long_term_archive_fact_id||archiveChoice)&&<button type="button" className="customerButton" disabled={busy||!!pending||archiveLoading} onClick={()=>{resetArchiveChoice();setArchiveChoice(null);}}>移除本季档案引用</button>}{archiveStatus&&<p role="status">{archiveStatus}</p>}{archiveView?.current&&archiveChoice===archiveView.current.fact_id&&<section aria-label="选定长期档案资料"><p>档案保存于 {new Date(archiveView.current.occurred_at).toLocaleDateString()}；当前边界核对：{archiveView.arable_boundary_current===true?"一致":"待核对"}。</p>{archiveView.current.intent.arable&&<><p>长期可耕面积：{valueText(archiveView.current.intent.arable.area_ha," ha")} · {archiveView.current.intent.arable.provenance.source_ref} · {archiveView.current.intent.arable.provenance.source_date}</p>{kind==="arable"&&archiveView.arable_boundary_current===true&&<button type="button" className="customerButton" disabled={busy||!!pending} onClick={()=>{const a=archiveView.current!.intent.arable!;setDraft(d=>({...d,area_ha:String(a.area_ha),source_ref:a.provenance.source_ref,source_date:a.provenance.source_date,source_kind:a.provenance.source_kind}));}}>采用档案可耕面积</button>}</>}{archiveView.current.intent.land_use&&<p>土地使用声明：{archiveView.current.intent.land_use.reference??"凭证未知"} · {archiveView.current.intent.land_use.valid_from??"开始未知"} — {archiveView.current.intent.land_use.valid_until??"结束未知"} · {archiveView.current.intent.land_use.document.provenance.source_ref}</p>}{archiveView.current.intent.boundary_survey&&<p>测绘：{archiveView.current.intent.boundary_survey.survey_date??"日期未知"} · {archiveView.current.intent.boundary_survey.document.provenance.source_ref} · {archiveView.survey_boundary_current===true?"当前边界一致":"边界待核对"}</p>}{archiveView.current.intent.water_facilities?.map(w=><article key={w.facility_ref}><p>{w.water_source} · 声明流量 {valueText(w.flow_m3_per_h," m³/h")} · {w.document.provenance.source_ref} · {w.document.provenance.source_date}</p>{kind==="water"&&<button type="button" className="customerButton" disabled={busy||!!pending||w.document.provenance.source_ref.length>200} onClick={()=>setDraft(d=>({...d,facility_ref:w.facility_ref,water_source:w.water_source,flow_m3_per_h:w.flow_m3_per_h==null?"":String(w.flow_m3_per_h),source_ref:w.document.provenance.source_ref,source_date:w.document.provenance.source_date,source_kind:"MANAGER_TRANSCRIPTION",operating_hours_per_day:"",covered_area_ha:"",valid_from:"",valid_until:""}))}>采用设施声明作为本季录入起点</button>}</article>)}</section>}</section>}
  {(kind==="seed"||historical)&&<label>原始凭证（可选，最大64 KiB）<input type="file" accept="application/pdf,image/jpeg,image/png,text/plain" disabled={busy||!!pending} onChange={e=>void attach(e.target.files?.[0])}/><span>{historical?historicalOriginal?.name:original?.name}</span></label>}
  {base.current&&fieldInput("reason","本次更正原因","text",true)}
- </div><div className="gxActionRow"><button type="submit" className="customerButton gxPrimaryAction" disabled={busy||!!pending||archiveLoading||importing||kind==="arable"&&!view.boundary}>保存资料</button><button type="button" className="customerButton" disabled={busy||!!pending} onClick={()=>{++csvSerial.current;setImporting(false);resetArchiveChoice();setEditing(false);}}>取消编辑</button></div></form>}
+ </div><div className="gxActionRow"><button type="submit" className="customerButton gxPrimaryAction" disabled={busy||!!pending||archiveLoading||importing||!!harvestPreview||kind==="arable"&&!view.boundary}>保存资料</button><button type="button" className="customerButton" disabled={busy||!!pending} onClick={()=>{clearHarvestPreview();resetArchiveChoice();setEditing(false);}}>取消编辑</button></div></form>}
  </section>;
 }
 
