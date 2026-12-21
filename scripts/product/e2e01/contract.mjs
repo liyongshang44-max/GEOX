@@ -258,6 +258,18 @@ function liveAdditionalFieldRows(p,profile,now){
     !['READ_FIELD_GEOMETRY','READ_FIELD_PROGRAM'].every(x=>p.field_grants.includes(x)))return [];
  return (p.r2_additional_field_reads??[]).filter(x=>x.status==='ACTIVE'&&now<Date.parse(x.valid_until)&&profile.additional_field_ids?.includes(x.field_id));
 }
+const additionalRegistrationCurrent=(p,row,now)=>p.create_status==='ACTIVE'&&
+ row?.registration?.status==='ACTIVE'&&now<Date.parse(row.registration.valid_until);
+export function customerAdditionalRegistrationGrantCurrent(p,profile,a,clock=Date.now){
+ const now=clock(),fresh=customerWorkspaceProfile(p,profile.subject);
+ const fid=a?.create_target_field_id;
+ if(a?.action!=='CREATE_FIELD'||a.field_id!==null||a.actor_id!=='fdw_'+profile.subject||
+    !Object.entries(profile.scope).every(([k,v])=>a[k]===v)||
+    !profile.additional_registration_ids?.includes(fid)||!Number.isFinite(a.valid_until_ms)||a.valid_until_ms<=now||
+    a.grant_source_ref?.version!==String(p.revision)+':'+hash(JSON.stringify(p)))return false;
+ const r=liveAdditionalFieldRows(p,fresh,now).find(row=>row.field_id===fid);
+ return additionalRegistrationCurrent(p,r,now)&&a.grant_source_ref?.id===r.registration.approval_ref;
+}
 function customerFarmSetupRoute(method,path,primary){
  const target=base+'/'+primary+'/farm-setup';
  return method==='GET'&&path===target||method==='POST'&&(path===target+'/directory'||path===target+'/stock'||path===target+'/allocation'||path===target+'/stock-consumption');
@@ -470,7 +482,8 @@ export function customerWorkspaceProfile(p,subject){
   for(const x of extra){
    const keys=['field_id','farm_id','status','approval_ref','valid_until'];
    const hasWrite=x&&Object.hasOwn(x,'plan_write');
-   if(!exactKeys(x,hasWrite?[...keys,'plan_write']:keys)||typeof x.field_id!=='string'||!customerFieldPattern.test(x.field_id)||seen.has(x.field_id)||x.farm_id!==f.farm_id||
+   const hasRegistration=x&&Object.hasOwn(x,'registration');
+   if(!exactKeys(x,[...keys,...(hasWrite?['plan_write']:[]),...(hasRegistration?['registration']:[])])||typeof x.field_id!=='string'||!customerFieldPattern.test(x.field_id)||seen.has(x.field_id)||x.farm_id!==f.farm_id||
       !['ACTIVE','REVOKED'].includes(x.status)||!customerRef(x.approval_ref)||refs.has(x.approval_ref)||!cookExpiry(x.valid_until)||
       Date.parse(x.valid_until)>Math.min(Date.parse(p.expires_at),Date.parse(f.valid_until),Date.parse(g.valid_until)))throw Error('CUSTOMER_ADDITIONAL_FIELD_READ_INVALID');
    seen.add(x.field_id);refs.add(x.approval_ref);
@@ -481,10 +494,17 @@ export function customerWorkspaceProfile(p,subject){
        Date.parse(w.valid_until)>Date.parse(x.valid_until))throw Error('CUSTOMER_ADDITIONAL_FIELD_PLAN_WRITE_INVALID');
     refs.add(w.approval_ref);
    }
+   if(hasRegistration){
+    const r=x.registration;
+    if(!exactKeys(r,['status','approval_ref','valid_until'])||!['ACTIVE','REVOKED'].includes(r.status)||
+       !customerRef(r.approval_ref)||refs.has(r.approval_ref)||!cookExpiry(r.valid_until)||
+       Date.parse(r.valid_until)>Date.parse(x.valid_until))throw Error('CUSTOMER_ADDITIONAL_FIELD_REGISTRATION_INVALID');
+    refs.add(r.approval_ref);
+   }
   }
  }
  const makeRef=x=>Object.freeze({issuer,id:x,version:'1'});
- return Object.freeze({subject,farm_name:p.farm_name,requiredGroup,tenantRef:makeRef('fdw-local-customer-'+key),organizationRef:makeRef('fdw-local-customer-org-'+key),membershipRef:makeRef('group:'+requiredGroup),scope:Object.freeze({tenant_id:'tenant_customer_'+key,project_id:'farm_customer_'+key,group_id:'group_customer_'+key}),field_id:'field_customer_'+key,...(p.r2_farm_scope?{second_field_id:second}:{}),...(p.r2_independent_farm_setup?{setup_enabled:true}:{}),...(extra?{additional_field_ids:Object.freeze(extra.map(x=>x.field_id)),...(extra.some(x=>x.plan_write)?{additional_plan_write_ids:Object.freeze(extra.filter(x=>x.plan_write).map(x=>x.field_id))}:{})}:{})});
+ return Object.freeze({subject,farm_name:p.farm_name,requiredGroup,tenantRef:makeRef('fdw-local-customer-'+key),organizationRef:makeRef('fdw-local-customer-org-'+key),membershipRef:makeRef('group:'+requiredGroup),scope:Object.freeze({tenant_id:'tenant_customer_'+key,project_id:'farm_customer_'+key,group_id:'group_customer_'+key}),field_id:'field_customer_'+key,...(p.r2_farm_scope?{second_field_id:second}:{}),...(p.r2_independent_farm_setup?{setup_enabled:true}:{}),...(extra?{additional_field_ids:Object.freeze(extra.map(x=>x.field_id)),...(extra.some(x=>x.plan_write)?{additional_plan_write_ids:Object.freeze(extra.filter(x=>x.plan_write).map(x=>x.field_id))}:{}),...(extra.some(x=>x.registration)?{additional_registration_ids:Object.freeze(extra.filter(x=>x.registration).map(x=>x.field_id))}:{})}:{})});
 }
 // Existing independently selected sources only. Land READ is not external source-use permission.
 export function customerWorkspaceWeatherSelection(p,subject,b,clock=Date.now,regionHint=null){
@@ -819,10 +839,25 @@ export function customerWorkspaceDirectory(readPolicy,profile,fieldExists,clock=
     if(await fieldExists(target)){
      const policy=d.p.r2_independent_farm_setup;
      if(!setup||!profile.second_field_id||policy?.status!=='ACTIVE'||Date.parse(policy.valid_until)<=clock()||
-        !policy.actions.includes('CONFIRM_FARM_DIRECTORY')||await fieldExists(profile.second_field_id))return null;
-     target=profile.second_field_id;
+        !policy.actions.includes('CONFIRM_FARM_DIRECTORY'))return null;
+     if(!await fieldExists(profile.second_field_id))target=profile.second_field_id;
+     else{
+      if(!d.registered)return null;
+      const slots=d.additional.filter(row=>profile.additional_registration_ids?.includes(row.field_id)&&additionalRegistrationCurrent(d.p,row,clock()));
+      target=null;
+      for(const row of slots)if(!await fieldExists(row.field_id)){target=row.field_id;break;}
+      if(!target)return null;
+     }
     }
-    const n=await current(assertion,d);return n&&n.p.create_status==='ACTIVE'?{...grant(n,action,null),create_target_field_id:target}:null;
+    const n=await current(assertion,d);
+    if(!n||n.p.create_status!=='ACTIVE')return null;
+    const g={...grant(n,action,null),create_target_field_id:target};
+    if(target===profile.field_id||target===profile.second_field_id)return g;
+    const row=n.additional.find(x=>x.field_id===target);
+    if(!n.registered||!additionalRegistrationCurrent(n.p,row,clock()))return null;
+    return {...g,source_ref:{...g.source_ref,id:row.registration.approval_ref},
+     valid_until:new Date(Math.min(Date.parse(g.valid_until),Date.parse(row.registration.valid_until),Date.parse(row.valid_until),
+       Date.parse(n.p.r2_farm_scope.valid_until),Date.parse(n.p.r2_independent_farm_setup.valid_until))).toISOString()};
    }
    if(!allowed(d,field_id,action)||!await fieldExists(field_id))return null;
    const n=await current(assertion,d);return n&&allowed(n,field_id,action)?grant(n,action,field_id):null;
@@ -846,7 +881,7 @@ export function customerWorkspaceDirectory(readPolicy,profile,fieldExists,clock=
  };
 }
 export function customerWorkspaceCreateBodyAllowed(body,profile){
- return !!body&&typeof body==='object'&&!Array.isArray(body)&&Object.keys(body).every(k=>['field_id','name','area_ha'].includes(k))&&(!Object.hasOwn(body,'field_id')||body.field_id===profile.field_id);
+ return !!body&&typeof body==='object'&&!Array.isArray(body)&&Object.keys(body).every(k=>['field_id','name','area_ha'].includes(k))&&(!Object.hasOwn(body,'field_id')||body.field_id===profile.field_id||profile.additional_registration_ids?.includes(body.field_id)===true);
 }
 // The independent manager's O5 GET carries its saved fact in the query.
 // Recognize that one business read without enabling queries on other routes.

@@ -42,7 +42,11 @@ async function transaction(req:FastifyRequest,reply:FastifyReply,pool:Pool,autho
 // Optional trusted TEST_ONLY composition only; never accept provider metadata from HTTP.
 export type ManagerFieldImportSourceV1=Readonly<{provider:'JOHN_DEERE_OPERATIONS_CENTER';environment:'SANDBOX_ENDPOINT';external_organization_id:string;external_field_id:string;external_boundary_id:string;receipt_sha256:string;field_sha256:string;boundaries_sha256:string;geometry_sha256:string;source_class:'OWNER_RETAINED_ONLINE_GET_RECEIPT'}>;
 export type ManagerFieldImportResolverV1=(a:ManagerAuthorityV1,field_id:string,action:'CREATE_FIELD'|'UPDATE_FIELD',body:Record<string,unknown>)=>ManagerFieldImportSourceV1|undefined;
-export function registerManagerFieldCommandsV1(app:FastifyInstance,pool:Pool,authority:ManagerAuthorizerV1,options:{includeDerivedBoundaryArea?:true;resolveImportSource?:ManagerFieldImportResolverV1}={}){
+export type ManagerAdditionalFieldRegistrationV1=Readonly<{
+ isAdditional:(field_id:string)=>boolean;
+ isCurrent:(a:ManagerAuthorityV1)=>boolean;
+}>;
+export function registerManagerFieldCommandsV1(app:FastifyInstance,pool:Pool,authority:ManagerAuthorizerV1,options:{includeDerivedBoundaryArea?:true;resolveImportSource?:ManagerFieldImportResolverV1;additionalRegistration?:ManagerAdditionalFieldRegistrationV1}={}){
  if(!authority||typeof authority.authorize!=='function'||typeof authority.assertCurrent!=='function')throw Error('MANAGER_AUTHORITY_REQUIRED');
  // A distinct domain command path avoids collision with legacy AO-ACT token routes.
  const path='/api/v1/manager/fields';
@@ -52,6 +56,12 @@ export function registerManagerFieldCommandsV1(app:FastifyInstance,pool:Pool,aut
   // A reserved grant pins identity server-side. Creation never issues read/update grants.
   if(a.create_target_field_id!==undefined&&'field_id'in b&&b.field_id!==a.create_target_field_id)throw new Hold(403,'FIELD_CREATE_TARGET_MISMATCH');
   const fid=a.create_target_field_id??b.field_id;if(!id(fid))throw new Hold(400,'P1_CREATE_BODY_INVALID');
+  const additional=options.additionalRegistration;
+  const assertAdditional=()=>{
+   if(additional?.isAdditional(fid)&&(b.field_id!==fid||a.create_target_field_id!==fid||!additional.isCurrent(a)))
+    throw new Hold(403,'ADDITIONAL_FIELD_REGISTRATION_NOT_CURRENT');
+  };
+  assertAdditional();
   const n=b.name,ar=b.area_ha===undefined?null:b.area_ha as number|null,ts=Date.now();
   const source=options.resolveImportSource?.(a,fid,'CREATE_FIELD',b);
   const fact='field_'+sha256('field_created_v1|'+a.tenant_id+'|'+fid);
@@ -61,10 +71,12 @@ export function registerManagerFieldCommandsV1(app:FastifyInstance,pool:Pool,aut
    if(!row)throw new Hold(404,'NOT_FOUND');
    const original=(await c.query('SELECT record_json FROM public.facts WHERE fact_id=$1',[fact])).rows[0]?.record_json;
    if(original?.type!=='field_created_v1'||digest(original.entity)!==digest(entity(a,fid))||original.payload?.name!==n||original.payload?.area_ha!==ar||original.payload?.actor_id!==a.actor_id||(source?digest(original.payload?.external_source??null)!==digest(source):original.payload?.external_source!==undefined))throw new Hold(409,'FIELD_CREATE_INTENT_CONFLICT');
+   assertAdditional();
    return {ok:true,field_id:fid,creation_fact_id:fact,idempotent_replay:true,field_access_grant_issued:false};
   }
   await append(c,fact,ts,{type:'field_created_v1',entity:entity(a,fid),payload:{name:n,area_ha:ar,status:'ACTIVE',created_ts_ms:ts,...(source?{external_source:source}:{}),...audit(a)}});
   if(source)options.resolveImportSource?.(a,fid,'CREATE_FIELD',b);
+  assertAdditional();
   return {ok:true,field_id:fid,creation_fact_id:fact,idempotent_replay:false,field_access_grant_issued:false};
  }));
  app.put(path+'/:field_id',{bodyLimit:65536},(req,reply)=>{

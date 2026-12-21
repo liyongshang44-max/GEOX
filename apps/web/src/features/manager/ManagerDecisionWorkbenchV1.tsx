@@ -921,26 +921,41 @@ function LandSelection({transport}:{transport:ManagerTransport}){
  const [activeField,setActiveField]=React.useState(""),[inField,setInField]=React.useState(false);
  const guard=React.useRef<(discard:boolean)=>boolean>(()=>true);
  const [entry,setEntry]=React.useState<{panel:FieldPanel;program?:string}>({panel:"overview"});
+ const [registrationField,setRegistrationField]=React.useState("");
+ const [extraName,setExtraName]=React.useState(""),[extraArea,setExtraArea]=React.useState("");
  const [firstName,setFirstName]=React.useState(""),[firstArea,setFirstArea]=React.useState(""),[firstStatus,setFirstStatus]=React.useState(""),[firstBusy,setFirstBusy]=React.useState(false);
  const firstKey="geox-first-field-create-unconfirmed";const [firstPending,setFirstPending]=React.useState(()=>{try{return sessionStorage.getItem(firstKey)??"";}catch{return "";}});
  const firstWriting=React.useRef(false);
  const markFirst=(v:string)=>{setFirstPending(v);try{if(v)sessionStorage.setItem(firstKey,v);else sessionStorage.removeItem(firstKey);}catch{/* Never replay automatically. */}};
  const alive=React.useRef(true);
- const load=async()=>{setLands(null);setField("");setError("");setWorkspaceName("");try{const x=await managerApi(transport).lands();if(!Array.isArray(x.fields)||x.fields.some(f=>!id(f.field_id))||new Set(x.fields.map(f=>f.field_id)).size!==x.fields.length)throw Error("土地清单不符");if(alive.current){setWorkspaceName(typeof x.workspace_name==="string"?x.workspace_name:"");setLands(x.fields);if(x.fields.length===1)setField(x.fields[0].field_id);let pending="";try{pending=sessionStorage.getItem(firstKey)??"";}catch{}if(pending.startsWith("confirmed:")&&x.fields.some(f=>f.field_id===pending.slice(10))){markFirst("");setFirstStatus("田块已登记且独立读取权限已核验。");}}}catch{if(alive.current)setError("无法核验已授权土地，请重新登录或重新读取。");}};
+ const load=async()=>{setLands(null);setRegistrationField("");setField("");setError("");setWorkspaceName("");try{const x=await managerApi(transport).lands();if(!Array.isArray(x.fields)||x.fields.some(f=>!id(f.field_id))||new Set(x.fields.map(f=>f.field_id)).size!==x.fields.length)throw Error("土地清单不符");if(alive.current){setWorkspaceName(typeof x.workspace_name==="string"?x.workspace_name:"");setRegistrationField(typeof x.additional_registration_field_id==="string"&&id(x.additional_registration_field_id)?x.additional_registration_field_id:"");setLands(x.fields);if(x.fields.length===1)setField(x.fields[0].field_id);let pending="";try{pending=sessionStorage.getItem(firstKey)??"";}catch{}if(pending.startsWith("confirmed:")&&x.fields.some(f=>f.field_id===pending.slice(10))){markFirst("");setFirstStatus("田块已登记且独立读取权限已核验。");}}}catch{if(alive.current)setError("无法核验已授权土地，请重新登录或重新读取。");}};
  React.useEffect(()=>{alive.current=true;void load();return()=>{alive.current=false;};},[]);
- const saveFirst=async()=>{if(firstWriting.current||firstPending||!lands||lands.length!==0||!firstName.trim())return;const area=firstArea.trim()===""?null:Number(firstArea);if(area!==null&&(!Number.isFinite(area)||area<=0||area>1000000))return;
-  firstWriting.current=true;setFirstBusy(true);setFirstStatus("正在核对首次田块的独立授权");
+ const saveField=async(target="")=>{
+  const extra=!!target,name=(extra?extraName:firstName).trim(),input=extra?extraArea:firstArea;
+  if(firstWriting.current||firstPending||!lands||(!extra&&lands.length!==0)||(extra&&registrationField!==target)||!name)return;
+  const area=input.trim()===""?null:Number(input);
+  if(area!==null&&(!Number.isFinite(area)||area<=0||area>1000000))return;
+  firstWriting.current=true;setFirstBusy(true);setFirstStatus("正在核对田块登记授权");
   let sent=false,receipt=false;try{
-   const fresh=await managerApi(transport).lands();if(!alive.current)return;if(!Array.isArray(fresh.fields)||fresh.fields.length!==0){await load();setFirstStatus("目录已变化，请先核对已有田块。");return;}
+   const fresh=await managerApi(transport).lands();if(!alive.current)return;
+   if(!Array.isArray(fresh.fields)||(!extra&&fresh.fields.length!==0)||(extra&&(fresh.additional_registration_field_id!==target||fresh.fields.some(f=>f.field_id===target)))){
+    await load();if(alive.current)setFirstStatus("登记授权或目录已变化，请先核对，不会提交到其他田块。");return;
+   }
    if(document.visibilityState==="hidden")return;markFirst("unknown");sent=true;
-   const response=await transport("/api/v1/manager/fields",{method:"POST",cache:"no-store",redirect:"error",headers:{accept:"application/json","content-type":"application/json"},body:JSON.stringify({name:firstName.trim(),...(area===null?{}:{area_ha:area})})});
+   const response=await transport("/api/v1/manager/fields",{method:"POST",cache:"no-store",redirect:"error",headers:{accept:"application/json","content-type":"application/json"},body:JSON.stringify({name,...(extra?{field_id:target}:{}),...(area===null?{}:{area_ha:area})})});
    let x:any;try{x=await response.json();}catch{throw Error("田块登记回执尚未确认");}
-   if(!response.ok||x?.ok!==true){if([400,403,404,409].includes(response.status)){markFirst("");sent=false;}throw Error(response.status===403?"当前没有首次田块登记授权，请联系工作空间管理员。":"田块登记未获确认，请核对授权及录入内容。");}
-   if(!id(x.field_id)||!id(x.creation_fact_id)||x.field_access_grant_issued!==false)throw Error("田块登记回执范围不符");receipt=true;markFirst("confirmed:"+x.field_id);
+   if(!response.ok||x?.ok!==true){if([400,403,404,409].includes(response.status)){markFirst("");sent=false;}throw Error(response.status===403?"当前没有该田块的登记授权，请联系工作空间管理员。":"田块登记未获确认，请核对授权及录入内容。");}
+   if(!id(x.field_id)||extra&&x.field_id!==target||!id(x.creation_fact_id)||x.field_access_grant_issued!==false)throw Error("田块登记回执范围不符");
+   receipt=true;markFirst("confirmed:"+x.field_id);
    const current=await managerApi(transport).lands();
    if(!Array.isArray(current.fields)||current.fields.some(f=>!id(f.field_id))||new Set(current.fields.map(f=>f.field_id)).size!==current.fields.length)throw Error("授权目录回读不符");
-   const saved=current.fields.find(f=>f.field_id===x.field_id);if(!saved){if(alive.current){setLands(current.fields);setFirstStatus("田块登记已回执，尚未取得独立读取权限；请管理员核对，不重复登记。");}return;}
-   if(alive.current){setLands(current.fields);setField(saved.field_id);setFirstStatus("田块已登记，独立读取权限已核验。请选择田块并登记边界。");setFirstName("");setFirstArea("");}markFirst("");
+   if(alive.current)setRegistrationField(typeof current.additional_registration_field_id==="string"&&id(current.additional_registration_field_id)?current.additional_registration_field_id:"");
+   const saved=current.fields.find(f=>f.field_id===x.field_id);
+   if(!saved){if(alive.current){setLands(current.fields);setFirstStatus("田块登记已回执，尚未取得独立读取权限；请管理员核对，不重复登记。");}return;}
+   if(alive.current){setLands(current.fields);setField(saved.field_id);
+    setFirstStatus(extra?"追加田块已登记并回读；边界修改仍需独立权限。":"田块已登记，独立读取权限已核验。请选择田块并登记边界。");
+    if(extra){setExtraName("");setExtraArea("");}else{setFirstName("");setFirstArea("");}}
+   markFirst("");
   }catch(e){if(alive.current)setFirstStatus(receipt?"田块登记已回执，读取尚未确认；请重新核验目录。":sent?"登记结果尚未确认，请联系管理员核对，不要重复提交。":e instanceof Error?e.message:"暂不可登记");}
   finally{firstWriting.current=false;if(alive.current)setFirstBusy(false);}
  };
@@ -952,7 +967,15 @@ function LandSelection({transport}:{transport:ManagerTransport}){
  {(farmView==="resources"||farmView==="fields"&&(!lands||lands.length>0))&&<div className="customerFilterRow"><label>已授权土地<select aria-label="已授权土地" value={field} onChange={e=>setField(e.target.value)} disabled={!lands}><option value="">请选择土地</option>{lands?.map(f=><option key={f.field_id} value={f.field_id}>{f.name}</option>)}</select></label>{farmView==="fields"&&<button type="button" className="customerButton" disabled={!field||!lands} onClick={()=>enter(field)}>打开所选田块</button>}<button type="button" className="customerButton" onClick={()=>{if(activeField&&!guard.current(true))return;setActiveField("");void load();}}>重新核验土地清单</button>{error&&<p role="alert">{error}</p>}</div>}
  {!lands&&farmView!=="fields"&&farmView!=="resources"&&(error?<p role="alert">{error} <button type="button" className="customerButton" onClick={()=>void load()}>重试</button></p>:<p>正在读取授权田块…</p>)}
  {lands&&(farmView==="overview"||farmView==="fields")&&<FarmSummary fields={lands} transport={transport} open={enter} view={farmView}/>} 
- {lands&&lands.length===0&&(farmView==="overview"||farmView==="fields")&&<section className="gxCard gxFirstFieldForm" aria-label="登记第一块田"><h2>登记第一块田</h2><p>为田块取一个名称。登记后可在地图上绘制边界并估算面积。</p><div className="gxFirstFieldInputs"><label>第一块田名称<input aria-label="第一块田名称" value={firstName} maxLength={256} disabled={firstBusy||!!firstPending} onChange={e=>setFirstName(e.target.value)}/></label><label>登记面积（ha，可留空）<input aria-label="首次田块登记面积" type="number" min="0.000001" max="1000000" step="any" value={firstArea} disabled={firstBusy||!!firstPending} onChange={e=>setFirstArea(e.target.value)}/></label></div><div className="gxActionRow"><button type="button" className="customerButton gxPrimaryAction" disabled={firstBusy||!!firstPending||!firstName.trim()||firstArea.trim()!==""&&(!Number.isFinite(Number(firstArea))||Number(firstArea)<=0||Number(firstArea)>1000000)} onClick={()=>void saveFirst()}>确认登记第一块田</button><button type="button" className="customerButton" disabled={firstBusy} onClick={()=>void load()}>核验登记及访问权限</button></div>{firstPending&&<p>已有未核实登记回执，禁止重复提交。</p>}<details><summary>登记与权限说明</summary><p>首次登记须已有工作空间及预留田块；登记后独立核验访问权限。</p></details></section>}
+ {lands&&lands.length===0&&(farmView==="overview"||farmView==="fields")&&<section className="gxCard gxFirstFieldForm" aria-label="登记第一块田"><h2>登记第一块田</h2><p>为田块取一个名称。登记后可在地图上绘制边界并估算面积。</p><div className="gxFirstFieldInputs"><label>第一块田名称<input aria-label="第一块田名称" value={firstName} maxLength={256} disabled={firstBusy||!!firstPending} onChange={e=>setFirstName(e.target.value)}/></label><label>登记面积（ha，可留空）<input aria-label="首次田块登记面积" type="number" min="0.000001" max="1000000" step="any" value={firstArea} disabled={firstBusy||!!firstPending} onChange={e=>setFirstArea(e.target.value)}/></label></div><div className="gxActionRow"><button type="button" className="customerButton gxPrimaryAction" disabled={firstBusy||!!firstPending||!firstName.trim()||firstArea.trim()!==""&&(!Number.isFinite(Number(firstArea))||Number(firstArea)<=0||Number(firstArea)>1000000)} onClick={()=>void saveField()}>确认登记第一块田</button><button type="button" className="customerButton" disabled={firstBusy} onClick={()=>void load()}>核验登记及访问权限</button></div>{firstPending&&<p>已有未核实登记回执，禁止重复提交。</p>}<details><summary>登记与权限说明</summary><p>首次登记须已有工作空间及预留田块；登记后独立核验访问权限。</p></details></section>}
+ {lands&&lands.length>0&&registrationField&&(farmView==="overview"||farmView==="fields")&&
+  <section className="gxCard gxFirstFieldForm" aria-label="登记获准的追加田块"><h2>登记获准的追加田块</h2>
+   <p>此入口只登记当前已获单独批准的田块，不证明土地权属，也不授予修改边界、库存或科学资料的权限。</p>
+   <div className="gxFirstFieldInputs"><label>追加田块名称<input maxLength={256} value={extraName} disabled={firstBusy||!!firstPending} onChange={e=>setExtraName(e.target.value)}/></label>
+   <label>追加田块登记面积（ha，可留空）<input type="number" min="0.000001" max="1000000" step="any" value={extraArea} disabled={firstBusy||!!firstPending} onChange={e=>setExtraArea(e.target.value)}/></label></div>
+   <button type="button" className="customerButton gxPrimaryAction" disabled={firstBusy||!!firstPending||!extraName.trim()||extraArea.trim()!==""&&(!Number.isFinite(Number(extraArea))||Number(extraArea)<=0||Number(extraArea)>1000000)} onClick={()=>void saveField(registrationField)}>确认登记追加田块</button>
+  </section>}
+ {firstPending&&lands&&lands.length>0&&<p>上次登记尚未核实，先核对已授权土地，不要重复提交。 <button type="button" className="customerButton" disabled={firstBusy} onClick={()=>void load()}>核验登记及访问权限</button></p>}
  {firstStatus&&<p role="status">{firstStatus}</p>}
  {farmView==="fields"&&<section><details><summary>田块管理说明</summary><p>已授权田块可查看地图及登记边界；有独立更新权限时可绘制或导入边界文件。首次登记须管理员预留，登记后独立核验访问权限，不重复登记已存在田块。</p></details></section>}
  {farmView==="resources"&&<section aria-label="农场资源资产"><h2>田块资源</h2>{field&&lands?.some(f=>f.field_id===field)&&<><FarmResourceRegister key={"shared:"+field} field={field} transport={transport}/><FieldDeviceReadView key={field} field={field} transport={transport}/></>}<section className="r2Connections" aria-label="连接与数据来源"><h3>连接与数据来源</h3>{field&&<SatelliteConnection key={field} field={field} transport={transport} onOpen={()=>{enter(field,{panel:"overview"});requestAnimationFrame(()=>document.getElementById("field-monitor")?.scrollIntoView({block:"start"}));}}/>}<section aria-label="John Deere 数据连接"><strong>John Deere Operations Center</strong><p>未连接 · 最近成功时间未知</p><details><summary>连接说明</summary><p>历史 Sandbox 样本转换已纳入测试候选；未建立当前客户在线连接、田块绑定或事实写入。历史样本不属于所选田块。</p><p>实际连接需取得客户合法 OAuth 及读取范围、外部田块与现有授权田块的精确绑定，以及当前数据使用和展示权限。当前未开放在线连接操作或历史样本客户读面。</p></details></section><button type="button" className="customerButton" disabled={!field} onClick={()=>enter(field,{panel:"data"})}>打开所选田块的资料来源</button>{!field&&<p>请先选择田块。</p>}</section><details><summary>资源范围说明</summary><p>按已授权田块维护资源声明及查看现有计划中的水量约束和预算。农场统一资源归属尚未建立；设备绑定及声明分开。</p></details><details><summary>其他资源与接入情况</summary><div className="r2FormGrid">{[["水源及灌溉","声明档案见上方；实际可用水量未知"],["农机","当前绑定设备档案见上方；实际可用时间未知"],["人员与承包商","人员声明见上方；实际可用时间未知"],["种子、肥料、农药","库存声明见上方；批次与实际可用日期待核对"],["预算及用水约束","已有生产计划可读取和编辑声明"]].map(([name,state])=><div className="r2WorkSummary" key={name}><strong>{name}</strong><p>{state}</p></div>)}</div></details></section>}
