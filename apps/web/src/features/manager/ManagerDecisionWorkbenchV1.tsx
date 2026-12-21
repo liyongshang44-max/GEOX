@@ -999,14 +999,25 @@ function IndependentFarmSetupCard({field,transport,onChanged}:{field:string;tran
  const [from,setFrom]=React.useState<StockPosition>("UNALLOCATED"),[to,setTo]=React.useState<StockPosition>("FIRST"),[moveSeeds,setMoveSeeds]=React.useState("");
  const positions:Record<StockPosition,string>={UNALLOCATED:"未分配库存",FIRST:"第一块田",SECOND:"第二块田"};
  const [readB,setReadB]=React.useState(false),[writeB,setWriteB]=React.useState(false),[warehouse,setWarehouse]=React.useState(""),[lot,setLot]=React.useState(""),[seeds,setSeeds]=React.useState("");
- const ready=React.useRef(false);
+ const ready=React.useRef(false),setupRead=React.useRef(0);
  const load=React.useCallback(async()=>{
+  const read=++setupRead.current;
   const x=await readIntakeRequest<IndependentSetupRead>(transport,"GET",path);
-  if(!ready.current)return;
+  if(!ready.current||read!==setupRead.current)return null;
   setSnapshot(x);setReadB(x.relation?.second_read??false);setWriteB(x.relation?.second_initial_write??false);
   setWarehouse(x.stock?.warehouse_id??"");setLot(x.stock?.lot_id??"");setSeeds(x.stock?String(x.stock.net_available_seeds):"");
+  return x;
  },[path,transport]);
- React.useEffect(()=>{ready.current=true;void load().catch(()=>{if(ready.current){setSnapshot(null);setNotice("暂不能读取测试农场设置。");}});return()=>{ready.current=false;};},[load]);
+ React.useEffect(()=>{ready.current=true;const initial=setupRead.current+1;void load().catch(()=>{if(ready.current&&setupRead.current===initial){setSnapshot(null);setNotice("暂不能读取测试农场设置。");}});return()=>{ready.current=false;++setupRead.current;};},[load]);
+ const reloadSetup=async()=>{
+  if(busy)return;
+  // Keep form values and the revision they belong to frozen until the
+  // requested snapshot arrives; an old read must not erase the new draft.
+  setBusy(true);setNotice("正在读取最新农场设置。");
+  try{if(await load())setNotice("");}
+  catch{if(ready.current){setSnapshot(null);setNotice("暂不能读取测试农场设置。");}}
+  finally{if(ready.current)setBusy(false);}
+ };
  const allocationRevision=snapshot?.allocation?.revision, allocationPin=snapshot?.allocation?.plan_pin;
  const allocationUntil=snapshot?.allocation?.valid_until_ms;
  React.useEffect(()=>{
@@ -1047,12 +1058,24 @@ function IndependentFarmSetupCard({field,transport,onChanged}:{field:string;tran
   const body=kind==="directory"?{expected_revision:snapshot.relation?.revision??null,second_read:readB,second_initial_write:readB&&writeB}:
    {expected_revision:snapshot.stock?.revision??null,farm_revision:snapshot.relation?.revision,warehouse_id:warehouse.trim(),lot_id:lot.trim(),net_available_seeds:Number(seeds)};
   setBusy(true);
-  try{await readIntakeRequest(transport,"POST",path+"/"+kind,body);await load();if(ready.current){onChanged();setNotice(kind==="directory"?"归属与田块权限已保存。":"共享种子台账已保存，未扣减库存。");}}
-  catch{if(ready.current)setNotice("无法保存，可能授权或版本已变化。请重新读取后再提交。");}
+  let acknowledged=false;
+  try{
+   const receipt=await readIntakeRequest<{revision:string}>(transport,"POST",path+"/"+kind,body);
+   acknowledged=true;
+   const current=await load();
+   if(!ready.current)return;
+   if(kind==="stock"&&(!current?.stock||!receipt?.revision||current.stock.revision!==receipt.revision||
+     current.stock.warehouse_id!==body.warehouse_id||current.stock.lot_id!==body.lot_id||
+     current.stock.net_available_seeds!==body.net_available_seeds)){
+    setNotice("库存保存已有回执，但当前批次未能按本次提交核对。请重新读取，不要重复提交。");return;
+   }
+   onChanged();setNotice(kind==="directory"?"归属与田块权限已保存。":"共享种子台账已保存，未扣减库存。");
+  }
+  catch{if(ready.current)setNotice(acknowledged?"保存已有回执，但当前设置未能读回。请重新读取，不要重复提交。":"无法保存，可能授权或版本已变化。请重新读取后再提交。");}
   finally{if(ready.current)setBusy(false);}
  };
  return <ProductSectionCard title="隔离农场设置"><section aria-label="隔离农场设置"><p>仅用于测试，不改变生产权限或实际库存。</p><p role="status">{notice}</p>
-  <button type="button" className="customerButton" disabled={busy} onClick={()=>void load().catch(()=>{setSnapshot(null);setNotice("暂不能读取测试农场设置。");})}>重新读取农场设置</button>
+  <button type="button" className="customerButton" disabled={busy} onClick={()=>void reloadSetup()}>重新读取农场设置</button>
   {snapshot&&<><p>{snapshot.workspace}</p><p>第一块田：{snapshot.fields[0]??"尚未登记"}；第二块田：{snapshot.fields[1]??"尚未登记"}</p>
    {snapshot.can_manage_fields&&snapshot.fields[0]&&!snapshot.fields[1]&&<><label>第二块田名称<input value={newField} maxLength={128} onChange={e=>setNewField(e.target.value)}/></label><button type="button" className="customerButton" disabled={busy||!newField.trim()} onClick={async()=>{
      setBusy(true);

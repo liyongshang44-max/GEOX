@@ -28,9 +28,11 @@ const amounts=alternate?{start:2550000,end:2650000,baseline:75000,onlyA:175000,a
 const grain=n=>new Intl.NumberFormat('en-US').format(n)+' 粒';
 const pg=process.env.GEOX_TEST_SOWING_PGLITE_MODULE;
 const recoveryBin=process.env.GEOX_TEST_FARM_RECOVERY_PG_BIN;
+const stockBin=process.env.GEOX_TEST_FARM_STOCK_PG_BIN;
+if(stockBin&&(acceptance||recoveryBin||process.env.GEOX_TEST_OIDC_URL))throw Error('Native stock runs only against the isolated two-field fixture');
 if(recoveryBin&&(acceptance!=='midseason-intake'||continuous||process.env.GEOX_TEST_OIDC_URL))throw Error('Recovery requires the focused synthetic midseason intake journey');
-test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary controls create, compare, adopt, logout, read history and revoke', {skip:!pg&&!recoveryBin&&'requires isolated PGlite or disposable native PostgreSQL'},async t=>{
- const db=recoveryBin?await openDisposableRecoveryV1(recoveryBin):new (await import(pathToFileURL(pg).href)).PGlite();
+test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary controls create, compare, adopt, logout, read history and revoke', {skip:!pg&&!recoveryBin&&!stockBin&&'requires isolated PGlite or disposable native PostgreSQL'},async t=>{
+ const db=recoveryBin||stockBin?await openDisposableRecoveryV1(recoveryBin??stockBin):new (await import(pathToFileURL(pg).href)).PGlite();
  const app=Fastify();
  let browser;
  t.after(async()=>{await browser?.close();await app.close();await db.close();});
@@ -258,14 +260,49 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
   await expect(admin.getByText('归属与田块权限已保存。')).toBeVisible();console.log('P18_DIRECTORY='+read+':'+write);
  };
  const setStock=async(seeds,lot='GEOX-TEST-SEEDS')=>{
-  await keeperPage.getByRole('button',{name:'重新读取农场设置',exact:true}).click();
-  console.log('P18_STOCK_ENTRY='+seeds);
+  const reload=keeperPage.getByRole('button',{name:'重新读取农场设置',exact:true});
+  const lotInput=keeperPage.getByLabel('批次号');
+  const submit=keeperPage.getByRole('button',{name:'保存共享种子批次',exact:true});
+  const setupPath='/api/v1/manager/fields/'+A+'/farm-setup';
+  const refreshMatch=r=>r.request().method()==='GET'&&new URL(r.url()).pathname===setupPath;
+  if(lot==='TEST-OTHER-BATCH'){
+   // Hold the real read response. The old form was editable while that
+   // response was in flight, then silently reset the newly typed batch.
+   const url='**'+setupPath;
+   let release,entered;
+   const barrier=new Promise(ok=>{release=ok;}),started=new Promise(ok=>{entered=ok;});
+   const gate=async route=>{
+    if(route.request().method()!=='GET')return route.continue();
+    entered();await barrier;
+    await route.continue();
+   };
+   await keeperPage.route(url,gate);
+   try{
+    const pending=keeperPage.waitForResponse(refreshMatch);
+    await reload.click();await started;
+    try{
+     await expect(lotInput).toBeDisabled({timeout:1500});
+     await expect(submit).toBeDisabled({timeout:1500});
+    }finally{release();}
+    assert((await pending).ok());
+   }finally{release();await keeperPage.unroute(url,gate);}
+  }else{
+   const pending=keeperPage.waitForResponse(refreshMatch);
+   await reload.click();assert((await pending).ok());
+  }
+  await expect(lotInput).toBeEditable();
+  console.log('P18_STOCK_ENTRY='+seeds+':'+lot);
   await keeperPage.getByLabel('仓库编号').fill('GEOX-TEST-W');
-  await keeperPage.getByLabel('批次号').fill(lot);
+  await lotInput.fill(lot);
   await keeperPage.getByLabel('净可用量（粒）').fill(String(seeds));
-  const ack=keeperPage.waitForResponse(r=>r.request().method()==='POST'&&new URL(r.url()).pathname.endsWith('/farm-setup/stock'));
-  await keeperPage.getByRole('button',{name:'保存共享种子批次',exact:true}).click();assert((await ack).ok());
+  const ack=keeperPage.waitForResponse(r=>r.request().method()==='POST'&&new URL(r.url()).pathname===setupPath+'/stock');
+  await submit.click();const sent=await ack;assert(sent.ok());
+  const body=sent.request().postDataJSON();
+  assert.equal(body.lot_id,lot);assert.equal(body.net_available_seeds,seeds);
+  const ref=(await sent.json()).item.revision;
   await expect(keeperPage.getByText(/共享种子台账已保存/)).toBeVisible();
+  const persisted=await keeperPage.evaluate(path=>fetch(path).then(r=>r.json()),setupPath);
+  assert.deepEqual(persisted.item.stock,{revision:ref,warehouse_id:'GEOX-TEST-W',lot_id:lot,net_available_seeds:seeds,current:true});
  };
  if(!acceptance){
  await directory(true,true);
@@ -607,6 +644,13 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
  if(scientific)assert.equal(bHistory[0].fact_id,original.get(B).fact_id);
  if(!openid){
   await setStock(amounts.end,'TEST-OTHER-BATCH');
+  const managerRead=await page.evaluate(async path=>{
+   const r=await fetch(path);return {status:r.status,body:await r.json()};
+  },'/api/v1/manager/fields/'+A+'/programs/'+pa+'/farm-sowing');
+  assert.equal(managerRead.status,200);
+  assert.equal(managerRead.body.item.view.stock_scope_status,'DIFFERENT_BATCH');
+  assert.equal(managerRead.body.item.view.current_gap_seeds,null);
+  assert.equal(managerRead.body.item.view.active_field_seeds,1850000);
   await page.bringToFront();
   await expect(sowing.getByText(/当前仓储批次与本田确认不一致/)).toBeVisible({timeout:12000});
   await expect(farmValue('本田已确认用量')).toHaveText('1,850,000 粒');
