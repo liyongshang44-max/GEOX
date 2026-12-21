@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import Fastify from 'fastify';
 import {pathToFileURL} from 'node:url';
 import {registerManagerPilotModuleV1} from '../src/modules/product/registerManagerPilotModuleV1.ts';
-import {issuer,hash,customerWorkspaceProfile,customerWorkspaceDirectory,customerWorkspaceLiveRoute,customerWorkspaceStructuralRoute,customerHistoricalProductionAllowed} from '../../../scripts/product/e2e01/contract.mjs';
+import {issuer,hash,customerWorkspaceProfile,customerWorkspaceDirectory,customerAdditionalSeedParticipants,customerWorkspaceLiveRoute,customerWorkspaceStructuralRoute,customerHistoricalProductionAllowed} from '../../../scripts/product/e2e01/contract.mjs';
 import {registerManagerIndependentFarmSetupV1,independentFarmSetupReaderV1} from '../src/routes/manager_independent_farm_setup_v1.ts';
 import {managerIndependentFarmSowingBrokerV1} from '../src/domain/program/manager_independent_farm_sowing_broker_v1.ts';
 import {readFile,writeFile,mkdir} from 'node:fs/promises';
@@ -78,9 +78,14 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
  const A=customerWorkspaceProfile(p,subject).field_id;
  const B='field_customer_'+hash('geox.customer.secondary.v1|'+A.slice('field_customer_'.length)).slice(0,32);
  const keeper=['READ_SETUP','CONFIRM_FARM_DIRECTORY','REGISTER_SHARED_STOCK','READ_SHARED_SEED_STOCK',...(allocationScenario?['MOVE_SHARED_SEED_STOCK']:[])];
+ const thirdField='field_customer_'+'d'.repeat(32);
  const policy={...p,r2_farm_scope:{farm_id:'test-farm',revision:1,status:'ACTIVE',approval_ref:'farm-binding',
   valid_until:expires,field_ids:[A,B],second_access:{status:'ACTIVE',actions:[...testActions.slice(0,2),...(scientific?[...scienceActions,'UPDATE_FIELD']:[])],approval_ref:'reserved-B',valid_until:expires}},
   r2_independent_farm_setup:{mode:'TEST_ONLY',status:'ACTIVE',approval_ref:'farm-setup-test',valid_until:expires,actions:keeper}};
+ if(allocationScenario)policy.r2_additional_field_reads=[{
+  field_id:thirdField,farm_id:'test-farm',status:'ACTIVE',approval_ref:'third-land',valid_until:expires,
+  stock_participation:{status:'ACTIVE',approval_ref:'third-batch',valid_until:expires,warehouse_id:'GEOX-TEST-W',lot_id:'GEOX-TEST-SEEDS'}
+ }];
  const read=()=>policy, profile=customerWorkspaceProfile(policy,subject);
  let auth, session='normal-manager-session';
  const sessions=new Map(),roleSubjects={manager:subject,admin:'cccccccc-cccc-cccc-cccc-cccccccccccc',keeper:'dddddddd-dddd-dddd-dddd-dddddddddddd'};
@@ -95,6 +100,10 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
  const hasSession=req=>openid?sessionOf(req)===session&&!!issuedBearer:sessions.has(sessionOf(req));
  const setSession=(rep,value=session)=>rep.header('set-cookie','geox_test='+value+'; Path=/; HttpOnly; SameSite=Strict');
  const config={mode:'TEST_ONLY',workspace_name:name,farm_id:'test-farm',anchor:A,second:B,
+  resolveAdditionalSeedParticipants(a,batch){
+   return allocationScenario&&a.actor_id==='fdw_'+roleSubjects.keeper?
+    customerAdditionalSeedParticipants(read(),profile,{...a,actor_id:'fdw_'+subject},batch):[];
+  },
   async resolveCapability(a,action){
    const role=Object.keys(roleSubjects).find(k=>'fdw_'+roleSubjects[k]===a.actor_id);
    const actions=openid||preparing&&role==='manager'?keeper:role==='admin'?['READ_SETUP','CONFIRM_FARM_DIRECTORY']:role==='keeper'?['READ_SETUP','REGISTER_SHARED_STOCK',...(allocationScenario?['READ_SHARED_SEED_STOCK','MOVE_SHARED_SEED_STOCK']:[])]:[];
@@ -179,7 +188,8 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
   // get only anchor geometry and land listing, never manager permissions.
   async resolveLandGrant(input){
    if(input.assertion.subject===subject)return d.resolveLandGrant(input);
-   if(!Object.values(roleSubjects).includes(input.assertion.subject)||!['READ_FIELD_GEOMETRY','READ_FIELD_PROGRAM'].includes(input.action)||input.field_id!==A&&!(allocationScenario&&input.assertion.subject===roleSubjects.keeper&&input.field_id===B&&input.action==='READ_FIELD_PROGRAM'))return null;
+   if(!Object.values(roleSubjects).includes(input.assertion.subject)||!['READ_FIELD_GEOMETRY','READ_FIELD_PROGRAM'].includes(input.action)||input.field_id!==A&&!(allocationScenario&&input.assertion.subject===roleSubjects.keeper&&
+    (input.field_id===B&&input.action==='READ_FIELD_PROGRAM'||input.field_id===thirdField)))return null;
    const x=await d.resolveLandGrant({...input,assertion:{...input.assertion,subject}});
    return x&&{...x,subject:input.assertion.subject,actor_id:'fdw_'+input.assertion.subject,source_ref:{...x.source_ref,id:'fixture-setup-'+input.assertion.subject}};
   },
@@ -748,7 +758,7 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
   await move('UNALLOCATED','SECOND',amounts.end-1950000);
   await move('FIRST','UNALLOCATED',50000);
   await expect(shelf.getByText(/未分配 50000 粒/)).toBeVisible();
-  const unassignedField='field_customer_'+'d'.repeat(32), third=[profile.scope.tenant_id,profile.scope.project_id,profile.scope.group_id,unassignedField];
+  const third=[profile.scope.tenant_id,profile.scope.project_id,profile.scope.group_id,thirdField];
   const changeCoverage=async(insert)=>{
    const c=await pool.connect();
    try{
@@ -761,6 +771,13 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
   await expect(shelf.getByText(/新增田块尚未纳入，不能把未分配库存继续划给田块/)).toBeVisible();
   const fromPool=shelf.getByLabel('库存调出位置',{exact:true}).locator('option[value="UNALLOCATED"]');
   await expect(fromPool).toHaveAttribute('disabled','');
+  const eligible=shelf.getByLabel('批次已核准田块',{exact:true});
+  await expect(eligible.getByText('Unbound fixture field',{exact:true})).toBeVisible();
+  policy.r2_additional_field_reads[0].stock_participation.status='REVOKED';policy.revision+=1;
+  await keeperPage.getByRole('button',{name:'重新读取农场设置',exact:true}).click();
+  await expect(eligible).toHaveCount(0);
+  await expect(fromPool).toHaveAttribute('disabled','');
+  console.log('EXACT_BATCH_PARTICIPATION_BROWSER_REVOKE=PASS');
   await changeCoverage(false);
   await expect(fromPool).not.toHaveAttribute('disabled','');
   console.log('MULTI_FIELD_UNALLOCATED_STOCK_BROWSER_HOLD=PASS');

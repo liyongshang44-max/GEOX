@@ -1012,7 +1012,7 @@ const readIntakeRequest=async<T,>(transport:ManagerTransport,method:"GET"|"POST"
 };
 type StockPosition="UNALLOCATED"|"FIRST"|"SECOND";
 type IndependentAllocationRead={revision:string;plan_pin:string;warehouse_id:string;lot_id:string;net:number;valid_until_ms:number;
- required:[number,number];allocated:[number,number];unallocated:number;allocation_scope:"TWO_FIELD_FARM"|"EXISTING_COMMITMENTS_ONLY";last_movement:{from:StockPosition;to:StockPosition;seeds:number}|null};
+ required:[number,number];allocated:[number,number];unallocated:number;allocation_scope:"TWO_FIELD_FARM"|"EXISTING_COMMITMENTS_ONLY";eligible_additional_fields?:{field_id:string;name:string}[];last_movement:{from:StockPosition;to:StockPosition;seeds:number}|null};
 type IndependentSetupRead={allocation:IndependentAllocationRead|null;workspace:string;fields:(string|null)[];relation:{revision:string;second_read:boolean;second_initial_write:boolean}|null;
  stock:{revision:string;warehouse_id:string;lot_id:string;net_available_seeds:number;current:boolean}|null;can_manage_fields:boolean;can_register_stock:boolean};
 function IndependentFarmSetupCard({field,transport,onChanged}:{field:string;transport:ManagerTransport;onChanged:()=>void}){
@@ -1122,6 +1122,8 @@ function IndependentFarmSetupCard({field,transport,onChanged}:{field:string;tran
    {snapshot.allocation&&<fieldset disabled={busy}><legend>分配共享种子</legend>
     <p>批次 {snapshot.allocation.lot_id}；库存 {snapshot.allocation.net} 粒；未分配 {snapshot.allocation.unallocated} 粒。</p>
     {snapshot.allocation.allocation_scope==="EXISTING_COMMITMENTS_ONLY"&&<p>此批次只显示前两块田的既有分配。新增田块尚未纳入，不能把未分配库存继续划给田块。可以释放或调整原有分配。</p>}
+    {!!snapshot.allocation.eligible_additional_fields?.length&&<div aria-label="批次已核准田块"><p>此仓库与批次已核准下列新增田块；它们尚未进入分配，不计入现行需求。</p>
+     <ul>{snapshot.allocation.eligible_additional_fields.map(f=><li key={f.field_id}>{f.name}</li>)}</ul></div>}
     {snapshot.allocation.allocated.map((q,i)=><p key={i}>{snapshot.fields[i]}：已分配 {q} 粒，现行需求 {snapshot.allocation!.required[i]} 粒，可释放 {Math.max(0,q-snapshot.allocation!.required[i])} 粒。</p>)}
     {snapshot.allocation.last_movement&&<p>最近一次分配变更：{positions[snapshot.allocation.last_movement.from]} → {positions[snapshot.allocation.last_movement.to]}，{snapshot.allocation.last_movement.seeds} 粒。</p>}
     <label>从<select aria-label="库存调出位置" value={from} onChange={e=>setFrom(e.target.value as StockPosition)}>{Object.entries(positions).map(([k,n])=><option key={k} value={k} disabled={k==="UNALLOCATED"&&snapshot.allocation?.allocation_scope!=="TWO_FIELD_FARM"}>{n}</option>)}</select></label>

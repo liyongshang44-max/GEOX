@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import Fastify from 'fastify';
 import {pathToFileURL} from 'node:url';
 import {registerManagerPilotModuleV1} from '../src/modules/product/registerManagerPilotModuleV1.ts';
-import {issuer,hash,customerWorkspaceProfile,customerWorkspaceDirectory,customerWorkspaceLiveRoute,customerWorkspaceStructuralRoute} from '../../../scripts/product/e2e01/contract.mjs';
+import {issuer,hash,customerWorkspaceProfile,customerWorkspaceDirectory,customerAdditionalSeedParticipants,customerWorkspaceLiveRoute,customerWorkspaceStructuralRoute} from '../../../scripts/product/e2e01/contract.mjs';
 import {registerManagerIndependentFarmSetupV1,independentFarmSetupReaderV1} from '../src/routes/manager_independent_farm_setup_v1.ts';
 import {managerIndependentFarmSowingBrokerV1} from '../src/domain/program/manager_independent_farm_sowing_broker_v1.ts';
 import {reviewedSowingFarmSourcesFixture} from './reviewed_sowing_farm_sources_fixture.mjs';
@@ -45,14 +45,19 @@ for(const scientific of (native?[false]:[false,true]))test('TEST_ONLY from empty
  const A=customerWorkspaceProfile(p,subject).field_id;
  const B='field_customer_'+hash('geox.customer.secondary.v1|'+A.slice('field_customer_'.length)).slice(0,32);
  const keeper=['READ_SETUP','CONFIRM_FARM_DIRECTORY','REGISTER_SHARED_STOCK','READ_SHARED_SEED_STOCK','MOVE_SHARED_SEED_STOCK'];
- const policy={...p,r2_farm_scope:{farm_id:'test-farm',revision:1,status:'ACTIVE',approval_ref:'farm-binding',
+ const outsideTwo='field_customer_'+'d'.repeat(32);
+ let policy={...p,r2_farm_scope:{farm_id:'test-farm',revision:1,status:'ACTIVE',approval_ref:'farm-binding',
   valid_until:expires,field_ids:[A,B],second_access:{status:'ACTIVE',actions:[...testActions.slice(0,2),...(scientific?scienceActions:[])],approval_ref:'reserved-B',valid_until:expires}},
   r2_independent_farm_setup:{mode:'TEST_ONLY',status:'ACTIVE',approval_ref:'farm-setup-test',valid_until:expires,actions:keeper}};
+ const participation={status:'ACTIVE',approval_ref:'owner-stock-third',valid_until:expires,warehouse_id:'EXACT-WAREHOUSE',lot_id:'EXACT-LOT'};
+ if(!scientific)policy.r2_additional_field_reads=[{field_id:outsideTwo,farm_id:'test-farm',status:'ACTIVE',approval_ref:'owner-field-third',valid_until:expires,stock_participation:participation}];
  const read=()=>policy, profile=customerWorkspaceProfile(policy,subject);
+ const changeThird=update=>{policy={...policy,revision:policy.revision+1,r2_additional_field_reads:policy.r2_additional_field_reads.map(f=>update(f))};};
  let keeperEnabled=true,stockRead=true,moveEnabled=true, auth, session='normal-manager-session';
  let sourceGeneration=1, stockVersionProbe=0;
  const vouchers=new Map();let voucherEnabled=false,postEnabled=false;
  const config={mode:'TEST_ONLY',workspace_name:name,farm_id:'test-farm',anchor:A,second:B,
+  resolveAdditionalSeedParticipants:(a,batch)=>customerAdditionalSeedParticipants(read(),profile,a,batch),
   async resolveTrustedUsageVoucher(_a,ref){return voucherEnabled?vouchers.get(ref.id)??null:null;},
   async resolveCapability(a,action){if((!keeper.includes(action)&&!(action==='POST_SHARED_SEED_CONSUMPTION'&&postEnabled))||!keeperEnabled&&action==='REGISTER_SHARED_STOCK'||!stockRead&&action==='READ_SHARED_SEED_STOCK'||!moveEnabled&&action==='MOVE_SHARED_SEED_STOCK')return null;
    return {action,actor_id:a.actor_id,tenant_id:a.tenant_id,farm_id:'test-farm',anchor:A,second:B,source_ref:{id:'test-keeper',issuer:'fixture',version:'1'},valid_until_ms:Date.now()+30000};}};
@@ -198,10 +203,25 @@ for(const scientific of (native?[false]:[false,true]))test('TEST_ONLY from empty
   await req('POST',setup+'/stock',{...stockArgs,expected_revision:al.revision,farm_revision:readOnly,net_available_seeds:2599999},409);
   await req('POST',setup+'/stock',{...stockArgs,expected_revision:al.revision,farm_revision:readOnly,lot_id:'REPLACEMENT'},409);
   assert.equal(al.allocation_scope,'TWO_FIELD_FARM');
-  const outsideTwo='field_customer_'+'d'.repeat(32);
+  assert.deepEqual(al.eligible_additional_fields,[]);
   await query("INSERT INTO public.field_index_v1(tenant_id,project_id,group_id,field_id,name) VALUES($1,$2,$3,$4,$5)",
-   [profile.scope.tenant_id,profile.scope.project_id,profile.scope.group_id,outsideTwo,'Registered third field with no stock grant']);
-  assert.equal((await readAllocation()).allocation_scope,'EXISTING_COMMITMENTS_ONLY');
+   [profile.scope.tenant_id,profile.scope.project_id,profile.scope.group_id,outsideTwo,'Registered third field']);
+  let covered=await readAllocation();
+  assert.equal(covered.allocation_scope,'EXISTING_COMMITMENTS_ONLY');
+  assert.deepEqual(covered.eligible_additional_fields,[],'wrong warehouse and lot do not bind an approved third field');
+  changeThird(f=>({...f,stock_participation:{...f.stock_participation,warehouse_id:al.warehouse_id,lot_id:covered.lot_id+'-wrong'}}));
+  assert.deepEqual((await readAllocation()).eligible_additional_fields,[]);
+  changeThird(f=>({...f,stock_participation:{...f.stock_participation,lot_id:al.lot_id}}));
+  covered=await readAllocation();
+  assert.deepEqual(covered.eligible_additional_fields,[{field_id:outsideTwo,name:'Registered third field'}]);
+  assert.equal(covered.allocation_scope,'EXISTING_COMMITMENTS_ONLY','a binding does not enable a new move');
+  // No stock participation can authorize a hidden field, or be inferred from the read grant.
+  changeThird(f=>({...f,status:'REVOKED'}));assert.deepEqual((await readAllocation()).eligible_additional_fields,[]);
+  changeThird(f=>({...f,status:'ACTIVE',stock_participation:{...f.stock_participation,status:'REVOKED'}}));
+  assert.deepEqual((await readAllocation()).eligible_additional_fields,[]);
+  changeThird(f=>({...f,stock_participation:{...f.stock_participation,status:'ACTIVE',valid_until:new Date(Date.now()-60000).toISOString()}}));
+  assert.deepEqual((await readAllocation()).eligible_additional_fields,[]);
+  assert.throws(()=>customerWorkspaceProfile({...policy,r2_additional_field_reads:policy.r2_additional_field_reads.map(f=>({...f,stock_participation:{...f.stock_participation,approval_ref:f.approval_ref}}))},subject),/STOCK_PARTICIPATION_INVALID/);
   await req('POST',route,move(al,'FIRST','UNALLOCATED',50000));al=await readAllocation();
   assert.equal(al.unallocated,50000);
   const held=await req('POST',route,move(al,'UNALLOCATED','SECOND',50000),409);
