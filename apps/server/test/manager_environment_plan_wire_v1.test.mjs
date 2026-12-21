@@ -35,7 +35,7 @@ test('exact field forecast follows revised source, stays with original plan; rev
   },
   assertCurrent(a,f,act){assert.equal(a.field_id,f);assert.equal(a.action,act);},
  };
- let source='a'.repeat(64),validUntil=new Date(Date.now()+120000).toISOString(),authorized=true,calls=0;
+ let failure=null,source='a'.repeat(64),validUntil=new Date(Date.now()+120000).toISOString(),authorized=true,calls=0;
  const now=Date.now(),start=Date.parse(new Date(now).toISOString().slice(0,10)+'T00:00:00Z')-24*HOUR;
  const hours=Array.from({length:72},(_,i)=>new Date(start+i*HOUR).toISOString().slice(0,16));
  const fetcher=async input=>{
@@ -46,6 +46,7 @@ test('exact field forecast follows revised source, stays with original plan; rev
  const boundWeatherGrid=async (bind,a)=>{
   const assertSource=()=>{authority.assertCurrent(a,scope.field_id,'READ_FIELD_GEOMETRY');if(!authorized)throw Error('FIELD_WEATHER_SOURCE_CHANGED');};
   assertSource();
+  if(failure)throw Error(failure);
   if(readerKey!==bind.boundary_sha256){
    currentReader=createExactFieldWeatherRefreshV1(bind,{clock:()=>now,assertCurrent:assertSource,loadApiKey:()=> 'test-only-key',fetcher});
    readerKey=bind.boundary_sha256;
@@ -74,6 +75,20 @@ test('exact field forecast follows revised source, stays with original plan; rev
  })).item;
  const basisInput={program_id:plan.payload.program_id,program_fact_id:plan.fact_id};
  const initial=await req('GET','/weather-context');
+ for(const [privateCode,publicCode] of [
+  ['FIELD_WEATHER_SOURCE_DISABLED','WEATHER_CONNECTION_NOT_ENABLED'],
+  ['FIELD_WEATHER_SOURCE_APPROVAL_EXPIRED','WEATHER_SOURCE_APPROVAL_EXPIRED'],
+  ['FIELD_WEATHER_SOURCE_BOUNDARY_BINDING_CHANGED','WEATHER_SOURCE_BOUNDARY_BINDING_CHANGED'],
+  ['FIELD_WEATHER_LICENSED_API_KEY_REQUIRED','WEATHER_CONNECTION_CREDENTIAL_REQUIRED'],
+  ['FIELD_WEATHER_PROVIDER_UNAVAILABLE','WEATHER_SERVICE_TEMPORARILY_UNAVAILABLE'],
+  ['KNMI_RETAINED_SOURCE_DIGEST','WEATHER_RETAINED_SOURCE_UNAVAILABLE'],
+ ]){
+  failure=privateCode;
+  assert.deepEqual(await req('GET','/weather-context'),
+   {ok:true,field_id:scope.field_id,status:'UNAVAILABLE',reason_code:publicCode,action_authority:false});
+ }
+ assert.equal(calls,1);
+ failure=null;
  assert.equal(initial.status,'AVAILABLE');assert.ok(Date.parse(initial.display_valid_until)<=Date.parse(validUntil));assert.equal(initial.weather.source_lease,undefined);
  const original=(await req('POST','/decision-bases',{...basisInput,request_id:'capture-first'})).item;
  const pin=original.basis.weather_reference,s2=original.basis.satellite_reference;

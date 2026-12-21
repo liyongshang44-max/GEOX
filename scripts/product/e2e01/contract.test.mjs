@@ -385,7 +385,7 @@ test('V1.1 local TEST_ONLY work and first reserved creation retain independent e
  revokeDuringRead=true;assert.equal(await grant('WRITE_FIELD_WORK_RECORD'),null);revokeDuringRead=false;assert.equal(await grant('READ_FIELD_WORK_RECORD'),null);
 });
 
-import {customerWorkspaceProfile,customerWorkspaceDirectory,customerWorkspaceRoute,customerWorkspaceLiveRoute,customerHistoricalProductionAllowed,customerWorkspaceCreateBodyAllowed,customerWorkspaceWeatherSelection,customerWorkspacePublicEnvironmentSelection,customerWorkspaceS2Selection,createCustomerProductionScienceReader,digest} from './contract.mjs';
+import {customerWorkspaceProfile,customerWorkspaceDirectory,customerWorkspaceRoute,customerWorkspaceLiveRoute,customerHistoricalProductionAllowed,customerWorkspaceCreateBodyAllowed,customerWorkspaceWeatherSelection,customerWorkspaceWeatherAccess,customerWorkspacePublicEnvironmentSelection,customerWorkspaceS2Selection,createCustomerProductionScienceReader,digest} from './contract.mjs';
 test('independent owner-opened workspace maps real subject to separate farm and reserved field',async()=>{
  const now=Date.parse('2026-12-14T09:00:00Z'),customerSubject='bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
  let policy={schema:'geox.local-owner-customer-workspace.v1',decision:'AUTHORIZE_INDEPENDENT_CUSTOMER_TEST_ONLY',subject:customerSubject,farm_name:'Independent farm',revision:1,status:'ACTIVE',create_status:'ACTIVE',field_grants:['READ_FIELD_GEOMETRY','UPDATE_FIELD'],approval_ref:'owner-test',expires_at:'2026-12-15T09:00:00Z'};
@@ -427,6 +427,14 @@ test('independent owner-opened workspace maps real subject to separate farm and 
   assert.equal(customerWorkspaceWeatherSelection(knmiPolicy,customerSubject,binding,()=>now,hint),null);
  assert.equal(customerWorkspaceWeatherSelection(knmiPolicy,customerSubject,{...binding,boundary_sha256:'d'.repeat(64)},()=>now,nlHint),null);
  assert.deepEqual(customerWorkspaceWeatherSelection(livePolicy,customerSubject,binding,()=>now),live);
+ assert.deepEqual(customerWorkspaceWeatherAccess(livePolicy,customerSubject,binding,true,()=>now),{selection:live});
+ assert.deepEqual(customerWorkspaceWeatherAccess(livePolicy,customerSubject,binding,false,()=>now),{reason:'FIELD_WEATHER_SOURCE_DISABLED'});
+ assert.deepEqual(customerWorkspaceWeatherAccess(policy,customerSubject,binding,true,()=>now),{reason:'FIELD_WEATHER_SOURCE_NOT_BOUND'});
+ assert.deepEqual(customerWorkspaceWeatherAccess(livePolicy,customerSubject,binding,true,()=>Date.parse(live.valid_until)),{reason:'FIELD_WEATHER_SOURCE_APPROVAL_EXPIRED'});
+ assert.deepEqual(customerWorkspaceWeatherAccess({...livePolicy,r2_field_weather_source:{...live,status:'REVOKED'}},customerSubject,binding,true,()=>now),{reason:'FIELD_WEATHER_SOURCE_REVOKED'});
+ assert.deepEqual(customerWorkspaceWeatherAccess(livePolicy,customerSubject,{...binding,updated_ts_ms:'999'},true,()=>now),{reason:'FIELD_WEATHER_SOURCE_BOUNDARY_BINDING_CHANGED'});
+ assert.deepEqual(customerWorkspaceWeatherAccess(livePolicy,customerSubject,{...binding,field_id:'other-field'},true,()=>now),{reason:'FIELD_WEATHER_SOURCE_NOT_BOUND'});
+ assert.deepEqual(customerWorkspaceWeatherAccess(knmiPolicy,customerSubject,binding,true,()=>now,{...nlHint,country_code:'DE'}),{reason:'FIELD_WEATHER_SOURCE_REGION_NOT_APPLICABLE'});
  assert.equal(customerWorkspaceWeatherSelection(policy,customerSubject,binding,()=>now),null);
  for(const bad of [{...binding,tenant_id:'tenantA'},{...binding,field_id:field},{...binding,updated_ts_ms:'124'},{...binding,boundary_sha256:'c'.repeat(64)}])assert.equal(customerWorkspaceWeatherSelection(livePolicy,customerSubject,bad,()=>now),null);
  assert.equal(customerWorkspaceWeatherSelection(livePolicy,customerSubject,binding,()=>Date.parse(live.valid_until)),null);

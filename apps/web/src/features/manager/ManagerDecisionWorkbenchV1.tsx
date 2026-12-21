@@ -236,6 +236,16 @@ function FieldWeatherReadView({field,boundary,transport,windows}:{windows?:PlanW
      switch(x.reason_code){
       case "WEATHER_BOUNDARY_CHANGED":setStatus("田块边界已变化，请重新打开田块。");break;
       case "FIELD_BOUNDARY_VERSION_REQUIRED":setStatus("田块缺少边界版本，请确认边界已保存。");break;
+      case "WEATHER_SOURCE_NOT_BOUND":
+      case "WEATHER_SOURCE_NOT_BOUND_FOR_FIELD":setStatus("这块田尚未接入天气来源。可继续管理田块和生产计划。");break;
+      case "WEATHER_CONNECTION_NOT_ENABLED":setStatus("这块田的天气连接尚未启用，请联系农场管理员。");break;
+      case "WEATHER_SOURCE_UNAVAILABLE_OR_CHANGED":setStatus("这块田的天气来源已撤销或变更，请联系农场管理员核对。");break;
+      case "WEATHER_SOURCE_APPROVAL_EXPIRED":setStatus("这块田的天气来源授权已到期，请联系农场管理员续办。");break;
+      case "WEATHER_SOURCE_BOUNDARY_BINDING_CHANGED":setStatus("已批准的天气来源未覆盖当前边界，请联系农场管理员核对。");break;
+      case "WEATHER_SOURCE_REGION_NOT_APPLICABLE":setStatus("当前天气来源不适用于这块田的地区，请核对当地可用来源。");break;
+      case "WEATHER_CONNECTION_CREDENTIAL_REQUIRED":setStatus("天气连接需要管理员完成服务配置；不用在田块页面填写密钥。");break;
+      case "WEATHER_RETAINED_SOURCE_UNAVAILABLE":
+      case "KNMI_RETAINED_SOURCE_INVALID_OR_EXPIRED":setStatus("已留存天气资料不能读取，请联系农场管理员更新来源。");break;
       case "WEATHER_WINDOW_EXPIRED":setStatus("预报或来源授权已失效，请刷新天气资料。");break;
       case "KNMI_RETAINED_SOURCE_EXPIRED":setStatus("天气来源已过期，请更新来源后刷新。");break;
       case "WEATHER_SERVICE_TEMPORARILY_UNAVAILABLE":setStatus("天气服务暂不可用，请稍后刷新。");break;

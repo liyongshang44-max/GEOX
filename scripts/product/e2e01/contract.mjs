@@ -632,6 +632,24 @@ export function customerWorkspaceWeatherSelection(p,subject,b,clock=Date.now,reg
  if(s.boundary_sha256!==b.boundary_sha256||s.boundary_version!==b.updated_ts_ms)return null;
  return s;
 }
+// Explain only why the already-authorized field cannot use its existing
+// selection. An explanation is never a source grant or a fallback provider.
+export function customerWorkspaceWeatherAccess(p,subject,b,enabled,clock=Date.now,regionHint=null){
+ const profile=customerWorkspaceProfile(p,subject),now=clock();
+ if(!b||b.field_id!==profile.field_id||!Object.entries(profile.scope).every(([k,v])=>b[k]===v))return {reason:'FIELD_WEATHER_SOURCE_NOT_BOUND'};
+ if(!Number.isFinite(now)||p.status!=='ACTIVE'||Date.parse(p.expires_at)<=now||!p.field_grants.includes('READ_FIELD_GEOMETRY'))return {reason:'FIELD_WEATHER_SOURCE_NOT_CURRENT'};
+ if(!enabled)return {reason:'FIELD_WEATHER_SOURCE_DISABLED'};
+ const selection=customerWorkspaceWeatherSelection(p,subject,b,()=>now,regionHint);
+ if(selection)return {selection};
+ const source=p.r2_field_weather_source;
+ if(!source)return {reason:'FIELD_WEATHER_SOURCE_NOT_BOUND'};
+ if(source.status==='REVOKED')return {reason:'FIELD_WEATHER_SOURCE_REVOKED'};
+ if(Date.parse(source.valid_until)<=now)return {reason:'FIELD_WEATHER_SOURCE_APPROVAL_EXPIRED'};
+ if(source.boundary_mode!=='CURRENT_SAVED_BOUNDARY'&&
+   (source.boundary_sha256!==b.boundary_sha256||source.boundary_version!==b.updated_ts_ms))return {reason:'FIELD_WEATHER_SOURCE_BOUNDARY_BINDING_CHANGED'};
+ if(source.provider==='KNMI_RETAINED_POINT_FORECAST')return {reason:'FIELD_WEATHER_SOURCE_REGION_NOT_APPLICABLE'};
+ return {reason:'FIELD_WEATHER_SOURCE_NOT_CURRENT'};
+}
 export function customerWorkspacePublicEnvironmentSelection(p,subject,a,b,clock=Date.now,provider){
  const profile=customerWorkspaceProfile(p,subject),sources=publicEnvironmentSources(p),now=clock();
  // Legacy single-source callers retain exact semantics; a multi-source

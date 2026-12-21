@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {digest} from '../src/domain/field/soil_csv_p2_v1.ts';
 import {createExactFieldWeatherRefreshV1,createLocalFieldWeatherRefreshLoopV1} from '../src/services/weather_provider_v1.ts';
 import {fieldWeatherLocationFromReaderV1} from '../src/routes/manager_field_observe_context_v1.ts';
-import {customerWorkspaceWeatherSelection} from '../../../scripts/product/e2e01/contract.mjs';
+import {customerWorkspaceWeatherAccess,customerWorkspaceWeatherSelection} from '../../../scripts/product/e2e01/contract.mjs';
 
 // Product service + exact product policy/PG selector with an entirely
 // synthetic provider transport. No real source, outside IO, or authorization.
@@ -50,7 +50,8 @@ export function noDeviceWeatherFixture({pool,A,profile,subject,policy,authority}
  return {loop,count:()=>calls,revoke(){grant.status='REVOKED';policy.revision++;},
   weather:{async boundWeatherGrid(binding,a){
    authority().assertCurrent(a,A,'READ_FIELD_GEOMETRY');
-   const s=selection(binding);if(!s)throw Error('CUSTOMER_WEATHER_SOURCE_NOT_CURRENT');
+   const access=customerWorkspaceWeatherAccess(policy,subject,binding,true);
+   const s=access.selection;if(!s)throw Error(access.reason);
    const value=await get(binding,s).read();
    authority().assertCurrent(a,A,'READ_FIELD_GEOMETRY');
    if(digest(selection(binding))!==digest(s))throw Error('FIELD_WEATHER_SOURCE_CHANGED');

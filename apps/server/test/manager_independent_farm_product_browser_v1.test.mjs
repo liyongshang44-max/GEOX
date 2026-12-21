@@ -503,7 +503,7 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
    wx.revoke();
    assert.equal(await tick(300000),'STOPPED');
    await wxCard.getByRole('button',{name:'刷新天气资料',exact:true}).click();
-   await expect(wxCard.getByText('当前田块天气来源未授权、未配置、过期或暂不可用。',{exact:true})).toBeVisible();
+   await expect(wxCard.getByText('这块田的天气来源已撤销或变更，请联系农场管理员核对。',{exact:true})).toBeVisible();
    await expect(wxCard.getByText('14.0 °C',{exact:true})).toHaveCount(0);
    const after=await page.evaluate(async ({field,id})=>{
     const path='/api/v1/manager/fields/'+field;
