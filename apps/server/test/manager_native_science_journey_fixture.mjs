@@ -4,7 +4,7 @@ import {semanticHashV1} from '../src/domain/twin_runtime/canonical_identity_v1.t
 import {composeCustomerScienceReadersV1} from '../src/domain/decision/manager_customer_science_composition_v1.ts';
 
 // Injected provider sources are synthetic; browser forms still create every manager record.
-export function nativeScienceJourneyFixture({A,profile,subject,expires,query,sowing}){
+export function nativeScienceJourneyFixture({A,profile,subject,expires,query,sowing,includePK=false}){
  let epoch=0;
  const snapshots=new Map();
  const day=(offset)=>new Date(Date.now()+offset*86400000).toISOString().slice(0,10);
@@ -42,7 +42,18 @@ export function nativeScienceJourneyFixture({A,profile,subject,expires,query,sow
    soil:f('n-soil-'+n,{analyte:'NMIN_N',unit:'kg_N/ha',depth_top_cm:0,depth_bottom_cm:30,value:n===1?40:60,sampled_at:p.occurred_at,timing_support:'SHORTLY_BEFORE_SOWING',representative:true}),
    credits:f('n-credits',{basis:'BROADCAST_EQUIVALENT_EFFECTIVE_N_KG_HA',excludes_sampled_n:true,complete:true,residual_n_kg_ha:10,other_committed_effective_n_kg_ha:20}),
    fertilizer:f('n-label',{product_label:'TEST_ONLY 27% N',form:'MINERAL_SINGLE_N',n_mass_pct:27,p2o5_mass_pct:0,k2o_mass_pct:0,effective_n_fraction:1})};
-  return {inputs:{nitrogen},selection:Object.entries(nitrogen).map(([k,x])=>ref('nitrogen.'+k,x)),assertCurrent(){}};
+  const phosphorus_potassium=includePK?{
+   site:f('pk-site',{region:'NL',reference_applicability:'NL_MAIZE_PK_METHOD_CONFIRMED'}),
+   soil:f('pk-lab',{representative:true,depth_top_cm:0,depth_bottom_cm:10,sampled_at:p.occurred_at,
+     p_al:{method:'P_AL',unit:'mg_P2O5/100g_dry_soil',value:30},p_cacl2:{method:'P_CACL2',unit:'mg_P/kg_dry_soil',value:3},
+     k_cacl2:{method:'K_CACL2',unit:'mg_K/kg_dry_soil',value:65}}),
+   inputs:f('pk-ledger',{complete:true,broadcast_p2o5_kg_ha:0,row_p2o5_kg_ha:5,total_row_n_kg_ha:20,committed_k2o_kg_ha:10}),
+   grain_analysis:f('pk-grain',{product_type:'GRAIN_MAIZE',basis:'KG_OXIDE_PER_TONNE_DRY_GRAIN',applicable_to_target:true,
+      stover_retained:true,p2o5_kg_t_dm:3,k2o_kg_t_dm:5})
+  }:null;
+  return {inputs:{nitrogen,...(phosphorus_potassium?{phosphorus_potassium}:{})},
+   selection:[...Object.entries(nitrogen).map(([k,x])=>ref('nitrogen.'+k,x)),
+    ...Object.entries(phosphorus_potassium??{}).map(([k,x])=>ref('phosphorus_potassium.'+k,x))],assertCurrent(){}};
  };
  const scienceInputs=async(a,p,e,tr,mode,pins)=>{
   const isSeed=x=>x.role.startsWith('sowing.')||x.role==='independent.source_bundle';

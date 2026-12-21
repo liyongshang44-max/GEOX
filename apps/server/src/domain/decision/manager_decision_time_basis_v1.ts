@@ -174,6 +174,29 @@ export async function assertManagerPlanSourcesCurrentV1(a:ManagerAuthorityV1,p:P
  const current=await selectionFor(a,p,config);
  if((current?selectionIdentity(current.g):null)!==(expected??null))throw new ProgramHoldV1(409,"DECISION_SOURCE_GRANT_CHANGED");
 }
+// Read-only presentation of existing scientific results. No new
+// calculation, candidate, persisted identity, or execution authority.
+function productionReferenceSummary(result:Record<string,any>,programFactId:string){
+ const valid=(r:any,status:string)=>r?.status===status&&r.program_fact_id===programFactId&&r.action_authority===false&&r.test_only===true&&(r.production_eligible===false||status==="REFERENCE_N_BUDGET"&&r.production_eligible===undefined);
+ const number=(x:unknown)=>typeof x==="number"&&Number.isFinite(x)&&x>=0?x:null;
+ const n=result.nitrogen,pk=result.phosphorus_potassium,ir=result.irrigation;
+ const range=valid(n,"REFERENCE_N_BUDGET")?n.remaining_effective_n_kg_ha:null;
+ const effective_n_range_kg_ha=Array.isArray(range)&&range.length===2&&range.every(x=>number(x)!==null)&&range[0]<=range[1]?[range[0],range[1]] as [number,number]:null;
+ const phosphorus_potassium=valid(pk,"REFERENCE_EVALUATED")?{
+   remaining_row_p2o5_kg_ha:number(pk.phosphorus?.remaining_row_kg_p2o5_ha),
+   grain_removal_k2o_kg_ha:number(pk.potassium?.planned_grain_removal_kg_k2o_ha),
+   grain_balance_gap_k2o_kg_ha:number(pk.potassium?.grain_removal_balance_gap_kg_k2o_ha),
+   remaining_silage_reference_k2o_kg_ha:number(pk.potassium?.remaining_silage_kg_k2o_ha),
+ }:null;
+ const irrigation_days=valid(ir,"REFERENCE_EVALUATED")&&Array.isArray(ir.points)&&ir.points.length<=3?ir.points.flatMap((p:any)=>{
+   const depletion_mm=number(p?.depletion_mm),raw_mm=number(p?.raw_mm);
+   return typeof p?.day_end==="string"&&Number.isFinite(Date.parse(p.day_end))&&depletion_mm!==null&&raw_mm!==null&&
+     (p.threshold_status==="AT_OR_ABOVE_RAW"||p.threshold_status==="BELOW_RAW")?
+     [{day_end:p.day_end as string,depletion_mm,raw_mm,threshold_status:p.threshold_status as "AT_OR_ABOVE_RAW"|"BELOW_RAW"}]:[];
+ }):[];
+ return {effective_n_range_kg_ha,phosphorus_potassium,irrigation_days};
+}
+
 // Read-only calculation over the current authorized sources. This shares the
 // capture's exact source projection and ADR consumer but cannot append a Basis.
 export async function previewManagerProductionScienceV1(c:PoolClient,a:ManagerAuthorityV1,program:ProgramFactV1,selection:ManagerProductionEvidenceSelectionV1,config:ManagerBasisSourcesV1,soil?:{selection:ManagerSoilReportSelectionV1;read:ManagerSoilReportReaderV1}){
@@ -194,6 +217,7 @@ export async function previewManagerProductionScienceV1(c:PoolClient,a:ManagerAu
       return {candidate_id:x.candidate_id,measure:x.measure,...(seeds!==undefined?{seed_requirement_seeds:seeds}:{}),action_authority:false as const};
     }),
     irrigation_method_comparison:result.result.results.irrigation?.method_comparison??null,
+    reference_summary:productionReferenceSummary(result.result.results,program.fact_id),
     results:Object.fromEntries(Object.entries(result.result.results).map(([name,value]:[string,any])=>[name,{status:value?.status??"NOT_EVALUATED",reason:value?.reason??null,reasons:Array.isArray(value?.reasons)?value.reasons.filter((v:unknown)=>typeof v==="string"):[],missing_inputs:value?.missing_inputs??[]}])) ,
     test_only:true as const,production_eligible:false as const,action_authority:false as const,persisted:false as const};
 }

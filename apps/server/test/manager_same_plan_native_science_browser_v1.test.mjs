@@ -70,7 +70,7 @@ test(continuous?'R2 same original plan: science, receipt and annual accounting':
  let generation=0;
  const sowing=continuous?reviewedSowingFarmSourcesFixture({fields:[A],fieldScope:profile.scope,generation:()=>generation||1,
   seasonPeriod:()=>({start:dateAt(-1),end:dateAt(12)})}).readProductionScienceInputs:undefined;
- const native=nativeScienceJourneyFixture({A,profile,subject,expires,query,sowing});
+ const native=nativeScienceJourneyFixture({A,profile,subject,expires,query,sowing,includePK:true});
  const {day}=native;
  registerManagerPilotModuleV1(app,pool,{clock:()=>Date.now(),issuer,canonicalTenantRef:profile.tenantRef,customerWorkspaceName:owner.farm_name,r2DecisionWorkbench:'TEST_ONLY',r2PassiveFieldWork:'TEST_ONLY',
   identity:{kind:'FORMAL_PROVIDER_NEUTRAL_IDENTITY',async verify(x){assert.equal(x,token);return x;},
@@ -138,6 +138,7 @@ test(continuous?'R2 same original plan: science, receipt and annual accounting':
  await page.getByLabel('计划结束日期').fill(day(continuous?12:150));
  await page.getByLabel('计划种植面积 ha').fill('20');
  await page.getByLabel('目标产量 t/ha').fill('10');
+ await page.getByLabel('计划计量含水率 %',{exact:true}).fill('15');
  await page.getByLabel('种子标签品种代码').fill('TEST_ONLY_CULTIVAR');
  const pa=apiResponse('POST','/'+A+'/programs');
  await action('保存种植方案').click();const p=(await (await pa).json()).item;
@@ -150,12 +151,23 @@ test(continuous?'R2 same original plan: science, receipt and annual accounting':
  }
  const science=b=>b.basis.manager_production_science.result;
  await expect(rect('自动生成生产候选方案').getByText('灌溉：尚未评价')).toBeVisible();
+ const nutrients=rect('营养参考与养分平衡'),windowReference=rect('根区水分日末参考');
+ await expect(nutrients).toHaveCount(0);await expect(windowReference).toHaveCount(0);
  await native.activate(p,1);generation=1;
  let first=await captureReviewedBasis(A,p,true);
  assert.equal(science(first).results.nitrogen.candidate.effective_n_kg_ha,110);
  assert.equal(science(first).results.irrigation.candidate_work.length,1);
  assert.equal(science(first).results.irrigation.gross_depth_mm,null);
  const methods=rect('灌溉方式用水比较');
+ await expect(nutrients.getByText(/剩余有效氮参考：110 kg N\/ha/)).toBeVisible();
+ await expect(nutrients.getByText(/剩余行施磷参考：13 kg P₂O₅\/ha/)).toBeVisible();
+ await expect(nutrients.getByText(/籽粒收获预计带走的钾：42.5 kg K₂O\/ha/)).toBeVisible();
+ await expect(nutrients.getByText(/籽粒钾平衡缺口：32.5 kg K₂O\/ha/)).toBeVisible();
+ await expect(nutrients.getByText(/平衡缺口不是施肥剂量/)).toBeVisible();
+ await expect(windowReference.getByText(/亏缺 70 mm.*达到或超过阈值/)).toBeVisible();
+ await expect(windowReference.getByText(/不是田间实测.*或灌溉剂量/)).toBeVisible();
+ assert.equal(science(first).results.phosphorus_potassium.potassium.grain_recommended_dose_kg_k2o_ha,null);
+ assert.equal(science(first).candidates.some(x=>x.source==='potassium'),false);
  await expect(methods.getByText(/滴灌：补水上限 87.5 mm/)).toBeVisible();
  await expect(methods.getByText(/喷灌：补水上限 100 mm/)).toBeVisible();
  await expect(methods.getByText(/滴灌.*供水条件待核/)).toBeVisible();
@@ -198,6 +210,8 @@ test(continuous?'R2 same original plan: science, receipt and annual accounting':
  await screen('01-同计划氮素与灌溉参考.jpg');
  await native.activate(p,2);generation=2;
  const fresh=await captureReviewedBasis(A,p,false);
+ await expect(nutrients.getByText(/剩余有效氮参考：90 kg N\/ha/)).toBeVisible();
+ await expect(windowReference.getByText(/亏缺 50 mm.*低于阈值/)).toBeVisible();
  assert.equal(science(fresh).results.nitrogen.candidate.effective_n_kg_ha,90);
  assert.equal(science(fresh).results.irrigation.candidate_work.length,0);
  await expect(methods).toHaveCount(0);
