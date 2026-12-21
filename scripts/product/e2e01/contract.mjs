@@ -313,6 +313,23 @@ export function customerAdditionalSeedParticipants(p,profile,a,key,clock=Date.no
      valid_until_ms:Math.min(a.valid_until_ms,Date.parse(r.valid_until),Date.parse(r.stock_participation.valid_until),Date.parse(setup.valid_until))
    }));
 }
+// A keeper's posting permission and a third field's allocation permission do not
+// authorize an issuer. Bind an independently verified voucher to the exact scope.
+export function customerAdditionalSeedConsumption(p,profile,a,voucher,clock=Date.now){
+ const now=clock(),fresh=customerWorkspaceProfile(p,profile.subject),setup=p.r2_independent_farm_setup;
+ if(a?.action!=='READ_FIELD_GEOMETRY'||a.field_id!==profile.field_id||a.actor_id!=='fdw_'+profile.subject||
+    !Object.entries(profile.scope).every(([k,v])=>a[k]===v&&voucher[k]===v)||
+    !Number.isFinite(a.valid_until_ms)||a.valid_until_ms<=now||
+    a.grant_source_ref?.version!==String(p.revision)+':'+hash(JSON.stringify(p))||
+    !setup?.actions.includes('POST_SHARED_SEED_CONSUMPTION')||
+    !profile.additional_seed_participant_ids?.includes(voucher.field_id))return null;
+ const row=liveAdditionalFieldRows(p,fresh,now).find(r=>r.field_id===voucher.field_id),grant=row?.stock_participation;
+ if(!grant||grant.status!=='ACTIVE'||Date.parse(grant.valid_until)<=now||
+    grant.warehouse_id!==voucher.warehouse_id||grant.lot_id!==voucher.lot_id||
+    !grant.consumption_issuer||grant.consumption_issuer!==voucher.source_ref?.issuer)return null;
+ return {source_ref:{issuer:'urn:geox:local-owner:customer-workspace',id:grant.approval_ref,version:a.grant_source_ref.version},
+  valid_until_ms:Math.min(a.valid_until_ms,Date.parse(grant.valid_until),Date.parse(row.valid_until),Date.parse(setup.valid_until))};
+}
 const additionalRegistrationCurrent=(p,row,now)=>p.create_status==='ACTIVE'&&
  row?.registration?.status==='ACTIVE'&&now<Date.parse(row.registration.valid_until);
 export function customerAdditionalRegistrationGrantCurrent(p,profile,a,clock=Date.now){
@@ -473,7 +490,7 @@ export function customerWorkspaceProfile(p,subject){
  const second='field_customer_'+hash('geox.customer.secondary.v1|'+key).slice(0,32);
  if(Object.hasOwn(p,'r2_farm_scope'))validateCustomerFarmScope(p.r2_farm_scope,'field_customer_'+key,second,p);
  if(Object.hasOwn(p,'r2_independent_farm_setup')){
-  const setup=p.r2_independent_farm_setup, allowed=['READ_SETUP','CONFIRM_FARM_DIRECTORY','REGISTER_SHARED_STOCK','READ_SHARED_SEED_STOCK','MOVE_SHARED_SEED_STOCK'];
+  const setup=p.r2_independent_farm_setup, allowed=['READ_SETUP','CONFIRM_FARM_DIRECTORY','REGISTER_SHARED_STOCK','READ_SHARED_SEED_STOCK','MOVE_SHARED_SEED_STOCK','POST_SHARED_SEED_CONSUMPTION'];
   if(p.farm_name!=='GEOX Independent Test Farm'||!p.r2_farm_scope||
    !exactKeys(setup,['mode','status','approval_ref','valid_until','actions'])||setup.mode!=='TEST_ONLY'||
    !['ACTIVE','REVOKED'].includes(setup.status)||!customerRef(setup.approval_ref)||
@@ -566,8 +583,8 @@ export function customerWorkspaceProfile(p,subject){
    }
    if(hasStockParticipation){
     const w=x.stock_participation;
-    if(!exactKeys(w,['status','approval_ref','valid_until','warehouse_id','lot_id',...(w&&Object.hasOwn(w,'confirm_use')?['confirm_use']:[]),...(w&&Object.hasOwn(w,'allocate_use')?['allocate_use']:[])])||
-       (w.confirm_use!==undefined&&(w.confirm_use!==true||!hasWrite))||(w.allocate_use!==undefined&&w.allocate_use!==true)||!['ACTIVE','REVOKED'].includes(w.status)||
+    if(!exactKeys(w,['status','approval_ref','valid_until','warehouse_id','lot_id',...(w&&Object.hasOwn(w,'confirm_use')?['confirm_use']:[]),...(w&&Object.hasOwn(w,'allocate_use')?['allocate_use']:[]),...(w&&Object.hasOwn(w,'consumption_issuer')?['consumption_issuer']:[])])||
+       (w.confirm_use!==undefined&&(w.confirm_use!==true||!hasWrite))||(w.allocate_use!==undefined&&w.allocate_use!==true)||(w.consumption_issuer!==undefined&&(typeof w.consumption_issuer!=='string'||w.consumption_issuer.length>256||!/^[a-zA-Z][a-zA-Z0-9+.-]*:[^\s]+$/.test(w.consumption_issuer)))||!['ACTIVE','REVOKED'].includes(w.status)||
        !customerRef(w.approval_ref)||refs.has(w.approval_ref)||!cookExpiry(w.valid_until)||
        ![w.warehouse_id,w.lot_id].every(v=>typeof v==='string'&&new RegExp('^'+id+'$').test(v))||
        Date.parse(w.valid_until)>Date.parse(x.valid_until))throw Error('CUSTOMER_ADDITIONAL_FIELD_STOCK_PARTICIPATION_INVALID');

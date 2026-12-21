@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import Fastify from 'fastify';
 import {pathToFileURL} from 'node:url';
 import {registerManagerPilotModuleV1} from '../src/modules/product/registerManagerPilotModuleV1.ts';
-import {issuer,hash,customerWorkspaceProfile,customerWorkspaceDirectory,customerAdditionalSeedParticipants,customerAdditionalSeedConfirmation,customerWorkspaceLiveRoute,customerWorkspaceStructuralRoute} from '../../../scripts/product/e2e01/contract.mjs';
+import {issuer,hash,customerWorkspaceProfile,customerWorkspaceDirectory,customerAdditionalSeedParticipants,customerAdditionalSeedConfirmation,customerAdditionalSeedConsumption,customerWorkspaceLiveRoute,customerWorkspaceStructuralRoute} from '../../../scripts/product/e2e01/contract.mjs';
 import {registerManagerIndependentFarmSetupV1,independentFarmSetupReaderV1} from '../src/routes/manager_independent_farm_setup_v1.ts';
 import {managerIndependentFarmSowingBrokerV1} from '../src/domain/program/manager_independent_farm_sowing_broker_v1.ts';
 import {createManagerProgramV1,editManagerProgramV1} from '../src/domain/program/manager_field_program_v1.ts';
@@ -46,7 +46,7 @@ for(const scientific of (native?[false]:[false,true]))test('TEST_ONLY from empty
   subject,farm_name:name,revision:1,status:'ACTIVE',create_status:'ACTIVE',field_grants:testActions,approval_ref:'farm-owner',expires_at:expires};
  const A=customerWorkspaceProfile(p,subject).field_id;
  const B='field_customer_'+hash('geox.customer.secondary.v1|'+A.slice('field_customer_'.length)).slice(0,32);
- const keeper=['READ_SETUP','CONFIRM_FARM_DIRECTORY','REGISTER_SHARED_STOCK','READ_SHARED_SEED_STOCK','MOVE_SHARED_SEED_STOCK'];
+ const keeper=['READ_SETUP','CONFIRM_FARM_DIRECTORY','REGISTER_SHARED_STOCK','READ_SHARED_SEED_STOCK','MOVE_SHARED_SEED_STOCK','POST_SHARED_SEED_CONSUMPTION'];
  const outsideTwo='field_customer_'+'d'.repeat(32);
  let policy={...p,r2_farm_scope:{farm_id:'test-farm',revision:1,status:'ACTIVE',approval_ref:'farm-binding',
   valid_until:expires,field_ids:[A,B],second_access:{status:'ACTIVE',actions:[...testActions.slice(0,2),...(scientific?scienceActions:[])],approval_ref:'reserved-B',valid_until:expires}},
@@ -57,11 +57,16 @@ for(const scientific of (native?[false]:[false,true]))test('TEST_ONLY from empty
  const changeThird=update=>{policy={...policy,revision:policy.revision+1,r2_additional_field_reads:policy.r2_additional_field_reads.map(f=>update(f))};};
  let keeperEnabled=true,stockRead=true,moveEnabled=true, auth, session='normal-manager-session';
  let sourceGeneration=1, stockVersionProbe=0;
- const vouchers=new Map();let voucherEnabled=false,postEnabled=false;
+ const vouchers=new Map();let voucherEnabled=false,postEnabled=false,revokeOnThirdReceiptRead=0;
  const config={mode:'TEST_ONLY',workspace_name:name,farm_id:'test-farm',anchor:A,second:B,
   resolveAdditionalSeedParticipants:(a,batch)=>customerAdditionalSeedParticipants(read(),profile,a,batch),
-  async resolveTrustedUsageVoucher(_a,ref){return voucherEnabled?vouchers.get(ref.id)??null:null;},
-  async resolveCapability(a,action){if((!keeper.includes(action)&&!(action==='POST_SHARED_SEED_CONSUMPTION'&&postEnabled))||!keeperEnabled&&action==='REGISTER_SHARED_STOCK'||!stockRead&&action==='READ_SHARED_SEED_STOCK'||!moveEnabled&&action==='MOVE_SHARED_SEED_STOCK')return null;
+  resolveAdditionalSeedConsumption:(a,voucher)=>customerAdditionalSeedConsumption(read(),profile,a,voucher),
+  async resolveTrustedUsageVoucher(_a,ref){
+   if(ref.id==='third-rollback'&&revokeOnThirdReceiptRead>0&&--revokeOnThirdReceiptRead===0)
+    changeThird(f=>({...f,stock_participation:{...f.stock_participation,status:'REVOKED'}}));
+   return voucherEnabled?vouchers.get(ref.id)??null:null;
+  },
+  async resolveCapability(a,action){if((!keeper.includes(action)||action==='POST_SHARED_SEED_CONSUMPTION'&&!postEnabled)||!keeperEnabled&&action==='REGISTER_SHARED_STOCK'||!stockRead&&action==='READ_SHARED_SEED_STOCK'||!moveEnabled&&action==='MOVE_SHARED_SEED_STOCK')return null;
    return {action,actor_id:a.actor_id,tenant_id:a.tenant_id,farm_id:'test-farm',anchor:A,second:B,source_ref:{id:'test-keeper',issuer:'fixture',version:'1'},valid_until_ms:Date.now()+30000};}};
  const store=independentFarmSetupReaderV1(pool,config);
  const exists=async f=>(await query('SELECT field_id FROM public.field_index_v1 WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id=$4',
@@ -394,10 +399,48 @@ for(const scientific of (native?[false]:[false,true]))test('TEST_ONLY from empty
    confirmed_required_seeds:3055000,net_available_seeds:1250000,gap_seeds:1805000},'reserves must not be deducted a second time');
   await req('POST',setup+'/stock',{...bumped,expected_revision:al.revision,net_available_seeds:1129999},409);
   await req('POST',setup+'/stock',{...bumped,expected_revision:al.revision,lot_id:'WRONG-LOT'},409);
+  const issuerThird='urn:fixture:independent-seed-vouchers';
+  const thirdUsage={...usage,field_id:outsideTwo,program_id:newPlan.payload.program_id,program_fact_id:newPlan.fact_id,
+   season_id:thirdScope.season_id,seeds:30000,source_ref:{issuer:issuerThird,id:'third-actual',version:'1'}};
+  const thirdRequest=(v,snap=al)=>({expected_revision:snap.revision,farm_revision:readOnly,voucher_ref:v.source_ref});
+  const expectUnchanged=async expected=>assert.equal((await readAllocation()).revision,expected);
+  const thirdBefore=al.revision;
+  await req('POST',endpoint,thirdRequest(thirdUsage),403); // no trusted voucher
+  vouchers.set('third-actual',thirdUsage);
+  await req('POST',endpoint,thirdRequest(thirdUsage),403); // allocation permission is not posting permission for this issuer
+  changeThird(f=>({...f,stock_participation:{...f.stock_participation,consumption_issuer:issuerThird}}));
+  const bads=[
+   {ref:thirdUsage.source_ref,data:{...thirdUsage,lot_id:'WRONG-LOT'},status:403},
+   {ref:thirdUsage.source_ref,data:{...thirdUsage,verified_by_actor_id:writer.actor_id},status:403},
+   {ref:thirdUsage.source_ref,data:{...thirdUsage,program_fact_id:program.fact_id},status:409},
+   {ref:thirdUsage.source_ref,data:{...thirdUsage,seeds:330001},status:409}
+  ];
+  for(const bad of bads){
+   vouchers.set(bad.ref.id,bad.data);
+   await req('POST',endpoint,thirdRequest(bad.data),bad.status);
+  }
+  const wrongIssuer={...thirdUsage,source_ref:{...thirdUsage.source_ref,issuer:'urn:fixture:unapproved-issuer'}};
+  vouchers.set('third-actual',wrongIssuer);
+  await req('POST',endpoint,thirdRequest(wrongIssuer),403);
+  await expectUnchanged(thirdBefore);
+  vouchers.set('third-actual',thirdUsage);
+  const postedThird=await Promise.all([req('POST',endpoint,thirdRequest(thirdUsage)),req('POST',endpoint,thirdRequest(thirdUsage))]);
+  assert.equal(new Set(postedThird.map(x=>x.item.posted_revision)).size,1);
+  assert.deepEqual(postedThird.map(x=>x.item.replayed).sort(),[false,true]);
+  al=await readAllocation();
+  assert.deepEqual(al.allocated,[50000,750000]);assert.equal(al.eligible_additional_fields[0].allocated_seeds,300000);
+  assert.equal(al.net,1220000);assert.equal(al.unallocated,120000);
+  const rollbackUsage={...thirdUsage,seeds:1000,source_ref:{...thirdUsage.source_ref,id:'third-rollback'}};
+  vouchers.set('third-rollback',rollbackUsage);revokeOnThirdReceiptRead=3;
+  await req('POST',endpoint,thirdRequest(rollbackUsage),403);
+  assert.equal(revokeOnThirdReceiptRead,0,'withdraw after append, before final commit');
+  await expectUnchanged(al.revision);
+  assert.equal((await query("SELECT COUNT(*)::int AS n FROM public.facts WHERE record_json#>>'{payload,value,consumption,source_ref,id}'='third-rollback'")).rows[0].n,0);
+  console.log('TEST_ONLY_THIRD_FIELD_VERIFIED_CONSUMPTION_ONCE_AND_REVOKE_ROLLBACK=PASS');
   const alreadyHeld=al.revision;
   changeThird(f=>({...f,stock_participation:{...f.stock_participation,status:'REVOKED'}}));
   al=await readAllocation();assert.equal(al.allocation_scope,'EXISTING_COMMITMENTS_ONLY');
-  assert.equal(al.unallocated,120000);assert.equal(al.last_movement,null);assert.equal(al.farm_plan_gap,null);
+  assert.equal(al.unallocated,120000);assert.equal(al.net,1220000);assert.equal(al.last_movement,null);assert.equal(al.farm_plan_gap,null);
   assert.deepEqual(al.eligible_additional_fields,[]);
   await req('POST',route,move(al,'UNALLOCATED','SECOND',1),409);
   await req('POST',route,move(al,extraPos,'UNALLOCATED',1),409);

@@ -31,7 +31,7 @@ import {createDatabasePool} from '../../../apps/server/src/infra/database.ts';
 import {registerManagerPilotModuleV1} from '../../../apps/server/src/modules/product/registerManagerPilotModuleV1.ts';
 import {independentFarmSetupReaderV1} from '../../../apps/server/src/routes/manager_independent_farm_setup_v1.ts';
 import {managerIndependentFarmSowingBrokerV1} from '../../../apps/server/src/domain/program/manager_independent_farm_sowing_broker_v1.ts';
-import {managerRoute,createBodyAllowed,directory,validatePolicy,field,w123Field,deereField,w123ReferenceEnabled,historicalProductionAllowed,scope,tenant,issuer,hash,customerWorkspaceProfile,customerWorkspaceDirectory,customerWorkspaceLiveRoute,customerHistoricalProductionAllowed,customerWorkspaceCreateBodyAllowed,customerAdditionalRegistrationGrantCurrent,customerAdditionalBoundaryGrantCurrent,customerAdditionalFirstSeasonGrantCurrent,customerAdditionalSeedParticipants,customerAdditionalSeedConfirmation,customerWorkspaceWeatherSelection,customerWorkspacePublicEnvironmentSelection,customerWorkspaceS2Selection,createCustomerProductionScienceReader} from './contract.mjs';
+import {managerRoute,createBodyAllowed,directory,validatePolicy,field,w123Field,deereField,w123ReferenceEnabled,historicalProductionAllowed,scope,tenant,issuer,hash,customerWorkspaceProfile,customerWorkspaceDirectory,customerWorkspaceLiveRoute,customerHistoricalProductionAllowed,customerWorkspaceCreateBodyAllowed,customerAdditionalRegistrationGrantCurrent,customerAdditionalBoundaryGrantCurrent,customerAdditionalFirstSeasonGrantCurrent,customerAdditionalSeedParticipants,customerAdditionalSeedConsumption,customerAdditionalSeedConfirmation,customerWorkspaceWeatherSelection,customerWorkspacePublicEnvironmentSelection,customerWorkspaceS2Selection,createCustomerProductionScienceReader} from './contract.mjs';
 import {evaluatePreseasonSoilAcidityV1} from '../../../apps/server/src/domain/agronomy/preseason-soil-acidity-v1.mjs';
 const must=(v,c)=>{if(!v)throw Error(c)};
 // Only a trusted native TEST_ONLY host can supply these ports. CLI config alone cannot enable them.
@@ -84,6 +84,11 @@ const setupSection=customer&&readPolicy().r2_independent_farm_setup;
 const setupConfig=setupSection?{
  mode:'TEST_ONLY',workspace_name:'GEOX Independent Test Farm',farm_id:readPolicy().r2_farm_scope.farm_id,anchor:customer.field_id,second:customer.second_field_id,
  resolveAdditionalSeedParticipants(a,key){return customerAdditionalSeedParticipants(readPolicy(),customer,a,key);},
+ // No trusted receipt source is configured in this composition; this is a
+ // scope check only and does not mount the stock-consumption route by itself.
+ resolveAdditionalSeedConsumption(a,voucher){
+  return cfg.writeAdmitted===true?customerAdditionalSeedConsumption(readPolicy(),customer,a,voucher):null;
+ },
  async resolveCapability(a,action){
   const p=readPolicy(), fresh=customerWorkspaceProfile(p,cfg.subject), g=p.r2_independent_farm_setup, f=p.r2_farm_scope,now=Date.now();
   if(!g||g.status!=='ACTIVE'||p.status!=='ACTIVE'||f?.status!=='ACTIVE'||!g.actions.includes(action)||

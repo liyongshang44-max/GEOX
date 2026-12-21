@@ -50,6 +50,7 @@ export type ManagerIndependentFarmSetupV1={
  // Injected only by an independently authorized TEST_ONLY custody composition.
  // Never read voucher amounts, plan bindings, or trust flags from an HTTP body.
  resolveTrustedUsageVoucher?(a:ManagerAuthorityV1,ref:ExternalRefV1):Promise<unknown>;
+ resolveAdditionalSeedConsumption?(a:ManagerAuthorityV1,voucher:Readonly<UsageVoucher>):{source_ref:ExternalRefV1;valid_until_ms:number}|null;
 };
 type Ownership={second_read:boolean;second_initial_write:boolean};
 type Stock=z.infer<typeof stockFact>;
@@ -344,10 +345,21 @@ export function registerManagerIndependentFarmSetupV1(app:FastifyInstance,pool:P
    const x=v.data;
    if(!refSame(x.source_ref,b.voucher_ref)||x.valid_until_ms<=Date.now()||x.verified_by_actor_id===a.actor_id||
      x.tenant_id!==a.tenant_id||x.project_id!==a.project_id||x.group_id!==a.group_id||
-     x.farm_id!==cfg.farm_id||![cfg.anchor,cfg.second].includes(x.field_id))throw denied();
+     x.farm_id!==cfg.farm_id)throw denied();
    return x;
   };
-  const voucher=await readVoucher();
+  const voucher=await readVoucher(),isAdditional=![cfg.anchor,cfg.second].includes(voucher.field_id);
+  const thirdPermit=()=>{
+   const p=cfg.resolveAdditionalSeedConsumption?.(a,structuredClone(voucher));
+   if(!p||!externalRef.safeParse(p.source_ref).success||!Number.isSafeInteger(p.valid_until_ms)||p.valid_until_ms<=Date.now())throw denied();
+   return p;
+  };
+  const permission=isAdditional?thirdPermit():null;
+  if(isAdditional){
+   const rows=await c.query('SELECT field_id FROM public.field_index_v1 WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id=$4 FOR UPDATE',
+    [a.tenant_id,a.project_id,a.group_id,voucher.field_id]);
+   if(rows.rows.length!==1)throw denied();
+  }
   const relation=await find<Ownership>(c,a,cfg,'RELATION'),stock=await find<Stock>(c,a,cfg,'STOCK');
   if(!relation?.value.second_read||!stock||relation.ref.version!==b.farm_revision)throw new Hold(409,'FARM_STOCK_RELOAD_REQUIRED');
   const checkPlan=async()=>{
@@ -364,6 +376,7 @@ export function registerManagerIndependentFarmSetupV1(app:FastifyInstance,pool:P
   const recheck=async()=>{
    await check();
    if(hash(await readVoucher())!==hash(voucher)||!refSame(planGrant,await checkPlan()))throw denied();
+   if(permission&&!refSame(permission.source_ref,thirdPermit().source_ref))throw denied();
   };
   setFinalCheck(recheck);
   const past=await c.query(`SELECT fact_id,record_json#>'{payload,value,consumption}' AS voucher
@@ -374,6 +387,8 @@ export function registerManagerIndependentFarmSetupV1(app:FastifyInstance,pool:P
    AND record_json#>>'{payload,value,consumption,source_ref,issuer}'=$8
    AND record_json#>>'{payload,value,consumption,source_ref,id}'=$9 LIMIT 2`,[source,...scoped(a,cfg),voucher.source_ref.issuer,voucher.source_ref.id]);
   if(past.rows.length){
+   if(isAdditional&&(stock.value.warehouse_id!==voucher.warehouse_id||stock.value.lot_id!==voucher.lot_id))
+    throw new Hold(409,'FARM_STOCK_RELOAD_REQUIRED');
    if(past.rows.length!==1||hash(usageVoucher.parse(past.rows[0].voucher))!==hash(voucher))
     throw new Hold(409,'FARM_STOCK_VOUCHER_CONFLICT');
    return {revision:stock.ref.version,posted_revision:past.rows[0].fact_id,replayed:true};
@@ -382,11 +397,14 @@ export function registerManagerIndependentFarmSetupV1(app:FastifyInstance,pool:P
    throw new Hold(409,'FARM_STOCK_RELOAD_REQUIRED');
   const allocated:[number,number]=[...(stock.value.allocated??[0,0])];
   const index=voucher.field_id===cfg.anchor?0:1;
-  if(voucher.seeds>allocated[index]||voucher.seeds>stock.value.net_available_seeds)
+  let additional_allocated=stock.value.additional_allocated??[];
+  const reserved=isAdditional?additional_allocated.find(x=>x.field_id===voucher.field_id)?.seeds??0:allocated[index];
+  if(voucher.seeds>reserved||voucher.seeds>stock.value.net_available_seeds)
    throw new Hold(409,'FARM_STOCK_AVAILABLE_BALANCE_CHANGED');
-  allocated[index]-=voucher.seeds;
+  if(isAdditional)additional_allocated=additional_allocated.map(x=>x.field_id===voucher.field_id?{...x,seeds:x.seeds-voucher.seeds}:x).filter(x=>x.seeds>0);
+  else allocated[index]-=voucher.seeds;
   const {movement:_movement,consumption:_consumption,...previous}=stock.value;
-  const out=await save(c,a,'STOCK',b.expected_revision,{...previous,allocated,farm_revision:b.farm_revision,
+  const out=await save(c,a,'STOCK',b.expected_revision,{...previous,allocated,additional_allocated,farm_revision:b.farm_revision,
    net_available_seeds:stock.value.net_available_seeds-voucher.seeds,consumption:voucher},recheck);
   return {...out,posted_revision:out.revision,replayed:false};
  }));
