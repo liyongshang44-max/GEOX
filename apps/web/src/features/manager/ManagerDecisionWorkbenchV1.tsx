@@ -1,3 +1,4 @@
+import {harvestCsvDraftV1,harvestCsvHeaderV1} from "./managerHarvestCsvV1";
 import ManagerPlanExecutionEvidenceV1 from "./ManagerPlanExecutionEvidenceV1";
 import {OperatingRecordEditor,OperatingYearSummary,farmOperatingSubtotal,operatingDraft,operatingRecords,emptyOperatingDraft,type OperatingRecords,type OperatingYear} from "./ManagerOperatingRecordsV1";
 import React from "react";
@@ -1738,12 +1739,13 @@ function SeasonInputSummary({field,season,program,transport,onOpen}:{field:strin
  <button className="customerButton" type="button" onClick={()=>{setView(null);setLinked(null);setLinkStatus("");setStatus("正在读取本季资料");setRefresh(x=>x+1);}}>重新核对本季资料</button>
  </section>;
 }
-function SeasonIntakeEditor({field,season,kind,programs,transport,dirty,locked,onReturn}:{field:string;season:Season;programs:Program[];kind:IntakeKind;transport:ManagerTransport;dirty:React.MutableRefObject<boolean>;locked:React.MutableRefObject<boolean>;onReturn?:()=>void}){
+function SeasonIntakeEditor({field,fieldName,season,kind,programs,transport,dirty,locked,onReturn}:{field:string;fieldName:string;season:Season;programs:Program[];kind:IntakeKind;transport:ManagerTransport;dirty:React.MutableRefObject<boolean>;locked:React.MutableRefObject<boolean>;onReturn?:()=>void}){
  const historical=kind==="history",path="/api/v1/manager/fields/"+part(field)+(historical?"/historical-production/"+part(season.season_id):"/seasons/"+part(season.season_id)+"/production-inputs");
  const [view,setView]=React.useState<IntakeRead|null>(null),[status,setStatus]=React.useState("正在读取已保存资料"),[editing,setEditing]=React.useState(false),[busy,setBusy]=React.useState(false),[saved,setSaved]=React.useState(false);
  const [draft,setDraft]=React.useState<Record<string,string>>({}),[original,setOriginal]=React.useState<IntakeOriginal|null>(null),[historicalOriginal,setHistoricalOriginal]=React.useState<{name:string;base64:string}|null>(null);
  const [pending,setPending]=React.useState<string|null>(null);
  const [operating,setOperating]=React.useState(emptyOperatingDraft);
+ const [importing,setImporting]=React.useState(false),csvSerial=React.useRef(0);
  const [archiveChoice,setArchiveChoice]=React.useState<string|null|undefined>(undefined),[archiveStatus,setArchiveStatus]=React.useState(""),[archiveLoading,setArchiveLoading]=React.useState(false),[archiveView,setArchiveView]=React.useState<FieldArchiveRead|null>(null);
  const archiveSeq=React.useRef(0);
  const resetArchiveChoice=()=>{++archiveSeq.current;setArchiveChoice(undefined);setArchiveView(null);setArchiveStatus("");setArchiveLoading(false);};
@@ -1784,8 +1786,22 @@ function SeasonIntakeEditor({field,season,kind,programs,transport,dirty,locked,o
  const required=(k:string)=>{const x=val(k);if(!x)throw Error("请补齐必填资料");return x;};
  const num=(k:string)=>scalar(draft[k]??"");
  const attach=async(file:File|undefined)=>{if(!file)return;if(file.size===0||file.size>65536||!["application/pdf","image/jpeg","image/png","text/plain"].includes(file.type)){setStatus("原件必须为 PDF、JPEG、PNG 或文本且不超过 64 KiB。");return;}try{const bytes=new Uint8Array(await file.arrayBuffer());let raw="";for(const byte of bytes)raw+=String.fromCharCode(byte);if(!alive.current)return;const o={name:file.name,media_type:file.type as IntakeOriginal["media_type"],base64:btoa(raw)};if(historical)setHistoricalOriginal({name:o.name,base64:o.base64});else setOriginal(o);setDraft(d=>({...d,source_kind:"RETAINED_ORIGINAL"}));}catch{setStatus("无法读取原件");}};
+ const prepareHarvestCsv=async(file:File|undefined)=>{
+  if(!file||!historical||base.current!==null||!view||view.current||busy||pending||importing)return;
+  const ticket=++csvSerial.current;setImporting(true);
+  try{
+   if(!/\.csv$/i.test(file.name)||!file.size||file.size>65536||file.name.length>500||/[\x00-\x1f\x7f]/.test(file.name))throw Error("请选择不超过 64 KiB 的 UTF-8 CSV。");
+   const bytes=new Uint8Array(await file.arrayBuffer());
+   if(!alive.current||document.hidden||ticket!==csvSerial.current)return;
+   const row=harvestCsvDraftV1(new TextDecoder("utf-8",{fatal:true}).decode(bytes),{name:fieldName,start:season.start_date,end:season.end_date,today:new Date().toISOString().slice(0,10)});
+   let raw="";for(const byte of bytes)raw+=String.fromCharCode(byte);
+   setDraft(d=>({...d,...row,source_ref:file.name,source_kind:"RETAINED_ORIGINAL"}));setHistoricalOriginal({name:file.name,base64:btoa(raw)});
+   setStatus("CSV 已填入草稿，尚未写入。请核对田块、作物季、数据和单位后再保存。");
+  }catch(e){if(alive.current&&ticket===csvSerial.current)setStatus(e instanceof TypeError?"CSV 不是有效的 UTF-8 文本。":intakeError(e));}
+  finally{if(alive.current&&ticket===csvSerial.current)setImporting(false);}
+ };
  const save=async()=>{
-  if(active.current||locked.current||pending||archiveLoading||!view||!editing)return;active.current=true;locked.current=true;setBusy(true);++readSeq.current;setStatus("正在核对原版本");
+  if(active.current||locked.current||pending||archiveLoading||importing||!view||!editing)return;active.current=true;locked.current=true;setBusy(true);++readSeq.current;setStatus("正在核对原版本");
   let request:string|null=null,acknowledged=false;
   try{
    const fresh=await get();if((fresh.current?.fact_id??null)!==base.current){setView(fresh);setEditing(false);throw Error("已保存资料发生变化，请核对最新版本后重新编辑。");}
@@ -1821,6 +1837,11 @@ function SeasonIntakeEditor({field,season,kind,programs,transport,dirty,locked,o
  {kind==="arable"&&fieldInput("area_ha","实际可耕面积 ha","number",true)}
  {kind==="seed"&&<>{fieldInput("variety_name","品种正式名称","text",true)}{fieldInput("supplier","供应商")}{fieldInput("lot_code","种子批次")}{fieldInput("label_version","标签版本")}{fieldInput("maturity_system","熟期体系")}{fieldInput("maturity_value","熟期值")}</>}
  {kind==="water"&&<>{fieldInput("facility_ref","供水设施名称或原始编号")}{fieldInput("water_source","供水来源","text",true)}{fieldInput("flow_m3_per_h","供水流量 m³/h","number")}{fieldInput("operating_hours_per_day","每日可供水小时","number")}{fieldInput("covered_area_ha","覆盖面积 ha","number")}{fieldInput("valid_from","可供水开始日期","date",true)}{fieldInput("valid_until","可供水结束日期","date",true)}</>}
+ {historical&&base.current===null&&!existing&&<section aria-label="迁入既有收获记录">
+  <h4>从 CSV 填入收获资料</h4><p>一次一条，须与当前田块「{fieldName}」和已结束作物季一致。导入只填草稿；核对并点“保存资料”后才记录，不覆盖已有记录。</p>
+  <a download="GEOX-历史收获模板.csv" href={"data:text/csv;charset=utf-8,"+encodeURIComponent("\uFEFF"+harvestCsvHeaderV1+"\r\n")}>下载历史收获 CSV 模板</a>
+  <label>既有收获 CSV<input type="file" aria-label="既有收获 CSV" accept=".csv,text/csv" disabled={busy||!!pending||importing} onChange={e=>{const file=e.currentTarget.files?.[0];e.currentTarget.value="";void prepareHarvestCsv(file);}}/></label>
+ </section>}
  {historical&&<>{fieldInput("variety_code","历史品种代码")}{fieldInput("product_label","实际收获商品")}{fieldInput("planting_date","实际播种日期","date")}{fieldInput("harvest_date","实际收获日期","date")}{fieldInput("planted_area_ha","实际播种面积 ha","number")}{fieldInput("harvested_area_ha","实际收获面积 ha","number")}{fieldInput("harvested_mass","实际收获重量","number")}<label>重量单位<select aria-label="重量单位" value={draft.mass_unit??""} disabled={busy||!!pending} onChange={e=>setDraft(d=>({...d,mass_unit:e.target.value}))}><option value="">未知</option><option value="kg">kg</option><option value="t">t</option></select></label>{fieldInput("moisture_pct","收获含水率 %","number")}</>}
  {historical&&<OperatingRecordEditor value={operating} onChange={setOperating} bound={record?.operating} disabled={busy||!!pending}
   plans={programs.filter(p=>p.payload.season_id===season.season_id).map(p=>({id:p.payload.program_id,fact:p.fact_id,name:p.payload.name??cropName(p.payload.crop_code)}))}/>}
@@ -1828,7 +1849,7 @@ function SeasonIntakeEditor({field,season,kind,programs,transport,dirty,locked,o
  {!historical&&<section aria-label="本季长期档案引用"><p>{archiveChoice===null?"本次保存将移除当前季的档案引用，旧版本保留。":archiveChoice?"已选择长期档案，尚未保存。":asset?.long_term_archive_fact_id?"当前季已有历史档案引用；可明确更新或移除。":"尚未引用长期档案（可选）。"}</p><p>选择档案只建立版本引用。可以主动采用适用的已登记声明，或填写本季差异；不确认实际供水、水权或法律权属。</p><button type="button" className="customerButton" disabled={busy||!!pending||archiveLoading} onClick={()=>void selectArchive()}>引用当前长期档案</button>{(asset?.long_term_archive_fact_id||archiveChoice)&&<button type="button" className="customerButton" disabled={busy||!!pending||archiveLoading} onClick={()=>{resetArchiveChoice();setArchiveChoice(null);}}>移除本季档案引用</button>}{archiveStatus&&<p role="status">{archiveStatus}</p>}{archiveView?.current&&archiveChoice===archiveView.current.fact_id&&<section aria-label="选定长期档案资料"><p>档案保存于 {new Date(archiveView.current.occurred_at).toLocaleDateString()}；当前边界核对：{archiveView.arable_boundary_current===true?"一致":"待核对"}。</p>{archiveView.current.intent.arable&&<><p>长期可耕面积：{valueText(archiveView.current.intent.arable.area_ha," ha")} · {archiveView.current.intent.arable.provenance.source_ref} · {archiveView.current.intent.arable.provenance.source_date}</p>{kind==="arable"&&archiveView.arable_boundary_current===true&&<button type="button" className="customerButton" disabled={busy||!!pending} onClick={()=>{const a=archiveView.current!.intent.arable!;setDraft(d=>({...d,area_ha:String(a.area_ha),source_ref:a.provenance.source_ref,source_date:a.provenance.source_date,source_kind:a.provenance.source_kind}));}}>采用档案可耕面积</button>}</>}{archiveView.current.intent.land_use&&<p>土地使用声明：{archiveView.current.intent.land_use.reference??"凭证未知"} · {archiveView.current.intent.land_use.valid_from??"开始未知"} — {archiveView.current.intent.land_use.valid_until??"结束未知"} · {archiveView.current.intent.land_use.document.provenance.source_ref}</p>}{archiveView.current.intent.boundary_survey&&<p>测绘：{archiveView.current.intent.boundary_survey.survey_date??"日期未知"} · {archiveView.current.intent.boundary_survey.document.provenance.source_ref} · {archiveView.survey_boundary_current===true?"当前边界一致":"边界待核对"}</p>}{archiveView.current.intent.water_facilities?.map(w=><article key={w.facility_ref}><p>{w.water_source} · 声明流量 {valueText(w.flow_m3_per_h," m³/h")} · {w.document.provenance.source_ref} · {w.document.provenance.source_date}</p>{kind==="water"&&<button type="button" className="customerButton" disabled={busy||!!pending||w.document.provenance.source_ref.length>200} onClick={()=>setDraft(d=>({...d,facility_ref:w.facility_ref,water_source:w.water_source,flow_m3_per_h:w.flow_m3_per_h==null?"":String(w.flow_m3_per_h),source_ref:w.document.provenance.source_ref,source_date:w.document.provenance.source_date,source_kind:"MANAGER_TRANSCRIPTION",operating_hours_per_day:"",covered_area_ha:"",valid_from:"",valid_until:""}))}>采用设施声明作为本季录入起点</button>}</article>)}</section>}</section>}
  {(kind==="seed"||historical)&&<label>原始凭证（可选，最大64 KiB）<input type="file" accept="application/pdf,image/jpeg,image/png,text/plain" disabled={busy||!!pending} onChange={e=>void attach(e.target.files?.[0])}/><span>{historical?historicalOriginal?.name:original?.name}</span></label>}
  {base.current&&fieldInput("reason","本次更正原因","text",true)}
- </div><div className="gxActionRow"><button type="submit" className="customerButton gxPrimaryAction" disabled={busy||!!pending||archiveLoading||kind==="arable"&&!view.boundary}>保存资料</button><button type="button" className="customerButton" disabled={busy||!!pending} onClick={()=>{resetArchiveChoice();setEditing(false);}}>取消编辑</button></div></form>}
+ </div><div className="gxActionRow"><button type="submit" className="customerButton gxPrimaryAction" disabled={busy||!!pending||archiveLoading||importing||kind==="arable"&&!view.boundary}>保存资料</button><button type="button" className="customerButton" disabled={busy||!!pending} onClick={()=>{++csvSerial.current;setImporting(false);resetArchiveChoice();setEditing(false);}}>取消编辑</button></div></form>}
  </section>;
 }
 
@@ -1913,12 +1934,12 @@ function FieldArchiveAreaEditor({field,transport,dirty,locked}:{field:string;tra
  </section>;
 }
 
-function ProductionIntake({field,seasons,programs,planSeason,transport,dirty,locked,onReturn,initialKind}:{field:string;seasons:Season[];programs:Program[];planSeason?:string;transport:ManagerTransport;dirty:React.MutableRefObject<boolean>;locked:React.MutableRefObject<boolean>;onReturn?:()=>void;initialKind:IntakeKind}){
+function ProductionIntake({field,fieldName,seasons,programs,planSeason,transport,dirty,locked,onReturn,initialKind}:{field:string;fieldName:string;seasons:Season[];programs:Program[];planSeason?:string;transport:ManagerTransport;dirty:React.MutableRefObject<boolean>;locked:React.MutableRefObject<boolean>;onReturn?:()=>void;initialKind:IntakeKind}){
  const [kind,setKind]=React.useState<IntakeKind>(initialKind),[selected,setSelected]=React.useState(planSeason??"");
  const legal=seasons.filter(s=>kind==="history"?s.status==="CLOSED"&&!!s.end_date&&s.end_date<new Date().toISOString().slice(0,10):["PLANNED","ACTIVE","CLOSED","COMPLETED"].includes(s.status));
  const active=legal.find(s=>s.season_id===selected);
  const change=(k:IntakeKind,s:string)=>{if(locked.current||dirty.current&&!window.confirm("切换会离开未保存资料，是否继续？"))return;setKind(k);setSelected(s);};
- return <section aria-label="生产资料录入"><p>按实际资料类别录入或更正。当前接口绑定已登记作物季；长期土地使用、测绘、可耕面积及供水设施请在田块档案独立维护。不需要为录入而创建虚构作物季。</p><div className="gxActionRow">{(["arable","seed","water","history"] as IntakeKind[]).map(k=><button key={k} type="button" className="customerButton" aria-pressed={kind===k} onClick={()=>change(k,k==="history"?"":planSeason??selected)}>{intakeNames[k]}</button>)}</div><label>资料所属作物季<select aria-label="资料所属作物季" value={active?.season_id??""} onChange={e=>change(kind,e.target.value)}><option value="">请选择作物季</option>{legal.map(s=><option key={s.season_id} value={s.season_id}>{cropName(s.crop)} · {s.start_date??"未知"} — {s.end_date??"未知"}</option>)}</select></label>{active?<SeasonIntakeEditor key={kind+":"+active.season_id} field={field} season={active} kind={kind} programs={programs} transport={transport} dirty={dirty} locked={locked} onReturn={onReturn}/>:<p>{legal.length?"选择已有作物季后读取资料。":kind==="history"?"没有已登记且已结束的合法历史作物季，不能录入虚构实绩。":"尚无可选作物季；长期可耕面积可在田块档案录入。"}</p>}</section>;
+ return <section aria-label="生产资料录入"><p>按实际资料类别录入或更正。当前接口绑定已登记作物季；长期土地使用、测绘、可耕面积及供水设施请在田块档案独立维护。不需要为录入而创建虚构作物季。</p><div className="gxActionRow">{(["arable","seed","water","history"] as IntakeKind[]).map(k=><button key={k} type="button" className="customerButton" aria-pressed={kind===k} onClick={()=>change(k,k==="history"?"":planSeason??selected)}>{intakeNames[k]}</button>)}</div><label>资料所属作物季<select aria-label="资料所属作物季" value={active?.season_id??""} onChange={e=>change(kind,e.target.value)}><option value="">请选择作物季</option>{legal.map(s=><option key={s.season_id} value={s.season_id}>{cropName(s.crop)} · {s.start_date??"未知"} — {s.end_date??"未知"}</option>)}</select></label>{active?<SeasonIntakeEditor key={kind+":"+active.season_id} field={field} fieldName={fieldName} season={active} kind={kind} programs={programs} transport={transport} dirty={dirty} locked={locked} onReturn={onReturn}/>:<p>{legal.length?"选择已有作物季后读取资料。":kind==="history"?"没有已登记且已结束的合法历史作物季，不能录入虚构实绩。":"尚无可选作物季；长期可耕面积可在田块档案录入。"}</p>}</section>;
 }
 
 function Workbench({transport,land,landChoices,entry,onLandRead,navigationGuard}:{transport:ManagerTransport;land:ManagedField;landChoices:ManagedField[];entry:{panel:FieldPanel;program?:string};onLandRead:(land:ManagedField)=>void;navigationGuard:React.MutableRefObject<(discard:boolean)=>boolean>}){
@@ -2545,7 +2566,7 @@ function Workbench({transport,land,landChoices,entry,onLandRead,navigationGuard}
  {panel==="land"&&boundary?.geometry&&!boundaryUncertain&&<ProductSectionCard title="田块监测"><FieldWeatherReadView key={field+":"+(boundary.geometry_updated_ts_ms??"unknown")} field={field} boundary={boundary} transport={transport}/></ProductSectionCard>}
  {panel==="land"&&<ProductSectionCard title="长期土地与资源资料"><FieldArchiveAreaEditor key={field} field={field} transport={transport} dirty={intakeDraft} locked={intakeLock}/></ProductSectionCard>}
  {panel==="plan"&&!current&&!planOpen&&<ProductSectionCard title="生产季与年度计划"><p>{inputs===null?"作物季与计划暂未核对。":inputs.seasons.length?"已读取作物季，可继续已有计划或新建计划。":"尚无已登记作物季。"}</p>{inputs?.seasons.map(s=><p key={s.season_id}>{cropName(s.crop)} · {s.start_date??"开始日期待确认"} — {s.end_date??"结束日期待确认"} · {s.status}</p>)}<p>品种正式档案与熟期选择尚待接入；无需补齐科学参数或预算才能建立草案。</p></ProductSectionCard>}
- {panel==="data"&&<> <ProductSectionCard title="录入与更正生产资料">{inputs?<ProductionIntake key={field+":"+(current?.payload.season_id??"none")+":"+intakeEntry} initialKind={intakeEntry} field={field} seasons={inputs.seasons} programs={inputs.programs} planSeason={current?.payload.season_id} transport={transport} dirty={intakeDraft} locked={intakeLock} onReturn={current?()=>setPanel("plan"):undefined}/>:<p>正在核对已登记作物季，暂不能录入。</p>}</ProductSectionCard><ProductSectionCard title="生产资料来源">
+ {panel==="data"&&<> <ProductSectionCard title="录入与更正生产资料">{inputs?<ProductionIntake key={field+":"+(current?.payload.season_id??"none")+":"+intakeEntry} initialKind={intakeEntry} field={field} fieldName={land.name} seasons={inputs.seasons} programs={inputs.programs} planSeason={current?.payload.season_id} transport={transport} dirty={intakeDraft} locked={intakeLock} onReturn={current?()=>setPanel("plan"):undefined}/>:<p>正在核对已登记作物季，暂不能录入。</p>}</ProductSectionCard><ProductSectionCard title="生产资料来源">
   <section aria-label="生产资料来源目录"><p>先核对已有资料及系统可读取的信息，再安排现场获取。以下按实际来源区分，不要求经理重复录入自动数据。</p>
    <div className="r2StageRows">
     <article><div><strong>已有档案与经理声明</strong><p>{boundary?.geometry?"已读取登记边界；实际可耕面积待确认。": "边界："+contextRead.boundary+"；实际可耕面积待确认。"} {current?.payload.variety_code?"已声明品种代码 "+current.payload.variety_code+"；正式种子资料待核实。":"正式种子资料及品种代码待补。"}</p></div><button type="button" className="customerButton" disabled={busy} onClick={()=>setPanel("land")}>查看田块档案</button></article>
