@@ -9,7 +9,7 @@ import type {FastifyInstance,FastifyRequest,FastifyReply} from "fastify";
 import type {Pool,PoolClient} from "pg";
 import {z} from "zod";
 import {ManagerAuthorityErrorV1,type ManagerAuthorizerV1,type ManagerActionV1,type ManagerAuthorityV1} from "../auth/manager_authority_v1.js";
-import {createManagerProgramV1,editManagerProgramV1,managerProgramCreateV1,managerProgramEditV1,readExactManagerProgramV1,readCurrentManagerProgramV1,listManagerProgramInputsV1,ProgramHoldV1} from "../domain/program/manager_field_program_v1.js";
+import {createManagerProgramV1,editManagerProgramV1,managerProgramCreateV1,managerProgramEditV1,readExactManagerProgramV1,readCurrentManagerProgramV1,listManagerProgramInputsV1,listManagerActiveSeasonDeclarationsV1,ProgramHoldV1} from "../domain/program/manager_field_program_v1.js";
 import {assertManagerPlanSourcesCurrentV1,previewManagerProductionScienceV1,captureManagerDecisionTimeBasisV1,readManagerDecisionTimeBasisV1,readLatestManagerProgramBasisV1,managerProductionEvidenceSelectionV1,type ManagerBasisSourcesV1} from "../domain/decision/manager_decision_time_basis_v1.js";
 
 import {savePreseasonSoilWorkV1,readPreseasonSoilWorkV1,SoilWorkHoldV1} from "../domain/program/preseason_soil_work_store_v1.js";
@@ -70,7 +70,7 @@ export type ManagerFarmSowingSourcesV1={
  resolveInitial?(input:FarmSowingContextV1,requestId:string,seeds:number|"SCIENCE"):Promise<StoredSowingComparisonV1|null>;
 };
 const readActions=new Set<ManagerActionV1>(["READ_FIELD_PROGRAM","READ_DECISION_BASIS","READ_HISTORICAL_PRODUCTION"]);
-export function registerManagerDecisionWorkbenchV1(app:FastifyInstance,pool:Pool,authority:ManagerAuthorizerV1,sources?:ManagerBasisSourcesV1,nativeTwin?:ManagerNativeTwinConfigV1,weatherConfig?:Pick<ManagerFieldObserveContextConfigV1,"boundWeatherGrid">,farmSowing?:ManagerFarmSowingSourcesV1,farmSetupAnchor?:string,satelliteConfig?:Pick<ManagerRecordedFieldContextConfigV1,"resolveS2Reference">){
+export function registerManagerDecisionWorkbenchV1(app:FastifyInstance,pool:Pool,authority:ManagerAuthorizerV1,sources?:ManagerBasisSourcesV1,nativeTwin?:ManagerNativeTwinConfigV1,weatherConfig?:Pick<ManagerFieldObserveContextConfigV1,"boundWeatherGrid">,farmSowing?:ManagerFarmSowingSourcesV1,farmSetupAnchor?:string,satelliteConfig?:Pick<ManagerRecordedFieldContextConfigV1,"resolveS2Reference">,activeIntakeAllowed?:(a:ManagerAuthorityV1)=>boolean){
  const run=async(req:FastifyRequest,reply:FastifyReply,action:ManagerActionV1,fn:(c:PoolClient,a:ManagerAuthorityV1,current:()=>void,addCheck:(check:()=>void)=>void)=>Promise<unknown>)=>{
   reply.header("cache-control","no-store");
   const p=req.params as Record<string,unknown>;
@@ -699,7 +699,11 @@ readProductionEvidence:async(a,p,cutoff,selection,mode)=>{
  app.get(prefix+"/programs/:program_id/soil-work/:work_id/feedback",(req,reply)=>run(req,reply,"READ_FIELD_PROGRAM",(c,a,current,addCheck)=>soilFeedback(req,c,a,current,addCheck,false)));
  app.post(prefix+"/programs",{bodyLimit:32768},(req,reply)=>run(req,reply,"WRITE_FIELD_PROGRAM",async(c,a,current,addCheck)=>{
    const input=managerProgramCreateV1.parse(req.body);
-   if(!input.crop_review_id&&!input.create_planned_season)return createManagerProgramV1(c,a,input,current);
+   const checkIntake=input.active_season_intake?()=>{
+     if(activeIntakeAllowed?.(a)!==true)throw new ProgramHoldV1(404,"ACTIVE_SEASON_INTAKE_NOT_ADMITTED");
+   }:undefined;
+   checkIntake?.();if(checkIntake)addCheck(checkIntake);
+   if(!input.crop_review_id&&!input.create_planned_season&&!checkIntake)return createManagerProgramV1(c,a,input,current);
    const token=/^Bearer ([^\s]+)$/i.exec(String(req.headers.authorization??""))?.[1];
    if(!token||!a.field_id)throw new ProgramHoldV1(404,"NOT_FOUND");
    const review=input.crop_review_id?await authority.authorize(token,a.field_id,"READ_CROP_REVIEW"):null;
@@ -707,18 +711,18 @@ readProductionEvidence:async(a,p,cutoff,selection,mode)=>{
      throw new ProgramHoldV1(409,"CROP_REVIEW_AUTHORITY_MISMATCH");
    const check=review?()=>authority.assertCurrent(review,a.field_id,"READ_CROP_REVIEW"):undefined;
    check?.();if(check)addCheck(check);
-   const planned=input.create_planned_season?await authority.authorize(token,a.field_id,"CREATE_PLANNED_SEASON"):null;
+   const planned=input.create_planned_season||checkIntake?await authority.authorize(token,a.field_id,"CREATE_PLANNED_SEASON"):null;
    if(planned&&(planned.actor_id!==a.actor_id||planned.tenant_id!==a.tenant_id||planned.project_id!==a.project_id||planned.group_id!==a.group_id||planned.field_id!==a.field_id||planned.mapping_version!==a.mapping_version))
      throw new ProgramHoldV1(409,"PLANNED_SEASON_AUTHORITY_MISMATCH");
    const checkSeason=planned?()=>authority.assertCurrent(planned,a.field_id,"CREATE_PLANNED_SEASON"):undefined;
    checkSeason?.();if(checkSeason)addCheck(checkSeason);
-   const result=await createManagerProgramV1(c,a,input,current,check,checkSeason,planned?.grant_source_ref);
+   const result=await createManagerProgramV1(c,a,input,current,check,checkSeason,planned?.grant_source_ref,checkIntake);
    check?.();checkSeason?.();
    return result;
  }));
  app.put(prefix+"/programs/:program_id",{bodyLimit:32768},(req,reply)=>run(req,reply,"WRITE_FIELD_PROGRAM",(c,a,current)=>
    editManagerProgramV1(c,a,(req.params as any).program_id,managerProgramEditV1.parse(req.body),current)));
- app.get(prefix+"/programs",(req,reply)=>run(req,reply,"READ_FIELD_PROGRAM",async(c,a)=>({...await listManagerProgramInputsV1(c,a),...(farmSetupAnchor===a.field_id?{farm_setup_available:true}:{}),...(farmSowing?.mode==="TEST_ONLY"&&authority.readFarmOperationSources?{farm_sowing_available:true}:{}),...(sources?.w3ReferenceEnabled?.(a)===true?{w3_reference_available:true}:{})})));
+ app.get(prefix+"/programs",(req,reply)=>run(req,reply,"READ_FIELD_PROGRAM",async(c,a)=>({...await listManagerProgramInputsV1(c,a),...(farmSetupAnchor===a.field_id?{farm_setup_available:true}:{}),...(activeIntakeAllowed?{active_season_declarations:await listManagerActiveSeasonDeclarationsV1(c,a),...(activeIntakeAllowed(a)===true?{active_season_intake_available:true}:{})}:{}),...(farmSowing?.mode==="TEST_ONLY"&&authority.readFarmOperationSources?{farm_sowing_available:true}:{}),...(sources?.w3ReferenceEnabled?.(a)===true?{w3_reference_available:true}:{})})));
  // Calculation-only POST, existing read grant and read-only DB transaction; no persisted facts.
  app.post(prefix+"/programs/:program_id/water-reference",{bodyLimit:4096},(req,reply)=>run(req,reply,"READ_FIELD_PROGRAM",async(c,a)=>{
    if(sources?.w3ReferenceEnabled?.(a)!==true)throw new ManagerAuthorityErrorV1(403,"W3_REFERENCE_SCOPE_DENIED");

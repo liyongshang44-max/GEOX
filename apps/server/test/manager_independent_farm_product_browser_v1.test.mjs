@@ -17,7 +17,7 @@ import {reviewedSowingFarmSourcesFixture} from './reviewed_sowing_farm_sources_f
 import {nativeScienceJourneyFixture} from './manager_native_science_journey_fixture.mjs';
 import {verifyOriginalPlanAnnualJourney,seasonExecutionFixtureSchema} from './manager_original_plan_annual_journey_fixture.mjs';
 const acceptance=process.env.GEOX_TEST_FARM_ACCEPTANCE;
-if(acceptance&&!['midseason','no-device'].includes(acceptance))throw Error('Unknown farm acceptance scenario');
+if(acceptance&&!['midseason','midseason-intake','no-device'].includes(acceptance))throw Error('Unknown farm acceptance scenario');
 const continuous=process.env.GEOX_TEST_FARM_TO_ANNUAL==='1';
 const scientific=continuous||process.env.GEOX_TEST_FARM_SCIENCE==='1';
 const allocationScenario=continuous||process.env.GEOX_TEST_FARM_ALLOCATION==='1';
@@ -69,7 +69,7 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
  const read=()=>policy, profile=customerWorkspaceProfile(policy,subject);
  let auth, session='normal-manager-session';
  const sessions=new Map(),roleSubjects={manager:subject,admin:'cccccccc-cccc-cccc-cccc-cccccccccccc',keeper:'dddddddd-dddd-dddd-dddd-dddddddddddd'};
- let preparing=true;
+ let preparing=true,allowActiveIntake=acceptance==='midseason-intake';
  let sourceGeneration=1;
  const providerURL=process.env.GEOX_TEST_OIDC_URL;
  if(providerURL&&providerURL!=='http://127.0.0.1:15488/realms/geox-test-farm')throw Error('Isolated local OIDC only');
@@ -146,6 +146,7 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
  });
  auth=registerManagerPilotModuleV1(app,pool,{clock:()=>Date.now(),
   issuer,canonicalTenantRef:profile.tenantRef,customerWorkspaceName:name,r2DecisionWorkbench:'TEST_ONLY',
+  ...(acceptance==='midseason-intake'?{r2ActiveSeasonIntakeAllowed:a=>allowActiveIntake&&a.actor_id==='fdw_'+subject&&a.field_id===A}:{}),
   ...(continuous||acceptance?{r2PassiveFieldWork:'TEST_ONLY'}:{}),
   identity:{kind:'FORMAL_PROVIDER_NEUTRAL_IDENTITY',async verify(token){
    if(openid){assert.equal(token,issuedBearer);assert.equal((await oidc.fetchUserInfo(openid,token,subject)).sub,subject);}
@@ -326,16 +327,25 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
   boundaries.set(field,{geometry:geo,version:x.geometry_updated_ts_ms});
  };
  if(acceptance){
-  const midseason=acceptance==='midseason';
+  const intake=acceptance==='midseason-intake';
+  const midseason=acceptance==='midseason'||intake;
   await registerBoundary(A);
   // An already-registered season is an explicit handoff precondition, not
   // proof that a customer can import an outside season or its growth stage.
   const existingSeason='test-existing-active-season';
-  if(midseason)await query(`INSERT INTO public.field_season_index_v1 VALUES($1,$2,$3,'TEST_ONLY existing crop','CORN',$4,$5,'ACTIVE',1,1)`,
+  if(midseason&&!intake)await query(`INSERT INTO public.field_season_index_v1 VALUES($1,$2,$3,'TEST_ONLY existing crop','CORN',$4,$5,'ACTIVE',1,1)`,
     [profile.scope.tenant_id,A,existingSeason,day(-65),day(55)]);
   await page.reload();await open('TEST_ONLY 田块 A');await planTab();
-  await action(midseason?'为已有作物季制定计划':'已确定玉米 · 新建计划季').click();
-  if(midseason){
+  if(!intake)await action(midseason?'为已有作物季制定计划':'已确定玉米 · 新建计划季').click();
+  if(intake){
+   assert.equal((await query('SELECT count(*)::int AS n FROM public.field_season_index_v1')).rows[0].n,0);
+   await page.getByRole('navigation',{name:'计划工作台分区'}).getByRole('button',{name:'总览',exact:true}).click();
+   await action('登记在产作物季').click();
+   await page.getByLabel('在产作物',{exact:true}).selectOption('SOYBEAN');
+   await page.getByLabel('实际作物季开始日期',{exact:true}).fill(day(-65));
+   await page.getByLabel('预计作物季结束日期',{exact:true}).fill(day(55));
+   await page.getByLabel('经理自报生育阶段',{exact:true}).fill('TEST_ONLY 开花期');
+  }else if(midseason){
    await page.getByLabel('实际作物季').selectOption(existingSeason);
    await expect(page.getByLabel('计划开始日期')).toHaveCount(0);
   }else{
@@ -348,7 +358,31 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
   const saved=apiResponse('POST','/'+A+'/programs');
   await action('保存种植方案').click();
   const plan=(await (await saved).json()).item;
-  if(midseason)assert.equal(plan.payload.season_id,existingSeason);
+  if(midseason&&!intake)assert.equal(plan.payload.season_id,existingSeason);
+  if(intake){
+   assert.equal(plan.payload.crop_code,'SOYBEAN');
+   assert.equal(plan.payload.status,'DRAFT');
+   assert.deepEqual(plan.payload.execution_policy.auto_execute_allowed_task_types,[]);
+   await expect(page.getByText(/经理自报生育阶段：TEST_ONLY 开花期.*不是科学确认/)).toBeVisible();
+   const record=(await query("SELECT record_json->'payload' AS p FROM public.facts WHERE record_json#>>'{payload,intake_semantics}'='TEST_ONLY_MANAGER_REPORTED_ACTIVE_SEASON'")).rows;
+   assert.equal(record.length,1);
+   assert.equal(record[0].p.manager_reported_stage,'TEST_ONLY 开花期');
+   assert.equal(record[0].p.science_authority,false);
+   const {targets,constraints,budget,goal_profile}=plan.payload;
+   const attempt=async ({field=A,changes={}}={})=>page.evaluate(async({field,body})=>{
+    const {csrf}=await fetch('/api/session').then(r=>r.json());
+    const r=await fetch('/api/v1/manager/fields/'+field+'/programs',{method:'POST',headers:{'content-type':'application/json','x-fdw-csrf':csrf},body:JSON.stringify(body)});
+    return {status:r.status,error:(await r.json()).error};
+   },{field,body:{request_id:randomUUID(),season_id:'season-'+randomUUID(),name:'TEST_ONLY second intake',crop_code:'SOYBEAN',
+    targets,constraints,budget,goal_profile,active_season_intake:{start_date:day(-30),end_date:day(40),manager_reported_stage:'TEST_ONLY stage'},...changes}});
+   assert.equal((await attempt({changes:{active_season_intake:{start_date:day(1),end_date:day(40),manager_reported_stage:'test'}}})).status,400);
+   assert.deepEqual(await attempt(),{status:409,error:'PLANNED_SEASON_ALREADY_EXISTS_OR_OVERLAPS'});
+   assert.equal((await attempt({field:B})).status,403);
+   allowActiveIntake=false;
+   assert.deepEqual(await attempt(),{status:404,error:'ACTIVE_SEASON_INTAKE_NOT_ADMITTED'});
+   allowActiveIntake=true;
+   assert.equal((await query("SELECT count(*)::int AS n FROM public.facts WHERE record_json->>'type'='field_program_v1'")).rows[0].n,1);
+  }
   const seasons=()=>query('SELECT season_id,status,start_date::text AS start_date FROM public.field_season_index_v1 WHERE tenant_id=$1 AND field_id=$2',[profile.scope.tenant_id,A]);
   assert.deepEqual((await seasons()).rows,[{season_id:plan.payload.season_id,status:midseason?'ACTIVE':'PLANNED',start_date:midseason?day(-65):day(-1)}]);
   await planTab();
@@ -387,10 +421,11 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
   await login();await open('TEST_ONLY 田块 A');await action('继续此计划').click();
   await planTab();
   await expect(page.getByLabel('已有经营计划')).toHaveValue(plan.payload.program_id);
+  if(intake)await expect(page.getByText(/经理自报生育阶段：TEST_ONLY 开花期.*不是科学确认/)).toBeVisible();
   await expect(rect('已保存生产措施与反馈').getByText('灌溉方案',{exact:true})).toBeVisible();
   await page.getByRole('navigation',{name:'计划工作台分区'}).getByRole('button',{name:'工作安排',exact:true}).click();
   await expect(rect('田块独立日常工作').getByText('TEST_ONLY 人工巡田',{exact:true})).toBeVisible();
-  assert.equal(businessWrites.filter(x=>x.method==='POST'&&x.path.endsWith('/programs')).length,1);
+  assert.equal(businessWrites.filter(x=>x.method==='POST'&&x.path.endsWith('/programs')).length,intake?5:1);
   assert.equal(businessWrites.some(x=>x.path.includes('/farm-sowing')||x.path.endsWith('/production-inputs')),false);
   assert.equal((await seasons()).rowCount,1);
   console.log('TEST_ONLY_PASS='+acceptance+';same_plan_irrigation_not_evaluated;manual_inspection_relogin;no_sowing_write');
