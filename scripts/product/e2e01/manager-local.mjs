@@ -103,6 +103,17 @@ const activeSeasonIntakeAllowed=setupConfig&&cfg.writeAdmitted===true&&process.e
   p.field_grants.includes('CREATE_PLANNED_SEASON')&&p.field_grants.includes('WRITE_FIELD_PROGRAM')&&
   Math.min(Date.parse(p.expires_at),Date.parse(g.valid_until),Date.parse(f.valid_until))>now;
 }:undefined;
+const additionalDraft=customer?.additional_field_ids?.length?{
+ field:fid=>customer.additional_field_ids.includes(fid),
+ assertWriteCurrent(a){
+  const p=readPolicy(),now=Date.now();
+  if(cfg.writeAdmitted!==true||a.action!=='WRITE_FIELD_PROGRAM'||a.actor_id!=='fdw_'+cfg.subject||
+     !Object.entries(customer.scope).every(([k,v])=>a[k]===v)||
+     !customerWorkspaceLiveRoute('POST','/api/v1/manager/fields/'+a.field_id+'/programs',customer,()=>p,()=>now)||
+     a.grant_source_ref?.version!==String(p.revision)+':'+hash(JSON.stringify(p)))
+     throw new ManagerAuthorityErrorV1(403,'ADDITIONAL_FIELD_DRAFT_WRITE_NOT_CURRENT');
+ }
+}:undefined;
 const setupReader=setupConfig?independentFarmSetupReaderV1(pool,setupConfig):null;
 const grants=customer?customerWorkspaceDirectory(readPolicy,customer,exists,Date.now,setupReader):directory(readPolicy,cfg.subject,exists,Date.now,r2);
 const farmOperationSources=grants.resolveFarmScope?{
@@ -454,7 +465,7 @@ const readProductionScienceInputs=independentScience
 let stopping=false,timer,poll,polling=false;
 async function shutdown(){if(stopping)return;stopping=true;clearTimeout(timer);clearInterval(poll);clearInterval(weatherTimer);weatherRefresh?.stop();try{await app.close();if(formal)await formal.stop();await pool.end();process.exitCode=0;}catch{await pool.end().catch(()=>{});console.error('HOLD_FORMAL_STOP_RECONCILIATION_REQUIRED');process.exitCode=2;}}
 try{
- authority=customer?registerManagerPilotModuleV1(app,pool,{identity:ports.identity,issuer,canonicalTenantRef:activeTenant,...ports.grants,farmOperationSources,farmSowing,...(setupConfig?{independentFarmSetup:setupConfig}:{}),customerWorkspaceName:customer.farm_name,customerAdrSources:customerAdr.customerAdrSources,r2DecisionWorkbench:'TEST_ONLY',r2PassiveFieldWork:'TEST_ONLY',r2ActiveSeasonIntakeAllowed:activeSeasonIntakeAllowed,r2FieldWeather,r2RecordedContext,r2BasisSources:{select:admittedIrrigation?.select??(()=>null),retained:admittedIrrigation?.retained,readProductionScienceInputs,historicalProductionAllowed:(a,season)=>customerHistoricalProductionAllowed(readPolicy(),a,season,cfg.subject)}}):registerManagerPilotModuleV1(app,pool,{identity:ports.identity,issuer,canonicalTenantRef:tenant,...ports.grants,...formal?.composition,...(r2?{r2DecisionWorkbench:'TEST_ONLY',r2PassiveFieldWork:'TEST_ONLY',r2FieldImport:resolveDeereImport,r2RecordedContext,r2FieldWeather,ownerNativeScientific,r2BasisSources:{select:a=>a.field_id!==field?null:validatePolicy(readPolicy(),cfg.subject,r2).r2_decision_basis_sources??null,retained:a=>a.field_id!==field?[]:validatePolicy(readPolicy(),cfg.subject,r2).r2_retained_basis_sources??[],evaluateSoilAcidity:soilAcidity,w3ReferenceEnabled:w123Enabled,historicalProductionAllowed:(a,season)=>historicalProductionAllowed(validatePolicy(readPolicy(),cfg.subject,r2),a,season,cfg.subject)}}:{}),customerNativeTwin:createOwnerPolicyNativeTwinComposition({readPolicy:()=>validatePolicy(readPolicy(),cfg.subject,r2),subject:cfg.subject,readApi:new PostgresMcftFieldTwinReadApiV1(pool)})});
+ authority=customer?registerManagerPilotModuleV1(app,pool,{identity:ports.identity,issuer,canonicalTenantRef:activeTenant,...ports.grants,farmOperationSources,farmSowing,...(setupConfig?{independentFarmSetup:setupConfig}:{}),customerWorkspaceName:customer.farm_name,customerAdrSources:customerAdr.customerAdrSources,r2DecisionWorkbench:'TEST_ONLY',r2PassiveFieldWork:'TEST_ONLY',r2ActiveSeasonIntakeAllowed:activeSeasonIntakeAllowed,r2AdditionalFieldDraft:additionalDraft,r2FieldWeather,r2RecordedContext,r2BasisSources:{select:admittedIrrigation?.select??(()=>null),retained:admittedIrrigation?.retained,readProductionScienceInputs,historicalProductionAllowed:(a,season)=>customerHistoricalProductionAllowed(readPolicy(),a,season,cfg.subject)}}):registerManagerPilotModuleV1(app,pool,{identity:ports.identity,issuer,canonicalTenantRef:tenant,...ports.grants,...formal?.composition,...(r2?{r2DecisionWorkbench:'TEST_ONLY',r2PassiveFieldWork:'TEST_ONLY',r2FieldImport:resolveDeereImport,r2RecordedContext,r2FieldWeather,ownerNativeScientific,r2BasisSources:{select:a=>a.field_id!==field?null:validatePolicy(readPolicy(),cfg.subject,r2).r2_decision_basis_sources??null,retained:a=>a.field_id!==field?[]:validatePolicy(readPolicy(),cfg.subject,r2).r2_retained_basis_sources??[],evaluateSoilAcidity:soilAcidity,w3ReferenceEnabled:w123Enabled,historicalProductionAllowed:(a,season)=>historicalProductionAllowed(validatePolicy(readPolicy(),cfg.subject,r2),a,season,cfg.subject)}}:{}),customerNativeTwin:createOwnerPolicyNativeTwinComposition({readPolicy:()=>validatePolicy(readPolicy(),cfg.subject,r2),subject:cfg.subject,readApi:new PostgresMcftFieldTwinReadApiV1(pool)})});
  await app.listen({host:'127.0.0.1',port:14175});
  if(weatherRefresh){
   const tick=async()=>{if(await weatherRefresh.tick()==='STOPPED')clearInterval(weatherTimer);};

@@ -117,6 +117,15 @@ async function assertSeason(c:PoolClient,a:ManagerAuthorityV1,season:string,crop
   const q=await c.query("SELECT crop FROM public.field_season_index_v1 WHERE tenant_id=$1 AND field_id=$2 AND season_id=$3",[a.tenant_id,a.field_id,season]);
   if(q.rows.length!==1 || q.rows[0].crop!==crop)throw new ProgramHoldV1(409,"PROGRAM_SEASON_CROP_NOT_BOUND");
 }
+async function assertAdditionalDraftSeason(c:PoolClient,a:ManagerAuthorityV1,season:string,crop:string,create:boolean){
+ const row=await c.query("SELECT crop,status FROM public.field_season_index_v1 WHERE tenant_id=$1 AND field_id=$2 AND season_id=$3 FOR SHARE",[a.tenant_id,a.field_id,season]);
+ if(row.rows.length!==1||row.rows[0].crop!==crop||!["ACTIVE","PLANNED"].includes(row.rows[0].status))
+   throw new ProgramHoldV1(409,"ADDITIONAL_FIELD_OPEN_SEASON_REQUIRED");
+ if(create){
+  const matches=(await listManagerProgramInputsV1(c,a)).programs.some(x=>x.payload.season_id===season);
+  if(matches)throw new ProgramHoldV1(409,"ADDITIONAL_FIELD_SEASON_ALREADY_HAS_PLAN");
+ }
+}
 async function append(c:PoolClient,a:ManagerAuthorityV1,p:ProgramFactV1["payload"],previous:string|null,assertCurrent:()=>void,revisionReason?:string):Promise<ProgramFactV1> {
   const clock=await c.query("SELECT clock_timestamp() AS now");
   const now=new Date(clock.rows[0].now);
@@ -132,7 +141,7 @@ async function append(c:PoolClient,a:ManagerAuthorityV1,p:ProgramFactV1["payload
   if(q.rowCount!==1)throw new ProgramHoldV1(409,"PROGRAM_APPEND_FAILED");
   return {fact_id,occurred_at:now.toISOString(),source:"manager/field-program/v1",payload};
 }
-export async function createManagerProgramV1(c:PoolClient,a:ManagerAuthorityV1,input:z.infer<typeof managerProgramCreateV1>,assertCurrent:()=>void,assertReviewCurrent?:()=>void,assertSeasonCreateCurrent?:()=>void,seasonGrantSource?:ManagerAuthorityV1["grant_source_ref"],assertActiveIntakeCurrent?:()=>void) {
+export async function createManagerProgramV1(c:PoolClient,a:ManagerAuthorityV1,input:z.infer<typeof managerProgramCreateV1>,assertCurrent:()=>void,assertReviewCurrent?:()=>void,assertSeasonCreateCurrent?:()=>void,seasonGrantSource?:ManagerAuthorityV1["grant_source_ref"],assertActiveIntakeCurrent?:()=>void,additionalDraftOnly=false) {
   if(!a.field_id)throw new ProgramHoldV1(404,"NOT_FOUND");
   const b=managerProgramCreateV1.parse(input);
   const intake=b.active_season_intake;
@@ -148,7 +157,10 @@ export async function createManagerProgramV1(c:PoolClient,a:ManagerAuthorityV1,i
   if(b.targets.yield_target_basis&&b.crop_review_id&&b.business_objective!=="ACHIEVE_PRODUCTION_TARGET")throw new ProgramHoldV1(400,"PRODUCTION_TARGET_OBJECTIVE_REQUIRED");
   await lockField(c,a);
   if(createsSeason&&(!assertSeasonCreateCurrent||!seasonGrantSource))throw new ProgramHoldV1(409,"PLANNED_SEASON_CREATE_AUTHORITY_REQUIRED");
-  if(!createsSeason)await assertSeason(c,a,b.season_id,b.crop_code);
+  if(additionalDraftOnly){
+    if(createsSeason||b.crop_review_id)throw new ProgramHoldV1(409,"ADDITIONAL_FIELD_OPEN_SEASON_REQUIRED");
+    await assertAdditionalDraftSeason(c,a,b.season_id,b.crop_code,true);
+  }else if(!createsSeason)await assertSeason(c,a,b.season_id,b.crop_code);
   const createSeason=async(period:{start_date:string;end_date:string},reviewRef?:{id:string;hash:string})=>{
       // Explicit manager choice only. Use the existing season fact and index,
       // never replace an existing season or verify planting. Same transaction as Program.
@@ -201,10 +213,11 @@ export async function createManagerProgramV1(c:PoolClient,a:ManagerAuthorityV1,i
     execution_policy:{mode:"approval_required",auto_execute_allowed_task_types:[]},status:"DRAFT",created_ts:0,updated_ts:0,
   },null,()=>{assertCurrent();if(crop_selection)assertReviewCurrent?.();if(createsSeason)assertSeasonCreateCurrent?.();assertActiveIntakeCurrent?.();});
 }
-export async function editManagerProgramV1(c:PoolClient,a:ManagerAuthorityV1,programId:string,input:z.infer<typeof managerProgramEditV1>,assertCurrent:()=>void) {
+export async function editManagerProgramV1(c:PoolClient,a:ManagerAuthorityV1,programId:string,input:z.infer<typeof managerProgramEditV1>,assertCurrent:()=>void,additionalDraftOnly=false) {
   const b=managerProgramEditV1.parse(input);
   await lockField(c,a);
   const old=await readCurrentManagerProgramV1(c,a,programId);
+  if(additionalDraftOnly)await assertAdditionalDraftSeason(c,a,old.payload.season_id,old.payload.crop_code,false);
   if(old.fact_id!==b.expected_fact_id)throw new ProgramHoldV1(409,"PROGRAM_VERSION_CONFLICT");
   // R2.1 edits only manager-created draft goals, never active execution policies or legacy ownership.
   if(old.source!=="manager/field-program/v1" || !old.payload.revision || old.payload.status!=="DRAFT" || old.payload.execution_policy?.mode!=="approval_required" ||

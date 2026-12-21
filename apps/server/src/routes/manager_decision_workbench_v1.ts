@@ -70,7 +70,10 @@ export type ManagerFarmSowingSourcesV1={
  resolveInitial?(input:FarmSowingContextV1,requestId:string,seeds:number|"SCIENCE"):Promise<StoredSowingComparisonV1|null>;
 };
 const readActions=new Set<ManagerActionV1>(["READ_FIELD_PROGRAM","READ_DECISION_BASIS","READ_HISTORICAL_PRODUCTION"]);
-export function registerManagerDecisionWorkbenchV1(app:FastifyInstance,pool:Pool,authority:ManagerAuthorizerV1,sources?:ManagerBasisSourcesV1,nativeTwin?:ManagerNativeTwinConfigV1,weatherConfig?:Pick<ManagerFieldObserveContextConfigV1,"boundWeatherGrid">,farmSowing?:ManagerFarmSowingSourcesV1,farmSetupAnchor?:string,satelliteConfig?:Pick<ManagerRecordedFieldContextConfigV1,"resolveS2Reference">,activeIntakeAllowed?:(a:ManagerAuthorityV1)=>boolean){
+export function registerManagerDecisionWorkbenchV1(app:FastifyInstance,pool:Pool,authority:ManagerAuthorizerV1,sources?:ManagerBasisSourcesV1,nativeTwin?:ManagerNativeTwinConfigV1,weatherConfig?:Pick<ManagerFieldObserveContextConfigV1,"boundWeatherGrid">,farmSowing?:ManagerFarmSowingSourcesV1,farmSetupAnchor?:string,satelliteConfig?:Pick<ManagerRecordedFieldContextConfigV1,"resolveS2Reference">,activeIntakeAllowed?:(a:ManagerAuthorityV1)=>boolean,additionalDraft?:{
+   field:(field_id:string|null)=>boolean;
+   assertWriteCurrent:(a:ManagerAuthorityV1)=>void;
+ }){
  const run=async(req:FastifyRequest,reply:FastifyReply,action:ManagerActionV1,fn:(c:PoolClient,a:ManagerAuthorityV1,current:()=>void,addCheck:(check:()=>void)=>void)=>Promise<unknown>)=>{
   reply.header("cache-control","no-store");
   const p=req.params as Record<string,unknown>;
@@ -699,6 +702,10 @@ readProductionEvidence:async(a,p,cutoff,selection,mode)=>{
  app.get(prefix+"/programs/:program_id/soil-work/:work_id/feedback",(req,reply)=>run(req,reply,"READ_FIELD_PROGRAM",(c,a,current,addCheck)=>soilFeedback(req,c,a,current,addCheck,false)));
  app.post(prefix+"/programs",{bodyLimit:32768},(req,reply)=>run(req,reply,"WRITE_FIELD_PROGRAM",async(c,a,current,addCheck)=>{
    const input=managerProgramCreateV1.parse(req.body);
+   if(additionalDraft?.field(a.field_id)){
+     const guard=()=>additionalDraft.assertWriteCurrent(a);guard();addCheck(guard);
+     return createManagerProgramV1(c,a,input,current,undefined,undefined,undefined,undefined,true);
+   }
    const checkIntake=input.active_season_intake?()=>{
      if(activeIntakeAllowed?.(a)!==true)throw new ProgramHoldV1(404,"ACTIVE_SEASON_INTAKE_NOT_ADMITTED");
    }:undefined;
@@ -720,9 +727,25 @@ readProductionEvidence:async(a,p,cutoff,selection,mode)=>{
    check?.();checkSeason?.();
    return result;
  }));
- app.put(prefix+"/programs/:program_id",{bodyLimit:32768},(req,reply)=>run(req,reply,"WRITE_FIELD_PROGRAM",(c,a,current)=>
-   editManagerProgramV1(c,a,(req.params as any).program_id,managerProgramEditV1.parse(req.body),current)));
- app.get(prefix+"/programs",(req,reply)=>run(req,reply,"READ_FIELD_PROGRAM",async(c,a)=>({...await listManagerProgramInputsV1(c,a),...(farmSetupAnchor===a.field_id?{farm_setup_available:true}:{}),...(activeIntakeAllowed?{active_season_declarations:await listManagerActiveSeasonDeclarationsV1(c,a),...(activeIntakeAllowed(a)===true?{active_season_intake_available:true}:{})}:{}),...(farmSowing?.mode==="TEST_ONLY"&&authority.readFarmOperationSources?{farm_sowing_available:true}:{}),...(sources?.w3ReferenceEnabled?.(a)===true?{w3_reference_available:true}:{})})));
+ app.put(prefix+"/programs/:program_id",{bodyLimit:32768},(req,reply)=>run(req,reply,"WRITE_FIELD_PROGRAM",(c,a,current,addCheck)=>{
+   const limited=additionalDraft?.field(a.field_id)===true;
+   if(limited&&additionalDraft){const guard=()=>additionalDraft.assertWriteCurrent(a);guard();addCheck(guard);}
+   return editManagerProgramV1(c,a,(req.params as any).program_id,managerProgramEditV1.parse(req.body),current,limited);
+ }));
+ app.get(prefix+"/programs",(req,reply)=>run(req,reply,"READ_FIELD_PROGRAM",async(c,a)=>{
+   let additional_field_plan_access:"DRAFTS_ONLY"|"READ_ONLY"|undefined;
+   if(additionalDraft?.field(a.field_id)){
+    additional_field_plan_access="READ_ONLY";
+    const token=/^Bearer ([^\s]+)$/i.exec(String(req.headers.authorization??""))?.[1];
+    if(token)try{
+      const g=await authority.authorize(token,a.field_id,"WRITE_FIELD_PROGRAM");
+      if(g.actor_id===a.actor_id&&g.credential_ref===a.credential_ref&&g.tenant_id===a.tenant_id&&g.project_id===a.project_id&&g.group_id===a.group_id){
+        additionalDraft.assertWriteCurrent(g);additional_field_plan_access="DRAFTS_ONLY";
+      }
+    }catch(e){if(!(e instanceof ManagerAuthorityErrorV1&&e.status===403))throw e;}
+   }
+   return {...await listManagerProgramInputsV1(c,a),...(additional_field_plan_access?{additional_field_plan_access}:{}),...(farmSetupAnchor===a.field_id?{farm_setup_available:true}:{}),...(activeIntakeAllowed?{active_season_declarations:await listManagerActiveSeasonDeclarationsV1(c,a),...(activeIntakeAllowed(a)===true?{active_season_intake_available:true}:{})}:{}),...(farmSowing?.mode==="TEST_ONLY"&&authority.readFarmOperationSources?{farm_sowing_available:true}:{}),...(sources?.w3ReferenceEnabled?.(a)===true?{w3_reference_available:true}:{})};
+ }));
  // Calculation-only POST, existing read grant and read-only DB transaction; no persisted facts.
  app.post(prefix+"/programs/:program_id/water-reference",{bodyLimit:4096},(req,reply)=>run(req,reply,"READ_FIELD_PROGRAM",async(c,a)=>{
    if(sources?.w3ReferenceEnabled?.(a)!==true)throw new ManagerAuthorityErrorV1(403,"W3_REFERENCE_SCOPE_DENIED");

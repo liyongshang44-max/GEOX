@@ -98,6 +98,9 @@ test('gateway derivation preserves literal replacement bytes and imports actual 
  const third='field_customer_'+'c'.repeat(32);
  const three=deriveGateway(source,{},'file:///contract.mjs',true,false,primary,secondary,true,null,[third]);
  assert(three.includes(`customerWorkspaceStructuralRoute(method,req.url,"${primary}","${secondary}",true,["${third}"])`));
+ const threeDraft=deriveGateway(source,{},'file:///contract.mjs',true,false,primary,secondary,true,null,[third],[third]);
+ assert(threeDraft.includes(`customerWorkspaceStructuralRoute(method,req.url,"${primary}","${secondary}",true,["${third}"],["${third}"])`));
+ assert.throws(()=>deriveGateway(source,{},'file:///contract.mjs',true,false,primary,secondary,true,null,[third],[secondary]),/ADDITIONAL_GATEWAY_WRITE_SCOPE_INVALID/);
  assert.throws(()=>deriveGateway(source,{},'file:///contract.mjs',true,false,primary,secondary,false,null,[third]),/ADDITIONAL_GATEWAY_SCOPE_INVALID/);
  assert.throws(()=>deriveGateway(source,{},'file:///contract.mjs',true,false,primary,secondary,true,null,[primary]),/ADDITIONAL_GATEWAY_SCOPE_INVALID/);
  assert.throws(()=>deriveGateway(source,{},'file:///contract.mjs',true,false,primary,primary),/SECONDARY_GATEWAY_SCOPE_INVALID/);
