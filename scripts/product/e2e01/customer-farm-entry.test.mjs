@@ -12,7 +12,7 @@ function setup(withAdditional=false){
   subject,farm_name:'Example isolated farm',revision:1,status:'ACTIVE',create_status:'REVOKED',field_grants:[...actions,'WRITE_FIELD_PROGRAM'],approval_ref:'owner-a',expires_at:expires};
  const one=customerWorkspaceProfile(base,subject),a=one.field_id;
  const b='field_customer_'+hash('geox.customer.secondary.v1|'+a.slice('field_customer_'.length)).slice(0,32);
- const c='field_customer_'+'c'.repeat(32), ids=new Set([a,b,c]);
+ const c='field_customer_'+'c'.repeat(32), ids=new Set(withAdditional?[a,b,c]:[a,b]);
  let policy={...base,r2_farm_scope:{farm_id:'farm-test',revision:1,status:'ACTIVE',approval_ref:'owner-farm-relation',valid_until:expires,field_ids:[a,b],
   second_access:{status:'ACTIVE',actions,approval_ref:'owner-b-read',valid_until:expires}}};
  if(withAdditional)policy={...policy,farm_name:'GEOX Independent Test Farm',
@@ -20,7 +20,7 @@ function setup(withAdditional=false){
   r2_additional_field_reads:[{field_id:c,farm_id:'farm-test',status:'ACTIVE',approval_ref:'owner-c-read',valid_until:expires}]};
  const readPolicy=()=>policy;
  const profile=customerWorkspaceProfile(policy,subject);
- const d=customerWorkspaceDirectory(readPolicy,profile,async fid=>ids.has(fid),()=>now,withAdditional?{async relation(){return {ref:{id:"test-registry",version:"1"},value:{second_read:true,second_initial_write:false}};}}:null);
+ const d=customerWorkspaceDirectory(readPolicy,profile,async fid=>ids.has(fid),()=>now,withAdditional?{async relation(){return {ref:{id:"test-registry",version:"1"},value:{second_read:true,second_initial_write:false}};},async hasOtherRegisteredField(){return Array.from(ids).some(fid=>fid!==a&&fid!==b);}}:null);
  const principal={issuer,subject,principal_kind:'HUMAN',canonical_tenant_ref:profile.tenantRef,membership_ref:profile.membershipRef,membership_status:'ACTIVE',
   mapping_version:'fdw-local-mapping-v1',valid_until:'2026-12-19T20:00:45Z',credential_ref:'a'.repeat(64)};
  let stockReads=0;
@@ -190,4 +190,9 @@ test('local customer exact per-field read reaches third field; no writes, source
  t.update(p=>({...p,revision:3,r2_additional_field_reads:p.r2_additional_field_reads.map(x=>({...x,valid_until:expires,status:'REVOKED'}))}));
  assert.deepEqual((await t.auth.listAuthorizedFields(bearer)).fields.map(f=>f.field_id),[t.a,t.b]);
  assert(!t.route('GET',p));assert(t.route('GET',prefix+t.a+'/programs'));
+ const revoked=await t.read();assert.equal(revoked.coverage,'PARTIAL');assert.equal(revoked.stock,null);assert.equal(t.stockReads(),0);
+ t.update(p=>{const {r2_additional_field_reads:_removed,...rest}=p;return {...rest,revision:4};});
+ assert.equal((await t.read()).coverage,'PARTIAL');assert.equal(t.stockReads(),0);
+ t.ids.delete(t.c);
+ const onlyTwo=await t.read();assert.equal(onlyTwo.coverage,'COMPLETE');assert.equal(onlyTwo.stock.net_available_seeds,2500000);assert(t.stockReads()>0);
 });

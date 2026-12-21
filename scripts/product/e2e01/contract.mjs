@@ -921,11 +921,16 @@ export function customerWorkspaceDirectory(readPolicy,profile,fieldExists,clock=
   ...(profile.second_field_id?{async resolveFarmScope({assertion,anchor_field_id}){
    const d=await load(assertion);if(!d?.farm||!d.farm.field_ids.includes(anchor_field_id)||!allowed(d,anchor_field_id,'READ_FIELD_GEOMETRY'))return null;
    const ids=(await Promise.all(d.farm.field_ids.map(async fid=>await fieldExists(fid)?fid:null))).filter(Boolean);
+   // The fixed two-field stock source is not authoritative over any other registered field,
+   // even if the field is not visible to this manager or its former grant was removed.
+   const extraRegistered=setup?.hasOtherRegisteredField?
+     await setup.hasOtherRegisteredField(profile.scope):
+     (await Promise.all((profile.additional_field_ids??[]).map(fid=>fieldExists(fid)))).some(Boolean);
    const n=await current(assertion,d);if(!n?.farm||!ids.includes(anchor_field_id)||!allowed(n,anchor_field_id,'READ_FIELD_GEOMETRY'))return null;
    return {...n.common,purpose:'MANAGER_FARM_SCOPE',farm_id:n.farm.farm_id,tenant_id:profile.scope.tenant_id,
     source_ref:{issuer:n.common.source_ref.issuer,id:n.registered?.ref.id??n.farm.approval_ref,version:n.farm.revision+':'+digest([n.farm,n.registered?.ref.version??null])},
     valid_until:new Date(Math.min(Date.parse(n.common.valid_until),Date.parse(n.farm.valid_until))).toISOString(),
-    coverage:ids.length===n.farm.field_ids.length&&!n.additional.length?'COMPLETE':'PARTIAL',fields:ids.map(field_id=>({...profile.scope,field_id}))};
+    coverage:ids.length===n.farm.field_ids.length&&!extraRegistered?'COMPLETE':'PARTIAL',fields:ids.map(field_id=>({...profile.scope,field_id}))};
   }}:{})
  };
 }

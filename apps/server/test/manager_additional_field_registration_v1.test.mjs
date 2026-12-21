@@ -7,6 +7,7 @@ import {join,resolve} from 'node:path';
 import {createManagerAuthorizerV1,ManagerAuthorityErrorV1} from '../src/auth/manager_authority_v1.ts';
 import {registerManagerFieldCommandsV1} from '../src/routes/manager_field_commands_v1.ts';
 import {registerManagerDecisionWorkbenchV1} from '../src/routes/manager_decision_workbench_v1.ts';
+import {independentFarmSetupReaderV1} from '../src/routes/manager_independent_farm_setup_v1.ts';
 import {registerManagerLandInventoryV1} from '../src/routes/manager_land_inventory_v1.ts';
 import {customerWorkspaceProfile,customerWorkspaceDirectory,customerWorkspaceCreateBodyAllowed,customerAdditionalRegistrationGrantCurrent,customerAdditionalBoundaryGrantCurrent,customerAdditionalFirstSeasonGrantCurrent,customerWorkspaceStructuralRoute,customerWorkspaceLiveRoute,issuer,hash} from '../../../scripts/product/e2e01/contract.mjs';
 
@@ -58,7 +59,14 @@ test('TEST_ONLY manager can register exact additional slots, with no inherited w
  for(const [id,name] of [[A,'TEST_ONLY 原田 A'],[B,'TEST_ONLY 原田 B']])
   await query("INSERT INTO public.field_index_v1 VALUES($1,$2,$3,$4,$5,$5,10,100000,NULL,'ACTIVE',1,1)",[...scope,id,name]);
  // E has authorization to read if registered, but not a registration slot.
- const registry={async relation(){return {ref:{id:'test-registry',version:'1'},value:{second_read:true,second_initial_write:false}};}};
+ const persistedRegistry=independentFarmSetupReaderV1(pool,{mode:'TEST_ONLY',workspace_name:'GEOX Independent Test Farm',farm_id:'farm-test',
+  anchor:A,second:B,async resolveCapability(){return null;}});
+ const registry={hasOtherRegisteredField:persistedRegistry.hasOtherRegisteredField,
+  async relation(){return {ref:{id:'test-registry',version:'1'},value:{second_read:true,second_initial_write:false}};}};
+ await query("INSERT INTO public.field_index_v1 VALUES($1,$2,$3,$4,$5,$5,10,100000,NULL,'ACTIVE',1,1)",
+  ['foreign-tenant',profile.scope.project_id,profile.scope.group_id,E,'Foreign registered field']);
+ assert.equal(await registry.hasOtherRegisteredField(profile.scope),false);
+ await query('DELETE FROM public.field_index_v1 WHERE tenant_id=$1',['foreign-tenant']);
  const read=()=>policy,dirs=customerWorkspaceDirectory(read,profile,
   async fid=>(await query('SELECT 1 FROM field_index_v1 WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id=$4',[...scope,fid])).rows.length===1,()=>now,registry);
  let wrongMembership=false;
@@ -192,6 +200,7 @@ test('TEST_ONLY manager can register exact additional slots, with no inherited w
  const duplicate=await req('POST',plans(C),{...planBody,request_id:'other-request',season_id:'other-season'});
  assert.equal(duplicate.statusCode,409,duplicate.body);
  assert.equal(duplicate.json().error,'ADDITIONAL_FIELD_FIRST_SEASON_REQUIRES_BOUNDARY_AND_EMPTY_FIELD');
+ assert.equal(await registry.hasOtherRegisteredField(profile.scope),true);
  const after=await get();assert.equal(after.fields.find(x=>x.field_id===C).area_ha,7.5);assert.equal(after.additional_registration_field_id,D);
  assert.equal((await req('POST',base,intended)).statusCode,403);
  const firstGeometry=(await req('GET',base+'/'+C+'/geometry')).json();

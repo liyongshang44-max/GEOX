@@ -73,6 +73,14 @@ export function independentFarmSetupReaderV1(pool:Pick<Pool,'query'>,cfg:Manager
  validateConfig(cfg);
  return {
   relation:(a:Scope)=>find<Ownership>(pool,a,cfg,'RELATION'),
+  // Access revocation does not remove a registered field from the farm.
+  async hasOtherRegisteredField(a:Scope){
+   const q=await pool.query(`SELECT EXISTS(SELECT 1 FROM public.field_index_v1
+    WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id NOT IN ($4,$5)) AS present`,
+    [a.tenant_id,a.project_id,a.group_id,cfg.anchor,cfg.second]);
+   if(q.rows.length!==1||typeof q.rows[0].present!=='boolean')throw new Error('FARM_REGISTERED_FIELD_COVERAGE_UNAVAILABLE');
+   return q.rows[0].present as boolean;
+  },
   stock:async(a:Scope)=>{
    const land=await find<Ownership>(pool,a,cfg,'RELATION'),stock=await find<Stock>(pool,a,cfg,'STOCK');
    if(!land||!stock)return null; // the same fixed farm and two field IDs are still bound; permission revisions are independent
