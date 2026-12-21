@@ -176,7 +176,7 @@ export async function assertManagerPlanSourcesCurrentV1(a:ManagerAuthorityV1,p:P
 }
 // Read-only presentation of existing scientific results. No new
 // calculation, candidate, persisted identity, or execution authority.
-function productionReferenceSummary(result:Record<string,any>,programFactId:string){
+export function productionReferenceSummary(result:Record<string,any>,programFactId:string){
  const valid=(r:any,status:string)=>r?.status===status&&r.program_fact_id===programFactId&&r.action_authority===false&&r.test_only===true&&(r.production_eligible===false||status==="REFERENCE_N_BUDGET"&&r.production_eligible===undefined);
  const number=(x:unknown)=>typeof x==="number"&&Number.isFinite(x)&&x>=0?x:null;
  const n=result.nitrogen,pk=result.phosphorus_potassium,ir=result.irrigation;
@@ -194,7 +194,8 @@ function productionReferenceSummary(result:Record<string,any>,programFactId:stri
      (p.threshold_status==="AT_OR_ABOVE_RAW"||p.threshold_status==="BELOW_RAW")?
      [{day_end:p.day_end as string,depletion_mm,raw_mm,threshold_status:p.threshold_status as "AT_OR_ABOVE_RAW"|"BELOW_RAW"}]:[];
  }):[];
- return {effective_n_range_kg_ha,phosphorus_potassium,irrigation_days};
+ return effective_n_range_kg_ha||phosphorus_potassium&&Object.values(phosphorus_potassium).some(x=>x!==null)||irrigation_days.length>0
+  ?{effective_n_range_kg_ha,phosphorus_potassium,irrigation_days}:null;
 }
 
 // Read-only calculation over the current authorized sources. This shares the
@@ -305,7 +306,7 @@ export async function captureManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAu
   return {fact_id,snapshot,basis};
 }
 // Customer history lookup is scoped to the exact saved program version.
-export async function readLatestManagerProgramBasisV1(c:PoolClient,a:ManagerAuthorityV1,programId:string,versionId:string,config?:ManagerBasisSourcesV1,soilRead?:ManagerSoilReportReaderV1){
+export async function readLatestManagerProgramBasisV1(c:PoolClient,a:ManagerAuthorityV1,programId:string,versionId:string,config?:ManagerBasisSourcesV1,soilRead?:ManagerSoilReportReaderV1,onReadDeadline?:(untilMs:number)=>void){
   await readExactManagerProgramV1(c,a,programId,versionId);
   const q=await c.query(`SELECT fact_id FROM public.facts
     WHERE source=$1 AND record_json->>'type'='context_snapshot_v1'
@@ -316,9 +317,9 @@ export async function readLatestManagerProgramBasisV1(c:PoolClient,a:ManagerAuth
     [source,a.tenant_id,a.project_id,a.group_id,a.field_id,programId,versionId]);
   if(!q.rows.length)return null;
   // Never fall back to an older or unqualified snapshot when rights are revoked.
-  return readManagerDecisionTimeBasisV1(c,a,String(q.rows[0].fact_id),config,soilRead);
+  return readManagerDecisionTimeBasisV1(c,a,String(q.rows[0].fact_id),config,soilRead,onReadDeadline);
 }
-export async function readManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAuthorityV1,factId:string,config?:ManagerBasisSourcesV1,soilRead?:ManagerSoilReportReaderV1) {
+export async function readManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAuthorityV1,factId:string,config?:ManagerBasisSourcesV1,soilRead?:ManagerSoilReportReaderV1,onReadDeadline?:(untilMs:number)=>void) {
   const q=await c.query(`SELECT fact_id,occurred_at,record_json FROM public.facts
     WHERE fact_id=$1 AND source=$2 AND record_json->>'type'='context_snapshot_v1'
       AND record_json#>>'{payload,scope,tenant_id}'=$3 AND record_json#>>'{payload,scope,project_id}'=$4
@@ -406,6 +407,7 @@ export async function readManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAutho
       if(!verified||digest(verified)!==digest(basis.manager_soil_diagnosis))throw new ProgramHoldV1(409,"DECISION_SOIL_DIAGNOSIS_IDENTITY_INVALID");
     }
   }
+  let retainedReferenceReadUntil=a.valid_until_ms;
   if(basis.source_trace){
     const parsedTrace=traceSchema.safeParse(basis.source_trace);
     if(!parsedTrace.success)throw new ProgramHoldV1(409,"DECISION_SOURCE_TRACE_INVALID");
@@ -417,6 +419,7 @@ export async function readManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAutho
     const p=exactProgram;
     const selected=await selectionFor(a,p,config,trace.selection_identity);
     const g=selected?.g;
+    if(g)retainedReferenceReadUntil=Math.min(retainedReferenceReadUntil,Date.parse(g.valid_until));
     if(!g||selectionIdentity(g)!==trace.selection_identity||trace.approval_ref!==g.approval_ref||
       digest(basis.permission_refs??[])!==digest(trace.adr?.rights_proof.rights_grant_refs??[])||
       digest(basis.state_refs)!==digest(trace.mcft?[trace.mcft.state_record.object_ref]:[])||
@@ -449,5 +452,6 @@ export async function readManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAutho
     ?{weather_reference:liveWeather}:{weather_reference_status:"UNAVAILABLE_OR_CHANGED"};
   const liveSatellite=priorSatellite?await config?.satelliteTrace?.(a,exactProgram):null;
   const satelliteReadback=!priorSatellite?{}:liveSatellite&&digest(priorSatellite)===digest(liveSatellite)?{satellite_reference:liveSatellite}:{satellite_reference_status:"UNAVAILABLE_OR_CHANGED"};
+  onReadDeadline?.(retainedReferenceReadUntil);
   return {fact_id:String(row.fact_id),snapshot,basis:{...stored,...weatherReadback,...satelliteReadback,manager_program_snapshot:managerProgramSnapshot,...(nminHistoricalOnly?{manager_nmin_historical_only:true as const}:{})}};
 }

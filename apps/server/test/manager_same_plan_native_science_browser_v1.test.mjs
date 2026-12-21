@@ -151,7 +151,10 @@ test(continuous?'R2 same original plan: science, receipt and annual accounting':
  }
  const science=b=>b.basis.manager_production_science.result;
  await expect(rect('自动生成生产候选方案').getByText('灌溉：尚未评价')).toBeVisible();
- const nutrients=rect('营养参考与养分平衡'),windowReference=rect('根区水分日末参考');
+ const livePreview=rect('当前科学评价预览'),savedReadout=rect('已保存的科学参考');
+ const nutrients=livePreview.getByRole('region',{name:'营养参考与养分平衡',exact:true});
+ const windowReference=livePreview.getByRole('region',{name:'根区水分日末参考',exact:true});
+ await expect(savedReadout).toHaveCount(0);
  await expect(nutrients).toHaveCount(0);await expect(windowReference).toHaveCount(0);
  await native.activate(p,1);generation=1;
  let first=await captureReviewedBasis(A,p,true);
@@ -209,6 +212,12 @@ test(continuous?'R2 same original plan: science, receipt and annual accounting':
  assert.equal(measured(n1),407.407407);assert.equal(ir.draft.production_measure.gross_depth_mm,null);
  await screen('01-同计划氮素与灌溉参考.jpg');
  await native.activate(p,2);generation=2;
+ await action('刷新生产方案').click();
+ await expect(nutrients.getByText(/剩余有效氮参考：90 kg N\/ha/)).toBeVisible();
+ await expect(savedReadout.getByText(/剩余有效氮参考：110 kg N\/ha/)).toBeVisible();
+ await expect(savedReadout.getByText(/亏缺 70 mm.*达到或超过阈值/)).toBeVisible();
+ await expect(savedReadout.getByText(/不能把已保存参考当作当前建议/)).toBeVisible();
+ await expect(savedReadout.getByText(new RegExp(first.fact_id))).toBeVisible();
  const fresh=await captureReviewedBasis(A,p,false);
  await expect(nutrients.getByText(/剩余有效氮参考：90 kg N\/ha/)).toBeVisible();
  await expect(windowReference.getByText(/亏缺 50 mm.*低于阈值/)).toBeVisible();
@@ -228,6 +237,9 @@ test(continuous?'R2 same original plan: science, receipt and annual accounting':
  await action('退出登录').click();await logout;
  await expect(page.getByRole('link',{name:'经理登录'})).toBeVisible();await login();await open('TEST_ONLY 田块 A');await planTab();
  await page.getByLabel('已有经营计划').selectOption(p.payload.program_id);
+ await expect(savedReadout.getByText(/剩余有效氮参考：90 kg N\/ha/)).toBeVisible();
+ await expect(savedReadout.getByText(/亏缺 50 mm.*低于阈值/)).toBeVisible();
+ await expect(savedReadout.getByText(new RegExp(fresh.fact_id))).toBeVisible();
  const origin='/api/v1/manager/fields/'+A;
  const hits=await page.evaluate(async ({origin,program,original})=>{
   const works=await fetch(origin+'/programs/'+program+'/production-measures');
@@ -238,6 +250,19 @@ test(continuous?'R2 same original plan: science, receipt and annual accounting':
  assert.deepEqual(new Set(hits.works.map(x=>x.fact_id)),new Set(works.map(x=>x.fact_id)));
  assert.equal(science(hits.basis).results.nitrogen.candidate.effective_n_kg_ha,110);
  assert.equal(science(hits.basis).results.irrigation.candidate_work.length,1);
+ assert.equal(Object.hasOwn(hits.basis.basis,'saved_science_reference'),false,'projection must not change persisted Basis');
+ if(!continuous){
+   owner.field_grants=owner.field_grants.filter(x=>x!=='READ_DECISION_BASIS');owner.revision++;
+   const refreshed=page.waitForResponse(r=>r.request().method()==='GET'&&r.url().includes('view=production-plan'));
+   await action('刷新生产方案').click();
+   const response=await refreshed;assert(response.ok(),await response.text());
+   const readback=(await response.json()).item.production_plan;
+   assert.equal(readback.sources.saved_science_reference,null);
+   await expect(savedReadout).toHaveCount(0);
+   await expect(livePreview).toHaveCount(0);
+   console.log('PASS SAVED_SCIENCE_READOUT_EXACT_BASIS_NO_WRITE_AND_REVOKE');
+ }
+
  await writeFile(join(output,'NATIVE_SCIENCE_BROWSER_TEST_ONLY.json'),JSON.stringify({plan:p.fact_id,phase0:'NOT_EVALUATED',prior_n:measured(n1),new_n:measured(n2),prior_irrigation_review:science(first).results.irrigation.candidate_work.length,new_irrigation_review:science(fresh).results.irrigation.candidate_work.length,execution_authority:false},null,2));
  console.log('PASS ORIGINAL_PLAN_BROWSER_NATIVE_IRRIGATION_AND_NITROGEN_REEVALUATION_TEST_ONLY');
  if(continuous){
