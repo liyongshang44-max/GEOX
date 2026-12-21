@@ -60,11 +60,11 @@ export function registerManagerPilotModuleV1(app: FastifyInstance, pool: Pool, c
   registerManagerResearchScenarioV1(app,pool,authority,config.researchScenario);
   // Explicit trusted TEST_ONLY composition. Existing Observe profiles remain unchanged.
   if(config.r2DecisionWorkbench==="TEST_ONLY"){
-    if(config.independentFarmSetup)registerManagerIndependentFarmSetupV1(app,pool,authority,config.independentFarmSetup);
+    const readConfirmedFarmPlanGap=config.independentFarmSetup?registerManagerIndependentFarmSetupV1(app,pool,authority,config.independentFarmSetup):undefined;
     registerManagerFieldResourcesV1(app,pool,authority);
     registerManagerProductionInputsV1(app,pool,authority);
     if(config.r2PassiveFieldWork==='TEST_ONLY')registerManagerFieldWorkRecordsV1(app,pool,authority);
-    registerManagerDecisionWorkbenchV1(app,pool,authority,config.r2BasisSources,config.customerNativeTwin,config.r2FieldWeather,config.farmSowing,config.independentFarmSetup?.anchor,config.r2RecordedContext,config.r2ActiveSeasonIntakeAllowed,config.r2AdditionalFieldDraft);
+    registerManagerDecisionWorkbenchV1(app,pool,authority,config.r2BasisSources,config.customerNativeTwin,config.r2FieldWeather,config.farmSowing,config.independentFarmSetup?.anchor,config.r2RecordedContext,config.r2ActiveSeasonIntakeAllowed,config.r2AdditionalFieldDraft,readConfirmedFarmPlanGap);
     registerManagerRecordedFieldContextV1(app,pool,authority,config.r2RecordedContext);
     if(config.r2FieldWeather?.boundWeatherGrid)registerManagerFieldObserveContextV1(app,pool,authority,config.r2FieldWeather);
   }

@@ -104,13 +104,13 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
  const hasSession=req=>openid?sessionOf(req)===session&&!!issuedBearer:sessions.has(sessionOf(req));
  const setSession=(rep,value=session)=>rep.header('set-cookie','geox_test='+value+'; Path=/; HttpOnly; SameSite=Strict');
  const config={mode:'TEST_ONLY',workspace_name:name,farm_id:'test-farm',anchor:A,second:B,
-  resolveAdditionalSeedParticipants(a,batch){
-   return allocationScenario&&a.actor_id==='fdw_'+roleSubjects.keeper?
-    customerAdditionalSeedParticipants(read(),profile,{...a,actor_id:'fdw_'+subject},batch):[];
+  resolveAdditionalSeedParticipants(a,batch,purpose){
+   return allocationScenario&&(a.actor_id==='fdw_'+roleSubjects.keeper||threeFieldAllocation&&purpose==='PLAN_GAP'&&a.actor_id==='fdw_'+subject)?
+    customerAdditionalSeedParticipants(read(),profile,{...a,actor_id:'fdw_'+subject},batch,Date.now,purpose):[];
   },
   async resolveCapability(a,action){
    const role=Object.keys(roleSubjects).find(k=>'fdw_'+roleSubjects[k]===a.actor_id);
-   const actions=openid||preparing&&role==='manager'?keeper:role==='admin'?['READ_SETUP','CONFIRM_FARM_DIRECTORY']:role==='keeper'?['READ_SETUP','REGISTER_SHARED_STOCK',...(allocationScenario?['READ_SHARED_SEED_STOCK','MOVE_SHARED_SEED_STOCK']:[])]:[];
+   const actions=openid||preparing&&role==='manager'?keeper:role==='admin'?['READ_SETUP','CONFIRM_FARM_DIRECTORY']:role==='keeper'?['READ_SETUP','REGISTER_SHARED_STOCK',...(allocationScenario?['READ_SHARED_SEED_STOCK','MOVE_SHARED_SEED_STOCK']:[])]:threeFieldAllocation&&role==='manager'?['READ_SHARED_SEED_STOCK']:[];
    if(!actions.includes(action))return null;
    return {action,actor_id:a.actor_id,tenant_id:a.tenant_id,farm_id:'test-farm',anchor:A,second:B,source_ref:{id:'test-'+role+'-'+action,issuer:'fixture',version:'1'},valid_until_ms:Date.now()+30000};
   }};
@@ -806,6 +806,11 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
    const wholeFarmGap=shelf.getByRole('region',{name:'整场同批次计划缺口',exact:true});
    const gapCopy=new RegExp('已确认需求 2745000 粒；台账净库存 '+amounts.end+' 粒；计划缺口 '+Math.max(0,2745000-amounts.end)+' 粒。');
    await expect(wholeFarmGap.getByText(gapCopy)).toBeVisible();
+   await page.bringToFront();
+   await expect(farmValue('整场同批次计划缺口')).toHaveText(grain(Math.max(0,2745000-amounts.end)),{timeout:15000});
+   await expect(sowing.getByRole('button',{name:'比较方案',exact:true})).toHaveCount(0);
+   await expect(page.getByRole('group',{name:'分配共享种子'})).toHaveCount(0);
+   await keeperPage.bringToFront();
    await move('UNALLOCATED',target,50000);
    await move(target,'FIRST',10000);
    await move(target,'UNALLOCATED',20000);
@@ -820,6 +825,9 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
    await expect(fromPool).toHaveAttribute('disabled','');
    await expect(shelf.getByText(/未分配 20000 粒/)).toBeVisible();
    await expect(wholeFarmGap).toHaveCount(0);
+   await page.bringToFront();
+   await expect(farmValue('整场同批次计划缺口')).toHaveCount(0,{timeout:15000});
+   console.log('TEST_ONLY_PLAN_AND_KEEPER_SAME_THREE_FIELD_GAP_READ_ONLY=PASS');
    await expect(shelf.getByText('批次覆盖或确认用量不齐，暂不显示整场缺口。',{exact:true})).toBeVisible();
    console.log('TEST_ONLY_THREE_FIELD_GAP_BROWSER_NO_DOUBLE_RESERVE_AND_REVOKE=PASS');
    console.log('TEST_ONLY_THREE_FIELD_ALLOCATION_BROWSER_PERSIST_AND_REVOKE=PASS');

@@ -54,6 +54,7 @@ import {closeManagerSeasonForRecordsV1,readHistoricalProductionV1,saveHistorical
 import {readManagerSeasonProductionInputsV1,readManagerSelectedArchiveV1,readManagerPlanSharedResourcesV1} from "./manager_production_inputs_v1.js";
 // Byte-identical ADR #240 355d4047, source blob 55bc7781.
 import {projectGeoxProductionEvidenceV1} from "../domain/agronomy/production-evidence-v1.mjs";
+import type {FarmPlanGapReaderV1} from './manager_independent_farm_setup_v1.js';
 import {managerOperatingSeasonReaderV1} from '../domain/program/manager_operating_season_reader_v1.js';
 import {recordSowingAdoptionV1,readSowingAdoptionHistoryV1,readLatestSowingConfirmationV1,SowingAdoptionHoldV1,sowingExplanationV1,type SowingExplanationV1,type StoredSowingComparisonV1} from "../domain/program/manager_sowing_adoption_v1.js";
 
@@ -79,7 +80,7 @@ export function registerManagerDecisionWorkbenchV1(app:FastifyInstance,pool:Pool
     warehouse_id:string;lot_id:string;stock_ref:ManagerAuthorityV1["grant_source_ref"];
     source_ref:ManagerAuthorityV1["grant_source_ref"];valid_until_ms:number;
    }|null>;
- }){
+ },readConfirmedFarmPlanGap?:FarmPlanGapReaderV1){
  const firstSeasonAuthority=async(req:FastifyRequest,a:ManagerAuthorityV1)=>{
   const token=/^Bearer ([^\s]+)$/i.exec(String(req.headers.authorization??""))?.[1];
   if(!token||!a.field_id||!additionalDraft?.assertFirstSeasonCurrent)
@@ -495,9 +496,16 @@ readProductionEvidence:async(a,p,cutoff,selection,mode)=>{
   app.get(farmPath,(req,reply)=>run(req,reply,"READ_FIELD_PROGRAM",async(c,a,current,addCheck)=>{
    const p=await context(req,c,a,current,addCheck);
    const view=safeView(await farmSowing.readView(p),false);
+   let farm_plan_gap:Awaited<ReturnType<FarmPlanGapReaderV1>>=null;
+   if(readConfirmedFarmPlanGap)try{farm_plan_gap=await readConfirmedFarmPlanGap(c,a,p.bearer,p.program_id,p.program_fact_id);}
+   catch(e){if(!(e instanceof ManagerAuthorityErrorV1||e instanceof ProgramHoldV1||e instanceof SowingAdoptionHoldV1||e instanceof Error&&e.message==="FARM_SETUP_FACT_CHAIN_CONFLICT"))throw e;}
+   if(farm_plan_gap){
+    const expires=farm_plan_gap.valid_until_ms;
+    addCheck(()=>{if(expires<=Date.now())throw new ProgramHoldV1(409,"FARM_SOWING_REFRESH_REQUIRED");});
+   }
    const history=await visibleHistory(p,current,addCheck,view.stock_seeds!==null);
    await farmSowing.assertWorkspaceCurrent(p);current();
-   return {view,history};
+   return {view:farm_plan_gap?{...view,farm_plan_gap}:view,history};
   }));
   if(farmSowing.revalidateComparison)app.get(farmPath+"/preview/:comparison_id",(req,reply)=>run(req,reply,"READ_FIELD_PROGRAM",async(c,a,current,addCheck)=>{
    const p=await context(req,c,a,current,addCheck), comparison_id=(req.params as {comparison_id:string}).comparison_id;

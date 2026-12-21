@@ -1025,7 +1025,7 @@ function IndependentFarmSetupCard({field,transport,onChanged}:{field:string;tran
   ...Object.fromEntries((snapshot?.allocation?.eligible_additional_fields??[]).filter(x=>x.may_move).map(x=>["FIELD:"+x.field_id,x.name]))};
  const positionLabel=(s:StockPosition)=>positions[s]??snapshot?.allocation?.eligible_additional_fields?.find(r=>"FIELD:"+r.field_id===s)?.name??"获准田块";
  const poolHeld=snapshot?.allocation?.allocation_scope==="EXISTING_COMMITMENTS_ONLY";
- const moveAllowed=Object.hasOwn(positions,from)&&Object.hasOwn(positions,to)&&!(from==="UNALLOCATED"&&poolHeld);
+ const moveAllowed=Object.prototype.hasOwnProperty.call(positions,from)&&Object.prototype.hasOwnProperty.call(positions,to)&&!(from==="UNALLOCATED"&&poolHeld);
  const [readB,setReadB]=React.useState(false),[writeB,setWriteB]=React.useState(false),[warehouse,setWarehouse]=React.useState(""),[lot,setLot]=React.useState(""),[seeds,setSeeds]=React.useState("");
  const ready=React.useRef(false),setupRead=React.useRef(0);
  const load=React.useCallback(async()=>{
@@ -1157,7 +1157,7 @@ function FarmSowingExplanationView({value:x,required}:{value:FarmSowingExplanati
  <p>{x.condition==="WAIT_OR_CHECK"?"目前没有已核实的适播窗口，仍需核对现场条件。":"已有条件性参考窗口，仍须核对现场条件。"}</p>
  <p>已保存依据版本：{x.basis_fact_id}</p></div>;
 }
-type FarmSowingView={active_field_seeds?:number|null;stock_scope_status?:"VERIFIED"|"DIFFERENT_BATCH"|"INCOMPLETE";may_compare?:boolean;known_subtotal_seeds:number;current_gap_seeds:number|null;stock_seeds:number|null;all_candidate_gap_seeds:number|null;
+type FarmSowingView={farm_plan_gap?:(FarmPlanGap&{valid_until_ms:number});active_field_seeds?:number|null;stock_scope_status?:"VERIFIED"|"DIFFERENT_BATCH"|"INCOMPLETE";may_compare?:boolean;known_subtotal_seeds:number;current_gap_seeds:number|null;stock_seeds:number|null;all_candidate_gap_seeds:number|null;
  only_this_field_gap_seeds:number|null;comparison_id:string|null;display_valid_until_ms:number;may_register_initial?:boolean;may_save_candidate?:boolean;already_adopted?:boolean;scientific_seeds?:number|null;science_explanation?:FarmSowingExplanation|null;candidate_source?:"SCIENCE"|"MANAGER_DECLARED"|null};
 type FarmSowingHistory={fact_id:string;required_seeds:number;adopted_at:string;science_explanation?:FarmSowingExplanation;stock_basis?:{warehouse_id:string;lot_id:string;net_available_seeds:number}};
 type AdditionalSowingRead={program_fact_id:string;stock_revision:string;warehouse_id:string;lot_id:string;expected_confirmation_fact_id:string|null;required_seeds:number|null;valid_until_ms:number};
@@ -1229,7 +1229,7 @@ function FarmSowingDecisionCard({field,program,transport}:{field:string;program:
    if(!active.current||n!==nonce.current)return;
    show(x.view);setHistory(x.history);
    if(retained||reviewAdopted.current&&x.view.already_adopted)select(x.view);else{reviewAdopted.current=false;select(null);}
-   status(reviewNotice.current?"库存、权限或方案依据已变化，请重新比较。":retained?"比较依据仍有效，可以继续核对后决定。":x.view.stock_scope_status==="DIFFERENT_BATCH"?"当前仓储批次与本田确认不一致，原决定保留；不计算全场缺口。":x.view.current_gap_seeds===null?"有田块或库存待核对，仅显示已核小计。":x.view.already_adopted?"本田已采用此方案，无需重复确认。":"已读取当前已确认方案和共享种子。");
+   status(x.view.farm_plan_gap?"已核对同季、同批的整场确认需求。":reviewNotice.current?"库存、权限或方案依据已变化，请重新比较。":retained?"比较依据仍有效，可以继续核对后决定。":x.view.stock_scope_status==="DIFFERENT_BATCH"?"当前仓储批次与本田确认不一致，原决定保留；不计算全场缺口。":x.view.current_gap_seeds===null?"有田块或库存待核对，仅显示已核小计。":x.view.already_adopted?"本田已采用此方案，无需重复确认。":"已读取当前已确认方案和共享种子。");
   }catch{if(active.current&&n===nonce.current){clear();status("经营资料暂不可读取，请核对当前授权。");}}
  },[transport,path]);
  React.useEffect(()=>{
@@ -1269,7 +1269,8 @@ function FarmSowingDecisionCard({field,program,transport}:{field:string;program:
   finally{pending.current=false;if(active.current){setBusy(false);void refresh();}}
  };
  const valid=view!==null&&view.display_valid_until_ms>tick&&view.display_valid_until_ms>Date.now();
- const ready=valid&&view.current_gap_seeds!==null;
+ const farmGap=valid&&view.farm_plan_gap&&view.farm_plan_gap.valid_until_ms>Math.max(tick,Date.now())?view.farm_plan_gap:null;
+ const ready=valid&&!farmGap&&view.current_gap_seeds!==null;
  const comparing=ready&&preview!==null&&preview.display_valid_until_ms>tick&&preview.display_valid_until_ms>Date.now()&&(preview.comparison_id!==null||preview.already_adopted===true);
  const seeds=(value:number)=>new Intl.NumberFormat("zh-CN").format(value)+" 粒";
  return <ProductSectionCard title="农场种子计划"><section aria-label="农场种子计划"><p role="status">{valid?message:activeQuote.current?"正在重新核验比较依据，暂不显示未核准的结果。":"等待重新核对经营资料。"}</p>
@@ -1277,18 +1278,21 @@ function FarmSowingDecisionCard({field,program,transport}:{field:string;program:
   {valid&&view.science_explanation&&view.scientific_seeds!=null&&<details><summary>查看科学范围与用种计算</summary><FarmSowingExplanationView value={view.science_explanation} required={view.scientific_seeds}/></details>}
   {valid&&view.candidate_source==="MANAGER_DECLARED"&&<p>当前候选来自经理声明，不是科学计算结果。</p>}
   {valid&&<dl>{view.active_field_seeds!=null&&<><dt>本田已确认用量</dt><dd>{seeds(view.active_field_seeds)}</dd></>}
-   {view.stock_scope_status!=="DIFFERENT_BATCH"&&<><dt>已核实确认用量</dt><dd>{seeds(view.known_subtotal_seeds)}</dd></>}
+   {farmGap?<><dt>整场已确认用量（{farmGap.field_count} 块田）</dt><dd>{seeds(farmGap.confirmed_required_seeds)}</dd>
+    <dt>同批次台账净库存</dt><dd>{seeds(farmGap.net_available_seeds)}</dd><dt>整场同批次计划缺口</dt><dd>{seeds(farmGap.gap_seeds)}</dd></>:
+    view.stock_scope_status!=="DIFFERENT_BATCH"&&<><dt>已核实确认用量</dt><dd>{seeds(view.known_subtotal_seeds)}</dd></>}
    {ready&&view.stock_seeds!==null&&<><dt>共享仓可用量</dt><dd>{seeds(view.stock_seeds)}</dd><dt>当前缺口</dt><dd>{seeds(view.current_gap_seeds!)}</dd></>}
    {comparing&&preview.all_candidate_gap_seeds!==null&&<><dt>全部采用的候选缺口</dt><dd>{seeds(preview.all_candidate_gap_seeds)}</dd></>}
    {comparing&&preview.only_this_field_gap_seeds!==null&&<><dt>仅本田采用后的候选缺口</dt><dd>{seeds(preview.only_this_field_gap_seeds)}</dd></>}
   </dl>}
- {valid&&(view.may_register_initial||view.may_save_candidate)&&<fieldset disabled={busy}>
+ {farmGap&&<p>按同一生产季、同一批次的当前计划用量对比，不再扣一次预留，不代表实际消耗。</p>}
+ {valid&&!farmGap&&(view.may_register_initial||view.may_save_candidate)&&<fieldset disabled={busy}>
     <legend>登记本田的测试播种用量</legend><label>需用种子（粒）<input inputMode="numeric" value={enteredSeeds} onChange={e=>setEnteredSeeds(e.target.value)}/></label>
     {view.may_register_initial&&view.candidate_source==="SCIENCE"&&<button type="button" className="customerButton" onClick={()=>void recordEntered("initial",true)}>以科学用量建立本田初始确认</button>}
     {view.may_register_initial&&<button type="button" className="customerButton" onClick={()=>void recordEntered("initial")}>确认本田初始播种用量</button>}
     {view.may_save_candidate&&<button type="button" className="customerButton" onClick={()=>void recordEntered("candidate")}>保存本田候选用量</button>}
   </fieldset>}
-  {view?.may_compare!==false&&<button type="button" className="customerButton" disabled={busy||!ready} onClick={()=>void run(false)}>比较方案</button>}
+  {!farmGap&&view?.may_compare!==false&&<button type="button" className="customerButton" disabled={busy||!ready} onClick={()=>void run(false)}>比较方案</button>}
   {comparing&&preview.comparison_id&&<button type="button" className="customerButton gxPrimaryAction" disabled={busy} onClick={()=>void run(true)}>仅采用本田方案</button>}
   {valid&&history.length>0&&<details><summary>本田的确认历史</summary><ul>{history.map(h=><li key={h.fact_id}>{seeds(h.required_seeds)} · {new Date(h.adopted_at).toLocaleString("zh-CN")}{ready&&h.stock_basis&&<p>确认时共享仓净量：{seeds(h.stock_basis.net_available_seeds)}（{h.stock_basis.warehouse_id} · {h.stock_basis.lot_id}；不是当前库存）</p>}{h.science_explanation&&<details><summary>查看本次确认的依据</summary><FarmSowingExplanationView value={h.science_explanation} required={h.required_seeds}/></details>}</li>)}</ul></details>}
   </section></ProductSectionCard>;

@@ -59,7 +59,7 @@ for(const scientific of (native?[false]:[false,true]))test('TEST_ONLY from empty
  let sourceGeneration=1, stockVersionProbe=0;
  const vouchers=new Map();let voucherEnabled=false,postEnabled=false,revokeOnThirdReceiptRead=0;
  const config={mode:'TEST_ONLY',workspace_name:name,farm_id:'test-farm',anchor:A,second:B,
-  resolveAdditionalSeedParticipants:(a,batch)=>customerAdditionalSeedParticipants(read(),profile,a,batch),
+  resolveAdditionalSeedParticipants:(a,batch,purpose)=>customerAdditionalSeedParticipants(read(),profile,a,batch,Date.now,purpose),
   resolveAdditionalSeedConsumption:(a,voucher)=>customerAdditionalSeedConsumption(read(),profile,a,voucher),
   async resolveTrustedUsageVoucher(_a,ref){
    if(ref.id==='third-rollback'&&revokeOnThirdReceiptRead>0&&--revokeOnThirdReceiptRead===0)
@@ -381,6 +381,15 @@ for(const scientific of (native?[false]:[false,true]))test('TEST_ONLY from empty
   assert.deepEqual(al.eligible_additional_fields,[{...unknownThird,confirmed_required_seeds:330000,may_move:true}]);
   assert.deepEqual(al.farm_plan_gap,{field_count:3,season_start_date:'2041-04-01',season_end_date:'2041-10-31',crop:'CORN',
    confirmed_required_seeds:3055000,net_available_seeds:750000,gap_seeds:2305000});
+  moveEnabled=false;
+  const managerGap=(await req('GET',a)).item.view;
+  assert.equal(managerGap.farm_plan_gap.gap_seeds,2305000);
+  assert.equal(managerGap.farm_plan_gap.field_count,3);
+  assert.equal(managerGap.current_gap_seeds,null);
+  assert.equal(managerGap.may_compare,false);
+  assert.equal((await req('GET',setup)).item.allocation,null,'read does not grant allocation controls');
+  stockRead=false;assert.equal((await req('GET',a)).item.view.farm_plan_gap,undefined);
+  stockRead=true;moveEnabled=true;
   const bumped={...stockArgs,expected_revision:al.revision,farm_revision:readOnly,net_available_seeds:1250000};
   await req('POST',setup+'/stock',bumped);
   al=await readAllocation();
@@ -442,6 +451,7 @@ for(const scientific of (native?[false]:[false,true]))test('TEST_ONLY from empty
   al=await readAllocation();assert.equal(al.allocation_scope,'EXISTING_COMMITMENTS_ONLY');
   assert.equal(al.unallocated,120000);assert.equal(al.net,1220000);assert.equal(al.last_movement,null);assert.equal(al.farm_plan_gap,null);
   assert.deepEqual(al.eligible_additional_fields,[]);
+  assert.equal((await req('GET',a)).item.view.farm_plan_gap,undefined);
   await req('POST',route,move(al,'UNALLOCATED','SECOND',1),409);
   await req('POST',route,move(al,extraPos,'UNALLOCATED',1),409);
   assert.equal((await readAllocation()).revision,alreadyHeld);

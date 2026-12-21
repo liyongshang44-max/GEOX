@@ -83,7 +83,7 @@ const exists=async(fid=field)=>{const r=await pool.query('SELECT field_id FROM p
 const setupSection=customer&&readPolicy().r2_independent_farm_setup;
 const setupConfig=setupSection?{
  mode:'TEST_ONLY',workspace_name:'GEOX Independent Test Farm',farm_id:readPolicy().r2_farm_scope.farm_id,anchor:customer.field_id,second:customer.second_field_id,
- resolveAdditionalSeedParticipants(a,key){return customerAdditionalSeedParticipants(readPolicy(),customer,a,key);},
+ resolveAdditionalSeedParticipants(a,key,purpose){return customerAdditionalSeedParticipants(readPolicy(),customer,a,key,Date.now,purpose);},
  // No trusted receipt source is configured in this composition; this is a
  // scope check only and does not mount the stock-consumption route by itself.
  resolveAdditionalSeedConsumption(a,voucher){

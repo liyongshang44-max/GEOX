@@ -298,13 +298,13 @@ function liveAdditionalFieldRows(p,profile,now){
  return (p.r2_additional_field_reads??[]).filter(x=>x.status==='ACTIVE'&&now<Date.parse(x.valid_until)&&profile.additional_field_ids?.includes(x.field_id));
 }
 // A field's directory entry or plan permission is not permission to use a batch.
-export function customerAdditionalSeedParticipants(p,profile,a,key,clock=Date.now){
+export function customerAdditionalSeedParticipants(p,profile,a,key,clock=Date.now,purpose='ALLOCATION'){
  const now=clock(),fresh=customerWorkspaceProfile(p,profile.subject),setup=p.r2_independent_farm_setup;
  if(a?.action!=='READ_FIELD_GEOMETRY'||a.field_id!==profile.field_id||a.actor_id!=='fdw_'+profile.subject||
     !Object.entries(profile.scope).every(([k,v])=>a[k]===v)||
     !Number.isFinite(a.valid_until_ms)||a.valid_until_ms<=now||
     a.grant_source_ref?.version!==String(p.revision)+':'+hash(JSON.stringify(p))||
-    !setup?.actions.includes('READ_SHARED_SEED_STOCK')||!setup.actions.includes('MOVE_SHARED_SEED_STOCK'))return [];
+    !setup?.actions.includes('READ_SHARED_SEED_STOCK')||!['ALLOCATION','PLAN_GAP'].includes(purpose)||purpose==='ALLOCATION'&&!setup.actions.includes('MOVE_SHARED_SEED_STOCK'))return [];
  return liveAdditionalFieldRows(p,fresh,now).filter(r=>profile.additional_seed_participant_ids?.includes(r.field_id)&&
    r.stock_participation?.status==='ACTIVE'&&Date.parse(r.stock_participation.valid_until)>now&&
    r.stock_participation.warehouse_id===key.warehouse_id&&r.stock_participation.lot_id===key.lot_id).map(r=>({
