@@ -28,8 +28,8 @@ function runFixture(t){
  const origin='https://auth.fdw.localhost:18443', prefix=${JSON.stringify(prefix)}, token=${JSON.stringify(token)}, user=${JSON.stringify(user)}, gr=${JSON.stringify(gr)};
  const id=${JSON.stringify(subject)},gid=${JSON.stringify(group)},username=${JSON.stringify(username)},groupName='fdw-customer-'+id;
  const {OPEN_TEST_MODE:mode,OPEN_TEST_EVENTS:events,OPEN_TEST_RECEIPT:receipt}=process.env;
- let enabled=mode!=='disabled'&&mode!=='open'&&mode!=='unknown-activation'&&mode!=='wrong-location';
- let joined=!['open','unknown-activation','wrong-location'].includes(mode);
+ let enabled=!['disabled','open','unknown-activation','wrong-location','unknown-membership','before-group'].includes(mode);
+ let joined=!['open','unknown-activation','wrong-location','unknown-membership','before-group'].includes(mode);
  const member={id:gid,path:'/'+groupName};
  const h=(status,headers)=>new Response(null,{status,headers});
  globalThis.fetch=async(url,options)=>{
@@ -45,10 +45,10 @@ function runFixture(t){
    return h(201,{location:origin+prefix+(mode==='wrong-location'?'/groups/'+id:user)});
   }
   if(path===prefix+user&&method==='GET')return Response.json({id,username,enabled});
-  if(path===prefix+'/groups'&&method==='GET')return Response.json([]);
+  if(path===prefix+'/groups'&&method==='GET'){if(mode==='before-group')throw Error('groups temporarily unavailable');return Response.json([]);}
   if(path===prefix+'/groups'&&method==='POST')return h(201,{location:origin+prefix+gr});
   if(path===prefix+gr&&method==='GET')return Response.json(member);
-  if(path===prefix+user+gr&&method==='PUT'){joined=true;return h(204);}
+  if(path===prefix+user+gr&&method==='PUT'){joined=true;if(mode==='unknown-membership')throw Error('membership response lost');return h(204);}
   if(path===prefix+user+'/groups'&&method==='GET')return Response.json(mode==='membership-drift'?[member,{id:'different'}]:joined?[member]:[]);
   if(path===prefix+user&&method==='PUT'){
    assert.equal(joined,true);assert.equal(JSON.parse(readFileSync(receipt,'utf8')).status,'CONFIG_PREPARED_USER_DISABLED');
@@ -111,4 +111,35 @@ test('does not proceed when creation returns another resource type or lacks a pr
  assert.deepEqual(opened.events,[reads[0],request('GET',prefix+'/users'),request('POST',prefix+'/users')]);
  const r=f.invoke('--verify-open','enabled');
  assert.equal(r.status,1);assert.match(r.stderr,/CUSTOMER_PREPARED_ATTEMPT_REQUIRED/);assert.deepEqual(r.events,[reads[0]]);
+});
+
+test('early interrupted opening reads only the exact disabled subject and cannot activate it',t=>{
+ const f=runFixture(t),attempt=f.invoke('--open','before-group');
+ assert.equal(attempt.status,2,attempt.stderr);
+ assert.equal(JSON.parse(attempt.stderr).last_confirmed_status,'DISABLED_USER_CREATED');
+ const before=f.snapshot(),r=f.invoke('--verify-open','before-group');
+ assert.equal(r.status,2,r.stderr);
+ const result=JSON.parse(r.stdout);
+ assert.equal(result.status,'ACCOUNT_DISABLED_PREPARATION_INCOMPLETE');
+ assert.equal(result.configuration_verified,false);
+ assert.equal(result.actual_identity_and_membership_verified,false);
+ assert.deepEqual(r.events,[reads[0],reads[1],reads[3]]);assert.deepEqual(f.snapshot(),before);
+ const mismatch=f.invoke('--verify-open','before-group',{ref:'mismatched'});
+ assert.equal(mismatch.status,1);assert.deepEqual(mismatch.events,[reads[0]]);
+ const unexpectedlyEnabled=f.invoke('--verify-open','enabled');
+ assert.equal(unexpectedlyEnabled.status,1);assert.match(unexpectedlyEnabled.stderr,/CUSTOMER_DISABLED_USER_READBACK_INVALID/);
+ assert.deepEqual(unexpectedlyEnabled.events,reads.slice(0,2));assert.deepEqual(f.snapshot(),before);
+});
+test('lost membership response reconciles an existing link but leaves partial opening on hold',t=>{
+ const f=runFixture(t),attempt=f.invoke('--open','unknown-membership');
+ assert.equal(attempt.status,2,attempt.stderr);
+ assert.equal(JSON.parse(attempt.stderr).last_confirmed_status,'GROUP_CREATED');
+ const before=f.snapshot(),r=f.invoke('--verify-open','disabled');
+ assert.equal(r.status,2,r.stderr);
+ const result=JSON.parse(r.stdout);
+ assert.equal(result.status,'ACCOUNT_DISABLED_PREPARATION_INCOMPLETE');
+ assert.equal(result.actual_identity_and_membership_verified,true);
+ assert.equal(result.configuration_verified,false);
+ assert.deepEqual(r.events,[reads[0],reads[1],reads[3],reads[2]]);
+ assert.deepEqual(f.snapshot(),before);
 });

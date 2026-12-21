@@ -25,6 +25,11 @@ credentials. The customer temporary password is not needed for readback.
   its dedicated group membership and prepared config match the approval.
 - `ACCOUNT_DISABLED_MEMBERSHIP_AND_CONFIG_VERIFIED`: the same checks passed, but
   the account is still disabled. Readback will not enable it.
+- `ACCOUNT_DISABLED_PREPARATION_INCOMPLETE` (exit 2): the new journal
+  pins the exact disabled account and original approval, but opening never
+  reached a verified prepared config. Readback can identify an existing
+  dedicated group link without making or activating one. Keep the attempt
+  on hold; the administrator must reconcile the existing attempt.
 - On missing, mismatched, revoked or expired evidence, stop and have the
   existing administrator reconcile the attempt. Do not rerun opening under
   a different username to work around an uncertain result.

@@ -65,17 +65,42 @@ if(!open&&!verify){
   // adopt another account found by username after a partially completed open.
   const receipt=readJson(receiptPath),last=receipt.status==='HOLD_READ_BACK_EXISTING_ATTEMPT'?receipt.last_confirmed_status:receipt.status;
   if(receipt.test_only!==true||receipt.production_hold!==true||receipt.username!==identity||receipt.farm_name!==farmName||
-    !uuid.test(receipt.subject??'')||receipt.subject===original.subject||!uuid.test(receipt.group_id??'')||
-    !['CONFIG_PREPARED_USER_DISABLED','ACCOUNT_AND_MEMBERSHIP_OPENED_CONFIG_PREPARED'].includes(last))throw Error('CUSTOMER_PREPARED_ATTEMPT_REQUIRED');
+    !uuid.test(receipt.subject??'')||receipt.subject===original.subject)throw Error('CUSTOMER_PREPARED_ATTEMPT_REQUIRED');
+  const beforeConfig=['DISABLED_USER_CREATED','GROUP_CREATED','MEMBERSHIP_VERIFIED'];
+  if(beforeConfig.includes(last)){
+   // No complete config to compare yet. Only a journal with the exact
+   // matching approval can establish the known disabled subject.
+   if(receipt.approval_ref!==approvalRef||receipt.expires_at!==expiresAt||
+     (last==='DISABLED_USER_CREATED'?receipt.group_id!==null:!uuid.test(receipt.group_id??'')))throw Error('CUSTOMER_PREPARED_ATTEMPT_REQUIRED');
+   const profile=validate(receipt.subject).profile,path='/users/'+receipt.subject,user=await json(path);
+   if(user.id!==receipt.subject||user.username!==identity||user.enabled!==false)throw Error('CUSTOMER_DISABLED_USER_READBACK_INVALID');
+   const memberships=await json(path+'/groups');
+   let linked=false;
+   if(!Array.isArray(memberships))throw Error('CUSTOMER_MEMBERSHIP_READBACK_INVALID');
+   if(receipt.group_id){
+    const group=await json('/groups/'+receipt.group_id);
+    if(group.id!==receipt.group_id||group.path!==profile.requiredGroup)throw Error('CUSTOMER_GROUP_READBACK_INVALID');
+    linked=memberships.length===1&&memberships[0].id===receipt.group_id&&memberships[0].path===profile.requiredGroup;
+   }
+   if(!linked&&(memberships.length||last==='MEMBERSHIP_VERIFIED'))throw Error('CUSTOMER_MEMBERSHIP_READBACK_INVALID');
+   // A matching account is not approval to complete configuration or to
+   // activate it. Report HOLD even if both files happened to be written.
+   console.log(JSON.stringify({status:'ACCOUNT_DISABLED_PREPARATION_INCOMPLETE',last_confirmed_status:last,account_enabled:false,
+    actual_identity_and_membership_verified:linked,configuration_verified:false,test_only:true,production_hold:true,service_started:false,database_written:false}));
+   process.exitCode=2;
+  }else{
+   if(!uuid.test(receipt.group_id??'')||
+     !['CONFIG_PREPARED_USER_DISABLED','ACCOUNT_AND_MEMBERSHIP_OPENED_CONFIG_PREPARED'].includes(last))throw Error('CUSTOMER_PREPARED_ATTEMPT_REQUIRED');
   const enabled=await verifyOpening(receipt,assertPreparedConfig(receipt.subject));
   assertPreparedConfig(receipt.subject);
   console.log(JSON.stringify({status:enabled?'ACCOUNT_ENABLED_MEMBERSHIP_AND_CONFIG_VERIFIED':'ACCOUNT_DISABLED_MEMBERSHIP_AND_CONFIG_VERIFIED',
    test_only:true,production_hold:true,account_enabled:enabled,actual_identity_and_membership_verified:true,service_started:false,database_written:false}));
+  }
  }else{
   const matches=await json('/users?exact=true&username='+encodeURIComponent(identity));
   if(!Array.isArray(matches)||matches.length)throw Error('CUSTOMER_USERNAME_ALREADY_EXISTS_OR_UNKNOWN');
   mkdirSync(out);
-  const receipt={status:'OPENING_STARTED',test_only:true,production_hold:true,username:identity,farm_name:farmName,subject:null,group_id:null,actual_identity_and_membership_verified:false,service_started:false,database_written:false};
+  const receipt={status:'OPENING_STARTED',test_only:true,production_hold:true,username:identity,farm_name:farmName,approval_ref:approvalRef,expires_at:expiresAt,subject:null,group_id:null,actual_identity_and_membership_verified:false,service_started:false,database_written:false};
   const save=()=>{
    const stage=join(out,'.opening-'+randomUUID()+'.tmp');
    try{writeFileSync(stage,JSON.stringify(receipt,null,2)+'\n',{flag:'wx',mode:0o600});renameSync(stage,receiptPath);}
