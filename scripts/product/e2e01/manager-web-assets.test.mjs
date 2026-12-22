@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtempSync,mkdirSync,writeFileSync,rmSync,symlinkSync,readdirSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {execFileSync} from 'node:child_process';
 import {readManagerWebAssets,managerWebSourceIdentity,writeManagerWebBuildReceipt,verifyManagerWebBuild} from './manager-web-assets.mjs';
 
@@ -93,4 +94,11 @@ test('refuses to stamp output if the source changed during build',t=>{
  const {dir,dist,source}=sourceFixture(t);
  const before=managerWebSourceIdentity(dir);writeFileSync(source,'changed');
  assert.throws(()=>writeManagerWebBuildReceipt(dir,dist,'r2-decide',before),/WEB_BUILD_SOURCE_CHANGED_DURING_BUILD/);
+});
+
+test('candidate gateway staging rejects missing customer configuration before any filesystem write',t=>{
+ const {dir}=fixture(t), before=readdirSync(dir);
+ const script=new URL('./prepare-gateway.mjs',import.meta.url);
+ assert.throws(()=>execFileSync(process.execPath,[fileURLToPath(script),dir,'--r2-decide','--candidate-copy'],{stdio:'pipe'}),/CUSTOMER_CANDIDATE_COPY_REQUIRES_EXACT_CUSTOMER/);
+ assert.deepEqual(readdirSync(dir),before);
 });

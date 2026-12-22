@@ -196,3 +196,24 @@ creation. Close the local process when finished. This is not a public
 registration service, a new role, a new grant mechanism, or production
 customer deployment. The existing opening receipt and client first-login
 process remain the source of truth.
+
+### Stage the next customer gateway without replacing the current one (TEST_ONLY)
+
+For an already opened, explicitly authorized customer, use the existing
+`prepare-gateway.mjs` from a clean checkout of the exact candidate with its
+verified R2 UI receipt:
+
+```text
+node scripts/product/e2e01/prepare-gateway.mjs <existing-fdw-kit> --r2-decide --customer-config=<existing-approved-config.json> --candidate-copy
+```
+
+This stages `oidc-session-gateway-<customer-field-id>-<full-source-head>.mjs`
+inside the existing kit. It derives from the original pinned FDW source,
+not an old customer gateway. It preserves the existing customer route,
+identity and permission checks and refuses an existing output. Use the same
+command with `--verify-existing` for byte-exact readback. The old gateway,
+configuration, original source and old worktree remain untouched for the
+existing rollback approach. Do not move a staged gateway between worktrees:
+its asset and contract paths bind the candidate checkout. This command
+neither starts nor stops services; actual target deployment requires the
+current approved runtime, existing backup and Owner-authorized cutover.
