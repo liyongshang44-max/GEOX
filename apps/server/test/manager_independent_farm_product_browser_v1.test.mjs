@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import Fastify from 'fastify';
 import {pathToFileURL} from 'node:url';
 import {registerManagerPilotModuleV1} from '../src/modules/product/registerManagerPilotModuleV1.ts';
-import {issuer,hash,customerWorkspaceProfile,customerWorkspaceDirectory,customerAdditionalSeedParticipants,customerWorkspaceLiveRoute,customerWorkspaceStructuralRoute,customerHistoricalProductionAllowed} from '../../../scripts/product/e2e01/contract.mjs';
+import {issuer,hash,customerWorkspaceProfile,customerWorkspaceDirectory,customerAdditionalSeedParticipants,customerWorkspaceLiveRoute,customerWorkspaceStructuralRoute,customerHistoricalProductionAllowed,customerActiveSeasonIntakeCurrent} from '../../../scripts/product/e2e01/contract.mjs';
 import {createManagerProgramV1} from '../src/domain/program/manager_field_program_v1.ts';
 import {recordSowingAdoptionV1} from '../src/domain/program/manager_sowing_adoption_v1.ts';
 import {registerManagerIndependentFarmSetupV1,independentFarmSetupReaderV1} from '../src/routes/manager_independent_farm_setup_v1.ts';
@@ -24,6 +24,11 @@ import {multiFieldSatelliteFixture} from './manager_multifield_s2_fixture.mjs';
 import {openDisposableRecoveryV1} from './manager_disposable_postgres_recovery_fixture.mjs';
 import {verifyOriginalPlanAnnualJourney,seasonExecutionFixtureSchema} from './manager_original_plan_annual_journey_fixture.mjs';
 const acceptance=process.env.GEOX_TEST_FARM_ACCEPTANCE;
+// Optional test-only handoff from the existing administrator opening tool.
+// The disposable realm issues its real subject; do not substitute a fixture
+// UUID or synthesize a Customer group when this handoff is selected.
+const openedConfigPath=process.env.GEOX_TEST_OPENED_CUSTOMER_CONFIG;
+if(openedConfigPath&&(acceptance!=='midseason-intake'||process.env.GEOX_TEST_OIDC_URL!==issuer||process.env.GEOX_TEST_FARM_SHARED_WATER==='1'||process.env.GEOX_TEST_FARM_RECOVERY_PG_BIN))throw Error('Opened customer requires isolated native identity intake');
 const sharedWater=process.env.GEOX_TEST_FARM_SHARED_WATER==='1';
 if(sharedWater&&(acceptance!=='midseason-intake'||process.env.GEOX_TEST_FARM_RECOVERY_PG_BIN||process.env.GEOX_TEST_OIDC_URL))throw Error('Shared water requires the isolated active-season fixture');
 if(acceptance&&!['midseason','midseason-intake','no-device'].includes(acceptance))throw Error('Unknown farm acceptance scenario');
@@ -79,20 +84,35 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
   const previous=turn;let release;turn=new Promise(ok=>{release=ok;});await previous;
   return {query,release};
  }};
- const subject='bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb',expires=new Date(Date.now()+((continuous||recoveryBin)?30*86400000:3600000)).toISOString();
+ const openedConfig=openedConfigPath?JSON.parse(await readFile(openedConfigPath,'utf8')):null;
+ const openedPolicy=openedConfig?JSON.parse(await readFile(openedConfig.ownerPolicy,'utf8')):null;
+ const openedReceipt=openedConfig?JSON.parse(await readFile(join(resolve(openedConfigPath,'..'),'OPENING.json'),'utf8')):null;
+ const subject=openedConfig?.subject??'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb',expires=openedPolicy?.expires_at??new Date(Date.now()+((continuous||recoveryBin)?30*86400000:3600000)).toISOString();
  const testActions=['READ_FIELD_GEOMETRY','READ_FIELD_PROGRAM','WRITE_FIELD_PROGRAM','CREATE_PLANNED_SEASON'];
  const scienceActions=['READ_DECISION_BASIS','CAPTURE_DECISION_BASIS','READ_PRODUCTION_INPUTS','WRITE_PRODUCTION_INPUTS'];
  if(scientific||acceptance)testActions.push(...scienceActions,'UPDATE_FIELD');
  if(continuous||acceptance)testActions.push('READ_FIELD_WORK_RECORD','WRITE_FIELD_WORK_RECORD');
  if(sharedWater)testActions.push('READ_SHARED_RESOURCES','WRITE_SHARED_RESOURCES');
- const name='GEOX Independent Test Farm';
- const p={schema:'geox.local-owner-customer-workspace.v1',decision:'AUTHORIZE_INDEPENDENT_CUSTOMER_TEST_ONLY',
+ const name=openedPolicy?.farm_name??'GEOX Independent Test Farm';
+ const p=openedPolicy??{schema:'geox.local-owner-customer-workspace.v1',decision:'AUTHORIZE_INDEPENDENT_CUSTOMER_TEST_ONLY',
   subject,farm_name:name,revision:1,status:'ACTIVE',create_status:'ACTIVE',field_grants:testActions,approval_ref:'farm-owner',expires_at:expires};
+ if(openedConfig){
+  assert.equal(openedConfig.customerWorkspace,'TEST_ONLY');assert.equal(openedConfig.r2DecisionWorkbench,'TEST_ONLY');
+  // Local disposable opening cannot be pointed at an Owner deployment config.
+  for(const k of ['pgContainerId','migrationSubject','migrationSource','migrationPhysical'])assert.equal(openedConfig[k],'ISOLATED_NOT_STARTED');
+  assert.equal(openedPolicy.approval_ref,'test-only-opening');
+  assert.equal(openedReceipt.status,'ACCOUNT_AND_MEMBERSHIP_OPENED_CONFIG_PREPARED');
+  assert.equal(openedReceipt.subject,subject);assert.equal(openedReceipt.actual_identity_and_membership_verified,true);
+  assert.equal(openedReceipt.required_keycloak_group,customerWorkspaceProfile(p,subject).requiredGroup);
+  assert.equal(openedReceipt.test_only,true);assert.equal(openedReceipt.production_hold,true);
+  assert.equal(openedReceipt.username,'geox-customer-d2-intake');
+  assert.deepEqual([...p.field_grants].sort(),[...testActions].sort());
+ }
  const A=customerWorkspaceProfile(p,subject).field_id;
  const B='field_customer_'+hash('geox.customer.secondary.v1|'+A.slice('field_customer_'.length)).slice(0,32);
  const keeper=['READ_SETUP','CONFIRM_FARM_DIRECTORY','REGISTER_SHARED_STOCK','READ_SHARED_SEED_STOCK',...(allocationScenario?['MOVE_SHARED_SEED_STOCK']:[])];
  const thirdField='field_customer_'+'d'.repeat(32);
- const policy={...p,r2_farm_scope:{farm_id:'test-farm',revision:1,status:'ACTIVE',approval_ref:'farm-binding',
+ const policy=openedConfig?p:{...p,r2_farm_scope:{farm_id:'test-farm',revision:1,status:'ACTIVE',approval_ref:'farm-binding',
   valid_until:expires,field_ids:[A,B],second_access:{status:'ACTIVE',actions:[...testActions.slice(0,2),...(scientific?[...scienceActions,'UPDATE_FIELD']:[])],approval_ref:'reserved-B',valid_until:expires}},
   r2_independent_farm_setup:{mode:'TEST_ONLY',status:'ACTIVE',approval_ref:'farm-setup-test',valid_until:expires,actions:keeper}};
  if(allocationScenario)policy.r2_additional_field_reads=[{
@@ -106,9 +126,16 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
  let preparing=true,allowActiveIntake=acceptance==='midseason-intake';
  let sourceGeneration=1;
  const providerURL=process.env.GEOX_TEST_OIDC_URL;
- if(providerURL&&providerURL!=='http://127.0.0.1:15488/realms/geox-test-farm')throw Error('Isolated local OIDC only');
+ if(providerURL&&providerURL!=='http://127.0.0.1:15488/realms/geox-test-farm'&&!(openedConfig&&providerURL===issuer))throw Error('Isolated local OIDC only');
  const oidc=providerURL?await import(pathToFileURL(process.env.GEOX_TEST_OIDC_MODULE).href):null;
- const openid=oidc?await oidc.discovery(new URL(providerURL),'geox-manager-fixture',undefined,undefined,{execute:[oidc.allowInsecureRequests]}):null;
+ const openid=oidc?await oidc.discovery(new URL(providerURL),'geox-manager-fixture',undefined,undefined,openedConfig?undefined:{execute:[oidc.allowInsecureRequests]}):null;
+ const checkIdentity=async token=>{
+  const actual=await oidc.fetchUserInfo(openid,token,subject);
+  assert.equal(actual.sub,subject);
+  assert.equal(actual.preferred_username,openedReceipt?.username??'geox-farm-manager-test');
+  if(openedConfig)assert.deepEqual(actual.groups,[profile.requiredGroup]);
+  return actual;
+ };
  let issuedBearer=null,pendingAuth=null,address;
  const sessionOf=req=>req.headers.cookie?.split('; ').find(c=>c.startsWith('geox_test='))?.slice('geox_test='.length);
  const hasSession=req=>openid?sessionOf(req)===session&&!!issuedBearer:sessions.has(sessionOf(req));
@@ -180,8 +207,7 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
   if(!openid||!pendingAuth)return rep.code(400).send();
   const flow=pendingAuth;pendingAuth=null;
   const tokens=await oidc.authorizationCodeGrant(openid,new URL(req.raw.url,address),{expectedState:flow.state,expectedNonce:flow.nonce,pkceCodeVerifier:flow.verifier});
-  const actual=await oidc.fetchUserInfo(openid,tokens.access_token,subject);
-  assert.equal(actual.preferred_username,'geox-farm-manager-test');
+  await checkIdentity(tokens.access_token);
   issuedBearer=tokens.access_token;session=randomUUID();return setSession(rep).redirect('/manager/decisions');
  });
  app.post('/auth/logout',async(req,rep)=>{
@@ -195,10 +221,10 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
  const s2=multiSatellite?multiFieldSatelliteFixture({pool,profile,subject,policy,authority:()=>auth,readRelation:()=>store.relation(profile.scope)}):null;
  auth=registerManagerPilotModuleV1(app,pool,{clock:()=>Date.now(),
   issuer,canonicalTenantRef:profile.tenantRef,customerWorkspaceName:name,r2DecisionWorkbench:'TEST_ONLY',
-  ...(acceptance==='midseason-intake'?{r2ActiveSeasonIntakeAllowed:a=>allowActiveIntake&&a.actor_id==='fdw_'+subject&&a.field_id===A}:{}),
+  ...(acceptance==='midseason-intake'?{r2ActiveSeasonIntakeAllowed:a=>allowActiveIntake&&(openedConfig?customerActiveSeasonIntakeCurrent(policy,profile,a):a.actor_id==='fdw_'+subject&&a.field_id===A)}:{}),
   ...(continuous||acceptance?{r2PassiveFieldWork:'TEST_ONLY'}:{}),
   identity:{kind:'FORMAL_PROVIDER_NEUTRAL_IDENTITY',async verify(token){
-   if(openid){assert.equal(token,issuedBearer);assert.equal((await oidc.fetchUserInfo(openid,token,subject)).sub,subject);}
+   if(openid){assert.equal(token,issuedBearer);await checkIdentity(token);}
    else assert(sessions.has(token));
    return token;
   },authorize(token){
@@ -223,7 +249,7 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
    const own=input.assertion.subject;
    return x&&{...x,subject:own,grants:x.grants.filter(g=>g.field_id===A).map(g=>({...g,subject:own,actor_id:'fdw_'+own,source_ref:{...g.source_ref,id:'fixture-setup-'+own}}))};
   },
-  independentFarmSetup:config,farmSowing:broker,
+  ...(openedConfig?{}:{independentFarmSetup:config,farmSowing:broker}),
   ...(wx?{r2FieldWeather:wx.weather}:{}),
   ...(recoveryBin||intakeScience?{r2BasisSources:{select:()=>null,historicalProductionAllowed:(a,season)=>customerHistoricalProductionAllowed(policy,a,season,subject),...(intakeScience?{readProductionScienceInputs:intakeScience}:{})}}:{}),
   ...(scientific?{r2BasisSources:science?{...science.sources,
@@ -267,12 +293,34 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
  const open=async label=>{if(await action('返回农场').count())await action('返回农场').click();
   await home.getByRole('button',{name:new RegExp(label)}).click();
  };
+ let firstOpenedLogin=!!openedConfig;
  const login=async()=>{
   await page.getByRole('link',{name:'经理登录'}).click();
   if(openid){
-   await page.locator('#username').fill('geox-farm-manager-test');
-   await page.locator('#password').fill(process.env.GEOX_TEST_OIDC_PASSWORD);
+   if(openedConfig)await page.waitForURL(u=>u.origin===new URL(issuer).origin);
+   if(openedConfig&&!firstOpenedLogin){
+    await page.locator('#password').waitFor();
+    const username=page.locator('#username');
+    if(await username.isVisible()){if(await username.isEditable())await username.fill(openedReceipt.username);else assert.equal(await username.inputValue(),openedReceipt.username);}
+    else await page.getByText(openedReceipt.username,{exact:true}).first().waitFor();
+   }else await page.locator('#username').fill(openedReceipt?.username??'geox-farm-manager-test');
+   await page.locator('#password').fill(firstOpenedLogin?process.env.GEOX_TEST_OIDC_TEMP_PASSWORD:process.env.GEOX_TEST_OIDC_PASSWORD);
    await page.locator('#kc-login').click();
+   if(firstOpenedLogin){
+    await page.locator('#password-new').fill(process.env.GEOX_TEST_OIDC_PASSWORD);
+    await page.locator('#password-confirm').fill(process.env.GEOX_TEST_OIDC_PASSWORD);
+    await page.locator('form').filter({has:page.locator('#password-new')}).getByRole('button',{name:'Submit',exact:true}).click();
+    await page.waitForURL(u=>u.href===address+'/manager/decisions'||u.origin===new URL(issuer).origin&&u.searchParams.get('execution')==='VERIFY_PROFILE');
+    if(new URL(page.url()).searchParams.get('execution')==='VERIFY_PROFILE'){
+     // Keycloak can require first-use profile completion for an admin-opened
+     // account. Enter only disposable test profile data on the real IdP form.
+     await page.locator('#firstName').fill('TEST_ONLY');
+     await page.locator('#lastName').fill('Manager');
+     await page.locator('#email').fill('geox-d2-fixture@example.invalid');
+     await page.locator('form').filter({has:page.locator('#email')}).getByRole('button',{name:'Submit',exact:true}).click();
+    }
+    firstOpenedLogin=false;
+   }
    await page.waitForURL(address+'/manager/decisions');
   }
  };
@@ -315,7 +363,8 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
   await expect(rect('田块档案').getByLabel('选择边界文件',{exact:true})).toBeVisible();
   await page.getByRole('navigation',{name:'计划工作台分区'}).getByRole('button',{name:'总览',exact:true}).click();
  }else await open('TEST_ONLY 田块 A');
- await expect(setupUI).toBeVisible({timeout:10000}).catch(async e=>{console.log('BODY',await page.locator('body').innerText());throw e;});
+ if(openedConfig)await expect(setupUI).toHaveCount(0);
+ else await expect(setupUI).toBeVisible({timeout:10000}).catch(async e=>{console.log('BODY',await page.locator('body').innerText());throw e;});
  if(!acceptance){
  await setupUI.getByLabel('第二块田名称').fill('TEST_ONLY 田块 B');
  await action('登记第二块田').click();
@@ -672,6 +721,12 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
   await inspection;
   await expect(rect('田块独立日常工作').getByText('TEST_ONLY 人工巡田',{exact:true})).toBeVisible();
   const logoutAck=apiResponse('POST','/auth/logout');await action('退出登录').click();await logoutAck;
+  if(openedConfig){
+   assert.equal(await page.evaluate(async()=> (await fetch('/api/session')).status),401);
+   // A genuinely fresh browser session verifies the new permanent password;
+   // do not reuse the IdP cookie or the earlier access token.
+   await browserContext.clearCookies();
+  }
   await login();await open('TEST_ONLY 田块 A');await action('继续此计划').click();
   await planTab();
   await expect(page.getByLabel('已有经营计划')).toHaveValue(plan.payload.program_id);
@@ -803,6 +858,7 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
    console.log('TEST_ONLY_DISPOSABLE_PG_17_12_COLD_RESTORE_BROWSER_READBACK=PASS; facts='+before.length+'; seasons='+seasonsBefore.length+'; revocation=403');
   }
   if(wx)console.log('TEST_ONLY_NO_DEVICE_FIRST_BOUNDARY_TWO_WEATHER_REFRESHES_WITHDRAWAL_RELOGIN=PASS; synthetic_provider_calls='+wx.count());
+  if(openedConfig)console.log('TEST_ONLY_OPENED_CUSTOMER_NATIVE_KEYCLOAK_FIRST_PASSWORD_CHANGE_GROUP_USERINFO_AND_RELOGIN=PASS');
   console.log('TEST_ONLY_PASS='+acceptance+';same_plan_irrigation_not_evaluated;manual_inspection_relogin;no_sowing_write');
   return;
  }

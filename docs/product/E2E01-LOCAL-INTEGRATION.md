@@ -97,3 +97,24 @@ with both grants rechecked, no automatic execution authority and the
 reported growth stage marked as a manager declaration. A farm name is a
 display label rather than an authorization; the same original approval,
 scope and explicit TEST_ONLY profile validation apply to every named farm.
+
+### Disposable opened-customer browser handoff (TEST_ONLY)
+
+The optional `scripts/product/e2e01/run-opened-customer-isolated.sh` reuses
+the administrator opening tool and existing manager browser fixture. It
+requires an already built R2 UI, an isolated tools directory containing
+Keycloak 26.8.2 under `keycloak-dist`, openid-client 6.8.1 under
+`oidc-fixture`, and the existing PGlite/Chromium modules. Run only with
+free local ports and disposable test assets:
+
+```sh
+GEOX_TEST_ONLY_NATIVE_OPENING=1 GEOX_ISOLATED_TOOLS=/absolute/isolated/tools \
+  bash scripts/product/e2e01/run-opened-customer-isolated.sh
+```
+
+The temporary realm, identity, TLS CA and database are cleaned up. This
+checks actual Keycloak account/group opening, first-login password/profile
+completion, PKCE/userinfo, a fresh browser login and ordinary manager
+operations using the exact opened subject's TEST_ONLY policy. It does not
+substitute for the protected FDW native gateway or full-stack acceptance,
+modify any Owner environment, or establish production authorization.

@@ -80,7 +80,7 @@ export function registerManagerDecisionWorkbenchV1(app:FastifyInstance,pool:Pool
     warehouse_id:string;lot_id:string;stock_ref:ManagerAuthorityV1["grant_source_ref"];
     source_ref:ManagerAuthorityV1["grant_source_ref"];valid_until_ms:number;
    }|null>;
- },readConfirmedFarmPlanGap?:FarmPlanGapReaderV1){
+ },readConfirmedFarmPlanGap?:FarmPlanGapReaderV1,standaloneCustomerOperating=false){
  const firstSeasonAuthority=async(req:FastifyRequest,a:ManagerAuthorityV1)=>{
   const token=/^Bearer ([^\s]+)$/i.exec(String(req.headers.authorization??""))?.[1];
   if(!token||!a.field_id||!additionalDraft?.assertFirstSeasonCurrent)
@@ -625,7 +625,9 @@ readProductionEvidence:async(a,p,cutoff,selection,mode)=>{
    const check=()=>{if(sources?.historicalProductionAllowed?.(a,season)!==true)throw new ManagerAuthorityErrorV1(403,"HISTORICAL_PRODUCTION_SCOPE_DENIED");};
    current();check();addCheck(check);return season;
  };
- if(farmSetupAnchor){
+ // Ordinary independent TEST_ONLY customers use the same exact Program
+ // permissions, not the setup-only two-field resource registry.
+ if(farmSetupAnchor||standaloneCustomerOperating){
  app.get(prefix+"/programs/:program_id/operating-records",(req,reply)=>run(req,reply,"READ_FIELD_PROGRAM",(c,a)=>{
   if(Object.keys((req.query??{}) as object).length)throw new ProgramHoldV1(400,"QUERY_INVALID");
   return readSeasonOperatingV1(c,a,(req.params as {program_id:string}).program_id);

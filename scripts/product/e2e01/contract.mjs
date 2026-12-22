@@ -436,9 +436,14 @@ export function customerWorkspaceLiveRoute(method,path,profile,readPolicy,clock=
  }
  if(testFarmOperatingRoute(method,path,profile.field_id)){
   try{const p=readPolicy(),f=customerWorkspaceProfile(p,profile.subject),g=p.r2_independent_farm_setup,s=p.r2_farm_scope;
-   return profile.setup_enabled&&f.field_id===profile.field_id&&p.status==='ACTIVE'&&g?.status==='ACTIVE'&&s?.status==='ACTIVE'&&
-    p.field_grants.includes(method==='GET'?'READ_FIELD_PROGRAM':'WRITE_FIELD_PROGRAM')&&
-    clock()<Math.min(Date.parse(p.expires_at),Date.parse(g.valid_until),Date.parse(s.valid_until));}catch{return false;}
+   const at=clock(),permitted=f.field_id===profile.field_id&&p.status==='ACTIVE'&&Number.isFinite(at)&&at<Date.parse(p.expires_at)&&
+    p.field_grants.includes(method==='GET'?'READ_FIELD_PROGRAM':'WRITE_FIELD_PROGRAM');
+   // A standalone newly opened customer's original field does not need
+   // the isolated dual-field farm setup to record its own operating costs.
+   // Keep the existing setup-dependent path exact, including withdrawal.
+   if(!profile.setup_enabled&&!f.setup_enabled&&!profile.second_field_id&&!f.second_field_id)return permitted;
+   return permitted&&profile.setup_enabled&&f.setup_enabled&&g?.status==='ACTIVE'&&s?.status==='ACTIVE'&&
+    at<Math.min(Date.parse(g.valid_until),Date.parse(s.valid_until));}catch{return false;}
  }
  if(customerWorkspaceRoute(method,path,profile.field_id))return true; // retain old semantics and server auth
  if(!profile.second_field_id)return false;

@@ -321,3 +321,27 @@ test('three independent satellite displays read producer originals through the s
  assert(!t.route('GET',prefix+t.b+'/recorded-context'));assert.equal(await read(t.b),null);assert.equal(reads.length,before);
  assert(await read(t.a));assert(await read(t.c));
 });
+
+test('standalone customer operating records follow exact current plan grants without test farm setup',()=>{
+ const basic={schema:'geox.local-owner-customer-workspace.v1',decision:'AUTHORIZE_INDEPENDENT_CUSTOMER_TEST_ONLY',
+   subject,farm_name:'TEST_ONLY stand-alone',revision:1,status:'ACTIVE',create_status:'ACTIVE',
+   field_grants:['READ_FIELD_GEOMETRY','READ_FIELD_PROGRAM','WRITE_FIELD_PROGRAM'],approval_ref:'owner-standalone',expires_at:expires};
+ const profile=customerWorkspaceProfile(basic,subject),field=profile.field_id;
+ let policy=basic;
+ const path=prefix+field+'/programs/plan/operating-records';
+ const permitted=(method,url=path,at=now)=>customerWorkspaceStructuralRoute(method,url,field)&&customerWorkspaceLiveRoute(method,url,profile,()=>policy,()=>at);
+ assert(permitted('GET'));assert(permitted('POST'));
+ assert(!permitted('POST',path.replace(field,'field_customer_'+'c'.repeat(32))));
+ assert(!permitted('POST',path,Date.parse(expires)));
+ assert(!permitted('DELETE'));
+ policy={...basic,revision:2,field_grants:['READ_FIELD_GEOMETRY','READ_FIELD_PROGRAM']};
+ assert(permitted('GET'));assert(!permitted('POST'));
+ policy={...basic,revision:3,status:'REVOKED',create_status:'REVOKED',field_grants:[]};
+ assert(!permitted('GET'));assert(!permitted('POST'));
+});
+test('standalone operating form does not revive a revoked setup-bound route',()=>{
+ const t=setup(true),path=prefix+t.a+'/programs/plan/operating-records';
+ assert(t.route('GET',path));assert(t.route('POST',path));
+ t.update(p=>({...p,revision:p.revision+1,r2_independent_farm_setup:{...p.r2_independent_farm_setup,status:'REVOKED'}}));
+ assert(!t.route('GET',path));assert(!t.route('POST',path));
+});
