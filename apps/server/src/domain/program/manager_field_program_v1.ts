@@ -192,11 +192,11 @@ export async function createManagerProgramV1(c:PoolClient,a:ManagerAuthorityV1,i
   await lockField(c,a);
   if(createsSeason&&(!assertSeasonCreateCurrent||!seasonGrantSource))throw new ProgramHoldV1(409,"PLANNED_SEASON_CREATE_AUTHORITY_REQUIRED");
   if(additionalFirstSeason){
-    if(b.crop_review_id||(!intake&&(!b.create_planned_season||b.crop_code!=="CORN")))
+    if(b.crop_review_id||(!intake&&(!b.create_planned_season||!["CORN","SOYBEAN"].includes(b.crop_code))))
       throw new ProgramHoldV1(409,"ADDITIONAL_FIELD_FIRST_PLANNED_SEASON_ONLY");
     if(!await additionalFieldFirstSeasonReadyV1(c,a))throw new ProgramHoldV1(409,"ADDITIONAL_FIELD_FIRST_SEASON_REQUIRES_BOUNDARY_AND_EMPTY_FIELD");
   }else if(additionalNextSeason){
-    if(intake||b.crop_review_id||!b.create_planned_season||b.crop_code!=="CORN"||!b.planned_season_period)throw new ProgramHoldV1(409,"ADDITIONAL_FIELD_NEXT_PLANNED_SEASON_ONLY");
+    if(intake||b.crop_review_id||!b.create_planned_season||!["CORN","SOYBEAN"].includes(b.crop_code)||!b.planned_season_period)throw new ProgramHoldV1(409,"ADDITIONAL_FIELD_NEXT_PLANNED_SEASON_ONLY");
     const priorEnd=await additionalFieldNextSeasonReadyV1(c,a,additionalNextSeason);
     if(!priorEnd||b.planned_season_period.start_date<=priorEnd)throw new ProgramHoldV1(409,"ADDITIONAL_FIELD_NEXT_SEASON_REQUIRES_CLOSED_PRIOR");
   }else if(additionalDraftOnly){

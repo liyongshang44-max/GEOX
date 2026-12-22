@@ -18,6 +18,8 @@ import {customerWorkspaceProfile,customerWorkspaceDirectory,customerWorkspaceCre
 const pg=process.env.GEOX_TEST_SOWING_PGLITE_MODULE;
 const browserPath=process.env.GEOX_TEST_ADDITIONAL_FIELD_CHROMIUM;
 const active=process.env.GEOX_TEST_ADDITIONAL_ACTIVE_INTAKE==='1';
+const plannedSoy=process.env.GEOX_TEST_ADDITIONAL_PLANNED_SOY==='1';
+if(plannedSoy&&(active||!browserPath))throw Error('Planned soybean requires new-farm browser fixture');
 const workAccess=process.env.GEOX_TEST_ADDITIONAL_FIELD_WORK==='1';
 const operatingAccess=process.env.GEOX_TEST_ADDITIONAL_FIELD_OPERATING==='1';
 const scienceAccess=process.env.GEOX_TEST_ADDITIONAL_FIELD_SCIENCE==='1';
@@ -25,6 +27,8 @@ const resourceAccess=process.env.GEOX_TEST_ADDITIONAL_FIELD_RESOURCES==='1';
 const measureAccess=process.env.GEOX_TEST_ADDITIONAL_FIELD_MEASURES==='1';
 const historyAccess=process.env.GEOX_TEST_ADDITIONAL_FIELD_HISTORY==='1';
 const nextSeasonAccess=process.env.GEOX_TEST_ADDITIONAL_NEXT_SEASON==='1';
+const nextSoy=process.env.GEOX_TEST_ADDITIONAL_NEXT_SOY==='1';
+if(nextSoy&&!nextSeasonAccess)throw Error('Next soybean requires the next-season fixture');
 if(nextSeasonAccess&&!historyAccess)throw Error('Next season requires the original closed-season fixture');
 if(historyAccess&&(!measureAccess||!browserPath))throw Error('Additional history requires the full manager browser fixture');
 const soilAccess=process.env.GEOX_TEST_ADDITIONAL_FIELD_SOIL==='1';
@@ -243,9 +247,14 @@ test('TEST_ONLY manager can register exact additional slots, with no inherited w
    await page.getByLabel('经理自报生育阶段',{exact:true}).fill('TEST_ONLY 已进入开花期');
    await page.getByLabel('计划名称',{exact:true}).fill('TEST_ONLY 第三田季中接手');
   }else{
-   await page.getByRole('button',{name:'制定玉米生产计划',exact:true}).click();
+   await page.getByRole('button',{name:plannedSoy?'制定大豆生产计划':'制定玉米生产计划',exact:true}).click();
    await page.getByLabel('计划开始日期',{exact:true}).fill(datePeriod.start_date);
    await page.getByLabel('计划结束日期',{exact:true}).fill(datePeriod.end_date);
+   if(plannedSoy){
+    await expect(page.getByText('已确定作物：大豆（经理声明）',{exact:true})).toBeVisible();
+    await page.getByLabel('目标产量 t/ha',{exact:true}).fill('3');
+    await page.getByLabel('计划种植面积 ha',{exact:true}).fill('7.5');
+   }
   }
   const posted=page.waitForResponse(r=>r.request().method()==='POST'&&new URL(r.url()).pathname===plans(C));
   await page.getByRole('button',{name:'保存种植方案',exact:true}).click();
@@ -632,14 +641,14 @@ test('TEST_ONLY manager can register exact additional slots, with no inherited w
 
      await page.reload();await page.getByRole('region',{name:'田块目录'}).getByRole('button',{name:/TEST_ONLY 自助登记 C/}).click();
      await page.getByRole('button',{name:'继续此计划',exact:true}).click();
-     await page.getByRole('button',{name:'制定下一季玉米生产计划',exact:true}).click();console.log('TEST_ONLY_NEXT_SEASON_FORM_OPEN');
+     await page.getByRole('button',{name:nextSoy?'制定下一季大豆生产计划':'制定下一季玉米生产计划',exact:true}).click();console.log('TEST_ONLY_NEXT_SEASON_FORM_OPEN');
      await page.getByLabel('计划开始日期',{exact:true}).fill(date(47));
      await page.getByLabel('计划结束日期',{exact:true}).fill(date(80));
-     await page.getByLabel('计划名称',{exact:true}).fill('TEST_ONLY 第三田下一季玉米');
+     await page.getByLabel('计划名称',{exact:true}).fill(nextSoy?'TEST_ONLY 第三田下一季大豆':'TEST_ONLY 第三田下一季玉米');
      const posted=page.waitForResponse(r=>r.request().method()==='POST'&&new URL(r.url()).pathname===plans(C));
      await page.getByRole('button',{name:'保存种植方案',exact:true}).click();
      const nr=await posted;assert(nr.ok(),await nr.text());const next=(await nr.json()).item;console.log('TEST_ONLY_NEXT_SEASON_PLAN_SAVED');
-     assert.notEqual(next.fact_id,savedPlan.fact_id);assert.notEqual(next.payload.season_id,seasonId);
+     assert.notEqual(next.fact_id,savedPlan.fact_id);assert.notEqual(next.payload.season_id,seasonId);assert.equal(next.payload.crop_code,nextSoy?'SOYBEAN':'CORN');
      const newView=await readPlans(C);assert.equal(newView.additional_next_season_available,undefined);
      const duplicateNext=await req('POST',plans(C),{...planBody,request_id:'test-duplicate-next',season_id:'test-duplicate-next',planned_season_period:{start_date:date(81),end_date:date(89)}});
      assert.equal(duplicateNext.statusCode,409,duplicateNext.body);assert.equal(duplicateNext.json().error,'ADDITIONAL_FIELD_NEXT_SEASON_REQUIRES_CLOSED_PRIOR');
@@ -656,7 +665,7 @@ test('TEST_ONLY manager can register exact additional slots, with no inherited w
      const captured=(await gr.json()).item;
      assert.equal(captured.basis.program_fact_id,next.fact_id);
      assert(captured.basis.manager_production_evidence.result.historical_records.some(h=>h.fact_id===record.fact_id&&h.season_id===seasonId));
-     if(soilAccess){
+     if(soilAccess&&!nextSoy){
       const report=captured.basis.manager_soil_report;
       assert(report?.confirmation_fact_id);
       const sci=captured.basis.manager_production_science;
@@ -675,6 +684,24 @@ test('TEST_ONLY manager can register exact additional slots, with no inherited w
     console.log('TEST_ONLY_NON_ANCHOR_MANAGER_CLOSE_AND_HARVEST_SALE_ORIGINAL_PLAN=PASS');
    }
    console.log('TEST_ONLY_NON_ANCHOR_ACTIVE_SEASON_MANAGER_BROWSER_LOGIN_CREATE_RELOGIN_REVOKE=PASS');
+  }else if(plannedSoy){
+   assert.equal(savedPlan.payload.crop_code,'SOYBEAN');
+   assert.equal(savedPlan.payload.targets.yield_target_basis.product_type,'SOYBEAN_GRAIN');
+   assert.equal(savedPlan.payload.targets.yield_kg_per_ha,3000);
+   assert.deepEqual(savedPlan.payload.execution_policy.auto_execute_allowed_task_types,[]);
+   assert.equal((await readPlans(C)).additional_sowing_available,undefined);
+   const incompatible=await req('GET',plans(C)+'/'+savedPlan.payload.program_id+'/sowing-demand');
+   assert.equal(incompatible.statusCode,409,incompatible.body);
+   const deniedSeed=await req('POST',plans(C)+'/'+savedPlan.payload.program_id+'/sowing-demand',{expected_program_fact_id:savedPlan.fact_id,expected_confirmation_fact_id:null,stock_revision:'fixture-stock-v1',required_seeds:1000,request_id:'test-cross-crop'});
+   assert.equal(deniedSeed.statusCode,409,deniedSeed.body);assert.equal(deniedSeed.json().error,'ADDITIONAL_SOWING_REQUIRES_ONE_OPEN_CORN_PLAN');
+
+   await page.getByRole('navigation',{name:'计划工作台分区'}).getByRole('button',{name:'生产季计划',exact:true}).click();
+   await expect(page.getByRole('region',{name:'确认本田种子用量',exact:true})).toHaveCount(0);
+   await page.reload();
+   await page.getByRole('region',{name:'田块目录'}).getByRole('button',{name:/TEST_ONLY 自助登记 C/}).click();
+   await expect(page.getByText('大豆生产计划',{exact:true}).first()).toBeVisible();
+   assert.equal((await readPlans(C)).programs[0].fact_id,savedPlan.fact_id);
+   console.log('TEST_ONLY_ADDITIONAL_PLANNED_SOYBEAN_MANAGER_READBACK=PASS');
   }else{
   await page.getByRole('navigation',{name:'计划工作台分区'}).getByRole('button',{name:'生产季计划',exact:true}).click();
   const demandCard=page.getByRole('region',{name:'确认本田种子用量',exact:true});
@@ -762,7 +789,7 @@ test('TEST_ONLY manager can register exact additional slots, with no inherited w
  assert.equal((await req('POST',plans(D),planBody)).statusCode,403);
  changeD('first_season_write','ACTIVE');
  assert.equal((await readPlans(D)).additional_first_season_available,true);
- assert.equal((await req('POST',plans(D),{...planBody,crop_code:'SOYBEAN'})).statusCode,409);
+ assert.equal((await req('POST',plans(D),{...planBody,crop_code:'WHEAT'})).statusCode,409);
  assert.equal((await req('POST',plans(D),{...planBody,crop_review_id:'test-review',planned_season_period:undefined})).statusCode,409);
  withdrawOnSeason=true;
  const rollback=await req('POST',plans(D),active?intakeBody:planBody);assert.equal(rollback.statusCode,active?404:403,rollback.body);

@@ -899,7 +899,9 @@ readProductionEvidence:async(a,p,cutoff,selection,mode)=>{
     const next=await nextSeasonAuthority(req,a);
     if(next&&await additionalFieldNextSeasonReadyV1(c,a,next.prior)){addCheck(next.check);nextSeasonAvailable=true;}
    }
-   const additionalSowingAvailable=additional_field_plan_access==="DRAFTS_ONLY"&&!!(await additionalDraft?.readSowingBatch?.(c,a,false));
+   const catalog=await listManagerProgramInputsV1(c,a);
+   const open=catalog.programs.filter(p=>catalog.seasons.some(s=>s.season_id===p.payload.season_id&&["PLANNED","ACTIVE"].includes(s.status)));
+   const additionalSowingAvailable=additional_field_plan_access==="DRAFTS_ONLY"&&open.length===1&&open[0].payload.crop_code==="CORN"&&open[0].payload.status==="DRAFT"&&!!(await additionalDraft?.readSowingBatch?.(c,a,false));
    let activeIntakeAvailable=false;
    if(activeIntakeAllowed?.(a)===true&&(!additionalDraft?.field(a.field_id)||firstSeasonAvailable)){
     const token=/^Bearer ([^\s]+)$/i.exec(String(req.headers.authorization??""))?.[1];
@@ -913,7 +915,7 @@ readProductionEvidence:async(a,p,cutoff,selection,mode)=>{
     }catch(e){if(!(e instanceof ManagerAuthorityErrorV1&&e.status===403))throw e;}
    }
 
-   return {...await listManagerProgramInputsV1(c,a),...(additionalSowingAvailable?{additional_sowing_available:true}:{}),...(firstSeasonAvailable?{additional_first_season_available:true}:{}),...(nextSeasonAvailable?{additional_next_season_available:true}:{}),...(additional_field_plan_access?{additional_field_plan_access}:{}),...(farmSetupAnchor===a.field_id?{farm_setup_available:true}:{}),...(activeIntakeAllowed?{active_season_declarations:await listManagerActiveSeasonDeclarationsV1(c,a),...(activeIntakeAvailable?{active_season_intake_available:true}:{})}:{}),...(farmSowing?.mode==="TEST_ONLY"&&authority.readFarmOperationSources?{farm_sowing_available:true}:{}),...(sources?.w3ReferenceEnabled?.(a)===true?{w3_reference_available:true}:{})};
+   return {...catalog,...(additionalSowingAvailable?{additional_sowing_available:true}:{}),...(firstSeasonAvailable?{additional_first_season_available:true}:{}),...(nextSeasonAvailable?{additional_next_season_available:true}:{}),...(additional_field_plan_access?{additional_field_plan_access}:{}),...(farmSetupAnchor===a.field_id?{farm_setup_available:true}:{}),...(activeIntakeAllowed?{active_season_declarations:await listManagerActiveSeasonDeclarationsV1(c,a),...(activeIntakeAvailable?{active_season_intake_available:true}:{})}:{}),...(farmSowing?.mode==="TEST_ONLY"&&authority.readFarmOperationSources?{farm_sowing_available:true}:{}),...(sources?.w3ReferenceEnabled?.(a)===true?{w3_reference_available:true}:{})};
  }));
  // Calculation-only POST, existing read grant and read-only DB transaction; no persisted facts.
  app.post(prefix+"/programs/:program_id/water-reference",{bodyLimit:4096},(req,reply)=>run(req,reply,"READ_FIELD_PROGRAM",async(c,a)=>{
