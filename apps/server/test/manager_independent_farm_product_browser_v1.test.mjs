@@ -24,6 +24,8 @@ import {multiFieldSatelliteFixture} from './manager_multifield_s2_fixture.mjs';
 import {openDisposableRecoveryV1} from './manager_disposable_postgres_recovery_fixture.mjs';
 import {verifyOriginalPlanAnnualJourney,seasonExecutionFixtureSchema} from './manager_original_plan_annual_journey_fixture.mjs';
 const acceptance=process.env.GEOX_TEST_FARM_ACCEPTANCE;
+const sharedWater=process.env.GEOX_TEST_FARM_SHARED_WATER==='1';
+if(sharedWater&&(acceptance!=='midseason-intake'||process.env.GEOX_TEST_FARM_RECOVERY_PG_BIN||process.env.GEOX_TEST_OIDC_URL))throw Error('Shared water requires the isolated active-season fixture');
 if(acceptance&&!['midseason','midseason-intake','no-device'].includes(acceptance))throw Error('Unknown farm acceptance scenario');
 const weatherScenario=process.env.GEOX_TEST_FARM_NO_DEVICE_WEATHER==='1';
 if(weatherScenario&&(acceptance!=='no-device'||process.env.GEOX_TEST_OIDC_URL))throw Error('Weather simulation requires the isolated no-device fixture');
@@ -82,6 +84,7 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
  const scienceActions=['READ_DECISION_BASIS','CAPTURE_DECISION_BASIS','READ_PRODUCTION_INPUTS','WRITE_PRODUCTION_INPUTS'];
  if(scientific||acceptance)testActions.push(...scienceActions,'UPDATE_FIELD');
  if(continuous||acceptance)testActions.push('READ_FIELD_WORK_RECORD','WRITE_FIELD_WORK_RECORD');
+ if(sharedWater)testActions.push('READ_SHARED_RESOURCES','WRITE_SHARED_RESOURCES');
  const name='GEOX Independent Test Farm';
  const p={schema:'geox.local-owner-customer-workspace.v1',decision:'AUTHORIZE_INDEPENDENT_CUSTOMER_TEST_ONLY',
   subject,farm_name:name,revision:1,status:'ACTIVE',create_status:'ACTIVE',field_grants:testActions,approval_ref:'farm-owner',expires_at:expires};
@@ -484,6 +487,32 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
    await expect(wxCard.getByText(/模型网格降水估算，非实测降雨/)).toBeVisible();
    assert.equal(wx.count(),1);
   }else await registerBoundary(A);
+  if(sharedWater){
+   await action('返回农场').click();
+   await page.getByRole('navigation',{name:'农场导航'}).getByRole('button',{name:'资源资产',exact:true}).click();
+   await page.getByLabel('已授权土地',{exact:true}).selectOption(A);
+   const panel=rect('人员设备库存供水档案');
+   await panel.getByRole('button',{name:'登记资源',exact:true}).click();
+   await panel.getByLabel('资源类型',{exact:true}).selectOption('WATER');
+   await panel.getByLabel('资源名称',{exact:true}).fill('TEST_ONLY 共享供水');
+   await panel.getByLabel('资源具体说明',{exact:true}).fill('TEST_ONLY 井水声明');
+   await panel.getByLabel('声明资源数量',{exact:true}).fill('60');
+   await panel.getByLabel('声明供水额度 m³',{exact:true}).fill('200');
+   await panel.getByLabel('额度起始日期',{exact:true}).fill(day(0));
+   await panel.getByLabel('额度结束日期',{exact:true}).fill(day(5));
+   await panel.getByLabel('供水有效开始日期',{exact:true}).fill(day(0));
+   await panel.getByLabel('供水有效结束日期',{exact:true}).fill(day(5));
+   await panel.getByLabel('已有承诺开始时间',{exact:true}).fill(day(1)+'T06:00');
+   await panel.getByLabel('已有承诺结束时间',{exact:true}).fill(day(1)+'T10:00');
+   await panel.getByLabel('已有承诺类别',{exact:true}).selectOption('SHARED_USE');
+   await panel.getByLabel('已有承诺资料来源',{exact:true}).fill('TEST_ONLY 已有用水安排');
+   await panel.getByLabel('资源资料来源',{exact:true}).fill('TEST_ONLY 供水登记');
+   await panel.getByLabel('资源资料日期',{exact:true}).fill(day(0));
+   const savedResource=apiResponse('POST','/'+A+'/shared-resources');
+   await panel.getByRole('button',{name:'确认保存资源',exact:true}).click();await savedResource;
+   await expect(panel.getByText('资源登记已保存并回读确认')).toBeVisible();
+   await page.getByRole('navigation',{name:'农场导航'}).getByRole('button',{name:'田块',exact:true}).click();
+  }
   // An already-registered season is an explicit handoff precondition, not
   // proof that a customer can import an outside season or its growth stage.
   const existingSeason='test-existing-active-season';
@@ -613,6 +642,12 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
   assert.equal(draft.draft.program_fact_id,plan.fact_id);
   assert.equal(draft.draft.planning_only,true);
   assert.equal(draft.draft.production_measure.gross_depth_mm,null);
+  if(sharedWater){
+   const water=rect('共享供水比较：TEST_ONLY 共享供水');
+   await expect(water.getByText(/需求未评价，不计算额度差额/)).toBeVisible();
+   await expect(water.getByText(/已声明供水时间冲突.*TEST_ONLY 已有用水安排/)).toBeVisible();
+   await expect(water.getByText(/实际可用水量、剩余额度及分配未知/)).toBeVisible();
+  }
   const dailyNext=rect('当前计划下一步').getByRole('button',{name:'查看在产田间记录',exact:true});
   if(midseason){
    const before=businessWrites.length;
@@ -642,6 +677,45 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
   await expect(page.getByLabel('已有经营计划')).toHaveValue(plan.payload.program_id);
   if(intake)await expect(page.getByText(/经理自报生育阶段：TEST_ONLY 开花期.*不是科学确认/)).toBeVisible();
   await expect(rect('已保存生产措施与反馈').getByText('灌溉方案',{exact:true})).toBeVisible();
+  if(sharedWater){
+   await expect(rect('共享供水比较：TEST_ONLY 共享供水').getByText(/已声明供水时间冲突/)).toBeVisible();
+   await action('返回农场').click();
+   await page.getByRole('navigation',{name:'农场导航'}).getByRole('button',{name:'资源资产',exact:true}).click();
+   await page.getByLabel('已授权土地',{exact:true}).selectOption(A);
+   const panel=rect('人员设备库存供水档案');
+   await panel.getByRole('button',{name:'更正资源',exact:true}).click();
+   await panel.getByLabel('声明供水额度 m³',{exact:true}).fill('150');
+   await panel.getByRole('button',{name:'清除该承诺时段',exact:true}).click();
+   await panel.getByLabel('本次资源更正原因',{exact:true}).fill('TEST_ONLY 共享安排取消、总额度变更');
+   const resourceAck=apiResponse('POST','/'+A+'/shared-resources');
+   await panel.getByRole('button',{name:'确认保存资源',exact:true}).click();
+   const updatedResource=(await (await resourceAck).json()).item;
+   await expect(panel.getByText('资源更正已保存并回读确认')).toBeVisible();
+   const resourceRead=await page.evaluate(async field=>(await (await fetch('/api/v1/manager/fields/'+field+'/shared-resources')).json()).item,A);
+   assert.equal(resourceRead.current.fact_id,updatedResource.fact_id);
+   assert.equal(resourceRead.current.intent.resources[0].reported_quota_m3,150);
+   assert.equal(resourceRead.current.intent.resources[0].declared_commitments?.length??0,0);
+   await page.getByRole('navigation',{name:'农场导航'}).getByRole('button',{name:'田块',exact:true}).click();
+   await open('TEST_ONLY 田块 A');await planTab();
+   await page.getByLabel('已有经营计划').selectOption(plan.payload.program_id);
+   const water=rect('共享供水比较：TEST_ONLY 共享供水');
+   await expect(water.getByText(/申报期间总额度 150 m³/)).toBeVisible({timeout:18000});
+   await expect(water.getByText(/已声明供水时间冲突/)).toHaveCount(0);
+   const savedWork=rect('已保存生产措施与反馈');
+   await expect(savedWork.getByText(/资源资料版本已变化.*原措施仍保留/)).toBeVisible();
+   const report=await page.evaluate(async({field,p,fact})=>{
+    const response=await fetch('/api/v1/manager/fields/'+field+'/programs/'+p+'?view=production-plan&fact_id='+fact);
+    if(!response.ok)throw Error(String(response.status));
+    return (await response.json()).item.production_plan;
+   },{field:A,p:plan.payload.program_id,fact:plan.fact_id});
+   const old=report.production_measures.find(x=>x.fact_id===draft.fact_id);
+   assert.equal(old.program_fact_id,plan.fact_id);
+   assert.equal(old.resource_source_fact_id,draft.draft.resource_source_fact_id);
+   assert.equal(old.resource_review.status,'RESOURCE_SOURCE_CHANGED');
+   assert.equal(old.resource_comparison.source_fact_id,updatedResource.fact_id);
+   const supply=old.resource_comparison.water_candidates[0];
+   assert.deepEqual([supply.reported_quota_m3,supply.quota_status,supply.actual_available_m3,supply.declared_commitment_overlaps.length],[150,'DEMAND_UNKNOWN',null,0]);
+  }
   if(midseason)await dailyNext.click();
   else await page.getByRole('navigation',{name:'计划工作台分区'}).getByRole('button',{name:'工作安排',exact:true}).click();
   await expect(rect('田块独立日常工作').getByText('TEST_ONLY 人工巡田',{exact:true})).toBeVisible();

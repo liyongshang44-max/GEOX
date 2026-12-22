@@ -23,7 +23,7 @@ import {recordProductionMeasureFeedbackV1} from "../domain/program/manager_produ
 import {findCurrentManagerSoilReportSelectionsV1,managerSoilReportSelectionV1,loadManagerConfirmedSoilReportV1,managerSoilReportReaderV1,type ManagerSoilReportReaderV1} from "../domain/field/manager_confirmed_soil_report_v1.js";
 
 import {evaluateSeasonalMaizeWaterYieldReferenceV1} from "../domain/soil_water/seasonal_maize_water_yield_reference_v1.js";
-import {calculateDeclaredWaterSupplyV1} from "../domain/field/declared_water_supply_v1.js";
+import {calculateDeclaredWaterSupplyV1,compareDeclaredWaterQuotaV1} from "../domain/field/declared_water_supply_v1.js";
 import {digest,sha256} from "../domain/field/soil_csv_p2_v1.js";
 import {validManagerPolygonV1} from "../domain/field/manager_polygon_v1.js";
 import {GEOX_CBS_ARCHIVE_REGION_REFERENCE_V1} from '../domain/agronomy/manager-cbs-archive-region-reference-v1.mjs';
@@ -1089,6 +1089,17 @@ readProductionEvidence:async(a,p,cutoff,selection,mode)=>{
          conflict.length?"DECLARED_COMMITMENT_OVERLAP":resourceWindow(r);
        return [{resource_id:r.resource_id,kind:r.kind,name:r.name,window_status:windowStatus,measure_fit:measureFit,condition:r.kind==="EQUIPMENT"?r.condition:null,skills:r.kind==="PERSONNEL"?r.skills:null,assignment:"NOT_ESTABLISHED",declared_commitment_overlaps:conflict,applicable_measures:r.applicable_measures??null,declared_capacity:r.kind==="EQUIPMENT"?r.capacity:null}];
      });
+     // Do not hide shared water declarations behind the seasonal single-facility
+     // calculation. Compare each authorized resource independently in this
+     // exact saved measure window; do not add quotas or infer water rights.
+     const waterCandidates=m.kind==="IRRIGATION"?pool.resources.flatMap(r=>{
+       if(r.kind!=="WATER")return [];
+       const conflicts=r.declared_commitments?.filter(overlaps)??[];
+       const quota=compareDeclaredWaterQuotaV1(r,window,draft.production_measure_summary?.quantity_unit==="M3_GROSS"?required:null);
+       const windowStatus=quota.validity_status==="NOT_COVERED"?"DECLARED_WATER_VALIDITY_NOT_COVERED":conflicts.length?"DECLARED_COMMITMENT_OVERLAP":resourceWindow(r);
+       return [{resource_id:r.resource_id,name:r.name,facility_ref:r.facility_ref,source_ref:r.source_ref,declared_flow_m3_per_h:r.flow_m3_per_h,
+         window_status:windowStatus,declared_commitment_overlaps:conflicts,...quota}];
+     }):[];
      const quantities=pool.implementation_inputs?.resources??[];
      const projected=(resourceId:string,unit:string)=>{const q=quantities.find(r=>r.resource_id===resourceId)?.declared_quantity;return q?.unit===unit?q.quantity:null;};
      const validForWindow=(validity:{from:string;until:string}|null|undefined)=>!validity||!!window&&validity.from<=window.start_date&&validity.until>=window.end_date;
@@ -1120,7 +1131,7 @@ readProductionEvidence:async(a,p,cutoff,selection,mode)=>{
        availability_status:availabilityStatus,actual_gap_seeds:available!==null&&required!==null?Math.max(0,required-available):null,
        inventory_evidence:evidence??null,reserved_seeds:balance?.reserved_quantity?.quantity??null,
        consumed_seeds:balance?.actual_consumed_quantity?.quantity??null,product_identity:"DECLARED_EXACT_MATCH_NOT_VERIFIED"}:null;
-     return {source_fact_id:pool.fact_id,anchor_field_id:resourceAnchor,window_reference:"UTC_DATE_OVERLAP_NOT_FULL_WINDOW_OR_ASSIGNMENT",personnel_equipment_candidates:candidates,stock_comparison:{status:!fertilizer?"NOT_COMPARABLE_WITHOUT_EXACT_PRODUCT_UNIT":stocks.length>1?"AMBIGUOUS_DECLARED_PRODUCT_LABEL":!stock?"NO_DECLARED_LABEL_MATCH":kg===null||required===null?"DECLARATION_INCOMPLETE":required>kg?"EXCEEDS_DECLARED_COUNT":"WITHIN_DECLARED_COUNT_ONLY",resource_id:stock?.resource_id??null,matching_label:stock?.kind==="STOCK"?stock.product_label:null,counted_on:stock?.kind==="STOCK"?stock.counted_on:null,required_kg:fertilizer?required:null,declared_count_kg:kg,gap_kg:kg!==null&&required!==null?Math.max(0,required-kg):null,declared_package_count:stock?.kind==="STOCK"?stock.quantity:null,package_unit:stock?.kind==="STOCK"?stock.unit:null,package_content:stock?.kind==="STOCK"?stock.implementation?.package_content??null:null,package_validity:stock?.kind==="STOCK"?stock.implementation?.validity??null:null,product_identity:"NOT_VERIFIED",actual_available_kg:availableKg,actual_gap_kg:availableKg!==null&&required!==null?Math.max(0,required-availableKg):null,availability_status:!fertilizerEvidence?"UNKNOWN":!fertilizerWindowCovered?"WINDOW_NOT_COVERED":!fertilizerApplicable?"NOT_APPLICABLE":availableKg===null?"EXPIRED":"MANAGER_CONFIRMED_EXPORT",inventory_evidence:availableKg===null||!fertilizerEvidence?null:{source_ref:fertilizerEvidence.source_ref,version:fertilizerEvidence.version,as_of:fertilizerEvidence.as_of,valid_until:fertilizerEvidence.valid_until}},seed_comparison:seedComparison,semantics:"LIVE_DECLARED_RESOURCE_COMPARISON_NOT_BASIS_OR_ALLOCATION",action_authority:false};
+     return {source_fact_id:pool.fact_id,anchor_field_id:resourceAnchor,window_reference:"UTC_DATE_OVERLAP_NOT_FULL_WINDOW_OR_ASSIGNMENT",personnel_equipment_candidates:candidates,water_candidates:waterCandidates,stock_comparison:{status:!fertilizer?"NOT_COMPARABLE_WITHOUT_EXACT_PRODUCT_UNIT":stocks.length>1?"AMBIGUOUS_DECLARED_PRODUCT_LABEL":!stock?"NO_DECLARED_LABEL_MATCH":kg===null||required===null?"DECLARATION_INCOMPLETE":required>kg?"EXCEEDS_DECLARED_COUNT":"WITHIN_DECLARED_COUNT_ONLY",resource_id:stock?.resource_id??null,matching_label:stock?.kind==="STOCK"?stock.product_label:null,counted_on:stock?.kind==="STOCK"?stock.counted_on:null,required_kg:fertilizer?required:null,declared_count_kg:kg,gap_kg:kg!==null&&required!==null?Math.max(0,required-kg):null,declared_package_count:stock?.kind==="STOCK"?stock.quantity:null,package_unit:stock?.kind==="STOCK"?stock.unit:null,package_content:stock?.kind==="STOCK"?stock.implementation?.package_content??null:null,package_validity:stock?.kind==="STOCK"?stock.implementation?.validity??null:null,product_identity:"NOT_VERIFIED",actual_available_kg:availableKg,actual_gap_kg:availableKg!==null&&required!==null?Math.max(0,required-availableKg):null,availability_status:!fertilizerEvidence?"UNKNOWN":!fertilizerWindowCovered?"WINDOW_NOT_COVERED":!fertilizerApplicable?"NOT_APPLICABLE":availableKg===null?"EXPIRED":"MANAGER_CONFIRMED_EXPORT",inventory_evidence:availableKg===null||!fertilizerEvidence?null:{source_ref:fertilizerEvidence.source_ref,version:fertilizerEvidence.version,as_of:fertilizerEvidence.as_of,valid_until:fertilizerEvidence.valid_until}},seed_comparison:seedComparison,semantics:"LIVE_DECLARED_RESOURCE_COMPARISON_NOT_BASIS_OR_ALLOCATION",action_authority:false};
    };
    // Only compare the exact current Asset declaration retained by the measure Basis.
    // Arithmetic is potential capacity, never confirmed allocation or availability.
