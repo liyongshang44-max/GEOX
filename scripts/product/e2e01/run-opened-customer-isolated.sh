@@ -2,6 +2,14 @@
 set -euo pipefail
 # Disposable real Keycloak + existing manager browser fixture. This is not
 # the protected FDW integration runner or a production/deployment entry.
+# Optional joint cold-copy recovery: set GEOX_TEST_OPENED_CUSTOMER_NATIVE_PG_BIN
+# to a local PostgreSQL 17.12 bin directory. For the additional real private
+# object-store leg, set GEOX_TEST_OPENED_CUSTOMER_NATIVE_MINIO_BIN to the
+# native MinIO binary built from the existing CI pin. Both create new
+# disposable loopback stores; neither can connect to an existing customer store.
+# Real MinIO startup is mandatory in that mode; an unavailable binary fails the
+# test rather than falling back to the object-map fixture.
+
 [[ "${GEOX_TEST_ONLY_NATIVE_OPENING:-}" == 1 ]] || { echo TEST_ONLY_NATIVE_OPENING_REQUIRED >&2; exit 2; }
 root=$(cd "$(dirname "$0")/../../.." && pwd)
 tools=$(cd "${GEOX_ISOLATED_TOOLS:?provide isolated tools directory}" && pwd)

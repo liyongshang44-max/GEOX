@@ -21,6 +21,7 @@ import {createManagerReviewedSowingReaderV1,reviewedSowingProjectionRole} from '
 import {nativeScienceJourneyFixture} from './manager_native_science_journey_fixture.mjs';
 import {noDeviceWeatherFixture} from './manager_no_device_weather_fixture.mjs';
 import {multiFieldSatelliteFixture} from './manager_multifield_s2_fixture.mjs';
+import {openDisposableMinioV1} from './manager_disposable_minio_recovery_fixture.mjs';
 import {restoreDisposableKeycloakV1} from './manager_disposable_keycloak_recovery_fixture.mjs';
 import {openDisposableRecoveryV1} from './manager_disposable_postgres_recovery_fixture.mjs';
 import {verifyOriginalPlanAnnualJourney,seasonExecutionFixtureSchema} from './manager_original_plan_annual_journey_fixture.mjs';
@@ -52,6 +53,8 @@ const recoveryBin=process.env.GEOX_TEST_FARM_RECOVERY_PG_BIN;
 const stockBin=process.env.GEOX_TEST_FARM_STOCK_PG_BIN;
 const openedRecoveryBin=process.env.GEOX_TEST_OPENED_CUSTOMER_NATIVE_PG_BIN;
 const identityRecoveryRoot=process.env.GEOX_TEST_OPENED_CUSTOMER_RECOVERY_ROOT;
+const minioRecoveryBin=process.env.GEOX_TEST_OPENED_CUSTOMER_NATIVE_MINIO_BIN;
+if(minioRecoveryBin&&!openedRecoveryBin)throw Error('MinIO recovery requires the existing joined isolated identity/PG recovery mode');
 if(Boolean(openedRecoveryBin)!==Boolean(identityRecoveryRoot)||openedRecoveryBin&&(!openedConfigPath||stockBin||recoveryBin))throw Error('Joint recovery requires isolated native opening and fresh PostgreSQL');
 if(stockBin&&(acceptance||recoveryBin||process.env.GEOX_TEST_OIDC_URL))throw Error('Native stock runs only against the isolated two-field fixture');
 if(recoveryBin&&(acceptance!=='midseason-intake'||continuous||process.env.GEOX_TEST_OIDC_URL))throw Error('Recovery requires the focused synthetic midseason intake journey');
@@ -64,8 +67,9 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
  }
  const db=recoveryBin||stockBin||openedRecoveryBin?await openDisposableRecoveryV1(openedRecoveryBin??recoveryBin??stockBin):new (await import(pathToFileURL(pg).href)).PGlite();
  let app=Fastify();
- let browser,restoredIdentity;
- t.after(async()=>{try{releaseWeather?.();await browser?.close();await app.close();}finally{try{await restoredIdentity?.close();}finally{await db.close();}}});
+ let browser,restoredIdentity,objectStore;
+ t.after(async()=>{try{releaseWeather?.();await browser?.close();await app.close();}finally{try{await restoredIdentity?.close();}finally{try{await objectStore?.close();}finally{await db.close();}}}});
+ if(minioRecoveryBin)objectStore=await openDisposableMinioV1(minioRecoveryBin);
  await db.exec(`
  CREATE TABLE public.facts(fact_id text PRIMARY KEY,occurred_at timestamptz NOT NULL,source text NOT NULL,record_json jsonb NOT NULL);
  CREATE TABLE public.field_index_v1(tenant_id text,project_id text,group_id text,field_id text,name text,field_name text,area_ha numeric,area_m2 numeric,
@@ -183,7 +187,7 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
  const broker=managerIndependentFarmSowingBrokerV1({mode:'TEST_ONLY',workspaceName:name,anchor:A,second:B,registry:store,authority:()=>auth,
   assertWorkspaceCurrent:async ({authorization})=>{assert(await store.relation(authorization));}});
  const wx=weatherScenario||multiWeather?noDeviceWeatherFixture({pool,A,additional:multiWeather?[B]:[],readRelation:multiWeather?()=>store.relation(profile.scope):undefined,profile,subject,policy,authority:()=>auth}):null;
- const s2=multiSatellite?multiFieldSatelliteFixture({pool,profile,subject,policy,authority:()=>auth,readRelation:()=>store.relation(profile.scope)}):null;
+ const s2=multiSatellite||objectStore?multiFieldSatelliteFixture({pool,profile,subject,policy,authority:()=>auth,readRelation:()=>store.relation(profile.scope),realObjects:objectStore?.objects}):null;
  const composeApp=()=>{
  app.addHook('onRequest',async(req,reply)=>{
   if(!req.raw.url.startsWith('/api/v1/manager/')&&!req.raw.url.startsWith('/api/v1/fields/'))return;
@@ -268,7 +272,7 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
   ...(recoveryBin||intakeScience?{r2BasisSources:{select:()=>null,historicalProductionAllowed:(a,season)=>customerHistoricalProductionAllowed(policy,a,season,subject),...(intakeScience?{readProductionScienceInputs:intakeScience}:{})}}:{}),
   ...(scientific?{r2BasisSources:science?{...science.sources,
    historicalProductionAllowed:(a,season)=>customerHistoricalProductionAllowed(policy,a,season,subject)}:sowingSources}:{}),
-  ...(continuous?{r2RecordedContext:{
+  ...((continuous||objectStore)?{r2RecordedContext:{
    ...(s2?{resolveS2Reference:s2.resolveS2Reference}:{}),
    async resolveDisplay(a,kind){return caseInput&&caseAllowed&&kind==='plans'&&a.field_id===A?{scope:fscope,actor_id:a.actor_id,credential_ref:a.credential_ref,kind,
     approval_ref:'isolated-farm-execution-display',valid_until:new Date(Date.now()+15000).toISOString()}:null;},
@@ -574,6 +578,7 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
    await expect(wxCard.getByText(/模型网格降水估算，非实测降雨/)).toBeVisible();
    assert.equal(wx.count(),1);
   }else await registerBoundary(A);
+  if(objectStore)await s2.prepare(A);
   if(sharedWater){
    await action('返回农场').click();
    await page.getByRole('navigation',{name:'农场导航'}).getByRole('button',{name:'资源资产',exact:true}).click();
@@ -685,6 +690,7 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
   await generate.click();
   const basis=(await (await nextBasis).json()).item;
   assert.equal(basis.basis.program_fact_id,plan.fact_id);
+  if(objectStore){assert.equal(basis.basis.satellite_reference?.program_fact_id,plan.fact_id);assert.equal(basis.basis.satellite_reference.rows[0]?.status,'NO_VALID_PIXELS');}
   if(wx){
    const w=basis.basis.weather_reference;
    assert.equal(w?.program_fact_id,plan.fact_id);assert.equal(w.boundary_version,String(boundaries.get(A).version));
@@ -890,6 +896,7 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
    assert(before[0].length>6);assert(before[1].some(x=>x.season_id===season_id&&x.status==='ACTIVE'));
    await app.close();
    await db.coldCopyAndRestore();
+   const objectsBefore=objectStore?await objectStore.coldCopyAndRestore():null;
    restoredIdentity=await restoreDisposableKeycloakV1(identityRecoveryRoot,openedConfigPath);
    // Recompose a new HTTP application, not just reopen the old socket.
    sessions.clear();issuedBearer=null;pendingAuth=null;session=randomUUID();
@@ -903,7 +910,14 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
    const recoveredPlan=await page.evaluate(async({A,p})=>(await fetch('/api/v1/manager/fields/'+A+'/programs').then(r=>r.json())).item.programs.find(v=>v.payload.program_id===p)?.fact_id,{A,p:program_id});
    assert.equal(recoveredPlan,plan.fact_id);
    for(let i=0;i<queries.length;i++)assert.deepEqual((await query(queries[i])).rows,before[i]);
-   console.log('TEST_ONLY_NATIVE_KEYCLOAK_PG_NEW_HTTP_APP_COLD_RESTORE=PASS; facts='+before[0].length+'; seasons='+before[1].length+'; fields='+before[2].length+'; polygons='+before[3].length+'; MINIO_NOT_INCLUDED');
+   if(objectStore){
+    const ret=await page.evaluate(async({A,id})=>(await fetch('/api/v1/manager/fields/'+A+'/decision-bases/'+id).then(r=>r.json())).item,{A,id:basis.fact_id});
+    assert.equal(ret.fact_id,basis.fact_id);
+    assert.deepEqual(ret.basis.satellite_reference?.rows,basis.basis.satellite_reference.rows);
+    assert.deepEqual(ret.basis.satellite_reference?.receipt_sha256s,basis.basis.satellite_reference.receipt_sha256s);
+    assert.deepEqual(await objectStore.snapshot(),objectsBefore);
+   }
+   console.log('TEST_ONLY_NATIVE_KEYCLOAK_PG_NEW_HTTP_APP_COLD_RESTORE=PASS; facts='+before[0].length+'; seasons='+before[1].length+'; fields='+before[2].length+'; polygons='+before[3].length+(objectsBefore?'; NATIVE_MINIO_EXACT_OBJECTS='+objectsBefore.length+'; MINIO_BINARY_SHA256='+objectStore.binarySha:'; MINIO_NOT_INCLUDED'));
   }
   if(recoveryBin){
    const {program_id,season_id}=plan.payload;
