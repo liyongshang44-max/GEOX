@@ -733,9 +733,27 @@ try{
  assert.equal(lb.basis.manager_program_snapshot.program_fact_id,lp.fact_id);
  assert.deepEqual(lb.basis.manager_program_snapshot.payload.crop_selection,lp.payload.crop_selection);
  assert.equal(lb.basis.status,'PARTIAL');assert.equal(lb.basis.action_authority,false);assert.equal(lb.basis.source_trace,undefined);
- assert.deepEqual((await req('GET',base+'/'+f+'/decision-bases/'+lb.fact_id)).json().item,lb);
+ const linkedBasisPath=base+'/'+f+'/decision-bases/'+lb.fact_id;
  const lookup=base+'/'+f+'/programs/'+lp.payload.program_id+'/versions/'+lp.fact_id+'/decision-bases';
- assert.deepEqual((await req('GET',lookup)).json().item,lb);
+ // The browser captured this exact historical reference with independent
+ // S2 display permission; the surrounding finally deliberately withdrew it.
+ // Compare the complete saved record when authorized and the precise
+ // non-disclosing projection when the independent grant is absent.
+ assert.ok(lb.basis.satellite_reference);
+ const {satellite_reference:_linkedSatellite,...linkedBasisWithoutSatellite}=lb.basis;
+ const lbRestricted={...lb,basis:{...linkedBasisWithoutSatellite,satellite_reference_status:'UNAVAILABLE_OR_CHANGED'}};
+ const verifyLinkedBasis=async(path:string,expected:any)=>{
+  const response=await req('GET',path);
+  assert.equal(response.statusCode,200,response.body);
+  assert.deepEqual(response.json().item,expected);
+ };
+ await verifyLinkedBasis(linkedBasisPath,lbRestricted);
+ await verifyLinkedBasis(lookup,lbRestricted);
+ s2Display=true;
+ try{
+  await verifyLinkedBasis(linkedBasisPath,lb);
+  await verifyLinkedBasis(lookup,lb);
+ }finally{s2Display=false;}
  grants.delete('READ_DECISION_BASIS');assert.equal((await req('GET',lookup)).statusCode,403);grants.add('READ_DECISION_BASIS');
  const {name:linkedName,request_id:linkedRequest,season_id:linkedSeason,crop_code:linkedCrop,crop_review_id:linkedReview,create_planned_season:linkedCreateSeason,...linkedEditable}=linkedInput;
  const productionEdit=climateHistory?{targets:{...lp.payload.targets,yield_kg_per_ha:44000},budget:null}:{};
@@ -744,7 +762,10 @@ try{
  assert.equal(lv.statusCode,200,lv.body);assert.deepEqual(lv.json().item.payload.crop_selection,lp.payload.crop_selection);
  if(climateHistory){assert.deepEqual(lv.json().item.payload.targets,productionEdit.targets);console.log('PASS R2_Y2_TARGET_REVISION_PRESERVES_HARVEST_BASIS_TEST_ONLY');}
  assert.deepEqual((await req('GET',base+'/'+f+'/programs/'+lp.payload.program_id+'/versions/'+lp.fact_id)).json().item,lp);
- assert.deepEqual((await req('GET',base+'/'+f+'/decision-bases/'+lb.fact_id)).json().item,lb);
+ await verifyLinkedBasis(linkedBasisPath,lbRestricted);
+ s2Display=true;
+ try{await verifyLinkedBasis(linkedBasisPath,lb);await verifyLinkedBasis(lookup,lb);}
+ finally{s2Display=false;}
  console.log('PASS R2_CROP_REVIEW_EXACT_PROGRAM_BASIS_AND_VERSION_LINK_TEST_ONLY',JSON.stringify({review_id:selectedReviewId,program_id:lp.payload.program_id,basis_fact_id:lb.fact_id}));
  r2Selection=sourceGrant;
  for(const action of r2Actions)grants.delete(action);
