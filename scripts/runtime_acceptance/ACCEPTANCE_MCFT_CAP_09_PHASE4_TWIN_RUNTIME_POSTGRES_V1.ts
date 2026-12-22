@@ -235,6 +235,44 @@ async function proveAm19CausalRevisionSelectionV1(): Promise<void> {
     ], "2026-09-23T05:00:00.000Z"),
     /AM19_EXTERNAL_DB_DUPLICATE_SOURCE_RECORD_ID:/,
   );
+  // SQL orders equal occurred_at by fact_id, not by causal availability. An
+  // unambiguous latest row cannot hide an already-visible older corruption.
+  for (const latestFirst of [false, true]) {
+    const latest = row(latestFirst ? "00-latest" : "30-latest", soilRevision);
+    const makeOrderedRows = (other: CanonicalReplayEvidenceRecordV1) => [
+      row("10-base", soilBase),
+      row("20-other", other),
+      latest,
+      row("weather", futureWeather),
+      row("et0", futureEt0),
+    ].sort((a, b) => a.fact_id.localeCompare(b.fact_id));
+    await assert.rejects(
+      () => load(makeOrderedRows(simultaneousConflict), "2026-09-23T06:00:00.000Z"),
+      /AM19_EXTERNAL_DB_SOURCE_IDENTITY_CONFLICT:/,
+      "PHASE4_AM19_OLDER_VISIBLE_CONFLICT_FAILS_IN_EITHER_SQL_ORDER",
+    );
+    await assert.rejects(
+      () => load(makeOrderedRows(structuredClone(soilBase)), "2026-09-23T06:00:00.000Z"),
+      /AM19_EXTERNAL_DB_DUPLICATE_SOURCE_RECORD_ID:/,
+      "PHASE4_AM19_OLDER_VISIBLE_DUPLICATE_FAILS_IN_EITHER_SQL_ORDER",
+    );
+  }
+
+  // The same conflict must not be inspected at a boundary before the two
+  // future revisions were available, or it would leak future knowledge.
+  const futureConflict = structuredClone(soilRevision);
+  futureConflict.source_record_hash = phase4HashV1("f");
+  const beforeFutureConflict = await load(
+    [...allRows, row("soil-future-conflict", futureConflict)],
+    "2026-09-23T05:00:00.000Z",
+  );
+  assert.equal(beforeFutureConflict.excluded_after_causal_cutoff_count, 2);
+  assert.equal(
+    beforeFutureConflict.records.find((item) => item.record_type === "soil_moisture_observation_v1")
+      ?.source_record_hash,
+    phase4HashV1("a"),
+    "PHASE4_AM19_NOT_YET_VISIBLE_CONFLICT_MUST_NOT_LEAK_BACKWARD",
+  );
 }
 
 async function cleanup(pool: Pool): Promise<void> {

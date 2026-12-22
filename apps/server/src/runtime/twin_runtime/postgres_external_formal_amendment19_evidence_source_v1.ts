@@ -228,10 +228,11 @@ export class PostgresExternalFormalAmendment19EvidenceSourceV1 {
     if (rows.length > this.maxCandidateRecords) throw new Error("AM19_EXTERNAL_DB_CANDIDATE_LIMIT_REACHED");
 
     const selected: CanonicalReplayEvidenceRecordV1[] = [];
-    const causalLatestBySourceId = new Map<string, {
-      record: CanonicalReplayEvidenceRecordV1;
-      source_hash: string;
-      available_at: string;
+    const causalRevisionsBySourceId = new Map<string, {
+      latest: CanonicalReplayEvidenceRecordV1;
+      latest_available_at_ms: number;
+      visible_source_hashes: Set<string>;
+      visible_availability_ms: Set<number>;
     }>();
     let excludedAfterCutoff = 0;
     let excludedNonTargetExactInterval = 0;
@@ -266,37 +267,37 @@ export class PostgresExternalFormalAmendment19EvidenceSourceV1 {
 
       const sourceId = requiredTextV1(record.source_record_id, `AM19_EXTERNAL_DB_SOURCE_RECORD_ID_REQUIRED:${record.record_type}`);
       const sourceHash = requiredTextV1(record.source_record_hash, `AM19_EXTERNAL_DB_SOURCE_RECORD_HASH_REQUIRED:${record.record_type}`);
-      const previous = causalLatestBySourceId.get(sourceId);
-      if (!previous) {
-        causalLatestBySourceId.set(sourceId, {
-          record,
-          source_hash: sourceHash,
-          available_at: availableAt,
+      const availabilityMs = Date.parse(availableAt);
+      const revisions = causalRevisionsBySourceId.get(sourceId);
+      if (!revisions) {
+        causalRevisionsBySourceId.set(sourceId, {
+          latest: record,
+          latest_available_at_ms: availabilityMs,
+          visible_source_hashes: new Set([sourceHash]),
+          visible_availability_ms: new Set([availabilityMs]),
         });
         continue;
       }
 
-      if (previous.source_hash === sourceHash) {
+      // Validate the causally visible identity history independently of the latest
+      // winner. A later revision must not hide an older ambiguity or duplicate
+      // merely because its fact_id happened to come first in the SQL order.
+      if (revisions.visible_source_hashes.has(sourceHash)) {
         throw new Error(`AM19_EXTERNAL_DB_DUPLICATE_SOURCE_RECORD_ID:${sourceId}`);
       }
-
-      const availabilityOrder = Date.parse(availableAt) - Date.parse(previous.available_at);
-      if (availabilityOrder === 0) {
-        // Two divergent immutable facts claiming the same provider identity at the
-        // same decision-time availability remain a genuine identity conflict.
+      if (revisions.visible_availability_ms.has(availabilityMs)) {
         throw new Error(`AM19_EXTERNAL_DB_SOURCE_IDENTITY_CONFLICT:${sourceId}`);
       }
-      if (availabilityOrder > 0) {
-        causalLatestBySourceId.set(sourceId, {
-          record,
-          source_hash: sourceHash,
-          available_at: availableAt,
-        });
+      revisions.visible_source_hashes.add(sourceHash);
+      revisions.visible_availability_ms.add(availabilityMs);
+      if (availabilityMs > revisions.latest_available_at_ms) {
+        revisions.latest = record;
+        revisions.latest_available_at_ms = availabilityMs;
       }
     }
 
     selected.push(
-      ...[...causalLatestBySourceId.values()].map((entry) => entry.record),
+      ...[...causalRevisionsBySourceId.values()].map((entry) => entry.latest),
     );
     selected.sort(recordSortV1);
     const family = { soil: 0, rainfall: 0, historical_et0: 0, future_weather: 0, future_et0: 0 };
