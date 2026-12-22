@@ -236,7 +236,7 @@ function validateCustomerFarmScope(section,anchor,second,policy){
 export function customerWorkspaceSecondaryReadRoute(method,path,fid){
  if(method!=='GET'||typeof path!=='string'||typeof fid!=='string'||!customerFieldPattern.test(fid)||/[\x00-\x20#%\\]/.test(path))return false;
  const m=base+'/'+fid;
- return path===m+'/geometry'||path===m+'/programs'||
+ return path===m+'/geometry'||path===m+'/weather-context'||path===m+'/programs'||
    new RegExp('^'+m+'/programs/'+id+'$').test(path)||customerProductionPlanRead(method,path,fid);
 }
 // Supplemental entries are read-only and cannot use the fixed farm anchor's
@@ -376,6 +376,12 @@ export function customerWorkspaceStructuralRoute(method,path,primary,secondary=n
        method==='POST'&&path===base+'/'+secondary+'/programs'||testFarmScienceWorkRoute(method,path,secondary)||testFarmOperatingRoute(method,path,secondary)||testFarmBoundaryRoute(method,path,secondary)));
 }
 export function customerWorkspaceLiveRoute(method,path,profile,readPolicy,clock=Date.now){
+ const weatherField=[profile.second_field_id,...(profile.additional_field_ids??[])].find(fid=>fid&&method==='GET'&&path===base+'/'+fid+'/weather-context');
+ if(weatherField){
+  try{const p=readPolicy(),fresh=customerWorkspaceProfile(p,profile.subject),now=clock(),source=customerWeatherSourceForField(p,weatherField);
+   return customerWeatherLandCurrent(p,fresh,weatherField,now)&&source?.status==='ACTIVE'&&now<Date.parse(source.valid_until);
+  }catch{return false;}
+ }
  if(profile.additional_plan_write_ids?.some(fid=>additionalSeedConfirmationRoute(method,path,fid))){
   try{const p=readPolicy(),fresh=customerWorkspaceProfile(p,profile.subject),now=clock();
    return liveAdditionalFieldRows(p,fresh,now).some(x=>profile.additional_plan_write_ids.includes(x.field_id)&&
@@ -442,7 +448,7 @@ export function customerWorkspaceLiveRoute(method,path,profile,readPolicy,clock=
  if(!customerWorkspaceSecondaryReadRoute(method,path,profile.second_field_id))return false;
  try{
   const p=readPolicy(),fresh=customerWorkspaceProfile(p,profile.subject),s=p.r2_farm_scope,row=s?.second_access,now=clock();
-  const act=path===base+'/'+profile.second_field_id+'/geometry'?'READ_FIELD_GEOMETRY':'READ_FIELD_PROGRAM';
+  const act=[base+'/'+profile.second_field_id+'/geometry',base+'/'+profile.second_field_id+'/weather-context'].includes(path)?'READ_FIELD_GEOMETRY':'READ_FIELD_PROGRAM';
   return fresh.second_field_id===profile.second_field_id&&p.status==='ACTIVE'&&s?.status==='ACTIVE'&&row?.status==='ACTIVE'&&
    row.actions.includes(act)&&now<Math.min(Date.parse(p.expires_at),Date.parse(s.valid_until),Date.parse(row.valid_until));
  }catch{return false;}
@@ -464,6 +470,7 @@ export function customerWorkspaceProfile(p,subject){
  if(p&&Object.hasOwn(p,'r2_historical_production'))keys.push('r2_historical_production');
  if(p&&Object.hasOwn(p,'r2_independent_farm_setup'))keys.push('r2_independent_farm_setup');
  if(p&&Object.hasOwn(p,'r2_field_weather_source'))keys.push('r2_field_weather_source');
+ if(p&&Object.hasOwn(p,'r2_additional_field_weather_sources'))keys.push('r2_additional_field_weather_sources');
  if(p&&Object.hasOwn(p,'r2_s2_reference_display'))keys.push('r2_s2_reference_display');
  if(p&&Object.hasOwn(p,'r2_s2_incremental_display'))keys.push('r2_s2_incremental_display');
  if(p&&Object.hasOwn(p,'r2_production_science_sources'))keys.push('r2_production_science_sources');
@@ -613,13 +620,47 @@ export function customerWorkspaceProfile(p,subject){
    }
   }
  }
+ // Each non-anchor forecast needs its own existing-style source-use
+ // approval. Neither a farm relationship nor an anchor approval suffices.
+ if(Object.hasOwn(p,'r2_additional_field_weather_sources')){
+  const rows=p.r2_additional_field_weather_sources,fs=p.r2_farm_scope,g=p.r2_independent_farm_setup;
+  if(!fs||!Array.isArray(rows)||!rows.length||rows.length>19)throw Error('CUSTOMER_ADDITIONAL_WEATHER_SOURCE_INVALID');
+  const refs=new Set([p.approval_ref,fs.approval_ref,fs.second_access.approval_ref,g?.approval_ref,h?.approval_ref,w?.approval_ref,s2?.approval_ref,incremental?.approval_ref,...envApprovalRefs,
+   ...(p.r2_production_science_sources??[]).flatMap(x=>[x.approval_ref,x.sowing_review?.review_ref]),
+   ...(extra??[]).flatMap(x=>[x.approval_ref,x.registration?.approval_ref,x.boundary_write?.approval_ref,x.plan_write?.approval_ref,x.first_season_write?.approval_ref,x.stock_participation?.approval_ref])]);
+  const seen=new Set();
+  for(const row of rows){
+   const target=row?.field_id===second?fs.second_access:(extra??[]).find(x=>x.field_id===row?.field_id);
+   const auto=row?.boundary_mode==='CURRENT_SAVED_BOUNDARY',free=row?.provider==='OPEN_METEO_FREE_NONCOMMERCIAL';
+   const keys=auto?['status','provider','field_id','boundary_mode','approval_ref','valid_until',...(free?['purpose']:[])]:[...weatherKeys,'approval_ref'];
+   if(!target||seen.has(row.field_id)||!exactKeys(row,keys)||!['ACTIVE','REVOKED'].includes(row.status)||
+    !['OPEN_METEO_CUSTOMER_GRID','OPEN_METEO_FREE_NONCOMMERCIAL'].includes(row.provider)||
+    free&&(!auto||row.purpose!=='PERSONAL_NONCOMMERCIAL_TEST_ONLY')||
+    !auto&&(!hex64(row.boundary_sha256)||typeof row.boundary_version!=='string'||!/^\d+$/.test(row.boundary_version))||
+    !approved(row.approval_ref)||refs.has(row.approval_ref)||!cookExpiry(row.valid_until)||
+    Date.parse(row.valid_until)>Math.min(Date.parse(p.expires_at),Date.parse(fs.valid_until),Date.parse(target.valid_until),g?Date.parse(g.valid_until):Infinity))throw Error('CUSTOMER_ADDITIONAL_WEATHER_SOURCE_INVALID');
+   refs.add(row.approval_ref);seen.add(row.field_id);
+  }
+ }
  const makeRef=x=>Object.freeze({issuer,id:x,version:'1'});
  return Object.freeze({subject,farm_name:p.farm_name,requiredGroup,tenantRef:makeRef('fdw-local-customer-'+key),organizationRef:makeRef('fdw-local-customer-org-'+key),membershipRef:makeRef('group:'+requiredGroup),scope:Object.freeze({tenant_id:'tenant_customer_'+key,project_id:'farm_customer_'+key,group_id:'group_customer_'+key}),field_id:'field_customer_'+key,...(p.r2_farm_scope?{second_field_id:second}:{}),...(p.r2_independent_farm_setup?{setup_enabled:true}:{}),...(extra?{additional_field_ids:Object.freeze(extra.map(x=>x.field_id)),...(extra.some(x=>x.stock_participation)?{additional_seed_participant_ids:Object.freeze(extra.filter(x=>x.stock_participation).map(x=>x.field_id))}:{}),...(extra.some(x=>x.first_season_write)?{additional_first_season_ids:Object.freeze(extra.filter(x=>x.first_season_write).map(x=>x.field_id))}:{}),...(extra.some(x=>x.plan_write)?{additional_plan_write_ids:Object.freeze(extra.filter(x=>x.plan_write).map(x=>x.field_id))}:{}),...(extra.some(x=>x.registration)?{additional_registration_ids:Object.freeze(extra.filter(x=>x.registration).map(x=>x.field_id))}:{}),...(extra.some(x=>x.boundary_write)?{additional_boundary_write_ids:Object.freeze(extra.filter(x=>x.boundary_write).map(x=>x.field_id))}:{})}:{})});
 }
+export function customerWeatherSourceForField(p,fid){
+ if(p.r2_field_weather_source?.field_id===fid)return p.r2_field_weather_source;
+ return (p.r2_additional_field_weather_sources??[]).find(row=>row.field_id===fid);
+}
+export function customerWeatherLandCurrent(p,profile,fid,now){
+ if(!Number.isFinite(now)||p.status!=='ACTIVE'||Date.parse(p.expires_at)<=now)return false;
+ if(fid===profile.field_id)return p.field_grants.includes('READ_FIELD_GEOMETRY');
+ const f=p.r2_farm_scope,g=p.r2_independent_farm_setup;
+ if(fid===profile.second_field_id)return f?.status==='ACTIVE'&&f.second_access?.status==='ACTIVE'&&f.second_access.actions.includes('READ_FIELD_GEOMETRY')&&
+  now<Math.min(Date.parse(f.valid_until),Date.parse(f.second_access.valid_until))&&(!g||g.status==='ACTIVE'&&now<Date.parse(g.valid_until));
+ return liveAdditionalFieldRows(p,profile,now).some(row=>row.field_id===fid);
+}
 // Existing independently selected sources only. Land READ is not external source-use permission.
 export function customerWorkspaceWeatherSelection(p,subject,b,clock=Date.now,regionHint=null){
- const profile=customerWorkspaceProfile(p,subject),s=p.r2_field_weather_source,now=clock();
- if(!Number.isFinite(now)||p.status!=='ACTIVE'||Date.parse(p.expires_at)<=now||!p.field_grants.includes('READ_FIELD_GEOMETRY')||s?.status!=='ACTIVE'||Date.parse(s.valid_until)<=now||!b||b.field_id!==profile.field_id||!Object.entries(profile.scope).every(([k,v])=>b[k]===v))return null;
+ const profile=customerWorkspaceProfile(p,subject),s=customerWeatherSourceForField(p,b?.field_id),now=clock();
+ if(!Number.isFinite(now)||p.status!=='ACTIVE'||Date.parse(p.expires_at)<=now||!customerWeatherLandCurrent(p,profile,b?.field_id,now)||s?.status!=='ACTIVE'||Date.parse(s.valid_until)<=now||!b||!Object.entries(profile.scope).every(([k,v])=>b[k]===v))return null;
  // A retained KNMI point pair is a Netherlands service, not an automatic
  // substitute for any authorized field outside its supported region.
  if(s.provider==='KNMI_RETAINED_POINT_FORECAST'&&(regionHint?.country_code!=='NL'||regionHint.semantics!=='COARSE_REGION_ROUTING_HINT_NOT_JURISDICTION_OR_AGRONOMIC_APPLICABILITY'||regionHint.scientific_qualification!=='NOT_ESTABLISHED'||regionHint.action_authority!==false||typeof regionHint.source_sha256!=='string'||!(/^[a-f0-9]{64}$/).test(regionHint.source_sha256)))return null;
@@ -636,12 +677,12 @@ export function customerWorkspaceWeatherSelection(p,subject,b,clock=Date.now,reg
 // selection. An explanation is never a source grant or a fallback provider.
 export function customerWorkspaceWeatherAccess(p,subject,b,enabled,clock=Date.now,regionHint=null){
  const profile=customerWorkspaceProfile(p,subject),now=clock();
- if(!b||b.field_id!==profile.field_id||!Object.entries(profile.scope).every(([k,v])=>b[k]===v))return {reason:'FIELD_WEATHER_SOURCE_NOT_BOUND'};
- if(!Number.isFinite(now)||p.status!=='ACTIVE'||Date.parse(p.expires_at)<=now||!p.field_grants.includes('READ_FIELD_GEOMETRY'))return {reason:'FIELD_WEATHER_SOURCE_NOT_CURRENT'};
+ if(!b||![profile.field_id,profile.second_field_id,...(profile.additional_field_ids??[])].includes(b.field_id)||!Object.entries(profile.scope).every(([k,v])=>b[k]===v))return {reason:'FIELD_WEATHER_SOURCE_NOT_BOUND'};
+ if(!Number.isFinite(now)||p.status!=='ACTIVE'||Date.parse(p.expires_at)<=now||!customerWeatherLandCurrent(p,profile,b.field_id,now))return {reason:'FIELD_WEATHER_SOURCE_NOT_CURRENT'};
  if(!enabled)return {reason:'FIELD_WEATHER_SOURCE_DISABLED'};
  const selection=customerWorkspaceWeatherSelection(p,subject,b,()=>now,regionHint);
  if(selection)return {selection};
- const source=p.r2_field_weather_source;
+ const source=customerWeatherSourceForField(p,b.field_id);
  if(!source)return {reason:'FIELD_WEATHER_SOURCE_NOT_BOUND'};
  if(source.status==='REVOKED')return {reason:'FIELD_WEATHER_SOURCE_REVOKED'};
  if(Date.parse(source.valid_until)<=now)return {reason:'FIELD_WEATHER_SOURCE_APPROVAL_EXPIRED'};

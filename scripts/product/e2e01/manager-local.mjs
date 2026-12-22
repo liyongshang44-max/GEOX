@@ -6,7 +6,7 @@ import {AsyncLocalStorage} from 'node:async_hooks';
 import {diagnosticPorts} from './authority-diagnostic.mjs';
 import {readFileSync,statSync} from 'node:fs';
 import {createHash} from 'node:crypto';
-import {createExactFieldWeatherRefreshV1,createLocalFieldWeatherRefreshLoopV1} from '../../../apps/server/src/services/weather_provider_v1.ts';
+import {createLocalFieldWeatherReaders,createLocalFieldWeatherRefreshWindows} from './customer-field-weather-readers.mjs';
 import {digest} from '../../../apps/server/src/domain/field/soil_csv_p2_v1.ts';
 import {S3CompatiblePrivateEvidenceObjectClientV1} from '../../../apps/server/src/external_evidence/s3_compatible_private_evidence_object_client_v1.ts';
 import {readRetainedS2FieldReferenceV1,readS2IncrementalFieldReferenceV1,readS2UnseededIncrementalFieldReferenceV1} from '../../../apps/server/src/services/retained_s2_field_reference_v1.ts';
@@ -31,7 +31,7 @@ import {createDatabasePool} from '../../../apps/server/src/infra/database.ts';
 import {registerManagerPilotModuleV1} from '../../../apps/server/src/modules/product/registerManagerPilotModuleV1.ts';
 import {independentFarmSetupReaderV1} from '../../../apps/server/src/routes/manager_independent_farm_setup_v1.ts';
 import {managerIndependentFarmSowingBrokerV1} from '../../../apps/server/src/domain/program/manager_independent_farm_sowing_broker_v1.ts';
-import {managerRoute,createBodyAllowed,directory,validatePolicy,field,w123Field,deereField,w123ReferenceEnabled,historicalProductionAllowed,scope,tenant,issuer,hash,customerWorkspaceProfile,customerWorkspaceDirectory,customerWorkspaceLiveRoute,customerHistoricalProductionAllowed,customerWorkspaceCreateBodyAllowed,customerAdditionalRegistrationGrantCurrent,customerAdditionalBoundaryGrantCurrent,customerAdditionalFirstSeasonGrantCurrent,customerAdditionalSeedParticipants,customerAdditionalSeedConsumption,customerAdditionalSeedConfirmation,customerWorkspaceWeatherSelection,customerWorkspaceWeatherAccess,customerWorkspacePublicEnvironmentSelection,customerWorkspaceS2Selection,createCustomerProductionScienceReader} from './contract.mjs';
+import {managerRoute,createBodyAllowed,directory,validatePolicy,field,w123Field,deereField,w123ReferenceEnabled,historicalProductionAllowed,scope,tenant,issuer,hash,customerWorkspaceProfile,customerWorkspaceDirectory,customerWorkspaceLiveRoute,customerHistoricalProductionAllowed,customerWorkspaceCreateBodyAllowed,customerAdditionalRegistrationGrantCurrent,customerAdditionalBoundaryGrantCurrent,customerAdditionalFirstSeasonGrantCurrent,customerAdditionalSeedParticipants,customerAdditionalSeedConsumption,customerAdditionalSeedConfirmation,customerWorkspaceWeatherAccess,customerWeatherSourceForField,customerWorkspacePublicEnvironmentSelection,customerWorkspaceS2Selection,createCustomerProductionScienceReader} from './contract.mjs';
 import {evaluatePreseasonSoilAcidityV1} from '../../../apps/server/src/domain/agronomy/preseason-soil-acidity-v1.mjs';
 const must=(v,c)=>{if(!v)throw Error(c)};
 // Only a trusted native TEST_ONLY host can supply these ports. CLI config alone cannot enable them.
@@ -375,7 +375,7 @@ const weatherScope=customer?.scope??scope;
 const weatherSourceCurrent=b=>{
  const p=readPolicy();
  if(customer){
-  const region=p.r2_field_weather_source?.provider==='KNMI_RETAINED_POINT_FORECAST'&&b?.geometry?resolveFieldRegionHintV1(b.geometry):null;
+  const region=customerWeatherSourceForField(p,b?.field_id)?.provider==='KNMI_RETAINED_POINT_FORECAST'&&b?.geometry?resolveFieldRegionHintV1(b.geometry):null;
   const access=customerWorkspaceWeatherAccess(p,cfg.subject,b,r2&&cfg.ownerFieldWeather==='TEST_ONLY',Date.now,region);
   if(!access.selection)throw Error(access.reason);
   return access.selection;
@@ -385,61 +385,42 @@ const weatherSourceCurrent=b=>{
  must(r2&&cfg.ownerFieldWeather==='TEST_ONLY'&&p.phase==='FIELD'&&p.field_grants.includes('READ_FIELD_GEOMETRY')&&s?.status==='ACTIVE'&&['OPEN_METEO_CUSTOMER_GRID','KNMI_RETAINED_POINT_FORECAST'].includes(s.provider)&&s.field_id===weatherField&&b.field_id===weatherField&&Object.entries(weatherScope).every(([k,v])=>b[k]===v)&&s.boundary_sha256===b.boundary_sha256&&s.boundary_version===b.updated_ts_ms&&typeof s.valid_until==='string'&&Number.isFinite(Date.parse(s.valid_until))&&Date.parse(s.valid_until)>Date.now(),'FIELD_WEATHER_SOURCE_NOT_CURRENT');
  return s;
 };
-const readSavedWeatherBoundary=async()=>{
- const q=await pool.query('SELECT p.polygon_geojson_json,p.updated_ts_ms FROM public.field_index_v1 f JOIN public.field_polygon_v1 p ON p.tenant_id=f.tenant_id AND p.field_id=f.field_id WHERE f.tenant_id=$1 AND f.project_id=$2 AND f.group_id=$3 AND f.field_id=$4',[weatherScope.tenant_id,weatherScope.project_id,weatherScope.group_id,weatherField]);
+const readSavedWeatherBoundary=async(fid=weatherField)=>{
+ const q=await pool.query('SELECT p.polygon_geojson_json,p.updated_ts_ms FROM public.field_index_v1 f JOIN public.field_polygon_v1 p ON p.tenant_id=f.tenant_id AND p.field_id=f.field_id WHERE f.tenant_id=$1 AND f.project_id=$2 AND f.group_id=$3 AND f.field_id=$4',[weatherScope.tenant_id,weatherScope.project_id,weatherScope.group_id,fid]);
  if(q.rows.length!==1)return null;
  const row=q.rows[0],geometry=typeof row.polygon_geojson_json==='string'?JSON.parse(row.polygon_geojson_json):row.polygon_geojson_json;
  const updated_ts_ms=String(row.updated_ts_ms);
  if(!validManagerPolygonV1(geometry)||!/^\d+$/.test(updated_ts_ms))return null;
- return {...weatherScope,field_id:weatherField,geometry,updated_ts_ms,boundary_sha256:digest({geometry,updated_ts_ms})};
+ return {...weatherScope,field_id:fid,geometry,updated_ts_ms,boundary_sha256:digest({geometry,updated_ts_ms})};
 };
-let weatherReader=null,weatherBindingKey=null;
-const managerWeatherReader=(b,s,selectionKey)=>{
- const binding={...weatherScope,field_id:weatherField,geometry:b.geometry,updated_ts_ms:b.updated_ts_ms,boundary_sha256:b.boundary_sha256};
- const key=digest({binding,selectionKey});
- if(weatherBindingKey!==key){
-  weatherReader=createExactFieldWeatherRefreshV1(binding,{
-   nonCommercialTestOnly:!!customer&&s.provider==='OPEN_METEO_FREE_NONCOMMERCIAL'&&s.purpose==='PERSONAL_NONCOMMERCIAL_TEST_ONLY',
-   assertCurrent:async binding=>{
-   must(digest(weatherSourceCurrent(binding))===selectionKey,'FIELD_WEATHER_SOURCE_CHANGED');
-   const latest=await readSavedWeatherBoundary();
-   must(latest&&latest.updated_ts_ms===binding.updated_ts_ms&&latest.boundary_sha256===binding.boundary_sha256,'FIELD_WEATHER_BOUNDARY_CHANGED');
-   must(digest(weatherSourceCurrent(binding))===selectionKey,'FIELD_WEATHER_SOURCE_CHANGED');
-  },loadApiKey:()=>customer?(process.env.GEOX_CUSTOMER_WEATHER_API_KEY??''):(process.env.WEATHER_API_KEY??''),fetcher:fetch});
-  weatherBindingKey=key;
- }
- return weatherReader;
-};
+const {reader:managerWeatherReader,assertLandCurrent:assertWeatherLandCurrent}=createLocalFieldWeatherReaders({
+ scope:weatherScope,anchor:weatherField,customer,subject:cfg.subject,readPolicy,
+ readRelation:setupReader?()=>setupReader.relation(customer.scope):undefined,
+ sourceCurrent:weatherSourceCurrent,readSavedBoundary:readSavedWeatherBoundary,
+ loadApiKey:()=>customer?(process.env.GEOX_CUSTOMER_WEATHER_API_KEY??''):(process.env.WEATHER_API_KEY??''),fetcher:fetch
+});
 const r2FieldWeather=r2&&(customer||cfg.ownerFieldWeather==='TEST_ONLY')?{boundWeatherGrid:async(b,a)=>{
- authority.assertCurrent(a,weatherField,'READ_FIELD_GEOMETRY');
- const s=weatherSourceCurrent(b);must(a.actor_id==='fdw_'+cfg.subject&&Object.entries(weatherScope).every(([k,v])=>a[k]===v)&&a.field_id===weatherField,'FIELD_WEATHER_ACTOR');
+ const fid=b.field_id;
+ authority.assertCurrent(a,fid,'READ_FIELD_GEOMETRY');
+ await assertWeatherLandCurrent(fid);
+ const s=weatherSourceCurrent(b);must(a.actor_id==='fdw_'+cfg.subject&&Object.entries(weatherScope).every(([k,v])=>a[k]===v)&&a.field_id===fid,'FIELD_WEATHER_ACTOR');
  const selectionKey=digest(s);
  if(s.provider==='KNMI_RETAINED_POINT_FORECAST'){
   must(typeof cfg.ownerKnmiWeatherPair==='string'&&cfg.ownerKnmiWeatherPair.length>0&&typeof s.source_sha256==='string'&&/^[a-f0-9]{64}$/.test(s.source_sha256),'KNMI_RETAINED_SOURCE_REQUIRED');
   const file=resolve(cfg.ownerKnmiWeatherPair),st=statSync(file);must(st.isFile()&&st.size>0&&st.size<=128*1024,'KNMI_RETAINED_SOURCE_SIZE');
   const raw=readFileSync(file);must(raw.length===st.size&&createHash('sha256').update(raw).digest('hex')===s.source_sha256,'KNMI_RETAINED_SOURCE_DIGEST');
-  authority.assertCurrent(a,weatherField,'READ_FIELD_GEOMETRY');must(digest(weatherSourceCurrent(b))===selectionKey,'FIELD_WEATHER_SOURCE_CHANGED');
+  authority.assertCurrent(a,fid,'READ_FIELD_GEOMETRY');must(digest(weatherSourceCurrent(b))===selectionKey,'FIELD_WEATHER_SOURCE_CHANGED');
   return {kind:'KNMI_RETAINED',raw,sha256:s.source_sha256,valid_until:s.valid_until};
  }
- const result=await managerWeatherReader(b,s,selectionKey).read();authority.assertCurrent(a,weatherField,'READ_FIELD_GEOMETRY');const current=weatherSourceCurrent(b);must(digest(current)===selectionKey,'FIELD_WEATHER_SOURCE_CHANGED');return {...result,source_lease:{source_selection_sha256:selectionKey,valid_until:current.valid_until}};
+ const result=await managerWeatherReader(b,s,selectionKey).read();await assertWeatherLandCurrent(fid);authority.assertCurrent(a,fid,'READ_FIELD_GEOMETRY');const current=weatherSourceCurrent(b);must(digest(current)===selectionKey,'FIELD_WEATHER_SOURCE_CHANGED');return {...result,source_lease:{source_selection_sha256:selectionKey,valid_until:current.valid_until}};
 }}:undefined;
 
 // Optional operator configuration is an opt-in, not a grant. The original
 // independent Owner policy must authorize this same ref/expiry and provider.
-let weatherRefresh=null,weatherTimer;
-if(cfg.ownerFieldWeatherRefresh!==undefined){
- const window=cfg.ownerFieldWeatherRefresh;
- must(customer&&cfg.ownerFieldWeather==='TEST_ONLY'&&window?.mode==='TEST_ONLY'&&Object.keys(window).length===3&&typeof window.approvalRef==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(window.approvalRef)&&typeof window.validUntil==='string'&&Number.isFinite(Date.parse(window.validUntil)),'CUSTOMER_WEATHER_REFRESH_CONFIG_INVALID');
- if(Date.parse(window.validUntil)>Date.now())weatherRefresh=createLocalFieldWeatherRefreshLoopV1(window,{resolve:async(approvalRef,validUntil)=>{
-  const p=readPolicy(),source=p.r2_field_weather_source;
-  const eligible=x=>['OPEN_METEO_CUSTOMER_GRID','OPEN_METEO_FREE_NONCOMMERCIAL'].includes(x?.provider)&&x.status==='ACTIVE'&&x.approval_ref===approvalRef&&x.valid_until===validUntil;
-  if(!eligible(source)||p.status!=='ACTIVE'||!p.field_grants?.includes('READ_FIELD_GEOMETRY')||Date.parse(p.expires_at)<=Date.now())return null;
-  const b=await readSavedWeatherBoundary();
-  if(!b)return source.boundary_mode==='CURRENT_SAVED_BOUNDARY'?'WAIT_FOR_SAVED_BOUNDARY':null;
-  const s=customerWorkspaceWeatherSelection(readPolicy(),cfg.subject,b);if(!eligible(s))return null;
-  return ()=>managerWeatherReader(b,s,digest(s)).read();
- }});
-}
+const weatherRefreshes=createLocalFieldWeatherRefreshWindows(cfg.ownerFieldWeatherRefresh,{
+ customer,subject:cfg.subject,anchor:weatherField,enabled:cfg.ownerFieldWeather==='TEST_ONLY',readPolicy,readSavedBoundary:readSavedWeatherBoundary,
+ host:{reader:managerWeatherReader,assertLandCurrent:assertWeatherLandCurrent}
+}),weatherTimers=[];
 
 // Explicit local configuration only. The recorded D2 checkpoint is not a live ADR service.
 // Verify only the locally retained exact Owner-approved Deere capture, never a
@@ -505,13 +486,13 @@ const readProductionScienceInputs=independentScience
  ?composeCustomerScienceReadersV1(independentScience,reviewedScience,admittedIrrigation?.readInputs)
  :undefined;
 let stopping=false,timer,poll,polling=false;
-async function shutdown(){if(stopping)return;stopping=true;clearTimeout(timer);clearInterval(poll);clearInterval(weatherTimer);weatherRefresh?.stop();try{await app.close();if(formal)await formal.stop();await pool.end();process.exitCode=0;}catch{await pool.end().catch(()=>{});console.error('HOLD_FORMAL_STOP_RECONCILIATION_REQUIRED');process.exitCode=2;}}
+async function shutdown(){if(stopping)return;stopping=true;clearTimeout(timer);clearInterval(poll);for(const timer of weatherTimers)clearInterval(timer);for(const loop of weatherRefreshes)loop.stop();try{await app.close();if(formal)await formal.stop();await pool.end();process.exitCode=0;}catch{await pool.end().catch(()=>{});console.error('HOLD_FORMAL_STOP_RECONCILIATION_REQUIRED');process.exitCode=2;}}
 try{
  authority=customer?registerManagerPilotModuleV1(app,pool,{identity:ports.identity,issuer,canonicalTenantRef:activeTenant,...ports.grants,farmOperationSources,farmSowing,...(setupConfig?{independentFarmSetup:setupConfig}:{}),customerWorkspaceName:customer.farm_name,customerAdrSources:customerAdr.customerAdrSources,r2DecisionWorkbench:'TEST_ONLY',r2PassiveFieldWork:'TEST_ONLY',r2ActiveSeasonIntakeAllowed:activeSeasonIntakeAllowed,r2AdditionalFieldDraft:additionalDraft,r2AdditionalRegistration:additionalRegistration,r2AdditionalInitialBoundary:additionalInitialBoundary,r2FieldWeather,r2RecordedContext,r2BasisSources:{select:admittedIrrigation?.select??(()=>null),retained:admittedIrrigation?.retained,readProductionScienceInputs,historicalProductionAllowed:(a,season)=>customerHistoricalProductionAllowed(readPolicy(),a,season,cfg.subject)}}):registerManagerPilotModuleV1(app,pool,{identity:ports.identity,issuer,canonicalTenantRef:tenant,...ports.grants,...formal?.composition,...(r2?{r2DecisionWorkbench:'TEST_ONLY',r2PassiveFieldWork:'TEST_ONLY',r2FieldImport:resolveDeereImport,r2RecordedContext,r2FieldWeather,ownerNativeScientific,r2BasisSources:{select:a=>a.field_id!==field?null:validatePolicy(readPolicy(),cfg.subject,r2).r2_decision_basis_sources??null,retained:a=>a.field_id!==field?[]:validatePolicy(readPolicy(),cfg.subject,r2).r2_retained_basis_sources??[],evaluateSoilAcidity:soilAcidity,w3ReferenceEnabled:w123Enabled,historicalProductionAllowed:(a,season)=>historicalProductionAllowed(validatePolicy(readPolicy(),cfg.subject,r2),a,season,cfg.subject)}}:{}),customerNativeTwin:createOwnerPolicyNativeTwinComposition({readPolicy:()=>validatePolicy(readPolicy(),cfg.subject,r2),subject:cfg.subject,readApi:new PostgresMcftFieldTwinReadApiV1(pool)})});
  await app.listen({host:'127.0.0.1',port:14175});
- if(weatherRefresh){
-  const tick=async()=>{if(await weatherRefresh.tick()==='STOPPED')clearInterval(weatherTimer);};
-  weatherTimer=setInterval(()=>void tick(),60000);weatherTimer.unref?.();void tick();
+ for(const loop of weatherRefreshes){
+  const tick=async()=>{if(await loop.tick()==='STOPPED')clearInterval(timer);};
+  const timer=setInterval(()=>void tick(),60000);weatherTimers.push(timer);timer.unref?.();void tick();
  }
  console.log('E2E01_MANAGER_LOCAL_READY / DB_ROLE_AND_LEDGER_ACL_PASS / '+(formal?'FORMAL_ADR_BOUND':customerAdr.customerAdrSources?'CUSTOMER_ADR_TEST_ONLY_BOUND':'ADR_NOT_CONFIGURED')+' / WRITE_ADMITTED='+cfg.writeAdmitted);
  for(const sig of ['SIGINT','SIGTERM'])process.once(sig,()=>void shutdown());

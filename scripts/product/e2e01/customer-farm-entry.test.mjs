@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {customerWorkspaceProfile,customerWorkspaceDirectory,customerWorkspaceStructuralRoute,customerWorkspaceLiveRoute,hash,issuer} from './contract.mjs';
+import {customerWorkspaceProfile,customerWorkspaceDirectory,customerWorkspaceStructuralRoute,customerWorkspaceLiveRoute,customerWorkspaceWeatherSelection,customerWeatherSourceForField,hash,issuer} from './contract.mjs';
 import {createManagerAuthorizerV1} from '../../../apps/server/src/auth/manager_authority_v1.ts';
 import {readFarmConfirmedSowingDemandV1} from '../../../apps/server/src/domain/program/farm_confirmed_sowing_demand_v1.ts';
 const subject='bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', now=Date.parse('2026-12-19T20:00:00Z');
@@ -195,4 +195,69 @@ test('local customer exact per-field read reaches third field; no writes, source
  assert.equal((await t.read()).coverage,'PARTIAL');assert.equal(t.stockReads(),0);
  t.ids.delete(t.c);
  const onlyTwo=await t.read();assert.equal(onlyTwo.coverage,'COMPLETE');assert.equal(onlyTwo.stock.net_available_seeds,2500000);assert(t.stockReads()>0);
+});
+
+test('weather source use requires each field approval and does not inherit from primary or land grants',async()=>{
+ const t=setup(true),p=t.getPolicy(),profile=customerWorkspaceProfile(p,subject);
+ const source=(field_id,approval_ref)=>({field_id,approval_ref,status:'ACTIVE',provider:'OPEN_METEO_FREE_NONCOMMERCIAL',purpose:'PERSONAL_NONCOMMERCIAL_TEST_ONLY',boundary_mode:'CURRENT_SAVED_BOUNDARY',valid_until:expires});
+ const anchor=source(t.a,'weather-a'),second=source(t.b,'weather-b'),third=source(t.c,'weather-c');
+ const bound=fid=>({...profile.scope,field_id:fid,updated_ts_ms:'100',boundary_sha256:'a'.repeat(64)});
+ const select=fid=>customerWorkspaceWeatherSelection(t.getPolicy(),subject,bound(fid),()=>now);
+ const route=fid=>t.route('GET',prefix+fid+'/weather-context');
+ t.update(p=>({...p,r2_field_weather_source:anchor}));
+ assert.equal(select(t.b),null);assert.equal(select(t.c),null);assert(!route(t.b));assert(!route(t.c));
+ t.update(p=>({...p,r2_additional_field_weather_sources:[second,third]}));
+ for(const [fid,ref] of [[t.a,'weather-a'],[t.b,'weather-b'],[t.c,'weather-c']]){
+  assert.equal(select(fid).approval_ref,ref);assert(route(fid));
+  assert.equal((await t.auth.authorize('fixture-manager',fid,'READ_FIELD_GEOMETRY')).field_id,fid);
+  assert(!t.route('POST',prefix+fid+'/weather-context'));assert(!t.route('GET',prefix+fid+'/weather-context?field_id='+t.a));
+ }
+ const invalid=[{...third,approval_ref:second.approval_ref},{...third,approval_ref:'owner-c-read'},{...third,field_id:'field_customer_'+'d'.repeat(32)},{...third,field_id:t.a},{...third,valid_until:'2026-12-20T00:00:00Z'}];
+ for(const bad of invalid)assert.throws(()=>customerWorkspaceProfile({...t.getPolicy(),r2_additional_field_weather_sources:[second,bad]},subject),/ADDITIONAL_WEATHER_SOURCE_INVALID/);
+ t.update(p=>({...p,r2_additional_field_weather_sources:[{...second,status:'REVOKED'},third]}));
+ assert.equal(select(t.b),null);assert(!route(t.b));assert.equal(select(t.c).approval_ref,'weather-c');
+ t.update(p=>({...p,r2_additional_field_reads:p.r2_additional_field_reads.map(x=>({...x,status:'REVOKED'}))}));
+ assert.equal(select(t.c),null);assert(!route(t.c));assert.equal(select(t.a).approval_ref,'weather-a');
+ assert.equal(customerWeatherSourceForField(t.getPolicy(),t.c).approval_ref,'weather-c');
+});
+
+test('same host composition caches three separately approved fields then stops only revoked field',async()=>{
+ const {createLocalFieldWeatherReaders,createLocalFieldWeatherRefreshWindows}=await import('./customer-field-weather-readers.mjs');
+ const {digest}=await import('../../../apps/server/src/domain/field/soil_csv_p2_v1.ts');
+ const t=setup(true),profile=customerWorkspaceProfile(t.getPolicy(),subject);
+ const g=(fid,ref)=>({field_id:fid,approval_ref:ref,status:'ACTIVE',provider:'OPEN_METEO_FREE_NONCOMMERCIAL',purpose:'PERSONAL_NONCOMMERCIAL_TEST_ONLY',boundary_mode:'CURRENT_SAVED_BOUNDARY',valid_until:expires});
+ t.update(p=>({...p,r2_field_weather_source:g(t.a,'wx-a'),r2_additional_field_weather_sources:[g(t.b,'wx-b'),g(t.c,'wx-c')]}));
+ const bindings=new Map([t.a,t.b,t.c].map((fid,i)=>{
+  const x=100+i,geometry={type:'Polygon',coordinates:[[[x,30],[x+.01,30],[x+.01,30.01],[x,30.01],[x,30]]]},updated_ts_ms='100';
+  return [fid,{...profile.scope,field_id:fid,geometry,updated_ts_ms,boundary_sha256:digest({geometry,updated_ts_ms})}];
+ }));
+ let nowMs=now,calls=0,relation=true;
+ const current=b=>{const result=customerWorkspaceWeatherSelection(t.getPolicy(),subject,b,()=>nowMs);if(!result)throw Error('FIELD_WEATHER_SOURCE_NOT_CURRENT');return result;};
+ const service=createLocalFieldWeatherReaders({scope:profile.scope,anchor:t.a,customer:profile,subject,readPolicy:t.getPolicy,
+  readRelation:async()=>({value:{second_read:relation}}),sourceCurrent:current,readSavedBoundary:async fid=>bindings.get(fid),clock:()=>nowMs,
+  loadApiKey:()=>assert.fail('test transport has no real provider key'),async fetcher(input){
+   const u=new URL(input);assert.equal(u.hostname,'api.open-meteo.com');assert.equal(u.searchParams.has('apikey'),false);
+   const lon=Number(u.searchParams.get('longitude')),marker=12+(++calls);
+   assert(lon>100&&lon<103);
+   const start=Date.parse(new Date(nowMs).toISOString().slice(0,10)+'T00:00:00Z')-24*3600_000;
+   const time=Array.from({length:96},(_,i)=>new Date(start+i*3600_000).toISOString().slice(0,16));
+   return new Response(JSON.stringify({utc_offset_seconds:0,hourly_units:{temperature_2m:'°C',precipitation:'mm',et0_fao_evapotranspiration:'mm'},hourly:{time,temperature_2m:time.map(()=>marker),precipitation:time.map(()=>0),et0_fao_evapotranspiration:time.map(()=>null)}}));
+  }});
+ const make=fid=>{const b=bindings.get(fid),s=current(b);return service.reader(b,s,digest(s));};
+ const a=make(t.a),b=make(t.b),c=make(t.c);
+ const values=await Promise.all([a.read(),b.read(),c.read()]);assert.equal(calls,3);
+ assert.equal(new Set(values.map(v=>v.location.longitude)).size,3);
+ assert.equal(new Set(values.map(v=>v.future[0].temperature_c)).size,3);
+ await Promise.all([a.read(),b.read(),c.read()]);assert.equal(calls,3);
+ relation=false;await assert.rejects(b.read(),/FIELD_WEATHER_SOURCE_NOT_CURRENT/);assert.equal(calls,3);
+ relation=true;t.update(p=>({...p,r2_additional_field_weather_sources:p.r2_additional_field_weather_sources.map(row=>row.field_id===t.b?{...row,status:'REVOKED'}:row)}));
+ await assert.rejects(b.read(),/FIELD_WEATHER_SOURCE_NOT_CURRENT/);await a.read();await c.read();assert.equal(calls,3);
+ const opts={customer:profile,subject,anchor:t.a,enabled:true,readPolicy:t.getPolicy,readSavedBoundary:async fid=>bindings.get(fid),host:service,clock:()=>nowMs};
+ const windows=[t.a,t.b,t.c].map((fid,i)=>({mode:'TEST_ONLY',fieldId:fid,approvalRef:['wx-a','wx-b','wx-c'][i],validUntil:expires}));
+ assert.throws(()=>createLocalFieldWeatherRefreshWindows([windows[0],windows[0]],opts),/REFRESH_CONFIG_INVALID/);
+ assert.throws(()=>createLocalFieldWeatherRefreshWindows([{...windows[1],fieldId:null}],opts),/REFRESH_CONFIG_INVALID/);
+ const loops=createLocalFieldWeatherRefreshWindows(windows,opts);
+ nowMs+=300001;
+ assert.deepEqual(await Promise.all(loops.map(x=>x.tick())),['REFRESHED','STOPPED','REFRESHED']);assert.equal(calls,5);
+ await Promise.all([a.read(),c.read()]);assert.equal(calls,5);
 });

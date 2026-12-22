@@ -47,3 +47,21 @@ substitute for a missing entry. The check does not rebuild, write a gateway
 copy, start services, or establish that identity, PostgreSQL, or private
 object storage are reachable. Regular gateway preparation applies the same
 asset check before it can write the derived gateway.
+
+### Independent weather for additional authorized fields (TEST_ONLY)
+
+Keep the original first-field weather selection as-is. An additional field
+may be covered by an explicit `r2_additional_field_weather_sources` entry
+with the same approved Open-Meteo source selection schema, but its own
+field identity and distinct source-use approval, bounded by its land grant.
+A land grant or an existing first-field approval is not this permission.
+The original retained KNMI file remains first-field-only.
+
+The optional `ownerFieldWeatherRefresh` config accepts a single original
+window or an array of independent windows. Each additional window names its
+exact `fieldId` and already approved `approvalRef` and `validUntil`. The
+existing two-hour TEST_ONLY ceiling and refresh cadence remain in force.
+The host rechecks the live land relationship, source selection and saved
+boundary before using cached data or making any provider request. It never
+provisions credentials, extends an expiry, or transfers another field's
+authorization.

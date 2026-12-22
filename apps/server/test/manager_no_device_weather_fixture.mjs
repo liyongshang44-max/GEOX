@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {digest} from '../src/domain/field/soil_csv_p2_v1.ts';
-import {createExactFieldWeatherRefreshV1,createLocalFieldWeatherRefreshLoopV1} from '../src/services/weather_provider_v1.ts';
+import {createLocalFieldWeatherRefreshLoopV1} from '../src/services/weather_provider_v1.ts';
+import {createLocalFieldWeatherReaders} from '../../../scripts/product/e2e01/customer-field-weather-readers.mjs';
 import {fieldWeatherLocationFromReaderV1} from '../src/routes/manager_field_observe_context_v1.ts';
 import {customerWorkspaceWeatherAccess,customerWorkspaceWeatherSelection} from '../../../scripts/product/e2e01/contract.mjs';
 
@@ -14,33 +15,21 @@ export function noDeviceWeatherFixture({pool,A,profile,subject,policy,authority}
  policy.r2_field_weather_source=grant;
  const selection=b=>customerWorkspaceWeatherSelection(policy,subject,b);
  const saved=async()=> (await fieldWeatherLocationFromReaderV1(pool,{...profile.scope,field_id:A},A)).binding;
- let reader,key,calls=0;
- const get=(binding,s)=>{
-  const pin=digest(s),nextKey=digest({binding,pin});
-  if(key!==nextKey){
-   reader=createExactFieldWeatherRefreshV1(binding,{nonCommercialTestOnly:true,
-    loadApiKey:()=>assert.fail('No provider credentials in fixture'),
-    async assertCurrent(b){
-     if(digest(selection(b))!==pin)throw Error('CUSTOMER_WEATHER_SOURCE_NOT_CURRENT');
-     const reloaded=await saved();
-     if(reloaded?.boundary_sha256!==b.boundary_sha256)throw Error('FIELD_WEATHER_BOUNDARY_CHANGED');
-     if(digest(selection(b))!==pin)throw Error('CUSTOMER_WEATHER_SOURCE_NOT_CURRENT');
-    },
-    async fetcher(input){
-     const url=new URL(input);assert.equal(url.hostname,'api.open-meteo.com');
-     assert.equal(url.searchParams.has('apikey'),false);
-     const base=Date.parse(new Date().toISOString().slice(0,10)+'T00:00:00Z')-24*3600_000;
-     const hours=Array.from({length:72},(_,i)=>new Date(base+i*3600_000).toISOString().slice(0,16));
-     const marker=12+(++calls);
-     return new Response(JSON.stringify({utc_offset_seconds:0,
-      hourly_units:{temperature_2m:'°C',precipitation:'mm',et0_fao_evapotranspiration:'mm'},
-      hourly:{time:hours,temperature_2m:hours.map(()=>marker),precipitation:hours.map(()=>0),
-       et0_fao_evapotranspiration:hours.map(()=>null)}}));
-    }});
-   key=nextKey;
-  }
-  return reader;
- };
+ let calls=0;
+ const host=createLocalFieldWeatherReaders({scope:profile.scope,anchor:A,customer:profile,subject,readPolicy:()=>policy,
+  sourceCurrent:b=>{const s=selection(b);if(!s)throw Error('CUSTOMER_WEATHER_SOURCE_NOT_CURRENT');return s;},
+  readSavedBoundary:async fid=>{assert.equal(fid,A);return saved();},
+  loadApiKey:()=>assert.fail('No provider credentials in fixture'),
+  async fetcher(input){
+   const url=new URL(input);assert.equal(url.hostname,'api.open-meteo.com');
+   assert.equal(url.searchParams.has('apikey'),false);
+   const base=Date.parse(new Date().toISOString().slice(0,10)+'T00:00:00Z')-24*3600_000;
+   const hours=Array.from({length:72},(_,i)=>new Date(base+i*3600_000).toISOString().slice(0,16));
+   const marker=12+(++calls);
+   return new Response(JSON.stringify({utc_offset_seconds:0,hourly_units:{temperature_2m:'°C',precipitation:'mm',et0_fao_evapotranspiration:'mm'},
+    hourly:{time:hours,temperature_2m:hours.map(()=>marker),precipitation:hours.map(()=>0),et0_fao_evapotranspiration:hours.map(()=>null)}}));
+  }});
+ const get=(binding,s)=>host.reader(binding,s,digest(s));
  const loop=createLocalFieldWeatherRefreshLoopV1({approvalRef,validUntil},{resolve:async(ref,until)=>{
   assert.equal(ref,approvalRef);assert.equal(until,validUntil);
   if(grant.status!=='ACTIVE')return null;
