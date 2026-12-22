@@ -11,6 +11,7 @@ import {independentFarmSetupReaderV1} from '../src/routes/manager_independent_fa
 import {registerManagerLandInventoryV1} from '../src/routes/manager_land_inventory_v1.ts';
 import {registerManagerFieldWorkRecordsV1} from '../src/routes/manager_field_work_records_v1.ts';
 import {registerManagerProductionInputsV1} from '../src/routes/manager_production_inputs_v1.ts';
+import {registerManagerSoilDocumentsV1} from '../src/routes/manager_soil_documents_v1.ts';
 import {digest} from '../src/domain/field/soil_csv_p2_v1.ts';
 import {customerWorkspaceProfile,customerWorkspaceDirectory,customerWorkspaceCreateBodyAllowed,customerAdditionalRegistrationGrantCurrent,customerAdditionalBoundaryGrantCurrent,customerAdditionalFirstSeasonGrantCurrent,customerAdditionalNextSeasonGrantCurrent,customerAdditionalOperatingWriteCurrent,customerAdditionalMeasureWriteCurrent,customerHistoricalProductionAllowed,customerActiveSeasonIntakeCurrent,createCustomerProductionScienceReader,customerAdditionalSeedConfirmation,customerWorkspaceStructuralRoute,customerWorkspaceLiveRoute,issuer,hash} from '../../../scripts/product/e2e01/contract.mjs';
 
@@ -26,6 +27,8 @@ const historyAccess=process.env.GEOX_TEST_ADDITIONAL_FIELD_HISTORY==='1';
 const nextSeasonAccess=process.env.GEOX_TEST_ADDITIONAL_NEXT_SEASON==='1';
 if(nextSeasonAccess&&!historyAccess)throw Error('Next season requires the original closed-season fixture');
 if(historyAccess&&(!measureAccess||!browserPath))throw Error('Additional history requires the full manager browser fixture');
+const soilAccess=process.env.GEOX_TEST_ADDITIONAL_FIELD_SOIL==='1';
+if(soilAccess&&(!scienceAccess||!browserPath))throw Error('Soil requires the science manager browser fixture');
 if(measureAccess&&!resourceAccess)throw Error('Additional measures require resource fixture');
 if(resourceAccess&&!scienceAccess)throw Error('Additional resources require science fixture');
 if(scienceAccess&&!operatingAccess)throw Error('Additional science fixture requires the integrated business fixture');
@@ -43,12 +46,17 @@ test('TEST_ONLY manager can register exact additional slots, with no inherited w
  CREATE TABLE public.field_polygon_v1(tenant_id text,field_id text,polygon_geojson_json jsonb,updated_ts_ms bigint,PRIMARY KEY(tenant_id,field_id));
  CREATE TABLE public.field_season_index_v1(tenant_id text,field_id text,season_id text,name text,crop text,start_date date,end_date date,status text,
    created_ts_ms bigint,updated_ts_ms bigint,PRIMARY KEY(tenant_id,field_id,season_id));`);
+ if(soilAccess){
+  // Execute the existing product schema against the disposable database only.
+  await db.exec('CREATE SCHEMA geox_manager_v1; CREATE ROLE geox_runtime_v1;');
+  await db.exec(await readFile('apps/server/db/migrations/product/2026_11_26_manager_persistence_v1.sql','utf8'));
+ }
  const now=Date.now(),expires=new Date(now+(historyAccess?90*86400000:3600000)).toISOString();
  const fixtureClock=()=>closedClock?Date.parse(closedClock):now;
  const subject='bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
  const basic={schema:'geox.local-owner-customer-workspace.v1',decision:'AUTHORIZE_INDEPENDENT_CUSTOMER_TEST_ONLY',subject,
   farm_name:name,revision:1,status:'ACTIVE',create_status:'ACTIVE',
-  field_grants:['READ_FIELD_GEOMETRY','READ_FIELD_PROGRAM','WRITE_FIELD_PROGRAM','UPDATE_FIELD','CREATE_PLANNED_SEASON',...(workAccess?['READ_FIELD_WORK_RECORD','WRITE_FIELD_WORK_RECORD']:[]),...(resourceAccess?['READ_SHARED_RESOURCES','WRITE_SHARED_RESOURCES']:[]),...(scienceAccess?['READ_PRODUCTION_INPUTS','WRITE_PRODUCTION_INPUTS','READ_DECISION_BASIS','CAPTURE_DECISION_BASIS']:[])],approval_ref:'test-owner',expires_at:expires};
+  field_grants:['READ_FIELD_GEOMETRY','READ_FIELD_PROGRAM','WRITE_FIELD_PROGRAM','UPDATE_FIELD','CREATE_PLANNED_SEASON',...(workAccess?['READ_FIELD_WORK_RECORD','WRITE_FIELD_WORK_RECORD']:[]),...(soilAccess?['READ_SOIL_DOCUMENT','UPLOAD_SOIL_DOCUMENT','CONFIRM_SOIL_DOCUMENT']:[]),...(resourceAccess?['READ_SHARED_RESOURCES','WRITE_SHARED_RESOURCES']:[]),...(scienceAccess?['READ_PRODUCTION_INPUTS','WRITE_PRODUCTION_INPUTS','READ_DECISION_BASIS','CAPTURE_DECISION_BASIS']:[])],approval_ref:'test-owner',expires_at:expires};
  const A=customerWorkspaceProfile(basic,subject).field_id;
  const B='field_customer_'+hash('geox.customer.secondary.v1|'+A.slice('field_customer_'.length)).slice(0,32);
  const C='field_customer_'+'c'.repeat(32),D='field_customer_'+'d'.repeat(32),E='field_customer_'+'e'.repeat(32);
@@ -57,7 +65,7 @@ test('TEST_ONLY manager can register exact additional slots, with no inherited w
  let policy={...basic,r2_farm_scope:{farm_id:'farm-test',revision:1,status:'ACTIVE',approval_ref:'test-farm',valid_until:expires,field_ids:[A,B],
   second_access:{status:'ACTIVE',actions:['READ_FIELD_GEOMETRY','READ_FIELD_PROGRAM'],approval_ref:'read-b',valid_until:expires}},
   r2_independent_farm_setup:{mode:'TEST_ONLY',status:'ACTIVE',approval_ref:'test-setup',valid_until:expires,actions:['CONFIRM_FARM_DIRECTORY','READ_SHARED_SEED_STOCK']},
-  r2_additional_field_reads:[...[C,D].map((fid,i)=>({...row(fid,i?'d':'c',true),plan_write:{status:'ACTIVE',approval_ref:'plan-'+i,valid_until:expires},first_season_write:{status:'ACTIVE',approval_ref:'season-'+i,valid_until:expires},...(!i&&workAccess?{work_access:{status:'ACTIVE',approval_ref:'work-c-owner',valid_until:expires}}:{}),...(!i&&operatingAccess?{operating_write:{status:'ACTIVE',approval_ref:'operating-c-owner',valid_until:expires}}:{}),...(!i&&measureAccess?{measure_write:{status:'ACTIVE',approval_ref:'measure-c-owner',valid_until:expires}}:{}),...(!i&&resourceAccess?{resource_access:{status:'ACTIVE',approval_ref:'resource-c-owner',valid_until:expires}}:{}),...(!i&&scienceAccess?{science_access:{status:'ACTIVE',approval_ref:'science-c-owner',valid_until:expires}}:{}),...(!i?{stock_participation:{status:'ACTIVE',approval_ref:'stock-c',valid_until:expires,warehouse_id:'FIXTURE-WAREHOUSE',lot_id:'FIXTURE-LOT',confirm_use:true}}:{})})),row(E,'e',false)]};
+  r2_additional_field_reads:[...[C,D].map((fid,i)=>({...row(fid,i?'d':'c',true),plan_write:{status:'ACTIVE',approval_ref:'plan-'+i,valid_until:expires},first_season_write:{status:'ACTIVE',approval_ref:'season-'+i,valid_until:expires},...(!i&&workAccess?{work_access:{status:'ACTIVE',approval_ref:'work-c-owner',valid_until:expires}}:{}),...(!i&&operatingAccess?{operating_write:{status:'ACTIVE',approval_ref:'operating-c-owner',valid_until:expires}}:{}),...(!i&&soilAccess?{soil_access:{status:'ACTIVE',approval_ref:'soil-c-owner',valid_until:expires}}:{}),...(!i&&measureAccess?{measure_write:{status:'ACTIVE',approval_ref:'measure-c-owner',valid_until:expires}}:{}),...(!i&&resourceAccess?{resource_access:{status:'ACTIVE',approval_ref:'resource-c-owner',valid_until:expires}}:{}),...(!i&&scienceAccess?{science_access:{status:'ACTIVE',approval_ref:'science-c-owner',valid_until:expires}}:{}),...(!i?{stock_participation:{status:'ACTIVE',approval_ref:'stock-c',valid_until:expires,warehouse_id:'FIXTURE-WAREHOUSE',lot_id:'FIXTURE-LOT',confirm_use:true}}:{})})),row(E,'e',false)]};
  const malformed=structuredClone(policy);malformed.r2_additional_field_reads[0].first_season_write.approval_ref='plan-0';
  assert.throws(()=>customerWorkspaceProfile(malformed,subject),/CUSTOMER_ADDITIONAL_FIELD_FIRST_SEASON_WRITE_INVALID/);
  const overlong=structuredClone(policy);overlong.r2_additional_field_reads[0].plan_write.valid_until=new Date(now+300000).toISOString();
@@ -81,7 +89,7 @@ test('TEST_ONLY manager can register exact additional slots, with no inherited w
   if(withdrawOnSeason&&sql.startsWith('INSERT INTO public.field_season_index_v1')&&values?.[1]===D){
    withdrawOnSeason=false;changeD('first_season_write','REVOKED');
   }
-  return {...r,rowCount:r.rows.length||r.affectedRows||0};
+  return {...r,rows:r.rows.map(row=>Object.fromEntries(Object.entries(row).map(([k,v])=>[k,v instanceof Uint8Array&&!Buffer.isBuffer(v)?Buffer.from(v):v]))),rowCount:r.rows.length||r.affectedRows||0};
  };
  let queue=Promise.resolve();
  const pool={query,connect:async()=>{const prior=queue;let release;queue=new Promise(ok=>{release=ok;});await prior;return {query,release};}};
@@ -132,6 +140,7 @@ test('TEST_ONLY manager can register exact additional slots, with no inherited w
  registerManagerLandInventoryV1(app,pool,authorizer,profile.farm_name,reg);
  if(workAccess)registerManagerFieldWorkRecordsV1(app,pool,authorizer);
  if(scienceAccess)registerManagerProductionInputsV1(app,pool,authorizer);
+ if(soilAccess)registerManagerSoilDocumentsV1(app,pool,authorizer);
  const science= scienceAccess?createCustomerProductionScienceReader({
   siteFromWorkbench:true,readPolicy:read,subject,clock:fixtureClock,
   readBundle(){throw Error('No private scientific source is authorized in this fixture');},
@@ -259,6 +268,38 @@ test('TEST_ONLY manager can register exact additional slots, with no inherited w
     assert.equal(first.basis.program_fact_id,savedPlan.fact_id);
     assert.equal(first.basis.manager_production_science.result.results.irrigation.status,'NOT_EVALUATED');
     assert.equal(first.basis.manager_production_science.result.results.irrigation.gross_depth_mm,null);
+    let soilConfirmed;
+    if(soilAccess){
+     await page.getByRole('button',{name:'核对实际生产资料',exact:true}).first().click();
+     await page.getByRole('button',{name:'读取资料',exact:true}).click();
+     await page.getByLabel('来源说明',{exact:true}).fill('TEST_ONLY 实验室格式原件');
+     const prefix=sample=>sample+','+date(-1)+',52.0005,5.0005,';
+     const csv=['sample_id,sampled_on,latitude_deg,longitude_deg,depth_top_cm,depth_bottom_cm,analyte,value,unit,method',
+      prefix('C-report')+'0,20,ph_water,6.2,pH,water_1_1',
+      prefix('C-n')+'0,30,nmin_n,40,kg_N/ha,NMIN_CACL2_0_01M',
+      prefix('C-pk')+'0,10,p_al,30,mg_P2O5/100g_dry_soil,P_AL',
+      prefix('C-pk')+'0,10,p_cacl2,1,mg_P/kg_dry_soil,P_CACL2',
+      prefix('C-pk')+'0,10,k_cacl2,60,mg_K/kg_dry_soil,K_CACL2',''].join('\n');
+     await page.getByLabel('CSV',{exact:true}).setInputFiles({name:'test-only-C-soil.csv',mimeType:'text/csv',buffer:Buffer.from(csv)});
+     const soil='/api/v1/fields/'+C+'/soil-documents';
+     const uploaded=page.waitForResponse(r=>r.request().method()==='POST'&&new URL(r.url()).pathname===soil);
+     await page.getByRole('button',{name:'上传原始资料',exact:true}).click();
+     const up=await uploaded;assert(up.ok(),await up.text());const u=await up.json();
+     await expect(page.getByText('已保存报告版本并核对原件；请核对提取记录后确认。',{exact:true})).toBeVisible();
+     const card=page.getByRole('article',{name:'土壤报告版本'}).filter({hasText:'test-only-C-soil.csv'});
+     const pending=page.waitForResponse(r=>r.request().method()==='POST'&&new URL(r.url()).pathname===soil+'/'+u.document_id+'/confirm');
+     await card.getByRole('button',{name:'确认报告记录（不是科学认证）',exact:true}).click();
+     const confirm=await pending;assert(confirm.ok(),await confirm.text());soilConfirmed=await confirm.json();
+     await expect(page.getByText('报告确认已完成原生回读；尚非科学评价。',{exact:true})).toBeVisible();
+     const inv=await req('GET',soil);assert.equal(inv.statusCode,200,inv.body);
+     assert.equal(inv.json().documents[0].current_context_eligible,true);assert.equal(inv.json().documents[0].candidates.length,5);
+     assert.equal((await req('GET',soil+'/'+u.document_id+'/1/original')).json().original_base64,Buffer.from(csv).toString('base64'));
+     assert.equal((await req('GET','/api/v1/fields/'+D+'/soil-documents')).statusCode,403);
+     await page.getByRole('navigation',{name:'计划工作台分区'}).getByRole('button',{name:'生产季计划',exact:true}).click();
+     const withReport=await capture();
+     assert.equal(withReport.basis.manager_soil_report.confirmation_fact_id,soilConfirmed.confirmation_fact_id);
+     assert.equal(withReport.basis.manager_production_science.result.results.irrigation.gross_depth_mm,null);
+    }
     const actual=page.getByRole('region',{name:'当前计划的实际生产资料',exact:true});
     await actual.getByRole('button',{name:'核对供水资料',exact:true}).click();
     const water=page.getByRole('region',{name:'实际供水资料',exact:true});
@@ -282,6 +323,7 @@ test('TEST_ONLY manager can register exact additional slots, with no inherited w
     assert.notEqual(successor.fact_id,first.fact_id);
     assert.equal(successor.basis.program_fact_id,savedPlan.fact_id);
     assert.equal(successor.basis.manager_production_evidence.result.seasonal_ref.fact_id,inputFact);
+    if(soilAccess)assert.equal(successor.basis.manager_soil_report.confirmation_fact_id,soilConfirmed.confirmation_fact_id);
     assert.equal(successor.basis.manager_production_science.result.results.irrigation.status,'NOT_EVALUATED');
     assert.equal(successor.basis.manager_production_science.result.results.irrigation.gross_depth_mm,null);
     const original=await req('GET',base+'/'+C+'/decision-bases/'+first.fact_id);
@@ -292,6 +334,19 @@ test('TEST_ONLY manager can register exact additional slots, with no inherited w
     assert.equal((await req('GET',base+'/'+C+'/seasons/'+savedPlan.payload.season_id+'/production-inputs')).statusCode,403);
     assert.equal((await readPlans(C)).programs[0].fact_id,savedPlan.fact_id);
     policy={...beforeScience,revision:policy.revision+1};
+    if(soilAccess){
+     const prior=structuredClone(policy),soil='/api/v1/fields/'+C+'/soil-documents';
+     policy={...policy,revision:policy.revision+1,r2_additional_field_reads:policy.r2_additional_field_reads.map(x=>x.field_id===C?{...x,soil_access:{...x.soil_access,status:'REVOKED'}}:x)};
+     assert.equal((await req('GET',soil)).statusCode,403);assert.equal((await req('POST',soil,{})).statusCode,403);
+     assert.equal((await readPlans(C)).programs[0].fact_id,savedPlan.fact_id);
+     assert.equal((await req('GET',base+'/'+C+'/decision-bases/'+successor.fact_id)).statusCode,403);
+     const view=await req('GET',plans(C)+'/'+savedPlan.payload.program_id+'?view=production-plan&fact_id='+savedPlan.fact_id);
+     assert.equal(view.statusCode,200,view.body);assert.equal(view.json().item.production_plan.saved_source_scope_unavailable,true);
+     assert.equal(view.json().item.production_plan.sources.production_basis,null);
+
+     policy={...prior,revision:policy.revision+1};
+    }
+
    }
    if(resourceAccess){
     const resourcePath=base+'/'+C+'/shared-resources';
@@ -601,6 +656,18 @@ test('TEST_ONLY manager can register exact additional slots, with no inherited w
      const captured=(await gr.json()).item;
      assert.equal(captured.basis.program_fact_id,next.fact_id);
      assert(captured.basis.manager_production_evidence.result.historical_records.some(h=>h.fact_id===record.fact_id&&h.season_id===seasonId));
+     if(soilAccess){
+      const report=captured.basis.manager_soil_report;
+      assert(report?.confirmation_fact_id);
+      const sci=captured.basis.manager_production_science;
+      const pins=sci.selection.filter(r=>['manager_report.declared_support','nitrogen.soil','phosphorus_potassium.soil'].includes(r.role));
+      assert.equal(pins.length,3);assert(pins.every(r=>r.ref===report.confirmation_fact_id&&r.sha256===report.candidate_sha256));
+      assert.equal(sci.result.results.nitrogen.status,'NOT_EVALUATED');
+      assert.equal(sci.result.results.phosphorus_potassium.status,'NOT_EVALUATED');
+      assert.equal(sci.result.action_authority,false);
+      console.log('TEST_ONLY_NON_ANCHOR_NEXT_PLAN_NUTRIENT_REPORT_EXACT_AUTHORITY=PASS');
+     }
+
      assert.equal((await req('GET',historyPath)).json().item.current.fact_id,record.fact_id);
      console.log('TEST_ONLY_NON_ANCHOR_NEXT_SEASON_WITH_PRIOR_HARVEST_REFERENCE=PASS');
     }

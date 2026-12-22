@@ -1024,12 +1024,19 @@ readProductionEvidence:async(a,p,cutoff,selection,mode)=>{
      }
    }
    const bg=await grant("READ_DECISION_BASIS"),sr=soilReader(req,c,a,addCheck),cfg=sourceConfig(req,c,addCheck);
-   let referenceReadUntil=0;
-   const basis=bg?await readLatestManagerProgramBasisV1(c,bg,program,p.fact_id,cfg,sr,until=>{referenceReadUntil=until;}):null;
-   const work=bg?await readPreseasonSoilWorkV1(c,{tenant_id:a.tenant_id,project_id:a.project_id,group_id:a.group_id,field_id:field,actor_id:a.actor_id},program,{
+   let referenceReadUntil=0,savedSourceScopeUnavailable=false;
+   // A withheld exact source remains withheld (the individual Basis and
+   // measure endpoints still fail closed), without hiding unrelated plan,
+   // seasonal declarations, or operating records from the manager.
+   const visible=async<T>(read:()=>Promise<T>,fallback:T):Promise<T>=>{
+    try{return await read();}
+    catch(e){if(e instanceof ManagerAuthorityErrorV1&&e.status===403){savedSourceScopeUnavailable=true;return fallback;}throw e;}
+   };
+   const basis=bg?await visible(()=>readLatestManagerProgramBasisV1(c,bg,program,p.fact_id,cfg,sr,until=>{referenceReadUntil=until;}),null):null;
+   const work=bg&&!savedSourceScopeUnavailable?await visible(()=>readPreseasonSoilWorkV1(c,{tenant_id:a.tenant_id,project_id:a.project_id,group_id:a.group_id,field_id:field,actor_id:a.actor_id},program,{
      exact:(pr,fact)=>readExactManagerProgramV1(c,a,pr,fact),current:pr=>readCurrentManagerProgramV1(c,a,pr),
      basis:fact=>readManagerDecisionTimeBasisV1(c,bg,fact,cfg,sr),check:current
-   }):null;
+   }),[]):null;
    const seed=i?.seed&&seasonal?.seed_crop_current?{crop_code:i.seed.crop_code,variety_name:i.seed.variety_name,supplier:i.seed.supplier,lot_code:i.seed.lot_code,label_version:i.seed.label_version,maturity_system:i.seed.maturity_system,maturity_value:i.seed.maturity_value,provenance:i.seed.provenance,original_sha256:v?.original_sha256??null}:null;
    const land=i?.arable?(seasonal?.arable_boundary_current?{area_ha:i.arable.area_ha,provenance:i.arable.provenance,fact_id:v!.fact_id,source:"SEASON_DECLARATION"}:null):
       archive?.is_current&&archive.arable_boundary_current&&archive.arable?{area_ha:archive.arable.area_ha,provenance:archive.arable.provenance,fact_id:archive.fact_id,source:"SELECTED_ARCHIVE_DECLARATION"}:null;
@@ -1115,7 +1122,7 @@ readProductionEvidence:async(a,p,cutoff,selection,mode)=>{
    }));
    const measureScope={tenant_id:a.tenant_id,project_id:a.project_id,group_id:a.group_id,field_id:field,actor_id:a.actor_id};
    const measurePorts={exact:(pr:string,fact:string)=>readExactManagerProgramV1(c,a,pr,fact),current:(pr:string)=>readCurrentManagerProgramV1(c,a,pr),basis:(fact:string)=>readManagerDecisionTimeBasisV1(c,bg!,fact,cfg,sr),check:current};
-   const measureRecords=bg?await readPreseasonSoilWorkV1(c,measureScope,program,measurePorts,"PRODUCTION"):[];
+   const measureRecords=bg&&!savedSourceScopeUnavailable?await visible(()=>readPreseasonSoilWorkV1(c,measureScope,program,measurePorts,"PRODUCTION"),[]):[];
    const resourceAnchor=q.resource_anchor_field_id??field;
    let sharedResources:Awaited<ReturnType<typeof readManagerPlanSharedResourcesV1>>|null=null;
    try{sharedResources=await readManagerPlanSharedResourcesV1(c,authority,token,a,resourceAnchor,addCheck);}
@@ -1326,7 +1333,7 @@ readProductionEvidence:async(a,p,cutoff,selection,mode)=>{
    ];
    const measureWriteAvailable=await canMeasureWrite(token,a,addCheck);
    current();
-   return {...p,production_plan:{...(additionalDraft?.field(a.field_id)?{measure_write_available:measureWriteAvailable}:{}),semantics:"CURRENT_DECLARATIONS_AND_EXACT_WORK_READBACK_NOT_SCIENTIFIC_PLAN",program_fact_id:p.fact_id,season_id:p.payload.season_id,season_period:{start_date:season.start_date??null,end_date:season.end_date??null,semantics:"REGISTERED_SEASON_PERIOD_NOT_ACTION_WINDOW"},targets:p.payload.targets??null,
+   return {...p,production_plan:{...(additionalDraft?.field(a.field_id)?{measure_write_available:measureWriteAvailable}:{}),...(savedSourceScopeUnavailable?{saved_source_scope_unavailable:true}:{}),semantics:"CURRENT_DECLARATIONS_AND_EXACT_WORK_READBACK_NOT_SCIENTIFIC_PLAN",program_fact_id:p.fact_id,season_id:p.payload.season_id,season_period:{start_date:season.start_date??null,end_date:season.end_date??null,semantics:"REGISTERED_SEASON_PERIOD_NOT_ACTION_WINDOW"},targets:p.payload.targets??null,
      sources:{seasonal_status:!sg?"NOT_AUTHORIZED":!seasonal?"SEASON_PERIOD_UNKNOWN":v?"RECORDED_DECLARATION":"NO_RECORD",seasonal_fact_id:v?.fact_id??null,archive_status:!archiveRef?"NOT_SELECTED":!ag?"NOT_AUTHORIZED":archive?.is_current?"SELECTED_CURRENT_DECLARATION":"SELECTED_RETAINED_VERSION",archive:archive?{fact_id:archive.fact_id,occurred_at:archive.occurred_at,is_current:archive.is_current,arable_boundary_current:archive.arable_boundary_current,water_facilities:archive.water_facilities?.map(f=>({facility_ref:f.facility_ref,water_source:f.water_source,flow_m3_per_h:f.flow_m3_per_h,valid_from:f.valid_from,valid_until:f.valid_until}))??null,legal_entitlement:archive.legal_entitlement,shared_allocation:archive.shared_allocation}:null,history_status:historyStatus,historical,operating_summary:operatingSummary,season_close:seasonClose,basis_status:!bg?"NOT_AUTHORIZED":basis?"EXACT_REFERENCE_ONLY":"NO_RECORD",work_status:!bg?"NOT_AUTHORIZED":"READ",science,production_basis:productionBasis,production_science:retained?.manager_nmin_historical_only?null:retained?.manager_production_science??null,current_science_preview:currentScience,science_capture_availability:scienceCaptureAvailability,saved_science_reference:savedScienceReference,mcft_reference:mcftReference},
      land:{planned_area_ha:planned,declared_arable:land,status:areaStatus},seed,water,works,production_measures:productionMeasures,shared_resources:sharedResources?{...sharedResources,status:sharedResources.fact_id?"READABLE_CURRENT":"NO_RECORD"}:{anchor_field_id:resourceAnchor,fact_id:null,resources:[],implementation_inputs:null,status:"NOT_AUTHORIZED",allocation:"NOT_ESTABLISHED",action_authority:false},source_bound_measure_templates:sourceBoundTemplates,planning_only_drafts:planningOnly,...(retained?.manager_production_science&&!retained.manager_nmin_historical_only?{science_reference:retained.manager_production_science}:{}),phases,test_only:true,production_eligible:false,action_authority:false}};
  }));

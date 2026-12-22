@@ -898,3 +898,21 @@ test('additional history remains scoped to the explicit season and field without
  assert.equal(customerWorkspaceLiveRoute('GET',path,profile,()=>p,()=>now),false);
  assert.equal(customerHistoricalProductionAllowed(p,grant,h.season_id,subject,now),false);
 });
+
+test('additional soil documents use the exact field and explicit existing soil actions, never draft authority',()=>{
+ const subject='bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb',now=Date.parse('2026-12-22T04:00:00Z'),expires_at='2026-12-22T05:00:00Z';
+ const base={schema:'geox.local-owner-customer-workspace.v1',decision:'AUTHORIZE_INDEPENDENT_CUSTOMER_TEST_ONLY',subject,farm_name:'TEST_ONLY farm',revision:1,status:'ACTIVE',create_status:'ACTIVE',approval_ref:'owner-base',expires_at,field_grants:['READ_FIELD_GEOMETRY','READ_FIELD_PROGRAM','READ_SOIL_DOCUMENT','UPLOAD_SOIL_DOCUMENT','CONFIRM_SOIL_DOCUMENT']};
+ const primary=customerWorkspaceProfile(base,subject).field_id,secondary='field_customer_'+sourceHash('geox.customer.secondary.v1|'+primary.slice('field_customer_'.length)).slice(0,32),third='field_customer_'+'c'.repeat(32);
+ const row={field_id:third,farm_id:'farm-test',status:'ACTIVE',approval_ref:'owner-third-read',valid_until:expires_at,soil_access:{status:'ACTIVE',approval_ref:'owner-third-soil',valid_until:expires_at}};
+ let p={...base,r2_farm_scope:{farm_id:'farm-test',revision:1,status:'ACTIVE',approval_ref:'owner-farm',valid_until:expires_at,field_ids:[primary,secondary],second_access:{status:'ACTIVE',actions:['READ_FIELD_GEOMETRY','READ_FIELD_PROGRAM'],approval_ref:'owner-second',valid_until:expires_at}},r2_independent_farm_setup:{mode:'TEST_ONLY',status:'ACTIVE',approval_ref:'owner-setup',valid_until:expires_at,actions:['CONFIRM_FARM_DIRECTORY']},r2_additional_field_reads:[row]};
+ const profile=customerWorkspaceProfile(p,subject),path='/api/v1/fields/'+third+'/soil-documents';
+ for(const [method,url,allowed] of [['GET',path,true],['POST',path,true],['POST',path+'/record/confirm',true],['GET',path+'/record/1/original',true],['GET',path+'/record/0/original',false],['GET',path+'/record/1/original?other=x',false],['POST',path+'/record/1/original',false],['GET',path.replace(third,secondary),false]]){
+  assert.equal(customerWorkspaceLiveRoute(method,url,profile,()=>p,()=>now),allowed,url);
+ }
+ assert.throws(()=>customerWorkspaceProfile({...p,r2_additional_field_reads:[{...row,soil_access:{...row.soil_access,approval_ref:row.approval_ref}}]},subject),/CUSTOMER_ADDITIONAL_FIELD_SOIL_ACCESS_INVALID/);
+ const noGrant={...p,r2_additional_field_reads:[{field_id:third,farm_id:'farm-test',status:'ACTIVE',approval_ref:'owner-third-read',valid_until:expires_at}]};
+ assert.equal(customerWorkspaceLiveRoute('POST',path,profile,()=>noGrant,()=>now),false);
+ p={...p,revision:2,r2_additional_field_reads:[{...row,soil_access:{...row.soil_access,status:'REVOKED'}}]};
+ assert.equal(customerWorkspaceLiveRoute('GET',path,profile,()=>p,()=>now),false);
+ assert.equal(customerWorkspaceLiveRoute('GET','/api/v1/manager/fields/'+third+'/programs',profile,()=>p,()=>now),true);
+});
