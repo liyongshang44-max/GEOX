@@ -878,3 +878,23 @@ test('additional field science action and source-use decision stay independent, 
  assert.throws(()=>got.assertCurrent(),/SOURCE_NOT_CURRENT/);
  assert.equal(await reader({...actor,action:'READ_DECISION_BASIS'},program,evidence,null,'REPLAY',got.selection),null);
 });
+
+test('additional history remains scoped to the explicit season and field without widening the original field',()=>{
+ const subject='bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb',now=Date.parse('2026-12-22T04:00:00Z'),expires_at='2026-12-22T05:00:00Z';
+ const base={schema:'geox.local-owner-customer-workspace.v1',decision:'AUTHORIZE_INDEPENDENT_CUSTOMER_TEST_ONLY',subject,farm_name:'TEST_ONLY independent history',revision:1,status:'ACTIVE',create_status:'ACTIVE',approval_ref:'owner-base',expires_at,field_grants:['READ_FIELD_GEOMETRY','READ_FIELD_PROGRAM']};
+ const initial=customerWorkspaceProfile(base,subject),primary=initial.field_id,secondary='field_customer_'+sourceHash('geox.customer.secondary.v1|'+primary.slice('field_customer_'.length)).slice(0,32),third='field_customer_'+'c'.repeat(32);
+ const h={season_id:'season-third',status:'ACTIVE',approval_ref:'owner-third-history',expires_at,actions:['READ_HISTORICAL_PRODUCTION','WRITE_HISTORICAL_PRODUCTION','CLOSE_PRODUCTION_SEASON']};
+ const row={field_id:third,farm_id:'farm-history',status:'ACTIVE',approval_ref:'owner-third-read',valid_until:expires_at,history_access:h};
+ let p={...base,r2_farm_scope:{farm_id:'farm-history',revision:1,status:'ACTIVE',approval_ref:'owner-farm',valid_until:expires_at,field_ids:[primary,secondary],second_access:{status:'ACTIVE',actions:['READ_FIELD_GEOMETRY','READ_FIELD_PROGRAM'],approval_ref:'owner-second',valid_until:expires_at}},r2_independent_farm_setup:{mode:'TEST_ONLY',status:'ACTIVE',approval_ref:'owner-setup',valid_until:expires_at,actions:['CONFIRM_FARM_DIRECTORY']},r2_additional_field_reads:[row]};
+ const profile=customerWorkspaceProfile(p,subject),path='/api/v1/manager/fields/'+third+'/historical-production/'+h.season_id;
+ for(const [method,url,allowed] of [['GET',path,true],['POST',path,true],['POST',path+'/close',true],['GET',path+'/operating-summary',true],['POST',path+'/operating-summary',false],['GET',path+'/close',false],['GET',path.replace(third,primary),false],['GET',path.replace(h.season_id,'other'),false]]){
+  assert.equal(customerWorkspaceLiveRoute(method,url,profile,()=>p,()=>now),allowed,url);
+ }
+ const grant={...profile.scope,field_id:third,actor_id:'fdw_'+subject,action:'READ_HISTORICAL_PRODUCTION',mapping_version:'fdw-local-mapping-v1',valid_until_ms:now+15000,grant_source_ref:{id:h.approval_ref,version:String(p.revision)+':'+sourceHash(JSON.stringify(p))}};
+ assert.equal(customerHistoricalProductionAllowed(p,grant,h.season_id,subject,now),true);
+ assert.equal(customerHistoricalProductionAllowed(p,{...grant,field_id:primary},h.season_id,subject,now),false);
+ assert.throws(()=>customerWorkspaceProfile({...p,r2_additional_field_reads:[{...row,history_access:{...h,approval_ref:row.approval_ref}}]},subject),/CUSTOMER_ADDITIONAL_FIELD_HISTORY_ACCESS_INVALID/);
+ p={...p,revision:2,r2_additional_field_reads:[{...row,history_access:{...h,status:'REVOKED',actions:[]}}]};
+ assert.equal(customerWorkspaceLiveRoute('GET',path,profile,()=>p,()=>now),false);
+ assert.equal(customerHistoricalProductionAllowed(p,grant,h.season_id,subject,now),false);
+});

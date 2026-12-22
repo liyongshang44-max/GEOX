@@ -12,7 +12,7 @@ import {registerManagerLandInventoryV1} from '../src/routes/manager_land_invento
 import {registerManagerFieldWorkRecordsV1} from '../src/routes/manager_field_work_records_v1.ts';
 import {registerManagerProductionInputsV1} from '../src/routes/manager_production_inputs_v1.ts';
 import {digest} from '../src/domain/field/soil_csv_p2_v1.ts';
-import {customerWorkspaceProfile,customerWorkspaceDirectory,customerWorkspaceCreateBodyAllowed,customerAdditionalRegistrationGrantCurrent,customerAdditionalBoundaryGrantCurrent,customerAdditionalFirstSeasonGrantCurrent,customerAdditionalOperatingWriteCurrent,customerAdditionalMeasureWriteCurrent,customerActiveSeasonIntakeCurrent,createCustomerProductionScienceReader,customerAdditionalSeedConfirmation,customerWorkspaceStructuralRoute,customerWorkspaceLiveRoute,issuer,hash} from '../../../scripts/product/e2e01/contract.mjs';
+import {customerWorkspaceProfile,customerWorkspaceDirectory,customerWorkspaceCreateBodyAllowed,customerAdditionalRegistrationGrantCurrent,customerAdditionalBoundaryGrantCurrent,customerAdditionalFirstSeasonGrantCurrent,customerAdditionalOperatingWriteCurrent,customerAdditionalMeasureWriteCurrent,customerHistoricalProductionAllowed,customerActiveSeasonIntakeCurrent,createCustomerProductionScienceReader,customerAdditionalSeedConfirmation,customerWorkspaceStructuralRoute,customerWorkspaceLiveRoute,issuer,hash} from '../../../scripts/product/e2e01/contract.mjs';
 
 const pg=process.env.GEOX_TEST_SOWING_PGLITE_MODULE;
 const browserPath=process.env.GEOX_TEST_ADDITIONAL_FIELD_CHROMIUM;
@@ -22,6 +22,8 @@ const operatingAccess=process.env.GEOX_TEST_ADDITIONAL_FIELD_OPERATING==='1';
 const scienceAccess=process.env.GEOX_TEST_ADDITIONAL_FIELD_SCIENCE==='1';
 const resourceAccess=process.env.GEOX_TEST_ADDITIONAL_FIELD_RESOURCES==='1';
 const measureAccess=process.env.GEOX_TEST_ADDITIONAL_FIELD_MEASURES==='1';
+const historyAccess=process.env.GEOX_TEST_ADDITIONAL_FIELD_HISTORY==='1';
+if(historyAccess&&(!measureAccess||!browserPath))throw Error('Additional history requires the full manager browser fixture');
 if(measureAccess&&!resourceAccess)throw Error('Additional measures require resource fixture');
 if(resourceAccess&&!scienceAccess)throw Error('Additional resources require science fixture');
 if(scienceAccess&&!operatingAccess)throw Error('Additional science fixture requires the integrated business fixture');
@@ -30,7 +32,7 @@ if(workAccess&&!active)throw Error('Additional work fixture requires active inta
 const name=active?'TEST_ONLY 普通新客户农场':'GEOX Independent Test Farm';
 test('TEST_ONLY manager can register exact additional slots, with no inherited writes and no replay onto a different slot',{skip:!pg},async t=>{
  const app=Fastify(),{PGlite}=await import(pathToFileURL(pg).href),db=new PGlite();
- let browser,withdrawOnInsert=false,withdrawOnPolygon=false,withdrawOnSeason=false;
+ let browser,closedClock=null,withdrawOnInsert=false,withdrawOnPolygon=false,withdrawOnSeason=false;
  t.after(async()=>{await browser?.close();await app.close();await db.close();});
  await db.exec(`
  CREATE TABLE public.facts(fact_id text PRIMARY KEY,occurred_at timestamptz NOT NULL,source text NOT NULL,record_json jsonb NOT NULL);
@@ -39,7 +41,8 @@ test('TEST_ONLY manager can register exact additional slots, with no inherited w
  CREATE TABLE public.field_polygon_v1(tenant_id text,field_id text,polygon_geojson_json jsonb,updated_ts_ms bigint,PRIMARY KEY(tenant_id,field_id));
  CREATE TABLE public.field_season_index_v1(tenant_id text,field_id text,season_id text,name text,crop text,start_date date,end_date date,status text,
    created_ts_ms bigint,updated_ts_ms bigint,PRIMARY KEY(tenant_id,field_id,season_id));`);
- const now=Date.now(),expires=new Date(now+3600000).toISOString();
+ const now=Date.now(),expires=new Date(now+(historyAccess?90*86400000:3600000)).toISOString();
+ const fixtureClock=()=>closedClock?Date.parse(closedClock):now;
  const subject='bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
  const basic={schema:'geox.local-owner-customer-workspace.v1',decision:'AUTHORIZE_INDEPENDENT_CUSTOMER_TEST_ONLY',subject,
   farm_name:name,revision:1,status:'ACTIVE',create_status:'ACTIVE',
@@ -70,7 +73,7 @@ test('TEST_ONLY manager can register exact additional slots, with no inherited w
  const changeD=(action,status)=>{policy={...policy,revision:policy.revision+1,r2_additional_field_reads:policy.r2_additional_field_reads.map(x=>x.field_id===D?{...x,[action]:{...x[action],status}}:x)};};
  const revokeD=()=>{policy={...policy,revision:policy.revision+1,r2_additional_field_reads:policy.r2_additional_field_reads.map(x=>x.field_id===D?{...x,registration:{...x.registration,status:'REVOKED'}}:x)};};
  const query=async(sql,values)=>{
-  const r=await db.query(sql,values);
+  const r=closedClock&&sql==='SELECT clock_timestamp() AS now'?await db.query('SELECT $1::timestamptz AS now',[closedClock]):await db.query(sql,values);
   if(withdrawOnInsert&&sql.startsWith('INSERT INTO public.field_index_v1')&&values?.[3]===D){withdrawOnInsert=false;revokeD();}
   if(withdrawOnPolygon&&sql.startsWith("INSERT INTO public.field_polygon_v1")&&values?.[1]===D){withdrawOnPolygon=false;changeD("boundary_write","REVOKED");}
   if(withdrawOnSeason&&sql.startsWith('INSERT INTO public.field_season_index_v1')&&values?.[1]===D){
@@ -93,15 +96,15 @@ test('TEST_ONLY manager can register exact additional slots, with no inherited w
  assert.equal(await registry.hasOtherRegisteredField(profile.scope),false);
  await query('DELETE FROM public.field_index_v1 WHERE tenant_id=$1',['foreign-tenant']);
  const read=()=>policy,dirs=customerWorkspaceDirectory(read,profile,
-  async fid=>(await query('SELECT 1 FROM field_index_v1 WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id=$4',[...scope,fid])).rows.length===1,()=>now,registry);
+  async fid=>(await query('SELECT 1 FROM field_index_v1 WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id=$4',[...scope,fid])).rows.length===1,fixtureClock,registry);
  let wrongMembership=false;
  const assertion=()=>({issuer,subject,principal_kind:'HUMAN',canonical_tenant_ref:profile.tenantRef,
   membership_ref:wrongMembership?{...profile.membershipRef,id:'unrelated'}:profile.membershipRef,
   membership_status:'ACTIVE',mapping_version:'fdw-local-mapping-v1',credential_ref:hash('test-registration'),valid_until:expires});
- const authorizer=createManagerAuthorizerV1({issuer,canonicalTenantRef:profile.tenantRef,clock:()=>now,...dirs,
+ const authorizer=createManagerAuthorizerV1({issuer,canonicalTenantRef:profile.tenantRef,clock:fixtureClock,...dirs,
   identity:{kind:'FORMAL_PROVIDER_NEUTRAL_IDENTITY',async verify(x){assert.equal(x,'TEST_ONLY');return {};},authorize:assertion,authorizeResource(_ctx,which){assert.equal(which.action,'CREATE_FIELD');return {};},invalidate(){}}});
  const base='/api/v1/manager/fields';
- const reg={farmLockFields:[A,B],isAdditional:fid=>profile.additional_registration_ids.includes(fid),isCurrent:g=>customerAdditionalRegistrationGrantCurrent(policy,profile,g,()=>now)};
+ const reg={farmLockFields:[A,B],isAdditional:fid=>profile.additional_registration_ids.includes(fid),isCurrent:g=>customerAdditionalRegistrationGrantCurrent(policy,profile,g,fixtureClock)};
  if(browserPath){
   const dist=resolve('apps/web/.local-manager-r2-decide/dist');
   app.get('/manager/decisions',async(_q,r)=>r.type('text/html').send(await readFile(join(dist,'index.html'))));
@@ -119,7 +122,7 @@ test('TEST_ONLY manager can register exact additional slots, with no inherited w
    req.headers.authorization='Bearer TEST_ONLY';
   }
   if(!customerWorkspaceStructuralRoute(req.method,req.raw.url,A,B,true,profile.additional_field_ids,profile.additional_plan_write_ids,profile.additional_boundary_write_ids,profile.additional_work_ids,profile.additional_operating_write_ids,profile.additional_science_ids,profile.additional_resource_ids,profile.additional_measure_write_ids)||
-     !customerWorkspaceLiveRoute(req.method,req.raw.url,profile,read,()=>now))return reply.code(403).send({ok:false});
+     !customerWorkspaceLiveRoute(req.method,req.raw.url,profile,read,fixtureClock))return reply.code(403).send({ok:false});
  });
  app.addHook('preHandler',async(req,reply)=>{
   if(req.method==='POST'&&req.raw.url===base&&!customerWorkspaceCreateBodyAllowed(req.body,profile))return reply.code(403).send({ok:false});
@@ -128,7 +131,7 @@ test('TEST_ONLY manager can register exact additional slots, with no inherited w
  if(workAccess)registerManagerFieldWorkRecordsV1(app,pool,authorizer);
  if(scienceAccess)registerManagerProductionInputsV1(app,pool,authorizer);
  const science= scienceAccess?createCustomerProductionScienceReader({
-  siteFromWorkbench:true,readPolicy:read,subject,clock:()=>now,
+  siteFromWorkbench:true,readPolicy:read,subject,clock:fixtureClock,
   readBundle(){throw Error('No private scientific source is authorized in this fixture');},
   assertAuthority:a=>authorizer.assertCurrent(a,a.field_id,a.action),
   async readBoundary(sc){
@@ -138,26 +141,26 @@ test('TEST_ONLY manager can register exact additional slots, with no inherited w
    return {...sc,geometry,updated_ts_ms,boundary_version:updated_ts_ms,boundary_sha256:digest({geometry,updated_ts_ms}),geometry_sha256:digest(geometry),region_hint:null};
   }
  }):undefined;
- const initialBoundary={isAdditional:fid=>profile.additional_field_ids.includes(fid),isCurrent:g=>customerAdditionalBoundaryGrantCurrent(policy,profile,g,()=>now)};
+ const initialBoundary={isAdditional:fid=>profile.additional_field_ids.includes(fid),isCurrent:g=>customerAdditionalBoundaryGrantCurrent(policy,profile,g,fixtureClock)};
  registerManagerFieldCommandsV1(app,pool,authorizer,{additionalRegistration:reg,additionalInitialBoundary:initialBoundary});
- registerManagerDecisionWorkbenchV1(app,pool,authorizer,science?{select:()=>null,readProductionScienceInputs:science}:undefined,undefined,undefined,undefined,A,undefined,active?a=>customerActiveSeasonIntakeCurrent(policy,profile,a,()=>now):undefined,{
+ registerManagerDecisionWorkbenchV1(app,pool,authorizer,science?{select:()=>null,readProductionScienceInputs:science,historicalProductionAllowed:(a,season)=>customerHistoricalProductionAllowed(policy,a,season,subject,fixtureClock())}:undefined,undefined,undefined,undefined,A,undefined,active?a=>customerActiveSeasonIntakeCurrent(policy,profile,a,fixtureClock):undefined,{
   field:fid=>profile.additional_field_ids.includes(fid),
   assertMeasureWriteCurrent(a){
-   if(!customerAdditionalMeasureWriteCurrent(policy,profile,a,()=>now))throw new ManagerAuthorityErrorV1(403,'ADDITIONAL_FIELD_MEASURE_READ_ONLY');
+   if(!customerAdditionalMeasureWriteCurrent(policy,profile,a,fixtureClock))throw new ManagerAuthorityErrorV1(403,'ADDITIONAL_FIELD_MEASURE_READ_ONLY');
   },
   assertOperatingWriteCurrent(a){
-   if(!customerAdditionalOperatingWriteCurrent(policy,profile,a,()=>now))throw new ManagerAuthorityErrorV1(403,'ADDITIONAL_FIELD_OPERATING_READ_ONLY');
+   if(!customerAdditionalOperatingWriteCurrent(policy,profile,a,fixtureClock))throw new ManagerAuthorityErrorV1(403,'ADDITIONAL_FIELD_OPERATING_READ_ONLY');
   },
   assertWriteCurrent:a=>{
    if(a.grant_source_ref.version!==String(policy.revision)+':'+hash(JSON.stringify(policy)))throw new ManagerAuthorityErrorV1(403,'DRAFT_REVOKED');
   },
   async readSowingBatch(_c,a){
    const batch={warehouse_id:'FIXTURE-WAREHOUSE',lot_id:'FIXTURE-LOT'};
-   const permit=customerAdditionalSeedConfirmation(policy,profile,a,batch,()=>now);
+   const permit=customerAdditionalSeedConfirmation(policy,profile,a,batch,fixtureClock);
    return permit?{...permit,...batch,stock_ref:{issuer:'urn:fixture:stock',id:'fixture-stock',version:'fixture-stock-v1'}}:null;
   },
   assertFirstSeasonCurrent:a=>{
-   if(!customerAdditionalFirstSeasonGrantCurrent(policy,profile,a,()=>now))throw new ManagerAuthorityErrorV1(403,'FIRST_SEASON_REVOKED');
+   if(!customerAdditionalFirstSeasonGrantCurrent(policy,profile,a,fixtureClock))throw new ManagerAuthorityErrorV1(403,'FIRST_SEASON_REVOKED');
   }
  });
  const polygon={type:'Polygon',coordinates:[[[5,52],[5.001,52],[5.001,52.001],[5,52.001],[5,52]]]};
@@ -500,6 +503,69 @@ test('TEST_ONLY manager can register exact additional slots, with no inherited w
    await page.reload();await expect(page.getByRole('region',{name:'田块目录'}).getByRole('button',{name:/TEST_ONLY 自助登记 C/})).toHaveCount(0);
    policy={...before,revision:policy.revision+1};
    assert.equal((await readPlans(C)).programs[0].fact_id,savedPlan.fact_id);
+   if(historyAccess){
+    const seasonId=savedPlan.payload.season_id,programId=savedPlan.payload.program_id,historyPath=base+'/'+C+'/historical-production/'+seasonId;
+    assert.equal((await req('GET',historyPath)).statusCode,403);
+    policy={...policy,revision:policy.revision+1,r2_additional_field_reads:policy.r2_additional_field_reads.map(x=>x.field_id===C?{...x,history_access:{status:'ACTIVE',approval_ref:'history-c-owner',season_id:seasonId,expires_at:expires,actions:['READ_HISTORICAL_PRODUCTION','WRITE_HISTORICAL_PRODUCTION','CLOSE_PRODUCTION_SEASON']}}:x)};
+    assert.equal((await req('GET',base+'/'+C+'/historical-production/wrong-season')).statusCode,403);
+    assert.equal((await req('GET',base+'/'+D+'/historical-production/'+seasonId)).statusCode,403);
+    const future=new Date(now+46*86400000);
+    closedClock=future.toISOString();
+    t.mock.timers.enable({apis:['Date'],now:future});await page.clock.setFixedTime(future);
+    await page.reload();await page.getByRole('region',{name:'田块目录'}).getByRole('button',{name:/TEST_ONLY 自助登记 C/}).click();
+    await page.getByRole('button',{name:'继续此计划',exact:true}).click();
+    await page.getByLabel('作物季关闭原因',{exact:true}).fill('TEST_ONLY 已过计划结束日，结转经营记录');
+    const closed=page.waitForResponse(r=>r.request().method()==='POST'&&new URL(r.url()).pathname===historyPath+'/close');
+    await page.getByRole('button',{name:'确认关闭作物季',exact:true}).click();
+    const cr=await closed;assert(cr.ok(),await cr.text());
+    await expect(page.getByText('作物季已关闭并回读确认。原计划未修改。',{exact:true})).toBeVisible();
+    await page.getByRole('button',{name:'核对实际生产资料',exact:true}).first().click();
+    await page.getByRole('button',{name:'历史生产实绩',exact:true}).click();
+    await page.getByLabel('资料所属作物季',{exact:true}).selectOption(seasonId);
+    const historic=page.getByRole('region',{name:'历史生产实绩',exact:true});
+    await historic.getByRole('button',{name:'录入资料',exact:true}).click();
+    await historic.getByLabel('实际收获商品',{exact:true}).fill('TEST_ONLY 大豆');
+    await historic.getByLabel('实际收获日期',{exact:true}).fill(date(44));
+    await historic.getByLabel('实际收获面积 ha',{exact:true}).fill('7');
+    await historic.getByLabel('实际收获重量',{exact:true}).fill('12');
+    await historic.getByLabel('重量单位',{exact:true}).selectOption('t');
+    await historic.getByLabel('资料来源或凭证名称',{exact:true}).fill('TEST_ONLY 收获登记');
+    await historic.getByLabel('资料日期',{exact:true}).fill(date(44));
+    await historic.getByLabel('经营记录所属原计划',{exact:true}).selectOption(programId);
+    await historic.getByRole('button',{name:'增加经营明细'}).click();
+    const line=historic.getByRole('group',{name:'经营明细 1',exact:true});
+    await line.getByLabel('记录类型').selectOption('SALE');
+    await line.getByLabel('业务日期').fill(date(44));
+    await line.getByLabel('项目或商品').fill('TEST_ONLY 大豆');
+    await line.getByLabel('凭证编号').fill('TEST_ONLY 销售声明');
+    await line.getByLabel('凭证行号').fill('1');
+    await line.getByLabel('数量',{exact:true}).fill('12');
+    await line.getByLabel('凭证金额').fill('300.65');
+    const archive=page.waitForResponse(r=>r.request().method()==='POST'&&new URL(r.url()).pathname===historyPath);
+    await historic.getByRole('button',{name:'保存资料',exact:true}).click();
+    const ar=await archive;assert(ar.ok(),await ar.text());
+    const record=(await ar.json()).item;
+    await expect(historic.getByText('已保存并回读确认')).toBeVisible();
+    const ret=await req('GET',historyPath);assert.equal(ret.statusCode,200,ret.body);
+    assert.equal(ret.json().item.current.fact_id,record.fact_id);
+    assert.equal(ret.json().item.current.record.operating.program_fact_id,savedPlan.fact_id);
+    await page.getByRole('navigation',{name:'计划工作台分区'}).getByRole('button',{name:'生产季计划',exact:true}).click();
+    await expect(page.getByRole('region',{name:'原计划经营记录',exact:true}).getByText('300.65 CNY',{exact:true})).toBeVisible();
+    await page.getByRole('button',{name:'返回农场',exact:true}).click();
+    await page.getByRole('navigation',{name:'农场导航'}).getByRole('button',{name:'年度计划',exact:true}).click();
+    await page.getByLabel('计划年度',{exact:true}).fill(date(44).slice(0,4));
+    const annualClosed=page.getByRole('region',{name:'农场年度经营凭证汇总',exact:true});
+    await expect(annualClosed.getByText('300.65 CNY',{exact:true})).toBeVisible({timeout:15000});
+    const old=structuredClone(policy);
+    policy={...policy,revision:policy.revision+1,r2_additional_field_reads:policy.r2_additional_field_reads.map(x=>x.field_id===C?{...x,history_access:{...x.history_access,status:'REVOKED',actions:[]}}:x)};
+    assert.equal((await req('GET',historyPath)).statusCode,403);
+    assert.equal((await req('GET',historyPath+'/operating-summary')).statusCode,403);
+    assert.equal((await readPlans(C)).programs[0].fact_id,savedPlan.fact_id);
+    await expect(annualClosed.getByText('300.65 CNY',{exact:true})).toHaveCount(0,{timeout:15000});
+    policy={...old,revision:policy.revision+1};
+    t.mock.timers.reset();closedClock=null;await page.clock.setFixedTime(new Date());
+    console.log('TEST_ONLY_NON_ANCHOR_MANAGER_CLOSE_AND_HARVEST_SALE_ORIGINAL_PLAN=PASS');
+   }
    console.log('TEST_ONLY_NON_ANCHOR_ACTIVE_SEASON_MANAGER_BROWSER_LOGIN_CREATE_RELOGIN_REVOKE=PASS');
   }else{
   await page.getByRole('navigation',{name:'计划工作台分区'}).getByRole('button',{name:'生产季计划',exact:true}).click();
@@ -532,7 +598,7 @@ test('TEST_ONLY manager can register exact additional slots, with no inherited w
  assert.equal(cPlans.additional_first_season_available,undefined);
  assert.equal(cPlans.programs.length,1);
  assert.equal(cPlans.seasons.length,1);
- assert.equal(cPlans.seasons[0].status,active?'ACTIVE':'PLANNED');
+ assert.equal(cPlans.seasons[0].status,historyAccess?'CLOSED':active?'ACTIVE':'PLANNED');
  assert.equal(cPlans.programs[0].payload.season_id,cPlans.seasons[0].season_id);
  const seasonFact=(await db.query("SELECT record_json FROM facts WHERE record_json->>'type'='field_season_upserted_v1'")).rows[0].record_json;
  assert.equal(seasonFact.payload.grant_source_ref.id,'season-0');
@@ -594,5 +660,5 @@ test('TEST_ONLY manager can register exact additional slots, with no inherited w
  const rollback=await req('POST',plans(D),active?intakeBody:planBody);assert.equal(rollback.statusCode,active?404:403,rollback.body);
  assert.deepEqual((await readPlans(D)).programs,[]);
  assert.deepEqual((await readPlans(D)).seasons,[]);
- assert.equal((await db.query("SELECT count(*)::int AS n FROM facts WHERE record_json->>'type'='field_season_upserted_v1'")).rows[0].n,1);
+ assert.equal((await db.query("SELECT count(*)::int AS n FROM facts WHERE record_json->>'type'='field_season_upserted_v1'")).rows[0].n,historyAccess?2:1);
 });
