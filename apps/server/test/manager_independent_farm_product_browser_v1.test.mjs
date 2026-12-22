@@ -18,6 +18,7 @@ await mkdir(output,{recursive:true});
 import {reviewedSowingFarmSourcesFixture} from './reviewed_sowing_farm_sources_fixture.mjs';
 import {nativeScienceJourneyFixture} from './manager_native_science_journey_fixture.mjs';
 import {noDeviceWeatherFixture} from './manager_no_device_weather_fixture.mjs';
+import {multiFieldSatelliteFixture} from './manager_multifield_s2_fixture.mjs';
 import {openDisposableRecoveryV1} from './manager_disposable_postgres_recovery_fixture.mjs';
 import {verifyOriginalPlanAnnualJourney,seasonExecutionFixtureSchema} from './manager_original_plan_annual_journey_fixture.mjs';
 const acceptance=process.env.GEOX_TEST_FARM_ACCEPTANCE;
@@ -26,6 +27,8 @@ const weatherScenario=process.env.GEOX_TEST_FARM_NO_DEVICE_WEATHER==='1';
 if(weatherScenario&&(acceptance!=='no-device'||process.env.GEOX_TEST_OIDC_URL))throw Error('Weather simulation requires the isolated no-device fixture');
 const continuous=process.env.GEOX_TEST_FARM_TO_ANNUAL==='1';
 const multiWeather=process.env.GEOX_TEST_FARM_MULTI_FIELD_WEATHER==='1';
+const multiSatellite=process.env.GEOX_TEST_FARM_MULTI_FIELD_SATELLITE==='1';
+if(multiSatellite&&(!multiWeather||!continuous))throw Error('Satellite linkage requires full isolated multi-field journey');
 if(multiWeather&&(!continuous||acceptance||process.env.GEOX_TEST_OIDC_URL))throw Error('Multi-field weather requires isolated continuous farm journey');
 const scientific=continuous||process.env.GEOX_TEST_FARM_SCIENCE==='1';
 const threeFieldAllocation=process.env.GEOX_TEST_FARM_THREE_FIELD_ALLOC==='1';
@@ -176,6 +179,7 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
   return rep.header('set-cookie','geox_test=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict').send({ok:true});
  });
  const wx=weatherScenario||multiWeather?noDeviceWeatherFixture({pool,A,additional:multiWeather?[B]:[],readRelation:multiWeather?()=>store.relation(profile.scope):undefined,profile,subject,policy,authority:()=>auth}):null;
+ const s2=multiSatellite?multiFieldSatelliteFixture({pool,profile,subject,policy,authority:()=>auth,readRelation:()=>store.relation(profile.scope)}):null;
  auth=registerManagerPilotModuleV1(app,pool,{clock:()=>Date.now(),
   issuer,canonicalTenantRef:profile.tenantRef,customerWorkspaceName:name,r2DecisionWorkbench:'TEST_ONLY',
   ...(acceptance==='midseason-intake'?{r2ActiveSeasonIntakeAllowed:a=>allowActiveIntake&&a.actor_id==='fdw_'+subject&&a.field_id===A}:{}),
@@ -212,6 +216,7 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
   ...(scientific?{r2BasisSources:science?{...science.sources,
    historicalProductionAllowed:(a,season)=>customerHistoricalProductionAllowed(policy,a,season,subject)}:sowingSources}:{}),
   ...(continuous?{r2RecordedContext:{
+   ...(s2?{resolveS2Reference:s2.resolveS2Reference}:{}),
    async resolveDisplay(a,kind){return caseInput&&caseAllowed&&kind==='plans'&&a.field_id===A?{scope:fscope,actor_id:a.actor_id,credential_ref:a.credential_ref,kind,
     approval_ref:'isolated-farm-execution-display',valid_until:new Date(Date.now()+15000).toISOString()}:null;},
    async resolveExecutionCase(x){return caseAllowed&&x.plan_ref==='fixture-operation'&&x.task_ref==='fixture-task'?structuredClone(caseInput):null;}
@@ -407,6 +412,14 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
   const basis=apiResponse('POST','/'+field+'/decision-bases');
   await generation.getByRole('button',{name:initial?'生成候选生产方案':'更新候选生产方案',exact:true}).click();
   const body=await (await basis).json();assert.equal(body.item.basis.program_fact_id,program.fact_id);
+  if(multiSatellite&&!closedClock){
+   const sat=body.item.basis.satellite_reference;
+   assert.equal(sat?.program_fact_id,program.fact_id);
+   assert.equal(sat.boundary_version,String(boundaries.get(field).version));
+   assert.equal(sat.action_authority,false);
+   assert.equal(sat.rows.length,1);
+   assert.equal(sat.rows[0].status,'NO_VALID_PIXELS');
+  }
   if(multiWeather&&(!continuous||!closedClock)){
    const w=body.item.basis.weather_reference;
    assert.equal(w?.program_fact_id,program.fact_id);
@@ -707,6 +720,7 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
  const addPlan=async(field,label,seeds,candidate)=>{
   await open(label);
   if(scientific)await registerBoundary(field);
+  if(s2)await s2.prepare(field);
   // Use the same visible plan entry as the manager; never seed a plan table.
   await page.getByRole('navigation',{name:'计划工作台分区'}).getByRole('button',{name:'生产季计划',exact:true}).click();
   await action('已确定玉米 · 新建计划季').click();
@@ -788,6 +802,12 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
   assert.notEqual(a.source_selection_sha256,b.source_selection_sha256);
   assert.equal(a.program_fact_id,savedPlans.get(A).fact_id);assert.equal(b.program_fact_id,savedPlans.get(B).fact_id);
   console.log('BROWSER_TWO_FIELD_WEATHER_SAME_PLAN_INDEPENDENT_BASIS=PASS');
+  if(multiSatellite){
+   const sa=newBasis.get(A).basis.satellite_reference,sb=newBasis.get(B).basis.satellite_reference;
+   assert.notEqual(sa.boundary_sha256,sb.boundary_sha256);
+   assert.notEqual(sa.source_selection_sha256,sb.source_selection_sha256);
+   console.log('BROWSER_TWO_FIELD_SATELLITE_SAME_PLAN_INDEPENDENT_BASIS=PASS');
+  }
  }
  if(openid){await open('TEST_ONLY 田块 A');await expect(setupUI).toBeVisible();}
  await directory(true,false);

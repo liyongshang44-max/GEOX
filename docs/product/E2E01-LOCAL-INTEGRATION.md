@@ -65,3 +65,22 @@ The host rechecks the live land relationship, source selection and saved
 boundary before using cached data or making any provider request. It never
 provisions credentials, extends an expiry, or transfers another field's
 authorization.
+
+### Independently retained satellite references on additional fields (TEST_ONLY)
+
+The original first-field retained display stays unchanged. An additional
+field may have a separately approved `r2_additional_s2_incremental_displays`
+entry using the existing incremental display shape (exact field, saved
+boundary version/hash, source approval and expiry). The owner-local
+`ownerS2Reference.additionalIncrementalReads` config selects that field's
+bucket and exact derived prefix with the same approval reference. Each field's
+read identity must be supplied independently using
+`GEOX_CUSTOMER_S2_READ_ACCESS_KEY_ID_<FIELD_HEX_UPPERCASE>` and
+`GEOX_CUSTOMER_S2_READ_SECRET_ACCESS_KEY_<FIELD_HEX_UPPERCASE>`.
+Do not reuse the anchor reader or collection writer identity.
+
+The product performs exact GET-only original-byte verification for the
+display and the same-plan Basis. It does not create acquisition selections,
+start collectors, create buckets or grant credentials. A missing, revoked or
+changed field/display selection or private prefix stops that field's reads.
+An invalid-pixel observation stays unavailable as a vegetation measurement.

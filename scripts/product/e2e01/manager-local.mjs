@@ -7,9 +7,10 @@ import {diagnosticPorts} from './authority-diagnostic.mjs';
 import {readFileSync,statSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 import {createLocalFieldWeatherReaders,createLocalFieldWeatherRefreshWindows} from './customer-field-weather-readers.mjs';
+import {createCustomerFieldS2Reader} from './customer-field-s2-reader.mjs';
 import {digest} from '../../../apps/server/src/domain/field/soil_csv_p2_v1.ts';
 import {S3CompatiblePrivateEvidenceObjectClientV1} from '../../../apps/server/src/external_evidence/s3_compatible_private_evidence_object_client_v1.ts';
-import {readRetainedS2FieldReferenceV1,readS2IncrementalFieldReferenceV1,readS2UnseededIncrementalFieldReferenceV1} from '../../../apps/server/src/services/retained_s2_field_reference_v1.ts';
+import {readRetainedS2FieldReferenceV1,readS2IncrementalFieldReferenceV1} from '../../../apps/server/src/services/retained_s2_field_reference_v1.ts';
 import {retainedKnmiStationReferenceV1,RETAINED_E2E02_GEOMETRY_SHA256} from '../../../apps/server/src/domain/agronomy/knmi_station_history_v1.ts';
 import {parsePdokHistoricalCropReferenceV1} from '../../../apps/server/src/services/pdok_historical_crop_reference_v1.ts';
 import {resolveFieldRegionHintV1} from '../../../apps/server/src/services/field_region_hint_v1.ts';
@@ -31,7 +32,7 @@ import {createDatabasePool} from '../../../apps/server/src/infra/database.ts';
 import {registerManagerPilotModuleV1} from '../../../apps/server/src/modules/product/registerManagerPilotModuleV1.ts';
 import {independentFarmSetupReaderV1} from '../../../apps/server/src/routes/manager_independent_farm_setup_v1.ts';
 import {managerIndependentFarmSowingBrokerV1} from '../../../apps/server/src/domain/program/manager_independent_farm_sowing_broker_v1.ts';
-import {managerRoute,createBodyAllowed,directory,validatePolicy,field,w123Field,deereField,w123ReferenceEnabled,historicalProductionAllowed,scope,tenant,issuer,hash,customerWorkspaceProfile,customerWorkspaceDirectory,customerWorkspaceLiveRoute,customerHistoricalProductionAllowed,customerWorkspaceCreateBodyAllowed,customerAdditionalRegistrationGrantCurrent,customerAdditionalBoundaryGrantCurrent,customerAdditionalFirstSeasonGrantCurrent,customerAdditionalSeedParticipants,customerAdditionalSeedConsumption,customerAdditionalSeedConfirmation,customerWorkspaceWeatherAccess,customerWeatherSourceForField,customerWorkspacePublicEnvironmentSelection,customerWorkspaceS2Selection,createCustomerProductionScienceReader} from './contract.mjs';
+import {managerRoute,createBodyAllowed,directory,validatePolicy,field,w123Field,deereField,w123ReferenceEnabled,historicalProductionAllowed,scope,tenant,issuer,hash,customerWorkspaceProfile,customerWorkspaceDirectory,customerWorkspaceLiveRoute,customerHistoricalProductionAllowed,customerWorkspaceCreateBodyAllowed,customerAdditionalRegistrationGrantCurrent,customerAdditionalBoundaryGrantCurrent,customerAdditionalFirstSeasonGrantCurrent,customerAdditionalSeedParticipants,customerAdditionalSeedConsumption,customerAdditionalSeedConfirmation,customerWorkspaceWeatherAccess,customerWeatherSourceForField,customerWorkspacePublicEnvironmentSelection,createCustomerProductionScienceReader} from './contract.mjs';
 import {evaluatePreseasonSoilAcidityV1} from '../../../apps/server/src/domain/agronomy/preseason-soil-acidity-v1.mjs';
 const must=(v,c)=>{if(!v)throw Error(c)};
 // Only a trusted native TEST_ONLY host can supply these ports. CLI config alone cannot enable them.
@@ -331,41 +332,24 @@ if(r2&&!customer&&cfg.ownerS2Reference){
 // unseeded incremental read. The private client is GET-only at this call site,
 // with dedicated credentials and exact derived key prefix. No producer calls.
 if(r2&&customer&&cfg.ownerS2Reference){
- r2RecordedContext.resolveS2Reference=async a=>{
-  try{
-   authority.assertCurrent(a,customer.field_id,'READ_FIELD_GEOMETRY');
-   const sel=customerWorkspaceS2Selection(readPolicy(),cfg.subject,a);
-   if(!sel)return null;
-   const sc={...customer.scope,field_id:customer.field_id};
-   const assertSelection=()=>{authority.assertCurrent(a,customer.field_id,'READ_FIELD_GEOMETRY');const next=customerWorkspaceS2Selection(readPolicy(),cfg.subject,a);must(next&&digest(next)===digest(sel),'CUSTOMER_S2_SELECTION_CHANGED');};
-   let retained;
-   if(sel.provider==='CDSE_S2_UNSEEDED_INCREMENTAL'){
-    const reader=cfg.ownerS2Reference.incrementalRead;
-    const prefix='mcft-s2-test-only-v1/'+digest(sc)+'/'+sel.boundary_sha256+'/'+digest('B08_MINUS_B04_OVER_SUM_SCL_4_5_6_POSITIVE_DENOMINATOR_NEAREST_V1');
-    if(reader?.test_only!==true||reader.bucket!=='geox-cook-test-raw'||reader.prefix!==prefix||reader.approval_ref!==sel.approval_ref||!process.env.GEOX_CUSTOMER_S2_READ_ACCESS_KEY_ID||!process.env.GEOX_CUSTOMER_S2_READ_SECRET_ACCESS_KEY)return null;
-    const boundary=async()=>{
-     assertSelection();
-     const q=await pool.query('SELECT p.polygon_geojson_json,p.updated_ts_ms FROM public.field_index_v1 f JOIN public.field_polygon_v1 p ON p.tenant_id=f.tenant_id AND p.field_id=f.field_id WHERE f.tenant_id=$1 AND f.project_id=$2 AND f.group_id=$3 AND f.field_id=$4',[sc.tenant_id,sc.project_id,sc.group_id,sc.field_id]);
-     const row=q.rows[0],geometry=typeof row?.polygon_geojson_json==='string'?JSON.parse(row.polygon_geojson_json):row?.polygon_geojson_json;
-     const updated_ts_ms=String(row?.updated_ts_ms);
-     assertSelection();must(q.rows.length===1&&updated_ts_ms===sel.boundary_version&&digest({geometry,updated_ts_ms})===sel.boundary_sha256,'CUSTOMER_S2_BOUNDARY_CHANGED');
-     return {...sc,geometry,updated_ts_ms,boundary_sha256:sel.boundary_sha256};
-    };
-    const b=await boundary();
-    const client=new S3CompatiblePrivateEvidenceObjectClientV1({endpoint:'http://127.0.0.1:9000',bucket:reader.bucket,region:'us-east-1',access_key_id:process.env.GEOX_CUSTOMER_S2_READ_ACCESS_KEY_ID,secret_access_key:process.env.GEOX_CUSTOMER_S2_READ_SECRET_ACCESS_KEY,allow_insecure_http_for_test:true});
-    retained=await readS2UnseededIncrementalFieldReferenceV1(b,{getObject:async(key,statuses)=>{
-     must(key===prefix+'/state.json'||key.startsWith(prefix+'/raw/')&&/^[a-f0-9]{64}$/.test(key.slice((prefix+'/raw/').length)),'CUSTOMER_S2_OBJECT_OUTSIDE_PREFIX');
-     await boundary();const result=await client.getObject(key,statuses);await boundary();return result;
-    }},sel.valid_until);
-   }else{
-    if(!Array.isArray(cfg.ownerS2Reference.receipts)||JSON.stringify(cfg.ownerS2Reference.receipts.map(e=>e.sha256))!==JSON.stringify(sel.receipt_sha256s))return null;
-    retained=readRetainedS2FieldReferenceV1(cfg.ownerS2Reference.receipts,sc);
-   }
-   assertSelection();
-   if(retained.boundary_sha256!==sel.boundary_sha256||retained.boundary_version!==sel.boundary_version)return null;
-   return {...retained,source_display_valid_until:sel.valid_until,source_selection_sha256:digest(sel)};
-  }catch{return null;}
- };
+ r2RecordedContext.resolveS2Reference=createCustomerFieldS2Reader({
+  customer,subject:cfg.subject,config:cfg.ownerS2Reference,readPolicy,
+  assertAuthority:(a,fid,action)=>authority.assertCurrent(a,fid,action),
+  assertLandCurrent:fid=>assertWeatherLandCurrent(fid),
+  readBoundary:fid=>readSavedWeatherBoundary(fid),
+  loadReadObjects:(fid,reader)=>{
+   // Each non-anchor field uses its own explicitly configured private
+   // GET-only identity. No fallback to first-field or writer credentials.
+   const suffix=fid===customer.field_id?'':'_'+fid.slice('field_customer_'.length).toUpperCase();
+   const access=process.env['GEOX_CUSTOMER_S2_READ_ACCESS_KEY_ID'+suffix],secret=process.env['GEOX_CUSTOMER_S2_READ_SECRET_ACCESS_KEY'+suffix];
+   if(!access||!secret)return null;
+   if(suffix&&[customer.field_id,customer.second_field_id,...(customer.additional_field_ids??[])].filter(x=>x&&x!==fid).some(other=>{
+    const otherSuffix=other===customer.field_id?'':'_'+other.slice('field_customer_'.length).toUpperCase();
+    return process.env['GEOX_CUSTOMER_S2_READ_ACCESS_KEY_ID'+otherSuffix]===access;
+   }))return null;
+   return new S3CompatiblePrivateEvidenceObjectClientV1({endpoint:'http://127.0.0.1:9000',bucket:reader.bucket,region:'us-east-1',access_key_id:access,secret_access_key:secret,allow_insecure_http_for_test:true});
+  }
+ });
 }
 // Explicit existing-owner source configuration only; never enabled by a Manager
 // geometry grant or presence of an API key alone. The source selection is read

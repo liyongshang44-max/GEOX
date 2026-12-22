@@ -261,3 +261,63 @@ test('same host composition caches three separately approved fields then stops o
  assert.deepEqual(await Promise.all(loops.map(x=>x.tick())),['REFRESHED','STOPPED','REFRESHED']);assert.equal(calls,5);
  await Promise.all([a.read(),c.read()]);assert.equal(calls,5);
 });
+
+test('three independent satellite displays read producer originals through the same exact manager adapter',async ctx=>{
+ ctx.mock.timers.enable({apis:['Date'],now:new Date(now)});
+ const {createCustomerFieldS2Reader,fieldS2ReadPrefix}=await import('./customer-field-s2-reader.mjs');
+ const {createCdseS2IncrementalV1}=await import('../../../apps/server/src/services/cdse_s2_incremental_v1.ts');
+ const {digest}=await import('../../../apps/server/src/domain/field/soil_csv_p2_v1.ts');
+ const t=setup(true),profile=customerWorkspaceProfile(t.getPolicy(),subject),day=new Date(now-86400000).toISOString().slice(0,10);
+ const bindings=new Map([t.a,t.b,t.c].map((fid,i)=>{
+  const x=4+i*.01,geometry={type:'Polygon',coordinates:[[[x,51],[x+.001,51],[x+.001,51.001],[x,51.001],[x,51]]]},updated_ts_ms='100';
+  return [fid,{...profile.scope,field_id:fid,geometry,updated_ts_ms,boundary_sha256:digest({geometry,updated_ts_ms})}];
+ }));
+ const storage=new Map(),grants=[],configs=[];
+ for(const [fid,b] of bindings){
+  const scope={...profile.scope,field_id:fid},prefix=fieldS2ReadPrefix(scope,b.boundary_sha256),approval_ref='sat-'+fid;
+  const stamp=day.replaceAll('-','')+'T105309',scene='S2B_MSIL2A_'+stamp+'_N0513_R051_T31UET_'+stamp+'.SAFE';
+  const map=new Map();storage.set(fid,map);
+  const producer=createCdseS2IncrementalV1({objects:{async getObject(k){assert(k.startsWith(prefix+'/'));return map.has(k)?{status:200,body:map.get(k)}:{status:404,body:Buffer.alloc(0)};},
+   async putObject(x){assert(x.key.startsWith(prefix+'/'));map.set(x.key,x.body);}},assertCurrent(){},assertExclusive(){},loadRetained:async()=>null,
+   loadCredentials:async()=>({clientId:'fixture-only',clientSecret:'fixture-only'}),
+   async fetch(url,init){
+    const u=String(url),json=(x,type='application/json')=>new Response(JSON.stringify(x),{headers:{'content-type':type}});
+    if(u.endsWith('/token'))return json({access_token:'x'.repeat(60),token_type:'Bearer',expires_in:7200});
+    const request=JSON.parse(String(init.body));
+    if(u.endsWith('/search')){assert.deepEqual(request.intersects,b.geometry);return json({type:'FeatureCollection',features:[{id:scene,collection:'sentinel-2-l2a',properties:{datetime:day+'T10:53:09Z'}}]},'application/geo+json');}
+    if(u.endsWith('/statistics/v1')){const n=request.aggregation.width*request.aggregation.height;return json({status:'OK',geometryPixelCount:70,data:[{interval:request.aggregation.timeRange,outputs:{ndvi:{bands:{B0:{stats:{sampleCount:n,noDataCount:n,mean:null}}}}}}]});}
+    throw Error('NO_VALID_PIXELS must not request RGB');
+   }});
+  const result=await producer.cycle(b);assert.equal(result.status,'UPDATED');
+  grants.push({status:'ACTIVE',field_id:fid,boundary_sha256:b.boundary_sha256,boundary_version:b.updated_ts_ms,approval_ref,valid_until:expires,provider:'CDSE_S2_UNSEEDED_INCREMENTAL'});
+  configs.push({field_id:fid,test_only:true,bucket:'geox-cook-test-raw',prefix,approval_ref});
+ }
+ t.update(p=>({...p,r2_s2_incremental_display:grants[0],r2_additional_s2_incremental_displays:grants.slice(1)}));
+ const config={incrementalRead:configs[0],additionalIncrementalReads:configs.slice(1)};
+ let reads=[],relation=true;
+ const port=createCustomerFieldS2Reader({customer:profile,subject,config,readPolicy:t.getPolicy,
+  assertAuthority:(a,fid,action)=>t.auth.assertCurrent(a,fid,action),
+  assertLandCurrent:async fid=>{if(fid===t.b&&!relation)throw Error('revoked relation');},
+  readBoundary:async fid=>bindings.get(fid),
+  loadReadObjects:async(fid,reader)=>({async getObject(key){
+   assert(key.startsWith(reader.prefix+'/'));reads.push({fid,key});const bytes=storage.get(fid).get(key);return bytes?{status:200,body:bytes}:{status:404,body:Buffer.alloc(0)};
+  }})});
+ const read=async fid=>port(await t.auth.authorize('fixture-manager',fid,'READ_FIELD_GEOMETRY'));
+ for(const [fid,b] of bindings){
+  assert(t.route('GET',prefix+fid+'/recorded-context'));
+  const result=await read(fid);assert(result);assert.equal(result.scope.field_id,fid);assert.equal(result.boundary_sha256,b.boundary_sha256);
+  assert.equal(result.rows.length,1);assert.equal(result.rows[0].status,'NO_VALID_PIXELS');assert.equal(result.rows[0].ndvi,null);
+  assert.equal(result.action_authority,false);
+ }
+ assert.equal(new Set(reads.map(r=>r.fid)).size,3);
+ const before=reads.length;relation=false;assert.equal(await read(t.b),null);assert.equal(reads.length,before);
+ relation=true;
+ // Do not substitute A's storage configuration when B is missing a credential/prefix.
+ const saved=config.additionalIncrementalReads;config.additionalIncrementalReads=[{...configs[1],prefix:configs[0].prefix},configs[2]];
+ assert.equal(await read(t.b),null);assert.equal(reads.length,before);config.additionalIncrementalReads=saved;
+ const malformed={...grants[1],approval_ref:grants[0].approval_ref};
+ assert.throws(()=>customerWorkspaceProfile({...t.getPolicy(),r2_additional_s2_incremental_displays:[malformed]},subject),/ADDITIONAL_S2_DISPLAY_INVALID/);
+ t.update(p=>({...p,r2_additional_s2_incremental_displays:[{...grants[1],status:'REVOKED'},grants[2]]}));
+ assert(!t.route('GET',prefix+t.b+'/recorded-context'));assert.equal(await read(t.b),null);assert.equal(reads.length,before);
+ assert(await read(t.a));assert(await read(t.c));
+});
