@@ -94,7 +94,7 @@ function readIndependentCustomer(configPath,fieldId){
 // Deployment-time local readback, not a source grant. No provider, object,
 // credential, schedule or policy writes. Coordinates remain local.
 export async function describeIndependentS2BindingV1(configPath,fieldId){
- const {cfgPath,policy,profile,scope,assertLand}=readIndependentCustomer(configPath,fieldId);
+ const {cfgPath,cfg,policy,profile,scope,assertLand}=readIndependentCustomer(configPath,fieldId);
  const pool=openIndependentDatabase();
  try{
   assertLand();const b=await readIndependentBoundary(pool,scope);assertLand();

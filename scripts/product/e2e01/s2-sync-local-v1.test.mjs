@@ -72,3 +72,47 @@ test('farm due queue runs one cycle at a time and continues other fields when on
  assert.equal(result.status,'HOLD_S2_FARM_FOREGROUND_PARTIAL');
  assert.deepEqual(result.fields.map(f=>[f.field_id,f.cycles,f.status]),[['a',2,'S2_FOREGROUND_LIMIT_REACHED'],['b',1,'HOLD_S2_FOREGROUND_AUTHORITY'],['c',0,'HOLD_S2_FOREGROUND_AUTHORITY']]);
 });
+
+import {mkdtempSync,writeFileSync,readFileSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {Pool} from 'pg';
+import {digest} from '../../../apps/server/src/domain/field/soil_csv_p2_v1.ts';
+import {describeIndependentS2BindingV1} from './s2-sync-local-v1.mjs';
+test('actual binding entry emits exact existing policy path, scope and boundary, without writes or provider requests',async t=>{
+ const root=mkdtempSync(join(tmpdir(),'geox-s2-binding-'));
+ const platform=Object.getOwnPropertyDescriptor(process,'platform'),oldUrl=process.env.GEOX_E2E01_DATABASE_URL;
+ const subject='bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
+ const p={schema:'geox.local-owner-customer-workspace.v1',decision:'AUTHORIZE_INDEPENDENT_CUSTOMER_TEST_ONLY',subject,farm_name:'Isolated binding test',revision:1,status:'ACTIVE',create_status:'ACTIVE',approval_ref:'owner-base',expires_at:new Date(Date.now()+3600000).toISOString(),field_grants:['READ_FIELD_GEOMETRY']};
+ const profile=customerWorkspaceProfile(p,subject),scope={...profile.scope,field_id:profile.field_id};
+ const geometry={type:'Polygon',coordinates:[[[4,52],[4.001,52],[4.001,52.001],[4,52.001],[4,52]]]},updated_ts_ms='1234',boundaryHash=digest({geometry,updated_ts_ms});
+ const policyPath=join(root,'policy.json'),configPath=join(root,'config.json'),raw=JSON.stringify(p);
+ writeFileSync(policyPath,raw);writeFileSync(configPath,JSON.stringify({customerWorkspace:'TEST_ONLY',r2DecisionWorkbench:'TEST_ONLY',subject,ownerPolicy:policyPath}));
+ const commands=[];let releases=0,ends=0;
+ try{
+  Object.defineProperty(process,'platform',{value:'win32',configurable:true});
+  process.env.GEOX_E2E01_DATABASE_URL='postgres://geox_runtime_v1:isolated-fixture@127.0.0.1:15435/landos';
+  t.mock.method(Pool.prototype,'connect',async()=>({query:async(sql,args)=>{
+    commands.push(sql);
+    if(sql.startsWith('SELECT current_database()'))return {rowCount:1,rows:[{db:'landos',actor:'geox_runtime_v1',current_actor:'geox_runtime_v1',safe:true}]};
+    if(sql.startsWith('SELECT p.polygon_geojson_json')){assert.deepEqual(args,[scope.tenant_id,scope.project_id,scope.group_id,scope.field_id]);return {rows:[{polygon_geojson_json:geometry,updated_ts_ms}]};}
+    assert.match(sql,/^(BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY|SET LOCAL statement_timeout='5s'|COMMIT|ROLLBACK)$/);return {rows:[]};
+   },release(){releases++;}}));
+  t.mock.method(Pool.prototype,'end',async()=>{ends++;});
+  t.mock.method(globalThis,'fetch',()=>assert.fail('binding must not make provider requests'));
+  const binding=await describeIndependentS2BindingV1(configPath);
+  assert.equal(binding.status,'S2_INDEPENDENT_BOUNDARY_BINDING_READ_ONLY');
+  assert.equal(binding.binding_paths.owner_policy,policyPath);
+  assert.equal(binding.binding_paths.config,configPath);
+  assert.deepEqual(binding.scope,scope);assert.equal(binding.boundary_sha256,boundaryHash);assert.equal(binding.boundary_version,updated_ts_ms);
+  assert.equal(binding.prefix,independentS2PrefixV1(scope,boundaryHash));
+  assert.equal(binding.acquisition_selection_path,join(root,'s2-acquisition-selection.json'));
+  assert.equal(binding.source_authorization_created,false);assert.equal(binding.source_access_verified,false);assert.equal(binding.display_published,false);
+  assert.equal(releases,1);assert.equal(ends,1);assert.equal(readFileSync(policyPath,'utf8'),raw);
+  assert(commands.includes('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY'));assert(commands.includes('COMMIT'));
+ }finally{
+  Object.defineProperty(process,'platform',platform);
+  if(oldUrl===undefined)delete process.env.GEOX_E2E01_DATABASE_URL;else process.env.GEOX_E2E01_DATABASE_URL=oldUrl;
+  rmSync(root,{recursive:true,force:true});
+ }
+});
