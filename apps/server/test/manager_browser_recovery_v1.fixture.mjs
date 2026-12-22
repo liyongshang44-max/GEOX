@@ -1605,17 +1605,17 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
       await savedHome.getByText(/按当前浏览器日期 \d{4}-\d{2}-\d{2} 核对。.*仅是当前计划版本、日期覆盖今天且未查到经理反馈的生产草案，仍不代表派发、完成或执行授权。/).waitFor();
        const revisedHome=savedHome.locator('article').filter({hasText:'资源安排：TEST_ONLY revised resource arrangement'});
        const dateRange=successor.draft.declared_work_window;
-       if(dateRange?.start_date&&dateRange?.end_date){
-        const today=await page.evaluate(()=>{const now=new Date();return String(now.getFullYear()).padStart(4,'0')+'-'+String(now.getMonth()+1).padStart(2,'0')+'-'+String(now.getDate()).padStart(2,'0');});
-        const expected=dateRange.start_date<=today&&today<=dateRange.end_date?'今日安排（草案）':'不在今日安排';
-        await revisedHome.getByText(expected,{exact:false}).waitFor();
-        const oldRange=first.draft.declared_work_window;
-        if(oldRange?.start_date<=today&&today<=oldRange?.end_date){
-         await savedHome.getByText('已有后继安排',{exact:false}).waitFor();
-        }
-       }else{
-        await revisedHome.getByText('日期待核对',{exact:false}).waitFor();
-       }
+       assert.equal(successor.draft.production_measure.seed_rate_seeds_per_ha,null);
+       assert.equal(successor.draft.production_measure.depth_cm,null);
+       assert.equal(successor.draft.action_authority,false);
+       const today=await page.evaluate(()=>{const now=new Date();return String(now.getFullYear()).padStart(4,'0')+'-'+String(now.getMonth()+1).padStart(2,'0')+'-'+String(now.getDate()).padStart(2,'0');});
+       const todayWindow=!!(dateRange?.start_date&&dateRange?.end_date&&dateRange.start_date<=today&&today<=dateRange.end_date);
+       // The detailed native arrangement is explicitly UNEVALUATED, not an
+       // ordinary eligible today task, even when its declared dates overlap.
+       await revisedHome.getByText(todayWindow?'今日待核 · 待评价安排':'现行 · 待评价安排',{exact:false}).waitFor();
+       if(dateRange?.start_date&&dateRange?.end_date)await revisedHome.getByText(dateRange.start_date+' — '+dateRange.end_date,{exact:false}).waitFor();
+       assert.equal(await revisedHome.getByText('今日安排（草案）',{exact:false}).count(),0);
+       await savedHome.getByText('已有后继安排',{exact:false}).waitFor();
        await revisedHome.getByRole('button',{name:'打开生产方案',exact:true}).click();
       await page.getByRole('region',{name:'已保存生产措施与反馈',exact:true}).getByText(/经理修订：TEST_ONLY actual manager review/).waitFor();
       const restoredPlan=page.getByRole('region',{name:'耕种前准备计划',exact:true});
