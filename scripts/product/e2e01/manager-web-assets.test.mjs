@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import {mkdtempSync,mkdirSync,writeFileSync,rmSync,symlinkSync,readdirSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {readManagerWebAssets} from './manager-web-assets.mjs';
+import {execFileSync} from 'node:child_process';
+import {readManagerWebAssets,managerWebSourceIdentity,writeManagerWebBuildReceipt,verifyManagerWebBuild} from './manager-web-assets.mjs';
 
 const base='/manager-assets/assets/';
 const valid=`<script type="module" src="${base}entry-1.js"></script><link rel="stylesheet" href='${base}styles-1.css'>`;
@@ -50,4 +51,46 @@ test('a zero-byte file, directory, or symlink cannot stand in for the entry',asy
    assert.throws(()=>readManagerWebAssets(dist),/WEB_BUILD_ASSET_NOT_REGULAR/);
   });
  }
+});
+
+function sourceFixture(t){
+ const f=fixture(t);
+ const git=(...args)=>execFileSync('git',['-C',f.dir,...args],{stdio:'ignore'});
+ git('init','-q');
+ git('config','user.email','fixture@example.invalid');git('config','user.name','Fixture');
+ mkdirSync(join(f.dir,'apps/web/src'),{recursive:true});
+ const source=join(f.dir,'apps/web/src/entry.tsx');writeFileSync(source,'original');
+ git('add','apps/web/src/entry.tsx');git('commit','-qm','original');
+ return {...f,git,source};
+}
+test('R2 launch preflight requires an exact source and output receipt',t=>{
+ const {dir,dist,assets}=sourceFixture(t);
+ assert.throws(()=>verifyManagerWebBuild(dir,dist,'r2-decide'),/WEB_BUILD_RECEIPT_REQUIRED/);
+ const before=managerWebSourceIdentity(dir);
+ writeManagerWebBuildReceipt(dir,dist,'r2-decide',before);
+ assert.deepEqual(verifyManagerWebBuild(dir,dist,'r2-decide'),readManagerWebAssets(dist));
+ assert.throws(()=>verifyManagerWebBuild(dir,dist,'e2e01'),/WEB_BUILD_SOURCE_VERSION_MISMATCH/);
+ writeFileSync(join(assets,'entry-1.js'),'changed after build');
+ assert.throws(()=>verifyManagerWebBuild(dir,dist,'r2-decide'),/WEB_BUILD_OUTPUT_DIGEST_MISMATCH/);
+});
+test('a fresh clean checkout at a different exact HEAD cannot reuse the old UI',t=>{
+ const {dir,dist,git,source}=sourceFixture(t);
+ writeManagerWebBuildReceipt(dir,dist,'r2-decide',managerWebSourceIdentity(dir));
+ writeFileSync(source,'next version');git('add','apps/web/src/entry.tsx');git('commit','-qm','next');
+ assert.throws(()=>verifyManagerWebBuild(dir,dist,'r2-decide'),/WEB_BUILD_SOURCE_VERSION_MISMATCH/);
+});
+test('development reuse is limited to the same dirty snapshot; launch stays clean-only',t=>{
+ const {dir,dist,source}=sourceFixture(t);
+ writeFileSync(source,'dirty');const before=managerWebSourceIdentity(dir);
+ assert.equal(before.dirty,true);
+ writeManagerWebBuildReceipt(dir,dist,'r2-decide',before);
+ assert.throws(()=>verifyManagerWebBuild(dir,dist,'r2-decide'),/WEB_BUILD_SOURCE_NOT_CLEAN/);
+ assert.deepEqual(verifyManagerWebBuild(dir,dist,'r2-decide',{allowDirty:true}),readManagerWebAssets(dist));
+ writeFileSync(join(dir,'apps/web/src/new.tsx'),'new');
+ assert.throws(()=>verifyManagerWebBuild(dir,dist,'r2-decide',{allowDirty:true}),/WEB_BUILD_SOURCE_VERSION_MISMATCH/);
+});
+test('refuses to stamp output if the source changed during build',t=>{
+ const {dir,dist,source}=sourceFixture(t);
+ const before=managerWebSourceIdentity(dir);writeFileSync(source,'changed');
+ assert.throws(()=>writeManagerWebBuildReceipt(dir,dist,'r2-decide',before),/WEB_BUILD_SOURCE_CHANGED_DURING_BUILD/);
 });

@@ -1,7 +1,7 @@
 // Patch a separate copy of the existing FDW gateway, preserving original login/CSRF/session/revocation.
 import {readFileSync,writeFileSync,existsSync} from 'node:fs';
 import {resolve,join} from 'node:path';
-import {readManagerWebAssets} from './manager-web-assets.mjs';
+import {readManagerWebAssets,verifyManagerWebBuild} from './manager-web-assets.mjs';
 import {hash,customerWorkspaceProfile} from './contract.mjs';
 import {customerAdrLocalGatewayBinding} from './customer-adr-local-admission.mjs';
 const args=process.argv.slice(3), observe=args.includes('--r1-observe'),verifyExisting=args.includes('--verify-existing'),r2=args.includes('--r2-decide');
@@ -21,7 +21,7 @@ const expected=JSON.parse(readFileSync(new URL('./fdw-source-digests.json',impor
 if(hash(s.trimEnd())!==expected.gateway)throw Error('GATEWAY_SOURCE_DIGEST_MISMATCH');
 import {deriveGateway,deriveObserveGateway} from './gateway-derive.mjs';
 import {spawnSync} from 'node:child_process';
-const {index,assets}=readManagerWebAssets(dist);
+const {index,assets}=r2?verifyManagerWebBuild(root,dist,'r2-decide'):readManagerWebAssets(dist);
 const map=Object.fromEntries([[observe?'/customer/workspace':r2?'/manager/decisions':'/manager',index],...assets]);
 s=observe?deriveObserveGateway(s,map,new URL('./gateway-derive.mjs',import.meta.url).href):deriveGateway(s,map,new URL('./contract.mjs',import.meta.url).href,r2,false,customer?.field_id??null,customer?.second_field_id??null,customer?.setup_enabled===true,adrEdge,customer?.additional_field_ids??[],customer?.additional_plan_write_ids??[],customer?.additional_boundary_write_ids??[],customer?.additional_work_ids??[],customer?.additional_operating_write_ids??[],customer?.additional_science_ids??[],customer?.additional_resource_ids??[],customer?.additional_measure_write_ids??[]);
 // The existing product gateway callback/host is 14177, not the retained R1 port.

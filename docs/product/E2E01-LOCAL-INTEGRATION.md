@@ -58,11 +58,16 @@ product controls. No layout is inferred from field creation.
 From the GEOX checkout root, after building the R2 manager UI, run
 `node scripts/product/e2e01/manager-web-assets.mjs --r2-decide`.
 This checks that the exact scripts and styles linked by the built HTML can
-be served by the existing gateway. Another bundle (e.g. Leaflet) does not
-substitute for a missing entry. The check does not rebuild, write a gateway
-copy, start services, or establish that identity, PostgreSQL, or private
-object storage are reachable. Regular gateway preparation applies the same
-asset check before it can write the derived gateway.
+be served by the existing gateway, and that the R2 build receipt matches the
+current clean source commit and the exact bytes of the output. Another bundle
+(e.g. Leaflet) does not substitute for a missing entry. Old or modified build
+outputs must not be reused; make a fresh build in a clean checkout of the
+intended candidate rather than restarting a service against old assets. The
+isolated `--customer-capture` development path can reuse only the same source
+snapshot and unchanged output, not an earlier version. The check does not
+rebuild, write a gateway copy, start services, or establish that identity,
+PostgreSQL, or private object storage are reachable. R2 gateway preparation
+applies the same source and asset check before deriving the gateway.
 
 ### Independent weather for additional authorized fields (TEST_ONLY)
 
