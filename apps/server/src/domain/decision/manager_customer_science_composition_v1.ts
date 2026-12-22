@@ -13,7 +13,13 @@ const denied=():never=>{throw new ProgramHoldV1(409,'CUSTOMER_SCIENCE_COMBINATIO
 export function composeCustomerScienceReadersV1(base:ProductionScienceReaderV1,sowing?:ProductionScienceReaderV1,irrigation?:ProductionScienceReaderV1):ProductionScienceReaderV1{
  return async(a,p,e,trace,mode,selection)=>{
   const pins=selection??[], replay=mode==='REPLAY';
-  const wantsSowing=replay?pins.some(x=>x.role===reviewedSowingProjectionRole):!!sowing;
+  // The reviewed private source is a grain-maize-only lane, not a
+  // farm-wide requirement. Do not ask that provider for unrelated crops
+  // or a plan that has not yet declared this product type. An existing
+  // reviewed pin still requires exact replay (including denial on mismatch).
+  // Eligible current reads continue to fail closed on missing/revoked review.
+  const applicableSowing=p.payload.crop_code==="CORN"&&p.payload.targets?.yield_target_basis?.product_type==="GRAIN_MAIZE";
+  const wantsSowing=replay?pins.some(x=>x.role===reviewedSowingProjectionRole):!!sowing&&applicableSowing;
   const nativeTrace=!!(trace&&typeof trace==='object'&&'mcft' in trace&&trace.mcft);
   const wantsWater=replay?pins.some(x=>water(x.role)):!!irrigation&&nativeTrace;
   if(wantsSowing&&!sowing||wantsWater&&(!irrigation||!nativeTrace))denied();

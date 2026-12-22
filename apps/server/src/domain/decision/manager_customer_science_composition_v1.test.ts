@@ -43,6 +43,26 @@ test('mixed selection keeps independent nutrition and water, preserves exact rea
  await assert.rejects(reader(authority,plan,e,native,'REPLAY',saved?.selection),/SOURCE_REVOKED/);
 });
 
+test('grain-maize private review does not block other crops or unknown product type; exact review still fails closed',async()=>{
+ const calls:string[]=[];
+ const base:ProductionScienceReaderV1=async()=>null;
+ const reviewed:ProductionScienceReaderV1=async(_a,p)=>{calls.push(p.payload.crop_code);throw Error('REVIEW_REVOKED');};
+ const reader=composeCustomerScienceReadersV1(base,reviewed);
+ for(const other of [
+  {...plan,payload:{...plan.payload,crop_code:'SOYBEAN'}},
+  {...plan,payload:{...plan.payload,targets:{...plan.payload.targets,yield_target_basis:null}}},
+  {...plan,payload:{...plan.payload,targets:{...plan.payload.targets,yield_target_basis:{product_type:'SILAGE_MAIZE'}}}}
+ ]){
+  assert.equal(await reader(authority,other,e,null,'CAPTURE'),null);
+  assert.equal(await reader(authority,other,e,null,'CURRENT'),null);
+ }
+ assert.deepEqual(calls,[]);
+ await assert.rejects(reader(authority,plan,e,null,'CAPTURE'),/REVIEW_REVOKED/);
+ const pin=row(reviewedSowingProjectionRole,'sha256:'+digest('review'),digest('review'));
+ await assert.rejects(reader(authority,{...plan,payload:{...plan.payload,crop_code:'SOYBEAN'}},e,null,'REPLAY',[pin]),/REVIEW_REVOKED/);
+ assert.deepEqual(calls,['CORN','SOYBEAN']);
+});
+
 test('existing calculators reevaluate native water and nutrition on the original plan; absent evidence is not a rate',async()=>{
  let generation=1,methods:"ABSENT"|"CURRENT"|"EXPIRED"|"ALTERED"="ABSENT";
  const nutrient:ProductionScienceReaderV1=async(_a,_p,_e,_trace,mode,pins)=>{

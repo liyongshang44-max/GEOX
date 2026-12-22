@@ -16,6 +16,8 @@ const output=resolve(process.env.GEOX_TEST_FARM_OUTPUT??'/tmp/geox-testfarm-brow
 await mkdir(output,{recursive:true});
 
 import {reviewedSowingFarmSourcesFixture} from './reviewed_sowing_farm_sources_fixture.mjs';
+import {composeCustomerScienceReadersV1} from '../src/domain/decision/manager_customer_science_composition_v1.ts';
+import {createManagerReviewedSowingReaderV1,reviewedSowingProjectionRole} from '../src/domain/decision/manager_reviewed_sowing_reader_v1.ts';
 import {nativeScienceJourneyFixture} from './manager_native_science_journey_fixture.mjs';
 import {noDeviceWeatherFixture} from './manager_no_device_weather_fixture.mjs';
 import {multiFieldSatelliteFixture} from './manager_multifield_s2_fixture.mjs';
@@ -127,6 +129,14 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
  const sowingSources=reviewedSowingFarmSourcesFixture({fields:[A,B],fieldScope:profile.scope,generation:()=>sourceGeneration,
   ...(continuous?{seasonPeriod:()=>({start:day(-1),end:day(12)})}:{})});
  const science=continuous?nativeScienceJourneyFixture({A,profile,subject,expires,query,sowing:sowingSources.readProductionScienceInputs}):null;
+ // The customer can have a grain-maize ADR source configured, but the
+ // ongoing soybean season must never request or consume that source.
+ let reviewedGrainSourceCalls=0;
+ const grainOnly=acceptance==='midseason-intake'?createManagerReviewedSowingReaderV1({
+  testOnly:true,resolveVerified(){reviewedGrainSourceCalls++;return null;},
+  assertFieldAuthority(a,field){auth.assertCurrent(a,field,a.action);}
+ }):undefined;
+ const intakeScience=grainOnly?composeCustomerScienceReadersV1(async()=>null,grainOnly):undefined;
  const fscope={...profile.scope,field_id:A};
  const broker=managerIndependentFarmSowingBrokerV1({mode:'TEST_ONLY',workspaceName:name,anchor:A,second:B,registry:store,authority:()=>auth,
   assertWorkspaceCurrent:async ({authorization})=>{assert(await store.relation(authorization));}});
@@ -212,7 +222,7 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
   },
   independentFarmSetup:config,farmSowing:broker,
   ...(wx?{r2FieldWeather:wx.weather}:{}),
-  ...(recoveryBin?{r2BasisSources:{select:()=>null,historicalProductionAllowed:(a,season)=>customerHistoricalProductionAllowed(policy,a,season,subject)}}:{}),
+  ...(recoveryBin||intakeScience?{r2BasisSources:{select:()=>null,historicalProductionAllowed:(a,season)=>customerHistoricalProductionAllowed(policy,a,season,subject),...(intakeScience?{readProductionScienceInputs:intakeScience}:{})}}:{}),
   ...(scientific?{r2BasisSources:science?{...science.sources,
    historicalProductionAllowed:(a,season)=>customerHistoricalProductionAllowed(policy,a,season,subject)}:sowingSources}:{}),
   ...(continuous?{r2RecordedContext:{
@@ -585,6 +595,11 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
    assert.equal(rebuilt.basis.weather_reference,undefined);
   }
   const result=basis.basis.manager_production_science?.result;
+  if(intakeScience){
+   assert.equal(reviewedGrainSourceCalls,0);
+   assert(!basis.basis.manager_production_science?.selection?.some(pin=>pin.role===reviewedSowingProjectionRole));
+   assert.equal(result?.results.sowing.status,'NOT_EVALUATED');
+  }
   assert.equal(result?.results.irrigation.status,'NOT_EVALUATED');
   assert.equal(result?.results.irrigation.candidate_work.length,0);
   const irrigation=rect(midseason?'在产计划与阶段安排':'耕种前准备计划').locator('article').filter({has:page.getByText('灌溉方案 · 待评价',{exact:true})});
