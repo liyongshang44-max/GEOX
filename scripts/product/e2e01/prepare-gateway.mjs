@@ -23,7 +23,7 @@ import {deriveGateway,deriveObserveGateway} from './gateway-derive.mjs';
 import {spawnSync} from 'node:child_process';
 const {index,assets}=readManagerWebAssets(dist);
 const map=Object.fromEntries([[observe?'/customer/workspace':r2?'/manager/decisions':'/manager',index],...assets]);
-s=observe?deriveObserveGateway(s,map,new URL('./gateway-derive.mjs',import.meta.url).href):deriveGateway(s,map,new URL('./contract.mjs',import.meta.url).href,r2,false,customer?.field_id??null,customer?.second_field_id??null,customer?.setup_enabled===true,adrEdge,customer?.additional_field_ids??[],customer?.additional_plan_write_ids??[],customer?.additional_boundary_write_ids??[]);
+s=observe?deriveObserveGateway(s,map,new URL('./gateway-derive.mjs',import.meta.url).href):deriveGateway(s,map,new URL('./contract.mjs',import.meta.url).href,r2,false,customer?.field_id??null,customer?.second_field_id??null,customer?.setup_enabled===true,adrEdge,customer?.additional_field_ids??[],customer?.additional_plan_write_ids??[],customer?.additional_boundary_write_ids??[],customer?.additional_work_ids??[],customer?.additional_operating_write_ids??[]);
 // The existing product gateway callback/host is 14177, not the retained R1 port.
 if(customer)s=s.replaceAll('14173','14177');
 if((observe||r2)&&spawnSync(process.execPath,['--input-type=module','--check'],{input:s,encoding:'utf8'}).status!==0)throw Error('R1_GATEWAY_SYNTAX_INVALID');

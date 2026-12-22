@@ -118,3 +118,23 @@ completion, PKCE/userinfo, a fresh browser login and ordinary manager
 operations using the exact opened subject's TEST_ONLY policy. It does not
 substitute for the protected FDW native gateway or full-stack acceptance,
 modify any Owner environment, or establish production authorization.
+
+### Additional-field passive work and operating declarations (TEST_ONLY)
+
+An existing approved additional field can have separate, explicitly
+approved `work_access` and `operating_write` entries in its current Owner
+policy row, using the existing `status`, `approval_ref` and `valid_until`
+shape. Neither is inferred from a draft or registration grant.
+
+- Work access requires the existing base READ_FIELD_WORK_RECORD and
+  WRITE_FIELD_WORK_RECORD actions and exact current field approval.
+- Operating write requires the existing current plan-write grant and an
+  independent operating-write approval bounded by that grant. Reading
+  operating records continues under the existing exact program read grant.
+- Gateways and native authorization evaluate those exact live decisions.
+  Removing either isolated approval removes the corresponding ability;
+  original field, plan and prior facts are preserved. These records
+  are manager declarations, not execution telemetry or inventory debits.
+
+No new real customer access, credential, default permission, dispatch,
+source authorization, or release condition is created by this support.

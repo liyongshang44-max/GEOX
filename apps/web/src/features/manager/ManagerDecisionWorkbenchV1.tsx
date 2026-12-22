@@ -396,7 +396,7 @@ function FarmSavedWorkList({land,program,transport,onOpen}:{land:ManagedField;pr
 type SeasonOperatingView={field_id:string;season_id:string;season_status:string;program_id:string;program_fact_id:string;
  current:{fact_id:string;records:OperatingRecords}|null;
  versions:{fact_id:string;previous_fact_id:string|null;recorded_at:string;request_id:string;records:OperatingRecords}[];
- years:OperatingYear[];semantics:"MANAGER_DECLARED_OPERATING_LINES_ONLY"};
+ years:OperatingYear[];semantics:"MANAGER_DECLARED_OPERATING_LINES_ONLY";write_available?:boolean};
 const seasonOperatingPath=(field:string,program:string)=>"/api/v1/manager/fields/"+part(field)+"/programs/"+part(program)+"/operating-records";
 async function readSeasonOperating(transport:ManagerTransport,field:string,program:string,season:string){
  const v=await readIntakeRequest<SeasonOperatingView>(transport,"GET",seasonOperatingPath(field,program));
@@ -413,6 +413,7 @@ function SeasonOperatingPanel({transport,field,plan,readOnly=false}:{transport:M
   const token=++gen.current,x=await readSeasonOperating(transport,field,p.program_id,p.season_id);
   if(live.current&&token===gen.current&&document.visibilityState!=="hidden"){
    setV(x);
+   if(readOnly&&x.write_available!==true){setDraft(null);setDraftBase(null);}
    if(pending.current&&x.versions.some(k=>k.request_id===pending.current)){
     pending.current=null;setDraft(null);setStatus("已重新核实该次登记。");
    }
@@ -432,9 +433,10 @@ function SeasonOperatingPanel({transport,field,plan,readOnly=false}:{transport:M
  },[transport,field,plan.fact_id]);
  const bound={program_id:p.program_id,program_fact_id:plan.fact_id,lines:v?.current?.records.lines??[]};
  const currentOpen=!!v&&v.program_fact_id===plan.fact_id&&(v.season_status==="ACTIVE"||v.season_status==="PLANNED");
+ const allowWrite=!readOnly||v?.write_available===true;
  const editorStale=!!draft&&!!v&&(!currentOpen||(v.current?.fact_id??null)!==draftBase);
  const save=async()=>{
-  if(readOnly||!draft||!v||busy||writing.current||pending.current||!currentOpen||editorStale)return;
+  if(!allowWrite||!draft||!v||busy||writing.current||pending.current||!currentOpen||editorStale)return;
   setBusy(true);writing.current=true;
   try{
    const records=operatingRecords(draft);if(!records)throw Error("请先填写凭证明细");
@@ -451,11 +453,11 @@ function SeasonOperatingPanel({transport,field,plan,readOnly=false}:{transport:M
   }finally{writing.current=false;if(live.current)setBusy(false);}
  };
  return <section aria-label="生产季内经营记录">
-  <p>{readOnly?"仅回读本田原计划已登记的消耗与成本。当前田块授权不包含经营登记，不显示其他田的凭证。":"记录本计划已经发生的消耗与成本。经理登记不是作业回执，不会扣库存。"}</p>
+  <p>{!allowWrite?"仅回读本田原计划已登记的消耗与成本。当前田块授权不包含经营登记，不显示其他田的凭证。":"记录本计划已经发生的消耗与成本。经理登记不是作业回执，不会扣库存。"}</p>
   {status&&<p role="status">{status}</p>}{v&&<OperatingYearSummary rows={v.years}/>}
-  {!readOnly&&currentOpen&&v&&!draft&&!pending.current&&<button type="button" onClick={()=>{setDraftBase(v.current?.fact_id??null);setDraft({...operatingDraft(bound),plan:p.program_id,fact:plan.fact_id});}}>登记季内经营</button>}
+  {allowWrite&&currentOpen&&v&&!draft&&!pending.current&&<button type="button" onClick={()=>{setDraftBase(v.current?.fact_id??null);setDraft({...operatingDraft(bound),plan:p.program_id,fact:plan.fact_id});}}>登记季内经营</button>}
   {editorStale&&<p role="alert">经营记录、计划版本或作物季状态已变化。为保留最新凭证，请取消本次编辑，核对后重新登记。</p>}
-  {!readOnly&&draft&&v&&<><OperatingRecordEditor value={draft} onChange={setDraft} plans={[{id:p.program_id,fact:plan.fact_id,name:p.name??"原计划"}]} bound={bound} disabled={busy||!!pending.current||editorStale} seasonOpen/>
+  {allowWrite&&draft&&v&&<><OperatingRecordEditor value={draft} onChange={setDraft} plans={[{id:p.program_id,fact:plan.fact_id,name:p.name??"原计划"}]} bound={bound} disabled={busy||!!pending.current||editorStale} seasonOpen/>
    <button type="button" disabled={busy||!!pending.current||editorStale} onClick={()=>void save()}>保存季内经营</button>
    <button type="button" disabled={busy} onClick={()=>setDraft(null)}>取消编辑</button></>}
   <button type="button" disabled={busy} onClick={()=>void read().then(()=>setStatus(pending.current?"已重新读取，请先核对是否已有该凭证。":"已重新读取。"),e=>{setV(null);setDraft(null);setStatus(intakeError(e));})}>重新读取季内经营</button>

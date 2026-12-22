@@ -101,6 +101,12 @@ test('gateway derivation preserves literal replacement bytes and imports actual 
  const threeDraft=deriveGateway(source,{},'file:///contract.mjs',true,false,primary,secondary,true,null,[third],[third]);
  assert(threeDraft.includes(`customerWorkspaceStructuralRoute(method,req.url,"${primary}","${secondary}",true,["${third}"],["${third}"])`));
  assert.throws(()=>deriveGateway(source,{},'file:///contract.mjs',true,false,primary,secondary,true,null,[third],[secondary]),/ADDITIONAL_GATEWAY_WRITE_SCOPE_INVALID/);
+ const threeWork=deriveGateway(source,{},'file:///contract.mjs',true,false,primary,secondary,true,null,[third],[],[],[third]);
+ assert(threeWork.includes('customerWorkspaceStructuralRoute(method,req.url,'+JSON.stringify(primary)+','+JSON.stringify(secondary)+',true,'+JSON.stringify([third])+',[],[],'+JSON.stringify([third])+')'));
+ assert.throws(()=>deriveGateway(source,{},'file:///contract.mjs',true,false,primary,secondary,true,null,[third],[],[],[secondary]),/ADDITIONAL_GATEWAY_WORK_SCOPE_INVALID/);
+ const threeOperating=deriveGateway(source,{},'file:///contract.mjs',true,false,primary,secondary,true,null,[third],[third],[],[third],[third]);
+ assert(threeOperating.includes('customerWorkspaceStructuralRoute(method,req.url,'+JSON.stringify(primary)+','+JSON.stringify(secondary)+',true,'+JSON.stringify([third])+','+JSON.stringify([third])+',[],'+JSON.stringify([third])+','+JSON.stringify([third])+')'));
+ assert.throws(()=>deriveGateway(source,{},'file:///contract.mjs',true,false,primary,secondary,true,null,[third],[],[],[],[third]),/ADDITIONAL_GATEWAY_OPERATING_SCOPE_INVALID/);
  assert.throws(()=>deriveGateway(source,{},'file:///contract.mjs',true,false,primary,secondary,false,null,[third]),/ADDITIONAL_GATEWAY_SCOPE_INVALID/);
  assert.throws(()=>deriveGateway(source,{},'file:///contract.mjs',true,false,primary,secondary,true,null,[primary]),/ADDITIONAL_GATEWAY_SCOPE_INVALID/);
  assert.throws(()=>deriveGateway(source,{},'file:///contract.mjs',true,false,primary,primary),/SECONDARY_GATEWAY_SCOPE_INVALID/);

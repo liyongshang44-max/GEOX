@@ -76,6 +76,7 @@ export function registerManagerDecisionWorkbenchV1(app:FastifyInstance,pool:Pool
    field:(field_id:string|null)=>boolean;
    assertWriteCurrent:(a:ManagerAuthorityV1)=>void;
    assertFirstSeasonCurrent?:(a:ManagerAuthorityV1)=>void;
+   assertOperatingWriteCurrent?:(a:ManagerAuthorityV1)=>void;
    readSowingBatch?:(c:PoolClient,a:ManagerAuthorityV1,lock:boolean)=>Promise<{
     warehouse_id:string;lot_id:string;stock_ref:ManagerAuthorityV1["grant_source_ref"];
     source_ref:ManagerAuthorityV1["grant_source_ref"];valid_until_ms:number;
@@ -628,13 +629,26 @@ readProductionEvidence:async(a,p,cutoff,selection,mode)=>{
  // Ordinary independent TEST_ONLY customers use the same exact Program
  // permissions, not the setup-only two-field resource registry.
  if(farmSetupAnchor||standaloneCustomerOperating){
- app.get(prefix+"/programs/:program_id/operating-records",(req,reply)=>run(req,reply,"READ_FIELD_PROGRAM",(c,a)=>{
+ app.get(prefix+"/programs/:program_id/operating-records",(req,reply)=>run(req,reply,"READ_FIELD_PROGRAM",async(c,a,_current,addCheck)=>{
   if(Object.keys((req.query??{}) as object).length)throw new ProgramHoldV1(400,"QUERY_INVALID");
-  return readSeasonOperatingV1(c,a,(req.params as {program_id:string}).program_id);
+  const view=await readSeasonOperatingV1(c,a,(req.params as {program_id:string}).program_id);
+  if(!additionalDraft?.field(a.field_id))return view;
+  let write_available=false;
+  const token=/^Bearer ([^\s]+)$/i.exec(String(req.headers.authorization??""))?.[1];
+  if(token&&additionalDraft.assertOperatingWriteCurrent)try{
+   const g=await authority.authorize(token,a.field_id,"WRITE_FIELD_PROGRAM");
+   if(g.actor_id===a.actor_id&&g.credential_ref===a.credential_ref&&g.tenant_id===a.tenant_id&&g.project_id===a.project_id&&g.group_id===a.group_id&&g.field_id===a.field_id&&g.mapping_version===a.mapping_version){
+    const guard=()=>{authority.assertCurrent(g,a.field_id,"WRITE_FIELD_PROGRAM");additionalDraft.assertOperatingWriteCurrent!(g);};
+    guard();addCheck(guard);write_available=true;
+   }
+  }catch(e){if(!(e instanceof ManagerAuthorityErrorV1&&e.status===403))throw e;}
+  return {...view,write_available};
  }));
- app.post(prefix+"/programs/:program_id/operating-records",{bodyLimit:40000},(req,reply)=>run(req,reply,"WRITE_FIELD_PROGRAM",(c,a,check)=>{
-  // A supplemental draft grant does not authorize operating-entry writes.
-  if(additionalDraft?.field(a.field_id))throw new ManagerAuthorityErrorV1(403,"ADDITIONAL_FIELD_OPERATING_READ_ONLY");
+ app.post(prefix+"/programs/:program_id/operating-records",{bodyLimit:40000},(req,reply)=>run(req,reply,"WRITE_FIELD_PROGRAM",(c,a,check,addCheck)=>{
+  if(additionalDraft?.field(a.field_id)){
+   if(!additionalDraft.assertOperatingWriteCurrent)throw new ManagerAuthorityErrorV1(403,"ADDITIONAL_FIELD_OPERATING_READ_ONLY");
+   const guard=()=>additionalDraft.assertOperatingWriteCurrent!(a);guard();addCheck(guard);
+  }
   return saveSeasonOperatingV1(c,a,(req.params as {program_id:string}).program_id,req.body,check);
  }));
  }
