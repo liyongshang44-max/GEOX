@@ -73,6 +73,7 @@ test('gateway derivation preserves literal replacement bytes and imports actual 
  "const fdwService='http://127.0.0.1:14174';",
  "const url=new URL(req.url,gatewayBase),path=url.pathname,method=req.method;",
  "location:'/auth/complete'",
+ "if(!p||p.expires<Date.now()||!same(url.searchParams.get('state'),p.state)||!url.searchParams.get('code'))return abort(res,'OIDC_CALLBACK_STATE_INVALID');",
  "!safeForward(path,method)",
  "['POST','PATCH'].includes(method)",
  "['POST','PATCH'].includes(method)",
@@ -92,6 +93,12 @@ test('gateway derivation preserves literal replacement bytes and imports actual 
  const primary='field_customer_'+'a'.repeat(32), secondary='field_customer_'+'b'.repeat(32);
  const oldCustomer=deriveGateway(source,{},'file:///contract.mjs',true,false,primary);
  assert(oldCustomer.includes(`customerWorkspaceRoute(method,req.url,"${primary}")`));
+ assert(oldCustomer.includes("if(!p||p.expires<Date.now()||!same(url.searchParams.get('state'),p.state)||!url.searchParams.get('code'))"));
+ assert(oldCustomer.includes("res.writeHead(403,{'content-type':'text/html; charset=utf-8',...noCache"));
+ assert(oldCustomer.includes('/auth/login'));
+ assert(oldCustomer.includes("return abort(res,'OIDC_CALLBACK_STATE_INVALID');"));
+ assert(!r2Map.includes('登录会话已失效'));
+ assert.throws(()=>deriveGateway(source.replace("return abort(res,'OIDC_CALLBACK_STATE_INVALID');",""),{},'file:///contract.mjs',true,false,primary),/GATEWAY_SOURCE_ANCHOR_MISMATCH/);
  const two=deriveGateway(source,{},'file:///contract.mjs',true,false,primary,secondary);
  assert(two.includes('import {customerWorkspaceStructuralRoute,field} from "file:///contract.mjs";'));
  assert(two.includes(`customerWorkspaceStructuralRoute(method,req.url,"${primary}","${secondary}")`));

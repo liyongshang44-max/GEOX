@@ -60,6 +60,7 @@ test('route edge and ordinary OIDC membership cannot confer native admin or sour
 const anchors=String.raw`const fdwService='http://127.0.0.1:14174';
 const url=new URL(req.url,gatewayBase),path=url.pathname,method=req.method;
 const landing={location:'/auth/complete'};
+if(!p||p.expires<Date.now()||!same(url.searchParams.get('state'),p.state)||!url.searchParams.get('code'))return abort(res,'OIDC_CALLBACK_STATE_INVALID');
 if(!safeForward(path,method))return undefined;
 if(['POST','PATCH'].includes(method)){}
 if(['POST','PATCH'].includes(method)){}
