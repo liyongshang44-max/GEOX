@@ -7,7 +7,7 @@ import {createExactFieldWeatherRefreshV1,createLocalFieldWeatherRefreshLoopV1} f
 import {customerWorkspaceProfile,customerWeatherLandCurrent,customerWeatherSourceForField,customerWorkspaceWeatherSelection} from './contract.mjs';
 const must=(v,c)=>{if(!v)throw Error(c);};
 
-export function createLocalFieldWeatherReaders({scope,anchor,customer,subject,readPolicy,readRelation,sourceCurrent,readSavedBoundary,loadApiKey,loadMetContact=()=>{throw Error('FIELD_WEATHER_MET_CONTACT_REQUIRED');},metCadence,fetcher,clock=Date.now}){
+export function createLocalFieldWeatherReaders({scope,anchor,customer,subject,readPolicy,readRelation,sourceCurrent,readSavedBoundary,loadApiKey,loadMetContact=()=>{throw Error('FIELD_WEATHER_MET_CONTACT_REQUIRED');},metCadence,metLocalRetention,fetcher,clock=Date.now}){
  const assertLandCurrent=async fid=>{
   if(!customer||fid===anchor)return;
   const p=readPolicy(),fresh=customerWorkspaceProfile(p,subject);
@@ -19,7 +19,7 @@ export function createLocalFieldWeatherReaders({scope,anchor,customer,subject,re
   const q=readPolicy(),again=customerWorkspaceProfile(q,subject);
   must(digest(q)===digest(p)&&customerWeatherLandCurrent(q,again,fid,clock()),'FIELD_WEATHER_SOURCE_CHANGED');
  };
- const readers=new Map(),metRead=createMetForecastCacheV1(fetcher,clock,metCadence);
+ const readers=new Map(),metRead=createMetForecastCacheV1(fetcher,clock,metCadence,metLocalRetention);
  const reader=(b,s,selectionKey)=>{
   const binding={...scope,field_id:b.field_id,geometry:b.geometry,updated_ts_ms:b.updated_ts_ms,boundary_sha256:b.boundary_sha256};
   const key=digest({binding,selectionKey});
@@ -34,7 +34,7 @@ export function createLocalFieldWeatherReaders({scope,anchor,customer,subject,re
      must(digest(sourceCurrent(binding))===selectionKey,'FIELD_WEATHER_SOURCE_CHANGED');
     };
    const instance=s.provider==='MET_NORWAY_LOCATION_FORECAST'&&customer
-    ?{read:()=>metRead(computeGeometryCentroidV1(binding.geometry),loadMetContact,()=>assertCurrent(binding))}
+    ?{read:()=>metRead(computeGeometryCentroidV1(binding.geometry),loadMetContact,()=>assertCurrent(binding),{bindingKey:key,validUntil:s.valid_until})}
     :createExactFieldWeatherRefreshV1(binding,{
       nonCommercialTestOnly:!!customer&&s.provider==='OPEN_METEO_FREE_NONCOMMERCIAL'&&s.purpose==='PERSONAL_NONCOMMERCIAL_TEST_ONLY',
       assertCurrent,loadApiKey,fetcher,clock

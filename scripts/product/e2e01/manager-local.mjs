@@ -19,7 +19,7 @@ import {parseBroPublicSoilReferenceV1,readCurrentBroPublicSoilReferenceV1,BRO_OR
 import {qualifyAcceptedAdapter} from './fdw-adapter-binding.mjs';
 import {resolve,join,dirname} from 'node:path';
 import {homedir} from 'node:os';
-import {createMetRequestCadenceFileV1} from '../../../apps/server/src/services/met_weather_forecast_v1.ts';
+import {createMetRequestCadenceFileV1,createMetLocalRetentionFileV1} from '../../../apps/server/src/services/met_weather_forecast_v1.ts';
 import {createOwnerNativeScienceComposition} from './owner-native-science.mjs';
 import {pathToFileURL} from 'node:url';
 import {createManagerReviewedSowingReaderV1} from '../../../apps/server/src/domain/decision/manager_reviewed_sowing_reader_v1.ts';
@@ -397,7 +397,7 @@ const {reader:managerWeatherReader,assertLandCurrent:assertWeatherLandCurrent}=c
   const t=cfg.ownerMetWeatherTerms;
   must(customer&&t&&Object.keys(t).length===3&&t.terms_url==='https://docs.api.met.no/doc/TermsOfService.html'&&t.accepted_by_owner===true&&typeof t.approval_ref==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(t.approval_ref),'FIELD_WEATHER_MET_TERMS_REQUIRED');
   return process.env.GEOX_MET_WEATHER_CONTACT??'';
- },metCadence:createMetRequestCadenceFileV1(join(homedir(),'GEOX-E2E01-LOCAL','met-weather-cadence-v1.json')),fetcher:fetch
+ },metCadence:createMetRequestCadenceFileV1(join(homedir(),'GEOX-E2E01-LOCAL','met-weather-cadence-v1.json')),metLocalRetention:createMetLocalRetentionFileV1(join(homedir(),'GEOX-E2E01-LOCAL','met-weather-local-forecast-v1.json')),fetcher:fetch
 });
 const r2FieldWeather=r2&&(customer||cfg.ownerFieldWeather==='TEST_ONLY')?{boundWeatherGrid:async(b,a)=>{
  const fid=b.field_id;

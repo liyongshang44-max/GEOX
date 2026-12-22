@@ -77,17 +77,92 @@ export function createMetRequestCadenceFileV1(file:string):MetRequestCadenceV1{
  }
  return {claim:(key,now,until)=>mutate(key,now,until,true),extend:(key,now,until)=>{mutate(key,now,until,false);}};
 }
+// Local short-lived normalized forecast cache, separate from the cadence file.
+// The key includes the exact field/boundary/source grant digest and provider
+// query/contact digest. Never persist coordinates, contact, raw body or grants.
+// Store the original retrieval/expiry and response digest, never invent freshness.
+type LocalValue=Omit<Retained,'query_location'>;
+type CacheRecord={lease_until:number;body:LocalValue;body_sha256:string};
+export type MetLocalRetentionV1={read:(key:string,q:WeatherLocationV1,now:number,leaseUntil:number)=>Retained|null;write:(key:string,value:Retained,now:number,leaseUntil:number)=>void};
+const hex64=(x:unknown):x is string=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
+const normalized=(v:Retained):LocalValue=>{const {query_location,...body}=v;return body;};
+const digestLocal=(x:unknown)=>sha256(Buffer.from(JSON.stringify(x),'utf8'));
+const exactObject=(x:unknown,keys:string[]):x is Record<string,unknown>=>!!x&&typeof x==='object'&&!Array.isArray(x)&&Object.keys(x).length===keys.length&&keys.every(k=>Object.hasOwn(x,k));
+const localBodyKeys=['source','semantics','retrieved_at','provider_issue_time','provider_updated_at','display_expires_at','source_response_sha256','past','future'];
+function validatedLocalBody(body:unknown,q:WeatherLocationV1):body is LocalValue{
+ if(!exactObject(body,localBodyKeys)||!Array.isArray(body.future)||body.future.some(p=>!exactObject(p,['time_utc','temperature_c','precipitation_mm','et0_mm'])))return false;
+ const value={...body,query_location:q,location:q} as MetForecastGridV1;
+ return validMetForecastGridV1(value,q)&&Date.parse(value.display_expires_at)<=Date.parse(value.retrieved_at)+6*H;
+}
+export function createMetLocalRetentionFileV1(file:string):MetLocalRetentionV1{
+ const fail=()=>{throw Error('FIELD_WEATHER_MET_LOCAL_CACHE_REQUIRED');};
+ if(!isAbsolute(file))fail();
+ function rows():Record<string,CacheRecord>{
+  try{
+   const st=lstatSync(file);if(!st.isFile()||st.size>1_000_000)fail();
+   const all=JSON.parse(readFileSync(file,'utf8')) as Record<string,CacheRecord>;
+   if(!all||typeof all!=='object'||Array.isArray(all)||Object.keys(all).length>64)fail();
+   for(const [k,r] of Object.entries(all)){
+    if(!hex64(k)||!exactObject(r,['lease_until','body','body_sha256'])||!Number.isSafeInteger(r.lease_until)||!hex64(r.body_sha256)||
+      digestLocal(r.body)!==r.body_sha256||!validatedLocalBody(r.body,{latitude:0,longitude:0}))fail();
+   }
+   return all;
+  }catch(e){if((e as NodeJS.ErrnoException).code==='ENOENT')return {};return fail();}
+ }
+ function check(key:string,now:number,leaseUntil:number){if(!hex64(key)||!Number.isSafeInteger(now)||!Number.isSafeInteger(leaseUntil)||leaseUntil<=now)fail();}
+ function live(r:CacheRecord,now:number){return r.lease_until>now&&Date.parse(r.body.display_expires_at)>now&&Date.parse(r.body.retrieved_at)<=now;}
+ return {
+  read(key,q,now,leaseUntil){
+   check(key,now,leaseUntil);const r=rows()[key];if(!r||!live(r,now))return null;
+   if(r.lease_until!==leaseUntil||!validatedLocalBody(r.body,q))return fail();
+   return {...structuredClone(r.body),query_location:{...q}};
+  },
+  write(key,value,now,leaseUntil){
+   check(key,now,leaseUntil);const body=normalized(value);
+   if(!validatedLocalBody(body,value.query_location)||Date.parse(body.retrieved_at)>now||Date.parse(body.display_expires_at)<=now)return fail();
+   const tmp=file+'.'+randomBytes(8).toString('hex')+'.tmp',lock=file+'.lock';let fd:number|undefined;
+   try{
+    if(!lstatSync(dirname(file)).isDirectory())fail();
+    fd=openSync(lock,'wx',0o600);const all=Object.fromEntries(Object.entries(rows()).filter(([,r])=>live(r,now))) as Record<string,CacheRecord>;
+    const prev=all[key];if(prev&&prev.lease_until!==leaseUntil)fail();
+    if(prev&&Date.parse(prev.body.retrieved_at)>Date.parse(body.retrieved_at))return;
+    const next={lease_until:leaseUntil,body,body_sha256:digestLocal(body)};
+    if(prev&&prev.body_sha256===next.body_sha256)return;
+    if(Object.keys(all).length>=64&&!Object.hasOwn(all,key))fail();
+    all[key]=next;writeFileSync(tmp,JSON.stringify(all)+'\n',{flag:'wx',mode:0o600});renameSync(tmp,file);
+   }catch{return fail();}
+   finally{if(fd!==undefined){closeSync(fd);unlinkSync(lock);}try{unlinkSync(tmp);}catch(e){if((e as NodeJS.ErrnoException).code!=='ENOENT')fail();}}
+  }
+ };
+}
 type Cache={value?:Retained;nextRequest:number;pending?:Promise<Retained>};
 // Shared only within this existing local host, per rounded public forecast
 // query and contact. Always recheck exact customer boundary/grant on each read.
 // A rejected/expired response is never relabelled as a new forecast.
-export function createMetForecastCacheV1(fetcher:typeof fetch,clock:()=>number=Date.now,cadence?:MetRequestCadenceV1){
+export function createMetForecastCacheV1(fetcher:typeof fetch,clock:()=>number=Date.now,cadence?:MetRequestCadenceV1,localRetention?:MetLocalRetentionV1){
  const entries=new Map<string,Cache>();let last=-Infinity;
  const now=()=>{const t=clock();if(!Number.isSafeInteger(t)||t<last)throw Error('FIELD_WEATHER_REFRESH_CLOCK_INVALID');last=t;return t;};
- return async(location:WeatherLocationV1,loadContact:()=>string|Promise<string>,assertCurrent:()=>void|Promise<void>):Promise<MetForecastGridV1>=>{
+ return async(location:WeatherLocationV1,loadContact:()=>string|Promise<string>,assertCurrent:()=>void|Promise<void>,lease?:{bindingKey:string;validUntil:string}):Promise<MetForecastGridV1>=>{
   await assertCurrent();if(!locationValid(location))throw Error('FIELD_WEATHER_EXACT_LOCATION_REQUIRED');
   const ua=metUserAgent(await loadContact());await assertCurrent();const q=query(location),key=sha256(Buffer.from(JSON.stringify([q,ua]),'utf8'));const t=now();
   let e=entries.get(key);if(!e){if(entries.size>=64)throw Error('FIELD_WEATHER_REFRESH_COOLDOWN');e={nextRequest:0};entries.set(key,e);}
+  // Persistence is deliberately per grant. A new/revoked grant cannot use a
+  // previous grant's disk entry, even for the same rounded provider point.
+  let retained:Retained|null=null,persistentKey:string|undefined,leaseUntil:number|undefined;
+  if(localRetention){
+   if(!lease||!hex64(lease.bindingKey)||!instantOrOffset(lease.validUntil)||Date.parse(lease.validUntil)<=t)throw Error('FIELD_WEATHER_MET_LOCAL_CACHE_REQUIRED');
+   leaseUntil=Date.parse(lease.validUntil);persistentKey=digestLocal([key,lease.bindingKey]);
+   retained=localRetention.read(persistentKey,q,t,leaseUntil);
+   if(retained&&(!e.value||Date.parse(e.value.display_expires_at)<=t||Date.parse(retained.retrieved_at)>Date.parse(e.value.retrieved_at))){
+    // A restored disk entry is never promoted to the shared in-memory
+    // provider cache, which might be consumed by a separately approved field.
+    await assertCurrent();const restoredAt=now();
+    if(restoredAt>=Date.parse(retained.display_expires_at)||restoredAt>=leaseUntil)throw Error('FIELD_WEATHER_REFRESH_EXPIRED');
+    const grid={...structuredClone(retained),location:{...location}};
+    if(!validMetForecastGridV1(grid,location))throw Error('FIELD_WEATHER_PROVIDER_CONTRACT');
+    return grid;
+   }
+  }
   if(!e.value||Date.parse(e.value.display_expires_at)<=t){
    e.value=undefined;
    if(!e.pending){
@@ -97,7 +172,12 @@ export function createMetForecastCacheV1(fetcher:typeof fetch,clock:()=>number=D
     e.pending=(async()=>{
      await assertCurrent();
      const requestAt=now();target.nextRequest=requestAt+3*H;
-     if(cadence&&!cadence.claim(key,requestAt,target.nextRequest))throw Error('FIELD_WEATHER_REFRESH_COOLDOWN');
+     if(cadence&&!cadence.claim(key,requestAt,target.nextRequest)){
+      // A denied disk claim is not a provider request. Avoid extending
+      // the process-local deadline by three hours each time it restarts.
+      // The durable cadence guard still gates every later provider request.
+      target.nextRequest=requestAt+5*60_000;throw Error('FIELD_WEATHER_REFRESH_COOLDOWN');
+     }
      const u=new URL('https://api.met.no/weatherapi/locationforecast/2.0/compact');u.searchParams.set('lat',String(q.latitude));u.searchParams.set('lon',String(q.longitude));
      const r=await fetcher(u,{headers:{'User-Agent':ua,accept:'application/json'},redirect:'error',signal:AbortSignal.timeout(8000)});
      await assertCurrent();
@@ -118,6 +198,12 @@ export function createMetForecastCacheV1(fetcher:typeof fetch,clock:()=>number=D
   }
   await assertCurrent();const value=e.value;if(!value||now()>=Date.parse(value.display_expires_at))throw Error('FIELD_WEATHER_REFRESH_EXPIRED');
   const grid={...structuredClone(value),location:{...location}};
-  if(!validMetForecastGridV1(grid,location))throw Error('FIELD_WEATHER_PROVIDER_CONTRACT');return grid;
+  if(!validMetForecastGridV1(grid,location))throw Error('FIELD_WEATHER_PROVIDER_CONTRACT');
+  if(localRetention&&persistentKey!==undefined&&leaseUntil!==undefined&&(!retained||retained.source_response_sha256!==value.source_response_sha256||retained.retrieved_at!==value.retrieved_at)){
+   await assertCurrent();localRetention.write(persistentKey,value,now(),leaseUntil);
+  }
+  await assertCurrent();
+  const finished=now();if(finished>=Date.parse(value.display_expires_at)||leaseUntil!==undefined&&finished>=leaseUntil)throw Error('FIELD_WEATHER_REFRESH_EXPIRED');
+  return grid;
  };
 }

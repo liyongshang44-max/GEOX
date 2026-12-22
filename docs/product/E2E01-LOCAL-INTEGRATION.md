@@ -108,8 +108,19 @@ four decimals, honors Expires and Retry-After, and shares one request per
 rounded location/contact at no faster than a three-hour interval. The
 private host cadence file under GEOX-E2E01-LOCAL stores only digested query
 keys and not-before timestamps (no clear coordinate or contact); it retains
-the request guard across restarts. Missing/expired/corrupt data fails closed;
-no silent fallback. Future one-hour values are mapped to their interval end
+the request guard across restarts. A separate private, bounded local forecast
+cache can restore still-valid normalized hourly forecast values after a host
+restart. Its opaque key binds the exact authorized field/boundary/source
+selection and rounded query/contact digests; a newer or revoked authorization
+cannot use the preceding grant's disk entry. The disk entry contains no
+coordinate, contact, raw provider body or grant, retains the original retrieval
+time, response digest and display expiry, is checked before use, and is
+logically inaccessible after provider/land/source expiry. Expired entries are
+pruned on the next successful write; corrupt/unavailable persistent state fails
+closed. Restored disk entries are not promoted to the shared provider cache.
+The source guard is rechecked before and after each access; a denied cadence
+claim does not prolong the provider cooldown or issue a network request.
+Missing/expired/corrupt data fails closed; no silent fallback. Future one-hour values are mapped to their interval end
 times; coarser totals are not split. Past observations and ET0 are absent,
 not inferred. MET Norway and CC BY 4.0 attribution appears in the manager,
 and the same-plan weather reference remains a non-authoritative model

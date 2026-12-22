@@ -46,3 +46,54 @@ test('private cadence survives host restart without storing contact or coordinat
   fs.writeFileSync(file,'invalid json');await assert.rejects(make()(location,()=> 'developer@example.invalid',()=>{}),/CADENCE_REQUIRED/);assert.equal(calls,1);
  }finally{fs.rmSync(dir,{recursive:true,force:true})}
 });
+
+test('own valid forecast survives process-style cache recreation without another request and without sharing disk entries across grants',async()=>{
+ const fs=await import('node:fs'),os=await import('node:os'),path=await import('node:path');
+ const {createMetRequestCadenceFileV1,createMetLocalRetentionFileV1}=await import('./met_weather_forecast_v1.js');
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'met-local-')),cadence=path.join(dir,'cadence.json'),cache=path.join(dir,'forecast.json');
+ try{
+  let time=base,calls=0;const fetcher:typeof fetch=async()=>{calls++;return response(publicExample(),base+4*H)};
+  const make=()=>createMetForecastCacheV1(fetcher,()=>time,createMetRequestCadenceFileV1(cadence),createMetLocalRetentionFileV1(cache));
+  const contact=()=> 'developer@example.invalid',lease={bindingKey:'a'.repeat(64),validUntil:new Date(base+2*H).toISOString()};
+  const w=await make()(location,contact,()=>{},lease);assert.equal(calls,1);
+  const raw=fs.readFileSync(cache,'utf8');
+  for(const forbidden of ['example.invalid','12.1235','101.6543','query_location','latitude','longitude','clientSecret'])assert(!raw.includes(forbidden));
+  time+=H/2;const restarted=make();
+  const restored=await restarted(location,contact,()=>{},lease);
+  assert.deepEqual(restored,w);assert.equal(calls,1);assert.equal(fs.readFileSync(cache,'utf8'),raw);
+  await assert.rejects(restarted(location,contact,()=>{throw Error('REVOKED')},lease),/REVOKED/);
+  await assert.rejects(restarted(location,contact,()=>{},{...lease,bindingKey:'b'.repeat(64)}),/COOLDOWN/);
+  assert.equal(calls,1); // restored disk result did not populate shared memory
+  time=Date.parse(lease.validUntil);
+  await assert.rejects(make()(location,contact,()=>{},lease),/LOCAL_CACHE_REQUIRED/);assert.equal(calls,1);
+ }finally{fs.rmSync(dir,{recursive:true,force:true})}
+});
+test('local retention rejects corrupt or expired forecasts and preserves the provider cadence',async()=>{
+ const fs=await import('node:fs'),os=await import('node:os'),path=await import('node:path');
+ const {createMetRequestCadenceFileV1,createMetLocalRetentionFileV1}=await import('./met_weather_forecast_v1.js');
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'met-local-invalid-')),cadence=path.join(dir,'cadence.json'),cache=path.join(dir,'forecast.json');
+ try{
+  let time=base,calls=0;const fetcher:typeof fetch=async()=>{calls++;return response(publicExample(),base+H)};
+  const make=()=>createMetForecastCacheV1(fetcher,()=>time,createMetRequestCadenceFileV1(cadence),createMetLocalRetentionFileV1(cache));
+  const contact=()=> 'developer@example.invalid',lease={bindingKey:'c'.repeat(64),validUntil:new Date(base+2*H).toISOString()};
+  await make()(location,contact,()=>{},lease);const bytes=fs.readFileSync(cache,'utf8');
+  const parsed=JSON.parse(bytes);const first=parsed[Object.keys(parsed)[0]];first.body.future[0].temperature_c=999;fs.writeFileSync(cache,JSON.stringify(parsed));
+  await assert.rejects(make()(location,contact,()=>{},lease),/LOCAL_CACHE_REQUIRED/);assert.equal(calls,1);
+  fs.writeFileSync(cache,bytes);time=base+H;
+  await assert.rejects(make()(location,contact,()=>{},lease),/COOLDOWN/);assert.equal(calls,1);
+ }finally{fs.rmSync(dir,{recursive:true,force:true})}
+});
+
+test('a denied restart cadence check never extends the original provider cooldown by another three hours',async()=>{
+ const fs=await import('node:fs'),os=await import('node:os'),path=await import('node:path');
+ const {createMetRequestCadenceFileV1}=await import('./met_weather_forecast_v1.js');
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'met-cadence-restart-')),file=path.join(dir,'cadence.json');
+ try{
+  let time=base,calls=0;const fetcher:typeof fetch=async()=>{calls++;return calls===1?response(publicExample(),base+H):new Response('',{status:503})};
+  const make=()=>createMetForecastCacheV1(fetcher,()=>time,createMetRequestCadenceFileV1(file));
+  const contact=()=> 'developer@example.invalid';
+  await make()(location,contact,()=>{});time=base+H;
+  const restarted=make();await assert.rejects(restarted(location,contact,()=>{}),/COOLDOWN/);assert.equal(calls,1);
+  time=base+3*H;await assert.rejects(restarted(location,contact,()=>{}),/UNAVAILABLE/);assert.equal(calls,2);
+ }finally{fs.rmSync(dir,{recursive:true,force:true})}
+});
