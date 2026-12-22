@@ -693,8 +693,10 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
    assert.equal(wx.count(),2);
    // Refresh the same plan after withdrawal; no weather is reconstructed
    // and the manager can still record work using the new incomplete Basis.
-   const updated=apiResponse('POST','/'+A+'/decision-bases');await generate.click();
-   const rebuilt=(await (await updated.catch(async e=>{console.log('WEATHER_RECAPTURE_VIEW',await page.locator('body').innerText());throw e;})).json()).item;
+   await expect(generate).toBeEnabled({timeout:3000}).catch(async e=>{console.log('WEATHER_RECAPTURE_VIEW',await page.locator('body').innerText());throw e;});
+   const updated=apiResponse('POST','/'+A+'/decision-bases').catch(e=>e);await generate.click();
+   const confirmation=await updated;if(confirmation instanceof Error){console.log('WEATHER_RECAPTURE_VIEW',await page.locator('body').innerText());throw confirmation;}
+   const rebuilt=(await confirmation.json()).item;
    assert.equal(rebuilt.basis.program_fact_id,plan.fact_id);
    assert.equal(rebuilt.basis.weather_reference,undefined);
   }

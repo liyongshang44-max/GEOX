@@ -153,6 +153,7 @@ test('unverified or changing calendar records cannot certify a farm total',async
 test('isolated B Basis read and boundary setup each require their exact grants, not mere plan access',()=>{
  const t=setup();
  const reference=prefix+t.b+'/programs/P/versions/F/decision-bases';
+ const exact=prefix+t.b+'/decision-bases/saved-basis';
  const update=prefix+t.b;
  const route=(method,path,opts)=>{
   const p=t.getPolicy(),policy={...p,farm_name:'GEOX Independent Test Farm',field_grants:[...p.field_grants,'UPDATE_FIELD','READ_DECISION_BASIS','CAPTURE_DECISION_BASIS'],
@@ -164,6 +165,11 @@ test('isolated B Basis read and boundary setup each require their exact grants, 
  };
  assert(!t.route('GET',reference));assert(!t.route('PUT',update));
  assert(route('GET',reference,['READ_DECISION_BASIS']));
+ assert(route('GET',exact,['READ_DECISION_BASIS']));
+ assert(!route('GET',exact,['CAPTURE_DECISION_BASIS']));
+ assert(!route('GET',exact,[]));
+ assert(!route('POST',exact,['READ_DECISION_BASIS','CAPTURE_DECISION_BASIS']));
+
  assert(!route('GET',reference,['CAPTURE_DECISION_BASIS']));
  assert(!route('GET',reference,[]));
  assert(route('PUT',update,['UPDATE_FIELD']));

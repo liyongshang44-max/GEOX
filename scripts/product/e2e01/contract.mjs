@@ -443,6 +443,7 @@ function testFarmScienceWorkRoute(method,path,fid){
  if(typeof path!=='string'||!customerFieldPattern.test(fid))return false;
  const stem=base+'/'+fid;
  return method==='GET'&&new RegExp('^'+stem+'/programs/'+id+'/versions/'+id+'/decision-bases$').test(path)||
+   method==='GET'&&new RegExp('^'+stem+'/decision-bases/'+id+'$').test(path)||
    method==='POST'&&path===stem+'/decision-bases'||
    (method==='GET'||method==='POST')&&new RegExp('^'+stem+'/seasons/'+id+'/production-inputs$').test(path);
 }
