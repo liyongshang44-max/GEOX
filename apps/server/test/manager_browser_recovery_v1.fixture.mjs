@@ -1654,7 +1654,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
        };
        await page.route(origin+soil,alter);
        await restoredPlan.getByRole('button',{name:'刷新生产方案',exact:true}).click();
-       await liveGeneration.getByText('原选择报告尚无唯一有效版本；请核对报告，系统不会自动替换。',{exact:true}).waitFor();
+       await liveGeneration.getByText('请确认本计划要使用的土检报告；系统不会自动替换原报告。',{exact:true}).waitFor();
        assert.equal(await updateButton.isDisabled(),true);
        await page.unroute(origin+soil,alter);
       }
