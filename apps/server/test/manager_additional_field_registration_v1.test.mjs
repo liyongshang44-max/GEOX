@@ -546,6 +546,10 @@ test('TEST_ONLY manager can register exact additional slots, with no inherited w
     await ledger.getByRole('button',{name:'重新读取季内经营',exact:true}).click();
     await expect(ledger.getByText('20.00 CNY',{exact:true})).toBeVisible();
     await expect(ledger.getByRole('button',{name:'登记季内经营',exact:true})).toHaveCount(0);
+    await expect(ledger.getByRole('list',{name:'支出凭证明细'}).getByText(/TEST_ONLY 第三田巡检凭证\/1/)).toBeVisible();
+    await ledger.getByText('季内经营凭证版本历史',{exact:true}).click();
+    await expect(ledger.getByRole('region',{name:'当前凭证版本',exact:true}).getByText(/TEST_ONLY 第三田巡检凭证\/1/)).toBeVisible();
+    await ledger.getByText('季内经营凭证版本历史',{exact:true}).click();
     // Keep the operating write revoked for the later whole-field revoke.
     assert.equal(beforeOperatingRevocation.r2_additional_field_reads[0].operating_write.status,'ACTIVE');
    }else assert.equal((await req('POST',operating,{request_id:'test-write-not-permitted'})).statusCode,403);

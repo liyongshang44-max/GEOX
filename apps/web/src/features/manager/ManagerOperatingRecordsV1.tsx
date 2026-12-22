@@ -71,10 +71,20 @@ export function OperatingYearSummary({rows}:{rows:OperatingYear[]}){
  return <div aria-label="经营记录年度明细"><p>只汇总已登记凭证。未登记不计为零；不同币种不合计；登记差额不是净利润。</p>
   {rows.map(r=><section key={r.year} aria-label={r.year+" 年经营记录"}><h4>{r.year} 年经营记录</h4>{r.harvest_in_year&&<p>该年有本季收获记录，尚未与实际结算重量自动对齐。</p>}
    <OperatingTotals rows={r.totals}/>
+   {!!r.costs?.length&&<ul aria-label="支出凭证明细">{r.costs.map(x=><li key={JSON.stringify([x.source_ref,x.line_ref])}>{x.item} · {money(x.amount_minor,x.currency)} · {x.occurred_on} · {x.source_ref}/{x.line_ref}</li>)}</ul>}
    {!!r.consumption.length&&<ul aria-label="投入消耗明细">{r.consumption.map(x=><li key={JSON.stringify([x.source_ref,x.line_ref])}>{x.item} · {x.quantity} {x.unit} · {x.occurred_on} · {x.source_ref}/{x.line_ref}</li>)}</ul>}
    {!!r.sales.length&&<ul aria-label="销售重量及凭证">{r.sales.map(x=><li key={JSON.stringify([x.source_ref,x.line_ref])}>{x.item} · {x.quantity} {x.unit} · {x.occurred_on} · {x.source_ref}/{x.line_ref}</li>)}</ul>}
   </section>)}
  </div>;
+}
+
+// Historical versions are read-only, never added to current totals.
+export function OperatingVersionHistory({versions,current}:{versions:readonly {fact_id:string;recorded_at:string;records:OperatingRecords}[];current:string|null}){
+ return <details><summary>季内经营凭证版本历史</summary><p>历次保存的原始凭证；历史版本不重复计入当前经营汇总。</p>
+  {[...versions].reverse().map(v=><section key={v.fact_id} aria-label={v.fact_id===current?"当前凭证版本":"历史凭证版本"}><h4>{v.recorded_at} · {v.fact_id===current?"当前版本":"历史版本"}</h4>
+   <ul>{v.records.lines.map(x=><li key={JSON.stringify([x.kind,x.source_ref,x.line_ref])}>{kinds[x.kind]} · {x.item} · {x.occurred_on} · {"quantity" in x?`${x.quantity} ${x.unit} · `:""}{"amount_minor" in x?`${money(x.amount_minor,x.currency)} · `:""}{x.source_ref}/{x.line_ref}</li>)}</ul>
+  </section>)}
+ </details>;
 }
 
 // Each array is one authorized field/season; streams may overlap during close.

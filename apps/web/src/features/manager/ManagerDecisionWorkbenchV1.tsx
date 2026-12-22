@@ -1,7 +1,7 @@
 import {harvestCsvDraftV1,harvestCsvHeaderV1} from "./managerHarvestCsvV1";
 import {fertilizerCsvDraftV1,fertilizerCsvHeaderV1} from "./managerFertilizerCsvV1";
 import ManagerPlanExecutionEvidenceV1 from "./ManagerPlanExecutionEvidenceV1";
-import {OperatingRecordEditor,OperatingYearSummary,PriorSeasonOperatingReference,farmOperatingSubtotal,operatingDraft,operatingRecords,emptyOperatingDraft,type OperatingRecords,type OperatingYear} from "./ManagerOperatingRecordsV1";
+import {OperatingRecordEditor,OperatingYearSummary,OperatingVersionHistory,PriorSeasonOperatingReference,farmOperatingSubtotal,operatingDraft,operatingRecords,emptyOperatingDraft,type OperatingRecords,type OperatingYear} from "./ManagerOperatingRecordsV1";
 import React from "react";
 import {managerApi,type FieldResources,type ManagedField,type ManagerTransport,type Review,type Boundary,type RetainedPublicContext,type RetainedS2Reference,type SoilDoc,type ClimateContext,type ScientificResult,type Assessment,ManagerApiError} from "../../api/managerWorkspaceV1";
 import ManagerWorkspaceV1 from "./ManagerWorkspaceV1";
@@ -407,7 +407,7 @@ type SeasonOperatingView={field_id:string;season_id:string;season_status:string;
 const seasonOperatingPath=(field:string,program:string)=>"/api/v1/manager/fields/"+part(field)+"/programs/"+part(program)+"/operating-records";
 async function readSeasonOperating(transport:ManagerTransport,field:string,program:string,season:string){
  const v=await readIntakeRequest<SeasonOperatingView>(transport,"GET",seasonOperatingPath(field,program));
- if(v.field_id!==field||v.program_id!==program||v.season_id!==season||v.semantics!=="MANAGER_DECLARED_OPERATING_LINES_ONLY"||!Array.isArray(v.years)||!Array.isArray(v.versions)||v.current&&(!id(v.current.fact_id)||v.current.records.program_id!==program))throw Error("季内经营来源范围不符");
+ if(v.field_id!==field||v.program_id!==program||v.season_id!==season||v.semantics!=="MANAGER_DECLARED_OPERATING_LINES_ONLY"||!Array.isArray(v.years)||!Array.isArray(v.versions)||v.versions.some(x=>!id(x.fact_id)||x.records?.program_id!==program||!id(x.records?.program_fact_id)||!Array.isArray(x.records.lines))||v.current&&(!id(v.current.fact_id)||v.current.records.program_id!==program||!v.versions.some(x=>x.fact_id===v.current?.fact_id)))throw Error("季内经营来源范围不符");
  return v;
 }
 function SeasonOperatingPanel({transport,field,plan,readOnly=false}:{transport:ManagerTransport;field:string;plan:Program;readOnly?:boolean}){
@@ -461,7 +461,7 @@ function SeasonOperatingPanel({transport,field,plan,readOnly=false}:{transport:M
  };
  return <section aria-label="生产季内经营记录">
   <p>{!allowWrite?"仅回读本田原计划已登记的消耗与成本。当前田块授权不包含经营登记，不显示其他田的凭证。":"记录本计划已经发生的消耗与成本。经理登记不是作业回执，不会扣库存。"}</p>
-  {status&&<p role="status">{status}</p>}{v&&<OperatingYearSummary rows={v.years}/>}
+  {status&&<p role="status">{status}</p>}{v&&<><OperatingYearSummary rows={v.years}/>{!!v.versions.length&&<OperatingVersionHistory versions={v.versions} current={v.current?.fact_id??null}/>}</>}
   {allowWrite&&currentOpen&&v&&!draft&&!pending.current&&<button type="button" onClick={()=>{setDraftBase(v.current?.fact_id??null);setDraft({...operatingDraft(bound),plan:p.program_id,fact:plan.fact_id});}}>登记季内经营</button>}
   {editorStale&&<p role="alert">经营记录、计划版本或作物季状态已变化。为保留最新凭证，请取消本次编辑，核对后重新登记。</p>}
   {allowWrite&&draft&&v&&<><OperatingRecordEditor value={draft} onChange={setDraft} plans={[{id:p.program_id,fact:plan.fact_id,name:p.name??"原计划"}]} bound={bound} disabled={busy||!!pending.current||editorStale} seasonOpen/>

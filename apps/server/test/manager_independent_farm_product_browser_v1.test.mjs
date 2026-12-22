@@ -911,6 +911,12 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
     assert.equal(concurrent.status,200,JSON.stringify(concurrent));
     await voucher.getByRole('button',{name:'重新读取季内经营',exact:true}).click();
     await expect(voucher.getByText('25.00 CNY',{exact:true})).toBeVisible();
+    await expect(voucher.getByRole('list',{name:'支出凭证明细'}).getByText(/TEST_ONLY 并发凭证\/1/)).toBeVisible();
+    await voucher.getByText('季内经营凭证版本历史',{exact:true}).click();
+    await expect(voucher.getByRole('region',{name:'历史凭证版本',exact:true}).getByText(/TEST_ONLY 恢复演练凭证\/1/)).toBeVisible();
+    await expect(voucher.getByRole('region',{name:'历史凭证版本',exact:true}).getByText(/TEST_ONLY 并发凭证/)).toHaveCount(0);
+    await expect(voucher.getByRole('region',{name:'当前凭证版本',exact:true}).getByText(/TEST_ONLY 并发凭证\/1/)).toBeVisible();
+    await voucher.getByText('季内经营凭证版本历史',{exact:true}).click();
     await expect(voucher.getByRole('alert')).toContainText('为保留最新凭证');
     await expect(voucher.getByRole('button',{name:'保存季内经营',exact:true})).toBeDisabled();
     await voucher.getByRole('button',{name:'取消编辑',exact:true}).click();
