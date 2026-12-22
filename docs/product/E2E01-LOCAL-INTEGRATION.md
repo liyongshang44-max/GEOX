@@ -175,3 +175,24 @@ An approved private scientific original still requires its own
 `r2_production_science_sources` entry with the same field, season,
 boundary and original SHA-256; a plan or science-access approval alone
 never grants source use. No anchor source permission is inherited.
+
+### Owner-operated customer invitation (TEST_ONLY)
+
+The existing local Owner opening command can also be operated through a
+single-use browser form. The same pre-approved reference, expiry, exact
+field actions, optional approved farm layout, existing configuration and
+fresh output path must be supplied by the existing authorized local Owner:
+
+```text
+node scripts/product/e2e01/owner-customer-invite.mjs <existing-config.json> <fresh-customer-directory> <approval-ref> <expires-at-UTC> <approved-field-actions> [--farm-layout <approved-layout.json>]
+```
+
+Use the original local administrator and temporary-password environment
+variables; the browser form never receives or displays them. Open the
+printed private loopback link, enter the invited customer login and farm
+name, review the fixed scope, and confirm once. In an interrupted opening,
+use the read-only check for that exact attempt instead of retrying account
+creation. Close the local process when finished. This is not a public
+registration service, a new role, a new grant mechanism, or production
+customer deployment. The existing opening receipt and client first-login
+process remain the source of truth.

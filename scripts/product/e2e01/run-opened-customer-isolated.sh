@@ -46,7 +46,9 @@ JS
 read_secret() { node -e 'process.stdout.write(require(process.argv[1])[process.argv[2]])' "$d/secrets.json" "$1"; }
 export KC_BOOTSTRAP_ADMIN_USERNAME=integration-admin KC_BOOTSTRAP_ADMIN_PASSWORD="$(read_secret admin)"
 "$d/kc/bin/kc.sh" start-dev --import-realm --hostname=https://auth.fdw.localhost:18443 --https-certificate-file="$d/tls.crt" --https-certificate-key-file="$d/tls.key" --https-port=18443 --http-enabled=false --http-host=127.0.0.1 >"$d/kc.log" 2>&1 & pid=$!
-ready=0; for i in $(seq 1 80); do
+# Cold Keycloak augmentation and schema creation exceeded 80 seconds on the
+# isolated development runner. The readiness predicate is unchanged.
+ready=0; for i in $(seq 1 180); do
  if curl -sfS --noproxy '*' --cacert "$d/tls.crt" --resolve auth.fdw.localhost:18443:127.0.0.1 https://auth.fdw.localhost:18443/realms/fdw-local/.well-known/openid-configuration >/dev/null 2>&1; then ready=1; break; fi
  if ! kill -0 "$pid" 2>/dev/null; then tail -15 "$d/kc.log"; exit 1;fi; sleep 1
 done
@@ -68,8 +70,7 @@ writeFileSync(join(d,'farm-layout.json'),JSON.stringify({r2_farm_scope:{farm_id:
 JS
  layoutArgs=(--farm-layout "$d/farm-layout.json")
 fi
-node scripts/product/e2e01/prepare-customer-workspace.mjs --open "$d/existing-config.json" "$d/customer" geox-customer-d2-intake 'TEST_ONLY 已开户独立农场' "$expiry" test-only-opening "$actions" "${layoutArgs[@]}" >"$d/opening-result.json"
-node -e 'const x=require(process.argv[1]); console.log(JSON.stringify({status:x.status,verified:x.actual_identity_and_membership_verified,service_started:x.service_started,database_written:x.database_written}))' "$d/opening-result.json"
-node scripts/product/e2e01/prepare-customer-workspace.mjs --verify-open "$d/existing-config.json" "$d/customer" geox-customer-d2-intake 'TEST_ONLY 已开户独立农场' "$expiry" test-only-opening "$actions" "${layoutArgs[@]}"
 c=$(cd "$tools" && node --input-type=module -e "import c from '@sparticuz/chromium'; console.log(await c.executablePath())")
+HOME="$d/browser-home" GEOX_TEST_CHROMIUM="$c" node apps/server/test/owner_customer_invite_browser_fixture.mjs "$d" "$expiry" "$actions" "${layoutArgs[1]:-}"
+node -e 'const x=require(process.argv[1]); console.log(JSON.stringify({status:x.status,verified:x.actual_identity_and_membership_verified,service_started:x.service_started,database_written:x.database_written}))' "$d/customer/OPENING.json"
 HOME="$d/browser-home" GEOX_TEST_SOWING_PGLITE_MODULE="$tools/node_modules/@electric-sql/pglite/dist/index.js" GEOX_TEST_CHROMIUM="$c" GEOX_TEST_FARM_ACCEPTANCE=midseason-intake GEOX_TEST_FARM_OUTPUT="$d/output" GEOX_TEST_OIDC_URL=https://auth.fdw.localhost:18443/realms/fdw-local GEOX_TEST_OIDC_MODULE="$tools/oidc-fixture/node_modules/openid-client/build/index.js" GEOX_TEST_OIDC_PASSWORD="$(read_secret permanent)" GEOX_TEST_OIDC_TEMP_PASSWORD="$(read_secret temporary)" GEOX_TEST_OPENED_CUSTOMER_CONFIG="$d/customer/config.json" node --import tsx --test apps/server/test/manager_independent_farm_product_browser_v1.test.mjs
