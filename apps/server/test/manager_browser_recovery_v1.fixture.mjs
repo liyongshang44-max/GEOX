@@ -2205,7 +2205,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
    console.log('PASS R2_BROWSER_SOIL_WORK_DRAFT_EXACT_BASIS_AND_RELOGIN_READBACK_TEST_ONLY');
    await tab('计划');await page.getByText('计划版本与历史',{exact:true}).click();await page.getByText('计划版本：'+first.fact_id,{exact:true}).waitFor();
    console.log('PASS R2_MANAGER_BROWSER_CREATE_EDIT_EXACT_HISTORY_FRESH_SESSION_BASIS_TEST_ONLY',JSON.stringify({identity:joint.realGateway?'REAL_KEYCLOAK_FDW':'ISOLATED_IDENTITY',program_id:first.payload.program_id,first_fact_id:first.fact_id,next_fact_id:next.fact_id,basis_fact_id:saved.fact_id}));
-   return {program:next,basis:saved};
+   return {program:next,basis:saved,soilWorkFactId:work.fact_id,reportBasisFactId:confirmedFeedback?.feedback.successor_basis_fact_id??null};
   }
   await page.goto(origin+'/manager');
   await open();

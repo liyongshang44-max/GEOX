@@ -628,7 +628,19 @@ try{
    assert.deepEqual(restricted.production_plan.production_measures,[]);
    assert.equal(JSON.stringify(restricted).includes('r2-browser-work-report'),false);
    assert.equal(restricted.production_plan.sources.mcft_reference.forecast_points,undefined);
-   assert.equal((await req('GET',base+'/'+f+'/programs/'+activeProgram.payload.program_id+'/soil-work')).statusCode,403);
+   // The baseline soil-work draft itself references the independently
+   // authorized pre-report Basis; its separate report-bearing feedback is
+   // the restricted record. Preserve the former and demand 403 for the latter.
+   const workPath=base+'/'+f+'/programs/'+activeProgram.payload.program_id+'/soil-work';
+   const originalWorks=await req('GET',workPath);assert.equal(originalWorks.statusCode,200,originalWorks.body);
+   const originalRows=originalWorks.json().item;
+   assert.equal(originalRows.length,1);
+   assert.equal(originalRows[0].fact_id,r2Browser.soilWorkFactId);
+   assert.equal(originalRows[0].draft.basis_fact_id,r2Browser.basis.fact_id);
+   assert.equal(JSON.stringify(originalRows).includes('r2-browser-work-report'),false);
+   assert.ok(r2Browser.reportBasisFactId);
+   assert.equal((await req('GET',workPath+'/'+r2Browser.soilWorkFactId+'/feedback')).statusCode,403);
+   assert.equal((await req('GET',base+'/'+f+'/decision-bases/'+r2Browser.reportBasisFactId)).statusCode,403);
    // Restore only the independent soil read grant for the MCFT display probe.
    grants.add('READ_SOIL_DOCUMENT');
    try{
