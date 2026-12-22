@@ -25,6 +25,8 @@ if(acceptance&&!['midseason','midseason-intake','no-device'].includes(acceptance
 const weatherScenario=process.env.GEOX_TEST_FARM_NO_DEVICE_WEATHER==='1';
 if(weatherScenario&&(acceptance!=='no-device'||process.env.GEOX_TEST_OIDC_URL))throw Error('Weather simulation requires the isolated no-device fixture');
 const continuous=process.env.GEOX_TEST_FARM_TO_ANNUAL==='1';
+const multiWeather=process.env.GEOX_TEST_FARM_MULTI_FIELD_WEATHER==='1';
+if(multiWeather&&(!continuous||acceptance||process.env.GEOX_TEST_OIDC_URL))throw Error('Multi-field weather requires isolated continuous farm journey');
 const scientific=continuous||process.env.GEOX_TEST_FARM_SCIENCE==='1';
 const threeFieldAllocation=process.env.GEOX_TEST_FARM_THREE_FIELD_ALLOC==='1';
 const allocationScenario=continuous||threeFieldAllocation||process.env.GEOX_TEST_FARM_ALLOCATION==='1';
@@ -173,7 +175,7 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
   if(openid&&token)await oidc.tokenRevocation(openid,token);
   return rep.header('set-cookie','geox_test=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict').send({ok:true});
  });
- const wx=weatherScenario?noDeviceWeatherFixture({pool,A,profile,subject,policy,authority:()=>auth}):null;
+ const wx=weatherScenario||multiWeather?noDeviceWeatherFixture({pool,A,additional:multiWeather?[B]:[],readRelation:multiWeather?()=>store.relation(profile.scope):undefined,profile,subject,policy,authority:()=>auth}):null;
  auth=registerManagerPilotModuleV1(app,pool,{clock:()=>Date.now(),
   issuer,canonicalTenantRef:profile.tenantRef,customerWorkspaceName:name,r2DecisionWorkbench:'TEST_ONLY',
   ...(acceptance==='midseason-intake'?{r2ActiveSeasonIntakeAllowed:a=>allowActiveIntake&&a.actor_id==='fdw_'+subject&&a.field_id===A}:{}),
@@ -229,7 +231,7 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
  browser=await chromium.launch({executablePath:process.env.GEOX_TEST_CHROMIUM??'/usr/bin/chromium',headless:true,args:['--no-sandbox']});
  const browserContext=await browser.newContext({viewport:{width:1440,height:1000}});browserContext.setDefaultTimeout(16000);const page=await browserContext.newPage();
  if(wx){
-  await page.clock.setFixedTime(new Date(weatherNow));
+  if(weatherScenario)await page.clock.setFixedTime(new Date(weatherNow));
   await browserContext.route('**/*',r=>new URL(r.request().url()).origin===address?r.continue():r.abort());
  }
  page.on('dialog',d=>d.accept());
@@ -405,6 +407,12 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
   const basis=apiResponse('POST','/'+field+'/decision-bases');
   await generation.getByRole('button',{name:initial?'生成候选生产方案':'更新候选生产方案',exact:true}).click();
   const body=await (await basis).json();assert.equal(body.item.basis.program_fact_id,program.fact_id);
+  if(multiWeather&&(!continuous||!closedClock)){
+   const w=body.item.basis.weather_reference;
+   assert.equal(w?.program_fact_id,program.fact_id);
+   assert.equal(w.boundary_version,String(boundaries.get(field).version));
+   assert.equal(w.action_authority,false);
+  }
   return body.item;
  };
  const landTab=()=>page.getByRole('navigation',{name:'计划工作台分区'}).getByRole('button',{name:'田块档案',exact:true}).click();
@@ -774,6 +782,13 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
    newBasis.set(field,await captureReviewedBasis(field,savedPlans.get(field),false));
   }
  }
+ if(multiWeather){
+  const a=newBasis.get(A).basis.weather_reference,b=newBasis.get(B).basis.weather_reference;
+  assert(a&&b);assert.notEqual(a.boundary_sha256,b.boundary_sha256);
+  assert.notEqual(a.source_selection_sha256,b.source_selection_sha256);
+  assert.equal(a.program_fact_id,savedPlans.get(A).fact_id);assert.equal(b.program_fact_id,savedPlans.get(B).fact_id);
+  console.log('BROWSER_TWO_FIELD_WEATHER_SAME_PLAN_INDEPENDENT_BASIS=PASS');
+ }
  if(openid){await open('TEST_ONLY 田块 A');await expect(setupUI).toBeVisible();}
  await directory(true,false);
  if(!openid)await page.bringToFront();
@@ -982,6 +997,15 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
  await expect(farmValue('已核实确认用量')).toHaveText('1,850,000 粒');
  await expect(farmValue('当前缺口')).toHaveCount(0);
  assert.equal(await page.evaluate(async p=>(await fetch(p)).status,protectedURL),403);
+ if(multiWeather){
+  const wxAfter=await page.evaluate(async({A,B})=>{
+   const path=f=>'/api/v1/manager/fields/'+f+'/weather-context';
+   const a=await fetch(path(A)),b=await fetch(path(B));
+   return {a:a.status,aState:(await a.json()).status,b:b.status};
+  },{A,B});
+  assert.deepEqual(wxAfter,{a:200,aState:'AVAILABLE',b:403});
+  console.log('BROWSER_FIELD_WEATHER_REVOCATION_OTHER_PLAN_CONTINUES=PASS');
+ }
  await screen('04-撤权后只报小计.jpg');
  if(continuous){
   const plan=savedPlans.get(A);
