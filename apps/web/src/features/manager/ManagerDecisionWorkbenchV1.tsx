@@ -1,4 +1,5 @@
 import {harvestCsvDraftV1,harvestCsvHeaderV1} from "./managerHarvestCsvV1";
+import {fertilizerCsvDraftV1,fertilizerCsvHeaderV1} from "./managerFertilizerCsvV1";
 import ManagerPlanExecutionEvidenceV1 from "./ManagerPlanExecutionEvidenceV1";
 import {OperatingRecordEditor,OperatingYearSummary,PriorSeasonOperatingReference,farmOperatingSubtotal,operatingDraft,operatingRecords,emptyOperatingDraft,type OperatingRecords,type OperatingYear} from "./ManagerOperatingRecordsV1";
 import React from "react";
@@ -789,21 +790,22 @@ function FarmResourceRegister({field,transport}:{field:string;transport:ManagerT
  {draft.balance_file&&<><pre style={{whiteSpace:"pre-wrap"}}>{JSON.stringify(JSON.parse(draft.balance_file),null,2)}</pre><label><input type="checkbox" checked={draft.confirm_balance==="yes"} onChange={e=>setDraft({...draft,confirm_balance:e.target.checked?"yes":""})}/>已核实来源、批次、数量口径及有效期</label></>}</>}
  </fieldset>}
  {draft.product_kind==="FERTILIZER"&&<fieldset disabled={busy}><legend>肥料库存系统快照（可选）</legend>
-  <p>导入同商品、批次和标签版本的在库千克快照。已扣除的消耗不重复扣；另扣未释放预留及其他不可用量。</p>
-  <details><summary>肥料快照字段说明</summary><p>source_ref、version、as_of、valid_until、lot_ref、product_label、label_version；basis 填 ON_HAND，unit 填 kg；quantity、reserved、consumed、unavailable 以整数千克填写。没有凭据可不导入。</p></details>
+  <p>导入现有库存系统的同商品、批次和标签版本的一条在库千克记录（CSV 或原 JSON）。已扣除的消耗不重复扣；另扣未释放预留及其他不可用量。没有库存系统凭据可不导入，保留实际可用量未知。</p>
+  <details><summary>肥料快照字段说明</summary><p>来源、版本、盘点日、有效截止日、批次、商品、标签版本、数量口径 ON_HAND、单位 kg，以及在库量、未释放预留、已消耗和其他不可用量（整数千克）。只整理原系统已有导出字段，不自行编造快照。</p><a download="GEOX-肥料库存字段.csv" href={"data:text/csv;charset=utf-8,"+encodeURIComponent("\uFEFF"+fertilizerCsvHeaderV1+"\r\n")}>查看 CSV 字段模板</a></details>
   {editBase?.row?.fertilizer_balance!=null&&<label><input type="checkbox" checked={draft.remove_fert==="yes"} onChange={e=>setDraft({...draft,remove_fert:e.target.checked?"yes":"",fert_file:"",confirm_fert:""})}/>撤销肥料快照，恢复未知</label>}
-  {draft.remove_fert!=="yes"&&<><input aria-label="导入肥料库存快照" type="file" accept=".json,application/json" onChange={async e=>{
+  {draft.remove_fert!=="yes"&&<><input aria-label="导入肥料库存快照" type="file" accept=".csv,text/csv,.json,application/json" onChange={async e=>{
    const input=e.currentTarget,file=input.files?.[0];setDraft(d=>({...d,fert_file:"",confirm_fert:""}));
    if(!file)return;
    try{
     if(file.size>8192)throw Error();
-    const b=JSON.parse(await file.text());
+    const text=new TextDecoder("utf-8",{fatal:true}).decode(await file.arrayBuffer());
+    const b=/\.csv$/i.test(file.name)?fertilizerCsvDraftV1(text):JSON.parse(text);
     if(!input.isConnected||input.files?.[0]!==file)return;
     if(!b?.source_ref||!b.version||!b.lot_ref||b.basis!=="ON_HAND"||b.unit!=="kg")throw Error();
     setDraft(d=>({...d,fert_file:JSON.stringify(b),confirm_fert:""}));
-   }catch{setStatus("请核对肥料快照格式和大小（JSON，最多 8 KiB）。");}
+   }catch{setStatus("请核对肥料库存导出格式、字段和大小（CSV 或 JSON，最多 8 KiB）。");}
   }}/>
-  {draft.fert_file&&<><pre style={{whiteSpace:"pre-wrap"}}>{JSON.stringify(JSON.parse(draft.fert_file),null,2)}</pre><label><input type="checkbox" checked={draft.confirm_fert==="yes"} onChange={e=>setDraft({...draft,confirm_fert:e.target.checked?"yes":""})}/>已核实肥料快照来源、批次、数量口径及有效期</label></>}</>}
+  {draft.fert_file&&<><dl>{Object.entries(JSON.parse(draft.fert_file)).filter(([k])=>k!=="confirmed").map(([k,v])=><React.Fragment key={k}><dt>{({source_ref:"来源",version:"版本",as_of:"盘点日",valid_until:"有效截止日",lot_ref:"批次",product_label:"商品",label_version:"标签版本",basis:"数量口径",unit:"单位",quantity:"在库量",reserved:"未释放预留",consumed:"已消耗",unavailable:"其他不可用"} as Record<string,string>)[k]??"未识别字段"}</dt><dd>{String(v)}</dd></React.Fragment>)}</dl><label><input type="checkbox" checked={draft.confirm_fert==="yes"} onChange={e=>setDraft({...draft,confirm_fert:e.target.checked?"yes":""})}/>已核实肥料快照来源、批次、数量口径及有效期</label></>}</>}
   </fieldset>}
   {unit==="bag"&&!!draft.product_kind&&<>{fieldInput("package_quantity","每包实际数量","number")}{fieldSelect("package_unit","每包数量单位",[["","未知"],["kg","千克"],["L","升"],...(draft.product_kind==="SEED"?[["seed","粒"] as [string,string]]:[])])}</>}
  {unit==="count"&&!!draft.product_kind&&fieldSelect("count_basis","计数依据",[["","未知"],["ITEM","件"],...(draft.product_kind==="SEED"?[["SEED","种子粒数"] as [string,string]]:[])])}

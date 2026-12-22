@@ -1,6 +1,6 @@
 // A bounded transcription helper. Never selects a field/season or sends a write.
 export const harvestCsvHeaderV1="田块名称,作物季开始日期,作物季结束日期,实际收获商品,实际收获日期,实际收获面积(ha),实际收获重量,重量单位,收获含水率(%),资料日期";
-function cellsV1(line:string){
+export function cellsV1(line:string,columns=10){
  // One physical line per CSV record. Quotes can escape commas or quotes.
  const tokens=/("(?:[^"]|"")*"|[^",]*)(,|$)/gy,values:string[]=[];
  let i=0;
@@ -14,7 +14,7 @@ function cellsV1(line:string){
   if(!m[2])break;
   i=tokens.lastIndex;
  }
- if(values.length!==10)throw Error("CSV 列数不符。");
+ if(values.length!==columns)throw Error("CSV 列数不符。");
  return values;
 }
 export function harvestCsvDraftV1(input:string,expected:{name:string;start:string|null;end:string|null;today:string}){

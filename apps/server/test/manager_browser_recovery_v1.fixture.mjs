@@ -604,6 +604,13 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     const fertConfirmation=resources.getByLabel('已核实肥料快照来源、批次、数量口径及有效期',{exact:true});
     assert.equal(await fertConfirmation.isChecked(),false);
     await fertConfirmation.check();
+    // A normal CSV stock export reuses the exact original manager confirmation and save path.
+    const csvHeader='来源,版本,盘点日,有效截止日,批次,商品,标签版本,数量口径,单位,在库量,未释放预留,已消耗,其他不可用';
+    const csvRow=Object.values(fertExport).map(v=>'"'+String(v).replaceAll('"','""')+'"').join(',');
+    await resources.getByLabel('导入肥料库存快照',{exact:true}).setInputFiles({name:'fertilizer-browser-v1.csv',mimeType:'text/csv',buffer:Buffer.from('\uFEFF'+csvHeader+'\r\n'+csvRow+'\r\n')});
+    await fertConfirmation.waitFor();
+    assert.equal(await fertConfirmation.isChecked(),false);
+    await fertConfirmation.check();
     const fertAsset=await receive('POST',stockPath,()=>resources.getByRole('button',{name:'确认保存资源',exact:true}).click());
     await resources.getByText('资源登记已保存并回读确认',{exact:true}).waitFor();
     const fertAssetCard=resources.getByRole('article').filter({hasText:fertName});
