@@ -46,7 +46,7 @@ export type FarmPlanGapReaderV1=(c:PoolClient,a:ManagerAuthorityV1,bearer:string
  Promise<(FarmPlanGapV1&{valid_until_ms:number})|null>;
 type SeedParticipantV1={allocation_admitted?:boolean;field_id:string;warehouse_id:string;lot_id:string;source_ref:ExternalRefV1;valid_until_ms:number};
 export type ManagerIndependentFarmSetupV1={
- mode:'TEST_ONLY';workspace_name:'GEOX Independent Test Farm';
+ mode:'TEST_ONLY';workspace_name:string;
  farm_id:string;anchor:string;second:string;
  // Explicit per-action grant from local Owner governance; a land grant does not confer these actions.
  resolveCapability(a:ManagerAuthorityV1,action:Action):Promise<FarmSetupCapabilityV1|null>;
@@ -68,7 +68,7 @@ const scoped=(a:Scope,cfg:ManagerIndependentFarmSetupV1)=>[a.tenant_id,a.project
 const denied=()=>new ManagerAuthorityErrorV1(403,'FARM_SETUP_AUTHORITY_DENIED');
 class Hold extends Error {constructor(readonly status:400|409|404,code:string){super(code);}}
 function validateConfig(cfg:ManagerIndependentFarmSetupV1){
- if(cfg.mode!=='TEST_ONLY'||cfg.workspace_name!=='GEOX Independent Test Farm'||![cfg.farm_id,cfg.anchor,cfg.second].every(key)||
+ if(cfg.mode!=='TEST_ONLY'||typeof cfg.workspace_name!=='string'||!cfg.workspace_name.trim()||cfg.workspace_name.trim()!==cfg.workspace_name||cfg.workspace_name.length>128||/[\x00-\x1f]/.test(cfg.workspace_name)||![cfg.farm_id,cfg.anchor,cfg.second].every(key)||
    cfg.anchor===cfg.second)throw Error('FARM_SETUP_TEST_WORKSPACE_REQUIRED');
 }
 async function find<T>(pool:Pick<PoolClient,'query'>|Pick<Pool,'query'>,a:Scope,cfg:ManagerIndependentFarmSetupV1,kind:'RELATION'|'STOCK'):Promise<Fact<T>|null>{

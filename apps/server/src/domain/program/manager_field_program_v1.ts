@@ -176,7 +176,7 @@ export async function createManagerProgramV1(c:PoolClient,a:ManagerAuthorityV1,i
   await lockField(c,a);
   if(createsSeason&&(!assertSeasonCreateCurrent||!seasonGrantSource))throw new ProgramHoldV1(409,"PLANNED_SEASON_CREATE_AUTHORITY_REQUIRED");
   if(additionalFirstSeason){
-    if(!b.create_planned_season||intake||b.crop_review_id||b.crop_code!=="CORN")
+    if(b.crop_review_id||(!intake&&(!b.create_planned_season||b.crop_code!=="CORN")))
       throw new ProgramHoldV1(409,"ADDITIONAL_FIELD_FIRST_PLANNED_SEASON_ONLY");
     if(!await additionalFieldFirstSeasonReadyV1(c,a))throw new ProgramHoldV1(409,"ADDITIONAL_FIELD_FIRST_SEASON_REQUIRES_BOUNDARY_AND_EMPTY_FIELD");
   }else if(additionalDraftOnly){

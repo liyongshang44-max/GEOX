@@ -15,9 +15,9 @@ const digest=(x:unknown)=>createHash('sha256').update(JSON.stringify(x)).digest(
 const sameRef=(a:{issuer:string;id:string;version:string}|null|undefined,b:{issuer:string;id:string;version:string}|null|undefined)=>!!a&&!!b&&a.issuer===b.issuer&&a.id===b.id&&a.version===b.version;
 const paused=()=>new ProgramHoldV1(409,'FARM_SOWING_REFRESH_REQUIRED');
 
-export function managerIndependentFarmSowingBrokerV1(config:{mode:'TEST_ONLY';workspaceName:'GEOX Independent Test Farm';anchor:string;second:string;registry:Registry;
+export function managerIndependentFarmSowingBrokerV1(config:{mode:'TEST_ONLY';workspaceName:string;anchor:string;second:string;registry:Registry;
  authority:()=>ManagerAuthorizerV1;assertWorkspaceCurrent(input:{authorization:ManagerAuthorityV1;field:string;program_id:string}):Promise<void>}):ManagerFarmSowingSourcesV1{
- if(config.mode!=='TEST_ONLY'||config.workspaceName!=='GEOX Independent Test Farm'||config.anchor===config.second)throw Error('FARM_SOWING_TEST_WORKSPACE_REQUIRED');
+ if(config.mode!=='TEST_ONLY'||typeof config.workspaceName!=='string'||!config.workspaceName.trim()||config.workspaceName.trim()!==config.workspaceName||config.workspaceName.length>128||/[\x00-\x1f]/.test(config.workspaceName)||config.anchor===config.second)throw Error('FARM_SOWING_TEST_WORKSPACE_REQUIRED');
  const workspace=async(p:{authorization:ManagerAuthorityV1;field:string;program_id:string})=>{
   if(![config.anchor,config.second].includes(p.field)||p.field!==p.authorization.field_id)throw paused();
   await config.assertWorkspaceCurrent(p);

@@ -84,3 +84,16 @@ display and the same-plan Basis. It does not create acquisition selections,
 start collectors, create buckets or grant credentials. A missing, revoked or
 changed field/display selection or private prefix stops that field's reads.
 An invalid-pixel observation stays unavailable as a vegetation measurement.
+
+### Independently granted non-anchor first active season (TEST_ONLY)
+
+The existing explicit active-season feature flag remains off by default.
+With it enabled, the normal manager can choose an ongoing crop season
+instead of starting a new planned season on an additional field that has
+both its separately approved plan write and first-season creation grants.
+The initial saved canonical boundary and empty field are still required.
+The original transaction creates exactly one season and one draft plan,
+with both grants rechecked, no automatic execution authority and the
+reported growth stage marked as a manager declaration. A farm name is a
+display label rather than an authorization; the same original approval,
+scope and explicit TEST_ONLY profile validation apply to every named farm.

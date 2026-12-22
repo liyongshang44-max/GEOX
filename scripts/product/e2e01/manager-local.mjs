@@ -32,7 +32,7 @@ import {createDatabasePool} from '../../../apps/server/src/infra/database.ts';
 import {registerManagerPilotModuleV1} from '../../../apps/server/src/modules/product/registerManagerPilotModuleV1.ts';
 import {independentFarmSetupReaderV1} from '../../../apps/server/src/routes/manager_independent_farm_setup_v1.ts';
 import {managerIndependentFarmSowingBrokerV1} from '../../../apps/server/src/domain/program/manager_independent_farm_sowing_broker_v1.ts';
-import {managerRoute,createBodyAllowed,directory,validatePolicy,field,w123Field,deereField,w123ReferenceEnabled,historicalProductionAllowed,scope,tenant,issuer,hash,customerWorkspaceProfile,customerWorkspaceDirectory,customerWorkspaceLiveRoute,customerHistoricalProductionAllowed,customerWorkspaceCreateBodyAllowed,customerAdditionalRegistrationGrantCurrent,customerAdditionalBoundaryGrantCurrent,customerAdditionalFirstSeasonGrantCurrent,customerAdditionalSeedParticipants,customerAdditionalSeedConsumption,customerAdditionalSeedConfirmation,customerWorkspaceWeatherAccess,customerWeatherSourceForField,customerWorkspacePublicEnvironmentSelection,createCustomerProductionScienceReader} from './contract.mjs';
+import {managerRoute,createBodyAllowed,directory,validatePolicy,field,w123Field,deereField,w123ReferenceEnabled,historicalProductionAllowed,scope,tenant,issuer,hash,customerWorkspaceProfile,customerWorkspaceDirectory,customerWorkspaceLiveRoute,customerHistoricalProductionAllowed,customerWorkspaceCreateBodyAllowed,customerAdditionalRegistrationGrantCurrent,customerAdditionalBoundaryGrantCurrent,customerAdditionalFirstSeasonGrantCurrent,customerActiveSeasonIntakeCurrent,customerAdditionalSeedParticipants,customerAdditionalSeedConsumption,customerAdditionalSeedConfirmation,customerWorkspaceWeatherAccess,customerWeatherSourceForField,customerWorkspacePublicEnvironmentSelection,createCustomerProductionScienceReader} from './contract.mjs';
 import {evaluatePreseasonSoilAcidityV1} from '../../../apps/server/src/domain/agronomy/preseason-soil-acidity-v1.mjs';
 const must=(v,c)=>{if(!v)throw Error(c)};
 // Only a trusted native TEST_ONLY host can supply these ports. CLI config alone cannot enable them.
@@ -83,7 +83,7 @@ const exists=async(fid=field)=>{const r=await pool.query('SELECT field_id FROM p
 
 const setupSection=customer&&readPolicy().r2_independent_farm_setup;
 const setupConfig=setupSection?{
- mode:'TEST_ONLY',workspace_name:'GEOX Independent Test Farm',farm_id:readPolicy().r2_farm_scope.farm_id,anchor:customer.field_id,second:customer.second_field_id,
+ mode:'TEST_ONLY',workspace_name:customer.farm_name,farm_id:readPolicy().r2_farm_scope.farm_id,anchor:customer.field_id,second:customer.second_field_id,
  resolveAdditionalSeedParticipants(a,key,purpose){return customerAdditionalSeedParticipants(readPolicy(),customer,a,key,Date.now,purpose);},
  // No trusted receipt source is configured in this composition; this is a
  // scope check only and does not mount the stock-consumption route by itself.
@@ -94,22 +94,18 @@ const setupConfig=setupSection?{
   const p=readPolicy(), fresh=customerWorkspaceProfile(p,cfg.subject), g=p.r2_independent_farm_setup, f=p.r2_farm_scope,now=Date.now();
   if(!g||g.status!=='ACTIVE'||p.status!=='ACTIVE'||f?.status!=='ACTIVE'||!g.actions.includes(action)||
      a.actor_id!=='fdw_'+cfg.subject||a.tenant_id!==fresh.scope.tenant_id||a.project_id!==fresh.scope.project_id||a.group_id!==fresh.scope.group_id||
-     a.field_id!==customer.field_id||fresh.field_id!==customer.field_id||fresh.second_field_id!==customer.second_field_id||f.farm_id!==setupConfig.farm_id||
+     a.field_id!==customer.field_id||fresh.farm_name!==customer.farm_name||fresh.field_id!==customer.field_id||fresh.second_field_id!==customer.second_field_id||f.farm_id!==setupConfig.farm_id||
      Math.min(Date.parse(p.expires_at),Date.parse(g.valid_until),Date.parse(f.valid_until))<=now)return null;
   return {action,actor_id:a.actor_id,tenant_id:a.tenant_id,farm_id:f.farm_id,anchor:fresh.field_id,second:fresh.second_field_id,
    source_ref:{issuer:'urn:geox:independent-test-farm-owner',id:g.approval_ref,version:hash(JSON.stringify([g,p.revision]))},valid_until_ms:Math.min(now+10000,Date.parse(g.valid_until),Date.parse(p.expires_at),Date.parse(f.valid_until))};
  }
 }:null;
-// Default off; accepted only on the TEST_ONLY independent workspace anchor.
-const activeSeasonIntakeAllowed=setupConfig&&cfg.writeAdmitted===true&&process.env.GEOX_TEST_ONLY_ACTIVE_SEASON_INTAKE==='1'?a=>{
- if(a.field_id!==setupConfig.anchor||a.actor_id!=='fdw_'+cfg.subject)return false;
- const p=readPolicy(),g=p.r2_independent_farm_setup,f=p.r2_farm_scope,now=Date.now();
- const fresh=customerWorkspaceProfile(p,cfg.subject);
- return p.status==='ACTIVE'&&g?.status==='ACTIVE'&&f?.status==='ACTIVE'&&f.farm_id===setupConfig.farm_id&&
-  fresh.field_id===a.field_id&&a.tenant_id===fresh.scope.tenant_id&&a.project_id===fresh.scope.project_id&&a.group_id===fresh.scope.group_id&&
-  p.field_grants.includes('CREATE_PLANNED_SEASON')&&p.field_grants.includes('WRITE_FIELD_PROGRAM')&&
-  Math.min(Date.parse(p.expires_at),Date.parse(g.valid_until),Date.parse(f.valid_until))>now;
-}:undefined;
+// Existing explicit TEST_ONLY activation, now applied to the exact current
+// independently granted field. Transactional program and season authorities
+// are also rechecked by the original product route.
+const activeSeasonIntakeAllowed=customer&&cfg.writeAdmitted===true&&process.env.GEOX_TEST_ONLY_ACTIVE_SEASON_INTAKE==='1'
+ ?a=>customerActiveSeasonIntakeCurrent(readPolicy(),customer,a)
+ :undefined;
 const additionalDraft=customer?.additional_field_ids?.length?{
  field:fid=>customer.additional_field_ids.includes(fid),
  assertFirstSeasonCurrent(a){
@@ -182,7 +178,7 @@ const reviewedScience=resolveVerifiedReviewedSowing===undefined?undefined:create
  assertFieldAuthority:(a,fieldId)=>authority.assertCurrent(a,fieldId,a.action)
 });
 const farmSowing=setupConfig&&setupReader&&farmOperationSources?managerIndependentFarmSowingBrokerV1({
- mode:'TEST_ONLY',workspaceName:'GEOX Independent Test Farm',anchor:setupConfig.anchor,second:setupConfig.second,registry:setupReader,authority:()=>authority,
+ mode:'TEST_ONLY',workspaceName:customer.farm_name,anchor:setupConfig.anchor,second:setupConfig.second,registry:setupReader,authority:()=>authority,
  async assertWorkspaceCurrent({authorization:a,field}) {
   const p=readPolicy(),g=p.r2_independent_farm_setup;
   if(!g||g.status!=='ACTIVE'||p.status!=='ACTIVE'||Date.parse(p.expires_at)<=Date.now()||Date.parse(g.valid_until)<=Date.now()||

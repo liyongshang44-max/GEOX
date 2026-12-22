@@ -269,6 +269,23 @@ const additionalPlanWriteCurrent=(p,row,now)=>p.field_grants.includes('WRITE_FIE
  row?.plan_write?.status==='ACTIVE'&&now<Date.parse(row.plan_write.valid_until);
 const additionalFirstSeasonCurrent=(p,row,now)=>additionalPlanWriteCurrent(p,row,now)&&
  p.field_grants.includes('CREATE_PLANNED_SEASON')&&row?.first_season_write?.status==='ACTIVE'&&now<Date.parse(row.first_season_write.valid_until);
+// The existing active-season opt-in and field program/season grants remain
+// prerequisites. A setup name, READ-only field, or ordinary plan draft grant
+// alone does not create permission to register a season.
+export function customerActiveSeasonIntakeCurrent(p,profile,a,clock=Date.now){
+ const now=clock(),fresh=customerWorkspaceProfile(p,profile.subject),fid=a?.field_id;
+ if(!a||!['READ_FIELD_PROGRAM','WRITE_FIELD_PROGRAM'].includes(a.action)||a.actor_id!=='fdw_'+profile.subject||
+    !Object.entries(fresh.scope).every(([k,v])=>a[k]===v)||!Number.isFinite(a.valid_until_ms)||a.valid_until_ms<=now||
+    p.status!=='ACTIVE'||Date.parse(p.expires_at)<=now||!['WRITE_FIELD_PROGRAM','CREATE_PLANNED_SEASON'].every(x=>p.field_grants.includes(x)))return false;
+ const f=p.r2_farm_scope,g=p.r2_independent_farm_setup;
+ if(fid===fresh.field_id&&fid===profile.field_id)
+  return !g||g.status==='ACTIVE'&&f?.status==='ACTIVE'&&now<Math.min(Date.parse(g.valid_until),Date.parse(f.valid_until));
+ if(fid===fresh.second_field_id&&fid===profile.second_field_id)
+  return g?.status==='ACTIVE'&&f?.status==='ACTIVE'&&f.second_access?.status==='ACTIVE'&&f.second_access.actions.includes('READ_FIELD_PROGRAM')&&
+    now<Math.min(Date.parse(g.valid_until),Date.parse(f.valid_until),Date.parse(f.second_access.valid_until));
+ if(!profile.additional_first_season_ids?.includes(fid))return false;
+ return additionalFirstSeasonCurrent(p,liveAdditionalFieldRows(p,fresh,now).find(x=>x.field_id===fid),now);
+}
 export function customerAdditionalFirstSeasonGrantCurrent(p,profile,a,clock=Date.now){
  const now=clock(),fresh=customerWorkspaceProfile(p,profile.subject),fid=a?.field_id;
  if(a?.action!=='CREATE_PLANNED_SEASON'||a.actor_id!=='fdw_'+profile.subject||
@@ -505,7 +522,7 @@ export function customerWorkspaceProfile(p,subject){
  if(Object.hasOwn(p,'r2_farm_scope'))validateCustomerFarmScope(p.r2_farm_scope,'field_customer_'+key,second,p);
  if(Object.hasOwn(p,'r2_independent_farm_setup')){
   const setup=p.r2_independent_farm_setup, allowed=['READ_SETUP','CONFIRM_FARM_DIRECTORY','REGISTER_SHARED_STOCK','READ_SHARED_SEED_STOCK','MOVE_SHARED_SEED_STOCK','POST_SHARED_SEED_CONSUMPTION'];
-  if(p.farm_name!=='GEOX Independent Test Farm'||!p.r2_farm_scope||
+  if(!p.r2_farm_scope||
    !exactKeys(setup,['mode','status','approval_ref','valid_until','actions'])||setup.mode!=='TEST_ONLY'||
    !['ACTIVE','REVOKED'].includes(setup.status)||!customerRef(setup.approval_ref)||
    [p.approval_ref,p.r2_farm_scope.approval_ref,p.r2_farm_scope.second_access.approval_ref].includes(setup.approval_ref)||
