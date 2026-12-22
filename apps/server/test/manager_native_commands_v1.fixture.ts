@@ -1553,7 +1553,12 @@ let regionalBoundarySnapshot:{geometry:any;updated_ts_ms:string}|null=null;
  assert.deepEqual([fertilizerComparison.stock_comparison.declared_count_kg,fertilizerComparison.stock_comparison.actual_available_kg,
   fertilizerComparison.stock_comparison.actual_gap_kg],[2000,2000,3000]);
  assert.equal(fertilizerComparison.stock_comparison.inventory_evidence.version,'v1');
- assert.equal(fertilizerComparison.personnel_equipment_candidates.find((x:any)=>x.kind==='PERSONNEL').window_status,'DECLARED_COMMITMENT_OVERLAP');
+ const fertilizerPerson=fertilizerComparison.personnel_equipment_candidates.find((x:any)=>x.kind==='PERSONNEL');
+ // This person was declared for sowing only. A time conflict must remain
+ // observable, but it cannot make an inapplicable person fit fertilization.
+ assert.equal(fertilizerPerson.measure_fit,'DECLARED_MEASURE_MISMATCH');
+ assert.equal(fertilizerPerson.window_status,'DECLARED_MEASURE_MISMATCH');
+ assert.deepEqual(fertilizerPerson.declared_commitment_overlaps,[{start:'2028-04-01T08:00:00Z',end:'2028-04-01T12:00:00Z',kind:'WORK',source_ref:'TEST_ONLY work declaration'}]);
  assert.equal(fertilizerComparison.action_authority,false);
  const nextFertilizer=await req('POST',shared,{...matching,request_id:'fertilizer-confirmed-v2',expected_fact_id:fertRevision.json().item.fact_id,
   resources:fertilizerResources({...fertilizerBalance,version:'v2',quantity:5500})});assert.equal(nextFertilizer.statusCode,200,nextFertilizer.body);
@@ -1576,7 +1581,10 @@ let regionalBoundarySnapshot:{geometry:any;updated_ts_ms:string}|null=null;
  const recent=reopened.find((x:any)=>x.fact_id===adjustedWork.fact_id),old=reopened.find((x:any)=>x.fact_id===measure.fact_id);
  assert.equal(recent.program_fact_id,plan.fact_id);assert.deepEqual(recent.window,adjustedWindow);
  assert.equal(recent.resource_comparison.stock_comparison.actual_gap_kg,0);
- assert.equal(recent.resource_comparison.personnel_equipment_candidates.find((x:any)=>x.kind==='PERSONNEL').declared_commitment_overlaps.length,0);
+ const rescheduledPerson=recent.resource_comparison.personnel_equipment_candidates.find((x:any)=>x.kind==='PERSONNEL');
+ assert.equal(rescheduledPerson.declared_commitment_overlaps.length,0);
+ assert.equal(rescheduledPerson.measure_fit,'DECLARED_MEASURE_MISMATCH');
+ assert.equal(rescheduledPerson.window_status,'DECLARED_MEASURE_MISMATCH');
  assert.equal(old.feedback.successor_work_fact_id,adjustedWork.fact_id);
  assert.deepEqual(old.window,originalFertilizer.window);
  assert.equal((await admin.query('SELECT count(*)::int AS n FROM public.facts')).rows[0].n,beforeFertilizer+4);
