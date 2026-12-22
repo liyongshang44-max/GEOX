@@ -668,6 +668,21 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
   const saved=apiResponse('POST','/'+A+'/programs');
   await action('保存种植方案').click();
   const plan=(await (await saved).json()).item;
+  if(!midseason){
+   // Save includes its existing automatic basis capture and readback. Wait
+   // for that operation to finish before measuring navigation-only writes.
+   await expect(action('返回农场')).toBeEnabled();
+   const before=businessWrites.length;
+   await action('返回农场').click();
+   await page.getByRole('navigation',{name:'农场导航'}).getByRole('button',{name:'资源资产',exact:true}).click();
+   const reopened=apiResponse('GET','/'+A+'/programs/'+plan.payload.program_id);
+   await rect('连接与数据来源').getByRole('button',{name:'打开所选田块的资料来源',exact:true}).click();
+   assert.equal((await (await reopened).json()).item.fact_id,plan.fact_id);
+   await page.getByRole('navigation',{name:'计划工作台分区'}).getByRole('button',{name:'总览',exact:true}).click();
+   await expect(rect('已保存生产目标').getByText('20 ha',{exact:true})).toBeVisible();
+   assert.equal(businessWrites.length,before);
+   console.log('TEST_ONLY_FARM_SOURCE_NAVIGATION_REOPENS_EXACT_SAVED_PLAN_NO_WRITE=PASS');
+  }
   if(midseason&&!intake)assert.equal(plan.payload.season_id,existingSeason);
   if(intake){
    assert.equal(plan.payload.crop_code,'SOYBEAN');

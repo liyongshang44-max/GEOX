@@ -1020,7 +1020,8 @@ function LandSelection({transport}:{transport:ManagerTransport}){
  const [farmView,setFarmView]=React.useState<"overview"|"fields"|"resources"|"annual">("overview");
  const [activeField,setActiveField]=React.useState(""),[inField,setInField]=React.useState(false);
  const guard=React.useRef<(discard:boolean)=>boolean>(()=>true);
- const exitState=React.useRef<()=>{blocked:boolean;retain:boolean}>(()=>({blocked:false,retain:false}));
+ const exitState=React.useRef<()=>{blocked:boolean;retain:boolean;program:string|null}>(()=>({blocked:false,retain:false,program:null}));
+ const rememberedProgram=React.useRef<{field:string;program:string}|null>(null);
  const [navigationBusy,setNavigationBusy]=React.useState(false);
  const [entry,setEntry]=React.useState<{panel:FieldPanel;program?:string}>({panel:"overview"});
  const [registrationField,setRegistrationField]=React.useState("");
@@ -1031,7 +1032,7 @@ function LandSelection({transport}:{transport:ManagerTransport}){
  const firstWriting=React.useRef(false),firstReceipt=React.useRef(firstPending);
  const markFirst=(v:string)=>{firstReceipt.current=v;setFirstPending(v);try{if(v)sessionStorage.setItem(firstKey,v);else sessionStorage.removeItem(firstKey);}catch{/* Never replay automatically. */}};
  const alive=React.useRef(true);
- const clearWorkbench=()=>{guard.current=()=>true;exitState.current=()=>({blocked:false,retain:false});setNavigationBusy(false);setActiveField("");};
+ const clearWorkbench=()=>{guard.current=()=>true;exitState.current=()=>({blocked:false,retain:false,program:null});setNavigationBusy(false);setActiveField("");};
  const load=async(preferred="",retainField="")=>{
   setDirectoryChecking(true);if(!retainField)setLands(null);setRegistrationField("");setField("");setError("");setWorkspaceName("");
   try{
@@ -1041,6 +1042,7 @@ function LandSelection({transport}:{transport:ManagerTransport}){
    setWorkspaceName(typeof x.workspace_name==="string"?x.workspace_name:"");
    setRegistrationField(typeof x.additional_registration_field_id==="string"&&id(x.additional_registration_field_id)?x.additional_registration_field_id:"");
    if(retainField&&!x.fields.some(f=>f.field_id===retainField))clearWorkbench();
+   if(rememberedProgram.current&&!x.fields.some(f=>f.field_id===rememberedProgram.current?.field))rememberedProgram.current=null;
    setLands(x.fields);if(preferred&&x.fields.some(f=>f.field_id===preferred))setField(preferred);else if(x.fields.length===1)setField(x.fields[0].field_id);
    const pending=firstReceipt.current,first=pending.startsWith("confirmed-first:");
    const match=/^(?:confirmed-first|confirmed):(.+)$/.exec(pending);
@@ -1050,7 +1052,7 @@ function LandSelection({transport}:{transport:ManagerTransport}){
     if(first){setFirstFieldReady(saved.field_id);setFirstName("");setFirstArea("");}
     setFirstStatus("田块已登记且独立读取权限已核验。");
    }
-  }catch{if(alive.current){setLands(null);if(retainField)clearWorkbench();setError("土地清单暂不可读取，请重试。");}}
+  }catch{if(alive.current){setLands(null);rememberedProgram.current=null;if(retainField)clearWorkbench();setError("土地清单暂不可读取，请重试。");}}
   finally{if(alive.current)setDirectoryChecking(false);}
  };
  React.useEffect(()=>{alive.current=true;void load();return()=>{alive.current=false;};},[]);
@@ -1084,7 +1086,15 @@ function LandSelection({transport}:{transport:ManagerTransport}){
   finally{firstWriting.current=false;if(alive.current)setFirstBusy(false);}
  };
  const selectFarm=(view:typeof farmView)=>setFarmView(view);
- const enter=(next:string,requested?:{panel:FieldPanel;program?:string})=>{if(!lands?.some(f=>f.field_id===next))return;if(activeField&&(next!==activeField||requested)&&!guard.current(next!==activeField||!!requested?.program))return;setField(next);if(next!==activeField){setActiveField(next);setEntry(requested??{panel:"overview"});}else if(requested)setEntry(requested);setInField(true);window.scrollTo(0,0);};
+ const enter=(next:string,requested?:{panel:FieldPanel;program?:string})=>{if(!lands?.some(f=>f.field_id===next))return;if(activeField&&(next!==activeField||requested)&&!guard.current(next!==activeField||!!requested?.program))return;setField(next);
+  if(next!==activeField){
+   const previous=rememberedProgram.current;
+   const target=requested??{panel:"overview" as FieldPanel};
+   // Reopen the previously selected saved plan through its normal authorized
+   // reader after a clean workbench was unmounted. Never restore another field.
+   setActiveField(next);setEntry(!target.program&&previous?.field===next?{...target,program:previous.program}:target);
+   if(previous?.field!==next)rememberedProgram.current=null;
+  }else if(requested)setEntry(requested);setInField(true);window.scrollTo(0,0);};
  const returnFarm=()=>{
   // Returning to the farm is not a field/plan change: preserve a local unsaved
   // draft without saving or asking the manager to discard it. If no draft is
@@ -1092,6 +1102,7 @@ function LandSelection({transport}:{transport:ManagerTransport}){
   const state=exitState.current();
   if(activeField&&state.blocked){setError("请先完成当前操作，再返回农场。");return;}
   const preferred=activeField||field,retainField=activeField&&state.retain?activeField:"";
+  if(activeField)rememberedProgram.current=state.program?{field:activeField,program:state.program}:null;
   if(!retainField)clearWorkbench();
   selectFarm("overview");setInField(false);window.scrollTo(0,0);void load(preferred,retainField);
  };
@@ -2161,7 +2172,7 @@ function ProductionIntake({field,fieldName,seasons,programs,planSeason,transport
  return <section aria-label="生产资料录入"><p>按实际资料类别录入或更正。当前接口绑定已登记作物季；长期土地使用、测绘、可耕面积及供水设施请在田块档案独立维护。不需要为录入而创建虚构作物季。</p><div className="gxActionRow">{(["arable","seed","water","history"] as IntakeKind[]).map(k=><button key={k} type="button" className="customerButton" aria-pressed={kind===k} onClick={()=>change(k,k==="history"?"":planSeason??selected)}>{intakeNames[k]}</button>)}</div><label>资料所属作物季<select aria-label="资料所属作物季" value={active?.season_id??""} onChange={e=>change(kind,e.target.value)}><option value="">请选择作物季</option>{legal.map(s=><option key={s.season_id} value={s.season_id}>{cropName(s.crop)} · {s.start_date??"未知"} — {s.end_date??"未知"}</option>)}</select></label>{active?<SeasonIntakeEditor key={kind+":"+active.season_id} field={field} fieldName={fieldName} season={active} kind={kind} programs={programs} transport={transport} dirty={dirty} locked={locked} onReturn={onReturn}/>:<p>{legal.length?"选择已有作物季后读取资料。":kind==="history"?"没有已登记且已结束的合法历史作物季，不能录入虚构实绩。":"尚无可选作物季；长期可耕面积可在田块档案录入。"}</p>}</section>;
 }
 
-function Workbench({transport,land,landChoices,entry,onLandRead,navigationGuard,exitState,onNavigationBusy}:{transport:ManagerTransport;land:ManagedField;landChoices:ManagedField[];entry:{panel:FieldPanel;program?:string};onLandRead:(land:ManagedField)=>void;navigationGuard:React.MutableRefObject<(discard:boolean)=>boolean>;exitState:React.MutableRefObject<()=>{blocked:boolean;retain:boolean}>;onNavigationBusy:(busy:boolean)=>void}){
+function Workbench({transport,land,landChoices,entry,onLandRead,navigationGuard,exitState,onNavigationBusy}:{transport:ManagerTransport;land:ManagedField;landChoices:ManagedField[];entry:{panel:FieldPanel;program?:string};onLandRead:(land:ManagedField)=>void;navigationGuard:React.MutableRefObject<(discard:boolean)=>boolean>;exitState:React.MutableRefObject<()=>{blocked:boolean;retain:boolean;program:string|null}>;onNavigationBusy:(busy:boolean)=>void}){
  const [panel,showPanel]=React.useState<FieldPanel>(entry.panel);
  const [intakeEntry,setIntakeEntry]=React.useState<IntakeKind>("arable");
  const waterDraft=React.useRef(false),soilDraft=React.useRef(false),intakeDraft=React.useRef(false),intakeLock=React.useRef(false),o5Draft=React.useRef(false);
@@ -2538,7 +2549,7 @@ function Workbench({transport,land,landChoices,entry,onLandRead,navigationGuard,
  };
  const hasRetainableDraft=()=>!!(planDirty||workReason.trim()||responsible.trim()||workStart||workEnd||workResource.trim()||(!workFeedback&&feedbackReason.trim())||!!landDraft||!!boundaryDraft||!!drawing||!!pending||showReview);
  const navigationBlocked=()=>!!(lock.current||intakeLock.current||busy);
- exitState.current=()=>({blocked:navigationBlocked(),retain:hasPanelDraft()||hasRetainableDraft()});
+ exitState.current=()=>({blocked:navigationBlocked(),retain:hasPanelDraft()||hasRetainableDraft(),program:current?.payload.program_id??null});
  navigationGuard.current=(discard)=>!navigationBlocked()&&(!(hasPanelDraft()||discard&&hasRetainableDraft())||window.confirm("切换田块或计划可能离开未保存的内容，是否继续？"));
  React.useLayoutEffect(()=>{onNavigationBusy(busy);return()=>onNavigationBusy(false);},[busy,onNavigationBusy]);
  const openedEntry=React.useRef<typeof entry|null>(null);
