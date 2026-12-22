@@ -427,3 +427,25 @@ test('offline region routing uses the saved polygon, not configured test field o
  assert.equal(resolveFieldRegionHintV1(square(179.95,10)),null);
  assert.equal(resolveFieldRegionHintV1(null),null);
 });
+
+test('MET forecast-only weather is bound to saved geometry and source lease; never exposed as historical observation',async()=>{
+ const f=fixture();let calls=0,lease=true,version='10';
+ const shape={type:'Polygon',coordinates:[[[1,1],[2,1],[2,2],[1,2],[1,1]]]};
+ const c={async query(sql:string,args?:unknown[]){if(sql.startsWith('SELECT')){assert.deepEqual(args,['tenant-a','project-a','group-a','field-a']);return {rows:[{polygon_geojson_json:shape,updated_ts_ms:version}]};}return {rows:[]};},release(){}};
+ f.config.fieldContext={boundWeatherGrid:async b=>{
+  calls++;assert.equal(b.updated_ts_ms,version);const now=Date.now(),h=Math.floor(now/3600000)*3600000;
+  return {source:'MET_NORWAY_LOCATION_FORECAST_GRID',semantics:'MODEL_GRID_ESTIMATES_NOT_FIELD_OBSERVATIONS',location:{latitude:1.4,longitude:1.4},query_location:{latitude:1.4,longitude:1.4},
+   retrieved_at:new Date(now).toISOString(),provider_issue_time:null,provider_updated_at:new Date(h).toISOString(),display_expires_at:new Date(now+3600000).toISOString(),source_response_sha256:'b'.repeat(64),past:[],
+   future:Array.from({length:24},(_,i)=>({time_utc:new Date(h+(i+2)*3600000).toISOString(),temperature_c:10,precipitation_mm:0,et0_mm:null})),
+   ...(lease?{source_lease:{source_selection_sha256:'c'.repeat(64),valid_until:new Date(now+30000).toISOString()}}:{})};
+ }};
+ const app=createManagerObserveReadOnlyAppV1({...f.pool,connect:async()=>c} as unknown as Pool,f.config);
+ try{
+  const read=(field='field-a')=>app.inject({method:'GET',url:root+'/'+field+'/weather-context',headers:bearer});
+  assert.equal((await read('other')).statusCode,403);assert.equal(calls,0);
+  const result=await read();assert.equal(result.statusCode,200,result.body);const v=result.json();
+  assert.equal(v.weather.source,'MET_NORWAY_LOCATION_FORECAST_GRID');assert.deepEqual(v.weather.past,[]);assert.equal(v.weather.future[0].et0_mm,null);assert.equal(v.action_authority,false);assert.equal(v.saved_boundary.version,version);assert.equal(v.weather.source_lease,undefined);
+  lease=false;const rejected=await read();assert.equal(rejected.statusCode,503);assert.equal(rejected.json().weather,undefined);
+  f.revokeLand();assert.equal((await read()).statusCode,403);assert.equal(calls,2);
+ }finally{await app.close();}
+});

@@ -43,7 +43,7 @@ export const managerProductionEvidenceSelectionV1=z.object({
 }).strict().refine(x=>new Set(x.historical.map(h=>h.season_id)).size===x.historical.length);
 export type ManagerProductionEvidenceSelectionV1=z.infer<typeof managerProductionEvidenceSelectionV1>;
 export type ManagerWeatherTraceV1={
- source:"OPEN_METEO_FORECAST_GRID";semantics:"MODEL_GRID_ESTIMATES_NOT_FIELD_OBSERVATIONS";
+ source:"OPEN_METEO_FORECAST_GRID"|"MET_NORWAY_LOCATION_FORECAST_GRID";semantics:"MODEL_GRID_ESTIMATES_NOT_FIELD_OBSERVATIONS";
  field_id:string;season_id:string;program_fact_id:string;boundary_version:string;boundary_sha256:string;
  retrieved_at:string;from_utc:string;until_utc:string;result_sha256:string;source_selection_sha256?:string;source_valid_until?:string;
  season_overlap:"OVERLAP"|"OUTSIDE"|"UNKNOWN";action_authority:false;

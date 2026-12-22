@@ -6,7 +6,8 @@ import {registerManagerDecisionWorkbenchV1} from '../src/routes/manager_decision
 import {registerManagerFieldObserveContextV1} from '../src/routes/manager_field_observe_context_v1.ts';
 import {ManagerAuthorityErrorV1} from '../src/auth/manager_authority_v1.ts';
 import {digest} from '../src/domain/field/soil_csv_p2_v1.ts';
-import {createExactFieldWeatherRefreshV1,createLocalFieldWeatherRefreshLoopV1} from '../src/services/weather_provider_v1.ts';
+import {computeGeometryCentroidV1,createExactFieldWeatherRefreshV1,createLocalFieldWeatherRefreshLoopV1} from '../src/services/weather_provider_v1.ts';
+import {createMetForecastCacheV1} from '../src/services/met_weather_forecast_v1.ts';
 
 const modulePath=process.env.GEOX_TEST_SOWING_PGLITE_MODULE;
 const scope={tenant_id:'environment-test',project_id:'project',group_id:'group',field_id:'test-field',season_id:'test-season'};
@@ -42,11 +43,18 @@ test('exact field forecast follows revised source, stays with original plan; rev
   assert.equal(new URL(input).hostname,'customer-api.open-meteo.com');calls++;
   return new Response(JSON.stringify({utc_offset_seconds:0,hourly_units:{temperature_2m:'°C',precipitation:'mm',et0_fao_evapotranspiration:'mm'},hourly:{time:hours,temperature_2m:hours.map(()=>13),precipitation:hours.map(()=>0),et0_fao_evapotranspiration:hours.map(()=>null)}}));
  };
+ let metMode=false,metCalls=0;
+ const metReader=createMetForecastCacheV1(async input=>{
+  const u=new URL(input);assert.equal(u.hostname,'api.met.no');metCalls++;
+  const h=Math.floor(now/HOUR)*HOUR,lon=Number(u.searchParams.get('lon')),lat=Number(u.searchParams.get('lat'));
+  return new Response(JSON.stringify({type:'Feature',geometry:{type:'Point',coordinates:[lon,lat,0]},properties:{meta:{updated_at:new Date(h).toISOString(),units:{air_temperature:'celsius',precipitation_amount:'mm'}},timeseries:Array.from({length:27},(_,i)=>({time:new Date(h+i*HOUR).toISOString(),data:{instant:{details:{air_temperature:13}},next_1_hours:{details:{precipitation_amount:i%2}}}}))}}),{headers:{Expires:new Date(now+HOUR).toUTCString()}});
+ },()=>now);
  let currentReader=null,readerKey='';
  const boundWeatherGrid=async (bind,a)=>{
   const assertSource=()=>{authority.assertCurrent(a,scope.field_id,'READ_FIELD_GEOMETRY');if(!authorized)throw Error('FIELD_WEATHER_SOURCE_CHANGED');};
   assertSource();
   if(failure)throw Error(failure);
+  if(metMode){const met=await metReader(computeGeometryCentroidV1(bind.geometry),()=> 'fixture@example.invalid',assertSource);assertSource();return {...met,source_lease:{source_selection_sha256:source,valid_until:validUntil}};}
   if(readerKey!==bind.boundary_sha256){
    currentReader=createExactFieldWeatherRefreshV1(bind,{clock:()=>now,assertCurrent:assertSource,loadApiKey:()=> 'test-only-key',fetcher});
    readerKey=bind.boundary_sha256;
@@ -119,6 +127,14 @@ test('exact field forecast follows revised source, stays with original plan; rev
  assert.equal((await successorRead()).satellite_reference_status,'UNAVAILABLE_OR_CHANGED');
  satelliteVersion='11';
  const refreshed=await req('GET','/weather-context');assert.equal(refreshed.saved_boundary.version,'11');assert.equal(calls,2);
+ metMode=true;source='c'.repeat(64);
+ const met=await req('GET','/weather-context');assert.equal(met.weather.source,'MET_NORWAY_LOCATION_FORECAST_GRID');assert.deepEqual(met.weather.past,[]);assert.equal(met.weather.future[0].et0_mm,null);assert.equal(metCalls,1);
+ assert.equal((await successorRead()).weather_reference_status,'UNAVAILABLE_OR_CHANGED');
+ const metBasis=(await req('POST','/decision-bases',{...basisInput,request_id:'capture-met-source'})).item;
+ const metPin=metBasis.basis.weather_reference;assert.equal(metPin.source,'MET_NORWAY_LOCATION_FORECAST_GRID');assert.equal(metPin.program_fact_id,plan.fact_id);assert.equal(metPin.source_selection_sha256,source);assert.equal(metPin.action_authority,false);assert.equal(metCalls,1);
+ const metRead=async()=>(await req('GET','/decision-bases/'+metBasis.fact_id)).item.basis;
+ assert.deepEqual((await metRead()).weather_reference,metPin);authorized=false;assert.equal((await metRead()).weather_reference_status,'UNAVAILABLE_OR_CHANGED');assert.equal(metCalls,1);authorized=true;
+ assert.deepEqual((await metRead()).weather_reference,metPin);
  assert.equal((await req('GET','/programs')).item.programs.length,1);
  assert.equal((await db.query("SELECT count(*)::int AS n FROM facts WHERE record_json->>'type'='field_program_v1'")).rows[0].n,1);
 });

@@ -42,14 +42,17 @@ function publicWeatherFailure(error:unknown){
   case 'FIELD_WEATHER_SOURCE_APPROVAL_EXPIRED':return 'WEATHER_SOURCE_APPROVAL_EXPIRED';
   case 'FIELD_WEATHER_SOURCE_BOUNDARY_BINDING_CHANGED':return 'WEATHER_SOURCE_BOUNDARY_BINDING_CHANGED';
   case 'FIELD_WEATHER_SOURCE_REGION_NOT_APPLICABLE':return 'WEATHER_SOURCE_REGION_NOT_APPLICABLE';
-  case 'FIELD_WEATHER_LICENSED_API_KEY_REQUIRED':return 'WEATHER_CONNECTION_CREDENTIAL_REQUIRED';
+  case 'FIELD_WEATHER_LICENSED_API_KEY_REQUIRED':
+  case 'FIELD_WEATHER_MET_TERMS_REQUIRED':
+  case 'FIELD_WEATHER_MET_CONTACT_REQUIRED':return 'WEATHER_CONNECTION_CREDENTIAL_REQUIRED';
   case 'KNMI_RETAINED_SOURCE_REQUIRED':
   case 'KNMI_RETAINED_SOURCE_SIZE':
   case 'KNMI_RETAINED_SOURCE_DIGEST':return 'WEATHER_RETAINED_SOURCE_UNAVAILABLE';
   case 'FIELD_WEATHER_REFRESH_EXPIRED':
   case 'FIELD_WEATHER_REFRESH_WINDOW_CHANGED':return 'WEATHER_WINDOW_EXPIRED';
   case 'FIELD_WEATHER_PROVIDER_UNAVAILABLE':
-  case 'FIELD_WEATHER_REFRESH_COOLDOWN':return 'WEATHER_SERVICE_TEMPORARILY_UNAVAILABLE';
+  case 'FIELD_WEATHER_REFRESH_COOLDOWN':
+  case 'FIELD_WEATHER_MET_CADENCE_REQUIRED':return 'WEATHER_SERVICE_TEMPORARILY_UNAVAILABLE';
   case 'FIELD_WEATHER_PROVIDER_CONTRACT':
   case 'FIELD_WEATHER_TIME_INVALID':
   case 'FIELD_WEATHER_WINDOW_INCOMPLETE':return 'WEATHER_DATA_INCOMPLETE';
@@ -113,7 +116,7 @@ export function registerManagerFieldObserveContextV1(app:FastifyInstance,pool:Po
      if(!binding||!Number.isFinite(Date.parse(weather.valid_until))||Date.parse(weather.valid_until)<=Date.now())return reply.send(unavailable(field_id,'KNMI_RETAINED_SOURCE_EXPIRED'));
      try{const retained=readRetainedKnmiFieldForecastV1(weather.raw,weather.sha256,binding,Date.now());current();const expiry=Math.min(fieldUntil,Date.parse(weather.valid_until));if(expiry<=Date.now())return reply.send(unavailable(field_id,'KNMI_RETAINED_SOURCE_EXPIRED'));return reply.send({ok:true,field_id,status:'AVAILABLE',action_authority:false,display_valid_until:new Date(expiry).toISOString(),weather:retained});}catch(e){if(e instanceof ManagerAuthorityErrorV1)throw e;return reply.send(unavailable(field_id,'KNMI_RETAINED_SOURCE_INVALID_OR_EXPIRED'));}
     }
-    if(!('source' in weather)||!validExactFieldWeatherGridV1(weather,location))throw Error('WEATHER_FIELD_BINDING_MISMATCH');
+    if(!('source' in weather)||!validExactFieldWeatherGridV1(weather,location)||weather.source==='MET_NORWAY_LOCATION_FORECAST_GRID'&&(!config.boundWeatherGrid||!weather.source_lease))throw Error('WEATHER_FIELD_BINDING_MISMATCH');
     const savedBoundary=config.boundWeatherGrid&&binding?{version:binding.updated_ts_ms,sha256:binding.boundary_sha256}:undefined;
     if(!config.boundWeatherGrid)return reply.send({ok:true,field_id,status:'AVAILABLE',action_authority:false,weather});
     const {source_lease,...grid}=weather;

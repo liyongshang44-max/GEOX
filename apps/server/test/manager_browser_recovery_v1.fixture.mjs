@@ -1561,12 +1561,12 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
       const forecastUrl=origin+root+'/weather-context';
       const weatherCard=spatial.getByRole('region',{name:'田块天气预报',exact:true});
       const geometryNow=await page.evaluate(p=>fetch(p).then(r=>r.json()),root+'/geometry');
-      let rain=0,day=plannedDay;
+      let rain=0,day=plannedDay,weatherProvider="OPEN_METEO_FORECAST_GRID";
       const forecastResponse=route=>route.fulfill({json:{ok:true,field_id:field,action_authority:false,status:'AVAILABLE',
        display_valid_until:new Date(Date.now()+60000).toISOString(),
        saved_boundary:{version:String(geometryNow.geometry_updated_ts_ms),sha256:geometryNow.derived_boundary_area.geometry_sha256},
-       weather:{source:'OPEN_METEO_FORECAST_GRID',semantics:'MODEL_GRID_ESTIMATES_NOT_FIELD_OBSERVATIONS',retrieved_at:day+'T00:00:00Z',
-        future:[{time_utc:day+'T01:00:00Z',temperature_c:12,precipitation_mm:rain}]}}});
+       weather:{source:weatherProvider,semantics:'MODEL_GRID_ESTIMATES_NOT_FIELD_OBSERVATIONS',retrieved_at:day+'T00:00:00Z',
+        ...(weatherProvider==='MET_NORWAY_LOCATION_FORECAST_GRID'?{past:[],provider_updated_at:day+'T00:00:00Z',display_expires_at:new Date(Date.now()+60000).toISOString()}:{}),future:[{time_utc:day+'T01:00:00Z',temperature_c:12,precipitation_mm:rain}]}}});
       await page.route(forecastUrl,forecastResponse);
       const refreshForecast=async pattern=>{
        await weatherCard.getByRole('button',{name:'刷新天气资料',exact:true}).click();
@@ -1577,7 +1577,12 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
        rain=5;await refreshForecast(/播种方案.*1 个预报时点显示降水/);
        day='2028-04-16';await refreshForecast(/播种方案.*当前预报未覆盖该窗口/);
        assert.equal(await weatherCard.getByText(/个预报时点显示降水/).count(),0);
+       weatherProvider='MET_NORWAY_LOCATION_FORECAST_GRID';day=plannedDay;rain=5;
+       await refreshForecast(/播种方案.*1 个预报时点显示降水/);
+       await weatherCard.getByText(/历史天气及 ET0 未提供/).waitFor();
+       await weatherCard.getByText(/来源：MET Norway/).waitFor();
        await checkOriginal();
+       console.log('PASS MET_BROWSER_FORECAST_ONLY_ATTRIBUTION_AND_ORIGINAL_PLAN');
        console.log('PASS FOP_BROWSER_ISOLATED_WEATHER_WINDOW_REVIEW_NO_RESCHEDULE');
       }finally{await page.unroute(forecastUrl,forecastResponse);}
       if(reviewedPool){

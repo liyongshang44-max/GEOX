@@ -4,6 +4,7 @@ import path from 'node:path';
 import {runScientificPythonV1} from '../external_evidence/provider/run_scientific_python_v1.js';
 import {validManagerPolygonV1} from '../domain/field/manager_polygon_v1.js';
 import {digest,sha256} from '../domain/field/soil_csv_p2_v1.js';
+import {validMetForecastGridV1,type MetForecastGridV1} from './met_weather_forecast_v1.js';
 export type WeatherEventType = "RAIN" | "FORECAST_RAIN" | "UNKNOWN";
 
 export type WeatherEventV1 = {
@@ -220,11 +221,12 @@ export function buildUnavailableWeatherV1(input: { field_id: string; from: strin
 // Exact field weather display, not a station observation or MCFT input.
 // No default location, cache reuse, missing-as-zero or invented forecast issue time.
 export type FieldWeatherGridPointV1={time_utc:string;temperature_c:number;precipitation_mm:number;et0_mm:number|null};
-export type FieldWeatherGridV1={source:'OPEN_METEO_FORECAST_GRID';semantics:'MODEL_GRID_ESTIMATES_NOT_FIELD_OBSERVATIONS';location:WeatherLocationV1;retrieved_at:string;provider_issue_time:null;past:FieldWeatherGridPointV1[];future:FieldWeatherGridPointV1[]};
-export async function readExactFieldWeatherGridV1(location:WeatherLocationV1,apiKey:string,fetcher:typeof fetch=fetch,clock:()=>number=Date.now):Promise<FieldWeatherGridV1>{
+export type OpenMeteoFieldWeatherGridV1={source:'OPEN_METEO_FORECAST_GRID';semantics:'MODEL_GRID_ESTIMATES_NOT_FIELD_OBSERVATIONS';location:WeatherLocationV1;retrieved_at:string;provider_issue_time:null;past:FieldWeatherGridPointV1[];future:FieldWeatherGridPointV1[]};
+export type FieldWeatherGridV1=OpenMeteoFieldWeatherGridV1|MetForecastGridV1;
+export async function readExactFieldWeatherGridV1(location:WeatherLocationV1,apiKey:string,fetcher:typeof fetch=fetch,clock:()=>number=Date.now):Promise<OpenMeteoFieldWeatherGridV1>{
  return requestExactGrid(location,apiKey,fetcher,clock,false);
 }
-async function requestExactGrid(location:WeatherLocationV1,apiKey:string,fetcher:typeof fetch,clock:()=>number,nonCommercial:boolean):Promise<FieldWeatherGridV1>{
+async function requestExactGrid(location:WeatherLocationV1,apiKey:string,fetcher:typeof fetch,clock:()=>number,nonCommercial:boolean):Promise<OpenMeteoFieldWeatherGridV1>{
  const {latitude,longitude}=location;
  if(!Number.isFinite(latitude)||!Number.isFinite(longitude)||Math.abs(latitude)>90||Math.abs(longitude)>180)throw Error('FIELD_WEATHER_EXACT_LOCATION_REQUIRED');
  const h=3600000,t=Math.floor(clock()/h)*h,iso=(ms:number)=>new Date(ms).toISOString();
@@ -255,6 +257,7 @@ async function requestExactGrid(location:WeatherLocationV1,apiKey:string,fetcher
 }
 
 export function validExactFieldWeatherGridV1(w:FieldWeatherGridV1,location:WeatherLocationV1):boolean{
+ if(w?.source==='MET_NORWAY_LOCATION_FORECAST_GRID')return validMetForecastGridV1(w,location);
  const instant=(x:unknown):x is string=>typeof x==='string'&&Number.isFinite(Date.parse(x))&&new Date(Date.parse(x)).toISOString()===x;
  const window=(points:FieldWeatherGridPointV1[])=>Array.isArray(points)&&points.length===24&&points.every((p,i)=>!!p&&instant(p.time_utc)&&Date.parse(p.time_utc)%3600000===0&&Number.isFinite(p.temperature_c)&&Number.isFinite(p.precipitation_mm)&&p.precipitation_mm>=0&&(p.et0_mm===null||Number.isFinite(p.et0_mm)&&p.et0_mm>=0)&&(i===0||Date.parse(p.time_utc)-Date.parse(points[i-1].time_utc)===3600000));
  return !!w&&w.source==='OPEN_METEO_FORECAST_GRID'&&w.semantics==='MODEL_GRID_ESTIMATES_NOT_FIELD_OBSERVATIONS'&&w.provider_issue_time===null&&w.location?.latitude===location.latitude&&w.location?.longitude===location.longitude&&instant(w.retrieved_at)&&window(w.past)&&window(w.future)&&Date.parse(w.future[0].time_utc)-Date.parse(w.past[23].time_utc)===7200000;
@@ -267,9 +270,9 @@ export type FieldWeatherSourceLeaseV1={source_selection_sha256:string;valid_unti
 export function fieldWeatherDisplayDeadlineV1(grid:FieldWeatherGridV1,authorityUntil:number,lease:FieldWeatherSourceLeaseV1|undefined,now=Date.now()):number|null{
  const read=Date.parse(grid.retrieved_at);
  const hour=3600000;
- if(!Number.isFinite(read)||read>now||Math.floor(read/hour)!==Math.floor(now/hour))return null;
+ if(!Number.isFinite(read)||read>now||grid.source==='OPEN_METEO_FORECAST_GRID'&&Math.floor(read/hour)!==Math.floor(now/hour))return null;
  if(lease!==undefined&&(!lease||typeof lease.source_selection_sha256!=='string'||!/^[a-f0-9]{64}$/.test(lease.source_selection_sha256)||typeof lease.valid_until!=='string'||!Number.isFinite(Date.parse(lease.valid_until))))return null;
- const deadline=Math.min(authorityUntil,(Math.floor(read/hour)+1)*hour,lease?Date.parse(lease.valid_until):Infinity);
+ const deadline=Math.min(authorityUntil,grid.source==='MET_NORWAY_LOCATION_FORECAST_GRID'?Date.parse(grid.display_expires_at):(Math.floor(read/hour)+1)*hour,lease?Date.parse(lease.valid_until):Infinity);
  return Number.isFinite(deadline)&&deadline>now?deadline:null;
 }
 
@@ -295,7 +298,7 @@ export function createExactFieldWeatherRefreshV1(binding:FieldWeatherRefreshBind
  let lastNow=-Infinity;
  const now=()=>{const t=clock();if(!Number.isSafeInteger(t)||t<lastNow)throw Error('FIELD_WEATHER_REFRESH_CLOCK_INVALID');lastNow=t;return t;};
  const current=async()=>{await ports.assertCurrent(structuredClone(b));};
- let cache:{value:FieldWeatherGridV1;until:number}|null=null,retryAt=0,inFlight:Promise<FieldWeatherGridV1>|null=null;
+ let cache:{value:OpenMeteoFieldWeatherGridV1;until:number}|null=null,retryAt=0,inFlight:Promise<OpenMeteoFieldWeatherGridV1>|null=null;
  const refresh=async()=>{
   await current();const start=now(),free=ports.nonCommercialTestOnly===true,key=free?'':await ports.loadApiKey();await current();
   const value=await requestExactGrid(location,key,async(input,init)=>{

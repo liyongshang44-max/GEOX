@@ -87,6 +87,35 @@ boundary before using cached data or making any provider request. It never
 provisions credentials, extends an expiry, or transfers another field's
 authorization.
 
+### MET Norway forecast-only source (TEST_ONLY)
+
+The new `MET_NORWAY_LOCATION_FORECAST` source is an alternative, not an
+automatic fallback. The manager host still requires its existing exact
+independent per-field source-use approval using the
+`CURRENT_SAVED_BOUNDARY` selection (primary or additional field). It also
+requires a separate human Owner acceptance of the current
+[MET API Terms of Service](https://docs.api.met.no/doc/TermsOfService.html).
+Only after that acceptance, the Owner may configure `ownerMetWeatherTerms`
+with exactly `terms_url` (the preceding URL), `accepted_by_owner: true` and
+`approval_ref` (the actual acceptance reference), and set the process-local
+`GEOX_MET_WEATHER_CONTACT` to an approved technical contact email. Do not
+infer this contact from the customer or treat a source approval as agreement
+to the terms. The existing `ownerFieldWeather: TEST_ONLY` enablement and
+live land/source rules stay unchanged. No implicit creator or renewal.
+
+The backend identifies the application, rounds only the outgoing query to
+four decimals, honors Expires and Retry-After, and shares one request per
+rounded location/contact at no faster than a three-hour interval. The
+private host cadence file under GEOX-E2E01-LOCAL stores only digested query
+keys and not-before timestamps (no clear coordinate or contact); it retains
+the request guard across restarts. Missing/expired/corrupt data fails closed;
+no silent fallback. Future one-hour values are mapped to their interval end
+times; coarser totals are not split. Past observations and ET0 are absent,
+not inferred. MET Norway and CC BY 4.0 attribution appears in the manager,
+and the same-plan weather reference remains a non-authoritative model
+forecast, not a qualified field observation or scientific forcing. The
+adapter has not requested a live source merely by being configured in code.
+
 ### Independently retained satellite references on additional fields (TEST_ONLY)
 
 The original first-field retained display stays unchanged. An additional

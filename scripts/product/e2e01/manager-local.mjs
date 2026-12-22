@@ -18,6 +18,8 @@ import {readCurrentSoilGridsPublicReferenceV1} from '../../../apps/server/src/se
 import {parseBroPublicSoilReferenceV1,readCurrentBroPublicSoilReferenceV1,BRO_ORIGINAL_HASHES} from '../../../apps/server/src/services/bro_public_soil_reference_v1.ts';
 import {qualifyAcceptedAdapter} from './fdw-adapter-binding.mjs';
 import {resolve,join,dirname} from 'node:path';
+import {homedir} from 'node:os';
+import {createMetRequestCadenceFileV1} from '../../../apps/server/src/services/met_weather_forecast_v1.ts';
 import {createOwnerNativeScienceComposition} from './owner-native-science.mjs';
 import {pathToFileURL} from 'node:url';
 import {createManagerReviewedSowingReaderV1} from '../../../apps/server/src/domain/decision/manager_reviewed_sowing_reader_v1.ts';
@@ -388,7 +390,14 @@ const {reader:managerWeatherReader,assertLandCurrent:assertWeatherLandCurrent}=c
  scope:weatherScope,anchor:weatherField,customer,subject:cfg.subject,readPolicy,
  readRelation:setupReader?()=>setupReader.relation(customer.scope):undefined,
  sourceCurrent:weatherSourceCurrent,readSavedBoundary:readSavedWeatherBoundary,
- loadApiKey:()=>customer?(process.env.GEOX_CUSTOMER_WEATHER_API_KEY??''):(process.env.WEATHER_API_KEY??''),fetcher:fetch
+ loadApiKey:()=>customer?(process.env.GEOX_CUSTOMER_WEATHER_API_KEY??''):(process.env.WEATHER_API_KEY??''),
+ loadMetContact:()=>{
+  // A source grant by itself is not the Provider's human terms acceptance.
+  // Must be separately configured by Owner; no contact guessed from identity.
+  const t=cfg.ownerMetWeatherTerms;
+  must(customer&&t&&Object.keys(t).length===3&&t.terms_url==='https://docs.api.met.no/doc/TermsOfService.html'&&t.accepted_by_owner===true&&typeof t.approval_ref==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(t.approval_ref),'FIELD_WEATHER_MET_TERMS_REQUIRED');
+  return process.env.GEOX_MET_WEATHER_CONTACT??'';
+ },metCadence:createMetRequestCadenceFileV1(join(homedir(),'GEOX-E2E01-LOCAL','met-weather-cadence-v1.json')),fetcher:fetch
 });
 const r2FieldWeather=r2&&(customer||cfg.ownerFieldWeather==='TEST_ONLY')?{boundWeatherGrid:async(b,a)=>{
  const fid=b.field_id;

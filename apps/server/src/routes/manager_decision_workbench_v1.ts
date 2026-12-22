@@ -214,14 +214,15 @@ export function registerManagerDecisionWorkbenchV1(app:FastifyInstance,pool:Pool
        const grid=await read(binding,g);
        if(!("source" in grid)||!validExactFieldWeatherGridV1(grid,location))return null;
        const now=Date.now(),ts=Date.parse(grid.retrieved_at);
-       if(ts>now||Math.floor(ts/3600000)!==Math.floor(now/3600000)||Date.parse(grid.future[0].time_utc)!==(Math.floor(ts/3600000)+2)*3600000)return null;
+       if(ts>now||grid.source==="OPEN_METEO_FORECAST_GRID"&&Math.floor(ts/3600000)!==Math.floor(now/3600000)||Date.parse(grid.future[0].time_utc)!==(Math.floor(ts/3600000)+2)*3600000||grid.source==="MET_NORWAY_LOCATION_FORECAST_GRID"&&!grid.source_lease)return null;
        const next=await geo();
        if(!next||next.grant_source_ref.version!==g.grant_source_ref.version||(await fieldWeatherLocationFromReaderV1(pool,next,field)).binding?.boundary_sha256!==binding.boundary_sha256)return null;
        const deadline=fieldWeatherDisplayDeadlineV1(grid,Math.min(g.valid_until_ms,next.valid_until_ms),grid.source_lease);
        if(deadline===null)return null;
        const season=(await listManagerProgramInputsV1(c,a)).seasons.find(v=>v.season_id===p.payload.season_id&&v.crop===p.payload.crop_code);
        if(!season)return null;
-       const from=grid.future[0].time_utc,until=grid.future[23].time_utc;
+       const future=grid.source==="MET_NORWAY_LOCATION_FORECAST_GRID"?grid.future.filter(pt=>Date.parse(pt.time_utc)-3600000>=now):grid.future;
+       if(!future.length)return null;const from=future[0].time_utc,until=future.at(-1)!.time_utc;
        addCheck(()=>authority.assertCurrent(next,field,"READ_FIELD_GEOMETRY"));
        return {source:grid.source,semantics:grid.semantics,field_id:field,season_id:p.payload.season_id,program_fact_id:p.fact_id,
          boundary_version:binding.updated_ts_ms,boundary_sha256:binding.boundary_sha256,retrieved_at:grid.retrieved_at,

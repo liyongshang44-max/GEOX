@@ -1,11 +1,13 @@
 // Common host composition for an exact, separately admitted field. No
 // provider grants are created by this cache or by background polling.
+import {createMetForecastCacheV1} from '../../../apps/server/src/services/met_weather_forecast_v1.ts';
+import {computeGeometryCentroidV1} from '../../../apps/server/src/services/weather_provider_v1.ts';
 import {digest} from '../../../apps/server/src/domain/field/soil_csv_p2_v1.ts';
 import {createExactFieldWeatherRefreshV1,createLocalFieldWeatherRefreshLoopV1} from '../../../apps/server/src/services/weather_provider_v1.ts';
 import {customerWorkspaceProfile,customerWeatherLandCurrent,customerWeatherSourceForField,customerWorkspaceWeatherSelection} from './contract.mjs';
 const must=(v,c)=>{if(!v)throw Error(c);};
 
-export function createLocalFieldWeatherReaders({scope,anchor,customer,subject,readPolicy,readRelation,sourceCurrent,readSavedBoundary,loadApiKey,fetcher,clock=Date.now}){
+export function createLocalFieldWeatherReaders({scope,anchor,customer,subject,readPolicy,readRelation,sourceCurrent,readSavedBoundary,loadApiKey,loadMetContact=()=>{throw Error('FIELD_WEATHER_MET_CONTACT_REQUIRED');},metCadence,fetcher,clock=Date.now}){
  const assertLandCurrent=async fid=>{
   if(!customer||fid===anchor)return;
   const p=readPolicy(),fresh=customerWorkspaceProfile(p,subject);
@@ -17,22 +19,26 @@ export function createLocalFieldWeatherReaders({scope,anchor,customer,subject,re
   const q=readPolicy(),again=customerWorkspaceProfile(q,subject);
   must(digest(q)===digest(p)&&customerWeatherLandCurrent(q,again,fid,clock()),'FIELD_WEATHER_SOURCE_CHANGED');
  };
- const readers=new Map();
+ const readers=new Map(),metRead=createMetForecastCacheV1(fetcher,clock,metCadence);
  const reader=(b,s,selectionKey)=>{
   const binding={...scope,field_id:b.field_id,geometry:b.geometry,updated_ts_ms:b.updated_ts_ms,boundary_sha256:b.boundary_sha256};
   const key=digest({binding,selectionKey});
   let entry=readers.get(b.field_id);
   if(entry?.key!==key){
-   const instance=createExactFieldWeatherRefreshV1(binding,{
-    nonCommercialTestOnly:!!customer&&s.provider==='OPEN_METEO_FREE_NONCOMMERCIAL'&&s.purpose==='PERSONAL_NONCOMMERCIAL_TEST_ONLY',
-    assertCurrent:async binding=>{
+   const assertCurrent=async binding=>{
      await assertLandCurrent(binding.field_id);
      must(digest(sourceCurrent(binding))===selectionKey,'FIELD_WEATHER_SOURCE_CHANGED');
      const latest=await readSavedBoundary(binding.field_id);
      must(latest&&latest.updated_ts_ms===binding.updated_ts_ms&&latest.boundary_sha256===binding.boundary_sha256&&latest.field_id===binding.field_id,'FIELD_WEATHER_BOUNDARY_CHANGED');
      await assertLandCurrent(binding.field_id);
      must(digest(sourceCurrent(binding))===selectionKey,'FIELD_WEATHER_SOURCE_CHANGED');
-    },loadApiKey,fetcher,clock});
+    };
+   const instance=s.provider==='MET_NORWAY_LOCATION_FORECAST'&&customer
+    ?{read:()=>metRead(computeGeometryCentroidV1(binding.geometry),loadMetContact,()=>assertCurrent(binding))}
+    :createExactFieldWeatherRefreshV1(binding,{
+      nonCommercialTestOnly:!!customer&&s.provider==='OPEN_METEO_FREE_NONCOMMERCIAL'&&s.purpose==='PERSONAL_NONCOMMERCIAL_TEST_ONLY',
+      assertCurrent,loadApiKey,fetcher,clock
+    });
    entry={key,reader:instance};readers.set(b.field_id,entry);
   }
   return entry.reader;
@@ -58,7 +64,7 @@ export function createLocalFieldWeatherRefreshWindows(config,{customer,subject,a
   if(Date.parse(window.validUntil)<=clock())continue;
   loops.push(createLocalFieldWeatherRefreshLoopV1(window,{clock,resolve:async(approvalRef,validUntil)=>{
    const p=readPolicy(),profile=customerWorkspaceProfile(p,subject),source=customerWeatherSourceForField(p,fid);
-   const eligible=x=>['OPEN_METEO_CUSTOMER_GRID','OPEN_METEO_FREE_NONCOMMERCIAL'].includes(x?.provider)&&x.status==='ACTIVE'&&x.approval_ref===approvalRef&&x.valid_until===validUntil;
+   const eligible=x=>['OPEN_METEO_CUSTOMER_GRID','OPEN_METEO_FREE_NONCOMMERCIAL','MET_NORWAY_LOCATION_FORECAST'].includes(x?.provider)&&x.status==='ACTIVE'&&x.approval_ref===approvalRef&&x.valid_until===validUntil;
    if(!eligible(source)||!customerWeatherLandCurrent(p,profile,fid,clock()))return null;
    await host.assertLandCurrent(fid);
    const b=await readSavedBoundary(fid);

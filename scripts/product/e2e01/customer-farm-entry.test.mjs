@@ -351,3 +351,34 @@ test('standalone operating form does not revive a revoked setup-bound route',()=
  t.update(p=>({...p,revision:p.revision+1,r2_independent_farm_setup:{...p.r2_independent_farm_setup,status:'REVOKED'}}));
  assert(!t.route('GET',path));assert(!t.route('POST',path));
 });
+
+test('MET source is a separately approved current-boundary forecast for each authorized manager field',async()=>{
+ const {createLocalFieldWeatherReaders}=await import('./customer-field-weather-readers.mjs');
+ const {digest}=await import('../../../apps/server/src/domain/field/soil_csv_p2_v1.ts');
+ const t=setup(true),profile=customerWorkspaceProfile(t.getPolicy(),subject);
+ const grant=(fid,approval_ref)=>({field_id:fid,approval_ref,status:'ACTIVE',provider:'MET_NORWAY_LOCATION_FORECAST',boundary_mode:'CURRENT_SAVED_BOUNDARY',valid_until:expires});
+ const geometry={type:'Polygon',coordinates:[[[100,30],[100.01,30],[100.01,30.01],[100,30.01],[100,30]]]},updated_ts_ms='100';
+ const binding=fid=>({...profile.scope,field_id:fid,geometry,updated_ts_ms,boundary_sha256:digest({geometry,updated_ts_ms})});
+ const selected=fid=>customerWorkspaceWeatherSelection(t.getPolicy(),subject,binding(fid),()=>now);
+ assert.equal(selected(t.a),null);
+ t.update(p=>({...p,r2_field_weather_source:grant(t.a,'met-a')}));
+ assert.equal(selected(t.a).provider,'MET_NORWAY_LOCATION_FORECAST');assert.equal(selected(t.b),null);
+ assert.throws(()=>customerWorkspaceProfile({...t.getPolicy(),r2_field_weather_source:{...grant(t.a,'met-a'),purpose:'PERSONAL_NONCOMMERCIAL_TEST_ONLY'}},subject),/WEATHER_SOURCE_INVALID/);
+ t.update(p=>({...p,r2_additional_field_weather_sources:[grant(t.b,'met-b')]}));
+ assert(selected(t.b));assert.equal(selected(t.c),null);
+ let calls=0,consent=false;
+ const host=createLocalFieldWeatherReaders({scope:profile.scope,anchor:t.a,customer:profile,subject,readPolicy:t.getPolicy,readRelation:async()=>({value:{second_read:true}}),
+  sourceCurrent:b=>{const s=customerWorkspaceWeatherSelection(t.getPolicy(),subject,b,()=>now);if(!s)throw Error('FIELD_WEATHER_SOURCE_NOT_CURRENT');return s;},readSavedBoundary:async fid=>binding(fid),
+  loadApiKey:()=>assert.fail('MET must not use Open-Meteo key'),loadMetContact:()=>{if(!consent)throw Error('FIELD_WEATHER_MET_TERMS_REQUIRED');return 'fixture@example.invalid';},clock:()=>now,
+  fetcher:async(input,opts)=>{calls++;const u=new URL(input);assert.equal(u.hostname,'api.met.no');assert.equal(new Headers(opts.headers).get('user-agent'),'GEOX/1.0 fixture@example.invalid');
+   const qs=[Number(u.searchParams.get('lon')),Number(u.searchParams.get('lat')),0],h=Math.floor(now/3600000)*3600000;
+   return new Response(JSON.stringify({type:'Feature',geometry:{type:'Point',coordinates:qs},properties:{meta:{updated_at:new Date(h).toISOString(),units:{air_temperature:'celsius',precipitation_amount:'mm'}},timeseries:Array.from({length:27},(_,i)=>({time:new Date(h+i*3600000).toISOString(),data:{instant:{details:{air_temperature:10}},next_1_hours:{details:{precipitation_amount:0}}}}))}}),{headers:{expires:new Date(now+3600000).toUTCString()}});
+  }});
+ const reader=fid=>{const b=binding(fid),s=selected(fid);return host.reader(b,s,digest(s));};
+ const a=reader(t.a),b=reader(t.b);
+ await assert.rejects(a.read(),/MET_TERMS_REQUIRED/);assert.equal(calls,0);
+ consent=true;const x=await a.read();assert.equal(x.source,'MET_NORWAY_LOCATION_FORECAST_GRID');assert.deepEqual(x.past,[]);assert.equal(calls,1);
+ await b.read();assert.equal(calls,1); // same rounded public query, independently authorized source, one shared transport
+ t.update(p=>({...p,r2_additional_field_weather_sources:[{...grant(t.b,'met-b'),status:'REVOKED'}]}));
+ await assert.rejects(b.read(),/FIELD_WEATHER_SOURCE_NOT_CURRENT/);await a.read();assert.equal(calls,1);
+});
