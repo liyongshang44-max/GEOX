@@ -1218,8 +1218,18 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     await tab('计划');
     await page.getByText('目标总产量：1,000 t（经理声明目标，非科学预测）',{exact:true}).waitFor();
     assert.equal(await page.getByLabel('计划计量含水率 %',{exact:true}).inputValue(),'');
-    await tab('科学');await page.getByText('技术追溯与历史资料',{exact:true}).click();
+    // A manager unable to find technical history can reach the existing evidence directly from the saved plan.
+    let basisNavigationWrites=0;const watchBasisNavigation=r=>{if(r.url().startsWith(origin+'/api/v1/manager/')&&r.method()!=='GET')basisNavigationWrites++;};page.on('request',watchBasisNavigation);
+    await page.getByRole('region',{name:'当前计划空间资料',exact:true}).getByRole('button',{name:'查看或更新计划决策依据',exact:true}).click();
+    const visibleBasis=page.getByRole('region',{name:'当前计划决策依据',exact:true});
+    await visibleBasis.getByRole('button',{name:'保存新的决策时点',exact:true}).waitFor({state:'visible'});
+    await page.waitForFunction(()=>document.activeElement?.getAttribute('aria-label')==='当前计划决策依据');
+    await visibleBasis.getByRole('region',{name:'决策时天气参考',exact:true}).waitFor({state:'visible'});
+    assert.equal(await page.getByText('已保存资料编号：'+basis.fact_id,{exact:true}).isVisible(),false);
+    await page.getByText('技术追溯与历史资料',{exact:true}).click();
     await page.getByText('已保存资料编号：'+basis.fact_id,{exact:true}).waitFor();
+    assert.equal(basisNavigationWrites,0);page.off('request',watchBasisNavigation);
+    console.log('PASS PRODUCT_MANAGER_DIRECT_PLAN_BASIS_NAVIGATION_AND_VISIBLE_REFERENCE_NO_WRITE_TEST_ONLY');
     console.log('PASS PRODUCT_W1_BROWSER_SINGLE_CROP_100HA_1000T_UNKNOWN_MOISTURE_RELOGIN_TEST_ONLY');
     if(joint.r2.intake){
      await joint.r2.intake.enable();await tab('资料',false);
