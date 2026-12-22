@@ -294,6 +294,10 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
  const chromium=await import('@playwright/test').then(m=>m.chromium),expect=await import('@playwright/test').then(m=>m.expect);
  browser=await chromium.launch({executablePath:process.env.GEOX_TEST_CHROMIUM??'/usr/bin/chromium',headless:true,args:['--no-sandbox']});
  const browserContext=await browser.newContext({viewport:{width:1440,height:1000},timezoneId:'UTC'});browserContext.setDefaultTimeout(16000);const page=await browserContext.newPage();
+ if(openedConfig)await browserContext.route('**/*',r=>{
+  const origin=new URL(r.request().url()).origin;
+  return origin===address||origin===new URL(issuer).origin?r.continue():r.abort();
+ });
  if(wx){
   if(weatherScenario)await page.clock.setFixedTime(new Date(weatherNow));
   await browserContext.route('**/*',r=>new URL(r.request().url()).origin===address?r.continue():r.abort());
