@@ -1523,8 +1523,9 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
       const captureReq=page.waitForRequest(r=>r.url()===origin+root+'/decision-bases'&&r.method()==='POST');
       const autoBasis=await receive('POST',root+'/decision-bases',()=>generation.getByRole('button',{name:/^(生成|更新)候选生产方案$/}).click());const selection=(await captureReq).postDataJSON().production_evidence;
       assert.ok(selection.seasonal_fact_id);assert.equal(selection.historical[0].season_id,joint.r2.intake.season);assert.equal(autoBasis.basis.manager_production_evidence.selection.seasonal_fact_id,selection.seasonal_fact_id);
-      for(const name of ['播种方案','基肥方案','追肥方案','灌溉方案'])await generation.getByText(name,{exact:true}).waitFor();
-      const sow=generation.locator('article').filter({has:page.getByText('播种方案',{exact:true})});await sow.getByText(/播种密度 未知；计划用种 未知；深度 未知/).waitFor();
+      assert.equal(autoBasis.basis.manager_production_science.result.candidates.length,0);
+      for(const name of ['播种方案','基肥方案','追肥方案','灌溉方案'])await generation.getByText(name+' · 待评价',{exact:true}).waitFor();
+      const sow=generation.locator('article').filter({has:page.getByText('播种方案 · 待评价',{exact:true})});await sow.getByText(/播种密度 未知；计划用种 未知；深度 未知/).waitFor();
       const mp=programPath+'/production-measures';
       await sow.getByRole('button',{name:'确认候选工作草案',exact:true}).click();
       let reviewedPool=null,changedResourceFact=null;
