@@ -23,8 +23,8 @@ export async function startOwnerCustomerInvite({existingConfig,outputDirectory,a
  function invoke(mode){return new Promise((ok)=>{
   const argv=[childScript,mode,config,out,attempt.username,attempt.farmName,expiresAt,approvalRef,actions,...(layout?['--farm-layout',layout]:[])];
   const child=spawn(process.execPath,argv,{env:{...env,...(mode==='--verify-open'?{GEOX_CUSTOMER_TEMP_PASSWORD:''}:{})},stdio:['ignore','pipe','pipe'],windowsHide:true});
-  let out='',err='';const add=(key,b)=>{const s=b.toString('utf8');if(key==='out')out=(out+s).slice(-32768);else err=(err+s).slice(-32768);};child.stdout.on('data',b=>add('out',b));child.stderr.on('data',b=>add('err',b));child.on('error',()=>ok({status:'OWNER_OPEN_COMMAND_UNAVAILABLE'}));child.on('close',code=>{
-   let raw;try{raw=JSON.parse(out.trim()||err.trim());}catch{raw=null;}
+  let stdout='',stderr='';const add=(key,b)=>{const s=b.toString('utf8');if(key==='out')stdout=(stdout+s).slice(-32768);else stderr=(stderr+s).slice(-32768);};child.stdout.on('data',b=>add('out',b));child.stderr.on('data',b=>add('err',b));child.on('error',()=>ok({status:'OWNER_OPEN_COMMAND_UNAVAILABLE'}));child.on('close',code=>{
+   let raw;try{raw=JSON.parse(stdout.trim()||stderr.trim());}catch{raw=null;}
    // Never relay credentials, filesystem paths, response bodies or stack traces.
    const result={status:typeof raw?.status==='string'&&/^[A-Z0-9_]+$/.test(raw.status)?raw.status:'HOLD_READ_BACK_EXISTING_ATTEMPT',exit_code:code,test_only:true,production_hold:true};
    for(const key of ['actual_identity_and_membership_verified','account_enabled','configuration_verified','service_started','database_written'])if(typeof raw?.[key]==='boolean')result[key]=raw[key];
@@ -51,7 +51,7 @@ export async function startOwnerCustomerInvite({existingConfig,outputDirectory,a
    if(Object.keys(body).sort().join(',')!=='confirm,farmName,username'||body.confirm!==true||typeof body.username!=='string'||!/^geox-customer-[a-z0-9][a-z0-9-]{2,48}$/.test(body.username)||typeof body.farmName!=='string'||body.farmName.trim().length<1||body.farmName.length>120)return send(400,{status:'INVALID_OWNER_INVITATION',attempted:false});
    attempt={username:body.username,farmName:body.farmName.trim()};
   }else if(!attempt||Object.keys(body).length)return send(400,{status:'NO_EXACT_OPENING_ATTEMPT',attempted:!!attempt});
-  busy=true;try{const value=await invoke(req.url==='/open'?'--open':'--verify-open');send(value.exit_code===0?200:409,{...value,attempted:true});}finally{busy=false;}
+  busy=true;try{const value=await invoke(req.url==='/open'?'--open':'--verify-open');send(value.exit_code===0?200:409,{...value,attempted:true});}catch{send(409,{status:'HOLD_READ_BACK_EXISTING_ATTEMPT',attempted:true,test_only:true,production_hold:true});}finally{busy=false;}
  });
  await new Promise((ok,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',ok);});
  return {server,url:'http://127.0.0.1:'+server.address().port+'/#'+token};
