@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import fastify from 'fastify';
+import {readFile} from 'node:fs/promises';
+import {join,resolve} from 'node:path';
 import {createManagerAuthorizerV1,type CustomerAdrAdminGrantV1,type VerifiedAssertion} from '../src/auth/manager_authority_v1.js';
 import {registerManagerCustomerAdrSourcesV1} from '../src/routes/manager_customer_adr_sources_v1.js';
 
@@ -31,6 +33,20 @@ const originalHash='sha256:'+createHash('sha256').update(original).digest('hex')
 const receipt={originalHash,byteLength:Buffer.byteLength(original),mediaType:'text/plain' as const,scientificUse:'NOT_GRANTED_BY_INTAKE' as const,internalValue:'KEEP_PRIVATE'};
 let hasBytes=false,writes=0;
 const app=fastify();
+const browserPath=process.env.GEOX_TEST_CHROMIUM;
+if(browserPath){
+ const dist=resolve('apps/web/.local-manager-r2-decide/dist');
+ app.addHook('onRequest',async req=>{
+  if(req.headers.cookie==='adr-browser=isolated'&&req.raw.url?.startsWith('/api/v1/manager/customer-adr-sources/')&&!req.headers.authorization)req.headers.authorization='Bearer fixture-admin';
+ });
+ app.get('/api/session',async(req,reply)=>req.headers.cookie==='adr-browser=isolated'?{authenticated:true,csrf:'isolated'}:reply.code(401).send());
+ app.get('/manager/decisions',async(_req,reply)=>reply.type('text/html').send(await readFile(join(dist,'index.html'))));
+ app.get<{Params:{name:string}}>('/manager-assets/assets/:name',async(req,reply)=>{
+  const name=req.params.name;if(!/^[A-Za-z0-9_.-]+$/.test(name))return reply.code(404).send();
+  return reply.type(name.endsWith('.js')?'application/javascript':name.endsWith('.css')?'text/css':'application/octet-stream').send(await readFile(join(dist,'assets',name)));
+ });
+}
+
 registerManagerCustomerAdrSourcesV1(app,authority,{mode:'TEST_ONLY',resolveGrant,
  async uploadOriginal({assertCurrent,grant,slotId,original_utf8}){
   assert.equal(grant.tenant_id,'tenant-test-a');assert.equal(grant.organization_id,'organization-test-a');assert.equal(slotId,'isolated-slot');assert.equal(original_utf8,original);
@@ -68,5 +84,35 @@ try{
  assert.equal((await app.inject({url:path,headers:admin})).statusCode,403);
  assert.equal(writes,1);
  console.log('PASS TEST_ONLY_CUSTOMER_ADR_ADMIN_AUTHENTICATED_ORIGINAL_UPLOAD_READBACK_NO_SCIENTIFIC_AUTHORITY');
+ if(browserPath){
+  allowRead=true;
+  const origin=await app.listen({host:'127.0.0.1',port:0});
+  const {chromium,expect}=await import('@playwright/test');
+  const browser=await chromium.launch({executablePath:browserPath,headless:true,args:['--no-sandbox']});
+  try{
+   const ctx=await browser.newContext();await ctx.addCookies([{name:'adr-browser',value:'isolated',url:origin}]);
+   await ctx.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
+   const page=await ctx.newPage();await page.clock.install();
+   await page.goto(origin+'/manager/decisions');
+   const panel=page.getByRole('region',{name:'客户农艺资料'});
+   await panel.getByText('客户管理员 · 农艺资料（仅测试）',{exact:true}).click();
+   await panel.getByLabel('资料编号',{exact:true}).fill('isolated-slot');
+   await panel.getByRole('button',{name:'读回元数据',exact:true}).click();
+   await expect(panel.getByText(originalHash,{exact:true})).toBeVisible();
+   allowRead=false;
+   await page.clock.fastForward(11000);
+   await expect(panel.getByText(originalHash,{exact:true})).toHaveCount(0);
+   await expect(panel.getByText('原件读取授权或版本已变化，请重新核对。',{exact:true})).toBeVisible();
+   allowRead=true;
+   await panel.getByRole('button',{name:'读回元数据',exact:true}).click();
+   await expect(panel.getByText(originalHash,{exact:true})).toBeVisible();
+   enabled=false;
+   await page.clock.fastForward(11000);
+   await expect(panel).toHaveCount(0);
+   assert.equal(writes,1);
+   console.log('PASS TEST_ONLY_CUSTOMER_ADR_BROWSER_EXACT_METADATA_AND_ADMISSION_WITHDRAWAL_NO_NEW_WRITE');
+  }finally{await browser.close();}
+ }
+
 }finally{await app.close();}
 
