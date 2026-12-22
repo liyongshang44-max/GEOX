@@ -1556,6 +1556,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
       const geometryNow=await page.evaluate(p=>fetch(p).then(r=>r.json()),root+'/geometry');
       let rain=0,day=plannedDay;
       const forecastResponse=route=>route.fulfill({json:{ok:true,field_id:field,action_authority:false,status:'AVAILABLE',
+       display_valid_until:new Date(Date.now()+60000).toISOString(),
        saved_boundary:{version:String(geometryNow.geometry_updated_ts_ms),sha256:geometryNow.derived_boundary_area.geometry_sha256},
        weather:{source:'OPEN_METEO_FORECAST_GRID',semantics:'MODEL_GRID_ESTIMATES_NOT_FIELD_OBSERVATIONS',retrieved_at:day+'T00:00:00Z',
         future:[{time_utc:day+'T01:00:00Z',temperature_c:12,precipitation_mm:rain}]}}});
