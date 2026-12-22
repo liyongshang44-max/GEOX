@@ -104,7 +104,7 @@ test('TEST_ONLY manager can register exact additional slots, with no inherited w
  registerManagerLandInventoryV1(app,pool,authorizer,profile.farm_name,reg);
  const initialBoundary={isAdditional:fid=>profile.additional_field_ids.includes(fid),isCurrent:g=>customerAdditionalBoundaryGrantCurrent(policy,profile,g,()=>now)};
  registerManagerFieldCommandsV1(app,pool,authorizer,{additionalRegistration:reg,additionalInitialBoundary:initialBoundary});
- registerManagerDecisionWorkbenchV1(app,pool,authorizer,undefined,undefined,undefined,undefined,undefined,undefined,active?a=>customerActiveSeasonIntakeCurrent(policy,profile,a,()=>now):undefined,{
+ registerManagerDecisionWorkbenchV1(app,pool,authorizer,undefined,undefined,undefined,undefined,A,undefined,active?a=>customerActiveSeasonIntakeCurrent(policy,profile,a,()=>now):undefined,{
   field:fid=>profile.additional_field_ids.includes(fid),
   assertWriteCurrent:a=>{
    if(a.grant_source_ref.version!==String(policy.revision)+':'+hash(JSON.stringify(policy)))throw new ManagerAuthorityErrorV1(403,'DRAFT_REVOKED');
@@ -207,12 +207,29 @@ test('TEST_ONLY manager can register exact additional slots, with no inherited w
    await expect(page.getByText(/经理自报生育阶段：TEST_ONLY 已进入开花期/)).toBeVisible();
    assert.equal((await readPlans(C)).programs[0].fact_id,savedPlan.fact_id);
    assert.equal((await readPlans(C)).active_season_intake_available,undefined);
+   const ledger=page.getByRole('region',{name:'生产季内经营记录',exact:true});
+   await expect(ledger.getByText(/当前田块授权不包含经营登记/)).toBeVisible();
+   await expect(ledger.getByRole('button',{name:'登记季内经营',exact:true})).toHaveCount(0);
+   const operating=plans(C)+'/'+savedPlan.payload.program_id+'/operating-records';
+   const operatingRead=await req('GET',operating);
+   assert.equal(operatingRead.statusCode,200,operatingRead.body);
+   assert.equal(operatingRead.json().item.program_fact_id,savedPlan.fact_id);
+   assert.equal(operatingRead.json().item.field_id,C);
+   assert.equal(operatingRead.json().item.current,null);
+   assert.equal((await req('POST',operating,{request_id:'test-write-not-permitted'})).statusCode,403);
+   assert.equal((await req('GET',plans(A)+'/'+savedPlan.payload.program_id+'/operating-records')).statusCode,404);
+   await page.getByRole('button',{name:'返回农场',exact:true}).click();
+   await page.getByRole('navigation',{name:'农场导航'}).getByRole('button',{name:'年度计划',exact:true}).click();
+   const annual=page.getByRole('region',{name:'农场年度经营凭证汇总',exact:true});
+   await expect(annual.getByText(/核对 1 个田块作物季；1 个未见该年明细/)).toBeVisible({timeout:15000});
    // Withdraw just C's field grant. The old plan is not duplicated and
    // the other registered fields can still be read.
    const before=structuredClone(policy);
    policy={...policy,revision:policy.revision+1,r2_additional_field_reads:policy.r2_additional_field_reads.map(x=>x.field_id===C?{...x,status:'REVOKED'}:x)};
    assert.equal((await req('GET',plans(C))).statusCode,403);
+   assert.equal((await req('GET',operating)).statusCode,403);
    assert.equal((await req('GET',plans(A))).statusCode,200);
+   await expect(annual.getByText(/核对 0 个田块作物季/)).toBeVisible({timeout:15000});
    await page.reload();await expect(page.getByRole('region',{name:'田块目录'}).getByRole('button',{name:/TEST_ONLY 自助登记 C/})).toHaveCount(0);
    policy={...before,revision:policy.revision+1};
    assert.equal((await readPlans(C)).programs[0].fact_id,savedPlan.fact_id);

@@ -242,7 +242,10 @@ export function customerWorkspaceSecondaryReadRoute(method,path,fid){
 // Supplemental entries are read-only and cannot use the fixed farm anchor's
 // inventory, source-use, historical or administrative routes.
 export function customerAdditionalFieldReadRoute(method,path,fid){
- return customerWorkspaceSecondaryReadRoute(method,path,fid)&&!/[?&](?:resource_anchor_field_id|history_season_id)=/.test(path);
+ // READ_FIELD_PROGRAM covers this field's own saved operating facts. Keep
+ // operating writes, historical sources and other resource anchors excluded.
+ return method==='GET'&&testFarmOperatingRoute(method,path,fid)||
+  customerWorkspaceSecondaryReadRoute(method,path,fid)&&!/[?&](?:resource_anchor_field_id|history_season_id)=/.test(path);
 }
 const additionalSeedConfirmationRoute=(method,path,fid)=>customerFieldPattern.test(fid)&&['GET','POST'].includes(method)&&
  new RegExp('^'+base+'/'+fid+'/programs/'+id+'/sowing-demand$').test(path);

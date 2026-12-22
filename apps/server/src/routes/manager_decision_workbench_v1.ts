@@ -632,7 +632,11 @@ readProductionEvidence:async(a,p,cutoff,selection,mode)=>{
   if(Object.keys((req.query??{}) as object).length)throw new ProgramHoldV1(400,"QUERY_INVALID");
   return readSeasonOperatingV1(c,a,(req.params as {program_id:string}).program_id);
  }));
- app.post(prefix+"/programs/:program_id/operating-records",{bodyLimit:40000},(req,reply)=>run(req,reply,"WRITE_FIELD_PROGRAM",(c,a,check)=>saveSeasonOperatingV1(c,a,(req.params as {program_id:string}).program_id,req.body,check)));
+ app.post(prefix+"/programs/:program_id/operating-records",{bodyLimit:40000},(req,reply)=>run(req,reply,"WRITE_FIELD_PROGRAM",(c,a,check)=>{
+  // A supplemental draft grant does not authorize operating-entry writes.
+  if(additionalDraft?.field(a.field_id))throw new ManagerAuthorityErrorV1(403,"ADDITIONAL_FIELD_OPERATING_READ_ONLY");
+  return saveSeasonOperatingV1(c,a,(req.params as {program_id:string}).program_id,req.body,check);
+ }));
  }
  app.get(prefix+"/historical-production/:season_id",(req,reply)=>run(req,reply,"READ_HISTORICAL_PRODUCTION",(c,a,current,addCheck)=>readHistoricalProductionV1(c,a,historical(req,a,current,addCheck))));
  app.post(prefix+"/historical-production/:season_id/close",{bodyLimit:2048},(req,reply)=>run(req,reply,"CLOSE_PRODUCTION_SEASON",async(c,a,current,addCheck)=>{
