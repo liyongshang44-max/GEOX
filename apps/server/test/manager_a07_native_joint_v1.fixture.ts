@@ -615,9 +615,21 @@ try{
  if(!t14){
    const activeProgram=(await req('GET',base+'/'+f+'/programs/'+r2Browser.program.payload.program_id)).json().item;
    const exactPlan=base+'/'+f+'/programs/'+activeProgram.payload.program_id+'?view=production-plan&fact_id='+activeProgram.fact_id;
-   // O5 also replays the existing report-bearing work history; keep its own
-   // independent read grant while testing the separate MCFT display grant.
-   assert.equal((await req('GET',exactPlan)).statusCode,403);
+   // A manager still authorized to the plan may read unrelated plan data.
+   // Revoked exact report-bearing source/work stays withheld and the individual
+   // original work reader must still fail closed; do not hide the whole plan.
+   const partial=await req('GET',exactPlan);assert.equal(partial.statusCode,200,partial.body);
+   const restricted=partial.json().item;
+   assert.equal(restricted.fact_id,activeProgram.fact_id);
+   assert.equal(restricted.production_plan.program_fact_id,activeProgram.fact_id);
+   assert.deepEqual(restricted.payload,activeProgram.payload);
+   assert.equal(restricted.production_plan.saved_source_scope_unavailable,true);
+   assert.deepEqual(restricted.production_plan.works,[]);
+   assert.deepEqual(restricted.production_plan.production_measures,[]);
+   assert.equal(JSON.stringify(restricted).includes('r2-browser-work-report'),false);
+   assert.equal(restricted.production_plan.sources.mcft_reference.forecast_points,undefined);
+   assert.equal((await req('GET',base+'/'+f+'/programs/'+activeProgram.payload.program_id+'/soil-work')).statusCode,403);
+   // Restore only the independent soil read grant for the MCFT display probe.
    grants.add('READ_SOIL_DOCUMENT');
    try{
    const absent=await req('GET',exactPlan);assert.equal(absent.statusCode,200,absent.body);
