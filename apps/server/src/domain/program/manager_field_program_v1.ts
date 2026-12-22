@@ -135,6 +135,22 @@ export async function additionalFieldFirstSeasonReadyV1(c:PoolClient,a:ManagerAu
       boundary.type===index.type&&JSON.stringify(boundary.coordinates)===JSON.stringify(index.coordinates);
   }catch{return false;}
 }
+export async function additionalFieldNextSeasonReadyV1(c:PoolClient,a:ManagerAuthorityV1,prior:string){
+ const q=await c.query(`SELECT f.geojson_json,p.polygon_geojson_json FROM public.field_index_v1 f JOIN public.field_polygon_v1 p ON p.tenant_id=f.tenant_id AND p.field_id=f.field_id
+ WHERE f.tenant_id=$1 AND f.project_id=$2 AND f.group_id=$3 AND f.field_id=$4`,scope(a));
+ if(q.rows.length!==1)return null;
+ try{
+  const parse=(v:unknown)=>typeof v==="string"?JSON.parse(v):v;
+  const boundary=parse(q.rows[0].polygon_geojson_json),index=parse(q.rows[0].geojson_json);
+  if(!validManagerPolygonV1(boundary)||!validManagerPolygonV1(index)||boundary.type!==index.type||JSON.stringify(boundary.coordinates)!==JSON.stringify(index.coordinates))return null;
+ }catch{return null;}
+ const rows=(await listManagerProgramInputsV1(c,a));
+ if(!rows.seasons.length||rows.seasons.some(x=>x.status!=="CLOSED"||!x.start_date||!x.end_date||x.start_date>x.end_date))return null;
+ const latest=[...rows.seasons].sort((a,b)=>b.end_date!.localeCompare(a.end_date!));
+ const last=latest[0];
+ if(last.season_id!==prior||latest[1]?.end_date===last.end_date||rows.programs.filter(x=>x.payload.season_id===prior).length!==1)return null;
+ return last.end_date!;
+}
 async function assertAdditionalDraftSeason(c:PoolClient,a:ManagerAuthorityV1,season:string,crop:string,create:boolean){
  const row=await c.query("SELECT crop,status FROM public.field_season_index_v1 WHERE tenant_id=$1 AND field_id=$2 AND season_id=$3 FOR SHARE",[a.tenant_id,a.field_id,season]);
  if(row.rows.length!==1||row.rows[0].crop!==crop||!["ACTIVE","PLANNED"].includes(row.rows[0].status))
@@ -159,7 +175,7 @@ async function append(c:PoolClient,a:ManagerAuthorityV1,p:ProgramFactV1["payload
   if(q.rowCount!==1)throw new ProgramHoldV1(409,"PROGRAM_APPEND_FAILED");
   return {fact_id,occurred_at:now.toISOString(),source:"manager/field-program/v1",payload};
 }
-export async function createManagerProgramV1(c:PoolClient,a:ManagerAuthorityV1,input:z.infer<typeof managerProgramCreateV1>,assertCurrent:()=>void,assertReviewCurrent?:()=>void,assertSeasonCreateCurrent?:()=>void,seasonGrantSource?:ManagerAuthorityV1["grant_source_ref"],assertActiveIntakeCurrent?:()=>void,additionalDraftOnly=false,additionalFirstSeason=false) {
+export async function createManagerProgramV1(c:PoolClient,a:ManagerAuthorityV1,input:z.infer<typeof managerProgramCreateV1>,assertCurrent:()=>void,assertReviewCurrent?:()=>void,assertSeasonCreateCurrent?:()=>void,seasonGrantSource?:ManagerAuthorityV1["grant_source_ref"],assertActiveIntakeCurrent?:()=>void,additionalDraftOnly=false,additionalFirstSeason=false,additionalNextSeason?:string) {
   if(!a.field_id)throw new ProgramHoldV1(404,"NOT_FOUND");
   const b=managerProgramCreateV1.parse(input);
   const intake=b.active_season_intake;
@@ -179,6 +195,10 @@ export async function createManagerProgramV1(c:PoolClient,a:ManagerAuthorityV1,i
     if(b.crop_review_id||(!intake&&(!b.create_planned_season||b.crop_code!=="CORN")))
       throw new ProgramHoldV1(409,"ADDITIONAL_FIELD_FIRST_PLANNED_SEASON_ONLY");
     if(!await additionalFieldFirstSeasonReadyV1(c,a))throw new ProgramHoldV1(409,"ADDITIONAL_FIELD_FIRST_SEASON_REQUIRES_BOUNDARY_AND_EMPTY_FIELD");
+  }else if(additionalNextSeason){
+    if(intake||b.crop_review_id||!b.create_planned_season||b.crop_code!=="CORN"||!b.planned_season_period)throw new ProgramHoldV1(409,"ADDITIONAL_FIELD_NEXT_PLANNED_SEASON_ONLY");
+    const priorEnd=await additionalFieldNextSeasonReadyV1(c,a,additionalNextSeason);
+    if(!priorEnd||b.planned_season_period.start_date<=priorEnd)throw new ProgramHoldV1(409,"ADDITIONAL_FIELD_NEXT_SEASON_REQUIRES_CLOSED_PRIOR");
   }else if(additionalDraftOnly){
     if(createsSeason||b.crop_review_id)throw new ProgramHoldV1(409,"ADDITIONAL_FIELD_OPEN_SEASON_REQUIRED");
     await assertAdditionalDraftSeason(c,a,b.season_id,b.crop_code,true);

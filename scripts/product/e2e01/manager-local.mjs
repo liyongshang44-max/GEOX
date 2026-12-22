@@ -32,7 +32,7 @@ import {createDatabasePool} from '../../../apps/server/src/infra/database.ts';
 import {registerManagerPilotModuleV1} from '../../../apps/server/src/modules/product/registerManagerPilotModuleV1.ts';
 import {independentFarmSetupReaderV1} from '../../../apps/server/src/routes/manager_independent_farm_setup_v1.ts';
 import {managerIndependentFarmSowingBrokerV1} from '../../../apps/server/src/domain/program/manager_independent_farm_sowing_broker_v1.ts';
-import {managerRoute,createBodyAllowed,directory,validatePolicy,field,w123Field,deereField,w123ReferenceEnabled,historicalProductionAllowed,scope,tenant,issuer,hash,customerWorkspaceProfile,customerWorkspaceDirectory,customerWorkspaceLiveRoute,customerHistoricalProductionAllowed,customerWorkspaceCreateBodyAllowed,customerAdditionalRegistrationGrantCurrent,customerAdditionalBoundaryGrantCurrent,customerAdditionalFirstSeasonGrantCurrent,customerAdditionalOperatingWriteCurrent,customerAdditionalMeasureWriteCurrent,customerActiveSeasonIntakeCurrent,customerAdditionalSeedParticipants,customerAdditionalSeedConsumption,customerAdditionalSeedConfirmation,customerWorkspaceWeatherAccess,customerWeatherSourceForField,customerWorkspacePublicEnvironmentSelection,createCustomerProductionScienceReader} from './contract.mjs';
+import {managerRoute,createBodyAllowed,directory,validatePolicy,field,w123Field,deereField,w123ReferenceEnabled,historicalProductionAllowed,scope,tenant,issuer,hash,customerWorkspaceProfile,customerWorkspaceDirectory,customerWorkspaceLiveRoute,customerHistoricalProductionAllowed,customerWorkspaceCreateBodyAllowed,customerAdditionalRegistrationGrantCurrent,customerAdditionalBoundaryGrantCurrent,customerAdditionalFirstSeasonGrantCurrent,customerAdditionalNextSeasonGrantCurrent,customerAdditionalOperatingWriteCurrent,customerAdditionalMeasureWriteCurrent,customerActiveSeasonIntakeCurrent,customerAdditionalSeedParticipants,customerAdditionalSeedConsumption,customerAdditionalSeedConfirmation,customerWorkspaceWeatherAccess,customerWeatherSourceForField,customerWorkspacePublicEnvironmentSelection,createCustomerProductionScienceReader} from './contract.mjs';
 import {evaluatePreseasonSoilAcidityV1} from '../../../apps/server/src/domain/agronomy/preseason-soil-acidity-v1.mjs';
 const must=(v,c)=>{if(!v)throw Error(c)};
 // Only a trusted native TEST_ONLY host can supply these ports. CLI config alone cannot enable them.
@@ -115,6 +115,9 @@ const additionalDraft=customer?.additional_field_ids?.length?{
  assertOperatingWriteCurrent(a){
   if(cfg.writeAdmitted!==true||!customerAdditionalOperatingWriteCurrent(readPolicy(),customer,a))
    throw new ManagerAuthorityErrorV1(403,'ADDITIONAL_FIELD_OPERATING_READ_ONLY');
+ },
+ nextSeasonCurrent(a){
+  return cfg.writeAdmitted===true?customerAdditionalNextSeasonGrantCurrent(readPolicy(),customer,a):null;
  },
  assertFirstSeasonCurrent(a){
   if(cfg.writeAdmitted!==true||!customerAdditionalFirstSeasonGrantCurrent(readPolicy(),customer,a))

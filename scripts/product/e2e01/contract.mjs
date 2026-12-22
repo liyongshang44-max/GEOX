@@ -318,6 +318,17 @@ export function customerAdditionalBoundaryGrantCurrent(p,profile,a,clock=Date.no
 }
 const additionalPlanWriteCurrent=(p,row,now)=>p.field_grants.includes('WRITE_FIELD_PROGRAM')&&
  row?.plan_write?.status==='ACTIVE'&&now<Date.parse(row.plan_write.valid_until);
+const additionalNextSeasonCurrent=(p,row,now)=>additionalPlanWriteCurrent(p,row,now)&&p.field_grants.includes('CREATE_PLANNED_SEASON')&&
+ row?.next_season_write?.status==='ACTIVE'&&now<Date.parse(row.next_season_write.valid_until)&&
+ additionalHistoryCurrent(p,row,now)?.season_id===row.next_season_write.prior_season_id&&additionalHistoryCurrent(p,row,now)?.actions.includes('READ_HISTORICAL_PRODUCTION');
+export function customerAdditionalNextSeasonGrantCurrent(p,profile,a,clock=Date.now){
+ const now=clock(),fresh=customerWorkspaceProfile(p,profile.subject),fid=a?.field_id;
+ if(a?.action!=='CREATE_PLANNED_SEASON'||a.actor_id!=='fdw_'+profile.subject||
+    !Object.entries(profile.scope).every(([k,v])=>a[k]===v)||!profile.additional_field_ids?.includes(fid)||!Number.isFinite(a.valid_until_ms)||a.valid_until_ms<=now||
+    a.grant_source_ref?.version!==String(p.revision)+':'+hash(JSON.stringify(p)))return null;
+ const row=liveAdditionalFieldRows(p,fresh,now).find(x=>x.field_id===fid);
+ return additionalNextSeasonCurrent(p,row,now)&&a.grant_source_ref?.id===row.next_season_write.approval_ref?row.next_season_write.prior_season_id:null;
+}
 const additionalFirstSeasonCurrent=(p,row,now)=>additionalPlanWriteCurrent(p,row,now)&&
  p.field_grants.includes('CREATE_PLANNED_SEASON')&&row?.first_season_write?.status==='ACTIVE'&&now<Date.parse(row.first_season_write.valid_until);
 // The existing active-season opt-in and field program/season grants remain
@@ -703,7 +714,8 @@ export function customerWorkspaceProfile(p,subject){
    const hasResource=x&&Object.hasOwn(x,'resource_access');
    const hasMeasure=x&&Object.hasOwn(x,'measure_write');
    const hasHistory=x&&Object.hasOwn(x,'history_access');
-   if(!exactKeys(x,[...keys,...(hasWrite?['plan_write']:[]),...(hasRegistration?['registration']:[]),...(hasBoundaryWrite?['boundary_write']:[]),...(hasFirstSeason?['first_season_write']:[]),...(hasStockParticipation?['stock_participation']:[]),...(hasWork?['work_access']:[]),...(hasOperating?['operating_write']:[]),...(hasScience?['science_access']:[]),...(hasResource?['resource_access']:[]),...(hasMeasure?['measure_write']:[]),...(hasHistory?['history_access']:[])])||typeof x.field_id!=='string'||!customerFieldPattern.test(x.field_id)||seen.has(x.field_id)||x.farm_id!==f.farm_id||
+   const hasNext=x&&Object.hasOwn(x,'next_season_write');
+   if(!exactKeys(x,[...keys,...(hasWrite?['plan_write']:[]),...(hasRegistration?['registration']:[]),...(hasBoundaryWrite?['boundary_write']:[]),...(hasFirstSeason?['first_season_write']:[]),...(hasStockParticipation?['stock_participation']:[]),...(hasWork?['work_access']:[]),...(hasOperating?['operating_write']:[]),...(hasScience?['science_access']:[]),...(hasResource?['resource_access']:[]),...(hasMeasure?['measure_write']:[]),...(hasHistory?['history_access']:[]),...(hasNext?['next_season_write']:[])])||typeof x.field_id!=='string'||!customerFieldPattern.test(x.field_id)||seen.has(x.field_id)||x.farm_id!==f.farm_id||
       !['ACTIVE','REVOKED'].includes(x.status)||!customerRef(x.approval_ref)||refs.has(x.approval_ref)||!cookExpiry(x.valid_until)||
       Date.parse(x.valid_until)>Math.min(Date.parse(p.expires_at),Date.parse(f.valid_until),Date.parse(g.valid_until)))throw Error('CUSTOMER_ADDITIONAL_FIELD_READ_INVALID');
    seen.add(x.field_id);refs.add(x.approval_ref);
@@ -713,6 +725,13 @@ export function customerWorkspaceProfile(p,subject){
        !customerRef(w.approval_ref)||refs.has(w.approval_ref)||!cookExpiry(w.valid_until)||
        Date.parse(w.valid_until)>Date.parse(x.valid_until))throw Error('CUSTOMER_ADDITIONAL_FIELD_PLAN_WRITE_INVALID');
     refs.add(w.approval_ref);
+   }
+   if(hasNext){
+    const n=x.next_season_write;
+    if(!hasWrite||!hasHistory||!exactKeys(n,['prior_season_id','status','approval_ref','valid_until'])||n.prior_season_id!==x.history_access?.season_id||
+       !['ACTIVE','REVOKED'].includes(n.status)||!customerRef(n.approval_ref)||refs.has(n.approval_ref)||!cookExpiry(n.valid_until)||
+       Date.parse(n.valid_until)>Math.min(Date.parse(x.plan_write.valid_until),Date.parse(x.history_access.expires_at)))throw Error('CUSTOMER_ADDITIONAL_FIELD_NEXT_SEASON_INVALID');
+    refs.add(n.approval_ref);
    }
    if(hasHistory){
     const h=x.history_access;
@@ -806,7 +825,7 @@ export function customerWorkspaceProfile(p,subject){
   if(!fs||!Array.isArray(rows)||!rows.length||rows.length>19)throw Error('CUSTOMER_ADDITIONAL_WEATHER_SOURCE_INVALID');
   const refs=new Set([p.approval_ref,fs.approval_ref,fs.second_access.approval_ref,g?.approval_ref,h?.approval_ref,w?.approval_ref,s2?.approval_ref,incremental?.approval_ref,...envApprovalRefs,
    ...(p.r2_production_science_sources??[]).flatMap(x=>[x.approval_ref,x.sowing_review?.review_ref]),
-   ...(extra??[]).flatMap(x=>[x.approval_ref,x.registration?.approval_ref,x.boundary_write?.approval_ref,x.plan_write?.approval_ref,x.first_season_write?.approval_ref,x.stock_participation?.approval_ref,x.work_access?.approval_ref,x.operating_write?.approval_ref,x.science_access?.approval_ref,x.resource_access?.approval_ref,x.measure_write?.approval_ref,x.history_access?.approval_ref])]);
+   ...(extra??[]).flatMap(x=>[x.approval_ref,x.registration?.approval_ref,x.boundary_write?.approval_ref,x.plan_write?.approval_ref,x.first_season_write?.approval_ref,x.stock_participation?.approval_ref,x.work_access?.approval_ref,x.operating_write?.approval_ref,x.science_access?.approval_ref,x.resource_access?.approval_ref,x.measure_write?.approval_ref,x.history_access?.approval_ref,x.next_season_write?.approval_ref])]);
   const seen=new Set();
   for(const row of rows){
    const target=row?.field_id===second?fs.second_access:(extra??[]).find(x=>x.field_id===row?.field_id);
@@ -829,7 +848,7 @@ export function customerWorkspaceProfile(p,subject){
   const refs=new Set([p.approval_ref,fs.approval_ref,fs.second_access.approval_ref,g?.approval_ref,h?.approval_ref,w?.approval_ref,s2?.approval_ref,incremental?.approval_ref,...envApprovalRefs,
    ...(p.r2_additional_field_weather_sources??[]).map(x=>x.approval_ref),
    ...(p.r2_production_science_sources??[]).flatMap(x=>[x.approval_ref,x.sowing_review?.review_ref]),
-   ...(extra??[]).flatMap(x=>[x.approval_ref,x.registration?.approval_ref,x.boundary_write?.approval_ref,x.plan_write?.approval_ref,x.first_season_write?.approval_ref,x.stock_participation?.approval_ref,x.work_access?.approval_ref,x.operating_write?.approval_ref,x.science_access?.approval_ref,x.resource_access?.approval_ref,x.measure_write?.approval_ref,x.history_access?.approval_ref])]);
+   ...(extra??[]).flatMap(x=>[x.approval_ref,x.registration?.approval_ref,x.boundary_write?.approval_ref,x.plan_write?.approval_ref,x.first_season_write?.approval_ref,x.stock_participation?.approval_ref,x.work_access?.approval_ref,x.operating_write?.approval_ref,x.science_access?.approval_ref,x.resource_access?.approval_ref,x.measure_write?.approval_ref,x.history_access?.approval_ref,x.next_season_write?.approval_ref])]);
   const seen=new Set();
   for(const row of rows){
    const target=row?.field_id===second?fs.second_access:(extra??[]).find(x=>x.field_id===row?.field_id);
@@ -1181,7 +1200,7 @@ export function customerWorkspaceDirectory(readPolicy,profile,fieldExists,clock=
   const extra=d.additional.find(x=>x.field_id===fid);
   if(extra)return clock()<Date.parse(extra.valid_until)&&(action==='READ_FIELD_GEOMETRY'||action==='READ_FIELD_PROGRAM'||
     action==='WRITE_FIELD_PROGRAM'&&profile.additional_plan_write_ids?.includes(fid)&&additionalPlanWriteCurrent(d.p,extra,clock())||
-    action==='CREATE_PLANNED_SEASON'&&profile.additional_first_season_ids?.includes(fid)&&additionalFirstSeasonCurrent(d.p,extra,clock())||
+    action==='CREATE_PLANNED_SEASON'&&(profile.additional_first_season_ids?.includes(fid)&&additionalFirstSeasonCurrent(d.p,extra,clock())||additionalNextSeasonCurrent(d.p,extra,clock()))||
     action==='UPDATE_FIELD'&&profile.additional_boundary_write_ids?.includes(fid)&&additionalBoundaryWriteCurrent(d.p,extra,clock())||
     ['READ_FIELD_WORK_RECORD','WRITE_FIELD_WORK_RECORD'].includes(action)&&profile.additional_work_ids?.includes(fid)&&additionalWorkCurrent(d.p,extra,clock())||
     additionalScienceActions.includes(action)&&profile.additional_science_ids?.includes(fid)&&additionalScienceCurrent(d.p,extra,clock())||
@@ -1208,7 +1227,7 @@ export function customerWorkspaceDirectory(readPolicy,profile,fieldExists,clock=
    if(!h||!h.actions.includes(action))throw Error('CUSTOMER_ADDITIONAL_FIELD_HISTORY_ACCESS_INVALID');
    return {...baseGrant,source_ref:{...d.common.source_ref,id:h.approval_ref},valid_until:new Date(Math.min(Date.parse(baseGrant.valid_until),Date.parse(extra.valid_until),Date.parse(h.expires_at),Date.parse(d.p.r2_farm_scope.valid_until),Date.parse(d.p.r2_independent_farm_setup.valid_until))).toISOString()};
   }
-  if(extra){const write=action==='WRITE_FIELD_PROGRAM'?extra.plan_write:action==='UPDATE_FIELD'?extra.boundary_write:action==='CREATE_PLANNED_SEASON'?extra.first_season_write:['READ_FIELD_WORK_RECORD','WRITE_FIELD_WORK_RECORD'].includes(action)?extra.work_access:additionalScienceActions.includes(action)?extra.science_access:additionalResourceActions.includes(action)?extra.resource_access:null;
+  if(extra){const write=action==='WRITE_FIELD_PROGRAM'?extra.plan_write:action==='UPDATE_FIELD'?extra.boundary_write:action==='CREATE_PLANNED_SEASON'?(additionalNextSeasonCurrent(d.p,extra,clock())?extra.next_season_write:extra.first_season_write):['READ_FIELD_WORK_RECORD','WRITE_FIELD_WORK_RECORD'].includes(action)?extra.work_access:additionalScienceActions.includes(action)?extra.science_access:additionalResourceActions.includes(action)?extra.resource_access:null;
    return {...baseGrant,source_ref:{...d.common.source_ref,id:write?.approval_ref??extra.approval_ref},
     valid_until:new Date(Math.min(Date.parse(baseGrant.valid_until),Date.parse(extra.valid_until),
      Date.parse(d.p.r2_farm_scope.valid_until),Date.parse(d.p.r2_independent_farm_setup.valid_until),write?Date.parse(write.valid_until):Infinity)).toISOString()};}

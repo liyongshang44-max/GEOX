@@ -12,7 +12,7 @@ import {registerManagerLandInventoryV1} from '../src/routes/manager_land_invento
 import {registerManagerFieldWorkRecordsV1} from '../src/routes/manager_field_work_records_v1.ts';
 import {registerManagerProductionInputsV1} from '../src/routes/manager_production_inputs_v1.ts';
 import {digest} from '../src/domain/field/soil_csv_p2_v1.ts';
-import {customerWorkspaceProfile,customerWorkspaceDirectory,customerWorkspaceCreateBodyAllowed,customerAdditionalRegistrationGrantCurrent,customerAdditionalBoundaryGrantCurrent,customerAdditionalFirstSeasonGrantCurrent,customerAdditionalOperatingWriteCurrent,customerAdditionalMeasureWriteCurrent,customerHistoricalProductionAllowed,customerActiveSeasonIntakeCurrent,createCustomerProductionScienceReader,customerAdditionalSeedConfirmation,customerWorkspaceStructuralRoute,customerWorkspaceLiveRoute,issuer,hash} from '../../../scripts/product/e2e01/contract.mjs';
+import {customerWorkspaceProfile,customerWorkspaceDirectory,customerWorkspaceCreateBodyAllowed,customerAdditionalRegistrationGrantCurrent,customerAdditionalBoundaryGrantCurrent,customerAdditionalFirstSeasonGrantCurrent,customerAdditionalNextSeasonGrantCurrent,customerAdditionalOperatingWriteCurrent,customerAdditionalMeasureWriteCurrent,customerHistoricalProductionAllowed,customerActiveSeasonIntakeCurrent,createCustomerProductionScienceReader,customerAdditionalSeedConfirmation,customerWorkspaceStructuralRoute,customerWorkspaceLiveRoute,issuer,hash} from '../../../scripts/product/e2e01/contract.mjs';
 
 const pg=process.env.GEOX_TEST_SOWING_PGLITE_MODULE;
 const browserPath=process.env.GEOX_TEST_ADDITIONAL_FIELD_CHROMIUM;
@@ -23,6 +23,8 @@ const scienceAccess=process.env.GEOX_TEST_ADDITIONAL_FIELD_SCIENCE==='1';
 const resourceAccess=process.env.GEOX_TEST_ADDITIONAL_FIELD_RESOURCES==='1';
 const measureAccess=process.env.GEOX_TEST_ADDITIONAL_FIELD_MEASURES==='1';
 const historyAccess=process.env.GEOX_TEST_ADDITIONAL_FIELD_HISTORY==='1';
+const nextSeasonAccess=process.env.GEOX_TEST_ADDITIONAL_NEXT_SEASON==='1';
+if(nextSeasonAccess&&!historyAccess)throw Error('Next season requires the original closed-season fixture');
 if(historyAccess&&(!measureAccess||!browserPath))throw Error('Additional history requires the full manager browser fixture');
 if(measureAccess&&!resourceAccess)throw Error('Additional measures require resource fixture');
 if(resourceAccess&&!scienceAccess)throw Error('Additional resources require science fixture');
@@ -159,6 +161,7 @@ test('TEST_ONLY manager can register exact additional slots, with no inherited w
    const permit=customerAdditionalSeedConfirmation(policy,profile,a,batch,fixtureClock);
    return permit?{...permit,...batch,stock_ref:{issuer:'urn:fixture:stock',id:'fixture-stock',version:'fixture-stock-v1'}}:null;
   },
+  nextSeasonCurrent:a=>customerAdditionalNextSeasonGrantCurrent(policy,profile,a,fixtureClock),
   assertFirstSeasonCurrent:a=>{
    if(!customerAdditionalFirstSeasonGrantCurrent(policy,profile,a,fixtureClock))throw new ManagerAuthorityErrorV1(403,'FIRST_SEASON_REVOKED');
   }
@@ -197,7 +200,7 @@ test('TEST_ONLY manager can register exact additional slots, with no inherited w
  if(browserPath){
   const host=await app.listen({host:'127.0.0.1',port:0}),{chromium,expect}=await import('@playwright/test');
   browser=await chromium.launch({executablePath:browserPath,headless:true,args:['--no-sandbox']});
-  const page=await browser.newPage();
+  const page=await browser.newPage();page.setDefaultTimeout(15000);
   await page.goto(host+'/manager/decisions');await page.getByRole('link',{name:'经理登录'}).click();
   const form=page.getByRole('region',{name:'登记获准的追加田块'});
   await form.getByLabel('追加田块名称',{exact:true}).fill(intended.name);
@@ -563,6 +566,44 @@ test('TEST_ONLY manager can register exact additional slots, with no inherited w
     assert.equal((await readPlans(C)).programs[0].fact_id,savedPlan.fact_id);
     await expect(annualClosed.getByText('300.65 CNY',{exact:true})).toHaveCount(0,{timeout:15000});
     policy={...old,revision:policy.revision+1};
+    if(nextSeasonAccess){
+     console.log('TEST_ONLY_NEXT_SEASON_APPROVAL_START');
+     assert.equal((await readPlans(C)).additional_next_season_available,undefined);
+     policy={...policy,revision:policy.revision+1,r2_additional_field_reads:policy.r2_additional_field_reads.map(x=>x.field_id===C?{...x,next_season_write:{status:'ACTIVE',approval_ref:'next-c-owner',valid_until:expires,prior_season_id:seasonId}}:x)};
+     assert.equal((await readPlans(C)).additional_next_season_available,true);
+     const overlap=await req('POST',plans(C),{...planBody,request_id:'test-overlapping-next',season_id:'test-overlapping-next',planned_season_period:{start_date:date(44),end_date:date(80)}});
+     assert.equal(overlap.statusCode,409,overlap.body);assert.equal(overlap.json().error,'ADDITIONAL_FIELD_NEXT_SEASON_REQUIRES_CLOSED_PRIOR');
+     assert.equal((await readPlans(C)).seasons.length,1);
+
+     await page.reload();await page.getByRole('region',{name:'田块目录'}).getByRole('button',{name:/TEST_ONLY 自助登记 C/}).click();
+     await page.getByRole('button',{name:'继续此计划',exact:true}).click();
+     await page.getByRole('button',{name:'制定下一季玉米生产计划',exact:true}).click();console.log('TEST_ONLY_NEXT_SEASON_FORM_OPEN');
+     await page.getByLabel('计划开始日期',{exact:true}).fill(date(47));
+     await page.getByLabel('计划结束日期',{exact:true}).fill(date(80));
+     await page.getByLabel('计划名称',{exact:true}).fill('TEST_ONLY 第三田下一季玉米');
+     const posted=page.waitForResponse(r=>r.request().method()==='POST'&&new URL(r.url()).pathname===plans(C));
+     await page.getByRole('button',{name:'保存种植方案',exact:true}).click();
+     const nr=await posted;assert(nr.ok(),await nr.text());const next=(await nr.json()).item;console.log('TEST_ONLY_NEXT_SEASON_PLAN_SAVED');
+     assert.notEqual(next.fact_id,savedPlan.fact_id);assert.notEqual(next.payload.season_id,seasonId);
+     const newView=await readPlans(C);assert.equal(newView.additional_next_season_available,undefined);
+     const duplicateNext=await req('POST',plans(C),{...planBody,request_id:'test-duplicate-next',season_id:'test-duplicate-next',planned_season_period:{start_date:date(81),end_date:date(89)}});
+     assert.equal(duplicateNext.statusCode,409,duplicateNext.body);assert.equal(duplicateNext.json().error,'ADDITIONAL_FIELD_NEXT_SEASON_REQUIRES_CLOSED_PRIOR');
+
+     assert(newView.programs.some(p=>p.fact_id===savedPlan.fact_id));assert(newView.programs.some(p=>p.fact_id===next.fact_id));
+     assert.equal(newView.seasons.find(s=>s.season_id===seasonId).status,'CLOSED');
+     await page.getByRole('navigation',{name:'计划工作台分区'}).getByRole('button',{name:'生产季计划',exact:true}).click();
+     await page.getByLabel('选择参考历史作物季',{exact:true}).selectOption(seasonId);console.log('TEST_ONLY_NEXT_SEASON_PRIOR_SELECTED');
+     await expect(page.getByText(/选定历史季：TEST_ONLY 大豆/)).toBeVisible();
+     const gen=page.getByRole('region',{name:'自动生成生产候选方案',exact:true});
+     const pending=page.waitForResponse(r=>r.request().method()==='POST'&&new URL(r.url()).pathname===base+'/'+C+'/decision-bases');
+     await gen.getByRole('button',{name:/^(生成|更新)候选生产方案$/}).click();
+     const gr=await pending;assert(gr.ok(),await gr.text());
+     const captured=(await gr.json()).item;
+     assert.equal(captured.basis.program_fact_id,next.fact_id);
+     assert(captured.basis.manager_production_evidence.result.historical_records.some(h=>h.fact_id===record.fact_id&&h.season_id===seasonId));
+     assert.equal((await req('GET',historyPath)).json().item.current.fact_id,record.fact_id);
+     console.log('TEST_ONLY_NON_ANCHOR_NEXT_SEASON_WITH_PRIOR_HARVEST_REFERENCE=PASS');
+    }
     t.mock.timers.reset();closedClock=null;await page.clock.setFixedTime(new Date());
     console.log('TEST_ONLY_NON_ANCHOR_MANAGER_CLOSE_AND_HARVEST_SALE_ORIGINAL_PLAN=PASS');
    }
@@ -596,16 +637,16 @@ test('TEST_ONLY manager can register exact additional slots, with no inherited w
  }
  const cPlans=await readPlans(C);
  assert.equal(cPlans.additional_first_season_available,undefined);
- assert.equal(cPlans.programs.length,1);
- assert.equal(cPlans.seasons.length,1);
- assert.equal(cPlans.seasons[0].status,historyAccess?'CLOSED':active?'ACTIVE':'PLANNED');
- assert.equal(cPlans.programs[0].payload.season_id,cPlans.seasons[0].season_id);
+ assert.equal(cPlans.programs.length,nextSeasonAccess?2:1);
+ assert.equal(cPlans.seasons.length,nextSeasonAccess?2:1);
+ const originalSeason=cPlans.seasons.find(s=>s.status===(historyAccess?'CLOSED':active?'ACTIVE':'PLANNED'));
+ const originalPlan=cPlans.programs.find(p=>p.payload.season_id===originalSeason?.season_id);
+ assert(originalSeason&&originalPlan);
  const seasonFact=(await db.query("SELECT record_json FROM facts WHERE record_json->>'type'='field_season_upserted_v1'")).rows[0].record_json;
  assert.equal(seasonFact.payload.grant_source_ref.id,'season-0');
- assert.equal(cPlans.programs[0].payload.revision.grant_source_ref.id,'plan-0');
+ assert.equal(originalPlan.payload.revision.grant_source_ref.id,'plan-0');
  const duplicate=await req('POST',plans(C),{...(active?intakeBody:planBody),request_id:'other-request',season_id:'other-season'});
- assert.equal(duplicate.statusCode,409,duplicate.body);
- assert.equal(duplicate.json().error,'ADDITIONAL_FIELD_FIRST_SEASON_REQUIRES_BOUNDARY_AND_EMPTY_FIELD');
+ if(nextSeasonAccess){assert.equal(duplicate.statusCode,403,duplicate.body);}else{assert.equal(duplicate.statusCode,409,duplicate.body);assert.equal(duplicate.json().error,'ADDITIONAL_FIELD_FIRST_SEASON_REQUIRES_BOUNDARY_AND_EMPTY_FIELD');}
  assert.equal(await registry.hasOtherRegisteredField(profile.scope),true);
  const after=await get();assert.equal(after.fields.find(x=>x.field_id===C).area_ha,7.5);assert.equal(after.additional_registration_field_id,D);
  assert.equal((await req('POST',base,intended)).statusCode,403);
@@ -660,5 +701,5 @@ test('TEST_ONLY manager can register exact additional slots, with no inherited w
  const rollback=await req('POST',plans(D),active?intakeBody:planBody);assert.equal(rollback.statusCode,active?404:403,rollback.body);
  assert.deepEqual((await readPlans(D)).programs,[]);
  assert.deepEqual((await readPlans(D)).seasons,[]);
- assert.equal((await db.query("SELECT count(*)::int AS n FROM facts WHERE record_json->>'type'='field_season_upserted_v1'")).rows[0].n,historyAccess?2:1);
+ assert.equal((await db.query("SELECT count(*)::int AS n FROM facts WHERE record_json->>'type'='field_season_upserted_v1'")).rows[0].n,nextSeasonAccess?3:historyAccess?2:1);
 });
