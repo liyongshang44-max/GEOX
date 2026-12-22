@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import Fastify from 'fastify';
 import {pathToFileURL} from 'node:url';
 import {registerManagerPilotModuleV1} from '../src/modules/product/registerManagerPilotModuleV1.ts';
-import {issuer,hash,customerWorkspaceProfile,customerWorkspaceDirectory,customerAdditionalSeedParticipants,customerWorkspaceLiveRoute,customerWorkspaceStructuralRoute,customerHistoricalProductionAllowed,customerActiveSeasonIntakeCurrent} from '../../../scripts/product/e2e01/contract.mjs';
+import {issuer,hash,customerWorkspaceProfile,customerWorkspaceDirectory,customerAdditionalRegistrationGrantCurrent,customerAdditionalSeedParticipants,customerWorkspaceLiveRoute,customerWorkspaceStructuralRoute,customerHistoricalProductionAllowed,customerActiveSeasonIntakeCurrent} from '../../../scripts/product/e2e01/contract.mjs';
 import {createManagerProgramV1} from '../src/domain/program/manager_field_program_v1.ts';
 import {recordSowingAdoptionV1} from '../src/domain/program/manager_sowing_adoption_v1.ts';
 import {registerManagerIndependentFarmSetupV1,independentFarmSetupReaderV1} from '../src/routes/manager_independent_farm_setup_v1.ts';
@@ -86,6 +86,7 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
  }};
  const openedConfig=openedConfigPath?JSON.parse(await readFile(openedConfigPath,'utf8')):null;
  const openedPolicy=openedConfig?JSON.parse(await readFile(openedConfig.ownerPolicy,'utf8')):null;
+ const openedFarm=!!openedPolicy?.r2_farm_scope;
  const openedReceipt=openedConfig?JSON.parse(await readFile(join(resolve(openedConfigPath,'..'),'OPENING.json'),'utf8')):null;
  const subject=openedConfig?.subject??'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb',expires=openedPolicy?.expires_at??new Date(Date.now()+((continuous||recoveryBin)?30*86400000:3600000)).toISOString();
  const testActions=['READ_FIELD_GEOMETRY','READ_FIELD_PROGRAM','WRITE_FIELD_PROGRAM','CREATE_PLANNED_SEASON'];
@@ -140,12 +141,17 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
  const sessionOf=req=>req.headers.cookie?.split('; ').find(c=>c.startsWith('geox_test='))?.slice('geox_test='.length);
  const hasSession=req=>openid?sessionOf(req)===session&&!!issuedBearer:sessions.has(sessionOf(req));
  const setSession=(rep,value=session)=>rep.header('set-cookie','geox_test='+value+'; Path=/; HttpOnly; SameSite=Strict');
- const config={mode:'TEST_ONLY',workspace_name:name,farm_id:'test-farm',anchor:A,second:B,
+ const config={mode:'TEST_ONLY',workspace_name:name,farm_id:openedFarm?policy.r2_farm_scope.farm_id:'test-farm',anchor:A,second:B,
   resolveAdditionalSeedParticipants(a,batch,purpose){
    return allocationScenario&&(a.actor_id==='fdw_'+roleSubjects.keeper||threeFieldAllocation&&purpose==='PLAN_GAP'&&a.actor_id==='fdw_'+subject)?
     customerAdditionalSeedParticipants(read(),profile,{...a,actor_id:'fdw_'+subject},batch,Date.now,purpose):[];
   },
   async resolveCapability(a,action){
+   if(openedFarm){
+    const scope=policy.r2_independent_farm_setup,relation=policy.r2_farm_scope;
+    if(a.actor_id!=='fdw_'+subject||scope.status!=='ACTIVE'||relation.status!=='ACTIVE'||!scope.actions.includes(action)||Date.now()>=Math.min(Date.parse(scope.valid_until),Date.parse(relation.valid_until)))return null;
+    return {action,actor_id:a.actor_id,tenant_id:a.tenant_id,farm_id:relation.farm_id,anchor:A,second:B,source_ref:{id:scope.approval_ref,issuer:'urn:geox:local-owner:customer-workspace',version:String(policy.revision)+':'+hash(JSON.stringify(policy))},valid_until_ms:Math.min(a.valid_until_ms,Date.parse(scope.valid_until),Date.parse(relation.valid_until))};
+   }
    const role=Object.keys(roleSubjects).find(k=>'fdw_'+roleSubjects[k]===a.actor_id);
    const actions=openid||preparing&&role==='manager'?keeper:role==='admin'?['READ_SETUP','CONFIRM_FARM_DIRECTORY']:role==='keeper'?['READ_SETUP','REGISTER_SHARED_STOCK',...(allocationScenario?['READ_SHARED_SEED_STOCK','MOVE_SHARED_SEED_STOCK']:[])]:threeFieldAllocation&&role==='manager'?['READ_SHARED_SEED_STOCK']:[];
    if(!actions.includes(action))return null;
@@ -178,7 +184,7 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
   if(req.method!=='GET'&&req.headers['x-fdw-csrf']!==csrf)return reply.code(403).send({ok:false});
   req.headers.authorization='Bearer '+(openid?issuedBearer:csrf);
 
-  if(!customerWorkspaceStructuralRoute(req.method,req.raw.url,A,B,true)||!customerWorkspaceLiveRoute(req.method,req.raw.url,profile,read))
+  if(!customerWorkspaceStructuralRoute(req.method,req.raw.url,A,B,true,profile.additional_field_ids,profile.additional_plan_write_ids,profile.additional_boundary_write_ids,profile.additional_work_ids,profile.additional_operating_write_ids,profile.additional_science_ids,profile.additional_resource_ids,profile.additional_measure_write_ids)||!customerWorkspaceLiveRoute(req.method,req.raw.url,profile,read))
    return reply.code(403).send({ok:false,error:'ROUTE_DENIED'});
  });
 
@@ -249,7 +255,8 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
    const own=input.assertion.subject;
    return x&&{...x,subject:own,grants:x.grants.filter(g=>g.field_id===A).map(g=>({...g,subject:own,actor_id:'fdw_'+own,source_ref:{...g.source_ref,id:'fixture-setup-'+own}}))};
   },
-  ...(openedConfig?{}:{independentFarmSetup:config,farmSowing:broker}),
+  ...(openedConfig&&!openedFarm?{}:{independentFarmSetup:config,farmSowing:broker}),
+  ...(openedFarm?{r2AdditionalRegistration:{farmLockFields:[A,B],isAdditional:fid=>profile.additional_registration_ids.includes(fid),isCurrent:g=>customerAdditionalRegistrationGrantCurrent(policy,profile,g)}}:{}),
   ...(wx?{r2FieldWeather:wx.weather}:{}),
   ...(recoveryBin||intakeScience?{r2BasisSources:{select:()=>null,historicalProductionAllowed:(a,season)=>customerHistoricalProductionAllowed(policy,a,season,subject),...(intakeScience?{readProductionScienceInputs:intakeScience}:{})}}:{}),
   ...(scientific?{r2BasisSources:science?{...science.sources,
@@ -351,10 +358,10 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
  if(delayFirstDirectory){
   await expect(page.getByText(/尚未取得独立读取权限/)).toBeVisible();
   await expect(firstBoundary).toHaveCount(0);
+  await page.unrouteAll({behavior:'wait'});
   await page.reload();
   await expect(page.getByText('田块已登记且独立读取权限已核验。')).toBeVisible();
   assert.equal(registrationPosts,1);
-  await page.unroute(fieldRoute,delayDirectory);
   console.log('TEST_ONLY_FIRST_FIELD_RECEIPT_RECONCILES_AFTER_RELOAD_WITHOUT_DUPLICATE_CREATE=PASS');
  }
  await expect(firstBoundary).toBeVisible();
@@ -363,9 +370,9 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
   await expect(rect('田块档案').getByLabel('选择边界文件',{exact:true})).toBeVisible();
   await page.getByRole('navigation',{name:'计划工作台分区'}).getByRole('button',{name:'总览',exact:true}).click();
  }else await open('TEST_ONLY 田块 A');
- if(openedConfig)await expect(setupUI).toHaveCount(0);
+ if(openedConfig&&!openedFarm)await expect(setupUI).toHaveCount(0);
  else await expect(setupUI).toBeVisible({timeout:10000}).catch(async e=>{console.log('BODY',await page.locator('body').innerText());throw e;});
- if(!acceptance){
+ if(!acceptance||openedFarm){
  await setupUI.getByLabel('第二块田名称').fill('TEST_ONLY 田块 B');
  await action('登记第二块田').click();
  await expect(setupUI.getByText(/第二块田：TEST_ONLY 田块 B/)).toBeVisible();
@@ -380,7 +387,7 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
   return p;
  };
  if(!openid)preparing=false;
- const admin=acceptance?null:await rolePage('admin');
+ const admin=acceptance&&!openedFarm?null:await rolePage('admin');
  const keeperPage=acceptance?null:await rolePage('keeper');
  const directory=async(read,write)=>{
   const select=admin.getByLabel('允许经理读取第二块田和计划');
@@ -435,6 +442,25 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
   const persisted=await keeperPage.evaluate(path=>fetch(path).then(r=>r.json()),setupPath);
   assert.deepEqual(persisted.item.stock,{revision:ref,warehouse_id:'GEOX-TEST-W',lot_id:lot,net_available_seeds:seeds,current:true});
  };
+ if(openedFarm){
+  await directory(true,false);
+  const granted=await page.evaluate(async()=>await (await fetch('/api/v1/manager/fields')).json());
+  assert.equal(granted.additional_registration_field_id,profile.additional_registration_ids[0],JSON.stringify(granted));
+  await action('返回农场').click();
+  const third=rect('登记获准的追加田块');
+  await third.getByLabel('追加田块名称',{exact:true}).fill('TEST_ONLY 开户后第三田');
+  await third.getByLabel('追加田块登记面积（ha，可留空）',{exact:true}).fill('7');
+  const ack=page.waitForResponse(r=>r.request().method()==='POST'&&new URL(r.url()).pathname==='/api/v1/manager/fields');
+  await third.getByRole('button',{name:'确认登记追加田块',exact:true}).click();
+  const reply=await ack;assert(reply.ok(),await reply.text());
+  const actual=(await reply.json()).field_id;
+  assert.equal(actual,profile.additional_registration_ids[0]);
+  assert.equal((await query('SELECT COUNT(*)::int n FROM public.field_index_v1 WHERE tenant_id=$1 AND field_id=$2',[profile.scope.tenant_id,actual])).rows[0].n,1);
+  await expect(home.getByRole('button',{name:/TEST_ONLY 开户后第三田/})).toBeVisible();
+  const exited=apiResponse('POST','/auth/logout');await action('退出登录').click();await exited;await browserContext.clearCookies();await page.reload();await login();await expect(home.getByRole('button',{name:/TEST_ONLY 开户后第三田/})).toBeVisible();
+  console.log('TEST_ONLY_ACTUAL_OPENED_IDENTITY_ADDITIONAL_FIELD_CREATED_AND_RELOADED=PASS');
+  await open('TEST_ONLY 田块 A');
+ }
  if(!acceptance){
  await directory(true,true);
  await setStock(amounts.start);
@@ -668,7 +694,7 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
    // Refresh the same plan after withdrawal; no weather is reconstructed
    // and the manager can still record work using the new incomplete Basis.
    const updated=apiResponse('POST','/'+A+'/decision-bases');await generate.click();
-   const rebuilt=(await (await updated).json()).item;
+   const rebuilt=(await (await updated.catch(async e=>{console.log('WEATHER_RECAPTURE_VIEW',await page.locator('body').innerText());throw e;})).json()).item;
    assert.equal(rebuilt.basis.program_fact_id,plan.fact_id);
    assert.equal(rebuilt.basis.weather_reference,undefined);
   }

@@ -968,7 +968,7 @@ function LandSelection({transport}:{transport:ManagerTransport}){
  const firstWriting=React.useRef(false),firstReceipt=React.useRef(firstPending);
  const markFirst=(v:string)=>{firstReceipt.current=v;setFirstPending(v);try{if(v)sessionStorage.setItem(firstKey,v);else sessionStorage.removeItem(firstKey);}catch{/* Never replay automatically. */}};
  const alive=React.useRef(true);
- const load=async()=>{
+ const load=async(preferred="")=>{
   setLands(null);setRegistrationField("");setField("");setError("");setWorkspaceName("");
   try{
    const x=await managerApi(transport).lands();
@@ -976,7 +976,7 @@ function LandSelection({transport}:{transport:ManagerTransport}){
    if(!alive.current)return;
    setWorkspaceName(typeof x.workspace_name==="string"?x.workspace_name:"");
    setRegistrationField(typeof x.additional_registration_field_id==="string"&&id(x.additional_registration_field_id)?x.additional_registration_field_id:"");
-   setLands(x.fields);if(x.fields.length===1)setField(x.fields[0].field_id);
+   setLands(x.fields);if(preferred&&x.fields.some(f=>f.field_id===preferred))setField(preferred);else if(x.fields.length===1)setField(x.fields[0].field_id);
    const pending=firstReceipt.current,first=pending.startsWith("confirmed-first:");
    const match=/^(?:confirmed-first|confirmed):(.+)$/.exec(pending);
    const saved=match&&x.fields.find(f=>f.field_id===match[1]);
@@ -1019,7 +1019,7 @@ function LandSelection({transport}:{transport:ManagerTransport}){
  };
  const selectFarm=(view:typeof farmView)=>setFarmView(view);
  const enter=(next:string,requested?:{panel:FieldPanel;program?:string})=>{if(!lands?.some(f=>f.field_id===next))return;if(activeField&&(next!==activeField||requested)&&!guard.current(next!==activeField||!!requested?.program))return;setField(next);if(next!==activeField){setActiveField(next);setEntry(requested??{panel:"overview"});}else if(requested)setEntry(requested);setInField(true);window.scrollTo(0,0);};
- const returnFarm=()=>{selectFarm("overview");setInField(false);window.scrollTo(0,0);};
+ const returnFarm=()=>{selectFarm("overview");setInField(false);window.scrollTo(0,0);void load(activeField??field);};
  return <div className="r2CustomerApp">{!inField&&<section className="r2FarmShell" aria-label="农场工作区"><header><h1 aria-label="农场工作区">{{overview:"农场总览",fields:"田块",resources:"资源资产",annual:"年度计划"}[farmView]}</h1>{farmView==="overview"&&<button type="button" className="customerButton" onClick={()=>selectFarm("fields")}>选择田块</button>}</header>
  <nav className="gxRail" aria-label="农场导航"><strong><svg viewBox="0 0 36 36" fill="currentColor" aria-hidden="true"><path d="M2 16Q3 3 17 2H34Q21 5 2 16M2 20Q16 10 34 7V13Q14 17 3 27ZM6 30Q17 20 34 17V23Q23 24 13 34ZM20 34Q26 28 34 27L34 34Z"/></svg>GEOX</strong><span>{workspaceName||"农场经理"} · 测试环境</span>{([["overview","农场总览"],["fields","田块"],["resources","资源资产"],["annual","年度计划"]] as const).map(([key,label])=><button type="button" key={key} className="customerButton" aria-pressed={farmView===key} onClick={()=>selectFarm(key)}><svg viewBox="0 0 24 24" aria-hidden="true"><path d={{overview:"M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",fields:"M3 6l6-3 6 3 6-3v15l-6 3-6-3-6 3zM9 3v15M15 6v15",resources:"M3 7l9-5 9 5v10l-9 5-9-5zM3 7l9 5 9-5M12 12v10",annual:"M4 5h16v16H4zM8 3v4M16 3v4M4 10h16M8 15l3 3 5-5"}[key]}/></svg>{label}</button>)}</nav>
  {(farmView==="resources"||farmView==="fields"&&(!lands||lands.length>0))&&<div className="customerFilterRow"><label>已授权土地<select aria-label="已授权土地" value={field} onChange={e=>setField(e.target.value)} disabled={!lands}><option value="">请选择土地</option>{lands?.map(f=><option key={f.field_id} value={f.field_id}>{f.name}</option>)}</select></label>{farmView==="fields"&&<button type="button" className="customerButton" disabled={!field||!lands} onClick={()=>enter(field)}>打开所选田块</button>}<button type="button" className="customerButton" onClick={()=>{if(activeField&&!guard.current(true))return;setActiveField("");void load();}}>重新核验土地清单</button>{error&&<p role="alert">{error}</p>}</div>}

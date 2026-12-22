@@ -60,16 +60,16 @@ function runFixture(t){
  };
  `);
  const expiry=new Date(Date.now()+3600000).toISOString();
- function invoke(flag,mode,{ref='owner-approval-march',time=expiry}={}){
+ function invoke(flag,mode,{ref='owner-approval-march',time=expiry,layout,approved='READ_FIELD_GEOMETRY,READ_FIELD_PROGRAM'}={}){
   writeFileSync(events,'');
-  const r=spawnSync(process.execPath,['--import',mock,script,flag,original,out,username,farm,time,ref,'READ_FIELD_GEOMETRY,READ_FIELD_PROGRAM'],{encoding:'utf8',
+  const r=spawnSync(process.execPath,['--import',mock,script,flag,original,out,username,farm,time,ref,approved,...(layout?['--farm-layout',layout]:[])],{encoding:'utf8',
    env:{...process.env,OPEN_TEST_MODE:mode,OPEN_TEST_EVENTS:events,OPEN_TEST_RECEIPT:receipt,GEOX_FDW_ADMIN_USERNAME:'fixture-admin',GEOX_FDW_ADMIN_PASSWORD:'fixture-admin-password',GEOX_CUSTOMER_TEMP_PASSWORD:flag==='--open'?'fixture-temporary-pass':''}});
   assert.equal(r.error,undefined);
   return {status:r.status,stdout:r.stdout,stderr:r.stderr,events:readFileSync(events,'utf8').trim().split('\n').filter(Boolean)};
  }
  const snapshot=()=>Object.fromEntries(readdirSync(out).sort().map(x=>[x,readFileSync(join(out,x),'utf8')]));
  const open=()=>{const r=invoke('--open','open');assert.equal(r.status,0,r.stderr);assert.equal(JSON.parse(r.stdout).status,'ACCOUNT_AND_MEMBERSHIP_OPENED_CONFIG_PREPARED');};
- return {out,invoke,snapshot,open,policy,receipt};
+ return {dir,expiry,out,invoke,snapshot,open,policy,receipt};
 }
 test('opens arbitrary named TEST_ONLY workspace, then checks without writes or temporary password',t=>{
  const f=runFixture(t);f.open();const before=f.snapshot();
@@ -142,4 +142,31 @@ test('lost membership response reconciles an existing link but leaves partial op
  assert.equal(result.configuration_verified,false);
  assert.deepEqual(r.events,[reads[0],reads[1],reads[3],reads[2]]);
  assert.deepEqual(f.snapshot(),before);
+});
+
+test('opening binds explicitly approved farm slots to new identity without copying existing field or source',t=>{
+ const f=runFixture(t),layout=join(f.dir,'approved-layout.json'),expires=f.expiry,ref=(approval_ref)=>({status:'ACTIVE',approval_ref,valid_until:expires});
+ const approved='READ_FIELD_GEOMETRY,READ_FIELD_PROGRAM,WRITE_FIELD_PROGRAM,UPDATE_FIELD,CREATE_PLANNED_SEASON,READ_FIELD_WORK_RECORD,WRITE_FIELD_WORK_RECORD';
+ const template={r2_farm_scope:{farm_id:'farm-new',revision:1,status:'ACTIVE',approval_ref:'new-farm',valid_until:expires,field_ids:['PRIMARY','SECONDARY'],second_access:{...ref('read-second'),actions:['READ_FIELD_GEOMETRY','READ_FIELD_PROGRAM']}},r2_independent_farm_setup:{mode:'TEST_ONLY',...ref('farm-setup'),actions:['READ_SETUP','CONFIRM_FARM_DIRECTORY']},r2_additional_field_reads:[{field_id:'FIELD_3',farm_id:'farm-new',...ref('read-third'),registration:ref('create-third'),boundary_write:ref('boundary-third'),plan_write:ref('plan-third'),first_season_write:ref('season-third'),work_access:ref('work-third')},{field_id:'FIELD_4',farm_id:'farm-new',...ref('read-fourth')}]};
+ writeFileSync(layout,JSON.stringify(template));
+ const opened=f.invoke('--open','open',{layout,approved});assert.equal(opened.status,0,opened.stderr);
+ const result=JSON.parse(opened.stdout),p=JSON.parse(f.snapshot()['owner-land-grants.json']);
+ assert.equal(result.status,'ACCOUNT_AND_MEMBERSHIP_OPENED_CONFIG_PREPARED');
+ assert.equal(p.subject,subject);assert.equal(p.r2_farm_scope.field_ids[0],result.field_id);
+ assert(p.r2_farm_scope.field_ids.every(x=>/^field_customer_[a-f0-9]{32}$/.test(x)));
+ assert.equal(p.r2_additional_field_reads.length,2);assert.equal(new Set([...p.r2_farm_scope.field_ids,...p.r2_additional_field_reads.map(x=>x.field_id)]).size,4);
+ assert.equal(result.configured_registration_slots.length,1);assert.equal(result.configured_registration_slots[0],p.r2_additional_field_reads[0].field_id);
+ assert.equal(p.r2_additional_field_reads[1].plan_write,undefined);assert.equal(p.r2_additional_field_reads[0].resource_access,undefined);
+ assert.equal(p.r2_production_science_sources,undefined);assert.equal(p.r2_historical_production,undefined);
+ const before=f.snapshot(),checked=f.invoke('--verify-open','enabled',{layout,approved});
+ assert.equal(checked.status,0,checked.stderr);assert.deepEqual(checked.events,reads);assert.deepEqual(f.snapshot(),before);
+ writeFileSync(layout,JSON.stringify({...template,r2_additional_field_reads:[{...template.r2_additional_field_reads[0],approval_ref:'different'}]}));
+ const changed=f.invoke('--verify-open','enabled',{layout,approved});assert.equal(changed.status,1);assert.match(changed.stderr,/CUSTOMER_PREPARED_ATTEMPT_REQUIRED/);assert.deepEqual(f.snapshot(),before);
+});
+test('opening rejects an unapproved new source, history or unsupported symbolic scope before contacting Keycloak',t=>{
+ const f=runFixture(t),layout=join(f.dir,'invalid-layout.json'),expires=f.expiry;
+ const template={r2_farm_scope:{farm_id:'farm-new',revision:1,status:'ACTIVE',approval_ref:'new-farm',valid_until:expires,field_ids:['PRIMARY','SECONDARY'],second_access:{status:'ACTIVE',approval_ref:'second',valid_until:expires,actions:['READ_FIELD_GEOMETRY','READ_FIELD_PROGRAM']}},r2_independent_farm_setup:{mode:'TEST_ONLY',status:'ACTIVE',approval_ref:'setup',valid_until:expires,actions:['CONFIRM_FARM_DIRECTORY']},r2_additional_field_reads:[{field_id:'FIELD_3',farm_id:'farm-new',status:'ACTIVE',approval_ref:'read-third',valid_until:expires}]};
+ for(const bad of [{...template,r2_additional_field_reads:[{...template.r2_additional_field_reads[0],history_access:{}}]},{...template,r2_additional_field_reads:[{...template.r2_additional_field_reads[0],field_id:'PRIMARY'}]},{...template,r2_independent_farm_setup:{...template.r2_independent_farm_setup,actions:['CONFIRM_FARM_DIRECTORY','REGISTER_SHARED_STOCK']}},{...template,r2_additional_field_reads:[{...template.r2_additional_field_reads[0],soil_access:{status:'ACTIVE',approval_ref:'test-soil',valid_until:expires}}]}]){
+  writeFileSync(layout,JSON.stringify(bad));const r=f.invoke('--open','open',{layout});assert.equal(r.status,1,r.stderr);assert.deepEqual(r.events,[]);assert.match(r.stderr,/CUSTOMER_FARM_LAYOUT_SCOPE_INVALID/);
+ }
 });

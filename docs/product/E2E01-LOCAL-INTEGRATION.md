@@ -37,6 +37,22 @@ credentials. The customer temporary password is not needed for readback.
 Readback does not create/change a user, start services, write the product
 database or establish that a customer can log in and complete farm work.
 
+For an independently approved multi-field opening, the same opening command
+can accept `--farm-layout owner-approved-layout.json`. Supply the existing
+`r2_farm_scope`, `r2_independent_farm_setup`, and
+`r2_additional_field_reads` policy sections with all approvals and expiry
+bounds explicitly populated. The two initial field IDs must be symbolic
+`PRIMARY` and `SECONDARY`; additional slots use distinct `FIELD_3` through
+`FIELD_20`. After the new Keycloak subject is known, only these placeholders
+are bound to the customer's deterministic field IDs. The opening journal
+pins the exact layout bytes; `--verify-open` must use the same layout.
+This is controlled TEST_ONLY opening, not public sign-up: it registers no
+land or season, issues no third-party source or warehouse permissions,
+creates no scientific qualification, and starts no service. The manager
+must subsequently save actual field registration through the authorized
+product controls. No layout is inferred from field creation.
+
+
 ### Check the built manager entry before starting services (TEST_ONLY)
 
 From the GEOX checkout root, after building the R2 manager UI, run
@@ -118,6 +134,12 @@ completion, PKCE/userinfo, a fresh browser login and ordinary manager
 operations using the exact opened subject's TEST_ONLY policy. It does not
 substitute for the protected FDW native gateway or full-stack acceptance,
 modify any Owner environment, or establish production authorization.
+
+Set `GEOX_TEST_ONLY_NATIVE_FARM_OPENING=1` on the same disposable runner to
+exercise an explicitly approved multi-field layout, real identity login,
+the existing farm directory workflow and ordinary additional-field
+registration. No real customer or provider is contacted.
+
 
 ### Additional-field passive work and operating declarations (TEST_ONLY)
 

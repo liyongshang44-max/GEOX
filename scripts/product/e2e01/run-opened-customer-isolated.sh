@@ -47,8 +47,17 @@ echo ISOLATED_KEYCLOAK_NATIVE_TLS_READY
 export NODE_EXTRA_CA_CERTS="$d/tls.crt" NODE_OPTIONS="--import=$d/dns.mjs" GEOX_FDW_ADMIN_USERNAME=integration-admin GEOX_FDW_ADMIN_PASSWORD="$(read_secret admin)" GEOX_CUSTOMER_TEMP_PASSWORD="$(read_secret temporary)"
 expiry=$(node -e 'console.log(new Date(Date.now()+3600000).toISOString())')
 actions=READ_FIELD_GEOMETRY,READ_FIELD_PROGRAM,WRITE_FIELD_PROGRAM,CREATE_PLANNED_SEASON,READ_DECISION_BASIS,CAPTURE_DECISION_BASIS,READ_PRODUCTION_INPUTS,WRITE_PRODUCTION_INPUTS,UPDATE_FIELD,READ_FIELD_WORK_RECORD,WRITE_FIELD_WORK_RECORD
-node scripts/product/e2e01/prepare-customer-workspace.mjs --open "$d/existing-config.json" "$d/customer" geox-customer-d2-intake 'TEST_ONLY 已开户独立农场' "$expiry" test-only-opening "$actions" >"$d/opening-result.json"
+layoutArgs=()
+if [[ "${GEOX_TEST_ONLY_NATIVE_FARM_OPENING:-}" == 1 ]]; then
+ node --input-type=module - "$d" "$expiry" <<'JS'
+import {writeFileSync} from 'node:fs';import {join} from 'node:path';
+const [d,expires]=process.argv.slice(2),ref=approval_ref=>({status:'ACTIVE',approval_ref,valid_until:expires});
+writeFileSync(join(d,'farm-layout.json'),JSON.stringify({r2_farm_scope:{farm_id:'opened-fixture-farm',revision:1,...ref('farm-scope'),field_ids:['PRIMARY','SECONDARY'],second_access:{...ref('second-read'),actions:['READ_FIELD_GEOMETRY','READ_FIELD_PROGRAM']}},r2_independent_farm_setup:{mode:'TEST_ONLY',...ref('farm-setup'),actions:['READ_SETUP','CONFIRM_FARM_DIRECTORY']},r2_additional_field_reads:[{field_id:'FIELD_3',farm_id:'opened-fixture-farm',...ref('third-read'),registration:ref('third-register'),boundary_write:ref('third-boundary'),plan_write:ref('third-plan'),first_season_write:ref('third-season')}]}),{mode:0o600});
+JS
+ layoutArgs=(--farm-layout "$d/farm-layout.json")
+fi
+node scripts/product/e2e01/prepare-customer-workspace.mjs --open "$d/existing-config.json" "$d/customer" geox-customer-d2-intake 'TEST_ONLY 已开户独立农场' "$expiry" test-only-opening "$actions" "${layoutArgs[@]}" >"$d/opening-result.json"
 node -e 'const x=require(process.argv[1]); console.log(JSON.stringify({status:x.status,verified:x.actual_identity_and_membership_verified,service_started:x.service_started,database_written:x.database_written}))' "$d/opening-result.json"
-node scripts/product/e2e01/prepare-customer-workspace.mjs --verify-open "$d/existing-config.json" "$d/customer" geox-customer-d2-intake 'TEST_ONLY 已开户独立农场' "$expiry" test-only-opening "$actions"
+node scripts/product/e2e01/prepare-customer-workspace.mjs --verify-open "$d/existing-config.json" "$d/customer" geox-customer-d2-intake 'TEST_ONLY 已开户独立农场' "$expiry" test-only-opening "$actions" "${layoutArgs[@]}"
 c=$(cd "$tools" && node --input-type=module -e "import c from '@sparticuz/chromium'; console.log(await c.executablePath())")
 HOME="$d/browser-home" GEOX_TEST_SOWING_PGLITE_MODULE="$tools/node_modules/@electric-sql/pglite/dist/index.js" GEOX_TEST_CHROMIUM="$c" GEOX_TEST_FARM_ACCEPTANCE=midseason-intake GEOX_TEST_FARM_OUTPUT="$d/output" GEOX_TEST_OIDC_URL=https://auth.fdw.localhost:18443/realms/fdw-local GEOX_TEST_OIDC_MODULE="$tools/oidc-fixture/node_modules/openid-client/build/index.js" GEOX_TEST_OIDC_PASSWORD="$(read_secret permanent)" GEOX_TEST_OIDC_TEMP_PASSWORD="$(read_secret temporary)" GEOX_TEST_OPENED_CUSTOMER_CONFIG="$d/customer/config.json" node --import tsx --test apps/server/test/manager_independent_farm_product_browser_v1.test.mjs
