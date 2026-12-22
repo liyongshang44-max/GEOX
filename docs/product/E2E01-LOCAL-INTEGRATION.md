@@ -138,3 +138,13 @@ shape. Neither is inferred from a draft or registration grant.
 
 No new real customer access, credential, default permission, dispatch,
 source authorization, or release condition is created by this support.
+
+A separately approved additional-field `science_access` uses the same
+status, approval-reference and expiry shape. It admits the existing
+READ/WRITE_PRODUCTION_INPUTS and READ/CAPTURE_DECISION_BASIS actions only
+when all four base customer actions are already granted. The workbench
+continues to bind inputs to the same exact field, season and plan version.
+An approved private scientific original still requires its own
+`r2_production_science_sources` entry with the same field, season,
+boundary and original SHA-256; a plan or science-access approval alone
+never grants source use. No anchor source permission is inherited.

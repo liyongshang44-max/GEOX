@@ -107,6 +107,9 @@ test('gateway derivation preserves literal replacement bytes and imports actual 
  const threeOperating=deriveGateway(source,{},'file:///contract.mjs',true,false,primary,secondary,true,null,[third],[third],[],[third],[third]);
  assert(threeOperating.includes('customerWorkspaceStructuralRoute(method,req.url,'+JSON.stringify(primary)+','+JSON.stringify(secondary)+',true,'+JSON.stringify([third])+','+JSON.stringify([third])+',[],'+JSON.stringify([third])+','+JSON.stringify([third])+')'));
  assert.throws(()=>deriveGateway(source,{},'file:///contract.mjs',true,false,primary,secondary,true,null,[third],[],[],[],[third]),/ADDITIONAL_GATEWAY_OPERATING_SCOPE_INVALID/);
+ const threeScience=deriveGateway(source,{},'file:///contract.mjs',true,false,primary,secondary,true,null,[third],[],[],[],[],[third]);
+ assert(threeScience.includes('customerWorkspaceStructuralRoute(method,req.url,'+JSON.stringify(primary)+','+JSON.stringify(secondary)+',true,'+JSON.stringify([third])+',[],[],[],[],'+JSON.stringify([third])+')'));
+ assert.throws(()=>deriveGateway(source,{},'file:///contract.mjs',true,false,primary,secondary,true,null,[third],[],[],[],[],[secondary]),/ADDITIONAL_GATEWAY_SCIENCE_SCOPE_INVALID/);
  assert.throws(()=>deriveGateway(source,{},'file:///contract.mjs',true,false,primary,secondary,false,null,[third]),/ADDITIONAL_GATEWAY_SCOPE_INVALID/);
  assert.throws(()=>deriveGateway(source,{},'file:///contract.mjs',true,false,primary,secondary,true,null,[primary]),/ADDITIONAL_GATEWAY_SCOPE_INVALID/);
  assert.throws(()=>deriveGateway(source,{},'file:///contract.mjs',true,false,primary,primary),/SECONDARY_GATEWAY_SCOPE_INVALID/);
@@ -835,4 +838,35 @@ test('independent operating summary uses only the explicit, live customer season
  assert.equal(await get(),null);
  assert.equal(customerHistoricalProductionAllowed(p,grant,'season-a',subject),false);
  assert.equal(customerWorkspaceLiveRoute('GET',path+'/operating-summary',profile,()=>p),false);
+});
+
+test('additional field science action and source-use decision stay independent, exact and revocable',async()=>{
+ const subject='bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb',now=Date.parse('2026-12-22T04:00:00Z'),expires_at='2026-12-22T05:00:00Z';
+ const base={schema:'geox.local-owner-customer-workspace.v1',decision:'AUTHORIZE_INDEPENDENT_CUSTOMER_TEST_ONLY',subject,farm_name:'TEST_ONLY independent science',revision:1,status:'ACTIVE',create_status:'ACTIVE',approval_ref:'owner-base',expires_at,
+  field_grants:['READ_FIELD_GEOMETRY','READ_FIELD_PROGRAM','READ_PRODUCTION_INPUTS','WRITE_PRODUCTION_INPUTS','READ_DECISION_BASIS','CAPTURE_DECISION_BASIS']};
+ const initial=customerWorkspaceProfile(base,subject),primary=initial.field_id,secondary='field_customer_'+sourceHash('geox.customer.secondary.v1|'+primary.slice('field_customer_'.length)).slice(0,32),third='field_customer_'+'c'.repeat(32);
+ const row={field_id:third,farm_id:'farm-science',status:'ACTIVE',approval_ref:'owner-third-read',valid_until:expires_at,science_access:{status:'ACTIVE',approval_ref:'owner-third-science',valid_until:expires_at}};
+ let policy={...base,r2_farm_scope:{farm_id:'farm-science',revision:1,status:'ACTIVE',approval_ref:'owner-farm',valid_until:expires_at,field_ids:[primary,secondary],second_access:{status:'ACTIVE',actions:['READ_FIELD_GEOMETRY','READ_FIELD_PROGRAM'],approval_ref:'owner-second',valid_until:expires_at}},
+  r2_independent_farm_setup:{mode:'TEST_ONLY',status:'ACTIVE',approval_ref:'owner-setup',valid_until:expires_at,actions:['CONFIRM_FARM_DIRECTORY']},r2_additional_field_reads:[row]};
+ const s={...initial.scope,field_id:third},season_id='season-third',program={fact_id:'third-plan',payload:{...s,season_id,crop_code:'SOYBEAN'}};
+ const evidence={scope:s,program_fact_id:program.fact_id,season_id,decision_cutoff:new Date(now).toISOString()};
+ const actor={...s,actor_id:'fdw_'+subject,mapping_version:'fdw-local-mapping-v1',valid_until_ms:now+15000,action:'CAPTURE_DECISION_BASIS'};
+ const boundary={...s,boundary_sha256:'a'.repeat(64),boundary_version:'1',region_hint:null};
+ const raw={scope:s,season_id,fact_id:'third-soil-ref',issued_at:new Date(now).toISOString()};
+ const soil={...raw,content_sha256:digest(raw)},inputs={nitrogen:{soil}};
+ const bytes=Buffer.from(JSON.stringify({scope:s,season_id,boundary_sha256:boundary.boundary_sha256,boundary_version:'1',inputs,selection:[{role:'nitrogen.soil',ref:soil.fact_id,sha256:soil.content_sha256}]}));
+ const source={status:'ACTIVE',mode:'CURRENT',field_id:third,season_id,boundary_sha256:boundary.boundary_sha256,boundary_version:'1',source_sha256:sourceHash(bytes),approval_ref:'third-original-use',valid_until:expires_at};
+ let reads=0;const reader=createCustomerProductionScienceReader({siteFromWorkbench:true,readPolicy:()=>policy,subject,clock:()=>now,readBoundary:async()=>boundary,readBundle:sha=>{reads++;assert.equal(sha,source.source_sha256);return bytes;},assertAuthority:()=>{}});
+ assert.equal(await reader(actor,program,evidence,null,'CAPTURE'),null);assert.equal(reads,0);
+ const approved={...policy,r2_production_science_sources:[source]};
+ assert.throws(()=>customerWorkspaceProfile({...approved,r2_additional_field_reads:[{...row,science_access:undefined}]},subject),/CUSTOMER_/);
+ policy=approved;const got=await reader(actor,program,evidence,null,'CAPTURE');
+ assert.equal(got.selection[0].ref,'sha256:'+source.source_sha256);assert.deepEqual(got.inputs,inputs);
+ assert.deepEqual((await reader({...actor,action:'READ_DECISION_BASIS'},program,evidence,null,'REPLAY',got.selection)).selection,got.selection);
+ // No anchor or other field can consume third's original. A mismatched
+ // authority is rejected before the file read.
+ const before=reads;await assert.rejects(reader({...actor,field_id:primary},program,evidence,null,'CURRENT'),/SOURCE_NOT_CURRENT/);assert.equal(reads,before);
+ policy={...approved,r2_production_science_sources:[{...source,status:'REVOKED'}]};
+ assert.throws(()=>got.assertCurrent(),/SOURCE_NOT_CURRENT/);
+ assert.equal(await reader({...actor,action:'READ_DECISION_BASIS'},program,evidence,null,'REPLAY',got.selection),null);
 });

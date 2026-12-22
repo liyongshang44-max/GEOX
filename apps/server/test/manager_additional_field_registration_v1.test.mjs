@@ -10,13 +10,17 @@ import {registerManagerDecisionWorkbenchV1} from '../src/routes/manager_decision
 import {independentFarmSetupReaderV1} from '../src/routes/manager_independent_farm_setup_v1.ts';
 import {registerManagerLandInventoryV1} from '../src/routes/manager_land_inventory_v1.ts';
 import {registerManagerFieldWorkRecordsV1} from '../src/routes/manager_field_work_records_v1.ts';
-import {customerWorkspaceProfile,customerWorkspaceDirectory,customerWorkspaceCreateBodyAllowed,customerAdditionalRegistrationGrantCurrent,customerAdditionalBoundaryGrantCurrent,customerAdditionalFirstSeasonGrantCurrent,customerAdditionalOperatingWriteCurrent,customerActiveSeasonIntakeCurrent,customerAdditionalSeedConfirmation,customerWorkspaceStructuralRoute,customerWorkspaceLiveRoute,issuer,hash} from '../../../scripts/product/e2e01/contract.mjs';
+import {registerManagerProductionInputsV1} from '../src/routes/manager_production_inputs_v1.ts';
+import {digest} from '../src/domain/field/soil_csv_p2_v1.ts';
+import {customerWorkspaceProfile,customerWorkspaceDirectory,customerWorkspaceCreateBodyAllowed,customerAdditionalRegistrationGrantCurrent,customerAdditionalBoundaryGrantCurrent,customerAdditionalFirstSeasonGrantCurrent,customerAdditionalOperatingWriteCurrent,customerActiveSeasonIntakeCurrent,createCustomerProductionScienceReader,customerAdditionalSeedConfirmation,customerWorkspaceStructuralRoute,customerWorkspaceLiveRoute,issuer,hash} from '../../../scripts/product/e2e01/contract.mjs';
 
 const pg=process.env.GEOX_TEST_SOWING_PGLITE_MODULE;
 const browserPath=process.env.GEOX_TEST_ADDITIONAL_FIELD_CHROMIUM;
 const active=process.env.GEOX_TEST_ADDITIONAL_ACTIVE_INTAKE==='1';
 const workAccess=process.env.GEOX_TEST_ADDITIONAL_FIELD_WORK==='1';
 const operatingAccess=process.env.GEOX_TEST_ADDITIONAL_FIELD_OPERATING==='1';
+const scienceAccess=process.env.GEOX_TEST_ADDITIONAL_FIELD_SCIENCE==='1';
+if(scienceAccess&&!operatingAccess)throw Error('Additional science fixture requires the integrated business fixture');
 if(operatingAccess&&!workAccess)throw Error('Additional operating fixture requires the explicit work fixture');
 if(workAccess&&!active)throw Error('Additional work fixture requires active intake');
 const name=active?'TEST_ONLY 普通新客户农场':'GEOX Independent Test Farm';
@@ -35,7 +39,7 @@ test('TEST_ONLY manager can register exact additional slots, with no inherited w
  const subject='bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
  const basic={schema:'geox.local-owner-customer-workspace.v1',decision:'AUTHORIZE_INDEPENDENT_CUSTOMER_TEST_ONLY',subject,
   farm_name:name,revision:1,status:'ACTIVE',create_status:'ACTIVE',
-  field_grants:['READ_FIELD_GEOMETRY','READ_FIELD_PROGRAM','WRITE_FIELD_PROGRAM','UPDATE_FIELD','CREATE_PLANNED_SEASON',...(workAccess?['READ_FIELD_WORK_RECORD','WRITE_FIELD_WORK_RECORD']:[])],approval_ref:'test-owner',expires_at:expires};
+  field_grants:['READ_FIELD_GEOMETRY','READ_FIELD_PROGRAM','WRITE_FIELD_PROGRAM','UPDATE_FIELD','CREATE_PLANNED_SEASON',...(workAccess?['READ_FIELD_WORK_RECORD','WRITE_FIELD_WORK_RECORD']:[]),...(scienceAccess?['READ_PRODUCTION_INPUTS','WRITE_PRODUCTION_INPUTS','READ_DECISION_BASIS','CAPTURE_DECISION_BASIS']:[])],approval_ref:'test-owner',expires_at:expires};
  const A=customerWorkspaceProfile(basic,subject).field_id;
  const B='field_customer_'+hash('geox.customer.secondary.v1|'+A.slice('field_customer_'.length)).slice(0,32);
  const C='field_customer_'+'c'.repeat(32),D='field_customer_'+'d'.repeat(32),E='field_customer_'+'e'.repeat(32);
@@ -44,7 +48,7 @@ test('TEST_ONLY manager can register exact additional slots, with no inherited w
  let policy={...basic,r2_farm_scope:{farm_id:'farm-test',revision:1,status:'ACTIVE',approval_ref:'test-farm',valid_until:expires,field_ids:[A,B],
   second_access:{status:'ACTIVE',actions:['READ_FIELD_GEOMETRY','READ_FIELD_PROGRAM'],approval_ref:'read-b',valid_until:expires}},
   r2_independent_farm_setup:{mode:'TEST_ONLY',status:'ACTIVE',approval_ref:'test-setup',valid_until:expires,actions:['CONFIRM_FARM_DIRECTORY','READ_SHARED_SEED_STOCK']},
-  r2_additional_field_reads:[...[C,D].map((fid,i)=>({...row(fid,i?'d':'c',true),plan_write:{status:'ACTIVE',approval_ref:'plan-'+i,valid_until:expires},first_season_write:{status:'ACTIVE',approval_ref:'season-'+i,valid_until:expires},...(!i&&workAccess?{work_access:{status:'ACTIVE',approval_ref:'work-c-owner',valid_until:expires}}:{}),...(!i&&operatingAccess?{operating_write:{status:'ACTIVE',approval_ref:'operating-c-owner',valid_until:expires}}:{}),...(!i?{stock_participation:{status:'ACTIVE',approval_ref:'stock-c',valid_until:expires,warehouse_id:'FIXTURE-WAREHOUSE',lot_id:'FIXTURE-LOT',confirm_use:true}}:{})})),row(E,'e',false)]};
+  r2_additional_field_reads:[...[C,D].map((fid,i)=>({...row(fid,i?'d':'c',true),plan_write:{status:'ACTIVE',approval_ref:'plan-'+i,valid_until:expires},first_season_write:{status:'ACTIVE',approval_ref:'season-'+i,valid_until:expires},...(!i&&workAccess?{work_access:{status:'ACTIVE',approval_ref:'work-c-owner',valid_until:expires}}:{}),...(!i&&operatingAccess?{operating_write:{status:'ACTIVE',approval_ref:'operating-c-owner',valid_until:expires}}:{}),...(!i&&scienceAccess?{science_access:{status:'ACTIVE',approval_ref:'science-c-owner',valid_until:expires}}:{}),...(!i?{stock_participation:{status:'ACTIVE',approval_ref:'stock-c',valid_until:expires,warehouse_id:'FIXTURE-WAREHOUSE',lot_id:'FIXTURE-LOT',confirm_use:true}}:{})})),row(E,'e',false)]};
  const malformed=structuredClone(policy);malformed.r2_additional_field_reads[0].first_season_write.approval_ref='plan-0';
  assert.throws(()=>customerWorkspaceProfile(malformed,subject),/CUSTOMER_ADDITIONAL_FIELD_FIRST_SEASON_WRITE_INVALID/);
  const overlong=structuredClone(policy);overlong.r2_additional_field_reads[0].plan_write.valid_until=new Date(now+300000).toISOString();
@@ -109,7 +113,7 @@ test('TEST_ONLY manager can register exact additional slots, with no inherited w
    if(req.method!=='GET'&&req.headers['x-fdw-csrf']!=='TEST_CSRF')return reply.code(403).send({ok:false});
    req.headers.authorization='Bearer TEST_ONLY';
   }
-  if(!customerWorkspaceStructuralRoute(req.method,req.raw.url,A,B,true,profile.additional_field_ids,profile.additional_plan_write_ids,profile.additional_boundary_write_ids,profile.additional_work_ids,profile.additional_operating_write_ids)||
+  if(!customerWorkspaceStructuralRoute(req.method,req.raw.url,A,B,true,profile.additional_field_ids,profile.additional_plan_write_ids,profile.additional_boundary_write_ids,profile.additional_work_ids,profile.additional_operating_write_ids,profile.additional_science_ids)||
      !customerWorkspaceLiveRoute(req.method,req.raw.url,profile,read,()=>now))return reply.code(403).send({ok:false});
  });
  app.addHook('preHandler',async(req,reply)=>{
@@ -117,9 +121,21 @@ test('TEST_ONLY manager can register exact additional slots, with no inherited w
  });
  registerManagerLandInventoryV1(app,pool,authorizer,profile.farm_name,reg);
  if(workAccess)registerManagerFieldWorkRecordsV1(app,pool,authorizer);
+ if(scienceAccess)registerManagerProductionInputsV1(app,pool,authorizer);
+ const science= scienceAccess?createCustomerProductionScienceReader({
+  siteFromWorkbench:true,readPolicy:read,subject,clock:()=>now,
+  readBundle(){throw Error('No private scientific source is authorized in this fixture');},
+  assertAuthority:a=>authorizer.assertCurrent(a,a.field_id,a.action),
+  async readBoundary(sc){
+   const q=await query('SELECT p.polygon_geojson_json,p.updated_ts_ms FROM public.field_index_v1 f JOIN public.field_polygon_v1 p ON p.tenant_id=f.tenant_id AND p.field_id=f.field_id WHERE f.tenant_id=$1 AND f.project_id=$2 AND f.group_id=$3 AND f.field_id=$4',[sc.tenant_id,sc.project_id,sc.group_id,sc.field_id]);
+   if(q.rows.length!==1)return null;
+   const row=q.rows[0],geometry=row.polygon_geojson_json,updated_ts_ms=String(row.updated_ts_ms);
+   return {...sc,geometry,updated_ts_ms,boundary_version:updated_ts_ms,boundary_sha256:digest({geometry,updated_ts_ms}),geometry_sha256:digest(geometry),region_hint:null};
+  }
+ }):undefined;
  const initialBoundary={isAdditional:fid=>profile.additional_field_ids.includes(fid),isCurrent:g=>customerAdditionalBoundaryGrantCurrent(policy,profile,g,()=>now)};
  registerManagerFieldCommandsV1(app,pool,authorizer,{additionalRegistration:reg,additionalInitialBoundary:initialBoundary});
- registerManagerDecisionWorkbenchV1(app,pool,authorizer,undefined,undefined,undefined,undefined,A,undefined,active?a=>customerActiveSeasonIntakeCurrent(policy,profile,a,()=>now):undefined,{
+ registerManagerDecisionWorkbenchV1(app,pool,authorizer,science?{select:()=>null,readProductionScienceInputs:science}:undefined,undefined,undefined,undefined,A,undefined,active?a=>customerActiveSeasonIntakeCurrent(policy,profile,a,()=>now):undefined,{
   field:fid=>profile.additional_field_ids.includes(fid),
   assertOperatingWriteCurrent(a){
    if(!customerAdditionalOperatingWriteCurrent(policy,profile,a,()=>now))throw new ManagerAuthorityErrorV1(403,'ADDITIONAL_FIELD_OPERATING_READ_ONLY');
@@ -217,6 +233,52 @@ test('TEST_ONLY manager can register exact additional slots, with no inherited w
    assert.equal(savedPlan.payload.crop_code,'SOYBEAN');
    assert.deepEqual(savedPlan.payload.execution_policy.auto_execute_allowed_task_types,[]);
    await expect(page.getByText(/经理自报生育阶段：TEST_ONLY 已进入开花期/)).toBeVisible();
+   if(scienceAccess){
+    await page.getByRole('navigation',{name:'计划工作台分区'}).getByRole('button',{name:'生产季计划',exact:true}).click();
+    const gen=page.getByRole('region',{name:'自动生成生产候选方案',exact:true});
+    const capture=async()=>{
+     const receipt=page.waitForResponse(r=>r.request().method()==='POST'&&new URL(r.url()).pathname===base+'/'+C+'/decision-bases');
+     await gen.getByRole('button',{name:/^(生成|更新)候选生产方案$/}).click();
+     const r=await receipt;assert(r.ok(),await r.text());return (await r.json()).item;
+    };
+    const first=await capture();
+    assert.equal(first.basis.program_fact_id,savedPlan.fact_id);
+    assert.equal(first.basis.manager_production_science.result.results.irrigation.status,'NOT_EVALUATED');
+    assert.equal(first.basis.manager_production_science.result.results.irrigation.gross_depth_mm,null);
+    const actual=page.getByRole('region',{name:'当前计划的实际生产资料',exact:true});
+    await actual.getByRole('button',{name:'核对供水资料',exact:true}).click();
+    const water=page.getByRole('region',{name:'实际供水资料',exact:true});
+    await water.getByRole('button',{name:'录入资料',exact:true}).click();
+    await water.getByLabel('供水设施名称或原始编号',{exact:true}).fill('TEST_ONLY C供水设施');
+    await water.getByLabel('供水来源',{exact:true}).fill('TEST_ONLY 供水声明');
+    await water.getByLabel('供水流量 m³/h',{exact:true}).fill('40');
+    await water.getByLabel('每日可供水小时',{exact:true}).fill('6');
+    await water.getByLabel('覆盖面积 ha',{exact:true}).fill('7');
+    await water.getByLabel('可供水开始日期',{exact:true}).fill(date(-35));
+    await water.getByLabel('可供水结束日期',{exact:true}).fill(date(45));
+    await water.getByLabel('资料来源或凭证名称',{exact:true}).fill('TEST_ONLY 设施声明');
+    await water.getByLabel('资料日期',{exact:true}).fill(date(0));
+    const inputReceipt=page.waitForResponse(r=>r.request().method()==='POST'&&new URL(r.url()).pathname===base+'/'+C+'/seasons/'+savedPlan.payload.season_id+'/production-inputs');
+    await water.getByRole('button',{name:'保存资料',exact:true}).click();
+    const inputResponse=await inputReceipt;assert(inputResponse.ok(),await inputResponse.text());
+    const inputFact=(await inputResponse.json()).item.fact_id;
+    await expect(water.getByText(/已保存并回读确认/)).toBeVisible();
+    await page.getByRole('navigation',{name:'计划工作台分区'}).getByRole('button',{name:'生产季计划',exact:true}).click();
+    const successor=await capture();
+    assert.notEqual(successor.fact_id,first.fact_id);
+    assert.equal(successor.basis.program_fact_id,savedPlan.fact_id);
+    assert.equal(successor.basis.manager_production_evidence.result.seasonal_ref.fact_id,inputFact);
+    assert.equal(successor.basis.manager_production_science.result.results.irrigation.status,'NOT_EVALUATED');
+    assert.equal(successor.basis.manager_production_science.result.results.irrigation.gross_depth_mm,null);
+    const original=await req('GET',base+'/'+C+'/decision-bases/'+first.fact_id);
+    assert.equal(original.statusCode,200,original.body);assert.equal(original.json().item.fact_id,first.fact_id);
+    const beforeScience=structuredClone(policy);
+    policy={...policy,revision:policy.revision+1,r2_additional_field_reads:policy.r2_additional_field_reads.map(x=>x.field_id===C?{...x,science_access:{...x.science_access,status:'REVOKED'}}:x)};
+    assert.equal((await req('GET',base+'/'+C+'/decision-bases/'+successor.fact_id)).statusCode,403);
+    assert.equal((await req('GET',base+'/'+C+'/seasons/'+savedPlan.payload.season_id+'/production-inputs')).statusCode,403);
+    assert.equal((await readPlans(C)).programs[0].fact_id,savedPlan.fact_id);
+    policy={...beforeScience,revision:policy.revision+1};
+   }
    if(workAccess){
     await page.getByRole('navigation',{name:'计划工作台分区'}).getByRole('button',{name:'工作安排',exact:true}).click();
     const work=page.getByRole('region',{name:'田块独立日常工作',exact:true});
