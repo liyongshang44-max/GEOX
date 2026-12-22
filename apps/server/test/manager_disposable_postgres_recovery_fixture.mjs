@@ -25,7 +25,7 @@ export async function openDisposableRecoveryV1(bin){
  assert.equal(process.platform,'linux');
  assert.equal(resolve(bin),bin);
  const init=join(bin,'initdb'),server=join(bin,'postgres');
- assert.match((await exec(server,['--version'],{timeout:5000})).stdout,/^postgres \(PostgreSQL\) 17\.12\s*$/u);
+ assert.match((await exec(server,['--version'],{timeout:5000})).stdout,/^postgres \(PostgreSQL\) 17\.12(?: \(Debian 17\.12-0\+deb13u1\))?\s*$/u);
  const root=await mkdtemp(join(tmpdir(),'geox-product-recovery-'));
  const original=join(root,'source'),retired=join(root,'retired'),backup=join(root,'backup'),restored=join(root,'restored');
  const role='geox_fixture',tag='geox_recovery_test_'+randomUUID().replaceAll('-',''),password=randomBytes(33).toString('base64url');

@@ -44,6 +44,10 @@ ready=0; for i in $(seq 1 80); do
 done
 test "$ready" = 1 || { tail -15 "$d/kc.log"; exit 1; }
 echo ISOLATED_KEYCLOAK_NATIVE_TLS_READY
+if [[ -n "${GEOX_TEST_OPENED_CUSTOMER_NATIVE_PG_BIN:-}" ]]; then
+ printf '%s\n' "$pid" > "$d/keycloak-fixture.pid"
+ export GEOX_TEST_OPENED_CUSTOMER_RECOVERY_ROOT="$d"
+fi
 export NODE_EXTRA_CA_CERTS="$d/tls.crt" NODE_OPTIONS="--import=$d/dns.mjs" GEOX_FDW_ADMIN_USERNAME=integration-admin GEOX_FDW_ADMIN_PASSWORD="$(read_secret admin)" GEOX_CUSTOMER_TEMP_PASSWORD="$(read_secret temporary)"
 expiry=$(node -e 'console.log(new Date(Date.now()+3600000).toISOString())')
 actions=READ_FIELD_GEOMETRY,READ_FIELD_PROGRAM,WRITE_FIELD_PROGRAM,CREATE_PLANNED_SEASON,READ_DECISION_BASIS,CAPTURE_DECISION_BASIS,READ_PRODUCTION_INPUTS,WRITE_PRODUCTION_INPUTS,UPDATE_FIELD,READ_FIELD_WORK_RECORD,WRITE_FIELD_WORK_RECORD

@@ -21,6 +21,7 @@ import {createManagerReviewedSowingReaderV1,reviewedSowingProjectionRole} from '
 import {nativeScienceJourneyFixture} from './manager_native_science_journey_fixture.mjs';
 import {noDeviceWeatherFixture} from './manager_no_device_weather_fixture.mjs';
 import {multiFieldSatelliteFixture} from './manager_multifield_s2_fixture.mjs';
+import {restoreDisposableKeycloakV1} from './manager_disposable_keycloak_recovery_fixture.mjs';
 import {openDisposableRecoveryV1} from './manager_disposable_postgres_recovery_fixture.mjs';
 import {verifyOriginalPlanAnnualJourney,seasonExecutionFixtureSchema} from './manager_original_plan_annual_journey_fixture.mjs';
 const acceptance=process.env.GEOX_TEST_FARM_ACCEPTANCE;
@@ -49,19 +50,22 @@ const grain=n=>new Intl.NumberFormat('en-US').format(n)+' 粒';
 const pg=process.env.GEOX_TEST_SOWING_PGLITE_MODULE;
 const recoveryBin=process.env.GEOX_TEST_FARM_RECOVERY_PG_BIN;
 const stockBin=process.env.GEOX_TEST_FARM_STOCK_PG_BIN;
+const openedRecoveryBin=process.env.GEOX_TEST_OPENED_CUSTOMER_NATIVE_PG_BIN;
+const identityRecoveryRoot=process.env.GEOX_TEST_OPENED_CUSTOMER_RECOVERY_ROOT;
+if(Boolean(openedRecoveryBin)!==Boolean(identityRecoveryRoot)||openedRecoveryBin&&(!openedConfigPath||stockBin||recoveryBin))throw Error('Joint recovery requires isolated native opening and fresh PostgreSQL');
 if(stockBin&&(acceptance||recoveryBin||process.env.GEOX_TEST_OIDC_URL))throw Error('Native stock runs only against the isolated two-field fixture');
 if(recoveryBin&&(acceptance!=='midseason-intake'||continuous||process.env.GEOX_TEST_OIDC_URL))throw Error('Recovery requires the focused synthetic midseason intake journey');
-test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary controls create, compare, adopt, logout, read history and revoke', {skip:!pg&&!recoveryBin&&!stockBin&&'requires isolated PGlite or disposable native PostgreSQL'},async t=>{
+test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary controls create, compare, adopt, logout, read history and revoke', {skip:!pg&&!recoveryBin&&!stockBin&&!openedRecoveryBin&&'requires isolated PGlite or disposable native PostgreSQL'},async t=>{
  let weatherNow,releaseWeather,holdWeather;
  if(weatherScenario){
   weatherNow=Math.floor(Date.now()/3600_000)*3600_000+10*60_000;
   t.mock.timers.enable({apis:['Date'],now:weatherNow});
   holdWeather=new Promise(done=>{releaseWeather=done;});
  }
- const db=recoveryBin||stockBin?await openDisposableRecoveryV1(recoveryBin??stockBin):new (await import(pathToFileURL(pg).href)).PGlite();
- const app=Fastify();
- let browser;
- t.after(async()=>{releaseWeather?.();await browser?.close();await app.close();await db.close();});
+ const db=recoveryBin||stockBin||openedRecoveryBin?await openDisposableRecoveryV1(openedRecoveryBin??recoveryBin??stockBin):new (await import(pathToFileURL(pg).href)).PGlite();
+ let app=Fastify();
+ let browser,restoredIdentity;
+ t.after(async()=>{try{releaseWeather?.();await browser?.close();await app.close();}finally{try{await restoredIdentity?.close();}finally{await db.close();}}});
  await db.exec(`
  CREATE TABLE public.facts(fact_id text PRIMARY KEY,occurred_at timestamptz NOT NULL,source text NOT NULL,record_json jsonb NOT NULL);
  CREATE TABLE public.field_index_v1(tenant_id text,project_id text,group_id text,field_id text,name text,field_name text,area_ha numeric,area_m2 numeric,
@@ -176,6 +180,9 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
  const fscope={...profile.scope,field_id:A};
  const broker=managerIndependentFarmSowingBrokerV1({mode:'TEST_ONLY',workspaceName:name,anchor:A,second:B,registry:store,authority:()=>auth,
   assertWorkspaceCurrent:async ({authorization})=>{assert(await store.relation(authorization));}});
+ const wx=weatherScenario||multiWeather?noDeviceWeatherFixture({pool,A,additional:multiWeather?[B]:[],readRelation:multiWeather?()=>store.relation(profile.scope):undefined,profile,subject,policy,authority:()=>auth}):null;
+ const s2=multiSatellite?multiFieldSatelliteFixture({pool,profile,subject,policy,authority:()=>auth,readRelation:()=>store.relation(profile.scope)}):null;
+ const composeApp=()=>{
  app.addHook('onRequest',async(req,reply)=>{
   if(!req.raw.url.startsWith('/api/v1/manager/')&&!req.raw.url.startsWith('/api/v1/fields/'))return;
   if(!hasSession(req))return reply.code(401).send({ok:false});
@@ -223,8 +230,6 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
   if(openid&&token)await oidc.tokenRevocation(openid,token);
   return rep.header('set-cookie','geox_test=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict').send({ok:true});
  });
- const wx=weatherScenario||multiWeather?noDeviceWeatherFixture({pool,A,additional:multiWeather?[B]:[],readRelation:multiWeather?()=>store.relation(profile.scope):undefined,profile,subject,policy,authority:()=>auth}):null;
- const s2=multiSatellite?multiFieldSatelliteFixture({pool,profile,subject,policy,authority:()=>auth,readRelation:()=>store.relation(profile.scope)}):null;
  auth=registerManagerPilotModuleV1(app,pool,{clock:()=>Date.now(),
   issuer,canonicalTenantRef:profile.tenantRef,customerWorkspaceName:name,r2DecisionWorkbench:'TEST_ONLY',
   ...(acceptance==='midseason-intake'?{r2ActiveSeasonIntakeAllowed:a=>allowActiveIntake&&(openedConfig?customerActiveSeasonIntakeCurrent(policy,profile,a):a.actor_id==='fdw_'+subject&&a.field_id===A)}:{}),
@@ -277,6 +282,8 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
   }}
  });
 
+ };
+ composeApp();
  address=await app.listen({host:'127.0.0.1',port:openid?15487:0});
  const chromium=await import('@playwright/test').then(m=>m.chromium),expect=await import('@playwright/test').then(m=>m.expect);
  browser=await chromium.launch({executablePath:process.env.GEOX_TEST_CHROMIUM??'/usr/bin/chromium',headless:true,args:['--no-sandbox']});
@@ -825,7 +832,7 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
    const savedVoucher=apiResponse('POST','/operating-records');
    await voucher.getByRole('button',{name:'保存季内经营',exact:true}).click();await savedVoucher;
    await expect(voucher.getByText('20.00 CNY',{exact:true})).toBeVisible();
-   if(!recoveryBin){
+   if(!recoveryBin&&!openedRecoveryBin){
     await voucher.getByRole('button',{name:'登记季内经营',exact:true}).click();
     const operating='/api/v1/manager/fields/'+A+'/programs/'+program_id+'/operating-records';
     const current=await page.evaluate(async path=>(await (await fetch(path)).json()).item.current,operating);
@@ -846,6 +853,35 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
     await expect(voucher.getByRole('group',{name:'经营明细 2',exact:true}).getByLabel('项目或商品')).toHaveValue('TEST_ONLY 另一笔支出');
     await voucher.getByRole('button',{name:'取消编辑',exact:true}).click();
    }
+  }
+  if(openedRecoveryBin){
+   const {program_id,season_id}=plan.payload;
+   const quit=apiResponse('POST','/auth/logout');await action('退出登录').click();await quit;
+   await page.goto('about:blank');await browserContext.clearCookies();
+   const queries=[
+    "SELECT fact_id,occurred_at::text,source,record_json FROM public.facts ORDER BY fact_id",
+    "SELECT tenant_id,field_id,season_id,crop,status,start_date::text,end_date::text FROM public.field_season_index_v1 ORDER BY tenant_id,field_id,season_id",
+    "SELECT * FROM public.field_index_v1 ORDER BY tenant_id,field_id",
+    "SELECT * FROM public.field_polygon_v1 ORDER BY tenant_id,field_id"
+   ];
+   const before=[];for(const sql of queries)before.push((await query(sql)).rows);
+   assert(before[0].length>6);assert(before[1].some(x=>x.season_id===season_id&&x.status==='ACTIVE'));
+   await app.close();
+   await db.coldCopyAndRestore();
+   restoredIdentity=await restoreDisposableKeycloakV1(identityRecoveryRoot,openedConfigPath);
+   // Recompose a new HTTP application, not just reopen the old socket.
+   sessions.clear();issuedBearer=null;pendingAuth=null;session=randomUUID();
+   app=Fastify();composeApp();address=await app.listen({host:'127.0.0.1',port:15487});
+   for(let i=0;i<queries.length;i++)assert.deepEqual((await query(queries[i])).rows,before[i]);
+   await page.goto(address+'/manager/decisions');await login();await open('TEST_ONLY 田块 A');await action('继续此计划').click();await planTab();
+   await expect(page.getByLabel('已有经营计划')).toHaveValue(program_id);
+   await expect(rect('生产季内经营记录').getByText('20.00 CNY',{exact:true})).toBeVisible();
+   await expect(rect('已保存生产措施与反馈').getByText('灌溉方案',{exact:true})).toBeVisible();
+   await expect(page.getByText(/经理自报生育阶段：TEST_ONLY 开花期.*不是科学确认/)).toBeVisible();
+   const recoveredPlan=await page.evaluate(async({A,p})=>(await fetch('/api/v1/manager/fields/'+A+'/programs').then(r=>r.json())).item.programs.find(v=>v.payload.program_id===p)?.fact_id,{A,p:program_id});
+   assert.equal(recoveredPlan,plan.fact_id);
+   for(let i=0;i<queries.length;i++)assert.deepEqual((await query(queries[i])).rows,before[i]);
+   console.log('TEST_ONLY_NATIVE_KEYCLOAK_PG_NEW_HTTP_APP_COLD_RESTORE=PASS; facts='+before[0].length+'; seasons='+before[1].length+'; fields='+before[2].length+'; polygons='+before[3].length+'; MINIO_NOT_INCLUDED');
   }
   if(recoveryBin){
    const {program_id,season_id}=plan.payload;
