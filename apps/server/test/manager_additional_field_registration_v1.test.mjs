@@ -12,7 +12,7 @@ import {registerManagerLandInventoryV1} from '../src/routes/manager_land_invento
 import {registerManagerFieldWorkRecordsV1} from '../src/routes/manager_field_work_records_v1.ts';
 import {registerManagerProductionInputsV1} from '../src/routes/manager_production_inputs_v1.ts';
 import {digest} from '../src/domain/field/soil_csv_p2_v1.ts';
-import {customerWorkspaceProfile,customerWorkspaceDirectory,customerWorkspaceCreateBodyAllowed,customerAdditionalRegistrationGrantCurrent,customerAdditionalBoundaryGrantCurrent,customerAdditionalFirstSeasonGrantCurrent,customerAdditionalOperatingWriteCurrent,customerActiveSeasonIntakeCurrent,createCustomerProductionScienceReader,customerAdditionalSeedConfirmation,customerWorkspaceStructuralRoute,customerWorkspaceLiveRoute,issuer,hash} from '../../../scripts/product/e2e01/contract.mjs';
+import {customerWorkspaceProfile,customerWorkspaceDirectory,customerWorkspaceCreateBodyAllowed,customerAdditionalRegistrationGrantCurrent,customerAdditionalBoundaryGrantCurrent,customerAdditionalFirstSeasonGrantCurrent,customerAdditionalOperatingWriteCurrent,customerAdditionalMeasureWriteCurrent,customerActiveSeasonIntakeCurrent,createCustomerProductionScienceReader,customerAdditionalSeedConfirmation,customerWorkspaceStructuralRoute,customerWorkspaceLiveRoute,issuer,hash} from '../../../scripts/product/e2e01/contract.mjs';
 
 const pg=process.env.GEOX_TEST_SOWING_PGLITE_MODULE;
 const browserPath=process.env.GEOX_TEST_ADDITIONAL_FIELD_CHROMIUM;
@@ -21,6 +21,8 @@ const workAccess=process.env.GEOX_TEST_ADDITIONAL_FIELD_WORK==='1';
 const operatingAccess=process.env.GEOX_TEST_ADDITIONAL_FIELD_OPERATING==='1';
 const scienceAccess=process.env.GEOX_TEST_ADDITIONAL_FIELD_SCIENCE==='1';
 const resourceAccess=process.env.GEOX_TEST_ADDITIONAL_FIELD_RESOURCES==='1';
+const measureAccess=process.env.GEOX_TEST_ADDITIONAL_FIELD_MEASURES==='1';
+if(measureAccess&&!resourceAccess)throw Error('Additional measures require resource fixture');
 if(resourceAccess&&!scienceAccess)throw Error('Additional resources require science fixture');
 if(scienceAccess&&!operatingAccess)throw Error('Additional science fixture requires the integrated business fixture');
 if(operatingAccess&&!workAccess)throw Error('Additional operating fixture requires the explicit work fixture');
@@ -50,11 +52,12 @@ test('TEST_ONLY manager can register exact additional slots, with no inherited w
  let policy={...basic,r2_farm_scope:{farm_id:'farm-test',revision:1,status:'ACTIVE',approval_ref:'test-farm',valid_until:expires,field_ids:[A,B],
   second_access:{status:'ACTIVE',actions:['READ_FIELD_GEOMETRY','READ_FIELD_PROGRAM'],approval_ref:'read-b',valid_until:expires}},
   r2_independent_farm_setup:{mode:'TEST_ONLY',status:'ACTIVE',approval_ref:'test-setup',valid_until:expires,actions:['CONFIRM_FARM_DIRECTORY','READ_SHARED_SEED_STOCK']},
-  r2_additional_field_reads:[...[C,D].map((fid,i)=>({...row(fid,i?'d':'c',true),plan_write:{status:'ACTIVE',approval_ref:'plan-'+i,valid_until:expires},first_season_write:{status:'ACTIVE',approval_ref:'season-'+i,valid_until:expires},...(!i&&workAccess?{work_access:{status:'ACTIVE',approval_ref:'work-c-owner',valid_until:expires}}:{}),...(!i&&operatingAccess?{operating_write:{status:'ACTIVE',approval_ref:'operating-c-owner',valid_until:expires}}:{}),...(!i&&resourceAccess?{resource_access:{status:'ACTIVE',approval_ref:'resource-c-owner',valid_until:expires}}:{}),...(!i&&scienceAccess?{science_access:{status:'ACTIVE',approval_ref:'science-c-owner',valid_until:expires}}:{}),...(!i?{stock_participation:{status:'ACTIVE',approval_ref:'stock-c',valid_until:expires,warehouse_id:'FIXTURE-WAREHOUSE',lot_id:'FIXTURE-LOT',confirm_use:true}}:{})})),row(E,'e',false)]};
+  r2_additional_field_reads:[...[C,D].map((fid,i)=>({...row(fid,i?'d':'c',true),plan_write:{status:'ACTIVE',approval_ref:'plan-'+i,valid_until:expires},first_season_write:{status:'ACTIVE',approval_ref:'season-'+i,valid_until:expires},...(!i&&workAccess?{work_access:{status:'ACTIVE',approval_ref:'work-c-owner',valid_until:expires}}:{}),...(!i&&operatingAccess?{operating_write:{status:'ACTIVE',approval_ref:'operating-c-owner',valid_until:expires}}:{}),...(!i&&measureAccess?{measure_write:{status:'ACTIVE',approval_ref:'measure-c-owner',valid_until:expires}}:{}),...(!i&&resourceAccess?{resource_access:{status:'ACTIVE',approval_ref:'resource-c-owner',valid_until:expires}}:{}),...(!i&&scienceAccess?{science_access:{status:'ACTIVE',approval_ref:'science-c-owner',valid_until:expires}}:{}),...(!i?{stock_participation:{status:'ACTIVE',approval_ref:'stock-c',valid_until:expires,warehouse_id:'FIXTURE-WAREHOUSE',lot_id:'FIXTURE-LOT',confirm_use:true}}:{})})),row(E,'e',false)]};
  const malformed=structuredClone(policy);malformed.r2_additional_field_reads[0].first_season_write.approval_ref='plan-0';
  assert.throws(()=>customerWorkspaceProfile(malformed,subject),/CUSTOMER_ADDITIONAL_FIELD_FIRST_SEASON_WRITE_INVALID/);
  const overlong=structuredClone(policy);overlong.r2_additional_field_reads[0].plan_write.valid_until=new Date(now+300000).toISOString();
  if(operatingAccess)overlong.r2_additional_field_reads[0].operating_write.valid_until=overlong.r2_additional_field_reads[0].plan_write.valid_until;
+ if(measureAccess)overlong.r2_additional_field_reads[0].measure_write.valid_until=overlong.r2_additional_field_reads[0].plan_write.valid_until;
  assert.throws(()=>customerWorkspaceProfile(overlong,subject),/CUSTOMER_ADDITIONAL_FIELD_FIRST_SEASON_WRITE_INVALID/);
  if(workAccess){
   const bad=structuredClone(policy);bad.r2_additional_field_reads[0].work_access.approval_ref=bad.r2_additional_field_reads[0].plan_write.approval_ref;
@@ -115,7 +118,7 @@ test('TEST_ONLY manager can register exact additional slots, with no inherited w
    if(req.method!=='GET'&&req.headers['x-fdw-csrf']!=='TEST_CSRF')return reply.code(403).send({ok:false});
    req.headers.authorization='Bearer TEST_ONLY';
   }
-  if(!customerWorkspaceStructuralRoute(req.method,req.raw.url,A,B,true,profile.additional_field_ids,profile.additional_plan_write_ids,profile.additional_boundary_write_ids,profile.additional_work_ids,profile.additional_operating_write_ids,profile.additional_science_ids,profile.additional_resource_ids)||
+  if(!customerWorkspaceStructuralRoute(req.method,req.raw.url,A,B,true,profile.additional_field_ids,profile.additional_plan_write_ids,profile.additional_boundary_write_ids,profile.additional_work_ids,profile.additional_operating_write_ids,profile.additional_science_ids,profile.additional_resource_ids,profile.additional_measure_write_ids)||
      !customerWorkspaceLiveRoute(req.method,req.raw.url,profile,read,()=>now))return reply.code(403).send({ok:false});
  });
  app.addHook('preHandler',async(req,reply)=>{
@@ -139,6 +142,9 @@ test('TEST_ONLY manager can register exact additional slots, with no inherited w
  registerManagerFieldCommandsV1(app,pool,authorizer,{additionalRegistration:reg,additionalInitialBoundary:initialBoundary});
  registerManagerDecisionWorkbenchV1(app,pool,authorizer,science?{select:()=>null,readProductionScienceInputs:science}:undefined,undefined,undefined,undefined,A,undefined,active?a=>customerActiveSeasonIntakeCurrent(policy,profile,a,()=>now):undefined,{
   field:fid=>profile.additional_field_ids.includes(fid),
+  assertMeasureWriteCurrent(a){
+   if(!customerAdditionalMeasureWriteCurrent(policy,profile,a,()=>now))throw new ManagerAuthorityErrorV1(403,'ADDITIONAL_FIELD_MEASURE_READ_ONLY');
+  },
   assertOperatingWriteCurrent(a){
    if(!customerAdditionalOperatingWriteCurrent(policy,profile,a,()=>now))throw new ManagerAuthorityErrorV1(403,'ADDITIONAL_FIELD_OPERATING_READ_ONLY');
   },
@@ -321,6 +327,27 @@ test('TEST_ONLY manager can register exact additional slots, with no inherited w
     await page.getByRole('region',{name:'田块目录'}).getByRole('button',{name:/TEST_ONLY 自助登记 C/}).click();
     await page.getByRole('button',{name:'继续此计划',exact:true}).click();
    }
+   let savedMeasure;
+   if(measureAccess){
+    await page.getByRole('navigation',{name:'计划工作台分区'}).getByRole('button',{name:'生产季计划',exact:true}).click();
+    const irrigation=page.getByRole('region',{name:'在产计划与阶段安排'}).locator('article').filter({has:page.getByText('灌溉方案 · 待评价',{exact:true})});
+    await irrigation.getByRole('button',{name:'确认候选工作草案',exact:true}).click();
+    const schedule=irrigation.getByRole('region',{name:'经理工作安排'});
+    await schedule.getByLabel('负责人（可选）').fill('TEST_ONLY C巡检人员');
+    await schedule.getByLabel('经理安排开始日期').fill(date(1));
+    await schedule.getByLabel('经理安排结束日期').fill(date(1));
+    const measurePath=plans(C)+'/'+savedPlan.payload.program_id+'/production-measures';
+    const pending=page.waitForResponse(r=>r.request().method()==='POST'&&new URL(r.url()).pathname===measurePath);
+    await schedule.getByRole('button',{name:'保存候选工作草案',exact:true}).click();
+    const saved=await pending;assert(saved.ok(),await saved.text());savedMeasure=(await saved.json()).item;
+    assert.equal(savedMeasure.draft.program_fact_id,savedPlan.fact_id);
+    assert.equal(savedMeasure.draft.planning_only,true);
+    assert.equal(savedMeasure.draft.production_measure.gross_depth_mm,null);
+    assert.equal(savedMeasure.draft.resource_anchor_field_id,C);
+    assert.equal(savedMeasure.draft.action_authority,false);
+    const read=await req('GET',measurePath);assert.equal(read.statusCode,200,read.body);
+    assert(read.json().item.some(w=>w.fact_id===savedMeasure.fact_id));
+   }
    if(workAccess){
     await page.getByRole('navigation',{name:'计划工作台分区'}).getByRole('button',{name:'工作安排',exact:true}).click();
     const work=page.getByRole('region',{name:'田块独立日常工作',exact:true});
@@ -362,6 +389,54 @@ test('TEST_ONLY manager can register exact additional slots, with no inherited w
     await expect(work.getByText('TEST_ONLY 第三田人工巡田',{exact:true})).toHaveCount(0);
     policy={...beforeWorkRevocation,revision:policy.revision+1};
     await page.getByRole('navigation',{name:'计划工作台分区'}).getByRole('button',{name:'生产季计划',exact:true}).click();
+   }
+   if(measureAccess){
+    const path=plans(C)+'/'+savedPlan.payload.program_id+'/production-measures';
+    const before=structuredClone(policy);
+    const viewPath=plans(C)+'/'+savedPlan.payload.program_id+'?view=production-plan&fact_id='+savedPlan.fact_id;
+    const value=(await req('GET',viewPath)).json().item.production_plan;
+    assert.equal(value.measure_write_available,true);assert(value.production_measures.some(w=>w.fact_id===savedMeasure.fact_id));
+    const oldCard=page.locator('[id="geox-measure-arrangement-'+savedMeasure.fact_id+'"]');
+    const reviewPath=path+'/'+savedMeasure.fact_id+'/review';
+    const box=oldCard.getByRole('region',{name:'现场事实与措施复核',exact:true});
+    const openReview=async()=>{if(!await box.isVisible())await oldCard.getByText('现场事实与本措施复核',{exact:true}).click();await expect(box.getByText(/措施状态：/)).toBeVisible();};
+    await openReview();
+    const inspection=(await req('GET',base+'/'+C+'/work-records')).json().item.current[0];
+    await box.getByLabel('复核操作').selectOption('OBSERVE');
+    await box.getByLabel('关联已完成巡田').selectOption(inspection.fact_id);
+    await box.getByLabel('事实或决定理由').fill('TEST_ONLY 现场巡田已记录，灌溉仍待科学评价');
+    const observed=page.waitForResponse(r=>r.request().method()==='POST'&&new URL(r.url()).pathname===reviewPath);
+    await box.getByRole('button',{name:'保存本次复核'}).click();
+    const ob=await observed;assert(ob.ok(),await ob.text());
+    await expect(box.getByText(/现场巡田已记录，灌溉仍待科学评价/)).toBeVisible();
+    const irrigation=page.getByRole('region',{name:'在产计划与阶段安排'}).locator('article').filter({has:page.getByText('灌溉方案 · 待评价',{exact:true})});
+    await irrigation.getByRole('button',{name:'确认新的后继工作草案',exact:true}).click();
+    const schedule=irrigation.getByRole('region',{name:'经理工作安排'});
+    await schedule.getByLabel('经理安排开始日期').fill(date(2));
+    await schedule.getByLabel('经理安排结束日期').fill(date(2));
+    const successor=page.waitForResponse(r=>r.request().method()==='POST'&&new URL(r.url()).pathname===path);
+    await schedule.getByRole('button',{name:'保存候选工作草案',exact:true}).click();
+    const sr=await successor;assert(sr.ok(),await sr.text());const next=(await sr.json()).item;
+    assert.equal(next.draft.program_fact_id,savedPlan.fact_id);assert.equal(next.draft.production_measure.gross_depth_mm,null);
+    await expect(page.locator('[id="geox-measure-arrangement-'+next.fact_id+'"]')).toBeVisible();
+    await openReview();await box.getByRole('button',{name:'重新读取措施复核'}).click();
+    await box.getByLabel('复核操作').selectOption('REVISE');
+    await box.getByLabel('复核后继草案').selectOption(next.fact_id);
+    await box.getByLabel('事实或决定理由').fill('TEST_ONLY 经理根据巡田调整候选工作日期');
+    const revised=page.waitForResponse(r=>r.request().method()==='POST'&&new URL(r.url()).pathname===reviewPath);
+    await box.getByRole('button',{name:'保存本次复核'}).click();
+    const rr=await revised;assert(rr.ok(),await rr.text());
+    await expect(oldCard.getByText('已替代',{exact:true})).toBeVisible();
+    const history=await req('GET',reviewPath);assert.equal(history.statusCode,200,history.body);
+    const state=history.json().item;assert.equal(state.state.status,'SUPERSEDED');assert.equal(state.events[0].inspection.id,inspection.fact_id);assert.equal(state.events[1].input.successor_id,next.fact_id);
+    policy={...policy,revision:policy.revision+1,r2_additional_field_reads:policy.r2_additional_field_reads.map(x=>x.field_id===C?{...x,measure_write:{...x.measure_write,status:'REVOKED'}}:x)};
+    assert.equal((await req('POST',path,{})).statusCode,403);
+    assert.equal((await req('GET',path)).statusCode,200);
+    assert.equal((await req('GET',viewPath)).json().item.production_plan.measure_write_available,false);
+    await page.getByRole('button',{name:'刷新生产方案',exact:true}).click();
+    await expect(page.getByText('当前田块的生产措施为只读；可核对原计划和科学资料。',{exact:true})).toBeVisible();
+    policy={...before,revision:policy.revision+1};
+    await page.getByRole('button',{name:'刷新生产方案',exact:true}).click();
    }
    const ledger=page.getByRole('region',{name:'生产季内经营记录',exact:true});
    const operating=plans(C)+'/'+savedPlan.payload.program_id+'/operating-records';

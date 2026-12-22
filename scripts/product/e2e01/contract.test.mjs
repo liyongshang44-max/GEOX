@@ -113,6 +113,10 @@ test('gateway derivation preserves literal replacement bytes and imports actual 
  const threeResource=deriveGateway(source,{},'file:///contract.mjs',true,false,primary,secondary,true,null,[third],[],[],[],[],[],[third]);
  assert(threeResource.includes('customerWorkspaceStructuralRoute(method,req.url,'+JSON.stringify(primary)+','+JSON.stringify(secondary)+',true,'+JSON.stringify([third])+',[],[],[],[],[],'+JSON.stringify([third])+')'));
  assert.throws(()=>deriveGateway(source,{},'file:///contract.mjs',true,false,primary,secondary,true,null,[third],[],[],[],[],[],[secondary]),/ADDITIONAL_GATEWAY_RESOURCE_SCOPE_INVALID/);
+ const threeMeasure=deriveGateway(source,{},'file:///contract.mjs',true,false,primary,secondary,true,null,[third],[third],[],[],[],[third],[],[third]);
+ assert(threeMeasure.includes('customerWorkspaceStructuralRoute(method,req.url,'+JSON.stringify(primary)+','+JSON.stringify(secondary)+',true,'+JSON.stringify([third])+','+JSON.stringify([third])+',[],[],[],'+JSON.stringify([third])+',[],'+JSON.stringify([third])+')'));
+ assert.throws(()=>deriveGateway(source,{},'file:///contract.mjs',true,false,primary,secondary,true,null,[third],[],[],[],[],[third],[],[third]),/ADDITIONAL_GATEWAY_MEASURE_SCOPE_INVALID/);
+
 
  assert.throws(()=>deriveGateway(source,{},'file:///contract.mjs',true,false,primary,secondary,false,null,[third]),/ADDITIONAL_GATEWAY_SCOPE_INVALID/);
  assert.throws(()=>deriveGateway(source,{},'file:///contract.mjs',true,false,primary,secondary,true,null,[primary]),/ADDITIONAL_GATEWAY_SCOPE_INVALID/);

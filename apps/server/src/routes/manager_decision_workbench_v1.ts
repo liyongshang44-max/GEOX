@@ -77,6 +77,7 @@ export function registerManagerDecisionWorkbenchV1(app:FastifyInstance,pool:Pool
    assertWriteCurrent:(a:ManagerAuthorityV1)=>void;
    assertFirstSeasonCurrent?:(a:ManagerAuthorityV1)=>void;
    assertOperatingWriteCurrent?:(a:ManagerAuthorityV1)=>void;
+   assertMeasureWriteCurrent?:(a:ManagerAuthorityV1)=>void;
    readSowingBatch?:(c:PoolClient,a:ManagerAuthorityV1,lock:boolean)=>Promise<{
     warehouse_id:string;lot_id:string;stock_ref:ManagerAuthorityV1["grant_source_ref"];
     source_ref:ManagerAuthorityV1["grant_source_ref"];valid_until_ms:number;
@@ -689,7 +690,23 @@ readProductionEvidence:async(a,p,cutoff,selection,mode)=>{
    return readPreseasonSoilWorkV1(c,w.scope,(req.params as any).program_id,w.ports);
  }));
  // Shared Program/Basis note store; legacy soil routes remain soil-only.
+ const assertMeasureWrite=(a:ManagerAuthorityV1,addCheck:(check:()=>void)=>void)=>{
+  if(additionalDraft?.field(a.field_id)){
+   if(!additionalDraft.assertMeasureWriteCurrent)throw new ManagerAuthorityErrorV1(403,"ADDITIONAL_FIELD_MEASURE_READ_ONLY");
+   const guard=()=>additionalDraft.assertMeasureWriteCurrent!(a);guard();addCheck(guard);
+  }
+ };
+ const canMeasureWrite=async(token:string,a:ManagerAuthorityV1,addCheck:(check:()=>void)=>void)=>{
+  if(!additionalDraft?.field(a.field_id))return true;
+  try{
+   const g=await authority.authorize(token,a.field_id!,"WRITE_FIELD_PROGRAM");
+   if(g.actor_id!==a.actor_id||g.credential_ref!==a.credential_ref||g.tenant_id!==a.tenant_id||g.project_id!==a.project_id||g.group_id!==a.group_id||g.field_id!==a.field_id||g.mapping_version!==a.mapping_version)return false;
+   const check=()=>authority.assertCurrent(g,a.field_id!,"WRITE_FIELD_PROGRAM");
+   check();assertMeasureWrite(g,addCheck);addCheck(check);return true;
+  }catch(e){if(!(e instanceof ManagerAuthorityErrorV1&&e.status===403))throw e;return false;}
+ };
  app.post(prefix+"/programs/:program_id/production-measures",{bodyLimit:4096},(req,reply)=>run(req,reply,"WRITE_FIELD_PROGRAM",async(c,a,current,addCheck)=>{
+   assertMeasureWrite(a,addCheck);
    const w=await workPorts(req,c,a,current,addCheck);
    return savePreseasonSoilWorkV1(c,w.scope,(req.params as any).program_id,req.body,w.ports,"PRODUCTION");
  }));
@@ -699,6 +716,7 @@ readProductionEvidence:async(a,p,cutoff,selection,mode)=>{
  }));
  const reviewPath=prefix+"/programs/:program_id/production-measures/:work_id/review";
  const measureReview=async(req:FastifyRequest,c:PoolClient,a:ManagerAuthorityV1,current:()=>void,addCheck:(check:()=>void)=>void,write:boolean)=>{
+   if(write)assertMeasureWrite(a,addCheck);
    const {program_id,work_id}=req.params as {program_id:string;work_id:string};
    const w=await workPorts(req,c,a,current,addCheck),field=w.scope.field_id;
    const token=/^Bearer ([^\s]+)$/i.exec(String(req.headers.authorization??""))![1];
@@ -726,7 +744,7 @@ readProductionEvidence:async(a,p,cutoff,selection,mode)=>{
     const g=await authority.authorize(token,field,"WRITE_FIELD_PROGRAM");
     canWrite=g.actor_id===a.actor_id&&g.credential_ref===a.credential_ref&&g.mapping_version===a.mapping_version&&
       g.tenant_id===a.tenant_id&&g.project_id===a.project_id&&g.group_id===a.group_id;
-    if(canWrite)authority.assertCurrent(g,field,"WRITE_FIELD_PROGRAM");
+    if(canWrite){authority.assertCurrent(g,field,"WRITE_FIELD_PROGRAM");canWrite=await canMeasureWrite(token,a,addCheck);}
    }catch(e){if(!(e instanceof ManagerAuthorityErrorV1&&e.status===403))throw e;canWrite=false;}
    const editable=canWrite&&program.fact_id===work.draft.program_fact_id&&program.payload.status==="DRAFT"&&
      !!period&&["PLANNED","ACTIVE"].includes(period.status);
@@ -785,6 +803,7 @@ readProductionEvidence:async(a,p,cutoff,selection,mode)=>{
  app.get(reviewPath,(req,reply)=>run(req,reply,"READ_FIELD_PROGRAM",(c,a,current,addCheck)=>measureReview(req,c,a,current,addCheck,false)));
  app.post(reviewPath,{bodyLimit:4096},(req,reply)=>run(req,reply,"WRITE_FIELD_PROGRAM",(c,a,current,addCheck)=>measureReview(req,c,a,current,addCheck,true)));
  const measureFeedback=async(req:FastifyRequest,c:PoolClient,a:ManagerAuthorityV1,current:()=>void,addCheck:(check:()=>void)=>void,write:boolean)=>{
+   if(write)assertMeasureWrite(a,addCheck);
    const w=await workPorts(req,c,a,current,addCheck),p=req.params as {program_id:string;work_id:string};
    if(write){
     await c.query("SELECT field_id FROM public.field_index_v1 WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id=$4 FOR UPDATE",
@@ -1286,8 +1305,9 @@ readProductionEvidence:async(a,p,cutoff,selection,mode)=>{
      {phase:"CROP_MANAGEMENT",reviews:["BASE_FERTILIZATION","TOP_DRESSING","IRRIGATION"].map(review),objective:"ASSESS_NUTRITION_WATER_AND_CROP_CONDITIONS",measures:[measure("ASSESS_NUTRITION","AWAITING_APPLICABLE_SCIENCE",refs(science?.basis_fact_id)),measure("ASSESS_IRRIGATION_AND_SUPPLY",water?.declared_supply?.status==="CALCULATED_DECLARED_CAPACITY"?"DECLARED_CAPACITY_ONLY":"AWAITING_SUPPLY",refs(water?v?.fact_id:null,science?.basis_fact_id),{declared_capacity:water?.declared_supply??null,required:null,actual_available:null}),...declaredMeasures("CROP_MANAGEMENT")]},
      {phase:"HARVEST",objective:"ESTABLISH_HARVEST_TARGET_AND_MEASUREMENT_BASIS",measures:[measure("REVIEW_TARGET_AND_HARVEST_MEASUREMENT","AWAITING_ACTUAL_HARVEST",refs(p.fact_id,historical?.fact_id))]}
    ];
+   const measureWriteAvailable=await canMeasureWrite(token,a,addCheck);
    current();
-   return {...p,production_plan:{semantics:"CURRENT_DECLARATIONS_AND_EXACT_WORK_READBACK_NOT_SCIENTIFIC_PLAN",program_fact_id:p.fact_id,season_id:p.payload.season_id,season_period:{start_date:season.start_date??null,end_date:season.end_date??null,semantics:"REGISTERED_SEASON_PERIOD_NOT_ACTION_WINDOW"},targets:p.payload.targets??null,
+   return {...p,production_plan:{...(additionalDraft?.field(a.field_id)?{measure_write_available:measureWriteAvailable}:{}),semantics:"CURRENT_DECLARATIONS_AND_EXACT_WORK_READBACK_NOT_SCIENTIFIC_PLAN",program_fact_id:p.fact_id,season_id:p.payload.season_id,season_period:{start_date:season.start_date??null,end_date:season.end_date??null,semantics:"REGISTERED_SEASON_PERIOD_NOT_ACTION_WINDOW"},targets:p.payload.targets??null,
      sources:{seasonal_status:!sg?"NOT_AUTHORIZED":!seasonal?"SEASON_PERIOD_UNKNOWN":v?"RECORDED_DECLARATION":"NO_RECORD",seasonal_fact_id:v?.fact_id??null,archive_status:!archiveRef?"NOT_SELECTED":!ag?"NOT_AUTHORIZED":archive?.is_current?"SELECTED_CURRENT_DECLARATION":"SELECTED_RETAINED_VERSION",archive:archive?{fact_id:archive.fact_id,occurred_at:archive.occurred_at,is_current:archive.is_current,arable_boundary_current:archive.arable_boundary_current,water_facilities:archive.water_facilities?.map(f=>({facility_ref:f.facility_ref,water_source:f.water_source,flow_m3_per_h:f.flow_m3_per_h,valid_from:f.valid_from,valid_until:f.valid_until}))??null,legal_entitlement:archive.legal_entitlement,shared_allocation:archive.shared_allocation}:null,history_status:historyStatus,historical,operating_summary:operatingSummary,season_close:seasonClose,basis_status:!bg?"NOT_AUTHORIZED":basis?"EXACT_REFERENCE_ONLY":"NO_RECORD",work_status:!bg?"NOT_AUTHORIZED":"READ",science,production_basis:productionBasis,production_science:retained?.manager_nmin_historical_only?null:retained?.manager_production_science??null,current_science_preview:currentScience,science_capture_availability:scienceCaptureAvailability,saved_science_reference:savedScienceReference,mcft_reference:mcftReference},
      land:{planned_area_ha:planned,declared_arable:land,status:areaStatus},seed,water,works,production_measures:productionMeasures,shared_resources:sharedResources?{...sharedResources,status:sharedResources.fact_id?"READABLE_CURRENT":"NO_RECORD"}:{anchor_field_id:resourceAnchor,fact_id:null,resources:[],implementation_inputs:null,status:"NOT_AUTHORIZED",allocation:"NOT_ESTABLISHED",action_authority:false},source_bound_measure_templates:sourceBoundTemplates,planning_only_drafts:planningOnly,...(retained?.manager_production_science&&!retained.manager_nmin_historical_only?{science_reference:retained.manager_production_science}:{}),phases,test_only:true,production_eligible:false,action_authority:false}};
  }));
