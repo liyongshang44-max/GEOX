@@ -78,13 +78,15 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
  CREATE TABLE public.twin_fact_visibility_epoch_v1(visibility_epoch_id text PRIMARY KEY,status text);
  INSERT INTO public.twin_fact_visibility_epoch_v1 VALUES('visibility-epoch-testing','ACTIVE');
  CREATE TABLE public.twin_fact_visibility_index_v1(fact_id text PRIMARY KEY,visibility_epoch_id text,visibility_anchor_xid8 xid8);`);
- const query=async(sql,values)=>{const r=closedClock&&sql==='SELECT clock_timestamp() AS now'
-   ?await db.query('SELECT $1::timestamptz AS now',[closedClock]):await db.query(sql,values);
+ const scopedQuery=async(conn,sql,values)=>{const r=closedClock&&sql==='SELECT clock_timestamp() AS now'
+   ?await conn.query('SELECT $1::timestamptz AS now',[closedClock]):await conn.query(sql,values);
    return {...r,rowCount:r.rowCount??(r.rows.length||r.affectedRows||0)};};
+ const query=(sql,values)=>scopedQuery(db,sql,values);
  // PGlite is one connection; match pooled transaction boundaries without
  // interleaving two BEGIN/COMMIT sequences when the browser polls.
  let turn=Promise.resolve();
  const pool={query,connect:async()=>{
+  if(typeof db.connect==='function'){const c=await db.connect();return {query:(sql,values)=>scopedQuery(c,sql,values),release:()=>c.release()};}
   const previous=turn;let release;turn=new Promise(ok=>{release=ok;});await previous;
   return {query,release};
  }};
@@ -287,7 +289,7 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
  address=await app.listen({host:'127.0.0.1',port:openid?15487:0});
  const chromium=await import('@playwright/test').then(m=>m.chromium),expect=await import('@playwright/test').then(m=>m.expect);
  browser=await chromium.launch({executablePath:process.env.GEOX_TEST_CHROMIUM??'/usr/bin/chromium',headless:true,args:['--no-sandbox']});
- const browserContext=await browser.newContext({viewport:{width:1440,height:1000}});browserContext.setDefaultTimeout(16000);const page=await browserContext.newPage();
+ const browserContext=await browser.newContext({viewport:{width:1440,height:1000},timezoneId:'UTC'});browserContext.setDefaultTimeout(16000);const page=await browserContext.newPage();
  if(wx){
   if(weatherScenario)await page.clock.setFixedTime(new Date(weatherNow));
   await browserContext.route('**/*',r=>new URL(r.request().url()).origin===address?r.continue():r.abort());
@@ -504,9 +506,12 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
   }
   console.log('P18_PHASE=SCIENCE_BUTTON');
   const generation=rect('自动生成生产候选方案');
-  const basis=apiResponse('POST','/'+field+'/decision-bases');
-  await generation.getByRole('button',{name:initial?'生成候选生产方案':'更新候选生产方案',exact:true}).click();
-  const body=await (await basis).json();assert.equal(body.item.basis.program_fact_id,program.fact_id);
+  const button=generation.getByRole('button',{name:initial?'生成候选生产方案':'更新候选生产方案',exact:true});
+  await expect(button).toBeEnabled({timeout:10000}).catch(async e=>{console.log('BASIS_CAPTURE_BUTTON_DIAGNOSTIC',await page.locator('body').innerText());throw e;});
+  const basis=apiResponse('POST','/'+field+'/decision-bases').catch(e=>e);
+  await button.click();
+  const response=await basis;if(response instanceof Error){console.log('BASIS_CAPTURE_DIAGNOSTIC',await page.locator('body').innerText());throw response;}
+  const body=await response.json();assert.equal(body.item.basis.program_fact_id,program.fact_id);
   if(multiSatellite&&!closedClock){
    const sat=body.item.basis.satellite_reference;
    assert.equal(sat?.program_fact_id,program.fact_id);
@@ -600,7 +605,13 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
   const existingSeason='test-existing-active-season';
   if(midseason&&!intake)await query(`INSERT INTO public.field_season_index_v1 VALUES($1,$2,$3,'TEST_ONLY existing crop','CORN',$4,$5,'ACTIVE',1,1)`,
     [profile.scope.tenant_id,A,existingSeason,day(-65),day(55)]);
-  await page.reload();await open('TEST_ONLY 田块 A');await planTab();
+  await page.reload();
+  if(wx){
+   const homeWeather=rect('农场天气：TEST_ONLY 田块 A');
+   await expect(homeWeather.getByText('13.0 °C',{exact:true})).toBeVisible();
+   assert.equal(wx.count(),1);
+  }
+  await open('TEST_ONLY 田块 A');await planTab();
   if(!intake&&!midseason)await action('已确定玉米 · 新建计划季').click();
   if(midseason&&!intake){
    await page.getByRole('navigation',{name:'计划工作台分区'}).getByRole('button',{name:'总览',exact:true}).click();
@@ -762,7 +773,18 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
    // do not reuse the IdP cookie or the earlier access token.
    await browserContext.clearCookies();
   }
-  await login();await open('TEST_ONLY 田块 A');await action('继续此计划').click();
+  await login();
+  const independentHome=rect('农场日常工作：TEST_ONLY 田块 A');
+  await expect(independentHome.getByText('TEST_ONLY 人工巡田',{exact:true})).toBeVisible();
+  await expect(independentHome.getByText('今日经理记录完成',{exact:true})).toBeVisible();
+  if(wx){
+   const homeWeather=rect('农场天气：TEST_ONLY 田块 A');
+   await expect(homeWeather.getByText('这块田的天气来源已撤销或变更，请联系农场管理员核对。',{exact:true})).toBeVisible();
+   await expect(homeWeather.getByText('14.0 °C',{exact:true})).toHaveCount(0);
+   assert.equal(wx.count(),2);
+   console.log('TEST_ONLY_HOME_WEATHER_CURRENT_AND_WITHDRAWN_SAME_CACHE=PASS');
+  }
+  await open('TEST_ONLY 田块 A');await action('继续此计划').click();
   await planTab();
   await expect(page.getByLabel('已有经营计划')).toHaveValue(plan.payload.program_id);
   if(intake)await expect(page.getByText(/经理自报生育阶段：TEST_ONLY 开花期.*不是科学确认/)).toBeVisible();
@@ -967,6 +989,14 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
  await expect(home.getByRole('button',{name:/TEST_ONLY 田块 B/})).toBeVisible();
  const pa=await addPlan(A,'TEST_ONLY 田块 A',1750000,1850000);
  const pb=await addPlan(B,'TEST_ONLY 田块 B',875000,925000);
+ if(multiWeather){
+  const reads=wx.count();
+  await action('返回农场').click();await nav.getByRole('button',{name:'农场总览',exact:true}).click();
+  for(const f of ['A','B'])await expect(rect('农场天气：TEST_ONLY 田块 '+f).getByText(/已读取当前田块适用的网格预报/)).toBeVisible();
+  assert.equal(wx.count(),reads);
+  console.log('TEST_ONLY_HOME_WEATHER_TWO_FIELD_EXACT_EXISTING_CACHE=PASS');
+ }
+
  if(!openid&&!scientific&&!allocationScenario&&!continuous){
   await action('返回农场').click();
   await nav.getByRole('button',{name:'年度计划',exact:true}).click();
@@ -1234,11 +1264,32 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
   },{A,B});
   assert.deepEqual(wxAfter,{a:200,aState:'AVAILABLE',b:403});
   console.log('BROWSER_FIELD_WEATHER_REVOCATION_OTHER_PLAN_CONTINUES=PASS');
+  await action('返回农场').click();await nav.getByRole('button',{name:'农场总览',exact:true}).click();
+  await expect(rect('农场天气：TEST_ONLY 田块 A').getByText(/已读取当前田块适用的网格预报/)).toBeVisible();
+  await expect(rect('农场天气：TEST_ONLY 田块 B')).toHaveCount(0);
+  await open('TEST_ONLY 田块 A');await planTab();
+  await page.getByLabel('已有经营计划').selectOption(pa);
+  console.log('TEST_ONLY_HOME_WEATHER_REVOKED_FIELD_REMOVED_OTHER_RETAINED=PASS');
+
  }
  await screen('04-撤权后只报小计.jpg');
  if(continuous){
   const plan=savedPlans.get(A);
-  await science.activate(plan,1);await planTab();
+  if(stockBin&&multiWeather){
+   // The existing native source becomes visible after the repeatable-read
+   // projection transaction began. The original plan remains readable; a
+   // subsequent exact re-evaluation obtains the new pair, never stale data.
+   const activated=science.activateOnNextSelection(plan,1);
+   const response=await page.evaluate(async({A,plan})=>{
+    const p='/api/v1/manager/fields/'+A+'/programs/'+plan.id+'?view=production-plan&fact_id='+plan.fact;
+    const r=await fetch(p);const x=await r.json();return {status:r.status,program:x.item?.production_plan?.program_fact_id,science:x.item?.production_plan?.sources?.current_science_preview?.status,error:x.error};
+   },{A,plan:{id:plan.payload.program_id,fact:plan.fact_id}});
+   await activated;
+   assert.equal(response.status,200,JSON.stringify(response));assert.equal(response.program,plan.fact_id);
+   await action('刷新生产方案').click();
+   console.log('TEST_ONLY_NATIVE_SOURCE_CHANGE_DURING_PLAN_READ_NO_PLAN_LOSS=PASS');
+  }else await science.activate(plan,1);
+  await planTab();
   let first=await captureReviewedBasis(A,plan,false);
  const methods=rect('灌溉方式用水比较');
  await expect(methods.getByText(/滴灌：补水上限 87.5 mm/)).toBeVisible();

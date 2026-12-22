@@ -5,7 +5,7 @@ import {composeCustomerScienceReadersV1} from '../src/domain/decision/manager_cu
 
 // Injected provider sources are synthetic; browser forms still create every manager record.
 export function nativeScienceJourneyFixture({A,profile,subject,expires,query,sowing,includePK=false}){
- let epoch=0;
+ let epoch=0,pendingActivation=null;
  const snapshots=new Map();
  const day=(offset)=>new Date(Date.now()+offset*86400000).toISOString().slice(0,10);
  const h=3600000, logical=new Date(Math.floor(Date.now()/h)*h).toISOString(), nextHour=new Date(Date.parse(logical)+h).toISOString(), nextDay=new Date(Date.parse(nextHour)+24*h).toISOString();
@@ -82,6 +82,11 @@ export function nativeScienceJourneyFixture({A,profile,subject,expires,query,sow
     selection:[...Object.entries(rs).map(([k,x])=>({role:'irrigation.'+k,ref:x.ref,sha256:x.hash})),ref('irrigation.method_comparison',method)],assertCurrent(){}};
  };
  return {day, async activate(plan,n){await nativeSource(plan,n);epoch=n;},clear(){epoch=0;},
-  sources:{select:(a)=>a.field_id===A?snapshots.get(epoch)??null:null,
+  activateOnNextSelection(plan,n){assert(!pendingActivation);let done;const settled=new Promise(ok=>{done=ok;});pendingActivation={plan,n,done};return settled;},
+  sources:{async select(a){
+    if(a.field_id!==A)return null;
+    if(pendingActivation){const p=pendingActivation;pendingActivation=null;await nativeSource(p.plan,p.n);epoch=p.n;p.done();}
+    return snapshots.get(epoch)??null;
+  },
     retained:(a)=>a.field_id===A?[...snapshots.values()]:[],readProductionScienceInputs:composeCustomerScienceReadersV1(scienceInputs,undefined,irrigation)}};
 }

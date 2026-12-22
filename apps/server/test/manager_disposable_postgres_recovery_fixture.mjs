@@ -29,9 +29,9 @@ export async function openDisposableRecoveryV1(bin){
  const root=await mkdtemp(join(tmpdir(),'geox-product-recovery-'));
  const original=join(root,'source'),retired=join(root,'retired'),backup=join(root,'backup'),restored=join(root,'restored');
  const role='geox_fixture',tag='geox_recovery_test_'+randomUUID().replaceAll('-',''),password=randomBytes(33).toString('base64url');
- let proc,exit,client,active,closed=false,copied=false;
+ let proc,exit,pool,active,closed=false,copied=false;
  async function stop(){
-  const old=client;client=undefined;if(old)await old.end();
+  const old=pool;pool=undefined;if(old)await old.end();
   if(!proc)return;
   if(proc.exitCode===null&&proc.signalCode===null)proc.kill('SIGINT');
   let timer;
@@ -53,9 +53,12 @@ export async function openDisposableRecoveryV1(bin){
     const r=(await c.query("SELECT current_setting('cluster_name') AS tag,current_setting('data_directory') AS dir,current_setting('server_version_num') AS version, current_user AS usr")).rows[0];
     assert.deepEqual(r,{tag,dir:path,version:'170012',usr:role});
    }catch(e){await c.end().catch(()=>{});throw e;}
-   // Unexpected disconnects go through the next query rather than an unhandled event.
-   c.on('error',()=>{});
-   active=path;client=c;return;
+   await c.end();
+   // Use the real connection pool: a concurrently polled read-only transaction
+   // must not change the transaction state of a separate fixture/business write.
+   pool=new pg.Pool({host:loopback,port,user:role,password,database:'postgres',max:8,connectionTimeoutMillis:2000,statement_timeout:15000});
+   pool.on('error',()=>{});
+   active=path;return;
   }
   throw Error('Disposable PostgreSQL failed to start: '+logs.join('').slice(-1000));
  }
@@ -75,8 +78,9 @@ export async function openDisposableRecoveryV1(bin){
   await rm(pw);await start(original);
  }catch(e){await close().catch(()=>{});throw e;}
  return {
-  exec(sql){assert(client);return client.query(sql);},
-  query(sql,values){assert(client);return client.query(sql,values);},
+  exec(sql){assert(pool);return pool.query(sql);},
+  query(sql,values){assert(pool);return pool.query(sql,values);},
+  connect(){assert(pool);return pool.connect();},
   close,
   async coldCopyAndRestore(){
    assert.equal(active,original);assert.equal(copied,false);copied=true;

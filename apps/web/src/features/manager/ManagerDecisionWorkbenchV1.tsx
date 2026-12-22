@@ -219,7 +219,7 @@ type FarmSavedWork={fact_id:string;created_at:string;draft:{work_id:string;scope
 type FieldWeatherPoint={time_utc:string;temperature_c:number;rainfall_mm:number};
 type FieldWeatherDisplay={source:string;issue:string|null;read:string;points:FieldWeatherPoint[];label:string};
 type PlanWindows={field:string;version:string;rows:{kind:O5Kind;start_date:string;end_date:string}[]};
-function FieldWeatherReadView({field,boundary,transport,windows}:{windows?:PlanWindows;field:string;boundary:Boundary|null;transport:ManagerTransport}){
+function FieldWeatherReadView({field,boundary,transport,windows,compactLabel}:{windows?:PlanWindows;field:string;boundary:Boundary|null;transport:ManagerTransport;compactLabel?:string}){
  const [view,setView]=React.useState<FieldWeatherDisplay|null>(null),[status,setStatus]=React.useState("正在核对田块天气"),[refresh,setRefresh]=React.useState(0);
  React.useEffect(()=>{
   let live=true,seq=0,timer:ReturnType<typeof setTimeout>|undefined;
@@ -274,6 +274,9 @@ function FieldWeatherReadView({field,boundary,transport,windows}:{windows?:PlanW
   const visible=()=>{++seq;if(timer!==undefined)clearTimeout(timer);setView(null);setStatus("返回后重新核对天气权限及来源");if(document.visibilityState!=="hidden")void read();};
   document.addEventListener("visibilitychange",visible);void read();return()=>{live=false;++seq;if(timer!==undefined)clearTimeout(timer);document.removeEventListener("visibilitychange",visible);};
  },[field,boundary?.geometry_updated_ts_ms,boundary?.field_updated_ts_ms,transport,refresh]);
+ if(compactLabel)return <section aria-label={"农场天气："+compactLabel} className="r2WorkSummary"><h4>{compactLabel}</h4><p role="status">{status}</p>
+ {view&&<><p>未来首个小时气温：<strong>{view.points[0].temperature_c.toFixed(1)} °C</strong> · {view.points[0].time_utc}</p><p>{view.points.slice(0,24).some(p=>p.rainfall_mm>0)?"未来已覆盖时点预报有降水，建议复核原工作安排。":"未来已覆盖时点未报降水，不能推断全日适宜作业。"} {view.label}</p><p>来源：{view.source}{view.source==="Open-Meteo"&&<> · <a href="https://open-meteo.com/" referrerPolicy="no-referrer">数据来源</a> · <a href="https://creativecommons.org/licenses/by/4.0/" referrerPolicy="no-referrer">CC BY 4.0</a>（已筛选时段）</>} · 读取时间：{view.read}</p></>}
+ <button type="button" className="customerButton" onClick={()=>setRefresh(n=>n+1)}>刷新此田天气</button></section>;
  return <section aria-label="田块天气预报"><h3>田块天气</h3><p role="status">{status}</p><button type="button" className="customerButton" onClick={()=>setRefresh(n=>n+1)}>刷新天气资料</button>
  {view&&windows?.field===field&&windows.rows.map((w,i)=>{
  const points=view.points.filter(pt=>{const d=new Date(pt.time_utc).toISOString().slice(0,10);return d>=w.start_date&&d<=w.end_date;});
@@ -291,7 +294,7 @@ type PassiveFieldWorkRead={field_id:string;current:PassiveFieldWorkRow[];version
 const passiveKinds={INSPECTION:"巡田检查",SAMPLING:"取样",MAINTENANCE:"维护",OTHER:"其他工作"} as const;
 const passiveStates={PLANNED:"待完成",COMPLETED:"已记录完成",CANCELLED:"已取消"} as const;
 const emptyPassive=()=>({title:"",kind:"INSPECTION" as PassiveFieldWorkIntent["kind"],status:"PLANNED" as PassiveFieldWorkIntent["status"],planned_on:"",actual_on:"",responsible_label:"",result:"",correction_reason:""});
-function PassiveFieldWorkView({field,transport,summary=false,onOpen,onReturnToReview,onOpenOperating}:{field:string;transport:ManagerTransport;summary?:boolean;onOpen?:()=>void;onReturnToReview?:()=>void;onOpenOperating?:()=>void}){
+function PassiveFieldWorkView({field,transport,summary=false,farmLabel,onOpen,onReturnToReview,onOpenOperating}:{field:string;transport:ManagerTransport;summary?:boolean;farmLabel?:string;onOpen?:()=>void;onReturnToReview?:()=>void;onOpenOperating?:()=>void}){
  const path="/api/v1/manager/fields/"+part(field)+"/work-records",key="geox-field-work-pending:"+field;
  const [view,setView]=React.useState<PassiveFieldWorkRead|null>(null),[status,setStatus]=React.useState("正在核对日常工作"),[editing,setEditing]=React.useState(false),[busy,setBusy]=React.useState(false),[base,setBase]=React.useState<PassiveFieldWorkRow|null>(null),[form,setForm]=React.useState(emptyPassive);
  const [pending,setPending]=React.useState(()=>{try{return sessionStorage.getItem(key)??"";}catch{return "";}});
@@ -320,10 +323,13 @@ function PassiveFieldWorkView({field,transport,summary=false,onOpen,onReturnToRe
   finally{writing.current=false;if(live.current)setBusy(false);}
  };
  const change=<K extends keyof typeof form>(k:K,v:(typeof form)[K])=>setForm(old=>({...old,[k]:v}));
- return <section aria-label={summary?"田块独立日常工作摘要":"田块独立日常工作"}><h3>田块日常工作</h3><p role="status">{status}</p><p>巡田、采样、维护及其他经理记录，不依赖生产季；不派发任务，不代表独立核验的执行证据。</p>
+ const today=farmManagerLocalDay(new Date());
+ const timing=(r:PassiveFieldWorkRow)=>r.intent.status==="PLANNED"&&r.intent.planned_on===today?"今日待完成":r.intent.status==="PLANNED"&&r.intent.planned_on&&r.intent.planned_on<today?"已逾计划日期，待经理核对":r.intent.status==="COMPLETED"&&r.intent.actual_on===today?"今日经理记录完成":"";
+ const rank=(r:PassiveFieldWorkRow)=>timing(r)==="今日待完成"?0:timing(r)==="已逾计划日期，待经理核对"?1:timing(r)==="今日经理记录完成"?2:3;
+ return <section aria-label={farmLabel?"农场日常工作："+farmLabel:summary?"田块独立日常工作摘要":"田块独立日常工作"}><h3>{farmLabel?"日常工作与待处理事项":"田块日常工作"}</h3><p role="status">{status}</p><p>巡田、采样、维护及其他经理记录，不依赖生产季；不派发任务，不代表独立核验的执行证据。</p>
  {onReturnToReview&&<button type="button" className="customerButton" disabled={busy||editing||!!pending} onClick={onReturnToReview}>返回原措施复核</button>}
  {onOpenOperating&&view&&<button type="button" className="customerButton" disabled={busy||editing||!!pending} onClick={onOpenOperating}>查看本计划季内经营</button>}
- {view&&[...view.current].sort((a,b)=>b.occurred_at.localeCompare(a.occurred_at)).slice(0,summary?3:200).map(r=><article className="r2WorkSummary" key={r.fact_id}><strong>{r.intent.title}</strong><p>{passiveKinds[r.intent.kind]} · {passiveStates[r.intent.status]} · 计划日期 {r.intent.planned_on??"待确定"} · 负责人 {r.intent.responsible_label??"未指定"}</p>{r.intent.actual_on&&<p>经理记录完成：{r.intent.actual_on} · {r.intent.result}</p>}{!summary&&<><button type="button" className="customerButton" disabled={busy||!!pending||editing} onClick={()=>edit(r)}>更新工作记录</button><details><summary>历史版本</summary>{view.versions.filter(v=>v.intent.work_id===r.intent.work_id).map(v=><p key={v.fact_id}>{v.occurred_at} · {passiveStates[v.intent.status]} · {v.intent.correction_reason??"首次登记"}</p>)}</details></>}</article>)}
+ {view&&[...view.current].sort((a,b)=>(farmLabel?rank(a)-rank(b):0)||b.occurred_at.localeCompare(a.occurred_at)).slice(0,summary?3:200).map(r=><article className="r2WorkSummary" key={r.fact_id}><strong>{r.intent.title}</strong>{farmLabel&&timing(r)&&<p>{timing(r)}</p>}<p>{passiveKinds[r.intent.kind]} · {passiveStates[r.intent.status]} · 计划日期 {r.intent.planned_on??"待确定"} · 负责人 {r.intent.responsible_label??"未指定"}</p>{r.intent.actual_on&&<p>经理记录完成：{r.intent.actual_on} · {r.intent.result}</p>}{!summary&&<><button type="button" className="customerButton" disabled={busy||!!pending||editing} onClick={()=>edit(r)}>更新工作记录</button><details><summary>历史版本</summary>{view.versions.filter(v=>v.intent.work_id===r.intent.work_id).map(v=><p key={v.fact_id}>{v.occurred_at} · {passiveStates[v.intent.status]} · {v.intent.correction_reason??"首次登记"}</p>)}</details></>}</article>)}
  {summary?<>{view&&view.current.length>3&&<p>还有 {view.current.length-3} 条记录。</p>}<button type="button" className="customerButton" onClick={onOpen}>查看或登记日常工作</button></>:<><button type="button" className="customerButton" disabled={busy} onClick={()=>void read()}>刷新日常工作</button>{view&&!editing&&<button type="button" className="customerButton" disabled={busy||!!pending} onClick={()=>edit(null)}>登记日常工作</button>}
  {view&&editing&&<section aria-label="日常工作登记"><label>工作名称<input aria-label="工作名称" maxLength={1000} value={form.title} disabled={busy} onChange={e=>change("title",e.target.value)}/></label><label>工作类型<select aria-label="工作类型" value={form.kind} disabled={busy} onChange={e=>change("kind",e.target.value as PassiveFieldWorkIntent["kind"])}>{Object.entries(passiveKinds).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></label><label>工作状态<select aria-label="工作状态" value={form.status} disabled={busy} onChange={e=>change("status",e.target.value as PassiveFieldWorkIntent["status"])}>{Object.entries(passiveStates).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></label><label>计划日期<input aria-label="日常工作计划日期" type="date" value={form.planned_on} disabled={busy} onChange={e=>change("planned_on",e.target.value)}/></label><label>负责人<input aria-label="日常工作负责人" maxLength={1000} value={form.responsible_label} disabled={busy} onChange={e=>change("responsible_label",e.target.value)}/></label>{form.status==="COMPLETED"&&<label>实际完成日期<input aria-label="日常工作完成日期" type="date" value={form.actual_on} disabled={busy} onChange={e=>change("actual_on",e.target.value)}/></label>}<label>经理记录说明或结果<textarea aria-label="日常工作结果" maxLength={1000} value={form.result} disabled={busy} onChange={e=>change("result",e.target.value)}/></label>{base&&<label>更正或更新原因<input aria-label="日常工作更新原因" maxLength={1000} value={form.correction_reason} disabled={busy} onChange={e=>change("correction_reason",e.target.value)}/></label>}<p>服务端独立验证写入权限及版本，保存不构成派发或执行授权。</p><button type="button" className="customerButton" disabled={busy||!!pending||!ready} onClick={()=>void save()}>确认保存日常工作</button><button type="button" className="customerButton" disabled={busy||!!pending} onClick={()=>setEditing(false)}>取消编辑</button></section>}</>}
  </section>;
@@ -596,7 +602,7 @@ function FarmPlanReadView({lands,transport,mode,onOpen}:{lands:ManagedField[];tr
  },[lands,transport,refresh]);
  const refreshButton=<button type="button" className="customerButton" disabled={busy||!lands.length} onClick={()=>setRefresh(n=>n+1)}>{busy?"正在读取计划…":"刷新计划"}</button>;
  const matches=(season:Season|undefined)=>{if(!season?.start_date||!season.end_date)return null;return season.start_date<=year+"-12-31"&&season.end_date>=year+"-01-01";};
- if(mode==="summary")return <div className="gxQueue" aria-live="polite">{refreshButton}{scopeStatus&&<p role="status">{scopeStatus}</p>}{rows?.map(({land,data,status})=><article key={land.field_id}><strong>{land.name}</strong>{!data?<p>{status}</p>:!data.programs.length?<button type="button" onClick={()=>onOpen(land.field_id,"")}>暂无已保存计划 · 制定计划 ›</button>:data.programs.map((p,i)=><div key={p.payload.program_id}><div className="gxPlanLinks"><button type="button" onClick={()=>onOpen(land.field_id,p.payload.program_id)}>{p.payload.name||cropName(p.payload.crop_code)} · {p.payload.status==="DRAFT"?"草案":"查看计划"} ›</button><button type="button" onClick={()=>onOpen(land.field_id,p.payload.program_id,true)}>查看工作 ›</button></div>{i<3?<FarmSavedWorkList key={p.fact_id} land={land} program={p} transport={transport} onOpen={work=>onOpen(land.field_id,p.payload.program_id,work)}/>:<p>打开计划查看已保存工作。</p>}</div>)}</article>)}{lands.length>20&&<p>仅核对前 20 块，其余请从目录打开。</p>}</div>;
+ if(mode==="summary")return <div className="gxQueue" aria-live="polite">{refreshButton}{scopeStatus&&<p role="status">{scopeStatus}</p>}{rows?.map(({land,data,status})=><article key={land.field_id}><strong>{land.name}</strong><PassiveFieldWorkView field={land.field_id} transport={transport} summary farmLabel={land.name} onOpen={()=>onOpen(land.field_id,"",true)}/>{!data?<p>{status}</p>:!data.programs.length?<button type="button" onClick={()=>onOpen(land.field_id,"")}>暂无已保存计划 · 制定计划 ›</button>:data.programs.map((p,i)=><div key={p.payload.program_id}><div className="gxPlanLinks"><button type="button" onClick={()=>onOpen(land.field_id,p.payload.program_id)}>{p.payload.name||cropName(p.payload.crop_code)} · {p.payload.status==="DRAFT"?"草案":"查看计划"} ›</button><button type="button" onClick={()=>onOpen(land.field_id,p.payload.program_id,true)}>查看工作 ›</button></div>{i<3?<FarmSavedWorkList key={p.fact_id} land={land} program={p} transport={transport} onOpen={work=>onOpen(land.field_id,p.payload.program_id,work)}/>:<p>打开计划查看已保存工作。</p>}</div>)}</article>)}{lands.length>20&&<p>仅核对前 20 块，其余请从目录打开。</p>}</div>;
  return <section aria-label={mode==="annual"?"授权田块年度计划清单":"已保存资源声明清单"}>
   <h3>{mode==="annual"?"已保存的年度生产计划":"预算与用水计划"}</h3><details><summary>统计范围与限制</summary><p>按当前授权逐田块读取，最多20块；只列实际记录，不汇总不同商品、币种或重叠作物季。{mode==="resources"?"预算与用水目标是经理声明，不是库存、可用水量或执行授权。":""}</p></details>
   {mode==="annual"&&<label>计划年度<input aria-label="计划年度" type="number" min="1900" max="9999" value={year} onChange={e=>setYear(e.target.value)}/></label>}
@@ -945,12 +951,63 @@ function FarmOutline({fields,transport,open}:{fields:ManagedField[];transport:Ma
   <text x={(Math.min(...x)+Math.max(...x))/2} y={(Math.min(...y)+Math.max(...y))/2} textAnchor="middle" dominantBaseline="middle" fontWeight="bold" fontSize="16" stroke="white" strokeWidth="5" paintOrder="stroke" fill="#163e30">{shapes.length===1&&land.name.length<22?land.name:i+1}</text></g>
  })}</svg>:<p>可从下方目录直接进入田块。</p>}<p role="status">{status} · 登记边界示意</p></section>
 }
+// Homepage uses the same exact per-field weather reader as the plan/field.
+// No separate forecast provider, farm-wide weather estimate, or work authority.
+function FarmWeatherOverview({fields,transport,open}:{fields:ManagedField[];transport:ManagerTransport;open:(field:string,entry?:{panel:FieldPanel;program?:string})=>void}){
+ const [rows,setRows]=React.useState<{land:ManagedField;boundary:Boundary|null;error?:string}[]|null>(null);
+ const [refresh,setRefresh]=React.useState(0),[status,setStatus]=React.useState("");
+ React.useEffect(()=>{
+  let live=true,seq=0;
+  const read=async()=>{
+   const n=++seq;setRows(null);setStatus("");if(document.hidden)return;
+   const current=()=>live&&n===seq&&!document.hidden;
+   const wanted=new Set(fields.slice(0,20).map(x=>x.field_id));
+   const inventory=async()=>{
+    const {fields:granted}=await managerApi(transport).lands();
+    if(!Array.isArray(granted)||granted.some(x=>!id(x.field_id))||new Set(granted.map(x=>x.field_id)).size!==granted.length)throw Error("授权田块清单不符");
+    return granted.filter(x=>wanted.has(x.field_id));
+   };
+   try{
+    const allowed=await inventory();const next:NonNullable<typeof rows>=[];
+    for(const land of allowed){
+     if(!current())return;
+     try{
+      const boundary=await managerApi(transport).boundary(land.field_id);
+      if(boundary.field_id!==land.field_id||boundary.field_updated_ts_ms!==land.field_updated_ts_ms)throw Error("边界版本不符");
+      next.push({land,boundary});
+     }catch(e){
+      if(e instanceof ManagerApiError&&e.status===401)throw e;
+      next.push({land,boundary:null,error:e instanceof ManagerApiError&&e.status===403?"当前无边界读取权限。":"田块边界暂不可核对。"});
+     }
+    }
+    const final=new Map((await inventory()).map(x=>[x.field_id,x]));
+    if(!current())return;
+    setRows(next.flatMap(row=>{
+     const land=final.get(row.land.field_id);
+     return !land?[]:land.field_updated_ts_ms!==row.land.field_updated_ts_ms?[{land,boundary:null,error:"田块版本已变化，请刷新。"}]:[{...row,land}];
+    }));
+    if(!final.size)setStatus("当前没有可核对的授权田块天气。");
+    else if(final.size!==allowed.length||allowed.length!==wanted.size)setStatus("田块授权范围已变化，仅核对本次仍获准的资料。");
+   }catch{if(current()){setRows([]);setStatus("授权田块暂不可核对，不显示旧天气。");}}
+  };
+  const visible=()=>void read();document.addEventListener("visibilitychange",visible);void read();
+  return()=>{live=false;seq++;document.removeEventListener("visibilitychange",visible);};
+ },[fields,transport,refresh]);
+ return <section className="gxCard" aria-label="农场天气与待核对事项"><h2>天气与待核对事项</h2><p>逐田使用原已授权天气，不以其他田块或过期数据代替；天气缺失不阻断人工管理。</p>
+ <button type="button" className="customerButton" onClick={()=>setRefresh(n=>n+1)}>重新核对农场天气</button>
+ {!rows&&<p role="status">正在读取授权田块边界…</p>}{status&&<p role="status">{status}</p>}
+ {fields.length>20&&<p>本次最多核对前20块授权田块，其余请进入单田核对。</p>}
+ {rows?.map(({land,boundary,error})=><article key={land.field_id}>
+ {error?<p>{land.name} · {error}</p>:<FieldWeatherReadView key={land.field_id+":"+(boundary?.geometry_updated_ts_ms??"unknown")} field={land.field_id} boundary={boundary} transport={transport} compactLabel={land.name}/>}
+ <button type="button" className="customerButton" onClick={()=>open(land.field_id,{panel:"overview"})}>查看{land.name}的原监测与工作安排</button></article>)}</section>;
+}
 function FarmSummary({fields,transport,open,view}:{fields:ManagedField[];transport:ManagerTransport;open:(field:string,entry?:{panel:FieldPanel;program?:string})=>void;view:"fields"|"overview"}){
  const registered=fields.filter(l=>l.area_ha!=null&&Number.isFinite(l.area_ha)&&l.area_ha>=0);
  const area=registered.reduce((n,l)=>n+(l.area_ha??0),0);
  return <section aria-label={view==="overview"?"农场总览":"田块清单"} className="gxSummary">
  {view==="overview"&&<div className="gxStats">{[["登记面积合计",registered.length===fields.length&&fields.length?area.toLocaleString("zh-CN",{maximumFractionDigits:3})+" 公顷":"待核实"],["授权田块",fields.length+" 块"],["已登记面积",registered.length+" 块"],["面积待核实",(fields.length-registered.length)+" 块"]].map(([label,value],i)=><div key={label}><svg viewBox="0 0 24 24" aria-hidden="true"><path d={["M3 9l9-5 9 5-9 5zM3 14l9 5 9-5","M3 6l6-3 6 3 6-3v15l-6 3-6-3-6 3zM9 3v15M15 6v15","M4 21L16 9M6 19C-2 6 15 6 21 3Q22 22 6 19","M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l4 2"][i]}/></svg><div>{label}<strong>{value}</strong></div></div>)}</div>}
  {view==="overview"&&!!fields.length&&<div className="gxSplit"><FarmOutline fields={fields} transport={transport} open={open}/><section className="gxCard"><h2>生产计划与工作</h2><FarmPlanReadView mode="summary" lands={fields} transport={transport} onOpen={(fid,program,work)=>open(fid,{panel:work?"work":"plan",program:program||undefined})}/></section></div>}
+ {view==="overview"&&!!fields.length&&<FarmWeatherOverview fields={fields} transport={transport} open={open}/>}
  <section className="gxCard" aria-label="田块目录"><h2>田块目录</h2>{!fields.length&&<p>当前没有获准读取的田块。</p>}
  {fields.map((land,i)=><div className="gxRow" key={land.field_id}><button type="button" className="gxName" onClick={()=>open(land.field_id)}><span>{i+1}</span>{land.name}</button><span>{valueText(land.area_ha," 公顷")}</span><button type="button" className="customerButton" onClick={()=>open(land.field_id,{panel:"plan"})}>生产季计划</button><button type="button" className="customerButton" onClick={()=>open(land.field_id,{panel:"work"})}>工作安排</button>{view==="fields"&&<><button type="button" className="customerButton" onClick={()=>open(land.field_id,{panel:"land"})}>边界与土地资料</button><button type="button" className="customerButton" onClick={()=>open(land.field_id,{panel:"data"})}>导入生产资料</button></>}</div>)}</section></section>
 }
@@ -959,6 +1016,7 @@ function LandSelection({transport}:{transport:ManagerTransport}){
  const [farmView,setFarmView]=React.useState<"overview"|"fields"|"resources"|"annual">("overview");
  const [activeField,setActiveField]=React.useState(""),[inField,setInField]=React.useState(false);
  const guard=React.useRef<(discard:boolean)=>boolean>(()=>true);
+ const [navigationBusy,setNavigationBusy]=React.useState(false);
  const [entry,setEntry]=React.useState<{panel:FieldPanel;program?:string}>({panel:"overview"});
  const [registrationField,setRegistrationField]=React.useState("");
  const [firstFieldReady,setFirstFieldReady]=React.useState("");
@@ -1019,7 +1077,15 @@ function LandSelection({transport}:{transport:ManagerTransport}){
  };
  const selectFarm=(view:typeof farmView)=>setFarmView(view);
  const enter=(next:string,requested?:{panel:FieldPanel;program?:string})=>{if(!lands?.some(f=>f.field_id===next))return;if(activeField&&(next!==activeField||requested)&&!guard.current(next!==activeField||!!requested?.program))return;setField(next);if(next!==activeField){setActiveField(next);setEntry(requested??{panel:"overview"});}else if(requested)setEntry(requested);setInField(true);window.scrollTo(0,0);};
- const returnFarm=()=>{selectFarm("overview");setInField(false);window.scrollTo(0,0);void load(activeField??field);};
+ const returnFarm=()=>{
+  // Refreshing the authoritative directory unmounts the field workbench.
+  // Check the existing draft/write guard first, then forget its old closure.
+  // Otherwise an unmounted or hidden field's busy state can swallow the
+  // next field selection after a manager returns home.
+  if(activeField&&!guard.current(true)){setError("请先完成当前操作或保存草稿，再返回农场。");return;}
+  const preferred=activeField||field;guard.current=()=>true;setNavigationBusy(false);setActiveField("");
+  selectFarm("overview");setInField(false);window.scrollTo(0,0);void load(preferred);
+ };
  return <div className="r2CustomerApp">{!inField&&<section className="r2FarmShell" aria-label="农场工作区"><header><h1 aria-label="农场工作区">{{overview:"农场总览",fields:"田块",resources:"资源资产",annual:"年度计划"}[farmView]}</h1>{farmView==="overview"&&<button type="button" className="customerButton" onClick={()=>selectFarm("fields")}>选择田块</button>}</header>
  <nav className="gxRail" aria-label="农场导航"><strong><svg viewBox="0 0 36 36" fill="currentColor" aria-hidden="true"><path d="M2 16Q3 3 17 2H34Q21 5 2 16M2 20Q16 10 34 7V13Q14 17 3 27ZM6 30Q17 20 34 17V23Q23 24 13 34ZM20 34Q26 28 34 27L34 34Z"/></svg>GEOX</strong><span>{workspaceName||"农场经理"} · 测试环境</span>{([["overview","农场总览"],["fields","田块"],["resources","资源资产"],["annual","年度计划"]] as const).map(([key,label])=><button type="button" key={key} className="customerButton" aria-pressed={farmView===key} onClick={()=>selectFarm(key)}><svg viewBox="0 0 24 24" aria-hidden="true"><path d={{overview:"M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",fields:"M3 6l6-3 6 3 6-3v15l-6 3-6-3-6 3zM9 3v15M15 6v15",resources:"M3 7l9-5 9 5v10l-9 5-9-5zM3 7l9 5 9-5M12 12v10",annual:"M4 5h16v16H4zM8 3v4M16 3v4M4 10h16M8 15l3 3 5-5"}[key]}/></svg>{label}</button>)}</nav>
  {(farmView==="resources"||farmView==="fields"&&(!lands||lands.length>0))&&<div className="customerFilterRow"><label>已授权土地<select aria-label="已授权土地" value={field} onChange={e=>setField(e.target.value)} disabled={!lands}><option value="">请选择土地</option>{lands?.map(f=><option key={f.field_id} value={f.field_id}>{f.name}</option>)}</select></label>{farmView==="fields"&&<button type="button" className="customerButton" disabled={!field||!lands} onClick={()=>enter(field)}>打开所选田块</button>}<button type="button" className="customerButton" onClick={()=>{if(activeField&&!guard.current(true))return;setActiveField("");void load();}}>重新核验土地清单</button>{error&&<p role="alert">{error}</p>}</div>}
@@ -1045,8 +1111,9 @@ function LandSelection({transport}:{transport:ManagerTransport}){
  {farmView==="annual"&&<section aria-label="年度生产计划"><p>按年度查看各田块已保存的作物季和计划。</p></section>}
  {(farmView==="annual"||farmView==="resources"&&field)&&lands&&<FarmPlanReadView key={farmView+":"+field+":"+lands.map(l=>l.field_id).join(",")} lands={farmView==="resources"?lands.filter(l=>l.field_id===field):lands} transport={transport} mode={farmView} onOpen={(field,program)=>enter(field,{panel:farmView==="resources"?"resources":"plan",program})}/>}
  </section>}
- {inField&&<nav className="r2Breadcrumb" aria-label="当前位置"><button type="button" className="customerButton" title="回到农场总览" onClick={returnFarm}>返回农场</button><span aria-hidden="true">/</span><strong>{lands?.find(f=>f.field_id===activeField)?.name}</strong></nav>}
- {activeField&&lands?.some(f=>f.field_id===activeField)&&<div hidden={!inField}><Workbench key={activeField} land={lands.find(f=>f.field_id===activeField)!} landChoices={lands} transport={transport} entry={entry} navigationGuard={guard} onLandRead={next=>setLands(old=>old?.map(row=>row.field_id===next.field_id?next:row)??null)}/></div>}</div>;
+ {inField&&error&&<p role="status">{error}</p>}
+ {inField&&<nav className="r2Breadcrumb" aria-label="当前位置"><button type="button" className="customerButton" title="回到农场总览" disabled={navigationBusy} onClick={returnFarm}>返回农场</button><span aria-hidden="true">/</span><strong>{lands?.find(f=>f.field_id===activeField)?.name}</strong></nav>}
+ {activeField&&lands?.some(f=>f.field_id===activeField)&&<div hidden={!inField}><Workbench key={activeField} land={lands.find(f=>f.field_id===activeField)!} landChoices={lands} transport={transport} entry={entry} navigationGuard={guard} onNavigationBusy={setNavigationBusy} onLandRead={next=>setLands(old=>old?.map(row=>row.field_id===next.field_id?next:row)??null)}/></div>}</div>;
 }
 
 type IntakeSource={source_kind:"MANAGER_DECLARATION"|"MANAGER_TRANSCRIPTION"|"RETAINED_ORIGINAL";source_ref:string;source_date:string};
@@ -2085,7 +2152,7 @@ function ProductionIntake({field,fieldName,seasons,programs,planSeason,transport
  return <section aria-label="生产资料录入"><p>按实际资料类别录入或更正。当前接口绑定已登记作物季；长期土地使用、测绘、可耕面积及供水设施请在田块档案独立维护。不需要为录入而创建虚构作物季。</p><div className="gxActionRow">{(["arable","seed","water","history"] as IntakeKind[]).map(k=><button key={k} type="button" className="customerButton" aria-pressed={kind===k} onClick={()=>change(k,k==="history"?"":planSeason??selected)}>{intakeNames[k]}</button>)}</div><label>资料所属作物季<select aria-label="资料所属作物季" value={active?.season_id??""} onChange={e=>change(kind,e.target.value)}><option value="">请选择作物季</option>{legal.map(s=><option key={s.season_id} value={s.season_id}>{cropName(s.crop)} · {s.start_date??"未知"} — {s.end_date??"未知"}</option>)}</select></label>{active?<SeasonIntakeEditor key={kind+":"+active.season_id} field={field} fieldName={fieldName} season={active} kind={kind} programs={programs} transport={transport} dirty={dirty} locked={locked} onReturn={onReturn}/>:<p>{legal.length?"选择已有作物季后读取资料。":kind==="history"?"没有已登记且已结束的合法历史作物季，不能录入虚构实绩。":"尚无可选作物季；长期可耕面积可在田块档案录入。"}</p>}</section>;
 }
 
-function Workbench({transport,land,landChoices,entry,onLandRead,navigationGuard}:{transport:ManagerTransport;land:ManagedField;landChoices:ManagedField[];entry:{panel:FieldPanel;program?:string};onLandRead:(land:ManagedField)=>void;navigationGuard:React.MutableRefObject<(discard:boolean)=>boolean>}){
+function Workbench({transport,land,landChoices,entry,onLandRead,navigationGuard,onNavigationBusy}:{transport:ManagerTransport;land:ManagedField;landChoices:ManagedField[];entry:{panel:FieldPanel;program?:string};onLandRead:(land:ManagedField)=>void;navigationGuard:React.MutableRefObject<(discard:boolean)=>boolean>;onNavigationBusy:(busy:boolean)=>void}){
  const [panel,showPanel]=React.useState<FieldPanel>(entry.panel);
  const [intakeEntry,setIntakeEntry]=React.useState<IntakeKind>("arable");
  const waterDraft=React.useRef(false),soilDraft=React.useRef(false),intakeDraft=React.useRef(false),intakeLock=React.useRef(false),o5Draft=React.useRef(false);
@@ -2461,6 +2528,7 @@ function Workbench({transport,land,landChoices,entry,onLandRead,navigationGuard}
   setWorkId(next);setReportId("");setFeedbackReason("");setFeedbackDecision("REVISE");return true;
  };
  navigationGuard.current=(discard)=>!lock.current&&!intakeLock.current&&!busy&&(!(hasPanelDraft()||discard&&(planDirty||workReason.trim()||responsible.trim()||workStart||workEnd||workResource.trim()||(!workFeedback&&feedbackReason.trim())||!!landDraft||!!boundaryDraft||!!drawing||!!pending||showReview))||window.confirm("切换田块或计划可能离开未保存的内容，是否继续？"));
+ React.useLayoutEffect(()=>{onNavigationBusy(busy);return()=>onNavigationBusy(false);},[busy,onNavigationBusy]);
  const openedEntry=React.useRef<typeof entry|null>(null);
  React.useEffect(()=>{if(!entry.program||busy||unknown||!inputs||openedEntry.current===entry)return;openedEntry.current=entry;if(!inputs.programs.some(p=>p.payload.program_id===entry.program)){setError("该计划已不在当前授权清单，请重新核对。");return;}const requested=entry.program;void run(async()=>{await open(requested);if(alive.current)setPanel(entry.panel);});},[entry,inputs,busy,unknown]);
  const restoreDraft=()=>{const p=pendingRef.current;if(!p||recoveryState!=="unconfirmed")return;startExistingSeason();setNewSeason(true);setChosenCrop("CORN");setSeasonId(p.seasonId);setPeriodStart(p.start);setPeriodEnd(p.end);setForm(p.form);setRecoveryState("restored");setUnknown(false);};

@@ -115,7 +115,16 @@ async function bindExactSources(c:PoolClient,a:ManagerAuthorityV1,p:ProgramFactV
   const visibility=new CanonicalFactVisibilityMetadataRepositoryV1();
   const epoch=await visibility.resolveActiveEpochId(c);
   const snapshot=await visibility.resolveCurrentVisibilitySnapshot(c,epoch);
-  const n=await readCustomerNativeRuntimeSnapshotV1({client:c,scope:g.scope,response_started_at:canonicalUtcInstantV1(decisionTime),canonical_visibility_snapshot:snapshot},g.mcft.runtime_chain_id,g.mcft.exact_pair);
+  let n:Awaited<ReturnType<typeof readCustomerNativeRuntimeSnapshotV1>>;
+  try{n=await readCustomerNativeRuntimeSnapshotV1({client:c,scope:g.scope,response_started_at:canonicalUtcInstantV1(decisionTime),canonical_visibility_snapshot:snapshot},g.mcft.runtime_chain_id,g.mcft.exact_pair);}
+  catch(e){
+   // A newly selected source pair may have committed after the manager's
+   // repeatable-read transaction took its snapshot. Do not substitute other
+   // evidence or hide unrelated production-plan data: recheck the exact pair
+   // in a fresh transaction. Integrity/hash/scope errors are not masked.
+   if(e instanceof Error&&e.message==="CUSTOMER_NATIVE_RUNTIME_NOT_FOUND")throw new ProgramHoldV1(409,"DECISION_MCFT_SOURCE_NOT_VISIBLE_IN_CURRENT_SNAPSHOT");
+   throw e;
+  }
   const before=(v:unknown)=>typeof v==="string"&&Number.isFinite(Date.parse(v))&&Date.parse(v)<=cutoff;
   if(!before(n.state_record.logical_time)||!before(n.forecast_record.logical_time)||!Array.isArray(n.forecast.forcing)||
      n.forecast.forcing.length!==72||!n.forecast.forcing.every((x:any)=>before(x?.issued_at)&&before(x?.available_at)))
