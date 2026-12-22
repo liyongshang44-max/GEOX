@@ -647,6 +647,24 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
   const label=midseason?'TEST_ONLY 季中接手':'TEST_ONLY 无设备管理';
   await page.getByLabel('计划名称').fill(label);
   await page.getByLabel('计划种植面积 ha').fill('20');
+  if(!midseason){
+   // The ordinary manager can consult farm resources without committing or
+   // losing an unsaved draft. Returning also refreshes the authorized directory.
+   let navigationWrites=0;
+   const watch=r=>{if(new URL(r.url()).pathname.startsWith('/api/v1/manager/')&&r.method()!=='GET')navigationWrites++;};
+   page.on('request',watch);
+   try{
+    await action('返回农场').click();
+    const nav=page.getByRole('navigation',{name:'农场导航'});
+    await nav.getByRole('button',{name:'资源资产',exact:true}).click();
+    await nav.getByRole('button',{name:'田块',exact:true}).click();
+    await open('TEST_ONLY 田块 A');
+    await expect(page.getByLabel('计划名称')).toHaveValue(label);
+    await expect(page.getByLabel('计划种植面积 ha')).toHaveValue('20');
+    assert.equal(navigationWrites,0);
+   }finally{page.off('request',watch);}
+   console.log('TEST_ONLY_FARM_DRAFT_RESOURCE_NAVIGATION_PRESERVES_UNSAVED_PLAN_NO_WRITE=PASS');
+  }
   const saved=apiResponse('POST','/'+A+'/programs');
   await action('保存种植方案').click();
   const plan=(await (await saved).json()).item;

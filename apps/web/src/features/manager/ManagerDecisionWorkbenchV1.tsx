@@ -1012,10 +1012,15 @@ function FarmSummary({fields,transport,open,view}:{fields:ManagedField[];transpo
  {fields.map((land,i)=><div className="gxRow" key={land.field_id}><button type="button" className="gxName" onClick={()=>open(land.field_id)}><span>{i+1}</span>{land.name}</button><span>{valueText(land.area_ha," 公顷")}</span><button type="button" className="customerButton" onClick={()=>open(land.field_id,{panel:"plan"})}>生产季计划</button><button type="button" className="customerButton" onClick={()=>open(land.field_id,{panel:"work"})}>工作安排</button>{view==="fields"&&<><button type="button" className="customerButton" onClick={()=>open(land.field_id,{panel:"land"})}>边界与土地资料</button><button type="button" className="customerButton" onClick={()=>open(land.field_id,{panel:"data"})}>导入生产资料</button></>}</div>)}</section></section>
 }
 function LandSelection({transport}:{transport:ManagerTransport}){
- const [lands,setLands]=React.useState<ManagedField[]|null>(null),[field,setField]=React.useState(""),[error,setError]=React.useState(""),[workspaceName,setWorkspaceName]=React.useState("");
+ const [retainedLands,setLands]=React.useState<ManagedField[]|null>(null),[field,setField]=React.useState(""),[error,setError]=React.useState(""),[workspaceName,setWorkspaceName]=React.useState("");
+ const [directoryChecking,setDirectoryChecking]=React.useState(false);
+ // Keep an unsaved workbench mounted and hidden during an authoritative directory
+ // refresh, without allowing the prior land listing to be used for navigation.
+ const lands=directoryChecking?null:retainedLands;
  const [farmView,setFarmView]=React.useState<"overview"|"fields"|"resources"|"annual">("overview");
  const [activeField,setActiveField]=React.useState(""),[inField,setInField]=React.useState(false);
  const guard=React.useRef<(discard:boolean)=>boolean>(()=>true);
+ const exitState=React.useRef<()=>{blocked:boolean;retain:boolean}>(()=>({blocked:false,retain:false}));
  const [navigationBusy,setNavigationBusy]=React.useState(false);
  const [entry,setEntry]=React.useState<{panel:FieldPanel;program?:string}>({panel:"overview"});
  const [registrationField,setRegistrationField]=React.useState("");
@@ -1026,14 +1031,16 @@ function LandSelection({transport}:{transport:ManagerTransport}){
  const firstWriting=React.useRef(false),firstReceipt=React.useRef(firstPending);
  const markFirst=(v:string)=>{firstReceipt.current=v;setFirstPending(v);try{if(v)sessionStorage.setItem(firstKey,v);else sessionStorage.removeItem(firstKey);}catch{/* Never replay automatically. */}};
  const alive=React.useRef(true);
- const load=async(preferred="")=>{
-  setLands(null);setRegistrationField("");setField("");setError("");setWorkspaceName("");
+ const clearWorkbench=()=>{guard.current=()=>true;exitState.current=()=>({blocked:false,retain:false});setNavigationBusy(false);setActiveField("");};
+ const load=async(preferred="",retainField="")=>{
+  setDirectoryChecking(true);if(!retainField)setLands(null);setRegistrationField("");setField("");setError("");setWorkspaceName("");
   try{
    const x=await managerApi(transport).lands();
    if(!Array.isArray(x.fields)||x.fields.some(f=>!id(f.field_id))||new Set(x.fields.map(f=>f.field_id)).size!==x.fields.length)throw Error("土地清单不符");
    if(!alive.current)return;
    setWorkspaceName(typeof x.workspace_name==="string"?x.workspace_name:"");
    setRegistrationField(typeof x.additional_registration_field_id==="string"&&id(x.additional_registration_field_id)?x.additional_registration_field_id:"");
+   if(retainField&&!x.fields.some(f=>f.field_id===retainField))clearWorkbench();
    setLands(x.fields);if(preferred&&x.fields.some(f=>f.field_id===preferred))setField(preferred);else if(x.fields.length===1)setField(x.fields[0].field_id);
    const pending=firstReceipt.current,first=pending.startsWith("confirmed-first:");
    const match=/^(?:confirmed-first|confirmed):(.+)$/.exec(pending);
@@ -1043,7 +1050,8 @@ function LandSelection({transport}:{transport:ManagerTransport}){
     if(first){setFirstFieldReady(saved.field_id);setFirstName("");setFirstArea("");}
     setFirstStatus("田块已登记且独立读取权限已核验。");
    }
-  }catch{if(alive.current)setError("土地清单暂不可读取，请重试。");}
+  }catch{if(alive.current){setLands(null);if(retainField)clearWorkbench();setError("土地清单暂不可读取，请重试。");}}
+  finally{if(alive.current)setDirectoryChecking(false);}
  };
  React.useEffect(()=>{alive.current=true;void load();return()=>{alive.current=false;};},[]);
  const saveField=async(target="")=>{
@@ -1078,17 +1086,18 @@ function LandSelection({transport}:{transport:ManagerTransport}){
  const selectFarm=(view:typeof farmView)=>setFarmView(view);
  const enter=(next:string,requested?:{panel:FieldPanel;program?:string})=>{if(!lands?.some(f=>f.field_id===next))return;if(activeField&&(next!==activeField||requested)&&!guard.current(next!==activeField||!!requested?.program))return;setField(next);if(next!==activeField){setActiveField(next);setEntry(requested??{panel:"overview"});}else if(requested)setEntry(requested);setInField(true);window.scrollTo(0,0);};
  const returnFarm=()=>{
-  // Refreshing the authoritative directory unmounts the field workbench.
-  // Check the existing draft/write guard first, then forget its old closure.
-  // Otherwise an unmounted or hidden field's busy state can swallow the
-  // next field selection after a manager returns home.
-  if(activeField&&!guard.current(true)){setError("请先完成当前操作或保存草稿，再返回农场。");return;}
-  const preferred=activeField||field;guard.current=()=>true;setNavigationBusy(false);setActiveField("");
-  selectFarm("overview");setInField(false);window.scrollTo(0,0);void load(preferred);
+  // Returning to the farm is not a field/plan change: preserve a local unsaved
+  // draft without saving or asking the manager to discard it. If no draft is
+  // retained, unmount the prior workbench and reset its guard as before.
+  const state=exitState.current();
+  if(activeField&&state.blocked){setError("请先完成当前操作，再返回农场。");return;}
+  const preferred=activeField||field,retainField=activeField&&state.retain?activeField:"";
+  if(!retainField)clearWorkbench();
+  selectFarm("overview");setInField(false);window.scrollTo(0,0);void load(preferred,retainField);
  };
  return <div className="r2CustomerApp">{!inField&&<section className="r2FarmShell" aria-label="农场工作区"><header><h1 aria-label="农场工作区">{{overview:"农场总览",fields:"田块",resources:"资源资产",annual:"年度计划"}[farmView]}</h1>{farmView==="overview"&&<button type="button" className="customerButton" onClick={()=>selectFarm("fields")}>选择田块</button>}</header>
  <nav className="gxRail" aria-label="农场导航"><strong><svg viewBox="0 0 36 36" fill="currentColor" aria-hidden="true"><path d="M2 16Q3 3 17 2H34Q21 5 2 16M2 20Q16 10 34 7V13Q14 17 3 27ZM6 30Q17 20 34 17V23Q23 24 13 34ZM20 34Q26 28 34 27L34 34Z"/></svg>GEOX</strong><span>{workspaceName||"农场经理"} · 测试环境</span>{([["overview","农场总览"],["fields","田块"],["resources","资源资产"],["annual","年度计划"]] as const).map(([key,label])=><button type="button" key={key} className="customerButton" aria-pressed={farmView===key} onClick={()=>selectFarm(key)}><svg viewBox="0 0 24 24" aria-hidden="true"><path d={{overview:"M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",fields:"M3 6l6-3 6 3 6-3v15l-6 3-6-3-6 3zM9 3v15M15 6v15",resources:"M3 7l9-5 9 5v10l-9 5-9-5zM3 7l9 5 9-5M12 12v10",annual:"M4 5h16v16H4zM8 3v4M16 3v4M4 10h16M8 15l3 3 5-5"}[key]}/></svg>{label}</button>)}</nav>
- {(farmView==="resources"||farmView==="fields"&&(!lands||lands.length>0))&&<div className="customerFilterRow"><label>已授权土地<select aria-label="已授权土地" value={field} onChange={e=>setField(e.target.value)} disabled={!lands}><option value="">请选择土地</option>{lands?.map(f=><option key={f.field_id} value={f.field_id}>{f.name}</option>)}</select></label>{farmView==="fields"&&<button type="button" className="customerButton" disabled={!field||!lands} onClick={()=>enter(field)}>打开所选田块</button>}<button type="button" className="customerButton" onClick={()=>{if(activeField&&!guard.current(true))return;setActiveField("");void load();}}>重新核验土地清单</button>{error&&<p role="alert">{error}</p>}</div>}
+ {(farmView==="resources"||farmView==="fields"&&(!lands||lands.length>0))&&<div className="customerFilterRow"><label>已授权土地<select aria-label="已授权土地" value={field} onChange={e=>setField(e.target.value)} disabled={!lands}><option value="">请选择土地</option>{lands?.map(f=><option key={f.field_id} value={f.field_id}>{f.name}</option>)}</select></label>{farmView==="fields"&&<button type="button" className="customerButton" disabled={!field||!lands} onClick={()=>enter(field)}>打开所选田块</button>}<button type="button" className="customerButton" onClick={()=>{if(activeField&&!guard.current(true))return;clearWorkbench();void load();}}>重新核验土地清单</button>{error&&<p role="alert">{error}</p>}</div>}
  {!lands&&farmView!=="fields"&&farmView!=="resources"&&(error?<p role="alert">{error} <button type="button" className="customerButton" onClick={()=>void load()}>重试</button></p>:<p>正在读取授权田块…</p>)}
  {lands&&(farmView==="overview"||farmView==="fields")&&<FarmSummary fields={lands} transport={transport} open={enter} view={farmView}/>} 
  {lands&&lands.length===0&&(farmView==="overview"||farmView==="fields")&&<section className="gxCard gxFirstFieldForm" aria-label="登记第一块田"><h2>登记第一块田</h2><p>为田块取一个名称。登记后可在地图上绘制边界并估算面积。</p><div className="gxFirstFieldInputs"><label>第一块田名称<input aria-label="第一块田名称" value={firstName} maxLength={256} disabled={firstBusy||!!firstPending} onChange={e=>setFirstName(e.target.value)}/></label><label>登记面积（ha，可留空）<input aria-label="首次田块登记面积" type="number" min="0.000001" max="1000000" step="any" value={firstArea} disabled={firstBusy||!!firstPending} onChange={e=>setFirstArea(e.target.value)}/></label></div><div className="gxActionRow"><button type="button" className="customerButton gxPrimaryAction" disabled={firstBusy||!!firstPending||!firstName.trim()||firstArea.trim()!==""&&(!Number.isFinite(Number(firstArea))||Number(firstArea)<=0||Number(firstArea)>1000000)} onClick={()=>void saveField()}>确认登记第一块田</button><button type="button" className="customerButton" disabled={firstBusy} onClick={()=>void load()}>核验登记及访问权限</button></div>{firstPending&&<p>已有未核实登记回执，禁止重复提交。</p>}<details><summary>登记与权限说明</summary><p>首次登记须已有工作空间及预留田块；登记后独立核验访问权限。</p></details></section>}
@@ -1113,7 +1122,7 @@ function LandSelection({transport}:{transport:ManagerTransport}){
  </section>}
  {inField&&error&&<p role="status">{error}</p>}
  {inField&&<nav className="r2Breadcrumb" aria-label="当前位置"><button type="button" className="customerButton" title="回到农场总览" disabled={navigationBusy} onClick={returnFarm}>返回农场</button><span aria-hidden="true">/</span><strong>{lands?.find(f=>f.field_id===activeField)?.name}</strong></nav>}
- {activeField&&lands?.some(f=>f.field_id===activeField)&&<div hidden={!inField}><Workbench key={activeField} land={lands.find(f=>f.field_id===activeField)!} landChoices={lands} transport={transport} entry={entry} navigationGuard={guard} onNavigationBusy={setNavigationBusy} onLandRead={next=>setLands(old=>old?.map(row=>row.field_id===next.field_id?next:row)??null)}/></div>}</div>;
+ {activeField&&retainedLands?.some(f=>f.field_id===activeField)&&<div hidden={!inField||directoryChecking}><Workbench key={activeField} land={retainedLands.find(f=>f.field_id===activeField)!} landChoices={retainedLands} transport={transport} entry={entry} navigationGuard={guard} exitState={exitState} onNavigationBusy={setNavigationBusy} onLandRead={next=>setLands(old=>old?.map(row=>row.field_id===next.field_id?next:row)??null)}/></div>}</div>;
 }
 
 type IntakeSource={source_kind:"MANAGER_DECLARATION"|"MANAGER_TRANSCRIPTION"|"RETAINED_ORIGINAL";source_ref:string;source_date:string};
@@ -2152,7 +2161,7 @@ function ProductionIntake({field,fieldName,seasons,programs,planSeason,transport
  return <section aria-label="生产资料录入"><p>按实际资料类别录入或更正。当前接口绑定已登记作物季；长期土地使用、测绘、可耕面积及供水设施请在田块档案独立维护。不需要为录入而创建虚构作物季。</p><div className="gxActionRow">{(["arable","seed","water","history"] as IntakeKind[]).map(k=><button key={k} type="button" className="customerButton" aria-pressed={kind===k} onClick={()=>change(k,k==="history"?"":planSeason??selected)}>{intakeNames[k]}</button>)}</div><label>资料所属作物季<select aria-label="资料所属作物季" value={active?.season_id??""} onChange={e=>change(kind,e.target.value)}><option value="">请选择作物季</option>{legal.map(s=><option key={s.season_id} value={s.season_id}>{cropName(s.crop)} · {s.start_date??"未知"} — {s.end_date??"未知"}</option>)}</select></label>{active?<SeasonIntakeEditor key={kind+":"+active.season_id} field={field} fieldName={fieldName} season={active} kind={kind} programs={programs} transport={transport} dirty={dirty} locked={locked} onReturn={onReturn}/>:<p>{legal.length?"选择已有作物季后读取资料。":kind==="history"?"没有已登记且已结束的合法历史作物季，不能录入虚构实绩。":"尚无可选作物季；长期可耕面积可在田块档案录入。"}</p>}</section>;
 }
 
-function Workbench({transport,land,landChoices,entry,onLandRead,navigationGuard,onNavigationBusy}:{transport:ManagerTransport;land:ManagedField;landChoices:ManagedField[];entry:{panel:FieldPanel;program?:string};onLandRead:(land:ManagedField)=>void;navigationGuard:React.MutableRefObject<(discard:boolean)=>boolean>;onNavigationBusy:(busy:boolean)=>void}){
+function Workbench({transport,land,landChoices,entry,onLandRead,navigationGuard,exitState,onNavigationBusy}:{transport:ManagerTransport;land:ManagedField;landChoices:ManagedField[];entry:{panel:FieldPanel;program?:string};onLandRead:(land:ManagedField)=>void;navigationGuard:React.MutableRefObject<(discard:boolean)=>boolean>;exitState:React.MutableRefObject<()=>{blocked:boolean;retain:boolean}>;onNavigationBusy:(busy:boolean)=>void}){
  const [panel,showPanel]=React.useState<FieldPanel>(entry.panel);
  const [intakeEntry,setIntakeEntry]=React.useState<IntakeKind>("arable");
  const waterDraft=React.useRef(false),soilDraft=React.useRef(false),intakeDraft=React.useRef(false),intakeLock=React.useRef(false),o5Draft=React.useRef(false);
@@ -2527,7 +2536,10 @@ function Workbench({transport,land,landChoices,entry,onLandRead,navigationGuard,
   if(!workFeedback&&feedbackReason.trim()&&!window.confirm("切换工作会放弃未保存的反馈。继续吗？"))return false;
   setWorkId(next);setReportId("");setFeedbackReason("");setFeedbackDecision("REVISE");return true;
  };
- navigationGuard.current=(discard)=>!lock.current&&!intakeLock.current&&!busy&&(!(hasPanelDraft()||discard&&(planDirty||workReason.trim()||responsible.trim()||workStart||workEnd||workResource.trim()||(!workFeedback&&feedbackReason.trim())||!!landDraft||!!boundaryDraft||!!drawing||!!pending||showReview))||window.confirm("切换田块或计划可能离开未保存的内容，是否继续？"));
+ const hasRetainableDraft=()=>!!(planDirty||workReason.trim()||responsible.trim()||workStart||workEnd||workResource.trim()||(!workFeedback&&feedbackReason.trim())||!!landDraft||!!boundaryDraft||!!drawing||!!pending||showReview);
+ const navigationBlocked=()=>!!(lock.current||intakeLock.current||busy);
+ exitState.current=()=>({blocked:navigationBlocked(),retain:hasPanelDraft()||hasRetainableDraft()});
+ navigationGuard.current=(discard)=>!navigationBlocked()&&(!(hasPanelDraft()||discard&&hasRetainableDraft())||window.confirm("切换田块或计划可能离开未保存的内容，是否继续？"));
  React.useLayoutEffect(()=>{onNavigationBusy(busy);return()=>onNavigationBusy(false);},[busy,onNavigationBusy]);
  const openedEntry=React.useRef<typeof entry|null>(null);
  React.useEffect(()=>{if(!entry.program||busy||unknown||!inputs||openedEntry.current===entry)return;openedEntry.current=entry;if(!inputs.programs.some(p=>p.payload.program_id===entry.program)){setError("该计划已不在当前授权清单，请重新核对。");return;}const requested=entry.program;void run(async()=>{await open(requested);if(alive.current)setPanel(entry.panel);});},[entry,inputs,busy,unknown]);

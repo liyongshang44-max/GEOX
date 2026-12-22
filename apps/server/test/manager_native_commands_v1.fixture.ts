@@ -1803,7 +1803,17 @@ let regionalBoundarySnapshot:{geometry:any;updated_ts_ms:string}|null=null;
  assert.ok(decisions.every((d:any)=>d.program_fact_id===plan.fact_id&&!d.action_authority));
  console.log('FOP_SCIENCE_REVIEW_SAME_PLAN_PASS');
  assert.equal(view.source_bound_measure_templates.length,3);
- assert.deepEqual(view.planning_only_drafts,[]);
+ // Qualified sowing and base-fertilization may not be downgraded to an
+ // unqualified planning draft; other phases still need a usable, undosed
+ // draft when their own scientific inputs are absent.
+ assert.deepEqual(view.planning_only_drafts.map((d:any)=>d.measure.kind).sort(),['IRRIGATION','TOP_DRESSING']);
+ for(const draft of view.planning_only_drafts){
+  assert.equal(draft.planning_only,true);assert.equal(draft.binding.program_fact_id,plan.fact_id);
+  assert.equal(draft.binding.basis_fact_id,b.fact_id);assert.equal(draft.binding.action_authority,false);
+  assert.equal(draft.binding.scientific_qualification,'NOT_ESTABLISHED');assert.ok(draft.binding.missing_scientific_inputs.length>0);
+  if(draft.measure.kind==='IRRIGATION')assert.equal(draft.measure.gross_depth_mm,null);
+  else{assert.equal(draft.measure.product_label,null);assert.equal(draft.measure.product_rate_kg_per_ha,null);}
+ }
  assert.equal((await req('POST',mp,{request_id:'science-reject-planning-bypass',expected_program_fact_id:plan.fact_id,basis_fact_id:view.sources.production_basis.basis_fact_id,reason:'TEST_ONLY forbid downgrade',responsible_party:null,production_measure_template:'SOWING',planning_only:true})).statusCode,409);
  assert.ok(view.source_bound_measure_templates.some((x:any)=>x.binding.science_candidate_id==='SOWING_REFERENCE'&&x.measure.seed_rate_seeds_per_ha===82500));
  assert.ok(view.source_bound_measure_templates.some((x:any)=>x.binding.science_candidate_id==='N_BASE_REFERENCE'&&x.measure.product_rate_kg_per_ha===333.333333));
