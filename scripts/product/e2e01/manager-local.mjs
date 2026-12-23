@@ -52,7 +52,9 @@ export async function startManagerLocal(options={}){
 }
 async function startManagerLocalInternal({customerAdrBackend,resolveVerifiedReviewedSowing,resolveVerifiedPhosphorusPdfLabel,executionEvidenceReader,admittedIrrigation,customerAdrNativeComposition}={}){
 const root=resolve(process.cwd());
-const cfg=JSON.parse(readFileSync(process.env.GEOX_E2E01_CONFIG,'utf8'));
+const configPath=resolve(process.env.GEOX_E2E01_CONFIG);
+const readConfig=()=>JSON.parse(readFileSync(configPath,'utf8'));
+const cfg=readConfig();
 const kit=resolve(cfg.fdwKit), policyPath=resolve(cfg.ownerPolicy);
 const r2=cfg.r2DecisionWorkbench==='TEST_ONLY';
 must(cfg.r2DecisionWorkbench===undefined||r2,'R2_MODE_INVALID');
@@ -68,7 +70,7 @@ if(customerAdrNativeComposition){
   isDeepStrictEqual(b.sourceSelections,edge.pdf_registration_sources?.map(x=>x.selectionId)??[])&&
   (!b.pdfSlots.length||edge.pdf_draft_enabled===true),'CUSTOMER_ADR_NATIVE_ROUTE_BINDING_MISMATCH');
 }
-const customerAdr=prepareCustomerAdrManagerEntry({config:cfg,profile:customer,readPolicy,backend:customerAdrBackend});
+const customerAdr=prepareCustomerAdrManagerEntry({config:cfg,profile:customer,readConfig,readPolicy,backend:customerAdrBackend});
 must(resolveVerifiedReviewedSowing===undefined||customerAdr.customerAdrSources&&typeof resolveVerifiedReviewedSowing==='function','CUSTOMER_ADR_REVIEWED_PROJECTION_REQUIRES_ADMITTED_ENTRY');
 must(resolveVerifiedPhosphorusPdfLabel===undefined||customerAdr.customerAdrSources&&typeof resolveVerifiedPhosphorusPdfLabel==='function','CUSTOMER_ADR_PDF_LABEL_REQUIRES_ADMITTED_ENTRY');
 must(executionEvidenceReader===undefined||customer&&cfg.r2ExecutionEvidence==='TEST_ONLY'&&

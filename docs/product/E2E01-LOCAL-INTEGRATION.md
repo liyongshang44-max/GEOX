@@ -292,6 +292,18 @@ identities, real source rights and exact current input eligibility once
 in the approved target environment; an authored or public out-of-domain
 PDF test does not establish customer scientific applicability.
 
+When opening the approved native runtime, use the existing local admission
+module's `createCustomerAdrNativeRouteGuardV1` with the exact startup
+configuration, customer profile, and host-owned synchronous readers of
+the current configuration and owner policy. Supply its `route` and
+`assertRouteAdmission` to the private runtime, so the same opt-in is
+evaluated at every native transaction including reviewer operations.
+The manager also rereads its saved launch configuration for the existing
+ADR route: removing or replacing the exact edge, changing owner-policy/
+identity paths, revoking the workspace, or expiration stops the former
+route even when a previous OIDC session remains. Neither the guard nor
+its configuration confers an ADR subject/source/role/use permission.
+
 The independent reviewer may use that same existing FDW login, without
 a browser bearer token. Only the approved trusted host may assemble
 `createCustomerAdrReviewerIdentityV1` using the existing qualified formal

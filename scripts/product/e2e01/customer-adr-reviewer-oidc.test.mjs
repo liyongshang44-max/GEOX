@@ -10,6 +10,8 @@ import {createHash} from 'node:crypto';
 import {chromium,expect} from '@playwright/test';
 import {deriveGateway} from './gateway-derive.mjs';
 import {createCustomerAdrReviewerIdentityV1} from './customer-adr-native-composition.mjs';
+import {createCustomerAdrNativeRouteGuardV1,prepareCustomerAdrManagerEntry} from './customer-adr-local-admission.mjs';
+import {customerWorkspaceProfile} from './contract.mjs';
 const dir=process.env.GEOX_TEST_REVIEWER_FIXTURE;
 const hash=x=>createHash('sha256').update(x).digest('hex');
 const issuer='https://auth.fdw.localhost:18443/realms/fdw-local';
@@ -41,7 +43,9 @@ test('real Keycloak login through original FDW gateway to native independent rev
  const {openCustomerPrivatePdfRuntimeV1}=await load('deploy/adr-pilot-host/customer-private-pdf-runtime-v1.mjs');
  const {listenCustomerPrivatePdfReviewerV1}=await load('deploy/adr-pilot-host/customer-source-isolation.mjs');
  const original=readFileSync(process.env.GEOX_TEST_ACIAR_MAIZE_PDF);
- const field='field_customer_'+'c'.repeat(32);
+ const managerSubject='11111111-1111-4111-8111-111111111111';
+ const ownerPolicy={schema:'geox.local-owner-customer-workspace.v1',decision:'AUTHORIZE_INDEPENDENT_CUSTOMER_TEST_ONLY',subject:managerSubject,farm_name:'Isolated reviewer route',revision:1,status:'ACTIVE',create_status:'REVOKED',field_grants:['READ_FIELD_GEOMETRY','READ_FIELD_PROGRAM'],approval_ref:'isolated-land-grant',expires_at:new Date(Date.now()+3600000).toISOString()};
+ const profile=customerWorkspaceProfile(ownerPolicy,managerSubject),field=profile.field_id;
  const fx=createDynamicPdfCustomerFixtureV1({original,real:true,actor:manager,reviewerActor:reviewer,fieldId:field});
  let runtime,host,proc,browser;
  t.after(async()=>{try{await browser?.close();}finally{if(proc&&proc.exitCode===null){proc.kill('SIGTERM');await new Promise(ok=>proc.once('exit',ok));}try{runtime?.close();}finally{fx.close();}}});
@@ -49,13 +53,22 @@ test('real Keycloak login through original FDW gateway to native independent rev
  const receipt=await fx.registrationPort.registerOriginal({actor:manager,sourceSelection:fx.sourceSelection,assertCurrent,readBytes:async()=>original});
  fx.grantPdfExtraction();await fx.draftPort.draftClaims({actor:manager,slotId:receipt.slotId,page:22,assertCurrent});
  fx.grantPdfReview();fx.state.close();
- const route={mode:'TEST_ONLY',fieldId:field,approvalRef:'isolated-live-reviewer-transport',validUntil:fx.until,pdfSlots:[],sourceSelections:[fx.sourceSelection]};
+ const edge={mode:'TEST_ONLY',field_id:field,route_approval_ref:'isolated-live-reviewer-transport',valid_until:ownerPolicy.expires_at,slots:[],pdf_registration_sources:[{selectionId:fx.sourceSelection,display_name:fx.displayName}]};
+ const ownerConfig={customerWorkspace:'TEST_ONLY',r2DecisionWorkbench:'TEST_ONLY',writeAdmitted:true,subject:managerSubject,ownerPolicy:'isolated-owner-policy',fdwKit:'isolated-fdw',r2CustomerAdrSourceGateway:edge};
+ let liveOwner=structuredClone(ownerPolicy),liveConfig=structuredClone(ownerConfig);
+ const readConfig=()=>liveConfig,readPolicy=()=>liveOwner;
+ const guard=createCustomerAdrNativeRouteGuardV1({config:ownerConfig,profile,readConfig,readPolicy});
+ const route=guard.route;
  runtime=openCustomerPrivatePdfRuntimeV1({testOnly:true,statePath:fx.statePath,route,clock:fx.clock,authority:{...fx.runtimeAuthority,
-  assertRouteAdmission:b=>b.approvalRef===route.approvalRef,authenticateCustomer:()=>null,resolveSowingSelection:()=>null,resolvePhosphorusSelection:()=>null}});
+  assertRouteAdmission:guard.assertRouteAdmission,authenticateCustomer:()=>null,resolveSowingSelection:()=>null,resolvePhosphorusSelection:()=>null}});
+ const deny=()=>assert.fail('no manager source calls in route check');
+ const backend={mode:'TEST_ONLY',resolveGrant:()=>null,uploadOriginal:deny,readOriginal:deny,pdfRegistration:{preflight:deny,registerOriginal:deny,listOriginals:deny,draftClaims:deny}};
+ const managerEntry=prepareCustomerAdrManagerEntry({config:ownerConfig,profile,readConfig,readPolicy,backend});
+ assert.equal(managerEntry.routeAllowed('GET','/api/v1/manager/customer-adr-sources/pdf-registration-admission'),true);
  // This disposable realm implements the existing formal identity port for
  // the integration test. The production host still supplies its qualified
  // FDW formal adapter, no provider claims are trusted by the GEOX adapter.
- const verified=new WeakMap();let providerCalls=0;
+ const verified=new WeakMap();let providerCalls=0,reviewerFixtureCredential=null;
  const identity={kind:'FORMAL_PROVIDER_NEUTRAL_IDENTITY',
   async verify(token,requestedTenant){
    assert.deepEqual(requestedTenant,tenant);
@@ -64,6 +77,7 @@ test('real Keycloak login through original FDW gateway to native independent rev
    if(!ir.ok||!r.active||r.iss!==issuer||r.client_id!=='fdw-site'||!subjects[r.sub]){console.error('FIXTURE_TOKEN_CHECK',{http:ir.status,active:r.active===true,issuer:r.iss===issuer,client:r.client_id==='fdw-site',azp:r.azp==='fdw-site',knownSubject:!!subjects[r.sub]});throw Error('INVALID_FIXTURE_TOKEN');}
    const ur=await fetch(endpoint+'/userinfo',{headers:{authorization:'Bearer '+token}}),u=await ur.json();
    if(!ur.ok||u.sub!==r.sub||!Array.isArray(u.groups)||!u.groups.includes(groups[u.sub])){console.error('FIXTURE_MEMBERSHIP_CHECK',{http:ur.status,subject:u.sub===r.sub,groups:Array.isArray(u.groups),current:u.groups?.includes(groups[u.sub])});throw Error('INVALID_FIXTURE_MEMBERSHIP');}
+   if(subjects[u.sub]===reviewer)reviewerFixtureCredential=token;
    const ctx={};verified.set(ctx,{issuer,subject:u.sub,principal_kind:'HUMAN',canonical_tenant_ref:tenant,membership_ref:membership(u.sub),
     membership_status:'ACTIVE',mapping_version:'fixture-v1',credential_ref:hash(token),valid_until:new Date(r.exp*1000).toISOString()});return ctx;
   },authorize(ctx){return verified.get(ctx);},invalidate(ctx){verified.delete(ctx);}};
@@ -72,7 +86,7 @@ test('real Keycloak login through original FDW gateway to native independent rev
  const resolveReviewerCredential=createCustomerAdrReviewerIdentityV1({identity,issuer,canonicalTenantRef:tenant,organizationId:org,tenantId,managerPrincipalId:manager.principalId,resolvePrincipal:a=>liveGrant?ownerBinding(a):null});
  const policies=new Map([[scope(manager),ops],[scope(reviewer),ops],[scope(foreign),ops]]);
  host=await listenCustomerPrivatePdfReviewerV1({runtime,managerPrincipal:manager,tokenOperationPolicies:policies,resolveReviewerCredential,clock:fx.clock});
- const edge={mode:'TEST_ONLY',field_id:field,route_approval_ref:route.approvalRef,valid_until:new Date(Date.now()+3600000).toISOString(),slots:[],pdf_registration_sources:[{selectionId:fx.sourceSelection,display_name:fx.displayName}]};
+
  const trusted={mode:'TEST_ONLY',origin:'http://127.0.0.1:'+host.address().port,route_approval_ref:route.approvalRef};
  const derive=(review=trusted)=>deriveGateway(source,{},new URL('./contract.mjs',import.meta.url).href,true,false,field,null,false,edge,[],[],[],[],[],[],[],[],review);
  assert.throws(()=>derive({...trusted,origin:'http://example.test:8000'}),/REVIEWER_GATEWAY_BINDING_INVALID/);
@@ -117,6 +131,18 @@ test('real Keycloak login through original FDW gateway to native independent rev
  assert.equal((await req(path+'originals?x=1',{},h)).status(),404);
  assert.equal((await req('/test-only/customer-sources/reviewed-sowing/activate',{},h)).status(),404);
  liveGrant=false;assert.equal((await req(path+'originals',{},h)).status(),401);liveGrant=true;
+ // Removing or replacing the exact live owner route while the reviewer
+ // remains logged in revokes both manager and native review paths.
+ liveConfig.r2CustomerAdrSourceGateway=undefined;
+ assert.equal(managerEntry.routeAllowed('GET','/api/v1/manager/customer-adr-sources/pdf-registration-admission'),false);
+ const blocked=await req(path+'originals',{},h);assert.notEqual(blocked.status(),200);
+ await assert.rejects(list(),/CUSTOMER_PDF_RUNTIME_ROUTE_NOT_CURRENT/);
+ liveConfig=structuredClone(ownerConfig);liveOwner={...ownerPolicy,status:'REVOKED',field_grants:[]};
+ assert.equal(managerEntry.routeAllowed('GET','/api/v1/manager/customer-adr-sources/pdf-registration-admission'),false);
+ assert.notEqual((await req(path+'originals',{},h)).status(),200);
+ liveOwner=structuredClone(ownerPolicy);
+ assert.equal(managerEntry.routeAllowed('GET','/api/v1/manager/customer-adr-sources/pdf-registration-admission'),true);
+ assert.equal((await req(path+'originals',{},h)).status(),200);
 
  // Revoke real Keycloak fixture membership while the browser session is
  // still authenticated. The trusted verifier must recheck userinfo.
@@ -135,7 +161,13 @@ test('real Keycloak login through original FDW gateway to native independent rev
  // Use real provider revocation from the reviewer browser logout control.
  const logoutResponse=page.waitForResponse(r=>r.url()===gateway+'/auth/logout'&&r.request().method()==='POST');
  await page.getByRole('button',{name:'退出审核'}).click();const logout=await logoutResponse;
- assert.equal(logout.status(),200);assert.equal((await logout.json()).providerRevocation,'CONFIRMED');
+ assert.equal(logout.status(),200);
+ // The browser may immediately navigate to the provider's logout endpoint;
+ // directly verify revocation with the disposable verifier's last accepted
+ // test credential rather than racing the browser response body.
+ assert(reviewerFixtureCredential);
+ const revokeCheck=await fetch(endpoint+'/token/introspect',{method:'POST',headers:{'content-type':'application/x-www-form-urlencoded'},body:new URLSearchParams({token:reviewerFixtureCredential,client_id:'fdw-site',client_secret:sec.client})});
+ assert.equal(revokeCheck.ok,true);assert.equal((await revokeCheck.json()).active,false);reviewerFixtureCredential=null;
  assert.equal((await req(path+'originals',{},h)).status(),401);
  assert(providerCalls>=10);console.log('PASS_EXACT_FDW_LIVE_KEYCLOAK_REVIEWER_NATIVE_PDF_SOURCE_REVOKE_CSRF_LOGOUT_TEST_ONLY');
 });

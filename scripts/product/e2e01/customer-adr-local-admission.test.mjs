@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {customerWorkspaceRoute,customerWorkspaceProfile,issuer,hash} from './contract.mjs';
-import {composeCustomerAdrLocalAdmission,customerAdrLocalGatewayBinding,customerAdrSourceGatewayRoute} from './customer-adr-local-admission.mjs';
+import {composeCustomerAdrLocalAdmission,customerAdrLocalGatewayBinding,customerAdrSourceGatewayRoute,createCustomerAdrNativeRouteGuardV1,prepareCustomerAdrManagerEntry} from './customer-adr-local-admission.mjs';
 import {deriveGateway} from './gateway-derive.mjs';
 
 const clock=()=>Date.parse('2041-04-01T12:00:00.000Z'),until='2041-04-01T12:00:30.000Z';
@@ -263,20 +263,20 @@ test('exact FDW gateway accepts a real >200KB dynamic native PDF through the exi
  const fx=createDynamicPdfCustomerFixtureV1({original:real,real:true,actor,fieldId:profile.field_id,targetCountry:'NL'});
  let composition,child,app,dir,runtime;
  try{
-  const edge=customerAdrLocalGatewayBinding({...config,r2CustomerAdrSourceGateway:{...binding,slots:[],pdf_registration_sources:[{selectionId:fx.sourceSelection,display_name:fx.displayName}]}},profile,policy,clock);
-  let current=true;
-  const readBinding=()=>current?edge:null;
+  const launchConfig={...config,r2CustomerAdrSourceGateway:{...binding,slots:[],pdf_registration_sources:[{selectionId:fx.sourceSelection,display_name:fx.displayName}]}};
+  let liveConfig=structuredClone(launchConfig),livePolicy=structuredClone(policy);
+  const readConfig=()=>liveConfig,readPolicy=()=>livePolicy;
+  const guard=createCustomerAdrNativeRouteGuardV1({config:launchConfig,profile,readConfig,readPolicy,clock}),edge=guard.binding;
   fx.state.close();
-  runtime=openCustomerPrivatePdfRuntimeV1({testOnly:true,statePath:fx.statePath,clock:fx.clock,
-   route:{mode:'TEST_ONLY',fieldId:profile.field_id,approvalRef:edge.route_approval_ref,validUntil:until,pdfSlots:[],sourceSelections:[fx.sourceSelection]},
-   authority:{...fx.runtimeAuthority,assertRouteAdmission:()=>current,authenticateCustomer:()=>null,resolveSowingSelection:()=>null,resolvePhosphorusSelection:()=>null}});
+  runtime=openCustomerPrivatePdfRuntimeV1({testOnly:true,statePath:fx.statePath,clock:fx.clock,route:guard.route,
+   authority:{...fx.runtimeAuthority,assertRouteAdmission:guard.assertRouteAdmission,authenticateCustomer:()=>null,resolveSowingSelection:()=>null,resolvePhosphorusSelection:()=>null}});
   const now=()=>new Date().toISOString(),expires=()=>new Date(Date.now()+15000).toISOString();
   const assertion={issuer,subject,principal_kind:'HUMAN',membership_status:'ACTIVE',canonical_tenant_ref:profile.tenantRef,membership_ref:profile.membershipRef,mapping_version:'fixture-v1',credential_ref:'a'.repeat(64),valid_until:new Date(Date.now()+3600000).toISOString()};
   composition=createCustomerAdrNativeCompositionV1({runtime,organizationId:actor.organizationId,resolveReviewedSelection:()=>null,
-   resolveGrant:async({assertion:a,action})=>current&&a.subject===subject&&['REGISTER_PDF_ORIGINAL','READ_PDF_ORIGINAL'].includes(action)?{
+   resolveGrant:async({assertion:a,action})=>guard.assertRouteAdmission(guard.route)&&a.subject===subject&&['REGISTER_PDF_ORIGINAL','READ_PDF_ORIGINAL'].includes(action)?{
     issuer,subject,canonical_tenant_ref:profile.tenantRef,membership_ref:profile.membershipRef,mapping_version:a.mapping_version,source_ref:{issuer,id:'fixture-native-grant',version:'1'},
     organization_id:actor.organizationId,tenant_id:actor.tenantId,status:'ACTIVE',checked_at:now(),valid_until:expires(),action}:null});
-  const admittedConfig=composeCustomerAdrLocalAdmission({binding:edge,profile,clock,readCurrentBinding:readBinding,backend:composition.backend});
+  const admittedConfig=prepareCustomerAdrManagerEntry({config:launchConfig,profile,clock,readConfig,readPolicy,backend:composition.backend}).customerAdrSources;
   const authority=createManagerAuthorizerV1({issuer,canonicalTenantRef:profile.tenantRef,clock:Date.now,
    identity:{kind:'FORMAL_PROVIDER_NEUTRAL_IDENTITY',async verify(token){if(token!=='isolated-manager-bearer')throw Error('WRONG_TOKEN');return assertion;},authorize:a=>a,authorizeResource(){throw Error('NO_LAND');},invalidate(){}},
    resolveLandGrant(){throw Error('NO_LAND');},resolveCustomerAdrAdminGrant:admittedConfig.resolveGrant});
@@ -318,6 +318,14 @@ test('exact FDW gateway accepts a real >200KB dynamic native PDF through the exi
   assert.equal(receipt.originalHash,'sha256:'+hash(real));assert.equal(receipt.byteLength,real.byteLength);assert.equal(receipt.scientificUse,'NOT_GRANTED_BY_INTAKE');
   const readback=await fetch(origin+base+'/pdf-registered-originals',{headers:{cookie:'fdw_session=isolated-session'}});
   assert.equal(readback.status,200);assert.equal((await readback.json()).originals[0].originalHash,receipt.originalHash);
+  // Manager service's registered native route denies the old gateway session
+  // before any upload when the exact live opt-in is removed or policy revoked.
+  liveConfig.r2CustomerAdrSourceGateway=undefined;
+  assert.equal((await post(route)).status,403);
+  assert.equal((await fetch(origin+base+'/pdf-registered-originals',{headers:{cookie:'fdw_session=isolated-session'}})).status,403);
+  liveConfig=structuredClone(launchConfig);livePolicy={...policy,status:'REVOKED'};
+  assert.equal((await post(route)).status,403);
+  livePolicy=structuredClone(policy);
   fx.revokeSourceProof();
   const denied=await fetch(origin+base+'/pdf-registered-originals',{headers:{cookie:'fdw_session=isolated-session'}});
   assert.equal(denied.status,200);assert.deepEqual((await denied.json()).originals,[]);
@@ -326,4 +334,31 @@ test('exact FDW gateway accepts a real >200KB dynamic native PDF through the exi
   if(child&&child.exitCode===null){const stopped=once(child,'exit');child.kill('SIGTERM');await stopped;}
   try{await app?.close();}finally{try{if(composition)composition.close();else runtime?.close();}finally{fx.close();if(dir)await rm(dir,{recursive:true,force:true});}}
  }
+});
+
+test('trusted native custody and both existing paths share the exact live manager route opt-in',async()=>{
+ const {createCustomerAdrNativeRouteGuardV1,prepareCustomerAdrManagerEntry}=await import('./customer-adr-local-admission.mjs');
+ const opts={...config,ownerPolicy:'fixture-owner-policy',fdwKit:'fixture-fdw-kit',r2CustomerAdrSourceGateway:{...binding,slots:[],pdf_registration_sources:[{selectionId:'approved-source',display_name:'Trusted source'}]}};
+ let live=structuredClone(opts),p=structuredClone(policy),now=clock();
+ const readConfig=()=>live,readPolicy=()=>p,clockNow=()=>now;
+ const guard=createCustomerAdrNativeRouteGuardV1({config:opts,profile,readConfig,readPolicy,clock:clockNow});
+ const route=guard.route;
+ assert.equal(guard.assertRouteAdmission(route),true);
+ assert.equal(guard.assertRouteAdmission({...route,fieldId:'field_customer_'+'0'.repeat(32)}),false);
+ assert.equal(guard.assertRouteAdmission({...route,sourceSelections:['other']}),false);
+ const no=()=>assert.fail('not a source grant');
+ const backend={mode:'TEST_ONLY',resolveGrant:()=>null,uploadOriginal:no,readOriginal:no,pdfRegistration:{preflight:no,registerOriginal:no,listOriginals:no,draftClaims:no}};
+ const entry=prepareCustomerAdrManagerEntry({config:opts,profile,readConfig,readPolicy,clock:clockNow,backend});
+ const endpoint=base+'/pdf-registration-admission';
+ assert.equal(entry.routeAllowed('GET',endpoint),true);
+ async function denyBoth(){assert.equal(guard.assertRouteAdmission(route),false);assert.equal(entry.routeAllowed('GET',endpoint),false);assert.equal(await entry.customerAdrSources.resolveGrant({assertion:{},action:'REGISTER_PDF_ORIGINAL'}),null);}
+ live.r2CustomerAdrSourceGateway=undefined;await denyBoth();
+ live=structuredClone(opts);live.r2CustomerAdrSourceGateway.pdf_registration_sources[0].display_name='Changed source';await denyBoth();
+ live=structuredClone(opts);live.r2CustomerAdrSourceGateway.route_approval_ref='replacement';await denyBoth();
+ live=structuredClone(opts);live.ownerPolicy='other-policy';await denyBoth();
+ live=structuredClone(opts);live.fdwKit='other-identity';await denyBoth();
+ live=structuredClone(opts);p={...policy,status:'REVOKED'};await denyBoth();
+ p=structuredClone(policy);now=Date.parse(until);await denyBoth();now=clock();
+ assert.equal(guard.assertRouteAdmission(route),true);
+ assert.equal(entry.routeAllowed('GET',endpoint),true);
 });

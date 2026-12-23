@@ -101,22 +101,51 @@ export function composeCustomerAdrLocalAdmission({binding,profile,readCurrentBin
  },uploadOriginal:method('uploadOriginal','INTAKE_ORIGINAL'),readOriginal:method('readOriginal','READ_ORIGINAL'),...(hasPdf?{pdfOriginals:Object.freeze({field_id:binding.field_id,slots:binding.pdf_slots,uploadOriginal:method('uploadOriginal','INTAKE_PDF_ORIGINAL',true),readOriginal:method('readOriginal','READ_PDF_ORIGINAL',true),...(hasDraft?{draftClaims:method('draftClaims','DRAFT_PDF_CLAIMS',true)}:{})})}:{}),...(hasRegistration?{pdfRegistration:Object.freeze({field_id:binding.field_id,sources:binding.pdf_registration_sources,preflight:registrationMethod('preflight','GET','REGISTER_PDF_ORIGINAL'),registerOriginal:registrationMethod('registerOriginal','POST','REGISTER_PDF_ORIGINAL'),listOriginals:registrationMethod('listOriginals','GET','READ_PDF_ORIGINAL'),draftClaims:registrationMethod('draftClaims','POST','DRAFT_PDF_CLAIMS')})}:{})});
 }
 
+// Share the same live owner route opt-in with the native custody runtime.
+// A trusted executable host opens the native runtime using this exact route
+// and assertRouteAdmission. Both manager and independently logged-in
+// reviewer then reject a removed/replaced field, changed approval, source
+// selection, expiry or owner-policy/identity path. This is transport and
+// scope admission only; native source, role and use grants remain required.
+export function createCustomerAdrNativeRouteGuardV1({config,profile,readConfig=()=>config,readPolicy,clock=Date.now}={}){
+ if(typeof readPolicy!=='function'||typeof readConfig!=='function'||typeof clock!=='function'||!profile)
+  throw Error('CUSTOMER_ADR_NATIVE_ROUTE_GUARD_REQUIRED');
+ const initial=customerAdrLocalGatewayBinding(config,profile,readPolicy(),clock);
+ if(!initial)throw Error('CUSTOMER_ADR_NATIVE_ROUTE_GUARD_REQUIRES_OPT_IN');
+ const identityPaths=Object.freeze({subject:config.subject,ownerPolicy:config.ownerPolicy,fdwKit:config.fdwKit});
+ const target=Object.freeze({mode:'TEST_ONLY',fieldId:initial.field_id,approvalRef:initial.route_approval_ref,validUntil:initial.valid_until,
+  structuredSlots:Object.freeze([...initial.slots]),pdfSlots:Object.freeze(initial.pdf_slots?.map(x=>x.slotId)??[]),
+  sourceSelections:Object.freeze(initial.pdf_registration_sources?.map(x=>x.selectionId)??[])});
+ const readCurrentBinding=()=>{
+  const currentConfig=readConfig();
+  if(!currentConfig||currentConfig.subject!==identityPaths.subject||currentConfig.ownerPolicy!==identityPaths.ownerPolicy||currentConfig.fdwKit!==identityPaths.fdwKit)
+   throw Error('CUSTOMER_ADR_NATIVE_ROUTE_GUARD_IDENTITY_PATH_CHANGED');
+  return customerAdrLocalGatewayBinding(currentConfig,profile,readPolicy(),clock);
+ };
+ function assertRouteAdmission(candidate){
+  try{return isDeepStrictEqual(candidate,target)&&isDeepStrictEqual(initial,readCurrentBinding())&&date(initial.valid_until)>clock();}
+  catch{return false;}
+ }
+ if(!assertRouteAdmission(target))throw Error('CUSTOMER_ADR_NATIVE_ROUTE_GUARD_NOT_CURRENT');
+ return Object.freeze({binding:initial,route:target,readCurrentBinding,assertRouteAdmission});
+}
+
 // Composition seam for the existing Manager launch lifecycle. An executable
 // host must supply the native provider directly; no path/URL loaded from cfg
 // and no caller-supplied fallback. The route edge and provider are all-or-none.
-export function prepareCustomerAdrManagerEntry({config,profile,readPolicy,backend,clock=Date.now}={}){
+export function prepareCustomerAdrManagerEntry({config,profile,readConfig=()=>config,readPolicy,backend,clock=Date.now}={}){
  const optedIn=config?.r2CustomerAdrSourceGateway!==undefined;
  if(!optedIn){
   if(backend!==undefined)throw Error('CUSTOMER_ADR_MANAGER_ENTRY_OPT_IN_REQUIRED');
   return Object.freeze({routeAllowed:()=>false,customerAdrSources:undefined});
  }
  if(typeof readPolicy!=='function')throw Error('CUSTOMER_ADR_MANAGER_ENTRY_POLICY_REQUIRED');
- const readCurrentBinding=()=>customerAdrLocalGatewayBinding(config,profile,readPolicy(),clock);
- const binding=readCurrentBinding();
+ const guard=createCustomerAdrNativeRouteGuardV1({config,profile,readConfig,readPolicy,clock});
+ const binding=guard.binding,readCurrentBinding=guard.readCurrentBinding;
  const customerAdrSources=composeCustomerAdrLocalAdmission({binding,profile,readCurrentBinding,backend,clock});
  return Object.freeze({
   routeAllowed(method,path){
-   try{return isDeepStrictEqual(binding,readCurrentBinding())&&customerAdrSourceGatewayRoute(method,path,binding,clock);}
+   try{return guard.assertRouteAdmission(guard.route)&&customerAdrSourceGatewayRoute(method,path,binding,clock);}
    catch{return false;}
   },customerAdrSources
  });
