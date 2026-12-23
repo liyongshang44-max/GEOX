@@ -382,3 +382,37 @@ test('MET source is a separately approved current-boundary forecast for each aut
  t.update(p=>({...p,r2_additional_field_weather_sources:[{...grant(t.b,'met-b'),status:'REVOKED'}]}));
  await assert.rejects(b.read(),/FIELD_WEATHER_SOURCE_NOT_CURRENT/);await a.read();assert.equal(calls,1);
 });
+
+test('explicit MET continuous source grant survives a long authorized window without converting one-time grants',async()=>{
+ const {createLocalFieldWeatherReaders,createLocalFieldWeatherRefreshWindows}=await import('./customer-field-weather-readers.mjs');
+ const {digest}=await import('../../../apps/server/src/domain/field/soil_csv_p2_v1.ts');
+ const {createMetRequestCadenceFileV1,createMetLocalRetentionFileV1}=await import('../../../apps/server/src/services/met_weather_forecast_v1.ts');
+ const {mkdtempSync,rmSync}=await import('node:fs');const {tmpdir}=await import('node:os');const {join}=await import('node:path');
+ const t=setup(true),H=3600000,long=new Date(now+24*H).toISOString(),source={field_id:t.a,approval_ref:'met-continuous-test-only',status:'ACTIVE',provider:'MET_NORWAY_LOCATION_FORECAST',boundary_mode:'CURRENT_SAVED_BOUNDARY',valid_until:long};
+ t.update(p=>({...p,expires_at:long,r2_field_weather_source:source}));
+ const profile=customerWorkspaceProfile(t.getPolicy(),subject),geometry={type:'Polygon',coordinates:[[[4,51],[4.01,51],[4.01,51.01],[4,51.01],[4,51]]]},updated_ts_ms='100';
+ const bound={...profile.scope,field_id:t.a,geometry,updated_ts_ms,boundary_sha256:digest({geometry,updated_ts_ms})};
+ let currentTime=now,calls=0;const clock=()=>currentTime;
+ const dir=mkdtempSync(join(tmpdir(),'geox-met-continuous-'));
+ try{
+  const sourceCurrent=b=>{const s=customerWorkspaceWeatherSelection(t.getPolicy(),subject,b,clock);if(!s)throw Error('FIELD_WEATHER_SOURCE_NOT_CURRENT');return s;};
+  const host=()=>createLocalFieldWeatherReaders({scope:profile.scope,anchor:t.a,customer:profile,subject,readPolicy:t.getPolicy,readSavedBoundary:async()=>bound,sourceCurrent,clock,
+   loadMetContact:()=> 'isolated-test@example.invalid',loadApiKey:()=>assert.fail('no real provider credential'),metCadence:createMetRequestCadenceFileV1(join(dir,'cadence.json')),metLocalRetention:createMetLocalRetentionFileV1(join(dir,'retained.json')),
+   fetcher:async(input)=>{const u=new URL(input),h=Math.floor(currentTime/H)*H;assert.equal(u.hostname,'api.met.no');calls++;
+    return new Response(JSON.stringify({type:'Feature',geometry:{type:'Point',coordinates:[Number(u.searchParams.get('lon')),Number(u.searchParams.get('lat')),0]},properties:{meta:{updated_at:new Date(h).toISOString(),units:{air_temperature:'celsius',precipitation_amount:'mm'}},timeseries:Array.from({length:27},(_,i)=>({time:new Date(h+(i+1)*H).toISOString(),data:{instant:{details:{air_temperature:10+calls}},next_1_hours:{details:{precipitation_amount:0}}}}))}}),{headers:{Expires:new Date(currentTime+6*H).toUTCString()}});
+   }});
+  const window={mode:'CONTINUOUS_MET_TEST_ONLY',fieldId:t.a,approvalRef:source.approval_ref,validUntil:long};
+  const make=service=>createLocalFieldWeatherRefreshWindows(window,{customer:profile,subject,anchor:t.a,enabled:true,readPolicy:t.getPolicy,readSavedBoundary:async()=>bound,host:service,clock})[0];
+  assert.equal(await make(host()).tick(),'STOPPED');assert.equal(calls,0); // ordinary one-time grant never becomes continuous
+  assert.throws(()=>createLocalFieldWeatherRefreshWindows({...window,mode:'TEST_ONLY'},{customer:profile,subject,anchor:t.a,enabled:true,readPolicy:t.getPolicy,readSavedBoundary:async()=>bound,host:host(),clock}),/REFRESH_WINDOW_INVALID/);
+  t.update(p=>({...p,r2_field_weather_source:{...source,refresh_mode:'CONTINUOUS_MET_TEST_ONLY'}}));
+  const firstHost=host(),first=make(firstHost);assert.equal(await first.tick(),'REFRESHED');assert.equal(calls,1);
+  currentTime+=5*60000;assert.equal(await first.tick(),'REFRESHED');assert.equal(calls,1);
+  const restarted=host(),second=make(restarted);assert.equal(await second.tick(),'REFRESHED');assert.equal(calls,1);
+  currentTime=now+7*H;assert.equal(await second.tick(),'REFRESHED');assert.equal(calls,2);
+  const expected=sourceCurrent(bound),value=await restarted.reader(bound,expected,digest(expected)).read();assert.equal(value.future[0].temperature_c,12);assert.equal(calls,2);
+  t.update(p=>({...p,r2_field_weather_source:{...p.r2_field_weather_source,status:'REVOKED'}}));currentTime+=5*60000;
+  assert.equal(await second.tick(),'STOPPED');assert.equal(calls,2);
+  await assert.rejects(restarted.reader(bound,expected,digest(expected)).read(),/FIELD_WEATHER_SOURCE_NOT_CURRENT/);assert.equal(calls,2);
+ }finally{rmSync(dir,{recursive:true,force:true});}
+});

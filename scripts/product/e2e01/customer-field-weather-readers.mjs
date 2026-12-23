@@ -56,15 +56,16 @@ export function createLocalFieldWeatherRefreshWindows(config,{customer,subject,a
   const fieldKey=window&&Object.hasOwn(window,'fieldId');
   const fid=fieldKey?window.fieldId:anchor;
   const keys=['mode','approvalRef','validUntil',...(fieldKey?['fieldId']:[])];
-  must(window?.mode==='TEST_ONLY'&&Object.keys(window).length===keys.length&&keys.every(k=>Object.hasOwn(window,k))&&typeof fid==='string'&&
+  const continuous=window?.mode==='CONTINUOUS_MET_TEST_ONLY';
+  must((window?.mode==='TEST_ONLY'||continuous)&&Object.keys(window).length===keys.length&&keys.every(k=>Object.hasOwn(window,k))&&typeof fid==='string'&&
    [anchor,customer.second_field_id,...(customer.additional_field_ids??[])].includes(fid)&&!seen.has(fid)&&
    typeof window.approvalRef==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(window.approvalRef)&&
    typeof window.validUntil==='string'&&Number.isFinite(Date.parse(window.validUntil)),'CUSTOMER_WEATHER_REFRESH_CONFIG_INVALID');
   seen.add(fid);
   if(Date.parse(window.validUntil)<=clock())continue;
-  loops.push(createLocalFieldWeatherRefreshLoopV1(window,{clock,resolve:async(approvalRef,validUntil)=>{
+  loops.push(createLocalFieldWeatherRefreshLoopV1({approvalRef:window.approvalRef,validUntil:window.validUntil,...(continuous?{mode:'CONTINUOUS_MET_TEST_ONLY'}:{})},{clock,resolve:async(approvalRef,validUntil)=>{
    const p=readPolicy(),profile=customerWorkspaceProfile(p,subject),source=customerWeatherSourceForField(p,fid);
-   const eligible=x=>['OPEN_METEO_CUSTOMER_GRID','OPEN_METEO_FREE_NONCOMMERCIAL','MET_NORWAY_LOCATION_FORECAST'].includes(x?.provider)&&x.status==='ACTIVE'&&x.approval_ref===approvalRef&&x.valid_until===validUntil;
+   const eligible=x=>['OPEN_METEO_CUSTOMER_GRID','OPEN_METEO_FREE_NONCOMMERCIAL','MET_NORWAY_LOCATION_FORECAST'].includes(x?.provider)&&x.status==='ACTIVE'&&x.approval_ref===approvalRef&&x.valid_until===validUntil&&(!continuous||x.provider==='MET_NORWAY_LOCATION_FORECAST'&&x.refresh_mode==='CONTINUOUS_MET_TEST_ONLY');
    if(!eligible(source)||!customerWeatherLandCurrent(p,profile,fid,clock()))return null;
    await host.assertLandCurrent(fid);
    const b=await readSavedBoundary(fid);

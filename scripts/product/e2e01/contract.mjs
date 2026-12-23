@@ -656,6 +656,7 @@ export function customerWorkspaceProfile(p,subject){
  const autoKeys=['status','provider','field_id','boundary_mode','approval_ref','valid_until'];
  const automaticWeather=w&&(
   ['OPEN_METEO_CUSTOMER_GRID','MET_NORWAY_LOCATION_FORECAST'].includes(w.provider)&&exactKeys(w,autoKeys)||
+  w.provider==='MET_NORWAY_LOCATION_FORECAST'&&w.refresh_mode==='CONTINUOUS_MET_TEST_ONLY'&&exactKeys(w,[...autoKeys,'refresh_mode'])||
   w.provider==='OPEN_METEO_FREE_NONCOMMERCIAL'&&exactKeys(w,[...autoKeys,'purpose'])&&w.purpose==='PERSONAL_NONCOMMERCIAL_TEST_ONLY'
  )&&w.boundary_mode==='CURRENT_SAVED_BOUNDARY'&&['ACTIVE','REVOKED'].includes(w.status)&&w.field_id==='field_customer_'+key&&approved(w.approval_ref)&&w.approval_ref!==p.approval_ref&&cookExpiry(w.valid_until)&&Date.parse(w.valid_until)<=Date.parse(p.expires_at)&&(w.status!=='ACTIVE'||p.status==='ACTIVE'&&p.field_grants.includes('READ_FIELD_GEOMETRY'));
  if(Object.hasOwn(p,'r2_field_weather_source')&&(!w||!(automaticWeather||sourceCommon(w)&&(w.provider==='KNMI_RETAINED_POINT_FORECAST'&&exactKeys(w,[...weatherKeys,'source_sha256'])&&hex64(w.source_sha256)||w.provider==='OPEN_METEO_CUSTOMER_GRID'&&exactKeys(w,[...weatherKeys,'approval_ref'])&&approved(w.approval_ref)))))throw Error('CUSTOMER_WEATHER_SOURCE_INVALID');
@@ -852,7 +853,8 @@ export function customerWorkspaceProfile(p,subject){
   for(const row of rows){
    const target=row?.field_id===second?fs.second_access:(extra??[]).find(x=>x.field_id===row?.field_id);
    const auto=row?.boundary_mode==='CURRENT_SAVED_BOUNDARY',free=row?.provider==='OPEN_METEO_FREE_NONCOMMERCIAL',met=row?.provider==='MET_NORWAY_LOCATION_FORECAST';
-   const keys=auto?['status','provider','field_id','boundary_mode','approval_ref','valid_until',...(free?['purpose']:[])]:[...weatherKeys,'approval_ref'];
+   const continuous=met&&row.refresh_mode==='CONTINUOUS_MET_TEST_ONLY';
+   const keys=auto?['status','provider','field_id','boundary_mode','approval_ref','valid_until',...(free?['purpose']:[]),...(continuous?['refresh_mode']:[])]:[...weatherKeys,'approval_ref'];
    if(!target||seen.has(row.field_id)||!exactKeys(row,keys)||!['ACTIVE','REVOKED'].includes(row.status)||
     !['OPEN_METEO_CUSTOMER_GRID','OPEN_METEO_FREE_NONCOMMERCIAL','MET_NORWAY_LOCATION_FORECAST'].includes(row.provider)||met&&!auto||
     free&&(!auto||row.purpose!=='PERSONAL_NONCOMMERCIAL_TEST_ONLY')||

@@ -329,15 +329,15 @@ export function createExactFieldWeatherRefreshV1(binding:FieldWeatherRefreshBind
 // publishes a science input. The composition rechecks exact source/boundary
 // before every transport call; this loop neither grants nor renews access.
 export function createLocalFieldWeatherRefreshLoopV1(window:{
- approvalRef:string;validUntil:string;
+ approvalRef:string;validUntil:string;mode?:'CONTINUOUS_MET_TEST_ONLY';
 },ports:{
  resolve:(approvalRef:string,validUntil:string)=>Promise<null|'WAIT_FOR_SAVED_BOUNDARY'|(()=>Promise<unknown>)>;
  clock?:()=>number;
 }){
  const clock=ports.clock??Date.now,cadence=300000,end=Date.parse(window.validUntil);
- const start=clock();
- if(typeof window.approvalRef!=='string'||!window.approvalRef||
-    !Number.isSafeInteger(start)||!Number.isSafeInteger(end)||end<=start||end-start>7200000)
+ const start=clock(),limit=window.mode==='CONTINUOUS_MET_TEST_ONLY'?72*3600000:7200000;
+ if(window.mode!==undefined&&window.mode!=='CONTINUOUS_MET_TEST_ONLY'||typeof window.approvalRef!=='string'||!window.approvalRef||
+    !Number.isSafeInteger(start)||!Number.isSafeInteger(end)||end<=start||end-start>limit)
   throw Error('FIELD_WEATHER_REFRESH_WINDOW_INVALID');
  let next=start,busy=false,stopped=false,last=start;
  async function tick(){
