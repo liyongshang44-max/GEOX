@@ -72,7 +72,7 @@ test('a reviewer close during asynchronous gateway startup also stops the late g
 test('native private runtime closes its real reviewer listener and owned gateway child together', {skip:!process.env.GEOX_TEST_ADR_NATIVE_HOST_SOURCE},async()=>{
  const {readFileSync}=await import('node:fs'),{join}=await import('node:path'),{pathToFileURL}=await import('node:url'),{spawn,execFileSync}=await import('node:child_process');
  const native=process.env.GEOX_TEST_ADR_NATIVE_HOST_SOURCE;
- assert.equal(execFileSync('git',['-C',native,'rev-parse','HEAD^{tree}'],{encoding:'utf8'}).trim(),'ba15d90b9a601fc0db32d64ce2445e7f3dae06a6');
+ assert.equal(execFileSync('git',['-C',native,'rev-parse','HEAD^{tree}'],{encoding:'utf8'}).trim(),'f7bebfbcef9a3a3e1274441e5af3cec3b04ea2b7');
  const load=p=>import(pathToFileURL(join(native,p)).href);
  const {createDynamicPdfCustomerFixtureV1,makeSowingPreviewPdf}=await load('acceptance/source-materialization/customer-private-pdf-dynamic-customer.fixture.mjs');
  const {openCustomerPrivatePdfRuntimeV1}=await load('deploy/adr-pilot-host/customer-private-pdf-runtime-v1.mjs');

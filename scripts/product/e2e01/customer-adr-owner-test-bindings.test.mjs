@@ -14,7 +14,7 @@ import {createManagerAuthorizerV1} from '../../../apps/server/src/auth/manager_a
 import {registerManagerCustomerAdrSourcesV1} from '../../../apps/server/src/routes/manager_customer_adr_sources_v1.ts';
 const native=process.env.GEOX_TEST_ADR_OWNER_BINDINGS_SOURCE,actual=process.env.GEOX_TEST_ACIAR_MAIZE_PDF;
 test('same authenticated manager product routes create exact native original and independent source-faithful review with no plan qualification',{skip:!native},async()=>{
- assert.equal(execFileSync('git',['-C',native,'rev-parse','HEAD^{tree}'],{encoding:'utf8'}).trim(),'ba15d90b9a601fc0db32d64ce2445e7f3dae06a6');
+ assert.equal(execFileSync('git',['-C',native,'rev-parse','HEAD^{tree}'],{encoding:'utf8'}).trim(),'f7bebfbcef9a3a3e1274441e5af3cec3b04ea2b7');
  const load=p=>import(pathToFileURL(join(native,p)).href);
  const {bootstrapOwnerPrivatePdfTestAuthorityV1:bootstrap,createOwnerPrivatePdfTestAuthorityV1:create}=await load('deploy/adr-pilot-host/customer-private-pdf-owner-test-authority-v1.mjs');
  const {openCustomerPrivatePdfRuntimeV1:open}=await load('deploy/adr-pilot-host/customer-private-pdf-runtime-v1.mjs');

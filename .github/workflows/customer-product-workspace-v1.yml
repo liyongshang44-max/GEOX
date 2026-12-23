@@ -109,10 +109,10 @@ jobs:
           npm install --prefix "$tools/oidc-fixture" --no-audit --no-fund --save-exact openid-client@6.8.1
           # Exact public independent ADR source; no credentials or real customer data.
           git init "$tools/adr"
-          git -C "$tools/adr" fetch --depth 1 https://github.com/liyongshang44-max/agronomy-deployment-runtime.git 026f670400b1d0a8c6f23cad3cae4985122bfe7c
+          git -C "$tools/adr" fetch --depth 1 https://github.com/liyongshang44-max/agronomy-deployment-runtime.git e5ad09df9ac13ae7dc2948e6f298a0a812ba558c
           git -C "$tools/adr" checkout --detach FETCH_HEAD
-          test "$(git -C "$tools/adr" rev-parse HEAD)" = 026f670400b1d0a8c6f23cad3cae4985122bfe7c
-          test "$(git -C "$tools/adr" rev-parse 'HEAD^{tree}')" = ba15d90b9a601fc0db32d64ce2445e7f3dae06a6
+          test "$(git -C "$tools/adr" rev-parse HEAD)" = e5ad09df9ac13ae7dc2948e6f298a0a812ba558c
+          test "$(git -C "$tools/adr" rev-parse 'HEAD^{tree}')" = f7bebfbcef9a3a3e1274441e5af3cec3b04ea2b7
           /usr/bin/pdftotext -v
           test -x /usr/bin/flock
           echo "GEOX_ISOLATED_TOOLS=$tools" >> "$GITHUB_ENV"
@@ -137,6 +137,12 @@ jobs:
           node --input-type=module - "$proof" <<'JS'
           import assert from 'node:assert/strict';
           import {readFileSync,writeFileSync} from 'node:fs';
+          import {execFileSync} from 'node:child_process';
+          const adrGit=(...args)=>execFileSync('git',['-C',process.env.GEOX_ISOLATED_TOOLS+'/adr',...args],{encoding:'utf8'}).trim();
+          const adrSource=adrGit('rev-parse','HEAD'),adrTree=adrGit('rev-parse','HEAD^{tree}');
+          assert.equal(adrSource,'e5ad09df9ac13ae7dc2948e6f298a0a812ba558c');
+          assert.equal(adrTree,'f7bebfbcef9a3a3e1274441e5af3cec3b04ea2b7');
+          assert.equal(adrGit('status','--porcelain','--untracked-files=no'),'');
           const root=process.argv[2],log=readFileSync(root+'/test.log','utf8');
           const match=log.match(/TEST_ONLY_NATIVE_KEYCLOAK_PG_NEW_HTTP_APP_COLD_RESTORE=PASS; facts=(\d+); seasons=(\d+); fields=(\d+); polygons=(\d+); NATIVE_MINIO_EXACT_OBJECTS=(\d+); MINIO_BINARY_SHA256=([a-f0-9]{64})/);
           assert(match,'exact native MinIO joined recovery receipt required');
@@ -146,7 +152,7 @@ jobs:
           assert(log.includes('TEST_ONLY_OPENED_CUSTOMER_NATIVE_KEYCLOAK_FIRST_PASSWORD_CHANGE_GROUP_USERINFO_AND_RELOGIN=PASS'));
           writeFileSync(root+'/result.json',JSON.stringify({status:'PASS',test_only:true,production_hold:true,source_sha:process.env.GITHUB_SHA,
             facts:Number(match[1]),seasons:Number(match[2]),fields:Number(match[3]),polygons:Number(match[4]),native_minio_exact_objects:Number(match[5]),minio_binary_sha256:match[6],
-            adr_checkpoint_restored:true,adr_checkpoint_sha256:adr[1],adr_original_sha256:adr[2],adr_source_sha:'026f670400b1d0a8c6f23cad3cae4985122bfe7c',
+            adr_checkpoint_restored:true,adr_checkpoint_sha256:adr[1],adr_original_sha256:adr[2],adr_source_sha:adrSource,adr_source_tree:adrTree,
             keycloak:'26.8.2',postgresql:'17.12',minio_source:'RELEASE.2025-09-07T16-13-09Z',synthetic_provider_transport:true,actual_customer_acceptance:false,production_activation:false},null,2)+'\n');
           JS
       - name: Preserve exact isolated recovery proof
