@@ -10,7 +10,7 @@ import {composeCustomerAdrLocalAdmission,customerAdrLocalGatewayBinding,customer
 import {issuer,hash} from '../../../scripts/product/e2e01/contract.mjs';
 
 export async function openDisposableAdrRecoveryV1({source,profile,policy,subject,expires,field}){
- assert.equal(execFileSync('git',['rev-parse','HEAD^{tree}'],{cwd:source,encoding:'utf8'}).trim(),'5c1c1ef03d9e74e3843785c3c1d7151f70d22846');
+ assert.equal(execFileSync('git',['rev-parse','HEAD^{tree}'],{cwd:source,encoding:'utf8'}).trim(),'ba15d90b9a601fc0db32d64ce2445e7f3dae06a6');
  assert.equal(execFileSync('git',['status','--porcelain','--untracked-files=no'],{cwd:source,encoding:'utf8'}).trim(),'');
  const load=p=>import(pathToFileURL(join(source,p)).href);
  const {createDynamicPdfCustomerFixtureV1,makeSowingPreviewPdf}=await load('acceptance/source-materialization/customer-private-pdf-dynamic-customer.fixture.mjs');

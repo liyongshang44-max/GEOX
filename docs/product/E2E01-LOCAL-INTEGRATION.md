@@ -355,3 +355,25 @@ different immutable copy. `--verify-existing` checks complete bytes, so
 even a digest-prefix collision cannot replace a prior copy. Read the
 `ADR_GATEWAY_CANDIDATE_FILE` line for the exact candidate file. Do not
 reuse a gateway whose old listener has stopped.
+
+For an independently owner-approved single private original-faithfulness
+TEST_ONLY session, the paired ADR native authority bootstrap accepts the
+exact separately verified original and rights-evidence bytes, creates only
+the existing scoped source-read/extraction grants, independent AGRONOMY_REVIEWER
+role and review-only governance with empty qualification/deployment scopes.
+The original is still registered by actual ordinary manager upload; native
+artifact-specific excerpt permission is applied atomically from the existing
+independent source approval only, not inferred from the upload.
+
+The trusted executable host can use `createOwnerApprovedAdrTestBindingsV1`
+to bind this current independently approved source to the existing
+customer profile and exact original route. The manager's verified subject
+and native grant, the independent reviewer's exact FDW group and live
+assertion, and separate native source/reviewer authority must match.
+For the review-only test, no reviewed scientific source is selected for the
+existing manager plan; other independently authorized science remains
+unchanged. This adapter does not authenticate or enable an account, does not
+bootstrap a checkpoint, and does not issue any qualification. Only the
+qualified installed identity adapter and verified current owner authorization
+may supply an actual target runtime. No test fixture authority may be mounted
+as a customer service.

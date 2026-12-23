@@ -247,7 +247,7 @@ test('exact FDW gateway accepts a real >200KB dynamic native PDF through the exi
  const {registerManagerCustomerAdrSourcesV1}=await import('../../../apps/server/src/routes/manager_customer_adr_sources_v1.ts');
  const {createCustomerAdrNativeCompositionV1}=await import('./customer-adr-native-composition.mjs');
  const native=resolve(process.env.GEOX_TEST_ADR_NATIVE_SOURCE);
- assert.equal(execFileSync('git',['-C',native,'rev-parse','HEAD^{tree}'],{encoding:'utf8'}).trim(),'5c1c1ef03d9e74e3843785c3c1d7151f70d22846');
+ assert.equal(execFileSync('git',['-C',native,'rev-parse','HEAD^{tree}'],{encoding:'utf8'}).trim(),'ba15d90b9a601fc0db32d64ce2445e7f3dae06a6');
  assert.equal(execFileSync('git',['-C',native,'status','--porcelain','--untracked-files=no'],{encoding:'utf8'}).trim(),'');
  const load=p=>import(pathToFileURL(join(native,p)).href);
  const {createDynamicPdfCustomerFixtureV1}=await load('acceptance/source-materialization/customer-private-pdf-dynamic-customer.fixture.mjs');
