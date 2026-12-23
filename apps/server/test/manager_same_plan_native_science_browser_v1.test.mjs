@@ -14,6 +14,22 @@ const pg=process.env.GEOX_TEST_SOWING_PGLITE_MODULE;
 const continuous=process.env.GEOX_TEST_SCIENCE_TO_ANNUAL==='1';
 const dist=resolve('apps/web/.local-manager-r2-decide/dist');
 const output=resolve(process.env.GEOX_TEST_FARM_OUTPUT??'/tmp/geox-nutrient-native-browser');
+// Original fixture authored for the test; no third-party PDF is checked into source.
+function makeSowingPreviewPdf(){
+ const stream='BT /F1 14 Tf 50 740 Td (Planting depth of 2 to 5 cm.) Tj 0 -24 Td (Plant population ranges from 53,000 to 66,000 plants/ha.) Tj ET';
+ const objects=['<< /Type /Catalog /Pages 2 0 R >>','<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+  '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>',
+  '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+  '<< /Length '+Buffer.byteLength(stream)+' >>\nstream\n'+stream+'\nendstream'];
+ let pdf='%PDF-1.4\n';const offsets=[];
+ for(const [i,item] of objects.entries()){
+  offsets.push(Buffer.byteLength(pdf));pdf+=(i+1)+' 0 obj\n'+item+'\nendobj\n';
+ }
+ const xref=Buffer.byteLength(pdf);
+ pdf+='xref\n0 6\n0000000000 65535 f \n'+offsets.map(x=>String(x).padStart(10,'0')+' 00000 n \n').join('')+
+  'trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n'+xref+'\n%%EOF\n';
+ return {name:'TEST_ONLY-maize-preview.pdf',mimeType:'application/pdf',buffer:Buffer.from(pdf)};
+}
 test(continuous?'R2 same original plan: science, receipt and annual accounting':'R2 same original plan: actual browser recomputes scientific N and native-pair irrigation references',{skip:!pg&&'requires isolated PGlite'},async t=>{
  await mkdir(output,{recursive:true});
  const {PGlite}=await import(pathToFileURL(pg).href),db=new PGlite(),app=Fastify();
@@ -144,6 +160,55 @@ test(continuous?'R2 same original plan: science, receipt and annual accounting':
  await page.getByLabel('每日灌溉上限 mm',{exact:true}).fill('85');
  const pa=apiResponse('POST','/'+A+'/programs');
  await action('保存种植方案').click();const p=(await (await pa).json()).item;
+
+ if(!continuous){
+   const realPath=process.env.GEOX_TEST_ACIAR_MAIZE_PDF;
+   if(realPath)assert.equal(hash(await readFile(realPath)),"5e9e64e89b304bd2a6311f148172352652870e1d860febcbf8b656606f1ee512");
+   const proofPage=realPath?22:1;
+   const tabs=page.getByRole('navigation',{name:'计划工作台分区'});
+   const priorTab=await tabs.locator('button[aria-pressed="true"]').textContent();
+   await planTab();
+   const existing=await query("SELECT record_json FROM public.facts WHERE fact_id=$1",[p.fact_id]);
+   assert.equal(existing.rows.length,1);
+   const factCount=async()=>(await query("SELECT count(*)::int AS n FROM public.facts")).rows[0].n;
+   const before=await factCount();
+   const writes=[];const unauthorizedNetwork=[];
+   const onRequest=r=>{
+    if(!["GET","HEAD","OPTIONS"].includes(r.method()))writes.push(r.method()+" "+r.url());
+    const url=new URL(r.url());
+    if(["http:","https:"].includes(url.protocol)&&url.origin!==new URL(page.url()).origin)unauthorizedNetwork.push(url.origin);
+   };
+   const blockExternal=route=>{
+    const url=new URL(route.request().url());
+    return ["http:","https:"].includes(url.protocol)&&url.origin!==new URL(page.url()).origin?route.abort():route.continue();
+   };
+   await page.route("**/*",blockExternal);
+   page.on("request",onRequest);
+   try{
+    const preview=rect("农技资料识别预览");
+    await preview.getByRole("button",{name:"添加农技资料（PDF 预览）",exact:true}).click();
+    await preview.getByLabel("选择农技资料 PDF",{exact:true}).setInputFiles(realPath||makeSowingPreviewPdf());
+    const depth=preview.locator("article").filter({hasText:/播种深度：2–5 cm/});
+    const density=preview.locator("article").filter({hasText:/目标成株密度（不是播种粒数）：53000–66000 plants\/ha/});
+    await expect(depth.getByText(new RegExp("原件第 "+proofPage+" 页"))).toBeVisible();
+    await expect(density.getByText(new RegExp("原件第 "+proofPage+" 页"))).toBeVisible();
+    await depth.getByRole("button",{name:"核对第 "+proofPage+" 页文字",exact:true}).click();
+    const original=rect("原件页文字");
+    await expect(original.getByRole("heading",{name:new RegExp("原件第 "+proofPage+" 页")})).toBeVisible();
+    await expect(original.getByText(realPath?/plant population across the whole field/i:/Plant population ranges from 53,000 to 66,000 plants\/ha/i)).toBeVisible();
+    await expect(preview.getByText(/尚未通过专业审核或适用性评价|与当前登记地区不匹配/)).toBeVisible();
+    await expect(preview.getByRole("button",{name:/采用|保存|入库/})).toHaveCount(0);
+    await original.getByRole("button",{name:"关闭原文核对",exact:true}).click();
+    await preview.getByRole("button",{name:"关闭预览",exact:true}).click();
+    await expect(page.getByLabel('已有经营计划')).toHaveValue(p.payload.program_id);
+    assert.deepEqual((await query("SELECT record_json FROM public.facts WHERE fact_id=$1",[p.fact_id])).rows,existing.rows);
+    assert.equal(await factCount(),before);
+    assert.deepEqual(writes,[]);
+    assert.deepEqual(unauthorizedNetwork,[]);
+    console.log("PASS SAME_PLAN_LOCAL_PDF_PREVIEW_PAGE_TYPE_AND_ZERO_MUTATION_TEST_ONLY"+(realPath?"_ACIAR":"_AUTHORED_FIXTURE"));
+   }finally{page.off("request",onRequest);await page.unroute("**/*",blockExternal);}
+   if(priorTab&&priorTab!=="生产季计划")await tabs.getByRole("button",{name:priorTab,exact:true}).click();
+ }
 
  if(continuous){
    owner.revision++;
