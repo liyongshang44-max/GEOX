@@ -261,8 +261,8 @@ export function managerSharedResourceImplementationV1(r:SharedInput['resources']
   field_refs:r.field_refs,declared_quantity,declared_nutrient_kg:nutrients,
   seed_evidence:evidence,...(fertilizerEvidence?{fertilizer_evidence:fertilizerEvidence}:{}),
   actual_available_quantity:net&&b&&b.valid_until>=new Date().toISOString().slice(0,10)?{quantity:net.available,unit:'seed'}:fertilizerEvidence&&fertilizerEvidence.valid_until>=new Date().toISOString().slice(0,10)?{quantity:fertilizerEvidence.net_kg,unit:'kg'}:null,
-  reserved_quantity:net?{quantity:net.reserved,unit:'seed'}:null,
-  actual_consumed_quantity:net?{quantity:net.consumed,unit:'seed'}:null,
+  reserved_quantity:net?{quantity:net.reserved,unit:'seed'}:fertilizerEvidence?{quantity:fertilizerEvidence.reserved,unit:'kg'}:null,
+  actual_consumed_quantity:net?{quantity:net.consumed,unit:'seed'}:fertilizerEvidence?{quantity:fertilizerEvidence.consumed,unit:'kg'}:null,
   availability_verification:evidence||fertilizerEvidence?'MANAGER_CONFIRMED_EXPORT':'NOT_ESTABLISHED',allocation:'NOT_ESTABLISHED',action_authority:false};
 }
 const sharedSource='manager/shared-resource-inputs/v1',sharedType='manager_shared_resource_inputs_v1';
