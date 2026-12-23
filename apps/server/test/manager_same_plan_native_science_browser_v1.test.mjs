@@ -73,7 +73,7 @@ test(continuous?'R2 same original plan: science, receipt and annual accounting':
  let pdfNative=null,pdfBinding=null,pdfAdmitted=false,pdfIntakeActive=true,pdfReadActive=false,pdfDraftActive=true,pdfComposition;
  const nativePath=process.env.GEOX_TEST_ADR_NATIVE_PDF_SOURCE;
  if(nativePath&&!continuous){
-  const expected='91a399d4f81013fc67ad02c332fb8ff8d479ed9c';
+  const expected='71e47fdd35726c991e25f3c5154b38706b04f6cc';
   assert.equal(execFileSync('git',['rev-parse','HEAD'],{cwd:nativePath,encoding:'utf8'}).trim(),expected);
   assert.equal(execFileSync('git',['status','--porcelain','--untracked-files=no'],{cwd:nativePath,encoding:'utf8'}).trim(),'');
   const {createDurableCustomerPdfFixtureV1}=await import(pathToFileURL(join(nativePath,'acceptance/source-materialization/customer-private-pdf-durable.fixture.mjs')).href);
