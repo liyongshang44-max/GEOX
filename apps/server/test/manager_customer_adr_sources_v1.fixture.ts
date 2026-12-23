@@ -13,7 +13,7 @@ const membership={issuer,id:'membership-test-a',version:'1'};
 const until='2041-04-01T12:00:42.000Z';
 const user='fixture-customer-admin';
 const assertion:VerifiedAssertion={issuer,subject:user,principal_kind:'HUMAN',canonical_tenant_ref:tenant,membership_ref:membership,membership_status:'ACTIVE',mapping_version:'fixture-v1',credential_ref:'a'.repeat(64),valid_until:until};
-let enabled=true,fault=false,allowRead=true,pdfIntake=true,pdfRead=false,pdfDraft=false,pdfDraftCalls=0,pdfFault=false,pdfWrites=0,pdfRetained=false;
+let enabled=true,fault=false,allowRead=true,pdfIntake=true,pdfRead=false,pdfDraft=false,pdfDraftCalls=0,pdfRegister=false,pdfRegistrationCalls=0,pdfFault=false,pdfWrites=0,pdfRetained=false;
 const authority=createManagerAuthorizerV1({
  identity:{kind:'FORMAL_PROVIDER_NEUTRAL_IDENTITY',async verify(token){
   if(token==='fixture-admin')return assertion;
@@ -25,8 +25,8 @@ const authority=createManagerAuthorizerV1({
  resolveCustomerAdrAdminGrant:resolveGrant,
 });
 async function resolveGrant({assertion:a,action}:{assertion:VerifiedAssertion;action:CustomerAdrAdminGrantV1['action']}):Promise<CustomerAdrAdminGrantV1|null>{
- const pdfAction=action==='INTAKE_PDF_ORIGINAL'||action==='READ_PDF_ORIGINAL'||action==='DRAFT_PDF_CLAIMS';
- if(!enabled||(pdfAction?a.subject!=='fixture-ordinary-manager'||(action==='INTAKE_PDF_ORIGINAL'?!pdfIntake:action==='READ_PDF_ORIGINAL'?!pdfRead:!pdfDraft):(a.subject!==user||action==='READ_ORIGINAL'&&!allowRead)))return null;
+ const pdfAction=action==='INTAKE_PDF_ORIGINAL'||action==='READ_PDF_ORIGINAL'||action==='DRAFT_PDF_CLAIMS'||action==='REGISTER_PDF_ORIGINAL';
+ if(!enabled||(pdfAction?a.subject!=='fixture-ordinary-manager'||(action==='INTAKE_PDF_ORIGINAL'?!pdfIntake:action==='READ_PDF_ORIGINAL'?!pdfRead:action==='DRAFT_PDF_CLAIMS'?!pdfDraft:!pdfRegister):(a.subject!==user||action==='READ_ORIGINAL'&&!allowRead)))return null;
  return {issuer,subject:a.subject,canonical_tenant_ref:tenant,membership_ref:membership,mapping_version:a.mapping_version,source_ref:{issuer,id:pdfAction?'explicit-pdf-source-role':'explicit-org-admin',version:'1'},organization_id:'organization-test-a',tenant_id:'tenant-test-a',status:'ACTIVE',checked_at:new Date(clock()).toISOString(),valid_until:until,action};
 }
 const original=JSON.stringify({schema:'GEOX_SOWING_PARAMETER_ROW_V1',source:'ISOLATED-FIXTURE'});
@@ -73,7 +73,12 @@ registerManagerCustomerAdrSourcesV1(app,authority,{mode:'TEST_ONLY',resolveGrant
   assert.equal(grant.action,'DRAFT_PDF_CLAIMS');assert.equal(slotId,'isolated-pdf-slot');await assertCurrent();
   if(!pdfRetained)throw Object.assign(Error(),{code:'PRIVATE_ORIGINAL_NOT_RETAINED'});
   pdfDraftCalls++;return {originalHash:pdfReceipt.originalHash,page,reviewState:'PENDING_INDEPENDENT_REVIEW',targetDisposition:'OUTSIDE_SOURCE_COUNTRY_HINT_NOT_APPLIED',claimCandidateRefs:[{opaque:'not returned'}],scientificUse:'NOT_GRANTED_BY_DRAFT',productionAuthority:false};
- }}});
+ }},pdfRegistration:{field_id:'field_customer_'+'a'.repeat(32),sources:[{selectionId:'approved-source',display_name:'Approved isolated source'},{selectionId:'denied-source',display_name:'Hidden source'}],
+ async preflight({grant,sourceSelection,assertCurrent}){assert.equal(grant.action,'REGISTER_PDF_ORIGINAL');await assertCurrent();if(sourceSelection!=='approved-source')throw Object.assign(Error(),{code:'PRIVATE_PDF_REGISTRATION_DENIED'});return {status:'APPROVED_SOURCE_CAN_SUBMIT_ORIGINAL_TEST_ONLY',scientificUse:'NOT_GRANTED_BY_INTAKE'};},
+ async registerOriginal({grant,sourceSelection,assertCurrent,readBytes}){assert.equal(grant.action,'REGISTER_PDF_ORIGINAL');await assertCurrent();if(sourceSelection!=='approved-source')throw Object.assign(Error(),{code:'PRIVATE_PDF_REGISTRATION_DENIED'});const bytes=readBytes();assert.deepEqual(bytes,pdfBytes);pdfRegistrationCalls++;return {...pdfReceipt,slotId:'private-pdf-'+'c'.repeat(64)};},
+ async listOriginals({grant,sourceSelection,assertCurrent}){assert.equal(grant.action,'READ_PDF_ORIGINAL');await assertCurrent();if(sourceSelection!=='approved-source')throw Object.assign(Error(),{code:'PRIVATE_PDF_DYNAMIC_READ_DENIED'});return pdfRegistrationCalls?[{...pdfReceipt,slotId:'private-pdf-'+'c'.repeat(64)}]:[];},
+ async draftClaims({grant,slotId,page,expected_sha256,assertCurrent}){assert.equal(grant.action,'DRAFT_PDF_CLAIMS');await assertCurrent();if(slotId!=='private-pdf-'+'c'.repeat(64)||expected_sha256!==pdfHash)throw Object.assign(Error(),{code:'PRIVATE_PDF_DYNAMIC_READ_DENIED'});return {originalHash:pdfReceipt.originalHash,page,reviewState:'PENDING_INDEPENDENT_REVIEW',targetDisposition:'PENDING_INDEPENDENT_REVIEW',claimCandidateRefs:[{opaque:'not returned'}],scientificUse:'NOT_GRANTED_BY_DRAFT',productionAuthority:false};}
+ }});
 
 const parent='/api/v1/manager/customer-adr-sources';
 const path=parent+'/originals/isolated-slot';
@@ -134,6 +139,19 @@ try{
  assert.equal((await app.inject({method:'POST',url:pdfPath,headers:pdfHeaders,payload:pdfPayload})).statusCode,403);
  assert.equal((await app.inject({url:pdfPath,headers:{authorization:'Bearer fixture-other-tenant'}})).statusCode,403);
  assert.equal(pdfWrites,1);assert.equal(writes,1);
+ assert.equal((await app.inject({url:parent+'/pdf-registration-admission',headers:manager})).statusCode,403);
+ assert.equal((await app.inject({method:'POST',url:parent+'/pdf-registrations/approved-source',headers:pdfHeaders,payload:pdfPayload})).statusCode,403);assert.equal(pdfRegistrationCalls,0);
+ pdfRegister=true;
+ const registrations=await app.inject({url:parent+'/pdf-registration-admission',headers:manager});assert.equal(registrations.statusCode,200);assert.deepEqual(registrations.json().sources,[{selectionId:'approved-source',display_name:'Approved isolated source'}]);
+ assert.equal((await app.inject({method:'POST',url:parent+'/pdf-registrations/denied-source',headers:pdfHeaders,payload:{original_base64:'not read'}})).statusCode,403);assert.equal(pdfRegistrationCalls,0);
+ assert.equal((await app.inject({method:'POST',url:parent+'/pdf-registrations/approved-source',headers:pdfHeaders,payload:{...pdfPayload,sourceRef:'invented'}})).statusCode,400);assert.equal(pdfRegistrationCalls,0);
+ const registered=await app.inject({method:'POST',url:parent+'/pdf-registrations/approved-source',headers:pdfHeaders,payload:pdfPayload});assert.equal(registered.statusCode,201);assert.equal(registered.json().originalHash,pdfReceipt.originalHash);assert.equal(registered.json().scientificUse,'NOT_GRANTED_BY_INTAKE');assert.equal(pdfRegistrationCalls,1);
+ pdfRegister=false;assert.equal((await app.inject({method:'POST',url:parent+'/pdf-registrations/approved-source',headers:pdfHeaders,payload:pdfPayload})).statusCode,403);assert.equal(pdfRegistrationCalls,1);
+ assert.equal((await app.inject({url:parent+'/pdf-registered-originals',headers:manager})).statusCode,403);pdfRead=true;
+ const registeredList=await app.inject({url:parent+'/pdf-registered-originals',headers:manager});assert.equal(registeredList.statusCode,200);assert.deepEqual(registeredList.json().originals,[registered.json()]);pdfDraft=true;
+ const registeredDraft=await app.inject({method:'POST',url:parent+'/pdf-registered-originals/'+registered.json().slotId+'/draft-claims',headers:pdfHeaders,payload:{page:22,expected_sha256:pdfHash}});assert.equal(registeredDraft.statusCode,200);assert.equal(registeredDraft.json().candidate_count,1);pdfDraft=false;pdfRead=false;
+
+
  console.log('PASS TEST_ONLY_SEPARATE_EXACT_PDF_ORIGINAL_UPLOAD_AND_METADATA_RIGHTS_NO_SCIENTIFIC_AUTHORITY');
  if(browserPath){
   allowRead=true;

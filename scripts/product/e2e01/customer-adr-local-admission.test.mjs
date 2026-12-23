@@ -155,6 +155,25 @@ test('only the explicitly admitted PDF POST gets the bounded larger gateway enve
  const legacy=deriveGateway(source,{},cwd,true,false,profile.field_id,null,false,binding);
  assert.ok(legacy.includes("bytes>200_000"));
  const pdf=deriveGateway(source,{},cwd,true,false,profile.field_id,null,false,edge);
- assert.ok(pdf.includes("isManager&&method==='POST'&&path.startsWith('/api/v1/manager/customer-adr-sources/pdf-originals/')&&!path.endsWith('/draft-claims')&&customerAdrSourceGatewayRoute(method,req.url,customerAdrEdge)?2797228:200_000"));
+ assert.ok(pdf.includes("isManager&&method==='POST'&&(path.startsWith('/api/v1/manager/customer-adr-sources/pdf-originals/')&&!path.endsWith('/draft-claims')||path.startsWith('/api/v1/manager/customer-adr-sources/pdf-registrations/'))&&customerAdrSourceGatewayRoute(method,req.url,customerAdrEdge)?2797228:200_000"));
  assert.ok(pdf.includes("req.headers.origin!==gatewayBase"));
+});
+
+test('approved source registration uses a named source selection instead of an engineer-pinned file hash',async()=>{
+ const source={selectionId:'approved-source',display_name:'Approved isolated source'},path=base+'/pdf-registrations/'+source.selectionId;
+ const edge=customerAdrLocalGatewayBinding({...config,r2CustomerAdrSourceGateway:{...binding,slots:[],pdf_registration_sources:[source]}},profile,policy,clock);
+ assert.equal(customerAdrSourceGatewayRoute('GET',base+'/pdf-registration-admission',binding,clock),false);
+ assert.equal(customerAdrSourceGatewayRoute('GET',base+'/pdf-registration-admission',edge,clock),true);
+ assert.equal(customerAdrSourceGatewayRoute('POST',path,edge,clock),true);
+ assert.equal(customerAdrSourceGatewayRoute('POST',base+'/pdf-registrations/other-source',edge,clock),false);
+ assert.equal(customerAdrSourceGatewayRoute('POST',path+'?field_id=other',edge,clock),false);
+ assert.equal(customerAdrSourceGatewayRoute('POST',path,edge,()=>Date.parse(until)),false);
+ const a={issuer,subject:'fixture-manager',principal_kind:'HUMAN',membership_status:'ACTIVE',canonical_tenant_ref:profile.tenantRef,membership_ref:profile.membershipRef};
+ const grant={subject:a.subject,organization_id:profile.organizationRef.id,tenant_id:profile.scope.tenant_id,source_ref:{id:'independent-register-source-grant'},action:'REGISTER_PDF_ORIGINAL'};
+ const backend={mode:'TEST_ONLY',async resolveGrant(){return grant;},async uploadOriginal(){throw Error('WRONG_TEXT_PORT');},async readOriginal(){throw Error('WRONG_TEXT_PORT');}};
+ assert.throws(()=>composeCustomerAdrLocalAdmission({binding:edge,profile,clock,readCurrentBinding:()=>edge,backend}),/PDF_REGISTRATION_NATIVE_BACKEND_REQUIRED/);
+ let writes=0;const admitted=composeCustomerAdrLocalAdmission({binding:edge,profile,clock,readCurrentBinding:()=>edge,backend:{...backend,pdfRegistration:{async preflight(x){await x.assertCurrent();return 'TEST_ONLY';},async registerOriginal(x){await x.assertCurrent();writes++;return x.readBytes();},async listOriginals(){return [];},async draftClaims(){return 'TEST_ONLY';}}}});
+ await assert.rejects(admitted.pdfRegistration.registerOriginal({grant:{...grant,action:'INTAKE_PDF_ORIGINAL'},sourceSelection:source.selectionId,readBytes:()=>assert.fail('denied before bytes'),assertCurrent:async()=>{}}),/SELECTION_DENIED/);
+ await assert.rejects(admitted.pdfRegistration.registerOriginal({grant,sourceSelection:'other-source',readBytes:()=>assert.fail('denied before bytes'),assertCurrent:async()=>{}}),/SELECTION_DENIED/);
+ assert.equal(writes,0);assert.equal(await admitted.pdfRegistration.registerOriginal({grant,sourceSelection:source.selectionId,readBytes:()=>2,assertCurrent:async()=>{}}),2);assert.equal(writes,1);
 });
