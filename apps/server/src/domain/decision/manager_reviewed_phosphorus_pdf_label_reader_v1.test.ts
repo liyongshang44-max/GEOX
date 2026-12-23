@@ -3,16 +3,20 @@ import assert from 'node:assert/strict';
 import {digest} from '../field/soil_csv_p2_v1.js';
 import {evaluateProductionScienceV1} from './manager_production_science_v1.js';
 import {withReviewedPdfPhosphorusLabelV1,reviewedPhosphorusPdfLabelRole} from './manager_reviewed_phosphorus_pdf_label_reader_v1.js';
-const native=process.env.GEOX_TEST_ADR_PDF_PROJECTION_SOURCE;
+const autoNative=process.env.GEOX_TEST_ADR_AUTO_PDF_P_SOURCE,native=autoNative??process.env.GEOX_TEST_ADR_PDF_PROJECTION_SOURCE;
 test('qualified single-P PDF supplies only product conversion to existing P/K science, not P demand', {skip:!native},async()=>{
  const {execFileSync}=await import('node:child_process'),{join}=await import('node:path'),{pathToFileURL}=await import('node:url');
- assert.equal(execFileSync('git',['rev-parse','HEAD'],{cwd:native,encoding:'utf8'}).trim(),'1e9cdbdb4cdf66f497d7ff8e2777331abda3e26e');
+ if(autoNative){
+  assert.equal(execFileSync('git',['rev-parse','HEAD^{tree}'],{cwd:native,encoding:'utf8'}).trim(),'d750f5b0597b8b7a813623fd2dfabcdf3439c5bf');
+  assert.equal(execFileSync('git',['status','--porcelain','--untracked-files=no'],{cwd:native,encoding:'utf8'}).trim(),'');
+ }else assert.equal(execFileSync('git',['rev-parse','HEAD'],{cwd:native,encoding:'utf8'}).trim(),'1e9cdbdb4cdf66f497d7ff8e2777331abda3e26e');
  const {createReviewedPdfSowingProjectionFixtureV2}=await import(pathToFileURL(join(native!,'acceptance/source-materialization/reviewed-pdf-sowing-field-projection-v2.fixture.mjs')).href);
  const {createReviewedPdfPhosphorusLabelProjectionV1,REVIEWED_PDF_PHOSPHORUS_LABEL_USE_V1:use}=await import(pathToFileURL(join(native!,'deploy/adr-pilot-host/reviewed-pdf-phosphorus-label-projection-v1.mjs')).href);
  const scope={tenant_id:'test-pdf-p-tenant',project_id:'project',group_id:'group',field_id:'field'},manager={type:'USER',principalId:'test-manager',organizationId:'test-org',tenantId:scope.tenant_id},label='AUTHORED-TEST-SINGLE-P',version='1',when='2026-08-18T02:00:00.000Z',programId='test-program',programFactId='test-program-fact',seasonId='test-season';
- const fixture=await createReviewedPdfSowingProjectionFixtureV2(undefined,{assertionOverrides:{phosphorus:'Mineral single phosphorus fertilizer label: '+label+'; label version: '+version+'; market: NL; N: 0%; P2O5: 20%; K2O: 0%'},uses:{phosphorus:use},rightsPurpose:use,scope,seasonId,actor:manager,fieldGrantRef:'p-field-grant',boundarySha256:'a'.repeat(64)});
+ const fixture=await createReviewedPdfSowingProjectionFixtureV2(undefined,{assertionOverrides:{phosphorus:'Mineral single phosphorus fertilizer label: '+label+'; label version: '+version+'; market: NL; N: 0%; P2O5: 20%; K2O: 0%'},uses:{phosphorus:use},rightsPurpose:use,automatic:!!autoNative,scope,seasonId,actor:manager,fieldGrantRef:'p-field-grant',boundarySha256:'a'.repeat(64)});
  try{
-  const q=fixture.publishTestChains();fixture.grantRights();
+  const q=autoNative?await fixture.publishAutomaticTestChains():fixture.publishTestChains();fixture.grantRights();
+  if(autoNative){const counts=fixture.fx.state.counts().records;assert.equal(counts.ClaimCandidate,1);assert.equal(counts.SourceFaithfulReviewDecision,1);assert.equal(counts.QualifiedKnowledge,1);}
   const a={...scope,actor_id:manager.principalId,credential_ref:'test-credential',grant_source_ref:{id:'p-field-grant'},action:'READ_DECISION_BASIS'} as any,p={source:'manager/field-program/v1',fact_id:programFactId,occurred_at:when,payload:{...scope,season_id:seasonId,program_id:programId,status:'DRAFT',crop_code:'CORN',targets:{yield_kg_per_ha:12000,planned_area_ha:10,yield_target_basis:{product_type:'GRAIN_MAIZE',moisture_pct:15}}}} as any;
   const body={scope,season_id:seasonId,program_id:programId,program_fact_id:programFactId,decision_cutoff:when,crop_code:'CORN',product_type:'GRAIN_MAIZE',semantics:'MANAGER_DECLARED_INPUT_TRACE_ONLY',test_only:true,action_authority:false};const ev={...body,input_sha256:digest(body)};
   const fact=(kind:string,x:any)=>{const raw={scope,season_id:seasonId,issued_at:when,...x,fact_id:'isolated-'+kind};return {...raw,content_sha256:digest(raw)};};
