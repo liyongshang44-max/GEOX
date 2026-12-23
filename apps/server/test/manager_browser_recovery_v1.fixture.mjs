@@ -725,11 +725,11 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     const saved=await page.evaluate(p=>fetch(p).then(r=>r.json()),root+'/geometry');assert.equal(saved.geometry.type,'Polygon');assert.equal(saved.geometry.coordinates[0].length,5);assert.ok(saved.derived_boundary_area?.area_ha>0);
     await farmGo('田块');await enterField();await fieldNav.getByRole('button',{name:'田块档案',exact:true}).click();await page.getByRole('region',{name:'已登记边界预览'}).waitFor();
     const reread=await page.evaluate(p=>fetch(p).then(r=>r.json()),root+'/geometry');assert.deepEqual(reread.geometry,saved.geometry);assert.equal(reread.field_updated_ts_ms,saved.field_updated_ts_ms);assert.equal(writes,1);
-    const savedMap=page.getByRole('region',{name:'已登记边界预览'});await savedMap.getByRole('button',{name:'查看田块地图位置',exact:true}).click();
+    const savedMap=page.getByRole('region',{name:'已登记边界预览'});
     await savedMap.locator('[data-basemap-status="ready"]').waitFor();
     await savedMap.getByLabel('交互田块地图',{exact:true}).waitFor();
     await savedMap.getByRole('button',{name:'定位田块',exact:true}).click();
-    await savedMap.getByRole('button',{name:'收起田块地图',exact:true}).click();
+    await savedMap.getByRole('button',{name:'仅显示田块边界',exact:true}).click();
     assert.equal(await savedMap.getByLabel('交互田块地图',{exact:true}).count(),0);assert.equal(writes,1);page.off('request',watch);
     console.log('PASS PRODUCT_FIRST_FIELD_MAP_DRAW_NATIVE_SAVE_REOPEN_TEST_ONLY');
     await page.unroute(tilePattern,provideTile);

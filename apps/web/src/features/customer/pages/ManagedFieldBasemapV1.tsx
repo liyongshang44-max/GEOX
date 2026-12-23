@@ -1,7 +1,6 @@
 import React from 'react';
-import {loadLeafletV1,type LeafletMapV1,type LeafletBoundsV1,type LeafletTileLayerV1,type LeafletCoordsV1} from './leafletRuntimeV1';
+import {loadLeafletV1,type LeafletMapV1,type LeafletBoundsV1,type LeafletTileLayerV1,type LeafletCoordsV1,type BasemapGeometryV1} from './leafletRuntimeV1';
 import './ManagedFieldBasemapV1.css';
-import type {Geometry} from '../../../api/managerWorkspaceV1';
 import {useResolvedLocale} from '../../../lib/locale';
 import {OSM_TILES_V1,loadPdokTileContractV1,pdokTileUrlV1} from './pdokBasemapContractV1';
 type Layer='osm'|'pdok'|'eox2016'|'naip';
@@ -61,7 +60,8 @@ async function searchPublicPlace(provider:PlaceSearchProvider,query:string,signa
  }finally{placeSearchInFlight=false;}
 }
 type Status='loading'|'ready'|'unavailable';
-export default function ManagedFieldBasemapV1({geometry,fallback}:{geometry:Geometry;fallback:React.ReactNode}){
+export default function ManagedFieldBasemapV1({geometry,fallback}:{geometry:BasemapGeometryV1;fallback:React.ReactNode}){
+ const allRings=geometry.type==='Polygon'?geometry.coordinates:geometry.coordinates.flat();
  const locale=useResolvedLocale(),t=(zh:string,en:string)=>locale==='en-US'?en:zh,shell=React.useRef<HTMLDivElement>(null),canvas=React.useRef<HTMLDivElement>(null);
  const map=React.useRef<LeafletMapV1|null>(null),bounds=React.useRef<LeafletBoundsV1|null>(null),apiRef=React.useRef<Awaited<ReturnType<typeof loadLeafletV1>>|null>(null);
  const [layer,setLayer]=React.useState<Layer>('osm'),[status,setStatus]=React.useState<Status>('loading'),[reason,setReason]=React.useState(''),[retry,setRetry]=React.useState(0),[mapReady,setMapReady]=React.useState(false),[mapAttempt,setMapAttempt]=React.useState(0),[full,setFull]=React.useState(false),[fullError,setFullError]=React.useState(false);
@@ -70,8 +70,11 @@ export default function ManagedFieldBasemapV1({geometry,fallback}:{geometry:Geom
   setMapReady(false);setStatus('loading');setReason('');
   void (async()=>{try{
    const L=await loadLeafletV1();if(!active)return;apiRef.current=L;
-   if(!canvas.current||geometry.coordinates[0].some(p=>Math.abs(p[1])>85.05112878))throw Error('MAP_GEOMETRY_OUTSIDE_MERCATOR');
-   m=L.map(canvas.current,{minZoom:0,maxZoom:21,worldCopyJump:false,scrollWheelZoom:true,attributionControl:true});
+   if(!canvas.current||allRings.some(ring=>ring.some(p=>Math.abs(p[1])>85.05112878)))throw Error('MAP_GEOMETRY_OUTSIDE_MERCATOR');
+   // This read-only map may close immediately on a tab or authority change.
+   // Disable asynchronous zoom/fade transitions so Leaflet cannot fire a queued
+   // zoom end on an already removed map pane. Zoom and fitBounds stay functional.
+   m=L.map(canvas.current,{minZoom:0,maxZoom:21,worldCopyJump:false,scrollWheelZoom:true,attributionControl:true,zoomAnimation:false,fadeAnimation:false,markerZoomAnimation:false});
    // GeoJSON is already verified by the native land reader. Leaflet projects [lon,lat] itself.
    const overlay=L.geoJSON(geometry,{style:{color:'#ffffff',weight:5,opacity:0.9,fill:false,interactive:false}}).addTo(m);
    L.geoJSON(geometry,{style:{color:'#147d50',weight:3,fillColor:'#25a76a',fillOpacity:0.18,interactive:false}}).addTo(m);
@@ -117,7 +120,7 @@ export default function ManagedFieldBasemapV1({geometry,fallback}:{geometry:Geom
    <button type="button" aria-pressed={layer==='osm'} onClick={()=>switchTo('osm')}>{t('普通地图','Street map')}</button>
    <button type="button" aria-pressed={layer==='pdok'} onClick={()=>switchTo('pdok')}>{t('PDOK 航空影像','PDOK aerial imagery')}</button>
    <button type="button" aria-pressed={layer==='eox2016'} onClick={()=>switchTo('eox2016')}>{t('全球历史卫星图（2016）','Global historical imagery (2016)')}</button>
-   <button type="button" aria-pressed={layer==='naip'} disabled={!naipWithin(geometry.coordinates[0][0][0],geometry.coordinates[0][0][1])} onClick={()=>switchTo('naip')}>{t('美国高清航拍（NAIP）','US aerial imagery (NAIP)')}</button>
+   <button type="button" aria-pressed={layer==='naip'} disabled={!allRings.every(ring=>ring.every(([lon,lat])=>naipWithin(lon,lat)))} onClick={()=>switchTo('naip')}>{t('美国高清航拍（NAIP）','US aerial imagery (NAIP)')}</button>
    <button type="button" onClick={reset} disabled={!mapReady}>{t('定位田块','Fit field')}</button>
    <button type="button" onClick={()=>void toggleFull()} disabled={!document.fullscreenEnabled}>{full?t('退出全屏','Exit fullscreen'):t('全屏','Fullscreen')}</button>
   </div>

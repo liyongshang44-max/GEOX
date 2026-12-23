@@ -8,6 +8,7 @@ import {managerApi,type FieldResources,type ManagedField,type ManagerTransport,t
 import ManagerWorkspaceV1 from "./ManagerWorkspaceV1";
 import FieldGisMap from "../../components/FieldGisMap";
 import ManagedFieldBasemapV1,{FirstFieldMapV1,estimateDrawnAreaHaV1} from "../customer/pages/ManagedFieldBasemapV1";
+import type {BasemapGeometryV1} from "../customer/pages/leafletRuntimeV1";
 import {parsePolygon,type Geometry} from "../../api/managerWorkspaceV1";
 import './manager-decision-workbench.css';
 import {ProductPageShell,ProductPageHeader,ProductSectionCard} from "../../design-system/product";
@@ -918,42 +919,120 @@ function SatelliteFieldReference({data,geometry}:{data:RetainedS2Reference;geome
  },[imageKey,row?.rgb_base64,data.grid.width,data.grid.height,data.grid.bbox.join(","),geometry]);
  return <section aria-label="Sentinel-2 历史卫星参考"><h3>Sentinel-2 历史卫星参考</h3><div className="gxObservation">最近有效影像 · {latestValid?.sensing_time_utc.slice(0,10)??"暂无"}　{syncLabel}</div><details><summary>同步状态与来源</summary><p>Copernicus Data Space · L2A · 原始观测日期（UTC），非实时监测或科学诊断。有效覆盖率针对本田边界，不等于瓦片无云率。</p><p>同步状态：{syncLabel}。最近完成目录检查：{sync?.last_checked_at??"未知"}；下次允许检查时间：{sync?.next_due_at??"未知"}（不代表已配置调度）。持续自动同步：尚未验证。</p><p>最近有效影像：{latestValid?.sensing_time_utc??"无有效观测"}；最新已展示场景采集时间：{data.rows.at(-1)?.sensing_time_utc??"未知"}。采集日期不等于同步时间。</p>{sync&&<p>已记录 {sync.history_count} 个场景，自动增量 {sync.incremental_count} 个；当前展示 {data.rows.length} 个（保留原历史地图及最近增量）。</p>}<p>有效日期 {data.rows.filter(r=>r.status==="SCENE_REFERENCE_AVAILABLE").length} / 已核对日期 {data.rows.length}</p></details>{data.rows.length===0?<p>当前没有可展示的观测场景。检查状态不代表取得有效影像。</p>:<><label>卫星观测日期<select aria-label="卫星观测日期" value={row?.scene_id??""} onChange={e=>setSelected(e.target.value)}>{data.rows.map(r=><option key={r.scene_id} value={r.scene_id}>{r.sensing_time_utc.slice(0,10)} · {r.status==="SCENE_REFERENCE_AVAILABLE"?"有效地图":"无有效观测"}</option>)}</select></label><details><summary>历史 NDVI 与有效覆盖率</summary><table><thead><tr><th>采集时间（UTC）</th><th>NDVI</th><th>有效覆盖率</th></tr></thead><tbody>{data.rows.map(r=><tr key={r.scene_id}><td>{r.sensing_time_utc}</td><td>{r.ndvi===null?"无有效观测":r.ndvi.toFixed(4)}</td><td>{r.valid_coverage===null?"未知":(r.valid_coverage*100).toFixed(1)+"%"}</td></tr>)}</tbody></table></details>{row&&<><p>观测日期：{row.sensing_time_utc.slice(0,10)}</p><p>NDVI：{row.ndvi===null?"无有效观测":row.ndvi.toFixed(4)}；有效覆盖率：{row.valid_coverage===null?"未知":(row.valid_coverage*100).toFixed(1)+"%"}{row.geometry_pixels!==null?"（"+row.valid_pixels+"/"+row.geometry_pixels+" 像元）":""}</p>{row.rgb_base64?<><canvas key={imageKey} ref={canvas} aria-label="Sentinel-2 RGB 田块地图" style={{maxWidth:"100%",display:"block",background:"#e3e5e7"}}/>{drawn===imageKey?<p role="status">原始 RGB 地图已解码，白线为同一 WGS84 边界。</p>:<p>地图正在解码或暂不可读取。</p>}<p>{data.grid.width} × {data.grid.height} 像元，约 10 m 网格；透明区域不代表作物缺失。</p></>:<p>该日期无可显示的有效地图，不用其他日期替代。</p>}<details><summary>原始来源与范围</summary><p>采集时间：{row.sensing_time_utc}</p><p>产品：{row.scene_id}</p><p>统计 SHA256：{row.statistics_sha256}</p><p>RGB SHA256：{row.rgb_sha256??"无"}</p><p>边界版本：{data.boundary_version}</p></details></>}</>}<p>不据此推断作物生育期、土壤水分、产量或执行建议。</p></section>;
 }
+// Session-only display preference: no coordinates, field IDs or credentials
+// are stored. A new session defaults to the authorized street map.
+function useOutlinePreference(surface:"farm"|"field"){
+ const key="geox-manager-map-outline-only:"+surface;
+ const [onlyOutline,setOnlyOutline]=React.useState(()=>{try{return sessionStorage.getItem(key)==="1";}catch{return false;}});
+ const choose=(v:boolean)=>{setOnlyOutline(v);try{sessionStorage.setItem(key,v?"1":"0");}catch{/* Current view still works without session storage. */}};
+ return [onlyOutline,choose] as const;
+}
 function FarmOutline({fields,transport,open}:{fields:ManagedField[];transport:ManagerTransport;open:(id:string)=>void}){
- const [shapes,setShapes]=React.useState<{land:ManagedField;ring:number[][]}[]>([]);
+ type Shape={land:ManagedField;ring:number[][];version:number};
+ const [shapes,setShapes]=React.useState<Shape[]>([]);
  const [status,setStatus]=React.useState("正在读取田块边界…");
+ const [mapped,setMapped]=React.useState<{geometry:BasemapGeometryV1;shapes:Shape[]}|null>(null),[mapLoading,setMapLoading]=React.useState(false),[mapNotice,setMapNotice]=React.useState("");
+ const mapAttempt=React.useRef(0);
+ const [onlyOutline,setOnlyOutline]=useOutlinePreference("farm");
+ // Default public street map only after a fresh authorized directory and
+ // native boundary read. The outline alone cannot authorize a tile read.
+ const readShapes=React.useCallback(async(lands:ManagedField[],limited=lands.length>20)=>{
+  const next:Shape[]=[];let missing=0,denied=0,failed=0;
+  for(const land of lands.slice(0,20)){
+   try{
+    const b=await managerApi(transport).boundary(land.field_id);
+    if(b.field_id!==land.field_id||b.field_updated_ts_ms!==land.field_updated_ts_ms)throw Error("范围或版本不符");
+    if(!b.geometry){missing++;continue;}
+    if(b.geometry_updated_ts_ms===null)throw Error("边界版本缺失");
+    next.push({land,ring:parsePolygon(JSON.stringify(b.geometry)).coordinates[0],version:b.geometry_updated_ts_ms});
+   }catch(e){
+    if(e instanceof ManagerApiError&&e.status===401)throw e;
+    if(e instanceof ManagerApiError&&e.status===403)denied++;else failed++;
+   }
+  }
+  return {shapes:next,status:[next.length+" 块已显示",missing?"未登记 "+missing+" 块":"",denied?"无权限 "+denied+" 块":"",failed?"暂不可读 "+failed+" 块":"",limited?"仅核对前 20 块":""].filter(Boolean).join(" · "),denied,failed};
+ },[transport]);
  React.useEffect(()=>{
   let live=true;
-  const load=async()=>{
-   const next:typeof shapes=[];
-   let missing=0,denied=0,failed=0;
-   for(const land of fields.slice(0,20)){
-    if(!live)return;
-    try{
-     const b=await managerApi(transport).boundary(land.field_id);
-     if(!live)return;
-     if(b.field_id!==land.field_id||b.field_updated_ts_ms!==land.field_updated_ts_ms)throw Error("范围或版本不符");
-     if(!b.geometry){missing++;continue}
-     next.push({land,ring:parsePolygon(JSON.stringify(b.geometry)).coordinates[0]});
-    }catch(e){
-     if(e instanceof ManagerApiError&&e.status===401)return;
-     if(e instanceof ManagerApiError&&e.status===403)denied++;else failed++;
-    }
-   }
-   if(live){setShapes(next);setStatus([next.length+" 块已显示",missing?"未登记 "+missing+" 块":"",denied?"无权限 "+denied+" 块":"",failed?"暂不可读 "+failed+" 块":"",fields.length>20?"仅核对前 20 块":""].filter(Boolean).join(" · "))}
-  };void load();return()=>{live=false};
- },[fields,transport]);
+  ++mapAttempt.current;setMapped(null);setMapLoading(false);setMapNotice("");setShapes([]);setStatus("正在读取田块边界…");
+  if(!onlyOutline&&document.visibilityState!=="hidden")void openMap();
+  else void currentShapes().then(x=>{if(live){setShapes(x.shapes);setStatus(x.status);}}).catch(()=>{if(live){setShapes([]);setStatus("田块读取权限未确认。");}});
+  return()=>{live=false;++mapAttempt.current;};
+ },[fields,readShapes,onlyOutline]);
+ const sameShapes=(a:Shape[],b:Shape[])=>JSON.stringify(a.map(x=>[x.land.field_id,x.land.field_updated_ts_ms,x.version,x.ring]))===JSON.stringify(b.map(x=>[x.land.field_id,x.land.field_updated_ts_ms,x.version,x.ring]));
+ const currentShapes=()=>managerApi(transport).lands().then(({fields:granted})=>{if(!Array.isArray(granted)||granted.some(f=>!id(f.field_id))||new Set(granted.map(f=>f.field_id)).size!==granted.length)throw Error("土地清单不符");const visible=new Set(fields.slice(0,20).map(x=>x.field_id));return readShapes(granted.filter(x=>visible.has(x.field_id)),fields.length>20);});
+ const openMap=async()=>{
+  const ticket=++mapAttempt.current;setMapLoading(true);setMapNotice("");
+  try{
+   const x=await currentShapes();
+   if(ticket!==mapAttempt.current||document.visibilityState==="hidden")return;
+   setShapes(x.shapes);setStatus(x.status);
+   if(x.denied||x.failed||!x.shapes.length){setMapNotice("当前边界或部分读取权限未确认，未打开地理底图。");return;}
+   const geometry:BasemapGeometryV1=x.shapes.length===1?{type:"Polygon",coordinates:[x.shapes[0].ring]}:{type:"MultiPolygon",coordinates:x.shapes.map(s=>[s.ring])};
+   setMapped({geometry,shapes:x.shapes});
+  }catch{if(ticket===mapAttempt.current){setShapes([]);setMapNotice("当前田块授权未确认，未打开地理底图。");}}
+  finally{if(ticket===mapAttempt.current)setMapLoading(false);}
+ };
+ React.useEffect(()=>{
+  if(!mapped)return;
+  let alive=true,busy=false;
+  const close=()=>{++mapAttempt.current;setMapped(null);setMapLoading(false);setShapes([]);setMapNotice("地图已关闭，请重新核对授权及边界。");};
+  const verify=async()=>{if(busy||!alive)return;busy=true;try{const x=await currentShapes();if(alive&&(x.denied||x.failed||!sameShapes(mapped.shapes,x.shapes)))close();}catch{if(alive)close();}finally{busy=false;}};
+  const visibility=()=>{if(document.visibilityState==="hidden")close();};
+  const timer=window.setInterval(()=>void verify(),30000);document.addEventListener("visibilitychange",visibility);
+  return()=>{alive=false;window.clearInterval(timer);document.removeEventListener("visibilitychange",visibility);};
+ },[mapped,fields,readShapes]);
  let west=Infinity,east=-Infinity,north=-Infinity,south=Infinity;
- for(const s of shapes)for(const [x,y] of s.ring){west=Math.min(x,west);east=Math.max(x,east);north=Math.max(y,north);south=Math.min(y,south)}
+ for(const s of shapes)for(const [x,y] of s.ring){west=Math.min(x,west);east=Math.max(east,x);north=Math.max(y,north);south=Math.min(y,south)}
  const ratio=Math.cos((north+south)*Math.PI/360),scale=Math.min(530/Math.max((east-west)*ratio,1e-10),245/Math.max(north-south,1e-10));
- return <section className="gxCard gxMap"><h2>田块分布</h2>
- {shapes.length>0?<svg viewBox="0 0 600 300" aria-label="授权田块边界图" role="group">
+ const mappedCurrent=mapped&&mapped.shapes.every(({land})=>fields.some(f=>f.field_id===land.field_id&&f.field_updated_ts_ms===land.field_updated_ts_ms))?mapped:null;
+ const outline=shapes.length>0?<svg className="gxOutlineSvg" viewBox="0 0 600 300" aria-label="授权田块边界图" role="group">
  {shapes.map(({land,ring},i)=>{
   const points=ring.map(([x,y])=>[300+(x-(west+east)/2)*ratio*scale,150+((north+south)/2-y)*scale]);
   const x=points.map(p=>p[0]),y=points.map(p=>p[1]);
   return <g key={land.field_id} role="button" aria-label={"打开"+land.name+"的田块总览"} tabIndex={0} onClick={()=>open(land.field_id)} onKeyDown={e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();open(land.field_id)}}}>
   <title>{land.name}</title><polygon points={points.map(p=>p.join(",")).join(" ")} fill={["#66a275","#d6ac52","#529689","#9bb680"][i%4]} stroke="white" strokeWidth="3"/>
   <text x={(Math.min(...x)+Math.max(...x))/2} y={(Math.min(...y)+Math.max(...y))/2} textAnchor="middle" dominantBaseline="middle" fontWeight="bold" fontSize="16" stroke="white" strokeWidth="5" paintOrder="stroke" fill="#163e30">{shapes.length===1&&land.name.length<22?land.name:i+1}</text></g>
- })}</svg>:<p>可从下方目录直接进入田块。</p>}<p role="status">{status} · 登记边界示意</p></section>
+ })}</svg>:<p>可从下方目录直接进入田块。</p>;
+ return <section className="gxCard gxMap" aria-label="田块分布"><h2>田块分布</h2>
+ <div className="gxActionRow">{onlyOutline?<button type="button" className="customerButton" onClick={()=>setOnlyOutline(false)}>显示农场地图</button>:<><button type="button" className="customerButton" onClick={()=>{++mapAttempt.current;setMapped(null);setOnlyOutline(true);}}>仅显示农场边界</button>{!mapped&&!mapLoading&&<button type="button" className="customerButton" onClick={()=>void openMap()}>重新核对并显示地图</button>}</>}</div>
+ <p>地理底图仅供位置参考；默认普通地图的公共瓦片服务会收到当前视图位置及浏览器来源，不发送田块编号、完整边界或 GEOX 凭据。可选择仅显示边界。</p>
+ {mapNotice&&<p role="status">{mapNotice}</p>}
+ {!onlyOutline&&mappedCurrent?<><ManagedFieldBasemapV1 geometry={mappedCurrent.geometry} fallback={<><p>登记边界示意（非地图底图）</p>{outline}</>}/><div className="gxActionRow">{mappedCurrent.shapes.map(({land})=><button key={land.field_id} type="button" className="customerButton" onClick={()=>open(land.field_id)}>打开{land.name}的田块总览</button>)}</div></>:outline}
+ <p role="status">{status}{mapped?" · 已登记原生边界":" · 登记边界示意"}</p></section>
+}
+// Saved-boundary archive is read-only. A cached outline cannot authorize
+// tile requests; require the currently granted directory and exact geometry.
+function ArchiveBoundaryMap({field,boundary,transport,visible}:{field:string;boundary:Boundary;transport:ManagerTransport;visible:boolean}){
+ const [onlyOutline,setOnlyOutline]=useOutlinePreference("field");
+ const [admitted,setAdmitted]=React.useState<string|null>(null),[notice,setNotice]=React.useState("正在核对田块边界…"),[retry,setRetry]=React.useState(0);
+ const geom=boundary.geometry,wireKey=JSON.stringify([field,boundary.field_updated_ts_ms,boundary.geometry_updated_ts_ms,geom,onlyOutline,visible,retry]);
+ const current=admitted===wireKey;
+ React.useEffect(()=>{
+  let live=true,busy=false;setAdmitted(null);setNotice("正在核对田块边界…");
+  if(!visible||!geom||boundary.geometry_updated_ts_ms===null)return;
+  const verify=async()=>{
+   if(busy||!live||document.visibilityState==="hidden")return;
+   busy=true;
+   try{
+    const api=managerApi(transport),{fields}=await api.lands();
+    if(!Array.isArray(fields)||fields.filter(x=>x.field_id===field&&x.field_updated_ts_ms===boundary.field_updated_ts_ms).length!==1)throw Error("BOUNDARY_DIRECTORY_CHANGED");
+    const fresh=await api.boundary(field);
+    if(fresh.field_id!==field||fresh.field_updated_ts_ms!==boundary.field_updated_ts_ms||fresh.geometry_updated_ts_ms!==boundary.geometry_updated_ts_ms||!fresh.geometry||JSON.stringify(parsePolygon(JSON.stringify(fresh.geometry)))!==JSON.stringify(parsePolygon(JSON.stringify(geom))))throw Error("BOUNDARY_CHANGED");
+    if(live&&String(document.visibilityState)!=="hidden"){setAdmitted(wireKey);setNotice("");}
+   }catch{if(live){setAdmitted(null);setNotice("当前田块边界或读取权限未确认，请重新读取田块档案。");}}
+   finally{busy=false;}
+  };
+  const onVisibility=()=>{if(document.visibilityState==="hidden")setAdmitted(null);else void verify();};
+  document.addEventListener("visibilitychange",onVisibility);void verify();
+  const timer=window.setInterval(()=>void verify(),30000);
+  return()=>{live=false;window.clearInterval(timer);document.removeEventListener("visibilitychange",onVisibility);};
+ },[field,boundary,geom,transport,visible,retry,wireKey]);
+ const outline=geom?<><p>原生边界轮廓（非地图底图或精确测绘）</p><FieldGisMap polygonGeoJson={geom} heatGeoJson={null} markers={[]} trajectorySegments={[]}/></>:null;
+ return <><div className="gxActionRow"><button type="button" className="customerButton" onClick={()=>setOnlyOutline(!onlyOutline)}>{onlyOutline?"显示田块地图":"仅显示田块边界"}</button>{!current&&<button type="button" className="customerButton" onClick={()=>setRetry(v=>v+1)}>重新核对地图授权</button>}</div>
+ <p>默认普通地图仅供位置参考；公共瓦片服务会收到当前视图位置及浏览器来源，不发送田块编号、完整边界或 GEOX 凭据。可选择仅显示边界。</p>
+ {notice&&<p role="status">{notice}</p>}
+ {visible&&current&&geom?(onlyOutline?outline:<ManagedFieldBasemapV1 key={field+":"+boundary.geometry_updated_ts_ms} geometry={geom} fallback={outline}/>):null}</>;
 }
 // Homepage uses the same exact per-field weather reader as the plan/field.
 // No separate forecast provider, farm-wide weather estimate, or work authority.
@@ -1137,7 +1216,7 @@ function LandSelection({transport}:{transport:ManagerTransport}){
  </section>}
  {inField&&error&&<p role="status">{error}</p>}
  {inField&&<nav className="r2Breadcrumb" aria-label="当前位置"><button type="button" className="customerButton" title="回到农场总览" disabled={navigationBusy} onClick={returnFarm}>返回农场</button><span aria-hidden="true">/</span><strong>{lands?.find(f=>f.field_id===activeField)?.name}</strong></nav>}
- {activeField&&retainedLands?.some(f=>f.field_id===activeField)&&<div hidden={!inField||directoryChecking}><Workbench key={activeField} land={retainedLands.find(f=>f.field_id===activeField)!} landChoices={retainedLands} transport={transport} entry={entry} navigationGuard={guard} exitState={exitState} onNavigationBusy={setNavigationBusy} onLandRead={next=>setLands(old=>old?.map(row=>row.field_id===next.field_id?next:row)??null)}/></div>}</div>;
+ {activeField&&retainedLands?.some(f=>f.field_id===activeField)&&<div hidden={!inField||directoryChecking}><Workbench key={activeField} visible={inField&&!directoryChecking} land={retainedLands.find(f=>f.field_id===activeField)!} landChoices={retainedLands} transport={transport} entry={entry} navigationGuard={guard} exitState={exitState} onNavigationBusy={setNavigationBusy} onLandRead={next=>setLands(old=>old?.map(row=>row.field_id===next.field_id?next:row)??null)}/></div>}</div>;
 }
 
 type IntakeSource={source_kind:"MANAGER_DECLARATION"|"MANAGER_TRANSCRIPTION"|"RETAINED_ORIGINAL";source_ref:string;source_date:string};
@@ -2183,7 +2262,7 @@ function ProductionIntake({field,fieldName,seasons,programs,planSeason,transport
  return <section aria-label="生产资料录入"><p>按实际资料类别录入或更正。当前接口绑定已登记作物季；长期土地使用、测绘、可耕面积及供水设施请在田块档案独立维护。不需要为录入而创建虚构作物季。</p><div className="gxActionRow">{(["arable","seed","water","history"] as IntakeKind[]).map(k=><button key={k} type="button" className="customerButton" aria-pressed={kind===k} onClick={()=>change(k,k==="history"?"":planSeason??selected)}>{intakeNames[k]}</button>)}</div><label>资料所属作物季<select aria-label="资料所属作物季" value={active?.season_id??""} onChange={e=>change(kind,e.target.value)}><option value="">请选择作物季</option>{legal.map(s=><option key={s.season_id} value={s.season_id}>{cropName(s.crop)} · {s.start_date??"未知"} — {s.end_date??"未知"}</option>)}</select></label>{active?<SeasonIntakeEditor key={kind+":"+active.season_id} field={field} fieldName={fieldName} season={active} kind={kind} programs={programs} transport={transport} dirty={dirty} locked={locked} onReturn={onReturn}/>:<p>{legal.length?"选择已有作物季后读取资料。":kind==="history"?"没有已登记且已结束的合法历史作物季，不能录入虚构实绩。":"尚无可选作物季；长期可耕面积可在田块档案录入。"}</p>}</section>;
 }
 
-function Workbench({transport,land,landChoices,entry,onLandRead,navigationGuard,exitState,onNavigationBusy}:{transport:ManagerTransport;land:ManagedField;landChoices:ManagedField[];entry:{panel:FieldPanel;program?:string};onLandRead:(land:ManagedField)=>void;navigationGuard:React.MutableRefObject<(discard:boolean)=>boolean>;exitState:React.MutableRefObject<()=>{blocked:boolean;retain:boolean;program:string|null}>;onNavigationBusy:(busy:boolean)=>void}){
+function Workbench({transport,land,landChoices,entry,onLandRead,navigationGuard,exitState,onNavigationBusy,visible}:{visible:boolean;transport:ManagerTransport;land:ManagedField;landChoices:ManagedField[];entry:{panel:FieldPanel;program?:string};onLandRead:(land:ManagedField)=>void;navigationGuard:React.MutableRefObject<(discard:boolean)=>boolean>;exitState:React.MutableRefObject<()=>{blocked:boolean;retain:boolean;program:string|null}>;onNavigationBusy:(busy:boolean)=>void}){
  const [panel,showPanel]=React.useState<FieldPanel>(entry.panel);
  const [intakeEntry,setIntakeEntry]=React.useState<IntakeKind>("arable");
  const waterDraft=React.useRef(false),soilDraft=React.useRef(false),intakeDraft=React.useRef(false),intakeLock=React.useRef(false),o5Draft=React.useRef(false);
@@ -2218,7 +2297,6 @@ function Workbench({transport,land,landChoices,entry,onLandRead,navigationGuard,
  const [boundaryNotice,setBoundaryNotice]=React.useState("");
  const [drawing,setDrawing]=React.useState<{version:number;points:Array<[number,number]>}|null>(null);
  const [firstMapReady,setFirstMapReady]=React.useState(false);
- const [mapReadVersion,setMapReadVersion]=React.useState<number|null>(null);
  const [landDraft,setLandDraft]=React.useState<{name:string;area:string;version:number}|null>(null);
  const [landNotice,setLandNotice]=React.useState("");
  const [landUncertain,setLandUncertain]=React.useState(false);
@@ -2862,7 +2940,7 @@ function Workbench({transport,land,landChoices,entry,onLandRead,navigationGuard,
   {showReview&&<div className="r2Support"><ManagerWorkspaceV1 key={field} sessionKey={field} language="zh" transport={transport} cropSelectionField={field} onReviewChanged={()=>void refreshOverview()} onCropReview={r=>{setViewReviewId(r.review_id);setShowReview(false);setSelectedReview(null);setPlanOpen(false);setCurrent(null);setHistory(null);setHistoryBasis(null);setBasis(null);setBasisState('idle');void refreshOverview();}}/></div>}
  </ProductSectionCard>
 </>}
- {panel==="land"&&<ProductSectionCard title="田块档案"><section aria-label="田块档案"><h3>{land.name}</h3><div className="r2Metrics"><div><span>登记面积</span><strong>{valueText(land.area_ha," ha")}</strong></div><div><span>边界面积（估算）</span><strong>{contextLoading?"读取中":valueText(boundaryArea?.area_ha," ha")}</strong></div><div><span>实际可耕面积</span><strong>见长期档案</strong></div><div><span>当前计划种植面积</span><strong>{current?valueText(current.payload.targets.planned_area_ha," ha"):"尚未选择计划"}</strong></div></div><p>边界：{contextLoading?"读取中":boundary?.geometry?"已有登记边界":boundary?"待登记边界":contextRead.boundary}。登记面积、边界估算与计划种植面积分别维护。</p><p>实际可耕面积可在本页长期档案独立录入；经理须核对测绘范围、不可耕区域、地形及土地使用限制。首次登记请在地图上找到土地并绘制边界；也可以导入已有边界文件。底图不代表测绘或权属。</p>{button("重新读取田块档案",async()=>{await refreshOverview();await readLand();},contextLoading)}{canEditLandDetails&&inputs?.programs.length===0&&boundary&&!unknown&&!boundaryUncertain&&!landUncertain&&<section aria-label="维护田块基本信息"><h4>名称与登记面积</h4>{!landDraft?button("编辑田块基本信息",beginLandEdit,contextLoading):<><label>田块名称<input aria-label="田块名称" value={landDraft.name} maxLength={256} disabled={busy} onChange={e=>setLandDraft(old=>old?{...old,name:e.target.value}:old)}/></label><label>登记面积（ha，可留空）<input aria-label="登记面积（ha，可留空）" type="number" min="0.000001" max="1000000" step="any" disabled={busy} value={landDraft.area} onChange={e=>setLandDraft(old=>old?{...old,area:e.target.value}:old)}/></label><p>仅维护登记面积，不改边界估算、实际可耕或计划面积。</p>{button("确认保存田块基本信息",saveLandDetails,contextLoading)}<button type="button" className="customerButton" disabled={busy} onClick={()=>setLandDraft(null)}>取消编辑基本信息</button></>}</section>}{landNotice&&<p role="status">{landNotice}</p>}{landUncertain&&<p role="alert">档案更新结果未确认，本会话不再提交田块修改，请核对原生记录。</p>}{canSaveBoundary&&boundary&&!boundary.geometry&&inputs?.programs.length===0&&!unknown&&!boundaryUncertain&&!landUncertain&&!landDraft&&<section aria-label="首次地图登记"><h4>在地图上登记田块边界</h4>{!drawing?<button type="button" className="customerButton gxPrimaryAction" disabled={busy||contextLoading} onClick={()=>{setBoundaryDraft(null);setBoundaryNotice("");setFirstMapReady(false);setDrawing({version:boundary.field_updated_ts_ms,points:[]});}}>打开地图并绘制边界</button>:<><FirstFieldMapV1 points={drawing.points} disabled={busy||contextLoading||drawing.version!==boundary.field_updated_ts_ms} onReady={setFirstMapReady} onPoints={points=>setDrawing(old=>old?{...old,points}:old)}/><p role="status">已绘制 {drawing.points.length} 个顶点 · 边界估算 {valueText(estimateDrawnAreaHaV1(drawing.points)," ha")}（非测绘）</p><button type="button" className="customerButton" disabled={busy||drawing.points.length===0} onClick={()=>setDrawing(old=>old?{...old,points:old.points.slice(0,-1)}:old)}>撤销顶点</button><button type="button" className="customerButton" disabled={busy||!drawing.points.length} onClick={()=>setDrawing(old=>old?{...old,points:[]}:old)}>重新绘制</button>{button("完成绘制并预览",previewDrawing,!firstMapReady||drawing.points.length<3||estimateDrawnAreaHaV1(drawing.points)===null||drawing.version!==boundary.field_updated_ts_ms||contextLoading)}<button type="button" className="customerButton" disabled={busy} onClick={()=>{setDrawing(null);setFirstMapReady(false);}}>取消绘制</button></>}</section>}{boundary?.geometry&&<section aria-label="已登记边界预览"><h4>田块地图与原生边界</h4>{!drawing&&boundary.geometry_updated_ts_ms!==null&&<><div className="gxActionRow"><button type="button" className="customerButton" disabled={busy||contextLoading} onClick={()=>setMapReadVersion(v=>v===boundary.geometry_updated_ts_ms?null:boundary.geometry_updated_ts_ms)}>{mapReadVersion===boundary.geometry_updated_ts_ms?"收起田块地图":"查看田块地图位置"}</button></div>{mapReadVersion===boundary.geometry_updated_ts_ms&&<ManagedFieldBasemapV1 key={field+":"+boundary.geometry_updated_ts_ms} geometry={boundary.geometry} fallback={<><p>原生边界轮廓（非地图底图或精确测绘）</p><FieldGisMap polygonGeoJson={boundary.geometry} heatGeoJson={null} markers={[]} trajectorySegments={[]}/></>}/>}</>}{(drawing||boundary.geometry_updated_ts_ms===null||mapReadVersion!==boundary.geometry_updated_ts_ms)&&<><p>原生边界轮廓（非地图底图或精确测绘）</p><FieldGisMap polygonGeoJson={boundary.geometry} heatGeoJson={null} markers={[]} trajectorySegments={[]} boundaryDrawing={drawing&&!busy&&!contextLoading&&drawing.version===boundary.field_updated_ts_ms&&inputs?.programs.length===0&&!unknown&&!boundaryUncertain&&!landUncertain&&!landDraft?{points:drawing.points,onPoint:point=>setDrawing(old=>old&&old.points.length<500&&!old.points.some(p=>p[0]===point[0]&&p[1]===point[1])?{...old,points:[...old.points,point]}:old)}:undefined}/></>}{canSaveBoundary&&inputs?.programs.length===0&&!unknown&&!boundaryUncertain&&!landUncertain&&!landDraft&&<><p>绘制仅在当前原生边界附近进行，不是卫星定位或测量。草案不写入，须另行确认。</p>{!drawing?<button type="button" className="customerButton" disabled={busy||contextLoading} onClick={()=>{setBoundaryDraft(null);setBoundaryNotice("");setDrawing({version:boundary.field_updated_ts_ms,points:[]});}}>绘制边界草案</button>:<><p role="status">已绘制 {drawing.points.length} 个顶点</p><button type="button" className="customerButton" disabled={busy||drawing.points.length===0} onClick={()=>setDrawing(old=>old?{...old,points:old.points.slice(0,-1)}:old)}>撤销顶点</button>{button("完成绘制并预览",previewDrawing,drawing.points.length<3||drawing.version!==boundary.field_updated_ts_ms)}<button type="button" className="customerButton" disabled={busy} onClick={()=>setDrawing(null)}>取消绘制</button></>}</>}</section>}
+ {panel==="land"&&<ProductSectionCard title="田块档案"><section aria-label="田块档案"><h3>{land.name}</h3><div className="r2Metrics"><div><span>登记面积</span><strong>{valueText(land.area_ha," ha")}</strong></div><div><span>边界面积（估算）</span><strong>{contextLoading?"读取中":valueText(boundaryArea?.area_ha," ha")}</strong></div><div><span>实际可耕面积</span><strong>见长期档案</strong></div><div><span>当前计划种植面积</span><strong>{current?valueText(current.payload.targets.planned_area_ha," ha"):"尚未选择计划"}</strong></div></div><p>边界：{contextLoading?"读取中":boundary?.geometry?"已有登记边界":boundary?"待登记边界":contextRead.boundary}。登记面积、边界估算与计划种植面积分别维护。</p><p>实际可耕面积可在本页长期档案独立录入；经理须核对测绘范围、不可耕区域、地形及土地使用限制。首次登记请在地图上找到土地并绘制边界；也可以导入已有边界文件。底图不代表测绘或权属。</p>{button("重新读取田块档案",async()=>{await refreshOverview();await readLand();},contextLoading)}{canEditLandDetails&&inputs?.programs.length===0&&boundary&&!unknown&&!boundaryUncertain&&!landUncertain&&<section aria-label="维护田块基本信息"><h4>名称与登记面积</h4>{!landDraft?button("编辑田块基本信息",beginLandEdit,contextLoading):<><label>田块名称<input aria-label="田块名称" value={landDraft.name} maxLength={256} disabled={busy} onChange={e=>setLandDraft(old=>old?{...old,name:e.target.value}:old)}/></label><label>登记面积（ha，可留空）<input aria-label="登记面积（ha，可留空）" type="number" min="0.000001" max="1000000" step="any" disabled={busy} value={landDraft.area} onChange={e=>setLandDraft(old=>old?{...old,area:e.target.value}:old)}/></label><p>仅维护登记面积，不改边界估算、实际可耕或计划面积。</p>{button("确认保存田块基本信息",saveLandDetails,contextLoading)}<button type="button" className="customerButton" disabled={busy} onClick={()=>setLandDraft(null)}>取消编辑基本信息</button></>}</section>}{landNotice&&<p role="status">{landNotice}</p>}{landUncertain&&<p role="alert">档案更新结果未确认，本会话不再提交田块修改，请核对原生记录。</p>}{canSaveBoundary&&boundary&&!boundary.geometry&&inputs?.programs.length===0&&!unknown&&!boundaryUncertain&&!landUncertain&&!landDraft&&<section aria-label="首次地图登记"><h4>在地图上登记田块边界</h4>{!drawing?<button type="button" className="customerButton gxPrimaryAction" disabled={busy||contextLoading} onClick={()=>{setBoundaryDraft(null);setBoundaryNotice("");setFirstMapReady(false);setDrawing({version:boundary.field_updated_ts_ms,points:[]});}}>打开地图并绘制边界</button>:<><FirstFieldMapV1 points={drawing.points} disabled={busy||contextLoading||drawing.version!==boundary.field_updated_ts_ms} onReady={setFirstMapReady} onPoints={points=>setDrawing(old=>old?{...old,points}:old)}/><p role="status">已绘制 {drawing.points.length} 个顶点 · 边界估算 {valueText(estimateDrawnAreaHaV1(drawing.points)," ha")}（非测绘）</p><button type="button" className="customerButton" disabled={busy||drawing.points.length===0} onClick={()=>setDrawing(old=>old?{...old,points:old.points.slice(0,-1)}:old)}>撤销顶点</button><button type="button" className="customerButton" disabled={busy||!drawing.points.length} onClick={()=>setDrawing(old=>old?{...old,points:[]}:old)}>重新绘制</button>{button("完成绘制并预览",previewDrawing,!firstMapReady||drawing.points.length<3||estimateDrawnAreaHaV1(drawing.points)===null||drawing.version!==boundary.field_updated_ts_ms||contextLoading)}<button type="button" className="customerButton" disabled={busy} onClick={()=>{setDrawing(null);setFirstMapReady(false);}}>取消绘制</button></>}</section>}{boundary?.geometry&&<section aria-label="已登记边界预览"><h4>田块地图与原生边界</h4>{!drawing&&boundary.geometry_updated_ts_ms!==null&&<ArchiveBoundaryMap field={field} boundary={boundary} transport={transport} visible={visible&&!contextLoading}/>} {(drawing||boundary.geometry_updated_ts_ms===null)&&<><p>原生边界轮廓（非地图底图或精确测绘）</p><FieldGisMap polygonGeoJson={boundary.geometry} heatGeoJson={null} markers={[]} trajectorySegments={[]} boundaryDrawing={drawing&&!busy&&!contextLoading&&drawing.version===boundary.field_updated_ts_ms&&inputs?.programs.length===0&&!unknown&&!boundaryUncertain&&!landUncertain&&!landDraft?{points:drawing.points,onPoint:point=>setDrawing(old=>old&&old.points.length<500&&!old.points.some(p=>p[0]===point[0]&&p[1]===point[1])?{...old,points:[...old.points,point]}:old)}:undefined}/></>}{canSaveBoundary&&inputs?.programs.length===0&&!unknown&&!boundaryUncertain&&!landUncertain&&!landDraft&&<><p>绘制仅在当前原生边界附近进行，不是卫星定位或测量。草案不写入，须另行确认。</p>{!drawing?<button type="button" className="customerButton" disabled={busy||contextLoading} onClick={()=>{setBoundaryDraft(null);setBoundaryNotice("");setDrawing({version:boundary.field_updated_ts_ms,points:[]});}}>绘制边界草案</button>:<><p role="status">已绘制 {drawing.points.length} 个顶点</p><button type="button" className="customerButton" disabled={busy||drawing.points.length===0} onClick={()=>setDrawing(old=>old?{...old,points:old.points.slice(0,-1)}:old)}>撤销顶点</button>{button("完成绘制并预览",previewDrawing,drawing.points.length<3||drawing.version!==boundary.field_updated_ts_ms)}<button type="button" className="customerButton" disabled={busy} onClick={()=>setDrawing(null)}>取消绘制</button></>}</>}</section>}
  {canSaveBoundary&&boundary&&inputs&&inputs.programs.length===0&&!boundaryUncertain&&!unknown&&!landUncertain&&!landDraft&&<section aria-label="导入田块边界"><h4>导入边界文件（可选）</h4><p>仅支持WGS84单环Polygon或包含该Polygon的单个Feature。上传预览不会写入，确认后由服务端校验形状、更新权限及版本。</p><label>选择边界文件<input aria-label="选择边界文件" type="file" accept=".geojson,.json,application/geo+json,application/json" disabled={busy||contextLoading} onChange={e=>{const file=e.target.files?.[0];e.target.value="";if(file)void run(()=>importBoundary(file));}}/></label>{boundaryDraft&&<><p>待确认：{boundaryDraft.filename} · {boundaryDraft.geometry.coordinates[0].length-1} 个顶点</p><p>边界面积预估：{valueText(estimateDrawnAreaHaV1(boundaryDraft.geometry.coordinates[0].slice(0,-1).map(p=>[p[0],p[1]]))," ha")}（最终以保存后的原生估算为准）</p><section aria-label="待确认边界预览"><FieldGisMap polygonGeoJson={boundaryDraft.geometry} heatGeoJson={null} markers={[]} trajectorySegments={[]}/></section>{button("确认保存边界",confirmBoundary,boundaryDraft.version!==boundary.field_updated_ts_ms||contextLoading)}<button type="button" className="customerButton" disabled={busy} onClick={()=>setBoundaryDraft(null)}>取消导入</button></>}</section>}
  {boundary?.additional_boundary_access==="READ_ONLY"&&<p>{boundary.geometry?"此田边界为只读；首次登记入口不能覆盖已有边界。":"当前不能登记首次边界。请核对田块的登记权限、既有边界及生产计划。"}</p>}{inputs&&inputs.programs.length>0&&<p>已有经营计划；本轮不开放可能使现有科学与计划依据失效的边界修改。</p>}{boundaryUncertain&&<p role="alert">边界提交或回读尚未确认，本会话不再提交边界更新；请核对服务端记录。</p>}{boundaryNotice&&<p role="status">{boundaryNotice}</p>}{boundaryArea&&<details><summary>边界来源与版本</summary><p>边界面积 {valueText(boundaryArea.area_m2," m²")} · 版本 {boundaryArea.geometry_updated_ts_ms}</p></details>}</section></ProductSectionCard>}
  {panel==="land"&&boundary?.geometry&&!boundaryUncertain&&<ProductSectionCard title="田块监测"><FieldWeatherReadView key={field+":"+(boundary.geometry_updated_ts_ms??"unknown")} field={field} boundary={boundary} transport={transport}/></ProductSectionCard>}

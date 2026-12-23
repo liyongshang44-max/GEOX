@@ -66,6 +66,7 @@ test('R2 historical harvest: record, correct, reopen, read on original plan and 
  const address=await app.listen({host:'127.0.0.1',port:0});
  browser=await chromium.launch({executablePath:process.env.GEOX_TEST_CHROMIUM??'/usr/bin/chromium',headless:true,args:['--no-sandbox']});
  const ctx=await browser.newContext({viewport:{width:1440,height:1000}});ctx.setDefaultTimeout(12000);
+ await ctx.route('https://tile.openstreetmap.org/**',r=>r.abort());
  const page=await ctx.newPage();
  const action=name=>page.getByRole('button',{name,exact:true});
  const rect=name=>page.getByRole('region',{name,exact:true});

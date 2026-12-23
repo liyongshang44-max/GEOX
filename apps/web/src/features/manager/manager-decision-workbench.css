@@ -112,8 +112,8 @@
 .gxStats svg{background:#e5f4eb;color:#18764f;width:42px;height:42px;padding:10px;border-radius:12px}
 .gxStats>div:nth-child(2) svg{background:#e8f0fa;color:#376ba5}.gxStats>div:nth-child(3) svg{background:#efebfb;color:#735aa2}.gxStats>div:last-child svg{background:#fef1d8;color:#a76a09}
 .r2FarmShell .gxCard h2{margin:0 0 14px;font-size:18px}
-.gxMap svg{width:100%;display:block;min-height:220px;max-height:360px;background:#e4f0e5;border-radius:10px}
-.gxMap g{cursor:pointer}.gxMap g:hover polygon,.gxMap g:focus polygon{stroke:#103c33;stroke-width:4}
+.gxMap .gxOutlineSvg{width:100%;display:block;min-height:220px;max-height:360px;background:#e4f0e5;border-radius:10px}
+.gxMap .gxOutlineSvg g{cursor:pointer}.gxMap .gxOutlineSvg g:hover polygon,.gxMap .gxOutlineSvg g:focus polygon{stroke:#103c33;stroke-width:4}
 .gxMap p,.gxQueue p{font-size:14px;margin:8px 0 0}
 .gxQueue{max-height:370px;overflow:auto}.gxQueue article{padding:16px 0;border-top:1px solid #e1ebe5}
 .gxQueue button,.gxName{background:none;border:0;text-align:left;color:#11694f;font:inherit;font-weight:600;cursor:pointer;padding:8px 0;overflow-wrap:anywhere}

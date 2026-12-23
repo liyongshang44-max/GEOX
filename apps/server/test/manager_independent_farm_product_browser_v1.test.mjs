@@ -302,6 +302,8 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
   if(weatherScenario)await page.clock.setFixedTime(new Date(weatherNow));
   await browserContext.route('**/*',r=>new URL(r.request().url()).origin===address?r.continue():r.abort());
  }
+ // Real public tile requests are not part of this synthetic farm journey.
+ await browserContext.route('https://tile.openstreetmap.org/**',r=>r.abort());
  page.on('dialog',d=>d.accept());
  page.on('response',r=>{if(r.status()===403)console.log('TEST_DENIAL',r.request().method(),new URL(r.url()).pathname);});
  page.on('pageerror',e=>console.log('BROWSER_PAGE_ERROR',e.message));
