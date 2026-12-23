@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {runIndependentS2ForegroundV1} from './s2-sync-local-v1.mjs';
+import {runIndependentS2ForegroundV1,independentS2AttemptBudgetV1,validateS2ForegroundBudgetV1} from './s2-sync-local-v1.mjs';
 
 const ok=(next_due_ms,status='UPDATED')=>({exit_code:0,receipt:{status,result:{next_due_ms},counts:{oauth:status==='NOT_DUE'?0:1,catalog:0,statistics:0,process:0,s3_put:0,s3_get:1}}});
 test('foreground follows producer due time, does not overlap and honors the explicit cycle cap',async()=>{
@@ -142,4 +142,20 @@ test('farm scheduler preserves independently approved field budget only for veri
  let now=1;const calls=new Map();const field=field_id=>({field_id,assertCurrent(){},async cycle(){const n=(calls.get(field_id)??0)+1;calls.set(field_id,n);return n===1?ok(120001,'NOT_DUE'):ok(240001,'NO_NEW_SCENES');}});
  const result=await runIndependentS2FarmForegroundV1({untilMs:300000,maxCycles:1,fields:[field('a'),field('b')]},{clock:()=>now,sleep:async ms=>{now+=ms;}});
  assert.equal(result.status,'S2_FARM_FOREGROUND_COMPLETE');assert.deepEqual(result.fields,[{field_id:'a',cycles:1,status:'S2_FOREGROUND_LIMIT_REACHED'},{field_id:'b',cycles:1,status:'S2_FOREGROUND_LIMIT_REACHED'}]);assert.deepEqual([...calls],[['a',2],['b',2]]);
+});
+
+test('foreground budget comes only from the existing explicit new acquisition grant; legacy one-shot does not become multi-run',()=>{
+ const now=Date.now(),valid_until=new Date(now+3600000).toISOString(),subject='bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
+ const owner={schema:'geox.local-owner-customer-workspace.v1',decision:'AUTHORIZE_INDEPENDENT_CUSTOMER_TEST_ONLY',subject,farm_name:'Budget fixture',revision:1,status:'ACTIVE',create_status:'ACTIVE',approval_ref:'owner-land',expires_at:valid_until,field_grants:['READ_FIELD_GEOMETRY']};
+ const profile=customerWorkspaceProfile(owner,subject),scope={...profile.scope,field_id:profile.field_id},boundary_sha256='a'.repeat(64);
+ const legacy={status:'ACTIVE',test_only:true,production_authorized:false,source_processing_retention_confirmed:true,single_host_exclusive_confirmed:true,subject,scope,boundary_sha256,boundary_version:'1',prefix:independentS2PrefixV1(scope,boundary_sha256),approval_ref:'owner-legacy-once',valid_until};
+ assert.equal(independentS2AttemptBudgetV1(validateIndependentS2AcquisitionV1(legacy,profile,owner,now)).max,1);
+ assert.throws(()=>validateS2ForegroundBudgetV1(legacy,now+1,1),/EXCEEDS_GRANT/);
+ const grant={...legacy,approval_ref:'new-explicit-source-budget',max_provider_cycles:2,provider_budget_authorized_at:new Date(now-1000).toISOString()};
+ validateIndependentS2AcquisitionV1(grant,profile,owner,now);
+ validateS2ForegroundBudgetV1(grant,now+5000,2);assert.throws(()=>validateS2ForegroundBudgetV1(grant,now+5000,3),/EXCEEDS_GRANT/);
+ const budget=independentS2AttemptBudgetV1(grant);
+ assert.equal(budget.max,2);assert.equal(budget.key,independentS2AttemptBudgetV1({...grant,max_provider_cycles:3}).key);
+ assert.notEqual(budget.binding,independentS2AttemptBudgetV1({...grant,max_provider_cycles:3}).binding);
+ for(const bad of [{...grant,max_provider_cycles:5},{...grant,provider_budget_authorized_at:new Date(now+5000).toISOString()},{...grant,provider_budget_authorized_at:undefined}])assert.throws(()=>validateIndependentS2AcquisitionV1(bad,profile,owner,now),/ACQUISITION_NOT_CURRENT/);
 });

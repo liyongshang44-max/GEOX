@@ -53,3 +53,58 @@ test('unseeded exact customer field: original incremental producer to existing p
  assert.equal(calls.length,4);
  console.log('PASS_S2_UNSEEDED_INCREMENTAL_PRODUCT_READBACK_TEST_ONLY');
 });
+
+test('explicit persisted due attempt budget survives service restart, failed request and read-only probes',async t=>{
+ const {dir,advance}=setup(t),f=fixture(dir);f.failProcess();
+ const attemptBudget={key:'a'.repeat(64),binding:'b'.repeat(64),max:2,authorized_at:new Date(start-1000).toISOString()};
+ const ports={...f.ports,attemptBudget};
+ const first=await createCdseS2IncrementalV1(ports).cycle(boundary);
+ assert.equal(first.status,'S2_HTTP_503');
+ const path=f.files.find(x=>x.endsWith('state.json'))!;const used=()=>JSON.parse(readFileSync(path,'utf8')).attempt_budgets[0].used;
+ assert.equal(used(),1);const before=readFileSync(path),calls=f.calls.length,reads=f.secretReads();
+ assert.equal((await createCdseS2IncrementalV1(ports).cycle(boundary)).status,'NOT_DUE');
+ assert.deepEqual(readFileSync(path),before);assert.equal(f.calls.length,calls);assert.equal(f.secretReads(),reads);
+ advance(day);
+ await assert.rejects(createCdseS2IncrementalV1({...ports,attemptBudget:{...attemptBudget,binding:'c'.repeat(64)}}).cycle(boundary),/ATTEMPT_BUDGET_BINDING_CHANGED/);
+ await assert.rejects(createCdseS2IncrementalV1(f.ports).cycle(boundary),/ATTEMPT_BUDGET_REQUIRED/);
+ assert.equal(f.calls.length,calls);
+ await createCdseS2IncrementalV1(ports).cycle(boundary);assert.equal(used(),2);advance(day);
+ const after=f.calls.length;
+ await assert.rejects(createCdseS2IncrementalV1(ports).cycle(boundary),/ATTEMPT_BUDGET_EXHAUSTED/);
+ assert.equal(f.calls.length,after);assert.equal(used(),2);
+});
+test('reservation must persist and read back before provider, ambiguous legacy state cannot re-arm',async t=>{
+ const {dir,advance}=setup(t),f=fixture(dir);
+ const oldBudget={key:'a'.repeat(64),binding:'b'.repeat(64),max:1,authorized_at:null};
+ const original=f.ports.objects;
+ const badObjects={...original,putObject:async()=>{}};
+ await assert.rejects(createCdseS2IncrementalV1({...f.ports,objects:badObjects,attemptBudget:oldBudget}).cycle(boundary),/STORE_READBACK/);
+ assert.equal(f.calls.length,0);assert.equal(f.secretReads(),0);
+ // A pre-upgrade state does not show whether this legacy approval was spent.
+ await createCdseS2IncrementalV1(f.ports).cycle(boundary);advance(day);
+ const previous=f.calls.length;await assert.rejects(createCdseS2IncrementalV1({...f.ports,attemptBudget:oldBudget}).cycle(boundary),/ATTEMPT_BUDGET_PRIOR_USE_UNKNOWN/);
+ assert.equal(f.calls.length,previous);
+ const previousChecked=Date.parse(JSON.parse(readFileSync(f.files.find(x=>x.endsWith('state.json'))!,'utf8')).last_checked_at);
+ advance(Math.max(0,previousChecked+2000-Date.now()));
+ const newBudget={key:'d'.repeat(64),binding:'e'.repeat(64),max:1,authorized_at:new Date(previousChecked+1000).toISOString()};
+ await createCdseS2IncrementalV1({...f.ports,attemptBudget:newBudget}).cycle(boundary);
+ const stateFile=f.files.find(x=>x.endsWith('state.json'))!,state=JSON.parse(readFileSync(stateFile,'utf8'));
+ assert.equal(state.attempt_budgets[0].used,1);
+ writeFileSync(stateFile,JSON.stringify({...state,attempt_budgets:[state.attempt_budgets[0],state.attempt_budgets[0]]}));
+ const after=f.calls.length;await assert.rejects(createCdseS2IncrementalV1({...f.ports,attemptBudget:newBudget}).cycle(boundary),/ATTEMPT_BUDGET_STATE_INVALID/);
+ assert.equal(f.calls.length,after);
+});
+
+test('legacy one-shot on a fresh state has one persisted attempt, reserved before credentials',async t=>{
+ const {dir,advance}=setup(t),f=fixture(dir),attemptBudget={key:'1'.repeat(64),binding:'2'.repeat(64),max:1,authorized_at:null};
+ const ports={...f.ports,attemptBudget,loadCredentials:async()=>{
+  const file=f.files.find(x=>x.endsWith('state.json'))!;
+  assert.equal(JSON.parse(readFileSync(file,'utf8')).attempt_budgets[0].used,1);
+  return f.ports.loadCredentials();
+ }};
+ assert.equal((await createCdseS2IncrementalV1(ports).cycle(boundary)).status,'UPDATED');
+ assert.equal((await createCdseS2IncrementalV1(ports).cycle(boundary)).status,'NOT_DUE');
+ advance(day);const n=f.calls.length;
+ await assert.rejects(createCdseS2IncrementalV1(ports).cycle(boundary),/ATTEMPT_BUDGET_EXHAUSTED/);
+ assert.equal(f.calls.length,n);assert.equal(f.secretReads(),1);
+});

@@ -1,4 +1,4 @@
-import {planResourceAdvisoryV1} from "../domain/program/manager_plan_resource_review_v1.js";
+import {compareDeclaredResourceWindowV1,planResourceAdvisoryV1} from "../domain/program/manager_plan_resource_review_v1.js";
 import {readExactManagerRetainedS2V1,type ManagerRecordedFieldContextConfigV1} from "./manager_recorded_field_context_v1.js";
 import {readCurrentCompletedInspectionsV1} from "./manager_field_work_records_v1.js";
 import {listMeasureReviewsV1,reviewInputV1,saveMeasureReviewV1,selectableRecheckInspectionsV1,type ReviewInspectionV1} from "../domain/program/manager_measure_review_v1.js";
@@ -1142,11 +1142,6 @@ readProductionEvidence:async(a,p,cutoff,selection,mode)=>{
      const m=draft.production_measure;if(!m)return null;
      const required=draft.production_measure_summary?.declared_quantity??null,window=draft.declared_work_window;
      const overlaps=(w:{start:string;end:string})=>!!window&&Date.parse(w.start)<Date.parse(window.end_date)+86400000&&Date.parse(w.end)>Date.parse(window.start_date);
-     const resourceWindow=(r:typeof pool.resources[number])=>{
-       if(!window||!r.availability)return "NOT_ESTABLISHED";
-       const overlap=r.availability.filter(overlaps);
-       return overlap.some(w=>w.status==="UNAVAILABLE")?"DECLARED_UNAVAILABLE_OVERLAP":overlap.some(w=>w.status==="AVAILABLE")?"DECLARED_AVAILABLE_OVERLAP_ONLY":"NO_DECLARED_AVAILABLE_OVERLAP";
-     };
      const candidates=pool.resources.flatMap(r=>{
        if(r.kind!=="PERSONNEL"&&r.kind!=="EQUIPMENT")return [];
        const conflict=r.declared_commitments?.filter(overlaps)??[];
@@ -1155,7 +1150,7 @@ readProductionEvidence:async(a,p,cutoff,selection,mode)=>{
        // A time overlap never makes equipment ready or makes another task's
        // resources applicable to this measure. Preserve declared conflict evidence.
        const windowStatus=measureFit==="DECLARED_MEASURE_MISMATCH"?"DECLARED_MEASURE_MISMATCH":notReady?"DECLARED_EQUIPMENT_NOT_READY":
-         conflict.length?"DECLARED_COMMITMENT_OVERLAP":resourceWindow(r);
+         conflict.length?"DECLARED_COMMITMENT_OVERLAP":compareDeclaredResourceWindowV1(window,r.availability);
        return [{resource_id:r.resource_id,kind:r.kind,name:r.name,window_status:windowStatus,measure_fit:measureFit,condition:r.kind==="EQUIPMENT"?r.condition:null,skills:r.kind==="PERSONNEL"?r.skills:null,assignment:"NOT_ESTABLISHED",declared_commitment_overlaps:conflict,applicable_measures:r.applicable_measures??null,declared_capacity:r.kind==="EQUIPMENT"?r.capacity:null}];
      });
      // Do not hide shared water declarations behind the seasonal single-facility
@@ -1165,7 +1160,7 @@ readProductionEvidence:async(a,p,cutoff,selection,mode)=>{
        if(r.kind!=="WATER")return [];
        const conflicts=r.declared_commitments?.filter(overlaps)??[];
        const quota=compareDeclaredWaterQuotaV1(r,window,draft.production_measure_summary?.quantity_unit==="M3_GROSS"?required:null);
-       const windowStatus=quota.validity_status==="NOT_COVERED"?"DECLARED_WATER_VALIDITY_NOT_COVERED":conflicts.length?"DECLARED_COMMITMENT_OVERLAP":resourceWindow(r);
+       const windowStatus=quota.validity_status==="NOT_COVERED"?"DECLARED_WATER_VALIDITY_NOT_COVERED":conflicts.length?"DECLARED_COMMITMENT_OVERLAP":compareDeclaredResourceWindowV1(window,r.availability);
        return [{resource_id:r.resource_id,name:r.name,facility_ref:r.facility_ref,source_ref:r.source_ref,declared_flow_m3_per_h:r.flow_m3_per_h,
          window_status:windowStatus,declared_commitment_overlaps:conflicts,...quota}];
      }):[];

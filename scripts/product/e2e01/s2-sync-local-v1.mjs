@@ -40,9 +40,18 @@ function acquisitionPath(configPath,profile,fid){
 }
 export function validateIndependentS2AcquisitionV1(g,profile,policy,now,fieldId=profile.field_id){
  const {scope,until}=fieldScopeV1(profile,policy,fieldId,now);
- const keys=['status','test_only','production_authorized','source_processing_retention_confirmed','single_host_exclusive_confirmed','subject','scope','boundary_sha256','boundary_version','prefix','approval_ref','valid_until'];
- need(exact(g,keys)&&g.status==='ACTIVE'&&g.test_only===true&&g.production_authorized===false&&g.source_processing_retention_confirmed===true&&g.single_host_exclusive_confirmed===true&&g.subject===profile.subject&&exact(g.scope,Object.keys(scope))&&Object.entries(scope).every(([k,v])=>g.scope[k]===v)&&hex(g.boundary_sha256)&&typeof g.boundary_version==='string'&&/^\d+$/.test(g.boundary_version)&&g.prefix===independentS2PrefixV1(scope,g.boundary_sha256)&&typeof g.approval_ref==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(g.approval_ref)&&!policyApprovalRefs(policy).has(g.approval_ref)&&iso(g.valid_until)&&Date.parse(g.valid_until)>now&&Date.parse(g.valid_until)<=until&&policy.status==='ACTIVE'&&policy.field_grants.includes('READ_FIELD_GEOMETRY'),'S2_INDEPENDENT_ACQUISITION_NOT_CURRENT');
+ const budget=Object.hasOwn(g??{},'max_provider_cycles')||Object.hasOwn(g??{},'provider_budget_authorized_at');
+ const keys=['status','test_only','production_authorized','source_processing_retention_confirmed','single_host_exclusive_confirmed','subject','scope','boundary_sha256','boundary_version','prefix','approval_ref','valid_until',...(budget?['max_provider_cycles','provider_budget_authorized_at']:[])];
+ need(exact(g,keys)&&(!budget||Number.isSafeInteger(g.max_provider_cycles)&&g.max_provider_cycles>=1&&g.max_provider_cycles<=4&&iso(g.provider_budget_authorized_at)&&Date.parse(g.provider_budget_authorized_at)<=now&&Date.parse(g.valid_until)>Date.parse(g.provider_budget_authorized_at)&&Date.parse(g.valid_until)-Date.parse(g.provider_budget_authorized_at)<=72*3600000)&&g.status==='ACTIVE'&&g.test_only===true&&g.production_authorized===false&&g.source_processing_retention_confirmed===true&&g.single_host_exclusive_confirmed===true&&g.subject===profile.subject&&exact(g.scope,Object.keys(scope))&&Object.entries(scope).every(([k,v])=>g.scope[k]===v)&&hex(g.boundary_sha256)&&typeof g.boundary_version==='string'&&/^\d+$/.test(g.boundary_version)&&g.prefix===independentS2PrefixV1(scope,g.boundary_sha256)&&typeof g.approval_ref==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(g.approval_ref)&&!policyApprovalRefs(policy).has(g.approval_ref)&&iso(g.valid_until)&&Date.parse(g.valid_until)>now&&Date.parse(g.valid_until)<=until&&policy.status==='ACTIVE'&&policy.field_grants.includes('READ_FIELD_GEOMETRY'),'S2_INDEPENDENT_ACQUISITION_NOT_CURRENT');
  return g;
+}
+// The host uses the actual exact approved acquisition grant, never CLI maxima.
+export function independentS2AttemptBudgetV1(g){
+ const max=g.max_provider_cycles??1,authorized_at=g.provider_budget_authorized_at??null;
+ return {key:digest([g.subject,g.approval_ref]),binding:digest([g.subject,g.approval_ref,g.scope,g.prefix,g.boundary_sha256,g.boundary_version,g.valid_until,max,authorized_at]),max,authorized_at};
+}
+export function validateS2ForegroundBudgetV1(grant,untilMs,maxCycles){
+ need(Number.isSafeInteger(maxCycles)&&maxCycles>=1&&Number.isSafeInteger(grant.max_provider_cycles)&&maxCycles<=grant.max_provider_cycles&&iso(grant.provider_budget_authorized_at)&&untilMs<=Date.parse(grant.valid_until),'S2_FOREGROUND_EXCEEDS_GRANT');
 }
 const successStatuses=['UPDATED','MORE_NEW_SCENES','NO_NEW_SCENES','NOT_DUE'];
 // Counters describe attempted I/O, not confirmed completion. Always emit a
@@ -166,7 +175,7 @@ async function main(receipt,configPath,assertWatchCurrent,fieldId,allowUnrelated
    need(kind&&counts[kind]<(kind==='oauth'||kind==='catalog'?1:3),'S2_PROVIDER_REQUEST_BUDGET');counts[kind]++;
    const res=await fetch(input,init);await assertCurrent(b);return res;
   };
-  const service=createCdseS2IncrementalV1({objects,assertCurrent,assertExclusive,loadRetained:async()=>null,loadCredentials:async()=>{await assertCurrent(b);const x=secret(key+'.source.dpapi');need(exact(x,['prefix','clientId','clientSecret'])&&x.prefix===g.prefix&&valid(x.clientId)&&valid(x.clientSecret),'S2_INDEPENDENT_SOURCE_SCOPE');return {clientId:x.clientId,clientSecret:x.clientSecret};},fetch:realFetch});
+  const service=createCdseS2IncrementalV1({objects,assertCurrent,assertExclusive,attemptBudget:independentS2AttemptBudgetV1(g),loadRetained:async()=>null,loadCredentials:async()=>{await assertCurrent(b);const x=secret(key+'.source.dpapi');need(exact(x,['prefix','clientId','clientSecret'])&&x.prefix===g.prefix&&valid(x.clientId)&&valid(x.clientSecret),'S2_INDEPENDENT_SOURCE_SCOPE');return {clientId:x.clientId,clientSecret:x.clientSecret};},fetch:realFetch});
   receipt.stage='CYCLE';const result=await service.cycle(b);receipt.result=result;await assertCurrent(b);
   receipt.stage='STATE_READBACK';const state=await objects.getObject(g.prefix+'/state.json',[200,404]);await assertCurrent(b);
   receipt.state_sha256=validateIndependentS2ReadbackV1(state,b,result);
@@ -239,10 +248,10 @@ export function selectedLandIdentityV1(p,profile,fid){
  const target=fid===profile.second_field_id?f?.second_access:extra;
  return digest([...base,f?.farm_id,f?.approval_ref,f?.status,f?.valid_until,g?.approval_ref??null,g?.status??null,g?.valid_until??null,target?.approval_ref,target?.status,target?.valid_until,fid===profile.second_field_id?target?.actions.includes('READ_FIELD_GEOMETRY'):true]);
 }
-function prepareFarmField(configPath,untilMs,fid){
+function prepareFarmField(configPath,untilMs,fid,maxCycles){
  const old=readIndependentCustomer(configPath,fid),grantPath=acquisitionPath(old.cfgPath,old.profile,old.scope.field_id),raw=read(grantPath),g=json(raw);
  validateIndependentS2AcquisitionV1(g,old.profile,old.policy,Date.now(),fid);
- need(untilMs<=Date.parse(g.valid_until),'S2_FOREGROUND_EXCEEDS_GRANT');
+ validateS2ForegroundBudgetV1(g,untilMs,maxCycles);
  const identity=selectedLandIdentityV1(old.policy,old.profile,fid);
  const assertCurrent=()=>{
   need(Date.now()<untilMs,'S2_FOREGROUND_WINDOW_ENDED');
@@ -257,7 +266,7 @@ async function startFarmForeground(configPath,validUntil,maxText,fieldText){
  const ids=fieldText.split(',');need(ids.length>=1&&ids.length<=20&&new Set(ids).size===ids.length&&ids.every(x=>/^field_customer_[a-f0-9]{32}$/.test(x)),'S2_FOREGROUND_FIELD_SELECTION_INVALID');
  const untilMs=Date.parse(validUntil);
  const denied=fid=>({field_id:fid,assertCurrent(){throw Error('S2_INDEPENDENT_ACQUISITION_NOT_CURRENT');},cycle(){throw Error('S2_INDEPENDENT_ACQUISITION_NOT_CURRENT');}});
- const prepared=ids.map(fid=>{try{return prepareFarmField(configPath,untilMs,fid);}catch{return denied(fid);}});
+ const prepared=ids.map(fid=>{try{return prepareFarmField(configPath,untilMs,fid,Number(maxText));}catch{return denied(fid);}});
  const counts=new Map();for(const f of prepared)if(f.approval_ref)counts.set(f.approval_ref,(counts.get(f.approval_ref)??0)+1);
  const fields=prepared.map(f=>f.approval_ref&&counts.get(f.approval_ref)!==1?denied(f.field_id):f);
  return runIndependentS2FarmForegroundV1({untilMs,maxCycles:Number(maxText),fields},{emit:(field_id,r)=>console.log(JSON.stringify({field_id,receipt:r}))});
@@ -267,7 +276,7 @@ async function startForeground(configPath,validUntil,maxText,fieldId){
  const {cfgPath,policy,profile,scope,assertLand}=readIndependentCustomer(configPath,fieldId);
  const grantPath=acquisitionPath(cfgPath,profile,scope.field_id),raw=read(grantPath),g=json(raw),untilMs=Date.parse(validUntil);
  validateIndependentS2AcquisitionV1(g,profile,policy,Date.now(),scope.field_id);
- need(untilMs<=Date.parse(g.valid_until),'S2_FOREGROUND_EXCEEDS_GRANT');
+ validateS2ForegroundBudgetV1(g,untilMs,Number(maxText));
  const assertCurrent=()=>{need(Date.now()<untilMs,'S2_FOREGROUND_WINDOW_ENDED');assertLand();need(sha256(read(grantPath))===sha256(raw),'S2_INDEPENDENT_SELECTION_CHANGED');validateIndependentS2AcquisitionV1(g,profile,policy,Date.now(),scope.field_id);};
  return runIndependentS2ForegroundV1({untilMs,maxCycles:Number(maxText)},{assertCurrent,cycle:()=>executeIndependentS2CycleV1(cfgPath,assertCurrent,scope.field_id),emit:r=>console.log(JSON.stringify(r))});
 }
