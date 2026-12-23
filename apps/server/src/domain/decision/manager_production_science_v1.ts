@@ -3,6 +3,7 @@
 import {computeManagerProductionScienceReferenceV1,reconstructManagerHistoricalNminReferenceV1,resolveManagerTable36Pin} from "../agronomy/manager-production-science-reference-v1.mjs";
 import {resolveGeoxNminMethodProfileV1} from "../agronomy/nl-maize-n-method-profiles-v1.mjs";
 import {digest} from "../field/soil_csv_p2_v1.js";
+import {isIssuedReviewedPhosphorusPdfLabelV1,reviewedPhosphorusPdfLabelRole} from "./manager_reviewed_phosphorus_pdf_label_reader_v1.js";
 import {isIssuedReviewedSowingProjectionV1,reviewedSowingProjectionRole} from "./manager_reviewed_sowing_reader_v1.js";
 import type {ManagerSoilReportReaderV1,ManagerSoilReportSelectionV1,ManagerConfirmedSoilReportRowV1} from "../field/manager_confirmed_soil_report_v1.js";
 import type {ManagerAuthorityV1} from "../../auth/manager_authority_v1.js";
@@ -67,6 +68,8 @@ function verifyInputs(i:Inputs,refs:ScienceSourceSelectionV1,trace:any,p:Program
  for(const [idx,c] of (i.sowing?.conditions??[]).entries())selected(refs,"sowing.conditions."+idx,c);
  for(const k of ["site","history","soil","credits","stage","fertilizer"] as const)selected(refs,"nitrogen."+k,i.nitrogen?.[k]);
  for(const k of ["site","soil","inputs","grain_analysis","p_fertilizer"] as const)selected(refs,"phosphorus_potassium."+k,i.phosphorus_potassium?.[k]);
+ const pdfLabelPins=refs.filter(x=>x.role===reviewedPhosphorusPdfLabelRole);
+ if(pdfLabelPins.length===1){const pin=pdfLabelPins[0],label=i.phosphorus_potassium?.p_fertilizer;if(!label||pin.ref!=='sha256:'+pin.sha256||!isIssuedReviewedPhosphorusPdfLabelV1(label,pin.sha256))fail();}else if(pdfLabelPins.length>1)fail();
  const c=i.irrigation?.context;
  if(!c)return;
  if(!scopeKeys.every(k=>i.irrigation?.scope?.[k]===c.scope?.[k]))fail();

@@ -1,10 +1,12 @@
 // A discovery draft only. No mapping to QualifiedKnowledge, a Basis or a measure.
 const countryCode=/^[A-Z]{2}$/;
 const tokens=[
+ {kind:"SOWING_SEED_DENSITY",unit:"seeds/ha",pattern:/\bSown seeds per hectare:\s*(\d{2,3}(?:[ ,]\d{3})|\d{4,6})\s*(?:to|[-–])\s*(\d{2,3}(?:[ ,]\d{3})|\d{4,6})\b/gi},
+ {kind:"ESTABLISHED_PLANT_DENSITY",unit:"plants/ha",pattern:/\bEstablished plants per hectare:\s*(\d{2,3}(?:[ ,]\d{3})|\d{4,6})\s*(?:to|[-–])\s*(\d{2,3}(?:[ ,]\d{3})|\d{4,6})\b/gi},
  {kind:"SOWING_SEED_DENSITY",unit:"seeds/ha",pattern:/\b(?:sowing rate|seed rate|seeding rate)\b[^.!?]{0,80}?(\d{2,3}(?:[ ,]\d{3})|\d{4,6})\s*(?:to|[-–])\s*(\d{2,3}(?:[ ,]\d{3})|\d{4,6})\s*seeds\s*\/\s*ha\b/gi},
  {kind:"SOWING_TEMPERATURE",unit:"°C",pattern:/\b(?:sowing temperature|planting temperature|soil temperature)\s*(?:of\s+|is\s+)?(\d{1,2}(?:\.\d{1,2})?)\s*(?:to|[-–])\s*(\d{1,2}(?:\.\d{1,2})?)\s*(?:°\s*C|degrees?\s+Celsius)\b/gi},
 
- {kind:"SOWING_DEPTH",unit:"cm",pattern:/\b(?:sowing depth|planting depth|depth of)\s*(?:of\s+|is\s+)?(\d{1,2}(?:\.\d{1,2})?)\s*(?:to|[-–])\s*(\d{1,2}(?:\.\d{1,2})?)\s*cm\b/gi},
+ {kind:"SOWING_DEPTH",unit:"cm",pattern:/\b(?:sowing depth|planting depth|depth of)\s*:?[ ]*(?:of\s+|is\s+)?(\d{1,2}(?:\.\d{1,2})?)\s*(?:to|[-–])\s*(\d{1,2}(?:\.\d{1,2})?)\s*cm\b/gi},
  {kind:"ESTABLISHED_PLANT_DENSITY",unit:"plants/ha",pattern:/\b(?:plant population|plant density)\b[^.!?]{0,100}?(\d{2,3}(?:[ ,]\d{3})|\d{4,6})\s*(?:to|[-–])\s*(\d{2,3}(?:[ ,]\d{3})|\d{4,6})\s*plants\s*\/\s*ha\b/gi},
 ];
 export function draftSowingPdfTextReviewV1({pages,sourceSha256,declaredSourceCountry=null,targetCountry=null}){

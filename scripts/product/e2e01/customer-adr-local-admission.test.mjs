@@ -93,12 +93,14 @@ test('actual local Manager launcher refuses scientific port without an independe
   await writeFile(ownerPolicy,JSON.stringify(activePolicy));
   await writeFile(file,JSON.stringify({...launch,r2CustomerAdrSourceGateway:undefined}));
   await assert.rejects(startManagerLocal({resolveVerifiedReviewedSowing:()=>null}),/REVIEWED_PROJECTION_REQUIRES_ADMITTED_ENTRY/);
+  await assert.rejects(startManagerLocal({resolveVerifiedPhosphorusPdfLabel:()=>null}),/PDF_LABEL_REQUIRES_ADMITTED_ENTRY/);
   await assert.rejects(startManagerLocal({customerAdrBackend:nativeBackend}),/MANAGER_ENTRY_OPT_IN_REQUIRED/);
   await assert.rejects(startManagerLocal({admittedIrrigation:{testOnly:true,readInputs:()=>null}}),/IRRIGATION_TRUSTED_TEST_ONLY_COMPOSITION_REQUIRED/);
   await assert.rejects(startManagerLocal({admittedIrrigation:{testOnly:true,select:()=>null,readInputs:()=>null}}),err=>err.code==='ENOENT'&&err.path.endsWith('/.local/runtime-config.json'));
   await writeFile(file,JSON.stringify(launch));
   await assert.rejects(startManagerLocal(),/NATIVE_BACKEND_REQUIRED/);
   await assert.rejects(startManagerLocal({customerAdrBackend:nativeBackend,resolveVerifiedReviewedSowing:{}}),/REVIEWED_PROJECTION_REQUIRES_ADMITTED_ENTRY/);
+  await assert.rejects(startManagerLocal({customerAdrBackend:nativeBackend,resolveVerifiedPhosphorusPdfLabel:{}}),/PDF_LABEL_REQUIRES_ADMITTED_ENTRY/);
   // Valid composition advances to the existing independent FDW readiness check, not an alternate auth flow.
   await assert.rejects(startManagerLocal({customerAdrBackend:nativeBackend,resolveVerifiedReviewedSowing:()=>null}),err=>err.code==='ENOENT'&&err.path.endsWith('/.local/runtime-config.json'));
  }finally{

@@ -75,7 +75,7 @@ test(continuous?'R2 same original plan: science, receipt and annual accounting':
  let pdfNative=null,pdfBinding=null,pdfAdmitted=false,pdfIntakeActive=true,pdfReadActive=false,pdfDraftActive=true,pdfComposition;
  const nativePath=process.env.GEOX_TEST_ADR_NATIVE_PDF_SOURCE,pdfDynamic=process.env.GEOX_TEST_ADR_DYNAMIC_PDF==='1';
  if(nativePath&&!continuous){
-  const expected='11cb2bbe1f5deb9aee8fe21ac0d451258831092d';
+  const expected='1e9cdbdb4cdf66f497d7ff8e2777331abda3e26e';
   assert.equal(execFileSync('git',['rev-parse','HEAD'],{cwd:nativePath,encoding:'utf8'}).trim(),expected);
   assert.equal(execFileSync('git',['status','--porcelain','--untracked-files=no'],{cwd:nativePath,encoding:'utf8'}).trim(),'');
   const {createDurableCustomerPdfFixtureV1}=await import(pathToFileURL(join(nativePath,'acceptance/source-materialization/customer-private-pdf-durable.fixture.mjs')).href);
@@ -205,14 +205,14 @@ test(continuous?'R2 same original plan: science, receipt and annual accounting':
  await action('保存种植方案').click();const p=(await (await pa).json()).item;
 
  if(qualifiedPdfPath){
-  assert.equal(execFileSync('git',['rev-parse','HEAD'],{cwd:qualifiedPdfPath,encoding:'utf8'}).trim(),'11cb2bbe1f5deb9aee8fe21ac0d451258831092d');
+  assert.equal(execFileSync('git',['rev-parse','HEAD'],{cwd:qualifiedPdfPath,encoding:'utf8'}).trim(),'1e9cdbdb4cdf66f497d7ff8e2777331abda3e26e');
   const {createReviewedPdfSowingProjectionFixtureV2}=await import(pathToFileURL(join(qualifiedPdfPath,'acceptance/source-materialization/reviewed-pdf-sowing-field-projection-v2.fixture.mjs')).href);
   const grant=await auth.authorize(token,A,'CAPTURE_DECISION_BASIS');
   const row=(await query('SELECT updated_ts_ms FROM public.field_index_v1 WHERE tenant_id=$1 AND field_id=$2',[profile.scope.tenant_id,A])).rows[0];
   const season=(await query('SELECT updated_ts_ms,start_date,end_date FROM public.field_season_index_v1 WHERE tenant_id=$1 AND field_id=$2 AND season_id=$3',[profile.scope.tenant_id,A,p.payload.season_id])).rows[0];
   assert.ok(row&&season);const actor={type:'USER',principalId:subject,organizationId:profile.organizationRef.id,tenantId:profile.scope.tenant_id};
-  qualifiedFixture=await createReviewedPdfSowingProjectionFixtureV2(undefined,{scope:{...profile.scope,field_id:A},seasonId:p.payload.season_id,actor,fieldGrantRef:grant.grant_source_ref.id,boundarySha256:qualifiedBoundary,fieldVersionRef:'field-'+row.updated_ts_ms,seasonVersionRef:'season-'+season.updated_ts_ms});
-  t.after(()=>qualifiedFixture.fx.close());qualifiedPlan=p;qualifiedFields=qualifiedFixture.publishTestChains();qualifiedFixture.grantRights();
+  qualifiedFixture=await createReviewedPdfSowingProjectionFixtureV2(undefined,{scope:{...profile.scope,field_id:A},seasonId:p.payload.season_id,actor,fieldGrantRef:grant.grant_source_ref.id,boundarySha256:qualifiedBoundary,fieldVersionRef:'field-'+row.updated_ts_ms,seasonVersionRef:'season-'+season.updated_ts_ms,automatic:true});
+  t.after(()=>qualifiedFixture.fx.close());qualifiedPlan=p;qualifiedFields=await qualifiedFixture.publishAutomaticTestChains();qualifiedFixture.grantRights();
   const basis=await captureReviewedBasis(A,p,true), science=basis.basis.manager_production_science.result;
   assert.equal(science.program_fact_id,p.fact_id);assert.equal(science.results.sowing.measure.seed_rate_seeds_per_ha,82000);assert.equal(science.results.sowing.measure.depth_cm,4);assert.equal(science.results.sowing.action_authority,false);
   assert.equal(science.candidates.find(x=>x.candidate_id==='SOWING_REFERENCE').measure.seed_rate_seeds_per_ha,82000);

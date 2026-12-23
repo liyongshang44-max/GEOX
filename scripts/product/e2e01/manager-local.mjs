@@ -25,6 +25,7 @@ import {pathToFileURL} from 'node:url';
 import {createManagerReviewedSowingReaderV1} from '../../../apps/server/src/domain/decision/manager_reviewed_sowing_reader_v1.ts';
 import {composeCustomerScienceReadersV1} from '../../../apps/server/src/domain/decision/manager_customer_science_composition_v1.ts';
 import {prepareCustomerAdrManagerEntry} from './customer-adr-local-admission.mjs';
+import {withReviewedPdfPhosphorusLabelV1} from '../../../apps/server/src/domain/decision/manager_reviewed_phosphorus_pdf_label_reader_v1.ts';
 import {execFileSync} from 'node:child_process';
 import {ManagerAuthorityErrorV1} from '../../../apps/server/src/auth/manager_authority_v1.ts';
 import {ProgramHoldV1} from '../../../apps/server/src/domain/program/manager_field_program_v1.ts';
@@ -38,7 +39,7 @@ import {managerRoute,createBodyAllowed,directory,validatePolicy,field,w123Field,
 import {evaluatePreseasonSoilAcidityV1} from '../../../apps/server/src/domain/agronomy/preseason-soil-acidity-v1.mjs';
 const must=(v,c)=>{if(!v)throw Error(c)};
 // Only a trusted native TEST_ONLY host can supply these ports. CLI config alone cannot enable them.
-export async function startManagerLocal({customerAdrBackend,resolveVerifiedReviewedSowing,executionEvidenceReader,admittedIrrigation}={}){
+export async function startManagerLocal({customerAdrBackend,resolveVerifiedReviewedSowing,resolveVerifiedPhosphorusPdfLabel,executionEvidenceReader,admittedIrrigation}={}){
 const root=resolve(process.cwd());
 const cfg=JSON.parse(readFileSync(process.env.GEOX_E2E01_CONFIG,'utf8'));
 const kit=resolve(cfg.fdwKit), policyPath=resolve(cfg.ownerPolicy);
@@ -50,6 +51,7 @@ const readPolicy=()=>JSON.parse(readFileSync(policyPath,'utf8'));
 const customer=independent?customerWorkspaceProfile(readPolicy(),cfg.subject):null;
 const customerAdr=prepareCustomerAdrManagerEntry({config:cfg,profile:customer,readPolicy,backend:customerAdrBackend});
 must(resolveVerifiedReviewedSowing===undefined||customerAdr.customerAdrSources&&typeof resolveVerifiedReviewedSowing==='function','CUSTOMER_ADR_REVIEWED_PROJECTION_REQUIRES_ADMITTED_ENTRY');
+must(resolveVerifiedPhosphorusPdfLabel===undefined||customerAdr.customerAdrSources&&typeof resolveVerifiedPhosphorusPdfLabel==='function','CUSTOMER_ADR_PDF_LABEL_REQUIRES_ADMITTED_ENTRY');
 must(executionEvidenceReader===undefined||customer&&cfg.r2ExecutionEvidence==='TEST_ONLY'&&
  typeof executionEvidenceReader.resolveDisplay==='function'&&typeof executionEvidenceReader.resolveExecutionCase==='function','F13_CUSTOMER_ADMISSION_REQUIRED');
 must(cfg.r2ExecutionEvidence===undefined||cfg.r2ExecutionEvidence==='TEST_ONLY'&&executionEvidenceReader,'F13_TRUSTED_READER_REQUIRED');
@@ -482,9 +484,11 @@ const independentScience=customer?createCustomerProductionScienceReader({
 }):undefined;
 // Combine independently authorized lanes into one Basis. A revoked reviewed
 // original never falls back to a bundle or loses independently qualified nutrients.
-const readProductionScienceInputs=independentScience
- ?composeCustomerScienceReadersV1(independentScience,reviewedScience,admittedIrrigation?.readInputs)
- :undefined;
+const baseScienceInputs=independentScience?composeCustomerScienceReadersV1(independentScience,reviewedScience,admittedIrrigation?.readInputs):undefined;
+must(resolveVerifiedPhosphorusPdfLabel===undefined||baseScienceInputs,'CUSTOMER_ADR_PDF_LABEL_REQUIRES_EXISTING_SCIENCE');
+const readProductionScienceInputs=resolveVerifiedPhosphorusPdfLabel&&baseScienceInputs?withReviewedPdfPhosphorusLabelV1(baseScienceInputs,{
+ testOnly:true,resolveVerified:resolveVerifiedPhosphorusPdfLabel,assertFieldAuthority(a,id){authority.assertCurrent(a,id,a.action);}
+}):baseScienceInputs;
 let stopping=false,timer,poll,polling=false;
 async function shutdown(){if(stopping)return;stopping=true;clearTimeout(timer);clearInterval(poll);for(const timer of weatherTimers)clearInterval(timer);for(const loop of weatherRefreshes)loop.stop();try{await app.close();if(formal)await formal.stop();await pool.end();process.exitCode=0;}catch{await pool.end().catch(()=>{});console.error('HOLD_FORMAL_STOP_RECONCILIATION_REQUIRED');process.exitCode=2;}}
 try{

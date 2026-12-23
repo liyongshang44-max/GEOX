@@ -32,14 +32,14 @@ test('trusted PDF field-pair proof pins full independent chain, retains legacy p
 const nativeRoot=process.env.GEOX_TEST_ADR_PDF_PROJECTION_SOURCE;
 test('exact native separately qualified PDF projection enters existing same-plan production science and preserves plant-count rejection',{skip:!nativeRoot},async()=>{
  const {execFileSync}=await import('node:child_process'),{join}=await import('node:path'),{pathToFileURL}=await import('node:url');
- assert.equal(execFileSync('git',['rev-parse','HEAD'],{cwd:nativeRoot,encoding:'utf8'}).trim(),'11cb2bbe1f5deb9aee8fe21ac0d451258831092d');
+ assert.equal(execFileSync('git',['rev-parse','HEAD'],{cwd:nativeRoot,encoding:'utf8'}).trim(),'1e9cdbdb4cdf66f497d7ff8e2777331abda3e26e');
  const {createReviewedPdfSowingProjectionFixtureV2}=await import(pathToFileURL(join(nativeRoot!,'acceptance/source-materialization/reviewed-pdf-sowing-field-projection-v2.fixture.mjs')).href);
  const {evaluateProductionScienceV1}=await import('./manager_production_science_v1.js');
  for(const densityKind of ['SOWN_SEEDS_PER_HA','ESTABLISHED_PLANTS_PER_HA']){
   const actor={type:'USER',principalId:a.actor_id,organizationId:'test-org',tenantId:a.tenant_id};
-  const fixture=await createReviewedPdfSowingProjectionFixtureV2(undefined,{scope,seasonId:p.payload.season_id,actor,fieldGrantRef:a.grant_source_ref.id,boundarySha256:'b'.repeat(64),densityKind});
+  const fixture=await createReviewedPdfSowingProjectionFixtureV2(undefined,{scope,seasonId:p.payload.season_id,actor,fieldGrantRef:a.grant_source_ref.id,boundarySha256:'b'.repeat(64),densityKind,automatic:true});
   try{
-   const fields=fixture.publishTestChains();fixture.grantRights();const program={...p,source:'manager/field-program/v1',occurred_at:'2026-08-18T02:00:00.000Z',payload:{...p.payload,status:'DRAFT',targets:{...p.payload.targets,planned_area_ha:20}}} as any;
+   const fields=await fixture.publishAutomaticTestChains();fixture.grantRights();const program={...p,source:'manager/field-program/v1',occurred_at:'2026-08-18T02:00:00.000Z',payload:{...p.payload,status:'DRAFT',targets:{...p.payload.targets,planned_area_ha:20}}} as any;
    const ebody={...e,program_id:p.payload.program_id,decision_cutoff:'2026-08-18T03:00:00.000Z',semantics:'MANAGER_DECLARED_INPUT_TRACE_ONLY',test_only:true,action_authority:false,seed:{crop_code:'CORN',variety_name:'AUTHORED-TEST-VARIETY',lot_code:'TEST-LOT',supplier:'isolated supplier',source_kind:'RETAINED_ORIGINAL',original_sha256:'e'.repeat(64)},seasonal_ref:{fact_id:'isolated-seed-original',original_sha256:'e'.repeat(64)}};
    const ev={...ebody,input_sha256:digest(ebody)};
    const reader=createManagerReviewedSowingReaderV1({testOnly:true,assertFieldAuthority(){},resolveVerified(){try{return {usage:'CUSTOMER_INTERNAL_TEST_ONLY_SOWING_REFERENCE',organization_id:actor.organizationId,tenant_id:actor.tenantId,actor_id:actor.principalId,credential_ref:a.credential_ref,field_grant_ref:a.grant_source_ref.id,boundary_sha256:'b'.repeat(64),projection:fixture.project({fields})};}catch{return null;}}});
