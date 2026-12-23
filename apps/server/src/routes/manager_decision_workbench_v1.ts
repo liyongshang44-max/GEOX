@@ -1,4 +1,4 @@
-import {planResourceReviewReasonV1} from "../domain/program/manager_plan_resource_review_v1.js";
+import {planResourceAdvisoryV1} from "../domain/program/manager_plan_resource_review_v1.js";
 import {readExactManagerRetainedS2V1,type ManagerRecordedFieldContextConfigV1} from "./manager_recorded_field_context_v1.js";
 import {readCurrentCompletedInspectionsV1} from "./manager_field_work_records_v1.js";
 import {listMeasureReviewsV1,reviewInputV1,saveMeasureReviewV1,selectableRecheckInspectionsV1,type ReviewInspectionV1} from "../domain/program/manager_measure_review_v1.js";
@@ -1328,8 +1328,10 @@ readProductionEvidence:async(a,p,cutoff,selection,mode)=>{
      const reason=gap!==null&&gap>0?"SEED_SHORTFALL":
       x.capacity_comparison?.status==="EXCEEDS_DECLARED_CAPACITY"?"WATER_CAPACITY":
       stock?.status==="EXCEEDS_DECLARED_COUNT"?"DECLARED_STOCK_SHORTFALL":
-      planResourceReviewReasonV1(x.resource_comparison,x.resource_review.status)??(kind==="SOWING"&&gap===null?"SEED_UNKNOWN":null);
-     return {work_fact_id:x.fact_id,window:x.window,reason,actual_gap_seeds:gap,
+      x.resource_review.status==="RESOURCE_SOURCE_CHANGED"||x.resource_review.status==="RESOURCE_ANCHOR_CHANGED"?"RESOURCE_CHANGED":
+      kind==="SOWING"&&gap===null?"SEED_UNKNOWN":null;
+     const resource_advisory=planResourceAdvisoryV1(x.resource_comparison,x.resource_review.status);
+     return {work_fact_id:x.fact_id,window:x.window,reason,resource_advisory,actual_gap_seeds:gap,
       saved_resource:x.resource_review.saved_source_fact_id,current_resource:x.resource_review.current_source_fact_id,
       review_basis:x.basis_fact_id!==basis?.fact_id&&templates.length>0};
     });
