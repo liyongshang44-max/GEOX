@@ -48,6 +48,10 @@ type VerifiedSelection={
  actor_id:string; credential_ref:string; field_grant_ref:string; boundary_sha256:string;
  projection:NativeReviewedProjectionV1;
 };
+// A native authority may positively report that this plan has no selected
+// reviewed PDF. Denial, expiry, missing proof or an unavailable authority is
+// not that state; null still denies. No marker can satisfy a retained pin.
+type NoReviewedSourceSelected={status:'NO_REVIEWED_SOURCE_SELECTED';organization_id:string;tenant_id:string;actor_id:string;credential_ref:string;field_grant_ref:string;program_fact_id:string};
 type SelectionKey={authority:ManagerAuthorityV1; program:ProgramFactV1; mode:ScienceMode; retainedProjectionSha256:string|null};
 
 // Explicit server-only TEST_ONLY composition. The synchronous selector must
@@ -56,7 +60,7 @@ type SelectionKey={authority:ManagerAuthorityV1; program:ProgramFactV1; mode:Sci
 // retained selection by pin for REPLAY, never by "latest". No consumer fallback.
 export function createManagerReviewedSowingReaderV1(config:{
  testOnly:true;
- resolveVerified:(key:SelectionKey)=>VerifiedSelection|null;
+ resolveVerified:(key:SelectionKey)=>VerifiedSelection|NoReviewedSourceSelected|null;
  assertFieldAuthority:(authority:ManagerAuthorityV1, fieldId:string)=>void;
 }):ProductionScienceReaderV1 {
  if(config?.testOnly!==true||typeof config.resolveVerified!=="function"||typeof config.assertFieldAuthority!=="function")throw Error("REVIEWED_SOWING_TRUSTED_TEST_ONLY_COMPOSITION_REQUIRED");
@@ -70,6 +74,10 @@ export function createManagerReviewedSowingReaderV1(config:{
   const resolve=()=>{
    config.assertFieldAuthority(a,field);
    const row=config.resolveVerified({authority:a,program:p,mode,retainedProjectionSha256:retainedPin?.sha256??null});
+   if(row&&'status' in row){
+    if(mode==='REPLAY'||!exact(row,['status','organization_id','tenant_id','actor_id','credential_ref','field_grant_ref','program_fact_id'])||row.status!=='NO_REVIEWED_SOURCE_SELECTED'||!row.organization_id||row.tenant_id!==a.tenant_id||row.actor_id!==a.actor_id||row.credential_ref!==a.credential_ref||row.field_grant_ref!==a.grant_source_ref.id||row.program_fact_id!==p.fact_id)return denied();
+    return null;
+   }
    const v=row?.projection,r=v?.reviewed_reference,k=v?.reviewed_reference_pin,c=v?.common;
    if(!row||row.usage!==use||typeof row.organization_id!=="string"||!row.organization_id||row.tenant_id!==a.tenant_id||row.actor_id!==a.actor_id||row.credential_ref!==a.credential_ref||
       row.field_grant_ref!==a.grant_source_ref.id||!sha(row.boundary_sha256)||row.boundary_sha256!==v?.boundary_sha256||row.field_grant_ref!==v?.field_grant_ref||
@@ -83,7 +91,9 @@ export function createManagerReviewedSowingReaderV1(config:{
    if(retainedPin&&retainedPin.sha256!==projectionSha)return denied();
    return {r,k,projectionSha};
   };
-  const first=resolve(),r=structuredClone(first.r);
+  const first=resolve();
+  if(!first){config.assertFieldAuthority(a,field);if(resolve()!==null)return denied();return null;}
+  const r=structuredClone(first.r);
   issuedReferences.set(r,first.projectionSha);
   const siteBody={scope:r.scope,season_id:r.season_id,fact_id:"reviewed-site:"+first.projectionSha,issued_at:r.issued_at,
    region:r.region,reference_applicability:"REFERENCE_DOMAIN_MATCHED",season_start_date:r.season_start_date,season_end_date:r.season_end_date,
@@ -91,6 +101,6 @@ export function createManagerReviewedSowingReaderV1(config:{
   const site={...siteBody,content_sha256:digest(siteBody)};
   const selection:ScienceSourceSelectionV1=[{role:reviewedSowingProjectionRole,ref:"sha256:"+first.projectionSha,sha256:first.projectionSha},{role:"sowing.site",ref:site.fact_id,sha256:site.content_sha256},first.k];
   if(mode==="REPLAY"&&digest(selection)!==digest(retained))return denied();
-  return {inputs:{sowing:{site,reviewed_reference:r}},selection,assertCurrent:()=>{if(resolve().projectionSha!==first.projectionSha)denied();}};
+  return {inputs:{sowing:{site,reviewed_reference:r}},selection,assertCurrent:()=>{if(resolve()?.projectionSha!==first.projectionSha)denied();}};
  };
 }

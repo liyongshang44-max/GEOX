@@ -24,7 +24,8 @@ import {createOwnerNativeScienceComposition} from './owner-native-science.mjs';
 import {pathToFileURL} from 'node:url';
 import {createManagerReviewedSowingReaderV1} from '../../../apps/server/src/domain/decision/manager_reviewed_sowing_reader_v1.ts';
 import {composeCustomerScienceReadersV1} from '../../../apps/server/src/domain/decision/manager_customer_science_composition_v1.ts';
-import {prepareCustomerAdrManagerEntry} from './customer-adr-local-admission.mjs';
+import {prepareCustomerAdrManagerEntry,customerAdrLocalGatewayBinding} from './customer-adr-local-admission.mjs';
+import {isDeepStrictEqual} from 'node:util';
 import {withReviewedPdfPhosphorusLabelV1} from '../../../apps/server/src/domain/decision/manager_reviewed_phosphorus_pdf_label_reader_v1.ts';
 import {execFileSync} from 'node:child_process';
 import {ManagerAuthorityErrorV1} from '../../../apps/server/src/auth/manager_authority_v1.ts';
@@ -39,7 +40,17 @@ import {managerRoute,createBodyAllowed,directory,validatePolicy,field,w123Field,
 import {evaluatePreseasonSoilAcidityV1} from '../../../apps/server/src/domain/agronomy/preseason-soil-acidity-v1.mjs';
 const must=(v,c)=>{if(!v)throw Error(c)};
 // Only a trusted native TEST_ONLY host can supply these ports. CLI config alone cannot enable them.
-export async function startManagerLocal({customerAdrBackend,resolveVerifiedReviewedSowing,resolveVerifiedPhosphorusPdfLabel,executionEvidenceReader,admittedIrrigation}={}){
+export async function startManagerLocal(options={}){
+ const native=options.customerAdrNativeComposition;
+ if(native){
+  try{must(native.mode==='TEST_ONLY'&&typeof native.close==='function'&&typeof native.resolveVerifiedReviewedSowing==='function'&&typeof native.resolveVerifiedPhosphorusPdfLabel==='function'&&native.backend&&
+   options.customerAdrBackend===undefined&&options.resolveVerifiedReviewedSowing===undefined&&options.resolveVerifiedPhosphorusPdfLabel===undefined,'CUSTOMER_ADR_NATIVE_COMPOSITION_REQUIRED');
+  return await startManagerLocalInternal({...options,customerAdrBackend:native.backend,resolveVerifiedReviewedSowing:native.resolveVerifiedReviewedSowing,resolveVerifiedPhosphorusPdfLabel:native.resolveVerifiedPhosphorusPdfLabel});}
+  catch(e){if(typeof native.close==='function')native.close();throw e;}
+ }
+ return startManagerLocalInternal(options);
+}
+async function startManagerLocalInternal({customerAdrBackend,resolveVerifiedReviewedSowing,resolveVerifiedPhosphorusPdfLabel,executionEvidenceReader,admittedIrrigation,customerAdrNativeComposition}={}){
 const root=resolve(process.cwd());
 const cfg=JSON.parse(readFileSync(process.env.GEOX_E2E01_CONFIG,'utf8'));
 const kit=resolve(cfg.fdwKit), policyPath=resolve(cfg.ownerPolicy);
@@ -49,6 +60,14 @@ const independent=cfg.customerWorkspace==='TEST_ONLY';
 must(cfg.customerWorkspace===undefined||independent&&r2,'CUSTOMER_WORKSPACE_MODE_INVALID');
 const readPolicy=()=>JSON.parse(readFileSync(policyPath,'utf8'));
 const customer=independent?customerWorkspaceProfile(readPolicy(),cfg.subject):null;
+if(customerAdrNativeComposition){
+ const edge=customerAdrLocalGatewayBinding(cfg,customer,readPolicy()),b=customerAdrNativeComposition.binding;
+ must(edge&&b?.mode==='TEST_ONLY'&&customerAdrNativeComposition.organizationId===customer?.organizationRef.id&&
+  b.fieldId===edge.field_id&&b.approvalRef===edge.route_approval_ref&&b.validUntil===edge.valid_until&&
+  isDeepStrictEqual(b.structuredSlots,edge.slots)&&isDeepStrictEqual(b.pdfSlots,edge.pdf_slots?.map(x=>x.slotId)??[])&&
+  isDeepStrictEqual(b.sourceSelections,edge.pdf_registration_sources?.map(x=>x.selectionId)??[])&&
+  (!b.pdfSlots.length||edge.pdf_draft_enabled===true),'CUSTOMER_ADR_NATIVE_ROUTE_BINDING_MISMATCH');
+}
 const customerAdr=prepareCustomerAdrManagerEntry({config:cfg,profile:customer,readPolicy,backend:customerAdrBackend});
 must(resolveVerifiedReviewedSowing===undefined||customerAdr.customerAdrSources&&typeof resolveVerifiedReviewedSowing==='function','CUSTOMER_ADR_REVIEWED_PROJECTION_REQUIRES_ADMITTED_ENTRY');
 must(resolveVerifiedPhosphorusPdfLabel===undefined||customerAdr.customerAdrSources&&typeof resolveVerifiedPhosphorusPdfLabel==='function','CUSTOMER_ADR_PDF_LABEL_REQUIRES_ADMITTED_ENTRY');
@@ -487,10 +506,14 @@ const independentScience=customer?createCustomerProductionScienceReader({
 const baseScienceInputs=independentScience?composeCustomerScienceReadersV1(independentScience,reviewedScience,admittedIrrigation?.readInputs):undefined;
 must(resolveVerifiedPhosphorusPdfLabel===undefined||baseScienceInputs,'CUSTOMER_ADR_PDF_LABEL_REQUIRES_EXISTING_SCIENCE');
 const readProductionScienceInputs=resolveVerifiedPhosphorusPdfLabel&&baseScienceInputs?withReviewedPdfPhosphorusLabelV1(baseScienceInputs,{
- testOnly:true,resolveVerified:resolveVerifiedPhosphorusPdfLabel,assertFieldAuthority(a,id){authority.assertCurrent(a,id,a.action);}
+ testOnly:true,resolveVerified(key){
+  const row=resolveVerifiedPhosphorusPdfLabel(key);
+  if(row&&row.organization_id!==customer.organizationRef.id)throw new ManagerAuthorityErrorV1(403,'PRIVATE_REVIEWED_PHOSPHORUS_PDF_LABEL_DENIED');
+  return row;
+ },assertFieldAuthority(a,id){authority.assertCurrent(a,id,a.action);}
 }):baseScienceInputs;
 let stopping=false,timer,poll,polling=false;
-async function shutdown(){if(stopping)return;stopping=true;clearTimeout(timer);clearInterval(poll);for(const timer of weatherTimers)clearInterval(timer);for(const loop of weatherRefreshes)loop.stop();try{await app.close();if(formal)await formal.stop();await pool.end();process.exitCode=0;}catch{await pool.end().catch(()=>{});console.error('HOLD_FORMAL_STOP_RECONCILIATION_REQUIRED');process.exitCode=2;}}
+async function shutdown(){if(stopping)return;stopping=true;clearTimeout(timer);clearInterval(poll);for(const timer of weatherTimers)clearInterval(timer);for(const loop of weatherRefreshes)loop.stop();try{await app.close();if(formal)await formal.stop();customerAdrNativeComposition?.close();await pool.end();process.exitCode=0;}catch{try{customerAdrNativeComposition?.close();}catch{}await pool.end().catch(()=>{});console.error('HOLD_FORMAL_STOP_RECONCILIATION_REQUIRED');process.exitCode=2;}}
 try{
  authority=customer?registerManagerPilotModuleV1(app,pool,{identity:ports.identity,issuer,canonicalTenantRef:activeTenant,...ports.grants,farmOperationSources,farmSowing,...(setupConfig?{independentFarmSetup:setupConfig}:{}),customerWorkspaceName:customer.farm_name,customerAdrSources:customerAdr.customerAdrSources,r2DecisionWorkbench:'TEST_ONLY',r2PassiveFieldWork:'TEST_ONLY',r2ActiveSeasonIntakeAllowed:activeSeasonIntakeAllowed,r2AdditionalFieldDraft:additionalDraft,r2AdditionalRegistration:additionalRegistration,r2AdditionalInitialBoundary:additionalInitialBoundary,r2FieldWeather,r2RecordedContext,r2BasisSources:{select:admittedIrrigation?.select??(()=>null),retained:admittedIrrigation?.retained,readProductionScienceInputs,historicalProductionAllowed:(a,season)=>customerHistoricalProductionAllowed(readPolicy(),a,season,cfg.subject)}}):registerManagerPilotModuleV1(app,pool,{identity:ports.identity,issuer,canonicalTenantRef:tenant,...ports.grants,...formal?.composition,...(r2?{r2DecisionWorkbench:'TEST_ONLY',r2PassiveFieldWork:'TEST_ONLY',r2FieldImport:resolveDeereImport,r2RecordedContext,r2FieldWeather,ownerNativeScientific,r2BasisSources:{select:a=>a.field_id!==field?null:validatePolicy(readPolicy(),cfg.subject,r2).r2_decision_basis_sources??null,retained:a=>a.field_id!==field?[]:validatePolicy(readPolicy(),cfg.subject,r2).r2_retained_basis_sources??[],evaluateSoilAcidity:soilAcidity,w3ReferenceEnabled:w123Enabled,historicalProductionAllowed:(a,season)=>historicalProductionAllowed(validatePolicy(readPolicy(),cfg.subject,r2),a,season,cfg.subject)}}:{}),customerNativeTwin:createOwnerPolicyNativeTwinComposition({readPolicy:()=>validatePolicy(readPolicy(),cfg.subject,r2),subject:cfg.subject,readApi:new PostgresMcftFieldTwinReadApiV1(pool)})});
  await app.listen({host:'127.0.0.1',port:14175});

@@ -17,7 +17,8 @@ export function composeCustomerScienceReadersV1(base:ProductionScienceReaderV1,s
   // farm-wide requirement. Do not ask that provider for unrelated crops
   // or a plan that has not yet declared this product type. An existing
   // reviewed pin still requires exact replay (including denial on mismatch).
-  // Eligible current reads continue to fail closed on missing/revoked review.
+  // Native explicit no-selection can leave current grain-maize science unevaluated.
+  // Revoked review still raises; only retained exact pins require a non-null result.
   const applicableSowing=p.payload.crop_code==="CORN"&&p.payload.targets?.yield_target_basis?.product_type==="GRAIN_MAIZE";
   const wantsSowing=replay?pins.some(x=>x.role===reviewedSowingProjectionRole):!!sowing&&applicableSowing;
   const nativeTrace=!!(trace&&typeof trace==='object'&&'mcft' in trace&&trace.mcft);
@@ -31,7 +32,7 @@ export function composeCustomerScienceReadersV1(base:ProductionScienceReaderV1,s
    !replay||basePins.length?base(a,p,e,trace,mode,replay?basePins:undefined):null,
    s,i
   ]);
-  if(replay&&basePins.length&&!b||wantsSowing&&!r||replay&&wantsWater&&!w)denied();
+  if(replay&&basePins.length&&!b||replay&&wantsSowing&&!r||replay&&wantsWater&&!w)denied();
   if(r&&(!r.inputs.sowing||Object.keys(r.inputs).length!==1||!r.selection.some(x=>x.role===reviewedSowingProjectionRole)||r.selection.some(x=>!reviewed(x.role))))denied();
   if(w&&(!w.inputs.irrigation?.context||Object.keys(w.inputs).length!==1||!w.selection.length||w.selection.some(x=>!water(x.role))))denied();
   if(b&&(b.inputs.irrigation||b.selection.some(x=>water(x.role)||x.role===reviewedSowingProjectionRole||x.role.startsWith(shadow))))denied();

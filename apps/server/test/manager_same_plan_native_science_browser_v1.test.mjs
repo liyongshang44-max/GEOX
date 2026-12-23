@@ -6,6 +6,7 @@ import {resolve,join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {randomUUID} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
+import {createCustomerAdrNativeCompositionV1} from '../../../scripts/product/e2e01/customer-adr-native-composition.mjs';
 import {createCustomerAdrGuardedBackendV1} from '../../../scripts/product/e2e01/customer-adr-guarded-backend.mjs';
 import {composeCustomerAdrLocalAdmission,customerAdrLocalGatewayBinding,customerAdrSourceGatewayRoute} from '../../../scripts/product/e2e01/customer-adr-local-admission.mjs';
 import {verifyOriginalPlanAnnualJourney} from './manager_original_plan_annual_journey_fixture.mjs';
@@ -16,7 +17,7 @@ import {issuer,hash,customerWorkspaceProfile,customerWorkspaceDirectory,customer
 import {nativeScienceJourneyFixture} from './manager_native_science_journey_fixture.mjs';
 import {reviewedSowingFarmSourcesFixture} from './reviewed_sowing_farm_sources_fixture.mjs';
 const pg=process.env.GEOX_TEST_SOWING_PGLITE_MODULE;
-const continuous=process.env.GEOX_TEST_SCIENCE_TO_ANNUAL==='1',qualifiedPdfPath=process.env.GEOX_TEST_ADR_QUALIFIED_PDF_SOURCE;
+const continuous=process.env.GEOX_TEST_SCIENCE_TO_ANNUAL==='1',qualifiedPdfPath=process.env.GEOX_TEST_ADR_QUALIFIED_PDF_SOURCE,qualifiedNativeMode=process.env.GEOX_TEST_ADR_QUALIFIED_PDF_NATIVE_RUNTIME==='1';
 const dist=resolve('apps/web/.local-manager-r2-decide/dist');
 const output=resolve(process.env.GEOX_TEST_FARM_OUTPUT??'/tmp/geox-nutrient-native-browser');
 // Original fixture authored for the test; no third-party PDF is checked into source.
@@ -120,8 +121,11 @@ test(continuous?'R2 same original plan: science, receipt and annual accounting':
   seasonPeriod:()=>({start:dateAt(-1),end:dateAt(12)})}).readProductionScienceInputs:undefined;
  const native=nativeScienceJourneyFixture({A,profile,subject,expires,query,sowing,includePK:true});
  const {day}=native;
- let qualifiedFixture=null,qualifiedFields=null,qualifiedPlan=null,qualifiedBoundary=null;
- const reviewedPdfReader=qualifiedPdfPath?createManagerReviewedSowingReaderV1({testOnly:true,assertFieldAuthority(a,field){auth.assertCurrent(a,field,a.action);},resolveVerified({authority:a,program}){
+ let qualifiedFixture=null,qualifiedFields=null,qualifiedPlan=null,qualifiedBoundary=null,qualifiedNative=null;
+ const reviewedPdfReader=qualifiedPdfPath?createManagerReviewedSowingReaderV1({testOnly:true,assertFieldAuthority(a,field){auth.assertCurrent(a,field,a.action);},resolveVerified(key){
+  const {authority:a,program}=key;
+  if(qualifiedNative)return qualifiedNative.resolveVerifiedReviewedSowing(key);
+  if(qualifiedNativeMode&&!qualifiedFixture&&key.mode!=='REPLAY')return {status:'NO_REVIEWED_SOURCE_SELECTED',organization_id:profile.organizationRef.id,tenant_id:a.tenant_id,actor_id:a.actor_id,credential_ref:a.credential_ref,field_grant_ref:a.grant_source_ref.id,program_fact_id:program.fact_id};
   if(!qualifiedFixture||a.field_id!==A||program.fact_id!==qualifiedPlan?.fact_id)return null;
   try{return {usage:'CUSTOMER_INTERNAL_TEST_ONLY_SOWING_REFERENCE',organization_id:profile.organizationRef.id,tenant_id:a.tenant_id,actor_id:a.actor_id,credential_ref:a.credential_ref,field_grant_ref:a.grant_source_ref.id,boundary_sha256:qualifiedBoundary,projection:qualifiedFixture.project({fields:qualifiedFields})};}catch{return null;}
  }}):undefined;
@@ -205,7 +209,13 @@ test(continuous?'R2 same original plan: science, receipt and annual accounting':
  await action('保存种植方案').click();const p=(await (await pa).json()).item;
 
  if(qualifiedPdfPath){
-  assert.equal(execFileSync('git',['rev-parse','HEAD'],{cwd:qualifiedPdfPath,encoding:'utf8'}).trim(),'1e9cdbdb4cdf66f497d7ff8e2777331abda3e26e');
+  if(qualifiedNativeMode){
+   assert.equal(execFileSync('git',['rev-parse','HEAD^{tree}'],{cwd:qualifiedPdfPath,encoding:'utf8'}).trim(),'26c67f1e90de263e2ef6bce465d8efe85f12d937');
+   assert.equal(execFileSync('git',['status','--porcelain','--untracked-files=no'],{cwd:qualifiedPdfPath,encoding:'utf8'}).trim(),'');
+   const before=await captureReviewedBasis(A,p,true);
+   assert.equal(before.basis.manager_production_science.result.results.sowing.measure,null);
+   assert.ok(!before.basis.manager_production_science.selection?.some(x=>x.role==='independent.reviewed_sowing_projection'));
+  }else assert.equal(execFileSync('git',['rev-parse','HEAD'],{cwd:qualifiedPdfPath,encoding:'utf8'}).trim(),'1e9cdbdb4cdf66f497d7ff8e2777331abda3e26e');
   const {createReviewedPdfSowingProjectionFixtureV2}=await import(pathToFileURL(join(qualifiedPdfPath,'acceptance/source-materialization/reviewed-pdf-sowing-field-projection-v2.fixture.mjs')).href);
   const grant=await auth.authorize(token,A,'CAPTURE_DECISION_BASIS');
   const row=(await query('SELECT updated_ts_ms FROM public.field_index_v1 WHERE tenant_id=$1 AND field_id=$2',[profile.scope.tenant_id,A])).rows[0];
@@ -213,7 +223,18 @@ test(continuous?'R2 same original plan: science, receipt and annual accounting':
   assert.ok(row&&season);const actor={type:'USER',principalId:subject,organizationId:profile.organizationRef.id,tenantId:profile.scope.tenant_id};
   qualifiedFixture=await createReviewedPdfSowingProjectionFixtureV2(undefined,{scope:{...profile.scope,field_id:A},seasonId:p.payload.season_id,actor,fieldGrantRef:grant.grant_source_ref.id,boundarySha256:qualifiedBoundary,fieldVersionRef:'field-'+row.updated_ts_ms,seasonVersionRef:'season-'+season.updated_ts_ms,automatic:true});
   t.after(()=>qualifiedFixture.fx.close());qualifiedPlan=p;qualifiedFields=await qualifiedFixture.publishAutomaticTestChains();qualifiedFixture.grantRights();
-  const basis=await captureReviewedBasis(A,p,true), science=basis.basis.manager_production_science.result;
+  if(qualifiedNativeMode){
+   const {openCustomerPrivatePdfRuntimeV1}=await import(pathToFileURL(join(qualifiedPdfPath,'deploy/adr-pilot-host/customer-private-pdf-runtime-v1.mjs')).href);
+   const {fx,saved,manager}=qualifiedFixture,session={};fx.state.close();
+   const runtime=openCustomerPrivatePdfRuntimeV1({testOnly:true,statePath:fx.statePath,clock:fx.clock,
+    route:{mode:'TEST_ONLY',fieldId:A,approvalRef:'fixture-native-composition-route',validUntil:fx.until,pdfSlots:[],sourceSelections:[fx.sourceSelection]},
+    authority:{...fx.runtimeAuthority,assertRouteAdmission:()=>true,authenticateCustomer:s=>s===session?manager:null,
+     resolveSowingSelection:()=>({...saved,fields:qualifiedFields}),resolvePhosphorusSelection:()=>null}});
+   qualifiedNative=createCustomerAdrNativeCompositionV1({runtime,organizationId:profile.organizationRef.id,resolveGrant:()=>null,
+    resolveReviewedSelection:({authority:a,program})=>({status:'ACTIVE',organization_id:profile.organizationRef.id,tenant_id:a.tenant_id,actor_id:a.actor_id,credential_ref:a.credential_ref,field_grant_ref:a.grant_source_ref.id,program_fact_id:program.fact_id,boundary_sha256:qualifiedBoundary,session})});
+   t.after(()=>qualifiedNative.close());
+  }
+  const basis=await captureReviewedBasis(A,p,!qualifiedNativeMode), science=basis.basis.manager_production_science.result;
   assert.equal(science.program_fact_id,p.fact_id);assert.equal(science.results.sowing.measure.seed_rate_seeds_per_ha,82000);assert.equal(science.results.sowing.measure.depth_cm,4);assert.equal(science.results.sowing.action_authority,false);
   assert.equal(science.candidates.find(x=>x.candidate_id==='SOWING_REFERENCE').measure.seed_rate_seeds_per_ha,82000);
   const card=rect('耕种前准备计划').locator('article').filter({has:page.getByText('播种方案 · 科学参考',{exact:true})});

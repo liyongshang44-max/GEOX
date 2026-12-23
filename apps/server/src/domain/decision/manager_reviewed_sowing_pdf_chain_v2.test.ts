@@ -27,6 +27,30 @@ test('trusted PDF field-pair proof pins full independent chain, retains legacy p
  allowed=false;await assert.rejects(read(),/FIELD_REVOKED/);
 });
 
+test('unselected private PDF does not block ordinary maize plan; revoked or retained source still denies',async()=>{
+ const {composeCustomerScienceReadersV1}=await import('./manager_customer_science_composition_v1.js');
+ const absence={status:'NO_REVIEWED_SOURCE_SELECTED',organization_id:'test-org',tenant_id:a.tenant_id,actor_id:a.actor_id,credential_ref:a.credential_ref,field_grant_ref:a.grant_source_ref.id,program_fact_id:p.fact_id} as const;
+ const v=projected(pdf);
+ const selected={usage:'CUSTOMER_INTERNAL_TEST_ONLY_SOWING_REFERENCE',organization_id:'test-org',tenant_id:a.tenant_id,actor_id:a.actor_id,credential_ref:a.credential_ref,field_grant_ref:a.grant_source_ref.id,boundary_sha256:v.boundary_sha256,projection:v} as const;
+ let source:any=absence,live=true;
+ const reviewed=createManagerReviewedSowingReaderV1({testOnly:true,assertFieldAuthority(){if(!live)throw Error('FIELD_REVOKED');},resolveVerified:()=>source});
+ const base=async()=>({inputs:{nitrogen:{site:{name:'independent-existing'}}},selection:[{role:'nitrogen.site',ref:'prior-source',sha256:digest('prior-source')}],assertCurrent(){}});
+ const composed=composeCustomerScienceReadersV1(base,reviewed);
+ const read=(mode:'CAPTURE'|'CURRENT'|'REPLAY'='CAPTURE',pins?:any)=>composed(a,p,e,{},mode,pins);
+ const initial=await read();
+ assert.deepEqual(initial?.inputs,{nitrogen:{site:{name:'independent-existing'}}});
+ assert.equal(initial?.selection.some(x=>x.role===reviewedSowingProjectionRole),false);
+ assert.equal(await composeCustomerScienceReadersV1(async()=>null,reviewed)(a,p,e,{},'CAPTURE'),null);
+ assert.deepEqual((await read('CURRENT'))?.selection,initial?.selection);
+ source=selected;
+ const adopted=await read();assert.ok(adopted?.selection.some(x=>x.role===reviewedSowingProjectionRole));
+ assert.deepEqual((await read('REPLAY',initial?.selection))?.inputs,initial?.inputs); // no historical substitution
+ source=absence;await assert.rejects(read('REPLAY',adopted?.selection),/SOURCE_DENIED/);assert.throws(()=>adopted!.assertCurrent(),/SOURCE_DENIED/);
+ source=null;await assert.rejects(read(),/SOURCE_DENIED/);
+ source={...absence,program_fact_id:'different-plan'};await assert.rejects(read(),/SOURCE_DENIED/);
+ source=absence;live=false;await assert.rejects(read(),/FIELD_REVOKED/);
+});
+
 // Optional exact external ADR source checkout, source authorization and full
 // PDF review/qualification are isolated fixtures only, not customer evidence.
 const nativeRoot=process.env.GEOX_TEST_ADR_PDF_PROJECTION_SOURCE;
