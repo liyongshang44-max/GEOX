@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {recordedOperations,summarizeOperatingYearsV1} from "./manager_operating_summary_v1.js";
+import {recordedOperations,summarizeOperatingYearsV1,summarizePriorOperatingV1} from "./manager_operating_summary_v1.js";
 
 const fields={item:"TEST_ONLY input",source_ref:"TEST_ONLY invoice",line_ref:"1"};
 const create=(lines:unknown[])=>recordedOperations.parse({program_id:"test-program",program_fact_id:"test-exact-version",lines});
@@ -37,4 +37,18 @@ test("a withdrawal lower bound and unknown flow do not establish consumption or 
  const [year]=summarizeOperatingYearsV1(create([money]),null);
  assert.deepEqual(year.consumption,[]);
  assert.deepEqual(year.totals,[{currency:"CNY",recorded_cost_minor:null,recorded_sales_minor:32825,recorded_difference_minor:null}]);
+});
+
+test("prior season reads existing operating vouchers without copying or double counting, even if no harvest record exists",()=>{
+ const seasonal=create([cost]),closed={...create([cost,money]),program_fact_id:"later-exact-version"};
+ const one=summarizePriorOperatingV1(seasonal,null);
+ assert.deepEqual(one?.years[0].totals,[{currency:"CNY",recorded_cost_minor:12025,recorded_sales_minor:null,recorded_difference_minor:null}]);
+ const both=summarizePriorOperatingV1(seasonal,closed);
+ assert.deepEqual(both?.years.map(r=>r.totals),[
+ [{currency:"CNY",recorded_cost_minor:12025,recorded_sales_minor:null,recorded_difference_minor:null}],
+ [{currency:"CNY",recorded_cost_minor:null,recorded_sales_minor:32825,recorded_difference_minor:null}]]);
+ assert.deepEqual(summarizePriorOperatingV1(seasonal,create([{...cost,amount_minor:100}])),{status:"CONFLICTED_RECEIPT",years:[]});
+ assert.deepEqual(summarizePriorOperatingV1(seasonal,{...closed,program_id:"different-plan"}),{status:"CONFLICTED_PLAN",years:[]});
+ assert.equal(summarizePriorOperatingV1(null,null),null);
+ assert.equal(seasonal.lines.length,1);
 });

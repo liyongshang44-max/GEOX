@@ -50,6 +50,7 @@ export function currentSowingWindows(result:unknown,scope:Record<string,string>,
   Date.parse(w.end)-cutoff<=72*3600000&&w.start.slice(0,10)>=start&&w.end.slice(0,10)<=end).sort((a,b)=>a.start.localeCompare(b.start));
 }
 const prefix="/api/v1/manager/fields/:field_id";
+import {summarizePriorOperatingV1} from "../domain/program/manager_operating_summary_v1.js";
 import {readSeasonOperatingV1,saveSeasonOperatingV1} from "../domain/program/manager_season_operating_v1.js";
 import {closeManagerSeasonForRecordsV1,readHistoricalProductionV1,saveHistoricalProductionV1} from "../domain/program/manager_historical_production_v1.js";
 import {readManagerSeasonProductionInputsV1,readManagerSelectedArchiveV1,readManagerPlanSharedResourcesV1} from "./manager_production_inputs_v1.js";
@@ -1056,6 +1057,26 @@ readProductionEvidence:async(a,p,cutoff,selection,mode)=>{
      years:(hv?.operating_years??[]).filter(y=>y.totals.length>0).map(({year,totals})=>({year,totals})),
    }:null;
    const historical=hv&&r?{fact_id:hv.fact_id,occurred_at:hv.occurred_at,season_id:historic!.season.season_id,crop_code:r.crop_code,variety_code:r.variety_code,product_label:r.product_label,planting_date:r.planting_date,harvest_date:r.harvest_date,planted_area_ha:r.planted_area_ha,harvested_area_ha:r.harvested_area_ha,harvested_mass:r.harvested_mass,mass_unit:r.mass_unit,moisture_pct:r.moisture_pct,source_kind:r.source_kind,source_ref:r.source_ref,source_date:r.source_date,original_sha256:hv.original_sha256,harvest_summary:hv.harvest_summary,operating_reference:priorOperating,target_comparability:"NOT_ESTABLISHED"}:null;
+   // Selected closed season already passed independent historical scope. If
+   // its same-plan seasonal ledger exists, read those vouchers as well without
+   // requiring a manager to retype them into a harvest record.
+   let priorOperatingReference:null|({season_id:string;sources:{kind:string;fact_id:string;program_fact_id:string}[]}&(NonNullable<ReturnType<typeof summarizePriorOperatingV1>>|{status:"SOURCE_UNAVAILABLE";years:[]}))=null;
+   if(historic&&hId&&hg){
+     const prior=catalog.seasons.find(x=>x.season_id===hId),plans=catalog.programs.filter(x=>x.payload.season_id===hId);
+     const plan=r?.operating?plans.find(x=>x.payload.program_id===r.operating!.program_id):plans.length===1?plans[0]:undefined;
+     let priorSeasonal:Awaited<ReturnType<typeof readSeasonOperatingV1>>|null=null,unavailable=false;
+     if((farmSetupAnchor||standaloneCustomerOperating)&&prior?.start_date&&prior.end_date){
+       if(plan)try{priorSeasonal=await readSeasonOperatingV1(c,a,plan.payload.program_id);}
+       catch(e){if(!(e instanceof ProgramHoldV1)||!["OPERATING_SEASON_SCOPE_MISMATCH","OPERATING_HISTORY_LIMIT","OPERATING_HISTORY_INTEGRITY","NOT_FOUND"].includes(e.message))throw e;unavailable=true;}
+       else if(plans.length>1&&!r?.operating)unavailable=true;
+     }
+     const recorded=priorSeasonal?.current??null,closed=r?.operating??null;
+     const composed=unavailable?{status:"SOURCE_UNAVAILABLE" as const,years:[] as []}:summarizePriorOperatingV1(recorded?.records??null,closed);
+     if(composed)priorOperatingReference={...composed,season_id:hId,sources:[
+       ...(recorded?[{kind:"SEASONAL_OPERATING",fact_id:recorded.fact_id,program_fact_id:recorded.records.program_fact_id}]:[]),
+       ...(hv&&closed?[{kind:"HISTORICAL_OPERATING",fact_id:hv.fact_id,program_fact_id:closed.program_fact_id}]:[])
+     ]};
+   }
    const retained=basis?.basis;
    // Live candidate calculation uses the existing authorized source readers.
    // Missing data stays missing; no writes or external source grants on GET.
@@ -1348,7 +1369,7 @@ readProductionEvidence:async(a,p,cutoff,selection,mode)=>{
    const measureWriteAvailable=await canMeasureWrite(token,a,addCheck);
    current();
    return {...p,production_plan:{...(additionalDraft?.field(a.field_id)?{measure_write_available:measureWriteAvailable}:{}),...(savedSourceScopeUnavailable?{saved_source_scope_unavailable:true}:{}),semantics:"CURRENT_DECLARATIONS_AND_EXACT_WORK_READBACK_NOT_SCIENTIFIC_PLAN",program_fact_id:p.fact_id,season_id:p.payload.season_id,season_period:{start_date:season.start_date??null,end_date:season.end_date??null,semantics:"REGISTERED_SEASON_PERIOD_NOT_ACTION_WINDOW"},targets:p.payload.targets??null,
-     sources:{seasonal_status:!sg?"NOT_AUTHORIZED":!seasonal?"SEASON_PERIOD_UNKNOWN":v?"RECORDED_DECLARATION":"NO_RECORD",seasonal_fact_id:v?.fact_id??null,archive_status:!archiveRef?"NOT_SELECTED":!ag?"NOT_AUTHORIZED":archive?.is_current?"SELECTED_CURRENT_DECLARATION":"SELECTED_RETAINED_VERSION",archive:archive?{fact_id:archive.fact_id,occurred_at:archive.occurred_at,is_current:archive.is_current,arable_boundary_current:archive.arable_boundary_current,water_facilities:archive.water_facilities?.map(f=>({facility_ref:f.facility_ref,water_source:f.water_source,flow_m3_per_h:f.flow_m3_per_h,valid_from:f.valid_from,valid_until:f.valid_until}))??null,legal_entitlement:archive.legal_entitlement,shared_allocation:archive.shared_allocation}:null,history_status:historyStatus,historical,operating_summary:operatingSummary,season_close:seasonClose,basis_status:!bg?"NOT_AUTHORIZED":basis?"EXACT_REFERENCE_ONLY":"NO_RECORD",work_status:!bg?"NOT_AUTHORIZED":"READ",science,production_basis:productionBasis,production_science:retained?.manager_nmin_historical_only?null:retained?.manager_production_science??null,current_science_preview:currentScience,science_capture_availability:scienceCaptureAvailability,saved_science_reference:savedScienceReference,mcft_reference:mcftReference},
+     sources:{seasonal_status:!sg?"NOT_AUTHORIZED":!seasonal?"SEASON_PERIOD_UNKNOWN":v?"RECORDED_DECLARATION":"NO_RECORD",seasonal_fact_id:v?.fact_id??null,archive_status:!archiveRef?"NOT_SELECTED":!ag?"NOT_AUTHORIZED":archive?.is_current?"SELECTED_CURRENT_DECLARATION":"SELECTED_RETAINED_VERSION",archive:archive?{fact_id:archive.fact_id,occurred_at:archive.occurred_at,is_current:archive.is_current,arable_boundary_current:archive.arable_boundary_current,water_facilities:archive.water_facilities?.map(f=>({facility_ref:f.facility_ref,water_source:f.water_source,flow_m3_per_h:f.flow_m3_per_h,valid_from:f.valid_from,valid_until:f.valid_until}))??null,legal_entitlement:archive.legal_entitlement,shared_allocation:archive.shared_allocation}:null,history_status:historyStatus,historical,prior_operating_reference:priorOperatingReference,operating_summary:operatingSummary,season_close:seasonClose,basis_status:!bg?"NOT_AUTHORIZED":basis?"EXACT_REFERENCE_ONLY":"NO_RECORD",work_status:!bg?"NOT_AUTHORIZED":"READ",science,production_basis:productionBasis,production_science:retained?.manager_nmin_historical_only?null:retained?.manager_production_science??null,current_science_preview:currentScience,science_capture_availability:scienceCaptureAvailability,saved_science_reference:savedScienceReference,mcft_reference:mcftReference},
      land:{planned_area_ha:planned,declared_arable:land,status:areaStatus},seed,water,works,production_measures:productionMeasures,shared_resources:sharedResources?{...sharedResources,status:sharedResources.fact_id?"READABLE_CURRENT":"NO_RECORD"}:{anchor_field_id:resourceAnchor,fact_id:null,resources:[],implementation_inputs:null,status:"NOT_AUTHORIZED",allocation:"NOT_ESTABLISHED",action_authority:false},source_bound_measure_templates:sourceBoundTemplates,planning_only_drafts:planningOnly,...(retained?.manager_production_science&&!retained.manager_nmin_historical_only?{science_reference:retained.manager_production_science}:{}),phases,test_only:true,production_eligible:false,action_authority:false}};
  }));
  app.post(prefix+"/decision-bases",{bodyLimit:4096},(req,reply)=>run(req,reply,"CAPTURE_DECISION_BASIS",(c,a,current,addCheck)=>{

@@ -61,10 +61,11 @@ const money=(n:number|null,currency:string)=>n===null?"待核对":(n/100).toLoca
 function OperatingTotals({rows}:{rows:OperatingYear["totals"]}){
  return <>{rows.map(x=><dl key={x.currency}><dt>已登记支出</dt><dd>{money(x.recorded_cost_minor,x.currency)}</dd><dt>已登记销售收入</dt><dd>{money(x.recorded_sales_minor,x.currency)}</dd><dt>已登记收支差额</dt><dd>{money(x.recorded_difference_minor,x.currency)}</dd></dl>)}</>;
 }
-export function PriorSeasonOperatingReference({rows}:{rows:Pick<OperatingYear,"year"|"totals">[]}){
+export function PriorSeasonOperatingReference({rows,status,sourceCount}:{rows:Pick<OperatingYear,"year"|"totals">[];status?:"RECORDED_LINES_ONLY"|"CONFLICTED_PLAN"|"CONFLICTED_RECEIPT"|"SOURCE_UNAVAILABLE";sourceCount?:number}){
  return <section aria-label="往季经营参考"><h3>往季经营参考</h3>
   <p>只读：仅列该历史季已登记的收支，按业务发生年份和币种分开。空缺不算零，登记差额不是净利润，不会写入本季预算。</p>
-  {rows.length===0?<p>该历史季没有已登记的金额。</p>:rows.map(r=><section key={r.year} aria-label={r.year+" 年往季收支"}><h4>{r.year} 年</h4><OperatingTotals rows={r.totals}/></section>)}
+  {sourceCount!==undefined&&sourceCount>0&&<p>{sourceCount===2?"已核对季内经营与闭季记录，相同凭证只计一次。":"已核对本次可读取的经营记录。"}</p>}
+  {status==="SOURCE_UNAVAILABLE"?<p role="alert">该历史季经营来源尚不能完整核对，暂不显示收支汇总。</p>:status==="CONFLICTED_PLAN"||status==="CONFLICTED_RECEIPT"?<p role="alert">该历史季经营来源存在计划或凭证明细冲突，暂不显示收支汇总，请核对原记录。</p>:rows.length===0?<p>该历史季没有已登记的金额。</p>:rows.map(r=><section key={r.year} aria-label={r.year+" 年往季收支"}><h4>{r.year} 年</h4><OperatingTotals rows={r.totals}/></section>)}
  </section>;
 }
 export function OperatingYearSummary({rows}:{rows:OperatingYear[]}){

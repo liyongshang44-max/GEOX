@@ -18,10 +18,10 @@ test('manager records cost and consumption during an open season, reloads, and c
  CREATE TABLE public.field_season_index_v1(tenant_id text,field_id text,season_id text,name text,crop text,start_date date,end_date date,status text,created_ts_ms bigint,updated_ts_ms bigint);
  INSERT INTO field_index_v1 VALUES('t','p','g','test-annual-A');
  INSERT INTO field_season_index_v1 VALUES('t','test-annual-A','s1','TEST_ONLY','CORN',CURRENT_DATE-7,CURRENT_DATE+7,'ACTIVE',1,1);`);
- let revoked=false;
- const authority={async authorize(_token,f,action){if(revoked||f!==field)throw new ManagerAuthorityErrorV1(403,'DENIED');return {...scope,actor_id:'manager',action,grant_source_ref:{id:'lease',issuer:'fixture',version:'1'}};},
+ let revoked=false,historyAllowed=true,restrict=false;
+ const authority={async authorize(_token,f,action){if(revoked||f!==field||restrict&&!['READ_FIELD_PROGRAM','READ_HISTORICAL_PRODUCTION'].includes(action))throw new ManagerAuthorityErrorV1(403,'DENIED');return {...scope,actor_id:'manager',action,grant_source_ref:{id:'lease',issuer:'fixture',version:'1'}};},
  assertCurrent(a,f,action){if(revoked||f!==field||a.action!==action)throw new ManagerAuthorityErrorV1(403,'DENIED');}};
- registerManagerDecisionWorkbenchV1(app,pool,authority,undefined,undefined,undefined,undefined,field);
+ registerManagerDecisionWorkbenchV1(app,pool,authority,{select:()=>null,historicalProductionAllowed:()=>historyAllowed},undefined,undefined,undefined,field);
  const base='/api/v1/manager/fields/'+field;
  const req=async(method,url,payload,status=200)=>{
   const r=await app.inject({method,url,headers:{authorization:'Bearer TEST_ONLY'},...(payload?{payload}:{})});
@@ -29,7 +29,7 @@ test('manager records cost and consumption during an open season, reloads, and c
  };
  const plan=(await req('POST',base+'/programs',{request_id:'p1',season_id:'s1',crop_code:'CORN',name:'TEST_ONLY',
  goal_profile:{yield_priority:'high',quality_priority:'medium',residue_priority:'medium',water_saving_priority:'medium',cost_priority:'medium'},targets:{yield_kg_per_ha:null,seasonal_irrigation_mm:null},constraints:{forbid_pesticide_classes:[],forbid_fertilizer_types:[],max_irrigation_mm_per_day:null,manual_approval_required_for:[],allow_night_irrigation:false},budget:null})).item;
- const path=base+'/programs/'+plan.payload.program_id+'/operating-records',day=new Date().toISOString().slice(0,10);
+ const path=base+'/programs/'+plan.payload.program_id+'/operating-records',day=new Date(Date.now()-86400000).toISOString().slice(0,10);
  const line={source_ref:'test-invoice',line_ref:'one',item:'fertilizer',occurred_on:day};
  const rec={program_id:plan.payload.program_id,program_fact_id:plan.fact_id,lines:[{...line,kind:'CONSUMPTION',quantity:500,unit:'kg'},{...line,kind:'COST',amount_minor:12025,currency:'CNY'}]};
  const payload={request_id:'v1',expected_fact_id:null,records:rec};
@@ -41,9 +41,34 @@ test('manager records cost and consumption during an open season, reloads, and c
  const v=await get();assert.equal(v.current.fact_id,a.item.fact_id);
  assert.equal(v.years[0].consumption[0].quantity,500);assert.equal(v.years[0].totals[0].recorded_cost_minor,12025);
  assert.equal(v.years[0].totals[0].recorded_sales_minor,null);
- await db.exec("UPDATE field_season_index_v1 SET status='CLOSED'");
+ await db.exec("UPDATE field_season_index_v1 SET status='CLOSED', end_date=CURRENT_DATE-1");
  await req('POST',path,{...payload,request_id:'closed',expected_fact_id:v.current.fact_id},409);
  assert.equal((await get()).current.fact_id,v.current.fact_id);
+ // Same ordinary manager's next-season plan can reuse the prior season's
+ // exact operating record even when no separate harvest record exists.
+ await db.exec("INSERT INTO field_season_index_v1 VALUES('t','test-annual-A','s2','NEXT_TEST','CORN',CURRENT_DATE+1,CURRENT_DATE+120,'PLANNED',1,2)");
+ const next=(await req('POST',base+'/programs',{request_id:'next1',season_id:'s2',crop_code:'CORN',name:'TEST_ONLY next',
+ goal_profile:{yield_priority:'high',quality_priority:'medium',residue_priority:'medium',water_saving_priority:'medium',cost_priority:'medium'},targets:{yield_kg_per_ha:null,seasonal_irrigation_mm:null},constraints:{forbid_pesticide_classes:[],forbid_fertilizer_types:[],max_irrigation_mm_per_day:null,manual_approval_required_for:[],allow_night_irrigation:false},budget:null})).item;
+ restrict=true;
+ const nextPath=base+'/programs/'+next.payload.program_id+'?view=production-plan&fact_id='+next.fact_id+'&history_season_id=s1';
+ const before=(await query("SELECT count(*)::int AS n FROM facts")).rows[0].n;
+ const projection=(await req('GET',nextPath)).item.production_plan;
+ assert.equal(projection.sources.history_status,'NO_RECORD');assert.equal(projection.sources.historical,null);
+ const reference=projection.sources.prior_operating_reference;
+ assert.equal(reference.season_id,'s1');assert.equal(reference.status,'RECORDED_LINES_ONLY');
+ assert.equal(reference.sources[0].fact_id,v.current.fact_id);
+ assert.equal(reference.years[0].totals[0].recorded_cost_minor,12025);
+ assert.equal(reference.years[0].totals[0].recorded_sales_minor,null);
+ assert.equal((await query("SELECT count(*)::int AS n FROM facts")).rows[0].n,before);
+ // A corrupt prior operating receipt must be withheld without blocking the
+ // unrelated new production plan; nothing is repaired or invented on read.
+ const saved=(await query("SELECT record_json FROM facts WHERE fact_id=$1",[v.current.fact_id])).rows[0].record_json;
+ await query("UPDATE facts SET record_json=jsonb_set(record_json,'{payload,intent_sha256}',to_jsonb('bad'::text)) WHERE fact_id=$1",[v.current.fact_id]);
+ const corrupt=(await req('GET',nextPath)).item.production_plan.sources.prior_operating_reference;
+ assert.equal(corrupt.status,'SOURCE_UNAVAILABLE');assert.deepEqual(corrupt.years,[]);
+ await query("UPDATE facts SET record_json=$2::jsonb WHERE fact_id=$1",[v.current.fact_id,JSON.stringify(saved)]);
+ historyAllowed=false;const denied=(await req('GET',nextPath)).item.production_plan;
+ assert.equal(denied.sources.history_status,'NOT_AUTHORIZED');assert.equal(denied.sources.prior_operating_reference,null);
  revoked=true;await req('GET',path,undefined,403);
 });
 test('farm annual voucher subtotal: overlaps at closure are not double counted, missing is not zero, separate currencies and years',()=>{
