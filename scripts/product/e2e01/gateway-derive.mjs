@@ -43,7 +43,7 @@ once("const headers={authorization:'Bearer '+item.session.token,'x-fdw-tenant-re
 once("fetch(fdwService+path+url.search,","fetch((isManager?managerService:fdwService)+path+url.search,");
 // The frozen gateway input cap remains 200 KB for every other route. Only an
 // explicitly opted-in PDF original slot may carry the bounded base64 envelope.
-if(adr?.pdf_slots?.length)once("if(bytes>200_000)return abort(res,'REQUEST_TOO_LARGE',413);",
+if(adr?.pdf_slots?.length||adr?.pdf_registration_sources?.length)once("if(bytes>200_000)return abort(res,'REQUEST_TOO_LARGE',413);",
  "if(bytes>(isManager&&method==='POST'&&(path.startsWith('/api/v1/manager/customer-adr-sources/pdf-originals/')&&!path.endsWith('/draft-claims')||path.startsWith('/api/v1/manager/customer-adr-sources/pdf-registrations/'))&&customerAdrSourceGatewayRoute(method,req.url,customerAdrEdge)?2797228:200_000))return abort(res,'REQUEST_TOO_LARGE',413);");
 
 // Exact reference-field private research GET only: retained archive response ~3.58MB.

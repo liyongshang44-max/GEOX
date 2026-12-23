@@ -159,6 +159,25 @@ test('only the explicitly admitted PDF POST gets the bounded larger gateway enve
  const pdf=deriveGateway(source,{},cwd,true,false,profile.field_id,null,false,edge);
  assert.ok(pdf.includes("isManager&&method==='POST'&&(path.startsWith('/api/v1/manager/customer-adr-sources/pdf-originals/')&&!path.endsWith('/draft-claims')||path.startsWith('/api/v1/manager/customer-adr-sources/pdf-registrations/'))&&customerAdrSourceGatewayRoute(method,req.url,customerAdrEdge)?2797228:200_000"));
  assert.ok(pdf.includes("req.headers.origin!==gatewayBase"));
+ const dynamic=customerAdrLocalGatewayBinding({...config,r2CustomerAdrSourceGateway:{...binding,slots:[],pdf_registration_sources:[{selectionId:'approved-source',display_name:'Approved source'}]}},profile,policy,clock);
+ const dynamicOnly=deriveGateway(source,{},cwd,true,false,profile.field_id,null,false,dynamic);
+ const guard=dynamicOnly.match(/if\(bytes>\(isManager.*?2797228:200_000\)\)return abort\(res,'REQUEST_TOO_LARGE',413\);/)?.[0];
+ assert.ok(guard,'dynamic-only approved source must retain the exact PDF envelope');
+ const apply=new Function('bytes','isManager','method','path','req','customerAdrEdge','customerAdrSourceGatewayRoute','res','abort',guard+'return 200;');
+ const run=(method,path,bytes,valid=true,isManager=true)=>apply(bytes,isManager,method,path,{url:path},dynamic,(m,u,e)=>customerAdrSourceGatewayRoute(m,u,e,valid?clock:()=>Date.parse(until)),{},(_res,_code,status)=>status);
+ const registered=base+'/pdf-registrations/approved-source';
+ // Realistic 1.2 MiB source encoded in the exact JSON envelope.
+ assert.equal(run('POST',registered,Buffer.byteLength(JSON.stringify({original_base64:Buffer.alloc(1223712).toString('base64')}))),200);
+ assert.equal(run('POST',registered,2797228),200);
+ assert.equal(run('POST',registered,2797229),413);
+ for(const [m,u,valid,admitted] of [
+  ['POST',registered.replace('approved-source','other-source'),true,true],
+  ['POST',registered+'?field_id=other',true,true],['POST',registered,false,true],
+  ['POST',registered,true,false],['GET',registered,true,true],
+  ['POST',base+'/pdf-registered-originals/private-pdf-'+'0'.repeat(64)+'/draft-claims',true,true],
+  ['POST',base+'/originals/approved-slot',true,true],['POST',base+'/pdf-originals/approved-pdf-slot',true,true],
+  ['POST','/api/v1/manager/fields',true,true]
+ ]){assert.equal(run(m,u,200000,valid,admitted),200);assert.equal(run(m,u,200001,valid,admitted),413);}
 });
 
 test('approved source registration uses a named source selection instead of an engineer-pinned file hash',async()=>{
@@ -214,4 +233,97 @@ test('explicit ADR source route can target a currently authorized non-anchor fie
  // A directory entry with only land access cannot become an ADR source route.
  const readOnly={...live,revision:3,r2_additional_field_reads:[{field_id:third,farm_id:'independent-farm',status:'ACTIVE',approval_ref:'third-land',valid_until:until}]};
  assert.throws(()=>customerAdrLocalGatewayBinding(configFor(third),customerWorkspaceProfile(readOnly,subject),readOnly,clock),/BINDING_INVALID/);
+});
+
+// Opt-in exact existing FDW gateway HTTP regression. Uses a disposable
+// pre-admitted TEST_ONLY session (not a real identity/actual customer) and
+// real native source custody. No network provider or user services.
+test('exact FDW gateway accepts a real >200KB dynamic native PDF through the existing authorized route',
+ {skip:!process.env.GEOX_TEST_FDW_GATEWAY_SOURCE||!process.env.GEOX_TEST_ADR_NATIVE_SOURCE||!process.env.GEOX_TEST_ACIAR_MAIZE_PDF},async t=>{
+ const {readFile,mkdtemp,mkdir,writeFile,rm}=await import('node:fs/promises'),{tmpdir}=await import('node:os'),{join,resolve}=await import('node:path');
+ const {execFileSync,spawn}=await import('node:child_process'),{once}=await import('node:events'),{pathToFileURL}=await import('node:url');
+ const {default:Fastify}=await import('fastify');
+ const {createManagerAuthorizerV1}=await import('../../../apps/server/src/auth/manager_authority_v1.ts');
+ const {registerManagerCustomerAdrSourcesV1}=await import('../../../apps/server/src/routes/manager_customer_adr_sources_v1.ts');
+ const {createCustomerAdrNativeCompositionV1}=await import('./customer-adr-native-composition.mjs');
+ const native=resolve(process.env.GEOX_TEST_ADR_NATIVE_SOURCE);
+ assert.equal(execFileSync('git',['-C',native,'rev-parse','HEAD^{tree}'],{encoding:'utf8'}).trim(),'df5f5fef926118a9f584f71b7bda46152d527dc8');
+ assert.equal(execFileSync('git',['-C',native,'status','--porcelain','--untracked-files=no'],{encoding:'utf8'}).trim(),'');
+ const load=p=>import(pathToFileURL(join(native,p)).href);
+ const {createDynamicPdfCustomerFixtureV1}=await load('acceptance/source-materialization/customer-private-pdf-dynamic-customer.fixture.mjs');
+ const {openCustomerPrivatePdfRuntimeV1}=await load('deploy/adr-pilot-host/customer-private-pdf-runtime-v1.mjs');
+ const real=await readFile(process.env.GEOX_TEST_ACIAR_MAIZE_PDF);
+ assert.equal(hash(real),'5e9e64e89b304bd2a6311f148172352652870e1d860febcbf8b656606f1ee512');
+ const body=JSON.stringify({original_base64:real.toString('base64')});
+ assert(Buffer.byteLength(body)>200000&&Buffer.byteLength(body)<2797228);
+ const original=(await readFile(process.env.GEOX_TEST_FDW_GATEWAY_SOURCE,'utf8')).replace(/\r\n/g,'\n').trimEnd();
+ const digests=JSON.parse(await readFile(new URL('./fdw-source-digests.json',import.meta.url),'utf8'));
+ assert.equal(hash(original),digests.gateway);
+ const actor={type:'USER',principalId:subject,organizationId:profile.organizationRef.id,tenantId:profile.scope.tenant_id};
+ const fx=createDynamicPdfCustomerFixtureV1({original:real,real:true,actor,fieldId:profile.field_id,targetCountry:'NL'});
+ let composition,child,app,dir,runtime;
+ try{
+  const edge=customerAdrLocalGatewayBinding({...config,r2CustomerAdrSourceGateway:{...binding,slots:[],pdf_registration_sources:[{selectionId:fx.sourceSelection,display_name:fx.displayName}]}},profile,policy,clock);
+  let current=true;
+  const readBinding=()=>current?edge:null;
+  fx.state.close();
+  runtime=openCustomerPrivatePdfRuntimeV1({testOnly:true,statePath:fx.statePath,clock:fx.clock,
+   route:{mode:'TEST_ONLY',fieldId:profile.field_id,approvalRef:edge.route_approval_ref,validUntil:until,pdfSlots:[],sourceSelections:[fx.sourceSelection]},
+   authority:{...fx.runtimeAuthority,assertRouteAdmission:()=>current,authenticateCustomer:()=>null,resolveSowingSelection:()=>null,resolvePhosphorusSelection:()=>null}});
+  const now=()=>new Date().toISOString(),expires=()=>new Date(Date.now()+15000).toISOString();
+  const assertion={issuer,subject,principal_kind:'HUMAN',membership_status:'ACTIVE',canonical_tenant_ref:profile.tenantRef,membership_ref:profile.membershipRef,mapping_version:'fixture-v1',credential_ref:'a'.repeat(64),valid_until:new Date(Date.now()+3600000).toISOString()};
+  composition=createCustomerAdrNativeCompositionV1({runtime,organizationId:actor.organizationId,resolveReviewedSelection:()=>null,
+   resolveGrant:async({assertion:a,action})=>current&&a.subject===subject&&['REGISTER_PDF_ORIGINAL','READ_PDF_ORIGINAL'].includes(action)?{
+    issuer,subject,canonical_tenant_ref:profile.tenantRef,membership_ref:profile.membershipRef,mapping_version:a.mapping_version,source_ref:{issuer,id:'fixture-native-grant',version:'1'},
+    organization_id:actor.organizationId,tenant_id:actor.tenantId,status:'ACTIVE',checked_at:now(),valid_until:expires(),action}:null});
+  const admittedConfig=composeCustomerAdrLocalAdmission({binding:edge,profile,clock,readCurrentBinding:readBinding,backend:composition.backend});
+  const authority=createManagerAuthorizerV1({issuer,canonicalTenantRef:profile.tenantRef,clock:Date.now,
+   identity:{kind:'FORMAL_PROVIDER_NEUTRAL_IDENTITY',async verify(token){if(token!=='isolated-manager-bearer')throw Error('WRONG_TOKEN');return assertion;},authorize:a=>a,authorizeResource(){throw Error('NO_LAND');},invalidate(){}},
+   resolveLandGrant(){throw Error('NO_LAND');},resolveCustomerAdrAdminGrant:admittedConfig.resolveGrant});
+  app=Fastify();let forwarded=0;
+  app.addHook('onRequest',async()=>{forwarded++;});
+  registerManagerCustomerAdrSourcesV1(app,authority,admittedConfig);
+  // Cloud-isolated loopback ports chosen by OS; no original user runtime.
+  await app.listen({host:'127.0.0.1',port:0});
+  const upstreamPort=app.server.address().port;
+  let generated=deriveGateway(original,{},new URL('./contract.mjs',import.meta.url).href,true,false,profile.field_id,null,false,edge);
+  assert.equal(generated.split('const pending=new Map(),sessions=new Map();').length,2);
+  // The only authentication substitution is a disposable synthetic session in
+  // a temporary copy; all actual generated CSRF, route and body checks run.
+  generated=generated.replace('const pending=new Map(),sessions=new Map();',"const pending=new Map(),sessions=new Map([['isolated-session',{token:'isolated-manager-bearer',csrf:'isolated-csrf',expires:Date.now()+3600000}]]);");
+  generated=generated.replaceAll('14175',String(upstreamPort));
+  // Use an ephemeral local listener and its actual address in exact Host/Origin checks.
+  const net=await import('node:net');const probe=net.createServer();await new Promise((ok,fail)=>{probe.once('error',fail);probe.listen(0,'127.0.0.1',ok);});const port=probe.address().port;await new Promise(r=>probe.close(r));
+  generated=generated.replaceAll('14173',String(port));
+  dir=await mkdtemp(join(tmpdir(),'geox-fdw-pdf-gateway-'));await mkdir(join(dir,'.local'));
+  await writeFile(join(dir,'.local','runtime-config.json'),JSON.stringify({expectedHead:'526138b81d35688b28c9184d665b6e972899a0c0',keycloakClientSecret:'isolated-unused'}),{mode:0o600});
+  await writeFile(join(dir,'gateway.mjs'),generated);
+  child=spawn(process.execPath,[join(dir,'gateway.mjs')],{stdio:['ignore','pipe','pipe']});
+  await new Promise((ok,fail)=>{let log='';const timer=setTimeout(()=>fail(Error('gateway readiness timeout: '+log)),10000);
+   const end=err=>{clearTimeout(timer);err?fail(err):ok();};
+   child.stdout.on('data',x=>{log+=x;if(log.includes('FDW_LOCAL_OIDC_GATEWAY_LISTENING'))end();});
+   child.stderr.on('data',x=>{log+=x;});child.once('error',end);child.once('exit',()=>end(Error('gateway exited: '+log)));});
+  const origin='http://127.0.0.1:'+port,route=base+'/pdf-registrations/'+fx.sourceSelection;
+  const post=(path,payload=body,headers={})=>fetch(origin+path,{method:'POST',headers:{
+   cookie:'fdw_session=isolated-session',origin,'x-fdw-csrf':'isolated-csrf','idempotency-key':'isolated-upload-01','content-type':'application/json',...headers},body:payload});
+  // No bytes forwarded for malformed origin/CSRF, foreign source or cap.
+  assert.equal((await post(route,body,{'x-fdw-csrf':'wrong'})).status,403);
+  assert.equal((await post(route,body,{origin:'http://wrong.invalid'})).status,403);
+  assert.equal((await post(route+'/other')).status,403);
+  assert.equal((await post(route+'?field_id=other')).status,403);
+  assert.equal((await post(route,'a'.repeat(2797229))).status,413);
+  assert.equal((await post('/api/v1/manager/fields','a'.repeat(200001))).status,413);
+  assert.equal(forwarded,0);
+  const admitted=await post(route);const receipt=await admitted.json();assert.equal(admitted.status,201,JSON.stringify(receipt));
+  assert.equal(receipt.originalHash,'sha256:'+hash(real));assert.equal(receipt.byteLength,real.byteLength);assert.equal(receipt.scientificUse,'NOT_GRANTED_BY_INTAKE');
+  const readback=await fetch(origin+base+'/pdf-registered-originals',{headers:{cookie:'fdw_session=isolated-session'}});
+  assert.equal(readback.status,200);assert.equal((await readback.json()).originals[0].originalHash,receipt.originalHash);
+  fx.revokeSourceProof();
+  const denied=await fetch(origin+base+'/pdf-registered-originals',{headers:{cookie:'fdw_session=isolated-session'}});
+  assert.equal(denied.status,200);assert.deepEqual((await denied.json()).originals,[]);
+  console.log('PASS EXACT_FDW_GATEWAY_LARGE_DYNAMIC_NATIVE_PDF_ORIGINAL_TEST_ONLY',real.byteLength,receipt.originalHash);
+ }finally{
+  if(child&&child.exitCode===null){const stopped=once(child,'exit');child.kill('SIGTERM');await stopped;}
+  try{await app?.close();}finally{try{if(composition)composition.close();else runtime?.close();}finally{fx.close();if(dir)await rm(dir,{recursive:true,force:true});}}
+ }
 });
