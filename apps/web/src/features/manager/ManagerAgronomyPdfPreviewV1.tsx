@@ -1,6 +1,6 @@
 import React from 'react';
 import { draftSowingPdfTextReviewV1,sourceCountryTitleHintV1,type PdfTextPageV1,type PdfTextReviewV1 } from '../../../../../packages/agronomy-skills/src/manager-text-pdf-sowing-review-v1.mjs';
-type Preview={name:string;file:File;pages:PdfTextPageV1[];review:PdfTextReviewV1;sourceHint:string|null};
+type Preview={name:string;file:File;pages:PdfTextPageV1[];sourceSha256:string;review:PdfTextReviewV1|null;sourceHint:string|null};
 type Transport=(path:string,init:RequestInit)=>Promise<Response>;
 type PdfSlot={slotId:string;expected_sha256:string};
 type PdfSourceSelection={selectionId:string;display_name:string};
@@ -10,8 +10,9 @@ const api='/api/v1/manager/customer-adr-sources';
 // Local navigation hints only: page numbers, never nutrient concentration,
 // qualification or regional/scientific applicability. Native K02 rereads the
 // exact retained bytes independently when the manager chooses an admitted page.
-export function managerPdfCandidatePageHintsV1(pages:readonly PdfTextPageV1[],review:Pick<PdfTextReviewV1,'findings'>){
+export function managerPdfCandidatePageHintsV1(pages:readonly PdfTextPageV1[],review:Pick<PdfTextReviewV1,'findings'>|null){
  const available=pages.filter(p=>Number.isSafeInteger(p.page)&&p.page>=1&&p.page<=80&&p.text.trim()).map(p=>p.page);
+ if(!review)return {suggestions:[],phosphorus:[],available:[...new Set(available)]};
  const phosphorus=pages.filter(p=>available.includes(p.page)&&/Mineral single phosphorus fertilizer label:/i.test(p.text.replace(/\s+/g,' '))).map(p=>p.page);
  const suggestions=[...new Set([...review.findings.map(f=>f.locator.page).filter(p=>available.includes(p)),...phosphorus])].sort((a,b)=>a-b);
  return {suggestions,phosphorus:[...new Set(phosphorus)],available:[...new Set(available)]};
@@ -37,7 +38,7 @@ const errors:Record<string,string>={
  PDF_TEXT_LIMIT:"文字过多，暂不能可靠识别；请使用较短的原件。",
  PDF_TIMEOUT:"读取超时，原件未上传、计划未改变。",
 };
-export default function ManagerAgronomyPdfPreviewV1({targetCountry,field,transport}:{targetCountry:string|null;field:string;transport:Transport}){
+export default function ManagerAgronomyPdfPreviewV1({targetCountry,field,transport,scientificPreview=true}:{targetCountry:string|null;field:string;transport:Transport;scientificPreview?:boolean}){
  const [open,setOpen]=React.useState(false),[busy,setBusy]=React.useState(false),[notice,setNotice]=React.useState(''),[preview,setPreview]=React.useState<Preview|null>(null),[page,setPage]=React.useState<number|null>(null);
  const pending=React.useRef<AbortController|null>(null),saving=React.useRef<AbortController|null>(null),listing=React.useRef<AbortController|null>(null);
  const [retained,setRetained]=React.useState<PdfReceipt[]|null>(null),[listNotice,setListNotice]=React.useState(''),[listBusy,setListBusy]=React.useState(false);
@@ -76,7 +77,7 @@ export default function ManagerAgronomyPdfPreviewV1({targetCountry,field,transpo
  function resetStorage(){setRegistrationSources([]);setRegistrationSource('');setRegisteredDraft(false);saving.current?.abort();saving.current=null;setSlot(null);setDraftSlot(null);setDraftNotice('');setReceipt(null);setSaveBusy(false);setSaveNotice('');}
 
  React.useEffect(()=>()=>{pending.current?.abort();saving.current?.abort();listing.current?.abort();},[]);
- React.useEffect(()=>{pending.current?.abort();pending.current=null;setBusy(false);setPreview(null);setPage(null);setNotice('');resetStorage();clearList();},[targetCountry,field]);
+ React.useEffect(()=>{pending.current?.abort();pending.current=null;setBusy(false);setPreview(null);setPage(null);setNotice('');resetStorage();clearList();},[targetCountry,field,scientificPreview]);
  function clear(){resetStorage();clearList();pending.current?.abort();pending.current=null;setPreview(null);setPage(null);setBusy(false);setNotice('');setOpen(false);}
  async function select(file:File|null){
   resetStorage();pending.current?.abort();setPreview(null);setPage(null);setNotice('');if(!file){setBusy(false);return;}
@@ -85,13 +86,13 @@ export default function ManagerAgronomyPdfPreviewV1({targetCountry,field,transpo
    const {extractLocalManagerPdfV1}=await import('./manager-pdf-local-extract-v1');
    if(job.signal.aborted)return;
    const {sourceSha256,pages}=await extractLocalManagerPdfV1(file,job.signal);
-   const hint=sourceCountryTitleHintV1(pages);
-   const review=draftSowingPdfTextReviewV1({pages,sourceSha256,declaredSourceCountry:hint?.country??null,targetCountry});
+   const hint=scientificPreview?sourceCountryTitleHintV1(pages):null;
+   const review=scientificPreview?draftSowingPdfTextReviewV1({pages,sourceSha256,declaredSourceCountry:hint?.country??null,targetCountry}):null;
    if(pending.current!==job||job.signal.aborted)return;
-   setPreview({name:file.name,file,pages,review,sourceHint:hint?.label??null});
+   setPreview({name:file.name,file,pages,sourceSha256,review,sourceHint:hint?.label??null});
    // The ordinary local preview does not require or imply the separately
    // authorized exact PDF intake route. Absent/denied admission leaves it off.
-   try{const [eligible,draft,registered,dynamicDraft]=await Promise.all([admission(sourceSha256,job.signal),admission(sourceSha256,job.signal,true),registrationAdmission(job.signal),registeredDraftAdmission(job.signal)]);if(pending.current===job&&!job.signal.aborted){setSlot(eligible);setDraftSlot(draft);setRegistrationSources(registered);setRegisteredDraft(dynamicDraft);}}catch{}
+   try{const [eligible,draft,registered,dynamicDraft]=await Promise.all([admission(sourceSha256,job.signal),scientificPreview?admission(sourceSha256,job.signal,true):Promise.resolve(null),registrationAdmission(job.signal),scientificPreview?registeredDraftAdmission(job.signal):Promise.resolve(false)]);if(pending.current===job&&!job.signal.aborted){setSlot(eligible);setDraftSlot(draft);setRegistrationSources(registered);setRegisteredDraft(dynamicDraft);}}catch{}
   }catch(e){if(pending.current===job&&!job.signal.aborted){const code=e instanceof Error?e.message:'';setNotice(errors[code]??"无法可靠读取此 PDF（可能为扫描件、加密或复杂格式）。请核对原件，不产生农艺参数或改变计划。");}}
   finally{if(pending.current===job){pending.current=null;setBusy(false);}}
  }
@@ -101,7 +102,7 @@ export default function ManagerAgronomyPdfPreviewV1({targetCountry,field,transpo
   try{
    let init:RequestInit={method:'GET',cache:'no-store',signal:job.signal};
    if(write){
-    const live=await admission(selected.review.source_sha256,job.signal);
+    const live=await admission(selected.sourceSha256,job.signal);
     if(!live||live.slotId!==expected.slotId){setSlot(null);setSaveNotice('原件接收授权已变化，未提交。');return;}
     const bytes=new Uint8Array(await selected.file.arrayBuffer());
     const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))).map(x=>x.toString(16).padStart(2,'0')).join('');
@@ -131,19 +132,19 @@ export default function ManagerAgronomyPdfPreviewV1({targetCountry,field,transpo
    if(job.signal.aborted||saving.current!==job)return;
    if(!response.ok){setSaveNotice(response.status===403?'来源身份或资料许可无法核实，未接收为科学资料。':'无法确认原件接收结果，请勿重复提交。');return;}
    const v=await response.json();
-   if(!v||typeof v.slotId!=='string'||!/^private-pdf-[a-f0-9]{64}$/.test(v.slotId)||!validReceipt(v,{slotId:v.slotId,expected_sha256:selected.review.source_sha256},selected.file.size))throw Error('PDF_REGISTRATION_RECEIPT_MISMATCH');
+   if(!v||typeof v.slotId!=='string'||!/^private-pdf-[a-f0-9]{64}$/.test(v.slotId)||!validReceipt(v,{slotId:v.slotId,expected_sha256:selected.sourceSha256},selected.file.size))throw Error('PDF_REGISTRATION_RECEIPT_MISMATCH');
    if(job.signal.aborted||saving.current!==job)return;
    setReceipt(v);setSaveNotice('已按获准来源登记并保存精确 PDF 原件，待独立审核；未取得科学使用资格。');
   }catch{if(!job.signal.aborted&&saving.current===job)setSaveNotice('无法确认原件接收结果，请勿重复提交。');}
   finally{if(saving.current===job){saving.current=null;setSaveBusy(false);}}
  }
  async function draftPage(page:number){
-  if(!preview||!receipt||saving.current||!managerPdfCandidatePageHintsV1(preview.pages,preview.review).available.includes(page))return;
+  if(!scientificPreview||!preview?.review||!receipt||saving.current||!managerPdfCandidatePageHintsV1(preview.pages,preview.review).available.includes(page))return;
   const isDynamic=registeredDraft&&/^private-pdf-[a-f0-9]{64}$/.test(receipt.slotId);
   if(!isDynamic&&(!draftSlot||receipt.slotId!==draftSlot.slotId))return;
   const expected=isDynamic?{slotId:receipt.slotId,expected_sha256:receipt.originalHash.slice(7)}:draftSlot!,job=new AbortController();saving.current=job;setSaveBusy(true);setDraftNotice('');
   try{
-   const live=isDynamic?await registeredDraftAdmission(job.signal):await admission(preview.review.source_sha256,job.signal,true);
+   const live=isDynamic?await registeredDraftAdmission(job.signal):await admission(preview.sourceSha256,job.signal,true);
    if(!live||typeof live==='object'&&live.slotId!==expected.slotId){setDraftSlot(null);setRegisteredDraft(false);setDraftNotice('当前无独立科学资料提取授权。');return;}
    const response=await transport(api+(isDynamic?'/pdf-registered-originals/':'/pdf-originals/')+encodeURIComponent(expected.slotId)+'/draft-claims',{method:'POST',cache:'no-store',signal:job.signal,headers:{'content-type':'application/json'},body:JSON.stringify({page,...(isDynamic?{expected_sha256:expected.expected_sha256}:{})})});
    if(job.signal.aborted||saving.current!==job)return;
@@ -163,16 +164,16 @@ export default function ManagerAgronomyPdfPreviewV1({targetCountry,field,transpo
  <button type="button" className="customerButton" disabled={saveBusy} onClick={clear}>{busy?"取消识别":"关闭预览"}</button>
  {busy&&<p role="status">正在本机识别原件文字，请稍等。</p>}{notice&&<p role="status">{notice}</p>}
  {preview&&<div aria-label="农技资料识别结果">
- <p><strong>{preview.name}</strong> · {preview.pages.length} 页；可读取文字 {preview.review.text_pages_with_content} 页。</p>
- <p>{preview.sourceHint?"原件标题地区线索："+preview.sourceHint+"（不等于科学适用性）。":"未取得明确适用地区，请核对原件。"}</p>
- <p role="status">{preview.review.disposition==="OUTSIDE_DECLARED_SOURCE_COUNTRY"?"与当前登记地区不匹配，不用于本计划。":preview.review.disposition==="NO_SUPPORTED_TEXT_MATCH_REVIEW_REQUIRED"?(hints?.phosphorus.length?"检测到单磷肥料标签文字线索，需由原件服务核对，不代表标签有效或适用。":"未可靠识别受支持的参数，需核对原件。"):"仅识别待核对的候选，尚未通过专业审核或适用性评价。"}</p>
- {preview.review.findings.map((f,i)=><article key={i} className="r2Notice"><strong>{names[f.kind]}：{f.min}–{f.max} {f.unit}</strong><p>原件第 {f.locator.page} 页 · {f.locator.excerpt}</p><button type="button" className="customerButton" onClick={()=>setPage(f.locator.page)}>核对第 {f.locator.page} 页文字</button></article>)}
+ <p><strong>{preview.name}</strong> · {preview.pages.length} 页；可读取文字 {preview.pages.filter(p=>p.text.trim()).length} 页。</p>
+ {scientificPreview&&<p>{preview.sourceHint?"原件标题地区线索："+preview.sourceHint+"（不等于科学适用性）。":"未取得明确适用地区，请核对原件。"}</p>}
+ <p role="status">{!preview.review?"当前作物仅支持原件登记、文字核对和历史回读；科学参数提取及适用性尚未接通，不用于本计划。":preview.review.disposition==="OUTSIDE_DECLARED_SOURCE_COUNTRY"?"与当前登记地区不匹配，不用于本计划。":preview.review.disposition==="NO_SUPPORTED_TEXT_MATCH_REVIEW_REQUIRED"?(hints?.phosphorus.length?"检测到单磷肥料标签文字线索，需由原件服务核对，不代表标签有效或适用。":"未可靠识别受支持的参数，需核对原件。"):"仅识别待核对的候选，尚未通过专业审核或适用性评价。"}</p>
+ {preview.review?.findings.map((f,i)=><article key={i} className="r2Notice"><strong>{names[f.kind]}：{f.min}–{f.max} {f.unit}</strong><p>原件第 {f.locator.page} 页 · {f.locator.excerpt}</p><button type="button" className="customerButton" onClick={()=>setPage(f.locator.page)}>核对第 {f.locator.page} 页文字</button></article>)}
  {hints?.phosphorus.map(p=><article key={"p-label-"+p} className="r2Notice"><p>第 {p} 页含单磷肥料标签文字线索；尚未核实其成分、版本及来源。</p><button type="button" className="customerButton" onClick={()=>setPage(p)}>核对第 {p} 页标签文字</button></article>)}
  {!!hints?.available.length&&<label>核对原件文字页<select aria-label="核对原件文字页" value={page??""} onChange={e=>setPage(e.target.value?Number(e.target.value):null)}><option value="">请选择文字页</option>{hints.available.map(p=><option key={p} value={p}>第 {p} 页</option>)}</select></label>}
  {page!==null&&<section aria-label="原件页文字"><h4>原件第 {page} 页 · 提取文字（不是版式截图）</h4><p style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere",maxHeight:300,overflow:"auto"}}>{preview.pages.find(p=>p.page===page)?.text}</p><button type="button" className="customerButton" onClick={()=>setPage(null)}>关闭原文核对</button></section>}
  {slot&&<section aria-label="已获准原件接收"><p>当前接收入口匹配该精确原件；保存时仍会复核来源及留存授权，不批准科学使用。</p><button type="button" className="customerButton" disabled={saveBusy||!!receipt} onClick={()=>void storeOrRead(true)}>保存 PDF 原件待审核</button><button type="button" className="customerButton" disabled={saveBusy} onClick={()=>void storeOrRead(false)}>读回原件元数据</button><p role="status">{saveNotice}</p>{receipt&&<p>原件字节数 {receipt.byteLength}；待独立审核。</p>}</section>}
  {!slot&&registrationSources.length>0&&<section aria-label="获准来源原件登记"><p>请选择已获准的资料来源。服务端还会核对实际原件的来源身份及授权；不是任意来源都可以保存。</p><label>资料来源 <select aria-label="资料来源" value={registrationSource} disabled={saveBusy||!!receipt} onChange={e=>setRegistrationSource(e.target.value)}><option value="">请选择</option>{registrationSources.map(x=><option key={x.selectionId} value={x.selectionId}>{x.display_name}</option>)}</select></label><button type="button" className="customerButton" disabled={!registrationSource||saveBusy||!!receipt} onClick={()=>void registerSelectedOriginal()}>登记并保存 PDF 原件</button><p role="status">{saveNotice}</p>{receipt&&<p>原件字节数 {receipt.byteLength}；待独立审核。</p>}</section>}
- {receipt&&(draftSlot&&receipt.slotId===draftSlot.slotId||registeredDraft&&/^private-pdf-[a-f0-9]{64}$/.test(receipt.slotId))&&<section aria-label="生成独立审核候选">{hints?.suggestions.map(p=><button key={p} type="button" className="customerButton" disabled={saveBusy} onClick={()=>void draftPage(p)}>生成第 {p} 页待审核候选</button>)}{page!==null&&hints?.available.includes(page)&&!hints.suggestions.includes(page)&&<button type="button" className="customerButton" disabled={saveBusy} onClick={()=>void draftPage(page)}>生成当前第 {page} 页待审核候选</button>}<p role="status">{draftNotice}</p></section>}
+ {scientificPreview&&receipt&&(draftSlot&&receipt.slotId===draftSlot.slotId||registeredDraft&&/^private-pdf-[a-f0-9]{64}$/.test(receipt.slotId))&&<section aria-label="生成独立审核候选">{hints?.suggestions.map(p=><button key={p} type="button" className="customerButton" disabled={saveBusy} onClick={()=>void draftPage(p)}>生成第 {p} 页待审核候选</button>)}{page!==null&&hints?.available.includes(page)&&!hints.suggestions.includes(page)&&<button type="button" className="customerButton" disabled={saveBusy} onClick={()=>void draftPage(page)}>生成当前第 {page} 页待审核候选</button>}<p role="status">{draftNotice}</p></section>}
  <p>待独立审核及适用性确认；原计划、资源、工作日期保持原样。不提供未经科学审核的采用按钮。</p>
  </div>}</>}
  </section>;

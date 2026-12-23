@@ -936,16 +936,28 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
   if(adr){
    await planTab();
    const factsBeforeAdr=(await query('SELECT fact_id,record_json FROM public.facts ORDER BY fact_id')).rows;
-   // PDF preview is currently maize-only; this is the actual authenticated
-   // existing manager source HTTP route, NOT a soybean scientific/UI claim.
-   const saved=await page.evaluate(async ({source,original_base64})=>{
-    const session=await fetch('/api/session').then(r=>r.json());
-    const r=await fetch('/api/v1/manager/customer-adr-sources/pdf-registrations/'+source,{method:'POST',
-      headers:{'content-type':'application/json','x-fdw-csrf':session.csrf},body:JSON.stringify({original_base64})});
-    return {status:r.status,body:await r.json()};
-   },{source:adr.sourceSelection,original_base64:adr.bytes.toString('base64')});
-   assert.equal(saved.status,201,JSON.stringify(saved));
+   // The existing original custody route is crop-independent; the
+   // soybean plan must expose raw preview and intake, never maize candidates.
+   const preview=rect('农技资料识别预览'),pdfRequests=[];
+   const watchPdf=r=>{if(r.url().includes('/customer-adr-sources/'))pdfRequests.push(r.method()+' '+new URL(r.url()).pathname);};
+   page.on('request',watchPdf);
+   await preview.getByRole('button',{name:'添加农技资料（PDF 预览）',exact:true}).click();
+   await preview.getByLabel('选择农技资料 PDF',{exact:true}).setInputFiles({name:'TEST_ONLY-recovery.pdf',mimeType:'application/pdf',buffer:adr.bytes});
+   await expect(preview.getByText(/当前作物仅支持原件登记、文字核对和历史回读/)).toBeVisible();
+   await expect(preview.getByText(/目标成株密度|播种深度：/)).toHaveCount(0);
+   await preview.getByLabel('核对原件文字页',{exact:true}).selectOption('1');
+   await expect(preview.getByRole('region',{name:'原件页文字'}).getByText(/Planting depth of 2 to 5 cm/)).toBeVisible();
+   await preview.getByLabel('资料来源',{exact:true}).selectOption({label:adr.displayName});
+   const ack=apiResponse('POST','/pdf-registrations/'+adr.sourceSelection);
+   await preview.getByRole('button',{name:'登记并保存 PDF 原件',exact:true}).click();
+   const saved={status:201,body:await(await ack).json()};
    assert.equal(saved.body.originalHash,adr.originalHash);
+   await expect(preview.getByText('已按获准来源登记并保存精确 PDF 原件，待独立审核；未取得科学使用资格。',{exact:true})).toBeVisible();
+   await expect(preview.getByRole('button',{name:/生成.*待审核候选/})).toHaveCount(0);
+   assert(!pdfRequests.some(p=>/draft-admission|draft-claims/.test(p)));
+   page.off('request',watchPdf);
+   // Exercise native checkpoint retention of independently pre-authorized
+   // maize K02 evidence via its guarded test API, not a soybean UI action.
    const draft=await page.evaluate(async({slotId,expected_sha256})=>{
     const session=await fetch('/api/session').then(r=>r.json());
     const r=await fetch('/api/v1/manager/customer-adr-sources/pdf-registered-originals/'+slotId+'/draft-claims',
