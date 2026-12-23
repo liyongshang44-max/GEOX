@@ -514,8 +514,15 @@ const readProductionScienceInputs=resolveVerifiedPhosphorusPdfLabel&&baseScience
   return row;
  },assertFieldAuthority(a,id){authority.assertCurrent(a,id,a.action);}
 }):baseScienceInputs;
-let stopping=false,timer,poll,polling=false;
-async function shutdown(){if(stopping)return;stopping=true;clearTimeout(timer);clearInterval(poll);for(const timer of weatherTimers)clearInterval(timer);for(const loop of weatherRefreshes)loop.stop();try{await app.close();if(formal)await formal.stop();customerAdrNativeComposition?.close();await pool.end();process.exitCode=0;}catch{try{customerAdrNativeComposition?.close();}catch{}await pool.end().catch(()=>{});console.error('HOLD_FORMAL_STOP_RECONCILIATION_REQUIRED');process.exitCode=2;}}
+let stopping=false,timer,poll,polling=false,resolveStopped,stopPromise;
+const closed=new Promise(resolve=>{resolveStopped=resolve;});
+function invokeShutdown(){void shutdown();}
+function shutdown(){if(stopPromise)return stopPromise;stopping=true;
+ stopPromise=(async()=>{let status='MANAGER_STOPPED';clearTimeout(timer);clearInterval(poll);for(const timer of weatherTimers)clearInterval(timer);for(const loop of weatherRefreshes)loop.stop();
+ try{await app.close();if(formal)await formal.stop();customerAdrNativeComposition?.close();await pool.end();process.exitCode=0;}
+ catch{try{customerAdrNativeComposition?.close();}catch{}await pool.end().catch(()=>{});console.error('HOLD_FORMAL_STOP_RECONCILIATION_REQUIRED');process.exitCode=2;status='HOLD_FORMAL_STOP_RECONCILIATION_REQUIRED';}
+ finally{for(const sig of ['SIGINT','SIGTERM'])process.removeListener(sig,invokeShutdown);resolveStopped(Object.freeze({status}));}return Object.freeze({status});})();return stopPromise;}
+
 try{
  authority=customer?registerManagerPilotModuleV1(app,pool,{identity:ports.identity,issuer,canonicalTenantRef:activeTenant,...ports.grants,farmOperationSources,farmSowing,...(setupConfig?{independentFarmSetup:setupConfig}:{}),customerWorkspaceName:customer.farm_name,customerAdrSources:customerAdr.customerAdrSources,r2DecisionWorkbench:'TEST_ONLY',r2PassiveFieldWork:'TEST_ONLY',r2ActiveSeasonIntakeAllowed:activeSeasonIntakeAllowed,r2AdditionalFieldDraft:additionalDraft,r2AdditionalRegistration:additionalRegistration,r2AdditionalInitialBoundary:additionalInitialBoundary,r2FieldWeather,r2RecordedContext,r2BasisSources:{select:admittedIrrigation?.select??(()=>null),retained:admittedIrrigation?.retained,readProductionScienceInputs,historicalProductionAllowed:(a,season)=>customerHistoricalProductionAllowed(readPolicy(),a,season,cfg.subject)}}):registerManagerPilotModuleV1(app,pool,{identity:ports.identity,issuer,canonicalTenantRef:tenant,...ports.grants,...formal?.composition,...(r2?{r2DecisionWorkbench:'TEST_ONLY',r2PassiveFieldWork:'TEST_ONLY',r2FieldImport:resolveDeereImport,r2RecordedContext,r2FieldWeather,ownerNativeScientific,r2BasisSources:{select:a=>a.field_id!==field?null:validatePolicy(readPolicy(),cfg.subject,r2).r2_decision_basis_sources??null,retained:a=>a.field_id!==field?[]:validatePolicy(readPolicy(),cfg.subject,r2).r2_retained_basis_sources??[],evaluateSoilAcidity:soilAcidity,w3ReferenceEnabled:w123Enabled,historicalProductionAllowed:(a,season)=>historicalProductionAllowed(validatePolicy(readPolicy(),cfg.subject,r2),a,season,cfg.subject)}}:{}),customerNativeTwin:createOwnerPolicyNativeTwinComposition({readPolicy:()=>validatePolicy(readPolicy(),cfg.subject,r2),subject:cfg.subject,readApi:new PostgresMcftFieldTwinReadApiV1(pool)})});
  await app.listen({host:'127.0.0.1',port:14175});
@@ -524,9 +531,10 @@ try{
   const timer=setInterval(()=>void tick(),60000);weatherTimers.push(timer);timer.unref?.();void tick();
  }
  console.log('E2E01_MANAGER_LOCAL_READY / DB_ROLE_AND_LEDGER_ACL_PASS / '+(formal?'FORMAL_ADR_BOUND':customerAdr.customerAdrSources?'CUSTOMER_ADR_TEST_ONLY_BOUND':'ADR_NOT_CONFIGURED')+' / WRITE_ADMITTED='+cfg.writeAdmitted);
- for(const sig of ['SIGINT','SIGTERM'])process.once(sig,()=>void shutdown());
+ for(const sig of ['SIGINT','SIGTERM'])process.once(sig,invokeShutdown);
  if(formal){timer=setTimeout(()=>void shutdown(),Math.max(1,formal.validUntilMs-Date.now()));timer.unref?.();poll=setInterval(async()=>{if(polling||stopping)return;polling=true;try{if(formal.stopRequested()||!await formal.current())await shutdown();}catch{await shutdown();}finally{polling=false;}},1000);poll.unref?.();}
 }catch(e){await shutdown();throw e;}
+return Object.freeze({stop:shutdown,closed});
 
 }
 if(process.argv[1]&&pathToFileURL(resolve(process.argv[1])).href===import.meta.url)await startManagerLocal();

@@ -331,3 +331,27 @@ unchanged. The disposable exact-gateway live Keycloak integration
 fixture is `scripts/product/e2e01/run-reviewer-oidc-isolated.sh`;
 it requires the separately pinned toolset, original accepted source
 and native ADR checkout and is not a deployment or identity provisioning script.
+
+The trusted executable may use `startCustomerAdrNativeHostV1` from
+`customer-adr-native-host.mjs` to own the existing in-process native runtime,
+independent live reviewer listener, manager launcher and new candidate
+FDW gateway together. It requires separate trusted native authority and
+reviewer identity ports; it does not create any identity, role, grant,
+checkpoint, source proof or scientific qualification. The manager launcher
+returns an owned `{stop,closed}` handle (the ordinary CLI is unchanged).
+The host's gateway preparer must save and verify the exact live opt-in and
+listener binding in a separate candidate configuration; gateway startup
+must return an owned process handle with `stop` and `closed`. Any owned
+component closing triggers orderly shutdown of the other owned components.
+Rollback applies only to the newly started candidate; never pass an existing
+unrelated manager or gateway handle. Missing or revoked route admission
+blocks startup. No actual target launch without independent operator
+authorization, private existing checkpoint and current source rights.
+
+With `--candidate-copy`, an ADR-opted-in gateway has a separate
+`-adr-<24-hex-binding-digest>` suffix after the exact source HEAD; ordinary
+gateway naming remains unchanged. A new listener/config binding creates a
+different immutable copy. `--verify-existing` checks complete bytes, so
+even a digest-prefix collision cannot replace a prior copy. Read the
+`ADR_GATEWAY_CANDIDATE_FILE` line for the exact candidate file. Do not
+reuse a gateway whose old listener has stopped.

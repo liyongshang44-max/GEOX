@@ -116,6 +116,8 @@ jobs:
           /usr/bin/pdftotext -v
           test -x /usr/bin/flock
           echo "GEOX_ISOLATED_TOOLS=$tools" >> "$GITHUB_ENV"
+      - name: Native manager and reviewer lifecycle without real sources
+        run: GEOX_TEST_ADR_NATIVE_HOST_SOURCE="$GEOX_ISOLATED_TOOLS/adr" node --test scripts/product/e2e01/customer-adr-native-host.test.mjs
       - name: Native joint recovery without production or real sources
         shell: bash
         run: |

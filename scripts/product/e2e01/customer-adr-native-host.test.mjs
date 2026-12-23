@@ -1,0 +1,133 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createServer} from 'node:http';
+import {customerWorkspaceProfile} from './contract.mjs';
+import {startCustomerAdrNativeHostV1} from './customer-adr-native-host.mjs';
+const subject='90cfa68e-fda1-4eb9-82d1-2128595dba57';
+const policy={schema:'geox.local-owner-customer-workspace.v1',decision:'AUTHORIZE_INDEPENDENT_CUSTOMER_TEST_ONLY',subject,farm_name:'Isolated lifecycle',revision:1,status:'ACTIVE',create_status:'REVOKED',field_grants:[],approval_ref:'owner-land',expires_at:new Date(Date.now()+300000).toISOString()};
+const profile=customerWorkspaceProfile(policy,subject);
+const managerPrincipal={type:'USER',principalId:'fixture-manager',organizationId:profile.organizationRef.id,tenantId:profile.scope.tenant_id};
+function fixture(){
+ let config={customerWorkspace:'TEST_ONLY',r2DecisionWorkbench:'TEST_ONLY',writeAdmitted:true,subject,ownerPolicy:'owner-policy',fdwKit:'existing-fdw',
+  r2CustomerAdrSourceGateway:{mode:'TEST_ONLY',field_id:profile.field_id,route_approval_ref:'isolated-route',valid_until:policy.expires_at,slots:[],pdf_registration_sources:[{selectionId:'approved-source',display_name:'Isolated source'}]}};
+ let server,pendingClose;const log=[];let counts={runtime:0,manager:0,gateway:0};
+ const noop=()=>assert.fail('No source/role/data operation allowed in lifecycle test');
+ const handle=name=>{let resolve,stopped=false;const closed=new Promise(r=>resolve=r);return {closed,async stop(){if(!stopped){stopped=true;counts[name]++;log.push(name+'-stop');resolve();}}};};
+ const opts={testOnly:true,config,profile,readConfig:()=>config,readPolicy:()=>policy,statePath:'/tmp/existing-private-state',nativeAuthority:{},
+  openRuntime({route,authority}){assert(authority.assertRouteAdmission(route));log.push('runtime-start');return {mode:'TEST_ONLY',binding:route,close(){counts.runtime++;log.push('runtime-stop');if(server?.listening)server.close();},
+    originalPort:{intakeOriginal:noop,readbackOriginal:noop},registrationPort:{preflight:noop,registerOriginal:noop},dynamicReadback:{listOriginals:noop,readOriginal:noop},draftPort:{draftClaims:noop},reviewerPort:{},projectSowing:noop,projectPhosphorus:noop};},
+  async listenReviewer({resolveReviewerCredential}){assert.equal(await resolveReviewerCredential('not-authorized'),null);server=createServer((q,r)=>r.end('isolated'));await new Promise(ok=>server.listen(0,'127.0.0.1',ok));log.push('reviewer-start');return server;},
+  managerPrincipal,reviewerIdentity:{issuer:profile.tenantRef.issuer,canonicalTenantRef:profile.tenantRef,organizationId:managerPrincipal.organizationId,tenantId:managerPrincipal.tenantId,managerPrincipalId:managerPrincipal.principalId,
+    identity:{kind:'FORMAL_PROVIDER_NEUTRAL_IDENTITY',verify:()=>{throw Error('not signed in');},authorize:()=>null,invalidate(){}},resolvePrincipal:()=>null},
+  tokenOperationPolicies:new Map(),resolveGrant:()=>null,resolveReviewedSelection:()=>null,
+  async prepareGateway(edge){config={...config,r2CustomerAdrReviewerGateway:edge};log.push('gateway-prepared');return 'verified-copy';},
+  async startManager({customerAdrNativeComposition}){assert.equal(customerAdrNativeComposition.mode,'TEST_ONLY');assert.equal(await customerAdrNativeComposition.backend.resolveGrant(),null);log.push('manager-start');return handle('manager');},
+  async startGateway({prepared,reviewerGateway}){assert.equal(prepared,'verified-copy');assert.equal(reviewerGateway.origin,'http://127.0.0.1:'+server.address().port);log.push('gateway-start');return handle('gateway');}};
+ return {opts,log,counts,closeReviewer:()=>server?.close(),replaceConfig:fn=>config=fn(config)};
+}
+test('owned real loopback reviewer selects exact gateway; listener closure stops only owned gateway, manager and checkpoint',async()=>{
+ const f=fixture();const host=await startCustomerAdrNativeHostV1(f.opts);
+ assert.deepEqual(f.log,['runtime-start','reviewer-start','gateway-prepared','manager-start','gateway-start']);
+ assert.equal((await fetch(host.reviewerGateway.origin)).status,200);
+ f.closeReviewer();
+ const closed=await host.closed;assert.equal(closed.reason,'REVIEWER_CLOSED');assert.deepEqual(closed.cleanupErrors,[]);
+ assert.deepEqual(f.counts,{runtime:1,manager:1,gateway:1});
+ await host.stop();assert.deepEqual(f.counts,{runtime:1,manager:1,gateway:1});
+});
+test('startup fails closed when live route was removed before gateway start',async()=>{
+ const f=fixture();const prepare=f.opts.prepareGateway;
+ f.opts.prepareGateway=async edge=>{await prepare(edge);f.replaceConfig(c=>({...c,r2CustomerAdrSourceGateway:undefined}));return 'never-start';};
+ await assert.rejects(startCustomerAdrNativeHostV1(f.opts),/HOST_ROUTE_NOT_CURRENT/);
+ assert.deepEqual(f.counts,{runtime:1,manager:0,gateway:0});
+ assert(!f.log.includes('manager-start'));
+});
+test('manager launch failure closes reviewer and runtime without starting gateway',async()=>{
+ const f=fixture();f.opts.startManager=async()=>{throw Error('MANAGER_START_FAILED');};
+ await assert.rejects(startCustomerAdrNativeHostV1(f.opts),/MANAGER_START_FAILED/);
+ assert.deepEqual(f.counts,{runtime:1,manager:0,gateway:0});
+});
+test('gateway startup failure stops the newly started manager and native runtime',async()=>{
+ const f=fixture();f.opts.startGateway=async()=>{throw Error('GATEWAY_START_FAILED');};
+ await assert.rejects(startCustomerAdrNativeHostV1(f.opts),/GATEWAY_START_FAILED/);
+ assert.deepEqual(f.counts,{runtime:1,manager:1,gateway:0});
+});
+test('no startup without independently matching principal scope',async()=>{
+ const f=fixture();f.opts.reviewerIdentity={...f.opts.reviewerIdentity,managerPrincipalId:'other'};
+ await assert.rejects(startCustomerAdrNativeHostV1(f.opts),/TRUSTED_SCOPE_REQUIRED/);
+ assert.deepEqual(f.log,[]);
+});
+test('a reviewer close during asynchronous gateway startup also stops the late gateway process',async()=>{
+ const f=fixture(),start=f.opts.startGateway;
+ f.opts.startGateway=async options=>{
+  const gateway=await start(options);
+  f.closeReviewer();
+  await new Promise(r=>setTimeout(r,30));
+  return gateway;
+ };
+ await assert.rejects(startCustomerAdrNativeHostV1(f.opts),/HOST_ROUTE_NOT_CURRENT/);
+ assert.deepEqual(f.counts,{runtime:1,manager:1,gateway:1});
+});
+// Native custody fixture and a real child process exercise the ownership
+// lifecycle (not customer data, not an actual Keycloak deployment).
+test('native private runtime closes its real reviewer listener and owned gateway child together', {skip:!process.env.GEOX_TEST_ADR_NATIVE_HOST_SOURCE},async()=>{
+ const {readFileSync}=await import('node:fs'),{join}=await import('node:path'),{pathToFileURL}=await import('node:url'),{spawn,execFileSync}=await import('node:child_process');
+ const native=process.env.GEOX_TEST_ADR_NATIVE_HOST_SOURCE;
+ assert.equal(execFileSync('git',['-C',native,'rev-parse','HEAD^{tree}'],{encoding:'utf8'}).trim(),'5c1c1ef03d9e74e3843785c3c1d7151f70d22846');
+ const load=p=>import(pathToFileURL(join(native,p)).href);
+ const {createDynamicPdfCustomerFixtureV1,makeSowingPreviewPdf}=await load('acceptance/source-materialization/customer-private-pdf-dynamic-customer.fixture.mjs');
+ const {openCustomerPrivatePdfRuntimeV1}=await load('deploy/adr-pilot-host/customer-private-pdf-runtime-v1.mjs');
+ const {listenCustomerPrivatePdfReviewerV1}=await load('deploy/adr-pilot-host/customer-source-isolation.mjs');
+ const f=fixture(),initial=f.opts.config;
+ const fx=createDynamicPdfCustomerFixtureV1({original:makeSowingPreviewPdf(),actor:managerPrincipal,reviewerActor:{...managerPrincipal,principalId:'isolated-independent-reviewer'},fieldId:profile.field_id});
+ let host,runtime,child,childClosed;
+ const before=readFileSync(fx.statePath);
+ try{
+  fx.state.close();
+  const admitted={...initial,r2CustomerAdrSourceGateway:{...initial.r2CustomerAdrSourceGateway,pdf_registration_sources:[{selectionId:fx.sourceSelection,display_name:fx.displayName}]}};
+  f.replaceConfig(()=>admitted);f.opts.config=admitted;
+  const prepare=f.opts.prepareGateway;
+  f.opts.prepareGateway=async edge=>{await prepare(edge);return 'isolated-gateway-child';};
+  f.opts.statePath=fx.statePath;
+  f.opts.nativeAuthority={...fx.runtimeAuthority,authenticateCustomer:()=>null,resolveSowingSelection:()=>null,resolvePhosphorusSelection:()=>null};
+  f.opts.openRuntime=o=>runtime=openCustomerPrivatePdfRuntimeV1(o);
+  f.opts.listenReviewer=listenCustomerPrivatePdfReviewerV1;
+  f.opts.startGateway=async ({prepared})=>{
+   assert.equal(prepared,'isolated-gateway-child');
+   child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'});
+   childClosed=new Promise(resolve=>child.once('exit',resolve));
+   await new Promise((ok,no)=>{child.once('spawn',ok);child.once('error',no);});
+   return {closed:childClosed,async stop(){if(child.exitCode===null&&child.signalCode===null)child.kill('SIGTERM');await childClosed;}};
+  };
+  host=await startCustomerAdrNativeHostV1(f.opts);
+  assert.equal((await fetch(host.reviewerGateway.origin+'/test-only/customer-sources/private-pdf/reviewer/workbench')).status,401);
+  runtime.close(); // actual native owner closes listener
+  const outcome=await host.closed;assert.equal(outcome.reason,'REVIEWER_CLOSED');assert.deepEqual(outcome.cleanupErrors,[]);
+  assert.notEqual(child.signalCode,null);
+  assert.deepEqual(readFileSync(fx.statePath),before);
+  fx.reopen();assert.deepEqual(readFileSync(fx.statePath),before);
+ }finally{await host?.stop();if(child&&child.exitCode===null&&child.signalCode===null){child.kill('SIGTERM');await childClosed;}fx.close();}
+});
+test('the new shared route guard never overrides a separately supplied native refusal',async()=>{
+ const f=fixture();
+ f.opts.nativeAuthority={assertRouteAdmission:()=>false};
+ f.opts.openRuntime=({route,authority})=>{assert.equal(authority.assertRouteAdmission(route),false);throw Error('NATIVE_REFUSAL');};
+ await assert.rejects(startCustomerAdrNativeHostV1(f.opts),/NATIVE_REFUSAL/);
+ assert.deepEqual(f.log,[]);
+});
+test('a removed live reviewer transport binding immediately denies its old credential',async()=>{
+ const f=fixture();
+ let verify;
+ const listen=f.opts.listenReviewer;
+ f.opts.listenReviewer=async opts=>{verify=opts.resolveReviewerCredential;return listen(opts);};
+ const member={issuer:profile.tenantRef.issuer,id:'isolated-reviewer-member',version:'1'};
+ const reviewer={...managerPrincipal,principalId:'independent-reviewer'};
+ const assertion={issuer:profile.tenantRef.issuer,subject:'reviewer-subject',principal_kind:'HUMAN',canonical_tenant_ref:profile.tenantRef,membership_ref:member,membership_status:'ACTIVE',mapping_version:'reviewer-v1',credential_ref:'a'.repeat(64),valid_until:policy.expires_at};
+ f.opts.reviewerIdentity={...f.opts.reviewerIdentity,identity:{kind:'FORMAL_PROVIDER_NEUTRAL_IDENTITY',verify:()=>({}),authorize:()=>assertion,invalidate(){}},resolvePrincipal:()=>({status:'ACTIVE',issuer:assertion.issuer,subject:assertion.subject,canonical_tenant_ref:assertion.canonical_tenant_ref,membership_ref:member,mapping_version:assertion.mapping_version,valid_until:assertion.valid_until,principal:reviewer})};
+ const host=await startCustomerAdrNativeHostV1(f.opts);
+ try{
+  assert.deepEqual(await verify('isolated-token'),reviewer);
+  f.replaceConfig(c=>({...c,r2CustomerAdrReviewerGateway:undefined}));
+  assert.equal(await verify('isolated-token'),null);
+  assert.equal(f.counts.manager,0);
+ }finally{await host.stop();}
+});

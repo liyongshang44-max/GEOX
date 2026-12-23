@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync,mkdirSync,writeFileSync,rmSync,symlinkSync,readdirSync} from 'node:fs';
+import {mkdtempSync,mkdirSync,writeFileSync,rmSync,symlinkSync,readdirSync,readFileSync,cpSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -101,4 +101,32 @@ test('candidate gateway staging rejects missing customer configuration before an
  const script=new URL('./prepare-gateway.mjs',import.meta.url);
  assert.throws(()=>execFileSync(process.execPath,[fileURLToPath(script),dir,'--r2-decide','--candidate-copy'],{stdio:'pipe'}),/CUSTOMER_CANDIDATE_COPY_REQUIRES_EXACT_CUSTOMER/);
  assert.deepEqual(readdirSync(dir),before);
+});
+
+// Real original FDW gateway bytes are supplied by the existing private
+// acceptance fixture, not manufactured or retrieved from a customer host.
+test('ADR listener-specific gateway copies preserve the same-HEAD base and previous listener copy', {skip:!process.env.GEOX_TEST_FDW_GATEWAY_SOURCE},t=>{
+ const f=sourceFixture(t),kit=join(f.dir,'kit'),ownerPolicy=join(f.dir,'owner.json'),configPath=join(f.dir,'config.json');
+ mkdirSync(kit);cpSync(process.env.GEOX_TEST_FDW_GATEWAY_SOURCE,join(kit,'oidc-session-gateway.mjs'));
+ const out=join(f.dir,'apps/web/.local-manager-r2-decide/dist');mkdirSync(out,{recursive:true});cpSync(f.dist,out,{recursive:true});
+ writeManagerWebBuildReceipt(f.dir,out,'r2-decide',managerWebSourceIdentity(f.dir));
+ const subject='90cfa68e-fda1-4eb9-82d1-2128595dba57',until=new Date(Date.now()+300000).toISOString();
+ const policy={schema:'geox.local-owner-customer-workspace.v1',decision:'AUTHORIZE_INDEPENDENT_CUSTOMER_TEST_ONLY',subject,farm_name:'Isolated gateway',revision:1,status:'ACTIVE',create_status:'REVOKED',field_grants:[],approval_ref:'owner-land',expires_at:until};
+ writeFileSync(ownerPolicy,JSON.stringify(policy));
+ const cfg={customerWorkspace:'TEST_ONLY',r2DecisionWorkbench:'TEST_ONLY',writeAdmitted:true,subject,ownerPolicy,fdwKit:kit};
+ const script=fileURLToPath(new URL('./prepare-gateway.mjs',import.meta.url));
+ const run=(c,verify=false)=>{writeFileSync(configPath,JSON.stringify(c));return execFileSync(process.execPath,[script,kit,'--r2-decide','--candidate-copy',...(verify?['--verify-existing']:[]),'--customer-config='+configPath],{cwd:f.dir,encoding:'utf8'});};
+ run(cfg);
+ const base=readdirSync(kit).filter(x=>x.startsWith('oidc-session-gateway-field_customer_'))[0];
+ const baseBytes=readFileSync(join(kit,base));
+ const field=base.match(/(field_customer_[a-f0-9]{32})-/)[1];
+ const edge={mode:'TEST_ONLY',field_id:field,route_approval_ref:'isolated-proof',valid_until:until,slots:[],pdf_registration_sources:[{selectionId:'approved-origin',display_name:'Isolated proof'}]};
+ const adr=port=>({...cfg,r2CustomerAdrSourceGateway:edge,r2CustomerAdrReviewerGateway:{mode:'TEST_ONLY',origin:'http://127.0.0.1:'+port,route_approval_ref:edge.route_approval_ref}});
+ const first=run(adr(32123)).match(/ADR_GATEWAY_CANDIDATE_FILE=(.*)/)[1];
+ const firstBytes=readFileSync(first);
+ assert.match(run(adr(32123),true),/PRIOR_GATEWAY_COPY_REUSED=PASS/);
+ const second=run(adr(32124)).match(/ADR_GATEWAY_CANDIDATE_FILE=(.*)/)[1];
+ assert.notEqual(first,second);assert.notEqual(first,join(kit,base));
+ assert.deepEqual(readFileSync(first),firstBytes);assert.deepEqual(readFileSync(join(kit,base)),baseBytes);
+ assert.match(run(cfg,true),/PRIOR_GATEWAY_COPY_REUSED=PASS/);
 });
