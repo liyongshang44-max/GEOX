@@ -257,3 +257,37 @@ existing rollback approach. Do not move a staged gateway between worktrees:
 its asset and contract paths bind the candidate checkout. This command
 neither starts nor stops services; actual target deployment requires the
 current approved runtime, existing backup and Owner-authorized cutover.
+
+### Unified manager candidate and native agronomy PDF readiness (TEST_ONLY)
+
+For a candidate newer than the MET/first satellite local deployment, verify
+the exact clean remote checkout and its dependency lock before staging.
+The PDF preview adds the locked `pdfjs-dist` dependency and a bundled worker.
+Do not reuse an earlier candidate's assets or dependency receipt. Use the
+existing frozen workspace install, contracts build and
+`node scripts/product/e2e01/build-web.mjs --customer-capture` to prepare both
+manager modes (or verify both exact existing build receipts). Only then stage
+the candidate gateway as above. An isolated equal source tree build is not
+an exact remote HEAD receipt. Keep the original worktree, config, gateway,
+database and private object data intact; require a verified backup and
+separate cutover approval. Never create, change or renew external-source
+grants from a staging script.
+
+The customer PDF route is opt-in and fail-closed. The existing
+`r2CustomerAdrSourceGateway` edge alone does not enable extraction or
+scientific use. For an approved field, the trusted in-process host must
+supply `createCustomerAdrNativeCompositionV1` to `startManagerLocal`,
+with the exact existing independent ADR runtime, its current source and
+review authorities, and the same field, organization, expiry and source
+selection identifiers as the admitted manager edge. The ADR native
+runtime requires an existing intact private durable checkpoint, a
+single writer and a POSIX executable `/usr/bin/pdftotext`; the ordinary
+Windows manager CLI and an unmounted ADR container do not provide that
+runtime. No manager config may load an arbitrary provider module or
+manufacture a reviewer identity, source proof, or scientific-use grant.
+Do not start a second writer for review. Leave the route unconfigured if
+any independent authority or runtime prerequisite is missing. Other
+authorized manager business remains available. Validate source/reviewer
+identities, real source rights and exact current input eligibility once
+in the approved target environment; an authored or public out-of-domain
+PDF test does not establish customer scientific applicability.
