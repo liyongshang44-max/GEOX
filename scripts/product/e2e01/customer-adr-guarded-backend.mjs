@@ -17,7 +17,8 @@ export function createCustomerAdrGuardedBackendV1({resolveGrant, originalPort, p
   }
   if(typeof input.sourceSelection!=='string'||!input.sourceSelection||operation==='registerOriginal'&&typeof input.readBytes!=='function')throw pending();
   const port=operation==='listOriginals'?pdfDynamicReadback:pdfRegistrationPort;
-  return port[operation]({actor,sourceSelection:input.sourceSelection,assertCurrent,...(operation==='registerOriginal'?{readBytes:input.readBytes}:{})});
+  const method=operation==='listOriginals'&&typeof pdfDynamicReadback.listOriginalsWithReviewStatus==='function'?'listOriginalsWithReviewStatus':operation;
+  return port[method]({actor,sourceSelection:input.sourceSelection,assertCurrent,...(operation==='registerOriginal'?{readBytes:input.readBytes}:{})});
  };
  const call=(action,pdf=false)=>async input=>{
   const g=input?.grant;

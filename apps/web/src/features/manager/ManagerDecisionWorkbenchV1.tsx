@@ -1527,6 +1527,7 @@ const o5ScienceGaps:Record<string,{text:string;intake?:IntakeKind;panel?:FieldPa
  DAILY_TIME_SUPPORT_INVALID:{text:"可用水量平衡资料的日期或有效期与当前计划不匹配；请先核对田块和作物季",panel:"data"}
 };
 type ProductionReferenceSummary={
+ sowing?:{seed_rate_seeds_per_ha:number;depth_cm:number;pdf_pages:{density:number;depth_cm:number}|null};
  effective_n_range_kg_ha:[number,number]|null;
  phosphorus_potassium:{remaining_row_p2o5_kg_ha:number|null;grain_removal_k2o_kg_ha:number|null;grain_balance_gap_k2o_kg_ha:number|null;remaining_silage_reference_k2o_kg_ha:number|null}|null;
  irrigation_days:{day_end:string;depletion_mm:number;raw_mm:number;threshold_status:"AT_OR_ABOVE_RAW"|"BELOW_RAW"}[];
@@ -1536,7 +1537,7 @@ function ProductionReferenceReadout({summary:s}:{summary:ProductionReferenceSumm
  const n=s.effective_n_range_kg_ha,pk=s.phosphorus_potassium;
  const rows=pk?[["剩余行施磷参考",pk.remaining_row_p2o5_kg_ha," kg P₂O₅/ha"],["籽粒收获预计带走的钾",pk.grain_removal_k2o_kg_ha," kg K₂O/ha"],["扣除已记录投入后的籽粒钾平衡缺口",pk.grain_balance_gap_k2o_kg_ha," kg K₂O/ha"],["青贮玉米剩余钾参考",pk.remaining_silage_reference_k2o_kg_ha," kg K₂O/ha"]] as const:[];
  const visible=rows.filter(([,v])=>v!==null);
- return <>{(n||visible.length>0)&&<section aria-label="营养参考与养分平衡"><h4>营养参考与养分平衡</h4>
+ return <>{s.sowing&&<section aria-label="播种科学参考"><h4>播种科学参考</h4><p>播种量：{valueText(s.sowing.seed_rate_seeds_per_ha," 粒/ha")}；播深：{valueText(s.sowing.depth_cm," cm")}。</p>{s.sowing.pdf_pages&&<p>原件出处：播种量第 {s.sowing.pdf_pages.density} 页，播深第 {s.sowing.pdf_pages.depth_cm} 页。</p>}<p>参考值不代表当前田间条件已满足，也不会自动执行。</p></section>}{(n||visible.length>0)&&<section aria-label="营养参考与养分平衡"><h4>营养参考与养分平衡</h4>
   {n&&<p>剩余有效氮参考：{n[0]===n[1]?valueText(n[0]," kg N/ha"):valueText(n[0],"")+"–"+valueText(n[1]," kg N/ha")}。</p>}
   {visible.map(([label,value,unit])=><p key={label}>{label}：{valueText(value,unit)}。</p>)}
   <p>行施磷参考不是全季用量；籽粒钾移除和平衡缺口不是施肥剂量。</p>

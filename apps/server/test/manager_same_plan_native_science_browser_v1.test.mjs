@@ -9,12 +9,14 @@ import {execFileSync} from 'node:child_process';
 import {createCustomerAdrGuardedBackendV1} from '../../../scripts/product/e2e01/customer-adr-guarded-backend.mjs';
 import {composeCustomerAdrLocalAdmission,customerAdrLocalGatewayBinding,customerAdrSourceGatewayRoute} from '../../../scripts/product/e2e01/customer-adr-local-admission.mjs';
 import {verifyOriginalPlanAnnualJourney} from './manager_original_plan_annual_journey_fixture.mjs';
+import {digest} from '../src/domain/field/soil_csv_p2_v1.ts';
+import {createManagerReviewedSowingReaderV1} from '../src/domain/decision/manager_reviewed_sowing_reader_v1.ts';
 import {registerManagerPilotModuleV1} from '../src/modules/product/registerManagerPilotModuleV1.ts';
 import {issuer,hash,customerWorkspaceProfile,customerWorkspaceDirectory,customerWorkspaceLiveRoute,customerHistoricalProductionAllowed} from '../../../scripts/product/e2e01/contract.mjs';
 import {nativeScienceJourneyFixture} from './manager_native_science_journey_fixture.mjs';
 import {reviewedSowingFarmSourcesFixture} from './reviewed_sowing_farm_sources_fixture.mjs';
 const pg=process.env.GEOX_TEST_SOWING_PGLITE_MODULE;
-const continuous=process.env.GEOX_TEST_SCIENCE_TO_ANNUAL==='1';
+const continuous=process.env.GEOX_TEST_SCIENCE_TO_ANNUAL==='1',qualifiedPdfPath=process.env.GEOX_TEST_ADR_QUALIFIED_PDF_SOURCE;
 const dist=resolve('apps/web/.local-manager-r2-decide/dist');
 const output=resolve(process.env.GEOX_TEST_FARM_OUTPUT??'/tmp/geox-nutrient-native-browser');
 // Original fixture authored for the test; no third-party PDF is checked into source.
@@ -46,7 +48,7 @@ test(continuous?'R2 same original plan: science, receipt and annual accounting':
  CREATE TABLE public.twin_fact_visibility_index_v1(fact_id text PRIMARY KEY,visibility_epoch_id text,visibility_anchor_xid8 xid8);
  CREATE TABLE public.field_index_v1(tenant_id text,project_id text,group_id text,field_id text,name text,field_name text,area_ha numeric,area_m2 numeric,geojson_json jsonb,
  status text,created_ts_ms bigint,updated_ts_ms bigint,PRIMARY KEY(tenant_id,field_id));
- CREATE TABLE public.field_polygon_v1(tenant_id text,field_id text,polygon_geojson_json jsonb,updated_ts_ms bigint);
+ CREATE TABLE public.field_polygon_v1(tenant_id text,field_id text,polygon_geojson_json jsonb,updated_ts_ms bigint,PRIMARY KEY(tenant_id,field_id));
  CREATE TABLE public.field_season_index_v1(tenant_id text,field_id text,season_id text,name text,crop text,start_date date,end_date date,status text,created_ts_ms bigint,updated_ts_ms bigint,
  PRIMARY KEY(tenant_id,field_id,season_id));`);
  if(continuous)await db.exec(`
@@ -66,14 +68,14 @@ test(continuous?'R2 same original plan: science, receipt and annual accounting':
  const owner={schema:'geox.local-owner-customer-workspace.v1',decision:'AUTHORIZE_INDEPENDENT_CUSTOMER_TEST_ONLY',
   subject,farm_name:'TEST_ONLY 同季审计',revision:1,status:'ACTIVE',create_status:'ACTIVE',approval_ref:'whole-season-fixture',expires_at:expires,
   field_grants:['READ_FIELD_GEOMETRY','READ_FIELD_PROGRAM','WRITE_FIELD_PROGRAM','CREATE_PLANNED_SEASON','READ_FIELD_WORK_RECORD','WRITE_FIELD_WORK_RECORD',
-   'READ_DECISION_BASIS','CAPTURE_DECISION_BASIS','READ_PRODUCTION_INPUTS','WRITE_PRODUCTION_INPUTS',...(!continuous?['READ_SHARED_RESOURCES','WRITE_SHARED_RESOURCES']:[])]};
+   'READ_DECISION_BASIS','CAPTURE_DECISION_BASIS','READ_PRODUCTION_INPUTS','WRITE_PRODUCTION_INPUTS',...(!continuous?['READ_SHARED_RESOURCES','WRITE_SHARED_RESOURCES']:[]),...(qualifiedPdfPath?['UPDATE_FIELD']:[])]};
  const profile=customerWorkspaceProfile(owner,subject),A=profile.field_id;
  // Exact independent ADR durable source for an explicitly opted-in isolated run.
  // No external PDF in repo; normal CI still proves preview without intake.
  let pdfNative=null,pdfBinding=null,pdfAdmitted=false,pdfIntakeActive=true,pdfReadActive=false,pdfDraftActive=true,pdfComposition;
  const nativePath=process.env.GEOX_TEST_ADR_NATIVE_PDF_SOURCE,pdfDynamic=process.env.GEOX_TEST_ADR_DYNAMIC_PDF==='1';
  if(nativePath&&!continuous){
-  const expected='7f0d1dfb9447b3fca8e4a1054e02333c319aae42';
+  const expected='11cb2bbe1f5deb9aee8fe21ac0d451258831092d';
   assert.equal(execFileSync('git',['rev-parse','HEAD'],{cwd:nativePath,encoding:'utf8'}).trim(),expected);
   assert.equal(execFileSync('git',['status','--porcelain','--untracked-files=no'],{cwd:nativePath,encoding:'utf8'}).trim(),'');
   const {createDurableCustomerPdfFixtureV1}=await import(pathToFileURL(join(nativePath,'acceptance/source-materialization/customer-private-pdf-durable.fixture.mjs')).href);
@@ -81,7 +83,7 @@ test(continuous?'R2 same original plan: science, receipt and annual accounting':
   const original=actualPath?await readFile(actualPath):makeSowingPreviewPdf().buffer;
   const expectedHash=hash(original);if(actualPath)assert.equal(expectedHash,'5e9e64e89b304bd2a6311f148172352652870e1d860febcbf8b656606f1ee512');
   const slotId='isolated-guarded-pdf-slot',actor={type:'USER',principalId:subject,organizationId:profile.organizationRef.id,tenantId:profile.scope.tenant_id};
-  if(pdfDynamic){const {createDynamicPdfCustomerFixtureV1}=await import(pathToFileURL(join(nativePath,'acceptance/source-materialization/customer-private-pdf-dynamic-customer.fixture.mjs')).href);pdfNative=createDynamicPdfCustomerFixtureV1({original,real:!!actualPath,actor,fieldId:A,targetCountry:'NL'});}else pdfNative=createDurableCustomerPdfFixtureV1({original,real:!!actualPath,actor,slotId,fieldId:A,targetCountry:'NL'});
+  if(pdfDynamic){const {createDynamicPdfCustomerFixtureV1}=await import(pathToFileURL(join(nativePath,'acceptance/source-materialization/customer-private-pdf-dynamic-customer.fixture.mjs')).href);pdfNative=createDynamicPdfCustomerFixtureV1({original,real:!!actualPath,actor,reviewerActor:{...actor,principalId:'fixture-independent-adr-reviewer'},fieldId:A,targetCountry:'NL'});}else pdfNative=createDurableCustomerPdfFixtureV1({original,real:!!actualPath,actor,slotId,fieldId:A,targetCountry:'NL'});
   t.after(()=>pdfNative.close());
   const localOptIn={r2DecisionWorkbench:'TEST_ONLY',customerWorkspace:'TEST_ONLY',writeAdmitted:true,subject,r2CustomerAdrSourceGateway:{mode:'TEST_ONLY',field_id:A,route_approval_ref:'isolated-pdf-route',valid_until:expires,slots:[],...(pdfDynamic?{pdf_registration_sources:[{selectionId:pdfNative.sourceSelection,display_name:pdfNative.displayName}]}:{pdf_slots:[{slotId,expected_sha256:expectedHash}],pdf_draft_enabled:true})}};
   const readBinding=()=>customerAdrLocalGatewayBinding(localOptIn,profile,owner,Date.now);
@@ -118,7 +120,12 @@ test(continuous?'R2 same original plan: science, receipt and annual accounting':
   seasonPeriod:()=>({start:dateAt(-1),end:dateAt(12)})}).readProductionScienceInputs:undefined;
  const native=nativeScienceJourneyFixture({A,profile,subject,expires,query,sowing,includePK:true});
  const {day}=native;
- registerManagerPilotModuleV1(app,pool,{clock:()=>Date.now(),issuer,canonicalTenantRef:profile.tenantRef,customerWorkspaceName:owner.farm_name,r2DecisionWorkbench:'TEST_ONLY',r2PassiveFieldWork:'TEST_ONLY',
+ let qualifiedFixture=null,qualifiedFields=null,qualifiedPlan=null,qualifiedBoundary=null;
+ const reviewedPdfReader=qualifiedPdfPath?createManagerReviewedSowingReaderV1({testOnly:true,assertFieldAuthority(a,field){auth.assertCurrent(a,field,a.action);},resolveVerified({authority:a,program}){
+  if(!qualifiedFixture||a.field_id!==A||program.fact_id!==qualifiedPlan?.fact_id)return null;
+  try{return {usage:'CUSTOMER_INTERNAL_TEST_ONLY_SOWING_REFERENCE',organization_id:profile.organizationRef.id,tenant_id:a.tenant_id,actor_id:a.actor_id,credential_ref:a.credential_ref,field_grant_ref:a.grant_source_ref.id,boundary_sha256:qualifiedBoundary,projection:qualifiedFixture.project({fields:qualifiedFields})};}catch{return null;}
+ }}):undefined;
+ const auth=registerManagerPilotModuleV1(app,pool,{clock:()=>Date.now(),issuer,canonicalTenantRef:profile.tenantRef,customerWorkspaceName:owner.farm_name,r2DecisionWorkbench:'TEST_ONLY',r2PassiveFieldWork:'TEST_ONLY',
   identity:{kind:'FORMAL_PROVIDER_NEUTRAL_IDENTITY',async verify(x){assert.equal(x,token);return x;},
    authorize(x){assert.equal(x,token);return {issuer,subject,principal_kind:'HUMAN',canonical_tenant_ref:profile.tenantRef,membership_ref:profile.membershipRef,
     membership_status:'ACTIVE',mapping_version:'fdw-local-mapping-v1',credential_ref:hash(x),valid_until:expires};},authorizeResource(){return {};},invalidate(){}},
@@ -126,7 +133,7 @@ test(continuous?'R2 same original plan: science, receipt and annual accounting':
   async resolveDisplay(a,kind){return caseInput&&caseAllowed&&kind==='plans'?{scope:fscope,actor_id:a.actor_id,credential_ref:a.credential_ref,kind,
     approval_ref:'isolated-continuous-execution-display',valid_until:new Date(Date.now()+15000).toISOString()}:null;},
   async resolveExecutionCase(x){assert.equal(x.credential,token);return caseAllowed&&x.plan_ref==='fixture-operation'&&x.task_ref==='fixture-task'?structuredClone(caseInput):null;}
- }}:{}),r2BasisSources:{historicalProductionAllowed:(a,season)=>continuous&&customerHistoricalProductionAllowed(owner,a,season,subject),...native.sources}});
+ }}:{}),r2BasisSources:{historicalProductionAllowed:(a,season)=>continuous&&customerHistoricalProductionAllowed(owner,a,season,subject),...native.sources,...(reviewedPdfReader?{readProductionScienceInputs:reviewedPdfReader}:{})}});
  const address=await app.listen({host:'127.0.0.1',port:0});
  browser=await chromium.launch({executablePath:process.env.GEOX_TEST_CHROMIUM??'/usr/bin/chromium',headless:true,args:['--no-sandbox']});
  const ctx=await browser.newContext({viewport:{width:1440,height:1000}});ctx.setDefaultTimeout(12000);
@@ -154,7 +161,7 @@ test(continuous?'R2 same original plan: science, receipt and annual accounting':
    await action('种子资料').click();
    const form=rect('种子资料');
    await form.getByRole('button',{name:'录入资料',exact:true}).click();
-   await form.getByLabel('品种正式名称').fill('TEST_ONLY_CULTIVAR');
+   await form.getByLabel('品种正式名称').fill(qualifiedPdfPath?'AUTHORED-TEST-VARIETY':'TEST_ONLY_CULTIVAR');
    await form.getByLabel('供应商').fill('TEST_ONLY seed supplier');
    await form.getByLabel('种子批次').fill('GEOX-TEST-SEEDS');
    await form.getByLabel('标签版本').fill('1');
@@ -177,20 +184,49 @@ test(continuous?'R2 same original plan: science, receipt and annual accounting':
   return body.item;
  };
 
+ if(qualifiedPdfPath){
+  // Use the ordinary authorized field endpoint, not a fabricated geometry read.
+  const geometry={type:'Polygon',coordinates:[[[4,51],[4.01,51],[4.01,51.01],[4,51.01],[4,51]]]};
+  const saved=await page.evaluate(async({field,geometry})=>{const session=await (await fetch('/api/session')).json();const path='/api/v1/manager/fields/'+field;const before=await (await fetch(path+'/geometry')).json();const r=await fetch(path,{method:'PUT',headers:{'content-type':'application/json','x-fdw-csrf':session.csrf},body:JSON.stringify({polygon_geojson:geometry,expected_updated_ts_ms:before.field_updated_ts_ms})});return {status:r.status,geometry:await (await fetch(path+'/geometry')).json()};},{field:A,geometry});
+  assert.equal(saved.status,200);assert.deepEqual(saved.geometry.geometry,geometry);qualifiedBoundary=digest({geometry,updated_ts_ms:String(saved.geometry.geometry_updated_ts_ms)});
+ }
  await planTab();
  await action('已确定玉米 · 新建计划季').click();
  await page.getByLabel('计划名称').fill('TEST_ONLY 完整季同一玉米计划');
- await page.getByLabel('计划开始日期').fill(day(-1));
- await page.getByLabel('计划结束日期').fill(day(continuous?12:150));
+ await page.getByLabel('计划开始日期').fill(qualifiedPdfPath?'2041-04-01':day(-1));
+ await page.getByLabel('计划结束日期').fill(qualifiedPdfPath?'2041-10-01':day(continuous?12:150));
  await page.getByLabel('计划种植面积 ha').fill('20');
  await page.getByLabel('目标产量 t/ha').fill('10');
  await page.getByLabel('计划计量含水率 %',{exact:true}).fill('15');
- await page.getByLabel('种子标签品种代码').fill('TEST_ONLY_CULTIVAR');
+ await page.getByLabel('种子标签品种代码').fill(qualifiedPdfPath?'AUTHORED-TEST-VARIETY':'TEST_ONLY_CULTIVAR');
  await page.getByText('作物目标与经营约束（可选）',{exact:true}).click();
  await page.getByLabel('每日灌溉上限 mm',{exact:true}).fill('85');
  const pa=apiResponse('POST','/'+A+'/programs');
  await action('保存种植方案').click();const p=(await (await pa).json()).item;
 
+ if(qualifiedPdfPath){
+  assert.equal(execFileSync('git',['rev-parse','HEAD'],{cwd:qualifiedPdfPath,encoding:'utf8'}).trim(),'11cb2bbe1f5deb9aee8fe21ac0d451258831092d');
+  const {createReviewedPdfSowingProjectionFixtureV2}=await import(pathToFileURL(join(qualifiedPdfPath,'acceptance/source-materialization/reviewed-pdf-sowing-field-projection-v2.fixture.mjs')).href);
+  const grant=await auth.authorize(token,A,'CAPTURE_DECISION_BASIS');
+  const row=(await query('SELECT updated_ts_ms FROM public.field_index_v1 WHERE tenant_id=$1 AND field_id=$2',[profile.scope.tenant_id,A])).rows[0];
+  const season=(await query('SELECT updated_ts_ms,start_date,end_date FROM public.field_season_index_v1 WHERE tenant_id=$1 AND field_id=$2 AND season_id=$3',[profile.scope.tenant_id,A,p.payload.season_id])).rows[0];
+  assert.ok(row&&season);const actor={type:'USER',principalId:subject,organizationId:profile.organizationRef.id,tenantId:profile.scope.tenant_id};
+  qualifiedFixture=await createReviewedPdfSowingProjectionFixtureV2(undefined,{scope:{...profile.scope,field_id:A},seasonId:p.payload.season_id,actor,fieldGrantRef:grant.grant_source_ref.id,boundarySha256:qualifiedBoundary,fieldVersionRef:'field-'+row.updated_ts_ms,seasonVersionRef:'season-'+season.updated_ts_ms});
+  t.after(()=>qualifiedFixture.fx.close());qualifiedPlan=p;qualifiedFields=qualifiedFixture.publishTestChains();qualifiedFixture.grantRights();
+  const basis=await captureReviewedBasis(A,p,true), science=basis.basis.manager_production_science.result;
+  assert.equal(science.program_fact_id,p.fact_id);assert.equal(science.results.sowing.measure.seed_rate_seeds_per_ha,82000);assert.equal(science.results.sowing.measure.depth_cm,4);assert.equal(science.results.sowing.action_authority,false);
+  assert.equal(science.candidates.find(x=>x.candidate_id==='SOWING_REFERENCE').measure.seed_rate_seeds_per_ha,82000);
+  const card=rect('耕种前准备计划').locator('article').filter({has:page.getByText('播种方案 · 科学参考',{exact:true})});
+  await expect(card).toBeVisible();await card.getByRole('button',{name:'确认候选工作草案',exact:true}).click();const form=card.getByRole('region',{name:'经理工作安排'});
+  await form.getByLabel('经理安排开始日期').fill('2041-04-01');await form.getByLabel('经理安排结束日期').fill('2041-04-01');const ack=apiResponse('POST','/production-measures');await form.getByRole('button',{name:'保存候选工作草案',exact:true}).click();const work=(await(await ack).json()).item;
+  assert.equal(work.draft.production_measure.seed_rate_seeds_per_ha,82000);assert.equal(work.draft.program_id,p.payload.program_id);
+  await page.reload();await open('TEST_ONLY 田块 A');await planTab();await page.getByLabel('已有经营计划').selectOption(p.payload.program_id);
+  const verifiedReadback=await page.evaluate(async({field,basisId,programId})=>{const base='/api/v1/manager/fields/'+field,work=await fetch(base+'/programs/'+programId+'/production-measures'),basis=await fetch(base+'/decision-bases/'+basisId);return {workStatus:work.status,works:(await work.json()).item,basisStatus:basis.status,basis:(await basis.json()).item};},{field:A,basisId:basis.fact_id,programId:p.payload.program_id});
+  assert.equal(verifiedReadback.workStatus,200);assert.equal(verifiedReadback.basisStatus,200);assert.equal(verifiedReadback.basis.basis.manager_production_science.result.results.sowing.measure.seed_rate_seeds_per_ha,82000);assert(verifiedReadback.works.some(w=>w.fact_id===work.fact_id));
+  await expect(rect('已保存的科学参考').getByText(/播种量：82,?000 粒\/ha；播深：4 cm/)).toBeVisible().catch(async e=>{const body=await page.locator('body').innerText();console.log('SOWING_REPLAY_DEBUG',body.split('\n').filter(x=>/科学|播种|依据|候选|授权|复核/.test(x)).slice(-45).join('\n'));throw e;});
+  const retained=await query('SELECT record_json FROM public.facts WHERE fact_id=$1',[work.fact_id]);assert.equal(retained.rows.length,1);
+  console.log('PASS AUTHORED_DUAL_K04_PDF_SCIENTIFIC_REFERENCE_SAVED_IN_ORIGINAL_MANAGER_PLAN_TEST_ONLY');return;
+ }
  if(!continuous){
    const realPath=process.env.GEOX_TEST_ACIAR_MAIZE_PDF;
    if(realPath)assert.equal(hash(await readFile(realPath)),"5e9e64e89b304bd2a6311f148172352652870e1d860febcbf8b656606f1ee512");
@@ -243,6 +279,16 @@ test(continuous?'R2 same original plan: science, receipt and annual accounting':
      await draft.click();await expect(preview.getByText('当前无独立科学资料提取授权。',{exact:true})).toBeVisible();assert.equal(pdfNative.state.counts().records.ClaimCandidate??0,0);
      pdfNative.grantPdfExtraction();await draft.click();await expect(preview.getByText(new RegExp('原件第 '+proofPage+' 页已生成 2 条待独立审核候选'))).toBeVisible();assert.equal(pdfNative.state.counts().records.ClaimCandidate,2);
      pdfNative.reopen();await draft.click();await expect(preview.getByText(new RegExp('原件第 '+proofPage+' 页已生成 2 条待独立审核候选'))).toBeVisible();assert.equal(pdfNative.state.counts().records.ClaimCandidate,2);
+     await listButton.click();await expect(preview.getByText(/候选版本 1 · 待审核 2 · 原文忠实性接受 0 · 拒绝 0/)).toBeVisible();
+     pdfNative.grantPdfReview();const reviewer=pdfNative.reviewer,assertCurrent=async()=>{};
+     const reviewedRows=await pdfNative.reviewerPort.listOriginals({actor:reviewer,assertCurrent});assert.equal(reviewedRows.length,1);
+     const selected=reviewedRows[0],versions=await pdfNative.reviewerPort.listCompilations({actor:reviewer,slotId:selected.slotId,assertCurrent});assert.equal(versions.versions.length,1);
+     const compilationRef=versions.versions[0].compilationRef,rows=await pdfNative.reviewerPort.listCandidates({actor:reviewer,slotId:selected.slotId,compilationRef,assertCurrent});
+     const first=rows.candidates[0],contextAdjudication=realPath?{BIOLOGICAL:[{semanticId:'crop.code',valueType:'CATEGORY'}],JURISDICTION_ECONOMIC:[{semanticId:'document.region.country',valueType:'CATEGORY'}]}:{};
+     await pdfNative.reviewerPort.reviewCandidate({actor:reviewer,slotId:selected.slotId,compilationRef,claimCandidateRef:first.claimCandidateRef,disposition:'ACCEPT_SOURCE_FAITHFUL',reasonCodes:[],contextAdjudication,assertCurrent});
+     await pdfNative.reviewerPort.reviewCandidate({actor:reviewer,slotId:selected.slotId,compilationRef,claimCandidateRef:rows.candidates[1].claimCandidateRef,disposition:'REJECT_SOURCE_FAITHFUL',reasonCodes:['SOURCE_CONTEXT_INCOMPLETE'],contextAdjudication:{},assertCurrent});
+     await listButton.click();await expect(preview.getByText(/候选版本 1 · 待审核 0 · 原文忠实性接受 1 · 拒绝 1；不代表田块科学适用/)).toBeVisible();
+     assert.equal(pdfNative.state.counts().records.QualifiedKnowledge??0,0);
      pdfNative.revokePdfExtraction();await draft.click();await expect(preview.getByText('当前无独立科学资料提取授权。',{exact:true})).toBeVisible();await listButton.click();await expect(preview.getByText(/PDF 原件 1 · \d+ 字节 · 未取得科学使用资格/)).toBeVisible();
      pdfNative.revokeSourceProof();await listButton.click();await expect(preview.getByText('当前授权范围内没有可读取的已保存原件。',{exact:true})).toBeVisible();
      pdfReadActive=false;pdfNative.revokeRead();await listButton.click();await expect(preview.getByText('当前无可读取的农技原件入口或授权。',{exact:true})).toBeVisible();

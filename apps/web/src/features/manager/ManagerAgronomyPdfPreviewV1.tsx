@@ -4,7 +4,8 @@ type Preview={name:string;file:File;pages:PdfTextPageV1[];review:PdfTextReviewV1
 type Transport=(path:string,init:RequestInit)=>Promise<Response>;
 type PdfSlot={slotId:string;expected_sha256:string};
 type PdfSourceSelection={selectionId:string;display_name:string};
-type PdfReceipt={slotId:string;originalHash:string;byteLength:number;mediaType:'application/pdf';scientificUse:'NOT_GRANTED_BY_INTAKE';evidence_class:'TEST_ONLY'};
+type PdfReviewStatus={candidate_versions:number;pending_count:number;source_faithful_accepted_count:number;source_faithful_rejected_count:number;scientificUse:'NOT_GRANTED_BY_REVIEW_STATUS'};
+type PdfReceipt={reviewStatus?:PdfReviewStatus;slotId:string;originalHash:string;byteLength:number;mediaType:'application/pdf';scientificUse:'NOT_GRANTED_BY_INTAKE';evidence_class:'TEST_ONLY'};
 const api='/api/v1/manager/customer-adr-sources';
 function admittedSlot(raw:unknown,field:string,hash:string):PdfSlot|null{
  const v=raw as {field_id?:string;evidence_class?:string;scientificUse?:string;slots?:PdfSlot[]}|null;
@@ -146,7 +147,7 @@ export default function ManagerAgronomyPdfPreviewV1({targetCountry,field,transpo
  }
  return <section aria-label="农技资料识别预览"><p>从当前计划添加农技资料，先识别文字和原件页码。预览仅在浏览器内处理你选择的文件，不上传、不保存、更不自动采用。只有另行获准接收的精确原件才可以保存待审。</p>
  {!open?<button type="button" className="customerButton" onClick={()=>setOpen(true)}>添加农技资料（PDF 预览）</button>:<>
- <section aria-label="已保存农技资料"><button type="button" className="customerButton" disabled={listBusy} onClick={()=>void listRetained()}>查看已保存农技资料</button>{listNotice&&<p role="status">{listNotice}</p>}{retained?.map((item,index)=><p key={item.slotId}>PDF 原件 {index+1} · {item.byteLength} 字节 · 未取得科学使用资格</p>)}</section>
+ <section aria-label="已保存农技资料"><button type="button" className="customerButton" disabled={listBusy} onClick={()=>void listRetained()}>查看已保存农技资料</button>{listNotice&&<p role="status">{listNotice}</p>}{retained?.map((item,index)=><article key={item.slotId}><p>PDF 原件 {index+1} · {item.byteLength} 字节 · 未取得科学使用资格</p>{item.reviewStatus?.scientificUse==='NOT_GRANTED_BY_REVIEW_STATUS'&&<p>候选版本 {item.reviewStatus.candidate_versions} · 待审核 {item.reviewStatus.pending_count} · 原文忠实性接受 {item.reviewStatus.source_faithful_accepted_count} · 拒绝 {item.reviewStatus.source_faithful_rejected_count}；不代表田块科学适用。</p>}</article>)}</section>
  <label>选择农技资料 PDF <input type="file" accept="application/pdf,.pdf" aria-label="选择农技资料 PDF" disabled={saveBusy} onChange={e=>void select(e.currentTarget.files?.[0]??null)}/></label>{' '}
  <button type="button" className="customerButton" disabled={saveBusy} onClick={clear}>{busy?"取消识别":"关闭预览"}</button>
  {busy&&<p role="status">正在本机识别原件文字，请稍等。</p>}{notice&&<p role="status">{notice}</p>}

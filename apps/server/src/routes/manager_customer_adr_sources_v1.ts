@@ -6,7 +6,14 @@ type OriginalReceipt={originalHash:string;byteLength:number;mediaType:'text/plai
 type PdfReceipt={originalHash:string;byteLength:number;mediaType:'application/pdf';scientificUse:'NOT_GRANTED_BY_INTAKE'};
 type PdfSlot={slotId:string;expected_sha256:string};
 type PdfSourceSelection={selectionId:string;display_name:string};
-type RegisteredPdfReceipt=PdfReceipt&{slotId:string};
+type PdfReviewStatus={candidate_versions:number;pending_count:number;source_faithful_accepted_count:number;source_faithful_rejected_count:number;scientificUse:'NOT_GRANTED_BY_REVIEW_STATUS'};
+type RegisteredPdfReceipt=PdfReceipt&{slotId:string;reviewStatus?:PdfReviewStatus};
+function verifiedReviewStatus(v:unknown){
+ if(v===undefined)return undefined;
+ const x=v as PdfReviewStatus|null;if(!x||typeof x!=='object'||Object.keys(x).length!==5||x.scientificUse!=='NOT_GRANTED_BY_REVIEW_STATUS'||![x.candidate_versions,x.pending_count,x.source_faithful_accepted_count,x.source_faithful_rejected_count].every(n=>Number.isSafeInteger(n)&&n>=0&&n<=64)||x.candidate_versions>32||x.pending_count+x.source_faithful_accepted_count+x.source_faithful_rejected_count>2*x.candidate_versions)return reject(503,'CUSTOMER_SOURCE_RECEIPT_UNCONFIRMED');
+ return {candidate_versions:x.candidate_versions,pending_count:x.pending_count,source_faithful_accepted_count:x.source_faithful_accepted_count,source_faithful_rejected_count:x.source_faithful_rejected_count,scientificUse:x.scientificUse};
+}
+
 type PdfRegistrationConfig={field_id:string;sources:readonly PdfSourceSelection[];
  preflight(input:CustomerAdrAdminScopeV1&{sourceSelection:string}):Promise<unknown>;
  registerOriginal(input:CustomerAdrAdminScopeV1&{sourceSelection:string;readBytes:()=>Buffer}):Promise<RegisteredPdfReceipt>;
@@ -132,8 +139,8 @@ export function registerManagerCustomerAdrSourcesV1(app:FastifyInstance,authorit
    return pdfMetadata({slotId:saved.slotId,expected_sha256:saved.originalHash.slice(7)},saved,bytes);
   }));
   app.get(base+'/pdf-registered-originals',(req,reply)=>run(req,reply,'READ_PDF_ORIGINAL',200,async scope=>{
-   const originals:ReturnType<typeof pdfMetadata>[]=[];
-   for(const source of registration.sources){try{const rows=await registration.listOriginals({...scope,sourceSelection:source.selectionId});if(!Array.isArray(rows)||rows.length>64)return reject(503,'CUSTOMER_SOURCE_RECEIPT_UNCONFIRMED');for(const row of rows){if(!row||!/^private-pdf-[a-f0-9]{64}$/.test(row.slotId)||!/^sha256:[a-f0-9]{64}$/.test(row.originalHash)||originals.some(x=>x.slotId===row.slotId)||originals.length>=64)return reject(503,'CUSTOMER_SOURCE_RECEIPT_UNCONFIRMED');originals.push(pdfMetadata({slotId:row.slotId,expected_sha256:row.originalHash.slice(7)},row));}}catch(e){const [status]=nativeStatus(e);if(status!==403)throw e;}}
+   const originals:(ReturnType<typeof pdfMetadata>&{reviewStatus?:PdfReviewStatus})[]=[];
+   for(const source of registration.sources){try{const rows=await registration.listOriginals({...scope,sourceSelection:source.selectionId});if(!Array.isArray(rows)||rows.length>64)return reject(503,'CUSTOMER_SOURCE_RECEIPT_UNCONFIRMED');for(const row of rows){if(!row||!/^private-pdf-[a-f0-9]{64}$/.test(row.slotId)||!/^sha256:[a-f0-9]{64}$/.test(row.originalHash)||originals.some(x=>x.slotId===row.slotId)||originals.length>=64)return reject(503,'CUSTOMER_SOURCE_RECEIPT_UNCONFIRMED');const reviewStatus=verifiedReviewStatus(row.reviewStatus);originals.push({...pdfMetadata({slotId:row.slotId,expected_sha256:row.originalHash.slice(7)},row),...(reviewStatus?{reviewStatus}:{})});}}catch(e){const [status]=nativeStatus(e);if(status!==403)throw e;}}
    return {field_id:registration.field_id,originals,evidence_class:'TEST_ONLY',scientificUse:'NOT_GRANTED_BY_INTAKE'};
   }));
   app.get(base+'/pdf-registered-draft-admission',(req,reply)=>run(req,reply,'DRAFT_PDF_CLAIMS',200,async()=>({field_id:registration.field_id,evidence_class:'TEST_ONLY',scientificUse:'NOT_GRANTED_BY_DRAFT'})));
