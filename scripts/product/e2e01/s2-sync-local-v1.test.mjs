@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {runIndependentS2ForegroundV1} from './s2-sync-local-v1.mjs';
 
-const ok=(next_due_ms,status='UPDATED')=>({exit_code:0,receipt:{status,result:{next_due_ms}}});
+const ok=(next_due_ms,status='UPDATED')=>({exit_code:0,receipt:{status,result:{next_due_ms},counts:{oauth:status==='NOT_DUE'?0:1,catalog:0,statistics:0,process:0,s3_put:0,s3_get:1}}});
 test('foreground follows producer due time, does not overlap and honors the explicit cycle cap',async()=>{
  let now=1,running=false;const calls=[],receipts=[];
  const result=await runIndependentS2ForegroundV1({untilMs:200000,maxCycles:2},{
@@ -130,4 +130,16 @@ test('actual binding entry emits exact existing policy path, scope and boundary,
   if(oldUrl===undefined)delete process.env.GEOX_E2E01_DATABASE_URL;else process.env.GEOX_E2E01_DATABASE_URL=oldUrl;
   rmSync(root,{recursive:true,force:true});
  }
+});
+
+test('explicit restarted single-field foreground preserves remaining acquisition budget for a verified read-only NOT_DUE probe',async()=>{
+ let now=1,calls=0;const approvals=[];
+ const result=await runIndependentS2ForegroundV1({untilMs:300000,maxCycles:1},{clock:()=>now,sleep:async ms=>{now+=ms;},assertCurrent(){approvals.push(now);},cycle:async()=>++calls===1?ok(120001,'NOT_DUE'):ok(240001,'NO_NEW_SCENES')});
+ assert.equal(calls,2);assert.equal(now,120001);assert.equal(result.cycles,1);assert.equal(result.status,'S2_FOREGROUND_LIMIT_REACHED');assert(approvals.includes(120001));
+ const refused=await runIndependentS2ForegroundV1({untilMs:300000,maxCycles:1},{clock:()=>1,sleep:async()=>assert.fail('unverified counter does not preserve budget'),assertCurrent(){},cycle:async()=>({...ok(120001,'NOT_DUE'),receipt:{...ok(120001,'NOT_DUE').receipt,counts:{oauth:1}}})});assert.equal(refused.cycles,1);
+});
+test('farm scheduler preserves independently approved field budget only for verified read-only due probe',async()=>{
+ let now=1;const calls=new Map();const field=field_id=>({field_id,assertCurrent(){},async cycle(){const n=(calls.get(field_id)??0)+1;calls.set(field_id,n);return n===1?ok(120001,'NOT_DUE'):ok(240001,'NO_NEW_SCENES');}});
+ const result=await runIndependentS2FarmForegroundV1({untilMs:300000,maxCycles:1,fields:[field('a'),field('b')]},{clock:()=>now,sleep:async ms=>{now+=ms;}});
+ assert.equal(result.status,'S2_FARM_FOREGROUND_COMPLETE');assert.deepEqual(result.fields,[{field_id:'a',cycles:1,status:'S2_FOREGROUND_LIMIT_REACHED'},{field_id:'b',cycles:1,status:'S2_FOREGROUND_LIMIT_REACHED'}]);assert.deepEqual([...calls],[['a',2],['b',2]]);
 });

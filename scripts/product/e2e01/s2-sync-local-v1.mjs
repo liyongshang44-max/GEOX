@@ -176,6 +176,10 @@ async function main(receipt,configPath,assertWatchCurrent,fieldId,allowUnrelated
   if(fd!==undefined){try{const owned=ownsLock();closeSync(fd);if(owned)unlinkSync(lockPath);else receipt.cleanup_error='S2_INDEPENDENT_LOCK_IDENTITY_CHANGED';}catch{receipt.cleanup_error='S2_INDEPENDENT_LOCK_CLEANUP_FAILED';}}
  }
 }
+// A successful restart probe reads retained state but is not a new provider
+// cycle. Require explicit zero provider/object-write counters before preserving
+// the remaining bounded foreground budget. This does not grant a new window.
+const readOnlyDueProbe=out=>out?.exit_code===0&&out.receipt?.status==='NOT_DUE'&&['oauth','catalog','statistics','process','s3_put'].every(k=>out.receipt.counts?.[k]===0);
 // Use the producer's persisted due time; never shorten it, retry failed
 // cycles automatically, or extend the original acquisition authorization.
 export async function runIndependentS2ForegroundV1({untilMs,maxCycles},{clock=Date.now,sleep=wait,assertCurrent,cycle,emit=()=>{}}){
@@ -191,7 +195,7 @@ export async function runIndependentS2ForegroundV1({untilMs,maxCycles},{clock=Da
   try{assertCurrent();}catch{return done('HOLD_S2_FOREGROUND_AUTHORITY',2);}
   if(next>=untilMs)return done('S2_FOREGROUND_NEXT_DUE_OUTSIDE_WINDOW',0);
   if(now<next){await sleep(Math.min(next-now,60000));continue;}
-  const out=await cycle();cycles++;
+  const out=await cycle();if(!readOnlyDueProbe(out))cycles++;
   emit(out.receipt);
   if(out.exit_code!==0||!successStatuses.includes(out.receipt?.status))return done('HOLD_S2_FOREGROUND_CYCLE',2);
   next=out.receipt.result?.next_due_ms;
@@ -218,7 +222,7 @@ export async function runIndependentS2FarmForegroundV1({untilMs,maxCycles,fields
   const r=current[0];
   if(now<r.next){await sleep(Math.min(r.next-now,60000));continue;}
   try{
-   const out=await r.field.cycle();r.cycles++;emit(r.field.field_id,out.receipt);
+   const out=await r.field.cycle();if(!readOnlyDueProbe(out))r.cycles++;emit(r.field.field_id,out.receipt);
    if(out.exit_code!==0||!successStatuses.includes(out.receipt?.status)){r.status='HOLD_S2_FOREGROUND_CYCLE';continue;}
    const next=out.receipt.result?.next_due_ms;
    if(!Number.isSafeInteger(next)||next<=now){r.status='HOLD_S2_FOREGROUND_DUE_INVALID';continue;}
