@@ -95,3 +95,23 @@ test('native durable state reopens K04 science through the actual GEOX adapter; 
   fx.revokeSourceProof();await assert.rejects(reader(targetAuthority,program,evidence,null,'CURRENT'),/DYNAMIC_ORIGIN_NOT_CURRENT/);
  }finally{c?.close();fxm.fx.close();}
 });
+
+test('reviewer identity revalidates formal credential and exact independent host mapping; no manager grant or token bypass',async()=>{
+ const {createCustomerAdrReviewerIdentityV1:create}=await import('./customer-adr-native-composition.mjs');
+ const issuer='urn:isolated:verified-identity',tenant={issuer,id:'tenant',version:'1'},member={issuer,id:'review-member',version:'1'};
+ const now=Date.now();
+ const assertion={issuer,subject:'reviewer-subject',principal_kind:'HUMAN',canonical_tenant_ref:tenant,membership_ref:member,membership_status:'ACTIVE',mapping_version:'v1',credential_ref:'a'.repeat(64),valid_until:new Date(now+30_000).toISOString()};
+ const principal={type:'USER',principalId:'reviewer',organizationId:'org',tenantId:'tenant'};
+ const mapping={status:'ACTIVE',issuer,subject:assertion.subject,canonical_tenant_ref:tenant,membership_ref:member,mapping_version:'v1',valid_until:assertion.valid_until,principal};
+ let activeAssertion=assertion,activeMapping=mapping,verified=0,invalidated=0;
+ const identity={kind:'FORMAL_PROVIDER_NEUTRAL_IDENTITY',async verify(token,scope){verified++;assert.deepEqual(scope,tenant);assert.equal(token,'verified-fixture-token');return{};},authorize(){return activeAssertion;},invalidate(){invalidated++;}};
+ const options={identity,issuer,canonicalTenantRef:tenant,organizationId:'org',tenantId:'tenant',managerPrincipalId:'manager',resolvePrincipal:()=>activeMapping,clock:()=>now};
+ assert.throws(()=>create({...options,identity:{}}),/TRUSTED_IDENTITY_REQUIRED/);
+ const resolve=create(options);assert.deepEqual(await resolve('verified-fixture-token'),principal);
+ activeMapping={...mapping,principal:{...principal,principalId:'manager'}};assert.equal(await resolve('verified-fixture-token'),null);
+ activeMapping={...mapping,principal:{...principal,tenantId:'other'}};assert.equal(await resolve('verified-fixture-token'),null);
+ activeMapping={...mapping,membership_ref:{...member,version:'2'}};assert.equal(await resolve('verified-fixture-token'),null);
+ activeMapping={...mapping,valid_until:new Date(now).toISOString()};assert.equal(await resolve('verified-fixture-token'),null);
+ activeMapping=mapping;activeAssertion={...assertion,membership_status:'REVOKED'};assert.equal(await resolve('verified-fixture-token'),null);
+ activeAssertion=assertion;assert.equal(await resolve('unverified'),null);assert.equal(verified,7);assert.equal(invalidated,6);
+});

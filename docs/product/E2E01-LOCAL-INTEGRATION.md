@@ -291,3 +291,31 @@ authorized manager business remains available. Validate source/reviewer
 identities, real source rights and exact current input eligibility once
 in the approved target environment; an authored or public out-of-domain
 PDF test does not establish customer scientific applicability.
+
+The independent reviewer may use that same existing FDW login, without
+a browser bearer token. Only the approved trusted host may assemble
+`createCustomerAdrReviewerIdentityV1` using the existing qualified formal
+identity adapter, the exact same tenant and organization, and the existing
+current reviewer-subject-to-ADR-principal authority. Pass its verifier to
+the native runtime's `listenCustomerPrivatePdfReviewerV1`, not a static
+token map. The native reviewer authorizes the existing independent
+operation, role, source rights and candidate separately. No manager,
+cross-tenant subject, or transport binding may mint that grant.
+
+The local gateway's optional `r2CustomerAdrReviewerGateway` is transport
+only: exactly `{mode:"TEST_ONLY",origin:"http://127.0.0.1:<listener-port>",
+route_approval_ref:"<same admitted PDF route approval>"}`. Do not set it
+unless the approved PDF source edge and the independently authenticated
+same-runtime reviewer listener are already available at that exact
+loopback origin. The trusted host must retain that listener for the
+whole life of the candidate gateway and stop the candidate gateway
+when the reviewer listener closes; do not reuse a stale loopback port.
+Prepare a separate gateway copy with the existing
+script; the only reviewer paths are the existing workbench and four
+JSON operations, through the same OIDC login and CSRF boundary. The
+workbench's login and logout use the original FDW session. The
+production, non-reviewer routes and private source/role authorities are
+unchanged. The disposable exact-gateway live Keycloak integration
+fixture is `scripts/product/e2e01/run-reviewer-oidc-isolated.sh`;
+it requires the separately pinned toolset, original accepted source
+and native ADR checkout and is not a deployment or identity provisioning script.

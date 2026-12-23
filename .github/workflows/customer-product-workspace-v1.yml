@@ -109,10 +109,10 @@ jobs:
           npm install --prefix "$tools/oidc-fixture" --no-audit --no-fund --save-exact openid-client@6.8.1
           # Exact public independent ADR source; no credentials or real customer data.
           git init "$tools/adr"
-          git -C "$tools/adr" fetch --depth 1 https://github.com/liyongshang44-max/agronomy-deployment-runtime.git 1c9d4d785843015dcb42a9727a96639f40783e87
+          git -C "$tools/adr" fetch --depth 1 https://github.com/liyongshang44-max/agronomy-deployment-runtime.git 425a4bc3c84233a5b484a2cf89e4e082d672388c
           git -C "$tools/adr" checkout --detach FETCH_HEAD
-          test "$(git -C "$tools/adr" rev-parse HEAD)" = 1c9d4d785843015dcb42a9727a96639f40783e87
-          test "$(git -C "$tools/adr" rev-parse 'HEAD^{tree}')" = df5f5fef926118a9f584f71b7bda46152d527dc8
+          test "$(git -C "$tools/adr" rev-parse HEAD)" = 425a4bc3c84233a5b484a2cf89e4e082d672388c
+          test "$(git -C "$tools/adr" rev-parse 'HEAD^{tree}')" = 5c1c1ef03d9e74e3843785c3c1d7151f70d22846
           /usr/bin/pdftotext -v
           test -x /usr/bin/flock
           echo "GEOX_ISOLATED_TOOLS=$tools" >> "$GITHUB_ENV"
@@ -140,7 +140,7 @@ jobs:
           assert(log.includes('TEST_ONLY_OPENED_CUSTOMER_NATIVE_KEYCLOAK_FIRST_PASSWORD_CHANGE_GROUP_USERINFO_AND_RELOGIN=PASS'));
           writeFileSync(root+'/result.json',JSON.stringify({status:'PASS',test_only:true,production_hold:true,source_sha:process.env.GITHUB_SHA,
             facts:Number(match[1]),seasons:Number(match[2]),fields:Number(match[3]),polygons:Number(match[4]),native_minio_exact_objects:Number(match[5]),minio_binary_sha256:match[6],
-            adr_checkpoint_restored:true,adr_checkpoint_sha256:adr[1],adr_original_sha256:adr[2],adr_source_sha:'1c9d4d785843015dcb42a9727a96639f40783e87',
+            adr_checkpoint_restored:true,adr_checkpoint_sha256:adr[1],adr_original_sha256:adr[2],adr_source_sha:'425a4bc3c84233a5b484a2cf89e4e082d672388c',
             keycloak:'26.8.2',postgresql:'17.12',minio_source:'RELEASE.2025-09-07T16-13-09Z',synthetic_provider_transport:true,actual_customer_acceptance:false,production_activation:false},null,2)+'\n');
           JS
       - name: Preserve exact isolated recovery proof
