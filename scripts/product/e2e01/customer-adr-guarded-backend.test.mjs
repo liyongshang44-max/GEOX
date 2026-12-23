@@ -54,3 +54,12 @@ test('PDF route is a separate binary port, grant action and receipt media type',
  assert.deepEqual(await adapter.pdfOriginals.readOriginal({...input,grant:{...input.grant,action:'READ_PDF_ORIGINAL'}}),receipt);
  await assert.rejects(adapter.pdfOriginals.uploadOriginal({...input,bytes:'not bytes'}),/SELECTION_DENIED/);
 });
+
+test('PDF draft requires distinct source selection and page, never forwards browser evidence',async()=>{
+ const originalPort={intakeOriginal(){throw Error('WRONG_TEXT_PORT');},readbackOriginal(){throw Error('WRONG_TEXT_PORT');}};
+ const input={slotId:'pdf-slot',page:22,evidenceText:'untrusted',assertCurrent:async()=>{},grant:{action:'DRAFT_PDF_CLAIMS',subject:'manager',organization_id:'org',tenant_id:'tenant'}};
+ const adapter=createCustomerAdrGuardedBackendV1({resolveGrant:async()=>input.grant,originalPort,pdfOriginalPort:originalPort,pdfDraftPort:{async draftClaims(args){assert.deepEqual(Object.keys(args).sort(),['actor','assertCurrent','page','slotId']);assert.equal(args.page,22);assert.equal(await args.assertCurrent(),true);return 'TEST_ONLY';}}});
+ await assert.rejects(adapter.pdfOriginals.draftClaims({...input,grant:{...input.grant,action:'READ_PDF_ORIGINAL'}}),/SELECTION_DENIED/);
+ await assert.rejects(adapter.pdfOriginals.draftClaims({...input,page:81}),/SELECTION_DENIED/);
+ assert.equal(await adapter.pdfOriginals.draftClaims(input),'TEST_ONLY');
+});

@@ -9,6 +9,7 @@ type PdfOriginalsConfig={
  field_id:string;slots:readonly PdfSlot[];
  uploadOriginal(input:CustomerAdrAdminScopeV1&{slotId:string;bytes:Buffer}):Promise<PdfReceipt>;
  readOriginal(input:CustomerAdrAdminScopeV1&{slotId:string}):Promise<PdfReceipt>;
+ draftClaims?(input:CustomerAdrAdminScopeV1&{slotId:string;page:number}):Promise<unknown>;
 };
 export type ManagerCustomerAdrSourcesConfigV1={
  mode:'TEST_ONLY';
@@ -76,7 +77,7 @@ export function registerManagerCustomerAdrSourcesV1(app:FastifyInstance,authorit
  const base='/api/v1/manager/customer-adr-sources';
  const pdf=config.pdfOriginals;
  if(pdf&&(!/^field_customer_[a-f0-9]{32}$/.test(pdf.field_id)||!Array.isArray(pdf.slots)||pdf.slots.length<1||pdf.slots.length>16||new Set(pdf.slots.map(x=>x.slotId)).size!==pdf.slots.length||
-    new Set(pdf.slots.map(x=>x.expected_sha256)).size!==pdf.slots.length||!pdf.slots.every(x=>/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(x.slotId)&&/^[a-f0-9]{64}$/.test(x.expected_sha256))||typeof pdf.uploadOriginal!=='function'||typeof pdf.readOriginal!=='function'))throw Error('CUSTOMER_PDF_SOURCE_COMPOSITION_REQUIRED');
+    new Set(pdf.slots.map(x=>x.expected_sha256)).size!==pdf.slots.length||!pdf.slots.every(x=>/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(x.slotId)&&/^[a-f0-9]{64}$/.test(x.expected_sha256))||typeof pdf.uploadOriginal!=='function'||typeof pdf.readOriginal!=='function'||pdf.draftClaims!==undefined&&typeof pdf.draftClaims!=='function'))throw Error('CUSTOMER_PDF_SOURCE_COMPOSITION_REQUIRED');
 
  async function run<T>(req:FastifyRequest,reply:FastifyReply,action:CustomerAdrAdminActionV1,status:number,operation:(scope:CustomerAdrAdminScopeV1)=>Promise<T>){
   reply.header('cache-control','no-store');
@@ -108,6 +109,28 @@ export function registerManagerCustomerAdrSourcesV1(app:FastifyInstance,authorit
   // body-supplied scope, field, slot creation, source grant or science claim.
   app.get(base+'/pdf-admission',(req,reply)=>run(req,reply,'INTAKE_PDF_ORIGINAL',200,async()=>({
    field_id:pdf.field_id,slots:pdf.slots.map(({slotId,expected_sha256})=>({slotId,expected_sha256})),evidence_class:'TEST_ONLY',scientificUse:'NOT_GRANTED_BY_INTAKE'})));
+  // A returning manager can read independently admitted retained metadata without
+  // selecting or re-uploading an original. No slot or hash from a denied source
+  // is exposed; an unconfirmed storage error is not presented as an empty list.
+  app.get(base+'/pdf-originals',(req,reply)=>run(req,reply,'READ_PDF_ORIGINAL',200,async scope=>{
+   const originals:ReturnType<typeof pdfMetadata>[]=[];
+   for(const slot of pdf.slots){
+    try{originals.push(pdfMetadata(slot,await pdf.readOriginal({...scope,slotId:slot.slotId})));}
+    catch(e){const [status]=nativeStatus(e);if(status!==403&&status!==404)throw e;}
+   }
+   return {field_id:pdf.field_id,originals,evidence_class:'TEST_ONLY' as const,scientificUse:'NOT_GRANTED_BY_INTAKE' as const};
+  }));
+  if(pdf.draftClaims){
+   app.get(base+'/pdf-draft-admission',(req,reply)=>run(req,reply,'DRAFT_PDF_CLAIMS',200,async()=>({
+    field_id:pdf.field_id,slots:pdf.slots.map(({slotId,expected_sha256})=>({slotId,expected_sha256})),evidence_class:'TEST_ONLY',scientificUse:'NOT_GRANTED_BY_INTAKE'})));
+   app.post(base+'/pdf-originals/:slotId/draft-claims',{bodyLimit:1024},(req,reply)=>run(req,reply,'DRAFT_PDF_CLAIMS',200,async scope=>{
+    const slot=slotFor(req),b=req.body as {page?:number}|null;
+    if(!/^application\/json(?:;\s*charset=utf-8)?$/i.test(req.headers['content-type']??'')||!b||typeof b!=='object'||Array.isArray(b)||Object.keys(b).length!==1||typeof b.page!=='number'||!Number.isSafeInteger(b.page)||b.page<1||b.page>80)return reject(400,'CUSTOMER_SOURCE_REQUEST_INVALID');
+    const result=await pdf.draftClaims!({...scope,slotId:slot.slotId,page:b.page}) as {originalHash?:unknown;page?:unknown;targetDisposition?:unknown;reviewState?:unknown;claimCandidateRefs?:unknown;scientificUse?:unknown;productionAuthority?:unknown}|null;
+    if(!result||result.originalHash!=='sha256:'+slot.expected_sha256||result.page!==b.page||result.scientificUse!=='NOT_GRANTED_BY_DRAFT'||result.productionAuthority!==false||!['OUTSIDE_SOURCE_COUNTRY_HINT_NOT_APPLIED','PENDING_INDEPENDENT_REVIEW'].includes(String(result.targetDisposition))||!['NO_SUPPORTED_TEXT_MATCH_REVIEW_REQUIRED','PENDING_INDEPENDENT_REVIEW'].includes(String(result.reviewState))||!Array.isArray(result.claimCandidateRefs)||result.claimCandidateRefs.length>2||(result.reviewState==='PENDING_INDEPENDENT_REVIEW')!==(result.claimCandidateRefs.length>0))return reject(503,'CUSTOMER_SOURCE_RECEIPT_UNCONFIRMED');
+    return {originalHash:result.originalHash,page:b.page,reviewState:result.reviewState,targetDisposition:result.targetDisposition,candidate_count:result.claimCandidateRefs.length,scientificUse:'NOT_GRANTED_BY_DRAFT',evidence_class:'TEST_ONLY'};
+   }));
+  }
   app.get(base+'/pdf-originals/:slotId',(req,reply)=>run(req,reply,'READ_PDF_ORIGINAL',200,async scope=>{
    const slot=slotFor(req);return pdfMetadata(slot,await pdf.readOriginal({...scope,slotId:slot.slotId}));
   }));

@@ -13,7 +13,7 @@ const membership={issuer,id:'membership-test-a',version:'1'};
 const until='2041-04-01T12:00:42.000Z';
 const user='fixture-customer-admin';
 const assertion:VerifiedAssertion={issuer,subject:user,principal_kind:'HUMAN',canonical_tenant_ref:tenant,membership_ref:membership,membership_status:'ACTIVE',mapping_version:'fixture-v1',credential_ref:'a'.repeat(64),valid_until:until};
-let enabled=true,fault=false,allowRead=true,pdfIntake=true,pdfRead=false,pdfFault=false,pdfWrites=0,pdfRetained=false;
+let enabled=true,fault=false,allowRead=true,pdfIntake=true,pdfRead=false,pdfDraft=false,pdfDraftCalls=0,pdfFault=false,pdfWrites=0,pdfRetained=false;
 const authority=createManagerAuthorizerV1({
  identity:{kind:'FORMAL_PROVIDER_NEUTRAL_IDENTITY',async verify(token){
   if(token==='fixture-admin')return assertion;
@@ -25,8 +25,8 @@ const authority=createManagerAuthorizerV1({
  resolveCustomerAdrAdminGrant:resolveGrant,
 });
 async function resolveGrant({assertion:a,action}:{assertion:VerifiedAssertion;action:CustomerAdrAdminGrantV1['action']}):Promise<CustomerAdrAdminGrantV1|null>{
- const pdfAction=action==='INTAKE_PDF_ORIGINAL'||action==='READ_PDF_ORIGINAL';
- if(!enabled||(pdfAction?a.subject!=='fixture-ordinary-manager'||(action==='INTAKE_PDF_ORIGINAL'?!pdfIntake:!pdfRead):(a.subject!==user||action==='READ_ORIGINAL'&&!allowRead)))return null;
+ const pdfAction=action==='INTAKE_PDF_ORIGINAL'||action==='READ_PDF_ORIGINAL'||action==='DRAFT_PDF_CLAIMS';
+ if(!enabled||(pdfAction?a.subject!=='fixture-ordinary-manager'||(action==='INTAKE_PDF_ORIGINAL'?!pdfIntake:action==='READ_PDF_ORIGINAL'?!pdfRead:!pdfDraft):(a.subject!==user||action==='READ_ORIGINAL'&&!allowRead)))return null;
  return {issuer,subject:a.subject,canonical_tenant_ref:tenant,membership_ref:membership,mapping_version:a.mapping_version,source_ref:{issuer,id:pdfAction?'explicit-pdf-source-role':'explicit-org-admin',version:'1'},organization_id:'organization-test-a',tenant_id:'tenant-test-a',status:'ACTIVE',checked_at:new Date(clock()).toISOString(),valid_until:until,action};
 }
 const original=JSON.stringify({schema:'GEOX_SOWING_PARAMETER_ROW_V1',source:'ISOLATED-FIXTURE'});
@@ -69,6 +69,10 @@ registerManagerCustomerAdrSourcesV1(app,authority,{mode:'TEST_ONLY',resolveGrant
   assert.equal(grant.action,'READ_PDF_ORIGINAL');await assertCurrent();
   if(!pdfRetained||slotId!=='isolated-pdf-slot')throw Object.assign(Error(),{code:'PRIVATE_ORIGINAL_NOT_RETAINED'});
   return pdfReceipt;
+ },async draftClaims({assertCurrent,grant,slotId,page}){
+  assert.equal(grant.action,'DRAFT_PDF_CLAIMS');assert.equal(slotId,'isolated-pdf-slot');await assertCurrent();
+  if(!pdfRetained)throw Object.assign(Error(),{code:'PRIVATE_ORIGINAL_NOT_RETAINED'});
+  pdfDraftCalls++;return {originalHash:pdfReceipt.originalHash,page,reviewState:'PENDING_INDEPENDENT_REVIEW',targetDisposition:'OUTSIDE_SOURCE_COUNTRY_HINT_NOT_APPLIED',claimCandidateRefs:[{opaque:'not returned'}],scientificUse:'NOT_GRANTED_BY_DRAFT',productionAuthority:false};
  }}});
 
 const parent='/api/v1/manager/customer-adr-sources';
@@ -113,8 +117,20 @@ try{
  assert.equal(pdfWrites,0);assert.equal(pdfRetained,false);pdfFault=false;pdfIntake=true;
  const savedPdf=await app.inject({method:'POST',url:pdfPath,headers:pdfHeaders,payload:pdfPayload});
  assert.equal(savedPdf.statusCode,201);assert.equal(savedPdf.json().mediaType,'application/pdf');assert.equal(savedPdf.json().scientificUse,'NOT_GRANTED_BY_INTAKE');assert.equal(pdfWrites,1);
- assert.equal((await app.inject({url:pdfPath,headers:manager})).statusCode,403);pdfRead=true;pdfIntake=false;
+ assert.equal((await app.inject({url:pdfPath,headers:manager})).statusCode,403);
+ assert.equal((await app.inject({url:parent+'/pdf-originals',headers:manager})).statusCode,403);
+ assert.equal((await app.inject({url:parent+'/pdf-draft-admission',headers:manager})).statusCode,403);
+ assert.equal((await app.inject({method:'POST',url:pdfPath+'/draft-claims',headers:pdfHeaders,payload:{page:22}})).statusCode,403);
+ pdfRead=true;pdfIntake=false;
  assert.deepEqual((await app.inject({url:pdfPath,headers:manager})).json(),savedPdf.json());
+ const listed=await app.inject({url:parent+'/pdf-originals',headers:manager});assert.equal(listed.statusCode,200);assert.deepEqual(listed.json().originals,[savedPdf.json()]);
+ pdfDraft=true;
+ assert.equal((await app.inject({url:parent+'/pdf-draft-admission',headers:manager})).statusCode,200);
+ for(const invalid of [{page:0},{page:81},{page:1.5},{page:22,evidenceText:'client invented'}])assert.equal((await app.inject({method:'POST',url:pdfPath+'/draft-claims',headers:pdfHeaders,payload:invalid})).statusCode,400);
+ const drafted=await app.inject({method:'POST',url:pdfPath+'/draft-claims',headers:pdfHeaders,payload:{page:22}});assert.equal(drafted.statusCode,200);assert.equal(drafted.json().candidate_count,1);assert.equal(drafted.json().scientificUse,'NOT_GRANTED_BY_DRAFT');assert.equal(drafted.json().claimCandidateRefs,undefined);assert.equal(pdfDraftCalls,1);
+ pdfDraft=false;pdfRead=false;
+ assert.equal((await app.inject({url:parent+'/pdf-originals',headers:manager})).statusCode,403);assert.equal((await app.inject({method:'POST',url:pdfPath+'/draft-claims',headers:pdfHeaders,payload:{page:22}})).statusCode,403);assert.equal(pdfDraftCalls,1);
+
  assert.equal((await app.inject({method:'POST',url:pdfPath,headers:pdfHeaders,payload:pdfPayload})).statusCode,403);
  assert.equal((await app.inject({url:pdfPath,headers:{authorization:'Bearer fixture-other-tenant'}})).statusCode,403);
  assert.equal(pdfWrites,1);assert.equal(writes,1);

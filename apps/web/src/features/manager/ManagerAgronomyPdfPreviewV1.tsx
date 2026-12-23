@@ -27,17 +27,34 @@ const errors:Record<string,string>={
 };
 export default function ManagerAgronomyPdfPreviewV1({targetCountry,field,transport}:{targetCountry:string|null;field:string;transport:Transport}){
  const [open,setOpen]=React.useState(false),[busy,setBusy]=React.useState(false),[notice,setNotice]=React.useState(''),[preview,setPreview]=React.useState<Preview|null>(null),[page,setPage]=React.useState<number|null>(null);
- const pending=React.useRef<AbortController|null>(null),saving=React.useRef<AbortController|null>(null);
+ const pending=React.useRef<AbortController|null>(null),saving=React.useRef<AbortController|null>(null),listing=React.useRef<AbortController|null>(null);
+ const [retained,setRetained]=React.useState<PdfReceipt[]|null>(null),[listNotice,setListNotice]=React.useState(''),[listBusy,setListBusy]=React.useState(false);
+ function clearList(){listing.current?.abort();listing.current=null;setRetained(null);setListNotice('');setListBusy(false);}
+ async function listRetained(){
+  clearList();const job=new AbortController();listing.current=job;setListBusy(true);
+  try{
+   const response=await transport(api+'/pdf-originals',{method:'GET',cache:'no-store',signal:job.signal});
+   if(job.signal.aborted||listing.current!==job)return;
+   if(!response.ok){setListNotice(response.status===403||response.status===404?'当前无可读取的农技原件入口或授权。':'暂不能确认已保存原件。');return;}
+   const v=await response.json();
+   if(v?.field_id!==field||v.evidence_class!=='TEST_ONLY'||v.scientificUse!=='NOT_GRANTED_BY_INTAKE'||!Array.isArray(v.originals)||v.originals.length>16||!v.originals.every((x:PdfReceipt)=>x&&typeof x.originalHash==='string'&&/^sha256:[a-f0-9]{64}$/.test(x.originalHash)&&typeof x.slotId==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(x.slotId)&&Number.isSafeInteger(x.byteLength)&&x.byteLength>=8&&x.byteLength<=2*1024*1024&&validReceipt(x,{slotId:x.slotId,expected_sha256:x.originalHash.slice(7)},x.byteLength)))throw Error('PDF_LIST_INVALID');
+   if(job.signal.aborted||listing.current!==job)return;
+   setRetained(v.originals);setListNotice(v.originals.length?'已读取当前授权内的原件元数据。':'当前授权范围内没有可读取的已保存原件。');
+  }catch{if(!job.signal.aborted&&listing.current===job)setListNotice('暂不能确认已保存原件。');}
+  finally{if(listing.current===job){listing.current=null;setListBusy(false);}}
+ }
+
+ const [draftSlot,setDraftSlot]=React.useState<PdfSlot|null>(null),[draftNotice,setDraftNotice]=React.useState('');
  const [slot,setSlot]=React.useState<PdfSlot|null>(null),[receipt,setReceipt]=React.useState<PdfReceipt|null>(null),[saveBusy,setSaveBusy]=React.useState(false),[saveNotice,setSaveNotice]=React.useState('');
- async function admission(hash:string,signal:AbortSignal){
-  const r=await transport(api+'/pdf-admission',{method:'GET',cache:'no-store',signal});
+ async function admission(hash:string,signal:AbortSignal,draft=false){
+  const r=await transport(api+(draft?'/pdf-draft-admission':'/pdf-admission'),{method:'GET',cache:'no-store',signal});
   return r.ok?admittedSlot(await r.json(),field,hash):null;
  }
- function resetStorage(){saving.current?.abort();saving.current=null;setSlot(null);setReceipt(null);setSaveBusy(false);setSaveNotice('');}
+ function resetStorage(){saving.current?.abort();saving.current=null;setSlot(null);setDraftSlot(null);setDraftNotice('');setReceipt(null);setSaveBusy(false);setSaveNotice('');}
 
- React.useEffect(()=>()=>{pending.current?.abort();saving.current?.abort();},[]);
- React.useEffect(()=>{pending.current?.abort();pending.current=null;setBusy(false);setPreview(null);setPage(null);setNotice('');resetStorage();},[targetCountry]);
- function clear(){resetStorage();pending.current?.abort();pending.current=null;setPreview(null);setPage(null);setBusy(false);setNotice('');setOpen(false);}
+ React.useEffect(()=>()=>{pending.current?.abort();saving.current?.abort();listing.current?.abort();},[]);
+ React.useEffect(()=>{pending.current?.abort();pending.current=null;setBusy(false);setPreview(null);setPage(null);setNotice('');resetStorage();clearList();},[targetCountry,field]);
+ function clear(){resetStorage();clearList();pending.current?.abort();pending.current=null;setPreview(null);setPage(null);setBusy(false);setNotice('');setOpen(false);}
  async function select(file:File|null){
   resetStorage();pending.current?.abort();setPreview(null);setPage(null);setNotice('');if(!file){setBusy(false);return;}
   const job=new AbortController();pending.current=job;setBusy(true);
@@ -51,7 +68,7 @@ export default function ManagerAgronomyPdfPreviewV1({targetCountry,field,transpo
    setPreview({name:file.name,file,pages,review,sourceHint:hint?.label??null});
    // The ordinary local preview does not require or imply the separately
    // authorized exact PDF intake route. Absent/denied admission leaves it off.
-   try{const eligible=await admission(sourceSha256,job.signal);if(pending.current===job&&!job.signal.aborted)setSlot(eligible);}catch{}
+   try{const [eligible,draft]=await Promise.all([admission(sourceSha256,job.signal),admission(sourceSha256,job.signal,true)]);if(pending.current===job&&!job.signal.aborted){setSlot(eligible);setDraftSlot(draft);}}catch{}
   }catch(e){if(pending.current===job&&!job.signal.aborted){const code=e instanceof Error?e.message:'';setNotice(errors[code]??"无法可靠读取此 PDF（可能为扫描件、加密或复杂格式）。请核对原件，不产生农艺参数或改变计划。");}}
   finally{if(pending.current===job){pending.current=null;setBusy(false);}}
  }
@@ -79,8 +96,25 @@ export default function ManagerAgronomyPdfPreviewV1({targetCountry,field,transpo
   }catch{if(!job.signal.aborted&&saving.current===job)setSaveNotice('无法确认原件状态，请先读回元数据，不自动重试。');}
   finally{if(saving.current===job){saving.current=null;setSaveBusy(false);}}
  }
+ async function draftPage(page:number){
+  if(!preview||!draftSlot||!receipt||receipt.slotId!==draftSlot.slotId||saving.current)return;
+  const expected=draftSlot,job=new AbortController();saving.current=job;setSaveBusy(true);setDraftNotice('');
+  try{
+   const live=await admission(preview.review.source_sha256,job.signal,true);
+   if(!live||live.slotId!==expected.slotId){setDraftSlot(null);setDraftNotice('当前无独立科学资料提取授权。');return;}
+   const response=await transport(api+'/pdf-originals/'+encodeURIComponent(expected.slotId)+'/draft-claims',{method:'POST',cache:'no-store',signal:job.signal,headers:{'content-type':'application/json'},body:JSON.stringify({page})});
+   if(job.signal.aborted||saving.current!==job)return;
+   if(!response.ok){setDraftNotice(response.status===403?'当前无独立科学资料提取授权。':'未能确认该页候选；原件仍保留，未改变生产计划。');return;}
+   const v=await response.json();
+   if(v?.originalHash!=='sha256:'+expected.expected_sha256||v.page!==page||v.evidence_class!=='TEST_ONLY'||v.scientificUse!=='NOT_GRANTED_BY_DRAFT'||!Number.isSafeInteger(v.candidate_count)||v.candidate_count<0||v.candidate_count>2||!['PENDING_INDEPENDENT_REVIEW','NO_SUPPORTED_TEXT_MATCH_REVIEW_REQUIRED'].includes(v.reviewState)||!['PENDING_INDEPENDENT_REVIEW','OUTSIDE_SOURCE_COUNTRY_HINT_NOT_APPLIED'].includes(v.targetDisposition))throw Error('PDF_DRAFT_RECEIPT_MISMATCH');
+   if(job.signal.aborted||saving.current!==job)return;
+   setDraftNotice(v.candidate_count?`原件第 ${page} 页已生成 ${v.candidate_count} 条待独立审核候选。${v.targetDisposition==='OUTSIDE_SOURCE_COUNTRY_HINT_NOT_APPLIED'?'地区线索不匹配，不用于本计划。':''}未取得科学使用资格。`:'该页未可靠生成受支持候选，原件仍保留。');
+  }catch{if(!job.signal.aborted&&saving.current===job)setDraftNotice('未能确认该页候选；请核对原件，未自动重试。');}
+  finally{if(saving.current===job){saving.current=null;setSaveBusy(false);}}
+ }
  return <section aria-label="农技资料识别预览"><p>从当前计划添加农技资料，先识别文字和原件页码。预览仅在浏览器内处理你选择的文件，不上传、不保存、更不自动采用。只有另行获准接收的精确原件才可以保存待审。</p>
  {!open?<button type="button" className="customerButton" onClick={()=>setOpen(true)}>添加农技资料（PDF 预览）</button>:<>
+ <section aria-label="已保存农技资料"><button type="button" className="customerButton" disabled={listBusy} onClick={()=>void listRetained()}>查看已保存农技资料</button>{listNotice&&<p role="status">{listNotice}</p>}{retained?.map((item,index)=><p key={item.slotId}>PDF 原件 {index+1} · {item.byteLength} 字节 · 未取得科学使用资格</p>)}</section>
  <label>选择农技资料 PDF <input type="file" accept="application/pdf,.pdf" aria-label="选择农技资料 PDF" disabled={saveBusy} onChange={e=>void select(e.currentTarget.files?.[0]??null)}/></label>{' '}
  <button type="button" className="customerButton" disabled={saveBusy} onClick={clear}>{busy?"取消识别":"关闭预览"}</button>
  {busy&&<p role="status">正在本机识别原件文字，请稍等。</p>}{notice&&<p role="status">{notice}</p>}
@@ -91,6 +125,7 @@ export default function ManagerAgronomyPdfPreviewV1({targetCountry,field,transpo
  {preview.review.findings.map((f,i)=><article key={i} className="r2Notice"><strong>{names[f.kind]}：{f.min}–{f.max} {f.unit}</strong><p>原件第 {f.locator.page} 页 · {f.locator.excerpt}</p><button type="button" className="customerButton" onClick={()=>setPage(f.locator.page)}>核对第 {f.locator.page} 页文字</button></article>)}
  {page!==null&&<section aria-label="原件页文字"><h4>原件第 {page} 页 · 提取文字（不是版式截图）</h4><p style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere",maxHeight:300,overflow:"auto"}}>{preview.pages.find(p=>p.page===page)?.text}</p><button type="button" className="customerButton" onClick={()=>setPage(null)}>关闭原文核对</button></section>}
  {slot&&<section aria-label="已获准原件接收"><p>当前接收入口匹配该精确原件；保存时仍会复核来源及留存授权，不批准科学使用。</p><button type="button" className="customerButton" disabled={saveBusy||!!receipt} onClick={()=>void storeOrRead(true)}>保存 PDF 原件待审核</button><button type="button" className="customerButton" disabled={saveBusy} onClick={()=>void storeOrRead(false)}>读回原件元数据</button><p role="status">{saveNotice}</p>{receipt&&<p>原件字节数 {receipt.byteLength}；待独立审核。</p>}</section>}
+ {draftSlot&&receipt&&receipt.slotId===draftSlot.slotId&&<section aria-label="生成独立审核候选">{[...new Set(preview.review.findings.map(f=>f.locator.page))].map(p=><button key={p} type="button" className="customerButton" disabled={saveBusy} onClick={()=>void draftPage(p)}>生成第 {p} 页待审核候选</button>)}<p role="status">{draftNotice}</p></section>}
  <p>待独立审核及适用性确认；原计划、资源、工作日期保持原样。不提供未经科学审核的采用按钮。</p>
  </div>}</>}
  </section>;

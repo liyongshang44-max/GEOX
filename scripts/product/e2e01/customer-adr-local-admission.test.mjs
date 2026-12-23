@@ -114,6 +114,8 @@ test('PDF source edge is explicit, separately pinned and never reuses a structur
  const pdfConfig={...config,r2CustomerAdrSourceGateway:{...binding,pdf_slots:[pdfSlot]}};
  const edge=customerAdrLocalGatewayBinding(pdfConfig,profile,policy,clock);
  assert.equal(customerAdrSourceGatewayRoute('GET',base+'/pdf-admission',edge,clock),true);
+ assert.equal(customerAdrSourceGatewayRoute('GET',base+'/pdf-originals',edge,clock),true);
+ assert.equal(customerAdrSourceGatewayRoute('POST',path+'/draft-claims',edge,clock),false);
  assert.equal(customerAdrSourceGatewayRoute('POST',path,edge,clock),true);
  assert.equal(customerAdrSourceGatewayRoute('GET',path+'?x=1',edge,clock),false);
  assert.equal(customerAdrSourceGatewayRoute('POST',base+'/pdf-originals/approved-slot',edge,clock),false);
@@ -133,6 +135,17 @@ test('PDF source edge is explicit, separately pinned and never reuses a structur
  await assert.rejects(admitted.pdfOriginals.uploadOriginal({grant,slotId:pdfSlot.slotId,assertCurrent:async()=>{active=false;}}),/SELECTION_DENIED/);
  assert.equal(writes,0);active=true;
  assert.equal(await admitted.pdfOriginals.uploadOriginal({grant,slotId:pdfSlot.slotId,assertCurrent:async()=>{}}),'TEST_ONLY');assert.equal(writes,1);
+ const draftEdge=customerAdrLocalGatewayBinding({...pdfConfig,r2CustomerAdrSourceGateway:{...edge,pdf_draft_enabled:true}},profile,policy,clock);
+ assert.equal(customerAdrSourceGatewayRoute('GET',base+'/pdf-draft-admission',draftEdge,clock),true);
+ assert.equal(customerAdrSourceGatewayRoute('POST',path+'/draft-claims',draftEdge,clock),true);
+ assert.equal(customerAdrSourceGatewayRoute('POST',path+'/draft-claims?x=1',draftEdge,clock),false);
+ assert.equal(customerAdrSourceGatewayRoute('POST',base+'/pdf-originals/approved-slot/draft-claims',draftEdge,clock),false);
+ assert.equal(customerAdrSourceGatewayRoute('POST',path+'/draft-claims',draftEdge,()=>Date.parse(until)),false);
+ assert.throws(()=>composeCustomerAdrLocalAdmission({binding:draftEdge,profile,clock,readCurrentBinding:()=>draftEdge,backend:{...backend,pdfOriginals:{async uploadOriginal(){},async readOriginal(){}}}}),/PDF_DRAFT_NATIVE_BACKEND_REQUIRED/);
+ const draftAdmitted=composeCustomerAdrLocalAdmission({binding:draftEdge,profile,clock,readCurrentBinding:()=>draftEdge,backend:{...backend,pdfOriginals:{async uploadOriginal(){},async readOriginal(){},async draftClaims(args){await args.assertCurrent();return args.page;}}}});
+ await assert.rejects(draftAdmitted.pdfOriginals.draftClaims({grant,slotId:pdfSlot.slotId,page:1,assertCurrent:async()=>{}}),/SELECTION_DENIED/);
+ assert.equal(await draftAdmitted.pdfOriginals.draftClaims({grant:{...grant,action:'DRAFT_PDF_CLAIMS'},slotId:pdfSlot.slotId,page:1,assertCurrent:async()=>{}}),1);
+
 });
 
 test('only the explicitly admitted PDF POST gets the bounded larger gateway envelope',()=>{
@@ -142,6 +155,6 @@ test('only the explicitly admitted PDF POST gets the bounded larger gateway enve
  const legacy=deriveGateway(source,{},cwd,true,false,profile.field_id,null,false,binding);
  assert.ok(legacy.includes("bytes>200_000"));
  const pdf=deriveGateway(source,{},cwd,true,false,profile.field_id,null,false,edge);
- assert.ok(pdf.includes("isManager&&method==='POST'&&path.startsWith('/api/v1/manager/customer-adr-sources/pdf-originals/')&&customerAdrSourceGatewayRoute(method,req.url,customerAdrEdge)?2797228:200_000"));
+ assert.ok(pdf.includes("isManager&&method==='POST'&&path.startsWith('/api/v1/manager/customer-adr-sources/pdf-originals/')&&!path.endsWith('/draft-claims')&&customerAdrSourceGatewayRoute(method,req.url,customerAdrEdge)?2797228:200_000"));
  assert.ok(pdf.includes("req.headers.origin!==gatewayBase"));
 });

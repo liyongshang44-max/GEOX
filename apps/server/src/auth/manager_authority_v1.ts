@@ -11,7 +11,7 @@ export type FormalIdentityPortV1 = {
  invalidate(context:unknown):void;
 };
 
-export type CustomerAdrAdminActionV1 = 'INTAKE_ORIGINAL'|'READ_ORIGINAL'|'INTAKE_PDF_ORIGINAL'|'READ_PDF_ORIGINAL';
+export type CustomerAdrAdminActionV1 = 'INTAKE_ORIGINAL'|'READ_ORIGINAL'|'INTAKE_PDF_ORIGINAL'|'READ_PDF_ORIGINAL'|'DRAFT_PDF_CLAIMS';
 export type CustomerAdrAdminGrantV1 = {
  status:'ACTIVE';issuer:string;subject:string;canonical_tenant_ref:ExternalRefV1;membership_ref:ExternalRefV1;
  mapping_version:string;source_ref:ExternalRefV1;organization_id:string;tenant_id:string;
@@ -217,7 +217,7 @@ export function createManagerAuthorizerV1(config:{
  }
  return Object.freeze({
   ...(config.resolveCustomerAdrAdminGrant?{async withCustomerAdrAdmin<T>(credential:string,action:CustomerAdrAdminActionV1,run:(scope:CustomerAdrAdminScopeV1)=>Promise<T>){
-   if(!(['INTAKE_ORIGINAL','READ_ORIGINAL','INTAKE_PDF_ORIGINAL','READ_PDF_ORIGINAL'] as const).includes(action))throw denied();
+   if(!(['INTAKE_ORIGINAL','READ_ORIGINAL','INTAKE_PDF_ORIGINAL','READ_PDF_ORIGINAL','DRAFT_PDF_CLAIMS'] as const).includes(action))throw denied();
    return withAssertion(credential,false,async(a,refresh)=>{
     const load=async()=>{
      let g:CustomerAdrAdminGrantV1|null;

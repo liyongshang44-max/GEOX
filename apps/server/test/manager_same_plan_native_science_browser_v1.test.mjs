@@ -70,10 +70,10 @@ test(continuous?'R2 same original plan: science, receipt and annual accounting':
  const profile=customerWorkspaceProfile(owner,subject),A=profile.field_id;
  // Exact independent ADR durable source for an explicitly opted-in isolated run.
  // No external PDF in repo; normal CI still proves preview without intake.
- let pdfNative=null,pdfBinding=null,pdfAdmitted=false,pdfReadActive=false,pdfComposition;
+ let pdfNative=null,pdfBinding=null,pdfAdmitted=false,pdfIntakeActive=true,pdfReadActive=false,pdfDraftActive=true,pdfComposition;
  const nativePath=process.env.GEOX_TEST_ADR_NATIVE_PDF_SOURCE;
  if(nativePath&&!continuous){
-  const expected='afa971fe60a100bb81b58b99c823c3d590f92b52';
+  const expected='91a399d4f81013fc67ad02c332fb8ff8d479ed9c';
   assert.equal(execFileSync('git',['rev-parse','HEAD'],{cwd:nativePath,encoding:'utf8'}).trim(),expected);
   assert.equal(execFileSync('git',['status','--porcelain','--untracked-files=no'],{cwd:nativePath,encoding:'utf8'}).trim(),'');
   const {createDurableCustomerPdfFixtureV1}=await import(pathToFileURL(join(nativePath,'acceptance/source-materialization/customer-private-pdf-durable.fixture.mjs')).href);
@@ -81,18 +81,18 @@ test(continuous?'R2 same original plan: science, receipt and annual accounting':
   const original=actualPath?await readFile(actualPath):makeSowingPreviewPdf().buffer;
   const expectedHash=hash(original);if(actualPath)assert.equal(expectedHash,'5e9e64e89b304bd2a6311f148172352652870e1d860febcbf8b656606f1ee512');
   const slotId='isolated-guarded-pdf-slot',actor={type:'USER',principalId:subject,organizationId:profile.organizationRef.id,tenantId:profile.scope.tenant_id};
-  pdfNative=createDurableCustomerPdfFixtureV1({original,real:!!actualPath,actor,slotId,fieldId:A});
+  pdfNative=createDurableCustomerPdfFixtureV1({original,real:!!actualPath,actor,slotId,fieldId:A,targetCountry:'NL'});
   t.after(()=>pdfNative.close());
-  const localOptIn={r2DecisionWorkbench:'TEST_ONLY',customerWorkspace:'TEST_ONLY',writeAdmitted:true,subject,r2CustomerAdrSourceGateway:{mode:'TEST_ONLY',field_id:A,route_approval_ref:'isolated-pdf-route',valid_until:expires,slots:[],pdf_slots:[{slotId,expected_sha256:expectedHash}]}};
+  const localOptIn={r2DecisionWorkbench:'TEST_ONLY',customerWorkspace:'TEST_ONLY',writeAdmitted:true,subject,r2CustomerAdrSourceGateway:{mode:'TEST_ONLY',field_id:A,route_approval_ref:'isolated-pdf-route',valid_until:expires,slots:[],pdf_slots:[{slotId,expected_sha256:expectedHash}],pdf_draft_enabled:true}};
   const readBinding=()=>customerAdrLocalGatewayBinding(localOptIn,profile,owner,Date.now);
   pdfBinding=readBinding();pdfAdmitted=true;
   pdfComposition=composeCustomerAdrLocalAdmission({binding:pdfBinding,profile,readCurrentBinding:readBinding,
     backend:createCustomerAdrGuardedBackendV1({resolveGrant:async({assertion:a,action})=>{
-      if(!pdfAdmitted||a.subject!==subject||!(action==='INTAKE_PDF_ORIGINAL'||action==='READ_PDF_ORIGINAL'&&pdfReadActive))return null;
+      if(!pdfAdmitted||a.subject!==subject||!(action==='INTAKE_PDF_ORIGINAL'&&pdfIntakeActive||action==='READ_PDF_ORIGINAL'&&pdfReadActive||action==='DRAFT_PDF_CLAIMS'&&pdfDraftActive))return null;
       const checked_at=new Date().toISOString();
       return {status:'ACTIVE',issuer,subject,canonical_tenant_ref:profile.tenantRef,membership_ref:profile.membershipRef,
        mapping_version:a.mapping_version,source_ref:{issuer,id:'isolated-explicit-pdf-operation-'+action,version:'1'},organization_id:actor.organizationId,tenant_id:actor.tenantId,checked_at,valid_until:new Date(Math.min(Date.parse(expires),Date.parse(checked_at)+15000)).toISOString(),action};
-    },originalPort:{intakeOriginal(){throw Error('WRONG_TEXT_PORT');},readbackOriginal(){throw Error('WRONG_TEXT_PORT');}},pdfOriginalPort:pdfNative.guardedPort})});
+    },originalPort:{intakeOriginal(){throw Error('WRONG_TEXT_PORT');},readbackOriginal(){throw Error('WRONG_TEXT_PORT');}},pdfOriginalPort:pdfNative.guardedPort,pdfDraftPort:pdfNative.draftPort})});
  }
 
  const d=customerWorkspaceDirectory(()=>owner,profile,async f=>(await query('SELECT field_id FROM public.field_index_v1 WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id=$4',
@@ -238,16 +238,41 @@ test(continuous?'R2 same original plan: science, receipt and annual accounting':
      assert.equal(pdfNative.state.counts().records.SourceArtifact,1);
      assert.deepEqual(writes,["POST "+address+'/api/v1/manager/customer-adr-sources/pdf-originals/isolated-guarded-pdf-slot']);
      pdfNative.reopen();pdfReadActive=true;
+     const draft=preview.getByRole('button',{name:'生成第 '+proofPage+' 页待审核候选',exact:true});
+     await expect(draft).toBeVisible();
+     await draft.click();await expect(preview.getByText('当前无独立科学资料提取授权。',{exact:true})).toBeVisible();
+     assert.equal(pdfNative.state.counts().records.ClaimCandidate??0,0);
+     pdfNative.grantPdfExtraction();await draft.click();
+     await expect(preview.getByText(new RegExp('原件第 '+proofPage+' 页已生成 2 条待独立审核候选'))).toBeVisible();
+     assert.equal(pdfNative.state.counts().records.ClaimCandidate,2);
+     assert.equal(pdfNative.state.counts().records.QualifiedKnowledge??0,0);
+     pdfNative.reopen();await draft.click();await expect(preview.getByText(new RegExp('原件第 '+proofPage+' 页已生成 2 条待独立审核候选'))).toBeVisible();
+     assert.equal(pdfNative.state.counts().records.ClaimCandidate,2);
+     pdfNative.revokePdfExtraction();await draft.click();await expect(preview.getByText('当前无独立科学资料提取授权。',{exact:true})).toBeVisible();
+     assert.equal(pdfNative.state.counts().records.ClaimCandidate,2);
+     console.log('PASS SAME_PLAN_NATIVE_PDF_K02_PAGE_PROPOSAL_ONLY_INDEPENDENT_EXTRACTION_RIGHTS_TEST_ONLY');
+
      await preview.getByRole("button",{name:"读回原件元数据",exact:true}).click();
      await expect(preview.getByText("已读回精确原件元数据，未取得科学使用资格。",{exact:true})).toBeVisible();
+     pdfIntakeActive=false;
+     const listButton=preview.getByRole('button',{name:'查看已保存农技资料',exact:true});await listButton.click();
+     await expect(preview.getByText(/PDF 原件 1 · \d+ 字节 · 未取得科学使用资格/)).toBeVisible();
      pdfReadActive=false;pdfNative.setReadAdmitted(false);
+     await listButton.click();await expect(preview.getByText('当前无可读取的农技原件入口或授权。',{exact:true})).toBeVisible();
+     await expect(preview.getByText(/PDF 原件 1 · \d+ 字节/)).toHaveCount(0);
+
      await preview.getByRole("button",{name:"读回原件元数据",exact:true}).click();
      await expect(preview.getByText("当前无此原件接收或读取授权。",{exact:true})).toBeVisible();
      assert.equal(pdfNative.state.counts().objects,1);
      await expect(preview.getByRole("button",{name:/采用/})).toHaveCount(0);
      console.log("PASS SAME_PLAN_NATIVE_PDF_PRIVATE_INTAKE_REOPEN_REVOKE_NO_SCIENTIFIC_AUTHORITY_TEST_ONLY"+(realPath?"_ACIAR":"_AUTHORED_FIXTURE"));
      writes.length=0;
-    }else await expect(preview.getByRole("button",{name:/保存|入库/})).toHaveCount(0);
+    }else {
+     await expect(preview.getByRole('button',{name:'保存 PDF 原件待审核',exact:true})).toHaveCount(0);
+     await expect(preview.getByRole('button',{name:/生成.*待审核候选/})).toHaveCount(0);
+     await preview.getByRole('button',{name:'查看已保存农技资料',exact:true}).click();
+     await expect(preview.getByText('当前无可读取的农技原件入口或授权。',{exact:true})).toBeVisible();
+    }
     await original.getByRole("button",{name:"关闭原文核对",exact:true}).click();
     await preview.getByRole("button",{name:"关闭预览",exact:true}).click();
     await expect(page.getByLabel('已有经营计划')).toHaveValue(p.payload.program_id);
