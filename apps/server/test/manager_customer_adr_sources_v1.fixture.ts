@@ -13,7 +13,7 @@ const membership={issuer,id:'membership-test-a',version:'1'};
 const until='2041-04-01T12:00:42.000Z';
 const user='fixture-customer-admin';
 const assertion:VerifiedAssertion={issuer,subject:user,principal_kind:'HUMAN',canonical_tenant_ref:tenant,membership_ref:membership,membership_status:'ACTIVE',mapping_version:'fixture-v1',credential_ref:'a'.repeat(64),valid_until:until};
-let enabled=true,fault=false,allowRead=true;
+let enabled=true,fault=false,allowRead=true,pdfIntake=true,pdfRead=false,pdfFault=false,pdfWrites=0,pdfRetained=false;
 const authority=createManagerAuthorizerV1({
  identity:{kind:'FORMAL_PROVIDER_NEUTRAL_IDENTITY',async verify(token){
   if(token==='fixture-admin')return assertion;
@@ -25,12 +25,15 @@ const authority=createManagerAuthorizerV1({
  resolveCustomerAdrAdminGrant:resolveGrant,
 });
 async function resolveGrant({assertion:a,action}:{assertion:VerifiedAssertion;action:CustomerAdrAdminGrantV1['action']}):Promise<CustomerAdrAdminGrantV1|null>{
- if(!enabled||a.subject!==user||action==='READ_ORIGINAL'&&!allowRead)return null;
- return {issuer,subject:a.subject,canonical_tenant_ref:tenant,membership_ref:membership,mapping_version:a.mapping_version,source_ref:{issuer,id:'explicit-org-admin',version:'1'},organization_id:'organization-test-a',tenant_id:'tenant-test-a',status:'ACTIVE',checked_at:new Date(clock()).toISOString(),valid_until:until,action};
+ const pdfAction=action==='INTAKE_PDF_ORIGINAL'||action==='READ_PDF_ORIGINAL';
+ if(!enabled||(pdfAction?a.subject!=='fixture-ordinary-manager'||(action==='INTAKE_PDF_ORIGINAL'?!pdfIntake:!pdfRead):(a.subject!==user||action==='READ_ORIGINAL'&&!allowRead)))return null;
+ return {issuer,subject:a.subject,canonical_tenant_ref:tenant,membership_ref:membership,mapping_version:a.mapping_version,source_ref:{issuer,id:pdfAction?'explicit-pdf-source-role':'explicit-org-admin',version:'1'},organization_id:'organization-test-a',tenant_id:'tenant-test-a',status:'ACTIVE',checked_at:new Date(clock()).toISOString(),valid_until:until,action};
 }
 const original=JSON.stringify({schema:'GEOX_SOWING_PARAMETER_ROW_V1',source:'ISOLATED-FIXTURE'});
 const originalHash='sha256:'+createHash('sha256').update(original).digest('hex');
 const receipt={originalHash,byteLength:Buffer.byteLength(original),mediaType:'text/plain' as const,scientificUse:'NOT_GRANTED_BY_INTAKE' as const,internalValue:'KEEP_PRIVATE'};
+const pdfBytes=Buffer.from('%PDF-1.4\n% authored isolated byte fixture, not a scientific source\n%%EOF\n');
+const pdfHash=createHash('sha256').update(pdfBytes).digest('hex'),pdfReceipt={originalHash:'sha256:'+pdfHash,byteLength:pdfBytes.length,mediaType:'application/pdf' as const,scientificUse:'NOT_GRANTED_BY_INTAKE' as const};
 let hasBytes=false,writes=0;
 const app=fastify();
 const browserPath=process.env.GEOX_TEST_CHROMIUM;
@@ -56,7 +59,18 @@ registerManagerCustomerAdrSourcesV1(app,authority,{mode:'TEST_ONLY',resolveGrant
   await assertCurrent();
   if(!hasBytes||slotId!=='isolated-slot')throw Object.assign(Error(),{code:'PRIVATE_ORIGINAL_NOT_RETAINED'});
   return receipt;
- }});
+ },pdfOriginals:{field_id:'field_customer_'+'a'.repeat(32),slots:[{slotId:'isolated-pdf-slot',expected_sha256:pdfHash}],
+ async uploadOriginal({assertCurrent,grant,slotId,bytes}){
+  assert.equal(grant.subject,'fixture-ordinary-manager');assert.equal(grant.action,'INTAKE_PDF_ORIGINAL');assert.equal(slotId,'isolated-pdf-slot');assert.deepEqual(bytes,pdfBytes);
+  if(pdfFault)pdfIntake=false;
+  await assertCurrent();pdfRetained=true;pdfWrites++;return pdfReceipt;
+ },
+ async readOriginal({assertCurrent,grant,slotId}){
+  assert.equal(grant.action,'READ_PDF_ORIGINAL');await assertCurrent();
+  if(!pdfRetained||slotId!=='isolated-pdf-slot')throw Object.assign(Error(),{code:'PRIVATE_ORIGINAL_NOT_RETAINED'});
+  return pdfReceipt;
+ }}});
+
 const parent='/api/v1/manager/customer-adr-sources';
 const path=parent+'/originals/isolated-slot';
 const admin={authorization:'Bearer fixture-admin'};
@@ -84,6 +98,27 @@ try{
  assert.equal((await app.inject({url:path,headers:admin})).statusCode,403);
  assert.equal(writes,1);
  console.log('PASS TEST_ONLY_CUSTOMER_ADR_ADMIN_AUTHENTICATED_ORIGINAL_UPLOAD_READBACK_NO_SCIENTIFIC_AUTHORITY');
+ const pdfPath=parent+'/pdf-originals/isolated-pdf-slot',manager={authorization:'Bearer fixture-ordinary'},pdfHeaders={...manager,'content-type':'application/json'};
+ const pdfPayload={original_base64:pdfBytes.toString('base64')};
+ assert.equal((await app.inject({url:parent+'/pdf-admission',headers:admin})).statusCode,403);
+ const admission=await app.inject({url:parent+'/pdf-admission',headers:manager});
+ assert.equal(admission.statusCode,200);assert.deepEqual(admission.json().slots,[{slotId:'isolated-pdf-slot',expected_sha256:pdfHash}]);
+ assert.equal((await app.inject({method:'POST',url:pdfPath,headers:json,payload:pdfPayload})).statusCode,403);
+ assert.equal((await app.inject({method:'POST',url:parent+'/pdf-originals/isolated-slot',headers:pdfHeaders,payload:pdfPayload})).statusCode,403);
+ assert.equal((await app.inject({method:'POST',url:pdfPath,headers:pdfHeaders,payload:{original_base64:Buffer.from('%PDF-1.4 wrong bytes').toString('base64')}})).statusCode,409);
+ assert.equal((await app.inject({method:'POST',url:pdfPath,headers:pdfHeaders,payload:{...pdfPayload,approved:true}})).statusCode,400);
+ assert.equal(pdfWrites,0);
+ assert.equal((await app.inject({url:pdfPath,headers:manager})).statusCode,403);
+ pdfFault=true;assert.equal((await app.inject({method:'POST',url:pdfPath,headers:pdfHeaders,payload:pdfPayload})).statusCode,403);
+ assert.equal(pdfWrites,0);assert.equal(pdfRetained,false);pdfFault=false;pdfIntake=true;
+ const savedPdf=await app.inject({method:'POST',url:pdfPath,headers:pdfHeaders,payload:pdfPayload});
+ assert.equal(savedPdf.statusCode,201);assert.equal(savedPdf.json().mediaType,'application/pdf');assert.equal(savedPdf.json().scientificUse,'NOT_GRANTED_BY_INTAKE');assert.equal(pdfWrites,1);
+ assert.equal((await app.inject({url:pdfPath,headers:manager})).statusCode,403);pdfRead=true;pdfIntake=false;
+ assert.deepEqual((await app.inject({url:pdfPath,headers:manager})).json(),savedPdf.json());
+ assert.equal((await app.inject({method:'POST',url:pdfPath,headers:pdfHeaders,payload:pdfPayload})).statusCode,403);
+ assert.equal((await app.inject({url:pdfPath,headers:{authorization:'Bearer fixture-other-tenant'}})).statusCode,403);
+ assert.equal(pdfWrites,1);assert.equal(writes,1);
+ console.log('PASS TEST_ONLY_SEPARATE_EXACT_PDF_ORIGINAL_UPLOAD_AND_METADATA_RIGHTS_NO_SCIENTIFIC_AUTHORITY');
  if(browserPath){
   allowRead=true;
   const origin=await app.listen({host:'127.0.0.1',port:0});

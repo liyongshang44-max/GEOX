@@ -106,3 +106,42 @@ test('actual local Manager launcher refuses scientific port without an independe
   await rm(dir,{recursive:true,force:true});
  }
 });
+
+test('PDF source edge is explicit, separately pinned and never reuses a structured slot',async()=>{
+ const hash='a'.repeat(64),pdfSlot={slotId:'approved-pdf-slot',expected_sha256:hash},path=base+'/pdf-originals/'+pdfSlot.slotId;
+ assert.equal(customerAdrSourceGatewayRoute('GET',base+'/pdf-admission',binding,clock),false);
+ assert.equal(customerAdrSourceGatewayRoute('POST',path,binding,clock),false);
+ const pdfConfig={...config,r2CustomerAdrSourceGateway:{...binding,pdf_slots:[pdfSlot]}};
+ const edge=customerAdrLocalGatewayBinding(pdfConfig,profile,policy,clock);
+ assert.equal(customerAdrSourceGatewayRoute('GET',base+'/pdf-admission',edge,clock),true);
+ assert.equal(customerAdrSourceGatewayRoute('POST',path,edge,clock),true);
+ assert.equal(customerAdrSourceGatewayRoute('GET',path+'?x=1',edge,clock),false);
+ assert.equal(customerAdrSourceGatewayRoute('POST',base+'/pdf-originals/approved-slot',edge,clock),false);
+ assert.equal(customerAdrSourceGatewayRoute('POST',base+'/originals/approved-pdf-slot',edge,clock),false);
+ assert.equal(customerAdrSourceGatewayRoute('POST',path,edge,()=>Date.parse(until)),false);
+ for(const row of [{...pdfSlot,slotId:'approved-slot'},{...pdfSlot,expected_sha256:'invalid'}])
+  assert.throws(()=>customerAdrLocalGatewayBinding({...pdfConfig,r2CustomerAdrSourceGateway:{...edge,pdf_slots:[row]}},profile,policy,clock),/BINDING_INVALID/);
+ let writes=0,active=true;
+ const a={issuer,subject:'fixture-manager',principal_kind:'HUMAN',membership_status:'ACTIVE',canonical_tenant_ref:profile.tenantRef,membership_ref:profile.membershipRef};
+ const grant={subject:a.subject,organization_id:profile.organizationRef.id,tenant_id:profile.scope.tenant_id,source_ref:{id:'independent-pdf-source-grant'},action:'INTAKE_PDF_ORIGINAL'};
+ const backend={mode:'TEST_ONLY',async resolveGrant(){return grant;},async uploadOriginal(){throw Error('WRONG_TEXT_PORT');},async readOriginal(){throw Error('WRONG_TEXT_PORT');}};
+ assert.throws(()=>composeCustomerAdrLocalAdmission({binding:edge,profile,clock,readCurrentBinding:()=>edge,backend}),/PDF_NATIVE_BACKEND_REQUIRED/);
+ const admitted=composeCustomerAdrLocalAdmission({binding:edge,profile,clock,readCurrentBinding:()=>active?edge:null,backend:{...backend,pdfOriginals:{async uploadOriginal(input){await input.assertCurrent();writes++;return 'TEST_ONLY';},async readOriginal(){throw Error('READ_NOT_AUTHORIZED');}}}});
+ assert.deepEqual(admitted.pdfOriginals.slots,[pdfSlot]);
+ await assert.rejects(admitted.pdfOriginals.uploadOriginal({grant:{...grant,action:'INTAKE_ORIGINAL'},slotId:pdfSlot.slotId,assertCurrent:async()=>{}}),/SELECTION_DENIED/);
+ await assert.rejects(admitted.pdfOriginals.uploadOriginal({grant,slotId:'approved-slot',assertCurrent:async()=>{}}),/SELECTION_DENIED/);
+ await assert.rejects(admitted.pdfOriginals.uploadOriginal({grant,slotId:pdfSlot.slotId,assertCurrent:async()=>{active=false;}}),/SELECTION_DENIED/);
+ assert.equal(writes,0);active=true;
+ assert.equal(await admitted.pdfOriginals.uploadOriginal({grant,slotId:pdfSlot.slotId,assertCurrent:async()=>{}}),'TEST_ONLY');assert.equal(writes,1);
+});
+
+test('only the explicitly admitted PDF POST gets the bounded larger gateway envelope',()=>{
+ const edge=customerAdrLocalGatewayBinding({...config,r2CustomerAdrSourceGateway:{...binding,pdf_slots:[{slotId:'approved-pdf-slot',expected_sha256:'a'.repeat(64)}]}},profile,policy,clock);
+ const source=anchors+"\nlet bytes=0;for await(const chunk of req){bytes+=chunk.length;if(bytes>200_000)return abort(res,'REQUEST_TOO_LARGE',413);}";
+ const cwd=new URL('./contract.mjs',import.meta.url).href;
+ const legacy=deriveGateway(source,{},cwd,true,false,profile.field_id,null,false,binding);
+ assert.ok(legacy.includes("bytes>200_000"));
+ const pdf=deriveGateway(source,{},cwd,true,false,profile.field_id,null,false,edge);
+ assert.ok(pdf.includes("isManager&&method==='POST'&&path.startsWith('/api/v1/manager/customer-adr-sources/pdf-originals/')&&customerAdrSourceGatewayRoute(method,req.url,customerAdrEdge)?2797228:200_000"));
+ assert.ok(pdf.includes("req.headers.origin!==gatewayBase"));
+});

@@ -37,3 +37,20 @@ test('Map product originals to native operations and keep commit-time Manager re
  await assert.rejects(adapter.uploadOriginal(input),/REVOKED/);
  assert.equal(published,1);
 });
+
+test('PDF route is a separate binary port, grant action and receipt media type',async()=>{
+ const bytes=Buffer.from('%PDF-1.4 test-only'),receipt={originalHash:'sha256:'+'b'.repeat(64),byteLength:bytes.length,mediaType:'application/pdf',scientificUse:'NOT_GRANTED_BY_INTAKE'};
+ const input={slotId:'pdf-slot',bytes,assertCurrent:async()=>{},grant:{action:'INTAKE_PDF_ORIGINAL',subject:'manager',organization_id:'org',tenant_id:'tenant'}};
+ const originalPort={intakeOriginal(){throw Error('WRONG_TEXT_PORT');},readbackOriginal(){throw Error('WRONG_TEXT_PORT');}};
+ const resolveGrant=async()=>input.grant;
+ const adapter=createCustomerAdrGuardedBackendV1({resolveGrant,originalPort,pdfOriginalPort:{
+  async intakeOriginal(args){assert.deepEqual(args.bytes,bytes);assert.equal(await args.assertCurrent(),true);return receipt;},
+  async readbackOriginal(args){assert.equal(await args.assertCurrent(),true);return receipt;}
+ }});
+ assert.deepEqual(await adapter.pdfOriginals.uploadOriginal(input),receipt);
+ await assert.rejects(adapter.pdfOriginals.uploadOriginal({...input,grant:{...input.grant,action:'INTAKE_ORIGINAL'}}),/SELECTION_DENIED/);
+ await assert.rejects(adapter.uploadOriginal(input),/SELECTION_DENIED/);
+ await assert.rejects(adapter.pdfOriginals.readOriginal(input),/SELECTION_DENIED/);
+ assert.deepEqual(await adapter.pdfOriginals.readOriginal({...input,grant:{...input.grant,action:'READ_PDF_ORIGINAL'}}),receipt);
+ await assert.rejects(adapter.pdfOriginals.uploadOriginal({...input,bytes:'not bytes'}),/SELECTION_DENIED/);
+});

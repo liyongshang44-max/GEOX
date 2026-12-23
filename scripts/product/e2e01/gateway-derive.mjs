@@ -39,6 +39,11 @@ if(s.split(writes).length!==3)throw Error('GATEWAY_WRITE_ANCHOR_COUNT');
 s=s.replaceAll(writes,()=> "['POST','PATCH','PUT'].includes(method)");
 once("const headers={authorization:'Bearer '+item.session.token,'x-fdw-tenant-ref':JSON.stringify({issuer,id:'fdw-local-tenant-a',version:'1'})};","if(isManager&&method!=='GET'&&req.headers.origin!==gatewayBase)return abort(res,'CSRF_OR_ORIGIN_INVALID');\n  const headers={authorization:'Bearer '+item.session.token,...(isManager?{}:{'x-fdw-tenant-ref':JSON.stringify({issuer,id:'fdw-local-tenant-a',version:'1'})})};");
 once("fetch(fdwService+path+url.search,","fetch((isManager?managerService:fdwService)+path+url.search,");
+// The frozen gateway input cap remains 200 KB for every other route. Only an
+// explicitly opted-in PDF original slot may carry the bounded base64 envelope.
+if(adr?.pdf_slots?.length)once("if(bytes>200_000)return abort(res,'REQUEST_TOO_LARGE',413);",
+ "if(bytes>(isManager&&method==='POST'&&path.startsWith('/api/v1/manager/customer-adr-sources/pdf-originals/')&&customerAdrSourceGatewayRoute(method,req.url,customerAdrEdge)?2797228:200_000))return abort(res,'REQUEST_TOO_LARGE',413);");
+
 // Exact reference-field private research GET only: retained archive response ~3.58MB.
 // Keep the original response cap for all other requests; no access rule change.
 once("const result=await upstream.text();if(result.length>1_000_000)return abort(res,'RESPONSE_TOO_LARGE',502);","const result=await upstream.text();\n  const boundedResearchRead=isManager&&method==='GET'&&req.url==='/api/v1/manager/fields/'+field+'/research-scenarios';\n  if(boundedResearchRead?Buffer.byteLength(result,'utf8')>4_000_000:result.length>1_000_000)return abort(res,'RESPONSE_TOO_LARGE',502);");

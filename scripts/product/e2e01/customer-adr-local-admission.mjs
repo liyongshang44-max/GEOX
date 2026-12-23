@@ -11,14 +11,17 @@ const sameKeys=(v,keys)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(
 const date=v=>typeof v==='string'&&strictTime.test(v)&&Number.isFinite(Date.parse(v))?Date.parse(v):NaN;
 
 function validEdge(edge,field){
- return sameKeys(edge,['mode','field_id','route_approval_ref','valid_until','slots'])&&edge.mode==='TEST_ONLY'&&fieldPattern.test(field)&&edge.field_id===field
+ const hasPdf=edge&&Object.hasOwn(edge,'pdf_slots');
+ const pdf=hasPdf?edge.pdf_slots:[];
+ const slotsOk=Array.isArray(pdf)&&pdf.length<=(hasPdf?16:0)&&(!hasPdf||pdf.length>0)&&pdf.every(x=>sameKeys(x,['slotId','expected_sha256'])&&slotPattern.test(x.slotId)&&/^[a-f0-9]{64}$/.test(x.expected_sha256))&&new Set(pdf.map(x=>x.slotId)).size===pdf.length&&new Set(pdf.map(x=>x.expected_sha256)).size===pdf.length;
+ return slotsOk&&sameKeys(edge,['mode','field_id','route_approval_ref','valid_until','slots',...(hasPdf?['pdf_slots']:[])])&&edge.mode==='TEST_ONLY'&&fieldPattern.test(field)&&edge.field_id===field
   &&typeof edge.route_approval_ref==='string'&&approvalPattern.test(edge.route_approval_ref)&&Number.isFinite(date(edge.valid_until))
-  &&Array.isArray(edge.slots)&&edge.slots.length>0&&edge.slots.length<=16&&new Set(edge.slots).size===edge.slots.length&&edge.slots.every(x=>typeof x==='string'&&slotPattern.test(x));
+  &&Array.isArray(edge.slots)&&(edge.slots.length>0||pdf.length>0)&&edge.slots.length<=16&&new Set(edge.slots).size===edge.slots.length&&edge.slots.every(x=>typeof x==='string'&&slotPattern.test(x)&&!pdf.some(y=>y.slotId===x));
 }
 
 export function validateCustomerAdrGatewayEdge(edge,field){
  if(!validEdge(edge,field))throw Error('CUSTOMER_ADR_GATEWAY_TEST_ONLY_BINDING_INVALID');
- return Object.freeze({...edge,slots:Object.freeze([...edge.slots])});
+ return Object.freeze({...edge,slots:Object.freeze([...edge.slots]),...(edge.pdf_slots?{pdf_slots:Object.freeze(edge.pdf_slots.map(x=>Object.freeze({...x})))}:{})});
 }
 
 // The config extractor is shared by the gateway preparation and local manager composition.
@@ -36,6 +39,11 @@ export function customerAdrLocalGatewayBinding(config,profile,policy,clock=Date.
 export function customerAdrSourceGatewayRoute(method,path,edge,clock=Date.now){
  if(edge===null||!validEdge(edge,edge?.field_id)||date(edge.valid_until)<=clock()||!Number.isFinite(clock())||typeof path!=='string')return false;
  if(path===ns+'/admission')return method==='GET';
+ if(path===ns+'/pdf-admission')return method==='GET'&&!!edge.pdf_slots;
+ if(path.startsWith(ns+'/pdf-originals/')){
+  const slot=path.slice((ns+'/pdf-originals/').length);
+  return (method==='GET'||method==='POST')&&slotPattern.test(slot)&&!!edge.pdf_slots?.some(x=>x.slotId===slot);
+ }
  const base=ns+'/originals/';
  if(method!=='GET'&&method!=='POST'||!path.startsWith(base))return false;
  const slot=path.slice(base.length);
@@ -49,26 +57,28 @@ export function composeCustomerAdrLocalAdmission({binding,profile,readCurrentBin
  if(!binding)return undefined;
  if(!profile||binding.field_id!==profile.field_id||typeof readCurrentBinding!=='function'||backend?.mode!=='TEST_ONLY'
   ||typeof backend.resolveGrant!=='function'||typeof backend.uploadOriginal!=='function'||typeof backend.readOriginal!=='function')throw Error('CUSTOMER_ADR_TEST_ONLY_NATIVE_BACKEND_REQUIRED');
+ const hasPdf=!!binding.pdf_slots;
+ if(hasPdf!==!!backend.pdfOriginals||hasPdf&&(typeof backend.pdfOriginals.uploadOriginal!=='function'||typeof backend.pdfOriginals.readOriginal!=='function'))throw Error('CUSTOMER_ADR_PDF_NATIVE_BACKEND_REQUIRED');
  const grantCheck=(a,g)=>a&&a.issuer===profile.tenantRef.issuer&&a.principal_kind==='HUMAN'&&a.membership_status==='ACTIVE'
   &&isDeepStrictEqual(a.canonical_tenant_ref,profile.tenantRef)&&isDeepStrictEqual(a.membership_ref,profile.membershipRef)
   &&g?.subject===a.subject&&g.organization_id===profile.organizationRef.id&&g.tenant_id===profile.scope.tenant_id
   &&g.source_ref?.id!==binding.route_approval_ref;
  const active=()=>{try{return isDeepStrictEqual(binding,readCurrentBinding())&&date(binding.valid_until)>clock();}catch{return false;}};
- const method=(port,action)=>(async input=>{
+ const method=(port,action,pdf=false)=>(async input=>{
   const denied=()=>Object.assign(Error('CUSTOMER_SOURCE_SELECTION_DENIED'),{code:'CUSTOMER_SOURCE_SELECTION_DENIED'});
   const assertCurrent=async()=>{
    if(!active()||input.grant?.action!==action||input.grant.organization_id!==profile.organizationRef.id||input.grant.tenant_id!==profile.scope.tenant_id
-    ||!customerAdrSourceGatewayRoute(action==='INTAKE_ORIGINAL'?'POST':'GET',ns+'/originals/'+input.slotId,binding,clock))throw denied();
+    ||!customerAdrSourceGatewayRoute(action==='INTAKE_ORIGINAL'||action==='INTAKE_PDF_ORIGINAL'?'POST':'GET',ns+(pdf?'/pdf-originals/':'/originals/')+input.slotId,binding,clock))throw denied();
    await input.assertCurrent();
    if(!active())throw denied();
   };
-  await assertCurrent();return backend[port]({...input,assertCurrent});
+  await assertCurrent();return (pdf?backend.pdfOriginals:backend)[port]({...input,assertCurrent});
  });
  return Object.freeze({mode:'TEST_ONLY',async resolveGrant({assertion,action}){
   if(!active())return null;
   const grant=await backend.resolveGrant({assertion,action});
   return active()&&grantCheck(assertion,grant)?grant:null;
- },uploadOriginal:method('uploadOriginal','INTAKE_ORIGINAL'),readOriginal:method('readOriginal','READ_ORIGINAL')});
+ },uploadOriginal:method('uploadOriginal','INTAKE_ORIGINAL'),readOriginal:method('readOriginal','READ_ORIGINAL'),...(hasPdf?{pdfOriginals:Object.freeze({field_id:binding.field_id,slots:binding.pdf_slots,uploadOriginal:method('uploadOriginal','INTAKE_PDF_ORIGINAL',true),readOriginal:method('readOriginal','READ_PDF_ORIGINAL',true)})}:{})});
 }
 
 // Composition seam for the existing Manager launch lifecycle. An executable

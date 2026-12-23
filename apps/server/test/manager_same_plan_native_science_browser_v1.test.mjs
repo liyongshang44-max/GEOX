@@ -5,6 +5,9 @@ import {readFile,writeFile,mkdir} from 'node:fs/promises';
 import {resolve,join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {randomUUID} from 'node:crypto';
+import {execFileSync} from 'node:child_process';
+import {createCustomerAdrGuardedBackendV1} from '../../../scripts/product/e2e01/customer-adr-guarded-backend.mjs';
+import {composeCustomerAdrLocalAdmission,customerAdrLocalGatewayBinding,customerAdrSourceGatewayRoute} from '../../../scripts/product/e2e01/customer-adr-local-admission.mjs';
 import {verifyOriginalPlanAnnualJourney} from './manager_original_plan_annual_journey_fixture.mjs';
 import {registerManagerPilotModuleV1} from '../src/modules/product/registerManagerPilotModuleV1.ts';
 import {issuer,hash,customerWorkspaceProfile,customerWorkspaceDirectory,customerWorkspaceLiveRoute,customerHistoricalProductionAllowed} from '../../../scripts/product/e2e01/contract.mjs';
@@ -65,6 +68,33 @@ test(continuous?'R2 same original plan: science, receipt and annual accounting':
   field_grants:['READ_FIELD_GEOMETRY','READ_FIELD_PROGRAM','WRITE_FIELD_PROGRAM','CREATE_PLANNED_SEASON','READ_FIELD_WORK_RECORD','WRITE_FIELD_WORK_RECORD',
    'READ_DECISION_BASIS','CAPTURE_DECISION_BASIS','READ_PRODUCTION_INPUTS','WRITE_PRODUCTION_INPUTS',...(!continuous?['READ_SHARED_RESOURCES','WRITE_SHARED_RESOURCES']:[])]};
  const profile=customerWorkspaceProfile(owner,subject),A=profile.field_id;
+ // Exact independent ADR durable source for an explicitly opted-in isolated run.
+ // No external PDF in repo; normal CI still proves preview without intake.
+ let pdfNative=null,pdfBinding=null,pdfAdmitted=false,pdfReadActive=false,pdfComposition;
+ const nativePath=process.env.GEOX_TEST_ADR_NATIVE_PDF_SOURCE;
+ if(nativePath&&!continuous){
+  const expected='afa971fe60a100bb81b58b99c823c3d590f92b52';
+  assert.equal(execFileSync('git',['rev-parse','HEAD'],{cwd:nativePath,encoding:'utf8'}).trim(),expected);
+  assert.equal(execFileSync('git',['status','--porcelain','--untracked-files=no'],{cwd:nativePath,encoding:'utf8'}).trim(),'');
+  const {createDurableCustomerPdfFixtureV1}=await import(pathToFileURL(join(nativePath,'acceptance/source-materialization/customer-private-pdf-durable.fixture.mjs')).href);
+  const actualPath=process.env.GEOX_TEST_ACIAR_MAIZE_PDF;
+  const original=actualPath?await readFile(actualPath):makeSowingPreviewPdf().buffer;
+  const expectedHash=hash(original);if(actualPath)assert.equal(expectedHash,'5e9e64e89b304bd2a6311f148172352652870e1d860febcbf8b656606f1ee512');
+  const slotId='isolated-guarded-pdf-slot',actor={type:'USER',principalId:subject,organizationId:profile.organizationRef.id,tenantId:profile.scope.tenant_id};
+  pdfNative=createDurableCustomerPdfFixtureV1({original,real:!!actualPath,actor,slotId,fieldId:A});
+  t.after(()=>pdfNative.close());
+  const localOptIn={r2DecisionWorkbench:'TEST_ONLY',customerWorkspace:'TEST_ONLY',writeAdmitted:true,subject,r2CustomerAdrSourceGateway:{mode:'TEST_ONLY',field_id:A,route_approval_ref:'isolated-pdf-route',valid_until:expires,slots:[],pdf_slots:[{slotId,expected_sha256:expectedHash}]}};
+  const readBinding=()=>customerAdrLocalGatewayBinding(localOptIn,profile,owner,Date.now);
+  pdfBinding=readBinding();pdfAdmitted=true;
+  pdfComposition=composeCustomerAdrLocalAdmission({binding:pdfBinding,profile,readCurrentBinding:readBinding,
+    backend:createCustomerAdrGuardedBackendV1({resolveGrant:async({assertion:a,action})=>{
+      if(!pdfAdmitted||a.subject!==subject||!(action==='INTAKE_PDF_ORIGINAL'||action==='READ_PDF_ORIGINAL'&&pdfReadActive))return null;
+      const checked_at=new Date().toISOString();
+      return {status:'ACTIVE',issuer,subject,canonical_tenant_ref:profile.tenantRef,membership_ref:profile.membershipRef,
+       mapping_version:a.mapping_version,source_ref:{issuer,id:'isolated-explicit-pdf-operation-'+action,version:'1'},organization_id:actor.organizationId,tenant_id:actor.tenantId,checked_at,valid_until:new Date(Math.min(Date.parse(expires),Date.parse(checked_at)+15000)).toISOString(),action};
+    },originalPort:{intakeOriginal(){throw Error('WRONG_TEXT_PORT');},readbackOriginal(){throw Error('WRONG_TEXT_PORT');}},pdfOriginalPort:pdfNative.guardedPort})});
+ }
+
  const d=customerWorkspaceDirectory(()=>owner,profile,async f=>(await query('SELECT field_id FROM public.field_index_v1 WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id=$4',
   [profile.scope.tenant_id,profile.scope.project_id,profile.scope.group_id,f])).rows.length===1,()=>Date.now());
  let token=null,caseInput=null,caseAllowed=true;
@@ -74,7 +104,7 @@ test(continuous?'R2 same original plan: science, receipt and annual accounting':
   if(!req.raw.url.startsWith('/api/v1/'))return;
   if(!hasSession(req))return reply.code(401).send({ok:false});
   if(req.method!=='GET'&&req.headers['x-fdw-csrf']!==token)return reply.code(403).send({ok:false});
-  if(!customerWorkspaceLiveRoute(req.method,req.raw.url,profile,()=>owner))return reply.code(403).send({ok:false,error:'ROUTE_DENIED'});
+  if(!customerWorkspaceLiveRoute(req.method,req.raw.url,profile,()=>owner)&&!customerAdrSourceGatewayRoute(req.method,req.raw.url,pdfBinding,Date.now))return reply.code(403).send({ok:false,error:'ROUTE_DENIED'});
   req.headers.authorization='Bearer '+token;
  });
  app.get('/api/session',(req,r)=>hasSession(req)?{authenticated:true,csrf:token}:r.code(401).send({authenticated:false}));
@@ -92,7 +122,7 @@ test(continuous?'R2 same original plan: science, receipt and annual accounting':
   identity:{kind:'FORMAL_PROVIDER_NEUTRAL_IDENTITY',async verify(x){assert.equal(x,token);return x;},
    authorize(x){assert.equal(x,token);return {issuer,subject,principal_kind:'HUMAN',canonical_tenant_ref:profile.tenantRef,membership_ref:profile.membershipRef,
     membership_status:'ACTIVE',mapping_version:'fdw-local-mapping-v1',credential_ref:hash(x),valid_until:expires};},authorizeResource(){return {};},invalidate(){}},
-  ...d,...(continuous?{r2RecordedContext:{
+  ...d,...(pdfComposition?{customerAdrSources:pdfComposition}:{}),...(continuous?{r2RecordedContext:{
   async resolveDisplay(a,kind){return caseInput&&caseAllowed&&kind==='plans'?{scope:fscope,actor_id:a.actor_id,credential_ref:a.credential_ref,kind,
     approval_ref:'isolated-continuous-execution-display',valid_until:new Date(Date.now()+15000).toISOString()}:null;},
   async resolveExecutionCase(x){assert.equal(x.credential,token);return caseAllowed&&x.plan_ref==='fixture-operation'&&x.task_ref==='fixture-task'?structuredClone(caseInput):null;}
@@ -197,7 +227,27 @@ test(continuous?'R2 same original plan: science, receipt and annual accounting':
     await expect(original.getByRole("heading",{name:new RegExp("原件第 "+proofPage+" 页")})).toBeVisible();
     await expect(original.getByText(realPath?/plant population across the whole field/i:/Plant population ranges from 53,000 to 66,000 plants\/ha/i)).toBeVisible();
     await expect(preview.getByText(/尚未通过专业审核或适用性评价|与当前登记地区不匹配/)).toBeVisible();
-    await expect(preview.getByRole("button",{name:/采用|保存|入库/})).toHaveCount(0);
+    await expect(preview.getByRole("button",{name:/采用/})).toHaveCount(0);
+    if(pdfNative){
+     const store=preview.getByRole("button",{name:"保存 PDF 原件待审核",exact:true});
+     await expect(store).toBeVisible();assert.equal(pdfNative.state.counts().objects,0);
+     assert.deepEqual(writes,[]);assert.deepEqual(unauthorizedNetwork,[]);
+     await store.click();
+     await expect(preview.getByText("已保存精确 PDF 原件，待独立审核，未取得科学使用资格。",{exact:true})).toBeVisible();
+     assert.equal(pdfNative.state.counts().objects,1);
+     assert.equal(pdfNative.state.counts().records.SourceArtifact,1);
+     assert.deepEqual(writes,["POST "+address+'/api/v1/manager/customer-adr-sources/pdf-originals/isolated-guarded-pdf-slot']);
+     pdfNative.reopen();pdfReadActive=true;
+     await preview.getByRole("button",{name:"读回原件元数据",exact:true}).click();
+     await expect(preview.getByText("已读回精确原件元数据，未取得科学使用资格。",{exact:true})).toBeVisible();
+     pdfReadActive=false;pdfNative.setReadAdmitted(false);
+     await preview.getByRole("button",{name:"读回原件元数据",exact:true}).click();
+     await expect(preview.getByText("当前无此原件接收或读取授权。",{exact:true})).toBeVisible();
+     assert.equal(pdfNative.state.counts().objects,1);
+     await expect(preview.getByRole("button",{name:/采用/})).toHaveCount(0);
+     console.log("PASS SAME_PLAN_NATIVE_PDF_PRIVATE_INTAKE_REOPEN_REVOKE_NO_SCIENTIFIC_AUTHORITY_TEST_ONLY"+(realPath?"_ACIAR":"_AUTHORED_FIXTURE"));
+     writes.length=0;
+    }else await expect(preview.getByRole("button",{name:/保存|入库/})).toHaveCount(0);
     await original.getByRole("button",{name:"关闭原文核对",exact:true}).click();
     await preview.getByRole("button",{name:"关闭预览",exact:true}).click();
     await expect(page.getByLabel('已有经营计划')).toHaveValue(p.payload.program_id);
