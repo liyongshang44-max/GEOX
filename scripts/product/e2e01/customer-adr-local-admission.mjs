@@ -1,6 +1,7 @@
 // Optional route admission for the existing TEST_ONLY customer-local gateway only.
 // Route reachability is not administrator, original-retention, or scientific-use authority.
 import {isDeepStrictEqual} from 'node:util';
+import {customerAdrRouteFieldScopeV1} from './contract.mjs';
 
 const ns='/api/v1/manager/customer-adr-sources';
 const slotPattern=/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
@@ -31,11 +32,12 @@ export function validateCustomerAdrGatewayEdge(edge,field){
 export function customerAdrLocalGatewayBinding(config,profile,policy,clock=Date.now){
  const configured=config?.r2CustomerAdrSourceGateway;
  if(configured===undefined)return null;
+ const now=clock(),field=configured?.field_id,scope=profile&&policy?customerAdrRouteFieldScopeV1(policy,profile,field,now):null;
  if(config?.customerWorkspace!=='TEST_ONLY'||config?.r2DecisionWorkbench!=='TEST_ONLY'||config?.writeAdmitted!==true||!profile||profile.subject!==config.subject
-   ||policy?.subject!==config.subject||policy.status!=='ACTIVE'||!validEdge(configured,profile.field_id)
-   ||configured.route_approval_ref===policy.approval_ref||date(configured.valid_until)>date(policy.expires_at)
-   ||!Number.isFinite(date(policy.expires_at))||!Number.isFinite(clock())||date(configured.valid_until)<=clock())throw Error('CUSTOMER_ADR_GATEWAY_TEST_ONLY_BINDING_INVALID');
- return validateCustomerAdrGatewayEdge(configured,profile.field_id);
+   ||policy?.subject!==config.subject||!scope||!validEdge(configured,field)
+   ||scope.refs.includes(configured.route_approval_ref)||date(configured.valid_until)>scope.until
+   ||!Number.isFinite(now)||date(configured.valid_until)<=now)throw Error('CUSTOMER_ADR_GATEWAY_TEST_ONLY_BINDING_INVALID');
+ return validateCustomerAdrGatewayEdge(configured,field);
 }
 
 export function customerAdrSourceGatewayRoute(method,path,edge,clock=Date.now){
@@ -64,7 +66,7 @@ export function customerAdrSourceGatewayRoute(method,path,edge,clock=Date.now){
 // enforce native material admission independently of this route edge.
 export function composeCustomerAdrLocalAdmission({binding,profile,readCurrentBinding,backend,clock=Date.now}={}){
  if(!binding)return undefined;
- if(!profile||binding.field_id!==profile.field_id||typeof readCurrentBinding!=='function'||backend?.mode!=='TEST_ONLY'
+ if(!profile||!fieldPattern.test(binding.field_id)||!(binding.field_id===profile.field_id||binding.field_id===profile.second_field_id||profile.additional_science_ids?.includes(binding.field_id))||typeof readCurrentBinding!=='function'||backend?.mode!=='TEST_ONLY'
   ||typeof backend.resolveGrant!=='function'||typeof backend.uploadOriginal!=='function'||typeof backend.readOriginal!=='function')throw Error('CUSTOMER_ADR_TEST_ONLY_NATIVE_BACKEND_REQUIRED');
  const hasPdf=!!binding.pdf_slots,hasDraft=binding.pdf_draft_enabled===true,hasRegistration=!!binding.pdf_registration_sources;
  if(hasPdf!==!!backend.pdfOriginals||hasPdf&&(typeof backend.pdfOriginals.uploadOriginal!=='function'||typeof backend.pdfOriginals.readOriginal!=='function'))throw Error('CUSTOMER_ADR_PDF_NATIVE_BACKEND_REQUIRED');

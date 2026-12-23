@@ -1,7 +1,6 @@
 import {validateCustomerAdrGatewayEdge} from './customer-adr-local-admission.mjs';
 
 export function deriveGateway(source,map,contractUrl,r2=false,keepManagerLanding=false,customerField=null,customerSecondaryField=null,farmSetup=false,customerAdrEdge=null,additionalCustomerFields=[],additionalPlanWrites=[],additionalBoundaryWrites=[],additionalWorkFields=[],additionalOperatingWrites=[],additionalScienceFields=[],additionalResourceFields=[],additionalMeasureWrites=[]){
- const adr=customerAdrEdge===null?null:validateCustomerAdrGatewayEdge(customerAdrEdge,customerField);
  if(customerField!==null&&(!r2||!/^field_customer_[a-f0-9]{32}$/.test(customerField)))throw Error('CUSTOMER_GATEWAY_SCOPE_INVALID');
  if(customerSecondaryField!==null&&(customerField===null||customerSecondaryField===customerField||!/^field_customer_[a-f0-9]{32}$/.test(customerSecondaryField)))throw Error('CUSTOMER_SECONDARY_GATEWAY_SCOPE_INVALID');
  if(!Array.isArray(additionalCustomerFields)||additionalCustomerFields.length>18||new Set(additionalCustomerFields).size!==additionalCustomerFields.length||
@@ -18,6 +17,9 @@ export function deriveGateway(source,map,contractUrl,r2=false,keepManagerLanding
     additionalScienceFields.some(x=>!additionalCustomerFields.includes(x)))throw Error('CUSTOMER_ADDITIONAL_GATEWAY_SCIENCE_SCOPE_INVALID');
  if(!Array.isArray(additionalResourceFields)||new Set(additionalResourceFields).size!==additionalResourceFields.length||additionalResourceFields.some(x=>!additionalCustomerFields.includes(x)))throw Error('CUSTOMER_ADDITIONAL_GATEWAY_RESOURCE_SCOPE_INVALID');
  if(!Array.isArray(additionalMeasureWrites)||new Set(additionalMeasureWrites).size!==additionalMeasureWrites.length||additionalMeasureWrites.some(x=>!additionalPlanWrites.includes(x)||!additionalScienceFields.includes(x)))throw Error('CUSTOMER_ADDITIONAL_GATEWAY_MEASURE_SCOPE_INVALID');
+ const selectedAdrField=customerAdrEdge?.field_id;
+ if(customerAdrEdge!==null&&(!customerField||!(selectedAdrField===customerField||farmSetup&&(selectedAdrField===customerSecondaryField||additionalScienceFields.includes(selectedAdrField)))))throw Error('CUSTOMER_ADR_GATEWAY_TEST_ONLY_BINDING_INVALID');
+ const adr=customerAdrEdge===null?null:validateCustomerAdrGatewayEdge(customerAdrEdge,selectedAdrField);
  let s=source;
  function once(a,b){if(s.split(a).length!==2)throw Error('GATEWAY_SOURCE_ANCHOR_MISMATCH:'+a.slice(0,80));s=s.replace(a,()=>b);}
 once("const fdwService='http://127.0.0.1:14174';","const fdwService='http://127.0.0.1:14174';\nconst managerService='http://127.0.0.1:14175';\nconst managerAssets="+JSON.stringify(map)+";\nimport {"+(customerField===null?"managerRoute,field":customerSecondaryField===null?"customerWorkspaceRoute,field":"customerWorkspaceStructuralRoute,field")+"} from "+JSON.stringify(contractUrl)+";\n"+(adr?"import {customerAdrSourceGatewayRoute} from "+JSON.stringify(new URL('./customer-adr-local-admission.mjs',import.meta.url).href)+";\nconst customerAdrEdge="+JSON.stringify(adr)+";\n":""));

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {customerWorkspaceRoute,customerWorkspaceProfile,issuer} from './contract.mjs';
+import {customerWorkspaceRoute,customerWorkspaceProfile,issuer,hash} from './contract.mjs';
 import {composeCustomerAdrLocalAdmission,customerAdrLocalGatewayBinding,customerAdrSourceGatewayRoute} from './customer-adr-local-admission.mjs';
 import {deriveGateway} from './gateway-derive.mjs';
 
@@ -178,4 +178,40 @@ test('approved source registration uses a named source selection instead of an e
  await assert.rejects(admitted.pdfRegistration.registerOriginal({grant:{...grant,action:'INTAKE_PDF_ORIGINAL'},sourceSelection:source.selectionId,readBytes:()=>assert.fail('denied before bytes'),assertCurrent:async()=>{}}),/SELECTION_DENIED/);
  await assert.rejects(admitted.pdfRegistration.registerOriginal({grant,sourceSelection:'other-source',readBytes:()=>assert.fail('denied before bytes'),assertCurrent:async()=>{}}),/SELECTION_DENIED/);
  assert.equal(writes,0);assert.equal(await admitted.pdfRegistration.registerOriginal({grant,sourceSelection:source.selectionId,readBytes:()=>2,assertCurrent:async()=>{}}),2);assert.equal(writes,1);
+});
+
+test('explicit ADR source route can target a currently authorized non-anchor field, not an arbitrary directory entry',async()=>{
+ const primary=profile.field_id,secondary='field_customer_'+hash('geox.customer.secondary.v1|'+primary.slice('field_customer_'.length)).slice(0,32),third='field_customer_'+'c'.repeat(32);
+ const science=['READ_PRODUCTION_INPUTS','WRITE_PRODUCTION_INPUTS','READ_DECISION_BASIS','CAPTURE_DECISION_BASIS'];
+ const scienceEnd=new Date(clock()+15000).toISOString();
+ const row={field_id:third,farm_id:'independent-farm',status:'ACTIVE',approval_ref:'third-land',valid_until:until,science_access:{status:'ACTIVE',approval_ref:'third-science',valid_until:scienceEnd}};
+ let live={...policy,field_grants:['READ_FIELD_GEOMETRY','READ_FIELD_PROGRAM',...science],
+  r2_farm_scope:{farm_id:'independent-farm',revision:1,status:'ACTIVE',approval_ref:'farm-scope',valid_until:until,field_ids:[primary,secondary],second_access:{status:'ACTIVE',actions:['READ_FIELD_GEOMETRY','READ_FIELD_PROGRAM',...science],approval_ref:'second-science',valid_until:until}},
+  r2_independent_farm_setup:{mode:'TEST_ONLY',status:'ACTIVE',approval_ref:'farm-setup',valid_until:until,actions:['CONFIRM_FARM_DIRECTORY']},r2_additional_field_reads:[row]};
+ const multi=customerWorkspaceProfile(live,subject);
+ const configFor=fid=>({...config,r2CustomerAdrSourceGateway:{...binding,field_id:fid,valid_until:scienceEnd}});
+ for(const fid of [secondary,third]){
+  const edge=customerAdrLocalGatewayBinding(configFor(fid),multi,live,clock);assert.equal(edge.field_id,fid);
+  const derived=deriveGateway(anchors,{},new URL('./contract.mjs',import.meta.url).href,true,false,primary,secondary,true,edge,[third],[],[],[],[],[third]);
+  assert(derived.includes('customerAdrSourceGatewayRoute(method,req.url,customerAdrEdge)'));
+ }
+ assert.throws(()=>customerAdrLocalGatewayBinding({...configFor(third),r2CustomerAdrSourceGateway:{...configFor(third).r2CustomerAdrSourceGateway,valid_until:until}},multi,live,clock),/BINDING_INVALID/);
+ assert.throws(()=>customerAdrLocalGatewayBinding({...configFor(third),r2CustomerAdrSourceGateway:{...configFor(third).r2CustomerAdrSourceGateway,route_approval_ref:row.science_access.approval_ref}},multi,live,clock),/BINDING_INVALID/);
+ assert.throws(()=>customerAdrLocalGatewayBinding(configFor('field_customer_'+'d'.repeat(32)),multi,live,clock),/BINDING_INVALID/);
+ const edge=customerAdrLocalGatewayBinding(configFor(third),multi,live,clock);
+ assert.throws(()=>deriveGateway(anchors,{},new URL('./contract.mjs',import.meta.url).href,true,false,primary,secondary,true,edge,[third]),/BINDING_INVALID/);
+ const a={issuer,subject:'fixture-admin',principal_kind:'HUMAN',membership_status:'ACTIVE',canonical_tenant_ref:multi.tenantRef,membership_ref:multi.membershipRef};
+ const grant={subject:a.subject,organization_id:multi.organizationRef.id,tenant_id:multi.scope.tenant_id,source_ref:{id:'independent-third-source-grant'},action:'READ_ORIGINAL'};
+ let reads=0;
+ const backend={mode:'TEST_ONLY',resolveGrant:()=>grant,uploadOriginal(){assert.fail('read-only probe');},async readOriginal(input){await input.assertCurrent();reads++;return 'READ_ONLY';}};
+ const port=composeCustomerAdrLocalAdmission({binding:edge,profile:multi,clock,readCurrentBinding:()=>customerAdrLocalGatewayBinding(configFor(third),multi,live,clock),backend});
+ assert.equal(await port.resolveGrant({assertion:a,action:'READ_ORIGINAL'}),grant);
+ assert.equal(await port.readOriginal({slotId:'approved-slot',grant,assertCurrent:async()=>{}}),'READ_ONLY');
+ live={...live,revision:2,r2_additional_field_reads:[{...row,science_access:{...row.science_access,status:'REVOKED'}}]};
+ assert.equal(await port.resolveGrant({assertion:a,action:'READ_ORIGINAL'}),null);
+ await assert.rejects(port.readOriginal({slotId:'approved-slot',grant,assertCurrent:async()=>{}}),/SELECTION_DENIED/);
+ assert.equal(reads,1);
+ // A directory entry with only land access cannot become an ADR source route.
+ const readOnly={...live,revision:3,r2_additional_field_reads:[{field_id:third,farm_id:'independent-farm',status:'ACTIVE',approval_ref:'third-land',valid_until:until}]};
+ assert.throws(()=>customerAdrLocalGatewayBinding(configFor(third),customerWorkspaceProfile(readOnly,subject),readOnly,clock),/BINDING_INVALID/);
 });

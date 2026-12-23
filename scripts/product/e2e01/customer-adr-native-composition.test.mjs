@@ -75,22 +75,23 @@ test('native durable state reopens K04 science through the actual GEOX adapter; 
  const {createReviewedPdfSowingProjectionFixtureV2:make}=await load('acceptance/source-materialization/reviewed-pdf-sowing-field-projection-v2.fixture.mjs');
  const {openCustomerPrivatePdfRuntimeV1:open}=await load('deploy/adr-pilot-host/customer-private-pdf-runtime-v1.mjs');
  const {createManagerReviewedSowingReaderV1}=await import('../../../apps/server/src/domain/decision/manager_reviewed_sowing_reader_v1.ts');
- const fxm=await make(undefined,{scope:{tenant_id:a.tenant_id,project_id:a.project_id,group_id:a.group_id,field_id:field},seasonId:p.payload.season_id,
+ const targetField='field_customer_'+'c'.repeat(32),targetAuthority={...a,field_id:targetField},targetProgram={...p,payload:{...p.payload,field_id:targetField}};
+ const fxm=await make(undefined,{scope:{tenant_id:a.tenant_id,project_id:a.project_id,group_id:a.group_id,field_id:targetField},seasonId:p.payload.season_id,
   actor:{type:'USER',principalId:a.actor_id,organizationId:org,tenantId:a.tenant_id},fieldGrantRef:a.grant_source_ref.id,boundarySha256:'b'.repeat(64),automatic:true});
  let c;
  try{
   const qualified=await fxm.publishAutomaticTestChains();fxm.grantRights();const {fx,saved,manager}=fxm;fx.state.close();
   const session={},selection={...saved,fields:qualified};
   const runtime=open({testOnly:true,statePath:fx.statePath,clock:fx.clock,
-   route:{mode:'TEST_ONLY',fieldId:field,approvalRef:'fixture-native-route',validUntil:fx.until,pdfSlots:[],sourceSelections:[fx.sourceSelection]},
+   route:{mode:'TEST_ONLY',fieldId:targetField,approvalRef:'fixture-native-route',validUntil:fx.until,pdfSlots:[],sourceSelections:[fx.sourceSelection]},
    authority:{...fx.runtimeAuthority,assertRouteAdmission:()=>true,authenticateCustomer:s=>s===session?manager:null,
     resolveSowingSelection:()=>selection,resolvePhosphorusSelection:()=>null}});
   c=compose({runtime,organizationId:org,resolveGrant:()=>null,resolveReviewedSelection:()=>({...metadata,status:'ACTIVE',session,boundary_sha256:'b'.repeat(64)})});
   const reader=createManagerReviewedSowingReaderV1({testOnly:true,assertFieldAuthority(){},resolveVerified:c.resolveVerifiedReviewedSowing});
-  const program={...p,payload:{...p.payload,crop_code:'CORN',targets:{yield_target_basis:{product_type:'GRAIN_MAIZE'}}}};
-  const evidence={scope:{tenant_id:a.tenant_id,project_id:a.project_id,group_id:a.group_id,field_id:field},season_id:p.payload.season_id,program_fact_id:p.fact_id,crop_code:'CORN',product_type:'GRAIN_MAIZE',decision_cutoff:new Date(fx.clock()).toISOString()};
-  const result=await reader(a,program,evidence,null,'CAPTURE');assert.deepEqual(result.inputs.sowing.reviewed_reference.density.range,[80000,84000]);assert.deepEqual(result.inputs.sowing.reviewed_reference.depth_cm,[3,5]);
-  assert.deepEqual((await reader(a,program,evidence,null,'REPLAY',result.selection)).selection,result.selection);
-  fx.revokeSourceProof();await assert.rejects(reader(a,program,evidence,null,'CURRENT'),/DYNAMIC_ORIGIN_NOT_CURRENT/);
+  const program={...targetProgram,payload:{...targetProgram.payload,crop_code:'CORN',targets:{yield_target_basis:{product_type:'GRAIN_MAIZE'}}}};
+  const evidence={scope:{tenant_id:a.tenant_id,project_id:a.project_id,group_id:a.group_id,field_id:targetField},season_id:p.payload.season_id,program_fact_id:p.fact_id,crop_code:'CORN',product_type:'GRAIN_MAIZE',decision_cutoff:new Date(fx.clock()).toISOString()};
+  const result=await reader(targetAuthority,program,evidence,null,'CAPTURE');assert.deepEqual(result.inputs.sowing.reviewed_reference.density.range,[80000,84000]);assert.deepEqual(result.inputs.sowing.reviewed_reference.depth_cm,[3,5]);
+  assert.deepEqual((await reader(targetAuthority,program,evidence,null,'REPLAY',result.selection)).selection,result.selection);
+  fx.revokeSourceProof();await assert.rejects(reader(targetAuthority,program,evidence,null,'CURRENT'),/DYNAMIC_ORIGIN_NOT_CURRENT/);
  }finally{c?.close();fxm.fx.close();}
 });

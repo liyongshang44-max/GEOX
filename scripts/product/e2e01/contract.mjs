@@ -898,6 +898,31 @@ export function customerWeatherLandCurrent(p,profile,fid,now){
   now<Math.min(Date.parse(f.valid_until),Date.parse(f.second_access.valid_until))&&(!g||g.status==='ACTIVE'&&now<Date.parse(g.valid_until));
  return liveAdditionalFieldRows(p,profile,now).some(row=>row.field_id===fid);
 }
+// A customer-native ADR source route may target one explicitly selected
+// field, not necessarily the workspace's first field. The ordinary science
+// actions and exact field lease remain separate from source-use permission.
+export function customerAdrRouteFieldScopeV1(p,profile,fid,now){
+ try{
+  const fresh=customerWorkspaceProfile(p,profile.subject),expiry=Date.parse(p.expires_at);
+  if(!Number.isFinite(now)||p.status!=='ACTIVE'||!Number.isFinite(expiry)||expiry<=now||fresh.field_id!==profile.field_id)return null;
+  if(fid===fresh.field_id)return {until:expiry,refs:[p.approval_ref]};
+  const farm=p.r2_farm_scope,setup=p.r2_independent_farm_setup;
+  if(!customerWeatherLandCurrent(p,fresh,fid,now)||!fresh.setup_enabled||farm?.status!=='ACTIVE'||setup?.status!=='ACTIVE')return null;
+  const deadlines=[expiry,Date.parse(farm.valid_until),Date.parse(setup.valid_until)];
+  const refs=[p.approval_ref,farm.approval_ref,setup.approval_ref];
+  if(fid===fresh.second_field_id){
+   const access=farm.second_access;
+   if(access?.status!=='ACTIVE'||!['READ_FIELD_GEOMETRY','READ_FIELD_PROGRAM',...additionalScienceActions].every(action=>access.actions.includes(action)&&p.field_grants.includes(action)))return null;
+   deadlines.push(Date.parse(access.valid_until));refs.push(access.approval_ref);
+  }else{
+   const row=liveAdditionalFieldRows(p,fresh,now).find(x=>x.field_id===fid);
+   if(!fresh.additional_science_ids?.includes(fid)||!additionalScienceCurrent(p,row,now))return null;
+   deadlines.push(Date.parse(row.valid_until),Date.parse(row.science_access.valid_until));refs.push(row.approval_ref,row.science_access.approval_ref);
+  }
+  const until=Math.min(...deadlines);
+  return Number.isFinite(until)&&until>now?{until,refs}:null;
+ }catch{return null;}
+}
 // Existing independently selected sources only. Land READ is not external source-use permission.
 export function customerWorkspaceWeatherSelection(p,subject,b,clock=Date.now,regionHint=null){
  const profile=customerWorkspaceProfile(p,subject),s=customerWeatherSourceForField(p,b?.field_id),now=clock();
