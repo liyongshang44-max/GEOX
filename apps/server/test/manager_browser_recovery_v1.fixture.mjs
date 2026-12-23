@@ -1228,6 +1228,11 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     assert.equal(await page.getByText('已保存资料编号：'+basis.fact_id,{exact:true}).isVisible(),false);
     await page.getByText('技术追溯与历史资料',{exact:true}).click();
     await page.getByText('已保存资料编号：'+basis.fact_id,{exact:true}).waitFor();
+    await tab('计划');
+    const traceLink=page.getByRole('region',{name:'当前生产计划'}).getByRole('button',{name:'查看决策依据与技术追溯',exact:true});
+    await traceLink.click();
+    await page.getByText('已保存资料编号：'+basis.fact_id,{exact:true}).waitFor({state:'visible'});
+    await page.waitForFunction(()=>document.activeElement?.textContent==='技术追溯与历史资料');
     assert.equal(basisNavigationWrites,0);page.off('request',watchBasisNavigation);
     console.log('PASS PRODUCT_MANAGER_DIRECT_PLAN_BASIS_NAVIGATION_AND_VISIBLE_REFERENCE_NO_WRITE_TEST_ONLY');
     console.log('PASS PRODUCT_W1_BROWSER_SINGLE_CROP_100HA_1000T_UNKNOWN_MOISTURE_RELOGIN_TEST_ONLY');

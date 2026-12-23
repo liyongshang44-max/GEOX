@@ -733,6 +733,14 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
   await generate.click();
   const basis=(await (await nextBasis).json()).item;
   assert.equal(basis.basis.program_fact_id,plan.fact_id);
+  const beforeTrace=businessWrites.length;
+  await rect('当前生产计划').getByRole('button',{name:'查看决策依据与技术追溯',exact:true}).click();
+  await expect(page.getByText('已保存资料编号：'+basis.fact_id,{exact:true})).toBeVisible();
+  await expect(page.getByText('计划版本：'+plan.fact_id,{exact:true})).toBeVisible();
+  await expect(page.getByText('技术追溯与历史资料',{exact:true})).toBeFocused();
+  assert.equal(businessWrites.length,beforeTrace);
+  await planTab();
+  console.log('PASS PRODUCT_SAVED_PLAN_TRACE_DIRECT_OPEN_NO_WRITE_TEST_ONLY');
   if(objectStore){assert.equal(basis.basis.satellite_reference?.program_fact_id,plan.fact_id);assert.equal(basis.basis.satellite_reference.rows[0]?.status,'NO_VALID_PIXELS');}
   if(wx){
    const w=basis.basis.weather_reference;
