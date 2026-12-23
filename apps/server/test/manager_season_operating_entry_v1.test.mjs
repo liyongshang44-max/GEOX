@@ -15,11 +15,12 @@ test('manager records cost and consumption during an open season, reloads, and c
  await db.exec(`
  CREATE TABLE public.facts(fact_id text PRIMARY KEY,occurred_at timestamptz NOT NULL,source text NOT NULL,record_json jsonb NOT NULL);
  CREATE TABLE public.field_index_v1(tenant_id text,project_id text,group_id text,field_id text,PRIMARY KEY(tenant_id,field_id));
+ CREATE TABLE public.field_polygon_v1(tenant_id text,field_id text,polygon_geojson_json jsonb,updated_ts_ms bigint);
  CREATE TABLE public.field_season_index_v1(tenant_id text,field_id text,season_id text,name text,crop text,start_date date,end_date date,status text,created_ts_ms bigint,updated_ts_ms bigint);
  INSERT INTO field_index_v1 VALUES('t','p','g','test-annual-A');
  INSERT INTO field_season_index_v1 VALUES('t','test-annual-A','s1','TEST_ONLY','CORN',CURRENT_DATE-7,CURRENT_DATE+7,'ACTIVE',1,1);`);
  let revoked=false,historyAllowed=true,restrict=false;
- const authority={async authorize(_token,f,action){if(revoked||f!==field||restrict&&!['READ_FIELD_PROGRAM','READ_HISTORICAL_PRODUCTION'].includes(action))throw new ManagerAuthorityErrorV1(403,'DENIED');return {...scope,actor_id:'manager',action,grant_source_ref:{id:'lease',issuer:'fixture',version:'1'}};},
+ const authority={async authorize(_token,f,action){if(revoked||f!==field||restrict&&!['READ_FIELD_PROGRAM','READ_HISTORICAL_PRODUCTION','READ_DECISION_BASIS','READ_PRODUCTION_INPUTS','CAPTURE_DECISION_BASIS','READ_FIELD_GEOMETRY'].includes(action))throw new ManagerAuthorityErrorV1(403,'DENIED');return {...scope,actor_id:'manager',action,grant_source_ref:{id:'lease',issuer:'fixture',version:'1'}};},
  assertCurrent(a,f,action){if(revoked||f!==field||a.action!==action)throw new ManagerAuthorityErrorV1(403,'DENIED');}};
  registerManagerDecisionWorkbenchV1(app,pool,authority,{select:()=>null,historicalProductionAllowed:()=>historyAllowed},undefined,undefined,undefined,field);
  const base='/api/v1/manager/fields/'+field;
@@ -54,12 +55,21 @@ test('manager records cost and consumption during an open season, reloads, and c
  const before=(await query("SELECT count(*)::int AS n FROM facts")).rows[0].n;
  const projection=(await req('GET',nextPath)).item.production_plan;
  assert.equal(projection.sources.history_status,'NO_RECORD');assert.equal(projection.sources.historical,null);
+ assert.equal(projection.sources.history_operating_reference_only,true);
+ assert.equal(projection.sources.current_science_preview.status,'CURRENT_REFERENCE_PREVIEW');
+ assert.deepEqual(projection.sources.current_science_preview.selection.historical,[]);
+ assert.equal(projection.sources.current_science_preview.action_authority,false);
  const reference=projection.sources.prior_operating_reference;
  assert.equal(reference.season_id,'s1');assert.equal(reference.status,'RECORDED_LINES_ONLY');
  assert.equal(reference.sources[0].fact_id,v.current.fact_id);
  assert.equal(reference.years[0].totals[0].recorded_cost_minor,12025);
  assert.equal(reference.years[0].totals[0].recorded_sales_minor,null);
  assert.equal((await query("SELECT count(*)::int AS n FROM facts")).rows[0].n,before);
+ const captured=(await req('POST',base+'/decision-bases',{program_id:next.payload.program_id,program_fact_id:next.fact_id,request_id:'next-basis',production_evidence:{seasonal_fact_id:null,historical:[]}})).item;
+ assert.deepEqual(captured.basis.manager_production_evidence.selection.historical,[]);
+ const reopened=(await req('GET',base+'/decision-bases/'+captured.fact_id)).item;
+ assert.deepEqual(reopened.basis.manager_production_evidence.selection.historical,[]);
+ assert.equal(reopened.basis.manager_production_science.result.action_authority,false);
  // A corrupt prior operating receipt must be withheld without blocking the
  // unrelated new production plan; nothing is repaired or invented on read.
  const saved=(await query("SELECT record_json FROM facts WHERE fact_id=$1",[v.current.fact_id])).rows[0].record_json;
@@ -68,7 +78,7 @@ test('manager records cost and consumption during an open season, reloads, and c
  assert.equal(corrupt.status,'SOURCE_UNAVAILABLE');assert.deepEqual(corrupt.years,[]);
  await query("UPDATE facts SET record_json=$2::jsonb WHERE fact_id=$1",[v.current.fact_id,JSON.stringify(saved)]);
  historyAllowed=false;const denied=(await req('GET',nextPath)).item.production_plan;
- assert.equal(denied.sources.history_status,'NOT_AUTHORIZED');assert.equal(denied.sources.prior_operating_reference,null);
+ assert.equal(denied.sources.history_status,'NOT_AUTHORIZED');assert.equal(denied.sources.prior_operating_reference,null);assert.equal(denied.sources.history_operating_reference_only,false);assert.equal(denied.sources.current_science_preview.status,'HISTORY_REVIEW_REQUIRED');
  revoked=true;await req('GET',path,undefined,403);
 });
 test('farm annual voucher subtotal: overlaps at closure are not double counted, missing is not zero, separate currencies and years',()=>{
