@@ -21,6 +21,7 @@ import {createManagerReviewedSowingReaderV1,reviewedSowingProjectionRole} from '
 import {nativeScienceJourneyFixture} from './manager_native_science_journey_fixture.mjs';
 import {noDeviceWeatherFixture} from './manager_no_device_weather_fixture.mjs';
 import {multiFieldSatelliteFixture} from './manager_multifield_s2_fixture.mjs';
+import {openDisposableAdrRecoveryV1} from './manager_disposable_adr_recovery_fixture.mjs';
 import {openDisposableMinioV1} from './manager_disposable_minio_recovery_fixture.mjs';
 import {restoreDisposableKeycloakV1} from './manager_disposable_keycloak_recovery_fixture.mjs';
 import {openDisposableRecoveryV1} from './manager_disposable_postgres_recovery_fixture.mjs';
@@ -54,6 +55,8 @@ const stockBin=process.env.GEOX_TEST_FARM_STOCK_PG_BIN;
 const openedRecoveryBin=process.env.GEOX_TEST_OPENED_CUSTOMER_NATIVE_PG_BIN;
 const identityRecoveryRoot=process.env.GEOX_TEST_OPENED_CUSTOMER_RECOVERY_ROOT;
 const minioRecoveryBin=process.env.GEOX_TEST_OPENED_CUSTOMER_NATIVE_MINIO_BIN;
+const adrRecoverySource=process.env.GEOX_TEST_OPENED_CUSTOMER_ADR_SOURCE;
+if(adrRecoverySource&&(acceptance!=='midseason-intake'||stockBin||recoveryBin))throw Error('ADR recovery requires the focused isolated customer journey');
 if(minioRecoveryBin&&!openedRecoveryBin)throw Error('MinIO recovery requires the existing joined isolated identity/PG recovery mode');
 if(Boolean(openedRecoveryBin)!==Boolean(identityRecoveryRoot)||openedRecoveryBin&&(!openedConfigPath||stockBin||recoveryBin))throw Error('Joint recovery requires isolated native opening and fresh PostgreSQL');
 if(stockBin&&(acceptance||recoveryBin||process.env.GEOX_TEST_OIDC_URL))throw Error('Native stock runs only against the isolated two-field fixture');
@@ -67,8 +70,8 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
  }
  const db=recoveryBin||stockBin||openedRecoveryBin?await openDisposableRecoveryV1(openedRecoveryBin??recoveryBin??stockBin):new (await import(pathToFileURL(pg).href)).PGlite();
  let app=Fastify();
- let browser,restoredIdentity,objectStore;
- t.after(async()=>{try{releaseWeather?.();await browser?.close();await app.close();}finally{try{await restoredIdentity?.close();}finally{try{await objectStore?.close();}finally{await db.close();}}}});
+ let browser,restoredIdentity,objectStore,adr;
+ t.after(async()=>{try{releaseWeather?.();await browser?.close();await app.close();}finally{try{await restoredIdentity?.close();}finally{try{await objectStore?.close();}finally{try{adr?.close();}finally{await db.close();}}}}});
  if(minioRecoveryBin)objectStore=await openDisposableMinioV1(minioRecoveryBin);
  await db.exec(`
  CREATE TABLE public.facts(fact_id text PRIMARY KEY,occurred_at timestamptz NOT NULL,source text NOT NULL,record_json jsonb NOT NULL);
@@ -132,6 +135,7 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
   stock_participation:{status:'ACTIVE',approval_ref:'third-batch',valid_until:expires,warehouse_id:'GEOX-TEST-W',lot_id:'GEOX-TEST-SEEDS'}
  }];
  const read=()=>policy, profile=customerWorkspaceProfile(policy,subject);
+ if(adrRecoverySource)adr=await openDisposableAdrRecoveryV1({source:resolve(adrRecoverySource),profile,policy,subject,expires,field:A});
  let auth, session='normal-manager-session';
  const sessions=new Map(),roleSubjects={manager:subject,admin:'cccccccc-cccc-cccc-cccc-cccccccccccc',keeper:'dddddddd-dddd-dddd-dddd-dddddddddddd'};
  let preparing=true,allowActiveIntake=acceptance==='midseason-intake';
@@ -197,7 +201,7 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
   if(req.method!=='GET'&&req.headers['x-fdw-csrf']!==csrf)return reply.code(403).send({ok:false});
   req.headers.authorization='Bearer '+(openid?issuedBearer:csrf);
 
-  if(!customerWorkspaceStructuralRoute(req.method,req.raw.url,A,B,true,profile.additional_field_ids,profile.additional_plan_write_ids,profile.additional_boundary_write_ids,profile.additional_work_ids,profile.additional_operating_write_ids,profile.additional_science_ids,profile.additional_resource_ids,profile.additional_measure_write_ids)||!customerWorkspaceLiveRoute(req.method,req.raw.url,profile,read))
+  if(!(customerWorkspaceStructuralRoute(req.method,req.raw.url,A,B,true,profile.additional_field_ids,profile.additional_plan_write_ids,profile.additional_boundary_write_ids,profile.additional_work_ids,profile.additional_operating_write_ids,profile.additional_science_ids,profile.additional_resource_ids,profile.additional_measure_write_ids)&&customerWorkspaceLiveRoute(req.method,req.raw.url,profile,read))&&!adr?.routeAllowed(req.method,req.raw.url))
    return reply.code(403).send({ok:false,error:'ROUTE_DENIED'});
  });
 
@@ -249,7 +253,7 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
    return {issuer,subject:roleSubjects[role],principal_kind:'HUMAN',canonical_tenant_ref:profile.tenantRef,membership_ref:profile.membershipRef,
     membership_status:'ACTIVE',mapping_version:'fdw-local-mapping-v1',credential_ref:hash(token),valid_until:expires};
   },authorizeResource(){return {};},invalidate(){}},
-  ...d,
+  ...d,...(adr?{customerAdrSources:adr.entry}:{}),
   // Isolated identity mapping for distinct setup actors. These identities
   // get only anchor geometry and land listing, never manager permissions.
   async resolveLandGrant(input){
@@ -927,6 +931,55 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
     await voucher.getByRole('button',{name:'取消编辑',exact:true}).click();
    }
   }
+  let retainedAdr;
+  const readAdr=async()=>page.evaluate(async()=>{const r=await fetch('/api/v1/manager/customer-adr-sources/pdf-registered-originals');return {status:r.status,body:await r.json()};});
+  if(adr){
+   await planTab();
+   const factsBeforeAdr=(await query('SELECT fact_id,record_json FROM public.facts ORDER BY fact_id')).rows;
+   // PDF preview is currently maize-only; this is the actual authenticated
+   // existing manager source HTTP route, NOT a soybean scientific/UI claim.
+   const saved=await page.evaluate(async ({source,original_base64})=>{
+    const session=await fetch('/api/session').then(r=>r.json());
+    const r=await fetch('/api/v1/manager/customer-adr-sources/pdf-registrations/'+source,{method:'POST',
+      headers:{'content-type':'application/json','x-fdw-csrf':session.csrf},body:JSON.stringify({original_base64})});
+    return {status:r.status,body:await r.json()};
+   },{source:adr.sourceSelection,original_base64:adr.bytes.toString('base64')});
+   assert.equal(saved.status,201,JSON.stringify(saved));
+   assert.equal(saved.body.originalHash,adr.originalHash);
+   const draft=await page.evaluate(async({slotId,expected_sha256})=>{
+    const session=await fetch('/api/session').then(r=>r.json());
+    const r=await fetch('/api/v1/manager/customer-adr-sources/pdf-registered-originals/'+slotId+'/draft-claims',
+      {method:'POST',headers:{'content-type':'application/json','x-fdw-csrf':session.csrf},body:JSON.stringify({page:1,expected_sha256})});
+    return {status:r.status,body:await r.json()};
+   },{slotId:saved.body.slotId,expected_sha256:adr.originalHash.slice(7)});
+   assert.equal(draft.status,200,JSON.stringify(draft));
+   assert.equal(draft.body.candidate_count,2);
+   assert.equal(draft.body.scientificUse,'NOT_GRANTED_BY_DRAFT');
+   retainedAdr=await readAdr();
+   assert.equal(retainedAdr.status,200);
+   assert.equal(retainedAdr.body.originals.length,1);
+   assert.equal(retainedAdr.body.originals[0].originalHash,adr.originalHash);
+   // The current soybean plan must never promote the maize PDF into science.
+   assert.equal(retainedAdr.body.originals[0].scientificUse,'NOT_GRANTED_BY_INTAKE');
+   assert.equal(retainedAdr.body.originals[0].reviewStatus.pending_count,2);
+   assert.deepEqual((await query('SELECT fact_id,record_json FROM public.facts ORDER BY fact_id')).rows,factsBeforeAdr);
+   if(!openedRecoveryBin){
+    // Local test seam: exercise the exact native checkpoint and real UI before
+    // the optional hosted run adds cold Keycloak/PG/MinIO together.
+    const quit=apiResponse('POST','/auth/logout');await action('退出登录').click();await quit;
+    assert.equal((await readAdr()).status,401);
+    await page.goto('about:blank');await browserContext.clearCookies();await app.close();
+    await adr.coldCopyAndRestore();
+    sessions.clear();issuedBearer=null;pendingAuth=null;session=randomUUID();
+    app=Fastify();composeApp();address=await app.listen({host:'127.0.0.1',port:openid?15487:0});
+    await page.goto(address+'/manager/decisions');await login();await open('TEST_ONLY 田块 A');await action('继续此计划').click();await planTab();
+    assert.deepEqual(await readAdr(),retainedAdr);
+    await adr.assertRestoredUnchanged();adr.revokeSourceProof();
+    assert.equal((await readAdr()).body.originals.length,0);
+    await adr.assertRestoredUnchanged();
+    console.log('TEST_ONLY_PRIVATE_ADR_COLD_RESTORE_BROWSER_READBACK=PASS');
+   }
+  }
   if(openedRecoveryBin){
    const {program_id,season_id}=plan.payload;
    const quit=apiResponse('POST','/auth/logout');await action('退出登录').click();await quit;
@@ -942,6 +995,7 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
    await app.close();
    await db.coldCopyAndRestore();
    const objectsBefore=objectStore?await objectStore.coldCopyAndRestore():null;
+   if(adr)await adr.coldCopyAndRestore();
    restoredIdentity=await restoreDisposableKeycloakV1(identityRecoveryRoot,openedConfigPath);
    // Recompose a new HTTP application, not just reopen the old socket.
    sessions.clear();issuedBearer=null;pendingAuth=null;session=randomUUID();
@@ -961,6 +1015,14 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
     assert.deepEqual(ret.basis.satellite_reference?.rows,basis.basis.satellite_reference.rows);
     assert.deepEqual(ret.basis.satellite_reference?.receipt_sha256s,basis.basis.satellite_reference.receipt_sha256s);
     assert.deepEqual(await objectStore.snapshot(),objectsBefore);
+   }
+   if(adr){
+    assert.deepEqual(await readAdr(),retainedAdr);
+    await adr.assertRestoredUnchanged();
+    adr.revokeSourceProof();
+    assert.equal((await readAdr()).body.originals.length,0);
+    const checkpointSha=await adr.assertRestoredUnchanged();
+    console.log('TEST_ONLY_NATIVE_PRIVATE_ADR_JOINED_COLD_RESTORE=PASS; checkpoint_sha256='+checkpointSha+'; original_sha256='+adr.originalHash.slice(7));
    }
    console.log('TEST_ONLY_NATIVE_KEYCLOAK_PG_NEW_HTTP_APP_COLD_RESTORE=PASS; facts='+before[0].length+'; seasons='+before[1].length+'; fields='+before[2].length+'; polygons='+before[3].length+(objectsBefore?'; NATIVE_MINIO_EXACT_OBJECTS='+objectsBefore.length+'; MINIO_BINARY_SHA256='+objectStore.binarySha:'; MINIO_NOT_INCLUDED'));
   }

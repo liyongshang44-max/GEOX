@@ -18,7 +18,7 @@ on:
   workflow_dispatch:
     inputs:
       native_joint_recovery:
-        description: "TEST_ONLY: isolated native Keycloak, PostgreSQL and MinIO cold recovery"
+        description: "TEST_ONLY: isolated native Keycloak, PostgreSQL, MinIO and private ADR cold recovery"
         required: false
         default: false
         type: boolean
@@ -89,7 +89,7 @@ jobs:
           tools="$RUNNER_TEMP/geox-native-recovery-tools"
           mkdir -p "$tools/keycloak-dist" "$tools/minio-bin" "$tools/oidc-fixture" "$tools/pg-src"
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential bison flex libreadline-dev zlib1g-dev libnss3-tools libgbm1 libnss3
+          sudo apt-get install -y --no-install-recommends build-essential bison flex libreadline-dev zlib1g-dev libnss3-tools libgbm1 libnss3 poppler-utils
           curl -fsSL --retry 2 https://ftp.postgresql.org/pub/source/v17.12/postgresql-17.12.tar.bz2 -o "$tools/pg-src/pg.tar.bz2"
           echo "9cf136a703d8ee2f83465c43be4e9e8e7930c82b0bfba13be7e2537be769ac55  $tools/pg-src/pg.tar.bz2" | sha256sum -c -
           tar -xjf "$tools/pg-src/pg.tar.bz2" -C "$tools/pg-src"
@@ -107,6 +107,14 @@ jobs:
           go version -m "$tools/minio-bin/minio" | grep -F 'v0.0.0-20250907161309-07c3a429bfed'
           npm install --prefix "$tools" --no-audit --no-fund --save-exact @electric-sql/pglite@0.3.15 @sparticuz/chromium@158.0.1
           npm install --prefix "$tools/oidc-fixture" --no-audit --no-fund --save-exact openid-client@6.8.1
+          # Exact public independent ADR source; no credentials or real customer data.
+          git init "$tools/adr"
+          git -C "$tools/adr" fetch --depth 1 https://github.com/liyongshang44-max/agronomy-deployment-runtime.git de0b4dc8c1fd5fa55083a7c255717058d42b5929
+          git -C "$tools/adr" checkout --detach FETCH_HEAD
+          test "$(git -C "$tools/adr" rev-parse HEAD)" = de0b4dc8c1fd5fa55083a7c255717058d42b5929
+          test "$(git -C "$tools/adr" rev-parse 'HEAD^{tree}')" = 69742f7100c48f2574a7c101385a83110c296841
+          /usr/bin/pdftotext -v
+          test -x /usr/bin/flock
           echo "GEOX_ISOLATED_TOOLS=$tools" >> "$GITHUB_ENV"
       - name: Native joint recovery without production or real sources
         shell: bash
@@ -118,6 +126,7 @@ jobs:
           GEOX_TEST_ONLY_NATIVE_FARM_OPENING=1 \
           GEOX_TEST_OPENED_CUSTOMER_NATIVE_PG_BIN="$GEOX_ISOLATED_TOOLS/pg/bin" \
           GEOX_TEST_OPENED_CUSTOMER_NATIVE_MINIO_BIN="$GEOX_ISOLATED_TOOLS/minio-bin/minio" \
+          GEOX_TEST_OPENED_CUSTOMER_ADR_SOURCE="$GEOX_ISOLATED_TOOLS/adr" \
           bash scripts/product/e2e01/run-opened-customer-isolated.sh | tee "$proof/test.log"
           node --input-type=module - "$proof" <<'JS'
           import assert from 'node:assert/strict';
@@ -126,9 +135,12 @@ jobs:
           const match=log.match(/TEST_ONLY_NATIVE_KEYCLOAK_PG_NEW_HTTP_APP_COLD_RESTORE=PASS; facts=(\d+); seasons=(\d+); fields=(\d+); polygons=(\d+); NATIVE_MINIO_EXACT_OBJECTS=(\d+); MINIO_BINARY_SHA256=([a-f0-9]{64})/);
           assert(match,'exact native MinIO joined recovery receipt required');
           assert(Number(match[5])>1);
+          const adr=log.match(/TEST_ONLY_NATIVE_PRIVATE_ADR_JOINED_COLD_RESTORE=PASS; checkpoint_sha256=([a-f0-9]{64}); original_sha256=([a-f0-9]{64})/);
+          assert(adr,'exact native ADR checkpoint recovery receipt required');
           assert(log.includes('TEST_ONLY_OPENED_CUSTOMER_NATIVE_KEYCLOAK_FIRST_PASSWORD_CHANGE_GROUP_USERINFO_AND_RELOGIN=PASS'));
           writeFileSync(root+'/result.json',JSON.stringify({status:'PASS',test_only:true,production_hold:true,source_sha:process.env.GITHUB_SHA,
             facts:Number(match[1]),seasons:Number(match[2]),fields:Number(match[3]),polygons:Number(match[4]),native_minio_exact_objects:Number(match[5]),minio_binary_sha256:match[6],
+            adr_checkpoint_restored:true,adr_checkpoint_sha256:adr[1],adr_original_sha256:adr[2],adr_source_sha:'de0b4dc8c1fd5fa55083a7c255717058d42b5929',
             keycloak:'26.8.2',postgresql:'17.12',minio_source:'RELEASE.2025-09-07T16-13-09Z',synthetic_provider_transport:true,actual_customer_acceptance:false,production_activation:false},null,2)+'\n');
           JS
       - name: Preserve exact isolated recovery proof
