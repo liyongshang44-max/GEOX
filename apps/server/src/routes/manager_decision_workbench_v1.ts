@@ -1,3 +1,4 @@
+import {planResourceReviewReasonV1} from "../domain/program/manager_plan_resource_review_v1.js";
 import {readExactManagerRetainedS2V1,type ManagerRecordedFieldContextConfigV1} from "./manager_recorded_field_context_v1.js";
 import {readCurrentCompletedInspectionsV1} from "./manager_field_work_records_v1.js";
 import {listMeasureReviewsV1,reviewInputV1,saveMeasureReviewV1,selectableRecheckInspectionsV1,type ReviewInspectionV1} from "../domain/program/manager_measure_review_v1.js";
@@ -1244,6 +1245,20 @@ readProductionEvidence:async(a,p,cutoff,selection,mode)=>{
      return {basis_fact_id:candidate.binding.basis_fact_id,resource_source_fact_id:comparison.source_fact_id,
        window,window_semantics:"SAVED_WORK_DATES_SCENARIO_ONLY",seed_comparison:comparison.seed_comparison,action_authority:false};
    };
+   const currentFertilizerCandidateComparison=(x:typeof measureRecords[number])=>{
+     const {draft}=x,window=draft.declared_work_window,kind=draft.production_measure?.kind;
+     const id=draft.production_source_binding?.science_candidate_id;
+     if(!id||!window||(kind!=="BASE_FERTILIZATION"&&kind!=="TOP_DRESSING")||draft.program_fact_id!==p.fact_id||draft.basis_fact_id===basis?.fact_id)return null;
+     const candidate=sourceBoundTemplates.find(t=>t.measure.kind===kind&&t.binding.science_candidate_id===id);
+     if(!candidate)return null;
+     const comparison=resourceComparison({program_fact_id:p.fact_id,production_measure:candidate.measure,
+       production_measure_summary:summarizeProductionMeasureV1(candidate.measure),production_source_binding:candidate.binding,declared_work_window:window});
+     if(!comparison)return null;
+     const stock=comparison.stock_comparison;
+     return {basis_fact_id:candidate.binding.basis_fact_id,resource_source_fact_id:comparison.source_fact_id,window,
+       window_semantics:"SAVED_WORK_DATES_SCENARIO_ONLY",action_authority:false,required_kg:stock.required_kg,declared_count_kg:stock.declared_count_kg,gap_kg:stock.gap_kg,
+       actual_available_kg:stock.actual_available_kg,actual_gap_kg:stock.actual_gap_kg};
+   };
    const linkedReviews=measureRecords.length?await listMeasureReviewsV1(c,measureScope,program):new Map();
    const productionMeasures=await Promise.all(measureRecords.map(async x=>{
      const saved=await recordProductionMeasureFeedbackV1(c,measureScope,program,x.fact_id,undefined,measurePorts,false,measureRecords);
@@ -1257,7 +1272,7 @@ readProductionEvidence:async(a,p,cutoff,selection,mode)=>{
        n.draft.production_measure?.kind===x.draft.production_measure?.kind):undefined;
      const managerReviewSummary={decision_reason:latestDecision?.input.note??saved?.feedback.reason??null,
        successor:successor?{fact_id:successor.fact_id,window:successor.draft.declared_work_window??null}:null};
-     return {fact_id:x.fact_id,manager_review_status:review?.state.status??null,manager_review_summary:managerReviewSummary,program_fact_id:x.draft.program_fact_id,basis_fact_id:x.draft.basis_fact_id,measure:x.draft.production_measure,summary:x.draft.production_measure_summary,source_binding:x.draft.production_source_binding??null,capacity_comparison:capacityComparison(x),resource_comparison:resourceComparison(x.draft),current_sowing_candidate_comparison:saved?null:currentSowingCandidateComparison(x),resource_review:resourceReview(x),resource_anchor_field_id:x.draft.resource_anchor_field_id??null,resource_source_fact_id:x.draft.resource_source_fact_id??null,window:x.draft.declared_work_window??null,window_semantics:x.draft.work_window_semantics??null,resource_need:x.draft.declared_resource_need??null,resource_semantics:x.draft.resource_need_semantics??null,responsible_party:x.draft.responsible_party,reason:x.draft.reason,status:saved?"MANAGER_FEEDBACK_RECORDED":x.draft.program_fact_id===p.fact_id?"CURRENT_VERSION_DRAFT":"PREVIOUS_VERSION_DRAFT",feedback:saved?{fact_id:saved.fact_id,...saved.feedback}:null,actual_result:null,action_authority:false};
+     return {fact_id:x.fact_id,manager_review_status:review?.state.status??null,manager_review_summary:managerReviewSummary,program_fact_id:x.draft.program_fact_id,basis_fact_id:x.draft.basis_fact_id,measure:x.draft.production_measure,summary:x.draft.production_measure_summary,source_binding:x.draft.production_source_binding??null,capacity_comparison:capacityComparison(x),resource_comparison:resourceComparison(x.draft),current_sowing_candidate_comparison:saved?null:currentSowingCandidateComparison(x),current_fertilizer_candidate_comparison:saved?null:currentFertilizerCandidateComparison(x),resource_review:resourceReview(x),resource_anchor_field_id:x.draft.resource_anchor_field_id??null,resource_source_fact_id:x.draft.resource_source_fact_id??null,window:x.draft.declared_work_window??null,window_semantics:x.draft.work_window_semantics??null,resource_need:x.draft.declared_resource_need??null,resource_semantics:x.draft.resource_need_semantics??null,responsible_party:x.draft.responsible_party,reason:x.draft.reason,status:saved?"MANAGER_FEEDBACK_RECORDED":x.draft.program_fact_id===p.fact_id?"CURRENT_VERSION_DRAFT":"PREVIOUS_VERSION_DRAFT",feedback:saved?{fact_id:saved.fact_id,...saved.feedback}:null,actual_result:null,action_authority:false};
    }));
    const retainedProduction=retained?.manager_production_evidence?.result;
    // Reuse the current preview's display-only projector, but only over the
@@ -1313,8 +1328,7 @@ readProductionEvidence:async(a,p,cutoff,selection,mode)=>{
      const reason=gap!==null&&gap>0?"SEED_SHORTFALL":
       x.capacity_comparison?.status==="EXCEEDS_DECLARED_CAPACITY"?"WATER_CAPACITY":
       stock?.status==="EXCEEDS_DECLARED_COUNT"?"DECLARED_STOCK_SHORTFALL":
-      x.resource_review.status==="RESOURCE_SOURCE_CHANGED"||x.resource_review.status==="RESOURCE_ANCHOR_CHANGED"?"RESOURCE_CHANGED":
-      kind==="SOWING"&&gap===null?"SEED_UNKNOWN":null;
+      planResourceReviewReasonV1(x.resource_comparison,x.resource_review.status)??(kind==="SOWING"&&gap===null?"SEED_UNKNOWN":null);
      return {work_fact_id:x.fact_id,window:x.window,reason,actual_gap_seeds:gap,
       saved_resource:x.resource_review.saved_source_fact_id,current_resource:x.resource_review.current_source_fact_id,
       review_basis:x.basis_fact_id!==basis?.fact_id&&templates.length>0};

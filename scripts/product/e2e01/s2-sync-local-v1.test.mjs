@@ -83,8 +83,10 @@ test('actual binding entry emits exact existing policy path, scope and boundary,
  const root=mkdtempSync(join(tmpdir(),'geox-s2-binding-'));
  const platform=Object.getOwnPropertyDescriptor(process,'platform'),oldUrl=process.env.GEOX_E2E01_DATABASE_URL;
  const subject='bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
- const p={schema:'geox.local-owner-customer-workspace.v1',decision:'AUTHORIZE_INDEPENDENT_CUSTOMER_TEST_ONLY',subject,farm_name:'Isolated binding test',revision:1,status:'ACTIVE',create_status:'ACTIVE',approval_ref:'owner-base',expires_at:new Date(Date.now()+3600000).toISOString(),field_grants:['READ_FIELD_GEOMETRY']};
- const profile=customerWorkspaceProfile(p,subject),scope={...profile.scope,field_id:profile.field_id};
+ const base={schema:'geox.local-owner-customer-workspace.v1',decision:'AUTHORIZE_INDEPENDENT_CUSTOMER_TEST_ONLY',subject,farm_name:'Isolated binding test',revision:1,status:'ACTIVE',create_status:'ACTIVE',approval_ref:'owner-base',expires_at:new Date(Date.now()+3600000).toISOString(),field_grants:['READ_FIELD_GEOMETRY','READ_FIELD_PROGRAM']};
+ const primary=customerWorkspaceProfile(base,subject).field_id,secondary='field_customer_'+hash('geox.customer.secondary.v1|'+primary.slice('field_customer_'.length)).slice(0,32),third='field_customer_'+'c'.repeat(32);
+ const p={...base,r2_farm_scope:{farm_id:'farm-test',revision:1,status:'ACTIVE',approval_ref:'owner-farm',valid_until:base.expires_at,field_ids:[primary,secondary],second_access:{status:'ACTIVE',actions:['READ_FIELD_GEOMETRY'],approval_ref:'owner-second',valid_until:base.expires_at}},r2_independent_farm_setup:{mode:'TEST_ONLY',status:'ACTIVE',approval_ref:'owner-setup',valid_until:base.expires_at,actions:['CONFIRM_FARM_DIRECTORY']},r2_additional_field_reads:[{field_id:third,farm_id:'farm-test',status:'ACTIVE',approval_ref:'owner-third',valid_until:base.expires_at}]};
+ const profile=customerWorkspaceProfile(p,subject),scope={...profile.scope,field_id:profile.field_id};let activeScope=scope;
  const geometry={type:'Polygon',coordinates:[[[4,52],[4.001,52],[4.001,52.001],[4,52.001],[4,52]]]},updated_ts_ms='1234',boundaryHash=digest({geometry,updated_ts_ms});
  const policyPath=join(root,'policy.json'),configPath=join(root,'config.json'),raw=JSON.stringify(p);
  writeFileSync(policyPath,raw);writeFileSync(configPath,JSON.stringify({customerWorkspace:'TEST_ONLY',r2DecisionWorkbench:'TEST_ONLY',subject,ownerPolicy:policyPath}));
@@ -95,7 +97,7 @@ test('actual binding entry emits exact existing policy path, scope and boundary,
   t.mock.method(Pool.prototype,'connect',async()=>({query:async(sql,args)=>{
     commands.push(sql);
     if(sql.startsWith('SELECT current_database()'))return {rowCount:1,rows:[{db:'landos',actor:'geox_runtime_v1',current_actor:'geox_runtime_v1',safe:true}]};
-    if(sql.startsWith('SELECT p.polygon_geojson_json')){assert.deepEqual(args,[scope.tenant_id,scope.project_id,scope.group_id,scope.field_id]);return {rows:[{polygon_geojson_json:geometry,updated_ts_ms}]};}
+    if(sql.startsWith('SELECT p.polygon_geojson_json')){assert.deepEqual(args,[activeScope.tenant_id,activeScope.project_id,activeScope.group_id,activeScope.field_id]);return {rows:[{polygon_geojson_json:geometry,updated_ts_ms}]};}
     assert.match(sql,/^(BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY|SET LOCAL statement_timeout='5s'|COMMIT|ROLLBACK)$/);return {rows:[]};
    },release(){releases++;}}));
   t.mock.method(Pool.prototype,'end',async()=>{ends++;});
@@ -107,8 +109,21 @@ test('actual binding entry emits exact existing policy path, scope and boundary,
   assert.deepEqual(binding.scope,scope);assert.equal(binding.boundary_sha256,boundaryHash);assert.equal(binding.boundary_version,updated_ts_ms);
   assert.equal(binding.prefix,independentS2PrefixV1(scope,boundaryHash));
   assert.equal(binding.acquisition_selection_path,join(root,'s2-acquisition-selection.json'));
+  assert.equal(binding.binding_paths.acquisition_selection,binding.acquisition_selection_path);
+  assert.deepEqual(binding.required_independent_configuration.reader_env,['GEOX_CUSTOMER_S2_READ_ACCESS_KEY_ID','GEOX_CUSTOMER_S2_READ_SECRET_ACCESS_KEY']);
+  activeScope={...scope,field_id:third};
+  const nonPrimary=await describeIndependentS2BindingV1(configPath,third);
+  assert.deepEqual(nonPrimary.scope,activeScope);
+  assert.equal(nonPrimary.acquisition_selection_path,join(root,'s2-acquisition-selection-'+third+'.json'));
+  assert.equal(nonPrimary.binding_paths.acquisition_selection,nonPrimary.acquisition_selection_path);
+  const suffix='_'+third.slice('field_customer_'.length).toUpperCase();
+  assert.deepEqual(nonPrimary.required_independent_configuration.reader_env,['GEOX_CUSTOMER_S2_READ_ACCESS_KEY_ID'+suffix,'GEOX_CUSTOMER_S2_READ_SECRET_ACCESS_KEY'+suffix]);
+  assert.notEqual(nonPrimary.prefix,binding.prefix);
+  assert.notEqual(nonPrimary.binding_paths.writer_dpapi,binding.binding_paths.writer_dpapi);
+  assert.notEqual(nonPrimary.binding_paths.source_dpapi,binding.binding_paths.source_dpapi);
+  assert.equal(nonPrimary.source_authorization_created,false);assert.equal(nonPrimary.schedule_registered,false);
   assert.equal(binding.source_authorization_created,false);assert.equal(binding.source_access_verified,false);assert.equal(binding.display_published,false);
-  assert.equal(releases,1);assert.equal(ends,1);assert.equal(readFileSync(policyPath,'utf8'),raw);
+  assert.equal(releases,2);assert.equal(ends,2);assert.equal(readFileSync(policyPath,'utf8'),raw);
   assert(commands.includes('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY'));assert(commands.includes('COMMIT'));
  }finally{
   Object.defineProperty(process,'platform',platform);

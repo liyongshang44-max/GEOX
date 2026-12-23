@@ -246,6 +246,7 @@ test(continuous?'R2 same original plan: science, receipt and annual accounting':
    return {status:r.status,body:await r.json()};
   },{path,rows:[{...people,resource_id:'irrigation-staff',name:'TEST_ONLY 只做灌溉',applicable_measures:['IRRIGATION']},
    {...equipment,resource_id:'service-machine',name:'TEST_ONLY 维护设备'},
+   {source_kind:base.source_kind,source_ref:base.source_ref,source_date:base.source_date,field_refs:base.field_refs,availability:null,kind:'STOCK',resource_id:'fertilizer-stock',name:'TEST_ONLY 肥料声明',product_label:'TEST_ONLY 27% N',lot_ref:'n-lot',location:null,quantity:6500,unit:'kg',counted_on:day(0)},
    {...people,resource_id:'fertilizer-staff',name:'TEST_ONLY 基肥人员',applicable_measures:['BASE_FERTILIZATION'],
     declared_commitments:[{start:needed+'T10:00:00Z',end:needed+'T11:00:00Z',kind:'WORK',source_ref:'TEST_ONLY in use'}]}]});
   assert.equal(response.status,200,JSON.stringify(response));
@@ -279,6 +280,7 @@ test(continuous?'R2 same original plan: science, receipt and annual accounting':
  await expect(irrigationReview.getByText(/原安排及日期没有自动取消或修改/)).toBeVisible();
  const untouched=await query("SELECT record_json#>>'{payload,work_draft,declared_work_window,start_date}' AS old_date FROM public.facts WHERE fact_id=$1",[ir.fact_id]);
  assert.deepEqual(untouched.rows,[{old_date:day(4)}]);
+ if(!continuous)await expect(page.getByLabel("新肥料候选库存比较")).toHaveCount(0);
  const fresh=await captureReviewedBasis(A,p,false);
  await expect(nutrients.getByText(/剩余有效氮参考：90 kg N\/ha/)).toBeVisible();
  await expect(windowReference.getByText(/亏缺 50 mm.*低于阈值/)).toBeVisible();
@@ -286,9 +288,19 @@ test(continuous?'R2 same original plan: science, receipt and annual accounting':
  assert.equal(science(fresh).results.irrigation.candidate_work.length,0);
  await expect(methods).toHaveCount(0);
  assert.equal(science(fresh).results.irrigation.gross_depth_mm,null);
+ if(!continuous){
+  const comparison=page.getByLabel('新肥料候选库存比较');
+  await expect(comparison).toContainText(day(1));
+  await expect(comparison).toContainText(/需求 6[,.]?666[.,]67 kg/);
+  await expect(comparison).toContainText(/申报库存 6,500 kg；申报缺口 166\.67 kg/);
+  await expect(comparison).toContainText(/实际可用 未知；实际缺口 未知/);
+  await expect(comparison).toContainText(/未修改原工作、未扣减库存/);
+ }
  const n2=await save('基肥方案 · 氮素参考',day(6),'确认新的后继工作草案');
  assert.equal(measured(n2),333.333333);
  assert.notEqual(n1.draft.basis_fact_id,n2.draft.basis_fact_id);
+ assert.equal(n1.draft.production_source_binding.science_candidate_id,"N_BASE_REFERENCE");
+ assert.equal(n2.draft.production_source_binding.science_candidate_id,n1.draft.production_source_binding.science_candidate_id);
  const works=[n1,ir,n2,...(sow?[sow]:[])];
  const recorded=await query("SELECT record_json->'payload' AS record FROM public.facts WHERE fact_id=ANY($1::text[])",[works.map(x=>x.fact_id)]);
  assert.equal(recorded.rows.length,works.length);
