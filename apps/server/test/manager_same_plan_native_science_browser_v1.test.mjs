@@ -476,8 +476,9 @@ test(qualifiedPdfPath?'R2 same original plan: reviewed PDF science, original bas
    const scenario=form.getByRole('region',{name:'第二层：保存前资源比较'});
    const response=page.waitForResponse(r=>r.request().method()==='GET'&&r.url().includes('scenario_candidate_id=N_BASE_REFERENCE'));
    await scenario.getByRole('button',{name:'核对候选资源条件'}).click();
-   const raw=await response;assert.equal(raw.status(),200,JSON.stringify(await raw.json()));
-   const data=(await raw.json()).production_plan.proposed_resource_scenario;
+   const raw=await response,body=await raw.json();
+   assert.equal(raw.status(),200,JSON.stringify(body));assert.equal(body.ok,true);
+   const data=body.item.production_plan.proposed_resource_scenario;
    assert.equal(data.status,'COMPARISON_ONLY');assert.equal(data.action_authority,false);
    assert.equal(data.candidate_id,'N_BASE_REFERENCE');assert.equal(data.window.start_date,day);
    assert.equal(data.comparison.stock_comparison.declared_count_kg,6500);
@@ -487,7 +488,7 @@ test(qualifiedPdfPath?'R2 same original plan: reviewed PDF science, original bas
    await expect(scenario.getByText(/申报库存 6,500 kg；申报缺口/)).toBeVisible();
    await expect(scenario.getByText(/已按当前版本比较，尚未保存、分配或执行/)).toBeVisible();
    assert.equal((await query("SELECT count(*)::int AS n FROM public.facts")).rows[0].n,before);
-   const stale=await page.evaluate(async u=>{const url=new URL(u);url.searchParams.set('scenario_basis_fact_id','wrong-basis');const r=await fetch(url);return {http:r.status,scenario:(await r.json()).production_plan?.proposed_resource_scenario};},raw.url());
+   const stale=await page.evaluate(async u=>{const url=new URL(u);url.searchParams.set('scenario_basis_fact_id','wrong-basis');const r=await fetch(url);return {http:r.status,scenario:(await r.json()).item?.production_plan?.proposed_resource_scenario};},raw.url());
    assert.equal(stale.http,200);assert.deepEqual(stale.scenario,{status:'EXACT_CURRENT_CANDIDATE_REQUIRED',action_authority:false});
    const later=new Date(Date.parse(day)+86400000).toISOString().slice(0,10);
    await form.getByLabel('经理安排结束日期').fill(later);
