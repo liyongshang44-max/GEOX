@@ -409,7 +409,7 @@ test('V1.1 local TEST_ONLY work and first reserved creation retain independent e
  revokeDuringRead=true;assert.equal(await grant('WRITE_FIELD_WORK_RECORD'),null);revokeDuringRead=false;assert.equal(await grant('READ_FIELD_WORK_RECORD'),null);
 });
 
-import {customerWorkspaceProfile,customerWorkspaceDirectory,customerWorkspaceRoute,customerWorkspaceLiveRoute,customerHistoricalProductionAllowed,customerWorkspaceCreateBodyAllowed,customerWorkspaceWeatherSelection,customerWorkspaceWeatherAccess,customerWorkspacePublicEnvironmentSelection,customerWorkspaceS2Selection,createCustomerProductionScienceReader,digest} from './contract.mjs';
+import {customerWorkspaceProfile,customerWorkspaceDirectory,customerWorkspaceRoute,customerWorkspaceSecondaryReadRoute,customerWorkspaceLiveRoute,customerHistoricalProductionAllowed,customerWorkspaceCreateBodyAllowed,customerWorkspaceWeatherSelection,customerWorkspaceWeatherAccess,customerWorkspacePublicEnvironmentSelection,customerWorkspaceS2Selection,createCustomerProductionScienceReader,digest} from './contract.mjs';
 test('independent owner-opened workspace maps real subject to separate farm and reserved field',async()=>{
  const now=Date.parse('2026-12-14T09:00:00Z'),customerSubject='bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
  let policy={schema:'geox.local-owner-customer-workspace.v1',decision:'AUTHORIZE_INDEPENDENT_CUSTOMER_TEST_ONLY',subject:customerSubject,farm_name:'Independent farm',revision:1,status:'ACTIVE',create_status:'ACTIVE',field_grants:['READ_FIELD_GEOMETRY','UPDATE_FIELD'],approval_ref:'owner-test',expires_at:'2026-12-15T09:00:00Z'};
@@ -736,6 +736,14 @@ test('independent R2 manager forwards only the scoped production-plan GET query'
  assert.equal(customerWorkspaceRoute('GET',p+'?history_season_id=season-2026&fact_id=program_fact_1&view=production-plan&resource_anchor_field_id='+customer,customer),true);
  for(const method of ['POST','PUT','PATCH','DELETE','HEAD'])assert.equal(customerWorkspaceRoute(method,p+qs,customer),false);
  for(const request of [p.replace(customer,other)+qs,p+'/versions/v1'+qs,p+'/production-measures'+qs,p+'?fact_id=program_fact_1',p+'?view=production-plan',p+qs+'&view=production-plan',p+qs+'&fact_id=second',p+qs+'&resource_anchor_field_id='+other,p+qs+'&unexpected=1',p+qs+'&history_season_id=',p+qs+'&history_season_id='+('x'.repeat(129)),p+qs+'&',p+qs+'?extra=1',p+qs+'#hash',p+qs+'&history_season_id=%2F',p.replace('/programs/prg_r2_x','/weather-context')+qs])assert.equal(customerWorkspaceRoute('GET',request,customer),false,request);
+ const scenario='&scenario_candidate_id=N_BASE_REFERENCE&scenario_basis_fact_id=basis-a&scenario_start=2040-02-29&scenario_end=2040-03-01';
+ assert.equal(customerWorkspaceRoute('GET',p+qs+scenario,customer),true);
+ assert.equal(customerWorkspaceSecondaryReadRoute('GET',p+qs+scenario,customer),true);
+ for(const request of [p+qs+'&scenario_candidate_id=N_BASE_REFERENCE',p+qs+scenario+'&scenario_start=2040-02-29',
+  p+qs+scenario.replace('2040-02-29','2040-02-30'),p+qs+scenario.replace('2040-03-01','2040-02-28'),
+  p+qs+scenario.replace('basis-a','%2F'),p.replace(customer,other)+qs+scenario,p+qs+scenario+'&resource_anchor_field_id='+other])
+  assert.equal(customerWorkspaceRoute('GET',request,customer),false,request);
+ assert.equal(customerWorkspaceRoute('POST',p+qs+scenario,customer),false);
  assert.equal(managerRoute('GET','/api/v1/manager/fields/'+field+'/programs/prg_r2_x'+qs,true),false);
 });
 

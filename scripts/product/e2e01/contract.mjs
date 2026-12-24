@@ -1358,10 +1358,15 @@ function customerProductionPlanRead(method,path,fid){
   if(extra.length||!value||params.has(key))return false;
   if(key==='view'){if(value!=='production-plan')return false;}
   else if(key==='resource_anchor_field_id'){if(value!==fid)return false;}
-  else if(key==='fact_id'||key==='history_season_id'){if(!identifier.test(value))return false;}
+  else if(key==='fact_id'||key==='history_season_id'||key==='scenario_candidate_id'||key==='scenario_basis_fact_id'){if(!identifier.test(value))return false;}
+  else if(key==='scenario_start'||key==='scenario_end'){
+   if(!/^\d{4}-\d{2}-\d{2}$/.test(value)||!Number.isFinite(Date.parse(value))||new Date(value).toISOString().slice(0,10)!==value)return false;
+  }
   else return false;
   params.set(key,value);
  }
+ const scenarioKeys=['scenario_candidate_id','scenario_basis_fact_id','scenario_start','scenario_end'];
+ if(scenarioKeys.some(k=>params.has(k))&&(!scenarioKeys.every(k=>params.has(k))||params.get('scenario_start')>params.get('scenario_end')))return false;
  return params.has('view')&&params.has('fact_id');
 }
 export function customerWorkspaceRoute(method,path,fid){

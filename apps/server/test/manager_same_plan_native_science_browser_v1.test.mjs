@@ -476,7 +476,7 @@ test(qualifiedPdfPath?'R2 same original plan: reviewed PDF science, original bas
    const scenario=form.getByRole('region',{name:'第二层：保存前资源比较'});
    const response=page.waitForResponse(r=>r.request().method()==='GET'&&r.url().includes('scenario_candidate_id=N_BASE_REFERENCE'));
    await scenario.getByRole('button',{name:'核对候选资源条件'}).click();
-   const raw=await response;assert.equal(raw.status(),200);
+   const raw=await response;assert.equal(raw.status(),200,JSON.stringify(await raw.json()));
    const data=(await raw.json()).production_plan.proposed_resource_scenario;
    assert.equal(data.status,'COMPARISON_ONLY');assert.equal(data.action_authority,false);
    assert.equal(data.candidate_id,'N_BASE_REFERENCE');assert.equal(data.window.start_date,day);
