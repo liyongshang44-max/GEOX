@@ -29,6 +29,8 @@ import {restoreDisposableKeycloakV1} from './manager_disposable_keycloak_recover
 import {openDisposableRecoveryV1} from './manager_disposable_postgres_recovery_fixture.mjs';
 import {verifyOriginalPlanAnnualJourney,seasonExecutionFixtureSchema} from './manager_original_plan_annual_journey_fixture.mjs';
 const acceptance=process.env.GEOX_TEST_FARM_ACCEPTANCE;
+const thermalScenario=process.env.GEOX_TEST_FARM_THERMAL_PROGRESS==='1';
+if(thermalScenario&&(acceptance!=='midseason-intake'||process.env.GEOX_TEST_OIDC_URL||process.env.GEOX_TEST_OPENED_CUSTOMER_CONFIG||process.env.GEOX_TEST_FARM_RECOVERY_PG_BIN))throw Error('Thermal source requires the isolated active-season fixture');
 const deereDirectoryScenario=process.env.GEOX_TEST_FARM_DEERE_DIRECTORY==='1';
 if(deereDirectoryScenario&&(acceptance!=='midseason-intake'||process.env.GEOX_TEST_OIDC_URL||process.env.GEOX_TEST_FARM_RECOVERY_PG_BIN||process.env.GEOX_TEST_OPENED_CUSTOMER_CONFIG))throw Error('Equipment directory requires isolated active-season fixture');
 // Optional test-only handoff from the existing administrator opening tool.
@@ -153,6 +155,21 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
  const sessions=new Map(),roleSubjects={manager:subject,admin:'cccccccc-cccc-cccc-cccc-cccccccccccc',keeper:'dddddddd-dddd-dddd-dddd-dddddddddddd'};
  let preparing=true,allowActiveIntake=acceptance==='midseason-intake';
  let sourceGeneration=1;
+ let thermalAllowed=true,thermalWrongScope=false,thermalMissingDay=false,thermalRevokeOnRead=false,thermalAsyncCheck=false;
+ const thermalDay=offset=>new Date(Date.now()+offset*86400000).toISOString().slice(0,10);
+ const thermalPort={
+   async read(g,scope){if(!thermalAllowed||g.field_id!==A)return null;
+     const dates=thermalMissingDay?[-3,-1]:[-3,-2,-1];
+     if(thermalRevokeOnRead)thermalAllowed=false;
+     return {scope:thermalWrongScope?{...scope,season_id:'other-season'}:scope,
+       history_semantics:'FIELD_BOUND_HISTORICAL_LOCAL_DAY_EXTREMA_F',approval_ref:'fixture-temperature-read',
+       available_at:new Date(Date.now()-1000).toISOString(),valid_until:new Date(Date.now()+120000).toISOString(),
+       history_ref:{source_ref:'fixture-retained-weather',source_sha256:'sha256:'+'a'.repeat(64)},local_time_zone:'UTC',
+       days:dates.map(n=>({local_date:thermalDay(n),coverage:'COMPLETE',max_temp_f:70,min_temp_f:50}))};
+   },
+   assertCurrent(){if(!thermalAllowed)throw Error('fixture-source-revoked');return thermalAsyncCheck===2?Promise.reject(Error("fixture-async-rejected")):thermalAsyncCheck?Promise.resolve(true):true;}
+ };
+
  const providerURL=process.env.GEOX_TEST_OIDC_URL;
  if(providerURL&&providerURL!=='http://127.0.0.1:15488/realms/geox-test-farm'&&!(openedConfig&&providerURL===issuer))throw Error('Isolated local OIDC only');
  const oidc=providerURL?await import(pathToFileURL(process.env.GEOX_TEST_OIDC_MODULE).href):null;
@@ -289,6 +306,7 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
   ...(recoveryBin||intakeScience?{r2BasisSources:{select:()=>null,historicalProductionAllowed:(a,season)=>customerHistoricalProductionAllowed(policy,a,season,subject),...(intakeScience?{readProductionScienceInputs:intakeScience}:{})}}:{}),
   ...(scientific?{r2BasisSources:science?{...science.sources,
    historicalProductionAllowed:(a,season)=>customerHistoricalProductionAllowed(policy,a,season,subject)}:sowingSources}:{}),
+  ...(thermalScenario?{r2BasisSources:{select:()=>null,seasonThermalHistory:thermalPort}}:{}),
   ...((continuous||objectStore)?{r2RecordedContext:{
    ...(s2?{resolveS2Reference:s2.resolveS2Reference}:{}),
    async resolveDisplay(a,kind){return caseInput&&caseAllowed&&kind==='plans'&&a.field_id===A?{scope:fscope,actor_id:a.actor_id,credential_ref:a.credential_ref,kind,
@@ -315,6 +333,7 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
   const origin=new URL(r.request().url()).origin;
   return origin===address||origin===new URL(issuer).origin?r.continue():r.abort();
  });
+ if(thermalScenario)await browserContext.route('**/*',r=>new URL(r.request().url()).origin===address?r.continue():r.abort());
  if(wx){
   if(weatherScenario)await page.clock.setFixedTime(new Date(weatherNow));
   await browserContext.route('**/*',r=>new URL(r.request().url()).origin===address?r.continue():r.abort());
@@ -652,10 +671,11 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
    assert.equal((await query('SELECT count(*)::int AS n FROM public.field_season_index_v1')).rows[0].n,0);
    await page.getByRole('navigation',{name:'计划工作台分区'}).getByRole('button',{name:'总览',exact:true}).click();
    await action('登记在产作物季').click();
-   await page.getByLabel('在产作物',{exact:true}).selectOption('SOYBEAN');
+   await page.getByLabel('在产作物',{exact:true}).selectOption(thermalScenario?'CORN':'SOYBEAN');
    await page.getByLabel('实际作物季开始日期',{exact:true}).fill(day(-65));
    await page.getByLabel('预计作物季结束日期',{exact:true}).fill(day(recoveryBin?12:55));
    await page.getByLabel('经理自报生育阶段',{exact:true}).fill('TEST_ONLY 开花期');
+   if(thermalScenario)await page.getByLabel('实际播种日',{exact:true}).fill(day(-3));
   }else if(midseason){
    await page.getByLabel('实际作物季').selectOption(existingSeason);
    await expect(page.getByLabel('计划开始日期')).toHaveCount(0);
@@ -687,6 +707,33 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
   const saved=apiResponse('POST','/'+A+'/programs');
   await action('保存种植方案').click();
   const plan=(await (await saved).json()).item;
+  if(thermalScenario){
+   // Actual ordinary manager entry, same persisted plan and same independent
+   // source composition; no browser-supplied thermal input.
+   const card=rect('本季积温与生育进度');
+   await expect(card.getByText(/20\.0–30\.0 GDU/)).toBeVisible();
+   await expect(card.getByText(/经理声明的实际播种日/)).toContainText(day(-3));
+   await expect(card.getByText(/科学阶段：未评价/)).toBeVisible();
+   const before=businessWrites.length;
+   const read=()=>page.evaluate(async A=>(await fetch('/api/v1/manager/fields/'+A+'/programs').then(r=>r.json())).item,A);
+   const progress=async()=>(await read()).active_season_thermal_context[plan.payload.season_id];
+   assert.equal((await progress()).bounds.upper_gdu,30);
+   thermalMissingDay=true;
+   const absent=await progress();assert.deepEqual([absent.bounds.lower_gdu,absent.bounds.upper_gdu,absent.bounds.absent_date_count],[10,56,1]);
+   thermalWrongScope=true;assert.equal((await progress()).bounds,null);thermalWrongScope=false;
+   thermalRevokeOnRead=true;assert.equal((await progress()).bounds,null);thermalRevokeOnRead=false;thermalAllowed=true;
+   assert.equal((await progress()).bounds.upper_gdu,56);
+   thermalAsyncCheck=true;assert.equal((await progress()).bounds,null);thermalAsyncCheck=2;assert.equal((await progress()).bounds,null);thermalAsyncCheck=false;
+   thermalAllowed=false;assert.equal((await progress()).bounds,null);
+   await page.reload();await open('TEST_ONLY 田块 A');await planTab();
+   const select=page.getByLabel('已有经营计划',{exact:true});
+   if(await select.inputValue()!==plan.payload.program_id)await select.selectOption(plan.payload.program_id);
+   await expect(card.getByText(/适用的本田历史日温/)).toBeVisible();
+   await expect(card.getByText(/GDU/)).toHaveCount(0);
+   assert.equal(businessWrites.length,before);
+   console.log('PASS_MANAGER_M07_ACTUAL_SOWING_THERMAL_REFERENCE_MISSING_DAY_WRONG_SCOPE_REVOKE_NO_WRITES_TEST_ONLY');
+   return;
+  }
   if(!midseason){
    // Save includes its existing automatic basis capture and readback. Wait
    // for that operation to finish before measuring navigation-only writes.

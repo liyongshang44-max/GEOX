@@ -91,7 +91,12 @@ export function OperatingVersionHistory({versions,current}:{versions:readonly {f
 // Each array is one authorized field/season; streams may overlap during close.
 export function farmOperatingSubtotal(year:string,groups:readonly (readonly OperatingYear[])[]){
  const amounts=new Map<string,{cost:number|null;sales:number|null}>();let conflicted=0;
- for(const rows of groups){
+ // A reference number is not proof of a globally unique document. Only flag
+ // identical declared monetary lines across distinct field/season groups;
+ // keep the original records and exclude ALL suspect copies until verified.
+ // Different declared amounts are retained (e.g. allocations), not certified.
+ const acrossGroups=new Map<string,{line:Cost|Sale;groupIndexes:number[]}>();
+ for(const [groupIndex,rows] of groups.entries()){
   const seen=new Map<string,Cost|Sale>();let conflict=false;
   for(const r of rows.filter(x=>x.year===year)){
    if(!Array.isArray(r.costs)||!Array.isArray(r.sales)){conflict=true;break;}
@@ -106,12 +111,22 @@ export function farmOperatingSubtotal(year:string,groups:readonly (readonly Oper
   }
   if(conflict){conflicted++;continue;}
   for(const x of seen.values()){
+   const key=JSON.stringify([x.kind,x.source_ref,x.line_ref,x.item,x.occurred_on,x.currency,x.amount_minor,
+    x.kind==="SALE"?x.quantity:null,x.kind==="SALE"?x.unit:null]);
+   const duplicate=acrossGroups.get(key);
+   if(duplicate)duplicate.groupIndexes.push(groupIndex);
+   else acrossGroups.set(key,{line:x,groupIndexes:[groupIndex]});
+  }
+ }
+ const suspectedDuplicates:{line:Cost|Sale;groupIndexes:number[]}[]=[];
+ for(const entry of acrossGroups.values()){
+   if(entry.groupIndexes.length>1){suspectedDuplicates.push(entry);continue;}
+   const x=entry.line;
    const r=amounts.get(x.currency)??{cost:null,sales:null},k=x.kind==="COST"?"cost":"sales";
    const next=(r[k]??0)+x.amount_minor;if(!Number.isSafeInteger(next))throw Error("金额超出汇总范围");
    r[k]=next;amounts.set(x.currency,r);
-  }
  }
- return {conflicted,totals:[...amounts].sort(([a],[b])=>a.localeCompare(b)).map(([currency,r])=>({
+ return {conflicted,suspectedDuplicates,totals:[...amounts].sort(([a],[b])=>a.localeCompare(b)).map(([currency,r])=>({
   currency,recorded_cost_minor:r.cost,recorded_sales_minor:r.sales,recorded_difference_minor:r.cost===null||r.sales===null?null:r.sales-r.cost
  }))};
 }

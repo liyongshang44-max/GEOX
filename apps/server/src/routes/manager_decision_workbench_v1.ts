@@ -10,12 +10,13 @@ import type {FastifyInstance,FastifyRequest,FastifyReply} from "fastify";
 import type {Pool,PoolClient} from "pg";
 import {z} from "zod";
 import {ManagerAuthorityErrorV1,type ManagerAuthorizerV1,type ManagerActionV1,type ManagerAuthorityV1} from "../auth/manager_authority_v1.js";
-import {additionalFieldFirstSeasonReadyV1,additionalFieldNextSeasonReadyV1,createManagerProgramV1,editManagerProgramV1,managerProgramCreateV1,managerProgramEditV1,readExactManagerProgramV1,readCurrentManagerProgramV1,listManagerProgramInputsV1,listManagerActiveSeasonDeclarationsV1,ProgramHoldV1} from "../domain/program/manager_field_program_v1.js";
+import {additionalFieldFirstSeasonReadyV1,additionalFieldNextSeasonReadyV1,createManagerProgramV1,editManagerProgramV1,managerProgramCreateV1,managerProgramEditV1,readExactManagerProgramV1,readCurrentManagerProgramV1,listManagerProgramInputsV1,listManagerActiveSeasonThermalDeclarationsV1,ProgramHoldV1} from "../domain/program/manager_field_program_v1.js";
 import {assertManagerPlanSourcesCurrentV1,previewManagerProductionScienceV1,captureManagerDecisionTimeBasisV1,readManagerDecisionTimeBasisV1,readLatestManagerProgramBasisV1,managerProductionEvidenceSelectionV1,productionReferenceSummary,type ManagerBasisSourcesV1} from "../domain/decision/manager_decision_time_basis_v1.js";
 
 import {savePreseasonSoilWorkV1,readPreseasonSoilWorkV1,SoilWorkHoldV1} from "../domain/program/preseason_soil_work_store_v1.js";
 import {evaluateProductionScienceV1,withDeclaredSoilScienceReaderV1} from "../domain/decision/manager_production_science_v1.js";
 import {prepareSourceBoundMeasureV1,summarizeProductionMeasureV1} from "../domain/program/preseason_soil_work_draft_v1.js";
+import {projectManagerSeasonThermalProgressV1,projectRetainedManagerThermalSourceV1,type ManagerThermalReadScopeV1} from "../domain/program/manager_season_thermal_progress_v1.js";
 import {managerSeasonalScienceBaselineV1} from "../domain/program/manager_seasonal_science_baseline_v1.js";
 import {readAuthorizedManagerNativeTwinV1,type ManagerNativeTwinConfigV1} from "./manager_customer_native_twin_v1.js";
 
@@ -923,7 +924,50 @@ readProductionEvidence:async(a,p,cutoff,selection,mode)=>{
     }catch(e){if(!(e instanceof ManagerAuthorityErrorV1&&e.status===403))throw e;}
    }
 
-   return {...catalog,...(additionalSowingAvailable?{additional_sowing_available:true}:{}),...(firstSeasonAvailable?{additional_first_season_available:true}:{}),...(nextSeasonAvailable?{additional_next_season_available:true}:{}),...(additional_field_plan_access?{additional_field_plan_access}:{}),...(farmSetupAnchor===a.field_id?{farm_setup_available:true}:{}),...(activeIntakeAllowed?{active_season_declarations:await listManagerActiveSeasonDeclarationsV1(c,a),...(activeIntakeAvailable?{active_season_intake_available:true}:{})}:{}),...(farmSowing?.mode==="TEST_ONLY"&&authority.readFarmOperationSources?{farm_sowing_available:true}:{}),...(sources?.w3ReferenceEnabled?.(a)===true?{w3_reference_available:true}:{})};
+   const declarations=activeIntakeAllowed?await listManagerActiveSeasonThermalDeclarationsV1(c,a):null;
+   // Use the existing scoped plan catalog; no caller-selected source or
+   // new route/permission. The optional port independently authorizes the
+   // exact historical retained source; geometry access alone is insufficient.
+   const thermal:Record<string,unknown>|null=declarations?Object.create(null):null;
+   if(declarations&&thermal)for(const s of catalog.seasons.filter(s=>s.status==="ACTIVE"&&s.start_date&&s.end_date)){
+     thermal[s.season_id]=await (async()=>{
+     const base={crop_code:s.crop,season_start:s.start_date,season_end:s.end_date,sowing:declarations.sowing[s.season_id]??null,history:null,as_of:new Date().toISOString()};
+     const unavailable=()=>projectManagerSeasonThermalProgressV1(base);
+     const port=sources?.seasonThermalHistory;
+     const programs=catalog.programs.filter(p=>p.payload.season_id===s.season_id&&p.payload.crop_code===s.crop);
+     if(!port||programs.length!==1)return unavailable();
+     const token=/^Bearer ([^\s]+)$/i.exec(String(req.headers.authorization??""))?.[1];
+     if(!token||!a.field_id)return unavailable();
+     try{
+       const g=await authority.authorize(token,a.field_id,"READ_FIELD_GEOMETRY");
+       if(g.actor_id!==a.actor_id||g.credential_ref!==a.credential_ref||g.tenant_id!==a.tenant_id||g.project_id!==a.project_id||g.group_id!==a.group_id||g.field_id!==a.field_id||g.mapping_version!==a.mapping_version)
+         return unavailable();
+       authority.assertCurrent(g,a.field_id,"READ_FIELD_GEOMETRY");
+       const binding=(await fieldWeatherLocationFromReaderV1(c,g,a.field_id)).binding;
+       if(!binding)return unavailable();
+       const p=programs[0],scope:ManagerThermalReadScopeV1={tenant_id:a.tenant_id,project_id:a.project_id,group_id:a.group_id,field_id:a.field_id,season_id:s.season_id,program_fact_id:p.fact_id,boundary_version:binding.updated_ts_ms,boundary_sha256:binding.boundary_sha256};
+       const admitted=structuredClone(await port.read(g,scope));
+       if(!admitted)return unavailable();
+       const check=()=>{
+         authority.assertCurrent(g,a.field_id!,"READ_FIELD_GEOMETRY");
+         const proof:unknown=port.assertCurrent(g,scope,admitted);
+         // An accidental async callback cannot authorize the read. Consume
+         // its rejection without waiting or leaking through the response.
+         if(proof instanceof Promise)void proof.catch(()=>{});
+         if(proof!==true||Date.parse(admitted.valid_until)<=Date.now())throw new ManagerAuthorityErrorV1(403,"THERMAL_RETAINED_SOURCE_EXPIRED");
+       };
+       check();
+       const result=projectRetainedManagerThermalSourceV1({scope,crop_code:s.crop,cultivar_id:p.payload.variety_code??null,season_start:s.start_date,season_end:s.end_date,manager_sowing:base.sowing,source:admitted,as_of:new Date().toISOString()});
+       check();addCheck(check);
+       return "display_valid_until" in result?{...result,display_valid_until:new Date(Math.min(Date.parse(admitted.valid_until),a.valid_until_ms,g.valid_until_ms)).toISOString()}:result;
+     }catch(e){
+       // Missing, revoked or mismatched source must not suppress unrelated
+       // plan records or expose source internals.
+       return unavailable();
+     }
+     })();
+   }
+   return {...catalog,...(additionalSowingAvailable?{additional_sowing_available:true}:{}),...(firstSeasonAvailable?{additional_first_season_available:true}:{}),...(nextSeasonAvailable?{additional_next_season_available:true}:{}),...(additional_field_plan_access?{additional_field_plan_access}:{}),...(farmSetupAnchor===a.field_id?{farm_setup_available:true}:{}),...(declarations?{active_season_declarations:declarations.stages,active_season_sowing_dates:declarations.sowing,active_season_thermal_context:thermal,...(activeIntakeAvailable?{active_season_intake_available:true}:{})}:{}),...(farmSowing?.mode==="TEST_ONLY"&&authority.readFarmOperationSources?{farm_sowing_available:true}:{}),...(sources?.w3ReferenceEnabled?.(a)===true?{w3_reference_available:true}:{})};
  }));
  // Calculation-only POST, existing read grant and read-only DB transaction; no persisted facts.
  app.post(prefix+"/programs/:program_id/water-reference",{bodyLimit:4096},(req,reply)=>run(req,reply,"READ_FIELD_PROGRAM",async(c,a)=>{

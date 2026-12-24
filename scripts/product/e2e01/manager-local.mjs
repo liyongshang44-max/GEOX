@@ -1,4 +1,5 @@
 import {PostgresMcftFieldTwinReadApiV1} from '../../../apps/server/src/services/mcft_field_twin_read_api_v1.ts';
+import {admitCustomerMcftDisplayV1} from './customer-mcft-display.mjs';
 import {createOwnerPolicyNativeTwinComposition} from '../t14/owner-policy-composition.mjs';
 // Local-only composition. Never imported by Commercial Server, MCFT or a deployment entry.
 import Fastify from 'fastify';
@@ -25,6 +26,7 @@ import {pathToFileURL} from 'node:url';
 import {createManagerReviewedSowingReaderV1} from '../../../apps/server/src/domain/decision/manager_reviewed_sowing_reader_v1.ts';
 import {composeCustomerScienceReadersV1} from '../../../apps/server/src/domain/decision/manager_customer_science_composition_v1.ts';
 import {prepareCustomerAdrManagerEntry,customerAdrLocalGatewayBinding} from './customer-adr-local-admission.mjs';
+import {prepareCustomerAdrNativeReviewV1} from './customer-adr-native-review-admission.mjs';
 import {isDeepStrictEqual} from 'node:util';
 import {withReviewedPdfPhosphorusLabelV1} from '../../../apps/server/src/domain/decision/manager_reviewed_phosphorus_pdf_label_reader_v1.ts';
 import {execFileSync} from 'node:child_process';
@@ -50,7 +52,7 @@ export async function startManagerLocal(options={}){
  }
  return startManagerLocalInternal(options);
 }
-async function startManagerLocalInternal({customerAdrBackend,resolveVerifiedReviewedSowing,resolveVerifiedPhosphorusPdfLabel,executionEvidenceReader,admittedIrrigation,customerAdrNativeComposition,deereEquipmentDirectory}={}){
+async function startManagerLocalInternal({customerAdrBackend,resolveVerifiedReviewedSowing,resolveVerifiedPhosphorusPdfLabel,executionEvidenceReader,admittedIrrigation,customerAdrNativeComposition,deereEquipmentDirectory,customerAdrReviewSource,mcftDisplay,seasonThermalHistory}={}){
 const root=resolve(process.cwd());
 const configPath=resolve(process.env.GEOX_E2E01_CONFIG);
 const readConfig=()=>JSON.parse(readFileSync(configPath,'utf8'));
@@ -85,6 +87,11 @@ must(admittedIrrigation===undefined||independent&&admittedIrrigation?.testOnly==
 // Independently authorized, retained read-only source port. No CLI or JSON
 // option grants equipment access, and no legacy Sandbox fallback.
 must(deereEquipmentDirectory===undefined||customer&&deereEquipmentDirectory?.mode==='TEST_ONLY'&&typeof deereEquipmentDirectory.read==='function','DEERE_EQUIPMENT_TRUSTED_TEST_ONLY_COMPOSITION_REQUIRED');
+must(mcftDisplay===undefined||customer,'MCFT_CUSTOMER_TRUSTED_TEST_ONLY_COMPOSITION_REQUIRED');
+const mcftReadPorts=admitCustomerMcftDisplayV1(mcftDisplay);
+// Existing retained historical data must be independently authorized by a
+// trusted TEST_ONLY reader; no CLI/JSON option can supply it.
+must(seasonThermalHistory===undefined||customer&&seasonThermalHistory.mode==='TEST_ONLY'&&typeof seasonThermalHistory.read==='function'&&typeof seasonThermalHistory.assertCurrent==='function','CUSTOMER_THERMAL_HISTORY_TRUSTED_TEST_ONLY_COMPOSITION_REQUIRED');
 const activeTenant=customer?.tenantRef??tenant, activeScope=customer?.scope??scope;
 const fdw=JSON.parse(readFileSync(join(kit,'.local','runtime-config.json'),'utf8'));
 const expected='526138b81d35688b28c9184d665b6e972899a0c0';
@@ -250,6 +257,12 @@ app.addHook('preHandler',async(req,reply)=>{
   return reply.code(403).send({ok:false,error:'E2E01_WRITE_NOT_ADMITTED'});
  }
 });
+// Only the native host may forward an independently admitted review service.
+let customerReview={};
+try{
+ must(customerAdrReviewSource===undefined||customerAdrNativeComposition&&customer,'CUSTOMER_ADR_REVIEW_TRUSTED_HOST_REQUIRED');
+ if(customer)customerReview=prepareCustomerAdrNativeReviewV1({config:cfg,profile:customer,readConfig,readPolicy,pool,authority:()=>authority,source:customerAdrReviewSource});
+}catch(e){await pool.end();throw e;}
 const trace=new AsyncLocalStorage();
 const ports=customer?{identity,grants}:diagnosticPorts(identity,grants,cfg.subject,readPolicy,record=>{const request=trace.getStore();if(request)console.log(JSON.stringify({event:'E2E01_AUTHORITY_TRACE',request,...record}));});
 if(formalArgs.length){
@@ -528,7 +541,7 @@ function shutdown(){if(stopPromise)return stopPromise;stopping=true;
  finally{for(const sig of ['SIGINT','SIGTERM'])process.removeListener(sig,invokeShutdown);resolveStopped(Object.freeze({status}));}return Object.freeze({status});})();return stopPromise;}
 
 try{
- authority=customer?registerManagerPilotModuleV1(app,pool,{identity:ports.identity,issuer,canonicalTenantRef:activeTenant,...ports.grants,farmOperationSources,farmSowing,...(setupConfig?{independentFarmSetup:setupConfig}:{}),customerWorkspaceName:customer.farm_name,deereEquipmentDirectory,customerAdrSources:customerAdr.customerAdrSources,r2DecisionWorkbench:'TEST_ONLY',r2PassiveFieldWork:'TEST_ONLY',r2ActiveSeasonIntakeAllowed:activeSeasonIntakeAllowed,r2AdditionalFieldDraft:additionalDraft,r2AdditionalRegistration:additionalRegistration,r2AdditionalInitialBoundary:additionalInitialBoundary,r2FieldWeather,r2RecordedContext,r2BasisSources:{select:admittedIrrigation?.select??(()=>null),retained:admittedIrrigation?.retained,readProductionScienceInputs,historicalProductionAllowed:(a,season)=>customerHistoricalProductionAllowed(readPolicy(),a,season,cfg.subject)}}):registerManagerPilotModuleV1(app,pool,{identity:ports.identity,issuer,canonicalTenantRef:tenant,...ports.grants,...formal?.composition,...(r2?{r2DecisionWorkbench:'TEST_ONLY',r2PassiveFieldWork:'TEST_ONLY',r2FieldImport:resolveDeereImport,r2RecordedContext,r2FieldWeather,ownerNativeScientific,r2BasisSources:{select:a=>a.field_id!==field?null:validatePolicy(readPolicy(),cfg.subject,r2).r2_decision_basis_sources??null,retained:a=>a.field_id!==field?[]:validatePolicy(readPolicy(),cfg.subject,r2).r2_retained_basis_sources??[],evaluateSoilAcidity:soilAcidity,w3ReferenceEnabled:w123Enabled,historicalProductionAllowed:(a,season)=>historicalProductionAllowed(validatePolicy(readPolicy(),cfg.subject,r2),a,season,cfg.subject)}}:{}),customerNativeTwin:createOwnerPolicyNativeTwinComposition({readPolicy:()=>validatePolicy(readPolicy(),cfg.subject,r2),subject:cfg.subject,readApi:new PostgresMcftFieldTwinReadApiV1(pool)})});
+ authority=customer?registerManagerPilotModuleV1(app,pool,{identity:ports.identity,issuer,canonicalTenantRef:activeTenant,...ports.grants,...mcftReadPorts,farmOperationSources,farmSowing,...(setupConfig?{independentFarmSetup:setupConfig}:{}),customerWorkspaceName:customer.farm_name,deereEquipmentDirectory,customerAdrSources:customerAdr.customerAdrSources,...customerReview,r2DecisionWorkbench:'TEST_ONLY',r2PassiveFieldWork:'TEST_ONLY',r2ActiveSeasonIntakeAllowed:activeSeasonIntakeAllowed,r2AdditionalFieldDraft:additionalDraft,r2AdditionalRegistration:additionalRegistration,r2AdditionalInitialBoundary:additionalInitialBoundary,r2FieldWeather,r2RecordedContext,r2BasisSources:{select:admittedIrrigation?.select??(()=>null),retained:admittedIrrigation?.retained,readProductionScienceInputs,seasonThermalHistory,historicalProductionAllowed:(a,season)=>customerHistoricalProductionAllowed(readPolicy(),a,season,cfg.subject)}}):registerManagerPilotModuleV1(app,pool,{identity:ports.identity,issuer,canonicalTenantRef:tenant,...ports.grants,...formal?.composition,...(r2?{r2DecisionWorkbench:'TEST_ONLY',r2PassiveFieldWork:'TEST_ONLY',r2FieldImport:resolveDeereImport,r2RecordedContext,r2FieldWeather,ownerNativeScientific,r2BasisSources:{select:a=>a.field_id!==field?null:validatePolicy(readPolicy(),cfg.subject,r2).r2_decision_basis_sources??null,retained:a=>a.field_id!==field?[]:validatePolicy(readPolicy(),cfg.subject,r2).r2_retained_basis_sources??[],evaluateSoilAcidity:soilAcidity,w3ReferenceEnabled:w123Enabled,historicalProductionAllowed:(a,season)=>historicalProductionAllowed(validatePolicy(readPolicy(),cfg.subject,r2),a,season,cfg.subject)}}:{}),customerNativeTwin:createOwnerPolicyNativeTwinComposition({readPolicy:()=>validatePolicy(readPolicy(),cfg.subject,r2),subject:cfg.subject,readApi:new PostgresMcftFieldTwinReadApiV1(pool)})});
  await app.listen({host:'127.0.0.1',port:14175});
  for(const loop of weatherRefreshes){
   const tick=async()=>{if(await loop.tick()==='STOPPED')clearInterval(timer);};

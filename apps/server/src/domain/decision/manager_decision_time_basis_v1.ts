@@ -15,6 +15,8 @@ import type { ManagerAuthorityV1 } from "../../auth/manager_authority_v1.js";
 import {reviewedSowingSeedDemandV1} from "../program/preseason_soil_work_draft_v1.js";
 import { ProgramHoldV1, readExactManagerProgramV1, readCurrentManagerProgramV1, type ProgramFactV1 } from "../program/manager_field_program_v1.js";
 
+import type {ManagerThermalReadScopeV1,ManagerRetainedThermalSourceV1} from "../program/manager_season_thermal_progress_v1.js";
+
 const source="manager/decision-time-basis/v1";
 const missing=["MCFT_STATE","MCFT_FORECAST","MCFT_SCENARIO","ADR_APPLICABILITY","EVIDENCE_QUALIFICATION","POLICY","ACTION_WINDOW","RESOURCE_AVAILABILITY"] as const;
 // A trusted composition selects existing native objects. No browser-supplied
@@ -55,6 +57,14 @@ export type ManagerSatelliteTraceV1={
  season_overlap:"OVERLAP"|"OUTSIDE"|"UNKNOWN";scientific_qualification:"NOT_ESTABLISHED";action_authority:false;
 };
 export type ManagerBasisSourcesV1={
+ // Optional, retained-only MCFT source read through the existing trusted
+ // composition. Never default-enable or infer access from Program read.
+ seasonThermalHistory?:{
+   read:(authorization:ManagerAuthorityV1,scope:ManagerThermalReadScopeV1)=>Promise<ManagerRetainedThermalSourceV1|null>;
+   // Must be a synchronous exact true; a Promise is not a current
+   // authorization proof during the transaction/commit recheck.
+   assertCurrent:(authorization:ManagerAuthorityV1,scope:ManagerThermalReadScopeV1,source:ManagerRetainedThermalSourceV1)=>true;
+ };
  satelliteTrace?:(a:ManagerAuthorityV1,p:ProgramFactV1)=>Promise<ManagerSatelliteTraceV1|null>;
  weatherTrace?:(a:ManagerAuthorityV1,p:ProgramFactV1)=>Promise<ManagerWeatherTraceV1|null>;
  // Existing trusted source composition only; absent means no qualified inputs.

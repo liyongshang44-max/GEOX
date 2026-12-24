@@ -34,7 +34,10 @@ const editable = z.object({goal_profile: goals, targets, constraints, budget,var
 const date=z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(x=>Number.isFinite(Date.parse(x))&&new Date(x).toISOString().slice(0,10)===x);
 const plannedPeriod=z.object({start_date:date,end_date:date}).strict().refine(x=>x.start_date<=x.end_date);
 const managerReportedStage=z.string().trim().min(1).max(80).regex(/^[^\x00-\x1f\x7f]+$/u);
-const activeSeasonIntake=z.object({start_date:date,end_date:date,manager_reported_stage:managerReportedStage}).strict().refine(x=>x.start_date<x.end_date);
+// Separate optional actual sowing declaration from the season period. A
+// manager-reported date/range is not a verified agronomic observation.
+const managerReportedSowingRange=z.object({earliest_date:date,latest_date:date}).strict().refine(x=>x.earliest_date<=x.latest_date);
+const activeSeasonIntake=z.object({start_date:date,end_date:date,manager_reported_stage:managerReportedStage,manager_reported_sowing:managerReportedSowingRange.optional()}).strict().refine(x=>x.start_date<x.end_date&&(!x.manager_reported_sowing||(x.manager_reported_sowing.earliest_date>=x.start_date&&x.manager_reported_sowing.latest_date<=x.end_date)));
 export const managerProgramCreateV1 = editable.extend({request_id:id, season_id:id, crop_code:id, name:z.string().trim().min(1).max(256),crop_review_id:id.optional(),create_planned_season:z.literal(true).optional(),planned_season_period:plannedPeriod.optional(),active_season_intake:activeSeasonIntake.optional(),selection_reason:z.string().trim().min(1).max(1000).optional(),business_objective:z.enum(["IMPROVE_PROFIT","ACHIEVE_PRODUCTION_TARGET"]).optional()}).strict();
 export const managerProgramEditV1 = editable.extend({expected_fact_id:id,revision_reason:z.string().trim().min(1).max(1000).optional()}).strict();
 
@@ -90,8 +93,8 @@ export async function listManagerProgramInputsV1(c:PoolClient,a:ManagerAuthority
 
 // An intake declaration is display-only. Exact native season version and
 // scoped fact must match; never project it into agronomic crop context.
-export async function listManagerActiveSeasonDeclarationsV1(c:PoolClient,a:ManagerAuthorityV1) {
-  const rows=await c.query(`SELECT s.season_id,f.record_json#>>'{payload,manager_reported_stage}' AS stage
+export async function listManagerActiveSeasonThermalDeclarationsV1(c:PoolClient,a:ManagerAuthorityV1) {
+  const rows=await c.query(`SELECT s.season_id,s.start_date::text AS start_date,s.end_date::text AS end_date,f.record_json#>>'{payload,manager_reported_stage}' AS stage,f.record_json#>'{payload,manager_reported_sowing}' AS sowing
     FROM public.field_season_index_v1 s JOIN public.facts f ON f.record_json#>>'{entity,season_id}'=s.season_id
     WHERE s.tenant_id=$1 AND s.field_id=$4 AND s.status='ACTIVE' AND f.source='control'
     AND f.record_json->>'type'='field_season_upserted_v1'
@@ -107,7 +110,18 @@ export async function listManagerActiveSeasonDeclarationsV1(c:PoolClient,a:Manag
   if(rows.rows.length>100)throw new ProgramHoldV1(409,"PROGRAM_SEASON_LIST_LIMIT");
   const ids=new Set<string>();const duplicates=new Set<string>();
   for(const r of rows.rows){if(ids.has(r.season_id))duplicates.add(r.season_id);ids.add(r.season_id);}
-  return Object.fromEntries(rows.rows.filter(r=>!duplicates.has(r.season_id)&&managerReportedStage.safeParse(r.stage).success).map(r=>[r.season_id,r.stage])) as Record<string,string>;
+  const admitted=rows.rows.filter(r=>!duplicates.has(r.season_id)&&managerReportedStage.safeParse(r.stage).success);
+  const stages=Object.fromEntries(admitted.map(r=>[r.season_id,r.stage])) as Record<string,string>;
+  const sowing:Record<string,z.infer<typeof managerReportedSowingRange>>=Object.create(null);
+  for(const r of admitted){
+    const parsed=managerReportedSowingRange.safeParse(r.sowing);
+    if(parsed.success&&parsed.data.earliest_date>=r.start_date&&parsed.data.latest_date<=r.end_date)sowing[r.season_id]=parsed.data;
+  }
+  return {stages,sowing};
+}
+// Preserve the existing display-only stage read contract.
+export async function listManagerActiveSeasonDeclarationsV1(c:PoolClient,a:ManagerAuthorityV1){
+  return (await listManagerActiveSeasonThermalDeclarationsV1(c,a)).stages;
 }
 
 async function lockField(c:PoolClient,a:ManagerAuthorityV1) {
@@ -211,13 +225,15 @@ export async function createManagerProgramV1(c:PoolClient,a:ManagerAuthorityV1,i
       const nowDay=now.toISOString().slice(0,10);
       if(intake&&!(period.start_date<nowDay&&nowDay<=period.end_date))
         throw new ProgramHoldV1(400,"ACTIVE_SEASON_INTAKE_REQUIRES_ONGOING_PERIOD");
+      if(intake?.manager_reported_sowing&&intake.manager_reported_sowing.latest_date>nowDay)
+        throw new ProgramHoldV1(400,"ACTIVE_SEASON_SOWING_DATE_IN_FUTURE");
       const occupied=await c.query("SELECT 1 FROM public.field_season_index_v1 WHERE tenant_id=$1 AND field_id=$2 AND (season_id=$3 OR (status IN ('PLANNED','ACTIVE') AND (start_date IS NULL OR end_date IS NULL OR start_date>end_date OR (start_date<=$5 AND end_date>=$4)))) LIMIT 1",[a.tenant_id,a.field_id,b.season_id,period.start_date,period.end_date]);
       if(occupied.rowCount)throw new ProgramHoldV1(409,"PLANNED_SEASON_ALREADY_EXISTS_OR_OVERLAPS");
       const status=intake?"ACTIVE":"PLANNED";
       const ts=now.getTime();
       const name=b.name;
       const stable=createHash("sha256").update(`field_season_upsert_v1|${a.tenant_id}|${a.field_id}|${b.season_id}|${name}|${b.crop_code}|${period.start_date}|${period.end_date}|${status}`).digest("hex");
-      const record={type:"field_season_upserted_v1",entity:{tenant_id:a.tenant_id,field_id:a.field_id,season_id:b.season_id},payload:{name,crop:b.crop_code,start_date:period.start_date,end_date:period.end_date,status,updated_ts_ms:ts,actor_id:a.actor_id,grant_source_ref:seasonGrantSource,...(intake?{project_id:a.project_id,group_id:a.group_id,intake_semantics:"TEST_ONLY_MANAGER_REPORTED_ACTIVE_SEASON",manager_reported_stage:intake.manager_reported_stage,science_authority:false,production_eligible:false}:reviewRef?{crop_review_id:reviewRef.id,crop_review_basis_sha256:reviewRef.hash}:{planning_semantics:"MANAGER_DECLARED_SINGLE_CROP_PLANNED_SEASON"})}};
+      const record={type:"field_season_upserted_v1",entity:{tenant_id:a.tenant_id,field_id:a.field_id,season_id:b.season_id},payload:{name,crop:b.crop_code,start_date:period.start_date,end_date:period.end_date,status,updated_ts_ms:ts,actor_id:a.actor_id,grant_source_ref:seasonGrantSource,...(intake?{project_id:a.project_id,group_id:a.group_id,intake_semantics:"TEST_ONLY_MANAGER_REPORTED_ACTIVE_SEASON",manager_reported_stage:intake.manager_reported_stage,...(intake.manager_reported_sowing?{manager_reported_sowing:intake.manager_reported_sowing}:{}),science_authority:false,production_eligible:false}:reviewRef?{crop_review_id:reviewRef.id,crop_review_basis_sha256:reviewRef.hash}:{planning_semantics:"MANAGER_DECLARED_SINGLE_CROP_PLANNED_SEASON"})}};
       assertCurrent();assertReviewCurrent?.();assertSeasonCreateCurrent!();assertActiveIntakeCurrent?.();
       const fact=await c.query("INSERT INTO public.facts(fact_id,occurred_at,source,record_json) VALUES($1,$2::timestamptz,$3,$4::jsonb) ON CONFLICT(fact_id) DO NOTHING RETURNING fact_id",["fieldseason_"+stable,now.toISOString(),"control",JSON.stringify(record)]);
       if(fact.rowCount!==1)throw new ProgramHoldV1(409,"PLANNED_SEASON_FACT_CONFLICT");

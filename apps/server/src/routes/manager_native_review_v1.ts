@@ -81,7 +81,8 @@ async function insert(c:PoolClient,s:string[],a:ManagerAuthorityV1,review:string
  const hash=digest(result);
  await c.query('INSERT INTO '+table+'(tenant_id,project_id,group_id,field_id,analysis_id,review_id,actor_id,result,result_sha256,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,transaction_timestamp())',[...s,managerNativeReviewEventIdV1(attempt,seq),review,a.actor_id,JSON.stringify(result),hash]);
 }
-export function registerManagerNativeReviewV1(app:FastifyInstance,pool:Pool,authority:ManagerAuthorizerV1,config?:ManagerNativeReviewConfigV1){
+export type CustomerNativeReviewAvailabilityV1=(authority:ManagerAuthorityV1,review:string,basis:string,documentCount:number)=>Promise<boolean>;
+export function registerManagerNativeReviewV1(app:FastifyInstance,pool:Pool,authority:ManagerAuthorizerV1,config?:ManagerNativeReviewConfigV1,customerReviewAvailable?:CustomerNativeReviewAvailabilityV1){
  const path='/api/v1/manager/fields/:field_id/crop-reviews/:review_id/native-assessment';
  const consumer=config?createAdrReviewConsumerV1({...config.consumer,authority}):null;
  // Durable STARTED is the non-transferable claim. Jobs are supervised only for
@@ -105,13 +106,18 @@ export function registerManagerNativeReviewV1(app:FastifyInstance,pool:Pool,auth
    });
    authority.assertCurrent(a,field_id,action);
    if(!write||initial.j.events.length){
+    // Only status metadata. The original journal remains readable independently.
+    const admission=customerReviewAvailable&&!write&&!initial.j.events.length?
+     {native_request_available:!!config&&!closing&&initial.row.actor_id===a.actor_id&&await customerReviewAvailable(a,review_id,initial.row.result.basis_sha256,initial.row.basis.documents.length),native_request_scope:'A01_A07_RETRIEVAL_ONLY'}:{};
+    authority.assertCurrent(a,field_id,action);
     const max=config?.boundedAsyncMaxExecutionMs;
     const offer=!write&&!initial.j.events.length&&initial.row.actor_id===a.actor_id&&!closing&&typeof max==='number'&&Number.isSafeInteger(max)&&max>=1000&&max<=300000?{bounded_async_max_execution_ms:max}:{};
-    return reply.send({ok:true,...projection(initial.j),...offer});
+    return reply.send({ok:true,...projection(initial.j),...offer,...admission});
    }
    let bounded:ReturnType<typeof parseBoundedExecutionRequestV1>;
    try{bounded=parseBoundedExecutionRequestV1(req.body,config?.boundedAsyncMaxExecutionMs);}catch(e){if(e instanceof AdrReviewConsumerErrorV1)throw new Hold(e.code==='ADR_NATIVE_REQUEST_BODY_INVALID'?400:403,e.code);throw e;}
    requireThat(!closing,'ADR_EXECUTION_SHUTTING_DOWN',503);
+   if(customerReviewAvailable)requireThat(config&&await customerReviewAvailable(a,review_id,initial.row.result.basis_sha256,initial.row.basis.documents.length),'CUSTOMER_ADR_NATIVE_REVIEW_ADMISSION_REQUIRED',403);
    const execution=bounded?{execution_mode:bounded.execution_mode,execution_owner_id:randomUUID(),execution_deadline_ms:Date.now()+bounded.max_execution_ms,execution_authority_sha256:executionAuthorityIdentityV1(a)}:null;
    requireThat(config&&consumer,'ADR_FORMAL_PROVIDER_NOT_CONFIGURED',503);
    const basis_sha256=initial.row.result.basis_sha256,attempt=initial.j.attempt;

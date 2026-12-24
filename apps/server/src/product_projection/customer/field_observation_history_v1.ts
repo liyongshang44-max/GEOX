@@ -12,7 +12,7 @@ export const OBSERVATION_HISTORY_SCHEMA_V1='geox.field-observation-history-proje
 const SOURCE='mcft_cap09_external_formal_evidence_v1';
 const TYPE='soil_moisture_observation_v1';
 const scopeKeys=['tenant_id','project_id','group_id','field_id'] as const;
-export type ObservationDisplayGrantV1={tenant_id:string;project_id:string;group_id:string;field_id:string;dataset_id:string;source_use_policy_ref:string;approval_ref:string;customer_visible:true;permission:'CANONICAL_OBSERVATION_DISPLAY';expires_at:string};
+export type ObservationDisplayGrantV1={tenant_id:string;project_id:string;group_id:string;field_id:string;season_id?:string;zone_id?:string;dataset_id:string;source_use_policy_ref:string;approval_ref:string;customer_visible:true;permission:'CANONICAL_OBSERVATION_DISPLAY';expires_at:string};
 export type ObservationHistoryOptionsV1={grants?:readonly ObservationDisplayGrantV1[];cursorSecret?:string;now?:()=>string};
 export type ObservationHistoryQueryV1={limit?:unknown;cursor?:unknown;view?:unknown};
 const fail=(code:string,status:400|403|404|503=400):never=>{throw new CustomerProductProjectionReadErrorV1(code,status);};
@@ -35,7 +35,7 @@ export class PostgresFieldObservationHistoryBuilderV1{
   const now=this.options.now?.()??new Date().toISOString();if(!instant(now))fail('PRODUCT_CLOCK_INVALID',503);
   const identity=await this.pool.query('SELECT field_id FROM public.field_index_v1 WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id=$4 LIMIT 2',[scope.tenant_id,scope.project_id,scope.group_id,fieldRef]);
   if(identity.rows.length!==1)fail('PRODUCT_FIELD_NOT_FOUND',404);
-  const grants=(this.options.grants??[]).filter(g=>(view==='history'||g.dataset_id===COOK_AWDB_DATASET_V1)&&scopeKeys.every(k=>g[k]===(k==='field_id'?fieldRef:scope[k]))&&g.customer_visible===true&&g.permission==='CANONICAL_OBSERVATION_DISPLAY'&&text(g.dataset_id)&&text(g.source_use_policy_ref)&&text(g.approval_ref)&&instant(g.expires_at)&&Date.parse(g.expires_at)>Date.parse(now));
+  const grants=(this.options.grants??[]).filter(g=>(view==='history'||g.dataset_id===COOK_AWDB_DATASET_V1)&&scopeKeys.every(k=>g[k]===(k==='field_id'?fieldRef:scope[k]))&&(g.season_id===undefined&&g.zone_id===undefined||!!text(g.season_id)&&!!text(g.zone_id))&&g.customer_visible===true&&g.permission==='CANONICAL_OBSERVATION_DISPLAY'&&text(g.dataset_id)&&text(g.source_use_policy_ref)&&text(g.approval_ref)&&instant(g.expires_at)&&Date.parse(g.expires_at)>Date.parse(now));
   const cookGrant=grants.some(g=>g.dataset_id===COOK_AWDB_DATASET_V1);
   if(cookGrant){
    if(!scopeKeys.every(k=>COOK_AWDB_TEST_SCOPE_V1[k]===(k==='field_id'?fieldRef:scope[k])))fail('OBSERVATION_TEST_SCOPE_MISMATCH',403);
@@ -56,23 +56,26 @@ export class PostgresFieldObservationHistoryBuilderV1{
       AND record_json#>>'{payload,group_id}'=$5 AND record_json#>>'{payload,field_id}'=$6
       AND record_json#>>'{payload,dataset_id}'=ANY($7::text[]) AND occurred_at <= $8::timestamptz
       AND (record_json#>>'{payload,role_time,ingested_at}')::timestamptz <= $8::timestamptz
+      AND EXISTS (SELECT 1 FROM jsonb_to_recordset($9::jsonb) AS g(dataset_id text, source_use_policy_ref text, season_id text, zone_id text)
+          WHERE g.dataset_id=record_json#>>'{payload,dataset_id}' AND g.source_use_policy_ref=record_json#>>'{payload,source_payload,use_policy_ref}'
+            AND (g.season_id IS NULL OR (g.season_id=record_json#>>'{payload,season_id}' AND g.zone_id=record_json#>>'{payload,zone_id}')))
     `;
-   const args=[SOURCE,TYPE,scope.tenant_id,scope.project_id,scope.group_id,fieldRef,grants.map(g=>g.dataset_id),cursor?.as_of??now];
+   const args=[SOURCE,TYPE,scope.tenant_id,scope.project_id,scope.group_id,fieldRef,grants.map(g=>g.dataset_id),cursor?.as_of??now,JSON.stringify(grants.map(g=>({dataset_id:g.dataset_id,source_use_policy_ref:g.source_use_policy_ref,season_id:g.season_id??null,zone_id:g.zone_id??null})))];
    const result=view==='latest'
     ?await this.pool.query(`SELECT fact_id,occurred_at,record_json FROM (
       SELECT DISTINCT ON (record_json#>>'{payload,binding_id}') fact_id,occurred_at,record_json FROM public.facts ${where}
-      AND record_json#>>'{payload,binding_id}'=ANY($9::text[])
+      AND record_json#>>'{payload,binding_id}'=ANY($10::text[])
       ORDER BY record_json#>>'{payload,binding_id}',occurred_at DESC,fact_id DESC
      ) AS latest_depth ORDER BY occurred_at ASC,fact_id ASC`,[...args,COOK_AWDB_DEPTHS_V1.map(d=>'awdb_scan_sms_'+d+'mm_v1')])
     :await this.pool.query(`SELECT fact_id,occurred_at,record_json FROM public.facts ${where}
-      AND ($9::timestamptz IS NULL OR (occurred_at,fact_id)${view==='recent'?'<':'>'}($9::timestamptz,$10::text))
-      ORDER BY occurred_at ${view==='recent'?'DESC':'ASC'},fact_id ${view==='recent'?'DESC':'ASC'} LIMIT $11`,[...args,cursor?.time??null,cursor?.id??'',limit+1]);
+      AND ($10::timestamptz IS NULL OR (occurred_at,fact_id)${view==='recent'?'<':'>'}($10::timestamptz,$11::text))
+      ORDER BY occurred_at ${view==='recent'?'DESC':'ASC'},fact_id ${view==='recent'?'DESC':'ASC'} LIMIT $12`,[...args,cursor?.time??null,cursor?.id??'',limit+1]);
    rows=result.rows;
   }
   const selected=rows.slice(0,limit);
   const items=selected.map(row=>{
    const envelope=typeof row.record_json==='string'?JSON.parse(row.record_json):row.record_json,p=record(envelope?.payload),c=record(p.canonical_payload),source=record(p.source_payload),quality=record(p.quality),role=record(p.role_time);
-   const grant=grants.find(g=>g.dataset_id===p.dataset_id&&g.source_use_policy_ref===source.use_policy_ref);
+   const grant=grants.find(g=>g.dataset_id===p.dataset_id&&g.source_use_policy_ref===source.use_policy_ref&&(g.season_id===undefined||g.season_id===p.season_id&&g.zone_id===p.zone_id));
    if(!grant)throw new CustomerProductProjectionReadErrorV1('OBSERVATION_SOURCE_OR_VISIBILITY_NOT_VERIFIED',503);
    if(!scopeKeys.every(k=>p[k]===(k==='field_id'?fieldRef:scope[k]))||!text(p.season_id)||!text(p.zone_id)||envelope.type!==TYPE||p.record_type!==TYPE||p.epistemic_class!=='OBSERVED'||(p.binding_id!==MCFT_CAP09_EXTERNAL_FORMAL_SOIL_BINDING_ID_V1&&!(cookGrant&&isCookAwdbTestObservationV1(p as never)))||p.origin_source_kind!=='EXTERNAL_PUBLIC_RESEARCH_DATASET'||!instant(role.observed_at)||!instant(role.ingested_at)||Object.values(role).some(t=>!instant(t))||!['PASS','LIMITED'].includes(quality.status)||!text(p.source_record_id)||!/^sha256:[0-9a-f]{64}$/.test(p.source_record_hash??'')||quality.canonical_payload_sha256!==semanticHashV1(c))fail('OBSERVATION_SOURCE_OR_VISIBILITY_NOT_VERIFIED',503);
    if(view!=='history'&&!isCookAwdbTestObservationV1(p as never))fail('OBSERVATION_SOURCE_OR_VISIBILITY_NOT_VERIFIED',503);

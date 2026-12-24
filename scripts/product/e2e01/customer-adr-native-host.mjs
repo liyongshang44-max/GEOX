@@ -11,7 +11,7 @@ export async function startCustomerAdrNativeHostV1({
  testOnly,config,profile,readConfig,readPolicy,statePath,nativeAuthority,openRuntime,
  listenReviewer,resolveGrant,resolveReviewedSelection,reviewerIdentity,managerPrincipal,
  tokenOperationPolicies,prepareGateway,startManager,startGateway,clock=Date.now,
- admittedIrrigation,deereEquipmentDirectory,executionEvidenceReader,sourceBindings
+ admittedIrrigation,deereEquipmentDirectory,executionEvidenceReader,sourceBindings,customerAdrReviewSource,mcftDisplay,seasonThermalHistory
 }={}){
  if(testOnly!==true||!requireFn(readConfig,readPolicy,openRuntime,listenReviewer,resolveGrant,resolveReviewedSelection,prepareGateway,startManager,startGateway,clock)||
     typeof statePath!=='string'||!statePath.startsWith('/')||!profile||
@@ -28,10 +28,10 @@ export async function startCustomerAdrNativeHostV1({
  // live sources; it is not a configuration-driven import. Keep the existing
  // direct trusted-port path for other embedders; never mix or override it.
  if(sourceBindings!==undefined||config?.r2DeereEquipmentDirectory!==undefined){
-  if([admittedIrrigation,deereEquipmentDirectory,executionEvidenceReader].some(x=>x!==undefined))
+  if([admittedIrrigation,deereEquipmentDirectory,executionEvidenceReader,seasonThermalHistory].some(x=>x!==undefined))
    throw fail('CUSTOMER_ADR_HOST_OPTIONAL_SOURCE_AMBIGUOUS');
   const {composeCustomerNativeReadPortsV1}=await import('./customer-native-read-ports.mjs');
-  ({admittedIrrigation,deereEquipmentDirectory,executionEvidenceReader}=composeCustomerNativeReadPortsV1({testOnly,config,profile,readConfig,readPolicy,sourceBindings,clock}));
+  ({admittedIrrigation,deereEquipmentDirectory,executionEvidenceReader,seasonThermalHistory}=composeCustomerNativeReadPortsV1({testOnly,config,profile,readConfig,readPolicy,sourceBindings,clock}));
  }
  // Only trusted, independently composed read ports are forwarded. Config
  // may express an existing opt-in, but never constructs a reader or grants
@@ -41,9 +41,17 @@ export async function startCustomerAdrNativeHostV1({
   throw fail('CUSTOMER_ADR_HOST_IRRIGATION_READER_REQUIRED');
  if(deereEquipmentDirectory!==undefined&&(deereEquipmentDirectory?.mode!=='TEST_ONLY'||!requireFn(deereEquipmentDirectory.read)))
   throw fail('CUSTOMER_ADR_HOST_DEERE_READER_REQUIRED');
+ // The optional historical source reader is an independent retained-only
+ // trusted port (direct or from fixed sourceBindings), never an implied land permission.
+ if(seasonThermalHistory!==undefined&&(seasonThermalHistory?.mode!=='TEST_ONLY'||!requireFn(seasonThermalHistory.read,seasonThermalHistory.assertCurrent)))
+  throw fail('CUSTOMER_ADR_HOST_THERMAL_HISTORY_READER_REQUIRED');
  if((config?.r2ExecutionEvidence!==undefined||executionEvidenceReader!==undefined)&&
     (config?.r2ExecutionEvidence!=='TEST_ONLY'||!requireFn(executionEvidenceReader?.resolveDisplay,executionEvidenceReader?.resolveExecutionCase)))
   throw fail('CUSTOMER_ADR_HOST_EXECUTION_READER_REQUIRED');
+ if(mcftDisplay!==undefined){
+  const {admitCustomerMcftDisplayV1}=await import('./customer-mcft-display.mjs');
+  admitCustomerMcftDisplayV1(mcftDisplay);
+ }
  const guard=createCustomerAdrNativeRouteGuardV1({config,profile,readConfig,readPolicy,clock});
  const verifyReviewerCredential=createCustomerAdrReviewerIdentityV1({...reviewerIdentity,clock});
  let expectedReviewerGateway;
@@ -94,10 +102,12 @@ export async function startCustomerAdrNativeHostV1({
   // Explicit allowlist, no dynamic imports or ability to override ADR.
   const managerReaders={...(admittedIrrigation===undefined?{}:{admittedIrrigation}),
    ...(deereEquipmentDirectory===undefined?{}:{deereEquipmentDirectory}),
-   ...(executionEvidenceReader===undefined?{}:{executionEvidenceReader})};
+   ...(executionEvidenceReader===undefined?{}:{executionEvidenceReader}),...(mcftDisplay===undefined?{}:{mcftDisplay}),...(seasonThermalHistory===undefined?{}:{seasonThermalHistory})};
   if(executionEvidenceReader!==undefined&&readConfig()?.r2ExecutionEvidence!=='TEST_ONLY')
    throw fail('CUSTOMER_ADR_HOST_EXECUTION_READER_REQUIRED');
-  manager=await startManager({customerAdrNativeComposition:composition,...managerReaders});
+  // This is a separately admitted review, not inferred from PDF custody.
+  manager=await startManager({customerAdrNativeComposition:composition,...managerReaders,
+   ...(customerAdrReviewSource===undefined?{}:{customerAdrReviewSource})});
   watch(manager,'MANAGER_CLOSED');ensure();
   if(!isDeepStrictEqual(readConfig()?.r2CustomerAdrReviewerGateway,reviewerGateway))throw fail('CUSTOMER_ADR_HOST_REVIEWER_CONFIG_NOT_CURRENT');
   gateway=await startGateway({prepared,reviewerGateway});

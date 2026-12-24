@@ -86,6 +86,47 @@ test('farm annual voucher subtotal: overlaps at closure are not double counted, 
  const cost={kind:'COST',currency:'CNY',amount_minor:150,source_ref:'src',line_ref:'1',item:'Cost',occurred_on:'2041-02-02'};
  const sale={kind:'SALE',currency:'CNY',amount_minor:500,source_ref:'src',line_ref:'2',item:'Sale',quantity:1,unit:'kg',occurred_on:'2041-03-03'};
  const result=farmOperatingSubtotal('2041',[[row('2041',[cost]),row('2041',[cost],[sale])],[row('2041',[{...cost,currency:'USD',amount_minor:0}])],[row('2042',[],[{...sale,occurred_on:'2042-01-01'}])]]);
- assert.deepEqual(result,{conflicted:0,totals:[{currency:'CNY',recorded_cost_minor:150,recorded_sales_minor:500,recorded_difference_minor:350},{currency:'USD',recorded_cost_minor:0,recorded_sales_minor:null,recorded_difference_minor:null}]});
- assert.deepEqual(farmOperatingSubtotal('2041',[[row('2041',[cost]),row('2041',[{...cost,amount_minor:300}])]]),{conflicted:1,totals:[]});
+ assert.deepEqual(result,{conflicted:0,suspectedDuplicates:[],totals:[{currency:'CNY',recorded_cost_minor:150,recorded_sales_minor:500,recorded_difference_minor:350},{currency:'USD',recorded_cost_minor:0,recorded_sales_minor:null,recorded_difference_minor:null}]});
+ assert.deepEqual(farmOperatingSubtotal('2041',[[row('2041',[cost]),row('2041',[{...cost,amount_minor:300}])]]),{conflicted:1,suspectedDuplicates:[],totals:[]});
+});
+
+test('farm annual cross-field exact duplicate money lines are unverified, not double counted or silently deduplicated',()=>{
+ const row=(year,costs=[],sales=[])=>({year,costs,sales});
+ const cost={kind:'COST',currency:'CNY',amount_minor:120000,source_ref:'TEST_ONLY shipping voucher',line_ref:'1',item:'Shipping',occurred_on:'2041-02-02'};
+ const other={...cost,source_ref:'TEST_ONLY another voucher',amount_minor:2000};
+ const sale={kind:'SALE',currency:'CNY',amount_minor:400000,source_ref:'TEST_ONLY sale voucher',line_ref:'1',item:'Corn',quantity:1000,unit:'kg',occurred_on:'2041-05-01'};
+ const groups=[[row('2041',[cost,other],[sale]),row('2041',[cost])],[row('2041',[cost],[sale])]];
+ const snapshot=structuredClone(groups);
+ const result=farmOperatingSubtotal('2041',groups);
+ assert.equal(result.conflicted,0);
+ assert.deepEqual(result.suspectedDuplicates,[{line:cost,groupIndexes:[0,1]},{line:sale,groupIndexes:[0,1]}]);
+ assert.deepEqual(result.totals,[{currency:'CNY',recorded_cost_minor:2000,recorded_sales_minor:null,recorded_difference_minor:null}]);
+ // Same fields/amounts reopened and re-read do not alter source records.
+ assert.deepEqual(farmOperatingSubtotal('2041',groups),result);
+ assert.deepEqual(groups,snapshot);
+ assert.deepEqual(farmOperatingSubtotal('2041',[groups[0]]),{conflicted:0,suspectedDuplicates:[],totals:[
+  {currency:'CNY',recorded_cost_minor:122000,recorded_sales_minor:400000,recorded_difference_minor:278000}
+ ]});
+ const repeatOnly=farmOperatingSubtotal('2041',[[row('2041',[cost])],[row('2041',[cost])]]);
+ assert.deepEqual(repeatOnly.totals,[]);
+ assert.equal(repeatOnly.suspectedDuplicates.length,1);
+ // Different declared allocations remain registered amounts, not proof of a
+ // verified total. Same reference used on a different documented date is
+ // not automatically a duplicate.
+ const split=farmOperatingSubtotal('2041',[[row('2041',[{...cost,amount_minor:73080}])],[row('2041',[{...cost,amount_minor:46920}])]]);
+ assert.deepEqual(split,{conflicted:0,suspectedDuplicates:[],totals:[{currency:'CNY',recorded_cost_minor:120000,recorded_sales_minor:null,recorded_difference_minor:null}]});
+ for(const distinct of [{...cost,source_ref:'different issuer same invoice number'},{...cost,occurred_on:'2041-03-02'},{...cost,item:'Other product'}]){
+  const out=farmOperatingSubtotal('2041',[[row('2041',[cost])],[row('2041',[distinct])]]);
+  assert.equal(out.suspectedDuplicates.length,0);
+  assert.equal(out.totals[0].recorded_cost_minor,240000);
+ }
+ // Cross-season groups in the same field have the same accident risk; no
+ // need to treat local field or season IDs as a source document identifier.
+ const crossSeason=farmOperatingSubtotal('2041',[[row('2041',[cost])],[row('2041',[cost])],[row('2042',[{...cost,occurred_on:'2042-02-02'}])]]);
+ assert.equal(crossSeason.suspectedDuplicates.length,1);
+ assert.deepEqual(crossSeason.suspectedDuplicates[0].groupIndexes,[0,1]);
+ // Equal allocations without explicit proof cannot distinguish themselves
+ // from exact duplicate entries; preserve them as a review candidate.
+ const equalAllocation={...cost,amount_minor:60000};
+ assert.equal(farmOperatingSubtotal('2041',[[row('2041',[equalAllocation])],[row('2041',[equalAllocation])]]).suspectedDuplicates.length,1);
 });

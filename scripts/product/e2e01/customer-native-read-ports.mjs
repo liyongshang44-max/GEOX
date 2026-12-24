@@ -10,7 +10,7 @@ export function composeCustomerNativeReadPortsV1({testOnly,config,profile,readCo
     config?.subject!==profile?.subject||typeof readConfig!=='function'||typeof readPolicy!=='function'||typeof clock!=='function')
   throw Error('CUSTOMER_NATIVE_READ_PORTS_SCOPE_REQUIRED');
  const sources=sourceBindings??{};
- if(typeof sources!=='object'||Array.isArray(sources)||Object.keys(sources).some(k=>!['irrigation','deere','execution'].includes(k)))
+ if(typeof sources!=='object'||Array.isArray(sources)||Object.keys(sources).some(k=>!['irrigation','deere','execution','thermal'].includes(k)))
   throw Error('CUSTOMER_NATIVE_READ_PORTS_SCOPE_REQUIRED');
  const admittedIrrigation=sources.irrigation===undefined?undefined:createCustomerAdmittedIrrigationV1({
   testOnly:true,subject:profile.subject,readPolicy,readAdmissions:sources.irrigation.readAdmissions,
@@ -22,8 +22,12 @@ export function composeCustomerNativeReadPortsV1({testOnly,config,profile,readCo
  if((configDeere!==undefined||sources.deere!==undefined)&&!deereEquipmentDirectory)
   throw Error('CUSTOMER_NATIVE_DEERE_SOURCE_REQUIRED');
  const executionEvidenceReader=createCustomerExecutionEvidenceReaderV1({testOnly:true,config,profile,readConfig,readPolicy,source:sources.execution,clock});
+ const seasonThermalHistory=sources.thermal;
+ if(seasonThermalHistory!==undefined&&(seasonThermalHistory?.mode!=='TEST_ONLY'||typeof seasonThermalHistory.read!=='function'||typeof seasonThermalHistory.assertCurrent!=='function'))
+  throw Error('CUSTOMER_NATIVE_THERMAL_SOURCE_REQUIRED');
  // Omitted fields cannot inadvertently activate an optional interface.
  return Object.freeze({...(admittedIrrigation===undefined?{}:{admittedIrrigation}),
   ...(deereEquipmentDirectory===undefined?{}:{deereEquipmentDirectory}),
-  ...(executionEvidenceReader===undefined?{}:{executionEvidenceReader})});
+  ...(executionEvidenceReader===undefined?{}:{executionEvidenceReader}),
+  ...(seasonThermalHistory===undefined?{}:{seasonThermalHistory})});
 }

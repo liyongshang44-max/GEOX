@@ -13,7 +13,7 @@ import { registerManagerSoilDocumentsV1 } from "../../routes/manager_soil_docume
 import {registerManagerClimateContextV1} from '../../routes/manager_climate_context_v1.js';
 import { registerManagerCropReviewsV1 } from "../../routes/manager_crop_reviews_v1.js";
 
-import { registerManagerNativeReviewV1, type ManagerNativeReviewConfigV1 } from "../../routes/manager_native_review_v1.js";
+import { registerManagerNativeReviewV1, type ManagerNativeReviewConfigV1,type CustomerNativeReviewAvailabilityV1 } from "../../routes/manager_native_review_v1.js";
 
 import { registerManagerContextFollowupV1 } from '../../routes/manager_context_followup_v1.js';
 
@@ -36,7 +36,7 @@ import type { HistoricalForecastConfigV1 } from '../../product_projection/custom
 import {registerManagerAdrEvidenceV1} from '../../routes/manager_adr_evidence_v1.js';
 import type {CustomerEvidenceResolverV1} from '../../product_projection/customer/manager_adr_evidence_v1.js';
 
-export type ManagerPilotCompositionV1 = Omit<Parameters<typeof createManagerAuthorizerV1>[0],"resolveCustomerAdrAdminGrant"> & { customerAdrSources?:ManagerCustomerAdrSourcesConfigV1; adrNativeReview?: ManagerNativeReviewConfigV1; resolveAdrCustomerEvidence?: CustomerEvidenceResolverV1; resolveScientificResultDisplay?: ScientificResultDisplayResolverV1; ownerNativeScientific?: OwnerNativeScientificConfigV1; observationHistory?: ManagerObservationHistoryConfigV1; customerNativeTwin?: ManagerNativeTwinConfigV1; historicalForecast?: HistoricalForecastConfigV1; researchScenario?: ManagerResearchConfigV1; r2DecisionWorkbench?: "TEST_ONLY"; r2ActiveSeasonIntakeAllowed?: Parameters<typeof registerManagerDecisionWorkbenchV1>[9]; r2AdditionalFieldDraft?: Parameters<typeof registerManagerDecisionWorkbenchV1>[10]; r2BasisSources?: ManagerBasisSourcesV1; r2RecordedContext?: ManagerRecordedFieldContextConfigV1; r2FieldImport?: ManagerFieldImportResolverV1; r2AdditionalRegistration?: Parameters<typeof registerManagerLandInventoryV1>[4]; r2AdditionalInitialBoundary?: NonNullable<Parameters<typeof registerManagerFieldCommandsV1>[3]>['additionalInitialBoundary']; r2FieldWeather?: Pick<ManagerFieldObserveContextConfigV1,'boundWeatherGrid'>; r2PassiveFieldWork?: 'TEST_ONLY'; customerWorkspaceName?: string; farmSowing?:ManagerFarmSowingSourcesV1; independentFarmSetup?:ManagerIndependentFarmSetupV1; deereEquipmentDirectory?:DeereEquipmentFieldDirectoryV1 };
+export type ManagerPilotCompositionV1 = Omit<Parameters<typeof createManagerAuthorizerV1>[0],"resolveCustomerAdrAdminGrant"> & { customerAdrSources?:ManagerCustomerAdrSourcesConfigV1; adrNativeReview?: ManagerNativeReviewConfigV1; customerNativeReviewAvailable?:CustomerNativeReviewAvailabilityV1; resolveAdrCustomerEvidence?: CustomerEvidenceResolverV1; resolveScientificResultDisplay?: ScientificResultDisplayResolverV1; ownerNativeScientific?: OwnerNativeScientificConfigV1; observationHistory?: ManagerObservationHistoryConfigV1; customerNativeTwin?: ManagerNativeTwinConfigV1; historicalForecast?: HistoricalForecastConfigV1; researchScenario?: ManagerResearchConfigV1; r2DecisionWorkbench?: "TEST_ONLY"; r2ActiveSeasonIntakeAllowed?: Parameters<typeof registerManagerDecisionWorkbenchV1>[9]; r2AdditionalFieldDraft?: Parameters<typeof registerManagerDecisionWorkbenchV1>[10]; r2BasisSources?: ManagerBasisSourcesV1; r2RecordedContext?: ManagerRecordedFieldContextConfigV1; r2FieldImport?: ManagerFieldImportResolverV1; r2AdditionalRegistration?: Parameters<typeof registerManagerLandInventoryV1>[4]; r2AdditionalInitialBoundary?: NonNullable<Parameters<typeof registerManagerFieldCommandsV1>[3]>['additionalInitialBoundary']; r2FieldWeather?: Pick<ManagerFieldObserveContextConfigV1,'boundWeatherGrid'>; r2PassiveFieldWork?: 'TEST_ONLY'; customerWorkspaceName?: string; farmSowing?:ManagerFarmSowingSourcesV1; independentFarmSetup?:ManagerIndependentFarmSetupV1; deereEquipmentDirectory?:DeereEquipmentFieldDirectoryV1 };
 
 // Trusted composition only. No environment switch or legacy credential fallback.
 export function registerManagerPilotModuleV1(app: FastifyInstance, pool: Pool, config: ManagerPilotCompositionV1) {
@@ -51,7 +51,7 @@ export function registerManagerPilotModuleV1(app: FastifyInstance, pool: Pool, c
   registerManagerSoilDocumentsV1(app, pool, authority);
   registerManagerCropReviewsV1(app, pool, authority);
   registerManagerClimateContextV1(app,pool,authority);
-  registerManagerNativeReviewV1(app, pool, authority, config.adrNativeReview);
+  registerManagerNativeReviewV1(app, pool, authority, config.adrNativeReview,config.customerNativeReviewAvailable);
   registerManagerContextFollowupV1(app, pool, authority);
   registerManagerScientificResultV1(app, pool, authority, config.resolveScientificResultDisplay,config.r2DecisionWorkbench==='TEST_ONLY'?config.ownerNativeScientific:undefined);
   registerManagerAdrEvidenceV1(app,pool,authority,config.resolveAdrCustomerEvidence);

@@ -464,6 +464,11 @@ export function customerWorkspaceStructuralRoute(method,path,primary,secondary=n
        method==='POST'&&path===base+'/'+secondary+'/programs'||testFarmScienceWorkRoute(method,path,secondary)||testFarmOperatingRoute(method,path,secondary)||testFarmBoundaryRoute(method,path,secondary)));
 }
 export function customerWorkspaceLiveRoute(method,path,profile,readPolicy,clock=Date.now){
+ if(customerMcftReadRoute(method,path,profile.field_id)){
+  try{const p=readPolicy(),fresh=customerWorkspaceProfile(p,profile.subject),now=clock();
+   return fresh.field_id===profile.field_id&&p.status==='ACTIVE'&&now<Date.parse(p.expires_at)&&p.field_grants.includes('READ_FIELD_GEOMETRY');
+  }catch{return false;}
+ }
  const satelliteField=[profile.second_field_id,...(profile.additional_field_ids??[])].find(fid=>fid&&method==='GET'&&path===base+'/'+fid+'/recorded-context');
  if(satelliteField){
   try{const p=readPolicy(),fresh=customerWorkspaceProfile(p,profile.subject),now=clock(),source=p.r2_additional_s2_incremental_displays?.find(x=>x.field_id===satelliteField);
@@ -1369,8 +1374,20 @@ function customerProductionPlanRead(method,path,fid){
  if(scenarioKeys.some(k=>params.has(k))&&(!scenarioKeys.every(k=>params.has(k))||params.get('scenario_start')>params.get('scenario_end')))return false;
  return params.has('view')&&params.has('fact_id');
 }
+// Customer MCFT reads admit only the current route's exact field and bounded
+// pagination syntax. This is routing, not authority: the existing server
+// reads independently require valid source/display grants.
+export function customerMcftReadRoute(method,path,fid){
+ if(method!=='GET'||typeof path!=='string'||!customerFieldPattern.test(fid)||path.length>4400||/[\x00-\x20#%\\]/.test(path))return false;
+ const stem=base+'/'+fid;
+ if(path===stem+'/historical-forecast'||path===stem+'/customer-native-twin')return true;
+ if(path===stem+'/observations')return true;
+ const q=path.startsWith(stem+'/observations?')?path.slice((stem+'/observations?').length):null;
+ return q!==null&&/^limit=(?:[1-9]|[1-9][0-9]|100)(?:&cursor=[A-Za-z0-9_-]{1,4000}\.[A-Za-z0-9_-]{43})?$/.test(q);
+}
 export function customerWorkspaceRoute(method,path,fid){
  if(typeof path!=='string'||!/^field_customer_[a-f0-9]{32}$/.test(fid)||/[\x00-\x20#%\\]/.test(path))return false;
+ if(customerMcftReadRoute(method,path,fid))return true;
  if(path.includes('?'))return customerProductionPlanRead(method,path,fid);
  if(path===base)return method==='GET'||method==='POST';
  const m=base+'/'+fid,soilPath='/api/v1/fields/'+fid+'/soil-documents';

@@ -187,3 +187,56 @@ test('native launch static composition defaults off and refuses custody config w
  const ambiguous=fixture();ambiguous.opts.sourceBindings={};ambiguous.opts.deereEquipmentDirectory={mode:'TEST_ONLY',read:()=>null};
  await assert.rejects(startCustomerAdrNativeHostV1(ambiguous.opts),/OPTIONAL_SOURCE_AMBIGUOUS/);assert.deepEqual(ambiguous.log,[]);
 });
+
+test('independently admitted review source is forwarded only by the trusted host, not created from PDF config',async()=>{
+ const f=fixture();let seen=false;
+ const source={mode:'TEST_ONLY',readRunAdmission:()=>assert.fail('No provider during host startup')};
+ f.opts.customerAdrReviewSource=source;
+ const start=f.opts.startManager;f.opts.startManager=async opts=>{
+  assert.equal(opts.customerAdrReviewSource,source);seen=true;return start(opts);
+ };
+ const host=await startCustomerAdrNativeHostV1(f.opts);await host.stop();assert.equal(seen,true);
+});
+
+test('trusted retained thermal reader is forwarded to customer manager, absent reader never inferred',async()=>{
+ const f=fixture(),start=f.opts.startManager;
+ const deny=()=>assert.fail('Native host must not read historical source at startup');
+ const reader={mode:'TEST_ONLY',read:deny,assertCurrent:deny};
+ f.opts.seasonThermalHistory=reader;
+ f.opts.startManager=async options=>{assert.equal(options.seasonThermalHistory,reader);return start(options);};
+ const host=await startCustomerAdrNativeHostV1(f.opts);await host.stop();
+ const bad=fixture();bad.opts.seasonThermalHistory={mode:'TEST_ONLY',read:deny};
+ await assert.rejects(startCustomerAdrNativeHostV1(bad.opts),/HOST_THERMAL_HISTORY_READER_REQUIRED/);assert.deepEqual(bad.log,[]);
+ const absent=fixture(),startAbsent=absent.opts.startManager;
+ absent.opts.startManager=async options=>{assert.equal(Object.hasOwn(options,'seasonThermalHistory'),false);return startAbsent(options);};
+ const hostAbsent=await startCustomerAdrNativeHostV1(absent.opts);await hostAbsent.stop();
+});
+
+
+test('fixed TEST_ONLY sourceBindings forwards independently supplied thermal reader without source requests',async()=>{
+ const f=fixture(),start=f.opts.startManager;
+ const deny=()=>assert.fail('Native host must not read historical source at startup');
+ const reader={mode:'TEST_ONLY',read:deny,assertCurrent:deny};
+ f.opts.sourceBindings={thermal:reader};
+ f.opts.startManager=async options=>{assert.equal(options.seasonThermalHistory,reader);return start(options);};
+ const host=await startCustomerAdrNativeHostV1(f.opts);await host.stop();
+ const bad=fixture();bad.opts.sourceBindings={thermal:{mode:'PRODUCTION',read:deny,assertCurrent:deny}};
+ await assert.rejects(startCustomerAdrNativeHostV1(bad.opts),/CUSTOMER_NATIVE_THERMAL_SOURCE_REQUIRED/);assert.deepEqual(bad.log,[]);
+});
+
+// Integration regression: these independent read/review admissions must not
+// override each other or be invoked during the shared startup lifecycle.
+test('one trusted customer host forwards independently admitted MCFT, thermal and ADR review ports together without source requests',async()=>{
+ const f=fixture(),start=f.opts.startManager;
+ const deny=()=>assert.fail('Trusted host startup must not request any optional source');
+ const thermal={mode:'TEST_ONLY',read:deny,assertCurrent:deny};
+ const mcft={mode:'TEST_ONLY',observationHistory:{cursorSecret:'x'.repeat(32),resolveDisplayGrants:deny}};
+ const adr={mode:'TEST_ONLY',readRunAdmission:deny};
+ f.opts.sourceBindings={thermal};f.opts.mcftDisplay=mcft;f.opts.customerAdrReviewSource=adr;
+ f.opts.startManager=async options=>{
+  assert.equal(options.seasonThermalHistory,thermal);assert.equal(options.mcftDisplay,mcft);assert.equal(options.customerAdrReviewSource,adr);
+  assert.equal(options.customerAdrNativeComposition.mode,'TEST_ONLY');return start(options);
+ };
+ const host=await startCustomerAdrNativeHostV1(f.opts);await host.stop();
+ assert.deepEqual(f.counts,{runtime:1,manager:1,gateway:1});
+});
