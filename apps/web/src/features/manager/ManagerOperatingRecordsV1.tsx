@@ -1,7 +1,8 @@
 import React from "react";
 
 type Common={line_ref:string;source_ref:string;occurred_on:string;item:string};
-type Cost=Common&{kind:"COST";amount_minor:number;currency:string};
+type AllocationProof={allocation_id:string;part_ref:string};
+type Cost=Common&{kind:"COST";amount_minor:number;currency:string;allocation?:AllocationProof};
 type Sale=Common&{kind:"SALE";quantity:number;unit:"kg"|"t";amount_minor:number;currency:string};
 type Consumption=Common&{kind:"CONSUMPTION";quantity:number;unit:string};
 type Line=Consumption|Cost|Sale;
@@ -45,7 +46,7 @@ export function operatingRecords(value:OperatingDraft):OperatingRecords|undefine
  });
  return {program_id:value.plan,program_fact_id:value.fact,lines};
 }
-export function OperatingRecordEditor({value,onChange,plans,bound,disabled,seasonOpen=false}:{value:OperatingDraft;onChange:(next:OperatingDraft)=>void;plans:Option[];bound?:OperatingRecords;disabled:boolean;seasonOpen?:boolean}){
+export function OperatingRecordEditor({value,onChange,plans,bound,disabled,seasonOpen=false,lockedCosts=[]}:{value:OperatingDraft;onChange:(next:OperatingDraft)=>void;plans:Option[];bound?:OperatingRecords;disabled:boolean;seasonOpen?:boolean;lockedCosts?:readonly Cost[]}){
  const update=(i:number,patch:Partial<Draft>)=>onChange({...value,rows:value.rows.map((r,j)=>i===j?{...r,...patch}:r)});
  if(!plans.length&&!bound&&!value.rows.length)return null;
  return <fieldset disabled={disabled}><legend>录入本季实际经营记录（选填）</legend>
@@ -55,7 +56,8 @@ export function OperatingRecordEditor({value,onChange,plans,bound,disabled,seaso
    onChange({...value,plan:p?.id??"",fact:p?.fact??""});
   }}><option value="">不登记经营明细</option>{bound&&!plans.some(p=>p.id===bound.program_id)&&<option value={bound.program_id}>原绑定计划</option>}
   {plans.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
-  {value.rows.map((row,i)=><fieldset key={i}><legend>经营明细 {i+1}</legend>
+  {value.rows.map((row,i)=><fieldset key={i} disabled={lockedCosts.some(x=>row.kind==="COST"&&row.source_ref.trim()===x.source_ref&&row.line_ref.trim()===x.line_ref)}><legend>经营明细 {i+1}</legend>
+   {lockedCosts.some(x=>row.kind==="COST"&&row.source_ref.trim()===x.source_ref&&row.line_ref.trim()===x.line_ref)&&<p>跨田分摊凭证的本田份额已保存；不可通过单田修改或删除，需统一核对。</p>}
    <label>记录类型<select value={row.kind} onChange={e=>update(i,{kind:e.target.value as Draft["kind"],unit:"kg"})}>{Object.entries(kinds).filter(([k])=>!seasonOpen||k!=="SALE").map(([k,n])=><option key={k} value={k}>{n}</option>)}</select></label>
    {(["item","occurred_on","source_ref","line_ref"] as const).map((k,j)=><label key={k}>{["项目或商品","业务日期","凭证编号","凭证行号"][j]}<input type={k==="occurred_on"?"date":"text"} value={row[k]} onChange={e=>update(i,{[k]:e.target.value})}/></label>)}
    {row.kind!=="COST"&&<><label>数量<input type="number" min="0" step="any" value={row.quantity} onChange={e=>update(i,{quantity:e.target.value})}/></label><label>单位<select value={row.unit} onChange={e=>update(i,{unit:e.target.value})}>{(row.kind==="SALE"?["kg","t"]:["seed","kg","t","L","m3","h","kWh"]).map(k=><option key={k}>{k}</option>)}</select></label></>}
@@ -81,7 +83,7 @@ export function OperatingYearSummary({rows}:{rows:OperatingYear[]}){
  return <div aria-label="经营记录年度明细"><p>只汇总已登记凭证。未登记不计为零；不同币种不合计；登记差额不是净利润。</p>
   {rows.map(r=><section key={r.year} aria-label={r.year+" 年经营记录"}><h4>{r.year} 年经营记录</h4>{r.harvest_in_year&&<p>该年有本季收获记录，尚未与实际结算重量自动对齐。</p>}
    <OperatingTotals rows={r.totals}/>
-   {!!r.costs?.length&&<ul aria-label="支出凭证明细">{r.costs.map(x=><li key={JSON.stringify([x.source_ref,x.line_ref])}>{x.item} · {money(x.amount_minor,x.currency)} · {x.occurred_on} · {x.source_ref}/{x.line_ref}</li>)}</ul>}
+   {!!r.costs?.length&&<ul aria-label="支出凭证明细">{r.costs.map(x=><li key={JSON.stringify([x.source_ref,x.line_ref])}>{x.item} · {money(x.amount_minor,x.currency)} · {x.occurred_on} · {x.source_ref}/{x.line_ref}{x.allocation?" · 已核分摊本田份额":""}</li>)}</ul>}
    {!!r.consumption.length&&<ul aria-label="投入消耗明细">{r.consumption.map(x=><li key={JSON.stringify([x.source_ref,x.line_ref])}>{x.item} · {x.quantity} {x.unit} · {x.occurred_on} · {x.source_ref}/{x.line_ref}</li>)}</ul>}
    {!!r.sales.length&&<ul aria-label="销售重量及凭证">{r.sales.map(x=><li key={JSON.stringify([x.source_ref,x.line_ref])}>{x.item} · {x.quantity} {x.unit} · {x.occurred_on} · {x.source_ref}/{x.line_ref}</li>)}</ul>}
   </section>)}
@@ -104,7 +106,10 @@ export function farmOperatingSubtotal(year:string,groups:readonly (readonly Oper
  // identical declared monetary lines across distinct field/season groups;
  // keep the original records and exclude ALL suspect copies until verified.
  // Different declared amounts are retained (e.g. allocations), not certified.
- const acrossGroups=new Map<string,{line:Cost|Sale;groupIndexes:number[]}>();
+ type Entry={line:Cost|Sale;groupIndex:number};
+ const acrossGroups=new Map<string,Entry[]>();
+ const byOriginal=new Map<string,Entry[]>();
+ const proof=(x:Cost|Sale)=>x.kind==="COST"&&x.allocation&&/^fop_cost_allocation_[a-f0-9]{64}$/.test(x.allocation.allocation_id)&&/^[a-f0-9]{64}$/.test(x.allocation.part_ref)?x.allocation:null;
  for(const [groupIndex,rows] of groups.entries()){
   const seen=new Map<string,Cost|Sale>();let conflict=false;
   for(const r of rows.filter(x=>x.year===year)){
@@ -114,7 +119,10 @@ export function farmOperatingSubtotal(year:string,groups:readonly (readonly Oper
     const key=JSON.stringify([x.kind,x.source_ref,x.line_ref]);
     const old=seen.get(key);
     if(old&&[old.item,old.occurred_on,old.currency,old.amount_minor,old.kind==="SALE"?old.quantity:null,old.kind==="SALE"?old.unit:null].some((v,i)=>v!==[x.item,x.occurred_on,x.currency,x.amount_minor,x.kind==="SALE"?x.quantity:null,x.kind==="SALE"?x.unit:null][i])){conflict=true;break;}
-    seen.set(key,x);
+    // Historical close may repeat exactly the original seasonal line, but
+    // never erase a verified server-side allocation marker on the same line.
+    if(old&&proof(old)&&proof(x)&&(proof(old)!.allocation_id!==proof(x)!.allocation_id||proof(old)!.part_ref!==proof(x)!.part_ref)){conflict=true;break;}
+    seen.set(key,old&&proof(old)&&!proof(x)?old:x);
    }
    if(conflict)break;
   }
@@ -122,18 +130,35 @@ export function farmOperatingSubtotal(year:string,groups:readonly (readonly Oper
   for(const x of seen.values()){
    const key=JSON.stringify([x.kind,x.source_ref,x.line_ref,x.item,x.occurred_on,x.currency,x.amount_minor,
     x.kind==="SALE"?x.quantity:null,x.kind==="SALE"?x.unit:null]);
-   const duplicate=acrossGroups.get(key);
-   if(duplicate)duplicate.groupIndexes.push(groupIndex);
-   else acrossGroups.set(key,{line:x,groupIndexes:[groupIndex]});
+   const entry={line:x,groupIndex};const entries=acrossGroups.get(key)??[];entries.push(entry);acrossGroups.set(key,entries);
+   if(x.kind==="COST"){const original=JSON.stringify([x.source_ref,x.line_ref,x.occurred_on]);const each=byOriginal.get(original)??[];each.push(entry);byOriginal.set(original,each);}
   }
  }
  const suspectedDuplicates:{line:Cost|Sale;groupIndexes:number[]}[]=[];
- for(const entry of acrossGroups.values()){
-   if(entry.groupIndexes.length>1){suspectedDuplicates.push(entry);continue;}
-   const x=entry.line;
-   const r=amounts.get(x.currency)??{cost:null,sales:null},k=x.kind==="COST"?"cost":"sales";
-   const next=(r[k]??0)+x.amount_minor;if(!Number.isSafeInteger(next))throw Error("金额超出汇总范围");
-   r[k]=next;amounts.set(x.currency,r);
+ const withheld=new Set<Entry>();
+ // Once a source line has a server-verified allocation, any unrelated
+ // declared copy or inconsistent part is suspect even if the amount differs.
+ // Without such a marker, preserve the old exact-duplicate behavior.
+ for(const entries of byOriginal.values()){
+   const verified=entries.map(e=>proof(e.line));
+   if(!verified.some(Boolean))continue;
+   const same=verified.every(v=>!!v&&v.allocation_id===verified[0]?.allocation_id)&&new Set(verified.map(v=>v?.part_ref)).size===verified.length;
+   if(!same){for(const e of entries)withheld.add(e);suspectedDuplicates.push({line:entries[0].line,groupIndexes:entries.map(e=>e.groupIndex)});}
+ }
+ for(const entries of acrossGroups.values()){
+   const allowed=entries.filter(e=>!withheld.has(e));
+   if(!allowed.length)continue;
+   if(allowed.length>1){
+    const verified=allowed.map(e=>proof(e.line));
+    if(!(verified.every(v=>!!v&&v.allocation_id===verified[0]?.allocation_id)&&new Set(verified.map(v=>v?.part_ref)).size===verified.length)){
+     suspectedDuplicates.push({line:allowed[0].line,groupIndexes:allowed.map(e=>e.groupIndex)});continue;
+    }
+   }
+   for(const entry of allowed){
+    const x=entry.line,r=amounts.get(x.currency)??{cost:null,sales:null},k=x.kind==="COST"?"cost":"sales";
+    const next=(r[k]??0)+x.amount_minor;if(!Number.isSafeInteger(next))throw Error("金额超出汇总范围");
+    r[k]=next;amounts.set(x.currency,r);
+   }
  }
  return {conflicted,suspectedDuplicates,totals:[...amounts].sort(([a],[b])=>a.localeCompare(b)).map(([currency,r])=>({
   currency,recorded_cost_minor:r.cost,recorded_sales_minor:r.sales,recorded_difference_minor:r.cost===null||r.sales===null?null:r.sales-r.cost

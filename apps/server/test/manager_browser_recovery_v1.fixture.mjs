@@ -792,7 +792,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
      const next=await receive('POST',passivePath,()=>work.getByRole('button',{name:'确认保存日常工作',exact:true}).click());
      assert.notEqual(next.fact_id,first.fact_id);
      await row.getByText('巡田检查 · 已记录完成 · 计划日期 2026-01-02 · 负责人 fixture manager',{exact:true}).waitFor();await row.getByText('经理记录完成：2026-01-02 · TEST_ONLY manager declared observation',{exact:true}).waitFor();
-     await row.getByText('历史版本',{exact:true}).click();await row.locator('details').getByText(/ · 待完成 · 首次登记$/).waitFor();await row.locator('details').getByText(/ · 已记录完成 · actual observation recorded$/).waitFor();
+     await row.getByText('历史版本',{exact:true}).click();await row.locator('details').getByText(/ · 待完成 · 首次登记$/).waitFor();await row.locator('details').getByText(/ · 已记录完成 · actual observation recorded · TEST_ONLY manager declared observation · 实际完成 2026-01-02$/).waitFor();
      assert.equal(await joint.r2.passiveWork.noSeason(),true);
      await tab('总览',false);const summary=page.getByRole('region',{name:'田块独立日常工作摘要',exact:true});await summary.getByText('TEST_ONLY ordinary field inspection',{exact:true}).waitFor();
      await tab('工作',false);

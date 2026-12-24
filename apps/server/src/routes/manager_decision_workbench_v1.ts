@@ -57,7 +57,7 @@ export function currentSowingWindows(result:unknown,scope:Record<string,string>,
 }
 const prefix="/api/v1/manager/fields/:field_id";
 import {summarizePriorOperatingV1} from "../domain/program/manager_operating_summary_v1.js";
-import {readSeasonOperatingV1,saveSeasonOperatingV1} from "../domain/program/manager_season_operating_v1.js";
+import {readSeasonOperatingV1,saveSeasonOperatingV1,costAllocationInputV1,saveOperatingAllocationV1} from "../domain/program/manager_season_operating_v1.js";
 import {closeManagerSeasonForRecordsV1,readHistoricalProductionV1,saveHistoricalProductionV1} from "../domain/program/manager_historical_production_v1.js";
 import {readManagerSeasonProductionInputsV1,readManagerSelectedArchiveV1,readManagerPlanSharedResourcesV1} from "./manager_production_inputs_v1.js";
 // Byte-identical ADR #240 355d4047, source blob 55bc7781.
@@ -710,6 +710,32 @@ readProductionEvidence:async(a,p,cutoff,selection,mode)=>{
    const guard=()=>additionalDraft.assertOperatingWriteCurrent!(a);guard();addCheck(guard);
   }
   return saveSeasonOperatingV1(c,a,(req.params as {program_id:string}).program_id,req.body,check);
+ }));
+ // Cross-field cost split: independently authorize READ and WRITE for every
+ // exact selected field, preserve the additional operating-write gate, and
+ // commit the whole original-line declaration in one existing transaction.
+ app.post(prefix+"/programs/:program_id/operating-allocations",{bodyLimit:10000},(req,reply)=>run(req,reply,"WRITE_FIELD_PROGRAM",async(c,a,check,addCheck)=>{
+  const x=costAllocationInputV1.parse(req.body),program=(req.params as {program_id:string}).program_id;
+  if(!x.parts.some(p=>p.field_id===a.field_id&&p.program_id===program))throw new ProgramHoldV1(400,"ALLOCATION_SCOPE_MISMATCH");
+  const token=/^Bearer ([^\s]+)$/i.exec(String(req.headers.authorization??""))?.[1];
+  if(!token)throw new ManagerAuthorityErrorV1(403,"ALLOCATION_SCOPE_DENIED");
+  const grants=new Map<string,ManagerAuthorityV1>();
+  for(const part of x.parts){
+   for(const action of ["READ_FIELD_PROGRAM","WRITE_FIELD_PROGRAM"] as const){
+    const g=await authority.authorize(token,part.field_id,action);
+    const guard=()=>{
+     if(g.actor_id!==a.actor_id||g.credential_ref!==a.credential_ref||g.mapping_version!==a.mapping_version||g.tenant_id!==a.tenant_id||g.project_id!==a.project_id||g.group_id!==a.group_id||g.field_id!==part.field_id||g.action!==action)
+      throw new ManagerAuthorityErrorV1(403,"ALLOCATION_SCOPE_DENIED");
+     authority.assertCurrent(g,part.field_id,action);
+     if(action==="WRITE_FIELD_PROGRAM"&&additionalDraft?.field(g.field_id)){
+      if(!additionalDraft.assertOperatingWriteCurrent)throw new ManagerAuthorityErrorV1(403,"ADDITIONAL_FIELD_OPERATING_READ_ONLY");
+      additionalDraft.assertOperatingWriteCurrent(g);
+     }
+    };
+    guard();addCheck(guard);if(action==="WRITE_FIELD_PROGRAM")grants.set(part.field_id,g);
+   }
+  }
+  check();return saveOperatingAllocationV1(c,a,x,grants,check);
  }));
  }
  app.get(prefix+"/historical-production/:season_id",(req,reply)=>run(req,reply,"READ_HISTORICAL_PRODUCTION",(c,a,current,addCheck)=>readHistoricalProductionV1(c,a,historical(req,a,current,addCheck))));

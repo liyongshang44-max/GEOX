@@ -483,7 +483,7 @@ function FarmSavedWorkList({land,program,transport,onOpen}:{land:ManagedField;pr
 
 type SeasonOperatingView={field_id:string;season_id:string;season_status:string;program_id:string;program_fact_id:string;
  current:{fact_id:string;records:OperatingRecords}|null;
- versions:{fact_id:string;previous_fact_id:string|null;recorded_at:string;request_id:string;records:OperatingRecords}[];
+ versions:{fact_id:string;previous_fact_id:string|null;recorded_at:string;request_id:string;records:OperatingRecords;allocation_id?:string}[];
  years:OperatingYear[];semantics:"MANAGER_DECLARED_OPERATING_LINES_ONLY";write_available?:boolean};
 const seasonOperatingPath=(field:string,program:string)=>"/api/v1/manager/fields/"+part(field)+"/programs/"+part(program)+"/operating-records";
 async function readSeasonOperating(transport:ManagerTransport,field:string,program:string,season:string){
@@ -551,7 +551,7 @@ function SeasonOperatingPanel({transport,field,plan,readOnly=false,dirty,locked}
   {pendingId&&<p role="alert">此浏览器上一次本计划的经营登记尚待核对。只读取原凭证版本，不会自动重发；未核实前不新增登记。</p>}{status&&<p role="status">{status}</p>}{v&&<><OperatingYearSummary rows={v.years}/>{!!v.versions.length&&<OperatingVersionHistory versions={v.versions} current={v.current?.fact_id??null}/>}</>}
   {allowWrite&&currentOpen&&v&&!draft&&!pending.current&&<button type="button" onClick={()=>{setDraftBase(v.current?.fact_id??null);setDraft({...operatingDraft(bound),plan:p.program_id,fact:plan.fact_id});}}>登记季内经营</button>}
   {editorStale&&<p role="alert">经营记录、计划版本或作物季状态已变化。为保留最新凭证，请取消本次编辑，核对后重新登记。</p>}
-  {allowWrite&&draft&&v&&<><OperatingRecordEditor value={draft} onChange={setDraft} plans={[{id:p.program_id,fact:plan.fact_id,name:p.name??"原计划"}]} bound={bound} disabled={busy||!!pending.current||editorStale} seasonOpen/>
+  {allowWrite&&draft&&v&&<><OperatingRecordEditor value={draft} onChange={setDraft} plans={[{id:p.program_id,fact:plan.fact_id,name:p.name??"原计划"}]} bound={bound} disabled={busy||!!pending.current||editorStale} seasonOpen lockedCosts={v.years.flatMap(y=>(y.costs??[]).filter(x=>!!x.allocation))}/>
    <button type="button" disabled={busy||!!pending.current||editorStale} onClick={()=>void save()}>保存季内经营</button>
    <button type="button" disabled={busy} onClick={()=>setDraft(null)}>取消编辑</button></>}
   <button type="button" disabled={busy} onClick={()=>void read().then(()=>setStatus(pending.current?"已重新读取，请先核对是否已有该凭证。":"已重新读取。"),e=>{setV(null);setDraft(null);setStatus(intakeError(e));})}>重新读取季内经营</button>
@@ -633,12 +633,125 @@ function FarmAnnualVoucherView({rows,year,transport}:{rows:{land:ManagedField;da
   return()=>{alive=false;window.clearInterval(timer);document.removeEventListener("visibilitychange",seen);};
  },[rows,year,transport]);
  return <section aria-label="农场年度经营凭证汇总"><h4>农场年度经营凭证汇总 · {year}</h4>
-  <p>按凭证发生年度及币种列登记小计，计划和估算不纳入。仅显示本次可读取范围，不是农场净利润。跨田季完全相同的金额明细列为待核疑点，不纳入小计；不同金额可能是分摊，仅按登记值汇总，不代表已核对原单总额。</p>
+  <p>按凭证发生年度及币种列登记小计，计划和估算不纳入。仅显示本次可读取范围，不是农场净利润。跨田季重复金额及分摊来源冲突列为待核疑点，不纳入小计。通过同一原单据的统一分摊确认，可分别计入已授权田块的份额；一般不同金额仍只按登记值汇总。</p>
   {status&&<p role="status">{status}</p>}{result&&<><p>核对 {result.covered} 个田块作物季；{result.empty} 个未见该年明细；{result.incomplete} 项未覆盖或部分可读；{result.conflicted} 个田季凭证明细存在冲突，未纳入。</p>
-   {!!result.suspectedDuplicates.length&&<section aria-label="跨田季凭证待核对"><p role="alert">{result.suspectedDuplicates.length} 组相同金额明细可能重复登记，也可能是等额分摊或同号异单。所有疑点暂不计入小计，请核对原件及分摊依据；原记录未改变。</p>
+   {!!result.suspectedDuplicates.length&&<section aria-label="跨田季凭证待核对"><p role="alert">{result.suspectedDuplicates.length} 组相同金额明细可能重复登记，也可能是等额分摊、同号异单或分摊来源冲突。所有疑点暂不计入小计，请核对原件及分摊依据；原记录未改变。</p>
     <ul>{result.suspectedDuplicates.map(({line,groupIndexes})=><li key={JSON.stringify(line)}>{line.kind==="COST"?"支出":"销售"} · {line.item} · {(line.amount_minor/100).toLocaleString("zh-CN",{minimumFractionDigits:2,maximumFractionDigits:2})} {line.currency} · {line.occurred_on} · {line.source_ref}/{line.line_ref}
      <ul>{groupIndexes.map(i=><li key={JSON.stringify([result.groups[i].field,result.groups[i].season])}>{result.groups[i].label}</li>)}</ul></li>)}</ul></section>}
    <OperatingYearSummary rows={result.totals.length?[{year,totals:result.totals,consumption:[],sales:[],harvest_in_year:false,semantics:"RECORDED_LINES_ONLY_NOT_NET_PROFIT"}]:[]}/></>}
+ </section>;
+}
+// A single original cost line, split only across explicitly selected open
+// plans. Preflight and reconciliation use existing per-plan authorized reads.
+// The only write is the atomic server transaction, never a loop of POSTs.
+type CostAllocationTarget={field_id:string;season_id:string;program_id:string;program_fact_id:string;label:string;start:string;end:string};
+type AllocationPin=Omit<CostAllocationTarget,"label"|"start"|"end"|"program_fact_id">;
+type AllocationPending={request_id:string;targets:AllocationPin[]};
+type CostAllocationPart=AllocationPin&{program_fact_id:string;expected_fact_id:string|null;amount_minor:number};
+type CostAllocationRequest={request_id:string;source_ref:string;line_ref:string;item:string;occurred_on:string;currency:string;total_minor:number;parts:CostAllocationPart[]};
+const ALLOCATION_PENDING_KEY="geox-manager-cost-allocation-pending-v1";
+const allocationChoiceKey=(t:AllocationPin)=>JSON.stringify([t.field_id,t.season_id,t.program_id]);
+const minor=(v:string)=>{if(!/^\d+(?:\.\d{1,2})?$/.test(v))return null;const [a,b=""]=v.split("."),n=Number(a)*100+Number(b.padEnd(2,"0"));return Number.isSafeInteger(n)&&n>0&&n<=1e12?n:null;};
+const allocationDay=(v:string)=>/^\d{4}-\d{2}-\d{2}$/.test(v)&&Number.isFinite(Date.parse(v))&&new Date(v).toISOString().slice(0,10)===v;
+function loadAllocationPending():AllocationPending|null{
+ try{const raw=sessionStorage.getItem(ALLOCATION_PENDING_KEY);if(!raw)return null;const x=JSON.parse(raw);return id(x?.request_id)&&Array.isArray(x.targets)&&x.targets.length>=2&&x.targets.length<=20&&x.targets.every((t:any)=>id(t?.field_id)&&id(t?.season_id)&&id(t?.program_id)&&Object.keys(t).length===3)&&new Set(x.targets.map((t:any)=>t.field_id)).size===x.targets.length?x:null;}catch{return null;}
+}
+function FarmCostAllocationView({rows,transport}:{rows:{land:ManagedField;data:Inputs|null;status:string}[];transport:ManagerTransport}){
+ const targets:CostAllocationTarget[]=rows.flatMap(({land,data})=>data?data.programs.flatMap(p=>{
+  const s=data.seasons.find(s=>s.season_id===p.payload.season_id);
+  return p.payload.field_id===land.field_id&&s&&["ACTIVE","PLANNED"].includes(s.status)&&s.start_date&&s.end_date?[{field_id:land.field_id,season_id:s.season_id,program_id:p.payload.program_id,program_fact_id:p.fact_id,label:land.name+" · "+(p.payload.name??cropName(s.crop))+" · "+s.start_date+" 至 "+s.end_date,start:s.start_date,end:s.end_date}]:[];
+ }):[]);
+ const [expanded,setExpanded]=React.useState(false),[header,setHeader]=React.useState({source_ref:"",line_ref:"",item:"",occurred_on:"",total:"",currency:"CNY"});
+ const [parts,setParts]=React.useState([{key:"",amount:""},{key:"",amount:""}]);
+ const [review,setReview]=React.useState<CostAllocationRequest|null>(null),[pending,setPending]=React.useState<AllocationPending|null>(loadAllocationPending),[busy,setBusy]=React.useState(false),[status,setStatus]=React.useState("");
+ const alive=React.useRef(true),locked=React.useRef(false);
+ React.useEffect(()=>{alive.current=true;return()=>{alive.current=false;};},[]);
+ const total=minor(header.total),sum=parts.reduce((n,p)=>n+(minor(p.amount)??0),0);
+ const validHeader=[header.source_ref,header.line_ref,header.item].every(s=>s.trim().length>0&&s.trim().length<=160&&!/[\x00-\x1f\x7f]/.test(s));
+ const chosen=parts.map(p=>({target:targets.find(t=>allocationChoiceKey(t)===p.key),amount:minor(p.amount)}));
+ const valid=validHeader&&allocationDay(header.occurred_on)&&header.occurred_on<=new Date().toISOString().slice(0,10)&&total!==null&&sum===total&&parts.length>=2&&chosen.every(p=>p.target&&p.amount!==null&&p.target.start<=header.occurred_on&&header.occurred_on<=p.target.end)&&new Set(chosen.map(p=>p.target?.field_id)).size===parts.length;
+ const directory=async(pins:readonly AllocationPin[])=>{
+  const {fields}=await managerApi(transport).lands();
+  if(!Array.isArray(fields)||pins.some(p=>!fields.some(f=>f.field_id===p.field_id)))throw Error("所选田块授权已变化，请重新核对。");
+ };
+ const readChecked=async(target:AllocationPin)=>readSeasonOperating(transport,target.field_id,target.program_id,target.season_id);
+ const checkCurrent=async(x:CostAllocationPart)=>{
+  const v=await readChecked(x);
+  if(v.program_fact_id!==x.program_fact_id||!["ACTIVE","PLANNED"].includes(v.season_status)||v.write_available===false||(v.current?.fact_id??null)!==x.expected_fact_id)throw Error("计划、经营版本或写入权限已变化，请取消预览重新核对。");
+  return v;
+ };
+ const reconcile=async(p:AllocationPending)=>{
+  await directory(p.targets);
+  const ids:string[]=[];
+  for(const target of p.targets){
+   const v=await readChecked(target);
+   const versions=v.versions.filter(x=>x.request_id===p.request_id);
+   if(versions.length!==1||!/^fop_cost_allocation_[a-f0-9]{64}$/.test(versions[0].allocation_id??""))throw Error("尚未核实全部分摊回执，不自动再次提交。");
+   ids.push(versions[0].allocation_id!);
+  }
+  if(new Set(ids).size!==1)throw Error("分摊回执的原单身份不一致，需重新核对。");
+  await directory(p.targets);
+ };
+ const clearPending=()=>{try{sessionStorage.removeItem(ALLOCATION_PENDING_KEY);}catch{}if(alive.current)setPending(null);};
+ const recover=async(p:AllocationPending)=>{
+  if(locked.current)return;locked.current=true;setBusy(true);
+  try{await reconcile(p);clearPending();if(alive.current){setReview(null);setParts([{key:"",amount:""},{key:"",amount:""}]);setStatus("已核对原凭证全部分摊回执，没有重发。");}}catch(e){if(alive.current)setStatus(e instanceof Error?e.message:"尚待核对原凭证。");}
+  finally{locked.current=false;if(alive.current)setBusy(false);}
+ };
+ React.useEffect(()=>{if(pending)void recover(pending);},[]);
+ const prepare=async()=>{
+  if(!valid||locked.current||pending)return;
+  locked.current=true;setBusy(true);setStatus("");
+  try{
+   const selected=chosen.map(x=>({target:x.target!,amount:x.amount!})),pins=selected.map(x=>x.target);
+   await directory(pins);const items:CostAllocationPart[]=[];
+   for(const {target,amount} of selected){
+    const v=await readChecked(target);
+    if(v.program_fact_id!==target.program_fact_id||v.write_available===false||!["ACTIVE","PLANNED"].includes(v.season_status))throw Error("计划或写入权限不符合，请重新选择。");
+    if((v.current?.records.lines??[]).some(l=>l.kind==="COST"&&l.source_ref===header.source_ref.trim()&&l.line_ref===header.line_ref.trim()))throw Error("所选计划已登记相同原凭证行，请核对旧记录，不重复分摊。");
+    items.push({field_id:target.field_id,season_id:target.season_id,program_id:target.program_id,program_fact_id:target.program_fact_id,expected_fact_id:v.current?.fact_id??null,amount_minor:amount});
+   }
+   await directory(items);if(alive.current&&document.visibilityState!=="hidden")setReview({request_id:crypto.randomUUID(),source_ref:header.source_ref.trim(),line_ref:header.line_ref.trim(),item:header.item.trim(),occurred_on:header.occurred_on,currency:header.currency,total_minor:total!,parts:items});
+  }catch(e){if(alive.current)setStatus(e instanceof ManagerApiError?intakeError(e):e instanceof Error?e.message:"暂不可预览。");}
+  finally{locked.current=false;if(alive.current)setBusy(false);}
+ };
+ const confirm=async()=>{
+  if(!review||pending||locked.current)return;
+  locked.current=true;setBusy(true);setStatus("");let sent=false,ack=false;
+  const pins=review.parts.map(({field_id,season_id,program_id})=>({field_id,season_id,program_id}));
+  const p={request_id:review.request_id,targets:pins};
+  try{
+   await directory(pins);for(const item of review.parts)await checkCurrent(item);await directory(pins);
+   if(!alive.current||document.visibilityState==="hidden")return;
+   // If a receipt is lost, a reload can reconcile all scoped request IDs.
+   // Do not persist any voucher header, descriptions, identities or amounts.
+   try{sessionStorage.setItem(ALLOCATION_PENDING_KEY,JSON.stringify(p));}catch{throw Error("浏览器无法保留回执核对状态，本次暂不提交。");}
+   setPending(p);sent=true;
+   const anchor=review.parts[0],path="/api/v1/manager/fields/"+part(anchor.field_id)+"/programs/"+part(anchor.program_id)+"/operating-allocations";
+   const r=await readIntakeRequest<{allocation_id:string;parts:(AllocationPin&{fact_id:string})[]}>(transport,"POST",path,review);ack=true;
+   if(!/^fop_cost_allocation_[a-f0-9]{64}$/.test(r.allocation_id)||!Array.isArray(r.parts)||r.parts.length!==pins.length||pins.some(t=>!r.parts.some(s=>allocationChoiceKey(s)===allocationChoiceKey(t)&&id(s.fact_id))))throw Error("分摊提交回执不完整，请只读回核对。");
+   await reconcile(p);clearPending();if(alive.current){setReview(null);setStatus("原凭证已统一分摊，全部田块回执已核对。");setHeader({source_ref:"",line_ref:"",item:"",occurred_on:"",total:"",currency:"CNY"});setParts([{key:"",amount:""},{key:"",amount:""}]);}
+  }catch(e){
+   const rejected=sent&&!ack&&e instanceof ManagerApiError&&[400,401,403,404,409].includes(e.status)&&!e.unknownWrite;
+   if(rejected)clearPending();
+   if(alive.current)setStatus(rejected?"本次分摊未获准，请返回核对版本和授权。":sent?"未能确认全部回执，请重新读取，不主动重复提交。":e instanceof ManagerApiError?intakeError(e):e instanceof Error?e.message:"暂不可提交。");
+  }finally{locked.current=false;if(alive.current)setBusy(false);}
+ };
+ const set=(k:keyof typeof header,v:string)=>setHeader(h=>({...h,[k]:v}));
+ if(new Set(targets.map(t=>t.field_id)).size<2&&!pending&&!expanded)return null;
+ return <section aria-label="跨田原凭证费用分摊" className="r2DevicePanel"><h4>一张凭证 · 跨田费用分摊</h4><p>只登记已经发生的支出；同一原始凭证行和原金额仅填一次。每一份额绑定独立获准的作物季计划，统一确认后全部写入或全部拒绝。不扣库存，不派发工作。</p>
+ {status&&<p role="status">{status}</p>}{pending?<><p role="alert">上次分摊待核对；未确认全部回执前不重复提交。</p><button type="button" className="customerButton" disabled={busy} onClick={()=>void recover(pending)}>重新读取全部分摊回执</button></>:!expanded?<button className="customerButton" type="button" onClick={()=>setExpanded(true)}>登记跨田分摊费用</button>:<>
+ <fieldset disabled={busy||!!review}><legend>原凭证</legend><div className="r2FormGrid">
+ <label>原凭证编号（含来源）<input aria-label="原凭证编号" maxLength={160} value={header.source_ref} onChange={e=>set("source_ref",e.target.value)}/></label>
+ <label>原凭证行号<input aria-label="原凭证行号" maxLength={160} value={header.line_ref} onChange={e=>set("line_ref",e.target.value)}/></label>
+ <label>业务日期<input aria-label="分摊业务日期" type="date" value={header.occurred_on} onChange={e=>set("occurred_on",e.target.value)}/></label>
+ <label>项目或费用<input aria-label="分摊项目" maxLength={160} value={header.item} onChange={e=>set("item",e.target.value)}/></label>
+ <label>原行总金额<input aria-label="原行总金额" inputMode="decimal" value={header.total} onChange={e=>set("total",e.target.value)}/></label>
+ <label>币种<select aria-label="分摊币种" value={header.currency} onChange={e=>set("currency",e.target.value)}>{["CNY","USD","EUR","GBP"].map(c=><option key={c}>{c}</option>)}</select></label>
+ </div><h4>实际归属</h4>{parts.map((x,i)=><div key={i} className="r2FormGrid"><label>田块及原计划 {i+1}<select aria-label={"分摊计划 "+(i+1)} value={x.key} onChange={e=>setParts(v=>v.map((p,j)=>i===j?{...p,key:e.target.value}:p))}><option value="">选择授权计划</option>{targets.filter(t=>!header.occurred_on||t.start<=header.occurred_on&&header.occurred_on<=t.end).map(t=><option key={allocationChoiceKey(t)} value={allocationChoiceKey(t)}>{t.label}</option>)}</select></label><label>分摊金额 {i+1}<input aria-label={"分摊金额 "+(i+1)} inputMode="decimal" value={x.amount} onChange={e=>setParts(v=>v.map((p,j)=>i===j?{...p,amount:e.target.value}:p))}/></label>{parts.length>2&&<button type="button" className="customerButton" onClick={()=>setParts(v=>v.filter((_,j)=>j!==i))}>移除第 {i+1} 份</button>}</div>)}
+ <button type="button" className="customerButton" disabled={parts.length>=Math.min(20,new Set(targets.map(t=>t.field_id)).size)} onClick={()=>setParts(v=>[...v,{key:"",amount:""}])}>增加田块份额</button>
+ <p role="status">已分摊 {(sum/100).toFixed(2)} {header.currency}；{total===null?"原总额待填写":sum===total?"金额合计一致":"合计与原金额不一致"}。</p></fieldset>
+ {!review?<><button type="button" className="customerButton gxPrimaryAction" disabled={!valid||busy} onClick={()=>void prepare()}>核对原凭证及分摊</button><button type="button" className="customerButton" disabled={busy} onClick={()=>setExpanded(false)}>关闭</button></>:<div className="r2Notice"><h4>确认一次分摊</h4><p>{review.source_ref} / {review.line_ref} · {review.occurred_on} · {review.item} · {(review.total_minor/100).toFixed(2)} {review.currency}</p><ul>{review.parts.map(p=><li key={allocationChoiceKey(p)}>{targets.find(t=>allocationChoiceKey(t)===allocationChoiceKey(p))?.label??"当前计划需重新核对"} · {(p.amount_minor/100).toFixed(2)} {review.currency}</li>)}</ul><p>服务端将逐田重验权限与原计划版本。已确认分摊的份额不可从单田孤立修改。</p><button type="button" className="customerButton gxPrimaryAction" disabled={busy} onClick={()=>void confirm()}>统一确认分摊</button><button type="button" className="customerButton" disabled={busy} onClick={()=>setReview(null)}>返回核对</button></div>}</>}
  </section>;
 }
 function FarmPlanReadView({lands,transport,mode,onOpen}:{lands:ManagedField[];transport:ManagerTransport;mode:"annual"|"resources"|"summary";onOpen:(field:string,program:string,work?:boolean,focus?:FieldEntry["focus"],measureFact?:string)=>void}){
@@ -697,7 +810,7 @@ function FarmPlanReadView({lands,transport,mode,onOpen}:{lands:ManagedField[];tr
  return <section aria-label={mode==="annual"?"授权田块年度计划清单":"已保存资源声明清单"}>
   <h3>{mode==="annual"?"已保存的年度生产计划":"预算与用水计划"}</h3><details><summary>统计范围与限制</summary><p>按当前授权逐田块读取，最多20块；只列实际记录，不汇总不同商品、币种或重叠作物季。{mode==="resources"?"预算与用水目标是经理声明，不是库存、可用水量或执行授权。":""}</p></details>
   {mode==="annual"&&<label>计划年度<input aria-label="计划年度" type="number" min="1900" max="9999" value={year} onChange={e=>setYear(e.target.value)}/></label>}
-  {mode==="annual"&&rows&&<FarmAnnualVoucherView rows={rows} year={year} transport={transport}/>}
+  {mode==="annual"&&rows&&<><FarmCostAllocationView rows={rows} transport={transport}/><FarmAnnualVoucherView rows={rows} year={year} transport={transport}/></>}
   {refreshButton}{scopeStatus&&<p role="status">{scopeStatus}</p>}
   {lands.length>20&&<p>仅显示前20块，另外 {lands.length-20} 块未在此批读取；可单独选择田块。</p>}
   {!rows&&!busy&&<p>尚未读取本次清单。</p>}
@@ -796,18 +909,26 @@ function farmResourceMergeCorrection(original:FarmResourceRow,baseline:FarmResou
  for(const k of Object.keys(proposed))if(sourceJson(proposed[k])!==sourceJson(baseline[k]))row[k]=proposed[k];
  return row;
 }
-function FarmResourceRegister({field,transport,dirty,locked}:{field:string;transport:ManagerTransport;dirty?:React.MutableRefObject<boolean>;locked?:React.MutableRefObject<boolean>}){
+function FarmResourceRegister({field,transport,landChoices=[],dirty,locked}:{field:string;transport:ManagerTransport;landChoices?:ManagedField[];dirty?:React.MutableRefObject<boolean>;locked?:React.MutableRefObject<boolean>}){
  const path="/api/v1/manager/fields/"+part(field)+"/shared-resources",key="geox-manager-shared-resource-pending:"+field;
  const [view,setView]=React.useState<FarmResourceRead|null>(null),[status,setStatus]=React.useState("正在读取资源档案"),[editing,setEditing]=React.useState(false),[busy,setBusy]=React.useState(false);
  const [kind,setKind]=React.useState<FarmResourceRow["kind"]>("PERSONNEL"),[name,setName]=React.useState(""),[source,setSource]=React.useState(""),[date,setDate]=React.useState(""),[detail,setDetail]=React.useState(""),[quantity,setQuantity]=React.useState(""),[unit,setUnit]=React.useState("kg");
  const [draft,setDraft]=React.useState<Record<string,string>>({}),[editBase,setEditBase]=React.useState<{fact_id:string|null;row:FarmResourceRow|null;baseline:FarmResourceRow|null}|null>(null),[reason,setReason]=React.useState("");
  React.useLayoutEffect(()=>{if(dirty)dirty.current=editing;if(locked)locked.current=busy;return()=>{if(dirty)dirty.current=false;if(locked)locked.current=false;};},[dirty,locked,editing,busy]);
+ const [fieldRefs,setFieldRefs]=React.useState<string[]>([field]),[shareChoices,setShareChoices]=React.useState<ManagedField[]>([]),[checkingShare,setCheckingShare]=React.useState(false);
+ const scopeRun=React.useRef(0);
+ const checkShareScope=async()=>{const n=++scopeRun.current;setCheckingShare(true);setShareChoices([]);
+  const candidates=landChoices.filter(f=>f.field_id!==field).slice(0,20);
+  try{const verified=await Promise.all(candidates.map(async f=>{try{const v=await readIntakeRequest<FarmResourceRead>(transport,"GET","/api/v1/manager/fields/"+part(f.field_id)+"/shared-resources");return v.anchor_field_id===f.field_id&&v.semantics==="DECLARED_SHARED_RESOURCE_INPUTS_ONLY"&&v.action_authority===false?f:null;}catch{return null;}}));
+   if(alive.current&&scopeRun.current===n&&document.visibilityState!=="hidden"){setShareChoices(verified.filter((f):f is ManagedField=>f!==null));setStatus("已核对当前可读取的共享田块，请主动选择适用范围。");}
+  }finally{if(alive.current&&scopeRun.current===n)setCheckingShare(false);}
+ };
  const staleEdit=!!editBase&&(view?.current?.fact_id??null)!==editBase.fact_id;
- const closeEdit=()=>{setEditing(false);setEditBase(null);setReason("");};
+ const closeEdit=()=>{++scopeRun.current;setCheckingShare(false);setShareChoices([]);setEditing(false);setEditBase(null);setReason("");};
  const openEdit=(row:FarmResourceRow|null)=>{if(!view||busy||pending)return;try{
   if(row){const f=farmResourceFormFromRow(row);const baseline=farmResourceFormRow(f,field,row.resource_id,row);setKind(f.kind);setName(f.name);setSource(f.source);setDate(f.date);setDetail(f.detail);setQuantity(f.quantity);setUnit(f.unit);setDraft(f.draft);setEditBase({fact_id:view.current?.fact_id??null,row,baseline});}
   else{setName("");setDetail("");setQuantity("");setSource("");setDate("");setUnit("kg");setDraft({});setEditBase({fact_id:view.current?.fact_id??null,row:null,baseline:null});}
-  setReason("");setEditing(true);
+  setFieldRefs(row?[...row.field_refs]:[field]);setShareChoices([]);setReason("");setEditing(true);
  }catch(e){setStatus(intakeError(e));}};
  const option=(key:string,value:string)=>setDraft(d=>key==="product_kind"?{...d,product_kind:value,balance_file:"",confirm_balance:"",remove_balance:"",fert_file:"",confirm_fert:"",remove_fert:"",package_quantity:"",package_unit:"",count_basis:"",crop_code:"",variety_name:"",n:"",p2o5:"",k2o:""}:{...d,[key]:value});
  const adoptStockExport=(raw:string,seed:boolean)=>{
@@ -842,6 +963,8 @@ function FarmResourceRegister({field,transport,dirty,locked}:{field:string;trans
    if(fresh.versions.length>=20||!prior&&old.length>=20)throw Error("当前资源档案已达到既有容量限制。");
    if(prior&&!old.some(r=>r.resource_id===prior.resource_id&&sourceJson(r)===sourceJson(prior)))throw Error("原资源版本不一致，请重新核对。");
    const resource_id=prior?.resource_id??crypto.randomUUID(),proposed=farmResourceFormRow({kind,name,source,date,detail,quantity,unit,draft},field,resource_id,prior);
+   if(!fieldRefs.length||fieldRefs.length>8||fieldRefs.some(f=>f!==field&&!prior?.field_refs.includes(f)&&!shareChoices.some(c=>c.field_id===f)))throw Error("请核对资源适用田块。");
+   proposed.field_refs=[...fieldRefs];
    const row=prior&&editBase.baseline?farmResourceMergeCorrection(prior,editBase.baseline,proposed):proposed;
    if(kind==="STOCK"&&draft.product_kind==="SEED"&&draft.balance_file){
     if(draft.confirm_balance!=="yes")throw Error("请核对并确认库存快照后再保存。");
@@ -863,12 +986,13 @@ function FarmResourceRegister({field,transport,dirty,locked}:{field:string;trans
  };
  return <section aria-label="人员设备库存供水档案" className="r2DevicePanel"><h3>人员、设备、库存与供水</h3><p role="status">{status}</p><p>当前田块登记范围；不要求先建立生产季。资源声明不等于实际可用、预约或消耗。</p>
  <button type="button" className="customerButton" disabled={busy} onClick={()=>void read()}>刷新资源档案</button>
- {view&&<>{view.current&&<p>资源档案版本 {view.versions.length}；更正保留同一资源及既往版本。</p>}{view.versions.length>1&&<details><summary>资源版本记录</summary>{view.versions.map((v,i)=><p key={v.fact_id}>版本 {i+1} · {v.occurred_at??"时间未知"} · {v.correction_reason??"首次登记"}</p>)}</details>}{(view.current?.intent.resources??[]).map(r=>{const projection=view.implementation_inputs?.resources.find(v=>v.resource_id===r.resource_id);const snapshot=projection?.seed_evidence??projection?.fertilizer_evidence;return <article className="r2WorkSummary" key={r.resource_id}><h4>{r.name}</h4><p>{farmResourceNames[r.kind]}{r.kind==="STOCK"?" · "+(r.product_label??"")+" · "+valueText(r.quantity,r.unit?" "+r.unit:""):r.kind==="WATER"?" · "+valueText(r.flow_m3_per_h," m³/h"):""}</p>{projection?.declared_quantity&&<p>声明换算量：{projection.declared_quantity.quantity} {projection.declared_quantity.unit}</p>}<p>实际可用量：{projection?.actual_available_quantity?projection.actual_available_quantity.quantity+(projection.actual_available_quantity.unit==="kg"?" kg":" 粒")+"（经理确认的库存快照）":"未知"}。声明来源：{r.source_ref} · {r.source_date}</p>{snapshot&&<p>库存快照：{snapshot.source_ref} · {snapshot.version}（{snapshot.as_of} 至 {snapshot.valid_until}）；快照预留 {valueText(projection?.reserved_quantity?.quantity,projection?.reserved_quantity?.unit==="seed"?" 粒":" kg")}、已消耗 {valueText(projection?.actual_consumed_quantity?.quantity,projection?.actual_consumed_quantity?.unit==="seed"?" 粒":" kg")}。{!projection?.actual_available_quantity?"当前可用量待重新核对。":""}这些是库存系统记录，不代表本田实际作业用量或再次扣减。</p>}<button type="button" className="customerButton" disabled={busy||!!pending||editing} onClick={()=>openEdit(r)}>更正资源</button></article>;})}
+ {view&&<>{view.current&&<p>资源档案版本 {view.versions.length}；更正保留同一资源及既往版本。</p>}{view.versions.length>1&&<details><summary>资源版本记录</summary>{view.versions.map((v,i)=><p key={v.fact_id}>版本 {i+1} · {v.occurred_at??"时间未知"} · {v.correction_reason??"首次登记"}</p>)}</details>}{(view.current?.intent.resources??[]).map(r=>{const projection=view.implementation_inputs?.resources.find(v=>v.resource_id===r.resource_id);const snapshot=projection?.seed_evidence??projection?.fertilizer_evidence;return <article className="r2WorkSummary" key={r.resource_id}><h4>{r.name}</h4><p>适用范围：{r.field_refs.length} 个田块（共享声明，非分配）</p><p>{farmResourceNames[r.kind]}{r.kind==="STOCK"?" · "+(r.product_label??"")+" · "+valueText(r.quantity,r.unit?" "+r.unit:""):r.kind==="WATER"?" · "+valueText(r.flow_m3_per_h," m³/h"):""}</p>{projection?.declared_quantity&&<p>声明换算量：{projection.declared_quantity.quantity} {projection.declared_quantity.unit}</p>}<p>实际可用量：{projection?.actual_available_quantity?projection.actual_available_quantity.quantity+(projection.actual_available_quantity.unit==="kg"?" kg":" 粒")+"（经理确认的库存快照）":"未知"}。声明来源：{r.source_ref} · {r.source_date}</p>{snapshot&&<p>库存快照：{snapshot.source_ref} · {snapshot.version}（{snapshot.as_of} 至 {snapshot.valid_until}）；快照预留 {valueText(projection?.reserved_quantity?.quantity,projection?.reserved_quantity?.unit==="seed"?" 粒":" kg")}、已消耗 {valueText(projection?.actual_consumed_quantity?.quantity,projection?.actual_consumed_quantity?.unit==="seed"?" 粒":" kg")}。{!projection?.actual_available_quantity?"当前可用量待重新核对。":""}这些是库存系统记录，不代表本田实际作业用量或再次扣减。</p>}<button type="button" className="customerButton" disabled={busy||!!pending||editing} onClick={()=>openEdit(r)}>更正资源</button></article>;})}
  {!editing?<button type="button" className="customerButton" disabled={busy||!!pending} onClick={()=>openEdit(null)}>登记资源</button>:<section aria-label={editBase?.row?"更正资源声明":"新增资源声明"}>{staleEdit&&<p role="status">资源版本已变化，请取消编辑并重新核对当前登记。</p>}<label>资源类型<select aria-label="资源类型" value={kind} disabled={busy||!!editBase?.row} onChange={e=>{setKind(e.target.value as FarmResourceRow["kind"]);setDetail("");setQuantity("");setDraft({});}}>{Object.entries(farmResourceNames).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></label>
  <label>资源名称<input aria-label="资源名称" value={name} maxLength={300} disabled={busy} onChange={e=>setName(e.target.value)}/></label>
  {kind!=="PERSONNEL"&&<label>{kind==="STOCK"?"商品名称":kind==="EQUIPMENT"?"设备类型":"供水来源"}<input aria-label="资源具体说明" value={detail} maxLength={300} disabled={busy} onChange={e=>setDetail(e.target.value)}/></label>}
  {(kind==="STOCK"||kind==="WATER")&&<label>{kind==="STOCK"?"声明库存数量（未知可留空）":"声明流量 m³/h（未知可留空）"}<input aria-label="声明资源数量" type="number" min="0" max="1000000000" step="any" value={quantity} disabled={busy} onChange={e=>setQuantity(e.target.value)}/></label>}
  {kind==="STOCK"&&<>{fieldInput("counted_on","实际盘点日期（默认资料日期）","date")}<label>库存单位<select aria-label="库存单位" value={unit} disabled={busy} onChange={e=>{setUnit(e.target.value);setDraft(d=>({...d,package_quantity:"",package_unit:"",count_basis:""}));}}>{["kg","L","t","m3","count","bag"].map(u=><option key={u}>{u}</option>)}</select></label></>}
+ <fieldset disabled={busy||checkingShare}><legend>资源适用田块</legend><p>一次登记，按所选田块引用同一资源。不表示每块田独占库存、已分配或已预约。</p>{fieldRefs.includes(field)&&<p>当前登记田块（已选）</p>}{fieldRefs.filter(f=>f!==field&&!shareChoices.some(c=>c.field_id===f)).length>0&&<p>已保留原登记的其他适用田块；核对共享范围后可调整。</p>}{landChoices.some(f=>f.field_id!==field)&&<button type="button" className="customerButton" onClick={()=>void checkShareScope()}>核对可共享田块</button>}{shareChoices.map(f=><label key={f.field_id}><input type="checkbox" aria-label={"共享至 "+f.name} checked={fieldRefs.includes(f.field_id)} disabled={!fieldRefs.includes(f.field_id)&&fieldRefs.length>=8} onChange={e=>setFieldRefs(old=>e.target.checked?[...old,f.field_id]:old.filter(x=>x!==f.field_id))}/>{f.name}</label>)}</fieldset>
  <p>以下生产条件按实际资料填写，可留空；生产计划不要求先完成资源登记。</p>
  {kind==="PERSONNEL"&&<>{fieldSelect("personnel_kind","人员类别",[["UNKNOWN","未知"],["EMPLOYEE","雇员"],["CONTRACTOR","承包人员"],["OTHER","其他"]],"UNKNOWN")}{fieldInput("skills","技能（逗号分隔）")}</>}
  {kind==="EQUIPMENT"&&<>{fieldSelect("condition","设备声明状态",[["UNKNOWN","未知"],["READY","就绪"],["MAINTENANCE","维护"],["UNAVAILABLE","不可用"]],"UNKNOWN")}{fieldInput("capacity","设备能力数量","number")}{fieldInput("capacity_unit","设备能力单位（如 ha/h）")}</>}
@@ -920,7 +1044,7 @@ function FarmResourceRegister({field,transport,dirty,locked}:{field:string;trans
  {Array.from({length:Number(draft.commitment_rows??1)},(_,i)=><div key={"c"+i}>{fieldInput(farmTimeKey("commitment_start",i),"已有承诺开始时间"+(i?" "+(i+1):""),"datetime-local")}{fieldInput(farmTimeKey("commitment_end",i),"已有承诺结束时间"+(i?" "+(i+1):""),"datetime-local")}{fieldSelect(farmTimeKey("commitment_kind",i),"已有承诺类别"+(i?" "+(i+1):""),[["WORK","工作"],["MAINTENANCE","维护"],["SHARED_USE","共享使用"]],"WORK")}{fieldInput(farmTimeKey("commitment_source",i),"已有承诺资料来源"+(i?" "+(i+1):""))}<button type="button" className="customerButton" disabled={busy} onClick={()=>setDraft(d=>({...d,[farmTimeKey("commitment_start",i)]:"",[farmTimeKey("commitment_end",i)]:"",[farmTimeKey("commitment_source",i)]:""}))}>清除该承诺时段</button></div>)}
  <button type="button" className="customerButton" disabled={busy||Number(draft.commitment_rows??1)>=24} onClick={()=>option("commitment_rows",String(Number(draft.commitment_rows??1)+1))}>增加承诺时段</button></fieldset>}
  <label>资料来源<input aria-label="资源资料来源" maxLength={300} value={source} disabled={busy} onChange={e=>setSource(e.target.value)}/></label><label>资料或盘点日期<input aria-label="资源资料日期" type="date" value={date} disabled={busy} onChange={e=>setDate(e.target.value)}/></label>
- <p>保存前核对当前记录；服务端独立校验登记权限。未知数量不填写，不自动建立人员执行身份或设备连接。</p>{editBase?.row&&<><label>本次资源更正原因<input aria-label="本次资源更正原因" maxLength={300} value={reason} disabled={busy} onChange={e=>setReason(e.target.value)}/></label><p>保存后，引用此档案的同一生产计划将重新读取并比较资源；不覆盖原工作或自动批准执行。</p></>}<button type="button" className="customerButton" disabled={busy||!!pending||staleEdit||!editBase||!name.trim()||!source.trim()||!date||kind==="STOCK"&&!detail.trim()||!!editBase?.row&&!reason.trim()} onClick={()=>void save()}>确认保存资源</button><button type="button" className="customerButton" disabled={busy||!!pending} onClick={closeEdit}>取消登记</button></section>}</>}
+ <p>保存前核对当前记录；服务端独立校验登记权限。未知数量不填写，不自动建立人员执行身份或设备连接。</p>{editBase?.row&&<><label>本次资源更正原因<input aria-label="本次资源更正原因" maxLength={300} value={reason} disabled={busy} onChange={e=>setReason(e.target.value)}/></label><p>保存后，引用此档案的同一生产计划将重新读取并比较资源；不覆盖原工作或自动批准执行。</p></>}<button type="button" className="customerButton" disabled={busy||checkingShare||!fieldRefs.length||!!pending||staleEdit||!editBase||!name.trim()||!source.trim()||!date||kind==="STOCK"&&!detail.trim()||!!editBase?.row&&!reason.trim()} onClick={()=>void save()}>确认保存资源</button><button type="button" className="customerButton" disabled={busy||!!pending} onClick={closeEdit}>取消登记</button></section>}</>}
  </section>;
 }
 
@@ -1313,7 +1437,7 @@ function LandSelection({transport}:{transport:ManagerTransport}){
    <button type="button" className="customerButton gxPrimaryAction" onClick={()=>enter(firstFieldReady,{panel:"land"})}>打开首块田边界</button>
   </section>}
  {farmView==="fields"&&<section><details><summary>田块管理说明</summary><p>已授权田块可查看地图及登记边界；有独立更新权限时可绘制或导入边界文件。首次登记须管理员预留，登记后独立核验访问权限，不重复登记已存在田块。</p></details></section>}
- {farmView==="resources"&&<section aria-label="农场资源资产"><h2>田块资源</h2>{field&&lands?.some(f=>f.field_id===field)&&<><FarmResourceRegister key={"shared:"+field} field={field} transport={transport}/><FieldDeviceReadView key={field} field={field} transport={transport}/></>}<section className="r2Connections" aria-label="连接与数据来源"><h3>连接与数据来源</h3>{field&&<SatelliteConnection key={field} field={field} transport={transport} onOpen={()=>{enter(field,{panel:"overview"});requestAnimationFrame(()=>document.getElementById("field-monitor")?.scrollIntoView({block:"start"}));}}/>}<section aria-label="John Deere 数据连接"><strong>John Deere Operations Center</strong><p>未连接 · 最近成功时间未知</p><details><summary>连接说明</summary><p>历史 Sandbox 样本转换已纳入测试候选；未建立当前客户在线连接、田块绑定或事实写入。历史样本不属于所选田块。</p><p>实际连接需取得客户合法 OAuth 及读取范围、外部田块与现有授权田块的精确绑定，以及当前数据使用和展示权限。当前未开放在线连接操作或历史样本客户读面。</p></details></section><button type="button" className="customerButton" disabled={!field} onClick={()=>enter(field,{panel:"data"})}>打开所选田块的资料来源</button>{!field&&<p>请先选择田块。</p>}</section><details><summary>资源范围说明</summary><p>按已授权田块维护资源声明及查看现有计划中的水量约束和预算。农场统一资源归属尚未建立；设备绑定及声明分开。</p></details><details><summary>其他资源与接入情况</summary><div className="r2FormGrid">{[["水源及灌溉","声明档案见上方；实际可用水量未知"],["农机","当前绑定设备档案见上方；实际可用时间未知"],["人员与承包商","人员声明见上方；实际可用时间未知"],["种子、肥料、农药","库存声明见上方；批次与实际可用日期待核对"],["预算及用水约束","已有生产计划可读取和编辑声明"]].map(([name,state])=><div className="r2WorkSummary" key={name}><strong>{name}</strong><p>{state}</p></div>)}</div></details></section>}
+ {farmView==="resources"&&<section aria-label="农场资源资产"><h2>田块资源</h2>{field&&lands?.some(f=>f.field_id===field)&&<><FarmResourceRegister key={"shared:"+field} field={field} transport={transport} landChoices={lands}/><FieldDeviceReadView key={field} field={field} transport={transport}/></>}<section className="r2Connections" aria-label="连接与数据来源"><h3>连接与数据来源</h3>{field&&<SatelliteConnection key={field} field={field} transport={transport} onOpen={()=>{enter(field,{panel:"overview"});requestAnimationFrame(()=>document.getElementById("field-monitor")?.scrollIntoView({block:"start"}));}}/>}<section aria-label="John Deere 数据连接"><strong>John Deere Operations Center</strong><p>未连接 · 最近成功时间未知</p><details><summary>连接说明</summary><p>历史 Sandbox 样本转换已纳入测试候选；未建立当前客户在线连接、田块绑定或事实写入。历史样本不属于所选田块。</p><p>实际连接需取得客户合法 OAuth 及读取范围、外部田块与现有授权田块的精确绑定，以及当前数据使用和展示权限。当前未开放在线连接操作或历史样本客户读面。</p></details></section><button type="button" className="customerButton" disabled={!field} onClick={()=>enter(field,{panel:"data"})}>打开所选田块的资料来源</button>{!field&&<p>请先选择田块。</p>}</section><details><summary>资源范围说明</summary><p>按已授权田块维护资源声明及查看现有计划中的水量约束和预算。农场统一资源归属尚未建立；设备绑定及声明分开。</p></details><details><summary>其他资源与接入情况</summary><div className="r2FormGrid">{[["水源及灌溉","声明档案见上方；实际可用水量未知"],["农机","当前绑定设备档案见上方；实际可用时间未知"],["人员与承包商","人员声明见上方；实际可用时间未知"],["种子、肥料、农药","库存声明见上方；批次与实际可用日期待核对"],["预算及用水约束","已有生产计划可读取和编辑声明"]].map(([name,state])=><div className="r2WorkSummary" key={name}><strong>{name}</strong><p>{state}</p></div>)}</div></details></section>}
  {farmView==="annual"&&<section aria-label="年度生产计划"><h2>年度生产与经营</h2><p>按年度查看各田块已保存的作物季、计划及实际经营记录。未登记的金额不计为零。</p></section>}
  {(farmView==="annual"||farmView==="resources"&&field)&&lands&&<FarmPlanReadView key={farmView+":"+field+":"+lands.map(l=>l.field_id).join(",")} lands={farmView==="resources"?lands.filter(l=>l.field_id===field):lands} transport={transport} mode={farmView} onOpen={(field,program,_work,focus)=>enter(field,{panel:farmView==="resources"?"resources":"plan",program,...(farmView==="annual"&&focus==="operating"?{focus}:{})})}/>}
  </section>}
@@ -3158,7 +3282,7 @@ function Workbench({transport,land,landChoices,entry,onLandRead,navigationGuard,
    <section aria-label="待补生产资料"><h3>下一步需要核对的资料</h3><p>边界：{contextRead.boundary}；土检报告：{contextRead.docs}；历史农业问题：{contextRead.reviews}；外部参考：{contextRead.reference==="已读取"&&!recorded?"当前有效参考暂不可读取":contextRead.reference}。</p>{boundary&&!boundary.geometry&&<p>土地边界：待登记或核对田块范围。</p>}{docs!==null&&!eligible?.length&&<p>土壤检测：待补资料，取得并确认原始报告，保留采样位置、日期、深度、指标、单位和方法。</p>}<p>品种：{current?.payload.variety_code?`已记录代码 ${current.payload.variety_code}（经理声明）；仍需核对正式名称、供应商/版本、种子标签原件、用途与熟期体系。`:"尚未记录品种代码；需核对种子正式名称、供应商/版本、用途、熟期体系及当地试验依据。"}</p><p>前茬人工补录、历年实收、种子标签、设备点位及土壤水力资料的客户录入尚待接入。</p><p>以上是资料核对事项，不是已执行工作或科学诊断。</p></section>
  </ProductSectionCard>
 <ProductSectionCard title="种子品种资料"><section aria-label="种子品种资料"><p>当前计划品种代码（经理声明）：{current?.payload.variety_code??"未录入"}</p><p>请取得供应商种子标签原件、正式名称、批次、用途及熟期体系；与当前计划的品种代码核对。种子标签原件可通过本页生产资料入口按季保存；当地熟期评价尚未接入，不要将种子标签上传为土检CSV。品种代码不代表身份验证、适宜性结论或播种窗口。</p>{current&&<button type="button" className="customerButton" disabled={busy||unknown||current.payload.status!=="DRAFT"} onClick={()=>{setEditing(true);setPanel("plan");}}>录入或修改品种代码</button>}</section></ProductSectionCard><ProductSectionCard title="土壤报告"><p>已有土检CSV可独立导入。新增支持原报告明确的矿质氮、P-AL、P-CaCl2、K-CaCl2规范单位与检测方法；保留原件、采样深度及确认版本。不把浓度自动换算库存量，不代表全田适用性。</p><section aria-label="生产计划报告引用"><h3>当前生产计划的报告引用</h3>{!current?<p>尚未选择生产计划；报告可独立登记和确认。</p>:basisState!=="saved"||!basis?<p>当前计划依据尚未核对。</p>:!basis.basis.manager_soil_report?<p>当前计划尚未关联确认报告；确认报告不自动改写计划。</p>:docs===null?<p>报告引用的当前有效性尚未核对。</p>:<><p>已保存依据引用：{docs.find(d=>reportKey(d)===reportKey(basis.basis.manager_soil_report!))?.original_name??"报告记录"} · 版本 {basis.basis.manager_soil_report.revision}</p><p>{reportOptions.some(d=>reportKey(d)===reportKey(basis.basis.manager_soil_report!))?"引用仍对应当前有效报告":"引用为历史或当前不可用报告；需核对后继依据"}</p></>}{current&&<button type="button" className="customerButton" disabled={busy||unknown} onClick={()=>setPanel("work")}>打开报告关联与计划修订</button>}</section><ManagerWorkspaceV1 key={field+"-soil"} sessionKey={field+"-soil"} language="zh" transport={transport} cropSelectionField={field} soilOnly soilDraft={soilDraft} onReviewChanged={()=>void refreshOverview()}/></ProductSectionCard>{!current&&<button className="customerButton" type="button" onClick={()=>setPanel("overview")}>返回生产计划</button>}</>}
- {panel==="resources"&&<><ProductSectionCard title="Asset Line · 生产资源"><p>先形成科学需求，再比较实际可用资源。未登记或未授权不代表零，不阻止建立生产计划草案。</p><FarmResourceRegister key={"field-resources:"+field} field={field} transport={transport} dirty={resourceDraft} locked={resourceLock}/>{!current&&<FieldDeviceReadView key={"field-devices:"+field} field={field} transport={transport}/>}</ProductSectionCard><ProductSectionCard title="资源约束">{seasonInputSummary}<section aria-label="资源约束"><p>实际可用水量、水权、供水许可、灌溉系统、人员、库存尚待核对；当前绑定设备档案可在农场资源资产入口独立授权读取，不代表实际可用性。</p><p>预算、每日灌溉上限、季节目标与投入品限制可在已保存生产计划的可选约束中编辑；声明不等于执行授权。</p>{current?<button className="customerButton" type="button" disabled={busy||unknown} onClick={()=>{setEditing(true);setPanel("plan");}}>查看计划约束</button>:<p>尚未选择已保存计划；有界供水计算需要精确计划面积和获准测试情景。</p>}{current&&<WaterPlanEditor dirty={waterDraft} key={current.fact_id} program={current} disabled={busy||unknown||basisState!=="saved"||current.payload.status!=="DRAFT"} save={(seasonal,daily)=>run(()=>saveWaterPlan(current,seasonal,daily))}/>}{current&&<dl><dt>已保存预算</dt><dd>{current.payload.budget?.max_cost_total==null?"未设置":valueText(current.payload.budget.max_cost_total," "+current.payload.budget.currency)}</dd><dt>季节灌溉目标（经理声明）</dt><dd>{valueText(current.payload.targets.seasonal_irrigation_mm," mm")}</dd><dt>每日灌溉上限（经理声明）</dt><dd>{valueText(current.payload.constraints.max_irrigation_mm_per_day," mm")}</dd></dl>}{current&&<FieldDeviceReadView key={"plan-resources:"+field} field={field} transport={transport}/>}{current&&inputs?.w3_reference_available!==true&&<p>当前计划未开放供水参考计算入口。</p>}{current&&inputs?.w3_reference_available===true&&!(current.payload.status==="DRAFT"&&cropCode(current.payload.crop_code)==="CORN"&&current.payload.targets.yield_target_basis?.product_type==="GRAIN_MAIZE"&&typeof current.payload.targets.planned_area_ha==="number"&&current.payload.targets.planned_area_ha>0)&&<p>本有界供水/季节参考情景不适用于当前计划状态、作物、商品口径或缺少明确正计划面积。</p>}</section></ProductSectionCard>{current&&inputs?.w3_reference_available===true&&current.payload.status==="DRAFT"&&cropCode(current.payload.crop_code)==="CORN"&&current.payload.targets.yield_target_basis?.product_type==="GRAIN_MAIZE"&&typeof current.payload.targets.planned_area_ha==="number"&&current.payload.targets.planned_area_ha>0&&<WaterReferenceView key={current.fact_id} program={current} disabled={busy||unknown} calculate={(input,accept)=>void run(async()=>{const x=await call<WaterReference>("POST","/programs/"+part(current.payload.program_id)+"/water-reference",input,true);if(alive.current)accept(x);})}/>}</>}
+ {panel==="resources"&&<><ProductSectionCard title="Asset Line · 生产资源"><p>先形成科学需求，再比较实际可用资源。未登记或未授权不代表零，不阻止建立生产计划草案。</p><FarmResourceRegister key={"field-resources:"+field} field={field} transport={transport} landChoices={landChoices} dirty={resourceDraft} locked={resourceLock}/>{!current&&<FieldDeviceReadView key={"field-devices:"+field} field={field} transport={transport}/>}</ProductSectionCard><ProductSectionCard title="资源约束">{seasonInputSummary}<section aria-label="资源约束"><p>实际可用水量、水权、供水许可、灌溉系统、人员、库存尚待核对；当前绑定设备档案可在农场资源资产入口独立授权读取，不代表实际可用性。</p><p>预算、每日灌溉上限、季节目标与投入品限制可在已保存生产计划的可选约束中编辑；声明不等于执行授权。</p>{current?<button className="customerButton" type="button" disabled={busy||unknown} onClick={()=>{setEditing(true);setPanel("plan");}}>查看计划约束</button>:<p>尚未选择已保存计划；有界供水计算需要精确计划面积和获准测试情景。</p>}{current&&<WaterPlanEditor dirty={waterDraft} key={current.fact_id} program={current} disabled={busy||unknown||basisState!=="saved"||current.payload.status!=="DRAFT"} save={(seasonal,daily)=>run(()=>saveWaterPlan(current,seasonal,daily))}/>}{current&&<dl><dt>已保存预算</dt><dd>{current.payload.budget?.max_cost_total==null?"未设置":valueText(current.payload.budget.max_cost_total," "+current.payload.budget.currency)}</dd><dt>季节灌溉目标（经理声明）</dt><dd>{valueText(current.payload.targets.seasonal_irrigation_mm," mm")}</dd><dt>每日灌溉上限（经理声明）</dt><dd>{valueText(current.payload.constraints.max_irrigation_mm_per_day," mm")}</dd></dl>}{current&&<FieldDeviceReadView key={"plan-resources:"+field} field={field} transport={transport}/>}{current&&inputs?.w3_reference_available!==true&&<p>当前计划未开放供水参考计算入口。</p>}{current&&inputs?.w3_reference_available===true&&!(current.payload.status==="DRAFT"&&cropCode(current.payload.crop_code)==="CORN"&&current.payload.targets.yield_target_basis?.product_type==="GRAIN_MAIZE"&&typeof current.payload.targets.planned_area_ha==="number"&&current.payload.targets.planned_area_ha>0)&&<p>本有界供水/季节参考情景不适用于当前计划状态、作物、商品口径或缺少明确正计划面积。</p>}</section></ProductSectionCard>{current&&inputs?.w3_reference_available===true&&current.payload.status==="DRAFT"&&cropCode(current.payload.crop_code)==="CORN"&&current.payload.targets.yield_target_basis?.product_type==="GRAIN_MAIZE"&&typeof current.payload.targets.planned_area_ha==="number"&&current.payload.targets.planned_area_ha>0&&<WaterReferenceView key={current.fact_id} program={current} disabled={busy||unknown} calculate={(input,accept)=>void run(async()=>{const x=await call<WaterReference>("POST","/programs/"+part(current.payload.program_id)+"/water-reference",input,true);if(alive.current)accept(x);})}/>}</>}
  {panel==="science"&&!current&&<ProductSectionCard title="科学评估"><p>尚未选择生产计划，不能关联当前决策依据。已有土壤报告可在生产资料中读取；全季田块预测、目标可实现性及自动推荐尚未建立。</p><button type="button" className="customerButton" onClick={()=>setPanel("data")}>查看生产资料</button><button type="button" className="customerButton" onClick={()=>setPanel("plan")}>选择或制定生产计划</button></ProductSectionCard>}
  {panel==="science"&&<>{current&&<ProductSectionCard title="科学评价与资料依据">
   {!pending&&<p role="status">{basisState==='saved'?'已保存计划及当前版本的决策资料。科学或资源依据可能仍不完整。':basisState==='saving'||basisState==='checking'?'正在保存或核对决策资料…':basisState==='unknown'?'经营计划已保存，资料写入结果不确定。先核对原版本。':'经营计划已保存，决策资料尚未确认。'}</p>}

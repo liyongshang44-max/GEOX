@@ -336,20 +336,23 @@ test('standalone customer operating records follow exact current plan grants wit
  let policy=basic;
  const path=prefix+field+'/programs/plan/operating-records';
  const permitted=(method,url=path,at=now)=>customerWorkspaceStructuralRoute(method,url,field)&&customerWorkspaceLiveRoute(method,url,profile,()=>policy,()=>at);
- assert(permitted('GET'));assert(permitted('POST'));
+ const allocation=path.replace('/operating-records','/operating-allocations');
+ assert(permitted('GET'));assert(permitted('POST'));assert(permitted('POST',allocation));assert(!permitted('GET',allocation));assert(!permitted('DELETE',allocation));
+ assert(!permitted('POST',allocation.replace(field,'field_customer_'+'c'.repeat(32))));assert(!permitted('POST',allocation,Date.parse(expires)));
  assert(!permitted('POST',path.replace(field,'field_customer_'+'c'.repeat(32))));
  assert(!permitted('POST',path,Date.parse(expires)));
  assert(!permitted('DELETE'));
  policy={...basic,revision:2,field_grants:['READ_FIELD_GEOMETRY','READ_FIELD_PROGRAM']};
- assert(permitted('GET'));assert(!permitted('POST'));
+ assert(permitted('GET'));assert(!permitted('POST'));assert(!permitted('POST',allocation));
  policy={...basic,revision:3,status:'REVOKED',create_status:'REVOKED',field_grants:[]};
- assert(!permitted('GET'));assert(!permitted('POST'));
+ assert(!permitted('GET'));assert(!permitted('POST'));assert(!permitted('POST',allocation));
 });
 test('standalone operating form does not revive a revoked setup-bound route',()=>{
  const t=setup(true),path=prefix+t.a+'/programs/plan/operating-records';
- assert(t.route('GET',path));assert(t.route('POST',path));
+ const split=path.replace('/operating-records','/operating-allocations');
+ assert(t.route('GET',path));assert(t.route('POST',path));assert(t.route('POST',split));assert(!t.route('POST',split.replace(t.a,t.b)));assert(!t.route('GET',split));
  t.update(p=>({...p,revision:p.revision+1,r2_independent_farm_setup:{...p.r2_independent_farm_setup,status:'REVOKED'}}));
- assert(!t.route('GET',path));assert(!t.route('POST',path));
+ assert(!t.route('GET',path));assert(!t.route('POST',path));assert(!t.route('POST',split));
 });
 
 test('MET source is a separately approved current-boundary forecast for each authorized manager field',async()=>{

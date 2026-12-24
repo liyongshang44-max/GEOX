@@ -63,6 +63,7 @@ export function managerRoute(method,path,r2=false){
   if(new RegExp('^'+f+'/programs/'+id+'/water-reference$').test(path))return method==='POST';
   if(new RegExp('^'+f+'/programs/'+id+'$').test(path))return method==='GET'||method==='PUT';
   if(new RegExp('^'+f+'/programs/'+id+'/operating-records$').test(path))return method==='GET'||method==='POST';
+  if(new RegExp('^'+f+'/programs/'+id+'/operating-allocations$').test(path))return method==='POST';
   if(new RegExp('^'+f+'/programs/'+id+'/(?:soil-work|production-measures)$').test(path))return method==='GET'||method==='POST';
   if(new RegExp('^'+f+'/programs/'+id+'/(?:soil-work|production-measures)/'+id+'/feedback$').test(path))return method==='GET'||method==='POST';
   if(new RegExp('^'+f+'/programs/'+id+'/versions/'+id+'$').test(path))return method==='GET';
@@ -447,7 +448,7 @@ function testFarmScienceWorkRoute(method,path,fid){
    method==='POST'&&path===stem+'/decision-bases'||
    (method==='GET'||method==='POST')&&new RegExp('^'+stem+'/seasons/'+id+'/production-inputs$').test(path);
 }
-function testFarmOperatingRoute(method,path,fid){return customerFieldPattern.test(fid)&&['GET','POST'].includes(method)&&new RegExp('^'+base+'/'+fid+'/programs/'+id+'/operating-records$').test(path);}
+function testFarmOperatingRoute(method,path,fid){return customerFieldPattern.test(fid)&&(method==='POST'&&new RegExp('^'+base+'/'+fid+'/programs/'+id+'/operating-allocations$').test(path)||['GET','POST'].includes(method)&&new RegExp('^'+base+'/'+fid+'/programs/'+id+'/operating-records$').test(path));}
 function testFarmBoundaryRoute(method,path,fid){
  return method==='PUT'&&customerFieldPattern.test(fid)&&path===base+'/'+fid;
 }
