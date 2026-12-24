@@ -122,6 +122,7 @@ jobs:
           GEOX_TEST_SOWING_PGLITE_MODULE="$GEOX_ISOLATED_TOOLS/node_modules/@electric-sql/pglite/dist/index.js" node --import tsx --test scripts/product/e2e01/customer-deere-equipment-directory.test.mjs scripts/product/e2e01/customer-execution-evidence-reader.test.mjs apps/server/test/customer_admitted_irrigation_v1.test.mjs
           node --import tsx --test apps/server/src/services/met_weather_forecast_v1.test.ts apps/server/src/modules/product/manager_observe_readonly_app_v1.test.ts
           export GEOX_TEST_CHROMIUM="$(cd "$GEOX_ISOLATED_TOOLS" && node --input-type=module -e "import c from '@sparticuz/chromium'; console.log(await c.executablePath())")"
+          node --test scripts/product/e2e01/manager-session-continuity.test.mjs
           node scripts/product/e2e01/manager-weather-wait-browser.test.mjs
           node --import tsx --test apps/server/src/domain/program/manager_seasonal_science_baseline_v1.test.ts
           node --import tsx --test apps/server/test/manager_disposable_minio_recovery_fixture.test.mjs

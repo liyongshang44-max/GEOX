@@ -58,6 +58,33 @@ function LocalManager(){
  const publishSession=(next:Session)=>{sessionRef.current=next;setSession(next);if(!next.authenticated)setLegacy(false);if(next.authenticated&&location.pathname==="/manager/decisions"){try{sessionStorage.removeItem(decisionReturnKey);}catch{/* tab storage unavailable */}}};
  const refresh=React.useCallback(async()=>{try{const r=await fetch('/api/session',{cache:'no-store',credentials:'same-origin'});if(r.status===401){publishSession({authenticated:false});return;}if(!r.ok)throw Error();publishSession(await r.json());}catch{setErr('会话服务不可用');}},[]);
  React.useEffect(()=>{void refresh();},[refresh]);
+ // Visible, recently interactive manager tab only. The server may renew a
+ // still-active IdP access token, but never replays a business operation.
+ // CSRF stays stable on successful renewal, so a draft is not unmounted.
+ React.useEffect(()=>{
+  if(!decisionPage)return;
+  let recent=Date.now(),inFlight=false,alive=true;
+  const mark=()=>{if(document.visibilityState==="visible")recent=Date.now();};
+  window.addEventListener("pointerdown",mark);window.addEventListener("keydown",mark);
+  const timer=window.setInterval(async()=>{
+   const before=sessionRef.current;
+   const expiry=Date.parse(before?.expiresAt??"");
+   if(!alive||inFlight||!before?.authenticated||!Number.isFinite(expiry)||document.visibilityState!=="visible"||Date.now()-recent>180000||expiry-Date.now()>45000||expiry<=Date.now())return;
+   inFlight=true;
+   try{
+    const response=await fetch("/api/session",{cache:"no-store",credentials:"same-origin"});
+    if(!alive||sessionRef.current?.csrf!==before.csrf||!sessionRef.current?.authenticated)return;
+    if(!response.ok&&response.status!==401)return;
+    const next:Session=response.status===401?{authenticated:false}:await response.json();
+    if(!alive||sessionRef.current?.csrf!==before.csrf||!sessionRef.current?.authenticated)return;
+    if(!next.authenticated){try{sessionStorage.setItem(decisionReturnKey,"1");}catch{}setExpired(true);publishSession({authenticated:false});}
+    else if(next.csrf===before.csrf&&Number.isFinite(Date.parse(next.expiresAt??"")))publishSession(next);
+   }catch{/* Connectivity failure never retries or submits a business request. */}
+   finally{inFlight=false;}
+  },10000);
+  return()=>{alive=false;window.clearInterval(timer);window.removeEventListener("pointerdown",mark);window.removeEventListener("keydown",mark);};
+ },[decisionPage]);
+
  const transport=React.useCallback((path:string,init:RequestInit)=>{
   const headers=new Headers(init.headers);
   if(init.method!=='GET'){headers.set('x-fdw-csrf',session?.csrf??'');headers.set('idempotency-key',crypto.randomUUID());}

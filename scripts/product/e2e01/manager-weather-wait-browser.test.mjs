@@ -11,14 +11,14 @@ const ts=1760000000000,fixture=(id,name,lon)=>({
  geometry:{type:'Polygon',coordinates:[[[lon,39.005],[lon+.001,39.005],[lon+.001,39.006],[lon,39.006],[lon,39.005]]]}
 });
 const a=fixture('farm-map-a','Map fixture A',-75.498);
-const allowed=[a];let writes=0,mode="cooldown";
+const allowed=[a];let writes=0,mode="cooldown",sessionReads=0;
 const stamp=Date.now(),timing={source:"MET_NORWAY_LOCATION_FORECAST_GRID",retrieved_at:new Date(stamp-7200000).toISOString(),provider_updated_at:new Date(stamp-10800000).toISOString(),display_expires_at:new Date(stamp-5400000).toISOString()};
 const json=(res,status,body)=>{res.writeHead(status,{'content-type':'application/json','cache-control':'no-store'});res.end(JSON.stringify(body));};
 const csp="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://tile.openstreetmap.org; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'";
 const server=createServer(async(req,res)=>{try{
  const p=new URL(req.url,'http://127.0.0.1').pathname;
  if(req.method!=='GET'){writes++;return json(res,403,{ok:false});}
- if(p==='/api/session')return json(res,200,{authenticated:true,csrf:'a'.repeat(43),expiresAt:new Date(Date.now()+3600000).toISOString()});
+ if(p==='/api/session'){sessionReads++;return json(res,200,{authenticated:true,csrf:'a'.repeat(43),expiresAt:new Date(Date.now()+(sessionReads===1?30000:3600000)).toISOString()});}
  if(p==='/api/v1/manager/fields'){return json(res,200,{ok:true,fields:allowed.map(x=>x.field),workspace_name:'Synthetic farm map'});}
  const g=/^\/api\/v1\/manager\/fields\/([^/]+)\/geometry$/.exec(p);
  if(g){const x=allowed.find(x=>x.field.field_id===g[1]);return x?json(res,200,{field_id:g[1],geometry:x.geometry,geometry_updated_ts_ms:ts,field_updated_ts_ms:ts,ok:true}):json(res,403,{ok:false});}
@@ -47,5 +47,10 @@ try {
  await expect(card.getByText(/有效期截止/)).toBeVisible();
  await page.getByRole('button',{name:'查看Map fixture A的原生产计划与依据',exact:true}).click();
  await expect(page.getByRole('navigation',{name:'计划工作台分区'}).getByRole('button',{name:'生产季计划',exact:true})).toHaveAttribute('aria-pressed','true');
+ // The visible active manager receives a renewed same-CSRF session without
+ // remounting the current plan or replaying a business request.
+ await expect.poll(()=>sessionReads,{timeout:25000}).toBeGreaterThanOrEqual(2);
+ await expect(page.getByRole('navigation',{name:'计划工作台分区'}).getByRole('button',{name:'生产季计划',exact:true})).toHaveAttribute('aria-pressed','true');
+ assert.equal(writes,0);assert.equal(providerRequests,0);console.log('PASS_P5_ACTIVE_MANAGER_SESSION_RENEWAL_SAME_PLAN_NO_WRITE_TEST_ONLY');
  assert.equal(writes,0);assert.equal(providerRequests,0);console.log('PASS_P5_WEATHER_WAIT_TIMING_REVOKE_DIRECT_ORIGINAL_PLAN_NO_WRITES_TEST_ONLY');
 }finally{await browser?.close();await new Promise(ok=>server.close(ok));}

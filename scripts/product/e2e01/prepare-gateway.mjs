@@ -30,6 +30,9 @@ const {index,assets}=r2?verifyManagerWebBuild(root,dist,'r2-decide'):readManager
 if(candidateCopy&&managerWebSourceIdentity(root).head!==candidateHead)throw Error('CUSTOMER_CANDIDATE_SOURCE_CHANGED');
 const map=Object.fromEntries([[observe?'/customer/workspace':r2?'/manager/decisions':'/manager',index],...assets]);
 s=observe?deriveObserveGateway(s,map,new URL('./gateway-derive.mjs',import.meta.url).href):deriveGateway(s,map,new URL('./contract.mjs',import.meta.url).href,r2,false,customer?.field_id??null,customer?.second_field_id??null,customer?.setup_enabled===true,adrEdge,customer?.additional_field_ids??[],customer?.additional_plan_write_ids??[],customer?.additional_boundary_write_ids??[],customer?.additional_work_ids??[],customer?.additional_operating_write_ids??[],customer?.additional_science_ids??[],customer?.additional_resource_ids??[],customer?.additional_measure_write_ids??[],customerCfg?.r2CustomerAdrReviewerGateway??null);
+// Customer R2 only: retain the original verified FDW identity boundaries.
+import {deriveManagerSessionContinuity} from './manager-session-continuity.mjs';
+if(r2&&customer)s=deriveManagerSessionContinuity(s,new URL('./manager-session-continuity.mjs',import.meta.url).href);
 // The existing product gateway callback/host is 14177, not the retained R1 port.
 if(customer)s=s.replaceAll('14173','14177');
 if((observe||r2)&&spawnSync(process.execPath,['--input-type=module','--check'],{input:s,encoding:'utf8'}).status!==0)throw Error('R1_GATEWAY_SYNTAX_INVALID');

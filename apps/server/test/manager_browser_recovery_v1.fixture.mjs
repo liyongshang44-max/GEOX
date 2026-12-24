@@ -1030,6 +1030,24 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     joint.r2.s2.restore();await monitor.getByRole('button',{name:'重新核对监测资料',exact:true}).click();await s2.getByText(/NDVI：0.6000/).waitFor();await s2.getByText(/原始 RGB 地图已解码/).waitFor();
     console.log('PASS PRODUCT_S2_RETAINED_DATES_NO_DATA_REVOKE_BROWSER_TEST_ONLY');
     console.log('PASS PRODUCT_S2_INCREMENTAL_STATUS_LATEST_VALID_AND_HISTORY_BROWSER_TEST_ONLY');
+    // Existing authorized retained reader is reachable from the actual field archive,
+    // not just the overview or a saved plan snapshot.
+    await fieldNav.getByRole('button',{name:'田块档案',exact:true}).click();
+    await page.getByRole('link',{name:'查看本田最新留存卫星影像与天气',exact:true}).click();
+    const archiveMonitor=page.getByRole('region',{name:'田块天气和卫星监测'});
+    const archiveS2=archiveMonitor.getByRole('region',{name:'Sentinel-2 历史卫星参考'});
+    await archiveS2.getByText(/NDVI：0.6000/).waitFor();
+    await archiveS2.getByText(/原始 RGB 地图已解码/).waitFor();
+    joint.r2.s2.revoke();
+    await archiveMonitor.getByRole('button',{name:'重新核对监测资料',exact:true}).click();
+    await archiveMonitor.getByText(/尚无可展示的当前边界参考/).waitFor();
+    assert.equal(await archiveS2.count(),0);
+    joint.r2.s2.restore();
+    await archiveMonitor.getByRole('button',{name:'重新核对监测资料',exact:true}).click();
+    await archiveS2.getByText(/原始 RGB 地图已解码/).waitFor();
+    await fieldNav.getByRole('button',{name:'总览',exact:true}).click();
+    await s2.getByText(/原始 RGB 地图已解码/).waitFor();
+    console.log('PASS PRODUCT_FIELD_ARCHIVE_RETAINED_S2_DIRECT_READ_REVOKE_TEST_ONLY');
     // Browser-only transformation of a genuine fixture response: verify the
     // zero-observation display independently of the producer's storage test.
     const retainedUrl=origin+root+'/recorded-context';
