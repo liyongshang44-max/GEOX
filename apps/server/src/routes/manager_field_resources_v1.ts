@@ -3,11 +3,12 @@
 import type {FastifyInstance} from 'fastify';
 import type {Pool,PoolClient} from 'pg';
 import {ManagerAuthorityErrorV1,type ManagerAuthorizerV1,type ManagerAuthorityV1} from '../auth/manager_authority_v1.js';
+import type {DeereEquipmentFieldDirectoryV1,DeereFieldEquipmentViewV1} from '../adapters/external_operations/john_deere/deere_equipment_field_projection_v1.js';
 const action='READ_FIELD_RESOURCES' as const;
 const id=(v:unknown):v is string=>typeof v==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(v);
 const integer=(v:unknown):number|null=>{if(v===null||v===undefined)return null;const n=Number(v);if(!Number.isSafeInteger(n)||n<=0)throw Error('RESOURCE_TIMESTAMP_INVALID');return n;};
 const equalGrant=(a:ManagerAuthorityV1,b:ManagerAuthorityV1)=>['actor_id','tenant_id','project_id','group_id','field_id','action','credential_ref','mapping_version'].every(k=>a[k as keyof ManagerAuthorityV1]===b[k as keyof ManagerAuthorityV1])&&['issuer','id','version'].every(k=>a.grant_source_ref[k as keyof typeof a.grant_source_ref]===b.grant_source_ref[k as keyof typeof b.grant_source_ref]);
-export function registerManagerFieldResourcesV1(app:FastifyInstance,pool:Pool,authority:ManagerAuthorizerV1){
+export function registerManagerFieldResourcesV1(app:FastifyInstance,pool:Pool,authority:ManagerAuthorizerV1,externalDirectory?:DeereEquipmentFieldDirectoryV1){
  app.get('/api/v1/manager/fields/:field_id/resources',async(req,reply)=>{
   reply.header('cache-control','no-store');
   const field=(req.params as {field_id:string}).field_id;
@@ -44,7 +45,10 @@ export function registerManagerFieldResourcesV1(app:FastifyInstance,pool:Pool,au
    const current=await authority.authorize(token,field,action);
    authority.assertCurrent(a,field,action);authority.assertCurrent(current,field,action);
    if(!equalGrant(a,current))throw new ManagerAuthorityErrorV1(403,'MANAGER_RESOURCE_GRANT_CHANGED');
-   return reply.send({ok:true,field_id:field,devices,personnel:null,water_resources:null,action_authority:false});
+   let external:DeereFieldEquipmentViewV1|null=null;
+   try{const candidate=externalDirectory?.read(current);if(candidate?.assertCurrent())external=candidate.view;}catch{/* External source unavailable; native devices remain available. */}
+   authority.assertCurrent(current,field,action);
+   return reply.send({ok:true,field_id:field,devices,personnel:null,water_resources:null,action_authority:false,...(externalDirectory?{external_equipment:external}:{})});
   }catch(e){
    if(c)await c.query('ROLLBACK').catch(()=>{});
    if(e instanceof ManagerAuthorityErrorV1)return reply.code(e.status).send({ok:false,error:e.message});

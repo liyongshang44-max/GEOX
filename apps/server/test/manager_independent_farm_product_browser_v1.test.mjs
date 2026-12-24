@@ -10,7 +10,9 @@ import {registerManagerIndependentFarmSetupV1,independentFarmSetupReaderV1} from
 import {managerIndependentFarmSowingBrokerV1} from '../src/domain/program/manager_independent_farm_sowing_broker_v1.ts';
 import {readFile,writeFile,mkdir} from 'node:fs/promises';
 import {resolve,join} from 'node:path';
-import {randomUUID} from 'node:crypto';
+import {randomUUID,createHash} from 'node:crypto';
+import {createManagerDeereEquipmentFieldDirectoryV1} from '../src/adapters/external_operations/john_deere/deere_equipment_field_projection_v1.ts';
+import {readAuthorizedDeereEquipmentCatalogV1,deereEquipmentEndpointV1} from '../src/adapters/external_operations/john_deere/deere_equipment_catalog_v1.ts';
 const dist=resolve('apps/web/.local-manager-r2-decide/dist');
 const output=resolve(process.env.GEOX_TEST_FARM_OUTPUT??'/tmp/geox-testfarm-browser');
 await mkdir(output,{recursive:true});
@@ -27,6 +29,8 @@ import {restoreDisposableKeycloakV1} from './manager_disposable_keycloak_recover
 import {openDisposableRecoveryV1} from './manager_disposable_postgres_recovery_fixture.mjs';
 import {verifyOriginalPlanAnnualJourney,seasonExecutionFixtureSchema} from './manager_original_plan_annual_journey_fixture.mjs';
 const acceptance=process.env.GEOX_TEST_FARM_ACCEPTANCE;
+const deereDirectoryScenario=process.env.GEOX_TEST_FARM_DEERE_DIRECTORY==='1';
+if(deereDirectoryScenario&&(acceptance!=='midseason-intake'||process.env.GEOX_TEST_OIDC_URL||process.env.GEOX_TEST_FARM_RECOVERY_PG_BIN||process.env.GEOX_TEST_OPENED_CUSTOMER_CONFIG))throw Error('Equipment directory requires isolated active-season fixture');
 // Optional test-only handoff from the existing administrator opening tool.
 // The disposable realm issues its real subject; do not substitute a fixture
 // UUID or synthesize a Customer group when this handoff is selected.
@@ -80,6 +84,7 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
  CREATE TABLE public.field_polygon_v1(tenant_id text,field_id text,polygon_geojson_json jsonb,updated_ts_ms bigint,PRIMARY KEY(tenant_id,field_id));
   CREATE TABLE public.field_season_index_v1(tenant_id text,field_id text,season_id text,name text,crop text,start_date date,end_date date,status text,created_ts_ms bigint,updated_ts_ms bigint,
  PRIMARY KEY(tenant_id,field_id,season_id));`);
+ if(deereDirectoryScenario)await db.exec(`CREATE TABLE public.device_binding_index_v1(tenant_id text,field_id text,device_id text,bound_ts_ms bigint);CREATE TABLE public.device_index_v1(tenant_id text,device_id text,display_name text);CREATE TABLE public.device_capability(tenant_id text,device_id text,capabilities jsonb,updated_ts_ms bigint);`);
  let closedClock=null,caseInput=null,caseAllowed=true;
  if(continuous)await db.exec(seasonExecutionFixtureSchema+`
  CREATE TABLE public.twin_fact_visibility_epoch_v1(visibility_epoch_id text PRIMARY KEY,status text);
@@ -107,6 +112,7 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
  if(scientific||acceptance)testActions.push(...scienceActions,'UPDATE_FIELD');
  if(continuous||acceptance)testActions.push('READ_FIELD_WORK_RECORD','WRITE_FIELD_WORK_RECORD');
  if(sharedWater)testActions.push('READ_SHARED_RESOURCES','WRITE_SHARED_RESOURCES');
+ if(deereDirectoryScenario)testActions.push('READ_FIELD_RESOURCES');
  const name=openedPolicy?.farm_name??'GEOX Independent Test Farm';
  const p=openedPolicy??{schema:'geox.local-owner-customer-workspace.v1',decision:'AUTHORIZE_INDEPENDENT_CUSTOMER_TEST_ONLY',
   subject,farm_name:name,revision:1,status:'ACTIVE',create_status:'ACTIVE',field_grants:testActions,approval_ref:'farm-owner',expires_at:expires};
@@ -135,6 +141,13 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
   stock_participation:{status:'ACTIVE',approval_ref:'third-batch',valid_until:expires,warehouse_id:'GEOX-TEST-W',lot_id:'GEOX-TEST-SEEDS'}
  }];
  const read=()=>policy, profile=customerWorkspaceProfile(policy,subject);
+ let deereDirectory,externalDirectoryAllowed=true,equipmentProviderCalls=0;
+ if(deereDirectoryScenario){
+   const start=Date.now(),grant={organization_id:'12345',approval_ref:'TEST_ONLY_DEERE_CATALOG',valid_from_ms:start-1,valid_until_ms:start+3600000,endpoint:deereEquipmentEndpointV1,scope:'eq1',purpose:'TEST_ONLY_EQUIPMENT_DIRECTORY_READ',test_only:true,production_hold:true};
+   const catalog=await readAuthorizedDeereEquipmentCatalogV1({currentGrant:()=>grant,nowMs:()=>Date.now(),category:'Machine',transport:async()=>{equipmentProviderCalls++;return {status:200,body:Buffer.from(JSON.stringify({values:[{id:1,name:'TEST_ONLY approved harvester',organization:[{id:12345}],archived:false,'@type':'Machine'},{id:2,name:'TEST_ONLY outside field',organization:[{id:12345}],archived:false,'@type':'Machine'}],total:2,links:[]}))};}});
+   const bytes=Buffer.from(JSON.stringify(catalog)),binding={...profile.scope,field_id:A,actor_id:'fdw_'+subject,status:'ACTIVE',test_only:true,production_hold:true,purpose:'READ_FIELD_EQUIPMENT_DIRECTORY',organization_id:grant.organization_id,equipment_ids:['1'],source_approval_ref:grant.approval_ref,binding_version:'TEST_ONLY_A_BOUND',catalog_sha256:createHash('sha256').update(bytes).digest('hex'),valid_from_ms:start-1,valid_until_ms:grant.valid_until_ms};
+   deereDirectory=createManagerDeereEquipmentFieldDirectoryV1({nowMs:()=>Date.now(),resolveCurrentBinding:()=>externalDirectoryAllowed?binding:null,readRetainedCatalog:()=>bytes});
+ }
  if(adrRecoverySource)adr=await openDisposableAdrRecoveryV1({source:resolve(adrRecoverySource),profile,policy,subject,expires,field:A});
  let auth, session='normal-manager-session';
  const sessions=new Map(),roleSubjects={manager:subject,admin:'cccccccc-cccc-cccc-cccc-cccccccccccc',keeper:'dddddddd-dddd-dddd-dddd-dddddddddddd'};
@@ -253,7 +266,7 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
    return {issuer,subject:roleSubjects[role],principal_kind:'HUMAN',canonical_tenant_ref:profile.tenantRef,membership_ref:profile.membershipRef,
     membership_status:'ACTIVE',mapping_version:'fdw-local-mapping-v1',credential_ref:hash(token),valid_until:expires};
   },authorizeResource(){return {};},invalidate(){}},
-  ...d,...(adr?{customerAdrSources:adr.entry}:{}),
+  ...d,...(adr?{customerAdrSources:adr.entry}:{}),...(deereDirectory?{deereEquipmentDirectory:deereDirectory}:{}),
   // Isolated identity mapping for distinct setup actors. These identities
   // get only anchor geometry and land listing, never manager permissions.
   async resolveLandGrant(input){
@@ -688,6 +701,23 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
    await expect(rect('已保存生产目标').getByText('20 ha',{exact:true})).toBeVisible();
    assert.equal(businessWrites.length,before);
    console.log('TEST_ONLY_FARM_SOURCE_NAVIGATION_REOPENS_EXACT_SAVED_PLAN_NO_WRITE=PASS');
+  }
+  if(deereDirectoryScenario){
+   await expect(action('返回农场')).toBeEnabled();const n=page.getByRole('navigation',{name:'计划工作台分区'}),before=businessWrites.length;
+   await n.getByRole('button',{name:'资源约束',exact:true}).click();
+   const card=rect('已授权第三方设备目录');
+   await expect(card.getByText('TEST_ONLY approved harvester',{exact:true})).toBeVisible();
+   await expect(card.getByText('TEST_ONLY outside field',{exact:true})).toHaveCount(0);
+   await expect(card.getByText(/实际可用量、时段、预约和执行均未知/)).toBeVisible();
+   externalDirectoryAllowed=false;
+   await rect('田块设备档案').getByRole('button',{name:'刷新设备档案',exact:true}).click();
+   await expect(card).toHaveCount(0);await expect(rect('田块设备档案').getByText('授权范围内未返回当前绑定设备。',{exact:true})).toBeVisible();
+   externalDirectoryAllowed=true;
+   await rect('田块设备档案').getByRole('button',{name:'刷新设备档案',exact:true}).click();
+   await expect(card.getByText('TEST_ONLY approved harvester',{exact:true})).toBeVisible();
+   await n.getByRole('button',{name:'生产季计划',exact:true}).click();
+   assert.equal(businessWrites.length,before);assert.equal(equipmentProviderCalls,1);
+   console.log('PASS_ASSET_FOP_SAME_PLAN_EQUIPMENT_DIRECTORY_BROWSER_REVOKE_NO_WRITE_NO_LIVE_SOURCE_TEST_ONLY');
   }
   if(midseason&&!intake)assert.equal(plan.payload.season_id,existingSeason);
   if(intake){

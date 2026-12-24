@@ -1,0 +1,45 @@
+import test from 'node:test';import assert from 'node:assert/strict';
+import Fastify from 'fastify';import {pathToFileURL} from 'node:url';import {createHash} from 'node:crypto';
+import {registerManagerFieldResourcesV1} from '../src/routes/manager_field_resources_v1.ts';
+import {ManagerAuthorityErrorV1} from '../src/auth/manager_authority_v1.ts';
+import {readAuthorizedDeereEquipmentCatalogV1,deereEquipmentEndpointV1} from '../src/adapters/external_operations/john_deere/deere_equipment_catalog_v1.ts';
+import {createManagerDeereEquipmentFieldDirectoryV1} from '../src/adapters/external_operations/john_deere/deere_equipment_field_projection_v1.ts';
+const modulePath=process.env.GEOX_TEST_SOWING_PGLITE_MODULE;
+const field='field-A',scope={actor_id:'manager',tenant_id:'t',project_id:'p',group_id:'g',field_id:field};
+test('existing field resource GET consumes only independently authorized retained third-party rows; inactive source leaves native devices intact',{skip:!modulePath},async t=>{
+ const {PGlite}=await import(pathToFileURL(modulePath).href),db=new PGlite(),app=Fastify();
+ t.after(async()=>{await app.close();await db.close();});
+ await db.exec(`CREATE TABLE public.field_index_v1(tenant_id text,project_id text,group_id text,field_id text);
+ CREATE TABLE public.device_binding_index_v1(tenant_id text,field_id text,device_id text,bound_ts_ms bigint);
+ CREATE TABLE public.device_index_v1(tenant_id text,device_id text,display_name text);
+ CREATE TABLE public.device_capability(tenant_id text,device_id text,capabilities jsonb,updated_ts_ms bigint);
+ INSERT INTO public.field_index_v1 VALUES('t','p','g','field-A'),('t','p','g','field-B');
+ INSERT INTO public.device_binding_index_v1 VALUES('t','field-A','native-1',1);
+ INSERT INTO public.device_index_v1 VALUES('t','native-1','TEST_ONLY prior native device');`);
+ const query=async(sql,values)=>{const r=await db.query(sql,values);return {...r,rowCount:r.rows.length||r.affectedRows||0};};
+ const pool={connect:async()=>({query,release(){}})};
+ let now=Date.now(),fieldRevoked=false,sourceReads=0,providerCalls=0;
+ const authority={async authorize(_token,f,action){if(fieldRevoked||!['field-A','field-B'].includes(f)||action!=='READ_FIELD_RESOURCES')throw new ManagerAuthorityErrorV1(403,'DENIED');return {...scope,field_id:f,action,credential_ref:'test-credential',mapping_version:'1',valid_until_ms:now+10000,grant_source_ref:{issuer:'TEST_ONLY',id:'field-grant-'+f,version:'1'}};},assertCurrent(a,f,action){if(fieldRevoked||a.field_id!==f||a.action!==action)throw new ManagerAuthorityErrorV1(403,'DENIED');}};
+ const grant={organization_id:'12345',approval_ref:'TEST_ONLY_SOURCE',valid_from_ms:now-1,valid_until_ms:now+5000,endpoint:deereEquipmentEndpointV1,scope:'eq1',purpose:'TEST_ONLY_EQUIPMENT_DIRECTORY_READ',test_only:true,production_hold:true};
+ const originalRows=[1,2].map(id=>({id,name:'TEST_ONLY external '+id,organization:[{id:12345}],archived:false,'@type':'Machine',serialNumber:'private-serial',location:{lat:1,lon:2}}));
+ const catalog=await readAuthorizedDeereEquipmentCatalogV1({currentGrant:()=>grant,nowMs:()=>now,category:'Machine',transport:async()=>{providerCalls++;return {status:200,body:Buffer.from(JSON.stringify({values:originalRows,total:2,links:[]}))};}});
+ const original=Buffer.from(JSON.stringify(catalog));let bytes=original;
+ const base={...scope,status:'ACTIVE',test_only:true,production_hold:true,purpose:'READ_FIELD_EQUIPMENT_DIRECTORY',organization_id:'12345',equipment_ids:['1'],source_approval_ref:'TEST_ONLY_SOURCE',binding_version:'binding-1',catalog_sha256:createHash('sha256').update(original).digest('hex'),valid_from_ms:now-1,valid_until_ms:now+5000};
+ let binding=base,changeDuringRead=false;
+ const directory=createManagerDeereEquipmentFieldDirectoryV1({resolveCurrentBinding:()=>binding,nowMs:()=>now,readRetainedCatalog:()=>{sourceReads++;if(changeDuringRead)binding={...base,binding_version:'changed'};return bytes;}});
+ registerManagerFieldResourcesV1(app,pool,authority,directory);
+ const get=async(id=field,expected=200)=>{const r=await app.inject({method:'GET',url:'/api/v1/manager/fields/'+id+'/resources',headers:{authorization:'Bearer TEST_ONLY'}});assert.equal(r.statusCode,expected,r.body);return r.json();};
+ const first=await get();assert.equal(first.devices[0].device_id,'native-1');assert.equal(first.external_equipment.equipment.length,1);
+ assert.equal(first.external_equipment.equipment[0].display_name,'TEST_ONLY external 1');assert.equal(first.external_equipment.equipment[0].actual_available_windows,null);
+ assert.ok(!JSON.stringify(first).includes('private-serial'));assert.ok(!JSON.stringify(first).includes('external 2'));assert.equal(first.external_equipment.action_authority,false);
+ const reads=sourceReads;assert.equal((await get('field-B')).external_equipment,null);assert.equal(sourceReads,reads);
+ for(const invalid of [null,{...base,actor_id:'other-manager'},{...base,organization_id:'99999'},{...base,equipment_ids:['3']},{...base,source_approval_ref:'other'}]){
+  binding=invalid;const result=await get();assert.equal(result.devices.length,1);assert.equal(result.external_equipment,null);
+ }
+ binding=base;bytes=Buffer.concat([original,Buffer.from('x')]);assert.equal((await get()).external_equipment,null);
+ bytes=original;changeDuringRead=true;assert.equal((await get()).external_equipment,null);changeDuringRead=false;binding=base;
+ now+=5000;assert.equal((await get()).external_equipment,null);assert.equal(providerCalls,1);
+ fieldRevoked=true;const before=sourceReads;await get(field,403);assert.equal(sourceReads,before);
+ assert.equal((await query('SELECT count(*)::int AS n FROM field_index_v1')).rows[0].n,2);
+ console.log('PASS_ASSET_FOP_FIELD_RESOURCE_RETAINED_DEERE_SCOPE_READ_REVOKE_NO_PROVIDER_OR_WRITE_TEST_ONLY');
+});
