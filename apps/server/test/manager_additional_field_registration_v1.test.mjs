@@ -1,3 +1,4 @@
+async function optionalPlanInput(page,label,options){const closed=page.locator("details[data-manager-optional-plan-inputs]:not([open]) > summary");if(await closed.count()&&await closed.first().isVisible())await closed.first().click();return page.getByLabel(label,options);}
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import Fastify from 'fastify';
@@ -252,8 +253,8 @@ test('TEST_ONLY manager can register exact additional slots, with no inherited w
    await page.getByLabel('计划结束日期',{exact:true}).fill(datePeriod.end_date);
    if(plannedSoy){
     await expect(page.getByText('已确定作物：大豆（经理声明）',{exact:true})).toBeVisible();
-    await page.getByLabel('目标产量 t/ha',{exact:true}).fill('3');
-    await page.getByLabel('计划种植面积 ha',{exact:true}).fill('7.5');
+    await (await optionalPlanInput(page,'目标产量 t/ha',{exact:true})).fill('3');
+    await (await optionalPlanInput(page,'计划种植面积 ha',{exact:true})).fill('7.5');
    }
   }
   const posted=page.waitForResponse(r=>r.request().method()==='POST'&&new URL(r.url()).pathname===plans(C));

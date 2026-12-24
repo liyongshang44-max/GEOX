@@ -188,3 +188,16 @@
 @media(min-width:900px){
  .r2CustomerApp .r2DecisionFlow[data-view=plan]>.gxContents>*{grid-column:1/-1;min-width:0}
 }
+
+/* The five products share the current authorized Workbench. No extra sessions or data stores. */
+.gxProductNavigation{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;margin:0}
+.gxProductNavigation .customerButton{display:flex;flex-direction:column;align-items:flex-start;justify-content:center;gap:6px;min-width:0;min-height:76px;text-align:left;margin:0;padding:14px;border:1px solid #d6e4de;border-radius:12px;background:#f6faf7;color:#183e30;white-space:normal}
+.gxProductNavigation .customerButton strong{font-size:1.05rem;letter-spacing:.015em}
+.gxProductNavigation .customerButton span{font-size:.8rem;color:inherit;font-weight:400}
+.gxProductNavigation .customerButton[aria-pressed=true]{background:#17694f;color:white;border-color:#17694f;box-shadow:0 2px 6px #163c2e22}
+.gxProductNavigation .customerButton:disabled{opacity:.55}
+.gxProductStart{margin:16px 0}
+.gxProductStart label{display:grid;gap:6px;max-width:420px;margin:0 0 12px}
+.gxStageChoices .customerButton[aria-pressed=true]{background:#17694f;color:white;border-color:#17694f}
+@media(max-width:800px){.gxProductNavigation{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:480px){.gxProductNavigation{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.gxProductNavigation .customerButton{padding:9px;min-height:68px}}

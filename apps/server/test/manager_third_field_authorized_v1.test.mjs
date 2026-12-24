@@ -1,3 +1,4 @@
+async function optionalPlanInput(page,label,options){const closed=page.locator("details[data-manager-optional-plan-inputs]:not([open]) > summary");if(await closed.count()&&await closed.first().isVisible())await closed.first().click();return page.getByLabel(label,options);}
 // TEST_ONLY: native Manager routes with an explicit, synthetic directory.
 // This does not provision any customer grant or claim the local two-field host supports three.
 import test from 'node:test';
@@ -167,7 +168,7 @@ test('local customer route writes additional drafts only on explicit approval; r
   await open(c);await planTab();await page.getByLabel('已有经营计划').selectOption(p.payload.program_id);
   await expect(page.getByRole('button',{name:'已确定玉米 · 新建计划季',exact:true})).toHaveCount(0);
   await page.getByRole('button',{name:'编辑生产目标',exact:true}).click();
-  await page.getByLabel('计划种植面积 ha',{exact:true}).fill('9');
+  await (await optionalPlanInput(page,'计划种植面积 ha',{exact:true})).fill('9');
   const save=page.waitForResponse(r=>r.request().method()==='PUT'&&new URL(r.url()).pathname===url+'/'+p.payload.program_id);
   await page.getByRole('button',{name:'保存新版本',exact:true}).click();
   const response=await save;assert(response.ok(),await response.text());lastRevision=(await response.json()).item.fact_id;

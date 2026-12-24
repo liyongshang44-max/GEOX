@@ -1,3 +1,4 @@
+async function optionalPlanInput(page,label,options){const closed=page.locator("details[data-manager-optional-plan-inputs]:not([open]) > summary");if(await closed.count()&&await closed.first().isVisible())await closed.first().click();return page.getByLabel(label,options);}
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import Fastify from 'fastify';
@@ -83,7 +84,7 @@ test('R2 historical harvest: record, correct, reopen, read on original plan and 
  await page.getByLabel('计划名称').fill('TEST_ONLY 原有玉米计划');
  await page.getByLabel('计划开始日期').fill('2041-04-01');
  await page.getByLabel('计划结束日期').fill('2041-10-31');
- await page.getByLabel('计划种植面积 ha').fill('20');
+ await (await optionalPlanInput(page,'计划种植面积 ha')).fill('20');
  const savedPlan=apiResponse('POST','/'+A+'/programs');
  await action('保存种植方案').click();
  const program=(await (await savedPlan).json()).item;

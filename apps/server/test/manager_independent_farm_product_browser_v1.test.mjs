@@ -1,3 +1,4 @@
+async function optionalPlanInput(page,label,options){const closed=page.locator("details[data-manager-optional-plan-inputs]:not([open]) > summary");if(await closed.count()&&await closed.first().isVisible())await closed.first().click();return page.getByLabel(label,options);}
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import Fastify from 'fastify';
@@ -30,6 +31,8 @@ import {restoreDisposableKeycloakV1} from './manager_disposable_keycloak_recover
 import {openDisposableRecoveryV1} from './manager_disposable_postgres_recovery_fixture.mjs';
 import {verifyOriginalPlanAnnualJourney,seasonExecutionFixtureSchema} from './manager_original_plan_annual_journey_fixture.mjs';
 const acceptance=process.env.GEOX_TEST_FARM_ACCEPTANCE;
+const lowBurden=process.env.GEOX_TEST_FARM_LOW_BURDEN_UI==='1';
+if(lowBurden&&!['no-device','midseason-intake'].includes(acceptance))throw Error('Low-burden fixture needs one independent new or active-season test');
 const thermalScenario=process.env.GEOX_TEST_FARM_THERMAL_PROGRESS==='1';
 const thermalQualified=thermalScenario&&process.env.GEOX_TEST_FARM_THERMAL_QUALIFIED==='1';
 if(thermalScenario&&(acceptance!=='midseason-intake'||process.env.GEOX_TEST_OIDC_URL||process.env.GEOX_TEST_OPENED_CUSTOMER_CONFIG||process.env.GEOX_TEST_FARM_RECOVERY_PG_BIN))throw Error('Thermal source requires the isolated active-season fixture');
@@ -359,7 +362,7 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
   const origin=new URL(r.request().url()).origin;
   return origin===address||origin===new URL(issuer).origin?r.continue():r.abort();
  });
- if(thermalScenario)await browserContext.route('**/*',r=>new URL(r.request().url()).origin===address?r.continue():r.abort());
+ if(thermalScenario||lowBurden)await browserContext.route('**/*',r=>new URL(r.request().url()).origin===address?r.continue():r.abort());
  if(wx){
   if(weatherScenario)await page.clock.setFixedTime(new Date(weatherNow));
   await browserContext.route('**/*',r=>new URL(r.request().url()).origin===address?r.continue():r.abort());
@@ -416,7 +419,7 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
  await login();
  console.log('P18_PHASE=SETUP');
  await page.getByLabel('第一块田名称').fill('TEST_ONLY 田块 A');
- await page.getByLabel('首次田块登记面积').fill('20');
+ if(!lowBurden)await page.getByLabel('首次田块登记面积').fill('20');
  await expect(action('打开首块田边界')).toHaveCount(0);
  const delayFirstDirectory=acceptance==='no-device';
  const fieldRoute='**/api/v1/manager/fields';
@@ -700,9 +703,9 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
    await page.getByLabel('在产作物',{exact:true}).selectOption(thermalScenario?'CORN':'SOYBEAN');
    await page.getByLabel('实际作物季开始日期',{exact:true}).fill(day(-65));
    await page.getByLabel('预计作物季结束日期',{exact:true}).fill(day(recoveryBin?12:55));
-   await page.getByLabel('经理自报生育阶段',{exact:true}).fill('TEST_ONLY 开花期');
+   if(lowBurden)await action('暂不清楚').click();else await page.getByLabel('经理自报生育阶段',{exact:true}).fill('TEST_ONLY 开花期');
    if(thermalScenario)await page.getByLabel('实际播种日',{exact:true}).fill(day(-3));
-   if(thermalQualified)await page.getByLabel('种子标签品种代码',{exact:true}).fill('FIXTURE_CULTIVAR');
+   if(thermalQualified)await (await optionalPlanInput(page,'种子标签品种代码',{exact:true})).fill('FIXTURE_CULTIVAR');
   }else if(midseason){
    await page.getByLabel('实际作物季').selectOption(existingSeason);
    await expect(page.getByLabel('计划开始日期')).toHaveCount(0);
@@ -710,10 +713,14 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
    await page.getByLabel('计划开始日期').fill(day(-1));
    await page.getByLabel('计划结束日期').fill(day(100));
   }
-  const label=midseason?'TEST_ONLY 季中接手':'TEST_ONLY 无设备管理';
-  await page.getByLabel('计划名称').fill(label);
-  await page.getByLabel('计划种植面积 ha').fill('20');
-  if(!midseason){
+  const label=lowBurden?(intake?day(-65).slice(0,4)+'年 大豆在产计划 · TEST_ONLY 田块 A':day(-1).slice(0,4)+'年 玉米生产计划 · TEST_ONLY 田块 A'):midseason?'TEST_ONLY 季中接手':'TEST_ONLY 无设备管理';
+  if(lowBurden){
+   await expect(page.getByLabel('计划名称')).toHaveValue(label);
+   await expect(page.getByLabel('计划种植面积 ha')).not.toBeVisible();
+   await expect(page.getByLabel('目标产量 t/ha')).not.toBeVisible();
+   if(intake)await expect(page.getByLabel('经理自报生育阶段')).toHaveValue('暂不清楚');
+  }else{await page.getByLabel('计划名称').fill(label);await (await optionalPlanInput(page,'计划种植面积 ha')).fill('20');}
+  if(!midseason&&!lowBurden){
    // The ordinary manager can consult farm resources without committing or
    // losing an unsaved draft. Returning also refreshes the authorized directory.
    let navigationWrites=0;
@@ -734,6 +741,89 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
   const saved=apiResponse('POST','/'+A+'/programs');
   await action('保存种植方案').click();
   const plan=(await (await saved).json()).item;
+  if(lowBurden){
+   assert.equal(plan.payload.name,label);assert.equal(plan.payload.targets.yield_kg_per_ha,null);assert.equal(plan.payload.targets.planned_area_ha??null,null);
+   assert.equal(plan.payload.variety_code??null,null);
+   await expect(action('返回农场')).toBeEnabled();
+   const before=businessWrites.length;
+   const products=page.getByRole('navigation',{name:'GEOX 五产品导航',exact:true});
+   for(const [name,surface] of [['MCFT','land'],['ADR','science'],['Asset Line','resources'],['B-Line','execution'],['FOP','plan']]){
+    const choice=products.getByRole('button',{name:new RegExp('^'+name)});
+    await choice.click();await expect(choice).toHaveAttribute('aria-pressed','true');
+    await expect(page.locator('.r2DecisionFlow')).toHaveAttribute('data-view',surface);
+    if(surface==='execution')await expect(rect('原计划作业证据核对')).toBeVisible();
+    if(surface==='resources')await expect(rect('人员设备库存供水档案')).toBeVisible();
+   }
+   assert.equal(businessWrites.length,before);
+   if(sharedWater){
+    await products.getByRole('button',{name:/^Asset Line/}).click();
+    const stock=rect('人员设备库存供水档案');await stock.getByRole('button',{name:'登记资源',exact:true}).click();
+    await stock.getByLabel('资源类型',{exact:true}).selectOption('STOCK');await stock.getByLabel('库存商品类别',{exact:true}).selectOption('SEED');
+    await stock.getByLabel('资源名称',{exact:true}).fill('TEST_ONLY 表格种子库存');await stock.getByLabel('资源具体说明',{exact:true}).fill('TEST_ONLY 玉米种子');
+    const header='来源,版本,盘点日,有效截止日,批次,作物,品种,标签版本,数量口径,单位,每袋粒数,数量,未释放预留,已消耗,其他不可用';
+    const row=['TEST_ONLY 仓库导出','csv-v1',day(0),day(10),'LOT-CSV','CORN','VAR-CSV','LABEL-CSV','ON_HAND','seed','','850000','50000','10000','0'];
+    await stock.getByLabel('导入种子库存快照',{exact:true}).setInputFiles({name:'stock.csv',mimeType:'text/csv',buffer:Buffer.from(header+'\n'+row.join(',')+'\n')});
+    await stock.getByRole('button',{name:'采用表中已有批次资料',exact:true}).click();
+    for(const [k,v] of [['批次号','LOT-CSV'],['品种名称','VAR-CSV'],['作物代码（与生产季一致）','CORN'],['商品标签版本','LABEL-CSV'],['资源资料来源','TEST_ONLY 仓库导出'],['资源资料日期',day(0)]])await expect(stock.getByLabel(k,{exact:true})).toHaveValue(v);
+    await expect(stock.getByLabel('声明资源数量',{exact:true})).toHaveValue('');
+    assert.equal(businessWrites.length,before);
+    await stock.getByLabel('已核实来源、批次、数量口径及有效期',{exact:true}).check();
+    const receipt=apiResponse('POST','/shared-resources');await stock.getByRole('button',{name:'确认保存资源',exact:true}).click();await receipt;
+    await expect(stock.getByText(/实际可用量：800000 粒/)).toBeVisible();
+    const resources=await page.evaluate(async A=>(await fetch('/api/v1/manager/fields/'+A+'/shared-resources').then(r=>r.json())).item,A);
+    const saved=resources.current.intent.resources.find(r=>r.name==='TEST_ONLY 表格种子库存');
+    assert.equal(saved.quantity,null);assert.equal(saved.seed_balance.version,'csv-v1');assert.equal(saved.seed_balance.consumed,10000);
+    assert.equal(businessWrites.length,before+1);
+    await products.getByRole('button',{name:/^FOP/}).click();
+    console.log('PASS_LOW_BURDEN_SEED_CSV_AUTHORIZED_RESOURCE_READBACK_NO_MANUAL_TECHNICAL_FIELDS_TEST_ONLY');
+   }
+   const exact=await page.evaluate(async({A,id})=>(await fetch('/api/v1/manager/fields/'+A+'/programs/'+id).then(r=>r.json())).item,{A,id:plan.payload.program_id});
+   assert.equal(exact.fact_id,plan.fact_id);
+   await page.setViewportSize({width:390,height:844});await expect(products).toBeVisible();
+   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+   await page.screenshot({path:join(output,'low-burden-five-products-mobile.png')});await page.setViewportSize({width:1440,height:1000});
+   await page.getByRole('navigation',{name:'计划工作台分区'}).getByRole('button',{name:'工作安排',exact:true}).click();
+   const works=rect('田块独立日常工作');await works.getByRole('button',{name:'登记日常工作',exact:true}).click();
+   const entry=rect('日常工作登记');await entry.getByLabel('工作名称').fill('TEST_ONLY 下一次巡田');
+   await entry.getByLabel('日常工作计划日期').fill(day(0));await entry.getByLabel('日常工作负责人').fill('TEST_ONLY 负责人');
+   const drafted=apiResponse('POST','/work-records');await entry.getByRole('button',{name:'确认保存日常工作',exact:true}).click();await drafted;
+   await expect(works.getByText('工作已保存并回读确认')).toBeVisible();
+   const row=works.locator('article').filter({hasText:'TEST_ONLY 下一次巡田'});
+   await row.getByRole('button',{name:'记录完成',exact:true}).click();
+   await expect(entry.getByLabel('工作名称',{exact:true})).toHaveCount(0);
+   await expect(entry.getByRole('button',{name:'确认保存日常工作'})).toBeDisabled();
+   await entry.getByRole('button',{name:'有异常、部分完成或需要更正'}).click();
+   await expect(entry.getByLabel('工作状态')).toHaveValue('PLANNED');
+   await expect(entry.getByRole('button',{name:'确认保存日常工作'})).toBeDisabled();
+   await entry.getByRole('button',{name:'取消编辑'}).click();
+   await row.getByRole('button',{name:'记录完成',exact:true}).click();
+   await entry.getByRole('button',{name:'仅部分完成',exact:true}).click();
+   await expect(entry.getByLabel('日常工作完成日期')).toHaveCount(0);
+   await expect(entry.getByRole('button',{name:'确认保存日常工作'})).toBeDisabled();
+   await entry.getByLabel('日常工作结果').fill('TEST_ONLY 北半已巡，南半待巡');
+   const partial=apiResponse('POST','/work-records');
+   await entry.getByRole('button',{name:'确认保存日常工作',exact:true}).click();
+   const part=await partial;assert.equal(part.request().postDataJSON().status,'PLANNED');assert.equal(part.request().postDataJSON().actual_on,null);
+   const originalWorkId=part.request().postDataJSON().work_id;
+   await expect(row.getByText(/经理记录进度.*南半待巡/)).toBeVisible();
+   await row.getByRole('button',{name:'记录完成',exact:true}).click();
+   await entry.getByRole('button',{name:'已巡完，未见异常',exact:true}).click();
+   const finished=apiResponse('POST','/work-records');
+   await entry.getByRole('button',{name:'确认保存日常工作',exact:true}).click();
+   const done=await finished;const submitted=done.request().postDataJSON();
+   assert.equal(submitted.title,'TEST_ONLY 下一次巡田');assert.equal(submitted.responsible_label,'TEST_ONLY 负责人');assert.equal(submitted.status,'COMPLETED');assert.equal(submitted.work_id,originalWorkId);assert.equal(submitted.result,'经理确认已巡田，未见异常');assert(submitted.expected_fact_id);
+   await expect(works.getByText('工作已保存并回读确认')).toBeVisible();
+   await expect(row.getByText(/经理记录完成.*未见异常/)).toBeVisible();
+   const priorWrites=businessWrites.length;
+   await action('返回农场').click();
+   const farmNav=page.getByRole('navigation',{name:'GEOX 五产品导航',exact:true});
+   await farmNav.getByRole('button',{name:/^FOP/}).click();
+   await expect(page.locator('.r2DecisionFlow')).toHaveAttribute('data-view','plan');
+   await expect(page.getByLabel('已有经营计划')).toHaveValue(plan.payload.program_id);
+   assert.equal(businessWrites.length,priorWrites);
+   console.log('PASS_MANAGER_LOW_BURDEN_FIVE_PRODUCT_EXACT_PLAN_NEW_OR_ACTIVE_QUICK_WORK_NO_DUPLICATE_TEST_ONLY',JSON.stringify({intake,name_auto:true,required_optional_typing:0,normal_result_typing:0,navigation_new_writes:0}));
+   return;
+  }
   if(thermalScenario){
    // Actual ordinary manager entry, same persisted plan and same independent
    // source composition; no browser-supplied thermal input.
@@ -1297,9 +1387,9 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
   await page.getByLabel('计划开始日期').fill(continuous?day(-1):'2041-04-01');
   await page.getByLabel('计划结束日期').fill(continuous?day(12):'2041-10-31');
   if(scientific){
-   await page.getByLabel('计划种植面积 ha').fill(field===A?'20':'10');
-   await page.getByLabel('目标产量 t/ha').fill('10');
-   await page.getByLabel('种子标签品种代码').fill('TEST_ONLY_CULTIVAR');
+   await (await optionalPlanInput(page,'计划种植面积 ha')).fill(field===A?'20':'10');
+   await (await optionalPlanInput(page,'目标产量 t/ha')).fill('10');
+   await (await optionalPlanInput(page,'种子标签品种代码')).fill('TEST_ONLY_CULTIVAR');
   }
 
   const plan=apiResponse('POST','/'+field+'/programs');

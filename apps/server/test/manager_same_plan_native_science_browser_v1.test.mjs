@@ -1,3 +1,4 @@
+async function optionalPlanInput(page,label,options){const closed=page.locator("details[data-manager-optional-plan-inputs]:not([open]) > summary");if(await closed.count()&&await closed.first().isVisible())await closed.first().click();return page.getByLabel(label,options);}
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import Fastify from 'fastify';
@@ -201,10 +202,10 @@ test(qualifiedPdfPath?'R2 same original plan: reviewed PDF science, original bas
  await page.getByLabel('计划名称').fill('TEST_ONLY 完整季同一玉米计划');
  await page.getByLabel('计划开始日期').fill(qualifiedPdfPath?'2041-04-01':day(-1));
  await page.getByLabel('计划结束日期').fill(qualifiedPdfPath?'2041-10-01':day(continuous?12:150));
- await page.getByLabel('计划种植面积 ha').fill('20');
- await page.getByLabel('目标产量 t/ha').fill('10');
- await page.getByLabel('计划计量含水率 %',{exact:true}).fill('15');
- await page.getByLabel('种子标签品种代码').fill(qualifiedPdfPath?'AUTHORED-TEST-VARIETY':'TEST_ONLY_CULTIVAR');
+ await (await optionalPlanInput(page,'计划种植面积 ha')).fill('20');
+ await (await optionalPlanInput(page,'目标产量 t/ha')).fill('10');
+ await (await optionalPlanInput(page,'计划计量含水率 %',{exact:true})).fill('15');
+ await (await optionalPlanInput(page,'种子标签品种代码')).fill(qualifiedPdfPath?'AUTHORED-TEST-VARIETY':'TEST_ONLY_CULTIVAR');
  await page.getByText('作物目标与经营约束（可选）',{exact:true}).click();
  await page.getByLabel('每日灌溉上限 mm',{exact:true}).fill('85');
  const pa=apiResponse('POST','/'+A+'/programs');

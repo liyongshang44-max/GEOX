@@ -1,3 +1,4 @@
+async function optionalPlanInput(page,label,options){const closed=page.locator("details[data-manager-optional-plan-inputs]:not([open]) > summary");if(await closed.count()&&await closed.first().isVisible())await closed.first().click();return page.getByLabel(label,options);}
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import Fastify from 'fastify';
@@ -120,9 +121,9 @@ test(executionOnly?'R2 original plan: native-shaped isolated receipt, anomaly an
  await page.getByLabel('计划名称').fill('TEST_ONLY 完整季同一玉米计划');
  await page.getByLabel('计划开始日期').fill(annualJourney?'2025-04-01':'2041-04-01');
  await page.getByLabel('计划结束日期').fill(annualJourney?'2025-10-31':'2041-10-31');
- await page.getByLabel('计划种植面积 ha').fill('20');
- await page.getByLabel('目标产量 t/ha').fill('10');
- await page.getByLabel('种子标签品种代码').fill('TEST_ONLY_CULTIVAR');
+ await (await optionalPlanInput(page,'计划种植面积 ha')).fill('20');
+ await (await optionalPlanInput(page,'目标产量 t/ha')).fill('10');
+ await (await optionalPlanInput(page,'种子标签品种代码')).fill('TEST_ONLY_CULTIVAR');
  const pa=apiResponse('POST','/'+A+'/programs');
  await action('保存种植方案').click();const p=(await (await pa).json()).item;
  if(executionOnly){
