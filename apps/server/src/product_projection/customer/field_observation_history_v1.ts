@@ -56,20 +56,27 @@ export class PostgresFieldObservationHistoryBuilderV1{
       AND record_json#>>'{payload,group_id}'=$5 AND record_json#>>'{payload,field_id}'=$6
       AND record_json#>>'{payload,dataset_id}'=ANY($7::text[]) AND occurred_at <= $8::timestamptz
       AND (record_json#>>'{payload,role_time,ingested_at}')::timestamptz <= $8::timestamptz
-      AND EXISTS (SELECT 1 FROM jsonb_to_recordset($9::jsonb) AS g(dataset_id text, source_use_policy_ref text, season_id text, zone_id text)
-          WHERE g.dataset_id=record_json#>>'{payload,dataset_id}' AND g.source_use_policy_ref=record_json#>>'{payload,source_payload,use_policy_ref}'
-            AND (g.season_id IS NULL OR (g.season_id=record_json#>>'{payload,season_id}' AND g.zone_id=record_json#>>'{payload,zone_id}')))
     `;
-   const args=[SOURCE,TYPE,scope.tenant_id,scope.project_id,scope.group_id,fieldRef,grants.map(g=>g.dataset_id),cursor?.as_of??now,JSON.stringify(grants.map(g=>({dataset_id:g.dataset_id,source_use_policy_ref:g.source_use_policy_ref,season_id:g.season_id??null,zone_id:g.zone_id??null})))];
+   const args=[SOURCE,TYPE,scope.tenant_id,scope.project_id,scope.group_id,fieldRef,grants.map(g=>g.dataset_id),cursor?.as_of??now];
+   // Field-wide legacy grants retain the established query and pagination
+   // argument positions; source-policy mismatches still fail the row verifier.
+   // The independently scoped customer reader adds only a bound SQL filter.
+   const scoped=grants.some(g=>g.season_id!==undefined);
+   const scopeArgs=scoped?[JSON.stringify(grants.map(g=>({dataset_id:g.dataset_id,source_use_policy_ref:g.source_use_policy_ref,season_id:g.season_id??null,zone_id:g.zone_id??null})))]:[];
+   const scopeFilter=(index:number)=>scoped?`AND EXISTS (SELECT 1 FROM jsonb_to_recordset($${index}::jsonb) AS g(dataset_id text, source_use_policy_ref text, season_id text, zone_id text)
+          WHERE g.dataset_id=record_json#>>'{payload,dataset_id}'
+            AND (g.season_id IS NULL OR (g.source_use_policy_ref=record_json#>>'{payload,source_payload,use_policy_ref}' AND g.season_id=record_json#>>'{payload,season_id}' AND g.zone_id=record_json#>>'{payload,zone_id}')))`:'';
    const result=view==='latest'
     ?await this.pool.query(`SELECT fact_id,occurred_at,record_json FROM (
       SELECT DISTINCT ON (record_json#>>'{payload,binding_id}') fact_id,occurred_at,record_json FROM public.facts ${where}
-      AND record_json#>>'{payload,binding_id}'=ANY($10::text[])
+      AND record_json#>>'{payload,binding_id}'=ANY($9::text[])
+      ${scopeFilter(10)}
       ORDER BY record_json#>>'{payload,binding_id}',occurred_at DESC,fact_id DESC
-     ) AS latest_depth ORDER BY occurred_at ASC,fact_id ASC`,[...args,COOK_AWDB_DEPTHS_V1.map(d=>'awdb_scan_sms_'+d+'mm_v1')])
+     ) AS latest_depth ORDER BY occurred_at ASC,fact_id ASC`,[...args,COOK_AWDB_DEPTHS_V1.map(d=>'awdb_scan_sms_'+d+'mm_v1'),...scopeArgs])
     :await this.pool.query(`SELECT fact_id,occurred_at,record_json FROM public.facts ${where}
-      AND ($10::timestamptz IS NULL OR (occurred_at,fact_id)${view==='recent'?'<':'>'}($10::timestamptz,$11::text))
-      ORDER BY occurred_at ${view==='recent'?'DESC':'ASC'},fact_id ${view==='recent'?'DESC':'ASC'} LIMIT $12`,[...args,cursor?.time??null,cursor?.id??'',limit+1]);
+      AND ($9::timestamptz IS NULL OR (occurred_at,fact_id)${view==='recent'?'<':'>'}($9::timestamptz,$10::text))
+      ${scopeFilter(12)}
+      ORDER BY occurred_at ${view==='recent'?'DESC':'ASC'},fact_id ${view==='recent'?'DESC':'ASC'} LIMIT $11`,[...args,cursor?.time??null,cursor?.id??'',limit+1,...scopeArgs]);
    rows=result.rows;
   }
   const selected=rows.slice(0,limit);

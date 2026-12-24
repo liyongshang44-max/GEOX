@@ -15,8 +15,8 @@ test('existing manager observation route admits only exact source/season/zone, r
  let revoked=false,wrongSeason=false,revokeDuringQuery=false,queries=0;
  const pool={query:async(sql:string,args:any[])=>{
   if(sql.startsWith('SELECT field_id')){assert.deepEqual(args,[scope.tenant_id,scope.project_id,scope.group_id,scope.field_id]);return {rows:[{field_id:scope.field_id}]};}
-  queries++;assert.match(sql,/jsonb_to_recordset/);
-  assert.deepEqual(JSON.parse(args[8]),[{dataset_id:'fixture-dataset',source_use_policy_ref:'fixture-use-policy',season_id:scope.season_id,zone_id:scope.zone_id}]);
+  queries++;assert.match(sql,/jsonb_to_recordset\(\$12::jsonb\)/);assert.deepEqual(args.slice(8,11),[null,'',101]);
+  assert.deepEqual(JSON.parse(args[11]),[{dataset_id:'fixture-dataset',source_use_policy_ref:'fixture-use-policy',season_id:scope.season_id,zone_id:scope.zone_id}]);
   if(revokeDuringQuery)revoked=true;
   const out=structuredClone(row);if(wrongSeason)out.record_json.payload.season_id='different-season';return {rows:[out]};
  }};
