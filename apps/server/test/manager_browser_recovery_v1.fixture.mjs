@@ -1214,7 +1214,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     const currentContext=page.getByRole('region',{name:'当前生产计划'});await currentContext.getByRole('button',{name:'查看计划工作',exact:true}).click();
     await page.getByRole('heading',{name:'生产准备工作与修订反馈',exact:true}).waitFor();
     await currentContext.getByRole('button',{name:'返回当前计划',exact:true}).click();
-    await page.getByText('计划版本与历史',{exact:true}).waitFor();const nextActions=page.getByRole('region',{name:'当前计划下一步'});await nextActions.getByRole('button',{name:'核对实际生产资料',exact:true}).waitFor();assert.equal(await nextActions.getByRole('button').count(),2);assert.equal(customerNavWrites,0);page.off('request',customerNavWatch);console.log('PASS PRODUCT_MANAGER_DISCOVER_SAVED_PLAN_AND_WORK_DIRECT_NO_WRITE_TEST_ONLY');
+    await page.getByText('计划版本与历史',{exact:true}).waitFor();const nextActions=page.getByRole('region',{name:'当前计划下一步'});await nextActions.getByRole('button',{name:'核对实际生产资料',exact:true}).waitFor();await nextActions.getByRole('button',{name:'查看已保存措施与反馈',exact:true}).waitFor();await nextActions.getByRole('button',{name:'查看本季经营记录',exact:true}).waitFor();assert([3,4].includes(await nextActions.getByRole('button').count()));assert.equal(customerNavWrites,0);page.off('request',customerNavWatch);console.log('PASS PRODUCT_MANAGER_DISCOVER_SAVED_PLAN_AND_WORK_DIRECT_NO_WRITE_TEST_ONLY');
     await tab('计划');
     await page.getByText('目标总产量：1,000 t（经理声明目标，非科学预测）',{exact:true}).waitFor();
     assert.equal(await page.getByLabel('计划计量含水率 %',{exact:true}).inputValue(),'');

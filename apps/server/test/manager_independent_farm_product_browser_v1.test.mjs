@@ -693,6 +693,17 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
    await expect(action('返回农场')).toBeEnabled();
    const before=businessWrites.length;
    await action('返回农场').click();
+   const queue=rect('农场今日工作与计划'),farmMap=rect('田块分布');
+   await expect(queue).toBeVisible();await expect(farmMap).toBeVisible();
+   const queueFirst=await page.evaluate(()=>Boolean(document.querySelector('[aria-label="农场今日工作与计划"]').compareDocumentPosition(document.querySelector('[aria-label="田块分布"]'))&Node.DOCUMENT_POSITION_FOLLOWING));
+   assert.equal(queueFirst,true);
+   await expect(farmMap.getByRole('button',{name:'仅显示农场边界',exact:true})).toBeVisible();
+   const desktopSize=page.viewportSize();await page.setViewportSize({width:390,height:844});
+   const [qBox,mBox]=await Promise.all([queue.boundingBox(),farmMap.boundingBox()]);
+   assert(qBox&&mBox&&qBox.y<mBox.y);
+   await page.screenshot({path:join(output,'交互改进-手机农场首页.png')});
+   await page.setViewportSize(desktopSize);
+   console.log('PASS_PRODUCT_HOME_WORK_BEFORE_EXISTING_MAP_MOBILE_TEST_ONLY');
    await page.getByRole('navigation',{name:'农场导航'}).getByRole('button',{name:'资源资产',exact:true}).click();
    const reopened=apiResponse('GET','/'+A+'/programs/'+plan.payload.program_id);
    await rect('连接与数据来源').getByRole('button',{name:'打开所选田块的资料来源',exact:true}).click();
@@ -771,6 +782,35 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
   assert.equal(businessWrites.length,beforeTrace);
   await planTab();
   console.log('PASS PRODUCT_SAVED_PLAN_TRACE_DIRECT_OPEN_NO_WRITE_TEST_ONLY');
+  // Test the new manager-facing navigation on the existing ordinary plan.
+  if(!midseason){
+   const hub=rect('当前计划下一步'),beforeNav=businessWrites.length;
+   await expect(hub).toBeVisible();
+   await expect(hub.getByRole('button',{name:'核对实际生产资料',exact:true})).toHaveCount(1);
+   await expect(hub.getByRole('button',{name:'查看已保存措施与反馈',exact:true})).toBeEnabled();
+   await expect(rect('已保存生产措施与反馈')).toBeVisible();
+   const ordered=await page.evaluate(()=>Boolean(document.getElementById('current-plan-saved-measures').compareDocumentPosition(document.querySelector('[aria-label="自动生成生产候选方案"]'))&Node.DOCUMENT_POSITION_FOLLOWING));
+   assert.equal(ordered,true);
+   await hub.getByRole('button',{name:'查看已保存措施与反馈',exact:true}).click();
+   await expect(page.locator('#current-plan-saved-measures')).toBeFocused();
+   await hub.getByRole('button',{name:'查看本季经营记录',exact:true}).click();
+   await expect(rect('当前计划季内经营入口')).toBeFocused();
+   assert.equal(businessWrites.length,beforeNav);
+   const desktop=page.viewportSize();
+   const summary=rect('已保存生产目标'),summaryBox=await summary.boundingBox(),hubBox=await hub.boundingBox();
+   assert(summaryBox&&hubBox&&summaryBox.width>=hubBox.width*0.8);
+
+   await page.setViewportSize({width:390,height:844});
+   await hub.scrollIntoViewIfNeeded();
+   const dimensions=await hub.evaluate(e=>({width:e.clientWidth,scroll:e.scrollWidth,buttons:[...e.querySelectorAll('button')].map(x=>x.getBoundingClientRect().width)}));
+   assert(dimensions.scroll<=dimensions.width+1&&dimensions.buttons.every(x=>x>70));
+   await page.screenshot({path:join(output,'交互改进-手机计划入口.png')});
+   await page.setViewportSize(desktop);
+   await hub.scrollIntoViewIfNeeded();
+   await page.screenshot({path:join(output,'交互改进-桌面计划入口.png')});
+   console.log('PASS_PRODUCT_PLAN_CONTINUATION_SAVED_FIRST_FOCUS_MOBILE_NO_WRITE_TEST_ONLY');
+  }
+
   if(objectStore){assert.equal(basis.basis.satellite_reference?.program_fact_id,plan.fact_id);assert.equal(basis.basis.satellite_reference.rows[0]?.status,'NO_VALID_PIXELS');}
   if(wx){
    const w=basis.basis.weather_reference;
@@ -824,6 +864,20 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
   assert.equal(draft.draft.program_fact_id,plan.fact_id);
   assert.equal(draft.draft.planning_only,true);
   assert.equal(draft.draft.production_measure.gross_depth_mm,null);
+  if(!midseason){
+   await expect(action('返回农场')).toBeEnabled();
+   const before=businessWrites.length;
+   await action('返回农场').click();
+   const savedWork=rect('已保存计划工作').filter({hasText:'灌溉方案'});
+   await expect(savedWork).toBeVisible();
+   const exactRead=apiResponse('GET','/'+A+'/programs/'+plan.payload.program_id);
+   await savedWork.getByRole('button',{name:'打开生产方案',exact:true}).click();
+   assert.equal((await (await exactRead).json()).item.fact_id,plan.fact_id);
+   await expect(page.locator('#geox-measure-arrangement-'+draft.fact_id)).toBeFocused();
+   assert.equal(businessWrites.length,before);
+   console.log('PASS_PRODUCT_HOME_DIRECT_EXACT_SAVED_WORK_NO_WRITE_TEST_ONLY');
+  }
+
   if(sharedWater){
    const water=rect('共享供水比较：TEST_ONLY 共享供水');
    await expect(water.getByText(/需求未评价，不计算额度差额/)).toBeVisible();
@@ -1116,6 +1170,34 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
   }
   if(wx)console.log('TEST_ONLY_NO_DEVICE_FIRST_BOUNDARY_TWO_WEATHER_REFRESHES_WITHDRAWAL_RELOGIN=PASS; synthetic_provider_calls='+wx.count());
   if(openedConfig)console.log('TEST_ONLY_OPENED_CUSTOMER_NATIVE_KEYCLOAK_FIRST_PASSWORD_CHANGE_GROUP_USERINFO_AND_RELOGIN=PASS');
+  if(!midseason){
+   const previousWrites=businessWrites.length;
+   await action('返回农场').click();
+   await page.getByRole('navigation',{name:'农场导航'}).getByRole('button',{name:'年度计划',exact:true}).click();
+   const planCard=rect('已保存田块计划').filter({hasText:label});
+   await expect(planCard).toBeVisible();
+   const exactRead=apiResponse('GET','/'+A+'/programs/'+plan.payload.program_id);
+   await planCard.getByRole('button',{name:'查看该计划经营记录',exact:true}).click();
+   assert.equal((await (await exactRead).json()).item.fact_id,plan.fact_id);
+   await expect(rect('当前计划季内经营入口')).toBeFocused();
+   assert.equal(businessWrites.length,previousWrites);
+   console.log('PASS_PRODUCT_ANNUAL_DIRECT_ORIGINAL_PLAN_OPERATING_NO_WRITE_TEST_ONLY');
+  }
+  if(!midseason){
+   const denied='**/api/v1/manager/fields/'+A+'/programs/'+plan.payload.program_id+'/versions/'+plan.fact_id+'/decision-bases';
+   const deny=route=>route.fulfill({status:403,contentType:'application/json',body:JSON.stringify({ok:false,error:'MANAGER_AUTHORITY_DENIED'})});
+   const before=businessWrites.length;
+   await page.route(denied,deny);
+   try{
+    await open('TEST_ONLY 田块 A');
+    await planTab();
+    await page.getByLabel('已有经营计划').selectOption(plan.payload.program_id);
+    await expect(page.getByRole('alert').filter({hasText:'当前账号没有此项资料或操作的权限'})).toBeVisible();
+    await expect(page.getByText('MANAGER_AUTHORITY_DENIED',{exact:true})).toHaveCount(0);
+    assert.equal(businessWrites.length,before);
+    console.log('PASS_PRODUCT_MANAGER_FRIENDLY_PERMISSION_ERROR_NO_WRITE_TEST_ONLY');
+   }finally{await page.unroute(denied,deny);}
+  }
   console.log('TEST_ONLY_PASS='+acceptance+';same_plan_irrigation_not_evaluated;manual_inspection_relogin;no_sowing_write');
   return;
  }

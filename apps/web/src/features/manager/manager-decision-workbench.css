@@ -170,3 +170,21 @@
 .gxFirstFieldForm{display:grid;gap:12px}.r2FarmShell .gxFirstFieldForm h2,.gxFirstFieldForm p{margin:0}.gxFirstFieldInputs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;max-width:760px}.gxFirstFieldInputs label{display:grid;gap:6px;color:#38594d;font-weight:600;min-width:0}.gxFirstFieldInputs input{width:100%;min-width:0;padding:10px 12px;border:1px solid #cbd9d4;border-radius:8px;background:white;font:inherit;color:#17372e}.gxFirstFieldInputs input:focus-visible{outline:2px solid #11694f;outline-offset:2px}.gxFirstFieldForm details{margin:0;font-size:14px}@media(max-width:650px){.gxFirstFieldInputs{grid-template-columns:minmax(0,1fr)}}
 
 .r2ArrangementCard:focus { outline: 2px solid currentColor; outline-offset: 3px; }
+
+/* Existing-plan continuation is deliberately above the long evidence forms. */
+.r2CustomerApp .gxPlanActionHub{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;border-color:#cce4d5;background:#f7fcf8}
+.r2CustomerApp .gxPlanActionHub h2{margin:0 0 4px;color:#103c33;font-size:1.1rem}
+.r2CustomerApp .gxPlanActionHub p{margin:0;line-height:1.5;color:#435e53}
+.r2CustomerApp #current-plan-saved-measures:focus,.r2CustomerApp #current-plan-stage-start:focus{outline:2px solid #17694f;outline-offset:4px;border-radius:6px}
+.r2CustomerApp #current-plan-saved-measures,.r2CustomerApp #current-plan-stage-start{scroll-margin-top:16px}
+@media(max-width:650px){.r2CustomerApp .gxPlanActionHub .gxActionRow{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}.r2CustomerApp .gxPlanActionHub .customerButton{width:100%;min-width:0;white-space:normal;line-height:1.35}.r2CustomerApp .gxPlanActionHub .gxPrimaryAction{grid-column:1/-1}}
+
+/* The work queue leads both visual and keyboard order; map remains adjacent
+   and stays on the existing, independently authorized default basemap. */
+.r2CustomerApp .gxHomeWorkFirst{grid-template-columns:minmax(0,1fr) minmax(0,1.35fr);align-items:start}
+.r2CustomerApp .gxHomeWork>p{margin:0 0 10px;font-size:14px}
+@media(max-width:740px){.r2CustomerApp .gxHomeWorkFirst{grid-template-columns:minmax(0,1fr)}.r2CustomerApp .gxHomeWork .gxQueue{max-height:300px;overflow:auto;overscroll-behavior:contain}}
+/* A saved plan is one workspace, not a half-width isolated summary card. */
+@media(min-width:900px){
+ .r2CustomerApp .r2DecisionFlow[data-view=plan]>.gxContents>*{grid-column:1/-1;min-width:0}
+}
