@@ -261,6 +261,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     const resources=page.getByRole('region',{name:'人员设备库存供水档案',exact:true}),stockPath=root+'/shared-resources';
     await resources.getByRole('button',{name:'登记资源',exact:true}).click();
     await resources.getByLabel('资源类型',{exact:true}).selectOption('STOCK');
+    await resources.getByText('补充资源资料（可选）',{exact:true}).click();
     await resources.getByLabel('库存商品类别',{exact:true}).selectOption('SEED');
     await resources.getByLabel('库存单位',{exact:true}).selectOption('count');
     await resources.getByLabel('计数依据',{exact:true}).selectOption('SEED');
@@ -325,6 +326,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     const card=resources.getByRole('article').filter({hasText:'TEST_ONLY second farm seed stock'});
     await card.getByRole('button',{name:'更正资源',exact:true}).click();
     const correction=resources.getByRole('region',{name:'更正资源声明',exact:true});
+    await correction.getByText('补充资源资料（可选）',{exact:true}).click();
     await correction.getByLabel('本次资源更正原因',{exact:true}).fill('TEST_ONLY new warehouse snapshot');
     await correction.getByLabel('声明资源数量',{exact:true}).fill('1200000');
     await correction.getByLabel('导入种子库存快照',{exact:true}).setInputFiles({name:'stock-v2.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify({...snapshot,version:'stock-v2',quantity:1250000}))});
@@ -421,6 +423,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     await farmGo('资源资产');
     await resources.getByRole('button',{name:'登记资源',exact:true}).click();
     await resources.getByLabel('资源类型',{exact:true}).selectOption('STOCK');
+    await resources.getByText('补充资源资料（可选）',{exact:true}).click();
     await resources.getByLabel('库存商品类别',{exact:true}).selectOption('SEED');
     await resources.getByLabel('库存单位',{exact:true}).selectOption('count');
     await resources.getByLabel('计数依据',{exact:true}).selectOption('SEED');
@@ -472,6 +475,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     await farmGo('资源资产');
     await sowStockCard.getByRole('button',{name:'更正资源',exact:true}).click();
     const sowCorrection=resources.getByRole('region',{name:'更正资源声明',exact:true});
+    await sowCorrection.getByText('补充资源资料（可选）',{exact:true}).click();
     await sowCorrection.getByLabel('本次资源更正原因',{exact:true}).fill('TEST_ONLY current exact-batch warehouse balance');
     await sowCorrection.getByLabel('声明资源数量',{exact:true}).fill('1800000');
     await uploadSowSnapshot(sowCorrection,{...sowSnapshot,version:'science-stock-v2',quantity:1850000});
@@ -589,11 +593,13 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     await farmGo('资源资产');
     await resources.getByRole('button',{name:'登记资源',exact:true}).click();
     await resources.getByLabel('资源类型',{exact:true}).selectOption('PERSONNEL');
+    await resources.getByText('补充资源资料（可选）',{exact:true}).click();
     for(const [title,value] of [['资源名称',fertPerson],['资源资料来源','TEST_ONLY staff roster'],['资源资料日期',day],['已有承诺开始时间','2041-04-12T08:00'],['已有承诺结束时间','2041-04-12T11:00'],['已有承诺资料来源','TEST_ONLY existing work']])await resources.getByLabel(title,{exact:true}).fill(value);
     const personnelAsset=await receive('POST',stockPath,()=>resources.getByRole('button',{name:'确认保存资源',exact:true}).click());
     await resources.getByText('资源登记已保存并回读确认',{exact:true}).waitFor();
     await resources.getByRole('button',{name:'登记资源',exact:true}).click();
     await resources.getByLabel('资源类型',{exact:true}).selectOption('STOCK');
+    await resources.getByText('补充资源资料（可选）',{exact:true}).click();
     await resources.getByLabel('库存商品类别',{exact:true}).selectOption('FERTILIZER');
     await resources.getByLabel('库存单位',{exact:true}).selectOption('kg');
     const fertExport={source_ref:'TEST_ONLY manager fertilizer export',version:'fert-browser-v1',as_of:day,valid_until:'2041-10-31',
@@ -944,6 +950,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
      await panel.getByLabel('资源具体说明',{exact:true}).fill('TEST_ONLY packaged seed');
      await panel.getByLabel('声明资源数量',{exact:true}).fill('2');
      await panel.getByLabel('库存单位',{exact:true}).selectOption('bag');
+     await panel.getByText('补充资源资料（可选）',{exact:true}).click();
      await panel.getByLabel('库存商品类别',{exact:true}).selectOption('SEED');
      await panel.getByLabel('批次号',{exact:true}).fill('TEST_ONLY-L01');
      await panel.getByLabel('品种名称',{exact:true}).fill('TEST_ONLY seed');
@@ -969,6 +976,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
      const seedCard=panel.getByRole('article').filter({hasText:'TEST_ONLY browser seed lot'});
      await seedCard.getByRole('button',{name:'更正资源',exact:true}).click();
      const correction=panel.getByRole('region',{name:'更正资源声明',exact:true});
+     await correction.getByText('补充资源资料（可选）',{exact:true}).click();
      assert.equal(await correction.getByLabel('声明资源数量',{exact:true}).inputValue(),'2');
      assert.equal(await correction.getByLabel('批次号',{exact:true}).inputValue(),'TEST_ONLY-L01');
      assert.equal(await correction.getByLabel('每包实际数量',{exact:true}).inputValue(),'1000');

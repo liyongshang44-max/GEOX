@@ -372,7 +372,7 @@ test('TEST_ONLY manager can register exact additional slots, with no inherited w
      await reg.getByLabel('资源名称',{exact:true}).fill(name);
      if(detail)await reg.getByLabel('资源具体说明',{exact:true}).fill(detail);
      if(quantity)await reg.getByLabel('声明资源数量',{exact:true}).fill(quantity);
-     if(kind==='STOCK')await reg.getByLabel('库存商品类别',{exact:true}).selectOption('FERTILIZER');
+     if(kind==='STOCK'){await reg.getByText('补充资源资料（可选）',{exact:true}).click();await reg.getByLabel('库存商品类别',{exact:true}).selectOption('FERTILIZER');}
      await reg.getByLabel('资源资料来源',{exact:true}).fill('TEST_ONLY 经理声明');
      await reg.getByLabel('资源资料日期',{exact:true}).fill(date(0));
      const pending=page.waitForResponse(r=>r.request().method()==='POST'&&new URL(r.url()).pathname===resourcePath);

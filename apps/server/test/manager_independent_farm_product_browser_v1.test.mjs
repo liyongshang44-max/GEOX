@@ -660,6 +660,7 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
    await panel.getByLabel('资源名称',{exact:true}).fill('TEST_ONLY 共享供水');
    await panel.getByLabel('资源具体说明',{exact:true}).fill('TEST_ONLY 井水声明');
    await panel.getByLabel('声明资源数量',{exact:true}).fill('60');
+   await panel.getByText('补充资源资料（可选）',{exact:true}).click();
    await panel.getByLabel('声明供水额度 m³',{exact:true}).fill('200');
    await panel.getByLabel('额度起始日期',{exact:true}).fill(day(0));
    await panel.getByLabel('额度结束日期',{exact:true}).fill(day(5));
@@ -759,7 +760,7 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
    if(sharedWater){
     await products.getByRole('button',{name:/^Asset Line/}).click();
     const stock=rect('人员设备库存供水档案');await stock.getByRole('button',{name:'登记资源',exact:true}).click();
-    await stock.getByLabel('资源类型',{exact:true}).selectOption('STOCK');await stock.getByLabel('库存商品类别',{exact:true}).selectOption('SEED');
+    await stock.getByLabel('资源类型',{exact:true}).selectOption('STOCK');await stock.getByText('补充资源资料（可选）',{exact:true}).click();await stock.getByLabel('库存商品类别',{exact:true}).selectOption('SEED');
     await stock.getByLabel('资源名称',{exact:true}).fill('TEST_ONLY 表格种子库存');await stock.getByLabel('资源具体说明',{exact:true}).fill('TEST_ONLY 玉米种子');
     const header='来源,版本,盘点日,有效截止日,批次,作物,品种,标签版本,数量口径,单位,每袋粒数,数量,未释放预留,已消耗,其他不可用';
     const row=['TEST_ONLY 仓库导出','csv-v1',day(0),day(10),'LOT-CSV','CORN','VAR-CSV','LABEL-CSV','ON_HAND','seed','','850000','50000','10000','0'];
@@ -1147,6 +1148,7 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
    await page.getByLabel('已授权土地',{exact:true}).selectOption(A);
    const panel=rect('人员设备库存供水档案');
    await panel.getByRole('button',{name:'更正资源',exact:true}).click();
+   await panel.getByText('补充资源资料（可选）',{exact:true}).click();
    await panel.getByLabel('声明供水额度 m³',{exact:true}).fill('150');
    await panel.getByRole('button',{name:'清除该承诺时段',exact:true}).click();
    await panel.getByLabel('本次资源更正原因',{exact:true}).fill('TEST_ONLY 共享安排取消、总额度变更');

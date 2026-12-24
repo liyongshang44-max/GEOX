@@ -991,12 +991,13 @@ function FarmResourceRegister({field,transport,landChoices=[],dirty,locked}:{fie
  <label>资源名称<input aria-label="资源名称" value={name} maxLength={300} disabled={busy} onChange={e=>setName(e.target.value)}/></label>
  {kind!=="PERSONNEL"&&<label>{kind==="STOCK"?"商品名称":kind==="EQUIPMENT"?"设备类型":"供水来源"}<input aria-label="资源具体说明" value={detail} maxLength={300} disabled={busy} onChange={e=>setDetail(e.target.value)}/></label>}
  {(kind==="STOCK"||kind==="WATER")&&<label>{kind==="STOCK"?"声明库存数量（未知可留空）":"声明流量 m³/h（未知可留空）"}<input aria-label="声明资源数量" type="number" min="0" max="1000000000" step="any" value={quantity} disabled={busy} onChange={e=>setQuantity(e.target.value)}/></label>}
- {kind==="STOCK"&&<>{fieldInput("counted_on","实际盘点日期（默认资料日期）","date")}<label>库存单位<select aria-label="库存单位" value={unit} disabled={busy} onChange={e=>{setUnit(e.target.value);setDraft(d=>({...d,package_quantity:"",package_unit:"",count_basis:""}));}}>{["kg","L","t","m3","count","bag"].map(u=><option key={u}>{u}</option>)}</select></label></>}
+ {kind==="STOCK"&&<><label>库存单位<select aria-label="库存单位" value={unit} disabled={busy} onChange={e=>{setUnit(e.target.value);setDraft(d=>({...d,package_quantity:"",package_unit:"",count_basis:""}));}}>{["kg","L","t","m3","count","bag"].map(u=><option key={u}>{u}</option>)}</select></label></>}
+ <label>资料来源<input aria-label="资源资料来源" maxLength={300} value={source} disabled={busy} onChange={e=>setSource(e.target.value)}/></label><label>资料或盘点日期<input aria-label="资源资料日期" type="date" value={date} disabled={busy} onChange={e=>setDate(e.target.value)}/></label>
  <fieldset disabled={busy||checkingShare}><legend>资源适用田块</legend><p>一次登记，按所选田块引用同一资源。不表示每块田独占库存、已分配或已预约。</p>{fieldRefs.includes(field)&&<p>当前登记田块（已选）</p>}{fieldRefs.filter(f=>f!==field&&!shareChoices.some(c=>c.field_id===f)).length>0&&<p>已保留原登记的其他适用田块；核对共享范围后可调整。</p>}{landChoices.some(f=>f.field_id!==field)&&<button type="button" className="customerButton" onClick={()=>void checkShareScope()}>核对可共享田块</button>}{shareChoices.map(f=><label key={f.field_id}><input type="checkbox" aria-label={"共享至 "+f.name} checked={fieldRefs.includes(f.field_id)} disabled={!fieldRefs.includes(f.field_id)&&fieldRefs.length>=8} onChange={e=>setFieldRefs(old=>e.target.checked?[...old,f.field_id]:old.filter(x=>x!==f.field_id))}/>{f.name}</label>)}</fieldset>
- <p>以下生产条件按实际资料填写，可留空；生产计划不要求先完成资源登记。</p>
+ <p>{kind==="STOCK"?"有种子或肥料库存表格？展开下方补充资料直接导入。":"没有额外技术资料，可直接确认保存；实际可用性仍为未知。"}</p><details><summary>补充资源资料（可选）</summary><p>{kind==="STOCK"?"可导入已有库存表格，核对批次、标签及数量口径。没有原件可先登记商品。":kind==="WATER"?"有供水证明、额度或排班时再补充。":kind==="PERSONNEL"?"有技能或工作时间安排时再补充。":"有设备能力、状态或使用时段时再补充。"}</p><p>以下生产条件按实际资料填写，可留空；生产计划不要求先完成资源登记。</p>
  {kind==="PERSONNEL"&&<>{fieldSelect("personnel_kind","人员类别",[["UNKNOWN","未知"],["EMPLOYEE","雇员"],["CONTRACTOR","承包人员"],["OTHER","其他"]],"UNKNOWN")}{fieldInput("skills","技能（逗号分隔）")}</>}
  {kind==="EQUIPMENT"&&<>{fieldSelect("condition","设备声明状态",[["UNKNOWN","未知"],["READY","就绪"],["MAINTENANCE","维护"],["UNAVAILABLE","不可用"]],"UNKNOWN")}{fieldInput("capacity","设备能力数量","number")}{fieldInput("capacity_unit","设备能力单位（如 ha/h）")}</>}
- {kind==="STOCK"&&<>{fieldSelect("product_kind","库存商品类别",[["","未知"],["SEED","种子"],["FERTILIZER","肥料"],["OTHER","其他"]])}{fieldInput("lot_ref","批次号")}{fieldInput("location","存放位置")}{draft.product_kind==="SEED"&&<>{fieldInput("crop_code","作物代码（与生产季一致）")}{fieldInput("variety_name","品种名称")}</>}{!!draft.product_kind&&<>{fieldInput("label_version","商品标签版本")}{fieldInput("label_composition","商品标签成分")}{fieldInput("validity_from","库存有效开始日期","date")}{fieldInput("validity_until","库存有效结束日期","date")}</>}
+ {kind==="STOCK"&&<>{fieldInput("counted_on","实际盘点日期（默认资料日期）","date")}{fieldSelect("product_kind","库存商品类别",[["","未知"],["SEED","种子"],["FERTILIZER","肥料"],["OTHER","其他"]])}{fieldInput("lot_ref","批次号")}{fieldInput("location","存放位置")}{draft.product_kind==="SEED"&&<>{fieldInput("crop_code","作物代码（与生产季一致）")}{fieldInput("variety_name","品种名称")}</>}{!!draft.product_kind&&<>{fieldInput("label_version","商品标签版本")}{fieldInput("label_composition","商品标签成分")}{fieldInput("validity_from","库存有效开始日期","date")}{fieldInput("validity_until","库存有效结束日期","date")}</>}
  {draft.product_kind==="SEED"&&<fieldset disabled={busy}><legend>库存系统快照（可选）</legend>
  <p>导入库存系统的本批次表格（CSV 或原 JSON）。期初量扣除消耗，在库量已扣除消耗；两者均再扣未释放预留与其他不可用量。没有原记录时可略过。</p>
  <details><summary>导入字段说明</summary><p>source_ref 来源，version 版本，as_of 盘点日，valid_until 有效截止日（日期均为 YYYY-MM-DD），lot_ref 批次，crop_code 作物，variety_name 品种，label_version 标签版本。basis 为期初 OPENING 或在库 ON_HAND。unit 为粒 seed 或袋 bag，seeds_per_bag 按袋填每袋粒数，按粒填 null。quantity 数量、reserved 尚在预留、consumed 已消耗、unavailable 其他不可用均按同一单位填整数。缺凭据可不导入。CSV 按粒时每袋粒数留空。</p><a download="GEOX-种子库存字段.csv" href={"data:text/csv;charset=utf-8,"+encodeURIComponent("\uFEFF"+seedCsvHeaderV1+"\r\n")}>查看 CSV 字段模板</a></details>
@@ -1043,7 +1044,7 @@ function FarmResourceRegister({field,transport,landChoices=[],dirty,locked}:{fie
  <button type="button" className="customerButton" disabled={busy||Number(draft.availability_rows??1)>=24} onClick={()=>option("availability_rows",String(Number(draft.availability_rows??1)+1))}>增加可用时段</button>
  {Array.from({length:Number(draft.commitment_rows??1)},(_,i)=><div key={"c"+i}>{fieldInput(farmTimeKey("commitment_start",i),"已有承诺开始时间"+(i?" "+(i+1):""),"datetime-local")}{fieldInput(farmTimeKey("commitment_end",i),"已有承诺结束时间"+(i?" "+(i+1):""),"datetime-local")}{fieldSelect(farmTimeKey("commitment_kind",i),"已有承诺类别"+(i?" "+(i+1):""),[["WORK","工作"],["MAINTENANCE","维护"],["SHARED_USE","共享使用"]],"WORK")}{fieldInput(farmTimeKey("commitment_source",i),"已有承诺资料来源"+(i?" "+(i+1):""))}<button type="button" className="customerButton" disabled={busy} onClick={()=>setDraft(d=>({...d,[farmTimeKey("commitment_start",i)]:"",[farmTimeKey("commitment_end",i)]:"",[farmTimeKey("commitment_source",i)]:""}))}>清除该承诺时段</button></div>)}
  <button type="button" className="customerButton" disabled={busy||Number(draft.commitment_rows??1)>=24} onClick={()=>option("commitment_rows",String(Number(draft.commitment_rows??1)+1))}>增加承诺时段</button></fieldset>}
- <label>资料来源<input aria-label="资源资料来源" maxLength={300} value={source} disabled={busy} onChange={e=>setSource(e.target.value)}/></label><label>资料或盘点日期<input aria-label="资源资料日期" type="date" value={date} disabled={busy} onChange={e=>setDate(e.target.value)}/></label>
+ </details>
  <p>保存前核对当前记录；服务端独立校验登记权限。未知数量不填写，不自动建立人员执行身份或设备连接。</p>{editBase?.row&&<><label>本次资源更正原因<input aria-label="本次资源更正原因" maxLength={300} value={reason} disabled={busy} onChange={e=>setReason(e.target.value)}/></label><p>保存后，引用此档案的同一生产计划将重新读取并比较资源；不覆盖原工作或自动批准执行。</p></>}<button type="button" className="customerButton" disabled={busy||checkingShare||!fieldRefs.length||!!pending||staleEdit||!editBase||!name.trim()||!source.trim()||!date||kind==="STOCK"&&!detail.trim()||!!editBase?.row&&!reason.trim()} onClick={()=>void save()}>确认保存资源</button><button type="button" className="customerButton" disabled={busy||!!pending} onClick={closeEdit}>取消登记</button></section>}</>}
  </section>;
 }
@@ -1320,9 +1321,15 @@ function FarmSummary({fields,transport,open,view}:{fields:ManagedField[];transpo
  <section className="gxCard" aria-label="田块目录"><h2>田块目录</h2>{!fields.length&&<p>当前没有获准读取的田块。</p>}
  {fields.map((land,i)=><div className="gxRow" key={land.field_id}><button type="button" className="gxName" onClick={()=>open(land.field_id)}><span>{i+1}</span>{land.name}</button><span>{valueText(land.area_ha," 公顷")}</span><button type="button" className="customerButton" onClick={()=>open(land.field_id,{panel:"plan"})}>生产季计划</button><button type="button" className="customerButton" onClick={()=>open(land.field_id,{panel:"work"})}>工作安排</button>{view==="fields"&&<><button type="button" className="customerButton" onClick={()=>open(land.field_id,{panel:"land"})}>边界与土地资料</button><button type="button" className="customerButton" onClick={()=>open(land.field_id,{panel:"data"})}>导入生产资料</button></>}</div>)}</section></section>
 }
+// Store only the last selected opaque field reference for this browser tab.
+ // A preference is never a grant: resolve it against the freshly authorized directory.
+export const MANAGER_LAST_FIELD_KEY_V1="geox-manager-last-authorized-field-v1";
+function lastManagerFieldV1(){try{const f=sessionStorage.getItem(MANAGER_LAST_FIELD_KEY_V1);return f!==null&&id(f)?f:"";}catch{return "";}}
+function rememberManagerFieldV1(f:string){try{if(id(f))sessionStorage.setItem(MANAGER_LAST_FIELD_KEY_V1,f);else sessionStorage.removeItem(MANAGER_LAST_FIELD_KEY_V1);}catch{/* navigation works without storage */}}
 function LandSelection({transport}:{transport:ManagerTransport}){
  const [retainedLands,setLands]=React.useState<ManagedField[]|null>(null),[field,setField]=React.useState(""),[error,setError]=React.useState(""),[workspaceName,setWorkspaceName]=React.useState("");
  const [directoryChecking,setDirectoryChecking]=React.useState(false);
+ const selectField=(next:string)=>{if(next&& !lands?.some(x=>x.field_id===next))return;setField(next);rememberManagerFieldV1(next);};
  // Keep an unsaved workbench mounted and hidden during an authoritative directory
  // refresh, without allowing the prior land listing to be used for navigation.
  const lands=directoryChecking?null:retainedLands;
@@ -1352,12 +1359,15 @@ function LandSelection({transport}:{transport:ManagerTransport}){
    setRegistrationField(typeof x.additional_registration_field_id==="string"&&id(x.additional_registration_field_id)?x.additional_registration_field_id:"");
    if(retainField&&!x.fields.some(f=>f.field_id===retainField))clearWorkbench();
    if(rememberedProgram.current&&!x.fields.some(f=>f.field_id===rememberedProgram.current?.field))rememberedProgram.current=null;
-   setLands(x.fields);if(preferred&&x.fields.some(f=>f.field_id===preferred))setField(preferred);else if(x.fields.length===1)setField(x.fields[0].field_id);
+   setLands(x.fields);
+   const remembered=preferred||lastManagerFieldV1();
+   if(remembered&&x.fields.some(f=>f.field_id===remembered))setField(remembered);
+   else{if(remembered)rememberManagerFieldV1("");if(x.fields.length===1)setField(x.fields[0].field_id);}
    const pending=firstReceipt.current,first=pending.startsWith("confirmed-first:");
    const match=/^(?:confirmed-first|confirmed):(.+)$/.exec(pending);
    const saved=match&&x.fields.find(f=>f.field_id===match[1]);
    if(saved){
-    markFirst("");setField(saved.field_id);
+    markFirst("");setField(saved.field_id);rememberManagerFieldV1(saved.field_id);
     if(first){setFirstFieldReady(saved.field_id);setFirstName("");setFirstArea("");}
     setFirstStatus("田块已登记且独立读取权限已核验。");
    }
@@ -1387,7 +1397,7 @@ function LandSelection({transport}:{transport:ManagerTransport}){
    if(alive.current)setRegistrationField(typeof current.additional_registration_field_id==="string"&&id(current.additional_registration_field_id)?current.additional_registration_field_id:"");
    const saved=current.fields.find(f=>f.field_id===x.field_id);
    if(!saved){if(alive.current){setLands(current.fields);setFirstStatus("田块登记已回执，尚未取得独立读取权限；请管理员核对，不重复登记。");}return;}
-   if(alive.current){setLands(current.fields);setField(saved.field_id);
+   if(alive.current){setLands(current.fields);setField(saved.field_id);rememberManagerFieldV1(saved.field_id);
     setFirstStatus(extra?"追加田块已登记并回读；边界修改仍需独立权限。":"田块已登记，独立读取权限已核验。");
     if(extra){setExtraName("");setExtraArea("");}else{setFirstName("");setFirstArea("");setFirstFieldReady(saved.field_id);}}
    markFirst("");
@@ -1395,7 +1405,7 @@ function LandSelection({transport}:{transport:ManagerTransport}){
   finally{firstWriting.current=false;if(alive.current)setFirstBusy(false);}
  };
  const selectFarm=(view:typeof farmView)=>setFarmView(view);
- const enter=(next:string,requested?:FieldEntry)=>{if(!lands?.some(f=>f.field_id===next))return;if(activeField&&(next!==activeField||requested)&&!guard.current(next!==activeField||!!requested?.program))return;setField(next);
+ const enter=(next:string,requested?:FieldEntry)=>{if(!lands?.some(f=>f.field_id===next))return;if(activeField&&(next!==activeField||requested)&&!guard.current(next!==activeField||!!requested?.program))return;selectField(next);
   if(next!==activeField){
    const previous=rememberedProgram.current;
    const target=requested??{panel:"overview" as FieldPanel};
@@ -1417,9 +1427,9 @@ function LandSelection({transport}:{transport:ManagerTransport}){
  };
  return <div className="r2CustomerApp">{!inField&&<section className="r2FarmShell" aria-label="农场工作区"><header><h1 aria-label="农场工作区">{{overview:"农场总览",fields:"田块",resources:"资源资产",annual:"年度计划"}[farmView]}</h1>{farmView==="overview"&&<button type="button" className="customerButton" onClick={()=>selectFarm("fields")}>选择田块</button>}</header>
  <nav className="gxRail" aria-label="农场导航"><strong><svg viewBox="0 0 36 36" fill="currentColor" aria-hidden="true"><path d="M2 16Q3 3 17 2H34Q21 5 2 16M2 20Q16 10 34 7V13Q14 17 3 27ZM6 30Q17 20 34 17V23Q23 24 13 34ZM20 34Q26 28 34 27L34 34Z"/></svg>GEOX</strong><span>{workspaceName||"农场经理"} · 测试环境</span>{([["overview","农场总览"],["fields","田块"],["resources","资源资产"],["annual","年度计划"]] as const).map(([key,label])=><button type="button" key={key} className="customerButton" aria-pressed={farmView===key} onClick={()=>selectFarm(key)}><svg viewBox="0 0 24 24" aria-hidden="true"><path d={{overview:"M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",fields:"M3 6l6-3 6 3 6-3v15l-6 3-6-3-6 3zM9 3v15M15 6v15",resources:"M3 7l9-5 9 5v10l-9 5-9-5zM3 7l9 5 9-5M12 12v10",annual:"M4 5h16v16H4zM8 3v4M16 3v4M4 10h16M8 15l3 3 5-5"}[key]}/></svg>{label}</button>)}</nav>
- {(farmView==="resources"||farmView==="fields"&&(!lands||lands.length>0))&&<div className="customerFilterRow"><label>已授权土地<select aria-label="已授权土地" value={field} onChange={e=>setField(e.target.value)} disabled={!lands}><option value="">请选择土地</option>{lands?.map(f=><option key={f.field_id} value={f.field_id}>{f.name}</option>)}</select></label>{farmView==="fields"&&<button type="button" className="customerButton" disabled={!field||!lands} onClick={()=>enter(field)}>打开所选田块</button>}<button type="button" className="customerButton" onClick={()=>{if(activeField&&!guard.current(true))return;clearWorkbench();void load();}}>重新核验土地清单</button>{error&&<p role="alert">{error}</p>}</div>}
+ {(farmView==="resources"||farmView==="fields"&&(!lands||lands.length>0))&&<div className="customerFilterRow"><label>已授权土地<select aria-label="已授权土地" value={field} onChange={e=>selectField(e.target.value)} disabled={!lands}><option value="">请选择土地</option>{lands?.map(f=><option key={f.field_id} value={f.field_id}>{f.name}</option>)}</select></label>{farmView==="fields"&&<button type="button" className="customerButton" disabled={!field||!lands} onClick={()=>enter(field)}>打开所选田块</button>}<button type="button" className="customerButton" onClick={()=>{if(activeField&&!guard.current(true))return;clearWorkbench();void load();}}>重新核验土地清单</button>{error&&<p role="alert">{error}</p>}</div>}
  {!lands&&farmView!=="fields"&&farmView!=="resources"&&(error?<p role="alert">{error} <button type="button" className="customerButton" onClick={()=>void load()}>重试</button></p>:<p>正在读取授权田块…</p>)}
- {lands&&lands.length>0&&farmView==="overview"&&<section className="gxCard gxProductStart" aria-label="按产品开始工作"><h2>选择一个产品</h2><p>五个产品共享同一农场、田块及生产计划，资料无需重复录入。</p>{lands.length>1&&<label>本次管理的田块<select aria-label="本次管理的田块" value={field} onChange={e=>setField(e.target.value)}><option value="">选择已授权田块</option>{lands.map(f=><option key={f.field_id} value={f.field_id}>{f.name}</option>)}</select></label>}<ManagerProductNavigation disabled={!field||navigationBusy||firstBusy||!!firstPending} onOpen={panel=>enter(field,{panel,autoOpenUnique:true})}/></section>}
+ {lands&&lands.length>0&&farmView==="overview"&&<section className="gxCard gxProductStart" aria-label="按产品开始工作"><h2>选择一个产品</h2><p>五个产品共享同一农场、田块及生产计划，资料无需重复录入。</p>{lands.length>1&&<label>本次管理的田块<select aria-label="本次管理的田块" value={field} onChange={e=>selectField(e.target.value)}><option value="">选择已授权田块</option>{lands.map(f=><option key={f.field_id} value={f.field_id}>{f.name}</option>)}</select></label>}<ManagerProductNavigation disabled={!field||navigationBusy||firstBusy||!!firstPending} onOpen={panel=>enter(field,{panel,autoOpenUnique:true})}/></section>}
  {lands&&(farmView==="overview"||farmView==="fields")&&<FarmSummary fields={lands} transport={transport} open={enter} view={farmView}/>} 
  {lands&&lands.length===0&&(farmView==="overview"||farmView==="fields")&&<section className="gxCard gxFirstFieldForm" aria-label="登记第一块田"><h2>登记第一块田</h2><p>为田块取一个名称。登记后可在地图上绘制边界并估算面积。</p><div className="gxFirstFieldInputs"><label>第一块田名称<input aria-label="第一块田名称" value={firstName} maxLength={256} disabled={firstBusy||!!firstPending} onChange={e=>setFirstName(e.target.value)}/></label><label>登记面积（ha，可留空）<input aria-label="首次田块登记面积" type="number" min="0.000001" max="1000000" step="any" value={firstArea} disabled={firstBusy||!!firstPending} onChange={e=>setFirstArea(e.target.value)}/></label></div><div className="gxActionRow"><button type="button" className="customerButton gxPrimaryAction" disabled={firstBusy||!!firstPending||!firstName.trim()||firstArea.trim()!==""&&(!Number.isFinite(Number(firstArea))||Number(firstArea)<=0||Number(firstArea)>1000000)} onClick={()=>void saveField()}>确认登记第一块田</button><button type="button" className="customerButton" disabled={firstBusy} onClick={()=>void load()}>核验登记及访问权限</button></div>{firstPending&&<p>已有未核实登记回执，禁止重复提交。</p>}<details><summary>登记与权限说明</summary><p>首次登记须已有工作空间及预留田块；登记后独立核验访问权限。</p></details></section>}
  {lands&&lands.length>0&&registrationField&&(farmView==="overview"||farmView==="fields")&&

@@ -82,7 +82,7 @@ test('atomic original cost line split: exact existing per-field authority, no pa
     const url=new URL(route.request().url());
     if(url.origin!==address){external++;return route.abort();}
     if(url.pathname==='/api/session')return route.fulfill({json:{authenticated:true,csrf:'a'.repeat(43),expiresAt:new Date(Date.now()+3600000).toISOString()}});
-    if(url.pathname==='/api/v1/manager/fields'&&route.request().method()==='GET')return route.fulfill({json:{ok:true,workspace_name:'TEST_ONLY alloc farm',fields:['alloc-A','alloc-B'].map(f=>({field_id:f,name:'TEST_ONLY '+f,area_ha:7,field_updated_ts_ms:1}))}});
+    if(url.pathname==='/api/v1/manager/fields'&&route.request().method()==='GET')return route.fulfill({json:{ok:true,workspace_name:'TEST_ONLY alloc farm',fields:(revokeB?['alloc-A']:['alloc-A','alloc-B']).map(f=>({field_id:f,name:'TEST_ONLY '+f,area_ha:7,field_updated_ts_ms:1}))}});
     if(url.pathname==='/manager/decisions')return route.fulfill({status:200,contentType:'text/html',body:await readFile(resolve('apps/web/.local-manager-r2-decide/dist/index.html'))});
     if(url.pathname.startsWith('/manager-assets/assets/')){const name=url.pathname.split('/').pop();return route.fulfill({status:200,contentType:name.endsWith('.js')?'application/javascript':name.endsWith('.css')?'text/css':'application/octet-stream',body:await readFile(resolve('apps/web/.local-manager-r2-decide/dist/assets',name))});}
     if(url.pathname.startsWith('/api/')){
@@ -119,6 +119,10 @@ test('atomic original cost line split: exact existing per-field authority, no pa
    await page.getByLabel('已授权土地',{exact:true}).selectOption('alloc-A');
    const resources=page.getByRole('region',{name:'人员设备库存供水档案'});
    await resources.getByRole('button',{name:'登记资源',exact:true}).click();
+   await expect(resources.getByLabel('人员类别',{exact:true})).not.toBeVisible();
+   await expect(resources.getByLabel('可用性开始时间',{exact:true})).not.toBeVisible();
+   await expect(resources.getByLabel('资源资料来源',{exact:true})).toBeVisible();
+   await expect(resources.getByLabel('资源资料日期',{exact:true})).toBeVisible();
    await resources.getByLabel('资源名称',{exact:true}).fill('TEST_ONLY shared worker');
    await resources.getByLabel('资源资料来源',{exact:true}).fill('TEST_ONLY staffing declaration');
    await resources.getByLabel('资源资料日期',{exact:true}).fill(day);
@@ -156,6 +160,23 @@ test('atomic original cost line split: exact existing per-field authority, no pa
    assert.equal(second.current.intent.resources[1].source_ref,'TEST_ONLY independent declaration');
    assert.deepEqual(second.current.intent.resources[1].field_refs,['alloc-A']);
    console.log('PASS_INDEPENDENT_RESOURCE_PROVENANCE_NO_INHERITANCE_TEST_ONLY');
+   assert.equal(second.current.intent.resources[1].availability,null);
+   console.log('PASS_RESOURCE_BASIC_FORM_OPTIONAL_TIMING_HIDDEN_UNKNOWN_PRESERVED_TEST_ONLY');
+   // Remember only a field reference, never rely on it for access.
+   await page.getByLabel('已授权土地',{exact:true}).selectOption('alloc-B');
+   await page.reload();
+   await expect(page.getByLabel('本次管理的田块',{exact:true})).toHaveValue('alloc-B');
+   await page.goto('about:blank');
+   let revokedReads=0;const observe=r=>{if(r.url().startsWith(address+'/api/v1/manager/fields/alloc-B'))revokedReads++;};
+   page.on('request',observe);revokeB=true;
+   await page.goto(address+'/manager/decisions');
+   await page.getByRole('navigation',{name:'农场导航'}).getByRole('button',{name:'田块',exact:true}).click();
+   await expect(page.getByLabel('已授权土地',{exact:true})).toHaveValue('alloc-A');
+   assert.equal(await page.evaluate(()=>sessionStorage.getItem('geox-manager-last-authorized-field-v1')),null);
+   assert.equal(revokedReads,0);
+   assert.equal(resourceWrites,2);assert.equal(writeCount,1);
+   page.off('request',observe);revokeB=false;
+   console.log('PASS_LAST_FIELD_RESTORE_FRESH_DIRECTORY_REVOKE_ZERO_WRITES_TEST_ONLY');
   }finally{await browser.close();}
  }
 

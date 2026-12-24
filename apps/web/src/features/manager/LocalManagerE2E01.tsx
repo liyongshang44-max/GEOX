@@ -1,7 +1,7 @@
 import React from 'react';
 import {createRoot} from 'react-dom/client';
 import ManagerWorkspaceV1 from './ManagerWorkspaceV1';
-import ManagerDecisionWorkbenchV1 from './ManagerDecisionWorkbenchV1';
+import ManagerDecisionWorkbenchV1,{MANAGER_LAST_FIELD_KEY_V1} from './ManagerDecisionWorkbenchV1';
 import CustomerAdrSourcesPanelV1 from './CustomerAdrSourcesPanelV1';
 import '../../styles.css';
 type Session={authenticated:boolean;csrf?:string;expiresAt?:string};
@@ -106,7 +106,7 @@ function LocalManager(){
    setProof(out.join(' / '));
   }catch{setProof('TRANSPORT_ERROR');}
  }
- async function logout(){try{const r=await transport('/auth/logout',{method:'POST'});const x=await r.json();publishSession({authenticated:false});if(r.ok&&typeof x.endSessionUrl==='string'){const u=new URL(x.endSessionUrl);if(u.origin==='https://auth.fdw.localhost:18443')location.assign(u.toString());}}catch{setErr('退出失败');}}
+ async function logout(){try{sessionStorage.removeItem(MANAGER_LAST_FIELD_KEY_V1);}catch{/* preference only */}try{const r=await transport('/auth/logout',{method:'POST'});const x=await r.json();publishSession({authenticated:false});if(r.ok&&typeof x.endSessionUrl==='string'){const u=new URL(x.endSessionUrl);if(u.origin==='https://auth.fdw.localhost:18443')location.assign(u.toString());}}catch{setErr('退出失败');}}
  if(err)return <p>{err}</p>;
  if(!session)return <p>正在读取会话</p>;
  if(!session.authenticated)return <main><h1>GEOX 本地经理验收</h1>{expired&&<p role="alert">登录已失效。请重新登录，系统将读取已保存计划，不会自动再次提交。</p>}<a href="/auth/login">经理登录</a></main>;
