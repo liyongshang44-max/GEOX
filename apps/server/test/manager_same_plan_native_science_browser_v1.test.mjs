@@ -471,6 +471,31 @@ test(qualifiedPdfPath?'R2 same original plan: reviewed PDF science, original bas
   await card.getByRole('button',{name:btn,exact:true}).click();
   const form=card.getByRole('region',{name:'经理工作安排'});
   await form.getByLabel('经理安排开始日期').fill(day);await form.getByLabel('经理安排结束日期').fill(day);
+  if(!continuous&&name==='基肥方案 · 氮素参考'){
+   const before=(await query("SELECT count(*)::int AS n FROM public.facts")).rows[0].n;
+   const scenario=form.getByRole('region',{name:'第二层：保存前资源比较'});
+   const response=page.waitForResponse(r=>r.request().method()==='GET'&&r.url().includes('scenario_candidate_id=N_BASE_REFERENCE'));
+   await scenario.getByRole('button',{name:'核对候选资源条件'}).click();
+   const raw=await response;assert.equal(raw.status(),200);
+   const data=(await raw.json()).production_plan.proposed_resource_scenario;
+   assert.equal(data.status,'COMPARISON_ONLY');assert.equal(data.action_authority,false);
+   assert.equal(data.candidate_id,'N_BASE_REFERENCE');assert.equal(data.window.start_date,day);
+   assert.equal(data.comparison.stock_comparison.declared_count_kg,6500);
+   assert.ok(data.comparison.stock_comparison.gap_kg>0);
+   assert.equal(data.comparison.stock_comparison.actual_available_kg,null);
+   assert.equal(data.comparison.stock_comparison.actual_gap_kg,null);
+   await expect(scenario.getByText(/申报库存 6,500 kg；申报缺口/)).toBeVisible();
+   await expect(scenario.getByText(/已按当前版本比较，尚未保存、分配或执行/)).toBeVisible();
+   assert.equal((await query("SELECT count(*)::int AS n FROM public.facts")).rows[0].n,before);
+   const stale=await page.evaluate(async u=>{const url=new URL(u);url.searchParams.set('scenario_basis_fact_id','wrong-basis');const r=await fetch(url);return {http:r.status,scenario:(await r.json()).production_plan?.proposed_resource_scenario};},raw.url());
+   assert.equal(stale.http,200);assert.deepEqual(stale.scenario,{status:'EXACT_CURRENT_CANDIDATE_REQUIRED',action_authority:false});
+   const later=new Date(Date.parse(day)+86400000).toISOString().slice(0,10);
+   await form.getByLabel('经理安排结束日期').fill(later);
+   await expect(scenario.getByText(/已按当前版本比较，尚未保存、分配或执行/)).toHaveCount(0);
+   await form.getByLabel('经理安排结束日期').fill(day);
+   assert.equal((await query("SELECT count(*)::int AS n FROM public.facts")).rows[0].n,before);
+   console.log('PASS_UNSAVED_SCIENCE_CANDIDATE_RESOURCE_COMPARISON_READ_ONLY_TEST_ONLY');
+  }
   const ack=apiResponse('POST','/production-measures');
   await form.getByRole('button',{name:'保存候选工作草案',exact:true}).click();
   return (await (await ack).json()).item;

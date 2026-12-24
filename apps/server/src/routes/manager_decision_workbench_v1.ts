@@ -33,7 +33,11 @@ import {fetchGeoxAgriculturalRegionEditionV1,resolveGeoxCurrentPublicAgricultura
 
 const id=z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/);
 const exact=z.object({program_id:id,program_fact_id:id,request_id:id,soil_report:managerSoilReportSelectionV1.optional(),production_evidence:managerProductionEvidenceSelectionV1.optional()}).strict();
-const query=z.object({fact_id:id.optional(),view:z.literal("production-plan").optional(),history_season_id:id.optional(),resource_anchor_field_id:id.optional()}).strict().refine(q=>!q.view?!q.history_season_id&&!q.resource_anchor_field_id:!!q.fact_id);
+const scenarioDay=z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(v=>Number.isFinite(Date.parse(v))&&new Date(v).toISOString().slice(0,10)===v);
+const query=z.object({fact_id:id.optional(),view:z.literal("production-plan").optional(),history_season_id:id.optional(),resource_anchor_field_id:id.optional(),
+ scenario_candidate_id:id.optional(),scenario_basis_fact_id:id.optional(),scenario_start:scenarioDay.optional(),scenario_end:scenarioDay.optional()}).strict()
+ .refine(q=>!q.view?!q.history_season_id&&!q.resource_anchor_field_id&&!q.scenario_candidate_id&&!q.scenario_basis_fact_id&&!q.scenario_start&&!q.scenario_end:!!q.fact_id)
+ .refine(q=>!(q.scenario_candidate_id||q.scenario_basis_fact_id||q.scenario_start||q.scenario_end)||!!q.scenario_candidate_id&&!!q.scenario_basis_fact_id&&!!q.scenario_start&&!!q.scenario_end&&q.scenario_start<=q.scenario_end);
 const waterReference=z.object({program_fact_id:id,eta_mm:z.union([z.literal(480),z.literal(520),z.literal(540)]),flow_m3_per_h:z.number().finite().min(0).max(1e9).nullable(),operating_hours_per_day:z.number().finite().min(0).max(24).nullable()}).strict();
 // ADR owns suitability. Never infer a sowing window from grid rainfall or an air temperature.
 export function currentSowingWindows(result:unknown,scope:Record<string,string>,version:string,
@@ -1226,10 +1230,10 @@ readProductionEvidence:async(a,p,cutoff,selection,mode)=>{
    };
    // Only compare the exact current Asset declaration retained by the measure Basis.
    // Arithmetic is potential capacity, never confirmed allocation or availability.
-   const capacityComparison=(x:typeof measureRecords[number])=>{
-     if(x.draft.production_measure?.kind!=="IRRIGATION")return null;
-     const m=x.draft.production_measure,required=x.draft.production_measure_summary?.declared_quantity??null,window=x.draft.declared_work_window;
-     const exact=!!basis&&x.draft.basis_fact_id===basis.fact_id&&!!v&&retained?.manager_production_evidence?.result?.seasonal_ref?.fact_id===v.fact_id;
+   const capacityComparison=(draft:Pick<SavedComparisonDraft,"production_measure"|"production_measure_summary"|"declared_work_window"|"basis_fact_id">)=>{
+     if(draft.production_measure?.kind!=="IRRIGATION")return null;
+     const m=draft.production_measure,required=draft.production_measure_summary?.declared_quantity??null,window=draft.declared_work_window;
+     const exact=!!basis&&draft.basis_fact_id===basis.fact_id&&!!v&&retained?.manager_production_evidence?.result?.seasonal_ref?.fact_id===v.fact_id;
      const cap=exact?seasonal?.water_supply?.volume_m3_per_day??null:null;
      const covers=!!(window&&w&&w.valid_from<=window.start_date&&w.valid_until>=window.end_date&&m.area_ha!==null&&w.covered_area_ha!==null&&m.area_ha<=w.covered_area_ha);
      const days=window?Math.round((Date.parse(window.end_date)-Date.parse(window.start_date))/86400000)+1:null;
@@ -1248,6 +1252,24 @@ readProductionEvidence:async(a,p,cutoff,selection,mode)=>{
      ?(["SOWING","BASE_FERTILIZATION","TOP_DRESSING","IRRIGATION"] as const)
        .filter(kind=>!retained.manager_production_science.result.candidates.some((candidate:any)=>candidate.measure?.kind===kind))
        .map(kind=>({...prepareSourceBoundMeasureV1(p,basis,kind,undefined,true),planning_only:true})): [];
+   // Manager may compare an exact, already authorized scientific candidate in
+   // a proposed work window BEFORE saving it. The same Asset arithmetic used
+   // for saved work is reused, and no work, allocation or scientific input changes.
+   const proposedScenario=()=> {
+     if(!q.scenario_candidate_id||!q.scenario_basis_fact_id||!q.scenario_start||!q.scenario_end)return null;
+     const matches=sourceBoundTemplates.filter(t=>t.binding.science_candidate_id===q.scenario_candidate_id&&t.binding.basis_fact_id===q.scenario_basis_fact_id);
+     const candidate=matches.length===1?matches[0]:null;
+     if(!candidate||savedSourceScopeUnavailable)return {status:"EXACT_CURRENT_CANDIDATE_REQUIRED",action_authority:false};
+     const window={start_date:q.scenario_start,end_date:q.scenario_end};
+     const draft={program_fact_id:p.fact_id,basis_fact_id:candidate.binding.basis_fact_id,production_measure:candidate.measure,
+       production_measure_summary:summarizeProductionMeasureV1(candidate.measure,candidate.seed_requirement_seeds),
+       production_source_binding:candidate.binding,declared_work_window:window};
+     const comparison=resourceComparison(draft);
+     return {status:comparison?"COMPARISON_ONLY":sharedResources?"NO_RECORD":"NOT_AUTHORIZED",
+       program_fact_id:p.fact_id,basis_fact_id:candidate.binding.basis_fact_id,candidate_id:q.scenario_candidate_id,
+       binding:candidate.binding,measure:candidate.measure,window,resource_anchor_field_id:resourceAnchor,resource_source_fact_id:sharedResources?.fact_id??null,
+       comparison,capacity_comparison:capacityComparison(draft),semantics:"UNSAVED_MANAGER_WINDOW_RESOURCE_COMPARISON_ONLY",action_authority:false};
+   };
    const resourceReview=(x:typeof measureRecords[number])=>{
      const savedAnchor=x.draft.resource_anchor_field_id??null,savedSource=x.draft.resource_source_fact_id??null;
      const status=!savedSource?"NOT_CAPTURED":!sharedResources?"NOT_AUTHORIZED":savedAnchor!==resourceAnchor?"RESOURCE_ANCHOR_CHANGED":!sharedResources.fact_id?"RESOURCE_SOURCE_MISSING":savedSource!==sharedResources.fact_id?"RESOURCE_SOURCE_CHANGED":"CURRENT_RESOURCE_VERSION";
@@ -1294,7 +1316,7 @@ readProductionEvidence:async(a,p,cutoff,selection,mode)=>{
        n.draft.production_measure?.kind===x.draft.production_measure?.kind):undefined;
      const managerReviewSummary={decision_reason:latestDecision?.input.note??saved?.feedback.reason??null,
        successor:successor?{fact_id:successor.fact_id,window:successor.draft.declared_work_window??null}:null};
-     return {fact_id:x.fact_id,manager_review_status:review?.state.status??null,manager_review_summary:managerReviewSummary,program_fact_id:x.draft.program_fact_id,basis_fact_id:x.draft.basis_fact_id,measure:x.draft.production_measure,summary:x.draft.production_measure_summary,source_binding:x.draft.production_source_binding??null,capacity_comparison:capacityComparison(x),resource_comparison:resourceComparison(x.draft),current_sowing_candidate_comparison:saved?null:currentSowingCandidateComparison(x),current_fertilizer_candidate_comparison:saved?null:currentFertilizerCandidateComparison(x),resource_review:resourceReview(x),resource_anchor_field_id:x.draft.resource_anchor_field_id??null,resource_source_fact_id:x.draft.resource_source_fact_id??null,window:x.draft.declared_work_window??null,window_semantics:x.draft.work_window_semantics??null,resource_need:x.draft.declared_resource_need??null,resource_semantics:x.draft.resource_need_semantics??null,responsible_party:x.draft.responsible_party,reason:x.draft.reason,status:saved?"MANAGER_FEEDBACK_RECORDED":x.draft.program_fact_id===p.fact_id?"CURRENT_VERSION_DRAFT":"PREVIOUS_VERSION_DRAFT",feedback:saved?{fact_id:saved.fact_id,...saved.feedback}:null,actual_result:null,action_authority:false};
+     return {fact_id:x.fact_id,manager_review_status:review?.state.status??null,manager_review_summary:managerReviewSummary,program_fact_id:x.draft.program_fact_id,basis_fact_id:x.draft.basis_fact_id,measure:x.draft.production_measure,summary:x.draft.production_measure_summary,source_binding:x.draft.production_source_binding??null,capacity_comparison:capacityComparison(x.draft),resource_comparison:resourceComparison(x.draft),current_sowing_candidate_comparison:saved?null:currentSowingCandidateComparison(x),current_fertilizer_candidate_comparison:saved?null:currentFertilizerCandidateComparison(x),resource_review:resourceReview(x),resource_anchor_field_id:x.draft.resource_anchor_field_id??null,resource_source_fact_id:x.draft.resource_source_fact_id??null,window:x.draft.declared_work_window??null,window_semantics:x.draft.work_window_semantics??null,resource_need:x.draft.declared_resource_need??null,resource_semantics:x.draft.resource_need_semantics??null,responsible_party:x.draft.responsible_party,reason:x.draft.reason,status:saved?"MANAGER_FEEDBACK_RECORDED":x.draft.program_fact_id===p.fact_id?"CURRENT_VERSION_DRAFT":"PREVIOUS_VERSION_DRAFT",feedback:saved?{fact_id:saved.fact_id,...saved.feedback}:null,actual_result:null,action_authority:false};
    }));
    const retainedProduction=retained?.manager_production_evidence?.result;
    // Reuse the current preview's display-only projector, but only over the
@@ -1376,7 +1398,7 @@ readProductionEvidence:async(a,p,cutoff,selection,mode)=>{
    current();
    return {...p,production_plan:{...(additionalDraft?.field(a.field_id)?{measure_write_available:measureWriteAvailable}:{}),...(savedSourceScopeUnavailable?{saved_source_scope_unavailable:true}:{}),semantics:"CURRENT_DECLARATIONS_AND_EXACT_WORK_READBACK_NOT_SCIENTIFIC_PLAN",program_fact_id:p.fact_id,season_id:p.payload.season_id,season_period:{start_date:season.start_date??null,end_date:season.end_date??null,semantics:"REGISTERED_SEASON_PERIOD_NOT_ACTION_WINDOW"},targets:p.payload.targets??null,
      sources:{seasonal_status:!sg?"NOT_AUTHORIZED":!seasonal?"SEASON_PERIOD_UNKNOWN":v?"RECORDED_DECLARATION":"NO_RECORD",seasonal_fact_id:v?.fact_id??null,archive_status:!archiveRef?"NOT_SELECTED":!ag?"NOT_AUTHORIZED":archive?.is_current?"SELECTED_CURRENT_DECLARATION":"SELECTED_RETAINED_VERSION",archive:archive?{fact_id:archive.fact_id,occurred_at:archive.occurred_at,is_current:archive.is_current,arable_boundary_current:archive.arable_boundary_current,water_facilities:archive.water_facilities?.map(f=>({facility_ref:f.facility_ref,water_source:f.water_source,flow_m3_per_h:f.flow_m3_per_h,valid_from:f.valid_from,valid_until:f.valid_until}))??null,legal_entitlement:archive.legal_entitlement,shared_allocation:archive.shared_allocation}:null,history_status:historyStatus,history_operating_reference_only:operatingOnlyHistory,historical,prior_operating_reference:priorOperatingReference,operating_summary:operatingSummary,season_close:seasonClose,basis_status:!bg?"NOT_AUTHORIZED":basis?"EXACT_REFERENCE_ONLY":"NO_RECORD",work_status:!bg?"NOT_AUTHORIZED":"READ",science,production_basis:productionBasis,production_science:retained?.manager_nmin_historical_only?null:retained?.manager_production_science??null,current_science_preview:currentScience,seasonal_science_baseline:managerSeasonalScienceBaselineV1({program_fact_id:p.fact_id,season_id:p.payload.season_id,crop_code:p.payload.crop_code,planned_area_ha:planned,season_start:season.start_date??null,season_end:season.end_date??null,preview:currentScience}),science_capture_availability:scienceCaptureAvailability,saved_science_reference:savedScienceReference,mcft_reference:mcftReference},
-     land:{planned_area_ha:planned,declared_arable:land,status:areaStatus},seed,water,works,production_measures:productionMeasures,shared_resources:sharedResources?{...sharedResources,status:sharedResources.fact_id?"READABLE_CURRENT":"NO_RECORD"}:{anchor_field_id:resourceAnchor,fact_id:null,resources:[],implementation_inputs:null,status:"NOT_AUTHORIZED",allocation:"NOT_ESTABLISHED",action_authority:false},source_bound_measure_templates:sourceBoundTemplates,planning_only_drafts:planningOnly,...(retained?.manager_production_science&&!retained.manager_nmin_historical_only?{science_reference:retained.manager_production_science}:{}),phases,test_only:true,production_eligible:false,action_authority:false}};
+     land:{planned_area_ha:planned,declared_arable:land,status:areaStatus},seed,water,works,production_measures:productionMeasures,shared_resources:sharedResources?{...sharedResources,status:sharedResources.fact_id?"READABLE_CURRENT":"NO_RECORD"}:{anchor_field_id:resourceAnchor,fact_id:null,resources:[],implementation_inputs:null,status:"NOT_AUTHORIZED",allocation:"NOT_ESTABLISHED",action_authority:false},source_bound_measure_templates:sourceBoundTemplates,planning_only_drafts:planningOnly,...(q.scenario_candidate_id?{proposed_resource_scenario:proposedScenario()}:{}),...(retained?.manager_production_science&&!retained.manager_nmin_historical_only?{science_reference:retained.manager_production_science}:{}),phases,test_only:true,production_eligible:false,action_authority:false}};
  }));
  app.post(prefix+"/decision-bases",{bodyLimit:4096},(req,reply)=>run(req,reply,"CAPTURE_DECISION_BASIS",(c,a,current,addCheck)=>{
    const b=exact.parse(req.body);
