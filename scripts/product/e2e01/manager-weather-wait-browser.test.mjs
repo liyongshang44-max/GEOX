@@ -11,7 +11,7 @@ const ts=1760000000000,fixture=(id,name,lon)=>({
  geometry:{type:'Polygon',coordinates:[[[lon,39.005],[lon+.001,39.005],[lon+.001,39.006],[lon,39.006],[lon,39.005]]]}
 });
 const a=fixture('farm-map-a','Map fixture A',-75.498);
-const allowed=[a];let writes=0,mode="cooldown",sessionReads=0;
+const allowed=[a];let writes=0,mode="cooldown",sessionReads=0,weatherReads=0,heldRead=null,releaseRead=null;
 const stamp=Date.now(),timing={source:"MET_NORWAY_LOCATION_FORECAST_GRID",retrieved_at:new Date(stamp-7200000).toISOString(),provider_updated_at:new Date(stamp-10800000).toISOString(),display_expires_at:new Date(stamp-5400000).toISOString()};
 const json=(res,status,body)=>{res.writeHead(status,{'content-type':'application/json','cache-control':'no-store'});res.end(JSON.stringify(body));};
 const csp="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://tile.openstreetmap.org; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'";
@@ -23,9 +23,10 @@ const server=createServer(async(req,res)=>{try{
  const g=/^\/api\/v1\/manager\/fields\/([^/]+)\/geometry$/.exec(p);
  if(g){const x=allowed.find(x=>x.field.field_id===g[1]);return x?json(res,200,{field_id:g[1],geometry:x.geometry,geometry_updated_ts_ms:ts,field_updated_ts_ms:ts,ok:true}):json(res,403,{ok:false});}
  const w=/^\/api\/v1\/manager\/fields\/([^/]+)\/weather-context$/.exec(p);
- if(w){if(!allowed.some(x=>x.field.field_id===w[1]))return json(res,403,{ok:false});
+ if(w){weatherReads++;if(!allowed.some(x=>x.field.field_id===w[1]))return json(res,403,{ok:false});
  if(mode==='available'){
-  const now=Date.now(),first=Math.ceil((now+60000)/3600000)*3600000,expires=new Date(now+300000).toISOString();
+  if(heldRead)await heldRead;
+  const now=Date.now(),first=Math.ceil((stamp+60000)/3600000)*3600000,expires=new Date(now+300000).toISOString();
   const future=Array.from({length:24},(_,i)=>({time_utc:new Date(first+i*3600000).toISOString(),temperature_c:16+i/2,precipitation_mm:i===3?2.5:0}));
   return json(res,200,{ok:true,field_id:w[1],status:'AVAILABLE',action_authority:false,saved_boundary:{version:String(ts),sha256:'a'.repeat(64)},display_valid_until:expires,weather:{source:'MET_NORWAY_LOCATION_FORECAST_GRID',semantics:'MODEL_GRID_ESTIMATES_NOT_FIELD_OBSERVATIONS',provider_issue_time:null,provider_updated_at:new Date(now-1000).toISOString(),display_expires_at:expires,retrieved_at:new Date(now).toISOString(),past:[],future}});
  }
@@ -71,11 +72,19 @@ try {
  await chart.getByRole('slider',{name:'天气时间线时点'}).fill('3');
  await expect(chart.getByLabel('选中天气时点').getByText('气温 17.5 °C')).toBeVisible();
  await expect(chart.getByLabel('选中天气时点').getByText('降水 2.50 mm')).toBeVisible();
+ // A fresh scoped read intentionally clears stale values while loading.
+ // Preserve only the exact UTC selection for the same still-authorized source.
+ const beforeReread=weatherReads;heldRead=new Promise(resolve=>{releaseRead=resolve;});
+ await weather.getByRole('button',{name:'刷新天气资料',exact:true}).click();
+ await expect.poll(()=>weatherReads).toBeGreaterThan(beforeReread);await expect(chart).toHaveCount(0);
+ releaseRead();heldRead=null;releaseRead=null;
+ await expect(chart.getByRole('slider',{name:'天气时间线时点'})).toHaveValue('3');
+ await expect(chart.getByLabel('选中天气时点').getByText('降水 2.50 mm')).toBeVisible();
  mode='cooldown';await weather.getByRole('button',{name:'刷新天气资料',exact:true}).click();
  await expect(weather.getByText(/暂无有效天气预报/)).toBeVisible();await expect(chart).toHaveCount(0);
- mode='available';await weather.getByRole('button',{name:'刷新天气资料',exact:true}).click();await expect(chart).toBeVisible();
+ mode='available';await weather.getByRole('button',{name:'刷新天气资料',exact:true}).click();await expect(chart).toBeVisible();await expect(chart.getByRole('slider',{name:'天气时间线时点'})).toHaveValue('0');
  mode='revoked';await weather.getByRole('button',{name:'刷新天气资料',exact:true}).click();
  await expect(weather.getByText(/天气来源已撤销或变更/)).toBeVisible();await expect(chart).toHaveCount(0);
  assert.equal(writes,0);assert.equal(providerRequests,0);console.log('PASS_FIELD_WEATHER_TIMELINE_EXACT_POINTS_SELECTION_EXPIRY_REVOKE_NO_WRITES_TEST_ONLY');
 
-}finally{await browser?.close();await new Promise(ok=>server.close(ok));}
+}finally{releaseRead?.();await browser?.close();await new Promise(ok=>server.close(ok));}
