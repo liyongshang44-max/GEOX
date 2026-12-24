@@ -233,6 +233,42 @@ type FieldWeatherPoint={time_utc:string;temperature_c:number;rainfall_mm:number}
 type ExpiredFieldWeatherMetadata={retrieved_at:string;provider_updated_at:string;display_expires_at:string};
 type FieldWeatherDisplay={source:string;issue:string|null;read:string;points:FieldWeatherPoint[];label:string};
 type PlanWindows={field:string;version:string;rows:{kind:O5Kind;start_date:string;end_date:string}[]};
+// Read-only presentation of exactly the currently admitted future points.
+// Browser timezone is explicit; enrolled work dates retain their existing UTC comparison.
+function FieldWeatherTimeline({points,windows}:{points:FieldWeatherPoint[];windows?:PlanWindows}){
+ const [chosen,setChosen]=React.useState<string|null>(null);
+ const selected=Math.max(0,points.findIndex(p=>p.time_utc===chosen)),point=points[selected];
+ if(!point)return null;
+ const local=new Intl.DateTimeFormat("zh-CN",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit",hourCycle:"h23"});
+ const tz=Intl.DateTimeFormat().resolvedOptions().timeZone;
+ const label=(t:string)=>local.format(new Date(t));
+ const start=Date.parse(points[0].time_utc),end=Date.parse(points[points.length-1].time_utc);
+ const left=66,right=690,width=right-left,x=(p:FieldWeatherPoint)=>start===end?(left+right)/2:left+(Date.parse(p.time_utc)-start)/(end-start)*width;
+ const low=Math.floor(Math.min(...points.map(p=>p.temperature_c))-1),high=Math.ceil(Math.max(...points.map(p=>p.temperature_c))+1);
+ const rainMax=Math.max(1,Math.ceil(Math.max(...points.map(p=>p.rainfall_mm))));
+ const ty=(v:number)=>109-(v-low)/(high-low)*79,ry=(v:number)=>193-v/rainMax*53;
+ const barWidth=Math.min(22,width/Math.max(1,points.length)*0.63);
+ const overlaps=(p:FieldWeatherPoint)=>(windows?.rows??[]).filter(w=>{const day=p.time_utc.slice(0,10);return day>=w.start_date&&day<=w.end_date;});
+ const labels=Array.from(new Set([0,...Array.from({length:4},(_,i)=>Math.round((points.length-1)*(i+1)/4))]));
+ return <section aria-label="逐小时天气时间线" style={{margin:"16px 0",border:"1px solid #dce7e0",borderRadius:12,padding:12,background:"#fff"}}>
+  <h3 style={{margin:"0 0 6px"}}>逐小时天气趋势</h3><p style={{margin:"0 0 8px",fontSize:13,color:"#526358"}}>浏览器当地时间（{tz}） · 现在 {label(new Date().toISOString())} · 预报从 {label(points[0].time_utc)} 至 {label(points[points.length-1].time_utc)} · {points.length} 个有效预报时点，不延伸至未覆盖时段</p>
+  <div style={{overflowX:"auto"}}><svg viewBox="0 0 730 238" style={{display:"block",width:"100%",minWidth:480}} aria-hidden="true">
+   {[30,69.5,109,140,166.5,193].map(y=><line key={y} x1={left} x2={right} y1={y} y2={y} stroke="#e1e9e3" strokeDasharray="3 3"/>)}
+   <text x={left} y={16} fontSize="12" fontWeight="600" fill="#9c4b24">气温 · °C</text><text x={left-8} y={34} textAnchor="end" fontSize="11" fill="#526358">{high}</text><text x={left-8} y={113} textAnchor="end" fontSize="11" fill="#526358">{low}</text>
+   <text x={left} y={128} fontSize="12" fontWeight="600" fill="#176a8c">降水 · mm</text><text x={left-8} y={144} textAnchor="end" fontSize="11" fill="#526358">{rainMax}</text><text x={left-8} y={197} textAnchor="end" fontSize="11" fill="#526358">0</text>
+   {points.map(p=>overlaps(p).length>0?<rect key={"w"+p.time_utc} x={x(p)-barWidth/2} y={201} width={barWidth} height={4} rx={2} fill="#39825d"/>:null)}
+   {points.map(p=>p.rainfall_mm>0?<rect key={"r"+p.time_utc} x={x(p)-barWidth/2} y={ry(p.rainfall_mm)} width={barWidth} height={193-ry(p.rainfall_mm)} rx={2} fill="#287fa1"/>:<line key={"r"+p.time_utc} x1={x(p)-barWidth/2} x2={x(p)+barWidth/2} y1={193} y2={193} stroke="#287fa1" strokeWidth={1}/>)}
+   {points.length>1&&<polyline points={points.map(p=>x(p)+","+ty(p.temperature_c)).join(" ")} fill="none" stroke="#be5a27" strokeWidth="2.5" strokeLinejoin="round"/>}
+   <line x1={x(point)} x2={x(point)} y1={27} y2={196} stroke="#344d43" strokeDasharray="4 4"/>
+   <circle cx={x(point)} cy={ty(point.temperature_c)} r={4.5} fill="#be5a27" stroke="#fff" strokeWidth={1.5}/>
+   {labels.map(i=><text key={i} x={x(points[i])} y={223} fontSize="11" textAnchor={i===0?"start":i===points.length-1?"end":"middle"} fill="#526358">{label(points[i].time_utc)}</text>)}
+   {points.map((p,i)=><rect key={"hit"+p.time_utc} x={Math.max(left-10,x(p)-width/Math.max(2,points.length)/2)} y={24} width={Math.max(12,width/Math.max(1,points.length))} height={175} fill="transparent" onClick={()=>setChosen(points[i].time_utc)} style={{cursor:"pointer"}}/>)}
+  </svg></div>
+  <label style={{display:"block",fontSize:13,color:"#314b3e"}}>选择预报时点<input aria-label="天气时间线时点" type="range" min={0} max={points.length-1} step={1} value={selected} disabled={points.length===1} onChange={e=>setChosen(points[Number(e.target.value)].time_utc)} style={{display:"block",width:"100%",accentColor:"#247449"}}/></label>
+  <div role="status" aria-label="选中天气时点" style={{display:"flex",flexWrap:"wrap",gap:16,alignItems:"center",padding:"10px 12px",borderRadius:8,background:"#eff5f0"}}><strong>{label(point.time_utc)}（当地浏览器）</strong><span style={{color:"#9c4b24"}}>气温 {point.temperature_c.toFixed(1)} °C</span><span style={{color:"#176a8c"}}>降水 {point.rainfall_mm.toFixed(2)} mm</span></div>
+  {windows&&<p style={{fontSize:12,color:"#526358"}}>绿色短线：已登记作业日期覆盖的预报时点（按 UTC 日期比对）；选中时点：{overlaps(point).length?overlaps(point).map(w=>o5KindLabels[w.kind]).join("、"):"未覆盖已登记日期"}。不代表科学适宜或自动调整作业。</p>}
+ </section>;
+}
 function FieldWeatherReadView({field,boundary,transport,windows,compactLabel}:{windows?:PlanWindows;field:string;boundary:Boundary|null;transport:ManagerTransport;compactLabel?:string}){
  const [lastForecast,setLastForecast]=React.useState<ExpiredFieldWeatherMetadata|null>(null);
  const [view,setView]=React.useState<FieldWeatherDisplay|null>(null),[status,setStatus]=React.useState("正在核对田块天气"),[refresh,setRefresh]=React.useState(0);
@@ -305,7 +341,7 @@ function FieldWeatherReadView({field,boundary,transport,windows,compactLabel}:{w
  const wet=points.filter(pt=>pt.rainfall_mm>0);
  return <p key={i}>{o5KindLabels[w.kind]} · {w.start_date} 至 {w.end_date}（按 UTC 日期比对）：{!points.length?"当前预报未覆盖该窗口。":wet.length?"有 "+wet.length+" 个预报时点显示降水，请复核作业时间。":"重叠时点未报降水，不能推断全窗口适宜。"}经理登记日期不自动更改。</p>;
  })}
- {view&&<><p>来源：{view.source}{view.source==="Open-Meteo"&&<> · <a href="https://open-meteo.com/" referrerPolicy="no-referrer">数据来源</a> · <a href="https://creativecommons.org/licenses/by/4.0/" referrerPolicy="no-referrer">CC BY 4.0</a>（已筛选时段并汇总）</>}{view.source==="MET Norway"&&<> · <a href="https://api.met.no/" referrerPolicy="no-referrer">数据来源</a> · <a href="https://creativecommons.org/licenses/by/4.0/" referrerPolicy="no-referrer">CC BY 4.0</a>（GEOX 已筛选时段并汇总）</>} · 发布时点（UTC）：{view.issue??"未知"} · 读取时间：{view.read}</p><div className="r2Metrics"><div><span>未来首个小时气温</span><strong>{view.points[0].temperature_c.toFixed(1)} °C</strong></div><div><span>未来预报前24个时点气温范围</span><strong>{Math.min(...view.points.slice(0,24).map(p=>p.temperature_c)).toFixed(1)} — {Math.max(...view.points.slice(0,24).map(p=>p.temperature_c)).toFixed(1)} °C</strong></div></div><p>{view.label} 预报不代表全田实测、土温、有效降雨或科学作业窗口。</p><details><summary>逐小时预报（UTC，剩余 {view.points.length} 点）</summary><table><thead><tr><th>预报时点</th><th>气温 °C</th><th>降雨/降水 mm</th></tr></thead><tbody>{view.points.map(p=><tr key={p.time_utc}><td>{p.time_utc}</td><td>{p.temperature_c.toFixed(1)}</td><td>{p.rainfall_mm.toFixed(2)}</td></tr>)}</tbody></table></details></>}
+ {view&&<><p>来源：{view.source}{view.source==="Open-Meteo"&&<> · <a href="https://open-meteo.com/" referrerPolicy="no-referrer">数据来源</a> · <a href="https://creativecommons.org/licenses/by/4.0/" referrerPolicy="no-referrer">CC BY 4.0</a>（已筛选时段并汇总）</>}{view.source==="MET Norway"&&<> · <a href="https://api.met.no/" referrerPolicy="no-referrer">数据来源</a> · <a href="https://creativecommons.org/licenses/by/4.0/" referrerPolicy="no-referrer">CC BY 4.0</a>（GEOX 已筛选时段并汇总）</>} · 发布时点（UTC）：{view.issue??"未知"} · 读取时间：{view.read}</p><div className="r2Metrics"><div><span>未来首个小时气温</span><strong>{view.points[0].temperature_c.toFixed(1)} °C</strong></div><div><span>未来预报前24个时点气温范围</span><strong>{Math.min(...view.points.slice(0,24).map(p=>p.temperature_c)).toFixed(1)} — {Math.max(...view.points.slice(0,24).map(p=>p.temperature_c)).toFixed(1)} °C</strong></div></div><p>{view.label} 预报不代表全田实测、土温、有效降雨或科学作业窗口。</p><FieldWeatherTimeline points={view.points} windows={windows?.field===field?windows:undefined}/><details><summary>逐小时预报（UTC，剩余 {view.points.length} 点）</summary><table><thead><tr><th>预报时点</th><th>气温 °C</th><th>降雨/降水 mm</th></tr></thead><tbody>{view.points.map(p=><tr key={p.time_utc}><td>{p.time_utc}</td><td>{p.temperature_c.toFixed(1)}</td><td>{p.rainfall_mm.toFixed(2)}</td></tr>)}</tbody></table></details></>}
  </section>;
 }
 

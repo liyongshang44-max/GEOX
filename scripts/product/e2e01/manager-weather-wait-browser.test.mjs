@@ -23,7 +23,13 @@ const server=createServer(async(req,res)=>{try{
  const g=/^\/api\/v1\/manager\/fields\/([^/]+)\/geometry$/.exec(p);
  if(g){const x=allowed.find(x=>x.field.field_id===g[1]);return x?json(res,200,{field_id:g[1],geometry:x.geometry,geometry_updated_ts_ms:ts,field_updated_ts_ms:ts,ok:true}):json(res,403,{ok:false});}
  const w=/^\/api\/v1\/manager\/fields\/([^/]+)\/weather-context$/.exec(p);
- if(w){if(!allowed.some(x=>x.field.field_id===w[1]))return json(res,403,{ok:false});return json(res,200,{ok:true,field_id:w[1],status:'UNAVAILABLE',action_authority:false,reason_code:mode==='cooldown'?'WEATHER_REFRESH_WAIT':'WEATHER_SOURCE_UNAVAILABLE_OR_CHANGED',...(mode==='cooldown'?{last_forecast:timing,saved_boundary:{version:String(ts),sha256:'a'.repeat(64)}}:{})});}
+ if(w){if(!allowed.some(x=>x.field.field_id===w[1]))return json(res,403,{ok:false});
+ if(mode==='available'){
+  const now=Date.now(),first=Math.ceil((now+60000)/3600000)*3600000,expires=new Date(now+300000).toISOString();
+  const future=Array.from({length:24},(_,i)=>({time_utc:new Date(first+i*3600000).toISOString(),temperature_c:16+i/2,precipitation_mm:i===3?2.5:0}));
+  return json(res,200,{ok:true,field_id:w[1],status:'AVAILABLE',action_authority:false,saved_boundary:{version:String(ts),sha256:'a'.repeat(64)},display_valid_until:expires,weather:{source:'MET_NORWAY_LOCATION_FORECAST_GRID',semantics:'MODEL_GRID_ESTIMATES_NOT_FIELD_OBSERVATIONS',provider_issue_time:null,provider_updated_at:new Date(now-1000).toISOString(),display_expires_at:expires,retrieved_at:new Date(now).toISOString(),past:[],future}});
+ }
+ return json(res,200,{ok:true,field_id:w[1],status:'UNAVAILABLE',action_authority:false,reason_code:mode==='cooldown'?'WEATHER_REFRESH_WAIT':'WEATHER_SOURCE_UNAVAILABLE_OR_CHANGED',...(mode==='cooldown'?{last_forecast:timing,saved_boundary:{version:String(ts),sha256:'a'.repeat(64)}}:{})});}
  if(p==='/manager/decisions'){res.writeHead(200,{'content-type':'text/html; charset=utf-8','content-security-policy':csp});return res.end(await readFile(resolve(dist,'index.html')));}
  if(/^\/manager-assets\/assets\/[A-Za-z0-9_.-]+\.(js|css|png|svg|woff2?)$/.test(p)){const n=p.split('/').pop();res.writeHead(200,{'content-type':n.endsWith('.js')?'application/javascript':n.endsWith('.css')?'text/css':n.endsWith('.png')?'image/png':n.endsWith('.svg')?'image/svg+xml':'application/octet-stream'});return res.end(await readFile(resolve(dist,'assets',n)));}
  return json(res,503,{ok:false});
@@ -53,4 +59,23 @@ try {
  await expect(page.getByRole('navigation',{name:'计划工作台分区'}).getByRole('button',{name:'生产季计划',exact:true})).toHaveAttribute('aria-pressed','true');
  assert.equal(writes,0);assert.equal(providerRequests,0);console.log('PASS_P5_ACTIVE_MANAGER_SESSION_RENEWAL_SAME_PLAN_NO_WRITE_TEST_ONLY');
  assert.equal(writes,0);assert.equal(providerRequests,0);console.log('PASS_P5_WEATHER_WAIT_TIMING_REVOKE_DIRECT_ORIGINAL_PLAN_NO_WRITES_TEST_ONLY');
+ // Authorized future points appear by default, selected hour changes details,
+ // revoked/expired reads hide both chart and values. Nothing calls the provider.
+ mode='available';const nav=page.getByRole('navigation',{name:'计划工作台分区'});
+ await nav.getByRole('button',{name:'田块档案',exact:true}).click();
+ const weather=page.getByRole('region',{name:'田块天气预报'});
+ await weather.getByRole('button',{name:'刷新天气资料',exact:true}).click();
+ const chart=weather.getByRole('region',{name:'逐小时天气时间线'});
+ await expect(chart).toBeVisible();
+ await expect(chart.getByText(/24 个有效预报时点/)).toBeVisible();
+ await chart.getByRole('slider',{name:'天气时间线时点'}).fill('3');
+ await expect(chart.getByLabel('选中天气时点').getByText('气温 17.5 °C')).toBeVisible();
+ await expect(chart.getByLabel('选中天气时点').getByText('降水 2.50 mm')).toBeVisible();
+ mode='cooldown';await weather.getByRole('button',{name:'刷新天气资料',exact:true}).click();
+ await expect(weather.getByText(/暂无有效天气预报/)).toBeVisible();await expect(chart).toHaveCount(0);
+ mode='available';await weather.getByRole('button',{name:'刷新天气资料',exact:true}).click();await expect(chart).toBeVisible();
+ mode='revoked';await weather.getByRole('button',{name:'刷新天气资料',exact:true}).click();
+ await expect(weather.getByText(/天气来源已撤销或变更/)).toBeVisible();await expect(chart).toHaveCount(0);
+ assert.equal(writes,0);assert.equal(providerRequests,0);console.log('PASS_FIELD_WEATHER_TIMELINE_EXACT_POINTS_SELECTION_EXPIRY_REVOKE_NO_WRITES_TEST_ONLY');
+
 }finally{await browser?.close();await new Promise(ok=>server.close(ok));}
