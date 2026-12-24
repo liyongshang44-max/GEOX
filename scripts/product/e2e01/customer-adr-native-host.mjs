@@ -10,7 +10,8 @@ const requireFn=(...x)=>x.every(f=>typeof f==='function');
 export async function startCustomerAdrNativeHostV1({
  testOnly,config,profile,readConfig,readPolicy,statePath,nativeAuthority,openRuntime,
  listenReviewer,resolveGrant,resolveReviewedSelection,reviewerIdentity,managerPrincipal,
- tokenOperationPolicies,prepareGateway,startManager,startGateway,clock=Date.now
+ tokenOperationPolicies,prepareGateway,startManager,startGateway,clock=Date.now,
+ admittedIrrigation,deereEquipmentDirectory,executionEvidenceReader,sourceBindings
 }={}){
  if(testOnly!==true||!requireFn(readConfig,readPolicy,openRuntime,listenReviewer,resolveGrant,resolveReviewedSelection,prepareGateway,startManager,startGateway,clock)||
     typeof statePath!=='string'||!statePath.startsWith('/')||!profile||
@@ -23,6 +24,26 @@ export async function startCustomerAdrNativeHostV1({
     reviewerIdentity?.tenantId!==managerPrincipal.tenantId||
     !isDeepStrictEqual(reviewerIdentity?.canonicalTenantRef,profile.tenantRef))
   throw fail('CUSTOMER_ADR_HOST_TRUSTED_SCOPE_REQUIRED');
+ // The fixed launcher composition can construct optional readers from explicit
+ // live sources; it is not a configuration-driven import. Keep the existing
+ // direct trusted-port path for other embedders; never mix or override it.
+ if(sourceBindings!==undefined||config?.r2DeereEquipmentDirectory!==undefined){
+  if([admittedIrrigation,deereEquipmentDirectory,executionEvidenceReader].some(x=>x!==undefined))
+   throw fail('CUSTOMER_ADR_HOST_OPTIONAL_SOURCE_AMBIGUOUS');
+  const {composeCustomerNativeReadPortsV1}=await import('./customer-native-read-ports.mjs');
+  ({admittedIrrigation,deereEquipmentDirectory,executionEvidenceReader}=composeCustomerNativeReadPortsV1({testOnly,config,profile,readConfig,readPolicy,sourceBindings,clock}));
+ }
+ // Only trusted, independently composed read ports are forwarded. Config
+ // may express an existing opt-in, but never constructs a reader or grants
+ // access. Source-specific readers revalidate their live authority on use.
+ if(admittedIrrigation!==undefined&&(admittedIrrigation?.testOnly!==true||!requireFn(admittedIrrigation.select,admittedIrrigation.readInputs)||
+    (admittedIrrigation.retained!==undefined&&typeof admittedIrrigation.retained!=='function')))
+  throw fail('CUSTOMER_ADR_HOST_IRRIGATION_READER_REQUIRED');
+ if(deereEquipmentDirectory!==undefined&&(deereEquipmentDirectory?.mode!=='TEST_ONLY'||!requireFn(deereEquipmentDirectory.read)))
+  throw fail('CUSTOMER_ADR_HOST_DEERE_READER_REQUIRED');
+ if((config?.r2ExecutionEvidence!==undefined||executionEvidenceReader!==undefined)&&
+    (config?.r2ExecutionEvidence!=='TEST_ONLY'||!requireFn(executionEvidenceReader?.resolveDisplay,executionEvidenceReader?.resolveExecutionCase)))
+  throw fail('CUSTOMER_ADR_HOST_EXECUTION_READER_REQUIRED');
  const guard=createCustomerAdrNativeRouteGuardV1({config,profile,readConfig,readPolicy,clock});
  const verifyReviewerCredential=createCustomerAdrReviewerIdentityV1({...reviewerIdentity,clock});
  let expectedReviewerGateway;
@@ -70,7 +91,13 @@ export async function startCustomerAdrNativeHostV1({
   ensure();
   if(!isDeepStrictEqual(readConfig()?.r2CustomerAdrReviewerGateway,reviewerGateway))
    throw fail('CUSTOMER_ADR_HOST_REVIEWER_CONFIG_NOT_CURRENT');
-  manager=await startManager({customerAdrNativeComposition:composition});
+  // Explicit allowlist, no dynamic imports or ability to override ADR.
+  const managerReaders={...(admittedIrrigation===undefined?{}:{admittedIrrigation}),
+   ...(deereEquipmentDirectory===undefined?{}:{deereEquipmentDirectory}),
+   ...(executionEvidenceReader===undefined?{}:{executionEvidenceReader})};
+  if(executionEvidenceReader!==undefined&&readConfig()?.r2ExecutionEvidence!=='TEST_ONLY')
+   throw fail('CUSTOMER_ADR_HOST_EXECUTION_READER_REQUIRED');
+  manager=await startManager({customerAdrNativeComposition:composition,...managerReaders});
   watch(manager,'MANAGER_CLOSED');ensure();
   if(!isDeepStrictEqual(readConfig()?.r2CustomerAdrReviewerGateway,reviewerGateway))throw fail('CUSTOMER_ADR_HOST_REVIEWER_CONFIG_NOT_CURRENT');
   gateway=await startGateway({prepared,reviewerGateway});

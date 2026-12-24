@@ -131,3 +131,59 @@ test('a removed live reviewer transport binding immediately denies its old crede
   assert.equal(f.counts.manager,0);
  }finally{await host.stop();}
 });
+
+// These are independently supplied test ports, not actual provider authority.
+test('shared host forwards only the three explicitly trusted optional read ports without invoking them',async()=>{
+ const f=fixture();
+ const denied=()=>assert.fail('Host must never read or grant a source during composition');
+ const irrigation={testOnly:true,select:denied,readInputs:denied,retained:denied}, deere={mode:'TEST_ONLY',read:denied}, execution={resolveDisplay:denied,resolveExecutionCase:denied};
+ f.replaceConfig(c=>({...c,r2ExecutionEvidence:'TEST_ONLY'}));f.opts.config=f.opts.readConfig();
+ Object.assign(f.opts,{admittedIrrigation:irrigation,deereEquipmentDirectory:deere,executionEvidenceReader:execution,arbitraryWriter:denied});
+ const start=f.opts.startManager;f.opts.startManager=async options=>{
+  assert.deepEqual(Object.keys(options).sort(),['admittedIrrigation','customerAdrNativeComposition','deereEquipmentDirectory','executionEvidenceReader']);
+  assert.equal(options.admittedIrrigation,irrigation);assert.equal(options.deereEquipmentDirectory,deere);assert.equal(options.executionEvidenceReader,execution);
+  return start(options);
+ };
+ const host=await startCustomerAdrNativeHostV1(f.opts);await host.stop();
+ assert.deepEqual(f.counts,{runtime:1,manager:1,gateway:1});
+});
+test('absent readers remain absent; config alone or malformed reader cannot enable a source',async()=>{
+ const f=fixture(),start=f.opts.startManager;f.opts.startManager=async options=>{assert.deepEqual(Object.keys(options),['customerAdrNativeComposition']);return start(options);};
+ const host=await startCustomerAdrNativeHostV1(f.opts);await host.stop();
+ for(const [extra,configChange,code] of [
+  [{admittedIrrigation:{testOnly:true,select:()=>null}},null,/HOST_IRRIGATION_READER_REQUIRED/],
+  [{deereEquipmentDirectory:{mode:'PRODUCTION',read:()=>null}},null,/HOST_DEERE_READER_REQUIRED/],
+  [{executionEvidenceReader:{resolveDisplay:()=>null,resolveExecutionCase:()=>null}},null,/HOST_EXECUTION_READER_REQUIRED/],
+  [{},c=>({...c,r2ExecutionEvidence:'TEST_ONLY'}),/HOST_EXECUTION_READER_REQUIRED/],
+ ]){const x=fixture();if(configChange){x.replaceConfig(configChange);x.opts.config=x.opts.readConfig();}Object.assign(x.opts,extra);await assert.rejects(startCustomerAdrNativeHostV1(x.opts),code);assert.deepEqual(x.log,[]);}
+});
+test('live execution marker removed during gateway preparation rejects optional reader and closes owned runtime',async()=>{
+ const f=fixture();f.replaceConfig(c=>({...c,r2ExecutionEvidence:'TEST_ONLY'}));f.opts.config=f.opts.readConfig();
+ f.opts.executionEvidenceReader={resolveDisplay:()=>null,resolveExecutionCase:()=>null};const prepare=f.opts.prepareGateway;
+ f.opts.prepareGateway=async edge=>{const v=await prepare(edge);f.replaceConfig(c=>({...c,r2ExecutionEvidence:undefined}));return v;};
+ await assert.rejects(startCustomerAdrNativeHostV1(f.opts),/HOST_EXECUTION_READER_REQUIRED/);
+ assert.deepEqual(f.counts,{runtime:1,manager:0,gateway:0});
+});
+
+test('native launcher builds all optional trusted readers through the fixed composition, without provider reads',async()=>{
+ const f=fixture();const deny=()=>assert.fail('No source read during native startup');
+ f.replaceConfig(c=>({...c,r2ExecutionEvidence:'TEST_ONLY',r2DeereEquipmentDirectory:{mode:'TEST_ONLY',retained_directory:'/isolated/no-files-opened'}}));f.opts.config=f.opts.readConfig();
+ f.opts.sourceBindings={irrigation:{readAdmissions:deny,readContext:deny,assertAuthority:deny,assertCurrentAdmission:deny},
+  deere:{resolveCurrentAuthority:deny},execution:{resolveDisplay:deny,resolveExecutionCase:deny}};
+ const start=f.opts.startManager;f.opts.startManager=async options=>{
+  assert.deepEqual(Object.keys(options).sort(),['admittedIrrigation','customerAdrNativeComposition','deereEquipmentDirectory','executionEvidenceReader']);
+  assert.equal(options.admittedIrrigation.testOnly,true);assert.equal(typeof options.admittedIrrigation.readInputs,'function');
+  assert.equal(options.deereEquipmentDirectory.mode,'TEST_ONLY');assert.equal(typeof options.deereEquipmentDirectory.read,'function');
+  assert.equal(typeof options.executionEvidenceReader.resolveExecutionCase,'function');return start(options);
+ };
+ const host=await startCustomerAdrNativeHostV1(f.opts);await host.stop();assert.deepEqual(f.counts,{runtime:1,manager:1,gateway:1});
+});
+test('native launch static composition defaults off and refuses custody config without independent reader',async()=>{
+ const f=fixture();f.opts.sourceBindings={};const start=f.opts.startManager;
+ f.opts.startManager=async opts=>{assert.deepEqual(Object.keys(opts),['customerAdrNativeComposition']);return start(opts);};
+ const h=await startCustomerAdrNativeHostV1(f.opts);await h.stop();
+ const missing=fixture();missing.replaceConfig(c=>({...c,r2DeereEquipmentDirectory:{mode:'TEST_ONLY',retained_directory:'/isolated/no-source'}}));missing.opts.config=missing.opts.readConfig();
+ await assert.rejects(startCustomerAdrNativeHostV1(missing.opts),/CUSTOMER_NATIVE_DEERE_SOURCE_REQUIRED/);assert.deepEqual(missing.log,[]);
+ const ambiguous=fixture();ambiguous.opts.sourceBindings={};ambiguous.opts.deereEquipmentDirectory={mode:'TEST_ONLY',read:()=>null};
+ await assert.rejects(startCustomerAdrNativeHostV1(ambiguous.opts),/OPTIONAL_SOURCE_AMBIGUOUS/);assert.deepEqual(ambiguous.log,[]);
+});
