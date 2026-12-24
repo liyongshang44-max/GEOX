@@ -230,13 +230,15 @@ type FieldEntry={panel:FieldPanel;program?:string;focus?: "operating";measureFac
 // Reuse the existing per-field Program reader; no tenant-wide resource endpoint or derived authority.
 type FarmSavedWork={fact_id:string;created_at:string;draft:{work_id:string;scope:{field_id:string};program_id:string;program_fact_id:string;season_id:string;reason:string;responsible_party:string|null;declared_work_window?:{start_date:string;end_date:string};declared_resource_need?:string;production_measure?:{kind:string};persisted:true;action_authority:false;test_only:true;production_eligible:false}};
 type FieldWeatherPoint={time_utc:string;temperature_c:number;rainfall_mm:number};
+type ExpiredFieldWeatherMetadata={retrieved_at:string;provider_updated_at:string;display_expires_at:string};
 type FieldWeatherDisplay={source:string;issue:string|null;read:string;points:FieldWeatherPoint[];label:string};
 type PlanWindows={field:string;version:string;rows:{kind:O5Kind;start_date:string;end_date:string}[]};
 function FieldWeatherReadView({field,boundary,transport,windows,compactLabel}:{windows?:PlanWindows;field:string;boundary:Boundary|null;transport:ManagerTransport;compactLabel?:string}){
+ const [lastForecast,setLastForecast]=React.useState<ExpiredFieldWeatherMetadata|null>(null);
  const [view,setView]=React.useState<FieldWeatherDisplay|null>(null),[status,setStatus]=React.useState("正在核对田块天气"),[refresh,setRefresh]=React.useState(0);
  React.useEffect(()=>{
   let live=true,seq=0,timer:ReturnType<typeof setTimeout>|undefined;
-  const read=async()=>{let refreshAfter=60000;const n=++seq;setView(null);if(document.visibilityState==="hidden")return;
+  const read=async()=>{let refreshAfter=60000;const n=++seq;setView(null);setLastForecast(null);if(document.visibilityState==="hidden")return;
    if(!boundary?.geometry||boundary.field_id!==field||boundary.geometry_updated_ts_ms==null){setStatus("登记有效边界后才能读取田块天气。");return;}
    setStatus("正在核对田块天气");
    try{
@@ -261,6 +263,11 @@ function FieldWeatherReadView({field,boundary,transport,windows,compactLabel}:{w
       case "KNMI_RETAINED_SOURCE_INVALID_OR_EXPIRED":setStatus("已留存天气资料不能读取，请联系农场管理员更新来源。");break;
       case "WEATHER_WINDOW_EXPIRED":setStatus("预报或来源授权已失效，请刷新天气资料。");break;
       case "KNMI_RETAINED_SOURCE_EXPIRED":setStatus("天气来源已过期，请更新来源后刷新。");break;
+      case "WEATHER_REFRESH_WAIT":{
+       const old=x.last_forecast,rt=Date.parse(old?.retrieved_at??""),pt=Date.parse(old?.provider_updated_at??""),et=Date.parse(old?.display_expires_at??"");
+       if(old?.source==="MET_NORWAY_LOCATION_FORECAST_GRID"&&x.saved_boundary?.version===String(boundary.geometry_updated_ts_ms)&&/^[a-f0-9]{64}$/.test(x.saved_boundary?.sha256??"")&&[rt,pt,et].every(Number.isFinite)&&pt<=rt&&rt<et&&et<=Date.now())setLastForecast({retrieved_at:old.retrieved_at,provider_updated_at:old.provider_updated_at,display_expires_at:old.display_expires_at});
+       setStatus("暂无有效天气预报，等待允许再次获取。旧预报不能作为当前依据，原安排不会自动修改。");break;
+      }
       case "WEATHER_SERVICE_TEMPORARILY_UNAVAILABLE":setStatus("天气服务暂不可用，请稍后刷新。");break;
       case "WEATHER_DATA_INCOMPLETE":setStatus("天气资料不完整，请稍后刷新。");break;
       default:setStatus("当前田块天气来源未授权、未配置、过期或暂不可用。");
@@ -285,13 +292,14 @@ function FieldWeatherReadView({field,boundary,transport,windows,compactLabel}:{w
    }catch(e){if(live&&n===seq){setView(null);setStatus(e instanceof ManagerApiError&&e.status===403?"当前无田块天气读取权限":e instanceof ManagerApiError&&e.status===401?"登录已失效":e instanceof ManagerApiError&&e.status===404?"当前服务尚未配置田块天气入口。":"田块天气暂不可读取或来源不匹配。");}}
    finally{if(live&&n===seq&&String(document.visibilityState)!=="hidden")timer=setTimeout(()=>void read(),refreshAfter);}
   };
-  const visible=()=>{++seq;if(timer!==undefined)clearTimeout(timer);setView(null);setStatus("返回后重新核对天气权限及来源");if(document.visibilityState!=="hidden")void read();};
+  const visible=()=>{++seq;if(timer!==undefined)clearTimeout(timer);setView(null);setLastForecast(null);setStatus("返回后重新核对天气权限及来源");if(document.visibilityState!=="hidden")void read();};
   document.addEventListener("visibilitychange",visible);void read();return()=>{live=false;++seq;if(timer!==undefined)clearTimeout(timer);document.removeEventListener("visibilitychange",visible);};
  },[field,boundary?.geometry_updated_ts_ms,boundary?.field_updated_ts_ms,transport,refresh]);
- if(compactLabel)return <section aria-label={"农场天气："+compactLabel} className="r2WorkSummary"><h4>{compactLabel}</h4><p role="status">{status}</p>
+ const priorTiming=lastForecast&&<p>上次 MET Norway 获取：{new Date(lastForecast.retrieved_at).toLocaleString()}；来源更新时间：{new Date(lastForecast.provider_updated_at).toLocaleString()}；有效期截止：{new Date(lastForecast.display_expires_at).toLocaleString()}（本地时间，已过期；仅时点，不显示旧预报值）。</p>;
+ if(compactLabel)return <section aria-label={"农场天气："+compactLabel} className="r2WorkSummary"><h4>{compactLabel}</h4><p role="status">{status}</p>{priorTiming}
  {view&&<><p>未来首个小时气温：<strong>{view.points[0].temperature_c.toFixed(1)} °C</strong> · {view.points[0].time_utc}</p><p>{view.points.slice(0,24).some(p=>p.rainfall_mm>0)?"未来已覆盖时点预报有降水，建议复核原工作安排。":"未来已覆盖时点未报降水，不能推断全日适宜作业。"} {view.label}</p><p>来源：{view.source}{view.source==="Open-Meteo"&&<> · <a href="https://open-meteo.com/" referrerPolicy="no-referrer">数据来源</a> · <a href="https://creativecommons.org/licenses/by/4.0/" referrerPolicy="no-referrer">CC BY 4.0</a>（已筛选时段）</>}{view.source==="MET Norway"&&<> · <a href="https://api.met.no/" referrerPolicy="no-referrer">数据来源</a> · <a href="https://creativecommons.org/licenses/by/4.0/" referrerPolicy="no-referrer">CC BY 4.0</a>（GEOX 已筛选时段）</>} · 读取时间：{view.read}</p></>}
  <button type="button" className="customerButton" onClick={()=>setRefresh(n=>n+1)}>刷新此田天气</button></section>;
- return <section aria-label="田块天气预报"><h3>田块天气</h3><p role="status">{status}</p><button type="button" className="customerButton" onClick={()=>setRefresh(n=>n+1)}>刷新天气资料</button>
+ return <section aria-label="田块天气预报"><h3>田块天气</h3><p role="status">{status}</p>{priorTiming}<button type="button" className="customerButton" onClick={()=>setRefresh(n=>n+1)}>刷新天气资料</button>
  {view&&windows?.field===field&&windows.rows.map((w,i)=>{
  const points=view.points.filter(pt=>{const d=new Date(pt.time_utc).toISOString().slice(0,10);return d>=w.start_date&&d<=w.end_date;});
  const wet=points.filter(pt=>pt.rainfall_mm>0);
@@ -1095,7 +1103,7 @@ function FarmWeatherOverview({fields,transport,open}:{fields:ManagedField[];tran
  {fields.length>20&&<p>本次最多核对前20块授权田块，其余请进入单田核对。</p>}
  {rows?.map(({land,boundary,error})=><article key={land.field_id}>
  {error?<p>{land.name} · {error}</p>:<FieldWeatherReadView key={land.field_id+":"+(boundary?.geometry_updated_ts_ms??"unknown")} field={land.field_id} boundary={boundary} transport={transport} compactLabel={land.name}/>}
- <button type="button" className="customerButton" onClick={()=>open(land.field_id,{panel:"overview"})}>查看{land.name}的原监测与工作安排</button></article>)}</section>;
+ <button type="button" className="customerButton" onClick={()=>open(land.field_id,{panel:"overview"})}>查看{land.name}的原监测与工作安排</button> <button type="button" className="customerButton" onClick={()=>open(land.field_id,{panel:"plan"})}>查看{land.name}的原生产计划与依据</button></article>)}</section>;
 }
 function FarmSummary({fields,transport,open,view}:{fields:ManagedField[];transport:ManagerTransport;open:(field:string,entry?:FieldEntry)=>void;view:"fields"|"overview"}){
  const registered=fields.filter(l=>l.area_ha!=null&&Number.isFinite(l.area_ha)&&l.area_ha>=0);

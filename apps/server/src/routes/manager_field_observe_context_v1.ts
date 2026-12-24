@@ -9,6 +9,7 @@ import {bindKnmiDailyArchiveToFieldV1,type KnmiDailyArchiveV1} from '../services
 import {digest} from '../domain/field/soil_csv_p2_v1.js';
 import {validManagerPolygonV1} from '../domain/field/manager_polygon_v1.js';
 import {computeGeometryCentroidV1,validExactFieldWeatherGridV1,fieldWeatherDisplayDeadlineV1,readRetainedKnmiFieldForecastV1,type FieldWeatherSourceLeaseV1,type FieldWeatherGridV1,type WeatherLocationV1,type FieldWeatherRefreshBindingV1} from '../services/weather_provider_v1.js';
+import {MetForecastCooldownV1} from '../services/met_weather_forecast_v1.js';
 import {PostgresCustomerProductProjectionBuilderV1} from '../product_projection/customer/customer_product_projection_builder_v1.js';
 import {assertFieldSummaryProjectionV1} from '../product_projection/customer/customer_product_projection_contracts_v1.js';
 type Scope={tenant_id:string;project_id:string;group_id:string;field_id:string;season_id:string;zone_id:string};
@@ -50,8 +51,8 @@ function publicWeatherFailure(error:unknown){
   case 'KNMI_RETAINED_SOURCE_DIGEST':return 'WEATHER_RETAINED_SOURCE_UNAVAILABLE';
   case 'FIELD_WEATHER_REFRESH_EXPIRED':
   case 'FIELD_WEATHER_REFRESH_WINDOW_CHANGED':return 'WEATHER_WINDOW_EXPIRED';
+  case 'FIELD_WEATHER_REFRESH_COOLDOWN':return 'WEATHER_REFRESH_WAIT';
   case 'FIELD_WEATHER_PROVIDER_UNAVAILABLE':
-  case 'FIELD_WEATHER_REFRESH_COOLDOWN':
   case 'FIELD_WEATHER_MET_CADENCE_REQUIRED':return 'WEATHER_SERVICE_TEMPORARILY_UNAVAILABLE';
   case 'FIELD_WEATHER_PROVIDER_CONTRACT':
   case 'FIELD_WEATHER_TIME_INVALID':
@@ -108,7 +109,19 @@ export function registerManagerFieldObserveContextV1(app:FastifyInstance,pool:Po
     }
     let weather:Awaited<ReturnType<NonNullable<ManagerFieldObserveContextConfigV1['boundWeatherGrid']>>>;
     if(config.boundWeatherGrid&&!binding)return reply.send(unavailable(field_id,'FIELD_BOUNDARY_VERSION_REQUIRED'));
-    try{weather=config.boundWeatherGrid?await config.boundWeatherGrid(binding!,a):await config.weatherGrid!(location);}catch(error){current();return reply.send(unavailable(field_id,publicWeatherFailure(error)));}
+    try{weather=config.boundWeatherGrid?await config.boundWeatherGrid(binding!,a):await config.weatherGrid!(location);}catch(error){
+     current();
+     if(error instanceof MetForecastCooldownV1&&config.boundWeatherGrid&&binding){
+      const next=await authority.authorize(token,field_id,'READ_FIELD_GEOMETRY');authority.assertCurrent(next,field_id,'READ_FIELD_GEOMETRY');
+      if(!landKeys.every(k=>next[k]===a[k])||next.actor_id!==a.actor_id||next.credential_ref!==a.credential_ref||next.grant_source_ref.version!==a.grant_source_ref.version)return reply.send(unavailable(field_id,'WEATHER_DISPLAY_SCOPE_CHANGED'));
+      const after=await locationFor(pool,next,field_id);current();
+      if(after.binding?.boundary_sha256!==binding.boundary_sha256)return reply.send(unavailable(field_id,'WEATHER_BOUNDARY_CHANGED'));
+      const last=error.lastForecast,rt=Date.parse(last?.retrieved_at??''),pt=Date.parse(last?.provider_updated_at??''),et=Date.parse(last?.display_expires_at??'');
+      const last_forecast=last?.source==='MET_NORWAY_LOCATION_FORECAST_GRID'&&[rt,pt,et].every(Number.isFinite)&&pt<=rt&&rt<et&&et<=Date.now()?{source:last.source,retrieved_at:last.retrieved_at,provider_updated_at:last.provider_updated_at,display_expires_at:last.display_expires_at}:null;
+      return reply.send({...unavailable(field_id,'WEATHER_REFRESH_WAIT'),...(last_forecast?{last_forecast,saved_boundary:{version:binding.updated_ts_ms,sha256:binding.boundary_sha256}}:{})});
+     }
+     return reply.send(unavailable(field_id,publicWeatherFailure(error)));
+    }
     let fieldUntil=a.valid_until_ms;
     if(config.boundWeatherGrid){const next=await authority.authorize(token,field_id,'READ_FIELD_GEOMETRY');authority.assertCurrent(next,field_id,'READ_FIELD_GEOMETRY');if(!landKeys.every(k=>next[k]===a[k])||next.actor_id!==a.actor_id||next.credential_ref!==a.credential_ref||next.grant_source_ref.version!==a.grant_source_ref.version)return reply.send(unavailable(field_id,'WEATHER_DISPLAY_SCOPE_CHANGED'));fieldUntil=Math.min(fieldUntil,next.valid_until_ms);const after=await locationFor(pool,next,field_id);if(after.binding?.boundary_sha256!==binding!.boundary_sha256)return reply.send(unavailable(field_id,'WEATHER_BOUNDARY_CHANGED'));}
     current();

@@ -97,3 +97,22 @@ test('a denied restart cadence check never extends the original provider cooldow
   time=base+3*H;await assert.rejects(restarted(location,contact,()=>{}),/UNAVAILABLE/);assert.equal(calls,2);
  }finally{fs.rmSync(dir,{recursive:true,force:true})}
 });
+
+test('expired own retained MET timing survives restart during cooldown; no forecast values, no other grant metadata or request',async()=>{
+ const fs=await import('node:fs'),os=await import('node:os'),path=await import('node:path');
+ const {createMetRequestCadenceFileV1,createMetLocalRetentionFileV1,MetForecastCooldownV1}=await import('./met_weather_forecast_v1.js');
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'met-expired-metadata-'));
+ try{
+  let time=base,calls=0;const fetcher:typeof fetch=async()=>{calls++;return response(publicExample(),base+H/2)};
+  const make=()=>createMetForecastCacheV1(fetcher,()=>time,createMetRequestCadenceFileV1(path.join(dir,'cadence.json')),createMetLocalRetentionFileV1(path.join(dir,'cache.json')));
+  const contact=()=> 'isolated-test@example.invalid',grant={bindingKey:'d'.repeat(64),validUntil:new Date(base+2*H).toISOString()};
+  const read=make(),w=await read(location,contact,()=>{},grant);const expected={source:w.source,retrieved_at:w.retrieved_at,provider_updated_at:w.provider_updated_at,display_expires_at:w.display_expires_at};
+  time=base+H/2;
+  const verify=(expected:unknown)=>(e:unknown)=>{assert(e instanceof MetForecastCooldownV1);assert.deepEqual(e.lastForecast,expected);return true;};
+  await assert.rejects(read(location,contact,()=>{},grant),verify(expected));
+  await assert.rejects(make()(location,contact,()=>{},grant),verify(expected));
+  await assert.rejects(make()(location,contact,()=>{},{...grant,bindingKey:'e'.repeat(64)}),verify(null));
+  await assert.rejects(make()(location,contact,()=>{throw Error('REVOKED')},grant),/REVOKED/);
+  time=Date.parse(grant.validUntil);await assert.rejects(make()(location,contact,()=>{},grant),/LOCAL_CACHE_REQUIRED/);assert.equal(calls,1);
+ }finally{fs.rmSync(dir,{recursive:true,force:true})}
+});

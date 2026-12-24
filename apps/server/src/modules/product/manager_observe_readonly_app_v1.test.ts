@@ -449,3 +449,20 @@ test('MET forecast-only weather is bound to saved geometry and source lease; nev
   f.revokeLand();assert.equal((await read()).statusCode,403);assert.equal(calls,2);
  }finally{await app.close();}
 });
+
+test('MET cooldown distinguishes waiting from service failure, returns only exact retained timing, never stale weather values',async()=>{
+ const {MetForecastCooldownV1}=await import('../../services/met_weather_forecast_v1.js');
+ const f=fixture();let version='10',changeBoundary=false,calls=0;
+ const shape={type:'Polygon',coordinates:[[[1,1],[2,1],[2,2],[1,2],[1,1]]]};
+ const c={async query(sql:string,args?:unknown[]){if(sql.startsWith('SELECT')){assert.deepEqual(args,['tenant-a','project-a','group-a','field-a']);return {rows:[{polygon_geojson_json:shape,updated_ts_ms:version}]};}return {rows:[]};},release(){}};
+ const now=Date.now();const meta={source:'MET_NORWAY_LOCATION_FORECAST_GRID' as const,retrieved_at:new Date(now-7200000).toISOString(),provider_updated_at:new Date(now-10800000).toISOString(),display_expires_at:new Date(now-5400000).toISOString()};
+ f.config.fieldContext={boundWeatherGrid:async()=>{calls++;if(changeBoundary)version='11';throw new MetForecastCooldownV1({...meta,...({future:[{temperature_c:999}]} as object)});}};
+ const app=createManagerObserveReadOnlyAppV1({...f.pool,connect:async()=>c} as unknown as Pool,f.config);
+ try{
+  const read=(field='field-a')=>app.inject({method:'GET',url:root+'/'+field+'/weather-context',headers:bearer});
+  assert.equal((await read('other')).statusCode,403);assert.equal(calls,0);
+  const valid=(await read()).json();assert.equal(valid.status,'UNAVAILABLE');assert.equal(valid.reason_code,'WEATHER_REFRESH_WAIT');assert.equal(valid.action_authority,false);assert.deepEqual(valid.last_forecast,meta);assert.equal(valid.weather,undefined);assert.equal(valid.saved_boundary.version,'10');
+  changeBoundary=true;const changed=(await read()).json();assert.equal(changed.reason_code,'WEATHER_BOUNDARY_CHANGED');assert.equal(changed.last_forecast,undefined);
+  f.revokeLand();assert.equal((await read()).statusCode,403);assert.equal(calls,2);
+ }finally{await app.close();}
+});

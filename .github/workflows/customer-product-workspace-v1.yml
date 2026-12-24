@@ -120,6 +120,9 @@ jobs:
         run: |
           GEOX_TEST_ADR_NATIVE_HOST_SOURCE="$GEOX_ISOLATED_TOOLS/adr" node --import tsx --test scripts/product/e2e01/customer-adr-native-host.test.mjs
           GEOX_TEST_SOWING_PGLITE_MODULE="$GEOX_ISOLATED_TOOLS/node_modules/@electric-sql/pglite/dist/index.js" node --import tsx --test scripts/product/e2e01/customer-deere-equipment-directory.test.mjs scripts/product/e2e01/customer-execution-evidence-reader.test.mjs apps/server/test/customer_admitted_irrigation_v1.test.mjs
+          node --import tsx --test apps/server/src/services/met_weather_forecast_v1.test.ts apps/server/src/modules/product/manager_observe_readonly_app_v1.test.ts
+          export GEOX_TEST_CHROMIUM="$(cd "$GEOX_ISOLATED_TOOLS" && node --input-type=module -e "import c from '@sparticuz/chromium'; console.log(await c.executablePath())")"
+          node scripts/product/e2e01/manager-weather-wait-browser.test.mjs
       - name: Owner-approved source-faithfulness native and manager integration without real sources
         run: |
           GEOX_TEST_ADR_OWNER_BINDINGS_SOURCE="$GEOX_ISOLATED_TOOLS/adr" node --import tsx --test scripts/product/e2e01/customer-adr-owner-test-bindings.test.mjs

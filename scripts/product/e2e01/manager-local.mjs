@@ -438,7 +438,8 @@ const r2FieldWeather=r2&&(customer||cfg.ownerFieldWeather==='TEST_ONLY')?{boundW
   authority.assertCurrent(a,fid,'READ_FIELD_GEOMETRY');must(digest(weatherSourceCurrent(b))===selectionKey,'FIELD_WEATHER_SOURCE_CHANGED');
   return {kind:'KNMI_RETAINED',raw,sha256:s.source_sha256,valid_until:s.valid_until};
  }
- const result=await managerWeatherReader(b,s,selectionKey).read();await assertWeatherLandCurrent(fid);authority.assertCurrent(a,fid,'READ_FIELD_GEOMETRY');const current=weatherSourceCurrent(b);must(digest(current)===selectionKey,'FIELD_WEATHER_SOURCE_CHANGED');return {...result,source_lease:{source_selection_sha256:selectionKey,valid_until:current.valid_until}};
+ const recheck=async()=>{await assertWeatherLandCurrent(fid);authority.assertCurrent(a,fid,'READ_FIELD_GEOMETRY');const current=weatherSourceCurrent(b);must(digest(current)===selectionKey,'FIELD_WEATHER_SOURCE_CHANGED');return current;};
+ let result;try{result=await managerWeatherReader(b,s,selectionKey).read();}catch(error){await recheck();throw error;}const current=await recheck();return {...result,source_lease:{source_selection_sha256:selectionKey,valid_until:current.valid_until}};
 }}:undefined;
 
 // Optional operator configuration is an opt-in, not a grant. The original

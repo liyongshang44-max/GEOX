@@ -83,7 +83,10 @@ export function createMetRequestCadenceFileV1(file:string):MetRequestCadenceV1{
 // Store the original retrieval/expiry and response digest, never invent freshness.
 type LocalValue=Omit<Retained,'query_location'>;
 type CacheRecord={lease_until:number;body:LocalValue;body_sha256:string};
-export type MetLocalRetentionV1={read:(key:string,q:WeatherLocationV1,now:number,leaseUntil:number)=>Retained|null;write:(key:string,value:Retained,now:number,leaseUntil:number)=>void};
+export type MetExpiredForecastMetadataV1={source:'MET_NORWAY_LOCATION_FORECAST_GRID';retrieved_at:string;provider_updated_at:string;display_expires_at:string};
+// Carry timing only; never a stale forecast payload or a scientific input.
+export class MetForecastCooldownV1 extends Error{constructor(readonly lastForecast:MetExpiredForecastMetadataV1|null){super('FIELD_WEATHER_REFRESH_COOLDOWN');}}
+export type MetLocalRetentionV1={expiredMetadata?:(key:string,q:WeatherLocationV1,now:number,leaseUntil:number)=>MetExpiredForecastMetadataV1|null;read:(key:string,q:WeatherLocationV1,now:number,leaseUntil:number)=>Retained|null;write:(key:string,value:Retained,now:number,leaseUntil:number)=>void};
 const hex64=(x:unknown):x is string=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const normalized=(v:Retained):LocalValue=>{const {query_location,...body}=v;return body;};
 const digestLocal=(x:unknown)=>sha256(Buffer.from(JSON.stringify(x),'utf8'));
@@ -112,6 +115,10 @@ export function createMetLocalRetentionFileV1(file:string):MetLocalRetentionV1{
  function check(key:string,now:number,leaseUntil:number){if(!hex64(key)||!Number.isSafeInteger(now)||!Number.isSafeInteger(leaseUntil)||leaseUntil<=now)fail();}
  function live(r:CacheRecord,now:number){return r.lease_until>now&&Date.parse(r.body.display_expires_at)>now&&Date.parse(r.body.retrieved_at)<=now;}
  return {
+  expiredMetadata(key,q,now,leaseUntil){
+   check(key,now,leaseUntil);const r=rows()[key];if(!r||r.lease_until!==leaseUntil||!validatedLocalBody(r.body,q)||Date.parse(r.body.retrieved_at)>now||Date.parse(r.body.display_expires_at)>now)return null;
+   const {source,retrieved_at,provider_updated_at,display_expires_at}=r.body;return {source,retrieved_at,provider_updated_at,display_expires_at};
+  },
   read(key,q,now,leaseUntil){
    check(key,now,leaseUntil);const r=rows()[key];if(!r||!live(r,now))return null;
    if(r.lease_until!==leaseUntil||!validatedLocalBody(r.body,q))return fail();
@@ -163,10 +170,16 @@ export function createMetForecastCacheV1(fetcher:typeof fetch,clock:()=>number=D
     return grid;
    }
   }
+  const waitForPermittedRefresh=async()=>{
+   const at=now(),last=persistentKey!==undefined&&leaseUntil!==undefined&&at<leaseUntil?localRetention?.expiredMetadata?.(persistentKey,q,at,leaseUntil)??null:null;
+   await assertCurrent();
+   // The metadata must belong to this exact active grant, not the shared provider cache.
+   throw new MetForecastCooldownV1(leaseUntil!==undefined&&now()<leaseUntil?last:null);
+  };
   if(!e.value||Date.parse(e.value.display_expires_at)<=t){
    e.value=undefined;
    if(!e.pending){
-    if(t<e.nextRequest)throw Error('FIELD_WEATHER_REFRESH_COOLDOWN');
+    if(t<e.nextRequest)return await waitForPermittedRefresh();
     e.nextRequest=t+3*H;
     const target=e;
     e.pending=(async()=>{
@@ -194,7 +207,7 @@ export function createMetForecastCacheV1(fetcher:typeof fetch,clock:()=>number=D
      await assertCurrent();target.value=value;return value;
     })().finally(()=>{target.pending=undefined;});
    }
-   await e.pending;
+   try{await e.pending;}catch(error){if(error instanceof Error&&error.message==='FIELD_WEATHER_REFRESH_COOLDOWN')return await waitForPermittedRefresh();throw error;}
   }
   await assertCurrent();const value=e.value;if(!value||now()>=Date.parse(value.display_expires_at))throw Error('FIELD_WEATHER_REFRESH_EXPIRED');
   const grid={...structuredClone(value),location:{...location}};
