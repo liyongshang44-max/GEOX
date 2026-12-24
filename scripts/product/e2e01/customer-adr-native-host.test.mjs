@@ -240,3 +240,20 @@ test('one trusted customer host forwards independently admitted MCFT, thermal an
  const host=await startCustomerAdrNativeHostV1(f.opts);await host.stop();
  assert.deepEqual(f.counts,{runtime:1,manager:1,gateway:1});
 });
+
+
+test('fixed MCFT retained source binding composes real read adapter and forwards it without querying sources at startup',async()=>{
+ const f=fixture(),start=f.opts.startManager,deny=()=>assert.fail('No retained provider or database reads during startup');
+ f.opts.sourceBindings={mcft:{mode:'TEST_ONLY',customerNativeTwin:{sourcePool:{connect:deny},resolveGrant:deny,isCurrent:deny}}};
+ let seen=false;f.opts.startManager=async options=>{
+  assert.equal(options.mcftDisplay.mode,'TEST_ONLY');
+  assert.equal(typeof options.mcftDisplay.customerNativeTwin.readApi.readCustomerNative,'function');
+  assert.equal(options.mcftDisplay.customerNativeTwin.scenarioAccess,undefined);seen=true;return start(options);
+ };
+ const host=await startCustomerAdrNativeHostV1(f.opts);await host.stop();
+ assert.equal(seen,true);assert.deepEqual(f.counts,{runtime:1,manager:1,gateway:1});
+ const bad=fixture();bad.opts.sourceBindings={mcft:{mode:'TEST_ONLY',customerNativeTwin:{sourcePool:{connect:deny},resolveGrant:deny}}};
+ await assert.rejects(startCustomerAdrNativeHostV1(bad.opts),/CUSTOMER_NATIVE_MCFT_RETAINED_SOURCE_REQUIRED/);assert.deepEqual(bad.log,[]);
+ const ambiguous=fixture();ambiguous.opts.sourceBindings=f.opts.sourceBindings;ambiguous.opts.mcftDisplay={mode:'TEST_ONLY'};
+ await assert.rejects(startCustomerAdrNativeHostV1(ambiguous.opts),/HOST_OPTIONAL_SOURCE_AMBIGUOUS/);assert.deepEqual(ambiguous.log,[]);
+});

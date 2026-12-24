@@ -16,7 +16,7 @@ import {assertManagerPlanSourcesCurrentV1,previewManagerProductionScienceV1,capt
 import {savePreseasonSoilWorkV1,readPreseasonSoilWorkV1,SoilWorkHoldV1} from "../domain/program/preseason_soil_work_store_v1.js";
 import {evaluateProductionScienceV1,withDeclaredSoilScienceReaderV1} from "../domain/decision/manager_production_science_v1.js";
 import {prepareSourceBoundMeasureV1,summarizeProductionMeasureV1} from "../domain/program/preseason_soil_work_draft_v1.js";
-import {projectManagerSeasonThermalProgressV1,projectRetainedManagerThermalSourceV1,type ManagerThermalReadScopeV1} from "../domain/program/manager_season_thermal_progress_v1.js";
+import {projectManagerSeasonThermalProgressV1,projectRetainedManagerThermalSourceV1,projectManagerFopStageReviewV1,type ManagerThermalReadScopeV1} from "../domain/program/manager_season_thermal_progress_v1.js";
 import {managerSeasonalScienceBaselineV1} from "../domain/program/manager_seasonal_science_baseline_v1.js";
 import {readAuthorizedManagerNativeTwinV1,type ManagerNativeTwinConfigV1} from "./manager_customer_native_twin_v1.js";
 
@@ -113,6 +113,44 @@ export function registerManagerDecisionWorkbenchV1(app:FastifyInstance,pool:Pool
    const check=()=>{authority.assertCurrent(g,a.field_id!,"CREATE_PLANNED_SEASON");if(additionalDraft!.nextSeasonCurrent!(g)!==prior)throw new ManagerAuthorityErrorV1(403,"ADDITIONAL_FIELD_NEXT_SEASON_NOT_CURRENT");};
    check();return {prior,grant:g,check};
   }catch(e){if(e instanceof ManagerAuthorityErrorV1&&e.status===403)return null;throw e;}
+ };
+ const readThermal=async(req:FastifyRequest,c:PoolClient,a:ManagerAuthorityV1,addCheck:(check:()=>void)=>void,s:{season_id:string;crop:string;start_date:string;end_date:string;status:string},p:Awaited<ReturnType<typeof readCurrentManagerProgramV1>>|null,sowing:{earliest_date:string;latest_date:string}|null)=>{
+     const base={crop_code:s.crop,season_start:s.start_date,season_end:s.end_date,sowing,history:null,as_of:new Date().toISOString()};
+     const unavailable=()=>projectManagerSeasonThermalProgressV1(base);
+     const port=sources?.seasonThermalHistory;
+     if(!port||!p||s.status!=="ACTIVE"||!s.start_date||!s.end_date)return unavailable();
+     const token=/^Bearer ([^\s]+)$/i.exec(String(req.headers.authorization??""))?.[1];
+     if(!token||!a.field_id)return unavailable();
+     try{
+       const g=await authority.authorize(token,a.field_id,"READ_FIELD_GEOMETRY");
+       if(g.actor_id!==a.actor_id||g.credential_ref!==a.credential_ref||g.tenant_id!==a.tenant_id||g.project_id!==a.project_id||g.group_id!==a.group_id||g.field_id!==a.field_id||g.mapping_version!==a.mapping_version)
+         return unavailable();
+       authority.assertCurrent(g,a.field_id,"READ_FIELD_GEOMETRY");
+       const binding=(await fieldWeatherLocationFromReaderV1(c,g,a.field_id)).binding;
+       if(!binding)return unavailable();
+       const scope:ManagerThermalReadScopeV1={tenant_id:a.tenant_id,project_id:a.project_id,group_id:a.group_id,field_id:a.field_id,season_id:s.season_id,program_fact_id:p.fact_id,boundary_version:binding.updated_ts_ms,boundary_sha256:binding.boundary_sha256};
+       const admitted=structuredClone(await port.read(g,scope));
+       if(!admitted)return unavailable();
+       const check=()=>{
+         authority.assertCurrent(g,a.field_id!,"READ_FIELD_GEOMETRY");
+         const proof:unknown=port.assertCurrent(g,scope,admitted);
+         // An accidental async callback cannot authorize the read. Consume
+         // its rejection without waiting or leaking through the response.
+         if(proof instanceof Promise)void proof.catch(()=>{});
+         if(proof!==true||Date.parse(admitted.valid_until)<=Date.now())throw new ManagerAuthorityErrorV1(403,"THERMAL_RETAINED_SOURCE_EXPIRED");
+       };
+       check();
+       const result=projectRetainedManagerThermalSourceV1({scope,crop_code:s.crop,cultivar_id:p.payload.variety_code??null,season_start:s.start_date,season_end:s.end_date,manager_sowing:base.sowing,source:admitted,as_of:new Date().toISOString()});
+       check();addCheck(check);
+       if("stage_authority" in result&&result.stage_authority){
+         const stage=result.stage_authority;const checkStage=()=>{if(Date.parse(stage.valid_until)<=Date.now())throw new ManagerAuthorityErrorV1(403,"THERMAL_STAGE_QUALIFICATION_EXPIRED");};checkStage();addCheck(checkStage);
+       }
+       return "display_valid_until" in result?{...result,display_valid_until:new Date(Math.min(Date.parse(result.display_valid_until),a.valid_until_ms,g.valid_until_ms)).toISOString()}:result;
+     }catch(e){
+       // Missing, revoked or mismatched source must not suppress unrelated
+       // plan records or expose source internals.
+       return unavailable();
+     }
  };
  const run=async(req:FastifyRequest,reply:FastifyReply,action:ManagerActionV1,fn:(c:PoolClient,a:ManagerAuthorityV1,current:()=>void,addCheck:(check:()=>void)=>void)=>Promise<unknown>)=>{
   reply.header("cache-control","no-store");
@@ -930,42 +968,8 @@ readProductionEvidence:async(a,p,cutoff,selection,mode)=>{
    // exact historical retained source; geometry access alone is insufficient.
    const thermal:Record<string,unknown>|null=declarations?Object.create(null):null;
    if(declarations&&thermal)for(const s of catalog.seasons.filter(s=>s.status==="ACTIVE"&&s.start_date&&s.end_date)){
-     thermal[s.season_id]=await (async()=>{
-     const base={crop_code:s.crop,season_start:s.start_date,season_end:s.end_date,sowing:declarations.sowing[s.season_id]??null,history:null,as_of:new Date().toISOString()};
-     const unavailable=()=>projectManagerSeasonThermalProgressV1(base);
-     const port=sources?.seasonThermalHistory;
      const programs=catalog.programs.filter(p=>p.payload.season_id===s.season_id&&p.payload.crop_code===s.crop);
-     if(!port||programs.length!==1)return unavailable();
-     const token=/^Bearer ([^\s]+)$/i.exec(String(req.headers.authorization??""))?.[1];
-     if(!token||!a.field_id)return unavailable();
-     try{
-       const g=await authority.authorize(token,a.field_id,"READ_FIELD_GEOMETRY");
-       if(g.actor_id!==a.actor_id||g.credential_ref!==a.credential_ref||g.tenant_id!==a.tenant_id||g.project_id!==a.project_id||g.group_id!==a.group_id||g.field_id!==a.field_id||g.mapping_version!==a.mapping_version)
-         return unavailable();
-       authority.assertCurrent(g,a.field_id,"READ_FIELD_GEOMETRY");
-       const binding=(await fieldWeatherLocationFromReaderV1(c,g,a.field_id)).binding;
-       if(!binding)return unavailable();
-       const p=programs[0],scope:ManagerThermalReadScopeV1={tenant_id:a.tenant_id,project_id:a.project_id,group_id:a.group_id,field_id:a.field_id,season_id:s.season_id,program_fact_id:p.fact_id,boundary_version:binding.updated_ts_ms,boundary_sha256:binding.boundary_sha256};
-       const admitted=structuredClone(await port.read(g,scope));
-       if(!admitted)return unavailable();
-       const check=()=>{
-         authority.assertCurrent(g,a.field_id!,"READ_FIELD_GEOMETRY");
-         const proof:unknown=port.assertCurrent(g,scope,admitted);
-         // An accidental async callback cannot authorize the read. Consume
-         // its rejection without waiting or leaking through the response.
-         if(proof instanceof Promise)void proof.catch(()=>{});
-         if(proof!==true||Date.parse(admitted.valid_until)<=Date.now())throw new ManagerAuthorityErrorV1(403,"THERMAL_RETAINED_SOURCE_EXPIRED");
-       };
-       check();
-       const result=projectRetainedManagerThermalSourceV1({scope,crop_code:s.crop,cultivar_id:p.payload.variety_code??null,season_start:s.start_date,season_end:s.end_date,manager_sowing:base.sowing,source:admitted,as_of:new Date().toISOString()});
-       check();addCheck(check);
-       return "display_valid_until" in result?{...result,display_valid_until:new Date(Math.min(Date.parse(admitted.valid_until),a.valid_until_ms,g.valid_until_ms)).toISOString()}:result;
-     }catch(e){
-       // Missing, revoked or mismatched source must not suppress unrelated
-       // plan records or expose source internals.
-       return unavailable();
-     }
-     })();
+     thermal[s.season_id]=await readThermal(req,c,a,addCheck,s,programs.length===1?programs[0]:null,declarations.sowing[s.season_id]??null);
    }
    return {...catalog,...(additionalSowingAvailable?{additional_sowing_available:true}:{}),...(firstSeasonAvailable?{additional_first_season_available:true}:{}),...(nextSeasonAvailable?{additional_next_season_available:true}:{}),...(additional_field_plan_access?{additional_field_plan_access}:{}),...(farmSetupAnchor===a.field_id?{farm_setup_available:true}:{}),...(declarations?{active_season_declarations:declarations.stages,active_season_sowing_dates:declarations.sowing,active_season_thermal_context:thermal,...(activeIntakeAvailable?{active_season_intake_available:true}:{})}:{}),...(farmSowing?.mode==="TEST_ONLY"&&authority.readFarmOperationSources?{farm_sowing_available:true}:{}),...(sources?.w3ReferenceEnabled?.(a)===true?{w3_reference_available:true}:{})};
  }));
@@ -1432,6 +1436,14 @@ readProductionEvidence:async(a,p,cutoff,selection,mode)=>{
      science:changed?"REASSESS":templates.length?"REVIEW_CANDIDATES":"UNASSESSED",
      candidates:changed?[]:templates.map(t=>t.binding.science_candidate_id),work,action_authority:false};
    };
+   const stageDeclarations=season.status==="ACTIVE"&&season.start_date&&season.end_date?await listManagerActiveSeasonThermalDeclarationsV1(c,a):null;
+   const stageContext=stageDeclarations&&catalog.programs.filter(x=>x.payload.season_id===p.payload.season_id).length===1
+     ?await readThermal(req,c,a,addCheck,season,p,stageDeclarations.sowing[season.season_id]??null):null;
+   const stageReview=projectManagerFopStageReviewV1({context:stageContext,
+     scope:{tenant_id:a.tenant_id,project_id:a.project_id,group_id:a.group_id,field_id:field,season_id:p.payload.season_id},
+     program_fact_id:p.fact_id,basis_fact_id:basis?.fact_id??null,as_of:new Date().toISOString(),
+     candidates:sourceBoundTemplates.flatMap(t=>t.binding.science_candidate_id?[{candidate_id:t.binding.science_candidate_id,kind:t.measure.kind}]:[]),
+     work:productionMeasures.flatMap(x=>x.status==="CURRENT_VERSION_DRAFT"&&x.measure?[{work_fact_id:x.fact_id,kind:x.measure.kind}]:[])});
    const phases=[
      {phase:"PREPARATION",objective:"ESTABLISH_FIELD_AND_PRODUCTION_BASIS",measures:[measure("VERIFY_ARABLE_AREA",areaStatus,refs(p.fact_id,land?.fact_id)),measure("REVIEW_HISTORICAL_PRODUCTION",historyStatus,refs(historical?.fact_id)),measure("REVIEW_SOIL_AND_SCIENTIFIC_BASIS",science?"REFERENCE_ONLY":"AWAITING_BASIS",refs(science?.basis_fact_id)),...candidateMeasures,...works.map(x=>({...measure(x.measure,x.effective_status==="MANAGER_FEEDBACK_RECORDED"?x.effective_status:x.status,refs(x.fact_id,x.program_fact_id,x.basis_fact_id,x.feedback?.fact_id,x.feedback?.successor_basis_fact_id),x.resource_need),feedback:x.feedback,reference_candidate_binding:x.reference_candidate_binding,manager_declared_window:x.window,window_semantics:x.window_semantics,expected_deliverable:x.expected_deliverable,responsible_party:x.responsible_party}))]},
      {phase:"SOWING",reviews:[review("SOWING")],objective:"PREPARE_SEED_AND_ESTABLISH_SOWING_CONDITIONS",measures:[measure("VERIFY_SEED_AND_LOT",seed?"DECLARATION_AVAILABLE_NOT_QUALIFIED":"AWAITING_SEED",refs(seed?v?.fact_id:null)),measure("ASSESS_SOWING_CONDITIONS","AWAITING_APPLICABLE_SCIENCE",refs(science?.basis_fact_id)),...declaredMeasures("SOWING")]},
@@ -1441,7 +1453,7 @@ readProductionEvidence:async(a,p,cutoff,selection,mode)=>{
    const measureWriteAvailable=await canMeasureWrite(token,a,addCheck);
    current();
    return {...p,production_plan:{...(additionalDraft?.field(a.field_id)?{measure_write_available:measureWriteAvailable}:{}),...(savedSourceScopeUnavailable?{saved_source_scope_unavailable:true}:{}),semantics:"CURRENT_DECLARATIONS_AND_EXACT_WORK_READBACK_NOT_SCIENTIFIC_PLAN",program_fact_id:p.fact_id,season_id:p.payload.season_id,season_period:{start_date:season.start_date??null,end_date:season.end_date??null,semantics:"REGISTERED_SEASON_PERIOD_NOT_ACTION_WINDOW"},targets:p.payload.targets??null,
-     sources:{seasonal_status:!sg?"NOT_AUTHORIZED":!seasonal?"SEASON_PERIOD_UNKNOWN":v?"RECORDED_DECLARATION":"NO_RECORD",seasonal_fact_id:v?.fact_id??null,archive_status:!archiveRef?"NOT_SELECTED":!ag?"NOT_AUTHORIZED":archive?.is_current?"SELECTED_CURRENT_DECLARATION":"SELECTED_RETAINED_VERSION",archive:archive?{fact_id:archive.fact_id,occurred_at:archive.occurred_at,is_current:archive.is_current,arable_boundary_current:archive.arable_boundary_current,water_facilities:archive.water_facilities?.map(f=>({facility_ref:f.facility_ref,water_source:f.water_source,flow_m3_per_h:f.flow_m3_per_h,valid_from:f.valid_from,valid_until:f.valid_until}))??null,legal_entitlement:archive.legal_entitlement,shared_allocation:archive.shared_allocation}:null,history_status:historyStatus,history_operating_reference_only:operatingOnlyHistory,historical,prior_operating_reference:priorOperatingReference,operating_summary:operatingSummary,season_close:seasonClose,basis_status:!bg?"NOT_AUTHORIZED":basis?"EXACT_REFERENCE_ONLY":"NO_RECORD",work_status:!bg?"NOT_AUTHORIZED":"READ",science,production_basis:productionBasis,production_science:retained?.manager_nmin_historical_only?null:retained?.manager_production_science??null,current_science_preview:currentScience,seasonal_science_baseline:managerSeasonalScienceBaselineV1({program_fact_id:p.fact_id,season_id:p.payload.season_id,crop_code:p.payload.crop_code,planned_area_ha:planned,season_start:season.start_date??null,season_end:season.end_date??null,preview:currentScience}),science_capture_availability:scienceCaptureAvailability,saved_science_reference:savedScienceReference,mcft_reference:mcftReference},
+     sources:{seasonal_status:!sg?"NOT_AUTHORIZED":!seasonal?"SEASON_PERIOD_UNKNOWN":v?"RECORDED_DECLARATION":"NO_RECORD",seasonal_fact_id:v?.fact_id??null,archive_status:!archiveRef?"NOT_SELECTED":!ag?"NOT_AUTHORIZED":archive?.is_current?"SELECTED_CURRENT_DECLARATION":"SELECTED_RETAINED_VERSION",archive:archive?{fact_id:archive.fact_id,occurred_at:archive.occurred_at,is_current:archive.is_current,arable_boundary_current:archive.arable_boundary_current,water_facilities:archive.water_facilities?.map(f=>({facility_ref:f.facility_ref,water_source:f.water_source,flow_m3_per_h:f.flow_m3_per_h,valid_from:f.valid_from,valid_until:f.valid_until}))??null,legal_entitlement:archive.legal_entitlement,shared_allocation:archive.shared_allocation}:null,history_status:historyStatus,history_operating_reference_only:operatingOnlyHistory,historical,prior_operating_reference:priorOperatingReference,operating_summary:operatingSummary,season_close:seasonClose,basis_status:!bg?"NOT_AUTHORIZED":basis?"EXACT_REFERENCE_ONLY":"NO_RECORD",work_status:!bg?"NOT_AUTHORIZED":"READ",science,production_basis:productionBasis,production_science:retained?.manager_nmin_historical_only?null:retained?.manager_production_science??null,current_science_preview:currentScience,seasonal_science_baseline:managerSeasonalScienceBaselineV1({program_fact_id:p.fact_id,season_id:p.payload.season_id,crop_code:p.payload.crop_code,planned_area_ha:planned,season_start:season.start_date??null,season_end:season.end_date??null,preview:currentScience}),science_capture_availability:scienceCaptureAvailability,saved_science_reference:savedScienceReference,mcft_reference:mcftReference,stage_review:stageReview},
      land:{planned_area_ha:planned,declared_arable:land,status:areaStatus},seed,water,works,production_measures:productionMeasures,shared_resources:sharedResources?{...sharedResources,status:sharedResources.fact_id?"READABLE_CURRENT":"NO_RECORD"}:{anchor_field_id:resourceAnchor,fact_id:null,resources:[],implementation_inputs:null,status:"NOT_AUTHORIZED",allocation:"NOT_ESTABLISHED",action_authority:false},source_bound_measure_templates:sourceBoundTemplates,planning_only_drafts:planningOnly,...(q.scenario_candidate_id?{proposed_resource_scenario:proposedScenario()}:{}),...(retained?.manager_production_science&&!retained.manager_nmin_historical_only?{science_reference:retained.manager_production_science}:{}),phases,test_only:true,production_eligible:false,action_authority:false}};
  }));
  app.post(prefix+"/decision-bases",{bodyLimit:4096},(req,reply)=>run(req,reply,"CAPTURE_DECISION_BASIS",(c,a,current,addCheck)=>{

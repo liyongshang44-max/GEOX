@@ -6,6 +6,7 @@
 import {isDeepStrictEqual} from 'node:util';
 import {customerWorkspaceProfile} from './contract.mjs';
 import {createBoundedNativeReviewAdmissionV1} from '../../../apps/server/src/domain/agronomy/e2e01_native_review_admission_v1.ts';
+import {prepareCustomerAdrFullReviewV1} from './customer-adr-full-review.mjs';
 import {createPrivateLoopbackTransport} from './adr-private-admission.mjs';
 import {ManagerAuthorityErrorV1} from '../../../apps/server/src/auth/manager_authority_v1.ts';
 
@@ -19,6 +20,7 @@ export function prepareCustomerAdrNativeReviewV1({config,profile,readConfig,read
  // No source means the HTTP scientific request is unavailable, not a pending
  // remote assessment, but journal reads remain available via existing land rights.
  if(source===undefined)return Object.freeze({customerNativeReviewAvailable:async()=>false});
+ if(source?.scope==='A01_A08_APPLICABILITY')return prepareCustomerAdrFullReviewV1({config,profile,readConfig,readPolicy,pool,authority,source,clock});
  if(config.writeAdmitted!==true||source?.mode!=='TEST_ONLY'||!Number.isInteger(source.loopbackPort)||source.loopbackPort<1||source.loopbackPort>65535||
     !req(source.readRunAdmission,source.createA01Authorization,source.getCredential))throw fail();
  const admitted=structuredClone(source.admission);

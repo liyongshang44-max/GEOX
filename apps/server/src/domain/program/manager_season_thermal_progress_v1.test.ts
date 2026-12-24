@@ -72,7 +72,51 @@ test('retained exact sowing fact takes precedence over an absent declaration; co
  const actual=projectRetainedManagerThermalSourceV1({...qualifiedInput,source,manager_sowing:null});
  assert.equal(actual.bounds?.expected_day_count,2);
  assert.equal(actual.bounds?.lower_gdu,10);
+ assert.throws(()=>projectRetainedManagerThermalSourceV1({...qualifiedInput,source:{...retained,actual_sowing:{...actual_sowing,latest_date:'2026-05-04'}}}),/THERMAL_RETAINED_SOWING_AFTER_AVAILABILITY/);
  const conflict=projectRetainedManagerThermalSourceV1({...qualifiedInput,source,manager_sowing:{earliest_date:'2026-05-01',latest_date:'2026-05-01'}});
  assert.equal(conflict.reason_code,'ACTUAL_SOWING_SOURCE_CONFLICT');
  assert.equal(conflict.bounds,null);
+});
+
+import {projectManagerFopStageReviewV1} from './manager_season_thermal_progress_v1.js';
+const stageRef=(source_ref:string,digit:string)=>({source_ref,source_sha256:'sha256:'+digit.repeat(64)});
+const qualifiedSource:ManagerRetainedThermalSourceV1={...retained,admitted_context_sha256:'d'.repeat(64),
+ actual_sowing:{earliest_date:'2026-05-01',latest_date:'2026-05-01',crop_code:'CORN',cultivar_id:'synthetic-cultivar',...stageRef('actual-sow','e')},
+ cultivar_stage_policy:{cultivar_id:'synthetic-cultivar',policy:{maturity_gdu:100,conservative_r5_reference_min_remaining_gdu:90},...stageRef('policy','c')},
+ stage_qualification:{semantics:'EXACT_FIELD_REGION_CULTIVAR_THERMAL_POLICY',zone_id:'zone-a',region_id:'region-a',crop_code:'CORN',cultivar_id:'synthetic-cultivar',boundary_sha256:scope.boundary_sha256,
+  method_id:'CORN_BASE50_DAILY_EXTREMA_CAP86_FLOOR50_V1',stage_system:'CORN_RESIDUAL_TO_MATURITY_MODEL_V1',region_ref:stageRef('region','a'),cultivar_identity_ref:stageRef('identity','b'),
+  method_ref:stageRef('method','c'),uncertainty_ref:stageRef('uncertainty','d'),available_at:retained.available_at,valid_from:retained.available_at,valid_until:retained.valid_until}};
+test('exact independent region, cultivar, actual sowing, historical source and method qualification yield narrow model authority and stage-sensitive FOP review',()=>{
+ const actual=projectRetainedManagerThermalSourceV1({...qualifiedInput,cultivar_id:'synthetic-cultivar',source:qualifiedSource});
+ assert.ok('stage_authority' in actual&&actual.stage_authority);
+ assert.equal(actual.stage_authority.epistemic_class,'THERMAL_MODEL_DERIVED');
+ assert.equal(actual.stage_authority.resolved_biological_stage,'R5_DENT_OR_LATER_PRE_R6_MODEL_ESTIMATE');
+ assert.equal(actual.stage_authority.observed_biological_stage_claimed,false);
+ assert.equal(actual.science_authority,false);assert.equal(actual.action_authority,false);
+ const base={context:actual,scope:{tenant_id:scope.tenant_id,project_id:scope.project_id,group_id:scope.group_id,field_id:scope.field_id,season_id:scope.season_id},program_fact_id:scope.program_fact_id,basis_fact_id:'basis-a',as_of:qualifiedInput.as_of,
+  candidates:[{candidate_id:'sow-a',kind:'SOWING'},{candidate_id:'irrigation-a',kind:'IRRIGATION'},{candidate_id:'top-a',kind:'TOP_DRESSING'}],work:[{work_fact_id:'work-top',kind:'TOP_DRESSING'},{work_fact_id:'work-base',kind:'BASE_FERTILIZATION'}]};
+ const review=projectManagerFopStageReviewV1(base);
+ assert.equal(review.status,'REVIEW_QUALIFIED_STAGE_CONTEXT');assert.equal(review.stage_authority?.hash,actual.stage_authority.determinism_hash);
+ assert.equal(review.stage_authority?.zone_id,'zone-a');assert.equal(review.stage_authority?.region_id,'region-a');
+ assert.deepEqual(review.candidates.map(x=>x.candidate_id),['irrigation-a','top-a']);
+ assert.deepEqual(review.work.map(x=>x.work_fact_id),['work-top']);
+ assert.equal(review.action_authority,false);assert.equal(review.production_eligible,false);
+ for(const changed of [{scope:{...base.scope,season_id:'wrong'}},{program_fact_id:'wrong'},{as_of:qualifiedSource.valid_until}]){
+  const held=projectManagerFopStageReviewV1({...base,...changed});assert.equal(held.status,'STAGE_NOT_QUALIFIED');assert.deepEqual(held.candidates,[]);
+ }
+});
+test('missing day, manager-only sowing, wrong land region, wrong cultivar, opaque unadmitted source and expired semantic qualification never trigger FOP review',()=>{
+ const cases=[
+  {...qualifiedSource,days:[row('2026-05-01'),row('2026-05-03')]},
+  {...qualifiedSource,actual_sowing:undefined},
+  {...qualifiedSource,admitted_context_sha256:undefined},
+  {...qualifiedSource,stage_qualification:{...qualifiedSource.stage_qualification!,boundary_sha256:'f'.repeat(64)}},
+  {...qualifiedSource,stage_qualification:{...qualifiedSource.stage_qualification!,cultivar_id:'another'}},
+  {...qualifiedSource,stage_qualification:{...qualifiedSource.stage_qualification!,valid_until:qualifiedInput.as_of}},
+  {...qualifiedSource,stage_qualification:{...qualifiedSource.stage_qualification!,available_at:qualifiedSource.valid_until,valid_from:qualifiedSource.valid_until}},
+ ];
+ for(const source of cases){
+  const value=projectRetainedManagerThermalSourceV1({...qualifiedInput,cultivar_id:'synthetic-cultivar',source});
+  assert.ok(!('stage_authority' in value)||!value.stage_authority);
+ }
 });

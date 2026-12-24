@@ -10,7 +10,7 @@ import {createAdrReviewConsumerV1,AdrReviewConsumerErrorV1} from '../domain/agro
 import {prepareNativeReviewPlanV1,preparePerCropNativeReviewPlansV1,executeNativeReviewPlanV1,executePerCropNativeReviewPlansV1,CROP_ESTABLISHMENT_PURPOSE_V1,CROP_ESTABLISHMENT_DECISION_V1,type NativeReviewPlanResolverV1,type NativeReviewEventTypeV1} from '../domain/agronomy/adr_native_review_workflow_v1.js';
 import {parseBoundedExecutionRequestV1,executionAuthorityIdentityV1,assertBoundedExecutionV1,guardedExecutionAuthorityV1,createBoundedExecutionConsumerV1} from '../domain/agronomy/adr_bounded_execution_v1.js';
 type Obj=Record<string,any>;
-export type ManagerNativeReviewConfigV1={resolvePlan:NativeReviewPlanResolverV1;consumer:Omit<Parameters<typeof createAdrReviewConsumerV1>[0],'authority'|'onPrepared'>;boundedAsyncMaxExecutionMs?:number};
+export type ManagerNativeReviewConfigV1={resolvePlan:NativeReviewPlanResolverV1;consumer:Omit<Parameters<typeof createAdrReviewConsumerV1>[0],'authority'|'onPrepared'>;boundedAsyncMaxExecutionMs?:number;customerRunAdmissionIdentity?:(attempt:string,a:ManagerAuthorityV1)=>Promise<string>};
 const table='geox_manager_v1.field_native_assessment_p3p_v1',reviews='geox_manager_v1.field_crop_review_p3_v1';
 const where='tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id=$4';
 const id=(v:unknown):v is string=>typeof v==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(v);
@@ -82,7 +82,7 @@ async function insert(c:PoolClient,s:string[],a:ManagerAuthorityV1,review:string
  await c.query('INSERT INTO '+table+'(tenant_id,project_id,group_id,field_id,analysis_id,review_id,actor_id,result,result_sha256,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,transaction_timestamp())',[...s,managerNativeReviewEventIdV1(attempt,seq),review,a.actor_id,JSON.stringify(result),hash]);
 }
 export type CustomerNativeReviewAvailabilityV1=(authority:ManagerAuthorityV1,review:string,basis:string,documentCount:number)=>Promise<boolean>;
-export function registerManagerNativeReviewV1(app:FastifyInstance,pool:Pool,authority:ManagerAuthorizerV1,config?:ManagerNativeReviewConfigV1,customerReviewAvailable?:CustomerNativeReviewAvailabilityV1){
+export function registerManagerNativeReviewV1(app:FastifyInstance,pool:Pool,authority:ManagerAuthorizerV1,config?:ManagerNativeReviewConfigV1,customerReviewAvailable?:CustomerNativeReviewAvailabilityV1,customerReviewScope?:'A01_A08_APPLICABILITY'){
  const path='/api/v1/manager/fields/:field_id/crop-reviews/:review_id/native-assessment';
  const consumer=config?createAdrReviewConsumerV1({...config.consumer,authority}):null;
  // Durable STARTED is the non-transferable claim. Jobs are supervised only for
@@ -108,7 +108,7 @@ export function registerManagerNativeReviewV1(app:FastifyInstance,pool:Pool,auth
    if(!write||initial.j.events.length){
     // Only status metadata. The original journal remains readable independently.
     const admission=customerReviewAvailable&&!write&&!initial.j.events.length?
-     {native_request_available:!!config&&!closing&&initial.row.actor_id===a.actor_id&&await customerReviewAvailable(a,review_id,initial.row.result.basis_sha256,initial.row.basis.documents.length),native_request_scope:'A01_A07_RETRIEVAL_ONLY'}:{};
+     {native_request_available:!!config&&!closing&&initial.row.actor_id===a.actor_id&&await customerReviewAvailable(a,review_id,initial.row.result.basis_sha256,initial.row.basis.documents.length),native_request_scope:customerReviewScope??'A01_A07_RETRIEVAL_ONLY'}:{};
     authority.assertCurrent(a,field_id,action);
     const max=config?.boundedAsyncMaxExecutionMs;
     const offer=!write&&!initial.j.events.length&&initial.row.actor_id===a.actor_id&&!closing&&typeof max==='number'&&Number.isSafeInteger(max)&&max>=1000&&max<=300000?{bounded_async_max_execution_ms:max}:{};
@@ -126,6 +126,8 @@ export function registerManagerNativeReviewV1(app:FastifyInstance,pool:Pool,auth
    const raw=await config.resolvePlan(structuredClone(planRequest),a);
    const perCrop=object(raw)&&(raw.use_purpose===CROP_ESTABLISHMENT_PURPOSE_V1||raw.decision_type===CROP_ESTABLISHMENT_DECISION_V1);
    const plans=perCrop?preparePerCropNativeReviewPlansV1(planRequest,raw):[prepareNativeReviewPlanV1(planRequest,raw)];
+   const customerRunAdmissionIdentity=config.customerRunAdmissionIdentity?await config.customerRunAdmissionIdentity(attempt,a):null;
+   requireThat(customerRunAdmissionIdentity===null||/^[a-f0-9]{64}$/.test(customerRunAdmissionIdentity),'ADR_NATIVE_CUSTOMER_ADMISSION_IDENTITY_INVALID');
    // Atomic reservation before any remote call. Second request sees journal and
    // cannot invoke; no automatic retry/resume after a crash or unknown outcome.
    const reserved=await tx(pool,true,async c=>{
@@ -134,7 +136,7 @@ export function registerManagerNativeReviewV1(app:FastifyInstance,pool:Pool,auth
     const j=await readManagerNativeReviewJournalV1(c,s,review_id,basis_sha256);
     if(j.events.length)return false;
     if(execution)assertBoundedExecutionV1(execution.execution_deadline_ms,closing);
-    await insert(c,s,a,review_id,basis_sha256,attempt,0,null,'STARTED',{...(perCrop?{plans,plans_sha256:digest(plans)}:{plan:plans[0],plan_sha256:digest(plans[0])}),...(execution??{}),action_authority:false});
+    await insert(c,s,a,review_id,basis_sha256,attempt,0,null,'STARTED',{...(perCrop?{plans,plans_sha256:digest(plans)}:{plan:plans[0],plan_sha256:digest(plans[0])}),...(execution??{}),...(customerRunAdmissionIdentity?{customer_run_admission_identity:customerRunAdmissionIdentity}:{}),action_authority:false});
     return true;
    });
    if(reserved){

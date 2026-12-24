@@ -28,10 +28,12 @@ export async function startCustomerAdrNativeHostV1({
  // live sources; it is not a configuration-driven import. Keep the existing
  // direct trusted-port path for other embedders; never mix or override it.
  if(sourceBindings!==undefined||config?.r2DeereEquipmentDirectory!==undefined){
-  if([admittedIrrigation,deereEquipmentDirectory,executionEvidenceReader,seasonThermalHistory].some(x=>x!==undefined))
+  if([admittedIrrigation,deereEquipmentDirectory,executionEvidenceReader,seasonThermalHistory].some(x=>x!==undefined)||sourceBindings?.mcft!==undefined&&mcftDisplay!==undefined)
    throw fail('CUSTOMER_ADR_HOST_OPTIONAL_SOURCE_AMBIGUOUS');
   const {composeCustomerNativeReadPortsV1}=await import('./customer-native-read-ports.mjs');
-  ({admittedIrrigation,deereEquipmentDirectory,executionEvidenceReader,seasonThermalHistory}=composeCustomerNativeReadPortsV1({testOnly,config,profile,readConfig,readPolicy,sourceBindings,clock}));
+  let fixedMcftDisplay;
+  ({admittedIrrigation,deereEquipmentDirectory,executionEvidenceReader,seasonThermalHistory,mcftDisplay:fixedMcftDisplay}=composeCustomerNativeReadPortsV1({testOnly,config,profile,readConfig,readPolicy,sourceBindings,clock}));
+  if(fixedMcftDisplay!==undefined)mcftDisplay=fixedMcftDisplay;
  }
  // Only trusted, independently composed read ports are forwarded. Config
  // may express an existing opt-in, but never constructs a reader or grants
