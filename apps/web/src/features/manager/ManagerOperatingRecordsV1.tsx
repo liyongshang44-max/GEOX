@@ -13,6 +13,14 @@ type Draft={kind:Line["kind"];item:string;source_ref:string;line_ref:string;occu
 export type OperatingDraft={plan:string;fact:string;rows:Draft[]};
 const kinds={CONSUMPTION:"投入消耗",COST:"已发生支出",SALE:"销售收入"};
 const blank=():Draft=>({kind:"CONSUMPTION",item:"",source_ref:"",line_ref:"",occurred_on:"",quantity:"",unit:"kg",amount:"",currency:"CNY"});
+// Copy only the known original voucher header. The new row still needs its
+// actual distinct line identity, item, kind, quantity and amount.
+export function sameVoucherLineDraftV1(base:Draft):Draft{
+ const src=base.source_ref.trim(),day=base.occurred_on;
+ if(!src||!/^\d{4}-\d{2}-\d{2}$/.test(day)||!Number.isFinite(Date.parse(day))||new Date(day).toISOString().slice(0,10)!==day)throw Error("请先核对原凭证编号与日期。");
+ return {...blank(),source_ref:src,occurred_on:day,currency:base.currency,kind:base.kind,unit:base.kind==="SALE"?"kg":base.kind==="CONSUMPTION"?base.unit:"kg"};
+}
+
 export const emptyOperatingDraft=():OperatingDraft=>({plan:"",fact:"",rows:[]});
 export function operatingDraft(v?:OperatingRecords):OperatingDraft{
  return v?{plan:v.program_id,fact:v.program_fact_id,rows:v.lines.map(r=>({...blank(),...r,quantity:"quantity" in r?String(r.quantity):"",amount:"amount_minor" in r?(r.amount_minor/100).toFixed(2):""}))}:emptyOperatingDraft();
@@ -52,6 +60,7 @@ export function OperatingRecordEditor({value,onChange,plans,bound,disabled,seaso
    {(["item","occurred_on","source_ref","line_ref"] as const).map((k,j)=><label key={k}>{["项目或商品","业务日期","凭证编号","凭证行号"][j]}<input type={k==="occurred_on"?"date":"text"} value={row[k]} onChange={e=>update(i,{[k]:e.target.value})}/></label>)}
    {row.kind!=="COST"&&<><label>数量<input type="number" min="0" step="any" value={row.quantity} onChange={e=>update(i,{quantity:e.target.value})}/></label><label>单位<select value={row.unit} onChange={e=>update(i,{unit:e.target.value})}>{(row.kind==="SALE"?["kg","t"]:["seed","kg","t","L","m3","h","kWh"]).map(k=><option key={k}>{k}</option>)}</select></label></>}
    {row.kind!=="CONSUMPTION"&&<><label>凭证金额<input inputMode="decimal" value={row.amount} onChange={e=>update(i,{amount:e.target.value})}/></label><label>币种<select value={row.currency} onChange={e=>update(i,{currency:e.target.value})}>{["CNY","EUR","USD","GBP"].map(k=><option key={k}>{k}</option>)}</select></label></>}
+   <button type="button" className="customerButton" disabled={!value.plan||value.rows.length>=50||!row.source_ref.trim()||!/^\d{4}-\d{2}-\d{2}$/.test(row.occurred_on)||!Number.isFinite(Date.parse(row.occurred_on))||new Date(row.occurred_on).toISOString().slice(0,10)!==row.occurred_on} onClick={()=>onChange({...value,rows:[...value.rows,sameVoucherLineDraftV1(row)]})}>同一凭证增加下一行</button>
    <button type="button" className="customerButton" disabled={!!bound&&value.rows.length===1} onClick={()=>onChange({...value,rows:value.rows.filter((_,j)=>j!==i)})}>删除此明细</button>
   </fieldset>)}
   <button type="button" className="customerButton" disabled={!value.plan||value.rows.length>=50} onClick={()=>onChange({...value,rows:[...value.rows,blank()]})}>增加经营明细</button>

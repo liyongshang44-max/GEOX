@@ -491,11 +491,17 @@ async function readSeasonOperating(transport:ManagerTransport,field:string,progr
  if(v.field_id!==field||v.program_id!==program||v.season_id!==season||v.semantics!=="MANAGER_DECLARED_OPERATING_LINES_ONLY"||!Array.isArray(v.years)||!Array.isArray(v.versions)||v.versions.some(x=>!id(x.fact_id)||x.records?.program_id!==program||!id(x.records?.program_fact_id)||!Array.isArray(x.records.lines))||v.current&&(!id(v.current.fact_id)||v.current.records.program_id!==program||!v.versions.some(x=>x.fact_id===v.current?.fact_id)))throw Error("季内经营来源范围不符");
  return v;
 }
-function SeasonOperatingPanel({transport,field,plan,readOnly=false}:{transport:ManagerTransport;field:string;plan:Program;readOnly?:boolean}){
+function SeasonOperatingPanel({transport,field,plan,readOnly=false,dirty,locked}:{transport:ManagerTransport;field:string;plan:Program;readOnly?:boolean;dirty?:React.MutableRefObject<boolean>;locked?:React.MutableRefObject<boolean>}){
  const p=plan.payload, [v,setV]=React.useState<SeasonOperatingView|null>(null),[status,setStatus]=React.useState(""),
   [draft,setDraft]=React.useState<ReturnType<typeof operatingDraft>|null>(null),[busy,setBusy]=React.useState(false);
  const [draftBase,setDraftBase]=React.useState<string|null>(null);
- const pending=React.useRef<string|null>(null),live=React.useRef(true);
+ // Persist only the opaque pending request, scoped to the already-authorized
+ // field/season/program. Never persist a voucher body or replay a POST.
+ const pendingKey="geox-operating-pending:"+JSON.stringify([field,p.season_id,p.program_id]);
+ const [pendingId,setPendingId]=React.useState<string|null>(()=>{try{const v=sessionStorage.getItem(pendingKey);return v&&id(v)?v:null;}catch{return null;}});
+ const pending=React.useRef<string|null>(pendingId),live=React.useRef(true);
+ const markPending=(value:string|null)=>{pending.current=value;if(live.current)setPendingId(value);try{if(value)sessionStorage.setItem(pendingKey,value);else sessionStorage.removeItem(pendingKey);}catch{/* Still never replay from browser. */}};
+ React.useLayoutEffect(()=>{if(dirty)dirty.current=!!draft;if(locked)locked.current=busy;return()=>{if(dirty)dirty.current=false;if(locked)locked.current=false;};},[dirty,locked,draft,busy]);
  const gen=React.useRef(0),writing=React.useRef(false);
  const read=async()=>{
   const token=++gen.current,x=await readSeasonOperating(transport,field,p.program_id,p.season_id);
@@ -503,7 +509,7 @@ function SeasonOperatingPanel({transport,field,plan,readOnly=false}:{transport:M
    setV(x);
    if(readOnly&&x.write_available!==true){setDraft(null);setDraftBase(null);}
    if(pending.current&&x.versions.some(k=>k.request_id===pending.current)){
-    pending.current=null;setDraft(null);setStatus("已重新核实该次登记。");
+    markPending(null);setDraft(null);setStatus("已重新核实该次登记。");
    }
   }
   return x;
@@ -529,20 +535,20 @@ function SeasonOperatingPanel({transport,field,plan,readOnly=false}:{transport:M
   try{
    const records=operatingRecords(draft);if(!records)throw Error("请先填写凭证明细");
    const request_id=globalThis.crypto.randomUUID();
-   pending.current=request_id;
+   markPending(request_id);
    const result=await readIntakeRequest<{fact_id:string}>(transport,"POST",seasonOperatingPath(field,p.program_id),{request_id,expected_fact_id:draftBase,records});
    const checked=await read();
    if(checked.current?.fact_id!==result.fact_id)throw Error("保存回执与读回版本不一致");
-   pending.current=null;if(live.current){setDraft(null);setStatus("已保存并核对季内经营记录。");}
+   markPending(null);if(live.current){setDraft(null);setStatus("已保存并核对季内经营记录。");}
   }catch(e){
-   if(e instanceof ManagerApiError&&[400,401,403,404,409].includes(e.status)&&!e.unknownWrite)pending.current=null;
+   if(e instanceof ManagerApiError&&[400,401,403,404,409].includes(e.status)&&!e.unknownWrite)markPending(null);
    if(live.current){if(e instanceof ManagerApiError&&(e.status===401||e.status===403)){setV(null);setDraft(null);}
     setStatus(pending.current?"保存结果尚未确认；先重新读取，不要重复登记。":intakeError(e));}
   }finally{writing.current=false;if(live.current)setBusy(false);}
  };
  return <section aria-label="生产季内经营记录">
   <p>{!allowWrite?"仅回读本田原计划已登记的消耗与成本。当前田块授权不包含经营登记，不显示其他田的凭证。":"记录本计划已经发生的消耗与成本。经理登记不是作业回执，不会扣库存。"}</p>
-  {status&&<p role="status">{status}</p>}{v&&<><OperatingYearSummary rows={v.years}/>{!!v.versions.length&&<OperatingVersionHistory versions={v.versions} current={v.current?.fact_id??null}/>}</>}
+  {pendingId&&<p role="alert">此浏览器上一次本计划的经营登记尚待核对。只读取原凭证版本，不会自动重发；未核实前不新增登记。</p>}{status&&<p role="status">{status}</p>}{v&&<><OperatingYearSummary rows={v.years}/>{!!v.versions.length&&<OperatingVersionHistory versions={v.versions} current={v.current?.fact_id??null}/>}</>}
   {allowWrite&&currentOpen&&v&&!draft&&!pending.current&&<button type="button" onClick={()=>{setDraftBase(v.current?.fact_id??null);setDraft({...operatingDraft(bound),plan:p.program_id,fact:plan.fact_id});}}>登记季内经营</button>}
   {editorStale&&<p role="alert">经营记录、计划版本或作物季状态已变化。为保留最新凭证，请取消本次编辑，核对后重新登记。</p>}
   {allowWrite&&draft&&v&&<><OperatingRecordEditor value={draft} onChange={setDraft} plans={[{id:p.program_id,fact:plan.fact_id,name:p.name??"原计划"}]} bound={bound} disabled={busy||!!pending.current||editorStale} seasonOpen/>
@@ -2431,10 +2437,10 @@ function Workbench({transport,land,landChoices,entry,onLandRead,navigationGuard,
  const [panel,showPanel]=React.useState<FieldPanel>(entry.panel);
  const [intakeEntry,setIntakeEntry]=React.useState<IntakeKind>("arable");
  const waterDraft=React.useRef(false),soilDraft=React.useRef(false),intakeDraft=React.useRef(false),intakeLock=React.useRef(false),o5Draft=React.useRef(false);
- const resourceDraft=React.useRef(false),resourceLock=React.useRef(false),passiveDraft=React.useRef(false),passiveLock=React.useRef(false);
- const hasPanelDraft=()=>waterDraft.current||soilDraft.current||intakeDraft.current||o5Draft.current||resourceDraft.current||passiveDraft.current;
+ const resourceDraft=React.useRef(false),resourceLock=React.useRef(false),passiveDraft=React.useRef(false),passiveLock=React.useRef(false),operatingFormDraft=React.useRef(false),operatingFormLock=React.useRef(false);
+ const hasPanelDraft=()=>waterDraft.current||soilDraft.current||intakeDraft.current||o5Draft.current||resourceDraft.current||passiveDraft.current||operatingFormDraft.current;
  const setPanel=(next:FieldPanel)=>{
-  if(intakeLock.current||resourceLock.current||passiveLock.current)return false;
+  if(intakeLock.current||resourceLock.current||passiveLock.current||operatingFormLock.current)return false;
   if(next!==panel&&hasPanelDraft()&&!window.confirm(waterDraft.current?"离开此页会放弃未保存的用水计划。继续吗？":soilDraft.current?"离开此页会放弃未保存的土检资料。继续吗？":"离开此页会放弃未保存的生产资料。继续吗？"))return false;
   showPanel(next);return true;
  };
@@ -2802,14 +2808,14 @@ function Workbench({transport,land,landChoices,entry,onLandRead,navigationGuard,
  React.useEffect(()=>{void run(async()=>{const x=await load();await reconcilePending(x);});void refreshOverview();},[]);
  const canSetDeclaredYieldBasis=!!current&&current.payload.status==="DRAFT"&&["CORN","SOYBEAN"].includes(cropCode(current.payload.crop_code))&&!current.payload.crop_selection&&!current.payload.targets?.yield_target_basis;
  const planDirty=current?JSON.stringify(form)!==JSON.stringify(formOf(current)):planOpen;
- const confirmPlanChange=()=>!intakeLock.current&&!resourceLock.current&&!passiveLock.current&&(!(intakeDraft.current||resourceDraft.current||passiveDraft.current||planDirty||workReason.trim()||responsible.trim()||workStart||workEnd||workResource.trim()||(!workFeedback&&feedbackReason.trim()))||window.confirm("切换计划会放弃未保存的计划或工作内容。继续吗？"));
+ const confirmPlanChange=()=>!intakeLock.current&&!resourceLock.current&&!passiveLock.current&&!operatingFormLock.current&&(!(intakeDraft.current||resourceDraft.current||passiveDraft.current||operatingFormDraft.current||planDirty||workReason.trim()||responsible.trim()||workStart||workEnd||workResource.trim()||(!workFeedback&&feedbackReason.trim()))||window.confirm("切换计划会放弃未保存的计划或工作内容。继续吗？"));
  const chooseWork=(next:string)=>{
   if(next===workId)return true;
   if(!workFeedback&&feedbackReason.trim()&&!window.confirm("切换工作会放弃未保存的反馈。继续吗？"))return false;
   setWorkId(next);setReportId("");setFeedbackReason("");setFeedbackDecision("REVISE");return true;
  };
  const hasRetainableDraft=()=>!!(planDirty||workReason.trim()||responsible.trim()||workStart||workEnd||workResource.trim()||(!workFeedback&&feedbackReason.trim())||!!landDraft||!!boundaryDraft||!!drawing||!!pending||showReview);
- const navigationBlocked=()=>!!(lock.current||intakeLock.current||resourceLock.current||passiveLock.current||busy);
+ const navigationBlocked=()=>!!(lock.current||intakeLock.current||resourceLock.current||passiveLock.current||operatingFormLock.current||busy);
  exitState.current=()=>({blocked:navigationBlocked(),retain:hasPanelDraft()||hasRetainableDraft(),program:current?.payload.program_id??null});
  navigationGuard.current=(discard)=>!navigationBlocked()&&(!(hasPanelDraft()||discard&&hasRetainableDraft())||window.confirm("切换田块或计划可能离开未保存的内容，是否继续？"));
  React.useLayoutEffect(()=>{onNavigationBusy(busy);return()=>onNavigationBusy(false);},[busy,onNavigationBusy]);
@@ -3046,7 +3052,7 @@ function Workbench({transport,land,landChoices,entry,onLandRead,navigationGuard,
  return <ProductPageShell surface="customer" ariaLabel="农场经理决策工作台" top={<ProductPageHeader eyebrow="GEOX · 测试环境" title={land.name} lead="田块工作区" nonclaim="仅经营规划，不批准或执行作业。"/>}>
  <div className="r2DecisionFlow" data-view={panel}>
  <ManagerProductNavigation panel={panel} disabled={busy||!!pending} onOpen={next=>{if(!current&&!planOpen&&inputs?.programs.length===1&&["plan","science","execution","resources"].includes(next))openCustomerPlan(inputs.programs[0].payload.program_id,next);else setPanel(next);}}/>
- <nav className="r2PlanTabs" aria-label="计划工作台分区">{([["overview","总览"],["land","田块档案"],["plan","生产季计划"],["data","生产资料"],["resources","资源约束"],["science","科学评估"],["work","工作安排"],["execution","作业证据"]] as const).map(([key,label])=><button key={key} className="customerButton" type="button" aria-pressed={panel===key} disabled={busy} onClick={()=>setPanel(key)}>{label}</button>)}</nav>
+ <nav className="r2PlanTabs" aria-label="计划工作台分区">{([["overview","总览"],["land","田块档案"],["plan","生产季计划"],["data","生产资料"],["resources","资源约束"],["science","科学评估"],["work","工作安排"]] as const).map(([key,label])=><button key={key} className="customerButton" type="button" aria-pressed={panel===key} disabled={busy} onClick={()=>setPanel(key)}>{label}</button>)}</nav>
  {panel==="overview"&&<section className="gxCard gxManagerStart" aria-label="现在可以做什么"><h2>{current?"继续当前生产计划":"开始管理这块田"}</h2>
  {current?<><p><strong>{current.payload.name??cropName(current.payload.crop_code)+"生产计划"}</strong> · {current.payload.status==="DRAFT"?"草案":current.payload.status}</p><div className="gxActionRow"><button type="button" className="customerButton gxPrimaryAction" disabled={busy||unknown} onClick={followNext}>{nextStep().label}</button><button type="button" className="customerButton" disabled={busy} onClick={()=>setPanel("plan")}>打开当前计划</button><button type="button" className="customerButton" disabled={busy} onClick={()=>setPanel("work")}>查看工作与反馈</button></div></>:inputs===null?<p role="status">正在读取已有生产计划，或暂不可读取。请先核对已有资料。</p>:inputs.programs.length>0?<><p>这块田已经有生产计划。请选择要继续管理的计划，不必重新创建。</p>{inputs.programs.map(p=><article key={p.payload.program_id} className="gxPlanChoice"><strong>{p.payload.name??cropName(p.payload.crop_code)+"生产计划"}</strong><span>{p.payload.status==="DRAFT"?"草案":p.payload.status} · {valueText(p.payload.targets.planned_area_ha," ha")}</span><button type="button" className="customerButton gxPrimaryAction" disabled={busy||unknown||!!pending} onClick={()=>openCustomerPlan(p.payload.program_id)}>继续此计划</button></article>)}</>:additionalMode?<><p>{canStartAdditionalSeason?(inputs.active_season_intake_available?"边界已保存，可制定首个计划，或登记正在生产的作物季后接续管理。":"边界已保存，可以建立首个玉米或大豆计划季和生产计划草案。"):canEditDraft?"可为已经登记的未闭季保存计划草案；不授予边界、科学或库存写入。":"此田只有查看权限，可读取已保存的生产计划。"}</p>{canStartAdditionalSeason&&<button className="customerButton gxPrimaryAction" type="button" disabled={busy||unknown||!!pending} onClick={()=>{if(confirmPlanChange())startSingleCrop();}}>制定玉米生产计划</button>}{canStartAdditionalSeason&&<button className="customerButton" type="button" disabled={busy||unknown||!!pending} onClick={()=>{if(confirmPlanChange())startSingleCrop("SOYBEAN");}}>制定大豆生产计划</button>}{inputs.active_season_intake_available&&<button className="customerButton" type="button" disabled={busy||unknown||!!pending} onClick={()=>{if(confirmPlanChange())startActiveIntake();}}>登记在产作物季</button>}{canEditDraft&&draftSeasons.length>0&&<button className="customerButton gxPrimaryAction" type="button" disabled={busy||unknown} onClick={()=>{if(confirmPlanChange())startExistingSeason();}}>使用已登记作物季</button>}</>:boundary&&!boundary.geometry?<><p>先在地图上找到土地并登记边界，之后可核对天气、土地资料和生产计划。</p><button type="button" className="customerButton gxPrimaryAction" disabled={busy||contextLoading} onClick={()=>setPanel("land")}>登记田块边界</button></> :registeredOngoingSeasons.length>0?<><p>这块田已有在产作物季，尚无已保存的生产计划。使用原作物季，不必重新登记或安排播种。</p><button className="customerButton gxPrimaryAction" type="button" disabled={busy||unknown||!!pending} onClick={()=>{if(confirmPlanChange())startExistingSeason(registeredOngoingSeasons.length===1?registeredOngoingSeasons[0].season_id:"");}}>使用已登记的在产作物季</button></>:<><p>还没有生产计划。已有田块资料可以先维护，生产目标也可以先保存为草案。</p><div className="gxActionRow"><button type="button" className="customerButton gxPrimaryAction" disabled={busy||unknown||!!pending} onClick={()=>{if(planOpen){setPanel("plan");return;}if(confirmPlanChange())startSingleCrop();}}>制定玉米生产计划</button><button type="button" className="customerButton" disabled={busy||unknown||!!pending} onClick={()=>{if(confirmPlanChange())startSingleCrop("SOYBEAN");}}>制定大豆生产计划</button>{inputs.active_season_intake_available&&<button className="customerButton" type="button" disabled={busy||unknown||!!pending} onClick={()=>{if(confirmPlanChange())startActiveIntake();}}>登记在产作物季</button>}{inputs.seasons.length>0&&<button type="button" className="customerButton" disabled={busy||unknown||!!pending} onClick={()=>{if(confirmPlanChange())startExistingSeason();}}>使用已登记作物季</button>}<button type="button" className="customerButton" disabled={busy||unknown||!!pending} onClick={()=>{if(!confirmPlanChange())return;startExistingSeason();setPlanOpen(false);setPanel("compare");}}>比较作物方案</button></div><p className="gxHelp">新建作物季的直接录入支持玉米和大豆；其他作物使用已有作物季或已支持的候选比较，实际保存需具备相应权限。</p><div className="gxActionRow"><button type="button" className="customerButton" disabled={busy} onClick={()=>setPanel("data")}>先整理生产资料</button></div></>}
  </section>}
@@ -3083,7 +3089,7 @@ function Workbench({transport,land,landChoices,entry,onLandRead,navigationGuard,
  <FieldWeatherReadView windows={planWindows?.version===current.fact_id?planWindows:undefined} key={field+":"+current.fact_id+":"+(boundary?.geometry_updated_ts_ms??"unknown")} field={field} boundary={boundary} transport={transport}/>
  <p>已保存依据：{basisState==="saved"&&basis?basis.basis.decision_time+" · "+basis.basis.program_fact_id:"尚未核对"}。当前天气及卫星参考不等于已捕获的科学决策依据。</p><div className="gxActionRow">{button("核对当前空间资料",refreshOverview,contextLoading)}<button type="button" className="customerButton" disabled={busy} onClick={()=>setPanel("data")}>查看生产资料及确认报告</button><button type="button" className="customerButton" disabled={busy} onClick={()=>openCurrentBasis()}>查看或更新计划决策依据</button></div></section></ProductSectionCard>}
  {panel==="plan"&&current&&<ProductSectionCard title="生产计划 · 阶段与工作"><div id="current-plan-stage-start" tabIndex={-1}/>{seasonInputSummary}{stageView}{canEditDraft&&(!additionalMode||current.payload.status==="DRAFT"&&inputs?.seasons.some(x=>x.season_id===current.payload.season_id&&["PLANNED","ACTIVE"].includes(x.status)))&&<button className="customerButton" type="button" disabled={busy||unknown} onClick={()=>setEditing(v=>!v)}>{editing?"收起生产目标编辑":"编辑生产目标"}</button>}</ProductSectionCard>}
- {panel==="plan"&&current&&<ProductSectionCard title="生产计划 · 季内经营"><div ref={operatingTarget} tabIndex={-1} role="region" aria-label="当前计划季内经营入口"><SeasonOperatingPanel key={field+":"+current.fact_id+":"+(additionalMode??"normal")} field={field} plan={current} transport={transport} readOnly={!!additionalMode}/></div></ProductSectionCard>}
+ {panel==="plan"&&current&&<ProductSectionCard title="生产计划 · 季内经营"><div ref={operatingTarget} tabIndex={-1} role="region" aria-label="当前计划季内经营入口"><SeasonOperatingPanel key={field+":"+current.fact_id+":"+(additionalMode??"normal")} field={field} plan={current} transport={transport} readOnly={!!additionalMode} dirty={operatingFormDraft} locked={operatingFormLock}/></div></ProductSectionCard>}
  {panel==="execution"&&<ProductSectionCard title="B-Line · 可信执行与证据"><p>只核对获准读取的原有作业和回执；经理声明、实际执行证据与授权分别保留。此入口不派发作业、不增加执行权限。</p>{!current&&<p>先选择同一田块已有生产计划，再核对其作业证据。</p>}{current&&<button type="button" className="customerButton" disabled={busy} onClick={()=>openCurrentBasis(true)}>查看原计划依据与技术追溯</button>}</ProductSectionCard>}
  {(panel==="plan"||panel==="execution")&&current&&<ProductSectionCard title="生产计划 · 实际作业核对"><ManagerPlanExecutionEvidenceV1 key={field+":"+current.payload.program_id+":"+current.payload.season_id} field={field} program={current.payload.program_id} season={current.payload.season_id} transport={transport}/></ProductSectionCard>}
  {panel==="plan"&&current&&<ProductSectionCard title="版本与历史">  {current&&<><p>当前版本 · {current.occurred_at.slice(0,10)} · {cropName(current.payload.crop_code)} · {valueText(current.payload.targets.yield_kg_per_ha==null?null:current.payload.targets.yield_kg_per_ha/1000," 吨/公顷")}</p><details><summary>计划版本与历史</summary><p>当前版本：{current.fact_id}</p>{current.payload.targets?.yield_target_basis&&<p>已保存生产目标：{productLabels[current.payload.targets.yield_target_basis.product_type]} · {valueText(current.payload.targets.yield_kg_per_ha==null?null:current.payload.targets.yield_kg_per_ha/1000," t/ha")} · 含水率 {current.payload.targets.yield_target_basis.moisture_pct===null?"待确认":current.payload.targets.yield_target_basis.moisture_pct+"%"} · 经理声明</p>}<p>时间：{current.occurred_at}</p><p>编辑者：{current.payload.revision?.edited_by??"未知"}</p>{current.payload.revision?.reason&&<p>修订理由：{current.payload.revision.reason}</p>}{current.payload.crop_selection&&<p>作物选择问题：{current.payload.crop_selection.review_id} · {current.payload.crop_selection.selected_crop_code}（经理声明，仅追溯）</p>}{current.payload.crop_selection?.selection_reason&&<p>选择理由：{current.payload.crop_selection.selection_reason}</p>}{button("重新读取当前版本",()=>open(current.payload.program_id))}{current.payload.revision?.previous_fact_id&&button("回读上一版本",async()=>{const p=await call<Program>("GET","/programs/"+part(current.payload.program_id)+"/versions/"+part(current.payload.revision!.previous_fact_id!));if(p.fact_id!==current.payload.revision!.previous_fact_id)throw Error("历史版本不符");if(alive.current){setHistory(p);setHistoryBasis(null);}})}</details></>}

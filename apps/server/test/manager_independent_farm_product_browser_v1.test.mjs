@@ -747,6 +747,7 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
    await expect(action('返回农场')).toBeEnabled();
    const before=businessWrites.length;
    const products=page.getByRole('navigation',{name:'GEOX 五产品导航',exact:true});
+   await expect(products.getByRole('button')).toHaveCount(5);await expect(page.getByRole('navigation',{name:'计划工作台分区',exact:true}).getByRole('button')).toHaveCount(7);
    for(const [name,surface] of [['MCFT','land'],['ADR','science'],['Asset Line','resources'],['B-Line','execution'],['FOP','plan']]){
     const choice=products.getByRole('button',{name:new RegExp('^'+name)});
     await choice.click();await expect(choice).toHaveAttribute('aria-pressed','true');
@@ -821,6 +822,40 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
    await expect(page.locator('.r2DecisionFlow')).toHaveAttribute('data-view','plan');
    await expect(page.getByLabel('已有经营计划')).toHaveValue(plan.payload.program_id);
    assert.equal(businessWrites.length,priorWrites);
+   if(sharedWater){
+    const operating=rect('生产季内经营记录');
+    await operating.getByRole('button',{name:'登记季内经营',exact:true}).click();
+    await operating.getByRole('button',{name:'增加经营明细',exact:true}).click();
+    const row1=operating.getByRole('group',{name:'经营明细 1',exact:true});
+    await row1.getByLabel('记录类型').selectOption('COST');
+    for(const [k,v] of [['项目或商品','TEST_ONLY 运输'],['业务日期',day(0)],['凭证编号','TEST-ONE-VOUCHER'],['凭证行号','1'],['凭证金额','730.80']])await row1.getByLabel(k,{exact:true}).fill(v);
+    await row1.getByRole('button',{name:'同一凭证增加下一行',exact:true}).click();
+    const row2=operating.getByRole('group',{name:'经营明细 2',exact:true});
+    await expect(row2.getByLabel('凭证编号')).toHaveValue('TEST-ONE-VOUCHER');await expect(row2.getByLabel('业务日期')).toHaveValue(day(0));
+    await expect(row2.getByLabel('凭证行号')).toHaveValue('');await expect(row2.getByLabel('项目或商品')).toHaveValue('');await expect(row2.getByLabel('凭证金额')).toHaveValue('');
+    for(const [k,v] of [['项目或商品','TEST_ONLY 装卸'],['凭证行号','2'],['凭证金额','469.20']])await row2.getByLabel(k,{exact:true}).fill(v);
+    const routePath='**/operating-records';let postCount=0,committed=false;
+    const lost=async route=>{
+     if(route.request().method()==='POST'){
+      postCount++;const r=await route.fetch();assert(r.ok(),await r.text());committed=true;await route.abort('failed');
+     }else if(committed)await route.abort('failed');else await route.continue();
+    };
+    await page.route(routePath,lost);
+    await operating.getByRole('button',{name:'保存季内经营',exact:true}).click();
+    await expect.poll(()=>committed).toBe(true);
+    await expect(operating.getByText(/此浏览器上一次本计划的经营登记尚待核对/)).toBeVisible();
+    assert.equal(postCount,1);
+    await page.unroute(routePath,lost);
+    await page.reload();
+    const farmProducts=page.getByRole('navigation',{name:'GEOX 五产品导航',exact:true});await farmProducts.getByRole('button',{name:/^FOP/}).click();
+    await expect(operating.getByText('已重新核实该次登记。',{exact:true})).toBeVisible();
+    await expect(operating.getByRole('list',{name:'支出凭证明细'}).getByText(/730\.80 CNY/)).toBeVisible();
+    await expect(operating.getByRole('list',{name:'支出凭证明细'}).getByText(/469\.20 CNY/)).toBeVisible();
+    const stored=await page.evaluate(async({A,id})=>(await fetch('/api/v1/manager/fields/'+A+'/programs/'+id+'/operating-records').then(r=>r.json())).item,{A,id:plan.payload.program_id});
+    assert.equal(stored.versions.length,1);assert.equal(stored.current.records.lines.length,2);
+    assert.equal(stored.current.records.lines.reduce((n,r)=>n+r.amount_minor,0),120000);assert.equal(businessWrites.length,priorWrites+1);
+    console.log('PASS_OPERATING_SINGLE_HEADER_TWO_LINES_LOST_ACK_RELOAD_NO_DUPLICATE_TEST_ONLY');
+   }
    console.log('PASS_MANAGER_LOW_BURDEN_FIVE_PRODUCT_EXACT_PLAN_NEW_OR_ACTIVE_QUICK_WORK_NO_DUPLICATE_TEST_ONLY',JSON.stringify({intake,name_auto:true,required_optional_typing:0,normal_result_typing:0,navigation_new_writes:0}));
    return;
   }
