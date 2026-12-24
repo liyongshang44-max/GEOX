@@ -391,6 +391,9 @@ test(qualifiedPdfPath?'R2 same original plan: reviewed PDF science, original bas
  const science=b=>b.basis.manager_production_science.result;
  await expect(rect('自动生成生产候选方案').getByText('灌溉：尚未评价')).toBeVisible();
  const livePreview=rect('当前科学评价预览'),savedReadout=rect('已保存的科学参考');
+ const seasonalBaseline=rect('第一层：整季科学基准方案');
+ await expect(seasonalBaseline.getByText(/先确定生产需求，再比较库存/)).toBeVisible();
+ await expect(seasonalBaseline.getByText(/收益最优暂未评价/)).toBeVisible();
  const nutrients=livePreview.getByRole('region',{name:'营养参考与养分平衡',exact:true});
  const windowReference=livePreview.getByRole('region',{name:'根区水分日末参考',exact:true});
  await expect(savedReadout).toHaveCount(0);
@@ -411,6 +414,7 @@ test(qualifiedPdfPath?'R2 same original plan: reviewed PDF science, original bas
   await action('刷新生产方案').click();
   await expect(rect('生成候选方案前需核对').getByText(/无权读取本季生产资料或科学依据/)).toBeVisible();
   await expect(capture).toBeDisabled();await expect(livePreview).toHaveCount(0);
+  await expect(seasonalBaseline.getByText(/当前暂无可核对的科学基准候选/)).toBeVisible();
   assert.equal(await count(),before);
   owner.field_grants=grants;
   owner.revision++;
@@ -420,6 +424,10 @@ test(qualifiedPdfPath?'R2 same original plan: reviewed PDF science, original bas
  await native.activate(p,1);generation=1;
  let first=await captureReviewedBasis(A,p,true);
  assert.equal(science(first).results.nitrogen.candidate.effective_n_kg_ha,110);
+ await expect(seasonalBaseline.getByText(/已有 [1-9]\d* 项科学参考候选/)).toBeVisible();
+ await expect(seasonalBaseline.getByText(/单项需求参考/).first()).toBeVisible();
+ await expect(seasonalBaseline.getByText(/尚无适用的科学计算入口/).first()).toBeVisible();
+ console.log('PASS_FIRST_LAYER_BASELINE_REFERENCE_BEFORE_RESOURCE_WITH_EXPLICIT_UNRANKED_GAPS_TEST_ONLY');
  assert.equal(science(first).results.irrigation.candidate_work.length,1);
  assert.equal(science(first).results.irrigation.gross_depth_mm,null);
  const methods=rect('灌溉方式用水比较');
