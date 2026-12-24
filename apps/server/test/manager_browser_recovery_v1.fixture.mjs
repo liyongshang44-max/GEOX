@@ -949,6 +949,12 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
      await panel.getByLabel('品种名称',{exact:true}).fill('TEST_ONLY seed');
      await panel.getByLabel('每包实际数量',{exact:true}).fill('1000');
      await panel.getByLabel('每包数量单位',{exact:true}).selectOption('seed');
+     // A new declaration must carry its own source, not the previous inventory's provenance.
+     assert.equal(await panel.getByLabel('资源资料来源',{exact:true}).inputValue(),'');
+     assert.equal(await panel.getByLabel('资源资料日期',{exact:true}).inputValue(),'');
+     assert.equal(await panel.getByRole('button',{name:'确认保存资源',exact:true}).isEnabled(),false);
+     await panel.getByLabel('资源资料来源',{exact:true}).fill('TEST_ONLY independent seed count');
+     await panel.getByLabel('资源资料日期',{exact:true}).fill('2026-01-02');
      const seedReceipt=page.waitForResponse(r=>r.url()===url&&r.request().method()==='POST');
      await panel.getByRole('button',{name:'确认保存资源',exact:true}).click();
      const seedSaved=await seedReceipt;assert.equal(seedSaved.status(),200);
@@ -956,6 +962,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
      await panel.getByText('声明换算量：2000 seed',{exact:true}).waitFor();
      const seedRead=(await (await refresh(200)).json()).item;
      const seedRow=seedRead.current.intent.resources.find(r=>r.name==='TEST_ONLY browser seed lot');
+     assert.equal(seedRow.source_ref,'TEST_ONLY independent seed count');assert.equal(seedRow.source_date,'2026-01-02');
      assert.equal(seedRow.lot_ref,'TEST_ONLY-L01');assert.equal(seedRow.implementation.product_kind,'SEED');assert.deepEqual(seedRow.implementation.package_content,{quantity:1000,unit:'seed'});
      assert.equal(seedRead.implementation_inputs.resources.find(r=>r.resource_id===seedRow.resource_id).actual_available_quantity,null);
      assert.equal(writes,2);

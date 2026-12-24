@@ -138,6 +138,24 @@ test('atomic original cost line split: exact existing per-field authority, no pa
    assert.equal(source.allocation,'NOT_ESTABLISHED');
    revokeB=true;await req('GET',base('alloc-A')+'/shared-resources',undefined,403);revokeB=false;
    console.log('PASS_ONE_SHARED_RESOURCE_BROWSER_SINGLE_WRITE_TWO_PLAN_SCOPE_NO_ALLOCATION_TEST_ONLY');
+   // Second resource cannot silently inherit the previous declaration's source or shared scope.
+   await resources.getByRole('button',{name:'刷新资源档案'}).click();
+   await resources.getByRole('button',{name:'登记资源',exact:true}).click();
+   await resources.getByLabel('资源名称',{exact:true}).fill('TEST_ONLY new worker');
+   await expect(resources.getByLabel('资源资料来源',{exact:true})).toHaveValue('');
+   await expect(resources.getByLabel('资源资料日期',{exact:true})).toHaveValue('');
+   await expect(resources.getByRole('button',{name:'确认保存资源'})).toBeDisabled();
+   await resources.getByLabel('资源资料来源',{exact:true}).fill('TEST_ONLY independent declaration');
+   await resources.getByLabel('资源资料日期',{exact:true}).fill(day);
+   await resources.getByRole('button',{name:'确认保存资源'}).click();
+   await expect(resources.getByText('资源登记已保存并回读确认',{exact:true})).toBeVisible();
+   assert.equal(resourceWrites,2);
+   const second=(await req('GET',base('alloc-A')+'/shared-resources')).item;
+   assert.equal(second.current.intent.resources.length,2);
+   assert.deepEqual(second.current.intent.resources[0],shared.current.intent.resources[0]);
+   assert.equal(second.current.intent.resources[1].source_ref,'TEST_ONLY independent declaration');
+   assert.deepEqual(second.current.intent.resources[1].field_refs,['alloc-A']);
+   console.log('PASS_INDEPENDENT_RESOURCE_PROVENANCE_NO_INHERITANCE_TEST_ONLY');
   }finally{await browser.close();}
  }
 
