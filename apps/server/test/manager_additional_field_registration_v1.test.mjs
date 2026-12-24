@@ -262,6 +262,7 @@ test('TEST_ONLY manager can register exact additional slots, with no inherited w
   const saved=await posted;assert(saved.ok(),await saved.text());
   const savedPlan=(await saved.json()).item;assert.equal(savedPlan.payload.status,'DRAFT');
   assert.equal(savedPlan.payload.field_id,C);
+  if(!active)assert.equal(savedPlan.payload.name,datePeriod.start_date.slice(0,4)+'年 '+(plannedSoy?'大豆':'玉米')+'生产计划 · TEST_ONLY 自助登记 C');
   if(active){
    assert.equal(savedPlan.payload.crop_code,'SOYBEAN');
    assert.deepEqual(savedPlan.payload.execution_policy.auto_execute_allowed_task_types,[]);
@@ -704,7 +705,7 @@ test('TEST_ONLY manager can register exact additional slots, with no inherited w
    await expect(page.getByRole('region',{name:'确认本田种子用量',exact:true})).toHaveCount(0);
    await page.reload();
    await page.getByRole('region',{name:'田块目录'}).getByRole('button',{name:/TEST_ONLY 自助登记 C/}).click();
-   await expect(page.getByText('大豆生产计划',{exact:true}).first()).toBeVisible();
+   await expect(page.getByText(savedPlan.payload.name,{exact:true}).first()).toBeVisible();
    assert.equal((await readPlans(C)).programs[0].fact_id,savedPlan.fact_id);
    console.log('TEST_ONLY_ADDITIONAL_PLANNED_SOYBEAN_MANAGER_READBACK=PASS');
   }else{
@@ -720,7 +721,7 @@ test('TEST_ONLY manager can register exact additional slots, with no inherited w
   console.log('TEST_ONLY_ADDITIONAL_SOWING_CONFIRMATION_BROWSER_READBACK=PASS');
   await page.reload();
   await page.getByRole('region',{name:'田块目录'}).getByRole('button',{name:/TEST_ONLY 自助登记 C/}).click();
-  await expect(page.getByText('玉米生产计划',{exact:true}).first()).toBeVisible();
+  await expect(page.getByText(savedPlan.payload.name,{exact:true}).first()).toBeVisible();
   assert.equal((await readPlans(C)).programs[0].fact_id,savedPlan.fact_id);
   console.log('TEST_ONLY_ADDITIONAL_FIRST_SEASON_BROWSER_READBACK=PASS');
   console.log('TEST_ONLY_ADDITIONAL_INITIAL_BOUNDARY_BROWSER_READBACK=PASS');
