@@ -29,6 +29,19 @@ type Editable={variety_code?:string|null;goal_profile:Record<GoalKey,Priority>;t
 type Program={fact_id:string;occurred_at:string;source:string;payload:Editable&{program_id:string;field_id:string;season_id:string;crop_code:string;name?:string|null;status:string;crop_selection?:{review_id:string;review_basis_sha256:string;selected_crop_code:string;target_start_date:string;target_end_date:string;semantics:string;business_objective?:'IMPROVE_PROFIT'|'ACHIEVE_PRODUCTION_TARGET';selection_reason?:string};revision?:{previous_fact_id:string|null;edited_by:string;edited_at:string;reason?:string}|null}};
 type Season={season_id:string;crop:string;start_date:string|null;end_date:string|null;status:string};
 type Inputs={additional_sowing_available?:true;additional_first_season_available?:true;additional_next_season_available?:true;additional_field_plan_access?:"DRAFTS_ONLY"|"READ_ONLY";active_season_intake_available?:true;active_season_declarations?:Record<string,string>;active_season_sowing_dates?:Record<string,{earliest_date:string;latest_date:string}>;active_season_thermal_context?:Record<string,ManagerSeasonThermalContextV1>;field_id:string;seasons:Season[];programs:Program[];w3_reference_available?:true;farm_sowing_available?:true;farm_setup_available?:true};
+// A current active season may coexist with historical/future plans. Never guess
+// between several active seasons or plans, and never substitute a future plan
+// for an active season whose manager plan is still missing.
+export function uniqueCurrentManagerProgramV1(x:Pick<Inputs,"seasons"|"programs">):string|undefined{
+ const active=x.seasons.filter(s=>s.status==="ACTIVE");
+ if(active.length>1)return undefined;
+ if(active.length===1){
+  const programs=x.programs.filter(p=>p.payload.season_id===active[0].season_id);
+  return programs.length===1?programs[0].payload.program_id:undefined;
+ }
+ return x.programs.length===1?x.programs[0].payload.program_id:undefined;
+}
+
 type ReportRef={document_id:string;revision:number;candidate_sha256:string};
 type ReportEvidence=ReportRef&{original_sha256:string;boundary_sha256:string;uploaded_at:string;confirmed_at:string;authority_ceiling:"MANAGER_CONFIRMED_REPORT_ASSERTION_ONLY"};
 type SoilWork={fact_id:string;created_at:string;draft:{work_id:string;scope:{field_id:string};program_id:string;program_fact_id:string;basis_fact_id:string;season_id:string;kind:"SOIL_SURVEY";status:"DRAFT";reason:string;responsible_party:string|null;responsible_party_semantics:"DECLARED_NOT_ASSIGNED";declared_work_window?:{start_date:string;end_date:string};work_window_semantics?:"MANAGER_DECLARED_NOT_SCIENTIFIC_WINDOW";declared_resource_need?:string;resource_need_semantics?:"DECLARED_NOT_RESERVED_OR_CONFIRMED";expected_deliverable:"SOIL_TEST_REPORT";persisted:true;action_authority:false;test_only:true;production_eligible:false}};
@@ -2954,7 +2967,7 @@ function Workbench({transport,land,landChoices,entry,onLandRead,navigationGuard,
  navigationGuard.current=(discard)=>!navigationBlocked()&&(!(hasPanelDraft()||discard&&hasRetainableDraft())||window.confirm("切换田块或计划可能离开未保存的内容，是否继续？"));
  React.useLayoutEffect(()=>{onNavigationBusy(busy);return()=>onNavigationBusy(false);},[busy,onNavigationBusy]);
  const openedEntry=React.useRef<typeof entry|null>(null);
- React.useEffect(()=>{if(busy||unknown||!inputs||openedEntry.current===entry)return;const requested=entry.program??(entry.autoOpenUnique&&!current&&!planOpen&&["plan","science","execution","resources"].includes(entry.panel)&&inputs.programs.length===1?inputs.programs[0].payload.program_id:undefined);if(!requested)return;openedEntry.current=entry;if(!inputs.programs.some(p=>p.payload.program_id===requested)){setError("该计划已不在当前授权清单，请重新核对。");return;}void run(async()=>{await open(requested,entry.focus,entry.measureFact);if(alive.current)setPanel(entry.panel);});},[entry,inputs,busy,unknown]);
+ React.useEffect(()=>{if(busy||unknown||!inputs||openedEntry.current===entry)return;const requested=entry.program??(entry.autoOpenUnique&&!current&&!planOpen&&["plan","science","execution","resources"].includes(entry.panel)?uniqueCurrentManagerProgramV1(inputs):undefined);if(!requested)return;openedEntry.current=entry;if(!inputs.programs.some(p=>p.payload.program_id===requested)){setError("该计划已不在当前授权清单，请重新核对。");return;}void run(async()=>{await open(requested,entry.focus,entry.measureFact);if(alive.current)setPanel(entry.panel);});},[entry,inputs,busy,unknown]);
  const restoreDraft=()=>{const p=pendingRef.current;if(!p||recoveryState!=="unconfirmed")return;startExistingSeason();setNewSeason(true);setChosenCrop("CORN");setSeasonId(p.seasonId);setPeriodStart(p.start);setPeriodEnd(p.end);setForm(p.form);setRecoveryState("restored");setUnknown(false);};
  const activeDetail=reviewDetail?.id===viewReviewId?reviewDetail:null;
  const candidates=viewReview?.intent.crop_codes??[];

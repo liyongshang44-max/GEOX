@@ -177,6 +177,35 @@ test('atomic original cost line split: exact existing per-field authority, no pa
    assert.equal(resourceWrites,2);assert.equal(writeCount,1);
    page.off('request',observe);revokeB=false;
    console.log('PASS_LAST_FIELD_RESTORE_FRESH_DIRECTORY_REVOKE_ZERO_WRITES_TEST_ONLY');
+   // Two legitimate plans on the same field: use the single active season,
+   // but never select a future plan—or choose between ambiguous active seasons.
+   await db.exec("INSERT INTO field_season_index_v1 VALUES('t','alloc-A','sA-next','TEST_ONLY future','CORN',CURRENT_DATE+30,CURRENT_DATE+100,'PLANNED',2,2)");
+   const nextPlan=(await req('POST',base('alloc-A')+'/programs',{request_id:'plan-A-next',season_id:'sA-next',crop_code:'CORN',name:'TEST_ONLY future plan',goal_profile:{yield_priority:'high',quality_priority:'medium',residue_priority:'medium',water_saving_priority:'medium',cost_priority:'medium'},targets:{yield_kg_per_ha:null,seasonal_irrigation_mm:null},constraints:{forbid_pesticide_classes:[],forbid_fertilizer_types:[],max_irrigation_mm_per_day:null,manual_approval_required_for:[],allow_night_irrigation:false},budget:null})).item;
+   const catalog=(await req('GET',base('alloc-A')+'/programs')).item;
+   assert.equal(catalog.programs.length,2);assert.notEqual(nextPlan.payload.program_id,plans['alloc-A'].payload.program_id);
+   await page.reload();
+   await page.getByLabel('本次管理的田块',{exact:true}).selectOption('alloc-A');
+   const products=page.getByRole('navigation',{name:'GEOX 五产品导航'});
+   await products.getByRole('button',{name:/^FOP/}).click();
+   const plan=page.getByRole('region',{name:'当前生产计划',exact:true});
+   await expect(plan.getByText('TEST_ONLY alloc-A',{exact:true})).toBeVisible();
+   await expect(plan.getByText('TEST_ONLY future plan',{exact:true})).not.toBeVisible();
+   assert.equal(resourceWrites,2);assert.equal(writeCount,1);
+   await page.goto('about:blank');
+   // This is deliberately ambiguous isolated fixture metadata, not a
+   // permitted production season transition. A manager must choose explicitly.
+   await db.exec("UPDATE field_season_index_v1 SET status='ACTIVE' WHERE field_id='alloc-A' AND season_id='sA-next'");
+   await page.goto(address+'/manager/decisions');
+   await expect(page.getByLabel('本次管理的田块',{exact:true})).toHaveValue('alloc-A');
+   await products.getByRole('button',{name:/^FOP/}).click();
+   await expect(plan.getByText('尚未选择生产计划',{exact:true})).toBeVisible();
+   const choose=page.getByLabel('已有经营计划',{exact:true});
+   await expect(choose).toBeVisible();
+   await expect(choose).toHaveValue('');
+   assert.ok(await choose.locator('option').evaluateAll(options=>options.some(o=>o.textContent.includes('TEST_ONLY future plan'))));
+   await expect(plan.getByText('尚未选择生产计划',{exact:true})).toBeVisible();
+   assert.equal(resourceWrites,2);assert.equal(writeCount,1);
+   console.log('PASS_UNIQUE_ACTIVE_SEASON_PLAN_AUTO_OPEN_AMBIGUOUS_REQUIRES_EXPLICIT_CHOICE_TEST_ONLY');
   }finally{await browser.close();}
  }
 
