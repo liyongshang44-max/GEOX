@@ -7,7 +7,7 @@ import {createServer} from 'node:net';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
-import {S3Client,CreateBucketCommand,ListObjectsV2Command} from '@aws-sdk/client-s3';
+import {S3Client,CreateBucketCommand,ListBucketsCommand,ListObjectsV2Command} from '@aws-sdk/client-s3';
 import {S3CompatiblePrivateEvidenceObjectClientV1} from '../src/external_evidence/s3_compatible_private_evidence_object_client_v1.ts';
 
 const host='127.0.0.1',bucket='geox-cook-test-raw',region='us-east-1';
@@ -16,6 +16,24 @@ async function binaryDigest(bin){const h=createHash('sha256');for await(const ch
 async function port(){
  const s=createServer();await new Promise((ok,fail)=>{s.once('error',fail);s.listen(0,host,ok);});
  const p=s.address().port;await new Promise((ok,fail)=>s.close(e=>e?fail(e):ok()));return p;
+}
+// A ready HTTP handler is not yet proof that the authenticated S3 service
+// can serve commands. Retry only the observed startup-specific S3 response.
+// All credential, policy, unexpected transport and other S3 failures remain
+// fatal; do not repeat bucket creation, object operations or recovery.
+export async function waitDisposableMinioS3ReadyV1({running,health,probe,pause=()=>delay(150),attempts=100}){
+ assert(Number.isSafeInteger(attempts)&&attempts>=1&&attempts<=100);
+ for(let i=0;i<attempts;i++){
+  if(!running())break;
+  let ready=false;
+  try{ready=await health();}catch{/* HTTP startup only */}
+  if(ready){
+   try{await probe();if(running())return true;break;}
+   catch(e){if(e?.name!=='XMinioServerNotInitialized'||(e?.$metadata?.httpStatusCode!==undefined&&e.$metadata.httpStatusCode!==503))throw e;}
+  }
+  if(i+1<attempts)await pause();
+ }
+ return false;
 }
 // Native, disposable MinIO only. No preexisting endpoint, credentials,
 // bucket, data path or real provider requests can be supplied.
@@ -51,17 +69,18 @@ export async function openDisposableMinioV1(bin){
   proc=spawn(bin,['server','--address',host+':'+api,'--console-address',host+':'+consolePort,path],{env,stdio:['ignore','ignore','pipe']});
   const logs=[];proc.stderr.on('data',b=>{if(logs.length<20)logs.push(String(b));});
   exit=new Promise(ok=>{proc.once('exit',(code,signal)=>ok({code,signal}));proc.once('error',e=>ok({error:e.message}));});
-  for(let i=0;i<100;i++){
-   if(proc.exitCode!==null||proc.signalCode!==null)break;
-   try{
-    const r=await fetch(endpoint+'/minio/health/ready',{signal:AbortSignal.timeout(500)});
-    if(r.ok){
-     client=new S3CompatiblePrivateEvidenceObjectClientV1({endpoint,bucket,region,access_key_id:key,secret_access_key:secret,allow_insecure_http_for_test:true});
-     sdk=new S3Client({endpoint,region,forcePathStyle:true,credentials:{accessKeyId:key,secretAccessKey:secret},maxAttempts:1});
-     active=path;return;
-    }
-   }catch{/* startup only */}
-   await delay(150);
+  sdk=new S3Client({endpoint,region,forcePathStyle:true,credentials:{accessKeyId:key,secretAccessKey:secret},maxAttempts:1});
+  const ready=await waitDisposableMinioS3ReadyV1({
+   running:()=>proc.exitCode===null&&proc.signalCode===null,
+   health:async()=>(await fetch(endpoint+'/minio/health/ready',{signal:AbortSignal.timeout(500)})).ok,
+   probe:async()=>{
+    const result=await sdk.send(new ListBucketsCommand({}),{abortSignal:AbortSignal.timeout(1500)});
+    assert.equal(result.$metadata.httpStatusCode,200);
+   }
+  });
+  if(ready){
+   client=new S3CompatiblePrivateEvidenceObjectClientV1({endpoint,bucket,region,access_key_id:key,secret_access_key:secret,allow_insecure_http_for_test:true});
+   active=path;return;
   }
   throw Error('Disposable MinIO unavailable: '+logs.join('').slice(-500).replaceAll(key,'[redacted]').replaceAll(secret,'[redacted]'));
  };
