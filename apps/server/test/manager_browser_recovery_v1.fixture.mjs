@@ -1829,6 +1829,8 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
       await tab('科学');await page.getByRole('region',{name:'当前生产计划',exact:true}).getByText(blankDraftName,{exact:true}).waitFor();
       await tab('工作');await page.getByRole('region',{name:'当前生产计划',exact:true}).getByText(blankDraftName,{exact:true}).waitFor();
       await tab('计划',false);await checkNote();
+      assert.equal(await page.getByRole('button',{name:'编辑生产目标',exact:true}).count(),0);
+      assert.equal(await page.getByRole('button',{name:'重新核对计划权限',exact:true}).isVisible(),true);
       // Open another existing same-field season, then return. No note inheritance.
       await page.getByLabel('已有经营计划',{exact:true}).selectOption(program.payload.program_id);
       await page.getByRole('region',{name:'耕种前准备计划',exact:true}).getByText('已读取当前计划及已授权来源',{exact:true}).waitFor();
@@ -1851,6 +1853,13 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
       assert.deepEqual(unchanged.payload.targets,blankDraft.payload.targets);
       console.log('PASS PRODUCT_READ_ONLY_MANAGER_WORKFLOW_REOPEN_CROSS_SEASON_NO_WRITE');
      }finally{page.off('request',watch);restore();}
+     // Restoring the grant does not change the loaded catalog. Refresh the exact
+     // authorized catalog before showing editing controls; never infer write rights from a saved draft.
+     const refreshed=await receive('GET',root+'/programs',()=>page.getByRole('button',{name:'重新核对计划权限',exact:true}).click());
+     assert.equal(refreshed.program_write_available,true);
+     const sameDraft=refreshed.programs.find(p=>p.payload.program_id===blankDraft.payload.program_id);
+     assert.equal(sameDraft.fact_id,blankDraft.fact_id);
+     await page.getByRole('button',{name:'编辑生产目标',exact:true}).waitFor();
     }
     await tab('计划');
     await (await optionalPlanInput(page,'计划收获商品',{exact:true})).selectOption('SILAGE_MAIZE');

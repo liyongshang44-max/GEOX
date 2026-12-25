@@ -783,6 +783,27 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
    await expect(page.locator('.r2DecisionFlow')).toHaveAttribute('data-view','plan');
    assert.equal(businessWrites.length,before);
    console.log('PASS_ADR_COLLAPSED_SEASON_ARCHIVE_REFRESH_AND_OPEN_ORIGINAL_PLAN_NO_WRITE_TEST_ONLY');
+   if(!openedConfig&&!process.env.GEOX_TEST_OIDC_URL){
+    // Change only the isolated Owner policy, not product data. Reopen read-only,
+    // then explicitly refresh the restored grant on the same original plan.
+    const grants=[...policy.field_grants];
+    policy.field_grants=grants.filter(g=>g!=='WRITE_FIELD_PROGRAM'&&g!=='CAPTURE_DECISION_BASIS');policy.revision++;
+    try{
+     await page.reload();await open('TEST_ONLY 田块 A');await planTab();
+     await page.getByLabel('已有经营计划',{exact:true}).selectOption(plan.payload.program_id);
+     await expect(action('重新核对计划权限')).toBeVisible();
+     await expect(action('编辑生产目标')).toHaveCount(0);
+     assert.equal(businessWrites.length,before);
+    }finally{policy.field_grants=grants;policy.revision++;}
+    const policyRead=apiResponse('GET','/'+A+'/programs');await action('重新核对计划权限').click();
+    const refreshed=(await (await policyRead).json()).item;
+    assert.equal(refreshed.program_write_available,true);
+    assert.equal(refreshed.basis_capture_available,true);
+    assert.equal(refreshed.programs.find(p=>p.payload.program_id===plan.payload.program_id).fact_id,plan.fact_id);
+    await expect(action('编辑生产目标')).toBeVisible();
+    assert.equal(businessWrites.length,before);
+    console.log('PASS_MANAGER_READ_ONLY_GRANT_RESTORE_EXPLICIT_CATALOG_REFRESH_SAME_PLAN_NO_WRITE_TEST_ONLY');
+   }
    if(localDeviceScenario){
     // Connect one exact isolated canonical sensor only after starting without a device.
     // No manager or production identity is used to synthesize live data.
