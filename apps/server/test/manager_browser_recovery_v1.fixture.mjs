@@ -1235,8 +1235,10 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     await page.getByRole('region',{name:'连接与数据来源'}).getByRole('button',{name:'打开所选田块的资料来源',exact:true}).click();
     const seasonArchive=page.getByRole('region',{name:'作物季档案与历史生产资料'});
     await seasonArchive.getByRole('button',{name:'重新读取作物季档案',exact:true}).click();
+    await seasonArchive.getByText('查看已登记作物季与历史计划',{exact:true}).click();
     await seasonArchive.getByRole('region',{name:'已保存季节生产目标'}).filter({hasText:'TEST_ONLY-CORN-VAR-01'}).getByText(/计划面积 100 ha · 目标单产 10 t\/ha/).waitFor();
-    await seasonArchive.getByText(/在本页上方按合法作物季录入实际生产记录/).waitFor();
+    await seasonArchive.getByText(/历史实收可在下方按原作物季补录/).waitFor();
+    await seasonArchive.getByText('查看已登记作物季与历史计划',{exact:true}).click();
     await tab('总览');
     assert.equal(overviewWrites,0);
     console.log('PASS PRODUCT_FARM_SOURCE_AND_REGISTERED_SEASON_READ_NO_WRITE_TEST_ONLY');page.off('request',overviewWatch);
@@ -1866,8 +1868,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     await page.getByText('当前无已登记作物季。', {exact:false}).waitFor();
     await page.getByRole('button',{name:'查看生产资料',exact:true}).click();
     if(joint.climate){
-     await page.getByText('已有十年站点参考；种植窗口待评价',{exact:true}).waitFor();
-     await page.getByText('查看已掌握的资料',{exact:true}).click();
+     // The retained station history is now shown directly in ADR, not hidden behind an engineering directory.
      await page.getByRole('region',{name:'历史站点气候参考'}).waitFor();
      assert.equal(await page.getByRole('region',{name:'历史站点气候参考'}).locator('details').count(),3);
      console.log('PASS R2_RETAINED_PUBLIC_KNMI_BROWSER_BEFORE_REVIEW_TEST_ONLY');
@@ -1891,17 +1892,17 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
      };
      await page.route(retainedUrl,shorten);
      const renewed=page.waitForResponse(r=>r.url()===retainedUrl&&retainedReads===2&&r.status()===200,{timeout:15000});
-     await page.getByRole('button',{name:'更新土地资料',exact:true}).click();
+     await page.getByRole('button',{name:'更新现有资料',exact:true}).click();
      await renewed;
-     await page.getByText('已有十年站点参考；种植窗口待评价',{exact:true}).waitFor();
+     await page.getByRole('region',{name:'历史站点气候参考'}).waitFor();
      assert.equal(await page.getByRole('region',{name:'历史站点气候参考'}).locator('details').count(),3);
      const denied=await page.waitForResponse(r=>r.url()===retainedUrl&&r.status()===403,{timeout:15000});
      assert.equal(denied.status(),403);
-     await page.getByText('已有十年站点参考；种植窗口待评价',{exact:true}).waitFor({state:'detached'});
+     await page.getByRole('region',{name:'历史站点气候参考'}).waitFor({state:'detached'});
      assert.equal(retainedReads,3);
      await page.unroute(retainedUrl,shorten);
-     await page.getByRole('button',{name:'更新土地资料',exact:true}).click();
-     await page.getByText('已有十年站点参考；种植窗口待评价',{exact:true}).waitFor();
+     await page.getByRole('button',{name:'更新现有资料',exact:true}).click();
+     await page.getByRole('region',{name:'历史站点气候参考'}).waitFor();
      console.log('PASS R2_RETAINED_CONTEXT_RENEWAL_AND_DENIAL_BROWSER_TEST_ONLY');
     }
     assert.equal(await page.getByLabel('目标产量 t/ha',{exact:true}).count(),0);

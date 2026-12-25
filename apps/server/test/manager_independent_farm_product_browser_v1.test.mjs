@@ -770,6 +770,19 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
     if(surface==='resources')await expect(rect('人员设备库存供水档案')).toBeVisible();
    }
    assert.equal(businessWrites.length,before);
+   // ADR keeps the original season/history reachable without a second default archive card.
+   await page.getByRole('navigation',{name:'计划工作台分区'}).getByRole('button',{name:'生产资料',exact:true}).click();
+   const seasonArchive=rect('作物季档案与历史生产资料'),archiveToggle=seasonArchive.getByText('查看已登记作物季与历史计划',{exact:true});
+   await expect(seasonArchive.getByRole('region',{name:'已保存季节生产目标'})).toHaveCount(0);
+   const archiveReload=apiResponse('GET','/'+A+'/programs');
+   await seasonArchive.getByRole('button',{name:'重新读取作物季档案',exact:true}).click();await archiveReload;
+   await archiveToggle.click();
+   const originalArchive=seasonArchive.getByRole('region',{name:'已保存季节生产目标'}).filter({hasText:label});
+   await expect(originalArchive).toBeVisible();
+   await originalArchive.getByRole('button',{name:'打开已保存计划',exact:true}).click();
+   await expect(page.locator('.r2DecisionFlow')).toHaveAttribute('data-view','plan');
+   assert.equal(businessWrites.length,before);
+   console.log('PASS_ADR_COLLAPSED_SEASON_ARCHIVE_REFRESH_AND_OPEN_ORIGINAL_PLAN_NO_WRITE_TEST_ONLY');
    if(localDeviceScenario){
     // Connect one exact isolated canonical sensor only after starting without a device.
     // No manager or production identity is used to synthesize live data.
