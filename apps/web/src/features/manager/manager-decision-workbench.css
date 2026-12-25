@@ -264,3 +264,5 @@
  .r2CustomerApp .r2Breadcrumb{max-width:1720px;width:calc(100% - 48px)}
 }
 @media(max-width:900px){.r2CustomerApp .gxFieldRail>.gxFieldMenuToggle{justify-content:space-between!important;text-align:left;gap:12px}}
+
+.gxPlanSeasonChoice{margin-top:8px;padding:10px 12px;background:#fff9e9;border:1px solid #e8d9ac;border-radius:10px;color:#58471f;font-size:13px}.gxPlanSeasonChoice p{margin:0 0 6px}.gxPlanSeasonChoice article{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:5px}.gxPlanSeasonChoice article button{font-size:12px}

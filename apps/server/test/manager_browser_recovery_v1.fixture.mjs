@@ -913,8 +913,10 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
    const authorizedCatalog=await page.evaluate(p=>fetch(p).then(r=>r.json()).then(x=>x.item),root+'/programs');
    const selectedBeforeScience=await page.getByLabel('已有经营计划',{exact:true}).inputValue();
    await fieldNav.getByRole('button',{name:'科学评估',exact:true}).click();
-   if(selectedBeforeScience||authorizedCatalog.programs.length===1){
-    const expectedId=selectedBeforeScience||authorizedCatalog.programs[0].payload.program_id;
+   const activeCatalogSeasons=authorizedCatalog.seasons.filter(s=>s.status==='ACTIVE');
+   const eligiblePlans=activeCatalogSeasons.length===1?authorizedCatalog.programs.filter(p=>p.payload.season_id===activeCatalogSeasons[0].season_id):activeCatalogSeasons.length===0?authorizedCatalog.programs:[];
+   if(selectedBeforeScience||eligiblePlans.length===1){
+    const expectedId=selectedBeforeScience||eligiblePlans[0].payload.program_id;
     assert.ok(authorizedCatalog.programs.some(p=>p.payload.program_id===expectedId));
     await page.waitForFunction(id=>document.querySelector('select[aria-label="已有经营计划"]')?.value===id,expectedId);
     await page.getByRole('region',{name:'当前计划决策依据',exact:true}).waitFor();
@@ -1044,12 +1046,12 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
    const workCatalog=await page.evaluate(p=>fetch(p).then(r=>r.json()).then(x=>x.item),root+'/programs');
    const selectedBeforeWork=await page.getByLabel('已有经营计划',{exact:true}).inputValue();
    await fieldNav.getByRole('button',{name:'工作安排',exact:true}).click();
-   if(selectedBeforeWork||workCatalog.programs.length===1){
-    const expectedId=selectedBeforeWork||workCatalog.programs[0].payload.program_id;
+   if(selectedBeforeWork){
+    const expectedId=selectedBeforeWork;
     assert.ok(workCatalog.programs.some(p=>p.payload.program_id===expectedId));
     await page.waitForFunction(id=>document.querySelector('select[aria-label="已有经营计划"]')?.value===id,expectedId);
     await page.getByRole('heading',{name:'生产准备工作与修订反馈',exact:true}).waitFor();
-   }else await page.getByText(/尚未选择已保存的生产计划，不能查询/).waitFor();
+   }else{await page.getByText(/尚未选择已保存的生产计划，不能查询/).waitFor();assert.equal(await page.getByLabel('已有经营计划',{exact:true}).inputValue(),'');}
    await fieldNav.getByRole('button',{name:'总览',exact:true}).click();
    console.log('PASS PRODUCT_L1_L2_NAVIGATION_BEFORE_PROGRAM_TEST_ONLY');
    if(joint.r2.s2){

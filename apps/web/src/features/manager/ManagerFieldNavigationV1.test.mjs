@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import React from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
-import {ManagerFieldNavigation,ManagerProductNavigation,managerProducts} from './ManagerFieldNavigationV1.tsx';
+import {ManagerFieldNavigation,ManagerProductNavigation,managerProducts,uniqueCurrentManagerProgramV1,autoOpenManagerProgramV1} from './ManagerFieldNavigationV1.tsx';
 
 const panels=managerProducts.flatMap(p=>p.pages.map(([key])=>key));
 const render=(panel,disabled=false)=>renderToStaticMarkup(React.createElement(ManagerFieldNavigation,{panel,disabled,onOpen:()=>{throw Error('render must never navigate')}}));
@@ -44,4 +44,23 @@ test('farm start still exposes the five products, without field subpages',()=>{
  const html=renderToStaticMarkup(React.createElement(ManagerProductNavigation,{disabled:false,onOpen:()=>{}}));
  assert.equal((html.match(/<button\b/g)||[]).length,5);
  assert(!html.includes('gxFieldSubpages'));
+});
+
+test('farm and field plan-bearing pages use one current-season selection with no future substitution',()=>{
+ const s=(season_id,status)=>({season_id,status}),p=(program_id,season_id)=>({payload:{program_id,season_id}});
+ const cases=[
+  [{seasons:[s('A','ACTIVE'),s('B','PLANNED')],programs:[p('future','B')]},undefined],
+  [{seasons:[s('A','ACTIVE'),s('B','PLANNED')],programs:[p('future','B'),p('active','A')]},'active'],
+  [{seasons:[s('A','ACTIVE'),s('B','ACTIVE')],programs:[p('active','A')]},undefined],
+  [{seasons:[s('A','ACTIVE')],programs:[p('one','A'),p('two','A')]},undefined],
+  [{seasons:[s('A','ACTIVE')],programs:[p('active','A')]},'active'],
+  [{seasons:[s('B','PLANNED')],programs:[p('future','B')]},'future'],
+  [{seasons:[s('A','PLANNED'),s('B','PLANNED')],programs:[p('p1','A'),p('p2','B')]},undefined],
+  [{seasons:[],programs:[]},undefined],
+ ];
+ for(const [catalog,expected] of cases){
+  assert.equal(uniqueCurrentManagerProgramV1(catalog),expected);
+  for(const panel of ['planHome','plan','science','data','resources','devices','execution','operating'])assert.equal(autoOpenManagerProgramV1(catalog,panel),expected,panel);
+  for(const panel of ['overview','monitor','land','compare','work'])assert.equal(autoOpenManagerProgramV1(catalog,panel),undefined,panel);
+ }
 });

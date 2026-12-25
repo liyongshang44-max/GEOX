@@ -1,6 +1,22 @@
 import React from "react";
 
 export type FieldPanel="overview"|"monitor"|"land"|"planHome"|"plan"|"data"|"resources"|"devices"|"science"|"work"|"compare"|"execution"|"operating";
+type AuthorizedPlanCatalog={seasons:readonly {season_id:string;status:string}[];programs:readonly {payload:{season_id:string;program_id:string}}[]};
+// The same rule serves farm entry and field navigation. Multiple current seasons
+// or plans are intentional choices; a future plan must not replace an active season.
+export function uniqueCurrentManagerProgramV1(x:AuthorizedPlanCatalog):string|undefined{
+ const active=x.seasons.filter(s=>s.status==="ACTIVE");
+ if(active.length>1)return undefined;
+ if(active.length===1){
+  const programs=x.programs.filter(p=>p.payload.season_id===active[0].season_id);
+  return programs.length===1?programs[0].payload.program_id:undefined;
+ }
+ return x.programs.length===1?x.programs[0].payload.program_id:undefined;
+}
+// Work remains an independent daily-work entry, as do monitoring, archive and comparison.
+export function autoOpenManagerProgramV1(x:AuthorizedPlanCatalog,panel:FieldPanel):string|undefined{
+ return (["planHome","plan","science","data","execution","resources","devices","operating"] as FieldPanel[]).includes(panel)?uniqueCurrentManagerProgramV1(x):undefined;
+}
 const productDefinitions:readonly {name:string;subtitle:string;entry:FieldPanel;pages:readonly (readonly [FieldPanel,string])[]}[]=[
  {name:"MCFT",subtitle:"环境与田块监测",entry:"monitor",pages:[["monitor","田块监测"],["land","田块档案"]]},
  {name:"B-Line",subtitle:"权限与作业证据",entry:"execution",pages:[["execution","作业证据"]]},

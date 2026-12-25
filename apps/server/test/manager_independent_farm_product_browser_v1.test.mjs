@@ -32,6 +32,8 @@ import {openDisposableRecoveryV1} from './manager_disposable_postgres_recovery_f
 import {verifyOriginalPlanAnnualJourney,seasonExecutionFixtureSchema} from './manager_original_plan_annual_journey_fixture.mjs';
 const acceptance=process.env.GEOX_TEST_FARM_ACCEPTANCE;
 const lowBurden=process.env.GEOX_TEST_FARM_LOW_BURDEN_UI==='1';
+const crossSeason=process.env.GEOX_TEST_FARM_CROSS_SEASON==='1';
+if(crossSeason&&(acceptance!=='no-device'||!lowBurden||process.env.GEOX_TEST_OIDC_URL||process.env.GEOX_TEST_OPENED_CUSTOMER_CONFIG||process.env.GEOX_TEST_FARM_RECOVERY_PG_BIN))throw Error('Cross-season test requires the isolated no-device fixture');
 const localDeviceScenario=process.env.GEOX_TEST_FARM_LOCAL_DEVICE==='1';
 if(localDeviceScenario&&(!lowBurden||acceptance!=='no-device'||process.env.GEOX_TEST_OPENED_CUSTOMER_CONFIG||process.env.GEOX_TEST_OIDC_URL))throw Error('Requires isolated no-device-start fixture');
 if(lowBurden&&!['no-device','midseason-intake'].includes(acceptance))throw Error('Low-burden fixture needs one independent new or active-season test');
@@ -726,10 +728,10 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
    await page.getByLabel('实际作物季').selectOption(existingSeason);
    await expect(page.getByLabel('计划开始日期')).toHaveCount(0);
   }else{
-   await page.getByLabel('计划开始日期').fill(day(-1));
-   await page.getByLabel('计划结束日期').fill(day(100));
+   await page.getByLabel('计划开始日期').fill(day(crossSeason?90:-1));
+   await page.getByLabel('计划结束日期').fill(day(crossSeason?190:100));
   }
-  const label=lowBurden?(intake?day(-65).slice(0,4)+'年 大豆在产计划 · TEST_ONLY 田块 A':day(-1).slice(0,4)+'年 玉米生产计划 · TEST_ONLY 田块 A'):midseason?'TEST_ONLY 季中接手':'TEST_ONLY 无设备管理';
+  const label=lowBurden?(intake?day(-65).slice(0,4)+'年 大豆在产计划 · TEST_ONLY 田块 A':day(crossSeason?90:-1).slice(0,4)+'年 玉米生产计划 · TEST_ONLY 田块 A'):midseason?'TEST_ONLY 季中接手':'TEST_ONLY 无设备管理';
   if(lowBurden){
    await expect(page.getByLabel('计划名称')).toHaveValue(label);
    await expect(page.getByLabel('计划种植面积 ha')).not.toBeVisible();
@@ -757,6 +759,63 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
   const saved=apiResponse('POST','/'+A+'/programs');
   await action('保存种植方案').click();
   const plan=(await (await saved).json()).item;
+  if(crossSeason){
+   await expect(action('返回农场')).toBeEnabled();
+   const currentId='test-only-registered-active-A',secondId='test-only-registered-active-C';
+   const addActive=id=>query(`INSERT INTO public.field_season_index_v1 VALUES($1,$2,$3,'TEST_ONLY in progress','CORN',$4,$5,'ACTIVE',1,1)`,[profile.scope.tenant_id,A,id,day(-30),day(45)]);
+   const factCount=async()=> (await query('SELECT count(*)::int n FROM public.facts')).rows[0].n;
+   const seasonCount=async()=> (await query('SELECT count(*)::int n FROM public.field_season_index_v1')).rows[0].n;
+   const fieldNav=()=>page.getByRole('navigation',{name:'田块工作区导航',exact:true}),shared=rect('当前生产计划'),picker=page.getByLabel('已有经营计划',{exact:true});
+   const fresh=async()=>{await page.reload();await expect(page.getByRole('heading',{name:'农场工作区'})).toBeVisible();};
+   const farmProduct=async name=>{await fresh();const fieldChoice=page.getByLabel('本次管理的田块',{exact:true});if(await fieldChoice.count())await fieldChoice.selectOption(A);await page.getByRole('navigation',{name:'GEOX 五产品导航',exact:true}).getByRole('button',{name:new RegExp('^'+name)}).click();await expect(picker).toBeVisible();};
+   const fieldPage=async name=>{await fresh();await open('TEST_ONLY 田块 A');await expect(picker).toBeVisible();await fieldNav().getByRole('button',{name,exact:true}).click();};
+   const missing=async()=>{await expect(shared.getByRole('region',{name:'选择在产作物季'})).toContainText(/尚无生产计划|多个登记在产季/);await expect(picker).toHaveValue('');};
+   const stable=async(id,count,writes)=>{await expect(picker).toHaveValue(id);assert.equal(await factCount(),count);assert.equal(businessWrites.length,writes);};
+   // State 1: one planned future program, no current season. Both entrances may reuse it.
+   const initialFacts=await factCount(),initialWrites=businessWrites.length;
+   await farmProduct('FOP');await stable(plan.payload.program_id,initialFacts,initialWrites);
+   await fieldPage('科学评估');await stable(plan.payload.program_id,initialFacts,initialWrites);
+   await addActive(currentId);const before=await factCount(),writes=businessWrites.length;
+   // State 2: actual active A has no plan, future B alone must never be substituted.
+   for(const name of ['FOP','ADR','Asset Line','B-Line']){await farmProduct(name);await missing();await stable('',before,writes);}
+   for(const name of ['方案概览','生产季计划','科学评估','生产资料','季内经营','资源约束','设备与供水','作业证据','工作安排']){await fieldPage(name);await missing();await stable('',before,writes);}
+   await expect(rect('田块独立日常工作')).toBeVisible();
+   console.log('PASS_CROSS_SEASON_ACTIVE_WITH_NO_PLAN_NEVER_OPENS_SOLE_FUTURE_ON_EITHER_ENTRY_ZERO_WRITES');
+   // Existing season has an explicit direct entry, no extra season or duplicate plan.
+   await farmProduct('FOP');await missing();await shared.getByRole('button',{name:'为该在产季制定计划',exact:true}).click();
+   await expect(page.getByLabel('实际作物季',{exact:true})).toHaveValue(currentId);
+   assert.equal(businessWrites.length,writes);assert.equal(await factCount(),before);
+   await page.getByLabel('计划名称',{exact:true}).fill('TEST_ONLY 实际在产原计划');
+   const activeSaved=apiResponse('POST','/'+A+'/programs');await action('保存种植方案').click();const active=(await (await activeSaved).json()).item;
+   assert.equal(active.payload.season_id,currentId);assert.notEqual(active.payload.program_id,plan.payload.program_id);assert.equal(await seasonCount(),2);
+   await expect(action('返回农场')).toBeEnabled();
+   const bothFacts=await factCount(),bothWrites=businessWrites.length;
+   // State 3: one active and one future plan. Home and field automatically agree on A.
+   for(const name of ['FOP','ADR','Asset Line','B-Line']){await farmProduct(name);await stable(active.payload.program_id,bothFacts,bothWrites);}
+   for(const name of ['方案概览','生产季计划','科学评估','生产资料','季内经营','资源约束','设备与供水','作业证据']){await fieldPage(name);await stable(active.payload.program_id,bothFacts,bothWrites);}
+   await fieldPage('工作安排');await stable('',bothFacts,bothWrites);await expect(rect('田块独立日常工作')).toBeVisible();
+   // A cancelled explicit season switch leaves the original editable draft untouched.
+   await fieldPage('生产季计划');await expect(picker).toHaveValue(active.payload.program_id);
+   await action('编辑生产目标').click();await (await optionalPlanInput(page,'目标产量 t/ha')).fill('8');
+   let cancelled=false;page.removeAllListeners('dialog');page.once('dialog',async d=>{cancelled=d.message().includes('切换计划');await d.dismiss();});
+   await picker.selectOption(plan.payload.program_id);await expect(picker).toHaveValue(active.payload.program_id);await expect(page.getByLabel('目标产量 t/ha')).toHaveValue('8');assert(cancelled);
+   await stable(active.payload.program_id,bothFacts,bothWrites);page.on('dialog',d=>d.accept());
+   console.log('PASS_CROSS_SEASON_CANCEL_EXPLICIT_SWITCH_PRESERVES_DIRTY_ORIGINAL_NO_WRITES');
+   // Authorised explicit future selection remains selected across product navigation.
+   await fieldPage('科学评估');await picker.selectOption(plan.payload.program_id);await expect(picker).toHaveValue(plan.payload.program_id);
+   for(const panel of ['季内经营','科学评估','工作安排','资源约束']){await fieldNav().getByRole('button',{name:panel,exact:true}).click();await stable(plan.payload.program_id,bothFacts,bothWrites);}
+   console.log('PASS_CROSS_SEASON_CURRENT_PLAN_PREFERRED_AND_EXPLICIT_FUTURE_SELECTION_PRESERVED_ZERO_WRITES');
+   await addActive(secondId);const multiFacts=await factCount(),multiWrites=businessWrites.length;
+   // State 4: two active seasons, do not guess even though only one active has a plan.
+   for(const name of ['FOP','ADR']){await farmProduct(name);await missing();await stable('',multiFacts,multiWrites);}
+   for(const name of ['方案概览','科学评估','季内经营','工作安排']){await fieldPage(name);await missing();await stable('',multiFacts,multiWrites);}
+   await picker.selectOption(active.payload.program_id);await expect(picker).toHaveValue(active.payload.program_id);
+   await fieldNav().getByRole('button',{name:'科学评估',exact:true}).click();await stable(active.payload.program_id,multiFacts,multiWrites);
+   assert.equal(await seasonCount(),3);const catalog=await page.evaluate(async field=>(await fetch('/api/v1/manager/fields/'+field+'/programs').then(r=>r.json())).item,A);
+   assert.equal(catalog.programs.length,2);assert(catalog.programs.some(x=>x.fact_id===plan.fact_id&&x.payload.season_id===plan.payload.season_id));assert(catalog.programs.some(x=>x.fact_id===active.fact_id&&x.payload.season_id===currentId));
+   console.log('PASS_CROSS_SEASON_MULTIPLE_ACTIVE_REQUIRE_EXPLICIT_SELECTION_NO_WRONG_SEASON_OR_DUPLICATE_WRITES');
+   await screen('cross-season-explicit-context.png');return;
+  }
   if(lowBurden){
    assert.equal(plan.payload.name,label);assert.equal(plan.payload.targets.yield_kg_per_ha,null);assert.equal(plan.payload.targets.planned_area_ha??null,null);
    assert.equal(plan.payload.variety_code??null,null);
