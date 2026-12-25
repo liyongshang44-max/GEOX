@@ -82,12 +82,12 @@ try{
  await farm.getByRole('button',{name:'仅显示农场边界',exact:true}).click();
   // Field archive also defaults to the same saved authorized geometry.
  await open.click();await ready();await farm.getByRole('button',{name:'打开Map fixture A的田块总览',exact:true}).click();
- await page.getByRole('navigation',{name:'计划工作台分区'}).getByRole('button',{name:'田块档案',exact:true}).click();
+ await page.getByRole('navigation',{name:'田块工作区导航'}).getByRole('button',{name:'田块档案',exact:true}).click();
  const archive=page.getByRole('region',{name:'已登记边界预览',exact:true});
  await archive.locator('.managedFieldBasemapV1[data-basemap-status=ready]').waitFor();await checkFit([a.geometry]);
  const only=archive.getByRole('button',{name:'仅显示田块边界',exact:true});await only.click();
  await archive.getByText('原生边界轮廓（非地图底图或精确测绘）',{exact:true}).waitFor();assert.equal(await archive.locator('.managedFieldBasemapV1').count(),0);
- const fieldNav=page.getByRole('navigation',{name:'计划工作台分区'});await fieldNav.getByRole('button',{name:'总览',exact:true}).click();await fieldNav.getByRole('button',{name:'田块档案',exact:true}).click();
+ const fieldNav=page.getByRole('navigation',{name:'田块工作区导航'});await fieldNav.getByRole('button',{name:'总览',exact:true}).click();await fieldNav.getByRole('button',{name:'田块档案',exact:true}).click();
  await archive.getByText('原生边界轮廓（非地图底图或精确测绘）',{exact:true}).waitFor();assert.equal(await archive.locator('.managedFieldBasemapV1').count(),0);
  await page.getByRole('button',{name:'返回农场',exact:true}).click();
  await ready();await checkFit([a.geometry]);

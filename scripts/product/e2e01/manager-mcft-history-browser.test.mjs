@@ -37,7 +37,7 @@ let browser;try{
  const page=await browser.newPage({viewport:{width:1440,height:1000}});page.setDefaultTimeout(15000);
  await page.route('**/*',r=>{const u=new URL(r.request().url());if(u.origin===origin)return r.continue();if(u.hostname!=='tile.openstreetmap.org')providerRequests++;return r.abort();});
  await page.goto(origin+'/manager/decisions');
- await page.getByRole('button',{name:'查看MCFT fixture的原监测与工作安排',exact:true}).click();
+ await page.getByRole('button',{name:'查看MCFT fixture的田块监测',exact:true}).click();
  const panel=page.getByTestId('customer-mcft-history');
  await expect(panel).toBeVisible();assert.equal(reads,0);
  await panel.getByRole('button',{name:'读取或重新核对历史监测与预测'}).click();

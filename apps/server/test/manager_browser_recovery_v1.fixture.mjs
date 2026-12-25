@@ -155,8 +155,8 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
    const decisions=origin+'/manager/decisions';
    const observations=[];
    page.on('response',r=>{if(r.url()===origin+'/api/v1/manager/fields'||r.url()===origin+root+'/programs')observations.push({path:new URL(r.url()).pathname,status:r.status()});});
-   const enterField=async()=>{await page.getByRole('navigation',{name:'农场导航'}).getByRole('button',{name:'田块',exact:true}).click();await page.getByRole('button',{name:'打开所选田块',exact:true}).waitFor();await page.getByLabel('已授权土地',{exact:true}).selectOption(field);await page.getByRole('button',{name:'打开所选田块',exact:true}).click();await page.getByRole('navigation',{name:'计划工作台分区'}).waitFor();};
-   const farmGo=async(name)=>{const back=page.getByRole('button',{name:'返回农场',exact:true});if(await back.isVisible())await back.click();await page.getByRole('navigation',{name:'农场导航'}).getByRole('button',{name,exact:true}).click();assert.equal(await page.getByRole('navigation',{name:'计划工作台分区'}).isVisible(),false);};
+   const enterField=async()=>{await page.getByRole('navigation',{name:'农场导航'}).getByRole('button',{name:'田块',exact:true}).click();await page.getByRole('button',{name:'打开所选田块',exact:true}).waitFor();await page.getByLabel('已授权土地',{exact:true}).selectOption(field);await page.getByRole('button',{name:'打开所选田块',exact:true}).click();await page.getByRole('navigation',{name:'田块工作区导航'}).waitFor();};
+   const farmGo=async(name)=>{const back=page.getByRole('button',{name:'返回农场',exact:true});if(await back.isVisible())await back.click();await page.getByRole('navigation',{name:'农场导航'}).getByRole('button',{name,exact:true}).click();assert.equal(await page.getByRole('navigation',{name:'田块工作区导航'}).isVisible(),false);};
    const begin=async()=>{
     await page.goto(origin+'/manager');
     if(joint.realGateway)await joint.realGateway.login(page);else await page.getByRole('link',{name:'经理登录'}).click();
@@ -169,7 +169,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     }
     await page.goto(decisions);
     await enterField();
-    await page.getByRole('navigation',{name:'计划工作台分区'}).getByRole('button',{name:'生产季计划',exact:true}).click();
+    await page.getByRole('navigation',{name:'田块工作区导航'}).getByRole('button',{name:'生产季计划',exact:true}).click();
     try{await page.getByLabel('已有经营计划',{exact:true}).waitFor();}
     catch(e){console.log('R2_BROWSER_INPUT_READ_DIAGNOSTIC',JSON.stringify({responses:observations,alerts:await page.getByRole('alert').allTextContents()}));throw e;}
     assert.ok(observations.some(x=>x.path===root+'/programs'&&x.status===200),'R2_PROGRAM_INPUT_HTTP_NOT_OBSERVED');
@@ -178,7 +178,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     const pending=page.waitForResponse(r=>r.url()===origin+path&&r.request().method()===method);
     await click();const response=await pending;assert.equal(response.status(),200,await response.text());return (await response.json()).item;
    };
-   const tab=async(name,edit=true)=>{const labels={"计划":"生产季计划","科学":"科学评估","工作":"工作安排","资料":"生产资料","资源":"资源约束"};const b=page.getByRole("navigation",{name:"计划工作台分区"}).getByRole("button",{name:labels[name]??name,exact:true});await b.waitFor();if(await b.getAttribute("aria-pressed")!=="true")await b.click();if(name==="计划"&&edit&&!await page.getByLabel("目标产量 t/ha",{exact:true}).isVisible())await page.getByRole("button",{name:"编辑生产目标",exact:true}).click();};
+   const tab=async(name,edit=true)=>{const menu=page.getByRole('button',{name:'工作区菜单'});if(await menu.isVisible()&&await menu.getAttribute('aria-expanded')!=='true')await menu.click();const labels={"计划":"生产季计划","科学":"科学评估","工作":"工作安排","资料":"生产资料","资源":"资源约束"};const b=page.getByRole("navigation",{name:"田块工作区导航"}).getByRole("button",{name:labels[name]??name,exact:true});await b.waitFor();if(await b.getAttribute("aria-pressed")!=="true")await b.click();if(name==="计划"&&edit&&!await page.getByLabel("目标产量 t/ha",{exact:true}).isVisible())await page.getByRole("button",{name:"编辑生产目标",exact:true}).click();};
    const compare=async()=>{await tab('计划',false);await page.getByRole("button",{name:"需要比较作物",exact:true}).click();};
    const constraints=async()=>{const detail=page.getByText("作物目标与经营约束（可选）",{exact:true});if(!await page.getByLabel("产量",{exact:true}).isVisible())await detail.click();};
    if(secondCustomer){
@@ -683,8 +683,8 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     return {season:saved.payload.season_id,version:saved.fact_id,baseline:baseline.fact_id,stock:inventory.fact_id,nextStock:nextStock.fact_id,firstSowingProgram:sowProgram.payload.program_id,sowStocks:[sowStock.fact_id,sowStockNext.fact_id],fertilizerAsset:fertAsset.fact_id,personnelAsset:personnelAsset.fact_id};
    }
    await begin();
-   const farmNav=page.getByRole('navigation',{name:'农场导航'}),fieldNav=page.getByRole('navigation',{name:'计划工作台分区'});
-   assert.equal(await fieldNav.getByRole('button').count(),7);
+   const farmNav=page.getByRole('navigation',{name:'农场导航'}),fieldNav=page.getByRole('navigation',{name:'田块工作区导航'});
+   assert.equal(await fieldNav.locator('[data-product-entry]').count(),5);assert.equal(await fieldNav.locator('.gxFieldSubpages button').count(),12);
    await farmGo('农场总览');
    assert.equal(await farmNav.getByRole('button').count(),4);
    await page.getByRole('region',{name:'农场总览'}).waitFor();
@@ -730,7 +730,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     await first.getByRole('button',{name:'完成绘制并预览',exact:true}).click();await archive.getByRole('region',{name:'待确认边界预览'}).waitFor();assert.equal(writes,0);
     const firstWeatherRead=page.waitForRequest(r=>r.url()===origin+root+'/weather-context'&&r.method()==='GET');
     await archive.getByRole('button',{name:'确认保存边界',exact:true}).click();await archive.getByText(/边界已保存并完成原生回读/).waitFor();assert.equal(writes,1);
-    await firstWeatherRead; // Existing authorized weather read begins after saved geometry, without another manager action.
+    await fieldNav.getByRole('button',{name:'田块监测',exact:true}).click();await firstWeatherRead; // Existing authorized weather read begins after saved geometry, without another manager action.
     await page.getByRole('region',{name:'田块天气预报',exact:true}).waitFor();
     assert.equal(writes,1);
     const saved=await page.evaluate(p=>fetch(p).then(r=>r.json()),root+'/geometry');assert.equal(saved.geometry.type,'Polygon');assert.equal(saved.geometry.coordinates[0].length,5);assert.ok(saved.derived_boundary_area?.area_ha>0);
@@ -748,7 +748,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     await joint.r2.firstMap.restoreOriginal();await page.getByRole('button',{name:'重新读取田块档案',exact:true}).click();await tab('总览',false);
    }
    if(joint.r2.weather){
-    const weather=page.getByRole('region',{name:'田块天气预报',exact:true}),url=origin+root+'/weather-context';
+    await tab('田块监测',false);const weather=page.getByRole('region',{name:'田块天气预报',exact:true}),url=origin+root+'/weather-context';
     await weather.getByText(/来源：Open-Meteo/).waitFor();
     await weather.getByText('12.0 °C',{exact:true}).waitFor();
     await weather.getByText(/逐小时预报（UTC，剩余 24 点）/).click();
@@ -1039,7 +1039,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
    await fieldNav.getByRole('button',{name:'总览',exact:true}).click();
    console.log('PASS PRODUCT_L1_L2_NAVIGATION_BEFORE_PROGRAM_TEST_ONLY');
    if(joint.r2.s2){
-    const monitor=page.getByRole('region',{name:'田块监测'}),s2=monitor.getByRole('region',{name:'Sentinel-2 历史卫星参考'});
+    await tab('田块监测',false);const monitor=page.getByRole('region',{name:'田块天气和卫星监测'}),s2=monitor.getByRole('region',{name:'Sentinel-2 历史卫星参考'});
     await monitor.getByRole('button',{name:'重新核对监测资料',exact:true}).click();
     await s2.getByText('同步状态与来源',{exact:true}).click();
     await s2.getByText(/同步状态：本次已处理部分场景，仍有待处理/).waitFor();
@@ -1074,7 +1074,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     joint.r2.s2.restore();
     await archiveMonitor.getByRole('button',{name:'重新核对监测资料',exact:true}).click();
     await archiveS2.getByText(/原始 RGB 地图已解码/).waitFor();
-    await fieldNav.getByRole('button',{name:'总览',exact:true}).click();
+    await fieldNav.getByRole('button',{name:'田块监测',exact:true}).click();
     await s2.getByText(/原始 RGB 地图已解码/).waitFor();
     console.log('PASS PRODUCT_FIELD_ARCHIVE_RETAINED_S2_DIRECT_READ_REVOKE_TEST_ONLY');
     // Browser-only transformation of a genuine fixture response: verify the
@@ -1210,19 +1210,20 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     await annual.getByLabel('计划年度',{exact:true}).fill('2028');
     await row.getByRole('button',{name:'打开此田块计划',exact:true}).click();
     await page.getByText('计划版本与历史',{exact:true}).waitFor();
-    const spatial=page.getByRole('region',{name:'当前计划空间资料',exact:true});
+    await tab('田块监测',false);const spatial=page.getByRole('region',{name:'当前计划空间资料',exact:true});
     await spatial.getByText('已登记',{exact:true}).waitFor();
     await spatial.getByText('100 ha',{exact:true}).waitFor();
     await spatial.getByText('当前边界版本与资料来源',{exact:true}).click();
     const currentGeometry=await page.evaluate(p=>fetch(p).then(r=>r.json()),root+'/geometry');
     await spatial.getByText('边界版本：'+currentGeometry.geometry_updated_ts_ms+' · 摘要：'+currentGeometry.derived_boundary_area.geometry_sha256,{exact:true}).waitFor();
-    if(joint.r2.weather){await spatial.getByText(/来源：Open-Meteo/).waitFor();}
+    if(joint.r2.weather){await page.getByRole('region',{name:'田块天气预报',exact:true}).getByText(/来源：Open-Meteo/).waitFor();}
     await spatial.getByText(/当前天气及卫星参考不等于已捕获的科学决策依据/).waitFor();
     await spatial.getByRole('button',{name:'核对当前空间资料',exact:true}).click();
     await spatial.getByText('已登记',{exact:true}).waitFor();
     assert.equal(overviewWrites,0);
     console.log('PASS PRODUCT_CURRENT_PLAN_SPATIAL_CONTEXT_NATIVE_READ_NO_WRITE_TEST_ONLY');
-    assert.equal(await fieldNav.getByRole('button',{name:'生产季计划',exact:true}).getAttribute('aria-pressed'),'true');
+    assert.equal(await fieldNav.getByRole('button',{name:'田块监测',exact:true}).getAttribute('aria-pressed'),'true');
+    await tab('计划',false);
     await farmGo('资源资产');
     const resources=page.getByRole('region',{name:'已保存资源声明清单'});
     await resources.getByRole('button',{name:'刷新计划',exact:true}).click();
@@ -1250,7 +1251,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     await page.getByRole('heading',{name:'生产计划 · 阶段与工作',exact:true}).waitFor();
     await tab('总览');
     if(process.env.P6_KNMI_HISTORY_SOURCE&&process.env.RUNNER_TEMP)await page.screenshot({path:resolve(process.env.RUNNER_TEMP,'manager-preseason-overview.png'),fullPage:true});
-    assert.equal(await page.getByRole('navigation',{name:'计划工作台分区'}).getByRole('button',{name:'总览',exact:true}).getAttribute('aria-pressed'),'true');
+    assert.equal(await page.getByRole('navigation',{name:'田块工作区导航'}).getByRole('button',{name:'总览',exact:true}).getAttribute('aria-pressed'),'true');
     assert.equal(await page.getByLabel('季节蒸散参考情景').isVisible(),false);
     await page.getByRole('button',{name:'退出登录',exact:true}).click();
     if(joint.realGateway)await page.waitForURL(origin+'/auth/logged-out');
@@ -1269,7 +1270,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     assert.equal(await page.getByLabel('计划计量含水率 %',{exact:true}).inputValue(),'');
     // A manager unable to find technical history can reach the existing evidence directly from the saved plan.
     let basisNavigationWrites=0;const watchBasisNavigation=r=>{if(r.url().startsWith(origin+'/api/v1/manager/')&&r.method()!=='GET')basisNavigationWrites++;};page.on('request',watchBasisNavigation);
-    await page.getByRole('region',{name:'当前计划空间资料',exact:true}).getByRole('button',{name:'查看或更新计划决策依据',exact:true}).click();
+    await page.getByRole('region',{name:'当前方案所依据的资料',exact:true}).getByRole('button',{name:'查看或更新计划决策依据',exact:true}).click();
     const visibleBasis=page.getByRole('region',{name:'当前计划决策依据',exact:true});
     await visibleBasis.getByRole('button',{name:'保存新的决策时点',exact:true}).waitFor({state:'visible'});
     await page.waitForFunction(()=>document.activeElement?.getAttribute('aria-label')==='当前计划决策依据');
@@ -1419,7 +1420,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
      const firstFeedback=await feedback(firstWork,lo.captured,'REVISE');
      assert.equal(firstFeedback.saved.feedback.decision_fields_version,'DECLARED_PROGRAM_INPUTS_WITH_VARIETY_V1');
      await tab('科学');await diagnosis.getByRole('button',{name:'采用此资料需求',exact:true}).click();
-     assert.equal(await page.getByRole('navigation',{name:'计划工作台分区'}).getByRole('button',{name:'工作安排',exact:true}).getAttribute('aria-pressed'),'true');
+     assert.equal(await page.getByRole('navigation',{name:'田块工作区导航'}).getByRole('button',{name:'工作安排',exact:true}).getAttribute('aria-pressed'),'true');
      const secondWork=await draft(null);assert.equal(secondWork.draft.basis_fact_id,lo.captured.fact_id);
      // Use the ordinary Manager report revision form and independent native readback.
      await tab('资料');
@@ -1629,7 +1630,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
       assert.deepEqual(first.draft.declared_work_window,{start_date:plannedDay,end_date:plannedDay});
       // Isolated response variation only. No weather source or decision fact is written.
       const forecastUrl=origin+root+'/weather-context';
-      const weatherCard=spatial.getByRole('region',{name:'田块天气预报',exact:true});
+      await tab('田块监测',false);const weatherCard=page.getByRole('region',{name:'田块天气预报',exact:true});
       const geometryNow=await page.evaluate(p=>fetch(p).then(r=>r.json()),root+'/geometry');
       let rain=0,day=plannedDay,weatherProvider="OPEN_METEO_FORECAST_GRID";
       const forecastResponse=route=>route.fulfill({json:{ok:true,field_id:field,action_authority:false,status:'AVAILABLE',
@@ -1655,6 +1656,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
        console.log('PASS MET_BROWSER_FORECAST_ONLY_ATTRIBUTION_AND_ORIGINAL_PLAN');
        console.log('PASS FOP_BROWSER_ISOLATED_WEATHER_WINDOW_REVIEW_NO_RESCHEDULE');
       }finally{await page.unroute(forecastUrl,forecastResponse);}
+      await tab('计划',false);
       if(reviewedPool){
        assert.equal(first.draft.resource_source_fact_id,reviewedPool.current.fact_id);
        const row=reviewedPool.current.intent.resources.find(r=>r.kind==='STOCK'&&r.implementation?.product_kind==='SEED');assert.ok(row);
@@ -1822,7 +1824,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
       await page.reload();await enterField();await tab('计划',false);
       await page.getByLabel('已有经营计划',{exact:true}).selectOption(blankDraft.payload.program_id);
       await checkNote();
-      const spatial=page.getByRole('region',{name:'当前计划空间资料',exact:true});
+      await tab('田块监测',false);const spatial=page.getByRole('region',{name:'当前计划空间资料',exact:true});
       await spatial.getByRole('button',{name:'核对当前空间资料',exact:true}).click();
       await tab('资料');await page.getByRole('region',{name:'本季农业资料与科学评价',exact:true}).waitFor();
       await tab('资源');await page.getByRole('region',{name:'资源约束',exact:true}).waitFor();
@@ -2152,13 +2154,14 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     console.log('PASS R2_CUSTOMER_WORKFLOW_AUTOMATIC_EXACT_BASIS_RELOAD_TEST_ONLY');
     await tab('计划',false);
     if(joint.r2.planS2){
-     const spatial=page.getByRole('region',{name:'当前计划空间资料',exact:true});
+     await tab('田块监测',false);const spatial=page.getByRole('region',{name:'当前计划空间资料',exact:true});
      let spatialWrites=0;
      const watchSpatialWrites=r=>{if(r.url().startsWith(origin+'/api/v1/manager/')&&r.method()!=='GET')spatialWrites++;};
      page.on('request',watchSpatialWrites);
      await spatial.getByText('当前边界版本与资料来源',{exact:true}).click();
      const currentGeometry=await page.evaluate(p=>fetch(p).then(r=>r.json()),root+'/geometry');
-     const image=spatial.getByText(/最近有效影像：2025-11-03T00:00:00.000Z/);
+     const image=page.getByRole('region',{name:'田块天气和卫星监测'}).getByText(/最近有效影像：2025-11-03T00:00:00.000Z/);
+     await page.getByText('同步状态与来源',{exact:true}).click();
      await image.waitFor();
      await spatial.getByText('Sentinel-2 边界版本：'+currentGeometry.geometry_updated_ts_ms+' · 最近完成检查：2025-11-05T12:00:00.000Z',{exact:true}).waitFor();
      const reloadSpatial=async()=>{
@@ -2204,6 +2207,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
      assert.equal(spatialWrites,0);
      if(joint.r2.planS2.advanceCheck)console.log('PASS PRODUCT_CURRENT_PLAN_S2_VISIBLE_POLL_SAME_BOUNDARY_NO_WRITE_TEST_ONLY');
      console.log('PASS PRODUCT_CURRENT_PLAN_S2_EXACT_BOUNDARY_REVOKE_NO_WRITE_TEST_ONLY');
+     await tab('计划',false);
     }
     if(expected.production){await tab('计划');await page.getByText('计划版本与历史',{exact:true}).click();await page.getByText(/已保存生产目标：青贮玉米 · 45 t\/ha · 含水率 65%/).waitFor();console.log('PASS R2_Y1_Y2_INDEPENDENT_TARGETS_SELECTED_PROGRAM_AND_BASIS_WITHOUT_ECONOMICS_TEST_ONLY');}
     console.log('PASS R2_BROWSER_CROP_REVIEW_TO_PROGRAM_BASIS_TEST_ONLY');

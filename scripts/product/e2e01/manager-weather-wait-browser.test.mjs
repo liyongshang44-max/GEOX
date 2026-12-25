@@ -53,17 +53,17 @@ try {
  mode='cooldown';await card.getByRole('button',{name:'刷新此田天气'}).click();
  await expect(card.getByText(/有效期截止/)).toBeVisible();
  await page.getByRole('button',{name:'查看Map fixture A的原生产计划与依据',exact:true}).click();
- await expect(page.getByRole('navigation',{name:'计划工作台分区'}).getByRole('button',{name:'生产季计划',exact:true})).toHaveAttribute('aria-pressed','true');
+ await expect(page.getByRole('navigation',{name:'田块工作区导航'}).getByRole('button',{name:'生产季计划',exact:true})).toHaveAttribute('aria-pressed','true');
  // The visible active manager receives a renewed same-CSRF session without
  // remounting the current plan or replaying a business request.
  await expect.poll(()=>sessionReads,{timeout:25000}).toBeGreaterThanOrEqual(2);
- await expect(page.getByRole('navigation',{name:'计划工作台分区'}).getByRole('button',{name:'生产季计划',exact:true})).toHaveAttribute('aria-pressed','true');
+ await expect(page.getByRole('navigation',{name:'田块工作区导航'}).getByRole('button',{name:'生产季计划',exact:true})).toHaveAttribute('aria-pressed','true');
  assert.equal(writes,0);assert.equal(providerRequests,0);console.log('PASS_P5_ACTIVE_MANAGER_SESSION_RENEWAL_SAME_PLAN_NO_WRITE_TEST_ONLY');
  assert.equal(writes,0);assert.equal(providerRequests,0);console.log('PASS_P5_WEATHER_WAIT_TIMING_REVOKE_DIRECT_ORIGINAL_PLAN_NO_WRITES_TEST_ONLY');
  // Authorized future points appear by default, selected hour changes details,
  // revoked/expired reads hide both chart and values. Nothing calls the provider.
- mode='available';const nav=page.getByRole('navigation',{name:'计划工作台分区'});
- await nav.getByRole('button',{name:'田块档案',exact:true}).click();
+ mode='available';const nav=page.getByRole('navigation',{name:'田块工作区导航'});
+ await nav.getByRole('button',{name:'田块监测',exact:true}).click();
  const weather=page.getByRole('region',{name:'田块天气预报'});
  await weather.getByRole('button',{name:'刷新天气资料',exact:true}).click();
  const chart=weather.getByRole('region',{name:'逐小时天气时间线'});

@@ -71,7 +71,7 @@ test('R2 historical harvest: record, correct, reopen, read on original plan and 
  const page=await ctx.newPage();
  const action=name=>page.getByRole('button',{name,exact:true});
  const rect=name=>page.getByRole('region',{name,exact:true});
- const tab=name=>page.getByRole('navigation',{name:'计划工作台分区'}).getByRole('button',{name,exact:true}).click();
+ const tab=name=>page.getByRole('navigation',{name:'田块工作区导航'}).getByRole('button',{name,exact:true}).click();
  const open=async name=>{if(await action('返回农场').count())await action('返回农场').click();await rect('田块目录').getByRole('button',{name:new RegExp(name)}).click();};
  const login=()=>page.getByRole('link',{name:'经理登录'}).click();
  const apiResponse=(method,ends)=>page.waitForResponse(r=>r.request().method()===method&&new URL(r.url()).pathname.endsWith(ends),{timeout:10000})

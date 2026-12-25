@@ -58,7 +58,7 @@ try{
  browser=await chromium.launch({executablePath:process.env.GEOX_TEST_CHROMIUM??'/usr/bin/chromium',headless:true,args:['--no-sandbox']});
  const page=await browser.newPage({viewport:{width:1440,height:1000}});page.setDefaultTimeout(12000);
  await page.route('**/*',r=>{const u=new URL(r.request().url());if(u.origin===origin)return r.continue();providerAttempts++;return r.abort();});
- const compare=async()=>{await page.goto(origin+'/manager/decisions');await page.getByRole('button',{name:'查看P16 fixture的原生产计划与依据',exact:true}).click();await page.getByRole('navigation',{name:'计划工作台分区'}).getByRole('button',{name:'总览',exact:true}).click();await page.getByRole('button',{name:'比较作物方案',exact:true}).click();};
+ const compare=async()=>{await page.goto(origin+'/manager/decisions');await page.getByRole('button',{name:'查看P16 fixture的原生产计划与依据',exact:true}).click();await page.getByRole('navigation',{name:'田块工作区导航'}).getByRole('button',{name:'总览',exact:true}).click();await page.getByRole('button',{name:'比较作物方案',exact:true}).click();};
  if(full){
   await compare();
   await expect(page.getByRole('button',{name:'申请科学评价',exact:true})).toBeDisabled();
@@ -77,13 +77,13 @@ try{
   await page.getByLabel('选择理由',{exact:true}).fill('TEST_ONLY manager confirmation');
   await page.getByRole('button',{name:'保存种植方案',exact:true}).click();
   await expect.poll(()=>planSaved&&basisSaved).toBe(true);
-  await page.getByRole('navigation',{name:'计划工作台分区'}).getByRole('button',{name:'科学评估',exact:true}).click();
+  await page.getByRole('navigation',{name:'田块工作区导航'}).getByRole('button',{name:'科学评估',exact:true}).click();
   await page.getByText('技术追溯与历史资料',{exact:true}).click();
   await expect(page.getByText('原生评价引用数：2',{exact:false})).toBeVisible();
   // Reopen the exact plan; browser must read saved Basis, not submit A08 again.
   const before=writes;await page.reload();await page.getByRole('button',{name:'查看P16 fixture的原生产计划与依据',exact:true}).click();
   await page.getByLabel('已有经营计划',{exact:true}).selectOption(full.program.payload.program_id);
-  await page.getByRole('navigation',{name:'计划工作台分区'}).getByRole('button',{name:'科学评估',exact:true}).click();
+  await page.getByRole('navigation',{name:'田块工作区导航'}).getByRole('button',{name:'科学评估',exact:true}).click();
   await page.getByText('技术追溯与历史资料',{exact:true}).click();await expect(page.getByText('原生评价引用数：2',{exact:false})).toBeVisible();
   assert.equal(writes,before);
   console.log('PASS_R2_A08_MANAGER_COMPARISON_CHOICE_ORIGINAL_PLAN_BASIS_BROWSER_TEST_ONLY');

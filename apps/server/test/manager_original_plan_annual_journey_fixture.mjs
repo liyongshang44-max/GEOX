@@ -18,6 +18,7 @@ export async function verifyOriginalPlanAnnualJourney({p,A,fscope,day,page,query
   setCase(caseInput);
   await query("INSERT INTO public.operation_plan_index_v1 VALUES($1,$2,$3,$4,'fixture-operation','DISPATCHED',$5,$6,'fixture-task',NULL,'fixture-transition-head',1)",[fscope.tenant_id,fscope.project_id,fscope.group_id,A,season_id,program_id]);
   await planTab();await page.getByLabel('已有经营计划').selectOption(program_id);
+  await page.getByRole('navigation',{name:'田块工作区导航'}).getByRole('button',{name:'作业证据',exact:true}).click();
   const execution=rect('原计划作业证据核对');
   await expect(execution.getByText(/作业 1 · 待核/)).toBeVisible({timeout:12000});
   // In-memory native-shape fixture for receiving a receipt, not live execution or a production write.

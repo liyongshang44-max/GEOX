@@ -148,7 +148,7 @@ test(qualifiedPdfPath?'R2 same original plan: reviewed PDF science, original bas
  page.on('response',r=>{if(r.status()>=500&&r.url().includes('/api'))void r.text().then(x=>console.log('HTTP',r.status(),r.url().split('/api/')[1],x.slice(0,190))).catch(()=>{});});
  const action=name=>page.getByRole('button',{name,exact:true});
  const rect=name=>page.getByRole('region',{name,exact:true});
- const tab=name=>page.getByRole('navigation',{name:'计划工作台分区'}).getByRole('button',{name,exact:true}).click();
+ const tab=name=>page.getByRole('navigation',{name:'田块工作区导航'}).getByRole('button',{name,exact:true}).click();
  const open=async name=>{if(await action('返回农场').count())await action('返回农场').click();await rect('田块目录').getByRole('button',{name:new RegExp(name)}).click();};
  const login=()=>page.getByRole('link',{name:'经理登录'}).click();
  const apiResponse=(method,ends)=>page.waitForResponse(r=>r.request().method()===method&&new URL(r.url()).pathname.endsWith(ends),{timeout:10000})
@@ -158,7 +158,7 @@ test(qualifiedPdfPath?'R2 same original plan: reviewed PDF science, original bas
  await page.getByText('已有文档面积（可选）',{exact:true}).click();await page.getByLabel('首次田块登记面积').fill('20');
  await action('确认登记第一块田').click();await open('TEST_ONLY 田块 A');
  const screen=name=>page.screenshot({path:join(output,name),fullPage:true});
- const planTab=()=>page.getByRole('navigation',{name:'计划工作台分区'}).getByRole('button',{name:'生产季计划',exact:true}).click();
+ const planTab=()=>page.getByRole('navigation',{name:'田块工作区导航'}).getByRole('button',{name:'生产季计划',exact:true}).click();
  const captureReviewedBasis=async(field,program,initial)=>{
 
   if(initial){
@@ -261,9 +261,10 @@ test(qualifiedPdfPath?'R2 same original plan: reviewed PDF science, original bas
    const realPath=process.env.GEOX_TEST_ACIAR_MAIZE_PDF;
    if(realPath)assert.equal(hash(await readFile(realPath)),"5e9e64e89b304bd2a6311f148172352652870e1d860febcbf8b656606f1ee512");
    const proofPage=realPath?22:1;
-   const tabs=page.getByRole('navigation',{name:'计划工作台分区'});
-   const priorTab=await tabs.locator('button[aria-pressed="true"]').textContent();
+   const tabs=page.getByRole('navigation',{name:'田块工作区导航'});
+   const priorTab=await tabs.locator('.gxFieldSubpages button[aria-pressed="true"], .gxFieldHome[aria-pressed="true"]').textContent();
    await planTab();
+   await tabs.getByRole('button',{name:'科学评估',exact:true}).click();
    const existing=await query("SELECT record_json FROM public.facts WHERE fact_id=$1",[p.fact_id]);
    assert.equal(existing.rows.length,1);
    const factCount=async()=>(await query("SELECT count(*)::int AS n FROM public.facts")).rows[0].n;
@@ -380,7 +381,7 @@ test(qualifiedPdfPath?'R2 same original plan: reviewed PDF science, original bas
     assert.deepEqual(unauthorizedNetwork,[]);
     console.log("PASS SAME_PLAN_LOCAL_PDF_PREVIEW_PAGE_TYPE_AND_ZERO_MUTATION_TEST_ONLY"+(realPath?"_ACIAR":"_AUTHORED_FIXTURE"));
    }finally{page.off("request",onRequest);await page.unroute("**/*",blockExternal);}
-   if(priorTab&&priorTab!=="生产季计划")await tabs.getByRole("button",{name:priorTab,exact:true}).click();
+   if(priorTab)await tabs.getByRole("button",{name:priorTab,exact:true}).click();
  }
 
  if(continuous){

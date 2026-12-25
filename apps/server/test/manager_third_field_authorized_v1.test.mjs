@@ -164,7 +164,7 @@ test('local customer route writes additional drafts only on explicit approval; r
    const back=page.getByRole('button',{name:'返回农场',exact:true});if(await back.count())await back.click();
    await page.getByRole('region',{name:'田块目录'}).getByRole('button',{name:new RegExp(fid)}).click();
   };
-  const planTab=()=>page.getByRole('navigation',{name:'计划工作台分区'}).getByRole('button',{name:'生产季计划',exact:true}).click();
+  const planTab=()=>page.getByRole('navigation',{name:'田块工作区导航'}).getByRole('button',{name:'生产季计划',exact:true}).click();
   await open(c);await planTab();await page.getByLabel('已有经营计划').selectOption(p.payload.program_id);
   await expect(page.getByRole('button',{name:'已确定玉米 · 新建计划季',exact:true})).toHaveCount(0);
   await page.getByRole('button',{name:'编辑生产目标',exact:true}).click();

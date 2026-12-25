@@ -201,3 +201,42 @@
 .gxStageChoices .customerButton[aria-pressed=true]{background:#17694f;color:white;border-color:#17694f}
 @media(max-width:800px){.gxProductNavigation{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media(max-width:480px){.gxProductNavigation{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.gxProductNavigation .customerButton{padding:9px;min-height:68px}}
+
+/* One product tree, shared current field and season, one business canvas. */
+.r2CustomerApp .gxFieldWorkspace {display:grid;grid-template-columns:212px minmax(0,1fr);gap:20px;align-items:start}
+.r2CustomerApp .gxFieldWorkspace>.r2DecisionFlow {min-width:0;grid-template-columns:minmax(0,1fr);gap:14px}
+.r2CustomerApp .gxFieldWorkspace .r2DecisionFlow>.gxLeftStack {display:contents;grid-column:auto;grid-row:auto}
+.r2CustomerApp .gxFieldWorkspace .r2DecisionFlow[data-view=overview]>:has(.r2Stage),.r2CustomerApp .gxFieldWorkspace .r2DecisionFlow[data-view=overview]>.gxContents>:has(#field-monitor){grid-column:auto;grid-row:auto}
+.gxFieldRail{position:sticky;top:12px;min-width:0;background:#fff;border:1px solid #dae6e0;border-radius:12px;padding:10px;box-shadow:0 2px 12px #213a2e09}
+.gxFieldNavigation{display:grid;gap:6px}
+.gxFieldNavigation .customerButton{display:block;width:100%;text-align:left;white-space:normal;margin:0;border:0;box-shadow:none;background:transparent;color:#213d35;border-radius:7px;padding:9px 10px;min-height:36px;line-height:1.35}
+.gxFieldNavigation .gxFieldProduct{display:flex;flex-direction:column;gap:2px;background:#f0f5f2;padding:9px 10px}
+.gxFieldProduct strong{font-size:15px;letter-spacing:.01em}
+.gxFieldProduct span{font-size:11px;color:#577266;font-weight:400}
+.gxFieldNavigation .gxFieldProduct[aria-pressed=true]{background:#125e49;color:white}
+.gxFieldProduct[aria-pressed=true] span{color:#dfefe7}
+.gxFieldSubpages{display:grid;gap:2px;margin:3px 0 0 8px;padding-left:6px;border-left:2px solid #e5eee8}
+.gxFieldNavGroup[data-active=true] .gxFieldSubpages{border-left-color:#268368}
+.gxFieldSubpages .customerButton{font-weight:500;font-size:13px;padding:6px 8px;min-height:32px}
+.gxFieldSubpages .customerButton[aria-pressed=true],.gxFieldNavigation .gxFieldHome[aria-pressed=true]{background:#e4f3e9;color:#11583e;font-weight:700}
+.gxFieldNavigation .customerButton:hover:not(:disabled){background:#e5eee8;color:#143f30}
+.gxFieldNavigation .customerButton:focus-visible,.gxFieldMenuToggle:focus-visible{outline:2px solid #268368;outline-offset:2px}
+.gxFieldMenuToggle{display:none}
+.r2CustomerApp .gxFieldWorkspace .gxPlanContext{padding:10px 14px;gap:8px;font-size:13px;background:#edf4ef}
+.r2CustomerApp .gxFieldWorkspace .gxPlanContext .customerButton{padding:5px 9px;min-height:28px;font-size:12px;background:transparent;border:0;box-shadow:none}
+@media(max-width:900px){
+ .r2CustomerApp .gxFieldWorkspace{grid-template-columns:minmax(0,1fr);gap:10px}
+ .gxFieldRail{position:static;padding:6px}
+ .gxFieldMenuToggle{display:flex!important;width:100%;justify-content:space-between;align-items:center;min-height:42px;padding:8px 12px;border:0!important;background:#edf5ef!important;color:#164d3a!important}
+ .gxFieldNavigation{display:none}
+ .gxFieldNavigation.gxFieldNavOpen{display:grid;margin-top:6px}
+ .gxFieldNavigation .gxFieldProduct{min-height:42px}
+ .gxFieldSubpages{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+.gxSharedPlanContext .gxPlanContextIdentity{display:flex;align-items:center;gap:8px 14px;flex-wrap:wrap}
+.gxSharedPlanContext .gxPlanContextIdentity>span{color:#526b5d;font-size:12px}
+.r2CustomerApp .gxSharedPlanContext .gxPlanContextIdentity label{margin:0 0 0 auto;display:flex;flex-direction:row;align-items:center;flex-wrap:wrap;font-size:12px}
+.r2CustomerApp .gxSharedPlanContext .gxPlanContextIdentity select{font-size:13px;max-width:300px;padding:6px 8px;width:auto}
+@media(max-width:650px){.r2CustomerApp .gxSharedPlanContext .gxPlanContextIdentity label{margin:0;width:100%;display:grid;grid-template-columns:minmax(0,1fr)}.r2CustomerApp .gxSharedPlanContext .gxPlanContextIdentity select{width:100%;max-width:none}}
+@media(min-width:901px){.gxFieldRail{max-height:calc(100vh - 28px);overflow:auto;overscroll-behavior:contain;scrollbar-width:thin}}
+.gxResourceDecisionSummary{border-top:1px solid #dce6e1;padding-top:12px}

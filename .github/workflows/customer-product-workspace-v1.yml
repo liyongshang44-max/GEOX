@@ -124,6 +124,7 @@ jobs:
           export GEOX_TEST_CHROMIUM="$(cd "$GEOX_ISOLATED_TOOLS" && node --input-type=module -e "import c from '@sparticuz/chromium'; console.log(await c.executablePath())")"
           node --test scripts/product/e2e01/manager-session-continuity.test.mjs
           node scripts/product/e2e01/manager-weather-wait-browser.test.mjs
+          node --import tsx --test apps/web/src/features/manager/ManagerFieldNavigationV1.test.mjs
           node --import tsx --test apps/server/src/domain/program/manager_seasonal_science_baseline_v1.test.ts
           pnpm --filter @geox/device-skills build
           GEOX_TEST_SOWING_PGLITE_MODULE="$GEOX_ISOLATED_TOOLS/node_modules/@electric-sql/pglite/dist/index.js" node --import tsx --test apps/server/test/manager_local_device_observations_v1.test.mjs apps/server/test/manager_reference_changes_v1.test.mjs apps/server/test/manager_season_operating_entry_v1.test.mjs

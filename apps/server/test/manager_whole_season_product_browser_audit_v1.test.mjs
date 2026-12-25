@@ -75,7 +75,7 @@ test(executionOnly?'R2 original plan: native-shaped isolated receipt, anomaly an
  const page=await ctx.newPage();
  const action=name=>page.getByRole('button',{name,exact:true});
  const rect=name=>page.getByRole('region',{name,exact:true});
- const tab=name=>page.getByRole('navigation',{name:'计划工作台分区'}).getByRole('button',{name,exact:true}).click();
+ const tab=name=>page.getByRole('navigation',{name:'田块工作区导航'}).getByRole('button',{name,exact:true}).click();
  const open=async name=>{if(await action('返回农场').count())await action('返回农场').click();await rect('田块目录').getByRole('button',{name:new RegExp(name)}).click();};
  const login=()=>page.getByRole('link',{name:'经理登录'}).click();
  const apiResponse=(method,ends)=>page.waitForResponse(r=>r.request().method()===method&&new URL(r.url()).pathname.endsWith(ends),{timeout:10000})
@@ -85,7 +85,7 @@ test(executionOnly?'R2 original plan: native-shaped isolated receipt, anomaly an
  await page.getByText('已有文档面积（可选）',{exact:true}).click();await page.getByLabel('首次田块登记面积').fill('20');
  await action('确认登记第一块田').click();await open('TEST_ONLY 田块 A');
  const screen=name=>page.screenshot({path:join(output,name),fullPage:true});
- const planTab=()=>page.getByRole('navigation',{name:'计划工作台分区'}).getByRole('button',{name:'生产季计划',exact:true}).click();
+ const planTab=()=>page.getByRole('navigation',{name:'田块工作区导航'}).getByRole('button',{name:'生产季计划',exact:true}).click();
  const captureReviewedBasis=async(field,program,initial)=>{
   console.log('P18_PHASE=BASIS_'+(initial?'INITIAL':'REFRESH')+'_'+field);
   if(initial){
@@ -145,6 +145,7 @@ test(executionOnly?'R2 original plan: native-shaped isolated receipt, anomaly an
   ],observations:[],costs:[]};
   await query("INSERT INTO public.operation_plan_index_v1 VALUES($1,$2,$3,$4,'fixture-operation','DISPATCHED',$5,$6,'fixture-task',NULL,'fixture-transition-head',1)",[fscope.tenant_id,fscope.project_id,fscope.group_id,A,season_id,program_id]);
   await planTab();await page.getByLabel('已有经营计划').selectOption(program_id);
+  await page.getByRole('navigation',{name:'田块工作区导航'}).getByRole('button',{name:'作业证据',exact:true}).click();
   const execution=rect('原计划作业证据核对');
   await expect(execution.getByText(/作业 1 · 待核/)).toBeVisible();
   // In-memory native-shape fixture for receiving a receipt, not live execution or a production write.

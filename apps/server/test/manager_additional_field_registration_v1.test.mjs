@@ -226,7 +226,7 @@ test('TEST_ONLY manager can register exact additional slots, with no inherited w
   await expect(page.getByRole('region',{name:'田块目录'}).getByRole('button',{name:/TEST_ONLY 自助登记 C/})).toBeVisible();
   await page.reload();await expect(page.getByRole('region',{name:'田块目录'}).getByRole('button',{name:/TEST_ONLY 自助登记 C/})).toBeVisible();
   await page.getByRole('region',{name:'田块目录'}).getByRole('button',{name:/TEST_ONLY 自助登记 C/}).click();
-  await page.getByRole('navigation',{name:'计划工作台分区'}).getByRole('button',{name:'田块档案',exact:true}).click();
+  await page.getByRole('navigation',{name:'田块工作区导航'}).getByRole('button',{name:'田块档案',exact:true}).click();
   const field=page.getByRole('region',{name:'田块档案',exact:true});
   await expect(field.getByRole('button',{name:'编辑田块基本信息',exact:true})).toHaveCount(0);
   await noBoundary();
@@ -238,7 +238,7 @@ test('TEST_ONLY manager can register exact additional slots, with no inherited w
   await expect(field.getByText(/边界已保存并完成原生回读/)).toBeVisible();
   await expect(field.getByText(/首次登记入口不能覆盖已有边界/)).toBeVisible();
   await expect(field.getByLabel('选择边界文件',{exact:true})).toHaveCount(0);
-  await page.getByRole('navigation',{name:'计划工作台分区'}).getByRole('button',{name:'总览',exact:true}).click();
+  await page.getByRole('navigation',{name:'田块工作区导航'}).getByRole('button',{name:'总览',exact:true}).click();
   if(active){
    assert.equal((await readPlans(C)).active_season_intake_available,true);
    await page.getByRole('button',{name:'登记在产作物季',exact:true}).first().click();
@@ -268,7 +268,7 @@ test('TEST_ONLY manager can register exact additional slots, with no inherited w
    assert.deepEqual(savedPlan.payload.execution_policy.auto_execute_allowed_task_types,[]);
    await expect(page.getByText(/经理自报生育阶段：TEST_ONLY 已进入开花期/)).toBeVisible();
    if(scienceAccess){
-    await page.getByRole('navigation',{name:'计划工作台分区'}).getByRole('button',{name:'生产季计划',exact:true}).click();
+    await page.getByRole('navigation',{name:'田块工作区导航'}).getByRole('button',{name:'生产季计划',exact:true}).click();
     const gen=page.getByRole('region',{name:'自动生成生产候选方案',exact:true});
     const capture=async()=>{
      const receipt=page.waitForResponse(r=>r.request().method()==='POST'&&new URL(r.url()).pathname===base+'/'+C+'/decision-bases');
@@ -306,7 +306,7 @@ test('TEST_ONLY manager can register exact additional slots, with no inherited w
      assert.equal(inv.json().documents[0].current_context_eligible,true);assert.equal(inv.json().documents[0].candidates.length,5);
      assert.equal((await req('GET',soil+'/'+u.document_id+'/1/original')).json().original_base64,Buffer.from(csv).toString('base64'));
      assert.equal((await req('GET','/api/v1/fields/'+D+'/soil-documents')).statusCode,403);
-     await page.getByRole('navigation',{name:'计划工作台分区'}).getByRole('button',{name:'生产季计划',exact:true}).click();
+     await page.getByRole('navigation',{name:'田块工作区导航'}).getByRole('button',{name:'生产季计划',exact:true}).click();
      const withReport=await capture();
      assert.equal(withReport.basis.manager_soil_report.confirmation_fact_id,soilConfirmed.confirmation_fact_id);
      assert.equal(withReport.basis.manager_production_science.result.results.irrigation.gross_depth_mm,null);
@@ -329,7 +329,7 @@ test('TEST_ONLY manager can register exact additional slots, with no inherited w
     const inputResponse=await inputReceipt;assert(inputResponse.ok(),await inputResponse.text());
     const inputFact=(await inputResponse.json()).item.fact_id;
     await expect(water.getByText(/已保存并回读确认/)).toBeVisible();
-    await page.getByRole('navigation',{name:'计划工作台分区'}).getByRole('button',{name:'生产季计划',exact:true}).click();
+    await page.getByRole('navigation',{name:'田块工作区导航'}).getByRole('button',{name:'生产季计划',exact:true}).click();
     const successor=await capture();
     assert.notEqual(successor.fact_id,first.fact_id);
     assert.equal(successor.basis.program_fact_id,savedPlan.fact_id);
@@ -401,7 +401,7 @@ test('TEST_ONLY manager can register exact additional slots, with no inherited w
    }
    let savedMeasure;
    if(measureAccess){
-    await page.getByRole('navigation',{name:'计划工作台分区'}).getByRole('button',{name:'生产季计划',exact:true}).click();
+    await page.getByRole('navigation',{name:'田块工作区导航'}).getByRole('button',{name:'生产季计划',exact:true}).click();
     const irrigation=page.getByRole('region',{name:'在产计划与阶段安排'}).locator('article').filter({has:page.getByText('灌溉方案 · 待评价',{exact:true})});
     await irrigation.getByRole('button',{name:'确认候选工作草案',exact:true}).click();
     const schedule=irrigation.getByRole('region',{name:'经理工作安排'});
@@ -421,7 +421,7 @@ test('TEST_ONLY manager can register exact additional slots, with no inherited w
     assert(read.json().item.some(w=>w.fact_id===savedMeasure.fact_id));
    }
    if(workAccess){
-    await page.getByRole('navigation',{name:'计划工作台分区'}).getByRole('button',{name:'工作安排',exact:true}).click();
+    await page.getByRole('navigation',{name:'田块工作区导航'}).getByRole('button',{name:'工作安排',exact:true}).click();
     const work=page.getByRole('region',{name:'田块独立日常工作',exact:true});
     await work.getByRole('button',{name:'登记日常工作',exact:true}).click();
     const entry=work.getByRole('region',{name:'日常工作登记'});
@@ -448,7 +448,7 @@ test('TEST_ONLY manager can register exact additional slots, with no inherited w
    assert.equal((await readPlans(C)).programs[0].fact_id,savedPlan.fact_id);
    assert.equal((await readPlans(C)).active_season_intake_available,undefined);
    if(workAccess){
-    await page.getByRole('navigation',{name:'计划工作台分区'}).getByRole('button',{name:'工作安排',exact:true}).click();
+    await page.getByRole('navigation',{name:'田块工作区导航'}).getByRole('button',{name:'工作安排',exact:true}).click();
     const work=page.getByRole('region',{name:'田块独立日常工作',exact:true});
     await expect(work.getByText('TEST_ONLY 第三田人工巡田',{exact:true})).toBeVisible();
     const beforeWorkRevocation=structuredClone(policy);
@@ -460,7 +460,7 @@ test('TEST_ONLY manager can register exact additional slots, with no inherited w
     await expect(work.getByText('当前无日常工作读取权限。')).toBeVisible();
     await expect(work.getByText('TEST_ONLY 第三田人工巡田',{exact:true})).toHaveCount(0);
     policy={...beforeWorkRevocation,revision:policy.revision+1};
-    await page.getByRole('navigation',{name:'计划工作台分区'}).getByRole('button',{name:'生产季计划',exact:true}).click();
+    await page.getByRole('navigation',{name:'田块工作区导航'}).getByRole('button',{name:'生产季计划',exact:true}).click();
    }
    if(measureAccess){
     const path=plans(C)+'/'+savedPlan.payload.program_id+'/production-measures';
@@ -510,6 +510,7 @@ test('TEST_ONLY manager can register exact additional slots, with no inherited w
     policy={...before,revision:policy.revision+1};
     await page.getByRole('button',{name:'刷新生产方案',exact:true}).click();
    }
+   await page.getByRole('navigation',{name:'田块工作区导航'}).getByRole('button',{name:'季内经营',exact:true}).click();
    const ledger=page.getByRole('region',{name:'生产季内经营记录',exact:true});
    const operating=plans(C)+'/'+savedPlan.payload.program_id+'/operating-records';
    const operatingRead=await req('GET',operating);
@@ -622,7 +623,7 @@ test('TEST_ONLY manager can register exact additional slots, with no inherited w
     const ret=await req('GET',historyPath);assert.equal(ret.statusCode,200,ret.body);
     assert.equal(ret.json().item.current.fact_id,record.fact_id);
     assert.equal(ret.json().item.current.record.operating.program_fact_id,savedPlan.fact_id);
-    await page.getByRole('navigation',{name:'计划工作台分区'}).getByRole('button',{name:'生产季计划',exact:true}).click();
+    await page.getByRole('navigation',{name:'田块工作区导航'}).getByRole('button',{name:'生产季计划',exact:true}).click();
     await expect(page.getByRole('region',{name:'原计划经营记录',exact:true}).getByText('300.65 CNY',{exact:true})).toBeVisible();
     await page.getByRole('button',{name:'返回农场',exact:true}).click();
     await page.getByRole('navigation',{name:'农场导航'}).getByRole('button',{name:'年度计划',exact:true}).click();
@@ -661,7 +662,7 @@ test('TEST_ONLY manager can register exact additional slots, with no inherited w
 
      assert(newView.programs.some(p=>p.fact_id===savedPlan.fact_id));assert(newView.programs.some(p=>p.fact_id===next.fact_id));
      assert.equal(newView.seasons.find(s=>s.season_id===seasonId).status,'CLOSED');
-     await page.getByRole('navigation',{name:'计划工作台分区'}).getByRole('button',{name:'生产季计划',exact:true}).click();
+     await page.getByRole('navigation',{name:'田块工作区导航'}).getByRole('button',{name:'生产季计划',exact:true}).click();
      await page.getByLabel('选择参考历史作物季',{exact:true}).selectOption(seasonId);console.log('TEST_ONLY_NEXT_SEASON_PRIOR_SELECTED');
      await expect(page.getByText(/选定历史季：TEST_ONLY 大豆/)).toBeVisible();
      const gen=page.getByRole('region',{name:'自动生成生产候选方案',exact:true});
@@ -701,7 +702,7 @@ test('TEST_ONLY manager can register exact additional slots, with no inherited w
    const deniedSeed=await req('POST',plans(C)+'/'+savedPlan.payload.program_id+'/sowing-demand',{expected_program_fact_id:savedPlan.fact_id,expected_confirmation_fact_id:null,stock_revision:'fixture-stock-v1',required_seeds:1000,request_id:'test-cross-crop'});
    assert.equal(deniedSeed.statusCode,409,deniedSeed.body);assert.equal(deniedSeed.json().error,'ADDITIONAL_SOWING_REQUIRES_ONE_OPEN_CORN_PLAN');
 
-   await page.getByRole('navigation',{name:'计划工作台分区'}).getByRole('button',{name:'生产季计划',exact:true}).click();
+   await page.getByRole('navigation',{name:'田块工作区导航'}).getByRole('button',{name:'生产季计划',exact:true}).click();
    await expect(page.getByRole('region',{name:'确认本田种子用量',exact:true})).toHaveCount(0);
    await page.reload();
    await page.getByRole('region',{name:'田块目录'}).getByRole('button',{name:/TEST_ONLY 自助登记 C/}).click();
@@ -709,7 +710,7 @@ test('TEST_ONLY manager can register exact additional slots, with no inherited w
    assert.equal((await readPlans(C)).programs[0].fact_id,savedPlan.fact_id);
    console.log('TEST_ONLY_ADDITIONAL_PLANNED_SOYBEAN_MANAGER_READBACK=PASS');
   }else{
-  await page.getByRole('navigation',{name:'计划工作台分区'}).getByRole('button',{name:'生产季计划',exact:true}).click();
+  await page.getByRole('navigation',{name:'田块工作区导航'}).getByRole('button',{name:'生产季计划',exact:true}).click();
   const demandCard=page.getByRole('region',{name:'确认本田种子用量',exact:true});
   await expect(demandCard.getByText(/批次 FIXTURE-LOT/)).toBeVisible();
   await demandCard.getByLabel('计划用量（粒）',{exact:true}).fill('320000');
