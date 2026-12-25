@@ -921,6 +921,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     await page.waitForFunction(id=>document.querySelector('select[aria-label="已有经营计划"]')?.value===id,expectedId);
     await page.getByRole('region',{name:'当前计划决策依据',exact:true}).waitFor();
    }else await page.getByText(/尚未选择生产计划，不能关联当前决策依据/).waitFor();
+   const rememberedSciencePlan=await page.getByLabel('已有经营计划',{exact:true}).inputValue();
    console.log('PASS PRODUCT_SOURCE_CATALOG_BEFORE_PROGRAM_TEST_ONLY');
    const automaticResource=joint.r2.resources?page.waitForResponse(r=>r.url()===origin+root+'/resources'&&r.request().method()==='GET'):null;
    await farmGo('资源资产');
@@ -1044,7 +1045,12 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
    await page.getByRole('region',{name:'年度生产计划'}).waitFor();
    await farmGo('田块');await enterField();
    const workCatalog=await page.evaluate(p=>fetch(p).then(r=>r.json()).then(x=>x.item),root+'/programs');
+   const rememberedAuthorized=rememberedSciencePlan&&workCatalog.programs.some(p=>p.payload.program_id===rememberedSciencePlan)?rememberedSciencePlan:'';
+   // Returning from the farm may asynchronously restore the previously opened plan.
+   // Wait for that exact remembered context, never infer it from a sole future plan.
+   if(rememberedAuthorized)await page.waitForFunction(id=>document.querySelector('select[aria-label="已有经营计划"]')?.value===id,rememberedAuthorized);
    const selectedBeforeWork=await page.getByLabel('已有经营计划',{exact:true}).inputValue();
+   assert.equal(selectedBeforeWork,rememberedAuthorized);
    await fieldNav.getByRole('button',{name:'工作安排',exact:true}).click();
    if(selectedBeforeWork){
     const expectedId=selectedBeforeWork;
