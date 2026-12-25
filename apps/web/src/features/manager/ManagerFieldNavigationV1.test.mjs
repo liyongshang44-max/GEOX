@@ -55,6 +55,12 @@ test('farm and field plan-bearing pages use one current-season selection with no
   [{seasons:[s('A','ACTIVE')],programs:[p('one','A'),p('two','A')]},undefined],
   [{seasons:[s('A','ACTIVE')],programs:[p('active','A')]},'active'],
   [{seasons:[s('B','PLANNED')],programs:[p('future','B')]},'future'],
+  [{seasons:[s('A','CLOSED'),s('B','PLANNED')],programs:[p('historical','A')]},undefined],
+  [{seasons:[s('A','CLOSED'),s('B','PLANNED')],programs:[p('historical','A'),p('future','B')]},'future'],
+  [{seasons:[s('A','COMPLETED'),s('B','PLANNED')],programs:[p('historical','A')]},undefined],
+  [{seasons:[s('A','CLOSED')],programs:[p('historical','A')]},undefined],
+  [{seasons:[s('A','PLANNED'),s('B','PLANNED')],programs:[p('one','A')]},undefined],
+  [{seasons:[],programs:[p('unmatched','A')]},undefined],
   [{seasons:[s('A','PLANNED'),s('B','PLANNED')],programs:[p('p1','A'),p('p2','B')]},undefined],
   [{seasons:[],programs:[]},undefined],
  ];

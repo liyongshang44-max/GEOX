@@ -6,12 +6,12 @@ type AuthorizedPlanCatalog={seasons:readonly {season_id:string;status:string}[];
 // or plans are intentional choices; a future plan must not replace an active season.
 export function uniqueCurrentManagerProgramV1(x:AuthorizedPlanCatalog):string|undefined{
  const active=x.seasons.filter(s=>s.status==="ACTIVE");
- if(active.length>1)return undefined;
- if(active.length===1){
-  const programs=x.programs.filter(p=>p.payload.season_id===active[0].season_id);
-  return programs.length===1?programs[0].payload.program_id:undefined;
- }
- return x.programs.length===1?x.programs[0].payload.program_id:undefined;
+ // When no season is active, prefer a single explicitly planned season. A
+ // closed season is historical, not a substitute for an unplanned next season.
+ const eligible=active.length?active:x.seasons.filter(s=>s.status==="PLANNED");
+ if(eligible.length!==1)return undefined;
+ const programs=x.programs.filter(p=>p.payload.season_id===eligible[0].season_id);
+ return programs.length===1?programs[0].payload.program_id:undefined;
 }
 // Work remains an independent daily-work entry, as do monitoring, archive and comparison.
 export function autoOpenManagerProgramV1(x:AuthorizedPlanCatalog,panel:FieldPanel):string|undefined{

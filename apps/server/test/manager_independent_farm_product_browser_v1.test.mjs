@@ -775,6 +775,22 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
    const initialFacts=await factCount(),initialWrites=businessWrites.length;
    await farmProduct('FOP');await stable(plan.payload.program_id,initialFacts,initialWrites);
    await fieldPage('科学评估');await stable(plan.payload.program_id,initialFacts,initialWrites);
+   // Season turnover: a sole closed historical plan must not be selected for
+   // an explicitly planned next season with no program. These are fixture-only
+   // catalog transitions; the product navigation must not write business facts.
+   const nextId='test-only-next-planned-B';
+   const status=async(id,value)=>query('UPDATE public.field_season_index_v1 SET status=$1 WHERE field_id=$2 AND season_id=$3',[value,A,id]);
+   await status(plan.payload.season_id,'CLOSED');
+   await query(`INSERT INTO public.field_season_index_v1 VALUES($1,$2,$3,'TEST_ONLY next season','CORN',$4,$5,'PLANNED',1,1)`,[profile.scope.tenant_id,A,nextId,day(400),day(500)]);
+   for(const name of ['FOP','ADR','Asset Line','B-Line']){await farmProduct(name);await expect(shared.getByRole('region',{name:'选择计划作物季'})).toContainText('下一个计划季尚无生产计划');await stable('',initialFacts,initialWrites);}
+   for(const name of ['生产季计划','科学评估','季内经营']){await fieldPage(name);await expect(shared.getByRole('region',{name:'选择计划作物季'})).toBeVisible();await stable('',initialFacts,initialWrites);}
+   await farmProduct('FOP');await shared.getByRole('button',{name:'为该计划季制定计划',exact:true}).click();await expect(page.getByLabel('实际作物季',{exact:true})).toHaveValue(nextId);assert.equal(await factCount(),initialFacts);assert.equal(businessWrites.length,initialWrites);
+   await fieldPage('科学评估');await picker.selectOption(plan.payload.program_id);await stable(plan.payload.program_id,initialFacts,initialWrites);await fieldNav().getByRole('button',{name:'季内经营',exact:true}).click();await stable(plan.payload.program_id,initialFacts,initialWrites);
+   console.log('PASS_CROSS_SEASON_CLOSED_HISTORY_NEVER_REPLACES_NEXT_PLANNED_WITHOUT_PLAN_AND_EXPLICIT_HISTORY_REMAINS_READABLE');
+   await status(plan.payload.season_id,'PLANNED');
+   await farmProduct('FOP');await expect(shared.getByRole('region',{name:'选择计划作物季'})).toContainText('多个计划季');await stable('',initialFacts,initialWrites);
+   console.log('PASS_CROSS_SEASON_MULTIPLE_PLANNED_REQUIRE_EXPLICIT_SELECTION');
+   await query('DELETE FROM public.field_season_index_v1 WHERE field_id=$1 AND season_id=$2',[A,nextId]);
    await addActive(currentId);const before=await factCount(),writes=businessWrites.length;
    // State 2: actual active A has no plan, future B alone must never be substituted.
    for(const name of ['FOP','ADR','Asset Line','B-Line']){await farmProduct(name);await missing();await stable('',before,writes);}
@@ -814,6 +830,13 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
    assert.equal(await seasonCount(),3);const catalog=await page.evaluate(async field=>(await fetch('/api/v1/manager/fields/'+field+'/programs').then(r=>r.json())).item,A);
    assert.equal(catalog.programs.length,2);assert(catalog.programs.some(x=>x.fact_id===plan.fact_id&&x.payload.season_id===plan.payload.season_id));assert(catalog.programs.some(x=>x.fact_id===active.fact_id&&x.payload.season_id===currentId));
    console.log('PASS_CROSS_SEASON_MULTIPLE_ACTIVE_REQUIRE_EXPLICIT_SELECTION_NO_WRONG_SEASON_OR_DUPLICATE_WRITES');
+   // Once the active seasons close, a unique next planned program is preferred
+   // over any number of historical plans. Explicit historical review survives.
+   await status(currentId,'CLOSED');await status(secondId,'CLOSED');
+   for(const name of ['FOP','ADR','Asset Line','B-Line']){await farmProduct(name);await stable(plan.payload.program_id,multiFacts,multiWrites);}
+   for(const name of ['生产季计划','科学评估','季内经营']){await fieldPage(name);await stable(plan.payload.program_id,multiFacts,multiWrites);}
+   await picker.selectOption(active.payload.program_id);await stable(active.payload.program_id,multiFacts,multiWrites);
+   console.log('PASS_CROSS_SEASON_NEXT_PLANNED_PREFERRED_OVER_CLOSED_HISTORY_NO_WRITES');
    await screen('cross-season-explicit-context.png');return;
   }
   if(lowBurden){
