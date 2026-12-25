@@ -2120,9 +2120,16 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
      await page.reload();await enterField();
      await tab('计划',false);await page.getByLabel('已有经营计划',{exact:true}).selectOption(program.payload.program_id);
      await page.getByText('经营计划已保存，决策资料尚未确认。',{exact:true}).waitFor();
+     await tab('科学');
+     const captureButton=page.getByRole('button',{name:'补存当前决策资料',exact:true});
+     assert.equal(await captureButton.isEnabled(),false);
      await expected.restoreCapture();
+     const refreshed=await receive('GET',root+'/programs',()=>page.getByRole('button',{name:'重新核对决策资料权限',exact:true}).click());
+     assert.equal(refreshed.basis_capture_available,true);
+     assert.equal(refreshed.programs.find(p=>p.payload.program_id===program.payload.program_id).fact_id,program.fact_id);
+     await captureButton.waitFor();
      const recovered=page.waitForResponse(r=>r.url()===origin+root+'/decision-bases'&&r.request().method()==='POST');
-     await tab('科学');await page.getByRole('button',{name:'补存当前决策资料',exact:true}).click();
+     await captureButton.click();
      ar=await recovered;
      const read=await page.evaluate(p=>fetch(p).then(r=>r.json()),root+'/programs');
      assert.equal(read.item.programs.filter(p=>p.payload.program_id===program.payload.program_id).length,1);
