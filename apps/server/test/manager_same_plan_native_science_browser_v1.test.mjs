@@ -390,6 +390,7 @@ test(qualifiedPdfPath?'R2 same original plan: reviewed PDF science, original bas
      expires_at:expires,actions:['READ_HISTORICAL_PRODUCTION','WRITE_HISTORICAL_PRODUCTION','CLOSE_PRODUCTION_SEASON']};
    await page.reload();await open('TEST_ONLY 田块 A');await planTab();await page.getByLabel('已有经营计划').selectOption(p.payload.program_id);
  }
+ await planTab(); // Candidate generation belongs to FOP's complete plan, not the farm/field overview or ADR intake.
  const science=b=>b.basis.manager_production_science.result;
  await expect(rect('自动生成生产候选方案').getByText('灌溉：尚未评价')).toBeVisible();
  const livePreview=rect('当前科学评价预览'),savedReadout=rect('已保存的科学参考');

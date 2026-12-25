@@ -1245,6 +1245,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     console.log('PASS PRODUCT_FARM_SOURCE_AND_REGISTERED_SEASON_READ_NO_WRITE_TEST_ONLY');page.off('request',overviewWatch);
     console.log('PASS PRODUCT_FARM_ANNUAL_AND_RESOURCE_NATIVE_PLAN_READ_NO_WRITE_TEST_ONLY');
     await page.getByRole('region',{name:'已保存生产目标'}).getByText('1,000 t',{exact:true}).waitFor();
+    await page.getByRole('button',{name:'查看整季生产方案',exact:true}).click();
     await page.getByRole('region',{name:'耕种前准备计划'}).getByText('土壤检测',{exact:true}).waitFor();
     await tab('计划',false);
     assert.equal(await page.getByLabel('目标产量 t/ha',{exact:true}).count(),0);
@@ -1407,7 +1408,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
       await page.getByText(decision==='REVISE'?/经理反馈：修订计划/:/经理反馈：维持计划/).waitFor();return {path,saved};
      };
      const firstWork=await draft('TEST_ONLY obtain exact soil report');
-     await tab('总览');await page.getByRole('region',{name:'耕种前准备计划'}).getByText(firstWork.draft.reason,{exact:true}).waitFor();
+     await tab('总览');await page.getByRole('button',{name:'查看整季生产方案',exact:true}).click();await page.getByRole('region',{name:'耕种前准备计划'}).getByText(firstWork.draft.reason,{exact:true}).waitFor();
      if(process.env.P6_KNMI_HISTORY_SOURCE&&process.env.RUNNER_TEMP)await page.screenshot({path:resolve(process.env.RUNNER_TEMP,'manager-preseason-work.png'),fullPage:true});
      await page.getByRole('region',{name:'耕种前准备计划'}).getByText(/已保存草案 · 未派发/).waitFor();
      const low=await joint.r2.w2.addReport(5.2,null);
@@ -1510,7 +1511,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
       await page.getByRole('button',{name:'返回工作清单',exact:true}).click();
       await page.getByRole('button',{name:'刷新工作与反馈',exact:true}).click();await page.getByRole('region',{name:'准备工作反馈清单'}).getByText('报告版本 '+corrected.revision+' · 维持计划',{exact:true}).waitFor();
       await capture('06-work-list');
-      await tab('总览');await page.getByRole('region',{name:'耕种前准备计划'}).getByText(/隔离参考诊断：.*pH 6\.2/).waitFor();await capture('01-overview');
+      await tab('总览');await capture('01-overview');await page.getByRole('button',{name:'查看整季生产方案',exact:true}).click();await page.getByRole('region',{name:'耕种前准备计划'}).getByText(/隔离参考诊断：.*pH 6\.2/).waitFor();
       await tab('田块档案');await page.getByRole('region',{name:'已登记边界预览'}).waitFor();await capture('02-land');
       await tab('计划',false);await page.getByRole('heading',{name:'生产计划 · 阶段与工作',exact:true}).waitFor();await capture('03-plan');
       await tab('资料');await page.getByRole('region',{name:'生产计划报告引用'}).getByText(/引用仍对应当前有效报告/).waitFor();await page.getByRole('article',{name:'土壤报告版本'}).filter({hasText:'版本 '+corrected.revision}).waitFor();await capture('04-data');
