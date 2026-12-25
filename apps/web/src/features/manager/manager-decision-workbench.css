@@ -240,3 +240,27 @@
 @media(max-width:650px){.r2CustomerApp .gxSharedPlanContext .gxPlanContextIdentity label{margin:0;width:100%;display:grid;grid-template-columns:minmax(0,1fr)}.r2CustomerApp .gxSharedPlanContext .gxPlanContextIdentity select{width:100%;max-width:none}}
 @media(min-width:901px){.gxFieldRail{max-height:calc(100vh - 28px);overflow:auto;overscroll-behavior:contain;scrollbar-width:thin}}
 .gxResourceDecisionSummary{border-top:1px solid #dce6e1;padding-top:12px}
+/* Verified on the real isolated Chromium entry: keep the menu toggle mobile-only,
+   strengthen the primary/selected hierarchy, and show both decision layers soon. */
+.r2CustomerApp .gxFieldRail>.gxFieldMenuToggle{display:none!important}
+.r2CustomerApp .gxFieldNavigation .gxFieldProduct{align-items:flex-start;text-align:left;padding:9px 10px}
+.r2CustomerApp .gxFieldNavigation .gxFieldProduct[aria-pressed=true]{background:#17694f!important;color:#fff!important}
+.r2CustomerApp .gxFieldNavigation .gxFieldProduct[aria-pressed=true] span{color:#e5f4eb}
+.r2CustomerApp .gxFieldNavigation .gxFieldProduct:not([aria-pressed=true]):hover{background:#e5eee8}
+.r2CustomerApp .gxFieldPageHeader{padding-block:8px 12px}
+.r2CustomerApp .gxFieldPageHeader .productPageHeader__eyebrow{margin:0 0 2px}
+.r2CustomerApp .gxFieldPageHeader .productPageHeader__title{margin:0;font-size:clamp(20px,2.3vw,30px)}
+.r2CustomerApp .gxFieldWorkspace[data-view=planHome] .gxBaselineDetails{margin:8px 0}
+.gxBaselinePhases{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:8px 0}
+.gxBaselinePhases>article{border:1px solid #dce6e1;border-radius:8px;padding:10px;min-width:0}
+.gxBaselinePhases h4,.gxBaselinePhases p{margin:4px 0}
+@media(max-width:900px){.r2CustomerApp .gxFieldRail>.gxFieldMenuToggle{display:flex!important}}
+@media(max-width:600px){.gxBaselinePhases{grid-template-columns:minmax(0,1fr)}}
+@media(min-width:1050px){
+ .r2CustomerApp .gxTwoLayerSummary{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(0,1fr);gap:10px 18px;align-items:start}
+ .r2CustomerApp .gxTwoLayerSummary>*{grid-column:1/-1}
+ .r2CustomerApp .gxTwoLayerSummary>[aria-label="第一层：整季科学基准方案"]{grid-column:1;min-width:0}
+ .r2CustomerApp .gxTwoLayerSummary>.gxResourceDecisionSummary{grid-column:2;border:1px solid #dce6e1;border-radius:12px;padding:14px;min-width:0;align-self:stretch}
+ .r2CustomerApp .r2Breadcrumb{max-width:1720px;width:calc(100% - 48px)}
+}
+@media(max-width:900px){.r2CustomerApp .gxFieldRail>.gxFieldMenuToggle{justify-content:space-between!important;text-align:left;gap:12px}}

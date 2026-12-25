@@ -763,14 +763,14 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
    await expect(action('返回农场')).toBeEnabled();
    const before=businessWrites.length;
    const products=page.getByRole('navigation',{name:'田块工作区导航',exact:true});
-   await expect(products.locator('[data-product-entry]')).toHaveCount(5);await expect(products.locator('.gxFieldSubpages button')).toHaveCount(12);await expect(page.getByRole('navigation',{name:'计划工作台分区'})).toHaveCount(0);
+   await expect(page.getByRole('button',{name:'工作区菜单'})).not.toBeVisible();await expect(products.locator('[data-product-entry]')).toHaveCount(5);await expect(products.locator('.gxFieldSubpages button')).toHaveCount(12);await expect(page.getByRole('navigation',{name:'计划工作台分区'})).toHaveCount(0);
    for(const [name,surface] of [['MCFT','monitor'],['ADR','science'],['Asset Line','resources'],['B-Line','execution'],['FOP','planHome']]){
     const choice=products.getByRole('button',{name:new RegExp('^'+name)});
     await choice.click();await expect(choice).toHaveAttribute('aria-pressed','true');
     await expect(page.locator('.r2DecisionFlow')).toHaveAttribute('data-view',surface);
     if(surface==='execution')await expect(rect('原计划作业证据核对')).toBeVisible();
     if(surface==='monitor'){await expect(rect('田块天气和卫星监测')).toBeVisible();await expect(rect('田块档案')).toHaveCount(0);}
-    if(surface==='planHome'){await expect(rect('第一层：整季科学基准方案')).toBeVisible();await expect(rect('第二层：实施条件')).toBeVisible();await expect(rect('自动生成生产候选方案')).toHaveCount(0);await expect(rect('原计划作业证据核对')).toHaveCount(0);}
+    if(surface==='planHome'){await expect(rect('第一层：整季科学基准方案')).toBeVisible();await expect(rect('第二层：实施条件')).toBeVisible();await expect(rect('第一层：整季科学基准方案').locator('details.gxBaselineDetails')).toBeVisible();assert.equal(await rect('第一层：整季科学基准方案').locator('details.gxBaselineDetails').evaluate(e=>e.open),false);await expect(rect('自动生成生产候选方案')).toHaveCount(0);await expect(rect('原计划作业证据核对')).toHaveCount(0);}
     if(surface==='resources')await expect(rect('人员设备库存供水档案')).toBeVisible();
    }
    assert.equal(businessWrites.length,before);

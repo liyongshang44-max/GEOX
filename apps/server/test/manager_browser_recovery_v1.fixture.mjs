@@ -891,7 +891,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
      await saveArchive('TEST_ONLY lease declaration','TEST_ONLY add land use');
      await archiveEditor.getByRole('button',{name:'录入测绘资料',exact:true}).click();await archiveEditor.getByLabel('测绘方式',{exact:true}).selectOption('GNSS');await archiveEditor.getByLabel('测绘日期',{exact:true}).fill('2026-01-01');await archiveEditor.getByLabel('声明测绘精度 m',{exact:true}).fill('0.2');
      await saveArchive('TEST_ONLY GNSS survey','TEST_ONLY add survey');
-     await fieldNav.getByRole('button',{name:'资源约束',exact:true}).click();
+     await fieldNav.getByRole('button',{name:'设备与供水',exact:true}).click();
      archiveEditor=page.getByRole('region',{name:'供水设施',exact:true});
      await archiveEditor.getByRole('button',{name:'录入供水设施',exact:true}).click();await archiveEditor.getByLabel('设施供水来源或名称',{exact:true}).fill('TEST_ONLY supply');await archiveEditor.getByLabel('设施声明流量 m³/h',{exact:true}).fill('200');await archiveEditor.getByLabel('供水许可凭证',{exact:true}).fill('TEST_ONLY permit');await archiveEditor.getByLabel('声明配额 m³',{exact:true}).fill('30000');await archiveEditor.getByLabel('配额开始日期',{exact:true}).fill('2028-01-01');await archiveEditor.getByLabel('配额结束日期',{exact:true}).fill('2028-12-31');await saveArchive('TEST_ONLY supply declaration','TEST_ONLY add facility');
      const beforeFacility=(await page.evaluate(p=>fetch(p).then(r=>r.json()),longPath)).item;
@@ -2160,8 +2160,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
      page.on('request',watchSpatialWrites);
      await spatial.getByText('当前边界版本与资料来源',{exact:true}).click();
      const currentGeometry=await page.evaluate(p=>fetch(p).then(r=>r.json()),root+'/geometry');
-     const image=page.getByRole('region',{name:'田块天气和卫星监测'}).getByText(/最近有效影像：2025-11-03T00:00:00.000Z/);
-     await page.getByText('同步状态与来源',{exact:true}).click();
+     const image=spatial.getByText(/最近有效影像：2025-11-03T00:00:00.000Z/);
      await image.waitFor();
      await spatial.getByText('Sentinel-2 边界版本：'+currentGeometry.geometry_updated_ts_ms+' · 最近完成检查：2025-11-05T12:00:00.000Z',{exact:true}).waitFor();
      const reloadSpatial=async()=>{
