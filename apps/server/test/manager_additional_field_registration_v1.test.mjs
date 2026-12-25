@@ -218,7 +218,7 @@ test('TEST_ONLY manager can register exact additional slots, with no inherited w
   await page.goto(host+'/manager/decisions');await page.getByRole('link',{name:'经理登录'}).click();
   const form=page.getByRole('region',{name:'登记获准的追加田块'});
   await form.getByLabel('追加田块名称',{exact:true}).fill(intended.name);
-  await form.getByLabel('追加田块登记面积（ha，可留空）',{exact:true}).fill('7.5');
+  await form.getByText('已有文档面积（可选）',{exact:true}).click();await form.getByLabel('追加田块登记面积（ha，可留空）',{exact:true}).fill('7.5');
   const ack=page.waitForResponse(r=>r.request().method()==='POST'&&new URL(r.url()).pathname===base);
   await form.getByRole('button',{name:'确认登记追加田块',exact:true}).click();
   const response=await ack;assert(response.ok(),await response.text());assert.deepEqual(response.request().postDataJSON(),intended);

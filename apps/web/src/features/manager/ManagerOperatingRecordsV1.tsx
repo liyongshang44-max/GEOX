@@ -13,12 +13,20 @@ type Option={id:string;fact:string;name:string};
 type Draft={kind:Line["kind"];item:string;source_ref:string;line_ref:string;occurred_on:string;quantity:string;unit:string;amount:string;currency:string};
 export type OperatingDraft={plan:string;fact:string;rows:Draft[]};
 const kinds={CONSUMPTION:"投入消耗",COST:"已发生支出",SALE:"销售收入"};
+const internalSource=(s:string)=>/^GEOX-MANAGER-DECLARATION-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(s);
 const blank=():Draft=>({kind:"CONSUMPTION",item:"",source_ref:"",line_ref:"",occurred_on:"",quantity:"",unit:"kg",amount:"",currency:"CNY"});
+// Internal references are generated once when the user explicitly chooses
+// a daily declaration. They are never substituted for a real external voucher.
+export function dailyOperatingDraftV1(id=globalThis.crypto.randomUUID(),day=new Date().toLocaleDateString('sv-SE')):Draft{
+ const source_ref='GEOX-MANAGER-DECLARATION-'+id;
+ if(!internalSource(source_ref)||!/^\d{4}-\d{2}-\d{2}$/.test(day)||!Number.isFinite(Date.parse(day))||new Date(day).toISOString().slice(0,10)!==day)throw Error("记录编号或日期无效");
+ return {...blank(),source_ref,line_ref:"1",occurred_on:day};
+}
 // Copy only the known original voucher header. The new row still needs its
 // actual distinct line identity, item, kind, quantity and amount.
 export function sameVoucherLineDraftV1(base:Draft):Draft{
  const src=base.source_ref.trim(),day=base.occurred_on;
- if(!src||!/^\d{4}-\d{2}-\d{2}$/.test(day)||!Number.isFinite(Date.parse(day))||new Date(day).toISOString().slice(0,10)!==day)throw Error("请先核对原凭证编号与日期。");
+ if(internalSource(src)||!src||!/^\d{4}-\d{2}-\d{2}$/.test(day)||!Number.isFinite(Date.parse(day))||new Date(day).toISOString().slice(0,10)!==day)throw Error("请先核对原凭证编号与日期。");
  return {...blank(),source_ref:src,occurred_on:day,currency:base.currency,kind:base.kind,unit:base.kind==="SALE"?"kg":base.kind==="CONSUMPTION"?base.unit:"kg"};
 }
 
@@ -50,7 +58,7 @@ export function OperatingRecordEditor({value,onChange,plans,bound,disabled,seaso
  const update=(i:number,patch:Partial<Draft>)=>onChange({...value,rows:value.rows.map((r,j)=>i===j?{...r,...patch}:r)});
  if(!plans.length&&!bound&&!value.rows.length)return null;
  return <fieldset disabled={disabled}><legend>录入本季实际经营记录（选填）</legend>
-  <p>按原凭证录入；不修改库存、不发起结算、不作为设备执行证据。</p>
+  <p>可直接登记日常消耗或费用；有正式凭证时按原凭证录入。不修改库存、不发起结算、不作为设备执行证据。</p>
   <label>经营记录所属原计划<select aria-label="经营记录所属原计划" value={value.plan} disabled={!!bound} onChange={e=>{
    const p=plans.find(p=>p.id===e.target.value);
    onChange({...value,plan:p?.id??"",fact:p?.fact??""});
@@ -59,13 +67,15 @@ export function OperatingRecordEditor({value,onChange,plans,bound,disabled,seaso
   {value.rows.map((row,i)=><fieldset key={i} disabled={lockedCosts.some(x=>row.kind==="COST"&&row.source_ref.trim()===x.source_ref&&row.line_ref.trim()===x.line_ref)}><legend>经营明细 {i+1}</legend>
    {lockedCosts.some(x=>row.kind==="COST"&&row.source_ref.trim()===x.source_ref&&row.line_ref.trim()===x.line_ref)&&<p>跨田分摊凭证的本田份额已保存；不可通过单田修改或删除，需统一核对。</p>}
    <label>记录类型<select value={row.kind} onChange={e=>update(i,{kind:e.target.value as Draft["kind"],unit:"kg"})}>{Object.entries(kinds).filter(([k])=>!seasonOpen||k!=="SALE").map(([k,n])=><option key={k} value={k}>{n}</option>)}</select></label>
-   {(["item","occurred_on","source_ref","line_ref"] as const).map((k,j)=><label key={k}>{["项目或商品","业务日期","凭证编号","凭证行号"][j]}<input type={k==="occurred_on"?"date":"text"} value={row[k]} onChange={e=>update(i,{[k]:e.target.value})}/></label>)}
+   {(["item","occurred_on"] as const).map((k,j)=><label key={k}>{["项目或商品","业务日期"][j]}<input type={k==="occurred_on"?"date":"text"} value={row[k]} onChange={e=>update(i,{[k]:e.target.value})}/></label>)}
+   {internalSource(row.source_ref)?<div><p>来源：经理日常声明（系统记录号，不是外部凭证）</p><details><summary>查看记录号</summary>{row.source_ref}/{row.line_ref}</details></div>: (["source_ref","line_ref"] as const).map((k,j)=><label key={k}>{["凭证编号","凭证行号"][j]}<input type="text" value={row[k]} onChange={e=>update(i,{[k]:e.target.value})}/></label>)}
    {row.kind!=="COST"&&<><label>数量<input type="number" min="0" step="any" value={row.quantity} onChange={e=>update(i,{quantity:e.target.value})}/></label><label>单位<select value={row.unit} onChange={e=>update(i,{unit:e.target.value})}>{(row.kind==="SALE"?["kg","t"]:["seed","kg","t","L","m3","h","kWh"]).map(k=><option key={k}>{k}</option>)}</select></label></>}
    {row.kind!=="CONSUMPTION"&&<><label>凭证金额<input inputMode="decimal" value={row.amount} onChange={e=>update(i,{amount:e.target.value})}/></label><label>币种<select value={row.currency} onChange={e=>update(i,{currency:e.target.value})}>{["CNY","EUR","USD","GBP"].map(k=><option key={k}>{k}</option>)}</select></label></>}
-   <button type="button" className="customerButton" disabled={!value.plan||value.rows.length>=50||!row.source_ref.trim()||!/^\d{4}-\d{2}-\d{2}$/.test(row.occurred_on)||!Number.isFinite(Date.parse(row.occurred_on))||new Date(row.occurred_on).toISOString().slice(0,10)!==row.occurred_on} onClick={()=>onChange({...value,rows:[...value.rows,sameVoucherLineDraftV1(row)]})}>同一凭证增加下一行</button>
+   <button type="button" className="customerButton" disabled={internalSource(row.source_ref)||!value.plan||value.rows.length>=50||!row.source_ref.trim()||!/^\d{4}-\d{2}-\d{2}$/.test(row.occurred_on)||!Number.isFinite(Date.parse(row.occurred_on))||new Date(row.occurred_on).toISOString().slice(0,10)!==row.occurred_on} onClick={()=>onChange({...value,rows:[...value.rows,sameVoucherLineDraftV1(row)]})}>同一凭证增加下一行</button>
    <button type="button" className="customerButton" disabled={!!bound&&value.rows.length===1} onClick={()=>onChange({...value,rows:value.rows.filter((_,j)=>j!==i)})}>删除此明细</button>
   </fieldset>)}
   <button type="button" className="customerButton" disabled={!value.plan||value.rows.length>=50} onClick={()=>onChange({...value,rows:[...value.rows,blank()]})}>增加经营明细</button>
+  <button type="button" className="customerButton gxPrimaryAction" disabled={!value.plan||value.rows.length>=50} onClick={()=>onChange({...value,rows:[...value.rows,dailyOperatingDraftV1()]})}>新增日常记录（无外部凭证）</button>
  </fieldset>;
 }
 const money=(n:number|null,currency:string)=>n===null?"待核对":(n/100).toLocaleString("zh-CN",{minimumFractionDigits:2,maximumFractionDigits:2})+" "+currency;

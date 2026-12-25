@@ -44,9 +44,9 @@ export default function ManagerPlanExecutionEvidenceV1({field,program,season,tra
  const records=selectManagerPlanExecutionEvidenceV1(details,program,season);
  return <section aria-label="原计划作业证据核对">
   <p>这里只回读同田、同季、同一生产计划的授权作业证据。经理声明与设备或服务回执分开；未见回执不等于未作业。</p>
-  {records.length===0?<p>待核：暂没有可核实的原计划作业回执。</p>:records.map(r=><details key={r.plan_ref}>
-   <summary>{r.plan_ref} · {r.execution_state==="RECEIPT_RECORDED"?"已记录回执":"待核（尚无回执）"}{r.acceptance_ref?" · 验收："+(verdict[r.acceptance_verdict]??"未知"):""}</summary>
-   <p>原作业计划事实：{r.plan_fact_ref} · 任务：{r.task_ref??"待核"}</p>
+  {records.length===0?<p>待核：暂没有可核实的原计划作业回执。</p>:<p>已核对 {records.length} 项原计划关联作业，其中 {records.filter(r=>r.execution_state==="RECEIPT_RECORDED").length} 项已有回执，{records.filter(r=>r.execution_state==="UNKNOWN").length} 项待核对。</p>}{records.map((r,i)=><details key={r.plan_ref}>
+   <summary>作业 {i+1} · {r.execution_state==="RECEIPT_RECORDED"?"已记录回执":"待核（尚无回执）"}{r.acceptance_ref?" · 验收："+(verdict[r.acceptance_verdict]??"未知"):""}</summary>
+   <p>原作业编号：{r.plan_ref} · 原作业计划事实：{r.plan_fact_ref} · 任务：{r.task_ref??"待核"}</p>
    <p>回执：{r.receipt_ref??"未取得"} · 记录：{r.as_executed_ref??"未取得"} · 验收：{r.acceptance_ref??"未取得"}</p>
    <p>回执不是对田间实际效果的确认，不触发任何设备动作。</p>
   </details>)}

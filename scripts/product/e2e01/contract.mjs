@@ -620,6 +620,7 @@ export function customerWorkspaceProfile(p,subject){
  if(p&&Object.hasOwn(p,'r2_additional_s2_incremental_displays'))keys.push('r2_additional_s2_incremental_displays');
  if(p&&Object.hasOwn(p,'r2_production_science_sources'))keys.push('r2_production_science_sources');
  if(p&&Object.hasOwn(p,'r2_public_environment_source'))keys.push('r2_public_environment_source');
+ if(p&&Object.hasOwn(p,'r2_local_device_display'))keys.push('r2_local_device_display');
  if(!exactKeys(p,keys)||
  p.schema!=='geox.local-owner-customer-workspace.v1'||p.decision!=='AUTHORIZE_INDEPENDENT_CUSTOMER_TEST_ONLY'||
  typeof subject!=='string'||!customerUuid.test(subject)||p.subject!==subject||
@@ -666,6 +667,8 @@ export function customerWorkspaceProfile(p,subject){
   w.provider==='OPEN_METEO_FREE_NONCOMMERCIAL'&&exactKeys(w,[...autoKeys,'purpose'])&&w.purpose==='PERSONAL_NONCOMMERCIAL_TEST_ONLY'
  )&&w.boundary_mode==='CURRENT_SAVED_BOUNDARY'&&['ACTIVE','REVOKED'].includes(w.status)&&w.field_id==='field_customer_'+key&&approved(w.approval_ref)&&w.approval_ref!==p.approval_ref&&cookExpiry(w.valid_until)&&Date.parse(w.valid_until)<=Date.parse(p.expires_at)&&(w.status!=='ACTIVE'||p.status==='ACTIVE'&&p.field_grants.includes('READ_FIELD_GEOMETRY'));
  if(Object.hasOwn(p,'r2_field_weather_source')&&(!w||!(automaticWeather||sourceCommon(w)&&(w.provider==='KNMI_RETAINED_POINT_FORECAST'&&exactKeys(w,[...weatherKeys,'source_sha256'])&&hex64(w.source_sha256)||w.provider==='OPEN_METEO_CUSTOMER_GRID'&&exactKeys(w,[...weatherKeys,'approval_ref'])&&approved(w.approval_ref)))))throw Error('CUSTOMER_WEATHER_SOURCE_INVALID');
+ const local=p.r2_local_device_display;
+ if(Object.hasOwn(p,'r2_local_device_display')&&(!exactKeys(local,['status','mode','field_id','device_ids','approval_ref','valid_until'])||local.mode!=='TEST_ONLY'||local.field_id!=='field_customer_'+key||!['ACTIVE','REVOKED'].includes(local.status)||!Array.isArray(local.device_ids)||local.device_ids.length<1||local.device_ids.length>32||!local.device_ids.every(customerRef)||new Set(local.device_ids).size!==local.device_ids.length||!approved(local.approval_ref)||[p.approval_ref,w?.approval_ref,p.r2_s2_reference_display?.approval_ref,p.r2_s2_incremental_display?.approval_ref].includes(local.approval_ref)||!cookExpiry(local.valid_until)||Date.parse(local.valid_until)>Date.parse(p.expires_at)||local.status==='ACTIVE'&&(p.status!=='ACTIVE'||!p.field_grants.includes('READ_FIELD_RESOURCES'))))throw Error('CUSTOMER_LOCAL_DEVICE_DISPLAY_INVALID');
  const s2=p.r2_s2_reference_display;
  if(Object.hasOwn(p,'r2_s2_reference_display')&&(!exactKeys(s2,['status','field_id','boundary_sha256','boundary_version','receipt_sha256s','approval_ref','valid_until'])||!sourceCommon(s2)||!approved(s2.approval_ref)||!Array.isArray(s2.receipt_sha256s)||s2.receipt_sha256s.length<1||s2.receipt_sha256s.length>2||!s2.receipt_sha256s.every(hex64)||new Set(s2.receipt_sha256s).size!==s2.receipt_sha256s.length))throw Error('CUSTOMER_S2_SOURCE_INVALID');
  const incremental=p.r2_s2_incremental_display;
@@ -891,6 +894,13 @@ export function customerWorkspaceProfile(p,subject){
  }
  const makeRef=x=>Object.freeze({issuer,id:x,version:'1'});
  return Object.freeze({subject,farm_name:p.farm_name,requiredGroup,tenantRef:makeRef('fdw-local-customer-'+key),organizationRef:makeRef('fdw-local-customer-org-'+key),membershipRef:makeRef('group:'+requiredGroup),scope:Object.freeze({tenant_id:'tenant_customer_'+key,project_id:'farm_customer_'+key,group_id:'group_customer_'+key}),field_id:'field_customer_'+key,...(p.r2_farm_scope?{second_field_id:second}:{}),...(p.r2_independent_farm_setup?{setup_enabled:true}:{}),...(extra?{additional_field_ids:Object.freeze(extra.map(x=>x.field_id)),...(extra.some(x=>x.measure_write)?{additional_measure_write_ids:Object.freeze(extra.filter(x=>x.measure_write).map(x=>x.field_id))}:{}),...(extra.some(x=>x.resource_access)?{additional_resource_ids:Object.freeze(extra.filter(x=>x.resource_access).map(x=>x.field_id))}:{}),...(extra.some(x=>x.science_access)?{additional_science_ids:Object.freeze(extra.filter(x=>x.science_access).map(x=>x.field_id))}:{}),...(extra.some(x=>x.operating_write)?{additional_operating_write_ids:Object.freeze(extra.filter(x=>x.operating_write).map(x=>x.field_id))}:{}),...(extra.some(x=>x.work_access)?{additional_work_ids:Object.freeze(extra.filter(x=>x.work_access).map(x=>x.field_id))}:{}),...(extra.some(x=>x.stock_participation)?{additional_seed_participant_ids:Object.freeze(extra.filter(x=>x.stock_participation).map(x=>x.field_id))}:{}),...(extra.some(x=>x.first_season_write)?{additional_first_season_ids:Object.freeze(extra.filter(x=>x.first_season_write).map(x=>x.field_id))}:{}),...(extra.some(x=>x.plan_write)?{additional_plan_write_ids:Object.freeze(extra.filter(x=>x.plan_write).map(x=>x.field_id))}:{}),...(extra.some(x=>x.registration)?{additional_registration_ids:Object.freeze(extra.filter(x=>x.registration).map(x=>x.field_id))}:{}),...(extra.some(x=>x.boundary_write)?{additional_boundary_write_ids:Object.freeze(extra.filter(x=>x.boundary_write).map(x=>x.field_id))}:{})}:{})});
+}
+// Separate owner authority for local point observations. No existing policy gains access automatically.
+export function customerLocalDeviceDisplay(p,subject,a,clock=Date.now){
+ try{const profile=customerWorkspaceProfile(p,subject),g=p.r2_local_device_display,now=clock();
+  if(!g||p.status!=='ACTIVE'||g.status!=='ACTIVE'||a?.action!=='READ_FIELD_RESOURCES'||a.field_id!==g.field_id||a.field_id!==profile.field_id||!Object.entries(profile.scope).every(([k,v])=>a[k]===v)||!p.field_grants.includes('READ_FIELD_RESOURCES')||Date.parse(g.valid_until)<=now||Date.parse(p.expires_at)<=now||a.valid_until_ms<=now)return null;
+  return {field_id:g.field_id,device_ids:[...g.device_ids],approval_ref:g.approval_ref,valid_until:g.valid_until};
+ }catch{return null;}
 }
 export function customerWeatherSourceForField(p,fid){
  if(p.r2_field_weather_source?.field_id===fid)return p.r2_field_weather_source;

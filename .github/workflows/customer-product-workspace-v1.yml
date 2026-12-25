@@ -125,8 +125,11 @@ jobs:
           node --test scripts/product/e2e01/manager-session-continuity.test.mjs
           node scripts/product/e2e01/manager-weather-wait-browser.test.mjs
           node --import tsx --test apps/server/src/domain/program/manager_seasonal_science_baseline_v1.test.ts
+          pnpm --filter @geox/device-skills build
+          GEOX_TEST_SOWING_PGLITE_MODULE="$GEOX_ISOLATED_TOOLS/node_modules/@electric-sql/pglite/dist/index.js" node --import tsx --test apps/server/test/manager_local_device_observations_v1.test.mjs apps/server/test/manager_reference_changes_v1.test.mjs apps/server/test/manager_season_operating_entry_v1.test.mjs
           node --import tsx --test apps/server/test/manager_disposable_minio_recovery_fixture.test.mjs
           GEOX_TEST_SOWING_PGLITE_MODULE="$GEOX_ISOLATED_TOOLS/node_modules/@electric-sql/pglite/dist/index.js" node --import tsx --test apps/server/test/manager_same_plan_native_science_browser_v1.test.mjs
+          GEOX_TEST_SOWING_PGLITE_MODULE="$GEOX_ISOLATED_TOOLS/node_modules/@electric-sql/pglite/dist/index.js" GEOX_TEST_FARM_ACCEPTANCE=no-device GEOX_TEST_FARM_LOW_BURDEN_UI=1 GEOX_TEST_FARM_NO_DEVICE_WEATHER=1 GEOX_TEST_FARM_LOCAL_DEVICE=1 node --import tsx --test apps/server/test/manager_independent_farm_product_browser_v1.test.mjs
       - name: Owner-approved source-faithfulness native and manager integration without real sources
         run: |
           GEOX_TEST_ADR_OWNER_BINDINGS_SOURCE="$GEOX_ISOLATED_TOOLS/adr" node --import tsx --test scripts/product/e2e01/customer-adr-owner-test-bindings.test.mjs

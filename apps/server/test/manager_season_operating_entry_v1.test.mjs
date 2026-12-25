@@ -30,6 +30,10 @@ test('manager records cost and consumption during an open season, reloads, and c
  };
  const plan=(await req('POST',base+'/programs',{request_id:'p1',season_id:'s1',crop_code:'CORN',name:'TEST_ONLY',
  goal_profile:{yield_priority:'high',quality_priority:'medium',residue_priority:'medium',water_saving_priority:'medium',cost_priority:'medium'},targets:{yield_kg_per_ha:null,seasonal_irrigation_mm:null},constraints:{forbid_pesticide_classes:[],forbid_fertilizer_types:[],max_irrigation_mm_per_day:null,manual_approval_required_for:[],allow_night_irrigation:false},budget:null})).item;
+ assert.equal((await req('GET',base+'/programs')).item.program_write_available,true);assert.equal((await req('GET',base+'/programs')).item.basis_capture_available,true);
+ const beforeRightsCheck=(await query('SELECT count(*)::int n FROM facts')).rows[0].n;
+ restrict=true;assert.equal((await req('GET',base+'/programs')).item.program_write_available,false);assert.equal((await req('GET',base+'/programs')).item.basis_capture_available,true);
+ assert.equal((await query('SELECT count(*)::int n FROM facts')).rows[0].n,beforeRightsCheck);restrict=false;
  const path=base+'/programs/'+plan.payload.program_id+'/operating-records',day=new Date(Date.now()-86400000).toISOString().slice(0,10);
  const line={source_ref:'test-invoice',line_ref:'one',item:'fertilizer',occurred_on:day};
  const rec={program_id:plan.payload.program_id,program_fact_id:plan.fact_id,lines:[{...line,kind:'CONSUMPTION',quantity:500,unit:'kg'},{...line,kind:'COST',amount_minor:12025,currency:'CNY'}]};
@@ -129,4 +133,14 @@ test('farm annual cross-field exact duplicate money lines are unverified, not do
  // from exact duplicate entries; preserve them as a review candidate.
  const equalAllocation={...cost,amount_minor:60000};
  assert.equal(farmOperatingSubtotal('2041',[[row('2041',[equalAllocation])],[row('2041',[equalAllocation])]]).suspectedDuplicates.length,1);
+});
+
+test('daily manager declaration has its own stable identity and does not reuse an external voucher',async()=>{
+ const {dailyOperatingDraftV1,operatingRecords,sameVoucherLineDraftV1}=await import('../../web/src/features/manager/ManagerOperatingRecordsV1.tsx');
+ const row=dailyOperatingDraftV1('12345678-abcd-4321-abcd-123456789012','2026-12-25');
+ const records=operatingRecords({plan:'plan',fact:'version',rows:[{...row,item:'肥料',quantity:'12'}]});
+ assert.equal(records.lines[0].source_ref,row.source_ref);assert.equal(records.lines[0].line_ref,'1');
+ assert.equal(records.lines[0].quantity,12);assert.throws(()=>sameVoucherLineDraftV1(row));
+ assert.notEqual(dailyOperatingDraftV1('12345678-abcd-4321-abcd-123456789013','2026-12-25').source_ref,row.source_ref);
+ const real={...row,source_ref:'invoice-123',line_ref:'1'};assert.equal(sameVoucherLineDraftV1(real).source_ref,'invoice-123');
 });

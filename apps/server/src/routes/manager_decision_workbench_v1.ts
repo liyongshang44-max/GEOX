@@ -965,6 +965,25 @@ readProductionEvidence:async(a,p,cutoff,selection,mode)=>{
       }
     }catch(e){if(!(e instanceof ManagerAuthorityErrorV1&&e.status===403))throw e;}
    }
+   // Informational capability only: never replaces the actual mutation authorization.
+   // Anchor fields also need an explicit check; absence of additional-field mode is not a write grant.
+   let programWriteAvailable=false;
+   const programToken=/^Bearer ([^\s]+)$/i.exec(String(req.headers.authorization??""))?.[1];
+   if(programToken&&additional_field_plan_access!=="READ_ONLY")try{
+     const g=await authority.authorize(programToken,a.field_id,"WRITE_FIELD_PROGRAM");
+     if(g.actor_id===a.actor_id&&g.credential_ref===a.credential_ref&&g.tenant_id===a.tenant_id&&g.project_id===a.project_id&&g.group_id===a.group_id&&g.field_id===a.field_id&&g.mapping_version===a.mapping_version){
+       const check=()=>{authority.assertCurrent(g,a.field_id,"WRITE_FIELD_PROGRAM");if(additionalDraft?.field(a.field_id))additionalDraft.assertWriteCurrent(g);};
+       check();addCheck(check);programWriteAvailable=true;
+     }
+   }catch(e){if(!(e instanceof ManagerAuthorityErrorV1&&e.status===403))throw e;}
+   let basisCaptureAvailable=false;
+   if(programToken)try{
+     const g=await authority.authorize(programToken,a.field_id,"CAPTURE_DECISION_BASIS");
+     if(g.actor_id===a.actor_id&&g.credential_ref===a.credential_ref&&g.tenant_id===a.tenant_id&&g.project_id===a.project_id&&g.group_id===a.group_id&&g.field_id===a.field_id&&g.mapping_version===a.mapping_version){
+       const check=()=>authority.assertCurrent(g,a.field_id,"CAPTURE_DECISION_BASIS");
+       check();addCheck(check);basisCaptureAvailable=true;
+     }
+   }catch(e){if(!(e instanceof ManagerAuthorityErrorV1&&e.status===403))throw e;}
    let firstSeasonAvailable=false;
    if(additional_field_plan_access==="DRAFTS_ONLY"&&additionalDraft?.assertFirstSeasonCurrent&&await additionalFieldFirstSeasonReadyV1(c,a)){
     try{const season=await firstSeasonAuthority(req,a);addCheck(season.check);firstSeasonAvailable=true;}
@@ -1017,7 +1036,7 @@ readProductionEvidence:async(a,p,cutoff,selection,mode)=>{
      }
      thermal[s.season_id]=await readThermal(req,c,a,addCheck,s,p,declarations.sowing[s.season_id]??null);
    }
-   return {...catalog,...(additionalSowingAvailable?{additional_sowing_available:true}:{}),...(firstSeasonAvailable?{additional_first_season_available:true}:{}),...(nextSeasonAvailable?{additional_next_season_available:true}:{}),...(additional_field_plan_access?{additional_field_plan_access}:{}),...(farmSetupAnchor===a.field_id?{farm_setup_available:true}:{}),...(declarations?{active_season_declarations:declarations.stages,active_season_sowing_dates:declarations.sowing,active_season_thermal_context:thermal,...(sowingCorrectionAvailable?{sowing_correction_available:true}:{}),...(activeIntakeAvailable?{active_season_intake_available:true}:{})}:{}),...(farmSowing?.mode==="TEST_ONLY"&&authority.readFarmOperationSources?{farm_sowing_available:true}:{}),...(sources?.w3ReferenceEnabled?.(a)===true?{w3_reference_available:true}:{})};
+   return {...catalog,program_write_available:programWriteAvailable,basis_capture_available:basisCaptureAvailable,...(additionalSowingAvailable?{additional_sowing_available:true}:{}),...(firstSeasonAvailable?{additional_first_season_available:true}:{}),...(nextSeasonAvailable?{additional_next_season_available:true}:{}),...(additional_field_plan_access?{additional_field_plan_access}:{}),...(farmSetupAnchor===a.field_id?{farm_setup_available:true}:{}),...(declarations?{active_season_declarations:declarations.stages,active_season_sowing_dates:declarations.sowing,active_season_thermal_context:thermal,...(sowingCorrectionAvailable?{sowing_correction_available:true}:{}),...(activeIntakeAvailable?{active_season_intake_available:true}:{})}:{}),...(farmSowing?.mode==="TEST_ONLY"&&authority.readFarmOperationSources?{farm_sowing_available:true}:{}),...(sources?.w3ReferenceEnabled?.(a)===true?{w3_reference_available:true}:{})};
  }));
  // Calculation-only POST, existing read grant and read-only DB transaction; no persisted facts.
  app.post(prefix+"/programs/:program_id/water-reference",{bodyLimit:4096},(req,reply)=>run(req,reply,"READ_FIELD_PROGRAM",async(c,a)=>{

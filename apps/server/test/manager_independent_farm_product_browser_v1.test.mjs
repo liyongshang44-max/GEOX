@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import Fastify from 'fastify';
 import {pathToFileURL} from 'node:url';
 import {registerManagerPilotModuleV1} from '../src/modules/product/registerManagerPilotModuleV1.ts';
-import {issuer,hash,customerWorkspaceProfile,customerWorkspaceDirectory,customerAdditionalRegistrationGrantCurrent,customerAdditionalSeedParticipants,customerWorkspaceLiveRoute,customerWorkspaceStructuralRoute,customerHistoricalProductionAllowed,customerActiveSeasonIntakeCurrent} from '../../../scripts/product/e2e01/contract.mjs';
+import {issuer,hash,customerWorkspaceProfile,customerWorkspaceDirectory,customerAdditionalRegistrationGrantCurrent,customerAdditionalSeedParticipants,customerWorkspaceLiveRoute,customerWorkspaceStructuralRoute,customerHistoricalProductionAllowed,customerActiveSeasonIntakeCurrent,customerLocalDeviceDisplay} from '../../../scripts/product/e2e01/contract.mjs';
 import {createManagerProgramV1} from '../src/domain/program/manager_field_program_v1.ts';
 import {recordSowingAdoptionV1} from '../src/domain/program/manager_sowing_adoption_v1.ts';
 import {registerManagerIndependentFarmSetupV1,independentFarmSetupReaderV1} from '../src/routes/manager_independent_farm_setup_v1.ts';
@@ -32,6 +32,8 @@ import {openDisposableRecoveryV1} from './manager_disposable_postgres_recovery_f
 import {verifyOriginalPlanAnnualJourney,seasonExecutionFixtureSchema} from './manager_original_plan_annual_journey_fixture.mjs';
 const acceptance=process.env.GEOX_TEST_FARM_ACCEPTANCE;
 const lowBurden=process.env.GEOX_TEST_FARM_LOW_BURDEN_UI==='1';
+const localDeviceScenario=process.env.GEOX_TEST_FARM_LOCAL_DEVICE==='1';
+if(localDeviceScenario&&(!lowBurden||acceptance!=='no-device'||process.env.GEOX_TEST_OPENED_CUSTOMER_CONFIG||process.env.GEOX_TEST_OIDC_URL))throw Error('Requires isolated no-device-start fixture');
 if(lowBurden&&!['no-device','midseason-intake'].includes(acceptance))throw Error('Low-burden fixture needs one independent new or active-season test');
 const thermalScenario=process.env.GEOX_TEST_FARM_THERMAL_PROGRESS==='1';
 const thermalQualified=thermalScenario&&process.env.GEOX_TEST_FARM_THERMAL_QUALIFIED==='1';
@@ -91,14 +93,24 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
  CREATE TABLE public.field_polygon_v1(tenant_id text,field_id text,polygon_geojson_json jsonb,updated_ts_ms bigint,PRIMARY KEY(tenant_id,field_id));
   CREATE TABLE public.field_season_index_v1(tenant_id text,field_id text,season_id text,name text,crop text,start_date date,end_date date,status text,created_ts_ms bigint,updated_ts_ms bigint,
  PRIMARY KEY(tenant_id,field_id,season_id));`);
- if(deereDirectoryScenario)await db.exec(`CREATE TABLE public.device_binding_index_v1(tenant_id text,field_id text,device_id text,bound_ts_ms bigint);CREATE TABLE public.device_index_v1(tenant_id text,device_id text,display_name text);CREATE TABLE public.device_capability(tenant_id text,device_id text,capabilities jsonb,updated_ts_ms bigint);`);
+ if(deereDirectoryScenario||localDeviceScenario)await db.exec(`CREATE TABLE public.device_binding_index_v1(tenant_id text,field_id text,device_id text,bound_ts_ms bigint);CREATE TABLE public.device_index_v1(tenant_id text,device_id text,display_name text);CREATE TABLE public.device_capability(tenant_id text,device_id text,capabilities jsonb,updated_ts_ms bigint);`);
+ if(localDeviceScenario)await db.exec(`CREATE TABLE device_observation_index_v1(tenant_id text,project_id text,group_id text,device_id text,field_id text,metric text,observed_at timestamptz,observed_at_ts_ms bigint,value_num double precision,value_text text,unit text,confidence double precision,quality_flags_json jsonb,fact_id text,PRIMARY KEY(tenant_id,device_id,metric,observed_at_ts_ms));`);
  let closedClock=null,caseInput=null,caseAllowed=true;
  if(continuous)await db.exec(seasonExecutionFixtureSchema+`
  CREATE TABLE public.twin_fact_visibility_epoch_v1(visibility_epoch_id text PRIMARY KEY,status text);
  INSERT INTO public.twin_fact_visibility_epoch_v1 VALUES('visibility-epoch-testing','ACTIVE');
  CREATE TABLE public.twin_fact_visibility_index_v1(fact_id text PRIMARY KEY,visibility_epoch_id text,visibility_anchor_xid8 xid8);`);
- const scopedQuery=async(conn,sql,values)=>{const r=closedClock&&sql==='SELECT clock_timestamp() AS now'
-   ?await conn.query('SELECT $1::timestamptz AS now',[closedClock]):await conn.query(sql,values);
+ // The disposable WASM database can report identical clock_timestamp values
+ // across separate fast browser transactions. Inject an advancing fixture
+ // clock only for this low-burden PGlite scenario, never native PostgreSQL.
+ // The application still enforces exact CAS and chronological versions.
+ let fixtureClock=0;
+ const scopedQuery=async(conn,sql,values)=>{
+   const clockRead=sql==='SELECT clock_timestamp() AS now';
+   const simulatedClock=clockRead&&lowBurden&&!recoveryBin&&!stockBin&&!openedRecoveryBin&&!closedClock
+    ?new Date(fixtureClock=Math.max(Date.now(),fixtureClock+1)).toISOString():null;
+   const r=clockRead&&(closedClock||simulatedClock)
+   ?await conn.query('SELECT $1::timestamptz AS now',[closedClock??simulatedClock]):await conn.query(sql,values);
    return {...r,rowCount:r.rowCount??(r.rows.length||r.affectedRows||0)};};
  const query=(sql,values)=>scopedQuery(db,sql,values);
  // PGlite is one connection; match pooled transaction boundaries without
@@ -119,7 +131,7 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
  if(scientific||acceptance)testActions.push(...scienceActions,'UPDATE_FIELD');
  if(continuous||acceptance)testActions.push('READ_FIELD_WORK_RECORD','WRITE_FIELD_WORK_RECORD');
  if(sharedWater)testActions.push('READ_SHARED_RESOURCES','WRITE_SHARED_RESOURCES');
- if(deereDirectoryScenario)testActions.push('READ_FIELD_RESOURCES');
+ if(deereDirectoryScenario||localDeviceScenario)testActions.push('READ_FIELD_RESOURCES');
  const name=openedPolicy?.farm_name??'GEOX Independent Test Farm';
  const p=openedPolicy??{schema:'geox.local-owner-customer-workspace.v1',decision:'AUTHORIZE_INDEPENDENT_CUSTOMER_TEST_ONLY',
   subject,farm_name:name,revision:1,status:'ACTIVE',create_status:'ACTIVE',field_grants:testActions,approval_ref:'farm-owner',expires_at:expires};
@@ -313,6 +325,7 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
     membership_status:'ACTIVE',mapping_version:'fdw-local-mapping-v1',credential_ref:hash(token),valid_until:expires};
   },authorizeResource(){return {};},invalidate(){}},
   ...d,...(adr?{customerAdrSources:adr.entry}:{}),...(deereDirectory?{deereEquipmentDirectory:deereDirectory}:{}),
+  ...(localDeviceScenario?{localDeviceDisplay:a=>customerLocalDeviceDisplay(policy,subject,a)}:{}),
   // Isolated identity mapping for distinct setup actors. These identities
   // get only anchor geometry and land listing, never manager permissions.
   async resolveLandGrant(input){
@@ -419,7 +432,7 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
  await login();
  console.log('P18_PHASE=SETUP');
  await page.getByLabel('第一块田名称').fill('TEST_ONLY 田块 A');
- if(!lowBurden)await page.getByLabel('首次田块登记面积').fill('20');
+ if(!lowBurden){await page.getByText('已有文档面积（可选）',{exact:true}).click();await page.getByLabel('首次田块登记面积').fill('20');}
  await expect(action('打开首块田边界')).toHaveCount(0);
  const delayFirstDirectory=acceptance==='no-device';
  const fieldRoute='**/api/v1/manager/fields';
@@ -533,7 +546,7 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
   await action('返回农场').click();
   const third=rect('登记获准的追加田块');
   await third.getByLabel('追加田块名称',{exact:true}).fill('TEST_ONLY 开户后第三田');
-  await third.getByLabel('追加田块登记面积（ha，可留空）',{exact:true}).fill('7');
+  await third.getByText('已有文档面积（可选）',{exact:true}).click();await third.getByLabel('追加田块登记面积（ha，可留空）',{exact:true}).fill('7');
   const ack=page.waitForResponse(r=>r.request().method()==='POST'&&new URL(r.url()).pathname==='/api/v1/manager/fields');
   await third.getByRole('button',{name:'确认登记追加田块',exact:true}).click();
   const reply=await ack;assert(reply.ok(),await reply.text());
@@ -757,6 +770,36 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
     if(surface==='resources')await expect(rect('人员设备库存供水档案')).toBeVisible();
    }
    assert.equal(businessWrites.length,before);
+   if(localDeviceScenario){
+    // Connect one exact isolated canonical sensor only after starting without a device.
+    // No manager or production identity is used to synthesize live data.
+    const {writeDeviceObservationFactV1}=await import('../src/services/device_observation_service_v1.ts');
+    const time=Date.now();
+    await query('INSERT INTO device_index_v1 VALUES($1,$2,$3)',[profile.scope.tenant_id,'fixture-local-meter','TEST_ONLY local weather and soil']);
+    await query('INSERT INTO device_binding_index_v1 VALUES($1,$2,$3,$4)',[profile.scope.tenant_id,A,'fixture-local-meter',time-60000]);
+    const base={...profile.scope,field_id:A,device_id:'fixture-local-meter',quality_flags:['OK'],confidence:1,observed_at_ts_ms:time-1000,source_lane:'FORMAL_OPERATION',formal_eligible:true,evidence_level:'FORMAL'};
+    await writeDeviceObservationFactV1({query},{...base,metric:'air_temperature',value:21,unit:'°C',source_fact_id:'fixture-local-air'});
+    await writeDeviceObservationFactV1({query},{...base,metric:'soil_moisture',value:23,unit:'%VWC',source_fact_id:'fixture-local-soil'});
+    policy.r2_local_device_display={mode:'TEST_ONLY',status:'ACTIVE',field_id:A,device_ids:['fixture-local-meter'],approval_ref:'local-point-owner-test',valid_until:expires};
+    await products.getByRole('button',{name:/^MCFT/}).click();
+    const weather=rect('田块天气预报');
+    await weather.getByLabel('天气观测来源').selectOption('local');
+    await expect(weather.getByText('气温：21 °C',{exact:true})).toBeVisible({timeout:12000});
+    await expect(weather.getByText('未来天气预报（公共模型）',{exact:true})).toBeVisible();
+    await weather.getByLabel('天气观测来源').selectOption('public');
+    await expect(weather.getByText('气温：21 °C',{exact:true})).toHaveCount(0);
+    await weather.getByLabel('天气观测来源').selectOption('auto');
+    await expect(weather.getByText('气温：21 °C',{exact:true})).toBeVisible();
+    const history=rect('历史观测与水分预测');
+    await history.getByLabel('土壤观测来源').selectOption('local');
+    await expect(history.getByText('土壤体积含水率：23 %VWC',{exact:true})).toBeVisible();
+    policy.r2_local_device_display.status='REVOKED';policy.revision++;
+    await expect(weather.getByText('气温：21 °C',{exact:true})).toHaveCount(0,{timeout:15000});
+    await expect(history.getByText('土壤体积含水率：23 %VWC',{exact:true})).toHaveCount(0,{timeout:15000});
+    assert.equal(businessWrites.length,before);
+    await products.getByRole('button',{name:/^FOP/}).click();
+    console.log('PASS_LOCAL_DEVICE_OBSERVATION_SWITCH_PUBLIC_FUTURE_DISTINCT_REVOKE_TEST_ONLY');
+   }
    if(sharedWater){
     await products.getByRole('button',{name:/^Asset Line/}).click();
     const stock=rect('人员设备库存供水档案');await stock.getByRole('button',{name:'登记资源',exact:true}).click();
@@ -856,6 +899,33 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
     assert.equal(stored.versions.length,1);assert.equal(stored.current.records.lines.length,2);
     assert.equal(stored.current.records.lines.reduce((n,r)=>n+r.amount_minor,0),120000);assert.equal(businessWrites.length,priorWrites+1);
     console.log('PASS_OPERATING_SINGLE_HEADER_TWO_LINES_LOST_ACK_RELOAD_NO_DUPLICATE_TEST_ONLY');
+   }
+   if(localDeviceScenario){
+    // One authentic manager route, exact original program; no duplicate season.
+    await page.getByRole('navigation',{name:'GEOX 五产品导航'}).getByRole('button',{name:/^ADR/}).click();
+    await expect(rect('本季科学结论与下一步')).toBeVisible();
+    await rect('本季科学结论与下一步').getByRole('button',{name:'补充种子品种资料',exact:true}).click();
+    const intake=rect('生产资料录入');
+    await expect(intake.getByText(/本季：玉米/)).toBeVisible();
+    await expect(intake.getByLabel('资料所属作物季')).toHaveCount(0);
+    const variety=rect('种子品种资料');await variety.getByRole('button',{name:'录入或修改品种代码',exact:true}).click();
+    await variety.getByLabel('当前计划品种').fill('TEST_ONLY_LOCAL_CULTIVAR');
+    const rev=apiResponse('PUT','/programs/'+plan.payload.program_id);
+    await variety.getByRole('button',{name:'保存品种并更新计划依据',exact:true}).click();const revised=(await (await rev).json()).item;
+    assert.equal(revised.payload.program_id,plan.payload.program_id);assert.equal(revised.payload.season_id,plan.payload.season_id);assert.equal(revised.payload.revision.previous_fact_id,plan.fact_id);assert.equal(revised.payload.variety_code,'TEST_ONLY_LOCAL_CULTIVAR');
+    await expect(variety.getByText(/当前计划品种代码（经理声明）：TEST_ONLY_LOCAL_CULTIVAR/)).toBeVisible();
+    await page.getByRole('navigation',{name:'GEOX 五产品导航'}).getByRole('button',{name:/^FOP/}).click();
+    await expect(page.getByLabel('已有经营计划')).toHaveValue(plan.payload.program_id);
+    const op=rect('生产季内经营记录');await op.getByRole('button',{name:'登记季内经营',exact:true}).click();
+    await op.getByRole('button',{name:'新增日常记录（无外部凭证）',exact:true}).click();const record=op.getByRole('group',{name:'经营明细 1',exact:true});
+    await expect(record.getByLabel('凭证编号')).toHaveCount(0);
+    await record.getByLabel('项目或商品').fill('TEST_ONLY fertilizer');await record.getByLabel('数量').fill('12');
+    const saveOp=apiResponse('POST','/operating-records');await op.getByRole('button',{name:'保存季内经营',exact:true}).click();
+    const receipt=await saveOp;assert.match(receipt.request().postDataJSON().records.lines[0].source_ref,/^GEOX-MANAGER-DECLARATION-/);
+    await expect(op.getByText('已保存并核对季内经营记录。',{exact:true})).toBeVisible();
+    const catalog=(await page.evaluate(async A=>(await fetch('/api/v1/manager/fields/'+A+'/programs').then(r=>r.json())).item,A));
+    assert.equal(catalog.programs.length,1);assert.equal(catalog.seasons.length,1);assert.equal(catalog.programs[0].fact_id,revised.fact_id);
+    console.log('PASS_ADR_INLINE_VARIETY_ORIGINAL_PROGRAM_AUTO_SEASON_DAILY_INTERNAL_REFERENCE_TEST_ONLY');
    }
    console.log('PASS_MANAGER_LOW_BURDEN_FIVE_PRODUCT_EXACT_PLAN_NEW_OR_ACTIVE_QUICK_WORK_NO_DUPLICATE_TEST_ONLY',JSON.stringify({intake,name_auto:true,required_optional_typing:0,normal_result_typing:0,navigation_new_writes:0}));
    return;

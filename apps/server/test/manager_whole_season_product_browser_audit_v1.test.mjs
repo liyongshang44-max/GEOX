@@ -82,7 +82,7 @@ test(executionOnly?'R2 original plan: native-shaped isolated receipt, anomaly an
   .then(async r=>{assert(r.ok(),method+' '+ends+' '+r.status()+' '+(await r.text()).slice(0,200));return r;});
  await page.goto(address+'/manager/decisions');await login();
  await page.getByLabel('第一块田名称').fill('TEST_ONLY 田块 A');
- await page.getByLabel('首次田块登记面积').fill('20');
+ await page.getByText('已有文档面积（可选）',{exact:true}).click();await page.getByLabel('首次田块登记面积').fill('20');
  await action('确认登记第一块田').click();await open('TEST_ONLY 田块 A');
  const screen=name=>page.screenshot({path:join(output,name),fullPage:true});
  const planTab=()=>page.getByRole('navigation',{name:'计划工作台分区'}).getByRole('button',{name:'生产季计划',exact:true}).click();
@@ -146,13 +146,14 @@ test(executionOnly?'R2 original plan: native-shaped isolated receipt, anomaly an
   await query("INSERT INTO public.operation_plan_index_v1 VALUES($1,$2,$3,$4,'fixture-operation','DISPATCHED',$5,$6,'fixture-task',NULL,'fixture-transition-head',1)",[fscope.tenant_id,fscope.project_id,fscope.group_id,A,season_id,program_id]);
   await planTab();await page.getByLabel('已有经营计划').selectOption(program_id);
   const execution=rect('原计划作业证据核对');
-  await expect(execution.getByText(/fixture-operation · 待核/)).toBeVisible();
+  await expect(execution.getByText(/作业 1 · 待核/)).toBeVisible();
   // In-memory native-shape fixture for receiving a receipt, not live execution or a production write.
   link.receipt_fact_id='fixture-receipt';
   caseInput.facts.push(fact('fixture-receipt','ao_act_receipt_v0',{act_task_id:'fixture-task'}));
   await query("UPDATE public.operation_plan_index_v1 SET receipt_fact_id='fixture-receipt',source_fact_id='fixture-receipt',status='ACKED'");
-  await expect(execution.getByText(/fixture-operation · 已记录回执/)).toBeVisible({timeout:12000});
-  await execution.getByText(/fixture-operation · 已记录回执/).click();
+  await expect(execution.getByText(/作业 1 · 已记录回执/)).toBeVisible({timeout:12000});
+  await execution.getByText(/作业 1 · 已记录回执/).click();
+  await expect(execution.getByText(/原作业编号：fixture-operation/)).toBeVisible();
   await expect(execution.getByText(/原作业计划事实：fixture-plan-fact/)).toBeVisible();
   await expect(execution.getByText(/回执：fixture-receipt/)).toBeVisible();
   await screen('原计划作业回执-TEST_ONLY.jpg');
@@ -160,7 +161,7 @@ test(executionOnly?'R2 original plan: native-shaped isolated receipt, anomaly an
   caseInput.facts[2].payload.program_id='other-program';
   await expect(execution.getByText(/暂没有可核实/)).toBeVisible({timeout:12000});
   caseInput.facts[2].payload.program_id=program_id;
-  await expect(execution.getByText(/fixture-operation · 已记录回执/)).toBeVisible({timeout:12000});
+  await expect(execution.getByText(/作业 1 · 已记录回执/)).toBeVisible({timeout:12000});
   caseAllowed=false;
   await expect(execution.getByText(/暂没有可核实/)).toBeVisible({timeout:12000});
   await expect(execution.getByText(/fixture-receipt/)).toHaveCount(0);
