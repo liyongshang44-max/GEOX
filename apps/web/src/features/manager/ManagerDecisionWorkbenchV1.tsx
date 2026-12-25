@@ -929,6 +929,7 @@ function FarmResourceRegister({field,transport,landChoices=[],dirty,locked}:{fie
  const path="/api/v1/manager/fields/"+part(field)+"/shared-resources",key="geox-manager-shared-resource-pending:"+field;
  const [view,setView]=React.useState<FarmResourceRead|null>(null),[status,setStatus]=React.useState("正在读取资源档案"),[editing,setEditing]=React.useState(false),[busy,setBusy]=React.useState(false);
  const [kind,setKind]=React.useState<FarmResourceRow["kind"]>("PERSONNEL"),[name,setName]=React.useState(""),[source,setSource]=React.useState(""),[date,setDate]=React.useState(""),[detail,setDetail]=React.useState(""),[quantity,setQuantity]=React.useState(""),[unit,setUnit]=React.useState("kg");
+ const autoProvenance=React.useRef({source:false,date:false});
  const [draft,setDraft]=React.useState<Record<string,string>>({}),[editBase,setEditBase]=React.useState<{fact_id:string|null;row:FarmResourceRow|null;baseline:FarmResourceRow|null}|null>(null),[reason,setReason]=React.useState("");
  React.useLayoutEffect(()=>{if(dirty)dirty.current=editing;if(locked)locked.current=busy;return()=>{if(dirty)dirty.current=false;if(locked)locked.current=false;};},[dirty,locked,editing,busy]);
  const [fieldRefs,setFieldRefs]=React.useState<string[]>([field]),[shareChoices,setShareChoices]=React.useState<ManagedField[]>([]),[checkingShare,setCheckingShare]=React.useState(false);
@@ -942,6 +943,7 @@ function FarmResourceRegister({field,transport,landChoices=[],dirty,locked}:{fie
  const staleEdit=!!editBase&&(view?.current?.fact_id??null)!==editBase.fact_id;
  const closeEdit=()=>{++scopeRun.current;setCheckingShare(false);setShareChoices([]);setEditing(false);setEditBase(null);setReason("");};
  const openEdit=(row:FarmResourceRow|null)=>{if(!view||busy||pending)return;try{
+  autoProvenance.current={source:!row,date:!row};
   if(row){const f=farmResourceFormFromRow(row);const baseline=farmResourceFormRow(f,field,row.resource_id,row);setKind(f.kind);setName(f.name);setSource(f.source);setDate(f.date);setDetail(f.detail);setQuantity(f.quantity);setUnit(f.unit);setDraft(f.draft);setEditBase({fact_id:view.current?.fact_id??null,row,baseline});}
   else{setName("");setDetail("");setQuantity("");setSource("经理登记声明");setDate(new Date().toISOString().slice(0,10));setUnit("kg");setDraft({});setEditBase({fact_id:view.current?.fact_id??null,row:null,baseline:null});}
   setFieldRefs(row?[...row.field_refs]:[field]);setShareChoices([]);setReason("");setEditing(true);
@@ -952,8 +954,8 @@ function FarmResourceRegister({field,transport,landChoices=[],dirty,locked}:{fie
    const b=JSON.parse(raw),pairs:Record<string,string>={lot_ref:b.lot_ref,label_version:b.label_version,...(seed?{crop_code:b.crop_code,variety_name:b.variety_name}:{})};
    const val=(v:unknown)=>typeof v==="string"&&v.trim()===v&&v.length>0&&v.length<=300&&!/[\x00-\x1f\x7f]/.test(v);
    if(![b.source_ref,b.as_of,...Object.values(pairs),...(seed?[]:[b.product_label])].every(val)||!/^\d{4}-\d{2}-\d{2}$/.test(b.as_of)||!Number.isFinite(Date.parse(b.as_of))||new Date(b.as_of).toISOString().slice(0,10)!==b.as_of)throw Error("原记录资料不完整，请按实际原件核对。");
-   if(Object.entries(pairs).some(([k,v])=>!!draft[k]?.trim()&&draft[k].trim()!==v)||source.trim()&&source.trim()!==b.source_ref||date&&date!==b.as_of||!seed&&detail.trim()&&detail.trim()!==b.product_label)throw Error("原来填入的资料与导出记录不同。请核对差异，不自动覆盖。");
-   setSource(b.source_ref);setDate(b.as_of);if(!seed)setDetail(b.product_label);
+   if(Object.entries(pairs).some(([k,v])=>!!draft[k]?.trim()&&draft[k].trim()!==v)||!autoProvenance.current.source&&source.trim()&&source.trim()!==b.source_ref||!autoProvenance.current.date&&date&&date!==b.as_of||!seed&&detail.trim()&&detail.trim()!==b.product_label)throw Error("原来填入的资料与导出记录不同。请核对差异，不自动覆盖。");
+   autoProvenance.current={source:false,date:false};setSource(b.source_ref);setDate(b.as_of);if(!seed)setDetail(b.product_label);
    setDraft(d=>({...d,...pairs,[seed?"confirm_balance":"confirm_fert"]:""}));setStatus("已带出原导出记录的批次、来源及日期；请核对后确认。库存声明和实际可用量保持分别处理。");
   }catch(e){setStatus(e instanceof Error?e.message:"无法采用导出记录。");}
  };
@@ -1008,7 +1010,7 @@ function FarmResourceRegister({field,transport,landChoices=[],dirty,locked}:{fie
  {kind!=="PERSONNEL"&&<label>{kind==="STOCK"?"商品名称":kind==="EQUIPMENT"?"设备类型":"供水来源"}<input aria-label="资源具体说明" value={detail} maxLength={300} disabled={busy} onChange={e=>setDetail(e.target.value)}/></label>}
  {(kind==="STOCK"||kind==="WATER")&&<label>{kind==="STOCK"?"声明库存数量（未知可留空）":"声明流量 m³/h（未知可留空）"}<input aria-label="声明资源数量" type="number" min="0" max="1000000000" step="any" value={quantity} disabled={busy} onChange={e=>setQuantity(e.target.value)}/></label>}
  {kind==="STOCK"&&<><label>库存单位<select aria-label="库存单位" value={unit} disabled={busy} onChange={e=>{setUnit(e.target.value);setDraft(d=>({...d,package_quantity:"",package_unit:"",count_basis:""}));}}>{["kg","L","t","m3","count","bag"].map(u=><option key={u}>{u}</option>)}</select></label></>}
- <label>资料来源<input aria-label="资源资料来源" maxLength={300} value={source} disabled={busy} onChange={e=>setSource(e.target.value)}/></label><label>资料或盘点日期<input aria-label="资源资料日期" type="date" value={date} disabled={busy} onChange={e=>setDate(e.target.value)}/></label>
+ <label>资料来源<input aria-label="资源资料来源" maxLength={300} value={source} disabled={busy} onChange={e=>{autoProvenance.current.source=false;setSource(e.target.value);}}/></label><label>资料或盘点日期<input aria-label="资源资料日期" type="date" value={date} disabled={busy} onChange={e=>{autoProvenance.current.date=false;setDate(e.target.value);}}/></label>
  <fieldset disabled={busy||checkingShare}><legend>资源适用田块</legend><p>一次登记，按所选田块引用同一资源。不表示每块田独占库存、已分配或已预约。</p>{fieldRefs.includes(field)&&<p>当前登记田块（已选）</p>}{fieldRefs.filter(f=>f!==field&&!shareChoices.some(c=>c.field_id===f)).length>0&&<p>已保留原登记的其他适用田块；核对共享范围后可调整。</p>}{landChoices.some(f=>f.field_id!==field)&&<button type="button" className="customerButton" onClick={()=>void checkShareScope()}>核对可共享田块</button>}{shareChoices.map(f=><label key={f.field_id}><input type="checkbox" aria-label={"共享至 "+f.name} checked={fieldRefs.includes(f.field_id)} disabled={!fieldRefs.includes(f.field_id)&&fieldRefs.length>=8} onChange={e=>setFieldRefs(old=>e.target.checked?[...old,f.field_id]:old.filter(x=>x!==f.field_id))}/>{f.name}</label>)}</fieldset>
  <p>{kind==="STOCK"?"有种子或肥料库存表格？展开下方补充资料直接导入。":"没有额外技术资料，可直接确认保存；实际可用性仍为未知。"}</p><details><summary>补充资源资料（可选）</summary><p>{kind==="STOCK"?"可导入已有库存表格，核对批次、标签及数量口径。没有原件可先登记商品。":kind==="WATER"?"有供水证明、额度或排班时再补充。":kind==="PERSONNEL"?"有技能或工作时间安排时再补充。":"有设备能力、状态或使用时段时再补充。"}</p><p>以下生产条件按实际资料填写，可留空；生产计划不要求先完成资源登记。</p>
  {kind==="PERSONNEL"&&<>{fieldSelect("personnel_kind","人员类别",[["UNKNOWN","未知"],["EMPLOYEE","雇员"],["CONTRACTOR","承包人员"],["OTHER","其他"]],"UNKNOWN")}{fieldInput("skills","技能（逗号分隔）")}</>}

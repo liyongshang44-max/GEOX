@@ -808,8 +808,16 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
     const header='来源,版本,盘点日,有效截止日,批次,作物,品种,标签版本,数量口径,单位,每袋粒数,数量,未释放预留,已消耗,其他不可用';
     const row=['TEST_ONLY 仓库导出','csv-v1',day(0),day(10),'LOT-CSV','CORN','VAR-CSV','LABEL-CSV','ON_HAND','seed','','850000','50000','10000','0'];
     await stock.getByLabel('导入种子库存快照',{exact:true}).setInputFiles({name:'stock.csv',mimeType:'text/csv',buffer:Buffer.from(header+'\n'+row.join(',')+'\n')});
+    const source=stock.getByLabel('资源资料来源',{exact:true}),sourceDate=stock.getByLabel('资源资料日期',{exact:true});
+    await expect(source).toHaveValue('经理登记声明');
+    await expect(sourceDate).toHaveValue(new Date().toISOString().slice(0,10));
     await stock.getByRole('button',{name:'采用表中已有批次资料',exact:true}).click();
     for(const [k,v] of [['批次号','LOT-CSV'],['品种名称','VAR-CSV'],['作物代码（与生产季一致）','CORN'],['商品标签版本','LABEL-CSV'],['资源资料来源','TEST_ONLY 仓库导出'],['资源资料日期',day(0)]])await expect(stock.getByLabel(k,{exact:true})).toHaveValue(v);
+    await source.fill('TEST_ONLY different explicit source');
+    await stock.getByRole('button',{name:'采用表中已有批次资料',exact:true}).click();
+    await expect(stock.getByText('原来填入的资料与导出记录不同。请核对差异，不自动覆盖。',{exact:true})).toBeVisible();
+    await expect(source).toHaveValue('TEST_ONLY different explicit source');
+    await source.fill('TEST_ONLY 仓库导出');
     await expect(stock.getByLabel('声明资源数量',{exact:true})).toHaveValue('');
     assert.equal(businessWrites.length,before);
     await stock.getByLabel('已核实来源、批次、数量口径及有效期',{exact:true}).check();

@@ -606,9 +606,13 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
      lot_ref:fertLot,product_label:fertLabel,label_version:fertLabelVersion,basis:'ON_HAND',unit:'kg',
      quantity:350,reserved:40,consumed:20,unavailable:10};
     for(const [title,value] of [['资源名称',fertName],['资源具体说明',fertLabel],['声明资源数量','450'],['批次号',fertLot],
-     ['商品标签版本',fertLabelVersion],['资源资料来源',fertExport.source_ref],['资源资料日期',day]])await resources.getByLabel(title,{exact:true}).fill(value);
+     ['商品标签版本',fertLabelVersion]])await resources.getByLabel(title,{exact:true}).fill(value);
     await resources.getByLabel('导入肥料库存快照',{exact:true}).setInputFiles({name:'fertilizer-browser-v1.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(fertExport))});
     const fertConfirmation=resources.getByLabel('已核实肥料快照来源、批次、数量口径及有效期',{exact:true});
+    await fertConfirmation.waitFor();
+    await resources.getByRole('button',{name:'采用表中已有批次资料',exact:true}).click();
+    assert.equal(await resources.getByLabel('资源资料来源',{exact:true}).inputValue(),fertExport.source_ref);
+    assert.equal(await resources.getByLabel('资源资料日期',{exact:true}).inputValue(),day);
     assert.equal(await fertConfirmation.isChecked(),false);
     await fertConfirmation.check();
     // A normal CSV stock export reuses the exact original manager confirmation and save path.
@@ -963,9 +967,11 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
      await panel.getByLabel('品种名称',{exact:true}).fill('TEST_ONLY seed');
      await panel.getByLabel('每包实际数量',{exact:true}).fill('1000');
      await panel.getByLabel('每包数量单位',{exact:true}).selectOption('seed');
-     // A new declaration must carry its own source, not the previous inventory's provenance.
-     assert.equal(await panel.getByLabel('资源资料来源',{exact:true}).inputValue(),'');
-     assert.equal(await panel.getByLabel('资源资料日期',{exact:true}).inputValue(),'');
+     // A new declaration starts with its own manager declaration and current date,
+     // not the preceding inventory's provenance. Explicitly cleared provenance still blocks saving.
+     assert.equal(await panel.getByLabel('资源资料来源',{exact:true}).inputValue(),'经理登记声明');
+     assert.ok([new Date().toISOString().slice(0,10),new Date(Date.now()-60000).toISOString().slice(0,10)].includes(await panel.getByLabel('资源资料日期',{exact:true}).inputValue()));
+     await panel.getByLabel('资源资料来源',{exact:true}).fill('');
      assert.equal(await panel.getByRole('button',{name:'确认保存资源',exact:true}).isEnabled(),false);
      await panel.getByLabel('资源资料来源',{exact:true}).fill('TEST_ONLY independent seed count');
      await panel.getByLabel('资源资料日期',{exact:true}).fill('2026-01-02');
