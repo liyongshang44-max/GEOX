@@ -895,6 +895,28 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
    await expect(card.getByText(/适用的本田历史日温/)).toBeVisible();
    await expect(card.getByText(/GDU/)).toHaveCount(0);
    assert.equal(businessWrites.length,before);
+   if(process.env.GEOX_TEST_FARM_SOWING_CORRECTION==="1"){
+    thermalAllowed=true;thermalMissingDay=false;
+    await page.getByRole('button',{name:'补充或纠正实际播种日',exact:true}).click();
+    await page.getByLabel('补正实际播种日',{exact:true}).fill(day(-2));
+    await page.getByLabel('补正最晚播种日',{exact:true}).fill(day(-2));
+    await page.getByLabel('播种日期更正理由',{exact:true}).fill('Fixture correction from actual record');
+    await page.getByRole('button',{name:'保存播种日并重新评价',exact:true}).click();
+    await expect(card.getByText(/经理声明的实际播种日/)).toContainText(day(-2));
+    const corrected=(await read()).programs.find(v=>v.payload.program_id===plan.payload.program_id);
+    assert.notEqual(corrected.fact_id,plan.fact_id);assert.equal(corrected.payload.revision.previous_fact_id,plan.fact_id);
+    assert.deepEqual(corrected.payload.manager_reported_sowing,{earliest_date:day(-2),latest_date:day(-2)});
+    const evaluated=await progress();
+    if(thermalQualified)assert.equal(evaluated.reason_code,'ACTUAL_SOWING_SOURCE_CONFLICT');
+    else assert.equal(evaluated.bounds.upper_gdu,20);
+    await page.reload();await open('TEST_ONLY 田块 A');await planTab();
+    const newSelect=page.getByLabel('已有经营计划',{exact:true});if(await newSelect.inputValue()!==plan.payload.program_id)await newSelect.selectOption(plan.payload.program_id);
+    await expect(card.getByText(/经理声明的实际播种日/)).toContainText(day(-2));
+    await expect(card.getByText(/已核适用的阶段模型结果/)).toHaveCount(0);
+    const review=await page.evaluate(async({A,p})=>(await fetch('/api/v1/manager/fields/'+A+'/programs/'+p.payload.program_id+'?view=production-plan&fact_id='+p.fact_id).then(r=>r.json())).item.production_plan.sources.stage_review,{A,p:corrected});
+    assert.equal(review.status,'STAGE_NOT_QUALIFIED');assert.equal(review.action_authority,false);
+    console.log('PASS_MANAGER_SOWING_CORRECTION_EXACT_PLAN_REEVALUATION_READBACK_TEST_ONLY');
+   }
    console.log(thermalQualified?'PASS_M07_ADMITTED_THERMAL_STAGE_AUTHORITY_SAME_FOP_REVIEW_MISSING_REGION_REVOKE_NO_WRITES_TEST_ONLY':'PASS_MANAGER_M07_ACTUAL_SOWING_THERMAL_REFERENCE_MISSING_DAY_WRONG_SCOPE_REVOKE_NO_WRITES_TEST_ONLY');
    return;
   }

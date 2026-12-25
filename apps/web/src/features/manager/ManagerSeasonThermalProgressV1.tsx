@@ -69,3 +69,23 @@ export function ManagerFopStageReviewV1({review,plan,basis,kindLabels}:{review?:
   <p>不自动变更计划、剂量、作业窗口或水分需求；经理核对后仍使用原工作修订与确认机制。</p>
  </section>;
 }
+
+
+// Explicit manager declaration only. The original plan revision is retained;
+// clicking save is not approval of agronomic evidence or execution.
+export function ManagerSowingCorrectionV1({declared,disabled,save}:{declared?:{earliest_date:string;latest_date:string};disabled:boolean;save:(value:{earliest_date:string;latest_date:string}|null,reason:string)=>void}){
+ const [editing,setEditing]=React.useState(false);
+ const [start,setStart]=React.useState(declared?.earliest_date??'');
+ const [end,setEnd]=React.useState(declared&&declared.latest_date!==declared.earliest_date?declared.latest_date:'');
+ const [reason,setReason]=React.useState('');
+ if(!editing)return <button type="button" className="customerButton" disabled={disabled} onClick={()=>setEditing(true)}>补充或纠正实际播种日</button>;
+ const valid=!!reason.trim()&&(!start?!end:(!end||start<=end));
+ return <section aria-label="实际播种日期纠错">
+ <label>实际播种日（留空撤回声明）<input type="date" aria-label="补正实际播种日" disabled={disabled} value={start} onChange={e=>{setStart(e.target.value);if(!e.target.value)setEnd('');}}/></label>
+ <label>最晚日期（范围选填）<input type="date" aria-label="补正最晚播种日" disabled={disabled||!start} value={end} onChange={e=>setEnd(e.target.value)}/></label>
+ <label>更正理由<textarea aria-label="播种日期更正理由" disabled={disabled} value={reason} maxLength={1000} onChange={e=>setReason(e.target.value)}/></label>
+ <p>保存同一计划的新版本，并重新读取积温和生产阶段；旧计划和历史科学依据保留。经理声明不是独立科学事实。</p>
+ <button type="button" className="customerButton" disabled={disabled||!valid} onClick={()=>save(start?{earliest_date:start,latest_date:end||start}:null,reason.trim())}>保存播种日并重新评价</button>
+ <button type="button" className="customerButton" disabled={disabled} onClick={()=>setEditing(false)}>取消</button>
+ </section>;
+}

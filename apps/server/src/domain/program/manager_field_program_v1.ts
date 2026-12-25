@@ -39,7 +39,7 @@ const managerReportedStage=z.string().trim().min(1).max(80).regex(/^[^\x00-\x1f\
 const managerReportedSowingRange=z.object({earliest_date:date,latest_date:date}).strict().refine(x=>x.earliest_date<=x.latest_date);
 const activeSeasonIntake=z.object({start_date:date,end_date:date,manager_reported_stage:managerReportedStage,manager_reported_sowing:managerReportedSowingRange.optional()}).strict().refine(x=>x.start_date<x.end_date&&(!x.manager_reported_sowing||(x.manager_reported_sowing.earliest_date>=x.start_date&&x.manager_reported_sowing.latest_date<=x.end_date)));
 export const managerProgramCreateV1 = editable.extend({request_id:id, season_id:id, crop_code:id, name:z.string().trim().min(1).max(256),crop_review_id:id.optional(),create_planned_season:z.literal(true).optional(),planned_season_period:plannedPeriod.optional(),active_season_intake:activeSeasonIntake.optional(),selection_reason:z.string().trim().min(1).max(1000).optional(),business_objective:z.enum(["IMPROVE_PROFIT","ACHIEVE_PRODUCTION_TARGET"]).optional()}).strict();
-export const managerProgramEditV1 = editable.extend({expected_fact_id:id,revision_reason:z.string().trim().min(1).max(1000).optional()}).strict();
+export const managerProgramEditV1 = editable.extend({expected_fact_id:id,revision_reason:z.string().trim().min(1).max(1000).optional(),manager_reported_sowing:managerReportedSowingRange.nullable().optional()}).strict();
 
 export class ProgramHoldV1 extends Error {
   constructor(readonly status: 400|404|409|503, code:string) { super(code); }
@@ -267,11 +267,11 @@ export async function createManagerProgramV1(c:PoolClient,a:ManagerAuthorityV1,i
   return append(c,a,{
     tenant_id:a.tenant_id,project_id:a.project_id,group_id:a.group_id,field_id:a.field_id,
     program_id:programId,season_id:b.season_id,crop_code:b.crop_code,name:b.name,
-    ...(b.variety_code===undefined?{}:{variety_code:b.variety_code}),goal_profile:b.goal_profile,targets:b.targets,constraints:b.constraints,budget:b.budget,...(crop_selection?{crop_selection}:{}),
+    ...(b.variety_code===undefined?{}:{variety_code:b.variety_code}),...(intake?.manager_reported_sowing?{manager_reported_sowing:intake.manager_reported_sowing}:{}),goal_profile:b.goal_profile,targets:b.targets,constraints:b.constraints,budget:b.budget,...(crop_selection?{crop_selection}:{}),
     execution_policy:{mode:"approval_required",auto_execute_allowed_task_types:[]},status:"DRAFT",created_ts:0,updated_ts:0,
   },null,()=>{assertCurrent();if(crop_selection)assertReviewCurrent?.();if(createsSeason)assertSeasonCreateCurrent?.();assertActiveIntakeCurrent?.();});
 }
-export async function editManagerProgramV1(c:PoolClient,a:ManagerAuthorityV1,programId:string,input:z.infer<typeof managerProgramEditV1>,assertCurrent:()=>void,additionalDraftOnly=false) {
+export async function editManagerProgramV1(c:PoolClient,a:ManagerAuthorityV1,programId:string,input:z.infer<typeof managerProgramEditV1>,assertCurrent:()=>void,additionalDraftOnly=false,assertSowingCorrectionCurrent?:()=>void) {
   const b=managerProgramEditV1.parse(input);
   await lockField(c,a);
   const old=await readCurrentManagerProgramV1(c,a,programId);
@@ -288,5 +288,18 @@ export async function editManagerProgramV1(c:PoolClient,a:ManagerAuthorityV1,pro
   assertYieldTargetCrop(b.targets,old.payload.crop_code,old.payload.crop_selection?.business_objective==="ACHIEVE_PRODUCTION_TARGET"||!!old.payload.targets?.yield_target_basis);
   if(b.targets.yield_target_basis&&old.payload.crop_selection&&old.payload.crop_selection.business_objective!=="ACHIEVE_PRODUCTION_TARGET")throw new ProgramHoldV1(400,"PRODUCTION_TARGET_OBJECTIVE_REQUIRED");
   await assertSeason(c,a,old.payload.season_id,old.payload.crop_code);
-  return append(c,a,{...old.payload,...(b.variety_code===undefined?{}:{variety_code:b.variety_code}),goal_profile:b.goal_profile,targets:{...b.targets,...(b.targets.planned_area_ha===undefined&&old.payload.targets?.planned_area_ha!==undefined?{planned_area_ha:old.payload.targets.planned_area_ha}:{})},constraints:b.constraints,budget:b.budget},old.fact_id,assertCurrent,b.revision_reason);
+  if(b.manager_reported_sowing!==undefined){
+    if(!assertSowingCorrectionCurrent)throw new ProgramHoldV1(404,"SOWING_CORRECTION_NOT_ADMITTED");
+    if(!b.revision_reason)throw new ProgramHoldV1(400,"SOWING_CORRECTION_REASON_REQUIRED");
+    assertSowingCorrectionCurrent();
+    const season=await c.query("SELECT crop,status,start_date::text AS start_date,end_date::text AS end_date FROM public.field_season_index_v1 WHERE tenant_id=$1 AND field_id=$2 AND season_id=$3 FOR SHARE",[a.tenant_id,a.field_id,old.payload.season_id]);
+    const r=season.rows[0];
+    if(season.rows.length!==1||r.crop!==old.payload.crop_code||r.status!=="ACTIVE"||!date.safeParse(r.start_date).success||!date.safeParse(r.end_date).success)throw new ProgramHoldV1(409,"SOWING_CORRECTION_ACTIVE_SEASON_REQUIRED");
+    const matches=(await listManagerProgramInputsV1(c,a)).programs.filter(p=>p.payload.season_id===old.payload.season_id);
+    if(matches.length!==1||matches[0].fact_id!==old.fact_id)throw new ProgramHoldV1(409,"SOWING_CORRECTION_PLAN_AMBIGUOUS");
+    const nowDay=new Date((await c.query("SELECT clock_timestamp() AS now")).rows[0].now).toISOString().slice(0,10);
+    const d=b.manager_reported_sowing;
+    if(d&&(d.earliest_date<r.start_date||d.latest_date>r.end_date||d.latest_date>nowDay))throw new ProgramHoldV1(400,"SOWING_CORRECTION_DATE_OUTSIDE_ACTUAL_PERIOD");
+  }
+  return append(c,a,{...old.payload,...(b.manager_reported_sowing===undefined?{}:{manager_reported_sowing:b.manager_reported_sowing}),...(b.variety_code===undefined?{}:{variety_code:b.variety_code}),goal_profile:b.goal_profile,targets:{...b.targets,...(b.targets.planned_area_ha===undefined&&old.payload.targets?.planned_area_ha!==undefined?{planned_area_ha:old.payload.targets.planned_area_ha}:{})},constraints:b.constraints,budget:b.budget},old.fact_id,()=>{assertCurrent();if(b.manager_reported_sowing!==undefined)assertSowingCorrectionCurrent!();},b.revision_reason);
 }

@@ -42,6 +42,8 @@ export type FieldProgramV1 = {
     season_id: string;
     crop_code: string;
     variety_code?: string | null;
+    // Versioned manager declaration; null explicitly retracts a prior declaration.
+    manager_reported_sowing?: {earliest_date:string;latest_date:string} | null;
     goal_profile: {
       yield_priority: ProgramPriorityV1;
       quality_priority: ProgramPriorityV1;

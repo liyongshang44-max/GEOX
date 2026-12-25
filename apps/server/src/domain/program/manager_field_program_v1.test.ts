@@ -7,11 +7,12 @@ import {captureManagerDecisionTimeBasisV1,readManagerDecisionTimeBasisV1} from "
 
 const grant:ManagerAuthorityV1={actor_id:"manager-a",tenant_id:"tenant-a",project_id:"project-a",group_id:"group-a",field_id:"field-a",action:"WRITE_FIELD_PROGRAM",credential_ref:"a".repeat(64),grant_source_ref:{issuer:"test",id:"grant-a",version:"1"},mapping_version:"1",valid_until_ms:Date.now()+60000};
 const input={request_id:"create-a",name:"Wheat",season_id:"season-a",crop_code:"wheat",goal_profile:{yield_priority:"high",quality_priority:"medium",residue_priority:"low",water_saving_priority:"high",cost_priority:"high"},targets:{yield_kg_per_ha:6500,seasonal_irrigation_mm:null},constraints:{forbid_pesticide_classes:[],forbid_fertilizer_types:[],max_irrigation_mm_per_day:null,manual_approval_required_for:[],allow_night_irrigation:false},budget:{max_cost_total:null,currency:"USD"}};
-function database(){
+function database(active=false){
  const facts:any[]=[];let tick=Date.parse("2026-12-08T00:00:00.000Z");
  const c={query:async(sql:string,args:any[]=[]):Promise<any>=>{
   if(sql.includes("field_index_v1"))return {rows:args.join("/")===["tenant-a","project-a","group-a","field-a"].join("/")?[{field_id:"field-a"}]:[]};
-  if(sql.includes("field_season_index_v1"))return {rows:args[2]==="season-a"?[{crop:"wheat"}]:[]};
+  if(sql.includes("field_season_index_v1"))return {rows:(args[2]==="season-a"||active&&args.length===2)?[{season_id:"season-a",crop:"wheat",status:active?"ACTIVE":"PLANNED",start_date:"2026-09-01",end_date:"2027-03-01"}]:[]};
+  if(sql.includes("SELECT DISTINCT record_json"))return {rows:[...new Set(facts.filter(x=>x.record_json.type==="field_program_v1").map(x=>x.record_json.payload.program_id))].map(program_id=>({program_id}))};
   if(sql.includes("clock_timestamp"))return {rows:[{now:new Date(++tick)}]};
   if(sql.includes("INSERT INTO")){if(facts.some(x=>x.fact_id===args[0]))return {rowCount:0,rows:[]};facts.push({fact_id:args[0],occurred_at:args[1],source:args[2],record_json:JSON.parse(args[3])});return {rowCount:1,rows:[{fact_id:args[0]}]};}
   if(sql.includes("field_program_transition_v1"))return {rows:[]};
@@ -115,4 +116,28 @@ test("production goal requires a positive target, explicit harvest basis and mat
  await assert.rejects(()=>createManagerProgramV1(c,grant,managerProgramCreateV1.parse({...goal,targets:{yield_kg_per_ha:45000,seasonal_irrigation_mm:null}}),()=>{}),/PRODUCTION_TARGET_BASIS_REQUIRED/);
  await assert.rejects(()=>createManagerProgramV1(c,grant,managerProgramCreateV1.parse({...goal,business_objective:"IMPROVE_PROFIT"}),()=>{}),/PRODUCTION_TARGET_OBJECTIVE_REQUIRED/);
  assert.equal(facts.length,0);
+});
+
+
+test("active season sowing correction uses an append-only exact current plan, reason, admission and bounded dates",async()=>{
+ const {c,facts}=database(true);
+ const original=await createManagerProgramV1(c,grant,managerProgramCreateV1.parse(input),()=>{});
+ const {request_id,name,season_id,crop_code,...goals}=input;
+ const correction={earliest_date:"2026-10-02",latest_date:"2026-10-03"};
+ const body=managerProgramEditV1.parse({...goals,expected_fact_id:original.fact_id,revision_reason:"Correct actual planting record",manager_reported_sowing:correction});
+ await assert.rejects(()=>editManagerProgramV1(c,grant,original.payload.program_id,body,()=>{}),/SOWING_CORRECTION_NOT_ADMITTED/);
+ await assert.rejects(()=>editManagerProgramV1(c,grant,original.payload.program_id,{...body,revision_reason:undefined},()=>{},false,()=>{}),/REASON_REQUIRED/);
+ await assert.rejects(()=>editManagerProgramV1(c,grant,original.payload.program_id,{...body,manager_reported_sowing:{earliest_date:"2027-01-01",latest_date:"2027-01-01"}},()=>{},false,()=>{}),/ACTUAL_PERIOD/);
+ let checked=0;
+ const v=await editManagerProgramV1(c,grant,original.payload.program_id,body,()=>{},false,()=>{checked++});
+ assert.equal(checked,2);
+ assert.equal(v.payload.program_id,original.payload.program_id);
+ assert.deepEqual(v.payload.manager_reported_sowing,correction);
+ assert.equal(v.payload.revision?.previous_fact_id,original.fact_id);
+ assert.equal((await readExactManagerProgramV1(c,grant,original.payload.program_id,original.fact_id)).payload.manager_reported_sowing,undefined);
+ await assert.rejects(()=>editManagerProgramV1(c,grant,original.payload.program_id,body,()=>{},false,()=>{}),/VERSION_CONFLICT/);
+ const cleared=await editManagerProgramV1(c,grant,original.payload.program_id,{...body,expected_fact_id:v.fact_id,manager_reported_sowing:null},()=>{},false,()=>{});
+ assert.equal(cleared.payload.manager_reported_sowing,null);
+ assert.deepEqual((await readExactManagerProgramV1(c,grant,original.payload.program_id,v.fact_id)).payload.manager_reported_sowing,correction);
+ assert.equal(facts.length,3);
 });

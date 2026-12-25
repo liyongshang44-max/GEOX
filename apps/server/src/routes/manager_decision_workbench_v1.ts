@@ -948,7 +948,10 @@ readProductionEvidence:async(a,p,cutoff,selection,mode)=>{
  app.put(prefix+"/programs/:program_id",{bodyLimit:32768},(req,reply)=>run(req,reply,"WRITE_FIELD_PROGRAM",(c,a,current,addCheck)=>{
    const limited=additionalDraft?.field(a.field_id)===true;
    if(limited&&additionalDraft){const guard=()=>additionalDraft.assertWriteCurrent(a);guard();addCheck(guard);}
-   return editManagerProgramV1(c,a,(req.params as any).program_id,managerProgramEditV1.parse(req.body),current,limited);
+   const input=managerProgramEditV1.parse(req.body);
+   const check=input.manager_reported_sowing!==undefined?()=>{if(activeIntakeAllowed?.(a)!==true)throw new ProgramHoldV1(404,"SOWING_CORRECTION_NOT_ADMITTED");}:undefined;
+   check?.();if(check)addCheck(check);
+   return editManagerProgramV1(c,a,(req.params as any).program_id,input,current,limited,check);
  }));
  app.get(prefix+"/programs",(req,reply)=>run(req,reply,"READ_FIELD_PROGRAM",async(c,a,_current,addCheck)=>{
    let additional_field_plan_access:"DRAFTS_ONLY"|"READ_ONLY"|undefined;
@@ -988,6 +991,17 @@ readProductionEvidence:async(a,p,cutoff,selection,mode)=>{
     }catch(e){if(!(e instanceof ManagerAuthorityErrorV1&&e.status===403))throw e;}
    }
 
+   let sowingCorrectionAvailable=false;
+   if(activeIntakeAllowed?.(a)===true&&additional_field_plan_access!=="READ_ONLY"){
+    const token=/^Bearer ([^\s]+)$/i.exec(String(req.headers.authorization??""))?.[1];
+    if(token)try{
+      const g=await authority.authorize(token,a.field_id,"WRITE_FIELD_PROGRAM");
+      if(g.actor_id===a.actor_id&&g.credential_ref===a.credential_ref&&g.tenant_id===a.tenant_id&&g.project_id===a.project_id&&g.group_id===a.group_id&&g.field_id===a.field_id&&g.mapping_version===a.mapping_version&&activeIntakeAllowed(g)===true){
+        const check=()=>{authority.assertCurrent(g,a.field_id,"WRITE_FIELD_PROGRAM");if(activeIntakeAllowed(g)!==true)throw new ProgramHoldV1(404,"SOWING_CORRECTION_NOT_ADMITTED");if(additionalDraft?.field(a.field_id))additionalDraft.assertWriteCurrent(g);};
+        check();addCheck(check);sowingCorrectionAvailable=true;
+      }
+    }catch(e){if(!(e instanceof ManagerAuthorityErrorV1&&e.status===403))throw e;}
+   }
    const declarations=activeIntakeAllowed?await listManagerActiveSeasonThermalDeclarationsV1(c,a):null;
    // Use the existing scoped plan catalog; no caller-selected source or
    // new route/permission. The optional port independently authorizes the
@@ -995,9 +1009,15 @@ readProductionEvidence:async(a,p,cutoff,selection,mode)=>{
    const thermal:Record<string,unknown>|null=declarations?Object.create(null):null;
    if(declarations&&thermal)for(const s of catalog.seasons.filter(s=>s.status==="ACTIVE"&&s.start_date&&s.end_date)){
      const programs=catalog.programs.filter(p=>p.payload.season_id===s.season_id&&p.payload.crop_code===s.crop);
-     thermal[s.season_id]=await readThermal(req,c,a,addCheck,s,programs.length===1?programs[0]:null,declarations.sowing[s.season_id]??null);
+     const p=programs.length===1?programs[0]:null;
+     // A corrected declaration supersedes the intake value only on this exact current plan.
+     if(p?.payload.manager_reported_sowing!==undefined){
+       if(p.payload.manager_reported_sowing===null)delete declarations.sowing[s.season_id];
+       else declarations.sowing[s.season_id]=p.payload.manager_reported_sowing;
+     }
+     thermal[s.season_id]=await readThermal(req,c,a,addCheck,s,p,declarations.sowing[s.season_id]??null);
    }
-   return {...catalog,...(additionalSowingAvailable?{additional_sowing_available:true}:{}),...(firstSeasonAvailable?{additional_first_season_available:true}:{}),...(nextSeasonAvailable?{additional_next_season_available:true}:{}),...(additional_field_plan_access?{additional_field_plan_access}:{}),...(farmSetupAnchor===a.field_id?{farm_setup_available:true}:{}),...(declarations?{active_season_declarations:declarations.stages,active_season_sowing_dates:declarations.sowing,active_season_thermal_context:thermal,...(activeIntakeAvailable?{active_season_intake_available:true}:{})}:{}),...(farmSowing?.mode==="TEST_ONLY"&&authority.readFarmOperationSources?{farm_sowing_available:true}:{}),...(sources?.w3ReferenceEnabled?.(a)===true?{w3_reference_available:true}:{})};
+   return {...catalog,...(additionalSowingAvailable?{additional_sowing_available:true}:{}),...(firstSeasonAvailable?{additional_first_season_available:true}:{}),...(nextSeasonAvailable?{additional_next_season_available:true}:{}),...(additional_field_plan_access?{additional_field_plan_access}:{}),...(farmSetupAnchor===a.field_id?{farm_setup_available:true}:{}),...(declarations?{active_season_declarations:declarations.stages,active_season_sowing_dates:declarations.sowing,active_season_thermal_context:thermal,...(sowingCorrectionAvailable?{sowing_correction_available:true}:{}),...(activeIntakeAvailable?{active_season_intake_available:true}:{})}:{}),...(farmSowing?.mode==="TEST_ONLY"&&authority.readFarmOperationSources?{farm_sowing_available:true}:{}),...(sources?.w3ReferenceEnabled?.(a)===true?{w3_reference_available:true}:{})};
  }));
  // Calculation-only POST, existing read grant and read-only DB transaction; no persisted facts.
  app.post(prefix+"/programs/:program_id/water-reference",{bodyLimit:4096},(req,reply)=>run(req,reply,"READ_FIELD_PROGRAM",async(c,a)=>{
@@ -1464,7 +1484,7 @@ readProductionEvidence:async(a,p,cutoff,selection,mode)=>{
    };
    const stageDeclarations=season.status==="ACTIVE"&&season.start_date&&season.end_date?await listManagerActiveSeasonThermalDeclarationsV1(c,a):null;
    const stageContext=stageDeclarations&&catalog.programs.filter(x=>x.payload.season_id===p.payload.season_id).length===1
-     ?await readThermal(req,c,a,addCheck,season,p,stageDeclarations.sowing[season.season_id]??null):null;
+     ?await readThermal(req,c,a,addCheck,season,p,p.payload.manager_reported_sowing!==undefined?p.payload.manager_reported_sowing:stageDeclarations.sowing[season.season_id]??null):null;
    const stageReview=projectManagerFopStageReviewV1({context:stageContext,
      scope:{tenant_id:a.tenant_id,project_id:a.project_id,group_id:a.group_id,field_id:field,season_id:p.payload.season_id},
      program_fact_id:p.fact_id,basis_fact_id:basis?.fact_id??null,as_of:new Date().toISOString(),
