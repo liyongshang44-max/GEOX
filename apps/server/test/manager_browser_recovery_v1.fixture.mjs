@@ -1041,8 +1041,15 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
    await farmGo('年度计划');
    await page.getByRole('region',{name:'年度生产计划'}).waitFor();
    await farmGo('田块');await enterField();
+   const workCatalog=await page.evaluate(p=>fetch(p).then(r=>r.json()).then(x=>x.item),root+'/programs');
+   const selectedBeforeWork=await page.getByLabel('已有经营计划',{exact:true}).inputValue();
    await fieldNav.getByRole('button',{name:'工作安排',exact:true}).click();
-   await page.getByText(/尚未选择已保存的生产计划，不能查询/).waitFor();
+   if(selectedBeforeWork||workCatalog.programs.length===1){
+    const expectedId=selectedBeforeWork||workCatalog.programs[0].payload.program_id;
+    assert.ok(workCatalog.programs.some(p=>p.payload.program_id===expectedId));
+    await page.waitForFunction(id=>document.querySelector('select[aria-label="已有经营计划"]')?.value===id,expectedId);
+    await page.getByRole('heading',{name:'生产准备工作与修订反馈',exact:true}).waitFor();
+   }else await page.getByText(/尚未选择已保存的生产计划，不能查询/).waitFor();
    await fieldNav.getByRole('button',{name:'总览',exact:true}).click();
    console.log('PASS PRODUCT_L1_L2_NAVIGATION_BEFORE_PROGRAM_TEST_ONLY');
    if(joint.r2.s2){
