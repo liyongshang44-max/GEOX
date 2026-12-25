@@ -32,7 +32,7 @@ test('R2 historical harvest: record, correct, reopen, read on original plan and 
  const pool={query,connect:async()=>{const prior=queue;let release;queue=new Promise(ok=>{release=ok});await prior;return {query,release};}};
  const subject='bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb',expires=new Date(Date.now()+3600000).toISOString();
  const historySeason='test-closed-corn-2024';
- const testCustomer={schema:'geox.local-owner-customer-workspace.v1',decision:'AUTHORIZE_INDEPENDENT_CUSTOMER_TEST_ONLY',subject,farm_name:'GEOX Independent Test Farm',approval_ref:'test-workspace',expires_at:expires,revision:1,status:'ACTIVE',create_status:'REVOKED',field_grants:['READ_FIELD_GEOMETRY','READ_FIELD_PROGRAM','WRITE_FIELD_PROGRAM','CREATE_PLANNED_SEASON','READ_DECISION_BASIS','READ_PRODUCTION_INPUTS']};
+ const testCustomer={schema:'geox.local-owner-customer-workspace.v1',decision:'AUTHORIZE_INDEPENDENT_CUSTOMER_TEST_ONLY',subject,farm_name:'GEOX Independent Test Farm',approval_ref:'test-workspace',expires_at:expires,revision:1,status:'ACTIVE',create_status:'REVOKED',field_grants:['READ_FIELD_GEOMETRY','READ_FIELD_PROGRAM','WRITE_FIELD_PROGRAM','CREATE_PLANNED_SEASON','READ_DECISION_BASIS','CAPTURE_DECISION_BASIS','READ_PRODUCTION_INPUTS']};
  const profile=operating?customerWorkspaceProfile(testCustomer,subject):null;
  const A=profile?.field_id??field,fieldScope=profile?.scope??scope,tenantRef=profile?.tenantRef??tenant,membershipRef=profile?.membershipRef??membership;
  const ownerLegacy={schema:'geox.local-owner-land-grants.e2e01.v1',decision:'AUTHORIZE_BOUNDED_MANAGER_INTEGRATION',subject,
@@ -97,6 +97,16 @@ test('R2 historical harvest: record, correct, reopen, read on original plan and 
    return [r.status,await r.json()];
   },{A,historySeason});
   assert.equal(send[0],200,JSON.stringify(send[1]));accountingProgram=send[1].item;
+  const priorWork=await page.evaluate(async ({A,accountingProgram})=>{
+   const csrf=(await (await fetch('/api/session')).json()).csrf;
+   const path='/api/v1/manager/fields/'+A;const headers={'Content-Type':'application/json','x-fdw-csrf':csrf};
+   const capture=await fetch(path+'/decision-bases',{method:'POST',headers,body:JSON.stringify({program_id:accountingProgram.payload.program_id,program_fact_id:accountingProgram.fact_id,request_id:'test-close-basis'})});
+   const b=await capture.json();if(!capture.ok)return {status:capture.status,body:b};
+   const intent={request_id:'test-work-before-close',expected_program_fact_id:accountingProgram.fact_id,basis_fact_id:b.item.fact_id,reason:'TEST_ONLY work saved before close',responsible_party:null};
+   const work=await fetch(path+'/programs/'+accountingProgram.payload.program_id+'/soil-work',{method:'POST',headers,body:JSON.stringify(intent)});
+   const receipt=await work.json();return {status:work.status,body:receipt,intent};
+  },{A,accountingProgram});
+  assert.equal(priorWork.status,200,JSON.stringify(priorWork.body));
   await page.reload();await openField();await plan();
   await page.getByLabel('已有经营计划').selectOption(accountingProgram.payload.program_id);
   const rawClose='/api/v1/manager/fields/'+A+'/historical-production/'+historySeason+'/close';
@@ -119,6 +129,37 @@ test('R2 historical harvest: record, correct, reopen, read on original plan and 
   const fact=(await query("SELECT record_json FROM public.facts WHERE fact_id=$1",[closeReceipt.fact_id])).rows[0].record_json.payload;
   assert.equal(fact.program_fact_id,accountingProgram.fact_id);assert.equal(fact.action_authority,false);assert.equal(fact.execution_authority,false);
   console.log('PASS R2_SCOPED_ADMINISTRATIVE_SEASON_CLOSE_CAS_NO_EXECUTION_SAME_PLAN');
+  // The close receipt must continue to reference the exact original program.
+  // A stale client/raw write is rejected, but historical/operating corrections
+  // below still use the original closed season and remain available.
+  const countBefore=(await query('SELECT count(*)::int n FROM public.facts')).rows[0].n;
+  const observed=await page.evaluate(async ({A,historySeason,accountingProgram,priorWork})=>{
+   const csrf=(await (await fetch('/api/session')).json()).csrf;
+   const path='/api/v1/manager/fields/'+A+'/programs';const headers={'Content-Type':'application/json','x-fdw-csrf':csrf};
+   const p=accountingProgram.payload;const editable={goal_profile:p.goal_profile,targets:{...p.targets,yield_kg_per_ha:7000},constraints:p.constraints,budget:p.budget};
+   const edit=await fetch(path+'/'+p.program_id,{method:'PUT',headers,body:JSON.stringify({...editable,expected_fact_id:accountingProgram.fact_id})});
+   const create=await fetch(path,{method:'POST',headers,body:JSON.stringify({...editable,name:'TEST_ONLY unintended closed season draft',request_id:'test-closed-duplicate',season_id:historySeason,crop_code:'CORN'})});
+   const read=await fetch(path+'/'+p.program_id);
+   const data=(await read.json()).item;
+   const workPath=path+'/'+p.program_id+'/soil-work';
+   const replay=await fetch(workPath,{method:'POST',headers,body:JSON.stringify(priorWork.intent)});const replayData=await replay.json();
+   const newWork=await fetch(workPath,{method:'POST',headers,body:JSON.stringify({...priorWork.intent,request_id:'test-closed-new-work'})});
+   return {edit:edit.status,create:create.status,read:read.status,fact:data?.fact_id,season:data?.payload?.season_id,replay:replay.status,replayFact:replayData.item?.fact_id,newWork:newWork.status};
+  },{A,historySeason,accountingProgram,priorWork});
+  assert.deepEqual(observed,{edit:409,create:409,read:200,fact:accountingProgram.fact_id,season:historySeason,replay:200,replayFact:priorWork.body.item.fact_id,newWork:409});
+  assert.equal((await query('SELECT count(*)::int n FROM public.facts')).rows[0].n,countBefore);
+  await expect(page.getByText('已结束的生产季 · 原计划只供回看；历史实绩和经营记录仍可按权限维护。',{exact:true})).toBeVisible();
+  await expect(action('编辑生产目标')).not.toBeVisible();
+  await tab('生产资料');await expect(action('录入或修改品种代码')).toBeDisabled();
+  await tab('生产季计划');
+  await action('为已有作物季制定计划').click();
+  const options=await page.getByLabel('实际作物季',{exact:true}).locator('option').evaluateAll(nodes=>nodes.map(n=>n.value));
+  assert(!options.includes(historySeason));
+  await page.reload();await openField();await plan();await page.getByLabel('已有经营计划').selectOption(accountingProgram.payload.program_id);
+  await expect(page.getByText('已结束的生产季 · 原计划只供回看；历史实绩和经营记录仍可按权限维护。',{exact:true})).toBeVisible();
+  assert.equal((await query('SELECT count(*)::int n FROM public.facts')).rows[0].n,countBefore);
+  console.log('PASS CLOSED_SEASON_PLAN_CREATE_EDIT_REJECTED_EXACT_HISTORY_PRESERVED_AND_UI_ONLY_OPEN_SEASON');
+
  }
  await plan();
  await page.getByLabel('已有经营计划').selectOption(program.payload.program_id);

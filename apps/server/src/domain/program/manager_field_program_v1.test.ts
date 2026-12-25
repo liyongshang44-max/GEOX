@@ -8,10 +8,11 @@ import {captureManagerDecisionTimeBasisV1,readManagerDecisionTimeBasisV1} from "
 const grant:ManagerAuthorityV1={actor_id:"manager-a",tenant_id:"tenant-a",project_id:"project-a",group_id:"group-a",field_id:"field-a",action:"WRITE_FIELD_PROGRAM",credential_ref:"a".repeat(64),grant_source_ref:{issuer:"test",id:"grant-a",version:"1"},mapping_version:"1",valid_until_ms:Date.now()+60000};
 const input={request_id:"create-a",name:"Wheat",season_id:"season-a",crop_code:"wheat",goal_profile:{yield_priority:"high",quality_priority:"medium",residue_priority:"low",water_saving_priority:"high",cost_priority:"high"},targets:{yield_kg_per_ha:6500,seasonal_irrigation_mm:null},constraints:{forbid_pesticide_classes:[],forbid_fertilizer_types:[],max_irrigation_mm_per_day:null,manual_approval_required_for:[],allow_night_irrigation:false},budget:{max_cost_total:null,currency:"USD"}};
 function database(active=false){
+ let seasonStatus=active?"ACTIVE":"PLANNED";
  const facts:any[]=[];let tick=Date.parse("2026-12-08T00:00:00.000Z");
  const c={query:async(sql:string,args:any[]=[]):Promise<any>=>{
   if(sql.includes("field_index_v1"))return {rows:args.join("/")===["tenant-a","project-a","group-a","field-a"].join("/")?[{field_id:"field-a"}]:[]};
-  if(sql.includes("field_season_index_v1"))return {rows:(args[2]==="season-a"||active&&args.length===2)?[{season_id:"season-a",crop:"wheat",status:active?"ACTIVE":"PLANNED",start_date:"2026-09-01",end_date:"2027-03-01"}]:[]};
+  if(sql.includes("field_season_index_v1"))return {rows:(args[2]==="season-a"||active&&args.length===2)?[{season_id:"season-a",crop:"wheat",status:seasonStatus,start_date:"2026-09-01",end_date:"2027-03-01"}]:[]};
   if(sql.includes("SELECT DISTINCT record_json"))return {rows:[...new Set(facts.filter(x=>x.record_json.type==="field_program_v1").map(x=>x.record_json.payload.program_id))].map(program_id=>({program_id}))};
   if(sql.includes("clock_timestamp"))return {rows:[{now:new Date(++tick)}]};
   if(sql.includes("INSERT INTO")){if(facts.some(x=>x.fact_id===args[0]))return {rowCount:0,rows:[]};facts.push({fact_id:args[0],occurred_at:args[1],source:args[2],record_json:JSON.parse(args[3])});return {rowCount:1,rows:[{fact_id:args[0]}]};}
@@ -20,7 +21,7 @@ function database(active=false){
   if(sql.includes("field_program_v1"))return {rows:facts.filter(x=>x.record_json.type==="field_program_v1"&&["tenant_id","project_id","group_id","field_id","program_id"].every((k,i)=>x.record_json.payload[k]===args[i])&&(args.length===5||x.fact_id===args[5])).reverse().slice(0,2)};
   throw Error("unexpected SQL");
  }} as unknown as PoolClient;
- return {c,facts};
+ return {c,facts,close:()=>{seasonStatus="CLOSED";}};
 }
 test("structured goal nulls, unit fields, explicit currency and no execution-policy injection",()=>{
  assert.equal(managerProgramCreateV1.parse(input).targets.seasonal_irrigation_mm,null);
@@ -140,4 +141,16 @@ test("active season sowing correction uses an append-only exact current plan, re
  assert.equal(cleared.payload.manager_reported_sowing,null);
  assert.deepEqual((await readExactManagerProgramV1(c,grant,original.payload.program_id,v.fact_id)).payload.manager_reported_sowing,correction);
  assert.equal(facts.length,3);
+});
+
+
+test("closed season retains the exact original plan; ordinary create and edit cannot append",async()=>{
+ const {c,facts,close}=database();
+ const original=await createManagerProgramV1(c,grant,managerProgramCreateV1.parse(input),()=>{});
+ close();const {request_id,name,season_id,crop_code,...goals}=input;
+ const body=managerProgramEditV1.parse({...goals,expected_fact_id:original.fact_id,targets:{yield_kg_per_ha:7000,seasonal_irrigation_mm:0}});
+ await assert.rejects(()=>editManagerProgramV1(c,grant,original.payload.program_id,body,()=>{}),/PROGRAM_SEASON_NOT_OPEN/);
+ await assert.rejects(()=>createManagerProgramV1(c,grant,managerProgramCreateV1.parse({...input,request_id:"closed-extra"}),()=>{}),/PROGRAM_SEASON_NOT_OPEN/);
+ assert.equal(facts.length,1);
+ assert.deepEqual(await readExactManagerProgramV1(c,grant,original.payload.program_id,original.fact_id),original);
 });

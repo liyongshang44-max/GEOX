@@ -50,6 +50,10 @@ export async function savePreseasonSoilWorkV1(c:Db,a:Input["scope"],program:stri
   return {...existing,idempotent_replay:true};
  }
  if((await ports.current(program)).fact_id!==i.expected_program_fact_id)return fail(409,"WORK_VERSION_CONFLICT");
+ // Preserve exact receipt replay even after closing, but do not schedule new
+ // planning work against a closed season. The field lock serializes closing.
+ const season=await c.query("SELECT status FROM public.field_season_index_v1 WHERE tenant_id=$1 AND field_id=$2 AND season_id=$3 FOR SHARE",[a.tenant_id,a.field_id,d.season_id]);
+ if(season.rows.length!==1||!["PLANNED","ACTIVE"].includes(season.rows[0].status))return fail(409,"WORK_SEASON_NOT_OPEN");
  if(d.reference_candidate_binding){if(!ports.assertCurrentCandidate)return fail(409,"WORK_REFERENCE_CANDIDATE_CURRENT_CHECK_UNAVAILABLE");await ports.assertCurrentCandidate(d);}
  if(lane==="PRODUCTION"){if(!ports.assertCurrentMeasure)return fail(409,"WORK_MEASURE_CURRENT_CHECK_UNAVAILABLE");await ports.assertCurrentMeasure(d);}
  const now=new Date((await c.query("SELECT clock_timestamp() AS now")).rows[0]?.now),ts=now.getTime();

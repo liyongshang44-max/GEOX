@@ -129,8 +129,11 @@ async function lockField(c:PoolClient,a:ManagerAuthorityV1) {
   if(q.rows.length!==1)throw new ProgramHoldV1(404,"NOT_FOUND");
 }
 async function assertSeason(c:PoolClient,a:ManagerAuthorityV1,season:string,crop:string) {
-  const q=await c.query("SELECT crop FROM public.field_season_index_v1 WHERE tenant_id=$1 AND field_id=$2 AND season_id=$3",[a.tenant_id,a.field_id,season]);
+  const q=await c.query("SELECT crop,status FROM public.field_season_index_v1 WHERE tenant_id=$1 AND field_id=$2 AND season_id=$3 FOR SHARE",[a.tenant_id,a.field_id,season]);
   if(q.rows.length!==1 || q.rows[0].crop!==crop)throw new ProgramHoldV1(409,"PROGRAM_SEASON_CROP_NOT_BOUND");
+  // Closing a season pins its original plan version for historical/operating
+  // records. Ordinary planning cannot create or revise that historical plan.
+  if(!["PLANNED","ACTIVE"].includes(q.rows[0].status))throw new ProgramHoldV1(409,"PROGRAM_SEASON_NOT_OPEN");
 }
 export async function additionalFieldFirstSeasonReadyV1(c:PoolClient,a:ManagerAuthorityV1){
   const q=await c.query(`SELECT f.geojson_json, p.polygon_geojson_json,
