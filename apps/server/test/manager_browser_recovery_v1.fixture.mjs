@@ -910,8 +910,15 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
    if(joint.r2.singleCrop||joint.r2.preseason)await page.getByRole('region',{name:'生产资料录入'}).getByText('尚无可选作物季；长期可耕面积可在田块档案录入。',{exact:true}).waitFor();
    await fieldNav.getByRole('button',{name:'田块档案',exact:true}).click();
    await page.getByRole('region',{name:'田块档案',exact:true}).waitFor();
+   const authorizedCatalog=await page.evaluate(p=>fetch(p).then(r=>r.json()).then(x=>x.item),root+'/programs');
+   const selectedBeforeScience=await page.getByLabel('已有经营计划',{exact:true}).inputValue();
    await fieldNav.getByRole('button',{name:'科学评估',exact:true}).click();
-   await page.getByText(/尚未选择生产计划，不能关联当前决策依据/).waitFor();
+   if(selectedBeforeScience||authorizedCatalog.programs.length===1){
+    const expectedId=selectedBeforeScience||authorizedCatalog.programs[0].payload.program_id;
+    assert.ok(authorizedCatalog.programs.some(p=>p.payload.program_id===expectedId));
+    await page.waitForFunction(id=>document.querySelector('select[aria-label="已有经营计划"]')?.value===id,expectedId);
+    await page.getByRole('region',{name:'当前计划决策依据',exact:true}).waitFor();
+   }else await page.getByText(/尚未选择生产计划，不能关联当前决策依据/).waitFor();
    console.log('PASS PRODUCT_SOURCE_CATALOG_BEFORE_PROGRAM_TEST_ONLY');
    const automaticResource=joint.r2.resources?page.waitForResponse(r=>r.url()===origin+root+'/resources'&&r.request().method()==='GET'):null;
    await farmGo('资源资产');
@@ -1285,6 +1292,10 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     await traceLink.click();
     await page.getByText('已保存资料编号：'+basis.fact_id,{exact:true}).waitFor({state:'visible'});
     await page.waitForFunction(()=>document.activeElement?.textContent==='技术追溯与历史资料');
+    await visibleBasis.getByRole('button',{name:'查看田块当前天气与卫星影像',exact:true}).click();
+    await page.getByRole('region',{name:'田块天气和卫星监测',exact:true}).waitFor();
+    assert.equal(await page.getByLabel('已有经营计划',{exact:true}).inputValue(),program.payload.program_id);
+    await tab('计划',false);
     assert.equal(basisNavigationWrites,0);page.off('request',watchBasisNavigation);
     console.log('PASS PRODUCT_MANAGER_DIRECT_PLAN_BASIS_NAVIGATION_AND_VISIBLE_REFERENCE_NO_WRITE_TEST_ONLY');
     console.log('PASS PRODUCT_W1_BROWSER_SINGLE_CROP_100HA_1000T_UNKNOWN_MOISTURE_RELOGIN_TEST_ONLY');
