@@ -1883,6 +1883,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     return {program,basis};
    }
    if(joint.r2.preseason){
+    await tab('总览',false); // Entry after the common recovery checks may be a different product page.
     await page.getByText('当前无已登记作物季。', {exact:false}).waitFor();
     await page.getByRole('button',{name:'查看生产资料',exact:true}).click();
     if(joint.climate){
