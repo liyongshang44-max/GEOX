@@ -157,7 +157,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
    page.on('response',r=>{if(r.url()===origin+'/api/v1/manager/fields'||r.url()===origin+root+'/programs')observations.push({path:new URL(r.url()).pathname,status:r.status()});});
    const enterField=async()=>{await page.getByRole('navigation',{name:'农场导航'}).getByRole('button',{name:'田块',exact:true}).click();await page.getByRole('button',{name:'打开所选田块',exact:true}).waitFor();await page.getByLabel('已授权土地',{exact:true}).selectOption(field);await page.getByRole('button',{name:'打开所选田块',exact:true}).click();await page.getByRole('navigation',{name:'田块工作区导航'}).waitFor();};
    const farmGo=async(name)=>{const back=page.getByRole('button',{name:'返回农场',exact:true});if(await back.isVisible())await back.click();await page.getByRole('navigation',{name:'农场导航'}).getByRole('button',{name,exact:true}).click();assert.equal(await page.getByRole('navigation',{name:'田块工作区导航'}).isVisible(),false);};
-   const begin=async()=>{
+   const begin=async(openPlan=true)=>{
     await page.goto(origin+'/manager');
     if(joint.realGateway)await joint.realGateway.login(page);else await page.getByRole('link',{name:'经理登录'}).click();
     // The explicit R2 build opens the farm workspace directly after OIDC callback.
@@ -169,7 +169,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     }
     await page.goto(decisions);
     await enterField();
-    await page.getByRole('navigation',{name:'田块工作区导航'}).getByRole('button',{name:'生产季计划',exact:true}).click();
+    if(openPlan)await page.getByRole('navigation',{name:'田块工作区导航'}).getByRole('button',{name:'生产季计划',exact:true}).click();
     try{await page.getByLabel('已有经营计划',{exact:true}).waitFor();}
     catch(e){console.log('R2_BROWSER_INPUT_READ_DIAGNOSTIC',JSON.stringify({responses:observations,alerts:await page.getByRole('alert').allTextContents()}));throw e;}
     assert.ok(observations.some(x=>x.path===root+'/programs'&&x.status===200),'R2_PROGRAM_INPUT_HTTP_NOT_OBSERVED');
@@ -1256,12 +1256,13 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     assert.equal(await page.getByLabel('季节蒸散参考情景').isVisible(),false);
     await page.getByRole('button',{name:'退出登录',exact:true}).click();
     if(joint.realGateway)await page.waitForURL(origin+'/auth/logged-out');
-    await begin();
+    await begin(false);
     await tab('总览',false);
-    const start=page.getByRole('region',{name:'现在可以做什么'});await start.getByRole('button',{name:'继续此计划',exact:true}).waitFor();
+    const start=page.getByRole('region',{name:'现在可以做什么'});const continuePlan=start.getByRole('button',{name:/^(继续此计划|打开当前计划)$/});await continuePlan.waitFor();
     let customerNavWrites=0;const customerNavWatch=r=>{if(r.url().startsWith(origin+'/api/v1/manager/')&&r.method()!=='GET')customerNavWrites++;};page.on('request',customerNavWatch);
-    await start.getByRole('button',{name:'继续此计划',exact:true}).click();
+    await continuePlan.click();
     await page.getByRole('region',{name:'已保存生产目标'}).getByText('1,000 t',{exact:true}).waitFor();
+    assert.equal(await page.getByLabel('已有经营计划',{exact:true}).inputValue(),program.payload.program_id);
     const currentContext=page.getByRole('region',{name:'当前生产计划'});await currentContext.getByRole('button',{name:'查看计划工作',exact:true}).click();
     await page.getByRole('heading',{name:'生产准备工作与修订反馈',exact:true}).waitFor();
     await currentContext.getByRole('button',{name:'返回当前计划',exact:true}).click();
