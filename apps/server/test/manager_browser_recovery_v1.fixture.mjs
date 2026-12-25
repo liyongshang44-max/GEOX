@@ -1461,7 +1461,12 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
      await workSummary.getByText('报告版本 '+low.revision+' · 修订计划',{exact:true}).waitFor();
      await workSummary.getByText('报告版本 '+corrected.revision+' · 维持计划',{exact:true}).waitFor();
      // Shared progress follows exact persisted feedback across customer sections.
-     await tab('资料');const progress=page.getByRole('region',{name:'生产资料与决策进度'});
+     await tab('资料');
+     const progressToggle=page.getByText('资料工作与修订记录',{exact:true});
+     await progressToggle.waitFor();
+     const progress=page.getByRole('region',{name:'生产资料与决策进度',includeHidden:true});
+     assert.equal(await progress.isVisible(),false);
+     await progressToggle.click();
      await progress.getByText(new RegExp("关联资料：.*V"+low.revision+".*历史或当前不可用")).waitFor();
      await progress.getByText(new RegExp("关联资料：.*V"+corrected.revision+".*当前有效")).waitFor();
      const firstProgress=progress.locator('article').filter({hasText:firstWork.draft.reason});
