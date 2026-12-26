@@ -48,3 +48,21 @@ test("closed season denies new planning work while preserving exact replay and h
  await assert.rejects(savePreseasonSoilWorkV1(f.db,f.a,"program",{...f.i,request_id:"after-close"},f.ports),/WORK_SEASON_NOT_OPEN/);
  assert.equal(f.facts.length,1);const read=await readPreseasonSoilWorkV1(f.db,f.a,"program",f.ports);assert.equal(read[0].fact_id,saved.fact_id);
 });
+
+test("delegated autonomous production reference preserves service origin and exact idempotent work note; public intent cannot claim it",async()=>{
+ const f=fixture(),old=await f.ports.basis("b1"),scope={tenant_id:"t",project_id:"p",group_id:"g",field_id:"f"};
+ const b={...old,basis:{...old.basis,manager_production_evidence:{result:{program_fact_id:"p1",program_id:"program",season_id:"season",scope,scientific_qualification:"NOT_ESTABLISHED",action_authority:false,historical_records:[],input_sha256:"exact-input"}},
+  manager_production_science:{selection:[{role:"fixture"}],result_sha256:"a".repeat(64),result:{semantics:"SCIENCE_REFERENCE_CANDIDATES_NOT_EXECUTION",program_fact_id:"p1",production_evidence_sha256:"exact-input",action_authority:false,results:{nitrogen:{}},candidates:[{candidate_id:"N_BASE_REFERENCE",source:"nitrogen",source_result_sha256:"c".repeat(64),measure:{kind:"BASE_FERTILIZATION",area_ha:null,condition:"TEST_ONLY reference",product_label:"TEST N",product_rate_kg_per_ha:10},action_authority:false,details:{missing_inputs:[]}}]}}}};
+ const ports={...f.ports,basis:async()=>b,assertCurrentMeasure:async()=>{}};
+ const raw={...f.i,production_measure_template:"BASE_FERTILIZATION",science_candidate_id:"N_BASE_REFERENCE"};
+ const origin={principal_kind:"SERVICE_ACCOUNT" as const,service_subject:"service-test",service_issuer:"urn:test:identity",delegation_ref:{issuer:"urn:test:owner",id:"draft-approval",version:"1"},approval_ref:"draft-approval",program_fact_id:"p1",basis_fact_id:"b1",candidate_id:"N_BASE_REFERENCE",plan_revision:1,plan_semantic_sha256:"b".repeat(64),source_science_sha256:"c".repeat(64),resource_source_ref:"test-resource",reference_status:"HOLD_SHORTFALL" as const,conditional_window:null,supersedes_work_id:null,test_only:true as const,production_hold:true as const,action_authority:false as const,physical_execution:false as const};
+ await assert.rejects(savePreseasonSoilWorkV1(f.db,f.a,"program",{...raw,autonomous_creation:origin},ports,"PRODUCTION"),/WORK_INTENT_INVALID/);
+ const saved=await savePreseasonSoilWorkV1(f.db,f.a,"program",raw,ports,"PRODUCTION",origin);
+ assert.equal(saved.draft.need_source,"SCIENTIFIC_REFERENCE_CANDIDATE_AUTONOMOUS_DELEGATED");assert.equal(saved.draft.action_authority,false);assert.deepEqual(saved.draft.autonomous_creation,origin);
+ assert.equal(f.facts[0].record_json.payload.created_by_principal_kind,"SERVICE_ACCOUNT");assert.equal(f.facts[0].record_json.payload.created_by_service_subject,origin.service_subject);
+ assert.equal((await savePreseasonSoilWorkV1(f.db,f.a,"program",raw,ports,"PRODUCTION",origin)).idempotent_replay,true);
+ assert.equal((await readPreseasonSoilWorkV1(f.db,f.a,"program",ports,"PRODUCTION"))[0].fact_id,saved.fact_id);assert.equal(f.facts.length,1);
+ await assert.rejects(savePreseasonSoilWorkV1(f.db,f.a,"program",raw,ports,"PRODUCTION",{...origin,service_subject:"other-service"}),/WORK_REQUEST_CONFLICT/);
+ f.facts[0].record_json.payload.created_by_service_subject="forged";
+ await assert.rejects(readPreseasonSoilWorkV1(f.db,f.a,"program",ports,"PRODUCTION"),/WORK_AUTONOMOUS_ORIGIN_INVALID/);
+});

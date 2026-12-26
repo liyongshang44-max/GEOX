@@ -4,12 +4,14 @@
 // actual resources, task writer or credential issuer is created here.
 import type {Pool,PoolClient} from 'pg';
 import {ManagerAuthorityErrorV1,type ManagerActionV1,type ManagerAuthorityV1} from '../auth/manager_authority_v1.js';
+import {autonomousNativeDraftAdmissionV1,type createManagerAutonomousDraftAuthorityV1} from '../auth/manager_autonomous_draft_authority_v1.js';
+import {materializeAutonomousReferenceDraftRevisionV1} from '../domain/program/manager_autonomous_reference_draft_writer_v1.js';
 import type {createManagerAutonomousServiceAuthorityV1} from '../auth/manager_autonomous_service_authority_v1.js';
 import {listManagerProgramInputsV1,readCurrentManagerProgramV1,ProgramHoldV1} from '../domain/program/manager_field_program_v1.js';
 import {managerCropProductionScienceEnabledV1} from '../domain/program/manager_crop_skill_v1.js';
 import {readHistoricalProductionV1} from '../domain/program/manager_historical_production_v1.js';
-import {findCurrentManagerSoilReportSelectionsV1,loadManagerConfirmedSoilReportV1,managerSoilReportReaderV1} from '../domain/field/manager_confirmed_soil_report_v1.js';
-import {readLatestManagerProgramBasisV1,previewManagerProductionScienceV1,type ManagerBasisSourcesV1} from '../domain/decision/manager_decision_time_basis_v1.js';
+import {findCurrentManagerSoilReportSelectionsV1,loadManagerConfirmedSoilReportV1,managerSoilReportReaderV1,managerSoilReportSelectionV1} from '../domain/field/manager_confirmed_soil_report_v1.js';
+import {readLatestManagerProgramBasisV1,previewManagerProductionScienceV1,managerProductionEvidenceSelectionV1,type ManagerBasisSourcesV1} from '../domain/decision/manager_decision_time_basis_v1.js';
 import {projectGeoxProductionEvidenceV1} from '../domain/agronomy/production-evidence-v1.mjs';
 import {projectManagerAutonomousSeasonPlanV1,type AutonomousSeasonPlanReviewV1,type AutonomousSimulatedResourceSnapshotV1} from '../domain/program/manager_autonomous_season_plan_v1.js';
 import {readManagerSeasonProductionInputsV1} from '../routes/manager_production_inputs_v1.js';
@@ -23,20 +25,21 @@ type ReadPorts={
 };
 const deny=()=>new ManagerAuthorityErrorV1(403,'AUTONOMOUS_NATIVE_READ_DENIED');
 type PlanningPort={mode:'TEST_ONLY';readSimulatedResources:(request:{scope:Omit<Authority['scope'],'program_fact_id'>;program_fact_id:string;candidate_ids:string[]})=>Promise<AutonomousSimulatedResourceSnapshotV1|null>};
-export function createManagerAutonomousNativeReaderV1({pool,authority,getCredential,sources,planning}:{
- pool:Pool;authority:Authority;getCredential:()=>Promise<string|null>;sources:ReadPorts;planning?:PlanningPort;
+export function createManagerAutonomousNativeReaderV1({pool,authority,getCredential,sources,planning,draftAuthority}:{
+ pool:Pool;authority:Authority;getCredential:()=>Promise<string|null>;sources:ReadPorts;planning?:PlanningPort;draftAuthority?:ReturnType<typeof createManagerAutonomousDraftAuthorityV1>;
 }){
  if(sources.mode!=='TEST_ONLY'||sources.retained_only!==true||typeof sources.basis?.select!=='function'||
     typeof sources.assertCurrent!=='function'||typeof getCredential!=='function')throw deny();
  if(planning&&(planning.mode!=='TEST_ONLY'||typeof planning.readSimulatedResources!=='function'))throw deny();
- const scope=authority.scope;const issuedSnapshots=new WeakSet<object>();
+ if(draftAuthority&&(!planning||!autonomousNativeDraftAdmissionV1()))throw deny();
+ const scope=authority.scope;const issuedSnapshots=new WeakSet<object>(),issuedPlans=new WeakMap<object,object>();
  // Only these trusted retained-source contracts are forwarded. No source
  // reader can be provided in a request, no optional public service fallback.
  const assertSources=()=>{if(sources.assertCurrent()!==true)throw deny();};
  const currentCredential=async()=>{const token=await getCredential();if(!token)throw deny();return token;};
  async function grantCurrent(){try{assertSources();return await authority.grantCurrent(await currentCredential());}catch{return false;}}
- async function readSnapshot(){
-  assertSources();const token=await currentCredential();
+ async function openAuthorizedRead(token:string){
+  assertSources();
   const a=await authority.authorize(token,scope.field_id,'READ_FIELD_PROGRAM');
   const checks:(()=>void)[]=[()=>authority.assertCurrent(a,scope.field_id,'READ_FIELD_PROGRAM'),assertSources];
   const check=()=>checks.forEach(fn=>fn());
@@ -47,28 +50,10 @@ export function createManagerAutonomousNativeReaderV1({pool,authority,getCredent
    const live=()=>authority.assertCurrent(g,scope.field_id,action);live();checks.push(live);return g;
   };
   const required=async(action:ManagerActionV1)=>{const g=await grant(action);if(!g)throw deny();return g;};
-  let c:PoolClient|undefined;
-  try{
-   check();c=await pool.connect();const tx=c;
-   await tx.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
-   await tx.query("SET LOCAL lock_timeout='5s'");await tx.query("SET LOCAL statement_timeout='15s'");
-   const p=await readCurrentManagerProgramV1(tx,a,scope.program_id);
-   if(p.fact_id!==scope.program_fact_id||p.payload.season_id!==scope.season_id||p.payload.program_id!==scope.program_id||p.source!=='manager/field-program/v1')
-    throw Error('AUTONOMOUS_SCOPE_INVALID');
-   const snapshotBase={scope:{tenant_id:scope.tenant_id,project_id:scope.project_id,group_id:scope.group_id,field_id:scope.field_id,season_id:scope.season_id,program_id:scope.program_id},
-    program_fact_id:p.fact_id,test_only:true as const,action_authority:false as const};
-   const catalog=await listManagerProgramInputsV1(tx,a),season=catalog.seasons.find(x=>x.season_id===scope.season_id);
-   if(!season||season.crop!==p.payload.crop_code)throw Error('AUTONOMOUS_SCOPE_INVALID');
-   const program_status=season.status==='CLOSED'?'CLOSED':p.payload.status;
-   const finish=async(preview:Record<string,unknown>)=>{
-    check();await tx.query('COMMIT');check();
-    if(!await authority.grantCurrent(token))throw deny();assertSources();check();
-    const result={...snapshotBase,program_status,production_plan:{program_fact_id:p.fact_id,season_id:scope.season_id,context:{crop_code:p.payload.crop_code,planned_area_ha:p.payload.targets?.planned_area_ha??null,season_start:season.start_date??null,season_end:season.end_date??null},sources:{current_science_preview:preview}}};
-    issuedSnapshots.add(result);return result;
-   };
-   const unavailable=(status:string)=>({status,persisted:false,action_authority:false});
-   if(!['DRAFT','ACTIVE'].includes(program_status)||!season.start_date||!season.end_date)return await finish(unavailable('SOURCE_UNAVAILABLE'));
-   const bg=await required('READ_DECISION_BASIS'),sg=await required('READ_PRODUCTION_INPUTS');
+  return {a,checks,check,grant,required};
+ }
+ function composeSources(tx:PoolClient,context:Awaited<ReturnType<typeof openAuthorizedRead>>){
+  const {a,checks,check,required}=context;
    const raw=sources.basis;
    const cfg:ManagerBasisSourcesV1={
     ...raw,select:(...args)=>{assertSources();return raw.select(...args);},
@@ -100,6 +85,33 @@ export function createManagerAutonomousNativeReaderV1({pool,authority,getCredent
     const live=()=>authority.assertCurrent(soilGrant,scope.field_id,'READ_SOIL_DOCUMENT');live();reportChecks.push(live);
     const report=await loadManagerConfirmedSoilReportV1(tx,soilGrant,selection,requireCurrent,false);live();return report;
    },()=>reportChecks.forEach(fn=>fn()));
+  return {raw,cfg,soilReader};
+ }
+ async function readSnapshot(){
+  const token=await currentCredential(),context=await openAuthorizedRead(token),{a,checks,check,grant,required}=context;
+  let c:PoolClient|undefined;
+  try{
+   check();c=await pool.connect();const tx=c;
+   await tx.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+   await tx.query("SET LOCAL lock_timeout='5s'");await tx.query("SET LOCAL statement_timeout='15s'");
+   const p=await readCurrentManagerProgramV1(tx,a,scope.program_id);
+   if(p.fact_id!==scope.program_fact_id||p.payload.season_id!==scope.season_id||p.payload.program_id!==scope.program_id||p.source!=='manager/field-program/v1')
+    throw Error('AUTONOMOUS_SCOPE_INVALID');
+   const snapshotBase={scope:{tenant_id:scope.tenant_id,project_id:scope.project_id,group_id:scope.group_id,field_id:scope.field_id,season_id:scope.season_id,program_id:scope.program_id},
+    program_fact_id:p.fact_id,test_only:true as const,action_authority:false as const};
+   const catalog=await listManagerProgramInputsV1(tx,a),season=catalog.seasons.find(x=>x.season_id===scope.season_id);
+   if(!season||season.crop!==p.payload.crop_code)throw Error('AUTONOMOUS_SCOPE_INVALID');
+   const program_status=season.status==='CLOSED'?'CLOSED':p.payload.status;
+   const finish=async(preview:Record<string,unknown>)=>{
+    check();await tx.query('COMMIT');check();
+    if(!await authority.grantCurrent(token))throw deny();assertSources();check();
+    const result={...snapshotBase,program_status,production_plan:{program_fact_id:p.fact_id,season_id:scope.season_id,context:{crop_code:p.payload.crop_code,planned_area_ha:p.payload.targets?.planned_area_ha??null,season_start:season.start_date??null,season_end:season.end_date??null},sources:{current_science_preview:preview}}};
+    issuedSnapshots.add(result);return result;
+   };
+   const unavailable=(status:string)=>({status,persisted:false,action_authority:false});
+   if(!['DRAFT','ACTIVE'].includes(program_status)||!season.start_date||!season.end_date)return await finish(unavailable('SOURCE_UNAVAILABLE'));
+   const bg=await required('READ_DECISION_BASIS'),sg=await required('READ_PRODUCTION_INPUTS');
+   const {raw,cfg,soilReader}=composeSources(tx,context);
    const saved=await readLatestManagerProgramBasisV1(tx,bg,scope.program_id,scope.program_fact_id,cfg,soilReader);
    const retained=saved?.basis;
    const seasonal=await readManagerSeasonProductionInputsV1(tx,sg,scope.season_id);
@@ -135,7 +147,27 @@ export function createManagerAutonomousNativeReaderV1({pool,authority,getCredent
   let resources:AutonomousSimulatedResourceSnapshotV1|null=null;
   try{resources=await planning.readSimulatedResources({scope:snapshot.scope,program_fact_id:snapshot.program_fact_id,candidate_ids});}catch{/* resource failure is UNKNOWN, not zero or a science blockage */}
   if(!await grantCurrent())throw deny();
-  return projectManagerAutonomousSeasonPlanV1({scope:snapshot.scope,program_fact_id:snapshot.program_fact_id,...plan.context,preview,resources,now_ms:Date.now()},previous);
+  const result=projectManagerAutonomousSeasonPlanV1({scope:snapshot.scope,program_fact_id:snapshot.program_fact_id,...plan.context,preview,resources,now_ms:Date.now()},previous);issuedPlans.set(result,snapshot);return result;
  }
- return Object.freeze({scope,grantCurrent,readSnapshot,...(planning?{projectSeasonPlan}: {})});
+ // Separate internal permitted write transaction; ordinary readSnapshot
+ // remains READ ONLY. Only a plan object issued by this reader is accepted.
+ async function materializeReferenceDrafts(snapshot:object,plan:AutonomousSeasonPlanReviewV1){
+  if(!draftAuthority||!autonomousNativeDraftAdmissionV1()||issuedPlans.get(plan)!==snapshot||!issuedSnapshots.has(snapshot)||plan.status==='SCIENCE_NOT_CURRENT')throw deny();
+  const original=snapshot as Awaited<ReturnType<typeof readSnapshot>>,preview=original.production_plan.sources.current_science_preview;
+  const selection=managerProductionEvidenceSelectionV1.parse(preview.selection),soilSelection=preview.soil_report==null?undefined:managerSoilReportSelectionV1.parse(preview.soil_report);
+  const token=await currentCredential(),lease=await draftAuthority.authorize(token,scope),context=await openAuthorizedRead(token),{a,check,required}=context;
+  let c:PoolClient|undefined;
+  try{
+   check();await lease.assertLive();c=await pool.connect();const tx=c;
+   await tx.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
+   await tx.query("SET LOCAL lock_timeout='5s'");await tx.query("SET LOCAL statement_timeout='15s'");
+   const p=await readCurrentManagerProgramV1(tx,a,scope.program_id),bg=await required('READ_DECISION_BASIS');
+   if(p.fact_id!==scope.program_fact_id||p.payload.program_id!==scope.program_id||p.payload.season_id!==scope.season_id)throw deny();
+   const {cfg,soilReader}=composeSources(tx,context);
+   const result=await materializeAutonomousReferenceDraftRevisionV1(tx,{lease,readProgram:a,readBasis:bg,program:p,plan,config:cfg,selection,soilReader,soilSelection,check});
+   check();await lease.assertLive();check();await tx.query('COMMIT');
+   return result;
+  }catch(e){if(c)await c.query('ROLLBACK').catch(()=>{});throw e;}finally{c?.release();}
+ }
+ return Object.freeze({scope,grantCurrent,readSnapshot,...(planning?{projectSeasonPlan}: {}),...(draftAuthority?{materializeReferenceDrafts}: {})});
 }

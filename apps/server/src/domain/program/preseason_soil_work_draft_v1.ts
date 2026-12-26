@@ -28,6 +28,20 @@ export const productionMeasureIntentV1=z.discriminatedUnion("kind",[
 ]);
 export type ProductionMeasureIntentV1=z.infer<typeof productionMeasureIntentV1>;
 export type ManagerWorkLaneV1="SOIL"|"PRODUCTION";
+// Internal source provenance for a delegated autonomous reference WORK DRAFT.
+// Not accepted from any manager HTTP request. The isolated writer verifies
+// the independent service and owner permit before the store sees this value.
+const originId=z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$/);
+const originHash=z.string().regex(/^[a-f0-9]{64}$/);
+const originRef=z.object({issuer:z.string().min(1).max(512),id:z.string().min(1).max(512),version:z.string().min(1).max(512)}).strict();
+export const autonomousWorkOriginV1=z.object({
+ principal_kind:z.literal("SERVICE_ACCOUNT"),service_subject:originId,service_issuer:z.string().min(1).max(512),delegation_ref:originRef,approval_ref:originId,
+ program_fact_id:originId,basis_fact_id:originId,candidate_id:originId,plan_revision:z.number().int().positive().max(100000),plan_semantic_sha256:originHash,source_science_sha256:originHash,
+ resource_source_ref:originId.nullable(),reference_status:z.enum(["NO_WORK_NEEDED","AWAIT_QUANTITY","AWAIT_RESOURCE","HOLD_SHORTFALL","HOLD_SHARED_RESOURCE_CONFLICT","AWAIT_SCIENCE_WINDOW","HOLD_RESOURCE_WINDOW","CONDITIONAL_SCHEDULE_REFERENCE"]),
+ conditional_window:z.object({start_ms:z.number().int().positive(),end_ms:z.number().int().positive()}).strict().refine(w=>w.start_ms<w.end_ms).nullable(),
+ supersedes_work_id:originId.nullable(),test_only:z.literal(true),production_hold:z.literal(true),action_authority:z.literal(false),physical_execution:z.literal(false)
+}).strict().superRefine((o,c)=>{if((o.conditional_window!==null)!==(o.reference_status==="CONDITIONAL_SCHEDULE_REFERENCE"))c.addIssue({code:z.ZodIssueCode.custom,message:"AUTONOMOUS_WORK_WINDOW_MISMATCH"});});
+export type AutonomousWorkOriginV1=z.infer<typeof autonomousWorkOriginV1>;
 const templateKind=z.enum(["SOWING","BASE_FERTILIZATION","TOP_DRESSING","IRRIGATION"]);
 type TemplateKind=z.infer<typeof templateKind>;
 // Consume the exact server-verified ADR #240 projection. No browser facts,
@@ -137,7 +151,7 @@ function bindReferenceCandidate(b:Basis,selection:ReferenceCandidateSelectionV1)
 }
 
 export function preparePreseasonSoilWorkDraftV1(input:{
-  scope:Scope & {actor_id:string}; currentProgram:Program; basis:Basis; intent:unknown;lane?:ManagerWorkLaneV1;
+  scope:Scope & {actor_id:string}; currentProgram:Program; basis:Basis; intent:unknown;lane?:ManagerWorkLaneV1;autonomous_origin?:AutonomousWorkOriginV1;
 }){
   const {scope,currentProgram:p,basis:b}=input;
   if(!keys.every(k=>id(scope[k])&&p.payload[k]===scope[k]&&b.snapshot.scope[k]===scope[k])||!id(scope.actor_id))
@@ -162,17 +176,23 @@ export function preparePreseasonSoilWorkDraftV1(input:{
   const provenance={program_id:p.payload.program_id,program_fact_id:p.fact_id,basis_fact_id:b.fact_id,season_id:p.payload.season_id};
   const details=parseDeclaredSoilWorkDetailsV1(i);
   const template=details.production_measure_template?prepareSourceBoundMeasureV1(p,b,details.production_measure_template,details.science_candidate_id,details.planning_only):null;
+  const autonomous=input.autonomous_origin===undefined?undefined:autonomousWorkOriginV1.parse(input.autonomous_origin);
+  if(autonomous&&(input.lane!=="PRODUCTION"||!template?.binding.science_candidate_id||template.binding.science_candidate_id!==autonomous.candidate_id||
+    autonomous.program_fact_id!==p.fact_id||autonomous.basis_fact_id!==b.fact_id||i.responsible_party!==null||details.declared_work_window||details.declared_resource_need||
+    details.resource_anchor_field_id||details.resource_source_fact_id||details.planning_only||details.production_measure||autonomous.supersedes_work_id===work_id||
+    autonomous.reference_status==="NO_WORK_NEEDED"))throw Error("AUTONOMOUS_REFERENCE_DRAFT_SCOPE_INVALID");
   const m=template?.measure??details.production_measure;
   if(Boolean(m)!==(input.lane==="PRODUCTION")||(m&&details.reference_candidate))throw Error("WORK_INTENT_INVALID");
   if(m&&m.area_ha!==null&&p.payload.targets?.planned_area_ha!=null&&m.area_ha>p.payload.targets.planned_area_ha)throw Error("WORK_MEASURE_AREA_EXCEEDS_PLAN");
   const intent={reason:i.reason,responsible_party:i.responsible_party,...details};
   const referenceBinding=details.reference_candidate?bindReferenceCandidate(b,details.reference_candidate):undefined;
-  return {work_id,intent_sha256:hash([exactScope,scope.actor_id,provenance,intent]),scope:exactScope,...provenance,
+  return {work_id,intent_sha256:hash(autonomous?[exactScope,scope.actor_id,provenance,intent,autonomous]:[exactScope,scope.actor_id,provenance,intent]),scope:exactScope,...provenance,
     kind:m?.kind??"SOIL_SURVEY",status:"DRAFT" as const,prepared_for_actor_id:scope.actor_id,
-    need_source:template?.binding.science_candidate_id?"SCIENTIFIC_REFERENCE_CANDIDATE_MANAGER_SELECTED" as const:m?"MANAGER_DECLARED_PRODUCTION_MEASURE" as const:"MANAGER_DECLARED_DATA_NEED" as const,...intent,
+    need_source:autonomous?"SCIENTIFIC_REFERENCE_CANDIDATE_AUTONOMOUS_DELEGATED" as const:template?.binding.science_candidate_id?"SCIENTIFIC_REFERENCE_CANDIDATE_MANAGER_SELECTED" as const:m?"MANAGER_DECLARED_PRODUCTION_MEASURE" as const:"MANAGER_DECLARED_DATA_NEED" as const,...intent,
     ...(m?{production_measure_summary:summarizeProductionMeasureV1(m,template?.seed_requirement_seeds)}:{}),
     ...(template?{production_measure:template.measure,production_source_binding:template.binding}:{}),
     ...(referenceBinding?{reference_candidate_binding:referenceBinding}:{}),
+    ...(autonomous?{autonomous_creation:autonomous}:{}),
     ...(details.declared_work_window?{work_window_semantics:"MANAGER_DECLARED_NOT_SCIENTIFIC_WINDOW" as const}:{}),
     ...(details.declared_resource_need?{resource_need_semantics:"DECLARED_NOT_RESERVED_OR_CONFIRMED" as const}:{}),
     responsible_party_semantics:"DECLARED_NOT_ASSIGNED" as const,

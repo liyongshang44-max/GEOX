@@ -13,10 +13,9 @@ import {z} from "zod";
 import {ManagerAuthorityErrorV1,type ManagerAuthorizerV1,type ManagerActionV1,type ManagerAuthorityV1} from "../auth/manager_authority_v1.js";
 import {managerCropSkillCatalogV1,currentManagerCropSkillV1,managerCropProductionScienceEnabledV1} from "../domain/program/manager_crop_skill_v1.js";
 import {additionalFieldFirstSeasonReadyV1,additionalFieldNextSeasonReadyV1,createManagerProgramV1,editManagerProgramV1,managerProgramCreateV1,managerProgramEditV1,readExactManagerProgramV1,readCurrentManagerProgramV1,listManagerProgramInputsV1,listManagerActiveSeasonThermalDeclarationsV1,ProgramHoldV1} from "../domain/program/manager_field_program_v1.js";
-import {assertManagerPlanSourcesCurrentV1,previewManagerProductionScienceV1,captureManagerDecisionTimeBasisV1,readManagerDecisionTimeBasisV1,readLatestManagerProgramBasisV1,managerProductionEvidenceSelectionV1,productionReferenceSummary,type ManagerBasisSourcesV1} from "../domain/decision/manager_decision_time_basis_v1.js";
+import {assertManagerProductionReferenceCurrentV1,previewManagerProductionScienceV1,captureManagerDecisionTimeBasisV1,readManagerDecisionTimeBasisV1,readLatestManagerProgramBasisV1,managerProductionEvidenceSelectionV1,productionReferenceSummary,type ManagerBasisSourcesV1} from "../domain/decision/manager_decision_time_basis_v1.js";
 
 import {savePreseasonSoilWorkV1,readPreseasonSoilWorkV1,SoilWorkHoldV1} from "../domain/program/preseason_soil_work_store_v1.js";
-import {evaluateProductionScienceV1,withDeclaredSoilScienceReaderV1} from "../domain/decision/manager_production_science_v1.js";
 import {prepareSourceBoundMeasureV1,summarizeProductionMeasureV1} from "../domain/program/preseason_soil_work_draft_v1.js";
 import {projectManagerSeasonThermalProgressV1,projectRetainedManagerThermalSourceV1,projectManagerFopStageReviewV1,type ManagerThermalReadScopeV1} from "../domain/program/manager_season_thermal_progress_v1.js";
 import {managerSeasonalScienceBaselineV1} from "../domain/program/manager_seasonal_science_baseline_v1.js";
@@ -439,22 +438,7 @@ readProductionEvidence:async(a,p,cutoff,selection,mode)=>{
        const latest=await readLatestManagerProgramBasisV1(c,grants[1],draft.program_id,draft.program_fact_id,cfg,sr);
        if(latest?.fact_id!==draft.basis_fact_id)throw new SoilWorkHoldV1(409,"WORK_MEASURE_BASIS_CHANGED");
        const program=await readExactManagerProgramV1(c,grants[0],draft.program_id,draft.program_fact_id);
-       await assertManagerPlanSourcesCurrentV1(grants[1],program,cfg,latest.basis.source_trace?.selection_identity);
-       if(latest.basis.manager_nmin_historical_only)throw new SoilWorkHoldV1(409,"WORK_SCIENCE_SOURCE_CHANGED");
-       const saved=latest.basis.manager_production_evidence;
-       if(saved){
-         const evidenceCutoff=saved.result?.decision_cutoff;
-         if(typeof evidenceCutoff!=="string"||!Number.isFinite(Date.parse(evidenceCutoff))||
-            Date.parse(evidenceCutoff)>Date.parse(latest.basis.decision_time))
-           throw new SoilWorkHoldV1(409,"WORK_SCIENCE_SOURCE_CHANGED");
-         const evidence=await cfg.readProductionEvidence!(grants[1],program,evidenceCutoff,saved.selection,"CAPTURE");
-         const sc=latest.basis.manager_production_science;
-         if(sc){
-           const selection=managerSoilReportSelectionV1.safeParse({document_id:latest.basis.manager_soil_report?.document_id,revision:latest.basis.manager_soil_report?.revision,candidate_sha256:latest.basis.manager_soil_report?.candidate_sha256});
-           const reader=withDeclaredSoilScienceReaderV1(cfg.readProductionScienceInputs,selection.success?{selection:selection.data,read:sr}:undefined,cfg.cropScienceEnabled);
-           const currentScience=await evaluateProductionScienceV1(grants[1],program,evidence,latest.basis.source_trace??null,reader,sc,"CURRENT");
-           if(currentScience.result_sha256!==sc.result_sha256)throw new SoilWorkHoldV1(409,"WORK_SCIENCE_SOURCE_CHANGED");}
-       }
+       await assertManagerProductionReferenceCurrentV1(grants[1],program,latest,cfg,sr,check);
        const period=(await listManagerProgramInputsV1(c,grants[0])).seasons.find(x=>x.season_id===draft.season_id);
        const w=draft.declared_work_window;
        if(!period||w&&(period.start_date&&w.start_date<period.start_date||period.end_date&&w.end_date>period.end_date))throw new SoilWorkHoldV1(409,"WORK_MEASURE_OUTSIDE_SEASON");

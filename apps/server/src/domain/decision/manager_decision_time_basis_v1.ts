@@ -301,6 +301,29 @@ export async function previewManagerProductionScienceV1(c:PoolClient,a:ManagerAu
     test_only:true as const,production_eligible:false as const,action_authority:false as const,persisted:false as const};
 }
 
+// Shared exact current-science check for an existing source-bound production
+// draft, whether ordinary manager-selected or privately delegated reference
+// planning. No execution authority or extra scientific inference.
+export async function assertManagerProductionReferenceCurrentV1(a:ManagerAuthorityV1,program:ProgramFactV1,latest:Awaited<ReturnType<typeof readManagerDecisionTimeBasisV1>>,cfg:ManagerBasisSourcesV1,sr:ManagerSoilReportReaderV1,check:()=>void){
+ check();
+ await assertManagerPlanSourcesCurrentV1(a,program,cfg,latest.basis.source_trace?.selection_identity);
+ if(latest.basis.manager_nmin_historical_only)throw new ProgramHoldV1(409,"WORK_SCIENCE_SOURCE_CHANGED");
+ const saved=latest.basis.manager_production_evidence;
+ if(saved){
+  const evidenceCutoff=saved.result?.decision_cutoff;
+  if(typeof evidenceCutoff!=="string"||!Number.isFinite(Date.parse(evidenceCutoff))||Date.parse(evidenceCutoff)>Date.parse(latest.basis.decision_time)||!cfg.readProductionEvidence)
+   throw new ProgramHoldV1(409,"WORK_SCIENCE_SOURCE_CHANGED");
+  const evidence=await cfg.readProductionEvidence(a,program,evidenceCutoff,saved.selection,"CAPTURE");
+  const sc=latest.basis.manager_production_science;
+  if(sc){
+   const selection=managerSoilReportSelectionV1.safeParse({document_id:latest.basis.manager_soil_report?.document_id,revision:latest.basis.manager_soil_report?.revision,candidate_sha256:latest.basis.manager_soil_report?.candidate_sha256});
+   const reader=withDeclaredSoilScienceReaderV1(cfg.readProductionScienceInputs,selection.success?{selection:selection.data,read:sr}:undefined,cfg.cropScienceEnabled);
+   const currentScience=await evaluateProductionScienceV1(a,program,evidence,latest.basis.source_trace??null,reader,sc,"CURRENT");
+   if(currentScience.result_sha256!==sc.result_sha256)throw new ProgramHoldV1(409,"WORK_SCIENCE_SOURCE_CHANGED");
+  }
+ }
+ check();
+}
 export async function captureManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAuthorityV1,programId:string,programFactId:string,requestId:string,assertCurrent:()=>void,config?:ManagerBasisSourcesV1,soil?:{selection:ManagerSoilReportSelectionV1;read:ManagerSoilReportReaderV1},productionSelection?:ManagerProductionEvidenceSelectionV1) {
   // Caller supplies an exact program reference, never a decision time or authority ref.
   // REPEATABLE READ transaction required by the owning command route.

@@ -1,3 +1,4 @@
+import type {materializeAutonomousReferenceDraftRevisionV1} from '../domain/program/manager_autonomous_reference_draft_writer_v1.js';
 import type {AutonomousSeasonPlanReviewV1} from '../domain/program/manager_autonomous_season_plan_v1.js';
 // TEST_ONLY background reference coordinator. It consumes the original
 // authorized plan read projection; it is NOT an agronomic calculator,
@@ -5,11 +6,12 @@ import type {AutonomousSeasonPlanReviewV1} from '../domain/program/manager_auton
 type Scope={tenant_id:string;project_id:string;group_id:string;field_id:string;season_id:string;program_id:string};
 type Window={scope:Scope;approval_ref:string;valid_until_ms:number;interval_ms:number;test_only:true;production_hold:true};
 type Snapshot={scope:Scope;program_fact_id:string;program_status:string;production_plan:any;test_only:true;action_authority:false};
+type DraftResult=Awaited<ReturnType<typeof materializeAutonomousReferenceDraftRevisionV1>>|{status:'REFERENCE_DRAFT_HELD';plan_revision:number;reason:string};
 type State="WAIT"|"REVIEW_REQUIRED"|"AWAITING_AUTHORIZATION"|"STOPPED";
 export type AutonomousReferenceCheckpointV1={
  scope:Scope;approval_ref:string;revision:number;source_event_ref:string|null;program_fact_id:string|null;
  state:State;reason:string;checked_at_ms:number;next_check_at_ms:number|null;
- candidate_ids:string[];plan_review?:AutonomousSeasonPlanReviewV1|null;last_plan_review?:AutonomousSeasonPlanReviewV1|null;test_only:true;production_hold:true;physical_execution:false;action_authority:false;
+ candidate_ids:string[];plan_review?:AutonomousSeasonPlanReviewV1|null;last_plan_review?:AutonomousSeasonPlanReviewV1|null;draft_result?:DraftResult|null;test_only:true;production_hold:true;physical_execution:false;action_authority:false;
 };
 type Ports={
  clock:()=>number;
@@ -20,6 +22,7 @@ type Ports={
  readCheckpoint:()=>Promise<AutonomousReferenceCheckpointV1|null>;
  // Optional original Program reference arrangement. No execution authority.
  projectSeasonPlan?:(snapshot:Snapshot,previous:AutonomousSeasonPlanReviewV1|null)=>Promise<AutonomousSeasonPlanReviewV1|null>;
+ materializeReferenceDrafts?:(snapshot:Snapshot,plan:AutonomousSeasonPlanReviewV1)=>Promise<Exclude<DraftResult,{status:"REFERENCE_DRAFT_HELD"}>>;
  persist:(expectedRevision:number,next:AutonomousReferenceCheckpointV1)=>Promise<void>;
 };
 const keys=['tenant_id','project_id','group_id','field_id','season_id','program_id'] as const;
@@ -64,19 +67,28 @@ export function createManagerAutonomousReferenceLoopV1(window:Window,ports:Ports
    if(before?.state==='STOPPED'){stopped=true;return null;}
    const granted=now<w.valid_until_ms&&await ports.grantCurrent();
    if(granted&&before&&before.next_check_at_ms!==null&&now<before.next_check_at_ms&&(!eventRef||eventRef===before.source_event_ref))return null;
-   let p:{state:State;reason:string;candidate_ids:string[]},program_fact_id:string|null=null,plan_review:AutonomousSeasonPlanReviewV1|null=null;
+   let p:{state:State;reason:string;candidate_ids:string[]},program_fact_id:string|null=null,plan_review:AutonomousSeasonPlanReviewV1|null=null,draft_result:DraftResult|null=null;
    if(!granted)p={state:'STOPPED',reason:now>=w.valid_until_ms?'APPROVAL_EXPIRED':'AUTHORITY_REVOKED',candidate_ids:[]};
    else{
     try{const snap=await ports.readSnapshot();p=project(snap,w);program_fact_id=snap.program_fact_id;
      if(p.state!=='STOPPED'&&ports.projectSeasonPlan)plan_review=await ports.projectSeasonPlan(snap,before?.plan_review??before?.last_plan_review??null);
-     if(plan_review&&(!sameScope(plan_review.scope,w.scope)||plan_review.program_fact_id!==program_fact_id||plan_review.action_authority!==false||plan_review.test_only!==true||plan_review.production_hold!==true||plan_review.physical_execution!==false))throw Error('AUTONOMOUS_SCOPE_INVALID');}
+     if(plan_review&&(!sameScope(plan_review.scope,w.scope)||plan_review.program_fact_id!==program_fact_id||plan_review.action_authority!==false||plan_review.test_only!==true||plan_review.production_hold!==true||plan_review.physical_execution!==false))throw Error('AUTONOMOUS_SCOPE_INVALID');
+     if(plan_review&&ports.materializeReferenceDrafts&&plan_review.status!=='SCIENCE_NOT_CURRENT'){
+      // Even identical revisions recheck the separate live draft permit;
+      // the existing persisted revision is read back idempotently, no Basis
+      // capture or duplicate work note. Revocation cannot masquerade as active.
+      if(!stopped&&await ports.grantCurrent()&&ports.clock()<w.valid_until_ms){
+       try{draft_result=await ports.materializeReferenceDrafts(snap,plan_review);}
+       catch(e){const code=(e as Error)?.message;draft_result={status:'REFERENCE_DRAFT_HELD',plan_revision:plan_review.revision,reason:typeof code==='string'&&/^[A-Z0-9_]{1,128}$/.test(code)?code:'REFERENCE_DRAFT_UNAVAILABLE'};}
+      }
+     }}
     catch(e){if((e as Error)?.message==='AUTONOMOUS_SCOPE_INVALID')throw e;p={state:'WAIT',reason:'SOURCE_OR_CONNECTION_UNAVAILABLE',candidate_ids:[]};}
-    if(stopped||ports.clock()>=w.valid_until_ms||!await ports.grantCurrent()){p={state:'STOPPED',reason:'AUTHORITY_REVOKED_OR_WINDOW_ENDED',candidate_ids:[]};program_fact_id=null;plan_review=null;}
+    if(stopped||ports.clock()>=w.valid_until_ms||!await ports.grantCurrent()){p={state:'STOPPED',reason:'AUTHORITY_REVOKED_OR_WINDOW_ENDED',candidate_ids:[]};program_fact_id=null;plan_review=null;draft_result=null;}
    }
    if(stopped)return null;
    const at=ports.clock();if(!Number.isSafeInteger(at)||at<now)throw Error('AUTONOMOUS_CLOCK_INVALID');
    const next:AutonomousReferenceCheckpointV1={scope:w.scope,approval_ref:w.approval_ref,revision:(before?.revision??0)+1,source_event_ref:eventRef??before?.source_event_ref??null,
-    program_fact_id,state:p.state,reason:p.reason,candidate_ids:p.candidate_ids,...(ports.projectSeasonPlan?{plan_review,last_plan_review:p.state==='STOPPED'||plan_review?null:before?.plan_review??before?.last_plan_review??null}:{}),checked_at_ms:at,
+    program_fact_id,state:p.state,reason:p.reason,candidate_ids:p.candidate_ids,...(ports.projectSeasonPlan?{plan_review,last_plan_review:p.state==='STOPPED'||plan_review?null:before?.plan_review??before?.last_plan_review??null}:{}),...(ports.materializeReferenceDrafts?{draft_result}:{}),checked_at_ms:at,
     next_check_at_ms:p.state==='STOPPED'?null:Math.min(at+w.interval_ms,w.valid_until_ms),test_only:true,production_hold:true,physical_execution:false,action_authority:false};
    await ports.persist(before?.revision??0,structuredClone(next));
    if(next.state==='STOPPED'){stopped=true;if(timer)clearInterval(timer);}

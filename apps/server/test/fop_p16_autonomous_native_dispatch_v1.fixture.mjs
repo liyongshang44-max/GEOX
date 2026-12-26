@@ -9,6 +9,7 @@ import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {Pool} from 'pg';
 import {createIsolatedAutonomousKeycloakServiceIdentityV1} from '../../../scripts/product/e2e01/adr-formal-credential.mjs';
+import {createManagerAutonomousDraftAuthorityV1} from '../src/auth/manager_autonomous_draft_authority_v1.ts';
 import {createManagerAutonomousServiceAuthorityV1} from '../src/auth/manager_autonomous_service_authority_v1.ts';
 import {createManagerAutonomousNativeReaderV1} from '../src/services/manager_autonomous_native_reader_v1.ts';
 import {startManagerAutonomousNativeDispatchHostV1} from '../src/services/manager_autonomous_native_host_v1.ts';
@@ -51,7 +52,10 @@ export async function runFopNativeAutonomousDispatchFixtureV1(x){
    IRRIGATION_REVIEW:{resource_ref:'TEST_ONLY-b8-virtual-reservoir',available_quantity:available,quantity_unit:'M3_GROSS'}};
   return {scope:requested,program_fact_id,source_ref:'TEST_ONLY-b9-stock-reading-'+now,observed_at_ms:now,valid_until_ms:now+60000,evidence_class:'TEST_ONLY',source_lane:'SIMULATED_DEV_ONLY',actual_quantity:null,physical_execution:false,action_authority:false,rows:candidate_ids.filter(id=>Object.hasOwn(stock,id)).map(id=>({candidate_id:id,...stock[id],duration_ms:null,windows:[]}))};
  }}:undefined;
- const readerConfig={pool:runtime,authority:auth,getCredential:identity.getCredential,sources:{mode:'TEST_ONLY',retained_only:true,basis:sources,assertCurrent:()=>{if(!active)throw Error('SERVICE_SOURCE_REVOKED');return true;}},...(planning?{planning}:{})};
+ const autoDrafts=process.env.FOP_B10_NATIVE_AUTONOMOUS_DRAFT_TEST_ONLY==='1';let draftActive=true;
+ const draftPermit=autoDrafts?{purpose:'AUTONOMOUS_REFERENCE_DRAFT_TEST_ONLY',status:'ACTIVE',test_only:true,production_hold:true,physical_execution:false,action_authority:false,scope:permit.scope,owner_actor_id:actor,service_subject:cfg.autonomous.subject,service_issuer:real.issuer,principal_kind:'SERVICE_ACCOUNT',canonical_tenant_ref:real.tenant,membership_ref:membershipRef,mapping_version:mapping,approval_ref:'TEST_ONLY-b10-owner-reference-drafts',grant_source_ref:{issuer:'urn:geox:private-test-owner',id:'b10-autonomous-draft-delegation',version:'1'},valid_until_ms:validUntil,max_drafts_per_revision:8}:null;
+ const draftAuthority=autoDrafts?createManagerAutonomousDraftAuthorityV1({permit:draftPermit,readCurrentPermit:()=>active&&draftActive?structuredClone(draftPermit):null,identity:identity.identity,readerAuthority:auth}):undefined;
+ const readerConfig={pool:runtime,authority:auth,getCredential:identity.getCredential,sources:{mode:'TEST_ONLY',retained_only:true,basis:sources,assertCurrent:()=>{if(!active)throw Error('SERVICE_SOURCE_REVOKED');return true;}},...(planning?{planning}:{}),...(draftAuthority?{draftAuthority}:{})};
  const reader=createManagerAutonomousNativeReaderV1(readerConfig);
  const serviceGrant=async()=>{const token=await identity.getCredential();assert(token);const grant=await auth.authorize(token,field,'READ_FIELD_PROGRAM');return {grant,ports:{readCurrentPermit:()=>active?structuredClone(permit):null,assertCurrentAuthority:()=>auth.assertCurrent(grant,field,'READ_FIELD_PROGRAM'),readAuthorizedCase:async({scope:s,caseId:id})=>({source:'fdw.p16.actual-service-read.test-only.v1',source_method:'FDW_P16_SERVICE_GET',scope:s,service_identity:{principal_kind:'SERVICE_ACCOUNT',subject:delegation.service_subject,delegation_ref:delegation.approval_ref,credential_ref:grant.credential_ref},case:await business.invokeServiceRead({credential:token,field_id:field,case_id:id})})}};};
  const events=[],history=[],outcomes=[];let checkpoint=null,applied=0,submitCount=0,lastTs=0,feedTimer=null,feedError=null,postPhase=0;
@@ -81,6 +85,7 @@ export async function runFopNativeAutonomousDispatchFixtureV1(x){
  try{
   // Initial goal/scope/operation authorization done; actually terminate manager session.
   await real.logoutForAutonomousTest();x.clearManagerCredential();
+  if(autoDrafts){const token=await identity.getCredential();assert(token);await assert.rejects(auth.authorize(token,field,'CAPTURE_DECISION_BASIS'),{message:'AUTONOMOUS_NATIVE_DELEGATION_DENIED',status:403});await assert.rejects(auth.authorize(token,field,'WRITE_FIELD_PROGRAM'),{message:'AUTONOMOUS_NATIVE_DELEGATION_DENIED',status:403});}
   assert.equal(await taskCount(),0);assert.equal(await receiptCount(),0);
   const initial=await observe(1,25);
   // Read-only qualification check for fixture setup: prove the ACTUAL
@@ -91,7 +96,7 @@ export async function runFopNativeAutonomousDispatchFixtureV1(x){
   assert.equal(initialPreview.results?.irrigation?.status,'REFERENCE_EVALUATED','B8_NATIVE_REFERENCE_NOT_APPLICABLE');
   assert(initialPreview.reference_summary?.irrigation_days?.some(d=>d.threshold_status==='BELOW_RAW'),'B8_INITIAL_BELOW_THRESHOLD_REQUIRED');
   host=await startManagerAutonomousNativeDispatchHostV1({mode:'TEST_ONLY',production_hold:true,reader:readerConfig,approval_ref:approvalRef,valid_until_ms:validUntil,interval_ms:1000,ports:{
-   clock:Date.now,checkpoint:{async readCheckpoint(){return checkpoint;},async persist(expected,next){assert.equal(checkpoint?.revision??0,expected);const key='native-b8-checkpoint-'+program.fact_id+'-'+next.revision;const saved=await writeMark(key,'fop_autonomous_native_checkpoint_test_only_v1',{checkpoint:next});assert.equal(saved.rowCount,1);checkpoint=structuredClone(next);history.push(checkpoint);console.log("TEST_ONLY_B8_CHECKPOINT",next.revision,next.state,next.reason);}},
+   clock:Date.now,checkpoint:{async readCheckpoint(){return checkpoint;},async persist(expected,next){assert.equal(checkpoint?.revision??0,expected);const key='native-b8-checkpoint-'+program.fact_id+'-'+next.revision;const saved=await writeMark(key,'fop_autonomous_native_checkpoint_test_only_v1',{checkpoint:next});assert.equal(saved.rowCount,1);checkpoint=structuredClone(next);history.push(checkpoint);console.log("TEST_ONLY_B8_CHECKPOINT",next.revision,next.state,next.reason,...(next.draft_result?[next.draft_result.status,next.draft_result.reason??'REFERENCE_WORK_VERIFIED']:[]));}},
    native:{clock:Date.now,
     async resolveCurrent(decision){
      const view=await reader.readSnapshot(),pv=view.production_plan.sources.current_science_preview,m=pv.irrigation_method_comparison;
@@ -152,7 +157,10 @@ export async function runFopNativeAutonomousDispatchFixtureV1(x){
    else if(applied&&checkpoint?.source_event_ref===events[2]?.soil&&checkpoint.state==='WAIT'&&postPhase===0){postPhase=1;notifier(events[2].soil);}
    else if(postPhase===1){assert.equal(await receiptCount(),1);unavailable=true;postPhase=2;notifier('TEST_ONLY-b8-source-disconnected');}
    else if(postPhase===2&&checkpoint?.reason==='SOURCE_OR_CONNECTION_UNAVAILABLE'){unavailable=false;postPhase=3;notifier(await observe(4,25.2));}
-   else if(postPhase===3&&checkpoint?.source_event_ref===events[3]?.soil&&checkpoint.state==='WAIT'){active=false;postPhase=4;notifier('TEST_ONLY-b8-owner-revoked');return;}
+   else if(postPhase===3&&checkpoint?.source_event_ref===events[3]?.soil&&checkpoint.state==='WAIT'){
+    if(autoDrafts){draftActive=false;postPhase=5;notifier('TEST_ONLY-b10-draft-only-revoked');}
+    else{active=false;postPhase=4;notifier('TEST_ONLY-b8-owner-revoked');return;}
+   }else if(postPhase===5&&checkpoint?.source_event_ref==='TEST_ONLY-b10-draft-only-revoked'){assert.equal(checkpoint.draft_result?.status,'REFERENCE_DRAFT_HELD');assert.equal(checkpoint.draft_result.reason,'AUTONOMOUS_REFERENCE_DRAFT_DELEGATION_DENIED');assert.equal(checkpoint.state,'WAIT');active=false;postPhase=4;notifier('TEST_ONLY-b8-owner-revoked');return;}
    if(active)feedTimer=setTimeout(()=>feed().catch(e=>{feedError=e;}),250);
   };
   feedTimer=setTimeout(()=>feed().catch(e=>{feedError=e;}),250);
@@ -172,7 +180,23 @@ export async function runFopNativeAutonomousDispatchFixtureV1(x){
    assert.equal(checkpoint.plan_review,null);assert.equal(checkpoint.last_plan_review,null);
    console.log('PASS_B9_NATIVE_SERVICE_MULTI_MEASURE_REFERENCE_REVISIONS_TEST_ONLY');
   }
-  const result={status:'PASS_FOP_B8_NATIVE_AUTONOMOUS_EVENT_TO_ORIGINAL_RECEIPT_TEST_ONLY',...(multiPlan?{multi_measure_plan_status:'PASS_B9_NATIVE_SERVICE_MULTI_MEASURE_REFERENCE_REVISIONS_TEST_ONLY',multi_measure_plan_history:planHistory}:{}),manager_logged_out:true,interactive_operations_after_setup:0,actual_service_account:true,autonomous_native_submit_count:submitCount,native_task_count:1,native_receipt_count:1,automatic_followup_count:applied,source_disconnect_and_recovery:true,duplicate_event_no_duplicate_receipt:true,owner_revocation_stopped:true,program_fact_id:program.fact_id,case_ref:permit.case_ref,operating_fact_id:done.operating_fact_id,receipt_fact_id:done.receipt_fact_id,simulated_water_m3:done.water_m3,simulated_cost_minor:done.estimated_cost_minor,remaining_virtual_water_m3:available,actual_cost:null,actual_operating_fact_written:false,history,events,outcomes,test_only:true,physical_execution:false,production:false};
+  let draftEvidence=null;
+  if(autoDrafts){
+   const revisionRows=(await runtime.query("SELECT fact_id,record_json FROM public.facts WHERE source='fop/autonomous/reference-work-revision/test-only/v1' AND record_json#>>'{payload,program_fact_id}'=$1 ORDER BY (record_json#>>'{payload,body,revision}')::int",[program.fact_id])).rows;
+   const revisions=revisionRows.map(x=>x.record_json.payload.body);
+   console.log('TEST_ONLY_B10_DRAFT_REVISION_EVIDENCE',JSON.stringify({count:revisions.length,checkpoint_results:history.map(x=>x.draft_result?.status==='REFERENCE_DRAFT_HELD'?x.draft_result.reason:x.draft_result?.status??null)}));
+   assert(revisions.length>=3,'AUTONOMOUS_WORK_DRAFT_REVISIONS_REQUIRED');assert.deepEqual(revisions.map(r=>r.revision),Array.from({length:revisions.length},(_,i)=>i+1));
+   assert(revisions.some(r=>r.active.length>=2));assert(revisions.some(r=>r.superseded_work_ids.length>0));assert(revisions.some(r=>r.withdrawn_work_ids.length>0));
+   const works=(await runtime.query("SELECT fact_id,record_json FROM public.facts WHERE source='manager/field-program/production-measure/v1' AND record_json#>>'{payload,program_id}'=$1",[permit.scope.program_id])).rows;
+   const workIds=new Set(works.map(w=>w.fact_id));assert.equal(workIds.size,works.length);assert.equal(works.length,revisions.reduce((n,r)=>n+r.created_work_ids.length,0));
+   for(const w of works){const p=w.record_json.payload,d=p.work_draft;assert.equal(p.created_by_principal_kind,'SERVICE_ACCOUNT');assert.equal(p.created_by_service_subject,cfg.autonomous.subject);assert.equal(d.need_source,'SCIENTIFIC_REFERENCE_CANDIDATE_AUTONOMOUS_DELEGATED');assert.equal(d.action_authority,false);assert.equal(d.production_eligible,false);assert.equal(d.program_fact_id,program.fact_id);assert.deepEqual(d.autonomous_creation.delegation_ref,draftPermit.grant_source_ref);}
+   assert(revisions.every(r=>r.scope.program_fact_id===program.fact_id&&r.service_subject===cfg.autonomous.subject&&r.actual_operating_fact_written===false&&r.physical_execution===false&&r.action_authority===false));
+   assert(!revisions.at(-1).active.some(w=>w.candidate_id==='IRRIGATION_REVIEW'));assert(revisions.at(-1).active.every(w=>workIds.has(w.work_id)));
+   assert.equal(checkpoint.draft_result,null);assert.equal(await taskCount(),1);assert.equal(await receiptCount(),1);assert.equal(await actualCount(),startActual);
+   draftEvidence={status:'PASS_B10_NATIVE_SERVICE_AUTONOMOUS_ORIGINAL_WORK_DRAFTS_TEST_ONLY',revision_count:revisions.length,work_draft_count:works.length,active_candidate_ids:revisions.at(-1).active.map(x=>x.candidate_id),reference_revisions:revisions,ordinary_service_write_denied:true,independent_draft_revocation_denied:true,actual_operating_fact_written:false,physical_execution:false};
+   console.log(JSON.stringify(draftEvidence));
+  }
+  const result={status:'PASS_FOP_B8_NATIVE_AUTONOMOUS_EVENT_TO_ORIGINAL_RECEIPT_TEST_ONLY',...(draftEvidence?{autonomous_work_drafts:draftEvidence}:{}),...(multiPlan?{multi_measure_plan_status:'PASS_B9_NATIVE_SERVICE_MULTI_MEASURE_REFERENCE_REVISIONS_TEST_ONLY',multi_measure_plan_history:planHistory}:{}),manager_logged_out:true,interactive_operations_after_setup:0,actual_service_account:true,autonomous_native_submit_count:submitCount,native_task_count:1,native_receipt_count:1,automatic_followup_count:applied,source_disconnect_and_recovery:true,duplicate_event_no_duplicate_receipt:true,owner_revocation_stopped:true,program_fact_id:program.fact_id,case_ref:permit.case_ref,operating_fact_id:done.operating_fact_id,receipt_fact_id:done.receipt_fact_id,simulated_water_m3:done.water_m3,simulated_cost_minor:done.estimated_cost_minor,remaining_virtual_water_m3:available,actual_cost:null,actual_operating_fact_written:false,history,events,outcomes,test_only:true,physical_execution:false,production:false};
   console.log(JSON.stringify(result));await writeFile(process.env.FOP_B8_RECEIPT,JSON.stringify(result,null,2)+'\n');
  }finally{if(feedTimer)clearTimeout(feedTimer);await host?.stop();identity.close();await telemetry.end();}
 }
