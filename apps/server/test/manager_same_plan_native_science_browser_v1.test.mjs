@@ -6,6 +6,7 @@ import {readFile,writeFile,mkdir,rename} from 'node:fs/promises';
 import {createManagerAutonomousReferenceLoopV1} from '../src/services/manager_autonomous_reference_loop_v1.ts';
 import {ingestTelemetryV1} from '../src/services/telemetry_ingest_service_v1.ts';
 import {runAutonomousVirtualIrrigationV1} from '../src/services/manager_autonomous_virtual_irrigation_v1.ts';
+import {createManagerAutonomousVirtualRuntimeV1} from '../src/services/manager_autonomous_virtual_runtime_v1.ts';
 import {createIsolatedAutonomousPlanReadFixture} from './manager_autonomous_service_read_fixture.mjs';
 import {resolve,join} from 'node:path';
 import {pathToFileURL} from 'node:url';
@@ -28,6 +29,8 @@ const continuous=process.env.GEOX_TEST_SCIENCE_TO_ANNUAL==='1',qualifiedPdfPath=
 const sowingWindowChange=process.env.GEOX_TEST_SOWING_WINDOW_CHANGE==='1';
 const autonomousReferenceLoop=process.env.GEOX_TEST_AUTONOMOUS_REFERENCE_LOOP==='1';
 const autonomousVirtualExecution=process.env.GEOX_TEST_AUTONOMOUS_VIRTUAL_EXECUTION==='1';
+const autonomousRuntimeDriver=process.env.GEOX_TEST_AUTONOMOUS_RUNTIME_DRIVER==='1';
+if(autonomousRuntimeDriver&&!autonomousVirtualExecution)throw Error('Autonomous runtime driver requires virtual scenario');
 if(autonomousVirtualExecution&&!autonomousReferenceLoop)throw Error('Virtual execution follows isolated autonomous reference loop only');
 if(autonomousReferenceLoop&&(continuous||qualifiedPdfPath||dynamicRecovery||economicsReference))throw Error('Autonomous reference loop uses isolated native source fixture');
 if(sowingWindowChange&&!continuous)throw Error('Requires isolated continuous plan fixture');
@@ -53,8 +56,8 @@ test(economicsReference?'R2 explicit historical comparison source and declared e
  await mkdir(output,{recursive:true});
  const {PGlite}=await import(pathToFileURL(pg).href),db=new PGlite(),app=Fastify();
  const chromium=(await import('@playwright/test')).chromium,expect=(await import('@playwright/test')).expect;
- let browser;
- t.after(async()=>{await browser?.close();await app.close();await db.close();});
+ let browser,autonomousCleanup;
+ t.after(async()=>{await autonomousCleanup?.();await browser?.close();await app.close();await db.close();});
  await db.exec(`
  CREATE TABLE public.facts(fact_id text PRIMARY KEY,occurred_at timestamptz NOT NULL,source text NOT NULL,record_json jsonb NOT NULL);
  CREATE TABLE public.twin_fact_visibility_epoch_v1(visibility_epoch_id text PRIMARY KEY,status text);
@@ -575,7 +578,8 @@ test(economicsReference?'R2 explicit historical comparison source and declared e
   const persist=async(expected,next)=>{assert.equal((await loadCheckpoint())?.revision??0,expected);await writeFile(checkpoint+'.tmp',JSON.stringify(next));await rename(checkpoint+'.tmp',checkpoint);history.push(next);};
   const window={scope,approval_ref:delegation.approval_ref,valid_until_ms:delegation.valid_until_ms,interval_ms:1000,test_only:true,production_hold:true};
   const ports={clock:()=>Date.now(),grantCurrent,readSnapshot,readCheckpoint:loadCheckpoint,persist};
-  let loop=createManagerAutonomousReferenceLoopV1(window,ports);
+  let loop=createManagerAutonomousReferenceLoopV1(window,ports),serviceFinished=false;const drivers=[];
+  autonomousCleanup=async()=>{loop.stop();for(const d of drivers){d.stop();await d.settled();}if(!serviceFinished)await service.close();};
   const before=(await query("SELECT count(*)::int n FROM public.facts WHERE source LIKE 'manager/field-program/%'")).rows[0].n;
   // Reuse the actual raw -> device observation ingestion route's service.
   // It explicitly excludes SIMULATED_DEV_ONLY from formal Stage-1. A separate
@@ -610,16 +614,13 @@ test(economicsReference?'R2 explicit historical comparison source and declared e
   assert.equal(loopError,undefined);assert.equal(history.length,2);assert.equal(history[1].state,'WAIT');assert.equal(history[1].source_event_ref,initial);
   loop.stop();loop=createManagerAutonomousReferenceLoopV1(window,ports);
   const dry=await simulatedObservation(3,23);
-  result=await loop.tick(dry);assert.equal(result.state,'REVIEW_REQUIRED');assert.equal(result.reason,'IRRIGATION_REFERENCE_DOSE_NOT_ESTABLISHED');
-  assert.deepEqual(result.candidate_ids,['IRRIGATION_REVIEW']);
-  let virtualReceipt=null,modeledEffect=null;
+  if(!autonomousRuntimeDriver){result=await loop.tick(dry);assert.equal(result.state,'REVIEW_REQUIRED');assert.equal(result.reason,'IRRIGATION_REFERENCE_DOSE_NOT_ESTABLISHED');assert.deepEqual(result.candidate_ids,['IRRIGATION_REVIEW']);}
+  let virtualReceipt=null,modeledEffect=null,activeDriver=null,driverNotify=null,driverWait=null;
   if(autonomousVirtualExecution){
    // Dose is a separate explicitly authorized VIRTUAL scenario policy, not
    // an ADR-calculated dose. The existing scientific reference only triggers
    // review; simulation respects the exact method upper bound and plan limit.
-   const options=lastPreview.irrigation_method_comparison,method=options.options.find(x=>x.facility_ref==='test-facility'&&x.gross_upper_bound_mm===87.5);
-   assert(method);assert.equal(options.plan_daily_limit_mm,85);
-   const bound={program_fact_id:p.fact_id,candidate_id:'IRRIGATION_REVIEW',action_authority:false,test_only:true,gross_upper_bound_mm:method.gross_upper_bound_mm,plan_daily_limit_mm:options.plan_daily_limit_mm,facility_ref:method.facility_ref};
+   const bound=autonomousRuntimeDriver?null:(()=>{const options=lastPreview.irrigation_method_comparison,method=options.options.find(x=>x.facility_ref==='test-facility'&&x.gross_upper_bound_mm===87.5);assert(method);assert.equal(options.plan_daily_limit_mm,85);return {program_fact_id:p.fact_id,candidate_id:'IRRIGATION_REVIEW',action_authority:false,test_only:true,gross_upper_bound_mm:method.gross_upper_bound_mm,plan_daily_limit_mm:options.plan_daily_limit_mm,facility_ref:method.facility_ref};})();
    const grant={scope,approval_ref:window.approval_ref,grant_ref:'TEST_ONLY-virtual-farm-irrigation-policy',valid_until_ms:Date.now()+12*3600000,
     evidence_class:'TEST_ONLY',source_lane:'SIMULATED_DEV_ONLY',physical_execution:false,production_hold:true,allowed_gross_depth_mm:30,area_m2:200000,flow_lpm:12500,efficiency:.8,
     available_water_m3:7000,water_price_currency:'EUR',water_price_per_m3:.23,resource_ref:'TEST_ONLY-reservoir-availability',price_ref:'TEST_ONLY-price-voucher',binding_ref:'virtual-pump-binding',device_id:'virtual-pump',valve_id:'virtual-valve'};
@@ -630,36 +631,78 @@ test(economicsReference?'R2 explicit historical comparison source and declared e
    const executionPorts={clock:Date.now,grantCurrent:async g=>g.grant_ref===grant.grant_ref&&await grantCurrent(),
     async claim(receiptId){const j=await readJournal();if(j){if(j.receipt_id!==receiptId||!j.receipt)return {status:'UNKNOWN'};return {status:'RECORDED',receipt:j.receipt};}await saveJournal({receipt_id:receiptId,status:'CLAIMED'});return {status:'CLAIMED'};},
     async finish(receipt){const j=await readJournal();assert.equal(j.receipt_id,receipt.receipt_id);assert.equal(j.status,'CLAIMED');assert.equal(j.receipt,undefined);finished++;await saveJournal({receipt_id:receipt.receipt_id,status:'RECORDED',receipt});}};
-   const insufficient=await runAutonomousVirtualIrrigationV1(result,bound,{...grant,available_water_m3:1000},executionPorts);
-   assert.equal(insufficient.status,'HOLD');assert.equal(insufficient.reason,'SIMULATED_WATER_SHORTFALL');assert.equal(await readJournal(),null);
-   const exec=await runAutonomousVirtualIrrigationV1(result,bound,grant,executionPorts);assert.equal(exec.status,'SIMULATED',JSON.stringify(exec));virtualReceipt=exec.receipt;
+   let effectiveMm,expectedDepletion;
+   if(autonomousRuntimeDriver){
+    // Instead of explicitly invoking the virtual model or the followup tick,
+    // a subscribed headless runtime recovers the persisted review, resolves
+    // scenario evidence, and consumes a modeled receipt automatically.
+    const outcomes=[];let available=1000,applyEnabled=false,driverError,notifySource=null;
+    const waitFor=async predicate=>{const until=Date.now()+5000;while(!predicate()&&!driverError&&Date.now()<until)await new Promise(r=>setTimeout(r,10));assert.equal(driverError,undefined);assert(predicate(),'AUTONOMOUS_RUNTIME_TIMEOUT');};
+    const makeRuntime=()=>{const driver=createManagerAutonomousVirtualRuntimeV1(window,{reference:ports,virtual:executionPorts,
+     async resolveVirtualInputs(decision){
+      const fresh=await service.readSnapshot(),pv=fresh.production_plan.sources.current_science_preview,methods=pv.irrigation_method_comparison;
+      const selected=methods.options.find(x=>x.facility_ref==='test-facility'&&x.gross_upper_bound_mm===87.5);assert(selected);assert.equal(methods.plan_daily_limit_mm,85);
+      assert.equal(fresh.program_fact_id,decision.program_fact_id);
+      return {bound:{program_fact_id:decision.program_fact_id,candidate_id:'IRRIGATION_REVIEW',action_authority:false,test_only:true,gross_upper_bound_mm:selected.gross_upper_bound_mm,plan_daily_limit_mm:methods.plan_daily_limit_mm,facility_ref:selected.facility_ref},grant:{...grant,available_water_m3:available}};
+     },
+     async applyModeledReceipt(receipt){
+      if(!applyEnabled)return null; // deterministic simulated interruption before world update
+      assert.equal(receipt.receipt_id,virtualReceipt.receipt_id);
+      effectiveMm=receipt.simulation.effective_target_l/grant.area_m2;expectedDepletion=70-effectiveMm;
+      const followup=await simulatedObservation(4,30-expectedDepletion/10);
+      return followup;
+     },
+     subscribe(fn){assert.equal(notifySource,null);notifySource=fn;return ()=>{notifySource=null;};},
+     onOutcome(o){outcomes.push(o);},onError(e){driverError=e;}
+    });drivers.push(driver);return driver;};
+    loop.stop();let driver=makeRuntime();driver.start();notifySource(dry);await waitFor(()=>outcomes.length>=1);await driver.settled();
+    assert.equal(outcomes[0].status,'HOLD');assert.equal(outcomes[0].reason,'SIMULATED_WATER_SHORTFALL');assert.equal(await readJournal(),null);
+    // A virtual supply event makes the authorized scenario executable.
+    available=7000;notifySource('TEST_ONLY-virtual-reservoir-updated');await waitFor(()=>outcomes.length>=2);await driver.settled();
+    const exec=outcomes[1];assert.equal(exec.status,'SIMULATED',JSON.stringify(exec));virtualReceipt=exec.receipt;assert.equal(finished,1);
+    driver.stop();await driver.settled();
+    // Recreate the autonomous service before applying the receipt to the
+    // virtual world. It must recover that exact receipt and automatically
+    // produce the next observation, without another login or model execution.
+    const oldCredentialRef=service.credentialRef;await service.close();service=makeService();assert.notEqual(service.credentialRef,oldCredentialRef);assert.equal(token,null);
+    applyEnabled=true;driver=makeRuntime();driver.start();await waitFor(()=>history.at(-1)?.state==='WAIT');await driver.settled();
+    assert.equal(outcomes[2].status,'REPLAY');assert.deepEqual(outcomes[2].receipt,virtualReceipt);assert.equal(finished,1);
+    assert.equal(history.at(-1).reason,'BELOW_REFERENCE_THRESHOLD_RECHECK');activeDriver=driver;driverNotify=ref=>notifySource?.(ref);driverWait=waitFor;
+   }else{
+    const insufficient=await runAutonomousVirtualIrrigationV1(result,bound,{...grant,available_water_m3:1000},executionPorts);
+    assert.equal(insufficient.status,'HOLD');assert.equal(insufficient.reason,'SIMULATED_WATER_SHORTFALL');assert.equal(await readJournal(),null);
+    const exec=await runAutonomousVirtualIrrigationV1(result,bound,grant,executionPorts);assert.equal(exec.status,'SIMULATED',JSON.stringify(exec));virtualReceipt=exec.receipt;
+    const oldCredentialRef=service.credentialRef;loop.stop();await service.close();service=makeService();
+    assert.notEqual(service.credentialRef,oldCredentialRef);assert.equal(token,null);
+    loop=createManagerAutonomousReferenceLoopV1(window,ports);
+    assert.deepEqual(await loadCheckpoint(),result);
+    const replay=await runAutonomousVirtualIrrigationV1(result,bound,grant,executionPorts);assert.equal(replay.status,'REPLAY');assert.deepEqual(replay.receipt,virtualReceipt);assert.equal(finished,1);
+    effectiveMm=virtualReceipt.simulation.effective_target_l/grant.area_m2;expectedDepletion=70-effectiveMm;
+    const followup=await simulatedObservation(4,30-expectedDepletion/10);
+    const next=await loop.tick(followup);assert.equal(next.state,'WAIT');assert.equal(next.reason,'BELOW_REFERENCE_THRESHOLD_RECHECK');
+   }
    assert.equal(virtualReceipt.simulation.actual_metered_volume_l,null);assert.equal(virtualReceipt.simulation.physical_execution,false);
    assert(Math.abs(virtualReceipt.cost.modeled_water_m3-6000)<1e-7);assert.equal(virtualReceipt.cost.modeled_total,1380);assert.equal(virtualReceipt.cost.actual_cost,null);assert(Math.abs(virtualReceipt.remaining_virtual_water_m3-1000)<1e-7);
-   // Discard the private reader and loop, then rehydrate from the persisted
-   // checkpoint and receipt with a fresh service credential, without login.
-   const oldCredentialRef=service.credentialRef;loop.stop();await service.close();service=makeService();
-   assert.notEqual(service.credentialRef,oldCredentialRef);assert.equal(token,null);
-   loop=createManagerAutonomousReferenceLoopV1(window,ports);
-   assert.deepEqual(await loadCheckpoint(),result);
-   const replay=await runAutonomousVirtualIrrigationV1(result,bound,grant,executionPorts);assert.equal(replay.status,'REPLAY');assert.deepEqual(replay.receipt,virtualReceipt);assert.equal(finished,1);
-   // Virtual root-zone ground truth updates from the existing simulator
-   // model's effective_target_l, not from a fake real metered receipt.
-   const effectiveMm=virtualReceipt.simulation.effective_target_l/grant.area_m2,expectedDepletion=70-effectiveMm;
-   const followup=await simulatedObservation(4,30-expectedDepletion/10);
-   const next=await loop.tick(followup);assert.equal(next.state,'WAIT');assert.equal(next.reason,'BELOW_REFERENCE_THRESHOLD_RECHECK');
    const day=lastPreview.reference_summary.irrigation_days[0];assert.equal(day.depletion_mm,expectedDepletion);
    modeledEffect={reference_before_mm:70,modeled_effective_mm:effectiveMm,reference_after_mm:day.depletion_mm,within_reference_threshold:true,virtual_receipt_id:virtualReceipt.receipt_id,effect_verified_in_simulator_only:true,actual_field_effect:null};
   }
   // Simulated disconnection is not a zero reading nor an executable dose.
-  unavailable=true;result=await loop.tick('synthetic-disconnected');assert.equal(result.state,'WAIT');assert.equal(result.reason,'SOURCE_OR_CONNECTION_UNAVAILABLE');
+  unavailable=true;
+  if(activeDriver){driverNotify('synthetic-disconnected');await driverWait(()=>history.at(-1)?.reason==='SOURCE_OR_CONNECTION_UNAVAILABLE');await activeDriver.settled();result=history.at(-1);}
+  else result=await loop.tick('synthetic-disconnected');
+  assert.equal(result.state,'WAIT');assert.equal(result.reason,'SOURCE_OR_CONNECTION_UNAVAILABLE');
   unavailable=false;const reconnected=await simulatedObservation(autonomousVirtualExecution?5:4,autonomousVirtualExecution?25.4:25);
-  result=await loop.tick(reconnected);assert.equal(result.state,'WAIT');
+  if(activeDriver){driverNotify(reconnected);await driverWait(()=>history.at(-1)?.source_event_ref===reconnected);await activeDriver.settled();result=history.at(-1);}
+  else result=await loop.tick(reconnected);
+  assert.equal(result.state,'WAIT');
   const n=reads;owner.autonomous_service_grant.status='REVOKED';owner.revision++;
-  result=await loop.tick('synthetic-revoked');assert.equal(result.state,'STOPPED');assert.equal(result.next_check_at_ms,null);assert.equal(reads,n);assert.equal(await loop.tick('synthetic-after-revoke'),null);
-  loop.stop();assert.equal((await service.inject('GET',service.exactPath)).statusCode,403);await service.close();const after=(await query("SELECT count(*)::int n FROM public.facts WHERE source LIKE 'manager/field-program/%'")).rows[0].n;
-  assert.equal(after,before);assert(history.every(h=>h.test_only&&h.production_hold&&!h.action_authority&&!h.physical_execution));assert.equal(history.length,autonomousVirtualExecution?7:6);assert.equal(sourceEvents.length,autonomousVirtualExecution?4:3);
+  if(activeDriver){driverNotify('synthetic-revoked');await driverWait(()=>history.at(-1)?.state==='STOPPED');await activeDriver.settled();result=history.at(-1);driverNotify('synthetic-after-revoke');await activeDriver.settled();activeDriver.stop();}
+  else{result=await loop.tick('synthetic-revoked');assert.equal(await loop.tick('synthetic-after-revoke'),null);}
+  assert.equal(result.state,'STOPPED');assert.equal(result.next_check_at_ms,null);assert.equal(reads,n);
+  loop.stop();assert.equal((await service.inject('GET',service.exactPath)).statusCode,403);await service.close();serviceFinished=true;const after=(await query("SELECT count(*)::int n FROM public.facts WHERE source LIKE 'manager/field-program/%'")).rows[0].n;
+  assert.equal(after,before);assert(history.every(h=>h.test_only&&h.production_hold&&!h.action_authority&&!h.physical_execution));assert.equal(history.length,autonomousRuntimeDriver?8:autonomousVirtualExecution?7:6);assert.equal(sourceEvents.length,autonomousVirtualExecution?4:3);
   const plan=await query("SELECT fact_id FROM public.facts WHERE fact_id=$1",[p.fact_id]);assert.equal(plan.rows[0].fact_id,p.fact_id);
-  await writeFile(join(output,'autonomous-reference-evidence.json'),JSON.stringify({scope,background_browser_closed:true,manager_session_logged_out:true,isolated_service_delegation:true,isolated_service_recreated_without_login:autonomousVirtualExecution,real_service_identity_issued:false,interactive_operations_after_setup:0,history,sourceEvents,reads,physical_execution:false,simulation_execution:!!virtualReceipt,virtualReceipt,modeledEffect,native_BLine_receipt:false,actual_operating_fact_written:false,real_resource_availability:false,production_hold:true,test_only:true,base_fact_count:before,manager_plan_fact_count_after:after},null,2));
+  await writeFile(join(output,'autonomous-reference-evidence.json'),JSON.stringify({scope,background_browser_closed:true,manager_session_logged_out:true,autonomous_virtual_runtime_driver:autonomousRuntimeDriver,isolated_service_delegation:true,isolated_service_recreated_without_login:autonomousVirtualExecution,real_service_identity_issued:false,interactive_operations_after_setup:0,history,sourceEvents,reads,physical_execution:false,simulation_execution:!!virtualReceipt,virtualReceipt,modeledEffect,native_BLine_receipt:false,actual_operating_fact_written:false,real_resource_availability:false,production_hold:true,test_only:true,base_fact_count:before,manager_plan_fact_count_after:after},null,2));
   console.log(autonomousVirtualExecution?'PASS_AUTONOMOUS_VIRTUAL_SCENARIO_RESOURCE_GATE_MODEL_RECEIPT_DEDUPE_COST_NEXT_RECHECK_TEST_ONLY':'PASS_AUTONOMOUS_REFERENCE_BROWSER_CLOSED_WAIT_CHANGE_UNKNOWN_REVOKE_CHECKPOINT_NO_EXECUTION_TEST_ONLY');return;
  }
  assert.equal(science(first).results.nitrogen.candidate.effective_n_kg_ha,110);

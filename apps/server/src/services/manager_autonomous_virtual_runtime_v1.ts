@@ -1,0 +1,75 @@
+// TEST_ONLY orchestration for a virtual farm. The source adapter emits real
+// normalized simulator observation references. This reuses the original
+// reference coordinator and pure model; does not dispatch an actual Task,
+// create a formal B-Line receipt, or write actual operating facts.
+import {createManagerAutonomousReferenceLoopV1,type AutonomousReferenceCheckpointV1} from './manager_autonomous_reference_loop_v1.js';
+import {runAutonomousVirtualIrrigationV1,type AutonomousVirtualIrrigationReceiptV1} from './manager_autonomous_virtual_irrigation_v1.js';
+type Window=Parameters<typeof createManagerAutonomousReferenceLoopV1>[0];
+type LoopPorts=Parameters<typeof createManagerAutonomousReferenceLoopV1>[1];
+type Bound=Parameters<typeof runAutonomousVirtualIrrigationV1>[1];
+type Grant=Parameters<typeof runAutonomousVirtualIrrigationV1>[2];
+type ExecutionPorts=Parameters<typeof runAutonomousVirtualIrrigationV1>[3];
+type Outcome=Awaited<ReturnType<typeof runAutonomousVirtualIrrigationV1>>;
+type RuntimePorts={
+ reference:LoopPorts;
+ virtual:ExecutionPorts;
+ // Only the explicitly authorized scenario grant may set the dose. This
+ // resolver must return live synthetic resource evidence and current preview.
+ resolveVirtualInputs:(checkpoint:AutonomousReferenceCheckpointV1)=>Promise<{bound:Bound;grant:Grant}|null>;
+ // Idempotent virtual-world application; consumes modeled receipt once and
+ // returns the subsequent normalized simulated observation reference.
+ applyModeledReceipt:(receipt:AutonomousVirtualIrrigationReceiptV1)=>Promise<string|null>;
+ // Isolation-only event subscription; no browser activation or control port.
+ subscribe:(notify:(observationRef:string)=>void)=>()=>void;
+ onOutcome:(outcome:Outcome)=>void;
+ onError:(error:unknown)=>void;
+};
+const validRef=(v:unknown):v is string=>typeof v==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$/.test(v);
+export function createManagerAutonomousVirtualRuntimeV1(window:Window,ports:RuntimePorts){
+ const w=structuredClone(window),loop=createManagerAutonomousReferenceLoopV1(w,ports.reference);
+ let started=false,closed=false,recoverPending=true,timer:ReturnType<typeof setInterval>|undefined,unsubscribe:(()=>void)|undefined;
+ let queue=Promise.resolve(),pending=new Set<string>();
+ const halt=()=>{closed=true;loop.stop();if(timer)clearInterval(timer);if(unsubscribe)unsubscribe();};
+ const handle=async(ref?:string)=>{
+  if(closed)return;
+  let decision=await loop.tick(ref);
+  // A service restart after persistence but before virtual application can
+  // revisit the same checkpoint. The model port claim returns the exact
+  // existing record or holds unknown outcomes; no second virtual consumption.
+  const recover=recoverPending;recoverPending=false;
+  if(!decision&&ref===undefined&&recover){
+   const saved=await ports.reference.readCheckpoint();
+   if(saved?.state==='REVIEW_REQUIRED'&&saved.test_only&&saved.production_hold&&!saved.action_authority&&
+      saved.approval_ref===w.approval_ref&&ports.reference.clock()<w.valid_until_ms&&await ports.reference.grantCurrent())decision=saved;
+  }
+  if(!decision||closed)return;
+  if(decision.state==='STOPPED'){halt();return;}
+  if(decision.state!=='REVIEW_REQUIRED'||decision.reason!=='IRRIGATION_REFERENCE_DOSE_NOT_ESTABLISHED')return;
+  const selected=await ports.resolveVirtualInputs(decision);
+  if(!selected||closed||!await ports.reference.grantCurrent())return;
+  const result=await runAutonomousVirtualIrrigationV1(decision,selected.bound,selected.grant,{...ports.virtual,grantCurrent:async grant=>!closed&&await ports.virtual.grantCurrent(grant)});
+  ports.onOutcome(result);
+  if(result.status!=='HOLD'&&!closed&&await ports.reference.grantCurrent()){
+   const followup=await ports.applyModeledReceipt(result.receipt);
+   if(followup!==null){if(!validRef(followup))throw Error('VIRTUAL_FOLLOWUP_REF_INVALID');enqueue(followup);}
+  }
+ };
+ const enqueue=(ref?:string)=>{
+  if(closed)return;
+  const key=ref??'__timer__';
+  if(ref!==undefined&&!validRef(ref)){halt();ports.onError(Error('VIRTUAL_SOURCE_EVENT_INVALID'));return;}
+  if(pending.has(key))return;
+  if(pending.size>=128){halt();ports.onError(Error('VIRTUAL_EVENT_BACKLOG_LIMIT'));return;}
+  pending.add(key);
+  queue=queue.then(()=>handle(ref)).catch(e=>{halt();ports.onError(e);}).finally(()=>pending.delete(key));
+ };
+ return {
+  start(){
+   if(started||closed)throw Error('VIRTUAL_RUNTIME_ALREADY_STARTED_OR_STOPPED');
+   started=true;unsubscribe=ports.subscribe(ref=>enqueue(ref));
+   timer=setInterval(()=>enqueue(),w.interval_ms);enqueue();
+  },
+  stop:halt,
+  async settled(){let previous:Promise<void>;do{previous=queue;await previous;}while(previous!==queue);},
+ };
+}
