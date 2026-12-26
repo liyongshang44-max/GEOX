@@ -131,7 +131,7 @@ jobs:
           GEOX_TEST_SOWING_PGLITE_MODULE="$GEOX_ISOLATED_TOOLS/node_modules/@electric-sql/pglite/dist/index.js" node --import tsx --test apps/server/test/manager_local_device_observations_v1.test.mjs apps/server/test/manager_device_registration_lifecycle_v1.test.mjs apps/server/test/manager_crop_package_v1.test.mjs apps/server/test/manager_reference_changes_v1.test.mjs apps/server/test/manager_season_operating_entry_v1.test.mjs
           node --import tsx --test apps/server/test/manager_disposable_minio_recovery_fixture.test.mjs
           GEOX_TEST_SOWING_PGLITE_MODULE="$GEOX_ISOLATED_TOOLS/node_modules/@electric-sql/pglite/dist/index.js" node --import tsx --test apps/server/test/manager_same_plan_native_science_browser_v1.test.mjs
-          node --import tsx --test apps/server/src/auth/manager_autonomous_service_authority_v1.test.ts apps/server/src/services/manager_autonomous_reference_loop_v1.test.ts apps/server/src/services/manager_autonomous_virtual_irrigation_v1.test.ts
+          node --import tsx --test apps/server/src/auth/manager_autonomous_service_authority_v1.test.ts apps/server/src/services/manager_autonomous_reference_loop_v1.test.ts apps/server/src/services/manager_autonomous_virtual_irrigation_v1.test.ts apps/server/src/domain/program/manager_native_simulated_operating_v1.test.ts
           # Disposable, offline same-plan proof: real manager logout, native
           # internal read under separate signed test identity, actual process
           # interruption/restart, virtual-only receipt and next observation.

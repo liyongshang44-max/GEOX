@@ -95,7 +95,7 @@ export async function readActualManagerFdwP16CaseV0(
 // B5: read actual native records by exact case provenance and predecessor IDs.
 // No synthetic fact for a relational row, no field/time fallback, no writes.
 export async function readNativeFopSimulationEventV0(
-  pool: import("pg").Pool, scope: FopScopeV0, caseId: string, readAuthorized: AuthorizedFdwP16ReadV0,
+  pool: Pick<import("pg").Pool,"query">, scope: FopScopeV0, caseId: string, readAuthorized: AuthorizedFdwP16ReadV0,
 ): Promise<FopReadSourcesV0> {
   if(process.env.FOP_B5_NATIVE_READ_TEST_ONLY!=="1"||process.env.GEOX_RUNTIME_ENV!=="test"||
      process.env.NODE_ENV==="production"||process.env.P6_TEST_ONLY!=="1"||

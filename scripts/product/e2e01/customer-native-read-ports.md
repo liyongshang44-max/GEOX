@@ -103,3 +103,24 @@ native B-Line/operating-ledger execution receipt. No current customer policy,
 predecessor runtime, production control or H6 gate is modified. Real FDW
 principal and source admission, as well as formal isolated B-Line receipt and
 operating consumption, remain independent deployment requirements.
+
+### Native simulated operating association (private acceptance only)
+
+The `manager_native_simulated_operating_v1` bridge does not broaden the
+existing B4/B5 private simulation environment. It additionally requires the
+explicit B6 isolated test flag, exact native database/runtime principal and
+separately current owner permit. The binding is written against the original
+saved Program and the current FDW case's exact crop-cycle/season, immutable
+native CREATED operation Plan, before any native Task or receipt exists. It
+verifies the approved window and depth against the Program constraints; this
+binding is not permission to dispatch. An operation plan cannot bind a second
+Program/version. After the original B4/B5 native receipt and AsExecuted record,
+the bridge uses the existing native simulation reader and existing controlled
+comparison cost projection. The unique receipt-derived FOP fact is a separate
+`fop/autonomous/native-simulated-operating/test-only/v1` source; no
+`manager/season-operating/v1` voucher, stock, actual volume, actual cost or
+production evidence is written. The private regression exercises prebinding,
+exact native receipt association, idempotent replay and live permit revoke.
+A true autonomous FDW case service identity remains a separate authorized
+integration; the present private native case reader uses its existing
+authenticated FDW manager test fixture.
