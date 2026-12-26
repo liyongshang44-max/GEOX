@@ -4,6 +4,8 @@ import type { PoolClient } from "pg";
 import { z } from "zod";
 import type { ManagerAuthorityV1 } from "../../auth/manager_authority_v1.js";
 import {validManagerPolygonV1} from "../field/manager_polygon_v1.js";
+import {currentManagerCropSkillV1} from "./manager_crop_skill_v1.js";
+import {builtinCropSkillV1,type CropSkillSnapshotV1} from "../../../../../packages/crop-skills/src/index.js";
 import {loadManagerNativeReviewBasisV1} from "../../routes/manager_native_review_v1.js";
 
 const id = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/);
@@ -13,14 +15,14 @@ const goals = z.object({
   yield_priority: priority, quality_priority: priority, residue_priority: priority,
   water_saving_priority: priority, cost_priority: priority,
 }).strict();
-const yieldTargetBasis = z.object({product_type:z.enum(["SILAGE_MAIZE","GRAIN_MAIZE","SOYBEAN_GRAIN"]),moisture_pct:z.number().finite().min(0).lt(100).nullable(),semantics:z.literal("MANAGER_DECLARED_PRODUCTION_TARGET")}).strict();
+const yieldTargetBasis = z.object({product_type:id,moisture_pct:z.number().finite().min(0).lt(100).nullable(),semantics:z.literal("MANAGER_DECLARED_PRODUCTION_TARGET")}).strict();
 const targets = z.object({yield_kg_per_ha: amount, seasonal_irrigation_mm: amount,planned_area_ha:z.number().finite().positive().max(1e9).nullable().optional(),yield_target_basis:yieldTargetBasis.optional()}).strict().superRefine((t,ctx)=>{
  if(t.yield_target_basis&&(t.yield_kg_per_ha===null||t.yield_kg_per_ha<=0||t.yield_kg_per_ha>1e9))ctx.addIssue({code:z.ZodIssueCode.custom,message:"PRODUCTION_TARGET_POSITIVE_YIELD_REQUIRED"});
 });
-function assertYieldTargetCrop(t:z.infer<typeof targets>,crop:string,production:boolean){
- const basis=t.yield_target_basis,code=crop.toUpperCase()==="MAIZE"?"CORN":crop.toUpperCase();
+function assertYieldTargetCrop(t:z.infer<typeof targets>,skill:Pick<CropSkillSnapshotV1,"products">|null,production:boolean){
+ const basis=t.yield_target_basis;
  if(production&&!basis)throw new ProgramHoldV1(400,"PRODUCTION_TARGET_BASIS_REQUIRED");
- if(basis&&((basis.product_type==="SOYBEAN_GRAIN"&&code!=="SOYBEAN")||(basis.product_type!=="SOYBEAN_GRAIN"&&code!=="CORN")))throw new ProgramHoldV1(400,"PRODUCTION_TARGET_CROP_MISMATCH");
+ if(basis&&!skill?.products.some(p=>p.product_type===basis.product_type))throw new ProgramHoldV1(400,"PRODUCTION_TARGET_CROP_MISMATCH");
 }
 const constraints = z.object({
   forbid_pesticide_classes: z.array(id).max(100),
@@ -196,7 +198,7 @@ export async function createManagerProgramV1(c:PoolClient,a:ManagerAuthorityV1,i
   if(!a.field_id)throw new ProgramHoldV1(404,"NOT_FOUND");
   const b=managerProgramCreateV1.parse(input);
   const intake=b.active_season_intake;
-  if(intake&&(!assertActiveIntakeCurrent||b.create_planned_season||b.planned_season_period||b.crop_review_id||!["CORN","SOYBEAN"].includes(b.crop_code)))
+  if(intake&&(!assertActiveIntakeCurrent||b.create_planned_season||b.planned_season_period||b.crop_review_id))
     throw new ProgramHoldV1(400,"ACTIVE_SEASON_INTAKE_NOT_ADMITTED");
   assertActiveIntakeCurrent?.();
   const createsSeason=!!(b.create_planned_season||intake);
@@ -204,16 +206,17 @@ export async function createManagerProgramV1(c:PoolClient,a:ManagerAuthorityV1,i
   if(b.create_planned_season&&!b.crop_review_id&&!b.planned_season_period)throw new ProgramHoldV1(400,"PLANNED_SEASON_PERIOD_REQUIRED");
   if((b.selection_reason||b.business_objective)&&!b.crop_review_id)throw new ProgramHoldV1(400,"CROP_SELECTION_REASON_REVIEW_REQUIRED");
   if(b.business_objective==="ACHIEVE_PRODUCTION_TARGET"&&!b.selection_reason)throw new ProgramHoldV1(400,"PRODUCTION_TARGET_REASON_REQUIRED");
-  assertYieldTargetCrop(b.targets,b.crop_code,b.business_objective==="ACHIEVE_PRODUCTION_TARGET");
+  const skill=await currentManagerCropSkillV1(c,a,b.crop_code);
+  assertYieldTargetCrop(b.targets,skill,b.business_objective==="ACHIEVE_PRODUCTION_TARGET");
   if(b.targets.yield_target_basis&&b.crop_review_id&&b.business_objective!=="ACHIEVE_PRODUCTION_TARGET")throw new ProgramHoldV1(400,"PRODUCTION_TARGET_OBJECTIVE_REQUIRED");
   await lockField(c,a);
   if(createsSeason&&(!assertSeasonCreateCurrent||!seasonGrantSource))throw new ProgramHoldV1(409,"PLANNED_SEASON_CREATE_AUTHORITY_REQUIRED");
   if(additionalFirstSeason){
-    if(b.crop_review_id||(!intake&&(!b.create_planned_season||!["CORN","SOYBEAN"].includes(b.crop_code))))
+    if(b.crop_review_id||(!intake&&!b.create_planned_season))
       throw new ProgramHoldV1(409,"ADDITIONAL_FIELD_FIRST_PLANNED_SEASON_ONLY");
     if(!await additionalFieldFirstSeasonReadyV1(c,a))throw new ProgramHoldV1(409,"ADDITIONAL_FIELD_FIRST_SEASON_REQUIRES_BOUNDARY_AND_EMPTY_FIELD");
   }else if(additionalNextSeason){
-    if(intake||b.crop_review_id||!b.create_planned_season||!["CORN","SOYBEAN"].includes(b.crop_code)||!b.planned_season_period)throw new ProgramHoldV1(409,"ADDITIONAL_FIELD_NEXT_PLANNED_SEASON_ONLY");
+    if(intake||b.crop_review_id||!b.create_planned_season||!b.planned_season_period)throw new ProgramHoldV1(409,"ADDITIONAL_FIELD_NEXT_PLANNED_SEASON_ONLY");
     const priorEnd=await additionalFieldNextSeasonReadyV1(c,a,additionalNextSeason);
     if(!priorEnd||b.planned_season_period.start_date<=priorEnd)throw new ProgramHoldV1(409,"ADDITIONAL_FIELD_NEXT_SEASON_REQUIRES_CLOSED_PRIOR");
   }else if(additionalDraftOnly){
@@ -269,7 +272,7 @@ export async function createManagerProgramV1(c:PoolClient,a:ManagerAuthorityV1,i
   if(existing.rows.length)throw new ProgramHoldV1(409,"PROGRAM_REQUEST_ALREADY_USED");
   return append(c,a,{
     tenant_id:a.tenant_id,project_id:a.project_id,group_id:a.group_id,field_id:a.field_id,
-    program_id:programId,season_id:b.season_id,crop_code:b.crop_code,name:b.name,
+    program_id:programId,season_id:b.season_id,crop_code:b.crop_code,name:b.name,...(skill?{crop_skill_snapshot:skill}:{}),
     ...(b.variety_code===undefined?{}:{variety_code:b.variety_code}),...(intake?.manager_reported_sowing?{manager_reported_sowing:intake.manager_reported_sowing}:{}),goal_profile:b.goal_profile,targets:b.targets,constraints:b.constraints,budget:b.budget,...(crop_selection?{crop_selection}:{}),
     execution_policy:{mode:"approval_required",auto_execute_allowed_task_types:[]},status:"DRAFT",created_ts:0,updated_ts:0,
   },null,()=>{assertCurrent();if(crop_selection)assertReviewCurrent?.();if(createsSeason)assertSeasonCreateCurrent?.();assertActiveIntakeCurrent?.();});
@@ -288,7 +291,14 @@ export async function editManagerProgramV1(c:PoolClient,a:ManagerAuthorityV1,pro
    AND record_json#>>'{payload,tenant_id}'=$1 AND record_json#>>'{payload,project_id}'=$2
    AND record_json#>>'{payload,group_id}'=$3 AND record_json#>>'{payload,program_id}'=$4 LIMIT 1`,[a.tenant_id,a.project_id,a.group_id,programId]);
   if(transitions.rows.length)throw new ProgramHoldV1(409,"PROGRAM_TRANSITION_PRESENT");
-  assertYieldTargetCrop(b.targets,old.payload.crop_code,old.payload.crop_selection?.business_objective==="ACHIEVE_PRODUCTION_TARGET"||!!old.payload.targets?.yield_target_basis);
+  const skill=await currentManagerCropSkillV1(c,a,old.payload.crop_code);
+  // A historical descriptor does not authorize current science. Preserve the
+  // exact previously declared commodity on ordinary management edits even if
+  // its registration is disabled. A new commodity requires an active Skill.
+  const sameProduct=b.targets.yield_target_basis?.product_type===old.payload.targets?.yield_target_basis?.product_type;
+  const historical=old.payload.crop_skill_snapshot??builtinCropSkillV1(old.payload.crop_code);
+  const declarationSkill=skill?.products.some(p=>p.product_type===b.targets.yield_target_basis?.product_type)?skill:sameProduct?historical:skill;
+  assertYieldTargetCrop(b.targets,declarationSkill,old.payload.crop_selection?.business_objective==="ACHIEVE_PRODUCTION_TARGET"||!!old.payload.targets?.yield_target_basis);
   if(b.targets.yield_target_basis&&old.payload.crop_selection&&old.payload.crop_selection.business_objective!=="ACHIEVE_PRODUCTION_TARGET")throw new ProgramHoldV1(400,"PRODUCTION_TARGET_OBJECTIVE_REQUIRED");
   await assertSeason(c,a,old.payload.season_id,old.payload.crop_code);
   if(b.manager_reported_sowing!==undefined){
@@ -304,5 +314,5 @@ export async function editManagerProgramV1(c:PoolClient,a:ManagerAuthorityV1,pro
     const d=b.manager_reported_sowing;
     if(d&&(d.earliest_date<r.start_date||d.latest_date>r.end_date||d.latest_date>nowDay))throw new ProgramHoldV1(400,"SOWING_CORRECTION_DATE_OUTSIDE_ACTUAL_PERIOD");
   }
-  return append(c,a,{...old.payload,...(b.manager_reported_sowing===undefined?{}:{manager_reported_sowing:b.manager_reported_sowing}),...(b.variety_code===undefined?{}:{variety_code:b.variety_code}),goal_profile:b.goal_profile,targets:{...b.targets,...(b.targets.planned_area_ha===undefined&&old.payload.targets?.planned_area_ha!==undefined?{planned_area_ha:old.payload.targets.planned_area_ha}:{})},constraints:b.constraints,budget:b.budget},old.fact_id,()=>{assertCurrent();if(b.manager_reported_sowing!==undefined)assertSowingCorrectionCurrent!();},b.revision_reason);
+  return append(c,a,{...old.payload,...(skill&&(!b.targets.yield_target_basis||skill.products.some(p=>p.product_type===b.targets.yield_target_basis?.product_type))?{crop_skill_snapshot:skill}:{}),...(b.manager_reported_sowing===undefined?{}:{manager_reported_sowing:b.manager_reported_sowing}),...(b.variety_code===undefined?{}:{variety_code:b.variety_code}),goal_profile:b.goal_profile,targets:{...b.targets,...(b.targets.planned_area_ha===undefined&&old.payload.targets?.planned_area_ha!==undefined?{planned_area_ha:old.payload.targets.planned_area_ha}:{})},constraints:b.constraints,budget:b.budget},old.fact_id,()=>{assertCurrent();if(b.manager_reported_sowing!==undefined)assertSowingCorrectionCurrent!();},b.revision_reason);
 }

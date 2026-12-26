@@ -2135,7 +2135,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     await constraints();for(const label of ['产量','品质','残留控制','节水','成本'])await page.getByLabel(label,{exact:true}).selectOption('medium');
     await constraints();
     if(expected.production){assert.equal(await page.getByLabel('目标产量 t/ha',{exact:true}).inputValue(),'45');assert.equal(await page.getByLabel('预算币种（如 USD）',{exact:true}).inputValue(),'');}
-    else await page.getByLabel('预算币种（如 USD）',{exact:true}).fill('EUR');
+    else await page.getByLabel('预算币种（如 USD）',{exact:true}).selectOption('EUR');
     assert.equal(await page.getByLabel('计划作物季标识').count(),0);
     const auto=page.waitForResponse(r=>r.url()===origin+root+'/decision-bases'&&r.request().method()==='POST');
     const program=await receive('POST',root+'/programs',()=>page.getByRole('button',{name:'保存种植方案',exact:true}).click());
@@ -2248,7 +2248,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
    await constraints();for(const label of ['产量','品质','残留控制','节水','成本'])await page.getByLabel(label,{exact:true}).selectOption('medium');
    await constraints();
    await (await optionalPlanInput(page,'目标产量 t/ha',{exact:true})).fill('6.5');
-   await page.getByLabel('预算币种（如 USD）',{exact:true}).fill('USD');
+   await page.getByLabel('预算币种（如 USD）',{exact:true}).selectOption('USD');
    const auto=page.waitForResponse(r=>r.url()===origin+root+'/decision-bases'&&r.request().method()==='POST');
    const first=await receive('POST',root+'/programs',()=>page.getByRole('button',{name:'保存种植方案',exact:true}).click());
    assert.equal(first.payload.revision.edited_by,joint.r2.actor);

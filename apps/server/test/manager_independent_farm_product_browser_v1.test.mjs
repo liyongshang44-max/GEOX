@@ -34,6 +34,8 @@ const acceptance=process.env.GEOX_TEST_FARM_ACCEPTANCE;
 const lowBurden=process.env.GEOX_TEST_FARM_LOW_BURDEN_UI==='1';
 const crossSeason=process.env.GEOX_TEST_FARM_CROSS_SEASON==='1';
 if(crossSeason&&(acceptance!=='no-device'||!lowBurden||process.env.GEOX_TEST_OIDC_URL||process.env.GEOX_TEST_OPENED_CUSTOMER_CONFIG||process.env.GEOX_TEST_FARM_RECOVERY_PG_BIN))throw Error('Cross-season test requires the isolated no-device fixture');
+const cropSkillScenario=process.env.GEOX_TEST_FARM_CROP_SKILL==='1';
+if(cropSkillScenario&&(acceptance!=='midseason-intake'||!lowBurden||process.env.GEOX_TEST_OPENED_CUSTOMER_CONFIG||process.env.GEOX_TEST_OIDC_URL||process.env.GEOX_TEST_FARM_RECOVERY_PG_BIN))throw Error('Crop Skill registration requires isolated synthetic active-season acceptance');
 const localDeviceScenario=process.env.GEOX_TEST_FARM_LOCAL_DEVICE==='1';
 if(localDeviceScenario&&(!lowBurden||acceptance!=='no-device'||process.env.GEOX_TEST_OPENED_CUSTOMER_CONFIG||process.env.GEOX_TEST_OIDC_URL))throw Error('Requires isolated no-device-start fixture');
 if(lowBurden&&!['no-device','midseason-intake'].includes(acceptance))throw Error('Low-burden fixture needs one independent new or active-season test');
@@ -470,7 +472,7 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
   await page.getByRole('navigation',{name:'田块工作区导航'}).getByRole('button',{name:'总览',exact:true}).click();
  }else await open('TEST_ONLY 田块 A');
  if(openedConfig&&!openedFarm)await expect(setupUI).toHaveCount(0);
- else await expect(setupUI).toBeVisible({timeout:10000}).catch(async e=>{console.log('BODY',await page.locator('body').innerText());throw e;});
+ else {await page.getByText('隔离测试农场设置（按需展开）',{exact:true}).click();await expect(setupUI).toBeVisible({timeout:10000}).catch(async e=>{console.log('BODY',await page.locator('body').innerText());throw e;});}
  if(!acceptance||openedFarm){
  await setupUI.getByLabel('第二块田名称').fill('TEST_ONLY 田块 B');
  await action('登记第二块田').click();
@@ -482,6 +484,7 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
   await p.goto(address+'/auth/login?test_role='+name);
   const anchor=p.getByRole('region',{name:'田块目录'}).getByRole('button',{name:/TEST_ONLY 田块 A/});
   await anchor.click();console.log('P18_ROLE_OPEN='+name);
+  await p.getByText('隔离测试农场设置（按需展开）',{exact:true}).click();
   await expect(p.getByRole('region',{name:'隔离农场设置'})).toBeVisible({timeout:12000});
   return p;
  };
@@ -667,6 +670,76 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
    assert.equal(wx.count(),1);
   }else await registerBoundary(A);
   if(objectStore)await s2.prepare(A);
+  if(cropSkillScenario){
+   // Register a previously unknown crop through the existing Skill definition
+   // and binding facts. No manager UI/Plan code, model, network or real source
+   // is installed by this test. The declared commodity calculation is not a
+   // scientific yield prediction or a verified cultivar model.
+   const {appendSkillDefinitionFact,appendSkillBindingFact,digestJson}=await import('../src/domain/skill_registry/facts.ts');
+   const descriptor={crop_code:'TEST_CROP_001',label:'TEST_ONLY 新作物',products:[{product_type:'TEST_CROP_001_GRAIN',label:'TEST_ONLY 新作物籽粒'}]};
+   const skill_id='test.only.crop.001',scope=profile.scope,category='AGRONOMY',trigger_stage='before_recommendation',scope_type='TENANT',rollout_mode='DIRECT';
+   const register=async(version,manifest,status='ACTIVE')=>{
+    const definition=await appendSkillDefinitionFact(pool,{...scope,skill_id,version,category,status:'ACTIVE',trigger_stage,scope_type,rollout_mode,display_name:manifest.label,crop_code:manifest.crop_code,input_schema_digest:digestJson({schema:'MANAGER_CROP_DESCRIPTOR_V1'}),output_schema_digest:digestJson(manifest),enabled:true,capabilities:['MANAGER_CROP_DESCRIPTOR_V1'],binding_conditions:{manager_crop_descriptor_v1:manifest},binding_priority:0});
+    const binding=await appendSkillBindingFact(pool,{...scope,skill_id,version,category,status,trigger_stage,scope_type,rollout_mode,bind_target:scope.tenant_id,crop_code:manifest.crop_code,priority:0},{source:'test-only/skill-registry/v1',require_security_metadata:false});
+    return {definition,binding};
+   };
+   const v1=await register('1',descriptor);
+   await page.reload();await open('TEST_ONLY 田块 A');await action('登记在产作物季').click();
+   const crop=page.getByLabel('在产作物',{exact:true});
+   await expect(crop.locator('option[value="TEST_CROP_001"]')).toHaveText(descriptor.label);
+   await crop.selectOption(descriptor.crop_code);
+   await page.getByLabel('实际作物季开始日期',{exact:true}).fill(day(-65));
+   await page.getByLabel('预计作物季结束日期',{exact:true}).fill(day(55));
+   await action('暂不清楚').click();
+   await (await optionalPlanInput(page,'计划收获商品',{exact:true})).selectOption(descriptor.products[0].product_type);
+   await (await optionalPlanInput(page,'计划种植面积 ha')).fill('20');
+   await (await optionalPlanInput(page,'目标产量 t/ha')).fill('6');
+   // Budget number entry defaults CNY; selection is readable, optional before use.
+   await page.getByText('作物目标与经营约束（可选）',{exact:true}).click();
+   await page.getByLabel('预算总上限',{exact:true}).fill('10000');
+   await expect(page.getByLabel('预算币种（如 USD）',{exact:true})).toHaveValue('CNY');
+   const firstSaved=apiResponse('POST','/'+A+'/programs');await action('保存种植方案').click();
+   const first=(await (await firstSaved).json()).item;
+   await expect(action('返回农场')).toBeEnabled();
+   assert.equal(first.payload.crop_code,descriptor.crop_code);
+   assert.equal(first.payload.crop_skill_snapshot.definition_fact_id,v1.definition.fact_id);
+   assert.equal(first.payload.crop_skill_snapshot.binding_fact_id,v1.binding.fact_id);
+   assert.equal(first.payload.crop_skill_snapshot.version,'1');
+   assert.equal(first.payload.crop_skill_snapshot.thermal_method_id,null);
+   assert.equal(first.payload.targets.yield_target_basis.product_type,descriptor.products[0].product_type);
+   assert.deepEqual(first.payload.budget,{max_cost_total:10000,currency:'CNY'});
+   const readBasis=async plan=>page.evaluate(async({A,id,fact})=>(await fetch('/api/v1/manager/fields/'+A+'/programs/'+id+'/versions/'+fact+'/decision-bases').then(r=>r.json())).item,{A,id:plan.payload.program_id,fact:plan.fact_id});
+   const firstBasis=await readBasis(first);assert(firstBasis);
+   assert.deepEqual(firstBasis.basis.manager_program_snapshot.payload.crop_skill_snapshot,first.payload.crop_skill_snapshot);
+   assert.equal(firstBasis.basis.manager_program_snapshot.declared_target_total_kg,120000);
+   assert.equal(firstBasis.basis.status,'PARTIAL');assert.equal(firstBasis.basis.manager_production_science,undefined);assert.equal(firstBasis.basis.action_authority,false);
+   await planTab();await expect(page.getByText(/没有经过适用性验证的积温或生育阶段模型，尚未评价/)).toBeVisible();
+   // Version change reuses original program; old Basis remains exact.
+   const v2=await register('2',{...descriptor,label:'TEST_ONLY 新作物第二版'});
+   await page.reload();await open('TEST_ONLY 田块 A');await planTab();
+   await action('编辑生产目标').click();await (await optionalPlanInput(page,'目标产量 t/ha')).fill('7');
+   const updated=apiResponse('PUT','/'+first.payload.program_id);await action('保存新版本').click();const second=(await (await updated).json()).item;
+   await expect(action('返回农场')).toBeEnabled();
+   assert.equal(second.payload.program_id,first.payload.program_id);assert.equal(second.payload.revision.previous_fact_id,first.fact_id);
+   assert.equal(second.payload.crop_skill_snapshot.version,'2');assert.equal(second.payload.crop_skill_snapshot.binding_fact_id,v2.binding.fact_id);
+   const secondBasis=await readBasis(second);assert.equal(secondBasis.basis.manager_program_snapshot.declared_target_total_kg,140000);
+   assert.deepEqual(secondBasis.basis.manager_program_snapshot.payload.crop_skill_snapshot,second.payload.crop_skill_snapshot);
+   assert.deepEqual(await readBasis(first),firstBasis);
+   await appendSkillBindingFact(pool,{...scope,skill_id,version:'2',category,status:'DISABLED',trigger_stage,scope_type,rollout_mode,bind_target:scope.tenant_id,crop_code:descriptor.crop_code,priority:0},{source:'test-only/skill-registry/v1',require_security_metadata:false});
+   await page.reload();await open('TEST_ONLY 田块 A');await planTab();
+   await expect(page.getByText(/当前作物能力已停用；历史仍可追溯/)).toBeVisible();
+   const currentCatalog=await page.evaluate(async A=>(await fetch('/api/v1/manager/fields/'+A+'/programs').then(r=>r.json())).item,A);
+   assert(!currentCatalog.crop_catalog.some(d=>d.crop_code===descriptor.crop_code));
+   assert(currentCatalog.crop_catalog.some(d=>d.crop_code==='CORN'));
+   assert.deepEqual(await readBasis(first),firstBasis);assert.deepEqual(await readBasis(second),secondBasis);
+   await action('编辑生产目标').click();await (await optionalPlanInput(page,'目标产量 t/ha')).fill('8');
+   const manualSave=apiResponse('PUT','/'+first.payload.program_id);await action('保存新版本').click();const third=(await (await manualSave).json()).item;
+   assert.equal(third.payload.program_id,first.payload.program_id);assert.equal(third.payload.crop_skill_snapshot.version,'2');
+   await expect(action('返回农场')).toBeEnabled();
+   const manualBasis=await readBasis(third);assert.equal(manualBasis.basis.manager_program_snapshot.declared_target_total_kg,160000);assert.equal(manualBasis.basis.manager_production_science,undefined);
+   console.log('PASS_DYNAMIC_CROP_SKILL_REGISTRY_BROWSER_INTAKE_SAME_PLAN_TARGET_BASIS_VERSION_DISABLE_HISTORY_AND_OPTIONAL_BUDGET_TEST_ONLY');
+   return;
+  }
   if(sharedWater){
    await action('返回农场').click();
    await page.getByRole('navigation',{name:'农场导航'}).getByRole('button',{name:'资源资产',exact:true}).click();
@@ -928,7 +1001,26 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
     const base={...profile.scope,field_id:A,device_id:'fixture-local-meter',quality_flags:['OK'],confidence:1,observed_at_ts_ms:time-1000,source_lane:'FORMAL_OPERATION',formal_eligible:true,evidence_level:'FORMAL'};
     await writeDeviceObservationFactV1({query},{...base,metric:'air_temperature',value:21,unit:'°C',source_fact_id:'fixture-local-air'});
     await writeDeviceObservationFactV1({query},{...base,metric:'soil_moisture',value:23,unit:'%VWC',source_fact_id:'fixture-local-soil'});
-    policy.r2_local_device_display={mode:'TEST_ONLY',status:'ACTIVE',field_id:A,device_ids:['fixture-local-meter'],approval_ref:'local-point-owner-test',valid_until:expires};
+    // An already adapted pressure gauge uses the existing registry and the
+    // generic observation view; no additional metric branch in that view.
+    const {reconcileDeviceTemplateSkillBindingsV1}=await import('../src/services/skill_binding_validation_service_v1.ts');
+    const {appendSkillBindingFact}=await import('../src/domain/skill_registry/facts.ts');
+    const pressure='fixture-local-pressure';
+    await query('INSERT INTO device_index_v1 VALUES($1,$2,$3)',[profile.scope.tenant_id,pressure,'TEST_ONLY pressure gauge']);
+    await query('INSERT INTO device_binding_index_v1 VALUES($1,$2,$3,$4)',[profile.scope.tenant_id,A,pressure,time-60000]);
+    await query("INSERT INTO facts VALUES('local-pressure-register',$1,'control',$2::jsonb)",[new Date().toISOString(),JSON.stringify({type:'device_registered_v1',entity:{tenant_id:profile.scope.tenant_id,device_id:pressure},payload:{device_mode:'real',device_template:'pressure_gauge',created_ts_ms:Date.now()}})]);
+    await reconcileDeviceTemplateSkillBindingsV1({query},{...profile.scope,device_id:pressure,template_code:'pressure_gauge'});
+    await new Promise(r=>setTimeout(r,4));
+    await writeDeviceObservationFactV1({query},{...base,device_id:pressure,metric:'water_pressure',value:320,unit:'kPa',observed_at_ts_ms:Date.now(),source_fact_id:'fixture-local-pressure-point'});
+    policy.r2_local_device_display={mode:'TEST_ONLY',status:'ACTIVE',field_id:A,device_ids:['fixture-local-meter',pressure],approval_ref:'local-point-owner-test',valid_until:expires};
+    await products.getByRole('button',{name:'设备与供水',exact:true}).click();
+    await expect(rect('田块设备档案').getByText('水压：320 kPa',{exact:true})).toBeVisible({timeout:12000});
+    await expect(rect('田块设备档案').getByText('TEST_ONLY pressure gauge',{exact:true})).toBeVisible();
+    await new Promise(r=>setTimeout(r,4));
+    await appendSkillBindingFact({query},{...profile.scope,skill_id:'sensor_quality_inference_v1',version:'v1',category:'OBSERVABILITY',status:'DISABLED',scope_type:'DEVICE',rollout_mode:'DIRECT',trigger_stage:'before_recommendation',bind_target:pressure,priority:10});
+    await expect(rect('田块设备档案').getByText('水压：320 kPa',{exact:true})).toHaveCount(0,{timeout:15000});
+    assert.equal((await query("SELECT count(*)::int n FROM facts WHERE record_json#>>'{entity,device_id}'=$1 AND record_json#>>'{payload,metric}'='water_pressure'",[pressure])).rows[0].n,1);
+    console.log('PASS_LOCAL_PRESSURE_GAUGE_SKILL_DYNAMIC_OBSERVATION_DISABLE_HISTORY_TEST_ONLY');
     await products.getByRole('button',{name:/^MCFT/}).click();
     const weather=rect('田块天气预报');
     await weather.getByLabel('天气观测来源').selectOption('local');
@@ -1769,7 +1861,7 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
    console.log('BROWSER_TWO_FIELD_SATELLITE_SAME_PLAN_INDEPENDENT_BASIS=PASS');
   }
  }
- if(openid){await open('TEST_ONLY 田块 A');await expect(setupUI).toBeVisible();}
+ if(openid){await open('TEST_ONLY 田块 A');await page.getByText('隔离测试农场设置（按需展开）',{exact:true}).click();await expect(setupUI).toBeVisible();}
  await directory(true,false);
  if(!openid)await page.bringToFront();
  await open('TEST_ONLY 田块 A');await planTab();

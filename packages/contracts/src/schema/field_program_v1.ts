@@ -14,7 +14,7 @@ export type FieldProgramTargetsV1 = {
   yield_kg_per_ha: number | null;
   // Explicit manager harvest-product basis. Never inferred from historical yield or crop identity.
   yield_target_basis?: {
-    product_type: "SILAGE_MAIZE" | "GRAIN_MAIZE" | "SOYBEAN_GRAIN";
+    product_type: string;
     moisture_pct: number | null;
     semantics: "MANAGER_DECLARED_PRODUCTION_TARGET";
   };
@@ -41,6 +41,8 @@ export type FieldProgramV1 = {
     field_id: string;
     season_id: string;
     crop_code: string;
+    // A descriptor bound when the manager declares a plan; not scientific authority.
+    crop_skill_snapshot?: {crop_code:string;label:string;products:{product_type:string;label:string}[];thermal_method_id:string|null;reviewed_sowing_adapter:string|null;production_science_adapter:string|null;skill_id:string;version:string;definition_fact_id:string|null;binding_fact_id:string|null;semantics:"MANAGER_CROP_CAPABILITY_DESCRIPTOR_NOT_SCIENTIFIC_AUTHORITY"};
     variety_code?: string | null;
     // Versioned manager declaration; null explicitly retracts a prior declaration.
     manager_reported_sowing?: {earliest_date:string;latest_date:string} | null;

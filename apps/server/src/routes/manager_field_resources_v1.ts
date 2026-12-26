@@ -4,7 +4,7 @@ import type {FastifyInstance} from 'fastify';
 import type {Pool,PoolClient} from 'pg';
 import {ManagerAuthorityErrorV1,type ManagerAuthorizerV1,type ManagerAuthorityV1} from '../auth/manager_authority_v1.js';
 import type {DeereEquipmentFieldDirectoryV1,DeereFieldEquipmentViewV1} from '../adapters/external_operations/john_deere/deere_equipment_field_projection_v1.js';
-import {readLocalDeviceObservationsV1,localDeviceGrantCurrentV1,sameLocalDeviceGrantV1,type LocalDeviceDisplayResolverV1,type LocalDeviceDisplayGrantV1} from './manager_local_device_observations_v1.js';
+import {readLocalDeviceObservationsV1,resolveLocalObservationCapabilitiesV1,localDeviceGrantCurrentV1,sameLocalDeviceGrantV1,type LocalDeviceDisplayResolverV1,type LocalDeviceDisplayGrantV1} from './manager_local_device_observations_v1.js';
 const action='READ_FIELD_RESOURCES' as const;
 const id=(v:unknown):v is string=>typeof v==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(v);
 const integer=(v:unknown):number|null=>{if(v===null||v===undefined)return null;const n=Number(v);if(!Number.isSafeInteger(n)||n<=0)throw Error('RESOURCE_TIMESTAMP_INVALID');return n;};
@@ -40,12 +40,12 @@ export function registerManagerFieldResourcesV1(app:FastifyInstance,pool:Pool,au
     if(cap!==null&&(!Array.isArray(cap)||cap.some(x=>typeof x!=='string')||capTs===null)||row.capability_id!==null&&row.capability_id!==row.device_id||cap===null&&capTs!==null)throw Error('RESOURCE_CAPABILITY_INVALID');
     return {device_id:row.device_id,display_name:row.display_name,device_mode:row.device_mode??null,bound_ts_ms:bound,capabilities:cap,capability_updated_ts_ms:capTs,source:'CURRENT_DEVICE_BINDING_PROJECTION',availability:null,installation:null};
    });
-   let localGrant:LocalDeviceDisplayGrantV1|null=null,local:null|Awaited<ReturnType<typeof readLocalDeviceObservationsV1>>=null;
+   let localGrant:LocalDeviceDisplayGrantV1|null=null,local:null|Awaited<ReturnType<typeof readLocalDeviceObservationsV1>>=null,localCapabilities:Awaited<ReturnType<typeof resolveLocalObservationCapabilitiesV1>>=[];
    if(localDisplay)try{
     localGrant=structuredClone(await localDisplay(a));
     if(localGrant&&localDeviceGrantCurrentV1(localGrant,a)){
      await c.query('SAVEPOINT local_display');
-     try{local=await readLocalDeviceObservationsV1(c,a,localGrant,devices);}
+     try{localCapabilities=await resolveLocalObservationCapabilitiesV1(c,a,localGrant,devices);local=await readLocalDeviceObservationsV1(c,a,localGrant,devices,localCapabilities);}
      catch{await c.query('ROLLBACK TO SAVEPOINT local_display');}
      finally{await c.query('RELEASE SAVEPOINT local_display');}
     }
@@ -66,13 +66,27 @@ export function registerManagerFieldResourcesV1(app:FastifyInstance,pool:Pool,au
       const ids=[...new Set(local.records.map(r=>r.device_id))];
       const latest=(await recheck.query('SELECT device_id,field_id,bound_ts_ms FROM public.device_binding_index_v1 WHERE tenant_id=$1 AND device_id=ANY($2::text[]) ORDER BY device_id',[a.tenant_id,ids])).rows;
       if(latest.length!==ids.length||latest.some(x=>x.field_id!==field||!devices.some(d=>d.device_id===x.device_id&&d.bound_ts_ms===Number(x.bound_ts_ms))))local=null;
+
      }finally{recheck.release();}
     }
    }catch{local=null;}
    let external:DeereFieldEquipmentViewV1|null=null;
    try{const candidate=externalDirectory?.read(current);if(candidate?.assertCurrent())external=candidate.view;}catch{/* External source unavailable; native devices remain available. */}
    authority.assertCurrent(current,field,action);
-   if(local&&localGrant)try{const last=await localDisplay?.(current);if(!last||!localDeviceGrantCurrentV1(last,current)||!sameLocalDeviceGrantV1(localGrant,last)||Date.parse(local.valid_until)<=Date.now())local=null;}catch{local=null;}
+   if(local&&localGrant)try{
+    const last=await localDisplay?.(current);
+    if(!last||!localDeviceGrantCurrentV1(last,current)||!sameLocalDeviceGrantV1(localGrant,last)||Date.parse(local.valid_until)<=Date.now())local=null;
+    else if(local.records.length){
+     // Final re-read of current registry facts and field binding after all
+     // other async grant checks; never serve a revoked/upgraded descriptor.
+     const recheck=await pool.connect();
+     try{
+      const ids=[...new Set(local.records.map(r=>r.device_id))];
+      const latest=(await recheck.query('SELECT device_id,field_id,bound_ts_ms FROM public.device_binding_index_v1 WHERE tenant_id=$1 AND device_id=ANY($2::text[]) ORDER BY device_id',[a.tenant_id,ids])).rows;
+      if(latest.length!==ids.length||latest.some(x=>x.field_id!==field||!devices.some(d=>d.device_id===x.device_id&&d.bound_ts_ms===Number(x.bound_ts_ms)))||JSON.stringify(await resolveLocalObservationCapabilitiesV1(recheck,current,last,devices))!==JSON.stringify(localCapabilities)||Date.parse(local.valid_until)<=Date.now())local=null;
+     }finally{recheck.release();}
+    }
+   }catch{local=null;}
    authority.assertCurrent(current,field,action);
    return reply.send({ok:true,field_id:field,devices,personnel:null,water_resources:null,action_authority:false,...(localDisplay?{local_observations:local}:{}),...(externalDirectory?{external_equipment:external}:{})});
   }catch(e){

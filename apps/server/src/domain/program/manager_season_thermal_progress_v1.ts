@@ -9,6 +9,7 @@ import {
   type CornBase50ThermalDayV1,
   type CornResidualToMaturityStagePolicyV1,
 } from '../twin_runtime/biological_stage_authority_v1.js';
+import {builtinCropSkillV1,CROP_THERMAL_METHOD_V1} from "../../../../../packages/crop-skills/src/index.js";
 import {semanticHashV1} from '../twin_runtime/canonical_identity_v1.js';
 
 const DAY_MS=86400000;
@@ -71,7 +72,7 @@ export function accumulateCornBase50CalendarGduBoundsV1(input:{
 // The caller must supply an already-qualified field/season temperature
 // source; the display-only KNMI near-station archive is not such a source.
 export function projectManagerSeasonThermalProgressV1(input:{
-  crop_code:string;season_start:string;season_end:string;
+  crop_code:string;thermal_method_id?:string|null;season_start:string;season_end:string;
   sowing:ManagerReportedSowingRangeV1|null;
   // absent means the source is not yet authorized or bound. Never infer
   // a date/timezone from the forecast, browser, or planned season.
@@ -83,7 +84,10 @@ export function projectManagerSeasonThermalProgressV1(input:{
 }){
   const safety={science_authority:false as const,action_authority:false as const,production_eligible:false as const};
   const unavailable=(reason_code:string)=>({...safety,status:'NOT_EVALUATED' as const,reason_code,bounds:null,stage:null});
-  if(!['CORN','MAIZE'].includes(input.crop_code))return unavailable('THERMAL_METHOD_NOT_SUPPORTED_FOR_CROP');
+  const method=input.thermal_method_id===undefined?builtinCropSkillV1(input.crop_code)?.thermal_method_id:input.thermal_method_id;
+  // The only presently reviewed kernel remains exact; registration does not
+  // let another crop claim this method or substitute a stage policy.
+  if(method!==CROP_THERMAL_METHOD_V1||builtinCropSkillV1(input.crop_code)?.thermal_method_id!==method)return unavailable('THERMAL_METHOD_NOT_SUPPORTED_FOR_CROP');
   if(!input.sowing)return unavailable('ACTUAL_SOWING_DATE_UNKNOWN');
   const seasonStart=dateValue(input.season_start),seasonEnd=dateValue(input.season_end);
   const start=dateValue(input.sowing.earliest_date),latest=dateValue(input.sowing.latest_date);
@@ -150,7 +154,7 @@ const exactInstant=(s:string)=>typeof s==='string'&&Number.isFinite(Date.parse(s
 const scopeKeys=['tenant_id','project_id','group_id','field_id','season_id','program_fact_id','boundary_version','boundary_sha256'] as const;
 
 export function projectRetainedManagerThermalSourceV1(input:{
-  scope:ManagerThermalReadScopeV1;crop_code:string;cultivar_id:string|null;season_start:string;season_end:string;
+  scope:ManagerThermalReadScopeV1;crop_code:string;thermal_method_id?:string|null;cultivar_id:string|null;season_start:string;season_end:string;
   manager_sowing:ManagerReportedSowingRangeV1|null;source:ManagerRetainedThermalSourceV1;as_of:string;
 }){
   const {source:s,scope,as_of}=input;
@@ -180,7 +184,7 @@ export function projectRetainedManagerThermalSourceV1(input:{
       status:'NOT_EVALUATED' as const,reason_code:'ACTUAL_SOWING_SOURCE_CONFLICT',bounds:null,stage:null};
   const policy=s.cultivar_stage_policy&&input.cultivar_id&&s.cultivar_stage_policy.cultivar_id===input.cultivar_id?s.cultivar_stage_policy.policy:undefined;
   const result=projectManagerSeasonThermalProgressV1({
-    crop_code:input.crop_code,season_start:input.season_start,season_end:input.season_end,sowing,
+    crop_code:input.crop_code,thermal_method_id:input.thermal_method_id,season_start:input.season_start,season_end:input.season_end,sowing,
     history:{local_time_zone:s.local_time_zone,days:s.days},as_of,applicable_policy:policy,
   });
   // Only a fully admitted singleton may enter a stage-sensitive plan review.

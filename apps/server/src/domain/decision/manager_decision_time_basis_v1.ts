@@ -69,6 +69,8 @@ export type ManagerBasisSourcesV1={
  weatherTrace?:(a:ManagerAuthorityV1,p:ProgramFactV1)=>Promise<ManagerWeatherTraceV1|null>;
  // Existing trusted source composition only; absent means no qualified inputs.
  readProductionScienceInputs?:ProductionScienceReaderV1;
+ // Scoped registry admission only for current calculation, never historical replay.
+ cropScienceEnabled?:(a:ManagerAuthorityV1,p:ProgramFactV1)=>Promise<boolean>;
  // Request-scoped authorized source reader; never supplied by a browser or a default grant.
  readProductionEvidence?:(a:ManagerAuthorityV1,p:ProgramFactV1,cutoff:string,selection:ManagerProductionEvidenceSelectionV1,mode:"CAPTURE"|"REPLAY")=>Promise<unknown>;
  // W3 is a trusted isolated research target, not a new field grant.
@@ -274,7 +276,7 @@ export async function previewManagerProductionScienceV1(c:PoolClient,a:ManagerAu
   if(Date.parse(program.occurred_at)>Date.parse(decisionTime)||program.payload.updated_ts>Date.parse(decisionTime))throw new ProgramHoldV1(409,"DECISION_PROGRAM_FROM_FUTURE");
   const trace=await bindExactSources(c,a,program,decisionTime,config);
   const evidence=await config.readProductionEvidence(a,program,decisionTime,managerProductionEvidenceSelectionV1.parse(selection),"CAPTURE");
-  const result=await evaluateProductionScienceV1(a,program,evidence,trace,withDeclaredSoilScienceReaderV1(config.readProductionScienceInputs,soil),undefined,"CURRENT");
+  const result=await evaluateProductionScienceV1(a,program,evidence,trace,withDeclaredSoilScienceReaderV1(config.readProductionScienceInputs,soil,config.cropScienceEnabled),undefined,"CURRENT");
   const completedClock=await c.query("SELECT clock_timestamp() AS now");
   decisionTime=new Date(completedClock.rows[0].now).toISOString();
   assertRegionalSoilContextTime(result.regional_soil_context,decisionTime);
@@ -309,7 +311,7 @@ export async function captureManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAu
     const result=await config.readProductionEvidence(a,program,decisionTime,selection,"CAPTURE");
     productionEvidence={selection,result,result_sha256:digest(result)};
   }
-  const productionScience=productionEvidence?await evaluateProductionScienceV1(a,program,productionEvidence.result,trace,withDeclaredSoilScienceReaderV1(config?.readProductionScienceInputs,soil)):undefined;
+  const productionScience=productionEvidence?await evaluateProductionScienceV1(a,program,productionEvidence.result,trace,withDeclaredSoilScienceReaderV1(config?.readProductionScienceInputs,soil,config?.cropScienceEnabled)):undefined;
   const loaded=soil&&config?.evaluateSoilAcidity&&soil.read.load?await soil.read.load(soil.selection,true):undefined;
   const soilReport=loaded?.metadata??(soil?await soil.read(soil.selection,true):undefined);
   const soilDiagnosis=loaded?await evaluateSoilDiagnosis(a,program,loaded,config):undefined;

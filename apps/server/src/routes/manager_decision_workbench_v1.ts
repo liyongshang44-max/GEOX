@@ -10,6 +10,7 @@ import type {FastifyInstance,FastifyRequest,FastifyReply} from "fastify";
 import type {Pool,PoolClient} from "pg";
 import {z} from "zod";
 import {ManagerAuthorityErrorV1,type ManagerAuthorizerV1,type ManagerActionV1,type ManagerAuthorityV1} from "../auth/manager_authority_v1.js";
+import {managerCropSkillCatalogV1,currentManagerCropSkillV1,managerCropProductionScienceEnabledV1} from "../domain/program/manager_crop_skill_v1.js";
 import {additionalFieldFirstSeasonReadyV1,additionalFieldNextSeasonReadyV1,createManagerProgramV1,editManagerProgramV1,managerProgramCreateV1,managerProgramEditV1,readExactManagerProgramV1,readCurrentManagerProgramV1,listManagerProgramInputsV1,listManagerActiveSeasonThermalDeclarationsV1,ProgramHoldV1} from "../domain/program/manager_field_program_v1.js";
 import {assertManagerPlanSourcesCurrentV1,previewManagerProductionScienceV1,captureManagerDecisionTimeBasisV1,readManagerDecisionTimeBasisV1,readLatestManagerProgramBasisV1,managerProductionEvidenceSelectionV1,productionReferenceSummary,type ManagerBasisSourcesV1} from "../domain/decision/manager_decision_time_basis_v1.js";
 
@@ -115,10 +116,11 @@ export function registerManagerDecisionWorkbenchV1(app:FastifyInstance,pool:Pool
   }catch(e){if(e instanceof ManagerAuthorityErrorV1&&e.status===403)return null;throw e;}
  };
  const readThermal=async(req:FastifyRequest,c:PoolClient,a:ManagerAuthorityV1,addCheck:(check:()=>void)=>void,s:{season_id:string;crop:string;start_date:string;end_date:string;status:string},p:Awaited<ReturnType<typeof readCurrentManagerProgramV1>>|null,sowing:{earliest_date:string;latest_date:string}|null)=>{
-     const base={crop_code:s.crop,season_start:s.start_date,season_end:s.end_date,sowing,history:null,as_of:new Date().toISOString()};
+     const cropSkill=await currentManagerCropSkillV1(c,a,s.crop);
+     const base={crop_code:s.crop,thermal_method_id:cropSkill?.thermal_method_id??null,season_start:s.start_date,season_end:s.end_date,sowing,history:null,as_of:new Date().toISOString()};
      const unavailable=()=>projectManagerSeasonThermalProgressV1(base);
      const port=sources?.seasonThermalHistory;
-     if(!port||!p||s.status!=="ACTIVE"||!s.start_date||!s.end_date)return unavailable();
+     if(!cropSkill?.thermal_method_id||!port||!p||s.status!=="ACTIVE"||!s.start_date||!s.end_date)return unavailable();
      const token=/^Bearer ([^\s]+)$/i.exec(String(req.headers.authorization??""))?.[1];
      if(!token||!a.field_id)return unavailable();
      try{
@@ -140,7 +142,7 @@ export function registerManagerDecisionWorkbenchV1(app:FastifyInstance,pool:Pool
          if(proof!==true||Date.parse(admitted.valid_until)<=Date.now())throw new ManagerAuthorityErrorV1(403,"THERMAL_RETAINED_SOURCE_EXPIRED");
        };
        check();
-       const result=projectRetainedManagerThermalSourceV1({scope,crop_code:s.crop,cultivar_id:p.payload.variety_code??null,season_start:s.start_date,season_end:s.end_date,manager_sowing:base.sowing,source:admitted,as_of:new Date().toISOString()});
+       const result=projectRetainedManagerThermalSourceV1({scope,crop_code:s.crop,thermal_method_id:cropSkill.thermal_method_id,cultivar_id:p.payload.variety_code??null,season_start:s.start_date,season_end:s.end_date,manager_sowing:base.sowing,source:admitted,as_of:new Date().toISOString()});
        check();addCheck(check);
        if("stage_authority" in result&&result.stage_authority){
          const stage=result.stage_authority;const checkStage=()=>{if(Date.parse(stage.valid_until)<=Date.now())throw new ManagerAuthorityErrorV1(403,"THERMAL_STAGE_QUALIFICATION_EXPIRED");};checkStage();addCheck(checkStage);
@@ -243,7 +245,7 @@ export function registerManagerDecisionWorkbenchV1(app:FastifyInstance,pool:Pool
    // do not infer it from a source bundle or accept client-supplied dates.
    const seasonByEvidence=new WeakMap<object,{start_date:string;end_date:string}>();
    return {
-   ...sources,select:sources?.select??(()=>null),
+   ...sources,select:sources?.select??(()=>null),cropScienceEnabled:(a,p)=>managerCropProductionScienceEnabledV1(c,a,p),
    weatherTrace:async(a,p)=>{
      const read=weatherConfig?.boundWeatherGrid,field=a.field_id;
      const token=/^Bearer ([^\s]+)$/i.exec(String(req.headers.authorization??""))?.[1];
@@ -442,7 +444,7 @@ readProductionEvidence:async(a,p,cutoff,selection,mode)=>{
          const sc=latest.basis.manager_production_science;
          if(sc){
            const selection=managerSoilReportSelectionV1.safeParse({document_id:latest.basis.manager_soil_report?.document_id,revision:latest.basis.manager_soil_report?.revision,candidate_sha256:latest.basis.manager_soil_report?.candidate_sha256});
-           const reader=withDeclaredSoilScienceReaderV1(cfg.readProductionScienceInputs,selection.success?{selection:selection.data,read:sr}:undefined);
+           const reader=withDeclaredSoilScienceReaderV1(cfg.readProductionScienceInputs,selection.success?{selection:selection.data,read:sr}:undefined,cfg.cropScienceEnabled);
            const currentScience=await evaluateProductionScienceV1(grants[1],program,evidence,latest.basis.source_trace??null,reader,sc,"CURRENT");
            if(currentScience.result_sha256!==sc.result_sha256)throw new SoilWorkHoldV1(409,"WORK_SCIENCE_SOURCE_CHANGED");}
        }
@@ -1036,7 +1038,7 @@ readProductionEvidence:async(a,p,cutoff,selection,mode)=>{
      }
      thermal[s.season_id]=await readThermal(req,c,a,addCheck,s,p,declarations.sowing[s.season_id]??null);
    }
-   return {...catalog,program_write_available:programWriteAvailable,basis_capture_available:basisCaptureAvailable,...(additionalSowingAvailable?{additional_sowing_available:true}:{}),...(firstSeasonAvailable?{additional_first_season_available:true}:{}),...(nextSeasonAvailable?{additional_next_season_available:true}:{}),...(additional_field_plan_access?{additional_field_plan_access}:{}),...(farmSetupAnchor===a.field_id?{farm_setup_available:true}:{}),...(declarations?{active_season_declarations:declarations.stages,active_season_sowing_dates:declarations.sowing,active_season_thermal_context:thermal,...(sowingCorrectionAvailable?{sowing_correction_available:true}:{}),...(activeIntakeAvailable?{active_season_intake_available:true}:{})}:{}),...(farmSowing?.mode==="TEST_ONLY"&&authority.readFarmOperationSources?{farm_sowing_available:true}:{}),...(sources?.w3ReferenceEnabled?.(a)===true?{w3_reference_available:true}:{})};
+   return {...catalog,crop_catalog:(await managerCropSkillCatalogV1(c,a)).active,program_write_available:programWriteAvailable,basis_capture_available:basisCaptureAvailable,...(additionalSowingAvailable?{additional_sowing_available:true}:{}),...(firstSeasonAvailable?{additional_first_season_available:true}:{}),...(nextSeasonAvailable?{additional_next_season_available:true}:{}),...(additional_field_plan_access?{additional_field_plan_access}:{}),...(farmSetupAnchor===a.field_id?{farm_setup_available:true}:{}),...(declarations?{active_season_declarations:declarations.stages,active_season_sowing_dates:declarations.sowing,active_season_thermal_context:thermal,...(sowingCorrectionAvailable?{sowing_correction_available:true}:{}),...(activeIntakeAvailable?{active_season_intake_available:true}:{})}:{}),...(farmSowing?.mode==="TEST_ONLY"&&authority.readFarmOperationSources?{farm_sowing_available:true}:{}),...(sources?.w3ReferenceEnabled?.(a)===true?{w3_reference_available:true}:{})};
  }));
  // Calculation-only POST, existing read grant and read-only DB transaction; no persisted facts.
  app.post(prefix+"/programs/:program_id/water-reference",{bodyLimit:4096},(req,reply)=>run(req,reply,"READ_FIELD_PROGRAM",async(c,a)=>{

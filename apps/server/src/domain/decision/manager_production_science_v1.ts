@@ -125,13 +125,14 @@ function declaredNutrientInputs(p:ProgramFactV1,report:ManagerConfirmedSoilRepor
 // Combine only independently read, missing roles from a confirmed report.
 // The manager declaration cannot overwrite an independent source, qualify a
 // sample, or promote a regional map estimate to laboratory evidence.
-export function withDeclaredSoilScienceReaderV1(reader:ProductionScienceReaderV1|undefined,soil?:{selection:ManagerSoilReportSelectionV1;read:ManagerSoilReportReaderV1}):ProductionScienceReaderV1|undefined{
- if(!soil?.read.load||!soil.read.assertCurrent)return reader;
+export function withDeclaredSoilScienceReaderV1(reader:ProductionScienceReaderV1|undefined,soil?:{selection:ManagerSoilReportSelectionV1;read:ManagerSoilReportReaderV1},cropScienceEnabled?:(a:ManagerAuthorityV1,p:ProgramFactV1)=>Promise<boolean>):ProductionScienceReaderV1|undefined{
+ if(!soil?.read.load||!soil.read.assertCurrent)return reader&&cropScienceEnabled?async(a,p,e,t,mode,selection)=>mode==="REPLAY"||await cropScienceEnabled(a,p)?reader(a,p,e,t,mode,selection):null:reader;
  const load=soil.read.load,assertCurrent=soil.read.assertCurrent,reportSelection=soil.selection;
  const lanes=["nitrogen","phosphorus_potassium"] as const;
  const isSoilRole=(role:string)=>lanes.some(k=>role===k+".soil");
  const sameRef=(a:{ref:string;sha256:string},b:{ref:string;sha256:string})=>a.ref===b.ref&&sameHash(a.sha256,b.sha256);
  return async(a,p,evidence,trace,mode,selection)=>{
+  if(mode!=="REPLAY"&&cropScienceEnabled&&!await cropScienceEnabled(a,p))return null;
   const pin=mode==="REPLAY"?selection?.find(r=>r.role===reportRole):undefined;
   if(mode==="REPLAY"&&!pin)return await reader?.(a,p,evidence,trace,mode,selection)??null;
   let supplied:Awaited<ReturnType<ProductionScienceReaderV1>>=null;
