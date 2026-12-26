@@ -3,6 +3,7 @@ import {BUILTIN_CROP_DESCRIPTORS_V1,type CropSkillSnapshotV1} from "../../../../
 import {ManagerFieldNavigation,ManagerProductNavigation,autoOpenManagerProgramV1,type FieldPanel} from "./ManagerFieldNavigationV1";
 export {uniqueCurrentManagerProgramV1} from "./ManagerFieldNavigationV1";
 import {productionReferenceChangesV1,type ProductionReferenceSummary} from './managerReferenceChangesV1';
+import {AdrCurrentScienceReferenceV1,ProductionReferenceReadout} from './ManagerScienceReferenceReadoutV1';
 import ManagerLocalObservationV1 from './ManagerLocalObservationV1';
 import {ManagerSeasonThermalProgressV1,ManagerSowingCorrectionV1,ManagerFopStageReviewV1,type ManagerSeasonThermalContextV1} from "./ManagerSeasonThermalProgressV1";
 import ManagerAgronomyPdfPreviewV1 from './ManagerAgronomyPdfPreviewV1';
@@ -1842,20 +1843,6 @@ const o5ScienceGaps:Record<string,{text:string;intake?:IntakeKind;panel?:FieldPa
  STAGE_ET0_OR_DEPLETION_NOT_COMPARABLE:{text:"生育期、参考蒸散或根区亏缺证据尚未满足计算条件"},
  DAILY_TIME_SUPPORT_INVALID:{text:"可用水量平衡资料的日期或有效期与当前计划不匹配；请先核对田块和作物季",panel:"data"}
 };
-function ProductionReferenceReadout({summary:s}:{summary:ProductionReferenceSummary|null|undefined}){
- if(!s)return null;
- const n=s.effective_n_range_kg_ha,pk=s.phosphorus_potassium;
- const rows=pk?[["剩余行施磷参考",pk.remaining_row_p2o5_kg_ha," kg P₂O₅/ha"],["籽粒收获预计带走的钾",pk.grain_removal_k2o_kg_ha," kg K₂O/ha"],["扣除已记录投入后的籽粒钾平衡缺口",pk.grain_balance_gap_k2o_kg_ha," kg K₂O/ha"],["青贮玉米剩余钾参考",pk.remaining_silage_reference_k2o_kg_ha," kg K₂O/ha"]] as const:[];
- const visible=rows.filter(([,v])=>v!==null);
- return <>{s.sowing&&<section aria-label="播种科学参考"><h4>播种科学参考</h4><p>播种量：{valueText(s.sowing.seed_rate_seeds_per_ha," 粒/ha")}；播深：{valueText(s.sowing.depth_cm," cm")}。</p>{s.sowing.pdf_pages&&<p>原件出处：播种量第 {s.sowing.pdf_pages.density} 页，播深第 {s.sowing.pdf_pages.depth_cm} 页。</p>}<p>参考值不代表当前田间条件已满足，也不会自动执行。</p></section>}{(n||visible.length>0)&&<section aria-label="营养参考与养分平衡"><h4>营养参考与养分平衡</h4>
-  {n&&<p>剩余有效氮参考：{n[0]===n[1]?valueText(n[0]," kg N/ha"):valueText(n[0],"")+"–"+valueText(n[1]," kg N/ha")}。</p>}
-  {visible.map(([label,value,unit])=><p key={label}>{label}：{valueText(value,unit)}。</p>)}
-  <p>行施磷参考不是全季用量；籽粒钾移除和平衡缺口不是施肥剂量。</p>
- </section>}{s.irrigation_days.length>0&&<section aria-label="根区水分日末参考"><h4>根区水分日末参考</h4>
-  {s.irrigation_days.map(d=><p key={d.day_end}>{d.day_end}：预计根区亏缺 {valueText(d.depletion_mm," mm")}，参考阈值 {valueText(d.raw_mm," mm")}。{d.threshold_status==="AT_OR_ABOVE_RAW"?"达到或超过阈值，需复核。":"低于阈值。"} </p>)}
-  <p>仅为无行动情景的日末参考，不是田间实测、小时级触发时间或灌溉剂量。</p>
- </section>}</>;
-}
 type O5CurrentScience={status:string;input_sha256?:string;reference_summary?:ProductionReferenceSummary|null;irrigation_method_comparison?:{review_before:string;plan_daily_limit_mm:number|null;options:{method:string;facility_ref:string;gross_upper_bound_mm:number;gross_upper_bound_m3:number;declared_capacity_m3:number|null;declared_capacity_gap_m3:number|null;plan_daily_limit_gap_mm:number|null}[]}|null;persisted:false;action_authority:false;production_eligible?:false;test_only?:true;decision_time?:string;selection?:O5Selection;science_selection?:{role:string;ref:string;sha256:string}[]|null;soil_report?:ReportRef|null;soil_status?:string;source_catalog_version?:string|null;source_catalog_sha256?:string|null;source_artifact_status?:string|null;source_routes?:Record<string,{status:string;source_id:string|null;source_url:string|null;source_locator:string|null;source_rights:string;source_rights_basis:string|null;source_rights_locator?:string|null;source_attribution:string|null;consumer_scope?:{nitrogen?:string[];phosphorus?:string[];potassium?:string[];grain_potassium?:string}|null;method_crosswalk_status?:string|null;method_crosswalk_required?:string|null;method_profiles?:{id:string;lab:string;extractant:string;sample_condition?:string;soil_solution_ratio?:string;analytes:string;output:string;source_url:string;source_locator:string;license:string;evidence_scope:string}[];scientific_applicability:string;production_eligible:boolean}>|null;candidates?:{candidate_id:string;measure:O5Template["measure"];seed_requirement_seeds?:number;action_authority:false}[];results?:Record<string,{status:string;reason:string|null;reasons?:string[];missing_inputs:string[]}>};
 type SeasonalBaseline={semantics:"SEASONAL_SCIENCE_BASELINE_REFERENCE_ONLY";program_fact_id:string;season_id:string;crop_code:string;planned_area_ha:number|null;season_start:string|null;season_end:string|null;decision_time:string|null;input_sha256:string|null;status:string;reference_candidate_count:number;optimization_status:"NO_COMPARABLE_SCIENTIFIC_YIELD_COST_OUTCOMES";resource_comparison:"SEPARATE_NOT_A_PRECONDITION";selected_optimum:null;season_total:null;test_only:true;production_eligible:false;action_authority:false;phases:{phase:string;steps:{kind:string;status:string;candidates:{candidate_id:string;measure:O5Template["measure"];total_reference_quantity:number|null;quantity_unit:"SEEDS"|"KG_PRODUCT"|"M3_GROSS";quantity_scope:"REFERENCE_MEASURE_ONLY_NOT_SEASON_TOTAL";action_authority:false}[]}[]}[]};
 function SeasonalScienceBaselineView({baseline,preview,previewCandidates,program,period,compact=false}:{compact?:boolean;baseline:SeasonalBaseline|undefined;preview:O5CurrentScience|undefined;previewCandidates:O5CurrentScience["candidates"]|null;program:Program;period:O5Plan["season_period"]}){
@@ -2101,7 +2088,7 @@ function AdrPlanScienceOverview({field,program,transport,onIntake,onPanel,onSoil
  const missing=valid?[...new Set(Object.values(x.results??{}).flatMap(r=>[...(r.missing_inputs??[]),...(r.reasons??[]),...(r.reason?[r.reason]:[])]))]:[];
  const selected=missing.flatMap(code=>o5ScienceGaps[code]?[{code,...o5ScienceGaps[code]}]:[]);
  return <section aria-label="本季科学结论与下一步" className="r2WorkSummary"><h3>本季科学结论与下一步</h3><p role="status">{status}</p>
- {valid&&x.candidates!.length>0?<><p>当前可支持 {x.candidates!.length} 项参考措施。不是整季最优方案或执行授权。</p><ProductionReferenceReadout summary={x.reference_summary}/></>:<p>当前尚无可核对的适用科学措施；不要求经理自行填写推荐密度、剂量或专家模型参数。</p>}
+ <AdrCurrentScienceReferenceV1 valid={valid} candidateCount={valid?x.candidates!.length:0} summary={valid?x.reference_summary:null}/>
  {selected.length>0&&<><h4>影响当前结论的资料</h4>{selected.map(g=><p key={g.code}>{g.text}{g.intake&&<button type="button" className="customerButton" onClick={()=>onIntake(g.intake!)}>补充种子或生产资料</button>}{g.panel&&<button type="button" className="customerButton" onClick={()=>g.panel==="data"?onSoil():onPanel(g.panel!)}>{g.panel==="data"?"补充土检或现有资料":"核对相应条件"}</button>}</p>)}</>}
  <div className="gxActionRow"><button type="button" className="customerButton" onClick={onSoil}>补充或核对土壤检测报告</button><button type="button" className="customerButton" onClick={()=>onIntake("seed")}>补充种子品种资料</button><button type="button" className="customerButton" onClick={()=>setReload(n=>n+1)}>重新评价当前资料</button><button type="button" className="customerButton gxPrimaryAction" onClick={()=>onPanel("plan")}>查看生产方案与资源比较</button></div>
  {missing.length>selected.length&&<details><summary>其他需要专业组核实的条件</summary><p>仍有未满足的方法、时空或应用条件，不由经理直接填写。</p></details>}

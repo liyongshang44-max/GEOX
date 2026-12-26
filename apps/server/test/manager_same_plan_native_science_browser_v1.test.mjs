@@ -614,6 +614,32 @@ test(qualifiedPdfPath?'R2 same original plan: reviewed PDF science, original bas
  assert.equal(science(hits.basis).results.nitrogen.candidate.effective_n_kg_ha,110);
  assert.equal(science(hits.basis).results.irrigation.candidate_work.length,1);
  assert.equal(Object.hasOwn(hits.basis.basis,'saved_science_reference'),false,'projection must not change persisted Basis');
+ if(!continuous&&!qualifiedPdfPath){
+   // Isolated browser projection fixture: exercise a valid scientific reference
+   // with no confirmable candidate. Do not alter real persisted facts or assert
+   // the synthetic absence of other candidate measures was a native model result.
+   const productionPlanRoute=url=>url.pathname.endsWith("/programs/"+p.payload.program_id)&&url.searchParams.get("view")==="production-plan";
+   const before=await query("SELECT count(*)::int AS n FROM public.facts");
+   const routeReferenceOnly=async route=>{
+     const response=await route.fetch();
+     assert(response.ok());
+     const body=await response.json(),preview=body.item.production_plan.sources.current_science_preview;
+     assert.equal(preview.status,"CURRENT_REFERENCE_PREVIEW");
+     assert(preview.reference_summary.irrigation_days.some(d=>d.threshold_status==="BELOW_RAW"));
+     preview.candidates=[];
+     await route.fulfill({response,json:body});
+   };
+   await ctx.route(productionPlanRoute,routeReferenceOnly);
+   await tab("科学评估");
+   const adr=rect("本季科学结论与下一步");
+   await expect(adr.getByText(/已有科学参考结果，但当前未形成可供确认的措施候选/)).toBeVisible();
+   await expect(adr.getByText(/亏缺 50 mm.*低于阈值/)).toBeVisible();
+   await expect(adr.getByText(/不是田间实测、小时级触发时间或灌溉剂量/)).toBeVisible();
+   await ctx.unroute(productionPlanRoute,routeReferenceOnly);
+   await planTab();
+   assert.deepEqual((await query("SELECT count(*)::int AS n FROM public.facts")).rows,before.rows);
+   console.log("PASS ADR_REFERENCE_WITHOUT_CANDIDATE_BROWSER_PROJECTION_ONLY");
+ }
  if(!continuous){
    owner.field_grants=owner.field_grants.filter(x=>x!=='READ_DECISION_BASIS');owner.revision++;
    const refreshed=page.waitForResponse(r=>r.request().method()==='GET'&&r.url().includes('view=production-plan'));
