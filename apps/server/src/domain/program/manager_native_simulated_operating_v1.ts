@@ -150,3 +150,28 @@ export async function recordNativeSimulatedOperatingV1(pool:Pool,a:ManagerAuthor
   return {fact_id:fid,idempotent_replay:replay,item:body};
  });
 }
+
+// Read the exact prebound native plan and simulator binding for the original
+// private background host. No new planner or dispatch permission is minted.
+// Real resource authority stays with the applicable isolated adapter.
+export async function readPreboundNativeSimulatedPlanV1(pool:Pool,a:ManagerAuthorityV1,raw:NativeSimulatedOperatingPermitV1,ports:SourcePorts,deviceId:string){
+ privateGate();need(process.env.FOP_B8_NATIVE_AUTONOMOUS_DISPATCH_TEST_ONLY==='1'&&process.env.FOP_B7_NATIVE_AUTONOMOUS_TEST_ONLY==='1'&&id(deviceId),'NATIVE_AUTONOMOUS_PRIVATE_RUNTIME_REQUIRED');
+ const {permit,check}=currentPermit(a,raw,ports),linkId=bindingId(permit);
+ return transaction(pool,async c=>{
+  check();const saved=await program(c,a,permit.scope);
+  const binding=await readFact(c,linkId,bindingSource,bindingType);
+  need(binding&&isDeepStrictEqual(binding,bindingBody(permit)),'NATIVE_SIMULATED_OPERATING_PREBOUND_PROGRAM_REQUIRED');
+  const src=await readActualManagerFdwP16CaseV0(fieldScope(permit.scope),permit.case_ref.id,exactCaseReader(permit,ports));
+  need(src.case_record.current&&src.case_record.decision==='APPROVE'&&isDeepStrictEqual(src.case_record.ref,permit.case_ref),'NATIVE_SIMULATED_OPERATING_CASE_MISMATCH');
+  const rows=(await c.query("SELECT record_json FROM public.facts WHERE fact_id=$1 AND record_json->>'type'='operation_plan_v1' LIMIT 2",[permit.operation_plan_fact_id])).rows,plan=rows[0]?.record_json?.payload;
+  need(rows.length===1&&plan?.source==='FOP_P16_BUSINESS_DECISION_TEST_ONLY'&&plan.status==='CREATED'&&plan.operation_plan_id===permit.operation_plan_id&&Object.entries(fieldScope(permit.scope)).every(([k,v])=>plan[k]===v)&&isDeepStrictEqual(plan.business_case_source?.case_ref,permit.case_ref),'NATIVE_SIMULATED_OPERATING_PLAN_MISMATCH');
+  const idx=(await c.query('SELECT source_fact_id,status,act_task_id,receipt_fact_id FROM public.operation_plan_index_v1 WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id=$4 AND operation_plan_id=$5',[...factScope(permit.scope),permit.operation_plan_id])).rows;
+  need(idx.length===1&&['CREATED','APPROVED','READY','DISPATCHED','SUCCEEDED'].includes(idx[0].status),'NATIVE_OPERATION_PLAN_STATE_DENIED');
+  if(idx[0].status==='CREATED')need(idx[0].source_fact_id===permit.operation_plan_fact_id&&idx[0].act_task_id===null&&idx[0].receipt_fact_id===null,'NATIVE_CREATED_PLAN_MISMATCH');
+  const device=(await c.query("SELECT d.device_id,d.device_mode,b.field_id,b.bound_ts_ms FROM public.device_index_v1 d JOIN public.device_binding_index_v1 b USING(tenant_id,device_id) WHERE d.tenant_id=$1 AND d.device_id=$2 AND b.field_id=$3",[permit.scope.tenant_id,deviceId,permit.scope.field_id])).rows;
+  need(device.length===1&&device[0].device_mode==='simulator'&&device[0].field_id===permit.scope.field_id,'NATIVE_VIRTUAL_BINDING_REQUIRED');
+  const amount=plan.parameters?.irrigation_mm,limit=saved.fact.payload.constraints?.max_irrigation_mm_per_day;
+  need(typeof amount==='number'&&Number.isFinite(amount)&&amount>0&&typeof limit==='number'&&Number.isFinite(limit)&&amount<=limit&&Number.isSafeInteger(plan.time_window?.start_ts)&&Number.isSafeInteger(plan.time_window?.end_ts)&&plan.time_window.start_ts<plan.time_window.end_ts,'NATIVE_PLAN_RESOURCE_CONSTRAINT_MISMATCH');
+  check();return {permit,binding_fact_id:linkId,plan_status:idx[0].status as 'CREATED'|'APPROVED'|'READY'|'DISPATCHED'|'SUCCEEDED',plan_gross_mm:amount,plan_daily_max_mm:limit,window_start_ms:plan.time_window.start_ts,window_end_ms:plan.time_window.end_ts,device_id:device[0].device_id as string,device_mode:'simulator' as const,bound_ts_ms:Number(device[0].bound_ts_ms),test_only:true as const,production_hold:true as const,physical_execution:false as const,actual_quantity:null};
+ });
+}

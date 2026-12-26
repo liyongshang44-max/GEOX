@@ -3,6 +3,7 @@
 // reference coordinator and pure model; does not dispatch an actual Task,
 // create a formal B-Line receipt, or write actual operating facts.
 import {createManagerAutonomousReferenceLoopV1,type AutonomousReferenceCheckpointV1} from './manager_autonomous_reference_loop_v1.js';
+import {runAutonomousNativeDispatchV1,type NativeDispatchPortsV1,type NativeDispatchOutcomeV1} from './manager_autonomous_native_dispatch_v1.js';
 import {runAutonomousVirtualIrrigationV1,type AutonomousVirtualIrrigationReceiptV1} from './manager_autonomous_virtual_irrigation_v1.js';
 type Window=Parameters<typeof createManagerAutonomousReferenceLoopV1>[0];
 type LoopPorts=Parameters<typeof createManagerAutonomousReferenceLoopV1>[1];
@@ -26,7 +27,10 @@ type RuntimePorts={
  onStopped?:(reason:string)=>void;
 };
 const validRef=(v:unknown):v is string=>typeof v==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$/.test(v);
-export function createManagerAutonomousVirtualRuntimeV1(window:Window,ports:RuntimePorts){
+type DriverPorts=Pick<RuntimePorts,'reference'|'subscribe'|'onError'|'onStopped'>&{
+ handleReview:(decision:AutonomousReferenceCheckpointV1,isOpen:()=>boolean)=>Promise<string|null>;
+};
+function createReferenceDriver(window:Window,ports:DriverPorts){
  const w=structuredClone(window),loop=createManagerAutonomousReferenceLoopV1(w,ports.reference);
  let started=false,closed=false,recoverPending=true,timer:ReturnType<typeof setInterval>|undefined,unsubscribe:(()=>void)|undefined;
  let queue=Promise.resolve(),pending=new Set<string>();
@@ -46,14 +50,10 @@ export function createManagerAutonomousVirtualRuntimeV1(window:Window,ports:Runt
   if(!decision||closed)return;
   if(decision.state==='STOPPED'){halt(decision.reason);return;}
   if(decision.state!=='REVIEW_REQUIRED'||decision.reason!=='IRRIGATION_REFERENCE_DOSE_NOT_ESTABLISHED')return;
-  const selected=await ports.resolveVirtualInputs(decision);
-  if(!selected||closed||!await ports.reference.grantCurrent())return;
-  const result=await runAutonomousVirtualIrrigationV1(decision,selected.bound,selected.grant,{...ports.virtual,grantCurrent:async grant=>!closed&&await ports.virtual.grantCurrent(grant)});
-  ports.onOutcome(result);
-  if(result.status!=='HOLD'&&!closed&&await ports.reference.grantCurrent()){
-   const followup=await ports.applyModeledReceipt(result.receipt);
-   if(followup!==null){if(!validRef(followup))throw Error('VIRTUAL_FOLLOWUP_REF_INVALID');enqueue(followup);}
-  }
+  if(!await ports.reference.grantCurrent()||closed)return;
+  const followup=await ports.handleReview(decision,()=>!closed);
+  if(followup!==null&&!closed){if(!validRef(followup))throw Error('VIRTUAL_FOLLOWUP_REF_INVALID');enqueue(followup);}
+
  };
  const enqueue=(ref?:string)=>{
   if(closed)return;
@@ -73,4 +73,36 @@ export function createManagerAutonomousVirtualRuntimeV1(window:Window,ports:Runt
   stop:()=>halt(),
   async settled(){let previous:Promise<void>;do{previous=queue;await previous;}while(previous!==queue);},
  };
+}
+
+
+export function createManagerAutonomousVirtualRuntimeV1(window:Window,ports:RuntimePorts){
+ return createReferenceDriver(window,{reference:ports.reference,subscribe:ports.subscribe,onError:ports.onError,onStopped:ports.onStopped,
+  async handleReview(decision,isOpen){
+   const selected=await ports.resolveVirtualInputs(decision);
+   if(!selected||!isOpen()||!await ports.reference.grantCurrent())return null;
+   const result=await runAutonomousVirtualIrrigationV1(decision,selected.bound,selected.grant,{...ports.virtual,grantCurrent:async grant=>isOpen()&&await ports.virtual.grantCurrent(grant)});
+   ports.onOutcome(result);
+   if(result.status==='HOLD'||!isOpen()||!await ports.reference.grantCurrent())return null;
+   return ports.applyModeledReceipt(result.receipt);
+  }
+ });
+}
+
+type NativeRuntimePorts=Pick<RuntimePorts,'reference'|'subscribe'|'onError'|'onStopped'>&{
+ native:NativeDispatchPortsV1;
+ // Apply only the verified original native operating receipt in the isolated
+ // virtual landscape, then emit a durable normalized next observation.
+ applyNativeReceipt:(outcome:Exclude<NativeDispatchOutcomeV1,{status:'HOLD'}>)=>Promise<string|null>;
+ onOutcome:(outcome:NativeDispatchOutcomeV1)=>void;
+};
+export function createManagerAutonomousNativeRuntimeV1(window:Window,ports:NativeRuntimePorts){
+ return createReferenceDriver(window,{reference:ports.reference,subscribe:ports.subscribe,onError:ports.onError,onStopped:ports.onStopped,
+  async handleReview(decision,isOpen){
+   const result=await runAutonomousNativeDispatchV1(decision,{...ports.native,grantCurrent:async grant=>isOpen()&&await ports.reference.grantCurrent()&&await ports.native.grantCurrent(grant)});
+   ports.onOutcome(result);
+   if(result.status==='HOLD'||!isOpen()||!await ports.reference.grantCurrent())return null;
+   return ports.applyNativeReceipt(result);
+  }
+ });
 }

@@ -4,7 +4,7 @@ import {semanticHashV1} from '../src/domain/twin_runtime/canonical_identity_v1.t
 import {composeCustomerScienceReadersV1} from '../src/domain/decision/manager_customer_science_composition_v1.ts';
 
 // Injected provider sources are synthetic; browser forms still create every manager record.
-export function nativeScienceJourneyFixture({A,profile,subject,expires,query,sowing,includePK=false,restoredTestState=null}){
+export function nativeScienceJourneyFixture({A,profile,subject,expires,query,sowing,includePK=false,restoredTestState=null,nativeVisibility=false}){
  let epoch=0,pendingActivation=null;
  const snapshots=new Map(),simulatedDepletion=new Map();
  const day=(offset)=>new Date(Date.now()+offset*86400000).toISOString().slice(0,10);
@@ -22,8 +22,14 @@ export function nativeScienceJourneyFixture({A,profile,subject,expires,query,sow
   const store=async(lane,data)=>{
    const type="mcft_customer_native_"+lane+"_fact_v1",payload={object_type:type,scope,runtime_chain_id:chain,logical_time:logical,test_only:true,formal_eligible:false,production_eligible:false,is_simulated:true,parameter_source_resolution:{scope,logical_time:logical,runtime_config_buildable:false},selected_evidence_refs:[],...data};
    const hash=semanticHashV1(payload),id="mcft_customer_"+lane+"_"+hash.slice(7,31);
-   await query("WITH new AS (INSERT INTO public.facts VALUES($1,$2,'system',$3::jsonb) RETURNING fact_id) INSERT INTO public.twin_fact_visibility_index_v1 SELECT fact_id,'visibility-epoch-testing',pg_current_xact_id() FROM new",
-    ["fact_"+id,logical,JSON.stringify({type,payload:{...payload,object_id:id,determinism_hash:hash}})]);
+   const values=["fact_"+id,logical,JSON.stringify({type,payload:{...payload,object_id:id,determinism_hash:hash}})];
+   if(nativeVisibility){
+    // Actual private PG uses the original migration-owned visibility trigger;
+    // the lightweight PGlite fixture below does not have that trigger.
+    await query("INSERT INTO public.facts(fact_id,occurred_at,source,record_json) VALUES($1,$2,'system',$3::jsonb)",values);
+    const rows=(await query("SELECT count(*)::int AS n FROM public.twin_fact_visibility_index_v1 v JOIN public.twin_fact_visibility_epoch_v1 e ON e.visibility_epoch_id=v.visibility_epoch_id WHERE e.status='ACTIVE' AND v.fact_id=$1",[values[0]])).rows;
+    assert.equal(rows[0].n,1,'NATIVE_VISIBILITY_TRIGGER_REQUIRED');
+   }else await query("WITH new AS (INSERT INTO public.facts VALUES($1,$2,'system',$3::jsonb) RETURNING fact_id) INSERT INTO public.twin_fact_visibility_index_v1 SELECT fact_id,'visibility-epoch-testing',pg_current_xact_id() FROM new",values);
    exact[lane+"_record_ref"]=id;exact[lane+"_record_hash"]=hash;
   };
   // Explicitly synthetic TEST_ONLY stored native pair. The real repository

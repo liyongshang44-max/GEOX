@@ -26,6 +26,7 @@ import {registerAoActV1PrimaryRoutes} from '../src/routes/v1/ao_act.js';
 import {registerOperatorDispatchActionRoutes} from '../src/routes/v1/operator_dispatch_actions.js';
 import {prepareIrrigationExecutionTestOnlyV1,type IrrigationExecutionPreparationV1} from '../src/domain/controlplane/irrigation_action_mapping_v1.js';
 import type {GeoxLandGrantV1} from '../src/auth/manager_authority_v1.js';
+import {runFopNativeAutonomousDispatchFixtureV1} from './fop_p16_autonomous_native_dispatch_v1.fixture.mjs';
 import {createIsolatedAutonomousKeycloakServiceIdentityV1} from '../../../scripts/product/e2e01/adr-formal-credential.mjs';
 import {createManagerAutonomousServiceAuthorityV1,type AutonomousNativeDelegationV1} from '../src/auth/manager_autonomous_service_authority_v1.js';
 import {createManagerProgramV1} from '../src/domain/program/manager_field_program_v1.js';
@@ -44,6 +45,8 @@ const field=real.field,scope={tenant_id:'p6_native_t',project_id:'p6_native_p',g
 const actor='fdw_'+real.subject,mapping='fdw-local-mapping-v1';
 const b6=process.env.FOP_B6_SIMULATED_OPERATING_TEST_ONLY==='1';
 const b7=process.env.FOP_B7_NATIVE_AUTONOMOUS_TEST_ONLY==='1';
+const b8=process.env.FOP_B8_NATIVE_AUTONOMOUS_DISPATCH_TEST_ONLY==='1';
+if(b8){assert.equal(b7,true);assert.ok(process.env.FOP_B8_RECEIPT);}
 if(b7){assert.equal(b6,true);assert.ok(process.env.FOP_B7_RECEIPT);assert.ok(process.env.FDW_SERVICE_SOURCE);}
 let allowCreate=false,readAllowed=true,businessActive=true,businessExpiry=Date.now()+600000,programWriteAllowed=b6;
 const config:ManagerPilotCompositionV1={identity:real.identity,issuer:real.issuer,canonicalTenantRef:real.tenant,async resolveLandGrant({assertion,field_id,action}){
@@ -222,7 +225,13 @@ try{
   assert.equal((await bindNativeSimulatedOperatingProgramV1(runtime,b6Grant,b6Permit,b6Ports)).idempotent_replay,true);
   await assert.rejects(bindNativeSimulatedOperatingProgramV1(runtime,b6Grant,{...b6Permit,scope:{...b6Permit.scope,program_fact_id:'wrong-version'}},b6Ports),/PERMIT_DENIED/);
  }
- if(b2){
+ if(b8){
+  // B8 is a separate private sandbox run, not a substitute for B1–B7
+  // positive and negative suite. Initial manager goal and one-time plan
+  // approval already exist; the host owns subsequent native operations.
+  assert(b6Permit&&b6Binding&&b6Program&&managerCredential);
+  await runFopNativeAutonomousDispatchFixtureV1({cfg,real,scope,field,actor,mapping,admin,runtime,program:b6Program,permit:b6Permit,plan,window,virtualConfiguration,stored,options,bindingId:b6Binding,createManagerBusinessTestOnly,replaceBusiness:(next:any)=>{business.close();business=next;},clearManagerCredential:()=>{managerCredential=null;},yes,tokens:{transitioner,taskWriter,dispatcher,outboxWriter,executor,asExecutedWriter,acceptanceWriter}});
+ }else if(b2){
   // Continue from the actual B1 case/plan in the same running app and database.
   // No synthetic plan, approval or task rows; all writes below use native HTTP.
   const identity=(await runtime.query("SELECT current_database() AS db,current_user AS principal,pg_catalog.has_schema_privilege(current_user,'public','CREATE') AS can_create")).rows[0];
