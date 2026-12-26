@@ -38,7 +38,7 @@ export function ManagerSeasonThermalProgressV1({declared,context}:{declared?:{ea
       <p>截至当地日期 {context?.as_of_local_date}（{context?.local_time_zone}），共 {bounds.expected_day_count} 天；{bounds.missing_or_invalid_day_count} 天缺测/无效，其中 {bounds.absent_date_count} 天整行缺失，播种日期或当天时间不确定 {bounds.planting_uncertain_day_count} 天。</p>
       {active&&context?.stage_authority?.epistemic_class==='THERMAL_MODEL_DERIVED'&&context.stage_authority.resolved_biological_stage&&<p>已核适用的阶段模型结果（仅供本计划复查）：{stageLabels[context.stage_authority.resolved_biological_stage]??'阶段未核对'}。分区 {context.stage_authority.scope.zone_id}（适用区域 {context.stage_region_id??'未核对'}），不代表全田实测或作业授权。</p>}
       <p>{stage?.candidate_biological_stages.length?'有限适用阶段模型参考：'+stage.candidate_biological_stages.map(s=>stageLabels[s]??'阶段未核对').join(' / ')+'。不是田间实测阶段。':'科学阶段：未评价。尚无完整温度覆盖或适用品种阶段依据。'}</p></>:
-      <p>科学阶段：未评价。{context?.display_valid_until&&!active?'已有资料显示授权已到期，需重新读取。':reason==='THERMAL_METHOD_NOT_SUPPORTED_FOR_CROP'?'尚无该作物经核准的积温阶段方法。':reason==='ACTUAL_SOWING_DATE_UNKNOWN'?'需要核对实际播种日，尚不能计算本季积温。':reason==='ACTUAL_SOWING_SOURCE_CONFLICT'?'留存实际播种记录与经理声明存在差异，需核对。':'适用的本田历史日温及品种阶段依据尚未建立。'}不以经理声明、未来预报或附近气象站记录冒充实测阶段。</p>}
+      <p>科学阶段：未评价。{context?.display_valid_until&&!active?'已有资料显示授权已到期，需重新读取。':reason==='CROP_THERMAL_METHOD_CHANGED_REVIEW_REQUIRED'?'现行积温方法与原计划版本不同，请更新原计划依据后再评价。':reason==='THERMAL_METHOD_NOT_SUPPORTED_FOR_CROP'?'尚无该作物经核准的积温阶段方法。':reason==='ACTUAL_SOWING_DATE_UNKNOWN'?'需要核对实际播种日，尚不能计算本季积温。':reason==='ACTUAL_SOWING_SOURCE_CONFLICT'?'留存实际播种记录与经理声明存在差异，需核对。':'适用的本田历史日温及品种阶段依据尚未建立。'}不以经理声明、未来预报或附近气象站记录冒充实测阶段。</p>}
   </section>;
 }
 

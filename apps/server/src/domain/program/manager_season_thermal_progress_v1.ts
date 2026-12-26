@@ -9,7 +9,7 @@ import {
   type CornBase50ThermalDayV1,
   type CornResidualToMaturityStagePolicyV1,
 } from '../twin_runtime/biological_stage_authority_v1.js';
-import {builtinCropSkillV1,CROP_THERMAL_METHOD_V1} from "../../../../../packages/crop-skills/src/index.js";
+import {builtinCropSkillV1,CROP_THERMAL_METHOD_V1,reviewedCropMethodAllowedV1} from "../../../../../packages/crop-skills/src/index.js";
 import {semanticHashV1} from '../twin_runtime/canonical_identity_v1.js';
 
 const DAY_MS=86400000;
@@ -87,7 +87,7 @@ export function projectManagerSeasonThermalProgressV1(input:{
   const method=input.thermal_method_id===undefined?builtinCropSkillV1(input.crop_code)?.thermal_method_id:input.thermal_method_id;
   // The only presently reviewed kernel remains exact; registration does not
   // let another crop claim this method or substitute a stage policy.
-  if(method!==CROP_THERMAL_METHOD_V1||builtinCropSkillV1(input.crop_code)?.thermal_method_id!==method)return unavailable('THERMAL_METHOD_NOT_SUPPORTED_FOR_CROP');
+  if(method!==CROP_THERMAL_METHOD_V1||!reviewedCropMethodAllowedV1("thermal_method_id",method,input.crop_code))return unavailable('THERMAL_METHOD_NOT_SUPPORTED_FOR_CROP');
   if(!input.sowing)return unavailable('ACTUAL_SOWING_DATE_UNKNOWN');
   const seasonStart=dateValue(input.season_start),seasonEnd=dateValue(input.season_end);
   const start=dateValue(input.sowing.earliest_date),latest=dateValue(input.sowing.latest_date);

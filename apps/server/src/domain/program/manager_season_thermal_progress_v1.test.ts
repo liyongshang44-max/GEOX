@@ -120,3 +120,17 @@ test('missing day, manager-only sowing, wrong land region, wrong cultivar, opaqu
   assert.ok(!('stage_authority' in value)||!value.stage_authority);
  }
 });
+
+import {builtinCropSkillV1,cropThermalReferencesChangedV1,reviewedCropMethodAllowedV1,parseRegisteredCropDescriptorV1,CROP_THERMAL_METHOD_V1} from "../../../../../packages/crop-skills/src/index.js";
+test('reviewed thermal method eligibility is independent of crop descriptors and cannot silently change an original plan',()=>{
+ const corn=builtinCropSkillV1('CORN')!;
+ const inactiveMethod={...corn,definition_fact_id:'definition-1',thermal_method_id:null,version:'1'};
+ const restoredMethod={...corn,definition_fact_id:'definition-2',version:'2'};
+ assert.equal(cropThermalReferencesChangedV1(inactiveMethod,corn,'CORN'),true);
+ assert.equal(cropThermalReferencesChangedV1(restoredMethod,inactiveMethod,'CORN'),true);
+ assert.equal(cropThermalReferencesChangedV1(restoredMethod,restoredMethod,'CORN'),false);
+ assert.equal(cropThermalReferencesChangedV1(restoredMethod,undefined,'CORN'),false);
+ assert.equal(reviewedCropMethodAllowedV1('thermal_method_id',CROP_THERMAL_METHOD_V1,'MAIZE'),true);
+ assert.equal(reviewedCropMethodAllowedV1('thermal_method_id',CROP_THERMAL_METHOD_V1,'WHEAT'),false);
+ assert.equal(parseRegisteredCropDescriptorV1({crop_code:'WHEAT',label:'Wheat',products:[{product_type:'WHEAT_GRAIN',label:'Wheat grain'}],methods:{thermal_method_id:CROP_THERMAL_METHOD_V1,reviewed_sowing_adapter:null,production_science_adapter:null}},'WHEAT'),null);
+});

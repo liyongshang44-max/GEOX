@@ -1225,6 +1225,51 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
    const read=()=>page.evaluate(async A=>(await fetch('/api/v1/manager/fields/'+A+'/programs').then(r=>r.json())).item,A);
    const progress=async()=>(await read()).active_season_thermal_context[plan.payload.season_id];
    assert.equal((await progress()).bounds.upper_gdu,30);
+   if(process.env.GEOX_TEST_THERMAL_METHOD_LIFECYCLE==="1"){
+    const {registerSkillsV1Routes}=await import('../src/routes/skills_v1.ts');
+    const {builtinCropSkillV1}=await import('../../../packages/crop-skills/src/index.ts');
+    const adminApp=Fastify(),scope={tenant_id:profile.scope.tenant_id,project_id:profile.scope.project_id,group_id:profile.scope.group_id};
+    const oldTokens=process.env.GEOX_TOKENS_JSON,oldRuntime=process.env.GEOX_RUNTIME_ENV;
+    process.env.GEOX_RUNTIME_ENV='development';
+    process.env.GEOX_TOKENS_JSON=JSON.stringify({version:'ao_act_tokens_v0',tokens:[{...scope,token:'isolated-thermal-maintainer',token_id:'isolated-thermal-maintainer-id',actor_id:'isolated-thermal-maintainer',role:'admin',scopes:['skill.definition.write','skill.binding.write'],revoked:false}]});
+    t.after(async()=>{if(oldTokens===undefined)delete process.env.GEOX_TOKENS_JSON;else process.env.GEOX_TOKENS_JSON=oldTokens;if(oldRuntime===undefined)delete process.env.GEOX_RUNTIME_ENV;else process.env.GEOX_RUNTIME_ENV=oldRuntime;await adminApp.close();});
+    await db.exec(await readFile(new URL('../db/migrations/2026_04_30_security_audit_event_v1.sql',import.meta.url),'utf8'));
+    registerSkillsV1Routes(adminApp,pool);
+    const crop=builtinCropSkillV1('CORN');let binding=null;
+    const install=async(version,method)=>{
+     const descriptor={crop_code:crop.crop_code,label:crop.label,products:crop.products,methods:{thermal_method_id:method,reviewed_sowing_adapter:crop.reviewed_sowing_adapter,production_science_adapter:crop.production_science_adapter}};
+     const response=await adminApp.inject({method:'POST',url:'/api/v1/skill/register',headers:{authorization:'Bearer isolated-thermal-maintainer'},payload:{schema:'geox.manager.crop-package.v1',action:'install',scope,crop_code:'CORN',version,expected_binding_fact_id:binding,reason:'TEST_ONLY thermal method lifecycle',descriptor}});
+     assert.equal(response.statusCode,201,response.body);binding=response.json().item.binding_fact_id;
+    };
+    const basisRead=p=>page.evaluate(async({A,p})=>(await fetch('/api/v1/manager/fields/'+A+'/programs/'+p.payload.program_id+'/versions/'+p.fact_id+'/decision-bases').then(r=>r.json())).item,{A,p});
+    const originalBasis=await basisRead(plan);
+    await install('2',null);const atDisable=await progress();
+    assert.equal(atDisable.reason_code,'CROP_THERMAL_METHOD_CHANGED_REVIEW_REQUIRED');assert.equal(atDisable.bounds,null);assert.equal(atDisable.stage_authority??null,null);
+    assert.equal(businessWrites.length,before);
+    const revisit=async()=>{await page.reload();await open('TEST_ONLY 田块 A');await planTab();const select=page.getByLabel('已有经营计划',{exact:true});if(await select.inputValue()!==plan.payload.program_id)await select.selectOption(plan.payload.program_id);};
+    const saveVersion=async()=>{
+     await action('更新原计划依据').click();
+     const receipt=apiResponse('PUT','/programs/'+plan.payload.program_id);
+     await action('保存新版本').click();return (await (await receipt).json()).item;
+    };
+    await revisit();await expect(card.getByText(/现行积温方法与原计划版本不同/)).toBeVisible();
+    const disabledPlan=await saveVersion();assert.equal(disabledPlan.payload.program_id,plan.payload.program_id);assert.equal(disabledPlan.payload.crop_skill_snapshot.thermal_method_id,null);
+    assert.equal((await progress()).bounds,null);
+    await install('3',crop.thermal_method_id);
+    const reopened=await progress();assert.equal(reopened.reason_code,'CROP_THERMAL_METHOD_CHANGED_REVIEW_REQUIRED');assert.equal(reopened.bounds,null);assert.equal(reopened.stage_authority??null,null);
+    await revisit();await expect(card.getByText(/现行积温方法与原计划版本不同/)).toBeVisible();
+    const enabledPlan=await saveVersion();assert.equal(enabledPlan.payload.revision.previous_fact_id,disabledPlan.fact_id);assert.equal(enabledPlan.payload.crop_skill_snapshot.thermal_method_id,crop.thermal_method_id);
+    const restored=await progress();assert.equal(restored.bounds.upper_gdu,30);
+    if(thermalQualified){
+     assert.equal(restored.stage_authority.epistemic_class,'THERMAL_MODEL_DERIVED');assert.equal(restored.plan_fact_id,enabledPlan.fact_id);
+     const projection=await page.evaluate(async({A,p})=>(await fetch('/api/v1/manager/fields/'+A+'/programs/'+p.payload.program_id+'?view=production-plan&fact_id='+p.fact_id).then(r=>r.json())).item.production_plan.sources.stage_review,{A,p:enabledPlan});
+     assert.equal(projection.status,'REVIEW_QUALIFIED_STAGE_CONTEXT');assert.equal(projection.program_fact_id,enabledPlan.fact_id);assert.equal(projection.action_authority,false);
+    }
+    assert.deepEqual(await basisRead(plan),originalBasis);
+    console.log('PASS_MANAGER_THERMAL_METHOD_REBIND_ORIGINAL_PLAN_NO_SILENT_REACTIVATION_AND_EXACT_HISTORY_TEST_ONLY');
+    return;
+   }
+
    const readFop=()=>page.evaluate(async({A,plan})=>(await fetch('/api/v1/manager/fields/'+A+'/programs/'+plan.payload.program_id+'?view=production-plan&fact_id='+plan.fact_id).then(r=>r.json())).item.production_plan.sources.stage_review,{A,plan});
    if(thermalQualified){
     const stage=await progress();assert.equal(stage.stage_authority.epistemic_class,'THERMAL_MODEL_DERIVED');

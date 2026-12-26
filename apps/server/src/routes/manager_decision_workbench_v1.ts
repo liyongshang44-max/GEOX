@@ -1,3 +1,4 @@
+import {cropThermalReferencesChangedV1} from "../../../../packages/crop-skills/src/index.js";
 import {compareDeclaredResourceWindowV1,planResourceAdvisoryV1,projectManagerAffectedWorkV1} from "../domain/program/manager_plan_resource_review_v1.js";
 import {readExactManagerRetainedS2V1,type ManagerRecordedFieldContextConfigV1} from "./manager_recorded_field_context_v1.js";
 import {readCurrentCompletedInspectionsV1} from "./manager_field_work_records_v1.js";
@@ -119,6 +120,12 @@ export function registerManagerDecisionWorkbenchV1(app:FastifyInstance,pool:Pool
      const cropSkill=await currentManagerCropSkillV1(c,a,s.crop);
      const base={crop_code:s.crop,thermal_method_id:cropSkill?.thermal_method_id??null,season_start:s.start_date,season_end:s.end_date,sowing,history:null,as_of:new Date().toISOString()};
      const unavailable=()=>projectManagerSeasonThermalProgressV1(base);
+     // Do not silently apply a newly enabled/disabled thermal implementation
+     // to an immutable older Program snapshot. Separate scientific readers
+     // retain independent eligibility; rebind the same plan, not a new season.
+     if(p&&cropThermalReferencesChangedV1(cropSkill,p.payload.crop_skill_snapshot,s.crop))
+       return {...unavailable(),status:"NOT_EVALUATED" as const,reason_code:"CROP_THERMAL_METHOD_CHANGED_REVIEW_REQUIRED",bounds:null,stage:null};
+
      const port=sources?.seasonThermalHistory;
      if(!cropSkill?.thermal_method_id||!port||!p||s.status!=="ACTIVE"||!s.start_date||!s.end_date)return unavailable();
      const token=/^Bearer ([^\s]+)$/i.exec(String(req.headers.authorization??""))?.[1];

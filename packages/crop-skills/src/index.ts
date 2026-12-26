@@ -12,6 +12,19 @@ export type CropSkillDescriptorV1 = {
   reviewed_sowing_adapter:"NL_GRAIN_MAIZE_REVIEWED_SOWING_V1"|null;
   production_science_adapter:"EXISTING_PRODUCTION_SCIENCE_READER_V1"|null;
 };
+// Reviewed implementation compatibility is independent of product/crop
+// descriptors. A newly registered crop may select a method only if the
+// method's own reviewed domain admits it. Credentials, source qualification,
+// cultivar and product semantics remain in each specialist evaluator.
+export const REVIEWED_CROP_METHOD_COMPATIBILITY_V1 = {
+  thermal_method_id: {[CROP_THERMAL_METHOD_V1]: ["CORN"]},
+  reviewed_sowing_adapter: {NL_GRAIN_MAIZE_REVIEWED_SOWING_V1: ["CORN"]},
+  production_science_adapter: {EXISTING_PRODUCTION_SCIENCE_READER_V1: ["CORN","SOYBEAN"]},
+} as const;
+export function reviewedCropMethodAllowedV1(kind:keyof typeof REVIEWED_CROP_METHOD_COMPATIBILITY_V1,method:unknown,crop:string){
+  const methods:Readonly<Record<string,readonly string[]>>=REVIEWED_CROP_METHOD_COMPATIBILITY_V1[kind];
+  return typeof method==="string"&&Object.prototype.hasOwnProperty.call(methods,method)&&methods[method].includes(normalizeCropSkillCodeV1(crop));
+}
 export type CropSkillSnapshotV1 = CropSkillDescriptorV1 & {
   skill_id:string; version:string; definition_fact_id:string|null; binding_fact_id:string|null;
   semantics:"MANAGER_CROP_CAPABILITY_DESCRIPTOR_NOT_SCIENTIFIC_AUTHORITY";
@@ -25,6 +38,10 @@ export const BUILTIN_CROP_DESCRIPTORS_V1:readonly CropSkillSnapshotV1[]=[
   {crop_code:"WHEAT",label:"小麦",products:[{product_type:"WHEAT_GRAIN",label:"小麦籽粒"}],thermal_method_id:null,reviewed_sowing_adapter:null,production_science_adapter:null,skill_id:"geox.crop.wheat",version:"1",definition_fact_id:null,binding_fact_id:null,semantics:"MANAGER_CROP_CAPABILITY_DESCRIPTOR_NOT_SCIENTIFIC_AUTHORITY"},
 ];
 export const builtinCropSkillV1=(code:string)=>BUILTIN_CROP_DESCRIPTORS_V1.find(d=>d.crop_code===normalizeCropSkillCodeV1(code))??null;
+export function cropThermalReferencesChangedV1(active:CropSkillSnapshotV1|null|undefined,saved:{thermal_method_id:string|null}|undefined,crop:string):boolean{
+  const original=saved??builtinCropSkillV1(crop);
+  return !!active?.definition_fact_id&&(!original||active.thermal_method_id!==original.thermal_method_id);
+}
 export function cropScienceReferencesChangedV1(active:CropSkillSnapshotV1|null|undefined,saved:CropSkillSnapshotV1|undefined,crop:string):boolean{
   const original=saved??builtinCropSkillV1(crop);
   return !!active?.definition_fact_id&&(!original||active.production_science_adapter!==original.production_science_adapter||active.reviewed_sowing_adapter!==original.reviewed_sowing_adapter);
@@ -45,10 +62,13 @@ export function parseRegisteredCropDescriptorV1(input:unknown,crop:string):CropS
     if(!p||typeof p!=="object"||Array.isArray(p)||Object.keys(p).some(k=>!["product_type","label"].includes(k))||!id(p.product_type)||!label(p.label)||products.some(x=>x.product_type===p.product_type)||reserved.has(p.product_type)&&reserved.get(p.product_type)!==code)return null;
     products.push({product_type:p.product_type,label:p.label});
   }
-  const builtin=builtinCropSkillV1(code);
   // This is the reviewed implementation catalogue, not a manifest-provided
   // algorithm. Explicit selection can narrow it, never extend eligibility.
-  const allowed={thermal_method_id:builtin?.thermal_method_id??null,reviewed_sowing_adapter:builtin?.reviewed_sowing_adapter??null,production_science_adapter:builtin?.production_science_adapter??null};
+  const allowed:Pick<CropSkillDescriptorV1,"thermal_method_id"|"reviewed_sowing_adapter"|"production_science_adapter">={
+    thermal_method_id:reviewedCropMethodAllowedV1("thermal_method_id",CROP_THERMAL_METHOD_V1,code)?CROP_THERMAL_METHOD_V1:null,
+    reviewed_sowing_adapter:reviewedCropMethodAllowedV1("reviewed_sowing_adapter","NL_GRAIN_MAIZE_REVIEWED_SOWING_V1",code)?"NL_GRAIN_MAIZE_REVIEWED_SOWING_V1" as const:null,
+    production_science_adapter:reviewedCropMethodAllowedV1("production_science_adapter","EXISTING_PRODUCTION_SCIENCE_READER_V1",code)?"EXISTING_PRODUCTION_SCIENCE_READER_V1" as const:null
+  };
   const selected={...allowed};
   if(v.methods!==undefined){
     if(!v.methods||typeof v.methods!=="object"||Array.isArray(v.methods))return null;
