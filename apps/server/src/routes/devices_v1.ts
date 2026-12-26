@@ -2,7 +2,7 @@
 
 import crypto from "node:crypto"; // Node crypto for deterministic ids and credential hashing.
 import type { FastifyInstance } from "fastify"; // Fastify app instance for route registration.
-import type { Pool } from "pg"; // Postgres connection pool for db access.
+import type { Pool, PoolClient } from "pg"; // Postgres connection pool for db access.
 
 import { requireAoActScopeV0, requireAoActAdminV0 } from "../auth/ao_act_authz_v0.js"; // Reuse Sprint 19 token/scope auth (tenant isolation + scopes).
 import type { AoActAuthContextV0 } from "../auth/ao_act_authz_v0.js"; // Auth context includes tenant/project/group ids.
@@ -178,6 +178,28 @@ async function ensureDeviceModeRuntime(pool: Pool): Promise<void> {
   await ensureDeviceModeRuntimePromise;
 }
 
+type RegistrationIdentityV1 = {kind:"new"} | {kind:"existing";fact_id:string} | {kind:"conflict"};
+
+// The existing device identity is tenant/device. Serialise registration
+// across the canonical and onboarding entry points; never turn a retry into
+// an implicit template switch, credential rotation or Skill reactivation.
+async function lockRegistrationIdentityV1(client:PoolClient,tenant:string,device:string,template:string,mode:string,name:string|null):Promise<RegistrationIdentityV1>{
+  await client.query("SELECT pg_advisory_xact_lock(hashtext($1))",[JSON.stringify(["device-registration",tenant,device])]);
+  const facts=await client.query(
+    `SELECT fact_id,occurred_at,record_json::jsonb->'payload' AS payload FROM facts
+     WHERE record_json::jsonb->>'type'='device_registered_v1'
+       AND record_json::jsonb#>>'{entity,tenant_id}'=$1
+       AND record_json::jsonb#>>'{entity,device_id}'=$2
+     ORDER BY occurred_at DESC LIMIT 2`,[tenant,device]);
+  const index=await client.query("SELECT display_name,device_mode FROM device_index_v1 WHERE tenant_id=$1 AND device_id=$2 FOR UPDATE",[tenant,device]);
+  const first=facts.rows[0],next=facts.rows[1],row=index.rows[0];
+  if(!first&&!row)return {kind:"new"};
+  if(!first||!row||next&&new Date(first.occurred_at).getTime()===new Date(next.occurred_at).getTime())return {kind:"conflict"};
+  const payload=first.payload;
+  if(!payload||payload.device_template!==template||payload.device_mode!==mode||row.device_mode!==mode||(payload.display_name??"")!==(name??"")||(row.display_name??"")!==(name??""))return {kind:"conflict"};
+  return {kind:"existing",fact_id:String(first.fact_id)};
+}
+
 async function handleCreateDevice(pool: Pool, req: any, reply: any, auth: AoActAuthContextV0, explicitDeviceId?: string | null) {
   const body: any = req.body ?? {};
   const device_id = explicitDeviceId ? normalizeId(explicitDeviceId) : normalizeId(body.device_id);
@@ -198,27 +220,37 @@ async function handleCreateDevice(pool: Pool, req: any, reply: any, auth: AoActA
   };
   await ensureDeviceModeRuntime(pool);
   const clientConn = await pool.connect();
+  let replayFactId:string|null=null;
   try {
     await clientConn.query("BEGIN");
-    await clientConn.query(
+    const identity=await lockRegistrationIdentityV1(clientConn,auth.tenant_id,device_id,device_template,device_mode,display_name);
+    if(identity.kind==="conflict"){await clientConn.query("ROLLBACK");return reply.code(409).send({ok:false,error:"DEVICE_REGISTRATION_IDENTITY_CONFLICT"});}
+    if(identity.kind==="existing"){
+      replayFactId=identity.fact_id;
+    }else{
+    const registered=await clientConn.query(
       `INSERT INTO facts (fact_id, occurred_at, source, record_json)
        VALUES ($1, $2::timestamptz, $3, $4)
-       ON CONFLICT (fact_id) DO NOTHING`,
+       ON CONFLICT (fact_id) DO NOTHING RETURNING fact_id`,
       [fact_id, occurredAtIso, "control", JSON.stringify(record)]
     );
-    await clientConn.query(
+    if(registered.rowCount!==1)throw new Error("DEVICE_REGISTRATION_CONCURRENT_CONFLICT");
+    const indexed=await clientConn.query(
       `INSERT INTO device_index_v1 (tenant_id, device_id, display_name, device_mode, created_ts_ms, last_credential_id, last_credential_status)
        VALUES ($1, $2, $3, $4, $5, NULL, NULL)
        ON CONFLICT (tenant_id, device_id)
-       DO UPDATE SET display_name = EXCLUDED.display_name, device_mode = EXCLUDED.device_mode`,
+       DO NOTHING RETURNING device_id`,
       [auth.tenant_id, device_id, display_name, device_mode, created_ts_ms]
     );
+    if(indexed.rowCount!==1)throw new Error("DEVICE_REGISTRATION_CONCURRENT_CONFLICT");
     await reconcileDeviceTemplateSkillBindingsV1(clientConn, {
       tenant_id: auth.tenant_id, project_id: auth.project_id, group_id: auth.group_id, device_id, template_code: device_template, missing_required_mode: "autofill",
     });
+    }
     await clientConn.query("COMMIT");
   } catch (e: any) {
     try { await clientConn.query("ROLLBACK"); } catch {}
+    if(e?.message==="DEVICE_REGISTRATION_CONCURRENT_CONFLICT")return reply.code(409).send({ok:false,error:"DEVICE_REGISTRATION_IDENTITY_CONFLICT"});
     return reply.status(500).send({ ok: false, error: "DB_ERROR", message: String(e?.message ?? e) });
   } finally {
     clientConn.release();
@@ -230,9 +262,9 @@ async function handleCreateDevice(pool: Pool, req: any, reply: any, auth: AoActA
     group_id: auth.group_id,
     device_id,
     trigger: "DEVICE_CREATED",
-    allow_write: true,
+    allow_write: replayFactId===null,
   });
-  return reply.send({ ok: true, tenant_id: auth.tenant_id, device_id, display_name, device_mode, device_template, template_code: device_template, fact_id, skill_bindings: skillBindings });
+  return reply.send({ ok: true, tenant_id: auth.tenant_id, device_id, display_name, device_mode, device_template, template_code: device_template, fact_id:replayFactId??fact_id, registration_unchanged:replayFactId!==null,skill_bindings: skillBindings });
 }
 
 async function handleLegacyCreateDevice(app: FastifyInstance, pool: Pool, req: any, reply: any) {
@@ -956,22 +988,29 @@ export function registerDevicesV1Routes(app: FastifyInstance, pool: Pool, option
     const clientConn = await pool.connect();
     try {
       await clientConn.query("BEGIN");
+      const identity=await lockRegistrationIdentityV1(clientConn,auth.tenant_id,device_id,device_template,device_mode,display_name);
+      if(identity.kind!=="new"){
+        await clientConn.query("ROLLBACK");
+        return reply.code(409).send({ok:false,error:identity.kind==="existing"?"DEVICE_ALREADY_REGISTERED_USE_CREDENTIAL_ENDPOINT":"DEVICE_REGISTRATION_IDENTITY_CONFLICT"});
+      }
 
-      await clientConn.query(
+      const registered=await clientConn.query(
         `INSERT INTO facts (fact_id, occurred_at, source, record_json)
          VALUES ($1, $2::timestamptz, $3, $4)
-         ON CONFLICT (fact_id) DO NOTHING`,
+         ON CONFLICT (fact_id) DO NOTHING RETURNING fact_id`,
         [register_fact_id, occurred_iso, "control", JSON.stringify(register_record)]
       );
 
-      await clientConn.query(
+      if(registered.rowCount!==1)throw new Error("DEVICE_REGISTRATION_CONCURRENT_CONFLICT");
+      const indexed=await clientConn.query(
         `INSERT INTO device_index_v1 (tenant_id, device_id, display_name, device_mode, created_ts_ms, last_credential_id, last_credential_status)
          VALUES ($1, $2, $3, $4, $5, $6, 'ACTIVE')
          ON CONFLICT (tenant_id, device_id)
-         DO UPDATE SET display_name = EXCLUDED.display_name, device_mode = EXCLUDED.device_mode, last_credential_id = EXCLUDED.last_credential_id, last_credential_status = EXCLUDED.last_credential_status`,
+         DO NOTHING RETURNING device_id`,
         [auth.tenant_id, device_id, display_name, device_mode, now_ms, credential_id]
       );
 
+      if(indexed.rowCount!==1)throw new Error("DEVICE_REGISTRATION_CONCURRENT_CONFLICT");
       await clientConn.query(
         `INSERT INTO facts (fact_id, occurred_at, source, record_json)
          VALUES ($1, $2::timestamptz, $3, $4)
@@ -998,6 +1037,7 @@ export function registerDevicesV1Routes(app: FastifyInstance, pool: Pool, option
       await clientConn.query("COMMIT");
     } catch (e: any) {
       try { await clientConn.query("ROLLBACK"); } catch {}
+      if(e?.message==="DEVICE_REGISTRATION_CONCURRENT_CONFLICT")return reply.code(409).send({ok:false,error:"DEVICE_REGISTRATION_IDENTITY_CONFLICT"});
       return reply.status(500).send({ ok: false, error: "DB_ERROR", message: String(e?.message ?? e) });
     } finally {
       clientConn.release();
@@ -1068,22 +1108,29 @@ export function registerDevicesV1Routes(app: FastifyInstance, pool: Pool, option
     const clientConn = await pool.connect();
     try {
       await clientConn.query("BEGIN");
+      const identity=await lockRegistrationIdentityV1(clientConn,auth.tenant_id,device_id,device_template,device_mode,display_name);
+      if(identity.kind!=="new"){
+        await clientConn.query("ROLLBACK");
+        return reply.code(409).send({ok:false,error:identity.kind==="existing"?"DEVICE_ALREADY_REGISTERED_USE_CREDENTIAL_ENDPOINT":"DEVICE_REGISTRATION_IDENTITY_CONFLICT"});
+      }
 
-      await clientConn.query(
+      const registered=await clientConn.query(
         `INSERT INTO facts (fact_id, occurred_at, source, record_json)
          VALUES ($1, $2::timestamptz, $3, $4)
-         ON CONFLICT (fact_id) DO NOTHING`,
+         ON CONFLICT (fact_id) DO NOTHING RETURNING fact_id`,
         [register_fact_id, occurred_iso, "control", JSON.stringify(register_record)]
       );
 
-      await clientConn.query(
+      if(registered.rowCount!==1)throw new Error("DEVICE_REGISTRATION_CONCURRENT_CONFLICT");
+      const indexed=await clientConn.query(
         `INSERT INTO device_index_v1 (tenant_id, device_id, display_name, device_mode, created_ts_ms, last_credential_id, last_credential_status)
          VALUES ($1, $2, $3, $4, $5, $6, 'ACTIVE')
          ON CONFLICT (tenant_id, device_id)
-         DO UPDATE SET display_name = EXCLUDED.display_name, device_mode = EXCLUDED.device_mode, last_credential_id = EXCLUDED.last_credential_id, last_credential_status = EXCLUDED.last_credential_status`,
+         DO NOTHING RETURNING device_id`,
         [auth.tenant_id, device_id, display_name, device_mode, now_ms, credential_id]
       );
 
+      if(indexed.rowCount!==1)throw new Error("DEVICE_REGISTRATION_CONCURRENT_CONFLICT");
       await clientConn.query(
         `INSERT INTO facts (fact_id, occurred_at, source, record_json)
          VALUES ($1, $2::timestamptz, $3, $4)
@@ -1110,6 +1157,7 @@ export function registerDevicesV1Routes(app: FastifyInstance, pool: Pool, option
       await clientConn.query("COMMIT");
     } catch (e: any) {
       try { await clientConn.query("ROLLBACK"); } catch {}
+      if(e?.message==="DEVICE_REGISTRATION_CONCURRENT_CONFLICT")return reply.code(409).send({ok:false,error:"DEVICE_REGISTRATION_IDENTITY_CONFLICT"});
       return reply.status(500).send({ ok: false, error: "DB_ERROR", message: String(e?.message ?? e) });
     } finally {
       clientConn.release();
