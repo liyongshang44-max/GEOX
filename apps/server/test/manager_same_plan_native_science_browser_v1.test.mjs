@@ -6,6 +6,7 @@ import {readFile,writeFile,mkdir,rename} from 'node:fs/promises';
 import {createManagerAutonomousReferenceLoopV1} from '../src/services/manager_autonomous_reference_loop_v1.ts';
 import {ingestTelemetryV1} from '../src/services/telemetry_ingest_service_v1.ts';
 import {runAutonomousVirtualIrrigationV1} from '../src/services/manager_autonomous_virtual_irrigation_v1.ts';
+import {createIsolatedAutonomousPlanReadFixture} from './manager_autonomous_service_read_fixture.mjs';
 import {resolve,join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {randomUUID} from 'node:crypto';
@@ -539,22 +540,40 @@ test(economicsReference?'R2 explicit historical comparison source and declared e
  let first=await captureReviewedBasis(A,p,true);
  if(autonomousReferenceLoop){
   // Test fixture setup is complete. No browser or manager interaction during
-  // the subsequent backend ticks. Credentials below are isolated fixture-only;
-  // production service delegation is deliberately not claimed.
+  // the subsequent backend ticks. A separate explicit fixture delegation
+  // is used after logout, not real FDW service identity issuance.
   await browser.close();
   const scope={...profile.scope,field_id:A,season_id:p.payload.season_id,program_id:p.payload.program_id};
   const checkpoint=join(output,'autonomous-reference-checkpoint.json'),history=[];
   const loadCheckpoint=async()=>{try{return JSON.parse(await readFile(checkpoint,'utf8'));}catch(e){if(e.code==='ENOENT')return null;throw e;}};
-  const grantCurrent=async()=>{try{const g=await auth.authorize(token,A,'READ_DECISION_BASIS');auth.assertCurrent(g,A,'READ_DECISION_BASIS');return g.field_id===A;}catch{return false;}};
+  // Explicit isolated delegation is established once during setup, separate
+  // from the manager browser. End the actual fixture session before any tick.
+  const managerSession=token;
+  const delegation={scope,approval_ref:'isolated-autonomous-observation-test',principal_kind:'SERVICE',service_id:'TEST_ONLY-autonomous-scheduler',
+   delegated_actor_id:'fdw_'+subject,owner_subject:subject,mapping_version:'fdw-local-mapping-v1',test_only:true,production_hold:true,
+   valid_until_ms:Date.now()+180000,actions:['READ_FIELD_PROGRAM','READ_DECISION_BASIS','READ_PRODUCTION_INPUTS','READ_FIELD_GEOMETRY']};
+  owner.autonomous_service_grant={...structuredClone(delegation),status:'ACTIVE'};
+  owner.revision++;
+  const makeService=()=>createIsolatedAutonomousPlanReadFixture({pool,scope,programFactId:p.fact_id,delegation,readOwner:()=>owner,sources:{...native.sources}});
+  let service=makeService();
+  const logout=await app.inject({method:'POST',url:'/auth/logout',headers:{cookie:'geox_whole_test='+managerSession,'x-fdw-csrf':managerSession}});
+  assert.equal(logout.statusCode,200);assert.equal(token,null);
+  assert.equal((await app.inject({method:'GET',url:service.exactPath,headers:{cookie:'geox_whole_test='+managerSession}})).statusCode,401);
+  assert.equal((await service.inject('GET',service.exactPath,managerSession)).statusCode,403);
+  assert.equal((await service.inject('POST',service.exactPath)).statusCode,403);
+  assert.equal((await service.inject('GET',service.exactPath.replace(A,'another-field'))).statusCode,403);
+  assert.equal((await service.inject('GET',service.exactPath.replace(p.fact_id,'another-version'))).statusCode,403);
+  assert.equal(await service.grantCurrent(),true);
+  owner.autonomous_service_grant.valid_until_ms=Date.now()-1;assert.equal(await service.grantCurrent(),false);
+  owner.autonomous_service_grant.valid_until_ms=delegation.valid_until_ms;assert.equal(await service.grantCurrent(),true);
+  const grantCurrent=()=>service.grantCurrent();
   let unavailable=false,reads=0,lastPreview=null;
   const readSnapshot=async()=>{
    if(unavailable)throw Error('TEST_ONLY observation disconnected');
-   reads++;
-   const r=await app.inject({method:'GET',url:'/api/v1/manager/fields/'+A+'/programs/'+p.payload.program_id+'?view=production-plan&fact_id='+p.fact_id,headers:{cookie:'geox_whole_test='+token}});
-   assert.equal(r.statusCode,200,r.body.slice(0,200));const x=r.json().item;lastPreview=x.production_plan.sources.current_science_preview;return {scope:{...scope,season_id:x.payload.season_id,program_id:x.payload.program_id},program_fact_id:x.fact_id,program_status:x.payload.status,production_plan:x.production_plan,test_only:true,action_authority:false};
+   reads++;const snapshot=await service.readSnapshot();lastPreview=snapshot.production_plan.sources.current_science_preview;return snapshot;
   };
   const persist=async(expected,next)=>{assert.equal((await loadCheckpoint())?.revision??0,expected);await writeFile(checkpoint+'.tmp',JSON.stringify(next));await rename(checkpoint+'.tmp',checkpoint);history.push(next);};
-  const window={scope,approval_ref:'isolated-autonomous-observation-test',valid_until_ms:Date.now()+180000,interval_ms:1000,test_only:true,production_hold:true};
+  const window={scope,approval_ref:delegation.approval_ref,valid_until_ms:delegation.valid_until_ms,interval_ms:1000,test_only:true,production_hold:true};
   const ports={clock:()=>Date.now(),grantCurrent,readSnapshot,readCheckpoint:loadCheckpoint,persist};
   let loop=createManagerAutonomousReferenceLoopV1(window,ports);
   const before=(await query("SELECT count(*)::int n FROM public.facts WHERE source LIKE 'manager/field-program/%'")).rows[0].n;
@@ -616,6 +635,12 @@ test(economicsReference?'R2 explicit historical comparison source and declared e
    const exec=await runAutonomousVirtualIrrigationV1(result,bound,grant,executionPorts);assert.equal(exec.status,'SIMULATED',JSON.stringify(exec));virtualReceipt=exec.receipt;
    assert.equal(virtualReceipt.simulation.actual_metered_volume_l,null);assert.equal(virtualReceipt.simulation.physical_execution,false);
    assert(Math.abs(virtualReceipt.cost.modeled_water_m3-6000)<1e-7);assert.equal(virtualReceipt.cost.modeled_total,1380);assert.equal(virtualReceipt.cost.actual_cost,null);assert(Math.abs(virtualReceipt.remaining_virtual_water_m3-1000)<1e-7);
+   // Discard the private reader and loop, then rehydrate from the persisted
+   // checkpoint and receipt with a fresh service credential, without login.
+   const oldCredentialRef=service.credentialRef;loop.stop();await service.close();service=makeService();
+   assert.notEqual(service.credentialRef,oldCredentialRef);assert.equal(token,null);
+   loop=createManagerAutonomousReferenceLoopV1(window,ports);
+   assert.deepEqual(await loadCheckpoint(),result);
    const replay=await runAutonomousVirtualIrrigationV1(result,bound,grant,executionPorts);assert.equal(replay.status,'REPLAY');assert.deepEqual(replay.receipt,virtualReceipt);assert.equal(finished,1);
    // Virtual root-zone ground truth updates from the existing simulator
    // model's effective_target_l, not from a fake real metered receipt.
@@ -629,12 +654,12 @@ test(economicsReference?'R2 explicit historical comparison source and declared e
   unavailable=true;result=await loop.tick('synthetic-disconnected');assert.equal(result.state,'WAIT');assert.equal(result.reason,'SOURCE_OR_CONNECTION_UNAVAILABLE');
   unavailable=false;const reconnected=await simulatedObservation(autonomousVirtualExecution?5:4,autonomousVirtualExecution?25.4:25);
   result=await loop.tick(reconnected);assert.equal(result.state,'WAIT');
-  const n=reads,grants=[...owner.field_grants];owner.field_grants=grants.filter(x=>x!=='READ_DECISION_BASIS');owner.revision++;
+  const n=reads;owner.autonomous_service_grant.status='REVOKED';owner.revision++;
   result=await loop.tick('synthetic-revoked');assert.equal(result.state,'STOPPED');assert.equal(result.next_check_at_ms,null);assert.equal(reads,n);assert.equal(await loop.tick('synthetic-after-revoke'),null);
-  loop.stop();const after=(await query("SELECT count(*)::int n FROM public.facts WHERE source LIKE 'manager/field-program/%'")).rows[0].n;
+  loop.stop();assert.equal((await service.inject('GET',service.exactPath)).statusCode,403);await service.close();const after=(await query("SELECT count(*)::int n FROM public.facts WHERE source LIKE 'manager/field-program/%'")).rows[0].n;
   assert.equal(after,before);assert(history.every(h=>h.test_only&&h.production_hold&&!h.action_authority&&!h.physical_execution));assert.equal(history.length,autonomousVirtualExecution?7:6);assert.equal(sourceEvents.length,autonomousVirtualExecution?4:3);
   const plan=await query("SELECT fact_id FROM public.facts WHERE fact_id=$1",[p.fact_id]);assert.equal(plan.rows[0].fact_id,p.fact_id);
-  await writeFile(join(output,'autonomous-reference-evidence.json'),JSON.stringify({scope,background_browser_closed:true,interactive_operations_after_setup:0,history,sourceEvents,reads,physical_execution:false,simulation_execution:!!virtualReceipt,virtualReceipt,modeledEffect,native_BLine_receipt:false,actual_operating_fact_written:false,real_resource_availability:false,production_hold:true,test_only:true,base_fact_count:before,manager_plan_fact_count_after:after},null,2));
+  await writeFile(join(output,'autonomous-reference-evidence.json'),JSON.stringify({scope,background_browser_closed:true,manager_session_logged_out:true,isolated_service_delegation:true,isolated_service_recreated_without_login:autonomousVirtualExecution,real_service_identity_issued:false,interactive_operations_after_setup:0,history,sourceEvents,reads,physical_execution:false,simulation_execution:!!virtualReceipt,virtualReceipt,modeledEffect,native_BLine_receipt:false,actual_operating_fact_written:false,real_resource_availability:false,production_hold:true,test_only:true,base_fact_count:before,manager_plan_fact_count_after:after},null,2));
   console.log(autonomousVirtualExecution?'PASS_AUTONOMOUS_VIRTUAL_SCENARIO_RESOURCE_GATE_MODEL_RECEIPT_DEDUPE_COST_NEXT_RECHECK_TEST_ONLY':'PASS_AUTONOMOUS_REFERENCE_BROWSER_CLOSED_WAIT_CHANGE_UNKNOWN_REVOKE_CHECKPOINT_NO_EXECUTION_TEST_ONLY');return;
  }
  assert.equal(science(first).results.nitrogen.candidate.effective_n_kg_ha,110);
