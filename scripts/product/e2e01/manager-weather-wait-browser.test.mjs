@@ -42,6 +42,7 @@ try {
  browser=await chromium.launch({executablePath:process.env.GEOX_TEST_CHROMIUM??'/usr/bin/chromium',headless:true,args:['--no-sandbox']});
  const page=await browser.newPage({viewport:{width:1440,height:1000}});page.setDefaultTimeout(15000);
  await page.route('**/*',r=>{const u=new URL(r.request().url());if(u.origin===origin)return r.continue();if(u.hostname!=='tile.openstreetmap.org')providerRequests++;return r.abort();});
+ await page.clock.install();
  await page.goto(origin+'/manager/decisions');
  const card=page.getByRole('region',{name:'农场天气：Map fixture A',exact:true});
  await expect(card.getByText('暂无有效天气预报，等待允许再次获取。旧预报不能作为当前依据，原安排不会自动修改。')).toBeVisible();
@@ -74,12 +75,35 @@ try {
  await expect(chart.getByLabel('选中天气时点').getByText('降水 2.50 mm')).toBeVisible();
  // A fresh scoped read intentionally clears stale values while loading.
  // Preserve only the exact UTC selection for the same still-authorized source.
+ const beforeHeight=await weather.evaluate(el=>el.getBoundingClientRect().height);
  const beforeReread=weatherReads;heldRead=new Promise(resolve=>{releaseRead=resolve;});
  await weather.getByRole('button',{name:'刷新天气资料',exact:true}).click();
  await expect.poll(()=>weatherReads).toBeGreaterThan(beforeReread);await expect(chart).toHaveCount(0);
+ const pendingHeight=await weather.evaluate(el=>el.getBoundingClientRect().height);
+ console.log('WEATHER_CARD_HEIGHT_BEFORE_AND_PENDING',beforeHeight,pendingHeight);
+ assert.ok(pendingHeight>=beforeHeight-2,'weather card shrank during automatic authorization reread');
  releaseRead();heldRead=null;releaseRead=null;
  await expect(chart.getByRole('slider',{name:'天气时间线时点'})).toHaveValue('3');
  await expect(chart.getByLabel('选中天气时点').getByText('降水 2.50 mm')).toBeVisible();
+ // Exercise the same automatic refresh while the manager is below the card,
+ // including an expanded hourly table. No stale values or viewport jump.
+ const hourly=weather.locator('details').filter({hasText:'逐小时预报（UTC'});
+ await hourly.locator('summary').click();
+ await expect(hourly).toHaveAttribute('open','');
+ await weather.evaluate(el=>window.scrollTo(0,window.scrollY+el.getBoundingClientRect().bottom-450));
+ const viewportBefore=await page.evaluate(()=>window.scrollY),heightBefore=await weather.evaluate(el=>el.getBoundingClientRect().height);
+ const autoBefore=weatherReads;heldRead=new Promise(resolve=>{releaseRead=resolve;});
+ await page.clock.fastForward(60000);
+ await expect.poll(()=>weatherReads).toBeGreaterThan(autoBefore);await expect(chart).toHaveCount(0);
+ const autoHeight=await weather.evaluate(el=>el.getBoundingClientRect().height),viewportPending=await page.evaluate(()=>window.scrollY);
+ console.log('AUTO_READ_LAYOUT',heightBefore,autoHeight,viewportBefore,viewportPending);
+ assert.ok(autoHeight>=heightBefore-2,'automatic weather reread collapsed the expanded card');
+ assert.ok(Math.abs(viewportPending-viewportBefore)<=2,'automatic weather reread moved the viewport');
+ releaseRead();heldRead=null;releaseRead=null;
+ await expect(chart.getByRole('slider',{name:'天气时间线时点'})).toHaveValue('3');
+ await expect(hourly).toHaveAttribute('open','');
+ assert.ok(Math.abs(await page.evaluate(()=>window.scrollY)-viewportBefore)<=2);
+ console.log('PASS_WEATHER_AUTO_REFRESH_LAYOUT_STABLE',heightBefore,autoHeight,viewportBefore,viewportPending);
  mode='cooldown';await weather.getByRole('button',{name:'刷新天气资料',exact:true}).click();
  await expect(weather.getByText(/暂无有效天气预报/)).toBeVisible();await expect(chart).toHaveCount(0);
  mode='available';await weather.getByRole('button',{name:'刷新天气资料',exact:true}).click();await expect(chart).toBeVisible();await expect(chart.getByRole('slider',{name:'天气时间线时点'})).toHaveValue('0');

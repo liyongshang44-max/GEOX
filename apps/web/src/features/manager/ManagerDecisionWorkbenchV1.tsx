@@ -294,6 +294,9 @@ function FieldWeatherTimeline({points,windows,chosen,setChosen}:{points:FieldWea
  </section>;
 }
 function FieldWeatherReadView({field,boundary,transport,windows,compactLabel}:{windows?:PlanWindows;field:string;boundary:Boundary|null;transport:ManagerTransport;compactLabel?:string}){
+ const cardRef=React.useRef<HTMLElement>(null);
+ const [pendingHeight,setPendingHeight]=React.useState<number|null>(null),[detailsOpen,setDetailsOpen]=React.useState(false);
+ const cardLayout:React.CSSProperties={boxSizing:"border-box",minHeight:pendingHeight??undefined,overflowAnchor:"none"};
  const [lastForecast,setLastForecast]=React.useState<ExpiredFieldWeatherMetadata|null>(null);
  const [observationSource,setObservationSource]=React.useState<"auto"|"public"|"local">("auto");
  const [view,setView]=React.useState<FieldWeatherDisplay|null>(null),[status,setStatus]=React.useState("正在核对田块天气"),[refresh,setRefresh]=React.useState(0);
@@ -303,8 +306,13 @@ function FieldWeatherReadView({field,boundary,transport,windows,compactLabel}:{w
  const [selection,setSelection]=React.useState<{scope:string;source:string;time:string}|null>(null);
  React.useEffect(()=>{
   let live=true,seq=0,timer:ReturnType<typeof setTimeout>|undefined;
-  const read=async()=>{let refreshAfter=60000;const n=++seq;setView(null);setLastForecast(null);if(document.visibilityState==="hidden")return;
-   if(!boundary?.geometry||boundary.field_id!==field||boundary.geometry_updated_ts_ms==null){setSelection(null);setStatus("登记有效边界后才能读取田块天气。");return;}
+  const read=async()=>{let refreshAfter=60000;const n=++seq;
+    // Hide values until this scope is reauthorized, but reserve the existing
+    // card space so background reads cannot repeatedly move the manager’s scroll position.
+    const height=cardRef.current?.getBoundingClientRect().height;
+    setPendingHeight(document.visibilityState!=="hidden"&&height&&height>0?height:null);
+    setView(null);setLastForecast(null);if(document.visibilityState==="hidden")return;
+   if(!boundary?.geometry||boundary.field_id!==field||boundary.geometry_updated_ts_ms==null){setPendingHeight(null);setSelection(null);setStatus("登记有效边界后才能读取田块天气。");return;}
    setStatus("正在核对田块天气");
    try{
     const response=await transport("/api/v1/manager/fields/"+part(field)+"/weather-context",{method:"GET",cache:"no-store",redirect:"error",headers:{accept:"application/json"}});
@@ -358,22 +366,22 @@ function FieldWeatherReadView({field,boundary,transport,windows,compactLabel}:{w
     setView({source,issue:w.provider_issue_time??null,read:retrieved,points,label:knmi?"模型液态降雨；原一小时累计区间端点未核实，非实测降雨。":met?"MET Norway 模型预报；前一小时累计降水，历史天气及 ET0 未提供；非实测降雨。":"模型网格降水估算，非实测降雨。"});
     setStatus("已读取当前田块适用的网格预报；尚未证明为最新发布。");
    }catch(e){if(live&&n===seq){setView(null);setSelection(null);setStatus(e instanceof ManagerApiError&&e.status===403?"当前无田块天气读取权限":e instanceof ManagerApiError&&e.status===401?"登录已失效":e instanceof ManagerApiError&&e.status===404?"当前服务尚未配置田块天气入口。":"田块天气暂不可读取或来源不匹配。");}}
-   finally{if(live&&n===seq&&String(document.visibilityState)!=="hidden")timer=setTimeout(()=>void read(),refreshAfter);}
+   finally{if(live&&n===seq){setPendingHeight(null);if(String(document.visibilityState)!=="hidden")timer=setTimeout(()=>void read(),refreshAfter);}}
   };
-  const visible=()=>{++seq;if(timer!==undefined)clearTimeout(timer);setView(null);setLastForecast(null);setSelection(null);setStatus("返回后重新核对天气权限及来源");if(document.visibilityState!=="hidden")void read();};
+  const visible=()=>{++seq;if(timer!==undefined)clearTimeout(timer);setView(null);setLastForecast(null);setSelection(null);setPendingHeight(null);setStatus("返回后重新核对天气权限及来源");if(document.visibilityState!=="hidden")void read();};
   document.addEventListener("visibilitychange",visible);void read();return()=>{live=false;++seq;if(timer!==undefined)clearTimeout(timer);document.removeEventListener("visibilitychange",visible);};
  },[field,boundary?.geometry_updated_ts_ms,boundary?.field_updated_ts_ms,transport,refresh]);
  const priorTiming=lastForecast&&<p>上次 MET Norway 获取：{new Date(lastForecast.retrieved_at).toLocaleString()}；来源更新时间：{new Date(lastForecast.provider_updated_at).toLocaleString()}；有效期截止：{new Date(lastForecast.display_expires_at).toLocaleString()}（本地时间，已过期；仅时点，不显示旧预报值）。</p>;
- if(compactLabel)return <section aria-label={"农场天气："+compactLabel} className="r2WorkSummary"><h4>{compactLabel}</h4><p role="status">{status}</p>{priorTiming}
+ if(compactLabel)return <section ref={cardRef} style={cardLayout} aria-label={"农场天气："+compactLabel} className="r2WorkSummary"><h4>{compactLabel}</h4><p role="status">{status}</p>{priorTiming}
  {view&&<><p>未来首个小时气温：<strong>{view.points[0].temperature_c.toFixed(1)} °C</strong> · {view.points[0].time_utc}</p><p>{view.points.slice(0,24).some(p=>p.rainfall_mm>0)?"未来已覆盖时点预报有降水，建议复核原工作安排。":"未来已覆盖时点未报降水，不能推断全日适宜作业。"} {view.label}</p><p>来源：{view.source}{view.source==="Open-Meteo"&&<> · <a href="https://open-meteo.com/" referrerPolicy="no-referrer">数据来源</a> · <a href="https://creativecommons.org/licenses/by/4.0/" referrerPolicy="no-referrer">CC BY 4.0</a>（已筛选时段）</>}{view.source==="MET Norway"&&<> · <a href="https://api.met.no/" referrerPolicy="no-referrer">数据来源</a> · <a href="https://creativecommons.org/licenses/by/4.0/" referrerPolicy="no-referrer">CC BY 4.0</a>（GEOX 已筛选时段）</>} · 读取时间：{view.read}</p></>}
  <button type="button" className="customerButton" onClick={()=>setRefresh(n=>n+1)}>刷新此田天气</button></section>;
- return <section aria-label="田块天气预报"><h3>田块天气</h3><label>天气观测来源<select aria-label="天气观测来源" value={observationSource} onChange={e=>setObservationSource(e.target.value as "auto"|"public"|"local")}><option value="auto">自动（有本地观测时并列）</option><option value="public">公共天气</option><option value="local">本地气象站</option></select></label><ManagerLocalObservationV1 key={field+":"+observationSource} field={field} transport={transport} mode={observationSource} filter="weather"/><h4>未来天气预报（公共模型）</h4><p>本地气象站观测不等于未来预报；没有合格本地预测来源时保留公共预报。</p><p role="status">{status}</p>{priorTiming}<button type="button" className="customerButton" onClick={()=>setRefresh(n=>n+1)}>刷新天气资料</button>
+ return <section ref={cardRef} style={cardLayout} aria-label="田块天气预报"><h3>田块天气</h3><label>天气观测来源<select aria-label="天气观测来源" value={observationSource} onChange={e=>setObservationSource(e.target.value as "auto"|"public"|"local")}><option value="auto">自动（有本地观测时并列）</option><option value="public">公共天气</option><option value="local">本地气象站</option></select></label><ManagerLocalObservationV1 key={field+":"+observationSource} field={field} transport={transport} mode={observationSource} filter="weather"/><h4>未来天气预报（公共模型）</h4><p>本地气象站观测不等于未来预报；没有合格本地预测来源时保留公共预报。</p><p role="status">{status}</p>{priorTiming}<button type="button" className="customerButton" onClick={()=>setRefresh(n=>n+1)}>刷新天气资料</button>
  {view&&windows?.field===field&&windows.rows.map((w,i)=>{
  const points=view.points.filter(pt=>{const d=new Date(pt.time_utc).toISOString().slice(0,10);return d>=w.start_date&&d<=w.end_date;});
  const wet=points.filter(pt=>pt.rainfall_mm>0);
  return <p key={i}>{o5KindLabels[w.kind]} · {w.start_date} 至 {w.end_date}（按 UTC 日期比对）：{!points.length?"当前预报未覆盖该窗口。":wet.length?"有 "+wet.length+" 个预报时点显示降水，请复核作业时间。":"重叠时点未报降水，不能推断全窗口适宜。"}经理登记日期不自动更改。</p>;
  })}
- {view&&<><p>来源：{view.source}{view.source==="Open-Meteo"&&<> · <a href="https://open-meteo.com/" referrerPolicy="no-referrer">数据来源</a> · <a href="https://creativecommons.org/licenses/by/4.0/" referrerPolicy="no-referrer">CC BY 4.0</a>（已筛选时段并汇总）</>}{view.source==="MET Norway"&&<> · <a href="https://api.met.no/" referrerPolicy="no-referrer">数据来源</a> · <a href="https://creativecommons.org/licenses/by/4.0/" referrerPolicy="no-referrer">CC BY 4.0</a>（GEOX 已筛选时段并汇总）</>} · 发布时点（UTC）：{view.issue??"未知"} · 读取时间：{view.read}</p><div className="r2Metrics"><div><span>未来首个小时气温</span><strong>{view.points[0].temperature_c.toFixed(1)} °C</strong></div><div><span>未来预报前24个时点气温范围</span><strong>{Math.min(...view.points.slice(0,24).map(p=>p.temperature_c)).toFixed(1)} — {Math.max(...view.points.slice(0,24).map(p=>p.temperature_c)).toFixed(1)} °C</strong></div></div><p>{view.label} 预报不代表全田实测、土温、有效降雨或科学作业窗口。</p><FieldWeatherTimeline points={view.points} windows={windows?.field===field?windows:undefined} chosen={selection?.scope===scopeKey&&selection.source===view.source?selection.time:null} setChosen={time=>setSelection({scope:scopeKey,source:view.source,time})}/><details><summary>逐小时预报（UTC，剩余 {view.points.length} 点）</summary><table><thead><tr><th>预报时点</th><th>气温 °C</th><th>降雨/降水 mm</th></tr></thead><tbody>{view.points.map(p=><tr key={p.time_utc}><td>{p.time_utc}</td><td>{p.temperature_c.toFixed(1)}</td><td>{p.rainfall_mm.toFixed(2)}</td></tr>)}</tbody></table></details></>}
+ {view&&<><p>来源：{view.source}{view.source==="Open-Meteo"&&<> · <a href="https://open-meteo.com/" referrerPolicy="no-referrer">数据来源</a> · <a href="https://creativecommons.org/licenses/by/4.0/" referrerPolicy="no-referrer">CC BY 4.0</a>（已筛选时段并汇总）</>}{view.source==="MET Norway"&&<> · <a href="https://api.met.no/" referrerPolicy="no-referrer">数据来源</a> · <a href="https://creativecommons.org/licenses/by/4.0/" referrerPolicy="no-referrer">CC BY 4.0</a>（GEOX 已筛选时段并汇总）</>} · 发布时点（UTC）：{view.issue??"未知"} · 读取时间：{view.read}</p><div className="r2Metrics"><div><span>未来首个小时气温</span><strong>{view.points[0].temperature_c.toFixed(1)} °C</strong></div><div><span>未来预报前24个时点气温范围</span><strong>{Math.min(...view.points.slice(0,24).map(p=>p.temperature_c)).toFixed(1)} — {Math.max(...view.points.slice(0,24).map(p=>p.temperature_c)).toFixed(1)} °C</strong></div></div><p>{view.label} 预报不代表全田实测、土温、有效降雨或科学作业窗口。</p><FieldWeatherTimeline points={view.points} windows={windows?.field===field?windows:undefined} chosen={selection?.scope===scopeKey&&selection.source===view.source?selection.time:null} setChosen={time=>setSelection({scope:scopeKey,source:view.source,time})}/><details open={detailsOpen} onToggle={event=>setDetailsOpen(event.currentTarget.open)}><summary>逐小时预报（UTC，剩余 {view.points.length} 点）</summary><table><thead><tr><th>预报时点</th><th>气温 °C</th><th>降雨/降水 mm</th></tr></thead><tbody>{view.points.map(p=><tr key={p.time_utc}><td>{p.time_utc}</td><td>{p.temperature_c.toFixed(1)}</td><td>{p.rainfall_mm.toFixed(2)}</td></tr>)}</tbody></table></details></>}
  </section>;
 }
 
