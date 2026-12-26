@@ -26,6 +26,7 @@ import {registerAoActV1PrimaryRoutes} from '../src/routes/v1/ao_act.js';
 import {registerOperatorDispatchActionRoutes} from '../src/routes/v1/operator_dispatch_actions.js';
 import {prepareIrrigationExecutionTestOnlyV1,type IrrigationExecutionPreparationV1} from '../src/domain/controlplane/irrigation_action_mapping_v1.js';
 import type {GeoxLandGrantV1} from '../src/auth/manager_authority_v1.js';
+import {createManagerProgramV1} from '../src/domain/program/manager_field_program_v1.js';
 import {bindNativeSimulatedOperatingProgramV1,recordNativeSimulatedOperatingV1,type NativeSimulatedOperatingPermitV1} from '../src/domain/program/manager_native_simulated_operating_v1.js';
 assert.equal(process.env.P6_TEST_ONLY,'1');assert.equal(process.env.FOP_B1_NATIVE_TEST_ONLY,'1');
 assert.equal(process.env.GITHUB_REPOSITORY,'liyongshang44-max/farm-decision-workspace');
@@ -41,7 +42,7 @@ const field=real.field,scope={tenant_id:'p6_native_t',project_id:'p6_native_p',g
 const actor='fdw_'+real.subject,mapping='fdw-local-mapping-v1';
 const b6=process.env.FOP_B6_SIMULATED_OPERATING_TEST_ONLY==='1';
 let allowCreate=false,readAllowed=true,businessActive=true,businessExpiry=Date.now()+600000,programWriteAllowed=b6;
-const config:ManagerPilotCompositionV1={identity:real.identity,issuer:real.issuer,canonicalTenantRef:real.tenant,...(b6?{r2DecisionWorkbench:'TEST_ONLY' as const}:{}),async resolveLandGrant({assertion,field_id,action}){
+const config:ManagerPilotCompositionV1={identity:real.identity,issuer:real.issuer,canonicalTenantRef:real.tenant,async resolveLandGrant({assertion,field_id,action}){
  if(assertion.subject!==real.subject||assertion.mapping_version!==mapping)return null;
  if(action==='CREATE_FIELD'?!allowCreate:field_id!==field||!readAllowed||!(action==='READ_FIELD_GEOMETRY'||b6&&(action==='READ_FIELD_PROGRAM'||programWriteAllowed&&['WRITE_FIELD_PROGRAM','CREATE_PLANNED_SEASON'].includes(action))))return null;
  const now=Date.now();return {status:'ACTIVE',issuer:real.issuer,subject:real.subject,canonical_tenant_ref:real.tenant,membership_ref:real.membership,mapping_version:mapping,source_ref:{...real.tenant,id:'private-b1-current-land-grant'},actor_id:actor,tenant_id:scope.tenant_id,project_id:scope.project_id,group_id:scope.group_id,field_id,action,checked_at:new Date(now).toISOString(),valid_until:new Date(now+30000).toISOString()} as GeoxLandGrantV1;
@@ -135,17 +136,32 @@ try{
  // ordinary authenticated manager creates one original Test-only Program
  // on the exact existing field, with the FDW crop cycle as the season.
  let b6Program:any=null,b6Permit:NativeSimulatedOperatingPermitV1|null=null,b6Binding:string|null=null;
- if(b6){
-  const period={start_date:new Date(Date.now()-86400000).toISOString().slice(0,10),end_date:new Date(Date.now()+60*86400000).toISOString().slice(0,10)};
-  const created=await actual('POST',base+'/'+field+'/programs',{request_id:'b6-native-original-program',season_id:bs.crop_cycle_id,crop_code:'CORN',name:'TEST_ONLY B6 original season program',create_planned_season:true,planned_season_period:period,
-   goal_profile:{yield_priority:'medium',quality_priority:'medium',residue_priority:'medium',water_saving_priority:'high',cost_priority:'high'},
-   targets:{yield_kg_per_ha:null,seasonal_irrigation_mm:null,planned_area_ha:null},
-   constraints:{forbid_pesticide_classes:[],forbid_fertilizer_types:[],max_irrigation_mm_per_day:20,manual_approval_required_for:[],allow_night_irrigation:false},budget:null});
-  b6Program=created.item;assert.equal(b6Program.payload.season_id,bs.crop_cycle_id);assert.equal(b6Program.payload.field_id,field);programWriteAllowed=false;
- }
  const approved=await caseWithDecision('b1-approved','APPROVE'),deferred=await caseWithDecision('b1-deferred','DEFER'),mutable=await caseWithDecision('b1-mutable','APPROVE');
  business.close();business=createManagerBusinessTestOnly(options);
  const stored=await actual('GET',root+'/b1-approved');assert.deepEqual(stored.exact_ref,approved.exact_ref);assert.equal(stored.status,'APPROVED');
+ if(b6){
+  // The E2E01 gateway intentionally denies R2 Program routes. Keep that
+  // frozen grammar. The initial authorized setup calls the same existing
+  // native domain transaction directly, using the real manager proof already
+  // resolved by the original authenticated FDW Case GET. No additional route.
+  assert(managerCredential);
+  const write=await authority.authorize(managerCredential,field,'WRITE_FIELD_PROGRAM');
+  const season=await authority.authorize(managerCredential,field,'CREATE_PLANNED_SEASON');
+  assert.equal(write.actor_id,season.actor_id);assert.equal(write.credential_ref,season.credential_ref);assert.equal(write.tenant_id,season.tenant_id);
+  const checkWrite=()=>authority.assertCurrent(write,field,'WRITE_FIELD_PROGRAM');
+  const checkSeason=()=>authority.assertCurrent(season,field,'CREATE_PLANNED_SEASON');
+  const period={start_date:new Date(Date.now()-86400000).toISOString().slice(0,10),end_date:new Date(Date.now()+60*86400000).toISOString().slice(0,10)};
+  const c=await runtime.connect();
+  try{
+   await c.query('BEGIN');checkWrite();checkSeason();
+   b6Program=await createManagerProgramV1(c,write,{request_id:'b6-native-original-program',season_id:bs.crop_cycle_id,crop_code:'CORN',name:'TEST_ONLY B6 original season program',create_planned_season:true,planned_season_period:period,
+    goal_profile:{yield_priority:'medium',quality_priority:'medium',residue_priority:'medium',water_saving_priority:'high',cost_priority:'high'},
+    targets:{yield_kg_per_ha:null,seasonal_irrigation_mm:null,planned_area_ha:null},
+    constraints:{forbid_pesticide_classes:[],forbid_fertilizer_types:[],max_irrigation_mm_per_day:20,manual_approval_required_for:[],allow_night_irrigation:false},budget:null},checkWrite,undefined,checkSeason,season.grant_source_ref);
+   checkWrite();checkSeason();await c.query('COMMIT');
+  }catch(e){await c.query('ROLLBACK').catch(()=>{});throw e;}finally{c.release();}
+  assert.equal(b6Program.payload.season_id,bs.crop_cycle_id);assert.equal(b6Program.payload.field_id,field);programWriteAllowed=false;
+ }
  const before=await snapshot(),down=await downstream();
  assert.equal((await admin.query("SELECT to_regclass('public.operation_plan_index_v1') IS NOT NULL AS present")).rows[0].present,true);
  // Newly approved test window only; retain the full 600-second interval.
