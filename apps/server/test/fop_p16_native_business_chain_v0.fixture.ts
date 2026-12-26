@@ -693,7 +693,7 @@ try{
            assert.equal(serviceReplay.idempotent_replay,true);assert.equal(serviceReplay.fact_id,op.fact_id);assert.deepEqual(serviceReplay.item,op.item);
            serviceActive=false;assert.equal(await serviceIdentity.getCredential(),null);
            await assert.rejects(business.invokeServiceRead({credential:token,field_id:field,case_id:stored.exact_ref.id}));
-           await assert.rejects(recordNativeSimulatedOperatingV1(runtime,grant,b6Permit,servicePorts),/PERMIT_DENIED/);
+           await assert.rejects(recordNativeSimulatedOperatingV1(runtime,grant,b6Permit,servicePorts),{message:'AUTONOMOUS_NATIVE_DELEGATION_DENIED',status:403});
            assert.equal(await actualCount(),actualBefore);assert.deepEqual(await readIndex(),indexBefore);
            const b7Receipt={status:'PASS_FOP_B7_ACTUAL_SERVICE_ACCOUNT_CASE_AND_OPERATING_READ_TEST_ONLY',case_ref:stored.exact_ref,program_fact_id:b6Program.fact_id,operating_fact_id:op.fact_id,receipt_fact_id:nr.fact_id,real_keycloak_client_credentials:true,human_session_logged_out:true,owner_delegation_revoked_denied:true,old_manager_credential_denied:true,wrong_field_and_case_denied:true,new_operating_fact_written:false,actual_cost:null,physical_execution:false,production:false};
            console.log(JSON.stringify(b7Receipt));await writeFile(process.env.FOP_B7_RECEIPT!,JSON.stringify(b7Receipt,null,2)+'\n');
