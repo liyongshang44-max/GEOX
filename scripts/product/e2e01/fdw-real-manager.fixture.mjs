@@ -122,6 +122,14 @@ export function managerRoute(method,path,r2){
    const raw=await response.text();
    return {statusCode:response.status(),body:raw,json:()=>JSON.parse(raw)};
   }
-  return {identity,subject:cfg.site.subject,field,issuer,tenant,membership,origin,allowed,login,start,request,relogin,close,r2};
+  async function logoutForAutonomousTest(){
+   check();assert.equal(process.env.FOP_B7_NATIVE_AUTONOMOUS_TEST_ONLY,'1');assert.equal(process.env.GITHUB_HEAD_REF,'acceptance/fop01b-native-b1-private');
+   const s=await seedContext.request.get(origin+'/api/session'),session=await s.json();assert.equal(session.authenticated,true);
+   const out=await seedContext.request.post(origin+'/auth/logout',{headers:{origin,'x-fdw-csrf':session.csrf}});assert.equal(out.status(),200);
+   const after=await seedContext.request.get(origin+'/api/session');assert.equal((await after.json()).authenticated,false);
+   await seedBrowser.close();seedBrowser=undefined;seedContext=undefined;
+   console.log('ACTUAL_FDW_MANAGER_LOGOUT_AND_BROWSER_CLOSED_TEST_ONLY');
+  }
+  return {identity,subject:cfg.site.subject,field,issuer,tenant,membership,origin,allowed,login,start,request,relogin,logoutForAutonomousTest,close,r2};
  }catch(e){await close();throw e;}
 }

@@ -8,6 +8,7 @@ import {
 import type { FopReadSourcesV0, FopScopeV0, FopDecisionV0 } from "./irrigation_outcome_case_v1.js";
 
 export const FOP_FDW_SOURCE_CONTRACT_V0 = "fdw.p16.actual-manager-read.test-only.v0" as const;
+const AUTONOMOUS_FDW_SERVICE_SOURCE="fdw.p16.actual-service-read.test-only.v1";
 export type AuthorizedFdwP16ReadV0 = (
   request: { scope: FopScopeV0; caseId: string },
 ) => Promise<unknown>;
@@ -38,9 +39,17 @@ export async function readActualManagerFdwP16CaseV0(
   if(!/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(caseId) || typeof readAuthenticatedP16Case !== "function")
     fail("FOP_FDW_AUTHORIZED_READ_REQUIRED",503);
   const actual = record(await readAuthenticatedP16Case({scope,caseId})) ?? fail("FOP_FDW_AUTHORIZED_SOURCE_NOT_PROVEN",503);
-  if(actual.source !== FOP_FDW_SOURCE_CONTRACT_V0 ||
-    actual.source_method !== "FDW_P16_GET" ||
-    !record(actual.scope)) fail("FOP_FDW_AUTHORIZED_SOURCE_NOT_PROVEN",503);
+  const managerSource=actual.source===FOP_FDW_SOURCE_CONTRACT_V0&&actual.source_method==="FDW_P16_GET";
+  const service=record(actual.service_identity);
+  // Separate authenticated FDW service reader; never label service proof as
+  // HUMAN. This extra read lane is confined to the original private CI and
+  // trusted host composition. Existing Manager lane is unchanged.
+  const serviceSource=actual.source===AUTONOMOUS_FDW_SERVICE_SOURCE&&actual.source_method==="FDW_P16_SERVICE_GET"&&
+    process.env.FOP_B7_NATIVE_AUTONOMOUS_TEST_ONLY==="1"&&process.env.GEOX_RUNTIME_ENV==="test"&&process.env.NODE_ENV!=="production"&&
+    process.env.P6_TEST_ONLY==="1"&&process.env.GITHUB_REPOSITORY==="liyongshang44-max/farm-decision-workspace"&&
+    process.env.GITHUB_HEAD_REF==="acceptance/fop01b-native-b1-private"&&process.env.GITHUB_ACTIONS==="true"&&process.env.RUNNER_ENVIRONMENT==="github-hosted"&&
+    service?.principal_kind==="SERVICE_ACCOUNT"&&!!text(service.subject)&&!!text(service.delegation_ref)&&/^(?:sha256:)?[a-f0-9]{64}$/.test(String(service.credential_ref??""));
+  if((!managerSource&&!serviceSource)||!record(actual.scope)) fail("FOP_FDW_AUTHORIZED_SOURCE_NOT_PROVEN",503);
   assertSameScope(scope,actual.scope as FopScopeV0);
   const c = record(actual.case) ?? fail("FOP_FDW_CURRENT_CASE_EXACT_REFERENCE_UNVERIFIED");
   const ref = record(c.exact_ref) ?? fail("FOP_FDW_CURRENT_CASE_EXACT_REFERENCE_UNVERIFIED");

@@ -16,6 +16,9 @@ const ids={A01:'geox-runtime-integration-a01',A07:'geox-runtime-integration-a07'
 const managerTest=process.env.GEOX_REAL_MANAGER_INTEGRATION==='1';
 if(managerTest&&process.env.GITHUB_REPOSITORY!=='liyongshang44-max/farm-decision-workspace')throw Error('PRIVATE_FDW_CI_REQUIRED');
 const site={clientId:'fdw-site',secret:secret(),username:'fdw-integration-manager',password:secret()};
+const autonomousTest=process.env.FOP_B7_NATIVE_AUTONOMOUS_TEST_ONLY==='1';
+if(autonomousTest&&(!managerTest||process.env.FOP_B1_NATIVE_TEST_ONLY!=='1'||process.env.GITHUB_REPOSITORY!=='liyongshang44-max/farm-decision-workspace'||process.env.GITHUB_HEAD_REF!=='acceptance/fop01b-native-b1-private'))throw Error('PRIVATE_AUTONOMOUS_SERVICE_CI_REQUIRED');
+const autonomous={clientId:'geox-autonomous-fop-integration',secret:secret()};
 const mapper=(name,protocolMapper,config)=>({name,protocol:'openid-connect',protocolMapper,config});
 const siteClient={clientId:site.clientId,secret:site.secret,enabled:true,protocol:'openid-connect',publicClient:false,clientAuthenticatorType:'client-secret',standardFlowEnabled:true,implicitFlowEnabled:false,directAccessGrantsEnabled:false,serviceAccountsEnabled:false,redirectUris:['http://127.0.0.1:14173/auth/callback'],webOrigins:['http://127.0.0.1:14173'],attributes:{'pkce.code.challenge.method':'S256','access.token.header.type.rfc9068':'true','post.logout.redirect.uris':'http://127.0.0.1:14173/auth/logged-out','access.token.lifespan':process.env.GEOX_T14_IDENTITY_JOINT==='1'?'60':'300'},protocolMappers:[
  mapper('fdw-human-only','oidc-hardcoded-claim-mapper',{'claim.name':'principal_kind','claim.value':'HUMAN','jsonType.label':'String','access.token.claim':'true','id.token.claim':'false'}),
@@ -23,8 +26,15 @@ const siteClient={clientId:site.clientId,secret:site.secret,enabled:true,protoco
  mapper('fdw-self-introspection-audience','oidc-audience-mapper',{'included.client.audience':'fdw-site','access.token.claim':'true','id.token.claim':'false','introspection.token.claim':'true'}),
  mapper('fdw-live-groups','oidc-group-membership-mapper',{'claim.name':'groups','full.path':'true','userinfo.token.claim':'true','access.token.claim':'false','id.token.claim':'false'})
 ]};
-writeFileSync(join(d,'fdw-local-realm.json'),JSON.stringify({realm:'fdw-local',enabled:true,sslRequired:'all',accessTokenLifespan:120,...(managerTest?{groups:[{name:'fdw-manager-a'}],users:[{username:site.username,enabled:true,emailVerified:true,email:'manager@example.invalid',firstName:'Integration',lastName:'Manager',groups:['/fdw-manager-a'],credentials:[{type:'password',value:site.password,temporary:false}]}]}:{}),clients:[...Object.entries(ids).map(([k,clientId])=>({clientId,enabled:true,protocol:'openid-connect',publicClient:false,clientAuthenticatorType:'client-secret',secret:secrets[k],serviceAccountsEnabled:true,standardFlowEnabled:false,directAccessGrantsEnabled:false})),...(managerTest?[siteClient]:[])]}));
-writeFileSync(join(d,'config.json'),JSON.stringify({ca:join(d,'tls.crt'),admin,secrets,...(managerTest?{site}:{})}),{mode:0o600});
+const autonomousClient={clientId:autonomous.clientId,secret:autonomous.secret,enabled:true,protocol:'openid-connect',publicClient:false,clientAuthenticatorType:'client-secret',
+ serviceAccountsEnabled:true,standardFlowEnabled:false,implicitFlowEnabled:false,directAccessGrantsEnabled:false,
+ attributes:{'access.token.lifespan':'120'},protocolMappers:[
+ mapper('autonomous-service-principal-only','oidc-hardcoded-claim-mapper',{'claim.name':'principal_kind','claim.value':'SERVICE_ACCOUNT','jsonType.label':'String','access.token.claim':'true','id.token.claim':'false','introspection.token.claim':'true'}),
+ mapper('autonomous-service-audience','oidc-audience-mapper',{'included.custom.audience':'geox-autonomous-fop-test-only','access.token.claim':'true','id.token.claim':'false','introspection.token.claim':'true'}),
+ mapper('autonomous-self-introspection-audience','oidc-audience-mapper',{'included.client.audience':autonomous.clientId,'access.token.claim':'true','id.token.claim':'false','introspection.token.claim':'true'})
+ ]};
+writeFileSync(join(d,'fdw-local-realm.json'),JSON.stringify({realm:'fdw-local',enabled:true,sslRequired:'all',accessTokenLifespan:120,...(managerTest?{groups:[{name:'fdw-manager-a'}],users:[{username:site.username,enabled:true,emailVerified:true,email:'manager@example.invalid',firstName:'Integration',lastName:'Manager',groups:['/fdw-manager-a'],credentials:[{type:'password',value:site.password,temporary:false}]}]}:{}),clients:[...Object.entries(ids).map(([k,clientId])=>({clientId,enabled:true,protocol:'openid-connect',publicClient:false,clientAuthenticatorType:'client-secret',secret:secrets[k],serviceAccountsEnabled:true,standardFlowEnabled:false,directAccessGrantsEnabled:false})),...(managerTest?[siteClient]:[]),...(autonomousTest?[autonomousClient]:[])]}));
+writeFileSync(join(d,'config.json'),JSON.stringify({ca:join(d,'tls.crt'),admin,secrets,...(managerTest?{site}:{}),...(autonomousTest?{autonomous}:{})}),{mode:0o600});
 writeFileSync(join(d,'pg.env'),'POSTGRES_DB=keycloak\nPOSTGRES_USER=keycloak\nPOSTGRES_PASSWORD='+pg+'\n',{mode:0o600});
 writeFileSync(join(d,'kc.env'),'KC_BOOTSTRAP_ADMIN_USERNAME=integration-admin\nKC_BOOTSTRAP_ADMIN_PASSWORD='+admin+'\nKC_DB_PASSWORD='+pg+'\n',{mode:0o600});
 JS

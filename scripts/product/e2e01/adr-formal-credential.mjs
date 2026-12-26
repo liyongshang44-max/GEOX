@@ -1,6 +1,6 @@
 // Formal local credential candidate. Not an activation tool or public issuer.
 import {request as httpsRequest} from 'node:https';
-import {createPublicKey,verify,randomBytes,X509Certificate} from 'node:crypto';
+import {createPublicKey,verify,randomBytes,X509Certificate,createHash} from 'node:crypto';
 import {canonical} from './adr-private-admission.mjs';
 export const formalMode='GEOX_E2E01_FORMAL_LOCAL_PILOT';
 const issuer='https://auth.fdw.localhost:18443/realms/fdw-local';
@@ -134,4 +134,59 @@ export async function createIsolatedKeycloakCredentialBinding({runtime,subjects,
  const clients={A01:{clientId:'geox-runtime-integration-a01',subject:subjects.A01,operations:contextIntegration?['createDecisionProblem','createContextDatum','createAuthorizedContextReference','resolveContextReference','createContextManifest']:fixed.A01.operations},A07:{clientId:'geox-runtime-integration-a07',subject:subjects.A07,operations:contextIntegration?['executeKnowledgeRetrieval','createApplicabilityAssessment',...(evidenceIntegration?['resolveCustomerEvidence']:[])]:fixed.A07.operations}};
  const permit={status:'TEST_ONLY_GEOX_RUNTIME_INTEGRATION'};
  return createCredentialSession({runtime,clientSecrets,clock:Date.now,transport:keycloakTransport(ca),end:validUntilMs,readRunAdmission:async()=>await isCurrent()?permit:null,permit,clients,toPrincipal:x=>({principalId:x.subject,type:'SERVICE_ACCOUNT',organizationId:'org-a',tenantId:'tenant-a',programIds:['pilot-a']})});
+}
+
+// Dedicated disposable autonomous service identity. Reuses the pinned TLS,
+// signature and live introspection transport above; it never exchanges or
+// accepts a HUMAN token, reserved A01/A07 client, or real FDW account.
+export function createIsolatedAutonomousKeycloakServiceIdentityV1({client,ca,canonicalTenantRef,membershipRef,mappingVersion,readDirectory,clock=Date.now}){
+ const ownId='geox-autonomous-fop-integration',audience='geox-autonomous-fop-test-only';
+ need(process.env.GITHUB_ACTIONS==='true'&&process.env.RUNNER_ENVIRONMENT==='github-hosted'&&process.env.GITHUB_EVENT_NAME==='pull_request'&&
+  process.env.GITHUB_REPOSITORY==='liyongshang44-max/farm-decision-workspace'&&process.env.GITHUB_HEAD_REF==='acceptance/fop01b-native-b1-private'&&
+  process.env.GEOX_RUNTIME_INTEGRATION_TEST_ONLY==='1'&&process.env.FOP_B7_NATIVE_AUTONOMOUS_TEST_ONLY==='1'&&process.env.NODE_ENV!=='production');
+ need(client?.clientId===ownId&&typeof client.subject==='string'&&/^[a-f0-9-]{36}$/.test(client.subject)&&!Object.values(fixed).some(x=>x.subject===client.subject)&&safeSecret(client.secret));
+ need(canonicalTenantRef?.issuer===issuer&&membershipRef?.issuer===issuer&&typeof mappingVersion==='string'&&typeof readDirectory==='function'&&typeof clock==='function');
+ const cert=new X509Certificate(ca);need(cert.fingerprint.replaceAll(':','')!=='9DDB1DE78D7FFE64A78C8FF70AD48696F8569400');
+ const transport=keycloakTransport(ca),clients={client_id:ownId,client_secret:client.secret};
+ const tenant=structuredClone(canonicalTenantRef),membership=structuredClone(membershipRef),contexts=new WeakMap();
+ let closed=false,cached=null;
+ const current=()=>{
+  const d=readDirectory(),end=Date.parse(d?.valid_until??'');
+  need(!closed&&d?.status==='ACTIVE'&&d.issuer===issuer&&d.subject===client.subject&&d.principal_kind==='SERVICE_ACCOUNT'&&d.mapping_version===mappingVersion&&
+   same(d.canonical_tenant_ref,tenant)&&same(d.membership_ref,membership)&&Number.isFinite(end)&&end>clock()&&end<=clock()+600000);
+  return end;
+ };
+ const verifyService=async(token)=>{
+  const limit=current(),now=clock();
+  const exp=jwtProof(token,await transport('certs'),client,now);
+  const claims=JSON.parse(Buffer.from(token.split('.')[1],'base64url'));
+  const aud=Array.isArray(claims.aud)?claims.aud:[claims.aud];
+  need(claims.principal_kind==='SERVICE_ACCOUNT'&&aud.includes(ownId)&&aud.includes(audience)&&!aud.includes('fdw-business')&&!aud.includes('fdw-site'),'JWT_CLIENT');
+  const live=await transport('token/introspect',{...clients,token,token_type_hint:'access_token'});
+  need(live?.active===true,'INTROSPECTION_INACTIVE');need(live.sub===client.subject,'INTROSPECTION_SUBJECT');
+  need((live.client_id??live.azp)===ownId,'INTROSPECTION_CLIENT');need(!live.iss||live.iss===issuer,'INTROSPECTION_ISSUER');
+  need(Number.isInteger(live.exp)&&live.exp*1000>clock()&&live.exp*1000<=exp+1000,'INTROSPECTION_TIME');
+  const until=Math.min(limit,current(),exp,live.exp*1000);need(until>clock(),'JWT_TIME');
+  return Object.freeze({issuer,subject:client.subject,principal_kind:'SERVICE_ACCOUNT',canonical_tenant_ref:structuredClone(tenant),membership_ref:structuredClone(membership),
+   membership_status:'ACTIVE',mapping_version:mappingVersion,credential_ref:createHash('sha256').update(token).digest('hex'),valid_until:new Date(until).toISOString()});
+ };
+ const identity=Object.freeze({kind:'FORMAL_PROVIDER_NEUTRAL_IDENTITY',
+  async verify(token,requestedTenant){need(same(requestedTenant,tenant));const assertion=await verifyService(token);const ctx=Object.freeze({});contexts.set(ctx,assertion);return ctx;},
+  authorize(ctx){const a=contexts.get(ctx);need(a&&Date.parse(a.valid_until)>clock());current();return structuredClone(a);},
+  authorizeResource(){throw new CredentialFault('CHECK_DENIED');},invalidate(ctx){contexts.delete(ctx);}
+ });
+ return Object.freeze({identity,
+  async getCredential(){
+   try{
+    current();
+    if(!cached||cached.validUntil-clock()<15000||clock()-cached.issuedAt>45000){
+     const r=await transport('token',{...clients,grant_type:'client_credentials'});
+     need(r?.token_type?.toLowerCase()==='bearer'&&Number.isFinite(r.expires_in)&&r.expires_in>0,'TOKEN_RESPONSE');
+     const proof=await verifyService(r.access_token);cached={token:r.access_token,validUntil:Date.parse(proof.valid_until),issuedAt:clock()};
+    }
+    return cached.token;
+   }catch{cached=null;return null;}
+  },
+  close(){closed=true;cached=null;}
+ });
 }

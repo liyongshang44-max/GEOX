@@ -26,6 +26,8 @@ import {registerAoActV1PrimaryRoutes} from '../src/routes/v1/ao_act.js';
 import {registerOperatorDispatchActionRoutes} from '../src/routes/v1/operator_dispatch_actions.js';
 import {prepareIrrigationExecutionTestOnlyV1,type IrrigationExecutionPreparationV1} from '../src/domain/controlplane/irrigation_action_mapping_v1.js';
 import type {GeoxLandGrantV1} from '../src/auth/manager_authority_v1.js';
+import {createIsolatedAutonomousKeycloakServiceIdentityV1} from '../../../scripts/product/e2e01/adr-formal-credential.mjs';
+import {createManagerAutonomousServiceAuthorityV1,type AutonomousNativeDelegationV1} from '../src/auth/manager_autonomous_service_authority_v1.js';
 import {createManagerProgramV1} from '../src/domain/program/manager_field_program_v1.js';
 import {bindNativeSimulatedOperatingProgramV1,recordNativeSimulatedOperatingV1,type NativeSimulatedOperatingPermitV1} from '../src/domain/program/manager_native_simulated_operating_v1.js';
 assert.equal(process.env.P6_TEST_ONLY,'1');assert.equal(process.env.FOP_B1_NATIVE_TEST_ONLY,'1');
@@ -41,6 +43,8 @@ const real=await prepareRealManagerIdentity(cfg);
 const field=real.field,scope={tenant_id:'p6_native_t',project_id:'p6_native_p',group_id:'p6_native_g',field_id:field};
 const actor='fdw_'+real.subject,mapping='fdw-local-mapping-v1';
 const b6=process.env.FOP_B6_SIMULATED_OPERATING_TEST_ONLY==='1';
+const b7=process.env.FOP_B7_NATIVE_AUTONOMOUS_TEST_ONLY==='1';
+if(b7){assert.equal(b6,true);assert.ok(process.env.FOP_B7_RECEIPT);assert.ok(process.env.FDW_SERVICE_SOURCE);}
 let allowCreate=false,readAllowed=true,businessActive=true,businessExpiry=Date.now()+600000,programWriteAllowed=b6;
 const config:ManagerPilotCompositionV1={identity:real.identity,issuer:real.issuer,canonicalTenantRef:real.tenant,async resolveLandGrant({assertion,field_id,action}){
  if(assertion.subject!==real.subject||assertion.mapping_version!==mapping)return null;
@@ -48,7 +52,7 @@ const config:ManagerPilotCompositionV1={identity:real.identity,issuer:real.issue
  const now=Date.now();return {status:'ACTIVE',issuer:real.issuer,subject:real.subject,canonical_tenant_ref:real.tenant,membership_ref:real.membership,mapping_version:mapping,source_ref:{...real.tenant,id:'private-b1-current-land-grant'},actor_id:actor,tenant_id:scope.tenant_id,project_id:scope.project_id,group_id:scope.group_id,field_id,action,checked_at:new Date(now).toISOString(),valid_until:new Date(now+30000).toISOString()} as GeoxLandGrantV1;
 }};
 const authority=registerManagerPilotModuleV1(app,runtime,config);
-const imp=(p:string)=>import(pathToFileURL(resolve(process.env.FDW_B1_SOURCE!,p)).href);
+const imp=(p:string)=>import(pathToFileURL(resolve(b7?process.env.FDW_SERVICE_SOURCE!:process.env.FDW_B1_SOURCE!,p)).href);
 const {createManagerBusinessTestOnly}=await imp('src/manager-business-test-only.mjs');
 const {registerManagerBusinessHttpTestOnly}=await imp('src/manager-business-http-test-only.mjs');
 const bs={...scope,crop_cycle_id:'research-2027',canonical_tenant_ref:real.tenant};
@@ -661,6 +665,41 @@ try{
          assert.equal(await actualCount(),actualBefore);assert.deepEqual(await readIndex(),indexBefore);
          const result={status:'PASS_FOP_B6_NATIVE_SIMULATED_OPERATING_SAME_PROGRAM_TEST_ONLY',binding_fact_id:b6Binding,operating_fact_id:op.fact_id,program_fact_id:b6Program.fact_id,season_id:bs.crop_cycle_id,receipt_fact_id:nr.fact_id,simulated_cost_minor:24,simulated_water_m3:0.12,actual_cost:null,actual_operating_fact_written:false,physical_execution:false,production:false,idempotent:true};
          console.log(JSON.stringify(result));await writeFile(process.env.FOP_B6_RECEIPT!,JSON.stringify(result,null,2)+'\n');
+         if(b7){
+          // The original manager session is explicitly ended. A separate real
+          // isolated Keycloak service account may only read the same bound case.
+          const membershipRef={issuer:real.issuer,id:'TEST_ONLY-autonomous-service-membership',version:'1'};
+          const validUntil=Math.min(b6Permit.valid_until_ms,Date.now()+180000);
+          const serviceDelegation:AutonomousNativeDelegationV1={purpose:'AUTONOMOUS_REFERENCE_READ_TEST_ONLY',status:'ACTIVE',test_only:true,production_hold:true,scope:{...b6Permit.scope},owner_actor_id:actor,service_subject:cfg.autonomous.subject,service_issuer:real.issuer,principal_kind:'SERVICE_ACCOUNT',canonical_tenant_ref:real.tenant,membership_ref:membershipRef,mapping_version:mapping,approval_ref:'TEST_ONLY-b7-service-case-read',grant_source_ref:{issuer:'urn:geox:private-test-owner',id:'b7-exact-case-read',version:'1'},valid_until_ms:validUntil,actions:['READ_FIELD_PROGRAM','READ_DECISION_BASIS','READ_PRODUCTION_INPUTS','READ_FIELD_GEOMETRY']};
+          let serviceActive=true;
+          const directory={status:'ACTIVE',issuer:real.issuer,subject:cfg.autonomous.subject,principal_kind:'SERVICE_ACCOUNT',canonical_tenant_ref:real.tenant,membership_ref:membershipRef,mapping_version:mapping,valid_until:new Date(validUntil).toISOString()};
+          assert.notEqual(cfg.autonomous.subject,real.subject);
+          const serviceIdentity=createIsolatedAutonomousKeycloakServiceIdentityV1({client:cfg.autonomous,ca:await readFile(cfg.ca),canonicalTenantRef:real.tenant,membershipRef,mappingVersion:mapping,readDirectory:()=>serviceActive?directory:null});
+          try{
+           const serviceAuthority=createManagerAutonomousServiceAuthorityV1({delegation:serviceDelegation,identity:serviceIdentity.identity as any,readCurrentDelegation:()=>serviceActive?structuredClone(serviceDelegation):null});
+           const serviceOptions={...options,serviceRead:{identity:serviceIdentity.identity,authority:serviceAuthority,resolveBusinessGrant:({assertion,land,caseId}:any)=>serviceActive&&caseId===stored.exact_ref.id?{...bs,status:'ACTIVE',test_only:true,production_hold:true,principal_kind:'SERVICE_ACCOUNT',issuer:assertion.issuer,subject:assertion.subject,actor_id:land.actor_id,mapping_version:assertion.mapping_version,operations:['READ'],case_ref:stored.exact_ref,valid_from:new Date(validUntil-180000).toISOString(),valid_until:new Date(validUntil).toISOString()}:null}};
+           business.close();business=createManagerBusinessTestOnly(serviceOptions);
+           const oldManager=managerCredential;await real.logoutForAutonomousTest();managerCredential=null;
+           const token=await serviceIdentity.getCredential();assert.ok(token,'ACTUAL_KEYCLOAK_SERVICE_CREDENTIAL_REQUIRED');
+           const caseRead=await business.invokeServiceRead({credential:token,field_id:field,case_id:stored.exact_ref.id});
+           assert.deepEqual(caseRead.exact_ref,stored.exact_ref);
+           await assert.rejects(business.invokeServiceRead({credential:oldManager,field_id:field,case_id:stored.exact_ref.id}));
+           await assert.rejects(business.invokeServiceRead({credential:token,field_id:'wrong-field',case_id:stored.exact_ref.id}));
+           await assert.rejects(business.invokeServiceRead({credential:token,field_id:field,case_id:'wrong-case'}));
+           await assert.rejects(serviceAuthority.authorize(token,field,'WRITE_FIELD_PROGRAM'));
+           const grant=await serviceAuthority.authorize(token,field,'READ_FIELD_PROGRAM');
+           const servicePorts={readCurrentPermit:()=>serviceActive?structuredClone(b6Permit):null,assertCurrentAuthority:()=>serviceAuthority.assertCurrent(grant,field,'READ_FIELD_PROGRAM'),readAuthorizedCase:async({scope:s,caseId:id}:any)=>({source:'fdw.p16.actual-service-read.test-only.v1',source_method:'FDW_P16_SERVICE_GET',scope:s,service_identity:{principal_kind:'SERVICE_ACCOUNT',subject:serviceDelegation.service_subject,delegation_ref:serviceDelegation.approval_ref,credential_ref:grant.credential_ref},case:await business.invokeServiceRead({credential:token,field_id:field,case_id:id})})};
+           const serviceReplay=await recordNativeSimulatedOperatingV1(runtime,grant,b6Permit,servicePorts);
+           assert.equal(serviceReplay.idempotent_replay,true);assert.equal(serviceReplay.fact_id,op.fact_id);assert.deepEqual(serviceReplay.item,op.item);
+           serviceActive=false;assert.equal(await serviceIdentity.getCredential(),null);
+           await assert.rejects(business.invokeServiceRead({credential:token,field_id:field,case_id:stored.exact_ref.id}));
+           await assert.rejects(recordNativeSimulatedOperatingV1(runtime,grant,b6Permit,servicePorts),/PERMIT_DENIED/);
+           assert.equal(await actualCount(),actualBefore);assert.deepEqual(await readIndex(),indexBefore);
+           const b7Receipt={status:'PASS_FOP_B7_ACTUAL_SERVICE_ACCOUNT_CASE_AND_OPERATING_READ_TEST_ONLY',case_ref:stored.exact_ref,program_fact_id:b6Program.fact_id,operating_fact_id:op.fact_id,receipt_fact_id:nr.fact_id,real_keycloak_client_credentials:true,human_session_logged_out:true,owner_delegation_revoked_denied:true,old_manager_credential_denied:true,wrong_field_and_case_denied:true,new_operating_fact_written:false,actual_cost:null,physical_execution:false,production:false};
+           console.log(JSON.stringify(b7Receipt));await writeFile(process.env.FOP_B7_RECEIPT!,JSON.stringify(b7Receipt,null,2)+'\n');
+          }finally{serviceIdentity.close();}
+         }
+
         }
        }
       }
