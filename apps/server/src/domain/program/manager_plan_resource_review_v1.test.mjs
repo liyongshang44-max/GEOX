@@ -67,3 +67,47 @@ test('irrigation threshold below is a recheck; resource conflict is independentl
  assert.deepEqual(affected('p1',[{...ir,source_binding:null,resource_comparison:resource}],null)[0].reasons,['RESOURCE_WINDOW_REVIEW']);
  assert.deepEqual(affected('p1',[{...ir,source_binding:null,resource_comparison:null,resource_review:{status:'NOT_AUTHORIZED'}}],null)[0].reasons,['RESOURCE_RECHECK_REQUIRED']);
 });
+
+import {overlapsSowingWorkDateV1 as overlaps} from './manager_plan_resource_review_v1.ts';
+test('lost original condition-window support targets only the relevant saved sowing work',()=>{
+ const sow={...bound,fact_id:'work-sow',measure:{kind:'SOWING',area_ha:20,seed_rate_seeds_per_ha:85000,depth_cm:4},window:{start_date:'2027-04-06',end_date:'2027-04-06'},source_binding:{...bound.source_binding,science_candidate_id:'SOWING_REFERENCE'}};
+ const sc=preview([{candidate_id:'SOWING_REFERENCE',measure:sow.measure,action_authority:false}]);
+ const april6={start:'2027-04-06T08:00:00.000Z',end:'2027-04-06T09:00:00.000Z'};
+ const april7={start:'2027-04-07T08:00:00.000Z',end:'2027-04-07T09:00:00.000Z'};
+ const timing=current_windows=>({original_support_by_work:new Map([['work-sow',true]]),current_windows});
+ assert.deepEqual(affected('p1',[sow],sc,timing([april6])),[]);
+ for(const windows of [[],[april7]]){
+  const rows=affected('p1',[sow,{...sow,fact_id:'other-work'},{...sow,fact_id:'old',program_fact_id:'p0'},{...sow,fact_id:'done',feedback:{done:true}}],sc,timing(windows));
+  assert.deepEqual(rows,[{work_fact_id:'work-sow',program_fact_id:'p1',basis_fact_id:'b1',kind:'SOWING',window:sow.window,reasons:['SOWING_WINDOW_RECHECK'],action_authority:false}]);
+ }
+ assert.deepEqual(affected('p1',[sow],sc,timing([april6])),[]);
+ assert.deepEqual(affected('p1',[sow],sc,{original_support_by_work:new Map([['work-sow',false]]),current_windows:[]}),[]);
+ assert.deepEqual(affected('p1',[sow],sc,{original_support_by_work:new Map(),current_windows:[]}),[]);
+ assert.equal(overlaps(sow.window,[{start:'2027-04-05T23:00:00.000Z',end:'2027-04-06T00:00:00.000Z'}]),false);
+ assert.equal(overlaps(sow.window,[{start:'2027-04-06T23:00:00.000Z',end:'2027-04-07T00:00:00.000Z'}]),true);
+ assert.equal(overlaps({start_date:'2027-02-30',end_date:'2027-03-02'},[april6]),false);
+ assert.equal(overlaps({start_date:'2027-04-06',end_date:'2027-04-05'},[april6]),false);
+});
+
+import {evaluateNlGrainMaizeSowingV1} from '../agronomy/nl-grain-maize-sowing-v1.mjs';
+import {currentSowingWindows} from '../../routes/manager_decision_workbench_v1.ts';
+import {digest} from '../field/soil_csv_p2_v1.ts';
+test('real isolated ADR sowing result loses date support when rain access changes or window moves',()=>{
+ const scope={tenant_id:'t',project_id:'p',group_id:'g',field_id:'f',season_id:'s'},cutoff='2027-04-05T00:00:00.000Z';
+ const program={fact_id:'p1',source:'manager/field-program/v1',occurred_at:cutoff,payload:{...scope,program_id:'program1',status:'DRAFT',crop_code:'CORN',targets:{planned_area_ha:20,yield_target_basis:{product_type:'GRAIN_MAIZE'}}}};
+ const a='a'.repeat(64),e={scope,program_fact_id:'p1',program_id:'program1',season_id:'s',decision_cutoff:cutoff,semantics:'MANAGER_DECLARED_INPUT_TRACE_ONLY',test_only:true,action_authority:false,crop_code:'CORN',product_type:'GRAIN_MAIZE',seasonal_ref:{fact_id:'seed1',original_sha256:a},seed:{crop_code:'CORN',variety_name:'synthetic',lot_code:'lot1',supplier:'fixture',source_kind:'RETAINED_ORIGINAL',original_sha256:a,maturity_system:'FAO',maturity_value:'220'}};
+ const evidence={...e,input_sha256:digest(e)},ref={scope,season_id:'s',fact_id:'source1',content_sha256:a,issued_at:cutoff};
+ const site={...ref,region:'NL',reference_applicability:'REFERENCE_DOMAIN_MATCHED',season_start_date:'2027-04-01',season_end_date:'2027-10-01',texture:'HEAVY_CLAY_LOAM'};
+ const condition={...ref,evidence_kind:'FIELD_FORECAST',start:'2027-04-06T08:00:00.000Z',end:'2027-04-06T09:00:00.000Z',valid_until:'2027-04-07T12:00:00.000Z',depth_cm:3.5,soil_temperature_c:13,previous_soil_temperature_c:12,seedbed_fine:true,trafficable:true,moist_seed_zone:true,no_frost_risk:true,no_rain_access_risk:true};
+ const evaluate=c=>evaluateNlGrainMaizeSowingV1({test_only:true,program,evidence,site,conditions:[c]});
+ const original=evaluate(condition);assert.equal(original.status,'REFERENCE_CANDIDATE');assert.equal(original.candidate_windows.length,1);
+ const w={...bound,fact_id:'sow',measure:original.measure,window:{start_date:'2027-04-06',end_date:'2027-04-06'},source_binding:{...bound.source_binding,science_candidate_id:'SOWING_REFERENCE'}};
+ const validWindows=r=>currentSowingWindows(r,scope,'p1',site.season_start_date,site.season_end_date,Date.parse(cutoff));
+ const supports=overlaps(w.window,validWindows(original));assert.equal(supports,true);
+ const rows=r=>affected('p1',[w],preview([{candidate_id:'SOWING_REFERENCE',measure:r.measure,action_authority:false}]),{original_support_by_work:new Map([['sow',supports]]),current_windows:validWindows(r)});
+ assert.deepEqual(rows(original),[]);
+ const rainy=evaluate({...condition,no_rain_access_risk:false});assert.deepEqual(rainy.measure,original.measure);assert.ok(rainy.reasons.includes('NO_SUPPORTED_SOWING_WINDOW'));assert.deepEqual(rows(rainy)[0].reasons,['SOWING_WINDOW_RECHECK']);
+ const moved=evaluate({...condition,start:'2027-04-07T08:00:00.000Z',end:'2027-04-07T09:00:00.000Z'});assert.equal(moved.candidate_windows.length,1);assert.deepEqual(rows(moved)[0].reasons,['SOWING_WINDOW_RECHECK']);
+ assert.deepEqual(rows(original),[]);
+ assert.deepEqual(validWindows({...original,scope:{...scope,field_id:'foreign'}}),[]);
+});

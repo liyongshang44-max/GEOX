@@ -2097,7 +2097,8 @@ const affectedWorkReasonLabels:Record<string,string>={
  SCIENCE_SUPPORT_RECHECK:"原科学依据当前不可完整核对",
  IRRIGATION_THRESHOLD_RECHECK:"当前水分参考低于阈值；不等于无需灌溉",
  FERTILIZER_REFERENCE_CHANGED:"当前肥料参考与原安排不同",
- SOWING_REFERENCE_CHANGED:"当前播种参考与原安排不同"
+ SOWING_REFERENCE_CHANGED:"当前播种参考与原安排不同",
+ SOWING_WINDOW_RECHECK:"原安排日期已无当前可核对的条件播种时段，请复核时间与田间条件；原安排未自动修改"
 };
 // Only read the existing authorized, exact-plan projection. The service
 // determines whether an arrangement needs review; the UI does not infer it

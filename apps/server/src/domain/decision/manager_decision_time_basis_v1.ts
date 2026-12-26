@@ -280,8 +280,17 @@ export async function previewManagerProductionScienceV1(c:PoolClient,a:ManagerAu
   const completedClock=await c.query("SELECT clock_timestamp() AS now");
   decisionTime=new Date(completedClock.rows[0].now).toISOString();
   assertRegionalSoilContextTime(result.regional_soil_context,decisionTime);
+  // Preserve the current bounded time-reference projection for FOP review.
+  // The route independently checks exact scope, season, cutoff and intervals.
+  const sowing=result.result.results.sowing;
+  const sowing_window_reference=sowing&&typeof sowing==="object"?{
+    status:sowing.status,sowing_readiness:sowing.sowing_readiness,test_only:sowing.test_only,
+    action_authority:sowing.action_authority,production_eligible:sowing.production_eligible,
+    program_fact_id:sowing.program_fact_id,season_id:sowing.season_id,scope:sowing.scope,
+    decision_cutoff:sowing.decision_cutoff,candidate_windows:sowing.candidate_windows
+  }:null;
   // Preview cannot authorize work; capture independently reads current inputs.
-  return {decision_time:decisionTime,selection,input_sha256:result.input_sha256,science_selection:result.selection,source_selection_identity:trace?.selection_identity??null,
+  return {sowing_window_reference,decision_time:decisionTime,selection,input_sha256:result.input_sha256,science_selection:result.selection,source_selection_identity:trace?.selection_identity??null,
     soil_report:soil?.selection??null,source_catalog_version:result.result.source_catalog_version??null,source_catalog_sha256:result.result.source_catalog_sha256??null,source_artifact_status:result.result.source_artifact_status??null,source_routes:result.result.source_routes??null,candidates:result.result.candidates.map((x:any)=>{
       const seeds=reviewedSowingSeedDemandV1(x.measure,x.details,(result.result.results as Record<string,unknown>)[String(x.source)]);
       return {candidate_id:x.candidate_id,measure:x.measure,...(seeds!==undefined?{seed_requirement_seeds:seeds}:{}),action_authority:false as const};

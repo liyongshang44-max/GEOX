@@ -21,6 +21,8 @@ import {reviewedSowingFarmSourcesFixture} from './reviewed_sowing_farm_sources_f
 const pg=process.env.GEOX_TEST_SOWING_PGLITE_MODULE;
 const dynamicRecovery=process.env.GEOX_TEST_DYNAMIC_CROP_RECOVERY==='1',economicsReference=process.env.GEOX_TEST_EXPLICIT_ECONOMICS_REFERENCE==='1';
 const continuous=process.env.GEOX_TEST_SCIENCE_TO_ANNUAL==='1',qualifiedPdfPath=process.env.GEOX_TEST_ADR_QUALIFIED_PDF_SOURCE,qualifiedNativeMode=process.env.GEOX_TEST_ADR_QUALIFIED_PDF_NATIVE_RUNTIME==='1';
+const sowingWindowChange=process.env.GEOX_TEST_SOWING_WINDOW_CHANGE==='1';
+if(sowingWindowChange&&!continuous)throw Error('Requires isolated continuous plan fixture');
 const dist=resolve('apps/web/.local-manager-r2-decide/dist');
 const output=resolve(process.env.GEOX_TEST_FARM_OUTPUT??'/tmp/geox-nutrient-native-browser');
 // Original fixture authored for the test; no third-party PDF is checked into source.
@@ -128,7 +130,23 @@ test(economicsReference?'R2 explicit historical comparison source and declared e
  app.get('/manager-assets/assets/:name',async(req,r)=>{const f=req.params.name;if(!/^[a-zA-Z0-9_.-]+$/.test(f))return r.code(404).send();return r.type(f.endsWith('.js')?'application/javascript':'text/css').send(await readFile(join(dist,'assets',f)));});
  const dateAt=offset=>new Date(Date.now()+offset*86400000).toISOString().slice(0,10);
  let generation=0;
- const sowing=continuous?reviewedSowingFarmSourcesFixture({fields:[A],fieldScope:profile.scope,generation:()=>generation||1,
+ const timingSnapshots=new Map();
+ // Scoped synthetic provider records, never provider IO. CAPTURE retains exact
+ // inputs; subsequent CURRENT reads change only the condition, not density/depth.
+ const timingReader=async(a,program,_evidence,_trace,mode,selected)=>{
+  const key=rows=>JSON.stringify(rows.map(x=>[x.role,x.ref,x.sha256]));
+  if(a.field_id!==A||program.payload.field_id!==A)return null;
+  if(mode==='REPLAY')return selected?timingSnapshots.get(key(selected))??null:null;
+  const n=generation||1,scope={...profile.scope,field_id:A},season_id=program.payload.season_id;
+  const item=(fact_id,more)=>{const v={scope,season_id,fact_id,issued_at:program.occurred_at,...more};return {...v,content_sha256:digest(v)};};
+  const site=item('time-site-'+season_id,{region:'NL',reference_applicability:'REFERENCE_DOMAIN_MATCHED',season_start_date:dateAt(-1),season_end_date:dateAt(12),texture:'HEAVY_CLAY_LOAM'});
+  const when=dateAt(n===3?2:1),condition=item('time-forecast-'+season_id+'-'+n,{evidence_kind:'FIELD_FORECAST',start:when+'T08:00:00.000Z',end:when+'T09:00:00.000Z',valid_until:when+'T12:00:00.000Z',depth_cm:3.5,soil_temperature_c:13,previous_soil_temperature_c:12,seedbed_fine:true,trafficable:true,moist_seed_zone:true,no_frost_risk:true,no_rain_access_risk:n!==2});
+  const selection=[{role:'sowing.site',ref:site.fact_id,sha256:site.content_sha256},{role:'sowing.conditions.0',ref:condition.fact_id,sha256:condition.content_sha256}];
+  const resolved={inputs:{sowing:{site,conditions:[condition]}},selection,assertCurrent(){}};
+  if(mode==='CAPTURE')timingSnapshots.set(key(selection),resolved);
+  return resolved;
+ };
+ const sowing=sowingWindowChange?timingReader:continuous?reviewedSowingFarmSourcesFixture({fields:[A],fieldScope:profile.scope,generation:()=>generation||1,
   seasonPeriod:()=>({start:dateAt(-1),end:dateAt(12)})}).readProductionScienceInputs:undefined;
  const native=nativeScienceJourneyFixture({A,profile,subject,expires,query,sowing,includePK:true});
  const {day}=native;
@@ -182,6 +200,7 @@ test(economicsReference?'R2 explicit historical comparison source and declared e
    await form.getByLabel('供应商').fill('TEST_ONLY seed supplier');
    await form.getByLabel('种子批次').fill('GEOX-TEST-SEEDS');
    await form.getByLabel('标签版本').fill('1');
+   if(sowingWindowChange){await form.getByLabel('熟期体系').fill('FAO');await form.getByLabel('熟期值').fill('220');}
    await form.getByLabel('资料来源或凭证名称').fill('test-pack-label');
    await form.getByLabel('资料日期').fill(new Date().toISOString().slice(0,10));
    await form.locator('input[type=file]').setInputFiles({name:'test-label.txt',mimeType:'text/plain',buffer:Buffer.from('TEST_ONLY retained supplier label')});
@@ -269,6 +288,32 @@ test(economicsReference?'R2 explicit historical comparison source and declared e
  await page.getByLabel('每日灌溉上限 mm',{exact:true}).fill('85');
  const pa=apiResponse('POST','/'+A+'/programs');
  await action('保存种植方案').click();const p=(await (await pa).json()).item;
+
+ if(sowingWindowChange){
+  generation=1;const original=await captureReviewedBasis(A,p,true);
+  const sr=original.basis.manager_production_science.result.results.sowing;
+  assert.equal(sr.status,'REFERENCE_CANDIDATE');assert.equal(sr.candidate_windows.length,1);
+  const stage=rect('耕种前准备计划'),card=stage.locator('article').filter({has:page.getByText('播种方案 · 科学参考',{exact:true})});
+  await card.getByRole('button',{name:'确认候选工作草案',exact:true}).click();
+  const form=card.getByRole('region',{name:'经理工作安排'}),workDay=day(1);
+  await form.getByLabel('经理安排开始日期').fill(workDay);await form.getByLabel('经理安排结束日期').fill(workDay);
+  const ack=apiResponse('POST','/production-measures');await form.getByRole('button',{name:'保存候选工作草案',exact:true}).click();const work=(await(await ack).json()).item;
+  const before=(await query('SELECT count(*)::int AS n FROM public.facts')).rows[0].n;
+  const getPlan=async()=>page.evaluate(async ({field,program,fact})=>{const r=await fetch('/api/v1/manager/fields/'+field+'/programs/'+program+'?view=production-plan&fact_id='+fact);const x=await r.json();return {status:r.status,data:x.item?.production_plan};},{field:A,program:p.payload.program_id,fact:p.fact_id});
+  const inspect=async(n,flag)=>{generation=n;const x=await getPlan();assert.equal(x.status,200);const rows=x.data.affected_work_review.filter(r=>r.work_fact_id===work.fact_id);assert.equal(rows.some(r=>r.reasons.includes('SOWING_WINDOW_RECHECK')),flag);const m=x.data.sources.current_science_preview.candidates.find(c=>c.candidate_id==='SOWING_REFERENCE').measure;for(const k of ['kind','area_ha','seed_rate_seeds_per_ha','depth_cm'])assert.equal(m[k],sr.measure[k]);return x;};
+  await inspect(1,false);await inspect(2,true);
+  await tab('工作安排');const affected=rect('需要核对的原工作'),label='原安排日期已无当前可核对的条件播种时段，请复核时间与田间条件；原安排未自动修改';
+  await expect(affected.getByText(label,{exact:true})).toBeVisible();
+  await affected.locator('article').filter({hasText:label}).getByRole('button',{name:'查看并核对原安排'}).click();
+  await expect(rect('已保存生产措施与反馈')).toBeVisible();
+  await inspect(3,true);await inspect(4,false);
+  await tab('工作安排');await expect(affected.getByText(label,{exact:true})).toHaveCount(0);
+  const read=await page.evaluate(async({field,basis})=>{const r=await fetch('/api/v1/manager/fields/'+field+'/decision-bases/'+basis);return {status:r.status,item:(await r.json()).item};},{field:A,basis:original.fact_id});
+  assert.equal(read.status,200);assert.deepEqual(read.item,original);
+  assert.equal((await query('SELECT count(*)::int AS n FROM public.facts')).rows[0].n,before);
+  assert.deepEqual((await query("SELECT record_json#>>'{payload,work_draft,declared_work_window,start_date}' AS old_date FROM public.facts WHERE fact_id=$1",[work.fact_id])).rows,[{old_date:workDay}]);
+  console.log('PASS_SAME_PLAN_SOWING_WINDOW_RAIN_MOVED_RESTORED_ORIGINAL_WORK_NO_WRITE_TEST_ONLY');return;
+ }
 
  if(qualifiedPdfPath){
   let priorBasisId=null;
