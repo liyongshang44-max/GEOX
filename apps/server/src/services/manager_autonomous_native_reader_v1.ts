@@ -11,6 +11,7 @@ import {readHistoricalProductionV1} from '../domain/program/manager_historical_p
 import {findCurrentManagerSoilReportSelectionsV1,loadManagerConfirmedSoilReportV1,managerSoilReportReaderV1} from '../domain/field/manager_confirmed_soil_report_v1.js';
 import {readLatestManagerProgramBasisV1,previewManagerProductionScienceV1,type ManagerBasisSourcesV1} from '../domain/decision/manager_decision_time_basis_v1.js';
 import {projectGeoxProductionEvidenceV1} from '../domain/agronomy/production-evidence-v1.mjs';
+import {projectManagerAutonomousSeasonPlanV1,type AutonomousSeasonPlanReviewV1,type AutonomousSimulatedResourceSnapshotV1} from '../domain/program/manager_autonomous_season_plan_v1.js';
 import {readManagerSeasonProductionInputsV1} from '../routes/manager_production_inputs_v1.js';
 type Authority=ReturnType<typeof createManagerAutonomousServiceAuthorityV1>;
 type ReadPorts={
@@ -21,12 +22,14 @@ type ReadPorts={
  assertCurrent:()=>true;
 };
 const deny=()=>new ManagerAuthorityErrorV1(403,'AUTONOMOUS_NATIVE_READ_DENIED');
-export function createManagerAutonomousNativeReaderV1({pool,authority,getCredential,sources}:{
- pool:Pool;authority:Authority;getCredential:()=>Promise<string|null>;sources:ReadPorts;
+type PlanningPort={mode:'TEST_ONLY';readSimulatedResources:(request:{scope:Omit<Authority['scope'],'program_fact_id'>;program_fact_id:string;candidate_ids:string[]})=>Promise<AutonomousSimulatedResourceSnapshotV1|null>};
+export function createManagerAutonomousNativeReaderV1({pool,authority,getCredential,sources,planning}:{
+ pool:Pool;authority:Authority;getCredential:()=>Promise<string|null>;sources:ReadPorts;planning?:PlanningPort;
 }){
  if(sources.mode!=='TEST_ONLY'||sources.retained_only!==true||typeof sources.basis?.select!=='function'||
     typeof sources.assertCurrent!=='function'||typeof getCredential!=='function')throw deny();
- const scope=authority.scope;
+ if(planning&&(planning.mode!=='TEST_ONLY'||typeof planning.readSimulatedResources!=='function'))throw deny();
+ const scope=authority.scope;const issuedSnapshots=new WeakSet<object>();
  // Only these trusted retained-source contracts are forwarded. No source
  // reader can be provided in a request, no optional public service fallback.
  const assertSources=()=>{if(sources.assertCurrent()!==true)throw deny();};
@@ -60,7 +63,8 @@ export function createManagerAutonomousNativeReaderV1({pool,authority,getCredent
    const finish=async(preview:Record<string,unknown>)=>{
     check();await tx.query('COMMIT');check();
     if(!await authority.grantCurrent(token))throw deny();assertSources();check();
-    return {...snapshotBase,program_status,production_plan:{program_fact_id:p.fact_id,season_id:scope.season_id,sources:{current_science_preview:preview}}};
+    const result={...snapshotBase,program_status,production_plan:{program_fact_id:p.fact_id,season_id:scope.season_id,context:{crop_code:p.payload.crop_code,planned_area_ha:p.payload.targets?.planned_area_ha??null,season_start:season.start_date??null,season_end:season.end_date??null},sources:{current_science_preview:preview}}};
+    issuedSnapshots.add(result);return result;
    };
    const unavailable=(status:string)=>({status,persisted:false,action_authority:false});
    if(!['DRAFT','ACTIVE'].includes(program_status)||!season.start_date||!season.end_date)return await finish(unavailable('SOURCE_UNAVAILABLE'));
@@ -123,5 +127,15 @@ export function createManagerAutonomousNativeReaderV1({pool,authority,getCredent
    return await finish({...preview,status:'CURRENT_REFERENCE_PREVIEW',irrigation_method_comparison:options?{...options,plan_daily_limit_mm:p.payload.constraints?.max_irrigation_mm_per_day??null}:null});
   }catch(e){if(c)await c.query('ROLLBACK').catch(()=>{});throw e;}finally{c?.release();}
  }
- return Object.freeze({scope,grantCurrent,readSnapshot});
+ async function projectSeasonPlan(snapshot:Awaited<ReturnType<typeof readSnapshot>>,previous:AutonomousSeasonPlanReviewV1|null){
+  if(!planning)return null;
+  if(!issuedSnapshots.has(snapshot)||snapshot.program_fact_id!==scope.program_fact_id||!await grantCurrent())throw deny();
+  const plan=snapshot.production_plan,preview=plan.sources.current_science_preview;
+  const candidate_ids=Array.isArray(preview.candidates)?preview.candidates.flatMap((c:any)=>typeof c?.candidate_id==='string'?[c.candidate_id]:[]):[];
+  let resources:AutonomousSimulatedResourceSnapshotV1|null=null;
+  try{resources=await planning.readSimulatedResources({scope:snapshot.scope,program_fact_id:snapshot.program_fact_id,candidate_ids});}catch{/* resource failure is UNKNOWN, not zero or a science blockage */}
+  if(!await grantCurrent())throw deny();
+  return projectManagerAutonomousSeasonPlanV1({scope:snapshot.scope,program_fact_id:snapshot.program_fact_id,...plan.context,preview,resources,now_ms:Date.now()},previous);
+ }
+ return Object.freeze({scope,grantCurrent,readSnapshot,...(planning?{projectSeasonPlan}: {})});
 }

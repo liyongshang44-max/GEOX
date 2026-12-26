@@ -41,7 +41,17 @@ export async function runFopNativeAutonomousDispatchFixtureV1(x){
  await admin.query('INSERT INTO public.device_binding_index_v1(tenant_id,device_id,field_id,bound_ts_ms) VALUES($1,$2,$3,$4)',[scope.tenant_id,device,field,boundTs]);
  const native=nativeScienceJourneyFixture({A:field,profile:{scope},subject:real.subject,expires:new Date(validUntil).toISOString(),query:(sql,vars)=>runtime.query(sql,vars),nativeVisibility:true});
  const sources={...native.sources,async select(...args){if(unavailable)throw Error('TEST_ONLY-simulated-source-disconnected');return native.sources.select(...args);}};
- const readerConfig={pool:runtime,authority:auth,getCredential:identity.getCredential,sources:{mode:'TEST_ONLY',retained_only:true,basis:sources,assertCurrent:()=>{if(!active)throw Error('SERVICE_SOURCE_REVOKED');return true;}}};
+ const multiPlan=process.env.FOP_B9_AUTONOMOUS_SEASON_PLAN_TEST_ONLY==='1';
+ const planning=multiPlan?{mode:'TEST_ONLY',async readSimulatedResources({scope:requested,program_fact_id,candidate_ids}){
+  assert.equal(program_fact_id,program.fact_id);assert.equal(requested.field_id,field);assert.equal(requested.season_id,permit.scope.season_id);assert.equal(requested.program_id,permit.scope.program_id);
+  const now=Date.now(),stock={
+   N_BASE_REFERENCE:{resource_ref:'TEST_ONLY-b9-N-stock',available_quantity:available<.12?.01:1,quantity_unit:'KG_PRODUCT'},
+   N_TOP_REFERENCE:{resource_ref:'TEST_ONLY-b9-N-stock',available_quantity:available<.12?.01:1,quantity_unit:'KG_PRODUCT'},
+   P_BASE_REFERENCE:{resource_ref:'TEST_ONLY-b9-P-stock',available_quantity:1,quantity_unit:'KG_PRODUCT'},
+   IRRIGATION_REVIEW:{resource_ref:'TEST_ONLY-b8-virtual-reservoir',available_quantity:available,quantity_unit:'M3_GROSS'}};
+  return {scope:requested,program_fact_id,source_ref:'TEST_ONLY-b9-stock-reading-'+now,observed_at_ms:now,valid_until_ms:now+60000,evidence_class:'TEST_ONLY',source_lane:'SIMULATED_DEV_ONLY',actual_quantity:null,physical_execution:false,action_authority:false,rows:candidate_ids.filter(id=>Object.hasOwn(stock,id)).map(id=>({candidate_id:id,...stock[id],duration_ms:null,windows:[]}))};
+ }}:undefined;
+ const readerConfig={pool:runtime,authority:auth,getCredential:identity.getCredential,sources:{mode:'TEST_ONLY',retained_only:true,basis:sources,assertCurrent:()=>{if(!active)throw Error('SERVICE_SOURCE_REVOKED');return true;}},...(planning?{planning}:{})};
  const reader=createManagerAutonomousNativeReaderV1(readerConfig);
  const serviceGrant=async()=>{const token=await identity.getCredential();assert(token);const grant=await auth.authorize(token,field,'READ_FIELD_PROGRAM');return {grant,ports:{readCurrentPermit:()=>active?structuredClone(permit):null,assertCurrentAuthority:()=>auth.assertCurrent(grant,field,'READ_FIELD_PROGRAM'),readAuthorizedCase:async({scope:s,caseId:id})=>({source:'fdw.p16.actual-service-read.test-only.v1',source_method:'FDW_P16_SERVICE_GET',scope:s,service_identity:{principal_kind:'SERVICE_ACCOUNT',subject:delegation.service_subject,delegation_ref:delegation.approval_ref,credential_ref:grant.credential_ref},case:await business.invokeServiceRead({credential:token,field_id:field,case_id:id})})}};};
  const events=[],history=[],outcomes=[];let checkpoint=null,applied=0,submitCount=0,lastTs=0,feedTimer=null,feedError=null,postPhase=0;
@@ -150,7 +160,19 @@ export async function runFopNativeAutonomousDispatchFixtureV1(x){
   assert.equal(submitCount,1);assert.equal(await taskCount(),1);assert.equal(await receiptCount(),1);assert.equal(applied,1);assert.equal(events.length,4);assert.equal(postPhase,4);assert(history.some(p=>p.reason==='SOURCE_OR_CONNECTION_UNAVAILABLE'));
   assert(outcomes.some(o=>o.reason==='NATIVE_VIRTUAL_WATER_SHORTFALL'));const done=outcomes.find(o=>o.status==='NATIVE_SIMULATED');assert(done);
   assert(history.some(p=>p.source_event_ref===events[2].soil&&p.state==='WAIT'));assert.equal(await actualCount(),startActual);assert.equal(await programCount(),startProgram);
-  const result={status:'PASS_FOP_B8_NATIVE_AUTONOMOUS_EVENT_TO_ORIGINAL_RECEIPT_TEST_ONLY',manager_logged_out:true,interactive_operations_after_setup:0,actual_service_account:true,autonomous_native_submit_count:submitCount,native_task_count:1,native_receipt_count:1,automatic_followup_count:applied,source_disconnect_and_recovery:true,duplicate_event_no_duplicate_receipt:true,owner_revocation_stopped:true,program_fact_id:program.fact_id,case_ref:permit.case_ref,operating_fact_id:done.operating_fact_id,receipt_fact_id:done.receipt_fact_id,simulated_water_m3:done.water_m3,simulated_cost_minor:done.estimated_cost_minor,remaining_virtual_water_m3:available,actual_cost:null,actual_operating_fact_written:false,history,events,outcomes,test_only:true,physical_execution:false,production:false};
+  const planHistory=history.filter(x=>x.plan_review).map(x=>x.plan_review);
+  if(multiPlan){
+   assert(planHistory.some(x=>x.lines.length>=2),'MULTIPLE_NATIVE_SCIENCE_REFERENCE_CANDIDATES_REQUIRED');
+   assert(planHistory.some(x=>x.lines.some(l=>l.candidate_id==='N_BASE_REFERENCE'&&l.status==='HOLD_SHORTFALL')));
+   assert(planHistory.some(x=>x.changes.some(c=>c.candidate_id==='N_BASE_REFERENCE'&&c.kind==='UPDATED')));
+   assert(planHistory.some(x=>x.lines.some(l=>l.candidate_id==='IRRIGATION_REVIEW'&&l.status==='AWAIT_QUANTITY')));
+   assert(planHistory.some(x=>x.changes.some(c=>c.candidate_id==='IRRIGATION_REVIEW'&&c.kind==='REMOVED')));
+   assert(planHistory.every((x,i)=>x.program_fact_id===program.fact_id&&x.action_authority===false&&x.physical_execution===false&&x.test_only===true&&(i===0||x.revision>=planHistory[i-1].revision)));
+   assert(planHistory.some((x,i)=>i>0&&x.revision===planHistory[i-1].revision&&x.changes.length===0));
+   assert.equal(checkpoint.plan_review,null);assert.equal(checkpoint.last_plan_review,null);
+   console.log('PASS_B9_NATIVE_SERVICE_MULTI_MEASURE_REFERENCE_REVISIONS_TEST_ONLY');
+  }
+  const result={status:'PASS_FOP_B8_NATIVE_AUTONOMOUS_EVENT_TO_ORIGINAL_RECEIPT_TEST_ONLY',...(multiPlan?{multi_measure_plan_status:'PASS_B9_NATIVE_SERVICE_MULTI_MEASURE_REFERENCE_REVISIONS_TEST_ONLY',multi_measure_plan_history:planHistory}:{}),manager_logged_out:true,interactive_operations_after_setup:0,actual_service_account:true,autonomous_native_submit_count:submitCount,native_task_count:1,native_receipt_count:1,automatic_followup_count:applied,source_disconnect_and_recovery:true,duplicate_event_no_duplicate_receipt:true,owner_revocation_stopped:true,program_fact_id:program.fact_id,case_ref:permit.case_ref,operating_fact_id:done.operating_fact_id,receipt_fact_id:done.receipt_fact_id,simulated_water_m3:done.water_m3,simulated_cost_minor:done.estimated_cost_minor,remaining_virtual_water_m3:available,actual_cost:null,actual_operating_fact_written:false,history,events,outcomes,test_only:true,physical_execution:false,production:false};
   console.log(JSON.stringify(result));await writeFile(process.env.FOP_B8_RECEIPT,JSON.stringify(result,null,2)+'\n');
  }finally{if(feedTimer)clearTimeout(feedTimer);await host?.stop();identity.close();await telemetry.end();}
 }

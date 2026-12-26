@@ -27,7 +27,7 @@ export async function startManagerAutonomousNativeHostV1(config:{
  let resolveClosed!:(r:{reason:string;test_only:true;physical_execution:false;production_hold:true})=>void;
  const closed=new Promise<{reason:string;test_only:true;physical_execution:false;production_hold:true}>(r=>{resolveClosed=r;});
  const runtime=createManagerAutonomousVirtualRuntimeV1(window,{
-  reference:{clock:config.ports.clock,grantCurrent:reader.grantCurrent,readSnapshot:reader.readSnapshot,...config.ports.checkpoint},
+  reference:{clock:config.ports.clock,grantCurrent:reader.grantCurrent,readSnapshot:reader.readSnapshot,...(reader.projectSeasonPlan?{projectSeasonPlan:reader.projectSeasonPlan}:{}),...config.ports.checkpoint},
   virtual:config.ports.virtual,resolveVirtualInputs:config.ports.resolveVirtualInputs,applyModeledReceipt:config.ports.applyModeledReceipt,
   subscribe:config.ports.subscribe,onOutcome:config.ports.onOutcome,onError:config.ports.onError,
   onStopped(reason){resolveClosed({reason,test_only:true,physical_execution:false,production_hold:true});}
@@ -54,7 +54,7 @@ export async function startManagerAutonomousNativeDispatchHostV1(config:{
  const window={scope:{tenant_id:scope.tenant_id,project_id:scope.project_id,group_id:scope.group_id,field_id:scope.field_id,season_id:scope.season_id,program_id:scope.program_id},approval_ref:config.approval_ref,valid_until_ms:config.valid_until_ms,interval_ms:config.interval_ms,test_only:true as const,production_hold:true as const};
  let resolveClosed!:(r:{reason:string;test_only:true;physical_execution:false;production_hold:true})=>void;
  const closed=new Promise<{reason:string;test_only:true;physical_execution:false;production_hold:true}>(r=>{resolveClosed=r;});
- const driver=createManagerAutonomousNativeRuntimeV1(window,{reference:{clock:config.ports.clock,grantCurrent:reader.grantCurrent,readSnapshot:reader.readSnapshot,...config.ports.checkpoint},
+ const driver=createManagerAutonomousNativeRuntimeV1(window,{reference:{clock:config.ports.clock,grantCurrent:reader.grantCurrent,readSnapshot:reader.readSnapshot,...(reader.projectSeasonPlan?{projectSeasonPlan:reader.projectSeasonPlan}:{}),...config.ports.checkpoint},
   native:config.ports.native,applyNativeReceipt:config.ports.applyNativeReceipt,subscribe:config.ports.subscribe,onOutcome:config.ports.onOutcome,onError:config.ports.onError,
   onStopped(reason){resolveClosed({reason,test_only:true,physical_execution:false,production_hold:true});}});
  try{driver.start();}catch(e){driver.stop();throw e;}

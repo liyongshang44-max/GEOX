@@ -58,6 +58,18 @@ const observation=async(n,soilPct)=>{
 // Virtual projected duration is separately approved synthetic scenario time.
 // The live service delegation still expires within three minutes and guards every read/application.
 assert(Number.isSafeInteger(input.virtualScenarioValidUntil)&&input.virtualScenarioValidUntil>Date.now()&&input.virtualScenarioValidUntil-Date.now()<24*3600000);
+const seasonPlanning=process.env.GEOX_TEST_AUTONOMOUS_SEASON_PLAN==='1';
+const planning=seasonPlanning?{mode:'TEST_ONLY',async readSimulatedResources({scope:requested,program_fact_id,candidate_ids}){
+ assert.deepEqual(requested,scope);assert.equal(program_fact_id,p.fact_id);
+ const now=Date.now(),stocks={
+  N_BASE_REFERENCE:{resource_ref:'TEST_ONLY-virtual-N-stock',available_quantity:available<7000?100:10000,quantity_unit:'KG_PRODUCT'},
+  N_TOP_REFERENCE:{resource_ref:'TEST_ONLY-virtual-N-stock',available_quantity:available<7000?100:10000,quantity_unit:'KG_PRODUCT'},
+  P_BASE_REFERENCE:{resource_ref:'TEST_ONLY-virtual-P-stock',available_quantity:10000,quantity_unit:'KG_PRODUCT'},
+  IRRIGATION_REVIEW:{resource_ref:'TEST_ONLY-virtual-reservoir',available_quantity:available,quantity_unit:'M3_GROSS'}
+ };
+ return {scope:requested,program_fact_id,source_ref:'TEST_ONLY-stock-reading-'+now,observed_at_ms:now,valid_until_ms:now+60000,evidence_class:'TEST_ONLY',source_lane:'SIMULATED_DEV_ONLY',actual_quantity:null,physical_execution:false,action_authority:false,
+  rows:candidate_ids.filter(id=>Object.hasOwn(stocks,id)).map(id=>({candidate_id:id,...stocks[id],duration_ms:null,windows:[]}))};
+}}:undefined;
 const modelGrant={scope,approval_ref:delegation.approval_ref,grant_ref:'TEST_ONLY-virtual-farm-irrigation-policy',valid_until_ms:input.virtualScenarioValidUntil,
  evidence_class:'TEST_ONLY',source_lane:'SIMULATED_DEV_ONLY',physical_execution:false,production_hold:true,allowed_gross_depth_mm:30,area_m2:200000,flow_lpm:12500,efficiency:.8,
  available_water_m3:7000,water_price_currency:'EUR',water_price_per_m3:.23,resource_ref:'TEST_ONLY-reservoir-availability',price_ref:'TEST_ONLY-price-voucher',binding_ref:'virtual-pump-binding',device_id:'virtual-pump',valve_id:'virtual-valve'};
@@ -73,7 +85,7 @@ try{
   assert.equal(from('TEST_ONLY-native-process-effect.json'),null);
   assert.notEqual(from('TEST_ONLY-native-process-first-ready.json').credential_ref,service.credentialRef);
  }
- host=await startManagerAutonomousNativeHostV1({mode:'TEST_ONLY',production_hold:true,reader:service.readerConfig,approval_ref:delegation.approval_ref,valid_until_ms:delegation.valid_until_ms,interval_ms:1000,
+ host=await startManagerAutonomousNativeHostV1({mode:'TEST_ONLY',production_hold:true,reader:{...service.readerConfig,...(planning?{planning}: {})},approval_ref:delegation.approval_ref,valid_until_ms:delegation.valid_until_ms,interval_ms:1000,
   ports:{
    clock:Date.now,
    checkpoint:{
@@ -127,7 +139,21 @@ try{
  owner.autonomous_service_grant.status='REVOKED';owner.revision++;save('TEST_ONLY-native-process-policy.json',owner);
  notify('synthetic-revoked');const terminal=await host.closed;await host.settled();assert.equal(terminal.reason,'AUTHORITY_REVOKED');assert.equal(checkpoints().current.state,'STOPPED');
  const after=await count();assert.equal(after,input.baseFactCount);assert.equal(sourceEvents().length,4);assert.equal(receipts().model_runs,1);assert.equal(appliedCount,1);assert.equal(notify,null);
- save('TEST_ONLY-native-process-final.json',{test_only:true,physical_execution:false,production_hold:true,actual_customer_acceptance:false,manager_browser_closed:true,manager_session_logged_out:true,actual_process_restart:true,first_pid:from('TEST_ONLY-native-process-first-ready.json').pid,resumed_pid:process.pid,service_credential_changed:true,native_internal_read:true,formal_service_identity_fixture:true,
+ const planHistory=checkpoints().history.filter(x=>x.plan_review).map(x=>x.plan_review);
+ if(seasonPlanning){
+  assert(planHistory.some(x=>x.lines.length>=2),'MULTIPLE_REFERENCE_CANDIDATES_REQUIRED');
+  assert(planHistory.some(x=>x.lines.some(l=>l.candidate_id==='N_BASE_REFERENCE'&&l.status==='HOLD_SHORTFALL')));
+  assert(planHistory.some(x=>x.changes.some(c=>c.candidate_id==='N_BASE_REFERENCE'&&c.kind==='UPDATED')));
+  assert(planHistory.some(x=>x.lines.some(l=>l.candidate_id==='IRRIGATION_REVIEW'&&l.status==='AWAIT_QUANTITY')));
+  assert(planHistory.some(x=>x.changes.some(c=>c.candidate_id==='IRRIGATION_REVIEW'&&c.kind==='REMOVED')));
+  assert(planHistory.some((x,i)=>i>0&&x.revision===planHistory[i-1].revision&&x.changes.length===0));
+  assert(planHistory.every(x=>x.program_fact_id===p.fact_id&&x.action_authority===false&&x.physical_execution===false&&x.test_only===true));
+  assert.equal(checkpoints().current.plan_review,null,'REVOKED_PLAN_VIEW_MUST_BE_CLEARED');assert.equal(checkpoints().current.last_plan_review,null,'REVOKED_PRIOR_PLAN_MUST_BE_CLEARED');
+  assert(planHistory.every((x,i)=>i===0||x.revision>=planHistory[i-1].revision),'PLAN_REVISION_RESET_AFTER_SOURCE_OUTAGE');
+  assert.equal(planHistory.at(-1).revision,planHistory.at(-2).revision,'UNCHANGED_RECOVERY_MUST_NOT_REVISE_PLAN');
+  console.log('PASS_AUTONOMOUS_MULTI_MEASURE_REFERENCE_REVISION_WITH_RESOURCE_CHANGE_TEST_ONLY');
+ }
+ save('TEST_ONLY-native-process-final.json',{test_only:true,...(seasonPlanning?{autonomous_season_plan:planHistory}:{}),physical_execution:false,production_hold:true,actual_customer_acceptance:false,manager_browser_closed:true,manager_session_logged_out:true,actual_process_restart:true,first_pid:from('TEST_ONLY-native-process-first-ready.json').pid,resumed_pid:process.pid,service_credential_changed:true,native_internal_read:true,formal_service_identity_fixture:true,
  interactive_operations_after_setup:0,history:checkpoints().history,sourceEvents:sourceEvents(),receipt:receipts().receipt,model_runs:1,modeled_effect_applications:1,effect:from('TEST_ONLY-native-process-effect.json'),baseFactCount:input.baseFactCount,afterFactCount:after,native_BLine_receipt:false,actual_operating_fact_written:false,terminal});
  console.log('PASS_NATIVE_AUTONOMOUS_PROCESS_CRASH_RECOVERY_AND_NEXT_OBSERVATION_TEST_ONLY');
 }finally{await host?.stop();await service.close();await db.close();}
