@@ -122,3 +122,12 @@ test('existing calculators reevaluate native water and nutrition on the original
  const mismatch=structuredClone(native);mismatch.mcft.forecast_record.object_hash=digest('different-forecast');
  await assert.rejects(evaluateProductionScienceV1(authority,plan,e,mismatch,reader),/PRODUCTION_SCIENCE_SOURCE_IDENTITY_INVALID/);
 });
+
+test("unknown specialist production method cannot invoke source reader or borrow another method; historical replay fails closed",async()=>{
+ const p={...plan,payload:{...plan.payload,crop_skill_snapshot:{production_science_adapter:"NOT_INSTALLED_METHOD"}}};
+ let calls=0;const reader:ProductionScienceReaderV1=async()=>{calls++;throw Error("unexpected provider");};
+ const current=await evaluateProductionScienceV1(authority,p,e,native,reader,undefined,"CURRENT");
+ assert.equal(calls,0);assert.equal(current.selection,null);assert.deepEqual(current.result.candidates,[]);
+ await assert.rejects(evaluateProductionScienceV1(authority,p,e,native,reader,{selection:null,input_sha256:current.input_sha256}),/PRODUCTION_SCIENCE_SOURCE_IDENTITY_INVALID/);
+ assert.equal(calls,0);
+});

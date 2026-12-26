@@ -134,3 +134,34 @@ test('reviewed thermal method eligibility is independent of crop descriptors and
  assert.equal(reviewedCropMethodAllowedV1('thermal_method_id',CROP_THERMAL_METHOD_V1,'WHEAT'),false);
  assert.equal(parseRegisteredCropDescriptorV1({crop_code:'WHEAT',label:'Wheat',products:[{product_type:'WHEAT_GRAIN',label:'Wheat grain'}],methods:{thermal_method_id:CROP_THERMAL_METHOD_V1,reviewed_sowing_adapter:null,production_science_adapter:null}},'WHEAT'),null);
 });
+
+import {createManagerSeasonThermalProjectorV1} from "./manager_season_thermal_progress_v1.js";
+import {REVIEWED_CROP_METHODS_V1,type ReviewedCropMethodV1} from "../../../../../packages/crop-skills/src/index.js";
+test("a specialist module can add a new choice without editing generic crop descriptor or projection consumers; fixture only",()=>{
+ const method:ReviewedCropMethodV1={kind:"thermal_method_id",id:"TEST_THERMAL_REFERENCE_V2",crops:["TEST_CROP_EXTENSION"],label:"隔离测试热量参考",unit:"TEST_UNIT"};
+ const catalog=[...REVIEWED_CROP_METHODS_V1,method];
+ const crop="TEST_CROP_EXTENSION",manifest={crop_code:crop,label:"测试作物",products:[{product_type:"TEST_CROP_EXTENSION_GRAIN",label:"测试产物"}],methods:{thermal_method_id:method.id,reviewed_sowing_adapter:null,production_science_adapter:null}};
+ assert.equal(parseRegisteredCropDescriptorV1(manifest,crop),null,"test-only implementation not available in deployed catalog");
+ assert.equal(parseRegisteredCropDescriptorV1(manifest,crop,catalog)?.thermal_method_id,method.id);
+ assert.equal(parseRegisteredCropDescriptorV1(manifest,crop,[...catalog,method]),null,"ambiguous method rejected");
+ assert.equal(parseRegisteredCropDescriptorV1({...manifest,crop_code:"WHEAT",products:[{product_type:"WHEAT_GRAIN",label:"小麦"}]},"WHEAT",catalog),null);
+ let called=0;
+ const adapter=createManagerSeasonThermalProjectorV1({[method.id]:(request)=>{
+  called++;
+  assert.equal(request.applicable_policy,undefined,"corn stage policy cannot be passed to a new method");
+  const original=projectManagerSeasonThermalProgressV1({...request,crop_code:"CORN",thermal_method_id:CROP_THERMAL_METHOD_V1});
+  // Synthetic numerical transform proves a different adapter was dispatched.
+  // It is not a biological law, never installed in production, and emits no stage.
+  if(!original.bounds)return original;
+  return {...original,stage:null,bounds:{...original.bounds,method_id:method.id,lower_gdu:original.bounds.lower_gdu*2,upper_gdu:original.bounds.upper_gdu*2}};
+ }},catalog);
+ const context={...input,crop_code:crop,thermal_method_id:method.id,applicable_policy:{maturity_gdu:100,conservative_r5_reference_min_remaining_gdu:95}};
+ const result=adapter(context);
+ const base=projectManagerSeasonThermalProgressV1(input);
+ assert.equal(called,1);assert.equal(result.status,"THERMAL_REFERENCE_ONLY");
+ assert.equal(result.bounds!.lower_gdu,2*base.bounds!.lower_gdu);assert.equal(result.stage,null);
+ assert.equal(result.science_authority,false);assert.equal(result.action_authority,false);
+ assert.equal(adapter({...context,crop_code:"WHEAT"}).status,"NOT_EVALUATED");assert.equal(called,1);
+ assert.equal(projectManagerSeasonThermalProgressV1(context).status,"NOT_EVALUATED");
+ assert.equal(createManagerSeasonThermalProjectorV1({},catalog)(context).status,"NOT_EVALUATED");
+});

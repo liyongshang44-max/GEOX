@@ -39,7 +39,7 @@ current disabled binding fact ID. Existing plan/Basis snapshots remain exact.
 A conflicting legacy registration requires explicit review, not an overwrite.
 
 Novel crops support ordinary planning/management, not unproven agronomy.
-A descriptor may explicitly select the three existing reviewed method references
+A descriptor may explicitly select reviewed method references from the trusted catalogue
 using a `methods` object (all three keys required; every value is either null
 or the exact reviewed adapter ID applicable to that crop). A reviewed built-in
 crop package must use a new version and supply `methods`; prior implicit
@@ -62,3 +62,33 @@ current evaluation waits for a matching plan snapshot, while exact historical
 replay retains its original eligibility and pins. Unknown science is not
 evaluated, while basic management remains operable. This endpoint does not add
 device control, billing, source access, or release authorization.
+
+
+## Adding a specialist method (software-maintainer workflow)
+
+A qualified implementation is not arbitrary executable code embedded in a
+crop manifest. A specialist maintainer ships method metadata in
+`packages/crop-skills/src/reviewed-methods-v1.ts` (stable method ID, supported
+crops, optional product restriction, display label and unit), and the matching
+thermal runtime in `manager_reviewed_thermal_adapters_v1.ts`, or a compatible science-candidate evaluator in `manager_reviewed_production_adapters_v1.ts`. The existing source input verification and measure contract remain mandatory. The manager plan,
+crop package HTTP route, generic projector and manager page do not change for
+another compatible registered method. The previous corn numeric implementation
+and exact independently approved corn stage interpretation remain unchanged.
+
+Only declared eligible method IDs may enter a crop package. Missing runtime,
+ambiguous IDs, wrong crop and unknown science fail closed. Non-corn thermal
+methods can issue bounded references but must not borrow corn cultivar stage
+authority. A future stage model needs independently reviewed scope, cultivar,
+source, stage semantics and uncertainty; no arbitrary certification from a
+registry manifest. Activate the new method via an explicit crop package version
+and save a new version of the original production plan; historical snapshots
+remain immutable.
+
+The isolated conformance test
+`scripts/product/e2e01/test-crop-method-extension-v1.sh` loads two versions of *synthetic*
+thermal and production adapter implementations on a test build only, runs the actual maintenance HTTP
+endpoint and ordinary manager browser through registration, method upgrade,
+same-plan rebind, distinct synthetic reference candidates, disable and historical readback, then restores all source and
+assets. These fixture IDs and numerical transforms are **not agronomic methods,
+are never shipped in the active catalogue, and grant no real source or
+production qualification**.

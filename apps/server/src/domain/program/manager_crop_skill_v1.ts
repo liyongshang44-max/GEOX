@@ -5,6 +5,8 @@ import type {ManagerAuthorityV1} from "../../auth/manager_authority_v1.js";
 import {computeSkillRegistryReadRowsV1,type SkillRegistryReadRow} from "../../projections/skill_registry_read_v1.js";
 import {BUILTIN_CROP_DESCRIPTORS_V1,cropScienceReferencesChangedV1,CROP_SKILL_CAPABILITY_V1,normalizeCropSkillCodeV1,parseRegisteredCropDescriptorV1,type CropSkillSnapshotV1} from "../../../../../packages/crop-skills/src/index.js";
 
+import {resolveManagerProductionScienceAdapterV1} from "../decision/manager_reviewed_production_adapters_v1.js";
+
 const descriptorSemantics="MANAGER_CROP_CAPABILITY_DESCRIPTOR_NOT_SCIENTIFIC_AUTHORITY" as const;
 export async function managerCropSkillCatalogV1(c:PoolClient,a:ManagerAuthorityV1){
   const rows=await computeSkillRegistryReadRowsV1(c,a,{managerCropHistory:true});
@@ -60,5 +62,5 @@ export async function managerCropProductionScienceEnabledV1(c:PoolClient,a:Manag
   // evaluation must not silently use a reviewed sowing adapter which a newer
   // registered crop package removed (or start one without a plan snapshot).
   if(cropScienceReferencesChangedV1(skill,saved,code))return false;
-  return skill?.production_science_adapter==="EXISTING_PRODUCTION_SCIENCE_READER_V1"||(!skill?.definition_fact_id&&saved===undefined);
+  return !!resolveManagerProductionScienceAdapterV1(code,skill?.production_science_adapter)||(!skill?.definition_fact_id&&saved===undefined);
 }

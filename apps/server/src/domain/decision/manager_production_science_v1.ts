@@ -1,6 +1,6 @@
 // Consume ADR's byte-identical TEST_ONLY references. This module owns no
 // field applicability, source permission, model calibration or dispatch.
-import {computeManagerProductionScienceReferenceV1,reconstructManagerHistoricalNminReferenceV1,resolveManagerTable36Pin} from "../agronomy/manager-production-science-reference-v1.mjs";
+import {legacyProductionAdapterV1,resolveManagerProductionScienceAdapterV1} from "./manager_reviewed_production_adapters_v1.js";
 import {resolveGeoxNminMethodProfileV1} from "../agronomy/nl-maize-n-method-profiles-v1.mjs";
 import {digest} from "../field/soil_csv_p2_v1.js";
 import {isIssuedReviewedPhosphorusPdfLabelV1,reviewedPhosphorusPdfLabelRole} from "./manager_reviewed_phosphorus_pdf_label_reader_v1.js";
@@ -181,13 +181,20 @@ export async function evaluateProductionScienceV1(a:ManagerAuthorityV1,p:Program
  // Never replace an old missing-source snapshot with a new source on replay.
  // A publication pin belongs to Basis, not to the external field-data reader.
  const publicationRole="adr.cbgv.table36";
+ const selectedMethod=p.payload.crop_skill_snapshot?.production_science_adapter;
+ const adapter=selectedMethod==null?legacyProductionAdapterV1:resolveManagerProductionScienceAdapterV1(p.payload.crop_code,selectedMethod);
+ // A missing compiled implementation must never fall through to another
+ // crop's science or request its sources. Historical replay fails closed.
+ if(!adapter&&mode==="REPLAY")fail();
+ const effectiveAdapter=adapter??legacyProductionAdapterV1;
+
  const replaySelection=mode==="REPLAY"?retained?.selection?.filter(x=>x.role!==publicationRole):undefined;
- const resolved=mode==="REPLAY"&&retained?.selection===null?null:await reader?.(a,p,evidence,trace,mode,replaySelection)??null;
+ const resolved=!adapter||mode==="REPLAY"&&retained?.selection===null?null:await reader?.(a,p,evidence,trace,mode,replaySelection)??null;
  if(retained?.selection&&!resolved)fail();
  if(resolved?.selection.some(r=>r.role===publicationRole))fail();
  const pkSite=resolved?.inputs?.phosphorus_potassium?.site;
  const replayLegacy=mode==="REPLAY"&&!retained?.selection?.some(x=>x.role===publicationRole);
- const tablePin=replayLegacy?null:resolveManagerTable36Pin(pkSite,p.payload.crop_code,(evidence as RecordValue)?.product_type);
+ const tablePin=replayLegacy?null:effectiveAdapter.publicationPin?.(pkSite,p.payload.crop_code,(evidence as RecordValue)?.product_type)??null;
  if(!replayLegacy&&pkSite?.source_catalog_version==="GEOX_PRODUCTION_KNOWLEDGE_CATALOG_V2"&&
     pkSite.reference_applicability==="NL_MAIZE_PK_METHOD_CONFIRMED"&&!tablePin)fail();
  const selection=resolved?validateSelection(tablePin?[...resolved.selection,tablePin]:resolved.selection):null;
@@ -212,11 +219,17 @@ export async function evaluateProductionScienceV1(a:ManagerAuthorityV1,p:Program
  // parameter or a substitute for measured root-zone support.
  const {regional_soil_context:regionalSoilContext,...agronomyInputs}=inputs;
  const exactAgronomyInputs={...agronomyInputs,irrigation:agronomyInputs.irrigation??{scope:mcft?.scope,context:null}};
- let result=computeManagerProductionScienceReferenceV1(p,e,exactAgronomyInputs,tablePin);
+ let result=effectiveAdapter.compute(p,e,exactAgronomyInputs,tablePin);
+ // New specialist methods consume the same exact source validation and
+ // candidate contract. No scientific or action authority can be injected.
+ if((!adapter||!resolved)&&result.candidates.length)fail();
+ if(result.program_fact_id!==p.fact_id||result.season_id!==p.payload.season_id||result.production_evidence_sha256!==e.input_sha256||result.test_only!==true||result.action_authority!==false||result.production_eligible!==false||result.scientific_qualification!=="NOT_ESTABLISHED"||!Array.isArray(result.candidates)||result.candidates.some((candidate:any)=>!candidate||candidate.action_authority!==false||typeof candidate.candidate_id!=="string"||typeof candidate.source!=="string"||!Object.prototype.hasOwnProperty.call(result.results,candidate.source)||candidate.source_result_sha256!==digest((result.results as Record<string,unknown>)[candidate.source]))||new Set(result.candidates.map((candidate:any)=>candidate.candidate_id)).size!==result.candidates.length)fail();
+ const {result_sha256:adapterResultHash,...adapterResultBody}=result;
+ if(adapterResultHash!==digest(adapterResultBody))fail();
  // All source, scope, selection and original input digest checks above already
  // passed. Only read-only Basis replay may try the pinned previous Nmin evaluator.
- if(mode==="REPLAY"&&onHistoricalNmin&&typeof retained?.result_sha256==="string"&&digest(result)!==retained.result_sha256){
-  const historical=reconstructManagerHistoricalNminReferenceV1(p,e,exactAgronomyInputs,tablePin);
+ if(mode==="REPLAY"&&onHistoricalNmin&&effectiveAdapter.reconstructHistorical&&typeof retained?.result_sha256==="string"&&digest(result)!==retained.result_sha256){
+  const historical=effectiveAdapter.reconstructHistorical(p,e,exactAgronomyInputs,tablePin);
   if(digest(historical)===retained.result_sha256&&digest(historical.results.nitrogen)!==digest(result.results.nitrogen)){
    result=historical;onHistoricalNmin();
   }

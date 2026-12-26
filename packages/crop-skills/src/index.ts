@@ -4,26 +4,21 @@
  * never confer scientific qualification or observation/actuation authority.
  */
 export const CROP_SKILL_CAPABILITY_V1 = "MANAGER_CROP_DESCRIPTOR_V1";
-export const CROP_THERMAL_METHOD_V1 = "CORN_BASE50_DAILY_EXTREMA_CAP86_FLOOR50_V1";
+import {CROP_THERMAL_METHOD_V1,REVIEWED_CROP_METHODS_V1,defaultReviewedCropMethodV1,resolveReviewedCropMethodV1,normalizeCropMethodCodeV1,type CropMethodKindV1,type ReviewedCropMethodV1} from "./reviewed-methods-v1.js";
+export {CROP_THERMAL_METHOD_V1,REVIEWED_CROP_METHODS_V1,resolveReviewedCropMethodV1,reviewedCropProductMethodAllowedV1,type CropMethodKindV1,type ReviewedCropMethodV1} from "./reviewed-methods-v1.js";
 export type CropHarvestProductV1 = { product_type:string; label:string };
 export type CropSkillDescriptorV1 = {
   crop_code:string; label:string; products:CropHarvestProductV1[];
-  thermal_method_id:typeof CROP_THERMAL_METHOD_V1|null;
-  reviewed_sowing_adapter:"NL_GRAIN_MAIZE_REVIEWED_SOWING_V1"|null;
-  production_science_adapter:"EXISTING_PRODUCTION_SCIENCE_READER_V1"|null;
+  thermal_method_id:string|null;
+  reviewed_sowing_adapter:string|null;
+  production_science_adapter:string|null;
 };
 // Reviewed implementation compatibility is independent of product/crop
 // descriptors. A newly registered crop may select a method only if the
 // method's own reviewed domain admits it. Credentials, source qualification,
 // cultivar and product semantics remain in each specialist evaluator.
-export const REVIEWED_CROP_METHOD_COMPATIBILITY_V1 = {
-  thermal_method_id: {[CROP_THERMAL_METHOD_V1]: ["CORN"]},
-  reviewed_sowing_adapter: {NL_GRAIN_MAIZE_REVIEWED_SOWING_V1: ["CORN"]},
-  production_science_adapter: {EXISTING_PRODUCTION_SCIENCE_READER_V1: ["CORN","SOYBEAN"]},
-} as const;
-export function reviewedCropMethodAllowedV1(kind:keyof typeof REVIEWED_CROP_METHOD_COMPATIBILITY_V1,method:unknown,crop:string){
-  const methods:Readonly<Record<string,readonly string[]>>=REVIEWED_CROP_METHOD_COMPATIBILITY_V1[kind];
-  return typeof method==="string"&&Object.prototype.hasOwnProperty.call(methods,method)&&methods[method].includes(normalizeCropSkillCodeV1(crop));
+export function reviewedCropMethodAllowedV1(kind:CropMethodKindV1,method:unknown,crop:string){
+  return !!resolveReviewedCropMethodV1(kind,method,crop);
 }
 export type CropSkillSnapshotV1 = CropSkillDescriptorV1 & {
   skill_id:string; version:string; definition_fact_id:string|null; binding_fact_id:string|null;
@@ -31,7 +26,7 @@ export type CropSkillSnapshotV1 = CropSkillDescriptorV1 & {
 };
 const id=(v:unknown):v is string=>typeof v==="string"&&/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(v);
 const label=(v:unknown):v is string=>typeof v==="string"&&v.trim()===v&&v.length>0&&v.length<=100&&!/[\x00-\x1f\x7f]/u.test(v);
-export function normalizeCropSkillCodeV1(code:string){const n=code.toUpperCase();return n==="MAIZE"?"CORN":n;}
+export const normalizeCropSkillCodeV1=normalizeCropMethodCodeV1;
 export const BUILTIN_CROP_DESCRIPTORS_V1:readonly CropSkillSnapshotV1[]=[
   {crop_code:"CORN",label:"玉米",products:[{product_type:"GRAIN_MAIZE",label:"籽粒玉米"},{product_type:"SILAGE_MAIZE",label:"青贮玉米"}],thermal_method_id:CROP_THERMAL_METHOD_V1,reviewed_sowing_adapter:"NL_GRAIN_MAIZE_REVIEWED_SOWING_V1",production_science_adapter:"EXISTING_PRODUCTION_SCIENCE_READER_V1",skill_id:"geox.crop.corn",version:"1",definition_fact_id:null,binding_fact_id:null,semantics:"MANAGER_CROP_CAPABILITY_DESCRIPTOR_NOT_SCIENTIFIC_AUTHORITY"},
   {crop_code:"SOYBEAN",label:"大豆",products:[{product_type:"SOYBEAN_GRAIN",label:"大豆籽粒"}],thermal_method_id:null,reviewed_sowing_adapter:null,production_science_adapter:"EXISTING_PRODUCTION_SCIENCE_READER_V1",skill_id:"geox.crop.soybean",version:"1",definition_fact_id:null,binding_fact_id:null,semantics:"MANAGER_CROP_CAPABILITY_DESCRIPTOR_NOT_SCIENTIFIC_AUTHORITY"},
@@ -52,7 +47,7 @@ export function cropScienceReferencesChangedV1(active:CropSkillSnapshotV1|null|u
 // legacy scientific commodity identities. Scientific adapters are independently
 // pinned to reviewed code and exact commodity eligibility; no user data can
 // add an implementation or claim a new qualified scientific method.
-export function parseRegisteredCropDescriptorV1(input:unknown,crop:string):CropSkillDescriptorV1|null{
+export function parseRegisteredCropDescriptorV1(input:unknown,crop:string,reviewedMethods:readonly ReviewedCropMethodV1[]=REVIEWED_CROP_METHODS_V1):CropSkillDescriptorV1|null{
   if(!input||typeof input!=="object"||Array.isArray(input))return null;
   const v=input as Record<string,unknown>,code=normalizeCropSkillCodeV1(crop);
   if(!id(v.crop_code)||normalizeCropSkillCodeV1(v.crop_code)!==code||!label(v.label)||!Array.isArray(v.products)||v.products.length<1||v.products.length>16||Object.keys(v).some(k=>!["crop_code","label","products","methods"].includes(k)))return null;
@@ -64,19 +59,14 @@ export function parseRegisteredCropDescriptorV1(input:unknown,crop:string):CropS
   }
   // This is the reviewed implementation catalogue, not a manifest-provided
   // algorithm. Explicit selection can narrow it, never extend eligibility.
-  const allowed:Pick<CropSkillDescriptorV1,"thermal_method_id"|"reviewed_sowing_adapter"|"production_science_adapter">={
-    thermal_method_id:reviewedCropMethodAllowedV1("thermal_method_id",CROP_THERMAL_METHOD_V1,code)?CROP_THERMAL_METHOD_V1:null,
-    reviewed_sowing_adapter:reviewedCropMethodAllowedV1("reviewed_sowing_adapter","NL_GRAIN_MAIZE_REVIEWED_SOWING_V1",code)?"NL_GRAIN_MAIZE_REVIEWED_SOWING_V1" as const:null,
-    production_science_adapter:reviewedCropMethodAllowedV1("production_science_adapter","EXISTING_PRODUCTION_SCIENCE_READER_V1",code)?"EXISTING_PRODUCTION_SCIENCE_READER_V1" as const:null
-  };
-  const selected={...allowed};
+  const keys:readonly CropMethodKindV1[]=["thermal_method_id","reviewed_sowing_adapter","production_science_adapter"];
+  const selected={thermal_method_id:null,reviewed_sowing_adapter:null,production_science_adapter:null} as Pick<CropSkillDescriptorV1,CropMethodKindV1>;
+  for(const k of keys)selected[k]=defaultReviewedCropMethodV1(k,code,reviewedMethods);
   if(v.methods!==undefined){
     if(!v.methods||typeof v.methods!=="object"||Array.isArray(v.methods))return null;
-    const methods=v.methods as Record<string,unknown>,keys=Object.keys(allowed) as (keyof typeof allowed)[];
-    if(Object.keys(methods).length!==keys.length||keys.some(k=>!(k in methods)||methods[k]!==null&&methods[k]!==allowed[k]))return null;
-    selected.thermal_method_id=methods.thermal_method_id===null?null:allowed.thermal_method_id;
-    selected.reviewed_sowing_adapter=methods.reviewed_sowing_adapter===null?null:allowed.reviewed_sowing_adapter;
-    selected.production_science_adapter=methods.production_science_adapter===null?null:allowed.production_science_adapter;
+    const methods=v.methods as Record<string,unknown>;
+    if(Object.keys(methods).length!==keys.length||keys.some(k=>!(k in methods)||methods[k]!==null&&!resolveReviewedCropMethodV1(k,methods[k],code,reviewedMethods)))return null;
+    for(const k of keys)selected[k]=methods[k] as string|null;
     if(selected.reviewed_sowing_adapter&&!selected.production_science_adapter)return null;
   }
   return {crop_code:code,label:v.label,products,...selected};

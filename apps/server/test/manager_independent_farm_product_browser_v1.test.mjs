@@ -35,6 +35,7 @@ const lowBurden=process.env.GEOX_TEST_FARM_LOW_BURDEN_UI==='1';
 const crossSeason=process.env.GEOX_TEST_FARM_CROSS_SEASON==='1';
 if(crossSeason&&(acceptance!=='no-device'||!lowBurden||process.env.GEOX_TEST_OIDC_URL||process.env.GEOX_TEST_OPENED_CUSTOMER_CONFIG||process.env.GEOX_TEST_FARM_RECOVERY_PG_BIN))throw Error('Cross-season test requires the isolated no-device fixture');
 const cropSkillScenario=process.env.GEOX_TEST_FARM_CROP_SKILL==='1';
+const dynamicCropMethod=process.env.GEOX_TEST_FARM_DYNAMIC_CROP_METHOD==='1';
 if(cropSkillScenario&&(acceptance!=='midseason-intake'||!lowBurden||process.env.GEOX_TEST_OPENED_CUSTOMER_CONFIG||process.env.GEOX_TEST_OIDC_URL||process.env.GEOX_TEST_FARM_RECOVERY_PG_BIN))throw Error('Crop Skill registration requires isolated synthetic active-season acceptance');
 const localDeviceScenario=process.env.GEOX_TEST_FARM_LOCAL_DEVICE==='1';
 const dynamicTemplateScenario=process.env.GEOX_TEST_FARM_DYNAMIC_DEVICE_TEMPLATE==='1';
@@ -43,6 +44,7 @@ if(localDeviceScenario&&(!lowBurden||acceptance!=='no-device'||process.env.GEOX_
 if(lowBurden&&!['no-device','midseason-intake'].includes(acceptance))throw Error('Low-burden fixture needs one independent new or active-season test');
 const thermalScenario=process.env.GEOX_TEST_FARM_THERMAL_PROGRESS==='1';
 const thermalQualified=thermalScenario&&process.env.GEOX_TEST_FARM_THERMAL_QUALIFIED==='1';
+if(dynamicCropMethod&&(!cropSkillScenario||!thermalScenario||thermalQualified))throw Error('Dynamic crop method requires isolated crop/thermal fixtures');
 if(thermalScenario&&(acceptance!=='midseason-intake'||process.env.GEOX_TEST_OIDC_URL||process.env.GEOX_TEST_OPENED_CUSTOMER_CONFIG||process.env.GEOX_TEST_FARM_RECOVERY_PG_BIN))throw Error('Thermal source requires the isolated active-season fixture');
 const deereDirectoryScenario=process.env.GEOX_TEST_FARM_DEERE_DIRECTORY==='1';
 if(deereDirectoryScenario&&(acceptance!=='midseason-intake'||process.env.GEOX_TEST_OIDC_URL||process.env.GEOX_TEST_FARM_RECOVERY_PG_BIN||process.env.GEOX_TEST_OPENED_CUSTOMER_CONFIG))throw Error('Equipment directory requires isolated active-season fixture');
@@ -179,7 +181,7 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
  let auth, session='normal-manager-session';
  const sessions=new Map(),roleSubjects={manager:subject,admin:'cccccccc-cccc-cccc-cccc-cccccccccccc',keeper:'dddddddd-dddd-dddd-dddd-dddddddddddd'};
  let preparing=true,allowActiveIntake=acceptance==='midseason-intake';
- let sourceGeneration=1;
+ let sourceGeneration=1;let dynamicCropCurrentReads=0;
  let thermalAllowed=true,thermalWrongScope=false,thermalMissingDay=false,thermalRevokeOnRead=false,thermalAsyncCheck=false,thermalWrongRegion=false;
  const thermalDay=offset=>new Date(Date.now()+offset*86400000).toISOString().slice(0,10);
  const thermalPort={
@@ -356,7 +358,18 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
   ...(recoveryBin||intakeScience?{r2BasisSources:{select:()=>null,historicalProductionAllowed:(a,season)=>customerHistoricalProductionAllowed(policy,a,season,subject),...(intakeScience?{readProductionScienceInputs:intakeScience}:{})}}:{}),
   ...(scientific?{r2BasisSources:science?{...science.sources,
    historicalProductionAllowed:(a,season)=>customerHistoricalProductionAllowed(policy,a,season,subject)}:sowingSources}:{}),
-  ...(thermalScenario?{r2BasisSources:{select:()=>null,seasonThermalHistory:qualifiedPort??thermalPort}}:{}),
+  ...(thermalScenario?{r2BasisSources:{select:()=>null,seasonThermalHistory:qualifiedPort??thermalPort,...(dynamicCropMethod?{readProductionScienceInputs:async(a,p,e,t,mode,pins)=>{
+    assert.equal(a.field_id,A);assert.equal(p.payload.field_id,A);assert.equal(p.payload.crop_code,'TEST_CROP_001');
+    if(mode!=='REPLAY')dynamicCropCurrentReads++;
+    const method_id=p.payload.crop_skill_snapshot?.production_science_adapter;
+    const fixture_rate=method_id==='TEST_ONLY_PRODUCTION_REFERENCE_A_V1'?10:method_id==='TEST_ONLY_PRODUCTION_REFERENCE_B_V1'?15:null;
+    if(fixture_rate===null)return null;
+    const value={method_id,fixture_rate,field_id:A,season_id:p.payload.season_id};
+    const site={...value,fact_id:'test-only-source-'+method_id,content_sha256:hash(JSON.stringify(value))};
+    const selection=[{role:'nitrogen.site',ref:site.fact_id,sha256:site.content_sha256}];
+    if(mode==='REPLAY')assert.deepEqual(pins,selection);
+    return {inputs:{nitrogen:{site}},selection,assertCurrent:()=>{}};
+   }}:{})}}:{}),
   ...((continuous||objectStore)?{r2RecordedContext:{
    ...(s2?{resolveS2Reference:s2.resolveS2Reference}:{}),
    async resolveDisplay(a,kind){return caseInput&&caseAllowed&&kind==='plans'&&a.field_id===A?{scope:fscope,actor_id:a.actor_id,credential_ref:a.credential_ref,kind,
@@ -687,7 +700,8 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
    t.after(async()=>{if(oldTokens===undefined)delete process.env.GEOX_TOKENS_JSON;else process.env.GEOX_TOKENS_JSON=oldTokens;if(oldRuntime===undefined)delete process.env.GEOX_RUNTIME_ENV;else process.env.GEOX_RUNTIME_ENV=oldRuntime;await adminApp.close();});
    await db.exec(await readFile(new URL('../db/migrations/2026_04_30_security_audit_event_v1.sql',import.meta.url),'utf8'));
    registerSkillsV1Routes(adminApp,pool);
-   const descriptor={crop_code:'TEST_CROP_001',label:'TEST_ONLY 新作物',products:[{product_type:'TEST_CROP_001_GRAIN',label:'TEST_ONLY 新作物籽粒'}]};
+   const methods=(id)=>({thermal_method_id:id,reviewed_sowing_adapter:null,production_science_adapter:id.replace('THERMAL','PRODUCTION')});
+   const descriptor={crop_code:'TEST_CROP_001',label:'TEST_ONLY 新作物',products:[{product_type:'TEST_CROP_001_GRAIN',label:'TEST_ONLY 新作物籽粒'}],...(dynamicCropMethod?{methods:methods('TEST_ONLY_THERMAL_REFERENCE_A_V1')}:{})};
    let expectedBinding=null;
    const register=async(version,manifest,status='ACTIVE')=>{
     const payload={schema:'geox.manager.crop-package.v1',action:status==='ACTIVE'?'install':'disable',scope,crop_code:descriptor.crop_code,version,expected_binding_fact_id:expectedBinding,reason:'TEST_ONLY browser lifecycle',...(status==='ACTIVE'?{descriptor:manifest}:{})};
@@ -702,6 +716,7 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
    await crop.selectOption(descriptor.crop_code);
    await page.getByLabel('实际作物季开始日期',{exact:true}).fill(day(-65));
    await page.getByLabel('预计作物季结束日期',{exact:true}).fill(day(55));
+   if(dynamicCropMethod)await page.getByLabel('实际播种日',{exact:true}).fill(day(-3));
    await action('暂不清楚').click();
    await (await optionalPlanInput(page,'计划收获商品',{exact:true})).selectOption(descriptor.products[0].product_type);
    await (await optionalPlanInput(page,'计划种植面积 ha')).fill('20');
@@ -718,16 +733,28 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
    assert.equal(first.payload.crop_skill_snapshot.definition_fact_id,v1.definition.fact_id);
    assert.equal(first.payload.crop_skill_snapshot.binding_fact_id,v1.binding.fact_id);
    assert.equal(first.payload.crop_skill_snapshot.version,'1');
-   assert.equal(first.payload.crop_skill_snapshot.thermal_method_id,null);
+   assert.equal(first.payload.crop_skill_snapshot.thermal_method_id,dynamicCropMethod?'TEST_ONLY_THERMAL_REFERENCE_A_V1':null);
    assert.equal(first.payload.targets.yield_target_basis.product_type,descriptor.products[0].product_type);
    assert.deepEqual(first.payload.budget,{max_cost_total:10000,currency:'CNY'});
    assert.equal(first.payload.goal_profile.quality_priority,null);assert.equal(first.payload.goal_profile.manager_intent.quality_priority,'UNSET');
    const readBasis=async plan=>page.evaluate(async({A,id,fact})=>(await fetch('/api/v1/manager/fields/'+A+'/programs/'+id+'/versions/'+fact+'/decision-bases').then(r=>r.json())).item,{A,id:plan.payload.program_id,fact:plan.fact_id});
-   const firstBasis=await readBasis(first);assert(firstBasis);
+   let firstBasis=await readBasis(first);assert(firstBasis);
    assert.deepEqual(firstBasis.basis.manager_program_snapshot.payload.crop_skill_snapshot,first.payload.crop_skill_snapshot);
    assert.equal(firstBasis.basis.manager_program_snapshot.declared_target_total_kg,120000);
    assert.equal(firstBasis.basis.status,'PARTIAL');assert.equal(firstBasis.basis.manager_production_science,undefined);assert.equal(firstBasis.basis.action_authority,false);
-   await planTab();await expect(page.getByText(/没有经过适用性验证的积温或生育阶段模型，尚未评价/)).toBeVisible();
+   await planTab();
+   const thermalContext=async()=>(await page.evaluate(async A=>(await fetch('/api/v1/manager/fields/'+A+'/programs').then(r=>r.json())).item,A)).active_season_thermal_context[first.payload.season_id];
+   if(dynamicCropMethod){
+    await expect(rect('本季积温与生育进度').getByText(/TEST_ONLY A.*40\.0–60\.0 TEST_UNIT/)).toBeVisible();
+    const ctx=await thermalContext();assert.equal(ctx.plan_fact_id,first.fact_id);assert.equal(ctx.bounds.method_id,'TEST_ONLY_THERMAL_REFERENCE_A_V1');assert.equal(ctx.stage,null);assert.equal(ctx.action_authority,false);
+    const gen=rect('自动生成生产候选方案');await expect(gen.getByRole('button',{name:/^(生成|更新)候选生产方案$/})).toBeEnabled();
+    const [scienceAck]=await Promise.all([apiResponse('POST','/'+A+'/decision-bases'),gen.getByRole('button',{name:/^(生成|更新)候选生产方案$/}).click()]);
+    const scienceA=(await scienceAck.json()).item;assert.equal(scienceA.basis.program_fact_id,first.fact_id);
+    firstBasis=await readBasis(first);assert.deepEqual(firstBasis,scienceA);
+    const result=scienceA.basis.manager_production_science.result;assert.equal(result.source_versions.nitrogen,'TEST_ONLY_PRODUCTION_REFERENCE_A_V1');assert.equal(result.candidates[0].measure.product_rate_kg_per_ha,10);assert.equal(result.action_authority,false);
+    await expect(rect('第一层：整季科学基准方案').getByText(/已有 1 项科学参考候选/)).toBeVisible();
+
+   }else await expect(page.getByText(/没有经过适用性验证的积温或生育阶段模型，尚未评价/)).toBeVisible();
    // An ordinary manager's first direct declaration is its own dated source.
    // No document or scientific qualification is fabricated, and an old Basis remains exact.
    if(process.env.GEOX_TEST_MANAGER_DECLARATION_INPUTS==='1'){
@@ -758,7 +785,8 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
     console.log('PASS_MANAGER_DIRECT_DECLARATION_NEW_SEED_WATER_NO_REDUNDANT_SOURCE_OR_CORRECTION_REASON_HISTORY_TEST_ONLY');
    }
    // Version change reuses original program; old Basis remains exact.
-   const v2=await register('2',{...descriptor,label:'TEST_ONLY 新作物第二版'});
+   const v2=await register('2',{...descriptor,label:'TEST_ONLY 新作物第二版',...(dynamicCropMethod?{methods:methods('TEST_ONLY_THERMAL_REFERENCE_B_V1')}:{})});
+   if(dynamicCropMethod){const held=await thermalContext();assert.equal(held.reason_code,'CROP_THERMAL_METHOD_CHANGED_REVIEW_REQUIRED');assert.equal(held.bounds,null);}
    await page.reload();await open('TEST_ONLY 田块 A');await planTab();
    await action('编辑生产目标').click();await (await optionalPlanInput(page,'目标产量 t/ha')).fill('7');
    await page.getByText('作物目标与经营约束（可选）',{exact:true}).click();
@@ -767,13 +795,31 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
    await expect(action('返回农场')).toBeEnabled();
    assert.equal(second.payload.program_id,first.payload.program_id);assert.equal(second.payload.revision.previous_fact_id,first.fact_id);
    assert.equal(second.payload.crop_skill_snapshot.version,'2');assert.equal(second.payload.crop_skill_snapshot.binding_fact_id,v2.binding.fact_id);
-   const secondBasis=await readBasis(second);assert.equal(secondBasis.basis.manager_program_snapshot.declared_target_total_kg,140000);
+   if(dynamicCropMethod){
+    assert.equal(second.payload.crop_skill_snapshot.thermal_method_id,'TEST_ONLY_THERMAL_REFERENCE_B_V1');
+    const current=await thermalContext();assert.equal(current.plan_fact_id,second.fact_id);assert.equal(current.bounds.method_id,'TEST_ONLY_THERMAL_REFERENCE_B_V1');
+    assert.equal(current.bounds.lower_gdu,60);assert.equal(current.bounds.upper_gdu,90);
+    await expect(rect('本季积温与生育进度').getByText(/TEST_ONLY B.*60\.0–90\.0 TEST_UNIT/)).toBeVisible();
+   }
+   let secondBasis=await readBasis(second);assert.equal(secondBasis.basis.manager_program_snapshot.declared_target_total_kg,140000);
+   if(dynamicCropMethod){
+    const gen=rect('自动生成生产候选方案');
+    const [scienceAck]=await Promise.all([apiResponse('POST','/'+A+'/decision-bases'),gen.getByRole('button',{name:/^(生成|更新)候选生产方案$/}).click()]);
+    const scienceB=(await scienceAck.json()).item;assert.equal(scienceB.basis.program_fact_id,second.fact_id);secondBasis=await readBasis(second);
+    assert.deepEqual(secondBasis,scienceB);assert.equal(scienceB.basis.manager_production_science.result.source_versions.nitrogen,'TEST_ONLY_PRODUCTION_REFERENCE_B_V1');assert.equal(scienceB.basis.manager_production_science.result.candidates[0].measure.product_rate_kg_per_ha,15);
+   }
    assert.equal(second.payload.goal_profile.quality_priority,'medium');assert.equal(second.payload.goal_profile.manager_intent.quality_priority,'DECLARED');assert.equal(second.payload.goal_profile.cost_priority,null);assert.deepEqual(secondBasis.snapshot.assertions.find(x=>x.kind==='CUSTOMER_GOAL').value,second.payload.goal_profile);
    assert.deepEqual(secondBasis.basis.manager_program_snapshot.payload.crop_skill_snapshot,second.payload.crop_skill_snapshot);
    assert.deepEqual(await readBasis(first),firstBasis);
    await register('2',null,'DISABLED');
+   const readsAtDisable=dynamicCropCurrentReads;
+   if(dynamicCropMethod)assert.equal((await thermalContext()).bounds,null);
    await page.reload();await open('TEST_ONLY 田块 A');await planTab();
    await expect(page.getByText(/当前作物能力已停用；历史仍可追溯/)).toBeVisible();
+   if(dynamicCropMethod){
+    await expect(rect('第一层：整季科学基准方案').getByText(/当前暂无可核对的科学基准候选/)).toBeVisible();
+    assert.equal(dynamicCropCurrentReads,readsAtDisable,"disabled method cannot request a fresh scientific input");
+   }
    const currentCatalog=await page.evaluate(async A=>(await fetch('/api/v1/manager/fields/'+A+'/programs').then(r=>r.json())).item,A);
    assert(!currentCatalog.crop_catalog.some(d=>d.crop_code===descriptor.crop_code));
    assert(currentCatalog.crop_catalog.some(d=>d.crop_code==='CORN'));
@@ -804,6 +850,7 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
    console.log('PASS_MANAGER_OPTIONAL_PRIORITY_INTENT_AND_VISIBLE_MONITOR_EMPTY_CONTEXT_POLL_TEST_ONLY');
    console.log('PASS_CONTROLLED_CROP_PACKAGE_HTTP_TO_DYNAMIC_MANAGER_BROWSER_PLAN_AND_HISTORY_TEST_ONLY');
    console.log('PASS_DYNAMIC_CROP_SKILL_REGISTRY_BROWSER_INTAKE_SAME_PLAN_TARGET_BASIS_VERSION_DISABLE_HISTORY_AND_OPTIONAL_BUDGET_TEST_ONLY');
+   if(dynamicCropMethod)console.log('PASS_NEW_SPECIALIST_METHOD_MODULE_CROP_REGISTRY_MANAGER_SAME_PLAN_UPGRADE_DISABLE_HISTORY_TEST_ONLY');
    return;
   }
   if(sharedWater){

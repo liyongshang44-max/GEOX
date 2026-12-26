@@ -1,4 +1,4 @@
-import {builtinCropSkillV1} from '../../../../../packages/crop-skills/src/index.js';
+import {builtinCropSkillV1,reviewedCropProductMethodAllowedV1} from '../../../../../packages/crop-skills/src/index.js';
 import {ProgramHoldV1} from '../program/manager_field_program_v1.js';
 import {digest} from '../field/soil_csv_p2_v1.js';
 import {reviewedSowingProjectionRole} from './manager_reviewed_sowing_reader_v1.js';
@@ -21,7 +21,7 @@ export function composeCustomerScienceReadersV1(base:ProductionScienceReaderV1,s
   // Native explicit no-selection can leave current grain-maize science unevaluated.
   // Revoked review still raises; only retained exact pins require a non-null result.
   const cropCapability=p.payload.crop_skill_snapshot??builtinCropSkillV1(p.payload.crop_code);
-  const applicableSowing=cropCapability?.reviewed_sowing_adapter==="NL_GRAIN_MAIZE_REVIEWED_SOWING_V1"&&p.payload.crop_code==="CORN"&&p.payload.targets?.yield_target_basis?.product_type==="GRAIN_MAIZE";
+  const applicableSowing=cropCapability?.reviewed_sowing_adapter==="NL_GRAIN_MAIZE_REVIEWED_SOWING_V1"&&reviewedCropProductMethodAllowedV1("reviewed_sowing_adapter",cropCapability.reviewed_sowing_adapter,p.payload.crop_code,p.payload.targets?.yield_target_basis?.product_type);
   const wantsSowing=replay?pins.some(x=>x.role===reviewedSowingProjectionRole):!!sowing&&applicableSowing;
   const nativeTrace=!!(trace&&typeof trace==='object'&&'mcft' in trace&&trace.mcft);
   const wantsWater=replay?pins.some(x=>water(x.role)):!!irrigation&&nativeTrace;

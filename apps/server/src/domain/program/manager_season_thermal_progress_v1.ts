@@ -2,119 +2,39 @@
 // and its numerical algorithm remain unchanged. Incoming daily extrema must
 // already be read from a verified, applicable historical source.
 import {
-  accumulateCornBase50GduBoundsV1,
-  classifyCornResidualToMaturityStageV1,
   resolveBiologicalStageAuthorityV1,
   type BiologicalStageAuthorityV1,
   type CornBase50ThermalDayV1,
   type CornResidualToMaturityStagePolicyV1,
 } from '../twin_runtime/biological_stage_authority_v1.js';
-import {builtinCropSkillV1,CROP_THERMAL_METHOD_V1,reviewedCropMethodAllowedV1} from "../../../../../packages/crop-skills/src/index.js";
+import {builtinCropSkillV1,CROP_THERMAL_METHOD_V1,resolveReviewedCropMethodV1,type ReviewedCropMethodV1,REVIEWED_CROP_METHODS_V1} from "../../../../../packages/crop-skills/src/index.js";
 import {semanticHashV1} from '../twin_runtime/canonical_identity_v1.js';
 
-const DAY_MS=86400000;
-function dateValue(value:string):number {
-  if(!/^\d{4}-\d{2}-\d{2}$/.test(value))throw new Error('THERMAL_CALENDAR_DATE_INVALID');
-  const n=Date.parse(value+'T00:00:00.000Z');
-  if(!Number.isFinite(n)||new Date(n).toISOString().slice(0,10)!==value)throw new Error('THERMAL_CALENDAR_DATE_INVALID');
-  return n;
-}
-const isoDate=(n:number)=>new Date(n).toISOString().slice(0,10);
-const localDate=(instant:number,timeZone:string)=>{
-  // Use source-agreed zone, never browser or host local timezone. Date labels
-  // are ordinal calendar days rather than elapsed 24-hour time (DST safe).
-  if(typeof timeZone!=='string'||!timeZone||timeZone.startsWith('+')||timeZone.startsWith('-'))throw new Error('THERMAL_TIMEZONE_REQUIRED');
-  const parts=new Intl.DateTimeFormat('en-GB',{timeZone,year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(instant);
-  const part=(k:string)=>parts.find(p=>p.type===k)?.value;
-  return part('year')+'-'+part('month')+'-'+part('day');
-};
-export type ManagerReportedSowingRangeV1={earliest_date:string;latest_date:string};
+import {dateValue,localDate,accumulateCornBase50CalendarGduBoundsV1,projectCornThermalReferenceV1,type ManagerSeasonThermalProgressInputV1,type ManagerReportedSowingRangeV1} from "./manager_corn_thermal_adapter_v1.js";
+export {accumulateCornBase50CalendarGduBoundsV1,type ManagerSeasonThermalProgressInputV1,type ManagerReportedSowingRangeV1} from "./manager_corn_thermal_adapter_v1.js";
+import {managerReviewedThermalAdaptersV1} from "./manager_reviewed_thermal_adapters_v1.js";
 
-export function accumulateCornBase50CalendarGduBoundsV1(input:{
-  start_date:string;end_date:string;days:readonly CornBase50ThermalDayV1[];
-  // A partial planting day and each earlier possible planting day may or
-  // may not contribute. Even a reported calendar date is not a full day claim.
-  planting_uncertain_through?:string;
-}){
-  const start=dateValue(input.start_date),end=dateValue(input.end_date);
-  const count=(end-start)/DAY_MS+1;
-  if(!Number.isSafeInteger(count)||count<1||count>732)throw new Error('THERMAL_CALENDAR_WINDOW_INVALID');
-  const uncertain=input.planting_uncertain_through===undefined?null:dateValue(input.planting_uncertain_through);
-  if(uncertain!==null&&(uncertain<start||uncertain>end))throw new Error('THERMAL_PLANTING_RANGE_OUTSIDE_WINDOW');
-  const byDay=new Map<string,CornBase50ThermalDayV1>();
-  for(const row of input.days){
-    const d=dateValue(row.local_date);
-    if(d<start||d>end)throw new Error('THERMAL_SOURCE_DATE_OUTSIDE_WINDOW');
-    if(byDay.has(row.local_date))throw new Error('THERMAL_DUPLICATE_SOURCE_DATE');
-    if(!['COMPLETE','PLANTING_DAY_UNCERTAIN','MISSING_OR_INVALID'].includes(row.coverage))throw new Error('THERMAL_SOURCE_COVERAGE_INVALID');
-    if(row.coverage!=='MISSING_OR_INVALID'&&(
-      typeof row.max_temp_f!=='number'||!Number.isFinite(row.max_temp_f)||
-      typeof row.min_temp_f!=='number'||!Number.isFinite(row.min_temp_f)||
-      row.max_temp_f<row.min_temp_f
-    ))throw new Error('THERMAL_SOURCE_EXTREMA_INVALID');
-    byDay.set(row.local_date,row);
-  }
-
-  const absentDates:string[]=[];
-  const days=Array.from({length:count},(_,i)=>{
-    const stamp=start+i*DAY_MS,date=isoDate(stamp),row=byDay.get(date);
-    if(!row){
-      absentDates.push(date);
-      return {local_date:date,coverage:'MISSING_OR_INVALID',max_temp_f:null,min_temp_f:null} as const;
-    }
-    if(row.coverage==='MISSING_OR_INVALID')return {...row,max_temp_f:null,min_temp_f:null};
-    return {...row,coverage:(uncertain!==null&&stamp<=uncertain?'PLANTING_DAY_UNCERTAIN':row.coverage)} as CornBase50ThermalDayV1;
-  });
-  return {...accumulateCornBase50GduBoundsV1(days),expected_day_count:count,absent_date_count:absentDates.length,absent_dates:absentDates};
+// The manager's generic input and display contract are independent of the
+// scientific implementation. Only the trusted specialist adapter table is
+// executable; a declarative crop package cannot supply a function.
+type GenericThermalBoundsV1=Omit<ReturnType<typeof accumulateCornBase50CalendarGduBoundsV1>,"method_id">&{method_id:string};
+type ReplaceThermalBounds<T>=T extends {bounds:infer B}?Omit<T,"bounds">&{bounds:B extends null?null:GenericThermalBoundsV1}:never;
+export type ThermalReferenceV1=ReplaceThermalBounds<ReturnType<typeof projectCornThermalReferenceV1>>;
+export type ManagerThermalAdapterV1=(input:ManagerSeasonThermalProgressInputV1)=>ThermalReferenceV1;
+export function createManagerSeasonThermalProjectorV1(adapters:Readonly<Record<string,ManagerThermalAdapterV1>>,catalog:readonly ReviewedCropMethodV1[]=REVIEWED_CROP_METHODS_V1){
+  return (input:ManagerSeasonThermalProgressInputV1)=>{
+    const methodID=input.thermal_method_id===undefined?builtinCropSkillV1(input.crop_code)?.thermal_method_id:input.thermal_method_id;
+    const method=resolveReviewedCropMethodV1("thermal_method_id",methodID,input.crop_code,catalog);
+    const adapter=method&&Object.prototype.hasOwnProperty.call(adapters,method.id)?adapters[method.id]:null;
+    if(!method||!adapter)return {science_authority:false as const,action_authority:false as const,production_eligible:false as const,status:'NOT_EVALUATED' as const,reason_code:'THERMAL_METHOD_NOT_SUPPORTED_FOR_CROP',bounds:null,stage:null};
+    const projected=adapter({...input,applicable_policy:method.id===CROP_THERMAL_METHOD_V1?input.applicable_policy:undefined});
+    if(projected.bounds&&(projected.bounds.method_id!==method.id||!Number.isFinite(projected.bounds.lower_gdu)||!Number.isFinite(projected.bounds.upper_gdu)||projected.bounds.lower_gdu>projected.bounds.upper_gdu))
+      throw new Error("THERMAL_ADAPTER_RESULT_METHOD_OR_BOUNDS_INVALID");
+    if(method.id!==CROP_THERMAL_METHOD_V1&&projected.stage)throw new Error("THERMAL_ADAPTER_STAGE_NOT_INDEPENDENTLY_QUALIFIED");
+    return {...projected,science_authority:false as const,action_authority:false as const,production_eligible:false as const,method_display:{id:method.id,label:method.label,unit:method.unit??''}};
+  };
 }
-
-// Pure downstream projection, never issued as BiologicalStageAuthority.
-// The caller must supply an already-qualified field/season temperature
-// source; the display-only KNMI near-station archive is not such a source.
-export function projectManagerSeasonThermalProgressV1(input:{
-  crop_code:string;thermal_method_id?:string|null;season_start:string;season_end:string;
-  sowing:ManagerReportedSowingRangeV1|null;
-  // absent means the source is not yet authorized or bound. Never infer
-  // a date/timezone from the forecast, browser, or planned season.
-  history:{local_time_zone:string;days:readonly CornBase50ThermalDayV1[]}|null;
-  as_of:string;
-  // Supplied only by an applicable, qualified cultivar-specific ADR policy.
-  // No default policy can be copied from the research T4R1 field.
-  applicable_policy?:CornResidualToMaturityStagePolicyV1;
-}){
-  const safety={science_authority:false as const,action_authority:false as const,production_eligible:false as const};
-  const unavailable=(reason_code:string)=>({...safety,status:'NOT_EVALUATED' as const,reason_code,bounds:null,stage:null});
-  const method=input.thermal_method_id===undefined?builtinCropSkillV1(input.crop_code)?.thermal_method_id:input.thermal_method_id;
-  // The only presently reviewed kernel remains exact; registration does not
-  // let another crop claim this method or substitute a stage policy.
-  if(method!==CROP_THERMAL_METHOD_V1||!reviewedCropMethodAllowedV1("thermal_method_id",method,input.crop_code))return unavailable('THERMAL_METHOD_NOT_SUPPORTED_FOR_CROP');
-  if(!input.sowing)return unavailable('ACTUAL_SOWING_DATE_UNKNOWN');
-  const seasonStart=dateValue(input.season_start),seasonEnd=dateValue(input.season_end);
-  const start=dateValue(input.sowing.earliest_date),latest=dateValue(input.sowing.latest_date);
-  if(seasonStart>seasonEnd||start<seasonStart||latest>seasonEnd||latest<start)throw new Error('THERMAL_SOWING_OUTSIDE_SEASON');
-  if(!input.history)return unavailable('APPLICABLE_HISTORICAL_DAILY_TEMPERATURE_NOT_BOUND');
-  const time=Date.parse(input.as_of);
-  if(!Number.isFinite(time)||new Date(time).toISOString()!==input.as_of)throw new Error('THERMAL_AS_OF_INVALID');
-  const today=dateValue(localDate(time,input.history.local_time_zone));
-  // Only complete local days through the selected season and the prior day.
-  // We do not include today's partial extrema or any future date.
-  const cutoff=Math.min(seasonEnd,today-DAY_MS);
-  if(latest>cutoff)return unavailable('COMPLETE_POST_SOWING_LOCAL_DAY_REQUIRED');
-  const bounds=accumulateCornBase50CalendarGduBoundsV1({
-    start_date:input.sowing.earliest_date,end_date:isoDate(cutoff),
-    planting_uncertain_through:input.sowing.latest_date,days:input.history.days,
-  });
-  if(!bounds.complete_day_count&&!bounds.planting_uncertain_day_count)return unavailable('HISTORICAL_DAILY_TEMPERATURE_NOT_AVAILABLE');
-  // A missing day is uncertainty, not zero. The existing narrow R5/R6
-  // classifier is only invoked on applicable policy and complete temperature
-  // coverage; no generic VE/VT stages or observed claim are generated.
-  const stage=input.applicable_policy&&bounds.missing_or_invalid_day_count===0?
-    classifyCornResidualToMaturityStageV1(bounds,input.applicable_policy):null;
-  return {...safety,status:'THERMAL_REFERENCE_ONLY' as const,
-    reason_code:stage?'MODEL_ESTIMATE_NOT_FIELD_OBSERVATION':bounds.missing_or_invalid_day_count?'HISTORICAL_DATES_INCOMPLETE':'CULTIVAR_STAGE_POLICY_NOT_ESTABLISHED',
-    sowing:input.sowing,as_of_local_date:isoDate(cutoff),local_time_zone:input.history.local_time_zone,
-    bounds,stage};
-}
+export const projectManagerSeasonThermalProgressV1=createManagerSeasonThermalProjectorV1(managerReviewedThermalAdaptersV1);
 
 // Bounded adapter for the existing Manager source composition. It issues no
 // grant, obtains no external data, and never accepts a browser-supplied source.

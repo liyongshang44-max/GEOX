@@ -2,6 +2,7 @@ import * as React from 'react';
 
 export type ManagerSeasonThermalContextV1 = {
   status:'NOT_EVALUATED'|'THERMAL_REFERENCE_ONLY';reason_code:string;
+  method_display?:{id:string;label:string;unit:string};
   bounds:{lower_gdu:number;upper_gdu:number;expected_day_count:number;missing_or_invalid_day_count:number;absent_date_count:number;planting_uncertain_day_count:number;complete_day_count:number}|null;
   stage:{candidate_biological_stages:readonly string[];resolved_biological_stage:string|null}|null;
   stage_authority?:{epistemic_class:'THERMAL_MODEL_DERIVED';resolved_biological_stage:string|null;determinism_hash:string;valid_until:string;observed_biological_stage_claimed:false;scope:{zone_id:string}}|null;
@@ -34,7 +35,7 @@ export function ManagerSeasonThermalProgressV1({declared,context}:{declared?:{ea
     <strong>本季积温与生育进度</strong>
     {declared?<p>经理声明的实际播种日：{range(declared)}（未作独立科学确认）</p>:<p>经理未声明实际播种日；不会将作物季开始日期当作播种日。</p>}
     {active&&context?.sowing_semantics==='RETAINED_ACTUAL_SOWING_FACT'&&context.sowing&&<p>已核留存播种记录：{range(context.sowing)}</p>}
-    {bounds?<><p>玉米积温参考：{bounds.lower_gdu.toFixed(1)}{bounds.lower_gdu===bounds.upper_gdu?'':'–'+bounds.upper_gdu.toFixed(1)} GDU（°F·日，Base 50）</p>
+    {bounds?<><p>{context?.method_display?.label??"积温参考"}：{bounds.lower_gdu.toFixed(1)}{bounds.lower_gdu===bounds.upper_gdu?'':'–'+bounds.upper_gdu.toFixed(1)} {context?.method_display?.unit??"（单位待核对）"}</p>
       <p>截至当地日期 {context?.as_of_local_date}（{context?.local_time_zone}），共 {bounds.expected_day_count} 天；{bounds.missing_or_invalid_day_count} 天缺测/无效，其中 {bounds.absent_date_count} 天整行缺失，播种日期或当天时间不确定 {bounds.planting_uncertain_day_count} 天。</p>
       {active&&context?.stage_authority?.epistemic_class==='THERMAL_MODEL_DERIVED'&&context.stage_authority.resolved_biological_stage&&<p>已核适用的阶段模型结果（仅供本计划复查）：{stageLabels[context.stage_authority.resolved_biological_stage]??'阶段未核对'}。分区 {context.stage_authority.scope.zone_id}（适用区域 {context.stage_region_id??'未核对'}），不代表全田实测或作业授权。</p>}
       <p>{stage?.candidate_biological_stages.length?'有限适用阶段模型参考：'+stage.candidate_biological_stages.map(s=>stageLabels[s]??'阶段未核对').join(' / ')+'。不是田间实测阶段。':'科学阶段：未评价。尚无完整温度覆盖或适用品种阶段依据。'}</p></>:
