@@ -25,6 +25,10 @@ export const BUILTIN_CROP_DESCRIPTORS_V1:readonly CropSkillSnapshotV1[]=[
   {crop_code:"WHEAT",label:"小麦",products:[{product_type:"WHEAT_GRAIN",label:"小麦籽粒"}],thermal_method_id:null,reviewed_sowing_adapter:null,production_science_adapter:null,skill_id:"geox.crop.wheat",version:"1",definition_fact_id:null,binding_fact_id:null,semantics:"MANAGER_CROP_CAPABILITY_DESCRIPTOR_NOT_SCIENTIFIC_AUTHORITY"},
 ];
 export const builtinCropSkillV1=(code:string)=>BUILTIN_CROP_DESCRIPTORS_V1.find(d=>d.crop_code===normalizeCropSkillCodeV1(code))??null;
+export function cropScienceReferencesChangedV1(active:CropSkillSnapshotV1|null|undefined,saved:CropSkillSnapshotV1|undefined,crop:string):boolean{
+  const original=saved??builtinCropSkillV1(crop);
+  return !!active?.definition_fact_id&&(!original||active.production_science_adapter!==original.production_science_adapter||active.reviewed_sowing_adapter!==original.reviewed_sowing_adapter);
+}
 
 // A manifest stored in an existing skill_definition_v1 binding_conditions
 // namespace is data only. Registered products cannot reuse a different crop's
@@ -34,7 +38,7 @@ export const builtinCropSkillV1=(code:string)=>BUILTIN_CROP_DESCRIPTORS_V1.find(
 export function parseRegisteredCropDescriptorV1(input:unknown,crop:string):CropSkillDescriptorV1|null{
   if(!input||typeof input!=="object"||Array.isArray(input))return null;
   const v=input as Record<string,unknown>,code=normalizeCropSkillCodeV1(crop);
-  if(!id(v.crop_code)||normalizeCropSkillCodeV1(v.crop_code)!==code||!label(v.label)||!Array.isArray(v.products)||v.products.length<1||v.products.length>16||Object.keys(v).some(k=>!["crop_code","label","products"].includes(k)))return null;
+  if(!id(v.crop_code)||normalizeCropSkillCodeV1(v.crop_code)!==code||!label(v.label)||!Array.isArray(v.products)||v.products.length<1||v.products.length>16||Object.keys(v).some(k=>!["crop_code","label","products","methods"].includes(k)))return null;
   const reserved=new Map(BUILTIN_CROP_DESCRIPTORS_V1.flatMap(d=>d.products.map(p=>[p.product_type,d.crop_code] as const)));
   const products:CropHarvestProductV1[]=[];
   for(const p of v.products){
@@ -42,5 +46,18 @@ export function parseRegisteredCropDescriptorV1(input:unknown,crop:string):CropS
     products.push({product_type:p.product_type,label:p.label});
   }
   const builtin=builtinCropSkillV1(code);
-  return {crop_code:code,label:v.label,products,thermal_method_id:builtin?.thermal_method_id??null,reviewed_sowing_adapter:builtin?.reviewed_sowing_adapter??null,production_science_adapter:builtin?.production_science_adapter??null};
+  // This is the reviewed implementation catalogue, not a manifest-provided
+  // algorithm. Explicit selection can narrow it, never extend eligibility.
+  const allowed={thermal_method_id:builtin?.thermal_method_id??null,reviewed_sowing_adapter:builtin?.reviewed_sowing_adapter??null,production_science_adapter:builtin?.production_science_adapter??null};
+  const selected={...allowed};
+  if(v.methods!==undefined){
+    if(!v.methods||typeof v.methods!=="object"||Array.isArray(v.methods))return null;
+    const methods=v.methods as Record<string,unknown>,keys=Object.keys(allowed) as (keyof typeof allowed)[];
+    if(Object.keys(methods).length!==keys.length||keys.some(k=>!(k in methods)||methods[k]!==null&&methods[k]!==allowed[k]))return null;
+    selected.thermal_method_id=methods.thermal_method_id===null?null:allowed.thermal_method_id;
+    selected.reviewed_sowing_adapter=methods.reviewed_sowing_adapter===null?null:allowed.reviewed_sowing_adapter;
+    selected.production_science_adapter=methods.production_science_adapter===null?null:allowed.production_science_adapter;
+    if(selected.reviewed_sowing_adapter&&!selected.production_science_adapter)return null;
+  }
+  return {crop_code:code,label:v.label,products,...selected};
 }

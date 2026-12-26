@@ -4,7 +4,8 @@ import { readFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 import Fastify from "fastify";
 import { registerSkillsV1Routes } from "../src/routes/skills_v1.ts";
-import { managerCropSkillCatalogV1 } from "../src/domain/program/manager_crop_skill_v1.ts";
+import { managerCropSkillCatalogV1, managerCropProductionScienceEnabledV1 } from "../src/domain/program/manager_crop_skill_v1.ts";
+import { withDeclaredSoilScienceReaderV1 } from "../src/domain/decision/manager_production_science_v1.ts";
 import { SkillDefinitionPayloadV1Schema } from "@geox/contracts";
 
 const modulePath=process.env.GEOX_TEST_SOWING_PGLITE_MODULE;
@@ -63,10 +64,38 @@ test("authorized crop package install, upgrade, disable and history through docu
   assert.equal(await count(),6);
   const audit=await db.query("SELECT actor_id,token_id,action,result FROM security_audit_event_v1 ORDER BY occurred_at");
   assert.equal(audit.rows.length,4);assert(audit.rows.every(x=>x.actor_id==="admin-test-actor"&&x.token_id==="admin-test-id"&&x.result==="ALLOW"));
+  // A reviewed existing method can be selected or narrowed for its own
+  // supported crop. It cannot be attached to an unrelated crop or authorize
+  // previously unqualified science. Current evaluation and history diverge
+  // deliberately at an adapter change until the original plan rebinds.
+  const initialCorn=(await catalog()).active.find(x=>x.crop_code==="CORN");
+  const methods={thermal_method_id:initialCorn.thermal_method_id,reviewed_sowing_adapter:initialCorn.reviewed_sowing_adapter,production_science_adapter:initialCorn.production_science_adapter};
+  await post({...install,crop_code:"UNSUPPORTED",descriptor:{...descriptor,crop_code:"UNSUPPORTED",methods}},400);
+  const corn={...install,crop_code:"CORN",version:"2",descriptor:{crop_code:"CORN",label:"Corn reviewed",products:initialCorn.products}};
+  await post(corn,400);
+  await post({...corn,version:"1",descriptor:{...corn.descriptor,methods}},400);
+  const minimal={...methods,reviewed_sowing_adapter:null};
+  const cornV2=(await post({...corn,descriptor:{...corn.descriptor,methods:minimal}},201)).item;
+  const currentCorn=(await catalog()).active.find(x=>x.crop_code==="CORN");
+  assert.equal(currentCorn.reviewed_sowing_adapter,null);assert.equal(currentCorn.production_science_adapter,methods.production_science_adapter);
+  assert.equal(currentCorn.thermal_method_id,methods.thermal_method_id);
+  const oldPlan={payload:{crop_code:"CORN",crop_skill_snapshot:initialCorn}},newPlan={payload:{crop_code:"CORN",crop_skill_snapshot:currentCorn}};
+  let calls=0;const qualifiedReader={inputs:{},selection:[{role:"fixture.reviewed",ref:"fixture",sha256:"a".repeat(64)}],assertCurrent(){}};
+  const read=withDeclaredSoilScienceReaderV1(async()=>{calls++;return qualifiedReader;},undefined,(a,p)=>managerCropProductionScienceEnabledV1({query},a,p));
+  assert.equal(await read(scope,oldPlan,{},null,"CURRENT"),null);assert.equal(calls,0);
+  assert.equal(await read(scope,newPlan,{},null,"CURRENT"),qualifiedReader);assert.equal(calls,1);
+  assert.equal(await read(scope,oldPlan,{},null,"REPLAY",qualifiedReader.selection),qualifiedReader);assert.equal(calls,2);
+  await new Promise(r=>setTimeout(r,5));
+  const cornV3=(await post({...corn,version:"3",expected_binding_fact_id:cornV2.binding_fact_id,descriptor:{...corn.descriptor,methods}},201)).item;
+  assert.equal((await catalog()).active.find(x=>x.crop_code==="CORN").definition_fact_id,cornV3.definition_fact_id);
+  assert.equal(await read(scope,oldPlan,{},null,"CURRENT"),qualifiedReader);
+  assert.equal(await read(scope,newPlan,{},null,"CURRENT"),null);
+  assert.equal(await count(),10);
+  console.log("PASS_EXISTING_REVIEWED_METHOD_REFS_CROP_MATCH_CURRENT_AND_HISTORICAL_REPLAY");
   // Failure rolls back both the definition and binding, never half-install.
   await db.exec("DROP TABLE security_audit_event_v1");
   const other={...install,crop_code:"OTHER_TEST",descriptor:{...descriptor,crop_code:"OTHER_TEST"}};
-  await post(other,500);assert.equal(await count(),6);
+  await post(other,500);assert.equal(await count(),10);
   assert(!((await catalog()).active.some(x=>x.crop_code==="OTHER_TEST")));
   console.log("PASS_CONTROLLED_CROP_PACKAGE_REGISTRY_HTTP_INSTALL_UPGRADE_DISABLE_NO_SCIENCE_AUTHORITY");
 });

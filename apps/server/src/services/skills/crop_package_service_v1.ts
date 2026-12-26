@@ -8,9 +8,10 @@ import { builtinCropSkillV1, CROP_SKILL_CAPABILITY_V1, normalizeCropSkillCodeV1,
 
 const identifier = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/);
 const scope = z.object({ tenant_id: z.string().min(1), project_id: z.string().min(1), group_id: z.string().min(1) }).strict();
+const methodRefs = z.object({thermal_method_id:identifier.nullable(),reviewed_sowing_adapter:identifier.nullable(),production_science_adapter:identifier.nullable()}).strict();
 const common = { schema: z.literal("geox.manager.crop-package.v1"), scope, crop_code: identifier, version: identifier, expected_binding_fact_id: z.string().min(1).nullable(), reason: z.string().trim().min(1).max(1000) };
 export const ManagerCropPackageRequestV1Schema = z.discriminatedUnion("action", [
-  z.object({ ...common, action: z.literal("install"), descriptor: z.object({ crop_code: identifier, label: z.string(), products: z.array(z.object({ product_type: identifier, label: z.string() }).strict()).min(1).max(16) }).strict() }).strict(),
+  z.object({ ...common, action: z.literal("install"), descriptor: z.object({ crop_code: identifier, label: z.string(), products: z.array(z.object({ product_type: identifier, label: z.string() }).strict()).min(1).max(16),methods:methodRefs.optional() }).strict() }).strict(),
   z.object({ ...common, action: z.literal("disable") }).strict(),
 ]);
 type Request = z.infer<typeof ManagerCropPackageRequestV1Schema>;
@@ -33,10 +34,12 @@ export async function applyManagerCropPackageV1(pool: Pool, auth: AoActAuthConte
   if (auth.role !== "admin" || !auth.scopes.includes("skill.definition.write") || !auth.scopes.includes("skill.binding.write") || auth.allowed_field_ids.length) throw new CropPackageErrorV1(403, "SKILL_PACKAGE_WRITE_DENIED");
   if (auth.tenant_id !== request.scope.tenant_id || auth.project_id !== request.scope.project_id || auth.group_id !== request.scope.group_id) throw new CropPackageErrorV1(404, "NOT_FOUND");
   const code = normalizeCropSkillCodeV1(request.crop_code), skill_id = "geox.crop." + code.toLowerCase();
-  if (builtinCropSkillV1(code)) throw new CropPackageErrorV1(400, "REVIEWED_BUILTIN_CROP_REQUIRES_EXISTING_RELEASE_PATH");
+  const builtin=builtinCropSkillV1(code);
+  if(builtin && (request.version===builtin.version || request.action==="install"&&!request.descriptor.methods))throw new CropPackageErrorV1(400,"BUILTIN_CROP_REQUIRES_EXPLICIT_REVIEWED_METHODS_AND_NEW_VERSION");
   const descriptor = request.action === "install" ? parseRegisteredCropDescriptorV1(request.descriptor, code) : null;
   if (request.action === "install" && !descriptor) throw new CropPackageErrorV1(400, "INVALID_CROP_DESCRIPTOR");
-  const raw = descriptor && { crop_code: descriptor.crop_code, label: descriptor.label, products: descriptor.products };
+  const raw = descriptor && { crop_code: descriptor.crop_code, label: descriptor.label, products: descriptor.products,
+    ...(request.action==="install"&&request.descriptor.methods?{methods:{thermal_method_id:descriptor.thermal_method_id,reviewed_sowing_adapter:descriptor.reviewed_sowing_adapter,production_science_adapter:descriptor.production_science_adapter}}:{}) };
   const client = await pool.connect();
   try {
     await client.query("BEGIN");

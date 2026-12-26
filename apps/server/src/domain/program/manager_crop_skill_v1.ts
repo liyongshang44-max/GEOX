@@ -3,7 +3,7 @@
 import type {PoolClient} from "pg";
 import type {ManagerAuthorityV1} from "../../auth/manager_authority_v1.js";
 import {computeSkillRegistryReadRowsV1,type SkillRegistryReadRow} from "../../projections/skill_registry_read_v1.js";
-import {BUILTIN_CROP_DESCRIPTORS_V1,CROP_SKILL_CAPABILITY_V1,normalizeCropSkillCodeV1,parseRegisteredCropDescriptorV1,type CropSkillSnapshotV1} from "../../../../../packages/crop-skills/src/index.js";
+import {BUILTIN_CROP_DESCRIPTORS_V1,cropScienceReferencesChangedV1,CROP_SKILL_CAPABILITY_V1,normalizeCropSkillCodeV1,parseRegisteredCropDescriptorV1,type CropSkillSnapshotV1} from "../../../../../packages/crop-skills/src/index.js";
 
 const descriptorSemantics="MANAGER_CROP_CAPABILITY_DESCRIPTOR_NOT_SCIENTIFIC_AUTHORITY" as const;
 export async function managerCropSkillCatalogV1(c:PoolClient,a:ManagerAuthorityV1){
@@ -55,5 +55,10 @@ export async function managerCropProductionScienceEnabledV1(c:PoolClient,a:Manag
   const catalog=await managerCropSkillCatalogV1(c,a),code=normalizeCropSkillCodeV1(p.payload.crop_code);
   if(catalog.disabled.includes(code))return false;
   const skill=catalog.active.find(d=>d.crop_code===code);
-  return skill?.production_science_adapter==="EXISTING_PRODUCTION_SCIENCE_READER_V1"||p.payload.crop_skill_snapshot===undefined;
+  const saved=p.payload.crop_skill_snapshot as CropSkillSnapshotV1|undefined;
+  // Historical plans replay exact qualified evidence separately. A CURRENT
+  // evaluation must not silently use a reviewed sowing adapter which a newer
+  // registered crop package removed (or start one without a plan snapshot).
+  if(cropScienceReferencesChangedV1(skill,saved,code))return false;
+  return skill?.production_science_adapter==="EXISTING_PRODUCTION_SCIENCE_READER_V1"||(!skill?.definition_fact_id&&saved===undefined);
 }

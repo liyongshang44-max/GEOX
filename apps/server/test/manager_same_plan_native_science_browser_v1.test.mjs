@@ -647,6 +647,43 @@ test(qualifiedPdfPath?'R2 same original plan: reviewed PDF science, original bas
    await expect(savedReadout.getByText(new RegExp(fresh.fact_id))).toBeVisible();
    assert.deepEqual((await query("SELECT count(*)::int AS n FROM public.facts")).rows,before.rows);
    console.log("PASS MANAGER_PRIMARY_NEXT_ACTION_TO_ADR_REFERENCE_WITHOUT_CANDIDATE_NO_WRITE");
+   // The package's current method selection changes independently of the
+   // original saved plan. Existing qualified sources and historical facts
+   // remain intact; the manager sees a concrete next step rather than silence.
+   const {registerSkillsV1Routes}=await import('../src/routes/skills_v1.ts');
+   const adminApp=Fastify(),scope={tenant_id:profile.scope.tenant_id,project_id:profile.scope.project_id,group_id:profile.scope.group_id};
+   const oldTokens=process.env.GEOX_TOKENS_JSON,oldRuntime=process.env.GEOX_RUNTIME_ENV;
+   try{
+    process.env.GEOX_RUNTIME_ENV='development';
+    process.env.GEOX_TOKENS_JSON=JSON.stringify({version:'ao_act_tokens_v0',tokens:[{...scope,token:'isolated-method-maintainer',token_id:'isolated-method-token',actor_id:'isolated-method-actor',role:'admin',scopes:['skill.definition.write','skill.binding.write'],revoked:false}]});
+    await db.exec(await readFile(new URL('../db/migrations/2026_04_30_security_audit_event_v1.sql',import.meta.url),'utf8'));
+    registerSkillsV1Routes(adminApp,pool);
+    const originalCrop=p.payload.crop_skill_snapshot;assert.equal(originalCrop.crop_code,'CORN');
+    const methods={thermal_method_id:originalCrop.thermal_method_id,reviewed_sowing_adapter:originalCrop.reviewed_sowing_adapter,production_science_adapter:originalCrop.production_science_adapter};
+    const install=async(version,expected,selected)=>{
+      const payload={schema:'geox.manager.crop-package.v1',action:'install',scope,crop_code:'CORN',version,expected_binding_fact_id:expected,reason:'TEST_ONLY method selection',descriptor:{crop_code:'CORN',label:originalCrop.label,products:originalCrop.products,methods:selected}};
+      const response=await adminApp.inject({method:'POST',url:'/api/v1/skill/register',headers:{authorization:'Bearer isolated-method-maintainer'},payload});assert.equal(response.statusCode,201,response.body);return response.json().item;
+    };
+    const narrowed=await install('reviewed-2',null,{...methods,reviewed_sowing_adapter:null});
+    await page.reload();await open('TEST_ONLY 田块 A');await planTab();await page.getByLabel('已有经营计划').selectOption(p.payload.program_id);
+    await expect(page.getByText(/作物的科学方法已经更新。历史计划保留原来的依据/)).toBeVisible();
+    await expect(action('更新原计划依据')).toBeEnabled();
+    await action('更新原计划依据').click();await expect(action('保存新版本')).toBeVisible();
+    await action('收起生产目标编辑').click();
+    const retained=await page.evaluate(async({origin,id})=>(await fetch(origin+'/decision-bases/'+id).then(r=>r.json())).item,{origin,id:first.fact_id});
+    assert.equal(science(retained).results.nitrogen.candidate.effective_n_kg_ha,110);
+    assert.equal(science(retained).results.irrigation.candidate_work.length,1);
+    await install('reviewed-3',narrowed.binding_fact_id,methods);
+    await page.reload();await open('TEST_ONLY 田块 A');await planTab();await page.getByLabel('已有经营计划').selectOption(p.payload.program_id);
+    await expect(page.getByText(/作物的科学方法已经更新。历史计划保留原来的依据/)).toHaveCount(0);
+    await expect(savedReadout.getByText(new RegExp(fresh.fact_id))).toBeVisible();
+    assert.equal((await query("SELECT count(*)::int AS n FROM public.facts")).rows[0].n,before.rows[0].n+4);
+    console.log("PASS_REVIEWED_CROP_METHOD_CHANGE_MANAGER_NEXT_STEP_AND_ORIGINAL_BASIS");
+   }finally{
+    if(oldTokens===undefined)delete process.env.GEOX_TOKENS_JSON;else process.env.GEOX_TOKENS_JSON=oldTokens;
+    if(oldRuntime===undefined)delete process.env.GEOX_RUNTIME_ENV;else process.env.GEOX_RUNTIME_ENV=oldRuntime;
+    await adminApp.close();
+   }
  }
  if(!continuous){
    owner.field_grants=owner.field_grants.filter(x=>x!=='READ_DECISION_BASIS');owner.revision++;

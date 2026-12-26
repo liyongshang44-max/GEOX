@@ -4600,7 +4600,7 @@ function applyP13OpenApiAlignment(spec: any) {
           properties: { schema: { type:"string",enum:["geox.manager.crop-package.v1"] }, action: { enum: ["install","disable"] },
             scope: {type:"object",additionalProperties:false,required:["tenant_id","project_id","group_id"],properties:{tenant_id:{type:"string"},project_id:{type:"string"},group_id:{type:"string"}}},
             crop_code:{type:"string"},version:{type:"string"},expected_binding_fact_id:{type:"string",nullable:true},reason:{type:"string",minLength:1,maxLength:1000},
-            descriptor:{type:"object",additionalProperties:false,required:["crop_code","label","products"],properties:{crop_code:{type:"string"},label:{type:"string"},products:{type:"array",minItems:1,maxItems:16,items:{type:"object",additionalProperties:false,required:["product_type","label"],properties:{product_type:{type:"string"},label:{type:"string"}}}}}}
+            descriptor:{type:"object",additionalProperties:false,required:["crop_code","label","products"],properties:{crop_code:{type:"string"},label:{type:"string"},products:{type:"array",minItems:1,maxItems:16,items:{type:"object",additionalProperties:false,required:["product_type","label"],properties:{product_type:{type:"string"},label:{type:"string"}}}},methods:{type:"object",additionalProperties:false,required:["thermal_method_id","reviewed_sowing_adapter","production_science_adapter"],properties:{thermal_method_id:{type:"string",nullable:true},reviewed_sowing_adapter:{type:"string",nullable:true},production_science_adapter:{type:"string",nullable:true}}}}}
           },
           oneOf:[{properties:{action:{enum:["install"]}},required:["descriptor"]},{properties:{action:{enum:["disable"]}},not:{required:["descriptor"]}}]
         } } } },
