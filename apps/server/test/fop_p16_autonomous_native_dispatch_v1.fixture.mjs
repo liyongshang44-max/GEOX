@@ -73,6 +73,13 @@ export async function runFopNativeAutonomousDispatchFixtureV1(x){
   await real.logoutForAutonomousTest();x.clearManagerCredential();
   assert.equal(await taskCount(),0);assert.equal(await receiptCount(),0);
   const initial=await observe(1,25);
+  // Read-only qualification check for fixture setup: prove the ACTUAL
+  // existing science reader applies to the declared test crop/area and
+  // below-threshold observation. Do not produce a task or a dose here.
+  const initialPreview=(await reader.readSnapshot()).production_plan.sources.current_science_preview;
+  console.log('TEST_ONLY_B8_NATIVE_SCIENCE_PREFLIGHT',JSON.stringify({irrigation:initialPreview.results?.irrigation,days:initialPreview.reference_summary?.irrigation_days,candidates:initialPreview.candidates?.map(c=>c.candidate_id)}));
+  assert.equal(initialPreview.results?.irrigation?.status,'REFERENCE_EVALUATED','B8_NATIVE_REFERENCE_NOT_APPLICABLE');
+  assert(initialPreview.reference_summary?.irrigation_days?.some(d=>d.threshold_status==='BELOW_RAW'),'B8_INITIAL_BELOW_THRESHOLD_REQUIRED');
   host=await startManagerAutonomousNativeDispatchHostV1({mode:'TEST_ONLY',production_hold:true,reader:readerConfig,approval_ref:approvalRef,valid_until_ms:validUntil,interval_ms:1000,ports:{
    clock:Date.now,checkpoint:{async readCheckpoint(){return checkpoint;},async persist(expected,next){assert.equal(checkpoint?.revision??0,expected);const key='native-b8-checkpoint-'+program.fact_id+'-'+next.revision;const saved=await writeMark(key,'fop_autonomous_native_checkpoint_test_only_v1',{checkpoint:next});assert.equal(saved.rowCount,1);checkpoint=structuredClone(next);history.push(checkpoint);console.log("TEST_ONLY_B8_CHECKPOINT",next.revision,next.state,next.reason);}},
    native:{clock:Date.now,

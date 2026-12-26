@@ -163,7 +163,10 @@ try{
    await c.query('BEGIN');checkWrite();checkSeason();
    b6Program=await createManagerProgramV1(c,write,{request_id:'b6-native-original-program',season_id:bs.crop_cycle_id,crop_code:'CORN',name:'TEST_ONLY B6 original season program',create_planned_season:true,planned_season_period:period,
     goal_profile:{yield_priority:'medium',quality_priority:'medium',residue_priority:'medium',water_saving_priority:'high',cost_priority:'high'},
-    targets:{yield_kg_per_ha:null,seasonal_irrigation_mm:null,planned_area_ha:null},
+    // Only B8 has an explicit synthetic grain-maize production objective.
+    // The native FAO56 reference requires the declared product type AND
+    // covered area; the original B1–B7 business-only setup remains unknown.
+    targets:b8?{yield_kg_per_ha:1000,seasonal_irrigation_mm:null,planned_area_ha:0.001,yield_target_basis:{product_type:'GRAIN_MAIZE',moisture_pct:null,semantics:'MANAGER_DECLARED_PRODUCTION_TARGET'}}:{yield_kg_per_ha:null,seasonal_irrigation_mm:null,planned_area_ha:null},
     constraints:{forbid_pesticide_classes:[],forbid_fertilizer_types:[],max_irrigation_mm_per_day:20,manual_approval_required_for:[],allow_night_irrigation:false},budget:null},checkWrite,undefined,checkSeason,season.grant_source_ref);
    checkWrite();checkSeason();await c.query('COMMIT');
   }catch(e){await c.query('ROLLBACK').catch(()=>{});throw e;}finally{c.release();}
