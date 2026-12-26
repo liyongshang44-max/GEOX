@@ -724,6 +724,35 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
    assert.equal(firstBasis.basis.manager_program_snapshot.declared_target_total_kg,120000);
    assert.equal(firstBasis.basis.status,'PARTIAL');assert.equal(firstBasis.basis.manager_production_science,undefined);assert.equal(firstBasis.basis.action_authority,false);
    await planTab();await expect(page.getByText(/没有经过适用性验证的积温或生育阶段模型，尚未评价/)).toBeVisible();
+   // An ordinary manager's first direct declaration is its own dated source.
+   // No document or scientific qualification is fabricated, and an old Basis remains exact.
+   if(process.env.GEOX_TEST_MANAGER_DECLARATION_INPUTS==='1'){
+    await action('核对实际生产资料').click();await action('种子资料').click();
+    const form=rect('种子资料');await form.getByRole('button',{name:'录入资料',exact:true}).click();
+    await form.locator('input[type=file]').setInputFiles({name:'TEST_ONLY-source.txt',mimeType:'text/plain',buffer:Buffer.from('TEST_ONLY existing record')});
+    await expect(form.getByText('TEST_ONLY-source.txt',{exact:true})).toBeVisible();
+    await expect(form.getByLabel('资料来源或凭证名称',{exact:true})).toHaveAttribute('required','');
+    await expect(form.getByLabel('资料日期',{exact:true})).toHaveAttribute('required','');
+    await form.getByRole('button',{name:'取消编辑',exact:true}).click();
+    await form.getByRole('button',{name:'录入资料',exact:true}).click();
+    await form.getByLabel('品种正式名称').fill('TEST_ONLY 自报品种');
+    await expect(form.getByLabel('资料来源或凭证名称',{exact:true})).not.toHaveAttribute('required','');
+    await expect(form.getByLabel('资料日期',{exact:true})).not.toHaveAttribute('required','');
+    const seedSaved=apiResponse('POST','/'+first.payload.season_id+'/production-inputs');
+    await form.getByRole('button',{name:'保存资料',exact:true}).click();const response=await seedSaved;
+    const sent=response.request().postDataJSON();assert.equal(sent.seed.original,null);assert.equal(sent.seed.provenance.source_kind,'MANAGER_DECLARATION');assert.equal(sent.seed.provenance.source_ref,'经理本次声明');assert.equal(sent.seed.provenance.source_date,new Date().toISOString().slice(0,10));
+    await expect(form.getByText('已保存并回读确认')).toBeVisible();
+    await action('返回当前生产计划').click();
+    await action('核对实际生产资料').click();await action('实际供水资料').click();
+    const water=rect('实际供水资料');await water.getByRole('button',{name:'录入资料',exact:true}).click();
+    await water.getByLabel('供水来源',{exact:true}).fill('TEST_ONLY 自报供水');
+    await water.getByLabel('可供水开始日期',{exact:true}).fill(day(0));await water.getByLabel('可供水结束日期',{exact:true}).fill(day(5));
+    const waterSaved=apiResponse('POST','/'+first.payload.season_id+'/production-inputs');await water.getByRole('button',{name:'保存资料',exact:true}).click();const waterResponse=await waterSaved;
+    const w=waterResponse.request().postDataJSON();assert.equal(w.correction_reason,'补录供水资料');assert.deepEqual(w.seed,sent.seed);assert.equal(w.water.provenance.source_kind,'MANAGER_DECLARATION');assert.equal(w.water.flow_m3_per_h,null);assert.equal(w.water.provenance.source_ref,'经理本次声明');
+    await expect(water.getByText('已保存并回读确认')).toBeVisible();await action('返回当前生产计划').click();
+    assert.deepEqual(await readBasis(first),firstBasis);
+    console.log('PASS_MANAGER_DIRECT_DECLARATION_NEW_SEED_WATER_NO_REDUNDANT_SOURCE_OR_CORRECTION_REASON_HISTORY_TEST_ONLY');
+   }
    // Version change reuses original program; old Basis remains exact.
    const v2=await register('2',{...descriptor,label:'TEST_ONLY 新作物第二版'});
    await page.reload();await open('TEST_ONLY 田块 A');await planTab();
