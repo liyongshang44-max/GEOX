@@ -37,6 +37,52 @@ function checked(row:any,scope:Revision['scope']):Revision{
   new Set(b.active.map((x:Active)=>x.candidate_id)).size===b.active.length&&b.active.every((x:Active)=>id(x.candidate_id)&&id(x.work_id)&&id(x.basis_fact_id)&&Number.isSafeInteger(x.plan_revision)&&x.plan_revision<=b.revision),'AUTONOMOUS_WORK_REVISION_INTEGRITY');
  return b as Revision;
 }
+// Manager read projection: evidence of the last recorded reference, never a
+// live execution grant. Work-note reader has already checked owner, Program,
+// original Basis, and persisted source provenance. No new public read scope.
+type ReferenceWork=Pick<Awaited<ReturnType<typeof readPreseasonSoilWorkV1>>[number],'fact_id'|'draft'>;
+type ReferenceState='LATEST_RECORDED_REFERENCE'|'SUPERSEDED'|'WITHDRAWN'|'HISTORICAL_PROGRAM'|'UNVERIFIED';
+export type AutonomousReferenceWorkReadV1={state:ReferenceState;candidate_id:string;plan_revision:number;latest_recorded_revision:number|null;reference_status:AutonomousWorkOriginV1['reference_status'];conditional_window:AutonomousWorkOriginV1['conditional_window'];test_only:true;action_authority:false;physical_execution:false};
+export async function readAutonomousReferenceWorkStatesV1(c:Pick<PoolClient,'query'>,grant:ManagerAuthorityV1,program:ProgramFactV1,works:ReferenceWork[]):Promise<Map<string,AutonomousReferenceWorkReadV1>>{
+ const origins=works.filter(w=>!!w.draft.autonomous_creation),result=new Map<string,AutonomousReferenceWorkReadV1>();
+ if(!origins.length)return result;
+ const p=program.payload,scope={tenant_id:p.tenant_id,project_id:p.project_id,group_id:p.group_id,field_id:p.field_id,season_id:p.season_id,program_id:p.program_id,program_fact_id:program.fact_id};
+ need(grant.action==='READ_FIELD_PROGRAM'&&keys.slice(0,4).every(k=>grant[k as keyof ManagerAuthorityV1]===scope[k]),'AUTONOMOUS_WORK_READ_SCOPE_MISMATCH');
+ const project=(w:ReferenceWork,state:ReferenceState,latest:number|null)=>{
+  const o=w.draft.autonomous_creation!;
+  return {state,candidate_id:o.candidate_id,plan_revision:o.plan_revision,latest_recorded_revision:latest,reference_status:o.reference_status,conditional_window:o.conditional_window,test_only:true as const,action_authority:false as const,physical_execution:false as const};
+ };
+ for(const w of origins)result.set(w.fact_id,project(w,w.draft.program_fact_id===program.fact_id?'UNVERIFIED':'HISTORICAL_PROGRAM',null));
+ const current=origins.filter(w=>w.draft.program_fact_id===program.fact_id);
+ if(!current.length)return result;
+ const rows=(await c.query("SELECT fact_id,source,record_json FROM public.facts WHERE source=$1 AND record_json->>'type'=$2 AND record_json#>>'{payload,tenant_id}'=$3 AND record_json#>>'{payload,project_id}'=$4 AND record_json#>>'{payload,group_id}'=$5 AND record_json#>>'{payload,field_id}'=$6 AND record_json#>>'{payload,season_id}'=$7 AND record_json#>>'{payload,program_id}'=$8 AND record_json#>>'{payload,program_fact_id}'=$9 LIMIT 201",[source,type,...keys.map(k=>scope[k])])).rows;
+ try{
+  need(rows.length>0&&rows.length<=200,'AUTONOMOUS_WORK_REVISION_READ_LIMIT');
+  const revisions=rows.map(r=>checked(r,scope)).sort((a,b)=>a.revision-b.revision);
+  const byId=new Map(current.map(w=>[w.fact_id,w])),active=new Map<string,Active>(),states=new Map<string,ReferenceState>();
+  for(const [i,r] of revisions.entries()){
+   need(r.revision===i+1&&id(r.basis_fact_id)&&hex(r.source_science_sha256),'AUTONOMOUS_WORK_REVISION_GAP');
+   const lists=[r.created_work_ids,r.superseded_work_ids,r.withdrawn_work_ids];
+   need(lists.every(l=>Array.isArray(l)&&l.every(id)&&new Set(l).size===l.length)&&new Set(lists.flat()).size===lists.flat().length,'AUTONOMOUS_WORK_REVISION_ID_CONFLICT');
+   for(const [list,state] of [[r.superseded_work_ids,'SUPERSEDED'],[r.withdrawn_work_ids,'WITHDRAWN']] as const)
+    for(const workId of list){need(active.has(workId),'AUTONOMOUS_WORK_REVISION_REMOVAL_MISMATCH');active.delete(workId);states.set(workId,state);}
+   for(const workId of r.created_work_ids){
+    const w=byId.get(workId),o=w?.draft.autonomous_creation,link=r.active.find(a=>a.work_id===workId);
+    need(o&&link&&!states.has(workId)&&o.program_fact_id===program.fact_id&&o.basis_fact_id===r.basis_fact_id&&w!.draft.basis_fact_id===r.basis_fact_id&&o.plan_revision===r.revision&&o.candidate_id===link.candidate_id&&link.basis_fact_id===o.basis_fact_id&&link.plan_revision===o.plan_revision&&o.plan_semantic_sha256===r.semantic_sha256&&o.source_science_sha256===r.source_science_sha256&&o.service_subject===r.service_subject&&o.approval_ref===r.approval_ref&&isDeepStrictEqual(o.delegation_ref,r.delegation_ref),'AUTONOMOUS_WORK_REVISION_ORIGIN_MISMATCH');
+    if(o.supersedes_work_id)need(r.superseded_work_ids.includes(o.supersedes_work_id)&&byId.get(o.supersedes_work_id)?.draft.autonomous_creation?.candidate_id===o.candidate_id,'AUTONOMOUS_WORK_REVISION_SUPERSESSION_MISMATCH');
+    active.set(workId,link);states.set(workId,'LATEST_RECORDED_REFERENCE');
+   }
+   need(r.superseded_work_ids.every(old=>r.created_work_ids.filter(next=>byId.get(next)?.draft.autonomous_creation?.supersedes_work_id===old).length===1),'AUTONOMOUS_WORK_MISSING_SUPERSEDING_NOTE');
+   need(active.size===r.active.length&&r.active.every(l=>isDeepStrictEqual(active.get(l.work_id),l)),'AUTONOMOUS_WORK_ACTIVE_SET_MISMATCH');
+  }
+  need(states.size===byId.size,'AUTONOMOUS_WORK_REVISION_UNLINKED_NOTE');
+  const latest=revisions.at(-1)!.revision;
+  for(const w of current)result.set(w.fact_id,project(w,states.get(w.fact_id)!,latest));
+ }catch{ // corrupt, missing, incomplete evidence stays UNVERIFIED/read-only
+  return result;
+ }
+ return result;
+}
 export async function materializeAutonomousReferenceDraftRevisionV1(c:PoolClient,input:{
  lease:Lease;readProgram:ManagerAuthorityV1;readBasis:ManagerAuthorityV1;program:ProgramFactV1;plan:AutonomousSeasonPlanReviewV1;
  config:ManagerBasisSourcesV1;selection:ManagerProductionEvidenceSelectionV1;

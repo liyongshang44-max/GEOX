@@ -28,6 +28,7 @@ export async function recordProductionMeasureFeedbackV1(c:PoolClient,a:Scope,pro
  const i=parsed.data;
  if(stored)need(same(i,stored.feedback_intent),"WORK_FEEDBACK_CONFLICT");
  const next=works.find(w=>w.fact_id===i.successor_work_fact_id);
+ if(write)need(!old.draft.autonomous_creation&&!next?.draft.autonomous_creation,"AUTONOMOUS_REFERENCE_NOT_MANAGER_EXECUTION");
  need(next&&next.fact_id!==old.fact_id&&next.draft.production_measure?.kind===old.draft.production_measure.kind&&next.draft.season_id===old.draft.season_id&&Date.parse(next.created_at)>Date.parse(old.created_at),"MEASURE_FEEDBACK_SUCCESSOR_INVALID");
  const op=await ports.exact(program,old.draft.program_fact_id) as ProgramFactV1,np=await ports.exact(program,next.draft.program_fact_id) as ProgramFactV1;
  need(op.payload.season_id===np.payload.season_id&&op.payload.crop_code===np.payload.crop_code&&(op.fact_id===np.fact_id||(np.payload.revision?.previous_fact_id===op.fact_id&&np.payload.revision?.edited_by===a.actor_id)),"MEASURE_FEEDBACK_PROGRAM_MISMATCH");

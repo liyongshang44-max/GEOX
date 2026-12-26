@@ -9,6 +9,7 @@ import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {Pool} from 'pg';
 import {createIsolatedAutonomousKeycloakServiceIdentityV1} from '../../../scripts/product/e2e01/adr-formal-credential.mjs';
+import {readAutonomousReferenceWorkStatesV1} from '../src/domain/program/manager_autonomous_reference_draft_writer_v1.ts';
 import {createManagerAutonomousDraftAuthorityV1} from '../src/auth/manager_autonomous_draft_authority_v1.ts';
 import {createManagerAutonomousServiceAuthorityV1} from '../src/auth/manager_autonomous_service_authority_v1.ts';
 import {createManagerAutonomousNativeReaderV1} from '../src/services/manager_autonomous_native_reader_v1.ts';
@@ -52,7 +53,7 @@ export async function runFopNativeAutonomousDispatchFixtureV1(x){
    IRRIGATION_REVIEW:{resource_ref:'TEST_ONLY-b8-virtual-reservoir',available_quantity:available,quantity_unit:'M3_GROSS'}};
   return {scope:requested,program_fact_id,source_ref:'TEST_ONLY-b9-stock-reading-'+now,observed_at_ms:now,valid_until_ms:now+60000,evidence_class:'TEST_ONLY',source_lane:'SIMULATED_DEV_ONLY',actual_quantity:null,physical_execution:false,action_authority:false,rows:candidate_ids.filter(id=>Object.hasOwn(stock,id)).map(id=>({candidate_id:id,...stock[id],duration_ms:null,windows:[]}))};
  }}:undefined;
- const autoDrafts=process.env.FOP_B10_NATIVE_AUTONOMOUS_DRAFT_TEST_ONLY==='1';let draftActive=true;
+ const autoDrafts=process.env.FOP_B10_NATIVE_AUTONOMOUS_DRAFT_TEST_ONLY==='1';let draftActive=true,referenceProjection=null;
  const draftPermit=autoDrafts?{purpose:'AUTONOMOUS_REFERENCE_DRAFT_TEST_ONLY',status:'ACTIVE',test_only:true,production_hold:true,physical_execution:false,action_authority:false,scope:permit.scope,owner_actor_id:actor,service_subject:cfg.autonomous.subject,service_issuer:real.issuer,principal_kind:'SERVICE_ACCOUNT',canonical_tenant_ref:real.tenant,membership_ref:membershipRef,mapping_version:mapping,approval_ref:'TEST_ONLY-b10-owner-reference-drafts',grant_source_ref:{issuer:'urn:geox:private-test-owner',id:'b10-autonomous-draft-delegation',version:'1'},valid_until_ms:validUntil,max_drafts_per_revision:8}:null;
  const draftAuthority=autoDrafts?createManagerAutonomousDraftAuthorityV1({permit:draftPermit,readCurrentPermit:()=>active&&draftActive?structuredClone(draftPermit):null,identity:identity.identity,readerAuthority:auth}):undefined;
  const readerConfig={pool:runtime,authority:auth,getCredential:identity.getCredential,sources:{mode:'TEST_ONLY',retained_only:true,basis:sources,assertCurrent:()=>{if(!active)throw Error('SERVICE_SOURCE_REVOKED');return true;}},...(planning?{planning}:{}),...(draftAuthority?{draftAuthority}:{})};
@@ -158,7 +159,19 @@ export async function runFopNativeAutonomousDispatchFixtureV1(x){
    else if(postPhase===1){assert.equal(await receiptCount(),1);unavailable=true;postPhase=2;notifier('TEST_ONLY-b8-source-disconnected');}
    else if(postPhase===2&&checkpoint?.reason==='SOURCE_OR_CONNECTION_UNAVAILABLE'){unavailable=false;postPhase=3;notifier(await observe(4,25.2));}
    else if(postPhase===3&&checkpoint?.source_event_ref===events[3]?.soil&&checkpoint.state==='WAIT'){
-    if(autoDrafts){draftActive=false;postPhase=5;notifier('TEST_ONLY-b10-draft-only-revoked');}
+    if(autoDrafts){
+     // Inspect the exact persisted Program work notes using the still-active
+     // scoped service read grant; this is a read-only test assertion.
+     if(process.env.FOP_B11_NATIVE_AUTONOMOUS_REFERENCE_READ_TEST_ONLY==='1'){
+      const r=await serviceGrant(),notes=(await runtime.query("SELECT fact_id,record_json FROM public.facts WHERE source='manager/field-program/production-measure/v1' AND record_json#>>'{payload,program_id}'=$1 AND record_json#>>'{payload,author_id}'=$2",[permit.scope.program_id,actor])).rows.map(w=>({fact_id:w.fact_id,draft:w.record_json.payload.work_draft}));
+      const projection=await readAutonomousReferenceWorkStatesV1(runtime,r.grant,program,notes);
+      const values=[...projection.values()];assert.equal(values.length,notes.length);
+      assert.equal(values.filter(v=>v.state==='LATEST_RECORDED_REFERENCE').length,1);assert(values.some(v=>v.state==='SUPERSEDED'));assert(values.some(v=>v.state==='WITHDRAWN'));assert(!values.some(v=>v.state==='UNVERIFIED'||v.action_authority||v.physical_execution));
+      assert(values.find(v=>v.state==='WITHDRAWN').candidate_id==='IRRIGATION_REVIEW');
+      referenceProjection={status:'PASS_B11_NATIVE_AUTONOMOUS_REFERENCE_READ_TEST_ONLY',states:values,execution_authority:false};
+     }
+     draftActive=false;postPhase=5;notifier('TEST_ONLY-b10-draft-only-revoked');
+    }
     else{active=false;postPhase=4;notifier('TEST_ONLY-b8-owner-revoked');return;}
    }else if(postPhase===5&&checkpoint?.source_event_ref==='TEST_ONLY-b10-draft-only-revoked'){assert.equal(checkpoint.draft_result?.status,'REFERENCE_DRAFT_HELD');assert.equal(checkpoint.draft_result.reason,'AUTONOMOUS_REFERENCE_DRAFT_DELEGATION_DENIED');assert.equal(checkpoint.state,'WAIT');active=false;postPhase=4;notifier('TEST_ONLY-b8-owner-revoked');return;}
    if(active)feedTimer=setTimeout(()=>feed().catch(e=>{feedError=e;}),250);
@@ -196,7 +209,7 @@ export async function runFopNativeAutonomousDispatchFixtureV1(x){
    draftEvidence={status:'PASS_B10_NATIVE_SERVICE_AUTONOMOUS_ORIGINAL_WORK_DRAFTS_TEST_ONLY',revision_count:revisions.length,work_draft_count:works.length,active_candidate_ids:revisions.at(-1).active.map(x=>x.candidate_id),reference_revisions:revisions,ordinary_service_write_denied:true,independent_draft_revocation_denied:true,actual_operating_fact_written:false,physical_execution:false};
    console.log(JSON.stringify(draftEvidence));
   }
-  const result={status:'PASS_FOP_B8_NATIVE_AUTONOMOUS_EVENT_TO_ORIGINAL_RECEIPT_TEST_ONLY',...(draftEvidence?{autonomous_work_drafts:draftEvidence}:{}),...(multiPlan?{multi_measure_plan_status:'PASS_B9_NATIVE_SERVICE_MULTI_MEASURE_REFERENCE_REVISIONS_TEST_ONLY',multi_measure_plan_history:planHistory}:{}),manager_logged_out:true,interactive_operations_after_setup:0,actual_service_account:true,autonomous_native_submit_count:submitCount,native_task_count:1,native_receipt_count:1,automatic_followup_count:applied,source_disconnect_and_recovery:true,duplicate_event_no_duplicate_receipt:true,owner_revocation_stopped:true,program_fact_id:program.fact_id,case_ref:permit.case_ref,operating_fact_id:done.operating_fact_id,receipt_fact_id:done.receipt_fact_id,simulated_water_m3:done.water_m3,simulated_cost_minor:done.estimated_cost_minor,remaining_virtual_water_m3:available,actual_cost:null,actual_operating_fact_written:false,history,events,outcomes,test_only:true,physical_execution:false,production:false};
+  const result={status:'PASS_FOP_B8_NATIVE_AUTONOMOUS_EVENT_TO_ORIGINAL_RECEIPT_TEST_ONLY',...(draftEvidence?{autonomous_work_drafts:draftEvidence}:{}),...(referenceProjection?{autonomous_reference_read:referenceProjection}:{}),...(multiPlan?{multi_measure_plan_status:'PASS_B9_NATIVE_SERVICE_MULTI_MEASURE_REFERENCE_REVISIONS_TEST_ONLY',multi_measure_plan_history:planHistory}:{}),manager_logged_out:true,interactive_operations_after_setup:0,actual_service_account:true,autonomous_native_submit_count:submitCount,native_task_count:1,native_receipt_count:1,automatic_followup_count:applied,source_disconnect_and_recovery:true,duplicate_event_no_duplicate_receipt:true,owner_revocation_stopped:true,program_fact_id:program.fact_id,case_ref:permit.case_ref,operating_fact_id:done.operating_fact_id,receipt_fact_id:done.receipt_fact_id,simulated_water_m3:done.water_m3,simulated_cost_minor:done.estimated_cost_minor,remaining_virtual_water_m3:available,actual_cost:null,actual_operating_fact_written:false,history,events,outcomes,test_only:true,physical_execution:false,production:false};
   console.log(JSON.stringify(result));await writeFile(process.env.FOP_B8_RECEIPT,JSON.stringify(result,null,2)+'\n');
  }finally{if(feedTimer)clearTimeout(feedTimer);await host?.stop();identity.close();await telemetry.end();}
 }
