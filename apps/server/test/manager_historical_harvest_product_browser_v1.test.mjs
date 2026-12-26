@@ -150,7 +150,7 @@ test('R2 historical harvest: record, correct, reopen, read on original plan and 
   assert.equal((await query('SELECT count(*)::int n FROM public.facts')).rows[0].n,countBefore);
   await expect(page.getByText('已结束的生产季 · 原计划只供回看；历史实绩和经营记录仍可按权限维护。',{exact:true})).toBeVisible();
   await expect(action('编辑生产目标')).not.toBeVisible();
-  await tab('生产资料');await expect(action('录入或修改品种代码')).toBeDisabled();
+  await tab('生产资料');await page.getByText('高级：更正原计划已有的品种代码',{exact:true}).click();await expect(action('录入或修改品种代码')).toBeDisabled();
   await tab('生产季计划');
   await action('为已有作物季制定计划').click();
   const options=await page.getByLabel('实际作物季',{exact:true}).locator('option').evaluateAll(nodes=>nodes.map(n=>n.value));

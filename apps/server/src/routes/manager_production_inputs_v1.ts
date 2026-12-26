@@ -7,6 +7,7 @@ import {ManagerAuthorityErrorV1,type ManagerAuthorizerV1,type ManagerAuthorityV1
 import {digest,sha256} from '../domain/field/soil_csv_p2_v1.js';
 import {validManagerPolygonV1,managerBoundaryDerivedAreaM2V1} from '../domain/field/manager_polygon_v1.js';
 import {calculateDeclaredWaterSupplyV1} from '../domain/field/declared_water_supply_v1.js';
+import {previewLocalSeedLabelImageV1} from '../domain/field/manager_seed_label_preview_v1.js';
 const id=z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/);
 const day=z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(x=>Number.isFinite(Date.parse(x))&&new Date(x).toISOString().slice(0,10)===x);
 const label=z.string().trim().min(1).max(300).refine(x=>!/[\x00-\x1f\x7f]/.test(x));
@@ -14,6 +15,7 @@ const hex=z.string().regex(/^[a-f0-9]{64}$/);
 const amount=z.number().finite().min(0).max(1e9);
 const provenance=z.object({source_kind:z.enum(['MANAGER_DECLARATION','MANAGER_TRANSCRIPTION','RETAINED_ORIGINAL']),source_ref:label,source_date:day}).strict();
 const original=z.object({name:label,media_type:z.enum(['application/pdf','image/jpeg','image/png','text/plain']),base64:z.string().max(87384).refine(x=>{const b=Buffer.from(x,'base64');return b.length>0&&b.length<=65536&&b.toString('base64')===x;})}).strict();
+const labelPreview=z.object({mode:z.literal('PREVIEW_SEED_LABEL'),original:original.refine(x=>x.media_type==='image/png'||x.media_type==='image/jpeg')}).strict();
 const arable=z.object({area_ha:amount.max(1000000),boundary_sha256:hex,provenance:provenance.extend({source_kind:z.enum(['MANAGER_DECLARATION','MANAGER_TRANSCRIPTION'])})}).strict();
 const seed=z.object({crop_code:id,variety_name:label,supplier:label.nullable(),lot_code:label.nullable(),label_version:label.nullable(),maturity_system:label.nullable(),maturity_value:label.nullable(),provenance,original:original.nullable()}).strict().superRefine((v,c)=>{
  if((v.original!==null)!==(v.provenance.source_kind==='RETAINED_ORIGINAL')||(v.maturity_system===null)!==(v.maturity_value===null))c.addIssue({code:z.ZodIssueCode.custom,message:'SEED_SOURCE_OR_MATURITY_MISMATCH'});
@@ -378,10 +380,21 @@ export function registerManagerProductionInputsV1(app:FastifyInstance,pool:Pool,
    const a=await authority.authorize(token,p.field_id,action);
    let archiveRead:ManagerAuthorityV1|undefined;
    const check=()=>{authority.assertCurrent(a,p.field_id,action);if(archiveRead){authority.assertCurrent(archiveRead,p.field_id,'READ_FIELD_ASSET_ARCHIVE');if(!archiveSameGrant(a,archiveRead))throw new ManagerAuthorityErrorV1(403,'ARCHIVE_GRANT_SCOPE_CHANGED');}};check();
-   c=await pool.connect();await c.query(write?'BEGIN':'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');await c.query("SET LOCAL lock_timeout='5s'");await c.query("SET LOCAL statement_timeout='15s'");
-   const b=await bind(c,a,p.season_id,write),versions=await history(c,a,p.season_id),prev=versions.at(-1)??null;
+   // A photo-preview request is confined to the already granted seasonal
+   // production-input entry. It runs in a read-only transaction and never
+   // saves a declaration, changes a plan, or grants scientific eligibility.
+   const preview=write&&(req.body as any)?.mode==='PREVIEW_SEED_LABEL'?labelPreview.parse(req.body):null;
+   c=await pool.connect();await c.query(write&&!preview?'BEGIN':'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');await c.query("SET LOCAL lock_timeout='5s'");await c.query("SET LOCAL statement_timeout='15s'");
+   const b=await bind(c,a,p.season_id,write&&!preview),versions=await history(c,a,p.season_id),prev=versions.at(-1)??null;
    let result:unknown;
-   if(write){
+   if(preview){
+    check();
+    const languages=process.env.GEOX_SEED_LABEL_OCR_LANG==='eng+chi_sim'?'eng+chi_sim':'eng';
+    try{
+     result=await previewLocalSeedLabelImageV1(Buffer.from(preview.original.base64,'base64'),preview.original.media_type as 'image/png'|'image/jpeg',{executable:process.env.GEOX_SEED_LABEL_OCR_PATH??'/usr/bin/tesseract',languages});
+    }catch(error){const code=(error as Error)?.message;await c.query('ROLLBACK');check();return reply.code(code==='SEED_LABEL_IMAGE_SIGNATURE'||code==='SEED_LABEL_IMAGE_DIMENSIONS'||code==='SEED_LABEL_IMAGE_SIZE'?400:503).send({ok:false,error:typeof code==='string'&&/^SEED_LABEL_[A-Z_]+$/.test(code)?code:'SEED_LABEL_OCR_UNAVAILABLE'});}
+    check();result={...(result as object),field_id:p.field_id,season_id:p.season_id,crop_code:b.season.crop,expected_fact_id:prev?.fact_id??null};
+   }else if(write){
     const v=input.parse(req.body),fid=factId(a,p.season_id,v.request_id),old=versions.find(x=>x.fact_id===fid);
     if(v.long_term_archive_fact_id){archiveRead=await authority.authorize(token,p.field_id,'READ_FIELD_ASSET_ARCHIVE');check();}
     if(old){need(old.actor_id===a.actor_id&&digest(old.intent)===digest(v),'PRODUCTION_INPUT_REQUEST_CONFLICT');result={fact_id:fid,idempotent_replay:true};}
@@ -395,7 +408,7 @@ export function registerManagerProductionInputsV1(app:FastifyInstance,pool:Pool,
    }else{
     result=seasonalReadback(a,b,versions);
    }
-   check();await c.query('COMMIT');if(!write)check();return reply.send({ok:true,test_only:true,production_eligible:false,item:result});
+   check();await c.query('COMMIT');if(!write||preview)check();return reply.send({ok:true,test_only:true,production_eligible:false,item:result});
   }catch(e){if(c)await c.query('ROLLBACK').catch(()=>{});if(e instanceof ManagerAuthorityErrorV1||e instanceof Hold)return reply.code(e.status).send({ok:false,error:e.message});if(e instanceof z.ZodError)return reply.code(400).send({ok:false,error:'INVALID_INPUT'});req.log.error({sqlstate:(e as any)?.code??null},'production inputs transaction failed');return reply.code(503).send({ok:false,error:'PRODUCTION_INPUT_UNAVAILABLE'});}finally{c?.release();}
  };
  app.get(path,(req,reply)=>run(req,reply,false));
