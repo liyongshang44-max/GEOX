@@ -15,7 +15,7 @@ import {managerCropSkillCatalogV1,currentManagerCropSkillV1,managerCropProductio
 import {additionalFieldFirstSeasonReadyV1,additionalFieldNextSeasonReadyV1,createManagerProgramV1,editManagerProgramV1,managerProgramCreateV1,managerProgramEditV1,readExactManagerProgramV1,readCurrentManagerProgramV1,listManagerProgramInputsV1,listManagerActiveSeasonThermalDeclarationsV1,ProgramHoldV1} from "../domain/program/manager_field_program_v1.js";
 import {assertManagerProductionReferenceCurrentV1,previewManagerProductionScienceV1,captureManagerDecisionTimeBasisV1,readManagerDecisionTimeBasisV1,readLatestManagerProgramBasisV1,managerProductionEvidenceSelectionV1,productionReferenceSummary,type ManagerBasisSourcesV1} from "../domain/decision/manager_decision_time_basis_v1.js";
 
-import {readNativeAutonomousStatusV1} from "../domain/program/manager_autonomous_native_checkpoint_store_v1.js";
+import {readNativeAutonomousStatusV1,readIsolatedAutonomousModelStatusV1,type IsolatedAutonomousModelReadPortV1} from "../domain/program/manager_autonomous_native_checkpoint_store_v1.js";
 import {readAutonomousReferenceWorkStatesV1} from "../domain/program/manager_autonomous_reference_draft_writer_v1.js";
 import {savePreseasonSoilWorkV1,readPreseasonSoilWorkV1,SoilWorkHoldV1} from "../domain/program/preseason_soil_work_store_v1.js";
 import {prepareSourceBoundMeasureV1,summarizeProductionMeasureV1} from "../domain/program/preseason_soil_work_draft_v1.js";
@@ -94,7 +94,7 @@ export function registerManagerDecisionWorkbenchV1(app:FastifyInstance,pool:Pool
     warehouse_id:string;lot_id:string;stock_ref:ManagerAuthorityV1["grant_source_ref"];
     source_ref:ManagerAuthorityV1["grant_source_ref"];valid_until_ms:number;
    }|null>;
- },readConfirmedFarmPlanGap?:FarmPlanGapReaderV1,standaloneCustomerOperating=false){
+ },readConfirmedFarmPlanGap?:FarmPlanGapReaderV1,standaloneCustomerOperating=false,isolatedAutonomousModel?:IsolatedAutonomousModelReadPortV1){
  const firstSeasonAuthority=async(req:FastifyRequest,a:ManagerAuthorityV1)=>{
   const token=/^Bearer ([^\s]+)$/i.exec(String(req.headers.authorization??""))?.[1];
   if(!token||!a.field_id||!additionalDraft?.assertFirstSeasonCurrent)
@@ -1428,7 +1428,7 @@ readProductionEvidence:async(a,p,cutoff,selection,mode)=>{
    }
    const sowingTiming={original_support_by_work:originalSowingSupport,current_windows:currentSowingTimeWindows};
    const autonomousStates=await readAutonomousReferenceWorkStatesV1(c,a,p,measureRecords);
-   const autonomousStatus=bg&&!savedSourceScopeUnavailable?await readNativeAutonomousStatusV1(c,a,p):null;
+   const autonomousStatus=bg&&!savedSourceScopeUnavailable?(await readNativeAutonomousStatusV1(c,a,p)??(isolatedAutonomousModel?await readIsolatedAutonomousModelStatusV1(isolatedAutonomousModel,a,p):null)):null;
    const linkedReviews=measureRecords.length?await listMeasureReviewsV1(c,measureScope,program):new Map();
    const productionMeasures=await Promise.all(measureRecords.map(async x=>{
      const saved=await recordProductionMeasureFeedbackV1(c,measureScope,program,x.fact_id,undefined,measurePorts,false,measureRecords);

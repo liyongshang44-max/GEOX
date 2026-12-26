@@ -139,6 +139,14 @@ jobs:
           test ! -e "$autonomous"
           GEOX_TEST_SOWING_PGLITE_MODULE="$GEOX_ISOLATED_TOOLS/node_modules/@electric-sql/pglite/dist/index.js" GEOX_TEST_FARM_OUTPUT="$autonomous" GEOX_TEST_AUTONOMOUS_REFERENCE_LOOP=1 GEOX_TEST_AUTONOMOUS_VIRTUAL_EXECUTION=1 GEOX_TEST_AUTONOMOUS_RUNTIME_DRIVER=1 GEOX_TEST_AUTONOMOUS_NATIVE_READER=1 GEOX_TEST_AUTONOMOUS_NATIVE_PROCESS=1 GEOX_TEST_AUTONOMOUS_SEASON_PLAN=1 node --import tsx --test apps/server/test/manager_same_plan_native_science_browser_v1.test.mjs
           test -s "$autonomous/TEST_ONLY-native-process-final.json"
+          # Final product trial: same manager app, no human operations during
+          # autonomous execution, actual model status/receipt on the original
+          # plan after authorized read-only re-entry.
+          productTrial="$RUNNER_TEMP/geox-autonomous-product-trial"
+          test ! -e "$productTrial"
+          GEOX_TEST_SOWING_PGLITE_MODULE="$GEOX_ISOLATED_TOOLS/node_modules/@electric-sql/pglite/dist/index.js" GEOX_TEST_FARM_OUTPUT="$productTrial" GEOX_TEST_AUTONOMOUS_REFERENCE_LOOP=1 GEOX_TEST_AUTONOMOUS_VIRTUAL_EXECUTION=1 GEOX_TEST_AUTONOMOUS_RUNTIME_DRIVER=1 GEOX_TEST_AUTONOMOUS_NATIVE_READER=1 GEOX_TEST_AUTONOMOUS_PRODUCT_TRIAL=1 node --import tsx --test apps/server/test/manager_same_plan_native_science_browser_v1.test.mjs
+          test -s "$productTrial/TEST_ONLY-autonomous-product-trial.json"
+          test -s "$productTrial/TEST_ONLY-autonomous-product-status.png"
           GEOX_TEST_SOWING_PGLITE_MODULE="$GEOX_ISOLATED_TOOLS/node_modules/@electric-sql/pglite/dist/index.js" GEOX_TEST_SCIENCE_TO_ANNUAL=1 GEOX_TEST_SOWING_WINDOW_CHANGE=1 node --import tsx --test apps/server/test/manager_same_plan_native_science_browser_v1.test.mjs
           node --import tsx --test apps/server/test/manager_explicit_historical_example_v1.test.mjs apps/server/src/domain/program/manager_plan_resource_review_v1.test.mjs apps/web/src/features/manager/managerPendingCropV1.test.mjs
           GEOX_TEST_SOWING_PGLITE_MODULE="$GEOX_ISOLATED_TOOLS/node_modules/@electric-sql/pglite/dist/index.js" GEOX_TEST_DYNAMIC_CROP_RECOVERY=1 node --import tsx --test apps/server/test/manager_same_plan_native_science_browser_v1.test.mjs
@@ -154,6 +162,14 @@ jobs:
         with:
           name: geox-native-autonomous-process-test-only-${{ github.sha }}
           path: ${{ runner.temp }}/geox-autonomous-native-process/TEST_ONLY-native-process-final.json
+          if-no-files-found: error
+      - name: Preserve original product autonomous trial evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: geox-autonomous-product-trial-test-only-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/geox-autonomous-product-trial/TEST_ONLY-autonomous-product-trial.json
+            ${{ runner.temp }}/geox-autonomous-product-trial/TEST_ONLY-autonomous-product-status.png
           if-no-files-found: error
       - name: Owner-approved source-faithfulness native and manager integration without real sources
         run: |

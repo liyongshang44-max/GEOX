@@ -240,6 +240,9 @@
 @media(max-width:650px){.r2CustomerApp .gxSharedPlanContext .gxPlanContextIdentity label{margin:0;width:100%;display:grid;grid-template-columns:minmax(0,1fr)}.r2CustomerApp .gxSharedPlanContext .gxPlanContextIdentity select{width:100%;max-width:none}}
 @media(min-width:901px){.gxFieldRail{max-height:calc(100vh - 28px);overflow:auto;overscroll-behavior:contain;scrollbar-width:thin}}
 .gxResourceDecisionSummary{border-top:1px solid #dce6e1;padding-top:12px}
+.gxAutonomousStatusSummary{border:1px solid #dce6e1;border-radius:12px;padding:14px;background:#f5faf7;min-width:0}
+.gxAutonomousStatusSummary h3{margin:0 0 8px}
+.gxAutonomousStatusSummary p{margin:6px 0}
 /* Verified on the real isolated Chromium entry: keep the menu toggle mobile-only,
    strengthen the primary/selected hierarchy, and show both decision layers soon. */
 .r2CustomerApp .gxFieldRail>.gxFieldMenuToggle{display:none!important}

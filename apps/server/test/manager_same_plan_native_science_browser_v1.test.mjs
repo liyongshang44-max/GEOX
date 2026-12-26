@@ -33,6 +33,8 @@ const autonomousVirtualExecution=process.env.GEOX_TEST_AUTONOMOUS_VIRTUAL_EXECUT
 const autonomousRuntimeDriver=process.env.GEOX_TEST_AUTONOMOUS_RUNTIME_DRIVER==='1';
 const autonomousNativeReader=process.env.GEOX_TEST_AUTONOMOUS_NATIVE_READER==='1';
 const autonomousNativeProcess=process.env.GEOX_TEST_AUTONOMOUS_NATIVE_PROCESS==='1';
+const autonomousProductTrial=process.env.GEOX_TEST_AUTONOMOUS_PRODUCT_TRIAL==='1';
+if(autonomousProductTrial&&(!autonomousNativeReader||!autonomousRuntimeDriver||!autonomousVirtualExecution||!autonomousReferenceLoop||autonomousNativeProcess))throw Error('Product trial requires isolated browser-independent virtual runtime');
 if(autonomousNativeProcess&&!autonomousNativeReader)throw Error('Independent process requires native reader mode');
 if(autonomousNativeReader&&!autonomousRuntimeDriver)throw Error('Native reader requires the isolated runtime driver');
 if(autonomousRuntimeDriver&&!autonomousVirtualExecution)throw Error('Autonomous runtime driver requires virtual scenario');
@@ -129,7 +131,7 @@ test(economicsReference?'R2 explicit historical comparison source and declared e
 
  const d=customerWorkspaceDirectory(()=>owner,profile,async f=>(await query('SELECT field_id FROM public.field_index_v1 WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id=$4',
   [profile.scope.tenant_id,profile.scope.project_id,profile.scope.group_id,f])).rows.length===1,()=>Date.now());
- let token=null,caseInput=null,caseAllowed=true;
+ let token=null,caseInput=null,caseAllowed=true,productTrialRead=null;
  const fscope={...profile.scope,field_id:A};
  const hasSession=req=>!!token&&req.headers.cookie?.split('; ').includes('geox_whole_test='+token);
  app.addHook('onRequest',async(req,reply)=>{
@@ -176,6 +178,7 @@ test(economicsReference?'R2 explicit historical comparison source and declared e
  }}):undefined;
  const explicitEconomicsContext={resolveDisplay:async()=>null,publicStationHistory:{scope:fscope,archive:{source:'KNMI_RETAINED_DAILY_STATION_HISTORY',source_url:'https://example.invalid/isolated-station',source_artifact_id:'TEST_ONLY-station-reference',geometry_sha256:sha256(JSON.stringify({type:'Polygon',coordinates:[[[4,51],[4.01,51],[4.01,51.01],[4,51.01],[4,51]]]})),scientific_qualification:'NOT_ESTABLISHED',spatial_transfer:'STATION_TO_FIELD_TRANSFER_NOT_ESTABLISHED',future_weather_prediction:false,action_authority:false,stations:[]}}};
  const auth=registerManagerPilotModuleV1(app,pool,{clock:()=>Date.now(),issuer,canonicalTenantRef:profile.tenantRef,customerWorkspaceName:owner.farm_name,r2DecisionWorkbench:'TEST_ONLY',r2PassiveFieldWork:'TEST_ONLY',
+  ...(autonomousProductTrial?{r2IsolatedAutonomousModelStatus:{mode:'TEST_ONLY',source_lane:'SIMULATED_DEV_ONLY',async read(req){return productTrialRead?productTrialRead(req):null;}}}:{}),
   identity:{kind:'FORMAL_PROVIDER_NEUTRAL_IDENTITY',async verify(x){assert.equal(x,token);return x;},
    authorize(x){assert.equal(x,token);return {issuer,subject,principal_kind:'HUMAN',canonical_tenant_ref:profile.tenantRef,membership_ref:profile.membershipRef,
     membership_status:'ACTIVE',mapping_version:'fdw-local-mapping-v1',credential_ref:hash(x),valid_until:expires};},authorizeResource(){return {};},invalidate(){}},
@@ -664,6 +667,11 @@ test(economicsReference?'R2 explicit historical comparison source and declared e
   const dry=await simulatedObservation(3,23);
   if(!autonomousRuntimeDriver){result=await loop.tick(dry);assert.equal(result.state,'REVIEW_REQUIRED');assert.equal(result.reason,'IRRIGATION_REFERENCE_DOSE_NOT_ESTABLISHED');assert.deepEqual(result.candidate_ids,['IRRIGATION_REVIEW']);}
   let virtualReceipt=null,modeledEffect=null,activeDriver=null,driverNotify=null,driverWait=null;
+  if(autonomousProductTrial)productTrialRead=async request=>{
+   const exact={...scope,program_fact_id:p.fact_id};if(digest(request.scope)!==digest(exact)||request.actor_id!=='fdw_'+subject)return null;
+   const item=await loadCheckpoint();if(!item)return null;
+   return {scope:exact,approval_ref:delegation.approval_ref,valid_until_ms:delegation.valid_until_ms,checkpoint:item,receipt:await readFile(join(output,'autonomous-virtual-irrigation-journal.json'),'utf8').then(JSON.parse).then(j=>j.status==='RECORDED'?j.receipt:null).catch(e=>{if(e.code==='ENOENT')return null;throw e;}),test_only:true,physical_execution:false};
+  };
   if(autonomousVirtualExecution){
    // Dose is a separate explicitly authorized VIRTUAL scenario policy, not
    // an ADR-calculated dose. The existing scientific reference only triggers
@@ -751,6 +759,36 @@ test(economicsReference?'R2 explicit historical comparison source and declared e
   assert.equal(after,before);assert(history.every(h=>h.test_only&&h.production_hold&&!h.action_authority&&!h.physical_execution));assert.equal(history.length,autonomousRuntimeDriver?8:autonomousVirtualExecution?7:6);assert.equal(sourceEvents.length,autonomousVirtualExecution?4:3);
   const plan=await query("SELECT fact_id FROM public.facts WHERE fact_id=$1",[p.fact_id]);assert.equal(plan.rows[0].fact_id,p.fact_id);
   await writeFile(join(output,'autonomous-reference-evidence.json'),JSON.stringify({scope,background_browser_closed:true,manager_session_logged_out:true,autonomous_virtual_runtime_driver:autonomousRuntimeDriver,autonomous_native_reader:autonomousNativeReader,isolated_service_delegation:true,isolated_service_recreated_without_login:autonomousVirtualExecution,real_service_identity_issued:false,interactive_operations_after_setup:0,history,sourceEvents,reads,physical_execution:false,simulation_execution:!!virtualReceipt,virtualReceipt,modeledEffect,native_BLine_receipt:false,actual_operating_fact_written:false,real_resource_availability:false,production_hold:true,test_only:true,base_fact_count:before,manager_plan_fact_count_after:after},null,2));
+  if(autonomousProductTrial){
+   // The closed-browser worker has ended. Reopen the original product as a
+   // read-only verifier only; no human action caused the previous decisions.
+   // The independent synthetic directory used a fixture-only extra key,
+   // not part of the exact manager policy schema. It was already revoked
+   // and the service closed above; detach it before normal manager checks.
+   assert.equal(owner.autonomous_service_grant.status,'REVOKED');delete owner.autonomous_service_grant;
+   owner.field_grants=owner.field_grants.filter(g=>g.startsWith('READ_'));owner.create_status='REVOKED';owner.revision++;
+   browser=await chromium.launch({executablePath:process.env.GEOX_TEST_CHROMIUM??'/usr/bin/chromium',headless:true,args:['--no-sandbox']});
+   const reviewCtx=await browser.newContext({viewport:{width:1440,height:1000}});await reviewCtx.route('**/*',r=>r.request().url().startsWith(address+'/')?r.continue():r.abort());
+   const review=await reviewCtx.newPage();review.setDefaultTimeout(15000);await review.goto(address+'/manager/decisions');
+   await review.getByRole('link',{name:'经理登录'}).click();
+   await review.getByRole('region',{name:'田块目录',exact:true}).getByRole('button',{name:/TEST_ONLY 田块 A/}).click().catch(async e=>{console.log('PRODUCT_TRIAL_REVIEW_DEBUG',(await review.locator('body').innerText()).slice(0,1800));throw e;});
+   await review.getByRole('navigation',{name:'田块工作区导航'}).getByRole('button',{name:'生产季计划',exact:true}).click();
+   await review.getByLabel('已有经营计划').selectOption(p.payload.program_id);
+   const view=review.getByRole('region',{name:'系统自主运行状态',exact:true});
+   await expect(view.getByText('已经停止：自主运行已停止',{exact:true})).toBeVisible();
+   await expect(view.getByLabel('模拟作业结果')).toContainText(/6[,.]?000 m³/);await expect(view.getByLabel('模拟作业结果')).toContainText(/1[,.]?380 EUR/);
+   await expect(view.getByText(/隔离设备模型（无原生回执）/)).toBeVisible();await expect(view.getByRole('button')).toHaveCount(0);
+   const result=await review.evaluate(async({field,program,fact})=>{const r=await fetch('/api/v1/manager/fields/'+field+'/programs/'+program+'?view=production-plan&fact_id='+fact);return {status:r.status,item:(await r.json()).item};},{field:A,program:p.payload.program_id,fact:p.fact_id});
+   assert.equal(result.status,200);assert.equal(result.item.fact_id,p.fact_id);
+   const v=result.item.production_plan.autonomous_status;
+   assert.equal(v.lane,'ISOLATED_MODEL_TEST_ONLY');assert.equal(v.state,'STOPPED');assert.deepEqual(v.model_receipt,{water_m3:6000,estimated_cost:1380,currency:'EUR',actual_cost:null,native_receipt:false});
+   assert.equal((await query("SELECT count(*)::int n FROM public.facts WHERE source LIKE 'manager/field-program/%'")).rows[0].n,before);
+   await review.getByRole('navigation',{name:'田块工作区导航'}).getByRole('button',{name:'方案概览',exact:true}).click();
+   const overviewStatus=review.getByRole('region',{name:'系统自主运行状态',exact:true});await expect(overviewStatus.getByLabel('模拟作业结果')).toBeVisible();await overviewStatus.scrollIntoViewIfNeeded();
+   await review.screenshot({path:join(output,'TEST_ONLY-autonomous-product-status.png'),fullPage:false});
+   await writeFile(join(output,'TEST_ONLY-autonomous-product-trial.json'),JSON.stringify({status:'PASS_AUTONOMOUS_PRODUCT_ORIGINAL_PLAN_MODEL_READ_TEST_ONLY',program_fact_id:p.fact_id,same_original_product:true,manager_actions_during_background:0,manager_reopened_after_stop:true,read_only:true,runtime:v,sourceEvents:sourceEvents.length,native_BLine_receipt:false,actual_operating_fact_written:false,physical_execution:false,production_hold:true,test_only:true},null,2));
+   console.log('PASS_AUTONOMOUS_PRODUCT_ORIGINAL_PLAN_MODEL_READ_TEST_ONLY');
+  }
   console.log(autonomousVirtualExecution?'PASS_AUTONOMOUS_VIRTUAL_SCENARIO_RESOURCE_GATE_MODEL_RECEIPT_DEDUPE_COST_NEXT_RECHECK_TEST_ONLY':'PASS_AUTONOMOUS_REFERENCE_BROWSER_CLOSED_WAIT_CHANGE_UNKNOWN_REVOKE_CHECKPOINT_NO_EXECUTION_TEST_ONLY');return;
  }
  assert.equal(science(first).results.nitrogen.candidate.effective_n_kg_ha,110);
