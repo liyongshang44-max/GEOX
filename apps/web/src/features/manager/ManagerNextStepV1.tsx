@@ -33,7 +33,7 @@ export function selectManagerNextStepV1(s: ManagerNextStepInputV1): ManagerNextS
   if (s.actionableReport) return {label:'关联已确认报告并核对计划',panel:'work',description:'已有可用于本计划的确认报告，检查新增依据可能带来的影响。'};
   // A manager taking over mid-season needs to manage the actual crop today.
   // Missing scientific inputs should be shown in science, not block field logs.
-  if (s.ongoing) return {label:'查看在产田间记录',panel:'work',dailyWork:true,description:'这季正在生产，先记录实际巡田或作业。可随时补充会影响科学评价的资料，不必重新制定播种计划。'};
+  if (s.ongoing) return {label:'查看在产田间记录',panel:'work',dailyWork:true,description:'本季已登记在产，先记录实际巡田或作业；可随时补充会影响科学评价的真实资料，不必重新安排播种。'};
   if (!s.basisSaved) return {label:'查看科学参考与缺少的资料',panel:'science',description:'已保存作物与目标。核对当前适用的科学参考和真正缺少的事实；资料不足时仍可继续管理。'};
   if (s.scienceCandidate) return {label:'查看科学诊断及补测候选',panel:'science',description:'系统已有科学参考或候选，查看具体建议以及需要补充的事实。'};
   if (s.needsReport) return {label:'补充或确认土检报告',panel:'data',description:'仅为当前已提出的检测需求补充已有报告；报告缺失时保留未评价状态，其他工作仍可记录。'};

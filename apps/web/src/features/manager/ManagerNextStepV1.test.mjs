@@ -14,7 +14,7 @@ test('plan without a basis leads to scientific references not mandatory inventor
  const s=selectManagerNextStepV1({...base,hasPlan:true});assert.equal(s.panel,'science');assert.match(s.description,/仍可继续管理/);
 });
 test('midseason continues work even with absent scientific data',()=>{
- const s=selectManagerNextStepV1({...base,hasPlan:true,ongoing:true});assert.equal(s.dailyWork,true);assert.equal(s.panel,'work');
+ const s=selectManagerNextStepV1({...base,hasPlan:true,ongoing:true});assert.equal(s.dailyWork,true);assert.equal(s.panel,'work');assert.match(s.description,/本季已登记在产.*不必重新安排播种/);
 });
 test('actionable report/feedback supersede routine work explicitly',()=>{
  assert.equal(selectManagerNextStepV1({...base,hasPlan:true,ongoing:true,actionableReport:true}).label,'关联已确认报告并核对计划');
