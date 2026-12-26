@@ -1037,7 +1037,20 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
     await choice.click();await expect(choice).toHaveAttribute('aria-pressed','true');
     await expect(page.locator('.r2DecisionFlow')).toHaveAttribute('data-view',surface);
     if(surface==='execution')await expect(rect('原计划作业证据核对')).toBeVisible();
-    if(surface==='monitor'){await expect(rect('田块天气和卫星监测')).toBeVisible();await expect(rect('田块档案')).toHaveCount(0);}
+    if(surface==='monitor'){
+     const monitor=rect('田块天气和卫星监测');
+     await expect(monitor).toBeVisible();await expect(rect('田块档案')).toHaveCount(0);
+     // Visibility/retained-source reconciliation used to leave stale weather
+     // nodes because the weather and history siblings shared a React key.
+     for(let i=0;i<3;i++){
+      await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
+      await monitor.getByRole('button',{name:'重新核对监测资料',exact:true}).click();
+      await expect(monitor.getByRole('region',{name:'田块天气预报',exact:true})).toHaveCount(1);
+      await expect(monitor.getByRole('heading',{name:'最新留存卫星影像与植被变化',exact:true})).toHaveCount(1);
+      await expect(monitor.getByRole('region',{name:'历史观测与水分预测',exact:true})).toHaveCount(1);
+     }
+     console.log('PASS_MONITOR_UNIQUE_WEATHER_SATELLITE_HISTORY_AFTER_RECONCILIATION');
+    }
     if(surface==='planHome'){await expect(rect('第一层：整季科学基准方案')).toBeVisible();await expect(rect('第二层：实施条件')).toBeVisible();await expect(rect('第一层：整季科学基准方案').locator('details.gxBaselineDetails')).toBeVisible();assert.equal(await rect('第一层：整季科学基准方案').locator('details.gxBaselineDetails').evaluate(e=>e.open),false);await expect(rect('自动生成生产候选方案')).toHaveCount(0);await expect(rect('原计划作业证据核对')).toHaveCount(0);}
     if(surface==='resources')await expect(rect('人员设备库存供水档案')).toBeVisible();
    }
