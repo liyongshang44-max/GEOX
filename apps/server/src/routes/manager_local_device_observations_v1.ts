@@ -2,7 +2,8 @@
 import type {PoolClient} from 'pg';
 import type {ManagerAuthorityV1} from '../auth/manager_authority_v1.js';
 import {classifyPhysicalMeasurementV1} from '../evidence/physical_qc_v1.js';
-import {DEVICE_TEMPLATES_V1,LEGACY_MANAGER_OBSERVATION_DESCRIPTORS_V1,type DeviceObservationMetricDescriptorV1} from '../domain/device_templates/device_templates_v1.js';
+import {DEVICE_TEMPLATES_V1,isNewDeviceTemplateCodeV1,LEGACY_MANAGER_OBSERVATION_DESCRIPTORS_V1,type DeviceObservationMetricDescriptorV1,type ResolvedDeviceTemplateV1} from '../domain/device_templates/device_templates_v1.js';
+import {resolveRegisteredDeviceTemplateV1,DeviceTemplatePackageErrorV1} from '../domain/device_templates/registered_device_template_v1.js';
 import {isTelemetryMetricNameV1} from '@geox/contracts';
 export type LocalDeviceDisplayGrantV1={field_id:string;approval_ref:string;valid_until:string;device_ids:readonly string[]};
 export type LocalDeviceDisplayResolverV1=(a:ManagerAuthorityV1)=>Promise<LocalDeviceDisplayGrantV1|null>|LocalDeviceDisplayGrantV1|null;
@@ -22,7 +23,7 @@ export async function resolveLocalObservationCapabilitiesV1(c:PoolClient,a:Manag
  // payloads, unrelated devices, or tenant-wide data are returned.
  const regs=(await c.query(`SELECT DISTINCT ON (record_json#>>'{entity,device_id}') fact_id,occurred_at,source,
   record_json#>>'{entity,device_id}' AS device_id,record_json#>>'{payload,device_template}' AS template_code,
-  record_json#>>'{payload,device_mode}' AS device_mode,
+  record_json#>>'{payload,device_mode}' AS device_mode,record_json#>'{payload,device_template_registry_ref}' AS template_registry_ref,
   count(*) OVER(PARTITION BY record_json#>>'{entity,device_id}',occurred_at) AS timestamp_count
   FROM public.facts WHERE record_json @> jsonb_build_object('type','device_registered_v1','entity',jsonb_build_object('tenant_id',$1::text))
   AND record_json#>>'{entity,tenant_id}'=$1 AND record_json#>>'{entity,device_id}'=ANY($2::text[])
@@ -50,6 +51,13 @@ export async function resolveLocalObservationCapabilitiesV1(c:PoolClient,a:Manag
   AND record_json#>>'{payload,skill_id}'=ANY($4::text[])
   ORDER BY record_json#>>'{payload,skill_id}',record_json#>>'{payload,version}',occurred_at DESC LIMIT 513`,[a.tenant_id,a.project_id,a.group_id,skillIds])).rows:[];
  if(definitions.length>512)throw Error('LOCAL_SKILL_DEFINITION_LIMIT');
+ // Resolve only the current template packages of already admitted devices.
+ // A disabled, upgraded or ambiguous definition cannot resurrect old data.
+ const dynamic=new Map<string,ResolvedDeviceTemplateV1|null>();
+ for(const reg of regs){if(!reg.template_registry_ref||!isNewDeviceTemplateCodeV1(reg.template_code)||dynamic.has(reg.template_code))continue;
+  try{dynamic.set(reg.template_code,await resolveRegisteredDeviceTemplateV1(c,a,reg.template_code));}
+  catch(e){if(!(e instanceof DeviceTemplatePackageErrorV1))throw e;dynamic.set(reg.template_code,null);}
+ }
  return admitted.flatMap<ObservationCapability>(b=>{
   if(b.device_mode==='simulator')return [];
   const reg=regs.find(r=>r.device_id===b.device_id);
@@ -61,13 +69,16 @@ export async function resolveLocalObservationCapabilitiesV1(c:PoolClient,a:Manag
   if(reg&&Number(reg.timestamp_count)!==1)return [];
   if(!current.length&&(!reg||(reg.source==='control'&&!reg.template_code&&reg.device_mode!=='simulator'&&id(reg.fact_id)&&Number.isFinite(epoch(reg.occurred_at)))))return [{device_id:b.device_id,admitted_since_ms:reg?Math.max(b.bound_ts_ms,epoch(reg.occurred_at)):b.bound_ts_ms,template_code:null,descriptor_version:'legacy-display-v1',registration_fact_id:reg?.fact_id??null,skill_refs:[],metrics:LEGACY_MANAGER_OBSERVATION_DESCRIPTORS_V1}];
   // A typed registration never falls back to the legacy fixed display lane.
-  if(!reg||reg.source!=='control'||reg.device_mode!=='real'||!id(reg.fact_id)||!id(reg.template_code)||!Object.hasOwn(DEVICE_TEMPLATES_V1,reg.template_code))return [];
-  const template=DEVICE_TEMPLATES_V1[reg.template_code];
+  if(!reg||reg.source!=='control'||reg.device_mode!=='real'||!id(reg.fact_id)||!id(reg.template_code))return [];
+  const builtin=Object.hasOwn(DEVICE_TEMPLATES_V1,reg.template_code);
+  const template:ResolvedDeviceTemplateV1|null|undefined=builtin?DEVICE_TEMPLATES_V1[reg.template_code]:dynamic.get(reg.template_code);
+  const pin=reg.template_registry_ref,currentTemplate=template?.registry_ref;
+  if(!template||builtin&&pin||!builtin&&(!pin||!currentTemplate||pin.skill_id!==currentTemplate.skill_id||pin.version!==currentTemplate.version||pin.definition_fact_id!==currentTemplate.definition_fact_id||!id(pin.binding_fact_id)))return [];
   const seen=new Set<string>();
   const metrics=template.observation_metrics.filter(m=>isTelemetryMetricNameV1(m.metric)&&!seen.has(m.metric)&&!!seen.add(m.metric));
   if(!metrics.length||!template.required_observation_skills.length)return [];
-  let admittedSince=Math.max(b.bound_ts_ms,epoch(reg.occurred_at));
-  const skillRefs:SkillRef[]=[];
+  let admittedSince=Math.max(b.bound_ts_ms,epoch(reg.occurred_at),currentTemplate?.active_since_ms??0);
+  const skillRefs:SkillRef[]=currentTemplate?[{skill_id:currentTemplate.skill_id,version:currentTemplate.version,binding_fact_id:currentTemplate.binding_fact_id}]:[];
   for(const required of template.required_observation_skills){
    const selected=current.find(r=>r.skill_id===required.skill_id);
    const definition=definitions.find(r=>r.skill_id===required.skill_id&&r.version===required.version);

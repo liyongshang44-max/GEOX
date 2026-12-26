@@ -9,7 +9,9 @@ import type { Pool } from "pg";
 import { requireAoActScopeV0 } from "../auth/ao_act_authz_v0.js";
 import { appendSkillBinding, getSkillBindingProjection, validateSkillBindingInput } from "../services/skills/skill_binding_service.js";
 import { CropPackageErrorV1, ManagerCropPackageRequestV1Schema } from "../services/skills/crop_package_service_v1.js";
-import { applyManagerCropPackageV1, getSkillDetail, listSkills, updateSkillStatus } from "../services/skills/skill_registry_service.js";
+import {ManagerDeviceTemplatePackageRequestV1Schema} from "../services/skills/device_template_package_service_v1.js";
+import {DeviceTemplatePackageErrorV1,isDeviceTemplatePackageSkillIdV1} from "../domain/device_templates/registered_device_template_v1.js";
+import { applyManagerDeviceTemplatePackageV1, applyManagerCropPackageV1, getSkillDetail, listSkills, updateSkillStatus } from "../services/skills/skill_registry_service.js";
 import { listSkillRunsLegacy } from "../services/skills/skill_runtime_service.js";
 import {
   mapSkillsInternalError,
@@ -63,6 +65,12 @@ export function registerSkillsV1Routes(app: FastifyInstance, pool: Pool): void {
   app.post("/api/v1/skill/register", async (req, reply) => {
     const auth = requireAoActScopeV0(req, reply, "skill.definition.write");
     if (!auth) return reply;
+    if((req.body as any)?.schema==='geox.manager.device-template-package.v1'){
+      const parsed=ManagerDeviceTemplatePackageRequestV1Schema.safeParse(req.body);
+      if(!parsed.success)return reply.code(400).send(withContract({ok:false,error:'INVALID_DEVICE_TEMPLATE_PACKAGE'}));
+      try{const item=await applyManagerDeviceTemplatePackageV1(pool,auth,parsed.data);return reply.code(item.changed?201:200).send(withContract({ok:true,item,descriptor_only:true}));}
+      catch(error){if(error instanceof DeviceTemplatePackageErrorV1)return reply.code(error.status).send(withContract({ok:false,error:error.message}));req.log.error({error_type:error instanceof Error?error.name:'Unknown'},'device template package maintenance failed');return reply.code(500).send(withContract({ok:false,error:'DEVICE_TEMPLATE_PACKAGE_WRITE_FAILED'}));}
+    }
     const parsed = ManagerCropPackageRequestV1Schema.safeParse(req.body);
     if (!parsed.success) return reply.code(400).send(withContract({ok:false,error:"INVALID_CROP_PACKAGE"}));
     try {
@@ -119,6 +127,7 @@ export function registerSkillsV1Routes(app: FastifyInstance, pool: Pool): void {
       const tenant = tenantFromBody(body, auth);
       if (!tenantMatches(auth, tenant)) return reply.status(404).send({ ok: false, error: "NOT_FOUND" });
 
+      if(isDeviceTemplatePackageSkillIdV1(body.skill_id))return reply.code(403).send(withContract({ok:false,error:"DEVICE_TEMPLATE_PACKAGE_MAINTENANCE_REQUIRED"}));
       validateSkillBindingInput(body);
       const inserted = await appendSkillBinding(pool, { ...tenant, ...body });
       return reply.code(201).send(withContract({ ok: true, fact_id: inserted.fact_id, occurred_at: inserted.occurred_at, binding: inserted.payload }));
@@ -155,6 +164,7 @@ export function registerSkillsV1Routes(app: FastifyInstance, pool: Pool): void {
       const tenant = tenantFromBody(body, auth);
       if (!tenantMatches(auth, tenant)) return reply.status(404).send({ ok: false, error: "NOT_FOUND" });
 
+      if(isDeviceTemplatePackageSkillIdV1(body.skill_id))return reply.code(403).send(withContract({ok:false,error:"DEVICE_TEMPLATE_PACKAGE_MAINTENANCE_REQUIRED"}));
       validateSkillBindingInput(body);
       const inserted = await appendSkillBinding(pool, { ...tenant, ...body });
       return reply.code(201).send(withContract({ ok: true, fact_id: inserted.fact_id, occurred_at: inserted.occurred_at }));
@@ -177,6 +187,7 @@ export function registerSkillsV1Routes(app: FastifyInstance, pool: Pool): void {
       const skill_id = String((req.params as { skill_id?: string }).skill_id ?? "").trim();
       if (!skill_id) return reply.code(400).send(withContract({ ok: false, error: "INVALID_SKILL_ID", deprecated: true, successor_endpoint: SKILLS_LEGACY_MUTATION_WRITE_SUCCESSOR_ENDPOINT, read_successor_endpoint: SKILLS_LEGACY_READ_SUCCESSOR_ENDPOINT, write_successor_endpoint: SKILLS_LEGACY_MUTATION_WRITE_SUCCESSOR_ENDPOINT, sunset_at: SKILLS_DEPRECATION_SUNSET }));
 
+      if(isDeviceTemplatePackageSkillIdV1(skill_id))return reply.code(403).send(withContract({ok:false,error:"DEVICE_TEMPLATE_PACKAGE_MAINTENANCE_REQUIRED"}));
       const appended = await updateSkillStatus(pool, tenant, skill_id, "ACTIVE");
       if (!appended) return reply.code(404).send(withContract({ ok: false, error: "SKILL_NOT_FOUND", deprecated: true, successor_endpoint: SKILLS_LEGACY_MUTATION_WRITE_SUCCESSOR_ENDPOINT, read_successor_endpoint: SKILLS_LEGACY_READ_SUCCESSOR_ENDPOINT, write_successor_endpoint: SKILLS_LEGACY_MUTATION_WRITE_SUCCESSOR_ENDPOINT, sunset_at: SKILLS_DEPRECATION_SUNSET }));
 
@@ -197,6 +208,7 @@ export function registerSkillsV1Routes(app: FastifyInstance, pool: Pool): void {
       const skill_id = String((req.params as { skill_id?: string }).skill_id ?? "").trim();
       if (!skill_id) return reply.code(400).send(withContract({ ok: false, error: "INVALID_SKILL_ID", deprecated: true, successor_endpoint: SKILLS_LEGACY_MUTATION_WRITE_SUCCESSOR_ENDPOINT, read_successor_endpoint: SKILLS_LEGACY_READ_SUCCESSOR_ENDPOINT, write_successor_endpoint: SKILLS_LEGACY_MUTATION_WRITE_SUCCESSOR_ENDPOINT, sunset_at: SKILLS_DEPRECATION_SUNSET }));
 
+      if(isDeviceTemplatePackageSkillIdV1(skill_id))return reply.code(403).send(withContract({ok:false,error:"DEVICE_TEMPLATE_PACKAGE_MAINTENANCE_REQUIRED"}));
       const appended = await updateSkillStatus(pool, tenant, skill_id, "DISABLED");
       if (!appended) return reply.code(404).send(withContract({ ok: false, error: "SKILL_NOT_FOUND", deprecated: true, successor_endpoint: SKILLS_LEGACY_MUTATION_WRITE_SUCCESSOR_ENDPOINT, read_successor_endpoint: SKILLS_LEGACY_READ_SUCCESSOR_ENDPOINT, write_successor_endpoint: SKILLS_LEGACY_MUTATION_WRITE_SUCCESSOR_ENDPOINT, sunset_at: SKILLS_DEPRECATION_SUNSET }));
 

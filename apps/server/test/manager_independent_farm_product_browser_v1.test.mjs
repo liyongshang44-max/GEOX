@@ -37,6 +37,8 @@ if(crossSeason&&(acceptance!=='no-device'||!lowBurden||process.env.GEOX_TEST_OID
 const cropSkillScenario=process.env.GEOX_TEST_FARM_CROP_SKILL==='1';
 if(cropSkillScenario&&(acceptance!=='midseason-intake'||!lowBurden||process.env.GEOX_TEST_OPENED_CUSTOMER_CONFIG||process.env.GEOX_TEST_OIDC_URL||process.env.GEOX_TEST_FARM_RECOVERY_PG_BIN))throw Error('Crop Skill registration requires isolated synthetic active-season acceptance');
 const localDeviceScenario=process.env.GEOX_TEST_FARM_LOCAL_DEVICE==='1';
+const dynamicTemplateScenario=process.env.GEOX_TEST_FARM_DYNAMIC_DEVICE_TEMPLATE==='1';
+if(dynamicTemplateScenario&&!localDeviceScenario)throw Error('Requires isolated device scenario');
 if(localDeviceScenario&&(!lowBurden||acceptance!=='no-device'||process.env.GEOX_TEST_OPENED_CUSTOMER_CONFIG||process.env.GEOX_TEST_OIDC_URL))throw Error('Requires isolated no-device-start fixture');
 if(lowBurden&&!['no-device','midseason-intake'].includes(acceptance))throw Error('Low-burden fixture needs one independent new or active-season test');
 const thermalScenario=process.env.GEOX_TEST_FARM_THERMAL_PROGRESS==='1';
@@ -99,6 +101,8 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
  PRIMARY KEY(tenant_id,field_id,season_id));`);
  if(deereDirectoryScenario||localDeviceScenario)await db.exec(`CREATE TABLE public.device_binding_index_v1(tenant_id text,field_id text,device_id text,bound_ts_ms bigint);CREATE TABLE public.device_index_v1(tenant_id text,device_id text,display_name text);CREATE TABLE public.device_capability(tenant_id text,device_id text,capabilities jsonb,updated_ts_ms bigint);`);
  if(localDeviceScenario)await db.exec(`CREATE TABLE device_observation_index_v1(tenant_id text,project_id text,group_id text,device_id text,field_id text,metric text,observed_at timestamptz,observed_at_ts_ms bigint,value_num double precision,value_text text,unit text,confidence double precision,quality_flags_json jsonb,fact_id text,PRIMARY KEY(tenant_id,device_id,metric,observed_at_ts_ms));`);
+ if(dynamicTemplateScenario){await db.exec(`ALTER TABLE device_index_v1 ADD COLUMN device_mode text;ALTER TABLE device_index_v1 ADD COLUMN created_ts_ms bigint;ALTER TABLE device_index_v1 ADD COLUMN last_credential_id text;ALTER TABLE device_index_v1 ADD COLUMN last_credential_status text;ALTER TABLE device_index_v1 ADD PRIMARY KEY(tenant_id,device_id);CREATE TABLE device_credential_index_v1(tenant_id text,device_id text,credential_id text,credential_hash text,status text,issued_ts_ms bigint,revoked_ts_ms bigint,PRIMARY KEY(tenant_id,device_id,credential_id));`);await db.exec(await readFile(new URL('../db/migrations/2026_04_30_security_audit_event_v1.sql',import.meta.url),'utf8'));}
+
  let closedClock=null,caseInput=null,caseAllowed=true;
  if(continuous)await db.exec(seasonExecutionFixtureSchema+`
  CREATE TABLE public.twin_fact_visibility_epoch_v1(visibility_epoch_id text PRIMARY KEY,status text);
@@ -1083,6 +1087,34 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
     await expect(rect('田块设备档案').getByText('水压：320 kPa',{exact:true})).toHaveCount(0,{timeout:15000});
     assert.equal((await query("SELECT count(*)::int n FROM facts WHERE record_json#>>'{entity,device_id}'=$1 AND record_json#>>'{payload,metric}'='water_pressure'",[pressure])).rows[0].n,1);
     console.log('PASS_LOCAL_PRESSURE_GAUGE_SKILL_DYNAMIC_OBSERVATION_DISABLE_HISTORY_TEST_ONLY');
+    if(dynamicTemplateScenario){
+     const {registerSkillsV1Routes}=await import('../src/routes/skills_v1.ts'),{registerDevicesV1PrimaryRoutes}=await import('../src/routes/devices_v1.ts'),{projectSkillRegistryReadV1}=await import('../src/projections/skill_registry_read_v1.ts');
+     const adminApp=Fastify(),oldTokens=process.env.GEOX_TOKENS_JSON,oldRuntime=process.env.GEOX_RUNTIME_ENV,adminToken='fixture-template-maintainer';
+     process.env.GEOX_RUNTIME_ENV='development';process.env.GEOX_TOKENS_JSON=JSON.stringify({version:'ao_act_tokens_v0',tokens:[{...profile.scope,token:adminToken,token_id:'fixture-device-admin',actor_id:'fixture-device-admin',role:'admin',scopes:['skill.definition.write','skill.binding.write','devices.write'],revoked:false}]});
+     t.after(async()=>{await adminApp.close();if(oldTokens===undefined)delete process.env.GEOX_TOKENS_JSON;else process.env.GEOX_TOKENS_JSON=oldTokens;if(oldRuntime===undefined)delete process.env.GEOX_RUNTIME_ENV;else process.env.GEOX_RUNTIME_ENV=oldRuntime;});
+     await projectSkillRegistryReadV1(pool,profile.scope);registerSkillsV1Routes(adminApp,pool);registerDevicesV1PrimaryRoutes(adminApp,pool);
+     const post=async(url,payload,expected)=>{const r=await adminApp.inject({method:'POST',url,headers:{authorization:'Bearer '+adminToken},payload});assert.equal(r.statusCode,expected,JSON.stringify({status:r.statusCode,error:r.json().error??null}));return r.json();};
+     const advance=async()=>{if(weatherScenario){weatherNow+=20;t.mock.timers.setTime(weatherNow);await page.clock.setFixedTime(new Date(weatherNow));}else await new Promise(r=>setTimeout(r,5));};
+     const code='registered_delivery_monitor',deviceId='fixture-registered-delivery',label='TEST_ONLY new delivery model';
+     const pkg={schema:'geox.manager.device-template-package.v1',scope:profile.scope,template_code:code,version:'v1',expected_binding_fact_id:null,action:'install',reason:'TEST_ONLY new observation model',descriptor:{template_code:code,label,metrics:[{metric:'water_pressure',label:'管路压力',group:'water'},{metric:'water_flow_rate',label:'管路流量',group:'water'}]}};
+     const device={device_id:deviceId,device_mode:'real',device_template:code,display_name:label};
+     const installed=(await post('/api/v1/skill/register',pkg,201)).item;await advance();const registered=await post('/api/v1/devices',device,200);
+     assert.equal(registered.registration_unchanged,false);await query('INSERT INTO device_binding_index_v1 VALUES($1,$2,$3,$4)',[profile.scope.tenant_id,A,deviceId,Date.now()]);
+     await advance();await writeDeviceObservationFactV1({query},{...base,device_id:deviceId,metric:'water_pressure',value:330,unit:'kPa',observed_at_ts_ms:Date.now(),source_fact_id:'fixture-new-model-pressure'});
+     await advance();await writeDeviceObservationFactV1({query},{...base,device_id:deviceId,metric:'water_flow_rate',value:21,unit:'L/min',observed_at_ts_ms:Date.now(),source_fact_id:'fixture-new-model-flow'});
+     policy.r2_local_device_display.device_ids.push(deviceId);
+     const deviceCard=rect('田块设备档案');await expect(deviceCard.getByText('管路压力：330 kPa',{exact:true})).toBeVisible({timeout:15000});await expect(deviceCard.getByText('管路流量：21 L/min',{exact:true})).toBeVisible();
+     await advance();const disabled=(await post('/api/v1/skill/register',{schema:pkg.schema,scope:profile.scope,template_code:code,version:'v1',expected_binding_fact_id:installed.binding_fact_id,action:'disable',reason:'TEST_ONLY disable'},201)).item;
+     await expect(deviceCard.getByText('管路压力：330 kPa',{exact:true})).toHaveCount(0,{timeout:15000});
+     await advance();const installed2=(await post('/api/v1/skill/register',{...pkg,version:'v2',expected_binding_fact_id:disabled.binding_fact_id,descriptor:{...pkg.descriptor,metrics:[{metric:'water_pressure',label:'升级管路压力',group:'water'}]}},201)).item;
+     const upgraded='fixture-registered-delivery-v2';await advance();const registered2=await post('/api/v1/devices',{...device,device_id:upgraded},200);assert.notEqual(registered2.fact_id,registered.fact_id);
+     await query('INSERT INTO device_binding_index_v1 VALUES($1,$2,$3,$4)',[profile.scope.tenant_id,A,upgraded,Date.now()]);await advance();await writeDeviceObservationFactV1({query},{...base,device_id:upgraded,metric:'water_pressure',value:350,unit:'kPa',observed_at_ts_ms:Date.now(),source_fact_id:'fixture-new-model-v2-pressure'});
+     policy.r2_local_device_display.device_ids.push(upgraded);await expect(deviceCard.getByText('升级管路压力：350 kPa',{exact:true})).toBeVisible({timeout:15000});assert.equal(await deviceCard.getByText('管路压力：330 kPa',{exact:true}).count(),0);
+     assert.equal((await query("SELECT count(*)::int n FROM facts WHERE record_json#>>'{entity,device_id}'=$1 AND record_json#>>'{payload,metric}'='water_pressure'",[deviceId])).rows[0].n,1);
+     const row=(await query('SELECT record_json FROM facts WHERE fact_id=$1',[registered.fact_id])).rows[0].record_json;assert.equal(row.payload.device_template_registry_ref.definition_fact_id,installed.definition_fact_id);assert.notEqual(installed2.definition_fact_id,installed.definition_fact_id);
+     console.log('PASS_ORDINARY_MANAGER_SAME_PLAN_NEW_REGISTERED_DEVICE_TYPE_OBSERVATION_DISABLE_UPGRADE_TEST_ONLY');
+    }
+
     await products.getByRole('button',{name:/^MCFT/}).click();
     const weather=rect('田块天气预报');
     await weather.getByLabel('天气观测来源').selectOption('local');

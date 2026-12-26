@@ -1,3 +1,4 @@
+import {isDeviceTemplatePackageSkillIdV1} from '../domain/device_templates/registered_device_template_v1.js';
 import type { FastifyInstance } from "fastify";
 import type { Pool } from "pg";
 import { appendSkillBindingFact } from "../domain/skill_registry/facts.js";
@@ -115,6 +116,7 @@ export function registerSkillRulesV1Routes(app: FastifyInstance, pool: Pool): vo
     };
 
     const skill_id = String(body.skill_id ?? "").trim();
+    if(isDeviceTemplatePackageSkillIdV1(skill_id))return reply.code(403).send({ok:false,error:"DEVICE_TEMPLATE_PACKAGE_MAINTENANCE_REQUIRED"});
     const version = String(body.version ?? "").trim();
     if (!skill_id || !version || typeof body.enabled !== "boolean") {
       return reply.code(400).send({

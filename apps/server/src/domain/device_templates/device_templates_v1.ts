@@ -1,4 +1,4 @@
-import { TELEMETRY_METRIC_CATALOG_V1, type TelemetryMetricNameV1 } from "@geox/contracts";
+import { TELEMETRY_METRIC_CATALOG_V1, isTelemetryMetricNameV1, type TelemetryMetricNameV1 } from "@geox/contracts";
 
 export type DeviceObservationMetricDescriptorV1 = { metric: TelemetryMetricNameV1; label: string; group: "weather" | "soil" | "water" | "other"; unit: string };
 const metric = (code: TelemetryMetricNameV1, label: string, group: DeviceObservationMetricDescriptorV1["group"]): DeviceObservationMetricDescriptorV1 =>
@@ -177,4 +177,38 @@ export function getDeviceTemplateOrThrow(template_code: string): DeviceTemplateV
 export function resolveDeviceTemplateV1(templateCode?: string | null): DeviceTemplateV1 {
   const normalized = String(templateCode ?? DEFAULT_DEVICE_TEMPLATE_CODE_V1).trim() || DEFAULT_DEVICE_TEMPLATE_CODE_V1;
   return getDeviceTemplateOrThrow(normalized);
+}
+
+// Data-only professional template package. Device identity, protocol ingress,
+// physical QC and authorization remain independent. New models may compose
+// existing reviewed telemetry metrics; arbitrary metric/unit/algorithm claims
+// cannot enter this lane. New physics still requires an approved adapter.
+export const DEVICE_TEMPLATE_CAPABILITY_V1="MANAGER_DEVICE_TEMPLATE_V1";
+export type RegisteredDeviceTemplateDescriptorV1={template_code:string;label:string;metrics:{metric:TelemetryMetricNameV1;label:string;group:DeviceObservationMetricDescriptorV1["group"]}[]};
+export type RegisteredDeviceTemplateRefV1={skill_id:string;version:string;definition_fact_id:string;binding_fact_id:string;active_since_ms:number};
+export type ResolvedDeviceTemplateV1=DeviceTemplateV1 & {registry_ref?:RegisteredDeviceTemplateRefV1};
+const templateCode=(v:unknown):v is string=>typeof v==="string"&&/^[a-z][a-z0-9_-]{0,63}$/.test(v);
+const label=(v:unknown):v is string=>typeof v==="string"&&v.trim()===v&&v.length>0&&v.length<=80&&!/[\x00-\x1f\x7f]/u.test(v);
+export function isNewDeviceTemplateCodeV1(v:unknown):v is string{return templateCode(v)&&!Object.hasOwn(DEVICE_TEMPLATES_V1,v);}
+export function parseRegisteredDeviceTemplateV1(input:unknown,code:string):RegisteredDeviceTemplateDescriptorV1|null{
+ if(!isNewDeviceTemplateCodeV1(code)||!input||typeof input!=="object"||Array.isArray(input))return null;
+ const v=input as Record<string,unknown>;
+ if(Object.keys(v).length!==3||v.template_code!==code||!label(v.label)||!Array.isArray(v.metrics)||v.metrics.length<1||v.metrics.length>16)return null;
+ const groups=["weather","soil","water","other"];
+ const metrics:RegisteredDeviceTemplateDescriptorV1["metrics"]=[];
+ for(const raw of v.metrics){
+  if(!raw||typeof raw!=="object"||Array.isArray(raw)||Object.keys(raw).length!==3||!isTelemetryMetricNameV1(raw.metric)||!label(raw.label)||!groups.includes(raw.group)||metrics.some(m=>m.metric===raw.metric))return null;
+  // Group comes from the approved metric rather than a caller who could turn
+  // pressure into weather/soil evidence by relabeling it. Unknown groups are
+  // never claimed as a scientific input; they appear only in device display.
+  const known=Object.values(DEVICE_TEMPLATES_V1).flatMap(t=>t.observation_metrics).find(x=>x.metric===raw.metric);
+  const group=known?.group??"other";
+  if(raw.group!==group)return null;
+  metrics.push({metric:raw.metric,label:raw.label,group});
+ }
+ return {template_code:code,label:v.label,metrics};
+}
+export function materializeRegisteredDeviceTemplateV1(descriptor:RegisteredDeviceTemplateDescriptorV1,ref:RegisteredDeviceTemplateRefV1):ResolvedDeviceTemplateV1{
+ return {template_code:descriptor.template_code,observation_descriptor_version:ref.version,observation_metrics:descriptor.metrics.map(m=>metric(m.metric,m.label,m.group)),
+  capabilities:["sensing","registered_observation"],required_observation_skills:[{skill_id:"sensor_quality_inference_v1",version:"v1",category:"OBSERVABILITY",trigger_stage:"before_recommendation"}],default_inference_skills:[],simulator_profile:{profile_code:"REGISTERED_REAL_ONLY"},registry_ref:ref};
 }

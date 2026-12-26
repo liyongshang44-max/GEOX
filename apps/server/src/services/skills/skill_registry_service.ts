@@ -200,3 +200,42 @@ export async function applyManagerCropPackageV1(pool: Pool, auth: AoActAuthConte
   } catch (error) { await client.query("ROLLBACK"); throw error; }
   finally { client.release(); }
 }
+
+// Register descriptor-only real device template packages via the same registry
+// maintenance and audit surface. No device identity or source grant is issued.
+import {DEVICE_TEMPLATE_CAPABILITY_V1,isNewDeviceTemplateCodeV1,parseRegisteredDeviceTemplateV1} from '../../domain/device_templates/device_templates_v1.js';
+import {DeviceTemplatePackageErrorV1,readRegisteredDeviceTemplateHistoryV1,deviceTemplateRegistryLockKeyV1} from '../../domain/device_templates/registered_device_template_v1.js';
+import type {ManagerDeviceTemplatePackageRequestV1} from './device_template_package_service_v1.js';
+export async function applyManagerDeviceTemplatePackageV1(pool:Pool,auth:AoActAuthContextV0,request:ManagerDeviceTemplatePackageRequestV1){
+ if(auth.role!=='admin'||!auth.scopes.includes('skill.definition.write')||!auth.scopes.includes('skill.binding.write')||auth.allowed_field_ids.length)throw new DeviceTemplatePackageErrorV1(403,'SKILL_PACKAGE_WRITE_DENIED');
+ if(auth.tenant_id!==request.scope.tenant_id||auth.project_id!==request.scope.project_id||auth.group_id!==request.scope.group_id)throw new DeviceTemplatePackageErrorV1(404,'NOT_FOUND');
+ const code=request.template_code;if(!isNewDeviceTemplateCodeV1(code))throw new DeviceTemplatePackageErrorV1(400,'DEVICE_TEMPLATE_CODE_INVALID_OR_BUILTIN');
+ const raw=request.action==='install'?parseRegisteredDeviceTemplateV1(request.descriptor,code):null;
+ if(request.action==='install'&&!raw)throw new DeviceTemplatePackageErrorV1(400,'DEVICE_TEMPLATE_DESCRIPTOR_INVALID');
+ const client=await pool.connect();
+ try{
+  await client.query('BEGIN');
+  await client.query('SELECT pg_advisory_xact_lock(hashtext($1))',[deviceTemplateRegistryLockKeyV1(request.scope,code)]);
+  const h=await readRegisteredDeviceTemplateHistoryV1(client,request.scope,code),{skill_id,current}=h;
+  if((current?.fact_id??null)!==request.expected_binding_fact_id)throw new DeviceTemplatePackageErrorV1(409,'DEVICE_TEMPLATE_BINDING_CHANGED');
+  const matches=h.definitions.filter(x=>x.version===request.version);
+  if(matches.length>1)throw new DeviceTemplatePackageErrorV1(409,'DEVICE_TEMPLATE_VERSION_IMMUTABLE');
+  const d=matches[0];let definitionFactId=d?.fact_id;
+  const base={...request.scope,skill_id,version:request.version,category:'DEVICE' as const,scope_type:'TENANT' as const,rollout_mode:'DIRECT' as const,trigger_stage:'before_recommendation' as const};
+  const unchanged=(status:'ACTIVE'|'DISABLED')=>({changed:false,skill_id,version:request.version,definition_fact_id:definitionFactId!,binding_fact_id:current!.fact_id,status});
+  if(request.action==='disable'){
+   if(!current||current.version!==request.version||!d)throw new DeviceTemplatePackageErrorV1(409,'DEVICE_TEMPLATE_VERSION_NOT_CURRENT');
+   if(current.status==='DISABLED'){await client.query('COMMIT');return unchanged('DISABLED');}
+  }else{
+   if(d&&(d.status!=='ACTIVE'||d.payload_json?.enabled!==true||digestJson(parseRegisteredDeviceTemplateV1(d.payload_json?.binding_conditions?.manager_device_template_v1,code))!==digestJson(raw)))throw new DeviceTemplatePackageErrorV1(409,'DEVICE_TEMPLATE_VERSION_IMMUTABLE');
+   if(!d){const def=await appendSkillDefinitionFact(client,{...base,status:'ACTIVE',display_name:raw!.label,input_schema_digest:digestJson('geox.manager.device-template-package.v1'),output_schema_digest:digestJson(raw),enabled:true,binding_priority:0,capabilities:[DEVICE_TEMPLATE_CAPABILITY_V1],binding_conditions:{manager_device_template_v1:raw}});definitionFactId=def.fact_id;}
+   if(current?.status==='ACTIVE'&&current.version===request.version){await client.query('COMMIT');return unchanged('ACTIVE');}
+  }
+  const status=request.action==='install'?'ACTIVE':'DISABLED';
+  const binding=await appendSkillBinding(client,{...base,enabled:status==='ACTIVE',bind_target:request.scope.tenant_id,priority:0,changed_by_actor_id:auth.actor_id,changed_by_token_id:auth.token_id,change_reason:request.reason});
+  const after=await readRegisteredDeviceTemplateHistoryV1(client,request.scope,code);
+  if(after.current?.fact_id!==binding.fact_id)throw new DeviceTemplatePackageErrorV1(409,'DEVICE_TEMPLATE_BINDING_CHANGED');
+  await recordSecurityAuditEventV1(client,{...request.scope,actor_id:auth.actor_id,token_id:auth.token_id,role:auth.role,action:'skill.device_template_package.'+request.action,target_type:'skill_binding',target_id:binding.payload.binding_id,result:'ALLOW',reason:request.reason,source:'api/v1/skill/register',metadata:{definition_fact_id:definitionFactId!,binding_fact_id:binding.fact_id,version:request.version,descriptor_only:true}});
+  await client.query('COMMIT');return {changed:true,skill_id,version:request.version,definition_fact_id:definitionFactId!,binding_fact_id:binding.fact_id,status};
+ }catch(e){await client.query('ROLLBACK').catch(()=>{});throw e;}finally{client.release();}
+}

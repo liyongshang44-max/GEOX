@@ -6,7 +6,8 @@ import type { Pool, PoolClient } from "pg"; // Postgres connection pool for db a
 
 import { requireAoActScopeV0, requireAoActAdminV0 } from "../auth/ao_act_authz_v0.js"; // Reuse Sprint 19 token/scope auth (tenant isolation + scopes).
 import type { AoActAuthContextV0 } from "../auth/ao_act_authz_v0.js"; // Auth context includes tenant/project/group ids.
-import { getDeviceTemplateOrThrow } from "../domain/device_templates/device_templates_v1.js";
+import { DEVICE_TEMPLATES_V1,isNewDeviceTemplateCodeV1 } from "../domain/device_templates/device_templates_v1.js";
+import {DeviceTemplatePackageErrorV1,lockDeviceTemplateForRegistrationV1} from "../domain/device_templates/registered_device_template_v1.js";
 import { ensureDeviceSkillBindings } from "../services/device_skill_bindings.js";
 import { ensureDeviceSkillBindingStatusRuntimeV1, reconcileDeviceTemplateSkillBindingsV1 } from "../services/skill_binding_validation_service_v1.js";
 
@@ -133,13 +134,9 @@ function parseDeviceTemplateOrReply(body: any, reply: any): string | null {
     badRequest(reply, "MISSING_OR_INVALID:device_template");
     return null;
   }
-  try {
-    getDeviceTemplateOrThrow(device_template);
-    return device_template;
-  } catch {
-    badRequest(reply, `UNKNOWN_TEMPLATE_CODE:${device_template}`);
-    return null;
-  }
+  if(Object.hasOwn(DEVICE_TEMPLATES_V1,device_template)||isNewDeviceTemplateCodeV1(device_template))return device_template;
+  badRequest(reply, `UNKNOWN_TEMPLATE_CODE:${device_template}`);
+  return null;
 }
 
 let ensureDeviceCapabilityRuntimePromise: Promise<void> | null = null;
@@ -228,6 +225,8 @@ async function handleCreateDevice(pool: Pool, req: any, reply: any, auth: AoActA
     if(identity.kind==="existing"){
       replayFactId=identity.fact_id;
     }else{
+    const resolvedTemplate=await lockDeviceTemplateForRegistrationV1(clientConn,auth,device_template,device_mode);
+    if(resolvedTemplate.registry_ref)Object.assign(record.payload,{device_template_registry_ref:resolvedTemplate.registry_ref});
     const registered=await clientConn.query(
       `INSERT INTO facts (fact_id, occurred_at, source, record_json)
        VALUES ($1, $2::timestamptz, $3, $4)
@@ -244,12 +243,13 @@ async function handleCreateDevice(pool: Pool, req: any, reply: any, auth: AoActA
     );
     if(indexed.rowCount!==1)throw new Error("DEVICE_REGISTRATION_CONCURRENT_CONFLICT");
     await reconcileDeviceTemplateSkillBindingsV1(clientConn, {
-      tenant_id: auth.tenant_id, project_id: auth.project_id, group_id: auth.group_id, device_id, template_code: device_template, missing_required_mode: "autofill",
+      tenant_id: auth.tenant_id, project_id: auth.project_id, group_id: auth.group_id, device_id, template_code: device_template,resolved_template:resolvedTemplate, missing_required_mode: "autofill",
     });
     }
     await clientConn.query("COMMIT");
   } catch (e: any) {
     try { await clientConn.query("ROLLBACK"); } catch {}
+    if(e instanceof DeviceTemplatePackageErrorV1)return reply.code(e.status).send({ok:false,error:e.message});
     if(e?.message==="DEVICE_REGISTRATION_CONCURRENT_CONFLICT")return reply.code(409).send({ok:false,error:"DEVICE_REGISTRATION_IDENTITY_CONFLICT"});
     return reply.status(500).send({ ok: false, error: "DB_ERROR", message: String(e?.message ?? e) });
   } finally {
@@ -994,6 +994,8 @@ export function registerDevicesV1Routes(app: FastifyInstance, pool: Pool, option
         return reply.code(409).send({ok:false,error:identity.kind==="existing"?"DEVICE_ALREADY_REGISTERED_USE_CREDENTIAL_ENDPOINT":"DEVICE_REGISTRATION_IDENTITY_CONFLICT"});
       }
 
+      const resolvedTemplate=await lockDeviceTemplateForRegistrationV1(clientConn,auth,device_template,device_mode);
+      if(resolvedTemplate.registry_ref)Object.assign(register_record.payload,{device_template_registry_ref:resolvedTemplate.registry_ref});
       const registered=await clientConn.query(
         `INSERT INTO facts (fact_id, occurred_at, source, record_json)
          VALUES ($1, $2::timestamptz, $3, $4)
@@ -1030,14 +1032,15 @@ export function registerDevicesV1Routes(app: FastifyInstance, pool: Pool, option
         project_id: auth.project_id,
         group_id: auth.group_id,
         device_id,
-        template_code: device_template,
+        template_code: device_template,resolved_template:resolvedTemplate,
         missing_required_mode: "autofill",
       });
 
       await clientConn.query("COMMIT");
     } catch (e: any) {
       try { await clientConn.query("ROLLBACK"); } catch {}
-      if(e?.message==="DEVICE_REGISTRATION_CONCURRENT_CONFLICT")return reply.code(409).send({ok:false,error:"DEVICE_REGISTRATION_IDENTITY_CONFLICT"});
+      if(e instanceof DeviceTemplatePackageErrorV1)return reply.code(e.status).send({ok:false,error:e.message});
+    if(e?.message==="DEVICE_REGISTRATION_CONCURRENT_CONFLICT")return reply.code(409).send({ok:false,error:"DEVICE_REGISTRATION_IDENTITY_CONFLICT"});
       return reply.status(500).send({ ok: false, error: "DB_ERROR", message: String(e?.message ?? e) });
     } finally {
       clientConn.release();
@@ -1114,6 +1117,8 @@ export function registerDevicesV1Routes(app: FastifyInstance, pool: Pool, option
         return reply.code(409).send({ok:false,error:identity.kind==="existing"?"DEVICE_ALREADY_REGISTERED_USE_CREDENTIAL_ENDPOINT":"DEVICE_REGISTRATION_IDENTITY_CONFLICT"});
       }
 
+      const resolvedTemplate=await lockDeviceTemplateForRegistrationV1(clientConn,auth,device_template,device_mode);
+      if(resolvedTemplate.registry_ref)Object.assign(register_record.payload,{device_template_registry_ref:resolvedTemplate.registry_ref});
       const registered=await clientConn.query(
         `INSERT INTO facts (fact_id, occurred_at, source, record_json)
          VALUES ($1, $2::timestamptz, $3, $4)
@@ -1150,14 +1155,15 @@ export function registerDevicesV1Routes(app: FastifyInstance, pool: Pool, option
         project_id: auth.project_id,
         group_id: auth.group_id,
         device_id,
-        template_code: device_template,
+        template_code: device_template,resolved_template:resolvedTemplate,
         missing_required_mode: "autofill",
       });
 
       await clientConn.query("COMMIT");
     } catch (e: any) {
       try { await clientConn.query("ROLLBACK"); } catch {}
-      if(e?.message==="DEVICE_REGISTRATION_CONCURRENT_CONFLICT")return reply.code(409).send({ok:false,error:"DEVICE_REGISTRATION_IDENTITY_CONFLICT"});
+      if(e instanceof DeviceTemplatePackageErrorV1)return reply.code(e.status).send({ok:false,error:e.message});
+    if(e?.message==="DEVICE_REGISTRATION_CONCURRENT_CONFLICT")return reply.code(409).send({ok:false,error:"DEVICE_REGISTRATION_IDENTITY_CONFLICT"});
       return reply.status(500).send({ ok: false, error: "DB_ERROR", message: String(e?.message ?? e) });
     } finally {
       clientConn.release();
