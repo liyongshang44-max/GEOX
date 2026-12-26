@@ -71,7 +71,7 @@ test(qualifiedPdfPath?'R2 same original plan: reviewed PDF science, original bas
  const owner={schema:'geox.local-owner-customer-workspace.v1',decision:'AUTHORIZE_INDEPENDENT_CUSTOMER_TEST_ONLY',
   subject,farm_name:'TEST_ONLY 同季审计',revision:1,status:'ACTIVE',create_status:'ACTIVE',approval_ref:'whole-season-fixture',expires_at:expires,
   field_grants:['READ_FIELD_GEOMETRY','READ_FIELD_PROGRAM','WRITE_FIELD_PROGRAM','CREATE_PLANNED_SEASON','READ_FIELD_WORK_RECORD','WRITE_FIELD_WORK_RECORD',
-   'READ_DECISION_BASIS','CAPTURE_DECISION_BASIS','READ_PRODUCTION_INPUTS','WRITE_PRODUCTION_INPUTS',...(!continuous?['READ_SHARED_RESOURCES','WRITE_SHARED_RESOURCES']:[]),...(qualifiedPdfPath?['UPDATE_FIELD']:[])]};
+   'READ_DECISION_BASIS','CAPTURE_DECISION_BASIS','READ_PRODUCTION_INPUTS','WRITE_PRODUCTION_INPUTS',...(!continuous?['READ_SHARED_RESOURCES','WRITE_SHARED_RESOURCES']:[]),...((qualifiedPdfPath||!continuous)?['UPDATE_FIELD']:[])]};
  const profile=customerWorkspaceProfile(owner,subject),A=profile.field_id;
  // Exact independent ADR durable source for an explicitly opted-in isolated run.
  // No external PDF in repo; normal CI still proves preview without intake.
@@ -191,8 +191,9 @@ test(qualifiedPdfPath?'R2 same original plan: reviewed PDF science, original bas
   return body.item;
  };
 
- if(qualifiedPdfPath){
+ if(qualifiedPdfPath||!continuous){
   // Use the ordinary authorized field endpoint, not a fabricated geometry read.
+  // A planned-season next-action regression needs a genuinely saved boundary.
   const geometry={type:'Polygon',coordinates:[[[4,51],[4.01,51],[4.01,51.01],[4,51.01],[4,51]]]};
   const saved=await page.evaluate(async({field,geometry})=>{const session=await (await fetch('/api/session')).json();const path='/api/v1/manager/fields/'+field;const before=await (await fetch(path+'/geometry')).json();const r=await fetch(path,{method:'PUT',headers:{'content-type':'application/json','x-fdw-csrf':session.csrf},body:JSON.stringify({polygon_geojson:geometry,expected_updated_ts_ms:before.field_updated_ts_ms})});return {status:r.status,geometry:await (await fetch(path+'/geometry')).json()};},{field:A,geometry});
   assert.equal(saved.status,200);assert.deepEqual(saved.geometry.geometry,geometry);qualifiedBoundary=digest({geometry,updated_ts_ms:String(saved.geometry.geometry_updated_ts_ms)});
@@ -630,15 +631,22 @@ test(qualifiedPdfPath?'R2 same original plan: reviewed PDF science, original bas
      await route.fulfill({response,json:body});
    };
    await ctx.route(productionPlanRoute,routeReferenceOnly);
-   await tab("科学评估");
+   // Start from the manager's primary next action, not direct ADR navigation.
+   const nextAction=rect("当前计划下一步").locator("button.gxPrimaryAction");
+   await expect(nextAction).toHaveText("查看科学结果与缺少的资料");
+   await expect(nextAction).toBeEnabled();
+   await nextAction.click();
    const adr=rect("本季科学结论与下一步");
    await expect(adr.getByText(/已有科学参考结果，但当前未形成可供确认的措施候选/)).toBeVisible();
    await expect(adr.getByText(/亏缺 50 mm.*低于阈值/)).toBeVisible();
    await expect(adr.getByText(/不是田间实测、小时级触发时间或灌溉剂量/)).toBeVisible();
    await ctx.unroute(productionPlanRoute,routeReferenceOnly);
    await planTab();
+   // Wait for the authorized return read before revoking; otherwise the
+   // following revoke check can observe a request started before revocation.
+   await expect(savedReadout.getByText(new RegExp(fresh.fact_id))).toBeVisible();
    assert.deepEqual((await query("SELECT count(*)::int AS n FROM public.facts")).rows,before.rows);
-   console.log("PASS ADR_REFERENCE_WITHOUT_CANDIDATE_BROWSER_PROJECTION_ONLY");
+   console.log("PASS MANAGER_PRIMARY_NEXT_ACTION_TO_ADR_REFERENCE_WITHOUT_CANDIDATE_NO_WRITE");
  }
  if(!continuous){
    owner.field_grants=owner.field_grants.filter(x=>x!=='READ_DECISION_BASIS');owner.revision++;

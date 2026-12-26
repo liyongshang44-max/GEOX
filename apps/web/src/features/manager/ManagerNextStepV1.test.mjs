@@ -22,7 +22,7 @@ test('actionable report/feedback supersede routine work explicitly',()=>{
 });
 test('saved basis is not science qualification; no optional form is required',()=>{
  const s=selectManagerNextStepV1({...base,hasPlan:true,basisSaved:true});
- assert.equal(s.panel,'plan');assert.match(s.description,/不代表所有科学结论都已建立/);
+ assert.equal(s.panel,'science');assert.equal(s.label,'查看科学结果与缺少的资料');assert.match(s.description,/不代表所有科学结论都已建立/);assert.match(s.description,/没有措施候选也不妨碍查看参考/);
  assert.equal(selectManagerNextStepV1({...base,hasPlan:true,basisSaved:true,needsReport:true}).panel,'data');
 });
 test('closed season retains history despite incomplete live read',()=>{

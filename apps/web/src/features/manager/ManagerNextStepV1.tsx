@@ -38,7 +38,7 @@ export function selectManagerNextStepV1(s: ManagerNextStepInputV1): ManagerNextS
   if (s.scienceCandidate) return {label:'查看科学诊断及补测候选',panel:'science',description:'系统已有科学参考或候选，查看具体建议以及需要补充的事实。'};
   if (s.needsReport) return {label:'补充或确认土检报告',panel:'data',description:'仅为当前已提出的检测需求补充已有报告；报告缺失时保留未评价状态，其他工作仍可记录。'};
   if (s.hasWork) return {label:'查看计划与待处理工作',panel:'work',description:'查看已经保存的工作安排和反馈，需要时核对并修订。只有确实影响实施的资源条件才需要补录。'};
-  return {label:'查看当前生产方案',panel:'plan',description:'已保存目标和依据记录，但不代表所有科学结论都已建立。先看可用方案、限制及下一步工作，再比较实际资源。'};
+  return {label:'查看科学结果与缺少的资料',panel:'science',description:'已保存目标和依据记录，但不代表所有科学结论都已建立。先查看已有科学参考、缺少的实际资料和原因；没有措施候选也不妨碍查看参考或继续管理。'};
 }
 
 export default function ManagerNextStepV1({step,onFollow,disabled=false}:{step:ManagerNextStepV1;onFollow:()=>void;disabled?:boolean}){
