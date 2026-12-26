@@ -46,6 +46,7 @@ const actor='fdw_'+real.subject,mapping='fdw-local-mapping-v1';
 const b6=process.env.FOP_B6_SIMULATED_OPERATING_TEST_ONLY==='1';
 const b7=process.env.FOP_B7_NATIVE_AUTONOMOUS_TEST_ONLY==='1';
 const b8=process.env.FOP_B8_NATIVE_AUTONOMOUS_DISPATCH_TEST_ONLY==='1';
+const b12=process.env.FOP_B12_NATIVE_MULTI_OPERATION_TEST_ONLY==='1';if(b12)assert(b8);
 if(b8){assert.equal(b7,true);assert.ok(process.env.FOP_B8_RECEIPT);}
 if(b7){assert.equal(b6,true);assert.ok(process.env.FOP_B7_RECEIPT);assert.ok(process.env.FDW_SERVICE_SOURCE);}
 let allowCreate=false,readAllowed=true,businessActive=true,businessExpiry=Date.now()+600000,programWriteAllowed=b6;
@@ -126,11 +127,11 @@ const downstream=async()=>{
  const rels=(await admin.query("SELECT tablename FROM pg_tables WHERE schemaname='public' AND tablename ~ '(task|dispatch|receipt|as_executed|acceptance|outcome|roi|field_memory|operation_plan_transition)' ORDER BY tablename")).rows;
  const out:Record<string,string>={};for(const {tablename} of rels){assert.match(tablename,/^[a-z0-9_]+$/);out[tablename]=(await admin.query('SELECT md5(coalesce(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)::text)::text,\'[]\')) AS h FROM public.'+tablename+' t')).rows[0].h;}return out;
 };
-async function caseWithDecision(id:string,decision:string){
+async function caseWithDecision(id:string,decision:string,depth=12){
  const path=root+'/'+id;
  let c=await actual('POST',root,{id,field_id:field,crop_cycle_id:bs.crop_cycle_id,task_id:'P16-04',title:'B1 isolated business dose',proposal:'manual TEST_ONLY proposal',observations:[]});
- c=await actual('POST',path+'/workflow',{expected_version:c.version,workflow_data:{business_constraints:'TEST_ONLY manual business proposal; no device',unknown_conditions:'field observation and scientific qualification unknown',quantity:'12',unit:'mm',irrigation_method:'drip',zone:field,water_constraint:'TEST_ONLY',equipment_source:'no device',cost:'unknown',quantity_source_kind:'MANUAL',quantity_source:'manual test declaration',calculator_identity:'not applicable',method_version:'not applicable',input_sources:'none',calculated_at:'',evidence_refs:[]},case_refs:[],field_record_refs:[]});
- c=await actual('POST',path+'/alternatives',{expected_version:c.version,title:'B1 selected dose',proposal:'test-only manual 12 mm',benefits:'test declaration',risks:'no field qualification',option_kind:'DOSE_OPTION',reason:'manual business test',quantity:'12',unit:'mm',irrigation_method:'drip',cost:'unknown',basis_refs:[]});
+ c=await actual('POST',path+'/workflow',{expected_version:c.version,workflow_data:{business_constraints:'TEST_ONLY manual business proposal; no device',unknown_conditions:'field observation and scientific qualification unknown',quantity:String(depth),unit:'mm',irrigation_method:'drip',zone:field,water_constraint:'TEST_ONLY',equipment_source:'no device',cost:'unknown',quantity_source_kind:'MANUAL',quantity_source:'manual test declaration',calculator_identity:'not applicable',method_version:'not applicable',input_sources:'none',calculated_at:'',evidence_refs:[]},case_refs:[],field_record_refs:[]});
+ c=await actual('POST',path+'/alternatives',{expected_version:c.version,title:'B1 selected dose',proposal:'test-only manual '+depth+' mm',benefits:'test declaration',risks:'no field qualification',option_kind:'DOSE_OPTION',reason:'manual business test',quantity:String(depth),unit:'mm',irrigation_method:'drip',cost:'unknown',basis_refs:[]});
  const option=c.alternatives.at(-1);
  c=await actual('POST',path+'/review',{expected_version:c.version});assert.equal(c.review.status,'SUCCEEDED');
  c=await actual('POST',path+'/decision',{expected_version:c.version,decision,reason:'isolated business decision',selected_alternative_id:option.id});
@@ -146,6 +147,7 @@ try{
  const approved=await caseWithDecision('b1-approved','APPROVE'),deferred=await caseWithDecision('b1-deferred','DEFER'),mutable=await caseWithDecision('b1-mutable','APPROVE');
  business.close();business=createManagerBusinessTestOnly(options);
  const stored=await actual('GET',root+'/b1-approved');assert.deepEqual(stored.exact_ref,approved.exact_ref);assert.equal(stored.status,'APPROVED');
+ const extraApproved=b12?[await caseWithDecision('b12-second-approved','APPROVE',8),await caseWithDecision('b12-cap-rejected','APPROVE',1)]:[];
  if(b6){
   // The E2E01 gateway intentionally denies R2 Program routes. Keep that
   // frozen grammar. The initial authorized setup calls the same existing
@@ -233,7 +235,26 @@ try{
   // positive and negative suite. Initial manager goal and one-time plan
   // approval already exist; the host owns subsequent native operations.
   assert(b6Permit&&b6Binding&&b6Program&&managerCredential);
-  await runFopNativeAutonomousDispatchFixtureV1({cfg,real,scope,field,actor,mapping,admin,runtime,program:b6Program,permit:b6Permit,plan,window,virtualConfiguration,stored,options,bindingId:b6Binding,createManagerBusinessTestOnly,replaceBusiness:(next:any)=>{business.close();business=next;},clearManagerCredential:()=>{managerCredential=null;},yes,tokens:{transitioner,taskWriter,dispatcher,outboxWriter,executor,asExecutedWriter,acceptanceWriter}});
+  const extraOperations=[];
+  if(b12){
+   // Initial owner authorizes a finite TEST_ONLY envelope of three exact
+   // native plans. Further source-triggered selection requires no manager.
+   // Third plan individually valid but exceeds cumulative 20 mm daily cap.
+   for(const [i,caseRecord] of extraApproved.entries()){
+    const extraWindow={start_ts:window.start_ts+(i===0?60000:100000),end_ts:window.end_ts};
+    const requestInput={field_id:field,case_ref:caseRecord.exact_ref,time_window:extraWindow};
+    const rq=await yes('/isolated/b1/request',requestInput,requester.token);
+    const decision=await yes('/isolated/b1/decide',{...requestInput,request_id:rq.request_id,decision:'APPROVED',reason:'initial isolated operation envelope'},approver.token);
+    const extraPlan=await yes('/isolated/b1/plan',{...requestInput,request_id:rq.request_id,decision_fact_id:decision.decision_fact_id},operator.token);
+    assert(managerCredential);
+    const extraPermit:NativeSimulatedOperatingPermitV1={...b6Permit,approval_ref:'TEST_ONLY-b12-native-envelope-'+i,case_ref:caseRecord.exact_ref,operation_plan_id:extraPlan.operation_plan_id,operation_plan_fact_id:extraPlan.operation_plan_fact_id};
+    const grant=await authority.authorize(managerCredential,field,'READ_FIELD_PROGRAM');
+    const ports={readCurrentPermit:()=>businessActive&&readAllowed?structuredClone(extraPermit):null,assertCurrentAuthority:()=>authority.assertCurrent(grant,field,'READ_FIELD_PROGRAM'),readAuthorizedCase:async({scope:s,caseId:id}:any)=>({source:'fdw.p16.actual-manager-read.test-only.v0',source_method:'FDW_P16_GET',scope:s,case:await business.invoke({credential:managerCredential!,field_id:field,method:'get',args:[id]})})};
+    const bound=await bindNativeSimulatedOperatingProgramV1(runtime,grant,extraPermit,ports);
+    extraOperations.push({plan:extraPlan,permit:extraPermit,window:extraWindow,stored:caseRecord,bindingId:bound.binding_fact_id});
+   }
+  }
+  await runFopNativeAutonomousDispatchFixtureV1({cfg,real,scope,field,actor,mapping,admin,runtime,program:b6Program,permit:b6Permit,plan,window,virtualConfiguration,stored,options,bindingId:b6Binding,extraOperations,createManagerBusinessTestOnly,replaceBusiness:(next:any)=>{business.close();business=next;},clearManagerCredential:()=>{managerCredential=null;},yes,tokens:{transitioner,taskWriter,dispatcher,outboxWriter,executor,asExecutedWriter,acceptanceWriter}});
  }else if(b2){
   // Continue from the actual B1 case/plan in the same running app and database.
   // No synthetic plan, approval or task rows; all writes below use native HTTP.
@@ -464,7 +485,8 @@ try{
       // Wait for the NEW native approved window, not an altered historical plan.
       const delay=Math.max(0,window.start_ts-Date.now());
       assert.ok(delay<=30000,'FOP_B3_APPROVED_WINDOW_WAIT_BOUND');
-      if(delay)await new Promise(r=>setTimeout(r,delay));
+      const deadline=performance.now()+delay+2000;
+      while(Date.now()<window.start_ts&&performance.now()<deadline)await new Promise(r=>setTimeout(r,Math.max(1,window.start_ts-Date.now())));
       assert.ok(Date.now()>=window.start_ts&&Date.now()+60000<=window.end_ts);
       const preExecution=await snapshot();
       const execPath=resolve('apps/executor/dist/run_dispatch_once.js');

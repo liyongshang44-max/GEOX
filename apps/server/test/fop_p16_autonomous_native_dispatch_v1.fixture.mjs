@@ -3,6 +3,7 @@
 // source schedules observations and the running server owns all native calls.
 import assert from 'node:assert/strict';
 import {isDeepStrictEqual} from 'node:util';
+import {createHash} from 'node:crypto';
 import {readFile,writeFile} from 'node:fs/promises';
 import {resolve} from 'node:path';
 import {execFile} from 'node:child_process';
@@ -14,7 +15,7 @@ import {createManagerAutonomousDraftAuthorityV1} from '../src/auth/manager_auton
 import {createManagerAutonomousServiceAuthorityV1} from '../src/auth/manager_autonomous_service_authority_v1.ts';
 import {createManagerAutonomousNativeReaderV1} from '../src/services/manager_autonomous_native_reader_v1.ts';
 import {startManagerAutonomousNativeDispatchHostV1} from '../src/services/manager_autonomous_native_host_v1.ts';
-import {readPreboundNativeSimulatedPlanV1,recordNativeSimulatedOperatingV1} from '../src/domain/program/manager_native_simulated_operating_v1.ts';
+import {readPreboundNativeSimulatedPlanV1,recordNativeSimulatedOperatingV1,reserveNativeDailyDepthV1} from '../src/domain/program/manager_native_simulated_operating_v1.ts';
 import {nativeScienceJourneyFixture} from './manager_native_science_journey_fixture.mjs';
 import {ingestTelemetryV1} from '../src/services/telemetry_ingest_service_v1.ts';
 import {nativeAutonomousDispatchAdmissionV1} from '../src/services/manager_autonomous_native_dispatch_v1.ts';
@@ -23,14 +24,22 @@ export async function runFopNativeAutonomousDispatchFixtureV1(x){
  assert(nativeAutonomousDispatchAdmissionV1());
  const {cfg,real,scope,field,actor,mapping,admin,runtime,program,permit,plan,window,virtualConfiguration,stored,options,replaceBusiness,createManagerBusinessTestOnly,yes,tokens}=x;
  assert.equal(permit.scope.program_fact_id,program.fact_id);
+ const multiOps=process.env.FOP_B12_NATIVE_MULTI_OPERATION_TEST_ONLY==='1';
+ const entries=[{permit,plan,window,stored,bindingId:x.bindingId},...(x.extraOperations??[])];
+ assert.equal(entries.length,multiOps?3:1);
+ assert(entries.every(e=>isDeepStrictEqual(e.permit.scope,permit.scope)));
+ const planIds=entries.map(e=>e.plan.operation_plan_id),caseIds=entries.map(e=>e.stored.exact_ref.id);
+ assert.equal(new Set(planIds).size,entries.length);assert.equal(new Set(caseIds).size,entries.length);
+ const claimKey=e=>'native-sim-plan-'+createHash('sha256').update(JSON.stringify([['tenant_id','project_id','group_id','field_id','season_id','program_id'].map(k=>e.permit.scope[k]),e.permit.scope.program_fact_id,e.plan.operation_plan_id,e.plan.operation_plan_fact_id,e.bindingId])).digest('hex');
+
  const membershipRef={issuer:real.issuer,id:'TEST_ONLY-autonomous-native-dispatch-membership',version:'1'};
- const validUntil=Math.min(permit.valid_until_ms,Date.now()+180000),approvalRef='TEST_ONLY-native-autonomous-owner-approval';
+ const validUntil=Math.min(permit.valid_until_ms,Date.now()+(multiOps?240000:180000)),approvalRef='TEST_ONLY-native-autonomous-owner-approval';
  const delegation={purpose:'AUTONOMOUS_REFERENCE_READ_TEST_ONLY',status:'ACTIVE',test_only:true,production_hold:true,scope:{...permit.scope},owner_actor_id:actor,service_subject:cfg.autonomous.subject,service_issuer:real.issuer,principal_kind:'SERVICE_ACCOUNT',canonical_tenant_ref:real.tenant,membership_ref:membershipRef,mapping_version:mapping,approval_ref:approvalRef,grant_source_ref:{issuer:'urn:geox:private-test-owner',id:'b8-native-service-delegation',version:'1'},valid_until_ms:validUntil,actions:['READ_FIELD_PROGRAM','READ_DECISION_BASIS','READ_PRODUCTION_INPUTS','READ_FIELD_GEOMETRY']};
  let active=true,unavailable=false,available=.05,notifier=null,host=null,hostError=null;
  const directory={status:'ACTIVE',issuer:real.issuer,subject:cfg.autonomous.subject,principal_kind:'SERVICE_ACCOUNT',canonical_tenant_ref:real.tenant,membership_ref:membershipRef,mapping_version:mapping,valid_until:new Date(validUntil).toISOString()};
  const identity=createIsolatedAutonomousKeycloakServiceIdentityV1({client:cfg.autonomous,ca:await readFile(cfg.ca),canonicalTenantRef:real.tenant,membershipRef,mappingVersion:mapping,readDirectory:()=>active?directory:null});
  const auth=createManagerAutonomousServiceAuthorityV1({delegation,identity:identity.identity,readCurrentDelegation:()=>active?structuredClone(delegation):null});
- const business=createManagerBusinessTestOnly({...options,serviceRead:{identity:identity.identity,authority:auth,resolveBusinessGrant:({assertion,land,caseId})=>active&&caseId===stored.exact_ref.id?{...options.scope,status:'ACTIVE',test_only:true,production_hold:true,principal_kind:'SERVICE_ACCOUNT',issuer:assertion.issuer,subject:assertion.subject,actor_id:land.actor_id,mapping_version:assertion.mapping_version,operations:['READ'],case_ref:stored.exact_ref,valid_from:new Date(validUntil-180000).toISOString(),valid_until:new Date(validUntil).toISOString()}:null}});
+ const business=createManagerBusinessTestOnly({...options,serviceRead:{identity:identity.identity,authority:auth,resolveBusinessGrant:({assertion,land,caseId})=>active&&caseIds.includes(caseId)?{...options.scope,status:'ACTIVE',test_only:true,production_hold:true,principal_kind:'SERVICE_ACCOUNT',issuer:assertion.issuer,subject:assertion.subject,actor_id:land.actor_id,mapping_version:assertion.mapping_version,operations:['READ'],case_ref:entries.find(e=>e.stored.exact_ref.id===caseId).stored.exact_ref,valid_from:new Date(validUntil-(multiOps?240000:180000)).toISOString(),valid_until:new Date(validUntil).toISOString()}:null}});
  replaceBusiness(business);
  const telemetryUrl=new URL(process.env.P6_TEST_TELEMETRY_URL);
  assert.equal(telemetryUrl.hostname,'127.0.0.1');assert.equal(telemetryUrl.pathname,'/geox_p6_bc_native_test');assert.equal(telemetryUrl.username,'geox_telemetry_ingest_v1');assert.equal(telemetryUrl.host,new URL(process.env.P6_TEST_RUNTIME_URL).host);
@@ -58,12 +67,12 @@ export async function runFopNativeAutonomousDispatchFixtureV1(x){
  const draftAuthority=autoDrafts?createManagerAutonomousDraftAuthorityV1({permit:draftPermit,readCurrentPermit:()=>active&&draftActive?structuredClone(draftPermit):null,identity:identity.identity,readerAuthority:auth}):undefined;
  const readerConfig={pool:runtime,authority:auth,getCredential:identity.getCredential,sources:{mode:'TEST_ONLY',retained_only:true,basis:sources,assertCurrent:()=>{if(!active)throw Error('SERVICE_SOURCE_REVOKED');return true;}},...(planning?{planning}:{}),...(draftAuthority?{draftAuthority}:{})};
  const reader=createManagerAutonomousNativeReaderV1(readerConfig);
- const serviceGrant=async()=>{const token=await identity.getCredential();assert(token);const grant=await auth.authorize(token,field,'READ_FIELD_PROGRAM');return {grant,ports:{readCurrentPermit:()=>active?structuredClone(permit):null,assertCurrentAuthority:()=>auth.assertCurrent(grant,field,'READ_FIELD_PROGRAM'),readAuthorizedCase:async({scope:s,caseId:id})=>({source:'fdw.p16.actual-service-read.test-only.v1',source_method:'FDW_P16_SERVICE_GET',scope:s,service_identity:{principal_kind:'SERVICE_ACCOUNT',subject:delegation.service_subject,delegation_ref:delegation.approval_ref,credential_ref:grant.credential_ref},case:await business.invokeServiceRead({credential:token,field_id:field,case_id:id})})}};};
- const events=[],history=[],outcomes=[];let checkpoint=null,applied=0,submitCount=0,lastTs=0,feedTimer=null,feedError=null,postPhase=0;
+ const serviceGrant=async(entry=entries[0])=>{const token=await identity.getCredential();assert(token);const grant=await auth.authorize(token,field,'READ_FIELD_PROGRAM');return {grant,ports:{readCurrentPermit:()=>active?structuredClone(entry.permit):null,assertCurrentAuthority:()=>auth.assertCurrent(grant,field,'READ_FIELD_PROGRAM'),readAuthorizedCase:async({scope:s,caseId:id})=>({source:'fdw.p16.actual-service-read.test-only.v1',source_method:'FDW_P16_SERVICE_GET',scope:s,service_identity:{principal_kind:'SERVICE_ACCOUNT',subject:delegation.service_subject,delegation_ref:delegation.approval_ref,credential_ref:grant.credential_ref},case:await business.invokeServiceRead({credential:token,field_id:field,case_id:id})})}};};
+ const events=[],history=[],outcomes=[];let checkpoint=null,applied=0,submitCount=0,lastTs=0,feedTimer=null,feedError=null,postPhase=0;const submitted=new Set();
  const actualCount=async()=>Number((await admin.query("SELECT count(*)::int n FROM public.facts WHERE source='manager/season-operating/v1'")).rows[0].n);
  const programCount=async()=>Number((await admin.query("SELECT count(*)::int n FROM public.facts WHERE source='manager/field-program/v1'")).rows[0].n);
- const taskCount=async()=>Number((await runtime.query("SELECT count(*)::int n FROM public.facts WHERE record_json->>'type'='ao_act_task_v0' AND record_json#>>'{payload,operation_plan_id}'=$1",[plan.operation_plan_id])).rows[0].n);
- const receiptCount=async()=>Number((await runtime.query("SELECT count(*)::int n FROM public.facts WHERE record_json->>'type'='ao_act_receipt_v0' AND record_json#>>'{payload,operation_plan_id}'=$1",[plan.operation_plan_id])).rows[0].n);
+ const taskCount=async()=>Number((await runtime.query("SELECT count(*)::int n FROM public.facts WHERE record_json->>'type'='ao_act_task_v0' AND record_json#>>'{payload,operation_plan_id}'=ANY($1::text[])",[planIds])).rows[0].n);
+ const receiptCount=async()=>Number((await runtime.query("SELECT count(*)::int n FROM public.facts WHERE record_json->>'type'='ao_act_receipt_v0' AND record_json#>>'{payload,operation_plan_id}'=ANY($1::text[])",[planIds])).rows[0].n);
  const startProgram=await programCount(),startActual=await actualCount();
  const observe=async(n,pct)=>{
   const ts=Math.max(Date.now(),lastTs+1);lastTs=ts;
@@ -76,11 +85,12 @@ export async function runFopNativeAutonomousDispatchFixtureV1(x){
   events.push({station:station.observation.fact_id,soil:soil.observation.fact_id,synthetic:true,formal_eligible:false});
   return soil.observation.fact_id;
  };
- const nativeGrant={purpose:'AUTONOMOUS_NATIVE_SIMULATION_TEST_ONLY',status:'ACTIVE',approval_ref:approvalRef,grant_ref:'TEST_ONLY-exact-approved-native-plan',scope:permit.scope,operation_plan_id:plan.operation_plan_id,operation_plan_fact_id:plan.operation_plan_fact_id,binding_fact_id:x.bindingId,case_ref:permit.case_ref,valid_until_ms:validUntil,test_only:true,production_hold:true,physical_execution:false};
- const current=async g=>active&&Date.now()<validUntil&&isDeepStrictEqual(g,nativeGrant)&&await reader.grantCurrent();
+ const grants=entries.map((e,i)=>({purpose:'AUTONOMOUS_NATIVE_SIMULATION_TEST_ONLY',status:'ACTIVE',approval_ref:approvalRef,grant_ref:multiOps?'TEST_ONLY-exact-approved-native-plan-'+i:'TEST_ONLY-exact-approved-native-plan',scope:e.permit.scope,operation_plan_id:e.plan.operation_plan_id,operation_plan_fact_id:e.plan.operation_plan_fact_id,binding_fact_id:e.bindingId,case_ref:e.permit.case_ref,valid_until_ms:validUntil,test_only:true,production_hold:true,physical_execution:false}));
+ const current=async g=>active&&Date.now()<validUntil&&grants.some(expected=>isDeepStrictEqual(g,expected))&&await reader.grantCurrent();
+ const entryFor=g=>{const i=grants.findIndex(expected=>isDeepStrictEqual(g,expected));assert(i>=0);return entries[i];};
  const callChecked=async(g,path,body,token)=>{assert(await current(g),'NATIVE_TEST_GRANT_REVOKED');return yes(path,body,token);};
  const waitTime=ms=>new Promise(ok=>setTimeout(ok,ms));
- const waitFor=async predicate=>{const end=Date.now()+125000;while(!predicate()&&!hostError&&!feedError&&Date.now()<end)await waitTime(25);if(hostError)throw hostError;if(feedError)throw feedError;assert(predicate(),'NATIVE_AUTONOMOUS_TIMEOUT');};
+ const waitFor=async predicate=>{const end=Date.now()+(multiOps?215000:125000);while(!predicate()&&!hostError&&!feedError&&Date.now()<end)await waitTime(25);if(hostError)throw hostError;if(feedError)throw feedError;assert(predicate(),'NATIVE_AUTONOMOUS_TIMEOUT');};
  const factsFor=async key=>(await runtime.query("SELECT record_json FROM public.facts WHERE fact_id=$1",[key])).rows[0]?.record_json;
  const writeMark=async(key,type,body)=>runtime.query("INSERT INTO public.facts(fact_id,occurred_at,source,record_json) VALUES($1,clock_timestamp(),'fop/autonomous/native-dispatch-test-only/v1',$2::jsonb) ON CONFLICT(fact_id) DO NOTHING RETURNING fact_id",[key,JSON.stringify({type,payload:{...scope,...body,test_only:true,physical_execution:false}})]);
  try{
@@ -103,28 +113,36 @@ export async function runFopNativeAutonomousDispatchFixtureV1(x){
      const view=await reader.readSnapshot(),pv=view.production_plan.sources.current_science_preview,m=pv.irrigation_method_comparison;
      assert.equal(view.program_fact_id,decision.program_fact_id);
      const selected=m?.options?.find(z=>z.facility_ref==='test-facility'&&typeof z.gross_upper_bound_mm==='number');if(!selected)return null;
-     const r=await serviceGrant(),bound=await readPreboundNativeSimulatedPlanV1(runtime,r.grant,permit,r.ports,device);
-     return {bound:{...bound,reference_gross_upper_mm:selected.gross_upper_bound_mm,device:{mode:'simulator',adapter:'irrigation_simulator',device_id:bound.device_id,binding_ref:virtualConfiguration.binding.binding_ref,area_m2:virtualConfiguration.coverage.area_m2,flow_lpm:virtualConfiguration.binding.flow_lpm,available_water_m3:available,resource_ref:'TEST_ONLY-b8-virtual-reservoir'}},grant:nativeGrant};
+     // Select the first not-yet-applied exact permitted plan, not a new
+     // arbitrary dose. Durable native finish/effect evidence advances queue.
+     let entry=entries[0];if(multiOps){entry=null;for(const e of entries){const finished=await factsFor(claimKey(e)+'-finished');if(!finished||!await factsFor('native-b8-effect-'+finished.payload.receipt_fact_id+'-done')){entry=e;break;}}if(!entry)return null;}
+     const r=await serviceGrant(entry),bound=await readPreboundNativeSimulatedPlanV1(runtime,r.grant,entry.permit,r.ports,device);
+     return {bound:{...bound,reference_gross_upper_mm:selected.gross_upper_bound_mm,device:{mode:'simulator',adapter:'irrigation_simulator',device_id:bound.device_id,binding_ref:virtualConfiguration.binding.binding_ref,area_m2:virtualConfiguration.coverage.area_m2,flow_lpm:virtualConfiguration.binding.flow_lpm,available_water_m3:available,resource_ref:'TEST_ONLY-b8-virtual-reservoir'}},grant:grants[entries.indexOf(entry)]};
     },
     grantCurrent:current,
     async claim(key){
      const finished=await factsFor(key+'-finished');if(finished)return 'RECORDED';
      const inserted=await writeMark(key,'fop_autonomous_native_claim_test_only_v1',{operation_plan_id:plan.operation_plan_id,program_fact_id:program.fact_id});return inserted.rowCount===1?'CLAIMED':'UNKNOWN';
     },
+    ...(multiOps?{async claimDailyBudget(key,bound,g){
+     assert(await current(g));const entry=entryFor(g),r=await serviceGrant(entry);
+     return reserveNativeDailyDepthV1(runtime,r.grant,entry.permit,r.ports,{key,binding_fact_id:bound.binding_fact_id,plan_gross_mm:bound.plan_gross_mm,plan_daily_max_mm:bound.plan_daily_max_mm,window_start_ms:bound.window_start_ms,window_end_ms:bound.window_end_ms});
+    }}:{}),
     async submitExistingNativePlan(bound,g){
-     submitCount++;assert.equal(submitCount,1);console.log('TEST_ONLY_B8_NATIVE_STAGE=TRANSITION');assert.equal(bound.plan_status,'CREATED');assert(await current(g));
+     const entry=entryFor(g),{plan,window}=entry,suffix=multiOps?'-'+entries.indexOf(entry):'';
+     submitCount++;assert(!submitted.has(plan.operation_plan_id));submitted.add(plan.operation_plan_id);assert(submitCount<=(multiOps?2:1));console.log('TEST_ONLY_B8_NATIVE_STAGE=TRANSITION');assert.equal(bound.plan_status,'CREATED');assert(await current(g));
      const path='/api/v1/operator/operation-plans/'+plan.operation_plan_id+'/transition';
-     const transition={...scope,zone_id:null,operator_id:tokens.transitioner.actor_id,idempotency_key:'b8-transition-approved',transition_reason:'authorized isolated background driver',source_status:'CREATED',target_status:'APPROVED'};
+     const transition={...scope,zone_id:null,operator_id:tokens.transitioner.actor_id,idempotency_key:'b8-transition-approved'+suffix,transition_reason:'authorized isolated background driver',source_status:'CREATED',target_status:'APPROVED'};
      await callChecked(g,path,transition,tokens.transitioner.token);
-     await callChecked(g,path,{...transition,source_status:'APPROVED',target_status:'READY',idempotency_key:'b8-transition-ready'},tokens.transitioner.token);
-     console.log('TEST_ONLY_B8_NATIVE_STAGE=TASK');const task=await callChecked(g,'/api/v1/actions/task/from-operation-plan',{...scope,zone_id:null,operation_plan_id:plan.operation_plan_id,operator_id:tokens.taskWriter.actor_id,idempotency_key:'b8-native-task',projection_reason:'authorized isolated background driver'},tokens.taskWriter.token);
+     await callChecked(g,path,{...transition,source_status:'APPROVED',target_status:'READY',idempotency_key:'b8-transition-ready'+suffix},tokens.transitioner.token);
+     console.log('TEST_ONLY_B8_NATIVE_STAGE=TASK');const task=await callChecked(g,'/api/v1/actions/task/from-operation-plan',{...scope,zone_id:null,operation_plan_id:plan.operation_plan_id,operator_id:tokens.taskWriter.actor_id,idempotency_key:'b8-native-task'+suffix,projection_reason:'authorized isolated background driver'},tokens.taskWriter.token);
      assert.equal(task.status,'AO_ACT_TASK_PROJECTED');assert.equal(task.operation_plan_fact_id,plan.operation_plan_fact_id);
      console.log('TEST_ONLY_B8_NATIVE_STAGE=INTENT');await callChecked(g,'/api/v1/operator/dispatch/'+encodeURIComponent(task.act_task_id)+'/dispatch',{note:'TEST_ONLY native autonomous intent; no physical delivery'},tokens.dispatcher.token);
      const nativeBody={tenant_id:scope.tenant_id,project_id:scope.project_id,group_id:scope.group_id,command_id:task.act_task_id};
      console.log('TEST_ONLY_B8_NATIVE_STAGE=OUTBOX');const queue=await callChecked(g,'/api/v1/ao-act/tasks/'+encodeURIComponent(task.act_task_id)+'/dispatch',nativeBody,tokens.outboxWriter.token);
      assert.equal(queue.ok,true);assert.equal(queue.device_id,device);
-     const delay=Math.max(0,window.start_ts-Date.now());assert(delay<=30000);if(delay)await waitTime(delay);
-     assert(await current(g));assert(Date.now()>=window.start_ts&&Date.now()+60000<=window.end_ts);
+     const delay=Math.max(0,window.start_ts-Date.now());assert(delay<=(multiOps?100000:30000));const deadline=performance.now()+delay+2000;while(Date.now()<window.start_ts&&performance.now()<deadline)await waitTime(Math.max(1,window.start_ts-Date.now()));
+     assert(await current(g));assert(Date.now()>=window.start_ts&&Date.now()+Math.ceil(bound.plan_gross_mm*bound.device.area_m2/bound.device.flow_lpm*60000)<=window.end_ts);
      const env={PATH:process.env.PATH,HOME:process.env.HOME,NODE_ENV:'test',GITHUB_ACTIONS:process.env.GITHUB_ACTIONS,RUNNER_ENVIRONMENT:process.env.RUNNER_ENVIRONMENT,GITHUB_EVENT_NAME:process.env.GITHUB_EVENT_NAME,GITHUB_REPOSITORY:process.env.GITHUB_REPOSITORY,GITHUB_HEAD_REF:process.env.GITHUB_HEAD_REF,FOP_B3_EXECUTOR_TEST_ONLY:'1',GEOX_BASE_URL:'http://127.0.0.1:14175',GEOX_AO_ACT_TOKEN:tokens.executor.token,GEOX_EXECUTOR_TOKEN:tokens.executor.token,GEOX_TENANT_ID:scope.tenant_id,GEOX_PROJECT_ID:scope.project_id,GEOX_GROUP_ID:scope.group_id,GEOX_EXECUTOR_ID:tokens.executor.actor_id,GEOX_EXECUTOR_LIMIT:'1',GEOX_DISPATCH_LEASE_SECONDS:'120',GEOX_ACT_TASK_ID:task.act_task_id,GEOX_AUTO_EVALUATE:'false'};
      console.log('TEST_ONLY_B8_NATIVE_STAGE=EXECUTOR');const out=await promisify(execFile)(process.execPath,[resolve('apps/executor/dist/run_dispatch_once.js')],{env,timeout:90000,maxBuffer:1024*1024});assert.match(out.stdout,/PASS: dispatch acked/);
      const idx=(await runtime.query('SELECT status,receipt_fact_id,act_task_id FROM public.operation_plan_index_v1 WHERE operation_plan_id=$1',[plan.operation_plan_id])).rows;
@@ -134,17 +152,18 @@ export async function runFopNativeAutonomousDispatchFixtureV1(x){
      console.log('TEST_ONLY_B8_NATIVE_STAGE=ACCEPTANCE');const accept=await callChecked(g,'/api/v1/acceptance/evaluate',{tenant_id:scope.tenant_id,project_id:scope.project_id,group_id:scope.group_id,act_task_id:task.act_task_id,receipt_id:idx[0].receipt_fact_id},tokens.acceptanceWriter.token);
      assert.notEqual(accept.verdict,'PASS');assert.equal(accept.acceptance.formal_acceptance,false);
     },
-    async recordOperating(p,g){console.log('TEST_ONLY_B8_NATIVE_STAGE=OPERATING_READBACK');assert(await current(g));const r=await serviceGrant();return recordNativeSimulatedOperatingV1(runtime,r.grant,p,r.ports);},
+    async recordOperating(p,g){console.log('TEST_ONLY_B8_NATIVE_STAGE=OPERATING_READBACK');assert(await current(g));const r=await serviceGrant(entryFor(g));return recordNativeSimulatedOperatingV1(runtime,r.grant,p,r.ports);},
     async finish(key,factId,receiptId){const existing=await factsFor(key+'-finished');if(existing){assert.equal(existing.payload.operating_fact_id,factId);assert.equal(existing.payload.receipt_fact_id,receiptId);return;}const w=await writeMark(key+'-finished','fop_autonomous_native_finished_test_only_v1',{operating_fact_id:factId,receipt_fact_id:receiptId});assert.equal(w.rowCount,1);}
    },
    async applyNativeReceipt(outcome){
-    assert.equal(outcome.water_m3,.12);assert.equal(outcome.actual_cost,null);
+    assert.equal(outcome.actual_cost,null);
     const key='native-b8-effect-'+outcome.receipt_fact_id,done=await factsFor(key+'-done');
-    if(done){assert.equal(done.payload.receipt_fact_id,outcome.receipt_fact_id);assert.equal(done.payload.remaining_virtual_water_m3,.38);return done.payload.observation_ref;}
+    if(done){assert.equal(done.payload.receipt_fact_id,outcome.receipt_fact_id);if(!multiOps)assert.equal(done.payload.remaining_virtual_water_m3,.38);return done.payload.observation_ref;}
+    assert.equal(outcome.water_m3,applied===0?.12:.08);
     const claim=await writeMark(key+'-claim','fop_autonomous_native_effect_claim_test_only_v1',{receipt_fact_id:outcome.receipt_fact_id});
     assert.equal(claim.rowCount,1,'UNRESOLVED_VIRTUAL_EFFECT_CLAIM_DO_NOT_REPEAT');
-    applied++;available=Math.round((available-outcome.water_m3)*100)/100;assert.equal(available,.38);
-    const ref=await observe(3,27);const written=await writeMark(key+'-done','fop_autonomous_native_effect_done_test_only_v1',{receipt_fact_id:outcome.receipt_fact_id,observation_ref:ref,remaining_virtual_water_m3:available,actual_field_effect:null});
+    applied++;available=Math.round((available-outcome.water_m3)*100)/100;assert.equal(available,applied===1?.38:.30);
+    const ref=await observe(multiOps?events.length+1:3,27);const written=await writeMark(key+'-done','fop_autonomous_native_effect_done_test_only_v1',{receipt_fact_id:outcome.receipt_fact_id,observation_ref:ref,remaining_virtual_water_m3:available,actual_field_effect:null});
     assert.equal(written.rowCount,1);return ref;
    },
    subscribe(fn){notifier=fn;fn(initial);return()=>{notifier=null;};},onOutcome(outcome){outcomes.push(outcome);console.log("TEST_ONLY_B8_OUTCOME",outcome.status,outcome.reason??"VERIFIED_NATIVE_RECEIPT");},onError(e){hostError=e;}
@@ -155,6 +174,14 @@ export async function runFopNativeAutonomousDispatchFixtureV1(x){
    if(!notifier)return;
    if(history.filter(p=>p.state==='WAIT').length>=2&&events.length===1){notifier(await observe(2,23));}
    else if(outcomes.some(o=>o.reason==='NATIVE_VIRTUAL_WATER_SHORTFALL')&&available<.12){assert.equal(await taskCount(),0);available=.5;notifier('TEST_ONLY-b8-reservoir-replenished');}
+   else if(multiOps){
+    if(applied===1&&checkpoint?.source_event_ref===events[2]?.soil&&checkpoint.state==='WAIT'&&postPhase===0){postPhase=1;notifier(await observe(4,23));}
+    else if(applied===2&&checkpoint?.source_event_ref===events[4]?.soil&&checkpoint.state==='WAIT'&&postPhase===1){postPhase=2;notifier(events[4].soil);}
+    else if(postPhase===2){assert.equal(await receiptCount(),2);postPhase=3;notifier(await observe(6,23));}
+    else if(postPhase===3&&outcomes.some(o=>o.reason==='NATIVE_DAILY_IRRIGATION_CAP_REACHED')){assert.equal(await taskCount(),2);assert.equal(await receiptCount(),2);unavailable=true;postPhase=4;notifier('TEST_ONLY-b12-source-disconnected');}
+    else if(postPhase===4&&checkpoint?.reason==='SOURCE_OR_CONNECTION_UNAVAILABLE'){unavailable=false;postPhase=5;notifier(await observe(7,27));}
+    else if(postPhase===5&&checkpoint?.source_event_ref===events[6]?.soil&&checkpoint.state==='WAIT'){active=false;postPhase=6;notifier('TEST_ONLY-b12-owner-revoked');return;}
+   }
    else if(applied&&checkpoint?.source_event_ref===events[2]?.soil&&checkpoint.state==='WAIT'&&postPhase===0){postPhase=1;notifier(events[2].soil);}
    else if(postPhase===1){assert.equal(await receiptCount(),1);unavailable=true;postPhase=2;notifier('TEST_ONLY-b8-source-disconnected');}
    else if(postPhase===2&&checkpoint?.reason==='SOURCE_OR_CONNECTION_UNAVAILABLE'){unavailable=false;postPhase=3;notifier(await observe(4,25.2));}
@@ -178,9 +205,19 @@ export async function runFopNativeAutonomousDispatchFixtureV1(x){
   };
   feedTimer=setTimeout(()=>feed().catch(e=>{feedError=e;}),250);
   await waitFor(()=>checkpoint?.state==='STOPPED');await host.settled();
-  assert.equal(submitCount,1);assert.equal(await taskCount(),1);assert.equal(await receiptCount(),1);assert.equal(applied,1);assert.equal(events.length,4);assert.equal(postPhase,4);assert(history.some(p=>p.reason==='SOURCE_OR_CONNECTION_UNAVAILABLE'));
+  assert.equal(submitCount,multiOps?2:1);assert.equal(await taskCount(),multiOps?2:1);assert.equal(await receiptCount(),multiOps?2:1);assert.equal(applied,multiOps?2:1);assert.equal(events.length,multiOps?7:4);assert.equal(postPhase,multiOps?6:4);assert(history.some(p=>p.reason==='SOURCE_OR_CONNECTION_UNAVAILABLE'));
   assert(outcomes.some(o=>o.reason==='NATIVE_VIRTUAL_WATER_SHORTFALL'));const done=outcomes.find(o=>o.status==='NATIVE_SIMULATED');assert(done);
   assert(history.some(p=>p.source_event_ref===events[2].soil&&p.state==='WAIT'));assert.equal(await actualCount(),startActual);assert.equal(await programCount(),startProgram);
+  if(multiOps){
+   const successful=outcomes.filter(o=>o.status==='NATIVE_SIMULATED');assert.equal(successful.length,2);
+   assert.equal(new Set(successful.map(o=>o.receipt_fact_id)).size,2);assert.equal(new Set(successful.map(o=>o.operating_fact_id)).size,2);
+   assert.equal(available,.30);assert.equal(successful.reduce((n,o)=>n+o.estimated_cost_minor,0),40);
+   const budget=(await runtime.query("SELECT fact_id,record_json FROM public.facts WHERE source='fop/autonomous/native-daily-depth-reservation/test-only/v1' AND record_json#>>'{payload,field_id}'=$1",[field])).rows.map(r=>r.record_json.payload.body);
+   assert.equal(budget.length,2);assert.equal(budget.reduce((n,r)=>n+r.reserved_micro_mm,0),20_000_000);assert(budget.every(r=>r.cap_micro_mm===20_000_000&&r.scope.program_fact_id===program.fact_id&&r.physical_execution===false));
+   assert(!submitted.has(entries[2].plan.operation_plan_id));assert(outcomes.some(o=>o.reason==='NATIVE_DAILY_IRRIGATION_CAP_REACHED'));
+   const r={status:'PASS_FOP_B12_NATIVE_AUTONOMOUS_MULTI_OPERATION_DAILY_CAP_TEST_ONLY',manager_logged_out:true,interactive_operations_after_setup:0,actual_service_account:true,program_fact_id:program.fact_id,authorized_plans:planIds,native_task_count:2,native_receipt_count:2,automatic_followup_count:2,daily_cap_mm:20,reserved_depth_mm:20,third_plan_denied:true,simulated_water_m3:.20,simulated_cost_minor:40,remaining_virtual_water_m3:.30,actual_cost:null,actual_operating_fact_written:false,source_disconnect_and_recovery:true,owner_revocation_stopped:true,duplicate_event_no_duplicate_receipt:true,successful,budget,history,events,outcomes,test_only:true,physical_execution:false,production:false};
+   console.log(JSON.stringify(r));await writeFile(process.env.FOP_B8_RECEIPT,JSON.stringify(r,null,2)+'\n');return;
+  }
   const planHistory=history.filter(x=>x.plan_review).map(x=>x.plan_review);
   if(multiPlan){
    assert(planHistory.some(x=>x.lines.length>=2),'MULTIPLE_NATIVE_SCIENCE_REFERENCE_CANDIDATES_REQUIRED');

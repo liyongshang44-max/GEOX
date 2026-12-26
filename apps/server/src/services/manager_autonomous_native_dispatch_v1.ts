@@ -26,6 +26,9 @@ export type NativeDispatchPortsV1={
  // UNKNOWN never authorizes another issue; a read-only reconciliation may
  // recover only an already verifiable native receipt.
  claim:(key:string)=>Promise<'CLAIMED'|'RECORDED'|'UNKNOWN'>;
+ // Required for the private multi-operation lane. Atomically reserve the
+ // original field's cumulative accepted daily depth before first issue.
+ claimDailyBudget?:(key:string,bound:Bound,grant:NativeGrant)=>Promise<'CLAIMED'|'RECORDED'|'UNKNOWN'|'CAPACITY_DENIED'>;
  // Existing B-Line native transitions/Task/intent/outbox/simulator/executor
  // trusted host adapter. Must independently enforce every original gate.
  submitExistingNativePlan:(bound:Bound,grant:NativeGrant)=>Promise<void>;
@@ -54,7 +57,10 @@ export async function runAutonomousNativeDispatchV1(checkpoint:AutonomousReferen
  if(!Number.isSafeInteger(b.window_start_ms)||!Number.isSafeInteger(b.window_end_ms)||b.window_start_ms>=b.window_end_ms||!Number.isFinite(minutes)||Math.max(now,b.window_start_ms)+Math.ceil(minutes*60000)>Math.min(b.window_end_ms,g.valid_until_ms,p.valid_until_ms))return hold('NATIVE_APPROVED_WINDOW_INSUFFICIENT');
  // The same plan is never reissued if another observation arrives.
  const key='native-sim-plan-'+createHash('sha256').update(JSON.stringify([keys.map(k=>g.scope[k]),g.scope.program_fact_id,g.operation_plan_id,g.operation_plan_fact_id,g.binding_fact_id])).digest('hex');
- const claim=await ports.claim(key);
+ const multi=process.env.FOP_B12_NATIVE_MULTI_OPERATION_TEST_ONLY==='1';
+ if(multi&&!ports.claimDailyBudget)return hold('NATIVE_DAILY_BUDGET_CLAIM_REQUIRED');
+ const claim=multi?await ports.claimDailyBudget!(key,b,g):await ports.claim(key);
+ if(claim==='CAPACITY_DENIED')return hold('NATIVE_DAILY_IRRIGATION_CAP_REACHED');
  if(!['CLAIMED','RECORDED','UNKNOWN'].includes(claim))return hold('NATIVE_CLAIM_INVALID');
  if(claim==='CLAIMED'){
   if(b.plan_status!=='CREATED'&&b.plan_status!=='APPROVED'&&b.plan_status!=='READY')return hold('NATIVE_PLAN_NOT_ELIGIBLE_FOR_FIRST_ISSUE');

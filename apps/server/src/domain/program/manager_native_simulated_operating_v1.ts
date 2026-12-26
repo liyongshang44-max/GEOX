@@ -55,12 +55,12 @@ function currentPermit(a:ManagerAuthorityV1,raw:NativeSimulatedOperatingPermitV1
  };
  check();return {permit,check};
 }
-async function transaction<T>(pool:Pool,fn:(c:PoolClient)=>Promise<T>){
+async function transaction<T>(pool:Pool,fn:(c:PoolClient)=>Promise<T>,budgetLock=false){
  privateGate();const c=await pool.connect();
  try{
   const identity=(await c.query('SELECT current_database() AS db,current_user AS principal')).rows[0];
   need(identity?.db==='geox_p6_bc_native_test'&&identity?.principal==='geox_runtime_v1','NATIVE_SIMULATED_OPERATING_DATABASE_DENIED');
-  await c.query('BEGIN ISOLATION LEVEL REPEATABLE READ');await c.query("SET LOCAL lock_timeout='5s'");await c.query("SET LOCAL statement_timeout='15s'");
+  await c.query(budgetLock?'BEGIN ISOLATION LEVEL READ COMMITTED':'BEGIN ISOLATION LEVEL REPEATABLE READ');await c.query("SET LOCAL lock_timeout='5s'");await c.query("SET LOCAL statement_timeout='15s'");
   const value=await fn(c);await c.query('COMMIT');return value;
  }catch(e){await c.query('ROLLBACK').catch(()=>{});throw e;}finally{c.release();}
 }
@@ -174,4 +174,51 @@ export async function readPreboundNativeSimulatedPlanV1(pool:Pool,a:ManagerAutho
   need(typeof amount==='number'&&Number.isFinite(amount)&&amount>0&&typeof limit==='number'&&Number.isFinite(limit)&&amount<=limit&&Number.isSafeInteger(plan.time_window?.start_ts)&&Number.isSafeInteger(plan.time_window?.end_ts)&&plan.time_window.start_ts<plan.time_window.end_ts,'NATIVE_PLAN_RESOURCE_CONSTRAINT_MISMATCH');
   check();return {permit,binding_fact_id:linkId,plan_status:idx[0].status as 'CREATED'|'APPROVED'|'READY'|'DISPATCHED'|'SUCCEEDED',plan_gross_mm:amount,plan_daily_max_mm:limit,window_start_ms:plan.time_window.start_ts,window_end_ms:plan.time_window.end_ts,device_id:device[0].device_id as string,device_mode:'simulator' as const,bound_ts_ms:Number(device[0].bound_ts_ms),test_only:true as const,production_hold:true as const,physical_execution:false as const,actual_quantity:null};
  });
+}
+
+
+// Separate private multi-operation reservation. Serialize by field and count
+// all previously accepted claims, including unknown/failed execution outcomes;
+// never release them by assuming zero applied. UTC-day is explicit TEST_ONLY
+// policy and cross-day windows are held until a distinct authorized policy.
+const budgetSource='fop/autonomous/native-daily-depth-reservation/test-only/v1',budgetType='fop_native_daily_depth_reservation_test_only_v1';
+type BudgetReservation={scope:ProgramScope;day_utc:string;operation_plan_id:string;operation_plan_fact_id:string;binding_fact_id:string;reserved_micro_mm:number;cap_micro_mm:number;window_start_ms:number;window_end_ms:number;test_only:true;physical_execution:false;action_authority:false};
+function micro(mm:number){const n=Math.round(mm*1e6);need(Number.isSafeInteger(n)&&n>0&&Math.abs(mm-n/1e6)<1e-10,'NATIVE_DAILY_DEPTH_UNIT_INVALID');return n;}
+export function assessNativeDailyDepthBudgetV1(prior:readonly number[],requested:number,limit:number){
+ const values=[...prior,requested,limit];need(values.every(n=>Number.isSafeInteger(n)&&n>0),'NATIVE_DAILY_DEPTH_UNIT_INVALID');
+ const reserved=prior.reduce((sum,n)=>sum+n,0);need(Number.isSafeInteger(reserved)&&Number.isSafeInteger(reserved+requested),'NATIVE_DAILY_DEPTH_TOTAL_INVALID');
+ return {admitted:reserved+requested<=limit,reserved_micro_mm:reserved,remaining_micro_mm:Math.max(0,limit-reserved)};
+}
+export async function reserveNativeDailyDepthV1(pool:Pool,a:ManagerAuthorityV1,raw:NativeSimulatedOperatingPermitV1,ports:SourcePorts,request:{
+ key:string;binding_fact_id:string;plan_gross_mm:number;plan_daily_max_mm:number;window_start_ms:number;window_end_ms:number;
+}):Promise<'CLAIMED'|'UNKNOWN'|'CAPACITY_DENIED'>{
+ privateGate();need(process.env.FOP_B12_NATIVE_MULTI_OPERATION_TEST_ONLY==='1'&&process.env.FOP_B8_NATIVE_AUTONOMOUS_DISPATCH_TEST_ONLY==='1'&&process.env.FOP_B7_NATIVE_AUTONOMOUS_TEST_ONLY==='1','NATIVE_DAILY_DEPTH_PRIVATE_RUNTIME_REQUIRED');
+ const {permit,check}=currentPermit(a,raw,ports),s=permit.scope,linkId=bindingId(permit);
+ const expected='native-sim-plan-'+digest([scopeKeys.slice(0,6).map(k=>s[k]),s.program_fact_id,permit.operation_plan_id,permit.operation_plan_fact_id,linkId]);
+ need(request.key===expected&&request.binding_fact_id===linkId,'NATIVE_DAILY_DEPTH_CLAIM_ID_MISMATCH');
+ return transaction(pool,async c=>{
+  check();
+  // READ COMMITTED is intentional: after taking the existing field row lock,
+  // a second concurrent transaction must see the first committed reservation.
+  const lock=await c.query('SELECT field_id FROM public.field_index_v1 WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id=$4 FOR UPDATE',factScope(s));
+  need(lock.rows.length===1,'NATIVE_DAILY_DEPTH_FIELD_LOCK_REQUIRED');
+  const bound=await readFact(c,linkId,bindingSource,bindingType);need(bound&&isDeepStrictEqual(bound,bindingBody(permit)),'NATIVE_DAILY_DEPTH_BINDING_REQUIRED');
+  const saved=await program(c,a,s),cap=saved.fact.payload.constraints?.max_irrigation_mm_per_day;
+  const plans=(await c.query("SELECT record_json FROM public.facts WHERE fact_id=$1 AND record_json->>'type'='operation_plan_v1' LIMIT 2",[permit.operation_plan_fact_id])).rows,plan=plans[0]?.record_json?.payload;
+  need(plans.length===1&&plan?.source==='FOP_P16_BUSINESS_DECISION_TEST_ONLY'&&plan.status==='CREATED'&&plan.operation_plan_id===permit.operation_plan_id&&Object.entries(fieldScope(s)).every(([k,v])=>plan[k]===v)&&isDeepStrictEqual(plan.business_case_source?.case_ref,permit.case_ref)&&plan.parameters?.irrigation_mm===request.plan_gross_mm&&cap===request.plan_daily_max_mm&&plan.time_window?.start_ts===request.window_start_ms&&plan.time_window?.end_ts===request.window_end_ms,'NATIVE_DAILY_DEPTH_PLAN_CONFLICT');
+  const now=(ports.clock??Date.now)(),start=Math.max(now,request.window_start_ms),end=request.window_end_ms;
+  need(Number.isSafeInteger(start)&&Number.isSafeInteger(end)&&start<end,'NATIVE_DAILY_DEPTH_WINDOW_INVALID');
+  const day=new Date(start).toISOString().slice(0,10);
+  if(day!==new Date(end-1).toISOString().slice(0,10))return 'CAPACITY_DENIED';
+  const body:BudgetReservation={scope:s,day_utc:day,operation_plan_id:permit.operation_plan_id,operation_plan_fact_id:permit.operation_plan_fact_id,binding_fact_id:linkId,reserved_micro_mm:micro(request.plan_gross_mm),cap_micro_mm:micro(request.plan_daily_max_mm),window_start_ms:request.window_start_ms,window_end_ms:end,test_only:true,physical_execution:false,action_authority:false};
+  const existing=await readFact(c,request.key,budgetSource,budgetType);
+  if(existing){need(isDeepStrictEqual(existing,body),'NATIVE_DAILY_DEPTH_REPLAY_CONFLICT');check();return 'UNKNOWN';}
+  const rows=(await c.query("SELECT fact_id FROM public.facts WHERE source=$1 AND record_json->>'type'=$2 AND record_json#>>'{payload,tenant_id}'=$3 AND record_json#>>'{payload,project_id}'=$4 AND record_json#>>'{payload,group_id}'=$5 AND record_json#>>'{payload,field_id}'=$6 AND record_json#>>'{payload,body,day_utc}'=$7 LIMIT 1001",[budgetSource,budgetType,...factScope(s),day])).rows;
+  need(rows.length<=1000,'NATIVE_DAILY_DEPTH_LIMIT');
+  const amounts:number[]=[];
+  for(const row of rows){const r=await readFact(c,row.fact_id,budgetSource,budgetType) as BudgetReservation|null;
+   need(r&&r.day_utc===day&&Object.entries(fieldScope(s)).every(([k,v])=>r.scope[k as keyof ProgramScope]===v)&&r.test_only===true&&r.action_authority===false&&r.physical_execution===false&&id(r.operation_plan_id),'NATIVE_DAILY_DEPTH_RESERVATION_INTEGRITY');amounts.push(r.reserved_micro_mm);}
+  if(!assessNativeDailyDepthBudgetV1(amounts,body.reserved_micro_mm,body.cap_micro_mm).admitted){check();return 'CAPACITY_DENIED';}
+  check();const replay=await insertFact(c,request.key,budgetSource,budgetType,body);need(!replay,'NATIVE_DAILY_DEPTH_CONCURRENT_RECHECK');check();return 'CLAIMED';
+ },true);
 }
