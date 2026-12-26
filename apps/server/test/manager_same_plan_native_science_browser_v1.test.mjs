@@ -7,11 +7,12 @@ import {createManagerAutonomousReferenceLoopV1} from '../src/services/manager_au
 import {ingestTelemetryV1} from '../src/services/telemetry_ingest_service_v1.ts';
 import {runAutonomousVirtualIrrigationV1} from '../src/services/manager_autonomous_virtual_irrigation_v1.ts';
 import {createManagerAutonomousVirtualRuntimeV1} from '../src/services/manager_autonomous_virtual_runtime_v1.ts';
+import {createNativeAutonomousReaderFixture} from './manager_autonomous_native_authority_fixture.mjs';
 import {createIsolatedAutonomousPlanReadFixture} from './manager_autonomous_service_read_fixture.mjs';
 import {resolve,join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {randomUUID} from 'node:crypto';
-import {execFileSync} from 'node:child_process';
+import {execFileSync,spawn} from 'node:child_process';
 import {createCustomerAdrNativeCompositionV1} from '../../../scripts/product/e2e01/customer-adr-native-composition.mjs';
 import {createCustomerAdrGuardedBackendV1} from '../../../scripts/product/e2e01/customer-adr-guarded-backend.mjs';
 import {composeCustomerAdrLocalAdmission,customerAdrLocalGatewayBinding,customerAdrSourceGatewayRoute} from '../../../scripts/product/e2e01/customer-adr-local-admission.mjs';
@@ -30,6 +31,10 @@ const sowingWindowChange=process.env.GEOX_TEST_SOWING_WINDOW_CHANGE==='1';
 const autonomousReferenceLoop=process.env.GEOX_TEST_AUTONOMOUS_REFERENCE_LOOP==='1';
 const autonomousVirtualExecution=process.env.GEOX_TEST_AUTONOMOUS_VIRTUAL_EXECUTION==='1';
 const autonomousRuntimeDriver=process.env.GEOX_TEST_AUTONOMOUS_RUNTIME_DRIVER==='1';
+const autonomousNativeReader=process.env.GEOX_TEST_AUTONOMOUS_NATIVE_READER==='1';
+const autonomousNativeProcess=process.env.GEOX_TEST_AUTONOMOUS_NATIVE_PROCESS==='1';
+if(autonomousNativeProcess&&!autonomousNativeReader)throw Error('Independent process requires native reader mode');
+if(autonomousNativeReader&&!autonomousRuntimeDriver)throw Error('Native reader requires the isolated runtime driver');
 if(autonomousRuntimeDriver&&!autonomousVirtualExecution)throw Error('Autonomous runtime driver requires virtual scenario');
 if(autonomousVirtualExecution&&!autonomousReferenceLoop)throw Error('Virtual execution follows isolated autonomous reference loop only');
 if(autonomousReferenceLoop&&(continuous||qualifiedPdfPath||dynamicRecovery||economicsReference))throw Error('Autonomous reference loop uses isolated native source fixture');
@@ -54,10 +59,10 @@ function makeSowingPreviewPdf(){
 }
 test(economicsReference?'R2 explicit historical comparison source and declared economics readout':dynamicRecovery?'R2 non-maize planned-season exact draft recovery':qualifiedPdfPath?'R2 same original plan: reviewed PDF science, original basis and work replay':continuous?'R2 same original plan: science, receipt and annual accounting':'R2 same original plan: actual browser recomputes scientific N and native-pair irrigation references',{skip:!pg&&'requires isolated PGlite'},async t=>{
  await mkdir(output,{recursive:true});
- const {PGlite}=await import(pathToFileURL(pg).href),db=new PGlite(),app=Fastify();
+ const {PGlite}=await import(pathToFileURL(pg).href),db=new PGlite(autonomousNativeProcess?join(output,'TEST_ONLY-native-process-db'):undefined),app=Fastify();
  const chromium=(await import('@playwright/test')).chromium,expect=(await import('@playwright/test')).expect;
- let browser,autonomousCleanup;
- t.after(async()=>{await autonomousCleanup?.();await browser?.close();await app.close();await db.close();});
+ let browser,autonomousCleanup,parentResourcesClosed=false;
+ t.after(async()=>{await autonomousCleanup?.();if(!parentResourcesClosed){await browser?.close();await app.close();await db.close();}});
  await db.exec(`
  CREATE TABLE public.facts(fact_id text PRIMARY KEY,occurred_at timestamptz NOT NULL,source text NOT NULL,record_json jsonb NOT NULL);
  CREATE TABLE public.twin_fact_visibility_epoch_v1(visibility_epoch_id text PRIMARY KEY,status text);
@@ -541,6 +546,47 @@ test(economicsReference?'R2 explicit historical comparison source and declared e
  }
  await native.activate(p,1);generation=1;
  let first=await captureReviewedBasis(A,p,true);
+ if(autonomousNativeProcess){
+  // Parent performs only the initial manager-approved synthetic setup.
+  // Then close the browser, actual session, listening server AND DB owner.
+  const scope={...profile.scope,field_id:A,season_id:p.payload.season_id,program_id:p.payload.program_id};
+  const delegation={scope,approval_ref:'TEST_ONLY-native-process-approval',principal_kind:'SERVICE',service_id:'TEST_ONLY-autonomous-scheduler',
+   delegated_actor_id:'fdw_'+subject,owner_subject:subject,mapping_version:'fdw-local-mapping-v1',test_only:true,production_hold:true,
+   valid_until_ms:Date.now()+180000,actions:['READ_FIELD_PROGRAM','READ_DECISION_BASIS','READ_PRODUCTION_INPUTS','READ_FIELD_GEOMETRY']};
+  owner.autonomous_service_grant={...structuredClone(delegation),status:'ACTIVE'};owner.revision++;
+  const oldSession=token,logout=await app.inject({method:'POST',url:'/auth/logout',headers:{cookie:'geox_whole_test='+oldSession,'x-fdw-csrf':oldSession}});
+  assert.equal(logout.statusCode,200);assert.equal(token,null);
+  const exactPath='/api/v1/manager/fields/'+A+'/programs/'+p.payload.program_id+'?view=production-plan&fact_id='+p.fact_id;
+  assert.equal((await app.inject({method:'GET',url:exactPath,headers:{cookie:'geox_whole_test='+oldSession}})).statusCode,401);
+  const baseFactCount=Number((await query("SELECT count(*)::int n FROM public.facts WHERE source LIKE 'manager/field-program/%'")).rows[0].n);
+  const inputPath=join(output,'TEST_ONLY-native-process-input.json');
+  await writeFile(inputPath,JSON.stringify({test_only:true,production_hold:true,actual_customer_acceptance:false,dbPath:join(output,'TEST_ONLY-native-process-db'),scope,p,profile,subject,expires,delegation,virtualScenarioValidUntil:Date.now()+12*3600000,owner,nativeState:native.exportTestState(),baseFactCount}),{mode:0o600,flag:'wx'});
+  await browser.close();await app.close();await db.close();parentResourcesClosed=true;
+  const childScript=new URL('./manager_autonomous_native_process_fixture.mjs',import.meta.url).pathname;
+  const launch=stage=>{const child=spawn(process.execPath,['--import','tsx',childScript,inputPath,stage],{stdio:['ignore','pipe','pipe']});let stdout='',stderr='',ended;
+   child.stdout.on('data',x=>stdout+=x);child.stderr.on('data',x=>stderr+=x);
+   const exit=new Promise((ok,bad)=>{child.once('error',bad);child.once('exit',(code,signal)=>{ended={code,signal};ok(ended);});});
+   return {child,exit,get ended(){return ended;},get output(){return stdout+'\n'+stderr;}};
+  };
+  let child=launch('first');t.after(()=>{if(!child.ended)child.child.kill('SIGKILL');});
+  const readyPath=join(output,'TEST_ONLY-native-process-first-ready.json'),until=Date.now()+30000;
+  let firstReceipt;
+  while(!firstReceipt&&!child.ended&&Date.now()<until){try{firstReceipt=JSON.parse(await readFile(readyPath,'utf8'));}catch(e){if(e.code!=='ENOENT')throw e;}if(!firstReceipt)await new Promise(r=>setTimeout(r,25));}
+  assert(firstReceipt,child.output.slice(-3000));assert.equal(firstReceipt.pid,child.child.pid);assert.equal(child.ended,undefined);
+  // Actual independent process interruption, not a recreated JS object.
+  child.child.kill('SIGKILL');const interrupted=await child.exit;assert.equal(interrupted.signal,'SIGKILL');
+  child=launch('resume');
+  const timer=setTimeout(()=>{if(!child.ended)child.child.kill('SIGKILL');},30000);
+  let resumed;try{resumed=await child.exit;}finally{clearTimeout(timer);}
+  assert.equal(resumed.code,0,child.output.slice(-5000));
+  const evidence=JSON.parse(await readFile(join(output,'TEST_ONLY-native-process-final.json'),'utf8'));
+  assert.notEqual(evidence.first_pid,evidence.resumed_pid);assert.equal(evidence.first_pid,firstReceipt.pid);assert.equal(evidence.resumed_pid,child.child.pid);
+  assert.equal(evidence.receipt.receipt_id,firstReceipt.receipt_id);assert.equal(evidence.model_runs,1);assert.equal(evidence.modeled_effect_applications,1);
+  assert.equal(evidence.afterFactCount,baseFactCount);assert.equal(evidence.history.at(-1).state,'STOPPED');assert.equal(evidence.interactive_operations_after_setup,0);
+  assert.equal(evidence.native_BLine_receipt,false);assert.equal(evidence.actual_operating_fact_written,false);
+  console.log('PASS_MANAGER_CLOSED_INDEPENDENT_NATIVE_PROCESS_SIGKILL_RESTART_REPLAY_TEST_ONLY');
+  return;
+ }
  if(autonomousReferenceLoop){
   // Test fixture setup is complete. No browser or manager interaction during
   // the subsequent backend ticks. A separate explicit fixture delegation
@@ -557,15 +603,17 @@ test(economicsReference?'R2 explicit historical comparison source and declared e
    valid_until_ms:Date.now()+180000,actions:['READ_FIELD_PROGRAM','READ_DECISION_BASIS','READ_PRODUCTION_INPUTS','READ_FIELD_GEOMETRY']};
   owner.autonomous_service_grant={...structuredClone(delegation),status:'ACTIVE'};
   owner.revision++;
-  const makeService=()=>createIsolatedAutonomousPlanReadFixture({pool,scope,programFactId:p.fact_id,delegation,readOwner:()=>owner,sources:{...native.sources}});
+  const makeService=()=>autonomousNativeReader?createNativeAutonomousReaderFixture({pool,scope,programFactId:p.fact_id,delegation,readOwner:()=>owner,sources:{...native.sources},profile}):createIsolatedAutonomousPlanReadFixture({pool,scope,programFactId:p.fact_id,delegation,readOwner:()=>owner,sources:{...native.sources}});
   let service=makeService();
   const logout=await app.inject({method:'POST',url:'/auth/logout',headers:{cookie:'geox_whole_test='+managerSession,'x-fdw-csrf':managerSession}});
   assert.equal(logout.statusCode,200);assert.equal(token,null);
-  assert.equal((await app.inject({method:'GET',url:service.exactPath,headers:{cookie:'geox_whole_test='+managerSession}})).statusCode,401);
-  assert.equal((await service.inject('GET',service.exactPath,managerSession)).statusCode,403);
-  assert.equal((await service.inject('POST',service.exactPath)).statusCode,403);
-  assert.equal((await service.inject('GET',service.exactPath.replace(A,'another-field'))).statusCode,403);
-  assert.equal((await service.inject('GET',service.exactPath.replace(p.fact_id,'another-version'))).statusCode,403);
+  const formerPath='/api/v1/manager/fields/'+A+'/programs/'+p.payload.program_id+'?view=production-plan&fact_id='+p.fact_id;
+  assert.equal((await app.inject({method:'GET',url:formerPath,headers:{cookie:'geox_whole_test='+managerSession}})).statusCode,401);
+  if(autonomousNativeReader)await service.assertRejections(managerSession);
+  else{assert.equal((await service.inject('GET',service.exactPath,managerSession)).statusCode,403);
+   assert.equal((await service.inject('POST',service.exactPath)).statusCode,403);
+   assert.equal((await service.inject('GET',service.exactPath.replace(A,'another-field'))).statusCode,403);
+   assert.equal((await service.inject('GET',service.exactPath.replace(p.fact_id,'another-version'))).statusCode,403);}
   assert.equal(await service.grantCurrent(),true);
   owner.autonomous_service_grant.valid_until_ms=Date.now()-1;assert.equal(await service.grantCurrent(),false);
   owner.autonomous_service_grant.valid_until_ms=delegation.valid_until_ms;assert.equal(await service.grantCurrent(),true);
@@ -699,10 +747,10 @@ test(economicsReference?'R2 explicit historical comparison source and declared e
   if(activeDriver){driverNotify('synthetic-revoked');await driverWait(()=>history.at(-1)?.state==='STOPPED');await activeDriver.settled();result=history.at(-1);driverNotify('synthetic-after-revoke');await activeDriver.settled();activeDriver.stop();}
   else{result=await loop.tick('synthetic-revoked');assert.equal(await loop.tick('synthetic-after-revoke'),null);}
   assert.equal(result.state,'STOPPED');assert.equal(result.next_check_at_ms,null);assert.equal(reads,n);
-  loop.stop();assert.equal((await service.inject('GET',service.exactPath)).statusCode,403);await service.close();serviceFinished=true;const after=(await query("SELECT count(*)::int n FROM public.facts WHERE source LIKE 'manager/field-program/%'")).rows[0].n;
+  loop.stop();if(autonomousNativeReader){assert.equal(await service.grantCurrent(),false);await assert.rejects(service.readSnapshot(),/AUTONOMOUS_NATIVE_DELEGATION_DENIED/);assert(service.identityReads()>0);}else assert.equal((await service.inject('GET',service.exactPath)).statusCode,403);await service.close();serviceFinished=true;const after=(await query("SELECT count(*)::int n FROM public.facts WHERE source LIKE 'manager/field-program/%'")).rows[0].n;
   assert.equal(after,before);assert(history.every(h=>h.test_only&&h.production_hold&&!h.action_authority&&!h.physical_execution));assert.equal(history.length,autonomousRuntimeDriver?8:autonomousVirtualExecution?7:6);assert.equal(sourceEvents.length,autonomousVirtualExecution?4:3);
   const plan=await query("SELECT fact_id FROM public.facts WHERE fact_id=$1",[p.fact_id]);assert.equal(plan.rows[0].fact_id,p.fact_id);
-  await writeFile(join(output,'autonomous-reference-evidence.json'),JSON.stringify({scope,background_browser_closed:true,manager_session_logged_out:true,autonomous_virtual_runtime_driver:autonomousRuntimeDriver,isolated_service_delegation:true,isolated_service_recreated_without_login:autonomousVirtualExecution,real_service_identity_issued:false,interactive_operations_after_setup:0,history,sourceEvents,reads,physical_execution:false,simulation_execution:!!virtualReceipt,virtualReceipt,modeledEffect,native_BLine_receipt:false,actual_operating_fact_written:false,real_resource_availability:false,production_hold:true,test_only:true,base_fact_count:before,manager_plan_fact_count_after:after},null,2));
+  await writeFile(join(output,'autonomous-reference-evidence.json'),JSON.stringify({scope,background_browser_closed:true,manager_session_logged_out:true,autonomous_virtual_runtime_driver:autonomousRuntimeDriver,autonomous_native_reader:autonomousNativeReader,isolated_service_delegation:true,isolated_service_recreated_without_login:autonomousVirtualExecution,real_service_identity_issued:false,interactive_operations_after_setup:0,history,sourceEvents,reads,physical_execution:false,simulation_execution:!!virtualReceipt,virtualReceipt,modeledEffect,native_BLine_receipt:false,actual_operating_fact_written:false,real_resource_availability:false,production_hold:true,test_only:true,base_fact_count:before,manager_plan_fact_count_after:after},null,2));
   console.log(autonomousVirtualExecution?'PASS_AUTONOMOUS_VIRTUAL_SCENARIO_RESOURCE_GATE_MODEL_RECEIPT_DEDUPE_COST_NEXT_RECHECK_TEST_ONLY':'PASS_AUTONOMOUS_REFERENCE_BROWSER_CLOSED_WAIT_CHANGE_UNKNOWN_REVOKE_CHECKPOINT_NO_EXECUTION_TEST_ONLY');return;
  }
  assert.equal(science(first).results.nitrogen.candidate.effective_n_kg_ha,110);

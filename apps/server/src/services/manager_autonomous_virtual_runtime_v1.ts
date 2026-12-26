@@ -23,13 +23,14 @@ type RuntimePorts={
  subscribe:(notify:(observationRef:string)=>void)=>()=>void;
  onOutcome:(outcome:Outcome)=>void;
  onError:(error:unknown)=>void;
+ onStopped?:(reason:string)=>void;
 };
 const validRef=(v:unknown):v is string=>typeof v==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$/.test(v);
 export function createManagerAutonomousVirtualRuntimeV1(window:Window,ports:RuntimePorts){
  const w=structuredClone(window),loop=createManagerAutonomousReferenceLoopV1(w,ports.reference);
  let started=false,closed=false,recoverPending=true,timer:ReturnType<typeof setInterval>|undefined,unsubscribe:(()=>void)|undefined;
  let queue=Promise.resolve(),pending=new Set<string>();
- const halt=()=>{closed=true;loop.stop();if(timer)clearInterval(timer);if(unsubscribe)unsubscribe();};
+ const halt=(reason="USER_STOP")=>{if(closed)return;closed=true;loop.stop();if(timer)clearInterval(timer);try{unsubscribe?.();}finally{ports.onStopped?.(reason);}};
  const handle=async(ref?:string)=>{
   if(closed)return;
   let decision=await loop.tick(ref);
@@ -43,7 +44,7 @@ export function createManagerAutonomousVirtualRuntimeV1(window:Window,ports:Runt
       saved.approval_ref===w.approval_ref&&ports.reference.clock()<w.valid_until_ms&&await ports.reference.grantCurrent())decision=saved;
   }
   if(!decision||closed)return;
-  if(decision.state==='STOPPED'){halt();return;}
+  if(decision.state==='STOPPED'){halt(decision.reason);return;}
   if(decision.state!=='REVIEW_REQUIRED'||decision.reason!=='IRRIGATION_REFERENCE_DOSE_NOT_ESTABLISHED')return;
   const selected=await ports.resolveVirtualInputs(decision);
   if(!selected||closed||!await ports.reference.grantCurrent())return;
@@ -57,11 +58,11 @@ export function createManagerAutonomousVirtualRuntimeV1(window:Window,ports:Runt
  const enqueue=(ref?:string)=>{
   if(closed)return;
   const key=ref??'__timer__';
-  if(ref!==undefined&&!validRef(ref)){halt();ports.onError(Error('VIRTUAL_SOURCE_EVENT_INVALID'));return;}
+  if(ref!==undefined&&!validRef(ref)){halt('VIRTUAL_SOURCE_EVENT_INVALID');ports.onError(Error('VIRTUAL_SOURCE_EVENT_INVALID'));return;}
   if(pending.has(key))return;
-  if(pending.size>=128){halt();ports.onError(Error('VIRTUAL_EVENT_BACKLOG_LIMIT'));return;}
+  if(pending.size>=128){halt('VIRTUAL_EVENT_BACKLOG_LIMIT');ports.onError(Error('VIRTUAL_EVENT_BACKLOG_LIMIT'));return;}
   pending.add(key);
-  queue=queue.then(()=>handle(ref)).catch(e=>{halt();ports.onError(e);}).finally(()=>pending.delete(key));
+  queue=queue.then(()=>handle(ref)).catch(e=>{halt('VIRTUAL_RUNTIME_FAULT');ports.onError(e);}).finally(()=>pending.delete(key));
  };
  return {
   start(){
@@ -69,7 +70,7 @@ export function createManagerAutonomousVirtualRuntimeV1(window:Window,ports:Runt
    started=true;unsubscribe=ports.subscribe(ref=>enqueue(ref));
    timer=setInterval(()=>enqueue(),w.interval_ms);enqueue();
   },
-  stop:halt,
+  stop:()=>halt(),
   async settled(){let previous:Promise<void>;do{previous=queue;await previous;}while(previous!==queue);},
  };
 }

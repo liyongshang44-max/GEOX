@@ -68,3 +68,38 @@ Manager GETs through the real product module, and checks cross-season exclusion,
 exact forecast/residual and native pair, live independent source revocation,
 workspace revocation and unchanged fact count. This is not field evidence or
 an authorization for any deployed GEOX source.
+
+## Internal autonomous reference host (TEST_ONLY)
+
+The backend entry `startManagerAutonomousNativeHostV1` composes
+`createManagerAutonomousServiceAuthorityV1`,
+`createManagerAutonomousNativeReaderV1`, and the existing bounded
+`createManagerAutonomousVirtualRuntimeV1`. It is a trusted-code composition,
+not a new Manager endpoint or another listening Manager/gateway. It requires a
+separately verified **SERVICE_ACCOUNT** assertion and a live, independently
+admitted owner delegation pinned to tenant/project/group/field/season/program
+and exact saved program fact. The normal HUMAN Manager authorizer is unchanged.
+No client issuance, credentials, default activation flag, external acquisition,
+formal Task, B-Line receipt, or real operating fact is granted by this API.
+Only retained, separately authorized source readers may be supplied. The
+native reader opens a repeatable-read/read-only transaction, calls the existing
+Program, seasonal/historical/soil and scientific preview functions and refuses
+a different version. Missing or changed evidence stays unavailable; it never
+fills an unauthorized scientific input. The existing reference candidate is
+not a dose. The virtual simulator's dose/price/resource evidence comes from an
+explicit separate synthetic scenario policy and is not a scientific or field
+claim.
+
+The isolated regression branch uses the original real browser-created Program
+and persisted test PGlite database, logs out and closes the manager app and
+browser, creates a separate signed test service assertion, launches a real
+child backend process, interrupts it after the virtual receipt is durably
+recorded, and restarts with a new service credential. Only the fixture source
+and virtual-world ports are synthetic. The process must replay the exact
+modeled receipt without a second model run, emit the next normalized simulated
+observation, re-evaluate, handle disconnect and revoke, and leave actual
+Program facts unchanged. This is **not** real FDW client onboarding or a
+native B-Line/operating-ledger execution receipt. No current customer policy,
+predecessor runtime, production control or H6 gate is modified. Real FDW
+principal and source admission, as well as formal isolated B-Line receipt and
+operating consumption, remain independent deployment requirements.

@@ -1,0 +1,127 @@
+// Native internal read-only consumer. It shares the existing Program, seasonal
+// evidence, confirmed soil and native MCFT/ADR science projection functions.
+// No second manager app, HTTP endpoint, browser bearer, forecast refresh,
+// actual resources, task writer or credential issuer is created here.
+import type {Pool,PoolClient} from 'pg';
+import {ManagerAuthorityErrorV1,type ManagerActionV1,type ManagerAuthorityV1} from '../auth/manager_authority_v1.js';
+import type {createManagerAutonomousServiceAuthorityV1} from '../auth/manager_autonomous_service_authority_v1.js';
+import {listManagerProgramInputsV1,readCurrentManagerProgramV1,ProgramHoldV1} from '../domain/program/manager_field_program_v1.js';
+import {managerCropProductionScienceEnabledV1} from '../domain/program/manager_crop_skill_v1.js';
+import {readHistoricalProductionV1} from '../domain/program/manager_historical_production_v1.js';
+import {findCurrentManagerSoilReportSelectionsV1,loadManagerConfirmedSoilReportV1,managerSoilReportReaderV1} from '../domain/field/manager_confirmed_soil_report_v1.js';
+import {readLatestManagerProgramBasisV1,previewManagerProductionScienceV1,type ManagerBasisSourcesV1} from '../domain/decision/manager_decision_time_basis_v1.js';
+import {projectGeoxProductionEvidenceV1} from '../domain/agronomy/production-evidence-v1.mjs';
+import {readManagerSeasonProductionInputsV1} from '../routes/manager_production_inputs_v1.js';
+type Authority=ReturnType<typeof createManagerAutonomousServiceAuthorityV1>;
+type ReadPorts={
+ mode:'TEST_ONLY'; retained_only:true;
+ // Trusted existing exact source readers, separately admitted by the host.
+ // No fallback to the public weather/region refresh or any acquisition port.
+ basis:ManagerBasisSourcesV1;
+ assertCurrent:()=>true;
+};
+const deny=()=>new ManagerAuthorityErrorV1(403,'AUTONOMOUS_NATIVE_READ_DENIED');
+export function createManagerAutonomousNativeReaderV1({pool,authority,getCredential,sources}:{
+ pool:Pool;authority:Authority;getCredential:()=>Promise<string|null>;sources:ReadPorts;
+}){
+ if(sources.mode!=='TEST_ONLY'||sources.retained_only!==true||typeof sources.basis?.select!=='function'||
+    typeof sources.assertCurrent!=='function'||typeof getCredential!=='function')throw deny();
+ const scope=authority.scope;
+ // Only these trusted retained-source contracts are forwarded. No source
+ // reader can be provided in a request, no optional public service fallback.
+ const assertSources=()=>{if(sources.assertCurrent()!==true)throw deny();};
+ const currentCredential=async()=>{const token=await getCredential();if(!token)throw deny();return token;};
+ async function grantCurrent(){try{assertSources();return await authority.grantCurrent(await currentCredential());}catch{return false;}}
+ async function readSnapshot(){
+  assertSources();const token=await currentCredential();
+  const a=await authority.authorize(token,scope.field_id,'READ_FIELD_PROGRAM');
+  const checks:(()=>void)[]=[()=>authority.assertCurrent(a,scope.field_id,'READ_FIELD_PROGRAM'),assertSources];
+  const check=()=>checks.forEach(fn=>fn());
+  const grant=async(action:ManagerActionV1,optional=false):Promise<ManagerAuthorityV1|null>=>{
+   let g;try{g=await authority.authorize(token,scope.field_id,action);}catch(e){if(optional&&e instanceof ManagerAuthorityErrorV1&&e.status===403)return null;throw e;}
+   if(g.actor_id!==a.actor_id||g.tenant_id!==scope.tenant_id||g.project_id!==scope.project_id||g.group_id!==scope.group_id||
+    g.field_id!==scope.field_id||g.credential_ref!==a.credential_ref||g.mapping_version!==a.mapping_version)throw deny();
+   const live=()=>authority.assertCurrent(g,scope.field_id,action);live();checks.push(live);return g;
+  };
+  const required=async(action:ManagerActionV1)=>{const g=await grant(action);if(!g)throw deny();return g;};
+  let c:PoolClient|undefined;
+  try{
+   check();c=await pool.connect();const tx=c;
+   await tx.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+   await tx.query("SET LOCAL lock_timeout='5s'");await tx.query("SET LOCAL statement_timeout='15s'");
+   const p=await readCurrentManagerProgramV1(tx,a,scope.program_id);
+   if(p.fact_id!==scope.program_fact_id||p.payload.season_id!==scope.season_id||p.payload.program_id!==scope.program_id||p.source!=='manager/field-program/v1')
+    throw Error('AUTONOMOUS_SCOPE_INVALID');
+   const snapshotBase={scope:{tenant_id:scope.tenant_id,project_id:scope.project_id,group_id:scope.group_id,field_id:scope.field_id,season_id:scope.season_id,program_id:scope.program_id},
+    program_fact_id:p.fact_id,test_only:true as const,action_authority:false as const};
+   const catalog=await listManagerProgramInputsV1(tx,a),season=catalog.seasons.find(x=>x.season_id===scope.season_id);
+   if(!season||season.crop!==p.payload.crop_code)throw Error('AUTONOMOUS_SCOPE_INVALID');
+   const program_status=season.status==='CLOSED'?'CLOSED':p.payload.status;
+   const finish=async(preview:Record<string,unknown>)=>{
+    check();await tx.query('COMMIT');check();
+    if(!await authority.grantCurrent(token))throw deny();assertSources();check();
+    return {...snapshotBase,program_status,production_plan:{program_fact_id:p.fact_id,season_id:scope.season_id,sources:{current_science_preview:preview}}};
+   };
+   const unavailable=(status:string)=>({status,persisted:false,action_authority:false});
+   if(!['DRAFT','ACTIVE'].includes(program_status)||!season.start_date||!season.end_date)return await finish(unavailable('SOURCE_UNAVAILABLE'));
+   const bg=await required('READ_DECISION_BASIS'),sg=await required('READ_PRODUCTION_INPUTS');
+   const raw=sources.basis;
+   const cfg:ManagerBasisSourcesV1={
+    ...raw,select:(...args)=>{assertSources();return raw.select(...args);},
+    cropScienceEnabled:(auth,program)=>managerCropProductionScienceEnabledV1(tx,auth,program),
+    readProductionScienceInputs:raw.readProductionScienceInputs?async(...args)=>{
+     assertSources();const resolved=await raw.readProductionScienceInputs!(...args);
+     if(resolved?.assertCurrent){resolved.assertCurrent();checks.push(()=>resolved.assertCurrent!());}
+     assertSources();return resolved;
+    }:undefined,
+    readProductionEvidence:async(auth,program,cutoff,selection,mode)=>{
+     if(auth.actor_id!==a.actor_id||auth.credential_ref!==a.credential_ref||program.fact_id!==scope.program_fact_id||program.payload.season_id!==scope.season_id)throw deny();
+     const current=await required('READ_PRODUCTION_INPUTS');
+     const fieldScope={tenant_id:scope.tenant_id,project_id:scope.project_id,group_id:scope.group_id,field_id:scope.field_id};
+     const seasonal={scope:fieldScope,fact_id:selection.seasonal_fact_id,item:await readManagerSeasonProductionInputsV1(tx,current,scope.season_id)};
+     const historical:{scope:typeof fieldScope;fact_id:string;item:Awaited<ReturnType<typeof readHistoricalProductionV1>>}[]=[];
+     for(const h of selection.historical){
+      const hg=await required('READ_HISTORICAL_PRODUCTION');
+      const verify=()=>{if(raw.historicalProductionAllowed?.(hg,h.season_id)!==true)throw deny();};verify();checks.push(verify);
+      historical.push({scope:fieldScope,fact_id:h.fact_id,item:await readHistoricalProductionV1(tx,hg,h.season_id)});
+     }
+     check();
+     try{return projectGeoxProductionEvidenceV1({program,decision_cutoff:cutoff,mode,seasonal,historical});}
+     catch{throw new ProgramHoldV1(409,'PRODUCTION_EVIDENCE_VERSION_OR_SCOPE_INVALID');}
+    }
+   };
+   const reportChecks:(()=>void)[]=[];
+   const soilReader=managerSoilReportReaderV1(async(selection,requireCurrent)=>{
+    const soilGrant=await required('READ_SOIL_DOCUMENT');
+    const live=()=>authority.assertCurrent(soilGrant,scope.field_id,'READ_SOIL_DOCUMENT');live();reportChecks.push(live);
+    const report=await loadManagerConfirmedSoilReportV1(tx,soilGrant,selection,requireCurrent,false);live();return report;
+   },()=>reportChecks.forEach(fn=>fn()));
+   const saved=await readLatestManagerProgramBasisV1(tx,bg,scope.program_id,scope.program_fact_id,cfg,soilReader);
+   const retained=saved?.basis;
+   const seasonal=await readManagerSeasonProductionInputsV1(tx,sg,scope.season_id);
+   const historical:Array<{season_id:string;fact_id:string}>=[];
+   // Preserve already chosen historical context rather than selecting an
+   // unrelated previous season. Unknown or changed versions require review.
+   for(const h of retained?.manager_production_evidence?.result?.historical_records??[]){
+    const prior=catalog.seasons.find(s=>s.season_id===h.season_id);
+    if(!prior||prior.status!=='CLOSED'||!prior.end_date||prior.end_date>=season.start_date)return await finish(unavailable('HISTORY_REVIEW_REQUIRED'));
+    const hg=await required('READ_HISTORICAL_PRODUCTION');
+    const verify=()=>{if(raw.historicalProductionAllowed?.(hg,h.season_id)!==true)throw deny();};verify();checks.push(verify);
+    const history=await readHistoricalProductionV1(tx,hg,h.season_id);
+    if(!history.current||history.current.fact_id!==h.fact_id)return await finish(unavailable('HISTORY_REVIEW_REQUIRED'));
+    historical.push({season_id:h.season_id,fact_id:h.fact_id});
+   }
+   const soilGrant=await grant('READ_SOIL_DOCUMENT',true);
+   const choices=soilGrant?await findCurrentManagerSoilReportSelectionsV1(tx,soilGrant):[];
+   const old=retained?.manager_soil_report,same=old?choices.filter(x=>x.document_id===old.document_id):[];
+   const chosen=old?same.length===1&&(same[0].revision>old.revision||same[0].revision===old.revision&&same[0].candidate_sha256===old.candidate_sha256)?same[0]:undefined:choices.length===1?choices[0]:undefined;
+   if(old&&!chosen||!old&&choices.length>1)return await finish(unavailable('SOIL_REVIEW_REQUIRED'));
+   const preview=await previewManagerProductionScienceV1(tx,bg,p,{seasonal_fact_id:seasonal.current?.fact_id??null,historical},cfg,chosen?{selection:chosen,read:soilReader}:undefined);
+   // This is the exact existing reference projection; daily plan cap is a
+   // constraint, not verified resource capacity or an executable dose.
+   const options=preview.irrigation_method_comparison;
+   return await finish({...preview,status:'CURRENT_REFERENCE_PREVIEW',irrigation_method_comparison:options?{...options,plan_daily_limit_mm:p.payload.constraints?.max_irrigation_mm_per_day??null}:null});
+  }catch(e){if(c)await c.query('ROLLBACK').catch(()=>{});throw e;}finally{c?.release();}
+ }
+ return Object.freeze({scope,grantCurrent,readSnapshot});
+}

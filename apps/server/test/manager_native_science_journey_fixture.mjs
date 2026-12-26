@@ -4,11 +4,17 @@ import {semanticHashV1} from '../src/domain/twin_runtime/canonical_identity_v1.t
 import {composeCustomerScienceReadersV1} from '../src/domain/decision/manager_customer_science_composition_v1.ts';
 
 // Injected provider sources are synthetic; browser forms still create every manager record.
-export function nativeScienceJourneyFixture({A,profile,subject,expires,query,sowing,includePK=false}){
+export function nativeScienceJourneyFixture({A,profile,subject,expires,query,sowing,includePK=false,restoredTestState=null}){
  let epoch=0,pendingActivation=null;
  const snapshots=new Map(),simulatedDepletion=new Map();
  const day=(offset)=>new Date(Date.now()+offset*86400000).toISOString().slice(0,10);
- const h=3600000, logical=new Date(Math.floor(Date.now()/h)*h).toISOString(), nextHour=new Date(Date.parse(logical)+h).toISOString(), nextDay=new Date(Date.parse(nextHour)+24*h).toISOString();
+ const h=3600000, logical=restoredTestState?.logical??new Date(Math.floor(Date.now()/h)*h).toISOString(), nextHour=new Date(Date.parse(logical)+h).toISOString(), nextDay=new Date(Date.parse(nextHour)+24*h).toISOString();
+ if(restoredTestState){
+  assert.equal(restoredTestState.test_only,true);assert.equal(restoredTestState.field_id,A);assert(Number.isSafeInteger(restoredTestState.epoch));
+  for(const [n,v] of restoredTestState.snapshots){assert(Number.isSafeInteger(n));assert.equal(v.scope.field_id,A);assert.equal(v.purpose,'TEST_ONLY_TRACE_CAPTURE_AND_READ');snapshots.set(n,v);}
+  for(const [n,v] of restoredTestState.simulatedDepletion){assert(Number.isSafeInteger(n)&&Number.isFinite(v)&&v>=0&&v<=200);simulatedDepletion.set(n,v);}
+  epoch=restoredTestState.epoch;
+ }
  const nativeSource=async(program,n,depletionMm=n===1?70:50)=>{
   assert(Number.isFinite(depletionMm)&&depletionMm>=0&&depletionMm<=200);simulatedDepletion.set(n,depletionMm);
   const scope={...profile.scope,field_id:A,season_id:program.payload.season_id,zone_id:"test-zone"},chain="test:science-browser-"+n;
@@ -82,7 +88,7 @@ export function nativeScienceJourneyFixture({A,profile,subject,expires,query,sow
   return {inputs:{irrigation:{scope,context:{...context,method_comparison:method}}},
     selection:[...Object.entries(rs).map(([k,x])=>({role:'irrigation.'+k,ref:x.ref,sha256:x.hash})),ref('irrigation.method_comparison',method)],assertCurrent(){}};
  };
- return {day, async activate(plan,n,depletionMm){await nativeSource(plan,n,depletionMm);epoch=n;},clear(){epoch=0;},
+ return {day, exportTestState(){return {test_only:true,field_id:A,logical,epoch,snapshots:[...snapshots],simulatedDepletion:[...simulatedDepletion]};}, async activate(plan,n,depletionMm){await nativeSource(plan,n,depletionMm);epoch=n;},clear(){epoch=0;},
   activateOnNextSelection(plan,n){assert(!pendingActivation);let done;const settled=new Promise(ok=>{done=ok;});pendingActivation={plan,n,done};return settled;},
   sources:{async select(a){
     if(a.field_id!==A)return null;
