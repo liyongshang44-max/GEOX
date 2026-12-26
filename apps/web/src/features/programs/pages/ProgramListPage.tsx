@@ -27,7 +27,8 @@ function stageLabel(item: any): string {
 
 function objectiveLabel(item: any): string {
   const crop = toText(item?.crop_name || item?.crop_code, "作物目标");
-  const quality = toText(item?.goal_profile?.quality_priority, "稳定品质");
+  const intent=item?.goal_profile?.manager_intent?.quality_priority;
+  const quality=intent==="UNSET"?"品质优先级未选择":intent==="LEGACY_UNKNOWN"?"历史品质优先级（来源不明）":toText(item?.goal_profile?.quality_priority, "稳定品质");
   return `${crop} · 目标：${quality}`;
 }
 

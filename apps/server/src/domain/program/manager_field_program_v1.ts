@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import type { FieldProgramV1 } from "@geox/contracts";
+import {fieldProgramGoalProfileV1Schema as goals,programPriorityKeysV1,type FieldProgramV1} from "@geox/contracts";
 import type { PoolClient } from "pg";
 import { z } from "zod";
 import type { ManagerAuthorityV1 } from "../../auth/manager_authority_v1.js";
@@ -9,12 +9,7 @@ import {builtinCropSkillV1,type CropSkillSnapshotV1} from "../../../../../packag
 import {loadManagerNativeReviewBasisV1} from "../../routes/manager_native_review_v1.js";
 
 const id = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/);
-const priority = z.enum(["low", "medium", "high"]);
 const amount = z.number().finite().nonnegative().nullable();
-const goals = z.object({
-  yield_priority: priority, quality_priority: priority, residue_priority: priority,
-  water_saving_priority: priority, cost_priority: priority,
-}).strict();
 const yieldTargetBasis = z.object({product_type:id,moisture_pct:z.number().finite().min(0).lt(100).nullable(),semantics:z.literal("MANAGER_DECLARED_PRODUCTION_TARGET")}).strict();
 const targets = z.object({yield_kg_per_ha: amount, seasonal_irrigation_mm: amount,planned_area_ha:z.number().finite().positive().max(1e9).nullable().optional(),yield_target_basis:yieldTargetBasis.optional()}).strict().superRefine((t,ctx)=>{
  if(t.yield_target_basis&&(t.yield_kg_per_ha===null||t.yield_kg_per_ha<=0||t.yield_kg_per_ha>1e9))ctx.addIssue({code:z.ZodIssueCode.custom,message:"PRODUCTION_TARGET_POSITIVE_YIELD_REQUIRED"});
@@ -300,6 +295,13 @@ export async function editManagerProgramV1(c:PoolClient,a:ManagerAuthorityV1,pro
   const declarationSkill=skill?.products.some(p=>p.product_type===b.targets.yield_target_basis?.product_type)?skill:sameProduct?historical:skill;
   assertYieldTargetCrop(b.targets,declarationSkill,old.payload.crop_selection?.business_objective==="ACHIEVE_PRODUCTION_TARGET"||!!old.payload.targets?.yield_target_basis);
   if(b.targets.yield_target_basis&&old.payload.crop_selection&&old.payload.crop_selection.business_objective!=="ACHIEVE_PRODUCTION_TARGET")throw new ProgramHoldV1(400,"PRODUCTION_TARGET_OBJECTIVE_REQUIRED");
+  // Older clients that omit provenance cannot convert a new declaration into a
+  // historical unknown or silently overwrite it. A current client must state intent.
+  if(old.payload.goal_profile.manager_intent&&!b.goal_profile.manager_intent){
+    if(programPriorityKeysV1.some(k=>b.goal_profile[k]!==old.payload.goal_profile[k]))throw new ProgramHoldV1(409,"PRIORITY_INTENT_REQUIRED");
+    b.goal_profile=old.payload.goal_profile;
+  }
+  if(b.goal_profile.manager_intent&&programPriorityKeysV1.some(k=>b.goal_profile.manager_intent?.[k]==="LEGACY_UNKNOWN"&&(old.payload.goal_profile[k]!==b.goal_profile[k]||['DECLARED','UNSET'].includes(old.payload.goal_profile.manager_intent?.[k]??''))))throw new ProgramHoldV1(409,"PRIORITY_LEGACY_VALUE_MISMATCH");
   await assertSeason(c,a,old.payload.season_id,old.payload.crop_code);
   if(b.manager_reported_sowing!==undefined){
     if(!assertSowingCorrectionCurrent)throw new ProgramHoldV1(404,"SOWING_CORRECTION_NOT_ADMITTED");

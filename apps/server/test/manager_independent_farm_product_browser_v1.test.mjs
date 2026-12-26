@@ -704,6 +704,7 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
    await (await optionalPlanInput(page,'目标产量 t/ha')).fill('6');
    // Budget number entry defaults CNY; selection is readable, optional before use.
    await page.getByText('作物目标与经营约束（可选）',{exact:true}).click();
+   await expect(page.getByLabel('品质',{exact:true})).toHaveValue('');
    await page.getByLabel('预算总上限',{exact:true}).fill('10000');
    await expect(page.getByLabel('预算币种（如 USD）',{exact:true})).toHaveValue('CNY');
    const firstSaved=apiResponse('POST','/'+A+'/programs');await action('保存种植方案').click();
@@ -716,6 +717,7 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
    assert.equal(first.payload.crop_skill_snapshot.thermal_method_id,null);
    assert.equal(first.payload.targets.yield_target_basis.product_type,descriptor.products[0].product_type);
    assert.deepEqual(first.payload.budget,{max_cost_total:10000,currency:'CNY'});
+   assert.equal(first.payload.goal_profile.quality_priority,null);assert.equal(first.payload.goal_profile.manager_intent.quality_priority,'UNSET');
    const readBasis=async plan=>page.evaluate(async({A,id,fact})=>(await fetch('/api/v1/manager/fields/'+A+'/programs/'+id+'/versions/'+fact+'/decision-bases').then(r=>r.json())).item,{A,id:plan.payload.program_id,fact:plan.fact_id});
    const firstBasis=await readBasis(first);assert(firstBasis);
    assert.deepEqual(firstBasis.basis.manager_program_snapshot.payload.crop_skill_snapshot,first.payload.crop_skill_snapshot);
@@ -726,11 +728,14 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
    const v2=await register('2',{...descriptor,label:'TEST_ONLY 新作物第二版'});
    await page.reload();await open('TEST_ONLY 田块 A');await planTab();
    await action('编辑生产目标').click();await (await optionalPlanInput(page,'目标产量 t/ha')).fill('7');
+   await page.getByText('作物目标与经营约束（可选）',{exact:true}).click();
+   await expect(page.getByLabel('品质',{exact:true})).toHaveValue('');await page.getByLabel('品质',{exact:true}).selectOption('medium');
    const updated=apiResponse('PUT','/'+first.payload.program_id);await action('保存新版本').click();const second=(await (await updated).json()).item;
    await expect(action('返回农场')).toBeEnabled();
    assert.equal(second.payload.program_id,first.payload.program_id);assert.equal(second.payload.revision.previous_fact_id,first.fact_id);
    assert.equal(second.payload.crop_skill_snapshot.version,'2');assert.equal(second.payload.crop_skill_snapshot.binding_fact_id,v2.binding.fact_id);
    const secondBasis=await readBasis(second);assert.equal(secondBasis.basis.manager_program_snapshot.declared_target_total_kg,140000);
+   assert.equal(second.payload.goal_profile.quality_priority,'medium');assert.equal(second.payload.goal_profile.manager_intent.quality_priority,'DECLARED');assert.equal(second.payload.goal_profile.cost_priority,null);assert.deepEqual(secondBasis.snapshot.assertions.find(x=>x.kind==='CUSTOMER_GOAL').value,second.payload.goal_profile);
    assert.deepEqual(secondBasis.basis.manager_program_snapshot.payload.crop_skill_snapshot,second.payload.crop_skill_snapshot);
    assert.deepEqual(await readBasis(first),firstBasis);
    await register('2',null,'DISABLED');
@@ -741,10 +746,29 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
    assert(currentCatalog.crop_catalog.some(d=>d.crop_code==='CORN'));
    assert.deepEqual(await readBasis(first),firstBasis);assert.deepEqual(await readBasis(second),secondBasis);
    await action('编辑生产目标').click();await (await optionalPlanInput(page,'目标产量 t/ha')).fill('8');
+   await page.getByText('作物目标与经营约束（可选）',{exact:true}).click();
+   await expect(page.getByLabel('品质',{exact:true})).toHaveValue('medium');await page.getByLabel('品质',{exact:true}).selectOption('');
    const manualSave=apiResponse('PUT','/'+first.payload.program_id);await action('保存新版本').click();const third=(await (await manualSave).json()).item;
    assert.equal(third.payload.program_id,first.payload.program_id);assert.equal(third.payload.crop_skill_snapshot.version,'2');
+   assert.equal(third.payload.goal_profile.quality_priority,null);assert.equal(third.payload.goal_profile.manager_intent.quality_priority,'UNSET');
    await expect(action('返回农场')).toBeEnabled();
    const manualBasis=await readBasis(third);assert.equal(manualBasis.basis.manager_program_snapshot.declared_target_total_kg,160000);assert.equal(manualBasis.basis.manager_production_science,undefined);
+   // The actual monitoring tab must discover authorized retained context after an empty read.
+   // Advance just the browser clock; no new external provider requests and no business writes.
+   await page.clock.install({time:new Date()});
+   await page.getByRole('navigation',{name:'田块工作区导航'}).getByRole('button',{name:/^MCFT/}).click();
+   const contextUrl=address+'/api/v1/manager/fields/'+A+'/recorded-context';
+   const initialRead=page.waitForResponse(r=>r.url()===contextUrl&&r.request().method()==='GET');
+   await action('核对当前空间资料').click();const initialContext=await initialRead;
+   assert.equal(initialContext.status(),200);const emptyContext=await initialContext.json();
+   assert.equal(emptyContext.field_id,A);assert.equal(emptyContext.retained_s2_reference??null,null);
+   await expect(action('核对当前空间资料')).toBeEnabled();
+   const afterWrites=businessWrites.length;let issued=false;
+   const observe=r=>{if(r.url()===contextUrl&&r.method()==='GET')issued=true;};page.on('request',observe);
+   const poll=page.waitForResponse(r=>r.url()===contextUrl&&r.request().method()==='GET',{timeout:15000});
+   try{for(let i=0;i<62&&!issued;i++)await page.clock.runFor(1000);assert.equal((await poll).status(),200);assert(issued);}finally{page.off('request',observe);}
+   assert.equal(businessWrites.length,afterWrites);
+   console.log('PASS_MANAGER_OPTIONAL_PRIORITY_INTENT_AND_VISIBLE_MONITOR_EMPTY_CONTEXT_POLL_TEST_ONLY');
    console.log('PASS_CONTROLLED_CROP_PACKAGE_HTTP_TO_DYNAMIC_MANAGER_BROWSER_PLAN_AND_HISTORY_TEST_ONLY');
    console.log('PASS_DYNAMIC_CROP_SKILL_REGISTRY_BROWSER_INTAKE_SAME_PLAN_TARGET_BASIS_VERSION_DISABLE_HISTORY_AND_OPTIONAL_BUDGET_TEST_ONLY');
    return;

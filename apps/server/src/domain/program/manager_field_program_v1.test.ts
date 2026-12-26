@@ -283,3 +283,37 @@ test("same-scope crop Skill equal-time ACTIVE and DISABLED facts are ambiguous i
  await definition("DISABLED",6,false);
  await assertDisabled();
 });
+
+
+test("optional manager priorities distinguish untouched, explicit medium, legacy and exact previous Basis",async()=>{
+ const {c}=database();
+ const unset={yield_priority:null,quality_priority:null,residue_priority:null,water_saving_priority:null,cost_priority:null,manager_intent:{yield_priority:"UNSET",quality_priority:"UNSET",residue_priority:"UNSET",water_saving_priority:"UNSET",cost_priority:"UNSET"}};
+ const original=await createManagerProgramV1(c,grant,managerProgramCreateV1.parse({...input,goal_profile:unset}),()=>{});
+ assert.deepEqual(original.payload.goal_profile,unset);
+ const basis=await captureManagerDecisionTimeBasisV1(c,grant,original.payload.program_id,original.fact_id,"intent-before",()=>{});
+ assert.deepEqual(basis.snapshot.assertions.find(x=>x.kind==="CUSTOMER_GOAL")?.value,unset);
+ const {request_id,name,season_id,crop_code,...goals}=input;
+ const explicit={...unset,quality_priority:"medium",manager_intent:{...unset.manager_intent,quality_priority:"DECLARED"}};
+ const body=managerProgramEditV1.parse({...goals,goal_profile:explicit,expected_fact_id:original.fact_id});
+ const edited=await editManagerProgramV1(c,grant,original.payload.program_id,body,()=>{});
+ assert.deepEqual(edited.payload.goal_profile,explicit);
+ assert.deepEqual((await readExactManagerProgramV1(c,grant,original.payload.program_id,original.fact_id)).payload.goal_profile,unset);
+ const after=await captureManagerDecisionTimeBasisV1(c,grant,edited.payload.program_id,edited.fact_id,"intent-after",()=>{});
+ assert.deepEqual(after.snapshot.assertions.find(x=>x.kind==="CUSTOMER_GOAL")?.value,explicit);
+ assert.equal(managerProgramEditV1.safeParse({...body,goal_profile:{...explicit,quality_priority:null}}).success,false);
+ assert.equal(managerProgramEditV1.safeParse({...body,goal_profile:{...explicit,quality_priority:"high",manager_intent:{...explicit.manager_intent,quality_priority:"UNSET"}}}).success,false);
+ await assert.rejects(()=>editManagerProgramV1(c,grant,edited.payload.program_id,managerProgramEditV1.parse({...goals,expected_fact_id:edited.fact_id}),()=>{}),/PRIORITY_INTENT_REQUIRED/);
+ await assert.rejects(()=>editManagerProgramV1(c,grant,edited.payload.program_id,managerProgramEditV1.parse({...goals,expected_fact_id:edited.fact_id,goal_profile:{...explicit,manager_intent:{...explicit.manager_intent,quality_priority:"LEGACY_UNKNOWN"}}}),()=>{}),/PRIORITY_LEGACY_VALUE_MISMATCH/);
+ const cleared=await editManagerProgramV1(c,grant,edited.payload.program_id,managerProgramEditV1.parse({...goals,goal_profile:unset,expected_fact_id:edited.fact_id}),()=>{});
+ assert.deepEqual(cleared.payload.goal_profile,unset);
+});
+
+test("legacy priority values remain historic unknown on ordinary edits, cannot invent a previous value",async()=>{
+ const {c}=database();const original=await createManagerProgramV1(c,grant,managerProgramCreateV1.parse(input),()=>{});
+ const {request_id,name,season_id,crop_code,...other}=input;
+ const profile={...input.goal_profile,manager_intent:{yield_priority:"LEGACY_UNKNOWN",quality_priority:"LEGACY_UNKNOWN",residue_priority:"LEGACY_UNKNOWN",water_saving_priority:"LEGACY_UNKNOWN",cost_priority:"LEGACY_UNKNOWN"}};
+ const edit=managerProgramEditV1.parse({...other,goal_profile:profile,expected_fact_id:original.fact_id});
+ await assert.rejects(()=>editManagerProgramV1(c,grant,original.payload.program_id,{...edit,goal_profile:{...edit.goal_profile,quality_priority:"high"}},()=>{}),/PRIORITY_LEGACY_VALUE_MISMATCH/);
+ const after=await editManagerProgramV1(c,grant,original.payload.program_id,edit,()=>{});
+ assert.deepEqual(after.payload.goal_profile,profile);assert.deepEqual((await readExactManagerProgramV1(c,grant,original.payload.program_id,original.fact_id)).payload.goal_profile,input.goal_profile);
+});
