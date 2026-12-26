@@ -671,17 +671,25 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
   }else await registerBoundary(A);
   if(objectStore)await s2.prepare(A);
   if(cropSkillScenario){
-   // Register a previously unknown crop through the existing Skill definition
-   // and binding facts. No manager UI/Plan code, model, network or real source
-   // is installed by this test. The declared commodity calculation is not a
-   // scientific yield prediction or a verified cultivar model.
-   const {appendSkillDefinitionFact,appendSkillBindingFact,digestJson}=await import('../src/domain/skill_registry/facts.ts');
+   // A separate authorized maintainer installs data-only crop packages
+   // through the actual documented registry HTTP entry. The manager is never
+   // given maintenance rights and no qualified science is asserted.
+   const {registerSkillsV1Routes}=await import('../src/routes/skills_v1.ts');
+   const adminApp=Fastify();
+   const scope={tenant_id:profile.scope.tenant_id,project_id:profile.scope.project_id,group_id:profile.scope.group_id};
+   const oldTokens=process.env.GEOX_TOKENS_JSON,oldRuntime=process.env.GEOX_RUNTIME_ENV;
+   process.env.GEOX_RUNTIME_ENV='development';
+   process.env.GEOX_TOKENS_JSON=JSON.stringify({version:'ao_act_tokens_v0',tokens:[{...scope,token:'isolated-maintainer-token',token_id:'isolated-maintainer-id',actor_id:'isolated-maintainer',role:'admin',scopes:['skill.definition.write','skill.binding.write'],revoked:false}]});
+   t.after(async()=>{if(oldTokens===undefined)delete process.env.GEOX_TOKENS_JSON;else process.env.GEOX_TOKENS_JSON=oldTokens;if(oldRuntime===undefined)delete process.env.GEOX_RUNTIME_ENV;else process.env.GEOX_RUNTIME_ENV=oldRuntime;await adminApp.close();});
+   await db.exec(await readFile(new URL('../db/migrations/2026_04_30_security_audit_event_v1.sql',import.meta.url),'utf8'));
+   registerSkillsV1Routes(adminApp,pool);
    const descriptor={crop_code:'TEST_CROP_001',label:'TEST_ONLY 新作物',products:[{product_type:'TEST_CROP_001_GRAIN',label:'TEST_ONLY 新作物籽粒'}]};
-   const skill_id='test.only.crop.001',scope=profile.scope,category='AGRONOMY',trigger_stage='before_recommendation',scope_type='TENANT',rollout_mode='DIRECT';
+   let expectedBinding=null;
    const register=async(version,manifest,status='ACTIVE')=>{
-    const definition=await appendSkillDefinitionFact(pool,{...scope,skill_id,version,category,status:'ACTIVE',trigger_stage,scope_type,rollout_mode,display_name:manifest.label,crop_code:manifest.crop_code,input_schema_digest:digestJson({schema:'MANAGER_CROP_DESCRIPTOR_V1'}),output_schema_digest:digestJson(manifest),enabled:true,capabilities:['MANAGER_CROP_DESCRIPTOR_V1'],binding_conditions:{manager_crop_descriptor_v1:manifest},binding_priority:0});
-    const binding=await appendSkillBindingFact(pool,{...scope,skill_id,version,category,status,trigger_stage,scope_type,rollout_mode,bind_target:scope.tenant_id,crop_code:manifest.crop_code,priority:0},{source:'test-only/skill-registry/v1',require_security_metadata:false});
-    return {definition,binding};
+    const payload={schema:'geox.manager.crop-package.v1',action:status==='ACTIVE'?'install':'disable',scope,crop_code:descriptor.crop_code,version,expected_binding_fact_id:expectedBinding,reason:'TEST_ONLY browser lifecycle',...(status==='ACTIVE'?{descriptor:manifest}:{})};
+    const response=await adminApp.inject({method:'POST',url:'/api/v1/skill/register',headers:{authorization:'Bearer isolated-maintainer-token'},payload});
+    assert.equal(response.statusCode,201,response.body);const item=response.json().item;expectedBinding=item.binding_fact_id;
+    return {definition:{fact_id:item.definition_fact_id},binding:{fact_id:item.binding_fact_id}};
    };
    const v1=await register('1',descriptor);
    await page.reload();await open('TEST_ONLY 田块 A');await action('登记在产作物季').click();
@@ -725,7 +733,7 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
    const secondBasis=await readBasis(second);assert.equal(secondBasis.basis.manager_program_snapshot.declared_target_total_kg,140000);
    assert.deepEqual(secondBasis.basis.manager_program_snapshot.payload.crop_skill_snapshot,second.payload.crop_skill_snapshot);
    assert.deepEqual(await readBasis(first),firstBasis);
-   await appendSkillBindingFact(pool,{...scope,skill_id,version:'2',category,status:'DISABLED',trigger_stage,scope_type,rollout_mode,bind_target:scope.tenant_id,crop_code:descriptor.crop_code,priority:0},{source:'test-only/skill-registry/v1',require_security_metadata:false});
+   await register('2',null,'DISABLED');
    await page.reload();await open('TEST_ONLY 田块 A');await planTab();
    await expect(page.getByText(/当前作物能力已停用；历史仍可追溯/)).toBeVisible();
    const currentCatalog=await page.evaluate(async A=>(await fetch('/api/v1/manager/fields/'+A+'/programs').then(r=>r.json())).item,A);
@@ -737,6 +745,7 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
    assert.equal(third.payload.program_id,first.payload.program_id);assert.equal(third.payload.crop_skill_snapshot.version,'2');
    await expect(action('返回农场')).toBeEnabled();
    const manualBasis=await readBasis(third);assert.equal(manualBasis.basis.manager_program_snapshot.declared_target_total_kg,160000);assert.equal(manualBasis.basis.manager_production_science,undefined);
+   console.log('PASS_CONTROLLED_CROP_PACKAGE_HTTP_TO_DYNAMIC_MANAGER_BROWSER_PLAN_AND_HISTORY_TEST_ONLY');
    console.log('PASS_DYNAMIC_CROP_SKILL_REGISTRY_BROWSER_INTAKE_SAME_PLAN_TARGET_BASIS_VERSION_DISABLE_HISTORY_AND_OPTIONAL_BUDGET_TEST_ONLY');
    return;
   }

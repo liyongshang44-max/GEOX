@@ -4592,9 +4592,19 @@ function applyP13OpenApiAlignment(spec: any) {
     "/api/v1/skill/register": {
       post: {
         tags: ["operations"],
-        summary: "Register a skill contract",
-        requestBody: { required: true, content: { "application/json": { schema: ref("SkillContractV1") } } },
-        responses: { "200": jsonResponse(ref("SkillContractV1"), "Skill contract registered") }
+        summary: "Maintain a declarative crop package in the existing Skill Registry",
+        description: "Requires the existing skill.definition.write and skill.binding.write scopes on an unrestricted tenant admin. No executable code or scientific authority is registered. Supply the previous binding fact ID (null only for a new crop) for concurrency safety.",
+        requestBody: { required: true, content: { "application/json": { schema: {
+          type: "object", additionalProperties: false,
+          required: ["schema","action","scope","crop_code","version","expected_binding_fact_id","reason"],
+          properties: { schema: { type:"string",enum:["geox.manager.crop-package.v1"] }, action: { enum: ["install","disable"] },
+            scope: {type:"object",additionalProperties:false,required:["tenant_id","project_id","group_id"],properties:{tenant_id:{type:"string"},project_id:{type:"string"},group_id:{type:"string"}}},
+            crop_code:{type:"string"},version:{type:"string"},expected_binding_fact_id:{type:"string",nullable:true},reason:{type:"string",minLength:1,maxLength:1000},
+            descriptor:{type:"object",additionalProperties:false,required:["crop_code","label","products"],properties:{crop_code:{type:"string"},label:{type:"string"},products:{type:"array",minItems:1,maxItems:16,items:{type:"object",additionalProperties:false,required:["product_type","label"],properties:{product_type:{type:"string"},label:{type:"string"}}}}}}
+          },
+          oneOf:[{properties:{action:{enum:["install"]}},required:["descriptor"]},{properties:{action:{enum:["disable"]}},not:{required:["descriptor"]}}]
+        } } } },
+        responses: { "200": jsonResponse(ref("GenericOkResponse"), "Identical current package; no write"), "201": jsonResponse(ref("GenericOkResponse"), "Package binding and exact definition recorded"), "400": jsonResponse(ref("GenericOkResponse"), "Invalid declarative package"), "403": jsonResponse(ref("GenericOkResponse"), "Existing maintenance scopes required"), "404": jsonResponse(ref("GenericOkResponse"), "Scope mismatch"), "409": jsonResponse(ref("GenericOkResponse"), "Version or binding conflict") }
       }
     },
     "/api/v1/skill/bind": {

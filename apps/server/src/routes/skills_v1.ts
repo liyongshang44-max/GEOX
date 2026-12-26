@@ -8,6 +8,7 @@ import type { Pool } from "pg";
 
 import { requireAoActScopeV0 } from "../auth/ao_act_authz_v0.js";
 import { appendSkillBinding, getSkillBindingProjection, validateSkillBindingInput } from "../services/skills/skill_binding_service.js";
+import { applyManagerCropPackageV1, CropPackageErrorV1, ManagerCropPackageRequestV1Schema } from "../services/skills/crop_package_service_v1.js";
 import { getSkillDetail, listSkills, updateSkillStatus } from "../services/skills/skill_registry_service.js";
 import { listSkillRunsLegacy } from "../services/skills/skill_runtime_service.js";
 import {
@@ -54,6 +55,23 @@ export function registerSkillsV1Routes(app: FastifyInstance, pool: Pool): void {
     } catch (error) {
       const mapped = mapSkillsInternalError(error);
       return reply.status(mapped.status).send(withContract({ ...mapped.payload, deprecated: true, successor_endpoint: SKILLS_LEGACY_MUTATION_WRITE_SUCCESSOR_ENDPOINT }));
+    }
+  });
+
+  // Existing registry maintenance surface; data-only crop packages, not a
+  // generic code loader or new scientific approval path.
+  app.post("/api/v1/skill/register", async (req, reply) => {
+    const auth = requireAoActScopeV0(req, reply, "skill.definition.write");
+    if (!auth) return reply;
+    const parsed = ManagerCropPackageRequestV1Schema.safeParse(req.body);
+    if (!parsed.success) return reply.code(400).send(withContract({ok:false,error:"INVALID_CROP_PACKAGE"}));
+    try {
+      const item = await applyManagerCropPackageV1(pool,auth,parsed.data);
+      return reply.code(item.changed?201:200).send(withContract({ok:true,item,descriptor_only:true}));
+    } catch(error) {
+      if(error instanceof CropPackageErrorV1)return reply.code(error.status).send(withContract({ok:false,error:error.message}));
+      req.log.error({error_type:error instanceof Error?error.name:"Unknown"},"crop package maintenance failed");
+      return reply.code(500).send(withContract({ok:false,error:"CROP_PACKAGE_WRITE_FAILED"}));
     }
   });
 
