@@ -215,3 +215,71 @@ test("soybean independent scientific reader is not suppressed by absence of revi
  assert.equal(await reader(grant,p("WHEAT",wheat),{},null,"REPLAY",reference.selection),reference);
  assert.equal(calls,2);
 });
+
+test("same-scope crop Skill equal-time ACTIVE and DISABLED facts are ambiguous in either order; later unique registrations restore without changing saved plan/Basis",async()=>{
+ const {c,facts}=database();
+ const {appendSkillDefinitionFact,appendSkillBindingFact,digestJson}=await import("../skill_registry/facts.js");
+ const {managerCropSkillCatalogV1,managerCropProductionScienceEnabledV1}=await import("./manager_crop_skill_v1.js");
+ const {computeSkillRegistryReadRowsV1}=await import("../../projections/skill_registry_read_v1.js");
+ const scope={tenant_id:grant.tenant_id,project_id:grant.project_id,group_id:grant.group_id};
+ const skill_id="test.crop.wheat-ties",category="AGRONOMY" as const,trigger_stage="before_recommendation" as const,scope_type="TENANT" as const,rollout_mode="DIRECT" as const;
+ const version="1",crop_code="WHEAT";
+ const descriptor={crop_code,label:"TEST_ONLY same-scope crop",products:[{product_type:"WHEAT_TIES_GRAIN",label:"TEST_ONLY grain"}]};
+ const epoch=Date.parse("2026-12-01T00:00:00.000Z");
+ const stamp=(id:string,seq:number)=>{facts.find(x=>x.fact_id===id).occurred_at=new Date(epoch+seq).toISOString();};
+ const definition=async(status:"ACTIVE"|"DISABLED",seq:number,capability=true)=>{
+  const x=await appendSkillDefinitionFact(c,{...scope,skill_id,version,category,status,trigger_stage,scope_type,rollout_mode,display_name:descriptor.label,crop_code,input_schema_digest:digestJson("crop descriptor"),output_schema_digest:digestJson(descriptor),enabled:status==="ACTIVE",capabilities:capability?["MANAGER_CROP_DESCRIPTOR_V1"]:[],binding_conditions:{manager_crop_descriptor_v1:descriptor},binding_priority:0});
+  stamp(x.fact_id,seq);return x;
+ };
+ const binding=async(status:"ACTIVE"|"DISABLED",seq:number,sc=scope)=>{
+  const x=await appendSkillBindingFact(c,{...sc,skill_id,version,category,status,trigger_stage,scope_type,rollout_mode,bind_target:sc.tenant_id,crop_code,priority:0},{source:"test-only/skill-registry/v1",require_security_metadata:false});
+  stamp(x.fact_id,seq);return x;
+ };
+ const d1=await definition("ACTIVE",1),b1=await binding("ACTIVE",2);
+ const goal={...input,targets:{...input.targets,planned_area_ha:10,yield_target_basis:{product_type:"WHEAT_TIES_GRAIN",moisture_pct:null,semantics:"MANAGER_DECLARED_PRODUCTION_TARGET"}}};
+ const saved=await createManagerProgramV1(c,grant,managerProgramCreateV1.parse(goal),()=>{});
+ const basis=await captureManagerDecisionTimeBasisV1(c,grant,saved.payload.program_id,saved.fact_id,"basis-tie-first",()=>{});
+ assert.equal(saved.payload.crop_skill_snapshot?.definition_fact_id,d1.fact_id);
+ assert.equal(saved.payload.crop_skill_snapshot?.binding_fact_id,b1.fact_id);
+ const assertDisabled=async()=>{
+  const current=await managerCropSkillCatalogV1(c,grant);
+  assert(current.disabled.includes(crop_code));
+  assert(!current.active.some(d=>d.crop_code===crop_code));
+  assert.equal(await managerCropProductionScienceEnabledV1(c,grant,saved),false);
+  await assert.rejects(()=>createManagerProgramV1(c,grant,managerProgramCreateV1.parse({...goal,request_id:"ambiguous-new"}),()=>{}),/PRODUCTION_TARGET_CROP_MISMATCH/);
+  assert.deepEqual(await readManagerDecisionTimeBasisV1(c,grant,basis.fact_id),basis);
+ };
+ // Definition and binding projection used to break equal timestamps by
+ // arbitrary fact_id sort. Check both append orders under identical times.
+ const b2=await binding("DISABLED",2);
+ await assertDisabled();
+ const firstIndex=facts.findIndex(x=>x.fact_id===b1.fact_id),tieIndex=facts.findIndex(x=>x.fact_id===b2.fact_id);
+ [facts[firstIndex],facts[tieIndex]]=[facts[tieIndex],facts[firstIndex]];
+ await assertDisabled();
+ const oldProjection=await computeSkillRegistryReadRowsV1(c,scope);
+ const managerProjection=await computeSkillRegistryReadRowsV1(c,scope,{managerCropHistory:true});
+ assert.equal(oldProjection.filter(r=>r.fact_type==="skill_binding_v1"&&r.skill_id===skill_id).length,1,"legacy projection unchanged");
+ assert.equal(managerProjection.filter(r=>r.fact_type==="skill_binding_v1"&&r.skill_id===skill_id).length,2,"manager retains equal-time rows");
+ const laterBinding=await binding("ACTIVE",3);
+ // A later ambiguous registration in a different project is irrelevant.
+ await binding("DISABLED",4,{...scope,project_id:"project-b"});
+ assert.equal((await managerCropSkillCatalogV1(c,grant)).active.find(d=>d.crop_code===crop_code)?.binding_fact_id,laterBinding.fact_id);
+ const d2=await definition("DISABLED",1,false);
+ await assertDisabled();
+ const di=facts.findIndex(x=>x.fact_id===d1.fact_id),dj=facts.findIndex(x=>x.fact_id===d2.fact_id);
+ [facts[di],facts[dj]]=[facts[dj],facts[di]];
+ await assertDisabled();
+ const d3=await definition("ACTIVE",5);
+ assert.equal((await managerCropSkillCatalogV1(c,grant)).active.find(d=>d.crop_code===crop_code)?.definition_fact_id,d3.fact_id);
+ assert.equal((await managerCropSkillCatalogV1(c,grant)).active.find(d=>d.crop_code===crop_code)?.binding_fact_id,laterBinding.fact_id);
+ const {name,season_id,request_id,crop_code:ignored,...editable}=goal;
+ const next=await editManagerProgramV1(c,grant,saved.payload.program_id,managerProgramEditV1.parse({...editable,expected_fact_id:saved.fact_id,targets:{...goal.targets,yield_kg_per_ha:7000}}),()=>{});
+ assert.equal(next.payload.program_id,saved.payload.program_id);
+ assert.equal(next.payload.crop_skill_snapshot?.definition_fact_id,d3.fact_id);
+ assert.equal(next.payload.crop_skill_snapshot?.binding_fact_id,laterBinding.fact_id);
+ assert.deepEqual(await readManagerDecisionTimeBasisV1(c,grant,basis.fact_id),basis);
+ // A unique newer definition removing its descriptor stays disabled rather
+ // than falling back to the built-in wheat capability or earlier version.
+ await definition("DISABLED",6,false);
+ await assertDisabled();
+});

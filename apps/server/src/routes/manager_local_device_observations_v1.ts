@@ -22,35 +22,43 @@ export async function resolveLocalObservationCapabilitiesV1(c:PoolClient,a:Manag
  // payloads, unrelated devices, or tenant-wide data are returned.
  const regs=(await c.query(`SELECT DISTINCT ON (record_json#>>'{entity,device_id}') fact_id,occurred_at,source,
   record_json#>>'{entity,device_id}' AS device_id,record_json#>>'{payload,device_template}' AS template_code,
-  record_json#>>'{payload,device_mode}' AS device_mode
+  record_json#>>'{payload,device_mode}' AS device_mode,
+  count(*) OVER(PARTITION BY record_json#>>'{entity,device_id}',occurred_at) AS timestamp_count
   FROM public.facts WHERE record_json @> jsonb_build_object('type','device_registered_v1','entity',jsonb_build_object('tenant_id',$1::text))
   AND record_json#>>'{entity,tenant_id}'=$1 AND record_json#>>'{entity,device_id}'=ANY($2::text[])
-  ORDER BY record_json#>>'{entity,device_id}',occurred_at DESC,fact_id DESC`,[a.tenant_id,ids])).rows;
+  ORDER BY record_json#>>'{entity,device_id}',occurred_at DESC`,[a.tenant_id,ids])).rows;
  const states=(await c.query(`SELECT DISTINCT ON (record_json#>>'{payload,bind_target}',record_json#>>'{payload,skill_id}')
   fact_id,occurred_at,source,record_json#>>'{payload,bind_target}' AS device_id,
   record_json#>>'{payload,skill_id}' AS skill_id,record_json#>>'{payload,version}' AS version,
   record_json#>>'{payload,status}' AS status,record_json#>>'{payload,category}' AS category,
   record_json#>>'{payload,rollout_mode}' AS rollout_mode,record_json#>>'{payload,trigger_stage}' AS trigger_stage,
-  record_json#>>'{payload,config_patch,template_code}' AS template_code
+  record_json#>>'{payload,config_patch,template_code}' AS template_code,
+  count(*) OVER(PARTITION BY record_json#>>'{payload,bind_target}',record_json#>>'{payload,skill_id}',occurred_at) AS timestamp_count
   FROM public.facts WHERE record_json @> jsonb_build_object('type','skill_binding_v1','payload',jsonb_build_object('tenant_id',$1::text,'project_id',$2::text,'group_id',$3::text,'scope_type','DEVICE'))
   AND record_json#>>'{payload,tenant_id}'=$1 AND record_json#>>'{payload,project_id}'=$2
   AND record_json#>>'{payload,group_id}'=$3 AND record_json#>>'{payload,scope_type}'='DEVICE'
   AND record_json#>>'{payload,bind_target}'=ANY($4::text[])
-  ORDER BY record_json#>>'{payload,bind_target}',record_json#>>'{payload,skill_id}',occurred_at DESC,fact_id DESC LIMIT 513`,[a.tenant_id,a.project_id,a.group_id,ids])).rows;
+  ORDER BY record_json#>>'{payload,bind_target}',record_json#>>'{payload,skill_id}',occurred_at DESC LIMIT 513`,[a.tenant_id,a.project_id,a.group_id,ids])).rows;
  if(states.length>512)throw Error('LOCAL_SKILL_RESOLUTION_LIMIT');
  const skillIds=[...new Set(states.map(r=>r.skill_id).filter(id))];
  const definitions=skillIds.length?(await c.query(`SELECT DISTINCT ON (record_json#>>'{payload,skill_id}',record_json#>>'{payload,version}')
   fact_id,record_json#>>'{payload,skill_id}' AS skill_id,record_json#>>'{payload,version}' AS version,
-  record_json#>>'{payload,status}' AS status,record_json#>>'{payload,enabled}' AS enabled
+  record_json#>>'{payload,status}' AS status,record_json#>>'{payload,enabled}' AS enabled,
+  count(*) OVER(PARTITION BY record_json#>>'{payload,skill_id}',record_json#>>'{payload,version}',occurred_at) AS timestamp_count
   FROM public.facts WHERE record_json @> jsonb_build_object('type','skill_definition_v1','payload',jsonb_build_object('tenant_id',$1::text,'project_id',$2::text,'group_id',$3::text)) AND record_json#>>'{payload,tenant_id}'=$1
   AND record_json#>>'{payload,project_id}'=$2 AND record_json#>>'{payload,group_id}'=$3
   AND record_json#>>'{payload,skill_id}'=ANY($4::text[])
-  ORDER BY record_json#>>'{payload,skill_id}',record_json#>>'{payload,version}',occurred_at DESC,fact_id DESC LIMIT 513`,[a.tenant_id,a.project_id,a.group_id,skillIds])).rows:[];
+  ORDER BY record_json#>>'{payload,skill_id}',record_json#>>'{payload,version}',occurred_at DESC LIMIT 513`,[a.tenant_id,a.project_id,a.group_id,skillIds])).rows:[];
  if(definitions.length>512)throw Error('LOCAL_SKILL_DEFINITION_LIMIT');
  return admitted.flatMap<ObservationCapability>(b=>{
   if(b.device_mode==='simulator')return [];
   const reg=regs.find(r=>r.device_id===b.device_id);
   const current=states.filter(r=>r.device_id===b.device_id);
+  // Equal latest timestamps are not ordered events. Random fact IDs cannot
+  // resolve an authoritative current state or pick one provenance reference.
+  // In particular ACTIVE must not win over same-time DISABLED. Later unique
+  // facts may establish a current version without rewriting earlier evidence.
+  if(reg&&Number(reg.timestamp_count)!==1)return [];
   if(!current.length&&(!reg||(reg.source==='control'&&!reg.template_code&&reg.device_mode!=='simulator'&&id(reg.fact_id)&&Number.isFinite(epoch(reg.occurred_at)))))return [{device_id:b.device_id,admitted_since_ms:reg?Math.max(b.bound_ts_ms,epoch(reg.occurred_at)):b.bound_ts_ms,template_code:null,descriptor_version:'legacy-display-v1',registration_fact_id:reg?.fact_id??null,skill_refs:[],metrics:LEGACY_MANAGER_OBSERVATION_DESCRIPTORS_V1}];
   // A typed registration never falls back to the legacy fixed display lane.
   if(!reg||reg.source!=='control'||reg.device_mode!=='real'||!id(reg.fact_id)||!id(reg.template_code)||!Object.hasOwn(DEVICE_TEMPLATES_V1,reg.template_code))return [];
@@ -63,7 +71,7 @@ export async function resolveLocalObservationCapabilitiesV1(c:PoolClient,a:Manag
   for(const required of template.required_observation_skills){
    const selected=current.find(r=>r.skill_id===required.skill_id);
    const definition=definitions.find(r=>r.skill_id===required.skill_id&&r.version===required.version);
-   if(!selected||selected.status!=='ACTIVE'||selected.version!==required.version||selected.category!==required.category||selected.rollout_mode!=='DIRECT'||selected.trigger_stage!==required.trigger_stage||!id(selected.fact_id)||selected.source!=='api/skill_registry/v1'||(definition&&(definition.status!=='ACTIVE'||definition.enabled==='false')))return [];
+   if(!selected||Number(selected.timestamp_count)!==1||selected.status!=='ACTIVE'||selected.version!==required.version||selected.category!==required.category||selected.rollout_mode!=='DIRECT'||selected.trigger_stage!==required.trigger_stage||!id(selected.fact_id)||selected.source!=='api/skill_registry/v1'||(definition&&(Number(definition.timestamp_count)!==1||definition.status!=='ACTIVE'||definition.enabled==='false')))return [];
    admittedSince=Math.max(admittedSince,epoch(selected.occurred_at));
    skillRefs.push({skill_id:required.skill_id,version:required.version,binding_fact_id:selected.fact_id});
   }

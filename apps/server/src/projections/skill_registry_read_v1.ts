@@ -193,11 +193,11 @@ async function ensureSkillRegistryReadTable(pool: Pool): Promise<void> {
   await pool.query(`ALTER TABLE skill_registry_read_v1 ADD COLUMN IF NOT EXISTS legacy_category text NULL`);
 }
 
-export async function computeSkillRegistryReadRowsV1(pool: Pool | PoolClient, tenant: TenantTriple): Promise<SkillRegistryReadRow[]> {
+export async function computeSkillRegistryReadRowsV1(pool: Pool | PoolClient, tenant: TenantTriple, options?:{managerCropHistory?:true}): Promise<SkillRegistryReadRow[]> {
   const factsQ = await pool.query(
     `SELECT fact_id, occurred_at, (record_json::jsonb) AS record_json
      FROM facts
-     WHERE (record_json::jsonb->>'type') IN ('skill_definition_v1','skill_binding_v1','skill_run_v1')
+     WHERE (record_json::jsonb->>'type') IN ('skill_definition_v1','skill_binding_v1'${options?.managerCropHistory?"":",'skill_run_v1'"})
        AND (record_json::jsonb#>>'{payload,tenant_id}') = $1
        AND (record_json::jsonb#>>'{payload,project_id}') = $2
        AND (record_json::jsonb#>>'{payload,group_id}') = $3
@@ -245,6 +245,11 @@ export async function computeSkillRegistryReadRowsV1(pool: Pool | PoolClient, te
     };
   }).filter((x) => x.fact_type && x.skill_id && x.version);
 
+  // The manager crop authority resolves a unique latest registration from
+  // every historical definition/binding. Do not collapse equal timestamps
+  // using random fact IDs before that fail-closed decision. The shared legacy
+  // read projection and all other consumers retain their existing selection.
+  if(options?.managerCropHistory)return staged;
   const latest = selectLatest(staged);
   return latest;
 }
