@@ -3,6 +3,7 @@
 import {computeManagerProductionScienceReferenceV1,reconstructManagerHistoricalNminReferenceV1,resolveManagerTable36Pin} from "../agronomy/manager-production-science-reference-v1.mjs";
 import {resolveGeoxNminMethodProfileV1} from "../agronomy/nl-maize-n-method-profiles-v1.mjs";
 import {digest} from "../field/soil_csv_p2_v1.js";
+import {isIssuedReviewedPhosphorusPdfLabelV1,reviewedPhosphorusPdfLabelRole} from "./manager_reviewed_phosphorus_pdf_label_reader_v1.js";
 import {isIssuedReviewedSowingProjectionV1,reviewedSowingProjectionRole} from "./manager_reviewed_sowing_reader_v1.js";
 import type {ManagerSoilReportReaderV1,ManagerSoilReportSelectionV1,ManagerConfirmedSoilReportRowV1} from "../field/manager_confirmed_soil_report_v1.js";
 import type {ManagerAuthorityV1} from "../../auth/manager_authority_v1.js";
@@ -59,19 +60,28 @@ function verifyInputs(i:Inputs,refs:ScienceSourceSelectionV1,trace:any,p:Program
  for(const k of ["site","seed_quality"] as const)selected(refs,"sowing."+k,i.sowing?.[k]);
  const reviewed=i.sowing?.reviewed_reference;
  if(reviewed!==undefined){
-  const privateProof=refs.filter(r=>["independent.source_bundle",reviewedSowingProjectionRole].includes(r.role)&&r.ref==="sha256:"+String(r.sha256).replace(/^sha256:/,""));
+  const proofRole=refs.some(r=>r.role===reviewedSowingProjectionRole)?reviewedSowingProjectionRole:"independent.source_bundle";
+  const privateProof=refs.filter(r=>r.role===proofRole&&r.ref==="sha256:"+String(r.sha256).replace(/^sha256:/,""));
   if(!reviewed||privateProof.length!==1||privateProof[0].role===reviewedSowingProjectionRole&&!isIssuedReviewedSowingProjectionV1(reviewed,privateProof[0].sha256))fail();
   selected(refs,"sowing.reviewed_reference",reviewed);
  }else if(refs.some(r=>r.role==="sowing.reviewed_reference"||r.role===reviewedSowingProjectionRole))fail();
  for(const [idx,c] of (i.sowing?.conditions??[]).entries())selected(refs,"sowing.conditions."+idx,c);
  for(const k of ["site","history","soil","credits","stage","fertilizer"] as const)selected(refs,"nitrogen."+k,i.nitrogen?.[k]);
  for(const k of ["site","soil","inputs","grain_analysis","p_fertilizer"] as const)selected(refs,"phosphorus_potassium."+k,i.phosphorus_potassium?.[k]);
+ const pdfLabelPins=refs.filter(x=>x.role===reviewedPhosphorusPdfLabelRole);
+ if(pdfLabelPins.length===1){const pin=pdfLabelPins[0],label=i.phosphorus_potassium?.p_fertilizer;if(!label||pin.ref!=='sha256:'+pin.sha256||!isIssuedReviewedPhosphorusPdfLabelV1(label,pin.sha256))fail();}else if(pdfLabelPins.length>1)fail();
  const c=i.irrigation?.context;
  if(!c)return;
  if(!scopeKeys.every(k=>i.irrigation?.scope?.[k]===c.scope?.[k]))fail();
  const m=trace?.mcft;
  if(!m||!scopeKeys.every(k=>c.scope?.[k]===m.scope?.[k])||c.state_ref?.ref!==m.state_record?.object_ref||!sameHash(c.state_ref?.hash,m.state_record?.object_hash)||c.forecast_ref?.ref!==m.forecast_record?.object_ref||!sameHash(c.forecast_ref?.hash,m.forecast_record?.object_hash))fail();
  for(const k of ["state_ref","forecast_ref","hydraulic_support_ref"])selected(refs,"irrigation."+k,c[k],"object");
+ const method=c.method_comparison;
+ if(method!==undefined){
+  const {content_sha256,...payload}=method??{};
+  if(!method||!sameHash(content_sha256,digest(payload)))fail();
+  selected(refs,"irrigation.method_comparison",method);
+ }else if(refs.some(r=>r.role==="irrigation.method_comparison"))fail();
  if(Array.isArray(c.daily_points))for(const [idx,day] of c.daily_points.entries())for(const k of ["stage_ref","kc_ref","et0_ref","depletion_ref"])selected(refs,"irrigation.daily."+idx+"."+k,day?.[k],"object");
 }
 
@@ -115,13 +125,14 @@ function declaredNutrientInputs(p:ProgramFactV1,report:ManagerConfirmedSoilRepor
 // Combine only independently read, missing roles from a confirmed report.
 // The manager declaration cannot overwrite an independent source, qualify a
 // sample, or promote a regional map estimate to laboratory evidence.
-export function withDeclaredSoilScienceReaderV1(reader:ProductionScienceReaderV1|undefined,soil?:{selection:ManagerSoilReportSelectionV1;read:ManagerSoilReportReaderV1}):ProductionScienceReaderV1|undefined{
- if(!soil?.read.load||!soil.read.assertCurrent)return reader;
+export function withDeclaredSoilScienceReaderV1(reader:ProductionScienceReaderV1|undefined,soil?:{selection:ManagerSoilReportSelectionV1;read:ManagerSoilReportReaderV1},cropScienceEnabled?:(a:ManagerAuthorityV1,p:ProgramFactV1)=>Promise<boolean>):ProductionScienceReaderV1|undefined{
+ if(!soil?.read.load||!soil.read.assertCurrent)return reader&&cropScienceEnabled?async(a,p,e,t,mode,selection)=>mode==="REPLAY"||await cropScienceEnabled(a,p)?reader(a,p,e,t,mode,selection):null:reader;
  const load=soil.read.load,assertCurrent=soil.read.assertCurrent,reportSelection=soil.selection;
  const lanes=["nitrogen","phosphorus_potassium"] as const;
  const isSoilRole=(role:string)=>lanes.some(k=>role===k+".soil");
  const sameRef=(a:{ref:string;sha256:string},b:{ref:string;sha256:string})=>a.ref===b.ref&&sameHash(a.sha256,b.sha256);
  return async(a,p,evidence,trace,mode,selection)=>{
+  if(mode!=="REPLAY"&&cropScienceEnabled&&!await cropScienceEnabled(a,p))return null;
   const pin=mode==="REPLAY"?selection?.find(r=>r.role===reportRole):undefined;
   if(mode==="REPLAY"&&!pin)return await reader?.(a,p,evidence,trace,mode,selection)??null;
   let supplied:Awaited<ReturnType<ProductionScienceReaderV1>>=null;

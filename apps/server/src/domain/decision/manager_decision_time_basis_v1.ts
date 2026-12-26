@@ -15,6 +15,8 @@ import type { ManagerAuthorityV1 } from "../../auth/manager_authority_v1.js";
 import {reviewedSowingSeedDemandV1} from "../program/preseason_soil_work_draft_v1.js";
 import { ProgramHoldV1, readExactManagerProgramV1, readCurrentManagerProgramV1, type ProgramFactV1 } from "../program/manager_field_program_v1.js";
 
+import type {ManagerThermalReadScopeV1,ManagerRetainedThermalSourceV1} from "../program/manager_season_thermal_progress_v1.js";
+
 const source="manager/decision-time-basis/v1";
 const missing=["MCFT_STATE","MCFT_FORECAST","MCFT_SCENARIO","ADR_APPLICABILITY","EVIDENCE_QUALIFICATION","POLICY","ACTION_WINDOW","RESOURCE_AVAILABILITY"] as const;
 // A trusted composition selects existing native objects. No browser-supplied
@@ -43,15 +45,32 @@ export const managerProductionEvidenceSelectionV1=z.object({
 }).strict().refine(x=>new Set(x.historical.map(h=>h.season_id)).size===x.historical.length);
 export type ManagerProductionEvidenceSelectionV1=z.infer<typeof managerProductionEvidenceSelectionV1>;
 export type ManagerWeatherTraceV1={
- source:"OPEN_METEO_FORECAST_GRID";semantics:"MODEL_GRID_ESTIMATES_NOT_FIELD_OBSERVATIONS";
+ source:"OPEN_METEO_FORECAST_GRID"|"MET_NORWAY_LOCATION_FORECAST_GRID";semantics:"MODEL_GRID_ESTIMATES_NOT_FIELD_OBSERVATIONS";
  field_id:string;season_id:string;program_fact_id:string;boundary_version:string;boundary_sha256:string;
- retrieved_at:string;from_utc:string;until_utc:string;result_sha256:string;
+ retrieved_at:string;from_utc:string;until_utc:string;result_sha256:string;source_selection_sha256?:string;source_valid_until?:string;
  season_overlap:"OVERLAP"|"OUTSIDE"|"UNKNOWN";action_authority:false;
 };
+export type ManagerSatelliteTraceV1={
+ source:"CDSE_SENTINEL_2_L2A";field_id:string;season_id:string;program_fact_id:string;
+ boundary_version:string;boundary_sha256:string;receipt_sha256s:string[];source_selection_sha256?:string;
+ rows:{scene_id:string;sensing_time_utc:string;status:string;statistics_sha256:string}[];
+ season_overlap:"OVERLAP"|"OUTSIDE"|"UNKNOWN";scientific_qualification:"NOT_ESTABLISHED";action_authority:false;
+};
 export type ManagerBasisSourcesV1={
+ // Optional, retained-only MCFT source read through the existing trusted
+ // composition. Never default-enable or infer access from Program read.
+ seasonThermalHistory?:{
+   read:(authorization:ManagerAuthorityV1,scope:ManagerThermalReadScopeV1)=>Promise<ManagerRetainedThermalSourceV1|null>;
+   // Must be a synchronous exact true; a Promise is not a current
+   // authorization proof during the transaction/commit recheck.
+   assertCurrent:(authorization:ManagerAuthorityV1,scope:ManagerThermalReadScopeV1,source:ManagerRetainedThermalSourceV1)=>true;
+ };
+ satelliteTrace?:(a:ManagerAuthorityV1,p:ProgramFactV1)=>Promise<ManagerSatelliteTraceV1|null>;
  weatherTrace?:(a:ManagerAuthorityV1,p:ProgramFactV1)=>Promise<ManagerWeatherTraceV1|null>;
  // Existing trusted source composition only; absent means no qualified inputs.
  readProductionScienceInputs?:ProductionScienceReaderV1;
+ // Scoped registry admission only for current calculation, never historical replay.
+ cropScienceEnabled?:(a:ManagerAuthorityV1,p:ProgramFactV1)=>Promise<boolean>;
  // Request-scoped authorized source reader; never supplied by a browser or a default grant.
  readProductionEvidence?:(a:ManagerAuthorityV1,p:ProgramFactV1,cutoff:string,selection:ManagerProductionEvidenceSelectionV1,mode:"CAPTURE"|"REPLAY")=>Promise<unknown>;
  // W3 is a trusted isolated research target, not a new field grant.
@@ -60,6 +79,8 @@ export type ManagerBasisSourcesV1={
  select:(a:ManagerAuthorityV1,program:ProgramFactV1)=>Promise<unknown>|unknown;
  // Existing explicitly retained selections may authorize historical readback.
  retained?:(a:ManagerAuthorityV1,program:ProgramFactV1)=>Promise<unknown[]>|unknown[];
+ // On the independent customer path require exact original crop-review/linked follow-up in the same saved program.
+ requireAdrPlanLink?:true;
  // Must independently authorize retention AND read of these exact native ADR
  // refs, with current source rights. A08 display alone is not this permission.
  authorizeAdrTrace?:(a:ManagerAuthorityV1,selection:ManagerBasisSourceSelectionV1)=>Promise<ManagerAdrTraceRightsV1|null>|ManagerAdrTraceRightsV1|null;
@@ -98,6 +119,45 @@ async function selectionFor(a:ManagerAuthorityV1,p:ProgramFactV1,config?:Manager
  }
  return {g,rights};
 }
+// A82/P16: independent customer trace must relate to the selected original
+// crop question of this exact plan, or its existing P4 follow-up chain.
+// The link is historical evidence only, never an applicability/production grant.
+export async function assertCustomerAdrTracePlanLinkV1(c:PoolClient,a:ManagerAuthorityV1,p:ProgramFactV1,g:ManagerBasisSourceSelectionV1,capture:boolean){
+ const v=g.adr,chosen=p.payload.crop_selection;
+ const reject=()=>{throw new ProgramHoldV1(409,"DECISION_ADR_PLAN_REVIEW_LINK_REQUIRED");};
+ if(!v||!chosen||chosen.selected_crop_code!==p.payload.crop_code||!scopeKeys.every(k=>p.payload[k]===a[k]))return reject();
+ const scope=scopeKeys.map(k=>String(a[k]));
+ let review=v.review_id,basis=v.basis_sha256;
+ const seen=new Set<string>();
+ for(let i=0;i<=16;i++){
+  if(seen.has(review))return reject();seen.add(review);
+  const row=await loadManagerNativeReviewBasisV1(c,a,review,false),intent=row.basis.intent;
+  if(row.actor_id!==a.actor_id||row.result.basis_sha256!==basis||!intent.crop_codes.includes(chosen.selected_crop_code)||
+    intent.target_start_date!==chosen.target_start_date||intent.target_end_date!==chosen.target_end_date)return reject();
+  if(i===0&&capture){
+   const polygon=(await c.query("SELECT polygon_geojson_json,updated_ts_ms FROM public.field_polygon_v1 WHERE tenant_id=$1 AND field_id=$2",[a.tenant_id,a.field_id])).rows[0];
+   if(!polygon||digest({geometry:polygon.polygon_geojson_json,updated_ts_ms:String(polygon.updated_ts_ms)})!==row.basis.boundary_sha256)return reject();
+   // Latest confirmation and exact original required for current capture. Prior
+   // versions are allowed only via authorized historical read, not new capture.
+   for(const d of row.basis.documents){
+    const current=(await c.query("SELECT revision,candidate_sha256,original_sha256,boundary_sha256 FROM geox_manager_v1.field_soil_document_revision_p2_v1 WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id=$4 AND document_id=$5 ORDER BY revision DESC LIMIT 1",[...scope,d.document_id])).rows[0];
+    const confirmation=(await c.query("SELECT confirmation_fact_id,candidate_sha256 FROM geox_manager_v1.field_soil_document_confirmation_p2_v1 WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id=$4 AND document_id=$5 AND revision=$6",[...scope,d.document_id,d.revision])).rows[0];
+    if(!current||current.revision!==d.revision||current.candidate_sha256!==d.candidate_sha256||current.original_sha256!==d.original_sha256||current.boundary_sha256!==d.boundary_sha256||confirmation?.confirmation_fact_id!==d.confirmation_fact_id||confirmation.candidate_sha256!==d.candidate_sha256)return reject();
+   }
+  }
+  if(review===chosen.review_id){if(basis!==chosen.review_basis_sha256)return reject();return;}
+  const links=(await c.query("SELECT followup_id,baseline_id,actor_id,result,result_sha256 FROM geox_manager_v1.field_context_followup_p4_v1 WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id=$4 AND result->>'successor_review_id'=$5 LIMIT 2",[...scope,review])).rows;
+  const link=links[0],r=link?.result;
+  if(links.length!==1||!r||digest(r)!==link.result_sha256||link.actor_id!==a.actor_id||r.actor_id!==a.actor_id||r.schema_version!=="geox.manager-context-followup.v1"||
+    r.status!=="SUCCESSOR_CONTEXT_LINKED"||r.action_authority!==false||r.followup_id!==link.followup_id||r.baseline_analysis_id!==link.baseline_id||r.successor_review_id!==review||r.successor_basis_sha256!==basis||
+    !id.safeParse(r.baseline_review_id).success||!hex.safeParse(r.baseline_basis_sha256).success)return reject();
+  const ancestor=await readManagerNativeReviewJournalV1(c,scope,r.baseline_review_id,r.baseline_basis_sha256);
+  const baseline=ancestor.events.at(-1);
+  if(ancestor.prev!==r.baseline_result_sha256||baseline?.event!=="FINISHED"||baseline.details.status!==r.baseline_status||digest(baseline.details.assessment_refs)!==digest(r.baseline_assessment_refs))return reject();
+  review=r.baseline_review_id;basis=r.baseline_basis_sha256;
+ }
+ return reject();
+}
 async function bindExactSources(c:PoolClient,a:ManagerAuthorityV1,p:ProgramFactV1,decisionTime:string,config?:ManagerBasisSourcesV1){
  const selected=await selectionFor(a,p,config);if(!selected)return null;
  const {g,rights}=selected;
@@ -108,7 +168,16 @@ async function bindExactSources(c:PoolClient,a:ManagerAuthorityV1,p:ProgramFactV
   const visibility=new CanonicalFactVisibilityMetadataRepositoryV1();
   const epoch=await visibility.resolveActiveEpochId(c);
   const snapshot=await visibility.resolveCurrentVisibilitySnapshot(c,epoch);
-  const n=await readCustomerNativeRuntimeSnapshotV1({client:c,scope:g.scope,response_started_at:canonicalUtcInstantV1(decisionTime),canonical_visibility_snapshot:snapshot},g.mcft.runtime_chain_id,g.mcft.exact_pair);
+  let n:Awaited<ReturnType<typeof readCustomerNativeRuntimeSnapshotV1>>;
+  try{n=await readCustomerNativeRuntimeSnapshotV1({client:c,scope:g.scope,response_started_at:canonicalUtcInstantV1(decisionTime),canonical_visibility_snapshot:snapshot},g.mcft.runtime_chain_id,g.mcft.exact_pair);}
+  catch(e){
+   // A newly selected source pair may have committed after the manager's
+   // repeatable-read transaction took its snapshot. Do not substitute other
+   // evidence or hide unrelated production-plan data: recheck the exact pair
+   // in a fresh transaction. Integrity/hash/scope errors are not masked.
+   if(e instanceof Error&&e.message==="CUSTOMER_NATIVE_RUNTIME_NOT_FOUND")throw new ProgramHoldV1(409,"DECISION_MCFT_SOURCE_NOT_VISIBLE_IN_CURRENT_SNAPSHOT");
+   throw e;
+  }
   const before=(v:unknown)=>typeof v==="string"&&Number.isFinite(Date.parse(v))&&Date.parse(v)<=cutoff;
   if(!before(n.state_record.logical_time)||!before(n.forecast_record.logical_time)||!Array.isArray(n.forecast.forcing)||
      n.forecast.forcing.length!==72||!n.forecast.forcing.every((x:any)=>before(x?.issued_at)&&before(x?.available_at)))
@@ -119,6 +188,7 @@ async function bindExactSources(c:PoolClient,a:ManagerAuthorityV1,p:ProgramFactV
     visibility_epoch_id:epoch,semantics:"TEST_ONLY_NATIVE_PAIR_TRACE_NOT_DECISION_QUALIFIED",freshness:"NOT_ESTABLISHED",action_authority:false});
  }
  if(g.adr){
+  if(config?.requireAdrPlanLink)await assertCustomerAdrTracePlanLinkV1(c,a,p,g,true);
   const v=g.adr,s=scopeKeys.map(k=>String(a[k]));
   const row=await loadManagerNativeReviewBasisV1(c,a,v.review_id,false);
   const j=await readManagerNativeReviewJournalV1(c,s,v.review_id,v.basis_sha256);
@@ -167,6 +237,36 @@ export async function assertManagerPlanSourcesCurrentV1(a:ManagerAuthorityV1,p:P
  const current=await selectionFor(a,p,config);
  if((current?selectionIdentity(current.g):null)!==(expected??null))throw new ProgramHoldV1(409,"DECISION_SOURCE_GRANT_CHANGED");
 }
+// Read-only presentation of existing scientific results. No new
+// calculation, candidate, persisted identity, or execution authority.
+export function productionReferenceSummary(result:Record<string,any>,programFactId:string){
+ const valid=(r:any,status:string)=>r?.status===status&&r.program_fact_id===programFactId&&r.action_authority===false&&r.test_only===true&&(r.production_eligible===false||status==="REFERENCE_N_BUDGET"&&r.production_eligible===undefined);
+ const number=(x:unknown)=>typeof x==="number"&&Number.isFinite(x)&&x>=0?x:null;
+ const n=result.nitrogen,pk=result.phosphorus_potassium,ir=result.irrigation,sw=result.sowing;
+ const seedRate=number(sw?.measure?.seed_rate_seeds_per_ha),depth=number(sw?.measure?.depth_cm);
+ const pdfPage=typeof sw?.source?.locator==='string'?/^pdf-page:([1-9]\d?):([1-9]\d?)$/.exec(sw.source.locator):null;
+ const sowing=valid(sw,'REFERENCE_CANDIDATE')&&sw.measure?.kind==='SOWING'&&seedRate!==null&&seedRate>0&&depth!==null&&depth>0?{
+  seed_rate_seeds_per_ha:seedRate,depth_cm:depth,
+  pdf_pages:pdfPage&&Number(pdfPage[1])<=80&&Number(pdfPage[2])<=80?{density:Number(pdfPage[1]),depth_cm:Number(pdfPage[2])}:null
+ }:null;
+ const range=valid(n,"REFERENCE_N_BUDGET")?n.remaining_effective_n_kg_ha:null;
+ const effective_n_range_kg_ha=Array.isArray(range)&&range.length===2&&range.every(x=>number(x)!==null)&&range[0]<=range[1]?[range[0],range[1]] as [number,number]:null;
+ const phosphorus_potassium=valid(pk,"REFERENCE_EVALUATED")?{
+   remaining_row_p2o5_kg_ha:number(pk.phosphorus?.remaining_row_kg_p2o5_ha),
+   grain_removal_k2o_kg_ha:number(pk.potassium?.planned_grain_removal_kg_k2o_ha),
+   grain_balance_gap_k2o_kg_ha:number(pk.potassium?.grain_removal_balance_gap_kg_k2o_ha),
+   remaining_silage_reference_k2o_kg_ha:number(pk.potassium?.remaining_silage_kg_k2o_ha),
+ }:null;
+ const irrigation_days=valid(ir,"REFERENCE_EVALUATED")&&Array.isArray(ir.points)&&ir.points.length<=3?ir.points.flatMap((p:any)=>{
+   const depletion_mm=number(p?.depletion_mm),raw_mm=number(p?.raw_mm);
+   return typeof p?.day_end==="string"&&Number.isFinite(Date.parse(p.day_end))&&depletion_mm!==null&&raw_mm!==null&&
+     (p.threshold_status==="AT_OR_ABOVE_RAW"||p.threshold_status==="BELOW_RAW")?
+     [{day_end:p.day_end as string,depletion_mm,raw_mm,threshold_status:p.threshold_status as "AT_OR_ABOVE_RAW"|"BELOW_RAW"}]:[];
+ }):[];
+ return sowing||effective_n_range_kg_ha||phosphorus_potassium&&Object.values(phosphorus_potassium).some(x=>x!==null)||irrigation_days.length>0
+  ?{...(sowing?{sowing}:{}),effective_n_range_kg_ha,phosphorus_potassium,irrigation_days}:null;
+}
+
 // Read-only calculation over the current authorized sources. This shares the
 // capture's exact source projection and ADR consumer but cannot append a Basis.
 export async function previewManagerProductionScienceV1(c:PoolClient,a:ManagerAuthorityV1,program:ProgramFactV1,selection:ManagerProductionEvidenceSelectionV1,config:ManagerBasisSourcesV1,soil?:{selection:ManagerSoilReportSelectionV1;read:ManagerSoilReportReaderV1}){
@@ -176,7 +276,7 @@ export async function previewManagerProductionScienceV1(c:PoolClient,a:ManagerAu
   if(Date.parse(program.occurred_at)>Date.parse(decisionTime)||program.payload.updated_ts>Date.parse(decisionTime))throw new ProgramHoldV1(409,"DECISION_PROGRAM_FROM_FUTURE");
   const trace=await bindExactSources(c,a,program,decisionTime,config);
   const evidence=await config.readProductionEvidence(a,program,decisionTime,managerProductionEvidenceSelectionV1.parse(selection),"CAPTURE");
-  const result=await evaluateProductionScienceV1(a,program,evidence,trace,withDeclaredSoilScienceReaderV1(config.readProductionScienceInputs,soil),undefined,"CURRENT");
+  const result=await evaluateProductionScienceV1(a,program,evidence,trace,withDeclaredSoilScienceReaderV1(config.readProductionScienceInputs,soil,config.cropScienceEnabled),undefined,"CURRENT");
   const completedClock=await c.query("SELECT clock_timestamp() AS now");
   decisionTime=new Date(completedClock.rows[0].now).toISOString();
   assertRegionalSoilContextTime(result.regional_soil_context,decisionTime);
@@ -186,6 +286,8 @@ export async function previewManagerProductionScienceV1(c:PoolClient,a:ManagerAu
       const seeds=reviewedSowingSeedDemandV1(x.measure,x.details,(result.result.results as Record<string,unknown>)[String(x.source)]);
       return {candidate_id:x.candidate_id,measure:x.measure,...(seeds!==undefined?{seed_requirement_seeds:seeds}:{}),action_authority:false as const};
     }),
+    irrigation_method_comparison:result.result.results.irrigation?.method_comparison??null,
+    reference_summary:productionReferenceSummary(result.result.results,program.fact_id),
     results:Object.fromEntries(Object.entries(result.result.results).map(([name,value]:[string,any])=>[name,{status:value?.status??"NOT_EVALUATED",reason:value?.reason??null,reasons:Array.isArray(value?.reasons)?value.reasons.filter((v:unknown)=>typeof v==="string"):[],missing_inputs:value?.missing_inputs??[]}])) ,
     test_only:true as const,production_eligible:false as const,action_authority:false as const,persisted:false as const};
 }
@@ -209,11 +311,12 @@ export async function captureManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAu
     const result=await config.readProductionEvidence(a,program,decisionTime,selection,"CAPTURE");
     productionEvidence={selection,result,result_sha256:digest(result)};
   }
-  const productionScience=productionEvidence?await evaluateProductionScienceV1(a,program,productionEvidence.result,trace,withDeclaredSoilScienceReaderV1(config?.readProductionScienceInputs,soil)):undefined;
+  const productionScience=productionEvidence?await evaluateProductionScienceV1(a,program,productionEvidence.result,trace,withDeclaredSoilScienceReaderV1(config?.readProductionScienceInputs,soil,config?.cropScienceEnabled)):undefined;
   const loaded=soil&&config?.evaluateSoilAcidity&&soil.read.load?await soil.read.load(soil.selection,true):undefined;
   const soilReport=loaded?.metadata??(soil?await soil.read(soil.selection,true):undefined);
   const soilDiagnosis=loaded?await evaluateSoilDiagnosis(a,program,loaded,config):undefined;
   const weather=await config?.weatherTrace?.(a,program);
+  const satellite=await config?.satelliteTrace?.(a,program);
   const completedClock=await c.query("SELECT clock_timestamp() AS now");
   decisionTime=new Date(completedClock.rows[0].now).toISOString();
   assertRegionalSoilContextTime(productionScience?.regional_soil_context,decisionTime);
@@ -239,6 +342,7 @@ export async function captureManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAu
     declared_target_total_kg:plannedArea!==null&&targetYield!==null?plannedArea*targetYield:null,
     semantics:"EXACT_SAVED_MANAGER_PROGRAM_FACT_NOT_CANONICAL_CONTEXT" as const,
   };
+  const hasCurrentWeatherLease=(w:ManagerWeatherTraceV1)=>!w.source_valid_until||Date.parse(w.source_valid_until)>Date.parse(decisionTime);
   const sourceMarkers=[
     ...(trace?["EXACT_SOURCE_TRACE_PARTIAL_NOT_DECISION_QUALIFIED"]:[]),
     ...(soilReport?["MANAGER_CONFIRMED_SOIL_REPORT_TRACE_ONLY"]:[]),
@@ -248,7 +352,8 @@ export async function captureManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAu
     "NO_HISTORICAL_REPLAY","NO_ACTION_AUTHORITY",
   ];
   const basis={
-    ...(weather&&Date.parse(weather.retrieved_at)<=Date.parse(decisionTime)&&Date.parse(weather.until_utc)>Date.parse(decisionTime)?{weather_reference:weather}:{}),
+    ...(satellite?{satellite_reference:satellite}:{}),
+    ...(weather&&Date.parse(weather.retrieved_at)<=Date.parse(decisionTime)&&Date.parse(weather.until_utc)>Date.parse(decisionTime)&&hasCurrentWeatherLease(weather)?{weather_reference:weather}:{}),
     status:"PARTIAL" as const, decision_time:decisionTime,evidence_cutoff:decisionTime,
     program_id:program.payload.program_id,program_fact_id:program.fact_id,program_fact_occurred_at:program.occurred_at,
     program_source_hash:null,program_revision:program.payload.revision??null,
@@ -270,7 +375,7 @@ export async function captureManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAu
   return {fact_id,snapshot,basis};
 }
 // Customer history lookup is scoped to the exact saved program version.
-export async function readLatestManagerProgramBasisV1(c:PoolClient,a:ManagerAuthorityV1,programId:string,versionId:string,config?:ManagerBasisSourcesV1,soilRead?:ManagerSoilReportReaderV1){
+export async function readLatestManagerProgramBasisV1(c:PoolClient,a:ManagerAuthorityV1,programId:string,versionId:string,config?:ManagerBasisSourcesV1,soilRead?:ManagerSoilReportReaderV1,onReadDeadline?:(untilMs:number)=>void){
   await readExactManagerProgramV1(c,a,programId,versionId);
   const q=await c.query(`SELECT fact_id FROM public.facts
     WHERE source=$1 AND record_json->>'type'='context_snapshot_v1'
@@ -281,9 +386,9 @@ export async function readLatestManagerProgramBasisV1(c:PoolClient,a:ManagerAuth
     [source,a.tenant_id,a.project_id,a.group_id,a.field_id,programId,versionId]);
   if(!q.rows.length)return null;
   // Never fall back to an older or unqualified snapshot when rights are revoked.
-  return readManagerDecisionTimeBasisV1(c,a,String(q.rows[0].fact_id),config,soilRead);
+  return readManagerDecisionTimeBasisV1(c,a,String(q.rows[0].fact_id),config,soilRead,onReadDeadline);
 }
-export async function readManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAuthorityV1,factId:string,config?:ManagerBasisSourcesV1,soilRead?:ManagerSoilReportReaderV1) {
+export async function readManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAuthorityV1,factId:string,config?:ManagerBasisSourcesV1,soilRead?:ManagerSoilReportReaderV1,onReadDeadline?:(untilMs:number)=>void) {
   const q=await c.query(`SELECT fact_id,occurred_at,record_json FROM public.facts
     WHERE fact_id=$1 AND source=$2 AND record_json->>'type'='context_snapshot_v1'
       AND record_json#>>'{payload,scope,tenant_id}'=$3 AND record_json#>>'{payload,scope,project_id}'=$4
@@ -371,6 +476,7 @@ export async function readManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAutho
       if(!verified||digest(verified)!==digest(basis.manager_soil_diagnosis))throw new ProgramHoldV1(409,"DECISION_SOIL_DIAGNOSIS_IDENTITY_INVALID");
     }
   }
+  let retainedReferenceReadUntil=a.valid_until_ms;
   if(basis.source_trace){
     const parsedTrace=traceSchema.safeParse(basis.source_trace);
     if(!parsedTrace.success)throw new ProgramHoldV1(409,"DECISION_SOURCE_TRACE_INVALID");
@@ -382,6 +488,7 @@ export async function readManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAutho
     const p=exactProgram;
     const selected=await selectionFor(a,p,config,trace.selection_identity);
     const g=selected?.g;
+    if(g)retainedReferenceReadUntil=Math.min(retainedReferenceReadUntil,Date.parse(g.valid_until));
     if(!g||selectionIdentity(g)!==trace.selection_identity||trace.approval_ref!==g.approval_ref||
       digest(basis.permission_refs??[])!==digest(trace.adr?.rights_proof.rights_grant_refs??[])||
       digest(basis.state_refs)!==digest(trace.mcft?[trace.mcft.state_record.object_ref]:[])||
@@ -393,6 +500,7 @@ export async function readManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAutho
        trace.mcft!.forecast_record.object_ref!==g.mcft.exact_pair.forecast_record_ref||trace.mcft!.forecast_record.object_hash!==g.mcft.exact_pair.forecast_record_hash))||
       (g.adr&&(trace.adr!.review_id!==g.adr.review_id||trace.adr!.basis_sha256!==g.adr.basis_sha256||trace.adr!.journal_sha256!==g.adr.journal_sha256||digest(trace.adr!.assessment_refs)!==digest(g.adr.assessment_refs))))
       throw new ProgramHoldV1(409,"DECISION_SOURCE_TRACE_READ_UNAVAILABLE");
+    if(config?.requireAdrPlanLink&&g.adr)await assertCustomerAdrTracePlanLinkV1(c,a,p,g,false);
   }
   const hasScience=sourceMarkers.includes("TEST_ONLY_PRODUCTION_SCIENCE_REFERENCE_RETAINED");
   if(hasScience!==(basis.manager_production_science!==undefined)||(hasScience&&!hasProduction))throw new ProgramHoldV1(409,"PRODUCTION_SCIENCE_BASIS_IDENTITY_INVALID");
@@ -408,9 +516,12 @@ export async function readManagerDecisionTimeBasisV1(c:PoolClient,a:ManagerAutho
   }
   // Read the persisted snapshot itself, not a current Program/State/Forecast.
   // Never replace a captured reference with a different or newly available forecast.
-  const {weather_reference:priorWeather,...stored}=basis;
+  const {weather_reference:priorWeather,satellite_reference:priorSatellite,...stored}=basis;
   const liveWeather=priorWeather?await config?.weatherTrace?.(a,exactProgram):null;
-  const weatherReadback=!priorWeather?{}:liveWeather&&digest(priorWeather)===digest(liveWeather)&&Date.parse(liveWeather.retrieved_at)<=Date.parse(basis.decision_time)
+  const weatherReadback=!priorWeather?{}:liveWeather&&digest(priorWeather)===digest(liveWeather)&&Date.parse(liveWeather.retrieved_at)<=Date.parse(basis.decision_time)&&(!liveWeather.source_valid_until||Date.parse(liveWeather.source_valid_until)>Date.now())
     ?{weather_reference:liveWeather}:{weather_reference_status:"UNAVAILABLE_OR_CHANGED"};
-  return {fact_id:String(row.fact_id),snapshot,basis:{...stored,...weatherReadback,manager_program_snapshot:managerProgramSnapshot,...(nminHistoricalOnly?{manager_nmin_historical_only:true as const}:{})}};
+  const liveSatellite=priorSatellite?await config?.satelliteTrace?.(a,exactProgram):null;
+  const satelliteReadback=!priorSatellite?{}:liveSatellite&&digest(priorSatellite)===digest(liveSatellite)?{satellite_reference:liveSatellite}:{satellite_reference_status:"UNAVAILABLE_OR_CHANGED"};
+  onReadDeadline?.(retainedReferenceReadUntil);
+  return {fact_id:String(row.fact_id),snapshot,basis:{...stored,...weatherReadback,...satelliteReadback,manager_program_snapshot:managerProgramSnapshot,...(nminHistoricalOnly?{manager_nmin_historical_only:true as const}:{})}};
 }

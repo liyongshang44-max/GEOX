@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { SkillDefinitionPayloadV1Schema } from "@geox/contracts";
 import { appendSkillDefinitionFact } from "../src/domain/skill_registry/facts";
 
 const db = {
@@ -69,4 +70,38 @@ test("appendSkillDefinitionFact parses new governance fields", async () => {
   assert.equal(result.payload.enabled, false);
   assert.deepEqual(result.payload.fallback_policy, { mode: "use_default_skill" });
   assert.deepEqual(result.payload.audit_policy, { retain_days: 365 });
+});
+
+test("shared skill definition round-trips the persisted crop manifest and all governance metadata", async () => {
+  const descriptor = { crop_code: "TEST_CROP_001", label: "Test crop", products: [{ product_type: "TEST_GRAIN", label: "Grain" }] };
+  let persisted: any;
+  const fixtureDb = { async query(_sql: string, params: any[]) { persisted = params[3]; return { rowCount: 1 }; } };
+  const result = await appendSkillDefinitionFact(fixtureDb as any, {
+    ...baseInput,
+    crop_code: descriptor.crop_code,
+    capabilities: ["MANAGER_CROP_DESCRIPTOR_V1"],
+    binding_conditions: { manager_crop_descriptor_v1: descriptor },
+    input_schema_ref: "input-ref",
+    output_schema_ref: "output-ref",
+    risk_level: "LOW",
+    required_evidence: ["source"],
+    fallback_policy: { mode: "none" },
+    audit_policy: { level: "standard" },
+  });
+  assert.deepEqual(persisted.payload, result.payload);
+  assert.deepEqual(SkillDefinitionPayloadV1Schema.parse(persisted.payload), result.payload);
+  assert.deepEqual(SkillDefinitionPayloadV1Schema.parse(persisted.payload).binding_conditions?.manager_crop_descriptor_v1, descriptor);
+});
+
+test("shared and persisted definitions agree for every existing canonical category and device type", async () => {
+  for (const category of ["SENSING", "AGRONOMY", "OPS", "CONTROL", "OBSERVABILITY", "DEVICE", "ACCEPTANCE"] as const) {
+    for (const device_type of ["PUMP", "DRONE", "SENSOR", "HUMAN", "IRRIGATION_CONTROLLER", "UNKNOWN"] as const) {
+      const result = await appendSkillDefinitionFact(db as any, { ...baseInput, category, device_type });
+      assert.deepEqual(SkillDefinitionPayloadV1Schema.parse(result.payload), result.payload);
+    }
+  }
+  const complete = { ...baseInput, skill_version: baseInput.version };
+  assert.equal(SkillDefinitionPayloadV1Schema.safeParse({ ...complete, status: "UNRECOGNIZED" }).success, false);
+  assert.equal(SkillDefinitionPayloadV1Schema.safeParse({ ...complete, binding_conditions: "not-a-record" }).success, false);
+  await assert.rejects(appendSkillDefinitionFact(db as any, { ...baseInput, binding_conditions: "not-a-record" as any }));
 });

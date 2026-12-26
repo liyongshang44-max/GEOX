@@ -1,5 +1,5 @@
 import type {ManagerBasisSourcesV1} from "../../domain/decision/manager_decision_time_basis_v1.js";
-import {registerManagerDecisionWorkbenchV1} from "../../routes/manager_decision_workbench_v1.js";
+import {registerManagerDecisionWorkbenchV1,type ManagerFarmSowingSourcesV1} from "../../routes/manager_decision_workbench_v1.js";
 import {registerManagerResearchScenarioV1,type ManagerResearchConfigV1} from '../../routes/manager_research_scenario_v1.js';
 import {registerManagerCustomerNativeTwinV1,type ManagerNativeTwinConfigV1} from '../../routes/manager_customer_native_twin_v1.js';
 import type { FastifyInstance } from "fastify";
@@ -13,7 +13,7 @@ import { registerManagerSoilDocumentsV1 } from "../../routes/manager_soil_docume
 import {registerManagerClimateContextV1} from '../../routes/manager_climate_context_v1.js';
 import { registerManagerCropReviewsV1 } from "../../routes/manager_crop_reviews_v1.js";
 
-import { registerManagerNativeReviewV1, type ManagerNativeReviewConfigV1 } from "../../routes/manager_native_review_v1.js";
+import { registerManagerNativeReviewV1, type ManagerNativeReviewConfigV1,type CustomerNativeReviewAvailabilityV1 } from "../../routes/manager_native_review_v1.js";
 
 import { registerManagerContextFollowupV1 } from '../../routes/manager_context_followup_v1.js';
 
@@ -21,7 +21,9 @@ import {registerManagerFieldObserveContextV1,type ManagerFieldObserveContextConf
 import {registerManagerRecordedFieldContextV1,type ManagerRecordedFieldContextConfigV1} from '../../routes/manager_recorded_field_context_v1.js';
 import {registerManagerFieldWorkRecordsV1} from '../../routes/manager_field_work_records_v1.js';
 import {registerManagerProductionInputsV1} from '../../routes/manager_production_inputs_v1.js';
+import type {DeereEquipmentFieldDirectoryV1} from '../../adapters/external_operations/john_deere/deere_equipment_field_projection_v1.js';
 import {registerManagerFieldResourcesV1} from '../../routes/manager_field_resources_v1.js';
+import {registerManagerIndependentFarmSetupV1,type ManagerIndependentFarmSetupV1} from "../../routes/manager_independent_farm_setup_v1.js";
 import { registerManagerLandInventoryV1 } from '../../routes/manager_land_inventory_v1.js';
 
 import { registerManagerScientificResultV1 } from '../../routes/manager_scientific_result_v1.js';
@@ -34,19 +36,22 @@ import type { HistoricalForecastConfigV1 } from '../../product_projection/custom
 import {registerManagerAdrEvidenceV1} from '../../routes/manager_adr_evidence_v1.js';
 import type {CustomerEvidenceResolverV1} from '../../product_projection/customer/manager_adr_evidence_v1.js';
 
-export type ManagerPilotCompositionV1 = Omit<Parameters<typeof createManagerAuthorizerV1>[0],"resolveCustomerAdrAdminGrant"> & { customerAdrSources?:ManagerCustomerAdrSourcesConfigV1; adrNativeReview?: ManagerNativeReviewConfigV1; resolveAdrCustomerEvidence?: CustomerEvidenceResolverV1; resolveScientificResultDisplay?: ScientificResultDisplayResolverV1; ownerNativeScientific?: OwnerNativeScientificConfigV1; observationHistory?: ManagerObservationHistoryConfigV1; customerNativeTwin?: ManagerNativeTwinConfigV1; historicalForecast?: HistoricalForecastConfigV1; researchScenario?: ManagerResearchConfigV1; r2DecisionWorkbench?: "TEST_ONLY"; r2BasisSources?: ManagerBasisSourcesV1; r2RecordedContext?: ManagerRecordedFieldContextConfigV1; r2FieldImport?: ManagerFieldImportResolverV1; r2FieldWeather?: Pick<ManagerFieldObserveContextConfigV1,'boundWeatherGrid'>; r2PassiveFieldWork?: 'TEST_ONLY'; customerWorkspaceName?: string };
+export type ManagerPilotCompositionV1 = Omit<Parameters<typeof createManagerAuthorizerV1>[0],"resolveCustomerAdrAdminGrant"> & { customerAdrSources?:ManagerCustomerAdrSourcesConfigV1; adrNativeReview?: ManagerNativeReviewConfigV1; customerNativeReviewAvailable?:CustomerNativeReviewAvailabilityV1; customerNativeReviewScope?:'A01_A08_APPLICABILITY'; resolveAdrCustomerEvidence?: CustomerEvidenceResolverV1; resolveScientificResultDisplay?: ScientificResultDisplayResolverV1; ownerNativeScientific?: OwnerNativeScientificConfigV1; observationHistory?: ManagerObservationHistoryConfigV1; customerNativeTwin?: ManagerNativeTwinConfigV1; historicalForecast?: HistoricalForecastConfigV1; researchScenario?: ManagerResearchConfigV1; r2DecisionWorkbench?: "TEST_ONLY"; r2ActiveSeasonIntakeAllowed?: Parameters<typeof registerManagerDecisionWorkbenchV1>[9]; r2AdditionalFieldDraft?: Parameters<typeof registerManagerDecisionWorkbenchV1>[10]; r2BasisSources?: ManagerBasisSourcesV1; r2RecordedContext?: ManagerRecordedFieldContextConfigV1; r2FieldImport?: ManagerFieldImportResolverV1; r2AdditionalRegistration?: Parameters<typeof registerManagerLandInventoryV1>[4]; r2AdditionalInitialBoundary?: NonNullable<Parameters<typeof registerManagerFieldCommandsV1>[3]>['additionalInitialBoundary']; r2FieldWeather?: Pick<ManagerFieldObserveContextConfigV1,'boundWeatherGrid'>; r2PassiveFieldWork?: 'TEST_ONLY'; customerWorkspaceName?: string; farmSowing?:ManagerFarmSowingSourcesV1; independentFarmSetup?:ManagerIndependentFarmSetupV1; deereEquipmentDirectory?:DeereEquipmentFieldDirectoryV1; localDeviceDisplay?:Parameters<typeof registerManagerFieldResourcesV1>[4] };
 
 // Trusted composition only. No environment switch or legacy credential fallback.
 export function registerManagerPilotModuleV1(app: FastifyInstance, pool: Pool, config: ManagerPilotCompositionV1) {
   const customerAdrSources=config.r2DecisionWorkbench==="TEST_ONLY"&&config.customerAdrSources?.mode==="TEST_ONLY"?config.customerAdrSources:undefined;
-  const authority = createManagerAuthorizerV1({...config,resolveCustomerAdrAdminGrant:customerAdrSources?.resolveGrant});
+  const authority = createManagerAuthorizerV1({...config,
+    resolveCustomerAdrAdminGrant:customerAdrSources?.resolveGrant,
+    farmOperationSources:config.r2DecisionWorkbench==="TEST_ONLY"?config.farmOperationSources:undefined
+  });
   if(customerAdrSources)registerManagerCustomerAdrSourcesV1(app,authority,customerAdrSources);
-  registerManagerFieldCommandsV1(app, pool, authority, config.r2DecisionWorkbench==='TEST_ONLY'?{includeDerivedBoundaryArea:true,resolveImportSource:config.r2FieldImport}:{});
-  registerManagerLandInventoryV1(app, pool, authority,config.customerWorkspaceName);
+  registerManagerFieldCommandsV1(app, pool, authority, config.r2DecisionWorkbench==='TEST_ONLY'?{includeDerivedBoundaryArea:true,resolveImportSource:config.r2FieldImport,additionalRegistration:config.r2AdditionalRegistration,additionalInitialBoundary:config.r2AdditionalInitialBoundary}:{});
+  registerManagerLandInventoryV1(app, pool, authority,config.customerWorkspaceName,config.r2DecisionWorkbench==='TEST_ONLY'?config.r2AdditionalRegistration:undefined);
   registerManagerSoilDocumentsV1(app, pool, authority);
   registerManagerCropReviewsV1(app, pool, authority);
   registerManagerClimateContextV1(app,pool,authority);
-  registerManagerNativeReviewV1(app, pool, authority, config.adrNativeReview);
+  registerManagerNativeReviewV1(app, pool, authority, config.adrNativeReview,config.customerNativeReviewAvailable,config.customerNativeReviewScope);
   registerManagerContextFollowupV1(app, pool, authority);
   registerManagerScientificResultV1(app, pool, authority, config.resolveScientificResultDisplay,config.r2DecisionWorkbench==='TEST_ONLY'?config.ownerNativeScientific:undefined);
   registerManagerAdrEvidenceV1(app,pool,authority,config.resolveAdrCustomerEvidence);
@@ -56,10 +61,11 @@ export function registerManagerPilotModuleV1(app: FastifyInstance, pool: Pool, c
   registerManagerResearchScenarioV1(app,pool,authority,config.researchScenario);
   // Explicit trusted TEST_ONLY composition. Existing Observe profiles remain unchanged.
   if(config.r2DecisionWorkbench==="TEST_ONLY"){
-    registerManagerFieldResourcesV1(app,pool,authority);
+    const readConfirmedFarmPlanGap=config.independentFarmSetup?registerManagerIndependentFarmSetupV1(app,pool,authority,config.independentFarmSetup):undefined;
+    registerManagerFieldResourcesV1(app,pool,authority,config.deereEquipmentDirectory?.mode==="TEST_ONLY"?config.deereEquipmentDirectory:undefined,config.localDeviceDisplay);
     registerManagerProductionInputsV1(app,pool,authority);
     if(config.r2PassiveFieldWork==='TEST_ONLY')registerManagerFieldWorkRecordsV1(app,pool,authority);
-    registerManagerDecisionWorkbenchV1(app,pool,authority,config.r2BasisSources,config.customerNativeTwin,config.r2FieldWeather);
+    registerManagerDecisionWorkbenchV1(app,pool,authority,config.r2BasisSources,config.customerNativeTwin,config.r2FieldWeather,config.farmSowing,config.independentFarmSetup?.anchor,config.r2RecordedContext,config.r2ActiveSeasonIntakeAllowed,config.r2AdditionalFieldDraft,readConfirmedFarmPlanGap,config.r2PassiveFieldWork==='TEST_ONLY'&&config.customerWorkspaceName!==undefined);
     registerManagerRecordedFieldContextV1(app,pool,authority,config.r2RecordedContext);
     if(config.r2FieldWeather?.boundWeatherGrid)registerManagerFieldObserveContextV1(app,pool,authority,config.r2FieldWeather);
   }

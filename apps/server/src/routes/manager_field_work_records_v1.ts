@@ -34,6 +34,12 @@ async function history(c:PoolClient,a:ManagerAuthorityV1){
  });
  return {entries,last};
 }
+export async function readCurrentCompletedInspectionsV1(c:PoolClient,a:ManagerAuthorityV1){
+ if(a.action!=='READ_FIELD_WORK_RECORD')throw deniedInspection();
+ return [...(await history(c,a)).last.values()].filter(r=>r.intent.kind==='INSPECTION'&&r.intent.status==='COMPLETED'&&r.intent.actual_on!==null)
+  .map(r=>({id:r.fact_id,title:r.intent.title,actual_on:r.intent.actual_on!,recorded_at:r.occurred_at}));
+}
+const deniedInspection=()=>new ManagerAuthorityErrorV1(403,'MEASURE_REVIEW_INSPECTION_SCOPE_DENIED');
 export function registerManagerFieldWorkRecordsV1(app:FastifyInstance,pool:Pool,authority:ManagerAuthorizerV1){
  const path='/api/v1/manager/fields/:field_id/work-records';
  const run=async(req:FastifyRequest,reply:FastifyReply,write:boolean)=>{

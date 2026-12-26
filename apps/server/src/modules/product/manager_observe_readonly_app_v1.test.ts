@@ -191,12 +191,20 @@ test('F13 existing recorded-context requires authorized exact case, preserves un
  const f=fixture(),s={tenant_id:'tenant-a',project_id:'project-a',group_id:'group-a',field_id:'field-a'};
  const ref={kind:'CASE' as const,id:'case-a',version:2,content_hash:'sha256:'+'a'.repeat(64)};
  const fact=(fact_id:string,type:string,payload:Record<string,unknown>)=>({fact_id,type,payload:{...s,...payload}});
- const input:import('../../product_projection/customer/irrigation_outcome_case_v1.js').FopReadSourcesV0={scope:s,case_record:{scope:s,ref,current:true,decision:'APPROVE'},link_candidates:[{scope:s,case_ref:ref,server_verified:true,source_authority_ref:'native-plan:plan-fact',approval_request_fact_id:'req',approval_decision_fact_id:'decision',operation_plan_fact_id:'plan-fact',operation_plan_id:'plan',task_fact_id:'task-fact'}],facts:[fact('req','approval_request_v1',{request_id:'r'}),fact('decision','approval_decision_v1',{request_id:'r',decision:'APPROVE'}),fact('plan-fact','operation_plan_v1',{operation_plan_id:'plan',approval_request_id:'r',approval_decision_fact_id:'decision',business_case_source:{case_ref:ref}}),fact('task-fact','ao_act_task_v0',{operation_plan_id:'plan',act_task_id:'task'})],observations:[],costs:[]};
+ const input:import('../../product_projection/customer/irrigation_outcome_case_v1.js').FopReadSourcesV0={scope:s,case_record:{scope:s,ref,current:true,decision:'APPROVE'},link_candidates:[{scope:s,case_ref:ref,server_verified:true,source_authority_ref:'native-plan:plan-fact',approval_request_fact_id:'req',approval_decision_fact_id:'decision',operation_plan_fact_id:'plan-fact',operation_plan_id:'plan',task_fact_id:'task-fact'}],facts:[fact('req','approval_request_v1',{request_id:'r'}),fact('decision','approval_decision_v1',{request_id:'r',decision:'APPROVE'}),fact('plan-fact','operation_plan_v1',{operation_plan_id:'plan',approval_request_id:'r',approval_decision_fact_id:'decision',season_id:'season-a',program_id:'program-a',business_case_source:{case_ref:ref}}),fact('task-fact','ao_act_task_v0',{operation_plan_id:'plan',act_task_id:'task'})],observations:[],costs:[]};
  const eventFacts=[fact('outbox','ao_act_dispatch_outbox_v1',{act_task_id:'task',task_fact_id:'task-fact',command_id:'task',dispatch_fact_id:'intent'}),fact('intent','ao_act_task_dispatched_v1',{act_task_id:'task'}),fact('publish','ao_act_downlink_published_v1',{act_task_id:'task',outbox_fact_id:'outbox'}),fact('ack','ao_act_device_ack_received_v1',{act_task_id:'task'})];
- let reads=0,queueReads=0,mode:'good'|'wrong'|'drift'|'test'|'denied'='good';
+ let reads=0,queueReads=0,mode:'good'|'receipt'|'wrong'|'drift'|'test'|'denied'|'move-index'='good';
+ let planReads=0,programGrant=true;
+ const land=f.config.resolveLandGrant!;
+ f.config.resolveLandGrant=async x=>{
+  if(x.action!=='READ_FIELD_PROGRAM')return land(x);
+  if(!programGrant)return null;
+  const a=await land({...x,action:'READ_FIELD_GEOMETRY'});return a?{...a,action:'READ_FIELD_PROGRAM'}:null;
+ };
  const client={async query(sql:string,args?:unknown[]){
-  if(sql.includes('operation_plan_index_v1')){assert.deepEqual(args,Object.values(s));return {rows:[{operation_plan_id:'plan',status:'DISPATCHED',act_task_id:'task',source_fact_id:'plan-fact',receipt_fact_id:null}]};}
-  if(sql.includes('dispatch_queue_v1')){queueReads++;assert.deepEqual(args,['tenant-a','project-a','group-a','task']);return {rows:[{...s,queue_id:'queue',act_task_id:'task',command_id:'task',task_fact_id:'task-fact',outbox_fact_id:'outbox',publish_fact_id:'publish',ack_fact_id:'ack',receipt_fact_id:null,state:'ACKED',dispatch_started:true,lease_until_ts:Date.now()-1000}]};}
+  if(sql.includes('operation_plan_index_v1')){assert.deepEqual(args,Object.values(s));planReads++;return {rows:[{operation_plan_id:'plan',program_id:'program-a',season_id:'season-a',status:'DISPATCHED',act_task_id:'task',
+   source_fact_id:mode==='move-index'&&planReads%2===0?'unrelated-head':mode==='receipt'?'receipt':'transition-head',receipt_fact_id:mode==='receipt'?'receipt':null}]};}
+  if(sql.includes('dispatch_queue_v1')){queueReads++;assert.deepEqual(args,['tenant-a','project-a','group-a','task']);return {rows:[{...s,queue_id:'queue',act_task_id:'task',command_id:'task',task_fact_id:'task-fact',outbox_fact_id:'outbox',publish_fact_id:'publish',ack_fact_id:'ack',receipt_fact_id:mode==='receipt'?'receipt':null,state:'ACKED',dispatch_started:true,lease_until_ts:Date.now()-1000}]};}
   if(sql.includes('FROM public.facts')){assert.deepEqual(args?.slice(1),['tenant-a','project-a','group-a']);const x=eventFacts.find(v=>v.fact_id===args?.[0]);return {rows:x?[{fact_id:x.fact_id,record_json:{type:x.type,payload:x.payload}}]:[]};}
   if(sql.includes('crop_context_v1')||sql.includes('device_status_index_v1'))return {rows:[]};
   assert.match(sql,/^(BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY|SET LOCAL|COMMIT|ROLLBACK)/);return {rows:[]};
@@ -204,12 +212,18 @@ test('F13 existing recorded-context requires authorized exact case, preserves un
  const pool={...f.pool,connect:async()=>client} as unknown as Pool;
  const app=createManagerObserveReadOnlyAppV1(pool,{...f.config,recordedContext:{
   async resolveDisplay(a,kind){if(kind==='plans'&&mode==='denied')return null;return {scope:s,actor_id:a.actor_id,credential_ref:a.credential_ref,kind,approval_ref:'approval-a',valid_until:new Date(Date.now()+15000).toISOString()};},
-  async resolveExecutionCase(x){reads++;assert.equal(x.credential,'isolated-formal-manager-token');assert.equal(x.plan_ref,'plan');assert.equal(x.plan_fact_ref,'plan-fact');assert.equal(x.task_ref,'task');const v=structuredClone(input);if(mode==='wrong')v.scope.field_id='other';if(mode==='drift'&&reads%2===0)v.case_record.current=false;if(mode==='test')v.facts[2].payload.source='FOP_P16_BUSINESS_DECISION_TEST_ONLY';return v;}
+  async resolveExecutionCase(x){reads++;assert.equal(x.credential,'isolated-formal-manager-token');assert.equal(x.plan_ref,'plan');assert.equal(x.index_source_fact_ref,mode==='receipt'?'receipt':'transition-head');assert.equal(x.task_ref,'task');const v=structuredClone(input);if(mode==='receipt'){v.link_candidates[0].receipt_fact_id='receipt';v.facts.push(fact('receipt','ao_act_receipt_v0',{act_task_id:'task',source_lane:'FORMAL_OPERATION'}));}if(mode==='wrong')v.scope.field_id='other';if(mode==='drift'&&reads%2===0)v.case_record.current=false;if(mode==='test')v.facts[2].payload.source='FOP_P16_BUSINESS_DECISION_TEST_ONLY';return v;}
  }});
  const url=root+'/field-a/recorded-context',read=()=>app.inject({method:'GET',url,headers:bearer});
  try{
   assert.equal((await app.inject({method:'GET',url})).statusCode,401);assert.equal((await app.inject({method:'GET',url:root+'/other/recorded-context',headers:bearer})).statusCode,403);assert.equal(reads,0);
   let r=await read();assert.equal(r.statusCode,200,r.body);let v=r.json();assert.equal(v.execution_evidence,'RECORDED');const x=v.execution_details.records[0];assert.equal(x.execution_state,'UNKNOWN');assert.equal(x.ack_ref,'ack');assert.equal(x.publish_ref,'publish');assert.equal(x.receipt_ref,null);assert.equal(x.reconciliation_status,'NOT_ESTABLISHED');assert.equal(x.lease_expired,true);assert.equal(x.action_authority,false);assert.ok(!r.body.includes('isolated-formal-manager-token'));assert.equal(reads,2);
+  assert.deepEqual(x.program_binding,{program_id:'program-a',season_id:'season-a'});
+  assert.equal(x.plan_fact_ref,'plan-fact');assert.equal(x.index_source_fact_ref,'transition-head');
+  mode='receipt';r=await read();const arrived=r.json().execution_details.records[0];
+  assert.equal(arrived.plan_fact_ref,'plan-fact');assert.equal(arrived.index_source_fact_ref,'receipt');assert.equal(arrived.execution_state,'RECEIPT_RECORDED');
+  programGrant=false;r=await read();assert.equal(r.json().execution_details.records[0].program_binding,undefined);programGrant=true;
+  mode='move-index';planReads=0;r=await read();assert.equal(r.json().execution_evidence,'NOT_ESTABLISHED');
   for(const m of ['wrong','drift','test','denied'] as const){mode=m;reads=0;const q=queueReads;r=await read();v=r.json();assert.equal(v.execution_evidence,'NOT_ESTABLISHED',m+':'+r.body);assert.equal(v.execution_details,undefined);if(m!=='drift')assert.equal(queueReads,q);if(m==='denied')assert.equal(reads,0);}
  }finally{await app.close();}
 });
@@ -412,4 +426,43 @@ test('offline region routing uses the saved polygon, not configured test field o
  assert.equal(resolveFieldRegionHintV1(square(-30,10)),null);
  assert.equal(resolveFieldRegionHintV1(square(179.95,10)),null);
  assert.equal(resolveFieldRegionHintV1(null),null);
+});
+
+test('MET forecast-only weather is bound to saved geometry and source lease; never exposed as historical observation',async()=>{
+ const f=fixture();let calls=0,lease=true,version='10';
+ const shape={type:'Polygon',coordinates:[[[1,1],[2,1],[2,2],[1,2],[1,1]]]};
+ const c={async query(sql:string,args?:unknown[]){if(sql.startsWith('SELECT')){assert.deepEqual(args,['tenant-a','project-a','group-a','field-a']);return {rows:[{polygon_geojson_json:shape,updated_ts_ms:version}]};}return {rows:[]};},release(){}};
+ f.config.fieldContext={boundWeatherGrid:async b=>{
+  calls++;assert.equal(b.updated_ts_ms,version);const now=Date.now(),h=Math.floor(now/3600000)*3600000;
+  return {source:'MET_NORWAY_LOCATION_FORECAST_GRID',semantics:'MODEL_GRID_ESTIMATES_NOT_FIELD_OBSERVATIONS',location:{latitude:1.4,longitude:1.4},query_location:{latitude:1.4,longitude:1.4},
+   retrieved_at:new Date(now).toISOString(),provider_issue_time:null,provider_updated_at:new Date(h).toISOString(),display_expires_at:new Date(now+3600000).toISOString(),source_response_sha256:'b'.repeat(64),past:[],
+   future:Array.from({length:24},(_,i)=>({time_utc:new Date(h+(i+2)*3600000).toISOString(),temperature_c:10,precipitation_mm:0,et0_mm:null})),
+   ...(lease?{source_lease:{source_selection_sha256:'c'.repeat(64),valid_until:new Date(now+30000).toISOString()}}:{})};
+ }};
+ const app=createManagerObserveReadOnlyAppV1({...f.pool,connect:async()=>c} as unknown as Pool,f.config);
+ try{
+  const read=(field='field-a')=>app.inject({method:'GET',url:root+'/'+field+'/weather-context',headers:bearer});
+  assert.equal((await read('other')).statusCode,403);assert.equal(calls,0);
+  const result=await read();assert.equal(result.statusCode,200,result.body);const v=result.json();
+  assert.equal(v.weather.source,'MET_NORWAY_LOCATION_FORECAST_GRID');assert.deepEqual(v.weather.past,[]);assert.equal(v.weather.future[0].et0_mm,null);assert.equal(v.action_authority,false);assert.equal(v.saved_boundary.version,version);assert.equal(v.weather.source_lease,undefined);
+  lease=false;const rejected=await read();assert.equal(rejected.statusCode,503);assert.equal(rejected.json().weather,undefined);
+  f.revokeLand();assert.equal((await read()).statusCode,403);assert.equal(calls,2);
+ }finally{await app.close();}
+});
+
+test('MET cooldown distinguishes waiting from service failure, returns only exact retained timing, never stale weather values',async()=>{
+ const {MetForecastCooldownV1}=await import('../../services/met_weather_forecast_v1.js');
+ const f=fixture();let version='10',changeBoundary=false,calls=0;
+ const shape={type:'Polygon',coordinates:[[[1,1],[2,1],[2,2],[1,2],[1,1]]]};
+ const c={async query(sql:string,args?:unknown[]){if(sql.startsWith('SELECT')){assert.deepEqual(args,['tenant-a','project-a','group-a','field-a']);return {rows:[{polygon_geojson_json:shape,updated_ts_ms:version}]};}return {rows:[]};},release(){}};
+ const now=Date.now();const meta={source:'MET_NORWAY_LOCATION_FORECAST_GRID' as const,retrieved_at:new Date(now-7200000).toISOString(),provider_updated_at:new Date(now-10800000).toISOString(),display_expires_at:new Date(now-5400000).toISOString()};
+ f.config.fieldContext={boundWeatherGrid:async()=>{calls++;if(changeBoundary)version='11';throw new MetForecastCooldownV1({...meta,...({future:[{temperature_c:999}]} as object)});}};
+ const app=createManagerObserveReadOnlyAppV1({...f.pool,connect:async()=>c} as unknown as Pool,f.config);
+ try{
+  const read=(field='field-a')=>app.inject({method:'GET',url:root+'/'+field+'/weather-context',headers:bearer});
+  assert.equal((await read('other')).statusCode,403);assert.equal(calls,0);
+  const valid=(await read()).json();assert.equal(valid.status,'UNAVAILABLE');assert.equal(valid.reason_code,'WEATHER_REFRESH_WAIT');assert.equal(valid.action_authority,false);assert.deepEqual(valid.last_forecast,meta);assert.equal(valid.weather,undefined);assert.equal(valid.saved_boundary.version,'10');
+  changeBoundary=true;const changed=(await read()).json();assert.equal(changed.reason_code,'WEATHER_BOUNDARY_CHANGED');assert.equal(changed.last_forecast,undefined);
+  f.revokeLand();assert.equal((await read()).statusCode,403);assert.equal(calls,2);
+ }finally{await app.close();}
 });

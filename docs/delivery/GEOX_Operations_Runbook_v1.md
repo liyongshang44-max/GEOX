@@ -124,15 +124,17 @@ curl.exe -sS "http://127.0.0.1:3001/api/v1/openapi.json"
 当前推荐直接执行仓库内脚本：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\ops\backup_db.ps1
+powershell -ExecutionPolicy Bypass -File .\backup_db.ps1
 ```
 
 常用参数示例：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\ops\backup_db.ps1 -BackupRoot .\backups\ops
-powershell -ExecutionPolicy Bypass -File .\scripts\ops\backup_db.ps1 -DatabaseName landos -ContainerName geox-postgres
+powershell -ExecutionPolicy Bypass -File .\backup_db.ps1 -BackupRoot .\backups\ops
+powershell -ExecutionPolicy Bypass -File .\backup_db.ps1 -DatabaseName landos -ContainerName geox-postgres
 ```
+
+备份先生成并检查归档，再校验复制后的 SHA-256，最后发布到输出路径。指定的输出文件若已存在，必须另选文件名；失败不会覆盖旧备份。
 
 建议频率：
 
@@ -145,23 +147,31 @@ powershell -ExecutionPolicy Bypass -File .\scripts\ops\backup_db.ps1 -DatabaseNa
 
 - `apps/server/runtime/evidence_exports_v1`
 
-建议将该目录纳入备份清单。
+建议将该目录纳入备份清单。先暂停导出写入，备份脚本拒绝覆盖现有归档，并回显 SHA-256 供交付核对。
 
 当前推荐直接执行仓库内脚本：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\ops\backup_evidence.ps1
+powershell -ExecutionPolicy Bypass -File .\backup_evidence.ps1
 ```
 
 常用参数示例：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\ops\backup_evidence.ps1 -EvidenceRoot .\apps\server\runtime\evidence_exports_v1 -BackupRoot .\backups\ops
+powershell -ExecutionPolicy Bypass -File .\backup_evidence.ps1 -EvidenceRoot .\apps\server\runtime\evidence_exports_v1 -BackupRoot .\backups\ops
 ```
 
 ## 5. 恢复
 
 ### 5.1 PostgreSQL 恢复
+
+先对可信转储执行不连接数据库的预检（仍需指定正在运行的同版本数据库容器；只在容器临时目录校验，随后清理）：
+
+```powershell
+powershell -File .\restore_db.ps1 -DumpFile .\backups\ops\geox_db_landos_20260310_000000.dump -VerifyOnly
+```
+
+如果备份交付时已独立记录 SHA-256，另传 `-ExpectedSha256` 检查是否为指定原件。工具始终比较复制前后的文件摘要并解码完整归档。预检通过不证明目标数据库权限、应用读回或 MinIO 恢复。
 
 先停止服务，避免写入冲突：
 
@@ -178,14 +188,16 @@ docker compose up -d postgres
 恢复示例：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\ops\restore_db.ps1 -DumpFile .\backups\ops\geox_db_landos_20260310_000000.dump
+powershell -ExecutionPolicy Bypass -File .\restore_db.ps1 -DumpFile .\backups\ops\geox_db_landos_20260310_000000.dump
 ```
 
 如需恢复到指定数据库：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\ops\restore_db.ps1 -DumpFile .\backups\ops\geox_db_landos_20260310_000000.dump -DatabaseName dandos -ContainerName geox-postgres
+powershell -ExecutionPolicy Bypass -File .\restore_db.ps1 -DumpFile .\backups\ops\geox_db_landos_20260310_000000.dump -DatabaseName dandos -ContainerName geox-postgres
 ```
+
+只使用可信的自定义格式转储。先验证归档，再在单一事务内恢复，任一数据库操作失败会回滚。使用 `-CreateDb` 时必须选一个不存在的数据库名，脚本不会删除已有数据库；若新库已建但恢复失败，可能留下新建的空库，先检查再处理。切勿把成功回执当作应用联验。
 
 恢复完成后重新启动服务：
 
@@ -195,18 +207,25 @@ docker compose up -d --build server
 
 ### 5.2 Evidence Export 产物恢复
 
+先用 `-VerifyOnly` 核对可信归档，不创建或替换目标目录。有备份记录的 SHA-256 时同时传入 `-ExpectedSha256`；空备份标记不能覆盖现有导出。
+
+```powershell
+powershell -File .\restore_evidence.ps1 -ArchiveFile .\backups\ops\geox_evidence_exports_20260310_000000.zip -VerifyOnly
+```
+
 如果仅恢复历史导出包，直接执行仓库内脚本恢复到：
 
 - `apps/server/runtime/evidence_exports_v1`
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\ops\restore_evidence.ps1 -ArchiveFile .\backups\ops\geox_evidence_exports_20260310_000000.zip
+powershell -ExecutionPolicy Bypass -File .\restore_evidence.ps1 -ArchiveFile .\backups\ops\geox_evidence_exports_20260310_000000.zip
 ```
 
 注意：
 
 - 数据库中的 job 记录与本地导出文件应尽量保持同一时间点
-- 当前版本尚未对象存储化，因此文件丢失会直接影响历史下载
+- 先暂停对本地导出目录的写入；脚本校验并解包后才替换原目录，旧目录保留在同级的 `evidence_exports_v1.before-restore-*`，确认历史下载无误前不要删除。
+- 此脚本只恢复本地导出包，不恢复 MinIO 私有原件或数据库；本地文件丢失会直接影响对应历史下载。
 
 ## 6. 日志与排障
 

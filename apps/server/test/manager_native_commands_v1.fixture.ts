@@ -1024,6 +1024,22 @@ let regionalBoundarySnapshot:{geometry:any;updated_ts_ms:string}|null=null;
  assert.equal(hr.json().item.versions.length,2);assert.equal(hr.json().item.versions[0].record.harvested_mass,12);assert.equal(hr.json().item.versions[0].record.moisture_pct,null);
  assert.equal(hr.json().item.current.record.harvested_mass,11.5);assert.equal(hr.json().item.current.record.moisture_pct,15);assert.equal(hr.json().item.current.previous_fact_id,hf);
  assert.equal(hr.json().item.current.original_sha256,hr.json().item.versions[0].original_sha256);
+ const originalSummary=hr.json().item.versions[0].harvest_summary,correctedSummary=hr.json().item.current.harvest_summary;
+ assert.equal(originalSummary.yield_t_per_harvested_ha,12/1.8);assert.equal(originalSummary.moisture_pct,null);
+ assert.equal(correctedSummary.yield_t_per_harvested_ha,11.5/1.8);assert.equal(correctedSummary.moisture_pct,15);
+ for(const summary of [originalSummary,correctedSummary]){
+  assert.equal(summary.product_label,hRecord.product_label);assert.equal(summary.status,'CALCULATED_AS_RECORDED');
+  assert.equal(summary.semantics,'MANAGER_DECLARED_AS_RECORDED_NOT_MOISTURE_NORMALIZED');assert.equal(summary.target_comparability,'NOT_ESTABLISHED');
+ }
+ const {summarizeHistoricalHarvestV1}=await import('../src/domain/program/manager_historical_production_v1.js');
+ const summaryBase={product_label:'TEST_ONLY grain maize',moisture_pct:null,harvested_area_ha:2,harvested_mass:12000,mass_unit:'kg' as const};
+ assert.equal(summarizeHistoricalHarvestV1(summaryBase).yield_t_per_harvested_ha,6);
+ assert.equal(summarizeHistoricalHarvestV1({...summaryBase,harvested_mass:0}).yield_t_per_harvested_ha,0);
+ assert.equal(summarizeHistoricalHarvestV1({...summaryBase,harvested_area_ha:0}).reason,'HARVESTED_AREA_NOT_POSITIVE');
+ assert.equal(summarizeHistoricalHarvestV1({...summaryBase,harvested_area_ha:null}).yield_t_per_harvested_ha,null);
+ assert.equal(summarizeHistoricalHarvestV1({...summaryBase,harvested_mass:null,mass_unit:null}).reason,'HARVEST_MASS_UNKNOWN');
+ assert.equal(summarizeHistoricalHarvestV1({...summaryBase,harvested_area_ha:Number.MIN_VALUE}).reason,'YIELD_NOT_FINITE');
+ proof('FOP_NATIVE_PG_HISTORICAL_HARVEST_AS_RECORDED_YIELD_TEST_ONLY');
  assert.equal(hr.json().item.execution_authority,false);assert.equal(hr.json().action_authority,false);
  // Existing exact Program GET, opt-in O5 view; no writes or source rights promotion.
  const currentSingle=(await req('GET',singlePath)).json().item;
@@ -1489,9 +1505,12 @@ let regionalBoundarySnapshot:{geometry:any;updated_ts_ms:string}|null=null;
  const beforeSeed=seedReview(consumed.json().item.production_plan);
  const afterSeed=seedReview(changedPlan.json().item.production_plan);
  assert.equal(beforeSeed.program_fact_id,afterSeed.program_fact_id);
- assert.equal(beforeSeed.work.find((w:any)=>w.work_fact_id===sowingMeasure.fact_id).reason,'SEED_UNKNOWN');
+ const unknownSeed=beforeSeed.work.find((w:any)=>w.work_fact_id===sowingMeasure.fact_id);
+ assert.equal(unknownSeed.reason,'SEED_UNKNOWN');
+ assert.equal(unknownSeed.resource_advisory,'RESOURCE_WINDOW_REVIEW');
  const affected=afterSeed.work.find((w:any)=>w.work_fact_id===pinnedRead.fact_id);
  assert.equal(affected.reason,'SEED_SHORTFALL');assert.equal(affected.actual_gap_seeds,6900000);
+ assert.equal(affected.resource_advisory,'RESOURCE_WINDOW_REVIEW');
  assert.equal(affected.saved_resource,matched.json().item.fact_id);assert.equal(affected.current_resource,changedAsset.json().item.fact_id);
  console.log('FOP_RESOURCE_REVIEW_SAME_PLAN_PASS');
  const netComparison=pinnedRead.resource_comparison.seed_comparison;
@@ -1537,7 +1556,12 @@ let regionalBoundarySnapshot:{geometry:any;updated_ts_ms:string}|null=null;
  assert.deepEqual([fertilizerComparison.stock_comparison.declared_count_kg,fertilizerComparison.stock_comparison.actual_available_kg,
   fertilizerComparison.stock_comparison.actual_gap_kg],[2000,2000,3000]);
  assert.equal(fertilizerComparison.stock_comparison.inventory_evidence.version,'v1');
- assert.equal(fertilizerComparison.personnel_equipment_candidates.find((x:any)=>x.kind==='PERSONNEL').window_status,'DECLARED_COMMITMENT_OVERLAP');
+ const fertilizerPerson=fertilizerComparison.personnel_equipment_candidates.find((x:any)=>x.kind==='PERSONNEL');
+ // This person was declared for sowing only. A time conflict must remain
+ // observable, but it cannot make an inapplicable person fit fertilization.
+ assert.equal(fertilizerPerson.measure_fit,'DECLARED_MEASURE_MISMATCH');
+ assert.equal(fertilizerPerson.window_status,'DECLARED_MEASURE_MISMATCH');
+ assert.deepEqual(fertilizerPerson.declared_commitment_overlaps,[{start:'2028-04-01T08:00:00Z',end:'2028-04-01T12:00:00Z',kind:'WORK',source_ref:'TEST_ONLY work declaration'}]);
  assert.equal(fertilizerComparison.action_authority,false);
  const nextFertilizer=await req('POST',shared,{...matching,request_id:'fertilizer-confirmed-v2',expected_fact_id:fertRevision.json().item.fact_id,
   resources:fertilizerResources({...fertilizerBalance,version:'v2',quantity:5500})});assert.equal(nextFertilizer.statusCode,200,nextFertilizer.body);
@@ -1560,7 +1584,10 @@ let regionalBoundarySnapshot:{geometry:any;updated_ts_ms:string}|null=null;
  const recent=reopened.find((x:any)=>x.fact_id===adjustedWork.fact_id),old=reopened.find((x:any)=>x.fact_id===measure.fact_id);
  assert.equal(recent.program_fact_id,plan.fact_id);assert.deepEqual(recent.window,adjustedWindow);
  assert.equal(recent.resource_comparison.stock_comparison.actual_gap_kg,0);
- assert.equal(recent.resource_comparison.personnel_equipment_candidates.find((x:any)=>x.kind==='PERSONNEL').declared_commitment_overlaps.length,0);
+ const rescheduledPerson=recent.resource_comparison.personnel_equipment_candidates.find((x:any)=>x.kind==='PERSONNEL');
+ assert.equal(rescheduledPerson.declared_commitment_overlaps.length,0);
+ assert.equal(rescheduledPerson.measure_fit,'DECLARED_MEASURE_MISMATCH');
+ assert.equal(rescheduledPerson.window_status,'DECLARED_MEASURE_MISMATCH');
  assert.equal(old.feedback.successor_work_fact_id,adjustedWork.fact_id);
  assert.deepEqual(old.window,originalFertilizer.window);
  assert.equal((await admin.query('SELECT count(*)::int AS n FROM public.facts')).rows[0].n,beforeFertilizer+4);
@@ -1779,7 +1806,17 @@ let regionalBoundarySnapshot:{geometry:any;updated_ts_ms:string}|null=null;
  assert.ok(decisions.every((d:any)=>d.program_fact_id===plan.fact_id&&!d.action_authority));
  console.log('FOP_SCIENCE_REVIEW_SAME_PLAN_PASS');
  assert.equal(view.source_bound_measure_templates.length,3);
- assert.deepEqual(view.planning_only_drafts,[]);
+ // Qualified sowing and base-fertilization may not be downgraded to an
+ // unqualified planning draft; other phases still need a usable, undosed
+ // draft when their own scientific inputs are absent.
+ assert.deepEqual(view.planning_only_drafts.map((d:any)=>d.measure.kind).sort(),['IRRIGATION','TOP_DRESSING']);
+ for(const draft of view.planning_only_drafts){
+  assert.equal(draft.planning_only,true);assert.equal(draft.binding.program_fact_id,plan.fact_id);
+  assert.equal(draft.binding.basis_fact_id,b.fact_id);assert.equal(draft.binding.action_authority,false);
+  assert.equal(draft.binding.scientific_qualification,'NOT_ESTABLISHED');assert.ok(draft.binding.missing_scientific_inputs.length>0);
+  if(draft.measure.kind==='IRRIGATION')assert.equal(draft.measure.gross_depth_mm,null);
+  else{assert.equal(draft.measure.product_label,null);assert.equal(draft.measure.product_rate_kg_per_ha,null);}
+ }
  assert.equal((await req('POST',mp,{request_id:'science-reject-planning-bypass',expected_program_fact_id:plan.fact_id,basis_fact_id:view.sources.production_basis.basis_fact_id,reason:'TEST_ONLY forbid downgrade',responsible_party:null,production_measure_template:'SOWING',planning_only:true})).statusCode,409);
  assert.ok(view.source_bound_measure_templates.some((x:any)=>x.binding.science_candidate_id==='SOWING_REFERENCE'&&x.measure.seed_rate_seeds_per_ha===82500));
  assert.ok(view.source_bound_measure_templates.some((x:any)=>x.binding.science_candidate_id==='N_BASE_REFERENCE'&&x.measure.product_rate_kg_per_ha===333.333333));

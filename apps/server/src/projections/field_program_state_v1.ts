@@ -1,6 +1,6 @@
 import type { Pool } from "pg";
 import GeoxContracts from "@geox/contracts";
-import type { AcceptanceResultV1Payload } from "@geox/contracts";
+import type { AcceptanceResultV1Payload, FieldProgramGoalProfileV1 as GoalProfileContract } from "@geox/contracts";
 import { resolveCropStage } from "../domain/agronomy/stage_resolver.js";
 
 type TenantTriple = { tenant_id: string; project_id: string; group_id: string };
@@ -13,6 +13,7 @@ export type FieldProgramGoalProfileV1 = {
   residue_priority: string;
   water_saving_priority: string;
   cost_priority: string;
+  manager_intent?: GoalProfileContract["manager_intent"];
 };
 
 export type FieldProgramConstraintsV1 = {
@@ -277,7 +278,8 @@ export function projectFieldProgramStateFromFacts(rows: FieldProgramProjectionFa
         quality_priority: str(p?.goal_profile?.quality_priority),
         residue_priority: str(p?.goal_profile?.residue_priority),
         water_saving_priority: str(p?.goal_profile?.water_saving_priority),
-        cost_priority: str(p?.goal_profile?.cost_priority)
+        cost_priority: str(p?.goal_profile?.cost_priority),
+        ...(p?.goal_profile?.manager_intent?{manager_intent:p.goal_profile.manager_intent}:{})
       },
       constraints: {
         forbid_pesticide_classes: Array.isArray(p?.constraints?.forbid_pesticide_classes) ? p.constraints.forbid_pesticide_classes.map((x: any) => str(x)).filter(Boolean) : [],

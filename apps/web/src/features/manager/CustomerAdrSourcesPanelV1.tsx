@@ -7,32 +7,69 @@ const maxBytes=128*1024;
 
 export default function CustomerAdrSourcesPanelV1({transport}:{transport:Transport}){
  const [enabled,setEnabled]=React.useState(false),[slot,setSlot]=React.useState(''),[file,setFile]=React.useState<File|null>(null),[receipt,setReceipt]=React.useState<Receipt|null>(null),[busy,setBusy]=React.useState(false),[notice,setNotice]=React.useState('');
+ const generation=React.useRef(0);
+ const clearAdmission=React.useCallback(()=>{
+  generation.current++;setEnabled(false);setSlot('');setFile(null);setReceipt(null);setNotice('');setBusy(false);
+ },[]);
  React.useEffect(()=>{
-  const controller=new AbortController();
-  void transport(base+'/admission',{method:'GET',cache:'no-store',signal:controller.signal}).then(async r=>{
-   if(!r.ok)return;
-   const edge=await r.json();
-   if(!controller.signal.aborted&&edge.evidence_class==='TEST_ONLY'&&edge.scientificUse==='NOT_GRANTED_BY_INTAKE')setEnabled(true);
-  }).catch(()=>{});
-  return ()=>controller.abort();
- },[transport]);
+  const controller=new AbortController();let pending=false;
+  const verify=async()=>{
+   if(pending||controller.signal.aborted)return;pending=true;
+   try{
+    const r=await transport(base+'/admission',{method:'GET',cache:'no-store',signal:controller.signal});
+    const edge=r.ok?await r.json():null;
+    if(controller.signal.aborted)return;
+    if(edge?.evidence_class==='TEST_ONLY'&&edge.scientificUse==='NOT_GRANTED_BY_INTAKE')setEnabled(true);
+    else clearAdmission();
+   }catch{if(!controller.signal.aborted)clearAdmission();}
+   finally{pending=false;}
+  };
+  void verify();
+  // Recheck only an admitted panel. A denied ordinary manager does not
+  // continuously probe the administrator endpoint.
+  const interval=enabled?window.setInterval(()=>void verify(),10000):null;
+  const onFocus=()=>void verify();
+  window.addEventListener('focus',onFocus);
+  return ()=>{controller.abort();if(interval!==null)window.clearInterval(interval);window.removeEventListener('focus',onFocus);};
+ },[transport,enabled,clearAdmission]);
+ React.useEffect(()=>{
+  if(!receipt||!enabled)return;
+  const controller=new AbortController();let pending=false;
+  const check=async()=>{
+   if(pending||controller.signal.aborted)return;pending=true;
+   try{
+    const r=await transport(base+'/originals/'+encodeURIComponent(receipt.slotId),{method:'GET',cache:'no-store',signal:controller.signal});
+    const v=r.ok?await r.json() as Receipt:null;
+    if(!controller.signal.aborted&&(!v||v.slotId!==receipt.slotId||v.originalHash!==receipt.originalHash||v.byteLength!==receipt.byteLength||v.evidence_class!=='TEST_ONLY'||v.scientificUse!=='NOT_GRANTED_BY_INTAKE')){
+     setReceipt(null);setNotice('原件读取授权或版本已变化，请重新核对。');
+    }
+   }catch{if(!controller.signal.aborted){setReceipt(null);setNotice('无法确认原件当前状态，请重新核对。');}}
+   finally{pending=false;}
+  };
+  const interval=window.setInterval(()=>void check(),10000);
+  return ()=>{controller.abort();window.clearInterval(interval);};
+ },[transport,enabled,receipt]);
  if(!enabled)return null;
  const validSlot=/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(slot);
  async function submit(method:'GET'|'POST'){
   if(!validSlot||method==='POST'&&(!file||file.size<1||file.size>maxBytes))return;
+  const current=generation.current;
   setBusy(true);setReceipt(null);setNotice('');
   try{
    // Keep exact UTF-8 bytes. The library admission checks content digest and
    // accepts only the supported structured original, never browser claims.
    const raw=method==='POST'&&file?new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(await file.arrayBuffer()):null;
    const init:RequestInit={method,cache:'no-store',...(raw===null?{}:{headers:{'content-type':'application/json'},body:JSON.stringify({original_utf8:raw})})};
+   if(current!==generation.current)return;
    const r=await transport(base+'/originals/'+encodeURIComponent(slot),init);
+   if(current!==generation.current)return;
    if(!r.ok){setNotice(r.status===403?'该资料当前没有所需授权。':r.status===404?'尚未找到已保留的原件。':r.status===409?'所选原件与准入版本不符。':r.status===413||r.status===415?'只接受 128 KiB 内的受支持 UTF-8 结构化原件。':'无法确认资料状态，请勿自动重复提交。');return;}
    const v=await r.json() as Receipt;
+   if(current!==generation.current)return;
    if(v.slotId!==slot||v.evidence_class!=='TEST_ONLY'||v.scientificUse!=='NOT_GRANTED_BY_INTAKE'||typeof v.originalHash!=='string'||!Number.isSafeInteger(v.byteLength))throw Error();
    setReceipt(v);setNotice(method==='POST'?'已保存原件，未取得科学使用资格。':'已读回原件元数据。');
-  }catch{setNotice('无法确认资料状态，请用「读回元数据」核对，不自动重复提交。');}
-  finally{setBusy(false);}
+  }catch{if(current===generation.current)setNotice('无法确认资料状态，请用「读回元数据」核对，不自动重复提交。');}
+  finally{if(current===generation.current)setBusy(false);}
  }
  return <section aria-label="客户农艺资料" style={{margin:16,padding:16}}>
   <details><summary>客户管理员 · 农艺资料（仅测试）</summary>

@@ -46,7 +46,9 @@ export function prepareSourceBoundMeasureV1(p:Program,b:Basis,kind:TemplateKind,
  if(science&&(science.result?.production_evidence_sha256!==r.input_sha256||science.result?.program_fact_id!==p.fact_id||science.result?.action_authority!==false))throw Error("WORK_SCIENCE_BASIS_INVALID");
  const selected=scienceCandidateId?candidates.find((x:any)=>x.candidate_id===scienceCandidateId):candidates.length===1?candidates[0]:undefined;
  if(scienceCandidateId&&!selected)throw Error("WORK_SCIENCE_CANDIDATE_MISMATCH");
- if(planningOnly&&(!science?.selection?.length||scienceCandidateId||science.result?.candidates?.length!==0))throw Error("WORK_PLANNING_ONLY_INVALID");
+ // Evaluate absence by measure, not by the entire season bundle. A sowing
+ // candidate is not evidence of irrigation readiness or a reason to hide planning.
+ if(planningOnly&&(!science?.selection?.length||scienceCandidateId||!Array.isArray(science.result?.candidates)||candidates.length!==0))throw Error("WORK_PLANNING_ONLY_INVALID");
  if(!planningOnly&&science?.selection&&!selected)throw Error(candidates.length>1?"WORK_SCIENCE_CANDIDATE_SELECTION_REQUIRED":"WORK_NO_APPLICABLE_SCIENCE_CANDIDATE");
  const m=selected?productionMeasureIntentV1.parse(selected.measure):defaultMeasure;
  const seed=r.seed?{crop_code:r.seed.crop_code,variety_name:r.seed.variety_name,lot_code:r.seed.lot_code,maturity_system:r.seed.maturity_system,maturity_value:r.seed.maturity_value,original_sha256:r.seed.original_sha256}:null;

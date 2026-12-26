@@ -125,6 +125,14 @@ function toPriorityLabel(value: unknown, fallback = "中"): string {
   return fallback;
 }
 
+function declaredPriority(detail:any,key:string,legacy:string):string {
+ const status=detail?.goal_profile?.manager_intent?.[key];
+ if(status==="UNSET")return "未选择";
+ if(status==="DECLARED")return toPriorityLabel(detail.goal_profile[key],"未选择");
+ if(status==="LEGACY_UNKNOWN")return "历史值："+toPriorityLabel(detail.goal_profile[key],"未知")+"（来源不明）";
+ return legacy;
+}
+
 function toRulePerformanceLabel(value: unknown): string {
   const key = String(value ?? "").trim().toLowerCase();
   if (key === "high") return "高";
@@ -527,11 +535,11 @@ export function buildProgramDetailViewModel(args: {
     goalSummary: [
       { label: "作物", value: cropName },
       { label: "作物编码", value: cropCode },
-      { label: "目标品质", value: toPriorityLabel(detail?.goal_profile?.quality_priority || detail?.quality_priority, "高") },
-      { label: "目标产量", value: toPriorityLabel(detail?.goal_profile?.yield_priority || detail?.yield_priority, "中") },
-      { label: "农残限制", value: toPriorityLabel(detail?.goal_profile?.residue_priority || detail?.residue_priority, "严格") === "高" ? "严格" : "标准" },
-      { label: "节水优先", value: toPriorityLabel(detail?.goal_profile?.water_saving_priority || detail?.water_saving_priority, "高") === "高" ? "是" : "否" },
-      { label: "成本优先", value: toPriorityLabel(detail?.goal_profile?.cost_priority || detail?.cost_priority, "中") },
+      { label: "目标品质", value: declaredPriority(detail,"quality_priority",toPriorityLabel(detail?.goal_profile?.quality_priority || detail?.quality_priority, "高")) },
+      { label: "目标产量", value: declaredPriority(detail,"yield_priority",toPriorityLabel(detail?.goal_profile?.yield_priority || detail?.yield_priority, "中")) },
+      { label: "农残限制", value: declaredPriority(detail,"residue_priority",toPriorityLabel(detail?.goal_profile?.residue_priority || detail?.residue_priority, "严格") === "高" ? "严格" : "标准") },
+      { label: "节水优先", value: declaredPriority(detail,"water_saving_priority",toPriorityLabel(detail?.goal_profile?.water_saving_priority || detail?.water_saving_priority, "高") === "高" ? "是" : "否") },
+      { label: "成本优先", value: declaredPriority(detail,"cost_priority",toPriorityLabel(detail?.goal_profile?.cost_priority || detail?.cost_priority, "中")) },
     ],
 
     currentExecution: {

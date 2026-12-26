@@ -112,8 +112,8 @@
 .gxStats svg{background:#e5f4eb;color:#18764f;width:42px;height:42px;padding:10px;border-radius:12px}
 .gxStats>div:nth-child(2) svg{background:#e8f0fa;color:#376ba5}.gxStats>div:nth-child(3) svg{background:#efebfb;color:#735aa2}.gxStats>div:last-child svg{background:#fef1d8;color:#a76a09}
 .r2FarmShell .gxCard h2{margin:0 0 14px;font-size:18px}
-.gxMap svg{width:100%;display:block;min-height:220px;max-height:360px;background:#e4f0e5;border-radius:10px}
-.gxMap g{cursor:pointer}.gxMap g:hover polygon,.gxMap g:focus polygon{stroke:#103c33;stroke-width:4}
+.gxMap .gxOutlineSvg{width:100%;display:block;min-height:220px;max-height:360px;background:#e4f0e5;border-radius:10px}
+.gxMap .gxOutlineSvg g{cursor:pointer}.gxMap .gxOutlineSvg g:hover polygon,.gxMap .gxOutlineSvg g:focus polygon{stroke:#103c33;stroke-width:4}
 .gxMap p,.gxQueue p{font-size:14px;margin:8px 0 0}
 .gxQueue{max-height:370px;overflow:auto}.gxQueue article{padding:16px 0;border-top:1px solid #e1ebe5}
 .gxQueue button,.gxName{background:none;border:0;text-align:left;color:#11694f;font:inherit;font-weight:600;cursor:pointer;padding:8px 0;overflow-wrap:anywhere}
@@ -168,3 +168,101 @@
 .gxManagerStart .gxHelp{font-size:14px;color:#52645f}.gxManagerStart .gxActionRow{align-items:center}.gxManagerStart .gxActionRow>button{white-space:normal}.gxManagerStart h3{margin:0 0 4px}.gxManagerStart+.r2Stage{margin-top:16px}
 
 .gxFirstFieldForm{display:grid;gap:12px}.r2FarmShell .gxFirstFieldForm h2,.gxFirstFieldForm p{margin:0}.gxFirstFieldInputs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;max-width:760px}.gxFirstFieldInputs label{display:grid;gap:6px;color:#38594d;font-weight:600;min-width:0}.gxFirstFieldInputs input{width:100%;min-width:0;padding:10px 12px;border:1px solid #cbd9d4;border-radius:8px;background:white;font:inherit;color:#17372e}.gxFirstFieldInputs input:focus-visible{outline:2px solid #11694f;outline-offset:2px}.gxFirstFieldForm details{margin:0;font-size:14px}@media(max-width:650px){.gxFirstFieldInputs{grid-template-columns:minmax(0,1fr)}}
+
+.r2ArrangementCard:focus { outline: 2px solid currentColor; outline-offset: 3px; }
+
+/* Existing-plan continuation is deliberately above the long evidence forms. */
+.r2CustomerApp .gxPlanActionHub{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;border-color:#cce4d5;background:#f7fcf8}
+.r2CustomerApp .gxPlanActionHub h2{margin:0 0 4px;color:#103c33;font-size:1.1rem}
+.r2CustomerApp .gxPlanActionHub p{margin:0;line-height:1.5;color:#435e53}
+.r2CustomerApp #current-plan-saved-measures:focus,.r2CustomerApp #current-plan-stage-start:focus{outline:2px solid #17694f;outline-offset:4px;border-radius:6px}
+.r2CustomerApp #current-plan-saved-measures,.r2CustomerApp #current-plan-stage-start{scroll-margin-top:16px}
+@media(max-width:650px){.r2CustomerApp .gxPlanActionHub .gxActionRow{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}.r2CustomerApp .gxPlanActionHub .customerButton{width:100%;min-width:0;white-space:normal;line-height:1.35}.r2CustomerApp .gxPlanActionHub .gxPrimaryAction{grid-column:1/-1}}
+
+/* The work queue leads both visual and keyboard order; map remains adjacent
+   and stays on the existing, independently authorized default basemap. */
+.r2CustomerApp .gxHomeWorkFirst{grid-template-columns:minmax(0,1fr) minmax(0,1.35fr);align-items:start}
+.r2CustomerApp .gxHomeWork>p{margin:0 0 10px;font-size:14px}
+@media(max-width:740px){.r2CustomerApp .gxHomeWorkFirst{grid-template-columns:minmax(0,1fr)}.r2CustomerApp .gxHomeWork .gxQueue{max-height:300px;overflow:auto;overscroll-behavior:contain}}
+/* A saved plan is one workspace, not a half-width isolated summary card. */
+@media(min-width:900px){
+ .r2CustomerApp .r2DecisionFlow[data-view=plan]>.gxContents>*{grid-column:1/-1;min-width:0}
+}
+
+/* The five products share the current authorized Workbench. No extra sessions or data stores. */
+.gxProductNavigation{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;margin:0}
+.gxProductNavigation .customerButton{display:flex;flex-direction:column;align-items:flex-start;justify-content:center;gap:6px;min-width:0;min-height:76px;text-align:left;margin:0;padding:14px;border:1px solid #d6e4de;border-radius:12px;background:#f6faf7;color:#183e30;white-space:normal}
+.gxProductNavigation .customerButton strong{font-size:1.05rem;letter-spacing:.015em}
+.gxProductNavigation .customerButton span{font-size:.8rem;color:inherit;font-weight:400}
+.gxProductNavigation .customerButton[aria-pressed=true]{background:#17694f;color:white;border-color:#17694f;box-shadow:0 2px 6px #163c2e22}
+.gxProductNavigation .customerButton:disabled{opacity:.55}
+.gxProductStart{margin:16px 0}
+.gxProductStart label{display:grid;gap:6px;max-width:420px;margin:0 0 12px}
+.gxStageChoices .customerButton[aria-pressed=true]{background:#17694f;color:white;border-color:#17694f}
+@media(max-width:800px){.gxProductNavigation{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:480px){.gxProductNavigation{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.gxProductNavigation .customerButton{padding:9px;min-height:68px}}
+
+/* One product tree, shared current field and season, one business canvas. */
+.r2CustomerApp .gxFieldWorkspace {display:grid;grid-template-columns:212px minmax(0,1fr);gap:20px;align-items:start}
+.r2CustomerApp .gxFieldWorkspace>.r2DecisionFlow {min-width:0;grid-template-columns:minmax(0,1fr);gap:14px}
+.r2CustomerApp .gxFieldWorkspace .r2DecisionFlow>.gxLeftStack {display:contents;grid-column:auto;grid-row:auto}
+.r2CustomerApp .gxFieldWorkspace .r2DecisionFlow[data-view=overview]>:has(.r2Stage),.r2CustomerApp .gxFieldWorkspace .r2DecisionFlow[data-view=overview]>.gxContents>:has(#field-monitor){grid-column:auto;grid-row:auto}
+.gxFieldRail{position:sticky;top:12px;min-width:0;background:#fff;border:1px solid #dae6e0;border-radius:12px;padding:10px;box-shadow:0 2px 12px #213a2e09}
+.gxFieldNavigation{display:grid;gap:6px}
+.gxFieldNavigation .customerButton{display:block;width:100%;text-align:left;white-space:normal;margin:0;border:0;box-shadow:none;background:transparent;color:#213d35;border-radius:7px;padding:9px 10px;min-height:36px;line-height:1.35}
+.gxFieldNavigation .gxFieldProduct{display:flex;flex-direction:column;gap:2px;background:#f0f5f2;padding:9px 10px}
+.gxFieldProduct strong{font-size:15px;letter-spacing:.01em}
+.gxFieldProduct span{font-size:11px;color:#577266;font-weight:400}
+.gxFieldNavigation .gxFieldProduct[aria-pressed=true]{background:#125e49;color:white}
+.gxFieldProduct[aria-pressed=true] span{color:#dfefe7}
+.gxFieldSubpages{display:grid;gap:2px;margin:3px 0 0 8px;padding-left:6px;border-left:2px solid #e5eee8}
+.gxFieldNavGroup[data-active=true] .gxFieldSubpages{border-left-color:#268368}
+.gxFieldSubpages .customerButton{font-weight:500;font-size:13px;padding:6px 8px;min-height:32px}
+.gxFieldSubpages .customerButton[aria-pressed=true],.gxFieldNavigation .gxFieldHome[aria-pressed=true]{background:#e4f3e9;color:#11583e;font-weight:700}
+.gxFieldNavigation .customerButton:hover:not(:disabled){background:#e5eee8;color:#143f30}
+.gxFieldNavigation .customerButton:focus-visible,.gxFieldMenuToggle:focus-visible{outline:2px solid #268368;outline-offset:2px}
+.gxFieldMenuToggle{display:none}
+.r2CustomerApp .gxFieldWorkspace .gxPlanContext{padding:10px 14px;gap:8px;font-size:13px;background:#edf4ef}
+.r2CustomerApp .gxFieldWorkspace .gxPlanContext .customerButton{padding:5px 9px;min-height:28px;font-size:12px;background:transparent;border:0;box-shadow:none}
+@media(max-width:900px){
+ .r2CustomerApp .gxFieldWorkspace{grid-template-columns:minmax(0,1fr);gap:10px}
+ .gxFieldRail{position:static;padding:6px}
+ .gxFieldMenuToggle{display:flex!important;width:100%;justify-content:space-between;align-items:center;min-height:42px;padding:8px 12px;border:0!important;background:#edf5ef!important;color:#164d3a!important}
+ .gxFieldNavigation{display:none}
+ .gxFieldNavigation.gxFieldNavOpen{display:grid;margin-top:6px}
+ .gxFieldNavigation .gxFieldProduct{min-height:42px}
+ .gxFieldSubpages{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+.gxSharedPlanContext .gxPlanContextIdentity{display:flex;align-items:center;gap:8px 14px;flex-wrap:wrap}
+.gxSharedPlanContext .gxPlanContextIdentity>span{color:#526b5d;font-size:12px}
+.r2CustomerApp .gxSharedPlanContext .gxPlanContextIdentity label{margin:0 0 0 auto;display:flex;flex-direction:row;align-items:center;flex-wrap:wrap;font-size:12px}
+.r2CustomerApp .gxSharedPlanContext .gxPlanContextIdentity select{font-size:13px;max-width:300px;padding:6px 8px;width:auto}
+@media(max-width:650px){.r2CustomerApp .gxSharedPlanContext .gxPlanContextIdentity label{margin:0;width:100%;display:grid;grid-template-columns:minmax(0,1fr)}.r2CustomerApp .gxSharedPlanContext .gxPlanContextIdentity select{width:100%;max-width:none}}
+@media(min-width:901px){.gxFieldRail{max-height:calc(100vh - 28px);overflow:auto;overscroll-behavior:contain;scrollbar-width:thin}}
+.gxResourceDecisionSummary{border-top:1px solid #dce6e1;padding-top:12px}
+/* Verified on the real isolated Chromium entry: keep the menu toggle mobile-only,
+   strengthen the primary/selected hierarchy, and show both decision layers soon. */
+.r2CustomerApp .gxFieldRail>.gxFieldMenuToggle{display:none!important}
+.r2CustomerApp .gxFieldNavigation .gxFieldProduct{align-items:flex-start;text-align:left;padding:9px 10px}
+.r2CustomerApp .gxFieldNavigation .gxFieldProduct[aria-pressed=true]{background:#17694f!important;color:#fff!important}
+.r2CustomerApp .gxFieldNavigation .gxFieldProduct[aria-pressed=true] span{color:#e5f4eb}
+.r2CustomerApp .gxFieldNavigation .gxFieldProduct:not([aria-pressed=true]):hover{background:#e5eee8}
+.r2CustomerApp .gxFieldPageHeader{padding-block:8px 12px}
+.r2CustomerApp .gxFieldPageHeader .productPageHeader__eyebrow{margin:0 0 2px}
+.r2CustomerApp .gxFieldPageHeader .productPageHeader__title{margin:0;font-size:clamp(20px,2.3vw,30px)}
+.r2CustomerApp .gxFieldWorkspace[data-view=planHome] .gxBaselineDetails{margin:8px 0}
+.gxBaselinePhases{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:8px 0}
+.gxBaselinePhases>article{border:1px solid #dce6e1;border-radius:8px;padding:10px;min-width:0}
+.gxBaselinePhases h4,.gxBaselinePhases p{margin:4px 0}
+@media(max-width:900px){.r2CustomerApp .gxFieldRail>.gxFieldMenuToggle{display:flex!important}}
+@media(max-width:600px){.gxBaselinePhases{grid-template-columns:minmax(0,1fr)}}
+@media(min-width:1050px){
+ .r2CustomerApp .gxTwoLayerSummary{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(0,1fr);gap:10px 18px;align-items:start}
+ .r2CustomerApp .gxTwoLayerSummary>*{grid-column:1/-1}
+ .r2CustomerApp .gxTwoLayerSummary>[aria-label="第一层：整季科学基准方案"]{grid-column:1;min-width:0}
+ .r2CustomerApp .gxTwoLayerSummary>.gxResourceDecisionSummary{grid-column:2;border:1px solid #dce6e1;border-radius:12px;padding:14px;min-width:0;align-self:stretch}
+ .r2CustomerApp .r2Breadcrumb{max-width:1720px;width:calc(100% - 48px)}
+}
+@media(max-width:900px){.r2CustomerApp .gxFieldRail>.gxFieldMenuToggle{justify-content:space-between!important;text-align:left;gap:12px}}
+
+.gxPlanSeasonChoice{margin-top:8px;padding:10px 12px;background:#fff9e9;border:1px solid #e8d9ac;border-radius:10px;color:#58471f;font-size:13px}.gxPlanSeasonChoice p{margin:0 0 6px}.gxPlanSeasonChoice article{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:5px}.gxPlanSeasonChoice article button{font-size:12px}

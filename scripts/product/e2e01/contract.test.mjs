@@ -73,6 +73,7 @@ test('gateway derivation preserves literal replacement bytes and imports actual 
  "const fdwService='http://127.0.0.1:14174';",
  "const url=new URL(req.url,gatewayBase),path=url.pathname,method=req.method;",
  "location:'/auth/complete'",
+ "if(!p||p.expires<Date.now()||!same(url.searchParams.get('state'),p.state)||!url.searchParams.get('code'))return abort(res,'OIDC_CALLBACK_STATE_INVALID');",
  "!safeForward(path,method)",
  "['POST','PATCH'].includes(method)",
  "['POST','PATCH'].includes(method)",
@@ -89,6 +90,44 @@ test('gateway derivation preserves literal replacement bytes and imports actual 
  const r2Map=deriveGateway(source,{},'file:///contract.mjs',true);
  assert(r2Map.includes("img-src 'self' data: https://tile.openstreetmap.org https://service.pdok.nl https://tiles.maps.eox.at https://imagery.nationalmap.gov; connect-src 'self' https://service.pdok.nl https://api.pdok.nl https://photon.komoot.io;"));
  assert(!r2Map.includes("img-src *"));assert(!r2Map.includes("connect-src *"));
+ const primary='field_customer_'+'a'.repeat(32), secondary='field_customer_'+'b'.repeat(32);
+ const oldCustomer=deriveGateway(source,{},'file:///contract.mjs',true,false,primary);
+ assert(oldCustomer.includes(`customerWorkspaceRoute(method,req.url,"${primary}")`));
+ assert(oldCustomer.includes("if(!p||p.expires<Date.now()||!same(url.searchParams.get('state'),p.state)||!url.searchParams.get('code'))"));
+ assert(oldCustomer.includes("res.writeHead(403,{'content-type':'text/html; charset=utf-8',...noCache"));
+ assert(oldCustomer.includes('/auth/login'));
+ assert(oldCustomer.includes("return abort(res,'OIDC_CALLBACK_STATE_INVALID');"));
+ assert(!r2Map.includes('登录会话已失效'));
+ assert.throws(()=>deriveGateway(source.replace("return abort(res,'OIDC_CALLBACK_STATE_INVALID');",""),{},'file:///contract.mjs',true,false,primary),/GATEWAY_SOURCE_ANCHOR_MISMATCH/);
+ const two=deriveGateway(source,{},'file:///contract.mjs',true,false,primary,secondary);
+ assert(two.includes('import {customerWorkspaceStructuralRoute,field} from "file:///contract.mjs";'));
+ assert(two.includes(`customerWorkspaceStructuralRoute(method,req.url,"${primary}","${secondary}")`));
+ const third='field_customer_'+'c'.repeat(32);
+ const three=deriveGateway(source,{},'file:///contract.mjs',true,false,primary,secondary,true,null,[third]);
+ assert(three.includes(`customerWorkspaceStructuralRoute(method,req.url,"${primary}","${secondary}",true,["${third}"])`));
+ const threeDraft=deriveGateway(source,{},'file:///contract.mjs',true,false,primary,secondary,true,null,[third],[third]);
+ assert(threeDraft.includes(`customerWorkspaceStructuralRoute(method,req.url,"${primary}","${secondary}",true,["${third}"],["${third}"])`));
+ assert.throws(()=>deriveGateway(source,{},'file:///contract.mjs',true,false,primary,secondary,true,null,[third],[secondary]),/ADDITIONAL_GATEWAY_WRITE_SCOPE_INVALID/);
+ const threeWork=deriveGateway(source,{},'file:///contract.mjs',true,false,primary,secondary,true,null,[third],[],[],[third]);
+ assert(threeWork.includes('customerWorkspaceStructuralRoute(method,req.url,'+JSON.stringify(primary)+','+JSON.stringify(secondary)+',true,'+JSON.stringify([third])+',[],[],'+JSON.stringify([third])+')'));
+ assert.throws(()=>deriveGateway(source,{},'file:///contract.mjs',true,false,primary,secondary,true,null,[third],[],[],[secondary]),/ADDITIONAL_GATEWAY_WORK_SCOPE_INVALID/);
+ const threeOperating=deriveGateway(source,{},'file:///contract.mjs',true,false,primary,secondary,true,null,[third],[third],[],[third],[third]);
+ assert(threeOperating.includes('customerWorkspaceStructuralRoute(method,req.url,'+JSON.stringify(primary)+','+JSON.stringify(secondary)+',true,'+JSON.stringify([third])+','+JSON.stringify([third])+',[],'+JSON.stringify([third])+','+JSON.stringify([third])+')'));
+ assert.throws(()=>deriveGateway(source,{},'file:///contract.mjs',true,false,primary,secondary,true,null,[third],[],[],[],[third]),/ADDITIONAL_GATEWAY_OPERATING_SCOPE_INVALID/);
+ const threeScience=deriveGateway(source,{},'file:///contract.mjs',true,false,primary,secondary,true,null,[third],[],[],[],[],[third]);
+ assert(threeScience.includes('customerWorkspaceStructuralRoute(method,req.url,'+JSON.stringify(primary)+','+JSON.stringify(secondary)+',true,'+JSON.stringify([third])+',[],[],[],[],'+JSON.stringify([third])+')'));
+ assert.throws(()=>deriveGateway(source,{},'file:///contract.mjs',true,false,primary,secondary,true,null,[third],[],[],[],[],[secondary]),/ADDITIONAL_GATEWAY_SCIENCE_SCOPE_INVALID/);
+ const threeResource=deriveGateway(source,{},'file:///contract.mjs',true,false,primary,secondary,true,null,[third],[],[],[],[],[],[third]);
+ assert(threeResource.includes('customerWorkspaceStructuralRoute(method,req.url,'+JSON.stringify(primary)+','+JSON.stringify(secondary)+',true,'+JSON.stringify([third])+',[],[],[],[],[],'+JSON.stringify([third])+')'));
+ assert.throws(()=>deriveGateway(source,{},'file:///contract.mjs',true,false,primary,secondary,true,null,[third],[],[],[],[],[],[secondary]),/ADDITIONAL_GATEWAY_RESOURCE_SCOPE_INVALID/);
+ const threeMeasure=deriveGateway(source,{},'file:///contract.mjs',true,false,primary,secondary,true,null,[third],[third],[],[],[],[third],[],[third]);
+ assert(threeMeasure.includes('customerWorkspaceStructuralRoute(method,req.url,'+JSON.stringify(primary)+','+JSON.stringify(secondary)+',true,'+JSON.stringify([third])+','+JSON.stringify([third])+',[],[],[],'+JSON.stringify([third])+',[],'+JSON.stringify([third])+')'));
+ assert.throws(()=>deriveGateway(source,{},'file:///contract.mjs',true,false,primary,secondary,true,null,[third],[],[],[],[],[third],[],[third]),/ADDITIONAL_GATEWAY_MEASURE_SCOPE_INVALID/);
+
+
+ assert.throws(()=>deriveGateway(source,{},'file:///contract.mjs',true,false,primary,secondary,false,null,[third]),/ADDITIONAL_GATEWAY_SCOPE_INVALID/);
+ assert.throws(()=>deriveGateway(source,{},'file:///contract.mjs',true,false,primary,secondary,true,null,[primary]),/ADDITIONAL_GATEWAY_SCOPE_INVALID/);
+ assert.throws(()=>deriveGateway(source,{},'file:///contract.mjs',true,false,primary,primary),/SECONDARY_GATEWAY_SCOPE_INVALID/);
  assert.throws(()=>deriveGateway(source.replace("location:'/auth/complete'",""),{},'file:///contract.mjs'),/GATEWAY_SOURCE_ANCHOR_MISMATCH/);
 });
 
@@ -370,7 +409,7 @@ test('V1.1 local TEST_ONLY work and first reserved creation retain independent e
  revokeDuringRead=true;assert.equal(await grant('WRITE_FIELD_WORK_RECORD'),null);revokeDuringRead=false;assert.equal(await grant('READ_FIELD_WORK_RECORD'),null);
 });
 
-import {customerWorkspaceProfile,customerWorkspaceDirectory,customerWorkspaceRoute,customerWorkspaceCreateBodyAllowed,customerWorkspaceWeatherSelection,customerWorkspacePublicEnvironmentSelection,customerWorkspaceS2Selection,createCustomerProductionScienceReader,digest} from './contract.mjs';
+import {customerWorkspaceProfile,customerWorkspaceDirectory,customerWorkspaceRoute,customerWorkspaceSecondaryReadRoute,customerWorkspaceLiveRoute,customerHistoricalProductionAllowed,customerWorkspaceCreateBodyAllowed,customerWorkspaceWeatherSelection,customerWorkspaceWeatherAccess,customerWorkspacePublicEnvironmentSelection,customerWorkspaceS2Selection,createCustomerProductionScienceReader,digest} from './contract.mjs';
 test('independent owner-opened workspace maps real subject to separate farm and reserved field',async()=>{
  const now=Date.parse('2026-12-14T09:00:00Z'),customerSubject='bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
  let policy={schema:'geox.local-owner-customer-workspace.v1',decision:'AUTHORIZE_INDEPENDENT_CUSTOMER_TEST_ONLY',subject:customerSubject,farm_name:'Independent farm',revision:1,status:'ACTIVE',create_status:'ACTIVE',field_grants:['READ_FIELD_GEOMETRY','UPDATE_FIELD'],approval_ref:'owner-test',expires_at:'2026-12-15T09:00:00Z'};
@@ -412,6 +451,14 @@ test('independent owner-opened workspace maps real subject to separate farm and 
   assert.equal(customerWorkspaceWeatherSelection(knmiPolicy,customerSubject,binding,()=>now,hint),null);
  assert.equal(customerWorkspaceWeatherSelection(knmiPolicy,customerSubject,{...binding,boundary_sha256:'d'.repeat(64)},()=>now,nlHint),null);
  assert.deepEqual(customerWorkspaceWeatherSelection(livePolicy,customerSubject,binding,()=>now),live);
+ assert.deepEqual(customerWorkspaceWeatherAccess(livePolicy,customerSubject,binding,true,()=>now),{selection:live});
+ assert.deepEqual(customerWorkspaceWeatherAccess(livePolicy,customerSubject,binding,false,()=>now),{reason:'FIELD_WEATHER_SOURCE_DISABLED'});
+ assert.deepEqual(customerWorkspaceWeatherAccess(policy,customerSubject,binding,true,()=>now),{reason:'FIELD_WEATHER_SOURCE_NOT_BOUND'});
+ assert.deepEqual(customerWorkspaceWeatherAccess(livePolicy,customerSubject,binding,true,()=>Date.parse(live.valid_until)),{reason:'FIELD_WEATHER_SOURCE_APPROVAL_EXPIRED'});
+ assert.deepEqual(customerWorkspaceWeatherAccess({...livePolicy,r2_field_weather_source:{...live,status:'REVOKED'}},customerSubject,binding,true,()=>now),{reason:'FIELD_WEATHER_SOURCE_REVOKED'});
+ assert.deepEqual(customerWorkspaceWeatherAccess(livePolicy,customerSubject,{...binding,updated_ts_ms:'999'},true,()=>now),{reason:'FIELD_WEATHER_SOURCE_BOUNDARY_BINDING_CHANGED'});
+ assert.deepEqual(customerWorkspaceWeatherAccess(livePolicy,customerSubject,{...binding,field_id:'other-field'},true,()=>now),{reason:'FIELD_WEATHER_SOURCE_NOT_BOUND'});
+ assert.deepEqual(customerWorkspaceWeatherAccess(knmiPolicy,customerSubject,binding,true,()=>now,{...nlHint,country_code:'DE'}),{reason:'FIELD_WEATHER_SOURCE_REGION_NOT_APPLICABLE'});
  assert.equal(customerWorkspaceWeatherSelection(policy,customerSubject,binding,()=>now),null);
  for(const bad of [{...binding,tenant_id:'tenantA'},{...binding,field_id:field},{...binding,updated_ts_ms:'124'},{...binding,boundary_sha256:'c'.repeat(64)}])assert.equal(customerWorkspaceWeatherSelection(livePolicy,customerSubject,bad,()=>now),null);
  assert.equal(customerWorkspaceWeatherSelection(livePolicy,customerSubject,binding,()=>Date.parse(live.valid_until)),null);
@@ -689,6 +736,14 @@ test('independent R2 manager forwards only the scoped production-plan GET query'
  assert.equal(customerWorkspaceRoute('GET',p+'?history_season_id=season-2026&fact_id=program_fact_1&view=production-plan&resource_anchor_field_id='+customer,customer),true);
  for(const method of ['POST','PUT','PATCH','DELETE','HEAD'])assert.equal(customerWorkspaceRoute(method,p+qs,customer),false);
  for(const request of [p.replace(customer,other)+qs,p+'/versions/v1'+qs,p+'/production-measures'+qs,p+'?fact_id=program_fact_1',p+'?view=production-plan',p+qs+'&view=production-plan',p+qs+'&fact_id=second',p+qs+'&resource_anchor_field_id='+other,p+qs+'&unexpected=1',p+qs+'&history_season_id=',p+qs+'&history_season_id='+('x'.repeat(129)),p+qs+'&',p+qs+'?extra=1',p+qs+'#hash',p+qs+'&history_season_id=%2F',p.replace('/programs/prg_r2_x','/weather-context')+qs])assert.equal(customerWorkspaceRoute('GET',request,customer),false,request);
+ const scenario='&scenario_candidate_id=N_BASE_REFERENCE&scenario_basis_fact_id=basis-a&scenario_start=2040-02-29&scenario_end=2040-03-01';
+ assert.equal(customerWorkspaceRoute('GET',p+qs+scenario,customer),true);
+ assert.equal(customerWorkspaceSecondaryReadRoute('GET',p+qs+scenario,customer),true);
+ for(const request of [p+qs+'&scenario_candidate_id=N_BASE_REFERENCE',p+qs+scenario+'&scenario_start=2040-02-29',
+  p+qs+scenario.replace('2040-02-29','2040-02-30'),p+qs+scenario.replace('2040-03-01','2040-02-28'),
+  p+qs+scenario.replace('basis-a','%2F'),p.replace(customer,other)+qs+scenario,p+qs+scenario+'&resource_anchor_field_id='+other])
+  assert.equal(customerWorkspaceRoute('GET',request,customer),false,request);
+ assert.equal(customerWorkspaceRoute('POST',p+qs+scenario,customer),false);
  assert.equal(managerRoute('GET','/api/v1/manager/fields/'+field+'/programs/prg_r2_x'+qs,true),false);
 });
 
@@ -781,4 +836,98 @@ test('independent reviewed sowing use changes source-derived science and keeps e
  activate(rev(v2),rev(legacy));
  await assert.rejects(reader(actor,program,evidence,null,'CURRENT'),/REVIEW_USE_DENIED/);
  await assert.rejects(reader(readActor,program,evidence,null,'REPLAY',first.selection),/REVIEW_USE_DENIED/);
+});
+
+test('independent operating summary uses only the explicit, live customer season grant',async()=>{
+ const now=Date.now(),expires=new Date(now+3600000).toISOString();
+ let p={schema:'geox.local-owner-customer-workspace.v1',decision:'AUTHORIZE_INDEPENDENT_CUSTOMER_TEST_ONLY',
+  subject,farm_name:'TEST_ONLY ledger',revision:1,status:'ACTIVE',create_status:'REVOKED',
+  field_grants:['READ_FIELD_GEOMETRY','READ_FIELD_PROGRAM'],approval_ref:'workspace-test',expires_at:expires};
+ const profile=customerWorkspaceProfile(p,subject),fid=profile.field_id,path='/api/v1/manager/fields/'+fid+'/historical-production/season-a';
+ const d=customerWorkspaceDirectory(()=>p,profile,async id=>id===fid);
+ const assertion={...a,canonical_tenant_ref:profile.tenantRef,membership_ref:profile.membershipRef};
+ const get=()=>d.resolveLandGrant({assertion,field_id:fid,action:'READ_HISTORICAL_PRODUCTION'});
+ assert.equal(await get(),null);
+ assert.equal(customerWorkspaceLiveRoute('GET',path+'/operating-summary',profile,()=>p),false);
+ p={...p,revision:2,r2_historical_production:{field_id:fid,season_id:'season-a',approval_ref:'test-history',status:'ACTIVE',expires_at:expires,actions:['READ_HISTORICAL_PRODUCTION']}};
+ const raw=await get();assert(raw);
+ const grant={...profile.scope,field_id:fid,actor_id:'fdw_'+subject,action:'READ_HISTORICAL_PRODUCTION',mapping_version:raw.mapping_version,valid_until_ms:Date.parse(raw.valid_until),grant_source_ref:raw.source_ref};
+ assert.equal(customerHistoricalProductionAllowed(p,grant,'season-a',subject),true);
+ assert.equal(customerHistoricalProductionAllowed(p,grant,'season-b',subject),false);
+ assert.equal(customerWorkspaceLiveRoute('GET',path+'/operating-summary',profile,()=>p),true);
+ for(const [method,url] of [['POST',path+'/operating-summary'],['POST',path],['GET',path+'/operating-summary?season=any'],['GET',path.replace('season-a','season-b')+'/operating-summary']])
+  assert.equal(customerWorkspaceLiveRoute(method,url,profile,()=>p),false);
+ p={...p,revision:3,r2_historical_production:{...p.r2_historical_production,status:'REVOKED',actions:[]}};
+ assert.equal(await get(),null);
+ assert.equal(customerHistoricalProductionAllowed(p,grant,'season-a',subject),false);
+ assert.equal(customerWorkspaceLiveRoute('GET',path+'/operating-summary',profile,()=>p),false);
+});
+
+test('additional field science action and source-use decision stay independent, exact and revocable',async()=>{
+ const subject='bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb',now=Date.parse('2026-12-22T04:00:00Z'),expires_at='2026-12-22T05:00:00Z';
+ const base={schema:'geox.local-owner-customer-workspace.v1',decision:'AUTHORIZE_INDEPENDENT_CUSTOMER_TEST_ONLY',subject,farm_name:'TEST_ONLY independent science',revision:1,status:'ACTIVE',create_status:'ACTIVE',approval_ref:'owner-base',expires_at,
+  field_grants:['READ_FIELD_GEOMETRY','READ_FIELD_PROGRAM','READ_PRODUCTION_INPUTS','WRITE_PRODUCTION_INPUTS','READ_DECISION_BASIS','CAPTURE_DECISION_BASIS']};
+ const initial=customerWorkspaceProfile(base,subject),primary=initial.field_id,secondary='field_customer_'+sourceHash('geox.customer.secondary.v1|'+primary.slice('field_customer_'.length)).slice(0,32),third='field_customer_'+'c'.repeat(32);
+ const row={field_id:third,farm_id:'farm-science',status:'ACTIVE',approval_ref:'owner-third-read',valid_until:expires_at,science_access:{status:'ACTIVE',approval_ref:'owner-third-science',valid_until:expires_at}};
+ let policy={...base,r2_farm_scope:{farm_id:'farm-science',revision:1,status:'ACTIVE',approval_ref:'owner-farm',valid_until:expires_at,field_ids:[primary,secondary],second_access:{status:'ACTIVE',actions:['READ_FIELD_GEOMETRY','READ_FIELD_PROGRAM'],approval_ref:'owner-second',valid_until:expires_at}},
+  r2_independent_farm_setup:{mode:'TEST_ONLY',status:'ACTIVE',approval_ref:'owner-setup',valid_until:expires_at,actions:['CONFIRM_FARM_DIRECTORY']},r2_additional_field_reads:[row]};
+ const s={...initial.scope,field_id:third},season_id='season-third',program={fact_id:'third-plan',payload:{...s,season_id,crop_code:'SOYBEAN'}};
+ const evidence={scope:s,program_fact_id:program.fact_id,season_id,decision_cutoff:new Date(now).toISOString()};
+ const actor={...s,actor_id:'fdw_'+subject,mapping_version:'fdw-local-mapping-v1',valid_until_ms:now+15000,action:'CAPTURE_DECISION_BASIS'};
+ const boundary={...s,boundary_sha256:'a'.repeat(64),boundary_version:'1',region_hint:null};
+ const raw={scope:s,season_id,fact_id:'third-soil-ref',issued_at:new Date(now).toISOString()};
+ const soil={...raw,content_sha256:digest(raw)},inputs={nitrogen:{soil}};
+ const bytes=Buffer.from(JSON.stringify({scope:s,season_id,boundary_sha256:boundary.boundary_sha256,boundary_version:'1',inputs,selection:[{role:'nitrogen.soil',ref:soil.fact_id,sha256:soil.content_sha256}]}));
+ const source={status:'ACTIVE',mode:'CURRENT',field_id:third,season_id,boundary_sha256:boundary.boundary_sha256,boundary_version:'1',source_sha256:sourceHash(bytes),approval_ref:'third-original-use',valid_until:expires_at};
+ let reads=0;const reader=createCustomerProductionScienceReader({siteFromWorkbench:true,readPolicy:()=>policy,subject,clock:()=>now,readBoundary:async()=>boundary,readBundle:sha=>{reads++;assert.equal(sha,source.source_sha256);return bytes;},assertAuthority:()=>{}});
+ assert.equal(await reader(actor,program,evidence,null,'CAPTURE'),null);assert.equal(reads,0);
+ const approved={...policy,r2_production_science_sources:[source]};
+ assert.throws(()=>customerWorkspaceProfile({...approved,r2_additional_field_reads:[{...row,science_access:undefined}]},subject),/CUSTOMER_/);
+ policy=approved;const got=await reader(actor,program,evidence,null,'CAPTURE');
+ assert.equal(got.selection[0].ref,'sha256:'+source.source_sha256);assert.deepEqual(got.inputs,inputs);
+ assert.deepEqual((await reader({...actor,action:'READ_DECISION_BASIS'},program,evidence,null,'REPLAY',got.selection)).selection,got.selection);
+ // No anchor or other field can consume third's original. A mismatched
+ // authority is rejected before the file read.
+ const before=reads;await assert.rejects(reader({...actor,field_id:primary},program,evidence,null,'CURRENT'),/SOURCE_NOT_CURRENT/);assert.equal(reads,before);
+ policy={...approved,r2_production_science_sources:[{...source,status:'REVOKED'}]};
+ assert.throws(()=>got.assertCurrent(),/SOURCE_NOT_CURRENT/);
+ assert.equal(await reader({...actor,action:'READ_DECISION_BASIS'},program,evidence,null,'REPLAY',got.selection),null);
+});
+
+test('additional history remains scoped to the explicit season and field without widening the original field',()=>{
+ const subject='bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb',now=Date.parse('2026-12-22T04:00:00Z'),expires_at='2026-12-22T05:00:00Z';
+ const base={schema:'geox.local-owner-customer-workspace.v1',decision:'AUTHORIZE_INDEPENDENT_CUSTOMER_TEST_ONLY',subject,farm_name:'TEST_ONLY independent history',revision:1,status:'ACTIVE',create_status:'ACTIVE',approval_ref:'owner-base',expires_at,field_grants:['READ_FIELD_GEOMETRY','READ_FIELD_PROGRAM']};
+ const initial=customerWorkspaceProfile(base,subject),primary=initial.field_id,secondary='field_customer_'+sourceHash('geox.customer.secondary.v1|'+primary.slice('field_customer_'.length)).slice(0,32),third='field_customer_'+'c'.repeat(32);
+ const h={season_id:'season-third',status:'ACTIVE',approval_ref:'owner-third-history',expires_at,actions:['READ_HISTORICAL_PRODUCTION','WRITE_HISTORICAL_PRODUCTION','CLOSE_PRODUCTION_SEASON']};
+ const row={field_id:third,farm_id:'farm-history',status:'ACTIVE',approval_ref:'owner-third-read',valid_until:expires_at,history_access:h};
+ let p={...base,r2_farm_scope:{farm_id:'farm-history',revision:1,status:'ACTIVE',approval_ref:'owner-farm',valid_until:expires_at,field_ids:[primary,secondary],second_access:{status:'ACTIVE',actions:['READ_FIELD_GEOMETRY','READ_FIELD_PROGRAM'],approval_ref:'owner-second',valid_until:expires_at}},r2_independent_farm_setup:{mode:'TEST_ONLY',status:'ACTIVE',approval_ref:'owner-setup',valid_until:expires_at,actions:['CONFIRM_FARM_DIRECTORY']},r2_additional_field_reads:[row]};
+ const profile=customerWorkspaceProfile(p,subject),path='/api/v1/manager/fields/'+third+'/historical-production/'+h.season_id;
+ for(const [method,url,allowed] of [['GET',path,true],['POST',path,true],['POST',path+'/close',true],['GET',path+'/operating-summary',true],['POST',path+'/operating-summary',false],['GET',path+'/close',false],['GET',path.replace(third,primary),false],['GET',path.replace(h.season_id,'other'),false]]){
+  assert.equal(customerWorkspaceLiveRoute(method,url,profile,()=>p,()=>now),allowed,url);
+ }
+ const grant={...profile.scope,field_id:third,actor_id:'fdw_'+subject,action:'READ_HISTORICAL_PRODUCTION',mapping_version:'fdw-local-mapping-v1',valid_until_ms:now+15000,grant_source_ref:{id:h.approval_ref,version:String(p.revision)+':'+sourceHash(JSON.stringify(p))}};
+ assert.equal(customerHistoricalProductionAllowed(p,grant,h.season_id,subject,now),true);
+ assert.equal(customerHistoricalProductionAllowed(p,{...grant,field_id:primary},h.season_id,subject,now),false);
+ assert.throws(()=>customerWorkspaceProfile({...p,r2_additional_field_reads:[{...row,history_access:{...h,approval_ref:row.approval_ref}}]},subject),/CUSTOMER_ADDITIONAL_FIELD_HISTORY_ACCESS_INVALID/);
+ p={...p,revision:2,r2_additional_field_reads:[{...row,history_access:{...h,status:'REVOKED',actions:[]}}]};
+ assert.equal(customerWorkspaceLiveRoute('GET',path,profile,()=>p,()=>now),false);
+ assert.equal(customerHistoricalProductionAllowed(p,grant,h.season_id,subject,now),false);
+});
+
+test('additional soil documents use the exact field and explicit existing soil actions, never draft authority',()=>{
+ const subject='bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb',now=Date.parse('2026-12-22T04:00:00Z'),expires_at='2026-12-22T05:00:00Z';
+ const base={schema:'geox.local-owner-customer-workspace.v1',decision:'AUTHORIZE_INDEPENDENT_CUSTOMER_TEST_ONLY',subject,farm_name:'TEST_ONLY farm',revision:1,status:'ACTIVE',create_status:'ACTIVE',approval_ref:'owner-base',expires_at,field_grants:['READ_FIELD_GEOMETRY','READ_FIELD_PROGRAM','READ_SOIL_DOCUMENT','UPLOAD_SOIL_DOCUMENT','CONFIRM_SOIL_DOCUMENT']};
+ const primary=customerWorkspaceProfile(base,subject).field_id,secondary='field_customer_'+sourceHash('geox.customer.secondary.v1|'+primary.slice('field_customer_'.length)).slice(0,32),third='field_customer_'+'c'.repeat(32);
+ const row={field_id:third,farm_id:'farm-test',status:'ACTIVE',approval_ref:'owner-third-read',valid_until:expires_at,soil_access:{status:'ACTIVE',approval_ref:'owner-third-soil',valid_until:expires_at}};
+ let p={...base,r2_farm_scope:{farm_id:'farm-test',revision:1,status:'ACTIVE',approval_ref:'owner-farm',valid_until:expires_at,field_ids:[primary,secondary],second_access:{status:'ACTIVE',actions:['READ_FIELD_GEOMETRY','READ_FIELD_PROGRAM'],approval_ref:'owner-second',valid_until:expires_at}},r2_independent_farm_setup:{mode:'TEST_ONLY',status:'ACTIVE',approval_ref:'owner-setup',valid_until:expires_at,actions:['CONFIRM_FARM_DIRECTORY']},r2_additional_field_reads:[row]};
+ const profile=customerWorkspaceProfile(p,subject),path='/api/v1/fields/'+third+'/soil-documents';
+ for(const [method,url,allowed] of [['GET',path,true],['POST',path,true],['POST',path+'/record/confirm',true],['GET',path+'/record/1/original',true],['GET',path+'/record/0/original',false],['GET',path+'/record/1/original?other=x',false],['POST',path+'/record/1/original',false],['GET',path.replace(third,secondary),false]]){
+  assert.equal(customerWorkspaceLiveRoute(method,url,profile,()=>p,()=>now),allowed,url);
+ }
+ assert.throws(()=>customerWorkspaceProfile({...p,r2_additional_field_reads:[{...row,soil_access:{...row.soil_access,approval_ref:row.approval_ref}}]},subject),/CUSTOMER_ADDITIONAL_FIELD_SOIL_ACCESS_INVALID/);
+ const noGrant={...p,r2_additional_field_reads:[{field_id:third,farm_id:'farm-test',status:'ACTIVE',approval_ref:'owner-third-read',valid_until:expires_at}]};
+ assert.equal(customerWorkspaceLiveRoute('POST',path,profile,()=>noGrant,()=>now),false);
+ p={...p,revision:2,r2_additional_field_reads:[{...row,soil_access:{...row.soil_access,status:'REVOKED'}}]};
+ assert.equal(customerWorkspaceLiveRoute('GET',path,profile,()=>p,()=>now),false);
+ assert.equal(customerWorkspaceLiveRoute('GET','/api/v1/manager/fields/'+third+'/programs',profile,()=>p,()=>now),true);
 });

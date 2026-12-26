@@ -16,6 +16,17 @@ on:
       - "docs/frontend-productization/FOUI-CUSTOMER-WORKSPACE-V1.md"
       - ".github/workflows/customer-product-workspace-v1.yml"
   workflow_dispatch:
+    inputs:
+      native_joint_recovery:
+        description: "TEST_ONLY: isolated native Keycloak, PostgreSQL, MinIO and private ADR cold recovery"
+        required: false
+        default: false
+        type: boolean
+      manager_web_bundle:
+        description: "TEST_ONLY: exact-source offline manager web assets for low-memory target staging"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -32,3 +43,221 @@ jobs:
         run: node apps/web/scripts/check-customer-product-workspace.mjs
       - name: Customer route smoke contract
         run: node apps/web/scripts/smoke-customer-routes.mjs
+
+  # Optional customer product recovery evidence, never a PR/release/production
+  # gate. Keep the existing boundary check above unchanged.
+  native-joint-recovery-test-only:
+    if: github.event_name == 'workflow_dispatch' && inputs.native_joint_recovery
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.4
+      # The existing workspace uses better-sqlite3 9.x and builds on Node 20.
+      # The isolated Chromium 158 fixture requires Node 22.17+ or 24, but
+      # does not load the judge's SQLite native module; use Node 24 only for it.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: pnpm
+      - name: Build exact customer test-only product
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          pnpm install --no-frozen-lockfile
+          node scripts/product/e2e01/build-web.mjs --r2-decide
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.24.2'
+          cache: false
+      - name: Prepare pinned isolated native dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          tools="$RUNNER_TEMP/geox-native-recovery-tools"
+          mkdir -p "$tools/keycloak-dist" "$tools/minio-bin" "$tools/oidc-fixture" "$tools/pg-src"
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential bison flex libreadline-dev zlib1g-dev libnss3-tools libgbm1 libnss3 poppler-utils
+          curl -fsSL --retry 2 https://ftp.postgresql.org/pub/source/v17.12/postgresql-17.12.tar.bz2 -o "$tools/pg-src/pg.tar.bz2"
+          echo "9cf136a703d8ee2f83465c43be4e9e8e7930c82b0bfba13be7e2537be769ac55  $tools/pg-src/pg.tar.bz2" | sha256sum -c -
+          tar -xjf "$tools/pg-src/pg.tar.bz2" -C "$tools/pg-src"
+          (
+            cd "$tools/pg-src/postgresql-17.12"
+            ./configure --prefix="$tools/pg" --without-icu > "$tools/pg-configure.log"
+            make -j4 > "$tools/pg-build.log"
+            make install > "$tools/pg-install.log"
+          )
+          "$tools/pg/bin/postgres" --version
+          curl -fsSL --retry 2 https://github.com/keycloak/keycloak/releases/download/26.8.2/keycloak-26.8.2.tar.gz -o "$tools/keycloak-dist/keycloak.tar.gz"
+          echo "dd124787283918bc597628887168333465ee2a811a389e0003569e52be7e487f  $tools/keycloak-dist/keycloak.tar.gz" | sha256sum -c -
+          tar -xzf "$tools/keycloak-dist/keycloak.tar.gz" -C "$tools/keycloak-dist"
+          GOBIN="$tools/minio-bin" go install github.com/minio/minio@RELEASE.2025-09-07T16-13-09Z
+          go version -m "$tools/minio-bin/minio" | grep -F 'v0.0.0-20250907161309-07c3a429bfed'
+          npm install --prefix "$tools" --no-audit --no-fund --save-exact @electric-sql/pglite@0.3.15 @sparticuz/chromium@158.0.1
+          npm install --prefix "$tools/oidc-fixture" --no-audit --no-fund --save-exact openid-client@6.8.1
+          # Exact public independent ADR source; no credentials or real customer data.
+          git init "$tools/adr"
+          git -C "$tools/adr" fetch --depth 1 https://github.com/liyongshang44-max/agronomy-deployment-runtime.git e5ad09df9ac13ae7dc2948e6f298a0a812ba558c
+          git -C "$tools/adr" checkout --detach FETCH_HEAD
+          test "$(git -C "$tools/adr" rev-parse HEAD)" = e5ad09df9ac13ae7dc2948e6f298a0a812ba558c
+          test "$(git -C "$tools/adr" rev-parse 'HEAD^{tree}')" = f7bebfbcef9a3a3e1274441e5af3cec3b04ea2b7
+          /usr/bin/pdftotext -v
+          test -x /usr/bin/flock
+          echo "GEOX_ISOLATED_TOOLS=$tools" >> "$GITHUB_ENV"
+      - name: Native manager and reviewer lifecycle without real sources
+        run: |
+          GEOX_TEST_ADR_NATIVE_HOST_SOURCE="$GEOX_ISOLATED_TOOLS/adr" node --import tsx --test scripts/product/e2e01/customer-adr-native-host.test.mjs
+          GEOX_TEST_SOWING_PGLITE_MODULE="$GEOX_ISOLATED_TOOLS/node_modules/@electric-sql/pglite/dist/index.js" node --import tsx --test scripts/product/e2e01/customer-deere-equipment-directory.test.mjs scripts/product/e2e01/customer-execution-evidence-reader.test.mjs apps/server/test/customer_admitted_irrigation_v1.test.mjs
+          node --import tsx --test apps/server/src/services/met_weather_forecast_v1.test.ts apps/server/src/modules/product/manager_observe_readonly_app_v1.test.ts
+          export GEOX_TEST_CHROMIUM="$(cd "$GEOX_ISOLATED_TOOLS" && node --input-type=module -e "import c from '@sparticuz/chromium'; console.log(await c.executablePath())")"
+          node --test scripts/product/e2e01/manager-session-continuity.test.mjs
+          node scripts/product/e2e01/manager-weather-wait-browser.test.mjs
+          node --import tsx --test apps/web/src/features/manager/ManagerFieldNavigationV1.test.mjs apps/web/src/features/manager/ManagerNextStepV1.test.mjs
+          node --import tsx --test apps/server/src/domain/program/manager_seasonal_science_baseline_v1.test.ts
+          pnpm --filter @geox/device-skills build
+          node --import tsx --test apps/server/test/skill_definition_fact_schema.test.ts
+          GEOX_TEST_SOWING_PGLITE_MODULE="$GEOX_ISOLATED_TOOLS/node_modules/@electric-sql/pglite/dist/index.js" node --import tsx --test apps/server/test/manager_local_device_observations_v1.test.mjs apps/server/test/manager_device_registration_lifecycle_v1.test.mjs apps/server/test/manager_crop_package_v1.test.mjs apps/server/test/manager_reference_changes_v1.test.mjs apps/server/test/manager_season_operating_entry_v1.test.mjs
+          node --import tsx --test apps/server/test/manager_disposable_minio_recovery_fixture.test.mjs
+          GEOX_TEST_SOWING_PGLITE_MODULE="$GEOX_ISOLATED_TOOLS/node_modules/@electric-sql/pglite/dist/index.js" node --import tsx --test apps/server/test/manager_same_plan_native_science_browser_v1.test.mjs
+          node --import tsx --test apps/server/test/manager_explicit_historical_example_v1.test.mjs apps/server/src/domain/program/manager_plan_resource_review_v1.test.mjs apps/web/src/features/manager/managerPendingCropV1.test.mjs
+          GEOX_TEST_SOWING_PGLITE_MODULE="$GEOX_ISOLATED_TOOLS/node_modules/@electric-sql/pglite/dist/index.js" GEOX_TEST_DYNAMIC_CROP_RECOVERY=1 node --import tsx --test apps/server/test/manager_same_plan_native_science_browser_v1.test.mjs
+          GEOX_TEST_SOWING_PGLITE_MODULE="$GEOX_ISOLATED_TOOLS/node_modules/@electric-sql/pglite/dist/index.js" GEOX_TEST_EXPLICIT_ECONOMICS_REFERENCE=1 node --import tsx --test apps/server/test/manager_same_plan_native_science_browser_v1.test.mjs
+          GEOX_TEST_SOWING_PGLITE_MODULE="$GEOX_ISOLATED_TOOLS/node_modules/@electric-sql/pglite/dist/index.js" GEOX_TEST_FARM_ACCEPTANCE=midseason-intake GEOX_TEST_FARM_THERMAL_PROGRESS=1 GEOX_TEST_FARM_THERMAL_QUALIFIED=1 GEOX_TEST_THERMAL_METHOD_LIFECYCLE=1 node --import tsx --test apps/server/test/manager_independent_farm_product_browser_v1.test.mjs
+          GEOX_TEST_SOWING_PGLITE_MODULE="$GEOX_ISOLATED_TOOLS/node_modules/@electric-sql/pglite/dist/index.js" GEOX_TEST_FARM_ACCEPTANCE=no-device GEOX_TEST_FARM_LOW_BURDEN_UI=1 GEOX_TEST_FARM_NO_DEVICE_WEATHER=1 GEOX_TEST_FARM_LOCAL_DEVICE=1 node --import tsx --test apps/server/test/manager_independent_farm_product_browser_v1.test.mjs
+          GEOX_TEST_SOWING_PGLITE_MODULE="$GEOX_ISOLATED_TOOLS/node_modules/@electric-sql/pglite/dist/index.js" GEOX_TEST_FARM_ACCEPTANCE=no-device GEOX_TEST_FARM_LOW_BURDEN_UI=1 GEOX_TEST_FARM_CROSS_SEASON=1 node --import tsx --test apps/server/test/manager_independent_farm_product_browser_v1.test.mjs
+          GEOX_TEST_SOWING_PGLITE_MODULE="$GEOX_ISOLATED_TOOLS/node_modules/@electric-sql/pglite/dist/index.js" GEOX_TEST_FARM_ACCEPTANCE=midseason-intake GEOX_TEST_FARM_LOW_BURDEN_UI=1 GEOX_TEST_FARM_CROP_SKILL=1 node --import tsx --test apps/server/test/manager_independent_farm_product_browser_v1.test.mjs
+      - name: Owner-approved source-faithfulness native and manager integration without real sources
+        run: |
+          GEOX_TEST_ADR_OWNER_BINDINGS_SOURCE="$GEOX_ISOLATED_TOOLS/adr" node --import tsx --test scripts/product/e2e01/customer-adr-owner-test-bindings.test.mjs
+          (cd "$GEOX_ISOLATED_TOOLS/adr" && node --test acceptance/source-materialization/customer-private-pdf-owner-test-authority.test.mjs)
+      - name: Native joint recovery without production or real sources
+        shell: bash
+        run: |
+          set -euo pipefail
+          proof="$RUNNER_TEMP/geox-native-recovery-proof"
+          mkdir -p "$proof"
+          GEOX_TEST_ONLY_NATIVE_OPENING=1 \
+          GEOX_TEST_ONLY_NATIVE_FARM_OPENING=1 \
+          GEOX_TEST_OPENED_CUSTOMER_NATIVE_PG_BIN="$GEOX_ISOLATED_TOOLS/pg/bin" \
+          GEOX_TEST_OPENED_CUSTOMER_NATIVE_MINIO_BIN="$GEOX_ISOLATED_TOOLS/minio-bin/minio" \
+          GEOX_TEST_OPENED_CUSTOMER_ADR_SOURCE="$GEOX_ISOLATED_TOOLS/adr" \
+          bash scripts/product/e2e01/run-opened-customer-isolated.sh | tee "$proof/test.log"
+          node --input-type=module - "$proof" <<'JS'
+          import assert from 'node:assert/strict';
+          import {readFileSync,writeFileSync} from 'node:fs';
+          import {execFileSync} from 'node:child_process';
+          const adrGit=(...args)=>execFileSync('git',['-C',process.env.GEOX_ISOLATED_TOOLS+'/adr',...args],{encoding:'utf8'}).trim();
+          const adrSource=adrGit('rev-parse','HEAD'),adrTree=adrGit('rev-parse','HEAD^{tree}');
+          assert.equal(adrSource,'e5ad09df9ac13ae7dc2948e6f298a0a812ba558c');
+          assert.equal(adrTree,'f7bebfbcef9a3a3e1274441e5af3cec3b04ea2b7');
+          assert.equal(adrGit('status','--porcelain','--untracked-files=no'),'');
+          const root=process.argv[2],log=readFileSync(root+'/test.log','utf8');
+          const match=log.match(/TEST_ONLY_NATIVE_KEYCLOAK_PG_NEW_HTTP_APP_COLD_RESTORE=PASS; facts=(\d+); seasons=(\d+); fields=(\d+); polygons=(\d+); NATIVE_MINIO_EXACT_OBJECTS=(\d+); MINIO_BINARY_SHA256=([a-f0-9]{64})/);
+          assert(match,'exact native MinIO joined recovery receipt required');
+          assert(Number(match[5])>1);
+          const adr=log.match(/TEST_ONLY_NATIVE_PRIVATE_ADR_JOINED_COLD_RESTORE=PASS; checkpoint_sha256=([a-f0-9]{64}); original_sha256=([a-f0-9]{64})/);
+          assert(adr,'exact native ADR checkpoint recovery receipt required');
+          assert(log.includes('TEST_ONLY_OPENED_CUSTOMER_NATIVE_KEYCLOAK_FIRST_PASSWORD_CHANGE_GROUP_USERINFO_AND_RELOGIN=PASS'));
+          writeFileSync(root+'/result.json',JSON.stringify({status:'PASS',test_only:true,production_hold:true,source_sha:process.env.GITHUB_SHA,
+            facts:Number(match[1]),seasons:Number(match[2]),fields:Number(match[3]),polygons:Number(match[4]),native_minio_exact_objects:Number(match[5]),minio_binary_sha256:match[6],
+            adr_checkpoint_restored:true,adr_checkpoint_sha256:adr[1],adr_original_sha256:adr[2],adr_source_sha:adrSource,adr_source_tree:adrTree,
+            keycloak:'26.8.2',postgresql:'17.12',minio_source:'RELEASE.2025-09-07T16-13-09Z',synthetic_provider_transport:true,actual_customer_acceptance:false,production_activation:false},null,2)+'\n');
+          JS
+      - name: Preserve exact isolated recovery proof
+        uses: actions/upload-artifact@v4
+        with:
+          name: geox-native-test-only-recovery-${{ github.sha }}
+          path: ${{ runner.temp }}/geox-native-recovery-proof/result.json
+          if-no-files-found: error
+
+  # Optional staging artifact only; not a release or production gate. No
+  # credentials, gateway, database, policy, customer data, or deployment.
+  manager-web-bundle-test-only:
+    if: github.event_name == 'workflow_dispatch' && inputs.manager_web_bundle
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: pnpm
+      - name: Build both exact-source manager modes without a deployment
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain --untracked-files=no)"
+          pnpm install --frozen-lockfile
+          node scripts/product/e2e01/build-web.mjs --customer-capture
+          node scripts/product/e2e01/build-web.mjs --customer-capture
+      - name: Package only verified web assets and exact-source receipts
+        shell: bash
+        run: |
+          set -euo pipefail
+          output="$RUNNER_TEMP/geox-manager-web-test-only"
+          mkdir -p "$output"
+          python3 - "$output" <<'PYTHON'
+          import hashlib, json, os, pathlib, subprocess, sys, zipfile
+          root = pathlib.Path.cwd()
+          output = pathlib.Path(sys.argv[1])
+          sha = os.environ["GITHUB_SHA"]
+          tree = subprocess.check_output(["git", "rev-parse", "HEAD^{tree}"], text=True).strip()
+          assert subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip() == sha
+          assert not subprocess.check_output(["git", "status", "--porcelain", "--untracked-files=no"])
+          digest = lambda data: hashlib.sha256(data).hexdigest()
+          modes = {"e2e01": ".local-manager-e2e01", "r2-decide": ".local-manager-r2-decide"}
+          archive = output / ("GEOX-R2-UI-" + sha[:8] + ".zip")
+          with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
+              for mode, dirname in modes.items():
+                  folder = root / "apps" / "web" / dirname
+                  receipt = folder / "manager-web-build.json"
+                  assert receipt.is_file() and not receipt.is_symlink()
+                  saved = json.loads(receipt.read_bytes())
+                  assert saved["mode"] == mode and saved["source"]["head"] == sha and saved["source"]["dirty"] is False
+                  assert "index.html" in dict(saved["files"])
+                  bundle.write(receipt, receipt.relative_to(root))
+                  for route, expected in saved["files"]:
+                      if route == "index.html":
+                          path = folder / "dist" / route
+                      else:
+                          prefix = "/manager-assets/assets/"
+                          assert route.startswith(prefix)
+                          name = route.removeprefix(prefix)
+                          assert name == pathlib.PurePosixPath(name).name and not name.startswith(".")
+                          path = folder / "dist" / "assets" / name
+                      assert path.is_file() and not path.is_symlink() and digest(path.read_bytes()) == expected
+                      bundle.write(path, path.relative_to(root))
+          with zipfile.ZipFile(archive) as bundle:
+              assert bundle.testzip() is None
+              assert len(bundle.namelist()) == len(set(bundle.namelist()))
+          manifest = {"status":"PASS_EXACT_MANAGER_WEB_BUNDLE_TEST_ONLY","source_sha":sha,"source_tree":tree,
+                      "archive":archive.name,"sha256":digest(archive.read_bytes()),"size_bytes":archive.stat().st_size,
+                      "modes":list(modes),"production_hold":True,"test_only":True,"deployment_performed":False}
+          (output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+          print(json.dumps(manifest))
+          PYTHON
+      - name: Preserve exact candidate offline manager assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: geox-manager-web-test-only-${{ github.sha }}
+          path: ${{ runner.temp }}/geox-manager-web-test-only/
+          if-no-files-found: error
