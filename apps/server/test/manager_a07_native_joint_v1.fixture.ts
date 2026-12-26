@@ -757,9 +757,9 @@ try{
  grants.delete('READ_DECISION_BASIS');assert.equal((await req('GET',lookup)).statusCode,403);grants.add('READ_DECISION_BASIS');
  const {name:linkedName,request_id:linkedRequest,season_id:linkedSeason,crop_code:linkedCrop,crop_review_id:linkedReview,create_planned_season:linkedCreateSeason,...linkedEditable}=linkedInput;
  const productionEdit=climateHistory?{targets:{...lp.payload.targets,yield_kg_per_ha:44000},budget:null}:{};
- if(climateHistory){assert.equal((await req('PUT',base+'/'+f+'/programs/'+lp.payload.program_id,{...linkedEditable,expected_fact_id:lp.fact_id})).statusCode,400);assert.deepEqual(lb.basis.manager_program_snapshot.payload.targets,lp.payload.targets);}
- const lv=await req('PUT',base+'/'+f+'/programs/'+lp.payload.program_id,{...linkedEditable,...productionEdit,expected_fact_id:lp.fact_id});
- assert.equal(lv.statusCode,200,lv.body);assert.deepEqual(lv.json().item.payload.crop_selection,lp.payload.crop_selection);
+ if(climateHistory){assert.equal((await req('PUT',base+'/'+f+'/programs/'+lp.payload.program_id,{...linkedEditable,goal_profile:lp.payload.goal_profile,expected_fact_id:lp.fact_id})).statusCode,400);assert.deepEqual(lb.basis.manager_program_snapshot.payload.targets,lp.payload.targets);}
+ const lv=await req('PUT',base+'/'+f+'/programs/'+lp.payload.program_id,{...linkedEditable,...productionEdit,goal_profile:lp.payload.goal_profile,expected_fact_id:lp.fact_id});
+ assert.equal(lv.statusCode,200,lv.body);assert.deepEqual(lv.json().item.payload.crop_selection,lp.payload.crop_selection);assert.deepEqual(lv.json().item.payload.goal_profile,lp.payload.goal_profile);
  if(climateHistory){assert.deepEqual(lv.json().item.payload.targets,productionEdit.targets);console.log('PASS R2_Y2_TARGET_REVISION_PRESERVES_HARVEST_BASIS_TEST_ONLY');}
  assert.deepEqual((await req('GET',base+'/'+f+'/programs/'+lp.payload.program_id+'/versions/'+lp.fact_id)).json().item,lp);
  await verifyLinkedBasis(linkedBasisPath,lbRestricted);
