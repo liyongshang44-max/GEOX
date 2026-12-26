@@ -42,6 +42,28 @@ const positive=(v:unknown):v is number=>typeof v==='number'&&Number.isFinite(v)&
 export const nativeAutonomousDispatchAdmissionV1=()=>process.env.FOP_B8_NATIVE_AUTONOMOUS_DISPATCH_TEST_ONLY==='1'&&process.env.FOP_B7_NATIVE_AUTONOMOUS_TEST_ONLY==='1'&&process.env.FOP_B6_SIMULATED_OPERATING_TEST_ONLY==='1'&&process.env.FOP_B3_EXECUTOR_TEST_ONLY==='1'&&process.env.FOP_B5_NATIVE_READ_TEST_ONLY==='1'&&process.env.FOP_B1_NATIVE_TEST_ONLY==='1'&&process.env.GEOX_RUNTIME_ENV==='test'&&process.env.NODE_ENV!=='production'&&process.env.P6_TEST_ONLY==='1'&&process.env.GITHUB_REPOSITORY==='liyongshang44-max/farm-decision-workspace'&&process.env.GITHUB_HEAD_REF==='acceptance/fop01b-native-b1-private'&&process.env.GITHUB_EVENT_NAME==='pull_request'&&process.env.RUNNER_ENVIRONMENT==='github-hosted'&&process.env.GITHUB_ACTIONS==='true';
 const hold=(reason:string)=>({status:'HOLD' as const,reason,test_only:true as const,production_hold:true as const,physical_execution:false as const});
 export type NativeDispatchOutcomeV1=Awaited<ReturnType<typeof runAutonomousNativeDispatchV1>>;
+// A finite, initial isolation-only owner envelope is ordered explicitly.
+// An unresolved prior receipt/effect never authorizes skipping ahead.
+// The caller supplies only immutable exact plan grants and durable progress.
+export async function selectAutonomousNativePlanV1(grants:readonly NativeGrant[],checkpoint:Pick<AutonomousReferenceCheckpointV1,'scope'|'program_fact_id'|'approval_ref'>,now:number,progress:(grant:NativeGrant)=>Promise<'NOT_APPLIED'|'APPLIED'|'UNKNOWN'>):Promise<NativeGrant|null>{
+ if(!Array.isArray(grants)||!grants.length||grants.length>128||!Number.isSafeInteger(now))return null;
+ const plans=new Set<string>(),bindings=new Set<string>(),cases=new Set<string>();
+ for(const g of grants){
+  if(!g||g.purpose!=='AUTONOMOUS_NATIVE_SIMULATION_TEST_ONLY'||g.status!=='ACTIVE'||g.test_only!==true||g.production_hold!==true||g.physical_execution!==false||g.approval_ref!==checkpoint.approval_ref||!keys.every(k=>id(checkpoint.scope[k])&&g.scope[k]===checkpoint.scope[k])||g.scope.program_fact_id!==checkpoint.program_fact_id||![g.operation_plan_id,g.operation_plan_fact_id,g.binding_fact_id,g.grant_ref,g.case_ref?.id].every(id)||plans.has(g.operation_plan_id)||bindings.has(g.binding_fact_id)||cases.has(g.case_ref.id))return null;
+  plans.add(g.operation_plan_id);bindings.add(g.binding_fact_id);cases.add(g.case_ref.id);
+ }
+ for(const g of grants){
+  const p=await progress(structuredClone(g));
+  if(p==='APPLIED')continue;
+  if(p!=='NOT_APPLIED'&&p!=='UNKNOWN')return null;
+  if(!Number.isSafeInteger(g.valid_until_ms)||g.valid_until_ms<=now)return null;
+  // UNKNOWN is reconciled by the existing durable claim/readback path;
+  // no alternate plan may execute while its outcome remains unresolved.
+  return structuredClone(g);
+ }
+ return null;
+}
+
 export async function runAutonomousNativeDispatchV1(checkpoint:AutonomousReferenceCheckpointV1,ports:NativeDispatchPortsV1){
  if(!nativeAutonomousDispatchAdmissionV1())return hold('PRIVATE_NATIVE_SIMULATION_RUNTIME_REQUIRED');
  if(checkpoint.test_only!==true||checkpoint.production_hold!==true||checkpoint.action_authority!==false||checkpoint.physical_execution!==false||checkpoint.state!=='REVIEW_REQUIRED'||checkpoint.reason!=='IRRIGATION_REFERENCE_DOSE_NOT_ESTABLISHED'||!id(checkpoint.source_event_ref)||!id(checkpoint.program_fact_id)||checkpoint.candidate_ids.length!==1||checkpoint.candidate_ids[0]!=='IRRIGATION_REVIEW')return hold('SCOPED_REFERENCE_REQUIRED');

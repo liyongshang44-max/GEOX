@@ -10,6 +10,7 @@ import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {Pool} from 'pg';
 import {createIsolatedAutonomousKeycloakServiceIdentityV1} from '../../../scripts/product/e2e01/adr-formal-credential.mjs';
+import {createNativeAutonomousCheckpointStoreV1,readNativeAutonomousStatusV1} from '../src/domain/program/manager_autonomous_native_checkpoint_store_v1.ts';
 import {readAutonomousReferenceWorkStatesV1} from '../src/domain/program/manager_autonomous_reference_draft_writer_v1.ts';
 import {createManagerAutonomousDraftAuthorityV1} from '../src/auth/manager_autonomous_draft_authority_v1.ts';
 import {createManagerAutonomousServiceAuthorityV1} from '../src/auth/manager_autonomous_service_authority_v1.ts';
@@ -18,7 +19,7 @@ import {startManagerAutonomousNativeDispatchHostV1} from '../src/services/manage
 import {readPreboundNativeSimulatedPlanV1,recordNativeSimulatedOperatingV1,reserveNativeDailyDepthV1} from '../src/domain/program/manager_native_simulated_operating_v1.ts';
 import {nativeScienceJourneyFixture} from './manager_native_science_journey_fixture.mjs';
 import {ingestTelemetryV1} from '../src/services/telemetry_ingest_service_v1.ts';
-import {nativeAutonomousDispatchAdmissionV1} from '../src/services/manager_autonomous_native_dispatch_v1.ts';
+import {nativeAutonomousDispatchAdmissionV1,selectAutonomousNativePlanV1} from '../src/services/manager_autonomous_native_dispatch_v1.ts';
 
 export async function runFopNativeAutonomousDispatchFixtureV1(x){
  assert(nativeAutonomousDispatchAdmissionV1());
@@ -67,6 +68,9 @@ export async function runFopNativeAutonomousDispatchFixtureV1(x){
  const draftAuthority=autoDrafts?createManagerAutonomousDraftAuthorityV1({permit:draftPermit,readCurrentPermit:()=>active&&draftActive?structuredClone(draftPermit):null,identity:identity.identity,readerAuthority:auth}):undefined;
  const readerConfig={pool:runtime,authority:auth,getCredential:identity.getCredential,sources:{mode:'TEST_ONLY',retained_only:true,basis:sources,assertCurrent:()=>{if(!active)throw Error('SERVICE_SOURCE_REVOKED');return true;}},...(planning?{planning}:{}),...(draftAuthority?{draftAuthority}:{})};
  const reader=createManagerAutonomousNativeReaderV1(readerConfig);
+ const durableMode=process.env.FOP_B13_NATIVE_DURABLE_CHECKPOINT_TEST_ONLY==='1';if(durableMode)assert(multiOps);
+ const durable=durableMode?createNativeAutonomousCheckpointStoreV1({pool:runtime,scope:permit.scope,approval_ref:approvalRef,valid_until_ms:validUntil,grantCurrent:reader.grantCurrent,clock:Date.now}):null;
+ let restartCount=0,readStatus=null;
  const serviceGrant=async(entry=entries[0])=>{const token=await identity.getCredential();assert(token);const grant=await auth.authorize(token,field,'READ_FIELD_PROGRAM');return {grant,ports:{readCurrentPermit:()=>active?structuredClone(entry.permit):null,assertCurrentAuthority:()=>auth.assertCurrent(grant,field,'READ_FIELD_PROGRAM'),readAuthorizedCase:async({scope:s,caseId:id})=>({source:'fdw.p16.actual-service-read.test-only.v1',source_method:'FDW_P16_SERVICE_GET',scope:s,service_identity:{principal_kind:'SERVICE_ACCOUNT',subject:delegation.service_subject,delegation_ref:delegation.approval_ref,credential_ref:grant.credential_ref},case:await business.invokeServiceRead({credential:token,field_id:field,case_id:id})})}};};
  const events=[],history=[],outcomes=[];let checkpoint=null,applied=0,submitCount=0,lastTs=0,feedTimer=null,feedError=null,postPhase=0;const submitted=new Set();
  const actualCount=async()=>Number((await admin.query("SELECT count(*)::int n FROM public.facts WHERE source='manager/season-operating/v1'")).rows[0].n);
@@ -106,8 +110,8 @@ export async function runFopNativeAutonomousDispatchFixtureV1(x){
   console.log('TEST_ONLY_B8_NATIVE_SCIENCE_PREFLIGHT',JSON.stringify({irrigation:initialPreview.results?.irrigation,days:initialPreview.reference_summary?.irrigation_days,candidates:initialPreview.candidates?.map(c=>c.candidate_id)}));
   assert.equal(initialPreview.results?.irrigation?.status,'REFERENCE_EVALUATED','B8_NATIVE_REFERENCE_NOT_APPLICABLE');
   assert(initialPreview.reference_summary?.irrigation_days?.some(d=>d.threshold_status==='BELOW_RAW'),'B8_INITIAL_BELOW_THRESHOLD_REQUIRED');
-  host=await startManagerAutonomousNativeDispatchHostV1({mode:'TEST_ONLY',production_hold:true,reader:readerConfig,approval_ref:approvalRef,valid_until_ms:validUntil,interval_ms:1000,ports:{
-   clock:Date.now,checkpoint:{async readCheckpoint(){return checkpoint;},async persist(expected,next){assert.equal(checkpoint?.revision??0,expected);const key='native-b8-checkpoint-'+program.fact_id+'-'+next.revision;const saved=await writeMark(key,'fop_autonomous_native_checkpoint_test_only_v1',{checkpoint:next});assert.equal(saved.rowCount,1);checkpoint=structuredClone(next);history.push(checkpoint);console.log("TEST_ONLY_B8_CHECKPOINT",next.revision,next.state,next.reason,...(next.draft_result?[next.draft_result.status,next.draft_result.reason??'REFERENCE_WORK_VERIFIED']:[]));}},
+  const startHost=()=>startManagerAutonomousNativeDispatchHostV1({mode:'TEST_ONLY',production_hold:true,reader:readerConfig,approval_ref:approvalRef,valid_until_ms:validUntil,interval_ms:1000,ports:{
+   clock:Date.now,checkpoint:{async readCheckpoint(){return durable?durable.readCheckpoint():checkpoint;},async persist(expected,next){assert.equal(checkpoint?.revision??0,expected);if(durable)await durable.persist(expected,next);else{const key='native-b8-checkpoint-'+program.fact_id+'-'+next.revision;const saved=await writeMark(key,'fop_autonomous_native_checkpoint_test_only_v1',{checkpoint:next});assert.equal(saved.rowCount,1);}checkpoint=structuredClone(next);history.push(checkpoint);console.log("TEST_ONLY_B8_CHECKPOINT",next.revision,next.state,next.reason,...(next.draft_result?[next.draft_result.status,next.draft_result.reason??'REFERENCE_WORK_VERIFIED']:[]));}},
    native:{clock:Date.now,
     async resolveCurrent(decision){
      const view=await reader.readSnapshot(),pv=view.production_plan.sources.current_science_preview,m=pv.irrigation_method_comparison;
@@ -115,7 +119,15 @@ export async function runFopNativeAutonomousDispatchFixtureV1(x){
      const selected=m?.options?.find(z=>z.facility_ref==='test-facility'&&typeof z.gross_upper_bound_mm==='number');if(!selected)return null;
      // Select the first not-yet-applied exact permitted plan, not a new
      // arbitrary dose. Durable native finish/effect evidence advances queue.
-     let entry=entries[0];if(multiOps){entry=null;for(const e of entries){const finished=await factsFor(claimKey(e)+'-finished');if(!finished||!await factsFor('native-b8-effect-'+finished.payload.receipt_fact_id+'-done')){entry=e;break;}}if(!entry)return null;}
+     let entry=entries[0];if(multiOps){
+      const selected=await selectAutonomousNativePlanV1(grants,decision,Date.now(),async g=>{
+       const e=entryFor(g),finished=await factsFor(claimKey(e)+'-finished');
+       if(!finished)return await factsFor(claimKey(e))?'UNKNOWN':'NOT_APPLIED';
+       const applied=await factsFor('native-b8-effect-'+finished.payload.receipt_fact_id+'-done');
+       return applied?.payload?.receipt_fact_id===finished.payload.receipt_fact_id?'APPLIED':'UNKNOWN';
+      });
+      if(!selected)return null;entry=entryFor(selected);
+     }
      const r=await serviceGrant(entry),bound=await readPreboundNativeSimulatedPlanV1(runtime,r.grant,entry.permit,r.ports,device);
      return {bound:{...bound,reference_gross_upper_mm:selected.gross_upper_bound_mm,device:{mode:'simulator',adapter:'irrigation_simulator',device_id:bound.device_id,binding_ref:virtualConfiguration.binding.binding_ref,area_m2:virtualConfiguration.coverage.area_m2,flow_lpm:virtualConfiguration.binding.flow_lpm,available_water_m3:available,resource_ref:'TEST_ONLY-b8-virtual-reservoir'}},grant:grants[entries.indexOf(entry)]};
     },
@@ -166,8 +178,9 @@ export async function runFopNativeAutonomousDispatchFixtureV1(x){
     const ref=await observe(multiOps?events.length+1:3,27);const written=await writeMark(key+'-done','fop_autonomous_native_effect_done_test_only_v1',{receipt_fact_id:outcome.receipt_fact_id,observation_ref:ref,remaining_virtual_water_m3:available,actual_field_effect:null});
     assert.equal(written.rowCount,1);return ref;
    },
-   subscribe(fn){notifier=fn;fn(initial);return()=>{notifier=null;};},onOutcome(outcome){outcomes.push(outcome);console.log("TEST_ONLY_B8_OUTCOME",outcome.status,outcome.reason??"VERIFIED_NATIVE_RECEIPT");},onError(e){hostError=e;}
+   subscribe(fn){notifier=fn;fn(restartCount?events.at(-1).soil:initial);return()=>{notifier=null;};},onOutcome(outcome){outcomes.push(outcome);console.log("TEST_ONLY_B8_OUTCOME",outcome.status,outcome.reason??"VERIFIED_NATIVE_RECEIPT");},onError(e){hostError=e;}
   }});
+  host=await startHost();
   // Simulated source driver autonomously emits environmental changes; the
   // test itself does not call a decision, dispatch, ledger or receipt API.
   const feed=async()=>{
@@ -175,7 +188,16 @@ export async function runFopNativeAutonomousDispatchFixtureV1(x){
    if(history.filter(p=>p.state==='WAIT').length>=2&&events.length===1){notifier(await observe(2,23));}
    else if(outcomes.some(o=>o.reason==='NATIVE_VIRTUAL_WATER_SHORTFALL')&&available<.12){assert.equal(await taskCount(),0);available=.5;notifier('TEST_ONLY-b8-reservoir-replenished');}
    else if(multiOps){
-    if(applied===1&&checkpoint?.source_event_ref===events[2]?.soil&&checkpoint.state==='WAIT'&&postPhase===0){postPhase=1;notifier(await observe(4,23));}
+    if(applied===1&&checkpoint?.source_event_ref===events[2]?.soil&&checkpoint.state==='WAIT'&&postPhase===0){
+     if(durable){
+      const last=structuredClone(checkpoint);await host.stop();
+      assert.deepEqual(await durable.readCheckpoint(),last);restartCount++;
+      host=await startHost();assert.equal(await receiptCount(),1);
+      const {grant}=await serviceGrant();readStatus=await readNativeAutonomousStatusV1(runtime,grant,program);
+      assert.equal(readStatus?.state,'WAIT');assert(readStatus.recorded_revision>=last.revision);assert.equal(readStatus.action_authority,false);
+     }
+     postPhase=1;notifier(await observe(4,23));
+    }
     else if(applied===2&&checkpoint?.source_event_ref===events[4]?.soil&&checkpoint.state==='WAIT'&&postPhase===1){postPhase=2;notifier(events[4].soil);}
     else if(postPhase===2){assert.equal(await receiptCount(),2);postPhase=3;notifier(await observe(6,23));}
     else if(postPhase===3&&outcomes.some(o=>o.reason==='NATIVE_DAILY_IRRIGATION_CAP_REACHED')){assert.equal(await taskCount(),2);assert.equal(await receiptCount(),2);unavailable=true;postPhase=4;notifier('TEST_ONLY-b12-source-disconnected');}
@@ -215,7 +237,14 @@ export async function runFopNativeAutonomousDispatchFixtureV1(x){
    const budget=(await runtime.query("SELECT fact_id,record_json FROM public.facts WHERE source='fop/autonomous/native-daily-depth-reservation/test-only/v1' AND record_json#>>'{payload,field_id}'=$1",[field])).rows.map(r=>r.record_json.payload.body);
    assert.equal(budget.length,2);assert.equal(budget.reduce((n,r)=>n+r.reserved_micro_mm,0),20_000_000);assert(budget.every(r=>r.cap_micro_mm===20_000_000&&r.scope.program_fact_id===program.fact_id&&r.physical_execution===false));
    assert(!submitted.has(entries[2].plan.operation_plan_id));assert(outcomes.some(o=>o.reason==='NATIVE_DAILY_IRRIGATION_CAP_REACHED'));
-   const r={status:'PASS_FOP_B12_NATIVE_AUTONOMOUS_MULTI_OPERATION_DAILY_CAP_TEST_ONLY',manager_logged_out:true,interactive_operations_after_setup:0,actual_service_account:true,program_fact_id:program.fact_id,authorized_plans:planIds,native_task_count:2,native_receipt_count:2,automatic_followup_count:2,daily_cap_mm:20,reserved_depth_mm:20,third_plan_denied:true,simulated_water_m3:.20,simulated_cost_minor:40,remaining_virtual_water_m3:.30,actual_cost:null,actual_operating_fact_written:false,source_disconnect_and_recovery:true,owner_revocation_stopped:true,duplicate_event_no_duplicate_receipt:true,successful,budget,history,events,outcomes,test_only:true,physical_execution:false,production:false};
+   let durableEvidence;
+   if(durable){
+    assert.equal(restartCount,1);assert.deepEqual(await durable.readCheckpoint(),checkpoint);assert.equal(checkpoint.state,'STOPPED');
+    const persisted=(await runtime.query("SELECT record_json FROM public.facts WHERE source='fop/autonomous/native-checkpoint/test-only/v1' AND record_json#>>'{payload,program_fact_id}'=$1",[program.fact_id])).rows.map(r=>r.record_json.payload.body.checkpoint).sort((a,b)=>a.revision-b.revision);
+    assert.deepEqual(persisted,history);assert.equal(persisted.at(-1).next_check_at_ms,null);
+    durableEvidence={status:'PASS_B13_NATIVE_DURABLE_HOST_RESTART_TEST_ONLY',host_restarts:restartCount,checkpoint_revision_count:persisted.length,first_readback_status:readStatus,terminal_state:checkpoint.state,actual_os_process_restart:false,action_authority:false};
+   }
+   const r={status:'PASS_FOP_B12_NATIVE_AUTONOMOUS_MULTI_OPERATION_DAILY_CAP_TEST_ONLY',...(durableEvidence?{durable_checkpoint:durableEvidence}:{}),manager_logged_out:true,interactive_operations_after_setup:0,actual_service_account:true,program_fact_id:program.fact_id,authorized_plans:planIds,native_task_count:2,native_receipt_count:2,automatic_followup_count:2,daily_cap_mm:20,reserved_depth_mm:20,third_plan_denied:true,simulated_water_m3:.20,simulated_cost_minor:40,remaining_virtual_water_m3:.30,actual_cost:null,actual_operating_fact_written:false,source_disconnect_and_recovery:true,owner_revocation_stopped:true,duplicate_event_no_duplicate_receipt:true,successful,budget,history,events,outcomes,test_only:true,physical_execution:false,production:false};
    console.log(JSON.stringify(r));await writeFile(process.env.FOP_B8_RECEIPT,JSON.stringify(r,null,2)+'\n');return;
   }
   const planHistory=history.filter(x=>x.plan_review).map(x=>x.plan_review);

@@ -967,6 +967,7 @@ test(economicsReference?'R2 explicit historical comparison source and declared e
     const n=m.find(x=>x.fact_id===n2.fact_id),water=m.find(x=>x.fact_id===ir.fact_id);assert(n&&water);
     const mock=(original,state,candidate_id,revision)=>({...original,fact_id:'test-autonomous-'+state,feedback:null,manager_review_status:null,manager_review_summary:null,status:'AUTONOMOUS_REFERENCE_'+state,autonomous_reference:{state,candidate_id,plan_revision:revision,latest_recorded_revision:4,reference_status:'AWAIT_SCIENCE_WINDOW',conditional_window:null,test_only:true,action_authority:false,physical_execution:false}});
     m.push(mock(n,'LATEST_RECORDED_REFERENCE','N_BASE_REFERENCE',3),mock(n,'SUPERSEDED','N_BASE_REFERENCE',1),mock(water,'WITHDRAWN','IRRIGATION_REVIEW',2));
+     body.item.production_plan.autonomous_status={state:'WAIT',reason:'BELOW_REFERENCE_THRESHOLD_RECHECK',checked_at_ms:Date.now(),next_check_at_ms:Date.now()+60000,recorded_revision:4,freshness:'LAST_RECORDED',test_only:true,action_authority:false,physical_execution:false};
     await route.fulfill({response,json:body});
    };
    await ctx.route(projectionRoute,projection);
@@ -978,8 +979,9 @@ test(economicsReference?'R2 explicit historical comparison source and declared e
    await expect(auto.getByText('灌溉方案 · 系统已撤回',{exact:true})).toBeVisible();
    await expect(auto.getByText('基肥方案 · 已由新参考替代',{exact:true})).toBeVisible();
    await expect(auto.getByRole('button')).toHaveCount(0);
+   const runtimeStatus=rect('系统自主运行状态');await expect(runtimeStatus.getByText('最近记录：等待下次检查',{exact:true})).toBeVisible();await expect(runtimeStatus.getByText(/计划下次检查/)).toBeVisible();await expect(runtimeStatus.getByRole('button')).toHaveCount(0);
    await expect(rect('已保存生产措施与反馈').getByText('基肥方案 · 最近记录的系统参考',{exact:true})).toHaveCount(0);
-   await ctx.unroute(projectionRoute,projection);await action('刷新生产方案').click();await expect(auto).toHaveCount(0);
+   await ctx.unroute(projectionRoute,projection);await action('刷新生产方案').click();await expect(auto).toHaveCount(0);await expect(runtimeStatus).toHaveCount(0);
    assert.equal((await query("SELECT count(*)::int AS n FROM public.facts")).rows[0].n,before);
    console.log('PASS_B11_AUTONOMOUS_REFERENCE_BROWSER_PROJECTION_TEST_ONLY');
  }
