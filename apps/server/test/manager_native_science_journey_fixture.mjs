@@ -6,10 +6,11 @@ import {composeCustomerScienceReadersV1} from '../src/domain/decision/manager_cu
 // Injected provider sources are synthetic; browser forms still create every manager record.
 export function nativeScienceJourneyFixture({A,profile,subject,expires,query,sowing,includePK=false}){
  let epoch=0,pendingActivation=null;
- const snapshots=new Map();
+ const snapshots=new Map(),simulatedDepletion=new Map();
  const day=(offset)=>new Date(Date.now()+offset*86400000).toISOString().slice(0,10);
  const h=3600000, logical=new Date(Math.floor(Date.now()/h)*h).toISOString(), nextHour=new Date(Date.parse(logical)+h).toISOString(), nextDay=new Date(Date.parse(nextHour)+24*h).toISOString();
- const nativeSource=async(program,n)=>{
+ const nativeSource=async(program,n,depletionMm=n===1?70:50)=>{
+  assert(Number.isFinite(depletionMm)&&depletionMm>=0&&depletionMm<=200);simulatedDepletion.set(n,depletionMm);
   const scope={...profile.scope,field_id:A,season_id:program.payload.season_id,zone_id:"test-zone"},chain="test:science-browser-"+n;
   const exact={};
   const store=async(lane,data)=>{
@@ -71,7 +72,7 @@ export function nativeScienceJourneyFixture({A,profile,subject,expires,query,sow
   const scope=s.scope,exact=s.mcft.exact_pair;
   const state={ref:exact.state_record_ref,hash:exact.state_record_hash},forecast={ref:exact.forecast_record_ref,hash:exact.forecast_record_hash};
   assert.equal(trace.mcft.state_record.object_ref,state.ref);
-  const support=waterRef('hydraulic'),d={scope,day_start:nextHour,day_end:nextDay,hydraulic_support_hash:support.hash,stage_ref:waterRef('stage'),kc_ref:waterRef('kc'),et0_ref:waterRef('et0'),depletion_ref:waterRef('depletion-'+n),stage_status:'RESOLVED',stage_code:'MID_SEASON',stage_valid_from:nextHour,stage_valid_until:nextDay,et0_semantics:'FAO56_GRASS_PM_DAILY_MM',kc_semantics:'RESOLVED_STAGE_SINGLE_CROP_COEFFICIENT',depletion_time_role:'END_OF_DAY_NO_ACTION_FORECAST',et0_mm_day:5,kc:1.2,depletion_mm:n===1?70:50};
+  const support=waterRef('hydraulic'),d={scope,day_start:nextHour,day_end:nextDay,hydraulic_support_hash:support.hash,stage_ref:waterRef('stage'),kc_ref:waterRef('kc'),et0_ref:waterRef('et0'),depletion_ref:waterRef('depletion-'+n),stage_status:'RESOLVED',stage_code:'MID_SEASON',stage_valid_from:nextHour,stage_valid_until:nextDay,et0_semantics:'FAO56_GRASS_PM_DAILY_MM',kc_semantics:'RESOLVED_STAGE_SINGLE_CROP_COEFFICIENT',depletion_time_role:'END_OF_DAY_NO_ACTION_FORECAST',et0_mm_day:5,kc:1.2,depletion_mm:simulatedDepletion.get(n)};
   const context={scope,program_fact_id:p.fact_id,science_reference_applicability:'FAO56_STANDARD_REFERENCE_MATCHED',evidence_kind:'ISOLATED_FIXTURE',state_ref:state,forecast_ref:forecast,hydraulic_support_ref:support,issued_at:logical,valid_until:nextDay,depletion_semantics:'DEPLETION_FROM_FIELD_CAPACITY_MM',capacity_semantics:'FC_MINUS_PWP_TOTAL_AVAILABLE_WATER_MM',taw_mm:120,root_depth_cm:100,daily_points:[d]};
   const rs={'state_ref':state,'forecast_ref':forecast,'hydraulic_support_ref':support,'daily.0.stage_ref':d.stage_ref,'daily.0.kc_ref':d.kc_ref,'daily.0.et0_ref':d.et0_ref,'daily.0.depletion_ref':d.depletion_ref};
   const method=fact(p,'test-method-evidence-'+n,{scope,program_fact_id:p.fact_id,valid_until:nextDay,
@@ -81,7 +82,7 @@ export function nativeScienceJourneyFixture({A,profile,subject,expires,query,sow
   return {inputs:{irrigation:{scope,context:{...context,method_comparison:method}}},
     selection:[...Object.entries(rs).map(([k,x])=>({role:'irrigation.'+k,ref:x.ref,sha256:x.hash})),ref('irrigation.method_comparison',method)],assertCurrent(){}};
  };
- return {day, async activate(plan,n){await nativeSource(plan,n);epoch=n;},clear(){epoch=0;},
+ return {day, async activate(plan,n,depletionMm){await nativeSource(plan,n,depletionMm);epoch=n;},clear(){epoch=0;},
   activateOnNextSelection(plan,n){assert(!pendingActivation);let done;const settled=new Promise(ok=>{done=ok;});pendingActivation={plan,n,done};return settled;},
   sources:{async select(a){
     if(a.field_id!==A)return null;

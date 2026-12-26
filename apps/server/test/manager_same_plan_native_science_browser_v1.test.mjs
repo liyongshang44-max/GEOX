@@ -2,7 +2,9 @@ async function optionalPlanInput(page,label,options){const closed=page.locator("
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import Fastify from 'fastify';
-import {readFile,writeFile,mkdir} from 'node:fs/promises';
+import {readFile,writeFile,mkdir,rename} from 'node:fs/promises';
+import {createManagerAutonomousReferenceLoopV1} from '../src/services/manager_autonomous_reference_loop_v1.ts';
+import {ingestTelemetryV1} from '../src/services/telemetry_ingest_service_v1.ts';
 import {resolve,join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {randomUUID} from 'node:crypto';
@@ -22,6 +24,8 @@ const pg=process.env.GEOX_TEST_SOWING_PGLITE_MODULE;
 const dynamicRecovery=process.env.GEOX_TEST_DYNAMIC_CROP_RECOVERY==='1',economicsReference=process.env.GEOX_TEST_EXPLICIT_ECONOMICS_REFERENCE==='1';
 const continuous=process.env.GEOX_TEST_SCIENCE_TO_ANNUAL==='1',qualifiedPdfPath=process.env.GEOX_TEST_ADR_QUALIFIED_PDF_SOURCE,qualifiedNativeMode=process.env.GEOX_TEST_ADR_QUALIFIED_PDF_NATIVE_RUNTIME==='1';
 const sowingWindowChange=process.env.GEOX_TEST_SOWING_WINDOW_CHANGE==='1';
+const autonomousReferenceLoop=process.env.GEOX_TEST_AUTONOMOUS_REFERENCE_LOOP==='1';
+if(autonomousReferenceLoop&&(continuous||qualifiedPdfPath||dynamicRecovery||economicsReference))throw Error('Autonomous reference loop uses isolated native source fixture');
 if(sowingWindowChange&&!continuous)throw Error('Requires isolated continuous plan fixture');
 const dist=resolve('apps/web/.local-manager-r2-decide/dist');
 const output=resolve(process.env.GEOX_TEST_FARM_OUTPUT??'/tmp/geox-nutrient-native-browser');
@@ -530,6 +534,74 @@ test(economicsReference?'R2 explicit historical comparison source and declared e
  }
  await native.activate(p,1);generation=1;
  let first=await captureReviewedBasis(A,p,true);
+ if(autonomousReferenceLoop){
+  // Test fixture setup is complete. No browser or manager interaction during
+  // the subsequent backend ticks. Credentials below are isolated fixture-only;
+  // production service delegation is deliberately not claimed.
+  await browser.close();
+  const scope={...profile.scope,field_id:A,season_id:p.payload.season_id,program_id:p.payload.program_id};
+  const checkpoint=join(output,'autonomous-reference-checkpoint.json'),history=[];
+  const loadCheckpoint=async()=>{try{return JSON.parse(await readFile(checkpoint,'utf8'));}catch(e){if(e.code==='ENOENT')return null;throw e;}};
+  const grantCurrent=async()=>{try{const g=await auth.authorize(token,A,'READ_DECISION_BASIS');auth.assertCurrent(g,A,'READ_DECISION_BASIS');return g.field_id===A;}catch{return false;}};
+  let unavailable=false,reads=0;
+  const readSnapshot=async()=>{
+   if(unavailable)throw Error('TEST_ONLY observation disconnected');
+   reads++;
+   const r=await app.inject({method:'GET',url:'/api/v1/manager/fields/'+A+'/programs/'+p.payload.program_id+'?view=production-plan&fact_id='+p.fact_id,headers:{cookie:'geox_whole_test='+token}});
+   assert.equal(r.statusCode,200,r.body.slice(0,200));const x=r.json().item;return {scope:{...scope,season_id:x.payload.season_id,program_id:x.payload.program_id},program_fact_id:x.fact_id,program_status:x.payload.status,production_plan:x.production_plan,test_only:true,action_authority:false};
+  };
+  const persist=async(expected,next)=>{assert.equal((await loadCheckpoint())?.revision??0,expected);await writeFile(checkpoint+'.tmp',JSON.stringify(next));await rename(checkpoint+'.tmp',checkpoint);history.push(next);};
+  const window={scope,approval_ref:'isolated-autonomous-observation-test',valid_until_ms:Date.now()+180000,interval_ms:1000,test_only:true,production_hold:true};
+  const ports={clock:()=>Date.now(),grantCurrent,readSnapshot,readCheckpoint:loadCheckpoint,persist};
+  let loop=createManagerAutonomousReferenceLoopV1(window,ports);
+  const before=(await query("SELECT count(*)::int n FROM public.facts WHERE source LIKE 'manager/field-program/%'")).rows[0].n;
+  // Reuse the actual raw -> device observation ingestion route's service.
+  // It explicitly excludes SIMULATED_DEV_ONLY from formal Stage-1. A separate
+  // fixture-only root-zone simulator supplies its own scenario truth; these
+  // point samples are not promoted as actual field root-zone measurements.
+  await db.exec(await readFile(new URL('../db/migrations/2026_06_06_c8_formal_e2e_telemetry_projection_v1.sql',import.meta.url),'utf8'));
+  await db.exec('CREATE TABLE IF NOT EXISTS device_status_index_v1(tenant_id text,device_id text,last_telemetry_ts_ms bigint,last_heartbeat_ts_ms bigint,battery_percent int,rssi_dbm int,fw_ver text,updated_ts_ms bigint,PRIMARY KEY(tenant_id,device_id))');
+  const sourceEvents=[];let lastTs=0;
+  const simulatedObservation=async(n,soilPct)=>{
+   assert(await grantCurrent());const ts=Math.max(Date.now(),lastTs+1);lastTs=ts;
+   const ctx={source:'autonomous-isolated-native-simulator',...profile.scope,field_id:A,quality_flags:['OK','SIMULATED_DEV_ONLY'],confidence:1,source_lane:'SIMULATED_DEV_ONLY',is_simulated:true,formal_eligible:false,evidence_level:'DEBUG',dev_source:'DEVICE_SIMULATOR_V1'};
+   const station=await ingestTelemetryV1(pool,{tenant_id:scope.tenant_id,device_id:'TEST_ONLY-weather-station',metric:'air_temperature',value:24,unit:'celsius',ts_ms:ts},ctx);
+   const soil=await ingestTelemetryV1(pool,{tenant_id:scope.tenant_id,device_id:'TEST_ONLY-rootzone-scenario-probe',metric:'soil_moisture',value:soilPct,unit:'percent',ts_ms:ts},ctx);
+   const observed=(await query('SELECT record_json FROM public.facts WHERE fact_id=$1',[soil.observation.fact_id])).rows[0].record_json;
+   assert.equal(observed.payload.source_lane,'SIMULATED_DEV_ONLY');assert.equal(observed.payload.formal_eligible,false);assert.equal(observed.payload.is_simulated,true);assert.equal(observed.entity.field_id,A);
+   // Only this synthetic scenario defines homogeneous 0.30 field capacity,
+   // 1000mm root zone, and ground truth moisture. No real point-to-root-zone
+   // inference is established, and the original science consumes exact TEST_ONLY pairs.
+   const depletion=Math.round((30-soilPct)*10);
+   await native.activate(p,n,depletion);
+   sourceEvents.push({station:station.observation.fact_id,soil:soil.observation.fact_id,synthetic_depletion_mm:depletion,test_only:true,formal_eligible:false});
+   return soil.observation.fact_id;
+  };
+  const initial=await simulatedObservation(2,25);
+  let result=await loop.tick(initial);assert.equal(result.state,'WAIT');assert.equal(result.reason,'BELOW_REFERENCE_THRESHOLD_RECHECK');assert(result.next_check_at_ms>result.checked_at_ms);
+  assert.equal(await loop.tick(initial),null);
+  // Real backend timer automatically rechecks after persisted next_check,
+  // without a click, fetch from a page, or a new simulated event.
+  let loopError;loop.start(e=>{loopError=e;});
+  const limit=Date.now()+5000;
+  while(history.length<2&&!loopError&&Date.now()<limit)await new Promise(r=>setTimeout(r,50));
+  assert.equal(loopError,undefined);assert.equal(history.length,2);assert.equal(history[1].state,'WAIT');assert.equal(history[1].source_event_ref,initial);
+  loop.stop();loop=createManagerAutonomousReferenceLoopV1(window,ports);
+  const dry=await simulatedObservation(3,23);
+  result=await loop.tick(dry);assert.equal(result.state,'REVIEW_REQUIRED');assert.equal(result.reason,'IRRIGATION_REFERENCE_DOSE_NOT_ESTABLISHED');
+  assert.deepEqual(result.candidate_ids,['IRRIGATION_REVIEW']);
+  // Simulated disconnection is not a zero reading nor an executable dose.
+  unavailable=true;result=await loop.tick('synthetic-disconnected');assert.equal(result.state,'WAIT');assert.equal(result.reason,'SOURCE_OR_CONNECTION_UNAVAILABLE');
+  unavailable=false;const reconnected=await simulatedObservation(4,25);
+  result=await loop.tick(reconnected);assert.equal(result.state,'WAIT');
+  const n=reads,grants=[...owner.field_grants];owner.field_grants=grants.filter(x=>x!=='READ_DECISION_BASIS');owner.revision++;
+  result=await loop.tick('synthetic-revoked');assert.equal(result.state,'STOPPED');assert.equal(result.next_check_at_ms,null);assert.equal(reads,n);assert.equal(await loop.tick('synthetic-after-revoke'),null);
+  loop.stop();const after=(await query("SELECT count(*)::int n FROM public.facts WHERE source LIKE 'manager/field-program/%'")).rows[0].n;
+  assert.equal(after,before);assert(history.every(h=>h.test_only&&h.production_hold&&!h.action_authority&&!h.physical_execution));assert.equal(history.length,6);assert.equal(sourceEvents.length,3);
+  const plan=await query("SELECT fact_id FROM public.facts WHERE fact_id=$1",[p.fact_id]);assert.equal(plan.rows[0].fact_id,p.fact_id);
+  await writeFile(join(output,'autonomous-reference-evidence.json'),JSON.stringify({scope,background_browser_closed:true,interactive_operations_after_setup:0,history,sourceEvents,reads,physical_execution:false,simulation_execution:false,real_resource_availability:false,production_hold:true,test_only:true,base_fact_count:before,manager_plan_fact_count_after:after},null,2));
+  console.log('PASS_AUTONOMOUS_REFERENCE_BROWSER_CLOSED_WAIT_CHANGE_UNKNOWN_REVOKE_CHECKPOINT_NO_EXECUTION_TEST_ONLY');return;
+ }
  assert.equal(science(first).results.nitrogen.candidate.effective_n_kg_ha,110);
  await expect(seasonalBaseline.getByText(/已有 [1-9]\d* 项科学参考候选/)).toBeVisible();
  await expect(seasonalBaseline.getByText(/单项需求参考/).first()).toBeVisible();

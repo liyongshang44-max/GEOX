@@ -1,0 +1,83 @@
+// TEST_ONLY background reference coordinator. It consumes the original
+// authorized plan read projection; it is NOT an agronomic calculator,
+// credential issuer, task dispatcher, or real execution / accounting writer.
+type Scope={tenant_id:string;project_id:string;group_id:string;field_id:string;season_id:string;program_id:string};
+type Window={scope:Scope;approval_ref:string;valid_until_ms:number;interval_ms:number;test_only:true;production_hold:true};
+type Snapshot={scope:Scope;program_fact_id:string;program_status:string;production_plan:any;test_only:true;action_authority:false};
+type State="WAIT"|"REVIEW_REQUIRED"|"AWAITING_AUTHORIZATION"|"STOPPED";
+export type AutonomousReferenceCheckpointV1={
+ scope:Scope;approval_ref:string;revision:number;source_event_ref:string|null;program_fact_id:string|null;
+ state:State;reason:string;checked_at_ms:number;next_check_at_ms:number|null;
+ candidate_ids:string[];test_only:true;production_hold:true;physical_execution:false;action_authority:false;
+};
+type Ports={
+ clock:()=>number;
+ // Host must resolve a fresh, independently scoped grant; no reuse of a
+ // browser token or synthetic authority is permitted in real deployment.
+ grantCurrent:()=>Promise<boolean>;
+ readSnapshot:()=>Promise<Snapshot>;
+ readCheckpoint:()=>Promise<AutonomousReferenceCheckpointV1|null>;
+ persist:(expectedRevision:number,next:AutonomousReferenceCheckpointV1)=>Promise<void>;
+};
+const keys=['tenant_id','project_id','group_id','field_id','season_id','program_id'] as const;
+const id=(x:unknown):x is string=>typeof x==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$/.test(x);
+const positive=(x:unknown):x is number=>typeof x==='number'&&Number.isFinite(x)&&x>0;
+const validScope=(s:Scope)=>keys.every(k=>id(s?.[k]));
+const sameScope=(a:Scope,b:Scope)=>validScope(a)&&validScope(b)&&keys.every(k=>a[k]===b[k]);
+function project(x:Snapshot,w:Window):{state:State;reason:string;candidate_ids:string[]}{
+ if(!sameScope(x.scope,w.scope)||x.test_only!==true||x.action_authority!==false||!id(x.program_fact_id))throw Error('AUTONOMOUS_SCOPE_INVALID');
+ if(!['DRAFT','ACTIVE'].includes(x.program_status))return {state:'STOPPED',reason:'PROGRAM_NOT_OPEN',candidate_ids:[]};
+ const p=x.production_plan,preview=p?.sources?.current_science_preview;
+ if(p?.program_fact_id!==x.program_fact_id||p?.season_id!==w.scope.season_id||!preview||
+  preview.status!=='CURRENT_REFERENCE_PREVIEW'||preview.action_authority!==false||preview.test_only!==true||preview.production_eligible!==false||
+  preview.persisted!==false||!Array.isArray(preview.candidates))
+  return {state:'WAIT',reason:'CURRENT_SCIENCE_UNAVAILABLE',candidate_ids:[]};
+ const rows=preview.candidates.filter((c:any)=>c?.candidate_id==='IRRIGATION_REVIEW'&&c.action_authority===false),days=preview.reference_summary?.irrigation_days;
+ if(rows.length>1)return {state:'REVIEW_REQUIRED',reason:'AMBIGUOUS_IRRIGATION_REFERENCE',candidate_ids:[]};
+ if(!rows.length){
+  const below=Array.isArray(days)&&days.length>0&&days.every((d:any)=>d.threshold_status==='BELOW_RAW'&&typeof d.depletion_mm==='number'&&typeof d.raw_mm==='number'&&d.depletion_mm<d.raw_mm);
+  return {state:'WAIT',reason:below?'BELOW_REFERENCE_THRESHOLD_RECHECK':'NO_APPLICABLE_CURRENT_IRRIGATION_REFERENCE',candidate_ids:[]};
+ }
+ const candidate=rows[0].measure;
+ // A scientific review is not a prescription; maximum bounds and declared
+ // resources are not an executable dose or verified available capacity.
+ if(!positive(candidate?.gross_depth_mm))return {state:'REVIEW_REQUIRED',reason:'IRRIGATION_REFERENCE_DOSE_NOT_ESTABLISHED',candidate_ids:['IRRIGATION_REVIEW']};
+ return {state:'AWAITING_AUTHORIZATION',reason:'REQUIRES_VERIFIED_RESOURCE_AND_EXECUTION_AUTHORITY',candidate_ids:['IRRIGATION_REVIEW']};
+}
+export function createManagerAutonomousReferenceLoopV1(window:Window,ports:Ports){
+ const start=ports.clock();
+ if(window.test_only!==true||window.production_hold!==true||!validScope(window.scope)||!id(window.approval_ref)||!Number.isSafeInteger(start)||
+  !Number.isSafeInteger(window.valid_until_ms)||window.valid_until_ms<=start||window.valid_until_ms-start>24*3600000||
+  !Number.isSafeInteger(window.interval_ms)||window.interval_ms<1000||window.interval_ms>3600000)
+  throw Error('AUTONOMOUS_TEST_WINDOW_INVALID');
+ const w:Window=structuredClone(window);let busy=false,stopped=false,last=start,timer:ReturnType<typeof setInterval>|undefined;
+ async function tick(eventRef?:string){
+  if(eventRef!==undefined&&!id(eventRef))throw Error('AUTONOMOUS_EVENT_REF_INVALID');
+  if(busy||stopped)return null;busy=true;
+  try{
+   const now=ports.clock();if(!Number.isSafeInteger(now)||now<last)throw Error('AUTONOMOUS_CLOCK_INVALID');last=now;
+   const before=await ports.readCheckpoint();
+   if(before&&(!sameScope(before.scope,w.scope)||before.approval_ref!==w.approval_ref||before.test_only!==true||before.action_authority!==false||before.production_hold!==true||!Number.isSafeInteger(before.revision)||before.revision<1))throw Error('AUTONOMOUS_CHECKPOINT_SCOPE_INVALID');
+   if(before?.state==='STOPPED'){stopped=true;return null;}
+   const granted=now<w.valid_until_ms&&await ports.grantCurrent();
+   if(granted&&before&&before.next_check_at_ms!==null&&now<before.next_check_at_ms&&(!eventRef||eventRef===before.source_event_ref))return null;
+   let p:{state:State;reason:string;candidate_ids:string[]},program_fact_id:string|null=null;
+   if(!granted)p={state:'STOPPED',reason:now>=w.valid_until_ms?'APPROVAL_EXPIRED':'AUTHORITY_REVOKED',candidate_ids:[]};
+   else{
+    try{const snap=await ports.readSnapshot();p=project(snap,w);program_fact_id=snap.program_fact_id;}
+    catch(e){if((e as Error)?.message==='AUTONOMOUS_SCOPE_INVALID')throw e;p={state:'WAIT',reason:'SOURCE_OR_CONNECTION_UNAVAILABLE',candidate_ids:[]};}
+    if(stopped||ports.clock()>=w.valid_until_ms||!await ports.grantCurrent()){p={state:'STOPPED',reason:'AUTHORITY_REVOKED_OR_WINDOW_ENDED',candidate_ids:[]};program_fact_id=null;}
+   }
+   if(stopped)return null;
+   const at=ports.clock();if(!Number.isSafeInteger(at)||at<now)throw Error('AUTONOMOUS_CLOCK_INVALID');
+   const next:AutonomousReferenceCheckpointV1={scope:w.scope,approval_ref:w.approval_ref,revision:(before?.revision??0)+1,source_event_ref:eventRef??before?.source_event_ref??null,
+    program_fact_id,state:p.state,reason:p.reason,candidate_ids:p.candidate_ids,checked_at_ms:at,
+    next_check_at_ms:p.state==='STOPPED'?null:Math.min(at+w.interval_ms,w.valid_until_ms),test_only:true,production_hold:true,physical_execution:false,action_authority:false};
+   await ports.persist(before?.revision??0,structuredClone(next));
+   if(next.state==='STOPPED'){stopped=true;if(timer)clearInterval(timer);}
+   return next;
+  }finally{busy=false;}
+ }
+ return {tick,start(onError:(error:unknown)=>void){if(timer||stopped)throw Error('AUTONOMOUS_LOOP_ALREADY_STARTED_OR_STOPPED');const run=()=>void tick().catch(e=>{stopped=true;if(timer)clearInterval(timer);onError(e);});timer=setInterval(run,w.interval_ms);run();},
+  stop(){stopped=true;if(timer)clearInterval(timer);}};
+}
