@@ -1,3 +1,4 @@
+import {historicalCropComparisonExampleV1} from "../domain/crop/crop_planning_v1.js";
 // Read existing indexes only. Recorded assertions are not qualified current state,
 // asset enrollment, alert clearance or evidence of execution.
 import type {FastifyInstance} from 'fastify';
@@ -29,6 +30,8 @@ export type ManagerRecordedFieldContextConfigV1={
  resolvePublicSoilReference?:(a:ManagerAuthorityV1,b:Scope&{geometry:unknown;updated_ts_ms:string;boundary_sha256:string},region:FieldRegionHintV1)=>Promise<(BroPublicSoilReferenceV1&{source_display_valid_until:string})|null>;
  resolvePublicSoilGridReference?:(a:ManagerAuthorityV1,b:Scope&{geometry:unknown;updated_ts_ms:string;boundary_sha256:string})=>Promise<(SoilGridsPublicReferenceV1&{source_display_valid_until:string})|null>;
  publicStationHistory?:{scope:Scope;archive:RetainedKnmiStationReferenceV1};
+ // Explicit test example composition, separate from the station archive.
+ historicalCropComparisonExample?:{scope:Scope;example_id:string};
  // Trusted local source-use/display selection, not inferred from land permission.
  resolveS2Reference?:(authority:ManagerAuthorityV1)=>Promise<(RetainedS2FieldReferenceV1&{source_display_valid_until?:string;source_selection_sha256?:string})|null>;
  // Optional trusted existing Case reader, not a grant issuer. It must perform current
@@ -200,6 +203,17 @@ export function registerManagerRecordedFieldContextV1(app:FastifyInstance,pool:P
     }catch(e){if(c)await c.query('ROLLBACK').catch(()=>{});if(e instanceof ManagerAuthorityErrorV1)throw e;current();return null;}finally{c?.release();}
    };
    const historical=await publicCrop();current();
+   const exampleBinding=config?.historicalCropComparisonExample;
+   // The original historical source must be currently visible in this exact
+   // test scope. Its presence alone never enables an economics example.
+   const example=exampleBinding&&historical?.stations&&keys.every(k=>exampleBinding.scope[k]===a[k])
+     ?historicalCropComparisonExampleV1(exampleBinding.example_id):null;
+   const exampleGrant=example?await programReadable():null;
+   const historicalExample=example&&exampleGrant&&historical?.stations?{...example,field_id,geometry_sha256:historical.stations.geometry_sha256,
+    valid_until:new Date(Math.min(a.valid_until_ms,exampleGrant.valid_until_ms,Date.parse(historical.stations.valid_until))).toISOString()}:null;
+   current();
+   if(exampleGrant)authority.assertCurrent(exampleGrant,field_id,'READ_FIELD_PROGRAM');
+
    const environment=async()=>{
     if(!config?.resolveRegionHint)return null;
     const binding=async()=>{
@@ -234,7 +248,8 @@ export function registerManagerRecordedFieldContextV1(app:FastifyInstance,pool:P
     if(!('program_id' in r))return r;
     const {program_id:_omit,...rest}=r;return rest;
    })};
-   return reply.send({ok:true,field_id,action_authority:false,crop:fresh(crop),devices:fresh(devices),plans:publishedPlans,biological_stage_authority:'NOT_ESTABLISHED',alerts:'NOT_ESTABLISHED',execution_evidence:visible?'RECORDED':'NOT_ESTABLISHED',...(visible?{execution_details:visible}:{}),...(historical?.crop&&Date.parse(historical.crop.valid_until)>Date.now()?{public_historical_crop:historical.crop,...(historical.soil?{public_soil_reference:historical.soil}:{})}:{}),...(env?.region&&Date.parse(env.region.valid_until)>Date.now()?{region_context:env.region}:{}),...(env?.soil&&Date.parse(env.soil.valid_until)>Date.now()?{public_soil_reference:env.soil}:{}),...(env?.soilGrid&&Date.parse(env.soilGrid.valid_until)>Date.now()?{public_soil_grid_reference:env.soilGrid}:{}),...(historical?.stations&&Date.parse(historical.stations.valid_until)>Date.now()?{public_station_history:historical.stations}:{}),...(s2&&Date.parse(s2.valid_until)>Date.now()?{retained_s2_reference:s2}:{})});
+   if(exampleGrant)authority.assertCurrent(exampleGrant,field_id,"READ_FIELD_PROGRAM");
+   return reply.send({ok:true,field_id,action_authority:false,crop:fresh(crop),devices:fresh(devices),plans:publishedPlans,biological_stage_authority:'NOT_ESTABLISHED',alerts:'NOT_ESTABLISHED',execution_evidence:visible?'RECORDED':'NOT_ESTABLISHED',...(visible?{execution_details:visible}:{}),...(historical?.crop&&Date.parse(historical.crop.valid_until)>Date.now()?{public_historical_crop:historical.crop,...(historical.soil?{public_soil_reference:historical.soil}:{})}:{}),...(env?.region&&Date.parse(env.region.valid_until)>Date.now()?{region_context:env.region}:{}),...(env?.soil&&Date.parse(env.soil.valid_until)>Date.now()?{public_soil_reference:env.soil}:{}),...(env?.soilGrid&&Date.parse(env.soilGrid.valid_until)>Date.now()?{public_soil_grid_reference:env.soilGrid}:{}),...(historical?.stations&&Date.parse(historical.stations.valid_until)>Date.now()?{public_station_history:historical.stations}:{}),...(historicalExample&&Date.parse(historicalExample.valid_until)>Date.now()?{historical_crop_comparison_example:historicalExample}:{}),...(s2&&Date.parse(s2.valid_until)>Date.now()?{retained_s2_reference:s2}:{})});
   }catch(e){if(e instanceof ManagerAuthorityErrorV1)return reply.code(e.status).send({ok:false,error:e.message});return reply.code(503).send({ok:false,error:'RECORDED_CONTEXT_UNAVAILABLE'});}
  });
 }

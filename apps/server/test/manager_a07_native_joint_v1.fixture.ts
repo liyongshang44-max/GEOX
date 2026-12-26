@@ -284,7 +284,7 @@ try{
  }};
  let s2Fixture:import('../src/services/retained_s2_field_reference_v1.js').RetainedS2FieldReferenceV1|null=null;let s2Display=true;
  authorityConfig.r2RecordedContext={resolveDisplay:async()=>null,resolveS2Reference:async a=>s2Display&&a.field_id===f?s2Fixture:null};
- if(climateHistory)authorityConfig.r2RecordedContext.publicStationHistory={scope:{tenant_id:t,project_id:p,group_id:g,field_id:f},archive:retainedKnmiStationReferenceV1(climateHistory)};
+ if(climateHistory){authorityConfig.r2RecordedContext.publicStationHistory={scope:{tenant_id:t,project_id:p,group_id:g,field_id:f},archive:retainedKnmiStationReferenceV1(climateHistory)};authorityConfig.r2RecordedContext.historicalCropComparisonExample={scope:{tenant_id:t,project_id:p,group_id:g,field_id:f},example_id:"FR_OISE_2010_2014_NL_HISTORICAL_CROP_COMPARISON_V1"};}
  authorityConfig.r2BasisSources={select:()=>r2Selection,retained:()=>r2Retained,historicalProductionAllowed:(a,season)=>!realManager&&intakeHistoryEnabled&&w1BrowserActive&&a.actor_id===actorId&&a.tenant_id===t&&a.project_id===p&&a.group_id===g&&a.field_id===w1BrowserField&&season===intakeHistorySeason,w3ReferenceEnabled:a=>w1BrowserActive&&a.actor_id===actorId&&a.mapping_version===mappingVersion&&a.tenant_id===t&&a.project_id===p&&a.group_id===g&&a.field_id===w1BrowserField,evaluateSoilAcidity:(a,program,report)=>{
   if(!w1BrowserActive||a.actor_id!==actorId||a.mapping_version!==mappingVersion||a.tenant_id!==t||a.project_id!==p||a.group_id!==g||a.field_id!==w1BrowserField||program.payload.field_id!==w1BrowserField||program.payload.crop_code!=='CORN'||program.payload.targets?.yield_target_basis?.product_type!=='GRAIN_MAIZE')return null;
   const scope={tenant_id:t,project_id:p,group_id:g,field_id:w1BrowserField};

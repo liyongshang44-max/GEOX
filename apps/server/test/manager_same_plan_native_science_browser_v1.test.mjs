@@ -11,7 +11,7 @@ import {createCustomerAdrNativeCompositionV1} from '../../../scripts/product/e2e
 import {createCustomerAdrGuardedBackendV1} from '../../../scripts/product/e2e01/customer-adr-guarded-backend.mjs';
 import {composeCustomerAdrLocalAdmission,customerAdrLocalGatewayBinding,customerAdrSourceGatewayRoute} from '../../../scripts/product/e2e01/customer-adr-local-admission.mjs';
 import {verifyOriginalPlanAnnualJourney} from './manager_original_plan_annual_journey_fixture.mjs';
-import {digest} from '../src/domain/field/soil_csv_p2_v1.ts';
+import {digest,sha256} from '../src/domain/field/soil_csv_p2_v1.ts';
 import {createManagerReviewedSowingReaderV1} from '../src/domain/decision/manager_reviewed_sowing_reader_v1.ts';
 import {composeCustomerScienceReadersV1} from '../src/domain/decision/manager_customer_science_composition_v1.ts';
 import {registerManagerPilotModuleV1} from '../src/modules/product/registerManagerPilotModuleV1.ts';
@@ -19,6 +19,7 @@ import {issuer,hash,customerWorkspaceProfile,customerWorkspaceDirectory,customer
 import {nativeScienceJourneyFixture} from './manager_native_science_journey_fixture.mjs';
 import {reviewedSowingFarmSourcesFixture} from './reviewed_sowing_farm_sources_fixture.mjs';
 const pg=process.env.GEOX_TEST_SOWING_PGLITE_MODULE;
+const dynamicRecovery=process.env.GEOX_TEST_DYNAMIC_CROP_RECOVERY==='1',economicsReference=process.env.GEOX_TEST_EXPLICIT_ECONOMICS_REFERENCE==='1';
 const continuous=process.env.GEOX_TEST_SCIENCE_TO_ANNUAL==='1',qualifiedPdfPath=process.env.GEOX_TEST_ADR_QUALIFIED_PDF_SOURCE,qualifiedNativeMode=process.env.GEOX_TEST_ADR_QUALIFIED_PDF_NATIVE_RUNTIME==='1';
 const dist=resolve('apps/web/.local-manager-r2-decide/dist');
 const output=resolve(process.env.GEOX_TEST_FARM_OUTPUT??'/tmp/geox-nutrient-native-browser');
@@ -38,7 +39,7 @@ function makeSowingPreviewPdf(){
   'trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n'+xref+'\n%%EOF\n';
  return {name:'TEST_ONLY-maize-preview.pdf',mimeType:'application/pdf',buffer:Buffer.from(pdf)};
 }
-test(qualifiedPdfPath?'R2 same original plan: reviewed PDF science, original basis and work replay':continuous?'R2 same original plan: science, receipt and annual accounting':'R2 same original plan: actual browser recomputes scientific N and native-pair irrigation references',{skip:!pg&&'requires isolated PGlite'},async t=>{
+test(economicsReference?'R2 explicit historical comparison source and declared economics readout':dynamicRecovery?'R2 non-maize planned-season exact draft recovery':qualifiedPdfPath?'R2 same original plan: reviewed PDF science, original basis and work replay':continuous?'R2 same original plan: science, receipt and annual accounting':'R2 same original plan: actual browser recomputes scientific N and native-pair irrigation references',{skip:!pg&&'requires isolated PGlite'},async t=>{
  await mkdir(output,{recursive:true});
  const {PGlite}=await import(pathToFileURL(pg).href),db=new PGlite(),app=Fastify();
  const chromium=(await import('@playwright/test')).chromium,expect=(await import('@playwright/test')).expect;
@@ -54,6 +55,14 @@ test(qualifiedPdfPath?'R2 same original plan: reviewed PDF science, original bas
  CREATE TABLE public.field_polygon_v1(tenant_id text,field_id text,polygon_geojson_json jsonb,updated_ts_ms bigint,PRIMARY KEY(tenant_id,field_id));
  CREATE TABLE public.field_season_index_v1(tenant_id text,field_id text,season_id text,name text,crop text,start_date date,end_date date,status text,created_ts_ms bigint,updated_ts_ms bigint,
  PRIMARY KEY(tenant_id,field_id,season_id));`);
+ if(economicsReference)await db.exec(`
+ CREATE SCHEMA geox_manager_v1;
+ CREATE TABLE geox_manager_v1.field_crop_review_p3_v1 (
+ tenant_id text NOT NULL,project_id text NOT NULL,group_id text NOT NULL,field_id text NOT NULL,
+ review_id text NOT NULL,actor_id text NOT NULL, intent_sha256 text NOT NULL,
+ basis jsonb NOT NULL,result jsonb NOT NULL,result_sha256 text NOT NULL,created_at timestamptz NOT NULL,
+ PRIMARY KEY(tenant_id,project_id,group_id,field_id,review_id),
+ FOREIGN KEY(tenant_id,field_id) REFERENCES public.field_index_v1(tenant_id,field_id));`);
  if(continuous)await db.exec(`
  CREATE TABLE public.operation_plan_index_v1(tenant_id text,project_id text,group_id text,field_id text,operation_plan_id text,status text,season_id text,program_id text,act_task_id text,receipt_fact_id text,source_fact_id text,updated_ts bigint);
  CREATE TABLE public.dispatch_queue_v1(tenant_id text,project_id text,group_id text,act_task_id text,queue_id text,command_id text,task_fact_id text,outbox_fact_id text,publish_fact_id text,ack_fact_id text,receipt_fact_id text,state text,dispatch_started bool,lease_until_ts bigint);
@@ -71,7 +80,7 @@ test(qualifiedPdfPath?'R2 same original plan: reviewed PDF science, original bas
  const owner={schema:'geox.local-owner-customer-workspace.v1',decision:'AUTHORIZE_INDEPENDENT_CUSTOMER_TEST_ONLY',
   subject,farm_name:'TEST_ONLY 同季审计',revision:1,status:'ACTIVE',create_status:'ACTIVE',approval_ref:'whole-season-fixture',expires_at:expires,
   field_grants:['READ_FIELD_GEOMETRY','READ_FIELD_PROGRAM','WRITE_FIELD_PROGRAM','CREATE_PLANNED_SEASON','READ_FIELD_WORK_RECORD','WRITE_FIELD_WORK_RECORD',
-   'READ_DECISION_BASIS','CAPTURE_DECISION_BASIS','READ_PRODUCTION_INPUTS','WRITE_PRODUCTION_INPUTS',...(!continuous?['READ_SHARED_RESOURCES','WRITE_SHARED_RESOURCES']:[]),...((qualifiedPdfPath||!continuous)?['UPDATE_FIELD']:[])]};
+   'READ_DECISION_BASIS','CAPTURE_DECISION_BASIS','READ_PRODUCTION_INPUTS','WRITE_PRODUCTION_INPUTS',...(economicsReference?['READ_CROP_REVIEW','REQUEST_CROP_REVIEW']:[]),...(!continuous?['READ_SHARED_RESOURCES','WRITE_SHARED_RESOURCES']:[]),...((qualifiedPdfPath||!continuous)?['UPDATE_FIELD']:[])]};
  const profile=customerWorkspaceProfile(owner,subject),A=profile.field_id;
  // Exact independent ADR durable source for an explicitly opted-in isolated run.
  // No external PDF in repo; normal CI still proves preview without intake.
@@ -131,15 +140,16 @@ test(qualifiedPdfPath?'R2 same original plan: reviewed PDF science, original bas
   if(!qualifiedFixture||a.field_id!==A||program.fact_id!==qualifiedPlan?.fact_id)return null;
   try{return {usage:'CUSTOMER_INTERNAL_TEST_ONLY_SOWING_REFERENCE',organization_id:profile.organizationRef.id,tenant_id:a.tenant_id,actor_id:a.actor_id,credential_ref:a.credential_ref,field_grant_ref:a.grant_source_ref.id,boundary_sha256:qualifiedBoundary,projection:qualifiedFixture.project({fields:qualifiedFields})};}catch{return null;}
  }}):undefined;
+ const explicitEconomicsContext={resolveDisplay:async()=>null,publicStationHistory:{scope:fscope,archive:{source:'KNMI_RETAINED_DAILY_STATION_HISTORY',source_url:'https://example.invalid/isolated-station',source_artifact_id:'TEST_ONLY-station-reference',geometry_sha256:sha256(JSON.stringify({type:'Polygon',coordinates:[[[4,51],[4.01,51],[4.01,51.01],[4,51.01],[4,51]]]})),scientific_qualification:'NOT_ESTABLISHED',spatial_transfer:'STATION_TO_FIELD_TRANSFER_NOT_ESTABLISHED',future_weather_prediction:false,action_authority:false,stations:[]}}};
  const auth=registerManagerPilotModuleV1(app,pool,{clock:()=>Date.now(),issuer,canonicalTenantRef:profile.tenantRef,customerWorkspaceName:owner.farm_name,r2DecisionWorkbench:'TEST_ONLY',r2PassiveFieldWork:'TEST_ONLY',
   identity:{kind:'FORMAL_PROVIDER_NEUTRAL_IDENTITY',async verify(x){assert.equal(x,token);return x;},
    authorize(x){assert.equal(x,token);return {issuer,subject,principal_kind:'HUMAN',canonical_tenant_ref:profile.tenantRef,membership_ref:profile.membershipRef,
     membership_status:'ACTIVE',mapping_version:'fdw-local-mapping-v1',credential_ref:hash(x),valid_until:expires};},authorizeResource(){return {};},invalidate(){}},
-  ...d,...(pdfComposition?{customerAdrSources:pdfComposition}:{}),...(continuous?{r2RecordedContext:{
+  ...d,...(pdfComposition?{customerAdrSources:pdfComposition}:{}),...(economicsReference?{r2RecordedContext:explicitEconomicsContext}:{}),...(continuous?{r2RecordedContext:{
   async resolveDisplay(a,kind){return caseInput&&caseAllowed&&kind==='plans'?{scope:fscope,actor_id:a.actor_id,credential_ref:a.credential_ref,kind,
     approval_ref:'isolated-continuous-execution-display',valid_until:new Date(Date.now()+15000).toISOString()}:null;},
   async resolveExecutionCase(x){assert.equal(x.credential,token);return caseAllowed&&x.plan_ref==='fixture-operation'&&x.task_ref==='fixture-task'?structuredClone(caseInput):null;}
- }}:{}),r2BasisSources:{historicalProductionAllowed:(a,season)=>continuous&&customerHistoricalProductionAllowed(owner,a,season,subject),...native.sources,...(reviewedPdfReader?{readProductionScienceInputs:composeCustomerScienceReadersV1(async()=>null,reviewedPdfReader)}:{})}});
+ }}:{}),r2BasisSources:{...(dynamicRecovery?{w3ReferenceEnabled:a=>a.field_id===A&&a.tenant_id===profile.scope.tenant_id&&a.project_id===profile.scope.project_id&&a.group_id===profile.scope.group_id}:{}),historicalProductionAllowed:(a,season)=>continuous&&customerHistoricalProductionAllowed(owner,a,season,subject),...native.sources,...(reviewedPdfReader?{readProductionScienceInputs:composeCustomerScienceReadersV1(async()=>null,reviewedPdfReader)}:{})}});
  const address=await app.listen({host:'127.0.0.1',port:0});
  browser=await chromium.launch({executablePath:process.env.GEOX_TEST_CHROMIUM??'/usr/bin/chromium',headless:true,args:['--no-sandbox']});
  const ctx=await browser.newContext({viewport:{width:1440,height:1000}});ctx.setDefaultTimeout(12000);
@@ -198,8 +208,56 @@ test(qualifiedPdfPath?'R2 same original plan: reviewed PDF science, original bas
   const saved=await page.evaluate(async({field,geometry})=>{const session=await (await fetch('/api/session')).json();const path='/api/v1/manager/fields/'+field;const before=await (await fetch(path+'/geometry')).json();const r=await fetch(path,{method:'PUT',headers:{'content-type':'application/json','x-fdw-csrf':session.csrf},body:JSON.stringify({polygon_geojson:geometry,expected_updated_ts_ms:before.field_updated_ts_ms})});return {status:r.status,geometry:await (await fetch(path+'/geometry')).json()};},{field:A,geometry});
   assert.equal(saved.status,200);assert.deepEqual(saved.geometry.geometry,geometry);qualifiedBoundary=digest({geometry,updated_ts_ms:String(saved.geometry.geometry_updated_ts_ms)});
  }
+ if(economicsReference){
+  const input=value=>({value,source_ref:'TEST_ONLY declared economics',source_date:day(0)});
+  const request={review_id:'test-economics-example',crop_codes:['CORN','SOYBEAN'],target_start_date:day(1),target_end_date:day(150),documents:[],economics:{currency:'EUR',candidates:[
+   {crop_code:'CORN',product_basis:'MARKETABLE_PRODUCT_MASS',marketable_yield_t_per_ha:input(40),sale_price_per_t:input(45),variable_cost_per_ha:input(1250)},
+   {crop_code:'SOYBEAN',product_basis:'MARKETABLE_PRODUCT_MASS',marketable_yield_t_per_ha:input(3),sale_price_per_t:input(480),variable_cost_per_ha:null}
+  ]}};
+  const ack=await page.evaluate(async({field,request})=>{const session=await (await fetch('/api/session')).json();const r=await fetch('/api/v1/manager/fields/'+field+'/crop-reviews',{method:'POST',headers:{'content-type':'application/json','x-fdw-csrf':session.csrf},body:JSON.stringify(request)});return {status:r.status,body:await r.json()};},{field:A,request});
+  assert.equal(ack.status,200,JSON.stringify(ack));assert.equal(ack.body.result.economics.candidates[1].variable_cost_per_ha,null);
+  const count=async()=> (await query('SELECT count(*)::int AS n FROM public.facts')).rows[0].n;
+  const before=await count();
+  const enterCompare=async()=>{await page.goto(address+'/manager/decisions');await open('TEST_ONLY 田块 A');await tab('作物方案比较');await expect(page.getByText('550 EUR/ha',{exact:true})).toBeVisible();};
+  await enterCompare();await expect(page.getByText(/27\.78 t\/ha 销量；31\.25 EUR\/t 售价/)).toBeVisible();
+  await expect(page.getByText(/外部历史部分成本：522 EUR\/ha/)).toHaveCount(0);
+  explicitEconomicsContext.historicalCropComparisonExample={scope:fscope,example_id:'FR_OISE_2010_2014_NL_HISTORICAL_CROP_COMPARISON_V1'};
+  await enterCompare();await expect(page.getByText(/外部历史部分成本：522 EUR\/ha/)).toBeVisible();
+  const corn=page.locator('article.r2Candidate').filter({has:page.getByRole('heading',{name:'玉米',exact:true})});
+  await corn.getByText('来源与限制',{exact:true}).click();await expect(corn.getByText(/覆盖表4部分成本所需销量约 2\.38–3\.23 t\/ha/)).toBeVisible();
+  delete explicitEconomicsContext.historicalCropComparisonExample;
+  await enterCompare();await expect(page.getByText(/外部历史部分成本：522 EUR\/ha/)).toHaveCount(0);
+  assert.equal(await count(),before);
+  console.log('PASS_EXPLICIT_HISTORICAL_EXAMPLE_NO_FIELD_ID_BRANCH_DECLARED_ECONOMICS_READOUT_TEST_ONLY');
+  return;
+ }
  await planTab();
  await action('已确定玉米 · 新建计划季').click();
+ if(dynamicRecovery){
+  await page.getByLabel('计划作物',{exact:true}).selectOption('WHEAT');
+  await page.getByLabel('计划名称').fill('TEST_ONLY 小麦恢复');
+  await page.getByLabel('计划开始日期').fill(day(1));
+  await page.getByLabel('计划结束日期').fill(day(150));
+  const count=async()=> (await query('SELECT count(*)::int AS n FROM public.facts')).rows[0].n;
+  const before=await count(),url=address+'/api/v1/manager/fields/'+A+'/programs';
+  let intent;
+  const interrupted=async route=>{if(route.request().method()!=='POST')return route.continue();intent=route.request().postDataJSON();return route.fulfill({status:401,json:{ok:false,error:'SESSION_REQUIRED'}});};
+  await page.route(url,interrupted);await action('保存种植方案').click();
+  await page.getByRole('link',{name:'经理登录'}).waitFor();
+  assert.equal(intent.crop_code,'WHEAT');assert.equal(await count(),before);
+  await page.unroute(url,interrupted);await page.goto(address+'/manager/decisions');
+  await open('TEST_ONLY 田块 A');
+  await action('恢复上次草案').click();
+  await expect(page.getByLabel('计划作物',{exact:true})).toHaveValue('WHEAT');
+  await expect(page.getByLabel('计划名称')).toHaveValue('TEST_ONLY 小麦恢复');
+  assert.equal(await count(),before);
+  const rr=apiResponse('POST','/'+A+'/programs');await action('保存种植方案').click();
+  const res=await rr,second=res.request().postDataJSON(),saved=(await res.json()).item;
+  assert.equal(second.request_id,intent.request_id);assert.equal(second.crop_code,'WHEAT');assert.equal(saved.payload.crop_code,'WHEAT');
+  console.log('PASS_NON_MAIZE_PLAN_RECOVERY_EXACT_CROP_NO_AUTO_REPLAY_TEST_ONLY');
+  return;
+ }
+
  await page.getByLabel('计划名称').fill('TEST_ONLY 完整季同一玉米计划');
  await page.getByLabel('计划开始日期').fill(qualifiedPdfPath?'2041-04-01':day(-1));
  await page.getByLabel('计划结束日期').fill(qualifiedPdfPath?'2041-10-01':day(continuous?12:150));
@@ -569,6 +627,20 @@ test(qualifiedPdfPath?'R2 same original plan: reviewed PDF science, original bas
  await expect(nutrientComparison.getByText(/当前参考：.*333.33 kg\/ha/)).toBeVisible();
  await expect(irrigationReview.getByText(/低于阈值.*不等于无需灌溉/)).toBeVisible();
  await expect(irrigationReview.getByText(/原安排及日期没有自动取消或修改/)).toBeVisible();
+ if(!continuous){
+  const beforeImpact=(await query("SELECT count(*)::int AS n FROM public.facts")).rows[0].n;
+  await tab('工作安排');
+  const affected=rect('需要核对的原工作');
+  const nImpact=affected.locator('article').filter({hasText:'基肥方案'});
+  const irImpact=affected.locator('article').filter({hasText:'灌溉方案'});
+  await expect(nImpact.getByText('当前肥料参考与原安排不同',{exact:true})).toBeVisible();
+  await expect(irImpact.getByText('当前水分参考低于阈值；不等于无需灌溉',{exact:true})).toBeVisible();
+  await nImpact.getByRole('button',{name:'查看并核对原安排'}).click();
+  await expect(nutrientComparison).toBeVisible();
+  assert.equal((await query("SELECT count(*)::int AS n FROM public.facts")).rows[0].n,beforeImpact);
+  console.log('PASS_CURRENT_PLAN_AFFECTED_WORK_DIRECT_REVIEW_NO_WRITE_TEST_ONLY');
+ }
+
  const untouched=await query("SELECT record_json#>>'{payload,work_draft,declared_work_window,start_date}' AS old_date FROM public.facts WHERE fact_id=$1",[ir.fact_id]);
  assert.deepEqual(untouched.rows,[{old_date:day(4)}]);
  if(!continuous)await expect(page.getByLabel("新肥料候选库存比较")).toHaveCount(0);

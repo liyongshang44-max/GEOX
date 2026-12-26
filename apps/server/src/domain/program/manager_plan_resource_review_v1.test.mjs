@@ -42,3 +42,28 @@ test('personnel and water coverage reach the same plan-phase advisory, not an as
  assert.equal(review({...no,water_candidates:[{window_status:'NOT_ESTABLISHED',quota_status:'QUOTA_WINDOW_NOT_COVERED'}]},'CURRENT_RESOURCE_VERSION'),'RESOURCE_WINDOW_REVIEW');
  assert.equal(review({...no,water_candidates:[{window_status:'NOT_ESTABLISHED',quota_status:'VALIDITY_UNCONFIRMED'}]},'CURRENT_RESOURCE_VERSION'),null);
 });
+
+import {projectManagerAffectedWorkV1 as affected} from './manager_plan_resource_review_v1.ts';
+const measure={kind:'BASE_FERTILIZATION',area_ha:20,product_label:'TEST_ONLY N',product_rate_kg_per_ha:407.41};
+const bound={fact_id:'work-n',program_fact_id:'p1',basis_fact_id:'b1',status:'CURRENT_VERSION_DRAFT',manager_review_status:'OPEN',action_authority:false,measure,
+ resource_review:{status:'CURRENT_RESOURCE_VERSION'},resource_comparison:null,source_binding:{science_candidate_id:'N_BASE_REFERENCE',program_fact_id:'p1',basis_fact_id:'b1',action_authority:false}};
+const candidate=(m=measure)=>({candidate_id:'N_BASE_REFERENCE',measure:m,action_authority:false});
+const preview=(c=[candidate()])=>({status:'CURRENT_REFERENCE_PREVIEW',action_authority:false,persisted:false,test_only:true,production_eligible:false,candidates:c});
+test('same work is unaffected by version alone; changed comparable reference is targeted',()=>{
+ assert.deepEqual(affected('p1',[{...bound,resource_review:{status:'RESOURCE_SOURCE_CHANGED'}}],preview()),[]);
+ const rows=affected('p1',[bound,{...bound,fact_id:'old',program_fact_id:'p0'},{...bound,fact_id:'done',manager_review_status:'COMPLETED_REPORTED'}],preview([candidate({...measure,product_rate_kg_per_ha:333.33})]));
+ assert.deepEqual(rows,[{work_fact_id:'work-n',program_fact_id:'p1',basis_fact_id:'b1',kind:'BASE_FERTILIZATION',window:null,reasons:['FERTILIZER_REFERENCE_CHANGED'],action_authority:false}]);
+});
+test('withdrawn or ambiguous support is a recheck, never a zero requirement',()=>{
+ for(const p of [null,preview([]),preview([candidate(),candidate()])])
+  assert.deepEqual(affected('p1',[bound],p)[0].reasons,['SCIENCE_SUPPORT_RECHECK']);
+ assert.deepEqual(affected('p1',[{...bound,source_binding:{...bound.source_binding,basis_fact_id:'other'}}],null),[]);
+});
+test('irrigation threshold below is a recheck; resource conflict is independently targeted',()=>{
+ const ir={...bound,fact_id:'work-water',measure:{kind:'IRRIGATION'},source_binding:{...bound.source_binding,science_candidate_id:'IRRIGATION_REVIEW'}};
+ const days={irrigation_days:[{threshold_status:'BELOW_RAW',depletion_mm:50,raw_mm:60}]};
+ assert.deepEqual(affected('p1',[ir],{...preview([]),reference_summary:days})[0].reasons,['IRRIGATION_THRESHOLD_RECHECK']);
+ const resource={...no,water_candidates:[{window_status:'DECLARED_COMMITMENT_OVERLAP',quota_status:'DEMAND_UNKNOWN'}]};
+ assert.deepEqual(affected('p1',[{...ir,source_binding:null,resource_comparison:resource}],null)[0].reasons,['RESOURCE_WINDOW_REVIEW']);
+ assert.deepEqual(affected('p1',[{...ir,source_binding:null,resource_comparison:null,resource_review:{status:'NOT_AUTHORIZED'}}],null)[0].reasons,['RESOURCE_RECHECK_REQUIRED']);
+});
