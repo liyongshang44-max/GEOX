@@ -45,9 +45,14 @@ function createReferenceDriver(window:Window,ports:DriverPorts){
   // revisit the same checkpoint. The model port claim returns the exact
   // existing record or holds unknown outcomes; no second virtual consumption.
   const recover=recoverPending;recoverPending=false;
-  if(!decision&&ref===undefined&&recover){
+  if(!decision&&recover){
    const saved=await ports.reference.readCheckpoint();
-   if(saved?.state==='REVIEW_REQUIRED'&&saved.test_only&&saved.production_hold&&!saved.action_authority&&
+   // The subscription may synchronously announce the retained observation
+   // before the first timer tick. An exact duplicate is the same recovery
+   // boundary, not a new event; do not consume the one boot replay opportunity
+   // without reconciling its saved checkpoint. Different events never replay it.
+   if(saved?.state==='REVIEW_REQUIRED'&&(ref===undefined||ref===saved.source_event_ref)&&saved.test_only&&saved.production_hold&&saved.physical_execution===false&&!saved.action_authority&&
+      Object.keys(w.scope).every(k=>saved.scope[k as keyof typeof w.scope]===w.scope[k as keyof typeof w.scope])&&
       saved.approval_ref===w.approval_ref&&ports.reference.clock()<w.valid_until_ms&&await ports.reference.grantCurrent())decision=saved;
   }
   if(!decision||closed)return;

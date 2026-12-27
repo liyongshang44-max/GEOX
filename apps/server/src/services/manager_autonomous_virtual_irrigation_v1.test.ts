@@ -36,3 +36,17 @@ test('modeled operating duration is separate from the short live consent; revoca
  assert.equal(bad.status,'HOLD');assert.equal(expired.finishCount(),0);
  const revoked=fixture();revoked.stopAfterClaim();assert.equal((await runAutonomousVirtualIrrigationV1(checkpoint,preview,grant,revoked.ports)).status,'HOLD');assert.equal(revoked.finishCount(),0);
 });
+
+
+test('boot replay reconciles exact retained event emitted synchronously before timer, without second receipt',async()=>{
+ const {createManagerAutonomousVirtualRuntimeV1}=await import('./manager_autonomous_virtual_runtime_v1.js');
+ const f=fixture(),prior=await runAutonomousVirtualIrrigationV1(checkpoint,preview,f.grant,f.ports);
+ assert.equal(prior.status,'SIMULATED');if(prior.status!=='SIMULATED')return;
+ const outcomes:string[]=[],applied:string[]=[],errors:unknown[]=[];
+ const runtime=createManagerAutonomousVirtualRuntimeV1({scope,approval_ref:checkpoint.approval_ref,valid_until_ms:1000000,interval_ms:1000,test_only:true,production_hold:true},{
+  reference:{clock:()=>1000,grantCurrent:async()=>true,readSnapshot:async()=>{throw Error('NOT_DUE')},readCheckpoint:async()=>checkpoint,persist:async()=>{throw Error('DUPLICATE_REPLAY_MUST_NOT_PERSIST_NEW_DECISION')}},
+  virtual:f.ports,resolveVirtualInputs:async()=>({bound:preview,grant:f.grant}),applyModeledReceipt:async r=>{applied.push(r.receipt_id);return null;},
+  subscribe(fn){fn(checkpoint.source_event_ref);return ()=>{};},onOutcome:r=>outcomes.push(r.status),onError:e=>errors.push(e),
+ });
+ try{runtime.start();await runtime.settled();assert.deepEqual(errors,[]);assert.deepEqual(outcomes,['REPLAY']);assert.deepEqual(applied,[prior.receipt.receipt_id]);assert.equal(f.finishCount(),1);}finally{runtime.stop();}
+});

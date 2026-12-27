@@ -77,7 +77,7 @@ registerManagerAutonomousProductTrialV1(app,pool,managerAuth,composition);const 
 const read=async()=>{const r=await app.inject({method:'GET',url:route,headers:{authorization:'Bearer '+credential}});assert.equal(r.statusCode,200,r.body);return r.json().item;};
 await app.ready(); // boot hook starts recovery without a browser or POST
 
-const wait=async fn=>{const end=Date.now()+80000;while(Date.now()<end){if(hostError)throw hostError;const r=await fn();if(r)return r;await new Promise(r=>setTimeout(r,250));}throw Error('PRODUCT_RESTART_TIMEOUT');};
+const wait=async fn=>{const end=Date.now()+80000;while(Date.now()<end){if(hostError)throw hostError;const r=await fn();if(r)return r;await new Promise(r=>setTimeout(r,250));}throw Error('PRODUCT_RESTART_TIMEOUT '+JSON.stringify({phase,active,emitted,activeEffects,activeOutcomes,checkpoint:await model(),receipts:await receipts(),lifecycle:await read()}));};
 const receipts=async()=>(await query("SELECT record_json#>'{payload,body,event,receipt}' AS receipt FROM public.facts WHERE source='fop/autonomous/product-model/test-only/v1' AND record_json#>>'{payload,kind}'='RECEIPT' ORDER BY occurred_at,fact_id")).rows.map(x=>x.receipt);
 const model=async()=>{const r=(await query("SELECT record_json#>'{payload,body,event,checkpoint}' AS checkpoint FROM public.facts WHERE source='fop/autonomous/product-model/test-only/v1' AND record_json#>>'{payload,kind}'='CHECKPOINT' ORDER BY (record_json#>>'{payload,body,event,revision}')::int DESC LIMIT 1")).rows[0];return r?.checkpoint??null;};
 try{
