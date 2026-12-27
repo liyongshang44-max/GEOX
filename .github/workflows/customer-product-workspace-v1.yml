@@ -148,7 +148,7 @@ jobs:
           test -s "$productTrial/TEST_ONLY-autonomous-product-trial.json"
           test -s "$productTrial/TEST_ONLY-autonomous-product-status.png"
           node --import tsx --test apps/server/test/manager_raw_irrigation_composition_v1.test.mjs apps/server/src/services/manager_simulated_device_resource_reader_v1.test.ts apps/server/src/domain/field/manager_seed_label_preview_v1.test.ts
-          GEOX_TEST_SOWING_PGLITE_MODULE="$GEOX_ISOLATED_TOOLS/node_modules/@electric-sql/pglite/dist/index.js" node --import tsx --test apps/server/test/manager_autonomous_product_multicycle_journal_v1.test.mjs
+          GEOX_TEST_SOWING_PGLITE_MODULE="$GEOX_ISOLATED_TOOLS/node_modules/@electric-sql/pglite/dist/index.js" node --import tsx --test apps/server/test/manager_autonomous_product_multicycle_journal_v1.test.mjs apps/server/test/manager_autonomous_product_durable_consent_v1.test.mjs
           # Ordinary product: authorized manager consents once, backend alone
           # starts the real internal host, writes isolated journal, rechecks
           # changes, and exposes results/exception/revoke through normal UI.
@@ -182,7 +182,7 @@ jobs:
           GEOX_TEST_SOWING_PGLITE_MODULE="$GEOX_ISOLATED_TOOLS/node_modules/@electric-sql/pglite/dist/index.js" node --import tsx --test apps/server/test/manager_autonomous_product_scenario_journal_v1.test.mjs
           sameseason="$RUNNER_TEMP/geox-autonomous-same-season"
           test ! -e "$sameseason"
-          GEOX_TEST_SOWING_PGLITE_MODULE="$GEOX_ISOLATED_TOOLS/node_modules/@electric-sql/pglite/dist/index.js" GEOX_TEST_FARM_OUTPUT="$sameseason" GEOX_TEST_PRODUCT_TRIAL_SAME_SEASON=1 node --import tsx --test apps/server/test/manager_same_plan_native_science_browser_v1.test.mjs
+          GEOX_TEST_SOWING_PGLITE_MODULE="$GEOX_ISOLATED_TOOLS/node_modules/@electric-sql/pglite/dist/index.js" GEOX_TEST_FARM_OUTPUT="$sameseason" GEOX_TEST_PRODUCT_TRIAL_SAME_SEASON=1 GEOX_TEST_PRODUCT_TRIAL_CROSS_HOST_REVOKE=1 node --import tsx --test apps/server/test/manager_same_plan_native_science_browser_v1.test.mjs
           test -s "$sameseason/TEST_ONLY-same-season-autonomous.json"
           test -s "$sameseason/TEST_ONLY-same-season-operating.png"
 

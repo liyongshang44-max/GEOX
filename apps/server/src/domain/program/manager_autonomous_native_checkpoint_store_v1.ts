@@ -142,7 +142,7 @@ export async function readIsolatedAutonomousModelStatusV1(port:IsolatedAutonomou
 const productModelSource='fop/autonomous/product-model/test-only/v1',productModelType='fop_autonomous_product_model_test_only_v1';
 type ModelEvent={kind:'CHECKPOINT';revision:number;checkpoint:Checkpoint}|{kind:'CLAIM';receipt_id:string;reservation?:{water_m3:number;source_event_ref:string}}|{kind:'RECEIPT';receipt:AutonomousVirtualIrrigationReceiptV1}|{kind:'WORK_CLAIM';prepared:PreparedSimulatedMeasureV1}|{kind:'WORK_RECEIPT';receipt:ObservedSimulatedMeasureReceiptV1}|{kind:'HARVEST_OBSERVATION';receipt:SimulatedHarvestObservationV1}|{kind:'SCENARIO_DAY';ordinal:number;admission:SimulatedScenarioAdmissionV1}|{kind:'SCENARIO_THERMAL';result:ScenarioThermalReference;history_sha256:string;history_count:number}|{kind:'SCENARIO_HARVEST_REVIEW';result:ScenarioHarvestReference;input:SimulatedHarvestTechnicalReviewInputV1;history_sha256:string;history_count:number}|{kind:'SCENARIO_N_TOP_REVIEW';result:ScenarioNTopReference;input:SimulatedNTopReviewInputV1;history_sha256:string;history_count:number}|{kind:'SCENARIO_REVIEW_HOLD';result:ScenarioReviewHold;history_sha256:string;history_count:number};
 type ModelBody={scope:Scope;approval_ref:string;event:ModelEvent;test_only:true;physical_execution:false;action_authority:false};
-export function createIsolatedAutonomousProductJournalV1(config:{pool:Pool;scope:Scope;actor_id:string;approval_ref:string;valid_until_ms:number;max_model_water_m3:number;max_model_operations?:number;work_limits?:ProductModeledWorkLimitV1[];harvest_observation_limit?:number;harvest_crop_code?:string;scenario_calendar?:SimulatedScenarioCalendarV1;scenario_not_before_ms?:number;grantCurrent:()=>boolean;clock:()=>number;mode:'TEST_ONLY';source_lane:'SIMULATED_DEV_ONLY';isolated_database:true;external_sources_disabled:true;production_hold:true}){
+export function createIsolatedAutonomousProductJournalV1(config:{pool:Pool;scope:Scope;actor_id:string;approval_ref:string;valid_until_ms:number;max_model_water_m3:number;max_model_operations?:number;work_limits?:ProductModeledWorkLimitV1[];harvest_observation_limit?:number;harvest_crop_code?:string;scenario_calendar?:SimulatedScenarioCalendarV1;scenario_not_before_ms?:number;require_product_consent_journal?:true;grantCurrent:()=>boolean;clock:()=>number;mode:'TEST_ONLY';source_lane:'SIMULATED_DEV_ONLY';isolated_database:true;external_sources_disabled:true;production_hold:true}){
  const scope=structuredClone(config.scope),approval=config.approval_ref,until=config.valid_until_ms;
  need(config.mode==='TEST_ONLY'&&config.source_lane==='SIMULATED_DEV_ONLY'&&config.isolated_database===true&&config.external_sources_disabled===true&&config.production_hold===true&&process.env.NODE_ENV!=='production'&&keys.every(k=>id(scope[k]))&&id(approval)&&id(config.actor_id)&&Number.isSafeInteger(until)&&Number.isFinite(config.max_model_water_m3)&&config.max_model_water_m3>=0,'PRODUCT_MODEL_JOURNAL_SCOPE');
  const limit=config.max_model_operations??1;need(Number.isSafeInteger(limit)&&limit>=0&&limit<=32,'PRODUCT_MODEL_OPERATION_LIMIT');
@@ -264,7 +264,21 @@ export function createIsolatedAutonomousProductJournalV1(config:{pool:Pool;scope
   if((await scenarioReviewHolds(c)).some(r=>r.review===review&&r.modeled_day===modeled_day&&r.reason===reason))return;
   await append(c,{kind:'SCENARIO_REVIEW_HOLD',result:{review,modeled_day,reason,input_sha256:digest(input),test_only:true,physical_execution:false,action_authority:false},history_sha256:h.history_sha256,history_count:h.admissions.length});
  }
+ // For the normal product host, require the exact durable consent under the
+ // same per-field write lock. A stop from another process cannot be bypassed
+ // by a stale in-memory grant. Terminal checkpoint persistence is permitted
+ // only as a no-action record after revocation.
+ async function assertDurableProductConsent(c:PoolClient){
+  if(!config.require_product_consent_journal)return;
+  const source='fop/autonomous/product-consent/test-only/v1',type='fop_autonomous_product_consent_test_only_v1';
+  const consentId='fop_product_trial_'+digest([scope,approval,'CONSENT']),terminalId='fop_product_trial_'+digest([scope,approval,'TERMINAL']);
+  const rows=(await c.query('SELECT fact_id,source,record_json FROM public.facts WHERE fact_id=ANY($1::text[])',[[consentId,terminalId]])).rows;
+  need(rows.length===1&&rows[0].fact_id===consentId,'PRODUCT_DURABLE_CONSENT_NOT_CURRENT');
+  const r=rows[0],p=r.record_json?.payload,b=p?.body,v=b?.consent;
+  need(r.source===source&&r.record_json?.type===type&&b?.event==='CONSENT'&&p.event==='CONSENT'&&p.body_sha256===digest(b)&&p.approval_ref===approval&&v?.approval_ref===approval&&v.actor_id===config.actor_id&&keys.every(k=>v.scope?.[k]===scope[k]&&p[k]===scope[k])&&v.test_only===true&&v.production_hold===true&&v.physical_execution===false&&v.valid_until_ms===until&&config.clock()<until&&config.grantCurrent(),'PRODUCT_DURABLE_CONSENT_NOT_CURRENT');
+ }
  async function append(c:PoolClient,event:ModelEvent){
+  if(event.kind!=='CHECKPOINT'||event.checkpoint.state!=='STOPPED')await assertDurableProductConsent(c);
   const body:ModelBody={scope,approval_ref:approval,event,test_only:true,physical_execution:false,action_authority:false};
   const record={type:productModelType,payload:{...scope,approval_ref:approval,kind:event.kind,body,body_sha256:digest(body)}};
   const q=await c.query("INSERT INTO public.facts(fact_id,occurred_at,source,record_json) VALUES($1,clock_timestamp(),$2,$3::jsonb) ON CONFLICT(fact_id) DO NOTHING RETURNING fact_id",[eventId(event),productModelSource,JSON.stringify(record)]);need(q.rowCount===1,'PRODUCT_MODEL_JOURNAL_CAS');
