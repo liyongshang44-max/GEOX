@@ -158,6 +158,18 @@ jobs:
           test -s "$activated/TEST_ONLY-product-autonomous-activation.json"
           test -s "$activated/TEST_ONLY-product-autonomous-work.png"
           test -s "$activated/TEST_ONLY-product-autonomous-operating.png"
+          # Exact normal manager, one seed label photo, one bounded authorization,
+          # raw seed-depth observation -> retained science -> independent resources
+          # -> simulated base application and sowing -> paired raw device receipts.
+          node --import tsx --test apps/server/test/manager_preseason_raw_science_fixture.test.mjs apps/server/test/manager_seed_photo_science_evidence_v1.test.mjs apps/server/src/services/manager_simulated_measure_receipt_v1.test.ts apps/server/src/services/manager_simulated_harvest_observation_v1.test.ts apps/server/src/domain/program/manager_autonomous_season_plan_v1.test.ts
+          GEOX_TEST_SOWING_PGLITE_MODULE="$GEOX_ISOLATED_TOOLS/node_modules/@electric-sql/pglite/dist/index.js" node --import tsx --test apps/server/test/manager_autonomous_product_work_journal_v1.test.mjs
+          preseason="$RUNNER_TEMP/geox-autonomous-preseason-product"
+          test ! -e "$preseason"
+          test "$(sha256sum apps/server/test/fixtures/TEST_ONLY-MAIZE-FAO-PHONE.jpg | cut -d' ' -f1)" = "291154e6ae035dff5f69d853537e7de9058d98ee97a6d93daf7f710e1617eb6f"
+          GEOX_TEST_SOWING_PGLITE_MODULE="$GEOX_ISOLATED_TOOLS/node_modules/@electric-sql/pglite/dist/index.js" GEOX_TEST_FARM_OUTPUT="$preseason" GEOX_TEST_PRODUCT_TRIAL_PRESEASON=1 node --import tsx --test apps/server/test/manager_same_plan_native_science_browser_v1.test.mjs
+          test -s "$preseason/TEST_ONLY-preseason-autonomous-activation.json"
+          test -s "$preseason/TEST_ONLY-preseason-operating.png"
+
           # Authored phone-size JPEG, same normal product intake route: original
           # bytes and hash, OCR, one confirmation, same-season consumption.
           phone="$RUNNER_TEMP/geox-phone-seed-label"
@@ -208,6 +220,8 @@ jobs:
             ${{ runner.temp }}/geox-autonomous-product-activation/TEST_ONLY-product-autonomous-stopped.png
             ${{ runner.temp }}/geox-phone-seed-label/test.log
             ${{ runner.temp }}/geox-phone-seed-label/aliases/test.log
+            ${{ runner.temp }}/geox-autonomous-preseason-product/TEST_ONLY-preseason-autonomous-activation.json
+            ${{ runner.temp }}/geox-autonomous-preseason-product/TEST_ONLY-preseason-operating.png
           if-no-files-found: error
       - name: Owner-approved source-faithfulness native and manager integration without real sources
         run: |

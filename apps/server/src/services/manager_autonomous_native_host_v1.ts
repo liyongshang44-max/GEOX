@@ -34,7 +34,7 @@ export async function startManagerAutonomousNativeHostV1(config:{
    return reader.readSnapshot();
   },...(reader.projectSeasonPlan?{projectSeasonPlan:reader.projectSeasonPlan}:{}),...(reader.materializeReferenceDrafts?{materializeReferenceDrafts:reader.materializeReferenceDrafts}:{}),...config.ports.checkpoint},
   virtual:config.ports.virtual,resolveVirtualInputs:config.ports.resolveVirtualInputs,applyModeledReceipt:config.ports.applyModeledReceipt,
-  subscribe:config.ports.subscribe,onOutcome:config.ports.onOutcome,onError:config.ports.onError,
+  subscribe:config.ports.subscribe,onOutcome:config.ports.onOutcome,onError:config.ports.onError,processScheduledWork:config.ports.processScheduledWork,
   onStopped(reason){resolveClosed({reason,test_only:true,physical_execution:false,production_hold:true});}
  });
  try{runtime.start();}catch(e){runtime.stop();throw e;}

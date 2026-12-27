@@ -1,0 +1,34 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {digest} from '../src/domain/field/soil_csv_p2_v1.ts';
+import {createIsolatedAutonomousProductJournalV1} from '../src/domain/program/manager_autonomous_native_checkpoint_store_v1.ts';
+const pg=process.env.GEOX_TEST_SOWING_PGLITE_MODULE;
+test('durable scoped modeled nonwater work claim, raw receipt integrity, bounded cost and cross-consent nonrepeat',{skip:!pg},async t=>{
+ const {PGlite}=await import(pg);const db=new PGlite();t.after(()=>db.close());
+ await db.exec("CREATE TABLE public.facts(fact_id text PRIMARY KEY,occurred_at timestamptz NOT NULL,source text NOT NULL,record_json jsonb NOT NULL); CREATE TABLE public.field_index_v1(tenant_id text,project_id text,group_id text,field_id text);INSERT INTO public.field_index_v1 VALUES ('t','p','g','f');");
+ const query=async(sql,args)=>{const r=await db.query(sql,args);return {...r,rowCount:r.rows.length||r.affectedRows||0};};
+ const pool={connect:async()=>({query,release(){}})};
+ const scope={tenant_id:'t',project_id:'p',group_id:'g',field_id:'f',season_id:'s',program_id:'pr',program_fact_id:'prf'},scope6={...scope};delete scope6.program_fact_id;
+ const limit={candidate_id:'SOWING_REFERENCE',kind:'SOWING',quantity_unit:'SEEDS',max_quantity:100,currency:'EUR',max_cost:10};
+ let clock=1000,current=true;
+ const make=(approval)=>createIsolatedAutonomousProductJournalV1({pool,scope,actor_id:'a',approval_ref:approval,valid_until_ms:100000,max_model_water_m3:0,max_model_operations:0,work_limits:[limit],grantCurrent:()=>current,clock:()=>clock,mode:'TEST_ONLY',source_lane:'SIMULATED_DEV_ONLY',isolated_database:true,external_sources_disabled:true,production_hold:true});
+ const raw=n=>'raw_'+n.repeat(64)+':'+n.repeat(64);
+ const window={start_ms:900,end_ms:50000},line={candidate_id:limit.candidate_id,phase:'SOWING',measure:{kind:'SOWING',area_ha:1,seed_rate_seeds_per_ha:100,depth_cm:3.5,condition:'TEST_ONLY'},required_quantity:100,quantity_unit:'SEEDS',resource_ref:'seed',resource_available_quantity:100,shortfall_quantity:0,status:'CONDITIONAL_SCHEDULE_REFERENCE',reason:'TEST_ONLY',proposed_window:window,science_window_ref:'science-window',action_authority:false};
+ const plan={scope:scope6,program_fact_id:'prf',status:'REFERENCE_ARRANGEMENT',revision:1,semantic_sha256:'a'.repeat(64),source_science_sha256:'b'.repeat(64),resource_source_ref:'stock-snapshot',lines:[line],changes:[],resource_status:'SIMULATED_RESOURCE_REFERENCE_CURRENT',optimization_status:'NO_COMPARABLE_SCIENTIFIC_YIELD_COST_OUTCOMES',test_only:true,production_hold:true,physical_execution:false,action_authority:false};
+ const checkpoint=(approval,rev=1)=>({scope:scope6,approval_ref:approval,revision:rev,source_event_ref:'raw-obs',program_fact_id:'prf',state:'WAIT',reason:'TEST_ONLY_WAIT',checked_at_ms:clock,next_check_at_ms:clock+1000,candidate_ids:[],plan_review:plan,test_only:true,production_hold:true,physical_execution:false,action_authority:false});
+ const prepare=(approval,price=.1)=>{
+  const body={scope:scope6,program_fact_id:'prf',candidate_id:limit.candidate_id,kind:limit.kind,quantity:100,quantity_unit:limit.quantity_unit,source_event_ref:'raw-obs',approval_ref:approval,grant_ref:'grant-'+approval,science_sha256:plan.source_science_sha256,plan_semantic_sha256:plan.semantic_sha256,resource_ref:'seed',resource_source_ref:'stock-snapshot',capability_fact_ref:raw('1'),price_fact_ref:raw('2'),device_id:'test-device',device_bound_at_ms:1,currency:'EUR',unit_price:price,modeled_cost:Math.round(100*price*100)/100,consent_sha256:'c'.repeat(64),binding_sha256:'d'.repeat(64),prepared_at_ms:clock,valid_until_ms:50000,science_window_ref:'science-window',proposed_window:window,scientific_timing_established:true,test_only:true,production_hold:true,physical_execution:false,action_authority:false,actual_cost:null,actual_quantity:null};
+  return {...body,receipt_id:'sim-measure-'+digest([['t','p','g','f','s','pr'],'prf',body.candidate_id,approval,body.grant_ref]),input_sha256:digest(body)};
+ };
+ const j=make('first');await j.checkpoint.persist(0,checkpoint('first'));
+ await assert.rejects(j.claimWork(prepare('first',.2)),/PRODUCT_WORK_PREPARED_INTEGRITY/);
+ const prepared=prepare('first');assert.equal((await j.claimWork(prepared)).status,'CLAIMED');assert.equal((await j.claimWork(prepared)).status,'UNKNOWN');
+ assert.equal((await j.readPort.read({scope,actor_id:'a'})).work_pending,true);
+ clock+=1;const result={receipt_id:prepared.receipt_id,input_sha256:prepared.input_sha256,prepared,simulated_observed_quantity:100,quantity_unit:'SEEDS',simulated_observed_at_ms:clock,simulated_receipt_refs:[raw('3'),raw('4')],modeled_cost:10,currency:'EUR',actual_cost:null,actual_consumption:false,native_receipt:false,formal_eligible:false,test_only:true,production_hold:true,physical_execution:false,action_authority:false};
+ await assert.rejects(j.finishWork({...result,simulated_observed_quantity:101}),/PRODUCT_WORK_RECEIPT_INVALID/);
+ await j.finishWork(result);
+ const restored=await make('first').readPort.read({scope,actor_id:'a'});assert.equal(restored.work_pending,false);assert.deepEqual(restored.work_receipts,[result]);assert.equal((await j.claimWork(prepared)).status,'RECORDED');
+ clock+=100;const next=make('second');await next.checkpoint.persist(0,checkpoint('second'));
+ assert.equal((await next.claimWork(prepare('second'))).status,'UNKNOWN');
+ current=false;await assert.rejects(j.finishWork(result),/PRODUCT_WORK_RECEIPT_INVALID/);
+});

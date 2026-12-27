@@ -24,10 +24,13 @@ type RuntimePorts={
  subscribe:(notify:(observationRef:string)=>void)=>()=>void;
  onOutcome:(outcome:Outcome)=>void;
  onError:(error:unknown)=>void;
+ // Explicit product TEST_ONLY callback consumes the same persisted plan
+ // checkpoint before water review. Never installed in the native dispatch lane.
+ processScheduledWork?:(checkpoint:AutonomousReferenceCheckpointV1,isOpen:()=>boolean)=>Promise<{handled:boolean;followup:string|null}>;
  onStopped?:(reason:string)=>void;
 };
 const validRef=(v:unknown):v is string=>typeof v==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$/.test(v);
-type DriverPorts=Pick<RuntimePorts,'reference'|'subscribe'|'onError'|'onStopped'>&{
+type DriverPorts=Pick<RuntimePorts,'reference'|'subscribe'|'onError'|'onStopped'|'processScheduledWork'>&{
  handleReview:(decision:AutonomousReferenceCheckpointV1,isOpen:()=>boolean)=>Promise<string|null>;
 };
 function createReferenceDriver(window:Window,ports:DriverPorts){
@@ -49,6 +52,13 @@ function createReferenceDriver(window:Window,ports:DriverPorts){
   }
   if(!decision||closed)return;
   if(decision.state==='STOPPED'){halt(decision.reason);return;}
+  if(ports.processScheduledWork&&await ports.reference.grantCurrent()&&!closed){
+   const work=await ports.processScheduledWork(decision,()=>!closed);
+   if(work.handled){
+    if(work.followup!==null&&!closed){if(!validRef(work.followup))throw Error('VIRTUAL_FOLLOWUP_REF_INVALID');enqueue(work.followup);}
+    return;
+   }
+  }
   if(decision.state!=='REVIEW_REQUIRED'||decision.reason!=='IRRIGATION_REFERENCE_DOSE_NOT_ESTABLISHED')return;
   if(!await ports.reference.grantCurrent()||closed)return;
   const followup=await ports.handleReview(decision,()=>!closed);
@@ -77,7 +87,7 @@ function createReferenceDriver(window:Window,ports:DriverPorts){
 
 
 export function createManagerAutonomousVirtualRuntimeV1(window:Window,ports:RuntimePorts){
- return createReferenceDriver(window,{reference:ports.reference,subscribe:ports.subscribe,onError:ports.onError,onStopped:ports.onStopped,
+ return createReferenceDriver(window,{reference:ports.reference,subscribe:ports.subscribe,onError:ports.onError,onStopped:ports.onStopped,processScheduledWork:ports.processScheduledWork,
   async handleReview(decision,isOpen){
    const selected=await ports.resolveVirtualInputs(decision);
    if(!selected||!isOpen()||!await ports.reference.grantCurrent())return null;

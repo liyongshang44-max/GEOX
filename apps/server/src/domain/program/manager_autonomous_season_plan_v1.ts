@@ -65,6 +65,10 @@ export function projectManagerAutonomousSeasonPlanV1(x:Input,previous?:Autonomou
  const refs=currentResources(x,new Map(candidates.map(z=>[z.c.candidate_id,z.c.quantity_unit]))),rows=refs?.rows??[];
  const prior=previous&&same(previous.scope,x.scope)&&previous.program_fact_id===x.program_fact_id&&previous.test_only&&previous.action_authority===false&&previous.production_hold===true&&previous.physical_execution===false&&Number.isSafeInteger(previous.revision)&&previous.revision>0&&Array.isArray(previous.lines)?previous:null;
  const sw=sowingWindows(x);
+ const nr=x.preview.nutrient_timing_reference as Record<string,any>|null;
+ const nutrientCutoff=instant(nr?.decision_cutoff);
+ const preSowingN=nr?.status==='REFERENCE_N_BUDGET'&&nr.candidate_id==='N_BASE_REFERENCE'&&nr.timing==='AT_SOWING_BROADCAST_REFERENCE'&&nr.test_only===true&&nr.production_eligible===false&&nr.action_authority===false&&nr.program_fact_id===x.program_fact_id&&nr.season_id===x.scope.season_id&&keys.slice(0,4).every(k=>nr.scope?.[k]===x.scope[k])&&nutrientCutoff!==null&&nutrientCutoff<=x.now_ms;
+
  // Resource sharing is NOT an automatic priority decision. If the same
  // stock cannot cover all distinct scientific reference measures, defer all
  // relevant conflicting measures; never count the same stock for each.
@@ -90,7 +94,10 @@ export function projectManagerAutonomousSeasonPlanV1(x:Input,previous?:Autonomou
   // Only sowing currently exposes independently supported, scoped dated
   // candidate windows. A phase label, review deadline or null dose does not
   // authorize inventing the timing of a fertilization or irrigation task.
-  if(c.measure.kind!=='SOWING'||!sw.length||row.duration_ms===null)return result('AWAIT_SCIENCE_WINDOW','APPLICABLE_WORK_WINDOW_OR_DURATION_NOT_ESTABLISHED');
+  // A base N timing reference may share the *current scientific
+  // sowing window*, never a generic phase label or invented date.
+  const timed=(c.measure.kind==='SOWING'||c.candidate_id==='N_BASE_REFERENCE'&&c.measure.kind==='BASE_FERTILIZATION'&&preSowingN);
+  if(!timed||!sw.length||row.duration_ms===null)return result('AWAIT_SCIENCE_WINDOW','APPLICABLE_WORK_WINDOW_OR_DURATION_NOT_ESTABLISHED');
   const old=prior?.lines.find(z=>z.candidate_id===c.candidate_id),oldw=old?.proposed_window;
   if(oldw&&oldw.end_ms>x.now_ms&&oldw.end_ms-oldw.start_ms===row.duration_ms&&oldw.end_ms<=refs!.valid_until_ms&&row.windows.some(w=>w.start_ms<=oldw.start_ms&&oldw.end_ms<=w.end_ms)){const source=sw.find(w=>w.start_ms<=oldw.start_ms&&oldw.end_ms<=w.end_ms);if(source)return {...l,status:'CONDITIONAL_SCHEDULE_REFERENCE',reason:'EARLIEST_SUPPORTED_CONDITIONAL_WINDOW_NOT_RESERVATION',proposed_window:oldw,science_window_ref:source.ref};}
   const feasible=sw.flatMap(s=>row.windows.flatMap(w=>{

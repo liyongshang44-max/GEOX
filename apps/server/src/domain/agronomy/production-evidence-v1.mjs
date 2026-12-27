@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import {validateSeedLabelImageV1,MAX_SEED_LABEL_IMAGE_BYTES_V1} from '../field/manager_seed_label_image_validation_v1.mjs';
 
 // Consume only server-resolved records from the existing authorized Manager readers.
 // This projection is not an authorizer, an ADR evaluation, or a new persistence layer.
@@ -27,11 +28,14 @@ function pickVersion(src, scope, cutoff, mode, prefix, seasonId){
   if(mode==='CAPTURE')need(item.current?.fact_id===v.fact_id,'SOURCE_VERSION_CHANGED');
   return v;
 }
-function checkOriginal(base64, hash){
+function checkOriginal(base64, hash, seedMediaType=null){
   if(base64===null){need(hash===null,'ORIGINAL_HASH_MISMATCH');return;}
-  need(typeof base64==='string' && base64.length<=87384,'ORIGINAL_INVALID');
+  const photo=['image/jpeg','image/png'].includes(seedMediaType);
+  const maxBytes=photo?MAX_SEED_LABEL_IMAGE_BYTES_V1:65536;
+  need(typeof base64==='string' && base64.length<=4*Math.ceil(maxBytes/3),'ORIGINAL_INVALID');
   const raw=Buffer.from(base64,'base64');
-  need(raw.length>0 && raw.length<=65536 && raw.toString('base64')===base64 && sha(raw)===hash,'ORIGINAL_HASH_MISMATCH');
+  need(raw.length>0 && raw.length<=maxBytes && raw.toString('base64')===base64 && sha(raw)===hash,'ORIGINAL_HASH_MISMATCH');
+  if(photo&&raw.length>65536)validateSeedLabelImageV1(raw,seedMediaType);
 }
 export function projectGeoxProductionEvidenceV1({program, decision_cutoff, mode='CAPTURE', seasonal=null, historical=[]}={}){
   const p=program?.payload;
@@ -50,7 +54,7 @@ export function projectGeoxProductionEvidenceV1({program, decision_cutoff, mode=
       const s=v.intent?.seed;
       need(s===null || s && s.crop_code===p.crop_code && label(s.variety_name) && ['supplier','lot_code','label_version','maturity_system','maturity_value'].every(k=>nullableLabel(s[k])) && (s.maturity_system===null)===(s.maturity_value===null),'SEED_INPUT_INVALID');
       const base64=s?.original?.base64??null;
-      checkOriginal(base64,v.original_sha256);
+      checkOriginal(base64,v.original_sha256,s?.original?.media_type??null);
       if(s){
         const q=s.provenance;
         need(q && ['MANAGER_DECLARATION','MANAGER_TRANSCRIPTION','RETAINED_ORIGINAL'].includes(q.source_kind) && label(q.source_ref) && day(q.source_date) && q.source_date<=decision_cutoff.slice(0,10) && (base64!==null)===(q.source_kind==='RETAINED_ORIGINAL'),'SEED_PROVENANCE_INVALID');

@@ -289,8 +289,13 @@ export async function previewManagerProductionScienceV1(c:PoolClient,a:ManagerAu
     program_fact_id:sowing.program_fact_id,season_id:sowing.season_id,scope:sowing.scope,
     decision_cutoff:sowing.decision_cutoff,candidate_windows:sowing.candidate_windows
   }:null;
+  // Preserve the explicit *reference* timing only. An N budget alone
+  // cannot establish a calendar window or an execution authorization.
+  const n=result.result.results.nitrogen;
+  const nutrient_timing_reference=n?.status==='REFERENCE_N_BUDGET'&&n.program_fact_id===program.fact_id&&n.season_id===program.payload.season_id&&n.test_only===true&&n.action_authority===false&&n.candidate?.kind==='BASE_FERTILIZATION'&&n.candidate?.timing==='AT_SOWING_BROADCAST_REFERENCE'?
+    {program_fact_id:n.program_fact_id,season_id:n.season_id,scope:n.scope,decision_cutoff:n.decision_cutoff,status:n.status,timing:n.candidate.timing,candidate_id:'N_BASE_REFERENCE',test_only:true,production_eligible:false,action_authority:false}:null;
   // Preview cannot authorize work; capture independently reads current inputs.
-  return {sowing_window_reference,decision_time:decisionTime,selection,input_sha256:result.input_sha256,science_selection:result.selection,source_selection_identity:trace?.selection_identity??null,
+  return {sowing_window_reference,nutrient_timing_reference,decision_time:decisionTime,selection,input_sha256:result.input_sha256,science_selection:result.selection,source_selection_identity:trace?.selection_identity??null,
     soil_report:soil?.selection??null,source_catalog_version:result.result.source_catalog_version??null,source_catalog_sha256:result.result.source_catalog_sha256??null,source_artifact_status:result.result.source_artifact_status??null,source_routes:result.result.source_routes??null,candidates:result.result.candidates.map((x:any)=>{
       const seeds=reviewedSowingSeedDemandV1(x.measure,x.details,(result.result.results as Record<string,unknown>)[String(x.source)]);
       return {candidate_id:x.candidate_id,measure:x.measure,...(seeds!==undefined?{seed_requirement_seeds:seeds}:{}),action_authority:false as const};

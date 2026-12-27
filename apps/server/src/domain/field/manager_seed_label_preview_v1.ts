@@ -2,6 +2,8 @@
 // seed identity, agronomic qualification, resource fact, or execution authority.
 import {createHash} from 'node:crypto';
 import {spawn} from 'node:child_process';
+import {validateSeedLabelImageV1} from './manager_seed_label_image_validation_v1.mjs';
+export {validateSeedLabelImageV1,MAX_SEED_LABEL_IMAGE_BYTES_V1} from './manager_seed_label_image_validation_v1.mjs';
 export type SeedLabelFieldsV1={
  variety_name:string|null;supplier:string|null;lot_code:string|null;label_version:string|null;
  maturity_system:string|null;maturity_value:string|null;source_date:string|null;
@@ -32,34 +34,6 @@ export function parseSeedLabelTextV1(text:string):{fields:SeedLabelFieldsV1;crop
  const cropNames=[...new Set(lines.flatMap(line=>{const x=/^(?:crop|作\s*物)\s*[:：]\s*(.+)$/i.exec(line)?.[1]??/^([A-Za-z][A-Za-z -]{1,50}) SEED$/i.exec(line)?.[1];return x&&safe(x.trim())?[x.trim().toUpperCase()]:[];}))];
  if(cropNames.length>1)ambiguous.push('crop_hint');
  return {fields,crop_hint:cropNames.length===1?cropNames[0]:null,crop_hints:cropNames,ambiguous};
-}
-function jpegDimensionsV1(bytes:Buffer):[number,number]|null{
- let offset=2;
- while(offset+3<bytes.length){
-  if(bytes[offset++]!==255)return null;
-  while(bytes[offset]===255)offset++;
-  const marker=bytes[offset++];
-  if(marker===0xda||marker===0xd9)return null;
-  if(marker===0x01||marker>=0xd0&&marker<=0xd7)continue;
-  if(offset+2>bytes.length)return null;
-  const size=bytes.readUInt16BE(offset);
-  if(size<2||offset+size>bytes.length)return null;
-  if([0xc0,0xc1,0xc2,0xc3,0xc5,0xc6,0xc7,0xc9,0xca,0xcb,0xcd,0xce,0xcf].includes(marker)){
-   if(size<8)return null;return [bytes.readUInt16BE(offset+5),bytes.readUInt16BE(offset+3)];
-  }
-  offset+=size;
- }
- return null;
-}
-export const MAX_SEED_LABEL_IMAGE_BYTES_V1=4*1024*1024;
-export function validateSeedLabelImageV1(bytes:Buffer,mime:'image/png'|'image/jpeg'){
- if(bytes.length===0||bytes.length>MAX_SEED_LABEL_IMAGE_BYTES_V1)throw Error('SEED_LABEL_IMAGE_SIZE');
- const png=bytes.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10]));
- const jpeg=bytes[0]===255&&bytes[1]===216&&bytes.at(-2)===255&&bytes.at(-1)===217;
- if(mime==='image/png'&&!png||mime==='image/jpeg'&&!jpeg)throw Error('SEED_LABEL_IMAGE_SIGNATURE');
- const dimensions=png&&bytes.length>=24&&bytes.toString('ascii',12,16)==='IHDR'?[bytes.readUInt32BE(16),bytes.readUInt32BE(20)]:jpeg?jpegDimensionsV1(bytes):null;
- if(!dimensions||dimensions[0]<1||dimensions[1]<1||dimensions[0]*dimensions[1]>24_000_000)throw Error('SEED_LABEL_IMAGE_DIMENSIONS');
- return dimensions;
 }
 let inFlight=false;
 export async function previewLocalSeedLabelImageV1(bytes:Buffer,mime:'image/png'|'image/jpeg',options:{executable:string;languages:'eng'|'eng+chi_sim'}):Promise<SeedLabelPreviewV1>{

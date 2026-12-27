@@ -33,3 +33,14 @@ test('wrong scope and source expiry remain unknown; same shared synthetic stock 
  const invalid=projectManagerAutonomousSeasonPlanV1({...input,preview:{...preview,action_authority:true}});
  assert.equal(invalid.status,'SCIENCE_NOT_CURRENT');assert.deepEqual(invalid.lines,[]);
 });
+test('base nitrogen reference uses only existing scoped AT_SOWING timing and same valid sowing/device window',()=>{
+ const nutrient_timing_reference={status:'REFERENCE_N_BUDGET',timing:'AT_SOWING_BROADCAST_REFERENCE',candidate_id:'N_BASE_REFERENCE',program_fact_id:'original-fact',season_id:'s',scope,test_only:true,production_eligible:false,action_authority:false,decision_cutoff:new Date(now).toISOString()};
+ const resources={...res,rows:res.rows.map(x=>x.candidate_id==='N_BASE_REFERENCE'?{...x,available_quantity:1200,duration_ms:600000,windows:[win]}:x)};
+ const check=(patch:Record<string,unknown>)=>projectManagerAutonomousSeasonPlanV1({...input,resources,preview:{...preview,nutrient_timing_reference,...patch}}).lines.find(x=>x.candidate_id==='N_BASE_REFERENCE')!;
+ assert.equal(check({}).status,'CONDITIONAL_SCHEDULE_REFERENCE');
+ assert.deepEqual(check({}).proposed_window,{start_ms:win.start_ms,end_ms:win.start_ms+600000});
+ assert.equal(check({nutrient_timing_reference:null}).status,'AWAIT_SCIENCE_WINDOW');
+ assert.equal(check({nutrient_timing_reference:{...nutrient_timing_reference,scope:{...scope,field_id:'foreign'}}}).status,'AWAIT_SCIENCE_WINDOW');
+ assert.equal(check({sowing_window_reference:{...preview.sowing_window_reference,candidate_windows:[]}}).status,'AWAIT_SCIENCE_WINDOW');
+ assert.equal(check({nutrient_timing_reference:{...nutrient_timing_reference,timing:'BEFORE_V6_CONDITIONAL_REVIEW'}}).status,'AWAIT_SCIENCE_WINDOW');
+});
