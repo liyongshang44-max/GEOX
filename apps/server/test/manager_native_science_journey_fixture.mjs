@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {digest,sha256} from '../src/domain/field/soil_csv_p2_v1.ts';
 import {semanticHashV1} from '../src/domain/twin_runtime/canonical_identity_v1.ts';
-import {composeManagerRawIrrigationV1} from '../src/domain/decision/manager_raw_irrigation_composition_v1.ts';
+import {composeManagerRawIrrigationV1,composeManagerModeledCalendarIrrigationV1} from '../src/domain/decision/manager_raw_irrigation_composition_v1.ts';
 import {composeCustomerScienceReadersV1} from '../src/domain/decision/manager_customer_science_composition_v1.ts';
 
 // Injected provider sources are synthetic; browser forms still create every manager record.
@@ -53,7 +53,7 @@ export function nativeScienceJourneyFixture({A,profile,subject,expires,query,sow
  const ref=(r,x)=>({role:r,ref:x.fact_id,sha256:x.content_sha256});
  const waterRef=(name)=>({ref:name,hash:digest(name)});
  // Separate retained synthetic environment/science setup, NOT device output.
- const activateRaw=async(program,n,{fact_id,ts_ms})=>{
+ const activateRaw=async(program,n,{fact_id,ts_ms,modeledThermal=null})=>{
   const scope={...profile.scope,field_id:A,season_id:program.payload.season_id,zone_id:'test-zone'};
   const row=(await query('SELECT record_json FROM public.facts WHERE fact_id=$1',[fact_id])).rows;
   assert.equal(row.length,1);const record=row[0].record_json,o=record.payload;
@@ -72,27 +72,28 @@ export function nativeScienceJourneyFixture({A,profile,subject,expires,query,sow
 
   const period=(await query('SELECT start_date::text AS start_date,end_date::text AS end_date FROM public.field_season_index_v1 WHERE tenant_id=$1 AND field_id=$2 AND season_id=$3',[scope.tenant_id,A,scope.season_id])).rows[0];
   assert(period);const sowing=program.payload.manager_reported_sowing;
-  assert(sowing&&sowing.earliest_date===sowing.latest_date&&sowing.earliest_date>=period.start_date);
-  const cultivar=program.payload.variety_code??'TEST_ONLY-virtual-maize-cultivar';
+  if(!modeledThermal)assert(sowing&&sowing.earliest_date===sowing.latest_date&&sowing.earliest_date>=period.start_date);else assert(!sowing&&modeledThermal.input.season_start===period.start_date&&modeledThermal.input.season_end===period.end_date);
+  const cultivar=modeledThermal?.input.cultivar_id??program.payload.variety_code??'TEST_ONLY-virtual-maize-cultivar';
   const boundary=(await query('SELECT updated_ts_ms,polygon_geojson_json FROM public.field_polygon_v1 WHERE tenant_id=$1 AND field_id=$2',[scope.tenant_id,A])).rows[0];assert(boundary);
   const tscope={...profile.scope,field_id:A,season_id:scope.season_id,program_fact_id:program.fact_id,boundary_version:String(boundary.updated_ts_ms),boundary_sha256:digest(boundary)};
   const mk=(name,value)=>({ref:'test:'+name,hash:semanticHashV1(value)}),sr=(name,value)=>{const x=mk(name,value);return {source_ref:x.ref,source_sha256:x.hash};};
   const end=new Date(Date.parse(nextHour)+72*h).toISOString();
-  const days=[];for(let t=Date.parse(sowing.earliest_date+'T00:00:00.000Z');t<Date.parse(logical.slice(0,10)+'T00:00:00.000Z');t+=86400000)days.push({local_date:new Date(t).toISOString().slice(0,10),coverage:'COMPLETE',min_temp_f:60,max_temp_f:76});
+  const days=[];for(let t=modeledThermal?Date.parse(logical):Date.parse(sowing.earliest_date+'T00:00:00.000Z');t<Date.parse(logical.slice(0,10)+'T00:00:00.000Z');t+=86400000)days.push({local_date:new Date(t).toISOString().slice(0,10),coverage:'COMPLETE',min_temp_f:60,max_temp_f:76});
   const policy={maturity_gdu:1600,conservative_r5_reference_min_remaining_gdu:400};
-  const tsrc={scope:tscope,history_semantics:'FIELD_BOUND_HISTORICAL_LOCAL_DAY_EXTREMA_F',approval_ref:'TEST_ONLY-thermal-setup',available_at:logical,valid_until:end,local_time_zone:'UTC',days,history_ref:sr('history',days),admitted_context_sha256:digest({tscope,days,sowing,policy}),
+  const tsrc=modeledThermal?null:{scope:tscope,history_semantics:'FIELD_BOUND_HISTORICAL_LOCAL_DAY_EXTREMA_F',approval_ref:'TEST_ONLY-thermal-setup',available_at:logical,valid_until:end,local_time_zone:'UTC',days,history_ref:sr('history',days),admitted_context_sha256:digest({tscope,days,sowing,policy}),
    actual_sowing:{...sowing,crop_code:'CORN',cultivar_id:cultivar,...sr('virtual-actual-sowing',{scope,sowing,cultivar})},
    cultivar_stage_policy:{cultivar_id:cultivar,policy,...sr('virtual-cultivar-policy',policy)},
    stage_qualification:{semantics:'EXACT_FIELD_REGION_CULTIVAR_THERMAL_POLICY',zone_id:scope.zone_id,region_id:'TEST_ONLY-virtual-region',crop_code:'CORN',cultivar_id:cultivar,boundary_sha256:tscope.boundary_sha256,method_id:'CORN_BASE50_DAILY_EXTREMA_CAP86_FLOOR50_V1',stage_system:'CORN_RESIDUAL_TO_MATURITY_MODEL_V1',region_ref:sr('region',tscope),cultivar_identity_ref:sr('identity',cultivar),method_ref:sr('method',policy),uncertainty_ref:sr('uncertainty','TEST_ONLY-temporal-range'),available_at:logical,valid_from:logical,valid_until:end}};
-  const thermal={scope:tscope,crop_code:'CORN',thermal_method_id:program.payload.crop_skill_snapshot?.thermal_method_id,cultivar_id:cultivar,season_start:period.start_date,season_end:period.end_date,manager_sowing:sowing,source:tsrc,as_of:logical};
+  const thermal=modeledThermal?null:{scope:tscope,crop_code:'CORN',thermal_method_id:program.payload.crop_skill_snapshot?.thermal_method_id,cultivar_id:cultivar,season_start:period.start_date,season_end:period.end_date,manager_sowing:sowing,source:tsrc,as_of:logical};
   const parameter=(value,definition)=>({value,definition,source_ref:'test:virtual-soil-setup'});
   const soilConfig={schema_version:'mcft_customer_scalar_runtime_config_v1',test_only:true,scope,effective_from:logical,effective_until:end,support:{kind:'SINGLE_EFFECTIVE_ROOT_ZONE',soil_type:'TEST_ONLY virtual mineral soil',support_ref:'test:virtual-root-zone-support'},hydraulic:{root_depth_mm:parameter('1000.000000','Root depth'),field_capacity_fraction:parameter('0.310000','Field capacity'),wilting_point_fraction:parameter('0.190000','Wilting point'),saturation_fraction:parameter('0.450000','Saturation')},dynamics:{runoff_fraction:'0.000000',drainage_coefficient_per_hour:'0.100000',structural_process_stddev_mm_per_hour:'0.010000',rainfall_relative_stddev:'0.100000',crop_et_relative_stddev:'0.100000',executed_irrigation_relative_stddev:'0.100000'},dynamics_source_ref:'test:virtual-soil-setup',parameter_uncertainty:'UNKNOWN_NOT_PROPAGATED'};
   const hours=Array.from({length:72},(_,i)=>({end:new Date(Date.parse(nextHour)+(i+1)*h).toISOString(),et0_mm:0.25,rain_mm:0}));
   const mapping={R5_DENT_OR_LATER_PRE_R6_MODEL_ESTIMATE:['LATE_SEASON']},schedule=[{stage_code:'LATE_SEASON',kc:0.6}];
-  const raw=composeManagerRawIrrigationV1({program,thermal,soil:{...soilConfig,ref:mk('soil',soilConfig)},observation:{scope,observed_at:new Date(ts_ms).toISOString(),vwc_fraction:o.value/100,vwc_stddev:0.005,support_ref:soilConfig.support.support_ref,semantics:'ROOT_ZONE_EFFECTIVE_VWC_FRACTION',ref:mk(fact_id,record)},weather:{scope,available_at:logical,valid_until:end,semantics:'FAO56_GRASS_PM_HOURLY_ET0_RAIN_MM',ref:mk('weather',hours),hours},waterUse:{scope,available_at:logical,valid_until:end,ref:mk('water-use',{mapping,schedule}),mapping,schedule},methodComparison:fact(program,'test-method-evidence-raw-'+n,{scope,program_fact_id:program.fact_id,valid_until:end,semantics:'VERIFIED_METHOD_EFFICIENCY_COMPARISON_TEST_ONLY',options:[{method:'TEST_ONLY 滴灌',facility_ref:'test-facility',efficiency:0.8},{method:'TEST_ONLY 喷灌',facility_ref:'test-facility',efficiency:0.7}]})});
+  const compose=modeledThermal?composeManagerModeledCalendarIrrigationV1:composeManagerRawIrrigationV1;
+  const raw=compose({program,...(modeledThermal?{modeledThermal:{...modeledThermal,wall_as_of:logical}}:{thermal}),soil:{...soilConfig,ref:mk('soil',soilConfig)},observation:{scope,observed_at:new Date(ts_ms).toISOString(),vwc_fraction:o.value/100,vwc_stddev:0.005,support_ref:soilConfig.support.support_ref,semantics:'ROOT_ZONE_EFFECTIVE_VWC_FRACTION',ref:mk(fact_id,record)},weather:{scope,available_at:logical,valid_until:end,semantics:'FAO56_GRASS_PM_HOURLY_ET0_RAIN_MM',ref:mk('weather',hours),hours},waterUse:{scope,available_at:logical,valid_until:end,ref:mk('water-use',{mapping,schedule}),mapping,schedule},methodComparison:fact(program,'test-method-evidence-raw-'+n,{scope,program_fact_id:program.fact_id,valid_until:end,semantics:'VERIFIED_METHOD_EFFICIENCY_COMPARISON_TEST_ONLY',options:[{method:'TEST_ONLY 滴灌',facility_ref:'test-facility',efficiency:0.8},{method:'TEST_ONLY 喷灌',facility_ref:'test-facility',efficiency:0.7}]})});
   assert(raw,'RAW_IRRIGATION_EXACT_SOURCES_UNAVAILABLE');
   await nativeSource(program,n,null,raw);epoch=n;
-  return {raw_observation_ref:raw.state.observation,model_stage:raw.stage.resolved_biological_stage,model_kc:raw.kc.kc,thermal_bounds:raw.thermal_bounds,thermal_history_reference:raw.thermal_history_reference,depletion_mm:raw.context.daily_points.map(d=>d.depletion_mm),state_ref:raw.context.state_ref,forecast_ref:raw.context.forecast_ref};
+  return {raw_observation_ref:raw.state.observation,model_stage:raw.stage.resolved_biological_stage,model_kc:raw.kc.kc,thermal_bounds:raw.thermal_bounds,thermal_history_reference:raw.thermal_history_reference,simulated_calendar_reference:raw.simulated_calendar_reference??null,depletion_mm:raw.context.daily_points.map(d=>d.depletion_mm),state_ref:raw.context.state_ref,forecast_ref:raw.context.forecast_ref};
  };
  const nutrient=async(a,p,_ev,_trace,mode,pins)=>{
   let n=mode==='REPLAY'?Number(pins?.find(x=>x.role==='nitrogen.soil')?.ref.at(-1)):epoch;

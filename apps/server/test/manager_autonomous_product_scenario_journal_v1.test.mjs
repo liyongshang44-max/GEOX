@@ -1,0 +1,25 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {digest,sha256} from '../src/domain/field/soil_csv_p2_v1.ts';
+import {createIsolatedAutonomousProductJournalV1} from '../src/domain/program/manager_autonomous_native_checkpoint_store_v1.ts';
+import {simulatedScenarioCalendarDigestV1} from '../src/services/manager_simulated_scenario_calendar_v1.ts';
+const pg=process.env.GEOX_TEST_SOWING_PGLITE_MODULE;
+test('actual scenario journal reads raw bytes, admits monotonic modeled calendar, and cannot renew wall authority',{skip:!pg},async t=>{
+ const {PGlite}=await import(pg),db=new PGlite();t.after(()=>db.close());
+ await db.exec("CREATE TABLE public.facts(fact_id text PRIMARY KEY,occurred_at timestamptz NOT NULL,source text NOT NULL,record_json jsonb NOT NULL);CREATE TABLE public.field_index_v1(tenant_id text,project_id text,group_id text,field_id text);INSERT INTO public.field_index_v1 VALUES ('t','p','g','f');CREATE TABLE public.device_binding_index_v1(tenant_id text,device_id text,field_id text,bound_ts_ms bigint);INSERT INTO public.device_binding_index_v1 VALUES ('t','d','f',10);");
+ const query=async(sql,args)=>{const r=await db.query(sql,args);return {...r,rowCount:r.rows.length||r.affectedRows||0};},pool={connect:async()=>({query,release(){}})};
+ const scope={tenant_id:'t',project_id:'p',group_id:'g',field_id:'f',season_id:'s',program_id:'pr',program_fact_id:'prf'},scope6={...scope};delete scope6.program_fact_id;
+ const safe={test_only:true,production_hold:true,physical_execution:false,action_authority:false};
+ const calendar={...safe,scope:scope6,program_fact_id:'prf',crop_code:'CORN',scenario_ref:'calendar-test',start_day:'2031-04-01',end_day:'2031-08-31',bindings:[{device_id:'d',source:'sim',max_age_ms:10000,modeled_day_metric:'day',calendar_sha256_metric:'calendar_hash',observations:[{metric:'soil_moisture',unit:'percent'}]}]},calendarHash=simulatedScenarioCalendarDigestV1(calendar);
+ let now=1000,allow=true;const make=(approval,begin=100)=>createIsolatedAutonomousProductJournalV1({pool,scope,actor_id:'a',approval_ref:approval,valid_until_ms:100000,max_model_water_m3:10,max_model_operations:1,scenario_calendar:calendar,scenario_not_before_ms:begin,grantCurrent:()=>allow,clock:()=>now,mode:'TEST_ONLY',source_lane:'SIMULATED_DEV_ONLY',isolated_database:true,external_sources_disabled:true,production_hold:true});
+ const emit=async(metric,unit,value,ts)=>{const telem=sha256(['t','d',metric,ts].join('|')),id='raw_'+telem,record={type:'raw_telemetry_v1',schema_version:1,entity:{tenant_id:'t',device_id:'d'},occurred_at:new Date(ts).toISOString(),payload:{telemetry_id:telem,source:'sim',metric,unit,value,ts_ms:ts,source_lane:'SIMULATED_DEV_ONLY',is_simulated:true,formal_eligible:false,evidence_level:'DEBUG'}};await query('INSERT INTO public.facts VALUES($1,$2,$3,$4::jsonb)',[id,record.occurred_at,'sim',JSON.stringify(record)]);return id;};
+ const event=async(ts,day)=>{const primary=await emit('soil_moisture','percent',25,ts),a=await emit('day','ISO_DATE',day,ts),b=await emit('calendar_hash','sha256',calendarHash,ts);return {source_event_ref:'obs_'+sha256(['t','f','d','soil_moisture',ts,primary].join('|')),primary_raw_fact_id:primary,device_id:'d',modeled_day:day,wall_observed_at_ms:ts,raw_fact_ids:[primary,a,b],kind:'OBSERVATION'};};
+ const j=make('approval'),one=await event(200,'2031-04-01'),two=await event(300,'2031-04-02');
+ const h=await j.admitCalendarEvents([one,two],'2031-04-02');assert.equal(h.admissions.length,2);assert.equal(h.admissions[1].modeled_day,'2031-04-02');assert.equal(h.admissions[0].actual_sowing_day,null);
+ assert.deepEqual(await make('approval').readCalendarHistory(),h);assert.deepEqual(await j.admitCalendarEvents([one],'2031-04-02'),h);
+ const future=await event(1500,'2031-04-03');await assert.rejects(j.admitCalendarEvents([future],'2031-04-03'),/SCENARIO_WALL_OBSERVATION_INVALID/);
+ await assert.rejects(j.admitCalendarEvents([two],'2031-04-01'),/SCENARIO_MODELED_DAY_NOT_CURRENT|SCENARIO_HISTORY/);
+ await assert.rejects(make('other',250).admitCalendarEvents([one],'2031-04-01'),/SCENARIO_WALL_OBSERVATION_INVALID/);
+ now=2000;allow=false;await assert.rejects(j.admitCalendarEvents([future],'2031-04-03'),/PRODUCT_SCENARIO_ADMISSION_REQUIRED/);
+ assert.deepEqual(await j.readCalendarHistory(),h);assert.equal((await query("SELECT count(*)::int n FROM public.facts WHERE source='manager/season-operating/v1'")).rows[0].n,0);
+});

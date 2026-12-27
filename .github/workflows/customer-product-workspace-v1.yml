@@ -176,6 +176,15 @@ jobs:
           GEOX_TEST_SOWING_PGLITE_MODULE="$GEOX_ISOLATED_TOOLS/node_modules/@electric-sql/pglite/dist/index.js" GEOX_TEST_FARM_OUTPUT="$harvest" GEOX_TEST_PRODUCT_TRIAL_HARVEST=1 node --import tsx --test apps/server/test/manager_same_plan_native_science_browser_v1.test.mjs
           test -s "$harvest/TEST_ONLY-harvest-autonomous-observation.json"
           test -s "$harvest/TEST_ONLY-harvest-operating.png"
+          # One original manager plan/authorization; separate live wall clock
+          # and simulated crop calendar; no actual sowing, execution or ledger.
+          node --import tsx --test apps/server/src/services/manager_simulated_scenario_calendar_v1.test.ts apps/server/src/services/manager_simulated_sowing_thermal_v1.test.ts apps/server/src/services/manager_autonomous_virtual_irrigation_v1.test.ts
+          GEOX_TEST_SOWING_PGLITE_MODULE="$GEOX_ISOLATED_TOOLS/node_modules/@electric-sql/pglite/dist/index.js" node --import tsx --test apps/server/test/manager_autonomous_product_scenario_journal_v1.test.mjs
+          sameseason="$RUNNER_TEMP/geox-autonomous-same-season"
+          test ! -e "$sameseason"
+          GEOX_TEST_SOWING_PGLITE_MODULE="$GEOX_ISOLATED_TOOLS/node_modules/@electric-sql/pglite/dist/index.js" GEOX_TEST_FARM_OUTPUT="$sameseason" GEOX_TEST_PRODUCT_TRIAL_SAME_SEASON=1 node --import tsx --test apps/server/test/manager_same_plan_native_science_browser_v1.test.mjs
+          test -s "$sameseason/TEST_ONLY-same-season-autonomous.json"
+          test -s "$sameseason/TEST_ONLY-same-season-operating.png"
 
           # Authored phone-size JPEG, same normal product intake route: original
           # bytes and hash, OCR, one confirmation, same-season consumption.
@@ -231,6 +240,8 @@ jobs:
             ${{ runner.temp }}/geox-autonomous-preseason-product/TEST_ONLY-preseason-operating.png
             ${{ runner.temp }}/geox-autonomous-harvest-product/TEST_ONLY-harvest-autonomous-observation.json
             ${{ runner.temp }}/geox-autonomous-harvest-product/TEST_ONLY-harvest-operating.png
+            ${{ runner.temp }}/geox-autonomous-same-season/TEST_ONLY-same-season-autonomous.json
+            ${{ runner.temp }}/geox-autonomous-same-season/TEST_ONLY-same-season-operating.png
           if-no-files-found: error
       - name: Owner-approved source-faithfulness native and manager integration without real sources
         run: |

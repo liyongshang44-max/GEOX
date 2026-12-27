@@ -27,3 +27,12 @@ test('revocation after claim prevents any receipt; unresolved claims cannot run 
  const f=fixture();f.stopAfterClaim();const first=await runAutonomousVirtualIrrigationV1(checkpoint,preview,f.grant,f.ports);assert.equal(first.status,'HOLD');
  assert.equal(f.finishCount(),0);
 });
+
+test('modeled operating duration is separate from the short live consent; revocation and expiry still hold',async()=>{
+ const f=fixture(),grant={...f.grant,valid_until_ms:1100,modeled_window_duration_ms:600000};
+ const result=await runAutonomousVirtualIrrigationV1(checkpoint,preview,grant,f.ports);assert.equal(result.status,'SIMULATED');
+ if(result.status==='SIMULATED'){assert.equal(result.receipt.authorization_window_end_ms,1100);assert.equal(result.receipt.modeled_window_end_ms,601000);assert.equal(result.receipt.physical_execution,false);}
+ const expired=fixture(),bad=await runAutonomousVirtualIrrigationV1(checkpoint,preview,{...grant,valid_until_ms:1000},expired.ports);
+ assert.equal(bad.status,'HOLD');assert.equal(expired.finishCount(),0);
+ const revoked=fixture();revoked.stopAfterClaim();assert.equal((await runAutonomousVirtualIrrigationV1(checkpoint,preview,grant,revoked.ports)).status,'HOLD');assert.equal(revoked.finishCount(),0);
+});
