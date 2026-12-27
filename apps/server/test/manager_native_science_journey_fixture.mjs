@@ -55,7 +55,7 @@ export function nativeScienceJourneyFixture({A,profile,subject,expires,query,sow
  const ref=(r,x)=>({role:r,ref:x.fact_id,sha256:x.content_sha256});
  const waterRef=(name)=>({ref:name,hash:digest(name)});
  // Separate retained synthetic environment/science setup, NOT device output.
- const activateRaw=async(program,n,{fact_id,ts_ms,modeledThermal=null})=>{
+ const activateRaw=async(program,n,{fact_id,ts_ms,modeledThermal=null,retainedThermalIdentity=null})=>{
   const scope={...profile.scope,field_id:A,season_id:program.payload.season_id,zone_id:'test-zone'};
   const row=(await query('SELECT record_json FROM public.facts WHERE fact_id=$1',[fact_id])).rows;
   assert.equal(row.length,1);const record=row[0].record_json,o=record.payload;
@@ -70,13 +70,20 @@ export function nativeScienceJourneyFixture({A,profile,subject,expires,query,sow
   const period=(await query('SELECT start_date::text AS start_date,end_date::text AS end_date FROM public.field_season_index_v1 WHERE tenant_id=$1 AND field_id=$2 AND season_id=$3',[scope.tenant_id,A,scope.season_id])).rows[0];
   assert(period);const sowing=program.payload.manager_reported_sowing;
   if(!modeledThermal)assert(sowing&&sowing.earliest_date===sowing.latest_date&&sowing.earliest_date>=period.start_date);else assert(!sowing&&modeledThermal.input.season_start===period.start_date&&modeledThermal.input.season_end===period.end_date);
-  const cultivar=modeledThermal?.input.cultivar_id??program.payload.variety_code??'TEST_ONLY-virtual-maize-cultivar';
+  if(retainedThermalIdentity){assert(!modeledThermal&&retainedThermalIdentity.program_fact_id===program.fact_id&&retainedThermalIdentity.crop_code===program.payload.crop_code&&retainedThermalIdentity.scope.field_id===A&&retainedThermalIdentity.scope.season_id===scope.season_id&&retainedThermalIdentity.thermal_method_id===program.payload.crop_skill_snapshot?.thermal_method_id);}
+  const cultivar=modeledThermal?.input.cultivar_id??retainedThermalIdentity?.cultivar_id??program.payload.variety_code??'TEST_ONLY-virtual-maize-cultivar';
   const boundary=(await query('SELECT updated_ts_ms,polygon_geojson_json FROM public.field_polygon_v1 WHERE tenant_id=$1 AND field_id=$2',[scope.tenant_id,A])).rows[0];assert(boundary);
   const tscope={...profile.scope,field_id:A,season_id:scope.season_id,program_fact_id:program.fact_id,boundary_version:String(boundary.updated_ts_ms),boundary_sha256:digest(boundary)};
   const mk=(name,value)=>({ref:'test:'+name,hash:semanticHashV1(value)}),sr=(name,value)=>{const x=mk(name,value);return {source_ref:x.ref,source_sha256:x.hash};};
   const end=new Date(Date.parse(nextHour)+72*h).toISOString();
   const days=[];for(let t=modeledThermal?Date.parse(logical):Date.parse(sowing.earliest_date+'T00:00:00.000Z');t<Date.parse(logical.slice(0,10)+'T00:00:00.000Z');t+=86400000)days.push({local_date:new Date(t).toISOString().slice(0,10),coverage:'COMPLETE',min_temp_f:60,max_temp_f:76});
-  const policy={maturity_gdu:1600,conservative_r5_reference_min_remaining_gdu:400};
+  // Separate synthetic retained cultivar policy, not inferred from the
+  // incoming identity or the label's FAO value. B must match that retained
+  // record, otherwise the source is unavailable; older test modes retain
+  // their original independently configured policy.
+  const retainedPolicies={'TEST-CORN-FAO':{maturity_gdu:1600,conservative_r5_reference_min_remaining_gdu:400},'TEST-CORN-OTHER':{maturity_gdu:1450,conservative_r5_reference_min_remaining_gdu:400}};
+  const policy=retainedThermalIdentity?retainedPolicies[cultivar]:{maturity_gdu:1600,conservative_r5_reference_min_remaining_gdu:400};
+  assert(policy,'TEST_ONLY_RETAINED_CULTIVAR_POLICY_MISSING');
   const tsrc=modeledThermal?null:{scope:tscope,history_semantics:'FIELD_BOUND_HISTORICAL_LOCAL_DAY_EXTREMA_F',approval_ref:'TEST_ONLY-thermal-setup',available_at:logical,valid_until:end,local_time_zone:'UTC',days,history_ref:sr('history',days),admitted_context_sha256:digest({tscope,days,sowing,policy}),
    actual_sowing:{...sowing,crop_code:'CORN',cultivar_id:cultivar,...sr('virtual-actual-sowing',{scope,sowing,cultivar})},
    cultivar_stage_policy:{cultivar_id:cultivar,policy,...sr('virtual-cultivar-policy',policy)},

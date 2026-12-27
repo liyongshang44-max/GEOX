@@ -1,3 +1,5 @@
+import {unavailableAutonomousEnvironmentV1,validAutonomousEnvironmentReferenceV1,type AutonomousEnvironmentReferenceV1} from './manager_autonomous_reference_loop_v1.js';
+import {digest} from '../domain/field/soil_csv_p2_v1.js';
 import type {SimulatedNTopReviewInputV1} from '../domain/program/manager_simulated_n_top_review_slot_v1.js';
 // Native internal read-only consumer. It shares the existing Program, seasonal
 // evidence, confirmed soil and native MCFT/ADR science projection functions.
@@ -29,8 +31,8 @@ type ReadPorts={
 };
 const deny=()=>new ManagerAuthorityErrorV1(403,'AUTONOMOUS_NATIVE_READ_DENIED');
 type PlanningPort={mode:'TEST_ONLY';readSimulatedResources:(request:{scope:Omit<Authority['scope'],'program_fact_id'>;program_fact_id:string;candidate_ids:string[]})=>Promise<AutonomousSimulatedResourceSnapshotV1|null>};
-export function createManagerAutonomousNativeReaderV1({pool,authority,getCredential,sources,planning,draftAuthority}:{
- pool:Pool;authority:Authority;getCredential:()=>Promise<string|null>;sources:ReadPorts;planning?:PlanningPort;draftAuthority?:ReturnType<typeof createManagerAutonomousDraftAuthorityV1>;
+export function createManagerAutonomousNativeReaderV1({pool,authority,getCredential,sources,planning,draftAuthority,environmentReference}:{
+ pool:Pool;authority:Authority;getCredential:()=>Promise<string|null>;sources:ReadPorts;planning?:PlanningPort;environmentReference?:'RETAINED_ONLY_TEST_ONLY';draftAuthority?:ReturnType<typeof createManagerAutonomousDraftAuthorityV1>;
 }){
  if(sources.mode!=='TEST_ONLY'||sources.retained_only!==true||typeof sources.basis?.select!=='function'||
     typeof sources.assertCurrent!=='function'||typeof getCredential!=='function')throw deny();
@@ -141,15 +143,32 @@ export function createManagerAutonomousNativeReaderV1({pool,authority,getCredent
    const catalog=await listManagerProgramInputsV1(tx,a),season=catalog.seasons.find(x=>x.season_id===scope.season_id);
    if(!season||season.crop!==p.payload.crop_code)throw Error('AUTONOMOUS_SCOPE_INVALID');
    const program_status=season.status==='CLOSED'?'CLOSED':p.payload.status;
-   let internalReference:SimulatedNTopReviewInputV1['science']|undefined;
+   let internalReference:SimulatedNTopReviewInputV1['science']|undefined,environment_reference:AutonomousEnvironmentReferenceV1|undefined;
    const finish=async(preview:Record<string,unknown>)=>{
     check();await tx.query('COMMIT');check();
     if(!await authority.grantCurrent(token))throw deny();assertSources();check();
-    const result={...snapshotBase,program_status,production_plan:{program_fact_id:p.fact_id,season_id:scope.season_id,context:{crop_code:p.payload.crop_code,planned_area_ha:p.payload.targets?.planned_area_ha??null,season_start:season.start_date??null,season_end:season.end_date??null},sources:{current_science_preview:preview}}};
+    const result={...snapshotBase,program_status,...(environment_reference?{environment_reference}:{}),production_plan:{program_fact_id:p.fact_id,season_id:scope.season_id,context:{crop_code:p.payload.crop_code,planned_area_ha:p.payload.targets?.planned_area_ha??null,season_start:season.start_date??null,season_end:season.end_date??null},sources:{current_science_preview:preview}}};
     issuedSnapshots.add(result);if(internalReference)exactReferences.set(result,internalReference);return result;
    };
    const unavailable=(status:string)=>({status,persisted:false,action_authority:false});
    if(!['DRAFT','ACTIVE'].includes(program_status)||!season.start_date||!season.end_date)return await finish(unavailable('SOURCE_UNAVAILABLE'));
+   // Only the explicit reference-only product admission invokes this
+   // independently retained weather read. It is metadata, not agronomic
+   // forcing, a root-zone estimate or a candidate source.
+   if(environmentReference==='RETAINED_ONLY_TEST_ONLY'){
+    environment_reference=unavailableAutonomousEnvironmentV1();
+    try{
+     const bg=await required('READ_DECISION_BASIS');
+     const trace=await sources.basis.weatherTrace?.(bg,p);
+     if(trace){
+      const g=await required('READ_FIELD_GEOMETRY');check();
+      const rows=(await tx.query('SELECT updated_ts_ms,polygon_geojson_json FROM public.field_polygon_v1 WHERE tenant_id=$1 AND field_id=$2',[g.tenant_id,g.field_id])).rows;
+      const r={status:'RETAINED_WEATHER_REFERENCE' as const,trace,action_authority:false as const};
+      if(rows.length===1&&String(rows[0].updated_ts_ms)===trace.boundary_version&&digest({geometry:rows[0].polygon_geojson_json,updated_ts_ms:String(rows[0].updated_ts_ms)})===trace.boundary_sha256&&validAutonomousEnvironmentReferenceV1(r,snapshotBase.scope,p.fact_id,Date.now()))environment_reference=structuredClone(r);
+     }
+    }catch{/* No retained independent weather is UNKNOWN, never a soil value. */}
+    return await finish(unavailable('REFERENCE_ONLY_NO_EXECUTION'));
+   }
    const bg=await required('READ_DECISION_BASIS'),sg=await required('READ_PRODUCTION_INPUTS');
    const {raw,cfg,soilReader}=composeSources(tx,context);
    const saved=await readLatestManagerProgramBasisV1(tx,bg,scope.program_id,scope.program_fact_id,cfg,soilReader);

@@ -1163,10 +1163,21 @@ export function createCustomerProductionScienceReader({siteFromWorkbench=false,r
    refs.push({role,ref:x.fact_id,sha256:x.content_sha256});
   };
   if(g.sowing_review&&!isRecord(bundle.inputs.sowing))deny('CUSTOMER_PRODUCTION_SCIENCE_REVIEW_USE_DENIED');
-  const groups={sowing:['site','seed_quality','conditions','reviewed_reference'],nitrogen:['site','history','soil','credits','stage','fertilizer'],phosphorus_potassium:['site','soil','inputs','grain_analysis','p_fertilizer']};
+  const groups={sowing:['site','seed_quality','conditions','reviewed_reference','population_reference'],nitrogen:['site','history','soil','credits','stage','fertilizer'],phosphorus_potassium:['site','soil','inputs','grain_analysis','p_fertilizer']};
   for(const [group,keys] of Object.entries(groups)){
    const value=bundle.inputs[group];if(value===undefined)continue;
    if(!isRecord(value)||Object.keys(value).some(k=>!keys.includes(k)))deny();
+   // The independent retained TEST_ONLY bundle can carry a second-crop
+   // reference without a grain-maize PDF review grant. This is an exact
+   // retained benchmark reference, not a new source-use or action grant.
+   if(group==='sowing'&&Object.hasOwn(value,'population_reference')){
+    const r=value.population_reference;
+    if(g.sowing_review||Object.hasOwn(value,'reviewed_reference')||p.payload.crop_code!=='SOYBEAN'||
+     p.payload.crop_skill_snapshot?.production_science_adapter!=='SOYBEAN_ESTABLISHMENT_RETAINED_REFERENCE_V1'||
+     !isRecord(r)||r.schema!=='GEOX_RETAINED_SOYBEAN_ESTABLISHMENT_REFERENCE_V1'||r.source_use!=='INTERNAL_TEST_ONLY_RETAINED_RESEARCH_REFERENCE_NOT_COMMERCIAL'||
+     r.test_only!==true||r.production_eligible!==false||r.action_authority!==false)deny('CUSTOMER_PRODUCTION_SCIENCE_SOYBEAN_REFERENCE_USE_DENIED');
+    const {content_sha256,...entry}=r;if(digest(entry)!==content_sha256)deny('CUSTOMER_PRODUCTION_SCIENCE_SOYBEAN_REFERENCE_USE_DENIED');
+   }
    // Only the exact independently approved retained bundle can supply this input.
    if(group==='sowing'&&(Object.hasOwn(value,'reviewed_reference')||g.sowing_review)){
     const r=value.reviewed_reference,q=g.sowing_review;

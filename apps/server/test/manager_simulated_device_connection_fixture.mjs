@@ -1,0 +1,50 @@
+// Independent TEST_ONLY physical-world connection. Native onboarding writes
+// the actual registration, credential and built-in template Skill facts;
+// no initial binding, manager-specific protocol or capability is fabricated.
+import assert from 'node:assert/strict';
+import Fastify from 'fastify';
+import {registerDevicesV1PrimaryRoutes} from '../src/routes/devices_v1.ts';
+import {projectSkillRegistryReadV1} from '../src/projections/skill_registry_read_v1.ts';
+import {ingestTelemetryV1} from '../src/services/telemetry_ingest_service_v1.ts';
+import {readFile} from 'node:fs/promises';
+
+export async function createManagerSimulatedDeviceConnectionFixtureV1({db,pool,profile,subject,expires}){
+ const scope=profile.scope,field=profile.field_id,device_id='TEST_ONLY-new-ambient-node',display_name='TEST_ONLY 新接入气象传感器';
+ assert(scope&&field&&subject&&Date.parse(expires)>Date.now());
+ await db.exec(`CREATE TABLE IF NOT EXISTS public.device_index_v1(tenant_id text NOT NULL,device_id text NOT NULL,display_name text NOT NULL,device_mode text NOT NULL,created_ts_ms bigint NOT NULL,last_credential_id text,last_credential_status text,PRIMARY KEY(tenant_id,device_id));
+ CREATE TABLE IF NOT EXISTS public.device_credential_index_v1(tenant_id text NOT NULL,device_id text NOT NULL,credential_id text NOT NULL,credential_hash text NOT NULL,status text NOT NULL,issued_ts_ms bigint NOT NULL,revoked_ts_ms bigint,PRIMARY KEY(tenant_id,device_id,credential_id));
+ CREATE TABLE IF NOT EXISTS public.device_binding_index_v1(tenant_id text NOT NULL,field_id text NOT NULL,device_id text NOT NULL,bound_ts_ms bigint NOT NULL,PRIMARY KEY(tenant_id,device_id));
+ CREATE TABLE IF NOT EXISTS public.device_capability(tenant_id text NOT NULL,device_id text NOT NULL,capabilities jsonb,updated_ts_ms bigint,PRIMARY KEY(tenant_id,device_id));
+ CREATE TABLE IF NOT EXISTS public.device_status_index_v1(tenant_id text,device_id text,last_telemetry_ts_ms bigint,last_heartbeat_ts_ms bigint,battery_percent int,rssi_dbm int,fw_ver text,updated_ts_ms bigint,PRIMARY KEY(tenant_id,device_id));`);
+ await db.exec(await readFile(new URL('../db/migrations/2026_06_06_c8_formal_e2e_telemetry_projection_v1.sql',import.meta.url),'utf8'));
+ await db.exec(await readFile(new URL('../db/migrations/2026_04_30_security_audit_event_v1.sql',import.meta.url),'utf8'));
+ await projectSkillRegistryReadV1(pool,scope);
+ const adminApp=Fastify(),previous=process.env.GEOX_TOKENS_JSON,runtime=process.env.GEOX_RUNTIME_ENV;
+ const token='TEST_ONLY-separately-authorized-device-onboarding';
+ try{
+  process.env.GEOX_RUNTIME_ENV='development';
+  process.env.GEOX_TOKENS_JSON=JSON.stringify({version:'ao_act_tokens_v0',tokens:[{...scope,token,token_id:'TEST_ONLY-synthetic-device-admin',actor_id:'TEST_ONLY-synthetic-device-admin',role:'admin',scopes:['devices.write','devices.read','skill.binding.write','skill.definition.write'],revoked:false}]});
+  registerDevicesV1PrimaryRoutes(adminApp,pool);
+  const created=await adminApp.inject({method:'POST',url:'/api/v1/devices/onboarding/register',headers:{authorization:'Bearer '+token},payload:{device_id,display_name,device_mode:'simulator',device_template:'ambient_node'}});
+  assert.equal(created.statusCode,200,JSON.stringify({error:created.json().error??null}));assert.equal(created.json().device_id,device_id);
+  // The generated synthetic device credential is deliberately not returned.
+ }finally{
+  if(previous===undefined)delete process.env.GEOX_TOKENS_JSON;else process.env.GEOX_TOKENS_JSON=previous;
+  if(runtime===undefined)delete process.env.GEOX_RUNTIME_ENV;else process.env.GEOX_RUNTIME_ENV=runtime;
+  await adminApp.close();
+ }
+ assert.equal((await db.query('SELECT device_id FROM device_binding_index_v1 WHERE tenant_id=$1 AND device_id=$2',[scope.tenant_id,device_id])).rows.length,0);
+ let active=true;
+ const composition={mode:'TEST_ONLY',isolated_database:true,external_sources_disabled:true,production_hold:true,physical_execution:false,resolveGrant(a){
+  if(!active||Date.parse(expires)<=Date.now()||a?.field_id!==field||a.actor_id!=='fdw_'+subject||a.action!=='READ_FIELD_RESOURCES'||!Object.entries(scope).every(([k,v])=>a[k]===v))return null;
+  return {...scope,field_id:field,actor_id:a.actor_id,status:'ACTIVE',mode:'TEST_ONLY',approval_ref:'TEST_ONLY-first-device-connection',valid_until:expires,device_ids:[device_id]};
+ }};
+ async function emitAfterConnection(value=23.4){
+  // The external simulated world provides data, the manager's browser does
+  // not set measurements or convert any technical parameters.
+  const q=await db.query('SELECT field_id,bound_ts_ms FROM device_binding_index_v1 WHERE tenant_id=$1 AND device_id=$2',[scope.tenant_id,device_id]);assert.equal(q.rows.length,1);assert.equal(q.rows[0].field_id,field);
+  const t=Number(q.rows[0].bound_ts_ms);while(Date.now()<=t)await new Promise(r=>setTimeout(r,2));
+  return ingestTelemetryV1(pool,{tenant_id:scope.tenant_id,device_id,metric:'air_temperature',unit:'celsius',value,ts_ms:Date.now()},{source:'device_simulator_v1',...scope,field_id:field,quality_flags:['OK','SIMULATED_DEV_ONLY'],confidence:1,source_lane:'SIMULATED_DEV_ONLY',is_simulated:true,formal_eligible:false,evidence_level:'DEBUG',dev_source:'DEVICE_SIMULATOR_V1'});
+ }
+ return {composition,emitAfterConnection,revoke(){active=false;},device_id,display_name};
+}

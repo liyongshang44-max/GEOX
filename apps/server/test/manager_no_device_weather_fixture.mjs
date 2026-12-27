@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import {digest} from '../src/domain/field/soil_csv_p2_v1.ts';
-import {createLocalFieldWeatherRefreshLoopV1} from '../src/services/weather_provider_v1.ts';
-import {createLocalFieldWeatherReaders} from '../../../scripts/product/e2e01/customer-field-weather-readers.mjs';
+import {createLocalFieldWeatherReaders,createLocalFieldWeatherRefreshWindows} from '../../../scripts/product/e2e01/customer-field-weather-readers.mjs';
 import {fieldWeatherLocationFromReaderV1} from '../src/routes/manager_field_observe_context_v1.ts';
 import {customerWorkspaceWeatherAccess,customerWorkspaceWeatherSelection} from '../../../scripts/product/e2e01/contract.mjs';
 
@@ -33,13 +32,11 @@ export function noDeviceWeatherFixture({pool,A,additional=[],readRelation,profil
     hourly:{time:hours,temperature_2m:hours.map(()=>marker),precipitation:hours.map(()=>0),et0_fao_evapotranspiration:hours.map(()=>null)}}));
   }});
  const get=(binding,s)=>host.reader(binding,s,digest(s));
- const loop=createLocalFieldWeatherRefreshLoopV1({approvalRef,validUntil},{resolve:async(ref,until)=>{
-  assert.equal(ref,approvalRef);assert.equal(until,validUntil);
-  if(grant.status!=='ACTIVE')return null;
-  const b=await saved();if(!b)return 'WAIT_FOR_SAVED_BOUNDARY';
-  const s=selection(b);return s?()=>get(b,s).read():null;
- }});
- return {loop,count:()=>calls,revoke(fid=A){const x=[grant,...extra].find(x=>x.field_id===fid);assert(x);x.status='REVOKED';policy.revision++;},
+ // Exercise the actual host window selector and cadence rather than
+ // constructing a parallel fixture-only scheduler.
+ const [loop]=createLocalFieldWeatherRefreshWindows({mode:'TEST_ONLY',approvalRef,validUntil},{customer:profile,subject,anchor:A,enabled:true,
+  readPolicy:()=>policy,readSavedBoundary:saved,host});
+ return {loop,createRetainedWeatherTrace:host.createRetainedWeatherTrace,count:()=>calls,revoke(fid=A){const x=[grant,...extra].find(x=>x.field_id===fid);assert(x);x.status='REVOKED';policy.revision++;},
   weather:{async boundWeatherGrid(binding,a){
    authority().assertCurrent(a,binding.field_id,'READ_FIELD_GEOMETRY');
    const access=customerWorkspaceWeatherAccess(policy,subject,binding,true);

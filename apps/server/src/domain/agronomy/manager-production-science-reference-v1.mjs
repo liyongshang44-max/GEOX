@@ -63,3 +63,70 @@ function compute(program,evidence,inputs,tablePin,evaluateN){
  const result={semantics:'SCIENCE_REFERENCE_CANDIDATES_NOT_EXECUTION',program_fact_id:program.fact_id,season_id:program.payload.season_id,production_evidence_sha256:evidence.input_sha256,source_versions:{...versions,...(reviewedSowing?{sowing:'GEOX_REVIEWED_CUSTOMER_SOWING_V1'}:{})},...(knowledgeCatalog?{source_catalog_version:catalogSite.source_catalog_version,source_catalog_sha256:knowledgeCatalog.catalog_sha256,source_artifact_status:knowledgeCatalog.source_artifact_status,source_routes:reviewedSowing?nonSowingCatalogRoutes:knowledgeCatalog.routes,knowledge_source_versions:{region:catalogSite.region_source_version??null,knowledge_catalog:catalogSite.source_catalog_version,...(reviewedSowing?{}:{sowing:'ADR#241/d005531d924278d8358644acf776760cfacdb235'}),knowledge_catalog:'ADR#240/afee2800d57ec158948c797a30eef789efb7dbf2',nitrogen:'ADR#243/525a5228d53ce33f34300e4fc5c7855326162298',phosphorus_potassium:'ADR#244/5c3dd09526a0c7ac74784a819241c64892e0fa8f'} }:{ }),results,candidates,test_only:true,production_eligible:false,scientific_qualification:'NOT_ESTABLISHED',action_authority:false};
  return {...result,result_sha256:digest(result)};
 }
+
+
+// Existing independent ADR retrospective soybean population reference.
+// Source identity was actually reproduced from the retained ADR benchmark
+// run-decision-result-v1.mjs (e5ad09df), not newly derived from a maize
+// threshold or a seed label. The admitted bundle can carry the original
+// DecisionResult; the hash binds its full projection, rather than accepting
+// an arbitrary rate under the same label. No field-level source equivalence,
+// commercial reuse right, sowing depth or timeline is established here.
+const SOY_DECISION_HASH='e7ba96730909b3d92aeb8d52913081471d556ca6f79f7218d3ef174fbc95f5a4';
+const SOY_SOURCE_ARTIFACT='sha256:fd9d35b3d3dadc5ca1829e792689bb19690ed420efee101ddecf0f0082e3cc4d';
+const SOY_METHOD='MSU_SOYBEAN_15IN_PLANTING_POPULATION_REFERENCE_V1';
+const exactTime=x=>typeof x==='string'&&Number.isFinite(Date.parse(x))&&new Date(x).toISOString()===x;
+const exactDay=x=>typeof x==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(x)&&Number.isFinite(Date.parse(x))&&new Date(x).toISOString().slice(0,10)===x;
+const exactText=x=>typeof x==='string'&&x.trim()===x&&x.length>0;
+const shaOk=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
+const scopeKeys=['tenant_id','project_id','group_id','field_id'];
+export function computeManagerSoybeanEstablishmentReferenceV1(program,evidence,inputs){
+ const p=program?.payload,cutoff=evidence?.decision_cutoff,s=inputs?.sowing??{};
+ const safety={test_only:true,production_eligible:false,action_authority:false,scientific_qualification:'NOT_ESTABLISHED'};
+ const scoped={scope:evidence?.scope??null,program_fact_id:program?.fact_id??null,season_id:p?.season_id??null,decision_cutoff:cutoff??null,...safety};
+ const held=(kind,reason)=>({...scoped,kind,status:'NOT_EVALUATED',reasons:[reason],missing_inputs:[reason],measure:null,candidate_windows:[],candidate_work:[]});
+ let sowing=held('SOWING','APPLICABLE_SOYBEAN_REFERENCE_NOT_ESTABLISHED');
+ const sameScope=source=>scopeKeys.every(k=>exactText(p?.[k])&&source?.scope?.[k]===p[k]);
+ const refOK=x=>{if(!x||!sameScope(x)||x.season_id!==p.season_id||x.program_fact_id!==program.fact_id||!exactText(x.fact_id)||!exactTime(x.issued_at)||x.issued_at>cutoff||!shaOk(x.content_sha256))return false;const {content_sha256,...body}=x;return digest(body)===content_sha256;};
+ const {input_sha256,...body}=evidence??{};
+ const seed=evidence?.seed,site=s.site,r=s.population_reference;
+ if(!p||program.source!=='manager/field-program/v1'||p.status!=='DRAFT'||p.crop_code!=='SOYBEAN'||p.targets?.yield_target_basis?.product_type!=='SOYBEAN_GRAIN'||evidence?.crop_code!=='SOYBEAN'||evidence?.product_type!=='SOYBEAN_GRAIN'||
+  !sameScope(evidence)||evidence.program_id!==p.program_id||evidence.program_fact_id!==program.fact_id||evidence.season_id!==p.season_id||
+  !exactTime(cutoff)||!exactTime(program.occurred_at)||program.occurred_at>cutoff||input_sha256!==digest(body)||
+  evidence.test_only!==true||evidence.action_authority!==false||evidence.semantics!=='MANAGER_DECLARED_INPUT_TRACE_ONLY')
+  sowing=held('SOWING','SOYBEAN_PROGRAM_EVIDENCE_MISMATCH');
+ else if(!seed||seed.crop_code!=='SOYBEAN'||!exactText(seed.variety_name)||seed.source_kind!=='RETAINED_ORIGINAL'||!shaOk(seed.original_sha256)||
+   seed.original_sha256!==evidence.seasonal_ref?.original_sha256||!exactText(evidence.seasonal_ref?.fact_id))
+  sowing=held('SOWING','EXACT_SOYBEAN_SEED_LABEL_NOT_ESTABLISHED');
+ else if(!r)
+  sowing=held('SOWING','APPLICABLE_SOYBEAN_REFERENCE_NOT_ESTABLISHED');
+ else if(!refOK(site)||!refOK(r)||site.region!=='US'||site.agricultural_region_code!=='US-MI'||site.row_spacing_in!==15||
+   site.reference_applicability!=='INDEPENDENT_SYNTHETIC_SOURCE_CONTEXT_ONLY'||
+   site.method_id!==SOY_METHOD||!exactDay(site.season_start_date)||!exactDay(site.season_end_date)||site.season_start_date>site.season_end_date||
+   !exactText(site.region_source_ref)||!exactText(site.row_spacing_source_ref)||site.region_source_ref===site.row_spacing_source_ref||
+   site.test_only!==true||site.action_authority!==false||site.production_eligible!==false)
+  sowing=held('SOWING','SOYBEAN_REGION_ROW_SPACING_METHOD_OR_SEASON_NOT_MATCHED');
+ else if(r.schema!=='GEOX_RETAINED_SOYBEAN_ESTABLISHMENT_REFERENCE_V1'||r.source_use!=='INTERNAL_TEST_ONLY_RETAINED_RESEARCH_REFERENCE_NOT_COMMERCIAL'||
+   r.method_id!==SOY_METHOD||r.source_artifact_hash!==SOY_SOURCE_ARTIFACT||r.season_start_date!==site.season_start_date||r.season_end_date!==site.season_end_date||
+   r.test_only!==true||r.production_eligible!==false||r.action_authority!==false||r.crop_code!=='SOYBEAN'||r.product_type!=='SOYBEAN_GRAIN'||
+   !exactTime(r.valid_until)||r.valid_until<=cutoff||digest(r.decision_result)!==SOY_DECISION_HASH)
+  sowing=held('SOWING','SOYBEAN_REFERENCE_IDENTITY_RIGHTS_OR_VERSION_NOT_ESTABLISHED');
+ else {
+  const d=r.decision_result,params=d.structuredAction?.materialParameters;
+  const rate=params?.length===1&&params[0].semanticId==='planting.population_seeds_per_acre'&&params[0].unit==='seed/acre'&&params[0].value?.type==='DECIMAL'&&/^[1-9]\d*$/.test(params[0].value.decimal)?Number(params[0].value.decimal):null;
+  if(d.disposition==='ACT'&&d.humanApprovalAuthority==='NONE_DECISION_RESULT_IS_NOT_HUMAN_APPROVAL_AUTHORITY'&&d.machineExecutionAuthority==='NONE_DECISION_RESULT_IS_NOT_MACHINE_EXECUTION_AUTHORITY'&&rate!==null&&Number.isSafeInteger(rate)){
+   sowing={...scoped,kind:'SOWING',status:'REFERENCE_EVALUATED',reasons:['RETROSPECTIVE_SCIENCE_REFERENCE_ONLY_NOT_CURRENT_FIELD_DECISION'],
+    missing_inputs:['CURRENT_FIELD_AND_VARIETY_APPLICABILITY','SOYBEAN_SOWING_DEPTH_METHOD','SOYBEAN_SOWING_TIME_WINDOW_METHOD'],measure:null,candidate_windows:[],candidate_work:[],
+    population_reference:{semantics:'HISTORICAL_ADR_RECOMMENDATION_NOT_ACTUAL_PLANTING_OR_CURRENT_PRESCRIPTION',quantity:rate,unit:'seed/acre',crop_code:'SOYBEAN',
+     region:'US-MI',row_spacing_in:site.row_spacing_in,method_id:SOY_METHOD,source_id:'MSU_EXTENSION_SOYBEAN_PLANTING_POPULATION_RECOMMENDATION',
+     source_artifact_hash:SOY_SOURCE_ARTIFACT,source_url:'https://www.canr.msu.edu/news/soybean_planting_populations_affect_soybean_yields_and_profitability_in_mic',
+     decision_result_ref:d.decisionResultRef,reference_fact_id:r.fact_id,reference_sha256:r.content_sha256,site_fact_id:site.fact_id,site_sha256:site.content_sha256,
+     source_use:r.source_use,seed_fact_id:evidence.seasonal_ref.fact_id,action_authority:false}};
+  }
+ }
+ const result={semantics:'SCIENCE_REFERENCE_CANDIDATES_NOT_EXECUTION',program_fact_id:program?.fact_id??null,season_id:p?.season_id??null,
+  production_evidence_sha256:input_sha256??null,source_versions:{sowing:'SOYBEAN_ESTABLISHMENT_RETAINED_REFERENCE_V1'},
+  results:{sowing,nitrogen:held('NITROGEN','SOYBEAN_NUTRIENT_METHOD_NOT_ESTABLISHED'),phosphorus_potassium:held('PHOSPHORUS_POTASSIUM','SOYBEAN_NUTRIENT_METHOD_NOT_ESTABLISHED'),irrigation:held('IRRIGATION','SOYBEAN_ROOT_ZONE_AND_STAGE_METHOD_NOT_ESTABLISHED')},
+  candidates:[],...safety};
+ return {...result,result_sha256:digest(result)};
+}

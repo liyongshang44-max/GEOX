@@ -61,6 +61,6 @@ export async function managerCropProductionScienceEnabledV1(c:PoolClient,a:Manag
   // Historical plans replay exact qualified evidence separately. A CURRENT
   // evaluation must not silently use a reviewed sowing adapter which a newer
   // registered crop package removed (or start one without a plan snapshot).
-  if(cropScienceReferencesChangedV1(skill,saved,code))return false;
+  if(cropScienceReferencesChangedV1(skill,saved,code)||saved&&skill&&saved.production_science_adapter!==skill.production_science_adapter)return false;
   return !!resolveManagerProductionScienceAdapterV1(code,skill?.production_science_adapter)||(!skill?.definition_fact_id&&saved===undefined);
 }

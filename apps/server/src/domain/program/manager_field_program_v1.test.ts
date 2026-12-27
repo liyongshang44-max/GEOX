@@ -202,7 +202,7 @@ test("soybean independent scientific reader is not suppressed by absence of revi
  const {withDeclaredSoilScienceReaderV1}=await import("../decision/manager_production_science_v1.js");
  const catalog=await managerCropSkillCatalogV1(c,grant);
  const soybean=catalog.active.find(d=>d.crop_code==="SOYBEAN")!,wheat=catalog.active.find(d=>d.crop_code==="WHEAT")!;
- assert.equal(soybean.reviewed_sowing_adapter,null);assert.equal(soybean.production_science_adapter,"EXISTING_PRODUCTION_SCIENCE_READER_V1");
+ assert.equal(soybean.reviewed_sowing_adapter,null);assert.equal(soybean.production_science_adapter,"SOYBEAN_ESTABLISHMENT_RETAINED_REFERENCE_V1");
  assert.equal(wheat.production_science_adapter,null);
  const p=(crop_code:string,crop_skill_snapshot:unknown)=>({payload:{crop_code,crop_skill_snapshot}} as any);
  let calls=0;
@@ -210,10 +210,15 @@ test("soybean independent scientific reader is not suppressed by absence of revi
  const reader=withDeclaredSoilScienceReaderV1(async()=>{calls++;return reference;},undefined,(a,p)=>managerCropProductionScienceEnabledV1(c,a,p))!;
  assert.equal(await reader(grant,p("SOYBEAN",soybean),{},null,"CURRENT"),reference);
  assert.equal(calls,1);
- assert.equal(await reader(grant,p("WHEAT",wheat),{},null,"CURRENT"),null);
+ const priorSoybean={...soybean,version:"1",production_science_adapter:"EXISTING_PRODUCTION_SCIENCE_READER_V1"};
+ assert.equal(await reader(grant,p("SOYBEAN",priorSoybean),{},null,"CURRENT"),null);
  assert.equal(calls,1);
- assert.equal(await reader(grant,p("WHEAT",wheat),{},null,"REPLAY",reference.selection),reference);
+ assert.equal(await reader(grant,p("SOYBEAN",priorSoybean),{},null,"REPLAY",reference.selection),reference);
  assert.equal(calls,2);
+ assert.equal(await reader(grant,p("WHEAT",wheat),{},null,"CURRENT"),null);
+ assert.equal(calls,2);
+ assert.equal(await reader(grant,p("WHEAT",wheat),{},null,"REPLAY",reference.selection),reference);
+ assert.equal(calls,3);
 });
 
 test("same-scope crop Skill equal-time ACTIVE and DISABLED facts are ambiguous in either order; later unique registrations restore without changing saved plan/Basis",async()=>{

@@ -24,7 +24,12 @@ export function composeCustomerScienceReadersV1(base:ProductionScienceReaderV1,s
   const applicableSowing=cropCapability?.reviewed_sowing_adapter==="NL_GRAIN_MAIZE_REVIEWED_SOWING_V1"&&reviewedCropProductMethodAllowedV1("reviewed_sowing_adapter",cropCapability.reviewed_sowing_adapter,p.payload.crop_code,p.payload.targets?.yield_target_basis?.product_type);
   const wantsSowing=replay?pins.some(x=>x.role===reviewedSowingProjectionRole):!!sowing&&applicableSowing;
   const nativeTrace=!!(trace&&typeof trace==='object'&&'mcft' in trace&&trace.mcft);
-  const wantsWater=replay?pins.some(x=>water(x.role)):!!irrigation&&nativeTrace;
+  // Current native pair alone is not a licence to call the grain-maize
+  // water reference for soybean, silage or an unknown product. Retained
+  // historical pins are replayed exactly; do not rewrite old basis.
+  const grainMaizeWater=p.payload.crop_code==='CORN'&&p.payload.targets?.yield_target_basis?.product_type==='GRAIN_MAIZE'&&
+   cropCapability?.production_science_adapter==='EXISTING_PRODUCTION_SCIENCE_READER_V1';
+  const wantsWater=replay?pins.some(x=>water(x.role)):!!irrigation&&nativeTrace&&grainMaizeWater;
   if(wantsSowing&&!sowing||wantsWater&&(!irrigation||!nativeTrace))denied();
   const restore=(x:ScienceSourceSelectionV1[number])=>x.role.startsWith(shadow)?{...x,role:x.role.slice(shadow.length)}:x;
   const basePins=pins.filter(x=>!(wantsSowing&&reviewed(x.role))&&!(wantsWater&&water(x.role))).map(restore);

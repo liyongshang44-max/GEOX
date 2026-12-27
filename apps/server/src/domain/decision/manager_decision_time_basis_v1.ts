@@ -249,6 +249,9 @@ export function productionReferenceSummary(result:Record<string,any>,programFact
   seed_rate_seeds_per_ha:seedRate,depth_cm:depth,
   pdf_pages:pdfPage&&Number(pdfPage[1])<=80&&Number(pdfPage[2])<=80?{density:Number(pdfPage[1]),depth_cm:Number(pdfPage[2])}:null
  }:null;
+ const population=valid(sw,'REFERENCE_EVALUATED')&&sw.population_reference?.semantics==='HISTORICAL_ADR_RECOMMENDATION_NOT_ACTUAL_PLANTING_OR_CURRENT_PRESCRIPTION'&&sw.population_reference?.action_authority===false&&sw.population_reference?.unit==='seed/acre'&&Number.isSafeInteger(sw.population_reference?.quantity)&&sw.population_reference.quantity>0?
+  {quantity:sw.population_reference.quantity,unit:'seed/acre',method_id:sw.population_reference.method_id,semantics:sw.population_reference.semantics,
+   source_use:sw.population_reference.source_use,reference_fact_id:sw.population_reference.reference_fact_id,reference_sha256:sw.population_reference.reference_sha256,action_authority:false as const}:null;
  const range=valid(n,"REFERENCE_N_BUDGET")?n.remaining_effective_n_kg_ha:null;
  const effective_n_range_kg_ha=Array.isArray(range)&&range.length===2&&range.every(x=>number(x)!==null)&&range[0]<=range[1]?[range[0],range[1]] as [number,number]:null;
  const phosphorus_potassium=valid(pk,"REFERENCE_EVALUATED")?{
@@ -263,8 +266,8 @@ export function productionReferenceSummary(result:Record<string,any>,programFact
      (p.threshold_status==="AT_OR_ABOVE_RAW"||p.threshold_status==="BELOW_RAW")?
      [{day_end:p.day_end as string,depletion_mm,raw_mm,threshold_status:p.threshold_status as "AT_OR_ABOVE_RAW"|"BELOW_RAW"}]:[];
  }):[];
- return sowing||effective_n_range_kg_ha||phosphorus_potassium&&Object.values(phosphorus_potassium).some(x=>x!==null)||irrigation_days.length>0
-  ?{...(sowing?{sowing}:{}),effective_n_range_kg_ha,phosphorus_potassium,irrigation_days}:null;
+ return sowing||population||effective_n_range_kg_ha||phosphorus_potassium&&Object.values(phosphorus_potassium).some(x=>x!==null)||irrigation_days.length>0
+  ?{...(sowing?{sowing}:{}),...(population?{sowing_population_reference:population}:{}),effective_n_range_kg_ha,phosphorus_potassium,irrigation_days}:null;
 }
 
 // Read-only calculation over the current authorized sources. This shares the

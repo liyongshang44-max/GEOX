@@ -310,6 +310,14 @@ export function createExactFieldWeatherRefreshV1(binding:FieldWeatherRefreshBind
   cache={value:structuredClone(value),until:Math.min(end+300000,(Math.floor(start/hour)+1)*hour)};
   retryAt=0;return value;
  };
+ // Read the existing cache without loading provider credentials, joining
+ // an in-flight refresh, scheduling a request or returning an expired value.
+ async function readRetained(){
+  await current();const t=now(),selected=cache;
+  if(!selected||t>=selected.until)return null;
+  await current();if(cache!==selected||now()>=selected.until)return null;
+  return structuredClone(selected.value);
+ }
  async function read(){
   await current();const t=now();
   if(cache&&t<cache.until){await current();if(cache&&now()<cache.until)return structuredClone(cache.value);}
@@ -321,7 +329,7 @@ export function createExactFieldWeatherRefreshV1(binding:FieldWeatherRefreshBind
   if(!cache||now()>=cache.until)throw Error('FIELD_WEATHER_REFRESH_EXPIRED');
   return structuredClone(value);
  }
- return {read};
+ return {read,readRetained};
 }
 
 

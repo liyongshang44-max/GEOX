@@ -20,7 +20,8 @@ export const CROP_THERMAL_METHOD_V1 = "CORN_BASE50_DAILY_EXTREMA_CAP86_FLOOR50_V
 export const REVIEWED_CROP_METHODS_V1: readonly ReviewedCropMethodV1[] = Object.freeze([
   Object.freeze({kind:"thermal_method_id",id:CROP_THERMAL_METHOD_V1,crops:Object.freeze(["CORN"]),default_for:Object.freeze(["CORN"]),label:"玉米积温参考",unit:"GDU（°F·日，Base 50）"}),
   Object.freeze({kind:"reviewed_sowing_adapter",id:"NL_GRAIN_MAIZE_REVIEWED_SOWING_V1",crops:Object.freeze(["CORN"]),products:Object.freeze(["GRAIN_MAIZE"]),default_for:Object.freeze(["CORN"]),label:"荷兰籽粒玉米播种评价"}),
-  Object.freeze({kind:"production_science_adapter",id:"EXISTING_PRODUCTION_SCIENCE_READER_V1",crops:Object.freeze(["CORN","SOYBEAN"]),default_for:Object.freeze(["CORN","SOYBEAN"]),label:"现有农业科学评价服务"}),
+  Object.freeze({kind:"production_science_adapter",id:"EXISTING_PRODUCTION_SCIENCE_READER_V1",crops:Object.freeze(["CORN","SOYBEAN"]),default_for:Object.freeze(["CORN"]),label:"现有农业科学评价服务"}),
+  Object.freeze({kind:"production_science_adapter",id:"SOYBEAN_ESTABLISHMENT_RETAINED_REFERENCE_V1",crops:Object.freeze(["SOYBEAN"]),products:Object.freeze(["SOYBEAN_GRAIN"]),default_for:Object.freeze(["SOYBEAN"]),label:"大豆独立已有科学参考"}),
 ] as const);
 export const normalizeCropMethodCodeV1=(code:string)=>{const n=code.toUpperCase();return n==="MAIZE"?"CORN":n;};
 export function resolveReviewedCropMethodV1(kind:CropMethodKindV1,id:unknown,crop:string,methods:readonly ReviewedCropMethodV1[]=REVIEWED_CROP_METHODS_V1){

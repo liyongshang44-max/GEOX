@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import Fastify from 'fastify';
 import {pathToFileURL} from 'node:url';
 import {registerManagerPilotModuleV1} from '../src/modules/product/registerManagerPilotModuleV1.ts';
-import {issuer,hash,customerWorkspaceProfile,customerWorkspaceDirectory,customerAdditionalRegistrationGrantCurrent,customerAdditionalSeedParticipants,customerWorkspaceLiveRoute,customerWorkspaceStructuralRoute,customerHistoricalProductionAllowed,customerActiveSeasonIntakeCurrent,customerLocalDeviceDisplay} from '../../../scripts/product/e2e01/contract.mjs';
+import {issuer,hash,customerWorkspaceProfile,customerWorkspaceDirectory,customerAdditionalRegistrationGrantCurrent,customerAdditionalSeedParticipants,customerWorkspaceLiveRoute,customerWorkspaceStructuralRoute,customerHistoricalProductionAllowed,customerActiveSeasonIntakeCurrent,customerLocalDeviceDisplay,createCustomerProductionScienceReader} from '../../../scripts/product/e2e01/contract.mjs';
 import {createManagerProgramV1} from '../src/domain/program/manager_field_program_v1.ts';
 import {recordSowingAdoptionV1} from '../src/domain/program/manager_sowing_adoption_v1.ts';
 import {registerManagerIndependentFarmSetupV1,independentFarmSetupReaderV1} from '../src/routes/manager_independent_farm_setup_v1.ts';
@@ -38,6 +38,9 @@ const cropSkillScenario=process.env.GEOX_TEST_FARM_CROP_SKILL==='1';
 const dynamicCropMethod=process.env.GEOX_TEST_FARM_DYNAMIC_CROP_METHOD==='1';
 if(cropSkillScenario&&(acceptance!=='midseason-intake'||!lowBurden||process.env.GEOX_TEST_OPENED_CUSTOMER_CONFIG||process.env.GEOX_TEST_OIDC_URL||process.env.GEOX_TEST_FARM_RECOVERY_PG_BIN))throw Error('Crop Skill registration requires isolated synthetic active-season acceptance');
 const localDeviceScenario=process.env.GEOX_TEST_FARM_LOCAL_DEVICE==='1';
+const connectionScenario=process.env.GEOX_TEST_FARM_DEVICE_CONNECTION==='1';
+if(connectionScenario&&(!lowBurden||acceptance!=='no-device'||localDeviceScenario||process.env.GEOX_TEST_OPENED_CUSTOMER_CONFIG||process.env.GEOX_TEST_OIDC_URL||process.env.GEOX_TEST_FARM_RECOVERY_PG_BIN))throw Error('Device connection requires isolated ordinary manager new-farm fixture');
+
 const dynamicTemplateScenario=process.env.GEOX_TEST_FARM_DYNAMIC_DEVICE_TEMPLATE==='1';
 if(dynamicTemplateScenario&&!localDeviceScenario)throw Error('Requires isolated device scenario');
 if(localDeviceScenario&&(!lowBurden||acceptance!=='no-device'||process.env.GEOX_TEST_OPENED_CUSTOMER_CONFIG||process.env.GEOX_TEST_OIDC_URL))throw Error('Requires isolated no-device-start fixture');
@@ -60,6 +63,8 @@ const sharedWater=process.env.GEOX_TEST_FARM_SHARED_WATER==='1';
 if(sharedWater&&(acceptance!=='midseason-intake'||process.env.GEOX_TEST_FARM_RECOVERY_PG_BIN||process.env.GEOX_TEST_OIDC_URL))throw Error('Shared water requires the isolated active-season fixture');
 if(acceptance&&!['midseason','midseason-intake','no-device'].includes(acceptance))throw Error('Unknown farm acceptance scenario');
 const seedPhotoFixture=process.env.GEOX_TEST_SEED_LABEL_IMAGE;
+const soyResearch=process.env.GEOX_TEST_SOYBEAN_RESEARCH_REFERENCE==='1';
+if(soyResearch&&(!seedPhotoFixture||!lowBurden||acceptance!=='midseason-intake'||process.env.GEOX_TEST_SEED_LABEL_ALIAS_IMAGE||openedConfigPath||process.env.GEOX_TEST_OIDC_URL))throw Error('Soybean research requires isolated normal photo fixture');
 const seedAliasPhoto=process.env.GEOX_TEST_SEED_LABEL_ALIAS_IMAGE,seedWrongPhoto=process.env.GEOX_TEST_SEED_LABEL_WRONG_IMAGE;
 if((seedAliasPhoto||seedWrongPhoto)&&!(seedPhotoFixture&&seedAliasPhoto&&seedWrongPhoto))throw Error('Crop alias fixture requires CORN, MAIZE and WHEAT photographs');
 if(seedPhotoFixture&&(acceptance!=='midseason-intake'||!lowBurden||process.env.GEOX_TEST_OIDC_URL||openedConfigPath))throw Error('Seed photo OCR requires isolated manager fixture');
@@ -148,7 +153,7 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
  if(scientific||acceptance)testActions.push(...scienceActions,'UPDATE_FIELD');
  if(continuous||acceptance)testActions.push('READ_FIELD_WORK_RECORD','WRITE_FIELD_WORK_RECORD');
  if(sharedWater)testActions.push('READ_SHARED_RESOURCES','WRITE_SHARED_RESOURCES');
- if(deereDirectoryScenario||localDeviceScenario)testActions.push('READ_FIELD_RESOURCES');
+ if(deereDirectoryScenario||localDeviceScenario||connectionScenario)testActions.push('READ_FIELD_RESOURCES');
  const name=openedPolicy?.farm_name??'GEOX Independent Test Farm';
  const p=openedPolicy??{schema:'geox.local-owner-customer-workspace.v1',decision:'AUTHORIZE_INDEPENDENT_CUSTOMER_TEST_ONLY',
   subject,farm_name:name,revision:1,status:'ACTIVE',create_status:'ACTIVE',field_grants:testActions,approval_ref:'farm-owner',expires_at:expires};
@@ -177,6 +182,8 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
   stock_participation:{status:'ACTIVE',approval_ref:'third-batch',valid_until:expires,warehouse_id:'GEOX-TEST-W',lot_id:'GEOX-TEST-SEEDS'}
  }];
  const read=()=>policy, profile=customerWorkspaceProfile(policy,subject);
+ const connectionFixture=connectionScenario?await (await import('./manager_simulated_device_connection_fixture.mjs')).createManagerSimulatedDeviceConnectionFixtureV1({db,pool,profile,subject,expires}):null;
+
  let deereDirectory,externalDirectoryAllowed=true,equipmentProviderCalls=0;
  if(deereDirectoryScenario){
    const start=Date.now(),grant={organization_id:'12345',approval_ref:'TEST_ONLY_DEERE_CATALOG',valid_from_ms:start-1,valid_until_ms:start+3600000,endpoint:deereEquipmentEndpointV1,scope:'eq1',purpose:'TEST_ONLY_EQUIPMENT_DIRECTORY_READ',test_only:true,production_hold:true};
@@ -189,6 +196,18 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
  const sessions=new Map(),roleSubjects={manager:subject,admin:'cccccccc-cccc-cccc-cccc-cccccccccccc',keeper:'dddddddd-dddd-dddd-dddd-dddddddddddd'};
  let preparing=true,allowActiveIntake=acceptance==='midseason-intake';
  let sourceGeneration=1;let dynamicCropCurrentReads=0;
+ const soyBundles=new Map();
+ const fieldDigest=(await import('../src/domain/field/soil_csv_p2_v1.ts')).digest;
+ const regionHint=(await import('../src/services/field_region_hint_v1.ts')).resolveFieldRegionHintV1;
+ const soyBoundary=async sc=>{
+  const r=(await query('SELECT polygon_geojson_json,updated_ts_ms FROM public.field_polygon_v1 WHERE tenant_id=$1 AND field_id=$2',[sc.tenant_id,sc.field_id])).rows[0];
+  if(!r)return null;
+  const geometry=r.polygon_geojson_json,updated_ts_ms=String(r.updated_ts_ms);
+  return {...sc,geometry,updated_ts_ms,boundary_version:updated_ts_ms,boundary_sha256:fieldDigest({geometry,updated_ts_ms}),
+   geometry_sha256:fieldDigest({type:geometry.type,coordinates:geometry.coordinates}),region_hint:regionHint(geometry)};
+ };
+ const soyReader=soyResearch?createCustomerProductionScienceReader({siteFromWorkbench:true,readPolicy:()=>policy,subject,
+  readBundle:sha=>soyBundles.get(sha),readBoundary:soyBoundary,assertAuthority:a=>{auth.assertCurrent(a,a.field_id,a.action);}}):null;
  let thermalAllowed=true,thermalWrongScope=false,thermalMissingDay=false,thermalRevokeOnRead=false,thermalAsyncCheck=false,thermalWrongRegion=false;
  const thermalDay=offset=>new Date(Date.now()+offset*86400000).toISOString().slice(0,10);
  const thermalPort={
@@ -289,7 +308,11 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
   if(req.method!=='GET'&&req.headers['x-fdw-csrf']!==csrf)return reply.code(403).send({ok:false});
   req.headers.authorization='Bearer '+(openid?issuedBearer:csrf);
 
-  if(!(customerWorkspaceStructuralRoute(req.method,req.raw.url,A,B,true,profile.additional_field_ids,profile.additional_plan_write_ids,profile.additional_boundary_write_ids,profile.additional_work_ids,profile.additional_operating_write_ids,profile.additional_science_ids,profile.additional_resource_ids,profile.additional_measure_write_ids)&&customerWorkspaceLiveRoute(req.method,req.raw.url,profile,read))&&!adr?.routeAllowed(req.method,req.raw.url))
+  // This additional path is admitted solely by the independently isolated
+  // simulated connection composition. No default/real-customer route write.
+  const connectionBase='/api/v1/manager/fields/'+A+'/resources/device-connections';
+  const connectionRoute=!!connectionFixture&&(req.method==='GET'&&req.raw.url===connectionBase||req.method==='POST'&&req.raw.url===connectionBase+'/'+connectionFixture.device_id);
+  if(!(customerWorkspaceStructuralRoute(req.method,req.raw.url,A,B,true,profile.additional_field_ids,profile.additional_plan_write_ids,profile.additional_boundary_write_ids,profile.additional_work_ids,profile.additional_operating_write_ids,profile.additional_science_ids,profile.additional_resource_ids,profile.additional_measure_write_ids)&&customerWorkspaceLiveRoute(req.method,req.raw.url,profile,read))&&!adr?.routeAllowed(req.method,req.raw.url)&&!connectionRoute)
    return reply.code(403).send({ok:false,error:'ROUTE_DENIED'});
  });
 
@@ -343,6 +366,8 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
   },authorizeResource(){return {};},invalidate(){}},
   ...d,...(adr?{customerAdrSources:adr.entry}:{}),...(deereDirectory?{deereEquipmentDirectory:deereDirectory}:{}),
   ...(localDeviceScenario?{localDeviceDisplay:a=>customerLocalDeviceDisplay(policy,subject,a)}:{}),
+  ...(connectionFixture?{simulatedDeviceConnection:connectionFixture.composition}:{}),
+
   // Isolated identity mapping for distinct setup actors. These identities
   // get only anchor geometry and land listing, never manager permissions.
   async resolveLandGrant(input){
@@ -377,6 +402,7 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
     if(mode==='REPLAY')assert.deepEqual(pins,selection);
     return {inputs:{nitrogen:{site}},selection,assertCurrent:()=>{}};
    }}:{})}}:{}),
+  ...(soyReader?{r2BasisSources:{select:()=>null,readProductionScienceInputs:soyReader}}:{}),
   ...((continuous||objectStore)?{r2RecordedContext:{
    ...(s2?{resolveS2Reference:s2.resolveS2Reference}:{}),
    async resolveDisplay(a,kind){return caseInput&&caseAllowed&&kind==='plans'&&a.field_id===A?{scope:fscope,actor_id:a.actor_id,credential_ref:a.credential_ref,kind,
@@ -657,7 +683,7 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
  };
  const registerBoundary=async field=>{
   await landTab();
-  const land=rect('田块档案'),lon=field===A?5.00:5.01,lat=52.01,edge=field===A?.005:.0036;
+  const land=rect('田块档案'),lon=soyResearch?(field===A?-85.40:-85.39):(field===A?5.00:5.01),lat=soyResearch?42.40:52.01,edge=field===A?.005:.0036;
   const geo={type:'Polygon',coordinates:[[[lon,lat],[lon+edge,lat],[lon+edge,lat+edge],[lon,lat+edge],[lon,lat]]]};
   await land.getByLabel('选择边界文件',{exact:true}).setInputFiles({name:'TEST_ONLY-boundary.geojson',mimeType:'application/geo+json',buffer:Buffer.from(JSON.stringify(geo))});
   await expect(land.getByRole('region',{name:'待确认边界预览'})).toBeVisible();
@@ -900,13 +926,15 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
   }
   await open('TEST_ONLY 田块 A');
   if(seedPhotoFixture){
-   const phonePhoto=seedPhotoFixture.toLowerCase().endsWith(".jpg");const crop=seedAliasPhoto?"CORN":"WHEAT",expectedLot=seedAliasPhoto?"TEST-CORN-ALPHA":"TEST-WHEAT-001",expectedVariety=seedAliasPhoto?"CORN-ALPHA":phonePhoto?"WHEAT-ALPHA":"TEST_ONLY_WHEAT_01",expectedSupplier=phonePhoto?"Seed Example":"TEST_ONLY Seed Example";
+   const phonePhoto=seedPhotoFixture.toLowerCase().endsWith(".jpg");const crop=soyResearch?"SOYBEAN":seedAliasPhoto?"CORN":"WHEAT",expectedLot=soyResearch?"TEST-SOY-ALPHA":seedAliasPhoto?"TEST-CORN-ALPHA":"TEST-WHEAT-001",expectedVariety=soyResearch?"SOY-ALPHA":seedAliasPhoto?"CORN-ALPHA":phonePhoto?"WHEAT-ALPHA":"TEST_ONLY_WHEAT_01",expectedSupplier=phonePhoto?"Seed Example":"TEST_ONLY Seed Example";
    const nav=page.getByRole('navigation',{name:'田块工作区导航',exact:true});
    await nav.getByRole('button',{name:'总览',exact:true}).click();
-   await action(seedAliasPhoto?'制定玉米生产计划':'制定小麦生产计划').click();
+   await action(soyResearch?'制定大豆生产计划':seedAliasPhoto?'制定玉米生产计划':'制定小麦生产计划').click();
    await page.getByLabel('计划开始日期',{exact:true}).fill(day(-1));
    await page.getByLabel('计划结束日期',{exact:true}).fill(day(100));
+   if(soyResearch){await (await optionalPlanInput(page,'计划收获商品',{exact:true})).selectOption('SOYBEAN_GRAIN');await (await optionalPlanInput(page,'目标产量 t/ha')).fill('3');}
    const saved=apiResponse('POST','/'+A+'/programs');await action('保存种植方案').click();const plan=(await (await saved).json()).item;assert.equal(plan.payload.crop_code,crop);
+   if(soyResearch)assert.equal(plan.payload.targets.yield_target_basis?.product_type,'SOYBEAN_GRAIN');
    await nav.getByRole('button',{name:'生产资料',exact:true}).click();await action('种子资料').click();
    const seed=rect('种子资料');await seed.getByRole('button',{name:'录入资料',exact:true}).click();
    const path='/api/v1/manager/fields/'+A+'/seasons/'+plan.payload.season_id+'/production-inputs';
@@ -946,6 +974,50 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
    const view=await page.evaluate(p=>fetch(p).then(r=>r.json()).then(x=>x.item),'/api/v1/manager/fields/'+A+'/programs/'+plan.payload.program_id+'?view=production-plan&fact_id='+plan.fact_id);
    assert.equal(view.fact_id,plan.fact_id);assert.equal(view.production_plan.seed.variety_name,expectedVariety);assert.equal(view.production_plan.sources.seasonal_fact_id,after.current.fact_id);
    assert.equal((await query('SELECT count(*)::int n FROM public.facts')).rows[0].n,before+1);
+   if(soyResearch){
+    assert.equal(plan.payload.crop_skill_snapshot.production_science_adapter,'SOYBEAN_ESTABLISHMENT_RETAINED_REFERENCE_V1');
+    assert.equal(plan.payload.variety_code??null,null);
+    const uri='/api/v1/manager/fields/'+A+'/programs/'+plan.payload.program_id+'?view=production-plan&fact_id='+plan.fact_id;
+    const readPlan=()=>page.evaluate(async uri=>{const r=await fetch(uri,{cache:'no-store'});return {status:r.status,body:await r.json()};},uri);
+    const readPreview=async()=>{const r=await readPlan();assert.equal(r.status,200,JSON.stringify(r.body));return r.body.item.production_plan.sources.current_science_preview;};
+    assert.equal((await readPreview()).results.sowing.status,'NOT_EVALUATED');
+    const sc={...profile.scope,field_id:A},boundary=await soyBoundary(sc);
+    assert.equal(boundary.region_hint.country_code,'US');
+    // Entire retained DecisionResult is the original historic ADR benchmark
+    // output. Independent TEST_ONLY site/row-spacing declarations are
+    // fixture source facts, not inferred from the label or field polygon.
+    const source=JSON.parse(await readFile(new URL('./fixtures/TEST_ONLY-MSU-SOYBEAN-DECISION-RESULT.json',import.meta.url),'utf8'));
+    const flags={test_only:true,action_authority:false,production_eligible:false},method='MSU_SOYBEAN_15IN_PLANTING_POPULATION_REFERENCE_V1';
+    const issued_at=new Date(Date.now()-1000).toISOString(),valid_until=new Date(Date.now()+180000).toISOString();
+    const record=(fact_id,more)=>{const r={scope:sc,program_fact_id:plan.fact_id,season_id:plan.payload.season_id,fact_id,issued_at,...flags,...more};return {...r,content_sha256:fieldDigest(r)};};
+    const period={season_start_date:original.season.start_date,season_end_date:original.season.end_date};
+    const site=record('TEST_ONLY-soy-region-spacing',{...period,region:'US',agricultural_region_code:'US-MI',row_spacing_in:15,
+     reference_applicability:'INDEPENDENT_SYNTHETIC_SOURCE_CONTEXT_ONLY',method_id:method,region_source_ref:'TEST_ONLY-regional-reference',row_spacing_source_ref:'TEST_ONLY-row-spacing-observation'});
+    const population_reference=record('TEST_ONLY-soy-retained-decision',{...period,valid_until,schema:'GEOX_RETAINED_SOYBEAN_ESTABLISHMENT_REFERENCE_V1',crop_code:'SOYBEAN',product_type:'SOYBEAN_GRAIN',
+     method_id:method,source_use:'INTERNAL_TEST_ONLY_RETAINED_RESEARCH_REFERENCE_NOT_COMMERCIAL',source_artifact_hash:'sha256:fd9d35b3d3dadc5ca1829e792689bb19690ed420efee101ddecf0f0082e3cc4d',decision_result:source});
+    const makeBundle=(siteValue,ref)=>{
+     const inputs={sowing:{site:siteValue,population_reference:ref}},selection=[{role:'sowing.site',ref:siteValue.fact_id,sha256:siteValue.content_sha256},{role:'sowing.population_reference',ref:ref.fact_id,sha256:ref.content_sha256}];
+     const bytes=Buffer.from(JSON.stringify({scope:sc,season_id:plan.payload.season_id,boundary_sha256:boundary.boundary_sha256,boundary_version:boundary.boundary_version,inputs,selection}));
+     const source_sha256=createHash('sha256').update(bytes).digest('hex');soyBundles.set(source_sha256,bytes);
+     return {status:'ACTIVE',mode:'CURRENT',field_id:A,season_id:plan.payload.season_id,boundary_sha256:boundary.boundary_sha256,boundary_version:boundary.boundary_version,source_sha256,approval_ref:'TEST_ONLY-independent-soy-reference-admission',valid_until};
+    };
+    const grant=makeBundle(site,population_reference);
+    policy.r2_production_science_sources=[grant];policy.revision++;
+    const evaluated=await readPreview();
+    assert.equal(evaluated.results.sowing.status,'REFERENCE_EVALUATED',JSON.stringify(evaluated));
+    assert.deepEqual(evaluated.candidates,[]);
+    const reference=evaluated.reference_summary.sowing_population_reference;
+    assert.equal(reference.quantity,Number(source.structuredAction.materialParameters[0].value.decimal));
+    assert.equal(reference.unit,'seed/acre');assert.equal(reference.action_authority,false);
+    assert.equal(evaluated.results.irrigation.status,'NOT_EVALUATED');
+    const wrongSite=record('TEST_ONLY-soy-other-spacing',{...(()=>{const {content_sha256,...r}=site;return r;})(),row_spacing_in:30});
+    policy.r2_production_science_sources=[makeBundle(wrongSite,population_reference)];policy.revision++;
+    const wrong=await readPreview();assert.equal(wrong.results.sowing.status,'NOT_EVALUATED');assert.deepEqual(wrong.candidates,[]);
+    policy.r2_production_science_sources=[{...grant,status:'REVOKED'}];policy.revision++;
+    const revoked=await readPreview();assert.equal(revoked.results.sowing.status,'NOT_EVALUATED');assert.deepEqual(revoked.candidates,[]);
+    assert.equal((await query('SELECT count(*)::int n FROM public.facts')).rows[0].n,before+1);
+    console.log('PASS_MANAGER_SOYBEAN_PHOTO_ORIGINAL_PLAN_EXISTING_RETAINED_ADR_SOURCE_REFERENCE_ONLY_WRONG_CONTEXT_AND_REVOKE_TEST_ONLY');
+   }
    const photo={mode:'PREVIEW_SEED_LABEL',original:{name:'TEST_ONLY-WHEAT-SEED-LABEL',media_type:confirmedPhoto.toLowerCase().endsWith('.jpg')?'image/jpeg':'image/png',base64:(await readFile(confirmedPhoto)).toString('base64')}};
    const tryPreview=async(p,body)=>page.evaluate(async({p,body})=>{
     const session=await fetch('/api/session',{cache:'no-store'}).then(r=>r.json());
@@ -957,7 +1029,7 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
    const granted=[...policy.field_grants];policy.field_grants=granted.filter(x=>x!=='WRITE_PRODUCTION_INPUTS');policy.revision++;
    try{assert.equal(await tryPreview(path,photo),403);}finally{policy.field_grants=granted;policy.revision++;}
    assert.equal((await query('SELECT count(*)::int n FROM public.facts')).rows[0].n,before+1);
-   console.log(seedAliasPhoto?'PASS_MANAGER_CORN_MAIZE_SEED_ALIAS_WRONG_WHEAT_REJECTED_ONE_CONFIRMATION_TEST_ONLY':'PASS_MANAGER_WHEAT_SEED_PHOTO_OCR_NO_FACT_UNTIL_CONFIRM_ONCE_ORIGINAL_HASH_READBACK_TEST_ONLY');return;
+   console.log(soyResearch?'PASS_MANAGER_SOYBEAN_SEED_PHOTO_OCR_NO_FACT_UNTIL_CONFIRM_ONCE_ORIGINAL_HASH_READBACK_TEST_ONLY':seedAliasPhoto?'PASS_MANAGER_CORN_MAIZE_SEED_ALIAS_WRONG_WHEAT_REJECTED_ONE_CONFIRMATION_TEST_ONLY':'PASS_MANAGER_WHEAT_SEED_PHOTO_OCR_NO_FACT_UNTIL_CONFIRM_ONCE_ORIGINAL_HASH_READBACK_TEST_ONLY');return;
   }
   await planTab();
   if(!intake&&!midseason)await action('已确定玉米 · 新建计划季').click();
@@ -1184,6 +1256,53 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
     assert.equal(businessWrites.length,before);
     await products.getByRole('button',{name:/^FOP/}).click();
     console.log('PASS_MANAGER_BASIS_GRANT_INDEPENDENT_REFRESH_SAME_PLAN_NO_WRITE_TEST_ONLY');
+   }
+   if(connectionFixture){
+    // An ordinary manager already has an independently authorized identity and
+    // plan. The owner fixture enrolled one simulated device prior to this
+    // browser session; the manager never sees credential or protocol inputs.
+    await products.getByRole('button',{name:'设备与供水',exact:true}).click();
+    const card=rect('已获准设备连接'),device=connectionFixture.device_id;
+    const candidate=card.getByLabel('可连接设备',{exact:true});
+    await expect(candidate).toHaveValue(device);
+    await expect(card.getByText(/系统已识别能力/)).toBeVisible();
+    await expect(card.locator('input,textarea')).toHaveCount(0);
+    const confirmation=card.getByRole('button',{name:'确认连接到本田',exact:true});
+    // Lose only the browser's response after the real binding transaction
+    // succeeds. Manager must not repeat the one authorized confirmation.
+    const connectionPattern='**/resources/device-connections/'+device;let nativeReceipt=null,postCount=0;
+    const loseReceipt=async route=>{
+     if(route.request().method()!=='POST')return route.continue();
+     postCount++;assert.deepEqual(route.request().postDataJSON(),{});
+     const native=await route.fetch();assert.equal(native.status(),200);nativeReceipt=await native.json();
+     await route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({ok:false,error:'TEST_ONLY_CONNECTION_RECEIPT_UNAVAILABLE'})});
+    };
+    await page.route(connectionPattern,loseReceipt);
+    const posted=page.waitForResponse(r=>r.request().method()==='POST'&&new URL(r.url()).pathname.endsWith('/resources/device-connections/'+device),{timeout:10000});
+    await confirmation.click();const bindingResponse=await posted;
+    assert.equal(bindingResponse.status(),503);assert.deepEqual(bindingResponse.request().postDataJSON(),{});
+    assert.equal(nativeReceipt.device_id,device);assert.equal(nativeReceipt.field_id,A);assert.equal(nativeReceipt.action_authority,false);assert.equal(nativeReceipt.test_only,true);
+    await expect(card.getByText('已确认连接到本田，系统正在重新读取设备能力和观测。',{exact:true})).toBeVisible({timeout:15000});
+    await expect(confirmation).toHaveCount(0);assert.equal(postCount,1);await page.unroute(connectionPattern,loseReceipt);
+    const fieldResources=await page.evaluate(async A=>await fetch('/api/v1/manager/fields/'+A+'/resources').then(r=>r.json()),A);
+    assert.equal(fieldResources.devices.filter(d=>d.device_id===device).length,1);assert.equal(fieldResources.action_authority,false);
+    await connectionFixture.emitAfterConnection();
+    await expect(card.getByRole('region',{name:'已连接的模拟观测'}).getByText(/23\.4.*模拟观测/)).toBeVisible({timeout:20000});
+    await expect(card.getByText(/不代表真实现场实测/)).toBeVisible();
+    await expect(page.getByLabel('已有经营计划')).toHaveValue(plan.payload.program_id);
+    const exact=await page.evaluate(async({A,id})=>(await fetch('/api/v1/manager/fields/'+A+'/programs/'+id).then(r=>r.json())).item,{A,id:plan.payload.program_id});
+    assert.equal(exact.fact_id,plan.fact_id);assert.equal(businessWrites.length,before+1);
+    await screen('ordinary-manager-device-connection-test-only.png');
+    connectionFixture.revoke();
+    await expect(card.getByText(/尚无获准连接入口或当前无连接权限/)).toBeVisible({timeout:20000});
+    await expect(card.getByRole('region',{name:'已连接的模拟观测'})).toHaveCount(0);await expect(confirmation).toHaveCount(0);
+    assert.equal(businessWrites.length,before+1);
+    await products.getByRole('button',{name:/^FOP/}).click();
+    await expect(page.getByLabel('已有经营计划')).toHaveValue(plan.payload.program_id);
+    assert.equal(businessWrites.length,before+1);
+    console.log('PASS_ORDINARY_MANAGER_DEVICE_CONNECTION_ONE_CONFIRMATION_SAME_PLAN_AUTO_OBSERVATION_REVOKE_TEST_ONLY');
+    await writeFile(join(output,'device-connection-receipt.json'),JSON.stringify({status:'PASS',test_only:true,real_customer:false,physical_execution:false,production_hold:true,ordinary_manager_binding_confirmations:1,lost_write_receipt_recovered_by_readback:true,manual_technical_parameter_fields:0,device_extra_posts:businessWrites.length-before,planned_season_same_program:true,same_program_fact:true,simulated_observation_auto_read:true,revoked_observation_hidden:true},null,2));
+    return;
    }
    if(localDeviceScenario){
     // Connect one exact isolated canonical sensor only after starting without a device.

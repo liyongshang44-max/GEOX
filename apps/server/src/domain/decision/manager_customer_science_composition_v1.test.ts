@@ -131,3 +131,54 @@ test("unknown specialist production method cannot invoke source reader or borrow
  await assert.rejects(evaluateProductionScienceV1(authority,p,e,native,reader,{selection:null,input_sha256:current.input_sha256}),/PRODUCTION_SCIENCE_SOURCE_IDENTITY_INVALID/);
  assert.equal(calls,0);
 });
+
+import {readFileSync} from 'node:fs';
+import {builtinCropSkillV1} from '../../../../../packages/crop-skills/src/index.js';
+import {productionReferenceSummary} from './manager_decision_time_basis_v1.js';
+test('soybean source matching consumes exact retained independent ADR research result, with no maize source request or work candidate',async()=>{
+ const result=JSON.parse(readFileSync(new URL('../../../test/fixtures/TEST_ONLY-MSU-SOYBEAN-DECISION-RESULT.json',import.meta.url),'utf8'));
+ const p={...plan,payload:{...plan.payload,crop_code:'SOYBEAN',crop_skill_snapshot:builtinCropSkillV1('SOYBEAN'),targets:{...plan.payload.targets,yield_target_basis:{product_type:'SOYBEAN_GRAIN'}}}};
+ const declared={...e,crop_code:'SOYBEAN',product_type:'SOYBEAN_GRAIN',seed:{crop_code:'SOYBEAN',variety_name:'TEST_ONLY-soy',source_kind:'RETAINED_ORIGINAL',original_sha256:'a'.repeat(64)},seasonal_ref:{fact_id:'same-season-seed',original_sha256:'a'.repeat(64)}};
+ delete (declared as any).input_sha256;const ev={...declared,input_sha256:digest(declared)};
+ const fact=(name:string,extra:any)=>{const rec={scope,program_fact_id:p.fact_id,season_id:'s',fact_id:name,issued_at:at,...extra};return {...rec,content_sha256:digest(rec)}};
+ const flags={test_only:true,production_eligible:false,action_authority:false},method='MSU_SOYBEAN_15IN_PLANTING_POPULATION_REFERENCE_V1';
+ const site=()=>fact('soy-scope',{...flags,region:'US',agricultural_region_code:'US-MI',row_spacing_in:15,reference_applicability:'INDEPENDENT_SYNTHETIC_SOURCE_CONTEXT_ONLY',
+  method_id:method,season_start_date:'2028-04-01',season_end_date:'2028-10-01',region_source_ref:'independent-region',row_spacing_source_ref:'independent-row-spacing'});
+ const ref=()=>fact('soy-reference',{...flags,schema:'GEOX_RETAINED_SOYBEAN_ESTABLISHMENT_REFERENCE_V1',method_id:method,source_use:'INTERNAL_TEST_ONLY_RETAINED_RESEARCH_REFERENCE_NOT_COMMERCIAL',
+  crop_code:'SOYBEAN',product_type:'SOYBEAN_GRAIN',source_artifact_hash:'sha256:fd9d35b3d3dadc5ca1829e792689bb19690ed420efee101ddecf0f0082e3cc4d',
+  season_start_date:'2028-04-01',season_end_date:'2028-10-01',valid_until:end,decision_result:result});
+ let currentSite=site(),currentRef:any=ref(),revoked=false,missing=false,maizeCalls=0;
+ const base:ProductionScienceReaderV1=async(_a,_p,_ev,_trace,mode,pins)=>{
+  if(missing)return null;
+  const inputs={sowing:{site:currentSite,population_reference:currentRef}};
+  const bundle=digest(inputs),selection=[row('independent.source_bundle','sha256:'+bundle,bundle),row('sowing.site',currentSite.fact_id,currentSite.content_sha256),row('sowing.population_reference',currentRef.fact_id,currentRef.content_sha256)];
+  if(mode==='REPLAY')assert.deepEqual(pins,selection);
+  return {inputs,selection,assertCurrent(){if(revoked)throw Error('SOURCE_REVOKED')}};
+ };
+ const maize:ProductionScienceReaderV1=async()=>{maizeCalls++;throw Error('wrong-crop source must not be read');};
+ const reader=composeCustomerScienceReadersV1(base,maize,maize);
+ const snapshot=await evaluateProductionScienceV1(authority,p,ev,native,reader,undefined,'CURRENT');
+ assert.equal(maizeCalls,0);assert.equal(snapshot.result.results.sowing.status,'REFERENCE_EVALUATED');
+ assert.equal(snapshot.result.results.sowing.population_reference.quantity,Number(result.structuredAction.materialParameters[0].value.decimal));
+ assert.equal(snapshot.result.results.sowing.population_reference.unit,'seed/acre');
+ assert.equal(snapshot.result.results.sowing.measure,null);assert.deepEqual(snapshot.result.candidates,[]);
+ assert.equal(snapshot.result.results.irrigation.status,'NOT_EVALUATED');assert.equal(snapshot.result.results.irrigation.source,undefined);
+ assert.equal(productionReferenceSummary(snapshot.result.results,p.fact_id)?.sowing_population_reference?.quantity,snapshot.result.results.sowing.population_reference.quantity);
+ const replay=await evaluateProductionScienceV1(authority,p,ev,native,reader,snapshot,'REPLAY');
+ assert.equal(replay.result_sha256,snapshot.result_sha256);
+ const checkHeld=async(reason:string)=>{
+  const fresh=await evaluateProductionScienceV1(authority,p,ev,native,reader,undefined,'CURRENT');
+  assert.equal(fresh.result.results.sowing.status,'NOT_EVALUATED');assert.deepEqual(fresh.result.results.sowing.reasons,[reason]);assert.deepEqual(fresh.result.candidates,[]);
+ };
+ currentSite=fact('wrong-region',{...(()=>{const{content_sha256,...r}=site();return r})(),agricultural_region_code:'US-OH'});
+ await checkHeld('SOYBEAN_REGION_ROW_SPACING_METHOD_OR_SEASON_NOT_MATCHED');
+ currentSite=fact('wrong-row',{...(()=>{const{content_sha256,...r}=site();return r})(),row_spacing_in:30});
+ await checkHeld('SOYBEAN_REGION_ROW_SPACING_METHOD_OR_SEASON_NOT_MATCHED');
+ currentSite=site();currentRef=fact('wrong-season',{...(()=>{const{content_sha256,...r}=ref();return r})(),season_id:'other'});
+ await checkHeld('SOYBEAN_REGION_ROW_SPACING_METHOD_OR_SEASON_NOT_MATCHED');
+ currentRef=fact('changed-result',{...(()=>{const{content_sha256,...r}=ref();return r})(),decision_result:{...result,disposition:'ABSTAIN'}});
+ await checkHeld('SOYBEAN_REFERENCE_IDENTITY_RIGHTS_OR_VERSION_NOT_ESTABLISHED');
+ currentRef=ref();revoked=true;await assert.rejects(evaluateProductionScienceV1(authority,p,ev,native,reader,snapshot,'REPLAY'),/SOURCE_REVOKED/);revoked=false;
+ missing=true;await checkHeld('APPLICABLE_SOYBEAN_REFERENCE_NOT_ESTABLISHED');
+ assert.equal(maizeCalls,0);
+});

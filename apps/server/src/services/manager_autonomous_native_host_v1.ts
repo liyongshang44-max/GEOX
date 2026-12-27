@@ -13,7 +13,7 @@ type LifecyclePorts=Omit<RuntimePorts,'reference'|'onStopped'> & {
 };
 export async function startManagerAutonomousNativeHostV1(config:{
  mode:'TEST_ONLY';production_hold:true;reader:ReaderConfig;
- approval_ref:string;valid_until_ms:number;interval_ms:number;ports:LifecyclePorts;
+ approval_ref:string;valid_until_ms:number;interval_ms:number;ports:LifecyclePorts;reference_only?:true;
  // Trusted product-only TEST_ONLY retained science refresh; no provider or device control.
  refreshRawScience?:()=>Promise<void>;
 }){
@@ -24,7 +24,7 @@ export async function startManagerAutonomousNativeHostV1(config:{
  // The audience is the existing exact field/season/program; version is pinned
  // separately by the service reader and never replaced with a successor.
  const window={scope:{tenant_id:scope.tenant_id,project_id:scope.project_id,group_id:scope.group_id,field_id:scope.field_id,
-  season_id:scope.season_id,program_id:scope.program_id},approval_ref:config.approval_ref,valid_until_ms:config.valid_until_ms,interval_ms:config.interval_ms,
+  season_id:scope.season_id,program_id:scope.program_id},approval_ref:config.approval_ref,valid_until_ms:config.valid_until_ms,interval_ms:config.interval_ms,...(config.reference_only?{reference_only:true as const}:{}),
   test_only:true as const,production_hold:true as const};
  let resolveClosed!:(r:{reason:string;test_only:true;physical_execution:false;production_hold:true})=>void;
  const closed=new Promise<{reason:string;test_only:true;physical_execution:false;production_hold:true}>(r=>{resolveClosed=r;});

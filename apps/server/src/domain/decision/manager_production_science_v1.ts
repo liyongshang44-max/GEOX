@@ -11,7 +11,7 @@ import type {ProgramFactV1} from "../program/manager_field_program_v1.js";
 import {ProgramHoldV1} from "../program/manager_field_program_v1.js";
 type RecordValue=Record<string,any>;
 export type ScienceSourceSelectionV1=ReadonlyArray<{role:string;ref:string;sha256:string}>;
-type Inputs={sowing?:{site?:RecordValue|null;seed_quality?:RecordValue|null;conditions?:RecordValue[];reviewed_reference?:RecordValue};nitrogen?:{site?:RecordValue|null;history?:RecordValue|null;soil?:RecordValue|null;credits?:RecordValue|null;stage?:RecordValue|null;fertilizer?:RecordValue|null};phosphorus_potassium?:{site?:RecordValue|null;soil?:RecordValue|null;inputs?:RecordValue|null;grain_analysis?:RecordValue|null;p_fertilizer?:RecordValue|null};irrigation?:{scope?:RecordValue;context?:RecordValue|null}|null;regional_soil_context?:RecordValue};
+type Inputs={sowing?:{site?:RecordValue|null;seed_quality?:RecordValue|null;conditions?:RecordValue[];reviewed_reference?:RecordValue;population_reference?:RecordValue};nitrogen?:{site?:RecordValue|null;history?:RecordValue|null;soil?:RecordValue|null;credits?:RecordValue|null;stage?:RecordValue|null;fertilizer?:RecordValue|null};phosphorus_potassium?:{site?:RecordValue|null;soil?:RecordValue|null;inputs?:RecordValue|null;grain_analysis?:RecordValue|null;p_fertilizer?:RecordValue|null};irrigation?:{scope?:RecordValue;context?:RecordValue|null}|null;regional_soil_context?:RecordValue};
 // Only the existing trusted server composition can resolve original inputs.
 // The reader MUST independently authorize each exact source, verify its
 // semantics/content hash and return a current rights check; never browser data.
@@ -65,6 +65,12 @@ function verifyInputs(i:Inputs,refs:ScienceSourceSelectionV1,trace:any,p:Program
   if(!reviewed||privateProof.length!==1||privateProof[0].role===reviewedSowingProjectionRole&&!isIssuedReviewedSowingProjectionV1(reviewed,privateProof[0].sha256))fail();
   selected(refs,"sowing.reviewed_reference",reviewed);
  }else if(refs.some(r=>r.role==="sowing.reviewed_reference"||r.role===reviewedSowingProjectionRole))fail();
+ const population=i.sowing?.population_reference;
+ if(population!==undefined){
+  const proof=refs.filter(r=>r.role==='independent.source_bundle'&&r.ref==='sha256:'+String(r.sha256).replace(/^sha256:/,''));
+  if(proof.length!==1||p.payload.crop_code!=='SOYBEAN'||p.payload.crop_skill_snapshot?.production_science_adapter!=='SOYBEAN_ESTABLISHMENT_RETAINED_REFERENCE_V1'||reviewed!==undefined)fail();
+  selected(refs,'sowing.population_reference',population);
+ }else if(refs.some(r=>r.role==='sowing.population_reference'))fail();
  for(const [idx,c] of (i.sowing?.conditions??[]).entries())selected(refs,"sowing.conditions."+idx,c);
  for(const k of ["site","history","soil","credits","stage","fertilizer"] as const)selected(refs,"nitrogen."+k,i.nitrogen?.[k]);
  for(const k of ["site","soil","inputs","grain_analysis","p_fertilizer"] as const)selected(refs,"phosphorus_potassium."+k,i.phosphorus_potassium?.[k]);

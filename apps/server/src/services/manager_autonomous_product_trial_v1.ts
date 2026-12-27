@@ -19,10 +19,12 @@ import {prepareManagerModeledThermalInputFromAdmittedHistoryV1,type SimulatedCul
 import {readManagerSimulatedHarvestReviewInputV1,SIMULATED_HARVEST_RAW_METRICS_V1,type SimulatedPreharvestRawSupportV1} from './manager_simulated_harvest_raw_binding_v1.js';
 import type {SimulatedHarvestSourceAdmissionV1} from './manager_simulated_harvest_reference_v1.js';
 import type {SimulatedScenarioHistoryV1,SimulatedScenarioAdmissionV1} from './manager_simulated_scenario_calendar_v1.js';
+import {readManagerAutonomousMidseasonObservationV1,type MidseasonRawSourceAdmissionV1,type CurrentMidseasonObservationV1} from './manager_autonomous_midseason_source_v1.js';
+import type {SimulatedCurrentThermalIdentityV1} from './manager_simulated_sowing_thermal_v1.js';
 type HostConfig=Parameters<typeof startManagerAutonomousNativeHostV1>[0];
 type Host=Awaited<ReturnType<typeof startManagerAutonomousNativeHostV1>>;
-type Scenario={scope:Scope;actor_id:string;owner_ref:string;valid_until_ms:number;max_runtime_ms:number;interval_ms:number;max_model_water_m3:number;max_model_operations?:number;work_limits?:ProductModeledWorkLimitV1[];harvest_observation_limit?:number;harvest_crop_code?:string;scenario_calendar?:SimulatedScenarioCalendarV1;mode:'TEST_ONLY';source_lane:'SIMULATED_DEV_ONLY';production_hold:true;physical_execution:false};
-export type ProductTrialConsentV1={scope:Scope;actor_id:string;approval_ref:string;owner_ref:string;created_at_ms:number;valid_until_ms:number;interval_ms:number;max_model_water_m3:number;max_model_operations?:number;work_limits?:ProductModeledWorkLimitV1[];harvest_observation_limit?:number;harvest_crop_code?:string;scenario_calendar?:SimulatedScenarioCalendarV1;test_only:true;production_hold:true;physical_execution:false};
+type Scenario={scope:Scope;actor_id:string;owner_ref:string;valid_until_ms:number;max_runtime_ms:number;interval_ms:number;max_model_water_m3:number;max_model_operations?:number;reference_only?:true;work_limits?:ProductModeledWorkLimitV1[];harvest_observation_limit?:number;harvest_crop_code?:string;scenario_calendar?:SimulatedScenarioCalendarV1;mode:'TEST_ONLY';source_lane:'SIMULATED_DEV_ONLY';production_hold:true;physical_execution:false};
+export type ProductTrialConsentV1={scope:Scope;actor_id:string;approval_ref:string;owner_ref:string;created_at_ms:number;valid_until_ms:number;interval_ms:number;max_model_water_m3:number;max_model_operations?:number;reference_only?:true;work_limits?:ProductModeledWorkLimitV1[];harvest_observation_limit?:number;harvest_crop_code?:string;scenario_calendar?:SimulatedScenarioCalendarV1;test_only:true;production_hold:true;physical_execution:false};
 type Journal=ReturnType<typeof createIsolatedAutonomousProductJournalV1>;
 type HostEpoch=ReturnType<typeof createProductHostEpochV1>;
 type RecoveryState=NonNullable<Awaited<ReturnType<Journal['readPort']['read']>>>;
@@ -37,7 +39,13 @@ type ScenarioSciencePort={
  refreshIrrigation:(i:{observation:{fact_id:string;ts_ms:number};modeledThermal:{input:SimulatedSowingThermalInputV1;calendar:SimulatedScenarioCalendarV1;history:SimulatedScenarioHistoryV1}})=>Promise<void>;
  clearIrrigation:()=>void;
 };
-type Prepared={reader:HostConfig['reader'];scenarioNutrition?:SimulatedNTopReferenceContextV1;scenarioScience?:ScenarioSciencePort;refreshRawScience?:(journal:ScenarioJournalRead)=>Promise<void>;harvestObservation?:Omit<SimulatedHarvestPortsV1,'clock'|'grantCurrent'>;
+type CurrentSeasonSciencePort={
+ observation_admission:MidseasonRawSourceAdmissionV1;
+ sourceCurrent:()=>boolean;
+ refreshIrrigation:(i:{observation:CurrentMidseasonObservationV1;identity:SimulatedCurrentThermalIdentityV1})=>Promise<void>;
+ clearIrrigation:()=>void;
+};
+type Prepared={reader:HostConfig['reader'];currentSeasonScience?:CurrentSeasonSciencePort;scenarioNutrition?:SimulatedNTopReferenceContextV1;scenarioScience?:ScenarioSciencePort;refreshRawScience?:(journal:ScenarioJournalRead)=>Promise<void>;harvestObservation?:Omit<SimulatedHarvestPortsV1,'clock'|'grantCurrent'>;
  fieldWork?:{ports:Omit<SimulatedMeasurePortsV1,'grantCurrent'|'clock'>;assertSourceCurrent:(source_event_ref:string)=>Promise<boolean>;emitModeledDeviceReceipt:(work:PreparedSimulatedMeasureV1)=>Promise<string|null>};
  ports:Omit<HostConfig['ports'],'checkpoint'|'virtual'|'processScheduledWork'>&{virtual:Pick<HostConfig['ports']['virtual'],'clock'|'grantCurrent'>};close:()=>void|Promise<void>};
 export type ManagerAutonomousProductTrialCompositionV1={
@@ -62,7 +70,7 @@ type Stored={consent:ProductTrialConsentV1;event:'CONSENT'|'TERMINAL';reason:str
 type Live={consent:ProductTrialConsentV1;current:boolean;host?:Host;prepared?:Prepared;journal?:Journal;epoch?:HostEpoch;recovered?:RecoveryState;terminal?:boolean;state:'STARTING'|'RUNNING'|'STOPPING'|'STOPPED'|'HOLD';reason:string|null;outcome?:{status:string;reason:string|null}};
 const key=(scope:Scope)=>JSON.stringify(keys.slice(0,4).map(k=>scope[k]));
 const exact=(a:ManagerAuthorityV1,s:Scope)=>keys.slice(0,4).every(k=>a[k as keyof ManagerAuthorityV1]===s[k]);
-const validScenario=(s:Scenario|null,scope:Scope,actor:string,now:number):s is Scenario=>!!s&&same(s.scope,scope)&&s.actor_id===actor&&validId(s.owner_ref)&&s.mode==='TEST_ONLY'&&s.source_lane==='SIMULATED_DEV_ONLY'&&s.production_hold===true&&s.physical_execution===false&&Number.isSafeInteger(s.valid_until_ms)&&s.valid_until_ms>now&&Number.isSafeInteger(s.max_runtime_ms)&&s.max_runtime_ms>=3000&&s.max_runtime_ms<=3600000&&Number.isSafeInteger(s.interval_ms)&&s.interval_ms>=1000&&s.interval_ms<=60000&&Number.isFinite(s.max_model_water_m3)&&s.max_model_water_m3>=0&&(s.max_model_operations===undefined||Number.isSafeInteger(s.max_model_operations)&&s.max_model_operations>=0&&s.max_model_operations<=32)&&(s.work_limits===undefined||validProductModeledWorkLimitsV1(s.work_limits))&&(s.harvest_observation_limit===undefined?s.harvest_crop_code===undefined:Number.isSafeInteger(s.harvest_observation_limit)&&s.harvest_observation_limit>0&&s.harvest_observation_limit<=16&&validId(s.harvest_crop_code))&&(!s.scenario_calendar||keys.slice(0,6).every(k=>s.scenario_calendar!.scope[k as keyof SimulatedScenarioCalendarV1['scope']]===scope[k])&&s.scenario_calendar.program_fact_id===scope.program_fact_id&&!!simulatedScenarioCalendarDigestV1(s.scenario_calendar))&&((s.max_model_operations??1)===0?s.max_model_water_m3===0&&(!!s.work_limits?.length||!!s.harvest_observation_limit):s.max_model_water_m3>0);
+const validScenario=(s:Scenario|null,scope:Scope,actor:string,now:number):s is Scenario=>!!s&&same(s.scope,scope)&&s.actor_id===actor&&validId(s.owner_ref)&&s.mode==='TEST_ONLY'&&s.source_lane==='SIMULATED_DEV_ONLY'&&s.production_hold===true&&s.physical_execution===false&&Number.isSafeInteger(s.valid_until_ms)&&s.valid_until_ms>now&&Number.isSafeInteger(s.max_runtime_ms)&&s.max_runtime_ms>=3000&&s.max_runtime_ms<=3600000&&Number.isSafeInteger(s.interval_ms)&&s.interval_ms>=1000&&s.interval_ms<=60000&&Number.isFinite(s.max_model_water_m3)&&s.max_model_water_m3>=0&&(s.max_model_operations===undefined||Number.isSafeInteger(s.max_model_operations)&&s.max_model_operations>=0&&s.max_model_operations<=32)&&(s.work_limits===undefined||validProductModeledWorkLimitsV1(s.work_limits))&&(s.harvest_observation_limit===undefined?s.harvest_crop_code===undefined:Number.isSafeInteger(s.harvest_observation_limit)&&s.harvest_observation_limit>0&&s.harvest_observation_limit<=16&&validId(s.harvest_crop_code))&&(!s.scenario_calendar||keys.slice(0,6).every(k=>s.scenario_calendar!.scope[k as keyof SimulatedScenarioCalendarV1['scope']]===scope[k])&&s.scenario_calendar.program_fact_id===scope.program_fact_id&&!!simulatedScenarioCalendarDigestV1(s.scenario_calendar))&&(s.reference_only===true?s.max_model_operations===0&&s.max_model_water_m3===0&&!s.work_limits?.length&&!s.harvest_observation_limit&&!s.scenario_calendar:s.reference_only===undefined&&((s.max_model_operations??1)===0?s.max_model_water_m3===0&&(!!s.work_limits?.length||!!s.harvest_observation_limit):s.max_model_water_m3>0));
 // Read-only guard used both for a cached reference refresh and immediately
 // before the existing model grant is consumed. A retained admission is not
 // evidence that the currently bound device or raw source remains accessible.
@@ -83,10 +91,10 @@ export function createManagerAutonomousProductTrialV1(pool:Pool,config:ManagerAu
  const live=new Map<string,Live>(),locks=new Set<string>();
  let closing=false;
  const scenario=(s:Scope,actor:string)=>{try{const x=config.resolve(s,actor);return validScenario(x,s,actor,clock())?structuredClone(x):null;}catch{return null;}};
- const current=(l:Live)=>{const s=scenario(l.consent.scope,l.consent.actor_id),c=l.consent;return l.current&&!closing&&!!s&&s.owner_ref===c.owner_ref&&s.valid_until_ms>=c.valid_until_ms&&s.max_model_water_m3>=c.max_model_water_m3&&(s.max_model_operations??1)>=(c.max_model_operations??1)&&digest(s.work_limits??[])===digest(c.work_limits??[])&&s.harvest_observation_limit===c.harvest_observation_limit&&s.harvest_crop_code===c.harvest_crop_code&&digest(s.scenario_calendar??null)===digest(c.scenario_calendar??null)&&clock()<c.valid_until_ms;};
+ const current=(l:Live)=>{const s=scenario(l.consent.scope,l.consent.actor_id),c=l.consent;return l.current&&!closing&&!!s&&s.owner_ref===c.owner_ref&&s.valid_until_ms>=c.valid_until_ms&&s.max_model_water_m3>=c.max_model_water_m3&&(s.max_model_operations??1)>=(c.max_model_operations??1)&&s.reference_only===c.reference_only&&digest(s.work_limits??[])===digest(c.work_limits??[])&&s.harvest_observation_limit===c.harvest_observation_limit&&s.harvest_crop_code===c.harvest_crop_code&&digest(s.scenario_calendar??null)===digest(c.scenario_calendar??null)&&clock()<c.valid_until_ms;};
  const connected=async<T>(fn:(c:PoolClient)=>Promise<T>)=>{const c=await pool.connect();try{return await fn(c);}finally{c.release();}};
  const epochFor=(c:ProductTrialConsentV1)=>createProductHostEpochV1({pool,scope:c.scope,approval_ref:c.approval_ref,actor_id:c.actor_id,valid_until_ms:c.valid_until_ms,lease_duration_ms:Math.min(60000,Math.max(30000,c.interval_ms*3)),clock,mode:'TEST_ONLY',source_lane:'SIMULATED_DEV_ONLY',isolated_database:true,external_sources_disabled:true,production_hold:true});
- const journalFor=(c:ProductTrialConsentV1,isCurrent:()=>boolean,epoch?:HostEpoch)=>createIsolatedAutonomousProductJournalV1({pool,scope:c.scope,actor_id:c.actor_id,approval_ref:c.approval_ref,valid_until_ms:c.valid_until_ms,max_model_water_m3:c.max_model_water_m3,max_model_operations:c.max_model_operations,work_limits:c.work_limits,harvest_observation_limit:c.harvest_observation_limit,harvest_crop_code:c.harvest_crop_code,scenario_calendar:c.scenario_calendar,scenario_not_before_ms:c.created_at_ms,require_product_consent_journal:true,...(epoch?{host_epoch:epoch}:{}),grantCurrent:isCurrent,clock,mode:'TEST_ONLY',source_lane:'SIMULATED_DEV_ONLY',isolated_database:true,external_sources_disabled:true,production_hold:true});
+ const journalFor=(c:ProductTrialConsentV1,isCurrent:()=>boolean,epoch?:HostEpoch)=>createIsolatedAutonomousProductJournalV1({pool,scope:c.scope,actor_id:c.actor_id,approval_ref:c.approval_ref,valid_until_ms:c.valid_until_ms,max_model_water_m3:c.max_model_water_m3,max_model_operations:c.max_model_operations,reference_only:c.reference_only,work_limits:c.work_limits,harvest_observation_limit:c.harvest_observation_limit,harvest_crop_code:c.harvest_crop_code,scenario_calendar:c.scenario_calendar,scenario_not_before_ms:c.created_at_ms,require_product_consent_journal:true,...(epoch?{host_epoch:epoch}:{}),grantCurrent:isCurrent,clock,mode:'TEST_ONLY',source_lane:'SIMULATED_DEV_ONLY',isolated_database:true,external_sources_disabled:true,production_hold:true});
  const encode=(b:Stored)=>({type,payload:{...b.consent.scope,approval_ref:b.consent.approval_ref,event:b.event,body:b,body_sha256:digest(b)}});
  const factId=(b:Stored)=>'fop_product_trial_'+digest([b.consent.scope,b.consent.approval_ref,b.event]);
  const insert=async(c:Pick<PoolClient,'query'>,b:Stored)=>{const q=await c.query("INSERT INTO public.facts(fact_id,occurred_at,source,record_json) VALUES($1,clock_timestamp(),$2,$3::jsonb) ON CONFLICT(fact_id) DO NOTHING RETURNING fact_id",[factId(b),source,JSON.stringify(encode(b))]);return q.rowCount===1;};
@@ -119,6 +127,15 @@ export function createManagerAutonomousProductTrialV1(pool:Pool,config:ManagerAu
    const c=l.consent,originalReader=prepared.reader;
    const nutrition=c.scenario_calendar&&prepared.scenarioNutrition?structuredClone(prepared.scenarioNutrition):null;
    const calendarScience=c.scenario_calendar&&prepared.scenarioScience?prepared.scenarioScience:null;
+   // Existing in-season intake uses independently reported chronology and the
+   // original retained thermal service, not a fabricated old sowing receipt.
+   const currentSeason=!c.scenario_calendar&&prepared.currentSeasonScience?prepared.currentSeasonScience:null;
+   const currentSeasonAdmission=currentSeason?structuredClone(currentSeason.observation_admission):null;
+   let currentMidObservation:CurrentMidseasonObservationV1|null=null,currentMidKey:string|null=null;
+   const readMidObservation=async()=>currentSeason&&currentSeasonAdmission&&currentSeason.sourceCurrent()?
+    connected(db=>readManagerAutonomousMidseasonObservationV1(db,currentSeasonAdmission,c,clock())).catch(()=>null):null;
+   const midStillCurrent=async()=>!!currentMidObservation&&digest(await readMidObservation())===digest(currentMidObservation);
+   const clearMid=()=>{currentMidObservation=null;currentMidKey=null;currentSeason?.clearIrrigation();};
    const catalog=calendarScience?structuredClone(calendarScience.thermal_catalog):[];
    const harvestReference=calendarScience?.harvest_reference?structuredClone(calendarScience.harvest_reference):null;
    let thermalInput:Omit<SimulatedSowingThermalInputV1,'receipt'>|null=null,thermalKey:string|null=null,currentStage:string|null=null,currentIrrigationRef:string|null=null,lastHarvestKey:string|null=null,lastPreseasonRef:string|null=null;
@@ -131,27 +148,57 @@ export function createManagerAutonomousProductTrialV1(pool:Pool,config:ManagerAu
     connected(db=>verifyManagerAutonomousCurrentSoilAdmissionV1(db,c.scenario_calendar!,admission,clock())).catch(()=>false):Promise.resolve(false);
    let currentNTop:Awaited<ReturnType<typeof readManagerSimulatedNTopInputsV1>>=null,lastReviewed:string|null=null;
    const originalBasis=originalReader.sources.basis;
-   const reader:HostConfig['reader']={...originalReader,getCredential:async()=>await liveUnderConsent(l)?originalReader.getCredential():null,
-    ...(nutrition?{sources:{...originalReader.sources,basis:{...originalBasis,async readProductionScienceInputs(a,p,e,tr,mode,pins){
+   const reader:HostConfig['reader']={...originalReader,...(c.reference_only?{environmentReference:'RETAINED_ONLY_TEST_ONLY' as const}:{}),getCredential:async()=>await liveUnderConsent(l)?originalReader.getCredential():null,
+    ...(nutrition||currentSeason?{sources:{...originalReader.sources,basis:{...originalBasis,async readProductionScienceInputs(a,p,e,tr,mode,pins){
      const selected=currentNTop;
      if(mode==='CURRENT'&&selected&&p.fact_id===c.scope.program_fact_id&&(e as {decision_cutoff?:string})?.decision_cutoff&&selected.issued_at<=(e as {decision_cutoff:string}).decision_cutoff){
       if(!current(l))throw Error('TRIAL_AUTHORITY_CHANGED');
       return {inputs:structuredClone(selected.inputs),selection:structuredClone(selected.selection),assertCurrent(){if(currentNTop!==selected||!current(l))throw Error('TRIAL_N_TOP_SOURCE_CHANGED');}};
      }
-     return originalBasis.readProductionScienceInputs?.(a,p,e,tr,mode,pins)??null;
+     const result=await originalBasis.readProductionScienceInputs?.(a,p,e,tr,mode,pins)??null;
+     if(currentSeason&&mode==='CURRENT'){
+      // This independent current-season admission supplies a current water
+      // reference only. Old pre-sowing/base or other unadmitted facts cannot
+      // be turned into new work for the already established crop.
+      const observed=currentMidObservation;
+      if(!observed||!result?.inputs.irrigation)return null;
+      return {inputs:{irrigation:result.inputs.irrigation},selection:result.selection.filter(r=>r.role.startsWith('irrigation.')),assertCurrent(){if(currentMidObservation!==observed||!current(l))throw Error('TRIAL_CURRENT_SEASON_SOURCE_CHANGED');result.assertCurrent();}};
+     }
+     return result;
     }}}}:{})};
+   if(c.reference_only&&(prepared.fieldWork||prepared.harvestObservation||prepared.scenarioScience||prepared.scenarioNutrition||prepared.currentSeasonScience||prepared.refreshRawScience||reader.draftAuthority))throw Error('REFERENCE_ONLY_EXECUTION_ADAPTER_DENIED');
    if(c.harvest_observation_limit&&!prepared.harvestObservation)throw Error('TRIAL_HARVEST_OBSERVATION_ADAPTER_REQUIRED');
    if(c.work_limits?.length&&!prepared.fieldWork)throw Error('TRIAL_WORK_ADAPTER_REQUIRED');
    if(!await liveUnderConsent(l)||!same(reader.authority.scope,c.scope)||reader.authority.approval_ref!==c.approval_ref||reader.authority.valid_until_ms<c.valid_until_ms)throw Error('TRIAL_SERVICE_SCOPE_MISMATCH');
    const journal=journalFor(c,()=>current(l),l.epoch);l.journal=journal;
-   const scienceReader=c.scenario_calendar?createManagerAutonomousNativeReaderV1(reader):null;
+   const scienceReader=c.scenario_calendar||currentSeason?createManagerAutonomousNativeReaderV1(reader):null;
    // The existing product refresh owns N review selection. The isolated
    // world adapter only admits raw telemetry; it cannot choose the day,
    // construct the reference, or authorize work.
-   const refresh=prepared.refreshRawScience||nutrition||calendarScience?async()=>{
+   const refresh=prepared.refreshRawScience||nutrition||calendarScience||currentSeason?async()=>{
     if(!await liveUnderConsent(l))throw Error('TRIAL_AUTHORITY_CHANGED');
     await prepared.refreshRawScience?.({admitCalendarEvents:journal.admitCalendarEvents,readCalendarHistory:journal.readCalendarHistory,readPort:journal.readPort});
     if(!await liveUnderConsent(l))throw Error('TRIAL_AUTHORITY_CHANGED');
+    if(currentSeason&&scienceReader){
+     const observation=await readMidObservation(),identity=await scienceReader.readCurrentThermalIdentity();
+     // The exact saved active intake is read back on the authorized scope;
+     // the provider is not allowed to choose a synthetic sowing date.
+     const reported=identity?await connected(async db=>{
+      const rows=(await db.query('SELECT source,record_json FROM public.facts WHERE fact_id=$1',[c.scope.program_fact_id])).rows,p=rows[0]?.record_json?.payload;
+      if(rows.length!==1||rows[0].source!=='manager/field-program/v1'||!keys.slice(0,6).every(k=>p?.[k]===c.scope[k])||p.crop_code!==identity.crop_code||!['DRAFT','ACTIVE'].includes(p.status))return null;
+      const s=p.manager_reported_sowing,today=new Date(clock()).toISOString().slice(0,10);
+      if(!s||typeof s.earliest_date!=='string'||s.earliest_date!==s.latest_date||s.earliest_date<identity.season_start||s.latest_date>identity.season_end||s.latest_date>today||today>identity.season_end)return null;
+      return s as {earliest_date:string;latest_date:string};
+     }):null;
+     if(!observation||!identity||!reported){clearMid();if(!currentSeason.sourceCurrent())throw Error('CURRENT_SEASON_SOURCE_UNAVAILABLE');}
+     else{
+      const k=digest([observation,identity,reported]);
+      if(k!==currentMidKey){clearMid();if(await liveUnderConsent(l)){
+       await currentSeason.refreshIrrigation({observation,identity});
+       currentMidObservation=observation;currentMidKey=k;
+      }}
+     }
+    }
     const recorded=c.scenario_calendar&&(nutrition||calendarScience)?await journal.readPort.read({scope:c.scope,actor_id:c.actor_id}):null;
     const calendar=c.scenario_calendar,history=recorded?.calendar_history??(calendar&&calendarScience?await journal.readCalendarHistory():null);
     if(calendarScience&&calendar&&history&&scienceReader){
@@ -234,7 +281,7 @@ export function createManagerAutonomousProductTrialV1(pool:Pool,config:ManagerAu
     if(!current(l))throw Error('TRIAL_AUTHORITY_CHANGED');
    }:undefined;
    // The product, not a browser event or external fixture, owns worker start and its durable journal.
-   l.host=await startManagerAutonomousNativeHostV1({mode:'TEST_ONLY',production_hold:true,reader,approval_ref:c.approval_ref,valid_until_ms:c.valid_until_ms,interval_ms:c.interval_ms,...(refresh?{refreshRawScience:refresh}:{}),ports:{
+   l.host=await startManagerAutonomousNativeHostV1({mode:'TEST_ONLY',production_hold:true,reader,approval_ref:c.approval_ref,valid_until_ms:c.valid_until_ms,interval_ms:c.interval_ms,...(c.reference_only?{reference_only:true as const}:{}),...(refresh?{refreshRawScience:refresh}:{}),ports:{
     ...prepared.ports,checkpoint:journal.checkpoint,
     ...((c.work_limits?.length&&prepared.fieldWork||c.harvest_observation_limit&&prepared.harvestObservation)?{processScheduledWork:async(checkpoint,isOpen)=>{
      if(!isOpen()||!await liveUnderConsent(l))return {handled:true,followup:null};
@@ -284,10 +331,10 @@ export function createManagerAutonomousProductTrialV1(pool:Pool,config:ManagerAu
      }
      return {handled:false,followup:null};
     }}:{}),
-    virtual:{...prepared.ports.virtual,claim:journal.claim,finish:journal.finish,grantCurrent:async g=>await liveUnderConsent(l)&&g.approval_ref===c.approval_ref&&g.allowed_gross_depth_mm*g.area_m2/1000<=c.max_model_water_m3&&(!calendarScience||currentIrrigationRef!==null&&currentStage!=='R6_OR_LATER_MODEL_ESTIMATE'&&await soilCurrent(currentIrrigationAdmission))&&await prepared.ports.virtual.grantCurrent(g)},
-    applyModeledReceipt:async receipt=>await liveUnderConsent(l)?prepared.ports.applyModeledReceipt(receipt):null,
+    virtual:{...prepared.ports.virtual,claim:journal.claim,finish:journal.finish,grantCurrent:async g=>c.reference_only!==true&&await liveUnderConsent(l)&&g.approval_ref===c.approval_ref&&g.allowed_gross_depth_mm*g.area_m2/1000<=c.max_model_water_m3&&(!calendarScience||currentIrrigationRef!==null&&currentStage!=='R6_OR_LATER_MODEL_ESTIMATE'&&await soilCurrent(currentIrrigationAdmission))&&(!currentSeason||await midStillCurrent())&&await prepared.ports.virtual.grantCurrent(g)},
+    applyModeledReceipt:async receipt=>c.reference_only!==true&&await liveUnderConsent(l)?prepared.ports.applyModeledReceipt(receipt):null,
     resolveVirtualInputs:async checkpoint=>{
-     if(!await liveUnderConsent(l)||calendarScience&&(!currentStage||currentStage==='R6_OR_LATER_MODEL_ESTIMATE'||currentIrrigationRef!==checkpoint.source_event_ref||!await soilCurrent(currentIrrigationAdmission)))return null;
+     if(c.reference_only===true||!await liveUnderConsent(l)||calendarScience&&(!currentStage||currentStage==='R6_OR_LATER_MODEL_ESTIMATE'||currentIrrigationRef!==checkpoint.source_event_ref||!await soilCurrent(currentIrrigationAdmission))||currentSeason&&(!currentMidObservation||currentMidObservation.fact_id!==checkpoint.source_event_ref||!await midStillCurrent()))return null;
      const recorded=await journal.readPort.read({scope:c.scope,actor_id:c.actor_id});
      const receipts=recorded?.receipts??(recorded?.receipt?[recorded.receipt]:[]);
      const replay=receipts.some(r=>r.source_event_ref===checkpoint.source_event_ref);
@@ -342,7 +389,7 @@ export function createManagerAutonomousProductTrialV1(pool:Pool,config:ManagerAu
    required_quantity:number(x.required_quantity),quantity_unit:x.quantity_unit??null,shortfall_quantity:number(x.shortfall_quantity),action_authority:false})):[];
   const harvestResults=raw?.harvest_observations?.map(r=>({receipt_id:r.receipt_id,batch_ref:r.batch_ref,mass_kg:r.simulated_grain_mass_kg,moisture_pct:r.simulated_moisture_pct,modeled_revenue:r.modeled_revenue?{currency:r.modeled_revenue.currency,modeled_total:r.modeled_revenue.modeled_total}:null,actual_harvest_kg:null,actual_revenue:null,maturity_established:false,harvest_schedule_established:false,action_authority:false,test_only:true}))??[];
   const state=own?(own.state==='RUNNING'&&!current(own)?'STOPPING':own.state):persisted?.event==='CONSENT'?'HOLD':persisted?.event==='TERMINAL'?(['TRIAL_HOST_CLOSED','TRIAL_RUNTIME_UNAVAILABLE','TRIAL_SERVICE_NOT_READY','VIRTUAL_RUNTIME_FAULT'].includes(persisted.reason??'')?'HOLD':'STOPPED'):admitted?'NOT_STARTED':'NOT_ADMITTED';
-  return {program_fact_id:p.fact_id,state,reason:own?.reason??(persisted?.event==='CONSENT'&&!own?(raw?.work_pending||raw?.model_pending?'TRIAL_RECOVERY_RECONCILIATION_REQUIRED':persisted.consent.valid_until_ms<=clock()?'APPROVAL_EXPIRED':config.recovery&&raw&&admitted?'TRIAL_RESTART_WAITING_FOR_FENCE':'TRIAL_INTERRUPTED_REAUTHORIZE'):persisted?.reason??null),eligible:!!admitted&&['DRAFT','ACTIVE'].includes(p.payload.status),max_runtime_ms:admitted?.max_runtime_ms??null,max_model_water_m3:admitted?.max_model_water_m3??null,max_model_operations:admitted?(admitted.max_model_operations??1):null,
+  return {program_fact_id:p.fact_id,state,reason:own?.reason??(persisted?.event==='CONSENT'&&!own?(raw?.work_pending||raw?.model_pending?'TRIAL_RECOVERY_RECONCILIATION_REQUIRED':persisted.consent.valid_until_ms<=clock()?'APPROVAL_EXPIRED':config.recovery&&raw&&admitted?'TRIAL_RESTART_WAITING_FOR_FENCE':'TRIAL_INTERRUPTED_REAUTHORIZE'):persisted?.reason??null),eligible:!!admitted&&['DRAFT','ACTIVE'].includes(p.payload.status),max_runtime_ms:admitted?.max_runtime_ms??null,max_model_water_m3:admitted?.max_model_water_m3??null,max_model_operations:admitted?(admitted.max_model_operations??1):null,reference_only:own?.consent.reference_only===true||persisted?.consent.reference_only===true||admitted?.reference_only===true,
    simulated_environment,scenario_progress:raw?.calendar_history?{calendar_sha256:raw.calendar_history.calendar_sha256,completed_events:raw.calendar_history.admissions.length,modeled_day:raw.calendar_history.admissions.at(-1)?.modeled_day??null,modeled_sowing_day:raw.calendar_history.admissions.find(a=>a.kind==='SOWING_RECEIPT')?.modeled_day??null,actual_sowing_day:null,thermal_reference:raw.scenario_thermal?{stage:raw.scenario_thermal.stage.resolved_biological_stage,accumulated_lower_gdu:raw.scenario_thermal.bounds.lower_gdu,accumulated_upper_gdu:raw.scenario_thermal.bounds.upper_gdu,logical_as_of:raw.scenario_thermal.calendar.logical_as_of,result_sha256:raw.scenario_thermal.result_sha256}:null,review_holds:raw.scenario_review_holds?.map(h=>({review:h.review,modeled_day:h.modeled_day,reason:h.reason,resolved_by_later_reference:h.review==='N_TOP'?!!raw.scenario_n_top_review&&raw.scenario_n_top_review.modeled_day>=h.modeled_day:!!raw.scenario_harvest_review&&raw.scenario_harvest_review.logical_day>=h.modeled_day,action_authority:false}))??[],topdressing_schedule_established:false,topdressing_review_reference:raw.scenario_n_top_review?{status:raw.scenario_n_top_review.status,modeled_day:raw.scenario_n_top_review.modeled_day,reference_quantity:raw.scenario_n_top_review.reference_quantity,quantity_unit:raw.scenario_n_top_review.quantity_unit,review_sha256:raw.scenario_n_top_review.review_sha256,application_schedule_established:false,action_authority:false}:null,harvest_schedule_established:false,harvest_technical_reference:raw.scenario_harvest_review?{status:raw.scenario_harvest_review.status,logical_day:raw.scenario_harvest_review.logical_day,moisture_upper_bound_pct:raw.scenario_harvest_review.moisture_upper_bound_pct,technical_review_interval:raw.scenario_harvest_review.technical_review_interval,result_sha256:raw.scenario_harvest_review.result_sha256,harvest_schedule_established:false,action_authority:false}:null,test_only:true,physical_execution:false}:null,harvest_observation_limit:admitted?.harvest_observation_limit??null,harvest_results:harvestResults,work_limits:admitted?.work_limits??null,work_results:workResults,work_pending:raw?.work_pending??false,valid_until_ms:own?.consent.valid_until_ms??persisted?.consent.valid_until_ms??null,checkpoint,references,outcome:own?.outcome??null,test_only:true,production_hold:true,physical_execution:false,action_authority:false};
  }
  // A fresh owner consent cannot erase an unresolved earlier model claim.
@@ -370,7 +417,7 @@ export function createManagerAutonomousProductTrialV1(pool:Pool,config:ManagerAu
    const sc=scenario(s,a.actor_id);if(sc?.scenario_calendar&&sc.scenario_calendar.crop_code!==p.payload.crop_code)return fail(409,'TRIAL_SCENARIO_CROP_MISMATCH');if(sc?.harvest_observation_limit&&sc.harvest_crop_code!==p.payload.crop_code)return fail(409,'TRIAL_HARVEST_CROP_MISMATCH');if(!sc)return fail(409,'ISOLATED_TRIAL_NOT_ADMITTED');
    const now=clock(),until=Math.min(sc.valid_until_ms,now+sc.max_runtime_ms);
    if(until-now<3000)return fail(409,'TRIAL_AUTHORIZATION_WINDOW_TOO_SHORT');
-   const consent:ProductTrialConsentV1={scope:s,actor_id:a.actor_id,approval_ref:'trial-'+randomUUID(),owner_ref:sc.owner_ref,created_at_ms:now,valid_until_ms:until,interval_ms:sc.interval_ms,max_model_water_m3:sc.max_model_water_m3,max_model_operations:sc.max_model_operations??1,...(sc.work_limits?.length?{work_limits:sc.work_limits}:{}),...(sc.harvest_observation_limit?{harvest_observation_limit:sc.harvest_observation_limit,harvest_crop_code:sc.harvest_crop_code}:{}),...(sc.scenario_calendar?{scenario_calendar:sc.scenario_calendar}:{}),test_only:true,production_hold:true,physical_execution:false};
+   const consent:ProductTrialConsentV1={scope:s,actor_id:a.actor_id,approval_ref:'trial-'+randomUUID(),owner_ref:sc.owner_ref,created_at_ms:now,valid_until_ms:until,interval_ms:sc.interval_ms,max_model_water_m3:sc.max_model_water_m3,max_model_operations:sc.max_model_operations??1,...(sc.reference_only?{reference_only:true as const}:{}),...(sc.work_limits?.length?{work_limits:sc.work_limits}:{}),...(sc.harvest_observation_limit?{harvest_observation_limit:sc.harvest_observation_limit,harvest_crop_code:sc.harvest_crop_code}:{}),...(sc.scenario_calendar?{scenario_calendar:sc.scenario_calendar}:{}),test_only:true,production_hold:true,physical_execution:false};
    const c=await pool.connect();
    try{
     await c.query('BEGIN');await c.query("SET LOCAL lock_timeout='5s'");

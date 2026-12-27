@@ -1,0 +1,35 @@
+{
+  "decisionResultRef": {
+    "kind": "DecisionResult",
+    "logicalId": "decision-result.real-msu-soybean-planting-population-v1",
+    "version": "1",
+    "semanticHash": "sha256:a56b6f7667bc933632af835cadd0da5cd4369d81be913d5914b3fd064706099d"
+  },
+  "disposition": "ACT",
+  "structuredAction": {
+    "contractVersion": "adr.material-action-signature.v1",
+    "policyRef": {
+      "kind": "Policy",
+      "logicalId": "policy.real-msu-soybean-planting-population-v1",
+      "version": "1",
+      "semanticHash": "sha256:7dd6a6d21b5388a1559f5699370e9f29bd8c4431751760036cfb89748ecee390"
+    },
+    "equivalenceMode": "EXACT_MATERIAL_PARAMETERS",
+    "actionCode": "SET_SOYBEAN_SEEDING_RATE",
+    "materialParameters": [
+      {
+        "name": "population",
+        "semanticId": "planting.population_seeds_per_acre",
+        "valueType": "DECIMAL",
+        "unit": "seed/acre",
+        "value": {
+          "type": "DECIMAL",
+          "decimal": "150000"
+        }
+      }
+    ],
+    "signatureHash": "sha256:7e119658ab6fec42799ba7525bae8c2f8062aea75151264c82bb590375dfe08f"
+  },
+  "humanApprovalAuthority": "NONE_DECISION_RESULT_IS_NOT_HUMAN_APPROVAL_AUTHORITY",
+  "machineExecutionAuthority": "NONE_DECISION_RESULT_IS_NOT_MACHINE_EXECUTION_AUTHORITY"
+}

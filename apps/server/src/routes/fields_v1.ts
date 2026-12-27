@@ -26,7 +26,7 @@
 
 import crypto from "node:crypto"; // Node crypto for deterministic hashes used in fact ids.
 import type { FastifyInstance } from "fastify"; // Fastify app instance type.
-import type { Pool } from "pg"; // Postgres pool type.
+import type { Pool, PoolClient } from "pg"; // Postgres pool type.
 
 import { requireAoActScopeV0 } from "../auth/ao_act_authz_v0.js"; // Token/scope auth helper.
 import type { AoActAuthContextV0 } from "../auth/ao_act_authz_v0.js"; // Auth context type.
@@ -35,6 +35,40 @@ import { ensureDeviceSkillBindings } from "../services/device_skill_bindings.js"
 import { refreshFieldReadModelsWithObservabilityV1 } from "../services/field_read_model_refresh_v1.js";
 import { ingestTelemetryV1 } from "../services/telemetry_ingest_service_v1.js";
 import { reconcileDeviceTemplateSkillBindingsV1 } from "../services/skill_binding_validation_service_v1.js";
+
+export class ExistingDeviceBindingConflictV1 extends Error {}
+// Single native field/device ledger writer. Manager TEST_ONLY connection uses
+// the exact same fact/index and only the previously-unbound branch; it never
+// receives an operator token or changes any Skill binding. Call in an already
+// open transaction; independently granted manager authority is rechecked by
+// the trusted caller under the device row lock and immediately before commit.
+type NativeBindingInputV1={tenant_id:string;device_id:string;field_id:string;actor_id:string} & (
+ {mode:"NATIVE_OPERATOR";token_id:string} |
+ {mode:"TEST_ONLY_UNBOUND";approval_ref:string;credential_ref:string});
+export async function writeRegisteredDeviceFieldBindingV1(c:PoolClient,input:NativeBindingInputV1,assertBeforeWrite?:()=>Promise<void>){
+ const {tenant_id,device_id,field_id,actor_id}=input;
+ const device=await c.query('SELECT device_id FROM public.device_index_v1 WHERE tenant_id=$1 AND device_id=$2 FOR UPDATE',[tenant_id,device_id]);
+ if(device.rows.length!==1)throw new ExistingDeviceBindingConflictV1('DEVICE_REGISTRATION_CHANGED');
+ const restricted=input.mode==="TEST_ONLY_UNBOUND";
+ if(restricted){
+  if(!assertBeforeWrite)throw new ExistingDeviceBindingConflictV1('INDEPENDENT_CONNECTION_APPROVAL_REQUIRED');
+  // A previous/foreign binding is never inferred from missing current rows.
+  const current=await c.query('SELECT field_id,bound_ts_ms FROM public.device_binding_index_v1 WHERE tenant_id=$1 AND device_id=$2 LIMIT 2',[tenant_id,device_id]);
+  if(current.rows.length>1||current.rows.some(r=>r.field_id!==field_id))throw new ExistingDeviceBindingConflictV1('DEVICE_CONNECTION_CONFLICT');
+  await assertBeforeWrite();
+  if(current.rows.length===1)return {changed:false,bound_ts_ms:Number(current.rows[0].bound_ts_ms)};
+  const history=await c.query(`SELECT fact_id FROM public.facts WHERE record_json->>'type'='device_bound_to_field_v1' AND record_json#>>'{entity,tenant_id}'=$1 AND record_json#>>'{entity,device_id}'=$2 LIMIT 1`,[tenant_id,device_id]);
+  if(history.rows.length)throw new ExistingDeviceBindingConflictV1('DEVICE_CONNECTION_HISTORY_REQUIRES_REVIEW');
+ }
+ const now_ms=Date.now(),fact_id='bind_'+sha256Hex(`device_bound_to_field_v1|${tenant_id}|${device_id}|${field_id}`);
+ const record={type:"device_bound_to_field_v1",entity:{tenant_id,device_id,field_id},payload:{bound_ts_ms:now_ms,actor_id,
+  ...(input.mode==="NATIVE_OPERATOR"?{token_id:input.token_id}:{approval_ref:input.approval_ref,credential_ref:input.credential_ref,source_lane:"SIMULATED_DEV_ONLY",test_only:true,action_authority:false})}};
+ const written=await c.query(`INSERT INTO facts (fact_id, occurred_at, source, record_json) VALUES ($1,$2::timestamptz,$3,$4) ON CONFLICT (fact_id) DO NOTHING RETURNING fact_id`,[fact_id,new Date(now_ms).toISOString(),"control",JSON.stringify(record)]);
+ if(restricted&&written.rows.length!==1)throw new ExistingDeviceBindingConflictV1('DEVICE_CONNECTION_HISTORY_REQUIRES_REVIEW');
+ const bound=await c.query(`INSERT INTO device_binding_index_v1 (tenant_id,device_id,field_id,bound_ts_ms) VALUES ($1,$2,$3,$4) ${restricted?'ON CONFLICT (tenant_id,device_id) DO NOTHING':'ON CONFLICT (tenant_id,device_id) DO UPDATE SET field_id=EXCLUDED.field_id,bound_ts_ms=EXCLUDED.bound_ts_ms'} RETURNING field_id`,[tenant_id,device_id,field_id,now_ms]);
+ if(restricted&&(bound.rows.length!==1||bound.rows[0].field_id!==field_id))throw new ExistingDeviceBindingConflictV1('DEVICE_CONNECTION_CONFLICT');
+ return {changed:true,bound_ts_ms:now_ms};
+}
 
 function isNonEmptyString(v: any): v is string { // Helper: check for non-empty strings.
   return typeof v === "string" && v.trim().length > 0; // True only when string has visible content.
@@ -1603,36 +1637,10 @@ export function registerFieldsV1Routes(app: FastifyInstance, pool: Pool) { // Ro
     ); // End query.
     if (fieldQ.rowCount === 0) return notFound(reply); // Missing field => 404.
 
-    const now_ms = Date.now(); // Server time.
-    const occurredAtIso = new Date(now_ms).toISOString(); // occurred_at.
-    const stable_id = sha256Hex(`device_bound_to_field_v1|${auth.tenant_id}|${device_id}|${field_id}`); // Deterministic binding id.
-    const fact_id = `bind_${stable_id}`; // Fact id.
-
-    const record = { // Ledger record.
-      type: "device_bound_to_field_v1", // Fact type.
-      entity: { tenant_id: auth.tenant_id, device_id, field_id }, // Entity envelope.
-      payload: { bound_ts_ms: now_ms, actor_id: auth.actor_id, token_id: auth.token_id }, // Payload.
-    }; // End record.
-
     const clientConn = await pool.connect(); // Acquire connection.
     try { // Transaction.
       await clientConn.query("BEGIN"); // Begin tx.
-
-      await clientConn.query( // Insert append-only fact.
-        `INSERT INTO facts (fact_id, occurred_at, source, record_json)
-         VALUES ($1, $2::timestamptz, $3, $4)
-         ON CONFLICT (fact_id) DO NOTHING`,
-        [fact_id, occurredAtIso, "control", JSON.stringify(record)]
-      ); // End insert.
-
-      await clientConn.query( // Upsert current device binding.
-        `INSERT INTO device_binding_index_v1 (tenant_id, device_id, field_id, bound_ts_ms)
-         VALUES ($1, $2, $3, $4)
-         ON CONFLICT (tenant_id, device_id) DO UPDATE SET
-           field_id = EXCLUDED.field_id,
-           bound_ts_ms = EXCLUDED.bound_ts_ms`,
-        [auth.tenant_id, device_id, field_id, now_ms]
-      ); // End upsert.
+      await writeRegisteredDeviceFieldBindingV1(clientConn,{...auth,device_id,field_id,mode:"NATIVE_OPERATOR",token_id:auth.token_id});
       await reconcileDeviceTemplateSkillBindingsV1(clientConn, {
         tenant_id: auth.tenant_id,
         project_id: auth.project_id,

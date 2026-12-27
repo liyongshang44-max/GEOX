@@ -14,7 +14,7 @@ const MAX_LOCAL_RECORDS=512;
 type Binding={device_id:string;bound_ts_ms:number;device_mode?:string|null};
 type SkillRef={skill_id:string;version:string;binding_fact_id:string};
 type ObservationCapability={device_id:string;admitted_since_ms:number;template_code:string|null;descriptor_version:string;registration_fact_id:string|null;skill_refs:SkillRef[];metrics:readonly DeviceObservationMetricDescriptorV1[]};
-export async function resolveLocalObservationCapabilitiesV1(c:PoolClient,a:ManagerAuthorityV1,g:LocalDeviceDisplayGrantV1,bindings:readonly Binding[]):Promise<ObservationCapability[]>{
+export async function resolveLocalObservationCapabilitiesV1(c:PoolClient,a:ManagerAuthorityV1,g:LocalDeviceDisplayGrantV1,bindings:readonly Binding[],simulationMode?:'SIMULATED_TEST_ONLY'):Promise<ObservationCapability[]>{
  const admitted=bindings.filter(x=>g.device_ids.includes(x.device_id));
  if(!admitted.length)return [];
  const ids=admitted.map(x=>x.device_id);
@@ -59,7 +59,7 @@ export async function resolveLocalObservationCapabilitiesV1(c:PoolClient,a:Manag
   catch(e){if(!(e instanceof DeviceTemplatePackageErrorV1))throw e;dynamic.set(reg.template_code,null);}
  }
  return admitted.flatMap<ObservationCapability>(b=>{
-  if(b.device_mode==='simulator')return [];
+  if(simulationMode?b.device_mode!=='simulator':b.device_mode==='simulator')return [];
   const reg=regs.find(r=>r.device_id===b.device_id);
   const current=states.filter(r=>r.device_id===b.device_id);
   // Equal latest timestamps are not ordered events. Random fact IDs cannot
@@ -67,10 +67,13 @@ export async function resolveLocalObservationCapabilitiesV1(c:PoolClient,a:Manag
   // In particular ACTIVE must not win over same-time DISABLED. Later unique
   // facts may establish a current version without rewriting earlier evidence.
   if(reg&&Number(reg.timestamp_count)!==1)return [];
-  if(!current.length&&(!reg||(reg.source==='control'&&!reg.template_code&&reg.device_mode!=='simulator'&&id(reg.fact_id)&&Number.isFinite(epoch(reg.occurred_at)))))return [{device_id:b.device_id,admitted_since_ms:reg?Math.max(b.bound_ts_ms,epoch(reg.occurred_at)):b.bound_ts_ms,template_code:null,descriptor_version:'legacy-display-v1',registration_fact_id:reg?.fact_id??null,skill_refs:[],metrics:LEGACY_MANAGER_OBSERVATION_DESCRIPTORS_V1}];
+  if(!simulationMode&&!current.length&&(!reg||(reg.source==='control'&&!reg.template_code&&reg.device_mode!=='simulator'&&id(reg.fact_id)&&Number.isFinite(epoch(reg.occurred_at)))))return [{device_id:b.device_id,admitted_since_ms:reg?Math.max(b.bound_ts_ms,epoch(reg.occurred_at)):b.bound_ts_ms,template_code:null,descriptor_version:'legacy-display-v1',registration_fact_id:reg?.fact_id??null,skill_refs:[],metrics:LEGACY_MANAGER_OBSERVATION_DESCRIPTORS_V1}];
   // A typed registration never falls back to the legacy fixed display lane.
-  if(!reg||reg.source!=='control'||reg.device_mode!=='real'||!id(reg.fact_id)||!id(reg.template_code))return [];
+  if(!reg||reg.source!=='control'||reg.device_mode!==(simulationMode?'simulator':'real')||!id(reg.fact_id)||!id(reg.template_code))return [];
   const builtin=Object.hasOwn(DEVICE_TEMPLATES_V1,reg.template_code);
+  // Registered custom templates are explicitly real-only; simulation may use
+  // only already-adapted built-in templates, not arbitrary new metric claims.
+  if(simulationMode&&!builtin)return [];
   const template:ResolvedDeviceTemplateV1|null|undefined=builtin?DEVICE_TEMPLATES_V1[reg.template_code]:dynamic.get(reg.template_code);
   const pin=reg.template_registry_ref,currentTemplate=template?.registry_ref;
   if(!template||builtin&&pin||!builtin&&(!pin||!currentTemplate||pin.skill_id!==currentTemplate.skill_id||pin.version!==currentTemplate.version||pin.definition_fact_id!==currentTemplate.definition_fact_id||!id(pin.binding_fact_id)))return [];

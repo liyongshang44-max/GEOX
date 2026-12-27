@@ -369,10 +369,10 @@ test('MET source is a separately approved current-boundary forecast for each aut
  assert.throws(()=>customerWorkspaceProfile({...t.getPolicy(),r2_field_weather_source:{...grant(t.a,'met-a'),purpose:'PERSONAL_NONCOMMERCIAL_TEST_ONLY'}},subject),/WEATHER_SOURCE_INVALID/);
  t.update(p=>({...p,r2_additional_field_weather_sources:[grant(t.b,'met-b')]}));
  assert(selected(t.b));assert.equal(selected(t.c),null);
- let calls=0,consent=false;
+ let calls=0,consent=false,contact='fixture@example.invalid';
  const host=createLocalFieldWeatherReaders({scope:profile.scope,anchor:t.a,customer:profile,subject,readPolicy:t.getPolicy,readRelation:async()=>({value:{second_read:true}}),
   sourceCurrent:b=>{const s=customerWorkspaceWeatherSelection(t.getPolicy(),subject,b,()=>now);if(!s)throw Error('FIELD_WEATHER_SOURCE_NOT_CURRENT');return s;},readSavedBoundary:async fid=>binding(fid),
-  loadApiKey:()=>assert.fail('MET must not use Open-Meteo key'),loadMetContact:()=>{if(!consent)throw Error('FIELD_WEATHER_MET_TERMS_REQUIRED');return 'fixture@example.invalid';},clock:()=>now,
+  loadApiKey:()=>assert.fail('MET must not use Open-Meteo key'),loadMetContact:()=>{if(!consent)throw Error('FIELD_WEATHER_MET_TERMS_REQUIRED');return contact;},clock:()=>now,
   fetcher:async(input,opts)=>{calls++;const u=new URL(input);assert.equal(u.hostname,'api.met.no');assert.equal(new Headers(opts.headers).get('user-agent'),'GEOX/1.0 fixture@example.invalid');
    const qs=[Number(u.searchParams.get('lon')),Number(u.searchParams.get('lat')),0],h=Math.floor(now/3600000)*3600000;
    return new Response(JSON.stringify({type:'Feature',geometry:{type:'Point',coordinates:qs},properties:{meta:{updated_at:new Date(h).toISOString(),units:{air_temperature:'celsius',precipitation_amount:'mm'}},timeseries:Array.from({length:27},(_,i)=>({time:new Date(h+i*3600000).toISOString(),data:{instant:{details:{air_temperature:10}},next_1_hours:{details:{precipitation_amount:0}}}}))}}),{headers:{expires:new Date(now+3600000).toUTCString()}});
@@ -381,9 +381,14 @@ test('MET source is a separately approved current-boundary forecast for each aut
  const a=reader(t.a),b=reader(t.b);
  await assert.rejects(a.read(),/MET_TERMS_REQUIRED/);assert.equal(calls,0);
  consent=true;const x=await a.read();assert.equal(x.source,'MET_NORWAY_LOCATION_FORECAST_GRID');assert.deepEqual(x.past,[]);assert.equal(calls,1);
+ // An unread independent grant cannot borrow the shared rounded cache.
+ assert.equal(await b.readRetained(),null);assert.deepEqual(await a.readRetained(),x);
+ consent=false;await assert.rejects(a.readRetained(),/MET_TERMS_REQUIRED/);assert.equal(calls,1);consent=true;
+ contact='new-fixture@example.invalid';assert.equal(await a.readRetained(),null);assert.equal(calls,1);contact='fixture@example.invalid';
  await b.read();assert.equal(calls,1); // same rounded public query, independently authorized source, one shared transport
+ assert(await b.readRetained());assert.equal(calls,1);
  t.update(p=>({...p,r2_additional_field_weather_sources:[{...grant(t.b,'met-b'),status:'REVOKED'}]}));
- await assert.rejects(b.read(),/FIELD_WEATHER_SOURCE_NOT_CURRENT/);await a.read();assert.equal(calls,1);
+ await assert.rejects(b.read(),/FIELD_WEATHER_SOURCE_NOT_CURRENT/);await assert.rejects(b.readRetained(),/FIELD_WEATHER_SOURCE_NOT_CURRENT/);await a.read();assert.equal(calls,1);
 });
 
 test('explicit MET continuous source grant survives a long authorized window without converting one-time grants',async()=>{
@@ -418,4 +423,63 @@ test('explicit MET continuous source grant survives a long authorized window wit
   assert.equal(await second.tick(),'STOPPED');assert.equal(calls,2);
   await assert.rejects(restarted.reader(bound,expected,digest(expected)).read(),/FIELD_WEATHER_SOURCE_NOT_CURRENT/);assert.equal(calls,2);
  }finally{rmSync(dir,{recursive:true,force:true});}
+});
+
+// The same native plan can read current independently granted weather without
+// a browser or provider call; public model grid stays a reference, not forcing.
+// All external transport is synthetic and injected under existing TEST_ONLY policy.
+test('no-device retained weather trace follows automatic saved-boundary refresh and fails closed without acquisition',async()=>{
+ const {createLocalFieldWeatherReaders,createLocalFieldWeatherRefreshWindows}=await import('./customer-field-weather-readers.mjs');
+ const {digest}=await import('../../../apps/server/src/domain/field/soil_csv_p2_v1.ts');
+ const t=setup(true),profile=customerWorkspaceProfile(t.getPolicy(),subject);
+ const source={field_id:t.a,approval_ref:'weather-no-device-a',status:'ACTIVE',provider:'OPEN_METEO_FREE_NONCOMMERCIAL',purpose:'PERSONAL_NONCOMMERCIAL_TEST_ONLY',boundary_mode:'CURRENT_SAVED_BOUNDARY',valid_until:expires};
+ t.update(p=>({...p,r2_field_weather_source:source}));
+ const field=t.a,geometry=x=>({type:'Polygon',coordinates:[[[x,30],[x+.01,30],[x+.01,30.01],[x,30.01],[x,30]]]}),bind=(x,version)=>{
+  const g=geometry(x);return {...profile.scope,field_id:field,geometry:g,updated_ts_ms:version,boundary_sha256:digest({geometry:g,updated_ts_ms:version})};
+ };
+ let b=null,nowMs=now,calls=0,fail=false,geometryCurrent=true,basisCurrent=true;
+ const sourceCurrent=b=>{const picked=customerWorkspaceWeatherSelection(t.getPolicy(),subject,b,()=>nowMs);if(!picked)throw Error('FIELD_WEATHER_SOURCE_NOT_CURRENT');return picked;};
+ const saved=async fid=>fid===field?b:null;
+ const host=createLocalFieldWeatherReaders({scope:profile.scope,anchor:field,customer:profile,subject,readPolicy:t.getPolicy,readRelation:async()=>({value:{second_read:true}}),
+  sourceCurrent,readSavedBoundary:saved,clock:()=>nowMs,loadApiKey:()=>assert.fail('no provider credential'),async fetcher(input){
+   const u=new URL(input);assert.equal(u.hostname,'api.open-meteo.com');assert.equal(u.searchParams.has('apikey'),false);assert(Number(u.searchParams.get('longitude'))>99);
+   const marker=12+(++calls);if(fail)return new Response(null,{status:503});
+   const start=Date.parse(new Date(nowMs).toISOString().slice(0,10)+'T00:00:00Z')-24*3600_000;
+   const time=Array.from({length:96},(_,i)=>new Date(start+i*3600_000).toISOString().slice(0,16));
+   return new Response(JSON.stringify({utc_offset_seconds:0,hourly_units:{temperature_2m:'°C',precipitation:'mm',et0_fao_evapotranspiration:'mm'},hourly:{time,temperature_2m:time.map(()=>marker),precipitation:time.map(()=>0),et0_fao_evapotranspiration:time.map(()=>null)}}));
+  }});
+ const plan={fact_id:'same-plan-fact',source:'manager/field-program/v1',payload:{...profile.scope,field_id:field,program_id:'same-program',season_id:'this-season',crop_code:'CORN',status:'ACTIVE'}};
+ const basisAuthority=()=>({...profile.scope,field_id:field,action:'READ_DECISION_BASIS',actor_id:'fdw_'+subject,mapping_version:'fdw-local-mapping-v1',credential_ref:'isolated-service',valid_until_ms:nowMs+60_000});
+ const trace=host.createRetainedWeatherTrace({
+  assertBasisCurrent:(a,p)=>{assert(basisCurrent);assert.equal(a.action,'READ_DECISION_BASIS');assert.equal(p.fact_id,plan.fact_id);},
+  authorizeGeometry:a=>geometryCurrent?{...a,action:'READ_FIELD_GEOMETRY'}:null,
+  assertGeometryCurrent:(a,fid,action)=>{assert(geometryCurrent);assert.equal(fid,field);assert.equal(a.action,action);},
+  readSeasonPeriod:async(a,p)=>({season_id:'this-season',crop:'CORN',start_date:'2026-12-01',end_date:'2026-12-31'})
+ });
+ const read=()=>trace(basisAuthority(),plan);
+ const [loop]=createLocalFieldWeatherRefreshWindows({mode:'TEST_ONLY',approvalRef:source.approval_ref,validUntil:expires},
+  {customer:profile,subject,anchor:field,enabled:true,readPolicy:t.getPolicy,readSavedBoundary:saved,host,clock:()=>nowMs});
+ assert.equal(await loop.tick(),'WAIT_FOR_SAVED_BOUNDARY');assert.equal(calls,0);assert.equal(await read(),null);
+ // Saved manager-drawn boundary, no manual coordinate/protocol configuration.
+ b=bind(100,'100');assert.equal(await read(),null);assert.equal(calls,0);
+ nowMs+=300000;assert.equal(await loop.tick(),'REFRESHED');assert.equal(calls,1);
+ const first=await read();assert(first);assert.equal(first.boundary_sha256,b.boundary_sha256);assert.equal(first.boundary_version,'100');
+ assert.equal(first.program_fact_id,plan.fact_id);assert.equal(first.season_id,plan.payload.season_id);assert.equal(first.season_overlap,'OVERLAP');
+ assert.equal(first.semantics,'MODEL_GRID_ESTIMATES_NOT_FIELD_OBSERVATIONS');assert.equal(first.action_authority,false);
+ assert.equal(first.source_valid_until,expires);assert.equal(calls,1);assert.deepEqual(await read(),first);
+ assert.equal(await trace(basisAuthority(),{...plan,payload:{...plan.payload,field_id:t.b}}),null);
+ assert.equal(await trace(basisAuthority(),{...plan,payload:{...plan.payload,season_id:'other-season'}}),null);
+ geometryCurrent=false;assert.equal(await read(),null);geometryCurrent=true;basisCurrent=false;assert.equal(await read(),null);basisCurrent=true;
+ // Boundary change invalidates the old reading immediately; next cadence
+ // refreshes only the newly saved version, keeping original plan/season.
+ b=bind(102,'101');assert.equal(await read(),null);assert.equal(calls,1);
+ nowMs+=300000;assert.equal(await loop.tick(),'REFRESHED');assert.equal(calls,2);
+ const changed=await read();assert(changed);assert.equal(changed.boundary_version,'101');assert.equal(changed.program_fact_id,first.program_fact_id);
+ assert.notEqual(changed.result_sha256,first.result_sha256);assert.notEqual(changed.source_selection_sha256,first.source_selection_sha256);
+ // Transport failure never yields old cache, and read() never retries source.
+ nowMs+=300000;fail=true;assert.equal(await loop.tick(),'UNAVAILABLE');assert.equal(calls,3);
+ assert.equal(await read(),null);assert.equal(await read(),null);assert.equal(calls,3);
+ fail=false;nowMs+=300000;assert.equal(await loop.tick(),'REFRESHED');assert(await read());assert.equal(calls,4);
+ t.update(p=>({...p,r2_field_weather_source:{...source,status:'REVOKED'}}));assert.equal(await read(),null);
+ assert.equal(calls,4);nowMs+=300000;assert.equal(await loop.tick(),'STOPPED');assert.equal(calls,4);
 });
