@@ -269,7 +269,7 @@ export function productionReferenceSummary(result:Record<string,any>,programFact
 
 // Read-only calculation over the current authorized sources. This shares the
 // capture's exact source projection and ADR consumer but cannot append a Basis.
-export async function previewManagerProductionScienceV1(c:PoolClient,a:ManagerAuthorityV1,program:ProgramFactV1,selection:ManagerProductionEvidenceSelectionV1,config:ManagerBasisSourcesV1,soil?:{selection:ManagerSoilReportSelectionV1;read:ManagerSoilReportReaderV1}){
+export async function previewManagerProductionScienceV1(c:PoolClient,a:ManagerAuthorityV1,program:ProgramFactV1,selection:ManagerProductionEvidenceSelectionV1,config:ManagerBasisSourcesV1,soil?:{selection:ManagerSoilReportSelectionV1;read:ManagerSoilReportReaderV1},internalReference?: (result:Awaited<ReturnType<typeof evaluateProductionScienceV1>>["result"])=>void){
   if(a.action!=="READ_DECISION_BASIS"||!config.readProductionEvidence)throw new ProgramHoldV1(409,"DECISION_PRODUCTION_EVIDENCE_READ_UNAVAILABLE");
   const clock=await c.query("SELECT clock_timestamp() AS now");
   let decisionTime=new Date(clock.rows[0].now).toISOString();
@@ -294,6 +294,9 @@ export async function previewManagerProductionScienceV1(c:PoolClient,a:ManagerAu
   const n=result.result.results.nitrogen;
   const nutrient_timing_reference=n?.status==='REFERENCE_N_BUDGET'&&n.program_fact_id===program.fact_id&&n.season_id===program.payload.season_id&&n.test_only===true&&n.action_authority===false&&n.candidate?.kind==='BASE_FERTILIZATION'&&n.candidate?.timing==='AT_SOWING_BROADCAST_REFERENCE'?
     {program_fact_id:n.program_fact_id,season_id:n.season_id,scope:n.scope,decision_cutoff:n.decision_cutoff,status:n.status,timing:n.candidate.timing,candidate_id:'N_BASE_REFERENCE',test_only:true,production_eligible:false,action_authority:false}:null;
+  // Only the private service reader receives the exact aggregate by callback.
+  // It is never appended to the ordinary HTTP preview response.
+  internalReference?.(structuredClone(result.result));
   // Preview cannot authorize work; capture independently reads current inputs.
   return {sowing_window_reference,nutrient_timing_reference,decision_time:decisionTime,selection,input_sha256:result.input_sha256,science_selection:result.selection,source_selection_identity:trace?.selection_identity??null,
     soil_report:soil?.selection??null,source_catalog_version:result.result.source_catalog_version??null,source_catalog_sha256:result.result.source_catalog_sha256??null,source_artifact_status:result.result.source_artifact_status??null,source_routes:result.result.source_routes??null,candidates:result.result.candidates.map((x:any)=>{

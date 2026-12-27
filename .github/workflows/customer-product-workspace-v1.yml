@@ -178,7 +178,7 @@ jobs:
           test -s "$harvest/TEST_ONLY-harvest-operating.png"
           # One original manager plan/authorization; separate live wall clock
           # and simulated crop calendar; no actual sowing, execution or ledger.
-          node --import tsx --test apps/server/src/services/manager_simulated_scenario_calendar_v1.test.ts apps/server/src/services/manager_simulated_sowing_thermal_v1.test.ts apps/server/src/services/manager_autonomous_virtual_irrigation_v1.test.ts
+          node --import tsx --test apps/server/src/services/manager_simulated_scenario_calendar_v1.test.ts apps/server/src/services/manager_simulated_sowing_thermal_v1.test.ts apps/server/src/services/manager_autonomous_virtual_irrigation_v1.test.ts apps/server/src/services/manager_simulated_harvest_reference_v1.test.ts apps/server/src/services/manager_simulated_harvest_raw_binding_v1.test.ts apps/server/src/domain/program/manager_simulated_n_top_review_slot_v1.test.ts
           GEOX_TEST_SOWING_PGLITE_MODULE="$GEOX_ISOLATED_TOOLS/node_modules/@electric-sql/pglite/dist/index.js" node --import tsx --test apps/server/test/manager_autonomous_product_scenario_journal_v1.test.mjs
           sameseason="$RUNNER_TEMP/geox-autonomous-same-season"
           test ! -e "$sameseason"

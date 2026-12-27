@@ -1,3 +1,4 @@
+import type {SimulatedNTopReviewInputV1} from '../domain/program/manager_simulated_n_top_review_slot_v1.js';
 // Native internal read-only consumer. It shares the existing Program, seasonal
 // evidence, confirmed soil and native MCFT/ADR science projection functions.
 // No second manager app, HTTP endpoint, browser bearer, forecast refresh,
@@ -32,7 +33,7 @@ export function createManagerAutonomousNativeReaderV1({pool,authority,getCredent
     typeof sources.assertCurrent!=='function'||typeof getCredential!=='function')throw deny();
  if(planning&&(planning.mode!=='TEST_ONLY'||typeof planning.readSimulatedResources!=='function'))throw deny();
  if(draftAuthority&&(!planning||!autonomousNativeDraftAdmissionV1()))throw deny();
- const scope=authority.scope;const issuedSnapshots=new WeakSet<object>(),issuedPlans=new WeakMap<object,object>();
+ const scope=authority.scope;const issuedSnapshots=new WeakSet<object>(),issuedPlans=new WeakMap<object,object>(),exactReferences=new WeakMap<object,SimulatedNTopReviewInputV1['science']>(),exactResources=new WeakMap<object,AutonomousSimulatedResourceSnapshotV1|null>();
  // Only these trusted retained-source contracts are forwarded. No source
  // reader can be provided in a request, no optional public service fallback.
  const assertSources=()=>{if(sources.assertCurrent()!==true)throw deny();};
@@ -102,11 +103,12 @@ export function createManagerAutonomousNativeReaderV1({pool,authority,getCredent
    const catalog=await listManagerProgramInputsV1(tx,a),season=catalog.seasons.find(x=>x.season_id===scope.season_id);
    if(!season||season.crop!==p.payload.crop_code)throw Error('AUTONOMOUS_SCOPE_INVALID');
    const program_status=season.status==='CLOSED'?'CLOSED':p.payload.status;
+   let internalReference:SimulatedNTopReviewInputV1['science']|undefined;
    const finish=async(preview:Record<string,unknown>)=>{
     check();await tx.query('COMMIT');check();
     if(!await authority.grantCurrent(token))throw deny();assertSources();check();
     const result={...snapshotBase,program_status,production_plan:{program_fact_id:p.fact_id,season_id:scope.season_id,context:{crop_code:p.payload.crop_code,planned_area_ha:p.payload.targets?.planned_area_ha??null,season_start:season.start_date??null,season_end:season.end_date??null},sources:{current_science_preview:preview}}};
-    issuedSnapshots.add(result);return result;
+    issuedSnapshots.add(result);if(internalReference)exactReferences.set(result,internalReference);return result;
    };
    const unavailable=(status:string)=>({status,persisted:false,action_authority:false});
    if(!['DRAFT','ACTIVE'].includes(program_status)||!season.start_date||!season.end_date)return await finish(unavailable('SOURCE_UNAVAILABLE'));
@@ -132,7 +134,7 @@ export function createManagerAutonomousNativeReaderV1({pool,authority,getCredent
    const old=retained?.manager_soil_report,same=old?choices.filter(x=>x.document_id===old.document_id):[];
    const chosen=old?same.length===1&&(same[0].revision>old.revision||same[0].revision===old.revision&&same[0].candidate_sha256===old.candidate_sha256)?same[0]:undefined:choices.length===1?choices[0]:undefined;
    if(old&&!chosen||!old&&choices.length>1)return await finish(unavailable('SOIL_REVIEW_REQUIRED'));
-   const preview=await previewManagerProductionScienceV1(tx,bg,p,{seasonal_fact_id:seasonal.current?.fact_id??null,historical},cfg,chosen?{selection:chosen,read:soilReader}:undefined);
+   const preview=await previewManagerProductionScienceV1(tx,bg,p,{seasonal_fact_id:seasonal.current?.fact_id??null,historical},cfg,chosen?{selection:chosen,read:soilReader}:undefined,planning?r=>{internalReference=r as SimulatedNTopReviewInputV1['science'];}:undefined);
    // This is the exact existing reference projection; daily plan cap is a
    // constraint, not verified resource capacity or an executable dose.
    const options=preview.irrigation_method_comparison;
@@ -147,7 +149,7 @@ export function createManagerAutonomousNativeReaderV1({pool,authority,getCredent
   let resources:AutonomousSimulatedResourceSnapshotV1|null=null;
   try{resources=await planning.readSimulatedResources({scope:snapshot.scope,program_fact_id:snapshot.program_fact_id,candidate_ids});}catch{/* resource failure is UNKNOWN, not zero or a science blockage */}
   if(!await grantCurrent())throw deny();
-  const result=projectManagerAutonomousSeasonPlanV1({scope:snapshot.scope,program_fact_id:snapshot.program_fact_id,...plan.context,preview,resources,now_ms:Date.now()},previous);issuedPlans.set(result,snapshot);return result;
+  const result=projectManagerAutonomousSeasonPlanV1({scope:snapshot.scope,program_fact_id:snapshot.program_fact_id,...plan.context,preview,resources,now_ms:Date.now()},previous);issuedPlans.set(result,snapshot);exactResources.set(result,resources);return result;
  }
  // Separate internal permitted write transaction; ordinary readSnapshot
  // remains READ ONLY. Only a plan object issued by this reader is accepted.
@@ -169,5 +171,11 @@ export function createManagerAutonomousNativeReaderV1({pool,authority,getCredent
    return result;
   }catch(e){if(c)await c.query('ROLLBACK').catch(()=>{});throw e;}finally{c?.release();}
  }
- return Object.freeze({scope,grantCurrent,readSnapshot,...(planning?{projectSeasonPlan}: {}),...(draftAuthority?{materializeReferenceDrafts}: {})});
+ async function readCurrentNTopReference(){
+  if(!planning||!await grantCurrent())throw deny();
+  const snapshot=await readSnapshot(),science=exactReferences.get(snapshot),plan=await projectSeasonPlan(snapshot,null),resources=plan&&exactResources.get(plan);
+  if(!science||!plan||!resources||!await grantCurrent())return null;
+  return {preview:snapshot.production_plan.sources.current_science_preview,science,expected_science_result_sha256:science.result_sha256,plan,resources};
+ }
+ return Object.freeze({scope,grantCurrent,readSnapshot,...(planning?{projectSeasonPlan,readCurrentNTopReference}: {}),...(draftAuthority?{materializeReferenceDrafts}: {})});
 }
