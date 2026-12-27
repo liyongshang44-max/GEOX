@@ -78,9 +78,16 @@ if(reviewerGateway){
 if(adr?.pdf_slots?.length||adr?.pdf_registration_sources?.length)once("if(bytes>200_000)return abort(res,'REQUEST_TOO_LARGE',413);",
  "if(bytes>("+(reviewerGateway?"isReviewer?8192:":"")+"isManager&&method==='POST'&&(path.startsWith('/api/v1/manager/customer-adr-sources/pdf-originals/')&&!path.endsWith('/draft-claims')||path.startsWith('/api/v1/manager/customer-adr-sources/pdf-registrations/'))&&customerAdrSourceGatewayRoute(method,req.url,customerAdrEdge)?2797228:200_000))return abort(res,'REQUEST_TOO_LARGE',413);");
 
+// Only an already-admitted seasonal seed intake POST may use the photo
+// envelope. Existing route authorization, CSRF and server schemas still apply.
+const productionInputsPath=String.raw`^/api/v1/manager/fields/[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}/seasons/[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}/production-inputs$`;
+if(r2===true&&s.includes("if(bytes>")){
+ once("if(bytes>","if(isManager&&method==='POST'&&new RegExp("+JSON.stringify(productionInputsPath)+").test(req.url)){if(bytes>5_700_000)return abort(res,'REQUEST_TOO_LARGE',413);}else if(bytes>");
+}
+
 // Exact reference-field private research GET only: retained archive response ~3.58MB.
 // Keep the original response cap for all other requests; no access rule change.
-once("const result=await upstream.text();if(result.length>1_000_000)return abort(res,'RESPONSE_TOO_LARGE',502);","const result=await upstream.text();\n  const boundedResearchRead=isManager&&method==='GET'&&req.url==='/api/v1/manager/fields/'+field+'/research-scenarios';\n  if(boundedResearchRead?Buffer.byteLength(result,'utf8')>4_000_000:result.length>1_000_000)return abort(res,'RESPONSE_TOO_LARGE',502);");
+once("const result=await upstream.text();if(result.length>1_000_000)return abort(res,'RESPONSE_TOO_LARGE',502);","const result=await upstream.text();\n  const boundedResearchRead=isManager&&method==='GET'&&req.url==='/api/v1/manager/fields/'+field+'/research-scenarios';\n  const boundedProductionRead="+(r2===true?"isManager&&method==='GET'&&new RegExp("+JSON.stringify(productionInputsPath)+").test(req.url)":"false")+";\n  if(boundedProductionRead?Buffer.byteLength(result,'utf8')>6_000_000:boundedResearchRead?Buffer.byteLength(result,'utf8')>4_000_000:result.length>1_000_000)return abort(res,'RESPONSE_TOO_LARGE',502);");
  return s;
 }
 

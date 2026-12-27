@@ -7,6 +7,8 @@ import {createManagerAutonomousReferenceLoopV1} from '../src/services/manager_au
 import {ingestTelemetryV1} from '../src/services/telemetry_ingest_service_v1.ts';
 import {runAutonomousVirtualIrrigationV1} from '../src/services/manager_autonomous_virtual_irrigation_v1.ts';
 import {createManagerAutonomousVirtualRuntimeV1} from '../src/services/manager_autonomous_virtual_runtime_v1.ts';
+import {createManagerAutonomousProductTrialV1} from '../src/services/manager_autonomous_product_trial_v1.ts';
+import {createProductActivationFixture} from './manager_autonomous_product_activation_fixture.mjs';
 import {createNativeAutonomousReaderFixture} from './manager_autonomous_native_authority_fixture.mjs';
 import {createIsolatedAutonomousPlanReadFixture} from './manager_autonomous_service_read_fixture.mjs';
 import {resolve,join} from 'node:path';
@@ -34,6 +36,8 @@ const autonomousRuntimeDriver=process.env.GEOX_TEST_AUTONOMOUS_RUNTIME_DRIVER===
 const autonomousNativeReader=process.env.GEOX_TEST_AUTONOMOUS_NATIVE_READER==='1';
 const autonomousNativeProcess=process.env.GEOX_TEST_AUTONOMOUS_NATIVE_PROCESS==='1';
 const autonomousProductTrial=process.env.GEOX_TEST_AUTONOMOUS_PRODUCT_TRIAL==='1';
+const productActivation=process.env.GEOX_TEST_PRODUCT_TRIAL_ACTIVATION==='1';
+if(productActivation&&(autonomousReferenceLoop||continuous||qualifiedPdfPath||dynamicRecovery||economicsReference))throw Error('Product activation requires independent isolated normal manager');
 if(autonomousProductTrial&&(!autonomousNativeReader||!autonomousRuntimeDriver||!autonomousVirtualExecution||!autonomousReferenceLoop||autonomousNativeProcess))throw Error('Product trial requires isolated browser-independent virtual runtime');
 if(autonomousNativeProcess&&!autonomousNativeReader)throw Error('Independent process requires native reader mode');
 if(autonomousNativeReader&&!autonomousRuntimeDriver)throw Error('Native reader requires the isolated runtime driver');
@@ -168,6 +172,7 @@ test(economicsReference?'R2 explicit historical comparison source and declared e
   seasonPeriod:()=>({start:dateAt(-1),end:dateAt(12)})}).readProductionScienceInputs:undefined;
  const native=nativeScienceJourneyFixture({A,profile,subject,expires,query,sowing,includePK:true});
  const {day}=native;
+ const activation=productActivation?createProductActivationFixture({pool,db,query,native,profile,A,owner,subject,output}):null;
  let qualifiedFixture=null,qualifiedFields=null,qualifiedPlan=null,qualifiedBoundary=null,qualifiedNative=null;
  const reviewedPdfReader=qualifiedPdfPath?createManagerReviewedSowingReaderV1({testOnly:true,assertFieldAuthority(a,field){auth.assertCurrent(a,field,a.action);},resolveVerified(key){
   const {authority:a,program}=key;
@@ -178,6 +183,7 @@ test(economicsReference?'R2 explicit historical comparison source and declared e
  }}):undefined;
  const explicitEconomicsContext={resolveDisplay:async()=>null,publicStationHistory:{scope:fscope,archive:{source:'KNMI_RETAINED_DAILY_STATION_HISTORY',source_url:'https://example.invalid/isolated-station',source_artifact_id:'TEST_ONLY-station-reference',geometry_sha256:sha256(JSON.stringify({type:'Polygon',coordinates:[[[4,51],[4.01,51],[4.01,51.01],[4,51.01],[4,51]]]})),scientific_qualification:'NOT_ESTABLISHED',spatial_transfer:'STATION_TO_FIELD_TRANSFER_NOT_ESTABLISHED',future_weather_prediction:false,action_authority:false,stations:[]}}};
  const auth=registerManagerPilotModuleV1(app,pool,{clock:()=>Date.now(),issuer,canonicalTenantRef:profile.tenantRef,customerWorkspaceName:owner.farm_name,r2DecisionWorkbench:'TEST_ONLY',r2PassiveFieldWork:'TEST_ONLY',
+  ...(activation?{r2AutonomousProductTrial:activation.composition}:{}),
   ...(autonomousProductTrial?{r2IsolatedAutonomousModelStatus:{mode:'TEST_ONLY',source_lane:'SIMULATED_DEV_ONLY',async read(req){return productTrialRead?productTrialRead(req):null;}}}:{}),
   identity:{kind:'FORMAL_PROVIDER_NEUTRAL_IDENTITY',async verify(x){assert.equal(x,token);return x;},
    authorize(x){assert.equal(x,token);return {issuer,subject,principal_kind:'HUMAN',canonical_tenant_ref:profile.tenantRef,membership_ref:profile.membershipRef,
@@ -190,7 +196,7 @@ test(economicsReference?'R2 explicit historical comparison source and declared e
  const address=await app.listen({host:'127.0.0.1',port:0});
  browser=await chromium.launch({executablePath:process.env.GEOX_TEST_CHROMIUM??'/usr/bin/chromium',headless:true,args:['--no-sandbox']});
  const ctx=await browser.newContext({viewport:{width:1440,height:1000}});ctx.setDefaultTimeout(12000);
- await ctx.route('https://tile.openstreetmap.org/**',r=>r.abort());
+ if(productActivation)await ctx.route('**/*',r=>r.request().url().startsWith(address+'/')?r.continue():r.abort());else await ctx.route('https://tile.openstreetmap.org/**',r=>r.abort());
  const page=await ctx.newPage();
  page.on('response',r=>{if(r.status()>=500&&r.url().includes('/api'))void r.text().then(x=>console.log('HTTP',r.status(),r.url().split('/api/')[1],x.slice(0,190))).catch(()=>{});});
  const action=name=>page.getByRole('button',{name,exact:true});
@@ -302,11 +308,69 @@ test(economicsReference?'R2 explicit historical comparison source and declared e
  await (await optionalPlanInput(page,'计划种植面积 ha')).fill('20');
  await (await optionalPlanInput(page,'目标产量 t/ha')).fill('10');
  await (await optionalPlanInput(page,'计划计量含水率 %',{exact:true})).fill('15');
- await (await optionalPlanInput(page,'种子标签品种代码')).fill(qualifiedPdfPath?'AUTHORED-TEST-VARIETY':'TEST_ONLY_CULTIVAR');
+ if(!productActivation)await (await optionalPlanInput(page,'种子标签品种代码')).fill(qualifiedPdfPath?'AUTHORED-TEST-VARIETY':'TEST_ONLY_CULTIVAR');
  await page.getByText('作物目标与经营约束（可选）',{exact:true}).click();
  await page.getByLabel('每日灌溉上限 mm',{exact:true}).fill('85');
  const pa=apiResponse('POST','/'+A+'/programs');
  await action('保存种植方案').click();const p=(await (await pa).json()).item;
+ if(activation){
+  await activation.setup(p);
+  await tab('方案概览');
+  const life=rect('自主试运行授权与状态');
+  await expect(life.getByText('等待一次授权',{exact:true})).toBeVisible();
+  assert.equal((await activation.stats()).hostPrepared,0);
+  const before=(await query("SELECT count(*)::int n FROM public.facts WHERE source LIKE 'manager/field-program/%'")).rows[0].n;
+  const operatingBefore=(await query("SELECT count(*)::int n FROM public.facts WHERE source='manager/season-operating/v1'")).rows[0].n;
+  const path='/api/v1/manager/fields/'+A+'/programs/'+p.payload.program_id+'/autonomous-trial';
+  const invalid=await page.evaluate(async({path,program})=>{const session=await(await fetch('/api/session')).json();const r=await fetch(path,{method:'POST',headers:{'content-type':'application/json','x-fdw-csrf':session.csrf},body:JSON.stringify({action:'START',program_fact_id:program,confirm_simulation:true,device_id:'actual-device'})});return r.status;},{path,program:p.fact_id});assert.equal(invalid,400);
+  const start=apiResponse('POST','/autonomous-trial');
+  await life.getByRole('button',{name:'批准并开始自主试运行',exact:true}).click();const accepted=(await(await start).json()).item;
+  assert.equal(accepted.state,'RUNNING',JSON.stringify(accepted));assert.equal((await activation.stats()).hostPrepared,1);
+  await screen('TEST_ONLY-product-autonomous-consent.png');
+  const managerSession=token;const logout=await app.inject({method:'POST',url:'/auth/logout',headers:{cookie:'geox_whole_test='+managerSession,'x-fdw-csrf':managerSession}});assert.equal(logout.statusCode,200);assert.equal(token,null);
+  await browser.close();
+  const deadline=Date.now()+18000;
+  while(Date.now()<deadline){const x=await activation.stats();if(x.effects===1&&x.history.some(h=>h.reason==='SOURCE_OR_CONNECTION_UNAVAILABLE')&&x.events.length>=4&&x.history.at(-1)?.reason==='BELOW_REFERENCE_THRESHOLD_RECHECK')break;await new Promise(r=>setTimeout(r,100));}
+  const background=await activation.stats();assert.equal(token,null);assert.equal(background.modelRuns,1,JSON.stringify(background.outcomes));assert.equal(background.effects,1);assert.equal(background.events.length,4);assert(background.history.some(h=>h.reason==='SOURCE_OR_CONNECTION_UNAVAILABLE'));assert(background.outcomes.some(o=>o.reason==='SIMULATED_WATER_SHORTFALL'));assert.equal(background.history.at(-1)?.reason,'BELOW_REFERENCE_THRESHOLD_RECHECK');assert(background.history.some(h=>h.plan_review?.lines.length>=2));
+  browser=await chromium.launch({executablePath:process.env.GEOX_TEST_CHROMIUM??'/usr/bin/chromium',headless:true,args:['--no-sandbox']});
+  const rc=await browser.newContext({viewport:{width:1440,height:1000}});await rc.route('**/*',r=>r.request().url().startsWith(address+'/')?r.continue():r.abort());
+  const review=await rc.newPage();review.setDefaultTimeout(12000);
+  await review.goto(address+'/manager/decisions');await review.getByRole('link',{name:'经理登录'}).click();await review.getByRole('region',{name:'田块目录',exact:true}).getByRole('button',{name:/TEST_ONLY 田块 A/}).click();
+  const nav=review.getByRole('navigation',{name:'田块工作区导航'});await nav.getByRole('button',{name:'方案概览',exact:true}).click();
+  const control=review.getByRole('region',{name:'自主试运行授权与状态',exact:true});await expect(control.getByText('后台已启动',{exact:true})).toBeVisible();
+  await expect(control.getByLabel('模拟作业结果')).toContainText(/6[,.]?000 m³/);await expect(control.getByLabel('模拟作业结果')).toContainText(/1[,.]?380 EUR/);
+  await review.screenshot({path:join(output,'TEST_ONLY-product-autonomous-running.png'),fullPage:false});
+  await nav.getByRole('button',{name:'工作安排',exact:true}).click();
+  const work=review.getByRole('region',{name:'自主运行参考工作与异常',exact:true});
+  await expect(work.getByRole('region',{name:'系统自动组织的参考工作'})).toBeVisible();
+  await expect(review.getByLabel('资料需求原因',{exact:true})).not.toBeVisible();
+  await review.screenshot({path:join(output,'TEST_ONLY-product-autonomous-work.png'),fullPage:false});
+
+  await nav.getByRole('button',{name:'季内经营',exact:true}).click();const ops=review.getByRole('region',{name:'自主试运行经营结果',exact:true});await expect(ops.getByLabel('模拟作业结果')).toContainText(/6[,.]?000 m³/);
+  await review.screenshot({path:join(output,'TEST_ONLY-product-autonomous-operating.png'),fullPage:false});
+  await nav.getByRole('button',{name:'方案概览',exact:true}).click();
+  const stopped=review.waitForResponse(r=>r.request().method()==='POST'&&r.url().endsWith('/autonomous-trial'));
+  await control.getByRole('button',{name:'撤回自主运行授权',exact:true}).click();assert((await stopped).ok());
+  await expect(control.getByText(/已停止/).first()).toBeVisible({timeout:7000});
+  await expect(control.getByLabel('模拟作业结果')).toContainText(/实际用水、实际费用均未取得/);
+  const final=await review.evaluate(async path=>{const r=await fetch(path);return {status:r.status,item:(await r.json()).item};},path);
+  assert.equal(final.status,200);assert.equal(final.item.state,'STOPPED');assert.equal(final.item.checkpoint.state,'STOPPED');
+  assert.equal(final.item.checkpoint.model_receipt.actual_cost,null);assert.equal(final.item.checkpoint.model_receipt.native_receipt,false);
+  // Recreate the ordinary product controller, without a running service or
+  // pre-populated UI projection. The original PG fact journal is authoritative.
+  const cold=createManagerAutonomousProductTrialV1(pool,activation.composition);
+  const reader=await auth.authorize(token,A,'READ_FIELD_PROGRAM'),recovered=await cold.read(reader,p);
+  assert.equal(recovered.state,'STOPPED');assert.deepEqual(recovered.checkpoint.model_receipt,final.item.checkpoint.model_receipt);assert.equal(recovered.checkpoint.recorded_revision,final.item.checkpoint.recorded_revision);await cold.close();
+  assert.equal((await query("SELECT count(*)::int n FROM public.facts WHERE source='manager/season-operating/v1'")).rows[0].n,operatingBefore);
+  const consentCount=(await query("SELECT count(*)::int n FROM public.facts WHERE source='fop/autonomous/product-consent/test-only/v1' AND record_json#>>'{payload,event}'='CONSENT'")).rows[0].n;assert.equal(consentCount,1);
+
+  assert.equal((await query("SELECT count(*)::int n FROM public.facts WHERE source LIKE 'manager/field-program/%'")).rows[0].n,before);
+  const terminal=await activation.stats();assert.equal(terminal.modelRuns,1);assert.equal(terminal.effects,1);assert.equal(terminal.hostPrepared,1);
+  await review.screenshot({path:join(output,'TEST_ONLY-product-autonomous-stopped.png'),fullPage:false});
+  await writeFile(join(output,'TEST_ONLY-product-autonomous-activation.json'),JSON.stringify({status:'PASS_ACTUAL_PRODUCT_CONSENT_START_BACKGROUND_MODEL_RESULT_REVOKE_TEST_ONLY',program_fact_id:p.fact_id,user_start_authorizations:1,manager_actions_during_background:0,background_browser_closed:true,actual_product_route:true,actual_internal_reader:true,automatic_followup_count:terminal.effects,model_runs:terminal.modelRuns,simulated_events:terminal.events.length,checkpoints:terminal.history.length,reference_plan_generated:true,product_work_reference_visible:true,manual_form_collapsed:true,persistent_consent_count:consentCount,receipt_recovered_by_new_product_controller:true,source_disconnect_recovered:true,resource_shortfall_held:true,final:final.item,real_operating_fact_written:false,native_BLine_receipt:false,physical_execution:false,test_only:true,production_hold:true},null,2));
+  console.log('PASS_ACTUAL_PRODUCT_CONSENT_START_BACKGROUND_MODEL_RESULT_REVOKE_TEST_ONLY');return;
+ }
+
 
  if(sowingWindowChange){
   generation=1;const original=await captureReviewedBasis(A,p,true);

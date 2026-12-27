@@ -1404,6 +1404,7 @@ export function customerWorkspaceRoute(method,path,fid){
  const m=base+'/'+fid,soilPath='/api/v1/fields/'+fid+'/soil-documents';
  if(path===m)return method==='PUT';
  const suffix=path.startsWith(m+'/')?path.slice(m.length+1):null;
+ if(suffix!==null&&new RegExp('^programs/'+id+'/autonomous-trial$').test(suffix))return method==='GET'||method==='POST';
  if(suffix!==null&&new RegExp('^programs/'+id+'/versions/'+id+'/sowing-note$').test(suffix))return method==='GET'||method==='POST';
  if(suffix!==null&&/^(?:geometry|resources|recorded-context|weather-context|work-records|asset-archive|shared-resources|programs|decision-bases|crop-reviews)(?:\/|$)/.test(suffix))return managerRoute(method,base+'/'+field+'/'+suffix,true);
  if(path===soilPath||path.startsWith(soilPath+'/'))return managerRoute(method,'/api/v1/fields/'+field+'/soil-documents'+path.slice(soilPath.length),true);

@@ -206,6 +206,28 @@ test('bounded research response cap only for the admitted exact GET',()=>{
  for(const [m,x] of [['GET',p+'?x=1'],['GET',p.replace(field,'foreign')],['POST',p],['GET',p.replace('/research-scenarios','/geometry')],['GET','/api/bootstrap']]){assert(!allowed(m,x,data));assert(allowed(m,x,'x'.repeat(1000000)));}
 });
 
+test('bounded photo envelope applies only to admitted exact R2 production inputs',()=>{
+ const p='/api/v1/manager/fields/'+field+'/seasons/season-fixture/production-inputs';
+ const source=["const fdwService='http://127.0.0.1:14174';","const url=new URL(req.url,gatewayBase),path=url.pathname,method=req.method;","location:'/auth/complete'","!safeForward(path,method)","['POST','PATCH'].includes(method)","['POST','PATCH'].includes(method)","const headers={authorization:'Bearer '+item.session.token,'x-fdw-tenant-ref':JSON.stringify({issuer,id:'fdw-local-tenant-a',version:'1'})};","if(bytes>200_000)return abort(res,'REQUEST_TOO_LARGE',413);","fetch(fdwService+path+url.search,","const result=await upstream.text();if(result.length>1_000_000)return abort(res,'RESPONSE_TOO_LARGE',502);"].join('\n');
+ const derived=deriveGateway(source,{},'file:///contract.mjs',true);
+ const guard=derived.split('\n').find(x=>x.includes('5_700_000'));
+ const post=new Function('bytes','isManager','method','req','res','abort',guard+'return 200;');
+ const read=new Function('isManager','method','req','field','result','Buffer','abort','res',derived.slice(derived.indexOf('const boundedResearchRead='))+'\nreturn 200;');
+ const abort=(_r,_code,status)=>status;
+ const body=(m,path,n)=>post(n,managerRoute(m,path,true),m,{url:path},{},abort);
+ const response=(m,path,n)=>read(managerRoute(m,path,true),m,{url:path},field,'x'.repeat(n),Buffer,abort,{});
+ assert.equal(body('POST',p,5_700_000),200);
+ assert.equal(body('POST',p,5_700_001),413);
+ assert.equal(response('GET',p,6_000_000),200);
+ assert.equal(response('GET',p,6_000_001),502);
+ for(const path of [p+'?x=1',p+'/extra',p.replace(field,'foreign'),'/api/v1/manager/fields/'+field+'/asset-archive']){
+  assert.equal(body('POST',path,200001),413);
+  assert.equal(response('GET',path,1000001),502);
+ }
+ assert.equal(body('GET',p,200001),413);
+ assert.equal(response('POST',p,1000001),502);
+});
+
 import {cookObserveDirectory,cookScope,cookField,validateCookObservePolicy} from './contract.mjs';
 test('Cook station directory requires real assertion plus independent exact Owner land and source grants',async()=>{
  const now=Date.parse('2026-12-05T08:00:00Z'),expires_at='2026-12-06T00:00:00Z';

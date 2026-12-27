@@ -112,3 +112,66 @@ export async function readIsolatedAutonomousModelStatusV1(port:IsolatedAutonomou
   return {lane:'ISOLATED_MODEL_TEST_ONLY',state:x.state,reason:x.reason,checked_at_ms:x.checked_at_ms,next_check_at_ms:x.next_check_at_ms,recorded_revision:x.revision,freshness,test_only:true,action_authority:false,physical_execution:false,...(model_receipt?{model_receipt}:{})};
  }catch{return null;}
 }
+
+// Ordinary product isolated MODEL journal. This is not the private native
+// dispatch checkpoint admission, and cannot extend that gate. All records
+// are explicitly synthetic, append-only, independently scoped to one consent.
+// The model is claimed only once: an unknown claimed outcome cannot be retried.
+const productModelSource='fop/autonomous/product-model/test-only/v1',productModelType='fop_autonomous_product_model_test_only_v1';
+type ModelEvent={kind:'CHECKPOINT';revision:number;checkpoint:Checkpoint}|{kind:'CLAIM';receipt_id:string}|{kind:'RECEIPT';receipt:AutonomousVirtualIrrigationReceiptV1};
+type ModelBody={scope:Scope;approval_ref:string;event:ModelEvent;test_only:true;physical_execution:false;action_authority:false};
+export function createIsolatedAutonomousProductJournalV1(config:{pool:Pool;scope:Scope;actor_id:string;approval_ref:string;valid_until_ms:number;max_model_water_m3:number;grantCurrent:()=>boolean;clock:()=>number;mode:'TEST_ONLY';source_lane:'SIMULATED_DEV_ONLY';isolated_database:true;external_sources_disabled:true;production_hold:true}){
+ const scope=structuredClone(config.scope),approval=config.approval_ref,until=config.valid_until_ms;
+ need(config.mode==='TEST_ONLY'&&config.source_lane==='SIMULATED_DEV_ONLY'&&config.isolated_database===true&&config.external_sources_disabled===true&&config.production_hold===true&&process.env.NODE_ENV!=='production'&&keys.every(k=>id(scope[k]))&&id(approval)&&id(config.actor_id)&&Number.isSafeInteger(until)&&Number.isFinite(config.max_model_water_m3)&&config.max_model_water_m3>0,'PRODUCT_MODEL_JOURNAL_SCOPE');
+ const grant=()=>config.clock()<until&&config.grantCurrent();
+ const eventId=(e:ModelEvent)=>'fop_product_model_'+digest([keys.map(k=>scope[k]),approval,e.kind,e.kind==='CHECKPOINT'?e.revision:0]);
+ const qbase="source=$1 AND record_json->>'type'=$2 AND "+keys.map((k,i)=>"record_json#>>'{payload,"+k+"}'=$"+(i+3)).join(' AND ')+" AND record_json#>>'{payload,approval_ref}'=$10";
+ const qp=[productModelSource,productModelType,...keys.map(k=>scope[k]),approval];
+ const decoded=(row:any):ModelEvent=>{
+  const p=row?.record_json?.payload,b=p?.body as ModelBody|undefined;
+  need(row?.source===productModelSource&&row.record_json?.type===productModelType&&b&&b.test_only===true&&b.action_authority===false&&b.physical_execution===false&&p.body_sha256===digest(b)&&keys.every(k=>b.scope?.[k]===scope[k]&&p[k]===scope[k])&&b.approval_ref===approval&&p.approval_ref===approval&&p.kind===b.event.kind&&row.fact_id===eventId(b.event),'PRODUCT_MODEL_JOURNAL_INTEGRITY');
+  return b.event;
+ };
+ async function connection<T>(fn:(c:PoolClient)=>Promise<T>,write=false){
+  const c=await config.pool.connect();
+  try{
+   if(write){await c.query('BEGIN');await c.query("SET LOCAL lock_timeout='5s'");const locked=await c.query('SELECT field_id FROM public.field_index_v1 WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id=$4 FOR UPDATE',keys.slice(0,4).map(k=>scope[k]));need(locked.rows.length===1,'PRODUCT_MODEL_FIELD_LOCK');}else await c.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+   const result=await fn(c);await c.query('COMMIT');return result;
+  }catch(e){await c.query('ROLLBACK').catch(()=>{});throw e;}finally{c.release();}
+ }
+ async function latestCheckpoint(c:PoolClient){
+  const rows=(await c.query("SELECT fact_id,source,record_json FROM public.facts WHERE "+qbase+" AND record_json#>>'{payload,kind}'='CHECKPOINT' ORDER BY (record_json#>>'{payload,body,event,revision}')::int DESC LIMIT 2",qp)).rows;
+  if(!rows.length)return null;const newest=decoded(rows[0]);need(newest.kind==='CHECKPOINT'&&newest.revision===newest.checkpoint.revision);validCheckpoint(newest.checkpoint,scope,approval,until);
+  if(rows.length===2){const old=decoded(rows[1]);need(old.kind==='CHECKPOINT'&&old.revision===newest.revision-1);validCheckpoint(old.checkpoint,scope,approval,until);}
+  return newest.checkpoint;
+ }
+ async function operation(c:PoolClient){
+  const rows=(await c.query("SELECT fact_id,source,record_json FROM public.facts WHERE "+qbase+" AND record_json#>>'{payload,kind}' IN ('CLAIM','RECEIPT') LIMIT 3",qp)).rows.map(decoded);
+  need(rows.length<=2);const claim=rows.find(e=>e.kind==='CLAIM'),result=rows.find(e=>e.kind==='RECEIPT');
+  need(!result||claim&&result.receipt.receipt_id===claim.receipt_id,'PRODUCT_MODEL_CLAIM_MISMATCH');
+  return {claim:claim?.receipt_id??null,receipt:result?.receipt??null};
+ }
+ async function append(c:PoolClient,event:ModelEvent){
+  const body:ModelBody={scope,approval_ref:approval,event,test_only:true,physical_execution:false,action_authority:false};
+  const record={type:productModelType,payload:{...scope,approval_ref:approval,kind:event.kind,body,body_sha256:digest(body)}};
+  const q=await c.query("INSERT INTO public.facts(fact_id,occurred_at,source,record_json) VALUES($1,clock_timestamp(),$2,$3::jsonb) ON CONFLICT(fact_id) DO NOTHING RETURNING fact_id",[eventId(event),productModelSource,JSON.stringify(record)]);need(q.rowCount===1,'PRODUCT_MODEL_JOURNAL_CAS');
+ }
+ const validateReceipt=(r:AutonomousVirtualIrrigationReceiptV1)=>need(r.test_only===true&&r.production_hold===true&&r.physical_execution===false&&r.formal_eligible===false&&r.native_receipt===false&&r.actual_consumption===false&&scopeMatch(r.scope,scope)&&r.program_fact_id===scope.program_fact_id&&r.approval_ref===approval&&id(r.receipt_id)&&id(r.grant_ref)&&id(r.source_event_ref)&&r.receipt_id==='sim-'+digest([keys.slice(0,6).map(k=>scope[k]),r.approval_ref,r.grant_ref,scope.program_fact_id,r.source_event_ref])&&r.simulation.status==='SIMULATED_MODEL_RESULT_TEST_ONLY'&&r.simulation.actual_metered_volume_l===null&&r.cost.actual_cost===null&&Number.isFinite(r.cost.modeled_water_m3)&&r.cost.modeled_water_m3>=0&&r.cost.modeled_water_m3<=config.max_model_water_m3&&Math.abs(r.cost.modeled_water_m3-r.simulation.simulated_calculated_volume_l/1000)<1e-9,'PRODUCT_MODEL_RECEIPT_INTEGRITY');
+ const readPort:IsolatedAutonomousModelReadPortV1={mode:'TEST_ONLY',source_lane:'SIMULATED_DEV_ONLY',async read(input){
+  if(!keys.every(k=>input.scope[k]===scope[k])||input.actor_id!==config.actor_id)return null;
+  return connection(async c=>{const checkpoint=await latestCheckpoint(c);if(!checkpoint)return null;const op=await operation(c);if(op.receipt)validateReceipt(op.receipt);return {scope,approval_ref:approval,valid_until_ms:until,checkpoint,receipt:op.receipt,test_only:true,physical_execution:false};});
+ }};
+ return Object.freeze({readPort,
+  checkpoint:{readCheckpoint:()=>connection(latestCheckpoint),async persist(expected:number,next:Checkpoint){
+   validCheckpoint(next,scope,approval,until);need(next.revision===expected+1&&next.revision<=3602,'PRODUCT_MODEL_CHECKPOINT_CAS');if(next.state!=='STOPPED')need(grant(),'PRODUCT_MODEL_GRANT_REVOKED');
+   await connection(async c=>{const prev=await latestCheckpoint(c);need((prev?.revision??0)===expected&&prev?.state!=='STOPPED','PRODUCT_MODEL_CHECKPOINT_CAS');if(next.state!=='STOPPED')need(grant(),'PRODUCT_MODEL_GRANT_REVOKED');await append(c,{kind:'CHECKPOINT',revision:next.revision,checkpoint:next});},true);
+  }},
+  async claim(receiptId:string){
+   if(!id(receiptId)||!grant())return {status:'UNKNOWN' as const};
+   return connection(async c=>{const o=await operation(c);if(o.receipt){validateReceipt(o.receipt);return o.claim===receiptId?{status:'RECORDED' as const,receipt:o.receipt}:{status:'UNKNOWN' as const};}
+    if(o.claim||!grant())return {status:'UNKNOWN' as const};await append(c,{kind:'CLAIM',receipt_id:receiptId});return {status:'CLAIMED' as const};
+   },true);
+  },
+  async finish(receipt:AutonomousVirtualIrrigationReceiptV1){validateReceipt(receipt);need(grant(),'PRODUCT_MODEL_GRANT_REVOKED');await connection(async c=>{const o=await operation(c);need(o.claim===receipt.receipt_id&&!o.receipt&&grant(),'PRODUCT_MODEL_CLAIM_MISMATCH');await append(c,{kind:'RECEIPT',receipt});},true);}
+ });
+}

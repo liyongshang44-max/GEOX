@@ -51,14 +51,19 @@ function jpegDimensionsV1(bytes:Buffer):[number,number]|null{
  }
  return null;
 }
-let inFlight=false;
-export async function previewLocalSeedLabelImageV1(bytes:Buffer,mime:'image/png'|'image/jpeg',options:{executable:string;languages:'eng'|'eng+chi_sim'}):Promise<SeedLabelPreviewV1>{
- if(bytes.length===0||bytes.length>65536)throw Error('SEED_LABEL_IMAGE_SIZE');
+export const MAX_SEED_LABEL_IMAGE_BYTES_V1=4*1024*1024;
+export function validateSeedLabelImageV1(bytes:Buffer,mime:'image/png'|'image/jpeg'){
+ if(bytes.length===0||bytes.length>MAX_SEED_LABEL_IMAGE_BYTES_V1)throw Error('SEED_LABEL_IMAGE_SIZE');
  const png=bytes.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10]));
  const jpeg=bytes[0]===255&&bytes[1]===216&&bytes.at(-2)===255&&bytes.at(-1)===217;
  if(mime==='image/png'&&!png||mime==='image/jpeg'&&!jpeg)throw Error('SEED_LABEL_IMAGE_SIGNATURE');
  const dimensions=png&&bytes.length>=24&&bytes.toString('ascii',12,16)==='IHDR'?[bytes.readUInt32BE(16),bytes.readUInt32BE(20)]:jpeg?jpegDimensionsV1(bytes):null;
- if(!dimensions||dimensions[0]<1||dimensions[1]<1||dimensions[0]*dimensions[1]>12_000_000)throw Error('SEED_LABEL_IMAGE_DIMENSIONS');
+ if(!dimensions||dimensions[0]<1||dimensions[1]<1||dimensions[0]*dimensions[1]>24_000_000)throw Error('SEED_LABEL_IMAGE_DIMENSIONS');
+ return dimensions;
+}
+let inFlight=false;
+export async function previewLocalSeedLabelImageV1(bytes:Buffer,mime:'image/png'|'image/jpeg',options:{executable:string;languages:'eng'|'eng+chi_sim'}):Promise<SeedLabelPreviewV1>{
+ validateSeedLabelImageV1(bytes,mime);
  // Existing local image reader selected by the host, never an uploaded executable or shell argument.
  if(!/^\/[A-Za-z0-9_./-]+\/tesseract$/.test(options.executable)||!['eng','eng+chi_sim'].includes(options.languages))throw Error('SEED_LABEL_OCR_NOT_CONFIGURED');
  if(inFlight)throw Error('SEED_LABEL_OCR_BUSY');inFlight=true;

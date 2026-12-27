@@ -1,0 +1,144 @@
+// Normal product lifecycle for the explicitly admitted isolated model only.
+// The browser may consent/revoke a finite trial, never supply a credential,
+// device binding, dose, provider or native/physical control authority.
+import {randomUUID} from 'node:crypto';
+import type {Pool,PoolClient} from 'pg';
+import type {ManagerAuthorityV1} from '../auth/manager_authority_v1.js';
+import type {AutonomousNativeScopeV1 as Scope} from '../auth/manager_autonomous_service_authority_v1.js';
+import {readCurrentManagerProgramV1,ProgramHoldV1,type ProgramFactV1} from '../domain/program/manager_field_program_v1.js';
+import {digest} from '../domain/field/soil_csv_p2_v1.js';
+import {readIsolatedAutonomousModelStatusV1,createIsolatedAutonomousProductJournalV1} from '../domain/program/manager_autonomous_native_checkpoint_store_v1.js';
+import {startManagerAutonomousNativeHostV1} from './manager_autonomous_native_host_v1.js';
+type HostConfig=Parameters<typeof startManagerAutonomousNativeHostV1>[0];
+type Host=Awaited<ReturnType<typeof startManagerAutonomousNativeHostV1>>;
+type Scenario={scope:Scope;actor_id:string;owner_ref:string;valid_until_ms:number;max_runtime_ms:number;interval_ms:number;max_model_water_m3:number;mode:'TEST_ONLY';source_lane:'SIMULATED_DEV_ONLY';production_hold:true;physical_execution:false};
+export type ProductTrialConsentV1={scope:Scope;actor_id:string;approval_ref:string;owner_ref:string;created_at_ms:number;valid_until_ms:number;interval_ms:number;max_model_water_m3:number;test_only:true;production_hold:true;physical_execution:false};
+type Journal=ReturnType<typeof createIsolatedAutonomousProductJournalV1>;
+type Prepared={reader:HostConfig['reader'];ports:Omit<HostConfig['ports'],'checkpoint'|'virtual'>&{virtual:Pick<HostConfig['ports']['virtual'],'clock'|'grantCurrent'>};close:()=>void|Promise<void>};
+export type ManagerAutonomousProductTrialCompositionV1={
+ mode:'TEST_ONLY';source_lane:'SIMULATED_DEV_ONLY';isolated_database:true;external_sources_disabled:true;production_hold:true;
+ // Trusted local owner directory, independent of request body and manager credentials.
+ // Return a fresh exact, separately admitted synthetic scenario (or null).
+ resolve:(scope:Scope,actor_id:string)=>Scenario|null;
+ // This composition must use the existing separately verified SERVICE_ACCOUNT,
+ // same original Program/native readers and durable model journal. Never a HUMAN token.
+ prepare:(consent:ProductTrialConsentV1,isCurrent:()=>boolean)=>Promise<Prepared>;
+};
+const keys=['tenant_id','project_id','group_id','field_id','season_id','program_id','program_fact_id'] as const;
+const validId=(x:unknown):x is string=>typeof x==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(x);
+const same=(a:Scope,b:Scope)=>keys.every(k=>validId(a?.[k])&&a[k]===b?.[k]);
+const source='fop/autonomous/product-consent/test-only/v1',type='fop_autonomous_product_consent_test_only_v1';
+const fail=(status:400|404|409|503,code:string):never=>{throw new ProgramHoldV1(status,code);};
+const scoped=(p:ProgramFactV1):Scope=>({tenant_id:p.payload.tenant_id,project_id:p.payload.project_id,group_id:p.payload.group_id,field_id:p.payload.field_id,season_id:p.payload.season_id,program_id:p.payload.program_id,program_fact_id:p.fact_id});
+type Stored={consent:ProductTrialConsentV1;event:'CONSENT'|'TERMINAL';reason:string|null};
+type Live={consent:ProductTrialConsentV1;current:boolean;host?:Host;prepared?:Prepared;journal?:Journal;terminal?:boolean;state:'STARTING'|'RUNNING'|'STOPPING'|'STOPPED'|'HOLD';reason:string|null;outcome?:{status:string;reason:string|null}};
+const key=(scope:Scope)=>JSON.stringify(keys.slice(0,4).map(k=>scope[k]));
+const exact=(a:ManagerAuthorityV1,s:Scope)=>keys.slice(0,4).every(k=>a[k as keyof ManagerAuthorityV1]===s[k]);
+const validScenario=(s:Scenario|null,scope:Scope,actor:string,now:number):s is Scenario=>!!s&&same(s.scope,scope)&&s.actor_id===actor&&validId(s.owner_ref)&&s.mode==='TEST_ONLY'&&s.source_lane==='SIMULATED_DEV_ONLY'&&s.production_hold===true&&s.physical_execution===false&&Number.isSafeInteger(s.valid_until_ms)&&s.valid_until_ms>now&&Number.isSafeInteger(s.max_runtime_ms)&&s.max_runtime_ms>=3000&&s.max_runtime_ms<=3600000&&Number.isSafeInteger(s.interval_ms)&&s.interval_ms>=1000&&s.interval_ms<=60000&&Number.isFinite(s.max_model_water_m3)&&s.max_model_water_m3>0;
+export function createManagerAutonomousProductTrialV1(pool:Pool,config:ManagerAutonomousProductTrialCompositionV1,clock=Date.now){
+ if(config.mode!=='TEST_ONLY'||config.source_lane!=='SIMULATED_DEV_ONLY'||config.isolated_database!==true||config.external_sources_disabled!==true||config.production_hold!==true||typeof config.resolve!=='function'||typeof config.prepare!=='function'||process.env.NODE_ENV==='production')throw Error('PRODUCT_TRIAL_ISOLATION_REQUIRED');
+ const live=new Map<string,Live>(),locks=new Set<string>();
+ let closing=false;
+ const scenario=(s:Scope,actor:string)=>{try{const x=config.resolve(s,actor);return validScenario(x,s,actor,clock())?structuredClone(x):null;}catch{return null;}};
+ const current=(l:Live)=>{const s=scenario(l.consent.scope,l.consent.actor_id),c=l.consent;return l.current&&!closing&&!!s&&s.owner_ref===c.owner_ref&&s.valid_until_ms>=c.valid_until_ms&&s.max_model_water_m3>=c.max_model_water_m3&&clock()<c.valid_until_ms;};
+ const connected=async<T>(fn:(c:PoolClient)=>Promise<T>)=>{const c=await pool.connect();try{return await fn(c);}finally{c.release();}};
+ const journalFor=(c:ProductTrialConsentV1,isCurrent:()=>boolean)=>createIsolatedAutonomousProductJournalV1({pool,scope:c.scope,actor_id:c.actor_id,approval_ref:c.approval_ref,valid_until_ms:c.valid_until_ms,max_model_water_m3:c.max_model_water_m3,grantCurrent:isCurrent,clock,mode:'TEST_ONLY',source_lane:'SIMULATED_DEV_ONLY',isolated_database:true,external_sources_disabled:true,production_hold:true});
+ const encode=(b:Stored)=>({type,payload:{...b.consent.scope,approval_ref:b.consent.approval_ref,event:b.event,body:b,body_sha256:digest(b)}});
+ const factId=(b:Stored)=>'fop_product_trial_'+digest([b.consent.scope,b.consent.approval_ref,b.event]);
+ const insert=async(c:Pick<PoolClient,'query'>,b:Stored)=>{const q=await c.query("INSERT INTO public.facts(fact_id,occurred_at,source,record_json) VALUES($1,clock_timestamp(),$2,$3::jsonb) ON CONFLICT(fact_id) DO NOTHING RETURNING fact_id",[factId(b),source,JSON.stringify(encode(b))]);return q.rowCount===1;};
+ const latest=async(c:Pick<PoolClient,'query'>,scope:Scope):Promise<Stored|null>=>{
+  const values=[source,type,...keys.map(k=>scope[k])];
+  const rows=(await c.query("SELECT fact_id,source,record_json FROM public.facts WHERE source=$1 AND record_json->>'type'=$2 AND "+keys.map((k,i)=>"record_json#>>'{payload,"+k+"}'=$"+(i+3)).join(' AND ')+
+  " ORDER BY occurred_at DESC,(record_json#>>'{payload,event}'='TERMINAL') DESC,fact_id DESC LIMIT 1",values)).rows;
+  if(!rows.length)return null;const row=rows[0],p=row.record_json?.payload,b=p?.body as Stored|undefined;
+  if(row.source!==source||!b||!['CONSENT','TERMINAL'].includes(b.event)||!same(b.consent.scope,scope)||p.body_sha256!==digest(b)||p.approval_ref!==b.consent.approval_ref||row.fact_id!==factId(b)||!validId(b.consent.approval_ref)||b.consent.test_only!==true||b.consent.production_hold!==true||b.consent.physical_execution!==false)fail(409,'PRODUCT_TRIAL_JOURNAL_INVALID');
+  return b!;
+ };
+ const finish=async(l:Live,reason:string,hold=false)=>{
+  if(l.terminal)return;l.terminal=true;l.current=false;l.state=hold?'HOLD':'STOPPED';l.reason=reason;
+  try{await connected(c=>insert(c,{consent:l.consent,event:'TERMINAL',reason}));}catch{l.state='HOLD';l.reason='TRIAL_TERMINAL_JOURNAL_UNAVAILABLE';}
+  try{await l.prepared?.close();}catch{/* no further work */ }
+ };
+ const launch=async(l:Live)=>{
+  try{
+   const prepared=await config.prepare(structuredClone(l.consent),()=>current(l));l.prepared=prepared;
+   const c=l.consent,reader=prepared.reader;
+   if(!current(l)||!same(reader.authority.scope,c.scope)||reader.authority.approval_ref!==c.approval_ref||reader.authority.valid_until_ms<c.valid_until_ms)throw Error('TRIAL_SERVICE_SCOPE_MISMATCH');
+   const journal=journalFor(c,()=>current(l));l.journal=journal;
+   // The product, not a browser event or external fixture, owns worker start and its durable journal.
+   l.host=await startManagerAutonomousNativeHostV1({mode:'TEST_ONLY',production_hold:true,reader,approval_ref:c.approval_ref,valid_until_ms:c.valid_until_ms,interval_ms:c.interval_ms,ports:{
+    ...prepared.ports,checkpoint:journal.checkpoint,virtual:{...prepared.ports.virtual,claim:journal.claim,finish:journal.finish,grantCurrent:async g=>current(l)&&g.approval_ref===c.approval_ref&&g.allowed_gross_depth_mm*g.area_m2/1000<=c.max_model_water_m3&&await prepared.ports.virtual.grantCurrent(g)},
+    resolveVirtualInputs:async checkpoint=>{
+     if(!current(l))return null;
+     const recorded=await journal.readPort.read({scope:c.scope,actor_id:c.actor_id});
+     if(recorded?.receipt&&recorded.receipt.source_event_ref!==checkpoint.source_event_ref)return null;
+     return prepared.ports.resolveVirtualInputs(checkpoint);
+    },
+    onOutcome(o){l.outcome={status:o.status,reason:'reason' in o&&typeof o.reason==='string'&&/^[A-Z0-9_]{1,128}$/.test(o.reason)?o.reason:null};prepared.ports.onOutcome(o);},
+    onError(e){prepared.ports.onError(e);}
+   }});
+   l.state='RUNNING';
+   void l.host.closed.then(async r=>{await l.host?.settled();await finish(l,r.reason,r.reason==='VIRTUAL_RUNTIME_FAULT');}).catch(()=>void finish(l,'TRIAL_RUNTIME_UNAVAILABLE',true));
+  }catch{await finish(l,'TRIAL_SERVICE_NOT_READY',true);}
+ };
+ async function read(a:ManagerAuthorityV1,p:ProgramFactV1){
+  const s=scoped(p);if(!exact(a,s))fail(404,'NOT_FOUND');const admitted=scenario(s,a.actor_id),l=live.get(key(s));
+  const saved=await connected(c=>latest(c,s)),own=l&&same(l.consent.scope,s)&&l.consent.actor_id===a.actor_id?l:undefined;
+  // Do not report old state as running, and do not expose another actor's consent.
+  const persisted=saved?.consent.actor_id===a.actor_id?saved:null;
+  const journal=own?.journal??(persisted?journalFor(persisted.consent,()=>false):null);
+  const raw=journal?await journal.readPort.read({scope:s,actor_id:a.actor_id}):null;
+  const runtime=raw?await readIsolatedAutonomousModelStatusV1({mode:'TEST_ONLY',source_lane:'SIMULATED_DEV_ONLY',read:async()=>raw},a,p,clock()):null;
+  const checkpoint=runtime??null;
+  // Exact current reference plan only, never a dose or an approved task.
+  const plan=checkpoint&&raw?.checkpoint.state!=='STOPPED'&&raw?.checkpoint.plan_review;
+  const number=(v:unknown)=>typeof v==='number'&&Number.isFinite(v)&&v>=0?v:null;
+  const references=plan&&Array.isArray(plan.lines)?plan.lines.slice(0,32).map(x=>({candidate_id:x.candidate_id,phase:x.phase,status:x.status,
+   required_quantity:number(x.required_quantity),quantity_unit:x.quantity_unit??null,shortfall_quantity:number(x.shortfall_quantity),action_authority:false})):[];
+  const state=own?(own.state==='RUNNING'&&!current(own)?'STOPPING':own.state):persisted?.event==='CONSENT'?'HOLD':persisted?.event==='TERMINAL'?(['TRIAL_HOST_CLOSED','TRIAL_RUNTIME_UNAVAILABLE','TRIAL_SERVICE_NOT_READY','VIRTUAL_RUNTIME_FAULT'].includes(persisted.reason??'')?'HOLD':'STOPPED'):admitted?'NOT_STARTED':'NOT_ADMITTED';
+  return {program_fact_id:p.fact_id,state,reason:own?.reason??(persisted?.event==='CONSENT'&&!own?'TRIAL_INTERRUPTED_REAUTHORIZE':persisted?.reason??null),eligible:!!admitted&&['DRAFT','ACTIVE'].includes(p.payload.status),max_runtime_ms:admitted?.max_runtime_ms??null,max_model_water_m3:admitted?.max_model_water_m3??null,
+   valid_until_ms:own?.consent.valid_until_ms??persisted?.consent.valid_until_ms??null,checkpoint,references,outcome:own?.outcome??null,test_only:true,production_hold:true,physical_execution:false,action_authority:false};
+ }
+ async function start(a:ManagerAuthorityV1,p:ProgramFactV1,verify:()=>void){
+  const s=scoped(p),k=key(s);if(!exact(a,s)||!['DRAFT','ACTIVE'].includes(p.payload.status))return fail(409,'TRIAL_PROGRAM_NOT_OPEN');
+  if(closing||locks.has(k))return fail(409,'TRIAL_START_IN_PROGRESS');
+  locks.add(k);
+  try{
+   const existing=live.get(k);if(existing&&['STARTING','RUNNING','STOPPING'].includes(existing.state)){
+    if(same(existing.consent.scope,s)&&existing.consent.actor_id===a.actor_id)return;
+    return fail(409,'FIELD_TRIAL_ALREADY_ACTIVE');
+   }
+   const sc=scenario(s,a.actor_id);if(!sc)return fail(409,'ISOLATED_TRIAL_NOT_ADMITTED');
+   const now=clock(),until=Math.min(sc.valid_until_ms,now+sc.max_runtime_ms);
+   if(until-now<3000)return fail(409,'TRIAL_AUTHORIZATION_WINDOW_TOO_SHORT');
+   const consent:ProductTrialConsentV1={scope:s,actor_id:a.actor_id,approval_ref:'trial-'+randomUUID(),owner_ref:sc.owner_ref,created_at_ms:now,valid_until_ms:until,interval_ms:sc.interval_ms,max_model_water_m3:sc.max_model_water_m3,test_only:true,production_hold:true,physical_execution:false};
+   const c=await pool.connect();
+   try{
+    await c.query('BEGIN');await c.query("SET LOCAL lock_timeout='5s'");
+    const field=await c.query('SELECT field_id FROM public.field_index_v1 WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id=$4 FOR UPDATE',keys.slice(0,4).map(k=>s[k]));
+    if(field.rows.length!==1)return fail(404,'NOT_FOUND');
+    const fresh=await readCurrentManagerProgramV1(c,a,s.program_id);
+    if(fresh.fact_id!==p.fact_id||fresh.payload.season_id!==s.season_id||!['DRAFT','ACTIVE'].includes(fresh.payload.status))return fail(409,'TRIAL_PROGRAM_VERSION_CHANGED');
+    const season=(await c.query('SELECT status FROM public.field_season_index_v1 WHERE tenant_id=$1 AND field_id=$2 AND season_id=$3',[s.tenant_id,s.field_id,s.season_id])).rows[0];
+    if(!season||!['PLANNED','ACTIVE'].includes(season.status))return fail(409,'TRIAL_SEASON_NOT_OPEN');
+    const prev=await latest(c,s);
+    // A new explicit authorization may close an interrupted prior isolated
+    // process, but never start while its admitted window is still live.
+    if(prev?.event==='CONSENT'&&prev.consent.valid_until_ms>now&&(!existing||existing.current))return fail(409,'TRIAL_PREVIOUS_WINDOW_UNRESOLVED');
+    verify();if(!scenario(s,a.actor_id))return fail(409,'TRIAL_AUTHORITY_CHANGED');
+    if(!await insert(c,{consent,event:'CONSENT',reason:null}))return fail(409,'TRIAL_CONSENT_CONFLICT');
+    verify();await c.query('COMMIT');
+   }catch(e){await c.query('ROLLBACK').catch(()=>{});throw e;}finally{c.release();}
+   const l:Live={consent,current:true,state:'STARTING',reason:null};live.set(k,l);await launch(l);
+  }finally{locks.delete(k);}
+ }
+ async function revoke(a:ManagerAuthorityV1,p:ProgramFactV1,verify:()=>void){
+  const s=scoped(p),l=live.get(key(s));if(!exact(a,s))fail(404,'NOT_FOUND');
+  if(!l||!same(l.consent.scope,s)||l.consent.actor_id!==a.actor_id){const saved=await connected(c=>latest(c,s));if(saved?.event==='CONSENT'&&saved.consent.actor_id===a.actor_id){verify();await connected(c=>insert(c,{consent:saved.consent,event:'TERMINAL',reason:'AUTHORITY_REVOKED'}));}return;}
+  verify();l.current=false;if(['STARTING','RUNNING','STOPPING'].includes(l.state))l.state='STOPPING';
+  // Persist revocation before any further callbacks, current() is already false.
+  await connected(c=>insert(c,{consent:l.consent,event:'TERMINAL',reason:'AUTHORITY_REVOKED'}));
+ }
+ async function close(){closing=true;for(const l of live.values()){l.current=false;try{await l.host?.stop();await finish(l,'TRIAL_HOST_CLOSED',true);}catch{}}}
+ return {read,start,revoke,close};
+}

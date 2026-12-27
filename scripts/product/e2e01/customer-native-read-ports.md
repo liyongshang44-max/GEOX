@@ -124,3 +124,23 @@ exact native receipt association, idempotent replay and live permit revoke.
 A true autonomous FDW case service identity remains a separate authorized
 integration; the present private native case reader uses its existing
 authenticated FDW manager test fixture.
+
+### Manager product isolated trial entry
+
+The explicit trusted local composition `r2AutonomousProductTrial` (native
+local host option `autonomousProductTrial`) supplies only an independently
+admitted synthetic scenario, distinct formal-provider service identity and
+retained source/model ports. No environment/customer JSON flag, ordinary
+manager credential, external provider or physical device can enable it.
+The ordinary manager can authorize exactly one bounded modeled operation
+for the current field/season/Program fact; the original product module
+starts the existing native reader and autonomous model host. It persists
+consent, checkpoint, model claim and receipt in the existing scoped fact
+store, separated from actual/native B-Line records. The user can leave the
+page; the runtime drives itself. Work/exception references and estimated
+model results are visible from the original plan and operating page; all
+actual quantities/costs remain unknown. Revocation prevents further model
+claims; a reconstructed controller reads the original persisted receipt.
+Interruption before terminal is held, not silently restarted; a new
+trusted runtime must re-establish separately admitted service/source
+conditions. No production or real-customer deployment is authorized.

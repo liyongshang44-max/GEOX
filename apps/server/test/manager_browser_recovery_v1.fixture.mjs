@@ -405,7 +405,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     await intake.getByRole('button',{name:'种子资料',exact:true}).click();
     await seed.getByRole('button',{name:'录入资料',exact:true}).click();
     for(const [title,value] of [['品种正式名称','TEST_ONLY isolated maize'],['供应商','TEST_ONLY synthetic supplier'],['种子批次','TEST-ONLY-FIRST-2041'],['标签版本','TEST-ONLY-LABEL-2041'],['熟期体系','FAO'],['熟期值','220'],['资料来源或凭证名称','TEST_ONLY retained seed label'],['资料日期',day]])await seed.getByLabel(title,{exact:true}).fill(value);
-    await seed.getByLabel('原始凭证（可选，最大64 KiB）').setInputFiles({name:'test-only-seed-label.txt',mimeType:'text/plain',buffer:Buffer.from('TEST_ONLY original maize label; FAO 220; TEST-ONLY-FIRST-2041')});
+    await seed.getByLabel('原始凭证（种子照片最大4 MiB）').setInputFiles({name:'test-only-seed-label.txt',mimeType:'text/plain',buffer:Buffer.from('TEST_ONLY original maize label; FAO 220; TEST-ONLY-FIRST-2041')});
     await seed.getByText('test-only-seed-label.txt',{exact:true}).waitFor();
     const originalSeed=await receive('POST',root+'/seasons/'+sowProgram.payload.season_id+'/production-inputs',()=>seed.getByRole('button',{name:'保存资料',exact:true}).click());
     await seed.getByText('已保存并回读确认',{exact:true}).waitFor();
@@ -547,7 +547,7 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     await seed.getByRole('button',{name:'更正资料',exact:true}).click();
     await seed.getByLabel('熟期值',{exact:true}).fill('180');
     await seed.getByLabel('本次更正原因',{exact:true}).fill('TEST_ONLY corrected maturity transcription; same seed lot');
-    await seed.getByLabel('原始凭证（可选，最大64 KiB）').setInputFiles({name:'test-only-seed-label-corrected.txt',mimeType:'text/plain',buffer:Buffer.from('TEST_ONLY corrected maize label; FAO 180; TEST-ONLY-FIRST-2041')});
+    await seed.getByLabel('原始凭证（种子照片最大4 MiB）').setInputFiles({name:'test-only-seed-label-corrected.txt',mimeType:'text/plain',buffer:Buffer.from('TEST_ONLY corrected maize label; FAO 180; TEST-ONLY-FIRST-2041')});
     await seed.getByText('test-only-seed-label-corrected.txt',{exact:true}).waitFor();
     const correctedSeed=await receive('POST',root+'/seasons/'+sowProgram.payload.season_id+'/production-inputs',()=>seed.getByRole('button',{name:'保存资料',exact:true}).click());
     assert.notEqual(correctedSeed.fact_id,originalSeed.fact_id);

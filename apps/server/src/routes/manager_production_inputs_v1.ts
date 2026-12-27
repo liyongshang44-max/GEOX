@@ -7,7 +7,7 @@ import {ManagerAuthorityErrorV1,type ManagerAuthorizerV1,type ManagerAuthorityV1
 import {digest,sha256} from '../domain/field/soil_csv_p2_v1.js';
 import {validManagerPolygonV1,managerBoundaryDerivedAreaM2V1} from '../domain/field/manager_polygon_v1.js';
 import {calculateDeclaredWaterSupplyV1} from '../domain/field/declared_water_supply_v1.js';
-import {previewLocalSeedLabelImageV1} from '../domain/field/manager_seed_label_preview_v1.js';
+import {previewLocalSeedLabelImageV1,MAX_SEED_LABEL_IMAGE_BYTES_V1,validateSeedLabelImageV1} from '../domain/field/manager_seed_label_preview_v1.js';
 const id=z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/);
 const day=z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(x=>Number.isFinite(Date.parse(x))&&new Date(x).toISOString().slice(0,10)===x);
 const label=z.string().trim().min(1).max(300).refine(x=>!/[\x00-\x1f\x7f]/.test(x));
@@ -15,9 +15,15 @@ const hex=z.string().regex(/^[a-f0-9]{64}$/);
 const amount=z.number().finite().min(0).max(1e9);
 const provenance=z.object({source_kind:z.enum(['MANAGER_DECLARATION','MANAGER_TRANSCRIPTION','RETAINED_ORIGINAL']),source_ref:label,source_date:day}).strict();
 const original=z.object({name:label,media_type:z.enum(['application/pdf','image/jpeg','image/png','text/plain']),base64:z.string().max(87384).refine(x=>{const b=Buffer.from(x,'base64');return b.length>0&&b.length<=65536&&b.toString('base64')===x;})}).strict();
-const labelPreview=z.object({mode:z.literal('PREVIEW_SEED_LABEL'),original:original.refine(x=>x.media_type==='image/png'||x.media_type==='image/jpeg')}).strict();
+// Large evidence is admitted only for seasonal seed photographs; every other document retains its former 64 KiB cap.
+const seedOriginal=z.object({name:label,media_type:z.enum(['application/pdf','image/jpeg','image/png','text/plain']),base64:z.string().max(4*Math.ceil(MAX_SEED_LABEL_IMAGE_BYTES_V1/3)).refine(x=>{const b=Buffer.from(x,'base64');return b.length>0&&b.toString('base64')===x;})}).strict().superRefine((v,c)=>{
+ const b=Buffer.from(v.base64,'base64');
+ if(b.length<=65536)return;
+ try{if(v.media_type!=='image/jpeg'&&v.media_type!=='image/png')throw Error();validateSeedLabelImageV1(b,v.media_type);}catch{c.addIssue({code:z.ZodIssueCode.custom,message:'SEED_PHOTO_ORIGINAL_INVALID'});}
+});
+const labelPreview=z.object({mode:z.literal('PREVIEW_SEED_LABEL'),original:seedOriginal.refine(x=>x.media_type==='image/png'||x.media_type==='image/jpeg')}).strict();
 const arable=z.object({area_ha:amount.max(1000000),boundary_sha256:hex,provenance:provenance.extend({source_kind:z.enum(['MANAGER_DECLARATION','MANAGER_TRANSCRIPTION'])})}).strict();
-const seed=z.object({crop_code:id,variety_name:label,supplier:label.nullable(),lot_code:label.nullable(),label_version:label.nullable(),maturity_system:label.nullable(),maturity_value:label.nullable(),provenance,original:original.nullable()}).strict().superRefine((v,c)=>{
+const seed=z.object({crop_code:id,variety_name:label,supplier:label.nullable(),lot_code:label.nullable(),label_version:label.nullable(),maturity_system:label.nullable(),maturity_value:label.nullable(),provenance,original:seedOriginal.nullable()}).strict().superRefine((v,c)=>{
  if((v.original!==null)!==(v.provenance.source_kind==='RETAINED_ORIGINAL')||(v.maturity_system===null)!==(v.maturity_value===null))c.addIssue({code:z.ZodIssueCode.custom,message:'SEED_SOURCE_OR_MATURITY_MISMATCH'});
 });
 const water=z.object({facility_ref:label.nullable(),water_source:label,flow_m3_per_h:amount.nullable(),operating_hours_per_day:z.number().finite().min(0).max(24).nullable(),covered_area_ha:amount.positive().nullable(),valid_from:day,valid_until:day,provenance:provenance.extend({source_kind:z.enum(['MANAGER_DECLARATION','MANAGER_TRANSCRIPTION']),source_ref:label.refine(x=>x.length<=200)})}).strict().refine(x=>x.valid_from<=x.valid_until);
@@ -406,11 +412,18 @@ export function registerManagerProductionInputsV1(app:FastifyInstance,pool:Pool,
      check();const saved=await c.query('INSERT INTO public.facts(fact_id,occurred_at,source,record_json) VALUES($1,$2::timestamptz,$3,$4::jsonb) ON CONFLICT(fact_id) DO NOTHING RETURNING fact_id',[fid,now,source,JSON.stringify({type,payload})]);need(saved.rowCount===1,'PRODUCTION_INPUT_REQUEST_CONFLICT');result={fact_id:fid,idempotent_replay:false};
     }
    }else{
-    result=seasonalReadback(a,b,versions);
+    const readback=seasonalReadback(a,b,versions);
+    // Full bytes stay in the immutable original fact and current version (for
+    // correction). History carries hash and metadata, not twenty large photos.
+    result={...readback,versions:readback.versions.map(v=>{
+     const o=v.intent.seed?.original;
+     if(!o)return v;
+     return {...v,intent:{...v.intent,seed:{...v.intent.seed!,original:{name:o.name,media_type:o.media_type,bytes:Buffer.from(o.base64,'base64').length,sha256:v.original_sha256}}}};
+    })};
    }
    check();await c.query('COMMIT');if(!write||preview)check();return reply.send({ok:true,test_only:true,production_eligible:false,item:result});
   }catch(e){if(c)await c.query('ROLLBACK').catch(()=>{});if(e instanceof ManagerAuthorityErrorV1||e instanceof Hold)return reply.code(e.status).send({ok:false,error:e.message});if(e instanceof z.ZodError)return reply.code(400).send({ok:false,error:'INVALID_INPUT'});req.log.error({sqlstate:(e as any)?.code??null},'production inputs transaction failed');return reply.code(503).send({ok:false,error:'PRODUCTION_INPUT_UNAVAILABLE'});}finally{c?.release();}
  };
  app.get(path,(req,reply)=>run(req,reply,false));
- app.post(path,{bodyLimit:100000},(req,reply)=>run(req,reply,true));
+ app.post(path,{bodyLimit:5_700_000},(req,reply)=>run(req,reply,true));
 }
