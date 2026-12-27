@@ -11,10 +11,10 @@ import {readIsolatedAutonomousModelStatusV1,createIsolatedAutonomousProductJourn
 import {startManagerAutonomousNativeHostV1} from './manager_autonomous_native_host_v1.js';
 type HostConfig=Parameters<typeof startManagerAutonomousNativeHostV1>[0];
 type Host=Awaited<ReturnType<typeof startManagerAutonomousNativeHostV1>>;
-type Scenario={scope:Scope;actor_id:string;owner_ref:string;valid_until_ms:number;max_runtime_ms:number;interval_ms:number;max_model_water_m3:number;mode:'TEST_ONLY';source_lane:'SIMULATED_DEV_ONLY';production_hold:true;physical_execution:false};
-export type ProductTrialConsentV1={scope:Scope;actor_id:string;approval_ref:string;owner_ref:string;created_at_ms:number;valid_until_ms:number;interval_ms:number;max_model_water_m3:number;test_only:true;production_hold:true;physical_execution:false};
+type Scenario={scope:Scope;actor_id:string;owner_ref:string;valid_until_ms:number;max_runtime_ms:number;interval_ms:number;max_model_water_m3:number;max_model_operations?:number;mode:'TEST_ONLY';source_lane:'SIMULATED_DEV_ONLY';production_hold:true;physical_execution:false};
+export type ProductTrialConsentV1={scope:Scope;actor_id:string;approval_ref:string;owner_ref:string;created_at_ms:number;valid_until_ms:number;interval_ms:number;max_model_water_m3:number;max_model_operations?:number;test_only:true;production_hold:true;physical_execution:false};
 type Journal=ReturnType<typeof createIsolatedAutonomousProductJournalV1>;
-type Prepared={reader:HostConfig['reader'];ports:Omit<HostConfig['ports'],'checkpoint'|'virtual'>&{virtual:Pick<HostConfig['ports']['virtual'],'clock'|'grantCurrent'>};close:()=>void|Promise<void>};
+type Prepared={reader:HostConfig['reader'];refreshRawScience?:()=>Promise<void>;ports:Omit<HostConfig['ports'],'checkpoint'|'virtual'>&{virtual:Pick<HostConfig['ports']['virtual'],'clock'|'grantCurrent'>};close:()=>void|Promise<void>};
 export type ManagerAutonomousProductTrialCompositionV1={
  mode:'TEST_ONLY';source_lane:'SIMULATED_DEV_ONLY';isolated_database:true;external_sources_disabled:true;production_hold:true;
  // Trusted local owner directory, independent of request body and manager credentials.
@@ -34,15 +34,15 @@ type Stored={consent:ProductTrialConsentV1;event:'CONSENT'|'TERMINAL';reason:str
 type Live={consent:ProductTrialConsentV1;current:boolean;host?:Host;prepared?:Prepared;journal?:Journal;terminal?:boolean;state:'STARTING'|'RUNNING'|'STOPPING'|'STOPPED'|'HOLD';reason:string|null;outcome?:{status:string;reason:string|null}};
 const key=(scope:Scope)=>JSON.stringify(keys.slice(0,4).map(k=>scope[k]));
 const exact=(a:ManagerAuthorityV1,s:Scope)=>keys.slice(0,4).every(k=>a[k as keyof ManagerAuthorityV1]===s[k]);
-const validScenario=(s:Scenario|null,scope:Scope,actor:string,now:number):s is Scenario=>!!s&&same(s.scope,scope)&&s.actor_id===actor&&validId(s.owner_ref)&&s.mode==='TEST_ONLY'&&s.source_lane==='SIMULATED_DEV_ONLY'&&s.production_hold===true&&s.physical_execution===false&&Number.isSafeInteger(s.valid_until_ms)&&s.valid_until_ms>now&&Number.isSafeInteger(s.max_runtime_ms)&&s.max_runtime_ms>=3000&&s.max_runtime_ms<=3600000&&Number.isSafeInteger(s.interval_ms)&&s.interval_ms>=1000&&s.interval_ms<=60000&&Number.isFinite(s.max_model_water_m3)&&s.max_model_water_m3>0;
+const validScenario=(s:Scenario|null,scope:Scope,actor:string,now:number):s is Scenario=>!!s&&same(s.scope,scope)&&s.actor_id===actor&&validId(s.owner_ref)&&s.mode==='TEST_ONLY'&&s.source_lane==='SIMULATED_DEV_ONLY'&&s.production_hold===true&&s.physical_execution===false&&Number.isSafeInteger(s.valid_until_ms)&&s.valid_until_ms>now&&Number.isSafeInteger(s.max_runtime_ms)&&s.max_runtime_ms>=3000&&s.max_runtime_ms<=3600000&&Number.isSafeInteger(s.interval_ms)&&s.interval_ms>=1000&&s.interval_ms<=60000&&Number.isFinite(s.max_model_water_m3)&&s.max_model_water_m3>0&&(s.max_model_operations===undefined||Number.isSafeInteger(s.max_model_operations)&&s.max_model_operations>=1&&s.max_model_operations<=32);
 export function createManagerAutonomousProductTrialV1(pool:Pool,config:ManagerAutonomousProductTrialCompositionV1,clock=Date.now){
  if(config.mode!=='TEST_ONLY'||config.source_lane!=='SIMULATED_DEV_ONLY'||config.isolated_database!==true||config.external_sources_disabled!==true||config.production_hold!==true||typeof config.resolve!=='function'||typeof config.prepare!=='function'||process.env.NODE_ENV==='production')throw Error('PRODUCT_TRIAL_ISOLATION_REQUIRED');
  const live=new Map<string,Live>(),locks=new Set<string>();
  let closing=false;
  const scenario=(s:Scope,actor:string)=>{try{const x=config.resolve(s,actor);return validScenario(x,s,actor,clock())?structuredClone(x):null;}catch{return null;}};
- const current=(l:Live)=>{const s=scenario(l.consent.scope,l.consent.actor_id),c=l.consent;return l.current&&!closing&&!!s&&s.owner_ref===c.owner_ref&&s.valid_until_ms>=c.valid_until_ms&&s.max_model_water_m3>=c.max_model_water_m3&&clock()<c.valid_until_ms;};
+ const current=(l:Live)=>{const s=scenario(l.consent.scope,l.consent.actor_id),c=l.consent;return l.current&&!closing&&!!s&&s.owner_ref===c.owner_ref&&s.valid_until_ms>=c.valid_until_ms&&s.max_model_water_m3>=c.max_model_water_m3&&(s.max_model_operations??1)>=(c.max_model_operations??1)&&clock()<c.valid_until_ms;};
  const connected=async<T>(fn:(c:PoolClient)=>Promise<T>)=>{const c=await pool.connect();try{return await fn(c);}finally{c.release();}};
- const journalFor=(c:ProductTrialConsentV1,isCurrent:()=>boolean)=>createIsolatedAutonomousProductJournalV1({pool,scope:c.scope,actor_id:c.actor_id,approval_ref:c.approval_ref,valid_until_ms:c.valid_until_ms,max_model_water_m3:c.max_model_water_m3,grantCurrent:isCurrent,clock,mode:'TEST_ONLY',source_lane:'SIMULATED_DEV_ONLY',isolated_database:true,external_sources_disabled:true,production_hold:true});
+ const journalFor=(c:ProductTrialConsentV1,isCurrent:()=>boolean)=>createIsolatedAutonomousProductJournalV1({pool,scope:c.scope,actor_id:c.actor_id,approval_ref:c.approval_ref,valid_until_ms:c.valid_until_ms,max_model_water_m3:c.max_model_water_m3,max_model_operations:c.max_model_operations,grantCurrent:isCurrent,clock,mode:'TEST_ONLY',source_lane:'SIMULATED_DEV_ONLY',isolated_database:true,external_sources_disabled:true,production_hold:true});
  const encode=(b:Stored)=>({type,payload:{...b.consent.scope,approval_ref:b.consent.approval_ref,event:b.event,body:b,body_sha256:digest(b)}});
  const factId=(b:Stored)=>'fop_product_trial_'+digest([b.consent.scope,b.consent.approval_ref,b.event]);
  const insert=async(c:Pick<PoolClient,'query'>,b:Stored)=>{const q=await c.query("INSERT INTO public.facts(fact_id,occurred_at,source,record_json) VALUES($1,clock_timestamp(),$2,$3::jsonb) ON CONFLICT(fact_id) DO NOTHING RETURNING fact_id",[factId(b),source,JSON.stringify(encode(b))]);return q.rowCount===1;};
@@ -66,13 +66,29 @@ export function createManagerAutonomousProductTrialV1(pool:Pool,config:ManagerAu
    if(!current(l)||!same(reader.authority.scope,c.scope)||reader.authority.approval_ref!==c.approval_ref||reader.authority.valid_until_ms<c.valid_until_ms)throw Error('TRIAL_SERVICE_SCOPE_MISMATCH');
    const journal=journalFor(c,()=>current(l));l.journal=journal;
    // The product, not a browser event or external fixture, owns worker start and its durable journal.
-   l.host=await startManagerAutonomousNativeHostV1({mode:'TEST_ONLY',production_hold:true,reader,approval_ref:c.approval_ref,valid_until_ms:c.valid_until_ms,interval_ms:c.interval_ms,ports:{
+   l.host=await startManagerAutonomousNativeHostV1({mode:'TEST_ONLY',production_hold:true,reader,approval_ref:c.approval_ref,valid_until_ms:c.valid_until_ms,interval_ms:c.interval_ms,...(prepared.refreshRawScience?{refreshRawScience:async()=>{if(!current(l))throw Error('TRIAL_AUTHORITY_CHANGED');await prepared.refreshRawScience!();if(!current(l))throw Error('TRIAL_AUTHORITY_CHANGED');}}:{}),ports:{
     ...prepared.ports,checkpoint:journal.checkpoint,virtual:{...prepared.ports.virtual,claim:journal.claim,finish:journal.finish,grantCurrent:async g=>current(l)&&g.approval_ref===c.approval_ref&&g.allowed_gross_depth_mm*g.area_m2/1000<=c.max_model_water_m3&&await prepared.ports.virtual.grantCurrent(g)},
     resolveVirtualInputs:async checkpoint=>{
      if(!current(l))return null;
      const recorded=await journal.readPort.read({scope:c.scope,actor_id:c.actor_id});
-     if(recorded?.receipt&&recorded.receipt.source_event_ref!==checkpoint.source_event_ref)return null;
-     return prepared.ports.resolveVirtualInputs(checkpoint);
+     const receipts=recorded?.receipts??(recorded?.receipt?[recorded.receipt]:[]);
+     const replay=receipts.some(r=>r.source_event_ref===checkpoint.source_event_ref);
+     if(!replay&&receipts.length>=(c.max_model_operations??1)){l.outcome={status:'HOLD',reason:'SIMULATED_OPERATION_LIMIT_REACHED'};return null;}
+     const selected=await prepared.ports.resolveVirtualInputs(checkpoint);
+     if(!selected)return null;
+     // This isolated model selects a bounded quantity, not a real prescription.
+     // The signed scenario defines a maximum, the current science preview a
+     // separate upper bound, and prior modeled depths count against the same
+     // daily limit (conservatively across the entire <=1h trial).
+     if((c.max_model_operations??1)>1&&!replay){
+      const remainingDay=selected.bound.plan_daily_limit_mm-receipts.reduce((n,r)=>n+r.simulation.approved_depth_mm,0);
+      const depth=Math.min(selected.grant.allowed_gross_depth_mm,selected.bound.gross_upper_bound_mm,remainingDay);
+      if(!Number.isFinite(depth)||depth<=0){l.outcome={status:'HOLD',reason:'SIMULATED_DAILY_LIMIT_REACHED'};return null;}
+      selected.grant={...selected.grant,allowed_gross_depth_mm:depth};
+     }
+     const requested=selected.grant.allowed_gross_depth_mm*selected.grant.area_m2/1000;
+     if(!replay&&receipts.reduce((n,r)=>n+r.cost.modeled_water_m3,0)+requested>c.max_model_water_m3+1e-7){l.outcome={status:'HOLD',reason:'SIMULATED_CUMULATIVE_WATER_LIMIT_REACHED'};return null;}
+     return selected;
     },
     onOutcome(o){l.outcome={status:o.status,reason:'reason' in o&&typeof o.reason==='string'&&/^[A-Z0-9_]{1,128}$/.test(o.reason)?o.reason:null};prepared.ports.onOutcome(o);},
     onError(e){prepared.ports.onError(e);}
@@ -96,7 +112,7 @@ export function createManagerAutonomousProductTrialV1(pool:Pool,config:ManagerAu
   const references=plan&&Array.isArray(plan.lines)?plan.lines.slice(0,32).map(x=>({candidate_id:x.candidate_id,phase:x.phase,status:x.status,
    required_quantity:number(x.required_quantity),quantity_unit:x.quantity_unit??null,shortfall_quantity:number(x.shortfall_quantity),action_authority:false})):[];
   const state=own?(own.state==='RUNNING'&&!current(own)?'STOPPING':own.state):persisted?.event==='CONSENT'?'HOLD':persisted?.event==='TERMINAL'?(['TRIAL_HOST_CLOSED','TRIAL_RUNTIME_UNAVAILABLE','TRIAL_SERVICE_NOT_READY','VIRTUAL_RUNTIME_FAULT'].includes(persisted.reason??'')?'HOLD':'STOPPED'):admitted?'NOT_STARTED':'NOT_ADMITTED';
-  return {program_fact_id:p.fact_id,state,reason:own?.reason??(persisted?.event==='CONSENT'&&!own?'TRIAL_INTERRUPTED_REAUTHORIZE':persisted?.reason??null),eligible:!!admitted&&['DRAFT','ACTIVE'].includes(p.payload.status),max_runtime_ms:admitted?.max_runtime_ms??null,max_model_water_m3:admitted?.max_model_water_m3??null,
+  return {program_fact_id:p.fact_id,state,reason:own?.reason??(persisted?.event==='CONSENT'&&!own?'TRIAL_INTERRUPTED_REAUTHORIZE':persisted?.reason??null),eligible:!!admitted&&['DRAFT','ACTIVE'].includes(p.payload.status),max_runtime_ms:admitted?.max_runtime_ms??null,max_model_water_m3:admitted?.max_model_water_m3??null,max_model_operations:admitted?(admitted.max_model_operations??1):null,
    valid_until_ms:own?.consent.valid_until_ms??persisted?.consent.valid_until_ms??null,checkpoint,references,outcome:own?.outcome??null,test_only:true,production_hold:true,physical_execution:false,action_authority:false};
  }
  async function start(a:ManagerAuthorityV1,p:ProgramFactV1,verify:()=>void){
@@ -111,7 +127,7 @@ export function createManagerAutonomousProductTrialV1(pool:Pool,config:ManagerAu
    const sc=scenario(s,a.actor_id);if(!sc)return fail(409,'ISOLATED_TRIAL_NOT_ADMITTED');
    const now=clock(),until=Math.min(sc.valid_until_ms,now+sc.max_runtime_ms);
    if(until-now<3000)return fail(409,'TRIAL_AUTHORIZATION_WINDOW_TOO_SHORT');
-   const consent:ProductTrialConsentV1={scope:s,actor_id:a.actor_id,approval_ref:'trial-'+randomUUID(),owner_ref:sc.owner_ref,created_at_ms:now,valid_until_ms:until,interval_ms:sc.interval_ms,max_model_water_m3:sc.max_model_water_m3,test_only:true,production_hold:true,physical_execution:false};
+   const consent:ProductTrialConsentV1={scope:s,actor_id:a.actor_id,approval_ref:'trial-'+randomUUID(),owner_ref:sc.owner_ref,created_at_ms:now,valid_until_ms:until,interval_ms:sc.interval_ms,max_model_water_m3:sc.max_model_water_m3,max_model_operations:sc.max_model_operations??1,test_only:true,production_hold:true,physical_execution:false};
    const c=await pool.connect();
    try{
     await c.query('BEGIN');await c.query("SET LOCAL lock_timeout='5s'");

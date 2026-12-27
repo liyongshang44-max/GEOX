@@ -32,6 +32,31 @@ export const BUILTIN_CROP_DESCRIPTORS_V1:readonly CropSkillSnapshotV1[]=[
   {crop_code:"SOYBEAN",label:"大豆",products:[{product_type:"SOYBEAN_GRAIN",label:"大豆籽粒"}],thermal_method_id:null,reviewed_sowing_adapter:null,production_science_adapter:"EXISTING_PRODUCTION_SCIENCE_READER_V1",skill_id:"geox.crop.soybean",version:"1",definition_fact_id:null,binding_fact_id:null,semantics:"MANAGER_CROP_CAPABILITY_DESCRIPTOR_NOT_SCIENTIFIC_AUTHORITY"},
   {crop_code:"WHEAT",label:"小麦",products:[{product_type:"WHEAT_GRAIN",label:"小麦籽粒"}],thermal_method_id:null,reviewed_sowing_adapter:null,production_science_adapter:null,skill_id:"geox.crop.wheat",version:"1",definition_fact_id:null,binding_fact_id:null,semantics:"MANAGER_CROP_CAPABILITY_DESCRIPTOR_NOT_SCIENTIFIC_AUTHORITY"},
 ];
+/** Seed label identity only: compare explicit OCR text with the existing
+ * canonical crop-code aliases and descriptive labels, including registered
+ * crop descriptors. Exact names only; collisions and unknowns fail closed.
+ * This does not resolve a variety or grant scientific applicability. */
+export function seedLabelCropIdentityMatchesV1(hints:readonly string[],crop:string,descriptors:readonly Pick<CropSkillDescriptorV1,"crop_code"|"label">[]=[]):boolean{
+  const expected=normalizeCropSkillCodeV1(crop.trim());
+  const key=(v:string)=>{
+    const t=v.trim().normalize("NFC");
+    return /^[\p{Script=Han}\s]+$/u.test(t)?t.replace(/\s+/g,""):t.toUpperCase();
+  };
+  const catalog=[...BUILTIN_CROP_DESCRIPTORS_V1,...descriptors];
+  return hints.length>0&&hints.every(hint=>{
+    if(typeof hint!=="string"||!hint.trim())return false;
+    const normalized=normalizeCropSkillCodeV1(hint.trim());
+    const codes=new Set<string>();
+    // An unregistered, explicitly chosen custom crop code remains comparable.
+    if(normalized===expected)codes.add(expected);
+    for(const d of catalog){
+      const code=normalizeCropSkillCodeV1(d.crop_code);
+      if(code===normalized||key(d.label)===key(hint))codes.add(code);
+    }
+    return codes.size===1&&codes.has(expected);
+  });
+}
+
 export const builtinCropSkillV1=(code:string)=>BUILTIN_CROP_DESCRIPTORS_V1.find(d=>d.crop_code===normalizeCropSkillCodeV1(code))??null;
 export function cropThermalReferencesChangedV1(active:CropSkillSnapshotV1|null|undefined,saved:{thermal_method_id:string|null}|undefined,crop:string):boolean{
   const original=saved??builtinCropSkillV1(crop);

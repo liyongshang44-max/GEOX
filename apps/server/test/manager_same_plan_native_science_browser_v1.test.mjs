@@ -183,7 +183,7 @@ test(economicsReference?'R2 explicit historical comparison source and declared e
  }}):undefined;
  const explicitEconomicsContext={resolveDisplay:async()=>null,publicStationHistory:{scope:fscope,archive:{source:'KNMI_RETAINED_DAILY_STATION_HISTORY',source_url:'https://example.invalid/isolated-station',source_artifact_id:'TEST_ONLY-station-reference',geometry_sha256:sha256(JSON.stringify({type:'Polygon',coordinates:[[[4,51],[4.01,51],[4.01,51.01],[4,51.01],[4,51]]]})),scientific_qualification:'NOT_ESTABLISHED',spatial_transfer:'STATION_TO_FIELD_TRANSFER_NOT_ESTABLISHED',future_weather_prediction:false,action_authority:false,stations:[]}}};
  const auth=registerManagerPilotModuleV1(app,pool,{clock:()=>Date.now(),issuer,canonicalTenantRef:profile.tenantRef,customerWorkspaceName:owner.farm_name,r2DecisionWorkbench:'TEST_ONLY',r2PassiveFieldWork:'TEST_ONLY',
-  ...(activation?{r2AutonomousProductTrial:activation.composition}:{}),
+  ...(activation?{r2AutonomousProductTrial:activation.composition,r2ActiveSeasonIntakeAllowed:a=>a.field_id===A&&a.actor_id==='fdw_'+subject}:{}),
   ...(autonomousProductTrial?{r2IsolatedAutonomousModelStatus:{mode:'TEST_ONLY',source_lane:'SIMULATED_DEV_ONLY',async read(req){return productTrialRead?productTrialRead(req):null;}}}:{}),
   identity:{kind:'FORMAL_PROVIDER_NEUTRAL_IDENTITY',async verify(x){assert.equal(x,token);return x;},
    authorize(x){assert.equal(x,token);return {issuer,subject,principal_kind:'HUMAN',canonical_tenant_ref:profile.tenantRef,membership_ref:profile.membershipRef,
@@ -276,7 +276,7 @@ test(economicsReference?'R2 explicit historical comparison source and declared e
   return;
  }
  await planTab();
- await action('已确定玉米 · 新建计划季').click();
+ await action(productActivation?'登记在产作物季':'已确定玉米 · 新建计划季').click();
  if(dynamicRecovery){
   await page.getByLabel('计划作物',{exact:true}).selectOption('WHEAT');
   await page.getByLabel('计划名称').fill('TEST_ONLY 小麦恢复');
@@ -303,8 +303,17 @@ test(economicsReference?'R2 explicit historical comparison source and declared e
  }
 
  await page.getByLabel('计划名称').fill('TEST_ONLY 完整季同一玉米计划');
- await page.getByLabel('计划开始日期').fill(qualifiedPdfPath?'2041-04-01':day(-1));
- await page.getByLabel('计划结束日期').fill(qualifiedPdfPath?'2041-10-01':day(continuous?12:150));
+ if(productActivation){
+  await page.getByLabel('在产作物',{exact:true}).selectOption('CORN');
+  await page.getByLabel('实际作物季开始日期',{exact:true}).fill(day(-81));
+  await page.getByLabel('预计作物季结束日期',{exact:true}).fill(day(60));
+  await page.getByLabel('实际播种日',{exact:true}).fill(day(-80));
+  await action('暂不清楚').click();
+ }else{
+  await page.getByLabel('计划开始日期').fill(qualifiedPdfPath?'2041-04-01':day(-1));
+  await page.getByLabel('计划结束日期').fill(qualifiedPdfPath?'2041-10-01':day(continuous?12:150));
+ }
+ if(productActivation)await (await optionalPlanInput(page,'计划收获商品',{exact:true})).selectOption('GRAIN_MAIZE');
  await (await optionalPlanInput(page,'计划种植面积 ha')).fill('20');
  await (await optionalPlanInput(page,'目标产量 t/ha')).fill('10');
  await (await optionalPlanInput(page,'计划计量含水率 %',{exact:true})).fill('15');
@@ -329,16 +338,22 @@ test(economicsReference?'R2 explicit historical comparison source and declared e
   await screen('TEST_ONLY-product-autonomous-consent.png');
   const managerSession=token;const logout=await app.inject({method:'POST',url:'/auth/logout',headers:{cookie:'geox_whole_test='+managerSession,'x-fdw-csrf':managerSession}});assert.equal(logout.statusCode,200);assert.equal(token,null);
   await browser.close();
-  const deadline=Date.now()+18000;
-  while(Date.now()<deadline){const x=await activation.stats();if(x.effects===1&&x.history.some(h=>h.reason==='SOURCE_OR_CONNECTION_UNAVAILABLE')&&x.events.length>=4&&x.history.at(-1)?.reason==='BELOW_REFERENCE_THRESHOLD_RECHECK')break;await new Promise(r=>setTimeout(r,100));}
-  const background=await activation.stats();assert.equal(token,null);assert.equal(background.modelRuns,1,JSON.stringify(background.outcomes));assert.equal(background.effects,1);assert.equal(background.events.length,4);assert(background.history.some(h=>h.reason==='SOURCE_OR_CONNECTION_UNAVAILABLE'));assert(background.outcomes.some(o=>o.reason==='SIMULATED_WATER_SHORTFALL'));assert.equal(background.history.at(-1)?.reason,'BELOW_REFERENCE_THRESHOLD_RECHECK');assert(background.history.some(h=>h.plan_review?.lines.length>=2));
+  const deadline=Date.now()+35000;
+  while(Date.now()<deadline){const x=await activation.stats();if(x.effects===2&&x.history.some(h=>h.reason==='SOURCE_OR_CONNECTION_UNAVAILABLE')&&x.events.length>=6&&x.history.at(-1)?.reason==='BELOW_REFERENCE_THRESHOLD_RECHECK')break;await new Promise(r=>setTimeout(r,100));}
+  const background=await activation.stats();assert.equal(token,null);assert.equal(background.modelRuns,2,JSON.stringify(background));assert.equal(background.effects,2);assert.equal(background.events.length,6);assert(background.history.some(h=>h.reason==='SOURCE_OR_CONNECTION_UNAVAILABLE'));assert(background.outcomes.some(o=>o.reason==='SIMULATED_WATER_SHORTFALL'));assert.equal(background.history.at(-1)?.reason,'BELOW_REFERENCE_THRESHOLD_RECHECK');assert(background.history.some(h=>h.plan_review?.lines.length>=2));
+  assert.deepEqual(background.events.map(e=>e.raw_vwc_pct),[25,23,25.4,25.4,23,25.4]);
+  assert(background.events.every(e=>e.science?.raw_observation_ref?.ref==='test:'+e.soil&&e.science.model_stage&&e.science.depletion_mm.length>0));
+  assert(background.events[1].science.depletion_mm[0]>background.events[0].science.depletion_mm[0]);
+  assert(background.events[2].science.depletion_mm[0]<background.events[1].science.depletion_mm[0]);
+  assert(new Set(background.receipts.map(r=>r.source_event_ref)).size===2&&background.receipts.every(r=>background.events.some(e=>e.soil===r.source_event_ref&&e.raw_vwc_pct===23)));
+  assert(background.resourceEvents.some(e=>e.tank_volume_m3===1000)&&background.resourceEvents.some(e=>e.tank_volume_m3===7000));
   browser=await chromium.launch({executablePath:process.env.GEOX_TEST_CHROMIUM??'/usr/bin/chromium',headless:true,args:['--no-sandbox']});
   const rc=await browser.newContext({viewport:{width:1440,height:1000}});await rc.route('**/*',r=>r.request().url().startsWith(address+'/')?r.continue():r.abort());
   const review=await rc.newPage();review.setDefaultTimeout(12000);
   await review.goto(address+'/manager/decisions');await review.getByRole('link',{name:'经理登录'}).click();await review.getByRole('region',{name:'田块目录',exact:true}).getByRole('button',{name:/TEST_ONLY 田块 A/}).click();
   const nav=review.getByRole('navigation',{name:'田块工作区导航'});await nav.getByRole('button',{name:'方案概览',exact:true}).click();
   const control=review.getByRole('region',{name:'自主试运行授权与状态',exact:true});await expect(control.getByText('后台已启动',{exact:true})).toBeVisible();
-  await expect(control.getByLabel('模拟作业结果')).toContainText(/6[,.]?000 m³/);await expect(control.getByLabel('模拟作业结果')).toContainText(/1[,.]?380 EUR/);
+  await expect(control.getByLabel('模拟作业结果')).toContainText(/12[,.]?000 m³/);await expect(control.getByLabel('模拟作业结果')).toContainText(/2[,.]?760 EUR/);
   await review.screenshot({path:join(output,'TEST_ONLY-product-autonomous-running.png'),fullPage:false});
   await nav.getByRole('button',{name:'工作安排',exact:true}).click();
   const work=review.getByRole('region',{name:'自主运行参考工作与异常',exact:true});
@@ -346,7 +361,7 @@ test(economicsReference?'R2 explicit historical comparison source and declared e
   await expect(review.getByLabel('资料需求原因',{exact:true})).not.toBeVisible();
   await review.screenshot({path:join(output,'TEST_ONLY-product-autonomous-work.png'),fullPage:false});
 
-  await nav.getByRole('button',{name:'季内经营',exact:true}).click();const ops=review.getByRole('region',{name:'自主试运行经营结果',exact:true});await expect(ops.getByLabel('模拟作业结果')).toContainText(/6[,.]?000 m³/);
+  await nav.getByRole('button',{name:'季内经营',exact:true}).click();const ops=review.getByRole('region',{name:'自主试运行经营结果',exact:true});await expect(ops.getByLabel('模拟作业结果')).toContainText(/12[,.]?000 m³/);
   await review.screenshot({path:join(output,'TEST_ONLY-product-autonomous-operating.png'),fullPage:false});
   await nav.getByRole('button',{name:'方案概览',exact:true}).click();
   const stopped=review.waitForResponse(r=>r.request().method()==='POST'&&r.url().endsWith('/autonomous-trial'));
@@ -365,9 +380,9 @@ test(economicsReference?'R2 explicit historical comparison source and declared e
   const consentCount=(await query("SELECT count(*)::int n FROM public.facts WHERE source='fop/autonomous/product-consent/test-only/v1' AND record_json#>>'{payload,event}'='CONSENT'")).rows[0].n;assert.equal(consentCount,1);
 
   assert.equal((await query("SELECT count(*)::int n FROM public.facts WHERE source LIKE 'manager/field-program/%'")).rows[0].n,before);
-  const terminal=await activation.stats();assert.equal(terminal.modelRuns,1);assert.equal(terminal.effects,1);assert.equal(terminal.hostPrepared,1);
+  const terminal=await activation.stats();assert.equal(terminal.modelRuns,2);assert.equal(terminal.effects,2);assert.equal(terminal.hostPrepared,1);
   await review.screenshot({path:join(output,'TEST_ONLY-product-autonomous-stopped.png'),fullPage:false});
-  await writeFile(join(output,'TEST_ONLY-product-autonomous-activation.json'),JSON.stringify({status:'PASS_ACTUAL_PRODUCT_CONSENT_START_BACKGROUND_MODEL_RESULT_REVOKE_TEST_ONLY',program_fact_id:p.fact_id,user_start_authorizations:1,manager_actions_during_background:0,background_browser_closed:true,actual_product_route:true,actual_internal_reader:true,automatic_followup_count:terminal.effects,model_runs:terminal.modelRuns,simulated_events:terminal.events.length,checkpoints:terminal.history.length,reference_plan_generated:true,product_work_reference_visible:true,manual_form_collapsed:true,persistent_consent_count:consentCount,receipt_recovered_by_new_product_controller:true,source_disconnect_recovered:true,resource_shortfall_held:true,final:final.item,real_operating_fact_written:false,native_BLine_receipt:false,physical_execution:false,test_only:true,production_hold:true},null,2));
+  await writeFile(join(output,'TEST_ONLY-product-autonomous-activation.json'),JSON.stringify({status:'PASS_ACTUAL_PRODUCT_CONSENT_START_BACKGROUND_MODEL_RESULT_REVOKE_TEST_ONLY',program_fact_id:p.fact_id,user_start_authorizations:1,manager_actions_during_background:0,background_browser_closed:true,actual_product_route:true,actual_internal_reader:true,automatic_followup_count:terminal.effects,model_runs:terminal.modelRuns,raw_observation_evidence:terminal.events,raw_resource_evidence:terminal.resourceEvents,model_receipt_evidence:terminal.receipts,simulated_events:terminal.events.length,checkpoints:terminal.history.length,reference_plan_generated:true,product_work_reference_visible:true,manual_form_collapsed:true,persistent_consent_count:consentCount,receipt_recovered_by_new_product_controller:true,source_disconnect_recovered:true,resource_shortfall_held:true,final:final.item,real_operating_fact_written:false,native_BLine_receipt:false,physical_execution:false,test_only:true,production_hold:true},null,2));
   console.log('PASS_ACTUAL_PRODUCT_CONSENT_START_BACKGROUND_MODEL_RESULT_REVOKE_TEST_ONLY');return;
  }
 

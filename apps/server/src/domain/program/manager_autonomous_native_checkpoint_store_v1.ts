@@ -69,7 +69,7 @@ export function createNativeAutonomousCheckpointStoreV1(config:{pool:Pool;scope:
   }
  });
 }
-export type NativeAutonomousStatusV1={lane?:'NATIVE_SIMULATION_TEST_ONLY'|'ISOLATED_MODEL_TEST_ONLY';model_receipt?:{water_m3:number;estimated_cost:number;currency:'EUR'|'CNY';actual_cost:null;native_receipt:false};state:Checkpoint['state'];reason:string;checked_at_ms:number;next_check_at_ms:number|null;recorded_revision:number;freshness:'LAST_RECORDED'|'CHECK_OVERDUE'|'AUTHORIZATION_WINDOW_ENDED'|'STOPPED';test_only:true;action_authority:false;physical_execution:false};
+export type NativeAutonomousStatusV1={lane?:'NATIVE_SIMULATION_TEST_ONLY'|'ISOLATED_MODEL_TEST_ONLY';model_receipt?:{operation_count?:number;water_m3:number;estimated_cost:number;currency:'EUR'|'CNY';actual_cost:null;native_receipt:false};state:Checkpoint['state'];reason:string;checked_at_ms:number;next_check_at_ms:number|null;recorded_revision:number;freshness:'LAST_RECORDED'|'CHECK_OVERDUE'|'AUTHORIZATION_WINDOW_ENDED'|'STOPPED';test_only:true;action_authority:false;physical_execution:false};
 export async function readNativeAutonomousStatusV1(c:Pick<PoolClient,'query'>,grant:ManagerAuthorityV1,p:ProgramFactV1,now=Date.now()):Promise<NativeAutonomousStatusV1|null>{
  const scope:Scope={tenant_id:p.payload.tenant_id,project_id:p.payload.project_id,group_id:p.payload.group_id,field_id:p.payload.field_id,season_id:p.payload.season_id,program_id:p.payload.program_id,program_fact_id:p.fact_id};
  need(grant.action==='READ_FIELD_PROGRAM'&&keys.slice(0,4).every(k=>grant[k as keyof ManagerAuthorityV1]===scope[k]),'NATIVE_CHECKPOINT_READ_SCOPE_DENIED');
@@ -92,7 +92,7 @@ export async function readNativeAutonomousStatusV1(c:Pick<PoolClient,'query'>,gr
 // one and does not introduce a production write endpoint.
 export type IsolatedAutonomousModelReadPortV1={
  mode:'TEST_ONLY';source_lane:'SIMULATED_DEV_ONLY';
- read:(input:{scope:Scope;actor_id:string})=>Promise<{scope:Scope;approval_ref:string;valid_until_ms:number;checkpoint:Checkpoint;receipt:AutonomousVirtualIrrigationReceiptV1|null;test_only:true;physical_execution:false}|null>;
+ read:(input:{scope:Scope;actor_id:string})=>Promise<{scope:Scope;approval_ref:string;valid_until_ms:number;checkpoint:Checkpoint;receipt:AutonomousVirtualIrrigationReceiptV1|null;receipts?:AutonomousVirtualIrrigationReceiptV1[];test_only:true;physical_execution:false}|null>;
 };
 export async function readIsolatedAutonomousModelStatusV1(port:IsolatedAutonomousModelReadPortV1,grant:ManagerAuthorityV1,p:ProgramFactV1,now=Date.now()):Promise<NativeAutonomousStatusV1|null>{
  if(port.mode!=='TEST_ONLY'||port.source_lane!=='SIMULATED_DEV_ONLY')return null;
@@ -103,10 +103,14 @@ export async function readIsolatedAutonomousModelStatusV1(port:IsolatedAutonomou
   need(b.test_only===true&&b.physical_execution===false&&keys.every(k=>b.scope[k]===scope[k])&&id(b.approval_ref)&&Number.isSafeInteger(b.valid_until_ms),'ISOLATED_MODEL_SCOPE');
   const x=b.checkpoint;validCheckpoint(x,scope,b.approval_ref,b.valid_until_ms);
   let model_receipt:NativeAutonomousStatusV1['model_receipt'];
-  if(b.receipt){
-   const r=b.receipt,c=r.cost,m=r.simulation;
+  const receipts=b.receipts??(b.receipt?[b.receipt]:[]);
+  if(receipts.length){
+   need(receipts.length<=32&&new Set(receipts.map(r=>r.receipt_id)).size===receipts.length,'ISOLATED_MODEL_RECEIPT_DUPLICATE');
+   for(const r of receipts){const c=r.cost,m=r.simulation;
    need(r.test_only===true&&r.production_hold===true&&r.physical_execution===false&&r.formal_eligible===false&&r.native_receipt===false&&r.actual_consumption===false&&scopeMatch(r.scope,scope)&&r.program_fact_id===scope.program_fact_id&&r.approval_ref===b.approval_ref&&id(r.receipt_id)&&id(r.grant_ref)&&id(r.source_event_ref)&&r.receipt_id==='sim-'+digest([keys.slice(0,6).map(k=>scope[k]),r.approval_ref,r.grant_ref,p.fact_id,r.source_event_ref])&&m.status==='SIMULATED_MODEL_RESULT_TEST_ONLY'&&m.actual_metered_volume_l===null&&m.physical_execution===false&&c.actual_cost===null&&['EUR','CNY'].includes(c.currency)&&[c.modeled_water_m3,c.unit_price_per_m3,c.modeled_total].every(n=>Number.isFinite(n)&&n>=0)&&Math.abs(c.modeled_water_m3-m.simulated_calculated_volume_l/1000)<1e-9&&Math.round(c.modeled_water_m3*c.unit_price_per_m3*100)/100===c.modeled_total,'ISOLATED_MODEL_RECEIPT_INVALID');
-   model_receipt={water_m3:c.modeled_water_m3,estimated_cost:c.modeled_total,currency:c.currency,actual_cost:null,native_receipt:false};
+   }
+   const currency=receipts[0].cost.currency;need(receipts.every(r=>r.cost.currency===currency),'ISOLATED_MODEL_CURRENCY_MISMATCH');
+   model_receipt={water_m3:receipts.reduce((sum,r)=>sum+r.cost.modeled_water_m3,0),estimated_cost:Math.round(receipts.reduce((sum,r)=>sum+r.cost.modeled_total,0)*100)/100,currency,actual_cost:null,native_receipt:false,...(b.receipts?{operation_count:receipts.length}:{})};
   }
   const freshness=x.state==='STOPPED'?'STOPPED':now>=b.valid_until_ms?'AUTHORIZATION_WINDOW_ENDED':x.next_check_at_ms!==null&&now>x.next_check_at_ms+5000?'CHECK_OVERDUE':'LAST_RECORDED';
   return {lane:'ISOLATED_MODEL_TEST_ONLY',state:x.state,reason:x.reason,checked_at_ms:x.checked_at_ms,next_check_at_ms:x.next_check_at_ms,recorded_revision:x.revision,freshness,test_only:true,action_authority:false,physical_execution:false,...(model_receipt?{model_receipt}:{})};
@@ -116,15 +120,17 @@ export async function readIsolatedAutonomousModelStatusV1(port:IsolatedAutonomou
 // Ordinary product isolated MODEL journal. This is not the private native
 // dispatch checkpoint admission, and cannot extend that gate. All records
 // are explicitly synthetic, append-only, independently scoped to one consent.
-// The model is claimed only once: an unknown claimed outcome cannot be retried.
+// Each independent event is claimed at most once. Unknown claims freeze subsequent
+// model work; bounded consent caps cumulative volume and number of operations.
 const productModelSource='fop/autonomous/product-model/test-only/v1',productModelType='fop_autonomous_product_model_test_only_v1';
-type ModelEvent={kind:'CHECKPOINT';revision:number;checkpoint:Checkpoint}|{kind:'CLAIM';receipt_id:string}|{kind:'RECEIPT';receipt:AutonomousVirtualIrrigationReceiptV1};
+type ModelEvent={kind:'CHECKPOINT';revision:number;checkpoint:Checkpoint}|{kind:'CLAIM';receipt_id:string;reservation?:{water_m3:number;source_event_ref:string}}|{kind:'RECEIPT';receipt:AutonomousVirtualIrrigationReceiptV1};
 type ModelBody={scope:Scope;approval_ref:string;event:ModelEvent;test_only:true;physical_execution:false;action_authority:false};
-export function createIsolatedAutonomousProductJournalV1(config:{pool:Pool;scope:Scope;actor_id:string;approval_ref:string;valid_until_ms:number;max_model_water_m3:number;grantCurrent:()=>boolean;clock:()=>number;mode:'TEST_ONLY';source_lane:'SIMULATED_DEV_ONLY';isolated_database:true;external_sources_disabled:true;production_hold:true}){
+export function createIsolatedAutonomousProductJournalV1(config:{pool:Pool;scope:Scope;actor_id:string;approval_ref:string;valid_until_ms:number;max_model_water_m3:number;max_model_operations?:number;grantCurrent:()=>boolean;clock:()=>number;mode:'TEST_ONLY';source_lane:'SIMULATED_DEV_ONLY';isolated_database:true;external_sources_disabled:true;production_hold:true}){
  const scope=structuredClone(config.scope),approval=config.approval_ref,until=config.valid_until_ms;
  need(config.mode==='TEST_ONLY'&&config.source_lane==='SIMULATED_DEV_ONLY'&&config.isolated_database===true&&config.external_sources_disabled===true&&config.production_hold===true&&process.env.NODE_ENV!=='production'&&keys.every(k=>id(scope[k]))&&id(approval)&&id(config.actor_id)&&Number.isSafeInteger(until)&&Number.isFinite(config.max_model_water_m3)&&config.max_model_water_m3>0,'PRODUCT_MODEL_JOURNAL_SCOPE');
+ const limit=config.max_model_operations??1;need(Number.isSafeInteger(limit)&&limit>=1&&limit<=32,'PRODUCT_MODEL_OPERATION_LIMIT');
  const grant=()=>config.clock()<until&&config.grantCurrent();
- const eventId=(e:ModelEvent)=>'fop_product_model_'+digest([keys.map(k=>scope[k]),approval,e.kind,e.kind==='CHECKPOINT'?e.revision:0]);
+ const eventId=(e:ModelEvent)=>'fop_product_model_'+digest([keys.map(k=>scope[k]),approval,e.kind,e.kind==='CHECKPOINT'?e.revision:limit===1?0:e.kind==='CLAIM'?e.receipt_id:e.receipt.receipt_id]);
  const qbase="source=$1 AND record_json->>'type'=$2 AND "+keys.map((k,i)=>"record_json#>>'{payload,"+k+"}'=$"+(i+3)).join(' AND ')+" AND record_json#>>'{payload,approval_ref}'=$10";
  const qp=[productModelSource,productModelType,...keys.map(k=>scope[k]),approval];
  const decoded=(row:any):ModelEvent=>{
@@ -145,33 +151,47 @@ export function createIsolatedAutonomousProductJournalV1(config:{pool:Pool;scope
   if(rows.length===2){const old=decoded(rows[1]);need(old.kind==='CHECKPOINT'&&old.revision===newest.revision-1);validCheckpoint(old.checkpoint,scope,approval,until);}
   return newest.checkpoint;
  }
- async function operation(c:PoolClient){
-  const rows=(await c.query("SELECT fact_id,source,record_json FROM public.facts WHERE "+qbase+" AND record_json#>>'{payload,kind}' IN ('CLAIM','RECEIPT') LIMIT 3",qp)).rows.map(decoded);
-  need(rows.length<=2);const claim=rows.find(e=>e.kind==='CLAIM'),result=rows.find(e=>e.kind==='RECEIPT');
-  need(!result||claim&&result.receipt.receipt_id===claim.receipt_id,'PRODUCT_MODEL_CLAIM_MISMATCH');
-  return {claim:claim?.receipt_id??null,receipt:result?.receipt??null};
+ async function operations(c:PoolClient){
+  const rows=(await c.query("SELECT fact_id,source,record_json FROM public.facts WHERE "+qbase+" AND record_json#>>'{payload,kind}' IN ('CLAIM','RECEIPT') ORDER BY occurred_at,fact_id LIMIT "+(2*limit+1),qp)).rows.map(decoded);
+  need(rows.length<=2*limit,'PRODUCT_MODEL_OPERATION_LIMIT');
+  const claims=rows.filter((e):e is Extract<ModelEvent,{kind:'CLAIM'}>=>e.kind==='CLAIM');
+  const receipts=rows.filter((e):e is Extract<ModelEvent,{kind:'RECEIPT'}>=>e.kind==='RECEIPT').map(e=>e.receipt);
+  const byId=new Map(claims.map(x=>[x.receipt_id,x]));
+  need(byId.size===claims.length&&claims.length<=limit&&new Set(receipts.map(r=>r.receipt_id)).size===receipts.length,'PRODUCT_MODEL_DUPLICATE');
+  for(const r of receipts){validateReceipt(r);const claim=byId.get(r.receipt_id);need(claim&&(!claim.reservation||claim.reservation.source_event_ref===r.source_event_ref&&Math.abs(claim.reservation.water_m3-r.cost.modeled_water_m3)<1e-7),'PRODUCT_MODEL_CLAIM_MISMATCH');}
+  if(limit>1)need(claims.every(r=>r.reservation&&id(r.reservation.source_event_ref)&&Number.isFinite(r.reservation.water_m3)&&r.reservation.water_m3>0)&&new Set(claims.map(r=>r.reservation!.source_event_ref)).size===claims.length,'PRODUCT_MODEL_RESERVATION_INVALID');
+  const pending=claims.filter(c=>!receipts.some(r=>r.receipt_id===c.receipt_id));
+  const used=receipts.reduce((n,r)=>n+r.cost.modeled_water_m3,0);
+  need(used<=config.max_model_water_m3+1e-7&&pending.length<=1,'PRODUCT_MODEL_BUDGET_CONFLICT');
+  return {claims,receipts,pending,used};
  }
  async function append(c:PoolClient,event:ModelEvent){
   const body:ModelBody={scope,approval_ref:approval,event,test_only:true,physical_execution:false,action_authority:false};
   const record={type:productModelType,payload:{...scope,approval_ref:approval,kind:event.kind,body,body_sha256:digest(body)}};
   const q=await c.query("INSERT INTO public.facts(fact_id,occurred_at,source,record_json) VALUES($1,clock_timestamp(),$2,$3::jsonb) ON CONFLICT(fact_id) DO NOTHING RETURNING fact_id",[eventId(event),productModelSource,JSON.stringify(record)]);need(q.rowCount===1,'PRODUCT_MODEL_JOURNAL_CAS');
  }
- const validateReceipt=(r:AutonomousVirtualIrrigationReceiptV1)=>need(r.test_only===true&&r.production_hold===true&&r.physical_execution===false&&r.formal_eligible===false&&r.native_receipt===false&&r.actual_consumption===false&&scopeMatch(r.scope,scope)&&r.program_fact_id===scope.program_fact_id&&r.approval_ref===approval&&id(r.receipt_id)&&id(r.grant_ref)&&id(r.source_event_ref)&&r.receipt_id==='sim-'+digest([keys.slice(0,6).map(k=>scope[k]),r.approval_ref,r.grant_ref,scope.program_fact_id,r.source_event_ref])&&r.simulation.status==='SIMULATED_MODEL_RESULT_TEST_ONLY'&&r.simulation.actual_metered_volume_l===null&&r.cost.actual_cost===null&&Number.isFinite(r.cost.modeled_water_m3)&&r.cost.modeled_water_m3>=0&&r.cost.modeled_water_m3<=config.max_model_water_m3&&Math.abs(r.cost.modeled_water_m3-r.simulation.simulated_calculated_volume_l/1000)<1e-9,'PRODUCT_MODEL_RECEIPT_INTEGRITY');
+ const validateReceipt=(r:AutonomousVirtualIrrigationReceiptV1)=>need(r.test_only===true&&r.production_hold===true&&r.physical_execution===false&&r.formal_eligible===false&&r.native_receipt===false&&r.actual_consumption===false&&scopeMatch(r.scope,scope)&&r.program_fact_id===scope.program_fact_id&&r.approval_ref===approval&&id(r.receipt_id)&&id(r.grant_ref)&&id(r.source_event_ref)&&r.receipt_id==='sim-'+digest([keys.slice(0,6).map(k=>scope[k]),r.approval_ref,r.grant_ref,scope.program_fact_id,r.source_event_ref])&&r.simulation.status==='SIMULATED_MODEL_RESULT_TEST_ONLY'&&r.simulation.actual_metered_volume_l===null&&r.cost.actual_cost===null&&['EUR','CNY'].includes(r.cost.currency)&&Number.isFinite(r.cost.unit_price_per_m3)&&r.cost.unit_price_per_m3>=0&&Math.round(r.cost.modeled_water_m3*r.cost.unit_price_per_m3*100)/100===r.cost.modeled_total&&Number.isFinite(r.cost.modeled_water_m3)&&r.cost.modeled_water_m3>=0&&r.cost.modeled_water_m3<=config.max_model_water_m3&&Math.abs(r.cost.modeled_water_m3-r.simulation.simulated_calculated_volume_l/1000)<1e-9,'PRODUCT_MODEL_RECEIPT_INTEGRITY');
  const readPort:IsolatedAutonomousModelReadPortV1={mode:'TEST_ONLY',source_lane:'SIMULATED_DEV_ONLY',async read(input){
   if(!keys.every(k=>input.scope[k]===scope[k])||input.actor_id!==config.actor_id)return null;
-  return connection(async c=>{const checkpoint=await latestCheckpoint(c);if(!checkpoint)return null;const op=await operation(c);if(op.receipt)validateReceipt(op.receipt);return {scope,approval_ref:approval,valid_until_ms:until,checkpoint,receipt:op.receipt,test_only:true,physical_execution:false};});
+  return connection(async c=>{const checkpoint=await latestCheckpoint(c);if(!checkpoint)return null;const op=await operations(c);return {scope,approval_ref:approval,valid_until_ms:until,checkpoint,receipt:op.receipts.at(-1)??null,...(limit>1?{receipts:op.receipts}:{}),test_only:true,physical_execution:false};});
  }};
  return Object.freeze({readPort,
   checkpoint:{readCheckpoint:()=>connection(latestCheckpoint),async persist(expected:number,next:Checkpoint){
    validCheckpoint(next,scope,approval,until);need(next.revision===expected+1&&next.revision<=3602,'PRODUCT_MODEL_CHECKPOINT_CAS');if(next.state!=='STOPPED')need(grant(),'PRODUCT_MODEL_GRANT_REVOKED');
    await connection(async c=>{const prev=await latestCheckpoint(c);need((prev?.revision??0)===expected&&prev?.state!=='STOPPED','PRODUCT_MODEL_CHECKPOINT_CAS');if(next.state!=='STOPPED')need(grant(),'PRODUCT_MODEL_GRANT_REVOKED');await append(c,{kind:'CHECKPOINT',revision:next.revision,checkpoint:next});},true);
   }},
-  async claim(receiptId:string){
+  async claim(receiptId:string,reservation?:{water_m3:number;source_event_ref:string}){
    if(!id(receiptId)||!grant())return {status:'UNKNOWN' as const};
-   return connection(async c=>{const o=await operation(c);if(o.receipt){validateReceipt(o.receipt);return o.claim===receiptId?{status:'RECORDED' as const,receipt:o.receipt}:{status:'UNKNOWN' as const};}
-    if(o.claim||!grant())return {status:'UNKNOWN' as const};await append(c,{kind:'CLAIM',receipt_id:receiptId});return {status:'CLAIMED' as const};
+   return connection(async c=>{const o=await operations(c);
+    const recorded=o.receipts.find(r=>r.receipt_id===receiptId);
+    if(recorded)return {status:'RECORDED' as const,receipt:recorded};
+    if(o.pending.length||o.claims.length>=limit||!grant())return {status:'UNKNOWN' as const};
+    const checkpoint=limit>1?await latestCheckpoint(c):null;
+    if(limit>1&&(!checkpoint||checkpoint.state!=='REVIEW_REQUIRED'||checkpoint.reason!=='IRRIGATION_REFERENCE_DOSE_NOT_ESTABLISHED'||checkpoint.source_event_ref!==reservation?.source_event_ref))return {status:'UNKNOWN' as const};
+    if(limit>1&&(!reservation||!id(reservation.source_event_ref)||!Number.isFinite(reservation.water_m3)||reservation.water_m3<=0||o.used+reservation.water_m3>config.max_model_water_m3+1e-7||o.claims.some(c=>c.reservation?.source_event_ref===reservation.source_event_ref)))return {status:'UNKNOWN' as const};
+    await append(c,{kind:'CLAIM',receipt_id:receiptId,...(reservation?{reservation}: {})});return {status:'CLAIMED' as const};
    },true);
   },
-  async finish(receipt:AutonomousVirtualIrrigationReceiptV1){validateReceipt(receipt);need(grant(),'PRODUCT_MODEL_GRANT_REVOKED');await connection(async c=>{const o=await operation(c);need(o.claim===receipt.receipt_id&&!o.receipt&&grant(),'PRODUCT_MODEL_CLAIM_MISMATCH');await append(c,{kind:'RECEIPT',receipt});},true);}
+  async finish(receipt:AutonomousVirtualIrrigationReceiptV1){validateReceipt(receipt);need(grant(),'PRODUCT_MODEL_GRANT_REVOKED');await connection(async c=>{const o=await operations(c);const claim=o.pending[0];need(claim?.receipt_id===receipt.receipt_id&&(!claim.reservation||claim.reservation.source_event_ref===receipt.source_event_ref&&Math.abs(claim.reservation.water_m3-receipt.cost.modeled_water_m3)<1e-7)&&o.used+receipt.cost.modeled_water_m3<=config.max_model_water_m3+1e-7&&grant(),'PRODUCT_MODEL_CLAIM_MISMATCH');await append(c,{kind:'RECEIPT',receipt});},true);}
  });
 }

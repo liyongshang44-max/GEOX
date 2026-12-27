@@ -6,7 +6,7 @@ export type SeedLabelFieldsV1={
  variety_name:string|null;supplier:string|null;lot_code:string|null;label_version:string|null;
  maturity_system:string|null;maturity_value:string|null;source_date:string|null;
 };
-export type SeedLabelPreviewV1={status:'REVIEW_REQUIRED'|'PARTIAL'|'UNREADABLE';original_sha256:string;fields:SeedLabelFieldsV1;crop_hint:string|null;ambiguous:string[];test_only:true;action_authority:false};
+export type SeedLabelPreviewV1={status:'REVIEW_REQUIRED'|'PARTIAL'|'UNREADABLE';original_sha256:string;fields:SeedLabelFieldsV1;crop_hint:string|null;crop_hints:string[];ambiguous:string[];test_only:true;action_authority:false};
 const empty=():SeedLabelFieldsV1=>({variety_name:null,supplier:null,lot_code:null,label_version:null,maturity_system:null,maturity_value:null,source_date:null});
 const labels:Record<keyof SeedLabelFieldsV1,RegExp>={
  variety_name:/^(?:variety(?: name)?|cultivar|品种(?:名称|正式名称)?)\s*[:：]\s*(.+)$/i,
@@ -19,7 +19,7 @@ const labels:Record<keyof SeedLabelFieldsV1,RegExp>={
 };
 const safe=(s:string)=>s.length>0&&s.length<=300&&!/[\x00-\x1f\x7f]/.test(s);
 const date=(s:string)=>/^\d{4}-\d{2}-\d{2}$/.test(s)&&Number.isFinite(Date.parse(s))&&new Date(s).toISOString().slice(0,10)===s;
-export function parseSeedLabelTextV1(text:string):{fields:SeedLabelFieldsV1;crop_hint:string|null;ambiguous:string[]}{
+export function parseSeedLabelTextV1(text:string):{fields:SeedLabelFieldsV1;crop_hint:string|null;crop_hints:string[];ambiguous:string[]}{
  const fields=empty(),ambiguous:string[]=[];
  const lines=text.slice(0,64000).split(/\r?\n/).map(x=>x.trim());
  for(const key of Object.keys(labels) as (keyof SeedLabelFieldsV1)[]){
@@ -29,9 +29,9 @@ export function parseSeedLabelTextV1(text:string):{fields:SeedLabelFieldsV1;crop
  }
  // Neither a bare code nor an isolated number constitutes a maturity reference.
  if((fields.maturity_system===null)!==(fields.maturity_value===null)){fields.maturity_system=null;fields.maturity_value=null;ambiguous.push('maturity_pair');}
- const cropNames=[...new Set(lines.flatMap(line=>{const x=/^(?:crop|作物)\s*[:：]\s*(.+)$/i.exec(line)?.[1]??/^([A-Za-z][A-Za-z -]{1,50}) SEED$/i.exec(line)?.[1];return x&&safe(x.trim())?[x.trim().toUpperCase()]:[];}))];
+ const cropNames=[...new Set(lines.flatMap(line=>{const x=/^(?:crop|作\s*物)\s*[:：]\s*(.+)$/i.exec(line)?.[1]??/^([A-Za-z][A-Za-z -]{1,50}) SEED$/i.exec(line)?.[1];return x&&safe(x.trim())?[x.trim().toUpperCase()]:[];}))];
  if(cropNames.length>1)ambiguous.push('crop_hint');
- return {fields,crop_hint:cropNames.length===1?cropNames[0]:null,ambiguous};
+ return {fields,crop_hint:cropNames.length===1?cropNames[0]:null,crop_hints:cropNames,ambiguous};
 }
 function jpegDimensionsV1(bytes:Buffer):[number,number]|null{
  let offset=2;
@@ -77,7 +77,7 @@ export async function previewLocalSeedLabelImageV1(bytes:Buffer,mime:'image/png'
    child.stdout.setEncoding('utf8');child.stdout.on('data',chunk=>{result+=chunk;if(result.length>64000){child.kill('SIGKILL');finish(Error('SEED_LABEL_OCR_OUTPUT_LIMIT'));}});
    child.stdin.on('error',()=>{});child.on('close',code=>code===0?finish():finish(Error('SEED_LABEL_OCR_FAILED')));child.stdin.end(bytes);
   });
-  const {fields,crop_hint,ambiguous}=parseSeedLabelTextV1(txt);
-  return {status:fields.variety_name&&fields.supplier&&fields.lot_code&&fields.source_date&&!ambiguous.length?'REVIEW_REQUIRED':Object.values(fields).some(Boolean)?'PARTIAL':'UNREADABLE',original_sha256:createHash('sha256').update(bytes).digest('hex'),fields,crop_hint,ambiguous,test_only:true,action_authority:false};
+  const {fields,crop_hint,crop_hints,ambiguous}=parseSeedLabelTextV1(txt);
+  return {status:fields.variety_name&&fields.supplier&&fields.lot_code&&fields.source_date&&!ambiguous.length?'REVIEW_REQUIRED':Object.values(fields).some(Boolean)?'PARTIAL':'UNREADABLE',original_sha256:createHash('sha256').update(bytes).digest('hex'),fields,crop_hint,crop_hints,ambiguous,test_only:true,action_authority:false};
  }finally{inFlight=false;}
 }

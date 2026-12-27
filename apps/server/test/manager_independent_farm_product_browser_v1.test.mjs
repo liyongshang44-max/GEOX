@@ -57,6 +57,8 @@ const sharedWater=process.env.GEOX_TEST_FARM_SHARED_WATER==='1';
 if(sharedWater&&(acceptance!=='midseason-intake'||process.env.GEOX_TEST_FARM_RECOVERY_PG_BIN||process.env.GEOX_TEST_OIDC_URL))throw Error('Shared water requires the isolated active-season fixture');
 if(acceptance&&!['midseason','midseason-intake','no-device'].includes(acceptance))throw Error('Unknown farm acceptance scenario');
 const seedPhotoFixture=process.env.GEOX_TEST_SEED_LABEL_IMAGE;
+const seedAliasPhoto=process.env.GEOX_TEST_SEED_LABEL_ALIAS_IMAGE,seedWrongPhoto=process.env.GEOX_TEST_SEED_LABEL_WRONG_IMAGE;
+if((seedAliasPhoto||seedWrongPhoto)&&!(seedPhotoFixture&&seedAliasPhoto&&seedWrongPhoto))throw Error('Crop alias fixture requires CORN, MAIZE and WHEAT photographs');
 if(seedPhotoFixture&&(acceptance!=='midseason-intake'||!lowBurden||process.env.GEOX_TEST_OIDC_URL||openedConfigPath))throw Error('Seed photo OCR requires isolated manager fixture');
 const weatherScenario=process.env.GEOX_TEST_FARM_NO_DEVICE_WEATHER==='1';
 if(weatherScenario&&(acceptance!=='no-device'||process.env.GEOX_TEST_OIDC_URL))throw Error('Weather simulation requires the isolated no-device fixture');
@@ -895,13 +897,13 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
   }
   await open('TEST_ONLY 田块 A');
   if(seedPhotoFixture){
-   const phonePhoto=seedPhotoFixture.toLowerCase().endsWith(".jpg");const expectedVariety=phonePhoto?"WHEAT-ALPHA":"TEST_ONLY_WHEAT_01",expectedSupplier=phonePhoto?"Seed Example":"TEST_ONLY Seed Example";
+   const phonePhoto=seedPhotoFixture.toLowerCase().endsWith(".jpg");const crop=seedAliasPhoto?"CORN":"WHEAT",expectedLot=seedAliasPhoto?"TEST-CORN-ALPHA":"TEST-WHEAT-001",expectedVariety=seedAliasPhoto?"CORN-ALPHA":phonePhoto?"WHEAT-ALPHA":"TEST_ONLY_WHEAT_01",expectedSupplier=phonePhoto?"Seed Example":"TEST_ONLY Seed Example";
    const nav=page.getByRole('navigation',{name:'田块工作区导航',exact:true});
    await nav.getByRole('button',{name:'总览',exact:true}).click();
-   await action('制定小麦生产计划').click();
+   await action(seedAliasPhoto?'制定玉米生产计划':'制定小麦生产计划').click();
    await page.getByLabel('计划开始日期',{exact:true}).fill(day(-1));
    await page.getByLabel('计划结束日期',{exact:true}).fill(day(100));
-   const saved=apiResponse('POST','/'+A+'/programs');await action('保存种植方案').click();const plan=(await (await saved).json()).item;assert.equal(plan.payload.crop_code,'WHEAT');
+   const saved=apiResponse('POST','/'+A+'/programs');await action('保存种植方案').click();const plan=(await (await saved).json()).item;assert.equal(plan.payload.crop_code,crop);
    await nav.getByRole('button',{name:'生产资料',exact:true}).click();await action('种子资料').click();
    const seed=rect('种子资料');await seed.getByRole('button',{name:'录入资料',exact:true}).click();
    const path='/api/v1/manager/fields/'+A+'/seasons/'+plan.payload.season_id+'/production-inputs';
@@ -910,20 +912,38 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
    const before=(await query('SELECT count(*)::int n FROM public.facts')).rows[0].n;
    const preview=page.waitForResponse(r=>new URL(r.url()).pathname===path&&r.request().method()==='POST'&&r.request().postDataJSON()?.mode==='PREVIEW_SEED_LABEL');
    await seed.getByRole('region',{name:'扫描种子标签'}).locator('input[type=file]').setInputFiles(seedPhotoFixture);
-   const receipt=await preview;assert.equal(receipt.status(),200);const result=(await receipt.json()).item;
-   assert.equal(result.crop_hint,'WHEAT');assert.equal(result.fields.variety_name,expectedVariety);assert.equal(result.action_authority,false);
+   const receipt=await preview;assert.equal(receipt.status(),200);let result=(await receipt.json()).item;
+   assert.equal(result.crop_hint,crop);assert.equal(result.fields.variety_name,expectedVariety);assert.equal(result.action_authority,false);
    await expect(seed.getByText('标签内容已识别，请一次核对后保存。',{exact:true})).toBeVisible();
    await expect(seed.getByLabel('品种正式名称')).toHaveValue(expectedVariety);
-   await expect(seed.getByLabel('供应商')).toHaveValue(expectedSupplier);await expect(seed.getByLabel('种子批次')).toHaveValue('TEST-WHEAT-001');await expect(seed.getByLabel('熟期值')).toHaveValue('');
+   await expect(seed.getByLabel('供应商')).toHaveValue(expectedSupplier);await expect(seed.getByLabel('种子批次')).toHaveValue(expectedLot);await expect(seed.getByLabel('熟期值')).toHaveValue('');
    assert.deepEqual(await read(),original);assert.equal((await query('SELECT count(*)::int n FROM public.facts')).rows[0].n,before);
+
+   if(seedAliasPhoto){
+    const upload=async file=>{
+     const resp=page.waitForResponse(r=>new URL(r.url()).pathname===path&&r.request().method()==='POST'&&r.request().postDataJSON()?.mode==='PREVIEW_SEED_LABEL');
+     await seed.getByRole('region',{name:'扫描种子标签'}).locator('input[type=file]').setInputFiles(file);
+     const receipt=await resp;assert.equal(receipt.status(),200);return (await receipt.json()).item;
+    };
+    const wrong=await upload(seedWrongPhoto);assert.equal(wrong.crop_hint,'WHEAT');
+    await expect(seed.getByText('照片注明的作物与当前作物季代码不一致，请核对并选择对应标签。',{exact:true})).toBeVisible();
+    await expect(seed.getByLabel('品种正式名称')).toHaveValue('');
+    assert.deepEqual(await read(),original);
+    result=await upload(seedAliasPhoto);assert.equal(result.crop_hint,'MAIZE');assert.deepEqual(result.crop_hints,['MAIZE']);
+    await expect(seed.getByText('标签内容已识别，请一次核对后保存。',{exact:true})).toBeVisible();
+    await expect(seed.getByLabel('品种正式名称')).toHaveValue(expectedVariety);
+    await expect(seed.getByLabel('种子批次')).toHaveValue(expectedLot);
+    assert.deepEqual(await read(),original);assert.equal((await query('SELECT count(*)::int n FROM public.facts')).rows[0].n,before);
+   }
+   const confirmedPhoto=seedAliasPhoto??seedPhotoFixture;
    const write=page.waitForResponse(r=>new URL(r.url()).pathname===path&&r.request().method()==='POST'&&!r.request().postDataJSON()?.mode);
    await seed.getByRole('button',{name:'保存资料',exact:true}).click();assert.equal((await write).status(),200);await expect(seed.getByText('已保存并回读确认')).toBeVisible();
-   const after=await read();assert.equal(after.versions.length,1);assert.equal(after.current.intent.seed.crop_code,'WHEAT');assert.equal(after.current.intent.seed.variety_name,expectedVariety);assert.equal(after.current.original_sha256,result.original_sha256);assert.equal(after.current.intent.seed.original.base64,(await readFile(seedPhotoFixture)).toString('base64'));assert.equal(after.versions[0].intent.seed.original.base64,undefined);assert.equal(after.versions[0].intent.seed.original.sha256,result.original_sha256);assert.equal(after.versions[0].intent.seed.original.bytes,(await readFile(seedPhotoFixture)).length);
+   const after=await read();assert.equal(after.versions.length,1);assert.equal(after.current.intent.seed.crop_code,crop);assert.equal(after.current.intent.seed.variety_name,expectedVariety);assert.equal(after.current.original_sha256,result.original_sha256);assert.equal(after.current.intent.seed.original.base64,(await readFile(confirmedPhoto)).toString('base64'));assert.equal(after.versions[0].intent.seed.original.base64,undefined);assert.equal(after.versions[0].intent.seed.original.sha256,result.original_sha256);assert.equal(after.versions[0].intent.seed.original.bytes,(await readFile(confirmedPhoto)).length);
    assert.equal((await query('SELECT count(*)::int n FROM public.facts')).rows[0].n,before+1);
    const view=await page.evaluate(p=>fetch(p).then(r=>r.json()).then(x=>x.item),'/api/v1/manager/fields/'+A+'/programs/'+plan.payload.program_id+'?view=production-plan&fact_id='+plan.fact_id);
    assert.equal(view.fact_id,plan.fact_id);assert.equal(view.production_plan.seed.variety_name,expectedVariety);assert.equal(view.production_plan.sources.seasonal_fact_id,after.current.fact_id);
    assert.equal((await query('SELECT count(*)::int n FROM public.facts')).rows[0].n,before+1);
-   const photo={mode:'PREVIEW_SEED_LABEL',original:{name:'TEST_ONLY-WHEAT-SEED-LABEL',media_type:seedPhotoFixture.toLowerCase().endsWith('.jpg')?'image/jpeg':'image/png',base64:(await readFile(seedPhotoFixture)).toString('base64')}};
+   const photo={mode:'PREVIEW_SEED_LABEL',original:{name:'TEST_ONLY-WHEAT-SEED-LABEL',media_type:confirmedPhoto.toLowerCase().endsWith('.jpg')?'image/jpeg':'image/png',base64:(await readFile(confirmedPhoto)).toString('base64')}};
    const tryPreview=async(p,body)=>page.evaluate(async({p,body})=>{
     const session=await fetch('/api/session',{cache:'no-store'}).then(r=>r.json());
     const r=await fetch(p,{method:'POST',headers:{'content-type':'application/json','x-fdw-csrf':session.csrf},body:JSON.stringify(body)});return r.status;
@@ -934,7 +954,7 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
    const granted=[...policy.field_grants];policy.field_grants=granted.filter(x=>x!=='WRITE_PRODUCTION_INPUTS');policy.revision++;
    try{assert.equal(await tryPreview(path,photo),403);}finally{policy.field_grants=granted;policy.revision++;}
    assert.equal((await query('SELECT count(*)::int n FROM public.facts')).rows[0].n,before+1);
-   console.log('PASS_MANAGER_WHEAT_SEED_PHOTO_OCR_NO_FACT_UNTIL_CONFIRM_ONCE_ORIGINAL_HASH_READBACK_TEST_ONLY');return;
+   console.log(seedAliasPhoto?'PASS_MANAGER_CORN_MAIZE_SEED_ALIAS_WRONG_WHEAT_REJECTED_ONE_CONFIRMATION_TEST_ONLY':'PASS_MANAGER_WHEAT_SEED_PHOTO_OCR_NO_FACT_UNTIL_CONFIRM_ONCE_ORIGINAL_HASH_READBACK_TEST_ONLY');return;
   }
   await planTab();
   if(!intake&&!midseason)await action('已确定玉米 · 新建计划季').click();

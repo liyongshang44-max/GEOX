@@ -27,7 +27,7 @@ type Ports={
  grantCurrent:(grant:VirtualGrant)=>Promise<boolean>;
  // Atomically claim unique scope+event before the pure simulator runs, and
  // return known receipt on replay. Unknown outcomes cannot be repeated.
- claim:(receiptId:string)=>Promise<{status:'CLAIMED'}|{status:'RECORDED';receipt:AutonomousVirtualIrrigationReceiptV1}|{status:'UNKNOWN'}>;
+ claim:(receiptId:string,reservation?:{water_m3:number;source_event_ref:string})=>Promise<{status:'CLAIMED'}|{status:'RECORDED';receipt:AutonomousVirtualIrrigationReceiptV1}|{status:'UNKNOWN'}>;
  finish:(receipt:AutonomousVirtualIrrigationReceiptV1)=>Promise<void>;
 };
 const keys=['tenant_id','project_id','group_id','field_id','season_id','program_id'] as const;
@@ -43,15 +43,15 @@ export async function runAutonomousVirtualIrrigationV1(checkpoint:AutonomousRefe
  if(grant.evidence_class!=='TEST_ONLY'||grant.source_lane!=='SIMULATED_DEV_ONLY'||grant.physical_execution!==false||grant.production_hold!==true||
   preview.test_only!==true||preview.action_authority!==false||preview.program_fact_id!==checkpoint.program_fact_id||preview.candidate_id!=='IRRIGATION_REVIEW'||!id(preview.facility_ref)||
   ![grant.resource_ref,grant.price_ref,grant.binding_ref,grant.device_id,grant.valve_id].every(id)||!['EUR','CNY'].includes(grant.water_price_currency)||
-  ![grant.allowed_gross_depth_mm,grant.area_m2,grant.flow_lpm,grant.efficiency,grant.available_water_m3,preview.gross_upper_bound_mm,preview.plan_daily_limit_mm].every(positive)||
-  grant.efficiency>1||!Number.isFinite(grant.water_price_per_m3)||grant.water_price_per_m3<0)return stop('SIMULATED_RESOURCE_OR_POLICY_MISSING');
+  ![grant.allowed_gross_depth_mm,grant.area_m2,grant.flow_lpm,grant.efficiency,preview.gross_upper_bound_mm,preview.plan_daily_limit_mm].every(positive)||
+  grant.efficiency>1||!Number.isFinite(grant.available_water_m3)||grant.available_water_m3<0||!Number.isFinite(grant.water_price_per_m3)||grant.water_price_per_m3<0)return stop('SIMULATED_RESOURCE_OR_POLICY_MISSING');
  const now=ports.clock(),dose=grant.allowed_gross_depth_mm;
  if(!Number.isSafeInteger(now)||!Number.isSafeInteger(grant.valid_until_ms)||now>=grant.valid_until_ms||!await ports.grantCurrent(grant))return stop('SIMULATION_GRANT_NOT_CURRENT');
  if(dose>preview.gross_upper_bound_mm||dose>preview.plan_daily_limit_mm)return stop('SIMULATED_DOSE_OUTSIDE_REFERENCE_OR_PLAN_LIMIT');
  const neededM3=dose*grant.area_m2/1000;
  if(!Number.isFinite(neededM3)||neededM3>grant.available_water_m3)return stop('SIMULATED_WATER_SHORTFALL');
  const key='sim-'+createHash('sha256').update(JSON.stringify([keys.map(k=>grant.scope[k]),grant.approval_ref,grant.grant_ref,checkpoint.program_fact_id,checkpoint.source_event_ref])).digest('hex');
- const claim=await ports.claim(key);
+ const claim=await ports.claim(key,{water_m3:neededM3,source_event_ref:checkpoint.source_event_ref});
  if(claim.status==='RECORDED'){
   const r=claim.receipt;
   if(r.receipt_id!==key||!sameScope(r.scope,grant.scope)||r.program_fact_id!==checkpoint.program_fact_id||r.source_event_ref!==checkpoint.source_event_ref||r.test_only!==true||r.physical_execution!==false||r.native_receipt!==false)return stop('SIMULATION_RECEIPT_CONFLICT');

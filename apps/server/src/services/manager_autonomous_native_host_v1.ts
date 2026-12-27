@@ -14,6 +14,8 @@ type LifecyclePorts=Omit<RuntimePorts,'reference'|'onStopped'> & {
 export async function startManagerAutonomousNativeHostV1(config:{
  mode:'TEST_ONLY';production_hold:true;reader:ReaderConfig;
  approval_ref:string;valid_until_ms:number;interval_ms:number;ports:LifecyclePorts;
+ // Trusted product-only TEST_ONLY retained science refresh; no provider or device control.
+ refreshRawScience?:()=>Promise<void>;
 }){
  if(config.mode!=='TEST_ONLY'||config.production_hold!==true||config.approval_ref!==config.reader.authority.approval_ref||config.valid_until_ms>config.reader.authority.valid_until_ms)
   throw Error('AUTONOMOUS_NATIVE_HOST_ADMISSION_REQUIRED');
@@ -27,7 +29,10 @@ export async function startManagerAutonomousNativeHostV1(config:{
  let resolveClosed!:(r:{reason:string;test_only:true;physical_execution:false;production_hold:true})=>void;
  const closed=new Promise<{reason:string;test_only:true;physical_execution:false;production_hold:true}>(r=>{resolveClosed=r;});
  const runtime=createManagerAutonomousVirtualRuntimeV1(window,{
-  reference:{clock:config.ports.clock,grantCurrent:reader.grantCurrent,readSnapshot:reader.readSnapshot,...(reader.projectSeasonPlan?{projectSeasonPlan:reader.projectSeasonPlan}:{}),...(reader.materializeReferenceDrafts?{materializeReferenceDrafts:reader.materializeReferenceDrafts}:{}),...config.ports.checkpoint},
+  reference:{clock:config.ports.clock,grantCurrent:reader.grantCurrent,readSnapshot:async()=>{
+   if(config.refreshRawScience){if(!await reader.grantCurrent())throw Error('AUTONOMOUS_NATIVE_HOST_DELEGATION_NOT_CURRENT');await config.refreshRawScience();if(!await reader.grantCurrent())throw Error('AUTONOMOUS_NATIVE_HOST_DELEGATION_NOT_CURRENT');}
+   return reader.readSnapshot();
+  },...(reader.projectSeasonPlan?{projectSeasonPlan:reader.projectSeasonPlan}:{}),...(reader.materializeReferenceDrafts?{materializeReferenceDrafts:reader.materializeReferenceDrafts}:{}),...config.ports.checkpoint},
   virtual:config.ports.virtual,resolveVirtualInputs:config.ports.resolveVirtualInputs,applyModeledReceipt:config.ports.applyModeledReceipt,
   subscribe:config.ports.subscribe,onOutcome:config.ports.onOutcome,onError:config.ports.onError,
   onStopped(reason){resolveClosed({reason,test_only:true,physical_execution:false,production_hold:true});}
