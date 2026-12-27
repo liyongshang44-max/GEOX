@@ -1,0 +1,99 @@
+// Use the ordinary product route, controller and journal. This composition
+// only connects independently admitted synthetic sources; no stage, dose,
+// plan, credential or science result is accepted from a browser request.
+import {signedRetainedReader} from './manager-local-isolated-autonomy.mjs';
+import {prepareManagerLocalI1RetainedBasisV1,verifyManagerLocalI1ReaderPoolV1} from './manager-local-i1-retained-basis.mjs';
+import {prepareManagerLocalI1ClosedHourSimulationV1} from './manager-local-i1-closed-hour-simulation.mjs';
+import {prepareManagerLocalI1ScientificSourceV1} from './manager-local-i1-scientific-source.mjs';
+import {prepareManagerLocalSimulatedDevicesV1} from './manager-local-simulated-devices.mjs';
+import {prepareManagerLocalSimulatedAssetV1} from '../../../apps/server/src/services/manager_local_simulated_asset_v1.ts';
+import {createManagerAutonomousNativeReaderV1} from '../../../apps/server/src/services/manager_autonomous_native_reader_v1.ts';
+import {readCurrentManagerProgramV1} from '../../../apps/server/src/domain/program/manager_field_program_v1.ts';
+const keys=['tenant_id','project_id','group_id','field_id','season_id','program_id','program_fact_id'],fieldKeys=keys.slice(0,4);
+const id=x=>typeof x==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(x);
+const same=(a,b,ks=keys)=>ks.every(k=>id(a?.[k])&&a[k]===b?.[k]);
+const must=(v,c)=>{if(!v)throw Error(c);};
+const noAuthority={mode:'TEST_ONLY',isolated_database:true,external_sources_disabled:true,production_hold:true,physical_execution:false};
+export async function prepareManagerLocalIsolatedModeledWorkV1({infrastructure,profile,readPolicy,readAdmission}){
+ const {pool,readerPool,writerPool,installationPool}=infrastructure,actor_id='fdw_'+profile.subject,field={...profile.scope,field_id:profile.field_id};
+ const live=()=>{const a=readAdmission();return a?.reference_only===false&&a.modeled_work?.purpose==='LIMITED_SIMULATED_IRRIGATION_TEST_ONLY'?a:null;};
+ must(process.env.NODE_ENV!=='production'&&live(),'LOCAL_MODELED_WORK_EXPLICIT_ADMISSION_REQUIRED');
+ must((await verifyManagerLocalI1ReaderPoolV1(readerPool)).status==='READER_ROLE_VERIFIED','LOCAL_MODELED_WORK_READ_ROLE_DENIED');
+ must((await verifyManagerLocalI1ReaderPoolV1(pool)).reason==='LOCAL_I1_INDEPENDENT_READ_ONLY_ROLE_REQUIRED'&&(await verifyManagerLocalI1ReaderPoolV1(writerPool)).reason==='LOCAL_I1_INDEPENDENT_READ_ONLY_ROLE_REQUIRED','LOCAL_MODELED_WORK_ROLE_SEPARATION_REQUIRED');
+ const devices=await prepareManagerLocalSimulatedDevicesV1({pool,writerPool,installationPool,profile,readAdmission:live});
+ let closed=false;
+ const resolve=(scope,actor)=>{
+  const a=live(),w=a?.modeled_work;
+  if(closed||!a||!same(scope,field,fieldKeys)||!keys.every(k=>id(scope[k]))||actor!==actor_id||!id(a.approval_ref))return null;
+  return {scope:{...scope},actor_id,owner_ref:a.approval_ref,valid_until_ms:Date.parse(a.expires_at),max_runtime_ms:a.max_runtime_ms,interval_ms:1000,
+   max_model_water_m3:w.max_model_water_m3,max_model_operations:w.max_model_operations,mode:'TEST_ONLY',source_lane:'SIMULATED_DEV_ONLY',production_hold:true,physical_execution:false};
+ };
+ const composition={...noAuthority,source_lane:'SIMULATED_DEV_ONLY',resolve,
+ async prepare(consent,isCurrent){
+  const current=()=>{const r=resolve(consent.scope,consent.actor_id);return isCurrent()&&!!r&&r.owner_ref===consent.owner_ref&&r.valid_until_ms>=consent.valid_until_ms&&r.max_model_water_m3===consent.max_model_water_m3&&r.max_model_operations===consent.max_model_operations&&Date.now()<consent.valid_until_ms;};
+  must(current()&&consent.reference_only!==true&&consent.test_only===true&&consent.production_hold===true&&consent.physical_execution===false&&consent.max_model_operations===1&&consent.max_model_water_m3>0,'LOCAL_MODELED_WORK_CONSENT_DENIED');
+  const service=signedRetainedReader({pool:readerPool,profile,consent,current,basis:{select:()=>null,retained:()=>[]},actor_id,source_ref:consent.owner_ref});
+  const {authority,getCredential}=service.reader;
+  let science,source,asset,resource;
+  const close=async()=>{asset?.close();await source?.close();await science?.close?.();await resource?.close?.();service.close();};
+  try{
+   const readCurrentProgram=async()=>{
+    const token=await getCredential();must(token&&current(),'LOCAL_MODELED_WORK_SERVICE_DENIED');
+    const a=await authority.authorize(token,field.field_id,'READ_FIELD_PROGRAM'),c=await readerPool.connect();
+    try{
+     await c.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+     const p=await readCurrentManagerProgramV1(c,a,consent.scope.program_id);
+     must(p.fact_id===consent.scope.program_fact_id&&same(p.payload,consent.scope,keys.slice(0,6))&&p.source==='manager/field-program/v1','LOCAL_MODELED_WORK_PLAN_CHANGED');
+     authority.assertCurrent(a,field.field_id,'READ_FIELD_PROGRAM');must(current(),'LOCAL_MODELED_WORK_REVOKED');await c.query('COMMIT');return p;
+    }catch(e){await c.query('ROLLBACK').catch(()=>{});throw e;}finally{c.release();}
+   };
+   const identityReader=createManagerAutonomousNativeReaderV1(service.reader),world=live().modeled_work,sourceConfig=world.source;
+   const scope={...consent.scope,zone_id:sourceConfig.zone_id};
+   const H=new Date(Math.floor(consent.created_at_ms/3600000)*3600000+3600000).toISOString();
+   // The owner admitted the model installation/source and science permit for
+   // this fresh workspace before the plan existed. Only the verified current
+   // native consent scope may bind these isolated source approvals.
+   must(id(sourceConfig.zone_id)&&!Object.hasOwn(sourceConfig,'scope')&&!Object.hasOwn(world.science,'scope')&&!Object.hasOwn(world.science,'actor_id')&&sourceConfig.device_id===world.devices.soil_probe_id&&world.science.source_approval_ref===sourceConfig.approval_ref,'LOCAL_MODELED_WORK_SOURCE_SCOPE_DENIED');
+   await readCurrentProgram();
+   // Science derives stage and coefficient from independently retained model
+   // history. MCFT owns actual observation/custody and true-hour publication.
+   science=await prepareManagerLocalI1ScientificSourceV1({pool:readerPool,writerPool,profile,readPolicy,consent,current,scope,readAdmission:()=>{const w=live()?.modeled_work?.science;return w&&current()?{...w,scope,actor_id}:null;},
+    readCurrentProgram,readCurrentThermalIdentity:identityReader.readCurrentThermalIdentity,
+    readClosedHourSource:(...args)=>source?.readClosedHourSource(...args)??null,readPublishedPair:()=>source?.readPublishedPair()??null});
+   source=await prepareManagerLocalI1ClosedHourSimulationV1({writerPool,readerPool,scope,approval_ref:consent.approval_ref,
+    started_at_ms:consent.created_at_ms,valid_until_ms:consent.valid_until_ms,current,sourceCurrent:()=>current()&&!!live(),worldAdmission:{...sourceConfig,scope},
+    readStageKc:science.readStageKc,readDeviceBinding:devices.readDeviceBinding});
+   const native=await prepareManagerLocalI1RetainedBasisV1({...noAuthority,pool:readerPool,profile,readPolicy,consent,current,authority,getCredential,source:science});
+   must(native.status==='PREPARED_READER_ONLY','LOCAL_MODELED_WORK_NATIVE_SOURCE_ADMISSION_DENIED');
+   const reader=native.readerConfig;let snapshotReader;
+   resource=await devices.prepare(consent,current);
+   asset=prepareManagerLocalSimulatedAssetV1({pool,consent,current,serviceCurrent:async()=>{const token=await getCredential();return !!token&&authority.grantCurrent(token);},
+    readConnectionGrant:devices.readConnectionGrant,...resource,readSnapshot:async()=>{const s=await snapshotReader.readSnapshot(),p=s.production_plan.sources.current_science_preview;
+     if(!loggedPreview&&p.results?.irrigation?.status==='REFERENCE_EVALUATED'){loggedPreview=true;console.log('D23_NORMAL_PLAN_IRRIGATION_REFERENCE',JSON.stringify({program_fact_id:s.program_fact_id,status:p.results.irrigation.status,reference_summary:p.reference_summary?.irrigation_days??null,method_comparison:p.irrigation_method_comparison??null,test_only:true,action_authority:false}));}return s;},latestObservationRef:source.latestObservationRef,
+    applyWaterEffect:source.applyWaterEffect,subscribeRaw:source.subscribeRaw,
+    onOutcome(result){console.log('LOCAL_MODELED_WORK_OUTCOME',result?.status??'UNKNOWN');},onError(error){console.error('LOCAL_MODELED_WORK_HOLD',error?.code??error?.name??'Error');}});
+   let loggedResource=false,loggedPreview=false;
+   const planning={...asset.planning,async readSimulatedResources(...args){
+    const r=await asset.planning.readSimulatedResources(...args);
+    if(r?.rows?.length&&!loggedResource){loggedResource=true;console.log('D23_NORMAL_PLAN_CURRENT_SIMULATED_RESOURCE',JSON.stringify({program_fact_id:consent.scope.program_fact_id,source_ref:r.source_ref,rows:r.rows.map(x=>({candidate_id:x.candidate_id,quantity_unit:x.quantity_unit,available_quantity:x.available_quantity})),test_only:true,action_authority:false}));}
+    return r;
+   }};
+   reader.planning=planning;snapshotReader=createManagerAutonomousNativeReaderV1(reader);
+
+   let lastSourceStatus=null,lastScienceStatus=null;
+   return {reader,ports:asset.ports,close,async refreshRawScience(){
+    if(!current())throw Error('LOCAL_MODELED_WORK_REVOKED');
+    const result=await source.refresh(),sourceStatus=result?.status+':'+(result?.reason??'');
+    if(lastSourceStatus!==sourceStatus){lastSourceStatus=sourceStatus;console.log('LOCAL_MODELED_WORK_SOURCE',sourceStatus);}
+    if(result?.status==='NATIVE_PAIR_RETAINED'){
+     const r=await science.refresh({logical_time:H}),scienceStatus=r?.status+':'+(r?.reason??'');
+     if(lastScienceStatus!==scienceStatus){lastScienceStatus=scienceStatus;console.log('LOCAL_MODELED_WORK_SCIENCE',scienceStatus);}
+    }else if(Date.now()>=Date.parse(H)){science.clear();}
+    await asset.refreshResourceState();
+   }};
+  }catch(e){await close();throw e;}
+ }};
+ return {composition,productPorts:{simulatedDeviceConnection:devices.simulatedDeviceConnection},
+  additionalAllowed(method,path){const b='/api/v1/manager/fields/'+profile.field_id+'/resources/device-connections',a=live();return !!a&&(method==='GET'&&path===b||method==='POST'&&[a.modeled_work.devices.soil_probe_id,a.modeled_work.devices.reservoir_id].some(d=>id(d)&&path===b+'/'+d));},
+  start(){},async close(){closed=true;await devices.close?.();}};
+}

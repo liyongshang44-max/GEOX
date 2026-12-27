@@ -1,0 +1,132 @@
+// Explicit independent TEST_ONLY world's device/forcing adapter for the
+// ordinary manager host. No field/plan creation, no science/threshold/dose
+// decision, no production execution; I1 publication uses actual closed hour.
+import {createManagerI1ClosedHourNativeSourceV1} from '../../../apps/server/src/services/manager_i1_closed_hour_native_source_v1.ts';
+import {ingestTelemetryV1} from '../../../apps/server/src/services/telemetry_ingest_service_v1.ts';
+import {semanticHashV1 as hash} from '../../../apps/server/src/domain/twin_runtime/canonical_identity_v1.ts';
+import {digest} from '../../../apps/server/src/domain/field/soil_csv_p2_v1.ts';
+import {PostgresFieldTwinSnapshotRepositoryV1} from '../../../apps/server/src/repositories/field_twin_read_model/postgres_field_twin_snapshot_repository_v1.ts';
+import {readCustomerNativeRuntimeSnapshotV1} from '../../../apps/server/src/repositories/field_twin_read_model/postgres_customer_native_runtime_read_repository_v1.ts';
+const hour=3600000,iso=t=>new Date(t).toISOString(),decimal=n=>n.toFixed(6);
+const keys=['tenant_id','project_id','group_id','field_id','season_id','zone_id','program_id','program_fact_id'];
+const same=(a,b,ks=keys)=>ks.every(k=>typeof a?.[k]==='string'&&a[k]===b?.[k]);
+const id=x=>typeof x==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(x);
+const endTime=x=>x instanceof Date?x.getTime():Date.parse(x);
+const source='device_simulator_v1',sourceType='test-only/independent-source-admission/v1';
+const hold=reason=>({status:'HOLD',reason,test_only:true,production_hold:true,physical_execution:false,action_authority:false});
+export function prepareManagerLocalI1ClosedHourSimulationV1({writerPool,readerPool,scope,approval_ref,started_at_ms,valid_until_ms,current,sourceCurrent,readStageKc,readDeviceBinding,worldAdmission}){
+ const w=structuredClone(worldAdmission),target=Object.freeze({...scope}),base=Object.fromEntries(keys.slice(0,6).map(k=>[k,target[k]]));
+ if(!same(target,target)||!id(approval_ref)||!id(w?.approval_ref)||w.approval_ref===approval_ref||!id(w.installation_ref)||!id(w.device_id)||
+   w.mode!=='TEST_ONLY'||w.source_lane!=='SIMULATED_DEV_ONLY'||w.production_hold!==true||w.physical_execution!==false||
+   !Number.isSafeInteger(started_at_ms)||!Number.isSafeInteger(valid_until_ms)||!Number.isSafeInteger(w.valid_until_ms)||!same(w.scope,target)||
+   ![w.root_zone_depth_mm,w.area_ha,w.hourly_et0_mm,w.hourly_rainfall_mm,w.initial_vwc_percent,w.field_capacity_fraction,w.wilting_point_fraction,w.saturation_fraction].every(Number.isFinite)||
+   w.root_zone_depth_mm<=0||w.root_zone_depth_mm>3000||w.area_ha<=0||w.hourly_et0_mm<0||w.hourly_et0_mm>2||w.hourly_rainfall_mm<0||w.hourly_rainfall_mm>100||
+   !(0<w.wilting_point_fraction&&w.wilting_point_fraction<w.field_capacity_fraction&&w.field_capacity_fraction<w.saturation_fraction&&w.saturation_fraction<1)||
+   w.initial_vwc_percent/100<w.wilting_point_fraction||w.initial_vwc_percent/100>w.saturation_fraction||
+   typeof current!=='function'||typeof sourceCurrent!=='function'||typeof readStageKc!=='function'||typeof readDeviceBinding!=='function'||!writerPool||!readerPool)
+  throw Error('MCFT_INDEPENDENT_SIMULATED_WORLD_ADMISSION_REQUIRED');
+ const expires=Math.min(valid_until_ms,w.valid_until_ms),valid=()=>!closed&&Date.now()<expires&&current()===true&&sourceCurrent()===true;
+ const db=writerPool,repo=new PostgresFieldTwinSnapshotRepositoryV1(readerPool);
+ let closed=false,timer=null,active=null,lastObs=null,retained=null,published=null,latestStage=null,vwc=w.initial_vwc_percent,lastEffect=null,lastResult=hold('MCFT_I1_WAIT_FOR_ACTUAL_CLOSED_HOUR');
+ const H=Math.floor(started_at_ms/hour)*hour+hour,logical=iso(H),supportRef='test:root-'+hash({scope:target,installation:w.installation_ref}).slice(7,39);
+ const listeners=new Set(),notify=()=>{if(lastObs)for(const fn of listeners)try{fn(lastObs);}catch{}};
+ async function currentProgram(){
+  const p=(await db.query(`SELECT fact_id,source,occurred_at,record_json FROM public.facts WHERE source='manager/field-program/v1' AND record_json->>'type'='field_program_v1' AND record_json#>>'{payload,tenant_id}'=$1 AND record_json#>>'{payload,project_id}'=$2 AND record_json#>>'{payload,group_id}'=$3 AND record_json#>>'{payload,field_id}'=$4 AND record_json#>>'{payload,program_id}'=$5 ORDER BY occurred_at DESC,fact_id DESC LIMIT 2`,[target.tenant_id,target.project_id,target.group_id,target.field_id,target.program_id])).rows;
+  const r=p[0],payload=r?.record_json?.payload;
+  if(!r||r.fact_id!==target.program_fact_id||!same(payload,target,keys.filter(k=>k!=='zone_id'&&k!=='program_fact_id'))||endTime(r.occurred_at)>started_at_ms||!['DRAFT','ACTIVE'].includes(payload.status)||p[1]&&endTime(p[1].occurred_at)===endTime(r.occurred_at)||Number(payload.targets?.planned_area_ha)!==w.area_ha)return null;
+  return {fact_id:r.fact_id,source:r.source,occurred_at:iso(endTime(r.occurred_at)),payload};
+ }
+ async function binding(){if(!valid())return null;const b=await readDeviceBinding(w.device_id);if(!b||b.device_id!==w.device_id||b.template_code!=='soil_probe'||!Number.isSafeInteger(b.field_bound_ts_ms)||!id(b.registration_fact_id)||!id(b.binding_fact_id)||!Array.isArray(b.skill_refs)||!b.skill_refs.length)return null;return b;}
+ async function readCurrentSupport(){
+  const b=await binding();if(!b)return null;
+  // Installation authority is separate from a device's soil-probe descriptor.
+  const support={scope:base,device_id:b.device_id,field_bound_ts_ms:b.field_bound_ts_ms,binding_id:'test:bind-'+hash({ref:b.binding_fact_id,installation:w.installation_ref}).slice(7,39),test_only:true,
+    support:{kind:'SYNTHETIC_ROOT_ZONE_MEAN',root_zone_depth_mm:decimal(w.root_zone_depth_mm),support_ref:supportRef}};
+  support.operator={test_only:true,kind:'SYNTHETIC_ROOT_ZONE_MEAN_H1_V1',binding_id:support.binding_id,support_ref:supportRef,observation_variance:0.000025,variance_source_ref:'test:'+w.installation_ref+':variance',effective_from:iso(b.field_bound_ts_ms),effective_until:iso(H+75*hour)};
+  const entry={support:{...support,ref:{ref:support.binding_id,hash:hash(support)}},installation_ref:w.installation_ref,registration_fact_id:b.registration_fact_id,template_code:b.template_code,skill_refs:b.skill_refs,source,max_age_ms:900000};
+  return [{...entry,content_sha256:hash(entry)}];
+ }
+ const sourceAdmission={scope:base,program_fact_id:target.program_fact_id,approval_ref:w.approval_ref,valid_until_ms:expires,test_only:true,production_hold:true,physical_execution:false,source_lane:'SIMULATED_DEV_ONLY',readCurrentSupport};
+ const readClosedHourSource=(s,h)=>valid()&&same(s,target)&&h===logical&&retained?structuredClone(retained.custody):null;
+ const publish=createManagerI1ClosedHourNativeSourceV1({writerPool,scope:target,approval_ref,started_at_ms,valid_until_ms:expires,mode:'TEST_ONLY',isolated_database:true,external_sources_disabled:true,production_hold:true,physical_execution:false,current:valid,sourceAdmission,readCurrentClosedHour:readClosedHourSource});
+ async function emit(value,b){
+  if(!valid()||!Number.isFinite(value)||Date.now()<=b.field_bound_ts_ms)return null;
+  const ts=Date.now(),r=await ingestTelemetryV1(db,{tenant_id:target.tenant_id,device_id:b.device_id,metric:'soil_moisture',value,unit:'%VWC',ts_ms:ts},
+   {source,tenant_id:target.tenant_id,project_id:target.project_id,group_id:target.group_id,field_id:target.field_id,quality_flags:['OK'],confidence:1,source_lane:'SIMULATED_DEV_ONLY',is_simulated:true,formal_eligible:false,evidence_level:'DEBUG',dev_source:'DEVICE_SIMULATOR_V1'});
+  if(!r?.raw?.fact_id||!r?.observation?.fact_id)return null;
+  lastObs=r.observation.fact_id;return {raw_fact_id:r.raw.fact_id,observation_fact_id:lastObs,actual_commit_ack_at:iso(Date.now()),observed_at:iso(ts)};
+ }
+ async function retain(){
+  const now=Date.now();if(now<H-5*60000||now>=H||retained)return hold('MCFT_I1_WAIT_FOR_ACTUAL_SAMPLE_WINDOW');
+  if(!valid())return hold('MCFT_I1_SOURCE_REVOKED');
+  const p=await currentProgram(),b=await binding(),support=await readCurrentSupport();if(!p||!b||support?.length!==1)return hold('MCFT_I1_EXACT_PROGRAM_OR_INSTALLATION_UNAVAILABLE');
+  const stage=await readStageKc({program:p,scope:target,logical_time:logical,observedAt:iso(Date.now())});
+  if(stage?.status!=='STAGE_KC_READY'||!same(stage.scope,target)||stage.program_fact_id!==target.program_fact_id||stage.logical_time!==logical||!id(stage.stage_ref?.ref)||typeof stage.stage_ref.hash!=='string'||typeof stage.kc_ref?.hash!=='string'||
+    !id(stage.crop_stage_code)||stage.crop_stage_code==='TEST_STAGE'||!/^\d+\.\d{6}$/.test(stage.kc_decimal)||Number(stage.kc_decimal)<=0||Number(stage.kc_decimal)>2)return hold('MCFT_I1_CURRENT_CROP_STAGE_KC_UNAVAILABLE');
+  if(Date.now()>=H||!valid())return hold('MCFT_I1_ACTUAL_SAMPLE_WINDOW_MISSED');
+  const observation=await emit(vwc,b);if(!observation||Date.parse(observation.actual_commit_ack_at)>=H)return hold('MCFT_I1_CURRENT_RAW_OBSERVATION_UNAVAILABLE');
+  const bs=(await db.query(`SELECT p.updated_ts_ms,p.polygon_geojson_json FROM public.field_index_v1 f JOIN public.field_polygon_v1 p ON f.tenant_id=p.tenant_id AND f.field_id=p.field_id WHERE f.tenant_id=$1 AND f.project_id=$2 AND f.group_id=$3 AND f.field_id=$4 AND f.status='ACTIVE' LIMIT 2`,[target.tenant_id,target.project_id,target.group_id,target.field_id])).rows;
+  if(bs.length!==1||!valid()||Date.now()>=H)return hold('MCFT_I1_BOUNDARY_OR_WINDOW_UNAVAILABLE');
+  const retainedAt=iso(Date.now()),sourceId='test-source-'+hash({scope:target,logical,approval:w.approval_ref}).slice(7,39);
+  const param=(n,definition)=>({value:decimal(n),definition,source_ref:'test:'+w.installation_ref+':'+definition});
+  const config={schema_version:'mcft_customer_scalar_runtime_config_v1',test_only:true,scope:base,effective_from:iso(H-hour),effective_until:iso(H+75*hour),crop_stage_code:stage.crop_stage_code,crop_context_ref:stage.stage_ref.ref,kc_decimal:stage.kc_decimal,
+    support:{kind:'SINGLE_EFFECTIVE_ROOT_ZONE',soil_type:'independently simulated homogeneous soil',support_ref:supportRef},hydraulic:{root_depth_mm:param(w.root_zone_depth_mm,'root-depth'),field_capacity_fraction:param(w.field_capacity_fraction,'fc'),wilting_point_fraction:param(w.wilting_point_fraction,'pwp'),saturation_fraction:param(w.saturation_fraction,'sat')},
+    dynamics:{runoff_fraction:'0.100000',drainage_coefficient_per_hour:'0.200000',structural_process_stddev_mm_per_hour:'0.100000',rainfall_relative_stddev:'0.100000',crop_et_relative_stddev:'0.100000',executed_irrigation_relative_stddev:'0.100000'},dynamics_source_ref:'test:'+w.installation_ref+':synthetic-dynamics',parameter_uncertainty:'UNKNOWN_NOT_PROPAGATED'};
+  const body={scope:target,source_approval_ref:w.approval_ref,boundary_version:String(bs[0].updated_ts_ms),boundary_sha256:digest(bs[0]),
+   logical_time:logical,actual_retained_at:retainedAt,valid_until_ms:expires,test_only:true,production_hold:true,physical_execution:false,source_lane:'SIMULATED_DEV_ONLY',
+   source_semantics:'INDEPENDENT_PRECOMMITTED_DETERMINISTIC_SIMULATION_WORLD_HISTORICAL_FORCING_ELIGIBLE_ONLY_AT_ACTUAL_HOUR_CLOSE_NOT_REAL_WEATHER',world_admission_sha256:hash(w),stage_projection_sha256:hash(stage),stageKc:stage,
+   customer_config:config,historical:{interval_start:iso(H-hour),interval_end:logical,available_at:logical,rainfall_mm:decimal(w.hourly_rainfall_mm),et0_mm:decimal(w.hourly_et0_mm),rainfall_source_ref:'test:'+sourceId+':rain',et0_source_ref:'test:'+sourceId+':et0',irrigation_zero_source_ref:'test:'+sourceId+':known-zero'},
+   future:Array.from({length:72},(_,i)=>({horizon_hour:i+1,interval_start:iso(H+i*hour),interval_end:iso(H+(i+1)*hour),target_time:iso(H+(i+1)*hour),precipitation_assumption_mm:decimal(w.hourly_rainfall_mm),et0_assumption_mm:decimal(w.hourly_et0_mm),crop_stage_code:config.crop_stage_code,kc:config.kc_decimal,weather_source_ref:'test:'+sourceId+':rain:'+i,et0_source_ref:'test:'+sourceId+':et0:'+i,issued_at:retainedAt,available_at:retainedAt})),
+   observation_receipt:{raw_fact_id:observation.raw_fact_id,observation_fact_id:observation.observation_fact_id,actual_commit_ack_at:observation.actual_commit_ack_at}};
+  const content_sha256=hash(body),payload={...body,content_sha256};
+  const ins=await db.query('INSERT INTO public.facts VALUES($1,$2,$3,$4::jsonb) ON CONFLICT(fact_id) DO NOTHING RETURNING fact_id',[sourceId,retainedAt,sourceType,JSON.stringify({type:'simulated_environment_source_admission_v1',payload})]);
+  const ack=iso(Date.now());if(ins.rowCount!==1||Date.parse(ack)>=H||!valid())return hold('MCFT_I1_SOURCE_COMMIT_NOT_BEFORE_CLOSE');
+  retained={custody:{fact_id:sourceId,content_sha256,actual_commit_ack_at:ack},body:payload,observation};latestStage=stage;
+  console.log('D23_NATIVE_SOURCE_PRECOMMITTED',JSON.stringify({scope:target,source:sourceId,logical,actual_observation:observation.observed_at,actual_observation_commit_ack:observation.actual_commit_ack_at,actual_source_commit_ack:ack,stage:stage.crop_stage_code,kc:stage.kc_decimal,source_hash:content_sha256,test_only:true}));
+  notify();return hold('MCFT_I1_WAIT_FOR_ACTUAL_CLOSED_HOUR');
+ }
+ async function run(){
+  if(!valid())return hold('MCFT_I1_SOURCE_REVOKED');
+  if(Date.now()<H)return retained?hold('MCFT_I1_WAIT_FOR_ACTUAL_CLOSED_HOUR'):retain();
+  if(!retained)return hold('MCFT_I1_ACTUAL_PRE_CLOSE_SOURCE_MISSING');
+  if(lastEffect)return hold('MCFT_I1_POST_WORK_NEW_CLOSED_HOUR_REQUIRED');
+  if(Date.now()>=H+hour)return hold('MCFT_I1_HOURLY_SOURCE_EXPIRED');
+  const pair=await publish(logical);if(pair.status!=='NATIVE_PAIR_RETAINED')return pair;
+  const first=!published;published=pair;
+  if(first){console.log('D23_NORMAL_HOST_NATIVE_PAIR_RETAINED',JSON.stringify({scope:target,logical,actual_published_at:iso(Date.now()),native_pair:pair.exact_pair,test_only:true}));notify();}
+  return pair;
+ }
+ function refresh(){if(active)return active;active=run().catch(e=>{console.log('D23_WORLD_SOURCE_ERROR',JSON.stringify({error_kind:e?.name??'Error',sqlstate:typeof e?.code==='string'&&/^[0-9A-Z]{5}$/.test(e.code)?e.code:null}));return hold('MCFT_I1_WORLD_SOURCE_UNAVAILABLE');}).then(x=>{if(x.reason!==lastResult.reason||x.status!==lastResult.status)console.log('D23_WORLD_SOURCE_STATUS',JSON.stringify({status:x.status,reason:x.reason,at:iso(Date.now()),logical}));lastResult=x;return x;}).finally(()=>active=null);return active;}
+ async function readPublishedPair(){
+  if(!valid()||!published||lastEffect||!retained||Date.now()>=H+hour)return null;
+  const r=await refresh();if(r.status!=='NATIVE_PAIR_RETAINED'||!valid())return null;
+  const snap=await repo.withReadOnlyRequestSnapshot(base,c=>readCustomerNativeRuntimeSnapshotV1(c,r.runtime_chain_id,r.exact_pair));
+  if(!valid()||snap.status!=='TEST_ONLY_NOT_FOR_OPERATIONAL_USE'||snap.forecast?.points?.length!==72)return null;
+  return {scope:target,program_fact_id:target.program_fact_id,logical_time:logical,source:{fact_id:retained.custody.fact_id,body:structuredClone(retained.body)},source_ref:retained.custody.fact_id,pair:snap,stageKc:structuredClone(latestStage),publication:r};
+ }
+ async function applyWaterEffect(receipt){
+  if(!valid()||!published||!retained||!id(receipt?.receipt_id)||receipt.program_fact_id!==target.program_fact_id||receipt.approval_ref!==approval_ref||!same(receipt.scope,target,keys.filter(k=>k!=='zone_id'&&k!=='program_fact_id'))||receipt.source_event_ref!==retained.observation.observation_fact_id||
+   receipt.test_only!==true||receipt.production_hold!==true||receipt.physical_execution!==false||receipt.formal_eligible!==false||receipt.native_receipt!==false||receipt.actual_consumption!==false||receipt.simulation?.status!=='SIMULATED_MODEL_RESULT_TEST_ONLY'||receipt.simulation.actual_metered_volume_l!==null)return null;
+  const records=(await db.query(`SELECT fact_id,record_json FROM public.facts WHERE source='fop/autonomous/product-model/test-only/v1' AND record_json#>>'{payload,kind}'='RECEIPT' AND record_json#>>'{payload,body,event,receipt,receipt_id}'=$1 LIMIT 2`,[receipt.receipt_id])).rows;
+  if(records.length!==1||hash(records[0].record_json?.payload?.body?.event?.receipt)!==hash(receipt))return null;
+  const effectId='test-effect-'+hash({scope:target,receipt:receipt.receipt_id}).slice(7,39);
+  const prior=(await db.query("SELECT record_json FROM public.facts WHERE fact_id=$1",[effectId])).rows;
+  if(prior.length)return lastEffect?.receipt_id===receipt.receipt_id?lastEffect.observation_fact_id:null;
+  const b=await binding(),area=w.area_ha*10000,net=receipt.simulation.effective_target_l;
+  if(!b||!Number.isFinite(net)||net<=0||receipt.simulation.virtual_coverage?.area_m2!==area||!valid())return null;
+  const next=Math.min(w.saturation_fraction*100,vwc+100*net/area/w.root_zone_depth_mm);
+  const claim={scope:target,receipt_id:receipt.receipt_id,receipt_fact_id:records[0].fact_id,receipt_sha256:hash(receipt),before_vwc_percent:vwc,after_vwc_percent:next,synthetic_effect_semantics:'SIMULATED_EFFECTIVE_WATER_STORAGE_NOT_REAL_FIELD_RESPONSE',test_only:true,production_hold:true,physical_execution:false};
+  const ins=await db.query("INSERT INTO public.facts VALUES($1,clock_timestamp(),'test-only/independent-source-effect/v1',$2::jsonb) ON CONFLICT(fact_id) DO NOTHING RETURNING fact_id",[effectId,JSON.stringify({type:'simulated_environment_effect_claim_v1',payload:claim})]);
+  if(ins.rowCount!==1||!valid())return null;
+  // Claim first. Unknown aftermath is HOLD rather than double applying water.
+  lastEffect={receipt_id:receipt.receipt_id,observation_fact_id:null};vwc=next;
+  const obs=await emit(vwc,b);if(!obs)return null;
+  const completed={...claim,observation_receipt:obs};
+  await db.query("INSERT INTO public.facts VALUES($1,clock_timestamp(),'test-only/independent-source-effect/v1',$2::jsonb)",[effectId+'-result',JSON.stringify({type:'simulated_environment_effect_result_v1',payload:completed})]);
+  lastEffect.observation_fact_id=obs.observation_fact_id;
+  console.log('D23_SIMULATED_WORLD_EFFECT_RETAINED',JSON.stringify({effectId,receipt:receipt.receipt_id,observation:obs.observation_fact_id,actual_observed_at:obs.observed_at,test_only:true}));notify();return obs.observation_fact_id;
+ }
+ // Independent actual-clock polling remains active with no browser/session.
+ timer=setInterval(()=>{void refresh();},5000);timer.unref?.();void refresh();
+ return {refresh,sourceCurrent:valid,readClosedHourSource,readPublishedPair,latestObservationRef:()=>lastObs,subscribeRaw(fn){listeners.add(fn);if(lastObs)fn(lastObs);return()=>listeners.delete(fn);},applyWaterEffect,close(){closed=true;clearInterval(timer);listeners.clear();},status:()=>lastResult};
+}

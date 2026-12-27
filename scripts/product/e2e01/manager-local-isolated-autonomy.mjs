@@ -11,7 +11,7 @@ import {customerWorkspaceWeatherSelection} from './contract.mjs';
 const must=(v,c)=>{if(!v)throw Error(c);};
 const READ_ACTIONS=['READ_FIELD_PROGRAM','READ_DECISION_BASIS','READ_PRODUCTION_INPUTS','READ_FIELD_GEOMETRY'];
 const reject=()=>{throw Error('ISOLATED_SERVICE_IDENTITY_DENIED');};
-function signedRetainedReader({pool,profile,consent,current,basis,actor_id,source_ref}){
+export function signedRetainedReader({pool,profile,consent,current,basis,actor_id,source_ref}){
  const {privateKey,publicKey}=generateKeyPairSync('ed25519'),scope=consent.scope;
  const service_subject='TEST_ONLY-service-'+randomUUID(),membership_ref={issuer:profile.tenantRef.issuer,id:service_subject,version:'1'};
  const delegation={purpose:'AUTONOMOUS_REFERENCE_READ_TEST_ONLY',status:'ACTIVE',test_only:true,production_hold:true,scope,owner_actor_id:actor_id,

@@ -7,7 +7,7 @@ import {readFile} from 'node:fs/promises';
 import {dirname,join,resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {randomUUID,randomBytes,createHash,timingSafeEqual} from 'node:crypto';
-import {customerWorkspaceProfile,customerWorkspaceDirectory,issuer,hash} from './contract.mjs';
+import {customerWorkspaceProfile,customerWorkspaceDirectory,customerActiveSeasonIntakeCurrent,issuer,hash} from './contract.mjs';
 import {localCustomerRouteDenialV1,localCustomerCreateAllowedV1,registerManagerLocalCustomerHostV1} from './manager-local-customer-host.mjs';
 import {prepareManagerLocalIsolatedAutonomyV1} from './manager-local-isolated-autonomy.mjs';
 import {verifyManagerWebBuild} from './manager-web-assets.mjs';
@@ -16,11 +16,22 @@ const sha=x=>createHash('sha256').update(x).digest('hex');
 const fields=['schema','mode','status','approval_ref','expires_at','max_runtime_ms','farm_name','isolated_database','external_sources_disabled','production_hold','physical_execution','reference_only','simulated_weather'];
 export function readIsolatedManagerAdmissionV1(file,now=Date.now()){
  const info=lstatSync(file);must(info.isFile()&&!info.isSymbolicLink()&&info.size<=8192&&(info.mode&0o077)===0,'ISOLATED_OWNER_PRIVATE_ADMISSION_REQUIRED');
- const bytes=readFileSync(file),a=JSON.parse(bytes),expiry=Date.parse(a?.expires_at);
- must(a&&Object.keys(a).length===fields.length&&fields.every(k=>Object.hasOwn(a,k))&&a.schema==='geox.manager.local-isolated-autonomy.v1'&&a.mode==='TEST_ONLY'&&a.status==='ACTIVE'&&
+ const bytes=readFileSync(file),a=JSON.parse(bytes),expiry=Date.parse(a?.expires_at),work=a?.reference_only===false;
+ const exact=work?[...fields,'modeled_work']:fields;
+ must(a&&Object.keys(a).length===exact.length&&exact.every(k=>Object.hasOwn(a,k))&&a.schema==='geox.manager.local-isolated-autonomy.v1'&&a.mode==='TEST_ONLY'&&a.status==='ACTIVE'&&
   typeof a.approval_ref==='string'&&/^TEST_ONLY-[A-Za-z0-9_.:-]{1,100}$/.test(a.approval_ref)&&typeof a.farm_name==='string'&&a.farm_name.startsWith('TEST_ONLY ')&&a.farm_name.length<=120&&
   Number.isFinite(expiry)&&expiry>now&&expiry-now<=3600000&&Number.isSafeInteger(a.max_runtime_ms)&&a.max_runtime_ms>=3000&&a.max_runtime_ms<=3600000&&
-  a.isolated_database===true&&a.external_sources_disabled===true&&a.production_hold===true&&a.physical_execution===false&&a.reference_only===true&&a.simulated_weather===true,'ISOLATED_OWNER_ADMISSION_DENIED');
+  a.isolated_database===true&&a.external_sources_disabled===true&&a.production_hold===true&&a.physical_execution===false&&(a.reference_only===true||work)&&a.simulated_weather===true,'ISOLATED_OWNER_ADMISSION_DENIED');
+ if(work){
+ const w=a.modeled_work,keys=['purpose','max_model_water_m3','max_model_operations','source','science','devices'];
+ must(w&&Object.keys(w).length===keys.length&&keys.every(k=>Object.hasOwn(w,k))&&w.purpose==='LIMITED_SIMULATED_IRRIGATION_TEST_ONLY'&&Number.isFinite(w.max_model_water_m3)&&w.max_model_water_m3>0&&w.max_model_water_m3<=10000&&w.max_model_operations===1&&[w.source,w.science,w.devices].every(v=>v&&typeof v==='object'&&!Array.isArray(v)),'ISOLATED_MODELED_WORK_ADMISSION_DENIED');
+ const refs=[a.approval_ref,w.source.approval_ref,w.science.approval_ref,w.devices.approval_ref,w.devices.installation_approval_ref,w.devices.resource_approval_ref,w.devices.work_approval_ref];
+ must(refs.every(x=>typeof x==='string'&&/^TEST_ONLY-[A-Za-z0-9_.:-]{1,100}$/.test(x))&&new Set(refs).size===refs.length&&
+  w.science.source_approval_ref===w.source.approval_ref&&w.source.device_id===w.devices.soil_probe_id&&w.source.mode==='TEST_ONLY'&&w.source.source_lane==='SIMULATED_DEV_ONLY'&&w.source.production_hold===true&&w.source.physical_execution===false&&
+  w.science.test_only===true&&w.science.production_hold===true&&w.science.physical_execution===false&&w.science.action_authority===false&&w.science.scientific_qualification==='NOT_ESTABLISHED'&&
+  !Object.hasOwn(w.source,'scope')&&!Object.hasOwn(w.science,'scope')&&!Object.hasOwn(w.science,'actor_id')&&[w.source.valid_until_ms,w.science.valid_until_ms].every(v=>Number.isSafeInteger(v)&&v>now&&v<=expiry),
+  'ISOLATED_MODELED_WORK_INDEPENDENT_APPROVALS_REQUIRED');
+ }
  return {a,sha256:sha(bytes)};
 }
 async function openPGlite(pglitePath){
@@ -52,19 +63,21 @@ export async function startIsolatedManagerInfrastructureV1({admissionPath,pglite
  const initial=readIsolatedManagerAdmissionV1(admissionPath),a=initial.a;
  const readAdmission=()=>{try{const current=readIsolatedManagerAdmissionV1(admissionPath);return current.sha256===initial.sha256?current.a:null;}catch{return null;}};
  const assets=verifyManagerWebBuild(root,resolve(root,'apps/web/.local-manager-r2-decide/dist'),'r2-decide',{allowDirty:true});
- const db=await openPGlite(pglitePath);let app,autonomy,timer;try{
- await initializeDatabase(db);
+ const work=a.reference_only===false;
+ const infrastructure=work?await (await import('./manager-local-isolated-i1-database.mjs')).openManagerLocalIsolatedI1DatabaseV1({connectionFile:pglitePath,root}):null;
+ const db=work?null:await openPGlite(pglitePath);let app,autonomy,timer;try{
+ if(db)await initializeDatabase(db);
  let queue=Promise.resolve();
- const query=async(sql,args)=>{const r=await db.query(sql,args);return {...r,rowCount:r.rows.length||r.affectedRows||0};};
- const pool={query,connect:async()=>{const before=queue;let release;queue=new Promise(ok=>release=ok);await before;return {query,release};}};
+ const query=async(sql,args)=>{const r=await (infrastructure?.pool??db).query(sql,args);return {...r,rowCount:r.rows.length||r.affectedRows||0};};
+ const pool=infrastructure?.pool??{query,connect:async()=>{const before=queue;let release;queue=new Promise(ok=>release=ok);await before;return {query,release};}};
  const subject=randomUUID(),owner={schema:'geox.local-owner-customer-workspace.v1',decision:'AUTHORIZE_INDEPENDENT_CUSTOMER_TEST_ONLY',subject,
   farm_name:a.farm_name,revision:1,status:'ACTIVE',create_status:'ACTIVE',approval_ref:a.approval_ref,expires_at:a.expires_at,
-  field_grants:['READ_FIELD_GEOMETRY','UPDATE_FIELD','CREATE_PLANNED_SEASON','READ_FIELD_PROGRAM','WRITE_FIELD_PROGRAM','READ_DECISION_BASIS','READ_PRODUCTION_INPUTS','WRITE_PRODUCTION_INPUTS']};
+  field_grants:['READ_FIELD_GEOMETRY','UPDATE_FIELD','CREATE_PLANNED_SEASON','READ_FIELD_PROGRAM','WRITE_FIELD_PROGRAM','READ_DECISION_BASIS','READ_PRODUCTION_INPUTS','WRITE_PRODUCTION_INPUTS',...(work?['READ_FIELD_RESOURCES']:[])]};
  const profile=customerWorkspaceProfile(owner,subject),source={field_id:profile.field_id,provider:'OPEN_METEO_FREE_NONCOMMERCIAL',purpose:'PERSONAL_NONCOMMERCIAL_TEST_ONLY',
   boundary_mode:'CURRENT_SAVED_BOUNDARY',status:'ACTIVE',approval_ref:'TEST_ONLY-simulation-'+randomUUID(),valid_until:a.expires_at};
- owner.r2_field_weather_source=source;
- const readPolicy=()=>readAdmission()?owner:{...owner,status:'REVOKED',create_status:'REVOKED',r2_field_weather_source:{...source,status:'REVOKED'}};
- autonomy=prepareManagerLocalIsolatedAutonomyV1({pool,profile,readPolicy,readAdmission,weatherSource:source});
+ if(!work)owner.r2_field_weather_source=source;
+ const readPolicy=()=>readAdmission()?owner:{...owner,status:'REVOKED',create_status:'REVOKED',...(!work?{r2_field_weather_source:{...source,status:'REVOKED'}}:{})};
+ autonomy=work?await (await import('./manager-local-isolated-modeled-work.mjs')).prepareManagerLocalIsolatedModeledWorkV1({infrastructure,profile,readPolicy,readAdmission}):prepareManagerLocalIsolatedAutonomyV1({pool,profile,readPolicy,readAdmission,weatherSource:source});
  const grants=customerWorkspaceDirectory(readPolicy,profile,async f=>(await query('SELECT field_id FROM public.field_index_v1 WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id=$4',[profile.scope.tenant_id,profile.scope.project_id,profile.scope.group_id,f])).rows.length===1);
  const sessions=new Map(),loginTicket=randomBytes(32).toString('hex');
  const session=req=>{const token=req.headers.cookie?.split('; ').find(x=>x.startsWith('geox_isolated_session='))?.slice('geox_isolated_session='.length);return token&&readAdmission()?sessions.get(token):null;};
@@ -78,7 +91,7 @@ export async function startIsolatedManagerInfrastructureV1({admissionPath,pglite
   reply.header('cache-control','no-store').header('referrer-policy','no-referrer').header('x-content-type-options','nosniff')
    .header('content-security-policy',"default-src 'self'; connect-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; worker-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'");
   if(!req.raw.url.startsWith('/api/v1/'))return;
-  const deny=localCustomerRouteDenialV1({method:req.method,path:req.raw.url,customer:profile,readPolicy,trial:autonomy.composition});
+  const deny=localCustomerRouteDenialV1({method:req.method,path:req.raw.url,customer:profile,readPolicy,trial:autonomy.composition,additionalAllowed:work?autonomy.additionalAllowed:undefined});
   if(deny)return reply.code(403).send({ok:false,error:deny});
   const s=session(req);if(!s)return reply.code(401).send({ok:false,error:'MANAGER_CREDENTIAL_REQUIRED'});
   if(req.method!=='GET'&&(!safeEqual(req.headers['x-fdw-csrf'],s.csrf)||req.headers.origin&&req.headers.origin!==address))return reply.code(403).send({ok:false,error:'ISOLATED_CSRF_DENIED'});
@@ -92,19 +105,19 @@ export async function startIsolatedManagerInfrastructureV1({admissionPath,pglite
  app.get('/auth/login',(req,reply)=>{if(!readAdmission()||!safeEqual(req.query?.ticket,loginTicket))return reply.code(403).type('text/plain').send('请使用本次本机私有 LOGIN_URL；未授权或过期不可登录。');
   const token=randomBytes(32).toString('hex'),csrf=randomBytes(32).toString('hex');if(sessions.size>=16)sessions.clear();sessions.set(token,{token,csrf});return reply.header('set-cookie','geox_isolated_session='+token+'; Path=/; HttpOnly; SameSite=Strict').redirect('/manager/decisions');});
  app.post('/auth/logout',(req,reply)=>{const s=session(req);if(s&&!safeEqual(req.headers['x-fdw-csrf'],s.csrf))return reply.code(403).send({ok:false});if(s)sessions.delete(s.token);return reply.header('set-cookie','geox_isolated_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict').send({ok:true});});
- for(const route of ['/manager','/manager/decisions'])app.get(route,async(_req,reply)=>reply.type('text/html').send((await readFile(assets.index,'utf8')).replace('<div id="root">','<p style="padding:12px">独立 TEST_ONLY 模拟环境：公共天气样例，不是真实来源；仅资料复查，零作业额度。此工作区不访问原机业务资料。</p><div id="root">')));
+ for(const route of ['/manager','/manager/decisions'])app.get(route,async(_req,reply)=>reply.type('text/html').send((await readFile(assets.index,'utf8')).replace('<div id="root">','<p style="padding:12px">独立 TEST_ONLY 模拟环境：不是真实来源或真实作业。'+(work?'有限模拟作业，需独立科学与资源许可；缺项自动等待。':'公共天气样例，仅资料复查，零作业额度。')+'此工作区不访问原机业务资料。</p><div id="root">')));
  for(const [route,file] of assets.assets)app.get(route,async(_req,reply)=>reply.type(typeOf(file)).send(await readFile(file)));
- registerManagerLocalCustomerHostV1(app,pool,{customer:profile,readPolicy,subject,identity,grants,autonomousProductTrial:autonomy.composition});
+ registerManagerLocalCustomerHostV1(app,pool,{customer:profile,readPolicy,subject,identity,grants,autonomousProductTrial:autonomy.composition,productPorts:work?{r2ActiveSeasonIntakeAllowed:g=>customerActiveSeasonIntakeCurrent(readPolicy(),profile,g),...autonomy.productPorts}:undefined});
  must(readAdmission(),'ISOLATED_ADMISSION_REVOKED');
  address=await app.listen({host:'127.0.0.1',port:14279});
  autonomy.start();
  let stopped=false;
- const shutdown=async()=>{if(stopped)return;stopped=true;clearInterval(timer);sessions.clear();await autonomy.close();await app.close();await db.close();for(const sig of ['SIGINT','SIGTERM'])process.removeListener(sig,onSignal);console.log('ISOLATED_MANAGER_STOPPED');};
+ const shutdown=async()=>{if(stopped)return;stopped=true;clearInterval(timer);sessions.clear();await autonomy.close();await app.close();if(db)await db.close();else await infrastructure.close();for(const sig of ['SIGINT','SIGTERM'])process.removeListener(sig,onSignal);console.log('ISOLATED_MANAGER_STOPPED');};
  const onSignal=()=>void shutdown();
  timer=setInterval(()=>{if(!readAdmission())void shutdown();},1000);
  for(const sig of ['SIGINT','SIGTERM'])process.once(sig,onSignal);
- console.log('PASS_ISOLATED_MANAGER_NORMAL_STARTUP / TEST_ONLY / PRODUCTION_HOLD / REFERENCE_ONLY / NO_EXTERNAL_SOURCE');
+ console.log('PASS_ISOLATED_MANAGER_NORMAL_STARTUP / TEST_ONLY / PRODUCTION_HOLD / '+(work?'LIMITED_MODELED_WORK':'REFERENCE_ONLY')+' / NO_EXTERNAL_SOURCE');
  console.log('LOGIN_URL='+address+'/auth/login?ticket='+loginTicket);
  return Object.freeze({stop:shutdown});
- }catch(error){clearInterval(timer);await autonomy?.close();await app?.close().catch(()=>{});await db.close().catch(()=>{});throw error;}
+ }catch(error){clearInterval(timer);await autonomy?.close();await app?.close().catch(()=>{});if(db)await db.close().catch(()=>{});else await infrastructure.close().catch(()=>{});throw error;}
 }

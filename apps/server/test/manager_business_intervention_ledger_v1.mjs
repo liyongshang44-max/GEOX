@@ -24,13 +24,13 @@ function classify(method,path,body){
  if(/\/decision-bases$/.test(p))return {kind:'DECISION_BASIS_REQUEST_TRIGGER_UNRESOLVED',business:true};
  if(/\/(?:production-measures|soil-work|work-records)(?:\/[^/]+\/feedback)?$/.test(p))return {kind:'MANUAL_WORK_OR_FEEDBACK',business:true};
  if(/\/operating-records$/.test(p))return {kind:'MANUAL_OPERATING_RECORD',business:true};
- if(/\/simulated-device-connection$/.test(p))return {kind:'DEVICE_CONNECTION_CONFIRMATION',business:true};
+ if(/\/simulated-device-connection$/.test(p)||(method==='POST'&&/\/resources\/device-connections\/[^/]+$/.test(p)))return {kind:'DEVICE_CONNECTION_CONFIRMATION',business:true};
  return {kind:'UNCLASSIFIED_MANAGER_MUTATION',business:true};
 }
 function pathPattern(path){
  // Retain the route shape, not actual field ids, queries, tokens, source
  // values, GPS coordinates, or attached photos/documents.
- return normalize(path).replace(/(\/fields\/)[^/]+/g,'$1:field').replace(/(\/seasons\/)[^/]+/g,'$1:season').replace(/(\/programs\/)[^/]+/g,'$1:program').replace(/(\/versions\/)[^/]+/g,'$1:version');
+ return normalize(path).replace(/(\/fields\/)[^/]+/g,'$1:field').replace(/(\/seasons\/)[^/]+/g,'$1:season').replace(/(\/programs\/)[^/]+/g,'$1:program').replace(/(\/versions\/)[^/]+/g,'$1:version').replace(/(\/device-connections\/)[^/]+/g,'$1:device');
 }
 function bodyOf(req){try{return req.postDataJSON()??null;}catch{return null;}}
 export function createManagerBusinessInterventionLedgerV1({scenario}){

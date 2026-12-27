@@ -115,6 +115,8 @@ test('catalogue resolver picks exact current seed cultivar and source edition, n
 });
 
 import {prepareManagerModeledThermalInputFromAdmittedHistoryV1} from './manager_simulated_sowing_thermal_v1.js';
+import {resolveManagerIrrigationStageKcV1} from '../domain/decision/manager_raw_irrigation_composition_v1.js';
+import {semanticHashV1} from '../domain/twin_runtime/canonical_identity_v1.js';
 import {admitSimulatedScenarioObservationV1,simulatedScenarioCalendarDigestV1,type SimulatedScenarioCalendarV1,type SimulatedScenarioHistoryV1,type SimulatedScenarioEventV1} from './manager_simulated_scenario_calendar_v1.js';
 test('autonomous thermal assembly reads retained admitted raw extrema, discovers station by capability, and rejects incomplete/tampered records',async()=>{
  const simFlags={test_only:true,production_hold:true,physical_execution:false,action_authority:false} as const;
@@ -156,4 +158,20 @@ test('autonomous thermal assembly reads retained admitted raw extrema, discovers
  assert.equal((await prepareManagerModeledThermalInputFromAdmittedHistoryV1({...opts,catalog:[]})).status,'HOLD');
  assert.equal((await prepareManagerModeledThermalInputFromAdmittedHistoryV1({...opts,readRawFacts:async(ids)=>(await opts.readRawFacts(ids)).slice(1)})).status,'HOLD');
  assert.equal((await prepareManagerModeledThermalInputFromAdmittedHistoryV1({...opts,readRawFacts:async(ids)=>(await opts.readRawFacts(ids)).map(row=>row.record_json.payload.metric==='daily_max_temp_f'?{...row,record_json:{...row.record_json,payload:{...row.record_json.payload,value:200}}}:row)})).status,'HOLD');
+ // The shared I1 stage projection consumes the same admitted raw extrema
+ // and actual *simulated* sowing receipt. No test stage or preset depletion.
+ for(let n=3;n<=80;n++){const t=now+1000+n*100;admit(station,t,n,[src(station,'daily_min_temp_f','degF',60,t),src(station,'daily_max_temp_f','degF',76,t)]);}
+ const later=await prepareManagerModeledThermalInputFromAdmittedHistoryV1({...opts,history:prior});
+ if(later.status!=='SIMULATED_THERMAL_INPUT_READY')throw Error(later.reason);
+ const wall= new Date(now+3600000).toISOString(),until= new Date(now+73*3600000).toISOString(),zone={tenant_id:scope.tenant_id,project_id:scope.project_id,group_id:scope.group_id,field_id:scope.field_id,season_id:scope.season_id,zone_id:'test-zone'};
+ const mapping={R5_DENT_OR_LATER_PRE_R6_MODEL_ESTIMATE:['LATE_SEASON']},schedule=[{stage_code:'LATE_SEASON',kc:0.6}];
+ const waterUse={scope:zone,available_at:wall,valid_until:until,ref:{ref:'test:retained-water-use',hash:semanticHashV1({mapping,schedule})},mapping,schedule};
+ const farmProgram={fact_id:program,payload:{...scope,crop_code:'CORN',targets:{yield_target_basis:{product_type:'GRAIN_MAIZE'}}}};
+ const request={program:farmProgram,scope:zone,asOf:wall,until,observedAt:wall,thermal:null,modeled:{input:{...later.input,receipt:v.receipt},calendar:c,history:prior!,wall_as_of:wall},waterUse};
+ const stage=resolveManagerIrrigationStageKcV1(request);
+ assert(stage);assert.equal(stage.kc.stage_code,'LATE_SEASON');assert.equal(stage.kc.kc,0.6);
+ assert.equal(stage.modeledReference?.actual_sowing_established,false);
+ assert.equal(stage.stage.observed_biological_stage_claimed,false);
+ assert.equal(resolveManagerIrrigationStageKcV1({...request,waterUse:{...waterUse,mapping:{}}}),null);
+ assert.equal(resolveManagerIrrigationStageKcV1({...request,modeled:{...request.modeled,input:{...request.modeled.input,history:{...request.modeled.input.history,days:request.modeled.input.history.days.slice(1)}}}}),null);
 });

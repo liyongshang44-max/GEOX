@@ -108,6 +108,50 @@ export function resolveManagerRawRootZoneObservationV1(
  }catch{return null;}
 }
 
+// Shared existing stage/Kc reference projection, extracted unchanged from the
+// raw-observation forecast composer. Native I1 can consume the same
+// calculated stage and Kc before producing its own forecast, without running
+// a second water-balance or claiming actual sowing. The retained source
+// custody and current approvals remain duties of the trusted caller.
+export function resolveManagerIrrigationStageKcV1({program,scope,asOf,until,observedAt,thermal,modeled,waterUse:u}:{
+ program:RawIrrigationInputV1['program'];scope:Scope;asOf:string;until:string;observedAt:string;
+ thermal:Thermal|null;modeled:ModeledThermal|null;waterUse:RawIrrigationInputV1['waterUse'];
+}){
+ try{
+  const crop=modeled?.input.crop_code??thermal?.crop_code,thermalScope=modeled?.input.scope??thermal?.scope;
+  if(!!thermal===!!modeled||crop!=='CORN'||program.payload.crop_code!=='CORN'||program.payload.targets?.yield_target_basis?.product_type!=='GRAIN_MAIZE'||
+    (modeled?.input.program_fact_id??thermal?.scope.program_fact_id)!==program.fact_id||
+    !keys.slice(0,5).every(k=>scope[k]===thermalScope?.[k as Exclude<typeof k,'zone_id'>]&&program.payload[k]===scope[k])||
+    !same(scope,u.scope)||!ref(u.ref)||![asOf,until,observedAt,u.available_at,u.valid_until].every(instant)||
+    !asOf.endsWith(':00:00.000Z')||until<=asOf||u.available_at>asOf||u.valid_until<until||
+    (modeled?modeled.wall_as_of!==asOf:thermal!.as_of!==asOf))return null;
+  const th=thermal?projectRetainedManagerThermalSourceV1(thermal):null;
+  let stage=th&&'stage_authority' in th?th.stage_authority:null;
+  let modelResult:ReturnType<typeof projectManagerModeledSowingThermalV1>|null=null;
+  if(modeled){
+   const m=modeled.input,h=modeled.history;
+   if(program.payload.manager_reported_sowing||!validateSimulatedScenarioHistoryIntegrityV1(modeled.calendar,h)||modeled.calendar.program_fact_id!==program.fact_id||modeled.calendar.crop_code!==program.payload.crop_code||m.scope.program_id!==program.payload.program_id||!keys.slice(0,5).every(k=>modeled.calendar.scope[k as Exclude<typeof k,'zone_id'>]===scope[k]))return null;
+   const logicalDay=m.calendar.logical_as_of.slice(0,10),sown=h.admissions.find(a=>a.kind==='SOWING_RECEIPT');
+   if(!sown||sown.sowing_receipt_id!==m.receipt.receipt_id||sown.wall_observed_at_ms!==m.receipt.simulated_observed_at_ms||sown.modeled_day!==m.calendar.modeled_sowing_day||sown.admission_sha256!==m.calendar.sowing_admission_sha256||h.admissions.at(-1)?.modeled_day!==logicalDay||h.admissions.some(a=>a.modeled_day>logicalDay||a.wall_observed_at_ms>Date.parse(observedAt))||
+    !m.history.days.every(d=>h.admissions.some(a=>a.kind==='OBSERVATION'&&(a.primary_raw_fact_id===d.raw_fact_ref||a.source_event_ref===d.raw_fact_ref)&&a.modeled_day>d.local_date&&a.modeled_day<=logicalDay&&a.wall_observed_at_ms<=Date.parse(observedAt)&&a.raw_refs.some(r=>r===d.raw_fact_ref+':'+d.raw_fact_sha256))))return null;
+   const projected=projectManagerModeledSowingThermalV1(m);modelResult=projected;
+   if(projected.status!=='SIMULATED_THERMAL_MODEL_REFERENCE'||!projected.stage.resolved_biological_stage)return null;
+   // The biological descriptor is model-only with the logical crop calendar.
+   // It stays private to this synthetic forecast and is never published as a
+   // retained actual-sowing stage authority.
+   const evidence=[{ref:'test:modeled-thermal:'+projected.result_sha256,hash:'sha256:'+projected.result_sha256,occurred_at:null,available_at:m.calendar.logical_as_of},{ref:'test:scenario-history:'+h.history_sha256,hash:'sha256:'+h.history_sha256,occurred_at:null,available_at:m.calendar.logical_as_of}];
+   stage=resolveBiologicalStageAuthorityV1({authority_id:'test:modeled-calendar:'+projected.result_sha256,authority_version:'TEST_ONLY-modeled-calendar-v1',scope,crop_code:m.crop_code,cultivar_or_hybrid_id:m.cultivar_id,as_of_logical_time:m.calendar.logical_as_of,valid_from:m.calendar.logical_as_of,valid_until:new Date(Date.parse(m.calendar.logical_as_of)+4*86400000).toISOString(),epistemic_class:'THERMAL_MODEL_DERIVED',biological_stage_system:'CORN_RESIDUAL_TO_MATURITY_MODEL_V1',candidate_biological_stages:projected.stage.candidate_biological_stages,observed_biological_stage_claimed:false,evidence,method_ref:m.policy.source_ref,method_hash:'sha256:'+m.policy.content_sha256,uncertainty_contract_ref:'test:modeled-temperature-uncertainty',uncertainty_contract_hash:'sha256:'+projected.result_sha256,limitation_codes:['TEST_ONLY_SIMULATED_CROP_CALENDAR','NOT_ACTUAL_SOWING_OR_MATURITY','WALL_RELATIVE_SIMULATION_FORECAST','NO_ACTION_AUTHORITY']});
+  }
+  if(!stage||!same(scope,stage.scope)||!stage.resolved_biological_stage||!modeled&&(stage.valid_from>asOf||stage.valid_until<until))return null;
+  const resolved=mapBiologicalAuthorityToWaterUseStageV1(stage,u.mapping);
+  const kc=resolveCropWaterUseKcFromFrozenScheduleV1(resolved.resolved_water_use_stage,u.schedule);
+  if(!num(kc.kc,0.01,2))return null;
+  const modeledReference=modelResult?.status==='SIMULATED_THERMAL_MODEL_REFERENCE'?{semantics:'SIMULATED_LOGICAL_CROP_CALENDAR_WALL_RELATIVE_FORECAST_ONLY',logical_as_of:modelResult.calendar.logical_as_of,model_result_sha256:modelResult.result_sha256,history_sha256:modeled!.history.history_sha256,actual_sowing_established:false,test_only:true}:null;
+  const stageRef=derived(modeledReference?{stage,modeled_reference:modeledReference}:stage),kcRef=derived({stage:stageRef,water_use:u.ref,resolved,kc});
+  return {stage,kc,stageRef,kcRef,th,modeledReference,modelResult};
+ }catch{return null;}
+}
+
 export function composeManagerRawIrrigationV1(input:RawIrrigationInputV1){return compose(input);}
 export function composeManagerModeledCalendarIrrigationV1(input:Omit<RawIrrigationInputV1,'thermal'>&{modeledThermal:ModeledThermal}){
  return compose(input);
@@ -134,29 +178,9 @@ function compose(input:RawIrrigationInputV1|Omit<RawIrrigationInputV1,'thermal'>
     w.available_at>asOf||u.available_at>asOf||w.hours.length!==72)return null;
   const start=new Date(Date.parse(asOf)+3600000).toISOString(),until=new Date(Date.parse(start)+3*86400000).toISOString();
   if(w.valid_until<until||u.valid_until<until||soil.effective_from>asOf||soil.effective_until<until)return null;
-  const th=thermal?projectRetainedManagerThermalSourceV1(thermal):null;
-  let stage=th&&'stage_authority' in th?th.stage_authority:null;
-  let modelResult:ReturnType<typeof projectManagerModeledSowingThermalV1>|null=null;
-  if(modeled){
-   const m=modeled.input,h=modeled.history;
-   if(program.payload.manager_reported_sowing||!validateSimulatedScenarioHistoryIntegrityV1(modeled.calendar,h)||modeled.calendar.program_fact_id!==program.fact_id||modeled.calendar.crop_code!==program.payload.crop_code||m.scope.program_id!==program.payload.program_id||!keys.slice(0,5).every(k=>modeled.calendar.scope[k as Exclude<typeof k,'zone_id'>]===scope[k]))return null;
-   const logicalDay=m.calendar.logical_as_of.slice(0,10),sown=h.admissions.find(a=>a.kind==='SOWING_RECEIPT');
-   if(!sown||sown.sowing_receipt_id!==m.receipt.receipt_id||sown.wall_observed_at_ms!==m.receipt.simulated_observed_at_ms||sown.modeled_day!==m.calendar.modeled_sowing_day||sown.admission_sha256!==m.calendar.sowing_admission_sha256||h.admissions.at(-1)?.modeled_day!==logicalDay||h.admissions.some(a=>a.modeled_day>logicalDay||a.wall_observed_at_ms>Date.parse(o.observed_at))||
-    !m.history.days.every(d=>h.admissions.some(a=>a.kind==='OBSERVATION'&&(a.primary_raw_fact_id===d.raw_fact_ref||a.source_event_ref===d.raw_fact_ref)&&a.modeled_day>d.local_date&&a.modeled_day<=logicalDay&&a.wall_observed_at_ms<=Date.parse(o.observed_at)&&a.raw_refs.some(r=>r===d.raw_fact_ref+':'+d.raw_fact_sha256))))return null;
-   const projected=projectManagerModeledSowingThermalV1(m);modelResult=projected;
-   if(projected.status!=='SIMULATED_THERMAL_MODEL_REFERENCE'||!projected.stage.resolved_biological_stage)return null;
-   // The biological descriptor is model-only with the logical crop calendar.
-   // It stays private to this synthetic forecast and is never published as a
-   // retained actual-sowing stage authority.
-   const evidence=[{ref:'test:modeled-thermal:'+projected.result_sha256,hash:'sha256:'+projected.result_sha256,occurred_at:null,available_at:m.calendar.logical_as_of},{ref:'test:scenario-history:'+h.history_sha256,hash:'sha256:'+h.history_sha256,occurred_at:null,available_at:m.calendar.logical_as_of}];
-   stage=resolveBiologicalStageAuthorityV1({authority_id:'test:modeled-calendar:'+projected.result_sha256,authority_version:'TEST_ONLY-modeled-calendar-v1',scope,crop_code:m.crop_code,cultivar_or_hybrid_id:m.cultivar_id,as_of_logical_time:m.calendar.logical_as_of,valid_from:m.calendar.logical_as_of,valid_until:new Date(Date.parse(m.calendar.logical_as_of)+4*86400000).toISOString(),epistemic_class:'THERMAL_MODEL_DERIVED',biological_stage_system:'CORN_RESIDUAL_TO_MATURITY_MODEL_V1',candidate_biological_stages:projected.stage.candidate_biological_stages,observed_biological_stage_claimed:false,evidence,method_ref:m.policy.source_ref,method_hash:'sha256:'+m.policy.content_sha256,uncertainty_contract_ref:'test:modeled-temperature-uncertainty',uncertainty_contract_hash:'sha256:'+projected.result_sha256,limitation_codes:['TEST_ONLY_SIMULATED_CROP_CALENDAR','NOT_ACTUAL_SOWING_OR_MATURITY','WALL_RELATIVE_SIMULATION_FORECAST','NO_ACTION_AUTHORITY']});
-  }
-  if(!stage||!same(scope,stage.scope)||!stage.resolved_biological_stage||!modeled&&(stage.valid_from>asOf||stage.valid_until<until))return null;
-  const resolved=mapBiologicalAuthorityToWaterUseStageV1(stage,u.mapping);
-  const kc=resolveCropWaterUseKcFromFrozenScheduleV1(resolved.resolved_water_use_stage,u.schedule);
-  if(!num(kc.kc,0.01,2))return null;
-  const modeledReference=modelResult?.status==='SIMULATED_THERMAL_MODEL_REFERENCE'?{semantics:'SIMULATED_LOGICAL_CROP_CALENDAR_WALL_RELATIVE_FORECAST_ONLY',logical_as_of:modelResult.calendar.logical_as_of,model_result_sha256:modelResult.result_sha256,history_sha256:modeled!.history.history_sha256,actual_sowing_established:false,test_only:true}:null;
-  const stageRef=derived(modeledReference?{stage,modeled_reference:modeledReference}:stage),kcRef=derived({stage:stageRef,water_use:u.ref,resolved,kc});
+  const stageResult=resolveManagerIrrigationStageKcV1({program,scope,asOf,until,observedAt:o.observed_at,thermal,modeled,waterUse:u});
+  if(!stageResult)return null;
+  const {stage,kc,stageRef,th,modeledReference,modelResult,kcRef}=stageResult;
   const {ref:soilRef,...rest}=soil;
   const config:CustomerScalarRuntimeConfigV1={...rest,crop_stage_code:kc.stage_code,crop_context_ref:stageRef.ref,kc_decimal:six(kc.kc)};
   const valid=validateCustomerScalarRuntimeConfigV1(config),depth=Number(valid.math_config.root_zone_depth_mm);
