@@ -68,6 +68,30 @@ function readRaw(c:SimulatedScenarioCalendarV1,b:SimulatedScenarioCalendarBindin
  if(row.fact_id!=='raw_'+d||p.telemetry_id!==d)return null;
  return {fact_id:row.fact_id,metric:p.metric,unit:p.unit,value:p.value,ref:row.fact_id+':'+digest([p.value,p.unit,t])};
 }
+// A read-only TEST_ONLY projection of retained, hash-bound environmental measurements.
+// Do not use this as a public forecast, satellite image, or physical-device reading.
+export function simulatedEnvironmentalAdmissionsV1(c:SimulatedScenarioCalendarV1,h:SimulatedScenarioHistoryV1){
+ if(!validateSimulatedScenarioHistoryIntegrityV1(c,h))return [];
+ const observation=h.admissions.filter(a=>a.kind==='OBSERVATION');
+ const weather=observation.filter(a=>a.primary_metric==='daily_min_temp_f'||a.primary_metric==='daily_max_temp_f').slice(-7);
+ const soil=['soil_temperature','soil_moisture'].flatMap(metric=>observation.filter(a=>a.primary_metric===metric).slice(-1));
+ return [...weather,...soil].sort((a,b)=>b.wall_observed_at_ms-a.wall_observed_at_ms);
+}
+export function projectSimulatedEnvironmentalObservationsV1(c:SimulatedScenarioCalendarV1,h:SimulatedScenarioHistoryV1,rows:SimulatedScenarioRawRowV1[]){
+ const admissions=simulatedEnvironmentalAdmissionsV1(c,h),byId=new Map(rows.map(r=>[r.fact_id,r]));
+ const allowed:Record<string,string>={daily_min_temp_f:'degF',daily_max_temp_f:'degF',soil_temperature:'celsius',soil_moisture:'percent'};
+ const observations=admissions.flatMap(a=>{
+  const binding=c.bindings.find(b=>b.device_id===a.device_id);if(!binding)return [];
+  return a.raw_refs.flatMap(ref=>{
+   const row=byId.get(ref.split(':')[0]);if(!row)return [];
+   const x=readRaw(c,binding,row,a.wall_observed_at_ms);
+   if(!x||x.ref!==ref||typeof x.value!=='number'||allowed[x.metric]!==x.unit||!binding.observations.some(m=>m.metric===x.metric&&m.unit===x.unit))return [];
+   if(x.metric==='soil_moisture'&&(x.value<0||x.value>100))return [];
+   return [{modeled_day:a.modeled_day,observed_at_ms:a.wall_observed_at_ms,metric:x.metric,unit:x.unit,value:x.value,source_fact_ref:x.fact_id,source_fact_sha256:ref.split(':')[1],admission_sha256:a.admission_sha256}];
+  });
+ });
+ return {status:observations.length?'RETAINED_SIMULATED_OBSERVATIONS':'NO_RETAINED_SIMULATED_OBSERVATIONS',observations,...flags,source_lane:'SIMULATED_DEV_ONLY' as const};
+}
 const stop=(reason:string)=>({status:'HOLD' as const,reason,...flags});
 export function admitSimulatedScenarioObservationV1(i:AdmitSimulatedScenarioInputV1){
  try{

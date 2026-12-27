@@ -269,3 +269,8 @@
 @media(max-width:900px){.r2CustomerApp .gxFieldRail>.gxFieldMenuToggle{justify-content:space-between!important;text-align:left;gap:12px}}
 
 .gxPlanSeasonChoice{margin-top:8px;padding:10px 12px;background:#fff9e9;border:1px solid #e8d9ac;border-radius:10px;color:#58471f;font-size:13px}.gxPlanSeasonChoice p{margin:0 0 6px}.gxPlanSeasonChoice article{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:5px}.gxPlanSeasonChoice article button{font-size:12px}
+/* Autonomous operation is the primary product surface; reference details remain available. */
+.gxTrialEnvironment{margin:10px 0;padding:12px;background:#fff;border:1px solid #d9e8df;border-radius:10px}
+.gxTrialEnvironment h4{margin:0 0 6px}.gxTrialMetrics{grid-template-columns:repeat(auto-fit,minmax(135px,1fr))}
+.gxTrialEnvironment table{width:100%;border-collapse:collapse;margin-top:8px}.gxTrialEnvironment th,.gxTrialEnvironment td{padding:7px;text-align:left;border-bottom:1px solid #dce6e1}
+.r2CustomerApp .gxSharedPlanContext .gxPrimaryAction.customerButton{background:#17694f;color:#fff;padding:7px 12px}
