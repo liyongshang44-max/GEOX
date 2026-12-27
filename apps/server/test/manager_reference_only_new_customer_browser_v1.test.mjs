@@ -3,6 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import Fastify from 'fastify';
+import {createManagerBusinessInterventionLedgerV1} from './manager_business_intervention_ledger_v1.mjs';
 import {readFile,writeFile,mkdir} from 'node:fs/promises';
 import {dirname,join} from 'node:path';
 import {chromium,expect} from '@playwright/test';
@@ -15,6 +16,7 @@ import {createManagerReferenceOnlyProductTrialCompositionV1} from '../src/module
 const pg=process.env.GEOX_TEST_SOWING_PGLITE_MODULE;
 test('new authorized customer creates field, boundary, plan and seed photo before one reference-only trial', {skip:!pg,timeout:120000}, async t=>{
  const {PGlite}=await import(pg),db=new PGlite(),app=Fastify();
+ const intervention=createManagerBusinessInterventionLedgerV1({scenario:'TEST_ONLY_NEW_CUSTOMER_REFERENCE_BROWSER'});
  t.after(async()=>{await app.close();await db.close();});
  // Advance only the isolated provider cadence clock. All retrieved-at
  // timestamps stay before the REAL authorization/host clock. Never extend or
@@ -26,10 +28,11 @@ test('new authorized customer creates field, boundary, plan and seed photo befor
  const subject='bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb',owner={schema:'geox.local-owner-customer-workspace.v1',decision:'AUTHORIZE_INDEPENDENT_CUSTOMER_TEST_ONLY',subject,farm_name:'TEST_ONLY no-device public weather',revision:1,status:'ACTIVE',create_status:'ACTIVE',approval_ref:'TEST_ONLY-no-device-owner',expires_at:new Date(expiry).toISOString(),field_grants:['READ_FIELD_GEOMETRY','UPDATE_FIELD','CREATE_PLANNED_SEASON','READ_FIELD_PROGRAM','WRITE_FIELD_PROGRAM','READ_DECISION_BASIS','READ_PRODUCTION_INPUTS','WRITE_PRODUCTION_INPUTS']};
  const profile=customerWorkspaceProfile(owner,subject),A=profile.field_id,actor='fdw_'+subject;
  const source={field_id:A,provider:'OPEN_METEO_FREE_NONCOMMERCIAL',purpose:'PERSONAL_NONCOMMERCIAL_TEST_ONLY',boundary_mode:'CURRENT_SAVED_BOUNDARY',status:'ACTIVE',approval_ref:'TEST_ONLY-isolated-public-weather',valid_until:new Date(start+30*60000).toISOString()};
- owner.r2_field_weather_source=source;
+ owner.r2_field_weather_source=source;intervention.recordEnvironmentPrerequisite('INDEPENDENT_TEST_OWNER_POLICY_AND_PUBLIC_WEATHER_SOURCE_ADMISSION','COMPLETED',{real_provider:false,real_customer_identity:false});
  await db.exec(`CREATE TABLE public.facts(fact_id text PRIMARY KEY,occurred_at timestamptz NOT NULL,source text NOT NULL,record_json jsonb NOT NULL); CREATE TABLE public.twin_fact_visibility_epoch_v1(visibility_epoch_id text PRIMARY KEY,status text); INSERT INTO public.twin_fact_visibility_epoch_v1 VALUES('visibility-epoch-testing','ACTIVE'); CREATE TABLE public.twin_fact_visibility_index_v1(fact_id text PRIMARY KEY,visibility_epoch_id text,visibility_anchor_xid8 xid8); CREATE TABLE public.field_index_v1(tenant_id text,project_id text,group_id text,field_id text,name text,field_name text,area_ha numeric,area_m2 numeric,geojson_json jsonb,status text,created_ts_ms bigint,updated_ts_ms bigint,PRIMARY KEY(tenant_id,field_id)); CREATE TABLE public.field_polygon_v1(tenant_id text,field_id text,polygon_geojson_json jsonb,updated_ts_ms bigint,PRIMARY KEY(tenant_id,field_id)); CREATE TABLE public.field_season_index_v1(tenant_id text,field_id text,season_id text,name text,crop text,start_date date,end_date date,status text,created_ts_ms bigint,updated_ts_ms bigint,PRIMARY KEY(tenant_id,field_id,season_id));`);
  await db.exec(await readFile(new URL('../db/migrations/2026_06_06_c8_formal_e2e_telemetry_projection_v1.sql',import.meta.url),'utf8'));
  await db.exec('CREATE TABLE IF NOT EXISTS device_status_index_v1(tenant_id text,device_id text,last_telemetry_ts_ms bigint,last_heartbeat_ts_ms bigint,battery_percent int,rssi_dbm int,fw_ver text,updated_ts_ms bigint,PRIMARY KEY(tenant_id,device_id)); CREATE TABLE IF NOT EXISTS device_binding_index_v1(tenant_id text,device_id text,field_id text,bound_ts_ms bigint)');
+ intervention.recordEnvironmentPrerequisite('ISOLATED_DATABASE_SCHEMA_PREPARED');
  const saved=async fid=>(await fieldWeatherLocationFromReaderV1(pool,{...profile.scope,field_id:fid},fid)).binding;
  const selected=b=>{const s=customerWorkspaceWeatherSelection(owner,subject,b);if(!s)throw Error('FIELD_WEATHER_SOURCE_NOT_CURRENT');return s;};
  const host=createLocalFieldWeatherReaders({scope:profile.scope,anchor:A,customer:profile,subject,readPolicy:()=>owner,sourceCurrent:selected,readSavedBoundary:saved,clock:()=>providerNow,
@@ -40,7 +43,7 @@ test('new authorized customer creates field, boundary, plan and seed photo befor
    return new Response(JSON.stringify({utc_offset_seconds:0,hourly_units:{temperature_2m:'°C',precipitation:'mm',et0_fao_evapotranspiration:'mm'},hourly:{time,temperature_2m:time.map(()=>marker),precipitation:time.map(()=>0),et0_fao_evapotranspiration:time.map(()=>null)}}));
   }});
  const [loop]=createLocalFieldWeatherRefreshWindows({mode:'TEST_ONLY',approvalRef:source.approval_ref,validUntil:source.valid_until},{customer:profile,subject,anchor:A,enabled:true,readPolicy:()=>owner,readSavedBoundary:saved,host,clock:()=>providerNow});
- assert.equal(await loop.tick(),'WAIT_FOR_SAVED_BOUNDARY');assert.equal(providerCalls,0);
+ assert.equal(await loop.tick(),'WAIT_FOR_SAVED_BOUNDARY');assert.equal(providerCalls,0);intervention.recordEnvironmentPrerequisite('SIMULATED_PUBLIC_PROVIDER_AND_CADENCE_HOST_PREPARED','COMPLETED',{requires_harness_clock_advance:true});
  let closed=false,working=false;
  const timer=setInterval(async()=>{if(closed||working)return;working=true;try{const status=await loop.tick();if(status!=='NOT_DUE')scheduledTicks.push(status);}catch(e){hostError=e;}finally{working=false;}},100);
  t.after(()=>{closed=true;clearInterval(timer);loop.stop();});
@@ -70,6 +73,7 @@ test('new authorized customer creates field, boundary, plan and seed photo befor
  // Reuse the exact provider-neutral TEST_ONLY manager session pattern of the
  // normal product browser. No identity creation, external IdP or new grant.
  const hasSession=req=>req.headers.cookie?.split('; ').includes('geox_c_test='+credential);
+ intervention.installServerObserver(app,{isManagerRequest:hasSession});
  app.addHook('onRequest',async(req,reply)=>{
   if(!req.raw.url.startsWith('/api/v1/'))return;
   if(!hasSession(req))return reply.code(401).send({ok:false});
@@ -95,19 +99,19 @@ test('new authorized customer creates field, boundary, plan and seed photo befor
  const rect=name=>page.getByRole('region',{name,exact:true});
  const day=n=>new Date(Date.now()+n*86400000).toISOString().slice(0,10);
  console.log('PHASE login');await page.goto(address+'/manager/decisions');await page.getByRole('link',{name:'经理登录'}).click();
- console.log('PHASE field');await page.getByLabel('第一块田名称').fill('TEST_ONLY 新客户田块');await action('确认登记第一块田').click();
+ console.log('PHASE field');await page.getByLabel('第一块田名称').fill('TEST_ONLY 新客户田块');await action('确认登记第一块田').click();await expect(action('打开首块田边界')).toBeVisible();intervention.recordManagerInputAction('FIELD_REGISTRATION');
  console.log('PHASE boundary');await action('打开首块田边界').click();
  const polygon={type:'Polygon',coordinates:[[[5.2,52.1],[5.203,52.1],[5.203,52.103],[5.2,52.103],[5.2,52.1]]]};
  const land=rect('田块档案');
- await land.getByLabel('选择边界文件',{exact:true}).setInputFiles({name:'TEST_ONLY-boundary.geojson',mimeType:'application/geo+json',buffer:Buffer.from(JSON.stringify(polygon))});
- await land.getByRole('button',{name:'确认保存边界',exact:true}).click();await expect(land.getByText(/边界已保存并完成原生回读/)).toBeVisible();
+ await land.getByLabel('选择边界文件',{exact:true}).setInputFiles({name:'TEST_ONLY-boundary.geojson',mimeType:'application/geo+json',buffer:Buffer.from(JSON.stringify(polygon))});intervention.recordManagerInputAction('FIELD_BOUNDARY_FILE_INPUT');
+ await land.getByRole('button',{name:'确认保存边界',exact:true}).click();await expect(land.getByText(/边界已保存并完成原生回读/)).toBeVisible();intervention.recordManagerInputAction('FIELD_BOUNDARY_SAVE');
  console.log('PHASE plan');const nav=page.getByRole('navigation',{name:'田块工作区导航'});
  await nav.getByRole('button',{name:'生产季计划',exact:true}).click();await action('已确定玉米 · 新建计划季').click();
  await page.getByLabel('计划开始日期').fill(day(-1));await page.getByLabel('计划结束日期').fill(day(130));
  await page.getByText('补充生产目标与品种（选填）',{exact:true}).click();
  await page.getByLabel('计划收获商品',{exact:true}).selectOption('GRAIN_MAIZE');await page.getByLabel('目标产量 t/ha').fill('10');
  const planResponse=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/v1/manager/fields/'+A+'/programs'&&r.request().method()==='POST');
- await action('保存种植方案').click();const response=await planResponse;assert.equal(response.status(),200);const p=(await response.json()).item;
+ await action('保存种植方案').click();const response=await planResponse;assert.equal(response.status(),200);const p=(await response.json()).item;intervention.recordManagerInputAction('PRODUCTION_PLAN_AND_SEASON_SAVE');
  const {fact_id:program_fact_id}=p,scope={...profile.scope,field_id:A,season_id:p.payload.season_id,program_id:p.payload.program_id};
  assert.equal(p.payload.targets.yield_kg_per_ha,10000);
  const url='/api/v1/manager/fields/'+A+'/programs/'+p.payload.program_id+'/autonomous-trial',actions=[];
@@ -117,23 +121,23 @@ test('new authorized customer creates field, boundary, plan and seed photo befor
  const path='/api/v1/manager/fields/'+A+'/seasons/'+scope.season_id+'/production-inputs';
  const preview=page.waitForResponse(r=>new URL(r.url()).pathname===path&&r.request().method()==='POST'&&r.request().postDataJSON()?.mode==='PREVIEW_SEED_LABEL');
  await seed.getByRole('region',{name:'扫描种子标签'}).locator('input[type=file]').setInputFiles(new URL('./fixtures/TEST_ONLY-MAIZE-FAO-PHONE.jpg',import.meta.url).pathname);
- const photo=await preview;assert.equal(photo.status(),200);const recognized=(await photo.json()).item;assert.equal(recognized.crop_hint,'MAIZE');
+ const photo=await preview;assert.equal(photo.status(),200);intervention.recordManagerInputAction('SEED_PHOTO_INPUT');const recognized=(await photo.json()).item;assert.equal(recognized.crop_hint,'MAIZE');
  await expect(seed.getByText('标签内容已识别，请一次核对后保存。',{exact:true})).toBeVisible();
- await seed.getByRole('button',{name:'保存资料',exact:true}).click();await expect(seed.getByText('已保存并回读确认')).toBeVisible();
+ await seed.getByRole('button',{name:'保存资料',exact:true}).click();await expect(seed.getByText('已保存并回读确认')).toBeVisible();intervention.recordManagerInputAction('SEED_CONFIRMATION');
  const seedRead=await page.evaluate(p=>fetch(p).then(r=>r.json()).then(x=>x.item),path);
  assert.equal(seedRead.versions.length,1);assert.equal(seedRead.current.original_sha256,recognized.original_sha256);
- console.log('PHASE admission');admitted=true; // Independent TEST_ONLY owner-directory approval, not a browser write.
+ console.log('PHASE admission');admitted=true;intervention.recordEnvironmentPrerequisite('INDEPENDENT_FIELD_REFERENCE_ONLY_ADMISSION_AFTER_PLAN_SAVE','COMPLETED',{manager_write:false}); // Independent TEST_ONLY owner-directory approval, not a browser write.
  await nav.getByRole('button',{name:'生产季计划',exact:true}).click();
  const life=page.getByRole('region',{name:'自主试运行授权与状态'}),weather=life.getByRole('region',{name:'公共天气参考状态'});
  const startButton=life.getByRole('button',{name:'批准并开始自主试运行',exact:true});
  await expect(startButton).toBeVisible({timeout:15000});await expect(life.getByText(/全部作业额度为零/)).toBeVisible();await expect(life.getByText(/不授权模拟或实际作业/)).toBeVisible();
  console.log('PHASE start');const startResponse=page.waitForResponse(r=>new URL(r.url()).pathname===url&&r.request().method()==='POST');
- await startButton.click();const started=(await(await startResponse).json()).item;assert.equal(started.state,'RUNNING');assert.equal(started.reference_only,true);
+ await startButton.click();const started=(await(await startResponse).json()).item;assert.equal(started.state,'RUNNING');assert.equal(started.reference_only,true);intervention.recordManagerInputAction('START_AUTHORIZATION');intervention.beginBackground({browser_closed:false,session_logged_out:false});
  const call=async method=>{assert.equal(method,'GET');const r=await page.evaluate(async url=>await fetch(url).then(x=>x.json()),url);assert.equal(r.ok,true);return r.item;};
  const model=async()=>{const rows=(await query("SELECT record_json#>'{payload,body,event,checkpoint}' AS checkpoint FROM public.facts WHERE source='fop/autonomous/product-model/test-only/v1' AND record_json#>>'{payload,kind}'='CHECKPOINT' ORDER BY (record_json#>>'{payload,body,event,revision}')::int DESC LIMIT 1")).rows;return rows[0]?.checkpoint??null;};
  const wait=async predicate=>{for(let i=0;i<120;i++){if(hostError)throw hostError;const value=await model();if(value&&predicate(value))return value;await new Promise(ok=>setTimeout(ok,100));}
   throw Error('C_AUTONOMOUS_PUBLIC_ENV_TIMEOUT '+JSON.stringify({checkpoint:await model(),providerCalls,scheduledTicks}));};
- const advance=()=>{providerNow+=300000;};
+ const advance=()=>{providerNow+=300000;intervention.recordTechnicalAction('ADVANCE_ISOLATED_PROVIDER_CADENCE_CLOCK',{advance_ms:300000});};
  // Only background journals are observed until the final ordinary GET.
  // No simulated device event, manager calculation, refresh button or POST.
  const initial=await wait(cp=>cp.environment_reference?.status);assert.equal(initial.state,'WAIT');assert(Number.isFinite(initial.next_check_at_ms));
@@ -144,9 +148,9 @@ test('new authorized customer creates field, boundary, plan and seed photo befor
  const second=await wait(cp=>cp.revision>first.revision&&cp.environment_reference?.status==='RETAINED_WEATHER_REFERENCE'&&cp.environment_reference.trace.result_sha256!==a.result_sha256);
  assert(providerCalls>=2);assert.equal(second.state,'WAIT');assert.equal(second.environment_reference.trace.program_fact_id,program_fact_id);
  // Independent source revocation is not a revocation of manager's program consent.
- source.status='REVOKED';owner.revision++;advance();
+ source.status='REVOKED';owner.revision++;intervention.recordTechnicalAction('INDEPENDENT_SOURCE_WITHDRAWAL',{manager_action:false});advance();
  const withdrawn=await wait(cp=>cp.revision>second.revision&&cp.environment_reference?.status==='WEATHER_REFERENCE_UNAVAILABLE');await expect(weather.getByText(/公共天气参考不可用或待重新核对/)).toBeVisible({timeout:10000});await expect(weather.getByText('已取得当前公共天气参考',{exact:true})).toHaveCount(0);
- assert.equal(withdrawn.state,'WAIT');assert.equal(withdrawn.reason,'PUBLIC_ENVIRONMENT_UNAVAILABLE_RECHECK');assert.equal(withdrawn.environment_reference.trace,null);assert(providerCalls>=2);
+ assert.equal(withdrawn.state,'WAIT');assert.equal(withdrawn.reason,'PUBLIC_ENVIRONMENT_UNAVAILABLE_RECHECK');assert.equal(withdrawn.environment_reference.trace,null);assert(providerCalls>=2);intervention.recordException('PUBLIC_WEATHER_SOURCE_UNAVAILABLE',{observed_checkpoint_revision:withdrawn.revision});intervention.endBackground();
  const finalRead=await call('GET');assert.equal(finalRead.state,'RUNNING');assert.equal(finalRead.checkpoint.environment_reference.status,'WEATHER_REFERENCE_UNAVAILABLE');
  assert.equal(finalRead.checkpoint.environment_reference.trace,null);assert.equal(preparations,1);assert.equal(modelInputs,0);assert.equal(modelEffects,0);
  const devices=(await query('SELECT count(*)::int AS n FROM public.device_binding_index_v1')).rows[0].n;
@@ -155,8 +159,9 @@ test('new authorized customer creates field, boundary, plan and seed photo befor
  assert.equal(devices,0);assert.equal(raw,0);assert.equal(receipts,0);
  const stopResponse=page.waitForResponse(r=>new URL(r.url()).pathname===url&&r.request().method()==='POST');await life.getByRole('button',{name:'撤回自主运行授权',exact:true}).click();let stopped=(await(await stopResponse).json()).item;
  for(let i=0;i<100&&stopped.state!=='STOPPED';i++){await new Promise(ok=>setTimeout(ok,100));stopped=await call('GET');}
- assert.equal(stopped.state,'STOPPED');await expect(life.getByText('已停止',{exact:true})).toBeVisible();assert.deepEqual(actions,['START','STOP']);
- const evidence={status:'PASS_NEW_CUSTOMER_NORMAL_BROWSER_REFERENCE_ONLY_TEST_ONLY',new_field_created_by_manager:true,new_plan_created_by_manager:true,seed_original_sha256:recognized.original_sha256,seed_confirmations:1,no_plan_preseed:true,actual_normal_browser:true,zero_work_scope_visible:true,only_one_start:true,program_fact_id,user_authorizations:1,manager_actions_during_background:0,provider_calls:providerCalls,raw_device_facts:raw,device_bindings:devices,model_receipts:receipts,source_reference_only:true,no_real_source_requests:true,
+ assert.equal(stopped.state,'STOPPED');await expect(life.getByText('已停止',{exact:true})).toBeVisible();assert.deepEqual(actions,['START','STOP']);intervention.recordManagerInputAction('STOP_AUTHORIZATION');
+ const durable=(await query("SELECT count(*)::int n FROM public.facts WHERE source='fop/autonomous/product-consent/test-only/v1' AND record_json#>>'{payload,event}'='CONSENT'")).rows[0].n;const business=intervention.summarize({observed_business_scope:'REFERENCE_ONLY_NO_DEVICES_OR_WORK_NOT_FULL_BUSINESS',durable_authorization_count:durable,business_stage_status:{observed:[{stage:'REFERENCE_ONLY_AUTONOMOUS_PUBLIC_WEATHER',provider_calls:providerCalls,source_withdrawn:withdrawn.environment_reference.status==='WEATHER_REFERENCE_UNAVAILABLE',work_receipts:receipts}],uncompleted:['FIELD_SENSING_AND_RESOURCE_CONSUMPTION','PRODUCTION_MEASURES_AND_EXECUTION','OPERATING_RESULTS','REAL_CUSTOMER_AND_ONBOARDING']}});assert.equal(business.summary.authorization_count_reconciled,true);assert.equal(business.summary.manager_actions_during_background,0);
+ const evidence={status:'PASS_NEW_CUSTOMER_NORMAL_BROWSER_REFERENCE_ONLY_TEST_ONLY',new_field_created_by_manager:true,new_plan_created_by_manager:true,seed_original_sha256:recognized.original_sha256,seed_confirmations:business.summary.seed_confirmations,no_plan_preseed:true,actual_normal_browser:true,zero_work_scope_visible:true,only_one_start:business.summary.user_start_authorizations===1,program_fact_id,user_authorizations:business.summary.user_start_authorizations,manager_actions_during_background:business.summary.manager_actions_during_background,business_intervention_ledger:business,provider_calls:providerCalls,raw_device_facts:raw,device_bindings:devices,model_receipts:receipts,source_reference_only:true,no_real_source_requests:true,
   initial:initial.environment_reference.status,first_reference:a,successor_reference:second.environment_reference.trace,withdrawn:withdrawn.environment_reference,terminal_state:stopped.state,test_only:true,production_hold:true,physical_execution:false,actual_customer_acceptance:false};
  if(process.env.GEOX_TEST_PUBLIC_WEATHER_TRIAL_OUTPUT){const output=process.env.GEOX_TEST_PUBLIC_WEATHER_TRIAL_OUTPUT;await mkdir(dirname(output),{recursive:true});await writeFile(output,JSON.stringify(evidence,null,2));}
  console.log(JSON.stringify(evidence));

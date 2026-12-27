@@ -2,6 +2,7 @@ async function optionalPlanInput(page,label,options){const closed=page.locator("
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import Fastify from 'fastify';
+import {createManagerBusinessInterventionLedgerV1} from './manager_business_intervention_ledger_v1.mjs';
 import {readFile,writeFile,mkdir,rename} from 'node:fs/promises';
 import {createManagerAutonomousReferenceLoopV1} from '../src/services/manager_autonomous_reference_loop_v1.ts';
 import {ingestTelemetryV1} from '../src/services/telemetry_ingest_service_v1.ts';
@@ -75,6 +76,7 @@ function makeSowingPreviewPdf(){
 test(economicsReference?'R2 explicit historical comparison source and declared economics readout':dynamicRecovery?'R2 non-maize planned-season exact draft recovery':qualifiedPdfPath?'R2 same original plan: reviewed PDF science, original basis and work replay':continuous?'R2 same original plan: science, receipt and annual accounting':'R2 same original plan: actual browser recomputes scientific N and native-pair irrigation references',{skip:!pg&&'requires isolated PGlite'},async t=>{
  await mkdir(output,{recursive:true});
  const {PGlite}=await import(pathToFileURL(pg).href),db=new PGlite(autonomousNativeProcess?join(output,'TEST_ONLY-native-process-db'):undefined),app=Fastify();
+ const intervention=createManagerBusinessInterventionLedgerV1({scenario:sameSeasonActivation?'TEST_ONLY_SAME_SEASON_BROWSER':productActivation?'TEST_ONLY_MIDSEASON_BROWSER':preseasonActivation?'TEST_ONLY_PRESEASON_BROWSER':harvestActivation?'TEST_ONLY_HARVEST_BROWSER':'TEST_ONLY_SAME_PLAN_BROWSER'});
  const chromium=(await import('@playwright/test')).chromium,expect=(await import('@playwright/test')).expect;
  let browser,autonomousCleanup,parentResourcesClosed=false;
  t.after(async()=>{await autonomousCleanup?.();if(!parentResourcesClosed){await browser?.close();await app.close();await db.close();}});
@@ -100,6 +102,7 @@ test(economicsReference?'R2 explicit historical comparison source and declared e
  CREATE TABLE public.operation_plan_index_v1(tenant_id text,project_id text,group_id text,field_id text,operation_plan_id text,status text,season_id text,program_id text,act_task_id text,receipt_fact_id text,source_fact_id text,updated_ts bigint);
  CREATE TABLE public.dispatch_queue_v1(tenant_id text,project_id text,group_id text,act_task_id text,queue_id text,command_id text,task_fact_id text,outbox_fact_id text,publish_fact_id text,ack_fact_id text,receipt_fact_id text,state text,dispatch_started bool,lease_until_ts bigint);
  `);
+ intervention.recordEnvironmentPrerequisite('ISOLATED_DATABASE_SCHEMA_PREPARED');
  // Only the disposable SQL fixture clock is advanced at the end of the test.
  let closedClock=null;
  const query=async(sql,values)=>{const r=closedClock&&sql==='SELECT clock_timestamp() AS now'
@@ -115,6 +118,7 @@ test(economicsReference?'R2 explicit historical comparison source and declared e
   field_grants:['READ_FIELD_GEOMETRY','READ_FIELD_PROGRAM','WRITE_FIELD_PROGRAM','CREATE_PLANNED_SEASON','READ_FIELD_WORK_RECORD','WRITE_FIELD_WORK_RECORD',
    'READ_DECISION_BASIS','CAPTURE_DECISION_BASIS','READ_PRODUCTION_INPUTS','WRITE_PRODUCTION_INPUTS',...(economicsReference?['READ_CROP_REVIEW','REQUEST_CROP_REVIEW']:[]),...(!continuous?['READ_SHARED_RESOURCES','WRITE_SHARED_RESOURCES']:[]),...((qualifiedPdfPath||!continuous)?['UPDATE_FIELD']:[])]};
  const profile=customerWorkspaceProfile(owner,subject),A=profile.field_id;
+ intervention.recordEnvironmentPrerequisite('INDEPENDENT_TEST_OWNER_POLICY_AND_IDENTITY_FIXTURE','COMPLETED',{real_customer_onboarding:false});
  // Exact independent ADR durable source for an explicitly opted-in isolated run.
  // No external PDF in repo; normal CI still proves preview without intake.
  let pdfNative=null,pdfBinding=null,pdfAdmitted=false,pdfIntakeActive=true,pdfReadActive=false,pdfDraftActive=true,pdfComposition;
@@ -147,6 +151,7 @@ test(economicsReference?'R2 explicit historical comparison source and declared e
  let token=null,caseInput=null,caseAllowed=true,productTrialRead=null;
  const fscope={...profile.scope,field_id:A};
  const hasSession=req=>!!token&&req.headers.cookie?.split('; ').includes('geox_whole_test='+token);
+ intervention.installServerObserver(app,{isManagerRequest:hasSession});
  app.addHook('onRequest',async(req,reply)=>{
   if(!req.raw.url.startsWith('/api/v1/'))return;
   if(!hasSession(req))return reply.code(401).send({ok:false});
@@ -181,6 +186,7 @@ test(economicsReference?'R2 explicit historical comparison source and declared e
   seasonPeriod:()=>({start:dateAt(-1),end:dateAt(12)})}).readProductionScienceInputs:undefined;
  const native=nativeScienceJourneyFixture({A,profile,subject,expires,query,sowing,includePK:true});
  const {day}=native;
+ intervention.recordEnvironmentPrerequisite('TEST_ONLY_NATIVE_SCIENCE_AND_SIMULATED_WORLD_ADAPTER_PREPARED','COMPLETED',{real_sources:false,real_equipment:false});
  const activation=sameSeasonActivation?createSameSeasonProductActivationFixture({pool,db,query,profile,A,owner,subject,native}):harvestActivation?createHarvestProductActivationFixture({pool,db,query,profile,A,owner,subject}):productActivation?createProductActivationFixture({pool,db,query,native,profile,A,owner,subject,output}):preseasonActivation?createPreseasonProductActivationFixture({pool,db,query,profile,A,owner,subject}):null;
  let qualifiedFixture=null,qualifiedFields=null,qualifiedPlan=null,qualifiedBoundary=null,qualifiedNative=null;
  const reviewedPdfReader=qualifiedPdfPath?createManagerReviewedSowingReaderV1({testOnly:true,assertFieldAuthority(a,field){auth.assertCurrent(a,field,a.action);},resolveVerified(key){
@@ -218,7 +224,7 @@ test(economicsReference?'R2 explicit historical comparison source and declared e
  await page.goto(address+'/manager/decisions');await login();
  await page.getByLabel('第一块田名称').fill('TEST_ONLY 田块 A');
  await page.getByText('已有文档面积（可选）',{exact:true}).click();await page.getByLabel('首次田块登记面积').fill('20');
- await action('确认登记第一块田').click();await open('TEST_ONLY 田块 A');
+ await action('确认登记第一块田').click();await open('TEST_ONLY 田块 A');intervention.recordManagerInputAction('FIELD_REGISTRATION');
  const screen=name=>page.screenshot({path:join(output,name),fullPage:true});
  const planTab=()=>page.getByRole('navigation',{name:'田块工作区导航'}).getByRole('button',{name:'生产季计划',exact:true}).click();
  const captureReviewedBasis=async(field,program,initial)=>{
@@ -258,8 +264,8 @@ test(economicsReference?'R2 explicit historical comparison source and declared e
   // Use the ordinary authorized field endpoint, not a fabricated geometry read.
   // A planned-season next-action regression needs a genuinely saved boundary.
   const geometry={type:'Polygon',coordinates:[[[4,51],[4.01,51],[4.01,51.01],[4,51.01],[4,51]]]};
-  const saved=await page.evaluate(async({field,geometry})=>{const session=await (await fetch('/api/session')).json();const path='/api/v1/manager/fields/'+field;const before=await (await fetch(path+'/geometry')).json();const r=await fetch(path,{method:'PUT',headers:{'content-type':'application/json','x-fdw-csrf':session.csrf},body:JSON.stringify({polygon_geojson:geometry,expected_updated_ts_ms:before.field_updated_ts_ms})});return {status:r.status,geometry:await (await fetch(path+'/geometry')).json()};},{field:A,geometry});
-  assert.equal(saved.status,200);assert.deepEqual(saved.geometry.geometry,geometry);qualifiedBoundary=digest({geometry,updated_ts_ms:String(saved.geometry.geometry_updated_ts_ms)});
+  const saved=await intervention.withTrigger('TEST_DRIVER_DIRECT_MANAGER_API',()=>page.evaluate(async({field,geometry})=>{const session=await (await fetch('/api/session')).json();const path='/api/v1/manager/fields/'+field;const before=await (await fetch(path+'/geometry')).json();const r=await fetch(path,{method:'PUT',headers:{'content-type':'application/json','x-fdw-csrf':session.csrf},body:JSON.stringify({polygon_geojson:geometry,expected_updated_ts_ms:before.field_updated_ts_ms})});return {status:r.status,geometry:await (await fetch(path+'/geometry')).json()};},{field:A,geometry}));
+  assert.equal(saved.status,200);assert.deepEqual(saved.geometry.geometry,geometry);intervention.recordManagerInputAction('FIELD_BOUNDARY_SAVE',{channel:'TEST_DRIVER_DIRECT_MANAGER_API'});qualifiedBoundary=digest({geometry,updated_ts_ms:String(saved.geometry.geometry_updated_ts_ms)});
  }
  if(economicsReference){
   const input=value=>({value,source_ref:'TEST_ONLY declared economics',source_date:day(0)});
@@ -330,7 +336,7 @@ test(economicsReference?'R2 explicit historical comparison source and declared e
  await page.getByText('作物目标与经营约束（可选）',{exact:true}).click();
  await page.getByLabel('每日灌溉上限 mm',{exact:true}).fill('85');
  const pa=apiResponse('POST','/'+A+'/programs');
- await action('保存种植方案').click();const p=(await (await pa).json()).item;
+ await action('保存种植方案').click();const p=(await (await pa).json()).item;intervention.recordManagerInputAction('PRODUCTION_PLAN_AND_SEASON_SAVE');
  if(productActivation){
   // B enters the actual existing crop season. The retained cultivar source
   // must match the ordinary manager-confirmed label, not a fixture default.
@@ -340,34 +346,34 @@ test(economicsReference?'R2 explicit historical comparison source and declared e
   const seedPath='/api/v1/manager/fields/'+A+'/seasons/'+p.payload.season_id+'/production-inputs';
   const preview=page.waitForResponse(r=>new URL(r.url()).pathname===seedPath&&r.request().method()==='POST'&&r.request().postDataJSON()?.mode==='PREVIEW_SEED_LABEL');
   await seed.getByRole('region',{name:'扫描种子标签'}).locator('input[type=file]').setInputFiles(resolve('apps/server/test/fixtures/TEST_ONLY-MAIZE-FAO-PHONE.jpg'));
-  const labelResponse=await preview;assert.equal(labelResponse.status(),200);const label=(await labelResponse.json()).item;assert.equal(label.crop_hint,'MAIZE');
+  const labelResponse=await preview;assert.equal(labelResponse.status(),200);intervention.recordManagerInputAction('SEED_PHOTO_INPUT');const label=(await labelResponse.json()).item;assert.equal(label.crop_hint,'MAIZE');
   const saved=page.waitForResponse(r=>new URL(r.url()).pathname===seedPath&&r.request().method()==='POST'&&!r.request().postDataJSON()?.mode);
-  await seed.getByRole('button',{name:'保存资料',exact:true}).click();assert((await saved).ok());await expect(seed.getByText('已保存并回读确认')).toBeVisible();
+  await seed.getByRole('button',{name:'保存资料',exact:true}).click();assert((await saved).ok());await expect(seed.getByText('已保存并回读确认')).toBeVisible();intervention.recordManagerInputAction('SEED_CONFIRMATION');
   await action('返回当前生产计划').click();
  }
  if(harvestActivation){
-  await activation.setup(p);await tab('方案概览');
+  await activation.setup(p);intervention.recordEnvironmentPrerequisite('INDEPENDENT_SCENARIO_AND_DEVICE_ADMISSION_FOR_SAVED_PLAN','COMPLETED',{test_fixture_requires_plan_specific_setup:true});await tab('方案概览');
   const life=rect('自主试运行授权与状态');await expect(life.getByText('等待一次授权',{exact:true})).toBeVisible();
   await expect(life.getByText(/不授权收获设备/)).toBeVisible();
   const beforeActual=(await query("SELECT count(*)::int n FROM public.facts WHERE source='manager/season-operating/v1'")).rows[0].n;
   const path='/api/v1/manager/fields/'+A+'/programs/'+p.payload.program_id+'/autonomous-trial';
   const start=apiResponse('POST','/autonomous-trial');await life.getByRole('button',{name:'批准并开始自主试运行',exact:true}).click();
-  const accepted=(await(await start).json()).item;assert.equal(accepted.state,'RUNNING');assert.equal(accepted.harvest_observation_limit,2);
-  const logout=await app.inject({method:'POST',url:'/auth/logout',headers:{cookie:'geox_whole_test='+token,'x-fdw-csrf':token}});assert.equal(logout.statusCode,200);assert.equal(token,null);await browser.close();
+  const accepted=(await(await start).json()).item;assert.equal(accepted.state,'RUNNING');intervention.recordManagerInputAction('START_AUTHORIZATION');assert.equal(accepted.harvest_observation_limit,2);
+  const logout=await app.inject({method:'POST',url:'/auth/logout',headers:{cookie:'geox_whole_test='+token,'x-fdw-csrf':token}});assert.equal(logout.statusCode,200);assert.equal(token,null);await browser.close();intervention.beginBackground({browser_closed:true,session_logged_out:true});
   const deadline=Date.now()+40000;
   while(Date.now()<deadline){const s=await activation.stats();if(s.receipts.length===2)break;await new Promise(r=>setTimeout(r,200));}
   const observed=await activation.stats();assert.equal(token,null);assert.equal(observed.receipts.length,2,JSON.stringify(observed));assert.equal(observed.operations,0);assert.deepEqual(observed.receipts.map(r=>r.simulated_grain_mass_kg),[50000,40000]);assert.equal(observed.receipts[0].modeled_revenue,null);assert.equal(observed.receipts[1].modeled_revenue.modeled_total,8000);assert(observed.receipts.every(r=>r.actual_harvest_kg===null&&r.actual_revenue===null&&!r.maturity_established&&!r.harvest_schedule_established&&!r.action_authority));
-  browser=await chromium.launch({executablePath:process.env.GEOX_TEST_CHROMIUM??'/usr/bin/chromium',headless:true,args:['--no-sandbox']});
+  intervention.endBackground();browser=await chromium.launch({executablePath:process.env.GEOX_TEST_CHROMIUM??'/usr/bin/chromium',headless:true,args:['--no-sandbox']});
   const rc=await browser.newContext({viewport:{width:1440,height:1000}});await rc.route('**/*',r=>r.request().url().startsWith(address+'/')?r.continue():r.abort());
   const review=await rc.newPage();review.setDefaultTimeout(12000);await review.goto(address+'/manager/decisions');await review.getByRole('link',{name:'经理登录'}).click();await review.getByRole('region',{name:'田块目录',exact:true}).getByRole('button',{name:/TEST_ONLY 田块 A/}).click();
   const nav=review.getByRole('navigation',{name:'田块工作区导航'});await nav.getByRole('button',{name:'季内经营',exact:true}).click();
   const ops=review.getByRole('region',{name:'自主试运行经营结果',exact:true});const harvest=ops.getByRole('region',{name:'模拟收获观测'});await expect(harvest).toBeVisible();await expect(harvest.getByText(/价格未知/)).toBeVisible();await expect(harvest.getByText(/情景估算收入/)).toBeVisible();await review.screenshot({path:join(output,'TEST_ONLY-harvest-operating.png'),fullPage:false});
-  await nav.getByRole('button',{name:'方案概览',exact:true}).click();const control=review.getByRole('region',{name:'自主试运行授权与状态',exact:true});await control.getByRole('button',{name:'撤回自主运行授权',exact:true}).click();await expect(control.getByText(/已停止/).first()).toBeVisible({timeout:8000});
+  await nav.getByRole('button',{name:'方案概览',exact:true}).click();const control=review.getByRole('region',{name:'自主试运行授权与状态',exact:true});await control.getByRole('button',{name:'撤回自主运行授权',exact:true}).click();await expect(control.getByText(/已停止/).first()).toBeVisible({timeout:8000});intervention.recordManagerInputAction('STOP_AUTHORIZATION');
   const final=await review.evaluate(async path=>{const r=await fetch(path);return (await r.json()).item;},path);assert.equal(final.harvest_results.length,2);assert.equal(final.state,'STOPPED');
   const restored=createManagerAutonomousProductTrialV1(pool,activation.composition);const reader=await auth.authorize(token,A,'READ_FIELD_PROGRAM'),recovered=await restored.read(reader,p);assert.deepEqual(recovered.harvest_results,final.harvest_results);await restored.close();
   assert.equal((await query("SELECT count(*)::int n FROM public.facts WHERE source='manager/season-operating/v1'")).rows[0].n,beforeActual);
-  const terminal=await activation.stats();assert.equal(terminal.receipts.length,2);assert.equal(terminal.operations,0);
-  await writeFile(join(output,'TEST_ONLY-harvest-autonomous-observation.json'),JSON.stringify({status:'PASS_HARVEST_RAW_OBSERVATION_PRODUCT_TEST_ONLY',program_fact_id:p.fact_id,one_authorization:true,manager_actions_during_background:0,background_browser_closed:true,events:terminal.events,receipts:terminal.receipts,actual_harvest_schedule:false,actual_customer_acceptance:false,physical_execution:false,real_operating_fact_written:false,test_only:true,production_hold:true},null,2));console.log('PASS_HARVEST_RAW_OBSERVATION_PRODUCT_TEST_ONLY');return;
+  const terminal=await activation.stats();assert.equal(terminal.receipts.length,2);assert.equal(terminal.operations,0);const durable=(await query("SELECT count(*)::int n FROM public.facts WHERE source='fop/autonomous/product-consent/test-only/v1' AND record_json#>>'{payload,event}'='CONSENT'")).rows[0].n;const business=intervention.summarize({observed_business_scope:'SIMULATED_HARVEST_FEEDBACK_NOT_FULL_SEASON',durable_authorization_count:durable,business_stage_status:{observed:[{stage:'SIMULATED_HARVEST_FEEDBACK',receipts:terminal.receipts.length}],uncompleted:['WHOLE_SEASON_PRODUCTION_AND_ACTUAL_HARVEST_EXECUTION','ACTUAL_OPERATING_RESULTS','REAL_CUSTOMER_AND_ONBOARDING']}});assert.equal(business.summary.authorization_count_reconciled,true);assert.equal(business.summary.manager_actions_during_background,0);
+  await writeFile(join(output,'TEST_ONLY-harvest-autonomous-observation.json'),JSON.stringify({status:'PASS_HARVEST_RAW_OBSERVATION_PRODUCT_TEST_ONLY',program_fact_id:p.fact_id,one_authorization:business.summary.user_start_authorizations===1,manager_actions_during_background:business.summary.manager_actions_during_background,business_intervention_ledger:business,background_browser_closed:business.summary.background_browser_closed,events:terminal.events,receipts:terminal.receipts,actual_harvest_schedule:false,actual_customer_acceptance:false,physical_execution:false,real_operating_fact_written:false,test_only:true,production_hold:true},null,2));console.log('PASS_HARVEST_RAW_OBSERVATION_PRODUCT_TEST_ONLY');return;
  }
  if(preseasonActivation){
   // Initial label acquired in the normal product photo route, one confirm;
@@ -379,11 +385,11 @@ test(economicsReference?'R2 explicit historical comparison source and declared e
   const seedPath='/api/v1/manager/fields/'+A+'/seasons/'+p.payload.season_id+'/production-inputs';
   const preview=page.waitForResponse(r=>new URL(r.url()).pathname===seedPath&&r.request().method()==='POST'&&r.request().postDataJSON()?.mode==='PREVIEW_SEED_LABEL');
   await seed.getByRole('region',{name:'扫描种子标签'}).locator('input[type=file]').setInputFiles(resolve('apps/server/test/fixtures/TEST_ONLY-MAIZE-FAO-PHONE.jpg'));
-  const labelResponse=await preview;assert.equal(labelResponse.status(),200);const label=(await labelResponse.json()).item;
+  const labelResponse=await preview;assert.equal(labelResponse.status(),200);intervention.recordManagerInputAction('SEED_PHOTO_INPUT');const label=(await labelResponse.json()).item;
   assert.equal(label.crop_hint,'MAIZE');assert.equal(label.fields.maturity_system,'FAO');assert.equal(label.fields.maturity_value,'220');
   await expect(seed.getByLabel('熟期值')).toHaveValue('220');
   const saved=page.waitForResponse(r=>new URL(r.url()).pathname===seedPath&&r.request().method()==='POST'&&!r.request().postDataJSON()?.mode);
-  await seed.getByRole('button',{name:'保存资料',exact:true}).click();assert((await saved).ok());await expect(seed.getByText('已保存并回读确认')).toBeVisible();
+  await seed.getByRole('button',{name:'保存资料',exact:true}).click();assert((await saved).ok());await expect(seed.getByText('已保存并回读确认')).toBeVisible();intervention.recordManagerInputAction('SEED_CONFIRMATION');
   // The first read can precede independent scenario admission. The same
   // mounted normal product page must observe readiness without a reload,
   // selecting another plan or starting work on the manager's behalf.
@@ -394,7 +400,7 @@ test(economicsReference?'R2 explicit historical comparison source and declared e
   assert.equal(idleBefore.eligible,false);
   const life=rect('自主试运行授权与状态');
   await expect(life).toHaveCount(0);
-  await activation.setup(p);
+  await activation.setup(p);intervention.recordEnvironmentPrerequisite('INDEPENDENT_SCENARIO_AND_DEVICE_ADMISSION_FOR_SAVED_PLAN','COMPLETED',{test_fixture_requires_plan_specific_setup:true});
   await expect(life.getByText('等待一次授权',{exact:true})).toBeVisible({timeout:12000});
   await tab('方案概览');
   await expect(life.getByText('等待一次授权',{exact:true})).toBeVisible();
@@ -414,14 +420,16 @@ test(economicsReference?'R2 explicit historical comparison source and declared e
   const beforeActual=(await query("SELECT count(*)::int n FROM public.facts WHERE source='manager/season-operating/v1'")).rows[0].n;
   const path='/api/v1/manager/fields/'+A+'/programs/'+p.payload.program_id+'/autonomous-trial';
   const start=apiResponse('POST','/autonomous-trial');await life.getByRole('button',{name:'批准并开始自主试运行',exact:true}).click();
-  const accepted=(await(await start).json()).item;assert.equal(accepted.state,'RUNNING');assert.equal(accepted.max_model_operations,sameSeasonActivation?2:0);assert.equal(accepted.work_limits.length,2);
-  const logout=await app.inject({method:'POST',url:'/auth/logout',headers:{cookie:'geox_whole_test='+token,'x-fdw-csrf':token}});assert.equal(logout.statusCode,200);assert.equal(token,null);await browser.close();
+  const accepted=(await(await start).json()).item;assert.equal(accepted.state,'RUNNING');intervention.recordManagerInputAction('START_AUTHORIZATION');assert.equal(accepted.max_model_operations,sameSeasonActivation?2:0);assert.equal(accepted.work_limits.length,2);
+  const logout=await app.inject({method:'POST',url:'/auth/logout',headers:{cookie:'geox_whole_test='+token,'x-fdw-csrf':token}});assert.equal(logout.statusCode,200);assert.equal(token,null);await browser.close();intervention.beginBackground({browser_closed:true,session_logged_out:true});
   if(sameSeasonActivation){
    const until=Date.now()+150000;
    while(Date.now()<until){const s=await activation.stats();if(s.receipts.length===2&&s.water.length===2&&s.harvest.length===2)break;await new Promise(r=>setTimeout(r,500));}
    const background=await activation.stats();assert.equal(token,null);assert.equal(background.preparedCount,1);assert.equal(background.receipts.length,2,JSON.stringify({outcomes:background.outcomes,history:background.history.slice(-4),calendar:background.calendar.length,science:background.science.slice(-2)}));assert.equal(background.water.length,2,JSON.stringify({outcomes:background.outcomes,history:background.history.slice(-3),calendar:background.calendar.length,science:background.science.slice(-2)}));assert.equal(background.harvest.length,2,JSON.stringify({outcomes:background.outcomes,history:background.history.slice(-3),calendar:background.calendar.length,science:background.science.slice(-2)}));
    assert.deepEqual(background.receipts.map(r=>r.prepared.kind),['BASE_FERTILIZATION','SOWING']);assert(background.thermal.some(r=>r.stage.resolved_biological_stage==='R5_DENT_OR_LATER_PRE_R6_MODEL_ESTIMATE'));assert(background.thermal.some(r=>r.stage.resolved_biological_stage==='R6_OR_LATER_MODEL_ESTIMATE'));assert(background.calendar.some(a=>a.kind==='SOWING_RECEIPT'));assert(background.calendar.every(a=>a.program_fact_id===p.fact_id&&a.actual_sowing_day===null));assert(background.harvest.every(r=>r.program_fact_id===p.fact_id&&r.actual_harvest_kg===null&&r.actual_revenue===null&&!r.harvest_schedule_established));assert(background.receipts.every(r=>r.prepared.program_fact_id===p.fact_id&&r.actual_cost===null&&!r.physical_execution));assert(background.water.every(r=>r.program_fact_id===p.fact_id&&r.cost.actual_cost===null&&r.authorization_window_end_ms<r.modeled_window_end_ms&&!r.actual_consumption));assert.equal(background.harvest[0].modeled_revenue,null);assert.equal(background.harvest[1].modeled_revenue.modeled_total,8000);assert(background.outcomes.some(o=>o.reason==='SIMULATED_WATER_SHORTFALL'));assert(background.outcomes.some(o=>o.reason==='N_TOP_RESOURCE_SHORTFALL'));assert.equal(background.nTopReviews.length,1,JSON.stringify(background.outcomes));assert.equal(background.reviewHolds.filter(h=>h.reason==='N_TOP_RESOURCE_SHORTFALL').length,1);assert.equal(background.reviewHolds.filter(h=>h.reason==='KERNEL_MOISTURE_REFERENCE_NOT_MET').length,1);assert.equal(background.nTopReviews[0].application_schedule_established,false);assert.equal(background.nTopReviews[0].action_authority,false);assert(background.outcomes.some(o=>o.reason==='KERNEL_MOISTURE_REFERENCE_NOT_MET'));assert.equal(background.harvestReviews.length,1,JSON.stringify(background.outcomes));assert.equal(background.harvestReviews[0].moisture_upper_bound_pct,34.3);assert.equal(background.harvestReviews[0].action_authority,false);
-   browser=await chromium.launch({executablePath:process.env.GEOX_TEST_CHROMIUM??'/usr/bin/chromium',headless:true,args:['--no-sandbox']});
+   for(const h of background.reviewHolds)intervention.recordException(h.reason,{provenance:'DURABLE_SCENARIO_REVIEW_HOLD',modeled_day:h.modeled_day});
+   if(background.outcomes.some(o=>o.reason==='SIMULATED_WATER_SHORTFALL'))intervention.recordException('SIMULATED_WATER_SHORTFALL',{provenance:'OBSERVED_MODEL_OUTCOME'});
+   intervention.endBackground();browser=await chromium.launch({executablePath:process.env.GEOX_TEST_CHROMIUM??'/usr/bin/chromium',headless:true,args:['--no-sandbox']});
    const rc=await browser.newContext({viewport:{width:1440,height:1000}});await rc.route('**/*',r=>r.request().url().startsWith(address+'/')?r.continue():r.abort());
    const review=await rc.newPage();review.setDefaultTimeout(12000);await review.goto(address+'/manager/decisions');await review.getByRole('link',{name:'经理登录'}).click();await review.getByRole('region',{name:'田块目录',exact:true}).getByRole('button',{name:/TEST_ONLY 田块 A/}).click();
    const nav=review.getByRole('navigation',{name:'田块工作区导航'});await nav.getByRole('button',{name:'季内经营',exact:true}).click();const ops=review.getByRole('region',{name:'自主试运行经营结果',exact:true});
@@ -434,19 +442,19 @@ test(economicsReference?'R2 explicit historical comparison source and declared e
    // Temporary read failure is not permission to ask for another consent. An
    // independently injected 503 must recover through the same read path.
    let failedTrialReads=0,recoveredTrialReads=0;const interruptedTrialRead=async route=>{
-    if(route.request().method()==='GET'&&failedTrialReads===0){failedTrialReads++;await route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({ok:false,error:'TEST_ONLY_TEMPORARY_TRIAL_READ_UNAVAILABLE'})});}
+    if(route.request().method()==='GET'&&failedTrialReads===0){failedTrialReads++;intervention.recordTechnicalAction('INJECTED_READ_TRANSPORT_FAILURE',{status:503});await route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({ok:false,error:'TEST_ONLY_TEMPORARY_TRIAL_READ_UNAVAILABLE'})});}
     else{if(route.request().method()==='GET')recoveredTrialReads++;await route.continue();}
    };
    await review.route('**/autonomous-trial',interruptedTrialRead);
    const unreadable=control.getByText('自主运行状态暂无法核实，系统会自动重新读取；请勿重复授权。',{exact:true});
    await expect(unreadable).toBeVisible({timeout:10000});await expect(control.getByRole('button',{name:'批准并开始自主试运行',exact:true})).toHaveCount(0);await expect(control.getByRole('button',{name:'撤回自主运行授权',exact:true})).toHaveCount(0);
    await expect(unreadable).toHaveCount(0,{timeout:10000});await expect(control.getByRole('button',{name:'撤回自主运行授权',exact:true})).toBeVisible();assert.equal(failedTrialReads,1);assert(recoveredTrialReads>=1);await review.unroute('**/autonomous-trial',interruptedTrialRead);
-   if(crossHostRevoke){const secondController=createManagerAutonomousProductTrialV1(pool,activation.composition),write=await auth.authorize(token,A,'WRITE_FIELD_PROGRAM');await secondController.revoke(write,p,()=>auth.assertCurrent(write,A,'WRITE_FIELD_PROGRAM'));await secondController.close();}else await control.getByRole('button',{name:'撤回自主运行授权',exact:true}).click();await expect(control.getByText(/已停止/).first()).toBeVisible({timeout:10000});
+   if(crossHostRevoke){const secondController=createManagerAutonomousProductTrialV1(pool,activation.composition),write=await auth.authorize(token,A,'WRITE_FIELD_PROGRAM');await secondController.revoke(write,p,()=>auth.assertCurrent(write,A,'WRITE_FIELD_PROGRAM'));intervention.recordDirectManagerAction('STOP_AUTHORIZATION',200,{provenance:'CROSS_HOST_MANAGER_AUTHORITY_REVOKE',ui_click:false});await secondController.close();}else await control.getByRole('button',{name:'撤回自主运行授权',exact:true}).click();await expect(control.getByText(/已停止/).first()).toBeVisible({timeout:10000});if(!crossHostRevoke)intervention.recordManagerInputAction('STOP_AUTHORIZATION');
    const final=await review.evaluate(async path=>{const r=await fetch(path);return (await r.json()).item;},path);
    assert.equal(final.state,'STOPPED');assert.equal(final.work_results.length,2);assert.equal(final.harvest_results.length,2);assert.equal(final.checkpoint.model_receipt.water_m3,12000);assert.equal(final.checkpoint.model_receipt.estimated_cost,2760);assert(background.water.every(r=>r.authorization_window_end_ms===final.valid_until_ms));assert.equal(final.scenario_progress.actual_sowing_day,null);assert(final.scenario_progress.thermal_reference.stage.startsWith('R6'));assert.equal(final.scenario_progress.harvest_schedule_established,false);assert.equal(final.scenario_progress.harvest_technical_reference.status,'TECHNICAL_HARVEST_REVIEW');assert.equal(final.scenario_progress.topdressing_schedule_established,false);assert.equal(final.scenario_progress.topdressing_review_reference.status,'CONDITIONAL_REVIEW_SLOT');assert(final.scenario_progress.review_holds.every(h=>h.resolved_by_later_reference&&h.action_authority===false));assert(final.simulated_environment.test_only&&final.simulated_environment.physical_execution===false&&final.simulated_environment.action_authority===false);assert(final.simulated_environment.observations.some(x=>x.metric==='soil_moisture')&&final.simulated_environment.observations.some(x=>x.metric==='daily_min_temp_f'));
    const restored=createManagerAutonomousProductTrialV1(pool,activation.composition),reader=await auth.authorize(token,A,'READ_FIELD_PROGRAM'),recovered=await restored.read(reader,p);assert.deepEqual(recovered.scenario_progress,final.scenario_progress);assert.deepEqual(recovered.harvest_results,final.harvest_results);await restored.close();
-   assert.equal((await query("SELECT count(*)::int n FROM public.facts WHERE source LIKE 'manager/field-program/%'")).rows[0].n,before);assert.equal((await query("SELECT count(*)::int n FROM public.facts WHERE source='manager/season-operating/v1'")).rows[0].n,beforeActual);assert.equal((await query("SELECT count(*)::int n FROM public.facts WHERE source='fop/autonomous/product-consent/test-only/v1' AND record_json#>>'{payload,event}'='CONSENT'")).rows[0].n,1);
-   const terminal=await activation.stats();await writeFile(join(output,'TEST_ONLY-same-season-autonomous.json'),JSON.stringify({status:'PASS_SAME_SEASON_SIMULATED_SOWING_THERMAL_IRRIGATION_HARVEST_FEEDBACK_TEST_ONLY',program_fact_id:p.fact_id,user_authorizations:1,manager_actions_during_background:0,background_browser_closed:true,temporary_trial_read_failures:failedTrialReads,automatic_trial_read_recovery_reads:recoveredTrialReads,cross_host_revoke:crossHostRevoke,actual_sowing_established:false,actual_customer_acceptance:false,real_operating_fact_written:false,physical_execution:false,topdressing_schedule_established:false,harvest_schedule_established:false,test_only:true,production_hold:true,events:terminal.events,calendar:terminal.calendar,thermal:terminal.thermal,work_receipts:terminal.receipts,water_receipts:terminal.water,harvest_receipts:terminal.harvest,harvest_technical_reviews:terminal.harvestReviews,n_top_reviews:terminal.nTopReviews,review_holds:terminal.reviewHolds,n_top_outcomes:terminal.outcomes.filter(o=>o.status==='CONDITIONAL_REVIEW_SLOT'||o.reason?.startsWith('N_TOP_')),harvest_review_outcomes:terminal.outcomes.filter(o=>o.status==='TECHNICAL_HARVEST_REVIEW'||o.reason==='KERNEL_MOISTURE_REFERENCE_NOT_MET'),final:final.scenario_progress},null,2));console.log('PASS_SAME_SEASON_SIMULATED_SOWING_THERMAL_IRRIGATION_HARVEST_FEEDBACK_TEST_ONLY');return;
+   assert.equal((await query("SELECT count(*)::int n FROM public.facts WHERE source LIKE 'manager/field-program/%'")).rows[0].n,before);assert.equal((await query("SELECT count(*)::int n FROM public.facts WHERE source='manager/season-operating/v1'")).rows[0].n,beforeActual);const durableConsentCount=(await query("SELECT count(*)::int n FROM public.facts WHERE source='fop/autonomous/product-consent/test-only/v1' AND record_json#>>'{payload,event}'='CONSENT'")).rows[0].n;assert.equal(durableConsentCount,1);
+   const terminal=await activation.stats();const business=intervention.summarize({observed_business_scope:'SIMULATED_SAME_SEASON_SOWING_WATER_AND_HARVEST_FEEDBACK_NOT_COMPLETE_ACTUAL_PRODUCTION',durable_authorization_count:durableConsentCount,business_stage_status:{observed:[{stage:'SIMULATED_SOWING_AND_BASE_FERTILIZER',receipts:terminal.receipts.length},{stage:'SIMULATED_IRRIGATION',receipts:terminal.water.length},{stage:'SIMULATED_HARVEST_OBSERVATION_FEEDBACK',receipts:terminal.harvest.length},{stage:'TOPDRESS_AND_HARVEST_TECHNICAL_REVIEW_ONLY',topdressing_schedule_established:final.scenario_progress.topdressing_schedule_established,harvest_schedule_established:final.scenario_progress.harvest_schedule_established}],uncompleted:['ACTUAL_PRODUCTION_ORDERS_AND_EXECUTION','QUALIFIED_TOPDRESS_AND_HARVEST_EXECUTION_SCHEDULE','ACTUAL_RESOURCE_CONSUMPTION_HARVEST_AND_OPERATING_RESULTS','REAL_CUSTOMER_AND_ONBOARDING']}});assert.equal(business.summary.authorization_count_reconciled,true);assert.equal(business.summary.manager_actions_during_background,0);assert.equal(business.summary.user_stop_authorizations,1);await writeFile(join(output,'TEST_ONLY-same-season-autonomous.json'),JSON.stringify({status:'PASS_SAME_SEASON_SIMULATED_SOWING_THERMAL_IRRIGATION_HARVEST_FEEDBACK_TEST_ONLY',program_fact_id:p.fact_id,user_authorizations:business.summary.user_start_authorizations,manager_actions_during_background:business.summary.manager_actions_during_background,business_intervention_ledger:business,background_browser_closed:business.summary.background_browser_closed,temporary_trial_read_failures:failedTrialReads,automatic_trial_read_recovery_reads:recoveredTrialReads,cross_host_revoke:crossHostRevoke,actual_sowing_established:false,actual_customer_acceptance:false,real_operating_fact_written:false,physical_execution:false,topdressing_schedule_established:false,harvest_schedule_established:false,test_only:true,production_hold:true,events:terminal.events,calendar:terminal.calendar,thermal:terminal.thermal,work_receipts:terminal.receipts,water_receipts:terminal.water,harvest_receipts:terminal.harvest,harvest_technical_reviews:terminal.harvestReviews,n_top_reviews:terminal.nTopReviews,review_holds:terminal.reviewHolds,n_top_outcomes:terminal.outcomes.filter(o=>o.status==='CONDITIONAL_REVIEW_SLOT'||o.reason?.startsWith('N_TOP_')),harvest_review_outcomes:terminal.outcomes.filter(o=>o.status==='TECHNICAL_HARVEST_REVIEW'||o.reason==='KERNEL_MOISTURE_REFERENCE_NOT_MET'),final:final.scenario_progress},null,2));console.log('PASS_SAME_SEASON_SIMULATED_SOWING_THERMAL_IRRIGATION_HARVEST_FEEDBACK_TEST_ONLY');return;
   }
   const deadline=Date.now()+60000;
   while(Date.now()<deadline){const s=await activation.stats();if(s.receipts.length===2&&s.history.length>=4)break;await new Promise(r=>setTimeout(r,200));}
@@ -456,7 +464,7 @@ test(economicsReference?'R2 explicit historical comparison source and declared e
   assert(state.history.some(h=>h.plan_review?.lines.some(l=>l.candidate_id==='SOWING_REFERENCE'&&l.status==='CONDITIONAL_SCHEDULE_REFERENCE')));
   assert.deepEqual(state.receipts.map(r=>r.prepared.kind),['BASE_FERTILIZATION','SOWING']);
   assert(state.receipts.every(r=>r.actual_cost===null&&!r.actual_consumption&&!r.native_receipt&&!r.physical_execution));
-  browser=await chromium.launch({executablePath:process.env.GEOX_TEST_CHROMIUM??'/usr/bin/chromium',headless:true,args:['--no-sandbox']});
+  intervention.endBackground();browser=await chromium.launch({executablePath:process.env.GEOX_TEST_CHROMIUM??'/usr/bin/chromium',headless:true,args:['--no-sandbox']});
   const rc=await browser.newContext({viewport:{width:1440,height:1000}});await rc.route('**/*',r=>r.request().url().startsWith(address+'/')?r.continue():r.abort());
   const review=await rc.newPage();review.setDefaultTimeout(12000);
   await review.goto(address+'/manager/decisions');await review.getByRole('link',{name:'经理登录'}).click();await review.getByRole('region',{name:'田块目录',exact:true}).getByRole('button',{name:/TEST_ONLY 田块 A/}).click();
@@ -466,19 +474,19 @@ test(economicsReference?'R2 explicit historical comparison source and declared e
   await expect(ops.getByText(/模拟播种：/)).toBeVisible();await expect(ops.getByText(/模拟基肥氮：/)).toBeVisible();
   await review.screenshot({path:join(output,'TEST_ONLY-preseason-operating.png'),fullPage:false});
   await nav.getByRole('button',{name:'方案概览',exact:true}).click();const control=review.getByRole('region',{name:'自主试运行授权与状态',exact:true});
-  await control.getByRole('button',{name:'撤回自主运行授权',exact:true}).click();await expect(control.getByText(/已停止/).first()).toBeVisible({timeout:8000});
+  await control.getByRole('button',{name:'撤回自主运行授权',exact:true}).click();await expect(control.getByText(/已停止/).first()).toBeVisible({timeout:8000});intervention.recordManagerInputAction('STOP_AUTHORIZATION');
   const final=await review.evaluate(async path=>{const r=await fetch(path);return (await r.json()).item;},path);
   assert.equal(final.state,'STOPPED');assert.equal(final.work_results.length,2);assert.equal(final.work_pending,false);
   const restored=createManagerAutonomousProductTrialV1(pool,activation.composition);const reader=await auth.authorize(token,A,'READ_FIELD_PROGRAM'),recovered=await restored.read(reader,p);assert.deepEqual(recovered.work_results,final.work_results);await restored.close();
   assert.equal((await query("SELECT count(*)::int n FROM public.facts WHERE source LIKE 'manager/field-program/%'")).rows[0].n,before);
   assert.equal((await query("SELECT count(*)::int n FROM public.facts WHERE source='manager/season-operating/v1'")).rows[0].n,beforeActual);
   const count=(await query("SELECT count(*)::int n FROM public.facts WHERE source='fop/autonomous/product-consent/test-only/v1' AND record_json#>>'{payload,event}'='CONSENT'")).rows[0].n;assert.equal(count,1);
-  const terminal=await activation.stats();assert.equal(terminal.receipts.length,2);assert.equal(terminal.claims.length,2);assert.equal(terminal.preparedCount,1);
-  await writeFile(join(output,'TEST_ONLY-preseason-autonomous-activation.json'),JSON.stringify({status:'PASS_PRESEASON_PRODUCT_RAW_TEMPERATURE_PHOTO_N_AND_SOWING_TEST_ONLY',program_fact_id:p.fact_id,one_seed_photo_confirm:true,seed_original_sha256:label.original_sha256,user_start_authorizations:1,manager_actions_during_background:0,background_browser_closed:true,raw_observations:terminal.events,science_evidence:terminal.sourceEvents,raw_receipt_evidence:terminal.rawReceipts,receipts:terminal.receipts,checkpoints:terminal.history.length,actual_product_route:true,real_operating_fact_written:false,actual_customer_acceptance:false,physical_execution:false,test_only:true,production_hold:true,final:final.work_results},null,2));
+  const terminal=await activation.stats();assert.equal(terminal.receipts.length,2);assert.equal(terminal.claims.length,2);assert.equal(terminal.preparedCount,1);const business=intervention.summarize({observed_business_scope:'SIMULATED_PRESEASON_NOT_FULL_SEASON',durable_authorization_count:count,business_stage_status:{observed:[{stage:'SIMULATED_BASE_FERTILIZATION_AND_SOWING',receipts:terminal.receipts.length}],uncompleted:['IN_SEASON_AND_HARVEST_WORK','ACTUAL_EXECUTION_AND_OPERATING_RESULTS','REAL_CUSTOMER_AND_ONBOARDING']}});assert.equal(business.summary.authorization_count_reconciled,true);assert.equal(business.summary.manager_actions_during_background,0);
+  await writeFile(join(output,'TEST_ONLY-preseason-autonomous-activation.json'),JSON.stringify({status:'PASS_PRESEASON_PRODUCT_RAW_TEMPERATURE_PHOTO_N_AND_SOWING_TEST_ONLY',program_fact_id:p.fact_id,one_seed_photo_confirm:business.summary.seed_confirmations===1,seed_original_sha256:label.original_sha256,user_start_authorizations:business.summary.user_start_authorizations,manager_actions_during_background:business.summary.manager_actions_during_background,business_intervention_ledger:business,background_browser_closed:business.summary.background_browser_closed,raw_observations:terminal.events,science_evidence:terminal.sourceEvents,raw_receipt_evidence:terminal.rawReceipts,receipts:terminal.receipts,checkpoints:terminal.history.length,actual_product_route:true,real_operating_fact_written:false,actual_customer_acceptance:false,physical_execution:false,test_only:true,production_hold:true,final:final.work_results},null,2));
   console.log('PASS_PRESEASON_PRODUCT_RAW_TEMPERATURE_PHOTO_N_AND_SOWING_TEST_ONLY');return;
  }
  if(activation){
-  await activation.setup(p);
+  await activation.setup(p);intervention.recordEnvironmentPrerequisite('INDEPENDENT_SCENARIO_AND_DEVICE_ADMISSION_FOR_SAVED_PLAN','COMPLETED',{test_fixture_requires_plan_specific_setup:true});
   await tab('方案概览');
   const life=rect('自主试运行授权与状态');
   await expect(life.getByText('等待一次授权',{exact:true})).toBeVisible();
@@ -488,13 +496,13 @@ test(economicsReference?'R2 explicit historical comparison source and declared e
   const path='/api/v1/manager/fields/'+A+'/programs/'+p.payload.program_id+'/autonomous-trial';
   const escaped=await page.evaluate(async path=>{const r=await fetch(path);return r.status;},path.replace('/fields/'+A,'/fields/TEST_ONLY-unadmitted-other-field'));assert([403,404].includes(escaped));
   assert.equal((await activation.stats()).hostPrepared,0);
-  const invalid=await page.evaluate(async({path,program})=>{const session=await(await fetch('/api/session')).json();const r=await fetch(path,{method:'POST',headers:{'content-type':'application/json','x-fdw-csrf':session.csrf},body:JSON.stringify({action:'START',program_fact_id:program,confirm_simulation:true,device_id:'actual-device'})});return r.status;},{path,program:p.fact_id});assert.equal(invalid,400);
+  const invalid=await intervention.withTrigger('TEST_SECURITY_PROBE',()=>page.evaluate(async({path,program})=>{const session=await(await fetch('/api/session')).json();const r=await fetch(path,{method:'POST',headers:{'content-type':'application/json','x-fdw-csrf':session.csrf},body:JSON.stringify({action:'START',program_fact_id:program,confirm_simulation:true,device_id:'actual-device'})});return r.status;},{path,program:p.fact_id}));assert.equal(invalid,400);
   const start=apiResponse('POST','/autonomous-trial');
   await life.getByRole('button',{name:'批准并开始自主试运行',exact:true}).click();const accepted=(await(await start).json()).item;
-  assert.equal(accepted.state,'RUNNING',JSON.stringify(accepted));assert.equal((await activation.stats()).hostPrepared,1);
+  assert.equal(accepted.state,'RUNNING',JSON.stringify(accepted));intervention.recordManagerInputAction('START_AUTHORIZATION');assert.equal((await activation.stats()).hostPrepared,1);
   await screen('TEST_ONLY-product-autonomous-consent.png');
   const managerSession=token;const logout=await app.inject({method:'POST',url:'/auth/logout',headers:{cookie:'geox_whole_test='+managerSession,'x-fdw-csrf':managerSession}});assert.equal(logout.statusCode,200);assert.equal(token,null);
-  await browser.close();
+  await browser.close();intervention.beginBackground({browser_closed:true,session_logged_out:true});
   const deadline=Date.now()+65000;
   while(Date.now()<deadline){const x=await activation.stats();if(x.effects===2&&x.history.some(h=>h.reason==='SOURCE_OR_CONNECTION_UNAVAILABLE')&&x.events.length>=6&&x.history.at(-1)?.reason==='BELOW_REFERENCE_THRESHOLD_RECHECK')break;await new Promise(r=>setTimeout(r,100));}
   const background=await activation.stats();assert.equal(token,null);assert.equal(background.modelRuns,2,JSON.stringify(background));assert.equal(background.effects,2);assert.equal(background.events.length,6);assert(background.history.some(h=>h.reason==='SOURCE_OR_CONNECTION_UNAVAILABLE'));assert(background.outcomes.some(o=>o.reason==='SIMULATED_WATER_SHORTFALL'));assert.equal(background.history.at(-1)?.reason,'BELOW_REFERENCE_THRESHOLD_RECHECK');assert(background.history.some(h=>h.plan_review?.lines.some(l=>l.candidate_id==='IRRIGATION_REVIEW')));assert(background.history.every(h=>!h.plan_review?.lines.some(l=>['SOWING_REFERENCE','N_BASE_REFERENCE'].includes(l.candidate_id))));
@@ -504,7 +512,8 @@ test(economicsReference?'R2 explicit historical comparison source and declared e
   assert(background.events[2].science.depletion_mm[0]<background.events[1].science.depletion_mm[0]);
   assert(new Set(background.receipts.map(r=>r.source_event_ref)).size===2&&background.receipts.every(r=>background.events.some(e=>e.soil===r.source_event_ref&&e.raw_vwc_pct===23)));
   assert(background.resourceEvents.some(e=>e.tank_volume_m3===1000)&&background.resourceEvents.some(e=>e.tank_volume_m3===7000));
-  browser=await chromium.launch({executablePath:process.env.GEOX_TEST_CHROMIUM??'/usr/bin/chromium',headless:true,args:['--no-sandbox']});
+  for(const reason of ['SOURCE_OR_CONNECTION_UNAVAILABLE','SIMULATED_WATER_SHORTFALL'])if(background.history.some(h=>h.reason===reason)||background.outcomes.some(o=>o.reason===reason))intervention.recordException(reason,{provenance:'OBSERVED_MODEL_CHECKPOINT_OR_OUTCOME'});
+  intervention.endBackground();browser=await chromium.launch({executablePath:process.env.GEOX_TEST_CHROMIUM??'/usr/bin/chromium',headless:true,args:['--no-sandbox']});
   const rc=await browser.newContext({viewport:{width:1440,height:1000}});await rc.route('**/*',r=>r.request().url().startsWith(address+'/')?r.continue():r.abort());
   const review=await rc.newPage();review.setDefaultTimeout(12000);
   await review.goto(address+'/manager/decisions');await review.getByRole('link',{name:'经理登录'}).click();await review.getByRole('region',{name:'田块目录',exact:true}).getByRole('button',{name:/TEST_ONLY 田块 A/}).click();
@@ -523,7 +532,7 @@ test(economicsReference?'R2 explicit historical comparison source and declared e
   await nav.getByRole('button',{name:'方案概览',exact:true}).click();
   const stopped=review.waitForResponse(r=>r.request().method()==='POST'&&r.url().endsWith('/autonomous-trial'));
   await control.getByRole('button',{name:'撤回自主运行授权',exact:true}).click();assert((await stopped).ok());
-  await expect(control.getByText(/已停止/).first()).toBeVisible({timeout:7000});
+  await expect(control.getByText(/已停止/).first()).toBeVisible({timeout:7000});intervention.recordManagerInputAction('STOP_AUTHORIZATION');
   await expect(control.getByLabel('模拟作业结果')).toContainText(/实际用水、实际费用均未取得/);
   const final=await review.evaluate(async path=>{const r=await fetch(path);return {status:r.status,item:(await r.json()).item};},path);
   assert.equal(final.status,200);assert.equal(final.item.state,'STOPPED');assert.equal(final.item.checkpoint.state,'STOPPED');
@@ -539,7 +548,8 @@ test(economicsReference?'R2 explicit historical comparison source and declared e
   assert.equal((await query("SELECT count(*)::int n FROM public.facts WHERE source LIKE 'manager/field-program/%'")).rows[0].n,before);
   const terminal=await activation.stats();assert.equal(terminal.modelRuns,2);assert.equal(terminal.effects,2);assert.equal(terminal.hostPrepared,1);
   await review.screenshot({path:join(output,'TEST_ONLY-product-autonomous-stopped.png'),fullPage:false});
-  await writeFile(join(output,'TEST_ONLY-product-autonomous-activation.json'),JSON.stringify({status:'PASS_ACTUAL_PRODUCT_CONSENT_START_BACKGROUND_MODEL_RESULT_REVOKE_TEST_ONLY',program_fact_id:p.fact_id,scope:{...profile.scope,field_id:A,season_id:p.payload.season_id,program_id:p.payload.program_id},actor_subject:subject,manager_reported_sowing:p.payload.manager_reported_sowing,old_sowing_work_created:false,foreign_field_read_denied:true,independent_world_events:terminal.worldEvents,user_start_authorizations:1,manager_actions_during_background:0,background_browser_closed:true,actual_product_route:true,actual_internal_reader:true,automatic_followup_count:terminal.effects,model_runs:terminal.modelRuns,raw_observation_evidence:terminal.events,raw_resource_evidence:terminal.resourceEvents,model_receipt_evidence:terminal.receipts,simulated_events:terminal.events.length,checkpoints:terminal.history.length,reference_plan_generated:true,product_work_reference_visible:true,manual_form_collapsed:true,persistent_consent_count:consentCount,receipt_recovered_by_new_product_controller:true,source_disconnect_recovered:true,resource_shortfall_held:true,final:final.item,real_operating_fact_written:false,native_BLine_receipt:false,physical_execution:false,test_only:true,production_hold:true},null,2));
+  const business=intervention.summarize({observed_business_scope:'SIMULATED_MIDSEASON_WATER_NOT_FULL_SEASON',durable_authorization_count:consentCount,business_stage_status:{observed:[{stage:'MIDSEASON_SIMULATED_IRRIGATION_AND_FOLLOWUP',receipts:terminal.modelRuns,followup:terminal.effects}],uncompleted:['FULL_SEASON_WORK_AND_HARVEST','ACTUAL_RESOURCE_CONSUMPTION_AND_OPERATING_RESULTS','REAL_CUSTOMER_AND_ONBOARDING']}});assert.equal(business.summary.authorization_count_reconciled,true);assert.equal(business.summary.manager_actions_during_background,0);
+  await writeFile(join(output,'TEST_ONLY-product-autonomous-activation.json'),JSON.stringify({status:'PASS_ACTUAL_PRODUCT_CONSENT_START_BACKGROUND_MODEL_RESULT_REVOKE_TEST_ONLY',program_fact_id:p.fact_id,scope:{...profile.scope,field_id:A,season_id:p.payload.season_id,program_id:p.payload.program_id},actor_subject:subject,manager_reported_sowing:p.payload.manager_reported_sowing,old_sowing_work_created:false,foreign_field_read_denied:true,independent_world_events:terminal.worldEvents,user_start_authorizations:business.summary.user_start_authorizations,manager_actions_during_background:business.summary.manager_actions_during_background,business_intervention_ledger:business,background_browser_closed:business.summary.background_browser_closed,actual_product_route:true,actual_internal_reader:true,automatic_followup_count:terminal.effects,model_runs:terminal.modelRuns,raw_observation_evidence:terminal.events,raw_resource_evidence:terminal.resourceEvents,model_receipt_evidence:terminal.receipts,simulated_events:terminal.events.length,checkpoints:terminal.history.length,reference_plan_generated:true,product_work_reference_visible:true,manual_form_collapsed:true,persistent_consent_count:consentCount,receipt_recovered_by_new_product_controller:true,source_disconnect_recovered:true,resource_shortfall_held:true,final:final.item,real_operating_fact_written:false,native_BLine_receipt:false,physical_execution:false,test_only:true,production_hold:true},null,2));
   console.log('PASS_ACTUAL_PRODUCT_CONSENT_START_BACKGROUND_MODEL_RESULT_REVOKE_TEST_ONLY');return;
  }
 
@@ -994,7 +1004,7 @@ test(economicsReference?'R2 explicit historical comparison source and declared e
   loop.stop();if(autonomousNativeReader){assert.equal(await service.grantCurrent(),false);await assert.rejects(service.readSnapshot(),/AUTONOMOUS_NATIVE_DELEGATION_DENIED/);assert(service.identityReads()>0);}else assert.equal((await service.inject('GET',service.exactPath)).statusCode,403);await service.close();serviceFinished=true;const after=(await query("SELECT count(*)::int n FROM public.facts WHERE source LIKE 'manager/field-program/%'")).rows[0].n;
   assert.equal(after,before);assert(history.every(h=>h.test_only&&h.production_hold&&!h.action_authority&&!h.physical_execution));assert.equal(history.length,autonomousRuntimeDriver?8:autonomousVirtualExecution?7:6);assert.equal(sourceEvents.length,autonomousVirtualExecution?4:3);
   const plan=await query("SELECT fact_id FROM public.facts WHERE fact_id=$1",[p.fact_id]);assert.equal(plan.rows[0].fact_id,p.fact_id);
-  await writeFile(join(output,'autonomous-reference-evidence.json'),JSON.stringify({scope,background_browser_closed:true,manager_session_logged_out:true,autonomous_virtual_runtime_driver:autonomousRuntimeDriver,autonomous_native_reader:autonomousNativeReader,isolated_service_delegation:true,isolated_service_recreated_without_login:autonomousVirtualExecution,real_service_identity_issued:false,interactive_operations_after_setup:0,history,sourceEvents,reads,physical_execution:false,simulation_execution:!!virtualReceipt,virtualReceipt,modeledEffect,native_BLine_receipt:false,actual_operating_fact_written:false,real_resource_availability:false,production_hold:true,test_only:true,base_fact_count:before,manager_plan_fact_count_after:after},null,2));
+  await writeFile(join(output,'autonomous-reference-evidence.json'),JSON.stringify({scope,background_browser_closed:true,manager_session_logged_out:true,autonomous_virtual_runtime_driver:autonomousRuntimeDriver,autonomous_native_reader:autonomousNativeReader,isolated_service_delegation:true,isolated_service_recreated_without_login:autonomousVirtualExecution,real_service_identity_issued:false,interactive_operations_after_setup:null,intervention_measurement_status:'LEGACY_DRIVER_NO_COMPLETE_MANAGER_WINDOW',history,sourceEvents,reads,physical_execution:false,simulation_execution:!!virtualReceipt,virtualReceipt,modeledEffect,native_BLine_receipt:false,actual_operating_fact_written:false,real_resource_availability:false,production_hold:true,test_only:true,base_fact_count:before,manager_plan_fact_count_after:after},null,2));
   if(autonomousProductTrial){
    // The closed-browser worker has ended. Reopen the original product as a
    // read-only verifier only; no human action caused the previous decisions.
@@ -1022,7 +1032,7 @@ test(economicsReference?'R2 explicit historical comparison source and declared e
    await review.getByRole('navigation',{name:'田块工作区导航'}).getByRole('button',{name:'方案概览',exact:true}).click();
    const overviewStatus=review.getByRole('region',{name:'系统自主运行状态',exact:true});await expect(overviewStatus.getByLabel('模拟作业结果')).toBeVisible();await overviewStatus.scrollIntoViewIfNeeded();
    await review.screenshot({path:join(output,'TEST_ONLY-autonomous-product-status.png'),fullPage:false});
-   await writeFile(join(output,'TEST_ONLY-autonomous-product-trial.json'),JSON.stringify({status:'PASS_AUTONOMOUS_PRODUCT_ORIGINAL_PLAN_MODEL_READ_TEST_ONLY',program_fact_id:p.fact_id,same_original_product:true,manager_actions_during_background:0,manager_reopened_after_stop:true,read_only:true,runtime:v,sourceEvents:sourceEvents.length,native_BLine_receipt:false,actual_operating_fact_written:false,physical_execution:false,production_hold:true,test_only:true},null,2));
+   await writeFile(join(output,'TEST_ONLY-autonomous-product-trial.json'),JSON.stringify({status:'PASS_AUTONOMOUS_PRODUCT_ORIGINAL_PLAN_MODEL_READ_TEST_ONLY',program_fact_id:p.fact_id,same_original_product:true,manager_actions_during_background:null,intervention_measurement_status:'LEGACY_DRIVER_NO_COMPLETE_MANAGER_WINDOW',manager_reopened_after_stop:true,read_only:true,runtime:v,sourceEvents:sourceEvents.length,native_BLine_receipt:false,actual_operating_fact_written:false,physical_execution:false,production_hold:true,test_only:true},null,2));
    console.log('PASS_AUTONOMOUS_PRODUCT_ORIGINAL_PLAN_MODEL_READ_TEST_ONLY');
   }
   console.log(autonomousVirtualExecution?'PASS_AUTONOMOUS_VIRTUAL_SCENARIO_RESOURCE_GATE_MODEL_RECEIPT_DEDUPE_COST_NEXT_RECHECK_TEST_ONLY':'PASS_AUTONOMOUS_REFERENCE_BROWSER_CLOSED_WAIT_CHANGE_UNKNOWN_REVOKE_CHECKPOINT_NO_EXECUTION_TEST_ONLY');return;

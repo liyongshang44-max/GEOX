@@ -1,0 +1,110 @@
+// Explicit disposable infrastructure for the existing manager-local executable.
+// A strict Owner admission is required. No existing config, DB, FDW, external
+// provider or device credentials are read. The old native path is unchanged.
+import Fastify from 'fastify';
+import {lstatSync,readFileSync,realpathSync} from 'node:fs';
+import {readFile} from 'node:fs/promises';
+import {dirname,join,resolve} from 'node:path';
+import {pathToFileURL} from 'node:url';
+import {randomUUID,randomBytes,createHash,timingSafeEqual} from 'node:crypto';
+import {customerWorkspaceProfile,customerWorkspaceDirectory,issuer,hash} from './contract.mjs';
+import {localCustomerRouteDenialV1,localCustomerCreateAllowedV1,registerManagerLocalCustomerHostV1} from './manager-local-customer-host.mjs';
+import {prepareManagerLocalIsolatedAutonomyV1} from './manager-local-isolated-autonomy.mjs';
+import {verifyManagerWebBuild} from './manager-web-assets.mjs';
+const must=(v,c)=>{if(!v)throw Error(c);};
+const sha=x=>createHash('sha256').update(x).digest('hex');
+const fields=['schema','mode','status','approval_ref','expires_at','max_runtime_ms','farm_name','isolated_database','external_sources_disabled','production_hold','physical_execution','reference_only','simulated_weather'];
+export function readIsolatedManagerAdmissionV1(file,now=Date.now()){
+ const info=lstatSync(file);must(info.isFile()&&!info.isSymbolicLink()&&info.size<=8192&&(info.mode&0o077)===0,'ISOLATED_OWNER_PRIVATE_ADMISSION_REQUIRED');
+ const bytes=readFileSync(file),a=JSON.parse(bytes),expiry=Date.parse(a?.expires_at);
+ must(a&&Object.keys(a).length===fields.length&&fields.every(k=>Object.hasOwn(a,k))&&a.schema==='geox.manager.local-isolated-autonomy.v1'&&a.mode==='TEST_ONLY'&&a.status==='ACTIVE'&&
+  typeof a.approval_ref==='string'&&/^TEST_ONLY-[A-Za-z0-9_.:-]{1,100}$/.test(a.approval_ref)&&typeof a.farm_name==='string'&&a.farm_name.startsWith('TEST_ONLY ')&&a.farm_name.length<=120&&
+  Number.isFinite(expiry)&&expiry>now&&expiry-now<=3600000&&Number.isSafeInteger(a.max_runtime_ms)&&a.max_runtime_ms>=3000&&a.max_runtime_ms<=3600000&&
+  a.isolated_database===true&&a.external_sources_disabled===true&&a.production_hold===true&&a.physical_execution===false&&a.reference_only===true&&a.simulated_weather===true,'ISOLATED_OWNER_ADMISSION_DENIED');
+ return {a,sha256:sha(bytes)};
+}
+async function openPGlite(pglitePath){
+ const actual=realpathSync(pglitePath),pkg=JSON.parse(readFileSync(resolve(dirname(actual),'../package.json'),'utf8'));
+ must(pkg.name==='@electric-sql/pglite'&&pkg.version==='0.3.15'&&actual.endsWith('/dist/index.js'),'ISOLATED_PGLITE_ADAPTER_VERSION');
+ const {PGlite}=await import(pathToFileURL(actual).href);
+ return new PGlite(); // no path = fresh disposable database; never connects to another database.
+}
+async function initializeDatabase(db){
+ // Empty native minimum tables used by the existing product domain. No business
+ // facts or plan, field or season are pre-created. Reuse owned table migrations.
+ await db.exec(`CREATE TABLE public.facts(fact_id text PRIMARY KEY,occurred_at timestamptz NOT NULL,source text NOT NULL,record_json jsonb NOT NULL);
+ CREATE TABLE public.twin_fact_visibility_epoch_v1(visibility_epoch_id text PRIMARY KEY,status text);
+ INSERT INTO public.twin_fact_visibility_epoch_v1 VALUES('visibility-epoch-testing','ACTIVE');
+ CREATE TABLE public.twin_fact_visibility_index_v1(fact_id text PRIMARY KEY,visibility_epoch_id text,visibility_anchor_xid8 xid8);
+ CREATE TABLE public.field_index_v1(tenant_id text,project_id text,group_id text,field_id text,name text,field_name text,area_ha numeric,area_m2 numeric,geojson_json jsonb,status text,created_ts_ms bigint,updated_ts_ms bigint,PRIMARY KEY(tenant_id,field_id));
+ CREATE TABLE public.field_polygon_v1(tenant_id text,field_id text,polygon_geojson_json jsonb,updated_ts_ms bigint,PRIMARY KEY(tenant_id,field_id));
+ CREATE TABLE public.field_season_index_v1(tenant_id text,field_id text,season_id text,name text,crop text,start_date date,end_date date,status text,created_ts_ms bigint,updated_ts_ms bigint,PRIMARY KEY(tenant_id,field_id,season_id));
+ CREATE TABLE public.device_status_index_v1(tenant_id text,device_id text,last_telemetry_ts_ms bigint,last_heartbeat_ts_ms bigint,battery_percent int,rssi_dbm int,fw_ver text,updated_ts_ms bigint,PRIMARY KEY(tenant_id,device_id));
+ CREATE TABLE public.device_binding_index_v1(tenant_id text,device_id text,field_id text,bound_ts_ms bigint);
+ CREATE ROLE geox_runtime_v1; CREATE SCHEMA geox_manager_v1;`);
+ for(const migration of ['2026_06_06_c8_formal_e2e_telemetry_projection_v1.sql','product/2026_11_26_manager_persistence_v1.sql'])
+  await db.exec(await readFile(new URL('../../../apps/server/db/migrations/'+migration,import.meta.url),'utf8'));
+}
+const typeOf=p=>p.endsWith('.js')?'application/javascript':p.endsWith('.css')?'text/css':p.endsWith('.png')?'image/png':p.endsWith('.svg')?'image/svg+xml':p.endsWith('.woff2')?'font/woff2':'application/octet-stream';
+const safeEqual=(a,b)=>typeof a==='string'&&typeof b==='string'&&Buffer.byteLength(a)===Buffer.byteLength(b)&&timingSafeEqual(Buffer.from(a),Buffer.from(b));
+export async function startIsolatedManagerInfrastructureV1({admissionPath,pglitePath,root}){
+ must(process.env.NODE_ENV!=='production','ISOLATED_PRODUCTION_DENIED');
+ const initial=readIsolatedManagerAdmissionV1(admissionPath),a=initial.a;
+ const readAdmission=()=>{try{const current=readIsolatedManagerAdmissionV1(admissionPath);return current.sha256===initial.sha256?current.a:null;}catch{return null;}};
+ const assets=verifyManagerWebBuild(root,resolve(root,'apps/web/.local-manager-r2-decide/dist'),'r2-decide',{allowDirty:true});
+ const db=await openPGlite(pglitePath);let app,autonomy,timer;try{
+ await initializeDatabase(db);
+ let queue=Promise.resolve();
+ const query=async(sql,args)=>{const r=await db.query(sql,args);return {...r,rowCount:r.rows.length||r.affectedRows||0};};
+ const pool={query,connect:async()=>{const before=queue;let release;queue=new Promise(ok=>release=ok);await before;return {query,release};}};
+ const subject=randomUUID(),owner={schema:'geox.local-owner-customer-workspace.v1',decision:'AUTHORIZE_INDEPENDENT_CUSTOMER_TEST_ONLY',subject,
+  farm_name:a.farm_name,revision:1,status:'ACTIVE',create_status:'ACTIVE',approval_ref:a.approval_ref,expires_at:a.expires_at,
+  field_grants:['READ_FIELD_GEOMETRY','UPDATE_FIELD','CREATE_PLANNED_SEASON','READ_FIELD_PROGRAM','WRITE_FIELD_PROGRAM','READ_DECISION_BASIS','READ_PRODUCTION_INPUTS','WRITE_PRODUCTION_INPUTS']};
+ const profile=customerWorkspaceProfile(owner,subject),source={field_id:profile.field_id,provider:'OPEN_METEO_FREE_NONCOMMERCIAL',purpose:'PERSONAL_NONCOMMERCIAL_TEST_ONLY',
+  boundary_mode:'CURRENT_SAVED_BOUNDARY',status:'ACTIVE',approval_ref:'TEST_ONLY-simulation-'+randomUUID(),valid_until:a.expires_at};
+ owner.r2_field_weather_source=source;
+ const readPolicy=()=>readAdmission()?owner:{...owner,status:'REVOKED',create_status:'REVOKED',r2_field_weather_source:{...source,status:'REVOKED'}};
+ autonomy=prepareManagerLocalIsolatedAutonomyV1({pool,profile,readPolicy,readAdmission,weatherSource:source});
+ const grants=customerWorkspaceDirectory(readPolicy,profile,async f=>(await query('SELECT field_id FROM public.field_index_v1 WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id=$4',[profile.scope.tenant_id,profile.scope.project_id,profile.scope.group_id,f])).rows.length===1);
+ const sessions=new Map(),loginTicket=randomBytes(32).toString('hex');
+ const session=req=>{const token=req.headers.cookie?.split('; ').find(x=>x.startsWith('geox_isolated_session='))?.slice('geox_isolated_session='.length);return token&&readAdmission()?sessions.get(token):null;};
+ const identity={kind:'FORMAL_PROVIDER_NEUTRAL_IDENTITY',async verify(token,tenant){const current=sessions.get(token);must(current&&readAdmission()&&JSON.stringify(tenant)===JSON.stringify(profile.tenantRef),'ISOLATED_MANAGER_IDENTITY_DENIED');return token;},
+  authorize(token){must(sessions.has(token)&&readAdmission(),'ISOLATED_MANAGER_IDENTITY_DENIED');return {issuer,subject,principal_kind:'HUMAN',canonical_tenant_ref:profile.tenantRef,membership_ref:profile.membershipRef,membership_status:'ACTIVE',
+   mapping_version:'fdw-local-mapping-v1',credential_ref:hash(token),valid_until:owner.expires_at};},authorizeResource(){return {};},invalidate(){}};
+ app=Fastify({logger:false,bodyLimit:100000,exposeHeadRoutes:false});
+ let address;
+ app.addHook('onRequest',async(req,reply)=>{
+  if(req.headers.host!==new URL(address).host)return reply.code(403).send({ok:false,error:'LOCAL_HOST_REQUIRED'});
+  reply.header('cache-control','no-store').header('referrer-policy','no-referrer').header('x-content-type-options','nosniff')
+   .header('content-security-policy',"default-src 'self'; connect-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; worker-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'");
+  if(!req.raw.url.startsWith('/api/v1/'))return;
+  const deny=localCustomerRouteDenialV1({method:req.method,path:req.raw.url,customer:profile,readPolicy,trial:autonomy.composition});
+  if(deny)return reply.code(403).send({ok:false,error:deny});
+  const s=session(req);if(!s)return reply.code(401).send({ok:false,error:'MANAGER_CREDENTIAL_REQUIRED'});
+  if(req.method!=='GET'&&(!safeEqual(req.headers['x-fdw-csrf'],s.csrf)||req.headers.origin&&req.headers.origin!==address))return reply.code(403).send({ok:false,error:'ISOLATED_CSRF_DENIED'});
+  req.headers.authorization='Bearer '+s.token;
+ });
+ // Redacted local process diagnostic: no user, URL, credentials or body. Only this
+ // isolated host emits a mutation receipt; the production host stays unchanged.
+ app.addHook('onResponse',async(req,reply)=>{if(req.method!=='GET'&&req.raw.url?.startsWith('/api/v1/'))console.log(JSON.stringify({event:'ISOLATED_API_MUTATION_RESPONSE',at_ms:Date.now(),method:req.method,status:reply.statusCode}));});
+ app.addHook('preHandler',async(req,reply)=>{if(req.method==='POST'&&req.raw.url==='/api/v1/manager/fields'&&!localCustomerCreateAllowedV1(req.body,profile))return reply.code(403).send({ok:false,error:'E2E01_CREATE_TARGET_DENIED'});});
+ app.get('/api/session',(req,reply)=>{const s=session(req);return s?{authenticated:true,csrf:s.csrf,expiresAt:a.expires_at}:reply.code(401).send({authenticated:false});});
+ app.get('/auth/login',(req,reply)=>{if(!readAdmission()||!safeEqual(req.query?.ticket,loginTicket))return reply.code(403).type('text/plain').send('请使用本次本机私有 LOGIN_URL；未授权或过期不可登录。');
+  const token=randomBytes(32).toString('hex'),csrf=randomBytes(32).toString('hex');if(sessions.size>=16)sessions.clear();sessions.set(token,{token,csrf});return reply.header('set-cookie','geox_isolated_session='+token+'; Path=/; HttpOnly; SameSite=Strict').redirect('/manager/decisions');});
+ app.post('/auth/logout',(req,reply)=>{const s=session(req);if(s&&!safeEqual(req.headers['x-fdw-csrf'],s.csrf))return reply.code(403).send({ok:false});if(s)sessions.delete(s.token);return reply.header('set-cookie','geox_isolated_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict').send({ok:true});});
+ for(const route of ['/manager','/manager/decisions'])app.get(route,async(_req,reply)=>reply.type('text/html').send((await readFile(assets.index,'utf8')).replace('<div id="root">','<p style="padding:12px">独立 TEST_ONLY 模拟环境：公共天气样例，不是真实来源；仅资料复查，零作业额度。此工作区不访问原机业务资料。</p><div id="root">')));
+ for(const [route,file] of assets.assets)app.get(route,async(_req,reply)=>reply.type(typeOf(file)).send(await readFile(file)));
+ registerManagerLocalCustomerHostV1(app,pool,{customer:profile,readPolicy,subject,identity,grants,autonomousProductTrial:autonomy.composition});
+ must(readAdmission(),'ISOLATED_ADMISSION_REVOKED');
+ address=await app.listen({host:'127.0.0.1',port:14279});
+ autonomy.start();
+ let stopped=false;
+ const shutdown=async()=>{if(stopped)return;stopped=true;clearInterval(timer);sessions.clear();await autonomy.close();await app.close();await db.close();for(const sig of ['SIGINT','SIGTERM'])process.removeListener(sig,onSignal);console.log('ISOLATED_MANAGER_STOPPED');};
+ const onSignal=()=>void shutdown();
+ timer=setInterval(()=>{if(!readAdmission())void shutdown();},1000);
+ for(const sig of ['SIGINT','SIGTERM'])process.once(sig,onSignal);
+ console.log('PASS_ISOLATED_MANAGER_NORMAL_STARTUP / TEST_ONLY / PRODUCTION_HOLD / REFERENCE_ONLY / NO_EXTERNAL_SOURCE');
+ console.log('LOGIN_URL='+address+'/auth/login?ticket='+loginTicket);
+ return Object.freeze({stop:shutdown});
+ }catch(error){clearInterval(timer);await autonomy?.close();await app?.close().catch(()=>{});await db.close().catch(()=>{});throw error;}
+}

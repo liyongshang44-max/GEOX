@@ -37,6 +37,7 @@ import {validManagerPolygonV1} from '../../../apps/server/src/domain/field/manag
 import {previewDeereOnlineFieldV1} from '../../../apps/server/src/adapters/external_operations/john_deere/deere_online_field_preview_v1.ts';
 import {createDatabasePool} from '../../../apps/server/src/infra/database.ts';
 import {registerManagerPilotModuleV1} from '../../../apps/server/src/modules/product/registerManagerPilotModuleV1.ts';
+import {localCustomerRouteDenialV1,registerManagerLocalCustomerHostV1} from './manager-local-customer-host.mjs';
 import {independentFarmSetupReaderV1} from '../../../apps/server/src/routes/manager_independent_farm_setup_v1.ts';
 import {managerIndependentFarmSowingBrokerV1} from '../../../apps/server/src/domain/program/manager_independent_farm_sowing_broker_v1.ts';
 import {managerRoute,createBodyAllowed,directory,validatePolicy,field,w123Field,deereField,w123ReferenceEnabled,historicalProductionAllowed,scope,tenant,issuer,hash,customerWorkspaceProfile,customerWorkspaceDirectory,customerWorkspaceLiveRoute,customerHistoricalProductionAllowed,customerWorkspaceCreateBodyAllowed,customerAdditionalRegistrationGrantCurrent,customerAdditionalBoundaryGrantCurrent,customerAdditionalFirstSeasonGrantCurrent,customerAdditionalNextSeasonGrantCurrent,customerAdditionalOperatingWriteCurrent,customerAdditionalMeasureWriteCurrent,customerActiveSeasonIntakeCurrent,customerAdditionalSeedParticipants,customerAdditionalSeedConsumption,customerAdditionalSeedConfirmation,customerWorkspaceWeatherAccess,customerWeatherSourceForField,customerWorkspacePublicEnvironmentSelection,createCustomerProductionScienceReader,customerLocalDeviceDisplay} from './contract.mjs';
@@ -242,7 +243,8 @@ const app=Fastify({logger:false,bodyLimit:100000,exposeHeadRoutes:false});
 app.addHook('onRequest',async(req,reply)=>{
  if(req.headers.host!=='127.0.0.1:14175')return reply.code(403).send({ok:false,error:'LOCAL_HOST_REQUIRED'});
  if(req.raw.url?.endsWith('/autonomous-trial')&&!autonomousProductTrial)return reply.code(403).send({ok:false,error:'ISOLATED_PRODUCT_TRIAL_NOT_ADMITTED'});
- if(!(customer?(customerWorkspaceLiveRoute(req.method,req.raw.url,customer,readPolicy)||customerAdr.routeAllowed(req.method,req.raw.url)):managerRoute(req.method,req.raw.url,r2)))return reply.code(403).send({ok:false,error:'E2E01_ROUTE_OR_SCOPE_DENIED'});
+ if(customer){const denial=localCustomerRouteDenialV1({method:req.method,path:req.raw.url,customer,readPolicy,trial:autonomousProductTrial,additionalAllowed:customerAdr.routeAllowed});if(denial)return reply.code(403).send({ok:false,error:denial});}
+ else if(!managerRoute(req.method,req.raw.url,r2))return reply.code(403).send({ok:false,error:'E2E01_ROUTE_OR_SCOPE_DENIED'});
 });
 app.addHook('preHandler',async(req,reply)=>{
  if(formal){
@@ -545,7 +547,7 @@ function shutdown(){if(stopPromise)return stopPromise;stopping=true;
  finally{for(const sig of ['SIGINT','SIGTERM'])process.removeListener(sig,invokeShutdown);resolveStopped(Object.freeze({status}));}return Object.freeze({status});})();return stopPromise;}
 
 try{
- authority=customer?registerManagerPilotModuleV1(app,pool,{identity:ports.identity,issuer,canonicalTenantRef:activeTenant,...ports.grants,...mcftReadPorts,farmOperationSources,farmSowing,...(setupConfig?{independentFarmSetup:setupConfig}:{}),customerWorkspaceName:customer.farm_name,deereEquipmentDirectory,localDeviceDisplay:a=>customerLocalDeviceDisplay(readPolicy(),cfg.subject,a),customerAdrSources:customerAdr.customerAdrSources,...customerReview,r2DecisionWorkbench:'TEST_ONLY',r2PassiveFieldWork:'TEST_ONLY',...(autonomousProductTrial?{r2AutonomousProductTrial:autonomousProductTrial}:{}),r2ActiveSeasonIntakeAllowed:activeSeasonIntakeAllowed,r2AdditionalFieldDraft:additionalDraft,r2AdditionalRegistration:additionalRegistration,r2AdditionalInitialBoundary:additionalInitialBoundary,r2FieldWeather,r2RecordedContext,r2BasisSources:{...composeCustomerAdrBasisSelectionV1({irrigation:admittedIrrigation,adr:customerReview.basisTrace}),readProductionScienceInputs,seasonThermalHistory,historicalProductionAllowed:(a,season)=>customerHistoricalProductionAllowed(readPolicy(),a,season,cfg.subject)}}):registerManagerPilotModuleV1(app,pool,{identity:ports.identity,issuer,canonicalTenantRef:tenant,...ports.grants,...formal?.composition,...(r2?{r2DecisionWorkbench:'TEST_ONLY',r2PassiveFieldWork:'TEST_ONLY',r2FieldImport:resolveDeereImport,r2RecordedContext,r2FieldWeather,ownerNativeScientific,r2BasisSources:{select:a=>a.field_id!==field?null:validatePolicy(readPolicy(),cfg.subject,r2).r2_decision_basis_sources??null,retained:a=>a.field_id!==field?[]:validatePolicy(readPolicy(),cfg.subject,r2).r2_retained_basis_sources??[],evaluateSoilAcidity:soilAcidity,w3ReferenceEnabled:w123Enabled,historicalProductionAllowed:(a,season)=>historicalProductionAllowed(validatePolicy(readPolicy(),cfg.subject,r2),a,season,cfg.subject)}}:{}),customerNativeTwin:createOwnerPolicyNativeTwinComposition({readPolicy:()=>validatePolicy(readPolicy(),cfg.subject,r2),subject:cfg.subject,readApi:new PostgresMcftFieldTwinReadApiV1(pool)})});
+ authority=customer?registerManagerLocalCustomerHostV1(app,pool,{customer,readPolicy,subject:cfg.subject,identity:ports.identity,grants:ports.grants,autonomousProductTrial,productPorts:{...mcftReadPorts,farmOperationSources,farmSowing,...(setupConfig?{independentFarmSetup:setupConfig}:{}),deereEquipmentDirectory,customerAdrSources:customerAdr.customerAdrSources,...customerReview,r2ActiveSeasonIntakeAllowed:activeSeasonIntakeAllowed,r2AdditionalFieldDraft:additionalDraft,r2AdditionalRegistration:additionalRegistration,r2AdditionalInitialBoundary:additionalInitialBoundary,r2FieldWeather,r2RecordedContext,r2BasisSources:{...composeCustomerAdrBasisSelectionV1({irrigation:admittedIrrigation,adr:customerReview.basisTrace}),readProductionScienceInputs,seasonThermalHistory,historicalProductionAllowed:(a,season)=>customerHistoricalProductionAllowed(readPolicy(),a,season,cfg.subject)}}}):registerManagerPilotModuleV1(app,pool,{identity:ports.identity,issuer,canonicalTenantRef:tenant,...ports.grants,...formal?.composition,...(r2?{r2DecisionWorkbench:'TEST_ONLY',r2PassiveFieldWork:'TEST_ONLY',r2FieldImport:resolveDeereImport,r2RecordedContext,r2FieldWeather,ownerNativeScientific,r2BasisSources:{select:a=>a.field_id!==field?null:validatePolicy(readPolicy(),cfg.subject,r2).r2_decision_basis_sources??null,retained:a=>a.field_id!==field?[]:validatePolicy(readPolicy(),cfg.subject,r2).r2_retained_basis_sources??[],evaluateSoilAcidity:soilAcidity,w3ReferenceEnabled:w123Enabled,historicalProductionAllowed:(a,season)=>historicalProductionAllowed(validatePolicy(readPolicy(),cfg.subject,r2),a,season,cfg.subject)}}:{}),customerNativeTwin:createOwnerPolicyNativeTwinComposition({readPolicy:()=>validatePolicy(readPolicy(),cfg.subject,r2),subject:cfg.subject,readApi:new PostgresMcftFieldTwinReadApiV1(pool)})});
  await app.listen({host:'127.0.0.1',port:14175});
  for(const loop of weatherRefreshes){
   const tick=async()=>{if(await loop.tick()==='STOPPED')clearInterval(timer);};
@@ -558,4 +560,11 @@ try{
 return Object.freeze({stop:shutdown,closed});
 
 }
-if(process.argv[1]&&pathToFileURL(resolve(process.argv[1])).href===import.meta.url)await startManagerLocal();
+if(process.argv[1]&&pathToFileURL(resolve(process.argv[1])).href===import.meta.url){
+ const [mode,admission,adapter,...extra]=process.argv.slice(2);
+ if(mode==="--isolated-autonomy-test-only"){
+  if(!admission||!adapter||extra.length)throw Error("ISOLATED_AUTONOMY_STARTUP_ARGUMENTS");
+  const {startIsolatedManagerInfrastructureV1}=await import("./manager-local-isolated-infrastructure.mjs");
+  await startIsolatedManagerInfrastructureV1({admissionPath:admission,pglitePath:adapter,root:process.cwd()});
+ }else await startManagerLocal();
+}
