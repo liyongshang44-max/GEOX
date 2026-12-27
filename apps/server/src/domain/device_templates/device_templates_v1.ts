@@ -22,7 +22,9 @@ export type DeviceTemplateSkillBindingV1 = {
 };
 
 export type DeviceTemplateV1 = {
-  template_code: string;
+  template_code:string;
+  // Isolated resource-only installation, not scientific observation.
+  simulated_resource_role?:'SEED_STOCK'|'N_STOCK';
   capabilities: string[];
   observation_descriptor_version: string;
   observation_metrics: readonly DeviceObservationMetricDescriptorV1[];
@@ -34,6 +36,18 @@ export type DeviceTemplateV1 = {
 };
 
 export const DEVICE_TEMPLATES_V1: Record<string, DeviceTemplateV1> = {
+  simulated_seed_drill: {
+    template_code:'simulated_seed_drill',simulated_resource_role:'SEED_STOCK',
+    observation_descriptor_version:'simulated-resource-v1',observation_metrics:[],
+    capabilities:['simulated_resource'],required_observation_skills:[],default_inference_skills:[],
+    simulator_profile:{profile_code:'SIMULATED_RESOURCE_ONLY_V1'},
+  },
+  simulated_fertilizer_applicator: {
+    template_code:'simulated_fertilizer_applicator',simulated_resource_role:'N_STOCK',
+    observation_descriptor_version:'simulated-resource-v1',observation_metrics:[],
+    capabilities:['simulated_resource'],required_observation_skills:[],default_inference_skills:[],
+    simulator_profile:{profile_code:'SIMULATED_RESOURCE_ONLY_V1'},
+  },
   soil_probe: {
     template_code: "soil_probe",
     observation_descriptor_version: "v1",

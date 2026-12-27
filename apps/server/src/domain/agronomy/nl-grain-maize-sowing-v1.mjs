@@ -78,6 +78,24 @@ export function evaluateNlGrainMaizeSowingV1({test_only,program,evidence,site=nu
     if(!refOK(c,p,cutoff)||!['FIELD_FORECAST','ISOLATED_FIXTURE'].includes(c.evidence_kind)||!time(c.start)||!time(c.end)||c.start<cutoff||c.end<=c.start||!time(c.valid_until)||c.end>c.valid_until||Date.parse(c.end)-Date.parse(cutoff)>72*3600000||c.start.slice(0,10)<site.season_start_date||c.end.slice(0,10)>site.season_end_date){checks.push({fact_id:c?.fact_id??null,reasons:['CONDITION_SCOPE_OR_VALIDITY_INVALID']});continue;}
     if(depth===null||c.depth_cm!==depth||!num(c.soil_temperature_c,-30,60)||!num(c.previous_soil_temperature_c,-30,60))r.push('SEED_DEPTH_TEMPERATURE_OR_TREND_MISSING');
     else {if(c.soil_temperature_c<SOURCE.min_seed_depth_temperature_c)r.push('SOIL_TOO_COLD');if(c.soil_temperature_c<=c.previous_soil_temperature_c)r.push('SOIL_NOT_WARMING');}
+    // Normal isolated seedbed source may add a retained actual raw pair as
+    // a conservative veto. The original minimum-temperature and rising
+    // rule is applied here, not by the simulator or source assembler.
+    // Preserve historical forecast-only references byte-identically.
+    if(c.raw_seed_depth_required===true||c.raw_seed_depth_observations!==undefined){
+      const raw=c.raw_seed_depth_observations,cur=raw?.current,prev=raw?.previous;
+      const observation=o=>o&&text(o.fact_id)&&text(o.raw_ref)&&sha(o.content_sha256)&&sha(o.raw_sha256)&&
+        Number.isSafeInteger(o.ts_ms)&&o.ts_ms<=Date.parse(cutoff)&&num(o.value,-30,60);
+      if(raw?.semantics!=='EXACT_SIMULATED_SEED_DEPTH_OBSERVATION_PAIR_TEST_ONLY'||
+        !text(raw.source_support_ref)||!sha(raw.source_support_sha256)||raw.depth_cm!==depth||
+        !observation(cur)||!observation(prev)||cur.fact_id===prev.fact_id||cur.raw_ref===prev.raw_ref||
+        cur.ts_ms<=prev.ts_ms||cur.ts_ms-prev.ts_ms>3600000||Date.parse(cutoff)-cur.ts_ms>=3600000){
+        r.push('CURRENT_SEED_DEPTH_OBSERVATIONS_NOT_ESTABLISHED');
+      }else{
+        if(cur.value<SOURCE.min_seed_depth_temperature_c)r.push('CURRENT_SOIL_TOO_COLD');
+        if(cur.value<=prev.value)r.push('CURRENT_SOIL_NOT_WARMING');
+      }
+    }
     for(const [k,bad,unknown] of [['seedbed_fine','SEEDBED_UNSUITABLE','SEEDBED_UNKNOWN'],['trafficable','NOT_TRAFFICABLE','TRAFFICABILITY_UNKNOWN'],['moist_seed_zone','SEED_ZONE_NOT_MOIST','SEED_ZONE_MOISTURE_UNKNOWN'],['no_frost_risk','FROST_RISK','FROST_RISK_UNKNOWN'],['no_rain_access_risk','RAIN_ACCESS_RISK','RAIN_ACCESS_RISK_UNKNOWN']])if(c[k]!==true)r.push(c[k]===false?bad:unknown);
     checks.push({fact_id:c.fact_id,source_sha256:c.content_sha256,evidence_kind:c.evidence_kind,start:c.start,end:c.end,reasons:r});
     if(!r.length&&rate!==null&&depth!==null&&quantity!==null)windows.push({start:c.start,end:c.end,condition_fact_id:c.fact_id,evidence_kind:c.evidence_kind,status:'CONDITIONAL_REFERENCE_WINDOW'});

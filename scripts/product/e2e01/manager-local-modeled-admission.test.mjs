@@ -46,3 +46,22 @@ test('multi-cycle mode needs the separate exact two-cycle approval and does not 
  const legacy=structuredClone(work);legacy.expires_at=new Date(end).toISOString();legacy.max_runtime_ms=2*3600000;await assert.rejects(()=>read(legacy),/ISOLATED_/);
  const reference=structuredClone(base);reference.expires_at=new Date(end).toISOString();reference.max_runtime_ms=2*3600000;await assert.rejects(()=>read(reference),/ISOLATED_/);
 });
+
+test('separate preseason permission admits only bounded original base and sow work with zero irrigation',async t=>{
+ const dir=await mkdtemp(join(tmpdir(),'geox-preseason-admission-'));t.after(()=>rm(dir,{recursive:true,force:true}));
+ const file=join(dir,'admission.json'),a=structuredClone(work),w=a.modeled_work;
+ w.purpose='LIMITED_SIMULATED_PRESEASON_TEST_ONLY';w.preseason_work_approval_ref='TEST_ONLY-preseason-work';
+ w.max_model_operations=0;w.max_model_water_m3=0;delete w.devices.work_approval_ref;
+ w.work_limits=[{candidate_id:'N_BASE_REFERENCE',kind:'BASE_FERTILIZATION',quantity_unit:'KG_PRODUCT',max_quantity:1000,currency:'EUR',max_cost:5000},{candidate_id:'SOWING_REFERENCE',kind:'SOWING',quantity_unit:'SEEDS',max_quantity:250000,currency:'EUR',max_cost:5000}];
+ const read=async x=>{await writeFile(file,JSON.stringify(x));await chmod(file,0o600);return readIsolatedManagerAdmissionV1(file,now);};
+ assert.equal((await read(a)).a.modeled_work.max_model_operations,0);
+ for(const mutate of [
+  x=>delete x.modeled_work.preseason_work_approval_ref,x=>x.modeled_work.preseason_work_approval_ref=x.approval_ref,
+  x=>x.modeled_work.preseason_work_approval_ref=x.modeled_work.devices.resource_approval_ref,x=>x.modeled_work.max_model_water_m3=1,x=>x.modeled_work.max_model_operations=1,
+  x=>x.modeled_work.multi_cycle_approval_ref='TEST_ONLY-unrelated-multi',x=>x.modeled_work.work_limits.pop(),
+  x=>x.modeled_work.work_limits[0].kind='TOP_DRESSING_SIMULATION',x=>x.modeled_work.work_limits[0].quantity_unit='SEEDS',
+  x=>x.modeled_work.work_limits[0].engineering_source_ref='TEST_ONLY-engineering',
+  x=>x.modeled_work.work_limits[1].candidate_id='N_BASE_REFERENCE',x=>x.modeled_work.work_limits[1].max_quantity=0.5,
+  x=>x.max_runtime_ms=2*3600000,x=>x.modeled_work.science.scientific_qualification='QUALIFIED',x=>x.physical_execution=true
+ ]){const x=structuredClone(a);mutate(x);await assert.rejects(()=>read(x),/ISOLATED_/);}
+});

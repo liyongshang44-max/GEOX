@@ -1,5 +1,6 @@
 // TEST_ONLY bridge: already retained raw telemetry -> original planning port.
 // No ingestion, permission grant, resource reservation or actual quantity.
+import {DEVICE_TEMPLATES_V1} from '../domain/device_templates/device_templates_v1.js';
 import {createHash} from 'node:crypto';
 import type {SimulatedDeviceConnectionGrantV1} from '../routes/manager_simulated_device_connection_v1.js';
 import type {AutonomousSimulatedResourceSnapshotV1} from '../domain/program/manager_autonomous_season_plan_v1.js';
@@ -146,6 +147,34 @@ function resourceRole(p:any):Role|null{
  Array.isArray(p.capabilities)&&p.capabilities.length===1&&p.capabilities[0]===SIMULATED_RESOURCE_READ_CAPABILITY_V1&&
  d&&typeof d==='object'&&!Array.isArray(d)&&Object.keys(d).length===2&&d.adapter==='DEVICE_SIMULATOR_V1'&&typeof d.role==='string'&&Object.hasOwn(schemas,d.role)?d.role as Role:null;
 }
+// Narrow native connection descriptor for explicit simulator-only stock
+// templates, using the same current DEVICE Skill role as the resource reader.
+export async function readCurrentSimulatedStockCapabilityV1(db:Database,scope:Pick<Scope,'tenant_id'|'project_id'|'group_id'>,device:string,now=Date.now()){
+ if(!id(device)||!ms(now)||!['tenant_id','project_id','group_id'].every(k=>id(scope[k as keyof typeof scope])))return null;
+ const regs=await db.query(`SELECT fact_id,occurred_at,record_json FROM public.facts WHERE source='control' AND record_json->>'type'='device_registered_v1'
+ AND record_json#>>'{entity,tenant_id}'=$1 AND record_json#>>'{entity,device_id}'=$2 ORDER BY occurred_at DESC LIMIT 2`,[scope.tenant_id,device]);
+ const r=latestUnique(regs.rows),rp=r?.record_json?.payload,template=rp?.device_template,t=DEVICE_TEMPLATES_V1[template],role=t?.simulated_resource_role;
+ if(!r||rp.device_mode!=='simulator'||rp.device_template_registry_ref||!role||!Object.hasOwn(schemas,role)||timestamp(r.occurred_at)>now)return null;
+ const bindings=await db.query(`SELECT fact_id,occurred_at,record_json FROM public.facts WHERE source='api/skill_registry/v1' AND record_json->>'type'='skill_binding_v1'
+ AND record_json#>>'{payload,tenant_id}'=$1 AND record_json#>>'{payload,project_id}'=$2 AND record_json#>>'{payload,group_id}'=$3
+ AND record_json#>>'{payload,scope_type}'='DEVICE' AND record_json#>>'{payload,bind_target}'=$4 ORDER BY occurred_at DESC LIMIT 513`,[scope.tenant_id,scope.project_id,scope.group_id,device]);
+ if(bindings.rows.length>512)return null;
+ const matches:{role:Role;skill_id:string;version:string;binding_fact_id:string;definition_fact_id:string;since:number}[]=[];
+ for(const skill of new Set(bindings.rows.map(x=>x.record_json?.payload?.skill_id).filter(id))){
+  const b=latestUnique(bindings.rows.filter(x=>x.record_json?.payload?.skill_id===skill)),p=b?.record_json?.payload;
+  if(!b||!id(p?.version)||p.status!=='ACTIVE'||p.category!=='DEVICE'||p.rollout_mode!=='DIRECT'||p.trigger_stage!=='before_recommendation')continue;
+  const defs=await db.query(`SELECT fact_id,occurred_at,record_json FROM public.facts WHERE source='api/skill_registry/v1' AND record_json->>'type'='skill_definition_v1'
+    AND record_json#>>'{payload,tenant_id}'=$1 AND record_json#>>'{payload,project_id}'=$2 AND record_json#>>'{payload,group_id}'=$3
+    AND record_json#>>'{payload,skill_id}'=$4 AND record_json#>>'{payload,version}'=$5 ORDER BY occurred_at DESC LIMIT 2`,[scope.tenant_id,scope.project_id,scope.group_id,skill,p.version]);
+  const d=latestUnique(defs.rows),actual=resourceRole(d?.record_json?.payload);
+  if(actual&&d)matches.push({role:actual,skill_id:skill,version:p.version,binding_fact_id:b.fact_id,definition_fact_id:d.fact_id,since:Math.max(timestamp(b.occurred_at),timestamp(d.occurred_at),timestamp(r.occurred_at))});
+ }
+ if(matches.length!==1||matches[0].role!==role||!ms(matches[0].since)||matches[0].since>now)return null;
+ const m=matches[0],quantity=schemas[role].quantity;
+ return {device_id:device,template_code:template,registration_fact_id:r.fact_id,admitted_since_ms:m.since,role,
+  skill_refs:[{skill_id:m.skill_id,version:m.version,binding_fact_id:m.binding_fact_id,definition_fact_id:m.definition_fact_id}],
+  metrics:[{metric:quantity.metric,label:role==='SEED_STOCK'?'可用模拟种子':'可用模拟肥料',unit:quantity.unit,group:'other'}]};
+}
 export function createManagerSkillDiscoveredSimulatedDeviceResourceReaderV1({db,admission,now_ms=Date.now}:{db:Database;admission:SimulatedResourceDiscoveryAdmissionV1;now_ms?:()=>number}){
  const {readCurrentDeviceIds,...raw}=admission,grant=structuredClone(raw);
  const {scope,program_fact_id,source,roles,connection_evidence}=grant;
@@ -221,6 +250,8 @@ export function createManagerSkillDiscoveredSimulatedDeviceResourceReaderV1({db,
        ORDER BY f.occurred_at DESC LIMIT 2`,[scope.tenant_id,device]);
     const reg=latestUnique(r.rows),registered=reg?.record_json;
     if(!reg||reg.device_mode!=='simulator'||registered?.entity?.tenant_id!==scope.tenant_id||registered?.entity?.device_id!==device||registered?.payload?.device_mode!=='simulator'||!id(reg.credential_id)||reg.issued_ts_ms==null||!ms(Number(reg.issued_ts_ms))||Number(reg.issued_ts_ms)<=0)continue;
+    const resourceTemplate=DEVICE_TEMPLATES_V1[registered.payload.device_template];
+    if(resourceTemplate?.simulated_resource_role&&resourceTemplate.simulated_resource_role!==role)continue;
     let credentialRef:string|undefined;
     if(connection_evidence){
      const credentials=await db.query(`SELECT fact_id,occurred_at,source,record_json FROM public.facts WHERE record_json->>'type' IN ('device_credential_issued_v1','device_credential_revoked_v1')

@@ -41,7 +41,11 @@ export async function resolveRegisteredDeviceTemplateV1(db:Pool|PoolClient,scope
 
 export const deviceTemplateRegistryLockKeyV1=(scope:Scope,code:string)=>JSON.stringify([scope.tenant_id,scope.project_id,scope.group_id,deviceTemplateSkillIdV1(code)]);
 export async function lockDeviceTemplateForRegistrationV1(db:PoolClient,scope:Scope,code:string,mode:string){
- if(Object.hasOwn(DEVICE_TEMPLATES_V1,code))return DEVICE_TEMPLATES_V1[code] as ResolvedDeviceTemplateV1;
+ if(Object.hasOwn(DEVICE_TEMPLATES_V1,code)){
+  const t=DEVICE_TEMPLATES_V1[code];
+  if(t.simulated_resource_role&&(mode!=='simulator'||process.env.NODE_ENV==='production'||process.env.GEOX_RUNTIME_ENV&&!['test','development'].includes(process.env.GEOX_RUNTIME_ENV)))throw new DeviceTemplatePackageErrorV1(400,'SIMULATED_RESOURCE_TEMPLATE_TEST_ONLY');
+  return t as ResolvedDeviceTemplateV1;
+ }
  if(!isNewDeviceTemplateCodeV1(code))throw new DeviceTemplatePackageErrorV1(400,'UNKNOWN_TEMPLATE_CODE:'+code);
  await db.query('SELECT pg_advisory_xact_lock(hashtext($1))',[deviceTemplateRegistryLockKeyV1(scope,code)]);
  const template=await resolveRegisteredDeviceTemplateV1(db,scope,code);

@@ -4,6 +4,7 @@ import {createHash} from 'node:crypto';
 import type {PoolClient} from 'pg';
 import {ManagerAuthorityErrorV1,type ManagerAuthorizerV1,type ManagerAuthorityV1} from '../auth/manager_authority_v1.js';
 import {resolveLocalObservationCapabilitiesV1} from './manager_local_device_observations_v1.js';
+import {readCurrentSimulatedStockCapabilityV1} from '../services/manager_simulated_device_resource_reader_v1.js';
 import {classifyPhysicalMeasurementV1} from '../evidence/physical_qc_v1.js';
 
 type Scope={tenant_id:string;project_id:string;group_id:string;field_id:string};
@@ -59,8 +60,9 @@ async function readCandidate(c:PoolClient,a:ManagerAuthorityV1,g:SimulatedDevice
  // resurrect historical/foreign association from a stale projection.
  if(bound===null?history.rows.length!==0:history.rows.length!==1||history.rows[0].source!=='control'||history.rows[0].field!==a.field_id||integer(history.rows[0].bound)!==bound||epoch(history.rows[0].occurred_at)!==bound)return null;
  const capabilities=await resolveLocalObservationCapabilitiesV1(c,a,{field_id:g.field_id,device_ids:[device],approval_ref:g.approval_ref,valid_until:g.valid_until},[{device_id:device,bound_ts_ms:Math.max(bound??0,issued),device_mode:'simulator'}],'SIMULATED_TEST_ONLY');
- if(capabilities.length!==1||!capabilities[0].template_code)return null;
- const cap=capabilities[0],template_code=cap.template_code,metrics=cap.metrics.map(x=>({...x}));if(!template_code)return null;
+ const stock=capabilities.length===0?await readCurrentSimulatedStockCapabilityV1(c,a,device):null;
+ if(capabilities.length!==1&&!stock)return null;
+ const cap=stock??capabilities[0],template_code=cap.template_code,metrics=cap.metrics.map(x=>({...x}));if(!template_code)return null;
  const observations:Row['observations']=[];
  // Actual raw simulator payloads only, never inferred or formal evidence. The
  // default simulator does not attach a field to normalized observations;
@@ -78,8 +80,12 @@ async function readCandidate(c:PoolClient,a:ManagerAuthorityV1,g:SimulatedDevice
     j.type!=='raw_telemetry_v1'||j.schema_version!==1||j.entity?.tenant_id!==a.tenant_id||j.entity?.device_id!==device||
     r.source!=='device_simulator_v1'||p.source!==r.source||p.dev_source!=='DEVICE_SIMULATOR_V1'||p.source_lane!=='SIMULATED_DEV_ONLY'||p.is_simulated!==true||p.formal_eligible!==false||p.evidence_level!=='DEBUG')continue;
    const rawId=SHA([a.tenant_id,device,p.metric,ts].join('|'));if(p.telemetry_id!==rawId||r.fact_id!=='raw_'+rawId||typeof p.value!=='number')continue;
-   const qc=classifyPhysicalMeasurementV1({metric:p.metric,unit:p.unit,value:p.value});
-   if(qc.physical_validity!=='PASS'||qc.canonical_metric!==m.metric||qc.canonical_unit!==m.unit||qc.numeric_value!==p.value)continue;
+   if(stock){
+    if(p.unit!==m.unit||!Number.isFinite(p.value)||p.value<0||stock.role==='SEED_STOCK'&&!Number.isSafeInteger(p.value))continue;
+   }else{
+    const qc=classifyPhysicalMeasurementV1({metric:p.metric,unit:p.unit,value:p.value});
+    if(qc.physical_validity!=='PASS'||qc.canonical_metric!==m.metric||qc.canonical_unit!==m.unit||qc.numeric_value!==p.value)continue;
+   }
    observations.push({metric:m.metric,label:m.label,unit:m.unit,value:p.value,observed_at:new Date(ts).toISOString()});
   }
  }

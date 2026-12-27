@@ -1,0 +1,60 @@
+// Independent read-only original journal, exact raw source and feedback.
+// The manager never receives reader/writer credentials through the browser.
+import assert from 'node:assert/strict';
+import {lstat,readFile} from 'node:fs/promises';
+import {Pool} from 'pg';
+import {digest} from '../src/domain/field/soil_csv_p2_v1.ts';
+import {validatePreparedSimulatedMeasureIntegrityV1,validateObservedSimulatedMeasureReceiptIntegrityV1} from '../src/services/manager_simulated_measure_receipt_v1.ts';
+import {verifyManagerLocalI1ReaderPoolV1} from '../../../scripts/product/e2e01/manager-local-i1-retained-basis.mjs';
+const keys=['tenant_id','project_id','group_id','field_id','season_id','program_id'];
+const same=(a,b,k)=>k.every(x=>typeof a?.[x]==='string'&&a[x]===b?.[x]);
+export async function readD26PreseasonEvidenceV1({connectionFile,owner,program,observed,status,observations,pairs,effects,verified,stockEffects}){
+ const info=await lstat(connectionFile);assert(info.isFile()&&!info.isSymbolicLink()&&(info.mode&0o077)===0&&info.size<4096);
+ const cfg=JSON.parse(await readFile(connectionFile,'utf8')),role='geox_i1_isolated_reader_v1';
+ assert.equal(cfg.schema,'geox.manager.local-isolated-i1-connection.v1');assert.equal(cfg.database,'geox_pv02_i1_test');assert.equal(cfg.host,'127.0.0.1');assert(Number.isSafeInteger(cfg.port)&&cfg.port>1023&&cfg.port<=65535);
+ assert(typeof cfg.secrets?.[role]==='string'&&/^[a-f0-9]{48}$/.test(cfg.secrets[role]));
+ const pool=new Pool({host:cfg.host,port:cfg.port,database:cfg.database,user:role,password:cfg.secrets[role],max:1,application_name:'GEOX-D26-READ_ONLY_ACCEPTANCE'});
+ try{
+  assert.equal((await verifyManagerLocalI1ReaderPoolV1(pool)).status,'READER_ROLE_VERIFIED');
+  const c=await pool.connect();try{
+   await c.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');const q=async(sql,args)=>(await c.query(sql,args)).rows;
+   const readFact=async(id)=>{const rows=await q('SELECT fact_id,source,occurred_at,record_json FROM public.facts WHERE fact_id=$1',[id]);assert.equal(rows.length,1);return rows[0];};
+   const scope={...Object.fromEntries(keys.map(k=>[k,program.payload[k]])),program_fact_id:program.fact_id},exact=Object.keys(scope),w=owner.modeled_work;
+   const pr=await readFact(program.fact_id);assert.equal(pr.source,'manager/field-program/v1');assert(!pr.record_json.payload.manager_reported_sowing);
+   const consents=await q("SELECT fact_id,record_json FROM public.facts WHERE source='fop/autonomous/product-consent/test-only/v1' AND record_json#>>'{payload,program_fact_id}'=$1 ORDER BY occurred_at,fact_id LIMIT 3",[program.fact_id]);assert.equal(consents.length,2);
+   const consent=consents.find(r=>r.record_json.payload.event==='CONSENT')?.record_json.payload.body.consent,terminal=consents.find(r=>r.record_json.payload.event==='TERMINAL')?.record_json.payload.body;assert(consent&&terminal);
+   for(const r of consents)assert.equal(r.record_json.payload.body_sha256,digest(r.record_json.payload.body));
+   assert(same(consent.scope,scope,exact));assert.equal(consent.owner_ref,owner.approval_ref);assert.equal(consent.preseason_work_approval_ref,w.preseason_work_approval_ref);assert.equal(consent.max_model_operations,0);assert.equal(consent.max_model_water_m3,0);assert.equal(terminal.reason,'AUTHORITY_REVOKED');assert.equal(digest(terminal.consent),digest(consent));
+   const rows=await q("SELECT fact_id,occurred_at,record_json FROM public.facts WHERE source='fop/autonomous/product-model/test-only/v1' AND record_json#>>'{payload,program_fact_id}'=$1 AND record_json#>>'{payload,approval_ref}'=$2 ORDER BY occurred_at,fact_id",[program.fact_id,consent.approval_ref]);
+   for(const r of rows){const v=r.record_json.payload;assert.equal(v.body_sha256,digest(v.body));assert(same(v.body.scope,scope,exact));}
+   const work=rows.filter(r=>['WORK_CLAIM','WORK_RECEIPT'].includes(r.record_json.payload.kind));assert.equal(work.length,4);
+   assert.equal(rows.filter(r=>['CLAIM','RECEIPT','SCENARIO_DAY','HARVEST_OBSERVATION'].includes(r.record_json.payload.kind)).length,0);
+   const claims=work.filter(r=>r.record_json.payload.kind==='WORK_CLAIM'),receipts=work.filter(r=>r.record_json.payload.kind==='WORK_RECEIPT');assert.equal(claims.length,2);assert.equal(receipts.length,2);
+   const cps=rows.filter(r=>r.record_json.payload.kind==='CHECKPOINT').map(r=>r.record_json.payload.body.event.checkpoint);
+   const rs=receipts.map(r=>r.record_json.payload.body.event.receipt);assert.deepEqual(rs.map(r=>r.prepared.kind),['BASE_FERTILIZATION','SOWING']);
+   const warm=observations.find(r=>r.value_c===12),cold=observations.find(r=>r.value_c===9);assert(warm&&cold);
+   for(const o of observations){const raw=await readFact(o.raw_fact_id),obs=await readFact(o.observation_fact_id);assert.equal(raw.record_json.type,'raw_telemetry_v1');assert.equal(obs.record_json.type,'device_observation_v1');assert.equal(raw.record_json.entity.device_id,w.devices.soil_probe_id);assert(same(obs.record_json.entity,scope,keys.slice(0,4)));assert.equal(obs.record_json.payload.source_fact_id,raw.fact_id);assert.equal(raw.record_json.payload.value,o.value_c);assert.equal(obs.record_json.payload.value,o.value_c);assert.equal(obs.record_json.payload.metric,'soil_temperature');assert.equal(obs.record_json.payload.is_simulated,true);}
+   assert(cps.some(cp=>cp.checked_at_ms<Date.parse(warm.actual_observed_at)&&cp.plan_review?.lines.some(l=>l.candidate_id==='SOWING_REFERENCE'&&l.status==='AWAIT_SCIENCE_WINDOW')),'COLD_SOWING_WAIT_MUST_BE_DURABLE');
+   for(const pair of pairs){const f=await readFact(pair.source_ref),p=f.record_json.payload;assert.equal(f.source,'test-only/independent-seedbed-source/v1');assert.equal(p.source_sha256,pair.source_sha256);assert(same(p.scope,scope,exact));const {source_sha256,...body}=p;assert.equal(source_sha256,digest(body));}
+   const result=[];
+   for(const [i,r] of rs.entries()){
+    const p=r.prepared,lim=w.work_limits.find(l=>l.candidate_id===p.candidate_id),seed=p.kind==='SOWING',device=seed?w.devices.seed_drill_id:w.devices.fertilizer_applicator_id,spec=seed?w.devices.seed:w.devices.fertilizer;
+    assert(validatePreparedSimulatedMeasureIntegrityV1(p));assert(validateObservedSimulatedMeasureReceiptIntegrityV1(r));assert(claims.some(c=>digest(c.record_json.payload.body.event.prepared)===digest(r.prepared)));
+    const v=p;
+    assert(same(v.scope,scope,keys));assert.equal(v.program_fact_id,program.fact_id);assert.equal(v.approval_ref,consent.approval_ref);assert.equal(v.device_id,device);
+    assert(lim&&r.simulated_observed_quantity<=lim.max_quantity&&r.modeled_cost<=lim.max_cost);assert.equal(r.currency,lim.currency);assert(r.simulated_observed_at_ms>=Date.parse(warm.actual_observed_at));
+    const browser=observed.find(x=>x.candidate_id===v.candidate_id);assert(browser&&browser.quantity===r.simulated_observed_quantity&&browser.modeled_cost===r.modeled_cost);
+    const tokenQty=await Promise.all(r.simulated_receipt_refs.map(async ref=>{const [id,sha]=ref.split(':');const f=await readFact(id),raw=f.record_json.payload;assert.equal(f.record_json.type,'raw_telemetry_v1');assert.equal(f.record_json.entity.device_id,device);assert.equal(raw.ts_ms,r.simulated_observed_at_ms);assert.equal(digest([raw.value,raw.unit,raw.ts_ms]),sha);return raw;}));
+    assert(tokenQty.some(x=>x.metric==='receipt_token'&&x.value===r.input_sha256));assert(tokenQty.some(x=>x.metric==='receipt_quantity'&&x.value===r.simulated_observed_quantity));
+    const m=effects[i],h=verified[i];assert.equal(m.receipt_id,r.receipt_id);assert.equal(h.receipt_id,r.receipt_id);assert.equal(h.followup_ref,m.normalized_receipt_ref);
+    const ef=await readFact(m.source_ref),e=ef.record_json.payload;assert.equal(ef.source,'test-only/independent-seedbed-effect/v1');assert.equal(e.receipt_id,r.receipt_id);assert.equal(e.receipt_sha256,digest(r));assert.equal(e.journal_fact_id,receipts[i].fact_id);assert.equal(e.field_transition,m.field_transition);assert.equal(e.origin_observation_ref,warm.observation_fact_id);assert(same(e.scope,scope,exact));
+    const follow=await readFact(m.normalized_receipt_ref);assert.equal(follow.record_json.type,'device_observation_v1');assert.equal(follow.record_json.entity.device_id,device);assert.equal(follow.record_json.payload.value,r.simulated_observed_quantity);assert.equal(digest(follow.record_json),e.normalized_receipt_sha256);
+    const stock=stockEffects.find(x=>x.receipt_id===r.receipt_id);assert(stock);const stockFact=await readFact(stock.raw_stock_fact_id);assert.equal(stockFact.record_json.entity.device_id,device);assert.equal(stockFact.record_json.payload.metric,'stock_quantity');assert.equal(stockFact.record_json.payload.unit,seed?'seed':'kg');assert(Math.abs(stock.remaining_stock-(spec.initial_stock-r.simulated_observed_quantity))<1e-6);assert.equal(stockFact.record_json.payload.value,stock.remaining_stock);
+    assert(cps.some(cp=>cp.source_event_ref===m.normalized_receipt_ref&&cp.next_check_at_ms>cp.checked_at_ms),'POSTWORK_SOURCE_RECHECK_REQUIRED');
+    result.push({receipt_id:r.receipt_id,kind:v.kind,quantity:r.simulated_observed_quantity,quantity_unit:r.quantity_unit,modeled_cost:r.modeled_cost,actual_cost:null,actual_quantity:null,stock_fact_id:stockFact.fact_id,remaining_stock:stock.remaining_stock,effect_fact_id:ef.fact_id,normalized_receipt_ref:m.normalized_receipt_ref,field_transition:m.field_transition});
+   }
+   assert(status.next_check_at_ms>status.checked_at_ms);
+   await c.query('COMMIT');return {consent_count:1,work_claim_count:2,work_receipt_count:2,cold_wait:true,source_observations:observations,modeled_results:result,terminal_reason:terminal.reason,test_only:true,physical_execution:false,actual_business_complete:false};
+  }catch(e){await c.query('ROLLBACK');throw e;}finally{c.release();}
+ }finally{await pool.end();}
+}
