@@ -44,6 +44,9 @@ if(localDeviceScenario&&(!lowBurden||acceptance!=='no-device'||process.env.GEOX_
 if(lowBurden&&!['no-device','midseason-intake'].includes(acceptance))throw Error('Low-burden fixture needs one independent new or active-season test');
 const thermalScenario=process.env.GEOX_TEST_FARM_THERMAL_PROGRESS==='1';
 const thermalQualified=thermalScenario&&process.env.GEOX_TEST_FARM_THERMAL_QUALIFIED==='1';
+const thermalPhoto=process.env.GEOX_TEST_FARM_THERMAL_PHOTO==='1';
+if(thermalPhoto&&!thermalQualified)throw Error('Thermal photo identity requires exact qualified source fixture');
+const thermalCultivar=thermalPhoto?'TEST-CORN-FAO':'FIXTURE_CULTIVAR';
 if(dynamicCropMethod&&(!cropSkillScenario||!thermalScenario||thermalQualified))throw Error('Dynamic crop method requires isolated crop/thermal fixtures');
 if(thermalScenario&&(acceptance!=='midseason-intake'||process.env.GEOX_TEST_OIDC_URL||process.env.GEOX_TEST_OPENED_CUSTOMER_CONFIG||process.env.GEOX_TEST_FARM_RECOVERY_PG_BIN))throw Error('Thermal source requires the isolated active-season fixture');
 const deereDirectoryScenario=process.env.GEOX_TEST_FARM_DEERE_DIRECTORY==='1';
@@ -214,9 +217,9 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
       history_semantics:'FIELD_BOUND_HISTORICAL_LOCAL_DAY_EXTREMA_F',approval_ref:'fixture-temperature-read',
       available_at:thermalAvailable,valid_until:thermalUntil,history_ref:thermalRef('history','a'),local_time_zone:'UTC',
       days:dates.map(n=>({local_date:thermalDay(n),coverage:'COMPLETE',max_temp_f:70,min_temp_f:50})),
-      actual_sowing:{earliest_date:thermalDay(-3),latest_date:thermalDay(-3),crop_code:'CORN',cultivar_id:'FIXTURE_CULTIVAR',...thermalRef('sowing','b')},
-      cultivar_stage_policy:{cultivar_id:'FIXTURE_CULTIVAR',policy:{maturity_gdu:100,conservative_r5_reference_min_remaining_gdu:90},...thermalRef('cultivar-policy','c')},
-      stage_qualification:{semantics:'EXACT_FIELD_REGION_CULTIVAR_THERMAL_POLICY',zone_id:'fixture-zone',region_id:'fixture-region',crop_code:'CORN',cultivar_id:'FIXTURE_CULTIVAR',
+      actual_sowing:{earliest_date:thermalDay(-3),latest_date:thermalDay(-3),crop_code:'CORN',cultivar_id:thermalCultivar,...thermalRef('sowing','b')},
+      cultivar_stage_policy:{cultivar_id:thermalCultivar,policy:{maturity_gdu:100,conservative_r5_reference_min_remaining_gdu:90},...thermalRef('cultivar-policy','c')},
+      stage_qualification:{semantics:'EXACT_FIELD_REGION_CULTIVAR_THERMAL_POLICY',zone_id:'fixture-zone',region_id:'fixture-region',crop_code:'CORN',cultivar_id:thermalCultivar,
        boundary_sha256:thermalWrongRegion?'e'.repeat(64):scope.boundary_sha256,method_id:'CORN_BASE50_DAILY_EXTREMA_CAP86_FLOOR50_V1',stage_system:'CORN_RESIDUAL_TO_MATURITY_MODEL_V1',
        region_ref:thermalRef('region','d'),cultivar_identity_ref:thermalRef('cultivar','e'),method_ref:thermalRef('method','f'),uncertainty_ref:thermalRef('uncertainty','1'),
        available_at:thermalAvailable,valid_from:thermalAvailable,valid_until:thermalUntil}};
@@ -974,7 +977,7 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
    await page.getByLabel('预计作物季结束日期',{exact:true}).fill(day(recoveryBin?12:55));
    if(lowBurden)await action('暂不清楚').click();else await page.getByLabel('经理自报生育阶段',{exact:true}).fill('TEST_ONLY 开花期');
    if(thermalScenario)await page.getByLabel('实际播种日',{exact:true}).fill(day(-3));
-   if(thermalQualified)await (await optionalPlanInput(page,'种子标签品种代码',{exact:true})).fill('FIXTURE_CULTIVAR');
+   if(thermalQualified&&!thermalPhoto)await (await optionalPlanInput(page,'种子标签品种代码',{exact:true})).fill(thermalCultivar);
   }else if(midseason){
    await page.getByLabel('实际作物季').selectOption(existingSeason);
    await expect(page.getByLabel('计划开始日期')).toHaveCount(0);
@@ -1401,6 +1404,36 @@ test(acceptance?'R2 browser: '+acceptance:'R2 browser empty farm: ordinary contr
    return;
   }
   if(thermalScenario){
+   if(thermalPhoto){
+    // No cultivar code entered in the original Program. Use the ordinary
+    // signed-in seed endpoint once for preview and once for confirmation.
+    assert.equal(plan.payload.variety_code??null,null);
+    const path='/api/v1/manager/fields/'+A+'/seasons/'+plan.payload.season_id+'/production-inputs';
+    const original={name:'TEST_ONLY-MAIZE-FAO-PHONE.jpg',media_type:'image/jpeg',base64:(await readFile(new URL('./fixtures/TEST_ONLY-MAIZE-FAO-PHONE.jpg',import.meta.url))).toString('base64')};
+    const post=body=>page.evaluate(async({path,body})=>{
+     const session=await fetch('/api/session',{cache:'no-store'}).then(r=>r.json());
+     const r=await fetch(path,{method:'POST',headers:{'content-type':'application/json','x-fdw-csrf':session.csrf},body:JSON.stringify(body)});
+     return {status:r.status,body:await r.json()};
+    },{path,body});
+    const preview=await post({mode:'PREVIEW_SEED_LABEL',original});assert.equal(preview.status,200,JSON.stringify(preview.body));
+    const item=preview.body.item;assert.equal(item.fields.variety_name,thermalCultivar);assert.equal(item.crop_hint,'MAIZE');
+    const fields=item.fields;
+    const written=await post({request_id:'thermal-photo-identity',expected_fact_id:item.expected_fact_id,correction_reason:item.expected_fact_id?'TEST_ONLY seed photo confirmation':null,
+     arable:null,water:null,seed:{crop_code:'CORN',variety_name:fields.variety_name,supplier:fields.supplier??null,lot_code:fields.lot_code??null,label_version:fields.label_version??null,
+      maturity_system:fields.maturity_system??null,maturity_value:fields.maturity_value??null,original,provenance:{source_kind:'RETAINED_ORIGINAL',source_ref:original.name,source_date:day(0)}}});
+    assert.equal(written.status,200,JSON.stringify(written.body));const fact_id=written.body.item.fact_id;
+    const readCatalog=()=>page.evaluate(async A=>(await fetch('/api/v1/manager/fields/'+A+'/programs',{cache:'no-store'}).then(r=>r.json())).item,A);
+    const context=(await readCatalog()).active_season_thermal_context[plan.payload.season_id];
+    assert.equal(context.cultivar_identity_reference.seasonal_fact_id,fact_id);
+    assert.equal(context.cultivar_identity_reference.original_sha256,item.original_sha256);
+    assert.equal(context.stage_authority.epistemic_class,'THERMAL_MODEL_DERIVED');
+    const sourceGrants=[...policy.field_grants];policy.field_grants=sourceGrants.filter(x=>x!=='READ_PRODUCTION_INPUTS');policy.revision++;
+    try{assert.equal((await readCatalog()).active_season_thermal_context[plan.payload.season_id].reason_code,'CULTIVAR_IDENTITY_SOURCE_NOT_AUTHORIZED');}
+    finally{policy.field_grants=sourceGrants;policy.revision++;}
+    await page.reload();await open('TEST_ONLY 田块 A');await planTab();
+    const select=page.getByLabel('已有经营计划',{exact:true});if(await select.inputValue()!==plan.payload.program_id)await select.selectOption(plan.payload.program_id);
+    console.log('PASS_MANAGER_M07_PHONE_LABEL_DRIVES_EXISTING_POLICY_NO_MANUAL_VARIETY_TEST_ONLY');
+   }
    // Actual ordinary manager entry, same persisted plan and same independent
    // source composition; no browser-supplied thermal input.
    const card=rect('本季积温与生育进度');

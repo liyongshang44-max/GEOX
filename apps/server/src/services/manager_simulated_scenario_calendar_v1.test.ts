@@ -47,15 +47,15 @@ test('same-program verified sowing receipt must carry exact raw pair and same pr
  assert.equal(admit(input({...e,source_event_ref:obs[1].fact_id,primary_raw_fact_id:obs[1].fact_id},b.history,{sowing_receipt:receipt})).status,'HOLD');
 });
 
-test('monitor projection only exposes retained hash-bound simulated environmental readings',async()=>{
+for(const unit of ['percent','%VWC'])test('monitor projection only exposes retained hash-bound simulated environmental readings: '+unit,async()=>{
  const {projectSimulatedEnvironmentalObservationsV1:project,simulatedEnvironmentalAdmissionsV1:select}=await import('./manager_simulated_scenario_calendar_v1.js');
- const cal={...c,bindings:[{...c.bindings[0],observations:[{metric:'soil_moisture',unit:'percent'},{metric:'soil_temperature',unit:'celsius'}]}]};
- const h=cd(cal),r=row('soil','soil_moisture','percent',21,200),temp=row('soil','soil_temperature','celsius',15,200);
+ const cal={...c,bindings:[{...c.bindings[0],observations:[{metric:'soil_moisture',unit},{metric:'soil_temperature',unit:'celsius'}]}]};
+ const h=cd(cal),r=row('soil','soil_moisture',unit,21,200),temp=row('soil','soil_temperature','celsius',15,200);
  const e=ev(200,'2030-03-01','soil',[r,temp]);e.rows=e.rows.map(x=>x.fact_id===e.rows.at(-1)?.fact_id?row('soil','calendar_sha256','sha256',h,200):x);
  const a=admit(input(e,null,{calendar:cal,expected_calendar_sha256:h}));assert.equal(a.status,'ADMITTED');if(a.status!=='ADMITTED')return;
  assert.equal(select(cal,a.history).length,1);
  const result=project(cal,a.history,e.rows);assert.equal(result.observations.length,2);assert.equal(result.source_lane,'SIMULATED_DEV_ONLY');assert.equal(result.action_authority,false);
- assert.equal(result.observations.find(x=>x.metric==='soil_moisture')?.value,21);
+ assert.equal(result.observations.find(x=>x.metric==='soil_moisture')?.value,21);assert.equal(result.observations.find(x=>x.metric==='soil_moisture')?.unit,unit);
  const altered={...r,record_json:{...r.record_json,payload:{...r.record_json.payload,value:99}}};
  assert.equal(project(cal,a.history,[altered]).observations.length,0);
  assert.equal(project(cal,{...a.history,history_sha256:'0'.repeat(64)},e.rows).observations.length,0);

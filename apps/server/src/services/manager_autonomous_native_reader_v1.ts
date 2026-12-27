@@ -9,11 +9,14 @@ import {autonomousNativeDraftAdmissionV1,type createManagerAutonomousDraftAuthor
 import {materializeAutonomousReferenceDraftRevisionV1} from '../domain/program/manager_autonomous_reference_draft_writer_v1.js';
 import type {createManagerAutonomousServiceAuthorityV1} from '../auth/manager_autonomous_service_authority_v1.js';
 import {listManagerProgramInputsV1,readCurrentManagerProgramV1,ProgramHoldV1} from '../domain/program/manager_field_program_v1.js';
-import {managerCropProductionScienceEnabledV1} from '../domain/program/manager_crop_skill_v1.js';
+import {managerCropProductionScienceEnabledV1,currentManagerCropSkillV1} from '../domain/program/manager_crop_skill_v1.js';
 import {readHistoricalProductionV1} from '../domain/program/manager_historical_production_v1.js';
 import {findCurrentManagerSoilReportSelectionsV1,loadManagerConfirmedSoilReportV1,managerSoilReportReaderV1,managerSoilReportSelectionV1} from '../domain/field/manager_confirmed_soil_report_v1.js';
 import {readLatestManagerProgramBasisV1,previewManagerProductionScienceV1,managerProductionEvidenceSelectionV1,type ManagerBasisSourcesV1} from '../domain/decision/manager_decision_time_basis_v1.js';
 import {projectGeoxProductionEvidenceV1} from '../domain/agronomy/production-evidence-v1.mjs';
+import {selectManagerThermalCultivarIdentityV1} from '../domain/program/manager_season_thermal_progress_v1.js';
+import {CROP_THERMAL_METHOD_V1,cropThermalReferencesChangedV1} from '../../../../packages/crop-skills/src/index.js';
+import type {SimulatedCurrentThermalIdentityV1} from './manager_simulated_sowing_thermal_v1.js';
 import {projectManagerAutonomousSeasonPlanV1,type AutonomousSeasonPlanReviewV1,type AutonomousSimulatedResourceSnapshotV1} from '../domain/program/manager_autonomous_season_plan_v1.js';
 import {readManagerSeasonProductionInputsV1} from '../routes/manager_production_inputs_v1.js';
 type Authority=ReturnType<typeof createManagerAutonomousServiceAuthorityV1>;
@@ -87,6 +90,41 @@ export function createManagerAutonomousNativeReaderV1({pool,authority,getCredent
     const report=await loadManagerConfirmedSoilReportV1(tx,soilGrant,selection,requireCurrent,false);live();return report;
    },()=>reportChecks.forEach(fn=>fn()));
   return {raw,cfg,soilReader};
+ }
+ // Independent current identity read for the existing autonomous controller.
+ // No browser session or synthetic cultivar ID authority. Resolve the actual
+ // saved Program and current approved seed/evidence in their existing scope;
+ // registry lifecycle and the service delegation remain independently current.
+ async function readCurrentThermalIdentity():Promise<SimulatedCurrentThermalIdentityV1|null>{
+  const token=await currentCredential(),context=await openAuthorizedRead(token),{a,check,grant}=context;
+  let c:PoolClient|undefined;
+  try{
+   check();c=await pool.connect();const tx=c;
+   await tx.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+   await tx.query("SET LOCAL lock_timeout='5s'");await tx.query("SET LOCAL statement_timeout='15s'");
+   const finish=async(value:SimulatedCurrentThermalIdentityV1|null)=>{
+    check();await tx.query('COMMIT');check();
+    if(!await authority.grantCurrent(token))throw deny();check();return value;
+   };
+   const p=await readCurrentManagerProgramV1(tx,a,scope.program_id);
+   if(p.fact_id!==scope.program_fact_id||p.payload.season_id!==scope.season_id||p.payload.program_id!==scope.program_id||
+    p.source!=='manager/field-program/v1'||p.payload.status!=='DRAFT')return await finish(null);
+   const season=(await listManagerProgramInputsV1(tx,a)).seasons.find(x=>x.season_id===scope.season_id);
+   if(!season||season.status==='CLOSED'||season.crop!==p.payload.crop_code||!season.start_date||!season.end_date)return await finish(null);
+   const active=await currentManagerCropSkillV1(tx,a,p.payload.crop_code);
+   if(!active?.thermal_method_id||p.payload.crop_code!=='CORN'||active.thermal_method_id!==CROP_THERMAL_METHOD_V1||
+     cropThermalReferencesChangedV1(active,p.payload.crop_skill_snapshot,p.payload.crop_code))return await finish(null);
+   const sg=await grant('READ_PRODUCTION_INPUTS',true);if(!sg)return await finish(null);
+   const item=await readManagerSeasonProductionInputsV1(tx,sg,scope.season_id);
+   const fieldScope={tenant_id:scope.tenant_id,project_id:scope.project_id,group_id:scope.group_id,field_id:scope.field_id};
+   const evidence=projectGeoxProductionEvidenceV1({program:p,decision_cutoff:new Date().toISOString(),mode:'CAPTURE',
+     seasonal:{scope:fieldScope,fact_id:item.current?.fact_id??null,item}});
+   const identity=selectManagerThermalCultivarIdentityV1(p,evidence);
+   if(identity.status!=='IDENTITY_ONLY'||!identity.cultivar_id)return await finish(null);
+   return await finish({scope:{...fieldScope,season_id:scope.season_id,program_id:scope.program_id},
+    program_fact_id:p.fact_id,crop_code:'CORN',cultivar_id:identity.cultivar_id,thermal_method_id:CROP_THERMAL_METHOD_V1,
+    season_start:season.start_date,season_end:season.end_date});
+  }catch(e){if(c)await c.query('ROLLBACK').catch(()=>{});throw e;}finally{c?.release();}
  }
  async function readSnapshot(){
   const token=await currentCredential(),context=await openAuthorizedRead(token),{a,checks,check,grant,required}=context;
@@ -177,5 +215,5 @@ export function createManagerAutonomousNativeReaderV1({pool,authority,getCredent
   if(!science||!plan||!resources||!await grantCurrent())return null;
   return {preview:snapshot.production_plan.sources.current_science_preview,science,expected_science_result_sha256:science.result_sha256,plan,resources};
  }
- return Object.freeze({scope,grantCurrent,readSnapshot,...(planning?{projectSeasonPlan,readCurrentNTopReference}: {}),...(draftAuthority?{materializeReferenceDrafts}: {})});
+ return Object.freeze({scope,grantCurrent,readSnapshot,readCurrentThermalIdentity,...(planning?{projectSeasonPlan,readCurrentNTopReference}: {}),...(draftAuthority?{materializeReferenceDrafts}: {})});
 }

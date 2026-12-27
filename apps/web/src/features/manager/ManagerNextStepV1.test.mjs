@@ -28,3 +28,11 @@ test('saved basis is not science qualification; no optional form is required',()
 test('closed season retains history despite incomplete live read',()=>{
  assert.equal(selectManagerNextStepV1({...base,hasPlan:true,closed:true,boundaryKnown:false}).panel,'operating');
 });
+
+test('admitted autonomous trial leads to its control and exception status, not routine manual inputs',()=>{
+ const step=selectManagerNextStepV1({...base,hasPlan:true,trialPresent:true,ongoing:true,scienceCandidate:true,needsReport:true});
+ assert.equal(step.panel,'planHome');assert.equal(step.label,'查看自主运行状态');
+ assert.match(step.description,/必要授权与异常以运行状态为准/);
+ assert.equal(selectManagerNextStepV1({...base,hasPlan:true,trialPresent:false,needsReport:true}).panel,'science');
+ assert.equal(selectManagerNextStepV1({...base,hasPlan:true,trialPresent:true,closed:true}).panel,'operating');
+});

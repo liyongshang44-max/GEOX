@@ -79,13 +79,16 @@ export function simulatedEnvironmentalAdmissionsV1(c:SimulatedScenarioCalendarV1
 }
 export function projectSimulatedEnvironmentalObservationsV1(c:SimulatedScenarioCalendarV1,h:SimulatedScenarioHistoryV1,rows:SimulatedScenarioRawRowV1[]){
  const admissions=simulatedEnvironmentalAdmissionsV1(c,h),byId=new Map(rows.map(r=>[r.fact_id,r]));
- const allowed:Record<string,string>={daily_min_temp_f:'degF',daily_max_temp_f:'degF',soil_temperature:'celsius',soil_moisture:'percent'};
+ // Legacy retained synthetic 'percent' remains visible as a raw observation.
+ // New qualified synthetic VWC uses the existing catalog unit; display grants
+ // neither source-QC nor a point-to-root-zone mapping.
+ const allowed:Record<string,string[]>={daily_min_temp_f:['degF'],daily_max_temp_f:['degF'],soil_temperature:['celsius'],soil_moisture:['percent','%VWC']};
  const observations=admissions.flatMap(a=>{
   const binding=c.bindings.find(b=>b.device_id===a.device_id);if(!binding)return [];
   return a.raw_refs.flatMap(ref=>{
    const row=byId.get(ref.split(':')[0]);if(!row)return [];
    const x=readRaw(c,binding,row,a.wall_observed_at_ms);
-   if(!x||x.ref!==ref||typeof x.value!=='number'||allowed[x.metric]!==x.unit||!binding.observations.some(m=>m.metric===x.metric&&m.unit===x.unit))return [];
+   if(!x||x.ref!==ref||typeof x.value!=='number'||!allowed[x.metric]?.includes(x.unit)||!binding.observations.some(m=>m.metric===x.metric&&m.unit===x.unit))return [];
    if(x.metric==='soil_moisture'&&(x.value<0||x.value>100))return [];
    return [{modeled_day:a.modeled_day,observed_at_ms:a.wall_observed_at_ms,metric:x.metric,unit:x.unit,value:x.value,source_fact_ref:x.fact_id,source_fact_sha256:ref.split(':')[1],admission_sha256:a.admission_sha256}];
   });

@@ -4,6 +4,7 @@ export type ManagerNextStepInputV1 = {
   boundaryKnown: boolean;
   boundarySaved: boolean;
   hasPlan: boolean;
+  trialPresent?: boolean;
   closed: boolean;
   ongoing: boolean;
   basisSaved: boolean;
@@ -16,7 +17,7 @@ export type ManagerNextStepInputV1 = {
 };
 export type ManagerNextStepV1 = {
   label: string;
-  panel: 'land' | 'plan' | 'science' | 'work' | 'data' | 'operating';
+  panel: 'land' | 'plan' | 'planHome' | 'science' | 'work' | 'data' | 'operating';
   description: string;
   dailyWork?: boolean;
 };
@@ -26,6 +27,7 @@ export type ManagerNextStepV1 = {
 // to collect inputs before establishing its production goal.
 export function selectManagerNextStepV1(s: ManagerNextStepInputV1): ManagerNextStepV1 {
   if (s.hasPlan && s.closed) return {label:'查看本季经营与历史',panel:'operating',description:'本季已结束，核对实际投入、产出和经营结果。历史计划仍可查看。'};
+  if (s.hasPlan && s.trialPresent) return {label:'查看自主运行状态',panel:'planHome',description:'目标已保存。系统按现有授权核对条件、组织参考工作并等待变化，必要授权与异常以运行状态为准；无需先人工填写科学参数。'};
   if (!s.boundaryKnown) return {label:'核对田块档案',panel:'land',description:s.busy?'正在核对已登记田块。':'暂时无法确认田块资料，可重新读取；不需要重新登记。'};
   if (!s.boundarySaved) return {label:'核对田块边界',panel:'land',description:'先用地点搜索、地图绘制或导入测绘文件确定田块位置与范围。不需要知道坐标。'};
   if (!s.hasPlan) return {label:'制定生产目标',panel:'plan',description:'田块已登记。选择作物和生产季、设定目标；库存、设备或种子标签可以随后补充。'};

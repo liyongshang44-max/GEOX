@@ -165,3 +165,44 @@ test("a specialist module can add a new choice without editing generic crop desc
  assert.equal(projectManagerSeasonThermalProgressV1(context).status,"NOT_EVALUATED");
  assert.equal(createManagerSeasonThermalProjectorV1({},catalog)(context).status,"NOT_EVALUATED");
 });
+
+import {readFileSync} from 'node:fs';
+import {digest,sha256} from '../field/soil_csv_p2_v1.js';
+import {projectGeoxProductionEvidenceV1} from '../agronomy/production-evidence-v1.mjs';
+import {selectManagerThermalCultivarIdentityV1} from './manager_season_thermal_progress_v1.js';
+test('confirmed same-season phone photo identity selects existing independent cultivar policy without a manually entered Program cultivar',()=>{
+ const bytes=readFileSync(new URL('../../../test/fixtures/TEST_ONLY-MAIZE-FAO-PHONE.jpg',import.meta.url));
+ assert.ok(bytes.length>65536);
+ const cultivar='TEST-CORN-FAO',fScope={tenant_id:scope.tenant_id,project_id:scope.project_id,group_id:scope.group_id,field_id:scope.field_id};
+ const program={fact_id:scope.program_fact_id,source:'manager/field-program/v1',occurred_at:'2026-05-01T00:00:00.000Z',
+   payload:{...fScope,season_id:scope.season_id,program_id:'program-a',crop_code:'CORN',status:'DRAFT',variety_code:null}};
+ const request_id='seed-photo-confirmation',fact_id='asset_inputs_'+digest([...Object.values(fScope),scope.season_id,request_id]);
+ const current={fact_id,occurred_at:'2026-05-02T00:00:00.000Z',original_sha256:sha256(bytes),
+  intent:{request_id,seed:{crop_code:'CORN',variety_name:cultivar,supplier:null,lot_code:null,label_version:null,maturity_system:'FAO',maturity_value:'220',
+   original:{name:'TEST_ONLY-MAIZE-FAO-PHONE.jpg',media_type:'image/jpeg',base64:bytes.toString('base64')},
+   provenance:{source_kind:'RETAINED_ORIGINAL',source_ref:'confirmed-photo',source_date:'2026-05-02'}}}};
+ const seasonal={scope:fScope,fact_id,item:{field_id:scope.field_id,season:{season_id:scope.season_id,crop:'CORN'},
+  current,versions:[current],semantics:'MANAGER_DECLARED_SEASONAL_INPUTS_ONLY',scientific_qualification:'NOT_ESTABLISHED',action_authority:false}};
+ const evidence=projectGeoxProductionEvidenceV1({program,decision_cutoff:qualifiedInput.as_of,mode:'CAPTURE',seasonal});
+ const selected=selectManagerThermalCultivarIdentityV1(program,evidence);
+ assert.equal(selected.status,'IDENTITY_ONLY');assert.equal(selected.cultivar_id,cultivar);
+ assert.equal(selected.identity_reference?.seasonal_fact_id,fact_id);
+ assert.equal(selected.identity_reference?.original_sha256,sha256(bytes));
+ const source={...qualifiedSource,actual_sowing:{...qualifiedSource.actual_sowing!,cultivar_id:cultivar},
+  cultivar_stage_policy:{...qualifiedSource.cultivar_stage_policy!,cultivar_id:cultivar},
+  stage_qualification:{...qualifiedSource.stage_qualification!,cultivar_id:cultivar}};
+ const result=projectRetainedManagerThermalSourceV1({...qualifiedInput,cultivar_id:selected.cultivar_id,source});
+ assert.equal(result.status,'THERMAL_REFERENCE_ONLY');
+ assert.ok('stage_authority' in result&&result.stage_authority);
+ assert.equal(result.stage_authority.observed_biological_stage_claimed,false);
+ assert.equal(result.action_authority,false);
+ // Photo FAO label never supplies independent thermal policy parameters.
+ const withoutPolicy=projectRetainedManagerThermalSourceV1({...qualifiedInput,cultivar_id:selected.cultivar_id,source:{...source,cultivar_stage_policy:undefined}});
+ assert.equal(withoutPolicy.stage,null);
+ const conflict=selectManagerThermalCultivarIdentityV1({...program,payload:{...program.payload,variety_code:'different-cultivar'}} as any,evidence);
+ assert.equal(conflict.reason_code,'CULTIVAR_IDENTITY_CONFLICT');
+ assert.equal(conflict.cultivar_id,null);
+ assert.equal(selectManagerThermalCultivarIdentityV1(program,null).reason_code,'CULTIVAR_IDENTITY_SOURCE_NOT_AUTHORIZED');
+ assert.equal(selectManagerThermalCultivarIdentityV1(program,{...evidence,season_id:'another'}).reason_code,'CULTIVAR_IDENTITY_SOURCE_INVALID');
+ assert.equal(selectManagerThermalCultivarIdentityV1(program,{...evidence,seed:{...evidence.seed,variety_name:'tampered'}}).reason_code,'CULTIVAR_IDENTITY_SOURCE_INVALID');
+});

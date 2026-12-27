@@ -19,7 +19,7 @@ import {readNativeAutonomousStatusV1,readIsolatedAutonomousModelStatusV1,type Is
 import {readAutonomousReferenceWorkStatesV1} from "../domain/program/manager_autonomous_reference_draft_writer_v1.js";
 import {savePreseasonSoilWorkV1,readPreseasonSoilWorkV1,SoilWorkHoldV1} from "../domain/program/preseason_soil_work_store_v1.js";
 import {prepareSourceBoundMeasureV1,summarizeProductionMeasureV1} from "../domain/program/preseason_soil_work_draft_v1.js";
-import {projectManagerSeasonThermalProgressV1,projectRetainedManagerThermalSourceV1,projectManagerFopStageReviewV1,type ManagerThermalReadScopeV1} from "../domain/program/manager_season_thermal_progress_v1.js";
+import {projectManagerSeasonThermalProgressV1,projectRetainedManagerThermalSourceV1,projectManagerFopStageReviewV1,selectManagerThermalCultivarIdentityV1,type ManagerThermalReadScopeV1} from "../domain/program/manager_season_thermal_progress_v1.js";
 import {managerSeasonalScienceBaselineV1} from "../domain/program/manager_seasonal_science_baseline_v1.js";
 import {readAuthorizedManagerNativeTwinV1,type ManagerNativeTwinConfigV1} from "./manager_customer_native_twin_v1.js";
 
@@ -150,12 +150,45 @@ export function registerManagerDecisionWorkbenchV1(app:FastifyInstance,pool:Pool
          if(proof!==true||Date.parse(admitted.valid_until)<=Date.now())throw new ManagerAuthorityErrorV1(403,"THERMAL_RETAINED_SOURCE_EXPIRED");
        };
        check();
-       const result=projectRetainedManagerThermalSourceV1({scope,crop_code:s.crop,thermal_method_id:cropSkill.thermal_method_id,cultivar_id:p.payload.variety_code??null,season_start:s.start_date,season_end:s.end_date,manager_sowing:base.sowing,source:admitted,as_of:new Date().toISOString()});
+       // Temperature history itself needs no seed read. Only a source with a
+       // retained cultivar policy may use the existing independently authorized
+       // seasonal evidence to match the current seed identity. Missing rights,
+       // ambiguity or version mismatch must not turn into a prior declaration.
+       let identity:ReturnType<typeof selectManagerThermalCultivarIdentityV1>|null=null,identityValidUntil=Infinity;
+       if(admitted.cultivar_stage_policy){
+         let seedGrant:ManagerAuthorityV1|null=null;
+         try{seedGrant=await authority.authorize(token,a.field_id,"READ_PRODUCTION_INPUTS");}
+         catch(e){if(!(e instanceof ManagerAuthorityErrorV1&&e.status===403))throw e;}
+         if(seedGrant){
+           const sg=seedGrant;identityValidUntil=sg.valid_until_ms;
+           const seedCheck=()=>{
+             authority.assertCurrent(sg,a.field_id!,"READ_PRODUCTION_INPUTS");
+             if(sg.actor_id!==a.actor_id||sg.credential_ref!==a.credential_ref||sg.tenant_id!==a.tenant_id||sg.project_id!==a.project_id||sg.group_id!==a.group_id||sg.field_id!==a.field_id||sg.mapping_version!==a.mapping_version)
+               throw new ManagerAuthorityErrorV1(403,"THERMAL_SEED_IDENTITY_SCOPE_DENIED");
+           };
+           seedCheck();
+           const item=await readManagerSeasonProductionInputsV1(c,sg,s.season_id);
+           seedCheck();
+           const fieldScope={tenant_id:a.tenant_id,project_id:a.project_id,group_id:a.group_id,field_id:a.field_id};
+           const evidence=projectGeoxProductionEvidenceV1({program:p,decision_cutoff:new Date().toISOString(),mode:"CAPTURE",
+             seasonal:{scope:fieldScope,fact_id:item.current?.fact_id??null,item}});
+           identity=selectManagerThermalCultivarIdentityV1(p,evidence);
+           seedCheck();addCheck(seedCheck);
+         }else identity=selectManagerThermalCultivarIdentityV1(p,null);
+       }
+       // Even where the thermal history is independently readable, a denied
+       // seed read or conflicting identity permits no cultivar stage estimate.
+       // Do not suppress unrelated plan details or mutate the saved Program.
+       if(identity?.status==="NOT_EVALUATED"){
+         check();addCheck(check);
+         return {...unavailable(),status:"NOT_EVALUATED" as const,reason_code:identity.reason_code,bounds:null,stage:null};
+       }
+       const result=projectRetainedManagerThermalSourceV1({scope,crop_code:s.crop,thermal_method_id:cropSkill.thermal_method_id,cultivar_id:identity?.cultivar_id??null,season_start:s.start_date,season_end:s.end_date,manager_sowing:base.sowing,source:admitted,as_of:new Date().toISOString()});
        check();addCheck(check);
        if("stage_authority" in result&&result.stage_authority){
          const stage=result.stage_authority;const checkStage=()=>{if(Date.parse(stage.valid_until)<=Date.now())throw new ManagerAuthorityErrorV1(403,"THERMAL_STAGE_QUALIFICATION_EXPIRED");};checkStage();addCheck(checkStage);
        }
-       return "display_valid_until" in result?{...result,display_valid_until:new Date(Math.min(Date.parse(result.display_valid_until),a.valid_until_ms,g.valid_until_ms)).toISOString()}:result;
+       return "display_valid_until" in result?{...result,...(identity?.identity_reference?{cultivar_identity_reference:identity.identity_reference}:{}),display_valid_until:new Date(Math.min(Date.parse(result.display_valid_until),a.valid_until_ms,g.valid_until_ms,identityValidUntil)).toISOString()}:result;
      }catch(e){
        // Missing, revoked or mismatched source must not suppress unrelated
        // plan records or expose source internals.

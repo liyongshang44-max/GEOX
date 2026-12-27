@@ -25,7 +25,7 @@ function fixture(kind:'SOWING'|'BASE_FERTILIZATION'='SOWING'){
 }
 
 import {digest} from '../domain/field/soil_csv_p2_v1.js';
-import {projectManagerModeledSowingThermalV1,type SimulatedSowingThermalInputV1} from './manager_simulated_sowing_thermal_v1.js';
+import {projectManagerModeledSowingThermalV1,projectManagerModeledSowingThermalFromCatalogV1,selectManagerSimulatedCultivarThermalPolicyV1,type SimulatedSowingThermalInputV1,type SimulatedCultivarThermalCatalogEntryV1} from './manager_simulated_sowing_thermal_v1.js';
 import {CROP_THERMAL_METHOD_V1} from '../../../../packages/crop-skills/src/index.js';
 const bind={scope,program_fact_id:program,crop_code:'CORN',cultivar_id:'TEST_ONLY-maize',test_only:true,source_lane:'SIMULATED_DEV_ONLY',formal_eligible:false,physical_execution:false} as const;
 const sid=(n:number)=>new Date(now+n*86400000).toISOString();
@@ -71,4 +71,89 @@ test('simulated sowing day comes from the verified calendar admission, never wal
  const {content_sha256:_h,...h}=i.history,{content_sha256:_p,...p}=i.policy;
  const shifted={...i,season_start:shift(i.season_start),season_end:shift(i.season_end),calendar:{...i.calendar,modeled_sowing_day:shift(i.calendar.modeled_sowing_day),logical_as_of:shift(i.calendar.logical_as_of)},history:signed({...h,available_at:shift(h.available_at),days:h.days.map(d=>({...d,local_date:shift(d.local_date),available_at:shift(d.available_at)}))}),policy:signed({...p,available_at:shift(p.available_at)})};
  const r=projectManagerModeledSowingThermalV1(shifted);if(r.status!=='SIMULATED_THERMAL_MODEL_REFERENCE')throw Error(r.reason);assert.equal(r.modeled_sowing_date,'2040-04-01');assert.equal(r.modeled_sowing_receipt.simulated_observed_at_ms,i.receipt.simulated_observed_at_ms);assert.equal(r.stage.resolved_biological_stage,'R5_DENT_OR_LATER_PRE_R6_MODEL_ESTIMATE');
+});
+
+test('catalogue resolver picks exact current seed cultivar and source edition, never entry order or FAO-like labels',async()=>{
+ const old=await makeInput(80),{policy:retained,...input}=old;
+ const entry=(p:typeof retained,changes:Partial<Omit<SimulatedCultivarThermalCatalogEntryV1,'policy'|'content_sha256'>>={})=>signed({policy:p,version:'edition-1',status:'ACTIVE' as const,valid_from:sid(0),valid_until:sid(100),...changes}) as SimulatedCultivarThermalCatalogEntryV1;
+ const {content_sha256,...b}=retained;
+ const alternate=signed({...b,cultivar_id:'TEST_ONLY-maize-other',source_ref:'other-cultivar',policy:{maturity_gdu:2400,conservative_r5_reference_min_remaining_gdu:500}});
+ const catalog=[entry(alternate),entry(retained)];
+ const selected=selectManagerSimulatedCultivarThermalPolicyV1({...input,logical_as_of:input.calendar.logical_as_of},catalog);
+ if(selected.status!=='SIMULATED_CULTIVAR_POLICY_SELECTED')throw Error(selected.reason);
+ assert.equal(selected.status,'SIMULATED_CULTIVAR_POLICY_SELECTED');
+ assert.equal(selected.policy.content_sha256,retained.content_sha256);
+ assert.equal(selected.catalog_reference.version,'edition-1');
+ const result=projectManagerModeledSowingThermalFromCatalogV1(input,catalog);
+ assert.deepEqual(result,projectManagerModeledSowingThermalFromCatalogV1(input,[...catalog].reverse()));
+ assert.deepEqual(result,projectManagerModeledSowingThermalV1(old),'exact old result remains reconstructible');
+ const changedIdentity={...input,cultivar_id:alternate.cultivar_id,history:signed({...(()=>{const {content_sha256,...x}=input.history;return x})(),cultivar_id:alternate.cultivar_id})};
+ const changed=projectManagerModeledSowingThermalFromCatalogV1(changedIdentity,catalog);
+ assert.equal(changed.status,'SIMULATED_THERMAL_MODEL_REFERENCE');
+ if(changed.status==='SIMULATED_THERMAL_MODEL_REFERENCE'){
+  assert.equal(changed.policy_reference.content_sha256,alternate.content_sha256);
+  assert.notDeepEqual(changed.stage,(result as any).stage);
+  assert.equal(changed.harvest_schedule_established,false);
+ }
+ const chk=(candidate:readonly SimulatedCultivarThermalCatalogEntryV1[],reason:string)=>{
+  const value=projectManagerModeledSowingThermalFromCatalogV1(input,candidate);
+  assert.equal(value.status,'HOLD');if(value.status==='HOLD')assert.equal(value.reason,reason);
+  assert.equal(value.action_authority,false);assert.equal(value.production_eligible,false);
+ };
+ chk([entry(alternate)],'SIMULATED_CULTIVAR_POLICY_MISSING');
+ chk([entry(retained),entry(retained,{version:'edition-2'})],'SIMULATED_CULTIVAR_POLICY_AMBIGUOUS');
+ chk([entry(retained,{status:'DISABLED'})],'SIMULATED_CULTIVAR_POLICY_NOT_CURRENT');
+ chk([entry(retained,{valid_until:input.calendar.logical_as_of})],'SIMULATED_CULTIVAR_POLICY_NOT_CURRENT');
+ chk([entry(retained,{valid_from:sid(81)})],'SIMULATED_CULTIVAR_POLICY_NOT_CURRENT');
+ chk([{...entry(retained),content_sha256:'0'.repeat(64)}],'SIMULATED_CULTIVAR_POLICY_INVALID');
+ chk([entry(signed({...b,policy:{maturity_gdu:1,conservative_r5_reference_min_remaining_gdu:2}}))],'SIMULATED_CULTIVAR_POLICY_INVALID');
+ chk([entry(signed({...b,scope:{...scope,field_id:'foreign'}}))],'SIMULATED_CULTIVAR_POLICY_MISSING');
+ chk([entry({...retained,formal_eligible:true} as any)],'SIMULATED_CULTIVAR_POLICY_INVALID');
+ assert.equal(projectManagerModeledSowingThermalFromCatalogV1({...input,crop_code:'WHEAT'} as any,catalog).status,'HOLD');
+ assert.equal(projectManagerModeledSowingThermalFromCatalogV1({...input,thermal_method_id:null} as any,catalog).status,'HOLD');
+ assert.deepEqual(projectManagerModeledSowingThermalV1(old),result,'current disabled edition does not rewrite historical exact result');
+});
+
+import {prepareManagerModeledThermalInputFromAdmittedHistoryV1} from './manager_simulated_sowing_thermal_v1.js';
+import {admitSimulatedScenarioObservationV1,simulatedScenarioCalendarDigestV1,type SimulatedScenarioCalendarV1,type SimulatedScenarioHistoryV1,type SimulatedScenarioEventV1} from './manager_simulated_scenario_calendar_v1.js';
+test('autonomous thermal assembly reads retained admitted raw extrema, discovers station by capability, and rejects incomplete/tampered records',async()=>{
+ const simFlags={test_only:true,production_hold:true,physical_execution:false,action_authority:false} as const;
+ const station='no-name-preselection',bindSensor=(device_id:string,observations:{metric:string;unit:string}[])=>({device_id,source,max_age_ms:3600000,modeled_day_metric:'modeled_day',calendar_sha256_metric:'calendar_hash',observations});
+ const c:SimulatedScenarioCalendarV1={...simFlags,scope,program_fact_id:program,crop_code:'CORN',scenario_ref:'temperature-test',start_day:sid(0).slice(0,10),end_day:sid(110).slice(0,10),bindings:[
+  bindSensor(device,[{metric:'ready',unit:'bool'},{metric:'receipt_token',unit:'sha256'},{metric:'receipt_quantity',unit:'seed'}]),
+  bindSensor(station,[{metric:'daily_min_temp_f',unit:'degF'},{metric:'daily_max_temp_f',unit:'degF'}])]};
+ const hash=simulatedScenarioCalendarDigestV1(c),window={...simFlags,scope,program_fact_id:program,approval_ref:'approval',not_before_ms:now-1000,valid_until_ms:end};
+ const src=(d:string,metric:string,unit:string,value:any,t:number)=>{
+  const r=raw(metric,unit,value,t),telemetry_id=createHash('sha256').update([scope.tenant_id,d,metric,t].join('|')).digest('hex');
+  return {...r,fact_id:'raw_'+telemetry_id,record_json:{...r.record_json,entity:{tenant_id:scope.tenant_id,device_id:d},payload:{...r.record_json.payload,telemetry_id}}};
+ };
+ let prior:SimulatedScenarioHistoryV1|null=null;const all=new Map<string,ReturnType<typeof src>>();
+ const admit=(d:string,t:number,n:number,observations:ReturnType<typeof src>[],receipt?:SimulatedSowingThermalInputV1['receipt'])=>{
+  const modeled_day=sid(n).slice(0,10),rows=[...observations,src(d,'modeled_day','ISO_DATE',modeled_day,t),src(d,'calendar_hash','sha256',hash,t)];
+  const event:SimulatedScenarioEventV1={device_id:d,source_event_ref:observations[0].fact_id,primary_raw_fact_id:observations[0].fact_id,modeled_day,wall_observed_at_ms:t,
+   binding:{tenant_id:scope.tenant_id,field_id:scope.field_id,device_id:d,bound_at_ms:now-1000},rows,kind:receipt?'SOWING_RECEIPT':'OBSERVATION'};
+  const r=admitSimulatedScenarioObservationV1({calendar:c,expected_calendar_sha256:hash,window,wall_now_ms:t,grant_current:true,as_of_modeled_day:modeled_day,prior,event,...(receipt?{sowing_receipt:receipt}:{})});
+  if(r.status!=='ADMITTED')throw Error(r.status==='HOLD'?r.reason:r.status);prior=r.history;rows.forEach(row=>all.set(row.fact_id,row));
+ };
+ const f=fixture('SOWING'),start=src(device,'ready','bool',true,now-100);
+ admit(device,now-100,0,[start]);f.input.source_event_ref=start.fact_id;
+ const prep=await prepareManagerSimulatedMeasureV1(f.input,f.ports);if(prep.status!=='PREPARED')throw Error(prep.reason);
+ f.setNow(now+1000);const token=src(device,'receipt_token','sha256',prep.prepared.input_sha256,now+1000),amount=src(device,'receipt_quantity','seed',f.quantity,now+1000);
+ f.rows.push(token,amount);
+ const v=await verifyManagerSimulatedMeasureReceiptV1(prep.prepared,f.input.consent,f.ports);if(v.status!=='SIMULATED_OBSERVED')throw Error(v.reason);
+ admit(device,now+1000,0,[token,amount],v.receipt);
+ for(let n=1;n<=2;n++){const t=now+1000+n*100;admit(station,t,n,[src(station,'daily_min_temp_f','degF',60,t),src(station,'daily_max_temp_f','degF',76,t)]);}
+ const identity={scope,program_fact_id:program,crop_code:'CORN' as const,cultivar_id:policy.cultivar_id,thermal_method_id:CROP_THERMAL_METHOD_V1 as typeof CROP_THERMAL_METHOD_V1,season_start:sid(0).slice(0,10),season_end:sid(110).slice(0,10)};
+ const entry=signed({policy,version:'v1',status:'ACTIVE' as const,valid_from:sid(0),valid_until:sid(100)});
+ const opts={identity,calendar:c,history:prior,catalog:[entry],readRawFacts:async(ids:readonly string[])=>ids.map(id=>all.get(id)!).filter(Boolean)};
+ const prepared=await prepareManagerModeledThermalInputFromAdmittedHistoryV1(opts);
+ if(prepared.status!=='SIMULATED_THERMAL_INPUT_READY')throw Error(prepared.reason);
+ assert.equal(prepared.input.calendar.logical_as_of,sid(2).slice(0,10)+'T12:00:00.000Z');
+ assert.deepEqual(prepared.input.history.days.map(d=>[d.min_temp_f,d.max_temp_f]),[[60,76],[60,76]]);
+ const projected=projectManagerModeledSowingThermalV1({...prepared.input,receipt:v.receipt});
+ assert.equal(projected.status,'SIMULATED_THERMAL_MODEL_REFERENCE');assert.equal(projected.action_authority,false);
+ assert.equal((await prepareManagerModeledThermalInputFromAdmittedHistoryV1({...opts,identity:null})).status,'HOLD');
+ assert.equal((await prepareManagerModeledThermalInputFromAdmittedHistoryV1({...opts,catalog:[]})).status,'HOLD');
+ assert.equal((await prepareManagerModeledThermalInputFromAdmittedHistoryV1({...opts,readRawFacts:async(ids)=>(await opts.readRawFacts(ids)).slice(1)})).status,'HOLD');
+ assert.equal((await prepareManagerModeledThermalInputFromAdmittedHistoryV1({...opts,readRawFacts:async(ids)=>(await opts.readRawFacts(ids)).map(row=>row.record_json.payload.metric==='daily_max_temp_f'?{...row,record_json:{...row.record_json,payload:{...row.record_json.payload,value:200}}}:row)})).status,'HOLD');
 });

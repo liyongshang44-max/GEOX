@@ -9,6 +9,7 @@ import {
 } from '../twin_runtime/biological_stage_authority_v1.js';
 import {builtinCropSkillV1,CROP_THERMAL_METHOD_V1,resolveReviewedCropMethodV1,type ReviewedCropMethodV1,REVIEWED_CROP_METHODS_V1} from "../../../../../packages/crop-skills/src/index.js";
 import {semanticHashV1} from '../twin_runtime/canonical_identity_v1.js';
+import {digest} from '../field/soil_csv_p2_v1.js';
 
 import {dateValue,localDate,accumulateCornBase50CalendarGduBoundsV1,projectCornThermalReferenceV1,type ManagerSeasonThermalProgressInputV1,type ManagerReportedSowingRangeV1} from "./manager_corn_thermal_adapter_v1.js";
 export {accumulateCornBase50CalendarGduBoundsV1,type ManagerSeasonThermalProgressInputV1,type ManagerReportedSowingRangeV1} from "./manager_corn_thermal_adapter_v1.js";
@@ -72,6 +73,36 @@ export type ManagerRetainedThermalSourceV1={
 const safeRef=(v:SourceRefV1|undefined)=>!!v&&/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$/.test(v.source_ref)&&/^sha256:[a-f0-9]{64}$/.test(v.source_sha256);
 const exactInstant=(s:string)=>typeof s==='string'&&Number.isFinite(Date.parse(s))&&new Date(s).toISOString()===s;
 const scopeKeys=['tenant_id','project_id','group_id','field_id','season_id','program_fact_id','boundary_version','boundary_sha256'] as const;
+
+// The existing seasonal production evidence projection verifies fact version,
+// scope, cutoff and retained photo bytes. This selects only the identity from
+// that already-authorized evidence; the label is not a cultivar science policy.
+// A plan declaration originally saved without a seed remains compatible, but
+// cannot silently override a later confirmed contradictory seed label.
+export function selectManagerThermalCultivarIdentityV1(program:{
+ fact_id:string;payload:{tenant_id:string;project_id:string;group_id:string;field_id?:string|null;season_id:string;program_id:string;crop_code:string;variety_code?:string|null};
+},evidence:Record<string,any>|null){
+ const hold=(reason_code:string)=>({status:'NOT_EVALUATED' as const,reason_code,cultivar_id:null,identity_reference:null});
+ if(!evidence)return hold('CULTIVAR_IDENTITY_SOURCE_NOT_AUTHORIZED');
+ const {input_sha256,...body}=evidence,p=program.payload;
+ if(typeof input_sha256!=='string'||!/^[a-f0-9]{64}$/.test(input_sha256)||digest(body)!==input_sha256||
+  ['tenant_id','project_id','group_id','field_id'].some(k=>evidence.scope?.[k]!==p[k as keyof typeof p])||
+  evidence.program_id!==p.program_id||evidence.program_fact_id!==program.fact_id||evidence.season_id!==p.season_id||
+  evidence.crop_code!==p.crop_code||evidence.semantics!=='MANAGER_DECLARED_INPUT_TRACE_ONLY'||
+  evidence.scientific_qualification!=='NOT_ESTABLISHED'||evidence.action_authority!==false||evidence.test_only!==true)
+  return hold('CULTIVAR_IDENTITY_SOURCE_INVALID');
+ const declared=p.variety_code??null,seed=evidence.seed,ref=evidence.seasonal_ref;
+ if(seed!==null&&seed!==undefined){
+  if(!ref||ref.season_id!==p.season_id||typeof ref.fact_id!=='string'||!ref.fact_id||seed.crop_code!==p.crop_code||
+   typeof seed.variety_name!=='string'||!seed.variety_name||seed.variety_name.trim()!==seed.variety_name)
+   return hold('CULTIVAR_IDENTITY_SOURCE_INVALID');
+  if(declared!==null&&declared!==seed.variety_name)return hold('CULTIVAR_IDENTITY_CONFLICT');
+  return {status:'IDENTITY_ONLY' as const,reason_code:null,cultivar_id:seed.variety_name,
+   identity_reference:{semantics:'EXACT_CURRENT_SEASON_SEED_IDENTITY_NOT_SCIENTIFIC_AUTHORITY' as const,seasonal_fact_id:ref.fact_id,
+    production_evidence_sha256:input_sha256,original_sha256:seed.original_sha256??null}};
+ }
+ return {status:'IDENTITY_ONLY' as const,reason_code:null,cultivar_id:declared,identity_reference:null};
+}
 
 export function projectRetainedManagerThermalSourceV1(input:{
   scope:ManagerThermalReadScopeV1;crop_code:string;thermal_method_id?:string|null;cultivar_id:string|null;season_start:string;season_end:string;

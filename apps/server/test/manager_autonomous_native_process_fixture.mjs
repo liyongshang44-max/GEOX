@@ -47,7 +47,7 @@ const observation=async(n,soilPct)=>{
  const ts=Math.max(Date.now(),lastTs+1);lastTs=ts;
  const ctx={source:'autonomous-isolated-native-simulator',...profile.scope,field_id:scope.field_id,quality_flags:['OK','SIMULATED_DEV_ONLY'],confidence:1,source_lane:'SIMULATED_DEV_ONLY',is_simulated:true,formal_eligible:false,evidence_level:'DEBUG',dev_source:'DEVICE_SIMULATOR_V1'};
  const station=await ingestTelemetryV1(pool,{tenant_id:scope.tenant_id,device_id:'TEST_ONLY-weather-station',metric:'air_temperature',value:24,unit:'celsius',ts_ms:ts},ctx);
- const soil=await ingestTelemetryV1(pool,{tenant_id:scope.tenant_id,device_id:'TEST_ONLY-rootzone-scenario-probe',metric:'soil_moisture',value:soilPct,unit:'percent',ts_ms:ts},ctx);
+ const soil=await ingestTelemetryV1(pool,{tenant_id:scope.tenant_id,device_id:'TEST_ONLY-rootzone-scenario-probe',metric:'soil_moisture',value:soilPct,unit:'%VWC',ts_ms:ts},ctx);
  const observed=(await query('SELECT record_json FROM public.facts WHERE fact_id=$1',[soil.observation.fact_id])).rows[0].record_json;
  assert.equal(observed.payload.source_lane,'SIMULATED_DEV_ONLY');assert.equal(observed.payload.formal_eligible,false);assert.equal(observed.entity.field_id,scope.field_id);
  const depletion=Math.round((30-soilPct)*10);await native.activate(p,n,depletion);

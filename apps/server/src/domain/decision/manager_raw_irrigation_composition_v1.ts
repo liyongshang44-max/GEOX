@@ -1,6 +1,9 @@
 // Product-only TEST_ONLY composition. The caller independently admits all
 // retained input bytes; this pure adapter never grants authority or acquires
 // sources. No point sensor is promoted into effective root-zone support.
+import {createHash} from 'node:crypto';
+import {buildIngressPhysicalQcSnapshotV1} from '../../evidence/ingress_physical_qc_snapshot_v1.js';
+import type {CustomerScalarObservationV1,SyntheticRootZoneOperatorV1} from '../soil_water/customer_scalar_assimilation_v1.js';
 import {projectRetainedManagerThermalSourceV1} from '../program/manager_season_thermal_progress_v1.js';
 import {projectManagerModeledSowingThermalV1,type SimulatedSowingThermalInputV1} from '../../services/manager_simulated_sowing_thermal_v1.js';
 import {validateSimulatedScenarioHistoryIntegrityV1,type SimulatedScenarioCalendarV1,type SimulatedScenarioHistoryV1} from '../../services/manager_simulated_scenario_calendar_v1.js';
@@ -15,7 +18,7 @@ type ModeledThermal={input:SimulatedSowingThermalInputV1;calendar:SimulatedScena
 export type RawIrrigationInputV1={
  program:{fact_id:string;payload:Record<string,any>};thermal:Thermal;
  soil:Omit<CustomerScalarRuntimeConfigV1,'crop_stage_code'|'crop_context_ref'|'kc_decimal'>&{ref:Ref};
- observation:{scope:Scope;observed_at:string;vwc_fraction:number;vwc_stddev:number;support_ref:string;semantics:'ROOT_ZONE_EFFECTIVE_VWC_FRACTION';ref:Ref};
+ observation:ManagerRawIrrigationObservationEvidenceV1;
  weather:{scope:Scope;available_at:string;valid_until:string;semantics:'FAO56_GRASS_PM_HOURLY_ET0_RAIN_MM';ref:Ref;hours:readonly {end:string;et0_mm:number;rain_mm:number}[]};
  waterUse:{scope:Scope;available_at:string;valid_until:string;ref:Ref;mapping:BiologicalToWaterUseStageMappingV1;schedule:readonly CropWaterUseKcScheduleEntryV1[]};
  methodComparison?:Record<string,any>;
@@ -27,6 +30,66 @@ const num=(v:number,min:number,max:number)=>typeof v==='number'&&Number.isFinite
 const instant=(v:string)=>typeof v==='string'&&Number.isFinite(Date.parse(v))&&new Date(v).toISOString()===v;
 const derived=(v:unknown):Ref=>{const hash=semanticHashV1(v);return {ref:'test:'+hash.slice(7),hash};};
 const six=(v:number)=>v.toFixed(6),twelve=(v:number)=>v.toFixed(12);
+// The installation/operator description is supplied by the existing trusted
+// source admission, separately from telemetry. A device or metric name cannot
+// establish its spatial or vertical support. No real point -> root-zone
+// transfer is qualified by this TEST_ONLY adapter.
+type RootZoneSupportBindingV1={
+ scope:Scope;device_id:string;field_bound_ts_ms:number;binding_id:string;
+ test_only:true;support:CustomerScalarObservationV1['support'];operator:SyntheticRootZoneOperatorV1|null;
+};
+export type ManagerRawIrrigationObservationEvidenceV1={
+ raw_fact_id:string;raw_record:Record<string,any>;
+ observation_fact_id:string;observation_record:Record<string,any>;
+ current_binding:{device_id:string;field_id:string;bound_ts_ms:number};
+ admitted_support:RootZoneSupportBindingV1&{ref:Ref};
+};
+const sha=(s:string)=>createHash('sha256').update(s).digest('hex');
+const testRef=(s:unknown)=>typeof s==='string'&&s.startsWith('test:')&&s.length>5;
+export function resolveManagerRawRootZoneObservationV1(
+ e:ManagerRawIrrigationObservationEvidenceV1,
+ soil:RawIrrigationInputV1['soil'],
+){
+ try{
+  const {ref:bindingRef,...binding}=e.admitted_support;
+  const c=e.current_binding,scope=soil.scope,op=binding.operator;
+  const raw=e.raw_record,r=raw.payload,obs=e.observation_record,o=obs.payload;
+  const ts=o.observed_at_ts_ms,device=binding.device_id;
+  if(soil.test_only!==true||!same(scope,binding.scope)||binding.test_only!==true||!testRef(binding.binding_id)||
+     typeof device!=='string'||!device||!ref(bindingRef)||bindingRef.hash!==semanticHashV1(binding)||
+     !Number.isSafeInteger(binding.field_bound_ts_ms)||binding.field_bound_ts_ms<=0||
+     !c||c.device_id!==device||c.field_id!==scope.field_id||c.bound_ts_ms!==binding.field_bound_ts_ms||
+     !Number.isSafeInteger(ts)||ts<c.bound_ts_ms||
+     raw.type!=='raw_telemetry_v1'||raw.schema_version!==1||obs.type!=='device_observation_v1'||
+     raw.entity?.tenant_id!==scope.tenant_id||raw.entity?.device_id!==device||obs.entity?.device_id!==device||
+     !keys.slice(0,4).every(k=>obs.entity?.[k]===scope[k])||
+     r.ts_ms!==ts||!instant(raw.occurred_at)||Date.parse(raw.occurred_at)!==ts||
+     r.metric!=='soil_moisture'||o.metric!=='soil_moisture'||o.unit!=='%VWC'||
+     ![r,o].every(p=>p.source_lane==='SIMULATED_DEV_ONLY'&&p.is_simulated===true&&p.formal_eligible===false&&p.evidence_level==='DEBUG')||
+     !num(o.value,0,100)||r.value!==o.value||!Array.isArray(o.quality_flags)||!o.quality_flags.length||!o.quality_flags.every((v:unknown)=>v==='OK'))return null;
+  const rawId='raw_'+sha([scope.tenant_id,device,'soil_moisture',ts].join('|'));
+  if(e.raw_fact_id!==rawId||r.telemetry_id!==rawId.slice(4)||o.source_fact_id!==rawId||
+     e.observation_fact_id!=='obs_'+sha([scope.tenant_id,scope.field_id,device,'soil_moisture',ts,rawId].join('|')))return null;
+  // A compatibility-normalized observation can have canonical %VWC even
+  // when its source unit was unknown. Recheck the retained ingress snapshot
+  // using the existing catalog and require the actual source QC to pass.
+  const snapshot=buildIngressPhysicalQcSnapshotV1({source_fact_id:rawId,metric:r.metric,value:r.value,unit:r.unit});
+  const qc=snapshot.physical_qc;
+  if(semanticHashV1(o.ingress_physical_qc)!==semanticHashV1(snapshot)||
+     qc.measurement_health!=='VALID'||qc.physical_validity!=='PASS'||qc.canonical_unit!=='%VWC'||qc.numeric_value!==o.value)return null;
+  const observed_at=new Date(ts).toISOString(),support=binding.support;
+  if(support.kind!=='SYNTHETIC_ROOT_ZONE_MEAN'||!op||op.test_only!==true||op.kind!=='SYNTHETIC_ROOT_ZONE_MEAN_H1_V1'||
+     op.binding_id!==binding.binding_id||!testRef(op.variance_source_ref)||!testRef(op.support_ref)||
+     soil.support.kind!=='SINGLE_EFFECTIVE_ROOT_ZONE'||support.support_ref!==soil.support.support_ref||op.support_ref!==support.support_ref||
+     support.root_zone_depth_mm!==soil.hydraulic.root_depth_mm.value||
+     !num(op.observation_variance,0.000000000001,1)||!instant(op.effective_from)||!instant(op.effective_until)||
+     op.effective_from>observed_at||op.effective_until<=observed_at)return null;
+  return {scope,observed_at,vwc_fraction:o.value/100,vwc_stddev:Math.sqrt(op.observation_variance),
+   support_ref:support.support_ref,semantics:'ROOT_ZONE_EFFECTIVE_VWC_FRACTION' as const,
+   ref:{ref:'test:'+e.observation_fact_id,hash:semanticHashV1(obs)},raw_ref:{ref:'test:'+rawId,hash:semanticHashV1(raw)},support_binding_ref:bindingRef};
+ }catch{return null;}
+}
+
 export function composeManagerRawIrrigationV1(input:RawIrrigationInputV1){return compose(input);}
 export function composeManagerModeledCalendarIrrigationV1(input:Omit<RawIrrigationInputV1,'thermal'>&{modeledThermal:ModeledThermal}){
  return compose(input);
@@ -37,7 +100,9 @@ export function composeManagerModeledCalendarIrrigationV1(input:Omit<RawIrrigati
 // keeps its existing authority checks and cannot accept this overlay.
 function compose(input:RawIrrigationInputV1|Omit<RawIrrigationInputV1,'thermal'>&{modeledThermal:ModeledThermal}){
  try{
-  const {program,soil,observation:o,weather:w,waterUse:u}=input;
+  const {program,soil,weather:w,waterUse:u}=input;
+  const o=resolveManagerRawRootZoneObservationV1(input.observation,soil);
+  if(!o)return null;
   const modeled='modeledThermal' in input?input.modeledThermal:null;
   const thermal='thermal' in input?input.thermal:null;
   const scope=soil.scope,asOf=modeled?modeled.wall_as_of:thermal!.as_of;
@@ -78,7 +143,7 @@ function compose(input:RawIrrigationInputV1|Omit<RawIrrigationInputV1,'thermal'>
   const config:CustomerScalarRuntimeConfigV1={...rest,crop_stage_code:kc.stage_code,crop_context_ref:stageRef.ref,kc_decimal:six(kc.kc)};
   const valid=validateCustomerScalarRuntimeConfigV1(config),depth=Number(valid.math_config.root_zone_depth_mm);
   if(!num(o.vwc_fraction,Number(soil.hydraulic.wilting_point_fraction.value),Number(soil.hydraulic.saturation_fraction.value)))return null;
-  const state={scope,logical_time:asOf,forecast_initial_condition_at:start,observation:o.ref,observed_at:o.observed_at,alignment_semantics:'CURRENT_HOUR_SAMPLE_INITIAL_CONDITION_AT_NEXT_HOUR_TEST_ONLY',...(modeledReference?{modeled_calendar_reference:modeledReference}:{}),config_hash:valid.config_hash,storage_mm:six(o.vwc_fraction*depth),storage_variance_mm2:twelve((o.vwc_stddev*depth)**2)};
+  const state={scope,logical_time:asOf,forecast_initial_condition_at:start,observation:o.ref,raw_observation_origin:o.raw_ref,observation_support_binding:o.support_binding_ref,observed_at:o.observed_at,alignment_semantics:'CURRENT_HOUR_SAMPLE_INITIAL_CONDITION_AT_NEXT_HOUR_TEST_ONLY',...(modeledReference?{modeled_calendar_reference:modeledReference}:{}),config_hash:valid.config_hash,storage_mm:six(o.vwc_fraction*depth),storage_variance_mm2:twelve((o.vwc_stddev*depth)**2)};
   const stateRef=derived(state);
   let previous={config_hash:valid.config_hash,logical_time:start,state_ref:stateRef.ref,storage_mm:state.storage_mm,storage_variance_mm2:state.storage_variance_mm2};
   let et=0;const trajectory:{end:string;horizon_hour:number;state_ref:string;depletion:string;mass_balance_error_mm:string}[]=[],daily:{day_start:string;day_end:string;et0_mm_day:number;depletion_mm:number}[]=[];let endState:ReturnType<typeof executeCustomerHourlyWaterBalanceV1>|null=null;

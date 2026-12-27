@@ -57,7 +57,7 @@ export function createProductActivationFixture({pool,db,query,native,profile,A,o
    const observation=async(n,pct)=>{
     assert(current());const ts=timestamp();soilPct=pct;
     const station=await emit('TEST_ONLY-weather-station','air_temperature',24,'celsius',ts);
-    const soil=await emit('TEST_ONLY-rootzone-scenario-probe','soil_moisture',pct,'percent',ts);
+    const soil=await emit('TEST_ONLY-rootzone-scenario-probe','soil_moisture',pct,'%VWC',ts);
     // Device simulator only emits raw telemetry and its resulting observation.
     latestSoil=soil.observation.fact_id;
     events.push({station:station.observation.fact_id,soil:latestSoil,raw_soil:soil.raw.fact_id,raw_vwc_pct:pct,simulated:true,formal_eligible:false});
