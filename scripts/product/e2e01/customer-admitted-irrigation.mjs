@@ -88,6 +88,11 @@ export function createCustomerAdmittedIrrigationV1({testOnly,subject,readPolicy,
    if(!sameHash(content_sha256,digest(payload))||typeof payload.fact_id!=='string'||!payload.fact_id)fail();
    selection.push({role:'irrigation.method_comparison',ref:payload.fact_id,sha256:content_sha256});
   }
+  if(ctx.single_facility_refill_support!==undefined){
+   const {content_sha256,...payload}=ctx.single_facility_refill_support??{};
+   if(!sameHash(content_sha256,digest(payload))||typeof payload.fact_id!=='string'||!payload.fact_id)fail();
+   selection.push({role:'irrigation.single_facility_refill_support',ref:payload.fact_id,sha256:content_sha256});
+  }
   for(const [i,d] of ctx.daily_points.entries())for(const k of ['stage_ref','kc_ref','et0_ref','depletion_ref'])selection.push(objectRef('irrigation.daily.'+i+'.'+k,d?.[k]));
   return {inputs:{irrigation:{scope:g.scope,context:ctx}},selection};
  }

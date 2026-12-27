@@ -8,27 +8,37 @@ import {writeFile} from 'node:fs/promises';
 import {chromium,expect} from '@playwright/test';
 import {createManagerBusinessInterventionLedgerV1} from './manager_business_intervention_ledger_v1.mjs';
 import {readIsolatedManagerAdmissionV1} from '../../../scripts/product/e2e01/manager-local-isolated-infrastructure.mjs';
-const connection=process.env.GEOX_I1_REAL_CONNECTION_FILE,file=process.env.GEOX_TEST_D23_OWNER_ADMISSION;
+const connection=process.env.GEOX_I1_REAL_CONNECTION_FILE,d23file=process.env.GEOX_TEST_D23_OWNER_ADMISSION,d24file=process.env.GEOX_TEST_D24_OWNER_ADMISSION;
+const d24=!!d24file,file=d24file??d23file;
+const hostLog=d24?process.env.GEOX_TEST_D24_HOST_LOG:process.env.GEOX_TEST_D23_HOST_LOG;
+const evidenceFile=d24?process.env.GEOX_TEST_D24_EVIDENCE:process.env.GEOX_TEST_D23_EVIDENCE;
 const delay=ms=>new Promise(ok=>setTimeout(ok,ms)),redact=s=>s.replace(/ticket=[a-f0-9]{64}/g,'ticket=REDACTED');
-test('normal manager executable continues actual closed-hour source, same-plan science and model decision without manager mutation',{skip:!(connection&&file),timeout:3700000},async t=>{
+test(d24?'normal manager executable completes one bounded single-facility modeled irrigation after actual closed hour':'normal manager executable continues actual closed-hour source, same-plan science and model decision without manager mutation',{skip:!(connection&&file),timeout:3700000},async t=>{
+ assert(!(d23file&&d24file),'EXACTLY_ONE_OWNER_TEST_SCENARIO_REQUIRED');
  const owner=readIsolatedManagerAdmissionV1(file).a,w=owner.modeled_work,world=w.science.world;
+ if(d24){
+  // Only explicit independent synthetic efficiency evidence enables this
+  // case. No UI field, no manual dose, and never an inferred grant.
+  assert(w.devices.efficiency_approval_ref&&w.devices.efficiency_source_ref);
+  assert(Date.parse(w.devices.efficiency_issued_at)<=Date.now()&&Date.parse(w.devices.efficiency_valid_until)>Date.now());
+ }
  const H=Math.floor(Date.now()/3600000)*3600000+3600000;
- assert.equal(owner.reference_only,false);assert(Date.parse(owner.expires_at)>H+180000&&Date.now()<H-600000);
- const ledger=createManagerBusinessInterventionLedgerV1({scenario:'TEST_ONLY-D23-normal-executable-actual-hour-modeled-work'});
+ assert.equal(owner.reference_only,false);assert(Date.parse(owner.expires_at)>H+(d24?240000:180000)&&Date.now()<H-600000);
+ const ledger=createManagerBusinessInterventionLedgerV1({scenario:d24?'TEST_ONLY-D24-normal-executable-single-facility-modeled-work':'TEST_ONLY-D23-normal-executable-actual-hour-modeled-work'});
  ledger.recordEnvironmentPrerequisite('EXPLICIT_INDEPENDENT_SYNTHETIC_OWNER_SOURCE_SCIENCE_DEVICE_RESOURCE_ADMISSIONS');ledger.recordTechnicalAction('START_NORMAL_MANAGER_EXECUTABLE');
  let phase='STARTUP',completed=false,observedBackground=null;
  // Always keep the observed partial ledger, even when a later scientific
  // assertion fails. Never claim durable consent count or full completion
  // without the corresponding source/receipt/terminal verification.
- t.after(async()=>{if(!completed&&process.env.GEOX_TEST_D23_EVIDENCE){
+ t.after(async()=>{if(!completed&&evidenceFile){
   const partial=ledger.summarize({observed_business_scope:'NORMAL_EXECUTABLE_INCOMPLETE_TEST_ONLY',actual_business_complete:false,business_stage_status:{observed:[],uncompleted:['JOINT_ACCEPTANCE_NOT_COMPLETED','FULL_ACTUAL_BUSINESS_NOT_ESTABLISHED']}});
-  await writeFile(process.env.GEOX_TEST_D23_EVIDENCE+'.partial.json',JSON.stringify({status:'INCOMPLETE_D23_NORMAL_HOST_TEST_ONLY',failure_phase:phase,background_server_observation:observedBackground,actual_business_complete:false,production_hold:true,ledger:partial},null,2),{mode:0o600});
+  await writeFile(evidenceFile+'.partial.json',JSON.stringify({status:d24?'INCOMPLETE_D24_NORMAL_HOST_TEST_ONLY':'INCOMPLETE_D23_NORMAL_HOST_TEST_ONLY',failure_phase:phase,background_server_observation:observedBackground,actual_business_complete:false,production_hold:true,ledger:partial},null,2),{mode:0o600});
  }});
  try{
  const child=spawn(process.execPath,['--import','tsx','scripts/product/e2e01/manager-local.mjs','--isolated-autonomy-test-only',file,connection],{cwd:process.cwd(),env:{...process.env,NODE_ENV:'test',MCFT_I1_TEST_ONLY:'1'},stdio:['ignore','pipe','pipe']});
  let log='',loginSeen=false;
  const ready=new Promise((ok,fail)=>{const timer=setTimeout(()=>fail(Error('STARTUP_NOT_READY '+redact(log))),45000);const seen=b=>{log+=b.toString();if(loginSeen){log=redact(log);return;}const m=/LOGIN_URL=(http:\/\/127\.0\.0\.1:\d+\/auth\/login\?ticket=[a-f0-9]{64})\n/.exec(log);if(m){loginSeen=true;log=redact(log);clearTimeout(timer);ok(m[1]);}};child.stdout.on('data',seen);child.stderr.on('data',seen);child.once('exit',code=>{clearTimeout(timer);fail(Error('STARTUP_EXIT_'+code+' '+redact(log)));});});
- t.after(async()=>{if(child.exitCode===null&&child.signalCode===null){child.kill('SIGTERM');await Promise.race([once(child,'exit'),delay(3000)]);if(child.exitCode===null&&child.signalCode===null)child.kill('SIGKILL');}if(process.env.GEOX_TEST_D23_HOST_LOG)await writeFile(process.env.GEOX_TEST_D23_HOST_LOG,redact(log),{mode:0o600});});
+ t.after(async()=>{if(child.exitCode===null&&child.signalCode===null){child.kill('SIGTERM');await Promise.race([once(child,'exit'),delay(3000)]);if(child.exitCode===null&&child.signalCode===null)child.kill('SIGKILL');}if(hostLog)await writeFile(hostLog,redact(log),{mode:0o600});});
  const login=await ready,address=new URL(login).origin;phase='NORMAL_MANAGER_SETUP';
  assert.match(log,/PASS_ISOLATED_MANAGER_NORMAL_STARTUP \/ TEST_ONLY \/ PRODUCTION_HOLD \/ LIMITED_MODELED_WORK/);
  assert.match(log,/"event":"PASS_ISOLATED_NATIVE_SIMULATED_DEVICE_INSTALLATION","registered":2,"bound":0/);
@@ -38,7 +48,7 @@ test('normal manager executable continues actual closed-hour source, same-plan s
  const context=await createContext();let page=await context.newPage();page.setDefaultTimeout(15000);
  const action=name=>page.getByRole('button',{name,exact:true}),rect=name=>page.getByRole('region',{name,exact:true}),input=(kind,detail)=>ledger.recordManagerInputAction(kind,{channel:'BROWSER_UI',detail});
  const nav=()=>page.getByRole('navigation',{name:'田块工作区导航'});const read=async(uri)=>page.evaluate(uri=>fetch(uri).then(async r=>{if(!r.ok)throw Error('READ_'+r.status);return r.json();}),uri);
- await page.goto(login);await page.getByLabel('第一块田名称').fill('TEST_ONLY D23 中途接手田');
+ await page.goto(login);await page.getByLabel('第一块田名称').fill(d24?'TEST_ONLY D24 中途接手田':'TEST_ONLY D23 中途接手田');
  const registered=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/v1/manager/fields'&&r.request().method()==='POST');await action('确认登记第一块田').click();assert.equal((await registered).status(),200);input('FIELD_REGISTRATION');
  await action('打开首块田边界').click();const land=rect('田块档案'),polygon={type:'Polygon',coordinates:[[[5.2,52.1],[5.20133,52.1],[5.20133,52.101],[5.2,52.101],[5.2,52.1]]]};
  await land.getByLabel('选择边界文件',{exact:true}).setInputFiles({name:'TEST_ONLY-boundary.geojson',mimeType:'application/geo+json',buffer:Buffer.from(JSON.stringify(polygon))});input('FIELD_BOUNDARY_FILE_INPUT');
@@ -83,14 +93,45 @@ test('normal manager executable continues actual closed-hour source, same-plan s
  await action('退出登录').click();await expect(page.getByRole('link',{name:'经理登录'})).toBeVisible();await context.close();await delay(100);
  const count=()=>log.split('\n').filter(l=>l.startsWith('{"event":"ISOLATED_API_MUTATION_RESPONSE"')).length;const mutationsBefore=count();ledger.beginBackground({browser_closed:true,session_logged_out:true});phase='AUTONOMOUS_BACKGROUND';
  // Real wall-clock only, no manager or test-driver API/device actions.
- while(Date.now()<H+90000){assert.equal(child.exitCode,null,'NORMAL_HOST_EXITED '+redact(log));await delay(Math.min(5000,H+90000-Date.now()));if(Date.now()>H+10000&&/LOCAL_MODELED_WORK_SCIENCE SCIENTIFIC_CONTEXT_CURRENT_REFERENCE_ONLY/.test(log)&&/D23_NORMAL_PLAN_IRRIGATION_REFERENCE/.test(log)&&/D23_NORMAL_PLAN_CURRENT_SIMULATED_RESOURCE/.test(log))break;}
+ const deadline=H+(d24?180000:90000);
+ const actualJoint=()=>/LOCAL_MODELED_WORK_SCIENCE SCIENTIFIC_CONTEXT_CURRENT_REFERENCE_ONLY/.test(log)&&/D23_NORMAL_PLAN_IRRIGATION_REFERENCE/.test(log)&&/D23_NORMAL_PLAN_CURRENT_SIMULATED_RESOURCE/.test(log);
+ const applied=()=>/D24_NORMAL_PLAN_SINGLE_FACILITY_BOUND/.test(log)&&/D23_SIMULATED_WORLD_EFFECT_RETAINED/.test(log)&&log.split('\n').some(l=>{
+  if(!l.startsWith('{"event":"ISOLATED_SIMULATED_RESERVOIR_OBSERVED"'))return false;
+  try{return JSON.parse(l).receipt_effect===true;}catch{return false;}
+ });
+ while(Date.now()<deadline){assert.equal(child.exitCode,null,'NORMAL_HOST_EXITED '+redact(log));await delay(Math.min(5000,deadline-Date.now()));if(Date.now()>H+10000&&actualJoint()&&(!d24||applied()))break;}
+ if(d24)await delay(7000); // observed followup recheck while still logged out, not a test-directed action
  await delay(3000);
  const mutationsAfter=count();assert.equal(mutationsAfter,mutationsBefore);ledger.endBackground();observedBackground={window_completed:true,server_mutation_responses:mutationsAfter-mutationsBefore,browser_closed:true,session_logged_out:true};phase='NATIVE_SCIENCE_JOINT_ASSERTIONS';
  assert.match(log,/D23_NATIVE_SOURCE_PRECOMMITTED/);assert.match(log,/D23_NORMAL_HOST_NATIVE_PAIR_RETAINED/);assert.match(log,/LOCAL_MODELED_WORK_SCIENCE SCIENTIFIC_CONTEXT_CURRENT_REFERENCE_ONLY/);assert.match(log,/D23_NORMAL_PLAN_IRRIGATION_REFERENCE/);assert.match(log,/D23_NORMAL_PLAN_CURRENT_SIMULATED_RESOURCE/);
  phase='NORMAL_MANAGER_READBACK_AND_STOP';const afterContext=await createContext();page=await afterContext.newPage();await page.goto(login);
  const after=(await read(uri)).item;assert.equal(after.program_fact_id,p.fact_id);assert.equal(after.state,'RUNNING');assert(after.checkpoint.recorded_revision>before.checkpoint.recorded_revision);assert.equal(after.physical_execution,false);
  assert.equal(after.work_results?.length??0,0);assert.equal(after.harvest_results?.length??0,0);
- const receipt=after.checkpoint.model_receipt??null;
+ const receipt=after.checkpoint.model_receipt??null;let currentBound=null;
+ if(d24){
+  assert(applied(),'ACTUAL_MODELED_EFFECT_OBSERVATION_AND_RESOURCE_REDUCTION_REQUIRED');
+  assert(receipt&&receipt.water_m3>0&&receipt.water_m3<=w.max_model_water_m3);
+  if(receipt.operation_count!==undefined)assert.equal(receipt.operation_count,1);assert.equal(receipt.actual_cost,null);assert.equal(receipt.native_receipt,false);
+  // The post-work observation invalidates the old closed-hour pair. The
+  // next native hour has not yet happened. Do not fabricate another pair,
+  // expect no second operation, and keep ordinary autonomous rechecking.
+  assert(['WAIT','REVIEW_REQUIRED'].includes(after.checkpoint.state));
+  assert(after.checkpoint.next_check_at_ms>after.checkpoint.checked_at_ms);
+  const line=log.split('\n').find(l=>l.startsWith('D23_NORMAL_PLAN_IRRIGATION_REFERENCE '));
+  const preview=JSON.parse(line.slice('D23_NORMAL_PLAN_IRRIGATION_REFERENCE '.length));
+  assert.equal(preview.program_fact_id,p.fact_id);assert.equal(preview.status,'REFERENCE_EVALUATED');
+  assert.equal(preview.method_comparison,null);
+  const boundLine=log.split('\n').find(l=>l.startsWith('D24_NORMAL_PLAN_SINGLE_FACILITY_BOUND '));
+  assert(boundLine,'CURRENT_INDEPENDENT_SINGLE_FACILITY_BOUND_REQUIRED');
+  const pin=JSON.parse(boundLine.slice('D24_NORMAL_PLAN_SINGLE_FACILITY_BOUND '.length));
+  assert.equal(pin.program_fact_id,p.fact_id);assert.equal(pin.action_authority,false);assert.equal(pin.test_only,true);
+  const bound=pin.bound;currentBound=bound;
+  assert.equal(bound.semantics,'SINGLE_FACILITY_MODEL_GROSS_REFILL_UPPER_BOUND_NOT_PRESCRIPTION');
+  assert.equal(bound.facility_ref,w.devices.facility_ref);assert.equal(bound.efficiency,w.devices.efficiency);
+  assert(Number.isFinite(bound.gross_upper_bound_mm)&&bound.gross_upper_bound_mm>0);
+  assert(receipt.water_m3<=bound.gross_upper_bound_m3+1e-7);
+
+ }else{
  // Independently approved ONE facility, no hypothetical second method. The
  // original scientific reference is evaluated but admissible gross dosage is
  // not established. This exact condition must wait, never create a receipt.
@@ -99,13 +140,27 @@ test('normal manager executable continues actual closed-hour source, same-plan s
  assert(after.checkpoint.next_check_at_ms>after.checkpoint.checked_at_ms);
  const irrigation=after.references?.find(x=>x.candidate_id==='IRRIGATION_REVIEW');
  assert.equal(irrigation?.status,'AWAIT_QUANTITY');assert.equal(irrigation.action_authority,false);
+ }
  await page.getByRole('navigation',{name:'GEOX 五产品导航'}).getByRole('button',{name:'FOP 生产计划与工作经营',exact:true}).click();
- await expect(life().getByText(/后台已启动/)).toBeVisible();await expect(life().getByText(/灌溉复核：科学剂量尚不明确/)).toBeVisible();const stop=page.waitForResponse(r=>new URL(r.url()).pathname===uri&&r.request().method()==='POST');await life().getByRole('button',{name:'撤回自主运行授权',exact:true}).click();
+ await expect(life().getByText(/后台已启动/)).toBeVisible();
+ if(d24){const actual=life().getByText(/模拟作业用水/);await expect(actual).toBeVisible();await expect(actual).toContainText('实际用水、实际费用均未取得');}
+ else await expect(life().getByText(/灌溉复核：科学剂量尚不明确/)).toBeVisible();const stop=page.waitForResponse(r=>new URL(r.url()).pathname===uri&&r.request().method()==='POST');await life().getByRole('button',{name:'撤回自主运行授权',exact:true}).click();
  let stopped=(await(await stop).json()).item;for(let i=0;i<80&&stopped.state!=='STOPPED';i++){await delay(200);stopped=(await read(uri)).item;}assert.equal(stopped.state,'STOPPED');input('STOP_AUTHORIZATION');await afterContext.close();
- phase='FINAL_EVIDENCE';const evidence=ledger.summarize({observed_business_scope:'NORMAL_EXECUTABLE_REAL_CLOSED_HOUR_SYNTHETIC_SAME_PLAN',actual_business_complete:false,business_stage_status:{observed:[{stage:'NORMAL_MANAGER_SETUP'},{stage:'ONE_START_AUTHORIZATION'},{stage:'ACTUAL_HOUR_AUTONOMOUS_SCIENCE_AND_RESOURCE_DECISION'},{stage:'TERMINAL_STOP'}],uncompleted:[...(receipt?[]:['QUALIFIED_SIMULATED_IRRIGATION_DOSE_OR_EXECUTION']),'REAL_CLIENT','PHYSICAL_EXECUTION','COMPLETE_SEASON','ACTUAL_ECONOMICS']}});
- assert.equal(evidence.summary.user_start_authorizations,1);assert.equal(evidence.summary.observed_browser_business_requests_during_background,0);assert.equal(evidence.summary.manager_business_rejected_or_unconfirmed,0);
- const report={status:'PASS_D23_NORMAL_HOST_CURRENT_REFERENCE_HOLD_NO_WORK',program_fact_id:p.fact_id,no_plan_or_field_preseed:true,actual_closed_hour:new Date(H).toISOString(),seed_original_sha256:recognized.original_sha256,connected_simulated_devices:2,manager_start_authorizations:1,background_browser_closed:true,background_logged_out:true,background_isolated_api_mutations:mutationsAfter-mutationsBefore,checkpoint_before:before.checkpoint,checkpoint_after:after.checkpoint,references:after.references,outcome:after.outcome,model_receipt:receipt,terminal_state:stopped.state,physical_execution:false,production_hold:true,actual_business_complete:false,ledger:evidence};
- if(process.env.GEOX_TEST_D23_EVIDENCE)await writeFile(process.env.GEOX_TEST_D23_EVIDENCE,JSON.stringify(report,null,2),{mode:0o600});
+ let durable=null;
+ if(d24){
+  phase='READ_ONLY_DURABLE_JOURNAL_AND_EFFECT_VERIFICATION';ledger.recordTechnicalAction('VERIFY_ORIGINAL_MODEL_JOURNAL_AND_NATIVE_OBSERVATION_READ_ONLY');
+  const {readD24NormalModeledWorkEvidenceV1}=await import('./manager_local_i1_modeled_work_evidence_v1.mjs');
+  durable=await readD24NormalModeledWorkEvidenceV1({connectionFile:connection,owner,program:p,observed:receipt,status:after.checkpoint,bound:currentBound});
+ }
+ phase='FINAL_EVIDENCE';const evidence=ledger.summarize({observed_business_scope:d24?'NORMAL_EXECUTABLE_REAL_CLOSED_HOUR_SINGLE_FACILITY_MODELED_OPERATION':'NORMAL_EXECUTABLE_REAL_CLOSED_HOUR_SYNTHETIC_SAME_PLAN',actual_business_complete:false,durable_authorization_count:durable?.consent_count??null,business_stage_status:{observed:[{stage:'NORMAL_MANAGER_SETUP'},{stage:'ONE_START_AUTHORIZATION'},{stage:'ACTUAL_HOUR_AUTONOMOUS_SCIENCE_AND_RESOURCE_DECISION'},...(durable?[{stage:'ONE_MODELED_IRRIGATION_AND_NEXT_NATIVE_RAW_OBSERVATION'}]:[]),{stage:'TERMINAL_STOP'}],uncompleted:[...(receipt?[]:['QUALIFIED_SIMULATED_IRRIGATION_DOSE_OR_EXECUTION']),'REAL_CLIENT','PHYSICAL_EXECUTION','COMPLETE_SEASON','ACTUAL_ECONOMICS']}});
+ assert.equal(evidence.summary.user_start_authorizations,1);assert.equal(evidence.summary.observed_browser_business_requests_during_background,0);assert.equal(evidence.summary.manager_business_rejected_or_unconfirmed,0);if(d24){
+  assert.equal(evidence.summary.authorization_count_reconciled,true);
+  assert.equal(evidence.summary.user_stop_authorizations,1);
+  assert.equal(evidence.summary.observed_test_manager_ui_business_inputs,11);
+  assert.equal(evidence.summary.manager_business_http_success,9);
+ }
+ const report={status:d24?'PASS_D24_NORMAL_HOST_BOUND_SINGLE_FACILITY_MODEL_RESULT':'PASS_D23_NORMAL_HOST_CURRENT_REFERENCE_HOLD_NO_WORK',program_fact_id:p.fact_id,no_plan_or_field_preseed:true,actual_closed_hour:new Date(H).toISOString(),seed_original_sha256:recognized.original_sha256,connected_simulated_devices:2,manager_start_authorizations:1,background_browser_closed:true,background_logged_out:true,background_isolated_api_mutations:mutationsAfter-mutationsBefore,checkpoint_before:before.checkpoint,checkpoint_after:after.checkpoint,references:after.references,outcome:after.outcome,model_receipt:receipt,...(durable?{durable_model_evidence:durable}:{}),terminal_state:stopped.state,physical_execution:false,production_hold:true,actual_business_complete:false,ledger:evidence};
+ if(evidenceFile)await writeFile(evidenceFile,JSON.stringify(report,null,2),{mode:0o600});
  console.log(JSON.stringify({...report,ledger:evidence.summary}));completed=true;
  }catch(e){
   // Playwright errors may contain the actual login navigation URL. Discard

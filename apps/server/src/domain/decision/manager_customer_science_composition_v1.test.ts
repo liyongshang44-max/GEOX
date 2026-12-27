@@ -182,3 +182,51 @@ test('soybean source matching consumes exact retained independent ADR research r
  missing=true;await checkHeld('APPLICABLE_SOYBEAN_REFERENCE_NOT_ESTABLISHED');
  assert.equal(maizeCalls,0);
 });
+
+test('independent single facility evidence converts only net upper bound; exact source pin, current scope, expiry and revocation fail closed',async()=>{
+ const d={scope:key,day_start:at,day_end:end,hydraulic_support_hash:support.hash,
+  stage_ref:obj('stage'),kc_ref:obj('kc'),et0_ref:obj('et0'),depletion_ref:obj('depletion'),
+  stage_status:'RESOLVED',stage_code:'MID_SEASON',stage_valid_from:at,stage_valid_until:end,
+  et0_semantics:'FAO56_GRASS_PM_DAILY_MM',kc_semantics:'RESOLVED_STAGE_SINGLE_CROP_COEFFICIENT',
+  depletion_time_role:'END_OF_DAY_NO_ACTION_FORECAST',et0_mm_day:5,kc:1.2,depletion_mm:70};
+ const context={scope:key,program_fact_id:'original',science_reference_applicability:'FAO56_STANDARD_REFERENCE_MATCHED',
+  evidence_kind:'MCFT_AUTHORIZED_TEST_ONLY',state_ref:state,forecast_ref:forecast,hydraulic_support_ref:support,
+  issued_at:at,valid_until:end,depletion_semantics:'DEPLETION_FROM_FIELD_CAPACITY_MM',
+  capacity_semantics:'FC_MINUS_PWP_TOTAL_AVAILABLE_WATER_MM',taw_mm:120,root_depth_cm:100,daily_points:[d]};
+ const payload={semantics:'INDEPENDENT_SINGLE_FACILITY_EFFICIENCY_TEST_ONLY',fact_id:'native-device-binding',
+  scope:key,program_fact_id:'original',approval_ref:'independent-asset-owner',facility_ref:'fixture-single',
+  device_binding_ref:'native-device-binding',device_binding_sha256:digest('native-binding'),efficiency:.8,
+  issued_at:at,valid_until:'2028-05-02T11:00:00.000Z',test_only:true,production_hold:true,
+  physical_execution:false,action_authority:false,scientific_qualification:'NOT_ESTABLISHED'};
+ const seal=(x:any)=>({...x,content_sha256:digest(x)});
+ let current:any=seal(payload),revoked=false,pin=true;
+ const reader:ProductionScienceReaderV1=async()=>{
+  const refs=new Map([['state_ref',state],['forecast_ref',forecast],['hydraulic_support_ref',support],
+   ['daily.0.stage_ref',d.stage_ref],['daily.0.kc_ref',d.kc_ref],['daily.0.et0_ref',d.et0_ref],['daily.0.depletion_ref',d.depletion_ref]]);
+  const selection=[...refs].map(([k,x])=>row('irrigation.'+k,x.ref,x.hash));
+  if(current&&pin)selection.push(row('irrigation.single_facility_refill_support',current.fact_id,current.content_sha256));
+  return {inputs:{irrigation:{scope:key,context:{...context,...(current?{single_facility_refill_support:current}:{})}}},selection,
+   assertCurrent(){if(revoked)throw Error('SOURCE_REVOKED');}};
+ };
+ const run=()=>evaluateProductionScienceV1(authority,plan,e,native,reader);
+ const first=await run(),i=first.result.results.irrigation,b=i.single_facility_refill_bound;
+ assert.equal(i.status,'REFERENCE_EVALUATED');assert.equal(i.gross_depth_mm,null);
+ assert.equal(i.method_comparison,undefined);assert.equal(b.semantics,'SINGLE_FACILITY_MODEL_GROSS_REFILL_UPPER_BOUND_NOT_PRESCRIPTION');
+ assert.equal(b.support_ref,payload.fact_id);assert.equal(b.support_sha256,current.content_sha256);
+ assert.equal(b.net_upper_bound_mm,70);assert.equal(b.gross_upper_bound_mm,87.5);assert.equal(b.gross_upper_bound_m3,17500);
+ assert.equal(b.valid_until,payload.valid_until);assert.equal(b.action_authority,false);
+ assert.equal(b.physical_execution,false);assert.equal(b.production_hold,true);
+ for(const [field,value] of [['scope',{...key,field_id:'other'}],['program_fact_id','other-plan'],
+  ['valid_until',at],['issued_at',end],['action_authority',true],['physical_execution',true],
+  ['scientific_qualification','ESTABLISHED'],['efficiency',0],['device_binding_ref','different-binding'],
+  ['device_binding_sha256','invalid']] as const){
+  current=seal({...payload,[field]:value});const out=(await run()).result.results.irrigation;
+  assert.equal(out.single_facility_refill_bound,undefined,field);assert.equal(out.gross_depth_mm,null,field);
+ }
+ current=null;assert.equal((await run()).result.results.irrigation.single_facility_refill_bound,undefined);
+ current={...seal(payload),efficiency:1};
+ await assert.rejects(run(),/PRODUCTION_SCIENCE_SOURCE_IDENTITY_INVALID/);
+ current=seal(payload);pin=false;
+ await assert.rejects(run(),/PRODUCTION_SCIENCE_SOURCE_IDENTITY_INVALID/);
+ pin=true;revoked=true;await assert.rejects(run(),/SOURCE_REVOKED/);
+});

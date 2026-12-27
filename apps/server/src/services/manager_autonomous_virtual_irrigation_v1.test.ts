@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {runAutonomousVirtualIrrigationV1,type AutonomousVirtualIrrigationReceiptV1} from './manager_autonomous_virtual_irrigation_v1.js';
+import {selectBoundedVirtualIrrigationV1,runAutonomousVirtualIrrigationV1,type AutonomousVirtualIrrigationReceiptV1} from './manager_autonomous_virtual_irrigation_v1.js';
 const scope={tenant_id:'tenant-test',project_id:'project-test',group_id:'group-test',field_id:'field-test',season_id:'season-test',program_id:'program-test'};
 const checkpoint={scope,approval_ref:'approved-test',revision:1,source_event_ref:'obs-test',program_fact_id:'program-fact',state:'REVIEW_REQUIRED' as const,reason:'IRRIGATION_REFERENCE_DOSE_NOT_ESTABLISHED',checked_at_ms:1000,next_check_at_ms:2000,candidate_ids:['IRRIGATION_REVIEW'],test_only:true as const,production_hold:true as const,physical_execution:false as const,action_authority:false as const};
 const preview={program_fact_id:'program-fact',candidate_id:'IRRIGATION_REVIEW',action_authority:false as const,test_only:true as const,gross_upper_bound_mm:10,plan_daily_limit_mm:8,facility_ref:'virtual-facility'};
@@ -49,4 +49,32 @@ test('boot replay reconciles exact retained event emitted synchronously before t
   subscribe(fn){fn(checkpoint.source_event_ref);return ()=>{};},onOutcome:r=>outcomes.push(r.status),onError:e=>errors.push(e),
  });
  try{runtime.start();await runtime.settled();assert.deepEqual(errors,[]);assert.deepEqual(outcomes,['REPLAY']);assert.deepEqual(applied,[prior.receipt.receipt_id]);assert.equal(f.finishCount(),1);}finally{runtime.stop();}
+});
+
+test('single facility bounded model selects independently admitted quantity within live resource and aggregate limits, no prescription',async()=>{
+ const f=fixture();
+ const b={semantics:'SINGLE_FACILITY_MODEL_GROSS_REFILL_UPPER_BOUND_NOT_PRESCRIPTION' as const,scope:{...scope,zone_id:'zone'},program_fact_id:'program-fact',support_ref:'support',support_sha256:'b'.repeat(64),approval_ref:'independent-efficiency-approval',facility_ref:preview.facility_ref,device_binding_ref:f.grant.binding_ref,device_binding_sha256:'c'.repeat(64),efficiency:.8,window_start:new Date(2000).toISOString(),review_before:new Date(1000001).toISOString(),valid_until:new Date(1000000).toISOString(),net_upper_bound_mm:8,gross_upper_bound_mm:10,gross_upper_bound_m3:1,area_ha:.01,test_only:true as const,production_hold:true as const,physical_execution:false as const,action_authority:false as const};
+ const plan={scope,program_fact_id:'program-fact',source_science_sha256:'d'.repeat(64),resource_source_ref:'resources',lines:[{candidate_id:'IRRIGATION_REVIEW',resource_ref:f.grant.resource_ref}]} as unknown as NonNullable<import('./manager_autonomous_reference_loop_v1.js').AutonomousReferenceCheckpointV1['plan_review']>;
+ const cp={...checkpoint,plan_review:plan};
+ const bound={...preview,single_facility_refill_bound:b,source_event_ref:cp.source_event_ref,source_science_sha256:'d'.repeat(64),resource_source_ref:'resources'};
+ const selected=selectBoundedVirtualIrrigationV1(cp,{bound,grant:f.grant},[],.3,1000);assert(selected);assert.equal(selected.grant.allowed_gross_depth_mm,3);
+ const x=await runAutonomousVirtualIrrigationV1(cp,bound,selected.grant,f.ports);assert.equal(x.status,'SIMULATED');if(x.status!=='SIMULATED')throw Error('no model');
+ assert.equal(x.receipt.model_selection?.semantics,'BOUNDED_SINGLE_FACILITY_MODELED_OPERATION_NOT_PRESCRIPTION');assert.equal(x.receipt.model_selection?.selected_gross_depth_mm,3);assert.equal(x.receipt.cost.modeled_water_m3,.3);assert.equal(x.receipt.cost.actual_cost,null);
+ assert.equal((await runAutonomousVirtualIrrigationV1(cp,bound,selected.grant,f.ports)).status,'REPLAY');assert.equal(f.finishCount(),1);
+ const next={...cp,source_event_ref:'new-observation'},nextBound={...bound,source_event_ref:'new-observation'};
+ assert.equal(selectBoundedVirtualIrrigationV1(next,{bound:nextBound,grant:f.grant},[x.receipt],.3,1000),null);
+ const remaining=selectBoundedVirtualIrrigationV1(next,{bound:{...nextBound,plan_daily_limit_mm:4},grant:f.grant},[x.receipt],1,1000);assert(remaining);assert.equal(remaining.grant.allowed_gross_depth_mm,1);
+ for(const changed of [{...bound,source_event_ref:'wrong'},{...bound,source_science_sha256:'e'.repeat(64)},{...bound,resource_source_ref:'wrong'},{...bound,single_facility_refill_bound:{...b,scope:{...b.scope,field_id:'wrong'}}},{...bound,single_facility_refill_bound:{...b,valid_until:new Date(1000).toISOString()}}]){
+  assert.equal(selectBoundedVirtualIrrigationV1(cp,{bound:changed,grant:f.grant},[],1,1000),null);
+  assert.equal((await runAutonomousVirtualIrrigationV1(cp,changed,f.grant,fixture().ports)).status,'HOLD');
+ }
+ assert.equal(selectBoundedVirtualIrrigationV1(cp,{bound,grant:{...f.grant,modeled_window_duration_ms:10000}},[],1,1000),null);
+ const timeLimited=selectBoundedVirtualIrrigationV1(cp,{bound,grant:{...f.grant,valid_until_ms:63000}},[],1,1000);assert(timeLimited);assert.equal(timeLimited.grant.allowed_gross_depth_mm,1.016);
+ // Model revalidation takes nonzero wall time; no evidence or expiry is
+ // changed between reads. The old near-full amount fails before claim.
+ const latency=fixture();let wall=1000,claimCalls=0;
+ const latencyPorts={...latency.ports,clock:()=>wall,async grantCurrent(g:Parameters<typeof runAutonomousVirtualIrrigationV1>[2]){wall+=2500;return wall+Math.ceil(g.allowed_gross_depth_mm*g.area_m2/g.flow_lpm*60000)<=g.valid_until_ms;},async claim(){claimCalls++;return latency.ports.claim();}};
+ const prior=await runAutonomousVirtualIrrigationV1(cp,bound,{...timeLimited.grant,allowed_gross_depth_mm:1.016},latencyPorts);assert.equal(prior.status,'HOLD');if(prior.status==='HOLD')assert.equal(prior.reason,'SIMULATION_GRANT_NOT_CURRENT');assert.equal(claimCalls,0);
+ wall=1000;const reserved=selectBoundedVirtualIrrigationV1(cp,{bound,grant:{...timeLimited.grant,allowed_gross_depth_mm:.516}},[],1,wall);assert(reserved);assert.equal(reserved.grant.allowed_gross_depth_mm,.516);const completed=await runAutonomousVirtualIrrigationV1(cp,bound,reserved.grant,latencyPorts);assert.equal(completed.status,'SIMULATED');assert.equal(claimCalls,1);assert.equal(latency.finishCount(),1);
+
 });

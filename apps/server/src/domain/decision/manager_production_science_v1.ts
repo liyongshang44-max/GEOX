@@ -88,6 +88,12 @@ function verifyInputs(i:Inputs,refs:ScienceSourceSelectionV1,trace:any,p:Program
   if(!method||!sameHash(content_sha256,digest(payload)))fail();
   selected(refs,"irrigation.method_comparison",method);
  }else if(refs.some(r=>r.role==="irrigation.method_comparison"))fail();
+ const single=c.single_facility_refill_support;
+ if(single!==undefined){
+  const {content_sha256,...payload}=single??{};
+  if(!single||!sameHash(content_sha256,digest(payload)))fail();
+  selected(refs,"irrigation.single_facility_refill_support",single);
+ }else if(refs.some(r=>r.role==="irrigation.single_facility_refill_support"))fail();
  if(Array.isArray(c.daily_points))for(const [idx,day] of c.daily_points.entries())for(const k of ["stage_ref","kc_ref","et0_ref","depletion_ref"])selected(refs,"irrigation.daily."+idx+"."+k,day?.[k],"object");
 }
 

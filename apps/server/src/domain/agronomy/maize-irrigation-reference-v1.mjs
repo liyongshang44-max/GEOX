@@ -11,6 +11,22 @@ const sameScope=(a,b)=>keys.every(k=>text(a?.[k])&&a[k]===b?.[k]);
 const refOK=v=>v&&text(v.ref)&&sha(v.hash);
 const round=v=>Number(v.toFixed(6));
 const SOURCE={id:'FAO56-GRAIN-MAIZE-ROOT-ZONE-REFERENCE',version:'1998.table22.eq83-84.v1',publisher:'FAO',url:'https://www.fao.org/4/x0490e/x0490e0e.htm',locator:'Chapter 8, Table 22, equations 83 and 84; p adjustment and irrigation scheduling',kc_source:'https://www.fao.org/4/x0490e/x0490e0b.htm',table_p_at_5_mm_day:0.55,et_adjustment_per_mm_day:0.04,p_min:0.1,p_max:0.8};
+// Independent, current facility-efficiency support, NOT an efficiency default,
+ // irrigation prescription or action authority. The trusted source reader
+ // must independently authenticate and assert current the binding and grant;
+ // this validator checks the exact selected content and reference scope.
+export function validateSingleFacilityRefillSupportV1(s,{scope,program_fact_id,decision_cutoff}={}){
+  if(!s||typeof s!=='object'||Array.isArray(s)||!time(decision_cutoff))return false;
+  const {content_sha256,...payload}=s;
+  return /^[a-f0-9]{64}$/.test(content_sha256??'')&&digest(payload)===content_sha256
+    &&s.semantics==='INDEPENDENT_SINGLE_FACILITY_EFFICIENCY_TEST_ONLY'
+    &&sameScope(scope,s.scope)&&s.program_fact_id===program_fact_id
+    &&[s.fact_id,s.approval_ref,s.facility_ref,s.device_binding_ref].every(v=>text(v)&&v.length<=256)
+    &&s.fact_id===s.device_binding_ref&&sha(s.device_binding_sha256)&&num(s.efficiency,0.01,1)
+    &&time(s.issued_at)&&time(s.valid_until)&&s.issued_at<=decision_cutoff&&s.valid_until>decision_cutoff
+    &&s.test_only===true&&s.production_hold===true&&s.physical_execution===false
+    &&s.action_authority===false&&s.scientific_qualification==='NOT_ESTABLISHED';
+}
 // MCFT owns stage/Kc, ET0, the water balance and forecast. Caller supplies exact authorized and semantically verified data, not arbitrary user values. No local hydraulic defaults, no new forecast, no irrigation dispatch.
 export function evaluateMaizeIrrigationReferenceV1({test_only,program,scope,decision_cutoff,context}={}){
   const base={kind:'IRRIGATION',source:structuredClone(SOURCE),source_parameters_sha256:digest(SOURCE),test_only:true,production_eligible:false,action_authority:false,scientific_qualification:'NOT_ESTABLISHED'};
@@ -58,6 +74,25 @@ export function evaluateMaizeIrrigationReferenceV1({test_only,program,scope,deci
       return {method:o.method,facility_ref:o.facility_ref,efficiency:o.efficiency,gross_upper_bound_mm:depth,gross_upper_bound_m3:round(depth*area*10)};
     })
   }:null;
-  const result={...base,status:'REFERENCE_EVALUATED',scope,program_fact_id:program.fact_id,decision_cutoff,evidence_kind:c.evidence_kind,state_ref:c.state_ref,forecast_ref:c.forecast_ref,hydraulic_support_ref:c.hydraulic_support_ref,taw_mm:c.taw_mm,root_depth_cm:c.root_depth_cm,points,first_threshold_forecast_time:first?.day_end??null,...(comparison?{method_comparison:comparison}:{}),candidate_work:first?[{kind:'IRRIGATION_REVIEW',status:'CANDIDATE_ONLY',review_before:first.day_end,net_refill_to_fc_upper_bound_mm:first.net_refill_to_fc_upper_bound_mm,gross_depth_mm:null,dispatch_authority:false}]:[],gross_depth_mm:null,limitations:['TABLE22_P_REFERENCE_WITHOUT_LOCAL_TEXTURE_OR_STAGE_SENSITIVITY_CALIBRATION','STAGE_KC_FROM_MCFT_NOT_DEFAULTED','END_OF_DAY_THRESHOLD_NOT_EXACT_HOURLY_CROSSING','NET_REFILL_UPPER_BOUND_NOT_IRRIGATION_PRESCRIPTION','NO_ACTUAL_ET_OR_NEW_WATER_BALANCE','NO_GROSS_RATE_WITHOUT_SCENARIO_EFFICIENCY_AND_RESOURCE_CHECK']};
+  // Single independently admitted, currently connected model facility. Do
+  // not require or invent a second alternative; keep the original comparison
+  // lane distinct. This is only the gross conversion of the existing net
+  // refill-to-FC upper bound, never a rate to apply or dispatch.
+  const single=c.single_facility_refill_support;
+  const admitted=first&&num(area,0.001,1e6)
+    &&validateSingleFacilityRefillSupportV1(single,{scope,program_fact_id:program.fact_id,decision_cutoff});
+  const depth=admitted?grossDepthFromNetV1(first.net_refill_to_fc_upper_bound_mm,single.efficiency):null;
+  const singleBound=admitted&&num(depth,0,300000)?{
+    semantics:'SINGLE_FACILITY_MODEL_GROSS_REFILL_UPPER_BOUND_NOT_PRESCRIPTION',
+    scope,program_fact_id:program.fact_id,support_ref:single.fact_id,support_sha256:single.content_sha256,
+    approval_ref:single.approval_ref,facility_ref:single.facility_ref,device_binding_ref:single.device_binding_ref,
+    device_binding_sha256:single.device_binding_sha256,efficiency:single.efficiency,
+    window_start:first.day_start,review_before:first.day_end,
+    valid_until:[single.valid_until,c.valid_until,first.day_end].sort()[0],
+    net_upper_bound_mm:first.net_refill_to_fc_upper_bound_mm,gross_upper_bound_mm:depth,
+    gross_upper_bound_m3:round(depth*area*10),area_ha:area,
+    test_only:true,production_hold:true,physical_execution:false,action_authority:false,
+  }:null;
+  const result={...base,status:'REFERENCE_EVALUATED',scope,program_fact_id:program.fact_id,decision_cutoff,evidence_kind:c.evidence_kind,state_ref:c.state_ref,forecast_ref:c.forecast_ref,hydraulic_support_ref:c.hydraulic_support_ref,taw_mm:c.taw_mm,root_depth_cm:c.root_depth_cm,points,first_threshold_forecast_time:first?.day_end??null,...(comparison?{method_comparison:comparison}:{}),...(singleBound?{single_facility_refill_bound:singleBound}:{}),candidate_work:first?[{kind:'IRRIGATION_REVIEW',status:'CANDIDATE_ONLY',review_before:first.day_end,net_refill_to_fc_upper_bound_mm:first.net_refill_to_fc_upper_bound_mm,gross_depth_mm:null,dispatch_authority:false}]:[],gross_depth_mm:null,limitations:['TABLE22_P_REFERENCE_WITHOUT_LOCAL_TEXTURE_OR_STAGE_SENSITIVITY_CALIBRATION','STAGE_KC_FROM_MCFT_NOT_DEFAULTED','END_OF_DAY_THRESHOLD_NOT_EXACT_HOURLY_CROSSING','NET_REFILL_UPPER_BOUND_NOT_IRRIGATION_PRESCRIPTION','NO_ACTUAL_ET_OR_NEW_WATER_BALANCE','NO_GROSS_RATE_WITHOUT_SCENARIO_EFFICIENCY_AND_RESOURCE_CHECK']};
   return finish(result);
 }

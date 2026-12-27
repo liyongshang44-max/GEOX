@@ -195,7 +195,8 @@ export function createManagerAutonomousNativeReaderV1({pool,authority,getCredent
    // This is the exact existing reference projection; daily plan cap is a
    // constraint, not verified resource capacity or an executable dose.
    const options=preview.irrigation_method_comparison;
-   return await finish({...preview,status:'CURRENT_REFERENCE_PREVIEW',irrigation_method_comparison:options?{...options,plan_daily_limit_mm:p.payload.constraints?.max_irrigation_mm_per_day??null}:null});
+   const single=(preview as typeof preview & {irrigation_single_facility_refill_bound?:Record<string,unknown>|null}).irrigation_single_facility_refill_bound;
+   return await finish({...preview,status:'CURRENT_REFERENCE_PREVIEW',irrigation_method_comparison:options?{...options,plan_daily_limit_mm:p.payload.constraints?.max_irrigation_mm_per_day??null}:null,...(single?{irrigation_single_facility_refill_bound:{...single,plan_daily_limit_mm:p.payload.constraints?.max_irrigation_mm_per_day??null}}:{})});
   }catch(e){if(c)await c.query('ROLLBACK').catch(()=>{});throw e;}finally{c?.release();}
  }
  async function projectSeasonPlan(snapshot:Awaited<ReturnType<typeof readSnapshot>>,previous:AutonomousSeasonPlanReviewV1|null){

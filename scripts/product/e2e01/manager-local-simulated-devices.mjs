@@ -8,8 +8,9 @@ import {isDeepStrictEqual} from 'node:util';
 import {registerDevicesV1PrimaryRoutes} from '../../../apps/server/src/routes/devices_v1.ts';
 import {resolveCurrentDeviceObservationCapabilitiesV1} from '../../../apps/server/src/routes/manager_local_device_observations_v1.ts';
 import {appendSkillDefinitionFact,appendSkillBindingFact} from '../../../apps/server/src/domain/skill_registry/facts.ts';
-import {SIMULATED_RESOURCE_READ_CAPABILITY_V1} from '../../../apps/server/src/services/manager_simulated_device_resource_reader_v1.ts';
+import {SIMULATED_RESOURCE_READ_CAPABILITY_V1,createManagerConnectedSimulatedResourcePlanningPortV1} from '../../../apps/server/src/services/manager_simulated_device_resource_reader_v1.ts';
 import {ingestTelemetryV1} from '../../../apps/server/src/services/telemetry_ingest_service_v1.ts';
+import {digest} from '../../../apps/server/src/domain/field/soil_csv_p2_v1.ts';
 import {createIsolatedAutonomousProductJournalV1} from '../../../apps/server/src/domain/program/manager_autonomous_native_checkpoint_store_v1.ts';
 const keys=['tenant_id','project_id','group_id','field_id'];
 const did=x=>typeof x==='string'&&/^TEST_ONLY-[A-Za-z0-9_.:-]{1,100}$/.test(x);
@@ -23,19 +24,75 @@ const sha=x=>createHash('sha256').update(x).digest('hex');
 const scopeMatches=(a,b)=>keys.every(k=>validId(a?.[k])&&a[k]===b?.[k]);
 const must=(x,code)=>{if(!x)throw Error(code);};
 const docFields=['purpose','status','approval_ref','installation_approval_ref','resource_approval_ref','work_approval_ref','soil_probe_id','reservoir_id','reservoir_capacity_m3','initial_water_m3','pump_flow_m3_h','pump_ready','facility_ref','valve_id','max_area_m2','max_depth_mm','efficiency','water_price_currency','water_price_per_m3','price_ref','max_age_ms'];
+const efficiencyFields=['efficiency_approval_ref','efficiency_source_ref','efficiency_issued_at','efficiency_valid_until'];
+const isoTime=x=>typeof x==='string'&&Number.isFinite(Date.parse(x))&&new Date(Date.parse(x)).toISOString()===x;
+const validEfficiencyShape=(d,a,now)=>efficiencyFields.every(k=>Object.hasOwn(d,k))&&did(d.efficiency_approval_ref)&&did(d.efficiency_source_ref)&&
+ new Set([a.approval_ref,d.approval_ref,d.installation_approval_ref,d.resource_approval_ref,d.work_approval_ref,d.efficiency_approval_ref]).size===6&&
+ isoTime(d.efficiency_issued_at)&&isoTime(d.efficiency_valid_until)&&Date.parse(d.efficiency_issued_at)<=now&&Date.parse(d.efficiency_valid_until)>Date.parse(d.efficiency_issued_at)&&Date.parse(d.efficiency_valid_until)<=Date.parse(a.expires_at);
 const source='device_simulator_v1',qualitySkill='sensor_quality_inference_v1',resourceSkill='geox.simulated-resource.water_reservoir';
 export function validManagerLocalSimulatedDeviceAdmissionV1(a,now=Date.now()){
  const w=a?.modeled_work,d=w?.devices,until=Date.parse(a?.expires_at);
  return !!a&&a.mode==='TEST_ONLY'&&a.status==='ACTIVE'&&a.reference_only===false&&a.isolated_database===true&&a.external_sources_disabled===true&&a.production_hold===true&&a.physical_execution===false&&
   did(a.approval_ref)&&Number.isFinite(until)&&until>now&&until-now<=3600000&&
   w?.purpose==='LIMITED_SIMULATED_IRRIGATION_TEST_ONLY'&&w.max_model_operations===1&&positive(w.max_model_water_m3)&&
-  !!d&&Object.keys(d).length===docFields.length&&docFields.every(k=>Object.hasOwn(d,k))&&
+  !!d&&docFields.every(k=>Object.hasOwn(d,k))&&(Object.keys(d).length===docFields.length||Object.keys(d).length===docFields.length+efficiencyFields.length&&validEfficiencyShape(d,a,now))&&
   d.purpose==='FIELD_SIMULATED_DEVICES_TEST_ONLY'&&d.status==='ACTIVE'&&
   [d.approval_ref,d.installation_approval_ref,d.resource_approval_ref,d.work_approval_ref,d.soil_probe_id,d.reservoir_id,d.price_ref].every(did)&&
   new Set([a.approval_ref,d.approval_ref,d.installation_approval_ref,d.resource_approval_ref,d.work_approval_ref]).size===5&&d.soil_probe_id!==d.reservoir_id&&
   positive(d.reservoir_capacity_m3)&&nonneg(d.initial_water_m3)&&d.initial_water_m3<=d.reservoir_capacity_m3&&positive(d.pump_flow_m3_h)&&d.pump_flow_m3_h<=10000&&
   typeof d.pump_ready==='boolean'&&validId(d.facility_ref)&&validId(d.valve_id)&&positive(d.max_area_m2)&&positive(d.max_depth_mm)&&positive(d.efficiency)&&d.efficiency<=1&&
   ['EUR','CNY'].includes(d.water_price_currency)&&nonneg(d.water_price_per_m3)&&Number.isSafeInteger(d.max_age_ms)&&d.max_age_ms>=30000&&d.max_age_ms<=3600000;
+}
+// Pure scoped composition of explicitly approved efficiency and current native
+// resource evidence. The callbacks are independently verified by the host;
+// this read does not mint a new registry/fact or make a scientific decision.
+export function createManagerLocalSingleFacilitySupportV1({consent,readAdmission,readBinding,readResources,resource_ref,current,clock=Date.now}){
+ const c=structuredClone(consent),p=c.scope,{program_fact_id,...planScope}=p;
+ let cached=null,version=0;
+ const clear=()=>{version++;cached=null;};
+ const active=()=>{const a=readAdmission(),d=a?.modeled_work?.devices,now=clock();return current()&&validManagerLocalSimulatedDeviceAdmissionV1(a,now)&&
+   d&&validEfficiencyShape(d,a,now)&&d.efficiency>=0.01&&a.approval_ref===c.owner_ref&&now<c.valid_until_ms&&now<Date.parse(d.efficiency_valid_until)?{a,d}:null;};
+ const requestKey=req=>{
+  const a=active(),s=req?.scope,x=req?.program,t=Date.parse(req?.decision_cutoff),l=Date.parse(req?.logical_time);
+  if(!a||!s||Object.keys(s).length!==6||!scopeMatches(s,p)||s.season_id!==p.season_id||!validId(s.zone_id)||s.zone_id!==a.a.modeled_work.source?.zone_id||
+    x?.fact_id!==program_fact_id||x.source!=='manager/field-program/v1'||!scopeMatches(x.payload,p)||x.payload.season_id!==p.season_id||x.payload.program_id!==p.program_id||
+    !isoTime(req.logical_time)||!isoTime(req.decision_cutoff)||l>t||t>clock()||t<Date.parse(a.d.efficiency_issued_at)||t>=Date.parse(a.d.efficiency_valid_until))return null;
+  return {scope:structuredClone(s),program_fact_id,logical_time:req.logical_time};
+ };
+ async function readSingleFacilitySupport(req){
+  const key=requestKey(req),a=active(),generation=++version;cached=null;
+  if(!key||!a)return null;
+  try{
+   const d=a.d,b=await readBinding(d.reservoir_id);
+   if(!b||b.device_id!==d.reservoir_id||b.template_code!=='flow_meter'||!validId(b.binding_fact_id)||!/^([a-f0-9]{64})$/.test(b.native_binding_sha256??''))return null;
+   const r=await readResources({scope:planScope,program_fact_id,candidate_ids:['IRRIGATION_REVIEW']});
+   const rows=r?.rows?.filter(x=>x.candidate_id==='IRRIGATION_REVIEW'&&x.resource_ref===resource_ref&&x.quantity_unit==='M3_GROSS');
+   const now=clock(),row=rows?.[0],window=row?.windows?.find(w=>w.start_ms<=now&&w.end_ms>now);
+   if(!r||!scopeMatches(r.scope,p)||r.scope.season_id!==p.season_id||r.scope.program_id!==p.program_id||r.program_fact_id!==program_fact_id||
+      r.evidence_class!=='TEST_ONLY'||r.source_lane!=='SIMULATED_DEV_ONLY'||r.actual_quantity!==null||r.physical_execution!==false||r.action_authority!==false||
+      !validId(r.source_ref)||!Number.isSafeInteger(r.observed_at_ms)||r.observed_at_ms>now||!Number.isSafeInteger(r.valid_until_ms)||r.valid_until_ms<=now||
+      rows.length!==1||!positive(row.available_quantity)||!positive(row.simulated_flow_m3_h)||!window)return null;
+   const expiry=Math.min(c.valid_until_ms,Date.parse(a.a.expires_at),Date.parse(d.efficiency_valid_until),r.valid_until_ms,window.end_ms);
+   if(expiry<=Math.max(now,Date.parse(req.decision_cutoff)))return null;
+   // Immutable real native binding/registration/credential/Skill fact refs
+   // and the independently declared synthetic efficiency source are hashed;
+   // current raw availability remains a separate verified resource constraint.
+   const body={semantics:'INDEPENDENT_SINGLE_FACILITY_EFFICIENCY_TEST_ONLY',fact_id:b.binding_fact_id,scope:key.scope,program_fact_id,approval_ref:d.efficiency_approval_ref,
+    facility_ref:d.facility_ref,device_binding_ref:b.binding_fact_id,device_binding_sha256:digest({native_binding_sha256:b.native_binding_sha256,efficiency_approval_ref:d.efficiency_approval_ref,efficiency_source_ref:d.efficiency_source_ref}),
+    efficiency:d.efficiency,issued_at:d.efficiency_issued_at,valid_until:new Date(expiry).toISOString(),test_only:true,production_hold:true,physical_execution:false,action_authority:false,scientific_qualification:'NOT_ESTABLISHED'};
+   const record={...body,content_sha256:digest(body)},after=await readBinding(d.reservoir_id);
+   if(version!==generation||!isDeepStrictEqual(after,b)||!isDeepStrictEqual(active(),a)||!isDeepStrictEqual(requestKey(req),key)||clock()>=expiry)return null;
+   cached={record:structuredClone(record),key,request:structuredClone(req)};return record;
+  }catch{return null;}
+ }
+ function assertSingleFacilitySupportCurrent(record,req){
+  try{return !!cached&&!!active()&&isDeepStrictEqual(record,cached.record)&&isDeepStrictEqual(requestKey(req),cached.key)&&clock()<Date.parse(cached.record.valid_until);}catch{return false;}
+ }
+ async function readCurrentSingleFacilitySupport(){
+  const req=cached?.request;if(!req)return null;
+  return readSingleFacilitySupport({...req,decision_cutoff:new Date(clock()).toISOString()});
+ }
+ return Object.freeze({readSingleFacilitySupport,assertSingleFacilitySupportCurrent,readCurrentSingleFacilitySupport,invalidate:clear});
 }
 async function verifyDeviceDb(pool){
  const q=(await pool.query(`SELECT current_database() AS db,current_user::text AS role,session_user::text AS session_role,
@@ -122,6 +179,7 @@ export async function prepareManagerLocalSimulatedDevicesV1({pool,writerPool,ins
   if(caps.length!==1||cap.template_code!==template||cap.registration_fact_id!==reg.fact_id||
     !cap.skill_refs.some(x=>x.skill_id===qualitySkill&&x.definition_fact_id===qualityDef.fact_id))return null;
   // Native resource Skill and its current binding independently retained.
+  let resourceProof=null;
   if(device===d.reservoir_id){
    const latest=(await client.query(`SELECT fact_id,source,record_json FROM public.facts WHERE record_json#>>'{payload,tenant_id}'=$1
      AND record_json#>>'{payload,project_id}'=$2 AND record_json#>>'{payload,group_id}'=$3 AND record_json#>>'{payload,skill_id}'=$4
@@ -131,9 +189,11 @@ export async function prepareManagerLocalSimulatedDevicesV1({pool,writerPool,ins
      AND record_json#>>'{payload,bind_target}'=$5 AND record_json->>'type'='skill_binding_v1' ORDER BY occurred_at DESC LIMIT 2`,[scope.tenant_id,scope.project_id,scope.group_id,resourceSkill,device])).rows;
    if(latest.length!==1||latest[0].fact_id!==resourceDef.fact_id||latest[0].source!=='api/skill_registry/v1'||bind.length!==1||bind[0].fact_id!==resourceBinding.fact_id||
      bind[0].source!=='api/skill_registry/v1'||bind[0].record_json.payload.status!=='ACTIVE')return null;
+   resourceProof={definition_fact_id:latest[0].fact_id,binding_fact_id:bind[0].fact_id};
   }
   if(!active())return null;
-  return {device_id:device,field_bound_ts_ms:bt,registration_fact_id:reg.fact_id,template_code:template,skill_refs:cap.skill_refs,binding_fact_id:bindingId,admitted_since_ms:cap.admitted_since_ms};
+  const native_binding_sha256=digest({binding_fact_id:h.fact_id,binding_record:h.record_json,registration_fact_id:reg.fact_id,credential_fact_id:cred.fact_id,issued_ts_ms:issued,skill_refs:cap.skill_refs,resource_skill:resourceProof});
+  return {device_id:device,field_bound_ts_ms:bt,registration_fact_id:reg.fact_id,template_code:template,skill_refs:cap.skill_refs,binding_fact_id:bindingId,admitted_since_ms:cap.admitted_since_ms,...(resourceProof?{native_binding_sha256}: {})};
  };
  const readDeviceBinding=async(device=d.soil_probe_id)=>{
   if(!active())return null;let client;
@@ -145,7 +205,7 @@ export async function prepareManagerLocalSimulatedDevicesV1({pool,writerPool,ins
    return current&&isDeepStrictEqual(current,first)&&active()?first:null;
   }catch{await client?.query('ROLLBACK').catch(()=>{});return null;}finally{client?.release();}
  };
- async function prepare(consent,current){
+ async function prepare(consent,current,serviceCurrent){
   const exact=structuredClone(consent),p=exact.scope;
   must(typeof current==='function'&&current()&&active()&&scopeMatches(p,scope)&&validId(p.season_id)&&validId(p.program_id)&&validId(p.program_fact_id)&&
    exact.actor_id===actor_id&&exact.owner_ref===initial.approval_ref&&exact.test_only===true&&exact.production_hold===true&&exact.physical_execution===false&&
@@ -165,6 +225,9 @@ export async function prepareManagerLocalSimulatedDevicesV1({pool,writerPool,ins
   const readResourceAdmission=()=>live()?{actor_id,admission:{scope:seasonScope,program_fact_id,source,valid_until_ms:exact.valid_until_ms,
    roles:{WATER_RESERVOIR:{resource_ref,max_age_ms:d.max_age_ms,windows:[{start_ms:exact.created_at_ms,end_ms:exact.valid_until_ms}]}},
    readCurrentDeviceIds:()=>live()?[d.reservoir_id]:null}}:null;
+  const facilityPlanning=createManagerConnectedSimulatedResourcePlanningPortV1({db:pool,scope:seasonScope,program_fact_id,actor_id,consent_valid_until_ms:exact.valid_until_ms,
+   grantCurrent:async()=>live()&&typeof serviceCurrent==='function'&&await serviceCurrent(),readConnectionGrant,readResourceAdmission});
+  const facility=createManagerLocalSingleFacilitySupportV1({consent:exact,readAdmission:()=>active()?initial:null,readBinding:readDeviceBinding,readResources:facilityPlanning.readSimulatedResources,resource_ref,current:live});
   // Read-only existing journal; producer never claims or writes a model
   // receipt. Absolute simulated stock derives from already committed model
   // receipts. No mutation or separate persistence subsystem is introduced.
@@ -208,6 +271,7 @@ export async function prepareManagerLocalSimulatedDevicesV1({pool,writerPool,ins
    if(before.max>Date.now())return false;
    let when=Date.now();if(when<=Math.max(before.max,bound.field_bound_ts_ms,bound.admitted_since_ms)){await new Promise(done=>setTimeout(done,2));when=Date.now();}
    if(when<=Math.max(before.max,bound.field_bound_ts_ms,bound.admitted_since_ms)||!live())return false;
+   facility.invalidate();
    for(const [metric,unit] of Object.entries(metricUnits)){
     const still=await readDeviceBinding(d.reservoir_id);if(!live()||!still||!isDeepStrictEqual(still,bound))return false;
     await ingestTelemetryV1(writerPool,{tenant_id:scope.tenant_id,device_id:d.reservoir_id,metric,value:desired[metric],unit,ts_ms:when},
@@ -221,9 +285,9 @@ export async function prepareManagerLocalSimulatedDevicesV1({pool,writerPool,ins
   const run=expected=>{
    const next=serial.then(()=>publish(expected));serial=next.catch(()=>{});return next.catch(()=>false);
   };
-  return Object.freeze({readPolicy,readResourceAdmission,readConnectionGrant,
+  return Object.freeze({readPolicy,readResourceAdmission,readConnectionGrant,readSingleFacilitySupport:facility.readSingleFacilitySupport,assertSingleFacilitySupportCurrent:facility.assertSingleFacilitySupportCurrent,readCurrentSingleFacilitySupport:facility.readCurrentSingleFacilitySupport,
    refreshResourceState:()=>run(null),applyResourceEffect:receipt=>receipt?.test_only===true&&receipt.physical_execution===false&&receipt.native_receipt===false&&receipt.formal_eligible===false&&receipt.actual_consumption===false&&receipt.cost?.actual_cost===null?run(receipt):Promise.resolve(false),
-   async close(){finished=true;await serial;}});
+   async close(){finished=true;facility.invalidate();await serial;}});
  }
  console.log(JSON.stringify({event:'PASS_ISOLATED_NATIVE_SIMULATED_DEVICE_INSTALLATION',registered:2,bound:0,resource_skill:true,quality_skill:true,production:false,manager_operator_scope:false}));
  return Object.freeze({simulatedDeviceConnection,readConnectionGrant,readDeviceBinding,prepare,close(){closed=true;}});

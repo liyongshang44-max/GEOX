@@ -4,6 +4,8 @@
 // registers a device nor selects a production stage, nor writes actual facts.
 import {createHash} from 'node:crypto';
 import type {Pool} from 'pg';
+import {digest} from '../domain/field/soil_csv_p2_v1.js';
+import {grossDepthFromNetV1} from '../domain/agronomy/irrigation-depth-conversion-v1.mjs';
 import type {ProductTrialConsentV1 as Consent,ManagerAutonomousProductTrialCompositionV1 as Composition} from './manager_autonomous_product_trial_v1.js';
 import type {createManagerAutonomousNativeReaderV1} from './manager_autonomous_native_reader_v1.js';
 import type {AutonomousReferenceCheckpointV1 as Checkpoint} from './manager_autonomous_reference_loop_v1.js';
@@ -16,11 +18,15 @@ type Grant=Parameters<typeof runAutonomousVirtualIrrigationV1>[2];
 type Bound=Parameters<typeof runAutonomousVirtualIrrigationV1>[1];
 type MaybePromise<T>=T|Promise<T>;
 type FieldScope=Pick<Consent['scope'],'tenant_id'|'project_id'|'group_id'|'field_id'>;
+type FacilityScope=FieldScope&{season_id:string;zone_id:string};
+export type SingleFacilitySupportV1={semantics:'INDEPENDENT_SINGLE_FACILITY_EFFICIENCY_TEST_ONLY';fact_id:string;scope:FacilityScope;program_fact_id:string;approval_ref:string;facility_ref:string;device_binding_ref:string;device_binding_sha256:string;efficiency:number;issued_at:string;valid_until:string;test_only:true;production_hold:true;physical_execution:false;action_authority:false;scientific_qualification:'NOT_ESTABLISHED';content_sha256:string};
 const fieldKeys=['tenant_id','project_id','group_id','field_id'] as const;
 const keys=[...fieldKeys,'season_id','program_id'] as const;
 const sha=(v:string)=>createHash('sha256').update(v).digest('hex');
 const id=(v:unknown):v is string=>typeof v==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(v);
 const positive=(v:unknown):v is number=>typeof v==='number'&&Number.isFinite(v)&&v>0;
+const hash=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
+const iso=(v:unknown):v is string=>typeof v==='string'&&Number.isFinite(Date.parse(v))&&new Date(Date.parse(v)).toISOString()===v;
 const nonnegative=(v:unknown):v is number=>typeof v==='number'&&Number.isFinite(v)&&v>=0;
 const ms=(v:unknown):v is number=>typeof v==='number'&&Number.isSafeInteger(v)&&v>=0;
 const same=(a:Checkpoint['scope'],b:Checkpoint['scope'])=>keys.every(k=>id(a[k])&&a[k]===b[k]);
@@ -38,6 +44,9 @@ export type LocalSimulatedAssetConfigV1={
  readConnectionGrant:()=>MaybePromise<SimulatedDeviceConnectionGrantV1|null>;
  readResourceAdmission:()=>MaybePromise<{actor_id:string;admission:SimulatedResourceDiscoveryAdmissionV1}|null>;
  readPolicy:()=>MaybePromise<FieldSimulatedIrrigationPolicyV1|null>;
+ // The exact independently verified, current single facility proof. A legacy
+ // scenario without this port stays held, not promoted from comparison data.
+ readCurrentSingleFacilitySupport?:()=>MaybePromise<SingleFacilitySupportV1|null>;
  // Exact existing native reader; preview and current normalized observation
  // must refer to the current saved Program and the same event.
  readSnapshot:()=>Promise<Snapshot>;latestObservationRef:()=>MaybePromise<string|null>;
@@ -99,22 +108,63 @@ export function prepareManagerLocalSimulatedAssetV1(cfg:LocalSimulatedAssetConfi
      preview?.status!=='CURRENT_REFERENCE_PREVIEW'||preview.test_only!==true||preview.production_eligible!==false||preview.action_authority!==false||
      preview.persisted!==false||!Array.isArray(preview.candidates)||preview.candidates.filter((x:any)=>x?.candidate_id==='IRRIGATION_REVIEW'&&x.action_authority===false).length!==1)return null;
   const area=Number(plan.context.planned_area_ha)*10000;
-  const comparison=preview.irrigation_method_comparison,options=Array.isArray(comparison?.options)?comparison.options.filter((x:any)=>x.facility_ref===p.facility_ref&&x.efficiency===p.efficiency):[];
-  const upper=options[0]?.gross_upper_bound_mm,daily=comparison?.plan_daily_limit_mm;
-  if(!positive(plan.context.planned_area_ha)||!positive(area)||area>p.max_area_m2||options.length!==1||!positive(upper)||!positive(daily))return null;
-  const r=await planning.readSimulatedResources({scope,program_fact_id:program_fact_id,candidate_ids:['IRRIGATION_REVIEW']});
+  const single=preview.irrigation_single_facility_refill_bound;
+  let upper:number,daily:number,scientificBound:any=null;
+  if(single!=null){
+  // ADR owns the independent net→gross reference. The Asset adapter only
+  // consumes the exact current single approved facility, never selects a
+  // comparison option or derives the missing scientific dose itself.
+  if(!single||typeof single!=='object'||single.semantics!=='SINGLE_FACILITY_MODEL_GROSS_REFILL_UPPER_BOUND_NOT_PRESCRIPTION'||
+     single.program_fact_id!==program_fact_id||!single.scope||!fieldKeys.every(k=>single.scope[k]===scope[k])||single.scope.season_id!==scope.season_id||!id(single.scope.zone_id)||
+     single.test_only!==true||single.production_hold!==true||single.physical_execution!==false||single.action_authority!==false||
+     single.facility_ref!==p.facility_ref||single.device_binding_ref!==p.binding_ref||single.efficiency!==p.efficiency||!id(single.support_ref)||!hash(single.support_sha256)||!hash(single.device_binding_sha256)||
+     !id(single.approval_ref)||!iso(single.window_start)||!iso(single.review_before)||!iso(single.valid_until)||Date.parse(single.review_before)<=clock()||Date.parse(single.valid_until)<=clock()||
+     !positive(single.net_upper_bound_mm)||!positive(single.gross_upper_bound_mm)||!positive(single.gross_upper_bound_m3)||single.area_ha!==plan.context.planned_area_ha||
+     !hash(preview.input_sha256)||q.plan_review?.program_fact_id!==program_fact_id||q.plan_review.source_science_sha256!==preview.input_sha256||!same(scope,q.plan_review.scope))return null;
+  const support=await cfg.readCurrentSingleFacilitySupport?.();
+  if(!support)return null;
+  const {content_sha256,...supportBody}=support;
+  if(support.semantics!=='INDEPENDENT_SINGLE_FACILITY_EFFICIENCY_TEST_ONLY'||support.scientific_qualification!=='NOT_ESTABLISHED'||
+    support.program_fact_id!==program_fact_id||!fieldKeys.every(k=>support.scope[k]===scope[k])||support.scope.season_id!==scope.season_id||support.scope.zone_id!==single.scope.zone_id||
+    support.test_only!==true||support.production_hold!==true||support.physical_execution!==false||support.action_authority!==false||!hash(content_sha256)||digest(supportBody)!==content_sha256||
+    content_sha256!==single.support_sha256||support.fact_id!==single.support_ref||support.device_binding_ref!==single.device_binding_ref||support.device_binding_sha256!==single.device_binding_sha256||
+    support.facility_ref!==p.facility_ref||support.approval_ref!==single.approval_ref||support.efficiency!==p.efficiency||support.approval_ref===p.grant_ref||support.approval_ref===c.owner_ref||
+    !iso(support.issued_at)||!iso(support.valid_until)||Date.parse(support.issued_at)>clock()||Date.parse(support.valid_until)<Date.parse(single.valid_until))return null;
+  upper=single.gross_upper_bound_mm;daily=single.plan_daily_limit_mm;
+  if(!positive(plan.context.planned_area_ha)||!positive(area)||area>p.max_area_m2||!positive(upper)||!positive(daily)||
+    grossDepthFromNetV1(single.net_upper_bound_mm,p.efficiency)!==upper||single.gross_upper_bound_m3!==Number((upper*single.area_ha*10).toFixed(6)))return null;
+  const {plan_daily_limit_mm:_,...pureBound}=single;scientificBound=pureBound;
+  } else {
+   const comparison=preview.irrigation_method_comparison,options=Array.isArray(comparison?.options)?comparison.options.filter((x:any)=>x.facility_ref===p.facility_ref&&x.efficiency===p.efficiency):[];
+   upper=options[0]?.gross_upper_bound_mm;daily=comparison?.plan_daily_limit_mm;
+   if(options.length!==1)return null;
+  }
+  if(!positive(plan.context.planned_area_ha)||!positive(area)||area>p.max_area_m2||!positive(upper)||!positive(daily))return null;
+  const r=await planning.readSimulatedResources({scope,program_fact_id,candidate_ids:['IRRIGATION_REVIEW']});
   const water=r?.rows.filter(x=>x.candidate_id==='IRRIGATION_REVIEW'&&x.quantity_unit==='M3_GROSS'&&x.resource_ref===p.resource_ref);
-  if(!r||water?.length!==1||!positive(water[0].available_quantity)||!positive(water[0].simulated_flow_m3_h))return null;
+  if(!r||water?.length!==1||!positive(water[0].available_quantity)||!positive(water[0].simulated_flow_m3_h)||
+     (scientificBound&&(q.plan_review?.resource_source_ref!==r.source_ref||q.plan_review.resource_status!=='SIMULATED_RESOURCE_REFERENCE_CURRENT'||
+     q.plan_review.lines.find(x=>x.candidate_id==='IRRIGATION_REVIEW')?.resource_ref!==p.resource_ref)))return null;
   const now=clock(),window=water[0].windows.find(x=>x.start_ms<=now&&x.end_ms>now);
   if(!window)return null;
-  const expiry=Math.min(c.valid_until_ms,p.valid_until_ms,r.valid_until_ms,window.end_ms);
-  // Only contiguous current capacity counts. A small time reserve prevents
-  // selecting an operation that fits only if validation takes zero time.
-  const deliverable=Math.min(water[0].available_quantity,water[0].simulated_flow_m3_h*Math.max(0,expiry-now-1000)/3600000);
+  const expiry=Math.min(c.valid_until_ms,p.valid_until_ms,r.valid_until_ms,window.end_ms,...(scientificBound?[Date.parse(single.valid_until),Date.parse(single.review_before)]:[]));
+  // Contiguous currently deliverable capacity only; selection remains an
+  // upper bound clamped by the existing FOP/journal authorization. The
+  // independent facility evidence explicitly does not confer prescription.
+  // For the independently bounded single-facility lane, retain half the
+  // current evidence/operating horizon for repeated native authority,
+  // source and journal checks before modeled completion. Do not fill a
+  // short validity window to its nominal capacity: those async checks can
+  // outlast a nominal 1-second margin. This is a conservative time ceiling,
+  // not an extension of any grant, prescription or minimum work quantity.
+  const remaining=expiry-now;
+  const modelTime=Math.max(0,Math.min(remaining-1000,scientificBound?Math.floor(remaining/2):remaining));
+  const deliverable=Math.min(water[0].available_quantity,water[0].simulated_flow_m3_h*modelTime/3600000);
   const depth=Math.min(p.max_depth_mm,upper,daily,deliverable*1000/area,c.max_model_water_m3*1000/area);
   if(!positive(depth)||!await live()||q.source_event_ref!==await cfg.latestObservationRef()||JSON.stringify(await readPolicy())!==JSON.stringify(p))return null;
-  const bound:Bound={program_fact_id:program_fact_id,candidate_id:'IRRIGATION_REVIEW',action_authority:false,test_only:true,
-   gross_upper_bound_mm:upper,plan_daily_limit_mm:daily,facility_ref:p.facility_ref};
+  const bound:Bound={program_fact_id,candidate_id:'IRRIGATION_REVIEW',action_authority:false as const,test_only:true as const,
+   gross_upper_bound_mm:upper,plan_daily_limit_mm:daily,facility_ref:p.facility_ref,...(scientificBound?{single_facility_refill_bound:structuredClone(scientificBound),
+   source_event_ref:q.source_event_ref!,source_science_sha256:preview.input_sha256,resource_source_ref:r.source_ref}:{})};
   const grant:Grant={scope,approval_ref:c.approval_ref,grant_ref:p.grant_ref,valid_until_ms:expiry,evidence_class:'TEST_ONLY',source_lane:'SIMULATED_DEV_ONLY',
    production_hold:true,physical_execution:false,allowed_gross_depth_mm:depth,area_m2:area,flow_lpm:water[0].simulated_flow_m3_h*1000/60,efficiency:p.efficiency,
    available_water_m3:water[0].available_quantity,water_price_currency:p.water_price_currency,water_price_per_m3:p.water_price_per_m3,price_ref:p.price_ref,
@@ -132,9 +182,9 @@ export function prepareManagerLocalSimulatedAssetV1(cfg:LocalSimulatedAssetConfi
   const i=issued;if(!i||!positive(g.allowed_gross_depth_mm)||g.allowed_gross_depth_mm>i.grant.allowed_gross_depth_mm||g.modeled_window_duration_ms!==undefined||
     JSON.stringify({...g,allowed_gross_depth_mm:i.grant.allowed_gross_depth_mm})!==JSON.stringify(i.grant)||clock()>=g.valid_until_ms)return false;
   const next=await select(i.checkpoint);
-  return !!next&&next.resourceSource===i.resourceSource&&next.policyPin===i.policyPin&&JSON.stringify(next.bound)===JSON.stringify(i.bound)&&
+  return !!next&&next.resourceSource===i.resourceSource&&next.policyPin===i.policyPin&&digest(next.bound)===digest(i.bound)&&
    g.allowed_gross_depth_mm<=next.bound.gross_upper_bound_mm&&g.allowed_gross_depth_mm<=next.bound.plan_daily_limit_mm&&
-   g.area_m2===next.grant.area_m2&&g.flow_lpm===next.grant.flow_lpm&&g.available_water_m3===next.grant.available_water_m3&&
+   g.area_m2===next.grant.area_m2&&g.flow_lpm===next.grant.flow_lpm&&
    g.allowed_gross_depth_mm*g.area_m2/1000<=next.grant.available_water_m3&&
    clock()+Math.ceil(g.allowed_gross_depth_mm*g.area_m2/g.flow_lpm*60000)<=Math.min(g.valid_until_ms,next.grant.valid_until_ms)&&await live();
  };
@@ -150,7 +200,11 @@ export function prepareManagerLocalSimulatedAssetV1(cfg:LocalSimulatedAssetConfi
      r.approval_ref!==c.approval_ref||r.grant_ref!==p.grant_ref||r.resource_ref!==p.resource_ref||r.source_event_ref!==i.checkpoint.source_event_ref||
      r.test_only!==true||r.production_hold!==true||r.physical_execution!==false||r.formal_eligible!==false||r.native_receipt!==false||r.actual_consumption!==false||
      r.cost.actual_cost!==null||!positive(r.cost.modeled_water_m3)||r.cost.modeled_water_m3>i.grant.available_water_m3||
-     r.simulation.status!=='SIMULATED_MODEL_RESULT_TEST_ONLY'||!positive(r.simulation.approved_depth_mm)||r.simulation.approved_depth_mm>i.grant.allowed_gross_depth_mm||
+     r.simulation.status!=='SIMULATED_MODEL_RESULT_TEST_ONLY'||r.simulation.actual_metered_volume_l!==null||r.simulation.physical_execution!==false||r.simulation.production!==false||
+     r.simulation.virtual_coverage.ref!==p.resource_ref||r.simulation.virtual_coverage.area_m2!==i.grant.area_m2||r.simulation.declared_test_binding.ref!==p.binding_ref||
+     r.simulation.declared_test_binding.device_id!==p.device_id||r.simulation.declared_test_binding.valve_id!==p.valve_id||r.simulation.declared_test_binding.flow_lpm!==i.grant.flow_lpm||
+     r.simulation.application_efficiency!==p.efficiency||r.simulation.effective_target_l===null||Math.abs(r.simulation.effective_target_l-r.cost.modeled_water_m3*1000*p.efficiency)>1e-7||
+     r.simulation.virtual_execution_time.end_ts>i.grant.valid_until_ms||!positive(r.simulation.approved_depth_mm)||r.simulation.approved_depth_mm>i.grant.allowed_gross_depth_mm||
      Math.abs(r.cost.modeled_water_m3-r.simulation.approved_depth_mm*i.grant.area_m2/1000)>1e-7||
      Math.abs(r.remaining_virtual_water_m3-(i.grant.available_water_m3-r.cost.modeled_water_m3))>1e-7||
      Math.abs(r.cost.modeled_water_m3-r.simulation.simulated_calculated_volume_l/1000)>1e-7||

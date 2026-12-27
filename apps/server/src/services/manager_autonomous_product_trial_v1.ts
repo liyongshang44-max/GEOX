@@ -3,6 +3,7 @@ import {createManagerAutonomousNativeReaderV1} from './manager_autonomous_native
 // Normal product lifecycle for the explicitly admitted isolated model only.
 // The browser may consent/revoke a finite trial, never supply a credential,
 // device binding, dose, provider or native/physical control authority.
+import {selectBoundedVirtualIrrigationV1} from './manager_autonomous_virtual_irrigation_v1.js';
 import {randomUUID} from 'node:crypto';
 import type {Pool,PoolClient} from 'pg';
 import type {ManagerAuthorityV1} from '../auth/manager_authority_v1.js';
@@ -367,6 +368,11 @@ export function createManagerAutonomousProductTrialV1(pool:Pool,config:ManagerAu
      // The signed scenario defines a maximum, the current science preview a
      // separate upper bound, and prior modeled depths count against the same
      // daily limit (conservatively across the entire <=1h trial).
+     if(selected.bound.single_facility_refill_bound!==undefined){
+      const bounded=selectBoundedVirtualIrrigationV1(checkpoint,selected,receipts,c.max_model_water_m3,clock());
+      if(!bounded){l.outcome={status:'HOLD',reason:'SINGLE_FACILITY_MODEL_LIMIT_OR_SOURCE_UNAVAILABLE'};return null;}
+      return bounded;
+     }
      if((c.max_model_operations??1)>1&&!replay){
       const remainingDay=selected.bound.plan_daily_limit_mm-receipts.reduce((n,r)=>n+r.simulation.approved_depth_mm,0);
       const depth=Math.min(selected.grant.allowed_gross_depth_mm,selected.bound.gross_upper_bound_mm,remainingDay);

@@ -8,6 +8,7 @@ import {createHash} from 'node:crypto';
 import {semanticHashV1} from '../../../apps/server/src/domain/twin_runtime/canonical_identity_v1.ts';
 import {digest} from '../../../apps/server/src/domain/field/soil_csv_p2_v1.ts';
 import {resolveManagerIrrigationStageKcV1} from '../../../apps/server/src/domain/decision/manager_raw_irrigation_composition_v1.ts';
+import {validateSingleFacilityRefillSupportV1} from '../../../apps/server/src/domain/agronomy/maize-irrigation-reference-v1.mjs';
 import {composeManagerI1AdmittedIrrigationContextV1} from './manager-i1-irrigation-context.mjs';
 import {customerWorkspaceProfile,customerAdrRouteFieldScopeV1} from './contract.mjs';
 const keys=['tenant_id','project_id','group_id','field_id','season_id','zone_id'];
@@ -26,12 +27,13 @@ const fieldScope=s=>Object.fromEntries(keys.map(k=>[k,s[k]]));
 // Explicitly approved world inputs, no chosen stage or decision. Exact
 // scope, actor and approval references are independently set by the caller.
 export function prepareManagerLocalI1ScientificSourceV1({writerPool,pool,profile,readPolicy,consent,current,scope:suppliedScope,
- readAdmission,readCurrentProgram,readCurrentThermalIdentity,readClosedHourSource,readPublishedPair,readMethodComparison,assertMethodComparisonCurrent}={}){
+ readAdmission,readCurrentProgram,readCurrentThermalIdentity,readClosedHourSource,readPublishedPair,readMethodComparison,assertMethodComparisonCurrent,readSingleFacilitySupport,assertSingleFacilitySupportCurrent}={}){
  const scope=structuredClone(suppliedScope),model=structuredClone(consent),actor='fdw_'+profile?.subject;
  if(process.env.NODE_ENV==='production'||process.env.MCFT_I1_TEST_ONLY!=='1'||!same(scope,scope)||
   !same(scope,model?.scope,full.filter(k=>k!=='zone_id'))||model?.actor_id!==actor||model?.test_only!==true||model.production_hold!==true||model.physical_execution!==false||
   model.reference_only===true||!text(model.approval_ref)||!Number.isSafeInteger(model.valid_until_ms)||
   !writerPool||!pool||writerPool===pool||
+  (readSingleFacilitySupport!==undefined||assertSingleFacilitySupportCurrent!==undefined)&&![readSingleFacilitySupport,assertSingleFacilitySupportCurrent].every(x=>typeof x==='function')||
   (readMethodComparison!==undefined||assertMethodComparisonCurrent!==undefined)&&![readMethodComparison,assertMethodComparisonCurrent].every(x=>typeof x==='function')||![readPolicy,current,readAdmission,readCurrentProgram,readCurrentThermalIdentity,readClosedHourSource,readPublishedPair].every(x=>typeof x==='function'))
   throw Error('I1_SCIENCE_ISOLATED_SOURCE_HOST_REQUIRED');
  const base=fieldScope(scope);
@@ -230,22 +232,37 @@ export function prepareManagerLocalI1ScientificSourceV1({writerPool,pool,profile
       assertMethodComparisonCurrent(candidate,{scope:base,program:p})===true)methodComparison=structuredClone(candidate);
     }
    }
+   // A distinct, independent current Asset evidence reader; source absence
+   // retains net science, never derives an efficiency or an action grant.
+   const singleRequest={scope:base,program:p,logical_time:H,decision_cutoff:cutoff};
+   let singleFacilitySupport=null;
+   if(readSingleFacilitySupport){
+    try{
+     const candidate=await readSingleFacilitySupport(singleRequest);
+     if(validateSingleFacilityRefillSupportV1(candidate,{scope:base,program_fact_id:p.fact_id,decision_cutoff:cutoff})&&
+      candidate.approval_ref!==grant.p.approval_ref&&candidate.approval_ref!==grant.p.source_approval_ref&&
+      assertSingleFacilitySupportCurrent(candidate,singleRequest)===true)singleFacilitySupport=structuredClone(candidate);
+    }catch{/* No current facility evidence; do not promote to gross bound. */}
+   }
    if(!check(a,source,p,pair,cropWaterUse))return held('I1_SCIENCE_SOURCE_CHANGED');
    const context={...composed.context,native_source:{...composed.context.native_source,
      et0_evidence_class:w.et0_semantics,world_source_ref:raw.fact_id,world_source_sha256:raw.body.content_sha256,
      actual_world_retained_at:raw.body.actual_retained_at,owner_permission_sha256:grant.hash},
-    ...(methodComparison?{method_comparison:methodComparison}:{})};
+    ...(methodComparison?{method_comparison:methodComparison}:{}),
+    ...(singleFacilitySupport?{single_facility_refill_support:singleFacilitySupport}:{})};
    const bytes=Buffer.from(JSON.stringify(context)),context_sha256=createHash('sha256').update(bytes).digest('hex');
    const selection={purpose:'TEST_ONLY_TRACE_CAPTURE_AND_READ',approval_ref:a.approval_ref,actor_id:actor,mapping_version:'fdw-local-mapping-v1',
     valid_from:cutoff,valid_until:iso(until),scope:base,mcft:{runtime_chain_id:pair.runtime_chain_id,exact_pair}};
    const row={mode:'CURRENT',program_fact_id:p.fact_id,context_sha256,selection};
-   entry={row,bytes,permitHash:grant.hash,until,seq,check,a,source,p,pair,cropWaterUse,methodComparison};
+   entry={row,bytes,permitHash:grant.hash,until,seq,check,a,source,p,pair,cropWaterUse,methodComparison,singleFacilitySupport,singleRequest};
    return {status:'SCIENTIFIC_CONTEXT_CURRENT_REFERENCE_ONLY',context_sha256:row.context_sha256,program_fact_id:p.fact_id,
     proof_sha256:a.content_sha256,world_source_ref:raw.fact_id,owner_permission_sha256:grant.hash,stageKc:result,
-    complete_future_days:context.daily_points.length,et0_evidence_class:w.et0_semantics,method_comparison_admitted:!!methodComparison,...flags};
+    complete_future_days:context.daily_points.length,et0_evidence_class:w.et0_semantics,method_comparison_admitted:!!methodComparison,single_facility_refill_support_admitted:!!singleFacilitySupport,...flags};
   }catch{return held('I1_SCIENCE_CONTEXT_SOURCE_UNAVAILABLE');}
  }
- function active(){return !!entry&&entry.seq===epoch&&Date.now()<entry.until&&permitCurrent(entry.permitHash)&&entry.check(entry.a,entry.source,entry.p,entry.pair,entry.cropWaterUse)&&(!entry.methodComparison||assertMethodComparisonCurrent(entry.methodComparison,{scope:base,program:entry.p})===true);}
+ function active(){try{return !!entry&&entry.seq===epoch&&Date.now()<entry.until&&permitCurrent(entry.permitHash)&&entry.check(entry.a,entry.source,entry.p,entry.pair,entry.cropWaterUse)&&(!entry.methodComparison||assertMethodComparisonCurrent(entry.methodComparison,{scope:base,program:entry.p})===true)&&
+  (!entry.singleFacilitySupport||validateSingleFacilityRefillSupportV1(entry.singleFacilitySupport,{scope:base,program_fact_id:entry.p.fact_id,decision_cutoff:iso(Date.now())})&&
+    assertSingleFacilitySupportCurrent(entry.singleFacilitySupport,entry.singleRequest)===true);}catch{return false;}}
  function auth(a,p){return active()&&a?.actor_id===actor&&a?.mapping_version==='fdw-local-mapping-v1'&&same(a,scope,keys.slice(0,4))&&
   p?.fact_id===scope.program_fact_id&&p.source==='manager/field-program/v1'&&same(p.payload,scope,[...keys.slice(0,5),'program_id']);}
  return Object.freeze({mode:'TEST_ONLY',source_lane:'SIMULATED_DEV_ONLY',production_hold:true,physical_execution:false,action_authority:false,

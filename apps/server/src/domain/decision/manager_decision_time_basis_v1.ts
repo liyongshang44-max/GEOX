@@ -307,6 +307,7 @@ export async function previewManagerProductionScienceV1(c:PoolClient,a:ManagerAu
       return {candidate_id:x.candidate_id,measure:x.measure,...(seeds!==undefined?{seed_requirement_seeds:seeds}:{}),action_authority:false as const};
     }),
     irrigation_method_comparison:result.result.results.irrigation?.method_comparison??null,
+    irrigation_single_facility_refill_bound:result.result.results.irrigation?.single_facility_refill_bound??null,
     reference_summary:productionReferenceSummary(result.result.results,program.fact_id),
     results:Object.fromEntries(Object.entries(result.result.results).map(([name,value]:[string,any])=>[name,{status:value?.status??"NOT_EVALUATED",reason:value?.reason??null,reasons:Array.isArray(value?.reasons)?value.reasons.filter((v:unknown)=>typeof v==="string"):[],missing_inputs:value?.missing_inputs??[]}])) ,
     test_only:true as const,production_eligible:false as const,action_authority:false as const,persisted:false as const};
