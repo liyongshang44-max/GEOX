@@ -1,3 +1,4 @@
+import {createProductHostEpochV1} from './manager_autonomous_product_host_epoch_v1.js';
 import {createManagerAutonomousNativeReaderV1} from './manager_autonomous_native_reader_v1.js';
 // Normal product lifecycle for the explicitly admitted isolated model only.
 // The browser may consent/revoke a finite trial, never supply a credential,
@@ -18,6 +19,8 @@ type Host=Awaited<ReturnType<typeof startManagerAutonomousNativeHostV1>>;
 type Scenario={scope:Scope;actor_id:string;owner_ref:string;valid_until_ms:number;max_runtime_ms:number;interval_ms:number;max_model_water_m3:number;max_model_operations?:number;work_limits?:ProductModeledWorkLimitV1[];harvest_observation_limit?:number;harvest_crop_code?:string;scenario_calendar?:SimulatedScenarioCalendarV1;mode:'TEST_ONLY';source_lane:'SIMULATED_DEV_ONLY';production_hold:true;physical_execution:false};
 export type ProductTrialConsentV1={scope:Scope;actor_id:string;approval_ref:string;owner_ref:string;created_at_ms:number;valid_until_ms:number;interval_ms:number;max_model_water_m3:number;max_model_operations?:number;work_limits?:ProductModeledWorkLimitV1[];harvest_observation_limit?:number;harvest_crop_code?:string;scenario_calendar?:SimulatedScenarioCalendarV1;test_only:true;production_hold:true;physical_execution:false};
 type Journal=ReturnType<typeof createIsolatedAutonomousProductJournalV1>;
+type HostEpoch=ReturnType<typeof createProductHostEpochV1>;
+type RecoveryState=NonNullable<Awaited<ReturnType<Journal['readPort']['read']>>>;
 type ScenarioJournalRead=Pick<Journal,'admitCalendarEvents'|'readCalendarHistory'|'readPort'|'projectCalendarThermal'|'projectCalendarHarvestReview'>&{projectCalendarNTopReview:(evidence:ScenarioNTopEvidenceV1)=>Promise<Awaited<ReturnType<Journal['projectCalendarNTopReview']>>|null>};
 type Prepared={reader:HostConfig['reader'];refreshRawScience?:(journal:ScenarioJournalRead)=>Promise<void>;harvestObservation?:Omit<SimulatedHarvestPortsV1,'clock'|'grantCurrent'>;
  fieldWork?:{ports:Omit<SimulatedMeasurePortsV1,'grantCurrent'|'clock'>;assertSourceCurrent:(source_event_ref:string)=>Promise<boolean>;emitModeledDeviceReceipt:(work:PreparedSimulatedMeasureV1)=>Promise<string|null>};
@@ -30,6 +33,9 @@ export type ManagerAutonomousProductTrialCompositionV1={
  // This composition must use the existing separately verified SERVICE_ACCOUNT,
  // same original Program/native readers and durable model journal. Never a HUMAN token.
  prepare:(consent:ProductTrialConsentV1,isCurrent:()=>boolean)=>Promise<Prepared>;
+ // Optional trusted boot recovery: enumerate only owner-configured exact
+ // isolated scenarios; rehydrate device state from retained evidence.
+ recovery?:{list:()=>Array<{scope:Scope;actor_id:string}>;prepare:(consent:ProductTrialConsentV1,isCurrent:()=>boolean,retained:RecoveryState)=>Promise<Prepared>};
 };
 const keys=['tenant_id','project_id','group_id','field_id','season_id','program_id','program_fact_id'] as const;
 const validId=(x:unknown):x is string=>typeof x==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(x);
@@ -38,7 +44,7 @@ const source='fop/autonomous/product-consent/test-only/v1',type='fop_autonomous_
 const fail=(status:400|404|409|503,code:string):never=>{throw new ProgramHoldV1(status,code);};
 const scoped=(p:ProgramFactV1):Scope=>({tenant_id:p.payload.tenant_id,project_id:p.payload.project_id,group_id:p.payload.group_id,field_id:p.payload.field_id,season_id:p.payload.season_id,program_id:p.payload.program_id,program_fact_id:p.fact_id});
 type Stored={consent:ProductTrialConsentV1;event:'CONSENT'|'TERMINAL';reason:string|null};
-type Live={consent:ProductTrialConsentV1;current:boolean;host?:Host;prepared?:Prepared;journal?:Journal;terminal?:boolean;state:'STARTING'|'RUNNING'|'STOPPING'|'STOPPED'|'HOLD';reason:string|null;outcome?:{status:string;reason:string|null}};
+type Live={consent:ProductTrialConsentV1;current:boolean;host?:Host;prepared?:Prepared;journal?:Journal;epoch?:HostEpoch;recovered?:RecoveryState;terminal?:boolean;state:'STARTING'|'RUNNING'|'STOPPING'|'STOPPED'|'HOLD';reason:string|null;outcome?:{status:string;reason:string|null}};
 const key=(scope:Scope)=>JSON.stringify(keys.slice(0,4).map(k=>scope[k]));
 const exact=(a:ManagerAuthorityV1,s:Scope)=>keys.slice(0,4).every(k=>a[k as keyof ManagerAuthorityV1]===s[k]);
 const validScenario=(s:Scenario|null,scope:Scope,actor:string,now:number):s is Scenario=>!!s&&same(s.scope,scope)&&s.actor_id===actor&&validId(s.owner_ref)&&s.mode==='TEST_ONLY'&&s.source_lane==='SIMULATED_DEV_ONLY'&&s.production_hold===true&&s.physical_execution===false&&Number.isSafeInteger(s.valid_until_ms)&&s.valid_until_ms>now&&Number.isSafeInteger(s.max_runtime_ms)&&s.max_runtime_ms>=3000&&s.max_runtime_ms<=3600000&&Number.isSafeInteger(s.interval_ms)&&s.interval_ms>=1000&&s.interval_ms<=60000&&Number.isFinite(s.max_model_water_m3)&&s.max_model_water_m3>=0&&(s.max_model_operations===undefined||Number.isSafeInteger(s.max_model_operations)&&s.max_model_operations>=0&&s.max_model_operations<=32)&&(s.work_limits===undefined||validProductModeledWorkLimitsV1(s.work_limits))&&(s.harvest_observation_limit===undefined?s.harvest_crop_code===undefined:Number.isSafeInteger(s.harvest_observation_limit)&&s.harvest_observation_limit>0&&s.harvest_observation_limit<=16&&validId(s.harvest_crop_code))&&(!s.scenario_calendar||keys.slice(0,6).every(k=>s.scenario_calendar!.scope[k as keyof SimulatedScenarioCalendarV1['scope']]===scope[k])&&s.scenario_calendar.program_fact_id===scope.program_fact_id&&!!simulatedScenarioCalendarDigestV1(s.scenario_calendar))&&((s.max_model_operations??1)===0?s.max_model_water_m3===0&&(!!s.work_limits?.length||!!s.harvest_observation_limit):s.max_model_water_m3>0);
@@ -49,7 +55,8 @@ export function createManagerAutonomousProductTrialV1(pool:Pool,config:ManagerAu
  const scenario=(s:Scope,actor:string)=>{try{const x=config.resolve(s,actor);return validScenario(x,s,actor,clock())?structuredClone(x):null;}catch{return null;}};
  const current=(l:Live)=>{const s=scenario(l.consent.scope,l.consent.actor_id),c=l.consent;return l.current&&!closing&&!!s&&s.owner_ref===c.owner_ref&&s.valid_until_ms>=c.valid_until_ms&&s.max_model_water_m3>=c.max_model_water_m3&&(s.max_model_operations??1)>=(c.max_model_operations??1)&&digest(s.work_limits??[])===digest(c.work_limits??[])&&s.harvest_observation_limit===c.harvest_observation_limit&&s.harvest_crop_code===c.harvest_crop_code&&digest(s.scenario_calendar??null)===digest(c.scenario_calendar??null)&&clock()<c.valid_until_ms;};
  const connected=async<T>(fn:(c:PoolClient)=>Promise<T>)=>{const c=await pool.connect();try{return await fn(c);}finally{c.release();}};
- const journalFor=(c:ProductTrialConsentV1,isCurrent:()=>boolean)=>createIsolatedAutonomousProductJournalV1({pool,scope:c.scope,actor_id:c.actor_id,approval_ref:c.approval_ref,valid_until_ms:c.valid_until_ms,max_model_water_m3:c.max_model_water_m3,max_model_operations:c.max_model_operations,work_limits:c.work_limits,harvest_observation_limit:c.harvest_observation_limit,harvest_crop_code:c.harvest_crop_code,scenario_calendar:c.scenario_calendar,scenario_not_before_ms:c.created_at_ms,require_product_consent_journal:true,grantCurrent:isCurrent,clock,mode:'TEST_ONLY',source_lane:'SIMULATED_DEV_ONLY',isolated_database:true,external_sources_disabled:true,production_hold:true});
+ const epochFor=(c:ProductTrialConsentV1)=>createProductHostEpochV1({pool,scope:c.scope,approval_ref:c.approval_ref,actor_id:c.actor_id,valid_until_ms:c.valid_until_ms,lease_duration_ms:Math.min(60000,Math.max(30000,c.interval_ms*3)),clock,mode:'TEST_ONLY',source_lane:'SIMULATED_DEV_ONLY',isolated_database:true,external_sources_disabled:true,production_hold:true});
+ const journalFor=(c:ProductTrialConsentV1,isCurrent:()=>boolean,epoch?:HostEpoch)=>createIsolatedAutonomousProductJournalV1({pool,scope:c.scope,actor_id:c.actor_id,approval_ref:c.approval_ref,valid_until_ms:c.valid_until_ms,max_model_water_m3:c.max_model_water_m3,max_model_operations:c.max_model_operations,work_limits:c.work_limits,harvest_observation_limit:c.harvest_observation_limit,harvest_crop_code:c.harvest_crop_code,scenario_calendar:c.scenario_calendar,scenario_not_before_ms:c.created_at_ms,require_product_consent_journal:true,...(epoch?{host_epoch:epoch}:{}),grantCurrent:isCurrent,clock,mode:'TEST_ONLY',source_lane:'SIMULATED_DEV_ONLY',isolated_database:true,external_sources_disabled:true,production_hold:true});
  const encode=(b:Stored)=>({type,payload:{...b.consent.scope,approval_ref:b.consent.approval_ref,event:b.event,body:b,body_sha256:digest(b)}});
  const factId=(b:Stored)=>'fop_product_trial_'+digest([b.consent.scope,b.consent.approval_ref,b.event]);
  const insert=async(c:Pick<PoolClient,'query'>,b:Stored)=>{const q=await c.query("INSERT INTO public.facts(fact_id,occurred_at,source,record_json) VALUES($1,clock_timestamp(),$2,$3::jsonb) ON CONFLICT(fact_id) DO NOTHING RETURNING fact_id",[factId(b),source,JSON.stringify(encode(b))]);return q.rowCount===1;};
@@ -63,27 +70,27 @@ export function createManagerAutonomousProductTrialV1(pool:Pool,config:ManagerAu
  };
  // Stop/terminal writes use the same field lock as model claims, so a
  // competing process cannot introduce a later claim after durable revoke.
- const persistentTerminal=async(c:ProductTrialConsentV1,reason:string)=>connected(async db=>{
-  try{await db.query('BEGIN');await db.query("SET LOCAL lock_timeout='5s'");const lock=await db.query('SELECT field_id FROM public.field_index_v1 WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id=$4 FOR UPDATE',keys.slice(0,4).map(k=>c.scope[k]));if(lock.rows.length!==1)throw Error('TRIAL_FIELD_LOCK');await insert(db,{consent:c,event:'TERMINAL',reason});await db.query('COMMIT');}catch(e){await db.query('ROLLBACK').catch(()=>{});throw e;}
+ const persistentTerminal=async(c:ProductTrialConsentV1,reason:string,expectedEpoch?:HostEpoch)=>connected(async db=>{
+  try{await db.query('BEGIN');await db.query("SET LOCAL lock_timeout='5s'");const lock=await db.query('SELECT field_id FROM public.field_index_v1 WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id=$4 FOR UPDATE',keys.slice(0,4).map(k=>c.scope[k]));if(lock.rows.length!==1)throw Error('TRIAL_FIELD_LOCK');await expectedEpoch?.assertOwner(db);await insert(db,{consent:c,event:'TERMINAL',reason});await db.query('COMMIT');}catch(e){await db.query('ROLLBACK').catch(()=>{});throw e;}
  });
  const liveUnderConsent=async(l:Live)=>{
   if(!current(l))return false;
-  try{const r=await connected(c=>latest(c,l.consent.scope));if(r?.event==='CONSENT'&&digest(r.consent)===digest(l.consent)&&current(l))return true;}catch{/* fail closed */}
+  try{const r=await connected(c=>latest(c,l.consent.scope));if(r?.event==='CONSENT'&&digest(r.consent)===digest(l.consent)&&current(l)&&l.epoch&&await l.epoch.renew())return true;}catch{/* fail closed */}
   l.current=false;if(l.state==='RUNNING')l.state='STOPPING';return false;
  };
  const finish=async(l:Live,reason:string,hold=false)=>{
   if(l.terminal)return;l.terminal=true;l.current=false;l.state=hold?'HOLD':'STOPPED';l.reason=reason;
-  try{await persistentTerminal(l.consent,reason);}catch{l.state='HOLD';l.reason='TRIAL_TERMINAL_JOURNAL_UNAVAILABLE';}
+  try{await persistentTerminal(l.consent,reason,l.epoch);}catch{l.state='HOLD';l.reason='TRIAL_TERMINAL_JOURNAL_UNAVAILABLE';}
   try{await l.prepared?.close();}catch{/* no further work */ }
  };
  const launch=async(l:Live)=>{
   try{
-   const prepared=await config.prepare(structuredClone(l.consent),()=>current(l));l.prepared=prepared;
+   const prepared=l.recovered?await config.recovery!.prepare(structuredClone(l.consent),()=>current(l),structuredClone(l.recovered)):await config.prepare(structuredClone(l.consent),()=>current(l));l.prepared=prepared;
    const c=l.consent,originalReader=prepared.reader,reader={...originalReader,getCredential:async()=>await liveUnderConsent(l)?originalReader.getCredential():null};
    if(c.harvest_observation_limit&&!prepared.harvestObservation)throw Error('TRIAL_HARVEST_OBSERVATION_ADAPTER_REQUIRED');
    if(c.work_limits?.length&&!prepared.fieldWork)throw Error('TRIAL_WORK_ADAPTER_REQUIRED');
    if(!await liveUnderConsent(l)||!same(reader.authority.scope,c.scope)||reader.authority.approval_ref!==c.approval_ref||reader.authority.valid_until_ms<c.valid_until_ms)throw Error('TRIAL_SERVICE_SCOPE_MISMATCH');
-   const journal=journalFor(c,()=>current(l));l.journal=journal;
+   const journal=journalFor(c,()=>current(l),l.epoch);l.journal=journal;
    const scienceReader=c.scenario_calendar&&reader.planning?createManagerAutonomousNativeReaderV1(reader):null;
    // The product, not a browser event or external fixture, owns worker start and its durable journal.
    l.host=await startManagerAutonomousNativeHostV1({mode:'TEST_ONLY',production_hold:true,reader,approval_ref:c.approval_ref,valid_until_ms:c.valid_until_ms,interval_ms:c.interval_ms,...(prepared.refreshRawScience?{refreshRawScience:async()=>{if(!await liveUnderConsent(l))throw Error('TRIAL_AUTHORITY_CHANGED');await prepared.refreshRawScience!({admitCalendarEvents:journal.admitCalendarEvents,readCalendarHistory:journal.readCalendarHistory,projectCalendarThermal:journal.projectCalendarThermal,projectCalendarHarvestReview:journal.projectCalendarHarvestReview,projectCalendarNTopReview:async evidence=>{if(!await liveUnderConsent(l)||!scienceReader?.readCurrentNTopReference)return null;const reference=await scienceReader.readCurrentNTopReference();if(!reference||!await liveUnderConsent(l))return null;return journal.projectCalendarNTopReview(evidence,reference);},readPort:journal.readPort});if(!current(l))throw Error('TRIAL_AUTHORITY_CHANGED');}}:{}),ports:{
@@ -184,9 +191,22 @@ export function createManagerAutonomousProductTrialV1(pool:Pool,config:ManagerAu
    required_quantity:number(x.required_quantity),quantity_unit:x.quantity_unit??null,shortfall_quantity:number(x.shortfall_quantity),action_authority:false})):[];
   const harvestResults=raw?.harvest_observations?.map(r=>({receipt_id:r.receipt_id,batch_ref:r.batch_ref,mass_kg:r.simulated_grain_mass_kg,moisture_pct:r.simulated_moisture_pct,modeled_revenue:r.modeled_revenue?{currency:r.modeled_revenue.currency,modeled_total:r.modeled_revenue.modeled_total}:null,actual_harvest_kg:null,actual_revenue:null,maturity_established:false,harvest_schedule_established:false,action_authority:false,test_only:true}))??[];
   const state=own?(own.state==='RUNNING'&&!current(own)?'STOPPING':own.state):persisted?.event==='CONSENT'?'HOLD':persisted?.event==='TERMINAL'?(['TRIAL_HOST_CLOSED','TRIAL_RUNTIME_UNAVAILABLE','TRIAL_SERVICE_NOT_READY','VIRTUAL_RUNTIME_FAULT'].includes(persisted.reason??'')?'HOLD':'STOPPED'):admitted?'NOT_STARTED':'NOT_ADMITTED';
-  return {program_fact_id:p.fact_id,state,reason:own?.reason??(persisted?.event==='CONSENT'&&!own?'TRIAL_INTERRUPTED_REAUTHORIZE':persisted?.reason??null),eligible:!!admitted&&['DRAFT','ACTIVE'].includes(p.payload.status),max_runtime_ms:admitted?.max_runtime_ms??null,max_model_water_m3:admitted?.max_model_water_m3??null,max_model_operations:admitted?(admitted.max_model_operations??1):null,
+  return {program_fact_id:p.fact_id,state,reason:own?.reason??(persisted?.event==='CONSENT'&&!own?(raw?.work_pending||raw?.model_pending?'TRIAL_RECOVERY_RECONCILIATION_REQUIRED':persisted.consent.valid_until_ms<=clock()?'APPROVAL_EXPIRED':config.recovery&&raw&&admitted?'TRIAL_RESTART_WAITING_FOR_FENCE':'TRIAL_INTERRUPTED_REAUTHORIZE'):persisted?.reason??null),eligible:!!admitted&&['DRAFT','ACTIVE'].includes(p.payload.status),max_runtime_ms:admitted?.max_runtime_ms??null,max_model_water_m3:admitted?.max_model_water_m3??null,max_model_operations:admitted?(admitted.max_model_operations??1):null,
    scenario_progress:raw?.calendar_history?{calendar_sha256:raw.calendar_history.calendar_sha256,completed_events:raw.calendar_history.admissions.length,modeled_day:raw.calendar_history.admissions.at(-1)?.modeled_day??null,modeled_sowing_day:raw.calendar_history.admissions.find(a=>a.kind==='SOWING_RECEIPT')?.modeled_day??null,actual_sowing_day:null,thermal_reference:raw.scenario_thermal?{stage:raw.scenario_thermal.stage.resolved_biological_stage,accumulated_lower_gdu:raw.scenario_thermal.bounds.lower_gdu,accumulated_upper_gdu:raw.scenario_thermal.bounds.upper_gdu,logical_as_of:raw.scenario_thermal.calendar.logical_as_of,result_sha256:raw.scenario_thermal.result_sha256}:null,review_holds:raw.scenario_review_holds?.map(h=>({review:h.review,modeled_day:h.modeled_day,reason:h.reason,resolved_by_later_reference:h.review==='N_TOP'?!!raw.scenario_n_top_review&&raw.scenario_n_top_review.modeled_day>=h.modeled_day:!!raw.scenario_harvest_review&&raw.scenario_harvest_review.logical_day>=h.modeled_day,action_authority:false}))??[],topdressing_schedule_established:false,topdressing_review_reference:raw.scenario_n_top_review?{status:raw.scenario_n_top_review.status,modeled_day:raw.scenario_n_top_review.modeled_day,reference_quantity:raw.scenario_n_top_review.reference_quantity,quantity_unit:raw.scenario_n_top_review.quantity_unit,review_sha256:raw.scenario_n_top_review.review_sha256,application_schedule_established:false,action_authority:false}:null,harvest_schedule_established:false,harvest_technical_reference:raw.scenario_harvest_review?{status:raw.scenario_harvest_review.status,logical_day:raw.scenario_harvest_review.logical_day,moisture_upper_bound_pct:raw.scenario_harvest_review.moisture_upper_bound_pct,technical_review_interval:raw.scenario_harvest_review.technical_review_interval,result_sha256:raw.scenario_harvest_review.result_sha256,harvest_schedule_established:false,action_authority:false}:null,test_only:true,physical_execution:false}:null,harvest_observation_limit:admitted?.harvest_observation_limit??null,harvest_results:harvestResults,work_limits:admitted?.work_limits??null,work_results:workResults,work_pending:raw?.work_pending??false,valid_until_ms:own?.consent.valid_until_ms??persisted?.consent.valid_until_ms??null,checkpoint,references,outcome:own?.outcome??null,test_only:true,production_hold:true,physical_execution:false,action_authority:false};
  }
+ // A fresh owner consent cannot erase an unresolved earlier model claim.
+ // Read under the already-held field lock, never recreate missing receipts.
+ const priorUnresolved=async(c:PoolClient,prior:ProductTrialConsentV1)=>{
+  const s=prior.scope,qbase="source=$1 AND record_json->>'type'=$2 AND "+keys.map((k,i)=>"record_json#>>'{payload,"+k+"}'=$"+(i+3)).join(' AND ')+" AND record_json#>>'{payload,approval_ref}'=$10 AND record_json#>>'{payload,kind}' IN ('CLAIM','RECEIPT','WORK_CLAIM','WORK_RECEIPT')";
+  const rows=(await c.query('SELECT record_json FROM public.facts WHERE '+qbase+' LIMIT 70',['fop/autonomous/product-model/test-only/v1','fop_autonomous_product_model_test_only_v1',...keys.map(k=>s[k]),prior.approval_ref])).rows;
+  if(rows.length>=70)return true;
+  const claims=new Set<string>(),receipts=new Set<string>();
+  for(const row of rows){const p=row.record_json?.payload,b=p?.body,e=b?.event;if(!b||!same(b.scope,s)||b.approval_ref!==prior.approval_ref||p.body_sha256!==digest(b)||b.test_only!==true||b.physical_execution!==false||b.action_authority!==false||p.kind!==e?.kind)return true;
+   const key=(e.kind==='CLAIM'?e.receipt_id:e.kind==='WORK_CLAIM'?e.prepared?.receipt_id:e.receipt?.receipt_id);if(!validId(key)&&!(typeof key==='string'&&key.length<=255&&/^[A-Za-z0-9_.:-]+$/.test(key)))return true;
+   const isClaim=e.kind==='CLAIM'||e.kind==='WORK_CLAIM',target=isClaim?claims:receipts;if(target.has(key))return true;target.add(key);
+  }
+  return claims.size!==receipts.size||[...claims].some(k=>!receipts.has(k));
+ };
  async function start(a:ManagerAuthorityV1,p:ProgramFactV1,verify:()=>void){
   const s=scoped(p),k=key(s);if(!exact(a,s)||!['DRAFT','ACTIVE'].includes(p.payload.status))return fail(409,'TRIAL_PROGRAM_NOT_OPEN');
   if(closing||locks.has(k))return fail(409,'TRIAL_START_IN_PROGRESS');
@@ -214,11 +234,13 @@ export function createManagerAutonomousProductTrialV1(pool:Pool,config:ManagerAu
     // A new explicit authorization may close an interrupted prior isolated
     // process, but never start while its admitted window is still live.
     if(prev?.event==='CONSENT'&&prev.consent.valid_until_ms>now&&(!existing||existing.current))return fail(409,'TRIAL_PREVIOUS_WINDOW_UNRESOLVED');
+    if(prev&&await priorUnresolved(c,prev.consent))return fail(409,'TRIAL_PREVIOUS_RECEIPT_UNRESOLVED');
     verify();if(!scenario(s,a.actor_id))return fail(409,'TRIAL_AUTHORITY_CHANGED');
     if(!await insert(c,{consent,event:'CONSENT',reason:null}))return fail(409,'TRIAL_CONSENT_CONFLICT');
     verify();await c.query('COMMIT');
    }catch(e){await c.query('ROLLBACK').catch(()=>{});throw e;}finally{c.release();}
-   const l:Live={consent,current:true,state:'STARTING',reason:null};live.set(k,l);await launch(l);
+   const epoch=epochFor(consent);if(!await epoch.claim())return fail(409,'TRIAL_HOST_ALREADY_ACTIVE');
+   const l:Live={consent,current:true,state:'STARTING',reason:null,epoch};live.set(k,l);await launch(l);
   }finally{locks.delete(k);}
  }
  async function revoke(a:ManagerAuthorityV1,p:ProgramFactV1,verify:()=>void){
@@ -228,6 +250,20 @@ export function createManagerAutonomousProductTrialV1(pool:Pool,config:ManagerAu
   // Persist revocation before any further callbacks, current() is already false.
   await persistentTerminal(l.consent,'AUTHORITY_REVOKED');
  }
+ async function recoverConfigured(){
+  if(closing||!config.recovery)return;
+  const entries=config.recovery.list();if(!Array.isArray(entries)||entries.length>16)throw Error('TRIAL_RECOVERY_SCOPE_LIMIT');
+  for(const entry of entries){const {scope:s,actor_id:actor}=entry;if(!same(s,s)||!validId(actor))continue;const k=key(s);if(locks.has(k)||live.has(k))continue;locks.add(k);
+   try{const saved=await connected(c=>latest(c,s));if(saved?.event!=='CONSENT'||saved.consent.actor_id!==actor||!scenario(s,actor))continue;
+    const consent=saved.consent,l:Live={consent,current:true,state:'STARTING',reason:null};if(!current(l))continue;
+    const retained=await journalFor(consent,()=>false).readPort.read({scope:s,actor_id:actor});
+    // Unknown in-flight records are deliberately NOT auto-replayed. A known
+    // retained checkpoint and no pending claim are required before takeover.
+    if(!retained||retained.checkpoint.state==='STOPPED'||retained.model_pending||retained.work_pending)continue;
+    const epoch=epochFor(consent);if(!await epoch.claim())continue;l.epoch=epoch;l.recovered=retained;live.set(k,l);await launch(l);
+   }finally{locks.delete(k);}
+  }
+ }
  async function close(){closing=true;for(const l of live.values()){l.current=false;try{await l.host?.stop();await finish(l,'TRIAL_HOST_CLOSED',true);}catch{}}}
- return {read,start,revoke,close};
+ return {read,start,revoke,close,recoverConfigured};
 }

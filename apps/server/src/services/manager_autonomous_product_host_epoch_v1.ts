@@ -1,0 +1,45 @@
+// Finite, append-only TEST_ONLY host fencing. The real wall-clock lease is
+// separate from simulated crop time. No consent is issued or extended here.
+// All lease changes use the original field row lock; model journal writes can
+// validate the same epoch inside that very lock. No actual action authority.
+import {randomUUID} from 'node:crypto';
+import type {Pool,PoolClient} from 'pg';
+import {digest} from '../domain/field/soil_csv_p2_v1.js';
+import type {AutonomousNativeScopeV1 as Scope} from '../auth/manager_autonomous_service_authority_v1.js';
+const flags={test_only:true,production_hold:true,physical_execution:false,action_authority:false} as const;
+const keys=['tenant_id','project_id','group_id','field_id','season_id','program_id','program_fact_id'] as const;
+const same=(a:Scope,b:Scope)=>keys.every(k=>a?.[k]===b?.[k]&&typeof a?.[k]==='string'&&a[k].length>0);
+const source='fop/autonomous/product-host-epoch/test-only/v1',type='fop_autonomous_product_host_epoch_test_only_v1';
+type Config={pool:Pool;scope:Scope;approval_ref:string;actor_id:string;valid_until_ms:number;lease_duration_ms:number;clock:()=>number;mode:'TEST_ONLY';source_lane:'SIMULATED_DEV_ONLY';isolated_database:true;external_sources_disabled:true;production_hold:true};
+export type ProductHostEpochV1=typeof flags&{scope:Scope;approval_ref:string;actor_id:string;host_epoch_id:string;ordinal:number;acquired_at_ms:number;renewed_at_ms:number;lease_until_ms:number;valid_until_ms:number};
+const need=(v:unknown,reason:string)=>{if(!v)throw Error(reason);};
+const id=(v:unknown)=>typeof v==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(v);
+const ms=(v:unknown)=>typeof v==='number'&&Number.isSafeInteger(v)&&v>=0;
+export async function assertDurableProductConsentV1(c:Pick<PoolClient,'query'>,input:{scope:Scope;approval_ref:string;actor_id:string;valid_until_ms:number;now_ms:number}){
+ const {scope,approval_ref:approval,actor_id,valid_until_ms:until,now_ms:now}=input,source='fop/autonomous/product-consent/test-only/v1',type='fop_autonomous_product_consent_test_only_v1';
+ const consentId='fop_product_trial_'+digest([scope,approval,'CONSENT']),terminalId='fop_product_trial_'+digest([scope,approval,'TERMINAL']);
+ const rows=(await c.query('SELECT fact_id,source,record_json FROM public.facts WHERE fact_id=ANY($1::text[])',[[consentId,terminalId]])).rows;
+ need(rows.length===1&&rows[0].fact_id===consentId,'PRODUCT_DURABLE_CONSENT_NOT_CURRENT');
+ const r=rows[0],p=r.record_json?.payload,b=p?.body,v=b?.consent;
+ need(r.source===source&&r.record_json?.type===type&&b?.event==='CONSENT'&&p.event==='CONSENT'&&p.body_sha256===digest(b)&&p.approval_ref===approval&&v?.approval_ref===approval&&v.actor_id===actor_id&&same(v.scope,scope)&&keys.every(k=>p[k]===scope[k])&&v.test_only===true&&v.production_hold===true&&v.physical_execution===false&&v.valid_until_ms===until&&ms(now)&&now>=v.created_at_ms&&now<until,'PRODUCT_DURABLE_CONSENT_NOT_CURRENT');
+}
+export function createProductHostEpochV1(cfg:Config){
+ need(cfg.mode==='TEST_ONLY'&&cfg.source_lane==='SIMULATED_DEV_ONLY'&&cfg.isolated_database===true&&cfg.external_sources_disabled===true&&cfg.production_hold===true&&process.env.NODE_ENV!=='production'&&same(cfg.scope,cfg.scope)&&id(cfg.approval_ref)&&id(cfg.actor_id)&&ms(cfg.valid_until_ms)&&ms(cfg.lease_duration_ms)&&cfg.lease_duration_ms>=3000&&cfg.lease_duration_ms<=60000,'PRODUCT_HOST_EPOCH_ISOLATION_REQUIRED');
+ const scope=structuredClone(cfg.scope),approval=cfg.approval_ref,host_epoch_id='host-'+randomUUID(),until=cfg.valid_until_ms;
+ const factId=(b:ProductHostEpochV1)=>'fop_product_host_epoch_'+digest([scope,approval,b.ordinal]);
+ const qbase="source=$1 AND record_json->>'type'=$2 AND "+keys.map((k,i)=>"record_json#>>'{payload,"+k+"}'=$"+(i+3)).join(' AND ')+" AND record_json#>>'{payload,approval_ref}'=$10",qp=[source,type,...keys.map(k=>scope[k]),approval];
+ const consent=(c:Pick<PoolClient,'query'>)=>assertDurableProductConsentV1(c,{scope,approval_ref:approval,actor_id:cfg.actor_id,valid_until_ms:until,now_ms:cfg.clock()});
+ const valid=(r:any):ProductHostEpochV1=>{const p=r?.record_json?.payload,b=p?.body as ProductHostEpochV1|undefined;if(!b||r.source!==source||r.record_json.type!==type||p.body_sha256!==digest(b)||r.fact_id!==factId(b)||!same(b.scope,scope)||!keys.every(k=>p[k]===scope[k])||p.approval_ref!==approval||b.approval_ref!==approval||b.actor_id!==cfg.actor_id||b.valid_until_ms!==until||!id(b.host_epoch_id)||!ms(b.ordinal)||b.ordinal<1||!ms(b.acquired_at_ms)||!ms(b.renewed_at_ms)||!ms(b.lease_until_ms)||b.acquired_at_ms>b.renewed_at_ms||b.renewed_at_ms>=b.lease_until_ms||b.lease_until_ms>until||b.test_only!==true||b.production_hold!==true||b.physical_execution!==false||b.action_authority!==false)throw Error('PRODUCT_HOST_EPOCH_INTEGRITY');return b;};
+ const latest=async(c:Pick<PoolClient,'query'>)=>{const rows=(await c.query("SELECT fact_id,source,record_json FROM public.facts WHERE "+qbase+" ORDER BY (record_json#>>'{payload,body,ordinal}')::int DESC LIMIT 2",qp)).rows;if(!rows.length)return null;const b=valid(rows[0]);if(rows.length===2){const a=valid(rows[1]);need(b.ordinal===a.ordinal+1&&b.renewed_at_ms>=a.renewed_at_ms&&(b.host_epoch_id===a.host_epoch_id?b.acquired_at_ms===a.acquired_at_ms&&b.lease_until_ms>=a.lease_until_ms:b.acquired_at_ms>=a.lease_until_ms),'PRODUCT_HOST_EPOCH_SEQUENCE');}return b;};
+ const locked=async<T>(fn:(c:PoolClient)=>Promise<T>)=>{const c=await cfg.pool.connect();try{await c.query('BEGIN');await c.query("SET LOCAL lock_timeout='5s'");const r=await c.query('SELECT field_id FROM public.field_index_v1 WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id=$4 FOR UPDATE',keys.slice(0,4).map(k=>scope[k]));need(r.rows.length===1,'PRODUCT_HOST_EPOCH_FIELD_LOCK');const result=await fn(c);await c.query('COMMIT');return result;}catch(e){await c.query('ROLLBACK').catch(()=>{});throw e;}finally{c.release();}};
+ const append=async(c:PoolClient,b:ProductHostEpochV1)=>{const record={type,payload:{...scope,approval_ref:approval,body:b,body_sha256:digest(b)}};const result=await c.query('INSERT INTO public.facts(fact_id,occurred_at,source,record_json) VALUES($1,clock_timestamp(),$2,$3::jsonb) ON CONFLICT(fact_id) DO NOTHING RETURNING fact_id',[factId(b),source,JSON.stringify(record)]);need(result.rowCount===1,'PRODUCT_HOST_EPOCH_CAS');return b;};
+ const currentIn=async(c:Pick<PoolClient,'query'>)=>{await consent(c);const v=await latest(c),now=cfg.clock();return !!v&&v.host_epoch_id===host_epoch_id&&v.renewed_at_ms<=now&&now<v.lease_until_ms;};
+ return Object.freeze({host_epoch_id,
+  claim:()=>locked(async c=>{await consent(c);const p=await latest(c),now=cfg.clock();if(!ms(now)||now>=until||p&&p.lease_until_ms>now)return null;return append(c,{...flags,scope,approval_ref:approval,actor_id:cfg.actor_id,host_epoch_id,ordinal:(p?.ordinal??0)+1,acquired_at_ms:now,renewed_at_ms:now,lease_until_ms:Math.min(until,now+cfg.lease_duration_ms),valid_until_ms:until});}),
+  renew:()=>locked(async c=>{if(!await currentIn(c))return false;const p=(await latest(c))!,now=cfg.clock(),end=Math.min(until,now+cfg.lease_duration_ms);if(end<=p.lease_until_ms||p.lease_until_ms-now>cfg.lease_duration_ms/2)return true;await append(c,{...p,ordinal:p.ordinal+1,renewed_at_ms:now,lease_until_ms:end});return true;}),
+  assertCurrent:async(c:Pick<PoolClient,'query'>)=>{if(!await currentIn(c))throw Error('PRODUCT_HOST_EPOCH_NOT_CURRENT');},
+  assertOwner:async(c:Pick<PoolClient,'query'>)=>{const p=await latest(c);if(!p||p.host_epoch_id!==host_epoch_id)throw Error('PRODUCT_HOST_EPOCH_NOT_OWNER');},
+  // Read-only results may continue after a lease expires or consent stops.
+  readLatest:async()=>{const c=await cfg.pool.connect();try{return await latest(c);}finally{c.release();}}
+ });
+}

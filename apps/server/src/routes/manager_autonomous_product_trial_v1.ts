@@ -37,5 +37,16 @@ export function registerManagerAutonomousProductTrialV1(app:FastifyInstance,pool
    return reply.code(503).send({ok:false,error:'ISOLATED_PRODUCT_TRIAL_UNAVAILABLE'});
   }
  };
- app.get(route,run);app.post(route,run);app.addHook('onClose',async()=>trial.close());
+ app.get(route,run);app.post(route,run);
+ // No customer request triggers restart. Only the explicit isolated owner
+ // composition may restore the original consent during server startup.
+ let recoveryTimer:ReturnType<typeof setInterval>|undefined;
+ if(composition.recovery)app.addHook('onReady',async()=>{
+  const started=Date.now();let working=false;
+  const attempt=async()=>{if(working)return;working=true;try{await trial.recoverConfigured();}catch{app.log.warn('ISOLATED_PRODUCT_TRIAL_RECOVERY_HELD');}finally{working=false;}
+   if(Date.now()-started>=65000&&recoveryTimer){clearInterval(recoveryTimer);recoveryTimer=undefined;}};
+  await attempt();recoveryTimer=setInterval(()=>void attempt(),1000);recoveryTimer.unref?.();
+ });
+ app.addHook('onClose',async()=>{if(recoveryTimer)clearInterval(recoveryTimer);await trial.close();});
+
 }

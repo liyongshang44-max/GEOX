@@ -1,0 +1,44 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {digest} from '../src/domain/field/soil_csv_p2_v1.ts';
+import {createProductHostEpochV1} from '../src/services/manager_autonomous_product_host_epoch_v1.ts';
+const pg=process.env.GEOX_TEST_SOWING_PGLITE_MODULE;
+test('one original finite grant, host epoch fenced across lease loss and revocation', {skip:!pg},async t=>{
+ const {PGlite}=await import(pg),db=new PGlite();t.after(()=>db.close());
+ await db.exec("CREATE TABLE public.facts(fact_id text PRIMARY KEY,occurred_at timestamptz NOT NULL,source text NOT NULL,record_json jsonb NOT NULL); CREATE TABLE public.field_index_v1(tenant_id text,project_id text,group_id text,field_id text); INSERT INTO public.field_index_v1 VALUES ('t','p','g','f');");
+ const query=async(sql,values)=>{const r=await db.query(sql,values);return {...r,rowCount:r.rows.length||r.affectedRows||0};},pool={connect:async()=>({query,release(){}})};
+ const scope={tenant_id:'t',project_id:'p',group_id:'g',field_id:'f',season_id:'s',program_id:'pr',program_fact_id:'prf'},approval='approval-a',actor='owner',valid_until_ms=18000;
+ let clock=1000;const c={scope,actor_id:actor,approval_ref:approval,owner_ref:'owner-policy',created_at_ms:clock,valid_until_ms,interval_ms:1000,max_model_water_m3:10,max_model_operations:2,test_only:true,production_hold:true,physical_execution:false};
+ const put=async(event,reason)=>{const body={consent:c,event,reason},fact_id='fop_product_trial_'+digest([scope,approval,event]);await query('INSERT INTO public.facts VALUES($1,clock_timestamp(),$2,$3::jsonb)',[fact_id,'fop/autonomous/product-consent/test-only/v1',JSON.stringify({type:'fop_autonomous_product_consent_test_only_v1',payload:{...scope,approval_ref:approval,event,body,body_sha256:digest(body)}})]);};
+ const make=()=>createProductHostEpochV1({pool,scope,approval_ref:approval,actor_id:actor,valid_until_ms,lease_duration_ms:4000,clock:()=>clock,mode:'TEST_ONLY',source_lane:'SIMULATED_DEV_ONLY',isolated_database:true,external_sources_disabled:true,production_hold:true});
+ const a=make(),b=make();await assert.rejects(a.claim(),/PRODUCT_DURABLE_CONSENT_NOT_CURRENT/);await put('CONSENT',null);
+ const first=await a.claim();assert.equal(first.ordinal,1);assert.equal(first.lease_until_ms,5000);assert.equal(await b.claim(),null);await a.assertCurrent({query});
+ clock=4000;assert.equal(await a.renew(),true);assert.equal((await a.readLatest()).lease_until_ms,8000);assert.equal(await b.claim(),null);
+ clock=8000;await assert.rejects(a.assertCurrent({query}),/PRODUCT_HOST_EPOCH_NOT_CURRENT/);const second=await b.claim();assert.equal(second.ordinal,3);assert.equal(second.approval_ref,first.approval_ref);assert.equal(second.valid_until_ms,first.valid_until_ms);assert.notEqual(second.host_epoch_id,first.host_epoch_id);assert.equal(await a.renew(),false);await b.assertCurrent({query});
+ await put('TERMINAL','AUTHORITY_REVOKED');await assert.rejects(b.renew(),/PRODUCT_DURABLE_CONSENT_NOT_CURRENT/);await assert.rejects(make().claim(),/PRODUCT_DURABLE_CONSENT_NOT_CURRENT/);const rows=await query("SELECT count(*)::int n FROM public.facts WHERE source='fop/autonomous/product-consent/test-only/v1' AND record_json#>>'{payload,event}'='CONSENT'");assert.equal(rows.rows[0].n,1);
+});
+
+test('expired host with unresolved model claim does not boot-recover or issue a second consent', {skip:!pg},async t=>{
+ const {createManagerAutonomousProductTrialV1}=await import('../src/services/manager_autonomous_product_trial_v1.ts'),{createIsolatedAutonomousProductJournalV1}=await import('../src/domain/program/manager_autonomous_native_checkpoint_store_v1.ts');
+ const {PGlite}=await import(pg),db=new PGlite();t.after(()=>db.close());
+ await db.exec("CREATE TABLE public.facts(fact_id text PRIMARY KEY,occurred_at timestamptz NOT NULL,source text NOT NULL,record_json jsonb NOT NULL); CREATE TABLE public.field_index_v1(tenant_id text,project_id text,group_id text,field_id text); INSERT INTO public.field_index_v1 VALUES ('t','p','g','f');");
+ const query=async(sql,values)=>{const r=await db.query(sql,values);return {...r,rowCount:r.rows.length||r.affectedRows||0};},pool={connect:async()=>({query,release(){}})};
+ const scope={tenant_id:'t',project_id:'p',group_id:'g',field_id:'f',season_id:'s',program_id:'pr',program_fact_id:'prf'},approval='approval-b',actor='owner',valid_until_ms=100000;
+ let wall=1000,prepared=0;const c={scope,actor_id:actor,approval_ref:approval,owner_ref:'owner-policy',created_at_ms:wall,valid_until_ms,interval_ms:1000,max_model_water_m3:10,max_model_operations:2,test_only:true,production_hold:true,physical_execution:false};
+ const body={consent:c,event:'CONSENT',reason:null};await query('INSERT INTO public.facts VALUES($1,clock_timestamp(),$2,$3::jsonb)',['fop_product_trial_'+digest([scope,approval,'CONSENT']),'fop/autonomous/product-consent/test-only/v1',JSON.stringify({type:'fop_autonomous_product_consent_test_only_v1',payload:{...scope,approval_ref:approval,event:'CONSENT',body,body_sha256:digest(body)}})]);
+ const options={pool,scope,approval_ref:approval,actor_id:actor,valid_until_ms,clock:()=>wall,mode:'TEST_ONLY',source_lane:'SIMULATED_DEV_ONLY',isolated_database:true,external_sources_disabled:true,production_hold:true};
+ const epoch=createProductHostEpochV1({...options,lease_duration_ms:3000});assert(await epoch.claim());
+ const journal=createIsolatedAutonomousProductJournalV1({...options,max_model_water_m3:10,max_model_operations:2,require_product_consent_journal:true,host_epoch:epoch,grantCurrent:()=>true});
+ await journal.checkpoint.persist(0,{scope,approval_ref:approval,revision:1,source_event_ref:'obs-1',program_fact_id:'prf',state:'REVIEW_REQUIRED',reason:'IRRIGATION_REFERENCE_DOSE_NOT_ESTABLISHED',checked_at_ms:wall,next_check_at_ms:wall+1000,candidate_ids:['IRRIGATION_REVIEW'],test_only:true,production_hold:true,physical_execution:false,action_authority:false});
+ assert.equal((await journal.claim('unresolved-claim',{source_event_ref:'obs-1',water_m3:1})).status,'CLAIMED');wall=5000;
+ const resolve=(s,a)=>({...c,scope:s,actor_id:a,valid_until_ms:wall>=valid_until_ms?wall+99000:valid_until_ms,max_runtime_ms:99000,mode:'TEST_ONLY',source_lane:'SIMULATED_DEV_ONLY'});
+ const trial=createManagerAutonomousProductTrialV1(pool,{...options,resolve,prepare:async()=>{throw Error('NO_NEW_CONSENT');},recovery:{list:()=>[{scope,actor_id:actor}],prepare:async()=>{prepared++;throw Error('UNKNOWN_CLAIM_MUST_HOLD');}}},()=>wall);
+ await trial.recoverConfigured();assert.equal(prepared,0);const p={fact_id:'prf',payload:{...scope,status:'DRAFT'}},a={...scope,actor_id:actor,action:'READ_FIELD_PROGRAM'};const state=await trial.read(a,p);assert.equal(state.state,'HOLD');assert.equal(state.reason,'TRIAL_RECOVERY_RECONCILIATION_REQUIRED');assert.equal((await epoch.readLatest()).ordinal,1);
+ // Even after the previous authorization expires, a new explicit start must
+ // not erase an unresolved earlier claim or silently issue another consent.
+ await db.exec("CREATE TABLE public.field_season_index_v1(tenant_id text,field_id text,season_id text,status text,start_date date,end_date date);INSERT INTO public.field_season_index_v1 VALUES('t','f','s','PLANNED','2025-01-01','2035-12-31');");
+ const program={fact_id:'prf',occurred_at:new Date(1000).toISOString(),source:'manager/field-program/v1',payload:{...scope,crop_code:'CORN',status:'DRAFT',created_ts:1000,updated_ts:1000,goal_profile:{yield_priority:'medium',quality_priority:'medium',residue_priority:'medium',water_saving_priority:'medium',cost_priority:'medium'}}};
+ await query('INSERT INTO public.facts VALUES($1,$2::timestamptz,$3,$4::jsonb)',[program.fact_id,program.occurred_at,program.source,JSON.stringify({type:'field_program_v1',payload:program.payload})]);wall=valid_until_ms+1;
+ await assert.rejects(trial.start({...a,action:'WRITE_FIELD_PROGRAM'},program,()=>{}),/TRIAL_PREVIOUS_RECEIPT_UNRESOLVED/);
+ const count=await query("SELECT count(*)::int n FROM public.facts WHERE source='fop/autonomous/product-consent/test-only/v1' AND record_json#>>'{payload,event}'='CONSENT'");assert.equal(count.rows[0].n,1);await trial.close();
+});

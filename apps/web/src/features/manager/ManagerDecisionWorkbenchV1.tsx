@@ -1954,7 +1954,7 @@ function AutonomousProductTrialPanel({field,program,transport,disabled,resultsOn
  const checkpoint=state?.checkpoint??existingStatus;
  React.useEffect(()=>{onActiveChange?.(!!state&&["STARTING","RUNNING","STOPPING"].includes(state.state));return()=>onActiveChange?.(false);},[state?.state,onActiveChange]);
  const labels:Record<ProductTrialLifecycle["state"],string>={NOT_ADMITTED:"尚未获准试运行",NOT_STARTED:"等待一次授权",STARTING:"正在启动后台",RUNNING:"后台已启动",STOPPING:"正在停止，禁止新作业",STOPPED:"已停止",HOLD:"需要处理异常"};
- const reasons:Record<string,string>={TRIAL_SERVICE_NOT_READY:"独立服务或模拟数据尚未就绪",TRIAL_INTERRUPTED_REAUTHORIZE:"上一次后台中断，需重新核对授权",TRIAL_RUNTIME_UNAVAILABLE:"后台运行异常",TRIAL_TERMINAL_JOURNAL_UNAVAILABLE:"停止记录待核对",AUTHORITY_REVOKED:"授权已撤回",APPROVAL_EXPIRED:"授权已到期",USER_STOP:"已停止"};
+ const reasons:Record<string,string>={TRIAL_SERVICE_NOT_READY:"独立服务或模拟数据尚未就绪",TRIAL_INTERRUPTED_REAUTHORIZE:"上一次后台中断，需重新核对授权",TRIAL_RESTART_WAITING_FOR_FENCE:"后台正在等待原宿主租约结束，符合条件将自动恢复原授权",TRIAL_RECOVERY_RECONCILIATION_REQUIRED:"上一笔模拟作业结果未核实，系统暂停恢复以免重复作业",TRIAL_RUNTIME_UNAVAILABLE:"后台运行异常",TRIAL_TERMINAL_JOURNAL_UNAVAILABLE:"停止记录待核对",AUTHORITY_REVOKED:"授权已撤回",APPROVAL_EXPIRED:"授权已到期",USER_STOP:"已停止"};
  if((resultsOnly||workOnly)&&!state&&!checkpoint)return null;
  return <section className="gxAutonomousStatusSummary" aria-label={resultsOnly?"自主试运行经营结果":workOnly?"自主运行参考工作与异常":"自主试运行授权与状态"}><h3>{resultsOnly?"自动归集的模拟经营结果":workOnly?"系统自动组织的工作与异常":"自主试运行"}</h3>
  {state?<><p><strong>{labels[state.state]}</strong>{state.reason?" · "+(reasons[state.reason]??"请核对运行条件"):""}</p>{state.valid_until_ms!==null&&["STARTING","RUNNING","STOPPING"].includes(state.state)&&<p>本次授权有效至 {new Date(state.valid_until_ms).toLocaleString("zh-CN")}。</p>}
