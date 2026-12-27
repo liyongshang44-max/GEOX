@@ -151,6 +151,7 @@ jobs:
           GEOX_TEST_SOWING_PGLITE_MODULE="$GEOX_ISOLATED_TOOLS/node_modules/@electric-sql/pglite/dist/index.js" node --import tsx --test apps/server/test/manager_autonomous_product_multicycle_journal_v1.test.mjs apps/server/test/manager_autonomous_product_durable_consent_v1.test.mjs apps/server/test/manager_autonomous_product_host_epoch_v1.test.mjs
           GEOX_TEST_SOWING_PGLITE_MODULE="$GEOX_ISOLATED_TOOLS/node_modules/@electric-sql/pglite/dist/index.js" GEOX_TEST_PRODUCT_RESTART_OUTPUT="$RUNNER_TEMP/geox-autonomous-product-restart/TEST_ONLY-normal-product-restart.json" node --import tsx --test apps/server/test/manager_autonomous_normal_product_restart_v1.test.mjs
           test -s "$RUNNER_TEMP/geox-autonomous-product-restart/TEST_ONLY-normal-product-restart.json"
+          test -s "$RUNNER_TEMP/geox-autonomous-product-restart/TEST_ONLY-active-product-restart.json"
           # Ordinary product: authorized manager consents once, backend alone
           # starts the real internal host, writes isolated journal, rechecks
           # changes, and exposes results/exception/revoke through normal UI.
@@ -245,6 +246,7 @@ jobs:
             ${{ runner.temp }}/geox-autonomous-same-season/TEST_ONLY-same-season-autonomous.json
             ${{ runner.temp }}/geox-autonomous-same-season/TEST_ONLY-same-season-operating.png
             ${{ runner.temp }}/geox-autonomous-product-restart/TEST_ONLY-normal-product-restart.json
+            ${{ runner.temp }}/geox-autonomous-product-restart/TEST_ONLY-active-product-restart.json
           if-no-files-found: error
       - name: Owner-approved source-faithfulness native and manager integration without real sources
         run: |
