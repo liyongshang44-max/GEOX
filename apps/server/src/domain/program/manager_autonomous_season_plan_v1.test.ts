@@ -44,3 +44,12 @@ test('base nitrogen reference uses only existing scoped AT_SOWING timing and sam
  assert.equal(check({sowing_window_reference:{...preview.sowing_window_reference,candidate_windows:[]}}).status,'AWAIT_SCIENCE_WINDOW');
  assert.equal(check({nutrient_timing_reference:{...nutrient_timing_reference,timing:'BEFORE_V6_CONDITIONAL_REVIEW'}}).status,'AWAIT_SCIENCE_WINDOW');
 });
+
+test('old nitrogen/harvest technical references and noncurrent or conflicting engineering qualification cannot schedule engineering work',()=>{
+ const top=measure('N_TOP_REFERENCE',{kind:'TOP_DRESSING',product_label:'N',product_rate_kg_per_ha:10});
+ const oldPreview={...preview,candidates:[top],nutrient_timing_reference:{status:'REFERENCE_N_BUDGET',timing:'BEFORE_V6_CONDITIONAL_REVIEW'},harvest_technical_reference:{status:'REFERENCE_ESTABLISHED',harvest_schedule_established:false,technical_review_interval:win,action_authority:false}};
+ const resources={...res,rows:[{candidate_id:'N_TOP_REFERENCE',resource_ref:'stock',quantity_unit:'KG_PRODUCT' as const,available_quantity:1000,duration_ms:600000,windows:[win]}]};
+ const a=projectManagerAutonomousSeasonPlanV1({...input,preview:oldPreview,resources});
+ assert.equal(a.lines.length,1);assert.equal(a.lines[0].status,'AWAIT_SCIENCE_WINDOW');
+ assert.equal(a.lines[0].engineering_qualification,undefined);
+});

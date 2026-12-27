@@ -19,7 +19,7 @@ import {projectGeoxProductionEvidenceV1} from '../domain/agronomy/production-evi
 import {selectManagerThermalCultivarIdentityV1} from '../domain/program/manager_season_thermal_progress_v1.js';
 import {CROP_THERMAL_METHOD_V1,cropThermalReferencesChangedV1} from '../../../../packages/crop-skills/src/index.js';
 import type {SimulatedCurrentThermalIdentityV1} from './manager_simulated_sowing_thermal_v1.js';
-import {projectManagerAutonomousSeasonPlanV1,type AutonomousSeasonPlanReviewV1,type AutonomousSimulatedResourceSnapshotV1} from '../domain/program/manager_autonomous_season_plan_v1.js';
+import {projectManagerAutonomousSeasonPlanV1,validEngineeringWorkQualificationV1,type EngineeringWorkQualificationV1,type AutonomousSeasonPlanReviewV1,type AutonomousSimulatedResourceSnapshotV1} from '../domain/program/manager_autonomous_season_plan_v1.js';
 import {readManagerSeasonProductionInputsV1} from '../routes/manager_production_inputs_v1.js';
 type Authority=ReturnType<typeof createManagerAutonomousServiceAuthorityV1>;
 type ReadPorts={
@@ -30,14 +30,14 @@ type ReadPorts={
  assertCurrent:()=>true;
 };
 const deny=()=>new ManagerAuthorityErrorV1(403,'AUTONOMOUS_NATIVE_READ_DENIED');
-type PlanningPort={mode:'TEST_ONLY';readSimulatedResources:(request:{scope:Omit<Authority['scope'],'program_fact_id'>;program_fact_id:string;candidate_ids:string[]})=>Promise<AutonomousSimulatedResourceSnapshotV1|null>};
+type PlanningPort={mode:'TEST_ONLY';readSimulatedResources:(request:{scope:Omit<Authority['scope'],'program_fact_id'>;program_fact_id:string;candidate_ids:string[]})=>Promise<AutonomousSimulatedResourceSnapshotV1|null>;readEngineeringQualifications?:(scope:Omit<Authority['scope'],'program_fact_id'>,program:string)=>Promise<readonly EngineeringWorkQualificationV1[]>};
 export function createManagerAutonomousNativeReaderV1({pool,authority,getCredential,sources,planning,draftAuthority,environmentReference}:{
  pool:Pool;authority:Authority;getCredential:()=>Promise<string|null>;sources:ReadPorts;planning?:PlanningPort;environmentReference?:'RETAINED_ONLY_TEST_ONLY';draftAuthority?:ReturnType<typeof createManagerAutonomousDraftAuthorityV1>;
 }){
  if(sources.mode!=='TEST_ONLY'||sources.retained_only!==true||typeof sources.basis?.select!=='function'||
     typeof sources.assertCurrent!=='function'||typeof getCredential!=='function')throw deny();
  if(planning&&(planning.mode!=='TEST_ONLY'||typeof planning.readSimulatedResources!=='function'))throw deny();
- if(draftAuthority&&(!planning||!autonomousNativeDraftAdmissionV1()))throw deny();
+ if(draftAuthority&&(!planning||planning.readEngineeringQualifications||!autonomousNativeDraftAdmissionV1()))throw deny();
  const scope=authority.scope;const issuedSnapshots=new WeakSet<object>(),issuedPlans=new WeakMap<object,object>(),exactReferences=new WeakMap<object,SimulatedNTopReviewInputV1['science']>(),exactResources=new WeakMap<object,AutonomousSimulatedResourceSnapshotV1|null>();
  // Only these trusted retained-source contracts are forwarded. No source
  // reader can be provided in a request, no optional public service fallback.
@@ -203,10 +203,13 @@ export function createManagerAutonomousNativeReaderV1({pool,authority,getCredent
   if(!issuedSnapshots.has(snapshot)||snapshot.program_fact_id!==scope.program_fact_id||!await grantCurrent())throw deny();
   const plan=snapshot.production_plan,preview=plan.sources.current_science_preview;
   const candidate_ids=Array.isArray(preview.candidates)?preview.candidates.flatMap((c:any)=>typeof c?.candidate_id==='string'?[c.candidate_id]:[]):[];
+  let engineering_qualifications:readonly EngineeringWorkQualificationV1[]=[];
+  if(planning.readEngineeringQualifications)try{const candidates=await planning.readEngineeringQualifications(snapshot.scope,snapshot.program_fact_id);engineering_qualifications=candidates.filter(q=>q&&candidates.filter(r=>r?.candidate_id===q.candidate_id).length===1&&validEngineeringWorkQualificationV1(q,snapshot.scope,snapshot.program_fact_id,Date.now()));}catch{/* independent source unavailable */}
+  candidate_ids.push(...new Set(engineering_qualifications.map(q=>q.candidate_id)));
   let resources:AutonomousSimulatedResourceSnapshotV1|null=null;
   try{resources=await planning.readSimulatedResources({scope:snapshot.scope,program_fact_id:snapshot.program_fact_id,candidate_ids});}catch{/* resource failure is UNKNOWN, not zero or a science blockage */}
   if(!await grantCurrent())throw deny();
-  const result=projectManagerAutonomousSeasonPlanV1({scope:snapshot.scope,program_fact_id:snapshot.program_fact_id,...plan.context,preview,resources,now_ms:Date.now()},previous);issuedPlans.set(result,snapshot);exactResources.set(result,resources);return result;
+  const result=projectManagerAutonomousSeasonPlanV1({scope:snapshot.scope,program_fact_id:snapshot.program_fact_id,...plan.context,preview,resources,engineering_qualifications,now_ms:Date.now()},previous);issuedPlans.set(result,snapshot);exactResources.set(result,resources);return result;
  }
  // Separate internal permitted write transaction; ordinary readSnapshot
  // remains READ ONLY. Only a plan object issued by this reader is accepted.

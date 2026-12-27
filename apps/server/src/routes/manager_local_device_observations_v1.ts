@@ -12,10 +12,15 @@ export type LocalDeviceDisplayResolverV1=(a:ManagerAuthorityV1)=>Promise<LocalDe
 // cannot silently inherit the previously selected capability.
 const MAX_LOCAL_RECORDS=512;
 type Binding={device_id:string;bound_ts_ms:number;device_mode?:string|null};
-type SkillRef={skill_id:string;version:string;binding_fact_id:string};
+type SkillRef={skill_id:string;version:string;binding_fact_id:string;definition_fact_id?:string};
 type ObservationCapability={device_id:string;admitted_since_ms:number;template_code:string|null;descriptor_version:string;registration_fact_id:string|null;skill_refs:SkillRef[];metrics:readonly DeviceObservationMetricDescriptorV1[]};
-export async function resolveLocalObservationCapabilitiesV1(c:PoolClient,a:ManagerAuthorityV1,g:LocalDeviceDisplayGrantV1,bindings:readonly Binding[],simulationMode?:'SIMULATED_TEST_ONLY'):Promise<ObservationCapability[]>{
- const admitted=bindings.filter(x=>g.device_ids.includes(x.device_id));
+// Existing display and independent scientific source admission share only
+// the read-only registration/Skill capability resolver. Neither caller obtains
+// an authorization from this function. Strict science is TEST_ONLY and
+// additionally requires the exact current definition (not legacy display).
+export async function resolveCurrentDeviceObservationCapabilitiesV1(c:PoolClient,a:Pick<ManagerAuthorityV1,'tenant_id'|'project_id'|'group_id'>,admittedDeviceIds:readonly string[],bindings:readonly Binding[],simulationMode?:'SIMULATED_TEST_ONLY',strictScience=false):Promise<ObservationCapability[]>{
+ if(strictScience&&simulationMode!=='SIMULATED_TEST_ONLY')return [];
+ const admitted=bindings.filter(x=>admittedDeviceIds.includes(x.device_id));
  if(!admitted.length)return [];
  const ids=admitted.map(x=>x.device_id);
  // Read the source facts (no projection refresh/DDL), because a stale registry
@@ -43,8 +48,9 @@ export async function resolveLocalObservationCapabilitiesV1(c:PoolClient,a:Manag
  if(states.length>512)throw Error('LOCAL_SKILL_RESOLUTION_LIMIT');
  const skillIds=[...new Set(states.map(r=>r.skill_id).filter(id))];
  const definitions=skillIds.length?(await c.query(`SELECT DISTINCT ON (record_json#>>'{payload,skill_id}',record_json#>>'{payload,version}')
-  fact_id,record_json#>>'{payload,skill_id}' AS skill_id,record_json#>>'{payload,version}' AS version,
+  fact_id,occurred_at,source,record_json#>>'{payload,skill_id}' AS skill_id,record_json#>>'{payload,version}' AS version,
   record_json#>>'{payload,status}' AS status,record_json#>>'{payload,enabled}' AS enabled,
+  record_json#>>'{payload,category}' AS category,
   count(*) OVER(PARTITION BY record_json#>>'{payload,skill_id}',record_json#>>'{payload,version}',occurred_at) AS timestamp_count
   FROM public.facts WHERE record_json @> jsonb_build_object('type','skill_definition_v1','payload',jsonb_build_object('tenant_id',$1::text,'project_id',$2::text,'group_id',$3::text)) AND record_json#>>'{payload,tenant_id}'=$1
   AND record_json#>>'{payload,project_id}'=$2 AND record_json#>>'{payload,group_id}'=$3
@@ -86,12 +92,19 @@ export async function resolveLocalObservationCapabilitiesV1(c:PoolClient,a:Manag
    const selected=current.find(r=>r.skill_id===required.skill_id);
    const definition=definitions.find(r=>r.skill_id===required.skill_id&&r.version===required.version);
    if(!selected||Number(selected.timestamp_count)!==1||selected.status!=='ACTIVE'||selected.version!==required.version||selected.category!==required.category||selected.rollout_mode!=='DIRECT'||selected.trigger_stage!==required.trigger_stage||!id(selected.fact_id)||selected.source!=='api/skill_registry/v1'||(definition&&(Number(definition.timestamp_count)!==1||definition.status!=='ACTIVE'||definition.enabled==='false')))return [];
-   admittedSince=Math.max(admittedSince,epoch(selected.occurred_at));
-   skillRefs.push({skill_id:required.skill_id,version:required.version,binding_fact_id:selected.fact_id});
+   if(strictScience&&(!definition||definition.source!=='api/skill_registry/v1'||definition.category!==required.category||definition.enabled!=='true'||!id(definition.fact_id)||!Number.isFinite(epoch(definition.occurred_at))))return [];
+   admittedSince=Math.max(admittedSince,epoch(selected.occurred_at),strictScience?epoch(definition.occurred_at):0);
+   skillRefs.push({skill_id:required.skill_id,version:required.version,binding_fact_id:selected.fact_id,...(strictScience?{definition_fact_id:definition.fact_id}:{})});
   }
   if(!Number.isFinite(admittedSince)||admittedSince>Date.now())return [];
   return [{device_id:b.device_id,admitted_since_ms:admittedSince,template_code:template.template_code,descriptor_version:template.observation_descriptor_version,registration_fact_id:reg.fact_id,skill_refs:skillRefs,metrics}];
  }).sort((x,y)=>x.device_id.localeCompare(y.device_id));
+}
+
+// Display still requires its own pre-checked grant and retains legacy
+// compatibility. It cannot be forwarded as a scientific support permit.
+export function resolveLocalObservationCapabilitiesV1(c:PoolClient,a:ManagerAuthorityV1,g:LocalDeviceDisplayGrantV1,bindings:readonly Binding[],simulationMode?:'SIMULATED_TEST_ONLY'){
+ return resolveCurrentDeviceObservationCapabilitiesV1(c,a,g.device_ids,bindings,simulationMode);
 }
 
 const epoch=(x:unknown)=>x instanceof Date?x.getTime():typeof x==='string'?Date.parse(x):NaN;

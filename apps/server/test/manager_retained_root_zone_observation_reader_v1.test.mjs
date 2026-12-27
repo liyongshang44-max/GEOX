@@ -1,0 +1,76 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+import {randomUUID} from 'node:crypto';
+import {ingestTelemetryV1} from '../src/services/telemetry_ingest_service_v1.ts';
+import {appendSkillDefinitionFact,appendSkillBindingFact} from '../src/domain/skill_registry/facts.ts';
+import {createManagerRetainedRootZoneIrrigationReaderV1} from '../src/services/manager_retained_root_zone_observation_reader_v1.ts';
+import {semanticHashV1} from '../src/domain/twin_runtime/canonical_identity_v1.ts';
+import {createNativeAutonomousReaderFixture} from './manager_autonomous_native_authority_fixture.mjs';
+import {builtinCropSkillV1} from '../../../packages/crop-skills/src/index.ts';
+import {nativeScienceJourneyFixture} from './manager_native_science_journey_fixture.mjs';
+import {evaluateMaizeIrrigationReferenceV1} from '../src/domain/agronomy/maize-irrigation-reference-v1.mjs';
+const pg=process.env.GEOX_TEST_SOWING_PGLITE_MODULE;
+test('independent registered device + admitted synthetic support drives original MCFT, never ordinary depth probe', {skip:!pg},async t=>{
+ const {PGlite}=await import(pg),db=new PGlite();t.after(()=>db.close());
+ const query=async(sql,args)=>{const r=await db.query(sql,args);return {...r,rowCount:r.rows.length||r.affectedRows||0};},conn={query};
+ await db.exec(`CREATE TABLE facts(fact_id text PRIMARY KEY,occurred_at timestamptz,source text,record_json jsonb);
+ CREATE TABLE field_index_v1(tenant_id text,project_id text,group_id text,field_id text);
+ CREATE TABLE field_polygon_v1(tenant_id text,field_id text,polygon_geojson_json jsonb,updated_ts_ms bigint);
+ CREATE TABLE field_season_index_v1(tenant_id text,field_id text,season_id text,start_date date,end_date date,crop text,status text,updated_ts_ms bigint);
+ CREATE TABLE twin_fact_visibility_epoch_v1(visibility_epoch_id text PRIMARY KEY,status text); INSERT INTO twin_fact_visibility_epoch_v1 VALUES('visibility-epoch-testing','ACTIVE');
+ CREATE TABLE twin_fact_visibility_index_v1(fact_id text PRIMARY KEY,visibility_epoch_id text,visibility_anchor_xid8 xid8);
+ CREATE TABLE device_index_v1(tenant_id text,device_id text,display_name text,device_mode text);
+ CREATE TABLE device_binding_index_v1(tenant_id text,device_id text,field_id text,bound_ts_ms bigint);
+ CREATE TABLE device_status_index_v1(tenant_id text,device_id text,last_telemetry_ts_ms bigint,last_heartbeat_ts_ms bigint,battery_percent int,rssi_dbm int,fw_ver text,updated_ts_ms bigint,PRIMARY KEY(tenant_id,device_id));`);
+ await db.exec(await readFile(new URL('../db/migrations/2026_06_06_c8_formal_e2e_telemetry_projection_v1.sql',import.meta.url),'utf8'));
+ const time=Date.now(),triple={tenant_id:'TEST_ONLY-independent-tenant',project_id:'project',group_id:'group'},field='independent-field',scope={...triple,field_id:field},ss={...scope,season_id:'season',zone_id:'test-zone'};
+ const day=n=>new Date(time+n*86400000).toISOString().slice(0,10),iso=ms=>new Date(ms).toISOString(),until=time+600000;
+ const program={fact_id:'independent-program-'+randomUUID(),source:'manager/field-program/v1',occurred_at:iso(time),payload:{...scope,season_id:ss.season_id,program_id:'independent-program',crop_code:'CORN',crop_skill_snapshot:builtinCropSkillV1('CORN'),status:'DRAFT',name:'TEST_ONLY independent program',created_ts:time,updated_ts:time,goal_profile:{yield_priority:'medium',quality_priority:'medium',residue_priority:'medium',water_saving_priority:'medium',cost_priority:'medium'},constraints:{forbid_pesticide_classes:[],forbid_fertilizer_types:[],max_irrigation_mm_per_day:85,manual_approval_required_for:[],allow_night_irrigation:false},budget:null,variety_code:'TEST_ONLY-corn',manager_reported_sowing:{earliest_date:day(-80),latest_date:day(-80)},targets:{yield_target_basis:{product_type:'GRAIN_MAIZE',moisture_pct:null,semantics:'MANAGER_DECLARED_PRODUCTION_TARGET'},planned_area_ha:20,yield_kg_per_ha:10000,seasonal_irrigation_mm:null}}};
+ await query('INSERT INTO field_index_v1 VALUES($1,$2,$3,$4)',Object.values(scope));await query('INSERT INTO field_index_v1 VALUES($1,$2,$3,$4)',[...Object.values(triple),'other-field']);
+ await query('INSERT INTO field_polygon_v1 VALUES($1,$2,$3,$4)',[scope.tenant_id,field,{type:'Polygon',coordinates:[[[5.2,52.1],[5.208,52.1],[5.208,52.104],[5.2,52.104],[5.2,52.1]]]},time]);
+ await query('INSERT INTO field_season_index_v1 VALUES($1,$2,$3,$4,$5,$6,$7,$8)',[scope.tenant_id,field,ss.season_id,day(-80),day(20),'CORN','ACTIVE',time]);
+ await query('INSERT INTO facts VALUES($1,$2,$3,$4)',[program.fact_id,program.occurred_at,program.source,{type:'field_program_v1',payload:program.payload}]);
+ const skill={...triple,skill_id:'sensor_quality_inference_v1',version:'v1',category:'OBSERVABILITY',scope_type:'DEVICE',rollout_mode:'DIRECT',trigger_stage:'before_recommendation'},source='TEST_ONLY-independent-simulator',bound=time-1000;
+ const def=await appendSkillDefinitionFact(conn,{...skill,display_name:'TEST_ONLY observation',status:'ACTIVE',enabled:true,input_schema_digest:'test',output_schema_digest:'test'});
+ const bind=(d,status)=>appendSkillBindingFact(conn,{...skill,status,bind_target:d,changed_by_actor_id:'TEST_ONLY-installer',changed_by_token_id:'TEST_ONLY-install',change_reason:'Independent simulated installation fixture'});
+ const entry=async(kind)=>{
+  const d='TEST_ONLY-device-'+randomUUID(),r='reg-'+randomUUID(),bid='test:installation-'+randomUUID();
+  await query('INSERT INTO facts VALUES($1,$2,$3,$4)',[r,iso(bound),'control',{type:'device_registered_v1',entity:{tenant_id:scope.tenant_id,device_id:d},payload:{device_mode:'simulator',device_template:'soil_probe',created_ts_ms:bound}}]);
+  await query('INSERT INTO device_index_v1 VALUES($1,$2,$3,$4)',[scope.tenant_id,d,d,'simulator']);
+  await query('INSERT INTO device_binding_index_v1 VALUES($1,$2,$3,$4)',[scope.tenant_id,d,field,bound]);
+  const b=await bind(d,'ACTIVE'),body={scope:ss,device_id:d,field_bound_ts_ms:bound,binding_id:bid,test_only:true,
+    support:kind==='point'?{kind:'POINT_SUPPORT',measurement_depth_mm:200}:{kind:'SYNTHETIC_ROOT_ZONE_MEAN',root_zone_depth_mm:'1000.000000',support_ref:'test:virtual-root-zone-support'},
+    operator:kind==='point'?null:{test_only:true,kind:'SYNTHETIC_ROOT_ZONE_MEAN_H1_V1',binding_id:bid,support_ref:'test:virtual-root-zone-support',observation_variance:0.000025,variance_source_ref:'test:independent-simulation-variance',effective_from:iso(bound),effective_until:iso(until)}};
+  const e={support:{...body,ref:{ref:bid,hash:semanticHashV1(body)}},installation_ref:bid,registration_fact_id:r,template_code:'soil_probe',skill_refs:[{skill_id:skill.skill_id,version:'v1',binding_fact_id:b.fact_id,definition_fact_id:def.fact_id}],source,max_age_ms:60000};
+  return {...e,content_sha256:semanticHashV1(e)};
+ };
+ const point=await entry('point'),aggregate=await entry('aggregate');let catalog=[point],sequence=0;
+ const reader=createManagerRetainedRootZoneIrrigationReaderV1({db:conn,admission:{scope:ss,program_fact_id:program.fact_id,approval_ref:'TEST_ONLY-independent-source',valid_until_ms:until,test_only:true,production_hold:true,physical_execution:false,source_lane:'SIMULATED_DEV_ONLY',readCurrentSupport:()=>catalog}});
+ const native=nativeScienceJourneyFixture({A:field,profile:{scope},subject:'s',expires:iso(until),query,retainedRootZoneReader:reader});
+ const serviceScope={...scope,season_id:ss.season_id,program_id:program.payload.program_id};
+ const delegation={scope:serviceScope,approval_ref:'TEST_ONLY-independent-service',principal_kind:'SERVICE',service_id:'TEST_ONLY-independent-service',delegated_actor_id:'fdw_s',owner_subject:'s',mapping_version:'fdw-local-mapping-v1',test_only:true,production_hold:true,valid_until_ms:until,actions:['READ_FIELD_PROGRAM','READ_DECISION_BASIS','READ_PRODUCTION_INPUTS','READ_FIELD_GEOMETRY']};
+ const service=createNativeAutonomousReaderFixture({pool:{connect:async()=>({query,release(){}})},scope:serviceScope,programFactId:program.fact_id,delegation,readOwner:()=>({status:'ACTIVE',expires_at:iso(until),field_grants:delegation.actions,autonomous_service_grant:{...delegation,status:'ACTIVE'}}),sources:native.sources,profile:{scope,tenantRef:{issuer:'TEST_ONLY-independent-issuer',id:scope.tenant_id,version:'1'}}});
+ t.after(()=>service.close());
+ const emit=async(e,value,flags=['OK'])=>{await new Promise(r=>setTimeout(r,5));return ingestTelemetryV1(conn,{tenant_id:scope.tenant_id,device_id:e.support.device_id,metric:'soil_moisture',value,unit:'%VWC',ts_ms:Date.now()},{source,...scope,quality_flags:flags,confidence:1,source_lane:'SIMULATED_DEV_ONLY',is_simulated:true,formal_eligible:false,evidence_level:'DEBUG',dev_source:'DEVICE_SIMULATOR_V1'});};
+ const run=()=>native.activateRaw(program,++sequence);
+ const hold=async(reason)=>{assert.deepEqual(await run(),{status:'HOLD',reason});const snap=await service.readSnapshot(),p=snap.production_plan.sources.current_science_preview;assert.equal(snap.program_fact_id,program.fact_id);assert.equal(p.results?.irrigation?.status??'NOT_EVALUATED','NOT_EVALUATED');assert.equal((p.candidates??[]).some(x=>x.candidate_id==='IRRIGATION_REVIEW'),false);console.log('MCFT_NATIVE_HOLD',reason,p.status,p.results?.irrigation?.status??'NOT_EVALUATED');};
+ await emit(point,35);await hold('MCFT_POINT_TO_ROOT_ZONE_MAPPING_NOT_ESTABLISHED');
+ catalog=[point,aggregate];const dry=await emit(aggregate,23);await emit(point,35);
+ async function verify(observation,n){
+   const out=await run();assert.equal(out.raw_observation_ref?.ref,'test:'+observation.observation.fact_id,JSON.stringify(out));
+   const s=native.exportTestState().rawResults.at(-1)[1];
+   assert.equal(s.trajectory.length,72);assert.equal(s.kc.kc,0.6);assert.match(s.state.observation_device_capability.ref,/^test:registered-root-zone-capability-/);
+   const ref=evaluateMaizeIrrigationReferenceV1({test_only:true,program,scope:s.context.scope,decision_cutoff:new Date().toISOString(),context:s.context});assert.equal(ref.status,'REFERENCE_EVALUATED',JSON.stringify(ref.reasons));assert.equal(ref.candidate_work.length,n);
+   const preview=(await service.readSnapshot()).production_plan.sources.current_science_preview;
+   assert.equal(preview.status,'CURRENT_REFERENCE_PREVIEW',JSON.stringify(preview));
+   assert.equal(preview.results.irrigation.status,'REFERENCE_EVALUATED');assert.equal(preview.candidates.filter(x=>x.candidate_id==='IRRIGATION_REVIEW').length,n);assert.equal(preview.science_selection.find(x=>x.role==='irrigation.state_ref').ref,s.context.state_ref.ref);assert.equal(preview.science_selection.find(x=>x.role==='irrigation.forecast_ref').ref,s.context.forecast_ref.ref);assert.equal(preview.action_authority,false);assert.equal(preview.production_eligible,false);console.log('MCFT_NATIVE_REFERENCE',JSON.stringify({state:s.context.state_ref.ref,forecast:s.context.forecast_ref.ref,raw_observation:out.raw_observation_ref.ref,irrigation_candidates:n,depletion_mm:preview.reference_summary.irrigation_days.map(d=>d.depletion_mm)}));
+ }
+ await verify(dry,1);await emit(aggregate,23,['SUSPECT']);await hold('MCFT_RAW_OBSERVATION_OR_SUPPORT_INVALID');
+ const wet=await emit(aggregate,25.4);await verify(wet,0);
+ catalog=null;await hold('MCFT_SCIENTIFIC_SOURCE_NOT_CURRENT');catalog=[point,aggregate];await verify(wet,0);
+ await query('UPDATE device_binding_index_v1 SET field_id=$1,bound_ts_ms=$2 WHERE device_id=$3',['other-field',Date.now(),aggregate.support.device_id]);
+ await hold('MCFT_DEVICE_CAPABILITY_OR_BINDING_NOT_CURRENT');
+ const replacement=await entry('aggregate');catalog=[point,replacement];const fresh=await emit(replacement,23);await verify(fresh,1);
+ await new Promise(r=>setTimeout(r,5));await bind(replacement.support.device_id,'DISABLED');await hold('MCFT_DEVICE_CAPABILITY_OR_BINDING_NOT_CURRENT');
+});

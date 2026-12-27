@@ -62,3 +62,12 @@ test('wrong quantity, receipt token and unit, foreign binding, duplicate tied ra
  f.rows[3]=raw('receipt_quantity',f.rawUnit,f.quantity,now+1000);f.rows.push(f.rows[3]);await check();f.rows.pop();
  f.setField('foreign');await check();f.setField('field');f.setBound(now);await check();f.setBound(now-1000);f.allow(false);await check();
 });
+
+test('ordinary scientific reference cannot be promoted to engineering action merely by renaming kind/candidate or extending old grant',async()=>{
+ const f=fixture('BASE_FERTILIZATION');
+ const candidate_id='TEST_ONLY_N_TOP_WORK',kind='TOP_DRESSING_SIMULATION' as const;
+ const plan={...f.input.plan,lines:[{...f.input.plan.lines[0],candidate_id,measure:{kind,area_ha:null,condition:'ENGINEERING_INTERFACE_ONLY_NOT_AGRONOMIC' as const}}]};
+ f.ports.bindings[0]={...f.ports.bindings[0],candidate_id,kind};
+ assert.equal((await prepareManagerSimulatedMeasureV1({...f.input,candidate_id,plan,consent:{...f.input.consent,candidate_id,kind}},f.ports)).status,'HOLD');
+ assert.equal((await prepareManagerSimulatedMeasureV1({...f.input,candidate_id,plan,consent:{...f.input.consent,candidate_id,kind,engineering_source_ref:'test-source'}},f.ports)).status,'HOLD');
+});

@@ -5,7 +5,7 @@ import {composeManagerRawIrrigationV1,composeManagerModeledCalendarIrrigationV1}
 import {composeCustomerScienceReadersV1} from '../src/domain/decision/manager_customer_science_composition_v1.ts';
 
 // Injected provider sources are synthetic; browser forms still create every manager record.
-export function nativeScienceJourneyFixture({A,profile,subject,expires,query,sowing,includePK=false,restoredTestState=null,nativeVisibility=false}){
+export function nativeScienceJourneyFixture({A,profile,subject,expires,query,sowing,includePK=false,restoredTestState=null,nativeVisibility=false,retainedRootZoneReader=null}){
  let epoch=0,pendingActivation=null,rootZoneSupportEpoch=null;
  const snapshots=new Map(),simulatedDepletion=new Map(),rawResults=new Map();
  const day=(offset)=>new Date(Date.now()+offset*86400000).toISOString().slice(0,10);
@@ -55,17 +55,19 @@ export function nativeScienceJourneyFixture({A,profile,subject,expires,query,sow
  const ref=(r,x)=>({role:r,ref:x.fact_id,sha256:x.content_sha256});
  const waterRef=(name)=>({ref:name,hash:digest(name)});
  // Separate retained synthetic environment/science setup, NOT device output.
- const activateRaw=async(program,n,{fact_id,ts_ms,modeledThermal=null,retainedThermalIdentity=null})=>{
+ const activateRaw=async(program,n,{fact_id,ts_ms,modeledThermal=null,retainedThermalIdentity=null}={})=>{
   const scope={...profile.scope,field_id:A,season_id:program.payload.season_id,zone_id:'test-zone'};
-  const row=(await query('SELECT record_json FROM public.facts WHERE fact_id=$1',[fact_id])).rows;
-  assert.equal(row.length,1);const record=row[0].record_json,o=record.payload;
-  const origin=(await query('SELECT record_json FROM public.facts WHERE fact_id=$1',[o.source_fact_id])).rows[0]?.record_json;
-  // This is independent TEST_ONLY installation metadata, not inferred from
-  // the incoming reading. Ordinary point sensor bindings have no H=1 support.
-  const device='TEST_ONLY-rootzone-scenario-probe';
-  const currentBinding=(await query('SELECT field_id,bound_ts_ms FROM public.device_binding_index_v1 WHERE tenant_id=$1 AND device_id=$2 LIMIT 2',[scope.tenant_id,device])).rows;
-  assert(currentBinding.length===1&&currentBinding[0].field_id===A&&Number(currentBinding[0].bound_ts_ms)<=ts_ms,'RAW_SOIL_SCOPE_BINDING');
-  assert.equal(o.observed_at_ts_ms,ts_ms);
+  let record,o,origin,device,currentBinding;
+  if(!retainedRootZoneReader){
+   // Legacy isolated scenario's explicitly configured simulated source.
+   const row=(await query('SELECT record_json FROM public.facts WHERE fact_id=$1',[fact_id])).rows;
+   assert.equal(row.length,1);record=row[0].record_json;o=record.payload;
+   origin=(await query('SELECT record_json FROM public.facts WHERE fact_id=$1',[o.source_fact_id])).rows[0]?.record_json;
+   device='TEST_ONLY-rootzone-scenario-probe';
+   currentBinding=(await query('SELECT field_id,bound_ts_ms FROM public.device_binding_index_v1 WHERE tenant_id=$1 AND device_id=$2 LIMIT 2',[scope.tenant_id,device])).rows;
+   assert(currentBinding.length===1&&currentBinding[0].field_id===A&&Number(currentBinding[0].bound_ts_ms)<=ts_ms,'RAW_SOIL_SCOPE_BINDING');
+   assert.equal(o.observed_at_ts_ms,ts_ms);
+  }
 
   const period=(await query('SELECT start_date::text AS start_date,end_date::text AS end_date FROM public.field_season_index_v1 WHERE tenant_id=$1 AND field_id=$2 AND season_id=$3',[scope.tenant_id,A,scope.season_id])).rows[0];
   assert(period);const sowing=program.payload.manager_reported_sowing;
@@ -93,17 +95,28 @@ export function nativeScienceJourneyFixture({A,profile,subject,expires,query,sow
   const soilConfig={schema_version:'mcft_customer_scalar_runtime_config_v1',test_only:true,scope,effective_from:logical,effective_until:end,support:{kind:'SINGLE_EFFECTIVE_ROOT_ZONE',soil_type:'TEST_ONLY virtual mineral soil',support_ref:'test:virtual-root-zone-support'},hydraulic:{root_depth_mm:parameter('1000.000000','Root depth'),field_capacity_fraction:parameter('0.310000','Field capacity'),wilting_point_fraction:parameter('0.190000','Wilting point'),saturation_fraction:parameter('0.450000','Saturation')},dynamics:{runoff_fraction:'0.000000',drainage_coefficient_per_hour:'0.100000',structural_process_stddev_mm_per_hour:'0.010000',rainfall_relative_stddev:'0.100000',crop_et_relative_stddev:'0.100000',executed_irrigation_relative_stddev:'0.100000'},dynamics_source_ref:'test:virtual-soil-setup',parameter_uncertainty:'UNKNOWN_NOT_PROPAGATED'};
   const hours=Array.from({length:72},(_,i)=>({end:new Date(Date.parse(nextHour)+(i+1)*h).toISOString(),et0_mm:0.25,rain_mm:0}));
   const mapping={R5_DENT_OR_LATER_PRE_R6_MODEL_ESTIMATE:['LATE_SEASON']},schedule=[{stage_code:'LATE_SEASON',kc:0.6}];
-  const bindingId='test:virtual-rootzone-installation',bound=Number(currentBinding[0].bound_ts_ms);
-  // Keep the first admitted installation epoch across subsequent observations
-  // and fixture recovery; a later current binding cannot upgrade old evidence.
-  rootZoneSupportEpoch??=bound;
-  const supportBinding={scope,device_id:device,field_bound_ts_ms:rootZoneSupportEpoch,binding_id:bindingId,test_only:true,
-   support:{kind:'SYNTHETIC_ROOT_ZONE_MEAN',root_zone_depth_mm:'1000.000000',support_ref:'test:virtual-root-zone-support'},
-   operator:{test_only:true,kind:'SYNTHETIC_ROOT_ZONE_MEAN_H1_V1',binding_id:bindingId,support_ref:'test:virtual-root-zone-support',
-    observation_variance:0.000025,variance_source_ref:'test:virtual-synthetic-observation-variance',
-    effective_from:new Date(rootZoneSupportEpoch).toISOString(),effective_until:end}};
-  const compose=modeledThermal?composeManagerModeledCalendarIrrigationV1:composeManagerRawIrrigationV1;
-  const raw=compose({program,...(modeledThermal?{modeledThermal:{...modeledThermal,wall_as_of:logical}}:{thermal}),soil:{...soilConfig,ref:mk('soil',soilConfig)},observation:{raw_fact_id:o.source_fact_id,raw_record:origin,observation_fact_id:fact_id,observation_record:record,current_binding:{device_id:device,field_id:currentBinding[0].field_id,bound_ts_ms:bound},admitted_support:{...supportBinding,ref:mk('virtual-rootzone-installation',supportBinding)}},weather:{scope,available_at:logical,valid_until:end,semantics:'FAO56_GRASS_PM_HOURLY_ET0_RAIN_MM',ref:mk('weather',hours),hours},waterUse:{scope,available_at:logical,valid_until:end,ref:mk('water-use',{mapping,schedule}),mapping,schedule},methodComparison:fact(program,'test-method-evidence-raw-'+n,{scope,program_fact_id:program.fact_id,valid_until:end,semantics:'VERIFIED_METHOD_EFFICIENCY_COMPARISON_TEST_ONLY',options:[{method:'TEST_ONLY 滴灌',facility_ref:'test-facility',efficiency:0.8},{method:'TEST_ONLY 喷灌',facility_ref:'test-facility',efficiency:0.7}]})});
+  const input={program,...(modeledThermal?{modeledThermal:{...modeledThermal,wall_as_of:logical}}:{thermal}),soil:{...soilConfig,ref:mk('soil',soilConfig)},weather:{scope,available_at:logical,valid_until:end,semantics:'FAO56_GRASS_PM_HOURLY_ET0_RAIN_MM',ref:mk('weather',hours),hours},waterUse:{scope,available_at:logical,valid_until:end,ref:mk('water-use',{mapping,schedule}),mapping,schedule},methodComparison:fact(program,'test-method-evidence-raw-'+n,{scope,program_fact_id:program.fact_id,valid_until:end,semantics:'VERIFIED_METHOD_EFFICIENCY_COMPARISON_TEST_ONLY',options:[{method:'TEST_ONLY 滴灌',facility_ref:'test-facility',efficiency:0.8},{method:'TEST_ONLY 喷灌',facility_ref:'test-facility',efficiency:0.7}]})};
+  let raw;
+  if(retainedRootZoneReader){
+   // Product reader discovers the current eligible device from independently
+   // admitted installation support + live Skill and retained observations.
+   // No fixture device ID or observed quantity is supplied to the reader.
+   const selected=await retainedRootZoneReader(input);
+   if(selected.status!=='REFERENCE_COMPOSED'){epoch=0;return {status:'HOLD',reason:selected.reason};}
+   raw=selected.reference;
+  }else{
+   const bindingId='test:virtual-rootzone-installation',bound=Number(currentBinding[0].bound_ts_ms);
+   // Keep the first admitted installation epoch across subsequent observations
+   // and fixture recovery; a later current binding cannot upgrade old evidence.
+   rootZoneSupportEpoch??=bound;
+   const supportBinding={scope,device_id:device,field_bound_ts_ms:rootZoneSupportEpoch,binding_id:bindingId,test_only:true,
+    support:{kind:'SYNTHETIC_ROOT_ZONE_MEAN',root_zone_depth_mm:'1000.000000',support_ref:'test:virtual-root-zone-support'},
+    operator:{test_only:true,kind:'SYNTHETIC_ROOT_ZONE_MEAN_H1_V1',binding_id:bindingId,support_ref:'test:virtual-root-zone-support',
+     observation_variance:0.000025,variance_source_ref:'test:virtual-synthetic-observation-variance',
+     effective_from:new Date(rootZoneSupportEpoch).toISOString(),effective_until:end}};
+   const compose=modeledThermal?composeManagerModeledCalendarIrrigationV1:composeManagerRawIrrigationV1;
+   raw=compose({...input,observation:{raw_fact_id:o.source_fact_id,raw_record:origin,observation_fact_id:fact_id,observation_record:record,current_binding:{device_id:device,field_id:currentBinding[0].field_id,bound_ts_ms:bound},admitted_support:{...supportBinding,ref:mk('virtual-rootzone-installation',supportBinding)}}});
+  }
   assert(raw,'RAW_IRRIGATION_EXACT_SOURCES_UNAVAILABLE');
   await nativeSource(program,n,null,raw);epoch=n;
   return {raw_observation_ref:raw.state.observation,model_stage:raw.stage.resolved_biological_stage,model_kc:raw.kc.kc,thermal_bounds:raw.thermal_bounds,thermal_history_reference:raw.thermal_history_reference,simulated_calendar_reference:raw.simulated_calendar_reference??null,depletion_mm:raw.context.daily_points.map(d=>d.depletion_mm),state_ref:raw.context.state_ref,forecast_ref:raw.context.forecast_ref};

@@ -38,11 +38,19 @@ type RootZoneSupportBindingV1={
  scope:Scope;device_id:string;field_bound_ts_ms:number;binding_id:string;
  test_only:true;support:CustomerScalarObservationV1['support'];operator:SyntheticRootZoneOperatorV1|null;
 };
+export type ManagerRawRootZoneDeviceCapabilityV1={
+ scope:Scope;device_id:string;bound_ts_ms:number;registration_fact_id:string;template_code:string;descriptor_version:string;
+ skill_refs:readonly {skill_id:string;version:string;binding_fact_id:string;definition_fact_id:string}[];
+ installation_ref:string;source_admission_ref:string;source_admission_sha256:string;ref:Ref;
+};
 export type ManagerRawIrrigationObservationEvidenceV1={
  raw_fact_id:string;raw_record:Record<string,any>;
  observation_fact_id:string;observation_record:Record<string,any>;
  current_binding:{device_id:string;field_id:string;bound_ts_ms:number};
  admitted_support:RootZoneSupportBindingV1&{ref:Ref};
+ // A retained read of the current registry is an additional provenance pin;
+ // the hash alone is never a registration/installation/science grant.
+ admitted_device_capability?:ManagerRawRootZoneDeviceCapabilityV1;
 };
 const sha=(s:string)=>createHash('sha256').update(s).digest('hex');
 const testRef=(s:unknown)=>typeof s==='string'&&s.startsWith('test:')&&s.length>5;
@@ -84,9 +92,19 @@ export function resolveManagerRawRootZoneObservationV1(
      support.root_zone_depth_mm!==soil.hydraulic.root_depth_mm.value||
      !num(op.observation_variance,0.000000000001,1)||!instant(op.effective_from)||!instant(op.effective_until)||
      op.effective_from>observed_at||op.effective_until<=observed_at)return null;
+  let capabilityRef:Ref|null=null;
+  if(e.admitted_device_capability){
+   const {ref:cap,...body}=e.admitted_device_capability;
+   if(!ref(cap)||cap.hash!==semanticHashV1(body)||!same(body.scope,scope)||body.device_id!==device||
+    body.bound_ts_ms!==c.bound_ts_ms||!/^sha256:[0-9a-f]{64}$/.test(body.source_admission_sha256)||
+    ![body.registration_fact_id,body.template_code,body.descriptor_version,body.installation_ref,body.source_admission_ref].every(v=>typeof v==='string'&&v.length>0)||
+    !Array.isArray(body.skill_refs)||!body.skill_refs.length||!body.skill_refs.every(r=>[r.skill_id,r.version,r.binding_fact_id,r.definition_fact_id].every(v=>typeof v==='string'&&v.length>0)))return null;
+   capabilityRef=cap;
+  }
   return {scope,observed_at,vwc_fraction:o.value/100,vwc_stddev:Math.sqrt(op.observation_variance),
    support_ref:support.support_ref,semantics:'ROOT_ZONE_EFFECTIVE_VWC_FRACTION' as const,
-   ref:{ref:'test:'+e.observation_fact_id,hash:semanticHashV1(obs)},raw_ref:{ref:'test:'+rawId,hash:semanticHashV1(raw)},support_binding_ref:bindingRef};
+   ref:{ref:'test:'+e.observation_fact_id,hash:semanticHashV1(obs)},raw_ref:{ref:'test:'+rawId,hash:semanticHashV1(raw)},support_binding_ref:bindingRef,
+   ...(capabilityRef?{device_capability_ref:capabilityRef}:{})};
  }catch{return null;}
 }
 
@@ -143,7 +161,7 @@ function compose(input:RawIrrigationInputV1|Omit<RawIrrigationInputV1,'thermal'>
   const config:CustomerScalarRuntimeConfigV1={...rest,crop_stage_code:kc.stage_code,crop_context_ref:stageRef.ref,kc_decimal:six(kc.kc)};
   const valid=validateCustomerScalarRuntimeConfigV1(config),depth=Number(valid.math_config.root_zone_depth_mm);
   if(!num(o.vwc_fraction,Number(soil.hydraulic.wilting_point_fraction.value),Number(soil.hydraulic.saturation_fraction.value)))return null;
-  const state={scope,logical_time:asOf,forecast_initial_condition_at:start,observation:o.ref,raw_observation_origin:o.raw_ref,observation_support_binding:o.support_binding_ref,observed_at:o.observed_at,alignment_semantics:'CURRENT_HOUR_SAMPLE_INITIAL_CONDITION_AT_NEXT_HOUR_TEST_ONLY',...(modeledReference?{modeled_calendar_reference:modeledReference}:{}),config_hash:valid.config_hash,storage_mm:six(o.vwc_fraction*depth),storage_variance_mm2:twelve((o.vwc_stddev*depth)**2)};
+  const state={scope,logical_time:asOf,forecast_initial_condition_at:start,observation:o.ref,raw_observation_origin:o.raw_ref,observation_support_binding:o.support_binding_ref,...(o.device_capability_ref?{observation_device_capability:o.device_capability_ref}:{}),observed_at:o.observed_at,alignment_semantics:'CURRENT_HOUR_SAMPLE_INITIAL_CONDITION_AT_NEXT_HOUR_TEST_ONLY',...(modeledReference?{modeled_calendar_reference:modeledReference}:{}),config_hash:valid.config_hash,storage_mm:six(o.vwc_fraction*depth),storage_variance_mm2:twelve((o.vwc_stddev*depth)**2)};
   const stateRef=derived(state);
   let previous={config_hash:valid.config_hash,logical_time:start,state_ref:stateRef.ref,storage_mm:state.storage_mm,storage_variance_mm2:state.storage_variance_mm2};
   let et=0;const trajectory:{end:string;horizon_hour:number;state_ref:string;depletion:string;mass_balance_error_mm:string}[]=[],daily:{day_start:string;day_end:string;et0_mm_day:number;depletion_mm:number}[]=[];let endState:ReturnType<typeof executeCustomerHourlyWaterBalanceV1>|null=null;

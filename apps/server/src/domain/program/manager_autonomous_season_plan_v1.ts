@@ -8,7 +8,7 @@ type Scope={tenant_id:string;project_id:string;group_id:string;field_id:string;s
 const keys=['tenant_id','project_id','group_id','field_id','season_id','program_id'] as const;
 const id=(x:unknown):x is string=>typeof x==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$/.test(x);
 const same=(a:Scope,b:Scope)=>keys.every(k=>id(a?.[k])&&a[k]===b?.[k]);
-type Unit='SEEDS'|'M3_GROSS'|'KG_PRODUCT';
+type Unit='SEEDS'|'M3_GROSS'|'KG_PRODUCT'|'KG_HARVEST_CAPACITY';
 type Window={start_ms:number;end_ms:number};
 type ResourceRow={candidate_id:string;resource_ref:string;available_quantity:number|null;quantity_unit:Unit;duration_ms:number|null;windows:Window[]};
 export type AutonomousSimulatedResourceSnapshotV1={
@@ -23,11 +23,30 @@ const instant=(x:unknown)=>typeof x==='string'&&Number.isFinite(Date.parse(x))?D
 type Baseline=ReturnType<typeof managerSeasonalScienceBaselineV1>;
 type Candidate=Baseline['phases'][number]['steps'][number]['candidates'][number];
 type Line={
- candidate_id:string;phase:string;measure:Candidate['measure'];required_quantity:number|null;quantity_unit:Unit;resource_ref:string|null;resource_available_quantity:number|null;shortfall_quantity:number|null;
+ candidate_id:string;phase:string;measure:Candidate['measure']|{kind:EngineeringWorkKindV1;area_ha:null;condition:'ENGINEERING_INTERFACE_ONLY_NOT_AGRONOMIC'};engineering_qualification?:EngineeringWorkQualificationV1;required_quantity:number|null;quantity_unit:Unit;resource_ref:string|null;resource_available_quantity:number|null;shortfall_quantity:number|null;
  status:'NO_WORK_NEEDED'|'AWAIT_QUANTITY'|'AWAIT_RESOURCE'|'HOLD_SHORTFALL'|'HOLD_SHARED_RESOURCE_CONFLICT'|'AWAIT_SCIENCE_WINDOW'|'HOLD_RESOURCE_WINDOW'|'CONDITIONAL_SCHEDULE_REFERENCE';
  reason:string;proposed_window:Window|null;science_window_ref:string|null;action_authority:false;
 };
-type Input={scope:Scope;program_fact_id:string;crop_code:string;planned_area_ha:number|null;season_start:string|null;season_end:string|null;preview:Record<string,unknown>;resources:AutonomousSimulatedResourceSnapshotV1|null;now_ms:number};
+// Independently admitted engineering interface fixture only. These IDs and
+// measures cannot be mistaken for ADR's N_TOP or technical harvest reference.
+export type EngineeringWorkKindV1='TOP_DRESSING_SIMULATION'|'HARVEST_SIMULATION';
+export type EngineeringWorkCandidateV1='TEST_ONLY_N_TOP_WORK'|'TEST_ONLY_HARVEST_WORK';
+export type EngineeringWorkQualificationV1={
+ scope:Scope;program_fact_id:string;candidate_id:EngineeringWorkCandidateV1;kind:EngineeringWorkKindV1;
+ quantity:number;quantity_unit:'KG_PRODUCT'|'KG_HARVEST_CAPACITY';source_ref:string;source_version:string;review_ref:string;evidence_sha256:string;
+ approved_at_ms:number;valid_until_ms:number;window:Window;contract_sha256:string;
+ qualification:'ENGINEERING_INTERFACE_ONLY_NOT_AGRONOMIC';test_only:true;production_hold:true;physical_execution:false;action_authority:false
+};
+export const engineeringWorkKindV1=(k:unknown):k is EngineeringWorkKindV1=>k==='TOP_DRESSING_SIMULATION'||k==='HARVEST_SIMULATION';
+export const engineeringWorkCandidateV1=(k:EngineeringWorkKindV1)=>k==='TOP_DRESSING_SIMULATION'?'TEST_ONLY_N_TOP_WORK':'TEST_ONLY_HARVEST_WORK';
+export const engineeringWorkUnitV1=(k:EngineeringWorkKindV1)=>k==='TOP_DRESSING_SIMULATION'?'KG_PRODUCT':'KG_HARVEST_CAPACITY';
+export function validEngineeringWorkQualificationV1(q:EngineeringWorkQualificationV1,scope:Scope,program:string,now:number):boolean{
+ try{const {contract_sha256,...body}=q;return same(q.scope,scope)&&q.program_fact_id===program&&engineeringWorkKindV1(q.kind)&&q.candidate_id===engineeringWorkCandidateV1(q.kind)&&
+ q.quantity_unit===engineeringWorkUnitV1(q.kind)&&positive(q.quantity)&&[q.source_ref,q.source_version,q.review_ref].every(id)&&/^[a-f0-9]{64}$/.test(q.evidence_sha256)&&contract_sha256===digest(body)&&
+ Number.isSafeInteger(q.approved_at_ms)&&q.approved_at_ms<=now&&Number.isSafeInteger(q.valid_until_ms)&&now<q.valid_until_ms&&validWindow(q.window)&&q.window.end_ms<=q.valid_until_ms&&q.window.end_ms>now&&
+ q.qualification==='ENGINEERING_INTERFACE_ONLY_NOT_AGRONOMIC'&&q.test_only===true&&q.production_hold===true&&q.physical_execution===false&&q.action_authority===false;}catch{return false;}
+}
+type Input={scope:Scope;program_fact_id:string;crop_code:string;planned_area_ha:number|null;season_start:string|null;season_end:string|null;preview:Record<string,unknown>;resources:AutonomousSimulatedResourceSnapshotV1|null;engineering_qualifications?:readonly EngineeringWorkQualificationV1[];now_ms:number};
 export type AutonomousSeasonPlanReviewV1={
  scope:Scope;program_fact_id:string;status:'REFERENCE_ARRANGEMENT'|'SCIENCE_NOT_CURRENT'|'AWAITING_APPLICABLE_SCIENCE';revision:number;semantic_sha256:string;
  source_science_sha256:string|null;resource_source_ref:string|null;lines:Line[];changes:{candidate_id:string;kind:'ADDED'|'UPDATED'|'REMOVED'}[];
@@ -38,7 +57,7 @@ function currentResources(x:Input,ids:Map<string,Unit>){
  if(!r||r.evidence_class!=='TEST_ONLY'||r.source_lane!=='SIMULATED_DEV_ONLY'||r.actual_quantity!==null||r.physical_execution!==false||r.action_authority!==false||
    !same(x.scope,r.scope)||r.program_fact_id!==x.program_fact_id||!id(r.source_ref)||!Number.isSafeInteger(r.observed_at_ms)||!Number.isSafeInteger(r.valid_until_ms)||r.observed_at_ms>n||r.valid_until_ms<=n||
    !Array.isArray(r.rows)||r.rows.length>128||new Set(r.rows.map(z=>z.candidate_id)).size!==r.rows.length)return null;
- if(!r.rows.every(z=>ids.get(z.candidate_id)===z.quantity_unit&&id(z.resource_ref)&&['SEEDS','M3_GROSS','KG_PRODUCT'].includes(z.quantity_unit)&&
+ if(!r.rows.every(z=>ids.get(z.candidate_id)===z.quantity_unit&&id(z.resource_ref)&&['SEEDS','M3_GROSS','KG_PRODUCT','KG_HARVEST_CAPACITY'].includes(z.quantity_unit)&&
    (z.available_quantity===null||sane(z.available_quantity))&&(z.duration_ms===null||Number.isSafeInteger(z.duration_ms)&&z.duration_ms>0)&&Array.isArray(z.windows)&&z.windows.length<=64&&z.windows.every(validWindow)))return null;
  for(const z of r.rows)if(r.rows.some(y=>y.resource_ref===z.resource_ref&&(y.quantity_unit!==z.quantity_unit||y.available_quantity!==z.available_quantity)))return null;
  return r;
@@ -62,7 +81,11 @@ export function projectManagerAutonomousSeasonPlanV1(x:Input,previous?:Autonomou
  const previewTime=instant(x.preview.decision_time);
  const baseline=managerSeasonalScienceBaselineV1({program_fact_id:x.program_fact_id,season_id:x.scope.season_id,crop_code:x.crop_code,planned_area_ha:x.planned_area_ha,season_start:x.season_start,season_end:x.season_end,preview:previewTime!==null&&previewTime<=x.now_ms?x.preview:{...x.preview,status:'SOURCE_NOT_CURRENT'}});
  const candidates=baseline.phases.flatMap(p=>p.steps.flatMap(s=>s.candidates.map(c=>({phase:p.phase,c}))));
- const refs=currentResources(x,new Map(candidates.map(z=>[z.c.candidate_id,z.c.quantity_unit]))),rows=refs?.rows??[];
+ const supplied=x.engineering_qualifications??[];
+ const engineering=supplied.filter(q=>q&&supplied.filter(a=>a?.candidate_id===q.candidate_id).length===1&&validEngineeringWorkQualificationV1(q,x.scope,x.program_fact_id,x.now_ms));
+ const ids=new Map<string,Unit>(candidates.map(z=>[z.c.candidate_id,z.c.quantity_unit]));
+ for(const q of engineering)ids.set(q.candidate_id,q.quantity_unit);
+ const refs=currentResources(x,ids),rows=refs?.rows??[];
  const prior=previous&&same(previous.scope,x.scope)&&previous.program_fact_id===x.program_fact_id&&previous.test_only&&previous.action_authority===false&&previous.production_hold===true&&previous.physical_execution===false&&Number.isSafeInteger(previous.revision)&&previous.revision>0&&Array.isArray(previous.lines)?previous:null;
  const sw=sowingWindows(x);
  const nr=x.preview.nutrient_timing_reference as Record<string,any>|null;
@@ -76,7 +99,7 @@ export function projectManagerAutonomousSeasonPlanV1(x:Input,previous?:Autonomou
  for(const row of rows){
   if(row.available_quantity===null)continue;
   const peers=rows.filter(z=>z.resource_ref===row.resource_ref);
-  const q=peers.map(z=>candidates.find(k=>k.c.candidate_id===z.candidate_id)?.c.total_reference_quantity);
+  const q=peers.map(z=>candidates.find(k=>k.c.candidate_id===z.candidate_id)?.c.total_reference_quantity??engineering.find(k=>k.candidate_id===z.candidate_id)?.quantity);
   if(peers.length>1&&(q.some(v=>v===null||v===undefined||!sane(v))||(q as number[]).reduce((a,b)=>a+b,0)>row.available_quantity))
     for(const z of peers)conflicting.add(z.candidate_id);
  }
@@ -107,7 +130,23 @@ export function projectManagerAutonomousSeasonPlanV1(x:Input,previous?:Autonomou
   if(!feasible.length)return result('HOLD_RESOURCE_WINDOW','NO_OVERLAP_IN_CURRENT_SCIENCE_AND_SIMULATED_RESOURCE_WINDOW');
   const first=feasible[0];return {...l,status:'CONDITIONAL_SCHEDULE_REFERENCE',reason:'EARLIEST_SUPPORTED_CONDITIONAL_WINDOW_NOT_RESERVATION',proposed_window:{start_ms:first.start_ms,end_ms:first.end_ms},science_window_ref:first.ref};
  });
- const status=baseline.status==='SOURCE_NOT_CURRENT'?'SCIENCE_NOT_CURRENT':!lines.length?'AWAITING_APPLICABLE_SCIENCE':'REFERENCE_ARRANGEMENT';
+ // Keep missing/withdrawn qualification absent. No change to any ordinary
+ // agricultural candidate and no native work draft for this engineering lane.
+ for(const q of engineering){
+  const row=rows.find(r=>r.candidate_id===q.candidate_id),available=row?.available_quantity??null;
+  const line:Line={candidate_id:q.candidate_id,phase:q.kind==='HARVEST_SIMULATION'?'HARVEST':'CROP_MANAGEMENT',measure:{kind:q.kind,area_ha:null,condition:q.qualification},engineering_qualification:structuredClone(q),required_quantity:q.quantity,quantity_unit:q.quantity_unit,resource_ref:row?.resource_ref??null,resource_available_quantity:available,shortfall_quantity:available===null?null:Math.max(0,q.quantity-available),status:'AWAIT_RESOURCE',reason:'CURRENT_SCOPED_RESOURCE_QUANTITY_NOT_ESTABLISHED',proposed_window:null,science_window_ref:null,action_authority:false};
+  if(row&&available!==null){
+   if(available<q.quantity){line.status='HOLD_SHORTFALL';line.reason='SIMULATED_RESOURCE_INSUFFICIENT';}
+   else if(conflicting.has(q.candidate_id)){line.status='HOLD_SHARED_RESOURCE_CONFLICT';line.reason='SHARED_SIMULATED_RESOURCE_REQUIRES_ALLOCATION';}
+   else{
+    const w=row.duration_ms===null?undefined:row.windows.map(w=>({start_ms:Math.max(x.now_ms,w.start_ms,q.window.start_ms),end_ms:Math.min(w.end_ms,q.window.end_ms,q.valid_until_ms,refs!.valid_until_ms)})).filter(w=>w.end_ms-w.start_ms>=row.duration_ms!).sort((a,b)=>a.start_ms-b.start_ms)[0];
+    if(w){line.status='CONDITIONAL_SCHEDULE_REFERENCE';line.reason='ENGINEERING_INTERFACE_ONLY_NOT_AGRONOMIC';line.proposed_window={start_ms:w.start_ms,end_ms:w.start_ms+row.duration_ms!};line.science_window_ref=q.contract_sha256;}
+    else{line.status='HOLD_RESOURCE_WINDOW';line.reason='NO_OVERLAP_IN_CURRENT_ENGINEERING_AND_SIMULATED_RESOURCE_WINDOW';}
+   }
+  }
+  lines.push(line);
+ }
+ const status=engineering.length?'REFERENCE_ARRANGEMENT':baseline.status==='SOURCE_NOT_CURRENT'?'SCIENCE_NOT_CURRENT':!lines.length?'AWAITING_APPLICABLE_SCIENCE':'REFERENCE_ARRANGEMENT';
  const resource_status=refs?'SIMULATED_RESOURCE_REFERENCE_CURRENT':'RESOURCE_UNKNOWN';
  const fingerprint=digest({scope:x.scope,program_fact_id:x.program_fact_id,status,resource_status,lines:lines.map(semanticLine)});
  const changes:AutonomousSeasonPlanReviewV1['changes']=[];
@@ -115,5 +154,5 @@ export function projectManagerAutonomousSeasonPlanV1(x:Input,previous?:Autonomou
   if(!old)changes.push({candidate_id:l.candidate_id,kind:'ADDED'});
   else if(digest(semanticLine(old))!==digest(semanticLine(l)))changes.push({candidate_id:l.candidate_id,kind:'UPDATED'});}
  for(const l of prior?.lines??[])if(!lines.some(x=>x.candidate_id===l.candidate_id))changes.push({candidate_id:l.candidate_id,kind:'REMOVED'});
- return {scope:structuredClone(x.scope),program_fact_id:x.program_fact_id,status,revision:prior?prior.revision+(prior.semantic_sha256===fingerprint?0:1):1,semantic_sha256:fingerprint,source_science_sha256:baseline.input_sha256,resource_source_ref:refs?.source_ref??null,lines,changes,resource_status,optimization_status:'NO_COMPARABLE_SCIENTIFIC_YIELD_COST_OUTCOMES',test_only:true,production_hold:true,physical_execution:false,action_authority:false};
+ return {scope:structuredClone(x.scope),program_fact_id:x.program_fact_id,status,revision:prior?prior.revision+(prior.semantic_sha256===fingerprint?0:1):1,semantic_sha256:fingerprint,source_science_sha256:engineering.length?digest({reference:baseline.input_sha256,engineering:engineering.map(q=>q.contract_sha256)}):baseline.input_sha256,resource_source_ref:refs?.source_ref??null,lines,changes,resource_status,optimization_status:'NO_COMPARABLE_SCIENTIFIC_YIELD_COST_OUTCOMES',test_only:true,production_hold:true,physical_execution:false,action_authority:false};
 }

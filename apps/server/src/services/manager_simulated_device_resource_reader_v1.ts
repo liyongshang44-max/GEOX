@@ -1,6 +1,7 @@
 // TEST_ONLY bridge: already retained raw telemetry -> original planning port.
 // No ingestion, permission grant, resource reservation or actual quantity.
 import {createHash} from 'node:crypto';
+import type {SimulatedDeviceConnectionGrantV1} from '../routes/manager_simulated_device_connection_v1.js';
 import type {AutonomousSimulatedResourceSnapshotV1} from '../domain/program/manager_autonomous_season_plan_v1.js';
 type Scope=AutonomousSimulatedResourceSnapshotV1['scope'];
 type Request={scope:Scope;program_fact_id:string;candidate_ids:string[]};
@@ -11,6 +12,8 @@ export type SimulatedDeviceResourceBindingV1={
  quantity:Quantity;flow?:{metric:string;unit:'m3/h'|'L/min'};capability?:{metric:string;unit:'bool'};windows?:Window[];duration_ms?:number;
  // Only the server-side discovery adapter sets these read-only provenance pins.
  admitted_since_ms?:number;required_dev_source?:'DEVICE_SIMULATOR_V1';discovery_refs?:string[];
+ // Durable first-connection proof; no pre-connection telemetry (even same-ms).
+ connection_bound_ms?:number;
 };
 type Database={query:(sql:string,values:any[])=>Promise<{rows:any[]}>};
 const keys=['tenant_id','project_id','group_id','field_id','season_id','program_id'] as const;
@@ -29,6 +32,7 @@ function validBinding(b:SimulatedDeviceResourceBindingV1){
  w.length<=64&&w.every(x=>ms(x.start_ms)&&ms(x.end_ms)&&x.end_ms>x.start_ms)&&
  (b.duration_ms===undefined||ms(b.duration_ms)&&b.duration_ms>0)&&
  (b.admitted_since_ms===undefined||ms(b.admitted_since_ms))&&
+ (b.connection_bound_ms===undefined||ms(b.connection_bound_ms)&&b.connection_bound_ms>0)&&
  (b.required_dev_source===undefined||b.required_dev_source==='DEVICE_SIMULATOR_V1')&&
  (b.discovery_refs===undefined||Array.isArray(b.discovery_refs)&&b.discovery_refs.length<=8&&b.discovery_refs.every(id));
 }
@@ -66,8 +70,8 @@ export function createManagerSimulatedDeviceResourceReaderV1({db,bindings,now_ms
   for(const b of selected){
    const bound=await db.query('SELECT field_id,bound_ts_ms FROM public.device_binding_index_v1 WHERE tenant_id=$1 AND device_id=$2 LIMIT 2',[b.scope.tenant_id,b.device_id]);
    const br=bound.rows[0],bt=typeof br?.bound_ts_ms==='number'||typeof br?.bound_ts_ms==='string'&&/^\d+$/.test(br.bound_ts_ms)?Number(br.bound_ts_ms):null;
-   if(bound.rows.length!==1||br.field_id!==b.scope.field_id||!ms(bt)||bt>now)continue;
-   const since=Math.max(bt,b.admitted_since_ms??0);
+   if(bound.rows.length!==1||br.field_id!==b.scope.field_id||!ms(bt)||bt>now||b.connection_bound_ms!==undefined&&b.connection_bound_ms!==bt)continue;
+   const since=Math.max(bt,b.admitted_since_ms??0,b.connection_bound_ms===undefined?0:b.connection_bound_ms+1);
    const q=await readRaw(b,b.quantity.metric,b.quantity.unit,now,since);if(!q)continue;
    let volume=b.quantity.unit==='L'?q.value/1000:q.value;
    if(b.quantity.quantity_unit==='SEEDS'&&!Number.isSafeInteger(volume))continue;
@@ -113,6 +117,11 @@ type RolePolicy={resource_ref:string;max_age_ms:number;windows?:Window[];duratio
 export type SimulatedResourceDiscoveryAdmissionV1={
  scope:Scope;program_fact_id:string;source:string;valid_until_ms:number;
  roles:Partial<Record<Role,RolePolicy>>;
+ // When the original manager connection path is used, the trusted
+ // independent resource caller pins that connection approval and actor.
+ // Neither this pin nor the read-only binding proof grants authority: the
+ // current independently authorized device IDs are still read each time.
+ connection_evidence?:{approval_ref:string;actor_id:string};
  // Independently granted device connection IDs, re-read on every discovery.
  // A newly connected device needs only this identity/permission and an existing
  // registry Skill; the owner never supplies raw metric names or units.
@@ -139,12 +148,13 @@ function resourceRole(p:any):Role|null{
 }
 export function createManagerSkillDiscoveredSimulatedDeviceResourceReaderV1({db,admission,now_ms=Date.now}:{db:Database;admission:SimulatedResourceDiscoveryAdmissionV1;now_ms?:()=>number}){
  const {readCurrentDeviceIds,...raw}=admission,grant=structuredClone(raw);
- const {scope,program_fact_id,source,roles}=grant;
+ const {scope,program_fact_id,source,roles,connection_evidence}=grant;
  if(!same(scope,scope)||!id(program_fact_id)||!id(source)||!ms(grant.valid_until_ms)||typeof readCurrentDeviceIds!=='function'||
+   (connection_evidence!==undefined&&(!connection_evidence||!id(connection_evidence.approval_ref)||!id(connection_evidence.actor_id)))||
    !roles||Object.keys(roles).some(k=>!Object.hasOwn(schemas,k))||
    new Set(Object.values(roles).map(x=>x?.resource_ref)).size!==Object.keys(roles).length)throw Error('SIM_RESOURCE_DISCOVERY_ADMISSION_INVALID');
 
- async function discover(req:Request,now:number):Promise<SimulatedDeviceResourceBindingV1[]|null>{
+ async function discover(req:Request,now:number):Promise<{bindings:SimulatedDeviceResourceBindingV1[];device_ids:string[]}|null>{
   if(!ms(now)||now>=grant.valid_until_ms||!same(req.scope,scope)||req.program_fact_id!==program_fact_id||
     !Array.isArray(req.candidate_ids)||req.candidate_ids.length>128||!req.candidate_ids.every(id))return null;
   const granted=await readCurrentDeviceIds();
@@ -162,8 +172,27 @@ export function createManagerSkillDiscoveredSimulatedDeviceResourceReaderV1({db,
   if(registry.rows.length>512)return null;
   const defs=registry.rows.filter(r=>r.record_json?.type==='skill_definition_v1'&&sameTriple(r.record_json.payload,scope));
   const bindings=registry.rows.filter(r=>r.record_json?.type==='skill_binding_v1'&&sameTriple(r.record_json.payload,scope));
-  const found:{role:Role;device:string;refs:string[];since:number}[]=[];
+  const found:{role:Role;device:string;refs:string[];since:number;connectionBoundMs?:number}[]=[];
   for(const device of devIds){
+   // A permission allow-list can contain an approved installation still
+   // waiting to connect (or connected elsewhere). It must not create a
+   // false collision with a current same-field resource.
+   const bindingsNow=await db.query('SELECT field_id,bound_ts_ms FROM public.device_binding_index_v1 WHERE tenant_id=$1 AND device_id=$2 LIMIT 2',[scope.tenant_id,device]);
+   const bound=bindingsNow.rows[0],boundMs=typeof bound?.bound_ts_ms==='number'||typeof bound?.bound_ts_ms==='string'&&/^\d+$/.test(bound.bound_ts_ms)?Number(bound.bound_ts_ms):null;
+   if(bindingsNow.rows.length!==1||bound.field_id!==scope.field_id||!ms(boundMs)||boundMs>now)continue;
+   let connectionRef:string|undefined;
+   if(connection_evidence){
+    // A manager connection proof comes from the existing append-only
+    // native field writer, not a synthetic current-index insert. Reject an
+    // old/foreign/non-qualified binding or an ambiguous history.
+    const history=await db.query(`SELECT fact_id,occurred_at,source,record_json FROM public.facts WHERE record_json->>'type'='device_bound_to_field_v1'
+    AND record_json#>>'{entity,tenant_id}'=$1 AND record_json#>>'{entity,device_id}'=$2 ORDER BY occurred_at DESC LIMIT 2`,[scope.tenant_id,device]);
+    const h=history.rows[0],j=h?.record_json,p=j?.payload;
+    if(history.rows.length!==1||!id(h.fact_id)||h.source!=='control'||j.entity?.tenant_id!==scope.tenant_id||j.entity?.device_id!==device||j.entity?.field_id!==scope.field_id||
+       timestamp(h.occurred_at)!==boundMs||p?.bound_ts_ms!==boundMs||p.actor_id!==connection_evidence.actor_id||p.approval_ref!==connection_evidence.approval_ref||
+       p.source_lane!=='SIMULATED_DEV_ONLY'||p.test_only!==true||p.action_authority!==false||h.fact_id!=='bind_'+sha(['device_bound_to_field_v1',scope.tenant_id,device,scope.field_id].join('|')))continue;
+    connectionRef=h.fact_id;
+   }
    const applicable=bindings.filter(r=>r.record_json.payload.bind_target===device);
    for(const skillId of new Set(applicable.map(r=>r.record_json.payload.skill_id).filter(id))){
     // Any latest disable, version change or same-time conflict invalidates the
@@ -192,9 +221,21 @@ export function createManagerSkillDiscoveredSimulatedDeviceResourceReaderV1({db,
        ORDER BY f.occurred_at DESC LIMIT 2`,[scope.tenant_id,device]);
     const reg=latestUnique(r.rows),registered=reg?.record_json;
     if(!reg||reg.device_mode!=='simulator'||registered?.entity?.tenant_id!==scope.tenant_id||registered?.entity?.device_id!==device||registered?.payload?.device_mode!=='simulator'||!id(reg.credential_id)||reg.issued_ts_ms==null||!ms(Number(reg.issued_ts_ms))||Number(reg.issued_ts_ms)<=0)continue;
+    let credentialRef:string|undefined;
+    if(connection_evidence){
+     const credentials=await db.query(`SELECT fact_id,occurred_at,source,record_json FROM public.facts WHERE record_json->>'type' IN ('device_credential_issued_v1','device_credential_revoked_v1')
+      AND record_json#>>'{entity,tenant_id}'=$1 AND record_json#>>'{entity,device_id}'=$2 AND record_json#>>'{payload,credential_id}'=$3
+      ORDER BY occurred_at DESC LIMIT 2`,[scope.tenant_id,device,reg.credential_id]);
+     const cr=latestUnique(credentials.rows),cj=cr?.record_json;
+     if(!cr||cr.source!=='control'||cj.type!=='device_credential_issued_v1'||cj.payload?.status!=='ACTIVE'||
+       cj.entity?.tenant_id!==scope.tenant_id||cj.entity?.device_id!==device||cj.payload.credential_id!==reg.credential_id||
+       timestamp(cr.occurred_at)!==Number(reg.issued_ts_ms)||cj.payload.issued_ts_ms!==Number(reg.issued_ts_ms))continue;
+     credentialRef=cr.fact_id;
+    }
     const since=Math.max(timestamp(br.occurred_at),timestamp(dr.occurred_at),timestamp(reg.occurred_at),Number(reg.issued_ts_ms));
     if(!ms(since)||since>now)continue;
-    found.push({role,device,refs:[reg.fact_id,reg.credential_id,br.fact_id,dr.fact_id],since});
+    const refs=[reg.fact_id,reg.credential_id,br.fact_id,dr.fact_id,...(connectionRef?[connectionRef]:[]),...(credentialRef?[credentialRef]:[])];
+    found.push({role,device,refs,since,...(connectionRef?{connectionBoundMs:boundMs}:{})});
    }
   }
   // Two devices claiming a single stock or one device claiming two unrelated
@@ -209,21 +250,83 @@ export function createManagerSkillDiscoveredSimulatedDeviceResourceReaderV1({db,
    const windows=policy.windows??[];
    for(const candidate_id of schema.candidates.filter(x=>req.candidate_ids.includes(x))){
     const b={scope,program_fact_id,candidate_id,resource_ref:policy.resource_ref,device_id:item.device,source,max_age_ms:policy.max_age_ms,quantity:schema.quantity,
-     flow:schema.flow,capability:schema.capability,windows,duration_ms:policy.duration_ms,admitted_since_ms:item.since,required_dev_source:'DEVICE_SIMULATOR_V1' as const,discovery_refs:item.refs};
+     flow:schema.flow,capability:schema.capability,windows,duration_ms:policy.duration_ms,admitted_since_ms:item.since,required_dev_source:'DEVICE_SIMULATOR_V1' as const,discovery_refs:item.refs,...(item.connectionBoundMs===undefined?{}:{connection_bound_ms:item.connectionBoundMs})};
     if(!validBinding(b))return null;
     out.push(b);
    }
   }
-  return out.sort((a,b)=>a.candidate_id.localeCompare(b.candidate_id));
+  return {bindings:out.sort((a,b)=>a.candidate_id.localeCompare(b.candidate_id)),device_ids:devIds};
  }
  return async function readDiscoveredResources(req:Request){
   const config=await discover(req,now_ms());
-  if(!config?.length)return null;
-  const snapshot=await createManagerSimulatedDeviceResourceReaderV1({db,bindings:config,now_ms})(req);
+  if(!config?.bindings.length)return null;
+  const read=createManagerSimulatedDeviceResourceReaderV1({db,bindings:config.bindings,now_ms});
+  let snapshot=await read(req);
   const checkedAt=now_ms(),current=await discover(req,checkedAt);
   // Recheck both authority and the precise registry/credential version before
   // returning. A revocation or replacement during the read invalidates it.
   if(!snapshot||!current||JSON.stringify(config)!==JSON.stringify(current)||checkedAt>=snapshot.valid_until_ms)return null;
+  if(connection_evidence){
+   // Treat changed raw state during the scoped read as unresolved until the
+   // next check, never return stale enabled-pump/available-stock evidence.
+   const fresh=await read(req);
+   if(!fresh||fresh.source_ref!==snapshot.source_ref)return null;
+   const last=await discover(req,now_ms());
+   if(!last||JSON.stringify(last)!==JSON.stringify(config))return null;
+   snapshot=fresh;
+  }
+  // Current admission may expire/revoke while any asynchronous reads run.
+  const lastAllowed=await readCurrentDeviceIds(),returnedAt=now_ms();
+  if(!lastAllowed||!Array.isArray(lastAllowed)||lastAllowed.length>128||!lastAllowed.every(id)||new Set(lastAllowed).size!==lastAllowed.length||JSON.stringify([...lastAllowed].sort())!==JSON.stringify(config.device_ids)||!ms(returnedAt)||returnedAt>=Math.min(snapshot.valid_until_ms,grant.valid_until_ms))return null;
   return {...snapshot,valid_until_ms:Math.min(snapshot.valid_until_ms,grant.valid_until_ms)};
  };
+}
+
+
+// Optional trusted isolated host composition. Both live grants are existing
+// independently supplied inputs; neither is created from the other, from
+// device telemetry, from a display grant or from an HTTP request. The native
+// service authority is checked independently before/after each plan cycle.
+export function createManagerConnectedSimulatedResourcePlanningPortV1({db,scope,program_fact_id,actor_id,consent_valid_until_ms,grantCurrent,readConnectionGrant,readResourceAdmission,now_ms=Date.now}:{
+ db:Database;scope:Scope;program_fact_id:string;actor_id:string;consent_valid_until_ms:number;
+ grantCurrent:()=>Promise<boolean>|boolean;
+ readConnectionGrant:()=>Promise<SimulatedDeviceConnectionGrantV1|null>|SimulatedDeviceConnectionGrantV1|null;
+ readResourceAdmission:()=>Promise<{actor_id:string;admission:SimulatedResourceDiscoveryAdmissionV1}|null>|{actor_id:string;admission:SimulatedResourceDiscoveryAdmissionV1}|null;
+ now_ms?:()=>number;
+}){
+ const exact=structuredClone(scope);
+ if(!same(exact,exact)||!id(program_fact_id)||!id(actor_id)||!ms(consent_valid_until_ms))throw Error('SIM_CONNECTED_RESOURCE_COMPOSITION_INVALID');
+ const validIds=(ids:readonly string[]|null)=>!!ids&&Array.isArray(ids)&&ids.length<=128&&ids.every(id)&&new Set(ids).size===ids.length;
+ const load=async()=>{
+  try{
+   const now=now_ms();if(!ms(now)||consent_valid_until_ms<=now||!await grantCurrent())return null;
+   const g=structuredClone(await readConnectionGrant()),r=await readResourceAdmission();
+   if(!g||g.mode!=='TEST_ONLY'||g.status!=='ACTIVE'||g.actor_id!==actor_id||
+     !keys.slice(0,4).every(k=>g[k as keyof SimulatedDeviceConnectionGrantV1]===exact[k])||!id(g.approval_ref)||!validIds(g.device_ids)||
+     !r||r.actor_id!==actor_id||!same(r.admission.scope,exact)||r.admission.program_fact_id!==program_fact_id||
+     !ms(r.admission.valid_until_ms)||typeof r.admission.readCurrentDeviceIds!=='function')return null;
+   const {readCurrentDeviceIds,...raw}=r.admission,a=structuredClone(raw);
+   if(a.connection_evidence&&(a.connection_evidence.actor_id!==actor_id||a.connection_evidence.approval_ref!==g.approval_ref))return null;
+   const independentIds=await readCurrentDeviceIds();
+   if(!validIds(independentIds)||!await grantCurrent())return null;
+   const expiry=Math.min(consent_valid_until_ms,Date.parse(g.valid_until),a.valid_until_ms);
+   if(!ms(expiry)||expiry<=now_ms())return null;
+   const ids=[...g.device_ids].filter(d=>independentIds!.includes(d)).sort();
+   // Full identities and input pins cannot change during one read. A new
+   // grant/connection is seen on the next cycle, but never merged mid-read.
+   const pin=JSON.stringify({a,g:{...g,device_ids:[...g.device_ids].sort()},independentIds:[...independentIds!].sort(),expiry});
+   return {pin,ids,admission:{...a,valid_until_ms:expiry,connection_evidence:{actor_id,approval_ref:g.approval_ref}}};
+  }catch{return null;}
+ };
+ return {mode:'TEST_ONLY' as const,async readSimulatedResources(req:Request){
+  if(!same(req.scope,exact)||req.program_fact_id!==program_fact_id)return null;
+  const initial=await load();if(!initial?.ids.length)return null;
+  try{
+   const read=createManagerSkillDiscoveredSimulatedDeviceResourceReaderV1({db,admission:{...initial.admission,readCurrentDeviceIds:async()=>{
+    const live=await load();return live?.pin===initial.pin?live.ids:null;
+   }},now_ms});
+   const result=await read(req),current=await load();
+   return result&&current?.pin===initial.pin&&await grantCurrent()&&result.valid_until_ms>now_ms()?result:null;
+  }catch{return null;}
+ }};
 }
