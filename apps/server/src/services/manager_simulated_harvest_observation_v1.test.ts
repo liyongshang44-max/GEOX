@@ -18,7 +18,7 @@ function fixture(){
 }
 function reverse(v:any):any{if(Array.isArray(v))return v.map(reverse);if(v&&typeof v==='object')return Object.fromEntries(Object.entries(v).reverse().map(([k,x])=>[k,reverse(x)]));return v;}
 test('automatically discover simulated batch from exact field-bound raw combine grain mass/moisture, price independently models wet-weight revenue only',async()=>{
- const f=fixture(),a=await readManagerSimulatedHarvestObservationV1(req,f.ports);assert.equal(a.status,'SIMULATED_OBSERVED');if(a.status!=='SIMULATED_OBSERVED')throw Error(a.reason);
+ const f=fixture(),a=await readManagerSimulatedHarvestObservationV1(req,f.ports);assert.equal(a.status,'SIMULATED_OBSERVED');
  const r=a.receipt;assert.equal(r.batch_ref,'batch-1');assert.equal(r.simulated_grain_mass_kg,50000);assert.equal(r.simulated_moisture_pct,14);assert.equal(r.modeled_revenue?.modeled_total,100000);assert.equal(r.actual_harvest_kg,null);assert.equal(r.actual_revenue,null);assert.equal(r.maturity_established,false);assert.equal(r.harvest_schedule_established,false);assert.equal(r.action_authority,false);
  assert.equal(validateSimulatedHarvestObservationIntegrityV1(reverse(r)),true,'JSONB reordering invariant');assert.equal(validateSimulatedHarvestObservationIntegrityV1({...r,simulated_grain_mass_kg:1}),false);
  assert.deepEqual(await readManagerSimulatedHarvestObservationV1(req,f.ports),a);
