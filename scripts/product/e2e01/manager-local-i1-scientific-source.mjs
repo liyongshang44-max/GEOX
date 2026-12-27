@@ -27,14 +27,14 @@ const fieldScope=s=>Object.fromEntries(keys.map(k=>[k,s[k]]));
 // Explicitly approved world inputs, no chosen stage or decision. Exact
 // scope, actor and approval references are independently set by the caller.
 export function prepareManagerLocalI1ScientificSourceV1({writerPool,pool,profile,readPolicy,consent,current,scope:suppliedScope,
- readAdmission,readCurrentProgram,readCurrentThermalIdentity,readClosedHourSource,readPublishedPair,readMethodComparison,assertMethodComparisonCurrent,readSingleFacilitySupport,assertSingleFacilitySupportCurrent}={}){
+ readAdmission,readCurrentProgram,readCurrentThermalIdentity,readClosedHourSource,readPublishedPair,assertPublishedPairCurrent,readMethodComparison,assertMethodComparisonCurrent,readSingleFacilitySupport,assertSingleFacilitySupportCurrent}={}){
  const scope=structuredClone(suppliedScope),model=structuredClone(consent),actor='fdw_'+profile?.subject;
  if(process.env.NODE_ENV==='production'||process.env.MCFT_I1_TEST_ONLY!=='1'||!same(scope,scope)||
   !same(scope,model?.scope,full.filter(k=>k!=='zone_id'))||model?.actor_id!==actor||model?.test_only!==true||model.production_hold!==true||model.physical_execution!==false||
   model.reference_only===true||!text(model.approval_ref)||!Number.isSafeInteger(model.valid_until_ms)||
   !writerPool||!pool||writerPool===pool||
   (readSingleFacilitySupport!==undefined||assertSingleFacilitySupportCurrent!==undefined)&&![readSingleFacilitySupport,assertSingleFacilitySupportCurrent].every(x=>typeof x==='function')||
-  (readMethodComparison!==undefined||assertMethodComparisonCurrent!==undefined)&&![readMethodComparison,assertMethodComparisonCurrent].every(x=>typeof x==='function')||![readPolicy,current,readAdmission,readCurrentProgram,readCurrentThermalIdentity,readClosedHourSource,readPublishedPair].every(x=>typeof x==='function'))
+  (readMethodComparison!==undefined||assertMethodComparisonCurrent!==undefined)&&![readMethodComparison,assertMethodComparisonCurrent].every(x=>typeof x==='function')||![readPolicy,current,readAdmission,readCurrentProgram,readCurrentThermalIdentity,readClosedHourSource,readPublishedPair,assertPublishedPairCurrent].every(x=>typeof x==='function'))
   throw Error('I1_SCIENCE_ISOLATED_SOURCE_HOST_REQUIRED');
  const base=fieldScope(scope);
  let epoch=0,entry=null,stageBusy=null;
@@ -199,9 +199,16 @@ export function prepareManagerLocalI1ScientificSourceV1({writerPool,pool,profile
    // Existing active, independently approved owner science scope is the
    // authority. This object is a deterministic proof bound to its actual
    // source and pair, not an authorization issued by the product.
-   const source={fact_id:sourceId,body},now=Date.now(),until=Math.min(grant.until,body.valid_until_ms),cutoff=iso(now);
+   const source={fact_id:sourceId,body},now=Date.now(),until=Math.min(grant.until,body.valid_until_ms,Date.parse(H)+hr),cutoff=iso(now);
    if(!Number.isSafeInteger(until)||until<=now||!permitCurrent(grant.hash))return held('I1_SCIENCE_OWNER_OR_SOURCE_EXPIRED');
    const exact_pair={state_record_ref:pair.state_record.object_ref,state_record_hash:pair.state_record.object_hash,forecast_record_ref:pair.forecast_record.object_ref,forecast_record_hash:pair.forecast_record.object_hash};
+   // Closed-hour epoch is owned by the independent live MCFT source.
+   // An exact retained H1 pair remains historical evidence, not H2 current
+   // authority. No cached science proof survives the postwork effect,
+   // source rollover, expiry, or revocation.
+   const pairRequest={scope,logical_time:H,source_ref:sourceId,exact_pair};
+   const nativeCurrent=()=>assertPublishedPairCurrent(structuredClone(pairRequest))===true;
+   if(!nativeCurrent())return held('I1_SCIENCE_EXACT_PUBLISHED_PAIR_NOT_CURRENT');
    const a=seal({purpose:'I1_FAO56_REFERENCE_ONLY_TEST_ONLY',scope,...flags,source_lane:'SIMULATED_DEV_ONLY',
     approval_ref:grant.p.approval_ref,owner_permission_sha256:grant.hash,source_approval_ref:grant.p.source_approval_ref,source_fact_id:sourceId,source_content_sha256:body.content_sha256,
     admitted_at:cutoff,valid_until:iso(until),config_hash:semanticHashV1(config),runtime_chain_id:pair.runtime_chain_id,exact_pair,forecast_hash:pair.forecast.forecast_hash,forcing_hash:pair.forecast.forcing_hash,
@@ -210,7 +217,7 @@ export function prepareManagerLocalI1ScientificSourceV1({writerPool,pool,profile
      stage_basis:'INDEPENDENT_RETAINED_CROP_WATER_USE_PROJECTION_TEST_ONLY',stage_code:result.crop_stage_code,stage_ref:result.stage_ref.ref,stage_projection_hash:result.stage_ref.hash,kc_projection_hash:result.kc_ref.hash,
      kc_semantics:'RESOLVED_STAGE_SINGLE_CROP_COEFFICIENT',kc_decimal:result.kc_decimal,et0_semantics:'FAO56_GRASS_PM_HOURLY_ET0_RAIN_MM',et0_evidence_class:w.et0_semantics,
      depletion_semantics:'END_OF_DAY_NO_ACTION_FORECAST',valid_from:H,valid_until:iso(Date.parse(H)+72*hr)}});
-   const check=(ad,s,program,rd,water)=>seq===epoch&&permitCurrent(grant.hash)&&Date.now()<until&&
+   const check=(ad,s,program,rd,water)=>seq===epoch&&permitCurrent(grant.hash)&&Date.now()<until&&nativeCurrent()&&
     ad?.content_sha256===a.content_sha256&&semanticHashV1(ad)===semanticHashV1(a)&&s?.body?.content_sha256===body.content_sha256&&
     program?.fact_id===scope.program_fact_id&&rd?.state_record?.object_hash===exact_pair.state_record_hash&&rd?.forecast_record?.object_hash===exact_pair.forecast_record_hash&&
     semanticHashV1(water)===result.crop_water_use_sha256;
@@ -247,7 +254,7 @@ export function prepareManagerLocalI1ScientificSourceV1({writerPool,pool,profile
    if(!check(a,source,p,pair,cropWaterUse))return held('I1_SCIENCE_SOURCE_CHANGED');
    const context={...composed.context,native_source:{...composed.context.native_source,
      et0_evidence_class:w.et0_semantics,world_source_ref:raw.fact_id,world_source_sha256:raw.body.content_sha256,
-     actual_world_retained_at:raw.body.actual_retained_at,owner_permission_sha256:grant.hash},
+     actual_world_retained_at:raw.body.actual_retained_at,logical_time:H,owner_permission_sha256:grant.hash},
     ...(methodComparison?{method_comparison:methodComparison}:{}),
     ...(singleFacilitySupport?{single_facility_refill_support:singleFacilitySupport}:{})};
    const bytes=Buffer.from(JSON.stringify(context)),context_sha256=createHash('sha256').update(bytes).digest('hex');
@@ -255,7 +262,7 @@ export function prepareManagerLocalI1ScientificSourceV1({writerPool,pool,profile
     valid_from:cutoff,valid_until:iso(until),scope:base,mcft:{runtime_chain_id:pair.runtime_chain_id,exact_pair}};
    const row={mode:'CURRENT',program_fact_id:p.fact_id,context_sha256,selection};
    entry={row,bytes,permitHash:grant.hash,until,seq,check,a,source,p,pair,cropWaterUse,methodComparison,singleFacilitySupport,singleRequest};
-   return {status:'SCIENTIFIC_CONTEXT_CURRENT_REFERENCE_ONLY',context_sha256:row.context_sha256,program_fact_id:p.fact_id,
+   return {status:'SCIENTIFIC_CONTEXT_CURRENT_REFERENCE_ONLY',logical_time:H,context_sha256:row.context_sha256,program_fact_id:p.fact_id,
     proof_sha256:a.content_sha256,world_source_ref:raw.fact_id,owner_permission_sha256:grant.hash,stageKc:result,
     complete_future_days:context.daily_points.length,et0_evidence_class:w.et0_semantics,method_comparison_admitted:!!methodComparison,single_facility_refill_support_admitted:!!singleFacilitySupport,...flags};
   }catch{return held('I1_SCIENCE_CONTEXT_SOURCE_UNAVAILABLE');}

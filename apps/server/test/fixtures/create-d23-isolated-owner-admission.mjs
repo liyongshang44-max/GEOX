@@ -5,13 +5,15 @@ import assert from 'node:assert/strict';
 import {writeFile} from 'node:fs/promises';
 const [approval,path,mode,...extra]=process.argv.slice(2);
 assert.equal(approval,'--explicit-owner-approved-TEST_ONLY');
-assert(path&&!extra.length&&(mode===undefined||mode==='--D24-independent-single-facility-efficiency'));
-const d24=mode!==undefined,tag=d24?'D24':'D23';
-const now=Date.now(),H=Math.floor(now/3600000)*3600000+3600000,expiry=Math.min(now+3600000,H+600000);
+assert(path&&!extra.length&&(mode===undefined||mode==='--D24-independent-single-facility-efficiency'||mode==='--D25-two-actual-closed-hours'));
+const d25=mode==='--D25-two-actual-closed-hours',singleFacility=mode!==undefined,tag=d25?'D25':singleFacility?'D24':'D23';
+const now=Date.now(),hour=3600000,H=Math.floor(now/hour)*hour+hour,H2=H+hour;
+const expiry=d25?Math.min(now+3*hour,Math.max(H2+600000,now+2*hour+15*60000)):Math.min(now+hour,H+600000);
+assert(!d25||expiry>H2+240000&&expiry-now>=2*hour+600000,'TWO_ACTUAL_HOURS_REQUIRE_SUFFICIENT_OWNER_LEASE');
 assert(expiry>H+180000&&H-now>600000,'NEED_ACTUAL_NEXT_HOUR_AND_NORMAL_UI_SETUP_TIME');
 const source_ref=`TEST_ONLY-${tag}-source`,soil=`TEST_ONLY-${tag}-soil`,reservoir=`TEST_ONLY-${tag}-water`;
-const owner={schema:'geox.manager.local-isolated-autonomy.v1',mode:'TEST_ONLY',status:'ACTIVE',approval_ref:`TEST_ONLY-${tag}-owner`,expires_at:new Date(expiry).toISOString(),max_runtime_ms:3600000,farm_name:`TEST_ONLY ${tag} independent farm`,isolated_database:true,external_sources_disabled:true,production_hold:true,physical_execution:false,reference_only:false,simulated_weather:true,
- modeled_work:{purpose:'LIMITED_SIMULATED_IRRIGATION_TEST_ONLY',max_model_water_m3:100,max_model_operations:1,
+const owner={schema:'geox.manager.local-isolated-autonomy.v1',mode:'TEST_ONLY',status:'ACTIVE',approval_ref:`TEST_ONLY-${tag}-owner`,expires_at:new Date(expiry).toISOString(),max_runtime_ms:d25?3*hour:hour,farm_name:`TEST_ONLY ${tag} independent farm`,isolated_database:true,external_sources_disabled:true,production_hold:true,physical_execution:false,reference_only:false,simulated_weather:true,
+ modeled_work:{purpose:'LIMITED_SIMULATED_IRRIGATION_TEST_ONLY',max_model_water_m3:100,max_model_operations:d25?2:1,...(d25?{multi_cycle_approval_ref:'TEST_ONLY-D25-independent-two-real-hours'}:{}),
  source:{mode:'TEST_ONLY',source_lane:'SIMULATED_DEV_ONLY',production_hold:true,physical_execution:false,approval_ref:source_ref,installation_ref:`TEST_ONLY-${tag}-full-root-model-installation`,zone_id:`TEST_ONLY-${tag}-single-zone`,device_id:soil,valid_until_ms:expiry,
  root_zone_depth_mm:1000,area_ha:1,hourly_et0_mm:0.25,hourly_rainfall_mm:0,initial_vwc_percent:16,field_capacity_fraction:0.28,wilting_point_fraction:0.1,saturation_fraction:0.44},
  science:{schema:'geox.local-owner-i1-synthetic-science.v1',decision:'AUTHORIZE_I1_SIMULATED_SCIENCE_REFERENCE_ONLY',status:'ACTIVE',approval_ref:`TEST_ONLY-${tag}-science`,source_approval_ref:source_ref,approved_at_ms:now,valid_until_ms:expiry,test_only:true,production_hold:true,physical_execution:false,action_authority:false,scientific_qualification:'NOT_ESTABLISHED',
@@ -22,13 +24,13 @@ const owner={schema:'geox.manager.local-isolated-autonomy.v1',mode:'TEST_ONLY',s
 // agronomic method, second facility, manager-entered dose or real licence.
 // The native Asset source must independently verify and pin actual current
 // connection, discovered Skill and raw resources at runtime.
-if(d24){
- owner.farm_name='TEST_ONLY D24 independent farm';
+if(singleFacility){
+ owner.farm_name='TEST_ONLY '+tag+' independent farm';
  const devices=owner.modeled_work.devices;
- devices.efficiency_approval_ref='TEST_ONLY-D24-independent-single-facility-efficiency-approval';
- devices.efficiency_source_ref='TEST_ONLY-D24-independent-single-facility-efficiency-source';
+ devices.efficiency_approval_ref='TEST_ONLY-'+tag+'-independent-single-facility-efficiency-approval';
+ devices.efficiency_source_ref='TEST_ONLY-'+tag+'-independent-single-facility-efficiency-source';
  devices.efficiency_issued_at=new Date(now).toISOString();
  devices.efficiency_valid_until=new Date(expiry).toISOString();
 }
 await writeFile(path,JSON.stringify(owner,null,2),{flag:'wx',mode:0o600});
-console.log(JSON.stringify({event:d24?'D24_PRIVATE_OWNER_FIXTURE_WRITTEN':'D23_PRIVATE_OWNER_FIXTURE_WRITTEN',actual_approved_at:new Date(now).toISOString(),target_actual_hour:new Date(H).toISOString(),expires_at:owner.expires_at,production:false,simulated_world_only:true,independent_approval_count:d24?8:7}));
+console.log(JSON.stringify({event:tag+'_PRIVATE_OWNER_FIXTURE_WRITTEN',actual_approved_at:new Date(now).toISOString(),target_actual_hour:new Date(H).toISOString(),...(d25?{second_actual_hour:new Date(H2).toISOString()}:{}),expires_at:owner.expires_at,production:false,simulated_world_only:true,independent_approval_count:d25?9:singleFacility?8:7}));

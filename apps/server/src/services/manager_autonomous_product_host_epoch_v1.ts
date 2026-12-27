@@ -22,6 +22,7 @@ export async function assertDurableProductConsentV1(c:Pick<PoolClient,'query'>,i
  need(rows.length===1&&rows[0].fact_id===consentId,'PRODUCT_DURABLE_CONSENT_NOT_CURRENT');
  const r=rows[0],p=r.record_json?.payload,b=p?.body,v=b?.consent;
  need(r.source===source&&r.record_json?.type===type&&b?.event==='CONSENT'&&p.event==='CONSENT'&&p.body_sha256===digest(b)&&p.approval_ref===approval&&v?.approval_ref===approval&&v.actor_id===actor_id&&same(v.scope,scope)&&keys.every(k=>p[k]===scope[k])&&v.test_only===true&&v.production_hold===true&&v.physical_execution===false&&v.valid_until_ms===until&&ms(now)&&now>=v.created_at_ms&&now<until,'PRODUCT_DURABLE_CONSENT_NOT_CURRENT');
+ return v;
 }
 export function createProductHostEpochV1(cfg:Config){
  need(cfg.mode==='TEST_ONLY'&&cfg.source_lane==='SIMULATED_DEV_ONLY'&&cfg.isolated_database===true&&cfg.external_sources_disabled===true&&cfg.production_hold===true&&process.env.NODE_ENV!=='production'&&same(cfg.scope,cfg.scope)&&id(cfg.approval_ref)&&id(cfg.actor_id)&&ms(cfg.valid_until_ms)&&ms(cfg.lease_duration_ms)&&cfg.lease_duration_ms>=3000&&cfg.lease_duration_ms<=60000,'PRODUCT_HOST_EPOCH_ISOLATION_REQUIRED');

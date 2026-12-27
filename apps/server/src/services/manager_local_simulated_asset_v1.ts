@@ -16,6 +16,7 @@ type Prepared=Awaited<ReturnType<Composition['prepare']>>;
 type Snapshot=Awaited<ReturnType<ReturnType<typeof createManagerAutonomousNativeReaderV1>['readSnapshot']>>;
 type Grant=Parameters<typeof runAutonomousVirtualIrrigationV1>[2];
 type Bound=Parameters<typeof runAutonomousVirtualIrrigationV1>[1];
+type CycleProof={logical_time:string;source_event_ref:string;source_ref:string;state_record_ref:string;state_record_hash:string;forecast_record_ref:string;forecast_record_hash:string;previous_effect_receipt_id:string|null};
 type MaybePromise<T>=T|Promise<T>;
 type FieldScope=Pick<Consent['scope'],'tenant_id'|'project_id'|'group_id'|'field_id'>;
 type FacilityScope=FieldScope&{season_id:string;zone_id:string};
@@ -47,6 +48,9 @@ export type LocalSimulatedAssetConfigV1={
  // The exact independently verified, current single facility proof. A legacy
  // scenario without this port stays held, not promoted from comparison data.
  readCurrentSingleFacilitySupport?:()=>MaybePromise<SingleFacilitySupportV1|null>;
+ // New opt-in two-hour source proof comes only from the independently
+ // retained MCFT native pair. No proof is synthesized from a receipt.
+ readCycleProof?:(source_event_ref:string)=>MaybePromise<CycleProof|null>;
  // Exact existing native reader; preview and current normalized observation
  // must refer to the current saved Program and the same event.
  readSnapshot:()=>Promise<Snapshot>;latestObservationRef:()=>MaybePromise<string|null>;
@@ -61,6 +65,8 @@ export type LocalSimulatedAssetConfigV1={
 };
 export function prepareManagerLocalSimulatedAssetV1(cfg:LocalSimulatedAssetConfigV1){
  const c=structuredClone(cfg.consent),clock=cfg.clock??Date.now,{program_fact_id,...scope}=c.scope;
+ const multi=c.multi_cycle_approval_ref!==undefined;
+ if(multi&&(c.max_model_operations!==2||!id(c.multi_cycle_approval_ref)||c.multi_cycle_approval_ref===c.owner_ref||c.multi_cycle_approval_ref===c.approval_ref||typeof cfg.readCycleProof!=='function'))throw Error('LOCAL_SIMULATED_ASSET_MULTI_CYCLE_SCOPE_INVALID');
  let closed=false;
  let issued:{checkpoint:Checkpoint;grant:Grant;bound:Bound;resourceSource:string;policyPin:string}|null=null;
  const applied=new Map<string,string|null>();
@@ -109,6 +115,7 @@ export function prepareManagerLocalSimulatedAssetV1(cfg:LocalSimulatedAssetConfi
      preview.persisted!==false||!Array.isArray(preview.candidates)||preview.candidates.filter((x:any)=>x?.candidate_id==='IRRIGATION_REVIEW'&&x.action_authority===false).length!==1)return null;
   const area=Number(plan.context.planned_area_ha)*10000;
   const single=preview.irrigation_single_facility_refill_bound;
+  if(multi&&!single)return null;
   let upper:number,daily:number,scientificBound:any=null;
   if(single!=null){
   // ADR owns the independent net→gross reference. The Asset adapter only
@@ -162,9 +169,13 @@ export function prepareManagerLocalSimulatedAssetV1(cfg:LocalSimulatedAssetConfi
   const deliverable=Math.min(water[0].available_quantity,water[0].simulated_flow_m3_h*modelTime/3600000);
   const depth=Math.min(p.max_depth_mm,upper,daily,deliverable*1000/area,c.max_model_water_m3*1000/area);
   if(!positive(depth)||!await live()||q.source_event_ref!==await cfg.latestObservationRef()||JSON.stringify(await readPolicy())!==JSON.stringify(p))return null;
+  const cycle=multi?await cfg.readCycleProof?.(q.source_event_ref!):null;
+  if(multi&&(!cycle||cycle.source_event_ref!==q.source_event_ref||!iso(cycle.logical_time)||Date.parse(cycle.logical_time)>clock()||!id(cycle.source_ref)||!id(cycle.state_record_ref)||!id(cycle.forecast_record_ref)||
+    !/^(sha256:)?[a-f0-9]{64}$/.test(cycle.state_record_hash)||!/^(sha256:)?[a-f0-9]{64}$/.test(cycle.forecast_record_hash)||
+    !(cycle.previous_effect_receipt_id===null||id(cycle.previous_effect_receipt_id))||q.source_event_ref!==await cfg.latestObservationRef()||!await live()))return null;
   const bound:Bound={program_fact_id,candidate_id:'IRRIGATION_REVIEW',action_authority:false as const,test_only:true as const,
    gross_upper_bound_mm:upper,plan_daily_limit_mm:daily,facility_ref:p.facility_ref,...(scientificBound?{single_facility_refill_bound:structuredClone(scientificBound),
-   source_event_ref:q.source_event_ref!,source_science_sha256:preview.input_sha256,resource_source_ref:r.source_ref}:{})};
+   source_event_ref:q.source_event_ref!,source_science_sha256:preview.input_sha256,resource_source_ref:r.source_ref}:{}),...(cycle?{cycle_proof:structuredClone(cycle)}:{})};
   const grant:Grant={scope,approval_ref:c.approval_ref,grant_ref:p.grant_ref,valid_until_ms:expiry,evidence_class:'TEST_ONLY',source_lane:'SIMULATED_DEV_ONLY',
    production_hold:true,physical_execution:false,allowed_gross_depth_mm:depth,area_m2:area,flow_lpm:water[0].simulated_flow_m3_h*1000/60,efficiency:p.efficiency,
    available_water_m3:water[0].available_quantity,water_price_currency:p.water_price_currency,water_price_per_m3:p.water_price_per_m3,price_ref:p.price_ref,
@@ -199,6 +210,7 @@ export function prepareManagerLocalSimulatedAssetV1(cfg:LocalSimulatedAssetConfi
      r.receipt_id!=='sim-'+sha(JSON.stringify([keys.map(k=>scope[k]),c.approval_ref,p.grant_ref,program_fact_id,i.checkpoint.source_event_ref]))||
      r.approval_ref!==c.approval_ref||r.grant_ref!==p.grant_ref||r.resource_ref!==p.resource_ref||r.source_event_ref!==i.checkpoint.source_event_ref||
      r.test_only!==true||r.production_hold!==true||r.physical_execution!==false||r.formal_eligible!==false||r.native_receipt!==false||r.actual_consumption!==false||
+     (multi&&(!r.cycle_proof||!i.bound.cycle_proof||digest(r.cycle_proof)!==digest(i.bound.cycle_proof)))||
      r.cost.actual_cost!==null||!positive(r.cost.modeled_water_m3)||r.cost.modeled_water_m3>i.grant.available_water_m3||
      r.simulation.status!=='SIMULATED_MODEL_RESULT_TEST_ONLY'||r.simulation.actual_metered_volume_l!==null||r.simulation.physical_execution!==false||r.simulation.production!==false||
      r.simulation.virtual_coverage.ref!==p.resource_ref||r.simulation.virtual_coverage.area_m2!==i.grant.area_m2||r.simulation.declared_test_binding.ref!==p.binding_ref||

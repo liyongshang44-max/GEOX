@@ -25,13 +25,13 @@ export async function prepareManagerLocalIsolatedModeledWorkV1({infrastructure,p
  const resolve=(scope,actor)=>{
   const a=live(),w=a?.modeled_work;
   if(closed||!a||!same(scope,field,fieldKeys)||!keys.every(k=>id(scope[k]))||actor!==actor_id||!id(a.approval_ref))return null;
-  return {scope:{...scope},actor_id,owner_ref:a.approval_ref,valid_until_ms:Date.parse(a.expires_at),max_runtime_ms:a.max_runtime_ms,interval_ms:1000,
-   max_model_water_m3:w.max_model_water_m3,max_model_operations:w.max_model_operations,mode:'TEST_ONLY',source_lane:'SIMULATED_DEV_ONLY',production_hold:true,physical_execution:false};
+  return {scope:{...scope},actor_id,owner_ref:a.approval_ref,valid_until_ms:Date.parse(a.expires_at),max_runtime_ms:a.max_runtime_ms,interval_ms:w.multi_cycle_approval_ref?5000:1000,
+   max_model_water_m3:w.max_model_water_m3,max_model_operations:w.max_model_operations,...(w.multi_cycle_approval_ref?{multi_cycle_approval_ref:w.multi_cycle_approval_ref}:{}),mode:'TEST_ONLY',source_lane:'SIMULATED_DEV_ONLY',production_hold:true,physical_execution:false};
  };
  const composition={...noAuthority,source_lane:'SIMULATED_DEV_ONLY',resolve,
  async prepare(consent,isCurrent){
-  const current=()=>{const r=resolve(consent.scope,consent.actor_id);return isCurrent()&&!!r&&r.owner_ref===consent.owner_ref&&r.valid_until_ms>=consent.valid_until_ms&&r.max_model_water_m3===consent.max_model_water_m3&&r.max_model_operations===consent.max_model_operations&&Date.now()<consent.valid_until_ms;};
-  must(current()&&consent.reference_only!==true&&consent.test_only===true&&consent.production_hold===true&&consent.physical_execution===false&&consent.max_model_operations===1&&consent.max_model_water_m3>0,'LOCAL_MODELED_WORK_CONSENT_DENIED');
+  const current=()=>{const r=resolve(consent.scope,consent.actor_id);return isCurrent()&&!!r&&r.owner_ref===consent.owner_ref&&r.valid_until_ms>=consent.valid_until_ms&&r.max_model_water_m3===consent.max_model_water_m3&&r.max_model_operations===consent.max_model_operations&&r.multi_cycle_approval_ref===consent.multi_cycle_approval_ref&&r.interval_ms===consent.interval_ms&&Date.now()<consent.valid_until_ms;};
+  must(current()&&consent.reference_only!==true&&consent.test_only===true&&consent.production_hold===true&&consent.physical_execution===false&&(consent.max_model_operations===1&&!consent.multi_cycle_approval_ref||consent.max_model_operations===2&&id(consent.multi_cycle_approval_ref)&&consent.multi_cycle_approval_ref!==consent.owner_ref&&consent.multi_cycle_approval_ref!==consent.approval_ref)&&consent.max_model_water_m3>0,'LOCAL_MODELED_WORK_CONSENT_DENIED');
   const service=signedRetainedReader({pool:readerPool,profile,consent,current,basis:{select:()=>null,retained:()=>[]},actor_id,source_ref:consent.owner_ref});
   const {authority,getCredential}=service.reader;
   let science,source,asset,resource;
@@ -50,6 +50,11 @@ export async function prepareManagerLocalIsolatedModeledWorkV1({infrastructure,p
    const identityReader=createManagerAutonomousNativeReaderV1(service.reader),world=live().modeled_work,sourceConfig=world.source;
    const scope={...consent.scope,zone_id:sourceConfig.zone_id};
    const H=new Date(Math.floor(consent.created_at_ms/3600000)*3600000+3600000).toISOString();
+   const multi=consent.max_model_operations===2&&!!consent.multi_cycle_approval_ref;
+   // A subsequent logical hour is learned only from the current genuine
+   // publisher. The initial expected hour is a fallback for legacy one-shot
+   // source status; it never manufactures a new source or advances wall time.
+   let currentLogicalHour=null;
    // The owner admitted the model installation/source and science permit for
    // this fresh workspace before the plan existed. Only the verified current
    // native consent scope may bind these isolated source approvals.
@@ -64,23 +69,34 @@ export async function prepareManagerLocalIsolatedModeledWorkV1({infrastructure,p
    // history. MCFT owns actual observation/custody and true-hour publication.
    science=await prepareManagerLocalI1ScientificSourceV1({pool:readerPool,writerPool,profile,readPolicy,consent,current,scope,readAdmission:()=>{const w=live()?.modeled_work?.science;return w&&current()?{...w,scope,actor_id}:null;},
     readCurrentProgram,readCurrentThermalIdentity:identityReader.readCurrentThermalIdentity,
-    readClosedHourSource:(...args)=>source?.readClosedHourSource(...args)??null,readPublishedPair:()=>source?.readPublishedPair()??null,
+    readClosedHourSource:(...args)=>source?.readClosedHourSource(...args)??null,readPublishedPair:(...args)=>source?.readPublishedPair(...args)??null,
+    assertPublishedPairCurrent:(...args)=>source?.assertPublishedPairCurrent(...args)===true,
     readSingleFacilitySupport:resource.readSingleFacilitySupport,assertSingleFacilitySupportCurrent:resource.assertSingleFacilitySupportCurrent});
    source=await prepareManagerLocalI1ClosedHourSimulationV1({writerPool,readerPool,scope,approval_ref:consent.approval_ref,
-    started_at_ms:consent.created_at_ms,valid_until_ms:consent.valid_until_ms,current,sourceCurrent:()=>current()&&!!live(),worldAdmission:{...sourceConfig,scope},
+    started_at_ms:consent.created_at_ms,valid_until_ms:consent.valid_until_ms,current,sourceCurrent:()=>current()&&!!live(),worldAdmission:{...sourceConfig,scope,...(multi?{multi_cycle_approval_ref:consent.multi_cycle_approval_ref,cycle_limit:2}:{})},
     readStageKc:science.readStageKc,readDeviceBinding:devices.readDeviceBinding});
    const native=await prepareManagerLocalI1RetainedBasisV1({...noAuthority,pool:readerPool,profile,readPolicy,consent,current,authority,getCredential,source:science});
    must(native.status==='PREPARED_READER_ONLY','LOCAL_MODELED_WORK_NATIVE_SOURCE_ADMISSION_DENIED');
    const reader=native.readerConfig;let snapshotReader;
    asset=prepareManagerLocalSimulatedAssetV1({pool,consent,current,serviceCurrent,
     readConnectionGrant:devices.readConnectionGrant,...resource,readSnapshot:async()=>{const s=await snapshotReader.readSnapshot(),p=s.production_plan.sources.current_science_preview;
+     if(multi&&currentLogicalHour&&p.results?.irrigation?.status==='REFERENCE_EVALUATED'&&!loggedHourPreview.has(currentLogicalHour)){
+      loggedHourPreview.add(currentLogicalHour);console.log('D25_NORMAL_PLAN_IRRIGATION_REFERENCE',JSON.stringify({program_fact_id:s.program_fact_id,logical_time:currentLogicalHour,status:p.results.irrigation.status,reference_summary:p.reference_summary?.irrigation_days??null,method_comparison:p.irrigation_method_comparison??null,test_only:true,action_authority:false}));
+     }
+     if(multi&&currentLogicalHour&&p.irrigation_single_facility_refill_bound){
+      const b=p.irrigation_single_facility_refill_bound,key=currentLogicalHour+':'+b.support_sha256;
+      if(!loggedHourBounds.has(key)){loggedHourBounds.add(key);console.log('D25_NORMAL_PLAN_SINGLE_FACILITY_BOUND',JSON.stringify({program_fact_id:s.program_fact_id,logical_time:currentLogicalHour,bound:b,test_only:true,action_authority:false}));}
+     }
      if(!loggedPreview&&p.results?.irrigation?.status==='REFERENCE_EVALUATED'){loggedPreview=true;console.log('D23_NORMAL_PLAN_IRRIGATION_REFERENCE',JSON.stringify({program_fact_id:s.program_fact_id,status:p.results.irrigation.status,reference_summary:p.reference_summary?.irrigation_days??null,method_comparison:p.irrigation_method_comparison??null,single_facility_refill_bound:p.irrigation_single_facility_refill_bound??null,test_only:true,action_authority:false}));}
      if(!loggedSingleFacility&&p.irrigation_single_facility_refill_bound){loggedSingleFacility=true;console.log('D24_NORMAL_PLAN_SINGLE_FACILITY_BOUND',JSON.stringify({program_fact_id:s.program_fact_id,bound:p.irrigation_single_facility_refill_bound,test_only:true,action_authority:false}));}return s;},latestObservationRef:source.latestObservationRef,
-    applyWaterEffect:source.applyWaterEffect,subscribeRaw:source.subscribeRaw,
+    applyWaterEffect:source.applyWaterEffect,subscribeRaw:source.subscribeRaw,...(multi?{readCycleProof:source.readCycleProof}:{}),
     onOutcome(result){console.log('LOCAL_MODELED_WORK_OUTCOME',result?.status??'UNKNOWN',typeof result?.reason==='string'&&/^[A-Z0-9_]{1,128}$/.test(result.reason)?result.reason:null);},onError(error){console.error('LOCAL_MODELED_WORK_HOLD',error?.code??error?.name??'Error');}});
-   let loggedResource=false,loggedPreview=false,loggedSingleFacility=false;
+   let loggedResource=false,loggedPreview=false,loggedSingleFacility=false;const loggedHourPreview=new Set(),loggedHourBounds=new Set(),loggedHourResources=new Set();
    const planning={...asset.planning,async readSimulatedResources(...args){
     const r=await asset.planning.readSimulatedResources(...args);
+    if(multi&&currentLogicalHour&&r?.rows?.length&&!loggedHourResources.has(currentLogicalHour+':'+r.source_ref)){
+     loggedHourResources.add(currentLogicalHour+':'+r.source_ref);console.log('D25_NORMAL_PLAN_CURRENT_SIMULATED_RESOURCE',JSON.stringify({program_fact_id:consent.scope.program_fact_id,logical_time:currentLogicalHour,source_ref:r.source_ref,rows:r.rows.map(x=>({candidate_id:x.candidate_id,quantity_unit:x.quantity_unit,available_quantity:x.available_quantity})),test_only:true,action_authority:false}));
+    }
     if(r?.rows?.length&&!loggedResource){loggedResource=true;console.log('D23_NORMAL_PLAN_CURRENT_SIMULATED_RESOURCE',JSON.stringify({program_fact_id:consent.scope.program_fact_id,source_ref:r.source_ref,rows:r.rows.map(x=>({candidate_id:x.candidate_id,quantity_unit:x.quantity_unit,available_quantity:x.available_quantity})),test_only:true,action_authority:false}));}
     return r;
    }};
@@ -93,9 +109,13 @@ export async function prepareManagerLocalIsolatedModeledWorkV1({infrastructure,p
     const result=await source.refresh(),sourceStatus=result?.status+':'+(result?.reason??'');
     if(lastSourceStatus!==sourceStatus){lastSourceStatus=sourceStatus;console.log('LOCAL_MODELED_WORK_SOURCE',sourceStatus);}
     if(result?.status==='NATIVE_PAIR_RETAINED'){
-     const r=await science.refresh({logical_time:H}),scienceStatus=r?.status+':'+(r?.reason??'');
-     if(lastScienceStatus!==scienceStatus){lastScienceStatus=scienceStatus;console.log('LOCAL_MODELED_WORK_SCIENCE',scienceStatus);}
-    }else if(Date.now()>=Date.parse(H)){science.clear();}
+     const reported=multi?result.logical_time: H,now=Date.now(),ts=Date.parse(reported??'');
+     must(Number.isFinite(ts)&&ts%3600000===0&&ts<=now&&(!multi||source.readCurrentLogicalHour()===reported&&[Date.parse(H),Date.parse(H)+3600000].includes(ts)),'LOCAL_MODELED_WORK_CURRENT_NATIVE_HOUR_REQUIRED');
+     currentLogicalHour=reported;
+     const r=await science.refresh({logical_time:reported}),scienceStatus=r?.status+':'+(r?.reason??''),sciencePin=(multi?reported+':':'')+scienceStatus;
+     if(lastScienceStatus!==sciencePin){lastScienceStatus=sciencePin;console.log('LOCAL_MODELED_WORK_SCIENCE',scienceStatus,...(multi?[reported]:[]));}
+    }else if(multi){if(currentLogicalHour!==null){currentLogicalHour=null;science.clear();}}
+    else if(Date.now()>=Date.parse(H)){science.clear();}
    }};
   }catch(e){await close();throw e;}
  }};

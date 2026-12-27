@@ -24,3 +24,25 @@ test('normal host only accepts separately approved limited simulated startup sha
  ]){const a=structuredClone(work);mutate(a);await assert.rejects(()=>read(a),/ISOLATED_/);}
  await assert.rejects(()=>read(work,0o644),/ISOLATED_OWNER_PRIVATE_ADMISSION_REQUIRED/);
 });
+
+test('multi-cycle mode needs the separate exact two-cycle approval and does not extend legacy authorizations',async t=>{
+ const dir=await mkdtemp(join(tmpdir(),'geox-multi-cycle-admission-'));t.after(()=>rm(dir,{recursive:true,force:true}));
+ const file=join(dir,'admission.json'),end=now+2*3600000+600000;
+ const a=structuredClone(work);a.expires_at=new Date(end).toISOString();a.max_runtime_ms=3*3600000;
+ a.modeled_work.max_model_operations=2;a.modeled_work.multi_cycle_approval_ref='TEST_ONLY-multi-cycle';
+ a.modeled_work.source.valid_until_ms=end;a.modeled_work.science.valid_until_ms=end;
+ a.modeled_work.devices.efficiency_approval_ref='TEST_ONLY-efficiency';
+ const read=async x=>{await writeFile(file,JSON.stringify(x));await chmod(file,0o600);return readIsolatedManagerAdmissionV1(file,now);};
+ assert.equal((await read(a)).a.modeled_work.max_model_operations,2);
+ for(const mutate of [
+  x=>delete x.modeled_work.multi_cycle_approval_ref,x=>x.modeled_work.multi_cycle_approval_ref=x.approval_ref,
+  x=>x.modeled_work.multi_cycle_approval_ref=x.modeled_work.devices.efficiency_approval_ref,
+  x=>x.modeled_work.max_model_operations=1,x=>x.modeled_work.max_model_operations=3,
+  x=>x.max_runtime_ms=3600000,x=>x.max_runtime_ms=3*3600000+1,
+  x=>x.expires_at=new Date(now+3*3600000+1).toISOString(),
+  x=>x.modeled_work.science.valid_until_ms=end+1,x=>delete x.modeled_work.devices.efficiency_approval_ref,
+  x=>x.physical_execution=true,x=>x.modeled_work.source.scope={field_id:'other'}
+ ]){const x=structuredClone(a);mutate(x);await assert.rejects(()=>read(x),/ISOLATED_/);}
+ const legacy=structuredClone(work);legacy.expires_at=new Date(end).toISOString();legacy.max_runtime_ms=2*3600000;await assert.rejects(()=>read(legacy),/ISOLATED_/);
+ const reference=structuredClone(base);reference.expires_at=new Date(end).toISOString();reference.max_runtime_ms=2*3600000;await assert.rejects(()=>read(reference),/ISOLATED_/);
+});

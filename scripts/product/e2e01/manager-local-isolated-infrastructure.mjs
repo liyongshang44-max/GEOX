@@ -17,15 +17,18 @@ const fields=['schema','mode','status','approval_ref','expires_at','max_runtime_
 export function readIsolatedManagerAdmissionV1(file,now=Date.now()){
  const info=lstatSync(file);must(info.isFile()&&!info.isSymbolicLink()&&info.size<=8192&&(info.mode&0o077)===0,'ISOLATED_OWNER_PRIVATE_ADMISSION_REQUIRED');
  const bytes=readFileSync(file),a=JSON.parse(bytes),expiry=Date.parse(a?.expires_at),work=a?.reference_only===false;
+ const multi=work&&a?.modeled_work?.max_model_operations===2&&Object.hasOwn(a.modeled_work,'multi_cycle_approval_ref');
+ const durationLimit=multi?3*3600000:3600000;
  const exact=work?[...fields,'modeled_work']:fields;
  must(a&&Object.keys(a).length===exact.length&&exact.every(k=>Object.hasOwn(a,k))&&a.schema==='geox.manager.local-isolated-autonomy.v1'&&a.mode==='TEST_ONLY'&&a.status==='ACTIVE'&&
   typeof a.approval_ref==='string'&&/^TEST_ONLY-[A-Za-z0-9_.:-]{1,100}$/.test(a.approval_ref)&&typeof a.farm_name==='string'&&a.farm_name.startsWith('TEST_ONLY ')&&a.farm_name.length<=120&&
-  Number.isFinite(expiry)&&expiry>now&&expiry-now<=3600000&&Number.isSafeInteger(a.max_runtime_ms)&&a.max_runtime_ms>=3000&&a.max_runtime_ms<=3600000&&
+  Number.isFinite(expiry)&&expiry>now&&expiry-now<=durationLimit&&Number.isSafeInteger(a.max_runtime_ms)&&a.max_runtime_ms>=3000&&a.max_runtime_ms<=durationLimit&&(!multi||a.max_runtime_ms>=2*3600000)&&
   a.isolated_database===true&&a.external_sources_disabled===true&&a.production_hold===true&&a.physical_execution===false&&(a.reference_only===true||work)&&a.simulated_weather===true,'ISOLATED_OWNER_ADMISSION_DENIED');
  if(work){
- const w=a.modeled_work,keys=['purpose','max_model_water_m3','max_model_operations','source','science','devices'];
- must(w&&Object.keys(w).length===keys.length&&keys.every(k=>Object.hasOwn(w,k))&&w.purpose==='LIMITED_SIMULATED_IRRIGATION_TEST_ONLY'&&Number.isFinite(w.max_model_water_m3)&&w.max_model_water_m3>0&&w.max_model_water_m3<=10000&&w.max_model_operations===1&&[w.source,w.science,w.devices].every(v=>v&&typeof v==='object'&&!Array.isArray(v)),'ISOLATED_MODELED_WORK_ADMISSION_DENIED');
- const refs=[a.approval_ref,w.source.approval_ref,w.science.approval_ref,w.devices.approval_ref,w.devices.installation_approval_ref,w.devices.resource_approval_ref,w.devices.work_approval_ref];
+ const w=a.modeled_work,keys=['purpose','max_model_water_m3','max_model_operations','source','science','devices',...(multi?['multi_cycle_approval_ref']:[])];
+ must(w&&Object.keys(w).length===keys.length&&keys.every(k=>Object.hasOwn(w,k))&&w.purpose==='LIMITED_SIMULATED_IRRIGATION_TEST_ONLY'&&Number.isFinite(w.max_model_water_m3)&&w.max_model_water_m3>0&&w.max_model_water_m3<=10000&&w.max_model_operations===(multi?2:1)&&[w.source,w.science,w.devices].every(v=>v&&typeof v==='object'&&!Array.isArray(v)),'ISOLATED_MODELED_WORK_ADMISSION_DENIED');
+ const refs=[a.approval_ref,w.source.approval_ref,w.science.approval_ref,w.devices.approval_ref,w.devices.installation_approval_ref,w.devices.resource_approval_ref,w.devices.work_approval_ref,
+  ...(multi?[w.multi_cycle_approval_ref,w.devices.efficiency_approval_ref]:[])];
  must(refs.every(x=>typeof x==='string'&&/^TEST_ONLY-[A-Za-z0-9_.:-]{1,100}$/.test(x))&&new Set(refs).size===refs.length&&
   w.science.source_approval_ref===w.source.approval_ref&&w.source.device_id===w.devices.soil_probe_id&&w.source.mode==='TEST_ONLY'&&w.source.source_lane==='SIMULATED_DEV_ONLY'&&w.source.production_hold===true&&w.source.physical_execution===false&&
   w.science.test_only===true&&w.science.production_hold===true&&w.science.physical_execution===false&&w.science.action_authority===false&&w.science.scientific_qualification==='NOT_ESTABLISHED'&&
