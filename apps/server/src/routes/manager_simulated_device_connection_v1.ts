@@ -1,11 +1,9 @@
-// Existing registered, pre-approved simulated connection only. No enrollment,
-// credential issuance, new Skill assignment, live action or production path.
+// Read-only eligibility and evidence for an existing, pre-approved simulated
+// device. Native field binding and transaction authorization remain in fields_v1.
 import {createHash} from 'node:crypto';
-import type {FastifyInstance} from 'fastify';
-import type {Pool,PoolClient} from 'pg';
+import type {PoolClient} from 'pg';
 import {ManagerAuthorityErrorV1,type ManagerAuthorizerV1,type ManagerAuthorityV1} from '../auth/manager_authority_v1.js';
 import {resolveLocalObservationCapabilitiesV1} from './manager_local_device_observations_v1.js';
-import {writeRegisteredDeviceFieldBindingV1,ExistingDeviceBindingConflictV1} from './fields_v1.js';
 import {classifyPhysicalMeasurementV1} from '../evidence/physical_qc_v1.js';
 
 type Scope={tenant_id:string;project_id:string;group_id:string;field_id:string};
@@ -87,57 +85,9 @@ async function readCandidate(c:PoolClient,a:ManagerAuthorityV1,g:SimulatedDevice
  }
  return {device_id:device,display_name:d.display_name.slice(0,200),template_code,status:bound===null?'AVAILABLE_TO_CONNECT':'CONNECTED',source_lane:'SIMULATED_DEV_ONLY',metrics,observations};
 }
-export function registerManagerSimulatedDeviceConnectionV1(app:FastifyInstance,pool:Pool,authority:ManagerAuthorizerV1,config:ManagerSimulatedDeviceConnectionV1){
- if(config.mode!=='TEST_ONLY'||config.isolated_database!==true||config.external_sources_disabled!==true||config.production_hold!==true||config.physical_execution!==false||typeof config.resolveGrant!=='function')throw Error('ISOLATED_DEVICE_CONNECTION_COMPOSITION_REQUIRED');
- const path='/api/v1/manager/fields/:field_id/resources/device-connections';
- async function handle(req:any,reply:any,connect:boolean){
-  reply.header('cache-control','no-store');
-  const field=req.params?.field_id,device=req.params?.device_id;
-  if(!id(field)||connect&&!id(device)||Object.keys(req.query??{}).length||connect&&(!req.body||typeof req.body!=='object'||Array.isArray(req.body)||Object.keys(req.body).length))return reply.code(400).send({ok:false,error:'SIMULATED_DEVICE_CONNECTION_REQUEST_INVALID'});
-  const token=/^Bearer ([^\s]+)$/i.exec(String(req.headers.authorization??''))?.[1];
-  if(!token)return reply.code(401).send({ok:false,error:'MANAGER_CREDENTIAL_REQUIRED'});
-  let c:PoolClient|undefined,inTransaction=false;
-  try{
-   const a=await authority.authorize(token,field,action);authority.assertCurrent(a,field,action);
-   const g=structuredClone(await config.resolveGrant(a));
-   if(!grantCurrent(g,a)||connect&&!g.device_ids.includes(device))throw denied();
-   const recheck=async()=>{
-    const current=await authority.authorize(token,field,action);authority.assertCurrent(a,field,action);authority.assertCurrent(current,field,action);
-    const live=structuredClone(await config.resolveGrant(current));
-    if(!sameAuth(a,current)||!grantCurrent(live,current)||!equalGrant(g,live))throw denied();
-   };
-   c=await pool.connect();await c.query(connect?'BEGIN':'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');inTransaction=true;await c.query("SET LOCAL statement_timeout='5s'");
-   const fieldRow=await c.query('SELECT field_id FROM public.field_index_v1 WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id=$4 LIMIT 2',[a.tenant_id,a.project_id,a.group_id,field]);
-   if(fieldRow.rows.length!==1)throw denied();
-   if(connect){
-    const read=()=>readCandidate(c!,a,g,device);
-    if(!await read())throw denied();
-    await writeRegisteredDeviceFieldBindingV1(c,{tenant_id:a.tenant_id,device_id:device,field_id:field,actor_id:a.actor_id,mode:'TEST_ONLY_UNBOUND',approval_ref:g.approval_ref,credential_ref:a.credential_ref},async()=>{
-     await recheck();if(!await read())throw denied();
-    });
-    // Still the exact independently admitted source and binding; if the
-    // owner revokes permission during the write, rollback atomically.
-    if((await read())?.status!=='CONNECTED')throw denied();await recheck();
-    await c.query('COMMIT');inTransaction=false;c.release();c=undefined;
-    await recheck();
-    return reply.send({ok:true,field_id:field,device_id:device,status:'CONNECTED',...common});
-   }
-   const first: (Row|null)[]=[];for(const d of g.device_ids)first.push(await readCandidate(c,a,g,d));
-   await recheck();await c.query('COMMIT');inTransaction=false;
-   // Return only a fresh current read. Re-check grant and the original
-   // credential/Skill/binding after the initial snapshot, not cached inventory.
-   const devices:Row[]=[];
-   for(const row of first)if(row){const fresh=await readCandidate(c,a,g,row.device_id);if(fresh&&fresh.status===row.status&&fresh.template_code===row.template_code)devices.push(fresh);}
-   await recheck();
-   return reply.send({ok:true,field_id:field,devices,...common});
-  }catch(e){
-   if(c&&inTransaction)await c.query('ROLLBACK').catch(()=>{});
-   if(e instanceof ManagerAuthorityErrorV1)return reply.code(e.status).send({ok:false,error:e.message});
-   if(e instanceof ExistingDeviceBindingConflictV1)return reply.code(409).send({ok:false,error:'SIMULATED_DEVICE_CONNECTION_CONFLICT'});
-   req.log.error({sqlstate:(e as {code?:string})?.code??null},'isolated device connection unavailable');
-   return reply.code(503).send({ok:false,error:'SIMULATED_DEVICE_CONNECTION_UNAVAILABLE'});
-  }finally{c?.release();}
- }
- app.get(path,(req,reply)=>handle(req,reply,false));
- app.post(path+'/:device_id',(req,reply)=>handle(req,reply,true));
-}
+// These values are inputs to the registered native field route, not a
+// binding authorization or a write interface.
+export {action as simulatedConnectionActionV1,id as simulatedConnectionIdV1,common as simulatedConnectionResponseFlagsV1,
+ denied as simulatedConnectionDeniedV1,sameAuth as sameSimulatedConnectionAuthorityV1,equalGrant as sameSimulatedConnectionGrantV1,
+ grantCurrent as simulatedConnectionGrantCurrentV1,readCandidate as readSimulatedConnectionCandidateV1};
+export type {Row as SimulatedConnectionCandidateV1};

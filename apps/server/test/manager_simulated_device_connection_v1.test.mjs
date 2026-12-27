@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import Fastify from 'fastify';
 import {pathToFileURL} from 'node:url';
 import {createManagerAuthorizerV1} from '../src/auth/manager_authority_v1.ts';
-import {registerManagerSimulatedDeviceConnectionV1} from '../src/routes/manager_simulated_device_connection_v1.ts';
+import {registerManagerSimulatedDeviceConnectionV1} from '../src/routes/fields_v1.ts';
 import {registerFieldsV1Routes} from '../src/routes/fields_v1.ts';
 import {registerManagerFieldResourcesV1} from '../src/routes/manager_field_resources_v1.ts';
 import {createManagerSimulatedDeviceConnectionFixtureV1} from './manager_simulated_device_connection_fixture.mjs';

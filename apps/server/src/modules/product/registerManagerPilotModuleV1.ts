@@ -25,7 +25,8 @@ import {registerManagerFieldWorkRecordsV1} from '../../routes/manager_field_work
 import {registerManagerProductionInputsV1} from '../../routes/manager_production_inputs_v1.js';
 import type {DeereEquipmentFieldDirectoryV1} from '../../adapters/external_operations/john_deere/deere_equipment_field_projection_v1.js';
 import {registerManagerFieldResourcesV1} from '../../routes/manager_field_resources_v1.js';
-import {registerManagerSimulatedDeviceConnectionV1,type ManagerSimulatedDeviceConnectionV1} from '../../routes/manager_simulated_device_connection_v1.js';
+import {registerManagerSimulatedDeviceConnectionV1} from '../../routes/fields_v1.js';
+import type {ManagerSimulatedDeviceConnectionV1} from '../../routes/manager_simulated_device_connection_v1.js';
 import {registerManagerIndependentFarmSetupV1,type ManagerIndependentFarmSetupV1} from "../../routes/manager_independent_farm_setup_v1.js";
 import { registerManagerLandInventoryV1 } from '../../routes/manager_land_inventory_v1.js';
 

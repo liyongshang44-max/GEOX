@@ -29,6 +29,10 @@ import type { FastifyInstance } from "fastify"; // Fastify app instance type.
 import type { Pool, PoolClient } from "pg"; // Postgres pool type.
 
 import { requireAoActScopeV0 } from "../auth/ao_act_authz_v0.js"; // Token/scope auth helper.
+import {ManagerAuthorityErrorV1,type ManagerAuthorizerV1} from '../auth/manager_authority_v1.js';
+import {simulatedConnectionActionV1,simulatedConnectionIdV1,simulatedConnectionResponseFlagsV1,simulatedConnectionDeniedV1,
+ sameSimulatedConnectionAuthorityV1,sameSimulatedConnectionGrantV1,simulatedConnectionGrantCurrentV1,readSimulatedConnectionCandidateV1,
+ type SimulatedConnectionCandidateV1,type ManagerSimulatedDeviceConnectionV1} from './manager_simulated_device_connection_v1.js';
 import type { AoActAuthContextV0 } from "../auth/ao_act_authz_v0.js"; // Auth context type.
 import { STAGE1_REFRESH_SEMANTICS, STAGE1_RUNTIME_DIAGNOSTIC_BOUNDARY } from "../domain/sensing/stage1_sensing_contract_v1.js";
 import { ensureDeviceSkillBindings } from "../services/device_skill_bindings.js";
@@ -36,7 +40,7 @@ import { refreshFieldReadModelsWithObservabilityV1 } from "../services/field_rea
 import { ingestTelemetryV1 } from "../services/telemetry_ingest_service_v1.js";
 import { reconcileDeviceTemplateSkillBindingsV1 } from "../services/skill_binding_validation_service_v1.js";
 
-export class ExistingDeviceBindingConflictV1 extends Error {}
+class ExistingDeviceBindingConflictV1 extends Error {}
 // Single native field/device ledger writer. Manager TEST_ONLY connection uses
 // the exact same fact/index and only the previously-unbound branch; it never
 // receives an operator token or changes any Skill binding. Call in an already
@@ -45,7 +49,7 @@ export class ExistingDeviceBindingConflictV1 extends Error {}
 type NativeBindingInputV1={tenant_id:string;device_id:string;field_id:string;actor_id:string} & (
  {mode:"NATIVE_OPERATOR";token_id:string} |
  {mode:"TEST_ONLY_UNBOUND";approval_ref:string;credential_ref:string});
-export async function writeRegisteredDeviceFieldBindingV1(c:PoolClient,input:NativeBindingInputV1,assertBeforeWrite?:()=>Promise<void>){
+async function writeRegisteredDeviceFieldBindingV1(c:PoolClient,input:NativeBindingInputV1,assertBeforeWrite?:()=>Promise<void>){
  const {tenant_id,device_id,field_id,actor_id}=input;
  const device=await c.query('SELECT device_id FROM public.device_index_v1 WHERE tenant_id=$1 AND device_id=$2 FOR UPDATE',[tenant_id,device_id]);
  if(device.rows.length!==1)throw new ExistingDeviceBindingConflictV1('DEVICE_REGISTRATION_CHANGED');
@@ -1659,3 +1663,63 @@ export function registerFieldsV1Routes(app: FastifyInstance, pool: Pool) { // Ro
     } // End try/finally.
   }); // End POST /api/v1/devices/:device_id/bind-field.
 } // End registerFieldsV1Routes.
+
+// Registered field/device authority boundary owns the isolated manager route
+// and its native binding transaction. The read helper cannot write bindings.
+export function registerManagerSimulatedDeviceConnectionV1(app:FastifyInstance,pool:Pool,authority:ManagerAuthorizerV1,config:ManagerSimulatedDeviceConnectionV1){
+ if(config.mode!=='TEST_ONLY'||config.isolated_database!==true||config.external_sources_disabled!==true||config.production_hold!==true||config.physical_execution!==false||typeof config.resolveGrant!=='function')throw Error('ISOLATED_DEVICE_CONNECTION_COMPOSITION_REQUIRED');
+ const path='/api/v1/manager/fields/:field_id/resources/device-connections';
+ const action=simulatedConnectionActionV1,id=simulatedConnectionIdV1,common=simulatedConnectionResponseFlagsV1,
+ denied=simulatedConnectionDeniedV1,sameAuth=sameSimulatedConnectionAuthorityV1,equalGrant=sameSimulatedConnectionGrantV1,
+ grantCurrent=simulatedConnectionGrantCurrentV1,readCandidate=readSimulatedConnectionCandidateV1;
+ async function handle(req:any,reply:any,connect:boolean){
+  reply.header('cache-control','no-store');
+  const field=req.params?.field_id,device=req.params?.device_id;
+  if(!id(field)||connect&&!id(device)||Object.keys(req.query??{}).length||connect&&(!req.body||typeof req.body!=='object'||Array.isArray(req.body)||Object.keys(req.body).length))return reply.code(400).send({ok:false,error:'SIMULATED_DEVICE_CONNECTION_REQUEST_INVALID'});
+  const token=/^Bearer ([^\s]+)$/i.exec(String(req.headers.authorization??''))?.[1];
+  if(!token)return reply.code(401).send({ok:false,error:'MANAGER_CREDENTIAL_REQUIRED'});
+  let c:PoolClient|undefined,inTransaction=false;
+  try{
+   const a=await authority.authorize(token,field,action);authority.assertCurrent(a,field,action);
+   const g=structuredClone(await config.resolveGrant(a));
+   if(!grantCurrent(g,a)||connect&&!g.device_ids.includes(device))throw denied();
+   const recheck=async()=>{
+    const current=await authority.authorize(token,field,action);authority.assertCurrent(a,field,action);authority.assertCurrent(current,field,action);
+    const live=structuredClone(await config.resolveGrant(current));
+    if(!sameAuth(a,current)||!grantCurrent(live,current)||!equalGrant(g,live))throw denied();
+   };
+   c=await pool.connect();await c.query(connect?'BEGIN':'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');inTransaction=true;await c.query("SET LOCAL statement_timeout='5s'");
+   const fieldRow=await c.query('SELECT field_id FROM public.field_index_v1 WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id=$4 LIMIT 2',[a.tenant_id,a.project_id,a.group_id,field]);
+   if(fieldRow.rows.length!==1)throw denied();
+   if(connect){
+    const read=()=>readCandidate(c!,a,g,device);
+    if(!await read())throw denied();
+    await writeRegisteredDeviceFieldBindingV1(c,{tenant_id:a.tenant_id,device_id:device,field_id:field,actor_id:a.actor_id,mode:'TEST_ONLY_UNBOUND',approval_ref:g.approval_ref,credential_ref:a.credential_ref},async()=>{
+     await recheck();if(!await read())throw denied();
+    });
+    // Still the exact independently admitted source and binding; if the
+    // owner revokes permission during the write, rollback atomically.
+    if((await read())?.status!=='CONNECTED')throw denied();await recheck();
+    await c.query('COMMIT');inTransaction=false;c.release();c=undefined;
+    await recheck();
+    return reply.send({ok:true,field_id:field,device_id:device,status:'CONNECTED',...common});
+   }
+   const first: (SimulatedConnectionCandidateV1|null)[]=[];for(const d of g.device_ids)first.push(await readCandidate(c,a,g,d));
+   await recheck();await c.query('COMMIT');inTransaction=false;
+   // Return only a fresh current read. Re-check grant and the original
+   // credential/Skill/binding after the initial snapshot, not cached inventory.
+   const devices:SimulatedConnectionCandidateV1[]=[];
+   for(const row of first)if(row){const fresh=await readCandidate(c,a,g,row.device_id);if(fresh&&fresh.status===row.status&&fresh.template_code===row.template_code)devices.push(fresh);}
+   await recheck();
+   return reply.send({ok:true,field_id:field,devices,...common});
+  }catch(e){
+   if(c&&inTransaction)await c.query('ROLLBACK').catch(()=>{});
+   if(e instanceof ManagerAuthorityErrorV1)return reply.code(e.status).send({ok:false,error:e.message});
+   if(e instanceof ExistingDeviceBindingConflictV1)return reply.code(409).send({ok:false,error:'SIMULATED_DEVICE_CONNECTION_CONFLICT'});
+   req.log.error({sqlstate:(e as {code?:string})?.code??null},'isolated device connection unavailable');
+   return reply.code(503).send({ok:false,error:'SIMULATED_DEVICE_CONNECTION_UNAVAILABLE'});
+  }finally{c?.release();}
+ }
+ app.get(path,(req,reply)=>handle(req,reply,false));
+ app.post(path+'/:device_id',(req,reply)=>handle(req,reply,true));
+}

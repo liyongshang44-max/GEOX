@@ -33,6 +33,8 @@ jobs:
           node-version: 20
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      # Existing registered device binding loads the existing server sensing projection.
+      - run: pnpm --filter @geox/device-skills build
       - run: pnpm --filter @geox/server typecheck
       - run: node --check scripts/product/e2e01/contract.mjs
       - run: node --test scripts/product/e2e01/contract.test.mjs
