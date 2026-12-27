@@ -1,3 +1,4 @@
+import {validateSimulatedHarvestObservationIntegrityV1,type SimulatedHarvestObservationV1} from '../../services/manager_simulated_harvest_observation_v1.js';
 // Shared original FOP autonomous checkpoint persistence. Private TEST_ONLY
 // background host only; not a public write API or a second planning model.
 // The ordinary Program reader can show only an exact, sanitized last record.
@@ -96,7 +97,7 @@ export async function readNativeAutonomousStatusV1(c:Pick<PoolClient,'query'>,gr
 // one and does not introduce a production write endpoint.
 export type IsolatedAutonomousModelReadPortV1={
  mode:'TEST_ONLY';source_lane:'SIMULATED_DEV_ONLY';
- read:(input:{scope:Scope;actor_id:string})=>Promise<{scope:Scope;approval_ref:string;valid_until_ms:number;checkpoint:Checkpoint;receipt:AutonomousVirtualIrrigationReceiptV1|null;receipts?:AutonomousVirtualIrrigationReceiptV1[];work_receipts?:ObservedSimulatedMeasureReceiptV1[];work_pending?:boolean;test_only:true;physical_execution:false}|null>;
+ read:(input:{scope:Scope;actor_id:string})=>Promise<{scope:Scope;approval_ref:string;valid_until_ms:number;checkpoint:Checkpoint;receipt:AutonomousVirtualIrrigationReceiptV1|null;receipts?:AutonomousVirtualIrrigationReceiptV1[];work_receipts?:ObservedSimulatedMeasureReceiptV1[];work_pending?:boolean;harvest_observations?:SimulatedHarvestObservationV1[];test_only:true;physical_execution:false}|null>;
 };
 export async function readIsolatedAutonomousModelStatusV1(port:IsolatedAutonomousModelReadPortV1,grant:ManagerAuthorityV1,p:ProgramFactV1,now=Date.now()):Promise<NativeAutonomousStatusV1|null>{
  if(port.mode!=='TEST_ONLY'||port.source_lane!=='SIMULATED_DEV_ONLY')return null;
@@ -127,15 +128,16 @@ export async function readIsolatedAutonomousModelStatusV1(port:IsolatedAutonomou
 // Each independent event is claimed at most once. Unknown claims freeze subsequent
 // model work; bounded consent caps cumulative volume and number of operations.
 const productModelSource='fop/autonomous/product-model/test-only/v1',productModelType='fop_autonomous_product_model_test_only_v1';
-type ModelEvent={kind:'CHECKPOINT';revision:number;checkpoint:Checkpoint}|{kind:'CLAIM';receipt_id:string;reservation?:{water_m3:number;source_event_ref:string}}|{kind:'RECEIPT';receipt:AutonomousVirtualIrrigationReceiptV1}|{kind:'WORK_CLAIM';prepared:PreparedSimulatedMeasureV1}|{kind:'WORK_RECEIPT';receipt:ObservedSimulatedMeasureReceiptV1};
+type ModelEvent={kind:'CHECKPOINT';revision:number;checkpoint:Checkpoint}|{kind:'CLAIM';receipt_id:string;reservation?:{water_m3:number;source_event_ref:string}}|{kind:'RECEIPT';receipt:AutonomousVirtualIrrigationReceiptV1}|{kind:'WORK_CLAIM';prepared:PreparedSimulatedMeasureV1}|{kind:'WORK_RECEIPT';receipt:ObservedSimulatedMeasureReceiptV1}|{kind:'HARVEST_OBSERVATION';receipt:SimulatedHarvestObservationV1};
 type ModelBody={scope:Scope;approval_ref:string;event:ModelEvent;test_only:true;physical_execution:false;action_authority:false};
-export function createIsolatedAutonomousProductJournalV1(config:{pool:Pool;scope:Scope;actor_id:string;approval_ref:string;valid_until_ms:number;max_model_water_m3:number;max_model_operations?:number;work_limits?:ProductModeledWorkLimitV1[];grantCurrent:()=>boolean;clock:()=>number;mode:'TEST_ONLY';source_lane:'SIMULATED_DEV_ONLY';isolated_database:true;external_sources_disabled:true;production_hold:true}){
+export function createIsolatedAutonomousProductJournalV1(config:{pool:Pool;scope:Scope;actor_id:string;approval_ref:string;valid_until_ms:number;max_model_water_m3:number;max_model_operations?:number;work_limits?:ProductModeledWorkLimitV1[];harvest_observation_limit?:number;harvest_crop_code?:string;grantCurrent:()=>boolean;clock:()=>number;mode:'TEST_ONLY';source_lane:'SIMULATED_DEV_ONLY';isolated_database:true;external_sources_disabled:true;production_hold:true}){
  const scope=structuredClone(config.scope),approval=config.approval_ref,until=config.valid_until_ms;
  need(config.mode==='TEST_ONLY'&&config.source_lane==='SIMULATED_DEV_ONLY'&&config.isolated_database===true&&config.external_sources_disabled===true&&config.production_hold===true&&process.env.NODE_ENV!=='production'&&keys.every(k=>id(scope[k]))&&id(approval)&&id(config.actor_id)&&Number.isSafeInteger(until)&&Number.isFinite(config.max_model_water_m3)&&config.max_model_water_m3>=0,'PRODUCT_MODEL_JOURNAL_SCOPE');
  const limit=config.max_model_operations??1;need(Number.isSafeInteger(limit)&&limit>=0&&limit<=32,'PRODUCT_MODEL_OPERATION_LIMIT');
- const workLimits=structuredClone(config.work_limits??[]);need(validProductModeledWorkLimitsV1(workLimits)&&(limit===0?config.max_model_water_m3===0&&workLimits.length>0:config.max_model_water_m3>0),'PRODUCT_WORK_LIMITS');
+ const harvestLimit=config.harvest_observation_limit??0;need(Number.isSafeInteger(harvestLimit)&&harvestLimit>=0&&harvestLimit<=16&&(harvestLimit>0?id(config.harvest_crop_code):config.harvest_crop_code===undefined),'PRODUCT_HARVEST_OBSERVATION_LIMIT');
+ const workLimits=structuredClone(config.work_limits??[]);need(validProductModeledWorkLimitsV1(workLimits)&&(limit===0?config.max_model_water_m3===0&&(workLimits.length>0||harvestLimit>0):config.max_model_water_m3>0),'PRODUCT_WORK_LIMITS');
  const grant=()=>config.clock()<until&&config.grantCurrent();
- const eventId=(e:ModelEvent)=>'fop_product_model_'+digest([keys.map(k=>scope[k]),approval,e.kind,e.kind==='CHECKPOINT'?e.revision:e.kind==='WORK_CLAIM'?e.prepared.receipt_id:e.kind==='WORK_RECEIPT'?e.receipt.receipt_id:limit===1?0:e.kind==='CLAIM'?e.receipt_id:e.receipt.receipt_id]);
+ const eventId=(e:ModelEvent)=>'fop_product_model_'+digest([keys.map(k=>scope[k]),approval,e.kind,e.kind==='CHECKPOINT'?e.revision:e.kind==='WORK_CLAIM'?e.prepared.receipt_id:(e.kind==='WORK_RECEIPT'||e.kind==='HARVEST_OBSERVATION')?e.receipt.receipt_id:limit===1?0:e.kind==='CLAIM'?e.receipt_id:e.receipt.receipt_id]);
  const qbase="source=$1 AND record_json->>'type'=$2 AND "+keys.map((k,i)=>"record_json#>>'{payload,"+k+"}'=$"+(i+3)).join(' AND ')+" AND record_json#>>'{payload,approval_ref}'=$10";
  const qp=[productModelSource,productModelType,...keys.map(k=>scope[k]),approval];
  const decoded=(row:any):ModelEvent=>{
@@ -185,6 +187,13 @@ export function createIsolatedAutonomousProductJournalV1(config:{pool:Pool;scope
   const pending=claims.filter(p=>!receipts.some(r=>r.receipt_id===p.receipt_id));need(pending.length<=1,'PRODUCT_WORK_PENDING_CONFLICT');
   return {claims,receipts,pending};
  }
+ const validHarvest=(r:SimulatedHarvestObservationV1)=>validateSimulatedHarvestObservationIntegrityV1(r)&&scopeMatch(r.scope,scope)&&r.program_fact_id===scope.program_fact_id&&r.crop_code===config.harvest_crop_code&&r.simulated_observed_at_ms<=until;
+ async function harvestObservations(c:PoolClient){
+  const rows=(await c.query("SELECT fact_id,source,record_json FROM public.facts WHERE "+qbase+" AND record_json#>>'{payload,kind}'='HARVEST_OBSERVATION' ORDER BY occurred_at,fact_id LIMIT "+(harvestLimit+1),qp)).rows.map(decoded);
+  need(rows.length<=harvestLimit,'PRODUCT_HARVEST_OBSERVATION_LIMIT');
+  const results=rows.map(e=>{need(e.kind==='HARVEST_OBSERVATION'&&validHarvest(e.receipt),'PRODUCT_HARVEST_OBSERVATION_INTEGRITY');return e.receipt;});
+  need(new Set(results.map(r=>r.receipt_id)).size===results.length,'PRODUCT_HARVEST_DUPLICATE');return results;
+ }
  async function append(c:PoolClient,event:ModelEvent){
   const body:ModelBody={scope,approval_ref:approval,event,test_only:true,physical_execution:false,action_authority:false};
   const record={type:productModelType,payload:{...scope,approval_ref:approval,kind:event.kind,body,body_sha256:digest(body)}};
@@ -193,7 +202,7 @@ export function createIsolatedAutonomousProductJournalV1(config:{pool:Pool;scope
  const validateReceipt=(r:AutonomousVirtualIrrigationReceiptV1)=>need(r.test_only===true&&r.production_hold===true&&r.physical_execution===false&&r.formal_eligible===false&&r.native_receipt===false&&r.actual_consumption===false&&scopeMatch(r.scope,scope)&&r.program_fact_id===scope.program_fact_id&&r.approval_ref===approval&&id(r.receipt_id)&&id(r.grant_ref)&&id(r.source_event_ref)&&r.receipt_id==='sim-'+digest([keys.slice(0,6).map(k=>scope[k]),r.approval_ref,r.grant_ref,scope.program_fact_id,r.source_event_ref])&&r.simulation.status==='SIMULATED_MODEL_RESULT_TEST_ONLY'&&r.simulation.actual_metered_volume_l===null&&r.cost.actual_cost===null&&['EUR','CNY'].includes(r.cost.currency)&&Number.isFinite(r.cost.unit_price_per_m3)&&r.cost.unit_price_per_m3>=0&&Math.round(r.cost.modeled_water_m3*r.cost.unit_price_per_m3*100)/100===r.cost.modeled_total&&Number.isFinite(r.cost.modeled_water_m3)&&r.cost.modeled_water_m3>=0&&r.cost.modeled_water_m3<=config.max_model_water_m3&&Math.abs(r.cost.modeled_water_m3-r.simulation.simulated_calculated_volume_l/1000)<1e-9,'PRODUCT_MODEL_RECEIPT_INTEGRITY');
  const readPort:IsolatedAutonomousModelReadPortV1={mode:'TEST_ONLY',source_lane:'SIMULATED_DEV_ONLY',async read(input){
   if(!keys.every(k=>input.scope[k]===scope[k])||input.actor_id!==config.actor_id)return null;
-  return connection(async c=>{const checkpoint=await latestCheckpoint(c);if(!checkpoint)return null;const op=await operations(c),work=await workOperations(c);return {scope,approval_ref:approval,valid_until_ms:until,checkpoint,receipt:op.receipts.at(-1)??null,...(limit>1?{receipts:op.receipts}:{}),...(workLimits.length?{work_receipts:work.receipts,work_pending:work.pending.length>0}:{}),test_only:true,physical_execution:false};});
+  return connection(async c=>{const checkpoint=await latestCheckpoint(c);if(!checkpoint)return null;const op=await operations(c),work=await workOperations(c);return {scope,approval_ref:approval,valid_until_ms:until,checkpoint,receipt:op.receipts.at(-1)??null,...(limit>1?{receipts:op.receipts}:{}),...(workLimits.length?{work_receipts:work.receipts,work_pending:work.pending.length>0}:{}),...(harvestLimit?{harvest_observations:await harvestObservations(c)}:{}),test_only:true,physical_execution:false};});
  }};
  return Object.freeze({readPort,
   checkpoint:{readCheckpoint:()=>connection(latestCheckpoint),async persist(expected:number,next:Checkpoint){
@@ -226,6 +235,19 @@ export function createIsolatedAutonomousProductJournalV1(config:{pool:Pool;scope
     const previous=(await c.query("SELECT record_json FROM public.facts WHERE "+where+" AND record_json#>>'{payload,kind}'='WORK_CLAIM' AND record_json#>>'{payload,body,event,prepared,candidate_id}'=$10 LIMIT 1",[productModelSource,productModelType,...keys.map(k=>scope[k]),prepared.candidate_id])).rows;
     if(previous.length)return {status:'UNKNOWN' as const};
     await append(c,{kind:'WORK_CLAIM',prepared});return {status:'CLAIMED' as const};
+   },true);
+  },
+  async recordHarvest(receipt:SimulatedHarvestObservationV1){
+   if(!harvestLimit||!validHarvest(receipt)||!grant()||receipt.simulated_observed_at_ms>config.clock())return {status:'HOLD' as const};
+   return connection(async c=>{
+    const cp=await latestCheckpoint(c);if(!cp||cp.state==='STOPPED'||!grant())return {status:'HOLD' as const};
+    const observations=await harvestObservations(c),prior=observations.find(r=>r.receipt_id===receipt.receipt_id);
+    // Idempotent batch; later price change is not a second harvest or sale.
+    if(prior)return {status:prior.harvest_evidence_sha256===receipt.harvest_evidence_sha256?'RECORDED' as const:'HOLD' as const};
+    if(observations.length>=harvestLimit)return {status:'HOLD' as const};
+    const old=(await c.query("SELECT fact_id FROM public.facts WHERE "+where+" AND record_json#>>'{payload,kind}'='HARVEST_OBSERVATION' AND record_json#>>'{payload,body,event,receipt,receipt_id}'=$10 LIMIT 1",[productModelSource,productModelType,...keys.map(k=>scope[k]),receipt.receipt_id])).rows;
+    if(old.length||!grant())return {status:'HOLD' as const};
+    await append(c,{kind:'HARVEST_OBSERVATION',receipt});return {status:'RECORDED' as const};
    },true);
   },
   async finishWork(receipt:ObservedSimulatedMeasureReceiptV1){

@@ -169,6 +169,13 @@ jobs:
           GEOX_TEST_SOWING_PGLITE_MODULE="$GEOX_ISOLATED_TOOLS/node_modules/@electric-sql/pglite/dist/index.js" GEOX_TEST_FARM_OUTPUT="$preseason" GEOX_TEST_PRODUCT_TRIAL_PRESEASON=1 node --import tsx --test apps/server/test/manager_same_plan_native_science_browser_v1.test.mjs
           test -s "$preseason/TEST_ONLY-preseason-autonomous-activation.json"
           test -s "$preseason/TEST_ONLY-preseason-operating.png"
+          # Independent read-only raw simulated combine feedback: no harvest action or maturity inference.
+          GEOX_TEST_SOWING_PGLITE_MODULE="$GEOX_ISOLATED_TOOLS/node_modules/@electric-sql/pglite/dist/index.js" node --import tsx --test apps/server/test/manager_autonomous_product_harvest_journal_v1.test.mjs
+          harvest="$RUNNER_TEMP/geox-autonomous-harvest-product"
+          test ! -e "$harvest"
+          GEOX_TEST_SOWING_PGLITE_MODULE="$GEOX_ISOLATED_TOOLS/node_modules/@electric-sql/pglite/dist/index.js" GEOX_TEST_FARM_OUTPUT="$harvest" GEOX_TEST_PRODUCT_TRIAL_HARVEST=1 node --import tsx --test apps/server/test/manager_same_plan_native_science_browser_v1.test.mjs
+          test -s "$harvest/TEST_ONLY-harvest-autonomous-observation.json"
+          test -s "$harvest/TEST_ONLY-harvest-operating.png"
 
           # Authored phone-size JPEG, same normal product intake route: original
           # bytes and hash, OCR, one confirmation, same-season consumption.
@@ -222,6 +229,8 @@ jobs:
             ${{ runner.temp }}/geox-phone-seed-label/aliases/test.log
             ${{ runner.temp }}/geox-autonomous-preseason-product/TEST_ONLY-preseason-autonomous-activation.json
             ${{ runner.temp }}/geox-autonomous-preseason-product/TEST_ONLY-preseason-operating.png
+            ${{ runner.temp }}/geox-autonomous-harvest-product/TEST_ONLY-harvest-autonomous-observation.json
+            ${{ runner.temp }}/geox-autonomous-harvest-product/TEST_ONLY-harvest-operating.png
           if-no-files-found: error
       - name: Owner-approved source-faithfulness native and manager integration without real sources
         run: |

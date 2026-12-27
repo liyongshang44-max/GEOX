@@ -9,6 +9,7 @@ import {runAutonomousVirtualIrrigationV1} from '../src/services/manager_autonomo
 import {createManagerAutonomousVirtualRuntimeV1} from '../src/services/manager_autonomous_virtual_runtime_v1.ts';
 import {createManagerAutonomousProductTrialV1} from '../src/services/manager_autonomous_product_trial_v1.ts';
 import {createProductActivationFixture} from './manager_autonomous_product_activation_fixture.mjs';
+import {createHarvestProductActivationFixture} from './manager_autonomous_harvest_product_fixture.mjs';
 import {createPreseasonProductActivationFixture} from './manager_autonomous_preseason_product_fixture.mjs';
 import {createNativeAutonomousReaderFixture} from './manager_autonomous_native_authority_fixture.mjs';
 import {createIsolatedAutonomousPlanReadFixture} from './manager_autonomous_service_read_fixture.mjs';
@@ -38,7 +39,9 @@ const autonomousNativeReader=process.env.GEOX_TEST_AUTONOMOUS_NATIVE_READER==='1
 const autonomousNativeProcess=process.env.GEOX_TEST_AUTONOMOUS_NATIVE_PROCESS==='1';
 const autonomousProductTrial=process.env.GEOX_TEST_AUTONOMOUS_PRODUCT_TRIAL==='1';
 const productActivation=process.env.GEOX_TEST_PRODUCT_TRIAL_ACTIVATION==='1';
+const harvestActivation=process.env.GEOX_TEST_PRODUCT_TRIAL_HARVEST==='1';
 const preseasonActivation=process.env.GEOX_TEST_PRODUCT_TRIAL_PRESEASON==='1';
+if(harvestActivation&&(productActivation||preseasonActivation||autonomousReferenceLoop||continuous||qualifiedPdfPath||dynamicRecovery||economicsReference))throw Error('Harvest observation requires independent normal manager trial');
 if(preseasonActivation&&(productActivation||autonomousReferenceLoop||continuous||qualifiedPdfPath||dynamicRecovery||economicsReference))throw Error('Preseason activation requires independent normal manager trial');
 if(productActivation&&(autonomousReferenceLoop||continuous||qualifiedPdfPath||dynamicRecovery||economicsReference))throw Error('Product activation requires independent isolated normal manager');
 if(autonomousProductTrial&&(!autonomousNativeReader||!autonomousRuntimeDriver||!autonomousVirtualExecution||!autonomousReferenceLoop||autonomousNativeProcess))throw Error('Product trial requires isolated browser-independent virtual runtime');
@@ -175,7 +178,7 @@ test(economicsReference?'R2 explicit historical comparison source and declared e
   seasonPeriod:()=>({start:dateAt(-1),end:dateAt(12)})}).readProductionScienceInputs:undefined;
  const native=nativeScienceJourneyFixture({A,profile,subject,expires,query,sowing,includePK:true});
  const {day}=native;
- const activation=productActivation?createProductActivationFixture({pool,db,query,native,profile,A,owner,subject,output}):preseasonActivation?createPreseasonProductActivationFixture({pool,db,query,profile,A,owner,subject}):null;
+ const activation=harvestActivation?createHarvestProductActivationFixture({pool,db,query,profile,A,owner,subject}):productActivation?createProductActivationFixture({pool,db,query,native,profile,A,owner,subject,output}):preseasonActivation?createPreseasonProductActivationFixture({pool,db,query,profile,A,owner,subject}):null;
  let qualifiedFixture=null,qualifiedFields=null,qualifiedPlan=null,qualifiedBoundary=null,qualifiedNative=null;
  const reviewedPdfReader=qualifiedPdfPath?createManagerReviewedSowingReaderV1({testOnly:true,assertFieldAuthority(a,field){auth.assertCurrent(a,field,a.action);},resolveVerified(key){
   const {authority:a,program}=key;
@@ -199,7 +202,7 @@ test(economicsReference?'R2 explicit historical comparison source and declared e
  const address=await app.listen({host:'127.0.0.1',port:0});
  browser=await chromium.launch({executablePath:process.env.GEOX_TEST_CHROMIUM??'/usr/bin/chromium',headless:true,args:['--no-sandbox']});
  const ctx=await browser.newContext({viewport:{width:1440,height:1000}});ctx.setDefaultTimeout(12000);
- if(productActivation||preseasonActivation)await ctx.route('**/*',r=>r.request().url().startsWith(address+'/')?r.continue():r.abort());else await ctx.route('https://tile.openstreetmap.org/**',r=>r.abort());
+ if(productActivation||preseasonActivation||harvestActivation)await ctx.route('**/*',r=>r.request().url().startsWith(address+'/')?r.continue():r.abort());else await ctx.route('https://tile.openstreetmap.org/**',r=>r.abort());
  const page=await ctx.newPage();
  page.on('response',r=>{if(r.status()>=500&&r.url().includes('/api'))void r.text().then(x=>console.log('HTTP',r.status(),r.url().split('/api/')[1],x.slice(0,190))).catch(()=>{});});
  const action=name=>page.getByRole('button',{name,exact:true});
@@ -279,7 +282,7 @@ test(economicsReference?'R2 explicit historical comparison source and declared e
   return;
  }
  await planTab();
- await action(productActivation?'登记在产作物季':'已确定玉米 · 新建计划季').click();
+ await action((productActivation||harvestActivation)?'登记在产作物季':'已确定玉米 · 新建计划季').click();
  if(dynamicRecovery){
   await page.getByLabel('计划作物',{exact:true}).selectOption('WHEAT');
   await page.getByLabel('计划名称').fill('TEST_ONLY 小麦恢复');
@@ -306,25 +309,49 @@ test(economicsReference?'R2 explicit historical comparison source and declared e
  }
 
  await page.getByLabel('计划名称').fill('TEST_ONLY 完整季同一玉米计划');
- if(productActivation){
+ if(productActivation||harvestActivation){
   await page.getByLabel('在产作物',{exact:true}).selectOption('CORN');
-  await page.getByLabel('实际作物季开始日期',{exact:true}).fill(day(-81));
+  await page.getByLabel('实际作物季开始日期',{exact:true}).fill(day(harvestActivation?-141:-81));
   await page.getByLabel('预计作物季结束日期',{exact:true}).fill(day(60));
-  await page.getByLabel('实际播种日',{exact:true}).fill(day(-80));
+  await page.getByLabel('实际播种日',{exact:true}).fill(day(harvestActivation?-140:-80));
   await action('暂不清楚').click();
  }else{
   await page.getByLabel('计划开始日期').fill(qualifiedPdfPath?'2041-04-01':day(-1));
   await page.getByLabel('计划结束日期').fill(qualifiedPdfPath?'2041-10-01':day(continuous?12:150));
  }
- if(productActivation)await (await optionalPlanInput(page,'计划收获商品',{exact:true})).selectOption('GRAIN_MAIZE');
+ if(productActivation||harvestActivation)await (await optionalPlanInput(page,'计划收获商品',{exact:true})).selectOption('GRAIN_MAIZE');
  await (await optionalPlanInput(page,'计划种植面积 ha')).fill('20');
  await (await optionalPlanInput(page,'目标产量 t/ha')).fill('10');
  await (await optionalPlanInput(page,'计划计量含水率 %',{exact:true})).fill('15');
- if(!productActivation&&!preseasonActivation)await (await optionalPlanInput(page,'种子标签品种代码')).fill(qualifiedPdfPath?'AUTHORED-TEST-VARIETY':'TEST_ONLY_CULTIVAR');
+ if(!productActivation&&!preseasonActivation&&!harvestActivation)await (await optionalPlanInput(page,'种子标签品种代码')).fill(qualifiedPdfPath?'AUTHORED-TEST-VARIETY':'TEST_ONLY_CULTIVAR');
  await page.getByText('作物目标与经营约束（可选）',{exact:true}).click();
  await page.getByLabel('每日灌溉上限 mm',{exact:true}).fill('85');
  const pa=apiResponse('POST','/'+A+'/programs');
  await action('保存种植方案').click();const p=(await (await pa).json()).item;
+ if(harvestActivation){
+  await activation.setup(p);await tab('方案概览');
+  const life=rect('自主试运行授权与状态');await expect(life.getByText('等待一次授权',{exact:true})).toBeVisible();
+  await expect(life.getByText(/不授权收获设备/)).toBeVisible();
+  const beforeActual=(await query("SELECT count(*)::int n FROM public.facts WHERE source='manager/season-operating/v1'")).rows[0].n;
+  const path='/api/v1/manager/fields/'+A+'/programs/'+p.payload.program_id+'/autonomous-trial';
+  const start=apiResponse('POST','/autonomous-trial');await life.getByRole('button',{name:'批准并开始自主试运行',exact:true}).click();
+  const accepted=(await(await start).json()).item;assert.equal(accepted.state,'RUNNING');assert.equal(accepted.harvest_observation_limit,2);
+  const logout=await app.inject({method:'POST',url:'/auth/logout',headers:{cookie:'geox_whole_test='+token,'x-fdw-csrf':token}});assert.equal(logout.statusCode,200);assert.equal(token,null);await browser.close();
+  const deadline=Date.now()+40000;
+  while(Date.now()<deadline){const s=await activation.stats();if(s.receipts.length===2)break;await new Promise(r=>setTimeout(r,200));}
+  const observed=await activation.stats();assert.equal(token,null);assert.equal(observed.receipts.length,2,JSON.stringify(observed));assert.equal(observed.operations,0);assert.deepEqual(observed.receipts.map(r=>r.simulated_grain_mass_kg),[50000,40000]);assert.equal(observed.receipts[0].modeled_revenue,null);assert.equal(observed.receipts[1].modeled_revenue.modeled_total,8000);assert(observed.receipts.every(r=>r.actual_harvest_kg===null&&r.actual_revenue===null&&!r.maturity_established&&!r.harvest_schedule_established&&!r.action_authority));
+  browser=await chromium.launch({executablePath:process.env.GEOX_TEST_CHROMIUM??'/usr/bin/chromium',headless:true,args:['--no-sandbox']});
+  const rc=await browser.newContext({viewport:{width:1440,height:1000}});await rc.route('**/*',r=>r.request().url().startsWith(address+'/')?r.continue():r.abort());
+  const review=await rc.newPage();review.setDefaultTimeout(12000);await review.goto(address+'/manager/decisions');await review.getByRole('link',{name:'经理登录'}).click();await review.getByRole('region',{name:'田块目录',exact:true}).getByRole('button',{name:/TEST_ONLY 田块 A/}).click();
+  const nav=review.getByRole('navigation',{name:'田块工作区导航'});await nav.getByRole('button',{name:'季内经营',exact:true}).click();
+  const ops=review.getByRole('region',{name:'自主试运行经营结果',exact:true});const harvest=ops.getByRole('region',{name:'模拟收获观测'});await expect(harvest).toBeVisible();await expect(harvest.getByText(/价格未知/)).toBeVisible();await expect(harvest.getByText(/情景估算收入/)).toBeVisible();await review.screenshot({path:join(output,'TEST_ONLY-harvest-operating.png'),fullPage:false});
+  await nav.getByRole('button',{name:'方案概览',exact:true}).click();const control=review.getByRole('region',{name:'自主试运行授权与状态',exact:true});await control.getByRole('button',{name:'撤回自主运行授权',exact:true}).click();await expect(control.getByText(/已停止/).first()).toBeVisible({timeout:8000});
+  const final=await review.evaluate(async path=>{const r=await fetch(path);return (await r.json()).item;},path);assert.equal(final.harvest_results.length,2);assert.equal(final.state,'STOPPED');
+  const restored=createManagerAutonomousProductTrialV1(pool,activation.composition);const reader=await auth.authorize(token,A,'READ_FIELD_PROGRAM'),recovered=await restored.read(reader,p);assert.deepEqual(recovered.harvest_results,final.harvest_results);await restored.close();
+  assert.equal((await query("SELECT count(*)::int n FROM public.facts WHERE source='manager/season-operating/v1'")).rows[0].n,beforeActual);
+  const terminal=await activation.stats();assert.equal(terminal.receipts.length,2);assert.equal(terminal.operations,0);
+  await writeFile(join(output,'TEST_ONLY-harvest-autonomous-observation.json'),JSON.stringify({status:'PASS_HARVEST_RAW_OBSERVATION_PRODUCT_TEST_ONLY',program_fact_id:p.fact_id,one_authorization:true,manager_actions_during_background:0,background_browser_closed:true,events:terminal.events,receipts:terminal.receipts,actual_harvest_schedule:false,actual_customer_acceptance:false,physical_execution:false,real_operating_fact_written:false,test_only:true,production_hold:true},null,2));console.log('PASS_HARVEST_RAW_OBSERVATION_PRODUCT_TEST_ONLY');return;
+ }
  if(preseasonActivation){
   // Initial label acquired in the normal product photo route, one confirm;
   // no manual variety, maturity, inventory, soil, dose or stage fields.
