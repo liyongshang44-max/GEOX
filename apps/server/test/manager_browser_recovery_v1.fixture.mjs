@@ -2137,23 +2137,53 @@ export async function exerciseManagerBrowserRecovery(app,field,nativePath,joint,
     if(expected.production){assert.equal(await page.getByLabel('目标产量 t/ha',{exact:true}).inputValue(),'45');assert.equal(await page.getByLabel('预算币种（如 USD）',{exact:true}).inputValue(),'');}
     else await page.getByLabel('预算币种（如 USD）',{exact:true}).selectOption('EUR');
     assert.equal(await page.getByLabel('计划作物季标识').count(),0);
-    const auto=page.waitForResponse(r=>r.url()===origin+root+'/decision-bases'&&r.request().method()==='POST');
+    let autoCaptureRequests=0;const retainedBasisReads=[];
+    const watchCapture=r=>{if(r.url()===origin+root+'/decision-bases'&&r.method()==='POST')autoCaptureRequests++;};
+    const watchRetained=r=>{if(r.url().startsWith(origin+root+'/programs/')&&r.url().endsWith('/decision-bases')&&r.request().method()==='GET')retainedBasisReads.push(r);};
+    if(expected.restoreCapture){
+     const permission=await page.evaluate(p=>fetch(p,{cache:'no-store'}).then(r=>r.json()),root+'/programs');
+     assert.equal(permission.item.basis_capture_available,false);
+     page.on('request',watchCapture);page.on('response',watchRetained);
+    }
+    const auto=expected.restoreCapture?null:page.waitForResponse(r=>r.url()===origin+root+'/decision-bases'&&r.request().method()==='POST');
     const program=await receive('POST',root+'/programs',()=>page.getByRole('button',{name:'保存种植方案',exact:true}).click());
     assert.equal(program.payload.crop_selection.review_id,expected.review_id??'review-no-soil');
     if(expected.production){assert.equal(program.payload.crop_selection.business_objective,'ACHIEVE_PRODUCTION_TARGET');assert.equal(program.payload.budget,null);assert.deepEqual(program.payload.targets,{yield_kg_per_ha:45000,seasonal_irrigation_mm:null,yield_target_basis:{product_type:'SILAGE_MAIZE',moisture_pct:65,semantics:'MANAGER_DECLARED_PRODUCTION_TARGET'}});}
     assert.equal(program.payload.crop_selection.review_basis_sha256,expected.basis_sha256);
     assert.equal(program.payload.crop_selection.selected_crop_code,'CORN');assert.match(program.payload.season_id,/^season-[a-f0-9-]{36}$/);
     assert.equal(program.payload.crop_selection.selection_reason,'TEST_ONLY manager choice with incomplete economics');
-    let ar=await auto;
+    let ar=auto?await auto:null;
     if(expected.restoreCapture){
-     assert.equal(ar.status(),403,await ar.text());
-     await page.getByRole('alert').filter({hasText:'经营计划已保存；决策资料未确认'}).waitFor();
+     const retainedPath=root+'/programs/'+program.payload.program_id+'/versions/'+program.fact_id+'/decision-bases';
+     const notAdmitted='经营计划已保存；当前未获准新增决策时点，尚无已保存评价依据。基础管理可继续。';
+     await page.getByText(notAdmitted,{exact:true}).first().waitFor();
+     const originalRead=retainedBasisReads.find(r=>r.url()===origin+retainedPath);
+     assert.ok(originalRead,'R2_KNOWN_DENIED_AUTOCAPTURE_MUST_READ_RETAINED_BASIS');
+     assert.equal(originalRead.status(),200);assert.equal((await originalRead.json()).item,null);
+     assert.equal(autoCaptureRequests,0);
+     assert.equal(await page.getByRole('alert').filter({hasText:'经营计划已保存；决策资料未确认'}).count(),0);
      await page.reload();await enterField();
      await tab('计划',false);await page.getByLabel('已有经营计划',{exact:true}).selectOption(program.payload.program_id);
-     await page.getByText('经营计划已保存，决策资料尚未确认。',{exact:true}).waitFor();
+     await page.getByText(notAdmitted,{exact:true}).first().waitFor();
      await tab('科学');
      const captureButton=page.getByRole('button',{name:'补存当前决策资料',exact:true});
      assert.equal(await captureButton.isEnabled(),false);
+     assert.equal(autoCaptureRequests,0,'R2_KNOWN_DENIED_AUTOCAPTURE_SENT_POST');
+     page.off('request',watchCapture);page.off('response',watchRetained);
+     // Do not weaken authorization coverage when the UI avoids the redundant
+     // call: independently attempt the actual write with the current valid
+     // manager session, CSRF, exact Program version and valid request ID.
+     const denied=await page.evaluate(async({url,body})=>{
+      const session=await fetch('/api/session',{cache:'no-store'}).then(r=>r.json());
+      if(!session.authenticated||!session.csrf)throw Error('TEST_SESSION_REQUIRED');
+      const r=await fetch(url,{method:'POST',headers:{'content-type':'application/json','x-fdw-csrf':session.csrf,'idempotency-key':body.request_id},body:JSON.stringify(body)});
+      return {status:r.status,data:await r.json()};
+     },{url:root+'/decision-bases',body:{program_id:program.payload.program_id,program_fact_id:program.fact_id,request_id:randomUUID()}});
+     assert.equal(denied.status,403,JSON.stringify(denied.data));
+     assert.equal(denied.data.error,'MANAGER_AUTHORITY_DENIED');
+     const afterDenied=await page.evaluate(async p=>{const r=await fetch(p,{cache:'no-store'});return {status:r.status,item:(await r.json()).item};},retainedPath);
+     assert.equal(afterDenied.status,200);assert.equal(afterDenied.item,null);
+     console.log('PASS R2_KNOWN_DENIED_AUTOCAPTURE_NO_POST_DIRECT_SERVER_DENIED_TEST_ONLY');
      await expected.restoreCapture();
      const refreshed=await receive('GET',root+'/programs',()=>page.getByRole('button',{name:'重新核对决策资料权限',exact:true}).click());
      assert.equal(refreshed.basis_capture_available,true);
