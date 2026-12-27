@@ -1955,9 +1955,11 @@ function AutonomousProductTrialPanel({field,program,transport,disabled,resultsOn
   }catch(e){if(alive.current&&n===epoch.current){setMessage("授权结果暂未确认，正在重新核对状态，不要重复提交。");try{setState(checked(await readIntakeRequest<ProductTrialLifecycle>(transport,"GET",path)));}catch{setState(null);setUnavailable(true);}}}
   finally{if(alive.current&&n===epoch.current){lock.current=false;setBusy(false);}}
  };
- // The page only observes; polling does not start computation. A consent
- // acknowledgement starts a bounded read poll even if initial state was idle.
- React.useEffect(()=>{if(!state||!["STARTING","RUNNING","STOPPING"].includes(state.state))return;let stopped=false,reading=false;const poll=async()=>{if(stopped||reading||document.hidden||lock.current)return;reading=true;try{const x=checked(await readIntakeRequest<ProductTrialLifecycle>(transport,"GET",path));if(!stopped&&alive.current)setState(x);}catch{if(!stopped&&alive.current){setState(null);setUnavailable(true);setMessage("无法核实自主运行状态，原授权可能已过期。");}}finally{reading=false;}};
+ // This explicitly isolated route can become admitted after the plan first
+ // renders (e.g. while the scenario is being prepared). Observe that transition
+ // without changing the plan, reloading the page or granting consent.
+ // The page only reads; a NOT_ADMITTED response can never start computation.
+ React.useEffect(()=>{if(!state||!["NOT_ADMITTED","STARTING","RUNNING","STOPPING"].includes(state.state))return;let stopped=false,reading=false;const poll=async()=>{if(stopped||reading||document.hidden||lock.current)return;reading=true;try{const x=checked(await readIntakeRequest<ProductTrialLifecycle>(transport,"GET",path));if(!stopped&&alive.current)setState(x);}catch{if(!stopped&&alive.current){setState(null);setUnavailable(true);setMessage("无法核实自主运行状态，原授权可能已过期。");}}finally{reading=false;}};
   const timer=setInterval(()=>void poll(),2000);return()=>{stopped=true;clearInterval(timer);};
  },[state?.state,program.fact_id,path,transport]);
  const checkpoint=state?.checkpoint??existingStatus;

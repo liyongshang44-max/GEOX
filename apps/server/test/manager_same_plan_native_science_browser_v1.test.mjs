@@ -370,9 +370,19 @@ test(economicsReference?'R2 explicit historical comparison source and declared e
   await expect(seed.getByLabel('熟期值')).toHaveValue('220');
   const saved=page.waitForResponse(r=>new URL(r.url()).pathname===seedPath&&r.request().method()==='POST'&&!r.request().postDataJSON()?.mode);
   await seed.getByRole('button',{name:'保存资料',exact:true}).click();assert((await saved).ok());await expect(seed.getByText('已保存并回读确认')).toBeVisible();
+  // The first read can precede independent scenario admission. The same
+  // mounted normal product page must observe readiness without a reload,
+  // selecting another plan or starting work on the manager's behalf.
+  const beforeAdmission=apiResponse('GET','/autonomous-trial');
   await action('返回当前生产计划').click();
-  await activation.setup(p);await tab('方案概览');
+  const idleBefore=(await(await beforeAdmission).json()).item;
+  assert.equal(idleBefore.state,'NOT_ADMITTED');
+  assert.equal(idleBefore.eligible,false);
   const life=rect('自主试运行授权与状态');
+  await expect(life).toHaveCount(0);
+  await activation.setup(p);
+  await expect(life.getByText('等待一次授权',{exact:true})).toBeVisible({timeout:12000});
+  await tab('方案概览');
   await expect(life.getByText('等待一次授权',{exact:true})).toBeVisible();
   if(!sameSeasonActivation)await expect(life.getByText(/本次不授权模拟灌溉/)).toBeVisible();
   if(sameSeasonActivation){
