@@ -532,7 +532,10 @@ export function createManagerAutonomousProductTrialV1(pool:Pool,config:ManagerAu
      if(harvestModel&&capabilitySet){
       const started=performance.now();const all=mixedState=await journal.readCurrentSchedulerState({scope:c.scope,actor_id:c.actor_id});
       if(performance.now()-started>=1000)console.log('LOCAL_AUTONOMOUS_SCHEDULER_READ_TIMING',JSON.stringify({elapsed_ms:Math.ceil(performance.now()-started),revision:checkpoint.revision,current:all?.checkpoint.revision===checkpoint.revision,test_only:true}));
-      if(all?.checkpoint.revision!==checkpoint.revision)return {handled:true,followup:null};
+      if(all?.checkpoint.revision!==checkpoint.revision){
+       console.log('LOCAL_AUTONOMOUS_SCHEDULER_CURRENT_STATE_HOLD',JSON.stringify({reason:all?'CHECKPOINT_REVISION_NOT_CURRENT':'CURRENT_SCHEDULER_STATE_UNAVAILABLE',checkpoint_revision:checkpoint.revision,current_revision:all?.checkpoint.revision??null,test_only:true,action_authority:false,physical_execution:false}));
+       return {handled:true,followup:null};
+      }
       if(!all||all.model_pending||all.work_pending||all.harvest_pending){l.outcome={status:'HOLD',reason:'GENERIC_CAPABILITY_PENDING_RECONCILIATION_REQUIRED'};return {handled:true,followup:null};}
       const hline=checkpoint.plan_review?.lines.find(x=>x.candidate_id==='TEST_ONLY_HARVEST_WORK');
       if(hline?.status==='CONDITIONAL_SCHEDULE_REFERENCE'&&checkpoint.reason==='IRRIGATION_REFERENCE_DOSE_NOT_ESTABLISHED'&&hline.engineering_qualification?.source_event_ref===checkpoint.source_event_ref){l.outcome={status:'HOLD',reason:'GENERIC_CAPABILITY_MULTIPLE_ELIGIBLE_REFERENCES_RECHECK'};return {handled:true,followup:null};}
@@ -617,7 +620,10 @@ export function createManagerAutonomousProductTrialV1(pool:Pool,config:ManagerAu
      const raw=capabilitySet?(mixedState??await journal.readCurrentSchedulerState({scope:c.scope,actor_id:c.actor_id})):combinedSeason?await journal.readWorkReceiptState({scope:c.scope,actor_id:c.actor_id}):await journal.readPort.read({scope:c.scope,actor_id:c.actor_id});
      if(raw?.work_pending){l.outcome={status:'HOLD',reason:'SIMULATED_WORK_RECEIPT_UNRESOLVED'};return {handled:true,followup:null};}
      const plan=checkpoint.plan_review;
-     if(!raw||raw.checkpoint.revision!==checkpoint.revision)return {handled:!!capabilitySet,followup:null};
+     if(!raw||raw.checkpoint.revision!==checkpoint.revision){
+      console.log('LOCAL_AUTONOMOUS_SCHEDULER_CURRENT_STATE_HOLD',JSON.stringify({reason:raw?'WORK_CHECKPOINT_REVISION_NOT_CURRENT':'CURRENT_WORK_SCHEDULER_STATE_UNAVAILABLE',checkpoint_revision:checkpoint.revision,current_revision:raw?.checkpoint.revision??null,test_only:true,action_authority:false,physical_execution:false}));
+      return {handled:!!capabilitySet,followup:null};
+     }
      const recordedWork=raw.work_receipts??[];
      // Reconcile only a previously verified durable receipt; never make a
      // second claim to repair an uncertain independent device effect.

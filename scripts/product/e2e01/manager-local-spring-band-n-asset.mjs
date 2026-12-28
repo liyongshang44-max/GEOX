@@ -83,16 +83,16 @@ export function prepareManagerLocalSpringBandNAssetV1({pool,writerPool,installat
  // and still requires the original fresh after-claim read.
  async function preflight(w){try{
   const q=w?.model_spring_band_n;
-  if(started||!q||!validatePreparedSimulatedMeasureIntegrityV1(w)||w.device_id!==device||w.resource_ref!==resource_ref||w.quantity_unit!=='KG_PRODUCT'||w.kind!==kind||!await currentQualification(q))return null;
+  if(started||!q||!validatePreparedSimulatedMeasureIntegrityV1(w)||w.device_id!==device||w.resource_ref!==resource_ref||w.quantity_unit!=='KG_PRODUCT'||w.kind!==kind )return diag('PREFLIGHT','MODEL_PREPARED_INTEGRITY_OR_BINDING',w);if(!await currentQualification(q))return diag('PREFLIGHT','MODEL_QUALIFICATION_NOT_CURRENT',w);
   const a=admission(),[item,claim,b,s]=await Promise.all([journal.readWorkReceiptState({scope:p,actor_id:c.actor_id}),fact(pool,eventId('WORK_CLAIM',w)),readBinding(),a?load(a):null]),cp=item?.checkpoint,duration=minimumModeledBandRunMsV1(x,w.quantity);
-  if(!item||item.work_pending||item.work_receipts.length||!cp||cp.source_event_ref!==w.source_event_ref||cp.plan_review?.semantic_sha256!==w.plan_semantic_sha256||claim||!s||s.absent||s.stock<w.quantity||s.t>w.prepared_at_ms||b?.field_bound_ts_ms!==w.device_bound_at_ms||!duration||duration!==q.minimum_device_run_ms)return null;
+  if(!item||item.work_pending||item.work_receipts.length||!cp||cp.source_event_ref!==w.source_event_ref||cp.plan_review?.semantic_sha256!==w.plan_semantic_sha256||claim||!s||s.absent||s.stock<w.quantity||s.t>w.prepared_at_ms||b?.field_bound_ts_ms!==w.device_bound_at_ms||!duration||duration!==q.minimum_device_run_ms)return diag('PREFLIGHT','MODEL_JOURNAL_OR_BOUND_STOCK_NOT_CURRENT',w);
   const [r,priorFence,priorToken,priorQuantity]=await Promise.all([resources({scope,program_fact_id,candidate_ids:cp.plan_review.lines.map(l=>l.candidate_id)}),fact(pool,fenceId(w)),raw('receipt_token'),raw('receipt_quantity')]);
-  if(r?.source_ref!==w.resource_source_ref||priorFence||!priorToken?.absent||!priorQuantity?.absent||!await authorized())return null;
+  if(r?.source_ref!==w.resource_source_ref||priorFence||!priorToken?.absent||!priorQuantity?.absent||!await authorized())return diag('PREFLIGHT','MODEL_RESOURCE_SOURCE_OR_PRIOR_FENCE_NOT_CURRENT',w);
   const observed_at_ms=Date.now(),valid_until_ms=Math.min(w.valid_until_ms,q.valid_until_ms,a.valid_until_ms,c.valid_until_ms,r.valid_until_ms);
-  if(!ms(valid_until_ms)||valid_until_ms!==w.valid_until_ms||observed_at_ms+q.minimum_execution_budget_ms>=valid_until_ms||!assertModeledSpringBandNQualificationCurrent(q))return null;
+  if(!ms(valid_until_ms)||valid_until_ms!==w.valid_until_ms||observed_at_ms+q.minimum_execution_budget_ms>=valid_until_ms||!assertModeledSpringBandNQualificationCurrent(q))return diag('PREFLIGHT','MODEL_EXECUTION_BUDGET_OR_QUALIFICATION_NOT_CURRENT',w);
   const body={...flags,prepared_input_sha256:w.input_sha256,receipt_id:w.receipt_id,source_event_ref:w.source_event_ref,resource_source_ref:w.resource_source_ref,binding_sha256:w.binding_sha256,model_qualification_sha256:q.content_sha256,observed_at_ms,valid_until_ms,semantics:'INDEPENDENT_TEST_ONLY_MODELED_WORK_PREFLIGHT_NOT_EXECUTION'};
   return {...body,content_sha256:digest(body)};
- }catch{return null;}}
+ }catch{return diag('PREFLIGHT','MODEL_PREFLIGHT_READ_UNRESOLVED',w);}}
  async function emit(w){const q=w?.model_spring_band_n;if(started||!q||!validatePreparedSimulatedMeasureIntegrityV1(w)||w.device_id!==device||w.resource_ref!==resource_ref||w.quantity_unit!=='KG_PRODUCT'||w.kind!==kind)return diag('BEFORE_FENCE','MODEL_WORK_NOT_CURRENT',w);if(!await currentQualification(q))return diag('BEFORE_FENCE','MODEL_QUALIFICATION_NOT_CURRENT',w);
   const a=admission(),[item,claim,b,s]=await Promise.all([journal.readWorkReceiptState({scope:p,actor_id:c.actor_id}),retainedWork('WORK_CLAIM',w),readBinding(),a?load(a):null]),cp=item?.checkpoint,duration=minimumModeledBandRunMsV1(x,w.quantity);
   if(!item?.work_pending||item.work_receipts.length||!cp||cp.source_event_ref!==w.source_event_ref||cp.plan_review?.semantic_sha256!==w.plan_semantic_sha256||!claim||!s||s.absent||s.stock<w.quantity||s.t>w.prepared_at_ms||b?.field_bound_ts_ms!==w.device_bound_at_ms||!duration||duration!==q.minimum_device_run_ms)return diag('BEFORE_FENCE','MODEL_CLAIM_OR_RESOURCE_NOT_CURRENT',w);

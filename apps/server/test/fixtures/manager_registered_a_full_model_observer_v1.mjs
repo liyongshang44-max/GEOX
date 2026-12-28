@@ -26,7 +26,24 @@ export async function readObservedScopedDurableAuthorizationV1(db,{program,owner
   return {status:'OBSERVED_EXACT_SCOPED_DURABLE_CONSENT_READ_ONLY',observed_at_ms:Date.now(),durable_authorization_count:refs.length,consent_fact_refs:refs};
  }catch{return null;}
 }
-export async function observeFullRegisteredAModelSeasonV1({connection,privateBytes,owner,initial,p,partial,output,ledger,child,log,mutations,before,open,uri,readSession,expect,delay}){
+// The independent preseason window is immutable for this fixture. Do not wait
+// for the rest of the four-hour grant when this mandatory work is impossible.
+export function expiredUnclaimedMandatoryBandV1(originalBand,owner,counts,wallNow){
+ const deadline=originalBand?.field_access?.window?.end_ms;
+ return originalBand?.schema==='geox.local-owner-manitoba-spring-band-sources.v1'&&originalBand?.status==='ACTIVE'&&originalBand?.test_only===true&&originalBand?.production_hold===true&&originalBand?.physical_execution===false&&originalBand?.workspace_approval_ref===owner?.approval_ref&&originalBand?.model_work_approval_ref===owner?.modeled_work?.generic_spring_band_n_approval_ref&&Number.isSafeInteger(deadline)&&Number.isSafeInteger(originalBand.valid_until_ms)&&deadline<=originalBand.valid_until_ms&&Number.isSafeInteger(wallNow)&&wallNow>=deadline&&(counts?.WORK_CLAIM??0)===0&&(counts?.WORK_RECEIPT??0)===0&&Number.isSafeInteger(counts?.CHECKPOINT)&&counts.CHECKPOINT>0;
+}
+// Child stdout is captured by the test, not emitted in the Actions log.
+// Retain only typed diagnostic enums, numbers, booleans and window endpoints.
+export function sanitizedFullSeasonDiagnosticsV1(log){
+ const allow=new Set(['LOCAL_AUTONOMOUS_CURRENT_WORK_REFERENCES','LOCAL_AUTONOMOUS_CANDIDATE_PRECONDITION_HOLD','LOCAL_GENERIC_SPRING_BAND_N_HOLD','LOCAL_AUTONOMOUS_NATIVE_PLAN_TIMING','LOCAL_AUTONOMOUS_SCHEDULER_READ_TIMING','D27_COMBINED_GRANT_CURRENT_HOLD','LOCAL_AUTONOMOUS_WORK_SCHEDULING','LOCAL_AUTONOMOUS_SCHEDULER_CURRENT_STATE_HOLD','WORK_SCHEDULING','SCHEDULER_CURRENT_STATE_HOLD']);
+ const enumKeys=['aggregate_state','aggregate_reason','plan_status','resource_status','candidate_id','kind','status','reason','category','claim_state','phase','stage'];
+ const numericKeys=['checkpoint_revision','revision','checked_at_ms','next_check_at_ms','remaining_ms','elapsed_ms','engineering_ms','exhaustion_ms','resource_ms','candidate_count','start_ms','end_ms'];
+ const boolKeys=['engineering_reference_present','spring_band_model_reference_present','coupled_reference_present','settled_reference','source_event_present','current','test_only','action_authority','physical_execution','claim_pending'];
+ const pick=x=>{if(!x||typeof x!=='object'||Array.isArray(x))return{};const y={};for(const k of enumKeys)if(typeof x[k]==='string'&&/^[A-Z][A-Z0-9_]{0,127}$/.test(x[k]))y[k]=x[k];for(const k of numericKeys)if(Number.isSafeInteger(x[k]))y[k]=x[k];for(const k of boolKeys)if(typeof x[k]==='boolean')y[k]=x[k];if(x.reference_window&&typeof x.reference_window==='object')y.reference_window=Object.fromEntries(['start_ms','end_ms'].filter(k=>Number.isSafeInteger(x.reference_window[k])).map(k=>[k,x.reference_window[k]]));return y;};
+ const entries=[];for(const line of String(log??'').split('\n')){const i=line.indexOf(' ');if(i<1)continue;const marker=line.slice(0,i);if(!allow.has(marker))continue;try{const x=JSON.parse(line.slice(i+1));entries.push({marker,...pick(x),...(Array.isArray(x.candidates)?{candidates:x.candidates.slice(0,20).map(pick)}:{})});}catch{/* never echo arbitrary text */}}
+ return {observed_entries:entries.length,entries:entries.length<=600?entries:[...entries.slice(0,300),...entries.slice(-300)]};
+}
+export async function observeFullRegisteredAModelSeasonV1({connection,privateBytes,owner,initial,p,partial,output,ledger,child,originalBand,log,mutations,before,open,uri,readSession,expect,delay}){
  const conn=JSON.parse(privateBytes(connection,4096));assert.equal(conn.database,'geox_pv02_i1_test');assert.equal(conn.host,'127.0.0.1');assert.equal(conn.port,55480);
  const observer=new Pool({host:conn.host,port:conn.port,database:conn.database,user:'geox_i1_isolated_reader_v1',password:conn.secrets.geox_i1_isolated_reader_v1,max:1});
  const loggedOutAt=Date.now(),limit=Math.min(initial.valid_until_ms,Date.parse(owner.expires_at))-1000,planId=p.fact_id;
@@ -41,6 +58,7 @@ export async function observeFullRegisteredAModelSeasonV1({connection,privateByt
   const observed=await readObservedScopedDurableAuthorizationV1(observer,{program:p,owner_ref:owner.approval_ref,expected_actor_id:p.payload.revision?.edited_by});
   if(observed)partial.durable_authorization_observation=observed;
   partial.durable_authorization_last_read_status=observed?'OBSERVED_EXACT_SCOPED_DURABLE_CONSENT_READ_ONLY':partial.durable_authorization_observation?'READ_UNCONFIRMED_PREVIOUS_OBSERVATION_RETAINED':'READ_UNCONFIRMED_UNKNOWN';
+  partial.sanitized_child_diagnostics=sanitizedFullSeasonDiagnosticsV1(log());
   if(output)await writeFile(output+'.partial.json',JSON.stringify({...partial,phase:'ONE_PLAN_AUTONOMOUS_FULL_MODEL',ledger:ledger.summarize({durable_authorization_count:partial.durable_authorization_observation?.durable_authorization_count??null,actual_business_complete:false})},null,2),{mode:0o600});
   return observed;
  };
@@ -50,14 +68,17 @@ export async function observeFullRegisteredAModelSeasonV1({connection,privateByt
   // or activate phases. The only manager action after START is final readback.
   while(Date.now()<limit){
    assert.equal(child.exitCode,null,'NORMAL_FULL_A_HOST_EXITED');const [c,cp,terms]=await Promise.all([counts(),getCheckpoint(),getTerminal()]);assert(terms.length<=1);terminal=terms[0]??null;
-   const progress={at_ms:Date.now(),counts:c,checkpoint_revision:cp?.revision??null,reason:cp?.reason??null,state:cp?.state??null,source_event_ref:cp?.source_event_ref??null,terminal_reason:payload(terminal)?.body?.reason??null};
-   const trace=partial.full_background_progress??(partial.full_background_progress=[]);if(!last||Object.keys(progress).filter(k=>k!=='at_ms'&&k!=='counts').some(k=>progress[k]!==last[k])||JSON.stringify(progress.counts)!==JSON.stringify(last.counts)){trace.push(progress);if(trace.length>240)trace.shift();last=progress;}
+   const progress={at_ms:Date.now(),counts:c,checkpoint_revision:cp?.revision??null,reason:cp?.reason??null,state:cp?.state??null,source_event_ref:cp?.source_event_ref??null,terminal_reason:payload(terminal)?.body?.reason??null,plan_lines:(cp?.plan_review?.lines??[]).map(l=>({candidate_id:l.candidate_id,status:l.status,reason:l.reason,modeled_spring_band_n_present:!!l.modeled_spring_band_n,modeled_sowing_proof_present:!!l.modeled_sowing_proof}))};
+   const trace=partial.full_background_progress??(partial.full_background_progress=[]);if(!last||Object.keys(progress).filter(k=>k!=='at_ms'&&k!=='counts'&&k!=='plan_lines').some(k=>progress[k]!==last[k])||JSON.stringify(progress.counts)!==JSON.stringify(last.counts)||JSON.stringify(progress.plan_lines)!==JSON.stringify(last.plan_lines)){trace.push(progress);if(trace.length>240)trace.shift();last=progress;}
    if(terminal||Date.now()-lastSave>=60000){lastSave=Date.now();partial.latest_durable_progress=progress;await saveProgress();}
-   if(terminal)break;await delay(10000);
+   if(terminal)break;
+   if(expiredUnclaimedMandatoryBandV1(originalBand,owner,c,Date.now())){partial.observer_early_failure={reason:'IMMUTABLE_MANDATORY_N_WINDOW_EXPIRED_WITHOUT_ANY_WORK_CLAIM_OR_RECEIPT',observed_at_ms:Date.now(),window_end_ms:originalBand.field_access.window.end_ms,source_valid_until_ms:originalBand.valid_until_ms,counts:c};break;}
+   await delay(10000);
   }
   ledger.endBackground();assert.equal(mutations(),before,'NO_BACKGROUND_MANAGER_MUTATIONS');retained=await q();independentRows=await independent();
   const by=k=>retained.filter(r=>payload(r)?.kind===k),consents=retained.filter(r=>payload(r)?.event==='CONSENT');
-  partial.original_counts=Object.fromEntries(['WORK_CLAIM','WORK_RECEIPT','CLAIM','RECEIPT','HARVEST_MODEL_CLAIM','HARVEST_MODEL_EFFECT','HARVEST_OBSERVATION','SCENARIO_DAY'].map(k=>[k,by(k).length]));partial.independent_facts=independentRows.map(ref);partial.terminal=terminal?{...ref(terminal),reason:payload(terminal)?.body?.reason}:null;const finalAuthorizationObservation=await saveProgress();
+  partial.original_counts=Object.fromEntries(['WORK_CLAIM','WORK_RECEIPT','CLAIM','RECEIPT','HARVEST_MODEL_CLAIM','HARVEST_MODEL_EFFECT','HARVEST_OBSERVATION','SCENARIO_DAY'].map(k=>[k,by(k).length]));partial.independent_facts=independentRows.map(ref);partial.terminal=terminal?{...ref(terminal),reason:payload(terminal)?.body?.reason}:null;const qualificationRows=(await observer.query("SELECT fact_id,source,occurred_at,record_json FROM public.facts WHERE source=$1 AND record_json->>'type'='modeled_spring_band_n_qualification_v1' AND record_json#>>'{payload,program_fact_id}'=$2 ORDER BY occurred_at DESC LIMIT 20",['test-only/independent-modeled-spring-band-n-qualification/v1',planId])).rows;
+  partial.modeled_n_qualification_observation=qualificationRows.map(row=>{const v=payload(row);const {fact_id,content_sha256,...body}=v??{};return {...ref(row),payload_fact_id_matches:fact_id===row.fact_id,payload_digest_matches:digest(body)===content_sha256,candidate_id:v?.candidate_id??null,quantity:v?.quantity??null,source_event_ref:v?.source_event_ref??null,valid_until_ms:v?.valid_until_ms??null,minimum_device_run_ms:v?.minimum_device_run_ms??null,minimum_execution_budget_ms:v?.minimum_execution_budget_ms??null,capability_ref:v?.capability_ref??null,native_band_resource_source_ref:v?.native_band_resource_source_ref??null};});const finalAuthorizationObservation=await saveProgress();
   assert.equal(consents.length,1,'ONE_DURABLE_CONSENT_REQUIRED');assert.equal(finalAuthorizationObservation?.durable_authorization_count,1,'SCOPED_DURABLE_CONSENT_READBACK_REQUIRED');assert.equal(by('SCENARIO_DAY').length,0,'NO_OLD_SCENARIO_SCHEDULE');
   assert.equal(by('WORK_CLAIM').length,2,'ONE_N_AND_ONE_COUPLED_SOWING_CLAIM');assert.equal(by('WORK_RECEIPT').length,2,'NO_UNRESOLVED_OR_DUPLICATE_WORK');
   const nr=by('WORK_RECEIPT').map(r=>event(r).receipt).find(r=>r.prepared?.candidate_id==='N_BASE_REFERENCE'),sr=by('WORK_RECEIPT').map(r=>event(r).receipt).find(r=>r.prepared?.candidate_id==='SOWING_REFERENCE'),consentRef=nr?.prepared?.approval_ref;
