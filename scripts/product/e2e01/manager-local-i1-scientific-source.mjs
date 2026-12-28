@@ -27,16 +27,17 @@ const fieldScope=s=>Object.fromEntries(keys.map(k=>[k,s[k]]));
 // Explicitly approved world inputs, no chosen stage or decision. Exact
 // scope, actor and approval references are independently set by the caller.
 export function prepareManagerLocalI1ScientificSourceV1({writerPool,pool,profile,readPolicy,consent,current,scope:suppliedScope,
- readAdmission,readCurrentProgram,readCurrentThermalIdentity,readClosedHourSource,readPublishedPair,assertPublishedPairCurrent,readMethodComparison,assertMethodComparisonCurrent,readSingleFacilitySupport,assertSingleFacilitySupportCurrent}={}){
+ readAdmission,readCurrentProgram,readCurrentThermalIdentity,readClosedHourSource,readPublishedPair,assertPublishedPairCurrent,readMethodComparison,assertMethodComparisonCurrent,readSingleFacilitySupport,assertSingleFacilitySupportCurrent,readModeledThermal,assertModeledThermalCurrent}={}){
  const scope=structuredClone(suppliedScope),model=structuredClone(consent),actor='fdw_'+profile?.subject;
  if(process.env.NODE_ENV==='production'||process.env.MCFT_I1_TEST_ONLY!=='1'||!same(scope,scope)||
   !same(scope,model?.scope,full.filter(k=>k!=='zone_id'))||model?.actor_id!==actor||model?.test_only!==true||model.production_hold!==true||model.physical_execution!==false||
   model.reference_only===true||!text(model.approval_ref)||!Number.isSafeInteger(model.valid_until_ms)||
   !writerPool||!pool||writerPool===pool||
+  (readModeledThermal!==undefined||assertModeledThermalCurrent!==undefined)&&![readModeledThermal,assertModeledThermalCurrent].every(x=>typeof x==='function')||
   (readSingleFacilitySupport!==undefined||assertSingleFacilitySupportCurrent!==undefined)&&![readSingleFacilitySupport,assertSingleFacilitySupportCurrent].every(x=>typeof x==='function')||
   (readMethodComparison!==undefined||assertMethodComparisonCurrent!==undefined)&&![readMethodComparison,assertMethodComparisonCurrent].every(x=>typeof x==='function')||![readPolicy,current,readAdmission,readCurrentProgram,readCurrentThermalIdentity,readClosedHourSource,readPublishedPair,assertPublishedPairCurrent].every(x=>typeof x==='function'))
   throw Error('I1_SCIENCE_ISOLATED_SOURCE_HOST_REQUIRED');
- const base=fieldScope(scope);
+ const base=fieldScope(scope),modeledLane=typeof readModeledThermal==='function';
  let epoch=0,entry=null,stageBusy=null;
  const clear=()=>{epoch++;entry=null;};
  function permit(){
@@ -51,9 +52,11 @@ export function prepareManagerLocalI1ScientificSourceV1({writerPool,pool,profile
     !Number.isSafeInteger(p.approved_at_ms)||!Number.isSafeInteger(p.valid_until_ms)||p.approved_at_ms>now||p.valid_until_ms<=now||
     !['READ_FIELD_PROGRAM','READ_PRODUCTION_INPUTS','READ_DECISION_BASIS'].every(k=>policy.field_grants.includes(k)))return null;
    const w=p.world;
-   if(!w||w.crop_code!=='CORN'||w.product_type!=='GRAIN_MAIZE'||!text(w.cultivar_id)||!date(w.sowing_date)||!text(w.thermal_method_id)||
-    ![w.source_ref,w.daily_extrema_ref,w.cultivar_policy_ref,w.water_use_ref].every(ref)||
-    !Number.isFinite(w.min_temp_f)||!Number.isFinite(w.max_temp_f)||w.min_temp_f>w.max_temp_f||
+   if(!w||w.crop_code!=='CORN'||w.product_type!=='GRAIN_MAIZE'||!text(w.cultivar_id)||!text(w.thermal_method_id)||
+    ![w.source_ref,w.cultivar_policy_ref,w.water_use_ref].every(ref)||
+    (modeledLane?(!model.scenario_calendar||w.calendar_semantics!=='SIMULATED_LOGICAL_CALENDAR_NOT_WALL_CLOCK'||
+      ['sowing_date','min_temp_f','max_temp_f','daily_extrema_ref'].some(k=>Object.hasOwn(w,k))):
+      (!date(w.sowing_date)||!ref(w.daily_extrema_ref)||!Number.isFinite(w.min_temp_f)||!Number.isFinite(w.max_temp_f)||w.min_temp_f>w.max_temp_f))||
     !w.policy||!Array.isArray(w.schedule)||!w.schedule.length||!w.mapping||
     w.et0_semantics!=='FAO56_EQUIVALENT_SIM_V1_SCENARIO_ASSUMPTION_NOT_MEASURED'||
     !decimal(w.et0_assumption_mm_hour)||!decimal(w.rain_assumption_mm_hour)||!w.hydraulic||
@@ -85,19 +88,98 @@ export function prepareManagerLocalI1ScientificSourceV1({writerPool,pool,profile
   if(x.length!==1||!x[0].polygon_geojson_json)return null;
   return {boundary_version:String(x[0].updated_ts_ms),boundary_sha256:digest(x[0])};
  }
+ // The consent already owns the isolated model calendar. A separately
+ // admitted cultivar policy is stored using the actual wall custody time;
+ // its existing catalogue validity dates are only model-calendar labels.
+ // No daily values, sowing date, stage or work decision are generated here.
+ async function modeledCatalogRecord(grant,id){
+  if(!modeledLane||!grant||!id||!permitCurrent(grant.hash))return null;
+  const w=grant.p.world,c=model.scenario_calendar;
+  if(!c||!date(c.start_day)||!date(c.end_day)||c.start_day>=c.end_day||
+   c.start_day<id.season_start||c.end_day>id.season_end||!same(c.scope,scope,[...keys.slice(0,5),'program_id'])||
+   c.program_fact_id!==scope.program_fact_id||c.crop_code!==id.crop_code||id.cultivar_id!==w.cultivar_id||id.thermal_method_id!==w.thermal_method_id||
+   !Number.isFinite(w.policy?.maturity_gdu)||!Number.isFinite(w.policy?.conservative_r5_reference_min_remaining_gdu)||
+   w.policy.maturity_gdu<=0||w.policy.conservative_r5_reference_min_remaining_gdu<=0||w.policy.conservative_r5_reference_min_remaining_gdu>=w.policy.maturity_gdu)
+   return null;
+  const key={scope,owner_permission_sha256:grant.hash,calendar_sha256:digest(c),current_crop_identity:id,declared_policy_ref:w.cultivar_policy_ref};
+  const fact_id='test-adr-policy-'+semanticHashV1(key).slice(7);
+  const valid_from=c.start_day+'T00:00:00.000Z',valid_until=iso(Date.parse(c.end_day+'T00:00:00.000Z')+day);
+  const policyBody={scope:id.scope,program_fact_id:id.program_fact_id,crop_code:id.crop_code,cultivar_id:id.cultivar_id,
+   source_ref:fact_id,test_only:true,source_lane:'SIMULATED_DEV_ONLY',formal_eligible:false,physical_execution:false,
+   semantics:'VIRTUAL_CULTIVAR_THERMAL_POLICY_NOT_FIELD_QUALIFICATION',method_id:id.thermal_method_id,available_at:valid_from,policy:w.policy};
+  const policy={...policyBody,content_sha256:digest(policyBody)};
+  const entryBody={policy,version:'TEST_ONLY-permitted-cultivar-policy-v1',status:'ACTIVE',valid_from,valid_until};
+  const catalog={...entryBody,content_sha256:digest(entryBody)};
+  const expected={...key,...flags,source_lane:'SIMULATED_DEV_ONLY',
+   semantics:'INDEPENDENT_APPROVED_MODELED_CULTIVAR_POLICY_NOT_REAL_FIELD_OR_COMMERCIAL_QUALIFICATION',catalog};
+  const read=async()=>{
+   const r=(await writerPool.query('SELECT occurred_at,source,record_json FROM public.facts WHERE fact_id=$1',[fact_id])).rows;
+   if(!r.length)return undefined;
+   const rec=r[0]?.record_json,body=rec?.payload;
+   if(r.length!==1||r[0].source!=='test-only/independent-adr-modeled-cultivar-policy/v1'||
+    rec?.type!=='simulated_adr_modeled_cultivar_policy_v1'||!body)return null;
+   const {content_sha256,actual_retained_at,...content}=body;
+   if(!sha(content_sha256)||semanticHashV1({...content,actual_retained_at})!==content_sha256||
+    semanticHashV1(content)!==semanticHashV1(expected)||!instant(actual_retained_at)||
+    iso(new Date(r[0].occurred_at).getTime())!==actual_retained_at||Date.parse(actual_retained_at)<grant.p.approved_at_ms||
+    Date.parse(actual_retained_at)>Date.now())return null;
+   return {fact_id,body,catalog};
+  };
+  let old=await read();if(old!==undefined)return old;
+  if(!await writerOK()||!permitCurrent(grant.hash))return null;
+  const t=(await writerPool.query('SELECT clock_timestamp() AS now')).rows[0]?.now,actual_retained_at=iso(new Date(t).getTime());
+  const body=seal({...expected,actual_retained_at});
+  if(Date.parse(actual_retained_at)<grant.p.approved_at_ms||!permitCurrent(grant.hash))return null;
+  await writerPool.query(`INSERT INTO public.facts(fact_id,occurred_at,source,record_json)
+    VALUES($1,$2,'test-only/independent-adr-modeled-cultivar-policy/v1',$3::jsonb) ON CONFLICT(fact_id) DO NOTHING`,
+   [fact_id,actual_retained_at,JSON.stringify({type:'simulated_adr_modeled_cultivar_policy_v1',schema_version:1,entity:base,payload:body})]);
+  old=await read();return permitCurrent(grant.hash)&&old?old:null;
+ }
+ async function readModeledThermalCatalog(){
+  try{
+   const grant=permit(),p=await readProgram(),id=await readCurrentThermalIdentity();
+   if(!grant||!p||p.payload.manager_reported_sowing||!id||id.program_fact_id!==p.fact_id||
+    !same(id.scope,scope,[...keys.slice(0,5),'program_id']))return [];
+   const r=await modeledCatalogRecord(grant,id);
+   return r&&permitCurrent(grant.hash)?[structuredClone(r.catalog)]:[];
+  }catch{return [];}
+ }
+ const modeledCurrent=m=>!modeledLane||!!m&&assertModeledThermalCurrent(structuredClone(m))===true;
+ // Verify the original controller-owned thermal input; only its exact
+ // scenario journal snapshot and durable modeled sowing receipt are used.
+ async function modeledThermalAt(H,grant,p,id){
+  const m=await readModeledThermal({scope,logical_time:H}),i=m?.input;
+  if(!i||!m.calendar||!m.history||!modeledCurrent(m)||!permitCurrent(grant.hash)||
+   digest(m.calendar)!==digest(model.scenario_calendar)||p.payload.manager_reported_sowing||
+   !same(i.scope,id.scope,[...keys.slice(0,5),'program_id'])||i.program_fact_id!==p.fact_id||
+   i.crop_code!==id.crop_code||i.cultivar_id!==id.cultivar_id||i.thermal_method_id!==id.thermal_method_id||
+   i.season_start!==id.season_start||i.season_end!==id.season_end||
+   i.receipt?.prepared?.approval_ref!==model.approval_ref||i.receipt?.prepared?.program_fact_id!==p.fact_id||
+   i.receipt?.prepared?.kind!=='SOWING'||i.receipt?.prepared?.candidate_id!=='SOWING_REFERENCE'||
+   i.calendar?.semantics!=='SIMULATED_LOGICAL_CALENDAR_NOT_WALL_CLOCK')return null;
+  const catalog=await modeledCatalogRecord(grant,id);
+  if(!catalog||digest(i.policy)!==digest(catalog.catalog.policy)||!modeledCurrent(m)||!permitCurrent(grant.hash))return null;
+  return {snapshot:m,modeled:{input:i,calendar:m.calendar,history:m.history,wall_as_of:H},catalog};
+ }
  // Retain one independent model-world raw history record. Its real DB
  // occurred_at/arrival timestamp is now; constituent date labels are only
  // simulated logical days. The record is never inserted into a real weather
  // or operational sowing truth lane and never given historical wall times.
- async function worldRecord(H,grant,id,b){
-  const w=grant.p.world,sowing=w.sowing_date,days=(Date.parse(H.slice(0,10)+'T00:00:00Z')-Date.parse(sowing+'T00:00:00Z'))/day;
-  if(!Number.isInteger(days)||days<1||days>366)return null;
-  const calendar=Array.from({length:days},(_,i)=>({local_date:iso(Date.parse(sowing+'T00:00:00Z')+i*day).slice(0,10),coverage:'COMPLETE',min_temp_f:w.min_temp_f,max_temp_f:w.max_temp_f}));
-  const idSeed={scope,science_approval_ref:grant.p.approval_ref,owner_permission_sha256:grant.hash,logical_time:H,boundary:b};
+ async function worldRecord(H,grant,id,b,modeledSource=null){
+  const w=grant.p.world,sowing=w.sowing_date,days=modeledSource?0:(Date.parse(H.slice(0,10)+'T00:00:00Z')-Date.parse(sowing+'T00:00:00Z'))/day;
+  if(!modeledSource&&(!Number.isInteger(days)||days<1||days>366))return null;
+  const calendar=modeledSource?null:Array.from({length:days},(_,i)=>({local_date:iso(Date.parse(sowing+'T00:00:00Z')+i*day).slice(0,10),coverage:'COMPLETE',min_temp_f:w.min_temp_f,max_temp_f:w.max_temp_f}));
+  const idSeed={scope,science_approval_ref:grant.p.approval_ref,owner_permission_sha256:grant.hash,logical_time:H,boundary:b,...(modeledSource?{model_snapshot_sha256:digest(modeledSource.snapshot)}:{})};
   const fact_id='test-adr-world-'+semanticHashV1(idSeed).slice(7);
   const expected={...idSeed,...flags,source_lane:'SIMULATED_DEV_ONLY',world:w,
-   current_crop_identity:id,history_semantics:'INDEPENDENT_SIMULATED_LOGICAL_DAILY_EXTREMA_NOT_REAL_WEATHER_OR_FIELD_SOWING',
-   sowing_date:sowing,local_time_zone:'UTC',daily_extrema:calendar};
+   current_crop_identity:id,...(modeledSource?{
+    history_semantics:'ORIGINAL_MODELED_CALENDAR_HISTORY_AND_VERIFIED_SOWING_RECEIPT_NOT_REAL_WEATHER_OR_FIELD_SOWING',
+    model_calendar_sha256:digest(modeledSource.modeled.calendar),model_history_sha256:modeledSource.modeled.history.history_sha256,
+    model_thermal_input_sha256:digest(modeledSource.modeled.input),model_logical_as_of:modeledSource.modeled.input.calendar.logical_as_of,
+    modeled_sowing_receipt_id:modeledSource.modeled.input.receipt.receipt_id,modeled_sowing_receipt_sha256:digest(modeledSource.modeled.input.receipt),
+    modeled_cultivar_policy_ref:modeledSource.catalog.fact_id,modeled_cultivar_policy_sha256:modeledSource.catalog.body.content_sha256
+   }:{history_semantics:'INDEPENDENT_SIMULATED_LOGICAL_DAILY_EXTREMA_NOT_REAL_WEATHER_OR_FIELD_SOWING',
+    sowing_date:sowing,local_time_zone:'UTC',daily_extrema:calendar})};
   const read=async()=>{
    const r=(await writerPool.query('SELECT occurred_at,source,record_json FROM public.facts WHERE fact_id=$1',[fact_id])).rows;
    if(!r.length)return undefined;
@@ -110,7 +192,7 @@ export function prepareManagerLocalI1ScientificSourceV1({writerPool,pool,profile
    return {fact_id,body};
   };
   let old=await read();if(old===null)return null;if(old)return old;
-  if(!permitCurrent(grant.hash)||!await writerOK())return null;
+  if(!permitCurrent(grant.hash)||modeledSource&&!modeledCurrent(modeledSource.snapshot)||!await writerOK())return null;
   const t=(await writerPool.query('SELECT clock_timestamp() AS now')).rows[0]?.now,actual_retained_at=iso(new Date(t).getTime());
   if(actual_retained_at>=H||Date.parse(actual_retained_at)<grant.p.approved_at_ms||!permitCurrent(grant.hash))return null;
   const body=seal({...expected,actual_retained_at});
@@ -131,17 +213,20 @@ export function prepareManagerLocalI1ScientificSourceV1({writerPool,pool,profile
    id.program_fact_id!==scope.program_fact_id||!same(id.scope,scope,[...keys.slice(0,5),'program_id'])||
    id.crop_code!==p.payload.crop_code||id.cultivar_id!==w.cultivar_id||id.thermal_method_id!==w.thermal_method_id||
    p.payload.crop_skill_snapshot?.thermal_method_id!==id.thermal_method_id||!date(id.season_start)||!date(id.season_end)||
-   w.sowing_date<id.season_start||H.slice(0,10)>id.season_end||
-   p.payload.manager_reported_sowing?.earliest_date!==w.sowing_date||p.payload.manager_reported_sowing?.latest_date!==w.sowing_date||
+   (modeledLane?!!p.payload.manager_reported_sowing:
+    (w.sowing_date<id.season_start||H.slice(0,10)>id.season_end||
+     p.payload.manager_reported_sowing?.earliest_date!==w.sowing_date||p.payload.manager_reported_sowing?.latest_date!==w.sowing_date))||
    grant.p.boundary_version!==undefined&&grant.p.boundary_version!==b.boundary_version||
    grant.p.boundary_sha256!==undefined&&grant.p.boundary_sha256!==b.boundary_sha256)
    return held('I1_SCIENCE_CURRENT_CROP_SEED_SOWING_OR_BOUNDARY_MISMATCH');
-  const raw=await worldRecord(H,grant,id,b);
-  if(!raw||!permitCurrent(grant.hash))return held('I1_SCIENCE_RETAINED_WORLD_NOT_CURRENT');
+  const modeledSource=modeledLane?await modeledThermalAt(H,grant,p,id):null;
+  if(modeledLane&&!modeledSource)return held('I1_SCIENCE_MODELED_EXACT_SOWING_HISTORY_NOT_CURRENT');
+  const raw=await worldRecord(H,grant,id,b,modeledSource);
+  if(!raw||!permitCurrent(grant.hash)||modeledSource&&!modeledCurrent(modeledSource.snapshot))return held('I1_SCIENCE_RETAINED_WORLD_NOT_CURRENT');
   const end=iso(Date.parse(H)+72*hr),recorded=raw.body.actual_retained_at;
   const tscope={...Object.fromEntries(keys.slice(0,5).map(k=>[k,scope[k]])),program_fact_id:p.fact_id,...b};
   const sowing={earliest_date:w.sowing_date,latest_date:w.sowing_date};
-  const thermal={scope:tscope,crop_code:'CORN',thermal_method_id:id.thermal_method_id,cultivar_id:id.cultivar_id,season_start:id.season_start,season_end:id.season_end,
+  const thermal=modeledLane?null:{scope:tscope,crop_code:'CORN',thermal_method_id:id.thermal_method_id,cultivar_id:id.cultivar_id,season_start:id.season_start,season_end:id.season_end,
    manager_sowing:p.payload.manager_reported_sowing,as_of:H,source:{scope:tscope,history_semantics:'FIELD_BOUND_HISTORICAL_LOCAL_DAY_EXTREMA_F',approval_ref:grant.p.approval_ref,
     available_at:recorded,valid_until:end,local_time_zone:'UTC',days:raw.body.daily_extrema,history_ref:identRef(raw,'daily-extrema'),admitted_context_sha256:raw.body.content_sha256.slice(7),
     // Existing thermal API names actual_sowing; this reference is solely
@@ -154,14 +239,15 @@ export function prepareManagerLocalI1ScientificSourceV1({writerPool,pool,profile
      cultivar_identity_ref:identRef(raw,'current-crop-identity'),method_ref:identRef(raw,'cultivar-policy'),uncertainty_ref:identRef(raw,'world-daily-extrema'),
      available_at:recorded,valid_from:recorded,valid_until:end}}};
   const waterUse={scope:base,available_at:recorded,valid_until:end,ref:{ref:'test:'+raw.fact_id+':water-use',hash:raw.body.content_sha256},mapping:w.mapping,schedule:w.schedule};
-  const cropWaterUse={identity:id,...b,thermal,waterUse,world_source:{fact_id:raw.fact_id,content_sha256:raw.body.content_sha256,actual_retained_at:recorded,
+  const modeled=modeledSource?.modeled??null;
+  const cropWaterUse={identity:id,...b,...(modeled?{modeled}:{thermal}),waterUse,world_source:{fact_id:raw.fact_id,content_sha256:raw.body.content_sha256,actual_retained_at:recorded,
    semantics:'INDEPENDENT_SIMULATED_WORLD_NOT_REAL_PHENOLOGY_OR_HISTORICAL_WEATHER'}};
-  const stage=resolveManagerIrrigationStageKcV1({program:p,scope:base,asOf:H,until:end,observedAt:iso(Math.min(Date.now(),Date.parse(H))),thermal,modeled:null,waterUse});
-  if(!stage||!permitCurrent(grant.hash))return held('I1_SCIENCE_STAGE_OR_REVIEWED_KC_UNRESOLVED');
+  const stage=resolveManagerIrrigationStageKcV1({program:p,scope:base,asOf:H,until:end,observedAt:iso(Math.min(Date.now(),Date.parse(H))),thermal,modeled,waterUse});
+  if(!stage||!permitCurrent(grant.hash)||modeledSource&&!modeledCurrent(modeledSource.snapshot))return held(modeledLane?'I1_SCIENCE_MODELED_STAGE_OR_REVIEWED_KC_UNRESOLVED':'I1_SCIENCE_STAGE_OR_REVIEWED_KC_UNRESOLVED');
   const result={status:'STAGE_KC_READY',scope,program_fact_id:p.fact_id,logical_time:H,stage_ref:stage.stageRef,kc_ref:stage.kcRef,
    crop_stage_code:stage.kc.stage_code,kc_decimal:stage.kc.kc.toFixed(6),
    crop_water_use_sha256:semanticHashV1(cropWaterUse),world_source_ref:raw.fact_id,world_source_sha256:raw.body.content_sha256};
-  return {result,p,grant,raw,cropWaterUse};
+  return {result,p,grant,raw,cropWaterUse,modeledSource};
  }
  async function readStageKc(request={}){
   if(request.scope&&!same(request.scope,scope))return held('I1_SCIENCE_WRONG_STAGE_SCOPE');
@@ -178,7 +264,7 @@ export function prepareManagerLocalI1ScientificSourceV1({writerPool,pool,profile
   try{
    if(!instant(H)||Date.parse(H)>Date.now()||!permit())return held('I1_SCIENCE_CLOSED_HOUR_OR_OWNER_NOT_CURRENT');
    const selected=await deriveStage({logical_time:H});if(!selected.result)return selected;
-   const {result,p,grant,raw,cropWaterUse}=selected,w=grant.p.world;
+   const {result,p,grant,raw,cropWaterUse,modeledSource}=selected,w=grant.p.world;
    const receipt=await readClosedHourSource(scope,H),published=await readPublishedPair(scope,H);
    const sourceId=receipt?.fact_id??published?.source_ref,pair=published?.pair;
    if(!text(sourceId)||published?.source_ref!==sourceId||published?.logical_time!==H||published?.program_fact_id!==p.fact_id||
@@ -217,7 +303,7 @@ export function prepareManagerLocalI1ScientificSourceV1({writerPool,pool,profile
      stage_basis:'INDEPENDENT_RETAINED_CROP_WATER_USE_PROJECTION_TEST_ONLY',stage_code:result.crop_stage_code,stage_ref:result.stage_ref.ref,stage_projection_hash:result.stage_ref.hash,kc_projection_hash:result.kc_ref.hash,
      kc_semantics:'RESOLVED_STAGE_SINGLE_CROP_COEFFICIENT',kc_decimal:result.kc_decimal,et0_semantics:'FAO56_GRASS_PM_HOURLY_ET0_RAIN_MM',et0_evidence_class:w.et0_semantics,
      depletion_semantics:'END_OF_DAY_NO_ACTION_FORECAST',valid_from:H,valid_until:iso(Date.parse(H)+72*hr)}});
-   const check=(ad,s,program,rd,water)=>seq===epoch&&permitCurrent(grant.hash)&&Date.now()<until&&nativeCurrent()&&
+   const check=(ad,s,program,rd,water)=>seq===epoch&&permitCurrent(grant.hash)&&Date.now()<until&&nativeCurrent()&&(!modeledSource||modeledCurrent(modeledSource.snapshot))&&
     ad?.content_sha256===a.content_sha256&&semanticHashV1(ad)===semanticHashV1(a)&&s?.body?.content_sha256===body.content_sha256&&
     program?.fact_id===scope.program_fact_id&&rd?.state_record?.object_hash===exact_pair.state_record_hash&&rd?.forecast_record?.object_hash===exact_pair.forecast_record_hash&&
     semanticHashV1(water)===result.crop_water_use_sha256;
@@ -273,7 +359,7 @@ export function prepareManagerLocalI1ScientificSourceV1({writerPool,pool,profile
  function auth(a,p){return active()&&a?.actor_id===actor&&a?.mapping_version==='fdw-local-mapping-v1'&&same(a,scope,keys.slice(0,4))&&
   p?.fact_id===scope.program_fact_id&&p.source==='manager/field-program/v1'&&same(p.payload,scope,[...keys.slice(0,5),'program_id']);}
  return Object.freeze({mode:'TEST_ONLY',source_lane:'SIMULATED_DEV_ONLY',production_hold:true,physical_execution:false,action_authority:false,
-  readStageKc,refresh,clear,
+  readStageKc,readModeledThermalCatalog,refresh,clear,
   readAdmissions(a,p){return auth(a,p)?[structuredClone(entry.row)]:[];},
   readContext(hash){return active()&&hash===entry.row.context_sha256?Buffer.from(entry.bytes):null;},
   assertCurrentAdmission(a,p,row){return auth(a,p)&&digest(row)===digest(entry.row);}});

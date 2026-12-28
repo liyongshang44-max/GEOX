@@ -14,7 +14,7 @@ const signed=b=>({...b,source_sha256:digest(b)});
 const exactDigest=b=>{if(!b||typeof b.source_sha256!=='string')return false;const {source_sha256,...plain}=b;return source_sha256===digest(plain);};
 const hold=reason=>({status:'HOLD',reason,...flags});
 const qcTemp=(value,unit)=>{const r=classifyPhysicalMeasurementV1({metric:'soil_temperature',value,unit});return r.physical_validity==='PASS'&&r.canonical_metric==='soil_temperature'&&r.canonical_unit==='°C'&&r.numeric_value===value;};
-export function prepareManagerLocalPreseasonEnvironmentV1({writerPool,readerPool,scope,approval_ref,started_at_ms,valid_until_ms,current,sourceCurrent,readDeviceBinding,worldAdmission}){
+export function prepareManagerLocalPreseasonEnvironmentV1({writerPool,readerPool,scope,approval_ref,started_at_ms,valid_until_ms,current,sourceCurrent,readDeviceBinding,worldAdmission,calendarSource}){
  const w=structuredClone(worldAdmission),target=Object.freeze({...scope}),forecast=w?.forecast,field=w?.field_conditions,samples=w?.samples;
  if(!same(target,target)||!same(w?.scope,target)||!id(approval_ref)||!id(w?.approval_ref)||w.approval_ref===approval_ref||!id(w.installation_ref)||!id(w.device_id)||
   w.mode!=='TEST_ONLY'||w.source_lane!=='SIMULATED_DEV_ONLY'||w.production_hold!==true||w.physical_execution!==false||
@@ -24,11 +24,11 @@ export function prepareManagerLocalPreseasonEnvironmentV1({writerPool,readerPool
   !id(forecast?.source_ref)||!qcTemp(forecast.soil_temperature_c,'celsius')||!qcTemp(forecast.previous_soil_temperature_c,'celsius')||
   typeof forecast.no_frost_risk!=='boolean'||typeof forecast.no_rain_access_risk!=='boolean'||!Number.isSafeInteger(forecast.window_duration_ms)||forecast.window_duration_ms<1000||forecast.window_duration_ms>72*3600000||
   !id(field?.source_ref)||field.sowing_observed!=='NOT_SOWN'||!['seedbed_fine','trafficable','moist_seed_zone'].every(k=>typeof field[k]==='boolean')||
-  typeof current!=='function'||typeof sourceCurrent!=='function'||typeof readDeviceBinding!=='function'||!writerPool||!readerPool)
+  typeof current!=='function'||typeof sourceCurrent!=='function'||typeof readDeviceBinding!=='function'||!writerPool||!readerPool||calendarSource!==undefined&&typeof calendarSource.annotateRaw!=='function')
   throw Error('PRESEASON_INDEPENDENT_WORLD_ADMISSION_REQUIRED');
  const expires=Math.min(valid_until_ms,w.valid_until_ms),worldHash=digest(w);
  if(expires<=started_at_ms||Date.now()>=expires)throw Error('PRESEASON_SOURCE_EXPIRED');
- let closed=false,sown=false,identityVerified=false,active=null,effectActive=null,timer=null,anchor=null,lastObs=null,latest=null,lastStatus=hold('PRESEASON_WAIT_FOR_RAW_PAIR');
+ let closed=false,sown=false,calendarStalled=false,identityVerified=false,active=null,effectActive=null,timer=null,anchor=null,lastObs=null,latest=null,lastStatus=hold('PRESEASON_WAIT_FOR_RAW_PAIR');
  const observations=[],listeners=new Set(),valid=()=>!closed&&Date.now()<expires&&current()===true&&sourceCurrent()===true;
  const notify=ref=>{if(ref)for(const fn of listeners)try{fn(ref);}catch{}};
  const sourcePairCurrent=()=>valid()&&!sown&&!effectActive&&!!latest&&lastObs===latest.current.fact_id&&Date.now()<ms(latest.valid_until);
@@ -131,6 +131,7 @@ export function prepareManagerLocalPreseasonEnvironmentV1({writerPool,readerPool
  }
  async function run(){
   if(!valid())return hold('PRESEASON_SOURCE_REVOKED');
+  if(calendarStalled)return hold('PRESEASON_MODELED_CALENDAR_RAW_UNAVAILABLE');
   // Establish dedicated independent DB roles before reading business facts.
   if(!identityVerified){identityVerified=await verifyRoles();if(!identityVerified)return hold('PRESEASON_DEDICATED_ROLE_REQUIRED');}
   if(sown||await sowReceiptExists(readerPool))return hold('PRESEASON_SOWING_ALREADY_OBSERVED');
@@ -147,6 +148,9 @@ export function prepareManagerLocalPreseasonEnvironmentV1({writerPool,readerPool
   if(!a?.raw?.fact_id||!a?.observation?.fact_id||!valid())return hold('PRESEASON_RAW_OBSERVATION_INGRESS_UNAVAILABLE');
   if(anchor===null)anchor=t;
   const receipt={fact_id:a.observation.fact_id,raw_ref:a.raw.fact_id,ts_ms:t,actual_commit_ack_at:iso(Date.now())};
+  if(calendarSource&&!await calendarSource.annotateRaw({device_id:w.device_id,wall_observed_at_ms:t,source_event_ref:receipt.fact_id,primary_raw_fact_id:receipt.raw_ref,raw_fact_ids:[receipt.raw_ref],kind:'OBSERVATION'})){
+   calendarStalled=true;return hold('PRESEASON_MODELED_CALENDAR_RAW_UNAVAILABLE');
+  }
   observations.push(receipt);lastObs=receipt.fact_id;
   console.log('D26_NORMAL_RAW_SEEDBED_OBSERVATION',JSON.stringify({scope:target,ordinal:ordinal+1,actual_observed_at:iso(t),actual_commit_ack_at:receipt.actual_commit_ack_at,value_c:samples[ordinal].value_c,raw_fact_id:receipt.raw_ref,observation_fact_id:receipt.fact_id,test_only:true}));
   if(observations.length<2)return hold('PRESEASON_WAIT_FOR_RAW_PAIR');
@@ -207,6 +211,17 @@ export function prepareManagerLocalPreseasonEnvironmentV1({writerPool,readerPool
  }
  function applyWorkReceipt(receipt,followup){if(effectActive)return Promise.resolve(null);effectActive=applyEffect(receipt,followup).catch(()=>null).finally(()=>effectActive=null);return effectActive;}
  async function confirmWorkReceiptEffect(receipt){const e=await readEffect(receipt);return !!e&&valid();}
+ // Only an actual original durable modeled sow receipt and independently
+ // retained source effect can start the separate logical environmental day.
+ // No date or actual-sowing claim is supplied by this bridge.
+ async function readSowingTransitionProof(){
+  if(!valid()||!identityVerified)return null;
+  const rows=(await readerPool.query("SELECT record_json FROM public.facts WHERE source='fop/autonomous/product-model/test-only/v1' AND record_json#>>'{payload,approval_ref}'=$1 AND record_json#>>'{payload,program_fact_id}'=$2 AND record_json#>>'{payload,kind}'='WORK_RECEIPT' AND record_json#>>'{payload,body,event,receipt,prepared,kind}'='SOWING' LIMIT 2",[approval_ref,target.program_fact_id])).rows;
+  if(rows.length!==1)return null;
+  const receipt=rows[0].record_json?.payload?.body?.event?.receipt,e=await readEffect(receipt);
+  if(!e||e.work_kind!=='SOWING'||e.field_transition!=='NOT_SOWN_TO_SIMULATED_SOWING_OBSERVED'||!valid())return null;
+  return {sowing_receipt_id:receipt.receipt_id,sowing_effect_ref:e.source_ref,sowing_effect_sha256:e.source_sha256,sowing_effect_retained_at_ms:ms(e.actual_retained_at)};
+ }
  timer=setInterval(()=>{void refresh();},250);timer.unref?.();void refresh();
- return {refresh,readSeedbedPair,assertSeedbedPairCurrent,assertSourceCurrent,sourceCurrent:valid,applyWorkReceipt,confirmWorkReceiptEffect,latestObservationRef:()=>sourcePairCurrent()?latest.current.fact_id:null,subscribeRaw(fn){listeners.add(fn);if(sourcePairCurrent())fn(latest.current.fact_id);return()=>listeners.delete(fn);},close(){closed=true;clearInterval(timer);listeners.clear();},status:()=>lastStatus};
+ return {refresh,readSeedbedPair,assertSeedbedPairCurrent,assertSourceCurrent,sourceCurrent:valid,applyWorkReceipt,confirmWorkReceiptEffect,readSowingTransitionProof,latestObservationRef:()=>sourcePairCurrent()?latest.current.fact_id:null,subscribeRaw(fn){listeners.add(fn);if(sourcePairCurrent())fn(latest.current.fact_id);return()=>listeners.delete(fn);},close(){closed=true;clearInterval(timer);listeners.clear();},status:()=>lastStatus};
 }

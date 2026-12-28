@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import {lstat,readFile} from 'node:fs/promises';
 import {Pool} from 'pg';
+import {validateSimulatedScenarioHistoryIntegrityV1} from '../src/services/manager_simulated_scenario_calendar_v1.ts';
 import {digest} from '../src/domain/field/soil_csv_p2_v1.ts';
 import {validatePreparedSimulatedMeasureIntegrityV1,validateObservedSimulatedMeasureReceiptIntegrityV1} from '../src/services/manager_simulated_measure_receipt_v1.ts';
 import {verifyManagerLocalI1ReaderPoolV1} from '../../../scripts/product/e2e01/manager-local-i1-retained-basis.mjs';
@@ -19,16 +20,18 @@ export async function readD26PreseasonEvidenceV1({connectionFile,owner,program,o
   const c=await pool.connect();try{
    await c.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');const q=async(sql,args)=>(await c.query(sql,args)).rows;
    const readFact=async(id)=>{const rows=await q('SELECT fact_id,source,occurred_at,record_json FROM public.facts WHERE fact_id=$1',[id]);assert.equal(rows.length,1);return rows[0];};
-   const scope={...Object.fromEntries(keys.map(k=>[k,program.payload[k]])),program_fact_id:program.fact_id},exact=Object.keys(scope),w=owner.modeled_work;
+   const scope={...Object.fromEntries(keys.map(k=>[k,program.payload[k]])),program_fact_id:program.fact_id},exact=Object.keys(scope),w=owner.modeled_work,combined=w.purpose==='LIMITED_SIMULATED_SEASON_TEST_ONLY';
    const pr=await readFact(program.fact_id);assert.equal(pr.source,'manager/field-program/v1');assert(!pr.record_json.payload.manager_reported_sowing);
    const consents=await q("SELECT fact_id,record_json FROM public.facts WHERE source='fop/autonomous/product-consent/test-only/v1' AND record_json#>>'{payload,program_fact_id}'=$1 ORDER BY occurred_at,fact_id LIMIT 3",[program.fact_id]);assert.equal(consents.length,2);
    const consent=consents.find(r=>r.record_json.payload.event==='CONSENT')?.record_json.payload.body.consent,terminal=consents.find(r=>r.record_json.payload.event==='TERMINAL')?.record_json.payload.body;assert(consent&&terminal);
    for(const r of consents)assert.equal(r.record_json.payload.body_sha256,digest(r.record_json.payload.body));
-   assert(same(consent.scope,scope,exact));assert.equal(consent.owner_ref,owner.approval_ref);assert.equal(consent.preseason_work_approval_ref,w.preseason_work_approval_ref);assert.equal(consent.max_model_operations,0);assert.equal(consent.max_model_water_m3,0);assert.equal(terminal.reason,'AUTHORITY_REVOKED');assert.equal(digest(terminal.consent),digest(consent));
+   assert(same(consent.scope,scope,exact));assert.equal(consent.owner_ref,owner.approval_ref);assert.equal(consent.preseason_work_approval_ref,w.preseason_work_approval_ref);assert.equal(consent.max_model_operations,combined?1:0);assert.equal(consent.max_model_water_m3,combined?w.max_model_water_m3:0);if(combined){assert.equal(consent.season_work_approval_ref,w.season_work_approval_ref);assert(consent.scenario_calendar);}assert.equal(terminal.reason,'AUTHORITY_REVOKED');assert.equal(digest(terminal.consent),digest(consent));
    const rows=await q("SELECT fact_id,occurred_at,record_json FROM public.facts WHERE source='fop/autonomous/product-model/test-only/v1' AND record_json#>>'{payload,program_fact_id}'=$1 AND record_json#>>'{payload,approval_ref}'=$2 ORDER BY occurred_at,fact_id",[program.fact_id,consent.approval_ref]);
    for(const r of rows){const v=r.record_json.payload;assert.equal(v.body_sha256,digest(v.body));assert(same(v.body.scope,scope,exact));}
    const work=rows.filter(r=>['WORK_CLAIM','WORK_RECEIPT'].includes(r.record_json.payload.kind));assert.equal(work.length,4);
-   assert.equal(rows.filter(r=>['CLAIM','RECEIPT','SCENARIO_DAY','HARVEST_OBSERVATION'].includes(r.record_json.payload.kind)).length,0);
+   assert.equal(rows.filter(r=>['HARVEST_OBSERVATION'].includes(r.record_json.payload.kind)).length,0);
+   if(!combined)assert.equal(rows.filter(r=>['CLAIM','RECEIPT','SCENARIO_DAY'].includes(r.record_json.payload.kind)).length,0);
+   else assert.equal(rows.filter(r=>['CLAIM','RECEIPT'].includes(r.record_json.payload.kind)).length,2);
    const claims=work.filter(r=>r.record_json.payload.kind==='WORK_CLAIM'),receipts=work.filter(r=>r.record_json.payload.kind==='WORK_RECEIPT');assert.equal(claims.length,2);assert.equal(receipts.length,2);
    const cps=rows.filter(r=>r.record_json.payload.kind==='CHECKPOINT').map(r=>r.record_json.payload.body.event.checkpoint);
    const rs=receipts.map(r=>r.record_json.payload.body.event.receipt);assert.deepEqual(rs.map(r=>r.prepared.kind),['BASE_FERTILIZATION','SOWING']);
@@ -54,7 +57,29 @@ export async function readD26PreseasonEvidenceV1({connectionFile,owner,program,o
     result.push({receipt_id:r.receipt_id,kind:v.kind,quantity:r.simulated_observed_quantity,quantity_unit:r.quantity_unit,modeled_cost:r.modeled_cost,actual_cost:null,actual_quantity:null,stock_fact_id:stockFact.fact_id,remaining_stock:stock.remaining_stock,effect_fact_id:ef.fact_id,normalized_receipt_ref:m.normalized_receipt_ref,field_transition:m.field_transition});
    }
    assert(status.next_check_at_ms>status.checked_at_ms);
-   await c.query('COMMIT');return {consent_count:1,work_claim_count:2,work_receipt_count:2,cold_wait:true,source_observations:observations,modeled_results:result,terminal_reason:terminal.reason,test_only:true,physical_execution:false,actual_business_complete:false};
+   let season=null;
+   if(combined){
+    const e=rows.filter(r=>r.record_json.payload.kind==='SCENARIO_DAY').map(r=>r.record_json.payload.body.event).sort((a,b)=>a.ordinal-b.ordinal),admissions=e.map(x=>x.admission);
+    const thermal=rows.filter(r=>r.record_json.payload.kind==='SCENARIO_THERMAL').map(r=>r.record_json.payload.body.event.result);
+    const cal=consent.scenario_calendar,calendar_sha256=digest(cal),h={calendar_sha256,admissions,history_sha256:digest([calendar_sha256,admissions])};
+    assert(validateSimulatedScenarioHistoryIntegrityV1(cal,h));
+    const sow=admissions.filter(x=>x.kind==='SOWING_RECEIPT');assert.equal(sow.length,1);assert.equal(sow[0].sowing_receipt_id,rs[1].receipt_id);assert.equal(sow[0].actual_sowing_day,null);
+    const weather=admissions.filter(x=>x.device_id===w.devices.weather_station_id&&x.primary_metric==='daily_min_temp_f');
+    assert.equal(weather.length,w.source.calendar.daily_extrema.length);
+    for(let i=0;i<weather.length;i++){
+     const a=weather[i],d=w.source.calendar.daily_extrema[i];assert(a.wall_observed_at_ms>=rs[1].simulated_observed_at_ms);assert(a.modeled_day>sow[0].modeled_day);
+     const raw=await Promise.all(a.raw_refs.map(async ref=>{const [id,sha]=ref.split(':');const r=await readFact(id),p=r.record_json.payload;assert.equal(digest([p.value,p.unit,p.ts_ms]),sha);assert.equal(p.ts_ms,a.wall_observed_at_ms);assert.equal(r.record_json.entity.device_id,w.devices.weather_station_id);return p;}));
+     assert(raw.some(p=>p.metric==='daily_min_temp_f'&&p.value===d.min_temp_f)&&raw.some(p=>p.metric==='daily_max_temp_f'&&p.value===d.max_temp_f));
+    }
+    const model=thermal.at(-1);assert(model&&model.actual_sowing_established===false&&model.observed_phenology===false);
+    assert(model.calendar.logical_as_of.slice(0,10)===weather.at(-1).modeled_day);
+    const water=rows.find(r=>r.record_json.payload.kind==='RECEIPT')?.record_json.payload.body.event.receipt;
+    assert.equal(water?.sowing_transition_proof?.sowing_receipt_id,rs[1].receipt_id);assert.equal(water.sowing_transition_proof.sowing_effect_ref,effects[1].source_ref);
+    assert.equal(water.sowing_transition_proof.sowing_effect_sha256,(await readFact(effects[1].source_ref)).record_json.payload.source_sha256);
+    assert.equal(water.cycle_proof?.previous_effect_receipt_id,null);assert(water.cycle_proof?.logical_time&&Date.parse(water.cycle_proof.logical_time)>=weather.at(-1).wall_observed_at_ms);
+    season={calendar_sha256,history_sha256:h.history_sha256,modeled_sowing_day:sow[0].modeled_day,actual_sowing_day:null,complete_temperature_days:weather.length,modeled_thermal:model,water_sowing_transition_proof:water.sowing_transition_proof,actual_water_hour:water.cycle_proof.logical_time};
+   }
+   await c.query('COMMIT');return {consent_count:1,work_claim_count:2,work_receipt_count:2,cold_wait:true,source_observations:observations,modeled_results:result,...(season?{season}:{}),terminal_reason:terminal.reason,test_only:true,physical_execution:false,actual_business_complete:false};
   }catch(e){await c.query('ROLLBACK');throw e;}finally{c.release();}
  }finally{await pool.end();}
 }

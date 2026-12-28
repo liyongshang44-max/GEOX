@@ -14,12 +14,15 @@ import {resolveManagerRawRootZoneObservationV1} from '../domain/decision/manager
 import {resolveCurrentDeviceObservationCapabilitiesV1} from '../routes/manager_local_device_observations_v1.js';
 import type {RetainedRootZoneObservationAdmissionV1} from './manager_retained_root_zone_observation_reader_v1.js';
 import type {CustomerScalarStateV1} from '../domain/soil_water/customer_scalar_assimilation_v1.js';
+import {validateSimulatedScenarioHistoryIntegrityV1,type SimulatedScenarioCalendarV1,type SimulatedScenarioHistoryV1} from './manager_simulated_scenario_calendar_v1.js';
+import {validateObservedSimulatedMeasureReceiptIntegrityV1} from './manager_simulated_measure_receipt_v1.js';
 import {validManagerPolygonV1} from '../domain/field/manager_polygon_v1.js';
 type Runtime=Parameters<typeof composeCustomerNativeRuntimeV1>[0];
 type Scope=Runtime['customer_config']['scope']&{program_id:string;program_fact_id:string};
 type PriorBusinessCycle={logical_time:string;source_fact_id:string;source_sha256:string;runtime_chain_id:string;
  exact_pair:CustomerNativeExactPairV1;observation_fact_id:string;
  effect:{receipt_id:string;receipt_fact_id:string;result_fact_id:string;result_sha256:string;observation_fact_id:string}|null};
+type ModeledSeasonProof={semantics:'TEST_ONLY_MODELED_SEASON_NOT_ACTUAL_SOWING';calendar:SimulatedScenarioCalendarV1;history:SimulatedScenarioHistoryV1;sowing_transition_proof:{sowing_receipt_id:string;sowing_effect_ref:string;sowing_effect_sha256:string;sowing_effect_retained_at_ms:number}};
 type SourceBody={
  scope:Scope;source_approval_ref:string;boundary_version:string;boundary_sha256:string;
  logical_time:string;actual_retained_at:string;valid_until_ms:number;test_only:true;production_hold:true;physical_execution:false;source_lane:'SIMULATED_DEV_ONLY';
@@ -28,7 +31,7 @@ type SourceBody={
  observation_receipt:{raw_fact_id:string;observation_fact_id:string;actual_commit_ack_at:string};
  // Explicit D25 source provenance; never an authorization to rewrite
  // previous state or to assert physical irrigation happened.
- multi_cycle_approval_ref?:string;cycle_ordinal?:number;previous_cycle?:PriorBusinessCycle|null;
+ multi_cycle_approval_ref?:string;cycle_ordinal?:number;previous_cycle?:PriorBusinessCycle|null;modeled_season_proof?:ModeledSeasonProof;
 };
 export type ManagerI1RetainedClosedHourSourceV1=SourceBody&{content_sha256:string};
 type Configuration={
@@ -74,7 +77,7 @@ export function createManagerI1ClosedHourNativeSourceV1(c:Configuration){
   const b=(await pool.query(`SELECT p.updated_ts_ms,p.polygon_geojson_json FROM public.field_index_v1 f JOIN public.field_polygon_v1 p ON p.tenant_id=f.tenant_id AND p.field_id=f.field_id
    WHERE f.tenant_id=$1 AND f.project_id=$2 AND f.group_id=$3 AND f.field_id=$4 AND f.status='ACTIVE' LIMIT 2`,args)).rows;
   const season=(await pool.query('SELECT crop,status,start_date::text,end_date::text FROM public.field_season_index_v1 WHERE tenant_id=$1 AND field_id=$2 AND season_id=$3 LIMIT 2',[scope.tenant_id,scope.field_id,scope.season_id])).rows;
-  if(b.length!==1||!validManagerPolygonV1(b[0].polygon_geojson_json)||season.length!==1||season[0].status!=='ACTIVE'||season[0].crop!==pp.crop_code||H.slice(0,10)<season[0].start_date||H.slice(0,10)>season[0].end_date)return null;
+  if(b.length!==1||!validManagerPolygonV1(b[0].polygon_geojson_json)||season.length!==1||!['ACTIVE','PLANNED'].includes(season[0].status)||season[0].crop!==pp.crop_code||H.slice(0,10)<season[0].start_date||H.slice(0,10)>season[0].end_date)return null;
   const receipt=structuredClone(await readCurrentClosedHour(structuredClone(scope),H)),sourceId=receipt?.fact_id;
   if(!receipt||!id(sourceId)||!Number.isFinite(at(receipt.actual_commit_ack_at))||at(receipt.actual_commit_ack_at)>h)return null;
   const records=(await pool.query('SELECT occurred_at,source,record_json FROM facts WHERE fact_id=$1',[sourceId])).rows;
@@ -86,6 +89,40 @@ export function createManagerI1ClosedHourNativeSourceV1(c:Configuration){
     data.production_hold!==true||data.physical_execution!==false||data.source_lane!=='SIMULATED_DEV_ONLY'||!Number.isSafeInteger(data.valid_until_ms)||Date.now()>=data.valid_until_ms||data.valid_until_ms>s.valid_until_ms||
     !sameBase(config.scope,base)||config.test_only!==true||!data.historical||data.historical.interval_end!==H||data.historical.available_at!==H||
     !Array.isArray(data.future)||data.future.length!==72)return null;
+  // A real planned season is never promoted to ACTIVE by modeled sowing.
+  // The only alternate TEST_ONLY source eligibility is an exact current
+  // isolated calendar with independently retained verified modeled work.
+  // The browser/human cannot assert these facts or rewrite the season.
+  if(season[0].status==='PLANNED'||data.modeled_season_proof!==undefined){
+   const proof=data.modeled_season_proof,c=proof?.calendar,history=proof?.history,transition=proof?.sowing_transition_proof;
+   if(!proof||proof.semantics!=='TEST_ONLY_MODELED_SEASON_NOT_ACTUAL_SOWING'||!c||!history||!transition||pp.manager_reported_sowing||
+      c.program_fact_id!==scope.program_fact_id||c.crop_code!==pp.crop_code||!['tenant_id','project_id','group_id','field_id','season_id','program_id'].every(k=>(c.scope as any)[k]===(scope as any)[k])||
+      c.start_day<season[0].start_date||c.end_day>season[0].end_date||!validateSimulatedScenarioHistoryIntegrityV1(c,history)||!id(transition.sowing_receipt_id)||!id(transition.sowing_effect_ref)||
+      !Number.isSafeInteger(transition.sowing_effect_retained_at_ms)||transition.sowing_effect_retained_at_ms>at(data.actual_retained_at))return null;
+   const admitted=history.admissions.filter(a=>a.kind==='SOWING_RECEIPT'),last=history.admissions.at(-1);
+   if(admitted.length!==1||admitted[0].sowing_receipt_id!==transition.sowing_receipt_id||admitted[0].wall_observed_at_ms>transition.sowing_effect_retained_at_ms||
+      !last||last.modeled_day<=admitted[0].modeled_day||last.kind!=='OBSERVATION'||last.primary_metric!=='soil_moisture'||last.source_event_ref!==data.observation_receipt?.observation_fact_id||
+      last.primary_raw_fact_id!==data.observation_receipt?.raw_fact_id||history.admissions.some(a=>a.approval_ref!==approval||a.wall_observed_at_ms>at(data.actual_retained_at)))return null;
+   const journal=(await pool.query(`SELECT occurred_at,record_json FROM public.facts WHERE source='fop/autonomous/product-model/test-only/v1'
+    AND record_json#>>'{payload,approval_ref}'=$1 AND record_json#>>'{payload,program_fact_id}'=$2 AND record_json#>>'{payload,kind}'='SCENARIO_DAY'
+    ORDER BY (record_json#>>'{payload,body,event,ordinal}')::int LIMIT 4097`,[approval,scope.program_fact_id])).rows;
+   if(journal.length!==history.admissions.length||journal.some((r,i)=>{const p=r.record_json?.payload,b=p?.body,e=b?.event;return !b||p.body_sha256!==digest(b)||e?.kind!=='SCENARIO_DAY'||e.ordinal!==i+1||digest(e.admission)!==digest(history.admissions[i])||sqlTime(r.occurred_at)>at(data.actual_retained_at);}))return null;
+   const rr=(await pool.query(`SELECT fact_id,occurred_at,record_json FROM public.facts WHERE source='fop/autonomous/product-model/test-only/v1'
+    AND record_json#>>'{payload,approval_ref}'=$1 AND record_json#>>'{payload,program_fact_id}'=$2 AND record_json#>>'{payload,kind}'='WORK_RECEIPT'
+    AND record_json#>>'{payload,body,event,receipt,receipt_id}'=$3 LIMIT 2`,[approval,scope.program_fact_id,transition.sowing_receipt_id])).rows;
+   const r=rr[0]?.record_json?.payload?.body?.event?.receipt;
+   if(rr.length!==1||!validateObservedSimulatedMeasureReceiptIntegrityV1(r)||r.prepared.kind!=='SOWING'||r.prepared.approval_ref!==approval||r.prepared.program_fact_id!==scope.program_fact_id||
+      !['tenant_id','project_id','group_id','field_id','season_id','program_id'].every(k=>(r.prepared.scope as any)[k]===(scope as any)[k])||
+      r.simulated_observed_at_ms!==admitted[0].wall_observed_at_ms||sqlTime(rr[0].occurred_at)>transition.sowing_effect_retained_at_ms||
+      !history.admissions.some(a=>a.source_event_ref===r.prepared.source_event_ref&&a.modeled_day===admitted[0].modeled_day&&a.wall_observed_at_ms<=r.prepared.prepared_at_ms))return null;
+   const er=(await pool.query('SELECT occurred_at,source,record_json FROM public.facts WHERE fact_id=$1',[transition.sowing_effect_ref])).rows,e=er[0]?.record_json?.payload;
+   if(er.length!==1||er[0].source!=='test-only/independent-seedbed-effect/v1'||er[0].record_json.type!=='simulated_seedbed_work_effect_v1'||!e||
+      e.source_ref!==transition.sowing_effect_ref||e.source_sha256!==transition.sowing_effect_sha256||digest(Object.fromEntries(Object.entries(e).filter(([k])=>k!=='source_sha256')))!==e.source_sha256||
+      at(e.actual_retained_at)!==transition.sowing_effect_retained_at_ms||sqlTime(er[0].occurred_at)!==transition.sowing_effect_retained_at_ms||
+      e.work_kind!=='SOWING'||e.field_transition!=='NOT_SOWN_TO_SIMULATED_SOWING_OBSERVED'||e.receipt_id!==r.receipt_id||e.receipt_sha256!==digest(r)||e.journal_fact_id!==rr[0].fact_id||e.approval_ref!==approval||
+      !['tenant_id','project_id','group_id','field_id','season_id','program_id','program_fact_id'].every(k=>e.scope?.[k]===(scope as any)[k])||
+      e.test_only!==true||e.production_hold!==true||e.physical_execution!==false||e.action_authority!==false||e.formal_eligible!==false)return null;
+  }
   // Independent installation catalog is live. Never infer root support
   // from a point probe or from a device template.
   const catalog=structuredClone(await readCurrentSupport());

@@ -13,7 +13,7 @@ const positive=v=>typeof v==='number'&&Number.isFinite(v)&&v>0;
 const millis=v=>new Date(v).getTime();
 const approximately=(a,b)=>Math.abs(a-b)<=1e-6;
 const sha=x=>typeof x==='string'&&/^(?:sha256:)?[a-f0-9]{64}$/.test(x);
-export async function readD24NormalModeledWorkEvidenceV1({connectionFile,owner,program,observed,status,bound,replayProgramFactId}){
+export async function readD24NormalModeledWorkEvidenceV1({connectionFile,owner,program,observed,status,bound,replayProgramFactId,nativeMarker}){
  // Explicit post-terminal evidence replay is not a new product session or
  // authorization. Original live acceptance continues to require its actual
  // browser aggregate/status; only replay omits those already-observed values.
@@ -36,6 +36,7 @@ export async function readD24NormalModeledWorkEvidenceV1({connectionFile,owner,p
     const row=rows[0];program={fact_id:row.fact_id,source:row.source,occurred_at:row.occurred_at,payload:row.record_json.payload};
    }
    const scope={...Object.fromEntries(pkeys.map(k=>[k,program.payload[k]])),program_fact_id:program.fact_id};
+   const combined=owner.modeled_work.purpose==='LIMITED_SIMULATED_SEASON_TEST_ONLY',rootSource=combined?owner.modeled_work.source.rootzone:owner.modeled_work.source,rootDevice=combined?owner.modeled_work.devices.rootzone_probe_id:owner.modeled_work.devices.soil_probe_id;
    const exact=Object.keys(scope);assert(same(bound.scope,scope,pkeys.slice(0,5)));
    const consentRows=await q(`SELECT fact_id,occurred_at,record_json FROM public.facts
     WHERE source='fop/autonomous/product-consent/test-only/v1' AND record_json#>>'{payload,program_fact_id}'=$1 ORDER BY occurred_at,fact_id LIMIT 3`,[program.fact_id]);
@@ -53,7 +54,26 @@ export async function readD24NormalModeledWorkEvidenceV1({connectionFile,owner,p
    for(const row of records){const v=row.record_json.payload;assert.equal(v.body_sha256,digest(v.body));assert(same(v.body.scope,scope,exact));}
    const claim=records.find(x=>x.record_json.payload.kind==='CLAIM'),record=records.find(x=>x.record_json.payload.kind==='RECEIPT');
    assert(claim&&record);const ce=claim.record_json.payload.body.event,receipt=record.record_json.payload.body.event.receipt;
-   assert.equal(ce.receipt_id,receipt.receipt_id);assert.equal(receipt.program_fact_id,program.fact_id);assert(same(receipt.scope,scope));assert.equal(receipt.approval_ref,consent.approval_ref);
+   assert.equal(ce.receipt_id,receipt.receipt_id);
+   if(combined){
+    assert(consent.scenario_calendar&&consent.season_work_approval_ref===owner.modeled_work.season_work_approval_ref&&consent.preseason_work_approval_ref===owner.modeled_work.preseason_work_approval_ref);
+    assert(receipt.cycle_proof&&receipt.sowing_transition_proof);assert.equal(digest(ce.reservation.cycle_proof),digest(receipt.cycle_proof));assert.equal(digest(ce.reservation.sowing_transition_proof),digest(receipt.sowing_transition_proof));
+    const proof=receipt.cycle_proof,src=await q('SELECT fact_id,occurred_at,record_json FROM public.facts WHERE fact_id=$1',[proof.source_ref]);
+    assert.equal(src.length,1);const sv=src[0].record_json.payload;assert.equal(sv.scope.program_fact_id,program.fact_id);assert.equal(sv.observation_receipt.observation_fact_id,proof.source_event_ref);assert.equal(proof.source_event_ref,receipt.source_event_ref);assert(Date.parse(sv.actual_retained_at)<Date.parse(proof.logical_time));assert(Date.parse(proof.logical_time)<=millis(record.occurred_at));
+    const pair={state_record_ref:proof.state_record_ref,state_record_hash:proof.state_record_hash,forecast_record_ref:proof.forecast_record_ref,forecast_record_hash:proof.forecast_record_hash};
+    assert(nativeMarker&&nativeMarker.logical===proof.logical_time&&nativeMarker.scope?.program_fact_id===program.fact_id&&digest(nativeMarker.native_pair)===digest(pair));
+    assert.equal(sv.content_sha256,semanticHashV1(Object.fromEntries(Object.entries(sv).filter(([k])=>k!=='content_sha256'))));
+    const {PostgresFieldTwinSnapshotRepositoryV1}=await import('../src/repositories/field_twin_read_model/postgres_field_twin_snapshot_repository_v1.ts');
+    const {readCustomerNativeRuntimeSnapshotV1}=await import('../src/repositories/field_twin_read_model/postgres_customer_native_runtime_read_repository_v1.ts');
+    // Reuse the exact original native verifier and a separate connection from
+    // the same reader role, never infer CAP07 custody from a producer log.
+    const verifyPool=new Pool({host:connection.host,port:connection.port,database:connection.database,user:role,password:connection.secrets[role],max:1,application_name:'GEOX-D27-READ_ONLY_CAP07'});
+    try{
+     const repo=new PostgresFieldTwinSnapshotRepositoryV1(verifyPool),scope6={tenant_id:scope.tenant_id,project_id:scope.project_id,group_id:scope.group_id,field_id:scope.field_id,season_id:scope.season_id,zone_id:rootSource.zone_id};
+     const snap=await repo.withReadOnlyRequestSnapshot(scope6,ctx=>readCustomerNativeRuntimeSnapshotV1(ctx,nativeMarker.runtime_chain_id,pair));
+     assert.equal(snap.status,'TEST_ONLY_NOT_FOR_OPERATIONAL_USE');assert.equal(snap.state_record.logical_time,proof.logical_time);assert.equal(snap.forecast_record.logical_time,proof.logical_time);assert.equal(snap.state_record.object_hash,pair.state_record_hash);assert.equal(snap.forecast_record.object_hash,pair.forecast_record_hash);assert.equal(snap.forecast.points.length,72);
+    }finally{await verifyPool.end();}
+   }assert.equal(receipt.program_fact_id,program.fact_id);assert(same(receipt.scope,scope));assert.equal(receipt.approval_ref,consent.approval_ref);
    assert.equal(receipt.grant_ref,owner.modeled_work.devices.work_approval_ref);
    assert.equal(receipt.test_only,true);assert.equal(receipt.production_hold,true);assert.equal(receipt.physical_execution,false);assert.equal(receipt.formal_eligible,false);assert.equal(receipt.native_receipt,false);assert.equal(receipt.actual_consumption,false);
    const {cost,simulation}=receipt,m3=cost.modeled_water_m3,gross=simulation.approved_depth_mm;
@@ -89,15 +109,15 @@ export async function readD24NormalModeledWorkEvidenceV1({connectionFile,owner,p
    assert(effectClaim&&effectResult);const effect=effectResult.record_json.payload,ob=effect.observation_receipt;
    assert(same(effect.scope,scope,exact));assert.equal(effect.receipt_fact_id,record.fact_id);assert.equal(effect.receipt_sha256,semanticHashV1(receipt));
    assert.equal(effect.synthetic_effect_semantics,'SIMULATED_EFFECTIVE_WATER_STORAGE_NOT_REAL_FIELD_RESPONSE');assert.equal(effect.test_only,true);assert.equal(effect.physical_execution,false);
-   assert(effect.after_vwc_percent>effect.before_vwc_percent&&effect.after_vwc_percent<=owner.modeled_work.source.saturation_fraction*100+1e-7);
+   assert(effect.after_vwc_percent>effect.before_vwc_percent&&effect.after_vwc_percent<=rootSource.saturation_fraction*100+1e-7);
    assert.notEqual(ob.observation_fact_id,receipt.source_event_ref);assert(millis(ob.actual_commit_ack_at)>=millis(ob.observed_at)&&millis(ob.observed_at)>=millis(record.occurred_at));
    const rawRows=await q('SELECT fact_id,source,occurred_at,record_json FROM public.facts WHERE fact_id=ANY($1::text[])',[[ob.raw_fact_id,ob.observation_fact_id,receipt.source_event_ref]]);
    assert.equal(rawRows.length,3);
    const raw=rawRows.find(x=>x.fact_id===ob.raw_fact_id),normalized=rawRows.find(x=>x.fact_id===ob.observation_fact_id),prior=rawRows.find(x=>x.fact_id===receipt.source_event_ref);
    assert(raw&&normalized&&prior);assert.equal(raw.record_json.type,'raw_telemetry_v1');assert.equal(normalized.record_json.type,'device_observation_v1');
    const rp=raw.record_json.payload,np=normalized.record_json.payload;
-   assert.equal(raw.record_json.entity.tenant_id,scope.tenant_id);assert.equal(raw.record_json.entity.device_id,owner.modeled_work.devices.soil_probe_id);assert(same(normalized.record_json.entity,scope,pkeys.slice(0,4)));
-   assert.equal(normalized.record_json.entity.device_id,owner.modeled_work.devices.soil_probe_id);assert.equal(np.source_fact_id,raw.fact_id);assert.equal(np.metric,'soil_moisture');assert.equal(np.unit,'%VWC');assert.equal(rp.value,effect.after_vwc_percent);assert.equal(np.value,rp.value);
+   assert.equal(raw.record_json.entity.tenant_id,scope.tenant_id);assert.equal(raw.record_json.entity.device_id,rootDevice);assert(same(normalized.record_json.entity,scope,pkeys.slice(0,4)));
+   assert.equal(normalized.record_json.entity.device_id,rootDevice);assert.equal(np.source_fact_id,raw.fact_id);assert.equal(np.metric,'soil_moisture');assert.equal(np.unit,'%VWC');assert.equal(rp.value,effect.after_vwc_percent);assert.equal(np.value,rp.value);
    for(const p of [rp,np]){assert.equal(p.source_lane,'SIMULATED_DEV_ONLY');assert.equal(p.is_simulated,true);assert.equal(p.formal_eligible,false);assert.equal(p.evidence_level,'DEBUG');}
    assert(millis(normalized.occurred_at)>millis(prior.occurred_at));
    const post=await q(`SELECT fact_id,occurred_at,record_json FROM public.facts WHERE source='fop/autonomous/product-model/test-only/v1'
@@ -116,7 +136,7 @@ export async function readD24NormalModeledWorkEvidenceV1({connectionFile,owner,p
    assert.equal(tp.source_lane,'SIMULATED_DEV_ONLY');assert.equal(tp.is_simulated,true);assert.equal(tp.unit,'m3');assert(approximately(tp.value,owner.modeled_work.devices.initial_water_m3-m3));assert(millis(tank[0].occurred_at)>=millis(record.occurred_at));
    await c.query('COMMIT');
    return {reader_role:role,read_only:true,...(replay?{replay_mode:'POST_TERMINAL_EVIDENCE_ONLY',browser_projection_comparison:'NOT_REPEATED_IN_READ_ONLY_REPLAY'}:{}),program_fact_id:program.fact_id,consent_count:1,terminal_count:1,claim_count:1,receipt_count:1,receipt_fact_id:record.fact_id,receipt_id:receipt.receipt_id,
-    model_selection:receipt.model_selection??null,modeled_gross_depth_mm:gross,modeled_water_m3:m3,modeled_cost:cost.modeled_total,actual_cost:null,
+    model_selection:receipt.model_selection??null,...(combined?{cycle_proof:receipt.cycle_proof,sowing_transition_proof:receipt.sowing_transition_proof}:{}),modeled_gross_depth_mm:gross,modeled_water_m3:m3,modeled_cost:cost.modeled_total,actual_cost:null,
     same_plan_followup:{checkpoint_fact_id:post[0].fact_id,revision:next.revision,state:next.state,reason:next.reason,next_check_at_ms:next.next_check_at_ms,source_event_ref:next.source_event_ref},
     effect:{effect_fact_id:effectResult.fact_id,raw_fact_id:raw.fact_id,observation_fact_id:normalized.fact_id,previous_observation_fact_id:prior.fact_id,before_vwc_percent:effect.before_vwc_percent,after_vwc_percent:effect.after_vwc_percent},
     reservoir:{raw_fact_id:tank[0].fact_id,modeled_initial_m3:owner.modeled_work.devices.initial_water_m3,modeled_remaining_m3:tp.value,actual_quantity:null},test_only:true,production_hold:true,physical_execution:false};

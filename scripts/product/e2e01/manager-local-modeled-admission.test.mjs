@@ -65,3 +65,25 @@ test('separate preseason permission admits only bounded original base and sow wo
   x=>x.max_runtime_ms=2*3600000,x=>x.modeled_work.science.scientific_qualification='QUALIFIED',x=>x.physical_execution=true
  ]){const x=structuredClone(a);mutate(x);await assert.rejects(()=>read(x),/ISOLATED_/);}
 });
+
+test('combined season uses the same bounded consent, exact independent calendar/source approvals, no predated sowing or added authority',async t=>{
+ const dir=await mkdtemp(join(tmpdir(),'geox-season-admission-'));t.after(()=>rm(dir,{recursive:true,force:true}));
+ const file=join(dir,'admission.json'),a=structuredClone(work),old=a.modeled_work,end=now+2*3600000+600000;
+ a.expires_at=new Date(end).toISOString();a.max_runtime_ms=3*3600000;
+ const f=(s)=>({...s,valid_until_ms:end});
+ a.modeled_work={purpose:'LIMITED_SIMULATED_SEASON_TEST_ONLY',season_work_approval_ref:'TEST_ONLY-season-work',preseason_work_approval_ref:'TEST_ONLY-preseason-work',max_model_water_m3:10,max_model_operations:1,
+ work_limits:[{candidate_id:'N_BASE_REFERENCE',kind:'BASE_FERTILIZATION',quantity_unit:'KG_PRODUCT',max_quantity:1000,currency:'EUR',max_cost:5000},{candidate_id:'SOWING_REFERENCE',kind:'SOWING',quantity_unit:'SEEDS',max_quantity:250000,currency:'EUR',max_cost:5000}],
+ source:{preseason:f(old.source),rootzone:{...f(old.source),approval_ref:'TEST_ONLY-rootzone-source',device_id:'TEST_ONLY-rootzone'},calendar:{approval_ref:'TEST_ONLY-calendar',weather_device_id:'TEST_ONLY-station',valid_until_ms:end,mode:'TEST_ONLY',source_lane:'SIMULATED_DEV_ONLY',production_hold:true,physical_execution:false}},
+ science:{preseason:f(old.science),season:{...f(old.science),approval_ref:'TEST_ONLY-season-science',source_approval_ref:'TEST_ONLY-rootzone-source',world:{calendar_semantics:'SIMULATED_LOGICAL_CALENDAR_NOT_WALL_CLOCK'}}},
+ devices:{...old.devices,purpose:'FIELD_SIMULATED_SEASON_DEVICES_TEST_ONLY',efficiency_approval_ref:'TEST_ONLY-efficiency',rootzone_probe_id:'TEST_ONLY-rootzone',weather_station_id:'TEST_ONLY-station',seed_drill_id:'TEST_ONLY-drill',fertilizer_applicator_id:'TEST_ONLY-fertilizer',reservoir_id:'TEST_ONLY-reservoir'}};
+ const read=async x=>{await writeFile(file,JSON.stringify(x));await chmod(file,0o600);return readIsolatedManagerAdmissionV1(file,now);};
+ assert.equal((await read(a)).a.modeled_work.max_model_operations,1);
+ for(const mutate of [
+ x=>delete x.modeled_work.season_work_approval_ref,x=>x.modeled_work.season_work_approval_ref=x.modeled_work.preseason_work_approval_ref,
+ x=>x.modeled_work.season_work_approval_ref=x.modeled_work.source.calendar.approval_ref,x=>x.modeled_work.max_model_operations=2,x=>x.modeled_work.max_model_water_m3=0,
+ x=>x.modeled_work.work_limits.pop(),x=>x.modeled_work.work_limits[0].kind='TOP_DRESSING_SIMULATION',x=>x.modeled_work.source.calendar.scope={field_id:'foreign'},
+ x=>x.modeled_work.science.season.actor_id='fake',x=>x.modeled_work.science.season.world.sowing_date='2026-10-08',x=>x.modeled_work.science.season.world.calendar_semantics='ACTUAL',
+ x=>x.modeled_work.source.rootzone.device_id=x.modeled_work.devices.soil_probe_id,x=>x.modeled_work.devices.weather_station_id=x.modeled_work.devices.rootzone_probe_id,
+ x=>x.modeled_work.source.calendar.physical_execution=true,x=>x.modeled_work.source.calendar.valid_until_ms=end+1,x=>x.modeled_work.science.season.scientific_qualification='QUALIFIED',x=>x.modeled_work.harvest_observation_limit=1,
+ x=>x.max_runtime_ms=3600000,x=>x.max_runtime_ms=3*3600000+1,x=>x.physical_execution=true]){const v=structuredClone(a);mutate(v);await assert.rejects(()=>read(v),/ISOLATED_/);}
+});

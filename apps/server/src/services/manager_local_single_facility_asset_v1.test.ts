@@ -93,6 +93,33 @@ test('one authorized current native facility and original Plan resource bounds e
   assert(short.grant.allowed_gross_depth_mm<1);
   clock+=2500;assert.equal(await a.ports.virtual.grantCurrent(short.grant),true);
   clock+=31000;assert.equal(await a.ports.virtual.grantCurrent(short.grant),false);
+  // D27 actual combined-season timing regression at the existing native
+  // resource adapter. Distinct current proof callbacks are UNIT fixtures,
+  // not a retained scientific/physical effect. Advance the injected wall
+  // clock in each mandatory prior-work/source check, including postclaim.
+  let effectCurrent=true,proofReads=0;
+  const t0=clock,logical=new Date(t0-1000).toISOString(),seasonConsent={...consent,
+   season_work_approval_ref:'TEST_ONLY-season',preseason_work_approval_ref:'TEST_ONLY-preseason',
+   scenario_calendar:{test_only:true} as any};
+  const combined=prepareManagerLocalSimulatedAssetV1({...cfg,consent:seasonConsent,
+   readCurrentSeasonResources:a.planning.readSimulatedResources,
+   readCycleProof:()=>({logical_time:logical,source_event_ref:event,source_ref:'cycle-source',
+    state_record_ref:'state-record',state_record_hash:sha('state'),forecast_record_ref:'forecast-record',forecast_record_hash:sha('forecast'),previous_effect_receipt_id:null}),
+   readSowingTransitionProof:()=>({sowing_receipt_id:'sim-measure-test-prior-sow',sowing_effect_ref:'retained-sowing-effect',sowing_effect_sha256:sha('retained-sowing-effect'),sowing_effect_retained_at_ms:t0-2000}),
+   assertSeasonWorkEffectsCurrent:()=>{proofReads++;clock+=5000;return effectCurrent;}
+  });
+  resourceWindowEnd=clock+100000;checkpoint=await makeCheckpoint();
+  const combinedSelected=await combined.ports.resolveVirtualInputs(checkpoint);assert(combinedSelected);
+  const modeledDuration=combinedSelected.grant.allowed_gross_depth_mm*combinedSelected.grant.area_m2/combinedSelected.grant.flow_lpm*60000;
+  assert(modeledDuration<=Math.floor((combinedSelected.grant.valid_until_ms-clock)/4)+1e-7);
+  clock+=5000;assert.equal(await combined.ports.virtual.grantCurrent(combinedSelected.grant),true); // before claim
+  clock+=10000;assert.equal(await combined.ports.virtual.grantCurrent(combinedSelected.grant),true); // after claim
+  clock+=10000;assert.equal(await combined.ports.virtual.grantCurrent(combinedSelected.grant),true); // final check
+  assert.equal(proofReads,4); // exact once each select/currentness, not nested D19 reads
+  effectCurrent=false;assert.equal(await combined.ports.virtual.grantCurrent(combinedSelected.grant),false);
+  effectCurrent=true;clock=combinedSelected.grant.valid_until_ms-Math.ceil(modeledDuration)+100;
+  assert.equal(await combined.ports.virtual.grantCurrent(combinedSelected.grant),false);
+  combined.close();
   resourceWindowEnd=until;
   checkpoint=await makeCheckpoint();
   const selected=await a.ports.resolveVirtualInputs(checkpoint);assert(selected);

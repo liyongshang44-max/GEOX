@@ -17,6 +17,8 @@ type Snapshot=Awaited<ReturnType<ReturnType<typeof createManagerAutonomousNative
 type Grant=Parameters<typeof runAutonomousVirtualIrrigationV1>[2];
 type Bound=Parameters<typeof runAutonomousVirtualIrrigationV1>[1];
 type CycleProof={logical_time:string;source_event_ref:string;source_ref:string;state_record_ref:string;state_record_hash:string;forecast_record_ref:string;forecast_record_hash:string;previous_effect_receipt_id:string|null};
+type SowingTransitionProof={sowing_receipt_id:string;sowing_effect_ref:string;sowing_effect_sha256:string;sowing_effect_retained_at_ms:number};
+type CurrentSeasonResourceReader=ReturnType<typeof createManagerConnectedSimulatedResourcePlanningPortV1>['readSimulatedResources'];
 type MaybePromise<T>=T|Promise<T>;
 type FieldScope=Pick<Consent['scope'],'tenant_id'|'project_id'|'group_id'|'field_id'>;
 type FacilityScope=FieldScope&{season_id:string;zone_id:string};
@@ -51,6 +53,11 @@ export type LocalSimulatedAssetConfigV1={
  // New opt-in two-hour source proof comes only from the independently
  // retained MCFT native pair. No proof is synthesized from a receipt.
  readCycleProof?:(source_event_ref:string)=>MaybePromise<CycleProof|null>;
+ readSowingTransitionProof?:(source_event_ref:string)=>MaybePromise<SowingTransitionProof|null>;
+ // Exact current full-plan resource reader of the independently admitted
+ // same season. Reservoir-only resource/flow still rechecked independently.
+ readCurrentSeasonResources?:CurrentSeasonResourceReader;
+ assertSeasonWorkEffectsCurrent?:()=>MaybePromise<boolean>;
  // Exact existing native reader; preview and current normalized observation
  // must refer to the current saved Program and the same event.
  readSnapshot:()=>Promise<Snapshot>;latestObservationRef:()=>MaybePromise<string|null>;
@@ -65,10 +72,11 @@ export type LocalSimulatedAssetConfigV1={
 };
 export function prepareManagerLocalSimulatedAssetV1(cfg:LocalSimulatedAssetConfigV1){
  const c=structuredClone(cfg.consent),clock=cfg.clock??Date.now,{program_fact_id,...scope}=c.scope;
- const multi=c.multi_cycle_approval_ref!==undefined;
+ const multi=c.multi_cycle_approval_ref!==undefined,season=c.season_work_approval_ref!==undefined;
+ if(season&&(multi||c.max_model_operations!==1||!id(c.season_work_approval_ref)||!id(c.preseason_work_approval_ref)||c.season_work_approval_ref===c.owner_ref||c.season_work_approval_ref===c.approval_ref||c.season_work_approval_ref===c.preseason_work_approval_ref||!c.scenario_calendar||typeof cfg.readSowingTransitionProof!=='function'||typeof cfg.readCycleProof!=='function'||typeof cfg.readCurrentSeasonResources!=='function'||typeof cfg.assertSeasonWorkEffectsCurrent!=='function'))throw Error('LOCAL_SIMULATED_ASSET_SEASON_SCOPE_INVALID');
  if(multi&&(c.max_model_operations!==2||!id(c.multi_cycle_approval_ref)||c.multi_cycle_approval_ref===c.owner_ref||c.multi_cycle_approval_ref===c.approval_ref||typeof cfg.readCycleProof!=='function'))throw Error('LOCAL_SIMULATED_ASSET_MULTI_CYCLE_SCOPE_INVALID');
  let closed=false;
- let issued:{checkpoint:Checkpoint;grant:Grant;bound:Bound;resourceSource:string;policyPin:string}|null=null;
+ let issued:{checkpoint:Checkpoint;grant:Grant;bound:Bound;resourceSource:string;waterSource:string;policyPin:string}|null=null;
  const applied=new Map<string,string|null>();
  const inFlight=new Set<string>();
  const live=async()=>!closed&&cfg.current()&&ms(clock())&&clock()<c.valid_until_ms&&await cfg.serviceCurrent();
@@ -105,17 +113,18 @@ export function prepareManagerLocalSimulatedAssetV1(cfg:LocalSimulatedAssetConfi
  const isReference=(q:Checkpoint)=>same(scope,q.scope)&&q.program_fact_id===program_fact_id&&q.approval_ref===c.approval_ref&&
   q.test_only===true&&q.production_hold===true&&q.physical_execution===false&&q.action_authority===false&&
   q.state==='REVIEW_REQUIRED'&&q.reason==='IRRIGATION_REFERENCE_DOSE_NOT_ESTABLISHED'&&q.candidate_ids.length===1&&q.candidate_ids[0]==='IRRIGATION_REVIEW'&&id(q.source_event_ref);
- async function select(q:Checkpoint){
-  if(!isReference(q)||!await live()||q.source_event_ref!==await cfg.latestObservationRef())return null;
-  const p=await readPolicy();if(!p)return null;
+ async function select(q:Checkpoint,diagnostic?:(reason:string)=>void){
+  const deny=(reason:string)=>{diagnostic?.(reason);return null;};
+  if(!isReference(q)||!await live()||q.source_event_ref!==await cfg.latestObservationRef())return deny('SCOPED_CURRENT_SOURCE_MISSING');
+  const p=await readPolicy();if(!p)return deny('CURRENT_RESERVOIR_POLICY_MISSING');
   const snap=await cfg.readSnapshot(),plan=snap.production_plan,preview=plan?.sources?.current_science_preview as any;
   if(!same(scope,snap.scope)||snap.program_fact_id!==program_fact_id||!['DRAFT','ACTIVE'].includes(snap.program_status)||
      snap.test_only!==true||snap.action_authority!==false||plan.program_fact_id!==program_fact_id||plan.season_id!==scope.season_id||
      preview?.status!=='CURRENT_REFERENCE_PREVIEW'||preview.test_only!==true||preview.production_eligible!==false||preview.action_authority!==false||
-     preview.persisted!==false||!Array.isArray(preview.candidates)||preview.candidates.filter((x:any)=>x?.candidate_id==='IRRIGATION_REVIEW'&&x.action_authority===false).length!==1)return null;
+     preview.persisted!==false||!Array.isArray(preview.candidates)||preview.candidates.filter((x:any)=>x?.candidate_id==='IRRIGATION_REVIEW'&&x.action_authority===false).length!==1)return deny('EXACT_NATIVE_PREVIEW_NOT_CURRENT');
   const area=Number(plan.context.planned_area_ha)*10000;
   const single=preview.irrigation_single_facility_refill_bound;
-  if(multi&&!single)return null;
+  if((multi||season)&&!single)return deny('SINGLE_FACILITY_BOUND_MISSING');
   let upper:number,daily:number,scientificBound:any=null;
   if(single!=null){
   // ADR owns the independent net→gross reference. The Asset adapter only
@@ -127,9 +136,9 @@ export function prepareManagerLocalSimulatedAssetV1(cfg:LocalSimulatedAssetConfi
      single.facility_ref!==p.facility_ref||single.device_binding_ref!==p.binding_ref||single.efficiency!==p.efficiency||!id(single.support_ref)||!hash(single.support_sha256)||!hash(single.device_binding_sha256)||
      !id(single.approval_ref)||!iso(single.window_start)||!iso(single.review_before)||!iso(single.valid_until)||Date.parse(single.review_before)<=clock()||Date.parse(single.valid_until)<=clock()||
      !positive(single.net_upper_bound_mm)||!positive(single.gross_upper_bound_mm)||!positive(single.gross_upper_bound_m3)||single.area_ha!==plan.context.planned_area_ha||
-     !hash(preview.input_sha256)||q.plan_review?.program_fact_id!==program_fact_id||q.plan_review.source_science_sha256!==preview.input_sha256||!same(scope,q.plan_review.scope))return null;
+     !hash(preview.input_sha256)||q.plan_review?.program_fact_id!==program_fact_id||q.plan_review.source_science_sha256!==preview.input_sha256||!same(scope,q.plan_review.scope))return deny('SINGLE_FACILITY_BOUND_NOT_CURRENT');
   const support=await cfg.readCurrentSingleFacilitySupport?.();
-  if(!support)return null;
+  if(!support)return deny('SINGLE_FACILITY_SUPPORT_NOT_CURRENT');
   const {content_sha256,...supportBody}=support;
   if(support.semantics!=='INDEPENDENT_SINGLE_FACILITY_EFFICIENCY_TEST_ONLY'||support.scientific_qualification!=='NOT_ESTABLISHED'||
     support.program_fact_id!==program_fact_id||!fieldKeys.every(k=>support.scope[k]===scope[k])||support.scope.season_id!==scope.season_id||support.scope.zone_id!==single.scope.zone_id||
@@ -149,12 +158,25 @@ export function prepareManagerLocalSimulatedAssetV1(cfg:LocalSimulatedAssetConfi
   if(!positive(plan.context.planned_area_ha)||!positive(area)||area>p.max_area_m2||!positive(upper)||!positive(daily))return null;
   const r=await planning.readSimulatedResources({scope,program_fact_id,candidate_ids:['IRRIGATION_REVIEW']});
   const water=r?.rows.filter(x=>x.candidate_id==='IRRIGATION_REVIEW'&&x.quantity_unit==='M3_GROSS'&&x.resource_ref===p.resource_ref);
-  if(!r||water?.length!==1||!positive(water[0].available_quantity)||!positive(water[0].simulated_flow_m3_h)||
-     (scientificBound&&(q.plan_review?.resource_source_ref!==r.source_ref||q.plan_review.resource_status!=='SIMULATED_RESOURCE_REFERENCE_CURRENT'||
-     q.plan_review.lines.find(x=>x.candidate_id==='IRRIGATION_REVIEW')?.resource_ref!==p.resource_ref)))return null;
+  if(!r||water?.length!==1||!positive(water[0].available_quantity)||!positive(water[0].simulated_flow_m3_h))return deny('INDEPENDENT_RESERVOIR_RESOURCE_NOT_CURRENT');
+  let resourceSource=r.source_ref,available=water[0].available_quantity,resourceUntil=r.valid_until_ms;
+  if(season){
+   const review=q.plan_review;
+   if(!review||review.lines.length===0)return null;
+   const full=await cfg.readCurrentSeasonResources!({scope,program_fact_id,candidate_ids:review.lines.map(x=>x.candidate_id)});
+   const row=full?.rows.filter(x=>x.candidate_id==='IRRIGATION_REVIEW'&&x.quantity_unit==='M3_GROSS'&&x.resource_ref===p.resource_ref);
+   const waterAgain=await planning.readSimulatedResources({scope,program_fact_id,candidate_ids:['IRRIGATION_REVIEW']});
+   if(!full||!same(scope,full.scope)||full.program_fact_id!==program_fact_id||full.evidence_class!=='TEST_ONLY'||full.source_lane!=='SIMULATED_DEV_ONLY'||full.physical_execution!==false||full.action_authority!==false||full.actual_quantity!==null||
+    !waterAgain||waterAgain.source_ref!==r.source_ref||row?.length!==1||!positive(row[0].available_quantity)||row[0].simulated_flow_m3_h!==water[0].simulated_flow_m3_h)return deny('COMBINED_RESOURCE_NOT_CURRENT');
+   const fullWindow=row[0].windows.find(w=>w.start_ms<=clock()&&w.end_ms>clock());
+   if(!fullWindow)return null;
+   resourceSource=full.source_ref;available=Math.min(available,row[0].available_quantity);resourceUntil=Math.min(resourceUntil,full.valid_until_ms,waterAgain.valid_until_ms,fullWindow.end_ms);
+  }
+  if(scientificBound&&(q.plan_review?.resource_source_ref!==resourceSource||q.plan_review.resource_status!=='SIMULATED_RESOURCE_REFERENCE_CURRENT'||
+     q.plan_review.lines.find(x=>x.candidate_id==='IRRIGATION_REVIEW')?.resource_ref!==p.resource_ref))return deny('PLAN_RESOURCE_PIN_CHANGED');
   const now=clock(),window=water[0].windows.find(x=>x.start_ms<=now&&x.end_ms>now);
   if(!window)return null;
-  const expiry=Math.min(c.valid_until_ms,p.valid_until_ms,r.valid_until_ms,window.end_ms,...(scientificBound?[Date.parse(single.valid_until),Date.parse(single.review_before)]:[]));
+  const expiry=Math.min(c.valid_until_ms,p.valid_until_ms,resourceUntil,window.end_ms,...(scientificBound?[Date.parse(single.valid_until),Date.parse(single.review_before)]:[]));
   // Contiguous currently deliverable capacity only; selection remains an
   // upper bound clamped by the existing FOP/journal authorization. The
   // independent facility evidence explicitly does not confer prescription.
@@ -166,21 +188,37 @@ export function prepareManagerLocalSimulatedAssetV1(cfg:LocalSimulatedAssetConfi
   // not an extension of any grant, prescription or minimum work quantity.
   const remaining=expiry-now;
   const modelTime=Math.max(0,Math.min(remaining-1000,scientificBound?Math.floor(remaining/2):remaining));
-  const deliverable=Math.min(water[0].available_quantity,water[0].simulated_flow_m3_h*modelTime/3600000);
-  const depth=Math.min(p.max_depth_mm,upper,daily,deliverable*1000/area,c.max_model_water_m3*1000/area);
-  if(!positive(depth)||!await live()||q.source_event_ref!==await cfg.latestObservationRef()||JSON.stringify(await readPolicy())!==JSON.stringify(p))return null;
-  const cycle=multi?await cfg.readCycleProof?.(q.source_event_ref!):null;
-  if(multi&&(!cycle||cycle.source_event_ref!==q.source_event_ref||!iso(cycle.logical_time)||Date.parse(cycle.logical_time)>clock()||!id(cycle.source_ref)||!id(cycle.state_record_ref)||!id(cycle.forecast_record_ref)||
+  const deliverable=Math.min(available,water[0].simulated_flow_m3_h*modelTime/3600000);
+  let depth=Math.min(p.max_depth_mm,upper,daily,deliverable*1000/area,c.max_model_water_m3*1000/area);
+  if(!positive(depth)||!await live()||q.source_event_ref!==await cfg.latestObservationRef()||JSON.stringify(await readPolicy())!==JSON.stringify(p))return deny('MODELED_LIMIT_OR_POLICY_CHANGED');
+  const cycle=(multi||season)?await cfg.readCycleProof?.(q.source_event_ref!):null;
+  if((multi||season)&&(!cycle||cycle.source_event_ref!==q.source_event_ref||!iso(cycle.logical_time)||Date.parse(cycle.logical_time)>clock()||!id(cycle.source_ref)||!id(cycle.state_record_ref)||!id(cycle.forecast_record_ref)||
     !/^(sha256:)?[a-f0-9]{64}$/.test(cycle.state_record_hash)||!/^(sha256:)?[a-f0-9]{64}$/.test(cycle.forecast_record_hash)||
-    !(cycle.previous_effect_receipt_id===null||id(cycle.previous_effect_receipt_id))||q.source_event_ref!==await cfg.latestObservationRef()||!await live()))return null;
+    !(cycle.previous_effect_receipt_id===null||id(cycle.previous_effect_receipt_id))||q.source_event_ref!==await cfg.latestObservationRef()||!await live()))return deny('CLOSED_HOUR_PROOF_NOT_CURRENT');
+  const sow=season?await cfg.readSowingTransitionProof?.(q.source_event_ref!):null;
+  if(season&&(!cycle||cycle.previous_effect_receipt_id!==null||!sow||!id(sow.sowing_receipt_id)||!id(sow.sowing_effect_ref)||!/^(sha256:)?[a-f0-9]{64}$/.test(sow.sowing_effect_sha256)||
+    !ms(sow.sowing_effect_retained_at_ms)||sow.sowing_effect_retained_at_ms<c.created_at_ms||sow.sowing_effect_retained_at_ms>=Date.parse(cycle.logical_time)||
+    q.source_event_ref!==await cfg.latestObservationRef()||!await live()))return deny('SOWING_TRANSITION_PROOF_NOT_CURRENT');
+  // D27 combined season has several mandatory asynchronous source, prior
+  // effect and original journal checks before and after claiming. Use at
+  // most a quarter of the remaining real validity AFTER the final source
+  // reads. Never increase time or quantity, and recheck actual completion
+  // on every grant currentness call below.
+  if(season){
+   if(!await cfg.assertSeasonWorkEffectsCurrent!()||!await live()||q.source_event_ref!==await cfg.latestObservationRef())return deny('DURABLE_PRESEASON_EFFECT_NOT_CURRENT');
+   if(JSON.stringify(await readPolicy())!==JSON.stringify(p)||!await live())return deny('CURRENT_RESERVOIR_POLICY_CHANGED');
+   const left=expiry-clock(),ceiling=Math.max(0,Math.min(left-1000,Math.floor(left/4)));
+   depth=Math.min(depth,water[0].simulated_flow_m3_h*ceiling*1000/(3600000*area));
+   if(!positive(depth))return deny('MODELED_COMPLETION_WINDOW_EXHAUSTED');
+  }
   const bound:Bound={program_fact_id,candidate_id:'IRRIGATION_REVIEW',action_authority:false as const,test_only:true as const,
    gross_upper_bound_mm:upper,plan_daily_limit_mm:daily,facility_ref:p.facility_ref,...(scientificBound?{single_facility_refill_bound:structuredClone(scientificBound),
-   source_event_ref:q.source_event_ref!,source_science_sha256:preview.input_sha256,resource_source_ref:r.source_ref}:{}),...(cycle?{cycle_proof:structuredClone(cycle)}:{})};
+   source_event_ref:q.source_event_ref!,source_science_sha256:preview.input_sha256,resource_source_ref:resourceSource}:{}),...(cycle?{cycle_proof:structuredClone(cycle)}:{}),...(sow?{sowing_transition_proof:structuredClone(sow)}:{})};
   const grant:Grant={scope,approval_ref:c.approval_ref,grant_ref:p.grant_ref,valid_until_ms:expiry,evidence_class:'TEST_ONLY',source_lane:'SIMULATED_DEV_ONLY',
    production_hold:true,physical_execution:false,allowed_gross_depth_mm:depth,area_m2:area,flow_lpm:water[0].simulated_flow_m3_h*1000/60,efficiency:p.efficiency,
-   available_water_m3:water[0].available_quantity,water_price_currency:p.water_price_currency,water_price_per_m3:p.water_price_per_m3,price_ref:p.price_ref,
+   available_water_m3:available,water_price_currency:p.water_price_currency,water_price_per_m3:p.water_price_per_m3,price_ref:p.price_ref,
    resource_ref:p.resource_ref,binding_ref:p.binding_ref,device_id:p.device_id,valve_id:p.valve_id};
-  return {checkpoint:structuredClone(q),grant,bound,resourceSource:r.source_ref,policyPin:JSON.stringify(p)};
+  return {checkpoint:structuredClone(q),grant,bound,resourceSource,waterSource:r.source_ref,policyPin:JSON.stringify(p)};
  }
  const resolveVirtualInputs:Prepared['ports']['resolveVirtualInputs']=async q=>{
   issued=await select(q);
@@ -190,14 +228,19 @@ export function prepareManagerLocalSimulatedAssetV1(cfg:LocalSimulatedAssetConfi
  // No other field of the issued grant may change. Re-read current native
  // preview, exact independent resource/connection and same source event.
  const grantCurrent=async(g:Grant)=>{
+  const hold=(reason:string)=>{if(season)console.log('LOCAL_SEASON_ASSET_GRANT_HOLD',reason);return false;};
   const i=issued;if(!i||!positive(g.allowed_gross_depth_mm)||g.allowed_gross_depth_mm>i.grant.allowed_gross_depth_mm||g.modeled_window_duration_ms!==undefined||
-    JSON.stringify({...g,allowed_gross_depth_mm:i.grant.allowed_gross_depth_mm})!==JSON.stringify(i.grant)||clock()>=g.valid_until_ms)return false;
-  const next=await select(i.checkpoint);
-  return !!next&&next.resourceSource===i.resourceSource&&next.policyPin===i.policyPin&&digest(next.bound)===digest(i.bound)&&
-   g.allowed_gross_depth_mm<=next.bound.gross_upper_bound_mm&&g.allowed_gross_depth_mm<=next.bound.plan_daily_limit_mm&&
-   g.area_m2===next.grant.area_m2&&g.flow_lpm===next.grant.flow_lpm&&
-   g.allowed_gross_depth_mm*g.area_m2/1000<=next.grant.available_water_m3&&
-   clock()+Math.ceil(g.allowed_gross_depth_mm*g.area_m2/g.flow_lpm*60000)<=Math.min(g.valid_until_ms,next.grant.valid_until_ms)&&await live();
+    JSON.stringify({...g,allowed_gross_depth_mm:i.grant.allowed_gross_depth_mm})!==JSON.stringify(i.grant)||clock()>=g.valid_until_ms)return hold('GRANT_PIN_OR_EXPIRY_CHANGED');
+  let detail='CURRENT_EVIDENCE_UNAVAILABLE';const next=await select(i.checkpoint,reason=>{detail=reason;});
+  if(!next)return hold(detail);
+  if(next.resourceSource!==i.resourceSource||next.waterSource!==i.waterSource)return hold('RESOURCE_SOURCE_CHANGED');
+  if(next.policyPin!==i.policyPin)return hold('POLICY_PIN_CHANGED');
+  if(digest(next.bound)!==digest(i.bound))return hold('SOURCE_OR_SCIENCE_PROOF_CHANGED');
+  if(g.allowed_gross_depth_mm>next.bound.gross_upper_bound_mm||g.allowed_gross_depth_mm>next.bound.plan_daily_limit_mm||g.area_m2!==next.grant.area_m2||g.flow_lpm!==next.grant.flow_lpm||
+    g.allowed_gross_depth_mm*g.area_m2/1000>next.grant.available_water_m3)return hold('MODELED_CAPACITY_CHANGED');
+  if(clock()+Math.ceil(g.allowed_gross_depth_mm*g.area_m2/g.flow_lpm*60000)>Math.min(g.valid_until_ms,next.grant.valid_until_ms))return hold('MODELED_COMPLETION_WINDOW_EXHAUSTED');
+  if(!await live())return hold('OWNER_OR_SERVICE_NO_LONGER_CURRENT');
+  return true;
  };
  const refreshResourceState=async()=>{if(await readPolicy()&&await live())await cfg.refreshResourceState?.();};
  const applyModeledReceipt=async(r:Receipt)=>{
@@ -206,11 +249,13 @@ export function prepareManagerLocalSimulatedAssetV1(cfg:LocalSimulatedAssetConfi
   // first effect became uncertain, do not consume again; retry requires
   // their durable keyed reconciliation (not a second modeled work).
   const i=issued,p=await readPolicy();
+  if(season&&!await cfg.assertSeasonWorkEffectsCurrent!())return null;
   if(!i||!p||!await live()||i.policyPin!==JSON.stringify(p)||!id(r.receipt_id)||!same(scope,r.scope)||r.program_fact_id!==program_fact_id||
      r.receipt_id!=='sim-'+sha(JSON.stringify([keys.map(k=>scope[k]),c.approval_ref,p.grant_ref,program_fact_id,i.checkpoint.source_event_ref]))||
      r.approval_ref!==c.approval_ref||r.grant_ref!==p.grant_ref||r.resource_ref!==p.resource_ref||r.source_event_ref!==i.checkpoint.source_event_ref||
      r.test_only!==true||r.production_hold!==true||r.physical_execution!==false||r.formal_eligible!==false||r.native_receipt!==false||r.actual_consumption!==false||
-     (multi&&(!r.cycle_proof||!i.bound.cycle_proof||digest(r.cycle_proof)!==digest(i.bound.cycle_proof)))||
+     ((multi||season)&&(!r.cycle_proof||!i.bound.cycle_proof||digest(r.cycle_proof)!==digest(i.bound.cycle_proof)))||
+     (season&&(!r.sowing_transition_proof||!i.bound.sowing_transition_proof||digest(r.sowing_transition_proof)!==digest(i.bound.sowing_transition_proof)))||
      r.cost.actual_cost!==null||!positive(r.cost.modeled_water_m3)||r.cost.modeled_water_m3>i.grant.available_water_m3||
      r.simulation.status!=='SIMULATED_MODEL_RESULT_TEST_ONLY'||r.simulation.actual_metered_volume_l!==null||r.simulation.physical_execution!==false||r.simulation.production!==false||
      r.simulation.virtual_coverage.ref!==p.resource_ref||r.simulation.virtual_coverage.area_m2!==i.grant.area_m2||r.simulation.declared_test_binding.ref!==p.binding_ref||
