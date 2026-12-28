@@ -10,7 +10,7 @@ const id=(x:unknown):x is string=>typeof x==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.
 const same=(a:Scope,b:Scope)=>keys.every(k=>id(a?.[k])&&a[k]===b?.[k]);
 type Unit='SEEDS'|'M3_GROSS'|'KG_PRODUCT'|'KG_HARVEST_CAPACITY';
 type Window={start_ms:number;end_ms:number};
-type ResourceRow={candidate_id:string;resource_ref:string;available_quantity:number|null;quantity_unit:Unit;duration_ms:number|null;windows:Window[]};
+type ResourceRow={candidate_id:string;resource_ref:string;available_quantity:number|null;quantity_unit:Unit;duration_ms:number|null;simulated_throughput_kg_h?:number;windows:Window[]};
 export type AutonomousSimulatedResourceSnapshotV1={
  scope:Scope;program_fact_id:string;source_ref:string;observed_at_ms:number;valid_until_ms:number;
  evidence_class:'TEST_ONLY';source_lane:'SIMULATED_DEV_ONLY';actual_quantity:null;physical_execution:false;action_authority:false;
@@ -35,8 +35,11 @@ export type EngineeringWorkQualificationV1={
  scope:Scope;program_fact_id:string;candidate_id:EngineeringWorkCandidateV1;kind:EngineeringWorkKindV1;
  quantity:number;quantity_unit:'KG_PRODUCT'|'KG_HARVEST_CAPACITY';source_ref:string;source_version:string;review_ref:string;evidence_sha256:string;
  approved_at_ms:number;valid_until_ms:number;window:Window;contract_sha256:string;
- qualification:'ENGINEERING_INTERFACE_ONLY_NOT_AGRONOMIC';test_only:true;production_hold:true;physical_execution:false;action_authority:false
+ qualification:'ENGINEERING_INTERFACE_ONLY_NOT_AGRONOMIC';model_qualification?:'MODEL_N_TOP_WINDOW';real_method_qualification?:false;source_event_ref?:string;review_sha256?:string;modeled_day?:string;calendar_sha256?:string;phenotype_proof_sha256?:string;source_pdf_sha256?:string;model_work_approval_ref?:string;test_only:true;production_hold:true;physical_execution:false;action_authority:false
 };
+export function validModeledNTopQualificationV1(q:EngineeringWorkQualificationV1|undefined):boolean{
+ return !!q&&q.kind==='TOP_DRESSING_SIMULATION'&&q.candidate_id==='TEST_ONLY_N_TOP_WORK'&&q.model_qualification==='MODEL_N_TOP_WINDOW'&&q.real_method_qualification===false&&id(q.source_event_ref)&&id(q.model_work_approval_ref)&&typeof q.modeled_day==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(q.modeled_day)&&[q.review_sha256,q.calendar_sha256,q.phenotype_proof_sha256,q.source_pdf_sha256].every(v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v));
+}
 export const engineeringWorkKindV1=(k:unknown):k is EngineeringWorkKindV1=>k==='TOP_DRESSING_SIMULATION'||k==='HARVEST_SIMULATION';
 export const engineeringWorkCandidateV1=(k:EngineeringWorkKindV1)=>k==='TOP_DRESSING_SIMULATION'?'TEST_ONLY_N_TOP_WORK':'TEST_ONLY_HARVEST_WORK';
 export const engineeringWorkUnitV1=(k:EngineeringWorkKindV1)=>k==='TOP_DRESSING_SIMULATION'?'KG_PRODUCT':'KG_HARVEST_CAPACITY';
@@ -44,12 +47,12 @@ export function validEngineeringWorkQualificationV1(q:EngineeringWorkQualificati
  try{const {contract_sha256,...body}=q;return same(q.scope,scope)&&q.program_fact_id===program&&engineeringWorkKindV1(q.kind)&&q.candidate_id===engineeringWorkCandidateV1(q.kind)&&
  q.quantity_unit===engineeringWorkUnitV1(q.kind)&&positive(q.quantity)&&[q.source_ref,q.source_version,q.review_ref].every(id)&&/^[a-f0-9]{64}$/.test(q.evidence_sha256)&&contract_sha256===digest(body)&&
  Number.isSafeInteger(q.approved_at_ms)&&q.approved_at_ms<=now&&Number.isSafeInteger(q.valid_until_ms)&&now<q.valid_until_ms&&validWindow(q.window)&&q.window.end_ms<=q.valid_until_ms&&q.window.end_ms>now&&
- q.qualification==='ENGINEERING_INTERFACE_ONLY_NOT_AGRONOMIC'&&q.test_only===true&&q.production_hold===true&&q.physical_execution===false&&q.action_authority===false;}catch{return false;}
+ (q.model_qualification===undefined?q.real_method_qualification===undefined&&q.source_event_ref===undefined&&q.review_sha256===undefined:validModeledNTopQualificationV1(q))&&q.qualification==='ENGINEERING_INTERFACE_ONLY_NOT_AGRONOMIC'&&q.test_only===true&&q.production_hold===true&&q.physical_execution===false&&q.action_authority===false;}catch{return false;}
 }
-type Input={scope:Scope;program_fact_id:string;crop_code:string;planned_area_ha:number|null;season_start:string|null;season_end:string|null;preview:Record<string,unknown>;resources:AutonomousSimulatedResourceSnapshotV1|null;engineering_qualifications?:readonly EngineeringWorkQualificationV1[];now_ms:number};
+type Input={scope:Scope;program_fact_id:string;crop_code:string;planned_area_ha:number|null;season_start:string|null;season_end:string|null;preview:Record<string,unknown>;resources:AutonomousSimulatedResourceSnapshotV1|null;engineering_qualifications?:readonly EngineeringWorkQualificationV1[];settled_candidate_ids?:readonly string[];now_ms:number};
 export type AutonomousSeasonPlanReviewV1={
  scope:Scope;program_fact_id:string;status:'REFERENCE_ARRANGEMENT'|'SCIENCE_NOT_CURRENT'|'AWAITING_APPLICABLE_SCIENCE';revision:number;semantic_sha256:string;
- source_science_sha256:string|null;resource_source_ref:string|null;lines:Line[];changes:{candidate_id:string;kind:'ADDED'|'UPDATED'|'REMOVED'}[];
+ settled_candidate_ids?:string[];source_science_sha256:string|null;resource_source_ref:string|null;lines:Line[];changes:{candidate_id:string;kind:'ADDED'|'UPDATED'|'REMOVED'}[];
  resource_status:'SIMULATED_RESOURCE_REFERENCE_CURRENT'|'RESOURCE_UNKNOWN';optimization_status:'NO_COMPARABLE_SCIENTIFIC_YIELD_COST_OUTCOMES';test_only:true;production_hold:true;physical_execution:false;action_authority:false;
 };
 function currentResources(x:Input,ids:Map<string,Unit>){
@@ -83,6 +86,9 @@ export function projectManagerAutonomousSeasonPlanV1(x:Input,previous?:Autonomou
  const candidates=baseline.phases.flatMap(p=>p.steps.flatMap(s=>s.candidates.map(c=>({phase:p.phase,c}))));
  const supplied=x.engineering_qualifications??[];
  const engineering=supplied.filter(q=>q&&supplied.filter(a=>a?.candidate_id===q.candidate_id).length===1&&validEngineeringWorkQualificationV1(q,x.scope,x.program_fact_id,x.now_ms));
+ const modeledTop=engineering.some(validModeledNTopQualificationV1);
+ const settled=modeledTop?['N_BASE_REFERENCE','SOWING_REFERENCE'].filter(id=>x.settled_candidate_ids?.includes(id)):[];
+ const displayOnly=(id:string)=>settled.includes(id)||modeledTop&&id==='N_TOP_REFERENCE';
  const ids=new Map<string,Unit>(candidates.map(z=>[z.c.candidate_id,z.c.quantity_unit]));
  for(const q of engineering)ids.set(q.candidate_id,q.quantity_unit);
  const refs=currentResources(x,ids),rows=refs?.rows??[];
@@ -98,7 +104,7 @@ export function projectManagerAutonomousSeasonPlanV1(x:Input,previous?:Autonomou
  const conflicting=new Set<string>();
  for(const row of rows){
   if(row.available_quantity===null)continue;
-  const peers=rows.filter(z=>z.resource_ref===row.resource_ref);
+  const peers=rows.filter(z=>z.resource_ref===row.resource_ref&&!displayOnly(z.candidate_id));
   const q=peers.map(z=>candidates.find(k=>k.c.candidate_id===z.candidate_id)?.c.total_reference_quantity??engineering.find(k=>k.candidate_id===z.candidate_id)?.quantity);
   if(peers.length>1&&(q.some(v=>v===null||v===undefined||!sane(v))||(q as number[]).reduce((a,b)=>a+b,0)>row.available_quantity))
     for(const z of peers)conflicting.add(z.candidate_id);
@@ -136,7 +142,8 @@ export function projectManagerAutonomousSeasonPlanV1(x:Input,previous?:Autonomou
   const row=rows.find(r=>r.candidate_id===q.candidate_id),available=row?.available_quantity??null;
   const line:Line={candidate_id:q.candidate_id,phase:q.kind==='HARVEST_SIMULATION'?'HARVEST':'CROP_MANAGEMENT',measure:{kind:q.kind,area_ha:null,condition:q.qualification},engineering_qualification:structuredClone(q),required_quantity:q.quantity,quantity_unit:q.quantity_unit,resource_ref:row?.resource_ref??null,resource_available_quantity:available,shortfall_quantity:available===null?null:Math.max(0,q.quantity-available),status:'AWAIT_RESOURCE',reason:'CURRENT_SCOPED_RESOURCE_QUANTITY_NOT_ESTABLISHED',proposed_window:null,science_window_ref:null,action_authority:false};
   if(row&&available!==null){
-   if(available<q.quantity){line.status='HOLD_SHORTFALL';line.reason='SIMULATED_RESOURCE_INSUFFICIENT';}
+   if(validModeledNTopQualificationV1(q)&&(!positive(row.simulated_throughput_kg_h)||row.duration_ms===null||q.quantity>row.simulated_throughput_kg_h*row.duration_ms/3600000)){line.status='HOLD_RESOURCE_WINDOW';line.reason='MODELED_N_TOP_THROUGHPUT_NOT_ESTABLISHED';}
+   else if(available<q.quantity){line.status='HOLD_SHORTFALL';line.reason='SIMULATED_RESOURCE_INSUFFICIENT';}
    else if(conflicting.has(q.candidate_id)){line.status='HOLD_SHARED_RESOURCE_CONFLICT';line.reason='SHARED_SIMULATED_RESOURCE_REQUIRES_ALLOCATION';}
    else{
     const w=row.duration_ms===null?undefined:row.windows.map(w=>({start_ms:Math.max(x.now_ms,w.start_ms,q.window.start_ms),end_ms:Math.min(w.end_ms,q.window.end_ms,q.valid_until_ms,refs!.valid_until_ms)})).filter(w=>w.end_ms-w.start_ms>=row.duration_ms!).sort((a,b)=>a.start_ms-b.start_ms)[0];
@@ -148,11 +155,11 @@ export function projectManagerAutonomousSeasonPlanV1(x:Input,previous?:Autonomou
  }
  const status=engineering.length?'REFERENCE_ARRANGEMENT':baseline.status==='SOURCE_NOT_CURRENT'?'SCIENCE_NOT_CURRENT':!lines.length?'AWAITING_APPLICABLE_SCIENCE':'REFERENCE_ARRANGEMENT';
  const resource_status=refs?'SIMULATED_RESOURCE_REFERENCE_CURRENT':'RESOURCE_UNKNOWN';
- const fingerprint=digest({scope:x.scope,program_fact_id:x.program_fact_id,status,resource_status,lines:lines.map(semanticLine)});
+ const fingerprint=digest({scope:x.scope,program_fact_id:x.program_fact_id,status,resource_status,...(settled.length?{settled_candidate_ids:settled}:{}),lines:lines.map(semanticLine)});
  const changes:AutonomousSeasonPlanReviewV1['changes']=[];
  for(const l of lines){const old=prior?.lines.find(v=>v.candidate_id===l.candidate_id);
   if(!old)changes.push({candidate_id:l.candidate_id,kind:'ADDED'});
   else if(digest(semanticLine(old))!==digest(semanticLine(l)))changes.push({candidate_id:l.candidate_id,kind:'UPDATED'});}
  for(const l of prior?.lines??[])if(!lines.some(x=>x.candidate_id===l.candidate_id))changes.push({candidate_id:l.candidate_id,kind:'REMOVED'});
- return {scope:structuredClone(x.scope),program_fact_id:x.program_fact_id,status,revision:prior?prior.revision+(prior.semantic_sha256===fingerprint?0:1):1,semantic_sha256:fingerprint,source_science_sha256:engineering.length?digest({reference:baseline.input_sha256,engineering:engineering.map(q=>q.contract_sha256)}):baseline.input_sha256,resource_source_ref:refs?.source_ref??null,lines,changes,resource_status,optimization_status:'NO_COMPARABLE_SCIENTIFIC_YIELD_COST_OUTCOMES',test_only:true,production_hold:true,physical_execution:false,action_authority:false};
+ return {scope:structuredClone(x.scope),program_fact_id:x.program_fact_id,status,revision:prior?prior.revision+(prior.semantic_sha256===fingerprint?0:1):1,semantic_sha256:fingerprint,...(settled.length?{settled_candidate_ids:settled}:{}),source_science_sha256:engineering.length?digest({reference:baseline.input_sha256,engineering:engineering.map(q=>q.contract_sha256)}):baseline.input_sha256,resource_source_ref:refs?.source_ref??null,lines,changes,resource_status,optimization_status:'NO_COMPARABLE_SCIENTIFIC_YIELD_COST_OUTCOMES',test_only:true,production_hold:true,physical_execution:false,action_authority:false};
 }

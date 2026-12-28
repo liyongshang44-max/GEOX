@@ -121,4 +121,30 @@ test('independent reference source permits cannot widen the combined season work
  x=>x.modeled_work.devices.n_top_replenishment.delivery_kg=-1,x=>x.modeled_work.source.calendar.wall_schedule.resume_at_ms=now-1,x=>x.modeled_work.source.calendar.wall_schedule.resume_at_ms=end+1,
  x=>x.modeled_work.work_limits.push({...x.modeled_work.work_limits[0],candidate_id:'N_TOP_REFERENCE'}),x=>x.modeled_work.harvest_observation_limit=1
  ]){const x=structuredClone(a);mutate(x);await assert.rejects(()=>read(x),/ISOLATED_/);}
+ // The old independent reference lane remains exactly two work limits.
+ // D30 requires new owner-selected caps and live independent model source,
+ // never a manager/injected scope or reused D28 permit.
+ const m=structuredClone(a),mw=m.modeled_work;
+ mw.n_top_work_approval_ref='TEST_ONLY-model-ntop-work';
+ const limit={candidate_id:'TEST_ONLY_N_TOP_WORK',kind:'TOP_DRESSING_SIMULATION',quantity_unit:'KG_PRODUCT',engineering_source_ref:'TEST_ONLY-model-ntop-source',max_quantity:1000,max_cost:1000,currency:'EUR'};
+ mw.work_limits.push(limit);
+ mw.n_top_modeled_work={...ref,schema:'geox.local-owner-n-top-modeled-work.v1',decision:'AUTHORIZE_N_TOP_MODELED_WORK_ONLY',approval_ref:mw.n_top_work_approval_ref,engineering_source_ref:limit.engineering_source_ref,source_version:'CBGV2026-DIRECT_MODEL_N_TOP_V1',source_pdf_sha256:'a'.repeat(64),source_rights:'ADVICE_REUSE_ALLOWED_WITH_ATTRIBUTION',source_approval_ref:mw.source.calendar.n_top.approval_ref,science_approval_ref:mw.nutrition.approval_ref,nmin_semantics:'DIRECT_MODELED_MINERAL_N_INVENTORY_NO3_N_PLUS_NH4_N_KG_N_HA',real_method_qualification:false,max_quantity:limit.max_quantity,max_cost:limit.max_cost,currency:limit.currency};
+ mw.devices.fertilizer={max_age_ms:360000};
+ mw.devices.n_top_application={approval_ref:'TEST_ONLY-independent-applicator-window',throughput_kg_h:10000,duration_ms:240000};
+ mw.source.calendar.n_top.phenotype_hold_ms=420000;mw.source.calendar.n_top.dwell_ms=480000;
+ assert.equal((await read(m)).a.modeled_work.work_limits.length,3);
+ for(const mutate of [
+  w=>delete w.n_top_work_approval_ref,w=>delete w.n_top_modeled_work,w=>delete w.devices.n_top_application,w=>delete w.source.calendar.n_top.phenotype_hold_ms,
+  w=>w.n_top_modeled_work.scope={field_id:'fake'},w=>w.n_top_modeled_work.actor_id='manager',w=>w.n_top_modeled_work.consent_approval_ref='trial-other',
+  w=>w.n_top_modeled_work.approval_ref=w.nutrition.approval_ref,w=>w.n_top_work_approval_ref=w.season_work_approval_ref,
+  w=>w.n_top_modeled_work.source_approval_ref=w.source.calendar.harvest.approval_ref,w=>w.n_top_modeled_work.science_approval_ref=w.harvest.approval_ref,
+  w=>w.n_top_modeled_work.real_method_qualification=true,w=>w.n_top_modeled_work.scientific_qualification='QUALIFIED',
+  w=>w.n_top_modeled_work.action_authority=true,w=>w.n_top_modeled_work.physical_execution=true,w=>w.n_top_modeled_work.valid_until_ms=end+1,
+  w=>w.n_top_modeled_work.engineering_source_ref=w.n_top_work_approval_ref,w=>w.devices.n_top_application.approval_ref=w.n_top_work_approval_ref,
+  w=>w.devices.n_top_application.throughput_kg_h=0,w=>w.devices.n_top_application.duration_ms=w.devices.fertilizer.max_age_ms,
+  w=>w.source.calendar.n_top.phenotype_hold_ms=w.source.calendar.n_top.dwell_ms+1,
+  w=>w.work_limits[2].max_quantity+=1,w=>w.work_limits[2].candidate_id='N_TOP_REFERENCE',w=>w.work_limits[2].kind='HARVEST_SIMULATION',
+  w=>w.work_limits.push({...w.work_limits[2]}),w=>w.max_model_operations=2,w=>w.harvest_observation_limit=1
+ ]){const x=structuredClone(m);mutate(x.modeled_work);await assert.rejects(()=>read(x),/ISOLATED_/);}
+
 });

@@ -1,4 +1,4 @@
-import {engineeringWorkKindV1,engineeringWorkCandidateV1,engineeringWorkUnitV1,type EngineeringWorkKindV1,type EngineeringWorkCandidateV1} from './manager_autonomous_season_plan_v1.js';
+import {validModeledNTopQualificationV1,engineeringWorkKindV1,engineeringWorkCandidateV1,engineeringWorkUnitV1,type EngineeringWorkKindV1,type EngineeringWorkCandidateV1} from './manager_autonomous_season_plan_v1.js';
 import {assertDurableProductConsentV1} from '../../services/manager_autonomous_product_host_epoch_v1.js';
 import {projectSimulatedNTopReviewSlotV1,type SimulatedNTopReviewInputV1} from './manager_simulated_n_top_review_slot_v1.js';
 import {projectManagerSimulatedHarvestTechnicalReviewV1,projectManagerSimulatedHarvestDecisionHoldV1,type SimulatedHarvestTechnicalReviewInputV1} from '../../services/manager_simulated_harvest_reference_v1.js';
@@ -24,6 +24,9 @@ export function validProductModeledWorkLimitsV1(limits:unknown):limits is Produc
 // limits; quantities are authorization ceilings, never chosen doses.
 export function validProductPreseasonWorkLimitsV1(limits:unknown):limits is ProductModeledWorkLimitV1[]{
  return validProductModeledWorkLimitsV1(limits)&&limits.length===2&&limits.some(x=>x.candidate_id==='N_BASE_REFERENCE'&&x.kind==='BASE_FERTILIZATION')&&limits.some(x=>x.candidate_id==='SOWING_REFERENCE'&&x.kind==='SOWING');
+}
+export function validProductSeasonNTopWorkLimitsV1(limits:unknown):limits is ProductModeledWorkLimitV1[]{
+ return validProductModeledWorkLimitsV1(limits)&&limits.length===3&&validProductPreseasonWorkLimitsV1(limits.filter(x=>!engineeringWorkKindV1(x.kind)))&&limits.some(x=>x.candidate_id==='TEST_ONLY_N_TOP_WORK'&&x.kind==='TOP_DRESSING_SIMULATION');
 }
 export function currentPreseasonBaseSatisfiedV1(plan:Checkpoint['plan_review'],receipts:readonly ObservedSimulatedMeasureReceiptV1[]):boolean{
  if(!plan)return false;
@@ -167,15 +170,18 @@ export async function readIsolatedAutonomousModelStatusV1(port:IsolatedAutonomou
 const productModelSource='fop/autonomous/product-model/test-only/v1',productModelType='fop_autonomous_product_model_test_only_v1';
 type ModelEvent={kind:'CHECKPOINT';revision:number;checkpoint:Checkpoint}|{kind:'CLAIM';receipt_id:string;reservation?:AutonomousVirtualReservationV1}|{kind:'RECEIPT';receipt:AutonomousVirtualIrrigationReceiptV1}|{kind:'WORK_CLAIM';prepared:PreparedSimulatedMeasureV1}|{kind:'WORK_RECEIPT';receipt:ObservedSimulatedMeasureReceiptV1}|{kind:'HARVEST_OBSERVATION';receipt:SimulatedHarvestObservationV1}|{kind:'SCENARIO_DAY';ordinal:number;admission:SimulatedScenarioAdmissionV1}|{kind:'SCENARIO_THERMAL';result:ScenarioThermalReference;history_sha256:string;history_count:number}|{kind:'SCENARIO_HARVEST_REVIEW';result:ScenarioHarvestReference;input:SimulatedHarvestTechnicalReviewInputV1;history_sha256:string;history_count:number}|{kind:'SCENARIO_N_TOP_REVIEW';result:ScenarioNTopReference;input:SimulatedNTopReviewInputV1;history_sha256:string;history_count:number}|{kind:'SCENARIO_REVIEW_HOLD';result:ScenarioReviewHold;history_sha256:string;history_count:number};
 type ModelBody={scope:Scope;approval_ref:string;event:ModelEvent;test_only:true;physical_execution:false;action_authority:false};
-export function createIsolatedAutonomousProductJournalV1(config:{pool:Pool;scope:Scope;actor_id:string;approval_ref:string;valid_until_ms:number;max_model_water_m3:number;max_model_operations?:number;multi_cycle_approval_ref?:string;preseason_work_approval_ref?:string;season_work_approval_ref?:string;interval_ms?:number;reference_only?:true;work_limits?:ProductModeledWorkLimitV1[];harvest_observation_limit?:number;harvest_crop_code?:string;scenario_calendar?:SimulatedScenarioCalendarV1;scenario_not_before_ms?:number;require_product_consent_journal?:true;host_epoch?:{assertCurrent:(c:Pick<PoolClient,'query'>)=>Promise<void>;assertOwner:(c:Pick<PoolClient,'query'>)=>Promise<void>};grantCurrent:()=>boolean;clock:()=>number;mode:'TEST_ONLY';source_lane:'SIMULATED_DEV_ONLY';isolated_database:true;external_sources_disabled:true;production_hold:true}){
+export function createIsolatedAutonomousProductJournalV1(config:{pool:Pool;scope:Scope;actor_id:string;approval_ref:string;valid_until_ms:number;max_model_water_m3:number;max_model_operations?:number;multi_cycle_approval_ref?:string;preseason_work_approval_ref?:string;season_work_approval_ref?:string;n_top_work_approval_ref?:string;interval_ms?:number;reference_only?:true;work_limits?:ProductModeledWorkLimitV1[];harvest_observation_limit?:number;harvest_crop_code?:string;scenario_calendar?:SimulatedScenarioCalendarV1;scenario_not_before_ms?:number;require_product_consent_journal?:true;host_epoch?:{assertCurrent:(c:Pick<PoolClient,'query'>)=>Promise<void>;assertOwner:(c:Pick<PoolClient,'query'>)=>Promise<void>};grantCurrent:()=>boolean;clock:()=>number;mode:'TEST_ONLY';source_lane:'SIMULATED_DEV_ONLY';isolated_database:true;external_sources_disabled:true;production_hold:true}){
  const scope=structuredClone(config.scope),approval=config.approval_ref,until=config.valid_until_ms;
  need(config.mode==='TEST_ONLY'&&config.source_lane==='SIMULATED_DEV_ONLY'&&config.isolated_database===true&&config.external_sources_disabled===true&&config.production_hold===true&&process.env.NODE_ENV!=='production'&&keys.every(k=>id(scope[k]))&&id(approval)&&id(config.actor_id)&&Number.isSafeInteger(until)&&Number.isFinite(config.max_model_water_m3)&&config.max_model_water_m3>=0,'PRODUCT_MODEL_JOURNAL_SCOPE');
  const limit=config.max_model_operations??1;need(Number.isSafeInteger(limit)&&limit>=0&&limit<=32,'PRODUCT_MODEL_OPERATION_LIMIT');
  const harvestLimit=config.harvest_observation_limit??0;need(Number.isSafeInteger(harvestLimit)&&harvestLimit>=0&&harvestLimit<=16&&(harvestLimit>0?id(config.harvest_crop_code):config.harvest_crop_code===undefined),'PRODUCT_HARVEST_OBSERVATION_LIMIT');
- const workLimits=structuredClone(config.work_limits??[]);need(validProductModeledWorkLimitsV1(workLimits)&&(!workLimits.some(w=>engineeringWorkKindV1(w.kind))||limit===0&&config.max_model_water_m3===0&&harvestLimit===0&&!config.scenario_calendar&&workLimits.every(w=>engineeringWorkKindV1(w.kind)))&&(config.reference_only===true?limit===0&&config.max_model_water_m3===0&&workLimits.length===0&&harvestLimit===0&&!config.scenario_calendar:limit===0?config.max_model_water_m3===0&&(workLimits.length>0||harvestLimit>0):config.max_model_water_m3>0),'PRODUCT_WORK_LIMITS');
+ const top=config.n_top_work_approval_ref;
+ const workLimits=structuredClone(config.work_limits??[]);need(validProductModeledWorkLimitsV1(workLimits)&&(!workLimits.some(w=>engineeringWorkKindV1(w.kind))||top!==undefined&&validProductSeasonNTopWorkLimitsV1(workLimits)||limit===0&&config.max_model_water_m3===0&&harvestLimit===0&&!config.scenario_calendar&&workLimits.every(w=>engineeringWorkKindV1(w.kind)))&&(config.reference_only===true?limit===0&&config.max_model_water_m3===0&&workLimits.length===0&&harvestLimit===0&&!config.scenario_calendar:limit===0?config.max_model_water_m3===0&&(workLimits.length>0||harvestLimit>0):config.max_model_water_m3>0),'PRODUCT_WORK_LIMITS');
  const preseason=config.preseason_work_approval_ref,season=config.season_work_approval_ref;
- need(season===undefined||id(season)&&season!==approval&&season!==preseason&&id(preseason)&&config.require_product_consent_journal===true&&limit===1&&config.max_model_water_m3>0&&validProductPreseasonWorkLimitsV1(workLimits)&&config.multi_cycle_approval_ref===undefined&&config.reference_only===undefined&&!!config.scenario_calendar&&harvestLimit===0&&Number.isSafeInteger(config.scenario_not_before_ms)&&until-config.scenario_not_before_ms!>=7200000&&until-config.scenario_not_before_ms!<=10800000&&Number.isSafeInteger(config.interval_ms)&&config.interval_ms!>=5000&&config.interval_ms!<=60000,'PRODUCT_COMBINED_SEASON_ADMISSION_REQUIRED');
- need(preseason===undefined||id(preseason)&&preseason!==approval&&config.require_product_consent_journal===true&&(season!==undefined||limit===0&&config.max_model_water_m3===0&&!config.scenario_calendar)&&validProductPreseasonWorkLimitsV1(workLimits)&&config.multi_cycle_approval_ref===undefined&&config.reference_only===undefined&&harvestLimit===0,'PRODUCT_PRESEASON_WORK_ADMISSION_REQUIRED');
+ need(top===undefined||id(top)&&top!==approval&&top!==season&&top!==preseason&&!!season&&validProductSeasonNTopWorkLimitsV1(workLimits),'PRODUCT_N_TOP_MODELED_ADMISSION_REQUIRED');
+ const validCombinedWork=top===undefined?validProductPreseasonWorkLimitsV1(workLimits):validProductSeasonNTopWorkLimitsV1(workLimits);
+ need(season===undefined||id(season)&&season!==approval&&season!==preseason&&id(preseason)&&config.require_product_consent_journal===true&&limit===1&&config.max_model_water_m3>0&&validCombinedWork&&config.multi_cycle_approval_ref===undefined&&config.reference_only===undefined&&!!config.scenario_calendar&&harvestLimit===0&&Number.isSafeInteger(config.scenario_not_before_ms)&&until-config.scenario_not_before_ms!>=7200000&&until-config.scenario_not_before_ms!<=10800000&&Number.isSafeInteger(config.interval_ms)&&config.interval_ms!>=5000&&config.interval_ms!<=60000,'PRODUCT_COMBINED_SEASON_ADMISSION_REQUIRED');
+ need(preseason===undefined||id(preseason)&&preseason!==approval&&config.require_product_consent_journal===true&&(season!==undefined||limit===0&&config.max_model_water_m3===0&&!config.scenario_calendar)&&validCombinedWork&&config.multi_cycle_approval_ref===undefined&&config.reference_only===undefined&&harvestLimit===0,'PRODUCT_PRESEASON_WORK_ADMISSION_REQUIRED');
  const multi=config.multi_cycle_approval_ref;
  // Retain the original 3602-revision hard fence. At >=5s cadence a 3h
  // maximum yields <=2160 periodic checks plus bounded native source/effect
@@ -257,6 +263,7 @@ export function createIsolatedAutonomousProductJournalV1(config:{pool:Pool;scope
  }
  const validateWork=(p:PreparedSimulatedMeasureV1)=>{
   const bound=workLimits.find(w=>w.candidate_id===p.candidate_id);
+  need(top!==undefined&&p.kind==='TOP_DRESSING_SIMULATION'?validModeledNTopQualificationV1(p.engineering_qualification)&&p.engineering_qualification!.model_work_approval_ref===top:!p.engineering_qualification?.model_qualification,'PRODUCT_N_TOP_MODELED_QUALIFICATION_REQUIRED');
   need(validatePreparedSimulatedMeasureIntegrityV1(p)&&!!bound&&scopeMatch(p.scope,scope)&&p.program_fact_id===scope.program_fact_id&&p.approval_ref===approval&&p.kind===bound.kind&&p.quantity_unit===bound.quantity_unit&&p.quantity<=bound.max_quantity&&p.engineering_qualification?.source_ref===bound.engineering_source_ref&&p.currency===bound.currency&&p.modeled_cost<=bound.max_cost&&p.valid_until_ms<=until,'PRODUCT_WORK_PREPARED_INTEGRITY');
  };
  async function workOperations(c:PoolClient){
@@ -309,7 +316,7 @@ export function createIsolatedAutonomousProductJournalV1(config:{pool:Pool;scope
   need(h&&Number.isSafeInteger(e.history_count)&&e.history_count>0&&e.history_count<=h.admissions.length&&digest([h.calendar_sha256,h.admissions.slice(0,e.history_count)])===e.history_sha256&&h.admissions[e.history_count-1]?.modeled_day===body.logical_day,'PRODUCT_SCENARIO_HARVEST_REVIEW_HISTORY');
   return e.result;
  }
- async function latestScenarioNTopReview(c:PoolClient){
+ async function latestScenarioNTopRecord(c:PoolClient){
   if(!calendar)return null;
   const rows=(await c.query("SELECT fact_id,source,record_json FROM public.facts WHERE "+qbase+" AND record_json#>>'{payload,kind}'='SCENARIO_N_TOP_REVIEW' ORDER BY occurred_at DESC,fact_id DESC LIMIT 1",qp)).rows;
   if(!rows.length)return null;
@@ -319,8 +326,9 @@ export function createIsolatedAutonomousProductJournalV1(config:{pool:Pool;scope
   need(review_sha256===digest(body)&&scopeMatch(body.scope,scope)&&body.program_fact_id===scope.program_fact_id&&body.test_only===true&&body.production_hold===true&&body.application_schedule_established===false&&body.physical_execution===false&&body.action_authority===false,'PRODUCT_SCENARIO_N_TOP_REVIEW_INTEGRITY');
   const h=await calendarHistory(c);
   need(h&&Number.isSafeInteger(e.history_count)&&e.history_count>0&&e.history_count<=h.admissions.length&&digest([h.calendar_sha256,h.admissions.slice(0,e.history_count)])===e.history_sha256&&h.admissions[e.history_count-1]?.modeled_day===body.modeled_day,'PRODUCT_SCENARIO_N_TOP_REVIEW_HISTORY');
-  return e.result;
+  return {review:e.result,review_input:e.input};
  }
+ async function latestScenarioNTopReview(c:PoolClient){return (await latestScenarioNTopRecord(c))?.review??null;}
  async function scenarioReviewHolds(c:PoolClient){
   if(!calendar)return [];
   const h=await calendarHistory(c),rows=(await c.query("SELECT fact_id,source,record_json FROM public.facts WHERE "+qbase+" AND record_json#>>'{payload,kind}'='SCENARIO_REVIEW_HOLD' ORDER BY occurred_at,fact_id LIMIT 4097",qp)).rows;
@@ -360,6 +368,7 @@ export function createIsolatedAutonomousProductJournalV1(config:{pool:Pool;scope
   need(consent.multi_cycle_approval_ref===multi&&(multi===undefined||multi!==consent.owner_ref&&consent.max_model_operations===2&&consent.max_model_water_m3===config.max_model_water_m3&&consent.created_at_ms===config.scenario_not_before_ms&&consent.interval_ms===config.interval_ms),'PRODUCT_MULTI_CYCLE_CONSENT_MISMATCH');
   need(consent.preseason_work_approval_ref===preseason&&(preseason===undefined||preseason!==consent.owner_ref&&(season!==undefined||consent.max_model_operations===0&&consent.max_model_water_m3===0)&&digest(consent.work_limits)===digest(workLimits)),'PRODUCT_PRESEASON_WORK_CONSENT_MISMATCH');
   need(consent.season_work_approval_ref===season&&(season===undefined||season!==consent.owner_ref&&consent.max_model_operations===1&&consent.max_model_water_m3===config.max_model_water_m3&&consent.created_at_ms===config.scenario_not_before_ms&&consent.interval_ms===config.interval_ms&&digest(consent.scenario_calendar)===calendarHash),'PRODUCT_COMBINED_SEASON_CONSENT_MISMATCH');
+  need(consent.n_top_work_approval_ref===top&&(top===undefined||top!==consent.owner_ref&&digest(consent.work_limits)===digest(workLimits)),'PRODUCT_N_TOP_MODELED_CONSENT_MISMATCH');
   need(config.grantCurrent(),'PRODUCT_DURABLE_CONSENT_NOT_CURRENT');
  }
  async function append(c:PoolClient,event:ModelEvent){
@@ -369,6 +378,12 @@ export function createIsolatedAutonomousProductJournalV1(config:{pool:Pool;scope
   const q=await c.query("INSERT INTO public.facts(fact_id,occurred_at,source,record_json) VALUES($1,clock_timestamp(),$2,$3::jsonb) ON CONFLICT(fact_id) DO NOTHING RETURNING fact_id",[eventId(event),productModelSource,JSON.stringify(record)]);need(q.rowCount===1,'PRODUCT_MODEL_JOURNAL_CAS');
  }
  const validateReceipt=(r:AutonomousVirtualIrrigationReceiptV1)=>need((r.modeled_window_end_ms===undefined?r.authorization_window_end_ms===undefined:Number.isSafeInteger(r.modeled_window_end_ms)&&Number.isSafeInteger(r.authorization_window_end_ms)&&r.authorization_window_end_ms!<=until&&r.modeled_window_end_ms!<=r.authorization_window_end_ms!+86400000)&&r.test_only===true&&r.production_hold===true&&r.physical_execution===false&&r.formal_eligible===false&&r.native_receipt===false&&r.actual_consumption===false&&scopeMatch(r.scope,scope)&&r.program_fact_id===scope.program_fact_id&&r.approval_ref===approval&&id(r.receipt_id)&&id(r.grant_ref)&&id(r.source_event_ref)&&r.receipt_id==='sim-'+digest([keys.slice(0,6).map(k=>scope[k]),r.approval_ref,r.grant_ref,scope.program_fact_id,r.source_event_ref])&&r.simulation.status==='SIMULATED_MODEL_RESULT_TEST_ONLY'&&r.simulation.actual_metered_volume_l===null&&r.cost.actual_cost===null&&['EUR','CNY'].includes(r.cost.currency)&&Number.isFinite(r.cost.unit_price_per_m3)&&r.cost.unit_price_per_m3>=0&&Math.round(r.cost.modeled_water_m3*r.cost.unit_price_per_m3*100)/100===r.cost.modeled_total&&Number.isFinite(r.cost.modeled_water_m3)&&r.cost.modeled_water_m3>=0&&r.cost.modeled_water_m3<=config.max_model_water_m3&&Math.abs(r.cost.modeled_water_m3-r.simulation.simulated_calculated_volume_l/1000)<1e-9,'PRODUCT_MODEL_RECEIPT_INTEGRITY');
+ async function modeledTopCurrentInJournal(c:PoolClient,p:PreparedSimulatedMeasureV1,receipts:readonly ObservedSimulatedMeasureReceiptV1[]){
+  const q=p.engineering_qualification,h=await calendarHistory(c),r=await latestScenarioNTopReview(c);
+  if(!q||!validModeledNTopQualificationV1(q)||!h||!r||q.model_work_approval_ref!==top||q.calendar_sha256!==h.calendar_sha256||q.modeled_day!==h.admissions.at(-1)?.modeled_day||q.modeled_day!==r.modeled_day||q.review_sha256!==r.review_sha256||q.quantity!==r.reference_quantity||q.quantity_unit!==r.quantity_unit||!h.admissions.some(a=>a.kind==='SOWING_RECEIPT')||!receipts.some(x=>x.prepared.kind==='SOWING'))return false;
+  if(!h.admissions.some(a=>a.kind==='OBSERVATION'&&a.modeled_day===q.modeled_day&&a.source_event_ref===q.source_event_ref)||!h.admissions.some(a=>a.kind==='OBSERVATION'&&a.modeled_day===q.modeled_day&&a.source_event_ref===p.source_event_ref))return false;
+  return true;
+ }
  const readPort:IsolatedAutonomousModelReadPortV1={mode:'TEST_ONLY',source_lane:'SIMULATED_DEV_ONLY',async read(input){
   if(!keys.every(k=>input.scope[k]===scope[k])||input.actor_id!==config.actor_id)return null;
   return connection(async c=>{const checkpoint=await latestCheckpoint(c);if(!checkpoint)return null;const op=await operations(c),work=await workOperations(c);return {scope,approval_ref:approval,valid_until_ms:until,checkpoint,receipt:op.receipts.at(-1)??null,model_pending:op.pending.length>0,...(limit>1?{receipts:op.receipts}:{}),...(workLimits.length?{work_receipts:work.receipts,work_pending:work.pending.length>0}:{}),...(harvestLimit?{harvest_observations:await harvestObservations(c)}:{}),...(calendar?{calendar_history:(await calendarHistory(c))!,scenario_thermal:await latestScenarioThermal(c),scenario_harvest_review:await latestScenarioHarvestReview(c),scenario_n_top_review:await latestScenarioNTopReview(c),scenario_review_holds:await scenarioReviewHolds(c)}:{}),test_only:true,physical_execution:false};});
@@ -386,6 +401,16 @@ export function createIsolatedAutonomousProductJournalV1(config:{pool:Pool;scope
     const work=await workOperations(c);
     await assertDurableProductConsent(c);await config.host_epoch?.assertCurrent(c);
     return grant()?{scope,approval_ref:approval,valid_until_ms:until,checkpoint,work_receipts:work.receipts,work_pending:work.pending.length>0,test_only:true as const,physical_execution:false as const}:null;
+   });}catch{return null;}
+  },
+  async readCurrentNTopReviewRecord(){
+   if(!top||!grant())return null;
+   try{return await connection(async c=>{
+    await assertDurableProductConsent(c);await config.host_epoch?.assertCurrent(c);
+    const record=await latestScenarioNTopRecord(c),history=await calendarHistory(c);
+    if(!record||!history||history.admissions.at(-1)?.modeled_day!==record.review.modeled_day)return null;
+    await assertDurableProductConsent(c);await config.host_epoch?.assertCurrent(c);
+    return grant()?record:null;
    });}catch{return null;}
   },
   // Only a trusted isolated composition supplies raw IDs, never a browser.
@@ -564,7 +589,7 @@ export function createIsolatedAutonomousProductJournalV1(config:{pool:Pool;scope
     await append(c,{kind:'CLAIM',receipt_id:receiptId,...(reservation?{reservation}: {})});return {status:'CLAIMED' as const};
    },true);
   },
-  async claimWork(prepared:PreparedSimulatedMeasureV1){
+  async claimWork(prepared:PreparedSimulatedMeasureV1,sourceCurrent?:()=>boolean){
    validateWork(prepared);if(!grant()||config.clock()>=prepared.valid_until_ms)return {status:'UNKNOWN' as const};
    return connection(async c=>{
     const w=await workOperations(c);
@@ -572,16 +597,21 @@ export function createIsolatedAutonomousProductJournalV1(config:{pool:Pool;scope
     if(prior)return {status:'RECORDED' as const,receipt:prior};
     if(w.pending.length||(await operations(c)).pending.length||!grant()||config.clock()>=prepared.valid_until_ms)return {status:'UNKNOWN' as const};
     const cp=await latestCheckpoint(c),line=cp?.plan_review?.lines.find(x=>x.candidate_id===prepared.candidate_id);
-    if(calendar){const h=await calendarHistory(c);if(!h?.admissions.some(a=>a.source_event_ref===prepared.source_event_ref&&a.modeled_day===h.admissions.at(-1)?.modeled_day)||h.admissions.some(a=>a.kind==='SOWING_RECEIPT'))return {status:'UNKNOWN' as const};}
+    const isTop=top!==undefined&&prepared.kind==='TOP_DRESSING_SIMULATION';
+    if(calendar){const h=await calendarHistory(c);if(!h?.admissions.some(a=>a.source_event_ref===prepared.source_event_ref&&a.modeled_day===h.admissions.at(-1)?.modeled_day))return {status:'UNKNOWN' as const};
+     if(isTop){if(!sourceCurrent?.()||!await modeledTopCurrentInJournal(c,prepared,w.receipts)||!sourceCurrent())return {status:'UNKNOWN' as const};}
+     else if(h.admissions.some(a=>a.kind==='SOWING_RECEIPT'))return {status:'UNKNOWN' as const};
+    }
     if(!cp||cp.state==='STOPPED'||cp.source_event_ref!==prepared.source_event_ref||cp.plan_review?.semantic_sha256!==prepared.plan_semantic_sha256||cp.plan_review?.source_science_sha256!==prepared.science_sha256||cp.plan_review?.resource_source_ref!==prepared.resource_source_ref||line?.status!=='CONDITIONAL_SCHEDULE_REFERENCE'||digest(line.engineering_qualification??null)!==digest(prepared.engineering_qualification??null)||line.required_quantity!==prepared.quantity||line.quantity_unit!==prepared.quantity_unit||line.science_window_ref!==prepared.science_window_ref||digest(line.proposed_window)!==digest(prepared.proposed_window))return {status:'UNKNOWN' as const};
     if(preseason!==undefined){
-     if(w.receipts.some(r=>r.prepared.kind==='SOWING')||prepared.kind==='SOWING'&&!currentPreseasonBaseSatisfiedV1(cp.plan_review,w.receipts))return {status:'UNKNOWN' as const};
+     if(!isTop&&(w.receipts.some(r=>r.prepared.kind==='SOWING')||prepared.kind==='SOWING'&&!currentPreseasonBaseSatisfiedV1(cp.plan_review,w.receipts)))return {status:'UNKNOWN' as const};
     }
     // Reauthorization of the same Program cannot silently repeat sowing or
     // the same base application. Prior unknown claims also prevent re-run.
     const previous=(await c.query("SELECT record_json FROM public.facts WHERE "+where+" AND record_json#>>'{payload,kind}'='WORK_CLAIM' AND record_json#>>'{payload,body,event,prepared,candidate_id}'=$10 LIMIT 1",[productModelSource,productModelType,...keys.map(k=>scope[k]),prepared.candidate_id])).rows;
     if(previous.length)return {status:'UNKNOWN' as const};
-    await append(c,{kind:'WORK_CLAIM',prepared});return {status:'CLAIMED' as const};
+    if(isTop&&!sourceCurrent?.())return {status:'UNKNOWN' as const};
+    await append(c,{kind:'WORK_CLAIM',prepared});if(isTop)need(sourceCurrent?.()&&config.clock()<prepared.valid_until_ms,'PRODUCT_N_TOP_MODELED_WINDOW_EXPIRED');return {status:'CLAIMED' as const};
    },true);
   },
   async recordHarvest(receipt:SimulatedHarvestObservationV1){
@@ -598,9 +628,9 @@ export function createIsolatedAutonomousProductJournalV1(config:{pool:Pool;scope
     await append(c,{kind:'HARVEST_OBSERVATION',receipt});return {status:'RECORDED' as const};
    },true);
   },
-  async finishWork(receipt:ObservedSimulatedMeasureReceiptV1){
+  async finishWork(receipt:ObservedSimulatedMeasureReceiptV1,sourceCurrent?:()=>boolean){
    validateWork(receipt.prepared);need(validateObservedSimulatedMeasureReceiptIntegrityV1(receipt)&&grant()&&config.clock()<receipt.prepared.valid_until_ms,'PRODUCT_WORK_RECEIPT_INVALID');
-   await connection(async c=>{const w=await workOperations(c);need(w.pending.length===1&&digest(w.pending[0])===digest(receipt.prepared)&&grant()&&config.clock()<receipt.prepared.valid_until_ms,'PRODUCT_WORK_CLAIM_MISMATCH');await append(c,{kind:'WORK_RECEIPT',receipt});},true);
+   await connection(async c=>{const w=await workOperations(c);need(w.pending.length===1&&digest(w.pending[0])===digest(receipt.prepared)&&grant()&&config.clock()<receipt.prepared.valid_until_ms,'PRODUCT_WORK_CLAIM_MISMATCH');if(top!==undefined&&receipt.prepared.kind==='TOP_DRESSING_SIMULATION')need(sourceCurrent?.()&&await modeledTopCurrentInJournal(c,receipt.prepared,w.receipts)&&sourceCurrent(),'PRODUCT_N_TOP_MODELED_REVIEW_CHANGED');await append(c,{kind:'WORK_RECEIPT',receipt});if(top!==undefined&&receipt.prepared.kind==='TOP_DRESSING_SIMULATION')need(sourceCurrent?.()&&grant()&&config.clock()<receipt.prepared.valid_until_ms,'PRODUCT_N_TOP_MODELED_WINDOW_EXPIRED');},true);
   },
   async finish(receipt:AutonomousVirtualIrrigationReceiptV1){validateReceipt(receipt);need(grant(),'PRODUCT_MODEL_GRANT_REVOKED');await connection(async c=>{const o=await operations(c);const claim=o.pending[0];need(claim?.receipt_id===receipt.receipt_id&&(!claim.reservation||claim.reservation.source_event_ref===receipt.source_event_ref&&Math.abs(claim.reservation.water_m3-receipt.cost.modeled_water_m3)<1e-7)&&sameCycleReservation(claim.reservation,receipt)&&o.used+receipt.cost.modeled_water_m3<=config.max_model_water_m3+1e-7&&grant(),'PRODUCT_MODEL_CLAIM_MISMATCH');if(multi!==undefined||season!==undefined)need(validCycleSelection(receipt.model_selection)&&validAutonomousClosedHourCycleProofV1(receipt.cycle_proof,receipt.source_event_ref,receipt.simulation.approved_window.start_ts)&&nextAutonomousClosedHourCycleV1(receipt.cycle_proof,o.receipts)&&receipt.simulation.approved_depth_mm===receipt.model_selection!.selected_gross_depth_mm&&receipt.simulation.approved_window.end_ts<=until&&(season===undefined?receipt.sowing_transition_proof===undefined:validCombinedModelTiming(receipt)&&await verifiedCombinedSowing(c,receipt.sowing_transition_proof,receipt.cycle_proof,true)),'PRODUCT_MULTI_CYCLE_RECEIPT_INVALID');if(season!==undefined)need(config.clock()<receipt.simulation.approved_window.end_ts,'PRODUCT_COMBINED_MODELED_WINDOW_EXPIRED');await append(c,{kind:'RECEIPT',receipt});if(season!==undefined)need(config.clock()<receipt.simulation.approved_window.end_ts,'PRODUCT_COMBINED_MODELED_WINDOW_EXPIRED');},true);}
  });

@@ -1,7 +1,7 @@
 // TEST_ONLY non-water modeled work + raw simulator receipt validation.
 // No operation dispatch, native receipt, physical action, inventory or ledger write.
 import {createHash} from 'node:crypto';
-import {engineeringWorkKindV1,engineeringWorkCandidateV1,engineeringWorkUnitV1,validEngineeringWorkQualificationV1,type EngineeringWorkQualificationV1,type EngineeringWorkKindV1,type AutonomousSeasonPlanReviewV1,type AutonomousSimulatedResourceSnapshotV1} from '../domain/program/manager_autonomous_season_plan_v1.js';
+import {engineeringWorkKindV1,engineeringWorkCandidateV1,engineeringWorkUnitV1,validEngineeringWorkQualificationV1,validModeledNTopQualificationV1,type EngineeringWorkQualificationV1,type EngineeringWorkKindV1,type AutonomousSeasonPlanReviewV1,type AutonomousSimulatedResourceSnapshotV1} from '../domain/program/manager_autonomous_season_plan_v1.js';
 type Scope=AutonomousSeasonPlanReviewV1['scope'];
 type Kind='SOWING'|'BASE_FERTILIZATION'|EngineeringWorkKindV1;
 type Unit='SEEDS'|'KG_PRODUCT'|'KG_HARVEST_CAPACITY';
@@ -77,7 +77,9 @@ export async function prepareManagerSimulatedMeasureV1(input:SimulatedMeasurePre
  if(rows.length!==1||rr.resource_ref!==b.resource_ref||rr.quantity_unit!==unit(k)||!nonnegative(rr.available_quantity)||rr.available_quantity<q)return stop('SIMULATED_RESOURCE_SHORTFALL');
  if(!ms(rr.duration_ms)||rr.duration_ms<=0||w.end_ms-w.start_ms!==rr.duration_ms||w.end_ms>r.valid_until_ms||
  !rr.windows.some(x=>ms(x.start_ms)&&ms(x.end_ms)&&x.start_ms<=now&&x.end_ms>=w.end_ms))return stop('SIMULATED_DEVICE_WINDOW_NOT_CURRENT');
- const shared=r.rows.filter(x=>x.resource_ref===b.resource_ref);
+ const modeledTop=validModeledNTopQualificationV1(eq);
+ if(modeledTop&&(!positive(rr.simulated_throughput_kg_h)||q>rr.simulated_throughput_kg_h*rr.duration_ms/3600000))return stop('MODELED_N_TOP_THROUGHPUT_NOT_ESTABLISHED');
+ const shared=r.rows.filter(x=>x.resource_ref===b.resource_ref&&!(modeledTop&&(x.candidate_id==='N_TOP_REFERENCE'||plan.settled_candidate_ids?.includes(x.candidate_id))));
  if(shared.some(x=>x.quantity_unit!==rr.quantity_unit||x.available_quantity!==rr.available_quantity)||shared.reduce((sum,x)=>{const p=plan.lines.find(l=>l.candidate_id===x.candidate_id);return sum+(p&&nonnegative(p.required_quantity)?p.required_quantity:Infinity);},0)>rr.available_quantity)return stop('SIMULATED_SHARED_RESOURCE_CONFLICT');
  const bt=await boundTime(ports.db,b,now);if(bt===null)return stop('DEVICE_FIELD_BINDING_MISSING');
  const cap=await raw(ports.db,b,b.capability_metric,'bool',now,bt),price=await raw(ports.db,b,b.price_metric,b.currency+'/'+(k==='SOWING'?'seed':'kg'),now,bt);

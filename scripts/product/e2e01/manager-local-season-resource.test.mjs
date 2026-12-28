@@ -26,3 +26,24 @@ test('combined season source requires six distinct physical-model identities and
   x=>x.physical_execution=true,
  ]){const v=structuredClone(owner);change(v);assert.equal(validManagerLocalSeasonDeviceAdmissionV1(v,now),false);}
 });
+
+test('D30 opt-in independently scoped applicator throughput/duration and exact third work limit; D28 remains reference only',()=>{
+ const v=structuredClone(owner),w=v.modeled_work,d=w.devices;
+ w.n_top_work_approval_ref='TEST_ONLY-top-work';
+ w.work_limits.push({candidate_id:'TEST_ONLY_N_TOP_WORK',kind:'TOP_DRESSING_SIMULATION',quantity_unit:'KG_PRODUCT',engineering_source_ref:'TEST_ONLY-top-model-contract',max_quantity:200,currency:'EUR',max_cost:100});
+ d.fertilizer.max_age_ms=360000;
+ d.n_top_application={approval_ref:'TEST_ONLY-top-applicator-capability',throughput_kg_h:10000,duration_ms:240000};
+ const jobs=['n_top_stage_id','n_top_sample_id','n_top_access_id','n_top_weather_id','harvest_kernel_id','harvest_phenology_id','harvest_access_id','harvest_weather_id','harvest_equipment_id'];
+ d.review_sources={approval_ref:'TEST_ONLY-review-devices',...Object.fromEntries(jobs.map(x=>[x,'TEST_ONLY-'+x]))};
+ d.n_top_replenishment={approval_ref:'TEST_ONLY-replenishment',source_ref:'TEST_ONLY-delivery',delivery_kg:1000,modeled_day_offset:12,delay_ms:20000};
+ w.source.calendar.n_top={approval_ref:'TEST_ONLY-top-source'};w.source.calendar.harvest={approval_ref:'TEST_ONLY-harvest-source'};
+ w.nutrition={approval_ref:'TEST_ONLY-top-reference'};w.harvest={approval_ref:'TEST_ONLY-harvest-reference'};
+ assert.equal(validManagerLocalSeasonDeviceAdmissionV1(v,now),true);
+ for(const change of [
+  x=>delete x.modeled_work.n_top_work_approval_ref,x=>delete x.modeled_work.devices.n_top_application,
+  x=>x.modeled_work.devices.n_top_application.approval_ref=x.modeled_work.n_top_work_approval_ref,
+  x=>x.modeled_work.devices.n_top_application.duration_ms=x.modeled_work.devices.fertilizer.max_age_ms,
+  x=>x.modeled_work.devices.n_top_application.throughput_kg_h=0,x=>x.modeled_work.work_limits[2].engineering_source_ref=x.modeled_work.devices.resource_approval_ref,
+  x=>x.modeled_work.work_limits[2].kind='HARVEST_SIMULATION',x=>delete x.modeled_work.devices.n_top_replenishment,
+ ]){const bad=structuredClone(v);change(bad);assert.equal(validManagerLocalSeasonDeviceAdmissionV1(bad,now),false);}
+});

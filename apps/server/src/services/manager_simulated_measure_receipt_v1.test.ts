@@ -71,3 +71,23 @@ test('ordinary scientific reference cannot be promoted to engineering action mer
  assert.equal((await prepareManagerSimulatedMeasureV1({...f.input,candidate_id,plan,consent:{...f.input.consent,candidate_id,kind}},f.ports)).status,'HOLD');
  assert.equal((await prepareManagerSimulatedMeasureV1({...f.input,candidate_id,plan,consent:{...f.input.consent,candidate_id,kind,engineering_source_ref:'test-source'}},f.ports)).status,'HOLD');
 });
+
+test('model window engineering qualification remains separate from actual trigger, validates exact current throughput and observed receipt, rejects source withdrawal',async()=>{
+ const {digest}=await import('../domain/field/soil_csv_p2_v1.js');
+ const f=fixture('BASE_FERTILIZATION'),candidate_id='TEST_ONLY_N_TOP_WORK',kind='TOP_DRESSING_SIMULATION' as const;
+ const body={scope,program_fact_id:program,candidate_id:'TEST_ONLY_N_TOP_WORK' as const,kind,quantity:100,quantity_unit:'KG_PRODUCT' as const,source_ref:'independent-source',source_version:'v1',review_ref:'review',evidence_sha256:'a'.repeat(64),approved_at_ms:now-1000,valid_until_ms:end,window:{start_ms:now,end_ms:end},qualification:'ENGINEERING_INTERFACE_ONLY_NOT_AGRONOMIC' as const,model_qualification:'MODEL_N_TOP_WINDOW' as const,real_method_qualification:false as const,source_event_ref:'exact-stage-event',review_sha256:'b'.repeat(64),calendar_sha256:'c'.repeat(64),phenotype_proof_sha256:'d'.repeat(64),source_pdf_sha256:'e'.repeat(64),modeled_day:'2027-04-01',model_work_approval_ref:'owner-top',test_only:true as const,production_hold:true as const,physical_execution:false as const,action_authority:false as const};
+ const q={...body,contract_sha256:digest(body)},line={...f.input.plan.lines[0],candidate_id,measure:{kind,area_ha:null,condition:'ENGINEERING_INTERFACE_ONLY_NOT_AGRONOMIC' as const},engineering_qualification:q,science_window_ref:q.contract_sha256};
+ const input:SimulatedMeasurePrepareInputV1={...f.input,candidate_id,plan:{...f.input.plan,lines:[line]},source_event_ref:'exact-weather-or-delivery-trigger',consent:{...f.input.consent,candidate_id,kind,engineering_source_ref:q.source_ref}};
+ const oldResources=f.ports.readResources;let throughput=1000,qualified=true;
+ f.ports.readResources=async req=>{const r=await oldResources(req);return r&&{...r,rows:r.rows.map(row=>({...row,candidate_id,simulated_throughput_kg_h:throughput}))};};
+ f.ports.readEngineeringQualifications=async()=>qualified?[q]:[];
+ f.ports.bindings[0]={...f.ports.bindings[0],candidate_id,kind};
+ const p=await prepareManagerSimulatedMeasureV1(input,f.ports);assert.equal(p.status,'PREPARED');if(p.status!=='PREPARED')return;
+ assert.equal(p.prepared.source_event_ref,input.source_event_ref);assert.equal(p.prepared.engineering_qualification?.source_event_ref,'exact-stage-event');
+ assert.equal(p.prepared.scientific_timing_established,false);assert.equal(p.prepared.actual_quantity,null);
+ const receiptInput=p.prepared;
+ f.setNow(now+1000);f.rows.push(raw('receipt_token','sha256',receiptInput.input_sha256,now+1000),raw('receipt_quantity','kg',100,now+1000));
+ assert.equal((await verifyManagerSimulatedMeasureReceiptV1(receiptInput,input.consent,f.ports)).status,'SIMULATED_OBSERVED');
+ qualified=false;assert.equal((await verifyManagerSimulatedMeasureReceiptV1(receiptInput,input.consent,f.ports)).status,'HOLD');
+ qualified=true;throughput=1;assert.equal((await prepareManagerSimulatedMeasureV1(input,f.ports)).status,'HOLD');
+});

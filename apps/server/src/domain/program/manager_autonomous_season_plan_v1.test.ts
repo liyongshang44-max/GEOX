@@ -53,3 +53,28 @@ test('old nitrogen/harvest technical references and noncurrent or conflicting en
  assert.equal(a.lines.length,1);assert.equal(a.lines[0].status,'AWAIT_SCIENCE_WINDOW');
  assert.equal(a.lines[0].engineering_qualification,undefined);
 });
+
+test('opt-in independently qualified modeled N top uses current resource once, never old reference or already settled base allocation',async()=>{
+ const {digest}=await import('../field/soil_csv_p2_v1.js');
+ const {validModeledNTopQualificationV1}=await import('./manager_autonomous_season_plan_v1.js');
+ const {validProductSeasonNTopWorkLimitsV1,validProductPreseasonWorkLimitsV1}=await import('./manager_autonomous_native_checkpoint_store_v1.js');
+ const body={scope,program_fact_id:'original-fact',candidate_id:'TEST_ONLY_N_TOP_WORK' as const,kind:'TOP_DRESSING_SIMULATION' as const,quantity:100,quantity_unit:'KG_PRODUCT' as const,source_ref:'model-n-top',source_version:'v1',review_ref:'review',evidence_sha256:'a'.repeat(64),approved_at_ms:now-1000,valid_until_ms:now+180000,window:{start_ms:now,end_ms:now+180000},qualification:'ENGINEERING_INTERFACE_ONLY_NOT_AGRONOMIC' as const,model_qualification:'MODEL_N_TOP_WINDOW' as const,real_method_qualification:false as const,source_event_ref:'stage',review_sha256:'b'.repeat(64),calendar_sha256:'c'.repeat(64),phenotype_proof_sha256:'d'.repeat(64),source_pdf_sha256:'e'.repeat(64),modeled_day:'2027-04-01',model_work_approval_ref:'owner-top',test_only:true as const,production_hold:true as const,physical_execution:false as const,action_authority:false as const};
+ const q={...body,contract_sha256:digest(body)};
+ assert(validModeledNTopQualificationV1(q));
+ const row={resource_ref:'shared-n',quantity_unit:'KG_PRODUCT' as const,available_quantity:120,duration_ms:60000,windows:[body.window]};
+ const resources={...res,rows:[{...row,candidate_id:'N_BASE_REFERENCE'},{...row,candidate_id:'N_TOP_REFERENCE'},{...row,candidate_id:'TEST_ONLY_N_TOP_WORK',simulated_throughput_kg_h:10000}]};
+ const scenario={...input,preview:{...preview,candidates:[rows[1],measure('N_TOP_REFERENCE',{kind:'TOP_DRESSING',product_label:'N',product_rate_kg_per_ha:10})]},resources,engineering_qualifications:[q]};
+ const top=(x:typeof scenario,settled?:string[])=>projectManagerAutonomousSeasonPlanV1({...x,settled_candidate_ids:settled}).lines.find(r=>r.candidate_id==='TEST_ONLY_N_TOP_WORK');
+ assert.equal(top(scenario)?.status,'HOLD_SHARED_RESOURCE_CONFLICT');
+ assert.equal(top(scenario,['N_BASE_REFERENCE'])?.status,'CONDITIONAL_SCHEDULE_REFERENCE');
+ assert.equal(top({...scenario,resources:{...resources,rows:resources.rows.map(r=>({...r,available_quantity:50}))}},['N_BASE_REFERENCE'])?.status,'HOLD_SHORTFALL');
+ assert.equal(top({...scenario,resources:{...resources,rows:resources.rows.map(r=>r.candidate_id==='TEST_ONLY_N_TOP_WORK'?{...r,simulated_throughput_kg_h:100}:r)}},['N_BASE_REFERENCE'])?.reason,'MODELED_N_TOP_THROUGHPUT_NOT_ESTABLISHED');
+ assert.equal(top({...scenario,engineering_qualifications:[q,q]},['N_BASE_REFERENCE']),undefined);
+ assert.equal(top({...scenario,now_ms:body.valid_until_ms},['N_BASE_REFERENCE']),undefined);
+ const limit={candidate_id:'TEST_ONLY_N_TOP_WORK',kind:'TOP_DRESSING_SIMULATION',quantity_unit:'KG_PRODUCT',max_quantity:100,currency:'EUR',max_cost:100,engineering_source_ref:'model-n-top'};
+ const base={candidate_id:'N_BASE_REFERENCE',kind:'BASE_FERTILIZATION',quantity_unit:'KG_PRODUCT',max_quantity:100,currency:'EUR',max_cost:100};
+ const sow={candidate_id:'SOWING_REFERENCE',kind:'SOWING',quantity_unit:'SEEDS',max_quantity:100,currency:'EUR',max_cost:100};
+ assert(validProductSeasonNTopWorkLimitsV1([base,sow,limit]));
+ assert(!validProductPreseasonWorkLimitsV1([base,sow,limit]));
+ assert(!validProductSeasonNTopWorkLimitsV1([base,sow,{...limit,candidate_id:'TEST_ONLY_HARVEST_WORK',kind:'HARVEST_SIMULATION',quantity_unit:'KG_HARVEST_CAPACITY'}]));
+});

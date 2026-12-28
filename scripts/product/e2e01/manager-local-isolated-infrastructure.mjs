@@ -22,6 +22,20 @@ function validPreseasonWorkLimits(x){
  return new Set(x.map(r=>r?.candidate_id)).size===2&&x.every(r=>r&&Object.keys(r).length===ks.length&&ks.every(k=>Object.hasOwn(r,k))&&expected[r.candidate_id]?.[0]===r.kind&&expected[r.candidate_id]?.[1]===r.quantity_unit&&
   Number.isFinite(r.max_quantity)&&r.max_quantity>0&&(r.quantity_unit!=='SEEDS'||Number.isSafeInteger(r.max_quantity))&&['EUR','CNY'].includes(r.currency)&&Number.isFinite(r.max_cost)&&r.max_cost>=0);
 }
+// D30 is a separate private owner opt-in, never an upgrade of the legacy
+// seasonal reference consent. Only its single modeled N_TOP engineering
+// candidate may be added to the original two bounded preseason limits.
+function validCombinedSeasonWorkLimits(w,modeledNTop){
+ if(!modeledNTop)return validPreseasonWorkLimits(w.work_limits);
+ const x=w.work_limits,permit=w.n_top_modeled_work;
+ if(!Array.isArray(x)||x.length!==3)return false;
+ const top=x.filter(r=>r?.candidate_id==='TEST_ONLY_N_TOP_WORK');
+ const ks=['candidate_id','kind','quantity_unit','engineering_source_ref','max_quantity','currency','max_cost'];
+ return top.length===1&&validPreseasonWorkLimits(x.filter(r=>r?.candidate_id!=='TEST_ONLY_N_TOP_WORK'))&&exactKeys(top[0],ks)&&
+  top[0].kind==='TOP_DRESSING_SIMULATION'&&top[0].quantity_unit==='KG_PRODUCT'&&ownerId(top[0].engineering_source_ref)&&
+  Number.isFinite(top[0].max_quantity)&&top[0].max_quantity>0&&['EUR','CNY'].includes(top[0].currency)&&Number.isFinite(top[0].max_cost)&&top[0].max_cost>=0&&
+  permit?.engineering_source_ref===top[0].engineering_source_ref&&permit.max_quantity===top[0].max_quantity&&permit.currency===top[0].currency&&permit.max_cost===top[0].max_cost;
+}
 const fields=['schema','mode','status','approval_ref','expires_at','max_runtime_ms','farm_name','isolated_database','external_sources_disabled','production_hold','physical_execution','reference_only','simulated_weather'];
 export function readIsolatedManagerAdmissionV1(file,now=Date.now()){
  const info=lstatSync(file);must(info.isFile()&&!info.isSymbolicLink()&&info.size<=16384&&(info.mode&0o077)===0,'ISOLATED_OWNER_PRIVATE_ADMISSION_REQUIRED');
@@ -37,9 +51,10 @@ export function readIsolatedManagerAdmissionV1(file,now=Date.now()){
   a.isolated_database===true&&a.external_sources_disabled===true&&a.production_hold===true&&a.physical_execution===false&&(a.reference_only===true||work)&&a.simulated_weather===true,'ISOLATED_OWNER_ADMISSION_DENIED');
  if(season){
   const w=a.modeled_work,d=w.devices,src=w.source,sc=w.science;
-  const review=Object.hasOwn(w,'nutrition')||Object.hasOwn(w,'harvest')||!!src?.calendar?.n_top||!!src?.calendar?.harvest||!!d?.review_sources||!!d?.n_top_replenishment||!!src?.calendar?.wall_schedule;
-  must(exactKeys(w,['purpose','season_work_approval_ref','preseason_work_approval_ref','max_model_water_m3','max_model_operations','work_limits','source','science','devices',...(review?['nutrition','harvest']:[])])&&
-   w.max_model_operations===1&&Number.isFinite(w.max_model_water_m3)&&w.max_model_water_m3>0&&w.max_model_water_m3<=10000&&validPreseasonWorkLimits(w.work_limits)&&
+  const modeledNTop=Object.hasOwn(w,'n_top_work_approval_ref')||Object.hasOwn(w,'n_top_modeled_work')||Object.hasOwn(d??{},'n_top_application')||Object.hasOwn(src?.calendar?.n_top??{},'phenotype_hold_ms');
+  const review=modeledNTop||Object.hasOwn(w,'nutrition')||Object.hasOwn(w,'harvest')||!!src?.calendar?.n_top||!!src?.calendar?.harvest||!!d?.review_sources||!!d?.n_top_replenishment||!!src?.calendar?.wall_schedule;
+  must(exactKeys(w,['purpose','season_work_approval_ref','preseason_work_approval_ref','max_model_water_m3','max_model_operations','work_limits','source','science','devices',...(review?['nutrition','harvest']:[]),...(modeledNTop?['n_top_work_approval_ref','n_top_modeled_work']:[])])&&
+   w.max_model_operations===1&&Number.isFinite(w.max_model_water_m3)&&w.max_model_water_m3>0&&w.max_model_water_m3<=10000&&validCombinedSeasonWorkLimits(w,modeledNTop)&&
    exactKeys(src,['preseason','rootzone','calendar'])&&exactKeys(sc,['preseason','season'])&&d?.purpose==='FIELD_SIMULATED_SEASON_DEVICES_TEST_ONLY',
    'ISOLATED_SEASON_MODELED_WORK_ADMISSION_DENIED');
   const sourcePair=[src.preseason,src.rootzone],sciencePair=[sc.preseason,sc.season];
@@ -66,6 +81,18 @@ export function readIsolatedManagerAdmissionV1(file,now=Date.now()){
     exactKeys(schedule,['pause_after_day_offset','resume_at_ms'])&&Number.isSafeInteger(schedule.pause_after_day_offset)&&schedule.pause_after_day_offset>=1&&schedule.pause_after_day_offset<src.calendar.daily_extrema?.length&&Number.isSafeInteger(schedule.resume_at_ms)&&schedule.resume_at_ms>Math.max(nt.approved_at_ms,hv.approved_at_ms)&&schedule.resume_at_ms<expiry&&
     exactKeys(delivery,['approval_ref','source_ref','delivery_kg','modeled_day_offset','delay_ms'])&&typeof delivery.source_ref==='string'&&Number.isFinite(delivery.delivery_kg)&&delivery.delivery_kg>0&&Number.isSafeInteger(delivery.modeled_day_offset)&&delivery.modeled_day_offset>0&&Number.isSafeInteger(delivery.delay_ms)&&delivery.delay_ms>=0,
     'ISOLATED_SEASON_REVIEW_REFERENCE_ADMISSION_REQUIRED');
+   if(modeledNTop){
+    const q=w.n_top_modeled_work,app=d.n_top_application;
+    const keys=['schema','decision','status','approval_ref','engineering_source_ref','source_version','source_pdf_sha256','source_rights','source_approval_ref','science_approval_ref','nmin_semantics','real_method_qualification','max_quantity','max_cost','currency','approved_at_ms','valid_until_ms','test_only','production_hold','physical_execution','action_authority','scientific_qualification'];
+    const independent=[w.n_top_work_approval_ref,q?.engineering_source_ref,app?.approval_ref];
+    must(exactKeys(q,keys)&&refCurrent(q,nt)&&q.schema==='geox.local-owner-n-top-modeled-work.v1'&&q.decision==='AUTHORIZE_N_TOP_MODELED_WORK_ONLY'&&
+     q.approval_ref===w.n_top_work_approval_ref&&q.science_approval_ref===w.nutrition.approval_ref&&
+     [q.source_version,q.source_rights,q.nmin_semantics].every(v=>typeof v==='string'&&v.length>0&&v.length<=256)&&/^[a-f0-9]{64}$/.test(q.source_pdf_sha256)&&q.real_method_qualification===false&&
+     independent.every(ownerId)&&new Set([...refs,...reviewRefs,...independent]).size===refs.length+reviewRefs.length+independent.length&&
+     exactKeys(app,['approval_ref','throughput_kg_h','duration_ms'])&&Number.isFinite(app.throughput_kg_h)&&app.throughput_kg_h>0&&Number.isSafeInteger(app.duration_ms)&&app.duration_ms>0&&app.duration_ms<d.fertilizer?.max_age_ms&&
+     Number.isSafeInteger(nt.phenotype_hold_ms)&&nt.phenotype_hold_ms>0&&nt.phenotype_hold_ms<=nt.dwell_ms,
+     'ISOLATED_N_TOP_MODELED_WORK_INDEPENDENT_APPROVAL_REQUIRED');
+   }
   }
  }else if(work){
  const w=a.modeled_work,keys=['purpose','max_model_water_m3','max_model_operations','source','science','devices',...(multi?['multi_cycle_approval_ref']:[]),...(preseason?['preseason_work_approval_ref','work_limits']:[])];

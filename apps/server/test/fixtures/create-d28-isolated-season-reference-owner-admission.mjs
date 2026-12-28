@@ -5,9 +5,10 @@ import assert from 'node:assert/strict';
 import {writeFile} from 'node:fs/promises';
 import {NL_GRAIN_MAIZE_TECHNICAL_HARVEST_SOURCE_SHA256_V1} from '../../src/services/manager_simulated_harvest_reference_v1.ts';
 const [approval,path,...extra]=process.argv.slice(2);
-assert.equal(approval,'--explicit-owner-approved-TEST_ONLY-season-references');assert(path&&!extra.length);
+const modeledNTop=approval==='--explicit-owner-approved-TEST_ONLY-season-model-n-top';
+assert(modeledNTop||approval==='--explicit-owner-approved-TEST_ONLY-season-references');assert(path&&!extra.length);
 const now=Date.now(),hour=3600000,H=Math.floor(now/hour)*hour+hour,expiry=now+2*hour+25*60000;
-assert(H-now>15*60000,'NEED_ACTUAL_NEXT_HOUR_AND_NORMAL_UI_SETUP_TIME');
+assert(H-now>(modeledNTop?26:15)*60000,'NEED_ACTUAL_NEXT_HOUR_AND_NORMAL_UI_SETUP_TIME');
 const sourceRef='TEST_ONLY-D28-seedbed-source',probe='TEST_ONLY-D28-seedbed-probe',seed='TEST_ONLY-D28-seed-drill',fert='TEST_ONLY-D28-fertilizer-applicator';
 const rootProbe='TEST_ONLY-D28-rootzone-probe',weather='TEST_ONLY-D28-ambient-station',reservoir='TEST_ONLY-D28-water',rootRef='TEST_ONLY-D28-rootzone-source';
 const date=n=>new Date(now+n*86400000).toISOString().slice(0,10);
@@ -57,5 +58,23 @@ w.nutrition={...referencePermit,schema:'geox.local-owner-ntop-synthetic-referenc
 w.harvest={...referencePermit,schema:'geox.local-owner-harvest-reference.v1',decision:'AUTHORIZE_ISOLATED_PREHARVEST_REFERENCE_ONLY',approval_ref:'TEST_ONLY-D28-independent-preharvest-reference',source_approval_ref:w.source.calendar.harvest.approval_ref,
  world:{region:'NL',crop_code:'CORN',product_type:'GRAIN_MAIZE',source_manifest_sha256:NL_GRAIN_MAIZE_TECHNICAL_HARVEST_SOURCE_SHA256_V1,
   source_original_ref:null,source_content_sha256:null,rights_evidence_ref:null,rights_evidence_sha256:null}};
+if(modeledNTop){
+ // Independent machine model and phenotype/meteorological windows. All
+ // are fixed before normal START; actual raw entry and expiry use UTC.
+ // The ADR model selects reference quantity, never these resource caps.
+ w.n_top_work_approval_ref='TEST_ONLY-D30-independent-bounded-n-top-work';
+ const engineering_source_ref='TEST_ONLY-D30-independent-modeled-n-top-qualification-source';
+ const limit={candidate_id:'TEST_ONLY_N_TOP_WORK',kind:'TOP_DRESSING_SIMULATION',quantity_unit:'KG_PRODUCT',engineering_source_ref,max_quantity:1000,currency:'EUR',max_cost:1000};
+ w.work_limits.push(limit);
+ w.n_top_modeled_work={...referencePermit,schema:'geox.local-owner-n-top-modeled-work.v1',decision:'AUTHORIZE_N_TOP_MODELED_WORK_ONLY',approval_ref:w.n_top_work_approval_ref,engineering_source_ref,
+  source_version:'CBGV2026-DIRECT_MODEL_N_TOP_V1',source_pdf_sha256:'39fed62a2d9edeb8287e61aa8b4c8279f24eb3b245f363654e22742ea4dd68ec',source_rights:'ADVICE_REUSE_ALLOWED_WITH_ATTRIBUTION',
+  source_approval_ref:w.source.calendar.n_top.approval_ref,science_approval_ref:w.nutrition.approval_ref,nmin_semantics:'DIRECT_MODELED_MINERAL_N_INVENTORY_NO3_N_PLUS_NH4_N_KG_N_HA',
+  real_method_qualification:false,max_quantity:limit.max_quantity,max_cost:limit.max_cost,currency:limit.currency};
+ Object.assign(w.source.calendar.n_top,{phenotype_hold_ms:420000,dwell_ms:480000});
+ w.source.calendar.n_top.weather.window_duration_ms=480000;
+ w.devices.n_top_application={approval_ref:'TEST_ONLY-D30-independent-applicator-throughput',throughput_kg_h:10000,duration_ms:240000};
+ w.devices.fertilizer.max_age_ms=360000;
+ owner.farm_name='TEST_ONLY D30 bounded modeled N_TOP season farm';
+}
 await writeFile(path,JSON.stringify(owner),{flag:'wx',mode:0o600});
-console.log(JSON.stringify({event:'D28_PRIVATE_SEASON_OWNER_FIXTURE_WRITTEN',actual_approved_at:new Date(now).toISOString(),target_actual_hour:new Date(H).toISOString(),expires_at:owner.expires_at,production:false,physical_execution:false,simulated_world_only:true,modeled_calendar:true,independent_approval_count:19,reference_only_reviews:true,harvest_execution:false,harvest_mass:null}));
+console.log(JSON.stringify({event:modeledNTop?'D30_PRIVATE_SEASON_OWNER_FIXTURE_WRITTEN':'D28_PRIVATE_SEASON_OWNER_FIXTURE_WRITTEN',actual_approved_at:new Date(now).toISOString(),target_actual_hour:new Date(H).toISOString(),expires_at:owner.expires_at,production:false,physical_execution:false,simulated_world_only:true,modeled_calendar:true,independent_approval_count:modeledNTop?22:19,reference_only_reviews:!modeledNTop,modeled_n_top_only:modeledNTop,harvest_execution:false,harvest_mass:null}));

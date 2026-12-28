@@ -19,7 +19,7 @@ import {projectGeoxProductionEvidenceV1} from '../domain/agronomy/production-evi
 import {selectManagerThermalCultivarIdentityV1} from '../domain/program/manager_season_thermal_progress_v1.js';
 import {CROP_THERMAL_METHOD_V1,cropThermalReferencesChangedV1} from '../../../../packages/crop-skills/src/index.js';
 import type {SimulatedCurrentThermalIdentityV1} from './manager_simulated_sowing_thermal_v1.js';
-import {projectManagerAutonomousSeasonPlanV1,validEngineeringWorkQualificationV1,type EngineeringWorkQualificationV1,type AutonomousSeasonPlanReviewV1,type AutonomousSimulatedResourceSnapshotV1} from '../domain/program/manager_autonomous_season_plan_v1.js';
+import {projectManagerAutonomousSeasonPlanV1,validEngineeringWorkQualificationV1,validModeledNTopQualificationV1,type EngineeringWorkQualificationV1,type AutonomousSeasonPlanReviewV1,type AutonomousSimulatedResourceSnapshotV1} from '../domain/program/manager_autonomous_season_plan_v1.js';
 import {readManagerSeasonProductionInputsV1} from '../routes/manager_production_inputs_v1.js';
 type Authority=ReturnType<typeof createManagerAutonomousServiceAuthorityV1>;
 type ReadPorts={
@@ -30,7 +30,7 @@ type ReadPorts={
  assertCurrent:()=>true;
 };
 const deny=()=>new ManagerAuthorityErrorV1(403,'AUTONOMOUS_NATIVE_READ_DENIED');
-type PlanningPort={mode:'TEST_ONLY';readSimulatedResources:(request:{scope:Omit<Authority['scope'],'program_fact_id'>;program_fact_id:string;candidate_ids:string[]})=>Promise<AutonomousSimulatedResourceSnapshotV1|null>;readEngineeringQualifications?:(scope:Omit<Authority['scope'],'program_fact_id'>,program:string)=>Promise<readonly EngineeringWorkQualificationV1[]>};
+type PlanningPort={mode:'TEST_ONLY';readSimulatedResources:(request:{scope:Omit<Authority['scope'],'program_fact_id'>;program_fact_id:string;candidate_ids:string[]})=>Promise<AutonomousSimulatedResourceSnapshotV1|null>;readSettledCandidateIds?:()=>Promise<readonly string[]>;readEngineeringQualifications?:(scope:Omit<Authority['scope'],'program_fact_id'>,program:string)=>Promise<readonly EngineeringWorkQualificationV1[]>};
 export function createManagerAutonomousNativeReaderV1({pool,authority,getCredential,sources,planning,draftAuthority,environmentReference}:{
  pool:Pool;authority:Authority;getCredential:()=>Promise<string|null>;sources:ReadPorts;planning?:PlanningPort;environmentReference?:'RETAINED_ONLY_TEST_ONLY';draftAuthority?:ReturnType<typeof createManagerAutonomousDraftAuthorityV1>;
 }){
@@ -210,7 +210,9 @@ export function createManagerAutonomousNativeReaderV1({pool,authority,getCredent
   let resources:AutonomousSimulatedResourceSnapshotV1|null=null;
   try{resources=await planning.readSimulatedResources({scope:snapshot.scope,program_fact_id:snapshot.program_fact_id,candidate_ids});}catch{/* resource failure is UNKNOWN, not zero or a science blockage */}
   if(!await grantCurrent())throw deny();
-  const result=projectManagerAutonomousSeasonPlanV1({scope:snapshot.scope,program_fact_id:snapshot.program_fact_id,...plan.context,preview,resources,engineering_qualifications,now_ms:Date.now()},previous);issuedPlans.set(result,snapshot);exactResources.set(result,resources);return result;
+  const settled_candidate_ids=engineering_qualifications.some(validModeledNTopQualificationV1)?await planning.readSettledCandidateIds?.():undefined;
+  if(!await grantCurrent())throw deny();
+  const result=projectManagerAutonomousSeasonPlanV1({settled_candidate_ids,scope:snapshot.scope,program_fact_id:snapshot.program_fact_id,...plan.context,preview,resources,engineering_qualifications,now_ms:Date.now()},previous);issuedPlans.set(result,snapshot);exactResources.set(result,resources);return result;
  }
  // Separate internal permitted write transaction; ordinary readSnapshot
  // remains READ ONLY. Only a plan object issued by this reader is accepted.

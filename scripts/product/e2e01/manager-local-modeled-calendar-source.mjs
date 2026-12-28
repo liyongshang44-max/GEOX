@@ -30,10 +30,19 @@ const window=w=>w&&Number.isSafeInteger(w.start_minute_utc)&&Number.isSafeIntege
 const permit=(v,a,metrics)=>v&&v.mode==='TEST_ONLY'&&v.source_lane==='SIMULATED_DEV_ONLY'&&v.production_hold===true&&v.physical_execution===false&&id(v.approval_ref)&&v.approval_ref!==a.approval_ref&&
  Number.isSafeInteger(v.approved_at_ms)&&v.approved_at_ms<=Date.now()&&Number.isSafeInteger(v.valid_until_ms)&&v.valid_until_ms>Date.now()&&v.valid_until_ms<=a.valid_until_ms&&
  !!v.devices&&Object.keys(v.devices).length===Object.keys(metrics).length&&roleIds(v,metrics).every(id)&&new Set(roleIds(v,metrics)).size===Object.keys(metrics).length;
+const validPhenotypeDuration=(n,maxAge)=>dwell(n.phenotype_hold_ms)&&n.phenotype_hold_ms<=n.dwell_ms&&n.phenotype_hold_ms<=maxAge;
+// Explicit source-world stability is bounded by raw observation custody and
+// the admitted wall lease; no leaf threshold or thermal estimate is supplied.
+export function modeledNTopPhenotypeIntervalV1({n_top:n,max_age_ms,observed_at_ms:t,retained_at_ms:r,lease_until_ms:lease}){
+ if(!n||!validPhenotypeDuration(n,max_age_ms)||![t,r,lease,n.approved_at_ms,n.valid_until_ms,max_age_ms].every(Number.isSafeInteger)||t<n.approved_at_ms||r<t)return null;
+ const next=t+n.phenotype_hold_ms,valid=Math.min(next,n.valid_until_ms,lease,t+max_age_ms);
+ return Number.isSafeInteger(next)&&valid>r?{next_change_not_before_ms:next,valid_until_ms:valid}:null;
+}
 function validReviews(a){
  if(a.wall_schedule!==undefined&&(!a.wall_schedule||Object.keys(a.wall_schedule).length!==2||!dayOffset(a.wall_schedule.pause_after_day_offset,a)||a.wall_schedule.pause_after_day_offset>=a.daily_extrema.length||
    !Number.isSafeInteger(a.wall_schedule.resume_at_ms)||a.wall_schedule.resume_at_ms>=a.valid_until_ms))return false;
  const n=a.n_top,h=a.harvest;
+ if(n?.phenotype_hold_ms!==undefined&&!validPhenotypeDuration(n,a.max_age_ms))return false;
  if(n!==undefined&&(!permit(n,a,nMetrics)||!dayOffset(n.modeled_day_offset,a)||!dwell(n.dwell_ms)||
    !Number.isSafeInteger(n.stage?.leaf_collar_count)||!number(n.stage.leaf_collar_count,0,100)||!bool(n.stage.exceptionally_cold_wet_spring)||!bool(n.stage.low_mineralization_concern)||
    !number(n.sample?.sample_nmin,0,100000)||!number(n.sample.sample_depth_top,0,1000)||!number(n.sample.sample_depth_bottom,0,1000)||n.sample.sample_depth_bottom<=n.sample.sample_depth_top||!number(n.sample.sample_row_distance,0,1000)||
@@ -74,7 +83,7 @@ export function prepareManagerLocalModeledCalendarSourceV1({writerPool,readerPoo
  if(a.wall_schedule&&a.wall_schedule.resume_at_ms>=until)throw Error('MODELED_CALENDAR_REVIEW_OUTSIDE_OWNER_LEASE');
  const roleBindingValid=(p,metrics)=>Object.keys(metrics).every(k=>{const b=c.bindings.find(x=>x.device_id===p.devices[k]);return !!b&&digest(b.observations)===digest(metrics[k].map(([metric,unit])=>({metric,unit})))&&b.source===source;});
  if(a.n_top&&!roleBindingValid(a.n_top,nMetrics)||a.harvest&&!roleBindingValid(a.harvest,hMetrics))throw Error('MODELED_CALENDAR_REVIEW_BINDING_NOT_ADMITTED');
- let closed=false,stalled=false,verified=false,checking=null,active=null,draining=null,journalRef=null,modeled_day=c.start_day,complete=0,anchor=null,sowing=null,history=null,dwellUntil=0,nPermit=null,hPermit=null;
+ let closed=false,stalled=false,verified=false,checking=null,active=null,draining=null,journalRef=null,modeled_day=c.start_day,complete=0,anchor=null,sowing=null,history=null,dwellUntil=0,nPermit=null,hPermit=null,phenotype=null,phenotypeVerified=false;
  const reviewed=new Set();
  const live=()=>!closed&&!stalled&&Date.now()<until&&current()===true&&sourceCurrent()===true;
  const assertLive=()=>{if(!live())throw Error('MODELED_CALENDAR_SOURCE_NOT_CURRENT');};
@@ -173,12 +182,68 @@ export function prepareManagerLocalModeledCalendarSourceV1({writerPool,readerPoo
   for(let i=0;i<metrics.length;i++)raw.push(await emit(device,metrics[i][0],values[i],metrics[i][1],t));
   if(!await annotateRaw({device_id:device,wall_observed_at_ms:t,source_event_ref:raw[0].obs,primary_raw_fact_id:raw[0].raw,raw_fact_ids:raw.map(r=>r.raw),kind:'OBSERVATION'})||!await flush(journal))throw Error('MODELED_REVIEW_RAW_ADMISSION_UNAVAILABLE');
   console.log('D28_MODELED_REVIEW_RAW_RETAINED',JSON.stringify({role,device_id:device,modeled_day,actual_wall_observed_at:iso(t),raw_fact_ids:raw.map(r=>r.raw),calendar_sha256:hash,test_only:true,actual_field_date:false}));
+  return history.admissions.find(x=>x.source_event_ref===raw[0].obs);
+ }
+ // An optional independently specified model-world phenotype envelope.
+ // The original stage observation is retained first; the source never infers
+ // future biological dates, a threshold, or a permissible operation.
+ const phenotypeSource='test-only/independent-n-top-phenotype/v1',phenotypeType='simulated_n_top_phenotype_interval_v1';
+ const stageSemantics='INDEPENDENT_DIRECT_MODELED_LEAF_STAGE_STABLE_NOT_REAL_PHENOLOGY_QUALIFICATION';
+ function phenotypeCurrent(record){
+  if(!live()||!phenotypeVerified||!phenotype||!record||!currentPermit(nPermit,nPermit)||Date.now()>=phenotype.valid_until_ms||
+   modeled_day!==phenotype.modeled_day||complete!==a.n_top?.modeled_day_offset||!same(record.scope,s))return false;
+  const {proof_sha256,...body}=record;return proof_sha256===digest(body)&&digest(record)===digest(phenotype);
+ }
+ async function readNTopPhenotypeProof(){
+  phenotypeVerified=false;const p=phenotype;
+  if(!p||!live()||Date.now()>=p.valid_until_ms||modeled_day!==p.modeled_day||complete!==a.n_top?.modeled_day_offset||!journalRef)return null;
+  try{
+   if(!await readNTopSourceAdmission())return null;
+   const b=await readDeviceBinding(p.stage_device_id),h=await journalRef.readCalendarHistory();
+   if(!b||b.role!=='N_TOP_STAGE'||b.field_bound_ts_ms!==p.device_bound_at_ms||b.binding_fact_id!==p.binding_fact_id||b.registration_fact_id!==p.registration_fact_id||digest(b.skill_refs)!==digest(p.skill_refs)||
+     !h||!validateSimulatedScenarioHistoryIntegrityV1(c,h)||h.admissions.at(-1)?.modeled_day!==p.modeled_day)return null;
+   const st=h.admissions.filter(e=>e.device_id===p.stage_device_id&&e.modeled_day===p.modeled_day&&e.kind==='OBSERVATION').at(-1);
+   if(!st||st.admission_sha256!==p.stage_admission_sha256||st.source_event_ref!==p.source_event_ref||st.wall_observed_at_ms!==p.actual_observed_at_ms||st.primary_raw_fact_id!==p.primary_raw_fact_id||digest(st.raw_refs)!==digest(p.raw_refs))return null;
+   const rr=(await readerPool.query('SELECT occurred_at,source,record_json FROM public.facts WHERE fact_id=$1',[p.source_ref])).rows,r=rr[0];
+   if(rr.length!==1||r.source!==phenotypeSource||r.record_json.type!==phenotypeType||ms(r.occurred_at)!==p.actual_retained_at_ms||digest(r.record_json.payload)!==digest(p))return null;
+   const rawRows=(await readerPool.query('SELECT fact_id,occurred_at,source,record_json FROM public.facts WHERE fact_id=ANY($1::text[])',[p.raw_fact_ids])).rows,
+    rawValues=[a.n_top.stage.leaf_collar_count,a.n_top.stage.exceptionally_cold_wet_spring,a.n_top.stage.low_mineralization_concern,p.modeled_day,hash],
+    metrics=[...nMetrics.stage,[dayMetric,'ISO_DATE'],[hashMetric,'sha256']];
+   if(rawRows.length!==metrics.length||!metrics.every(([metric,unit],i)=>{
+    const f=rawRows.find(x=>x.fact_id==='raw_'+sha256([s.tenant_id,p.stage_device_id,metric,p.actual_observed_at_ms].join('|'))),j=f?.record_json,v=j?.payload;
+    return f?.source===source&&ms(f.occurred_at)===p.actual_observed_at_ms&&j?.type==='raw_telemetry_v1'&&j.entity?.tenant_id===s.tenant_id&&j.entity?.device_id===p.stage_device_id&&
+     v?.source===source&&v.metric===metric&&v.unit===unit&&v.value===rawValues[i]&&v.ts_ms===p.actual_observed_at_ms&&v.source_lane==='SIMULATED_DEV_ONLY'&&v.is_simulated===true&&v.formal_eligible===false&&p.raw_refs.includes(f.fact_id+':'+digest([v.value,unit,v.ts_ms]));
+   }))return null;
+   phenotypeVerified=true;
+   return phenotypeCurrent(p)?structuredClone(p):null;
+  }catch{return null;}
+ }
+ async function retainPhenotype(stage){
+  const n=a.n_top;if(n.phenotype_hold_ms===undefined)return;
+  const b=await readDeviceBinding(n.devices.stage);
+  if(!b||b.role!=='N_TOP_STAGE'||!stage||stage.modeled_day!==modeled_day||stage.device_id!==n.devices.stage||
+    stage.device_bound_at_ms!==b.field_bound_ts_ms||!await readNTopSourceAdmission())throw Error('MODELED_N_TOP_PHENOTYPE_SOURCE_NOT_CURRENT');
+  const observed=stage.wall_observed_at_ms,retained=Date.now(),interval=modeledNTopPhenotypeIntervalV1({n_top:n,max_age_ms:binding(n.devices.stage).max_age_ms,observed_at_ms:observed,retained_at_ms:retained,lease_until_ms:until});
+  if(!interval||!live())return;
+  const body={scope:structuredClone(s),calendar_sha256:hash,modeled_day,source_event_ref:stage.source_event_ref,primary_raw_fact_id:stage.primary_raw_fact_id,raw_fact_ids:stage.raw_refs.map(r=>r.split(':')[0]),
+   stage_admission_sha256:stage.admission_sha256,raw_refs:stage.raw_refs,leaf_collar_count:n.stage.leaf_collar_count,actual_observed_at_ms:observed,actual_retained_at_ms:retained,...interval,
+   source_approval_ref:n.approval_ref,stage_device_id:n.devices.stage,device_bound_at_ms:b.field_bound_ts_ms,binding_fact_id:b.binding_fact_id,registration_fact_id:b.registration_fact_id,skill_refs:b.skill_refs,
+   owner_source_sha256:digest(n),stage_semantics:stageSemantics,source_lane:'SIMULATED_DEV_ONLY',formal_eligible:false,...flags,
+   source_ref:'test:ntop-phenotype-'+digest([s,n.approval_ref,stage.source_event_ref]).slice(0,48)};
+  const signed={...body,proof_sha256:digest(body)};
+  const q=await writerPool.query('INSERT INTO public.facts(fact_id,occurred_at,source,record_json) VALUES($1,$2,$3,$4::jsonb) ON CONFLICT(fact_id) DO NOTHING RETURNING fact_id',[signed.source_ref,iso(retained),phenotypeSource,JSON.stringify({type:phenotypeType,payload:signed})]);
+  if(q.rowCount!==1)throw Error('MODELED_N_TOP_PHENOTYPE_RETAIN_UNAVAILABLE');
+  phenotype=signed;
+  const actual=await readNTopPhenotypeProof();
+  if(!actual)throw Error('MODELED_N_TOP_PHENOTYPE_READBACK_UNAVAILABLE');
+  console.log('D30_N_TOP_INDEPENDENT_PHENOTYPE_INTERVAL_RETAINED',JSON.stringify({source_ref:actual.source_ref,proof_sha256:actual.proof_sha256,source_event_ref:actual.source_event_ref,actual_observed_at_ms:actual.actual_observed_at_ms,valid_until_ms:actual.valid_until_ms,next_change_not_before_ms:actual.next_change_not_before_ms,modeled_day:actual.modeled_day,test_only:true,action_authority:false}));
  }
  async function emitNTop(journal){
   const n=a.n_top;
   if(!await readNTopSourceAdmission()){console.log('D28_N_TOP_RAW_SUPPORT_UNAVAILABLE');return false;}
   const st=n.stage,lab=n.sample,access=n.access,weather=n.weather;
-  await emitReviewGroup('stage',n,nMetrics.stage,[st.leaf_collar_count,st.exceptionally_cold_wet_spring,st.low_mineralization_concern],journal);
+  const stage=await emitReviewGroup('stage',n,nMetrics.stage,[st.leaf_collar_count,st.exceptionally_cold_wet_spring,st.low_mineralization_concern],journal);
+  await retainPhenotype(stage);
   await emitReviewGroup('sample',n,nMetrics.sample,[lab.sample_nmin,lab.sample_depth_top,lab.sample_depth_bottom,lab.sample_row_distance],journal);
   await emitReviewGroup('access',n,nMetrics.access,[access.n_top_trafficable],journal);
   const start=Date.now(),end=Math.min(start+weather.window_duration_ms,n.valid_until_ms,until);
@@ -225,7 +290,7 @@ export function prepareManagerLocalModeledCalendarSourceV1({writerPool,readerPoo
   if(anchor===null)anchor=Date.now();
   // Raw group and source dwell are independently timed. No evaluation result,
   // work receipt, or resource availability controls weather progression.
-  if(a.n_top&&complete===a.n_top.modeled_day_offset&&reviewed.has('N_TOP:'+complete))await readNTopSourceAdmission();
+  if(a.n_top&&complete===a.n_top.modeled_day_offset&&reviewed.has('N_TOP:'+complete)){await readNTopSourceAdmission();if(phenotype)await readNTopPhenotypeProof();}
   if(a.harvest&&reviewed.has('HARVEST:'+complete))await readHarvestSourceAdmission();
   if(Date.now()<dwellUntil)return true;
   // Catch up only owner-scheduled logical days whose independent wall
@@ -265,6 +330,25 @@ export function prepareManagerLocalModeledCalendarSourceV1({writerPool,readerPoo
   const first=state.history.admissions.find(x=>x.modeled_day===state.modeled_day),sown=state.history.admissions.find(x=>x.kind==='SOWING_RECEIPT');
   return first&&sown?{modeled_day:state.modeled_day,modeled_sowing_day:sown.modeled_day,actual_wall_observed_at_ms:first.wall_observed_at_ms,complete_daily_count:state.complete_daily_count,calendar_sha256:hash}:null;
  }
+ // Trigger custody is separate from fixed stage evidence. The latest genuine
+ // original calendar event may be access/weather or independent delivery.
+ // Receipt feedback is not accepted as a new authority-bearing trigger.
+ async function readCurrentNTopTriggerRef(){
+  const p=await readNTopPhenotypeProof();
+  if(!p)return null;
+  const state=await readCalendarState(),e=state?.history.admissions.at(-1);
+  if(!state||!e||e.modeled_day!==p.modeled_day||e.kind!=='OBSERVATION'||e.wall_observed_at_ms<p.actual_observed_at_ms||
+   !(Object.entries(nMetrics).some(([role,metrics])=>e.device_id===a.n_top.devices[role]&&e.primary_metric===metrics[0][0])||
+     c.bindings.some(b=>b.device_id===e.device_id&&b.observations.some(m=>m.metric==='stock_delivery_quantity'&&m.unit==='kg'))&&e.primary_metric==='stock_delivery_quantity'))return null;
+  const b=await readDeviceBinding(e.device_id),rows=(await readerPool.query('SELECT occurred_at,source,record_json FROM public.facts WHERE fact_id=$1',[e.primary_raw_fact_id])).rows,r=rows[0],v=r?.record_json?.payload,contract=binding(e.device_id);
+  if(!b||!contract||b.field_bound_ts_ms!==e.device_bound_at_ms||Date.now()-e.wall_observed_at_ms>=contract.max_age_ms||
+    rows.length!==1||r.source!==source||ms(r.occurred_at)!==e.wall_observed_at_ms||r.record_json.type!=='raw_telemetry_v1'||r.record_json.entity?.tenant_id!==s.tenant_id||r.record_json.entity?.device_id!==e.device_id||
+    v?.metric!==e.primary_metric||v.ts_ms!==e.wall_observed_at_ms||v.source_lane!=='SIMULATED_DEV_ONLY'||v.is_simulated!==true||v.formal_eligible!==false||
+    !e.raw_refs.includes(e.primary_raw_fact_id+':'+digest([v.value,v.unit,v.ts_ms]))||!phenotypeCurrent(p))return null;
+  const after=await journalRef.readCalendarHistory();
+  return after?.history_sha256===state.history.history_sha256&&phenotypeCurrent(p)?e.source_event_ref:null;
+ }
+ const assertNTopTriggerCurrent=async ref=>id(ref)&&await readCurrentNTopTriggerRef()===ref;
  return {calendar:structuredClone(c),annotateRaw,flush,refresh,readCalendarState,readSowingTransitionProof,readCurrentModeledDay,
-  readNTopSourceAdmission,assertNTopSourceAdmissionCurrent,readHarvestSourceAdmission,assertHarvestSourceAdmissionCurrent,close(){closed=true;nPermit=null;hPermit=null;}};
+  readNTopSourceAdmission,assertNTopSourceAdmissionCurrent,readNTopPhenotypeProof,assertNTopPhenotypeProofCurrent:phenotypeCurrent,readCurrentNTopTriggerRef,assertNTopTriggerCurrent,assertNTopPhenotypeSourceCurrent:ref=>!!phenotype&&phenotype.source_event_ref===ref&&phenotypeCurrent(phenotype),readHarvestSourceAdmission,assertHarvestSourceAdmissionCurrent,close(){closed=true;nPermit=null;hPermit=null;}};
 }

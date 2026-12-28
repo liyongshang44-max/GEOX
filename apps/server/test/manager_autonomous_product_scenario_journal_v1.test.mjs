@@ -44,6 +44,15 @@ test('combined separately admitted season cannot spend water before verified sow
  assert.throws(()=>createIsolatedAutonomousProductJournalV1({...config,season_work_approval_ref:undefined}),/PRODUCT_PRESEASON_WORK_ADMISSION_REQUIRED/);
  await put('CONSENT',null);
  const j=createIsolatedAutonomousProductJournalV1(config);
+ const topLimit={candidate_id:'TEST_ONLY_N_TOP_WORK',kind:'TOP_DRESSING_SIMULATION',quantity_unit:'KG_PRODUCT',engineering_source_ref:'n-top-qualification-source',max_quantity:500,currency:'EUR',max_cost:100};
+ const topConfig={...config,work_limits:[base,sow,topLimit],n_top_work_approval_ref:'independent-top-approval'};
+ assert.throws(()=>createIsolatedAutonomousProductJournalV1({...config,work_limits:[base,sow,topLimit]}),/PRODUCT_WORK_LIMITS/);
+ assert.throws(()=>createIsolatedAutonomousProductJournalV1({...topConfig,n_top_work_approval_ref:season_work_approval_ref}),/PRODUCT_N_TOP_MODELED_ADMISSION_REQUIRED/);
+ assert.throws(()=>createIsolatedAutonomousProductJournalV1({...topConfig,work_limits:[base,sow]}),/PRODUCT_N_TOP_MODELED_ADMISSION_REQUIRED/);
+ const noDurableTop=createIsolatedAutonomousProductJournalV1(topConfig);
+ assert.equal(await noDurableTop.readCurrentNTopReviewRecord(),null,'old durable consent cannot become new top permission');
+ assert.equal(await noDurableTop.readWorkReceiptState({scope,actor_id}),null);
+ assert.equal(await j.readCurrentNTopReviewRecord(),null,'legacy consent cannot issue modeled top qualification');
  const emit=async(device_id,metric,unit,value,ts)=>{const telemetry_id=sha256(['t',device_id,metric,ts].join('|')),fact_id='raw_'+telemetry_id,record={type:'raw_telemetry_v1',schema_version:1,entity:{tenant_id:'t',device_id},occurred_at:iso(ts),payload:{telemetry_id,source:'sim',metric,unit,value,ts_ms:ts,source_lane:'SIMULATED_DEV_ONLY',is_simulated:true,formal_eligible:false,evidence_level:'DEBUG'}};await query('INSERT INTO public.facts VALUES($1,$2,$3,$4::jsonb)',[fact_id,record.occurred_at,'sim',JSON.stringify(record)]);return {fact_id,ref:fact_id+':'+digest([value,unit,ts]),metric,value};};
  const event=async(device_id,n,ts,values,kind='OBSERVATION')=>{const obs=[];for(const [metric,unit,value] of values)obs.push(await emit(device_id,metric,unit,value,ts));const primary=obs[0],a=await emit(device_id,'day','ISO_DATE',day(n),ts),b=await emit(device_id,'calendar_hash','sha256',calendarHash,ts),ref=typeof primary.value==='number'?'obs_'+sha256(['t','f',device_id,primary.metric,ts,primary.fact_id].join('|')):primary.fact_id;return {obs,event:{source_event_ref:ref,primary_raw_fact_id:primary.fact_id,device_id,modeled_day:day(n),wall_observed_at_ms:ts,raw_fact_ids:[...obs,a,b].map(x=>x.fact_id),kind}};};
  const plan=(rev,mark,lines)=>({scope:scope6,program_fact_id:'prf',status:'REFERENCE_ARRANGEMENT',revision:rev,semantic_sha256:mark.repeat(64),source_science_sha256:mark.repeat(64),resource_source_ref:'resource-'+mark,lines,changes:[],resource_status:'SIMULATED_RESOURCE_REFERENCE_CURRENT',optimization_status:'NO_COMPARABLE_SCIENTIFIC_YIELD_COST_OUTCOMES',...flags});
