@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {digest} from '../field/soil_csv_p2_v1.ts';
-import {manualModeledEffectFactIdV1,verifyManagerManualModeledEffectV1} from './manager_manual_modeled_effect_v1.ts';
+import {digest} from '../src/domain/field/soil_csv_p2_v1.ts';
+import {manualModeledEffectFactIdV1,verifyManagerManualModeledEffectV1} from '../src/domain/program/manager_manual_modeled_effect_v1.ts';
 const pg=process.env.GEOX_TEST_SOWING_PGLITE_MODULE;
 test('independent effect proof is unique scoped current custody, not a declaration or stock posting',{skip:!pg},async t=>{
  const {PGlite}=await import(pg),db=new PGlite();t.after(()=>db.close());
