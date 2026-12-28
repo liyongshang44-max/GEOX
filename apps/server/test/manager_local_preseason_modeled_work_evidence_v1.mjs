@@ -9,7 +9,7 @@ import {validatePreparedSimulatedMeasureIntegrityV1,validateObservedSimulatedMea
 import {verifyManagerLocalI1ReaderPoolV1} from '../../../scripts/product/e2e01/manager-local-i1-retained-basis.mjs';
 const keys=['tenant_id','project_id','group_id','field_id','season_id','program_id'];
 const same=(a,b,k)=>k.every(x=>typeof a?.[x]==='string'&&a[x]===b?.[x]);
-export async function readD26PreseasonEvidenceV1({connectionFile,owner,program,observed,status,observations,pairs,effects,verified,stockEffects}){
+export async function readD26PreseasonEvidenceV1({connectionFile,owner,program,observed,status,observations,pairs,effects,verified,stockEffects,seasonReview}){
  const info=await lstat(connectionFile);assert(info.isFile()&&!info.isSymbolicLink()&&(info.mode&0o077)===0&&info.size<4096);
  const cfg=JSON.parse(await readFile(connectionFile,'utf8')),role='geox_i1_isolated_reader_v1';
  assert.equal(cfg.schema,'geox.manager.local-isolated-i1-connection.v1');assert.equal(cfg.database,'geox_pv02_i1_test');assert.equal(cfg.host,'127.0.0.1');assert(Number.isSafeInteger(cfg.port)&&cfg.port>1023&&cfg.port<=65535);
@@ -20,7 +20,8 @@ export async function readD26PreseasonEvidenceV1({connectionFile,owner,program,o
   const c=await pool.connect();try{
    await c.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');const q=async(sql,args)=>(await c.query(sql,args)).rows;
    const readFact=async(id)=>{const rows=await q('SELECT fact_id,source,occurred_at,record_json FROM public.facts WHERE fact_id=$1',[id]);assert.equal(rows.length,1);return rows[0];};
-   const scope={...Object.fromEntries(keys.map(k=>[k,program.payload[k]])),program_fact_id:program.fact_id},exact=Object.keys(scope),w=owner.modeled_work,combined=w.purpose==='LIMITED_SIMULATED_SEASON_TEST_ONLY';
+   const scope={...Object.fromEntries(keys.map(k=>[k,program.payload[k]])),program_fact_id:program.fact_id},exact=Object.keys(scope),w=owner.modeled_work,combined=w.purpose==='LIMITED_SIMULATED_SEASON_TEST_ONLY',referenceReview=combined&&!!w.nutrition&&!!w.harvest;
+   if(referenceReview)assert(seasonReview&&typeof seasonReview.waterApplied==='boolean');else assert(seasonReview===undefined);
    const pr=await readFact(program.fact_id);assert.equal(pr.source,'manager/field-program/v1');assert(!pr.record_json.payload.manager_reported_sowing);
    const consents=await q("SELECT fact_id,record_json FROM public.facts WHERE source='fop/autonomous/product-consent/test-only/v1' AND record_json#>>'{payload,program_fact_id}'=$1 ORDER BY occurred_at,fact_id LIMIT 3",[program.fact_id]);assert.equal(consents.length,2);
    const consent=consents.find(r=>r.record_json.payload.event==='CONSENT')?.record_json.payload.body.consent,terminal=consents.find(r=>r.record_json.payload.event==='TERMINAL')?.record_json.payload.body;assert(consent&&terminal);
@@ -31,7 +32,7 @@ export async function readD26PreseasonEvidenceV1({connectionFile,owner,program,o
    const work=rows.filter(r=>['WORK_CLAIM','WORK_RECEIPT'].includes(r.record_json.payload.kind));assert.equal(work.length,4);
    assert.equal(rows.filter(r=>['HARVEST_OBSERVATION'].includes(r.record_json.payload.kind)).length,0);
    if(!combined)assert.equal(rows.filter(r=>['CLAIM','RECEIPT','SCENARIO_DAY'].includes(r.record_json.payload.kind)).length,0);
-   else assert.equal(rows.filter(r=>['CLAIM','RECEIPT'].includes(r.record_json.payload.kind)).length,2);
+   else assert.equal(rows.filter(r=>['CLAIM','RECEIPT'].includes(r.record_json.payload.kind)).length,referenceReview&&!seasonReview.waterApplied?0:2,'NO_UNRESOLVED_OR_DUPLICATED_WATER_CLAIM');
    const claims=work.filter(r=>r.record_json.payload.kind==='WORK_CLAIM'),receipts=work.filter(r=>r.record_json.payload.kind==='WORK_RECEIPT');assert.equal(claims.length,2);assert.equal(receipts.length,2);
    const cps=rows.filter(r=>r.record_json.payload.kind==='CHECKPOINT').map(r=>r.record_json.payload.body.event.checkpoint);
    const rs=receipts.map(r=>r.record_json.payload.body.event.receipt);assert.deepEqual(rs.map(r=>r.prepared.kind),['BASE_FERTILIZATION','SOWING']);
@@ -73,11 +74,52 @@ export async function readD26PreseasonEvidenceV1({connectionFile,owner,program,o
     }
     const model=thermal.at(-1);assert(model&&model.actual_sowing_established===false&&model.observed_phenology===false);
     assert(model.calendar.logical_as_of.slice(0,10)===weather.at(-1).modeled_day);
-    const water=rows.find(r=>r.record_json.payload.kind==='RECEIPT')?.record_json.payload.body.event.receipt;
-    assert.equal(water?.sowing_transition_proof?.sowing_receipt_id,rs[1].receipt_id);assert.equal(water.sowing_transition_proof.sowing_effect_ref,effects[1].source_ref);
-    assert.equal(water.sowing_transition_proof.sowing_effect_sha256,(await readFact(effects[1].source_ref)).record_json.payload.source_sha256);
-    assert.equal(water.cycle_proof?.previous_effect_receipt_id,null);assert(water.cycle_proof?.logical_time&&Date.parse(water.cycle_proof.logical_time)>=weather.at(-1).wall_observed_at_ms);
-    season={calendar_sha256,history_sha256:h.history_sha256,modeled_sowing_day:sow[0].modeled_day,actual_sowing_day:null,complete_temperature_days:weather.length,modeled_thermal:model,water_sowing_transition_proof:water.sowing_transition_proof,actual_water_hour:water.cycle_proof.logical_time};
+    const water=rows.find(r=>r.record_json.payload.kind==='RECEIPT')?.record_json.payload.body.event.receipt??null;
+    if(!referenceReview||seasonReview.waterApplied){
+     assert.equal(water?.sowing_transition_proof?.sowing_receipt_id,rs[1].receipt_id);assert.equal(water.sowing_transition_proof.sowing_effect_ref,effects[1].source_ref);
+     assert.equal(water.sowing_transition_proof.sowing_effect_sha256,(await readFact(effects[1].source_ref)).record_json.payload.source_sha256);
+     assert.equal(water.cycle_proof?.previous_effect_receipt_id,null);assert(water.cycle_proof?.logical_time);
+     if(referenceReview){
+      const schedule=w.source.calendar.wall_schedule,waterH=Date.parse(water.cycle_proof.logical_time);
+      assert(waterH>=weather[schedule.pause_after_day_offset-1].wall_observed_at_ms);
+      assert(weather[schedule.pause_after_day_offset].wall_observed_at_ms>=schedule.resume_at_ms&&schedule.resume_at_ms>waterH);
+     }else assert(Date.parse(water.cycle_proof.logical_time)>=weather.at(-1).wall_observed_at_ms);
+    }else assert.equal(water,null);
+    season={calendar_sha256,history_sha256:h.history_sha256,modeled_sowing_day:sow[0].modeled_day,actual_sowing_day:null,complete_temperature_days:weather.length,modeled_thermal:model,water_sowing_transition_proof:water?.sowing_transition_proof??null,actual_water_hour:water?.cycle_proof.logical_time??null};
+    if(referenceReview){
+     const schedule=w.source.calendar.wall_schedule,n=w.source.calendar.n_top,hv=w.source.calendar.harvest,dayAt=o=>new Date(Date.parse(sow[0].modeled_day)+o*86400000).toISOString().slice(0,10);
+     assert(weather[schedule.pause_after_day_offset-1].wall_observed_at_ms<schedule.resume_at_ms&&weather[schedule.pause_after_day_offset].wall_observed_at_ms>=schedule.resume_at_ms);
+     const expected=[{day:dayAt(n.modeled_day_offset),devices:Object.values(n.devices)},...hv.observations.map(x=>({day:dayAt(x.modeled_day_offset),devices:Object.values(hv.devices)}))];
+     const rawResult=[];
+     for(const group of expected)for(const device of group.devices){
+      const actual=admissions.filter(a=>a.modeled_day===group.day&&a.device_id===device&&a.kind==='OBSERVATION');assert(actual.length>=1);
+      for(const a of actual){
+       const marker=seasonReview.rawMarkers.find(m=>m.device_id===device&&m.modeled_day===group.day&&Date.parse(m.actual_wall_observed_at)===a.wall_observed_at_ms);assert(marker&&marker.actual_field_date===false);
+       const raw=await Promise.all(a.raw_refs.map(async ref=>{const [id,sha]=ref.split(':');const f=await readFact(id),p=f.record_json.payload;assert.equal(f.record_json.entity.device_id,device);assert.equal(p.ts_ms,a.wall_observed_at_ms);assert.equal(digest([p.value,p.unit,p.ts_ms]),sha);assert.equal(p.is_simulated,true);assert.equal(p.formal_eligible,false);return {fact_id:f.fact_id,metric:p.metric,value:p.value,unit:p.unit};}));
+       assert(marker.raw_fact_ids.every(id=>raw.some(x=>x.fact_id===id)));rawResult.push({device_id:device,modeled_day:group.day,wall_observed_at_ms:a.wall_observed_at_ms,source_event_ref:a.source_event_ref,raw});
+      }
+     }
+     const nday=dayAt(n.modeled_day_offset),reviews=rows.filter(r=>['SCENARIO_N_TOP_REVIEW','SCENARIO_REVIEW_HOLD','SCENARIO_HARVEST_REVIEW'].includes(r.record_json.payload.kind)).map(r=>({fact_id:r.fact_id,at:new Date(r.occurred_at).getTime(),event:r.record_json.payload.body.event}));
+     const short=reviews.find(r=>r.event.kind==='SCENARIO_REVIEW_HOLD'&&r.event.result.review==='N_TOP'&&r.event.result.reason==='N_TOP_RESOURCE_SHORTFALL'&&r.event.result.modeled_day===nday);
+     const ref=reviews.find(r=>r.event.kind==='SCENARIO_N_TOP_REVIEW'&&r.event.result.modeled_day===nday&&r.event.result.review_sha256===seasonReview.progress.topdressing_review_reference?.review_sha256&&(!short||r.at>=short.at));assert(short&&ref);
+     assert.equal(ref.event.result.status,'CONDITIONAL_REVIEW_SLOT');assert.equal(ref.event.result.action_authority,false);assert.equal(ref.event.result.application_schedule_established,false);
+     assert.equal(ref.event.result.review_sha256,seasonReview.progress.topdressing_review_reference.review_sha256);
+     const deliveries=admissions.filter(a=>a.device_id===w.devices.fertilizer_applicator_id&&a.primary_metric==='stock_delivery_quantity');assert.equal(deliveries.length,1,'INDEPENDENT_MODELED_DELIVERY_EXACTLY_ONCE');
+     const d=deliveries[0],delivery=w.devices.n_top_replenishment,deliveryFact=await readFact(d.primary_raw_fact_id);assert.equal(d.modeled_day,nday);assert.equal(deliveryFact.record_json.payload.value,delivery.delivery_kg);assert.equal(deliveryFact.record_json.payload.unit,'kg');
+     assert(d.wall_observed_at_ms>=Math.min(...admissions.filter(a=>a.modeled_day===nday).map(a=>a.wall_observed_at_ms))+delivery.delay_ms);
+     const retainedDelivery=seasonReview.stockMarkers.find(m=>m.event==='D28_N_TOP_INDEPENDENT_DELIVERY_RETAINED'&&m.raw_quantity_fact_id===deliveryFact.fact_id);assert(retainedDelivery&&retainedDelivery.actual_quantity===null);
+     const retainedStock=seasonReview.stockMarkers.find(m=>m.event==='D28_N_TOP_STOCK_AFTER_DELIVERY'&&m.delivery_source_ref===delivery.source_ref);assert(retainedStock&&retainedStock.actual_quantity===null);
+     const stockFact=await readFact(retainedStock.raw_stock_fact_id),stock=stockFact.record_json.payload;assert.equal(stock.metric,'stock_quantity');assert.equal(stock.unit,'kg');assert(Math.abs(stock.value-(w.devices.fertilizer.initial_stock-rs[0].simulated_observed_quantity+delivery.delivery_kg))<1e-6);
+     assert(short.at<=new Date(stockFact.occurred_at).getTime()&&ref.at>=new Date(stockFact.occurred_at).getTime());
+     assert.equal(reviews.filter(r=>r.event.kind==='SCENARIO_HARVEST_REVIEW').length,0,'UNKNOWN_SOURCE_RIGHTS_CANNOT_PRODUCE_POSITIVE_TECHNICAL_REFERENCE');
+     const harvestHolds=reviews.filter(r=>r.event.kind==='SCENARIO_REVIEW_HOLD'&&r.event.result.review==='HARVEST');
+     const held=harvestHolds.find(r=>r.event.result.reason==='HARVEST_SOURCE_ORIGINAL_OR_RIGHTS_NOT_ESTABLISHED'&&r.event.result.modeled_day===dayAt(hv.observations.at(-1).modeled_day_offset));
+     assert(held&&held.event.result.harvest_decision&&!held.event.result.action_authority);const hd=held.event.result.harvest_decision;
+     assert.equal(hd.status,'HOLD');assert.equal(hd.technical_review_sha256,null);assert.equal(hd.scientific_qualification,'NOT_ESTABLISHED');assert.equal(hd.harvest_schedule_established,false);assert.equal(hd.modeled_harvest_effect_established,false);assert.equal(hd.modeled_harvest_mass_kg,null);assert.equal(hd.actual_harvest_mass_kg,null);
+     assert(held.event.result.next_check_at_ms>held.event.result.checked_at_ms);
+     assert.equal(model.stage.resolved_biological_stage,'R6_OR_LATER_MODEL_ESTIMATE');assert.equal(w.harvest.world.source_original_ref,null);assert.equal(w.harvest.world.rights_evidence_ref,null);
+     season.reviews={raw_roles:rawResult,independent_delivery:{fact_id:deliveryFact.fact_id,stock_fact_id:stockFact.fact_id,modeled_delivery_kg:delivery.delivery_kg,actual_quantity:null},nutrient_shortfall:{fact_id:short.fact_id,result:short.event.result},nutrient_reference:{fact_id:ref.fact_id,result:ref.event.result},harvest_hold:{fact_id:held.fact_id,result:held.event.result},harvest_schedule_established:false,modeled_harvest_mass_kg:null,actual_harvest_mass_kg:null};
+    }
    }
    await c.query('COMMIT');return {consent_count:1,work_claim_count:2,work_receipt_count:2,cold_wait:true,source_observations:observations,modeled_results:result,...(season?{season}:{}),terminal_reason:terminal.reason,test_only:true,physical_execution:false,actual_business_complete:false};
   }catch(e){await c.query('ROLLBACK');throw e;}finally{c.release();}

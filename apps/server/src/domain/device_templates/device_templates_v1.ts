@@ -25,6 +25,7 @@ export type DeviceTemplateV1 = {
   template_code:string;
   // Isolated resource-only installation, not scientific observation.
   simulated_resource_role?:'SEED_STOCK'|'N_STOCK';
+  simulated_review_source?:true;
   capabilities: string[];
   observation_descriptor_version: string;
   observation_metrics: readonly DeviceObservationMetricDescriptorV1[];
@@ -36,6 +37,12 @@ export type DeviceTemplateV1 = {
 };
 
 export const DEVICE_TEMPLATES_V1: Record<string, DeviceTemplateV1> = {
+  simulated_review_source:{
+    template_code:'simulated_review_source',simulated_review_source:true,
+    observation_descriptor_version:'simulated-review-source-v1',observation_metrics:[],
+    capabilities:['simulated_review_observation'],required_observation_skills:[],default_inference_skills:[],
+    simulator_profile:{profile_code:'SIMULATED_REVIEW_ONLY_V1'},
+  },
   simulated_seed_drill: {
     template_code:'simulated_seed_drill',simulated_resource_role:'SEED_STOCK',
     observation_descriptor_version:'simulated-resource-v1',observation_metrics:[],

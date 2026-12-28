@@ -27,11 +27,11 @@ test('actual scenario journal reads raw bytes, admits monotonic modeled calendar
 test('combined separately admitted season cannot spend water before verified sow effect and current resolved original thermal history',{skip:!pg},async t=>{
  const {PGlite}=await import(pg),db=new PGlite();t.after(()=>db.close());
  const {prepareManagerModeledThermalInputFromAdmittedHistoryV1}=await import('../src/services/manager_simulated_sowing_thermal_v1.ts'),{runAutonomousVirtualIrrigationV1}=await import('../src/services/manager_autonomous_virtual_irrigation_v1.ts'),{CROP_THERMAL_METHOD_V1}=await import('../../../packages/crop-skills/src/index.js');
- await db.exec("CREATE TABLE public.facts(fact_id text PRIMARY KEY,occurred_at timestamptz NOT NULL,source text NOT NULL,record_json jsonb NOT NULL); CREATE TABLE public.field_index_v1(tenant_id text,project_id text,group_id text,field_id text);INSERT INTO public.field_index_v1 VALUES ('t','p','g','f');CREATE TABLE public.device_binding_index_v1(tenant_id text,device_id text,field_id text,bound_ts_ms bigint);INSERT INTO public.device_binding_index_v1 VALUES ('t','seedbed','f',10),('t','drill','f',10),('t','station','f',10),('t','root','f',10);");
+ await db.exec("CREATE TABLE public.facts(fact_id text PRIMARY KEY,occurred_at timestamptz NOT NULL,source text NOT NULL,record_json jsonb NOT NULL); CREATE TABLE public.field_index_v1(tenant_id text,project_id text,group_id text,field_id text);INSERT INTO public.field_index_v1 VALUES ('t','p','g','f');CREATE TABLE public.device_binding_index_v1(tenant_id text,device_id text,field_id text,bound_ts_ms bigint);INSERT INTO public.device_binding_index_v1 VALUES ('t','seedbed','f',10),('t','drill','f',10),('t','station','f',10),('t','root','f',10),('t','n-stage','f',10),('t','n-lab','f',10),('t','n-access','f',10),('t','n-weather','f',10);");
  const query=async(sql,args)=>{const r=await db.query(sql,args);return {...r,rowCount:r.rows.length||r.affectedRows||0};},pool={connect:async()=>({query,release(){}})};
  const scope={tenant_id:'t',project_id:'p',group_id:'g',field_id:'f',season_id:'s',program_id:'pr',program_fact_id:'prf'},scope6={...scope};delete scope6.program_fact_id;
  const flags={test_only:true,production_hold:true,physical_execution:false,action_authority:false},start=Date.parse('2031-04-01T00:00:00.000Z'),day=n=>new Date(start+n*86400000).toISOString().slice(0,10),iso=n=>new Date(n).toISOString(),bind=(device_id,observations)=>({device_id,source:'sim',max_age_ms:7200000,modeled_day_metric:'day',calendar_sha256_metric:'calendar_hash',observations:observations.map(([metric,unit])=>({metric,unit}))});
- const calendar={...flags,scope:scope6,program_fact_id:'prf',crop_code:'CORN',scenario_ref:'independent-calendar',start_day:day(0),end_day:day(110),bindings:[bind('seedbed',[['soil_temperature','celsius']]),bind('drill',[['receipt_token','sha256'],['receipt_quantity','seed']]),bind('station',[['daily_min_temp_f','degF'],['daily_max_temp_f','degF']]),bind('root',[['soil_moisture','%VWC']])]},calendarHash=simulatedScenarioCalendarDigestV1(calendar);
+ const calendar={...flags,scope:scope6,program_fact_id:'prf',crop_code:'CORN',scenario_ref:'independent-calendar',start_day:day(0),end_day:day(110),bindings:[bind('seedbed',[['soil_temperature','celsius']]),bind('drill',[['receipt_token','sha256'],['receipt_quantity','seed']]),bind('station',[['daily_min_temp_f','degF'],['daily_max_temp_f','degF']]),bind('root',[['soil_moisture','%VWC']]),bind('n-stage',[['leaf_collar_count','count']]),bind('n-lab',[['sample_nmin','kg_N/ha']]),bind('n-access',[['n_top_trafficable','bool']]),bind('n-weather',[['n_top_weather_access','bool']])]},calendarHash=simulatedScenarioCalendarDigestV1(calendar);
  const base={candidate_id:'N_BASE_REFERENCE',kind:'BASE_FERTILIZATION',quantity_unit:'KG_PRODUCT',max_quantity:50,currency:'EUR',max_cost:5},sow={candidate_id:'SOWING_REFERENCE',kind:'SOWING',quantity_unit:'SEEDS',max_quantity:100,currency:'EUR',max_cost:10};
  const approval_ref='combined-trial',actor_id='a',created_at_ms=1000,valid_until_ms=9001000,preseason_work_approval_ref='separate-preseason',season_work_approval_ref='separate-season',work_limits=[base,sow],interval_ms=5000,max_model_water_m3=1;
  let wall=created_at_ms,current=true;
@@ -78,10 +78,23 @@ test('combined separately admitted season cannot spend water before verified sow
    assert.equal(await j.readWorkReceiptState({scope,actor_id:'foreign'}),null);
   }
   return r;
- },finish:j.finish});
+ },async finish(r){
+  // Exact original pure virtual timing is verified under the durable
+  // current journal. A different claimed modeled end is not a receipt.
+  await assert.rejects(j.finish({...r,simulation:{...r.simulation,virtual_execution_time:{...r.simulation.virtual_execution_time,end_ts:r.simulation.virtual_execution_time.end_ts+1}}}),/PRODUCT_MULTI_CYCLE_RECEIPT_INVALID/);
+  await j.finish(r);
+ }});
  // Early stage cannot be upgraded to a water operation even by supplying a
  // contract-shaped hypothetical reference. No effect, no resolved stage.
- await advance(1,2);wall=3600100;let root=await event('root',2,wall,[['soil_moisture','%VWC',16]]);await j.admitCalendarEvents([root.event],day(2));const early=await thermal();assert.equal(early.stage.resolved_biological_stage,null);
+ await advance(1,2);
+ assert.equal(await j.projectCalendarNTopInputHold('N_TOP_REFERENCE_SOURCE_ADMISSION_REQUIRED'),null,'no raw review roles, no invented HOLD');
+ const nEvents=[];
+ for(const [device,metric,unit,value] of [['n-stage','leaf_collar_count','count',3],['n-lab','sample_nmin','kg_N/ha',40],['n-access','n_top_trafficable','bool',true],['n-weather','n_top_weather_access','bool',true]]){wall++;nEvents.push((await event(device,2,wall,[[metric,unit,value]])).event);}
+ await j.admitCalendarEvents(nEvents,day(2));
+ assert.equal((await j.projectCalendarNTopInputHold('N_TOP_REFERENCE_SOURCE_ADMISSION_REQUIRED')).reason,'N_TOP_REFERENCE_SOURCE_ADMISSION_REQUIRED');
+ assert.equal((await j.projectCalendarNTopInputHold('N_TOP_REFERENCE_SOURCE_ADMISSION_REQUIRED')).status,'HOLD');
+ await assert.rejects(j.projectCalendarNTopReview({}, {},()=>false),/N_TOP_SOURCE_PERMISSION_NOT_CURRENT/);
+ wall=3600100;let root=await event('root',2,wall,[['soil_moisture','%VWC',16]]);await j.admitCalendarEvents([root.event],day(2));const early=await thermal();assert.equal(early.stage.resolved_biological_stage,null);await assert.rejects(j.projectCalendarHarvestDecisionHold({raw_hold_reason:'HARVEST_SOURCE_ORIGINAL_OR_RIGHTS_NOT_ESTABLISHED'}),/PRODUCT_SCENARIO_HARVEST_DECISION_THERMAL_NOT_CURRENT/);
  const cpEarly=cp(2,root.event.source_event_ref,irrigationPlan(2,'b'),'REVIEW_REQUIRED');await j.checkpoint.persist(1,cpEarly);
  assert.equal((await run(cpEarly,inputs(cpEarly,3600000,'b'))).status,'HOLD');
  await query('INSERT INTO public.facts VALUES($1,$2,$3,$4::jsonb)',[effect.source_ref,effect.actual_retained_at,'test-only/independent-seedbed-effect/v1',JSON.stringify({type:'simulated_seedbed_work_effect_v1',payload:effect})]);
@@ -96,5 +109,13 @@ test('combined separately admitted season cannot spend water before verified sow
  const x=inputs(cpWater,7200000,'c'),result=await run(cpWater,x);assert.equal(result.status,'SIMULATED');assert.deepEqual(result.receipt.sowing_transition_proof,sowingProof);
  assert.equal((await run(cpWater,x)).status,'REPLAY');const restored=await j.readPort.read({scope,actor_id});assert.equal(restored.receipt.receipt_id,result.receipt.receipt_id);assert.equal(restored.work_receipts[0].receipt_id,receipt.receipt_id);assert.equal(restored.calendar_history.admissions.find(a=>a.kind==='SOWING_RECEIPT').sowing_receipt_id,receipt.receipt_id);
  const n=(await query("SELECT record_json#>>'{payload,kind}' AS kind,count(*)::int n FROM public.facts WHERE source='fop/autonomous/product-model/test-only/v1' GROUP BY 1")).rows;const counts=Object.fromEntries(n.map(r=>[r.kind,r.n]));assert.equal(counts.CLAIM,1);assert.equal(counts.RECEIPT,1);assert.equal(counts.WORK_CLAIM,1);assert.equal(counts.WORK_RECEIPT,1);assert.equal(actualWaterClaims,1);
+ await advance(81,91);const late=await thermal();assert.equal(late.stage.resolved_biological_stage,'R6_OR_LATER_MODEL_ESTIMATE');
+ const hold=await j.projectCalendarHarvestDecisionHold({raw_hold_reason:'HARVEST_SOURCE_ORIGINAL_OR_RIGHTS_NOT_ESTABLISHED'});
+ assert.equal(hold.status,'HOLD');assert.equal(hold.reason,'HARVEST_SOURCE_ORIGINAL_OR_RIGHTS_NOT_ESTABLISHED');assert.equal(hold.scientific_qualification,'NOT_ESTABLISHED');assert.equal(hold.harvest_schedule_established,false);assert.equal(hold.modeled_harvest_effect_established,false);assert.equal(hold.modeled_harvest_mass_kg,null);
+ await j.projectCalendarHarvestDecisionHold({raw_hold_reason:'HARVEST_SOURCE_ORIGINAL_OR_RIGHTS_NOT_ESTABLISHED'});
+ const later=await j.readPort.read({scope,actor_id});
+ assert.equal(later.scenario_review_holds.filter(h=>h.reason==='N_TOP_REFERENCE_SOURCE_ADMISSION_REQUIRED').length,1);
+ const harvestHolds=later.scenario_review_holds.filter(h=>h.review==='HARVEST');assert.equal(harvestHolds.length,1);assert.deepEqual(harvestHolds[0].harvest_decision,hold);assert(harvestHolds[0].next_check_at_ms>=wall&&harvestHolds[0].next_check_at_ms<=valid_until_ms);
+ assert.equal(later.scenario_harvest_review,null);assert.equal(later.harvest_observations,undefined);assert.equal(later.receipt.receipt_id,result.receipt.receipt_id);assert.equal(later.work_receipts.length,1);
  await put('TERMINAL','AUTHORITY_REVOKED');wall++;await j.checkpoint.persist(3,cp(4,cpWater.source_event_ref,null,'STOPPED'));current=false;assert.equal(await j.readWorkReceiptState({scope,actor_id}),null);assert.equal((await run(cpWater,x)).status,'HOLD');
 });

@@ -78,3 +78,51 @@ test('single facility bounded model selects independently admitted quantity with
  wall=1000;const reserved=selectBoundedVirtualIrrigationV1(cp,{bound,grant:{...timeLimited.grant,allowed_gross_depth_mm:.516}},[],1,wall);assert(reserved);assert.equal(reserved.grant.allowed_gross_depth_mm,.516);const completed=await runAutonomousVirtualIrrigationV1(cp,bound,reserved.grant,latencyPorts);assert.equal(completed.status,'SIMULATED');assert.equal(claimCalls,1);assert.equal(latency.finishCount(),1);
 
 });
+
+test('combined final grant recheck confirms exact modeled completion, never starts a second duration; slow windows hold before claim',async()=>{
+ const H=3600000,started=H+1000;
+ const make=(expiry:number,mode:'PASS'|'FINAL_EXPIRED'|'REVOKED_AFTER_CLAIM'|'FINAL_REVOKED'='PASS')=>{
+  const f=fixture(),grant={...f.grant,allowed_gross_depth_mm:.05,valid_until_ms:expiry};
+  const single={semantics:'SINGLE_FACILITY_MODEL_GROSS_REFILL_UPPER_BOUND_NOT_PRESCRIPTION' as const,scope:{...scope,zone_id:'zone'},program_fact_id:'program-fact',support_ref:'support',support_sha256:'b'.repeat(64),approval_ref:'independent-efficiency-approval',facility_ref:preview.facility_ref,device_binding_ref:grant.binding_ref,device_binding_sha256:'c'.repeat(64),efficiency:.8,window_start:new Date(H+86400000).toISOString(),review_before:new Date(H+172800000).toISOString(),valid_until:new Date(expiry).toISOString(),net_upper_bound_mm:8,gross_upper_bound_mm:10,gross_upper_bound_m3:1,area_ha:.01,test_only:true as const,production_hold:true as const,physical_execution:false as const,action_authority:false as const};
+  const plan={scope,program_fact_id:'program-fact',source_science_sha256:'d'.repeat(64),resource_source_ref:'resources',lines:[{candidate_id:'IRRIGATION_REVIEW',resource_ref:grant.resource_ref}]} as unknown as NonNullable<import('./manager_autonomous_reference_loop_v1.js').AutonomousReferenceCheckpointV1['plan_review']>;
+  const cp={...checkpoint,checked_at_ms:started,plan_review:plan};
+  const bound={...preview,single_facility_refill_bound:single,source_event_ref:cp.source_event_ref,source_science_sha256:'d'.repeat(64),resource_source_ref:'resources',cycle_proof:{logical_time:new Date(H).toISOString(),source_event_ref:cp.source_event_ref,source_ref:'current-seedbed-native-source',state_record_ref:'state',state_record_hash:'e'.repeat(64),forecast_record_ref:'forecast',forecast_record_hash:'f'.repeat(64),previous_effect_receipt_id:null},sowing_transition_proof:{sowing_receipt_id:'verified-sowing-receipt',sowing_effect_ref:'verified-sowing-effect',sowing_effect_sha256:'a'.repeat(64),sowing_effect_retained_at_ms:H-1000}};
+  let wall=started,claims=0;const phases:string[]=[];
+  const ports={...f.ports,clock:()=>wall,async claim(){claims++;return f.ports.claim();},async grantCurrent(g:Parameters<typeof runAutonomousVirtualIrrigationV1>[2],check?:import('./manager_autonomous_virtual_irrigation_v1.js').VirtualGrantCheckV1){
+   assert(check);phases.push(check.phase);
+   const duration=Math.ceil((g.allowed_gross_depth_mm*g.area_m2/g.flow_lpm*60)*1000);assert.equal(duration,3000);
+   if(check.phase==='BEFORE_FINISH'){
+    assert.equal(check.modeled_start_ms,H+5000);assert.equal(check.modeled_end_ms,H+8000);
+    wall+=mode==='FINAL_EXPIRED'?9000:6000;
+    if(mode==='FINAL_REVOKED')return false;
+    // Final evidence remains current and exact original model end fits.
+    // A second prospective interval from now would be outside this grant.
+    if(mode==='PASS')assert(wall+duration>g.valid_until_ms);
+    return wall<g.valid_until_ms&&check.modeled_end_ms<=g.valid_until_ms;
+   }
+   if(check.phase==='AFTER_CLAIM'&&mode==='REVOKED_AFTER_CLAIM')return false;
+   wall+=2000;return wall+duration<=g.valid_until_ms;
+  }};
+  return {cp,bound,grant,ports,phases,claims:()=>claims,finishCount:f.finishCount};
+ };
+ const ok=make(H+13000),completed=await runAutonomousVirtualIrrigationV1(ok.cp,ok.bound,ok.grant,ok.ports);
+ assert.equal(completed.status,'SIMULATED');assert.equal(ok.claims(),1);assert.equal(ok.finishCount(),1);
+ assert.deepEqual(ok.phases,['BEFORE_CLAIM','AFTER_CLAIM','BEFORE_FINISH']);
+ if(completed.status==='SIMULATED'){assert.deepEqual(completed.receipt.simulation.virtual_execution_time,{start_ts:H+5000,end_ts:H+8000});assert.equal(completed.receipt.simulation.actual_metered_volume_l,null);assert.equal(completed.receipt.physical_execution,false);}
+ const slow=make(H+9500),held=await runAutonomousVirtualIrrigationV1(slow.cp,slow.bound,slow.grant,slow.ports);
+ assert.equal(held.status,'HOLD');if(held.status==='HOLD')assert.equal(held.reason,'SIMULATED_PRECLAIM_VALIDATION_WINDOW_INSUFFICIENT');assert.equal(slow.claims(),0);assert.equal(slow.finishCount(),0);
+ for(const mode of ['FINAL_EXPIRED','REVOKED_AFTER_CLAIM','FINAL_REVOKED'] as const){
+  const f=make(H+13000,mode),x=await runAutonomousVirtualIrrigationV1(f.cp,f.bound,f.grant,f.ports);
+  assert.equal(x.status,'HOLD');assert.equal(f.claims(),1);assert.equal(f.finishCount(),0);
+ }
+ // The original serialized background runtime must forward the exact
+ // internal phase/completion context, not drop it at its guarded adapter.
+ const {createManagerAutonomousVirtualRuntimeV1}=await import('./manager_autonomous_virtual_runtime_v1.js');
+ const hosted=make(H+13000),saved={...hosted.cp,next_check_at_ms:H+12000},outcomes:string[]=[],errors:unknown[]=[],applied:string[]=[];
+ const runtime=createManagerAutonomousVirtualRuntimeV1({scope,approval_ref:saved.approval_ref,valid_until_ms:H+13000,interval_ms:1000,test_only:true,production_hold:true},{
+  reference:{clock:hosted.ports.clock,grantCurrent:async()=>true,readSnapshot:async()=>{throw Error('NOT_DUE')},readCheckpoint:async()=>saved,persist:async()=>{throw Error('DUPLICATE_SOURCE')}},
+  virtual:hosted.ports,resolveVirtualInputs:async()=>({bound:hosted.bound,grant:hosted.grant}),
+  applyModeledReceipt:async r=>{applied.push(r.receipt_id);return null;},subscribe(fn){fn(saved.source_event_ref);return()=>{};},onOutcome:r=>outcomes.push(r.status),onError:e=>errors.push(e),
+ });
+ try{runtime.start();await runtime.settled();assert.deepEqual(errors,[]);assert.deepEqual(outcomes,['SIMULATED']);assert.deepEqual(hosted.phases,['BEFORE_CLAIM','AFTER_CLAIM','BEFORE_FINISH']);assert.equal(hosted.finishCount(),1);assert.equal(applied.length,1);}finally{runtime.stop();}
+});

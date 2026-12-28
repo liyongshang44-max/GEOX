@@ -97,11 +97,13 @@ test('one authorized current native facility and original Plan resource bounds e
   // resource adapter. Distinct current proof callbacks are UNIT fixtures,
   // not a retained scientific/physical effect. Advance the injected wall
   // clock in each mandatory prior-work/source check, including postclaim.
-  let effectCurrent=true,proofReads=0;
+  let effectCurrent=true,proofReads=0,sciencePinCurrent=true,pinReads=0,nativeSnapshotReads=0,expectedSciencePin='';
   const t0=clock,logical=new Date(t0-1000).toISOString(),seasonConsent={...consent,
    season_work_approval_ref:'TEST_ONLY-season',preseason_work_approval_ref:'TEST_ONLY-preseason',
    scenario_calendar:{test_only:true} as any};
   const combined=prepareManagerLocalSimulatedAssetV1({...cfg,consent:seasonConsent,
+   async readSnapshot(){nativeSnapshotReads++;const snapshot=await cfg.readSnapshot();expectedSciencePin=(snapshot.production_plan.sources.current_science_preview as any).input_sha256;return snapshot;},
+   assertCurrentSeasonSciencePin(pin){pinReads++;return sciencePinCurrent&&pin.program_fact_id===program_fact_id&&pin.source_event_ref===event&&pin.source_science_sha256===expectedSciencePin;},
    readCurrentSeasonResources:a.planning.readSimulatedResources,
    readCycleProof:()=>({logical_time:logical,source_event_ref:event,source_ref:'cycle-source',
     state_record_ref:'state-record',state_record_hash:sha('state'),forecast_record_ref:'forecast-record',forecast_record_hash:sha('forecast'),previous_effect_receipt_id:null}),
@@ -110,16 +112,60 @@ test('one authorized current native facility and original Plan resource bounds e
   });
   resourceWindowEnd=clock+100000;checkpoint=await makeCheckpoint();
   const combinedSelected=await combined.ports.resolveVirtualInputs(checkpoint);assert(combinedSelected);
-  const modeledDuration=combinedSelected.grant.allowed_gross_depth_mm*combinedSelected.grant.area_m2/combinedSelected.grant.flow_lpm*60000;
-  assert(modeledDuration<=Math.floor((combinedSelected.grant.valid_until_ms-clock)/4)+1e-7);
-  clock+=5000;assert.equal(await combined.ports.virtual.grantCurrent(combinedSelected.grant),true); // before claim
-  clock+=10000;assert.equal(await combined.ports.virtual.grantCurrent(combinedSelected.grant),true); // after claim
-  clock+=10000;assert.equal(await combined.ports.virtual.grantCurrent(combinedSelected.grant),true); // final check
-  assert.equal(proofReads,4); // exact once each select/currentness, not nested D19 reads
-  effectCurrent=false;assert.equal(await combined.ports.virtual.grantCurrent(combinedSelected.grant),false);
-  effectCurrent=true;clock=combinedSelected.grant.valid_until_ms-Math.ceil(modeledDuration)+100;
-  assert.equal(await combined.ports.virtual.grantCurrent(combinedSelected.grant),false);
+  const modeledDuration=Math.ceil(combinedSelected.grant.allowed_gross_depth_mm*combinedSelected.grant.area_m2/combinedSelected.grant.flow_lpm*60*1000);
+  assert(modeledDuration<=Math.floor((combinedSelected.grant.valid_until_ms-clock)/4)+1);
+  clock+=5000;assert.equal(await combined.ports.virtual.grantCurrent(combinedSelected.grant,{phase:'BEFORE_CLAIM'}),true);
+  clock+=10000;assert.equal(await combined.ports.virtual.grantCurrent(combinedSelected.grant,{phase:'AFTER_CLAIM'}),true);
+  // The exact original pure model has a start/end <= grant deadline.
+  // Final check happens after sufficient latency that another prospective
+  // operation would NOT fit. The real source/owner/resource pin is still
+  // current, so it verifies that original model instead of a second run.
+  const modelStart=clock,modelEnd=modelStart+modeledDuration,context={phase:'BEFORE_FINISH' as const,modeled_start_ms:modelStart,modeled_end_ms:modelEnd};
+  assert(modelEnd<=combinedSelected.grant.valid_until_ms);
+  clock=combinedSelected.grant.valid_until_ms-modeledDuration+100;
+  assert(clock>modelStart);
+  assert.equal(await combined.ports.virtual.grantCurrent(combinedSelected.grant,context),true);
+  assert.equal(proofReads,4);assert.equal(pinReads,4);assert.equal(nativeSnapshotReads,1); // exact once each guard; no preview recomputation
+  sciencePinCurrent=false;assert.equal(await combined.ports.virtual.grantCurrent(combinedSelected.grant,context),false);sciencePinCurrent=true;
+  assert.equal(await combined.ports.virtual.grantCurrent(combinedSelected.grant),false); // another prospective operation cannot fit
+  effectCurrent=false;assert.equal(await combined.ports.virtual.grantCurrent(combinedSelected.grant,context),false);effectCurrent=true;
+  assert.equal(await combined.ports.virtual.grantCurrent(combinedSelected.grant,{...context,modeled_end_ms:modelEnd+1}),false);
+  clock=combinedSelected.grant.valid_until_ms;
+  assert.equal(await combined.ports.virtual.grantCurrent(combinedSelected.grant,context),false);
   combined.close();
+  // No native preview-pin optimization: run the original full snapshot,
+  // source, policy and resource checks on each phase. Only the already
+  // modeled operation's exact start/end is used at BEFORE_FINISH.
+  let fallbackReads=0;
+  const fallbackStart=clock, fallbackLogical=new Date(fallbackStart-1000).toISOString();
+  const fallback=prepareManagerLocalSimulatedAssetV1({...cfg,consent:seasonConsent,
+   async readSnapshot(){fallbackReads++;return cfg.readSnapshot();},
+   readCurrentSeasonResources:a.planning.readSimulatedResources,
+   readCycleProof:()=>({logical_time:fallbackLogical,source_event_ref:event,source_ref:'cycle-source-fallback',
+    state_record_ref:'state-record',state_record_hash:sha('state'),forecast_record_ref:'forecast-record',forecast_record_hash:sha('forecast'),previous_effect_receipt_id:null}),
+   readSowingTransitionProof:()=>({sowing_receipt_id:'sim-measure-test-prior-sow',sowing_effect_ref:'retained-sowing-effect',sowing_effect_sha256:sha('retained-sowing-effect'),sowing_effect_retained_at_ms:fallbackStart-2000}),
+   assertSeasonWorkEffectsCurrent:()=>{clock+=1000;return effectCurrent;}
+  });
+  resourceWindowEnd=clock+60000;checkpoint=await makeCheckpoint();
+  const full=await fallback.ports.resolveVirtualInputs(checkpoint);assert(full);
+  assert.equal(await fallback.ports.virtual.grantCurrent(full.grant,{phase:'BEFORE_CLAIM'}),true);
+  assert.equal(await fallback.ports.virtual.grantCurrent(full.grant,{phase:'AFTER_CLAIM'}),true);
+  const fullDuration=Math.ceil(full.grant.allowed_gross_depth_mm*full.grant.area_m2/full.grant.flow_lpm*60*1000),fullStart=clock,fullEnd=fullStart+fullDuration;
+  const exactFinal={phase:'BEFORE_FINISH' as const,modeled_start_ms:fullStart,modeled_end_ms:fullEnd};
+  assert(fullEnd<=full.grant.valid_until_ms);
+  clock=full.grant.valid_until_ms-fullDuration+200;
+  assert(clock>fullStart);
+  assert.equal(await fallback.ports.virtual.grantCurrent(full.grant,exactFinal),true);
+  assert.equal(fallbackReads,4);
+  assert.equal(await fallback.ports.virtual.grantCurrent(full.grant),false);
+  assert.equal(await fallback.ports.virtual.grantCurrent(full.grant,{...exactFinal,modeled_end_ms:fullEnd+1}),false);
+  const oldEvent=event;event='different-synthetic-source';
+  assert.equal(await fallback.ports.virtual.grantCurrent(full.grant,exactFinal),false);event=oldEvent;
+  upper=1;assert.equal(await fallback.ports.virtual.grantCurrent(full.grant,exactFinal),false);upper=2;
+  connection=false;assert.equal(await fallback.ports.virtual.grantCurrent(full.grant,exactFinal),false);connection=true;
+  effectCurrent=false;assert.equal(await fallback.ports.virtual.grantCurrent(full.grant,exactFinal),false);effectCurrent=true;
+  clock=full.grant.valid_until_ms;assert.equal(await fallback.ports.virtual.grantCurrent(full.grant,exactFinal),false);
+  fallback.close();
   resourceWindowEnd=until;
   checkpoint=await makeCheckpoint();
   const selected=await a.ports.resolveVirtualInputs(checkpoint);assert(selected);

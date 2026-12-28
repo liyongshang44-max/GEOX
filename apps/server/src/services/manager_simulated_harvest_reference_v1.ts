@@ -136,3 +136,28 @@ export function projectManagerSimulatedHarvestTechnicalReviewV1(i:SimulatedHarve
   return {...result,result_sha256:digest(result)};
  }catch{return hold('HARVEST_TECHNICAL_REFERENCE_INPUT_INVALID');}
 }
+
+// Keep the technical-reference result and its historical digest unchanged.
+// This projection deliberately has no success/dispatch branch: a mechanical
+// review alone supplies neither an agronomic schedule nor a modeled harvest
+// effect. The caller must retain/verify the underlying reference separately.
+export function projectManagerSimulatedHarvestDecisionHoldV1(input:{
+ technical_reference:ReturnType<typeof projectManagerSimulatedHarvestTechnicalReviewV1>|null;
+ raw_hold_reason?:string|null;
+}){
+ const ref=input.technical_reference;
+ let reason='HARVEST_PREHARVEST_REFERENCE_NOT_ESTABLISHED',technical_review_sha256:string|null=null;
+ if(typeof input.raw_hold_reason==='string'&&/^[A-Z][A-Z0-9_]{1,127}$/.test(input.raw_hold_reason))reason=input.raw_hold_reason;
+ else if(ref?.status==='HOLD'&&/^[A-Z][A-Z0-9_]{1,127}$/.test(ref.reason))reason=ref.reason;
+ else if(ref?.status==='TECHNICAL_HARVEST_REVIEW'){
+  const {result_sha256,...body}=ref;
+  // Positive reference must still be the original no-authority result.
+  if(hex(result_sha256)&&digest(body)===result_sha256&&Object.entries(safe).every(([k,v])=>body[k as keyof typeof body]===v)){
+   reason='HARVEST_SCHEDULE_SCIENTIFIC_QUALIFICATION_NOT_ESTABLISHED';
+   technical_review_sha256=result_sha256;
+  }
+ }
+ return {...safe,status:'HOLD' as const,reason,technical_review_sha256,
+  missing_qualifications:['APPLICABLE_INDEPENDENT_HARVEST_SCHEDULING_METHOD_AND_RIGHTS','INDEPENDENT_HARVEST_PHYSICAL_EFFECT_AND_GRAIN_MASS_MODEL'] as const,
+  modeled_harvest_effect_established:false,modeled_harvest_mass_kg:null,actual_harvest_mass_kg:null};
+}

@@ -8,7 +8,7 @@ import {isDeepStrictEqual} from 'node:util';
 import {registerDevicesV1PrimaryRoutes} from '../../../apps/server/src/routes/devices_v1.ts';
 import {resolveCurrentDeviceObservationCapabilitiesV1} from '../../../apps/server/src/routes/manager_local_device_observations_v1.ts';
 import {appendSkillDefinitionFact,appendSkillBindingFact} from '../../../apps/server/src/domain/skill_registry/facts.ts';
-import {SIMULATED_RESOURCE_READ_CAPABILITY_V1,createManagerConnectedSimulatedResourcePlanningPortV1,readCurrentSimulatedStockCapabilityV1} from '../../../apps/server/src/services/manager_simulated_device_resource_reader_v1.ts';
+import {SIMULATED_RESOURCE_READ_CAPABILITY_V1,createManagerConnectedSimulatedResourcePlanningPortV1,readCurrentSimulatedStockCapabilityV1,readCurrentSimulatedReviewCapabilityV1,SIMULATED_REVIEW_SOURCE_READ_CAPABILITY_V1}  from '../../../apps/server/src/services/manager_simulated_device_resource_reader_v1.ts';
 import {ingestTelemetryV1} from '../../../apps/server/src/services/telemetry_ingest_service_v1.ts';
 import {digest} from '../../../apps/server/src/domain/field/soil_csv_p2_v1.ts';
 import {validatePreparedSimulatedMeasureIntegrityV1,validateObservedSimulatedMeasureReceiptIntegrityV1} from '../../../apps/server/src/services/manager_simulated_measure_receipt_v1.ts';
@@ -26,6 +26,7 @@ const scopeMatches=(a,b)=>keys.every(k=>validId(a?.[k])&&a[k]===b?.[k]);
 const must=(x,code)=>{if(!x)throw Error(code);};
 const docFields=['purpose','status','approval_ref','installation_approval_ref','resource_approval_ref','work_approval_ref','soil_probe_id','reservoir_id','reservoir_capacity_m3','initial_water_m3','pump_flow_m3_h','pump_ready','facility_ref','valve_id','max_area_m2','max_depth_mm','efficiency','water_price_currency','water_price_per_m3','price_ref','max_age_ms'];
 const efficiencyFields=['efficiency_approval_ref','efficiency_source_ref','efficiency_issued_at','efficiency_valid_until'];
+const reviewDeviceRoles={n_top_stage_id:'N_TOP_STAGE',n_top_sample_id:'N_TOP_SAMPLE',n_top_access_id:'N_TOP_ACCESS',n_top_weather_id:'N_TOP_WEATHER',harvest_kernel_id:'HARVEST_KERNEL',harvest_phenology_id:'HARVEST_PHENOLOGY',harvest_access_id:'HARVEST_ACCESS',harvest_weather_id:'HARVEST_WEATHER',harvest_equipment_id:'HARVEST_EQUIPMENT'};
 const isoTime=x=>typeof x==='string'&&Number.isFinite(Date.parse(x))&&new Date(Date.parse(x)).toISOString()===x;
 const validEfficiencyShape=(d,a,now)=>efficiencyFields.every(k=>Object.hasOwn(d,k))&&did(d.efficiency_approval_ref)&&did(d.efficiency_source_ref)&&
  new Set([a.approval_ref,d.approval_ref,d.installation_approval_ref,d.resource_approval_ref,d.work_approval_ref,d.efficiency_approval_ref]).size===6&&
@@ -75,11 +76,17 @@ export function validManagerLocalSeasonDeviceAdmissionV1(a,now=Date.now()){
   !did(a.approval_ref)||!Number.isSafeInteger(until)||until<=now||until-now>3*3600000||w?.purpose!=='LIMITED_SIMULATED_SEASON_TEST_ONLY'||w.max_model_operations!==1||!positive(w.max_model_water_m3)||w.multi_cycle_approval_ref!==undefined||
   !validProductModeledWorkLimitsV1(w.work_limits)||w.work_limits.length!==2||!w.work_limits.some(x=>x.kind==='SOWING')||!w.work_limits.some(x=>x.kind==='BASE_FERTILIZATION')||
   !d||d.purpose!=='FIELD_SIMULATED_SEASON_DEVICES_TEST_ONLY'||d.status!=='ACTIVE')return false;
- const required=[...docFields,...efficiencyFields,'seed_drill_id','fertilizer_applicator_id','rootzone_probe_id','weather_station_id','seed','fertilizer'];
+ const review=Object.hasOwn(d,'review_sources')||Object.hasOwn(d,'n_top_replenishment');
+ const required=[...docFields,...efficiencyFields,'seed_drill_id','fertilizer_applicator_id','rootzone_probe_id','weather_station_id','seed','fertilizer',...(review?['review_sources','n_top_replenishment']:[])];
  if(Object.keys(d).length!==required.length||!required.every(k=>Object.hasOwn(d,k))||!validEfficiencyShape(d,a,now))return false;
  const refs=[a.approval_ref,w.preseason_work_approval_ref,w.season_work_approval_ref,d.approval_ref,d.installation_approval_ref,d.resource_approval_ref,d.work_approval_ref,d.efficiency_approval_ref,d.efficiency_source_ref,
   d.soil_probe_id,d.rootzone_probe_id,d.weather_station_id,d.reservoir_id,d.seed_drill_id,d.fertilizer_applicator_id,d.price_ref,
   w.source?.preseason?.approval_ref,w.source?.rootzone?.approval_ref,w.source?.calendar?.approval_ref,w.science?.preseason?.approval_ref,w.science?.season?.approval_ref];
+ if(review){
+  const r=d.review_sources,t=d.n_top_replenishment,roles=Object.keys(reviewDeviceRoles),fields=['approval_ref','source_ref','delivery_kg','modeled_day_offset','delay_ms'];
+  if(!r||Object.keys(r).length!==roles.length+1||!roles.every(k=>Object.hasOwn(r,k))||!t||Object.keys(t).length!==fields.length||!fields.every(k=>Object.hasOwn(t,k))||!positive(t.delivery_kg)||t.delivery_kg>100000000||!Number.isSafeInteger(t.modeled_day_offset)||t.modeled_day_offset<1||t.modeled_day_offset>365||!Number.isSafeInteger(t.delay_ms)||t.delay_ms<1000||t.delay_ms>120000)return false;
+  refs.push(r.approval_ref,...roles.map(k=>r[k]),t.approval_ref,t.source_ref,w.source?.calendar?.n_top?.approval_ref,w.source?.calendar?.harvest?.approval_ref,w.nutrition?.approval_ref,w.harvest?.approval_ref);
+ }
  if(!refs.every(did)||new Set(refs).size!==refs.length||w.source?.preseason?.device_id!==d.soil_probe_id||w.source?.rootzone?.device_id!==d.rootzone_probe_id||w.source?.calendar?.weather_device_id!==d.weather_station_id||w.science?.preseason?.source_approval_ref!==w.source?.preseason?.approval_ref||w.science?.season?.source_approval_ref!==w.source?.rootzone?.approval_ref)return false;
  const validStock=(v,seed)=>v&&Object.keys(v).length===6&&['initial_stock','ready','unit_price','currency','duration_ms','max_age_ms'].every(k=>Object.hasOwn(v,k))&&
   nonneg(v.initial_stock)&&(!seed||Number.isSafeInteger(v.initial_stock))&&typeof v.ready==='boolean'&&nonneg(v.unit_price)&&['EUR','CNY'].includes(v.currency)&&
@@ -88,6 +95,19 @@ export function validManagerLocalSeasonDeviceAdmissionV1(a,now=Date.now()){
  positive(d.reservoir_capacity_m3)&&nonneg(d.initial_water_m3)&&d.initial_water_m3<=d.reservoir_capacity_m3&&positive(d.pump_flow_m3_h)&&d.pump_flow_m3_h<=10000&&
  typeof d.pump_ready==='boolean'&&validId(d.facility_ref)&&validId(d.valve_id)&&positive(d.max_area_m2)&&positive(d.max_depth_mm)&&positive(d.efficiency)&&d.efficiency<=1&&
  ['EUR','CNY'].includes(d.water_price_currency)&&nonneg(d.water_price_per_m3)&&Number.isSafeInteger(d.max_age_ms)&&d.max_age_ms>=30000&&d.max_age_ms<=3600000;
+}
+// Independent logistics schedule, anchored to the original modeled sowing
+// admission and actual retained day event. No science result/dose or FOP
+// shortage flag enters the delivery decision.
+export function projectManagerLocalModelDeliveryWindowV1(history,current,delivery,now){
+ const a=history?.admissions,sown=a?.filter(x=>x.kind==='SOWING_RECEIPT')??[],last=a?.at(-1),first=a?.find(x=>x.modeled_day===current?.modeled_day);
+ if(!Number.isSafeInteger(now)||!history||!current||history.calendar_sha256!==current.calendar_sha256||sown.length!==1||!last||last.modeled_day!==current.modeled_day||
+    !first||first.wall_observed_at_ms!==current.actual_wall_observed_at_ms||sown[0].modeled_day!==current.modeled_sowing_day||last.wall_observed_at_ms>now||!Number.isSafeInteger(delivery?.modeled_day_offset)||!Number.isSafeInteger(delivery?.delay_ms))return null;
+ const target=new Date(Date.parse(sown[0].modeled_day+'T00:00:00.000Z')+delivery.modeled_day_offset*86400000).toISOString().slice(0,10);
+ if(current.modeled_day<target)return {due:false,target_modeled_day:target};
+ const anchor=a.find(x=>x.modeled_day>=target);
+ if(!anchor||!Number.isSafeInteger(anchor.wall_observed_at_ms)||anchor.wall_observed_at_ms>now)return null;
+ return {due:now>=anchor.wall_observed_at_ms+delivery.delay_ms,target_modeled_day:target,anchor_wall_ms:anchor.wall_observed_at_ms};
 }
 // Pure scoped composition of explicitly approved efficiency and current native
 // resource evidence. The callbacks are independently verified by the host;
@@ -218,7 +238,7 @@ export async function prepareManagerLocalSimulatedDevicesV1({pool,writerPool,ins
  ]:[]),...(!preseason?[{device_id:d.reservoir_id,display_name:'TEST_ONLY 独立模拟供水设备',device_template:'flow_meter',role:'WATER_RESERVOIR',skill:resourceSkill}]:[]),...(season?[
   {device_id:d.rootzone_probe_id,display_name:'TEST_ONLY 独立模拟根区探针',device_template:'soil_probe'},
   {device_id:d.weather_station_id,display_name:'TEST_ONLY 独立模拟气象站',device_template:'ambient_node'}
- ]:[])];
+ ]:[]),...(season&&d.review_sources?Object.entries(reviewDeviceRoles).map(([key,role])=>({device_id:d.review_sources[key],display_name:'TEST_ONLY 独立模拟 '+role,device_template:'simulated_review_source',role,review:true,skill:'geox.simulated-review.'+role.toLowerCase()})):[])];
  const deviceIds=specs.map(x=>x.device_id),resourceSpecs=specs.filter(x=>x.role),installedResources=new Map();
  const installed=await installationPool.query('SELECT device_id FROM public.device_index_v1 WHERE tenant_id=$1 AND device_id=ANY($2::text[])',[scope.tenant_id,deviceIds]);
  must(!installed.rows.length&&!(await definitions(qualitySkill)).length&&!(await Promise.all(resourceSpecs.map(x=>definitions(x.skill)))).some(x=>x.length)&&active(),'ISOLATED_DEVICE_INSTALLATION_NOT_FRESH');
@@ -231,8 +251,8 @@ export async function prepareManagerLocalSimulatedDevicesV1({pool,writerPool,ins
  must(active(),'ISOLATED_DEVICE_INSTALLATION_REVOKED');
  for(const x of resourceSpecs){
   must(active(),'ISOLATED_DEVICE_INSTALLATION_REVOKED');
-  const def=await appendSkillDefinitionFact(installationPool,{...triple,skill_id:x.skill,version:'v1',display_name:'TEST_ONLY existing synthetic resource Skill '+x.role,category:'DEVICE',status:'ACTIVE',scope_type:'TENANT',rollout_mode:'DIRECT',trigger_stage:'before_recommendation',
-   input_schema_digest:sha('TEST_ONLY-raw-resource-v1'),output_schema_digest:sha('TEST_ONLY-available-resource-v1'),enabled:true,capabilities:[SIMULATED_RESOURCE_READ_CAPABILITY_V1],binding_conditions:{simulated_resource_read_v1:{adapter:'DEVICE_SIMULATOR_V1',role:x.role}}});
+  const def=await appendSkillDefinitionFact(installationPool,{...triple,skill_id:x.skill,version:'v1',display_name:'TEST_ONLY existing synthetic '+(x.review?'review source':'resource')+' Skill '+x.role,category:'DEVICE',status:'ACTIVE',scope_type:'TENANT',rollout_mode:'DIRECT',trigger_stage:'before_recommendation',
+   input_schema_digest:sha(x.review?'TEST_ONLY-raw-review-source-v1':'TEST_ONLY-raw-resource-v1'),output_schema_digest:sha(x.review?'TEST_ONLY-review-observation-v1':'TEST_ONLY-available-resource-v1'),enabled:true,capabilities:[x.review?SIMULATED_REVIEW_SOURCE_READ_CAPABILITY_V1:SIMULATED_RESOURCE_READ_CAPABILITY_V1],binding_conditions:{[x.review?'simulated_review_source_read_v1':'simulated_resource_read_v1']:{adapter:'DEVICE_SIMULATOR_V1',role:x.role}}});
   installedResources.set(x.device_id,{def,skill:x.skill});
  }
  // A private, unlistened native installer app; no operator route/token in
@@ -287,10 +307,11 @@ export async function prepareManagerLocalSimulatedDevicesV1({pool,writerPool,ins
   if(cr.length!==1||cred.source!=='control'||cred.record_json.type!=='device_credential_issued_v1'||cp?.status!=='ACTIVE'||cp.issued_ts_ms!==issued||ts(cred.occurred_at)!==issued||
     cp.actor_id!==installerActor||cp.token_id!==d.installation_approval_ref)return null;
   const stock=(preseason||season)&&[d.seed_drill_id,d.fertilizer_applicator_id].includes(device)?await readCurrentSimulatedStockCapabilityV1(client,scope,device):null;
-  const caps=stock?[stock]:await resolveCurrentDeviceObservationCapabilitiesV1(client,scope,[device],[{device_id:device,bound_ts_ms:Math.max(bt,issued),device_mode:'simulator'}],'SIMULATED_TEST_ONLY',true);
+  const review=template==='simulated_review_source'?await readCurrentSimulatedReviewCapabilityV1(client,scope,device):null;
+  const caps=stock?[stock]:review?[review]:await resolveCurrentDeviceObservationCapabilitiesV1(client,scope,[device],[{device_id:device,bound_ts_ms:Math.max(bt,issued),device_mode:'simulator'}],'SIMULATED_TEST_ONLY',true);
   const cap=caps[0];
   if(caps.length!==1||cap.template_code!==template||cap.registration_fact_id!==reg.fact_id||
-    (!stock&&!cap.skill_refs.some(x=>x.skill_id===qualitySkill&&x.definition_fact_id===qualityDef.fact_id)))return null;
+    (review&&review.role!==specs.find(x=>x.device_id===device)?.role)||(!stock&&!review&&!cap.skill_refs.some(x=>x.skill_id===qualitySkill&&x.definition_fact_id===qualityDef.fact_id)))return null;
   // Native resource Skill and its current binding independently retained.
   let resourceProof=null;
   const installedResource=installedResources.get(device);
@@ -307,7 +328,7 @@ export async function prepareManagerLocalSimulatedDevicesV1({pool,writerPool,ins
   }
   if(!active())return null;
   const native_binding_sha256=digest({binding_fact_id:h.fact_id,binding_record:h.record_json,registration_fact_id:reg.fact_id,credential_fact_id:cred.fact_id,issued_ts_ms:issued,skill_refs:cap.skill_refs,resource_skill:resourceProof});
-  return {device_id:device,field_bound_ts_ms:bt,registration_fact_id:reg.fact_id,template_code:template,skill_refs:cap.skill_refs,binding_fact_id:bindingId,admitted_since_ms:cap.admitted_since_ms,...(resourceProof?{native_binding_sha256}: {})};
+  return {device_id:device,field_bound_ts_ms:bt,registration_fact_id:reg.fact_id,template_code:template,skill_refs:cap.skill_refs,binding_fact_id:bindingId,admitted_since_ms:cap.admitted_since_ms,...(review?{role:review.role}:{}),...(resourceProof?{native_binding_sha256}: {})};
  };
  const readDeviceBinding=async(device=d.soil_probe_id)=>{
   if(!active())return null;let client;
@@ -325,7 +346,7 @@ export async function prepareManagerLocalSimulatedDevicesV1({pool,writerPool,ins
   const exact=structuredClone(consent),p=exact.scope,w=initial.modeled_work;
   must(typeof current==='function'&&current()&&active()&&scopeMatches(p,scope)&&validId(p.season_id)&&validId(p.program_id)&&validId(p.program_fact_id)&&
    exact.actor_id===actor_id&&exact.owner_ref===initial.approval_ref&&exact.test_only===true&&exact.production_hold===true&&exact.physical_execution===false&&
-   exact.reference_only!==true&&(season?exact.max_model_operations===1&&exact.max_model_water_m3===w.max_model_water_m3&&exact.season_work_approval_ref===w.season_work_approval_ref&&!!exact.scenario_calendar&&typeof fieldSource?.recordRawEvent==='function':exact.max_model_operations===0&&exact.max_model_water_m3===0)&&exact.preseason_work_approval_ref===w.preseason_work_approval_ref&&
+   exact.reference_only!==true&&(season?exact.max_model_operations===1&&exact.max_model_water_m3===w.max_model_water_m3&&exact.season_work_approval_ref===w.season_work_approval_ref&&!!exact.scenario_calendar&&typeof fieldSource?.recordRawEvent==='function'&&(!d.n_top_replenishment||typeof fieldSource?.readCurrentModeledDay==='function'):exact.max_model_operations===0&&exact.max_model_water_m3===0)&&exact.preseason_work_approval_ref===w.preseason_work_approval_ref&&
    isDeepStrictEqual(exact.work_limits,w.work_limits)&&typeof serviceCurrent==='function'&&typeof fieldSource?.assertSourceCurrent==='function'&&
    Number.isSafeInteger(exact.valid_until_ms)&&exact.valid_until_ms<=until&&exact.valid_until_ms>Date.now(),'ISOLATED_PRESEASON_DEVICE_CONSENT_DENIED');
   must(activeConsent===null||activeConsent===exact.approval_ref,'ISOLATED_DEVICE_WORLD_NEW_CONSENT_REQUIRED');activeConsent=exact.approval_ref;
@@ -347,12 +368,13 @@ export async function prepareManagerLocalSimulatedDevicesV1({pool,writerPool,ins
    preseason_work_approval_ref:exact.preseason_work_approval_ref,work_limits:exact.work_limits,require_product_consent_journal:true,grantCurrent:live,clock:Date.now,
    mode:'TEST_ONLY',source_lane:'SIMULATED_DEV_ONLY',isolated_database:true,external_sources_disabled:true,production_hold:true});
   const readJournal=async()=>await authorized()?(season?journal.readWorkReceiptState({scope:p,actor_id}):journal.readPort.read({scope:p,actor_id})):null;
-  const state=(item,expected=null,allowPending=false)=>{
+  const state=async(item,expected=null,allowPending=false)=>{
    if(item?.work_pending&&!allowPending)return null;
    const receipts=item?.work_receipts??[];
    if(!Array.isArray(receipts)||receipts.length>2||new Set(receipts.map(r=>r.receipt_id)).size!==receipts.length||
       new Set(receipts.map(r=>r.prepared?.candidate_id)).size!==receipts.length||expected&&!receipts.some(r=>isDeepStrictEqual(r,expected)))return null;
-   const desired=new Map(stocks.map(x=>[x.candidate_id,x.spec.initial_stock]));
+   const delivered=await readDelivery();if(delivered===null)return null;
+   const desired=new Map(stocks.map(x=>[x.candidate_id,x.spec.initial_stock+(x.role==='N_STOCK'?delivered:0)]));
    for(const r of receipts){
     if(!validateObservedSimulatedMeasureReceiptIntegrityV1(r))return null;
     const q=r.prepared,x=stocks.find(y=>y.candidate_id===q.candidate_id),l=exact.work_limits.find(y=>y.candidate_id===q.candidate_id);
@@ -366,12 +388,12 @@ export async function prepareManagerLocalSimulatedDevicesV1({pool,writerPool,ins
    return desired;
   };
   const metrics=x=>[['stock_quantity',x.unit],['ready','bool'],['unit_price',x.spec.currency+'/'+x.unit]];
-  const raw=async(x,metric)=>{
+  const raw=async(x,metric,unique=false)=>{
    const rows=(await pool.query(`SELECT fact_id,source,record_json,occurred_at FROM public.facts WHERE record_json->>'type'='raw_telemetry_v1'
      AND record_json#>>'{entity,tenant_id}'=$1 AND record_json#>>'{entity,device_id}'=$2 AND record_json#>>'{payload,metric}'=$3 ORDER BY occurred_at DESC,fact_id DESC LIMIT 2`,[scope.tenant_id,x.device_id,metric])).rows;
    const r=rows[0],j=r?.record_json,v=j?.payload,t=integer(v?.ts_ms);
    if(!r)return {absent:true,max:0};
-   if(!t||rows[1]?.record_json?.payload?.ts_ms===t||t>Date.now()||ts(r.occurred_at)!==t||ts(j.occurred_at)!==t||
+   if(!t||(unique&&rows.length!==1)||rows[1]?.record_json?.payload?.ts_ms===t||t>Date.now()||ts(r.occurred_at)!==t||ts(j.occurred_at)!==t||
      j.type!=='raw_telemetry_v1'||j.schema_version!==1||j.entity?.tenant_id!==scope.tenant_id||j.entity?.device_id!==x.device_id||r.source!==source||v.source!==source||
      v.metric!==metric||v.source_lane!=='SIMULATED_DEV_ONLY'||v.dev_source!=='DEVICE_SIMULATOR_V1'||v.is_simulated!==true||v.formal_eligible!==false||v.evidence_level!=='DEBUG'||
      v.telemetry_id!==sha([scope.tenant_id,x.device_id,metric,t].join('|'))||r.fact_id!=='raw_'+v.telemetry_id)return null;
@@ -390,9 +412,63 @@ export async function prepareManagerLocalSimulatedDevicesV1({pool,writerPool,ins
   const ingest=async(x,metric,unit,value,when)=>ingestTelemetryV1(writerPool,{tenant_id:scope.tenant_id,device_id:x.device_id,metric,value,unit,ts_ms:when},
    {source,...triple,field_id:scope.field_id,quality_flags:['OK','SIMULATED_DEV_ONLY'],confidence:1,source_lane:'SIMULATED_DEV_ONLY',is_simulated:true,formal_eligible:false,evidence_level:'DEBUG',dev_source:'DEVICE_SIMULATOR_V1'});
   const nowAfter=async(t)=>{let n=Date.now();if(n<=t){await new Promise(r=>setTimeout(r,2));n=Date.now();}return n>t?n:null;};
+  // Exactly one independent synthetic logistics delivery. The raw source
+  // fact, not its scheduled quantity or a forecast, changes available stock.
+  // On uncertainty hold; never emit another delivery for the same authority.
+  const delivery=season?d.n_top_replenishment:null,deliveryDevice=stocks.find(x=>x.role==='N_STOCK');
+  let deliveryProof=null;
+  const normalizedDeliveryRef=async(x,qty)=>{
+   const ref='obs_'+sha([scope.tenant_id,scope.field_id,x.device_id,'stock_delivery_quantity',qty.max,qty.ref].join('|'));
+   const rows=(await pool.query('SELECT fact_id,source,record_json,occurred_at FROM public.facts WHERE fact_id=$1 LIMIT 2',[ref])).rows,j=rows[0]?.record_json,v=j?.payload;
+   return rows.length===1&&rows[0].source==='simulator'&&ts(rows[0].occurred_at)===qty.max&&j?.type==='device_observation_v1'&&scopeMatches(j.entity,scope)&&j.entity.device_id===x.device_id&&
+    v?.source_fact_id===qty.ref&&v.metric==='stock_delivery_quantity'&&v.unit==='kg'&&v.value===qty.value&&v.observed_at_ts_ms===qty.max&&v.source_lane==='SIMULATED_DEV_ONLY'&&v.dev_source==='DEVICE_SIMULATOR_V1'&&v.is_simulated===true&&v.formal_eligible===false&&v.evidence_level==='DEBUG'?ref:null;
+  };
+  async function readDelivery(){
+   if(!delivery)return 0;
+   if(!await authorized())return null;
+   const x=deliveryDevice,token=await raw(x,'stock_delivery_token',true),qty=await raw(x,'stock_delivery_quantity',true);
+   if(!token||!qty)return null;
+   if(token.absent&&qty.absent)return deliveryProof?null:0;
+   const b=await readDeviceBinding(x.device_id);
+   if(token.absent||qty.absent||!b||token.max!==qty.max||token.max<=b.field_bound_ts_ms||token.max<b.admitted_since_ms||token.unit!=='id'||qty.unit!=='kg'||token.value!==delivery.source_ref||qty.value!==delivery.delivery_kg||!number(qty.value))return null;
+   const ref=await normalizedDeliveryRef(x,qty);if(!ref||!await authorized())return null;
+   const pin={token,qty,ref,binding:b.binding_fact_id};
+   if(deliveryProof)return isDeepStrictEqual(deliveryProof.pin,pin)?qty.value:null;
+   const h=await journal.readCalendarHistory(),matches=h?.admissions.filter(a=>a.kind==='OBSERVATION'&&a.device_id===x.device_id&&a.source_event_ref===ref&&a.primary_raw_fact_id===qty.ref&&a.wall_observed_at_ms===qty.max)??[];
+   const a=matches[0],sown=h?.admissions.filter(x=>x.kind==='SOWING_RECEIPT')??[];
+   if(matches.length!==1||sown.length!==1||a.device_bound_at_ms!==b.field_bound_ts_ms||!a.raw_refs.includes(token.ref+':'+digest([token.value,token.unit,token.max]))||!a.raw_refs.includes(qty.ref+':'+digest([qty.value,qty.unit,qty.max])))return null;
+   const day=new Date(Date.parse(sown[0].modeled_day+'T00:00:00.000Z')+delivery.modeled_day_offset*86400000).toISOString().slice(0,10);
+   const anchor=h.admissions.find(v=>v.modeled_day>=day);
+   if(!anchor||a.modeled_day<day||a.wall_observed_at_ms<anchor.wall_observed_at_ms+delivery.delay_ms||!await authorized())return null;
+   deliveryProof={pin,admission_sha256:a.admission_sha256};
+   console.log(JSON.stringify({event:'D28_N_TOP_INDEPENDENT_DELIVERY_RETAINED',approval_ref:delivery.approval_ref,source_ref:delivery.source_ref,device_id:x.device_id,delivery_kg:qty.value,raw_quantity_fact_id:qty.ref,modeled_day:a.modeled_day,actual_observed_at_ms:qty.max,actual_quantity:null,test_only:true,physical_execution:false}));
+   return qty.value;
+  }
+  async function maybeDeliver(item){
+   if(!delivery)return true;
+   const already=await readDelivery();if(already===null)return false;if(already>0)return true;
+   if(item?.work_pending||!item?.work_receipts?.some(r=>r.prepared?.kind==='SOWING'))return true;
+   const currentDay=await fieldSource.readCurrentModeledDay();if(!currentDay||currentDay.complete_daily_count<delivery.modeled_day_offset)return true;
+   const history=await journal.readCalendarHistory(),window=projectManagerLocalModelDeliveryWindowV1(history,currentDay,delivery,Date.now());
+   if(!window?.due)return true;
+   const x=deliveryDevice,b=await readDeviceBinding(x.device_id);
+   if(!b||!await authorized())return false;
+   const token=await raw(x,'stock_delivery_token',true),qty=await raw(x,'stock_delivery_quantity',true);
+   if(!token?.absent||!qty?.absent)return false;
+   const when=await nowAfter(Math.max(b.field_bound_ts_ms,b.admitted_since_ms,history.admissions.at(-1).wall_observed_at_ms));
+   if(!when||!isDeepStrictEqual(await readDeviceBinding(x.device_id),b)||!await authorized())return false;
+   try{await ingest(x,'stock_delivery_token','id',delivery.source_ref,when);}catch(e){if(e?.message!=='DEVICE_OBSERVATION_VALUE_NOT_NUMERIC')throw e;}
+   if(!await authorized()||!isDeepStrictEqual(await readDeviceBinding(x.device_id),b))return false;
+   const q=await ingest(x,'stock_delivery_quantity','kg',delivery.delivery_kg,when);
+   const retained=await raw(x,'stock_delivery_quantity',true),ref=retained&&await normalizedDeliveryRef(x,retained);
+   if(!ref||retained.ref!==q.raw.fact_id||!await authorized())return false;
+   const t='raw_'+sha([scope.tenant_id,x.device_id,'stock_delivery_token',when].join('|'));
+   const annotated=await fieldSource.recordRawEvent({device_id:x.device_id,wall_observed_at_ms:when,source_event_ref:ref,primary_raw_fact_id:retained.ref,raw_fact_ids:[t,retained.ref],kind:'OBSERVATION'});
+   return !!annotated&&await authorized();
+  }
   async function publish(item,expected=null){
    if(!await authorized())return false;
-   const desired=state(item,expected);if(!desired)return false;
+   const desired=await state(item,expected);if(!desired)return false;
    for(const x of stocks){
     const b=await readDeviceBinding(x.device_id);
     if(!b){if(expected?.prepared?.device_id===x.device_id)return false;continue;}
@@ -408,6 +484,7 @@ export async function prepareManagerLocalSimulatedDevicesV1({pool,writerPool,ins
     const verified=await latestStock(x,b,quantity,after);
     if(!verified?.ok||verified.first!==when||!isDeepStrictEqual(await readDeviceBinding(x.device_id),b)||!await authorized())return false;
     console.log(JSON.stringify({event:'ISOLATED_SIMULATED_PRESEASON_STOCK_OBSERVED',device_id:x.device_id,role:x.role,source_lane:'SIMULATED_DEV_ONLY',receipt_effect:expected?.prepared?.device_id===x.device_id,raw_timestamp_ms:when,remaining_quantity:quantity,unit:x.unit,actual_quantity:null,physical_execution:false}));
+    if(x.role==='N_STOCK'&&deliveryProof)console.log(JSON.stringify({event:'D28_N_TOP_STOCK_AFTER_DELIVERY',device_id:x.device_id,raw_stock_fact_id:'raw_'+sha([scope.tenant_id,x.device_id,'stock_quantity',when].join('|')),remaining_stock_kg:quantity,delivery_source_ref:delivery.source_ref,delivery_kg:deliveryProof.pin.qty.value,actual_quantity:null,test_only:true,physical_execution:false}));
    }
    return await authorized();
   }
@@ -454,7 +531,7 @@ export async function prepareManagerLocalSimulatedDevicesV1({pool,writerPool,ins
   }
   async function verifyEffect(receipt){
    if(!validateObservedSimulatedMeasureReceiptIntegrityV1(receipt)||!await authorized())return null;
-   const item=await readJournal(),desired=state(item,receipt,true),x=stocks.find(y=>y.candidate_id===receipt.prepared.candidate_id),b=x&&await readDeviceBinding(x.device_id);
+   const item=await readJournal(),desired=await state(item,receipt,true),x=stocks.find(y=>y.candidate_id===receipt.prepared.candidate_id),b=x&&await readDeviceBinding(x.device_id);
    if(!desired||!x||!b||b.field_bound_ts_ms!==receipt.prepared.device_bound_at_ms)return null;
    const ref=await feedbackRef(x,receipt.simulated_observed_at_ms,receipt.input_sha256,receipt.simulated_observed_quantity,b);
    const latest=await latestStock(x,b,desired.get(x.candidate_id),receipt.simulated_observed_at_ms);
@@ -467,14 +544,14 @@ export async function prepareManagerLocalSimulatedDevicesV1({pool,writerPool,ins
    assertSourceCurrent:async ref=>await authorized()&&await fieldSource.assertSourceCurrent(ref)&&await authorized(),
    emitModeledDeviceReceipt:work=>run(()=>emit(work)),
    applyModeledReceipt:receipt=>run(async()=>{const prior=await verifyEffect(receipt);if(prior)return prior;
-    const item=await readJournal();if(!state(item,receipt)||!await publish(item,receipt))return null;
+    const item=await readJournal();if(!await state(item,receipt)||!await publish(item,receipt))return null;
     const ref=await verifyEffect(receipt),x=stocks.find(y=>y.candidate_id===receipt.prepared.candidate_id);
     if(ref&&x){const stock=await raw(x,'stock_quantity');if(stock)console.log(JSON.stringify({event:'D26_PRESEASON_RESOURCE_EFFECT_RETAINED',receipt_id:receipt.receipt_id,device_id:x.device_id,raw_stock_fact_id:stock.ref,remaining_stock:stock.value,quantity_event_ref:ref,unit:x.unit,test_only:true,physical_execution:false}));}
     return ref;
    }),
    confirmModeledReceiptEffect:async receipt=>!!await verifyEffect(receipt),
   };
-  return Object.freeze({planning,fieldWork,refreshResourceState:()=>run(async()=>{if(!await authorized())return null;return publish(await readJournal());}),async close(){finished=true;await serial;}});
+  return Object.freeze({planning,fieldWork,refreshResourceState:()=>run(async()=>{if(!await authorized())return null;const item=await readJournal();if(!await maybeDeliver(item))return null;return publish(item);}),async close(){finished=true;await serial;}});
  }
  async function prepare(consent,current,serviceCurrent,fieldSource){
   if(preseason)return preparePreseason(consent,current,serviceCurrent,fieldSource);

@@ -87,3 +87,38 @@ test('combined season uses the same bounded consent, exact independent calendar/
  x=>x.modeled_work.source.calendar.physical_execution=true,x=>x.modeled_work.source.calendar.valid_until_ms=end+1,x=>x.modeled_work.science.season.scientific_qualification='QUALIFIED',x=>x.modeled_work.harvest_observation_limit=1,
  x=>x.max_runtime_ms=3600000,x=>x.max_runtime_ms=3*3600000+1,x=>x.physical_execution=true]){const v=structuredClone(a);mutate(v);await assert.rejects(()=>read(v),/ISOLATED_/);}
 });
+
+test('independent reference source permits cannot widen the combined season work grant and remain valid after scheduled wall resume',async t=>{
+ const dir=await mkdtemp(join(tmpdir(),'geox-season-reference-admission-'));t.after(()=>rm(dir,{recursive:true,force:true}));
+ const file=join(dir,'admission.json'),a=structuredClone(work),old=a.modeled_work,end=now+2*3600000+600000;
+ a.expires_at=new Date(end).toISOString();a.max_runtime_ms=3*3600000;
+ const f=(s)=>({...s,valid_until_ms:end});
+ a.modeled_work={purpose:'LIMITED_SIMULATED_SEASON_TEST_ONLY',season_work_approval_ref:'TEST_ONLY-season-work',preseason_work_approval_ref:'TEST_ONLY-preseason-work',max_model_water_m3:10,max_model_operations:1,
+ work_limits:[{candidate_id:'N_BASE_REFERENCE',kind:'BASE_FERTILIZATION',quantity_unit:'KG_PRODUCT',max_quantity:1000,currency:'EUR',max_cost:5000},{candidate_id:'SOWING_REFERENCE',kind:'SOWING',quantity_unit:'SEEDS',max_quantity:250000,currency:'EUR',max_cost:5000}],
+ source:{preseason:f(old.source),rootzone:{...f(old.source),approval_ref:'TEST_ONLY-rootzone-source',device_id:'TEST_ONLY-rootzone'},calendar:{approval_ref:'TEST_ONLY-calendar',weather_device_id:'TEST_ONLY-station',valid_until_ms:end,mode:'TEST_ONLY',source_lane:'SIMULATED_DEV_ONLY',production_hold:true,physical_execution:false}},
+ science:{preseason:f(old.science),season:{...f(old.science),approval_ref:'TEST_ONLY-season-science',source_approval_ref:'TEST_ONLY-rootzone-source',world:{calendar_semantics:'SIMULATED_LOGICAL_CALENDAR_NOT_WALL_CLOCK'}}},
+ devices:{...old.devices,purpose:'FIELD_SIMULATED_SEASON_DEVICES_TEST_ONLY',efficiency_approval_ref:'TEST_ONLY-efficiency',rootzone_probe_id:'TEST_ONLY-rootzone',weather_station_id:'TEST_ONLY-station',seed_drill_id:'TEST_ONLY-drill',fertilizer_applicator_id:'TEST_ONLY-fertilizer',reservoir_id:'TEST_ONLY-reservoir'}};
+ const w=a.modeled_work,d=w.devices,raw={mode:'TEST_ONLY',source_lane:'SIMULATED_DEV_ONLY',production_hold:true,physical_execution:false,approved_at_ms:now,valid_until_ms:end};
+ const ref={status:'ACTIVE',approved_at_ms:now,valid_until_ms:end,test_only:true,production_hold:true,physical_execution:false,action_authority:false,scientific_qualification:'NOT_ESTABLISHED'};
+ d.review_sources={approval_ref:'TEST_ONLY-review-devices',n_top_stage_id:'TEST_ONLY-review-stage',n_top_sample_id:'TEST_ONLY-review-sample',n_top_access_id:'TEST_ONLY-review-access',n_top_weather_id:'TEST_ONLY-review-weather',harvest_kernel_id:'TEST_ONLY-review-kernel',harvest_phenology_id:'TEST_ONLY-review-phenology',harvest_access_id:'TEST_ONLY-review-h-access',harvest_weather_id:'TEST_ONLY-review-h-weather',harvest_equipment_id:'TEST_ONLY-review-equipment'};
+ const v=d.review_sources;
+ d.n_top_replenishment={approval_ref:'TEST_ONLY-delivery',source_ref:'TEST_ONLY-independent-logistics',delivery_kg:1000,modeled_day_offset:12,delay_ms:20000};
+ w.source.calendar.daily_extrema=Array.from({length:92},()=>({min_temp_f:60,max_temp_f:76}));
+ w.source.calendar.wall_schedule={pause_after_day_offset:80,resume_at_ms:now+600000};
+ w.source.calendar.n_top={...raw,approval_ref:'TEST_ONLY-raw-ntop',devices:{stage:v.n_top_stage_id,sample:v.n_top_sample_id,access:v.n_top_access_id,weather:v.n_top_weather_id}};
+ w.source.calendar.harvest={...raw,approval_ref:'TEST_ONLY-raw-harvest',devices:{kernel:v.harvest_kernel_id,phenology:v.harvest_phenology_id,access:v.harvest_access_id,weather:v.harvest_weather_id,equipment:v.harvest_equipment_id}};
+ w.nutrition={...ref,approval_ref:'TEST_ONLY-ref-ntop',source_approval_ref:'TEST_ONLY-raw-ntop'};
+ w.harvest={...ref,approval_ref:'TEST_ONLY-ref-harvest',source_approval_ref:'TEST_ONLY-raw-harvest'};
+ const read=async(x,at=now)=>{await writeFile(file,JSON.stringify(x));await chmod(file,0o600);return readIsolatedManagerAdmissionV1(file,at);};
+ assert.equal((await read(a)).a.modeled_work.max_model_operations,1);
+ const resumed=await read(a,now+600001);assert.equal(resumed.a.modeled_work.source.calendar.wall_schedule.resume_at_ms,now+600000);
+ for(const mutate of [
+ x=>delete x.modeled_work.harvest,x=>delete x.modeled_work.nutrition,x=>x.modeled_work.harvest.approval_ref=x.modeled_work.nutrition.approval_ref,
+ x=>x.modeled_work.harvest.source_approval_ref=x.modeled_work.nutrition.source_approval_ref,x=>x.modeled_work.harvest.scientific_qualification='QUALIFIED',
+ x=>x.modeled_work.harvest.action_authority=true,x=>x.modeled_work.nutrition.scope={field_id:'other'},x=>x.modeled_work.source.calendar.n_top.physical_execution=true,
+ x=>x.modeled_work.source.calendar.harvest.devices.equipment=x.modeled_work.devices.review_sources.harvest_weather_id,
+ x=>x.modeled_work.devices.review_sources.harvest_kernel_id=x.modeled_work.devices.soil_probe_id,x=>x.modeled_work.devices.n_top_replenishment.approval_ref=x.modeled_work.devices.resource_approval_ref,
+ x=>x.modeled_work.devices.n_top_replenishment.delivery_kg=-1,x=>x.modeled_work.source.calendar.wall_schedule.resume_at_ms=now-1,x=>x.modeled_work.source.calendar.wall_schedule.resume_at_ms=end+1,
+ x=>x.modeled_work.work_limits.push({...x.modeled_work.work_limits[0],candidate_id:'N_TOP_REFERENCE'}),x=>x.modeled_work.harvest_observation_limit=1
+ ]){const x=structuredClone(a);mutate(x);await assert.rejects(()=>read(x),/ISOLATED_/);}
+});

@@ -43,7 +43,7 @@ export const deviceTemplateRegistryLockKeyV1=(scope:Scope,code:string)=>JSON.str
 export async function lockDeviceTemplateForRegistrationV1(db:PoolClient,scope:Scope,code:string,mode:string){
  if(Object.hasOwn(DEVICE_TEMPLATES_V1,code)){
   const t=DEVICE_TEMPLATES_V1[code];
-  if(t.simulated_resource_role&&(mode!=='simulator'||process.env.NODE_ENV==='production'||process.env.GEOX_RUNTIME_ENV&&!['test','development'].includes(process.env.GEOX_RUNTIME_ENV)))throw new DeviceTemplatePackageErrorV1(400,'SIMULATED_RESOURCE_TEMPLATE_TEST_ONLY');
+  if((t.simulated_resource_role||t.simulated_review_source)&&(mode!=='simulator'||process.env.NODE_ENV==='production'||process.env.GEOX_RUNTIME_ENV&&!['test','development'].includes(process.env.GEOX_RUNTIME_ENV)))throw new DeviceTemplatePackageErrorV1(400,'SIMULATED_RESOURCE_TEMPLATE_TEST_ONLY');
   return t as ResolvedDeviceTemplateV1;
  }
  if(!isNewDeviceTemplateCodeV1(code))throw new DeviceTemplatePackageErrorV1(400,'UNKNOWN_TEMPLATE_CODE:'+code);

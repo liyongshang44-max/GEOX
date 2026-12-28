@@ -8,6 +8,8 @@ import {prepareManagerLocalPreseasonScientificSourceV1} from './manager-local-pr
 import {prepareManagerLocalI1ClosedHourSimulationV1} from './manager-local-i1-closed-hour-simulation.mjs';
 import {prepareManagerLocalI1ScientificSourceV1} from './manager-local-i1-scientific-source.mjs';
 import {buildManagerLocalModeledCalendarV1,prepareManagerLocalModeledCalendarSourceV1} from './manager-local-modeled-calendar-source.mjs';
+import {prepareManagerLocalModeledHarvestReferenceV1} from './manager-local-modeled-harvest-reference.mjs';
+import {prepareManagerLocalScenarioNTopSourceV1} from './manager-local-season-n-top-source.mjs';
 import {prepareManagerLocalSeasonDevicesV1} from './manager-local-simulated-devices.mjs';
 import {prepareManagerLocalSimulatedAssetV1} from '../../../apps/server/src/services/manager_local_simulated_asset_v1.ts';
 import {createManagerAutonomousNativeReaderV1} from '../../../apps/server/src/services/manager_autonomous_native_reader_v1.ts';
@@ -40,7 +42,7 @@ export async function prepareManagerLocalIsolatedSeasonWorkV1({infrastructure,pr
   const a=live(),w=a?.modeled_work;
   if(closed||!a||!same(scope,field,fieldKeys)||!keys.every(k=>id(scope[k]))||actor!==actor_id||!id(a.approval_ref))return null;
   try{
-   const d=w.devices,scenario_calendar=buildManagerLocalModeledCalendarV1({scope,crop_code:'CORN',admission:w.source.calendar,deviceIds:{seedbed:d.soil_probe_id,rootzone:d.rootzone_probe_id,weather:d.weather_station_id,seed:d.seed_drill_id,fertilizer:d.fertilizer_applicator_id}});
+   const d=w.devices,scenario_calendar=buildManagerLocalModeledCalendarV1({scope,crop_code:'CORN',admission:w.source.calendar,deviceIds:{seedbed:d.soil_probe_id,rootzone:d.rootzone_probe_id,weather:d.weather_station_id,seed:d.seed_drill_id,fertilizer:d.fertilizer_applicator_id,...(d.review_sources?{review_sources:d.review_sources}:{})}});
    return {scope:{...scope},actor_id,owner_ref:a.approval_ref,season_work_approval_ref:w.season_work_approval_ref,preseason_work_approval_ref:w.preseason_work_approval_ref,
     valid_until_ms:Date.parse(a.expires_at),max_runtime_ms:a.max_runtime_ms,interval_ms:5000,max_model_water_m3:w.max_model_water_m3,max_model_operations:1,
     work_limits:clean(w.work_limits),scenario_calendar,mode:'TEST_ONLY',source_lane:'SIMULATED_DEV_ONLY',production_hold:true,physical_execution:false};
@@ -56,8 +58,8 @@ export async function prepareManagerLocalIsolatedSeasonWorkV1({infrastructure,pr
   const basis={select:()=>null,retained:()=>[]};
   const service=signedRetainedReader({pool:readerPool,profile,consent,current,basis,actor_id,source_ref:consent.owner_ref}),{authority,getCredential}=service.reader;
   const listeners=new Set(),notify=ref=>{if(id(ref))for(const fn of listeners)try{fn(ref);}catch{}};
-  let seedSource,seedScience,calendarSource,rootSource,rootScience,resource,asset,unsubscribeSeed,unsubscribeRoot,journal,latestThermal=null,latestCalendar=null,rootActivated=false;
-  const pins=new Map(),close=async()=>{unsubscribeSeed?.();unsubscribeRoot?.();listeners.clear();asset?.close();await rootSource?.close();await seedSource?.close();await calendarSource?.close?.();seedScience?.clear();rootScience?.clear();await resource?.close();service.close();};
+  let seedSource,seedScience,calendarSource,rootSource,rootScience,nTopSource,harvestSource,resource,asset,unsubscribeSeed,unsubscribeRoot,journal,latestThermal=null,latestCalendar=null,rootActivated=false;
+  const pins=new Map(),close=async()=>{unsubscribeSeed?.();unsubscribeRoot?.();listeners.clear();asset?.close();await rootSource?.close();await seedSource?.close();await nTopSource?.close?.();await harvestSource?.close?.();await calendarSource?.close?.();seedScience?.clear();rootScience?.clear();await resource?.close();service.close();};
   try{
    const readCurrentProgram=async()=>{
     const token=await getCredential();must(token&&current(),'LOCAL_SEASON_SERVICE_DENIED');
@@ -78,7 +80,23 @@ export async function prepareManagerLocalIsolatedSeasonWorkV1({infrastructure,pr
     current,sourceCurrent:()=>current()&&!!live(),worldAdmission:{...world.source.preseason,scope},readDeviceBinding:devices.readDeviceBinding,calendarSource});
    seedScience=await prepareManagerLocalPreseasonScientificSourceV1({pool:readerPool,writerPool,profile,readPolicy,consent,current,scope,readAdmission:()=>admission('preseason',scope),
     readCurrentProgram,readCurrentThermalIdentity:identityReader.readCurrentThermalIdentity,readSeedbedPair:(...args)=>seedSource.readSeedbedPair(...args),assertSeedbedPairCurrent:(...args)=>seedSource.assertSeedbedPairCurrent(...args)===true});
-   resource=await devices.prepare(consent,current,serviceCurrent,{assertSourceCurrent:ref=>seedSource.assertSourceCurrent(ref),recordRawEvent:x=>calendarSource.annotateRaw(x)});
+   resource=await devices.prepare(consent,current,serviceCurrent,{assertSourceCurrent:ref=>seedSource.assertSourceCurrent(ref),recordRawEvent:x=>calendarSource.annotateRaw(x),...(world.nutrition?{readCurrentModeledDay:()=>calendarSource.readCurrentModeledDay()}: {})});
+   if(world.nutrition){try{
+    nTopSource=await prepareManagerLocalScenarioNTopSourceV1({writerPool,pool:readerPool,profile,readPolicy,consent,current,calendar,
+     readAdmission:()=>{const p=readAdmission()?.nutrition;return p&&current()?{...p,scope,actor_id}:null;},readSourceAdmission:()=>calendarSource.readNTopSourceAdmission(),assertSourceAdmissionCurrent:r=>calendarSource.assertNTopSourceAdmissionCurrent(r)===true,
+     readPreseasonAdmission:()=>admission('preseason',scope),readCurrentProgram,readCurrentThermalIdentity:identityReader.readCurrentThermalIdentity});
+    console.log('D28_NORMAL_N_TOP_REFERENCE_SOURCE_RETAINED',JSON.stringify({program_fact_id:scope.program_fact_id,proof:nTopSource.proof,test_only:true,action_authority:false}));
+   }catch(e){if(e?.message!=='LOCAL_N_TOP_INDEPENDENT_REFERENCE_NOT_CURRENT')throw e;console.log('D28_NORMAL_N_TOP_REFERENCE_SOURCE_HOLD',JSON.stringify({program_fact_id:scope.program_fact_id,reason:e.message,test_only:true,action_authority:false}));}}
+   if(world.harvest){
+    // Current reviewed source manifest is fact-only and original rights are
+    // absent; the independent adapter returns exact reason rather than an
+    // invented source or technical capability. No execution/quantity route.
+    harvestSource=await prepareManagerLocalModeledHarvestReferenceV1({scope,consent,calendar,
+     readAdmission:()=>{const p=readAdmission()?.harvest;return p&&current()?{...p,scope,actor_id}:null;},
+     readHarvestSourceAdmission:()=>calendarSource.readHarvestSourceAdmission(),
+     assertHarvestSourceAdmissionCurrent:r=>calendarSource.assertHarvestSourceAdmissionCurrent(r),
+     readCurrentProgram,clock:Date.now,grantCurrent:current});
+   }
    const readCurrentModel=async({scope:s,logical_time:H})=>{
     if(!current()||!same(s,rootScope,[...keys,'zone_id'])||!latestThermal||!id(H))return null;
     const actual=await calendarSource.readCalendarState(),candidate=latestThermal;latestCalendar=actual;
@@ -123,7 +141,7 @@ export async function prepareManagerLocalIsolatedSeasonWorkV1({infrastructure,pr
     return next;
    },async confirmModeledReceiptEffect(receipt){return current()&&await old.confirmModeledReceiptEffect(receipt)&&await seedSource.confirmWorkReceiptEffect(receipt);}};
    unsubscribeSeed=seedSource.subscribeRaw(notify);
-   const scenarioScience={thermal_catalog,
+   const scenarioScience={thermal_catalog,...(world.harvest?{harvest_decision_review:true,harvest_reference_reader:()=>harvestSource.readReference()}:{}),
     async refreshPreseason(){await seedScience.refresh();},
     setModeledThermal(value){
      if(!current()||!value||!validateSimulatedScenarioHistoryIntegrityV1(calendar,value.history)||digest(value.calendar)!==digest(calendar)||value.input.program_fact_id!==scope.program_fact_id){latestThermal=null;pins.clear();rootScience.clear();return;}
@@ -135,12 +153,13 @@ export async function prepareManagerLocalIsolatedSeasonWorkV1({infrastructure,pr
     clearIrrigation(){rootScience.clear();}
    };
    let lastScience=null,lastSource=null;
-   return {reader,fieldWork,scenarioScience,close,ports:asset.ports,
+   return {reader,fieldWork,scenarioScience,close,ports:asset.ports,...(world.nutrition?{scenarioNutritionReview:true,...(nTopSource?{scenarioNutrition:nTopSource.context,scenarioNutritionCurrent:nTopSource.assertCurrent}:{})}:{}),
     async refreshRawScience(j){
      must(current(),'LOCAL_SEASON_REVOKED');journal=j;
      await resource.refreshResourceState();
      if(!rootActivated){await seedSource.refresh();await seedScience.refresh();}
      await calendarSource.refresh(j);latestCalendar=await calendarSource.readCalendarState();
+     if(nTopSource)await nTopSource.refresh();if(harvestSource)await harvestSource.refresh?.();
      if(!rootActivated&&latestCalendar?.sowing_transition_proof&&latestCalendar.source_current&&latestCalendar.complete_daily_count>0){
       // Transition only after two independently read durable proofs: MCFT
       // actual sow effect and original FOP calendar sowing receipt. No
@@ -166,6 +185,6 @@ export async function prepareManagerLocalIsolatedSeasonWorkV1({infrastructure,pr
   }catch(e){await close();throw e;}
  }};
  return {composition,productPorts:{simulatedDeviceConnection:devices.simulatedDeviceConnection},
-  additionalAllowed(method,path){const a=live(),b='/api/v1/manager/fields/'+profile.field_id+'/resources/device-connections',d=a?.modeled_work?.devices;return !!d&&(method==='GET'&&path===b||method==='POST'&&[d.soil_probe_id,d.rootzone_probe_id,d.weather_station_id,d.seed_drill_id,d.fertilizer_applicator_id,d.reservoir_id].some(v=>id(v)&&path===b+'/'+v));},
+  additionalAllowed(method,path){const a=live(),b='/api/v1/manager/fields/'+profile.field_id+'/resources/device-connections',d=a?.modeled_work?.devices;return !!d&&(method==='GET'&&path===b||method==='POST'&&[d.soil_probe_id,d.rootzone_probe_id,d.weather_station_id,d.seed_drill_id,d.fertilizer_applicator_id,d.reservoir_id,...Object.entries(d.review_sources??{}).filter(([k])=>k.endsWith('_id')).map(([,v])=>v)].some(v=>id(v)&&path===b+'/'+v));},
   start(){},async close(){closed=true;await devices.close?.();}};
 }

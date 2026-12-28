@@ -27,10 +27,15 @@ export type AutonomousVirtualIrrigationReceiptV1={
  test_only:true;production_hold:true;physical_execution:false;formal_eligible:false;native_receipt:false;actual_consumption:false;
 };
 export type AutonomousVirtualReservationV1={water_m3:number;source_event_ref:string;cycle_proof?:AutonomousClosedHourCycleProofV1;sowing_transition_proof?:AutonomousSowingTransitionProofV1;model_selection?:ModelSelection};
+// Only the combined closed-hour model passes a final already-calculated
+// virtual completion. This is never an actual execution or metered time.
+export type VirtualGrantCheckV1=
+ |{phase:'BEFORE_CLAIM'|'AFTER_CLAIM'}
+ |{phase:'BEFORE_FINISH';modeled_start_ms:number;modeled_end_ms:number};
 type Ports={
  clock:()=>number;
  // Current true only for the exact isolated test grant; no real task permission.
- grantCurrent:(grant:VirtualGrant)=>Promise<boolean>;
+ grantCurrent:(grant:VirtualGrant,check?:VirtualGrantCheckV1)=>Promise<boolean>;
  // Atomically claim unique scope+event before the pure simulator runs, and
  // return known receipt on replay. Unknown outcomes cannot be repeated.
  claim:(receiptId:string,reservation?:AutonomousVirtualReservationV1)=>Promise<{status:'CLAIMED'}|{status:'RECORDED';receipt:AutonomousVirtualIrrigationReceiptV1}|{status:'UNKNOWN'}>;
@@ -100,8 +105,9 @@ export async function runAutonomousVirtualIrrigationV1(checkpoint:AutonomousRefe
   ![grant.resource_ref,grant.price_ref,grant.binding_ref,grant.device_id,grant.valve_id].every(id)||!['EUR','CNY'].includes(grant.water_price_currency)||
   ![grant.allowed_gross_depth_mm,grant.area_m2,grant.flow_lpm,grant.efficiency,preview.gross_upper_bound_mm,preview.plan_daily_limit_mm].every(positive)||
   grant.efficiency>1||!Number.isFinite(grant.available_water_m3)||grant.available_water_m3<0||!Number.isFinite(grant.water_price_per_m3)||grant.water_price_per_m3<0)return stop('SIMULATED_RESOURCE_OR_POLICY_MISSING');
- const now=ports.clock(),dose=grant.allowed_gross_depth_mm;
- if(!Number.isSafeInteger(now)||!Number.isSafeInteger(grant.valid_until_ms)||now>=grant.valid_until_ms||!await ports.grantCurrent(grant))return stop('SIMULATION_GRANT_NOT_CURRENT');
+ const now=ports.clock(),dose=grant.allowed_gross_depth_mm,combined=preview.sowing_transition_proof!==undefined;
+ if(!Number.isSafeInteger(now)||!Number.isSafeInteger(grant.valid_until_ms)||now>=grant.valid_until_ms||!await ports.grantCurrent(grant,combined?{phase:'BEFORE_CLAIM'}:undefined))return stop('SIMULATION_GRANT_NOT_CURRENT');
+ const checkedAt=ports.clock();
  const single=preview.single_facility_refill_bound!==undefined||preview.source_event_ref!==undefined||preview.source_science_sha256!==undefined||preview.resource_source_ref!==undefined;
  const modelSelection=single?singleFacilitySelection(checkpoint,preview,grant,now):null;
  const cycle=preview.cycle_proof,sowing=preview.sowing_transition_proof;
@@ -116,6 +122,15 @@ export async function runAutonomousVirtualIrrigationV1(checkpoint:AutonomousRefe
  const neededM3=dose*grant.area_m2/1000;
  if(!Number.isFinite(neededM3)||neededM3>grant.available_water_m3)return stop('SIMULATED_WATER_SHORTFALL');
  const key='sim-'+createHash('sha256').update(JSON.stringify([keys.map(k=>grant.scope[k]),grant.approval_ref,grant.grant_ref,checkpoint.program_fact_id,checkpoint.source_event_ref])).digest('hex');
+ // The original model's virtual elapsed time is not a wall-clock sleep.
+ // Before claiming, conservatively reserve the observed full currentness
+ // recheck time for each remaining check, plus journal margin. This is a
+ // latency guard, not a proof; every actual later check remains mandatory.
+ if(combined){
+  const actual=ports.clock(),modeledDuration=Math.ceil((dose*grant.area_m2/grant.flow_lpm*60)*1000),observed=checkedAt-now,checkReserve=Math.max(1000,observed);
+  if(!Number.isSafeInteger(actual)||!Number.isSafeInteger(observed)||observed<0||!Number.isSafeInteger(modeledDuration)||modeledDuration<=0||
+    grant.valid_until_ms-actual<=checkReserve+Math.max(checkReserve,modeledDuration)+2000)return stop('SIMULATED_PRECLAIM_VALIDATION_WINDOW_INSUFFICIENT');
+ }
  const claim=await ports.claim(key,{water_m3:neededM3,source_event_ref:checkpoint.source_event_ref,...(cycle?{cycle_proof:cycle,model_selection:modelSelection!}:{}) ,...(sowing?{sowing_transition_proof:sowing}:{})});
  if(claim.status==='RECORDED'){
   const r=claim.receipt;
@@ -123,7 +138,7 @@ export async function runAutonomousVirtualIrrigationV1(checkpoint:AutonomousRefe
   return {status:'REPLAY' as const,receipt:r};
  }
  if(claim.status!=='CLAIMED')return stop('SIMULATION_OUTCOME_UNKNOWN_DO_NOT_REPEAT');
- if(!await ports.grantCurrent(grant)||ports.clock()>=grant.valid_until_ms)return stop('SIMULATION_GRANT_REVOKED_AFTER_CLAIM');
+ if(!await ports.grantCurrent(grant,combined?{phase:'AFTER_CLAIM'}:undefined)||ports.clock()>=grant.valid_until_ms)return stop('SIMULATION_GRANT_REVOKED_AFTER_CLAIM');
  const scoped={tenant_id:grant.scope.tenant_id,project_id:grant.scope.project_id,group_id:grant.scope.group_id,field_id:grant.scope.field_id};
  const model=modelPreparedIrrigationSimulationTestOnlyV1({
   task:{...scoped,act_task_id:key,operation_plan_id:'virtual-'+key,approval_request_id:grant.grant_ref,action_type:'IRRIGATE',target:{kind:'field',ref:scoped.field_id},parameters:{irrigation_mm:dose},time_window:{start_ts:now,end_ts:modelEnd}},
@@ -132,7 +147,13 @@ export async function runAutonomousVirtualIrrigationV1(checkpoint:AutonomousRefe
  },ports.clock());
  if(model.status!=='SIMULATED_MODEL_RESULT_TEST_ONLY')return stop(model.reason);
  const volume=model.simulated_calculated_volume_l/1000;
- if(!Number.isFinite(volume)||volume>grant.available_water_m3||!await ports.grantCurrent(grant)||ports.clock()>=grant.valid_until_ms)return stop('SIMULATED_VOLUME_OR_GRANT_CHANGED');
+ const completed=model.virtual_execution_time;
+ const completionCheck:VirtualGrantCheckV1|undefined=combined?{phase:'BEFORE_FINISH',modeled_start_ms:completed.start_ts,modeled_end_ms:completed.end_ts}:undefined;
+ // At the final check, confirm the EXACT previously calculated model time;
+ // do not reserve a second future duration for the same pure simulation.
+ // Current grants/source/stock/qty and actual wall expiry are still checked.
+ if(combined&&(!Number.isSafeInteger(completed.start_ts)||!Number.isSafeInteger(completed.end_ts)||completed.start_ts<now||completed.end_ts-completed.start_ts!==Math.ceil((dose*grant.area_m2/grant.flow_lpm*60)*1000)||completed.end_ts>grant.valid_until_ms||ports.clock()>=grant.valid_until_ms))return stop('SIMULATED_MODEL_COMPLETION_TIME_INVALID');
+ if(!Number.isFinite(volume)||volume>grant.available_water_m3||!await ports.grantCurrent(grant,completionCheck)||ports.clock()>=grant.valid_until_ms)return stop('SIMULATED_VOLUME_OR_GRANT_CHANGED');
  const receipt:AutonomousVirtualIrrigationReceiptV1={receipt_id:key,scope:grant.scope,program_fact_id:checkpoint.program_fact_id,source_event_ref:checkpoint.source_event_ref,approval_ref:grant.approval_ref,grant_ref:grant.grant_ref,
   simulation:model,cost:{currency:grant.water_price_currency,modeled_total:round(volume*grant.water_price_per_m3),modeled_water_m3:volume,unit_price_per_m3:grant.water_price_per_m3,price_ref:grant.price_ref,actual_cost:null},
   ...(modelSelection?{model_selection:modelSelection}:{}),...(cycle?{cycle_proof:cycle}:{}),...(sowing?{sowing_transition_proof:sowing}:{}),resource_ref:grant.resource_ref,remaining_virtual_water_m3:grant.available_water_m3-volume,...(duration!==undefined?{modeled_window_end_ms:modelEnd,authorization_window_end_ms:grant.valid_until_ms}:{}),test_only:true,production_hold:true,physical_execution:false,formal_eligible:false,native_receipt:false,actual_consumption:false};

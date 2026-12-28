@@ -40,7 +40,7 @@ async function makeInput(n:number,kind:'SOWING'|'BASE_FERTILIZATION'='SOWING'):P
  receipt:v.receipt,calendar:{semantics:'SIMULATED_LOGICAL_CALENDAR_NOT_WALL_CLOCK',local_time_zone:'UTC',logical_as_of:sid(n),modeled_sowing_day:'2027-04-01',sowing_admission_sha256:'a'.repeat(64)},history:history(n),policy,test_only:true,production_hold:true,physical_execution:false};
 }
 
-import {projectManagerSimulatedHarvestTechnicalReviewV1,NL_GRAIN_MAIZE_TECHNICAL_HARVEST_SOURCE_V1,NL_GRAIN_MAIZE_TECHNICAL_HARVEST_SOURCE_SHA256_V1,type SimulatedHarvestTechnicalReviewInputV1} from './manager_simulated_harvest_reference_v1.js';
+import {projectManagerSimulatedHarvestTechnicalReviewV1,projectManagerSimulatedHarvestDecisionHoldV1,NL_GRAIN_MAIZE_TECHNICAL_HARVEST_SOURCE_V1,NL_GRAIN_MAIZE_TECHNICAL_HARVEST_SOURCE_SHA256_V1,type SimulatedHarvestTechnicalReviewInputV1} from './manager_simulated_harvest_reference_v1.js';
 const sourceCommon={...bind,product_type:'GRAIN_MAIZE',region:'NL',boundary_sha256:'c'.repeat(64)} as const;
 function reviewInputs(thermal:SimulatedSowingThermalInputV1):SimulatedHarvestTechnicalReviewInputV1{
  const asOf=thermal.calendar.logical_as_of,day=asOf.slice(0,10),future=(m:number)=>new Date(Date.parse(asOf)+m*60000).toISOString();
@@ -79,4 +79,24 @@ test('wrong crop/product/rights, exact 35 boundary, postharvest, stale, missing/
  chk({...i,phenology:null});chk({...i,phenology:revise(i.phenology,{black_layer_present:false})});chk({...i,access:null});chk({...i,access:revise(i.access,{trafficable:false})});
  chk({...i,weather:null});chk({...i,weather:revise(i.weather,{harvest_access_supported:false})});chk({...i,equipment:null});chk({...i,equipment:revise(i.equipment,{available:false})});chk({...i,equipment:revise(i.equipment,{source_ref:i.weather.source_ref})});
  chk({...i,equipment:revise(i.equipment,{window:{start:i.weather.forecast.end,end:i.equipment.window.end}})},'NO_COMMON_TECHNICAL_REVIEW_INTERVAL');
+});
+
+
+test('technical harvest reference stays an explicit decision HOLD; missing/forged reference cannot establish a modeled effect or mass',async()=>{
+ const i=reviewInputs(await makeInput(91)),r=projectManagerSimulatedHarvestTechnicalReviewV1(i);
+ assert.equal(r.status,'TECHNICAL_HARVEST_REVIEW');
+ const b=projectManagerSimulatedHarvestDecisionHoldV1({technical_reference:r});
+ assert.equal(b.status,'HOLD');assert.equal(b.reason,'HARVEST_SCHEDULE_SCIENTIFIC_QUALIFICATION_NOT_ESTABLISHED');
+ if(r.status!=='TECHNICAL_HARVEST_REVIEW')throw Error('REFERENCE_REQUIRED');
+ assert.equal(b.technical_review_sha256,r.result_sha256);
+ assert.equal(b.scientific_qualification,'NOT_ESTABLISHED');assert.equal(b.missing_qualifications.length,2);
+ assert.equal(b.harvest_schedule_established,false);assert.equal(b.modeled_harvest_effect_established,false);
+ assert.equal(b.modeled_harvest_mass_kg,null);assert.equal(b.actual_harvest_mass_kg,null);assert.equal(b.action_authority,false);assert.equal(b.physical_execution,false);
+ const noSource=projectManagerSimulatedHarvestDecisionHoldV1({technical_reference:null,raw_hold_reason:'HARVEST_RAW_SOURCE_ADMISSION_REQUIRED'});
+ assert.equal(noSource.reason,'HARVEST_RAW_SOURCE_ADMISSION_REQUIRED');assert.equal(noSource.technical_review_sha256,null);
+ const earlier=projectManagerSimulatedHarvestTechnicalReviewV1(reviewInputs(await makeInput(80)));
+ assert.equal(projectManagerSimulatedHarvestDecisionHoldV1({technical_reference:earlier}).reason,'SIMULATED_MATURITY_MODEL_NOT_RESOLVED');
+ for(const forged of [{...r,result_sha256:'0'.repeat(64)},{...r,action_authority:true}]){
+  const v=projectManagerSimulatedHarvestDecisionHoldV1({technical_reference:forged as typeof r});assert.equal(v.status,'HOLD');assert.equal(v.technical_review_sha256,null);assert.equal(v.modeled_harvest_mass_kg,null);
+ }
 });

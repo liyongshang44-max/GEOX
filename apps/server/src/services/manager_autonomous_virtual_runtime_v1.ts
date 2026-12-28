@@ -96,7 +96,7 @@ export function createManagerAutonomousVirtualRuntimeV1(window:Window,ports:Runt
   async handleReview(decision,isOpen){
    const selected=await ports.resolveVirtualInputs(decision);
    if(!selected||!isOpen()||!await ports.reference.grantCurrent())return null;
-   const result=await runAutonomousVirtualIrrigationV1(decision,selected.bound,selected.grant,{...ports.virtual,grantCurrent:async grant=>isOpen()&&await ports.virtual.grantCurrent(grant)});
+   const result=await runAutonomousVirtualIrrigationV1(decision,selected.bound,selected.grant,{...ports.virtual,grantCurrent:async (grant,check)=>isOpen()&&await ports.virtual.grantCurrent(grant,check)});
    ports.onOutcome(result);
    if(result.status==='HOLD'||!isOpen()||!await ports.reference.grantCurrent())return null;
    return ports.applyModeledReceipt(result.receipt);

@@ -147,33 +147,57 @@ function resourceRole(p:any):Role|null{
  Array.isArray(p.capabilities)&&p.capabilities.length===1&&p.capabilities[0]===SIMULATED_RESOURCE_READ_CAPABILITY_V1&&
  d&&typeof d==='object'&&!Array.isArray(d)&&Object.keys(d).length===2&&d.adapter==='DEVICE_SIMULATOR_V1'&&typeof d.role==='string'&&Object.hasOwn(schemas,d.role)?d.role as Role:null;
 }
+// Explicit existing simulator-only review raw contracts; no physical
+// calibration, scientific qualification, equipment dispatch or resource grant.
+export const SIMULATED_REVIEW_SOURCE_READ_CAPABILITY_V1='SIMULATED_REVIEW_SOURCE_READ_V1';
+export const SIMULATED_REVIEW_SOURCE_ROLES_V1={
+ N_TOP_STAGE:[['leaf_collar_count','count','模拟叶领计数'],['exceptionally_cold_wet_spring','bool','模拟冷湿春季'],['low_mineralization_concern','bool','模拟矿化条件']],
+ N_TOP_SAMPLE:[['sample_nmin','kg_N/ha','模拟土样Nmin'],['sample_depth_top','cm','模拟取样上界'],['sample_depth_bottom','cm','模拟取样下界'],['sample_row_distance','cm','模拟距作物行']],
+ N_TOP_ACCESS:[['n_top_trafficable','bool','模拟田面通行']],
+ N_TOP_WEATHER:[['n_top_weather_access','bool','模拟追肥天气条件'],['n_top_window_start','epoch_ms','模拟窗口起点'],['n_top_window_end','epoch_ms','模拟窗口终点']],
+ HARVEST_KERNEL:[['preharvest_kernel_moisture','percent','模拟收获前籽粒水分'],['preharvest_kernel_uncertainty','percentage_point','模拟测量不确定度'],['preharvest_kernel_sample_id','id','模拟样本标识']],
+ HARVEST_PHENOLOGY:[['preharvest_black_layer','bool','模拟黑层观察']],
+ HARVEST_ACCESS:[['harvest_field_trafficable','bool','模拟收获田面通行']],
+ HARVEST_WEATHER:[['harvest_weather_access','bool','模拟收获天气条件'],['harvest_weather_start','ISO_INSTANT','模拟天气窗口起点'],['harvest_weather_end','ISO_INSTANT','模拟天气窗口终点']],
+ HARVEST_EQUIPMENT:[['harvest_combine_ready','bool','模拟玉米收获机可用'],['harvest_combine_start','ISO_INSTANT','模拟设备窗口起点'],['harvest_combine_end','ISO_INSTANT','模拟设备窗口终点']],
+} as const;
+type ReviewRole=keyof typeof SIMULATED_REVIEW_SOURCE_ROLES_V1;
+function reviewRole(p:any):ReviewRole|null{
+ const d=p?.binding_conditions?.simulated_review_source_read_v1;
+ return p?.category==='DEVICE'&&p.status==='ACTIVE'&&p.enabled===true&&p.scope_type==='TENANT'&&p.rollout_mode==='DIRECT'&&p.trigger_stage==='before_recommendation'&&
+  Array.isArray(p.capabilities)&&p.capabilities.length===1&&p.capabilities[0]===SIMULATED_REVIEW_SOURCE_READ_CAPABILITY_V1&&
+  d&&typeof d==='object'&&!Array.isArray(d)&&Object.keys(d).length===2&&d.adapter==='DEVICE_SIMULATOR_V1'&&typeof d.role==='string'&&Object.hasOwn(SIMULATED_REVIEW_SOURCE_ROLES_V1,d.role)?d.role as ReviewRole:null;
+}
 // Narrow native connection descriptor for explicit simulator-only stock
 // templates, using the same current DEVICE Skill role as the resource reader.
-export async function readCurrentSimulatedStockCapabilityV1(db:Database,scope:Pick<Scope,'tenant_id'|'project_id'|'group_id'>,device:string,now=Date.now()){
+export const readCurrentSimulatedStockCapabilityV1=(db:Database,scope:Pick<Scope,'tenant_id'|'project_id'|'group_id'>,device:string,now=Date.now())=>readCurrentSimulatedRoleCapabilityV1(db,scope,device,now,false);
+export const readCurrentSimulatedReviewCapabilityV1=(db:Database,scope:Pick<Scope,'tenant_id'|'project_id'|'group_id'>,device:string,now=Date.now())=>readCurrentSimulatedRoleCapabilityV1(db,scope,device,now,true);
+async function readCurrentSimulatedRoleCapabilityV1(db:Database,scope:Pick<Scope,'tenant_id'|'project_id'|'group_id'>,device:string,now:number,review:boolean){
  if(!id(device)||!ms(now)||!['tenant_id','project_id','group_id'].every(k=>id(scope[k as keyof typeof scope])))return null;
  const regs=await db.query(`SELECT fact_id,occurred_at,record_json FROM public.facts WHERE source='control' AND record_json->>'type'='device_registered_v1'
  AND record_json#>>'{entity,tenant_id}'=$1 AND record_json#>>'{entity,device_id}'=$2 ORDER BY occurred_at DESC LIMIT 2`,[scope.tenant_id,device]);
  const r=latestUnique(regs.rows),rp=r?.record_json?.payload,template=rp?.device_template,t=DEVICE_TEMPLATES_V1[template],role=t?.simulated_resource_role;
- if(!r||rp.device_mode!=='simulator'||rp.device_template_registry_ref||!role||!Object.hasOwn(schemas,role)||timestamp(r.occurred_at)>now)return null;
+ if(!r||rp.device_mode!=='simulator'||rp.device_template_registry_ref||(review?t?.simulated_review_source!==true:!role||!Object.hasOwn(schemas,role))||timestamp(r.occurred_at)>now)return null;
  const bindings=await db.query(`SELECT fact_id,occurred_at,record_json FROM public.facts WHERE source='api/skill_registry/v1' AND record_json->>'type'='skill_binding_v1'
  AND record_json#>>'{payload,tenant_id}'=$1 AND record_json#>>'{payload,project_id}'=$2 AND record_json#>>'{payload,group_id}'=$3
  AND record_json#>>'{payload,scope_type}'='DEVICE' AND record_json#>>'{payload,bind_target}'=$4 ORDER BY occurred_at DESC LIMIT 513`,[scope.tenant_id,scope.project_id,scope.group_id,device]);
  if(bindings.rows.length>512)return null;
- const matches:{role:Role;skill_id:string;version:string;binding_fact_id:string;definition_fact_id:string;since:number}[]=[];
+ const matches:{role:Role|ReviewRole;skill_id:string;version:string;binding_fact_id:string;definition_fact_id:string;since:number}[]=[];
  for(const skill of new Set(bindings.rows.map(x=>x.record_json?.payload?.skill_id).filter(id))){
   const b=latestUnique(bindings.rows.filter(x=>x.record_json?.payload?.skill_id===skill)),p=b?.record_json?.payload;
   if(!b||!id(p?.version)||p.status!=='ACTIVE'||p.category!=='DEVICE'||p.rollout_mode!=='DIRECT'||p.trigger_stage!=='before_recommendation')continue;
   const defs=await db.query(`SELECT fact_id,occurred_at,record_json FROM public.facts WHERE source='api/skill_registry/v1' AND record_json->>'type'='skill_definition_v1'
     AND record_json#>>'{payload,tenant_id}'=$1 AND record_json#>>'{payload,project_id}'=$2 AND record_json#>>'{payload,group_id}'=$3
     AND record_json#>>'{payload,skill_id}'=$4 AND record_json#>>'{payload,version}'=$5 ORDER BY occurred_at DESC LIMIT 2`,[scope.tenant_id,scope.project_id,scope.group_id,skill,p.version]);
-  const d=latestUnique(defs.rows),actual=resourceRole(d?.record_json?.payload);
+  const d=latestUnique(defs.rows),actual=review?reviewRole(d?.record_json?.payload):resourceRole(d?.record_json?.payload);
   if(actual&&d)matches.push({role:actual,skill_id:skill,version:p.version,binding_fact_id:b.fact_id,definition_fact_id:d.fact_id,since:Math.max(timestamp(b.occurred_at),timestamp(d.occurred_at),timestamp(r.occurred_at))});
  }
- if(matches.length!==1||matches[0].role!==role||!ms(matches[0].since)||matches[0].since>now)return null;
- const m=matches[0],quantity=schemas[role].quantity;
- return {device_id:device,template_code:template,registration_fact_id:r.fact_id,admitted_since_ms:m.since,role,
-  skill_refs:[{skill_id:m.skill_id,version:m.version,binding_fact_id:m.binding_fact_id,definition_fact_id:m.definition_fact_id}],
-  metrics:[{metric:quantity.metric,label:role==='SEED_STOCK'?'可用模拟种子':'可用模拟肥料',unit:quantity.unit,group:'other'}]};
+ if(matches.length!==1||(!review&&matches[0].role!==role)||!ms(matches[0].since)||matches[0].since>now)return null;
+ const m=matches[0],descriptors:readonly (readonly [string,string,string])[]=review?SIMULATED_REVIEW_SOURCE_ROLES_V1[m.role as ReviewRole]:[];
+ const metrics:{metric:string;unit:string;label:string;group:string}[]=review?descriptors.map(([metric,unit,label])=>({metric,unit,label,group:'other'})):
+  [{metric:schemas[role!].quantity.metric,label:role==='SEED_STOCK'?'可用模拟种子':'可用模拟肥料',unit:schemas[role!].quantity.unit,group:'other'}];
+ return {device_id:device,template_code:template,registration_fact_id:r.fact_id,admitted_since_ms:m.since,role:m.role,
+  skill_refs:[{skill_id:m.skill_id,version:m.version,binding_fact_id:m.binding_fact_id,definition_fact_id:m.definition_fact_id}],metrics};
 }
 export function createManagerSkillDiscoveredSimulatedDeviceResourceReaderV1({db,admission,now_ms=Date.now}:{db:Database;admission:SimulatedResourceDiscoveryAdmissionV1;now_ms?:()=>number}){
  const {readCurrentDeviceIds,...raw}=admission,grant=structuredClone(raw);

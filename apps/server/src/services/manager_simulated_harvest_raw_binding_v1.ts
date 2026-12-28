@@ -64,12 +64,16 @@ const signed=<T extends object>(body:T)=>({...body,content_sha256:digest(body)})
 const validSigned=(r:{content_sha256:string})=>{if(!r)return false;const {content_sha256,...body}=r;return hex(content_sha256)&&digest(body)===content_sha256;};
 const flags={test_only:true,production_hold:true,physical_execution:false,action_authority:false} as const;
 const hold=(reason:string)=>({...flags,status:'HOLD' as const,reason});
-const metricGroups={
- kernel:[SIMULATED_HARVEST_RAW_METRICS_V1.moisture,SIMULATED_HARVEST_RAW_METRICS_V1.uncertainty,SIMULATED_HARVEST_RAW_METRICS_V1.sample],
- phenology:[SIMULATED_HARVEST_RAW_METRICS_V1.phenology],access:[SIMULATED_HARVEST_RAW_METRICS_V1.access],
- weather:[SIMULATED_HARVEST_RAW_METRICS_V1.weather,SIMULATED_HARVEST_RAW_METRICS_V1.weatherStart,SIMULATED_HARVEST_RAW_METRICS_V1.weatherEnd],
- equipment:[SIMULATED_HARVEST_RAW_METRICS_V1.equipment,SIMULATED_HARVEST_RAW_METRICS_V1.equipmentStart,SIMULATED_HARVEST_RAW_METRICS_V1.equipmentEnd]
-} as const;
+// Exact role groups shared with the independent modeled device/calendar
+// adapter. The first tuple is always the primary event metric. Exposing
+// this vocabulary does not establish device capability, custody or rights.
+export const SIMULATED_PREHARVEST_RAW_ROLE_METRICS_V1=Object.freeze({
+ kernel:Object.freeze([SIMULATED_HARVEST_RAW_METRICS_V1.moisture,SIMULATED_HARVEST_RAW_METRICS_V1.uncertainty,SIMULATED_HARVEST_RAW_METRICS_V1.sample]),
+ phenology:Object.freeze([SIMULATED_HARVEST_RAW_METRICS_V1.phenology]),access:Object.freeze([SIMULATED_HARVEST_RAW_METRICS_V1.access]),
+ weather:Object.freeze([SIMULATED_HARVEST_RAW_METRICS_V1.weather,SIMULATED_HARVEST_RAW_METRICS_V1.weatherStart,SIMULATED_HARVEST_RAW_METRICS_V1.weatherEnd]),
+ equipment:Object.freeze([SIMULATED_HARVEST_RAW_METRICS_V1.equipment,SIMULATED_HARVEST_RAW_METRICS_V1.equipmentStart,SIMULATED_HARVEST_RAW_METRICS_V1.equipmentEnd])
+});
+const metricGroups=SIMULATED_PREHARVEST_RAW_ROLE_METRICS_V1;
 type Role=keyof typeof metricGroups;
 type Metric=readonly [string,string];
 type ReadEvent={a:SimulatedScenarioAdmissionV1;values:Map<string,{value:unknown;ref:string;hash:string}>};

@@ -37,7 +37,8 @@ export function readIsolatedManagerAdmissionV1(file,now=Date.now()){
   a.isolated_database===true&&a.external_sources_disabled===true&&a.production_hold===true&&a.physical_execution===false&&(a.reference_only===true||work)&&a.simulated_weather===true,'ISOLATED_OWNER_ADMISSION_DENIED');
  if(season){
   const w=a.modeled_work,d=w.devices,src=w.source,sc=w.science;
-  must(exactKeys(w,['purpose','season_work_approval_ref','preseason_work_approval_ref','max_model_water_m3','max_model_operations','work_limits','source','science','devices'])&&
+  const review=Object.hasOwn(w,'nutrition')||Object.hasOwn(w,'harvest')||!!src?.calendar?.n_top||!!src?.calendar?.harvest||!!d?.review_sources||!!d?.n_top_replenishment||!!src?.calendar?.wall_schedule;
+  must(exactKeys(w,['purpose','season_work_approval_ref','preseason_work_approval_ref','max_model_water_m3','max_model_operations','work_limits','source','science','devices',...(review?['nutrition','harvest']:[])])&&
    w.max_model_operations===1&&Number.isFinite(w.max_model_water_m3)&&w.max_model_water_m3>0&&w.max_model_water_m3<=10000&&validPreseasonWorkLimits(w.work_limits)&&
    exactKeys(src,['preseason','rootzone','calendar'])&&exactKeys(sc,['preseason','season'])&&d?.purpose==='FIELD_SIMULATED_SEASON_DEVICES_TEST_ONLY',
    'ISOLATED_SEASON_MODELED_WORK_ADMISSION_DENIED');
@@ -51,6 +52,21 @@ export function readIsolatedManagerAdmissionV1(file,now=Date.now()){
    src.preseason.device_id===d.soil_probe_id&&src.rootzone.device_id===d.rootzone_probe_id&&src.calendar?.weather_device_id===d.weather_station_id&&live(src.calendar)&&src.calendar.mode==='TEST_ONLY'&&src.calendar.source_lane==='SIMULATED_DEV_ONLY'&&src.calendar.production_hold===true&&src.calendar.physical_execution===false&&
    !Object.hasOwn(sc.season.world??{},'sowing_date')&&sc.season.world?.calendar_semantics==='SIMULATED_LOGICAL_CALENDAR_NOT_WALL_CLOCK',
    'ISOLATED_SEASON_INDEPENDENT_APPROVALS_REQUIRED');
+  if(review){
+   const nt=src.calendar.n_top,hv=src.calendar.harvest,rev=d.review_sources,delivery=d.n_top_replenishment,schedule=src.calendar.wall_schedule;
+   const roleKeys=['n_top_stage_id','n_top_sample_id','n_top_access_id','n_top_weather_id','harvest_kernel_id','harvest_phenology_id','harvest_access_id','harvest_weather_id','harvest_equipment_id'];
+   const reviewIds=roleKeys.map(k=>rev?.[k]),reviewRefs=[rev?.approval_ref,delivery?.approval_ref,nt?.approval_ref,hv?.approval_ref,w.nutrition?.approval_ref,w.harvest?.approval_ref];
+   const sourceCurrent=x=>live(x)&&x.mode==='TEST_ONLY'&&x.source_lane==='SIMULATED_DEV_ONLY'&&x.production_hold===true&&x.physical_execution===false&&Number.isSafeInteger(x.approved_at_ms)&&x.approved_at_ms<=now;
+   const refCurrent=(x,source)=>live(x)&&x.status==='ACTIVE'&&x.source_approval_ref===source.approval_ref&&x.test_only===true&&x.production_hold===true&&x.physical_execution===false&&x.action_authority===false&&x.scientific_qualification==='NOT_ESTABLISHED'&&Number.isSafeInteger(x.approved_at_ms)&&x.approved_at_ms<=now;
+   must(exactKeys(rev,['approval_ref',...roleKeys])&&reviewIds.every(ownerId)&&new Set([...ids,...reviewIds]).size===ids.length+reviewIds.length&&
+    reviewRefs.every(ownerId)&&new Set([...refs,...reviewRefs]).size===refs.length+reviewRefs.length&&
+    sourceCurrent(nt)&&sourceCurrent(hv)&&refCurrent(w.nutrition,nt)&&refCurrent(w.harvest,hv)&&
+    exactKeys(nt.devices,['stage','sample','access','weather'])&&nt.devices.stage===rev.n_top_stage_id&&nt.devices.sample===rev.n_top_sample_id&&nt.devices.access===rev.n_top_access_id&&nt.devices.weather===rev.n_top_weather_id&&
+    typeof hv.devices==='object'&&hv.devices.kernel===rev.harvest_kernel_id&&hv.devices.phenology===rev.harvest_phenology_id&&hv.devices.access===rev.harvest_access_id&&hv.devices.weather===rev.harvest_weather_id&&hv.devices.equipment===rev.harvest_equipment_id&&
+    exactKeys(schedule,['pause_after_day_offset','resume_at_ms'])&&Number.isSafeInteger(schedule.pause_after_day_offset)&&schedule.pause_after_day_offset>=1&&schedule.pause_after_day_offset<src.calendar.daily_extrema?.length&&Number.isSafeInteger(schedule.resume_at_ms)&&schedule.resume_at_ms>Math.max(nt.approved_at_ms,hv.approved_at_ms)&&schedule.resume_at_ms<expiry&&
+    exactKeys(delivery,['approval_ref','source_ref','delivery_kg','modeled_day_offset','delay_ms'])&&typeof delivery.source_ref==='string'&&Number.isFinite(delivery.delivery_kg)&&delivery.delivery_kg>0&&Number.isSafeInteger(delivery.modeled_day_offset)&&delivery.modeled_day_offset>0&&Number.isSafeInteger(delivery.delay_ms)&&delivery.delay_ms>=0,
+    'ISOLATED_SEASON_REVIEW_REFERENCE_ADMISSION_REQUIRED');
+  }
  }else if(work){
  const w=a.modeled_work,keys=['purpose','max_model_water_m3','max_model_operations','source','science','devices',...(multi?['multi_cycle_approval_ref']:[]),...(preseason?['preseason_work_approval_ref','work_limits']:[])];
  must(w&&Object.keys(w).length===keys.length&&keys.every(k=>Object.hasOwn(w,k))&&(preseason?w.purpose===preseasonPurpose&&w.max_model_water_m3===0&&w.max_model_operations===0&&validPreseasonWorkLimits(w.work_limits):w.purpose==='LIMITED_SIMULATED_IRRIGATION_TEST_ONLY'&&Number.isFinite(w.max_model_water_m3)&&w.max_model_water_m3>0&&w.max_model_water_m3<=10000&&w.max_model_operations===(multi?2:1))&&[w.source,w.science,w.devices].every(v=>v&&typeof v==='object'&&!Array.isArray(v)),'ISOLATED_MODELED_WORK_ADMISSION_DENIED');
