@@ -1,0 +1,111 @@
+name: geox-o3-stage-test-only
+# Artifact build only. This workflow never deploys or accesses the customer target.
+on:
+  push:
+    branches: [work/geox-o3-stage-test-only]
+permissions:
+  contents: read
+jobs:
+  manager-web-bundle-test-only:
+    if: github.repository == 'liyongshang44-max/GEOX' && github.event_name == 'push' && github.ref == 'refs/heads/work/geox-o3-stage-test-only' && github.run_attempt == 1 && !github.event.deleted && !github.event.forced
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify sole workflow child and detach exact source candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = "liyongshang44-max/GEOX"
+          test "$GITHUB_EVENT_NAME" = push
+          test "$GITHUB_REF" = refs/heads/work/geox-o3-stage-test-only
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = "a25f3feaf81df9e62582137271fb534f82e3596d"
+          test "$(git rev-parse HEAD^1^{tree})" = "755d8faa47640153f8f685a01004ef79b3fc03b0"
+          test "$(git diff-tree --no-commit-id --name-status -r HEAD^1 HEAD)" = "$(printf 'A\t%s' .github/workflows/geox-o3-stage-test-only.yml)"
+          git checkout --detach "a25f3feaf81df9e62582137271fb534f82e3596d"
+          test "$(git rev-parse HEAD)" = "a25f3feaf81df9e62582137271fb534f82e3596d"
+          test "$(git rev-parse HEAD^{tree})" = "755d8faa47640153f8f685a01004ef79b3fc03b0"
+          test -z "$(git status --porcelain --untracked-files=all)"
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: pnpm
+      - name: Build both exact-source manager modes without a deployment
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "a25f3feaf81df9e62582137271fb534f82e3596d"
+          test "$(git rev-parse HEAD^{tree})" = "755d8faa47640153f8f685a01004ef79b3fc03b0"
+          test -z "$(git status --porcelain --untracked-files=no)"
+          pnpm install --frozen-lockfile
+          pnpm --filter @geox/contracts build
+          pnpm --filter @geox/device-skills build
+          node scripts/product/e2e01/build-web.mjs --customer-capture
+          node scripts/product/e2e01/build-web.mjs --customer-capture
+          node scripts/product/e2e01/manager-web-assets.mjs --r2-decide
+          node scripts/product/e2e01/manager-web-assets.mjs --e2e01
+      - name: Package only verified web assets and exact-source receipts
+        shell: bash
+        run: |
+          set -euo pipefail
+          output="$RUNNER_TEMP/geox-manager-web-test-only"
+          mkdir -p "$output"
+          python3 - "$output" <<'PYTHON'
+          import hashlib, json, os, pathlib, subprocess, sys, zipfile
+          root = pathlib.Path.cwd()
+          output = pathlib.Path(sys.argv[1])
+          sha = "a25f3feaf81df9e62582137271fb534f82e3596d"
+          assert os.environ["GITHUB_RUN_ATTEMPT"] == "1"
+          tree = subprocess.check_output(["git", "rev-parse", "HEAD^{tree}"], text=True).strip()
+          assert tree == "755d8faa47640153f8f685a01004ef79b3fc03b0"
+          assert subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip() == sha
+          assert not subprocess.check_output(["git", "status", "--porcelain", "--untracked-files=no"])
+          digest = lambda data: hashlib.sha256(data).hexdigest()
+          modes = {"e2e01": ".local-manager-e2e01", "r2-decide": ".local-manager-r2-decide"}
+          archive = output / ("GEOX-R2-UI-" + sha[:8] + ".zip")
+          with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
+              for mode, dirname in modes.items():
+                  folder = root / "apps" / "web" / dirname
+                  receipt = folder / "manager-web-build.json"
+                  assert receipt.is_file() and not receipt.is_symlink()
+                  saved = json.loads(receipt.read_bytes())
+                  assert saved["mode"] == mode and saved["source"]["head"] == sha and saved["source"]["dirty"] is False
+                  assert saved["source"]["tracked_diff_sha256"] == digest(b"") and saved["source"]["untracked"] == []
+                  assert "index.html" in dict(saved["files"])
+                  bundle.write(receipt, receipt.relative_to(root))
+                  for route, expected in saved["files"]:
+                      if route == "index.html":
+                          path = folder / "dist" / route
+                      else:
+                          prefix = "/manager-assets/assets/"
+                          assert route.startswith(prefix)
+                          name = route.removeprefix(prefix)
+                          assert name == pathlib.PurePosixPath(name).name and not name.startswith(".")
+                          path = folder / "dist" / "assets" / name
+                      assert path.is_file() and not path.is_symlink() and digest(path.read_bytes()) == expected
+                      bundle.write(path, path.relative_to(root))
+          with zipfile.ZipFile(archive) as bundle:
+              assert bundle.testzip() is None
+              assert len(bundle.namelist()) == len(set(bundle.namelist()))
+          manifest = {"status":"PASS_EXACT_MANAGER_WEB_BUNDLE_TEST_ONLY","source_sha":sha,"source_tree":tree,
+                      "workflow_sha":os.environ["GITHUB_SHA"],"run_id":os.environ["GITHUB_RUN_ID"],"run_attempt":1,
+                      "archive_entry_count":len(bundle.namelist()),"archive":archive.name,"sha256":digest(archive.read_bytes()),"size_bytes":archive.stat().st_size,
+                      "modes":list(modes),"production_hold":True,"test_only":True,"deployment_performed":False}
+          (output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+          print(json.dumps(manifest))
+          PYTHON
+      - name: Preserve exact candidate offline manager assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: geox-o3-web-test-only-${{ github.sha }}
+          path: ${{ runner.temp }}/geox-manager-web-test-only/
+          if-no-files-found: error
