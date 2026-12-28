@@ -49,6 +49,13 @@ export function validLocalGenericSowingPolicyV1(g,owner){
 export const sowingPolicyCopy=g=>Object.fromEntries(localSowingPolicyKeysV1(g).filter(k=>k!=='max_model_water_m3'&&k!=='max_model_operations').map(k=>[k,structuredClone(g[k])]));
 const harvestPolicyCopy=g=>Object.fromEntries(genericHarvestFields.map(k=>[k,g[k]]));
 
+// Only this composition issues a callback that ends in the exact runtime's
+// independently current full grant read. Never infer this proof from a
+// caller-supplied callback, and never retain a resolved grant across calls.
+const exactComposedModelCurrent=new WeakMap();
+export function currentLocalComposedModelGrantV1(runtime,current,readGrant){
+ return current()&&(exactComposedModelCurrent.get(current)===runtime||!!readGrant());
+}
 const nonExecutionFlags={mode:'TEST_ONLY',isolated_database:true,external_sources_disabled:true,production_hold:true,physical_execution:false};
 export function composeLocalCustomerAutonomousTrialV1({customer,pool,readPolicy,autonomousProductTrial,referenceRuntime,genericModelRuntime}){
  if(!referenceRuntime&&!genericModelRuntime)return autonomousProductTrial;
@@ -92,11 +99,12 @@ export function composeLocalCustomerAutonomousTrialV1({customer,pool,readPolicy,
  return {...nonExecutionFlags,source_lane:'SIMULATED_DEV_ONLY',resolve,
   async prepare(consent,live){
    const harvest=hasGenericHarvestPolicy(consent),sowing=hasGenericSowingPolicy(consent);
-   const current=()=>{const g=resolve(consent.scope,consent.actor_id);return !!g&&live()&&g.owner_ref===consent.owner_ref&&harvest===hasGenericHarvestPolicy(g)&&sowing===hasGenericSowingPolicy(g)&&
+   const current=()=>{if(!live())return false;const g=resolve(consent.scope,consent.actor_id);return !!g&&g.owner_ref===consent.owner_ref&&harvest===hasGenericHarvestPolicy(g)&&sowing===hasGenericSowingPolicy(g)&&
     (sowing?validLocalGenericSowingPolicyV1(consent,consent.owner_ref)&&isDeepStrictEqual(sowingPolicyCopy(g),sowingPolicyCopy(consent))&&[g.generic_sowing_approval_ref,g.generic_capability_set_approval_ref,g.generic_spring_band_n_approval_ref,g.generic_joint_side_band_p_approval_ref,g.generic_model_approval_ref,g.generic_harvest_approval_ref,g.generic_harvest_observation_approval_ref,g.generic_harvest_world_ref,g.generic_model_combination_approval_ref].every(x=>x!==consent.approval_ref):harvest?validLocalGenericHarvestPolicyV1(consent,consent.owner_ref)&&[consent.generic_harvest_approval_ref,consent.generic_harvest_observation_approval_ref,consent.generic_harvest_world_ref].every(x=>x!==consent.approval_ref)&&JSON.stringify(genericHarvestPolicyIdentityV1(g))===JSON.stringify(genericHarvestPolicyIdentityV1(consent))&&g.harvest_observation_limit===consent.harvest_observation_limit&&g.harvest_crop_code===consent.harvest_crop_code:
      g.generic_model_approval_ref===consent.generic_model_approval_ref&&g.generic_model_approval_ref!==consent.approval_ref&&genericKinds(consent.generic_model_allowed_kinds)&&g.generic_model_max_cost===consent.generic_model_max_cost&&g.generic_model_currency===consent.generic_model_currency)&&
     g.max_model_water_m3===consent.max_model_water_m3&&g.max_model_operations===consent.max_model_operations&&g.interval_ms===consent.interval_ms&&g.valid_until_ms>=consent.valid_until_ms&&
     g.max_runtime_ms>=consent.valid_until_ms-consent.created_at_ms&&Date.now()<consent.valid_until_ms;};
+   exactComposedModelCurrent.set(current,runtime);
    if(!current()||consent.test_only!==true||consent.production_hold!==true||consent.physical_execution!==false||legacyFields.some(k=>(!sowing||k!=='work_limits')&&consent[k]!==undefined))
     throw Error('AUTONOMOUS_GENERIC_MODEL_CONSENT_DENIED');
    const p=await runtime.prepareModel(consent,current);

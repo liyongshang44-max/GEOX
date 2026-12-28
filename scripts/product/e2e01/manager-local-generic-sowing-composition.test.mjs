@@ -1,7 +1,7 @@
 import test from 'node:test';import assert from 'node:assert/strict';
 import {mkdtemp,writeFile,rm} from 'node:fs/promises';import {join} from 'node:path';import {tmpdir} from 'node:os';
 import {customerWorkspaceProfile} from './contract.mjs';
-import {composeLocalCustomerAutonomousTrialV1,validLocalGenericSowingPolicyV1} from './manager-local-customer-host.mjs';
+import {composeLocalCustomerAutonomousTrialV1,validLocalGenericSowingPolicyV1,currentLocalComposedModelGrantV1} from './manager-local-customer-host.mjs';
 import {readIsolatedManagerAdmissionV1} from './manager-local-isolated-infrastructure.mjs';
 import {createHash} from 'node:crypto';
 import {prepareManagerLocalIsolatedSowingWorkV1,createManagerLocalRegisteredSowingProviderV1,readCurrentRegisteredSowingDevicesV1,combinedNativeBandSeedResourceIdentityV1,refreshCurrentSowingLaneNotificationsV1} from './manager-local-isolated-sowing-work.mjs';
@@ -84,4 +84,22 @@ test('notification uses the existing refresh proof without a second read or inve
  const r=await refreshCurrentSowingLaneNotificationsV1({band:asset('n',n),pAsset:asset('p',p),refreshBandAdmission:async()=>actions.push('n-admission'),refreshP:async()=>actions.push('p-admission')});
  assert.deepEqual(actions,['n-admission','n-actual-proof','p-admission','p-actual-proof']);assert.equal(r.bandStock,n);assert.equal(r.pStock,p);
  assert.deepEqual(await refreshCurrentSowingLaneNotificationsV1({band:asset('empty',null),refreshBandAdmission:async()=>{}}),{bandStock:null,pStock:null});
+});
+
+test('one native composed check retains a fresh final exact grant after live source policy; no duplicate third full read',async t=>{
+ const {readFileSync,writeFileSync}=await import('node:fs'),d=await mkdtemp(join(tmpdir(),'geox-composed-read-'));t.after(()=>rm(d,{recursive:true,force:true}));
+ const bytes=Buffer.alloc(128*1024,7),sha=b=>createHash('sha256').update(b).digest('hex'),hash=sha(bytes),paths=Array.from({length:6},(_,i)=>join(d,'source-'+i));for(const p of paths)writeFileSync(p,bytes);
+ let grant={...flags,...policy,scope:field,actor_id:'fdw_'+subject,owner_ref:owner.approval_ref,valid_until_ms:now+1800000,max_runtime_ms:1800000,interval_ms:5000,status:'ACTIVE',action_authority:false},calls=0,currentFn,hook=null;
+ const readGrant=()=>{calls++;return paths.every(p=>sha(readFileSync(p))===hash)?grant:null;};
+ const runtime={...flags,readGrant,async prepareModel(c,current){currentFn=current;return {reader:{planning:{}},fieldWork:{},close(){}};}};
+ const trial=composeLocalCustomerAutonomousTrialV1({customer:profile,pool:{},readPolicy:()=>owner,genericModelRuntime:runtime});
+ const c={scope,actor_id:grant.actor_id,owner_ref:owner.approval_ref,approval_ref:'trial-exact',created_at_ms:now,valid_until_ms:now+1200000,interval_ms:5000,...policy,test_only:true,production_hold:true,physical_execution:false};
+ await trial.prepare(c,()=>{const g=trial.resolve(scope,c.actor_id);hook?.();return !!g;});
+ const count=120,run=(r)=>{calls=0;const begin=performance.now();for(let i=0;i<count;i++)assert(currentLocalComposedModelGrantV1(r,currentFn,readGrant));return {calls,ms:performance.now()-begin};};
+ const fallback=run({}),optimized=run(runtime);assert.equal(fallback.calls,3*count);assert.equal(optimized.calls,2*count);
+ console.log('TEST_ONLY_COMPOSED_NATIVE_GRANT_READ_BENCH',JSON.stringify({count,fallback,optimized,source_reads_per_native_grant:6}));
+ hook=()=>writeFileSync(paths[5],Buffer.from('changed after earlier live resolve'));assert.equal(currentLocalComposedModelGrantV1(runtime,currentFn,readGrant),false);hook=null;
+ writeFileSync(paths[5],bytes);assert(currentLocalComposedModelGrantV1(runtime,currentFn,readGrant));
+ hook=()=>{grant={...grant,owner_ref:'TEST_ONLY-revoked-owner'};};assert.equal(currentLocalComposedModelGrantV1(runtime,currentFn,readGrant),false);
+ assert.equal(currentLocalComposedModelGrantV1(runtime,()=>true,()=>null),false,'unknown current function may never omit the independent grant');
 });

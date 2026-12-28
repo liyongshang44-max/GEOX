@@ -30,6 +30,16 @@ export function signedRetainedReader({pool,profile,consent,current,basis,actor_i
   return {...JSON.parse(content.toString('utf8')),credential_ref:createHash('sha256').update(credential).digest('hex')};
  },authorize(ctx){return structuredClone(ctx);},authorizeResource:reject,invalidate(){}};
  const authority=createManagerAutonomousServiceAuthorityV1({delegation,identity,readCurrentDelegation:()=>active&&current()?structuredClone(delegation):null});
+ // The locally minted, immutable signed assertion has no action claim and
+ // the authority's current delegation validator requires ALL three native
+ // READ actions even when authorizing a single one. One such signed read
+ // plus assertCurrent brackets the exact same provider boundary, without
+ // reopening it separately for each identical action-less provider proof.
+ // Generic external providers and individually requested actions keep the
+ // original service authority behavior; no result survives this call.
+ const localReaderAuthority=Object.freeze({...authority,async grantCurrent(credential){
+  try{const grant=await authority.authorize(credential,scope.field_id,'READ_FIELD_PROGRAM');authority.assertCurrent(grant,scope.field_id,'READ_FIELD_PROGRAM');return true;}catch{return false;}
+ }});
  // A separately admitted observation capability may use the SAME signed
  // service principal. No manager token or private signing key is exposed.
  function createObservationRequestAuthority({permit,readCurrentPermit,db}){
@@ -42,7 +52,7 @@ export function signedRetainedReader({pool,profile,consent,current,basis,actor_i
   const issued=createManagerManualWorkRequestAuthorityV1({mode:'TEST_ONLY',isolated_database:true,external_sources_disabled:true,production_hold:true,physical_execution:false,permit:body,readCurrentPermit:readExactPermit,identity,readerAuthority:authority});
   return Object.freeze({...issued,readCurrentPermit:readExactPermit});
  }
- return {createObservationRequestAuthority,reader:{pool,authority,getCredential:async()=>active&&current()?token:null,sources:{mode:'TEST_ONLY',retained_only:true,basis,assertCurrent(){if(!active||!current())return reject();return true;}}},close(){active=false;}};
+ return {createObservationRequestAuthority,reader:{pool,authority:localReaderAuthority,getCredential:async()=>active&&current()?token:null,sources:{mode:'TEST_ONLY',retained_only:true,basis,assertCurrent(){if(!active||!current())return reject();return true;}}},close(){active=false;}};
 }
 export function prepareManagerLocalIsolatedAutonomyV1({pool,profile,readPolicy,readAdmission,weatherSource,registeredReferenceProvider,registeredManualEffectProvider}){
  const actor_id='fdw_'+profile.subject,field_id=profile.field_id,wall=Date.now(),continuous_reference=readAdmission()?.continuous_reference===true,observation=!!readAdmission()?.observation_reference;

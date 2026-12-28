@@ -287,6 +287,9 @@ export function projectManagerLocalModelStockStateV1({item,expected=null,allowPe
 export async function readManagerLocalSimulatedRawV1(pool,scope,device,metric,unique=false,at=null){
    const rows=(await pool.query(`SELECT fact_id,source,record_json,occurred_at FROM public.facts WHERE record_json->>'type'='raw_telemetry_v1'
      AND record_json#>>'{entity,tenant_id}'=$1 AND record_json#>>'{entity,device_id}'=$2 AND record_json#>>'{payload,metric}'=$3 ${at!==null?'AND occurred_at=$4::timestamptz':''} ORDER BY occurred_at DESC,fact_id DESC LIMIT 2`,[scope.tenant_id,device,metric,...(at!==null?[new Date(at).toISOString()]:[])])).rows;
+   return validateManagerLocalSimulatedRawRowsV1(rows,scope,device,metric,unique);
+}
+function validateManagerLocalSimulatedRawRowsV1(rows,scope,device,metric,unique){
    const r=rows[0],j=r?.record_json,v=j?.payload,t=integer(v?.ts_ms);
    if(!r)return {absent:true,max:0};
    if(!t||(unique&&rows.length!==1)||rows[1]?.record_json?.payload?.ts_ms===t||t>Date.now()||ts(r.occurred_at)!==t||ts(j.occurred_at)!==t||
@@ -294,6 +297,19 @@ export async function readManagerLocalSimulatedRawV1(pool,scope,device,metric,un
      v.metric!==metric||v.source_lane!=='SIMULATED_DEV_ONLY'||v.dev_source!=='DEVICE_SIMULATOR_V1'||v.is_simulated!==true||v.formal_eligible!==false||v.evidence_level!=='DEBUG'||
      v.telemetry_id!==sha([scope.tenant_id,device,metric,t].join('|'))||r.fact_id!=='raw_'+v.telemetry_id)return null;
    return {max:t,ref:r.fact_id,unit:v.unit,value:v.value};
+}
+
+// One fresh statement, exact same per-metric two-row ordering and original
+// integrity check. No result cache; each invocation re-reads all selected raw
+// observations, including ties, in one consistent SQL statement snapshot.
+export async function readManagerLocalSimulatedRawBatchV1(pool,scope,device,metrics,unique=false,at=null){
+ if(!Array.isArray(metrics)||!metrics.length||metrics.length>64||new Set(metrics).size!==metrics.length||metrics.some(m=>typeof m!=='string'||!m.length))return null;
+ const rows=(await pool.query(`SELECT requested.metric, raw.fact_id,raw.source,raw.record_json,raw.occurred_at FROM unnest($3::text[]) WITH ORDINALITY AS requested(metric,ord)
+   CROSS JOIN LATERAL (SELECT fact_id,source,record_json,occurred_at FROM public.facts WHERE record_json->>'type'='raw_telemetry_v1'
+     AND record_json#>>'{entity,tenant_id}'=$1 AND record_json#>>'{entity,device_id}'=$2 AND record_json#>>'{payload,metric}'=requested.metric ${at!==null?'AND occurred_at=$4::timestamptz':''}
+     ORDER BY occurred_at DESC,fact_id DESC LIMIT 2) raw ORDER BY requested.ord,raw.occurred_at DESC,raw.fact_id DESC`,[scope.tenant_id,device,metrics,...(at!==null?[new Date(at).toISOString()]:[])])).rows;
+ const groups=new Map(metrics.map(m=>[m,[]]));for(const row of rows){const g=groups.get(row.metric);if(!g||g.length>=2)return null;g.push(row);}
+ return metrics.map(m=>validateManagerLocalSimulatedRawRowsV1(groups.get(m),scope,device,m,unique));
 }
 
 // Independent logistics schedule, anchored to the original modeled sowing

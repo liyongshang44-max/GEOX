@@ -89,3 +89,18 @@ test('normal reference composition consumes retained independent modeled source 
  admitted=false;assert.equal(await reader.grantCurrent(),false);
  const revokedTx=await pool.connect();try{assert.equal(await adapter.readProductionScienceInputsInTransaction(revokedTx,bg,initialPinned.program,initialPinned.evidence,null,'REPLAY',initialPinned.captured.selection),null);}finally{revokedTx.release();}
 });
+
+test('local immutable service assertion checks one same required-action provider boundary, fails closed at each current check',async()=>{
+ const profile={tenantRef:{issuer:'isolated-test',id:'tenant1',version:'1'}};
+ const scope={tenant_id:'tenant1',project_id:'project1',group_id:'group1',field_id:'field1',season_id:'season1',program_id:'program1',program_fact_id:'program-fact-1'};
+ let calls=0,denyAt=Infinity;
+ const signed=signedRetainedReader({pool:{},profile,consent:{scope,approval_ref:'test-trial',valid_until_ms:Date.now()+60000},current:()=>++calls<denyAt,basis:{select:()=>null,retained:()=>[]},actor_id:'owner-actor',source_ref:'source-owner'});
+ const {authority,getCredential}=signed.reader,token=await getCredential();
+ calls=0;assert.equal(await authority.grantCurrent(token),true);assert.equal(calls,4);
+ for(const action of ['READ_FIELD_PROGRAM','READ_DECISION_BASIS','READ_PRODUCTION_INPUTS']){
+  const grant=await authority.authorize(token,scope.field_id,action);authority.assertCurrent(grant,scope.field_id,action);
+ }
+ for(const n of [1,2,3,4]){calls=0;denyAt=n;assert.equal(await authority.grantCurrent(token),false);}
+ calls=0;denyAt=Infinity;assert.equal(await authority.grantCurrent(token+'changed'),false);
+ assert.equal(await authority.grantCurrent(token),true);signed.close();assert.equal(await authority.grantCurrent(token),false);
+});

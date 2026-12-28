@@ -9,7 +9,7 @@ import {createManagerConnectedSimulatedResourcePlanningPortV1} from '../../../ap
 import {validGenericCapabilitySetPolicyV1,validGenericModeledIrrigationPolicyV1} from '../../../apps/server/src/domain/program/manager_autonomous_native_checkpoint_store_v1.ts';
 import {ingestTelemetryV1} from '../../../apps/server/src/services/telemetry_ingest_service_v1.ts';
 import {validatePreparedSimulatedMeasureIntegrityV1,validateObservedSimulatedMeasureReceiptIntegrityV1,validModeledSowingSourceProofV1,validModeledSowingRunProofV1,retainedModeledSowingProofV1} from '../../../apps/server/src/services/manager_simulated_measure_receipt_v1.ts';
-import {validManagerLocalGenericSowingDeviceAdmissionV1,readManagerLocalSimulatedRawV1} from './manager-local-simulated-devices.mjs';
+import {validManagerLocalGenericSowingDeviceAdmissionV1,readManagerLocalSimulatedRawV1,readManagerLocalSimulatedRawBatchV1} from './manager-local-simulated-devices.mjs';
 const keys=['tenant_id','project_id','group_id','field_id','season_id','program_id','program_fact_id'],same=(a,b,ks=keys)=>ks.every(k=>a?.[k]===b?.[k]&&id(a[k]));
 const flags={test_only:true,production_hold:true,physical_execution:false,action_authority:false};
 const whole=x=>Number.isSafeInteger(x)&&x>=0,positive=x=>typeof x==='number'&&Number.isFinite(x)&&x>0;
@@ -33,7 +33,7 @@ export function prepareManagerLocalGenericSowingAssetV1({pool,writerPool,install
  (water?(!validGenericModeledIrrigationPolicyV1(c)||!['generic_model_approval_ref','generic_model_allowed_kinds','generic_model_max_cost','generic_model_currency'].every(k=>eq(c[k],w[k]))):c.max_model_water_m3!==0||c.max_model_operations!==0)||(combined&&!['generic_capability_set_approval_ref','generic_capability_kinds'].every(k=>eq(c[k],w[k])))||(band&&(c.generic_spring_band_n_approval_ref!==w.generic_spring_band_n_approval_ref||typeof assertPriorSpringBandEffect!=='function'||typeof readCombinedResources!=='function'))||(joint&&(c.generic_joint_side_band_p_approval_ref!==w.generic_joint_side_band_p_approval_ref||typeof readCombinedResources!=='function'||!jointSideBandP||![jointSideBandP.qualificationCurrent,jointSideBandP.assertCurrent,jointSideBandP.prepareJointRun,jointSideBandP.observeJointRun,jointSideBandP.applyModeledReceipt,jointSideBandP.confirmModeledReceiptEffect].every(fn=>typeof fn==='function')))||c.reference_only===true||!whole(c.created_at_ms)||!whole(c.valid_until_ms)||c.valid_until_ms>d.valid_until_ms||
   !pool||!writerPool||pool===writerPool||!installation||!journal||![current,serviceCurrent,readAdmission,fieldSource?.assertSourceCurrent,fieldSource?.readCurrentModeledSowingProof,fieldSource?.assertModeledSowingProofCurrent,fieldSource?.readCurrentSeedLot,fieldSource?.assertSeedLotCurrent,installation.readConnectionGrant,installation.readDeviceBinding,journal.readWorkReceiptState].every(f=>typeof f==='function'))throw Error('ISOLATED_GENERIC_SOWING_ASSET_ADMISSION_REQUIRED');
  let closed=false,serial=Promise.resolve(),runStarted=false,issuedLot=null;
- const live=()=>{try{return !closed&&current()===true&&Date.now()<c.valid_until_ms&&validManagerLocalGenericSowingDeviceAdmissionV1(readAdmission())&&eq(readAdmission(),initial);}catch{return false;}};
+ const live=()=>{try{if(closed||current()!==true||Date.now()>=c.valid_until_ms)return false;const a=readAdmission();return validManagerLocalGenericSowingDeviceAdmissionV1(a)&&eq(a,initial)&&Date.now()<c.valid_until_ms;}catch{return false;}};
  const authorized=async()=>live()&&await serviceCurrent()===true&&live();
  const lock=fn=>{const next=serial.then(fn);serial=next.catch(()=>{});return next.catch(()=>null);};
  const resource_ref='TEST_ONLY-stock-'+sha(d.resource_approval_ref+'|SEED_STOCK').slice(0,24);
@@ -56,8 +56,8 @@ export function prepareManagerLocalGenericSowingAssetV1({pool,writerPool,install
   catch(e){if(typeof value!=='number'&&e?.message==='DEVICE_OBSERVATION_VALUE_NOT_NUMERIC')return null;throw e;}
  };
  const loadStock=async(b,stock=null)=>{
-  const rows=await Promise.all(metrics.map(([m])=>raw(m)));
-  if(rows.some(r=>!r))return null;if(rows.every(r=>r.absent))return {absent:true,rows};
+  const rows=await readManagerLocalSimulatedRawBatchV1(pool,field,device,metrics.map(([m])=>m));
+  if(!rows||rows.some(r=>!r))return null;if(rows.every(r=>r.absent))return {absent:true,rows};
   if(rows.some(r=>r.absent)||!whole(rows[0].value)||rows[0].value>x.initial_stock)return null;
   const t=rows[0].max,values=target(stock??rows[0].value);
   if(t<=b.field_bound_ts_ms||t<b.admitted_since_ms||Date.now()-t>=x.max_age_ms||rows.some((r,i)=>r.max!==t||r.unit!==metrics[i][1]||r.value!==values[i]))return null;

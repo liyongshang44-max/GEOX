@@ -11,7 +11,7 @@ import {createManagerLocalPostSowingCapabilityPortsV1,registeredPostSowingCapabi
 import {createManagerAutonomousNativeReaderV1} from '../../../apps/server/src/services/manager_autonomous_native_reader_v1.ts';
 import {readCurrentManagerProgramV1} from '../../../apps/server/src/domain/program/manager_field_program_v1.ts';
 import {signedRetainedReader} from './manager-local-isolated-autonomy.mjs';
-import {validLocalGenericSowingPolicyV1,sowingPolicyCopy,hasLocalGenericSowingCombinationV1} from './manager-local-customer-host.mjs';
+import {validLocalGenericSowingPolicyV1,sowingPolicyCopy,hasLocalGenericSowingCombinationV1,currentLocalComposedModelGrantV1} from './manager-local-customer-host.mjs';
 import {prepareManagerLocalSowingDevicesV1,validManagerLocalGenericSowingDeviceAdmissionV1} from './manager-local-simulated-devices.mjs';
 import {prepareManagerLocalGenericSowingAssetV1} from './manager-local-generic-sowing-asset.mjs';
 import {createIsolatedAutonomousProductJournalV1} from '../../../apps/server/src/domain/program/manager_autonomous_native_checkpoint_store_v1.ts';
@@ -75,7 +75,7 @@ export async function prepareManagerLocalIsolatedSowingWorkV1({infrastructure,pr
  }
  const grant=()=>{const a=readCombinedAdmission();return installation&&a?{...flags,source_lane:'SIMULATED_DEV_ONLY',status:'ACTIVE',action_authority:false,scope:field,actor_id,owner_ref:a.approval_ref,valid_until_ms:Math.min(Date.parse(a.expires_at),a.sowing_devices.valid_until_ms),max_runtime_ms:a.max_runtime_ms,interval_ms:Math.max(5000,Math.ceil(a.max_runtime_ms/3000)),...sowingPolicyCopy(a.modeled_work),max_model_water_m3:a.modeled_work.max_model_water_m3,max_model_operations:a.modeled_work.max_model_operations}:null;};
  const genericModelRuntime={...flags,readGrant:grant,async prepareModel(consent,isCurrent){
-  const current=()=>isCurrent()&&!!grant()&&Date.now()<consent.valid_until_ms;
+  const current=()=>currentLocalComposedModelGrantV1(genericModelRuntime,isCurrent,grant)&&Date.now()<consent.valid_until_ms;
   must(current()&&consent.actor_id===actor_id&&same(consent.scope,field)&&validLocalGenericSowingPolicyV1(consent,consent.owner_ref),'LOCAL_GENERIC_SOWING_CONSENT_DENIED');
   const service=signedRetainedReader({pool:readerPool,profile,consent,current,basis:{select:()=>null,retained:()=>[]},actor_id,source_ref:consent.owner_ref});
   const serviceCurrent=async()=>{try{const token=await service.reader.getCredential();return !!token&&current()&&await service.reader.authority.grantCurrent(token);}catch{return false;}};
