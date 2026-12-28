@@ -93,6 +93,20 @@ function createReferenceDriver(window:Window,ports:DriverPorts){
   if(decision.state==='STOPPED'){halt(decision.reason);return;}
   if(w.continuous_reference)return; // explicit no-work policy: never invoke any action adapter
   if(ports.processScheduledWork&&await ports.reference.grantCurrent()&&!closed){
+   // Observe the exact already-persisted plan. The historical aggregate
+   // water reason does not determine whether separate typed work is ready.
+   // No extra reads, qualification inference, or authority from logging.
+   console.log('LOCAL_AUTONOMOUS_CURRENT_WORK_REFERENCES',JSON.stringify({
+    checkpoint_revision:decision.revision,checked_at_ms:decision.checked_at_ms,next_check_at_ms:decision.next_check_at_ms,
+    aggregate_state:decision.state,aggregate_reason:decision.reason,source_event_present:decision.source_event_ref!==null,
+    plan_status:decision.plan_review?.status??null,resource_status:decision.plan_review?.resource_status??null,
+    candidates:decision.plan_review?.lines.map(l=>({
+     candidate_id:l.candidate_id,kind:l.measure.kind,status:l.status,reason:l.reason,
+     reference_window:l.proposed_window??null,engineering_reference_present:!!l.engineering_qualification,
+     spring_band_model_reference_present:!!l.modeled_spring_band_n,coupled_reference_present:!!l.current_coupled_sowing_release,
+     settled_reference:decision.plan_review?.settled_candidate_ids?.includes(l.candidate_id)??false
+    }))??[],test_only:true,action_authority:false,physical_execution:false
+   }));
    const work=await ports.processScheduledWork(decision,()=>!closed);
    if(work.terminal_reason!==undefined){
     // The trusted product has atomically ended its original finite model
@@ -104,6 +118,7 @@ function createReferenceDriver(window:Window,ports:DriverPorts){
    if(work.local_hold){
     const h=work.local_hold,expected=candidatePreconditionHoldV1(decision,h.candidate_id,h.reason);
     if(!expected||work.handled!==true||work.followup!==null||h.status!==expected.status||h.claim_state!==expected.claim_state||h.category!==expected.category||h.action_authority!==false||h.approval_ref!==expected.approval_ref||h.program_fact_id!==expected.program_fact_id||h.checkpoint_revision!==expected.checkpoint_revision||h.source_event_ref!==expected.source_event_ref||h.checked_at_ms!==expected.checked_at_ms||h.next_check_at_ms!==expected.next_check_at_ms||!Object.keys(w.scope).every(k=>h.scope?.[k as keyof typeof w.scope]===expected.scope[k as keyof typeof w.scope]))throw Error('AUTONOMOUS_LOCAL_HOLD_SCOPE_INVALID');
+    console.log('LOCAL_AUTONOMOUS_CANDIDATE_PRECONDITION_HOLD',JSON.stringify({checkpoint_revision:h.checkpoint_revision,candidate_id:h.candidate_id,reason:h.reason,category:h.category,claim_state:h.claim_state,checked_at_ms:h.checked_at_ms,next_check_at_ms:h.next_check_at_ms,test_only:true,action_authority:false}));
     // Reference checkpoint is already persisted; leave its next check live.
     // Do not run any other action here: explicit independence proof has not
     // been established by a local precondition status.

@@ -7,6 +7,25 @@ const noActual=r=>r?.physical_execution===false&&r?.test_only===true;
 const at=x=>new Date(x).getTime();
 const eqHash=x=>!!x&&(()=>{const {content_sha256,...body}=x;return /^[a-f0-9]{64}$/.test(content_sha256)&&digest(body)===content_sha256;})();
 const ref=r=>({fact_id:r.fact_id,source:r.source,occurred_at:new Date(r.occurred_at).toISOString(),content_sha256:payload(r)?.content_sha256??null});
+// Independent actual read of only the original exact plan's durable CONSENT
+// records. A HTTP rejection or lost response is not proof of zero consents.
+// Caller holds the original dedicated read-only observer; malformed scope or
+// body hashes stay unknown instead of silently dropping records.
+export async function readObservedScopedDurableAuthorizationV1(db,{program,owner_ref,expected_actor_id}){
+ const keys=['tenant_id','project_id','group_id','field_id','season_id','program_id','program_fact_id'];
+ try{
+  const scope=Object.fromEntries(keys.map(k=>[k,k==='program_fact_id'?program?.fact_id:program?.payload?.[k]]));
+  if(!keys.every(k=>typeof scope[k]==='string'&&scope[k].length>0)||typeof owner_ref!=='string'||typeof expected_actor_id!=='string'||!expected_actor_id)return null;
+  const rows=(await db.query("SELECT fact_id,source,occurred_at,record_json FROM public.facts WHERE source=$1 AND "+keys.map((k,i)=>"record_json#>>'{payload,"+k+"}'=$"+(i+2)).join(' AND ')+ " ORDER BY occurred_at,fact_id",[consentSource,...keys.map(k=>scope[k])])).rows;
+  const refs=[];
+  for(const row of rows){const p=row.record_json?.payload,b=p?.body,c=b?.consent;
+   if(row.source!==consentSource||row.record_json?.type!=='fop_autonomous_product_consent_test_only_v1'||!['CONSENT','TERMINAL'].includes(p?.event)||b?.event!==p.event||b.event==='CONSENT'&&b.reason!==null||!c||digest(c.scope)!==digest(scope)||!keys.every(k=>p[k]===scope[k])||c.actor_id!==expected_actor_id||c.owner_ref!==owner_ref||typeof c.approval_ref!=='string'||p.approval_ref!==c.approval_ref||p.body_sha256!==digest(b)||row.fact_id!=='fop_product_trial_'+digest([c.scope,c.approval_ref,b.event])||c.test_only!==true||c.production_hold!==true||c.physical_execution!==false||!Number.isSafeInteger(c.created_at_ms)||!Number.isFinite(at(row.occurred_at))||at(row.occurred_at)<c.created_at_ms)return null;
+   if(b.event==='CONSENT')refs.push({fact_id:row.fact_id,body_sha256:p.body_sha256,occurred_at:new Date(row.occurred_at).toISOString()});
+  }
+  if(new Set(refs.map(x=>x.fact_id)).size!==refs.length)return null;
+  return {status:'OBSERVED_EXACT_SCOPED_DURABLE_CONSENT_READ_ONLY',observed_at_ms:Date.now(),durable_authorization_count:refs.length,consent_fact_refs:refs};
+ }catch{return null;}
+}
 export async function observeFullRegisteredAModelSeasonV1({connection,privateBytes,owner,initial,p,partial,output,ledger,child,log,mutations,before,open,uri,readSession,expect,delay}){
  const conn=JSON.parse(privateBytes(connection,4096));assert.equal(conn.database,'geox_pv02_i1_test');assert.equal(conn.host,'127.0.0.1');assert.equal(conn.port,55480);
  const observer=new Pool({host:conn.host,port:conn.port,database:conn.database,user:'geox_i1_isolated_reader_v1',password:conn.secrets.geox_i1_isolated_reader_v1,max:1});
@@ -18,7 +37,13 @@ export async function observeFullRegisteredAModelSeasonV1({connection,privateByt
  const getTerminal=()=>observer.query("SELECT fact_id,occurred_at,source,record_json FROM public.facts WHERE source=$1 AND record_json#>>'{payload,program_fact_id}'=$2 AND record_json#>>'{payload,event}'='TERMINAL' ORDER BY occurred_at DESC LIMIT 2",[consentSource,planId]).then(r=>r.rows);
  const getCheckpoint=()=>observer.query("SELECT record_json#>'{payload,body,event,checkpoint}' AS cp FROM public.facts WHERE source=$1 AND record_json#>>'{payload,program_fact_id}'=$2 AND record_json#>>'{payload,kind}'='CHECKPOINT' ORDER BY (record_json#>>'{payload,body,event,revision}')::int DESC LIMIT 1",[modelSource,planId]).then(r=>r.rows[0]?.cp??null);
  let terminal,retained=[],independentRows=[],last=null,lastSave=0;
- const saveProgress=async()=>{if(output)await writeFile(output+'.partial.json',JSON.stringify({...partial,phase:'ONE_PLAN_AUTONOMOUS_FULL_MODEL',ledger:ledger.summarize({actual_business_complete:false})},null,2),{mode:0o600});};
+ const saveProgress=async()=>{
+  const observed=await readObservedScopedDurableAuthorizationV1(observer,{program:p,owner_ref:owner.approval_ref,expected_actor_id:p.payload.revision?.edited_by});
+  if(observed)partial.durable_authorization_observation=observed;
+  partial.durable_authorization_last_read_status=observed?'OBSERVED_EXACT_SCOPED_DURABLE_CONSENT_READ_ONLY':partial.durable_authorization_observation?'READ_UNCONFIRMED_PREVIOUS_OBSERVATION_RETAINED':'READ_UNCONFIRMED_UNKNOWN';
+  if(output)await writeFile(output+'.partial.json',JSON.stringify({...partial,phase:'ONE_PLAN_AUTONOMOUS_FULL_MODEL',ledger:ledger.summarize({durable_authorization_count:partial.durable_authorization_observation?.durable_authorization_count??null,actual_business_complete:false})},null,2),{mode:0o600});
+  return observed;
+ };
  try{
   const role=(await observer.query("SELECT current_database() db,current_user role")).rows[0];assert.deepEqual(role,{db:'geox_pv02_i1_test',role:'geox_i1_isolated_reader_v1'});
   // Watch original durable source/journal, never call a production mutation
@@ -32,8 +57,8 @@ export async function observeFullRegisteredAModelSeasonV1({connection,privateByt
   }
   ledger.endBackground();assert.equal(mutations(),before,'NO_BACKGROUND_MANAGER_MUTATIONS');retained=await q();independentRows=await independent();
   const by=k=>retained.filter(r=>payload(r)?.kind===k),consents=retained.filter(r=>payload(r)?.event==='CONSENT');
-  partial.original_counts=Object.fromEntries(['WORK_CLAIM','WORK_RECEIPT','CLAIM','RECEIPT','HARVEST_MODEL_CLAIM','HARVEST_MODEL_EFFECT','HARVEST_OBSERVATION','SCENARIO_DAY'].map(k=>[k,by(k).length]));partial.independent_facts=independentRows.map(ref);partial.terminal=terminal?{...ref(terminal),reason:payload(terminal)?.body?.reason}:null;await saveProgress();
-  assert.equal(consents.length,1,'ONE_DURABLE_CONSENT_REQUIRED');assert.equal(by('SCENARIO_DAY').length,0,'NO_OLD_SCENARIO_SCHEDULE');
+  partial.original_counts=Object.fromEntries(['WORK_CLAIM','WORK_RECEIPT','CLAIM','RECEIPT','HARVEST_MODEL_CLAIM','HARVEST_MODEL_EFFECT','HARVEST_OBSERVATION','SCENARIO_DAY'].map(k=>[k,by(k).length]));partial.independent_facts=independentRows.map(ref);partial.terminal=terminal?{...ref(terminal),reason:payload(terminal)?.body?.reason}:null;const finalAuthorizationObservation=await saveProgress();
+  assert.equal(consents.length,1,'ONE_DURABLE_CONSENT_REQUIRED');assert.equal(finalAuthorizationObservation?.durable_authorization_count,1,'SCOPED_DURABLE_CONSENT_READBACK_REQUIRED');assert.equal(by('SCENARIO_DAY').length,0,'NO_OLD_SCENARIO_SCHEDULE');
   assert.equal(by('WORK_CLAIM').length,2,'ONE_N_AND_ONE_COUPLED_SOWING_CLAIM');assert.equal(by('WORK_RECEIPT').length,2,'NO_UNRESOLVED_OR_DUPLICATE_WORK');
   const nr=by('WORK_RECEIPT').map(r=>event(r).receipt).find(r=>r.prepared?.candidate_id==='N_BASE_REFERENCE'),sr=by('WORK_RECEIPT').map(r=>event(r).receipt).find(r=>r.prepared?.candidate_id==='SOWING_REFERENCE'),consentRef=nr?.prepared?.approval_ref;
   assert(nr&&sr&&nr.prepared.model_spring_band_n&&sr.prepared.model_sowing_proof&&sr.prepared.joint_side_band_p&&sr.joint_side_band_p);assert.equal(sr.prepared.approval_ref,consentRef);
@@ -60,7 +85,7 @@ export async function observeFullRegisteredAModelSeasonV1({connection,privateByt
   // Original ordinary UI readback only; no second START or manual STOP to
   // manufacture a terminal. A real customer production season is not closed.
   const after=await open(),r=await readSession(after.p,uri);assert.equal(r.status,200);assert.equal(r.item.program_fact_id,planId);assert.equal(r.item.reason,'MODEL_SEASON_COMPLETION_REFERENCE');assert.equal(r.item.work_results.length,2);assert(r.item.work_results.every(x=>x.actual_quantity===null&&x.actual_cost===null));assert.equal(r.item.harvest_results.length,receipts.length);assert.equal(r.item.season_completion_review.modeled_completion_evidence_sha256,closure.modeled_completion_evidence_sha256);await after.c.close();ledger.recordTechnicalAction('ORDINARY_MANAGER_FINAL_READ_ONLY_REOPEN',{no_new_authority:true});
-  const evidence={...partial,status:'PASS_ONE_NORMAL_A_SAME_PLAN_COMPLETE_MODELED_SCOPE_TEST_ONLY_NOT_REAL_PRODUCTION',one_farm:true,one_field:true,one_season:true,one_plan:true,one_consent:true,source_setup_isolated_only:true,actual_business_complete:false,real_customer_self_provisioning_established:false,background_isolated_server_api_mutations:0,actual_operating_result:null,actual_consumption:null,physical_execution:false,production_hold:true,model_completion_reference:closure,ledger:ledger.summarize({observed_business_scope:'ONE_NEW_A_MODEL_FULL_SUPPORTED_SCOPE_NOT_ACTUAL_BUSINESS',durable_authorization_count:1,actual_business_complete:false,business_stage_status:{observed:['NORMAL_NEW_FIELD','INTENT_AND_BOUND_PERIOD','ONE_NATIVE_DEVICE_COLLECTION','ONE_MODEL_AUTHORIZATION','SAME_PLAN_N_AND_SYNCHRONIZED_SEED_P','TRUE_NATIVE_H_WATER_RECEIPT_EFFECT','ORIGINAL_HARVEST_RUN_ROUTE_AND_MODEL_TERMINAL','ORDINARY_FINAL_READBACK'],uncompleted:['ACTUAL_REAL_PRODUCTION','FORMAL_REAL_CUSTOMER_PROVISIONING','REAL_FINANCIAL_AND_SCIENTIFIC_QUALIFICATION']}})};
+  const evidence={...partial,status:'PASS_ONE_NORMAL_A_SAME_PLAN_COMPLETE_MODELED_SCOPE_TEST_ONLY_NOT_REAL_PRODUCTION',one_farm:true,one_field:true,one_season:true,one_plan:true,one_consent:true,source_setup_isolated_only:true,actual_business_complete:false,real_customer_self_provisioning_established:false,background_isolated_server_api_mutations:0,actual_operating_result:null,actual_consumption:null,physical_execution:false,production_hold:true,model_completion_reference:closure,ledger:ledger.summarize({observed_business_scope:'ONE_NEW_A_MODEL_FULL_SUPPORTED_SCOPE_NOT_ACTUAL_BUSINESS',durable_authorization_count:finalAuthorizationObservation.durable_authorization_count,actual_business_complete:false,business_stage_status:{observed:['NORMAL_NEW_FIELD','INTENT_AND_BOUND_PERIOD','ONE_NATIVE_DEVICE_COLLECTION','ONE_MODEL_AUTHORIZATION','SAME_PLAN_N_AND_SYNCHRONIZED_SEED_P','TRUE_NATIVE_H_WATER_RECEIPT_EFFECT','ORIGINAL_HARVEST_RUN_ROUTE_AND_MODEL_TERMINAL','ORDINARY_FINAL_READBACK'],uncompleted:['ACTUAL_REAL_PRODUCTION','FORMAL_REAL_CUSTOMER_PROVISIONING','REAL_FINANCIAL_AND_SCIENTIFIC_QUALIFICATION']}})};
   if(output)await writeFile(output,JSON.stringify(evidence,null,2),{mode:0o600});console.log(JSON.stringify({...evidence,full_background_progress:undefined,independent_facts:undefined,ledger:evidence.ledger.summary}));return evidence;
  }finally{await observer.end();}
 }

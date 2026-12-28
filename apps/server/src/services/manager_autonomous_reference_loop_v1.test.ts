@@ -63,3 +63,24 @@ test('generic continuous reference driver never invokes work or model adapters e
  });
  try{runtime.start();await runtime.settled();assert.ifError(error);const cp=stored as AutonomousReferenceCheckpointV1|null;assert.equal(cp?.state,'AWAITING_AUTHORIZATION',JSON.stringify(cp));assert.equal(cp?.reason,'CURRENT_REFERENCE_CANDIDATES_READ_ONLY');assert.deepEqual(cp?.candidate_ids,[candidate.candidate_id]);assert.equal(actions,0);assert.equal(cp?.action_authority,false);}finally{runtime.stop();await runtime.settled();}
 });
+
+test('a persisted mixed-plan WAIT water reason still reaches the independent scheduled-work callback and exposes the exact candidate reference without extra reads',async t=>{
+ const {createManagerAutonomousVirtualRuntimeV1}=await import('./manager_autonomous_virtual_runtime_v1.js');
+ const {projectManagerAutonomousSeasonPlanV1}=await import('../domain/program/manager_autonomous_season_plan_v1.js');
+ const now=Date.now(),until=now+10000,program='program-fact',flags={test_only:true as const,production_hold:true as const,physical_execution:false as const,action_authority:false as const};
+ const candidate={candidate_id:'SOWING_REFERENCE',action_authority:false,measure:{kind:'SOWING',area_ha:1,seed_rate_seeds_per_ha:10,depth_cm:3,condition:'reference only'}};
+ const preview={status:'CURRENT_REFERENCE_PREVIEW',persisted:false,test_only:true,production_eligible:false,action_authority:false,input_sha256:'b'.repeat(64),decision_time:new Date(now).toISOString(),candidates:[candidate],sowing_window_reference:{status:'REFERENCE_CANDIDATE',sowing_readiness:'CONDITIONAL_WINDOW_AVAILABLE',test_only:true,production_eligible:false,action_authority:false,program_fact_id:program,season_id:scope.season_id,scope,candidate_windows:[{start:new Date(now).toISOString(),end:new Date(until).toISOString(),condition_fact_id:'current-window',status:'CONDITIONAL_REFERENCE_WINDOW'}]}};
+ const plan=projectManagerAutonomousSeasonPlanV1({scope,program_fact_id:program,crop_code:'SOYBEAN',planned_area_ha:1,season_start:new Date(now).toISOString().slice(0,10),season_end:new Date(until+86400000).toISOString().slice(0,10),preview,resources:{scope,program_fact_id:program,source_ref:'resource',observed_at_ms:now,valid_until_ms:until,evidence_class:'TEST_ONLY',source_lane:'SIMULATED_DEV_ONLY',actual_quantity:null,physical_execution:false,action_authority:false,rows:[{candidate_id:candidate.candidate_id,resource_ref:'seed',available_quantity:30,quantity_unit:'SEEDS',duration_ms:50,windows:[{start_ms:now,end_ms:until}]}]},now_ms:now});
+ assert.equal(plan.lines.find(l=>l.candidate_id===candidate.candidate_id)?.status,'CONDITIONAL_SCHEDULE_REFERENCE');
+ let stored:AutonomousReferenceCheckpointV1|null=null,snapshots=0,projects=0,scheduled=0,irrigation=0,error:unknown;
+ const logs=t.mock.method(console,'log',()=>{});
+ const fail=async()=>{irrigation++;throw Error('NO_IRRIGATION_CANDIDATE');};
+ const runtime=createManagerAutonomousVirtualRuntimeV1({scope,approval_ref:'trial',valid_until_ms:until,interval_ms:5000,generic_harvest_reference:{approval_ref:'harvest',world_ref:'harvest-world',max_total_kg:100,irrigation_also_admitted:true,other_work_also_admitted:true},test_only:true,production_hold:true},{
+  reference:{clock:()=>now,grantCurrent:async()=>true,readCheckpoint:async()=>stored,persist:async(_,cp)=>{stored=cp;},readSnapshot:async()=>{snapshots++;return {scope,program_fact_id:program,program_status:'ACTIVE',production_plan:{program_fact_id:program,season_id:scope.season_id,sources:{current_science_preview:preview}},...flags};},async projectSeasonPlan(){projects++;return plan;}},
+  virtual:{clock:()=>now,grantCurrent:async()=>{irrigation++;return false;},claim:fail,finish:fail},resolveVirtualInputs:fail,applyModeledReceipt:fail,subscribe:fn=>{fn('current-independent-sowing-source');return ()=>{};},onOutcome(){irrigation++;},onError(e){error=e;},
+  async processScheduledWork(cp){scheduled++;assert.deepEqual(cp,stored);assert.equal(cp.state,'WAIT');assert.equal(cp.reason,'NO_APPLICABLE_CURRENT_IRRIGATION_REFERENCE');assert.equal(cp.plan_review?.lines[0].status,'CONDITIONAL_SCHEDULE_REFERENCE');return {handled:true,followup:null};}
+ });
+ try{runtime.start();await runtime.settled();assert.ifError(error);assert.equal(scheduled,1);assert.equal(snapshots,1);assert.equal(projects,1);assert.equal(irrigation,0);
+  const row=logs.mock.calls.find(c=>c.arguments[0]==='LOCAL_AUTONOMOUS_CURRENT_WORK_REFERENCES');assert(row);const d=JSON.parse(String(row.arguments[1]));assert.equal(d.aggregate_reason,'NO_APPLICABLE_CURRENT_IRRIGATION_REFERENCE');assert.equal(d.candidates[0].candidate_id,'SOWING_REFERENCE');assert.equal(d.candidates[0].status,'CONDITIONAL_SCHEDULE_REFERENCE');assert.equal(d.candidates[0].engineering_reference_present,false);assert.equal(d.next_check_at_ms,now+5000);assert.equal(d.action_authority,false);
+ }finally{runtime.stop();await runtime.settled();}
+});

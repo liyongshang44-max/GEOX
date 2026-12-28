@@ -12,6 +12,7 @@ import {registerManagerAutonomousProductTrialV1} from '../src/routes/manager_aut
 import {fieldWeatherLocationFromReaderV1} from '../src/routes/manager_field_observe_context_v1.ts';
 import {createNativeAutonomousReaderFixture} from './manager_autonomous_native_authority_fixture.mjs';
 import {createManagerBusinessInterventionLedgerV1} from './manager_business_intervention_ledger_v1.mjs';
+import {readObservedScopedDurableAuthorizationV1} from './fixtures/manager_registered_a_full_model_observer_v1.mjs';
 import {digest} from '../src/domain/field/soil_csv_p2_v1.ts';
 const pg=process.env.GEOX_TEST_SOWING_PGLITE_MODULE,continuous=process.env.GEOX_TEST_CONTINUOUS_REFERENCE==='1';
 async function noDeviceTrial(t,leaseVariant=null){
@@ -106,7 +107,10 @@ async function noDeviceTrial(t,leaseVariant=null){
   assert.throws(()=>nativeManagerAuth.assertCurrent(originalWriteGrant,A,'WRITE_FIELD_PROGRAM'));
   if(leaseVariant==='same'){assert.equal(r.statusCode,200,r.body);assert.equal(r.json().item.program_fact_id,program_fact_id);assert.equal(r.json().item.state,'RUNNING');}
   else{assert.equal(r.statusCode,403,r.body);assert.equal(r.json().error,leaseVariant==='changed'?'TRIAL_RESPONSE_READ_AUTHORITY_CHANGED':'MANAGER_AUTHORITY_DENIED');}
-  const n=(await query("SELECT count(*)::int AS n FROM public.facts WHERE source='fop/autonomous/product-consent/test-only/v1' AND record_json#>>'{payload,event}'='CONSENT'")).rows[0].n;assert.equal(n,1);assert.equal(modelInputs,0);assert.equal(modelEffects,0);return;
+  const n=(await query("SELECT count(*)::int AS n FROM public.facts WHERE source='fop/autonomous/product-consent/test-only/v1' AND record_json#>>'{payload,event}'='CONSENT'")).rows[0].n;assert.equal(n,1);
+  const observed=await readObservedScopedDurableAuthorizationV1({query},{program:p,owner_ref:owner.approval_ref,expected_actor_id:actor});
+  assert.equal(observed?.durable_authorization_count,1);assert.equal(observed.consent_fact_refs.length,1);assert.equal(await readObservedScopedDurableAuthorizationV1({query},{program:p,owner_ref:owner.approval_ref,expected_actor_id:'foreign-actor'}),null);
+  assert.equal(modelInputs,0);assert.equal(modelEffects,0);return;
  }
 
  const started=await call('POST',{action:'START',program_fact_id,confirm_simulation:true});assert.equal(started.state,'RUNNING');assert.equal(started.continuous_reference,continuous);

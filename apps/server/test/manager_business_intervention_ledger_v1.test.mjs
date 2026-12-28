@@ -87,3 +87,30 @@ test('explicit observed model roles and field entries are separate, never a full
  assert.throws(()=>l.recordObservedHumanIntervention('REPORT',{role:'UNKNOWN',origin:'TEST_BROWSER_ACTION',purpose:'RESULT_REPORT',outcome:'OBSERVED_COMPLETE'}),/OBSERVED_HUMAN_INTERVENTION_INVALID/);
  assert.throws(()=>l.recordObservedHumanIntervention('REPORT',{role:'FARM_MANAGER',origin:'TEST_BROWSER_ACTION',purpose:'RESULT_REPORT',outcome:'OBSERVED_COMPLETE',field_labels:['private input value']}),/OBSERVED_HUMAN_INTERVENTION_INVALID/);
 });
+
+
+test('one observed manager click remains counted on 403 with a durable consent, transport unknown and 200 without RUNNING',async t=>{
+ const app=Fastify();t.after(()=>app.close());const l=createManagerBusinessInterventionLedgerV1({scenario:'TEST_ONLY_START_ATTEMPT_ACCOUNTING'});
+ l.installServerObserver(app,{isManagerRequest:()=>true});
+ app.post(path,async(req,reply)=>req.body?.reject?reply.code(403).send({ok:false}):{ok:true,item:{state:req.body?.running?'RUNNING':'HOLD'}});
+ const rejected=l.recordObservedManagerAuthorizationAttempt('START_AUTHORIZATION'),snapshot=l.summarize();
+ assert.equal(snapshot.summary.observed_manager_start_authorization_role_attempts,1);assert.equal(snapshot.summary.observed_manager_start_authorization_role_unconfirmed,1);assert.equal(snapshot.summary.durable_authorization_count,null);
+ let r=await app.inject({method:'POST',url:path,payload:{action:'START',reject:true}});rejected.observeResponse(r.statusCode);
+ // D92 shape: the response is rejected, independent DB observation may
+ // still show a committed consent. Never manufacture an accepted UI action.
+ const denial=l.summarize({durable_authorization_count:1});assert.equal(denial.summary.observed_manager_start_authorization_ui_attempts,1);assert.equal(denial.summary.observed_manager_start_authorization_role_attempts,1);assert.equal(denial.summary.observed_manager_start_authorization_role_rejected,1);assert.equal(denial.summary.manager_start_authorization_http_observed_attempts,1);assert.equal(denial.summary.manager_start_authorization_http_success,0);assert.equal(denial.summary.durable_authorization_count,1);assert.equal(denial.summary.authorization_count_reconciled,false);assert.equal(denial.summary.manager_business_request_attempts,1);assert.equal(snapshot.events.find(x=>x.category==='OBSERVED_MODEL_TEST_ROLE_INTERVENTION').outcome,'OBSERVED_ATTEMPT');assert.throws(()=>rejected.confirmObservedResult(),/RESULT_INVALID/);
+ const noRunning=l.recordObservedManagerAuthorizationAttempt('START_AUTHORIZATION');r=await app.inject({method:'POST',url:path,payload:{action:'START'}});noRunning.observeResponse(r.statusCode);assert.equal(r.json().item.state,'HOLD');
+ const unknown=l.recordObservedManagerAuthorizationAttempt('START_AUTHORIZATION');unknown.observeResponse(null);
+ const successful=l.recordObservedManagerAuthorizationAttempt('START_AUTHORIZATION');r=await app.inject({method:'POST',url:path,payload:{action:'START',running:true}});successful.observeResponse(r.statusCode);assert.equal(r.json().item.state,'RUNNING');successful.confirmObservedResult();assert.throws(()=>successful.confirmObservedResult(),/RESULT_INVALID/);assert.throws(()=>successful.observeResponse(200),/RESPONSE_INVALID/);
+ const s=l.summarize();assert.equal(s.summary.observed_manager_start_authorization_ui_attempts,4);assert.equal(s.summary.observed_manager_start_authorization_role_attempts,4);assert.equal(s.summary.observed_manager_start_authorization_role_completed,1);assert.equal(s.summary.observed_manager_start_authorization_role_rejected,1);assert.equal(s.summary.observed_manager_start_authorization_role_unconfirmed,2);assert.equal(s.summary.manager_start_authorization_http_observed_attempts,3);assert.equal(s.summary.manager_start_authorization_http_success,2);assert.equal(s.summary.manager_business_request_attempts,3);assert.equal(s.summary.durable_authorization_count,null);assert.equal(s.summary.full_business_required_human_interventions,null);
+ assert(s.events.filter(x=>x.category==='OBSERVED_MODEL_TEST_ROLE_INTERVENTION').every(x=>x.role==='FARM_MANAGER'&&x.origin==='TEST_BROWSER_ACTION'&&x.actual_human_identity_established===false));
+});
+
+test('browser observed pending or failed transport START is one HTTP attempt independent of explicit manager role observation',()=>{
+ const callbacks={},l=createManagerBusinessInterventionLedgerV1({scenario:'TEST_ONLY_BROWSER_AUTH_UNKNOWN'});
+ l.attachBrowserContext({on:(e,fn)=>callbacks[e]=fn},{origin:'http://127.0.0.1:8000'});
+ const req={url:()=> 'http://127.0.0.1:8000'+path,method:()=> 'POST',postDataJSON:()=>({action:'START'})};
+ callbacks.request(req);const h=l.recordObservedManagerAuthorizationAttempt('START_AUTHORIZATION');
+ let s=l.summarize();assert.equal(s.summary.manager_start_authorization_http_observed_attempts,1);assert.equal(s.summary.manager_start_authorization_http_pending,1);assert.equal(s.summary.observed_manager_start_authorization_role_attempts,1);assert.equal(s.summary.durable_authorization_count,null);
+ callbacks.requestfailed(req);h.observeResponse(null);s=l.summarize();assert.equal(s.summary.manager_start_authorization_http_observed_attempts,1);assert.equal(s.summary.manager_start_authorization_http_pending,0);assert.equal(s.summary.manager_start_authorization_http_rejected_or_unconfirmed,1);assert.equal(s.summary.manager_business_request_attempts,1);assert.equal(s.summary.role_intervention_observations.FARM_MANAGER.attempt_or_rejected_events,1);assert.equal(s.summary.full_business_required_human_interventions,null);
+});
