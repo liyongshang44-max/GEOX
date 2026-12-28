@@ -31,13 +31,13 @@ type SourceBody={
  observation_receipt:{raw_fact_id:string;observation_fact_id:string;actual_commit_ack_at:string};
  // Explicit D25 source provenance; never an authorization to rewrite
  // previous state or to assert physical irrigation happened.
- multi_cycle_approval_ref?:string;cycle_ordinal?:number;previous_cycle?:PriorBusinessCycle|null;modeled_season_proof?:ModeledSeasonProof;
+ generic_model_approval_ref?:string;multi_cycle_approval_ref?:string;cycle_ordinal?:number;previous_cycle?:PriorBusinessCycle|null;modeled_season_proof?:ModeledSeasonProof;
 };
 export type ManagerI1RetainedClosedHourSourceV1=SourceBody&{content_sha256:string};
 type Configuration={
  writerPool:Pool;scope:Scope;approval_ref:string;started_at_ms:number;valid_until_ms:number;mode:'TEST_ONLY';
  isolated_database:true;external_sources_disabled:true;production_hold:true;physical_execution:false;
- current:()=>boolean;sourceAdmission:RetainedRootZoneObservationAdmissionV1;
+ generic_model_approval_ref?:string;current:()=>boolean;sourceAdmission:RetainedRootZoneObservationAdmissionV1;
  // Independent source custody resolves a retained DB fact, not a browser
  // supplied config. Fact payload is the exact SourceBody+hash; its recorded
  // occurred_at must be <= the closed hour and never rewritten by this port.
@@ -64,6 +64,8 @@ export function createManagerI1ClosedHourNativeSourceV1(c:Configuration){
   s.test_only!==true||s.production_hold!==true||s.physical_execution!==false||s.source_lane!=='SIMULATED_DEV_ONLY'||!id(s.approval_ref)||s.approval_ref===approval||
   !sameBase(s.scope,base)||s.program_fact_id!==scope.program_fact_id||!Number.isSafeInteger(s.valid_until_ms)||
   typeof current!=='function'||typeof readCurrentClosedHour!=='function'||typeof readCurrentSupport!=='function')throw Error('MCFT_I1_CLOSED_HOUR_ISOLATED_ADMISSION_REQUIRED');
+ const generic=c.generic_model_approval_ref!==undefined;
+ if(generic&&(!id(c.generic_model_approval_ref)||c.generic_model_approval_ref===approval||c.generic_model_approval_ref===s.approval_ref))throw Error('MCFT_I1_GENERIC_SOURCE_ADMISSION_REQUIRED');
  const live=()=>current()===true&&Date.now()<Math.min(until,s.valid_until_ms);
  async function prepare(H:string){
   if(!live())return null;
@@ -185,20 +187,33 @@ export function createManagerI1ClosedHourNativeSourceV1(c:Configuration){
    // Use original weak bootstrap + newly assimilated actual synthetic root
    // observation in a new config-scoped chain, linked by business evidence.
    const prior=body.previous_cycle;
-   if(body.cycle_ordinal!==undefined){
+   if(generic){
+    if(body.generic_model_approval_ref!==c.generic_model_approval_ref||body.multi_cycle_approval_ref!==undefined||!Number.isSafeInteger(body.cycle_ordinal)||body.cycle_ordinal!<1||
+       prior===undefined||prior&&!prior.effect)return blocked('MCFT_I1_GENERIC_SOURCE_ADMISSION_INVALID');
+    // Latest earlier actual work MUST be linked, even after intervening
+    // source-only hours or a process restart. Do not assume no work.
+    const previousReceipts=(await pool.query(`SELECT fact_id,record_json FROM public.facts WHERE source='fop/autonomous/product-model/test-only/v1'
+      AND record_json#>>'{payload,approval_ref}'=$1 AND record_json#>>'{payload,program_fact_id}'=$2 AND record_json#>>'{payload,kind}'='RECEIPT'
+      AND occurred_at<$3::timestamptz ORDER BY occurred_at DESC,fact_id DESC LIMIT 1`,[approval,scope.program_fact_id,body.actual_retained_at])).rows;
+    if(previousReceipts[0]?.fact_id!==prior?.effect?.receipt_fact_id)return blocked('MCFT_I1_GENERIC_LATEST_WORK_EFFECT_REQUIRED');
+    // Each distinct actually closed source hour is a new observed state
+    // assimilation, not a false numerical continuation across missed hours.
+    chain='test:i1-generic-'+semanticHashV1({scope,approval,logical,config_hash:semanticHashV1(body.customer_config)}).slice(7);
+   }else if(body.generic_model_approval_ref!==undefined)return blocked('MCFT_I1_GENERIC_SOURCE_ADMISSION_INVALID');
+   else if(body.cycle_ordinal!==undefined){
     if(![1,2].includes(body.cycle_ordinal)||!id(body.multi_cycle_approval_ref)||body.multi_cycle_approval_ref===approval||body.multi_cycle_approval_ref===s.approval_ref||
        (body.cycle_ordinal===1?prior!==null:!prior))return blocked('MCFT_I1_MULTI_CYCLE_SOURCE_ADMISSION_INVALID');
    }else if(prior!==undefined||body.multi_cycle_approval_ref!==undefined)return blocked('MCFT_I1_MULTI_CYCLE_SOURCE_ADMISSION_INVALID');
    if(prior){
-    if(at(prior.logical_time)!==h-hourMs||!id(prior.source_fact_id)||!id(prior.observation_fact_id)||!prior.exact_pair||
+    if((generic?!(Number.isFinite(at(prior.logical_time))&&at(prior.logical_time)%hourMs===0&&at(prior.logical_time)<h):at(prior.logical_time)!==h-hourMs)||!id(prior.source_fact_id)||!id(prior.observation_fact_id)||!prior.exact_pair||
        prior.source_fact_id===sourceId||prior.observation_fact_id===evidence.obs_id)return blocked('MCFT_I1_PREDECESSOR_BUSINESS_EVIDENCE_INVALID');
     const retainedPrior=(await pool.query('SELECT occurred_at,source,record_json FROM public.facts WHERE fact_id=$1',[prior.source_fact_id])).rows;
     const pr=retainedPrior[0]?.record_json?.payload as ManagerI1RetainedClosedHourSourceV1|undefined;
     if(retainedPrior.length!==1||retainedPrior[0].source!=='test-only/independent-source-admission/v1'||!pr||
-       !exact(pr.scope,scope)||pr.logical_time!==prior.logical_time||pr.cycle_ordinal!==1||pr.previous_cycle!==null||
-       pr.multi_cycle_approval_ref!==body.multi_cycle_approval_ref||pr.source_approval_ref!==body.source_approval_ref||
+       !exact(pr.scope,scope)||pr.logical_time!==prior.logical_time||
+       (generic?(pr.generic_model_approval_ref!==body.generic_model_approval_ref||pr.multi_cycle_approval_ref!==undefined||!Number.isSafeInteger(pr.cycle_ordinal)||pr.cycle_ordinal!>=body.cycle_ordinal!):(pr.cycle_ordinal!==1||pr.previous_cycle!==null||pr.multi_cycle_approval_ref!==body.multi_cycle_approval_ref))||pr.source_approval_ref!==body.source_approval_ref||
        pr.content_sha256!==prior.source_sha256||pr.content_sha256!==semanticHashV1(Object.fromEntries(Object.entries(pr).filter(([k])=>k!=='content_sha256')))||
-       pr.observation_receipt?.observation_fact_id!==prior.observation_fact_id||sqlTime(retainedPrior[0].occurred_at)>=h-hourMs)
+       pr.observation_receipt?.observation_fact_id!==prior.observation_fact_id||sqlTime(retainedPrior[0].occurred_at)>=at(prior.logical_time))
       return blocked('MCFT_I1_PREDECESSOR_SOURCE_NOT_RETAINED');
     const old=await repo.withReadOnlyRequestSnapshot(base,ctx=>readCustomerNativeRuntimeSnapshotV1(ctx,prior.runtime_chain_id,prior.exact_pair));
     if(old.status!=='TEST_ONLY_NOT_FOR_OPERATIONAL_USE'||old.state_record.logical_time!==prior.logical_time||
@@ -221,7 +236,7 @@ export function createManagerI1ClosedHourNativeSourceV1(c:Configuration){
      predecessorEvidence.push(e.receipt_id,e.receipt_fact_id,e.result_fact_id,e.observation_fact_id);
     }
     const oldHash=String(old.state.config_hash),newHash=semanticHashV1(body.customer_config);
-    chain=oldHash===newHash?prior.runtime_chain_id:'test:i1-plan-'+semanticHashV1({scope,approval,current_config_hash:newHash}).slice(7);
+    if(!generic)chain=oldHash===newHash?prior.runtime_chain_id:'test:i1-plan-'+semanticHashV1({scope,approval,current_config_hash:newHash}).slice(7);
    }
    let previous:Awaited<ReturnType<typeof readCustomerNativeRuntimeSnapshotV1>>|null=null;
    try{previous=await repo.withReadOnlyRequestSnapshot(base,ctx=>readCustomerNativeRuntimeSnapshotV1(ctx,chain));}

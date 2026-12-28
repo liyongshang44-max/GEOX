@@ -69,7 +69,7 @@ export function registerManagerPilotModuleV1(app: FastifyInstance, pool: Pool, c
     registerManagerFieldResourcesV1(app,pool,authority,config.deereEquipmentDirectory?.mode==="TEST_ONLY"?config.deereEquipmentDirectory:undefined,config.localDeviceDisplay);
     if(config.simulatedDeviceConnection)registerManagerSimulatedDeviceConnectionV1(app,pool,authority,config.simulatedDeviceConnection);
     registerManagerProductionInputsV1(app,pool,authority);
-    if(config.r2AutonomousProductTrial)registerManagerAutonomousProductTrialV1(app,pool,authority,config.r2AutonomousProductTrial);
+    if(config.r2AutonomousProductTrial||config.customerWorkspaceName!==undefined)registerManagerAutonomousProductTrialV1(app,pool,authority,config.r2AutonomousProductTrial);
     if(config.r2PassiveFieldWork==='TEST_ONLY')registerManagerFieldWorkRecordsV1(app,pool,authority);
     registerManagerDecisionWorkbenchV1(app,pool,authority,config.r2BasisSources,config.customerNativeTwin,config.r2FieldWeather,config.farmSowing,config.independentFarmSetup?.anchor,config.r2RecordedContext,config.r2ActiveSeasonIntakeAllowed,config.r2AdditionalFieldDraft,readConfirmedFarmPlanGap,config.r2PassiveFieldWork==='TEST_ONLY'&&config.customerWorkspaceName!==undefined,config.r2IsolatedAutonomousModelStatus);
     registerManagerRecordedFieldContextV1(app,pool,authority,config.r2RecordedContext);

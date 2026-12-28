@@ -13,7 +13,67 @@ const same=(a,b,ks=keys)=>ks.every(k=>typeof a?.[k]==='string'&&a[k]===b?.[k]);
 const id=x=>typeof x==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(x);
 const endTime=x=>x instanceof Date?x.getTime():Date.parse(x);
 const source='device_simulator_v1',sourceType='test-only/independent-source-admission/v1';
+// Select only a real upcoming boundary; elapsed time is not a replayable
+// observation. Does not read work or authorization state.
+export function nextIndependentActualClosedHourV1(now,currentHour){
+ if(!Number.isSafeInteger(now)||!Number.isSafeInteger(currentHour)||currentHour%hour!==0||now<currentHour)return null;
+ return Math.floor(now/hour)*hour+hour;
+}
 const hold=reason=>({status:'HOLD',reason,test_only:true,production_hold:true,physical_execution:false,action_authority:false});
+// Same existing independent receipt/effect verification for both the just
+// completed cycle and immutable historical predecessor. This is a read only
+// custody check, never a current irrigation grant, source, or reapplication.
+export async function readRetainedI1WaterEffectProofV1({db,target,approval_ref,device_id,saturation_fraction,generic,prev,expectedEffect,valid}){
+ if(!valid()||!prev||!id(prev.observation_fact_id))return null;
+  const events=(await db.query(`SELECT fact_id,record_json FROM public.facts WHERE source='fop/autonomous/product-model/test-only/v1'
+    AND record_json#>>'{payload,approval_ref}'=$1 AND record_json#>>'{payload,program_fact_id}'=$2
+    AND ((record_json#>>'{payload,kind}'='RECEIPT' AND record_json#>>'{payload,body,event,receipt,source_event_ref}'=$3)
+      OR (record_json#>>'{payload,kind}'='CLAIM' AND record_json#>>'{payload,body,event,reservation,source_event_ref}'=$3)) LIMIT 4`,[approval_ref,target.program_fact_id,prev.observation_fact_id])).rows;
+  const receipts=events.filter(r=>r.record_json?.payload?.kind==='RECEIPT');
+  if(events.length>2||receipts.length>1||events.length&&!receipts.length)return null;
+  if(!receipts.length){
+   // A no-work interval retains the independently admitted world storage
+   // observation assumptions, not a synthetic accounting or action claim.
+   return expectedEffect?null:{cycle:prev,after_vwc_percent:null};
+  }
+  const r=receipts[0],receipt=r.record_json?.payload?.body?.event?.receipt;
+  if(!receipt||!expectedEffect?.observation_fact_id||receipt.receipt_id!==expectedEffect.receipt_id||
+    receipt.program_fact_id!==target.program_fact_id||receipt.approval_ref!==approval_ref||receipt.source_event_ref!==prev.observation_fact_id||
+    !same(receipt.scope,target,keys.filter(k=>k!=='zone_id'&&k!=='program_fact_id'))||receipt.test_only!==true||
+    receipt.physical_execution!==false||receipt.native_receipt!==false)return null;
+  const effectId='test-effect-'+hash({scope:target,receipt:receipt.receipt_id}).slice(7,39);
+  const rows=(await db.query('SELECT fact_id,occurred_at,source,record_json FROM public.facts WHERE fact_id=ANY($1::text[])',[[effectId,effectId+'-result']])).rows;
+  const claim=rows.find(x=>x.fact_id===effectId),result=rows.find(x=>x.fact_id===effectId+'-result'),a=claim?.record_json?.payload,z=result?.record_json?.payload;
+  if(rows.length!==2||claim.source!=='test-only/independent-source-effect/v1'||result.source!==claim.source||
+   claim.record_json.type!=='simulated_environment_effect_claim_v1'||result.record_json.type!=='simulated_environment_effect_result_v1'||
+   !a||!z||!same(a.scope,target)||!same(z.scope,target)||a.receipt_id!==receipt.receipt_id||
+   a.receipt_fact_id!==r.fact_id||a.receipt_sha256!==hash(receipt)||hash(a)!==hash(Object.fromEntries(Object.entries(z).filter(([k])=>k!=='observation_receipt')))||
+   typeof z.after_vwc_percent!=='number'||!Number.isFinite(z.after_vwc_percent)||z.after_vwc_percent/100>saturation_fraction||
+   z.observation_receipt?.observation_fact_id!==expectedEffect.observation_fact_id||Date.parse(z.observation_receipt.actual_commit_ack_at)>Date.now()||
+   endTime(result.occurred_at)<endTime(claim.occurred_at))return null;
+  const observed=(await db.query('SELECT fact_id,source,record_json FROM public.facts WHERE fact_id=$1',[z.observation_receipt.observation_fact_id])).rows;
+  const ob=observed[0]?.record_json;
+  if(observed.length!==1||observed[0].source!=='simulator'||ob?.type!=='device_observation_v1'||
+   !same(ob.entity,target,['tenant_id','project_id','group_id','field_id'])||ob.entity.device_id!==device_id||
+   ob.payload?.source_fact_id!==z.observation_receipt.raw_fact_id||ob.payload?.unit!=='%VWC'||ob.payload?.value!==z.after_vwc_percent||
+   ob.payload?.dev_source!=='DEVICE_SIMULATOR_V1'||ob.payload?.is_simulated!==true||ob.payload?.formal_eligible!==false||!valid())return null;
+  if(generic){
+   const raw=(await db.query('SELECT occurred_at,source,record_json FROM public.facts WHERE fact_id=$1',[z.observation_receipt.raw_fact_id])).rows,rawRow=raw[0],j=rawRow?.record_json,p=j?.payload;
+   if(raw.length!==1||rawRow.source!==source||j?.type!=='raw_telemetry_v1'||j.entity?.tenant_id!==target.tenant_id||j.entity?.device_id!==device_id||
+    p?.source!==source||p.metric!=='soil_moisture'||p.unit!=='%VWC'||p.value!==z.after_vwc_percent||p.dev_source!=='DEVICE_SIMULATOR_V1'||p.is_simulated!==true||p.formal_eligible!==false||
+    endTime(rawRow.occurred_at)!==p.ts_ms||p.ts_ms!==Date.parse(z.observation_receipt.observed_at)||Date.parse(z.observation_receipt.actual_commit_ack_at)<p.ts_ms||!valid())return null;
+  }
+  const effect={receipt_id:receipt.receipt_id,receipt_fact_id:r.fact_id,result_fact_id:result.fact_id,result_sha256:hash(z),observation_fact_id:observed[0].fact_id};
+  if(prev.effect&&hash(effect)!==hash(prev.effect))return null;
+  return {cycle:{...prev,effect},after_vwc_percent:z.after_vwc_percent};
+}
+// The current holder and retained prior are intentionally separate.
+export function retainedWaterEffectConfirmationCycleV1({receipt_id,latest_effect,previous_cycle,logical_hour_ms,generic,has_current_pair}){
+ if(!id(receipt_id))return null;
+ if(latest_effect?.receipt_id===receipt_id&&has_current_pair)return 'CURRENT';
+ if(generic&&previous_cycle?.effect?.receipt_id===receipt_id&&Number.isSafeInteger(logical_hour_ms)&&Date.parse(previous_cycle.logical_time)<logical_hour_ms)return 'HISTORICAL';
+ return null;
+}
 export function prepareManagerLocalI1ClosedHourSimulationV1({writerPool,readerPool,scope,approval_ref,started_at_ms,valid_until_ms,current,sourceCurrent,readStageKc,readDeviceBinding,worldAdmission,calendarSource}){
  const w=structuredClone(worldAdmission),target=Object.freeze({...scope}),base=Object.fromEntries(keys.slice(0,6).map(k=>[k,target[k]]));
  if(!same(target,target)||!id(approval_ref)||!id(w?.approval_ref)||w.approval_ref===approval_ref||!id(w.installation_ref)||!id(w.device_id)||
@@ -27,6 +87,8 @@ export function prepareManagerLocalI1ClosedHourSimulationV1({writerPool,readerPo
   throw Error('MCFT_INDEPENDENT_SIMULATED_WORLD_ADMISSION_REQUIRED');
  // Explicit separate admission for more than one real closed hour. Legacy
  // owner grants still permit one cycle only; never extend any expiry.
+ const generic=w.generic_model_approval_ref!==undefined;
+ if(generic&&(!id(w.generic_model_approval_ref)||[w.approval_ref,approval_ref].includes(w.generic_model_approval_ref)||w.cycle_limit!==undefined||w.multi_cycle_approval_ref!==undefined))throw Error('MCFT_GENERIC_SOURCE_ADMISSION_REQUIRED');
  const limit=w.cycle_limit??1;
  if(![1,2].includes(limit)||limit===2&&(!id(w.multi_cycle_approval_ref)||[w.approval_ref,approval_ref].includes(w.multi_cycle_approval_ref)))throw Error('MCFT_MULTI_CYCLE_SOURCE_ADMISSION_REQUIRED');
  const expires=Math.min(valid_until_ms,w.valid_until_ms),valid=()=>!closed&&Date.now()<expires&&current()===true&&sourceCurrent()===true;
@@ -48,7 +110,7 @@ export function prepareManagerLocalI1ClosedHourSimulationV1({writerPool,readerPo
   // Installation authority is separate from a device's soil-probe descriptor.
   const support={scope:base,device_id:b.device_id,field_bound_ts_ms:b.field_bound_ts_ms,binding_id:'test:bind-'+hash({ref:b.binding_fact_id,installation:w.installation_ref}).slice(7,39),test_only:true,
     support:{kind:'SYNTHETIC_ROOT_ZONE_MEAN',root_zone_depth_mm:decimal(w.root_zone_depth_mm),support_ref:supportRef}};
-  support.operator={test_only:true,kind:'SYNTHETIC_ROOT_ZONE_MEAN_H1_V1',binding_id:support.binding_id,support_ref:supportRef,observation_variance:0.000025,variance_source_ref:'test:'+w.installation_ref+':variance',effective_from:iso(b.field_bound_ts_ms),effective_until:iso(firstH+(limit+75)*hour)};
+  support.operator={test_only:true,kind:'SYNTHETIC_ROOT_ZONE_MEAN_H1_V1',binding_id:support.binding_id,support_ref:supportRef,observation_variance:0.000025,variance_source_ref:'test:'+w.installation_ref+':variance',effective_from:iso(b.field_bound_ts_ms),effective_until:iso(generic?H+75*hour:firstH+(limit+75)*hour)};
   const entry={support:{...support,ref:{ref:support.binding_id,hash:hash(support)}},installation_ref:w.installation_ref,registration_fact_id:b.registration_fact_id,template_code:b.template_code,skill_refs:b.skill_refs,source,max_age_ms:900000};
   return [{...entry,content_sha256:hash(entry)}];
  }
@@ -61,7 +123,7 @@ export function prepareManagerLocalI1ClosedHourSimulationV1({writerPool,readerPo
   }
   return structuredClone(retained.custody);
  };
- const publish=createManagerI1ClosedHourNativeSourceV1({writerPool,scope:target,approval_ref,started_at_ms,valid_until_ms:expires,mode:'TEST_ONLY',isolated_database:true,external_sources_disabled:true,production_hold:true,physical_execution:false,current:valid,sourceAdmission,readCurrentClosedHour:readClosedHourSource});
+ const publish=createManagerI1ClosedHourNativeSourceV1({writerPool,scope:target,approval_ref,started_at_ms,valid_until_ms:expires,mode:'TEST_ONLY',isolated_database:true,external_sources_disabled:true,production_hold:true,physical_execution:false,current:valid,sourceAdmission,...(generic?{generic_model_approval_ref:w.generic_model_approval_ref}:{}),readCurrentClosedHour:readClosedHourSource});
  async function emit(value,b){
   if(!valid()||!Number.isFinite(value)||Date.now()<=b.field_bound_ts_ms)return null;
   const ts=Date.now(),r=await ingestTelemetryV1(db,{tenant_id:target.tenant_id,device_id:b.device_id,metric:'soil_moisture',value,unit:'%VWC',ts_ms:ts},
@@ -109,7 +171,7 @@ export function prepareManagerLocalI1ClosedHourSimulationV1({writerPool,readerPo
    logical_time:logical,actual_retained_at:retainedAt,valid_until_ms:expires,test_only:true,production_hold:true,physical_execution:false,source_lane:'SIMULATED_DEV_ONLY',
    source_semantics:'INDEPENDENT_PRECOMMITTED_DETERMINISTIC_SIMULATION_WORLD_HISTORICAL_FORCING_ELIGIBLE_ONLY_AT_ACTUAL_HOUR_CLOSE_NOT_REAL_WEATHER',world_admission_sha256:hash(w),stage_projection_sha256:hash(stage),stageKc:stage,
    ...(modeled?{modeled_season_proof:{semantics:'TEST_ONLY_MODELED_SEASON_NOT_ACTUAL_SOWING',calendar:modeled.calendar,history:modeled.history,sowing_transition_proof:modeled.sowing_transition_proof}}:{}),
-   ...(limit===2?{multi_cycle_approval_ref:w.multi_cycle_approval_ref,cycle_ordinal:cycle,previous_cycle:previousCycle,synthetic_world_state:{vwc_percent:vwc,semantics:'INDEPENDENT_SIMULATED_EFFECT_STORAGE_OBSERVATION_NOT_PHYSICAL_IRRIGATION'}}:{}),
+   ...(generic||limit===2?{...(generic?{generic_model_approval_ref:w.generic_model_approval_ref}:{multi_cycle_approval_ref:w.multi_cycle_approval_ref}),cycle_ordinal:cycle,previous_cycle:previousCycle,synthetic_world_state:{vwc_percent:vwc,semantics:'INDEPENDENT_SIMULATED_EFFECT_STORAGE_OBSERVATION_NOT_PHYSICAL_IRRIGATION'}}:{}),
    customer_config:config,historical:{interval_start:iso(H-hour),interval_end:logical,available_at:logical,rainfall_mm:decimal(w.hourly_rainfall_mm),et0_mm:decimal(w.hourly_et0_mm),rainfall_source_ref:'test:'+sourceId+':rain',et0_source_ref:'test:'+sourceId+':et0',irrigation_zero_source_ref:'test:'+sourceId+':known-zero-physical-execution'},
    future:Array.from({length:72},(_,i)=>({horizon_hour:i+1,interval_start:iso(H+i*hour),interval_end:iso(H+(i+1)*hour),target_time:iso(H+(i+1)*hour),precipitation_assumption_mm:decimal(w.hourly_rainfall_mm),et0_assumption_mm:decimal(w.hourly_et0_mm),crop_stage_code:config.crop_stage_code,kc:config.kc_decimal,weather_source_ref:'test:'+sourceId+':rain:'+i,et0_source_ref:'test:'+sourceId+':et0:'+i,issued_at:retainedAt,available_at:retainedAt})),
    observation_receipt:{raw_fact_id:observation.raw_fact_id,observation_fact_id:observation.observation_fact_id,actual_commit_ack_at:observation.actual_commit_ack_at}};
@@ -123,47 +185,18 @@ export function prepareManagerLocalI1ClosedHourSimulationV1({writerPool,readerPo
  // Read the actual prior work journal and independent effect records before
  // the next sample. No in-memory default substitutes for a committed effect;
  // a claim without a matching receipt/result cannot create another cycle.
+ const verifyEffect=(prev,expectedEffect)=>readRetainedI1WaterEffectProofV1({db,target,approval_ref,device_id:w.device_id,saturation_fraction:w.saturation_fraction,generic,prev,expectedEffect,valid});
  async function readPriorCycle(){
   if(!valid()||!published||!retained||effectPromise)return null;
   const prev={logical_time:logical,source_fact_id:retained.custody.fact_id,source_sha256:retained.custody.content_sha256,
    runtime_chain_id:published.runtime_chain_id,exact_pair:published.exact_pair,observation_fact_id:retained.observation.observation_fact_id,effect:null};
-  const events=(await db.query(`SELECT fact_id,record_json FROM public.facts WHERE source='fop/autonomous/product-model/test-only/v1'
-    AND record_json#>>'{payload,approval_ref}'=$1 AND record_json#>>'{payload,program_fact_id}'=$2
-    AND ((record_json#>>'{payload,kind}'='RECEIPT' AND record_json#>>'{payload,body,event,receipt,source_event_ref}'=$3)
-      OR (record_json#>>'{payload,kind}'='CLAIM' AND record_json#>>'{payload,body,event,reservation,source_event_ref}'=$3)) LIMIT 4`,[approval_ref,target.program_fact_id,prev.observation_fact_id])).rows;
-  const receipts=events.filter(r=>r.record_json?.payload?.kind==='RECEIPT');
-  if(events.length>2||receipts.length>1||events.length&&!receipts.length)return null;
-  if(!receipts.length){
-   // A no-work interval retains the independently admitted world storage
-   // observation assumptions, not a synthetic accounting or action claim.
-   return lastEffect?null:prev;
-  }
-  const r=receipts[0],receipt=r.record_json?.payload?.body?.event?.receipt;
-  if(!receipt||!lastEffect?.observation_fact_id||receipt.receipt_id!==lastEffect.receipt_id||
-    receipt.program_fact_id!==target.program_fact_id||receipt.approval_ref!==approval_ref||receipt.source_event_ref!==prev.observation_fact_id||
-    !same(receipt.scope,target,keys.filter(k=>k!=='zone_id'&&k!=='program_fact_id'))||receipt.test_only!==true||
-    receipt.physical_execution!==false||receipt.native_receipt!==false)return null;
-  const effectId='test-effect-'+hash({scope:target,receipt:receipt.receipt_id}).slice(7,39);
-  const rows=(await db.query('SELECT fact_id,occurred_at,source,record_json FROM public.facts WHERE fact_id=ANY($1::text[])',[[effectId,effectId+'-result']])).rows;
-  const claim=rows.find(x=>x.fact_id===effectId),result=rows.find(x=>x.fact_id===effectId+'-result'),a=claim?.record_json?.payload,z=result?.record_json?.payload;
-  if(rows.length!==2||claim.source!=='test-only/independent-source-effect/v1'||result.source!==claim.source||
-   claim.record_json.type!=='simulated_environment_effect_claim_v1'||result.record_json.type!=='simulated_environment_effect_result_v1'||
-   !a||!z||!same(a.scope,target)||!same(z.scope,target)||a.receipt_id!==receipt.receipt_id||
-   a.receipt_fact_id!==r.fact_id||a.receipt_sha256!==hash(receipt)||hash(a)!==hash(Object.fromEntries(Object.entries(z).filter(([k])=>k!=='observation_receipt')))||
-   typeof z.after_vwc_percent!=='number'||!Number.isFinite(z.after_vwc_percent)||z.after_vwc_percent/100>w.saturation_fraction||
-   z.observation_receipt?.observation_fact_id!==lastEffect.observation_fact_id||Date.parse(z.observation_receipt.actual_commit_ack_at)>Date.now()||
-   endTime(result.occurred_at)<endTime(claim.occurred_at))return null;
-  const observed=(await db.query('SELECT fact_id,source,record_json FROM public.facts WHERE fact_id=$1',[z.observation_receipt.observation_fact_id])).rows;
-  const ob=observed[0]?.record_json;
-  if(observed.length!==1||observed[0].source!=='simulator'||ob?.type!=='device_observation_v1'||
-   !same(ob.entity,target,['tenant_id','project_id','group_id','field_id'])||ob.entity.device_id!==w.device_id||
-   ob.payload?.source_fact_id!==z.observation_receipt.raw_fact_id||ob.payload?.unit!=='%VWC'||ob.payload?.value!==z.after_vwc_percent||
-   ob.payload?.dev_source!=='DEVICE_SIMULATOR_V1'||ob.payload?.is_simulated!==true||ob.payload?.formal_eligible!==false||!valid())return null;
-  vwc=z.after_vwc_percent;
-  return {...prev,effect:{receipt_id:receipt.receipt_id,receipt_fact_id:r.fact_id,result_fact_id:result.fact_id,result_sha256:hash(z),observation_fact_id:observed[0].fact_id}};
+  const verified=await verifyEffect(prev,lastEffect);
+  if(!verified)return null;
+  if(verified.after_vwc_percent!==null)vwc=verified.after_vwc_percent;
+  return verified.cycle;
  }
  const currentPair=()=>valid()&&!effectPromise&&!!published&&!!retained&&!lastEffect&&lastObs===retained.observation.observation_fact_id&&
-   Date.now()>=H&&Date.now()<(cycle<limit?H+hour-5*60000:H+hour);
+   Date.now()>=H&&Date.now()<(generic||cycle<limit?H+hour-5*60000:H+hour);
  function assertPublishedPairCurrent({scope:s,logical_time,source_ref,exact_pair}={}){
   return currentPair()&&same(s,target)&&logical_time===logical&&source_ref===retained.custody.fact_id&&
     !!exact_pair&&hash(exact_pair)===hash(published.exact_pair);
@@ -173,6 +206,20 @@ export function prepareManagerLocalI1ClosedHourSimulationV1({writerPool,readerPo
   if(!valid())return hold('MCFT_I1_SOURCE_REVOKED');
   if(effectPromise)return hold('MCFT_I1_EFFECT_APPLICATION_PENDING');
   const now=Date.now();
+  if(generic&&(now>=H+hour-5*60000||now>=H&&!retained)){
+   // Discover the next real pre-close window. No retrospective source
+   // fabrication, fixed list of hours, or dependence on the last work result.
+   const next=nextIndependentActualClosedHourV1(now,H);
+   if(next===null||next<=H||next>=expires)return hold('MCFT_I1_NEXT_ACTUAL_HOUR_NOT_AUTHORIZED');
+   if(published){
+    const prior=await readPriorCycle();
+    if(!prior||effectPromise||!valid())return hold('MCFT_I1_PRIOR_EFFECT_OR_NATIVE_PAIR_UNAVAILABLE');
+    if(prior.effect)previousCycle=prior;
+   }else if(lastEffect)return hold('MCFT_I1_PRIOR_EFFECT_OR_NATIVE_PAIR_UNAVAILABLE');
+   if(!valid()||Date.now()>=next)return hold('MCFT_I1_NEXT_ACTUAL_HOUR_WINDOW_MISSED_OR_NOT_AUTHORIZED');
+   H=next;logical=iso(H);cycle++;calendarObservation=null;retained=null;published=null;latestStage=null;lastEffect=null;lastObs=null;
+   return retain();
+  }
   if(now<H)return retained?hold('MCFT_I1_WAIT_FOR_ACTUAL_CLOSED_HOUR'):retain();
   // At the next genuine pre-close window, close old decision availability
   // before exposing any new raw event; never skip a missed real interval.
@@ -227,6 +274,22 @@ export function prepareManagerLocalI1ClosedHourSimulationV1({writerPool,readerPo
   lastEffect.observation_fact_id=obs.observation_fact_id;
   console.log('D23_SIMULATED_WORLD_EFFECT_RETAINED',JSON.stringify({effectId,receipt:receipt.receipt_id,observation:obs.observation_fact_id,actual_observed_at:obs.observed_at,logical,cycle_ordinal:cycle,test_only:true}));notify();return obs.observation_fact_id;
  }
+ async function confirmWaterEffect(receipt){
+  if(!valid()||effectPromise||!id(receipt?.receipt_id))return false;
+  let prior=null;const selected=retainedWaterEffectConfirmationCycleV1({receipt_id:receipt.receipt_id,latest_effect:lastEffect,previous_cycle:previousCycle,logical_hour_ms:H,generic,has_current_pair:!!published&&!!retained});
+  if(selected==='CURRENT'){
+   prior=await readPriorCycle();
+  }else if(selected==='HISTORICAL'){
+   // Rollover deliberately clears current-cycle lastEffect. Retained
+   // historical completion is still confirmable; no old state is restored.
+   const before=previousCycle,verified=await verifyEffect(before,before.effect);
+   if(!verified||!valid()||previousCycle!==before||hash(verified.cycle)!==hash(before))return false;
+   prior=verified.cycle;
+  }
+  if(!prior?.effect||prior.effect.receipt_id!==receipt.receipt_id)return false;
+  const rows=(await db.query('SELECT record_json FROM public.facts WHERE fact_id=$1',[prior.effect.receipt_fact_id])).rows;
+  return valid()&&rows.length===1&&hash(rows[0].record_json?.payload?.body?.event?.receipt)===hash(receipt);
+ }
  function applyWaterEffect(receipt){
   if(effectPromise)return null;
   // The actual journal receipt is checked by applyEffect. The pending guard
@@ -236,5 +299,5 @@ export function prepareManagerLocalI1ClosedHourSimulationV1({writerPool,readerPo
  }
  // Independent actual-clock polling remains active with no browser/session.
  if(!calendarSource){timer=setInterval(()=>{void refresh();},5000);timer.unref?.();void refresh();}
- return {refresh,sourceCurrent:valid,readClosedHourSource,readPublishedPair,assertPublishedPairCurrent,readCurrentLogicalHour,readCycleProof,latestObservationRef:()=>lastObs,subscribeRaw(fn){listeners.add(fn);if(lastObs)fn(lastObs);return()=>listeners.delete(fn);},applyWaterEffect,close(){closed=true;clearInterval(timer);listeners.clear();},status:()=>lastResult};
+ return {refresh,sourceCurrent:valid,readClosedHourSource,readPublishedPair,assertPublishedPairCurrent,readCurrentLogicalHour,readCycleProof,latestObservationRef:()=>lastObs,subscribeRaw(fn){listeners.add(fn);if(lastObs)fn(lastObs);return()=>listeners.delete(fn);},applyWaterEffect,confirmWaterEffect,confirmModeledReceiptEffect:confirmWaterEffect,close(){closed=true;clearInterval(timer);listeners.clear();},status:()=>lastResult};
 }

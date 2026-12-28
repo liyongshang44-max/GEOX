@@ -26,3 +26,20 @@ test('nonzero or revoked consent fails before obtaining a reader',async()=>{
  await assert.rejects(f.composition.prepare(consent,()=>true),/READER_SENTINEL/);
  f.revoke();await assert.rejects(f.composition.prepare(consent,()=>true),/REFERENCE_ONLY_CONSENT_DENIED/);assert.equal(f.prepared(),1);
 });
+
+test('continuous reference requires independent matching owner mode and still has no work budget',async()=>{
+ const f=fixture();
+ const config={...f.config,continuous_reference:true as const};
+ const legacyGrant=f.config.readGrant();assert(legacyGrant);
+ const invalid=createManagerReferenceOnlyProductTrialCompositionV1(config);
+ assert.equal(invalid.resolve(scope,'actor'),null);
+ const liveGrant={...legacyGrant,continuous_reference:true as const};
+ let readGrant:ReferenceOnlyFieldAdmissionV1|null=liveGrant;
+ const c=createManagerReferenceOnlyProductTrialCompositionV1({...config,readGrant:()=>readGrant});
+ const r=c.resolve(scope,'actor');assert(r);assert.equal(r.continuous_reference,true);assert.equal(r.max_model_operations,0);assert.equal(r.max_model_water_m3,0);
+ const consent={scope,actor_id:'actor',owner_ref:'owner',approval_ref:'trial',created_at_ms:now,valid_until_ms:now+30000,interval_ms:1000,max_model_water_m3:0,max_model_operations:0,reference_only:true as const,continuous_reference:true as const,test_only:true as const,production_hold:true as const,physical_execution:false as const};
+ await assert.rejects(c.prepare({...consent,continuous_reference:undefined},()=>true),/REFERENCE_ONLY_CONSENT_DENIED/);
+ await assert.rejects(c.prepare({...consent,max_model_water_m3:1},()=>true),/REFERENCE_ONLY_CONSENT_DENIED/);
+ readGrant=null;await assert.rejects(c.prepare(consent,()=>true),/REFERENCE_ONLY_CONSENT_DENIED/);
+ assert.equal(f.prepared(),0);
+});

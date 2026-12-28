@@ -12,6 +12,8 @@ import {SIMULATED_RESOURCE_READ_CAPABILITY_V1,createManagerConnectedSimulatedRes
 import {ingestTelemetryV1} from '../../../apps/server/src/services/telemetry_ingest_service_v1.ts';
 import {digest} from '../../../apps/server/src/domain/field/soil_csv_p2_v1.ts';
 import {validatePreparedSimulatedMeasureIntegrityV1,validateObservedSimulatedMeasureReceiptIntegrityV1} from '../../../apps/server/src/services/manager_simulated_measure_receipt_v1.ts';
+import {validAutonomousClosedHourCycleProofV1,nextGenericAutonomousClosedHourCycleV1,genericModeledDailyDepthV1} from '../../../apps/server/src/services/manager_autonomous_virtual_irrigation_v1.ts';
+import {semanticHashV1} from '../../../apps/server/src/domain/twin_runtime/canonical_identity_v1.ts';
 import {createIsolatedAutonomousProductJournalV1,validProductModeledWorkLimitsV1} from '../../../apps/server/src/domain/program/manager_autonomous_native_checkpoint_store_v1.ts';
 const keys=['tenant_id','project_id','group_id','field_id'];
 const did=x=>typeof x==='string'&&/^TEST_ONLY-[A-Za-z0-9_.:-]{1,100}$/.test(x);
@@ -38,12 +40,24 @@ const multiCycleApproved=(a,now)=>{
   ![a.approval_ref,d.approval_ref,d.installation_approval_ref,d.resource_approval_ref,d.work_approval_ref,
     d.efficiency_approval_ref,d.efficiency_source_ref,w.source.approval_ref,w.source.installation_ref,w.science.approval_ref].includes(ref);
 };
+const genericPolicy=v=>did(v?.generic_model_approval_ref)&&Array.isArray(v.generic_model_allowed_kinds)&&v.generic_model_allowed_kinds.length===1&&v.generic_model_allowed_kinds[0]==='IRRIGATION'&&
+ nonneg(v.generic_model_max_cost)&&v.generic_model_max_cost<=1e12&&['EUR','CNY'].includes(v.generic_model_currency)&&Number.isSafeInteger(v.max_model_operations)&&v.max_model_operations>=1&&v.max_model_operations<=32&&positive(v.max_model_water_m3)&&v.max_model_water_m3<=10000;
+const genericPin=v=>[v.generic_model_approval_ref,v.generic_model_allowed_kinds,v.generic_model_max_cost,v.generic_model_currency];
+const genericApproved=(a,now)=>{
+ const w=a?.modeled_work,d=w?.devices;
+ if(!genericPolicy(w)||Object.hasOwn(w,'purpose')||!d||!validEfficiencyShape(d,a,now)||w.generic_model_currency!==d.water_price_currency)return false;
+ const allowed=['generic_model_approval_ref','generic_model_allowed_kinds','generic_model_max_cost','generic_model_currency','max_model_water_m3','max_model_operations','source','science','devices'];
+ if(Object.keys(w).some(k=>!allowed.includes(k)))return false;
+ const refs=[a.approval_ref,w.generic_model_approval_ref,d.approval_ref,d.installation_approval_ref,d.resource_approval_ref,d.work_approval_ref,d.efficiency_approval_ref,d.efficiency_source_ref,
+  ...(w.source?[w.source.approval_ref,...(w.source.installation_ref?[w.source.installation_ref]:[])]:[]),...(w.science?[w.science.approval_ref]:[])];
+ return refs.every(did)&&new Set(refs).size===refs.length&&(!w.source||w.source.device_id===d.soil_probe_id)&&(!w.science||w.science.source_approval_ref===w.source?.approval_ref);
+};
 const source='device_simulator_v1',qualitySkill='sensor_quality_inference_v1',resourceSkill='geox.simulated-resource.water_reservoir';
 export function validManagerLocalSimulatedDeviceAdmissionV1(a,now=Date.now()){
- const w=a?.modeled_work,d=w?.devices,until=Date.parse(a?.expires_at),multi=multiCycleApproved(a,now);
+ const w=a?.modeled_work,d=w?.devices,until=Date.parse(a?.expires_at),multi=multiCycleApproved(a,now),generic=genericApproved(a,now);
  return !!a&&a.mode==='TEST_ONLY'&&a.status==='ACTIVE'&&a.reference_only===false&&a.isolated_database===true&&a.external_sources_disabled===true&&a.production_hold===true&&a.physical_execution===false&&
-  did(a.approval_ref)&&Number.isFinite(until)&&until>now&&until-now<=(multi?3*3600000:3600000)&&
-  w?.purpose==='LIMITED_SIMULATED_IRRIGATION_TEST_ONLY'&&((w.max_model_operations===1&&!Object.hasOwn(w,'multi_cycle_approval_ref'))||multi)&&positive(w.max_model_water_m3)&&
+  did(a.approval_ref)&&Number.isFinite(until)&&until>now&&until-now<=(generic?24*3600000:multi?3*3600000:3600000)&&
+  (generic||w?.generic_model_approval_ref===undefined&&w?.purpose==='LIMITED_SIMULATED_IRRIGATION_TEST_ONLY'&&((w.max_model_operations===1&&!Object.hasOwn(w,'multi_cycle_approval_ref'))||multi)&&positive(w.max_model_water_m3))&&
   !!d&&docFields.every(k=>Object.hasOwn(d,k))&&(Object.keys(d).length===docFields.length||Object.keys(d).length===docFields.length+efficiencyFields.length&&validEfficiencyShape(d,a,now))&&
   d.purpose==='FIELD_SIMULATED_DEVICES_TEST_ONLY'&&d.status==='ACTIVE'&&
   [d.approval_ref,d.installation_approval_ref,d.resource_approval_ref,d.work_approval_ref,d.soil_probe_id,d.reservoir_id,d.price_ref].every(did)&&
@@ -157,7 +171,7 @@ export function createManagerLocalSingleFacilitySupportV1({consent,readAdmission
  let cached=null,version=0;
  const clear=()=>{version++;cached=null;};
  const active=()=>{const a=readAdmission(),d=a?.modeled_work?.devices,now=clock();return current()&&(c.season_work_approval_ref?validManagerLocalSeasonDeviceAdmissionV1(a,now)&&a.modeled_work.season_work_approval_ref===c.season_work_approval_ref&&a.modeled_work.preseason_work_approval_ref===c.preseason_work_approval_ref:validManagerLocalSimulatedDeviceAdmissionV1(a,now))&&
-   d&&a.modeled_work.max_model_operations===c.max_model_operations&&a.modeled_work.multi_cycle_approval_ref===c.multi_cycle_approval_ref&&validEfficiencyShape(d,a,now)&&d.efficiency>=0.01&&a.approval_ref===c.owner_ref&&now<c.valid_until_ms&&now<Date.parse(d.efficiency_valid_until)?{a,d}:null;};
+   d&&isDeepStrictEqual(genericPin(a.modeled_work),genericPin(c))&&a.modeled_work.max_model_operations===c.max_model_operations&&a.modeled_work.multi_cycle_approval_ref===c.multi_cycle_approval_ref&&validEfficiencyShape(d,a,now)&&d.efficiency>=0.01&&a.approval_ref===c.owner_ref&&now<c.valid_until_ms&&now<Date.parse(d.efficiency_valid_until)?{a,d}:null;};
  const requestKey=req=>{
   const a=active(),s=req?.scope,x=req?.program,t=Date.parse(req?.decision_cutoff),l=Date.parse(req?.logical_time);
   if(!a||!s||Object.keys(s).length!==6||!scopeMatches(s,p)||s.season_id!==p.season_id||!validId(s.zone_id)||s.zone_id!==(c.season_work_approval_ref?a.a.modeled_work.source?.rootzone?.zone_id:a.a.modeled_work.source?.zone_id)||
@@ -204,19 +218,21 @@ export function createManagerLocalSingleFacilitySupportV1({consent,readAdmission
 // product journal. A second receipt must be distinct, later, under the
 // exact independently approved two-cycle scope. No incremental deduction.
 export function projectManagerLocalSimulatedReservoirStateV1({item,consent:c,devices:d,resource_ref,binding_ref,expected=null,nTopEffectCurrent=false}){
- const max=c.max_model_operations??1,multi=max===2&&did(c.multi_cycle_approval_ref);
- if(max!==1&&!multi||item?.model_pending)return null;
+ const max=c.max_model_operations??1,multi=max===2&&did(c.multi_cycle_approval_ref),generic=c.generic_model_approval_ref!==undefined;
+ if(generic&&(!genericPolicy(c)||c.generic_model_approval_ref===c.owner_ref||c.generic_model_approval_ref===c.approval_ref||c.multi_cycle_approval_ref!==undefined||c.season_work_approval_ref!==undefined||c.preseason_work_approval_ref!==undefined||c.scenario_calendar||c.work_limits?.length||c.generic_model_currency!==d.water_price_currency))return null;
+ if(max!==1&&!multi&&!generic||item?.model_pending)return null;
  const receipts=item?.receipts??(item?.receipt?[item.receipt]:[]);
  if(!Array.isArray(receipts)||receipts.length>max||expected&&!receipts.some(r=>r.receipt_id===expected.receipt_id&&isDeepStrictEqual(r,expected)))return null;
  if(receipts.some(r=>r.approval_ref!==c.approval_ref||r.grant_ref!==d.work_approval_ref||r.resource_ref!==resource_ref||
    r.simulation?.declared_test_binding?.device_id!==d.reservoir_id||!nonneg(r.cost?.modeled_water_m3)))return null;
- if(multi){
+ if(multi||generic){
   if(item&&(!scopeMatches(item.scope,c.scope)||item.scope.season_id!==c.scope.season_id||item.scope.program_id!==c.scope.program_id||item.scope.program_fact_id!==c.scope.program_fact_id||
      item.approval_ref!==c.approval_ref||item.valid_until_ms!==c.valid_until_ms||item.test_only!==true||item.physical_execution!==false))return null;
   // An opt-in multi-cycle journal must expose *all* receipts, not just latest.
-  if(item&&!Array.isArray(item.receipts))return null;
+  if(item&&(multi||max>1)&&!Array.isArray(item.receipts))return null;
+  if(generic&&item?.receipt&&!isDeepStrictEqual(item.receipt,receipts.at(-1)))return null;
   if(new Set(receipts.map(r=>r.receipt_id)).size!==receipts.length||new Set(receipts.map(r=>r.source_event_ref)).size!==receipts.length)return null;
-  let previousEnd=c.created_at_ms,previousReceipt=null;
+  let previousEnd=c.created_at_ms,previousReceipt=null,cost=0;
   const firstHour=Math.floor(c.created_at_ms/3600000)*3600000+3600000;
   for(const r of receipts){
    const m=r.simulation,sel=r.model_selection,proof=r.cycle_proof,start=m?.virtual_execution_time?.start_ts,end=m?.virtual_execution_time?.end_ts,win=m?.approved_window;
@@ -227,13 +243,25 @@ export function projectManagerLocalSimulatedReservoirStateV1({item,consent:c,dev
      m.declared_test_binding.ref!==binding_ref||m.declared_test_binding.valve_id!==d.valve_id||m.application_efficiency!==d.efficiency||
      !sel||sel.semantics!=='BOUNDED_SINGLE_FACILITY_MODELED_OPERATION_NOT_PRESCRIPTION'||sel.facility_ref!==d.facility_ref||sel.efficiency_approval_ref!==d.efficiency_approval_ref||sel.device_binding_ref!==binding_ref||
      sel.test_only!==true||sel.production_hold!==true||sel.physical_execution!==false||sel.action_authority!==false||
-     !proof||proof.source_event_ref!==r.source_event_ref||!isoTime(proof.logical_time)||Date.parse(proof.logical_time)!==firstHour+(previousReceipt?3600000:0)||
+     !proof||proof.source_event_ref!==r.source_event_ref||!isoTime(proof.logical_time)||(!generic&&Date.parse(proof.logical_time)!==firstHour+(previousReceipt?3600000:0))||
      ![proof.source_ref,proof.state_record_ref,proof.forecast_record_ref].every(validId)||
      !/^(sha256:)?[a-f0-9]{64}$/.test(proof.state_record_hash)||!/^(sha256:)?[a-f0-9]{64}$/.test(proof.forecast_record_hash)||
      proof.previous_effect_receipt_id!==(previousReceipt?.receipt_id??null)||
      (previousReceipt&&['source_ref','state_record_ref','state_record_hash','forecast_record_ref','forecast_record_hash'].some(k=>proof[k]===previousReceipt.cycle_proof[k]))||
      !Number.isSafeInteger(start)||!Number.isSafeInteger(end)||!Number.isSafeInteger(win?.start_ts)||!Number.isSafeInteger(win?.end_ts)||
      start<Date.parse(proof.logical_time)||start<previousEnd||win.start_ts<previousEnd||start<win.start_ts||end<=start||end>win.end_ts||win.end_ts>c.valid_until_ms)return null;
+   if(generic){
+    const prior=receipts.slice(0,receipts.indexOf(r)),depth=m.approved_depth_mm,area=m.virtual_coverage?.area_m2,flow=m.declared_test_binding?.flow_lpm,seconds=depth*area/flow*60;
+    if(r.generic_model_approval_ref!==c.generic_model_approval_ref||r.sowing_transition_proof!==undefined||r.cost.currency!==c.generic_model_currency||r.cost.unit_price_per_m3!==d.water_price_per_m3||r.cost.price_ref!==d.price_ref||
+     !nonneg(r.cost.modeled_total)||r.cost.modeled_total!==Math.round(r.cost.modeled_water_m3*d.water_price_per_m3*100)/100||
+     !validAutonomousClosedHourCycleProofV1(proof,r.source_event_ref,win.start_ts)||Date.parse(proof.logical_time)<c.created_at_ms||!nextGenericAutonomousClosedHourCycleV1(proof,prior)||
+     !positive(depth)||!positive(area)||area>d.max_area_m2||!positive(flow)||!positive(seconds)||m.depth_basis!=='GROSS_APPLIED'||m.simulated_duration_sec!==seconds||
+     m.declared_test_binding.flow_lpm!==d.pump_flow_m3_h*1000/60||m.virtual_coverage.ref!==resource_ref||m.gross_target_l!==depth*area||
+     end-start!==Math.ceil(seconds*1000)||Math.abs(r.cost.modeled_water_m3*1000-m.simulated_calculated_volume_l)>1e-7||
+     Math.abs(m.simulated_calculated_volume_l-depth*area)>1e-7||sel.selected_gross_depth_mm!==depth||!positive(sel.plan_daily_limit_mm)||
+     genericModeledDailyDepthV1(proof,prior)+depth>sel.plan_daily_limit_mm+1e-7||depth>d.max_depth_mm)return null;
+    cost+=r.cost.modeled_total;if(cost>c.generic_model_max_cost+1e-7)return null;
+   }
    previousEnd=end;previousReceipt=r;
   }
  }
@@ -251,8 +279,49 @@ export function projectManagerLocalSimulatedReservoirStateV1({item,consent:c,dev
    r.cycle_proof?.source_event_ref!==r.source_event_ref||r.cycle_proof?.previous_effect_receipt_id!==null||r.sowing_transition_proof?.sowing_effect_retained_at_ms<sow.simulated_observed_at_ms)return null;
  }
  const used=receipts.reduce((sum,r)=>sum+r.cost.modeled_water_m3,0),water=d.initial_water_m3-used;
- if(!nonneg(water)||water>d.reservoir_capacity_m3||(multi&&used>c.max_model_water_m3+1e-7))return null;
+ if(!nonneg(water)||water>d.reservoir_capacity_m3||((multi||generic)&&used>c.max_model_water_m3+1e-7))return null;
  return {tank_volume:water,pump_flow:d.pump_flow_m3_h,pump_ready:d.pump_ready?1:0};
+}
+// A current total alone cannot prove completion of a prior modeled effect.
+// Read the original receipt commit and an actual complete reservoir sample
+// between that commit and the separately retained soil-effect claim. No new
+// fact/receipt is written or inferred from the model output.
+export async function verifyManagerLocalGenericReservoirEffectV1({pool,consent:c,devices:d,resource_ref,binding:b,item,receipt:r,zone_id}){
+ try{
+  const receipts=item?.receipts??(item?.receipt?[item.receipt]:[]),i=receipts.findIndex(x=>x.receipt_id===r.receipt_id&&isDeepStrictEqual(x,r));
+  if(!genericPolicy(c)||!validId(zone_id)||!b||b.device_id!==d.reservoir_id||i<0||!projectManagerLocalSimulatedReservoirStateV1({item,consent:c,devices:d,resource_ref,binding_ref:b.binding_fact_id,expected:r}))return false;
+  const prefix=receipts.slice(0,i+1),target=projectManagerLocalSimulatedReservoirStateV1({item:{...item,receipts:prefix,receipt:r},consent:c,devices:d,resource_ref,binding_ref:b.binding_fact_id,expected:r});
+  if(!target)return false;
+  const s=c.scope,scopeKeys=[...keys,'season_id','program_id','program_fact_id'];
+  const rows=(await pool.query(`SELECT fact_id,occurred_at,record_json FROM public.facts WHERE source='fop/autonomous/product-model/test-only/v1'
+   AND record_json->>'type'='fop_autonomous_product_model_test_only_v1' AND record_json#>>'{payload,kind}'='RECEIPT' AND record_json#>>'{payload,body,event,receipt,receipt_id}'=$1 LIMIT 2`,[r.receipt_id])).rows,m=rows[0],p=m?.record_json?.payload,body=p?.body,commit=ts(m?.occurred_at);
+  const fact='fop_product_model_'+digest([scopeKeys.map(k=>s[k]),c.approval_ref,'RECEIPT',(c.max_model_operations??1)===1?0:r.receipt_id]);
+  if(rows.length!==1||m.fact_id!==fact||!Number.isSafeInteger(commit)||commit>Date.now()||!body||p.body_sha256!==digest(body)||
+    !scopeKeys.every(k=>p[k]===s[k]&&body.scope?.[k]===s[k])||p.approval_ref!==c.approval_ref||body.approval_ref!==c.approval_ref||
+    body.test_only!==true||body.physical_execution!==false||body.action_authority!==false||body.event?.kind!=='RECEIPT'||!isDeepStrictEqual(body.event.receipt,r))return false;
+  const effects=(await pool.query(`SELECT fact_id,occurred_at,record_json FROM public.facts WHERE source='test-only/independent-source-effect/v1' AND record_json#>>'{payload,receipt_id}'=$1 LIMIT 3`,[r.receipt_id])).rows;
+  const claim=effects.find(x=>x.record_json?.type==='simulated_environment_effect_claim_v1'),result=effects.find(x=>x.record_json?.type==='simulated_environment_effect_result_v1'),cp=claim?.record_json?.payload,rp=result?.record_json?.payload,claimedAt=ts(claim?.occurred_at);
+  if(effects.length!==2||!cp||!rp||!scopeKeys.every(k=>cp.scope?.[k]===s[k]&&rp.scope?.[k]===s[k])||cp.scope.zone_id!==zone_id||rp.scope.zone_id!==zone_id||cp.receipt_fact_id!==fact||cp.receipt_sha256!==semanticHashV1(r)||
+   cp.test_only!==true||cp.production_hold!==true||cp.physical_execution!==false||cp.synthetic_effect_semantics!=='SIMULATED_EFFECTIVE_WATER_STORAGE_NOT_REAL_FIELD_RESPONSE'||
+   !Number.isSafeInteger(claimedAt)||claimedAt<commit||claimedAt>ts(result.occurred_at)||ts(result.occurred_at)>Date.now())return false;
+  const {observation_receipt,...resultClaim}=rp,ack=Date.parse(observation_receipt?.actual_commit_ack_at);
+  if(!Number.isSafeInteger(ack)||ack<claimedAt||ack>ts(result.occurred_at)||!isDeepStrictEqual(resultClaim,cp)||claim.fact_id!=='test-effect-'+semanticHashV1({scope:cp.scope,receipt:r.receipt_id}).slice(7,39)||result.fact_id!==claim.fact_id+'-result')return false;
+  const rawRows=(await pool.query(`SELECT occurred_at FROM public.facts WHERE source=$1 AND record_json->>'type'='raw_telemetry_v1'
+   AND record_json#>>'{entity,tenant_id}'=$2 AND record_json#>>'{entity,device_id}'=$3 AND record_json#>>'{payload,metric}'='tank_volume'
+   AND occurred_at >= $4::timestamptz AND occurred_at <= $5::timestamptz ORDER BY occurred_at LIMIT 65`,[source,s.tenant_id,d.reservoir_id,new Date(commit).toISOString(),new Date(claimedAt).toISOString()])).rows;
+  if(rawRows.length>64)return false;
+  for(const row of rawRows){
+   const at=ts(row.occurred_at);
+   if(!Number.isSafeInteger(at)||at<commit||at>claimedAt||at<=b.field_bound_ts_ms||at<b.admitted_since_ms)continue;
+   let valid=true;
+   for(const [metric,unit] of Object.entries({tank_volume:'m3',pump_flow:'m3/h',pump_ready:'bool'})){
+    const raw=await readManagerLocalSimulatedRawV1(pool,s,d.reservoir_id,metric,true,at);
+    if(!raw||raw.absent||raw.max!==at||raw.unit!==unit||!number(raw.value)||Math.abs(raw.value-target[metric])>1e-9){valid=false;break;}
+   }
+   if(valid)return true;
+  }
+  return false;
+ }catch{return false;}
 }
 async function verifyDeviceDb(pool){
  const q=(await pool.query(`SELECT current_database() AS db,current_user::text AS role,session_user::text AS session_role,
@@ -676,10 +745,10 @@ export async function prepareManagerLocalSimulatedDevicesV1({pool,writerPool,ins
  }
  async function prepare(consent,current,serviceCurrent,fieldSource){
   if(preseason)return preparePreseason(consent,current,serviceCurrent,fieldSource);
-  const exact=structuredClone(consent),p=exact.scope;
+  const exact=structuredClone(consent),p=exact.scope,generic=exact.generic_model_approval_ref!==undefined;
   must(typeof current==='function'&&current()&&active()&&scopeMatches(p,scope)&&validId(p.season_id)&&validId(p.program_id)&&validId(p.program_fact_id)&&
    exact.actor_id===actor_id&&exact.owner_ref===initial.approval_ref&&exact.test_only===true&&exact.production_hold===true&&exact.physical_execution===false&&
-   exact.reference_only!==true&&(!season||exact.season_work_approval_ref===initial.modeled_work.season_work_approval_ref&&exact.preseason_work_approval_ref===initial.modeled_work.preseason_work_approval_ref&&exact.n_top_work_approval_ref===initial.modeled_work.n_top_work_approval_ref&&isDeepStrictEqual(exact.work_limits,initial.modeled_work.work_limits)&&!!exact.scenario_calendar)&&exact.max_model_operations===initial.modeled_work.max_model_operations&&exact.multi_cycle_approval_ref===initial.modeled_work.multi_cycle_approval_ref&&exact.max_model_water_m3===initial.modeled_work.max_model_water_m3&&Number.isSafeInteger(exact.valid_until_ms)&&exact.valid_until_ms<=until&&exact.valid_until_ms>Date.now(),
+   exact.reference_only!==true&&isDeepStrictEqual(genericPin(exact),genericPin(initial.modeled_work))&&(!generic||genericPolicy(exact)&&genericApproved(initial,Date.now())&&exact.generic_model_approval_ref!==exact.approval_ref)&&(!season||exact.season_work_approval_ref===initial.modeled_work.season_work_approval_ref&&exact.preseason_work_approval_ref===initial.modeled_work.preseason_work_approval_ref&&exact.n_top_work_approval_ref===initial.modeled_work.n_top_work_approval_ref&&isDeepStrictEqual(exact.work_limits,initial.modeled_work.work_limits)&&!!exact.scenario_calendar)&&exact.max_model_operations===initial.modeled_work.max_model_operations&&exact.multi_cycle_approval_ref===initial.modeled_work.multi_cycle_approval_ref&&exact.max_model_water_m3===initial.modeled_work.max_model_water_m3&&Number.isSafeInteger(exact.valid_until_ms)&&exact.valid_until_ms<=until&&exact.valid_until_ms>Date.now(),
    'ISOLATED_DEVICE_WORLD_CONSENT_DENIED');
   must(activeConsent===null||activeConsent===exact.approval_ref,'ISOLATED_DEVICE_WORLD_NEW_CONSENT_REQUIRED');activeConsent=exact.approval_ref;
   let finished=false,serial=Promise.resolve();
@@ -714,11 +783,14 @@ export async function prepareManagerLocalSimulatedDevicesV1({pool,writerPool,ins
   // Read-only existing journal; producer never claims or writes a model
   // receipt. Absolute simulated stock derives from already committed model
   // receipts. No mutation or separate persistence subsystem is introduced.
-  const journal=createIsolatedAutonomousProductJournalV1({pool,scope:p,actor_id,approval_ref:exact.approval_ref,valid_until_ms:exact.valid_until_ms,max_model_water_m3:exact.max_model_water_m3,max_model_operations:exact.max_model_operations,...(exact.multi_cycle_approval_ref?{multi_cycle_approval_ref:exact.multi_cycle_approval_ref,interval_ms:exact.interval_ms,scenario_not_before_ms:exact.created_at_ms}:{}),...(season?{season_work_approval_ref:exact.season_work_approval_ref,preseason_work_approval_ref:exact.preseason_work_approval_ref,...(exact.n_top_work_approval_ref?{n_top_work_approval_ref:exact.n_top_work_approval_ref}:{}),work_limits:exact.work_limits,scenario_calendar:exact.scenario_calendar,scenario_not_before_ms:exact.created_at_ms,interval_ms:exact.interval_ms}:{}),
+  const journal=createIsolatedAutonomousProductJournalV1({pool,scope:p,actor_id,approval_ref:exact.approval_ref,valid_until_ms:exact.valid_until_ms,max_model_water_m3:exact.max_model_water_m3,max_model_operations:exact.max_model_operations,...(generic?{generic_model_approval_ref:exact.generic_model_approval_ref,generic_model_allowed_kinds:exact.generic_model_allowed_kinds,generic_model_max_cost:exact.generic_model_max_cost,generic_model_currency:exact.generic_model_currency,interval_ms:exact.interval_ms,scenario_not_before_ms:exact.created_at_ms}:{}),...(exact.multi_cycle_approval_ref?{multi_cycle_approval_ref:exact.multi_cycle_approval_ref,interval_ms:exact.interval_ms,scenario_not_before_ms:exact.created_at_ms}:{}),...(season?{season_work_approval_ref:exact.season_work_approval_ref,preseason_work_approval_ref:exact.preseason_work_approval_ref,...(exact.n_top_work_approval_ref?{n_top_work_approval_ref:exact.n_top_work_approval_ref}:{}),work_limits:exact.work_limits,scenario_calendar:exact.scenario_calendar,scenario_not_before_ms:exact.created_at_ms,interval_ms:exact.interval_ms}:{}),
    require_product_consent_journal:true,grantCurrent:live,clock:Date.now,mode:'TEST_ONLY',source_lane:'SIMULATED_DEV_ONLY',isolated_database:true,external_sources_disabled:true,production_hold:true});
   const stockLane=season?await preparePreseason(exact,current,serviceCurrent,fieldSource,journal):null;
   const state=async(bound,expected=null)=>{
    if(!live()||!bound)return null;const item=await journal.readPort.read({scope:p,actor_id});
+   // Unknown journal read after an earlier raw publication must never
+   // reset absolute stock to its initial owner value.
+   if(generic&&!item){const raw=await readManagerLocalSimulatedRawV1(pool,scope,d.reservoir_id,'tank_volume');if(!raw?.absent)return null;}
    const needsTopEffect=season&&!!exact.n_top_work_approval_ref&&(item?.receipts?.length||item?.receipt)&&item?.work_receipts?.length===3;
    const nTopEffectCurrent=!!needsTopEffect&&await assertSeasonWorkEffectsCurrent();
    const desired=projectManagerLocalSimulatedReservoirStateV1({item,consent:exact,devices:d,resource_ref,binding_ref:bound.binding_fact_id,expected,nTopEffectCurrent});
@@ -765,9 +837,19 @@ export async function prepareManagerLocalSimulatedDevicesV1({pool,writerPool,ins
   const run=expected=>{
    const next=serial.then(()=>publish(expected));serial=next.catch(()=>{});return next.catch(()=>false);
   };
+  const confirmResourceEffect=async receipt=>{
+   if(!generic||!live()||typeof serviceCurrent!=='function'||!await serviceCurrent())return false;
+   const bound=await readDeviceBinding(d.reservoir_id),item=await journal.readPort.read({scope:p,actor_id});
+   if(!bound||!item||!live())return false;
+   const desired=projectManagerLocalSimulatedReservoirStateV1({item,consent:exact,devices:d,resource_ref,binding_ref:bound.binding_fact_id,expected:receipt});
+   if(!desired)return false;
+   const currentRaw=await latestRaw(bound,desired);
+   return currentRaw.ok&&Date.now()-currentRaw.first<d.max_age_ms&&await verifyManagerLocalGenericReservoirEffectV1({pool,consent:exact,devices:d,resource_ref,binding:bound,item,receipt,zone_id:initial.modeled_work.source?.zone_id})&&
+    isDeepStrictEqual(await readDeviceBinding(d.reservoir_id),bound)&&await serviceCurrent()&&live();
+  };
   return Object.freeze({...(stockLane?{planning:stockLane.planning,fieldWork:stockLane.fieldWork,assertSeasonWorkEffectsCurrent}:{}),readPolicy,readResourceAdmission,readConnectionGrant,readSingleFacilitySupport:facility.readSingleFacilitySupport,assertSingleFacilitySupportCurrent:facility.assertSingleFacilitySupportCurrent,readCurrentSingleFacilitySupport:facility.readCurrentSingleFacilitySupport,
    refreshResourceState:async()=>{if(stockLane)await stockLane.refreshResourceState();return run(null);},applyResourceEffect:receipt=>receipt?.test_only===true&&receipt.physical_execution===false&&receipt.native_receipt===false&&receipt.formal_eligible===false&&receipt.actual_consumption===false&&receipt.cost?.actual_cost===null?run(receipt):Promise.resolve(false),
-   async close(){finished=true;facility.invalidate();await serial;await stockLane?.close();}});
+   ...(generic?{confirmResourceEffect}:{}),async close(){finished=true;facility.invalidate();await serial;await stockLane?.close();}});
  }
  console.log(JSON.stringify({event:'PASS_ISOLATED_NATIVE_SIMULATED_DEVICE_INSTALLATION',registered:deviceIds.length,bound:0,resource_skill:true,quality_skill:true,production:false,manager_operator_scope:false}));
  return Object.freeze({simulatedDeviceConnection,readConnectionGrant,readDeviceBinding,prepare,close(){closed=true;}});

@@ -108,12 +108,48 @@ test('combined separately admitted season cannot spend water before verified sow
  assert.equal((await run(cpEarly,inputs(cpEarly,3600000,'b'))).status,'HOLD');
  await query('INSERT INTO public.facts VALUES($1,$2,$3,$4::jsonb)',[effect.source_ref,effect.actual_retained_at,'test-only/independent-seedbed-effect/v1',JSON.stringify({type:'simulated_seedbed_work_effect_v1',payload:effect})]);
  assert.equal((await run(cpEarly,inputs(cpEarly,3600000,'b'))).status,'HOLD','actual sow effect does not establish early stage');
+ // Actual same original journal and durable sow receipt/effect. A predictable
+ // fertilizer precondition hold does not stop independently retained water
+ // reference reads. No legitimate early water execution is established.
+ const {createManagerAutonomousVirtualRuntimeV1,candidatePreconditionHoldV1}=await import('../src/services/manager_autonomous_virtual_runtime_v1.ts'),{projectManagerAutonomousSeasonPlanV1}=await import('../src/domain/program/manager_autonomous_season_plan_v1.ts');
+ let notify,latestRoot=root,waterSourceCurrent=true,referenceReads=0,actions=0,localHolds=[],runtimeError=null;
+ const nutrient={candidate_id:'N_TOP_REFERENCE',action_authority:false,measure:{kind:'TOP_DRESSING',area_ha:1,product_label:'N',product_rate_kg_per_ha:null,condition:'UNKNOWN SCIENTIFIC INPUT'}};
+ const water={candidate_id:'IRRIGATION_REVIEW',action_authority:false,measure:{kind:'IRRIGATION',area_ha:1,gross_depth_mm:null,condition:'REFERENCE NOT PRESCRIPTION'}};
+ const readSnapshot=async()=>{
+  const currentWork=await j.readWorkReceiptState({scope,actor_id});assert(currentWork?.work_receipts.some(r=>r.receipt_id===receipt.receipt_id));
+  const sowEffect=(await query('SELECT record_json FROM public.facts WHERE fact_id=$1',[sowingProof.sowing_effect_ref])).rows;assert.equal(sowEffect[0]?.record_json?.payload?.source_sha256,sowingProof.sowing_effect_sha256);
+  const obs=waterSourceCurrent?(await query('SELECT record_json FROM public.facts WHERE fact_id=$1',[latestRoot.event.primary_raw_fact_id])).rows[0]?.record_json:null;
+  if(obs)assert.equal(obs.payload.metric,'soil_moisture');
+  const preview={status:'CURRENT_REFERENCE_PREVIEW',test_only:true,production_eligible:false,action_authority:false,persisted:false,input_sha256:digest([latestRoot.event.primary_raw_fact_id,obs?.payload?.value??null]),decision_time:iso(wall),candidates:obs?[nutrient,water]:[nutrient]};
+  referenceReads++;return {scope:scope6,program_fact_id:'prf',program_status:'ACTIVE',production_plan:{program_fact_id:'prf',season_id:scope6.season_id,sources:{current_science_preview:preview}},test_only:true,action_authority:false};
+ };
+ const failAction=async()=>{actions++;throw Error('NO_EARLY_WATER_ACTION_AUTHORITY');};
+ const refRuntime=createManagerAutonomousVirtualRuntimeV1({scope:scope6,approval_ref,valid_until_ms,interval_ms:5000,test_only:true,production_hold:true},{
+  reference:{clock:()=>wall,grantCurrent:async()=>current,readCheckpoint:j.checkpoint.readCheckpoint,persist:j.checkpoint.persist,readSnapshot,projectSeasonPlan:async(snap,previous)=>projectManagerAutonomousSeasonPlanV1({scope:scope6,program_fact_id:'prf',crop_code:'CORN',planned_area_ha:1,season_start:day(0),season_end:day(110),preview:snap.production_plan.sources.current_science_preview,resources:null,now_ms:wall},previous)},
+  virtual:{clock:()=>wall,grantCurrent:failAction,claim:failAction,finish:failAction},resolveVirtualInputs:failAction,applyModeledReceipt:failAction,onOutcome:()=>{actions++;},onError:e=>{runtimeError=e;},subscribe:fn=>{notify=fn;fn(latestRoot.event.source_event_ref);return ()=>{};},
+  async processScheduledWork(cp){
+   const line=cp.plan_review.lines.find(r=>r.candidate_id==='N_TOP_REFERENCE');assert(line);assert.equal(line.status,'AWAIT_QUANTITY');
+   const local_hold=candidatePreconditionHoldV1(cp,line.candidate_id,line.reason);assert(local_hold);assert.equal(local_hold.claim_state,'NO_NEW_CLAIM');localHolds.push(local_hold);
+   return {handled:true,followup:null,local_hold};
+  }
+ });
+ try{
+  wall++;latestRoot=await event('root',2,wall,[['soil_moisture','%VWC',17]]);await j.admitCalendarEvents([latestRoot.event],day(2));
+  refRuntime.start();notify(latestRoot.event.source_event_ref);await refRuntime.settled();assert.ifError(runtimeError);
+  const before=await j.checkpoint.readCheckpoint();assert.equal(before.revision,3);assert(before.plan_review.lines.some(r=>r.candidate_id==='IRRIGATION_REVIEW'));assert.equal(before.next_check_at_ms,wall+5000);
+  waterSourceCurrent=false;wall+=5001;notify(nEvents.at(-1).source_event_ref);await refRuntime.settled();assert.ifError(runtimeError);
+  const absent=await j.checkpoint.readCheckpoint();assert.equal(absent.revision,4);assert(!absent.plan_review.lines.some(r=>r.candidate_id==='IRRIGATION_REVIEW'));
+  waterSourceCurrent=true;wall++;latestRoot=await event('root',2,wall,[['soil_moisture','%VWC',18]]);await j.admitCalendarEvents([latestRoot.event],day(2));notify(latestRoot.event.source_event_ref);await refRuntime.settled();assert.ifError(runtimeError);
+  const recovered=await j.checkpoint.readCheckpoint();assert.equal(recovered.revision,5);assert(recovered.plan_review.lines.some(r=>r.candidate_id==='IRRIGATION_REVIEW'));assert.notEqual(recovered.plan_review.source_science_sha256,before.plan_review.source_science_sha256);assert.equal(recovered.next_check_at_ms,wall+5000);
+  assert(referenceReads>=3);assert.equal(actions,0);assert(localHolds.length>=3);assert(localHolds.every(h=>h.candidate_id==='N_TOP_REFERENCE'&&h.category==='SCIENCE'));assert.equal((await j.readWorkReceiptState({scope,actor_id})).work_pending,false);
+  const snapshot=await j.readPort.read({scope,actor_id});assert.equal(snapshot.receipt,null);assert.equal(snapshot.work_receipts.length,1);
+ }finally{refRuntime.stop();await refRuntime.settled();}
  // Independently admitted complete modeled extrema drive the ORIGINAL
  // thermal evaluator. Test-only quantity/source contract; no claim of
  // actual qualified irrigation science or field operation.
  await advance(3,80);wall=7200100;root=await event('root',80,wall,[['soil_moisture','%VWC',16]]);await j.admitCalendarEvents([root.event],day(80));
  const modeled=await thermal();assert.equal(modeled.stage.resolved_biological_stage,'R5_DENT_OR_LATER_PRE_R6_MODEL_ESTIMATE');
- const cpWater=cp(3,root.event.source_event_ref,irrigationPlan(3,'c'),'REVIEW_REQUIRED');await j.checkpoint.persist(2,cpWater);
+ const cpWater=cp(6,root.event.source_event_ref,irrigationPlan(3,'c'),'REVIEW_REQUIRED');await j.checkpoint.persist(5,cpWater);
  assert.equal((await run(cpWater,inputs(cpWater,7200000,'c',{...sowingProof,sowing_effect_sha256:'0'.repeat(64)}))).status,'HOLD');
  const x=inputs(cpWater,7200000,'c'),result=await run(cpWater,x);assert.equal(result.status,'SIMULATED');assert.deepEqual(result.receipt.sowing_transition_proof,sowingProof);
  assert.equal((await run(cpWater,x)).status,'REPLAY');const restored=await j.readPort.read({scope,actor_id});assert.equal(restored.receipt.receipt_id,result.receipt.receipt_id);assert.equal(restored.work_receipts[0].receipt_id,receipt.receipt_id);assert.equal(restored.calendar_history.admissions.find(a=>a.kind==='SOWING_RECEIPT').sowing_receipt_id,receipt.receipt_id);
@@ -126,5 +162,10 @@ test('combined separately admitted season cannot spend water before verified sow
  assert.equal(later.scenario_review_holds.filter(h=>h.reason==='N_TOP_REFERENCE_SOURCE_ADMISSION_REQUIRED').length,1);
  const harvestHolds=later.scenario_review_holds.filter(h=>h.review==='HARVEST');assert.equal(harvestHolds.length,1);assert.deepEqual(harvestHolds[0].harvest_decision,hold);assert(harvestHolds[0].next_check_at_ms>=wall&&harvestHolds[0].next_check_at_ms<=valid_until_ms);
  assert.equal(later.scenario_harvest_review,null);assert.equal(later.harvest_observations,undefined);assert.equal(later.receipt.receipt_id,result.receipt.receipt_id);assert.equal(later.work_receipts.length,1);
- await put('TERMINAL','AUTHORITY_REVOKED');wall++;await j.checkpoint.persist(3,cp(4,cpWater.source_event_ref,null,'STOPPED'));current=false;assert.equal(await j.readWorkReceiptState({scope,actor_id}),null);assert.equal((await run(cpWater,x)).status,'HOLD');
+ await put('TERMINAL','AUTHORITY_REVOKED');wall++;current=false;
+ let stoppedReason=null,stopError=null;
+ const revokedRuntime=createManagerAutonomousVirtualRuntimeV1({scope:scope6,approval_ref,valid_until_ms,interval_ms:5000,test_only:true,production_hold:true},{
+  reference:{clock:()=>wall,grantCurrent:async()=>current,readCheckpoint:j.checkpoint.readCheckpoint,persist:j.checkpoint.persist,readSnapshot:failAction},virtual:{clock:()=>wall,grantCurrent:failAction,claim:failAction,finish:failAction},resolveVirtualInputs:failAction,applyModeledReceipt:failAction,processScheduledWork:failAction,onOutcome:()=>{actions++;},onError:e=>{stopError=e;},onStopped:r=>{stoppedReason=r;},subscribe:()=>()=>{}
+ });
+ revokedRuntime.start();await revokedRuntime.settled();assert.ifError(stopError);assert.equal(stoppedReason,'AUTHORITY_REVOKED');assert.equal((await j.checkpoint.readCheckpoint()).state,'STOPPED');assert.equal(actions,0);assert.equal(await j.readWorkReceiptState({scope,actor_id}),null);assert.equal((await run(cpWater,x)).status,'HOLD');
 });

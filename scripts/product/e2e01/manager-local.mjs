@@ -37,7 +37,7 @@ import {validManagerPolygonV1} from '../../../apps/server/src/domain/field/manag
 import {previewDeereOnlineFieldV1} from '../../../apps/server/src/adapters/external_operations/john_deere/deere_online_field_preview_v1.ts';
 import {createDatabasePool} from '../../../apps/server/src/infra/database.ts';
 import {registerManagerPilotModuleV1} from '../../../apps/server/src/modules/product/registerManagerPilotModuleV1.ts';
-import {localCustomerRouteDenialV1,registerManagerLocalCustomerHostV1} from './manager-local-customer-host.mjs';
+import {localCustomerRouteDenialV1,registerManagerLocalCustomerHostV1,composeLocalCustomerAutonomousTrialV1} from './manager-local-customer-host.mjs';
 import {independentFarmSetupReaderV1} from '../../../apps/server/src/routes/manager_independent_farm_setup_v1.ts';
 import {managerIndependentFarmSowingBrokerV1} from '../../../apps/server/src/domain/program/manager_independent_farm_sowing_broker_v1.ts';
 import {managerRoute,createBodyAllowed,directory,validatePolicy,field,w123Field,deereField,w123ReferenceEnabled,historicalProductionAllowed,scope,tenant,issuer,hash,customerWorkspaceProfile,customerWorkspaceDirectory,customerWorkspaceLiveRoute,customerHistoricalProductionAllowed,customerWorkspaceCreateBodyAllowed,customerAdditionalRegistrationGrantCurrent,customerAdditionalBoundaryGrantCurrent,customerAdditionalFirstSeasonGrantCurrent,customerAdditionalNextSeasonGrantCurrent,customerAdditionalOperatingWriteCurrent,customerAdditionalMeasureWriteCurrent,customerActiveSeasonIntakeCurrent,customerAdditionalSeedParticipants,customerAdditionalSeedConsumption,customerAdditionalSeedConfirmation,customerWorkspaceWeatherAccess,customerWeatherSourceForField,customerWorkspacePublicEnvironmentSelection,createCustomerProductionScienceReader,customerLocalDeviceDisplay} from './contract.mjs';
@@ -110,6 +110,7 @@ const identity=await createIdentity({formalIdentityModuleUrl:pathToFileURL(join(
 const url=new URL(process.env.GEOX_E2E01_DATABASE_URL);
 must(['postgres:','postgresql:'].includes(url.protocol)&&url.hostname==='127.0.0.1'&&url.port==='15435'&&url.pathname==='/landos'&&url.username==='geox_runtime_v1'&&url.password&&!url.search&&!url.hash,'DATABASE_BINDING');
 const pool=createDatabasePool(url.toString());
+autonomousProductTrial=composeLocalCustomerAutonomousTrialV1({customer,pool,readPolicy,autonomousProductTrial});
 if(!independent)validatePolicy(readPolicy(),cfg.subject,r2);
 const check=await pool.query("SELECT current_database() db,session_user::text AS session_id,current_user::text AS current_id, NOT (rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls) safe, NOT pg_has_role(rolname,'geox_product_migration_owner_v1','MEMBER') separated, NOT has_schema_privilege(rolname,'geox_manager_v1','CREATE') no_create FROM pg_roles WHERE rolname=current_user");
 const c=check.rows[0];
@@ -242,7 +243,7 @@ must(!r2||formalArgs.length===0,'R2_FORMAL_RUN_EXCLUDED');
 const app=Fastify({logger:false,bodyLimit:100000,exposeHeadRoutes:false});
 app.addHook('onRequest',async(req,reply)=>{
  if(req.headers.host!=='127.0.0.1:14175')return reply.code(403).send({ok:false,error:'LOCAL_HOST_REQUIRED'});
- if(req.raw.url?.endsWith('/autonomous-trial')&&!autonomousProductTrial)return reply.code(403).send({ok:false,error:'ISOLATED_PRODUCT_TRIAL_NOT_ADMITTED'});
+ if(req.method!=='GET'&&req.raw.url?.endsWith('/autonomous-trial')&&!autonomousProductTrial)return reply.code(403).send({ok:false,error:'ISOLATED_PRODUCT_TRIAL_NOT_ADMITTED'});
  if(customer){const denial=localCustomerRouteDenialV1({method:req.method,path:req.raw.url,customer,readPolicy,trial:autonomousProductTrial,additionalAllowed:customerAdr.routeAllowed});if(denial)return reply.code(403).send({ok:false,error:denial});}
  else if(!managerRoute(req.method,req.raw.url,r2))return reply.code(403).send({ok:false,error:'E2E01_ROUTE_OR_SCOPE_DENIED'});
 });

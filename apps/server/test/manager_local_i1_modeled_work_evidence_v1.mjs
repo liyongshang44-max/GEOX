@@ -148,7 +148,8 @@ export async function readD24NormalModeledWorkEvidenceV1({connectionFile,owner,p
 // sources, original journals, effects and subsequent same-plan checks,
 // under one explicit longer TEST_ONLY consent. No observation is generated.
 export async function readD25NormalModeledWorkEvidenceV1({connectionFile,owner,program,observed,status,bound:cycles}){
- assert(program&&observed&&status&&cycles?.sources?.length===2&&cycles?.pairs?.length===2&&cycles?.effects?.length===2);
+ const generic=!!owner?.modeled_work?.generic_model_approval_ref,count=generic?cycles?.effects?.length:2;
+ assert(program&&observed&&status&&Number.isSafeInteger(count)&&count>=2&&count<=(generic?owner.modeled_work.max_model_operations:2)&&cycles?.sources?.length===count&&cycles?.pairs?.length===count&&cycles?.effects?.length===count);
  const info=await lstat(connectionFile);assert(info.isFile()&&!info.isSymbolicLink()&&(info.mode&0o077)===0&&info.size<4096);
  const connection=JSON.parse(await readFile(connectionFile,'utf8')),role='geox_i1_isolated_reader_v1';
  assert.equal(connection.schema,'geox.manager.local-isolated-i1-connection.v1');assert.equal(connection.database,'geox_pv02_i1_test');assert.equal(connection.host,'127.0.0.1');assert(Number.isSafeInteger(connection.port)&&connection.port>1023&&connection.port<=65535);
@@ -168,32 +169,34 @@ export async function readD25NormalModeledWorkEvidenceV1({connectionFile,owner,p
     AND record_json#>>'{payload,program_fact_id}'=$1 ORDER BY occurred_at,fact_id LIMIT 3`,[program.fact_id]);
    assert.equal(consentRows.length,2);const cons=consentRows.find(x=>x.record_json.payload.event==='CONSENT'),term=consentRows.find(x=>x.record_json.payload.event==='TERMINAL');
    assert(cons&&term);const consent=cons.record_json.payload.body.consent,terminal=term.record_json.payload.body;
-   assert(same(consent.scope,scope,exact));assert.equal(consent.owner_ref,owner.approval_ref);assert.equal(consent.multi_cycle_approval_ref,w.multi_cycle_approval_ref);assert.equal(consent.max_model_operations,2);assert.equal(consent.max_model_water_m3,w.max_model_water_m3);
+   assert(same(consent.scope,scope,exact));assert.equal(consent.owner_ref,owner.approval_ref);assert.equal(consent.multi_cycle_approval_ref,w.multi_cycle_approval_ref);assert.equal(consent.max_model_operations,generic?w.max_model_operations:2);
+   if(generic){assert.equal(consent.generic_model_approval_ref,w.generic_model_approval_ref);assert.deepEqual(consent.generic_model_allowed_kinds,['IRRIGATION']);assert.equal(consent.generic_model_max_cost,w.generic_model_max_cost);assert.equal(consent.generic_model_currency,w.generic_model_currency);assert.equal(consent.scenario_calendar,undefined);}assert.equal(consent.max_model_water_m3,w.max_model_water_m3);
    assert(consent.valid_until_ms-consent.created_at_ms>=2*3600000&&consent.valid_until_ms-consent.created_at_ms<=3*3600000);assert(consent.interval_ms>=5000);
    assert.equal(consent.test_only,true);assert.equal(consent.production_hold,true);assert.equal(consent.physical_execution,false);
    assert.equal(terminal.reason,'AUTHORITY_REVOKED');assert.equal(digest(consent),digest(terminal.consent));
    for(const row of [cons,term])assert.equal(row.record_json.payload.body_sha256,digest(row.record_json.payload.body));
    const rows=await q(`SELECT fact_id,occurred_at,record_json FROM public.facts WHERE source='fop/autonomous/product-model/test-only/v1'
     AND record_json#>>'{payload,program_fact_id}'=$1 AND record_json#>>'{payload,approval_ref}'=$2 AND record_json#>>'{payload,kind}' IN ('CLAIM','RECEIPT')
-    ORDER BY occurred_at,fact_id LIMIT 5`,[program.fact_id,consent.approval_ref]);
-   assert.equal(rows.length,4,'TWO_UNIQUE_MODEL_CLAIMS_AND_RECEIPTS_REQUIRED');
+    ORDER BY occurred_at,fact_id LIMIT 65`,[program.fact_id,consent.approval_ref]);
+   assert.equal(rows.length,2*count,'NO_UNMATCHED_OR_DUPLICATED_MODEL_CLAIM_OR_RECEIPT');
    for(const row of rows){const p=row.record_json.payload;assert.equal(p.body_sha256,digest(p.body));assert(same(p.body.scope,scope,exact));}
    const receipts=rows.filter(x=>x.record_json.payload.kind==='RECEIPT'),claims=rows.filter(x=>x.record_json.payload.kind==='CLAIM');
-   assert.equal(receipts.length,2);assert.equal(claims.length,2);
-   const seen=new Set(),result=[];let totalWater=0,totalDepth=0,totalCost=0;
-   for(let i=0;i<2;i++){
+   assert.equal(receipts.length,count);assert.equal(claims.length,count);
+   const seen=new Set(),result=[];let totalWater=0,totalDepth=0,totalCost=0;const dayDepth=new Map();
+   for(let i=0;i<count;i++){
     const record=receipts[i],receipt=record.record_json.payload.body.event.receipt,proof=receipt.cycle_proof,choice=receipt.model_selection;
     assert(proof&&choice&&!seen.has(receipt.receipt_id));seen.add(receipt.receipt_id);
     const logical=cycles.sources[i].logical,sm=cycles.sources[i],pm=cycles.pairs[i],em=cycles.effects[i];
-    assert.equal(proof.logical_time,logical);assert.equal(pm.logical,logical);if(i)assert.equal(Date.parse(logical)-Date.parse(result[0].logical_time),3600000);
+    assert.equal(proof.logical_time,logical);assert.equal(pm.logical,logical);if(i){if(generic)assert(Date.parse(logical)>Date.parse(result[i-1].logical_time));else assert.equal(Date.parse(logical)-Date.parse(result[0].logical_time),3600000);}
     assert.equal(receipt.program_fact_id,program.fact_id);assert(same(receipt.scope,scope));assert.equal(receipt.approval_ref,consent.approval_ref);assert.equal(receipt.grant_ref,d.work_approval_ref);
     assert.equal(receipt.test_only,true);assert.equal(receipt.production_hold,true);assert.equal(receipt.physical_execution,false);assert.equal(receipt.native_receipt,false);assert.equal(receipt.formal_eligible,false);assert.equal(receipt.actual_consumption,false);
     assert.equal(proof.source_event_ref,receipt.source_event_ref);assert.equal(proof.source_ref,sm.source);
-    assert.equal(proof.previous_effect_receipt_id,i?result[0].receipt_id:null);assert.equal(em.receipt,receipt.receipt_id);
+    assert.equal(proof.previous_effect_receipt_id,i?result[i-1].receipt_id:null);assert.equal(em.receipt,receipt.receipt_id);
     const pair={state_record_ref:proof.state_record_ref,state_record_hash:proof.state_record_hash,forecast_record_ref:proof.forecast_record_ref,forecast_record_hash:proof.forecast_record_hash};
     assert.equal(digest(pair),digest(pm.native_pair));if(i){assert.notEqual(proof.source_event_ref,result[0].source_event_ref);assert.notEqual(pair.state_record_ref,result[0].pair.state_record_ref);assert.notEqual(pair.forecast_record_ref,result[0].pair.forecast_record_ref);}
     const claim=claims.find(x=>x.record_json.payload.body.event.receipt_id===receipt.receipt_id);assert(claim);
     const reservation=claim.record_json.payload.body.event.reservation;assert(reservation);assert.equal(digest(reservation.cycle_proof),digest(proof));assert.equal(digest(reservation.model_selection),digest(choice));
+    if(generic){assert.equal(receipt.generic_model_approval_ref,consent.generic_model_approval_ref);assert.equal(reservation.generic_model_approval_ref,consent.generic_model_approval_ref);assert.deepEqual(reservation.generic_cost,{currency:receipt.cost.currency,modeled_total:receipt.cost.modeled_total,unit_price_per_m3:receipt.cost.unit_price_per_m3,price_ref:receipt.cost.price_ref});}
     assert.equal(reservation.source_event_ref,receipt.source_event_ref);assert(approximately(reservation.water_m3,receipt.cost.modeled_water_m3));
     // Existing native CAP07 verifier independently reads the two exact pairs
     // after terminal. New H2 may be an independent config-scoped assimilation,
@@ -202,11 +205,11 @@ export async function readD25NormalModeledWorkEvidenceV1({connectionFile,owner,p
     assert.equal(snapshot.status,'TEST_ONLY_NOT_FOR_OPERATIONAL_USE');assert.equal(snapshot.state_record.logical_time,logical);assert.equal(snapshot.forecast_record.logical_time,logical);assert.equal(snapshot.state_record.object_hash,pair.state_record_hash);assert.equal(snapshot.forecast_record.object_hash,pair.forecast_record_hash);assert.equal(snapshot.forecast.points.length,72);
     const srcRows=await q('SELECT fact_id,source,record_json FROM public.facts WHERE fact_id=$1',[proof.source_ref]);assert.equal(srcRows.length,1);assert.equal(srcRows[0].source,'test-only/independent-source-admission/v1');
     const src=srcRows[0].record_json.payload,{content_sha256,...srcBody}=src;
-    assert.equal(src.logical_time,logical);assert.equal(src.cycle_ordinal,i+1);assert.equal(src.multi_cycle_approval_ref,consent.multi_cycle_approval_ref);assert(same(src.scope,scope,exact));assert.equal(src.scope.zone_id,scope6.zone_id);assert.equal(content_sha256,semanticHashV1(srcBody));assert.equal(content_sha256,sm.source_hash);
+    assert.equal(src.logical_time,logical);if(generic){assert.equal(src.generic_model_approval_ref,consent.generic_model_approval_ref);assert.equal(src.multi_cycle_approval_ref,undefined);assert(Number.isSafeInteger(src.cycle_ordinal)&&src.cycle_ordinal>=(i+1));if(i)assert(src.cycle_ordinal>result[i-1].source_ordinal);}else{assert.equal(src.cycle_ordinal,i+1);assert.equal(src.multi_cycle_approval_ref,consent.multi_cycle_approval_ref);}assert(same(src.scope,scope,exact));assert.equal(src.scope.zone_id,scope6.zone_id);assert.equal(content_sha256,semanticHashV1(srcBody));assert.equal(content_sha256,sm.source_hash);
     assert.equal(src.observation_receipt.observation_fact_id,receipt.source_event_ref);
     assert(millis(src.observation_receipt.actual_commit_ack_at)<millis(logical)&&millis(sm.actual_source_commit_ack)<millis(logical)&&millis(pm.actual_published_at)>=millis(logical));
     const obsBefore=await q('SELECT fact_id,occurred_at,record_json FROM public.facts WHERE fact_id=$1',[receipt.source_event_ref]);assert.equal(obsBefore.length,1);assert.equal(obsBefore[0].record_json.type,'device_observation_v1');
-    if(!i)assert(src.previous_cycle==null);if(i){const prev=src.previous_cycle;assert(prev);assert.equal(prev.logical_time,result[0].logical_time);assert.equal(prev.source_fact_id,result[0].source_ref);assert.equal(prev.source_sha256,result[0].source_sha256);assert.equal(digest(prev.exact_pair),digest(result[0].pair));assert.equal(prev.effect.receipt_id,result[0].receipt_id);assert.equal(prev.effect.result_fact_id,result[0].effect.effect_fact_id);assert.equal(prev.effect.result_sha256,result[0].effect.result_sha256);assert.equal(prev.effect.receipt_fact_id,result[0].receipt_fact_id);assert.equal(prev.effect.observation_fact_id,result[0].effect.observation_fact_id);assert(millis(obsBefore[0].occurred_at)>result[0].effect.observed_at_ms);}
+    if(!i)assert(src.previous_cycle==null);if(i){const prev=src.previous_cycle;assert(prev);assert.equal(prev.logical_time,result[i-1].logical_time);assert.equal(prev.source_fact_id,result[i-1].source_ref);assert.equal(prev.source_sha256,result[i-1].source_sha256);assert.equal(digest(prev.exact_pair),digest(result[i-1].pair));assert.equal(prev.effect.receipt_id,result[i-1].receipt_id);assert.equal(prev.effect.result_fact_id,result[i-1].effect.effect_fact_id);assert.equal(prev.effect.result_sha256,result[i-1].effect.result_sha256);assert.equal(prev.effect.receipt_fact_id,result[i-1].receipt_fact_id);assert.equal(prev.effect.observation_fact_id,result[i-1].effect.observation_fact_id);assert(millis(obsBefore[0].occurred_at)>result[i-1].effect.observed_at_ms);}
     const {cost,simulation}=receipt,m3=cost.modeled_water_m3,gross=simulation.approved_depth_mm;
     assert(positive(m3)&&positive(gross)&&approximately(m3,gross*program.payload.targets.planned_area_ha*10));assert(gross<=d.max_depth_mm+1e-7);
     assert.equal(cost.actual_cost,null);assert.equal(simulation.actual_metered_volume_l,null);assert.equal(simulation.status,'SIMULATED_MODEL_RESULT_TEST_ONLY');assert.equal(cost.currency,d.water_price_currency);assert.equal(cost.price_ref,d.price_ref);assert.equal(cost.unit_price_per_m3,d.water_price_per_m3);assert.equal(cost.modeled_total,Math.round(m3*cost.unit_price_per_m3*100)/100);
@@ -222,7 +225,9 @@ export async function readD25NormalModeledWorkEvidenceV1({connectionFile,owner,p
     const binding=await q('SELECT source,record_json FROM public.facts WHERE fact_id=$1',[choice.device_binding_ref]);assert.equal(binding.length,1);assert.equal(binding[0].source,'control');assert.equal(binding[0].record_json.type,'device_bound_to_field_v1');assert.equal(binding[0].record_json.entity.device_id,d.reservoir_id);assert.equal(binding[0].record_json.entity.field_id,scope.field_id);
     assert(cycles.resources.some(x=>x.logical_time===logical&&x.program_fact_id===program.fact_id&&x.rows.some(r=>r.candidate_id==='IRRIGATION_REVIEW'&&r.available_quantity>0)));
     totalWater+=m3;totalDepth+=gross;totalCost+=cost.modeled_total;
-    assert(totalWater<=consent.max_model_water_m3+1e-7&&totalDepth<=program.payload.constraints.max_irrigation_mm_per_day+1e-7);
+    const day=logical.slice(0,10);dayDepth.set(day,(dayDepth.get(day)??0)+gross);
+    assert(totalWater<=consent.max_model_water_m3+1e-7&&(generic?dayDepth.get(day):totalDepth)<=program.payload.constraints.max_irrigation_mm_per_day+1e-7);
+    if(generic){assert(totalCost<=consent.generic_model_max_cost+1e-7);assert.equal(cost.currency,consent.generic_model_currency);}
     const effects=await q(`SELECT fact_id,occurred_at,record_json FROM public.facts WHERE source='test-only/independent-source-effect/v1'
      AND record_json#>>'{payload,scope,program_fact_id}'=$1 AND record_json#>>'{payload,receipt_id}'=$2 ORDER BY occurred_at,fact_id LIMIT 3`,[program.fact_id,receipt.receipt_id]);
     assert.equal(effects.length,2);const ec=effects.find(x=>x.record_json.type==='simulated_environment_effect_claim_v1'),er=effects.find(x=>x.record_json.type==='simulated_environment_effect_result_v1');assert(ec&&er);
@@ -243,15 +248,15 @@ export async function readD25NormalModeledWorkEvidenceV1({connectionFile,owner,p
     const tank=await q(`SELECT fact_id,occurred_at,record_json FROM public.facts WHERE record_json->>'type'='raw_telemetry_v1' AND record_json#>>'{entity,tenant_id}'=$1
      AND record_json#>>'{entity,device_id}'=$2 AND record_json#>>'{payload,metric}'='tank_volume' AND record_json#>>'{payload,ts_ms}'=$3 LIMIT 2`,[scope.tenant_id,d.reservoir_id,String(effectRes.raw_timestamp_ms)]);
     assert.equal(tank.length,1);const tp=tank[0].record_json.payload;assert.equal(tp.source_lane,'SIMULATED_DEV_ONLY');assert.equal(tp.is_simulated,true);assert.equal(tp.unit,'m3');assert(approximately(tp.value,d.initial_water_m3-totalWater));
-    result.push({logical_time:logical,receipt_id:receipt.receipt_id,receipt_fact_id:record.fact_id,source_ref:proof.source_ref,source_sha256:content_sha256,source_event_ref:proof.source_event_ref,pair,runtime_chain_id:pm.runtime_chain_id,previous_native_state_ref:snapshot.previous_state_record_ref,source_config_hash:snapshot.state?.config_hash,
+    result.push({logical_time:logical,source_ordinal:src.cycle_ordinal,receipt_id:receipt.receipt_id,receipt_fact_id:record.fact_id,source_ref:proof.source_ref,source_sha256:content_sha256,source_event_ref:proof.source_event_ref,pair,runtime_chain_id:pm.runtime_chain_id,previous_native_state_ref:snapshot.previous_state_record_ref,source_config_hash:snapshot.state?.config_hash,
      modeled_water_m3:m3,modeled_gross_depth_mm:gross,modeled_cost:cost.modeled_total,model_selection:choice,
      effect:{effect_fact_id:er.fact_id,result_sha256:semanticHashV1(e),raw_fact_id:raw.fact_id,observation_fact_id:norm.fact_id,before_vwc_percent:e.before_vwc_percent,after_vwc_percent:e.after_vwc_percent,observed_at_ms:millis(ob.observed_at)},
      reservoir:{raw_fact_id:tank[0].fact_id,modeled_remaining_m3:tp.value,actual_quantity:null},same_plan_followup:{checkpoint_fact_id:post[0].fact_id,revision:next.revision,state:next.state,reason:next.reason,next_check_at_ms:next.next_check_at_ms,source_event_ref:next.source_event_ref}});
    }
-   assert(approximately(observed.water_m3,totalWater));assert.equal(observed.estimated_cost,Math.round(totalCost*100)/100);assert.equal(observed.actual_cost,null);assert.equal(observed.native_receipt,false);if(status.model_receipt.operation_count!==undefined)assert.equal(status.model_receipt.operation_count,2);
+   assert(approximately(observed.water_m3,totalWater));assert.equal(observed.estimated_cost,Math.round(totalCost*100)/100);assert.equal(observed.actual_cost,null);assert.equal(observed.native_receipt,false);if(status.model_receipt.operation_count!==undefined)assert.equal(status.model_receipt.operation_count,count);
    const latestTank=await q(`SELECT record_json FROM public.facts WHERE record_json->>'type'='raw_telemetry_v1' AND record_json#>>'{entity,tenant_id}'=$1 AND record_json#>>'{entity,device_id}'=$2 AND record_json#>>'{payload,metric}'='tank_volume' ORDER BY occurred_at DESC,fact_id DESC LIMIT 1`,[scope.tenant_id,d.reservoir_id]);
    assert.equal(latestTank.length,1);assert(approximately(latestTank[0].record_json.payload.value,d.initial_water_m3-totalWater));
-   await c.query('COMMIT');return {reader_role:role,read_only:true,program_fact_id:program.fact_id,consent_count:1,terminal_count:1,claim_count:2,receipt_count:2,actual_closed_hours:result.map(x=>x.logical_time),modeled_water_m3:totalWater,modeled_cost:Math.round(totalCost*100)/100,actual_cost:null,cycles:result,test_only:true,production_hold:true,physical_execution:false};
+   await c.query('COMMIT');return {reader_role:role,read_only:true,program_fact_id:program.fact_id,consent_count:1,terminal_count:1,claim_count:count,receipt_count:count,...(generic?{generic_model_cap:{max_operations:consent.max_model_operations,max_water_m3:consent.max_model_water_m3,max_cost:consent.generic_model_max_cost,currency:consent.generic_model_currency},actual_daily_model_depth_mm:Object.fromEntries(dayDepth),generic_cap_is_safety_limit:true}:{}),actual_closed_hours:result.map(x=>x.logical_time),modeled_water_m3:totalWater,modeled_cost:Math.round(totalCost*100)/100,actual_cost:null,cycles:result,test_only:true,production_hold:true,physical_execution:false};
   }catch(e){await c.query('ROLLBACK').catch(()=>{});throw e;}finally{c.release();}
  }finally{await pool.end();}
 }

@@ -32,7 +32,7 @@ type ReadPorts={
 const deny=()=>new ManagerAuthorityErrorV1(403,'AUTONOMOUS_NATIVE_READ_DENIED');
 type PlanningPort={mode:'TEST_ONLY';readSimulatedResources:(request:{scope:Omit<Authority['scope'],'program_fact_id'>;program_fact_id:string;candidate_ids:string[]})=>Promise<AutonomousSimulatedResourceSnapshotV1|null>;readSettledCandidateIds?:()=>Promise<readonly string[]>;readEngineeringQualifications?:(scope:Omit<Authority['scope'],'program_fact_id'>,program:string)=>Promise<readonly EngineeringWorkQualificationV1[]>};
 export function createManagerAutonomousNativeReaderV1({pool,authority,getCredential,sources,planning,draftAuthority,environmentReference}:{
- pool:Pool;authority:Authority;getCredential:()=>Promise<string|null>;sources:ReadPorts;planning?:PlanningPort;environmentReference?:'RETAINED_ONLY_TEST_ONLY';draftAuthority?:ReturnType<typeof createManagerAutonomousDraftAuthorityV1>;
+ pool:Pool;authority:Authority;getCredential:()=>Promise<string|null>;sources:ReadPorts;planning?:PlanningPort;environmentReference?:'RETAINED_ONLY_TEST_ONLY'|'RETAINED_AND_SCIENCE_TEST_ONLY';draftAuthority?:ReturnType<typeof createManagerAutonomousDraftAuthorityV1>;
 }){
  if(sources.mode!=='TEST_ONLY'||sources.retained_only!==true||typeof sources.basis?.select!=='function'||
     typeof sources.assertCurrent!=='function'||typeof getCredential!=='function')throw deny();
@@ -155,7 +155,7 @@ export function createManagerAutonomousNativeReaderV1({pool,authority,getCredent
    // Only the explicit reference-only product admission invokes this
    // independently retained weather read. It is metadata, not agronomic
    // forcing, a root-zone estimate or a candidate source.
-   if(environmentReference==='RETAINED_ONLY_TEST_ONLY'){
+   if(environmentReference==='RETAINED_ONLY_TEST_ONLY'||environmentReference==='RETAINED_AND_SCIENCE_TEST_ONLY'){
     environment_reference=unavailableAutonomousEnvironmentV1();
     try{
      const bg=await required('READ_DECISION_BASIS');
@@ -167,7 +167,7 @@ export function createManagerAutonomousNativeReaderV1({pool,authority,getCredent
       if(rows.length===1&&String(rows[0].updated_ts_ms)===trace.boundary_version&&digest({geometry:rows[0].polygon_geojson_json,updated_ts_ms:String(rows[0].updated_ts_ms)})===trace.boundary_sha256&&validAutonomousEnvironmentReferenceV1(r,snapshotBase.scope,p.fact_id,Date.now()))environment_reference=structuredClone(r);
      }
     }catch{/* No retained independent weather is UNKNOWN, never a soil value. */}
-    return await finish(unavailable('REFERENCE_ONLY_NO_EXECUTION'));
+    if(environmentReference==='RETAINED_ONLY_TEST_ONLY')return await finish(unavailable('REFERENCE_ONLY_NO_EXECUTION'));
    }
    const bg=await required('READ_DECISION_BASIS'),sg=await required('READ_PRODUCTION_INPUTS');
    const {raw,cfg,soilReader}=composeSources(tx,context);

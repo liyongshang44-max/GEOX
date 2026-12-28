@@ -166,6 +166,38 @@ test('one authorized current native facility and original Plan resource bounds e
   effectCurrent=false;assert.equal(await fallback.ports.virtual.grantCurrent(full.grant,exactFinal),false);effectCurrent=true;
   clock=full.grant.valid_until_ms;assert.equal(await fallback.ports.virtual.grantCurrent(full.grant,exactFinal),false);
   fallback.close();
+  // Generic (no fixture scenario/adjacent-cycle contract) selects the same
+  // current native bound and accepts a lowered FOP amount. Its final check
+  // verifies an already evaluated model, not another prospective delivery.
+  const genericLogical=Math.floor(clock/3600000)*3600000;
+  const genericConsent={...consent,created_at_ms:genericLogical-1000,max_model_operations:3,
+   generic_model_approval_ref:'TEST_ONLY-generic',generic_model_allowed_kinds:['IRRIGATION'] as const,generic_model_max_cost:20,generic_model_currency:'EUR' as const};
+  let reservoirConfirmed=false,soilConfirmed=false,expectedGenericReceipt:AutonomousVirtualIrrigationReceiptV1|null=null;
+  const genericAsset=prepareManagerLocalSimulatedAssetV1({...cfg,consent:genericConsent,
+   readCycleProof:()=>({logical_time:new Date(genericLogical).toISOString(),source_event_ref:event,source_ref:'generic-native-ref',
+    state_record_ref:'generic-state',state_record_hash:sha('generic-state'),forecast_record_ref:'generic-forecast',forecast_record_hash:sha('generic-forecast'),previous_effect_receipt_id:null}),
+   confirmResourceEffect:async r=>reservoirConfirmed&&digest(r)===digest(expectedGenericReceipt),
+   confirmWaterEffect:async r=>soilConfirmed&&digest(r)===digest(expectedGenericReceipt)
+  });
+  resourceWindowEnd=clock+70000;checkpoint=await makeCheckpoint();
+  const genericInputs=await genericAsset.ports.resolveVirtualInputs(checkpoint);assert(genericInputs);
+  assert.equal(genericInputs.bound.generic_model_approval_ref,genericConsent.generic_model_approval_ref);
+  assert.equal(genericInputs.bound.sowing_transition_proof,undefined);
+  const lowered={...genericInputs.grant,allowed_gross_depth_mm:Math.floor(genericInputs.grant.allowed_gross_depth_mm*500)/1000};
+  assert(lowered.allowed_gross_depth_mm>0&&lowered.allowed_gross_depth_mm<genericInputs.grant.allowed_gross_depth_mm);
+  const genericResult=await runAutonomousVirtualIrrigationV1(checkpoint,genericInputs.bound,lowered,{...genericAsset.ports.virtual,async claim(){return {status:'CLAIMED'};},async finish(r){expectedGenericReceipt=r;}});
+  assert.equal(genericResult.status,'SIMULATED');assert(expectedGenericReceipt);
+  const confirm=genericAsset.ports.confirmModeledReceiptEffect!;assert.equal(await confirm(expectedGenericReceipt),false);
+  reservoirConfirmed=true;assert.equal(await confirm(expectedGenericReceipt),false);soilConfirmed=true;
+  assert.equal(await confirm(expectedGenericReceipt),true);
+  service=false;assert.equal(await confirm(expectedGenericReceipt),false);service=true;
+  const gd=Math.ceil(lowered.allowed_gross_depth_mm*lowered.area_m2/lowered.flow_lpm*60*1000),gs=clock,ge=gs+gd;
+  clock=genericInputs.grant.valid_until_ms-gd+100;
+  assert.equal(await genericAsset.ports.virtual.grantCurrent(lowered,{phase:'BEFORE_FINISH',modeled_start_ms:gs,modeled_end_ms:ge}),true);
+  assert.equal(await genericAsset.ports.virtual.grantCurrent(lowered,{phase:'BEFORE_CLAIM'}),false);
+  const oldGenericEvent=event;event='different-generic-source';
+  assert.equal(await genericAsset.ports.virtual.grantCurrent(lowered,{phase:'BEFORE_FINISH',modeled_start_ms:gs,modeled_end_ms:ge}),false);event=oldGenericEvent;
+  genericAsset.close();
   resourceWindowEnd=until;
   checkpoint=await makeCheckpoint();
   const selected=await a.ports.resolveVirtualInputs(checkpoint);assert(selected);

@@ -11,6 +11,25 @@ type Bound=Parameters<typeof runAutonomousVirtualIrrigationV1>[1];
 type Grant=Parameters<typeof runAutonomousVirtualIrrigationV1>[2];
 type ExecutionPorts=Parameters<typeof runAutonomousVirtualIrrigationV1>[3];
 type Outcome=Awaited<ReturnType<typeof runAutonomousVirtualIrrigationV1>>;
+// Explicit pre-claim local condition failure only. This is neither an
+// exception classifier nor authority to execute another candidate. In
+// particular, an unknown claim or a global read/journal/auth fault must use
+// the existing fail-closed path, never this typed status.
+type LocalPreconditionCategory='SOURCE'|'RESOURCE'|'DEVICE'|'SCIENCE'|'BUDGET';
+const localPreconditionCategories:Readonly<Record<string,LocalPreconditionCategory>>=Object.freeze({
+ SIMULATED_WORK_SOURCE_CHANGED:'SOURCE',SIMULATED_WORK_SOURCE_OR_RESOURCE_CHANGED:'SOURCE',
+ CURRENT_SCOPED_RESOURCE_QUANTITY_NOT_ESTABLISHED:'RESOURCE',CURRENT_SIMULATED_RESOURCE_NOT_ESTABLISHED:'RESOURCE',SIMULATED_RESOURCE_INSUFFICIENT:'RESOURCE',SIMULATED_RESOURCE_SHORTFALL:'RESOURCE',SIMULATED_SHARED_RESOURCE_CONFLICT:'RESOURCE',SHARED_SIMULATED_RESOURCE_REQUIRES_ALLOCATION:'RESOURCE',
+ DEVICE_FIELD_BINDING_MISSING:'DEVICE',SIMULATED_DEVICE_OR_PRICE_EVIDENCE_MISSING:'DEVICE',SIMULATED_DEVICE_WINDOW_NOT_CURRENT:'DEVICE',MODELED_N_TOP_THROUGHPUT_NOT_ESTABLISHED:'DEVICE',
+ EXACT_SCIENTIFIC_MEASURE_QUANTITY_NOT_ESTABLISHED:'SCIENCE',APPLICABLE_WORK_WINDOW_OR_DURATION_NOT_ESTABLISHED:'SCIENCE',NO_OVERLAP_IN_CURRENT_SCIENCE_AND_SIMULATED_RESOURCE_WINDOW:'SCIENCE',NO_OVERLAP_IN_CURRENT_ENGINEERING_AND_SIMULATED_RESOURCE_WINDOW:'SCIENCE',SCIENTIFIC_TIMING_NOT_CURRENT:'SCIENCE',INDEPENDENT_ENGINEERING_QUALIFICATION_NOT_CURRENT:'SCIENCE',MODELED_N_TOP_QUALIFICATION_NOT_CURRENT:'SCIENCE',MEASURE_QUANTITY_OR_RESOURCE_NOT_ESTABLISHED:'SCIENCE',PRESEASON_REQUIRED_BASE_OR_SOWING_REFERENCE_UNAVAILABLE:'SCIENCE',
+ SIMULATED_WORK_COST_LIMIT_REACHED:'BUDGET',
+});
+export type CandidatePreconditionHoldV1={status:'HOLD';scope:AutonomousReferenceCheckpointV1['scope'];approval_ref:string;program_fact_id:string;checkpoint_revision:number;candidate_id:string;reason:string;category:LocalPreconditionCategory;claim_state:'NO_NEW_CLAIM';source_event_ref:string|null;checked_at_ms:number;next_check_at_ms:number;action_authority:false};
+export function candidatePreconditionHoldV1(cp:AutonomousReferenceCheckpointV1,candidate_id:string,reason:string):CandidatePreconditionHoldV1|null{
+ const category=localPreconditionCategories[reason];
+ if(!Object.prototype.hasOwnProperty.call(localPreconditionCategories,reason)||!category||!validRef(candidate_id)||!cp.program_fact_id||cp.state==='STOPPED'||cp.next_check_at_ms===null||!Number.isSafeInteger(cp.next_check_at_ms)||cp.test_only!==true||cp.action_authority!==false||cp.physical_execution!==false||cp.production_hold!==true)return null;
+ return {status:'HOLD',scope:structuredClone(cp.scope),approval_ref:cp.approval_ref,program_fact_id:cp.program_fact_id,checkpoint_revision:cp.revision,candidate_id,reason,category,claim_state:'NO_NEW_CLAIM',source_event_ref:cp.source_event_ref,checked_at_ms:cp.checked_at_ms,next_check_at_ms:cp.next_check_at_ms,action_authority:false};
+}
+type ScheduledWorkOutcomeV1={handled:boolean;followup:string|null;local_hold?:CandidatePreconditionHoldV1};
 type RuntimePorts={
  reference:LoopPorts;
  virtual:ExecutionPorts;
@@ -26,7 +45,7 @@ type RuntimePorts={
  onError:(error:unknown)=>void;
  // Explicit product TEST_ONLY callback consumes the same persisted plan
  // checkpoint before water review. Never installed in the native dispatch lane.
- processScheduledWork?:(checkpoint:AutonomousReferenceCheckpointV1,isOpen:()=>boolean)=>Promise<{handled:boolean;followup:string|null}>;
+ processScheduledWork?:(checkpoint:AutonomousReferenceCheckpointV1,isOpen:()=>boolean)=>Promise<ScheduledWorkOutcomeV1>;
  onStopped?:(reason:string)=>void;
 };
 const validRef=(v:unknown):v is string=>typeof v==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$/.test(v);
@@ -57,8 +76,17 @@ function createReferenceDriver(window:Window,ports:DriverPorts){
   }
   if(!decision||closed)return;
   if(decision.state==='STOPPED'){halt(decision.reason);return;}
+  if(w.continuous_reference)return; // explicit no-work policy: never invoke any action adapter
   if(ports.processScheduledWork&&await ports.reference.grantCurrent()&&!closed){
    const work=await ports.processScheduledWork(decision,()=>!closed);
+   if(work.local_hold){
+    const h=work.local_hold,expected=candidatePreconditionHoldV1(decision,h.candidate_id,h.reason);
+    if(!expected||work.handled!==true||work.followup!==null||h.status!==expected.status||h.claim_state!==expected.claim_state||h.category!==expected.category||h.action_authority!==false||h.approval_ref!==expected.approval_ref||h.program_fact_id!==expected.program_fact_id||h.checkpoint_revision!==expected.checkpoint_revision||h.source_event_ref!==expected.source_event_ref||h.checked_at_ms!==expected.checked_at_ms||h.next_check_at_ms!==expected.next_check_at_ms||!Object.keys(w.scope).every(k=>h.scope?.[k as keyof typeof w.scope]===expected.scope[k as keyof typeof w.scope]))throw Error('AUTONOMOUS_LOCAL_HOLD_SCOPE_INVALID');
+    // Reference checkpoint is already persisted; leave its next check live.
+    // Do not run any other action here: explicit independence proof has not
+    // been established by a local precondition status.
+    return;
+   }
    if(work.handled){
     if(work.followup!==null&&!closed){if(!validRef(work.followup))throw Error('VIRTUAL_FOLLOWUP_REF_INVALID');enqueue(work.followup);}
     return;
@@ -70,6 +98,15 @@ function createReferenceDriver(window:Window,ports:DriverPorts){
   if(followup!==null&&!closed){if(!validRef(followup))throw Error('VIRTUAL_FOLLOWUP_REF_INVALID');enqueue(followup);}
 
  };
+ const scheduleContinuous=async()=>{
+  if(!w.continuous_reference||closed)return;
+  if(timer)clearTimeout(timer);
+  const checkpoint=await ports.reference.readCheckpoint();
+  if(closed)return;
+  const now=ports.reference.clock();
+  const at=Math.min(now+w.interval_ms,w.valid_until_ms,checkpoint?.next_check_at_ms??Infinity);
+  timer=setTimeout(()=>enqueue(),Math.max(25,at-now));
+ };
  const enqueue=(ref?:string)=>{
   if(closed)return;
   const key=ref??'__timer__';
@@ -77,13 +114,13 @@ function createReferenceDriver(window:Window,ports:DriverPorts){
   if(pending.has(key))return;
   if(pending.size>=128){halt('VIRTUAL_EVENT_BACKLOG_LIMIT');ports.onError(Error('VIRTUAL_EVENT_BACKLOG_LIMIT'));return;}
   pending.add(key);
-  queue=queue.then(()=>handle(ref)).catch(e=>{halt('VIRTUAL_RUNTIME_FAULT');ports.onError(e);}).finally(()=>pending.delete(key));
+  queue=queue.then(()=>handle(ref)).then(scheduleContinuous).catch(e=>{halt('VIRTUAL_RUNTIME_FAULT');ports.onError(e);}).finally(()=>pending.delete(key));
  };
  return {
   start(){
    if(started||closed)throw Error('VIRTUAL_RUNTIME_ALREADY_STARTED_OR_STOPPED');
    started=true;unsubscribe=ports.subscribe(ref=>enqueue(ref));
-   timer=setInterval(()=>enqueue(),w.interval_ms);enqueue();
+   if(!w.continuous_reference)timer=setInterval(()=>enqueue(),w.interval_ms);enqueue();
   },
   stop:()=>halt(),
   async settled(){let previous:Promise<void>;do{previous=queue;await previous;}while(previous!==queue);},

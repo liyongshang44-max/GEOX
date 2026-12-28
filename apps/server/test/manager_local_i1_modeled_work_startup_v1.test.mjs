@@ -9,13 +9,13 @@ import {chromium,expect} from '@playwright/test';
 import {createManagerBusinessInterventionLedgerV1} from './manager_business_intervention_ledger_v1.mjs';
 import {connectNativeManagerDeviceSetThroughUiV1} from './manager_device_collection_browser_helper_v1.mjs';
 import {readIsolatedManagerAdmissionV1} from '../../../scripts/product/e2e01/manager-local-isolated-infrastructure.mjs';
-const connection=process.env.GEOX_I1_REAL_CONNECTION_FILE,d23file=process.env.GEOX_TEST_D23_OWNER_ADMISSION,d24file=process.env.GEOX_TEST_D24_OWNER_ADMISSION,d25file=process.env.GEOX_TEST_D25_OWNER_ADMISSION;
-const d25=!!d25file,d24=!!d24file,modeled=d24||d25,file=d25file??d24file??d23file;
-const hostLog=d25?process.env.GEOX_TEST_D25_HOST_LOG:d24?process.env.GEOX_TEST_D24_HOST_LOG:process.env.GEOX_TEST_D23_HOST_LOG;
-const evidenceFile=d25?process.env.GEOX_TEST_D25_EVIDENCE:d24?process.env.GEOX_TEST_D24_EVIDENCE:process.env.GEOX_TEST_D23_EVIDENCE;
+const connection=process.env.GEOX_I1_REAL_CONNECTION_FILE,d23file=process.env.GEOX_TEST_D23_OWNER_ADMISSION,d24file=process.env.GEOX_TEST_D24_OWNER_ADMISSION,d25file=process.env.GEOX_TEST_D25_OWNER_ADMISSION,d32file=process.env.GEOX_TEST_D32_OWNER_ADMISSION;
+const generic=!!d32file,d25=!!d25file,d24=!!d24file,rolling=generic||d25,modeled=d24||rolling,file=d32file??d25file??d24file??d23file;
+const hostLog=generic?process.env.GEOX_TEST_D32_HOST_LOG:d25?process.env.GEOX_TEST_D25_HOST_LOG:d24?process.env.GEOX_TEST_D24_HOST_LOG:process.env.GEOX_TEST_D23_HOST_LOG;
+const evidenceFile=generic?process.env.GEOX_TEST_D32_EVIDENCE:d25?process.env.GEOX_TEST_D25_EVIDENCE:d24?process.env.GEOX_TEST_D24_EVIDENCE:process.env.GEOX_TEST_D23_EVIDENCE;
 const delay=ms=>new Promise(ok=>setTimeout(ok,ms)),redact=s=>s.replace(/ticket=[a-f0-9]{64}/g,'ticket=REDACTED');
-test(d25?'normal manager executable completes two actual closed-hour modeled operations under one consent':d24?'normal manager executable completes one bounded single-facility modeled irrigation after actual closed hour':'normal manager executable continues actual closed-hour source, same-plan science and model decision without manager mutation',{skip:!(connection&&file),timeout:d25?11000000:3700000},async t=>{
- assert.equal([d23file,d24file,d25file].filter(Boolean).length,1,'EXACTLY_ONE_OWNER_TEST_SCENARIO_REQUIRED');
+test(generic?'normal common host generic bounded capability responds to distinct actual native source occurrences':d25?'normal manager executable completes two actual closed-hour modeled operations under one consent':d24?'normal manager executable completes one bounded single-facility modeled irrigation after actual closed hour':'normal manager executable continues actual closed-hour source, same-plan science and model decision without manager mutation',{skip:!(connection&&file),timeout:rolling?11400000:3700000},async t=>{
+ assert.equal([d23file,d24file,d25file,d32file].filter(Boolean).length,1,'EXACTLY_ONE_OWNER_TEST_SCENARIO_REQUIRED');
  const owner=readIsolatedManagerAdmissionV1(file).a,w=owner.modeled_work,world=w.science.world;
  if(modeled){
   // Only explicit independent synthetic efficiency evidence enables this
@@ -24,9 +24,10 @@ test(d25?'normal manager executable completes two actual closed-hour modeled ope
   assert(Date.parse(w.devices.efficiency_issued_at)<=Date.now()&&Date.parse(w.devices.efficiency_valid_until)>Date.now());
  }
  const H=Math.floor(Date.now()/3600000)*3600000+3600000,H2=H+3600000,hours=d25?[new Date(H).toISOString(),new Date(H2).toISOString()]:[new Date(H).toISOString()];
+ if(generic){assert.equal(w.max_model_operations,3);assert.deepEqual(w.generic_model_allowed_kinds,['IRRIGATION']);assert(!w.purpose&&!w.multi_cycle_approval_ref);assert.equal(w.max_model_water_m3,100);assert.equal(w.generic_model_max_cost,25);assert.equal(w.generic_model_currency,'EUR');}
  if(d25){assert.equal(w.max_model_operations,2);assert(w.multi_cycle_approval_ref&&Date.parse(owner.expires_at)-Date.now()>2*3600000+600000);}
- assert.equal(owner.reference_only,false);assert(Date.parse(owner.expires_at)>(d25?H2+240000:H+(d24?240000:180000))&&Date.now()<H-600000);
- const ledger=createManagerBusinessInterventionLedgerV1({scenario:d25?'TEST_ONLY-D25-one-consent-two-actual-hours':d24?'TEST_ONLY-D24-normal-executable-single-facility-modeled-work':'TEST_ONLY-D23-normal-executable-actual-hour-modeled-work'});
+ assert.equal(owner.reference_only,false);assert(Date.parse(owner.expires_at)>(rolling?H2+240000:H+(d24?240000:180000))&&Date.now()<H-600000);
+ const ledger=createManagerBusinessInterventionLedgerV1({scenario:generic?'TEST_ONLY-D32-generic-capability-distinct-actual-source-occurrences':d25?'TEST_ONLY-D25-one-consent-two-actual-hours':d24?'TEST_ONLY-D24-normal-executable-single-facility-modeled-work':'TEST_ONLY-D23-normal-executable-actual-hour-modeled-work'});
  ledger.recordEnvironmentPrerequisite('EXPLICIT_INDEPENDENT_SYNTHETIC_OWNER_SOURCE_SCIENCE_DEVICE_RESOURCE_ADMISSIONS');ledger.recordTechnicalAction('START_NORMAL_MANAGER_EXECUTABLE');
  let phase='STARTUP',completed=false,observedBackground=null;
  // Always keep the observed partial ledger, even when a later scientific
@@ -34,19 +35,19 @@ test(d25?'normal manager executable completes two actual closed-hour modeled ope
  // without the corresponding source/receipt/terminal verification.
  t.after(async()=>{if(!completed&&evidenceFile){
   const partial=ledger.summarize({observed_business_scope:'NORMAL_EXECUTABLE_INCOMPLETE_TEST_ONLY',actual_business_complete:false,business_stage_status:{observed:[],uncompleted:['JOINT_ACCEPTANCE_NOT_COMPLETED','FULL_ACTUAL_BUSINESS_NOT_ESTABLISHED']}});
-  await writeFile(evidenceFile+'.partial.json',JSON.stringify({status:d25?'INCOMPLETE_D25_NORMAL_HOST_TEST_ONLY':d24?'INCOMPLETE_D24_NORMAL_HOST_TEST_ONLY':'INCOMPLETE_D23_NORMAL_HOST_TEST_ONLY',failure_phase:phase,background_server_observation:observedBackground,actual_business_complete:false,production_hold:true,ledger:partial},null,2),{mode:0o600});
+  await writeFile(evidenceFile+'.partial.json',JSON.stringify({status:generic?'INCOMPLETE_D32_NORMAL_HOST_GENERIC_MODEL_TEST_ONLY':d25?'INCOMPLETE_D25_NORMAL_HOST_TEST_ONLY':d24?'INCOMPLETE_D24_NORMAL_HOST_TEST_ONLY':'INCOMPLETE_D23_NORMAL_HOST_TEST_ONLY',failure_phase:phase,background_server_observation:observedBackground,actual_business_complete:false,production_hold:true,ledger:partial},null,2),{mode:0o600});
  }});
  try{
  const child=spawn(process.execPath,['--import','tsx','scripts/product/e2e01/manager-local.mjs','--isolated-autonomy-test-only',file,connection],{cwd:process.cwd(),env:{...process.env,NODE_ENV:'test',MCFT_I1_TEST_ONLY:'1'},stdio:['ignore','pipe','pipe']});
  let log='',loginSeen=false;
  // Optional supervisor-only live diagnostics, never login URL, credential
  // or arbitrary response body. Full private host log remains written as before.
- const liveMarkers=d25?process.env.GEOX_TEST_D25_LIVE_MARKERS:undefined;
+ const liveMarkers=generic?process.env.GEOX_TEST_D32_LIVE_MARKERS:d25?process.env.GEOX_TEST_D25_LIVE_MARKERS:undefined;
  let scanOffset=0,markerWrites=Promise.resolve();
  function streamMarkers(){
   if(!liveMarkers||!loginSeen)return;
   const end=log.lastIndexOf('\n')+1;if(end<=scanOffset)return;
-  const selected=log.slice(scanOffset,end).split('\n').filter(l=>/^(D23_NATIVE_SOURCE_PRECOMMITTED |D23_NORMAL_HOST_NATIVE_PAIR_RETAINED |D23_SIMULATED_WORLD_EFFECT_RETAINED |D23_WORLD_SOURCE_STATUS |D25_NORMAL_PLAN_|LOCAL_MODELED_WORK_SOURCE |LOCAL_MODELED_WORK_SCIENCE |LOCAL_MODELED_WORK_OUTCOME |\{"event":"ISOLATED_(?:API_MUTATION_RESPONSE|SIMULATED_RESERVOIR_OBSERVED)")/.test(l));
+  const selected=log.slice(scanOffset,end).split('\n').filter(l=>/^(D23_NATIVE_SOURCE_PRECOMMITTED |D23_NORMAL_HOST_NATIVE_PAIR_RETAINED |D23_SIMULATED_WORLD_EFFECT_RETAINED |D23_WORLD_SOURCE_STATUS |(?:D25|D32)_NORMAL_PLAN_|LOCAL_GENERIC_MODEL_PROVIDER_WAIT |LOCAL_MODELED_WORK_SOURCE |LOCAL_MODELED_WORK_SCIENCE |LOCAL_MODELED_WORK_OUTCOME |\{"event":"ISOLATED_(?:API_MUTATION_RESPONSE|SIMULATED_RESERVOIR_OBSERVED)")/.test(l));
   scanOffset=end;if(selected.length)markerWrites=markerWrites.then(()=>appendFile(liveMarkers,redact(selected.join('\n')+'\n'),{mode:0o600})).catch(()=>{console.warn('D25_LIVE_MARKERS_UNAVAILABLE');});
  }
  const ready=new Promise((ok,fail)=>{const timer=setTimeout(()=>fail(Error('STARTUP_NOT_READY '+redact(log))),45000);const seen=b=>{log+=b.toString();if(loginSeen){log=redact(log);streamMarkers();return;}const m=/LOGIN_URL=(http:\/\/127\.0\.0\.1:\d+\/auth\/login\?ticket=[a-f0-9]{64})\n/.exec(log);if(m){loginSeen=true;log=redact(log);streamMarkers();clearTimeout(timer);ok(m[1]);}};child.stdout.on('data',seen);child.stderr.on('data',seen);child.once('exit',code=>{clearTimeout(timer);fail(Error('STARTUP_EXIT_'+code+' '+redact(log)));});});
@@ -90,16 +91,17 @@ test(d25?'normal manager executable completes two actual closed-hour modeled ope
 
  await nav().getByRole('button',{name:'生产季计划',exact:true}).click();
  const life=()=>rect('自主试运行授权与状态');
- await expect(life().getByText(d25?/最多 2 项模拟灌溉/:/最多 1 项模拟灌溉/)).toBeVisible();
+ await expect(life().getByText(generic?/独立通用模拟灌溉许可/:d25?/最多 2 项模拟灌溉/:/最多 1 项模拟灌溉/)).toBeVisible();
+ if(generic)await expect(life().getByText(/累计模拟成本上限.*25.*EUR.*最多 3 次/)).toBeVisible();
  phase='NORMAL_MANAGER_START';const start=page.waitForResponse(r=>new URL(r.url()).pathname===uri&&r.request().method()==='POST');
- await life().getByRole('button',{name:'批准并开始自主试运行',exact:true}).click();const sr=await start;assert.equal(sr.status(),200,await sr.text());const initial=(await sr.json()).item;assert.equal(initial.state,'RUNNING',JSON.stringify(initial));assert.equal(initial.reference_only,false);assert.equal(initial.max_model_operations,d25?2:1);input('START_AUTHORIZATION');
+ await life().getByRole('button',{name:'批准并开始自主试运行',exact:true}).click();const sr=await start;assert.equal(sr.status(),200,await sr.text());const initial=(await sr.json()).item;assert.equal(initial.state,'RUNNING',JSON.stringify(initial));assert.equal(initial.reference_only,false);assert.equal(initial.max_model_operations,generic?3:d25?2:1);if(generic){assert.equal(initial.generic_modeled_irrigation,true);assert.equal(initial.generic_model_max_cost,w.generic_model_max_cost);assert.equal(initial.generic_model_currency,w.generic_model_currency);}input('START_AUTHORIZATION');
  assert(Date.now()<H-300000,'NORMAL_SETUP_MISSED_ACTUAL_CLOSED_HOUR');
  let before;for(let i=0;i<100;i++){before=(await read(uri)).item;if(before?.checkpoint?.recorded_revision>0)break;await delay(200);}
  assert.equal(before.state,'RUNNING');assert(before.checkpoint?.recorded_revision>0);
  await action('退出登录').click();await expect(page.getByRole('link',{name:'经理登录'})).toBeVisible();await context.close();await delay(100);
  const count=()=>log.split('\n').filter(l=>l.startsWith('{"event":"ISOLATED_API_MUTATION_RESPONSE"')).length;const mutationsBefore=count();ledger.beginBackground({browser_closed:true,session_logged_out:true});phase='AUTONOMOUS_BACKGROUND';
  // Real wall-clock only, no manager or test-driver API/device actions.
- const deadline=d25?H2+180000:H+(d24?180000:90000);
+ const deadline=generic?Math.min(Date.parse(owner.expires_at)-60000,initial.valid_until_ms-60000):d25?H2+180000:H+(d24?180000:90000);
  const rows=(prefix)=>log.split('\n').flatMap(l=>{
   if(!l.startsWith(prefix+' '))return [];
   try{return [JSON.parse(l.slice(prefix.length+1))];}catch{return [];}
@@ -109,17 +111,23 @@ test(d25?'normal manager executable completes two actual closed-hour modeled ope
   try{const x=JSON.parse(l);return x.receipt_effect?[x]:[];}catch{return [];}
  });
  const cycles=()=>({sources:rows('D23_NATIVE_SOURCE_PRECOMMITTED'),pairs:rows('D23_NORMAL_HOST_NATIVE_PAIR_RETAINED'),
-  previews:rows('D25_NORMAL_PLAN_IRRIGATION_REFERENCE'),bounds:rows('D25_NORMAL_PLAN_SINGLE_FACILITY_BOUND'),resources:rows('D25_NORMAL_PLAN_CURRENT_SIMULATED_RESOURCE'),
+  previews:rows(generic?'D32_NORMAL_PLAN_IRRIGATION_REFERENCE':'D25_NORMAL_PLAN_IRRIGATION_REFERENCE'),bounds:rows(generic?'D32_NORMAL_PLAN_SINGLE_FACILITY_BOUND':'D25_NORMAL_PLAN_SINGLE_FACILITY_BOUND'),resources:rows(generic?'D32_NORMAL_PLAN_CURRENT_SIMULATED_RESOURCE':'D25_NORMAL_PLAN_CURRENT_SIMULATED_RESOURCE'),
   effects:rows('D23_SIMULATED_WORLD_EFFECT_RETAINED'),reservoirEffects:reservoirEffects()});
  const firstApplied=()=>{const c=cycles(),h=hours[0];return c.sources.some(x=>x.logical===h)&&c.pairs.some(x=>x.logical===h)&&c.previews.some(x=>x.logical_time===h)&&c.bounds.some(x=>x.logical_time===h)&&c.resources.some(x=>x.logical_time===h)&&c.effects.some(x=>x.logical===h)&&c.reservoirEffects.length>=1;};
+ const actualGenericOccurrences=()=>{
+  const c=cycles(),byReceipt=new Map();for(const effect of c.effects){const previous=byReceipt.get(effect.receipt);if(previous)assert.deepEqual(effect,previous);else byReceipt.set(effect.receipt,effect);}
+  const effects=[...byReceipt.values()].sort((a,b)=>Date.parse(a.logical)-Date.parse(b.logical)),actualHours=effects.map(e=>e.logical);
+  const sources=actualHours.map(h=>c.sources.find(x=>x.logical===h)),pairs=actualHours.map(h=>c.pairs.find(x=>x.logical===h));
+  return {...c,effects,sources,pairs,actualHours,allSourceHours:c.sources.map(x=>x.logical),ready:effects.length>=2&&new Set(actualHours).size===effects.length&&actualHours.every((h,i)=>sources[i]&&pairs[i]&&c.previews.some(x=>x.logical_time===h)&&c.bounds.some(x=>x.logical_time===h)&&c.resources.some(x=>x.logical_time===h))&&c.reservoirEffects.length>=effects.length};
+ };
  const twoApplied=()=>{const c=cycles();return hours.every(h=>c.sources.some(x=>x.logical===h)&&c.pairs.some(x=>x.logical===h)&&c.previews.some(x=>x.logical_time===h)&&c.bounds.some(x=>x.logical_time===h)&&c.resources.some(x=>x.logical_time===h))&&new Set(c.effects.map(x=>x.receipt)).size===2&&c.reservoirEffects.length>=2;};
  const actualJoint=()=>/LOCAL_MODELED_WORK_SCIENCE SCIENTIFIC_CONTEXT_CURRENT_REFERENCE_ONLY/.test(log)&&/D23_NORMAL_PLAN_IRRIGATION_REFERENCE/.test(log)&&/D23_NORMAL_PLAN_CURRENT_SIMULATED_RESOURCE/.test(log);
  const applied=()=>/D24_NORMAL_PLAN_SINGLE_FACILITY_BOUND/.test(log)&&/D23_SIMULATED_WORLD_EFFECT_RETAINED/.test(log)&&log.split('\n').some(l=>{
   if(!l.startsWith('{"event":"ISOLATED_SIMULATED_RESERVOIR_OBSERVED"'))return false;
   try{return JSON.parse(l).receipt_effect===true;}catch{return false;}
  });
- while(Date.now()<deadline){assert.equal(child.exitCode,null,'NORMAL_HOST_EXITED '+redact(log));if(d25&&Date.now()>=H+180000)assert(firstApplied(),'FIRST_ACTUAL_HOUR_MODELED_EFFECT_NOT_ESTABLISHED_DO_NOT_WAIT_SECOND_HOUR');await delay(Math.min(5000,deadline-Date.now()));if(d25?Date.now()>H2+10000&&twoApplied():Date.now()>H+10000&&actualJoint()&&(!d24||applied()))break;}
- if(modeled)await delay(d25?12000:7000); // observed followup recheck while still logged out, not a test-directed action
+ while(Date.now()<deadline){assert.equal(child.exitCode,null,'NORMAL_HOST_EXITED '+redact(log));if(d25&&Date.now()>=H+180000)assert(firstApplied(),'FIRST_ACTUAL_HOUR_MODELED_EFFECT_NOT_ESTABLISHED_DO_NOT_WAIT_SECOND_HOUR');await delay(Math.min(5000,deadline-Date.now()));if(generic?actualGenericOccurrences().ready:d25?Date.now()>H2+10000&&twoApplied():Date.now()>H+10000&&actualJoint()&&(!d24||applied()))break;}
+ if(modeled)await delay(rolling?12000:7000); // observed followup recheck while still logged out, not a test-directed action
  await delay(3000);
  const mutationsAfter=count();assert.equal(mutationsAfter,mutationsBefore);ledger.endBackground();observedBackground={window_completed:true,server_mutation_responses:mutationsAfter-mutationsBefore,browser_closed:true,session_logged_out:true};phase='NATIVE_SCIENCE_JOINT_ASSERTIONS';
  assert.match(log,/D23_NATIVE_SOURCE_PRECOMMITTED/);assert.match(log,/D23_NORMAL_HOST_NATIVE_PAIR_RETAINED/);assert.match(log,/LOCAL_MODELED_WORK_SCIENCE SCIENTIFIC_CONTEXT_CURRENT_REFERENCE_ONLY/);assert.match(log,/D23_NORMAL_PLAN_IRRIGATION_REFERENCE/);assert.match(log,/D23_NORMAL_PLAN_CURRENT_SIMULATED_RESOURCE/);
@@ -127,7 +135,19 @@ test(d25?'normal manager executable completes two actual closed-hour modeled ope
  const after=(await read(uri)).item;assert.equal(after.program_fact_id,p.fact_id);assert.equal(after.state,'RUNNING');assert(after.checkpoint.recorded_revision>before.checkpoint.recorded_revision);assert.equal(after.physical_execution,false);
  assert.equal(after.work_results?.length??0,0);assert.equal(after.harvest_results?.length??0,0);
  const receipt=after.checkpoint.model_receipt??null;let currentBound=null;
- if(d25){
+ if(generic){
+  const c=actualGenericOccurrences();assert(c.ready,'D32_AT_LEAST_TWO_DISTINCT_CURRENT_NATIVE_SOURCE_EFFECTS_REQUIRED');
+  assert(c.effects.length<=w.max_model_operations);assert(c.actualHours.every((h,i)=>!i||Date.parse(h)>Date.parse(c.actualHours[i-1])));
+  for(let i=0;i<c.effects.length;i++){
+   const src=c.sources[i],pair=c.pairs[i],effect=c.effects[i],h=c.actualHours[i];assert.equal(src.scope.program_fact_id,p.fact_id);assert.equal(pair.scope.program_fact_id,p.fact_id);
+   assert.equal(effect.logical,h);assert(Date.parse(src.actual_source_commit_ack)<Date.parse(h)&&Date.parse(pair.actual_published_at)>=Date.parse(h));assert(Date.parse(effect.actual_observed_at)>=Date.parse(h));
+   assert(c.previews.some(x=>x.logical_time===h&&x.program_fact_id===p.fact_id&&x.status==='REFERENCE_EVALUATED'&&x.method_comparison===null));
+  }
+  assert.equal(new Set(c.sources.map(x=>x.source)).size,c.effects.length);assert.equal(new Set(c.pairs.map(x=>x.native_pair.state_record_ref)).size,c.effects.length);assert.equal(new Set(c.pairs.map(x=>x.native_pair.forecast_record_ref)).size,c.effects.length);assert.equal(new Set(c.effects.map(x=>x.observation)).size,c.effects.length);
+  assert(receipt&&receipt.water_m3>0&&receipt.water_m3<=w.max_model_water_m3&&receipt.currency===w.generic_model_currency&&receipt.estimated_cost<=w.generic_model_max_cost&&receipt.actual_cost===null&&receipt.native_receipt===false);
+  assert.equal(receipt.operation_count,c.effects.length);assert(['WAIT','REVIEW_REQUIRED','AWAITING_AUTHORIZATION'].includes(after.checkpoint.state)&&after.checkpoint.next_check_at_ms>after.checkpoint.checked_at_ms);
+  currentBound=c;
+ }else if(d25){
   const c=cycles();assert(twoApplied(),'TWO_ACTUAL_CLOSED_HOUR_MODELED_EFFECTS_REQUIRED');
   assert.equal(c.sources.length,2);assert.equal(c.pairs.length,2);assert.equal(c.effects.length,2);
   assert.deepEqual(c.sources.map(x=>x.logical),hours);assert.deepEqual(c.pairs.map(x=>x.logical),hours);
@@ -185,17 +205,17 @@ test(d25?'normal manager executable completes two actual closed-hour modeled ope
  if(modeled){
   phase='READ_ONLY_DURABLE_JOURNAL_AND_EFFECT_VERIFICATION';ledger.recordTechnicalAction('VERIFY_ORIGINAL_MODEL_JOURNAL_AND_NATIVE_OBSERVATION_READ_ONLY');
   const {readD24NormalModeledWorkEvidenceV1,readD25NormalModeledWorkEvidenceV1}=await import('./manager_local_i1_modeled_work_evidence_v1.mjs');
-  const verify=d25?readD25NormalModeledWorkEvidenceV1:readD24NormalModeledWorkEvidenceV1;
+  const verify=rolling?readD25NormalModeledWorkEvidenceV1:readD24NormalModeledWorkEvidenceV1;
   durable=await verify({connectionFile:connection,owner,program:p,observed:receipt,status:after.checkpoint,bound:currentBound});
  }
- phase='FINAL_EVIDENCE';const evidence=ledger.summarize({observed_business_scope:d25?'NORMAL_EXECUTABLE_TWO_ACTUAL_CLOSED_HOURS_SINGLE_CONSENT':d24?'NORMAL_EXECUTABLE_REAL_CLOSED_HOUR_SINGLE_FACILITY_MODELED_OPERATION':'NORMAL_EXECUTABLE_REAL_CLOSED_HOUR_SYNTHETIC_SAME_PLAN',actual_business_complete:false,durable_authorization_count:durable?.consent_count??null,business_stage_status:{observed:[{stage:'NORMAL_MANAGER_SETUP'},{stage:'ONE_START_AUTHORIZATION'},{stage:'ACTUAL_HOUR_AUTONOMOUS_SCIENCE_AND_RESOURCE_DECISION'},...(durable?[{stage:d25?'TWO_MODELED_IRRIGATIONS_AND_TWO_NATIVE_RAW_OBSERVATIONS':'ONE_MODELED_IRRIGATION_AND_NEXT_NATIVE_RAW_OBSERVATION'}]:[]),{stage:'TERMINAL_STOP'}],uncompleted:[...(receipt?[]:['QUALIFIED_SIMULATED_IRRIGATION_DOSE_OR_EXECUTION']),'REAL_CLIENT','PHYSICAL_EXECUTION','COMPLETE_SEASON','ACTUAL_ECONOMICS']}});
+ phase='FINAL_EVIDENCE';const evidence=ledger.summarize({observed_business_scope:generic?'NORMAL_EXECUTABLE_GENERIC_CAPABILITY_DISTINCT_ACTUAL_SOURCE_OCCURRENCES':d25?'NORMAL_EXECUTABLE_TWO_ACTUAL_CLOSED_HOURS_SINGLE_CONSENT':d24?'NORMAL_EXECUTABLE_REAL_CLOSED_HOUR_SINGLE_FACILITY_MODELED_OPERATION':'NORMAL_EXECUTABLE_REAL_CLOSED_HOUR_SYNTHETIC_SAME_PLAN',actual_business_complete:false,durable_authorization_count:durable?.consent_count??null,business_stage_status:{observed:[{stage:'NORMAL_MANAGER_SETUP'},{stage:'ONE_START_AUTHORIZATION'},{stage:'ACTUAL_HOUR_AUTONOMOUS_SCIENCE_AND_RESOURCE_DECISION'},...(durable?[{stage:generic?'GENERIC_DISTINCT_MODELED_IRRIGATION_OCCURRENCES_AND_NATIVE_EFFECTS':d25?'TWO_MODELED_IRRIGATIONS_AND_TWO_NATIVE_RAW_OBSERVATIONS':'ONE_MODELED_IRRIGATION_AND_NEXT_NATIVE_RAW_OBSERVATION'}]:[]),{stage:'TERMINAL_STOP'}],uncompleted:[...(receipt?[]:['QUALIFIED_SIMULATED_IRRIGATION_DOSE_OR_EXECUTION']),'REAL_CLIENT','PHYSICAL_EXECUTION','COMPLETE_SEASON','ACTUAL_ECONOMICS']}});
  assert.equal(evidence.summary.user_start_authorizations,1);assert.equal(evidence.summary.observed_browser_business_requests_during_background,0);assert.equal(evidence.summary.manager_business_rejected_or_unconfirmed,0);if(modeled){
   assert.equal(evidence.summary.authorization_count_reconciled,true);
   assert.equal(evidence.summary.user_stop_authorizations,1);
   assert.equal(evidence.summary.observed_test_manager_ui_business_inputs,connectionEvidence.mode==='COLLECTION'?10:11);
   assert.equal(evidence.summary.manager_business_http_success,connectionEvidence.mode==='COLLECTION'?8:9);
  }
- const report={status:d25?'PASS_D25_NORMAL_HOST_TWO_ACTUAL_HOURS_ONE_CONSENT_MODELED_RESULTS':d24?'PASS_D24_NORMAL_HOST_BOUND_SINGLE_FACILITY_MODEL_RESULT':'PASS_D23_NORMAL_HOST_CURRENT_REFERENCE_HOLD_NO_WORK',program_fact_id:p.fact_id,no_plan_or_field_preseed:true,actual_closed_hour:new Date(H).toISOString(),...(d25?{actual_closed_hours:hours}:{}),seed_original_sha256:recognized.original_sha256,device_connection_evidence:connectionEvidence,connected_simulated_devices:2,manager_start_authorizations:1,background_browser_closed:true,background_logged_out:true,background_isolated_api_mutations:mutationsAfter-mutationsBefore,checkpoint_before:before.checkpoint,checkpoint_after:after.checkpoint,references:after.references,outcome:after.outcome,model_receipt:receipt,...(durable?{durable_model_evidence:durable}:{}),terminal_state:stopped.state,physical_execution:false,production_hold:true,actual_business_complete:false,ledger:evidence};
+ const report={status:generic?'PASS_D32_NORMAL_COMMON_GENERIC_MODEL_DISTINCT_NATIVE_SOURCE_OCCURRENCES':d25?'PASS_D25_NORMAL_HOST_TWO_ACTUAL_HOURS_ONE_CONSENT_MODELED_RESULTS':d24?'PASS_D24_NORMAL_HOST_BOUND_SINGLE_FACILITY_MODEL_RESULT':'PASS_D23_NORMAL_HOST_CURRENT_REFERENCE_HOLD_NO_WORK',program_fact_id:p.fact_id,no_plan_or_field_preseed:true,actual_closed_hour:new Date(H).toISOString(),...(generic?{actual_closed_hours:currentBound.actualHours,all_observed_source_hours:currentBound.allSourceHours,generic_model_cap:{max_operations:w.max_model_operations,max_water_m3:w.max_model_water_m3,max_cost:w.generic_model_max_cost,currency:w.generic_model_currency},cap_is_safety_limit_not_execution_target:true}:d25?{actual_closed_hours:hours}:{}),seed_original_sha256:recognized.original_sha256,device_connection_evidence:connectionEvidence,connected_simulated_devices:2,manager_start_authorizations:1,background_browser_closed:true,background_logged_out:true,background_isolated_api_mutations:mutationsAfter-mutationsBefore,checkpoint_before:before.checkpoint,checkpoint_after:after.checkpoint,references:after.references,outcome:after.outcome,model_receipt:receipt,...(durable?{durable_model_evidence:durable}:{}),terminal_state:stopped.state,physical_execution:false,production_hold:true,actual_business_complete:false,ledger:evidence};
  if(evidenceFile)await writeFile(evidenceFile,JSON.stringify(report,null,2),{mode:0o600});
  console.log(JSON.stringify({...report,ledger:evidence.summary}));completed=true;
  }catch(e){

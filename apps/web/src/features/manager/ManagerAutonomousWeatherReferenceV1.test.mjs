@@ -10,3 +10,12 @@ test('current grid model for exact same field/season/plan only',()=>{
 test('stopped, stale, unavailable and expired check do not display formerly retained reference',()=>{
  for(const changed of [{state:'STOPPED'},{freshness:'CHECK_OVERDUE'},{next_check_at_ms:now-10000},{environment_reference:{status:'WEATHER_REFERENCE_UNAVAILABLE',trace:null,action_authority:false}}])assert.equal(currentAutonomousWeatherTraceV1({...x,...changed},scope,now),null);
 });
+
+test('continuous non-executing reference can display a current grid during a read-only candidate review only',()=>{
+ for(const state of ['REVIEW_REQUIRED','AWAITING_AUTHORIZATION']){
+  assert.equal(currentAutonomousWeatherTraceV1({...x,state},scope,now),null);
+  assert.equal(currentAutonomousWeatherTraceV1({...x,state},scope,now,true),t);
+  assert.equal(currentAutonomousWeatherTraceV1({...x,state,action_authority:true},scope,now,true),null);
+ }
+ assert.equal(currentAutonomousWeatherTraceV1({...x,state:'STOPPED'},scope,now,true),null);
+});

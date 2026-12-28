@@ -148,3 +148,19 @@ test('independent reference source permits cannot widen the combined season work
  ]){const x=structuredClone(m);mutate(x.modeled_work);await assert.rejects(()=>read(x),/ISOLATED_/);}
 
 });
+
+test('independent generic model cap admits any bounded operation count without a fixture purpose or prebound scientific source',async t=>{
+ const dir=await mkdtemp(join(tmpdir(),'geox-generic-model-admission-'));t.after(()=>rm(dir,{recursive:true,force:true}));const file=join(dir,'admission.json');
+ const a=structuredClone(work);a.expires_at=new Date(now+6*3600000).toISOString();a.max_runtime_ms=5*3600000;a.simulated_weather=false;
+ a.modeled_work={generic_model_approval_ref:'TEST_ONLY-independent-generic-work',generic_model_allowed_kinds:['IRRIGATION'],generic_model_max_cost:500,generic_model_currency:'EUR',max_model_water_m3:90,max_model_operations:7};
+ const read=async x=>{await writeFile(file,JSON.stringify(x));await chmod(file,0o600);return readIsolatedManagerAdmissionV1(file,now);};
+ assert.equal((await read(a)).a.modeled_work.max_model_operations,7);
+ for(const mutate of [
+  x=>x.modeled_work.purpose='LIMITED_SIMULATED_IRRIGATION_TEST_ONLY',x=>delete x.modeled_work.generic_model_approval_ref,x=>x.modeled_work.generic_model_approval_ref=x.approval_ref,
+  x=>x.modeled_work.generic_model_allowed_kinds=['IRRIGATION','HARVEST'],x=>x.modeled_work.generic_model_max_cost=-1,x=>x.modeled_work.generic_model_currency='USD',
+  x=>x.modeled_work.max_model_operations=33,x=>x.modeled_work.max_model_operations=0,x=>x.modeled_work.max_model_water_m3=0,x=>x.modeled_work.multi_cycle_approval_ref='TEST_ONLY-legacy-two',
+  x=>x.modeled_work.crop_code='CORN',x=>x.modeled_work.program_fact_id='preseeded',x=>x.modeled_work.scenario_calendar={},
+  x=>x.modeled_work.science={source_approval_ref:'missing-source'},x=>x.modeled_work.source={scope:{field_id:'foreign'}},x=>x.modeled_work.devices={approval_ref:x.approval_ref},
+  x=>x.continuous_reference=true,x=>x.reference_only=true,x=>x.physical_execution=true,x=>x.max_runtime_ms=24*3600000+1
+ ]){const x=structuredClone(a);mutate(x);await assert.rejects(()=>read(x),/ISOLATED_/);}
+});
