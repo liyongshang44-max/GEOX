@@ -8,13 +8,13 @@ import {isDeepStrictEqual} from 'node:util';
 import {registerDevicesV1PrimaryRoutes} from '../../../apps/server/src/routes/devices_v1.ts';
 import {resolveCurrentDeviceObservationCapabilitiesV1} from '../../../apps/server/src/routes/manager_local_device_observations_v1.ts';
 import {appendSkillDefinitionFact,appendSkillBindingFact} from '../../../apps/server/src/domain/skill_registry/facts.ts';
-import {SIMULATED_RESOURCE_READ_CAPABILITY_V1,createManagerConnectedSimulatedResourcePlanningPortV1,readCurrentSimulatedStockCapabilityV1,readCurrentSimulatedReviewCapabilityV1,SIMULATED_REVIEW_SOURCE_READ_CAPABILITY_V1}  from '../../../apps/server/src/services/manager_simulated_device_resource_reader_v1.ts';
+import {SIMULATED_RESOURCE_READ_CAPABILITY_V1,createManagerConnectedSimulatedResourcePlanningPortV1,readCurrentSimulatedStockCapabilityV1,readCurrentSimulatedReviewCapabilityV1,readCurrentSimulatedReviewCapabilitiesV1,SIMULATED_REVIEW_SOURCE_READ_CAPABILITY_V1}  from '../../../apps/server/src/services/manager_simulated_device_resource_reader_v1.ts';
 import {ingestTelemetryV1} from '../../../apps/server/src/services/telemetry_ingest_service_v1.ts';
 import {digest} from '../../../apps/server/src/domain/field/soil_csv_p2_v1.ts';
 import {validatePreparedSimulatedMeasureIntegrityV1,validateObservedSimulatedMeasureReceiptIntegrityV1} from '../../../apps/server/src/services/manager_simulated_measure_receipt_v1.ts';
 import {validAutonomousClosedHourCycleProofV1,nextGenericAutonomousClosedHourCycleV1,genericModeledDailyDepthV1} from '../../../apps/server/src/services/manager_autonomous_virtual_irrigation_v1.ts';
 import {semanticHashV1} from '../../../apps/server/src/domain/twin_runtime/canonical_identity_v1.ts';
-import {createIsolatedAutonomousProductJournalV1,validProductModeledWorkLimitsV1} from '../../../apps/server/src/domain/program/manager_autonomous_native_checkpoint_store_v1.ts';
+import {createIsolatedAutonomousProductJournalV1,validProductModeledWorkLimitsV1,validGenericModeledHarvestPolicyV1} from '../../../apps/server/src/domain/program/manager_autonomous_native_checkpoint_store_v1.ts';
 const keys=['tenant_id','project_id','group_id','field_id'];
 const did=x=>typeof x==='string'&&/^TEST_ONLY-[A-Za-z0-9_.:-]{1,100}$/.test(x);
 const validId=x=>typeof x==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(x);
@@ -29,6 +29,39 @@ const must=(x,code)=>{if(!x)throw Error(code);};
 const docFields=['purpose','status','approval_ref','installation_approval_ref','resource_approval_ref','work_approval_ref','soil_probe_id','reservoir_id','reservoir_capacity_m3','initial_water_m3','pump_flow_m3_h','pump_ready','facility_ref','valve_id','max_area_m2','max_depth_mm','efficiency','water_price_currency','water_price_per_m3','price_ref','max_age_ms'];
 const efficiencyFields=['efficiency_approval_ref','efficiency_source_ref','efficiency_issued_at','efficiency_valid_until'];
 const reviewDeviceRoles={n_top_stage_id:'N_TOP_STAGE',n_top_sample_id:'N_TOP_SAMPLE',n_top_access_id:'N_TOP_ACCESS',n_top_weather_id:'N_TOP_WEATHER',harvest_kernel_id:'HARVEST_KERNEL',harvest_phenology_id:'HARVEST_PHENOLOGY',harvest_access_id:'HARVEST_ACCESS',harvest_weather_id:'HARVEST_WEATHER',harvest_equipment_id:'HARVEST_EQUIPMENT'};
+const harvestReviewDeviceRoles=Object.freeze({
+ ...Object.fromEntries(Object.entries(reviewDeviceRoles).filter(([k])=>k.startsWith('harvest_'))),
+ harvest_risk_id:'HARVEST_RISK',harvest_calibration_id:'HARVEST_CALIBRATION',harvest_transport_id:'HARVEST_TRANSPORT',harvest_reception_id:'HARVEST_RECEPTION',harvest_drying_id:'HARVEST_DRYING',harvest_storage_id:'HARVEST_STORAGE'
+});
+// Only the independently verified registered harvest provider may compose
+// this read-only installation grant with the existing admitted product owner.
+// It has no irrigation/preseason/work execution resource lane.
+export function validManagerLocalHarvestReviewDeviceAdmissionV1(a,now=Date.now()){
+ const w=a?.modeled_work,d=a?.harvest_review_devices,route=a?.harvest_route_source_admission,until=Date.parse(a?.expires_at),roleKeys=Object.keys(harvestReviewDeviceRoles);
+ if(!a||a.mode!=='TEST_ONLY'||a.status!=='ACTIVE'||a.reference_only!==false||a.isolated_database!==true||a.external_sources_disabled!==true||a.production_hold!==true||a.physical_execution!==false||
+  !Number.isSafeInteger(until)||until<=now||until-now>3600000||!w||w.harvest_crop_code!=='CORN'||w.max_model_water_m3!==0||w.max_model_operations!==0||
+  !Number.isSafeInteger(w.generic_harvest_max_operations)||w.generic_harvest_max_operations<1||w.generic_harvest_max_operations>(route===undefined?2:16)||!positive(w.generic_harvest_max_total_kg)||w.generic_harvest_cost_semantics!=='UNKNOWN_TEST_ONLY_NO_FINANCIAL_AUTHORITY'||
+  !d||d.purpose!=='FIELD_SIMULATED_HARVEST_REVIEW_DEVICES_TEST_ONLY'||d.status!=='ACTIVE'||Object.keys(d).length!==6||
+  !d.devices||Object.keys(d.devices).length!==roleKeys.length||!roleKeys.every(k=>Object.hasOwn(d.devices,k)))return false;
+ const refs=[a.approval_ref,w.generic_harvest_approval_ref,w.generic_harvest_observation_approval_ref,w.generic_harvest_world_ref,d.approval_ref,d.installation_approval_ref,d.resource_approval_ref,...roleKeys.map(k=>d.devices[k])];
+ // Larger cumulative operation ceilings are already defined by the original
+ // generic modeled journal. Only the trusted registered provider forwards
+ // this separately verified current route source admission (not manager UI
+ // or an owner device form). Its original-byte verification remains there.
+ if(route!==undefined){
+  const flags={mode:'TEST_ONLY',source_lane:'SIMULATED_DEV_ONLY',isolated_database:true,external_sources_disabled:true,production_hold:true,physical_execution:false},names=['method','review','raw','sowing','weather_archive','thermal','world','run','route'];
+  const exact=(v,ks)=>!!v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===ks.length&&ks.every(k=>Object.hasOwn(v,k));
+  if(!validGenericModeledHarvestPolicyV1(w)||!Number.isSafeInteger(w.harvest_observation_limit)||w.harvest_observation_limit<w.generic_harvest_max_operations||w.harvest_observation_limit>16||
+   !exact(route,['schema','decision','status','workspace_approval_ref','generic_harvest_approval_ref','generic_harvest_observation_approval_ref','generic_harvest_world_ref','approved_at_ms','valid_until_ms','model_original','source_approvals','harvest_review_devices',...Object.keys(flags)])||
+   route.schema!=='geox.local-owner-independent-B-harvest-world.v1'||route.decision!=='AUTHORIZE_INDEPENDENT_B_MODEL_SOURCE_TEST_ONLY'||route.status!=='ACTIVE'||!Object.entries(flags).every(([k,v])=>route[k]===v)||
+   route.workspace_approval_ref!==a.approval_ref||route.generic_harvest_approval_ref!==w.generic_harvest_approval_ref||route.generic_harvest_observation_approval_ref!==w.generic_harvest_observation_approval_ref||route.generic_harvest_world_ref!==w.generic_harvest_world_ref||
+   !Number.isSafeInteger(route.approved_at_ms)||route.approved_at_ms>now||!Number.isSafeInteger(route.valid_until_ms)||route.valid_until_ms<=now||route.valid_until_ms>until||
+   !exact(route.model_original,['source_ref','source_sha256'])||!validId(route.model_original.source_ref)||!/^sha256:[a-f0-9]{64}$/.test(route.model_original.source_sha256)||
+   !exact(route.source_approvals,names)||!isDeepStrictEqual(route.harvest_review_devices,d))return false;
+  refs.push(...Object.values(route.source_approvals));
+ }
+ return refs.every(did)&&new Set(refs).size===refs.length;
+}
 const isoTime=x=>typeof x==='string'&&Number.isFinite(Date.parse(x))&&new Date(Date.parse(x)).toISOString()===x;
 const validEfficiencyShape=(d,a,now)=>efficiencyFields.every(k=>Object.hasOwn(d,k))&&did(d.efficiency_approval_ref)&&did(d.efficiency_source_ref)&&
  new Set([a.approval_ref,d.approval_ref,d.installation_approval_ref,d.resource_approval_ref,d.work_approval_ref,d.efficiency_approval_ref]).size===6&&
@@ -330,15 +363,146 @@ async function verifyDeviceDb(pool){
  FROM pg_roles WHERE rolname=current_user`)).rows;
  return q.length===1&&q[0].db==='geox_pv02_i1_test'&&q[0].ip==='127.0.0.1'&&q[0].port===55480&&q[0].role===q[0].session_role&&q[0].safe===true?q[0].role:null;
 }
+// Current scoped SQL snapshot only; callers must verify every native row
+// against independent installation/binding identity and current owner grant.
+// No credential secrets, write operations, authorities or durable cache.
+export async function readCurrentNativeHarvestReviewBindingRowsV1(client,scope,ids,skills){
+ if(!scopeMatches(scope,scope)||!Array.isArray(ids)||!ids.length||ids.length>32||!ids.every(validId)||new Set(ids).size!==ids.length||!Array.isArray(skills)||skills.length!==ids.length||!skills.every(validId)||typeof client?.query!=='function')return null;
+  const rows=(await client.query(`SELECT d.device_id,
+   (SELECT COALESCE(jsonb_agg(to_jsonb(z)),'[]'::jsonb) FROM
+    (SELECT field_id,bound_ts_ms FROM public.device_binding_index_v1 WHERE tenant_id=$1 AND device_id=d.device_id LIMIT 2) z) AS bounds,
+   (SELECT COALESCE(jsonb_agg(to_jsonb(z) ORDER BY z.occurred_at DESC),'[]'::jsonb) FROM
+    (SELECT fact_id,occurred_at,source,record_json FROM public.facts WHERE record_json->>'type'='device_bound_to_field_v1'
+     AND record_json#>>'{entity,tenant_id}'=$1 AND record_json#>>'{entity,device_id}'=d.device_id ORDER BY occurred_at DESC LIMIT 2) z) AS history,
+   r.registrations,
+   (SELECT COALESCE(jsonb_agg(to_jsonb(z) ORDER BY z.occurred_at DESC),'[]'::jsonb) FROM
+    (SELECT fact_id,occurred_at,source,record_json FROM public.facts WHERE source='control' AND record_json->>'type' IN ('device_credential_issued_v1','device_credential_revoked_v1')
+     AND record_json#>>'{entity,tenant_id}'=$1 AND record_json#>>'{entity,device_id}'=d.device_id AND record_json#>>'{payload,credential_id}'=r.registrations->0->>'credential_id'
+     ORDER BY occurred_at DESC LIMIT 2) z) AS credentials,
+   (SELECT COALESCE(jsonb_agg(to_jsonb(z)),'[]'::jsonb) FROM
+    (SELECT fact_id,source,record_json FROM public.facts WHERE record_json#>>'{payload,tenant_id}'=$1 AND record_json#>>'{payload,project_id}'=$2 AND record_json#>>'{payload,group_id}'=$3
+     AND record_json#>>'{payload,skill_id}'=d.skill_id AND record_json->>'type'='skill_definition_v1' ORDER BY occurred_at DESC LIMIT 2) z) AS definitions,
+   (SELECT COALESCE(jsonb_agg(to_jsonb(z)),'[]'::jsonb) FROM
+    (SELECT fact_id,source,record_json FROM public.facts WHERE record_json#>>'{payload,tenant_id}'=$1 AND record_json#>>'{payload,project_id}'=$2 AND record_json#>>'{payload,group_id}'=$3
+     AND record_json#>>'{payload,skill_id}'=d.skill_id AND record_json#>>'{payload,bind_target}'=d.device_id AND record_json->>'type'='skill_binding_v1' ORDER BY occurred_at DESC LIMIT 2) z) AS bindings
+   FROM unnest($4::text[],$5::text[]) AS d(device_id,skill_id)
+   CROSS JOIN LATERAL(SELECT COALESCE(jsonb_agg(to_jsonb(z) ORDER BY z.occurred_at DESC),'[]'::jsonb) AS registrations FROM
+    (SELECT f.fact_id,f.occurred_at,f.record_json,c.credential_id,c.issued_ts_ms FROM public.facts f
+     JOIN public.device_index_v1 i ON i.tenant_id=$1 AND i.device_id=d.device_id
+     JOIN public.device_credential_index_v1 c ON c.tenant_id=i.tenant_id AND c.device_id=i.device_id AND c.credential_id=i.last_credential_id
+     WHERE f.source='control' AND f.record_json->>'type'='device_registered_v1' AND f.record_json#>>'{entity,tenant_id}'=$1 AND f.record_json#>>'{entity,device_id}'=d.device_id
+     AND i.device_mode='simulator' AND i.last_credential_status='ACTIVE' AND c.status='ACTIVE' AND c.revoked_ts_ms IS NULL ORDER BY f.occurred_at DESC LIMIT 2) z) r`,[scope.tenant_id,scope.project_id,scope.group_id,ids,skills])).rows;
+  if(rows.length!==ids.length||new Set(rows.map(r=>r.device_id)).size!==ids.length||rows.some(r=>!ids.includes(r.device_id)))return null;
+  const capabilities=await readCurrentSimulatedReviewCapabilitiesV1(client,scope,ids);
+  if(!capabilities||capabilities.length!==ids.length)return null;
+ return {rows,capabilities};
+}
+// Shared native proof reader, used by the original isolated installer.
+// Explicit trusted installation pins, no registration/binding or permission
+// changes; the original resolver validates every current fact at each read.
+export function createNativeSimulatedDeviceBindingReaderV1({pool,scope,actor_id,d,installerActor,specs,installedResources,deviceIds,qualityDef,preseason=false,season=false,harvestReview=false,active,readConnectionGrant}){
+ const resolveBinding=async(client,device,retained)=>{
+  const grant=readConnectionGrant();if(!grant?.device_ids.includes(device))return null;
+  const bound=retained?retained.bounds:(await client.query('SELECT field_id,bound_ts_ms FROM public.device_binding_index_v1 WHERE tenant_id=$1 AND device_id=$2 LIMIT 2',[scope.tenant_id,device])).rows;
+  const b=bound[0],bt=integer(b?.bound_ts_ms);if(bound.length!==1||b.field_id!==scope.field_id||!bt||bt>=Date.now())return null;
+  const bindingId='bind_'+sha(['device_bound_to_field_v1',scope.tenant_id,device,scope.field_id].join('|'));
+  const history=retained?retained.history:(await client.query(`SELECT fact_id,occurred_at,source,record_json FROM public.facts WHERE record_json->>'type'='device_bound_to_field_v1'
+    AND record_json#>>'{entity,tenant_id}'=$1 AND record_json#>>'{entity,device_id}'=$2 ORDER BY occurred_at DESC LIMIT 2`,[scope.tenant_id,device])).rows;
+  const h=history[0],p=h?.record_json?.payload,e=h?.record_json?.entity;
+  if(history.length!==1||h.fact_id!==bindingId||h.source!=='control'||ts(h.occurred_at)!==bt||e?.field_id!==scope.field_id||p?.bound_ts_ms!==bt||
+    p.actor_id!==actor_id||p.approval_ref!==d.approval_ref||p.source_lane!=='SIMULATED_DEV_ONLY'||p.test_only!==true||p.action_authority!==false)return null;
+  const rr=retained?retained.registrations:(await client.query(`SELECT f.fact_id,f.occurred_at,f.record_json,c.credential_id,c.issued_ts_ms FROM public.facts f
+     JOIN public.device_index_v1 i ON i.tenant_id=$1 AND i.device_id=$2
+     JOIN public.device_credential_index_v1 c ON c.tenant_id=i.tenant_id AND c.device_id=i.device_id AND c.credential_id=i.last_credential_id
+     WHERE f.source='control' AND f.record_json->>'type'='device_registered_v1' AND f.record_json#>>'{entity,tenant_id}'=$1 AND f.record_json#>>'{entity,device_id}'=$2
+     AND i.device_mode='simulator' AND i.last_credential_status='ACTIVE' AND c.status='ACTIVE' AND c.revoked_ts_ms IS NULL ORDER BY f.occurred_at DESC LIMIT 2`,[scope.tenant_id,device])).rows;
+  const reg=rr[0],issued=integer(reg?.issued_ts_ms),template=specs.find(x=>x.device_id===device)?.device_template;
+  const rp=reg?.record_json?.payload;
+  if(rr.length!==1||!validId(reg.fact_id)||!validId(reg.credential_id)||!issued||rp?.device_mode!=='simulator'||rp.device_template!==template||rp.actor_id!==installerActor||rp.token_id!==d.installation_approval_ref)return null;
+  const cr=retained?retained.credentials:(await client.query(`SELECT fact_id,occurred_at,source,record_json FROM public.facts WHERE record_json->>'type' IN ('device_credential_issued_v1','device_credential_revoked_v1')
+    AND record_json#>>'{entity,tenant_id}'=$1 AND record_json#>>'{entity,device_id}'=$2 AND record_json#>>'{payload,credential_id}'=$3 ORDER BY occurred_at DESC LIMIT 2`,[scope.tenant_id,device,reg.credential_id])).rows;
+  const cred=cr[0],cp=cred?.record_json?.payload;
+  if(cr.length!==1||cred.source!=='control'||cred.record_json.type!=='device_credential_issued_v1'||cp?.status!=='ACTIVE'||cp.issued_ts_ms!==issued||ts(cred.occurred_at)!==issued||
+    cp.actor_id!==installerActor||cp.token_id!==d.installation_approval_ref)return null;
+  const stock=(preseason||season)&&[d.seed_drill_id,d.fertilizer_applicator_id].includes(device)?await readCurrentSimulatedStockCapabilityV1(client,scope,device):null;
+  const review=template==='simulated_review_source'?(retained?retained.capability:await readCurrentSimulatedReviewCapabilityV1(client,scope,device)):null;
+  const caps=stock?[stock]:review?[review]:await resolveCurrentDeviceObservationCapabilitiesV1(client,scope,[device],[{device_id:device,bound_ts_ms:Math.max(bt,issued),device_mode:'simulator'}],'SIMULATED_TEST_ONLY',true);
+  const cap=caps[0];
+  if(caps.length!==1||cap.template_code!==template||cap.registration_fact_id!==reg.fact_id||
+    (review&&review.role!==specs.find(x=>x.device_id===device)?.role)||(!stock&&!review&&!cap.skill_refs.some(x=>x.skill_id===qualitySkill&&x.definition_fact_id===qualityDef.fact_id)))return null;
+  // Native resource Skill and its current binding independently retained.
+  let resourceProof=null;
+  const installedResource=installedResources.get(device);
+  if(installedResource){
+   const latest=retained?retained.definitions:(await client.query(`SELECT fact_id,source,record_json FROM public.facts WHERE record_json#>>'{payload,tenant_id}'=$1
+     AND record_json#>>'{payload,project_id}'=$2 AND record_json#>>'{payload,group_id}'=$3 AND record_json#>>'{payload,skill_id}'=$4
+     AND record_json->>'type'='skill_definition_v1' ORDER BY occurred_at DESC LIMIT 2`,[scope.tenant_id,scope.project_id,scope.group_id,installedResource.skill])).rows;
+   const bind=retained?retained.bindings:(await client.query(`SELECT fact_id,source,record_json FROM public.facts WHERE record_json#>>'{payload,tenant_id}'=$1
+     AND record_json#>>'{payload,project_id}'=$2 AND record_json#>>'{payload,group_id}'=$3 AND record_json#>>'{payload,skill_id}'=$4
+     AND record_json#>>'{payload,bind_target}'=$5 AND record_json->>'type'='skill_binding_v1' ORDER BY occurred_at DESC LIMIT 2`,[scope.tenant_id,scope.project_id,scope.group_id,installedResource.skill,device])).rows;
+   if(latest.length!==1||latest[0].fact_id!==installedResource.def.fact_id||latest[0].source!=='api/skill_registry/v1'||bind.length!==1||bind[0].fact_id!==installedResource.binding.fact_id||
+     bind[0].source!=='api/skill_registry/v1'||bind[0].record_json.payload.status!=='ACTIVE')return null;
+   resourceProof={definition_fact_id:latest[0].fact_id,binding_fact_id:bind[0].fact_id};
+  }
+  if(!active())return null;
+  const native_binding_sha256=digest({binding_fact_id:h.fact_id,binding_record:h.record_json,registration_fact_id:reg.fact_id,credential_fact_id:cred.fact_id,issued_ts_ms:issued,skill_refs:cap.skill_refs,resource_skill:resourceProof});
+  return {device_id:device,field_bound_ts_ms:bt,registration_fact_id:reg.fact_id,template_code:template,skill_refs:cap.skill_refs,binding_fact_id:bindingId,admitted_since_ms:cap.admitted_since_ms,...(review?{role:review.role}:{}),...(resourceProof?{native_binding_sha256}: {})};
+ };
+ const readDeviceBinding=async(device=d.soil_probe_id,tx)=>{
+  if(!active())return null;let client;
+  // The existing native writer owns the supplied transaction. Read the
+  // exact current binding/Skill/credential there; never start a nested tx.
+  if(tx!==undefined){try{return harvestReview&&typeof tx?.query==='function'&&active()?await resolveBinding(tx,device):null;}catch{return null;}}
+  try{
+   client=await pool.connect();await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+   const first=await resolveBinding(client,device);await client.query('COMMIT');
+   if(!first||!active())return null;
+   const current=await resolveBinding(client,device);
+   return current&&isDeepStrictEqual(current,first)&&active()?first:null;
+  }catch{await client?.query('ROLLBACK').catch(()=>{});return null;}finally{client?.release();}
+ };
+ // Same original native binding validator; no fabricated rows or
+ // cross-tick cache. Per-device bounded SQL queries are collected in one
+ // actual statement, plus the original DEVICE role batch (two statements).
+ const resolveBindingBatch=async(client,ids)=>{
+  if(!harvestReview||!active()||!Array.isArray(ids)||!ids.length||ids.length>deviceIds.length||new Set(ids).size!==ids.length||!ids.every(id=>deviceIds.includes(id)))return null;
+  const skills=ids.map(id=>installedResources.get(id)?.skill);
+  if(!skills.every(validId))return null;
+  const snapshot=await readCurrentNativeHarvestReviewBindingRowsV1(client,scope,ids,skills);
+  if(!active()||!snapshot)return null;
+  const {rows,capabilities}=snapshot;
+  const result=[];
+  for(const device of ids){
+   const retained=rows.find(r=>r.device_id===device),capability=capabilities.find(r=>r.device_id===device);
+   if(!retained||!capability||!['bounds','history','registrations','credentials','definitions','bindings'].every(k=>Array.isArray(retained[k])))return null;
+   const proof=await resolveBinding(client,device,{...retained,capability});
+   if(!proof)return null;result.push(proof);
+  }
+  return active()?result:null;
+ };
+ const readDeviceBindings=async(ids,tx)=>{
+  if(!harvestReview||!active())return null;let client;
+  try{
+   if(tx!==undefined)return typeof tx?.query==='function'?await resolveBindingBatch(tx,ids):null;
+   client=await pool.connect();await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+   const first=await resolveBindingBatch(client,ids);await client.query('COMMIT');
+   if(!first||!active())return null;
+   const current=await resolveBindingBatch(client,ids);
+   return current&&isDeepStrictEqual(current,first)&&active()?first:null;
+  }catch{await client?.query('ROLLBACK').catch(()=>{});return null;}finally{client?.release();}
+ };
+ return Object.freeze({readDeviceBinding,readDeviceBindings});
+}
 export function prepareManagerLocalPreseasonDevicesV1(config){return prepareManagerLocalSimulatedDevicesV1({...config,preseason:true});}
 export function prepareManagerLocalSeasonDevicesV1(config){return prepareManagerLocalSimulatedDevicesV1({...config,season:true});}
-export async function prepareManagerLocalSimulatedDevicesV1({pool,writerPool,installationPool,profile,readAdmission,preseason=false,season=false}){
+export function prepareManagerLocalHarvestReviewDevicesV1(config){return prepareManagerLocalSimulatedDevicesV1({...config,preseason:false,season:false,harvestReview:true});}
+export async function prepareManagerLocalSimulatedDevicesV1({pool,writerPool,installationPool,profile,readAdmission,preseason=false,season=false,harvestReview=false}){
  must(process.env.NODE_ENV!=='production'&&[pool,writerPool,installationPool].every(p=>typeof p?.query==='function'&&typeof p?.connect==='function')&&
   pool!==writerPool&&pool!==installationPool&&writerPool!==installationPool&&typeof readAdmission==='function','ISOLATED_SIMULATED_DEVICES_REQUIRED');
- const initial=structuredClone(readAdmission()),d=initial?.modeled_work?.devices,scope={...profile.scope,field_id:profile.field_id},actor_id='fdw_'+profile.subject;
- const validAdmission=season?validManagerLocalSeasonDeviceAdmissionV1:preseason?validManagerLocalPreseasonDeviceAdmissionV1:validManagerLocalSimulatedDeviceAdmissionV1;
+ const initial=structuredClone(readAdmission()),d=harvestReview?initial?.harvest_review_devices:initial?.modeled_work?.devices,scope={...profile.scope,field_id:profile.field_id},actor_id='fdw_'+profile.subject;
+ const validAdmission=harvestReview?validManagerLocalHarvestReviewDeviceAdmissionV1:season?validManagerLocalSeasonDeviceAdmissionV1:preseason?validManagerLocalPreseasonDeviceAdmissionV1:validManagerLocalSimulatedDeviceAdmissionV1;
  must(validAdmission(initial)&&scopeMatches(scope,scope)&&validId(actor_id),'ISOLATED_SIMULATED_DEVICE_INSTALLATION_NOT_ADMITTED');
- const until=Date.parse(initial.expires_at),installerActor='TEST_ONLY-device-installer-'+sha(d.installation_approval_ref).slice(0,16);
+ const until=harvestReview&&initial.harvest_route_source_admission?Math.min(Date.parse(initial.expires_at),initial.harvest_route_source_admission.valid_until_ms):Date.parse(initial.expires_at),installerActor='TEST_ONLY-device-installer-'+sha(d.installation_approval_ref).slice(0,16);
  let closed=false,activeConsent=null;
  const active=()=>{try{const a=readAdmission();return !closed&&validAdmission(a)&&isDeepStrictEqual(a,initial);}catch{return false;}};
  const roles=await Promise.all([verifyDeviceDb(pool),verifyDeviceDb(writerPool),verifyDeviceDb(installationPool)]);
@@ -348,7 +512,7 @@ export async function prepareManagerLocalSimulatedDevicesV1({pool,writerPool,ins
  WHERE record_json->>'type'='skill_definition_v1' AND record_json#>>'{payload,tenant_id}'=$1 AND record_json#>>'{payload,project_id}'=$2
  AND record_json#>>'{payload,group_id}'=$3 AND record_json#>>'{payload,skill_id}'=$4 ORDER BY occurred_at DESC LIMIT 2`,[scope.tenant_id,scope.project_id,scope.group_id,skill])).rows;
  const triple=Object.fromEntries(keys.slice(0,3).map(k=>[k,scope[k]]));
- const specs=[{device_id:d.soil_probe_id,display_name:'TEST_ONLY 独立模拟土壤探针',device_template:'soil_probe'},...((preseason||season)?[
+ const specs=harvestReview?Object.entries(harvestReviewDeviceRoles).map(([key,role])=>({device_id:d.devices[key],display_name:'TEST_ONLY 独立模拟 '+role,device_template:'simulated_review_source',role,review:true,skill:'geox.simulated-review.'+role.toLowerCase()})):[{device_id:d.soil_probe_id,display_name:'TEST_ONLY 独立模拟土壤探针',device_template:'soil_probe'},...((preseason||season)?[
   {device_id:d.seed_drill_id,display_name:'TEST_ONLY 独立模拟播种机',device_template:'simulated_seed_drill',role:'SEED_STOCK',skill:'geox.simulated-resource.seed_stock'},
   {device_id:d.fertilizer_applicator_id,display_name:'TEST_ONLY 独立模拟施肥机',device_template:'simulated_fertilizer_applicator',role:'N_STOCK',skill:'geox.simulated-resource.n_stock'}
  ]:[]),...(!preseason?[{device_id:d.reservoir_id,display_name:'TEST_ONLY 独立模拟供水设备',device_template:'flow_meter',role:'WATER_RESERVOIR',skill:resourceSkill}]:[]),...(season?[
@@ -357,12 +521,12 @@ export async function prepareManagerLocalSimulatedDevicesV1({pool,writerPool,ins
  ]:[]),...(season&&d.review_sources?Object.entries(reviewDeviceRoles).map(([key,role])=>({device_id:d.review_sources[key],display_name:'TEST_ONLY 独立模拟 '+role,device_template:'simulated_review_source',role,review:true,skill:'geox.simulated-review.'+role.toLowerCase()})):[])];
  const deviceIds=specs.map(x=>x.device_id),resourceSpecs=specs.filter(x=>x.role),installedResources=new Map();
  const installed=await installationPool.query('SELECT device_id FROM public.device_index_v1 WHERE tenant_id=$1 AND device_id=ANY($2::text[])',[scope.tenant_id,deviceIds]);
- must(!installed.rows.length&&!(await definitions(qualitySkill)).length&&!(await Promise.all(resourceSpecs.map(x=>definitions(x.skill)))).some(x=>x.length)&&active(),'ISOLATED_DEVICE_INSTALLATION_NOT_FRESH');
+ must(!installed.rows.length&&(harvestReview||!(await definitions(qualitySkill)).length)&&!(await Promise.all(resourceSpecs.map(x=>definitions(x.skill)))).some(x=>x.length)&&active(),'ISOLATED_DEVICE_INSTALLATION_NOT_FRESH');
  // Independent reviewed Skill installation. Same original registry write
  // contract, no generic manager Skill registration or control capability.
  // The built-in native device template binds the existing quality Skill.
  // No measurement support/calibration/field equivalence is granted here.
- const qualityDef=await appendSkillDefinitionFact(installationPool,{...triple,skill_id:qualitySkill,version:'v1',display_name:'TEST_ONLY existing sensor quality observation Skill',category:'OBSERVABILITY',status:'ACTIVE',scope_type:'TENANT',rollout_mode:'DIRECT',trigger_stage:'before_recommendation',
+ const qualityDef=harvestReview?null:await appendSkillDefinitionFact(installationPool,{...triple,skill_id:qualitySkill,version:'v1',display_name:'TEST_ONLY existing sensor quality observation Skill',category:'OBSERVABILITY',status:'ACTIVE',scope_type:'TENANT',rollout_mode:'DIRECT',trigger_stage:'before_recommendation',
   input_schema_digest:sha('existing-observation-physical-quality-v1'),output_schema_digest:sha('existing-observation-quality-v1'),enabled:true,capabilities:['sensor_quality_inference_v1']});
  must(active(),'ISOLATED_DEVICE_INSTALLATION_REVOKED');
  for(const x of resourceSpecs){
@@ -394,7 +558,7 @@ export async function prepareManagerLocalSimulatedDevicesV1({pool,writerPool,ins
  }
  const none=await installationPool.query('SELECT device_id FROM public.device_binding_index_v1 WHERE tenant_id=$1 AND device_id=ANY($2::text[])',[scope.tenant_id,deviceIds]);
  must(!none.rows.length&&active(),'ISOLATED_DEVICE_INSTALLATION_MUST_REMAIN_UNBOUND');
- const readConnectionGrant=()=>active()?{...scope,actor_id,status:'ACTIVE',mode:'TEST_ONLY',approval_ref:d.approval_ref,valid_until:initial.expires_at,device_ids:deviceIds,device_roles:Object.fromEntries(specs.map(x=>[x.device_id,{
+ const readConnectionGrant=()=>active()?{...scope,actor_id,status:'ACTIVE',mode:'TEST_ONLY',approval_ref:d.approval_ref,valid_until:harvestReview&&initial.harvest_route_source_admission?new Date(until).toISOString():initial.expires_at,device_ids:deviceIds,device_roles:Object.fromEntries(specs.map(x=>[x.device_id,{
   role:x.role??(x.device_id===d.weather_station_id?'WEATHER_STATION':x.device_id===d.rootzone_probe_id||!preseason&&!season?'ROOTZONE_PROBE':'SEEDBED_PROBE'),
   template_code:x.device_template,installation_actor_id:installerActor,installation_approval_ref:d.installation_approval_ref
  }]))}:null;
@@ -402,63 +566,8 @@ export async function prepareManagerLocalSimulatedDevicesV1({pool,writerPool,ins
   resolveGrant(a){return a?.actor_id===actor_id&&a.action==='READ_FIELD_RESOURCES'&&scopeMatches(a,scope)&&a.valid_until_ms>Date.now()?readConnectionGrant():null;}});
  // Read-only exact native installation/current connection references. Grant
  // and active credential independently rechecked; no binding is written.
- const resolveBinding=async(client,device)=>{
-  const grant=readConnectionGrant();if(!grant?.device_ids.includes(device))return null;
-  const bound=(await client.query('SELECT field_id,bound_ts_ms FROM public.device_binding_index_v1 WHERE tenant_id=$1 AND device_id=$2 LIMIT 2',[scope.tenant_id,device])).rows;
-  const b=bound[0],bt=integer(b?.bound_ts_ms);if(bound.length!==1||b.field_id!==scope.field_id||!bt||bt>=Date.now())return null;
-  const bindingId='bind_'+sha(['device_bound_to_field_v1',scope.tenant_id,device,scope.field_id].join('|'));
-  const history=(await client.query(`SELECT fact_id,occurred_at,source,record_json FROM public.facts WHERE record_json->>'type'='device_bound_to_field_v1'
-    AND record_json#>>'{entity,tenant_id}'=$1 AND record_json#>>'{entity,device_id}'=$2 ORDER BY occurred_at DESC LIMIT 2`,[scope.tenant_id,device])).rows;
-  const h=history[0],p=h?.record_json?.payload,e=h?.record_json?.entity;
-  if(history.length!==1||h.fact_id!==bindingId||h.source!=='control'||ts(h.occurred_at)!==bt||e?.field_id!==scope.field_id||p?.bound_ts_ms!==bt||
-    p.actor_id!==actor_id||p.approval_ref!==d.approval_ref||p.source_lane!=='SIMULATED_DEV_ONLY'||p.test_only!==true||p.action_authority!==false)return null;
-  const rr=(await client.query(`SELECT f.fact_id,f.occurred_at,f.record_json,c.credential_id,c.issued_ts_ms FROM public.facts f
-     JOIN public.device_index_v1 i ON i.tenant_id=$1 AND i.device_id=$2
-     JOIN public.device_credential_index_v1 c ON c.tenant_id=i.tenant_id AND c.device_id=i.device_id AND c.credential_id=i.last_credential_id
-     WHERE f.source='control' AND f.record_json->>'type'='device_registered_v1' AND f.record_json#>>'{entity,tenant_id}'=$1 AND f.record_json#>>'{entity,device_id}'=$2
-     AND i.device_mode='simulator' AND i.last_credential_status='ACTIVE' AND c.status='ACTIVE' AND c.revoked_ts_ms IS NULL ORDER BY f.occurred_at DESC LIMIT 2`,[scope.tenant_id,device])).rows;
-  const reg=rr[0],issued=integer(reg?.issued_ts_ms),template=specs.find(x=>x.device_id===device)?.device_template;
-  const rp=reg?.record_json?.payload;
-  if(rr.length!==1||!validId(reg.fact_id)||!validId(reg.credential_id)||!issued||rp?.device_mode!=='simulator'||rp.device_template!==template||rp.actor_id!==installerActor||rp.token_id!==d.installation_approval_ref)return null;
-  const cr=(await client.query(`SELECT fact_id,occurred_at,source,record_json FROM public.facts WHERE record_json->>'type' IN ('device_credential_issued_v1','device_credential_revoked_v1')
-    AND record_json#>>'{entity,tenant_id}'=$1 AND record_json#>>'{entity,device_id}'=$2 AND record_json#>>'{payload,credential_id}'=$3 ORDER BY occurred_at DESC LIMIT 2`,[scope.tenant_id,device,reg.credential_id])).rows;
-  const cred=cr[0],cp=cred?.record_json?.payload;
-  if(cr.length!==1||cred.source!=='control'||cred.record_json.type!=='device_credential_issued_v1'||cp?.status!=='ACTIVE'||cp.issued_ts_ms!==issued||ts(cred.occurred_at)!==issued||
-    cp.actor_id!==installerActor||cp.token_id!==d.installation_approval_ref)return null;
-  const stock=(preseason||season)&&[d.seed_drill_id,d.fertilizer_applicator_id].includes(device)?await readCurrentSimulatedStockCapabilityV1(client,scope,device):null;
-  const review=template==='simulated_review_source'?await readCurrentSimulatedReviewCapabilityV1(client,scope,device):null;
-  const caps=stock?[stock]:review?[review]:await resolveCurrentDeviceObservationCapabilitiesV1(client,scope,[device],[{device_id:device,bound_ts_ms:Math.max(bt,issued),device_mode:'simulator'}],'SIMULATED_TEST_ONLY',true);
-  const cap=caps[0];
-  if(caps.length!==1||cap.template_code!==template||cap.registration_fact_id!==reg.fact_id||
-    (review&&review.role!==specs.find(x=>x.device_id===device)?.role)||(!stock&&!review&&!cap.skill_refs.some(x=>x.skill_id===qualitySkill&&x.definition_fact_id===qualityDef.fact_id)))return null;
-  // Native resource Skill and its current binding independently retained.
-  let resourceProof=null;
-  const installedResource=installedResources.get(device);
-  if(installedResource){
-   const latest=(await client.query(`SELECT fact_id,source,record_json FROM public.facts WHERE record_json#>>'{payload,tenant_id}'=$1
-     AND record_json#>>'{payload,project_id}'=$2 AND record_json#>>'{payload,group_id}'=$3 AND record_json#>>'{payload,skill_id}'=$4
-     AND record_json->>'type'='skill_definition_v1' ORDER BY occurred_at DESC LIMIT 2`,[scope.tenant_id,scope.project_id,scope.group_id,installedResource.skill])).rows;
-   const bind=(await client.query(`SELECT fact_id,source,record_json FROM public.facts WHERE record_json#>>'{payload,tenant_id}'=$1
-     AND record_json#>>'{payload,project_id}'=$2 AND record_json#>>'{payload,group_id}'=$3 AND record_json#>>'{payload,skill_id}'=$4
-     AND record_json#>>'{payload,bind_target}'=$5 AND record_json->>'type'='skill_binding_v1' ORDER BY occurred_at DESC LIMIT 2`,[scope.tenant_id,scope.project_id,scope.group_id,installedResource.skill,device])).rows;
-   if(latest.length!==1||latest[0].fact_id!==installedResource.def.fact_id||latest[0].source!=='api/skill_registry/v1'||bind.length!==1||bind[0].fact_id!==installedResource.binding.fact_id||
-     bind[0].source!=='api/skill_registry/v1'||bind[0].record_json.payload.status!=='ACTIVE')return null;
-   resourceProof={definition_fact_id:latest[0].fact_id,binding_fact_id:bind[0].fact_id};
-  }
-  if(!active())return null;
-  const native_binding_sha256=digest({binding_fact_id:h.fact_id,binding_record:h.record_json,registration_fact_id:reg.fact_id,credential_fact_id:cred.fact_id,issued_ts_ms:issued,skill_refs:cap.skill_refs,resource_skill:resourceProof});
-  return {device_id:device,field_bound_ts_ms:bt,registration_fact_id:reg.fact_id,template_code:template,skill_refs:cap.skill_refs,binding_fact_id:bindingId,admitted_since_ms:cap.admitted_since_ms,...(review?{role:review.role}:{}),...(resourceProof?{native_binding_sha256}: {})};
- };
- const readDeviceBinding=async(device=d.soil_probe_id)=>{
-  if(!active())return null;let client;
-  try{
-   client=await pool.connect();await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
-   const first=await resolveBinding(client,device);await client.query('COMMIT');
-   if(!first||!active())return null;
-   const current=await resolveBinding(client,device);
-   return current&&isDeepStrictEqual(current,first)&&active()?first:null;
-  }catch{await client?.query('ROLLBACK').catch(()=>{});return null;}finally{client?.release();}
- };
+ const {readDeviceBinding,readDeviceBindings}=createNativeSimulatedDeviceBindingReaderV1({pool,scope,actor_id,d,installerActor,specs,installedResources,deviceIds,qualityDef,preseason,season,harvestReview,active,readConnectionGrant});
+ if(harvestReview)return Object.freeze({simulatedDeviceConnection,device_ids:Object.freeze([...deviceIds]),readConnectionGrant,readDeviceBinding,readDeviceBindings,close(){closed=true;}});
  // Original native device/Skill/connection path; quantities and ordering
  // belong only to the current scientific plan and FOP.
  async function preparePreseason(consent,current,serviceCurrent,fieldSource,sharedJournal){

@@ -71,8 +71,12 @@ test(generic?'normal common host generic bounded capability responds to distinct
  await page.getByLabel('实际作物季开始日期').fill(world.sowing_date);await page.getByLabel('预计作物季结束日期').fill('2027-01-31');
  // Handoff does not claim a scientific stage; the independently retained
  // modeled history and existing Skill must derive actual test-world stage.
- await action('暂不清楚').click();await page.getByLabel('实际播种日',{exact:true}).fill(world.sowing_date);
- input('ACTIVE_SEASON_HANDOFF',{manager_stage:'UNKNOWN',declared_sowing_date:world.sowing_date});
+ const omitUnknownStage=process.env.GEOX_TEST_D36_UNKNOWN_STAGE==='1';
+ if(omitUnknownStage)assert.equal(await page.getByLabel('经理自报生育阶段',{exact:true}).inputValue(),'');
+ else await action('暂不清楚').click();
+ await page.getByLabel('实际播种日',{exact:true}).fill(world.sowing_date);
+ input('ACTIVE_SEASON_HANDOFF',{manager_stage:omitUnknownStage?'NOT_DECLARED':'EXPLICIT_UNKNOWN',declared_sowing_date:world.sowing_date});
+
  await page.getByText('补充生产目标与品种（选填）',{exact:true}).click();await page.getByLabel('计划收获商品',{exact:true}).selectOption('GRAIN_MAIZE');
  await page.getByLabel('计划种植面积 ha',{exact:true}).fill(String(w.source.area_ha));await page.getByLabel('目标产量 t/ha',{exact:true}).fill('10');
  await page.getByText('作物目标与经营约束（可选）',{exact:true}).click();await page.getByLabel('每日灌溉上限 mm',{exact:true}).fill(String(w.devices.max_depth_mm));
@@ -81,6 +85,13 @@ test(generic?'normal common host generic bounded capability responds to distinct
  assert.equal(p.payload.manager_reported_sowing.earliest_date,world.sowing_date);assert.equal(p.payload.manager_reported_sowing.latest_date,world.sowing_date);
  assert.equal(p.payload.targets.planned_area_ha,w.source.area_ha);assert.equal(p.payload.targets.yield_kg_per_ha,10000);input('PRODUCTION_PLAN_AND_SEASON_SAVE',{daily_irrigation_cap_mm:w.devices.max_depth_mm});
  const prefix='/api/v1/manager/fields/'+p.payload.field_id,uri=prefix+'/programs/'+p.payload.program_id+'/autonomous-trial',seedUri=prefix+'/seasons/'+p.payload.season_id+'/production-inputs';
+ if(omitUnknownStage){
+  assert.equal(Object.hasOwn(response.request().postDataJSON().active_season_intake,'manager_reported_stage'),false);
+  const readback=(await read(prefix+'/programs')).item;
+  assert.equal(readback.active_season_declarations?.[p.payload.season_id],undefined);
+  assert.deepEqual(readback.active_season_sowing_dates?.[p.payload.season_id],p.payload.manager_reported_sowing);
+ }
+
  await action('拍照补充种子标签').click();const seed=rect('种子资料');await seed.getByRole('button',{name:'录入资料',exact:true}).click();
  const preview=page.waitForResponse(r=>new URL(r.url()).pathname===seedUri&&r.request().method()==='POST'&&r.request().postDataJSON()?.mode==='PREVIEW_SEED_LABEL');
  await seed.getByRole('region',{name:'扫描种子标签'}).locator('input[type=file]').setInputFiles(new URL('./fixtures/TEST_ONLY-D23-MAIZE-FAO-PHONE.jpg',import.meta.url).pathname);
@@ -215,7 +226,7 @@ test(generic?'normal common host generic bounded capability responds to distinct
   assert.equal(evidence.summary.observed_test_manager_ui_business_inputs,connectionEvidence.mode==='COLLECTION'?10:11);
   assert.equal(evidence.summary.manager_business_http_success,connectionEvidence.mode==='COLLECTION'?8:9);
  }
- const report={status:generic?'PASS_D32_NORMAL_COMMON_GENERIC_MODEL_DISTINCT_NATIVE_SOURCE_OCCURRENCES':d25?'PASS_D25_NORMAL_HOST_TWO_ACTUAL_HOURS_ONE_CONSENT_MODELED_RESULTS':d24?'PASS_D24_NORMAL_HOST_BOUND_SINGLE_FACILITY_MODEL_RESULT':'PASS_D23_NORMAL_HOST_CURRENT_REFERENCE_HOLD_NO_WORK',program_fact_id:p.fact_id,no_plan_or_field_preseed:true,actual_closed_hour:new Date(H).toISOString(),...(generic?{actual_closed_hours:currentBound.actualHours,all_observed_source_hours:currentBound.allSourceHours,generic_model_cap:{max_operations:w.max_model_operations,max_water_m3:w.max_model_water_m3,max_cost:w.generic_model_max_cost,currency:w.generic_model_currency},cap_is_safety_limit_not_execution_target:true}:d25?{actual_closed_hours:hours}:{}),seed_original_sha256:recognized.original_sha256,device_connection_evidence:connectionEvidence,connected_simulated_devices:2,manager_start_authorizations:1,background_browser_closed:true,background_logged_out:true,background_isolated_api_mutations:mutationsAfter-mutationsBefore,checkpoint_before:before.checkpoint,checkpoint_after:after.checkpoint,references:after.references,outcome:after.outcome,model_receipt:receipt,...(durable?{durable_model_evidence:durable}:{}),terminal_state:stopped.state,physical_execution:false,production_hold:true,actual_business_complete:false,ledger:evidence};
+ const report={status:generic?'PASS_D32_NORMAL_COMMON_GENERIC_MODEL_DISTINCT_NATIVE_SOURCE_OCCURRENCES':d25?'PASS_D25_NORMAL_HOST_TWO_ACTUAL_HOURS_ONE_CONSENT_MODELED_RESULTS':d24?'PASS_D24_NORMAL_HOST_BOUND_SINGLE_FACILITY_MODEL_RESULT':'PASS_D23_NORMAL_HOST_CURRENT_REFERENCE_HOLD_NO_WORK',program_fact_id:p.fact_id,no_plan_or_field_preseed:true,...(omitUnknownStage?{manager_stage_declaration_absent_verified:true,independent_known_sowing_date_preserved:true}:{}),actual_closed_hour:new Date(H).toISOString(),...(generic?{actual_closed_hours:currentBound.actualHours,all_observed_source_hours:currentBound.allSourceHours,generic_model_cap:{max_operations:w.max_model_operations,max_water_m3:w.max_model_water_m3,max_cost:w.generic_model_max_cost,currency:w.generic_model_currency},cap_is_safety_limit_not_execution_target:true}:d25?{actual_closed_hours:hours}:{}),seed_original_sha256:recognized.original_sha256,device_connection_evidence:connectionEvidence,connected_simulated_devices:2,manager_start_authorizations:1,background_browser_closed:true,background_logged_out:true,background_isolated_api_mutations:mutationsAfter-mutationsBefore,checkpoint_before:before.checkpoint,checkpoint_after:after.checkpoint,references:after.references,outcome:after.outcome,model_receipt:receipt,...(durable?{durable_model_evidence:durable}:{}),terminal_state:stopped.state,physical_execution:false,production_hold:true,actual_business_complete:false,ledger:evidence};
  if(evidenceFile)await writeFile(evidenceFile,JSON.stringify(report,null,2),{mode:0o600});
  console.log(JSON.stringify({...report,ledger:evidence.summary}));completed=true;
  }catch(e){

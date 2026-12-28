@@ -6,7 +6,7 @@ type Draft=ReturnType<typeof preparePreseasonSoilWorkDraftV1>;
 type Saved=Omit<Draft,"persisted"> & {persisted:true};
 type Intent={request_id:string;expected_program_fact_id:string;basis_fact_id:string;reason:string;responsible_party:string|null}&DeclaredSoilWorkDetailsV1;
 type Db={query:(sql:string,args?:any[])=>Promise<{rows:any[];rowCount:number|null}>};
-export type ManagerWorkPortsV1={exact:(program:string,fact:string)=>Promise<Input["currentProgram"]>;current:(program:string)=>Promise<Input["currentProgram"]>;basis:(fact:string)=>Promise<Input["basis"]>;assertCurrentCandidate?:(draft:Saved)=>Promise<void>;assertCurrentMeasure?:(draft:Saved)=>Promise<void>;check:()=>void};
+export type ManagerWorkPortsV1={exact:(program:string,fact:string)=>Promise<Input["currentProgram"]>;current:(program:string)=>Promise<Input["currentProgram"]>;basis:(fact:string)=>Promise<Input["basis"]>;assertCurrentCandidate?:(draft:Saved)=>Promise<void>;assertCurrentMeasure?:(draft:Saved)=>Promise<void>;assertManualRequestCurrent?:(draft:Saved)=>Promise<void>;check:()=>void};
 const sourceFor=(lane:ManagerWorkLaneV1)=>lane==="PRODUCTION"?"manager/field-program/production-measure/v1":"manager/field-program/soil-work/v1";
 const id=(x:unknown):x is string=>typeof x==="string"&&/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(x);
 const scopeKeys=["tenant_id","project_id","group_id","field_id"] as const;
@@ -45,6 +45,7 @@ export async function savePreseasonSoilWorkV1(c:Db,a:Input["scope"],program:stri
  const lock=await c.query("SELECT field_id FROM public.field_index_v1 WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id=$4 FOR UPDATE",scopeKeys.map(k=>a[k]));
  if(lock.rows.length!==1)return fail(404,"NOT_FOUND");
  const d=await prepare(a,program,i,ports,lane,autonomous_origin);
+ if(d.autonomous_creation?.manual_request){if(!ports.assertManualRequestCurrent)return fail(409,'MANUAL_REQUEST_CURRENT_PERMIT_REQUIRED');await ports.assertManualRequestCurrent(d);}
  const prior=await c.query(`SELECT fact_id,occurred_at,record_json FROM public.facts WHERE ${where} AND fact_id=$8 LIMIT 2`,[...scoped(a,program,lane),d.work_id]);
  if(prior.rows.length){
   if(prior.rows.length!==1)return fail(409,"WORK_STORED_IDENTITY_INVALID");

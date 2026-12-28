@@ -237,6 +237,46 @@ registration service, a new role, a new grant mechanism, or production
 customer deployment. The existing opening receipt and client first-login
 process remain the source of truth.
 
+For an **already independently approved** invitation, the same trusted local
+Owner module exports `createOwnerApprovedCustomerProvisionerV1`. It does
+not start a listener. A separately authorized administrative caller supplies
+the existing config, fresh output directory, optional approved layout,
+existing admin environment and a synchronous, trusted `readApproval` port.
+The opening request contains only `request_id`, `username` and `farmName`.
+The current approval pins those exact values, the existing `field_actions`,
+approval reference, expiry, config/layout/destination hashes and TEST_ONLY
+non-execution flags. Browser or manager request content cannot supply the
+approval or credentials. The common original opening transaction checks the
+approval before every identity request and local configuration write.
+
+The original one-time local invitation form calls this same function after
+Owner confirmation; its public surface remains private loopback. The
+`verify` call is read-only for the same exact opening request and never
+activates another account or retries an uncertain write. A missing/expired
+or revoked approval, mismatch, or unavailable admin authority is HOLD.
+The existing program startup and separately authorized source/runtime
+admission still have to follow. Mock-transport regression evidence is not
+an actual Keycloak opening, a real customer or formal self-registration.
+
+The existing disposable native identity/customer browser harness offers a
+separate opt-in to exercise the direct approved-provisioner path against
+real isolated Keycloak instead of submitting the local Owner invitation form.
+
+```sh
+GEOX_TEST_ONLY_NATIVE_OPENING=1 GEOX_TEST_ONLY_APPROVED_NATIVE_OPENING=1 GEOX_ISOLATED_TOOLS=<existing-native-test-tools> bash scripts/product/e2e01/run-opened-customer-isolated.sh
+```
+
+The trusted test harness independently sets the exact approval and checks
+missing/expired approval, request/scope substitution, one attempted opening,
+revocation and read-only reconciliation; it then uses the original first-login
+and independent manager browser test with the actual issued Keycloak subject,
+not a preassigned customer identity. It does not enable public registration
+or establish commercial identity/owner service authorization. Absent a
+formally authorized owner approval source, customer enrollment remains
+unadmitted; an authenticated manager cannot manufacture approval. The
+existing isolated realm explicitly disables self-registration.
+
+
 ### Stage the next customer gateway without replacing the current one (TEST_ONLY)
 
 For an already opened, explicitly authorized customer, use the existing

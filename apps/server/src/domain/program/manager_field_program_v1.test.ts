@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
+import {pathToFileURL} from "node:url";
 import type {PoolClient} from "pg";
 import type {ManagerAuthorityV1} from "../../auth/manager_authority_v1.js";
-import {managerProgramCreateV1,managerProgramEditV1,createManagerProgramV1,editManagerProgramV1,readExactManagerProgramV1} from "./manager_field_program_v1.js";
+import {managerProgramCreateV1,managerProgramEditV1,createManagerProgramV1,editManagerProgramV1,readExactManagerProgramV1,listManagerActiveSeasonThermalDeclarationsV1} from "./manager_field_program_v1.js";
 import {captureManagerDecisionTimeBasisV1,readManagerDecisionTimeBasisV1} from "../decision/manager_decision_time_basis_v1.js";
 
 const grant:ManagerAuthorityV1={actor_id:"manager-a",tenant_id:"tenant-a",project_id:"project-a",group_id:"group-a",field_id:"field-a",action:"WRITE_FIELD_PROGRAM",credential_ref:"a".repeat(64),grant_source_ref:{issuer:"test",id:"grant-a",version:"1"},mapping_version:"1",valid_until_ms:Date.now()+60000};
@@ -321,4 +322,44 @@ test("legacy priority values remain historic unknown on ordinary edits, cannot i
  await assert.rejects(()=>editManagerProgramV1(c,grant,original.payload.program_id,{...edit,goal_profile:{...edit.goal_profile,quality_priority:"high"}},()=>{}),/PRIORITY_LEGACY_VALUE_MISMATCH/);
  const after=await editManagerProgramV1(c,grant,original.payload.program_id,edit,()=>{});
  assert.deepEqual(after.payload.goal_profile,profile);assert.deepEqual((await readExactManagerProgramV1(c,grant,original.payload.program_id,original.fact_id)).payload.goal_profile,input.goal_profile);
+});
+
+test("active intake permits no stage and keeps optional true sowing dates within recorded season",()=>{
+ const period={start_date:"2026-09-01",end_date:"2027-03-01"};
+ const sow={earliest_date:"2026-10-01",latest_date:"2026-10-10"};
+ for(const stage of [undefined,"开花","暂不清楚"]){
+  const active_season_intake={...period,...(stage===undefined?{}:{manager_reported_stage:stage}),manager_reported_sowing:sow};
+  const item=managerProgramCreateV1.parse({...input,active_season_intake}).active_season_intake!;
+  assert.equal(item.manager_reported_stage,stage);assert.deepEqual(item.manager_reported_sowing,sow);
+ }
+ const absent=managerProgramCreateV1.parse({...input,active_season_intake:period}).active_season_intake!;
+ assert.equal(absent.manager_reported_stage,undefined);assert.equal(absent.manager_reported_sowing,undefined);
+ for(const stage of ["", " ", "\u0001", null])assert.equal(managerProgramCreateV1.safeParse({...input,active_season_intake:{...period,manager_reported_stage:stage}}).success,false);
+ assert.equal(managerProgramCreateV1.safeParse({...input,active_season_intake:{...period,manager_reported_sowing:{earliest_date:"2026-08-01",latest_date:"2026-10-10"}}}).success,false);
+ assert.equal(managerProgramCreateV1.safeParse({...input,active_season_intake:{...period,start_date:"",end_date:""}}).success,false);
+});
+
+const stagePglite=process.env.GEOX_TEST_SOWING_PGLITE_MODULE;
+test("active intake actual SQL reads exact optional stage and independent sowing; duplicates, malformed and wrong scope remain excluded",{skip:!stagePglite},async()=>{
+ const {PGlite}=await import(pathToFileURL(stagePglite!).href),db=new PGlite();
+ try{
+  await db.exec("CREATE TABLE public.field_season_index_v1(tenant_id text,field_id text,season_id text,status text,crop text,start_date date,end_date date,updated_ts_ms bigint);CREATE TABLE public.facts(fact_id text,source text,record_json jsonb)");
+  const sow={earliest_date:"2026-10-01",latest_date:"2026-10-10"};
+  const add=async(sid:string,stage:unknown,rawSowing:unknown,project=grant.project_id,duplicates=false)=>{
+    await db.query("INSERT INTO public.field_season_index_v1 VALUES ($1,$2,$3,'ACTIVE','wheat','2026-09-01','2027-03-01',5)",[grant.tenant_id,grant.field_id,sid]);
+    const record={type:"field_season_upserted_v1",entity:{tenant_id:grant.tenant_id,field_id:grant.field_id,season_id:sid},payload:{project_id:project,group_id:grant.group_id,updated_ts_ms:5,crop:"wheat",status:"ACTIVE",start_date:"2026-09-01",end_date:"2027-03-01",intake_semantics:"TEST_ONLY_MANAGER_REPORTED_ACTIVE_SEASON",...(stage===undefined?{}:{manager_reported_stage:stage}),...(rawSowing===undefined?{}:{manager_reported_sowing:rawSowing})}};
+    await db.query("INSERT INTO public.facts VALUES ($1,'control',$2::jsonb)",[sid,JSON.stringify(record)]);
+    if(duplicates)await db.query("INSERT INTO public.facts VALUES ($1,'control',$2::jsonb)",[sid+"-duplicate",JSON.stringify(record)]);
+  };
+  await add("no-stage",undefined,sow);
+  await add("known-stage","开花",sow);
+  await add("no-history",undefined,undefined);
+  await add("bad-stage"," ",sow);
+  await add("bad-sowing","出苗",{earliest_date:"2026-08-01",latest_date:"2026-09-01"});
+  await add("dupe",undefined,sow,grant.project_id,true);
+  await add("foreign","开花",sow,"foreign-project");
+  const result=await listManagerActiveSeasonThermalDeclarationsV1(db as unknown as PoolClient,grant);
+  assert.deepEqual(result.stages,{"bad-sowing":"出苗","known-stage":"开花"});
+  assert.deepEqual({...result.sowing},{"known-stage":sow,"no-stage":sow});
+ }finally{await db.close();}
 });

@@ -160,6 +160,14 @@ export const SIMULATED_REVIEW_SOURCE_ROLES_V1={
  HARVEST_ACCESS:[['harvest_field_trafficable','bool','模拟收获田面通行']],
  HARVEST_WEATHER:[['harvest_weather_access','bool','模拟收获天气条件'],['harvest_weather_start','ISO_INSTANT','模拟天气窗口起点'],['harvest_weather_end','ISO_INSTANT','模拟天气窗口终点']],
  HARVEST_EQUIPMENT:[['harvest_combine_ready','bool','模拟玉米收获机可用'],['harvest_combine_start','ISO_INSTANT','模拟设备窗口起点'],['harvest_combine_end','ISO_INSTANT','模拟设备窗口终点']],
+ // Independently admitted read-only route capacity and observations. Kg
+ // expresses modeled receiving/transport capacity, never harvested mass.
+ HARVEST_RISK:[['harvest_stalk_lodging_clear','bool','模拟倒伏风险观察'],['harvest_ear_drop_clear','bool','模拟落穗风险观察'],['harvest_stalk_rot_clear','bool','模拟茎腐风险观察'],['harvest_quality_risk_clear','bool','模拟籽粒质量风险观察']],
+ HARVEST_CALIBRATION:[['harvest_combine_calibrated','bool','模拟收获机校准状态'],['harvest_calibrated_combine_id','id','模拟已校准设备标识']],
+ HARVEST_TRANSPORT:[['harvest_transport_available_kg','kg','模拟可用运输容量']],
+ HARVEST_RECEPTION:[['harvest_wet_receiving_available_kg','kg','模拟可用湿粮接收容量']],
+ HARVEST_DRYING:[['harvest_dryer_accept_available_kg','kg','模拟可用烘干接收容量'],['harvest_dryer_safe_route_ready','bool','模拟烘干通路就绪'],['harvest_dryer_target_moisture_pct','percent','模拟烘干目标含水率']],
+ HARVEST_STORAGE:[['harvest_dry_storage_available_kg','kg','模拟可用干粮仓容'],['harvest_dry_storage_safe_ready','bool','模拟干粮仓储就绪']],
 } as const;
 type ReviewRole=keyof typeof SIMULATED_REVIEW_SOURCE_ROLES_V1;
 function reviewRole(p:any):ReviewRole|null{
@@ -180,19 +188,24 @@ async function readCurrentSimulatedRoleCapabilityV1(db:Database,scope:Pick<Scope
  if(!id(device)||!ms(now)||!['tenant_id','project_id','group_id'].every(k=>id(scope[k as keyof typeof scope])))return null;
  const regs=await db.query(`SELECT fact_id,occurred_at,record_json FROM public.facts WHERE source='control' AND record_json->>'type'='device_registered_v1'
  AND record_json#>>'{entity,tenant_id}'=$1 AND record_json#>>'{entity,device_id}'=$2 ORDER BY occurred_at DESC LIMIT 2`,[scope.tenant_id,device]);
- const r=latestUnique(regs.rows),rp=r?.record_json?.payload,template=rp?.device_template,t=DEVICE_TEMPLATES_V1[template],role=water&&template==='flow_meter'?'WATER_RESERVOIR':t?.simulated_resource_role;
- if(!r||rp.device_mode!=='simulator'||rp.device_template_registry_ref||(review?t?.simulated_review_source!==true:!role||!Object.hasOwn(schemas,role))||timestamp(r.occurred_at)>now)return null;
  const bindings=await db.query(`SELECT fact_id,occurred_at,record_json FROM public.facts WHERE source='api/skill_registry/v1' AND record_json->>'type'='skill_binding_v1'
  AND record_json#>>'{payload,tenant_id}'=$1 AND record_json#>>'{payload,project_id}'=$2 AND record_json#>>'{payload,group_id}'=$3
  AND record_json#>>'{payload,scope_type}'='DEVICE' AND record_json#>>'{payload,bind_target}'=$4 ORDER BY occurred_at DESC LIMIT 513`,[scope.tenant_id,scope.project_id,scope.group_id,device]);
+ return projectCurrentSimulatedRoleCapabilityV1(device,now,review,water,regs.rows,bindings.rows,async(skill,version)=>{const defs=await db.query(`SELECT fact_id,occurred_at,record_json FROM public.facts WHERE source='api/skill_registry/v1' AND record_json->>'type'='skill_definition_v1'
+    AND record_json#>>'{payload,tenant_id}'=$1 AND record_json#>>'{payload,project_id}'=$2 AND record_json#>>'{payload,group_id}'=$3
+    AND record_json#>>'{payload,skill_id}'=$4 AND record_json#>>'{payload,version}'=$5 ORDER BY occurred_at DESC LIMIT 2`,[scope.tenant_id,scope.project_id,scope.group_id,skill,version]);
+  return defs.rows;});
+}
+async function projectCurrentSimulatedRoleCapabilityV1(device:string,now:number,review:boolean,water:boolean,regRows:any[],bindingRows:any[],readDefs:(skill:string,version:string)=>Promise<any[]>){
+ const regs={rows:regRows},bindings={rows:bindingRows};
+ const r=latestUnique(regs.rows),rp=r?.record_json?.payload,template=rp?.device_template,t=DEVICE_TEMPLATES_V1[template],role=water&&template==='flow_meter'?'WATER_RESERVOIR':t?.simulated_resource_role;
+ if(!r||rp.device_mode!=='simulator'||rp.device_template_registry_ref||(review?t?.simulated_review_source!==true:!role||!Object.hasOwn(schemas,role))||timestamp(r.occurred_at)>now)return null;
  if(bindings.rows.length>512)return null;
  const matches:{role:Role|ReviewRole;skill_id:string;version:string;binding_fact_id:string;definition_fact_id:string;since:number}[]=[];
  for(const skill of new Set(bindings.rows.map(x=>x.record_json?.payload?.skill_id).filter(id))){
   const b=latestUnique(bindings.rows.filter(x=>x.record_json?.payload?.skill_id===skill)),p=b?.record_json?.payload;
   if(!b||!id(p?.version)||p.status!=='ACTIVE'||p.category!=='DEVICE'||p.rollout_mode!=='DIRECT'||p.trigger_stage!=='before_recommendation')continue;
-  const defs=await db.query(`SELECT fact_id,occurred_at,record_json FROM public.facts WHERE source='api/skill_registry/v1' AND record_json->>'type'='skill_definition_v1'
-    AND record_json#>>'{payload,tenant_id}'=$1 AND record_json#>>'{payload,project_id}'=$2 AND record_json#>>'{payload,group_id}'=$3
-    AND record_json#>>'{payload,skill_id}'=$4 AND record_json#>>'{payload,version}'=$5 ORDER BY occurred_at DESC LIMIT 2`,[scope.tenant_id,scope.project_id,scope.group_id,skill,p.version]);
+  const defs={rows:await readDefs(skill,p.version)};
   const d=latestUnique(defs.rows),actual=review?reviewRole(d?.record_json?.payload):resourceRole(d?.record_json?.payload);
   if(actual&&d)matches.push({role:actual,skill_id:skill,version:p.version,binding_fact_id:b.fact_id,definition_fact_id:d.fact_id,since:Math.max(timestamp(b.occurred_at),timestamp(d.occurred_at),timestamp(r.occurred_at))});
  }
@@ -204,6 +217,46 @@ async function readCurrentSimulatedRoleCapabilityV1(db:Database,scope:Pick<Scope
  return {device_id:device,template_code:template,registration_fact_id:r.fact_id,admitted_since_ms:m.since,role:m.role,
   skill_refs:[{skill_id:m.skill_id,version:m.version,binding_fact_id:m.binding_fact_id,definition_fact_id:m.definition_fact_id}],metrics};
 }
+// One bounded, transaction-local read for all registrations/DEVICE bindings
+// and one for their exact referenced definition versions. Same original
+// capability projector; no cached identity or allowance across invocations.
+export async function readCurrentSimulatedReviewCapabilitiesV1(db:Database,scope:Pick<Scope,'tenant_id'|'project_id'|'group_id'>,devices:readonly string[],now=Date.now()){
+ if(!Array.isArray(devices)||!devices.length||devices.length>32||!devices.every(id)||new Set(devices).size!==devices.length||!ms(now)||!['tenant_id','project_id','group_id'].every(k=>id(scope[k as keyof typeof scope])))return null;
+ const q=await db.query(`SELECT d.device_id,
+   (SELECT COALESCE(jsonb_agg(to_jsonb(r) ORDER BY r.occurred_at DESC),'[]'::jsonb) FROM
+     (SELECT fact_id,occurred_at,record_json FROM public.facts WHERE source='control' AND record_json->>'type'='device_registered_v1'
+      AND record_json#>>'{entity,tenant_id}'=$1 AND record_json#>>'{entity,device_id}'=d.device_id ORDER BY occurred_at DESC LIMIT 2) r) AS registrations,
+   (SELECT COALESCE(jsonb_agg(to_jsonb(b) ORDER BY b.occurred_at DESC),'[]'::jsonb) FROM
+     (SELECT fact_id,occurred_at,record_json FROM public.facts WHERE source='api/skill_registry/v1' AND record_json->>'type'='skill_binding_v1'
+       AND record_json#>>'{payload,tenant_id}'=$1 AND record_json#>>'{payload,project_id}'=$2 AND record_json#>>'{payload,group_id}'=$3
+       AND record_json#>>'{payload,scope_type}'='DEVICE' AND record_json#>>'{payload,bind_target}'=d.device_id ORDER BY occurred_at DESC LIMIT 513) b) AS bindings
+   FROM unnest($4::text[]) AS d(device_id)`,[scope.tenant_id,scope.project_id,scope.group_id,[...devices]]);
+ if(q.rows.length!==devices.length||new Set(q.rows.map(r=>r.device_id)).size!==devices.length||q.rows.some(r=>!devices.includes(r.device_id)||!Array.isArray(r.registrations)||!Array.isArray(r.bindings)||r.bindings.length>512))return null;
+ const pairs=new Map<string,[string,string]>();
+ for(const r of q.rows)for(const skill of new Set(r.bindings.map((x:any)=>x.record_json?.payload?.skill_id).filter(id))){
+  const b=latestUnique(r.bindings.filter((x:any)=>x.record_json?.payload?.skill_id===skill)),p=b?.record_json?.payload;
+  if(!b||!id(p?.version)||p.status!=='ACTIVE'||p.category!=='DEVICE'||p.rollout_mode!=='DIRECT'||p.trigger_stage!=='before_recommendation')continue;
+  pairs.set(JSON.stringify([skill,p.version]),[skill as string,p.version]);
+ }
+ const all=[...pairs.values()];
+ const defs=all.length?(await db.query(`SELECT d.skill_id,d.version,
+   (SELECT COALESCE(jsonb_agg(to_jsonb(f) ORDER BY f.occurred_at DESC),'[]'::jsonb) FROM
+     (SELECT fact_id,occurred_at,record_json FROM public.facts WHERE source='api/skill_registry/v1' AND record_json->>'type'='skill_definition_v1'
+       AND record_json#>>'{payload,tenant_id}'=$1 AND record_json#>>'{payload,project_id}'=$2 AND record_json#>>'{payload,group_id}'=$3
+       AND record_json#>>'{payload,skill_id}'=d.skill_id AND record_json#>>'{payload,version}'=d.version ORDER BY occurred_at DESC LIMIT 2) f) AS definitions
+   FROM unnest($4::text[],$5::text[]) AS d(skill_id,version)`,[scope.tenant_id,scope.project_id,scope.group_id,all.map(x=>x[0]),all.map(x=>x[1])])).rows:[];
+ if(defs.length!==all.length)return null;
+ const map=new Map(defs.map(r=>[JSON.stringify([r.skill_id,r.version]),r.definitions]));
+ if(map.size!==all.length)return null;
+ const result:NonNullable<Awaited<ReturnType<typeof projectCurrentSimulatedRoleCapabilityV1>>>[]=[];
+ for(const device of devices){
+  const r=q.rows.find(x=>x.device_id===device);
+  const cap=await projectCurrentSimulatedRoleCapabilityV1(device,now,true,false,r.registrations,r.bindings,async(s,v)=>map.get(JSON.stringify([s,v]))??[]);
+  if(!cap)return null;result.push(cap);
+ }
+ return result;
+}
+
 export function createManagerSkillDiscoveredSimulatedDeviceResourceReaderV1({db,admission,now_ms=Date.now}:{db:Database;admission:SimulatedResourceDiscoveryAdmissionV1;now_ms?:()=>number}){
  const {readCurrentDeviceIds,...raw}=admission,grant=structuredClone(raw);
  const {scope,program_fact_id,source,roles,connection_evidence}=grant;

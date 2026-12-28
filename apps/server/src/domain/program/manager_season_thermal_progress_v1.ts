@@ -46,10 +46,32 @@ export type ManagerThermalReadScopeV1={
   program_fact_id:string;boundary_version:string;boundary_sha256:string;
 };
 type SourceRefV1={source_ref:string;source_sha256:string};
+// New B source proof: an independently observed EXTERNAL event, NOT an
+// original GEOX work claim, native receipt or actual farm declaration. The
+// only admitted original parser at present is the TEST_ONLY external virtual
+// device. Real vendor-source parsers/rights are not established.
+export type ManagerExternalObservedSowingAdmissionV1={
+ schema:'geox.external-observed-sowing-admission.v1';semantics:'EXTERNAL_OBSERVED';source_data_class:'VIRTUAL_EXTERNAL_DEVICE_TEST_ONLY';
+ scope:ManagerThermalReadScopeV1&{program_id:string};provider_id:string;source_approval_ref:string;archive_provider_id:string;archive_approval_ref:string;
+ observation_ref:SourceRefV1;archive_ref:SourceRefV1;valid_from:string;valid_until:string;
+ test_only:true;production_hold:true;physical_execution:false;action_authority:false;formal_eligible:false;native_receipt:false;
+};
+export type ManagerExternalObservedSowingProofV1=ManagerExternalObservedSowingAdmissionV1&{
+ event_id:string;crop_code:'CORN'|'MAIZE';cultivar_id:string;region_id:string;local_time_zone:string;
+ operation_kind:'SOWING';result_status:'COMPLETED';coverage_semantics:'VIRTUAL_DEVICE_OBSERVED_CURRENT_BOUNDARY_COMPLETION';
+ event_time_semantics:'SIMULATED_MODEL_LOGICAL_TIME_NOT_ACTUAL_FIELD_TIME';execution_start:string;execution_end:string;
+ observed_at:string;available_at:string;archive_observed_at:string;archive_available_at:string;
+ earliest_date:string;latest_date:string;archive_day_count:number;archive_days_sha256:string;proof_sha256:string;
+};
+
 export type ManagerRetainedThermalSourceV1={
   scope:ManagerThermalReadScopeV1;history_semantics:'FIELD_BOUND_HISTORICAL_LOCAL_DAY_EXTREMA_F';
   approval_ref:string;available_at:string;valid_until:string;history_ref:SourceRefV1;
   admitted_context_sha256?:string;
+  // A trusted reader materializes this proof only after checking both
+  // independent original byte streams and current separate source permit.
+  external_observed_sowing_admission?:ManagerExternalObservedSowingAdmissionV1;
+  external_observed_sowing?:ManagerExternalObservedSowingProofV1;
   local_time_zone:string;days:readonly CornBase50ThermalDayV1[];
   // Use a qualified exact retained fact if already available. Never treat a
   // work plan or generic work-note title as an actual sowing fact.
@@ -73,6 +95,30 @@ export type ManagerRetainedThermalSourceV1={
 const safeRef=(v:SourceRefV1|undefined)=>!!v&&/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$/.test(v.source_ref)&&/^sha256:[a-f0-9]{64}$/.test(v.source_sha256);
 const exactInstant=(s:string)=>typeof s==='string'&&Number.isFinite(Date.parse(s))&&new Date(s).toISOString()===s;
 const scopeKeys=['tenant_id','project_id','group_id','field_id','season_id','program_fact_id','boundary_version','boundary_sha256'] as const;
+// Read-side integrity only. Authenticity/rights still belong to the existing
+// trusted source reader; a recomputed hash submitted by a manager is not a
+// qualification. The B branch requires both the admitted exact context and
+// the independently verified original event and archive proof.
+export function validExternalObservedManagerSowingProofV1(s:ManagerRetainedThermalSourceV1,identity:{scope:ManagerThermalReadScopeV1;crop_code:string;cultivar_id:string|null;season_start:string;season_end:string;as_of:string}):boolean{
+ try{
+  const p=s.external_observed_sowing,a=s.external_observed_sowing_admission;if(!p||!a)return false;
+  const {proof_sha256,...body}=p,flags={test_only:true,production_hold:true,physical_execution:false,action_authority:false,formal_eligible:false,native_receipt:false};
+  const id=(v:unknown)=>typeof v==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$/.test(v);
+  const asOf=identity.as_of,day=localDate(Date.parse(asOf),p.local_time_zone),end=new Date(dateValue(day)-86400000).toISOString().slice(0,10),start=p.earliest_date;
+  const count=(dateValue(end)-dateValue(start))/86400000+1;
+  return /^[a-f0-9]{64}$/.test(s.admitted_context_sha256??'')&&/^[a-f0-9]{64}$/.test(proof_sha256)&&digest(body)===proof_sha256&&p.schema==='geox.external-observed-sowing-admission.v1'&&p.semantics==='EXTERNAL_OBSERVED'&&p.source_data_class==='VIRTUAL_EXTERNAL_DEVICE_TEST_ONLY'&&Object.entries(flags).every(([k,v])=>(p as Record<string,unknown>)[k]===v&&(a as Record<string,unknown>)[k]===v)&&
+   Object.keys(a).length===18&&['schema','semantics','source_data_class','scope','provider_id','source_approval_ref','archive_provider_id','archive_approval_ref','observation_ref','archive_ref','valid_from','valid_until',...Object.keys(flags)].every(k=>Object.hasOwn(a,k)&&digest((a as Record<string,unknown>)[k])===digest((p as Record<string,unknown>)[k]))&&
+   scopeKeys.every(k=>p.scope[k]===identity.scope[k]&&p.scope[k]===s.scope[k])&&id(p.scope.program_id)&&id(p.provider_id)&&id(p.archive_provider_id)&&id(p.source_approval_ref)&&id(p.archive_approval_ref)&&new Set([p.source_approval_ref,p.archive_approval_ref,s.approval_ref]).size===3&&id(p.event_id)&&id(p.region_id)&&p.crop_code===identity.crop_code&&p.cultivar_id===identity.cultivar_id&&p.local_time_zone===s.local_time_zone&&
+   safeRef(p.observation_ref)&&safeRef(p.archive_ref)&&p.observation_ref.source_ref!==p.archive_ref.source_ref&&p.observation_ref.source_sha256!==p.archive_ref.source_sha256&&digest(p.archive_ref)===digest(s.history_ref)&&p.archive_days_sha256===digest(s.days)&&
+   p.operation_kind==='SOWING'&&p.result_status==='COMPLETED'&&p.coverage_semantics==='VIRTUAL_DEVICE_OBSERVED_CURRENT_BOUNDARY_COMPLETION'&&p.event_time_semantics==='SIMULATED_MODEL_LOGICAL_TIME_NOT_ACTUAL_FIELD_TIME'&&
+   [asOf,p.execution_start,p.execution_end,p.observed_at,p.available_at,p.archive_observed_at,p.archive_available_at,p.valid_from,p.valid_until,s.available_at,s.valid_until].every(exactInstant)&&p.execution_start<p.execution_end&&p.execution_end<=p.observed_at&&p.earliest_date===localDate(Date.parse(p.execution_start),p.local_time_zone)&&p.latest_date===localDate(Date.parse(p.execution_end),p.local_time_zone)&&p.earliest_date>=identity.season_start&&p.latest_date<=identity.season_end&&p.latest_date<=end&&
+   p.observed_at<=p.available_at&&p.available_at<=p.archive_available_at&&p.archive_observed_at<=p.archive_available_at&&p.archive_available_at<=s.available_at&&localDate(Date.parse(p.archive_available_at),p.local_time_zone)>end&&s.available_at<=asOf&&p.valid_from<=asOf&&p.valid_until>asOf&&p.valid_until<=s.valid_until&&
+   Number.isSafeInteger(count)&&count>0&&count<=732&&p.archive_day_count===count&&s.days.length===count&&s.days.every((d,j)=>d.local_date===new Date(dateValue(start)+j*86400000).toISOString().slice(0,10)&&d.coverage==='COMPLETE'&&typeof d.min_temp_f==='number'&&Number.isFinite(d.min_temp_f)&&typeof d.max_temp_f==='number'&&Number.isFinite(d.max_temp_f)&&d.min_temp_f<=d.max_temp_f)&&
+   !!s.actual_sowing&&s.actual_sowing.earliest_date===p.earliest_date&&s.actual_sowing.latest_date===p.latest_date&&s.actual_sowing.crop_code===p.crop_code&&s.actual_sowing.cultivar_id===p.cultivar_id&&s.actual_sowing.source_ref===p.observation_ref.source_ref&&s.actual_sowing.source_sha256===p.observation_ref.source_sha256&&
+   (!s.stage_qualification||s.stage_qualification.region_id===p.region_id&&s.stage_qualification.crop_code===p.crop_code&&s.stage_qualification.cultivar_id===p.cultivar_id&&s.stage_qualification.boundary_sha256===p.scope.boundary_sha256);
+ }catch{return false;}
+}
+
 
 // The existing seasonal production evidence projection verifies fact version,
 // scope, cutoff and retained photo bytes. This selects only the identity from
@@ -116,6 +162,7 @@ export function projectRetainedManagerThermalSourceV1(input:{
      ![as_of,s.available_at,s.valid_until].every(exactInstant)||s.available_at>as_of||s.valid_until<=as_of||
      !safeRef(s.history_ref)||s.actual_sowing&&!safeRef(s.actual_sowing)||s.cultivar_stage_policy&&!safeRef(s.cultivar_stage_policy))
     throw new Error('THERMAL_RETAINED_SOURCE_SCOPE_OR_RIGHTS_INVALID');
+  if((s.external_observed_sowing_admission||s.external_observed_sowing)&&!validExternalObservedManagerSowingProofV1(s,input))throw Error('EXTERNAL_OBSERVED_SOWING_SOURCE_NOT_QUALIFIED');
   // Retained daily extrema cannot be available before the complete local day
   // ends; this is independent from the decision as-of cutoff.
   const sourceLocalDay=dateValue(localDate(Date.parse(s.available_at),s.local_time_zone));
@@ -157,9 +204,9 @@ export function projectRetainedManagerThermalSourceV1(input:{
     // Stable decision identity for the same evidence/validity rather than
     // changing on every browser polling interval.
     const effectiveAt=[s.available_at,q.available_at,q.valid_from].sort().at(-1)!;
-    const validUntil=[s.valid_until,q.valid_until].sort()[0];
+    const validUntil=[s.valid_until,q.valid_until,...(s.external_observed_sowing?[s.external_observed_sowing.valid_until]:[])].sort()[0];
     if(effectiveAt>=validUntil||effectiveAt<q.valid_from||effectiveAt>as_of)throw new Error("THERMAL_STAGE_VALID_INTERVAL_INVALID");
-    const evidence=[s.history_ref,s.actual_sowing,s.cultivar_stage_policy!,q.region_ref,q.cultivar_identity_ref,{source_ref:'sha256:'+s.admitted_context_sha256,source_sha256:'sha256:'+s.admitted_context_sha256}].map(ref=>({
+    const evidence=[s.history_ref,s.actual_sowing,s.cultivar_stage_policy!,q.region_ref,q.cultivar_identity_ref,{source_ref:'sha256:'+s.admitted_context_sha256,source_sha256:'sha256:'+s.admitted_context_sha256},...(s.external_observed_sowing?[{source_ref:'external-sowing-proof:'+s.external_observed_sowing.proof_sha256,source_sha256:'sha256:'+s.external_observed_sowing.proof_sha256}]:[])].map(ref=>({
       ref:ref.source_ref,hash:ref.source_sha256,occurred_at:null,available_at:effectiveAt,
     }));
     stage_authority=resolveBiologicalStageAuthorityV1({
@@ -170,15 +217,23 @@ export function projectRetainedManagerThermalSourceV1(input:{
       candidate_biological_stages:result.stage.candidate_biological_stages,observed_biological_stage_claimed:false,evidence,
       method_ref:q.method_ref.source_ref,method_hash:q.method_ref.source_sha256,
       uncertainty_contract_ref:q.uncertainty_ref.source_ref,uncertainty_contract_hash:q.uncertainty_ref.source_sha256,
-      limitation_codes:['TEST_ONLY_PLAN_REVIEW','NOT_OBSERVED_PHENOLOGY','NO_ACTION_OR_WATER_USE_STAGE_AUTHORITY'],
+      limitation_codes:['TEST_ONLY_PLAN_REVIEW','NOT_OBSERVED_PHENOLOGY','NO_ACTION_OR_WATER_USE_STAGE_AUTHORITY',...(s.external_observed_sowing?['EXTERNAL_OBSERVED_VIRTUAL_NOT_ACTUAL_FIELD_SOWING']:[])],
     });
   }
   return {...result,stage_authority,stage_region_id:stage_authority&&q?q.region_id:null,plan_fact_id:scope.program_fact_id,history_reference:s.history_ref,approval_ref:s.approval_ref,
     sowing_reference:s.actual_sowing?{source_ref:s.actual_sowing.source_ref,source_sha256:s.actual_sowing.source_sha256}:null,
-    sowing_semantics:s.actual_sowing?'RETAINED_ACTUAL_SOWING_FACT' as const:'MANAGER_REPORTED_SOWING_ONLY' as const,
-    display_valid_until:stage_authority?stage_authority.valid_until:s.valid_until};
+    sowing_semantics:s.external_observed_sowing?'EXTERNAL_OBSERVED_MODEL_SOWING_TEST_ONLY' as const:s.actual_sowing?'RETAINED_ACTUAL_SOWING_FACT' as const:'MANAGER_REPORTED_SOWING_ONLY' as const,
+    ...(s.external_observed_sowing?{external_observed_sowing_reference:{semantics:'EXTERNAL_OBSERVED' as const,source_data_class:s.external_observed_sowing.source_data_class,event_id:s.external_observed_sowing.event_id,proof_sha256:s.external_observed_sowing.proof_sha256,native_receipt:false as const,actual_sowing_established:false as const}}:{}),
+    display_valid_until:stage_authority?stage_authority.valid_until:[s.valid_until,...(s.external_observed_sowing?[s.external_observed_sowing.valid_until]:[])].sort()[0]};
 }
 
+
+// Explicit B entry. Never use a legacy manager/declaration-only sowing as a
+// successful external-source qualification; old callers remain unchanged.
+export function projectExternalObservedManagerThermalSourceV1(input:Parameters<typeof projectRetainedManagerThermalSourceV1>[0]){
+ if(!validExternalObservedManagerSowingProofV1(input.source,input))return {science_authority:false as const,action_authority:false as const,production_eligible:false as const,status:'NOT_EVALUATED' as const,reason_code:'EXTERNAL_OBSERVED_SOWING_SOURCE_NOT_QUALIFIED',bounds:null,stage:null};
+ return projectRetainedManagerThermalSourceV1(input);
+}
 
 // FOP consumes the qualified singleton only as a read-only review trigger.
 // Exact current candidate IDs and saved draft references remain unchanged;

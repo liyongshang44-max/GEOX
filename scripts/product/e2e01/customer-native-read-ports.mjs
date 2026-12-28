@@ -27,7 +27,7 @@ export function composeCustomerNativeReadPortsV1({testOnly,config,profile,readCo
  const thermal=sources.thermal;
  const seasonThermalHistory=thermal?.readAdmissions!==undefined?
   createCustomerAdmittedThermalHistoryV1({testOnly,subject:profile.subject,readPolicy,readAdmissions:thermal.readAdmissions,readContext:thermal.readContext,
-   assertAuthority:thermal.assertAuthority,assertCurrentAdmission:thermal.assertCurrentAdmission,clock}):thermal;
+   assertAuthority:thermal.assertAuthority,assertCurrentAdmission:thermal.assertCurrentAdmission,assertExternalObservedSowingCurrent:thermal.assertExternalObservedSowingCurrent,clock}):thermal;
  if(seasonThermalHistory!==undefined&&(seasonThermalHistory?.mode!=='TEST_ONLY'||typeof seasonThermalHistory.read!=='function'||typeof seasonThermalHistory.assertCurrent!=='function'))
   throw Error('CUSTOMER_NATIVE_THERMAL_SOURCE_REQUIRED');
  const mcftDisplay=createCustomerRetainedMcftDisplayV1({testOnly,config,profile,readConfig,readPolicy,source:sources.mcft,clock});

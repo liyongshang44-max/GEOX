@@ -14,7 +14,7 @@ export async function createManagerSimulatedDeviceConnectionFixtureV1({db,pool,p
  // Only the independent synthetic device installer chooses existing
  // templates. The ordinary manager sees approved identities, not parameters.
  const devices=approvedDevices??[{device_id:'TEST_ONLY-new-ambient-node',display_name:'TEST_ONLY 新接入气象传感器',device_template:'ambient_node'}];
- assert(Array.isArray(devices)&&devices.length>0&&devices.length<=8&&new Set(devices.map(d=>d.device_id)).size===devices.length);
+ assert(Array.isArray(devices)&&devices.length>0&&devices.length<=32&&new Set(devices.map(d=>d.device_id)).size===devices.length);
  const {device_id,display_name}=devices[0];
  assert(scope&&field&&subject&&Date.parse(expires)>Date.now());
  await db.exec(`CREATE TABLE IF NOT EXISTS public.device_index_v1(tenant_id text NOT NULL,device_id text NOT NULL,display_name text NOT NULL,device_mode text NOT NULL,created_ts_ms bigint NOT NULL,last_credential_id text,last_credential_status text,PRIMARY KEY(tenant_id,device_id));

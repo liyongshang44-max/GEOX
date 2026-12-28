@@ -10,59 +10,307 @@ import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {chromium,expect} from '@playwright/test';
 import {createManagerBusinessInterventionLedgerV1} from './manager_business_intervention_ledger_v1.mjs';
+import {d40ManualSowingOwnerAdmission} from './manager_local_manual_sowing_admission_fixture.mjs';
 import {readIsolatedManagerAdmissionV1} from '../../../scripts/product/e2e01/manager-local-isolated-infrastructure.mjs';
-const pg=process.env.GEOX_TEST_SOWING_PGLITE_MODULE,continuous=process.env.GEOX_TEST_D31_CONTINUOUS_REFERENCE==='1',sourceAbsent=continuous&&process.env.GEOX_TEST_D31_NO_SOURCE==='1';
+const intentMode=process.env.GEOX_TEST_D36_PENDING_INTENT==='1',observationMode=process.env.GEOX_TEST_D37_OBSERVATION==='1',manualMode=process.env.GEOX_TEST_D40_MANUAL_SOWING==='1';
+if([intentMode,observationMode,manualMode].filter(Boolean).length>1)throw Error('SEPARATE_INDEPENDENT_CUSTOMER_SCENARIOS_REQUIRED');
+const stopFromPlan=process.env.GEOX_TEST_D45_STOP_FROM_PLAN==='1';
+if(stopFromPlan&&(intentMode||observationMode||manualMode||process.env.GEOX_TEST_D31_CONTINUOUS_REFERENCE!=='1'||process.env.GEOX_TEST_D31_NO_SOURCE!=='1'))throw Error('D45_SEPARATE_EMPTY_SOURCE_REFERENCE_STOP_REQUIRED');
+const pg=process.env.GEOX_TEST_SOWING_PGLITE_MODULE,continuous=intentMode||observationMode||manualMode||process.env.GEOX_TEST_D31_CONTINUOUS_REFERENCE==='1',sourceAbsent=continuous&&(intentMode||observationMode||manualMode||process.env.GEOX_TEST_D31_NO_SOURCE==='1'),soybean=sourceAbsent&&!observationMode&&!manualMode;
+const independentPeriod=intentMode?{start_date:process.env.GEOX_TEST_D36_PERIOD_START,end_date:process.env.GEOX_TEST_D36_PERIOD_END}:null;
+const canonicalDay=x=>typeof x==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(x)&&Number.isFinite(Date.parse(x))&&new Date(x).toISOString().slice(0,10)===x;
+if(intentMode&&(!canonicalDay(independentPeriod.start_date)||!canonicalDay(independentPeriod.end_date)||independentPeriod.start_date>=independentPeriod.end_date))throw Error('D36_EXPLICIT_INDEPENDENT_TEST_ONLY_BUSINESS_PERIOD_REQUIRED');
 const delay=ms=>new Promise(ok=>setTimeout(ok,ms));
 const expires=()=>new Date(Date.now()+20*60000).toISOString();
-const admission=()=>({schema:'geox.manager.local-isolated-autonomy.v1',mode:'TEST_ONLY',status:'ACTIVE',approval_ref:'TEST_ONLY-D21-local-startup',expires_at:expires(),
- max_runtime_ms:600000,farm_name:'TEST_ONLY D21 normal customer',isolated_database:true,external_sources_disabled:true,production_hold:true,physical_execution:false,reference_only:true,simulated_weather:!sourceAbsent,...(continuous?{continuous_reference:true}:{})});
+const admission=()=>{if(manualMode)return d40ManualSowingOwnerAdmission({lead_ms:240000});const now=Date.now(),end=now+10*60000,flags={test_only:true,production_hold:true,physical_execution:false,action_authority:false};return {schema:'geox.manager.local-isolated-autonomy.v1',mode:'TEST_ONLY',status:'ACTIVE',approval_ref:'TEST_ONLY-D21-local-startup',expires_at:expires(),
+ max_runtime_ms:600000,farm_name:'TEST_ONLY D21 normal customer',isolated_database:true,external_sources_disabled:true,production_hold:true,physical_execution:false,reference_only:true,simulated_weather:!sourceAbsent,...(continuous?{continuous_reference:true}:{}),
+ ...(observationMode?{observation_reference:{schema:'geox.local-owner-observation-reference.v1',status:'ACTIVE',approval_ref:'TEST_ONLY-D37-observation-request',valid_until_ms:end,human_support:{method_ref:'TEST_ONLY-visual-seedbed-method',access_ref:'TEST_ONLY-independent-human-access',valid_until_ms:end},source:{approval_ref:'TEST_ONLY-D37-independent-model-source',source_ref:'test:seedbed-world',version:'v1',valid_until_ms:end,world:{crop_code:'CORN',region:'NL',texture:'HEAVY_CLAY_LOAM',forecast:{start_at_ms:now+420000,end_at_ms:now+540000,depth_cm:3.5,soil_temperature_c:13,previous_soil_temperature_c:12,trafficable:true,moist_seed_zone:true,no_frost_risk:true,no_rain_access_risk:true},seedbed_observations:[{available_at_ms:now-100,seedbed_fine:null},{available_at_ms:now+180000,seedbed_fine:true}]}},...flags}}:{})};};
+
 test('ordinary startup admission fails closed when authority, isolation or expiry is absent',async t=>{
  const dir=await mkdtemp(join(tmpdir(),'geox-d21-admission-'));t.after(()=>rm(dir,{recursive:true,force:true}));const file=join(dir,'admission.json');
  const write=x=>writeFile(file,JSON.stringify(x),{mode:0o600});
- await write(admission());assert.equal(readIsolatedManagerAdmissionV1(file).a.reference_only,true);
- await write({...admission(),continuous_reference:true,reference_only:true,simulated_weather:false});assert.equal(readIsolatedManagerAdmissionV1(file).a.continuous_reference,true);
- for(const bad of [{continuous_reference:false},{continuous_reference:true,reference_only:false},{continuous_reference:true,physical_execution:true},{continuous_reference:true,external_sources_disabled:false}]){await write({...admission(),...bad});assert.throws(()=>readIsolatedManagerAdmissionV1(file),/ADMISSION_DENIED/);}
+ const {observation_reference:unused,...baseAdmission}=admission();await write(baseAdmission);assert.equal(readIsolatedManagerAdmissionV1(file).a.reference_only,true);
+ await write({...baseAdmission,continuous_reference:true,reference_only:true,simulated_weather:false});assert.equal(readIsolatedManagerAdmissionV1(file).a.continuous_reference,true);
+ for(const bad of [{continuous_reference:false},{continuous_reference:true,reference_only:false},{continuous_reference:true,physical_execution:true},{continuous_reference:true,external_sources_disabled:false}]){await write({...baseAdmission,...bad});assert.throws(()=>readIsolatedManagerAdmissionV1(file),/ADMISSION_DENIED/);}
  for(const bad of [{mode:'PRODUCTION'},{physical_execution:true},{external_sources_disabled:false},{reference_only:false},{expires_at:new Date(Date.now()-1000).toISOString()},{status:'REVOKED'},{unknown:true}]){
-  await write({...admission(),...bad});assert.throws(()=>readIsolatedManagerAdmissionV1(file),/ADMISSION_DENIED/);
+  await write({...baseAdmission,...bad});assert.throws(()=>readIsolatedManagerAdmissionV1(file),/ADMISSION_DENIED/);
+ }
+ if(observationMode||manualMode){
+  const candidate=admission();await write(candidate);assert.equal(readIsolatedManagerAdmissionV1(file).a.observation_reference.approval_ref,candidate.observation_reference.approval_ref);
+  for(const bad of [{...candidate,continuous_reference:undefined},{...candidate,simulated_weather:true},{...candidate,observation_reference:{...candidate.observation_reference,approval_ref:candidate.approval_ref}},{...candidate,observation_reference:{...candidate.observation_reference,physical_execution:true}}]){
+   await write(bad);assert.throws(()=>readIsolatedManagerAdmissionV1(file),/ADMISSION_DENIED/);
+  }
+  if(manualMode){
+   const a=candidate.observation_reference,m=a.manual_sowing;
+   for(const bad of [{...m,science_approval_ref:m.human.approval_ref},{...m,physical_execution:true},{...m,current_environment:{...m.current_environment,current_available_at_ms:a.source.world.forecast.start_at_ms-1}},{...m,human:{...m.human,throughput_seeds_per_hour:0}}]){
+    await write({...candidate,observation_reference:{...a,manual_sowing:bad}});assert.throws(()=>readIsolatedManagerAdmissionV1(file),/ADMISSION_DENIED/);
+   }
+   await write({...candidate,observation_reference:{...a,manual_sowing:{...m,current_environment:null}}});assert.equal(readIsolatedManagerAdmissionV1(file).a.observation_reference.manual_sowing.current_environment,null);
+  }
  }
 });
-test('normal manager executable starts with empty admitted infrastructure, one authorization and autonomous reference after logout', {skip:!pg,timeout:continuous?590000:120000},async t=>{
+test('normal manager executable starts with empty admitted infrastructure, one authorization and autonomous reference after logout', {skip:!pg,timeout:manualMode?1800000:continuous?590000:120000},async t=>{
  const dir=await mkdtemp(join(tmpdir(),'geox-d21-startup-'));t.after(()=>rm(dir,{recursive:true,force:true}));const file=join(dir,'admission.json');
- await writeFile(file,JSON.stringify(admission()),{mode:0o600});
- const ledger=createManagerBusinessInterventionLedgerV1({scenario:continuous?'TEST_ONLY-D31-continuous-reference-normal-executable':'TEST_ONLY-D21-normal-executable-reference'});ledger.recordEnvironmentPrerequisite('EXPLICIT_TEST_ONLY_OWNER_ADMISSION');ledger.recordTechnicalAction('START_NORMAL_MANAGER_EXECUTABLE');
- const child=spawn(process.execPath,['--import','tsx','scripts/product/e2e01/manager-local.mjs','--isolated-autonomy-test-only',file,resolve(pg)],{cwd:process.cwd(),env:{PATH:process.env.PATH,HOME:dir,NODE_ENV:'test',...(continuous&&!sourceAbsent?{GEOX_TEST_SIMULATED_WEATHER_WARMUP_MS:'90000'}:{})},stdio:['ignore','pipe','pipe']});
+ const approved=admission();await writeFile(file,JSON.stringify(approved),{mode:0o600});
+ const ledger=createManagerBusinessInterventionLedgerV1({scenario:manualMode?'TEST_ONLY-D40-independent-current-modeled-human-work':observationMode?'TEST_ONLY-D37-independent-observation-request':intentMode?'TEST_ONLY-D36-pending-target-real-period-normal-executable':continuous?'TEST_ONLY-D31-continuous-reference-normal-executable':'TEST_ONLY-D21-normal-executable-reference'});ledger.recordEnvironmentPrerequisite('EXPLICIT_TEST_ONLY_OWNER_ADMISSION');if(observationMode)ledger.recordEnvironmentPrerequisite('INDEPENDENT_MODELED_SOURCE_AND_HUMAN_OBSERVATION_ADMISSION', 'COMPLETED',{source_schedule_predeclared:true,no_device:true,actual_customer:false});if(manualMode)ledger.recordEnvironmentPrerequisite('INDEPENDENT_MODELED_FORECAST_CURRENT_ENVIRONMENT_SEED_LOT_MATERIAL_HUMAN_WORK_ADMISSION','COMPLETED',{predeclared_source_schedule:true,no_smart_device:true,actual_customer:false,capacity_not_dose:true});ledger.recordTechnicalAction('START_NORMAL_MANAGER_EXECUTABLE');
+ const child=spawn(process.execPath,['--import','tsx','scripts/product/e2e01/manager-local.mjs','--isolated-autonomy-test-only',file,resolve(pg)],{cwd:process.cwd(),env:{PATH:process.env.PATH,HOME:dir,NODE_ENV:'test',GEOX_TEST_ISOLATED_MANAGER_EPHEMERAL_PORT:'1',...(continuous&&!sourceAbsent?{GEOX_TEST_SIMULATED_WEATHER_WARMUP_MS:'90000'}:{})},stdio:['ignore','pipe','pipe']});
  let log='',ready;const readyPromise=new Promise((ok,fail)=>{let timer=setTimeout(()=>fail(Error('STARTUP_NOT_READY '+log.replace(/ticket=[a-f0-9]+/g,'ticket=REDACTED'))),20000);const seen=b=>{log+=b.toString();const m=/LOGIN_URL=(http:\/\/127\.0\.0\.1:\d+\/auth\/login\?ticket=[a-f0-9]{64})\n/.exec(log);if(m){clearTimeout(timer);ready=m[1];ok(ready);}};child.stdout.on('data',seen);child.stderr.on('data',seen);child.once('exit',(code)=>{clearTimeout(timer);fail(Error('STARTUP_EXIT_'+code+' '+log.replace(/ticket=[a-f0-9]+/g,'ticket=REDACTED')));});});
  t.after(async()=>{if(child.exitCode===null&&child.signalCode===null){child.kill('SIGTERM');await Promise.race([once(child,'exit'),delay(3000)]);if(child.exitCode===null&&child.signalCode===null)child.kill('SIGKILL');}});
  const login=await readyPromise,address=new URL(login).origin;
  assert.match(log,/PASS_ISOLATED_MANAGER_NORMAL_STARTUP/);
  const browser=await chromium.launch({executablePath:process.env.GEOX_TEST_MANAGER_CHROMIUM_EXECUTABLE,headless:true,args:['--no-sandbox']});t.after(()=>browser.close());
- const createContext=async()=>{const c=await browser.newContext({viewport:{width:1440,height:1000}});ledger.attachBrowserContext(c,{origin:address});await c.route('**/*',r=>new URL(r.request().url()).origin===address?r.continue():r.abort());return c;};
- const context=await createContext();let page=await context.newPage();page.setDefaultTimeout(12000);
+ // Read-only network observation distinguishes an actual rejected/stalled
+ // native read from an assertion that starts while the existing screen loads.
+ // Never retain response bodies, request URLs with arbitrary query or tickets.
+ const readTrace=[];
+ const traceRead=(request,status,error=null)=>{
+  if(!manualMode||request.method()!=='GET')return;
+  const u=new URL(request.url());if(u.origin!==address||!u.pathname.startsWith('/api/v1/manager/'))return;
+  const timing=request.timing();
+  readTrace.push({at_ms:Date.now(),path:u.pathname,view:u.searchParams.get('view')==='production-plan'?'production-plan':null,
+   fact_id:u.searchParams.get('fact_id')??null,status,error:error?'READ_REQUEST_FAILED':null,
+   response_start_ms:timing.responseStart>=0?Math.round(timing.responseStart):null});
+  if(readTrace.length>500)readTrace.shift();
+ };
+ const createContext=async()=>{const c=await browser.newContext({viewport:{width:1440,height:1000},...(manualMode?{timezoneId:"UTC"}:{})});ledger.attachBrowserContext(c,{origin:address});if(manualMode){c.on('response',r=>traceRead(r.request(),r.status()));c.on('requestfailed',r=>traceRead(r,null,true));}await c.route('**/*',r=>new URL(r.request().url()).origin===address?r.continue():r.abort());return c;};
+ let context=await createContext();let page=await context.newPage();page.setDefaultTimeout(12000);
  const action=name=>page.getByRole('button',{name,exact:true}),rect=name=>page.getByRole('region',{name,exact:true}),day=n=>new Date(Date.now()+n*86400000).toISOString().slice(0,10);
  await page.goto(login);
  await page.getByLabel('第一块田名称').fill('TEST_ONLY D21田块');
  let registered=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/v1/manager/fields'&&r.request().method()==='POST');
- await action('确认登记第一块田').click();assert.equal((await registered).status(),200);ledger.recordManagerInputAction('FIELD_REGISTRATION',{channel:'BROWSER_UI'});
+ await action('确认登记第一块田').click();const registration=await registered;assert.equal(registration.status(),200);const registeredField=(await registration.json()).field_id;ledger.recordManagerInputAction('FIELD_REGISTRATION',{channel:'BROWSER_UI'});
  await action('打开首块田边界').click();const land=rect('田块档案');
  const polygon={type:'Polygon',coordinates:[[[5.2,52.1],[5.203,52.1],[5.203,52.103],[5.2,52.103],[5.2,52.1]]]};
  await land.getByLabel('选择边界文件',{exact:true}).setInputFiles({name:'TEST_ONLY-boundary.geojson',mimeType:'application/geo+json',buffer:Buffer.from(JSON.stringify(polygon))});
  ledger.recordManagerInputAction('FIELD_BOUNDARY_FILE_INPUT',{channel:'BROWSER_UI'});await land.getByRole('button',{name:'确认保存边界',exact:true}).click();await expect(land.getByText(/边界已保存并完成原生回读/)).toBeVisible();ledger.recordManagerInputAction('FIELD_BOUNDARY_SAVE',{channel:'BROWSER_UI'});
- const nav=page.getByRole('navigation',{name:'田块工作区导航'});await nav.getByRole('button',{name:'生产季计划',exact:true}).click();await action(sourceAbsent?'已确定大豆 · 新建计划季':'已确定玉米 · 新建计划季').click();
- await page.getByLabel('计划开始日期').fill(day(-1));await page.getByLabel('计划结束日期').fill(day(130));await page.getByText('补充生产目标与品种（选填）',{exact:true}).click();
- await page.getByLabel('计划收获商品',{exact:true}).selectOption(sourceAbsent?'SOYBEAN_GRAIN':'GRAIN_MAIZE');await page.getByLabel('目标产量 t/ha').fill(sourceAbsent?'3':'10');
- const planResponse=page.waitForResponse(r=>/\/programs$/.test(new URL(r.url()).pathname)&&r.request().method()==='POST');
- await action('保存种植方案').click();const response=await planResponse;assert.equal(response.status(),200);const p=(await response.json()).item;assert.equal(p.payload.targets.yield_kg_per_ha,sourceAbsent?3000:10000);assert.equal(p.payload.crop_code,sourceAbsent?'SOYBEAN':'CORN');ledger.recordManagerInputAction('PRODUCTION_PLAN_AND_SEASON_SAVE',{channel:'BROWSER_UI'});
+ const nav=()=>page.getByRole('navigation',{name:'田块工作区导航'});await nav().getByRole('button',{name:'生产季计划',exact:true}).click();await action(soybean?'已确定大豆 · 新建计划季':'已确定玉米 · 新建计划季').click();
+ if(!intentMode){await page.getByLabel('计划开始日期').fill(day(-1));await page.getByLabel('计划结束日期').fill(day(130));}
+ await page.getByText('补充生产目标与品种（选填）',{exact:true}).click();
+ await page.getByLabel('计划收获商品',{exact:true}).selectOption(soybean?'SOYBEAN_GRAIN':'GRAIN_MAIZE');await page.getByLabel('目标产量 t/ha').fill(soybean?'3':'10');if(observationMode||manualMode)await page.getByLabel('计划种植面积 ha').fill('1');
+ let p,intentEvidence=null;
+ if(intentMode){
+  assert.equal(await page.getByLabel('计划开始日期').inputValue(),'');assert.equal(await page.getByLabel('计划结束日期').inputValue(),'');
+  ledger.recordManagerInputAction('PRODUCTION_GOAL_INPUT',{channel:'BROWSER_UI',detail:{crop:'SOYBEAN',yield_target_basis:'SOYBEAN_GRAIN',date_known:false}});
+  const targetResponse=page.waitForResponse(r=>/\/programs$/.test(new URL(r.url()).pathname)&&r.request().method()==='POST'&&r.request().postDataJSON()?.intent_only===true);
+  await action('先保存生产目标（日期待定）').click();
+  const target=await targetResponse;assert.equal(target.status(),200);const submitted=target.request().postDataJSON(),intent=(await target.json()).item;
+  assert.equal(Object.hasOwn(submitted,'season_id'),false);assert.equal(Object.hasOwn(submitted,'planned_season_period'),false);assert.equal(Object.hasOwn(submitted,'active_season_intake'),false);
+  assert.equal(intent.payload.status,'INTENT_ONLY');assert.equal(intent.payload.field_id,registeredField);assert.equal(intent.payload.crop_code,'SOYBEAN');assert.equal(intent.payload.targets.yield_kg_per_ha,3000);assert.equal(Object.hasOwn(intent.payload,'season_id'),false);assert.equal(intent.payload.action_authority,false);
+  ledger.recordManagerInputAction('PRODUCTION_TARGET_INTENT_SAVE',{channel:'BROWSER_UI'});
+  const catalogUri='/api/v1/manager/fields/'+registeredField+'/programs',workUri=catalogUri+'/'+intent.payload.program_id;
+  const readCatalog=()=>page.evaluate(path=>fetch(path).then(async r=>({status:r.status,item:(await r.json()).item})),catalogUri);
+  const assertUnbound=async()=>{
+   const read=await readCatalog();assert.equal(read.status,200);assert.deepEqual(read.item.programs,[]);assert.deepEqual(read.item.seasons,[]);
+   assert.equal(read.item.pending_intents.length,1);assert.equal(read.item.pending_intents[0].fact_id,intent.fact_id);assert.equal(read.item.pending_intents[0].payload.program_id,intent.payload.program_id);
+   assert.equal(await page.evaluate(path=>fetch(path).then(r=>r.status),workUri),404);
+   assert.equal(await page.evaluate(path=>fetch(path).then(r=>r.status),workUri+'/autonomous-trial'),404);
+   await expect(action('批准并开始自主试运行')).toHaveCount(0);
+  };
+  await expect(rect('已保存待确定作物季的生产目标')).toBeVisible();await assertUnbound();
+  await action('退出登录').click();await expect(page.getByRole('link',{name:'经理登录'})).toBeVisible();await context.close();
+  ledger.recordTechnicalAction('REOPEN_ORDINARY_MANAGER_TO_VERIFY_PENDING_TARGET',{no_runtime_started:true});
+  context=await createContext();page=await context.newPage();page.setDefaultTimeout(12000);await page.goto(login);
+  await page.getByRole('navigation',{name:'GEOX 五产品导航'}).getByRole('button',{name:'FOP 生产计划与工作经营',exact:true}).click();
+  await nav().getByRole('button',{name:'生产季计划',exact:true}).click();
+  await expect(rect('已保存待确定作物季的生产目标')).toBeVisible();await assertUnbound();
+  await rect('已保存待确定作物季的生产目标').getByRole('button',{name:'继续这份生产目标',exact:true}).click();
+  await expect(page.getByText(/目标不需要重复录入/)).toBeVisible();await expect(page.getByLabel('目标产量 t/ha')).toHaveCount(0);
+  // Known TEST_ONLY business period independently supplied before run by owner/test fixture.
+  // It is not a planting or harvesting date, not obtained from a model or guessed by the manager.
+  ledger.recordEnvironmentPrerequisite('INDEPENDENT_TEST_ONLY_BUSINESS_PERIOD','COMPLETED',{period:independentPeriod,actual_sowing_date_known:false,real_customer_period:false});
+  await page.getByLabel('计划开始日期').fill(independentPeriod.start_date);await page.getByLabel('计划结束日期').fill(independentPeriod.end_date);
+  ledger.recordManagerInputAction('BUSINESS_PERIOD_INPUT',{channel:'BROWSER_UI',detail:{independently_supplied:true,scientific_sowing_date:false}});
+  const bindResponse=page.waitForResponse(r=>new URL(r.url()).pathname===workUri&&r.request().method()==='PUT'&&r.request().postDataJSON()?.bind_intent===true);
+  await action('保存种植方案').click();const bind=await bindResponse;assert.equal(bind.status(),200);
+  const command=bind.request().postDataJSON();assert.equal(command.expected_fact_id,intent.fact_id);assert.deepEqual(command.planned_season_period,independentPeriod);assert.equal(Object.hasOwn(command,'goal_profile'),false);assert.equal(Object.hasOwn(command,'manager_reported_sowing'),false);
+  p=(await bind.json()).item;assert.equal(p.payload.program_id,intent.payload.program_id);assert.equal(p.payload.intent_predecessor_fact_id,intent.fact_id);assert.equal(p.payload.status,'DRAFT');assert.notEqual(p.fact_id,intent.fact_id);assert.deepEqual(p.payload.targets,intent.payload.targets);assert.deepEqual(p.payload.execution_policy,{mode:'approval_required',auto_execute_allowed_task_types:[]});
+  ledger.recordManagerInputAction('PRODUCTION_TARGET_BIND_REAL_SEASON',{channel:'BROWSER_UI'});
+  await expect(rect('已保存待确定作物季的生产目标')).toHaveCount(0);
+  const bound=await readCatalog();assert.equal(bound.status,200);assert.deepEqual(bound.item.pending_intents,[]);assert.equal(bound.item.programs.length,1);assert.equal(bound.item.programs[0].fact_id,p.fact_id);assert.equal(bound.item.seasons.length,1);assert.equal(bound.item.seasons[0].season_id,p.payload.season_id);assert.equal(bound.item.seasons[0].start_date,independentPeriod.start_date);assert.equal(bound.item.seasons[0].end_date,independentPeriod.end_date);
+  intentEvidence={pending_readback_before_and_after_relogin:true,no_actual_program_or_season_before_binding:true,no_runtime_start_before_binding:true,pending_program_id:intent.payload.program_id,pending_fact_id:intent.fact_id,actual_program_id:p.payload.program_id,actual_program_fact_id:p.fact_id,intent_predecessor_fact_id:p.payload.intent_predecessor_fact_id,real_test_business_period:independentPeriod,actual_sowing_claim:false,browser_readback_actual_programs_after_binding:1,browser_readback_actual_seasons_after_binding:1};
+ }else{
+  const planResponse=page.waitForResponse(r=>/\/programs$/.test(new URL(r.url()).pathname)&&r.request().method()==='POST');
+  await action('保存种植方案').click();const response=await planResponse;assert.equal(response.status(),200);p=(await response.json()).item;
+  ledger.recordManagerInputAction('PRODUCTION_PLAN_AND_SEASON_SAVE',{channel:'BROWSER_UI'});
+ }
+ assert.equal(p.payload.targets.yield_kg_per_ha,soybean?3000:10000);assert.equal(p.payload.crop_code,soybean?'SOYBEAN':'CORN');
  const prefix='/api/v1/manager/fields/'+p.payload.field_id,uri=prefix+'/programs/'+p.payload.program_id+'/autonomous-trial',seedUri=prefix+'/seasons/'+p.payload.season_id+'/production-inputs';
  await action('拍照补充种子标签').click();const seed=rect('种子资料');await seed.getByRole('button',{name:'录入资料',exact:true}).click();
  const preview=page.waitForResponse(r=>new URL(r.url()).pathname===seedUri&&r.request().method()==='POST'&&r.request().postDataJSON()?.mode==='PREVIEW_SEED_LABEL');
- await seed.getByRole('region',{name:'扫描种子标签'}).locator('input[type=file]').setInputFiles(new URL(sourceAbsent?'./fixtures/TEST_ONLY-SOYBEAN-PHONE.jpg':'./fixtures/TEST_ONLY-MAIZE-FAO-PHONE.jpg',import.meta.url).pathname);
- const observed=await preview;assert.equal(observed.status(),200);const recognized=(await observed.json()).item;assert.equal(recognized.crop_hint,sourceAbsent?'SOYBEAN':'MAIZE');ledger.recordManagerInputAction('SEED_PHOTO_INPUT',{channel:'BROWSER_UI'});
+ await seed.getByRole('region',{name:'扫描种子标签'}).locator('input[type=file]').setInputFiles(new URL(soybean?'./fixtures/TEST_ONLY-SOYBEAN-PHONE.jpg':'./fixtures/TEST_ONLY-MAIZE-FAO-PHONE.jpg',import.meta.url).pathname);
+ const observed=await preview;assert.equal(observed.status(),200);const recognized=(await observed.json()).item;assert.equal(recognized.crop_hint,soybean?'SOYBEAN':'MAIZE');ledger.recordManagerInputAction('SEED_PHOTO_INPUT',{channel:'BROWSER_UI'});
  await expect(seed.getByText('标签内容已识别，请一次核对后保存。',{exact:true})).toBeVisible();await seed.getByRole('button',{name:'保存资料',exact:true}).click();await expect(seed.getByText('已保存并回读确认')).toBeVisible();ledger.recordManagerInputAction('SEED_CONFIRMATION',{channel:'BROWSER_UI'});
- await nav.getByRole('button',{name:'生产季计划',exact:true}).click();
+ await nav().getByRole('button',{name:'生产季计划',exact:true}).click();
  const life=()=>rect('自主试运行授权与状态');
- await expect(life().getByText(/全部作业额度为零/)).toBeVisible();const start=page.waitForResponse(r=>new URL(r.url()).pathname===uri&&r.request().method()==='POST');
+ await expect(life().getByText(manualMode?/全部自动作业额度为零/:/全部作业额度为零/)).toBeVisible();if(manualMode)await expect(life().locator('[aria-label="本次人工工作请求范围"]')).toBeVisible();const start=page.waitForResponse(r=>new URL(r.url()).pathname===uri&&r.request().method()==='POST');
  await life().getByRole('button',{name:'批准并开始自主试运行',exact:true}).click();const initial=(await(await start).json()).item;assert.equal(initial.state,'RUNNING');assert.equal(initial.reference_only,true);if(continuous){assert.equal(initial.continuous_reference,true);assert.equal(initial.max_model_operations,0);assert.equal(initial.max_model_water_m3,0);}ledger.recordManagerInputAction('START_AUTHORIZATION',{channel:'BROWSER_UI'});
  const read=async()=>page.evaluate(uri=>fetch(uri).then(r=>r.json()).then(x=>x.item),uri);
+ if(manualMode){
+  const partial={status:'INCOMPLETE_D40_NORMAL_MANUAL_WORK_REQUEST_TEST_ONLY',program_fact_id:p.fact_id,
+   stage:'START_ACKNOWLEDGED',start_state:initial.state,feedback_observed:false,terminal_state:null,
+   action_authority:false,physical_execution:false,actual_effect:null,actual_consumption:null,actual_operating_result:null,production_hold:true,test_only:true};
+  const partialPath=process.env.GEOX_TEST_D40_STARTUP_OUTPUT?process.env.GEOX_TEST_D40_STARTUP_OUTPUT+'.partial.json':null;
+  const savePartial=async()=>{if(partialPath)await writeFile(partialPath,JSON.stringify({...partial,
+   read_trace:readTrace,ledger:ledger.summarize({observed_business_scope:'PARTIAL_NORMAL_EXECUTABLE_CURRENT_MODELED_HUMAN_WORK',actual_business_complete:false})},null,2),{mode:0o600});};
+  try{
+  assert.equal(initial.manual_work_request,true);assert.equal(initial.max_model_operations,0);assert.equal(initial.max_model_water_m3,0);
+  await savePartial();
+  const workPath=prefix+'/programs/'+p.payload.program_id+'/production-measures',world=approved.observation_reference.manual_sowing,forecast=approved.observation_reference.source.world.forecast;
+  const markers=kind=>log.split('\n').filter(line=>line.startsWith(kind+' ')).map(line=>JSON.parse(line.slice(kind.length+1))).filter(r=>r.program_fact_id===p.fact_id);
+  const until=async(fn,deadline,reason)=>{while(Date.now()<deadline){const v=await fn();if(v)return v;await delay(500);}throw Error(reason);};
+  const readWorks=()=>page.evaluate(path=>fetch(path).then(async r=>({status:r.status,item:(await r.json()).item})),workPath);
+  const before=await until(async()=>{const q=await read();return q?.manual_request_review?.retained_sowing_arrangement?q:null;},forecast.start_at_ms-15000,'D40_NO_RETAINED_ORIGINAL_FUTURE_ARRANGEMENT');
+  assert.equal(before.manual_request_review.work_ids.length,0);assert.equal(before.manual_request_review.action_authority,false);assert.equal((await readWorks()).status,200);assert.equal((await readWorks()).item.length,0);
+  const priorBasis=before.manual_request_review.retained_sowing_arrangement;
+  Object.assign(partial,{stage:'RETAINED_FUTURE_ARRANGEMENT',prior_basis:priorBasis,prior_review:before.manual_request_review});await savePartial();
+  await action('退出登录').click();await expect(page.getByRole('link',{name:'经理登录'})).toBeVisible();await context.close();
+  const mutationCount=()=>log.split('\n').filter(l=>l.startsWith('{"event":"ISOLATED_API_MUTATION_RESPONSE"')).length,closedBefore=mutationCount();
+  ledger.beginBackground({browser_closed:true,session_logged_out:true});
+  const current=await until(async()=>markers('D40_MANUAL_CURRENT_REFERENCE_READY').find(r=>r.prior_basis_fact_id===priorBasis.basis_fact_id),forecast.start_at_ms+60000,'D40_NO_INDEPENDENT_CURRENT_REFERENCE');
+  assert.equal(current.action_authority,false);assert.equal(current.test_only,true);assert.equal(mutationCount(),closedBefore);
+  const rawSources=markers('D40_MANUAL_MODEL_SOURCE_RETAINED');assert.deepEqual(rawSources.map(x=>x.tag).sort(),['CURRENT_ENVIRONMENT','CURRENT_NORMALIZED','HUMAN','MATERIAL','PREVIOUS_NORMALIZED','PREVIOUS_TEMPERATURE','SEED_LOT']);assert.equal(new Set(rawSources.map(x=>x.fact_id)).size,7);assert(rawSources.every(x=>x.test_only===true&&x.action_authority===false&&/^[a-f0-9]{64}$/.test(x.content_sha256)));
+  assert(rawSources.find(x=>x.tag==='PREVIOUS_TEMPERATURE').observed_at_ms<forecast.start_at_ms);assert(rawSources.find(x=>x.tag==='CURRENT_ENVIRONMENT').observed_at_ms>=world.current_environment.current_available_at_ms);ledger.endBackground();
+  Object.assign(partial,{stage:'INDEPENDENT_CURRENT_SOURCE_RETAINED',independent_sources:rawSources,current_reference:current,background_isolated_server_api_mutations:mutationCount()-closedBefore});await savePartial();
+  const open=async()=>{context=await createContext();page=await context.newPage();page.setDefaultTimeout(20000);await page.goto(login);};
+  await open();
+  const published=await until(async()=>{const x=await readWorks();assert.equal(x.status,200);const w=x.item.find(r=>r.draft?.autonomous_creation?.manual_request?.release);return w?{w,count:x.item.length}:null;},forecast.start_at_ms+90000,'D40_NO_ORIGINAL_MANUAL_WORK_REQUEST');
+  const w=published.w,origin=w.draft.autonomous_creation,m=origin.manual_request;
+  assert.equal(published.count,1);assert.equal(origin.program_fact_id,p.fact_id);assert.equal(origin.basis_fact_id,priorBasis.basis_fact_id);assert.equal(m.release.reference_sha256,current.reference_sha256);assert.equal(m.requested_quantity,current.quantity);assert.equal(m.quantity_unit,'SEEDS');assert.equal(w.draft.action_authority,false);assert.equal(m.physical_execution,false);
+  const reviewPath=workPath+'/'+w.fact_id+'/review';
+  Object.assign(partial,{stage:'SYSTEM_RELEASED_REQUEST_READ_BACK',request_fact_id:w.fact_id,work_count:published.count,requested_quantity:m.requested_quantity,quantity_unit:m.quantity_unit,release:m.release,window:origin.conditional_window,request_action_authority:w.draft.action_authority});await savePartial();
+  const openManualCard=async()=>{
+   // Navigation to this exact existing work opens the original scoped plan.
+   // Wait for its actual response, not a longer blind locator timeout.
+   const expectedPlan=page.waitForResponse(r=>{const u=new URL(r.url());return u.origin===address&&r.request().method()==='GET'&&u.pathname===workPath.slice(0,-'/production-measures'.length)&&u.searchParams.get('view')==='production-plan'&&u.searchParams.get('fact_id')===p.fact_id;},{timeout:30000});
+   await action('查看系统人工执行请求').click();
+   const response=await expectedPlan,body=await response.json().catch(()=>null),plan=body?.item?.production_plan,measure=plan?.production_measures?.find(x=>x.fact_id===w.fact_id);
+   partial.plan_read={status:response.status(),program_fact_id:plan?.program_fact_id??null,season_id:plan?.season_id??null,
+    work_count:Array.isArray(plan?.production_measures)?plan.production_measures.length:null,request_matched:!!measure,
+    manual_request:!!measure?.manual_request,autonomous_reference:!!measure?.autonomous_reference,action_authority:measure?.action_authority??null};
+   await savePartial();
+   assert.equal(response.status(),200,'D40_ORIGINAL_PLAN_READ_HTTP_FAILED');
+   assert.equal(plan?.program_fact_id,p.fact_id,'D40_ORIGINAL_PLAN_READ_SCOPE_MISMATCH');
+   assert.equal(plan?.season_id,p.payload.season_id);
+   assert.equal(measure?.manual_request?.release?.reference_sha256,m.release.reference_sha256,'D40_ORIGINAL_PLAN_DOES_NOT_PROJECT_EXACT_RELEASED_WORK');
+   assert.equal(measure?.autonomous_reference??null,null);assert.equal(measure.action_authority,false);
+   const region=page.getByRole('region',{name:'耕种前准备计划',exact:true});
+   await expect(region.locator(':scope > p[role=status]')).toHaveText('已读取当前计划及已授权来源',{timeout:10000});
+   const card=page.locator('[aria-label="系统请求人工执行"]').filter({hasText:'系统请求人工执行：播种方案'});
+   await expect(card).toBeVisible();
+   partial.stage='SYSTEM_RELEASED_REQUEST_CARD_VISIBLE';await savePartial();
+   return card;
+  };
+  // Ordinary manager enters the existing farm work list, not a hidden new route.
+  const card=await openManualCard();
+  const reviewPanel=card.locator('details').filter({hasText:'报告人工执行或异常'});if(!await reviewPanel.evaluate(d=>d.open))await reviewPanel.locator('summary').click();
+  await expect(card.getByLabel('实际执行数量',{exact:true})).toHaveValue('');await expect(card.getByLabel('实际执行完成时间',{exact:true})).toHaveValue('');
+  ledger.recordTechnicalAction('READ_SYSTEM_RELEASED_MANUAL_WORK_REQUEST',{independent_current_reference:true,no_manager_planning:true});
+  // The human actor must not claim instant completion: wait actual wall time
+  // implied by the independently admitted modeled machine speed and exact
+  // system request quantity. This is a TEST_ONLY simulated declaration, not
+  // real agricultural work or verified effect.
+  const minimumElapsed=Math.ceil(m.requested_quantity/world.human.throughput_seeds_per_hour*3600000),earliest=m.release.released_at_ms+minimumElapsed;
+  assert(earliest+4000<origin.conditional_window.end_ms,'D40_INDEPENDENT_HUMAN_CAPACITY_WINDOW_INSUFFICIENT');
+  await action('退出登录').click();await expect(page.getByRole('link',{name:'经理登录'})).toBeVisible();await context.close();
+  const waitingBefore=mutationCount();ledger.recordTechnicalAction('SECOND_BROWSER_CLOSED_ACTUAL_MODELED_HUMAN_DURATION_WAIT',{browser_closed:true,session_logged_out:true});
+  await delay(Math.max(0,earliest-Date.now())+2000);assert.equal(mutationCount(),waitingBefore);ledger.recordTechnicalAction('SECOND_BROWSER_CLOSED_WAIT_VERIFIED',{observed_isolated_server_api_mutations:0,actual_wall_elapsed_ms:Date.now()-m.release.released_at_ms});
+  await open();const c=await openManualCard(),panel=c.locator('details').filter({hasText:'报告人工执行或异常'});
+  await expect(c).toBeVisible();if(!await panel.evaluate(d=>d.open))await panel.locator('summary').click();
+  await expect(c.getByLabel('实际执行数量',{exact:true})).toBeVisible();
+  const completion=await page.evaluate(()=>new Date().toISOString().slice(0,19));
+  assert(Date.parse(completion+'Z')>=earliest&&Date.parse(completion+'Z')<origin.conditional_window.end_ms);
+  await c.getByLabel('实际执行完成时间',{exact:true}).fill(completion);await c.getByLabel('实际执行数量',{exact:true}).fill(String(m.requested_quantity));await c.getByLabel('实际执行证据来源',{exact:true}).fill('TEST_ONLY independent modeled human operator declaration; no verified physical effect');
+  const post=page.waitForResponse(r=>new URL(r.url()).pathname===reviewPath&&r.request().method()==='POST');
+  await c.getByRole('button',{name:'保存本次复核',exact:true}).click();const response=await post;assert.equal(response.status(),200,await response.text());
+  partial.feedback_observed=true;partial.feedback_http_status=response.status();partial.stage='MANUAL_DECLARATION_HTTP_ACKNOWLEDGED';await savePartial();
+  const feedback=response.request().postDataJSON(),reportedAt=Date.parse(feedback.manual_execution_evidence.completed_at);assert.equal(feedback.action,'COMPLETE');assert.equal(feedback.manual_execution_evidence.quantity_unit,m.quantity_unit);assert.equal(feedback.manual_execution_evidence.actual_quantity,m.requested_quantity);assert(reportedAt>=earliest&&reportedAt<=Date.now()&&reportedAt<origin.conditional_window.end_ms);
+  ledger.recordManagerInputAction('MANUAL_WORK_EXECUTION_DECLARATION',{channel:'BROWSER_UI',detail:{test_only:true,actual_wall_elapsed_ms:reportedAt-m.release.released_at_ms,physical_execution:false}});
+  const reported=await page.evaluate(path=>fetch(path).then(r=>r.json()).then(x=>x.item),reviewPath);assert.equal(reported.state.status,'COMPLETED_REPORTED');assert.equal(reported.actual_consumption,null);assert.equal(reported.actual_operating_result,null);
+  Object.assign(partial,{stage:'COMPLETED_REPORTED_READ_BACK',declared_completed_at:feedback.manual_execution_evidence.completed_at,declared_quantity:feedback.manual_execution_evidence.actual_quantity,minimum_modeled_wall_elapsed_ms:minimumElapsed,actual_declaration_elapsed_ms:reportedAt-m.release.released_at_ms,review_state:reported.state.status});await savePartial();
+  const held=await until(async()=>{const q=await read();return q?.manual_request_review?.holds?.some(h=>h.reason==='MANUAL_REQUEST_COMPLETION_REPORTED_EFFECT_UNVERIFIED')?q:null;},origin.conditional_window.end_ms,'D40_NO_AUTOMATIC_EFFECT_UNVERIFIED_RECHECK');
+  assert.equal(held.manual_request_review.actual_consumption,null);assert.equal(held.manual_request_review.actual_operating_result,null);assert.equal((await readWorks()).item.length,1);
+  Object.assign(partial,{stage:'EFFECT_UNVERIFIED_RECHECK_READ_BACK',declared_completed_at:feedback.manual_execution_evidence.completed_at,declared_quantity:feedback.manual_execution_evidence.actual_quantity,minimum_modeled_wall_elapsed_ms:minimumElapsed,actual_declaration_elapsed_ms:reportedAt-m.release.released_at_ms,review_state:reported.state.status,effect_hold:held.manual_request_review});await savePartial();
+  // The existing original work card opens the production-plan panel, whose
+  // current-plan authorization region already contains STOP. The farm-home
+  // navigation does not exist in this panel; do not leave the work or
+  // authorize/submit it again merely to revoke the current trial.
+  await expect(nav().getByRole('button',{name:'生产季计划',exact:true})).toHaveAttribute('aria-pressed','true');
+  const stopButton=life().getByRole('button',{name:'撤回自主运行授权',exact:true});
+  await expect(stopButton).toBeEnabled();
+  const stop=page.waitForResponse(r=>new URL(r.url()).pathname===uri&&r.request().method()==='POST'&&r.request().postDataJSON()?.action==='STOP');
+  await stopButton.click();const stoppedResponse=await stop;assert.equal(stoppedResponse.status(),200);
+  partial.stop_http_status=stoppedResponse.status();partial.stage='STOP_HTTP_ACKNOWLEDGED';await savePartial();
+  const stopped=await until(async()=>{const q=await read();return q?.state==='STOPPED'?q:null;},Date.now()+15000,'D40_STOP_NOT_CONFIRMED');partial.terminal_state=stopped.state;partial.stage='STOPPED';await savePartial();ledger.recordManagerInputAction('STOP_AUTHORIZATION',{channel:'BROWSER_UI'});await context.close();
+  const evidence=ledger.summarize({observed_business_scope:'NORMAL_EXECUTABLE_INDEPENDENT_CURRENT_MODELED_HUMAN_WORK',actual_business_complete:false,business_stage_status:{observed:[{stage:'NORMAL_MANAGER_SETUP'},{stage:'ONE_START_AUTHORIZATION'},{stage:'FUTURE_BASIS_NO_RELEASE'},{stage:'INDEPENDENT_CURRENT_MODELED_SOURCE'},{stage:'SYSTEM_RELEASED_MANUAL_WORK'},{stage:'ACTUAL_WALL_DURATION_TEST_ONLY_HUMAN_DECLARATION'},{stage:'EFFECT_UNVERIFIED_RECHECK'},{stage:'TERMINAL_STOP'}],uncompleted:['REAL_CLIENT','REAL_EXECUTION','INDEPENDENT_EFFECT','ACTUAL_CONSUMPTION_COST_YIELD']}});
+  assert.equal(evidence.summary.user_start_authorizations,1);assert.equal(evidence.summary.observed_browser_business_requests_during_background,0);assert.equal(evidence.events.filter(e=>e.category==='HTTP_REQUEST'&&e.kind==='MANUAL_WORK_EXECUTION_DECLARATION'&&e.outcome==='HTTP_SUCCESS').length,1);
+  const report={status:'PASS_D40_NORMAL_MANUAL_WORK_REQUEST_TEST_ONLY',program_fact_id:p.fact_id,prior_basis_fact_id:priorBasis.basis_fact_id,request_fact_id:w.fact_id,requested_quantity:m.requested_quantity,minimum_modeled_wall_elapsed_ms:minimumElapsed,actual_declaration_elapsed_ms:reportedAt-m.release.released_at_ms,independent_sources:markers('D40_MANUAL_MODEL_SOURCE_RETAINED'),effect_hold:held.manual_request_review,terminal_state:stopped.state,background_isolated_server_api_mutations:0,actual_effect:null,actual_consumption:null,actual_operating_result:null,physical_execution:false,production_hold:true,ledger:evidence};
+  if(process.env.GEOX_TEST_D40_STARTUP_OUTPUT)await writeFile(process.env.GEOX_TEST_D40_STARTUP_OUTPUT,JSON.stringify(report,null,2),{mode:0o600});console.log(JSON.stringify({...report,ledger:evidence.summary}));if(partialPath)await rm(partialPath,{force:true});return;
+  }catch(error){
+   // No cleanup is represented as a successful STOP or feedback. Observe only
+   // an authenticated already-open page, with bounded reads; never relogin,
+   // execute a request or mutate the original work on failure.
+   partial.failure_stage=partial.stage;
+   if(!page.isClosed()){
+    const safe=await Promise.race([page.evaluate(async({trialPath,workPath})=>{
+     const read=async path=>{try{const r=await fetch(path,{signal:AbortSignal.timeout(2500)}),x=await r.json();return {status:r.status,item:x.item};}catch{return {status:null,item:null};}};
+     const t=await read(trialPath),w=await read(workPath);
+     return {trial_status:t.status,trial_state:t.item?.state??null,checkpoint_revision:t.item?.checkpoint?.recorded_revision??null,
+       work_status:w.status,work_count:Array.isArray(w.item)?w.item.length:null,work_ids:Array.isArray(w.item)?w.item.map(x=>x.fact_id):[],
+       loading_statuses:[...document.querySelectorAll('[role=status]')].map(x=>x.textContent?.trim()).filter(x=>x&&x.length<160&&/读取|核对|服务端|保存|权限/.test(x)).slice(0,12)};
+    },{trialPath:uri,workPath:prefix+'/programs/'+p.payload.program_id+'/production-measures'}).catch(()=>null),delay(6000).then(()=>null)]);
+    partial.last_native_read=safe;
+   }
+   await savePartial();
+   throw error;
+  }
+ }
+ if(observationMode){
+  assert.equal(initial.manual_work_request,true);assert.equal(initial.max_model_operations,0);assert.equal(initial.max_model_water_m3,0);
+  const recordsPath=prefix+'/work-records',readWork=()=>page.evaluate(path=>fetch(path).then(async r=>({status:r.status,item:(await r.json()).item})),recordsPath);
+  const markers=kind=>log.split('\n').filter(line=>line.startsWith(kind+' ')).map(line=>JSON.parse(line.slice(kind.length+1)));
+  const sourceMarkers=()=>markers('LOCAL_OBSERVATION_MODEL_SOURCE_RETAINED').filter(r=>r.program_fact_id===p.fact_id),scienceMarkers=()=>markers('LOCAL_OBSERVATION_NATIVE_SCIENCE_REFERENCE').filter(r=>r.program_fact_id===p.fact_id);
+  const restoreAt=approved.observation_reference.source.world.seedbed_observations[1].available_at_ms;
+  const until=async(fn,deadline,reason)=>{while(Date.now()<deadline){const r=await fn();if(r)return r;await delay(250);}throw Error(reason);};
+  const requested=await until(async()=>{const w=await readWork();assert.equal(w.status,200);return w.item.current.find(r=>r.observation_status==='REQUEST_CURRENT');},Math.min(restoreAt-20000,Date.now()+45000),'D37_NO_CURRENT_NECESSARY_OBSERVATION');
+  assert.equal(requested.intent.status,'PLANNED');assert.equal(requested.observation_request.scope.program_fact_id,p.fact_id);assert.equal(requested.observation_request.dependency_code,'SEEDBED_UNKNOWN');assert.equal(requested.observation_request.action_authority,false);
+  assert.equal((await readWork()).item.current.length,1);
+  const missing=await until(async()=>scienceMarkers().find(r=>r.sowing_readiness==='WAIT_OR_CHECK'&&r.condition_reasons?.includes('SEEDBED_UNKNOWN')),Math.min(restoreAt-10000,Date.now()+15000),'D37_NO_ORIGINAL_SCIENCE_MISSING_CONDITION');
+  const initialSource=sourceMarkers().find(r=>r.index===0&&r.seedbed_fine===null);assert(initialSource);assert.equal(missing.source_ref,initialSource.source_ref);
+  const trialBefore=await read();assert.equal(trialBefore.state,'RUNNING');assert(trialBefore.checkpoint.next_check_at_ms>trialBefore.checkpoint.checked_at_ms);
+  await nav().getByRole('button',{name:'工作安排',exact:true}).click();const daily=rect('田块独立日常工作');
+  await expect(daily.getByText('系统请求：观察苗床是否细碎',{exact:true})).toBeVisible({timeout:20000});
+  await daily.getByRole('button',{name:'报告实际苗床观察',exact:true}).click();
+  await daily.getByRole('button',{name:'现在观察到苗床不细碎',exact:true}).click();
+  await daily.getByLabel('苗床观察证据来源',{exact:true}).fill('TEST_ONLY independent human modeled observation note');
+  const observationResponse=page.waitForResponse(r=>new URL(r.url()).pathname===recordsPath&&r.request().method()==='POST');
+  await daily.getByRole('button',{name:'确认保存日常工作',exact:true}).click();const declaration=await observationResponse;assert.equal(declaration.status(),200,await declaration.text());const body=declaration.request().postDataJSON(),declarationFact=(await declaration.json()).item.fact_id;
+  assert.equal(body.expected_fact_id,requested.fact_id);assert.equal(body.work_id,requested.intent.work_id);assert.equal(body.observation_declaration.seedbed_fine,false);assert.equal(body.observation_declaration.unit,'BOOLEAN');
+  assert.equal(body.title,requested.intent.title);assert.equal(body.kind,requested.intent.kind);
+  ledger.recordManagerInputAction('NECESSARY_OBSERVATION_DECLARATION',{channel:'BROWSER_UI',detail:{simulated_human_observation:true,not_sensor_or_science:true}});
+  await expect(daily.getByText(/经理观察已声明，尚未独立核验/)).toBeVisible();
+  const declarationTime=Date.parse(body.observation_declaration.observed_at),declarationAckAt=Date.now();assert(declarationTime<=declarationAckAt&&declarationAckAt<restoreAt);
+  const stillWaiting=await until(async()=>scienceMarkers().find(r=>Date.parse(r.observed_at)>declarationAckAt&&r.sowing_readiness==='WAIT_OR_CHECK'&&r.source_ref===initialSource.source_ref),Math.min(restoreAt-500,Date.now()+12000),'D37_DECLARATION_MUST_NOT_CURE_MISSING_SCIENCE');
+  assert.equal((await readWork()).item.current[0].observation_status,'MANAGER_DECLARED_UNVERIFIED');
+  await action('退出登录').click();await expect(page.getByRole('link',{name:'经理登录'})).toBeVisible();await context.close();await delay(100);
+  assert(Date.now()<restoreAt,'D37_RESTORE_MUST_OCCUR_AFTER_BROWSER_CLOSED');
+  const countMutations=()=>log.split('\n').filter(l=>l.startsWith('{"event":"ISOLATED_API_MUTATION_RESPONSE"')).length,mBefore=countMutations();ledger.beginBackground({browser_closed:true,session_logged_out:true});
+  const recovered=await until(async()=>{const src=sourceMarkers().find(r=>r.index===1&&r.seedbed_fine===true);const evaluation=scienceMarkers().find(r=>r.source_ref===src?.source_ref&&r.sowing_readiness==='CONDITIONAL_WINDOW_AVAILABLE');return src&&evaluation?{src,evaluation}:null;},approved.observation_reference.source.world.forecast.start_at_ms-10000,'D37_NO_INDEPENDENT_SOURCE_RESTORE');
+  assert(Date.parse(recovered.src.retained_at)>=restoreAt);assert.notEqual(recovered.src.source_ref,initialSource.source_ref);assert.notEqual(recovered.src.source_sha256,initialSource.source_sha256);assert.equal(new Set(sourceMarkers().map(r=>r.source_ref)).size,2);assert.equal(recovered.evaluation.action_authority,false);assert.equal(countMutations(),mBefore);ledger.endBackground();
+  const afterContext=await createContext();page=await afterContext.newPage();page.setDefaultTimeout(12000);await page.goto(login);
+  const after=await until(async()=>{const q=await read();return q?.checkpoint?.recorded_revision>trialBefore.checkpoint.recorded_revision?q:null;},Date.now()+10000,'D37_NO_BACKGROUND_CHECKPOINT');
+  assert.equal(after.state,'RUNNING');assert.equal(after.max_model_operations,0);assert.equal(after.max_model_water_m3,0);assert.equal(after.work_results?.length??0,0);assert.equal(after.harvest_results?.length??0,0);
+  const finalWork=(await readWork()).item;assert.equal(finalWork.current.length,1);assert.equal(finalWork.versions.length,2);assert.equal(finalWork.current[0].fact_id,declarationFact);assert.equal(finalWork.current[0].observation_status,'MANAGER_DECLARED_UNVERIFIED');
+  await page.getByRole('navigation',{name:'GEOX 五产品导航'}).getByRole('button',{name:'FOP 生产计划与工作经营',exact:true}).click();
+  const stop=page.waitForResponse(r=>new URL(r.url()).pathname===uri&&r.request().method()==='POST');await life().getByRole('button',{name:'撤回自主运行授权',exact:true}).click();let stopped=(await(await stop).json()).item;
+  stopped=await until(async()=>{const q=await read();return q?.state==='STOPPED'?q:null;},Date.now()+10000,'D37_STOP_NOT_CONFIRMED');ledger.recordManagerInputAction('STOP_AUTHORIZATION',{channel:'BROWSER_UI'});
+  await afterContext.close();
+  const evidence=ledger.summarize({observed_business_scope:'NORMAL_EXECUTABLE_INDEPENDENT_MODELED_NECESSARY_OBSERVATION',actual_business_complete:false,business_stage_status:{observed:[{stage:'NORMAL_MANAGER_SETUP'},{stage:'ONE_START_AUTHORIZATION'},{stage:'SYSTEM_GENERATED_NECESSARY_OBSERVATION'},{stage:'ONE_HUMAN_OBSERVATION_DECLARATION'},{stage:'INDEPENDENT_SOURCE_RESTORE_REFERENCE_ONLY'},{stage:'TERMINAL_STOP'}],uncompleted:['REAL_CLIENT','REAL_SENSOR_VALIDATION','PHYSICAL_WORK','ACTUAL_ECONOMICS']}});
+  assert.equal(evidence.summary.user_start_authorizations,1);assert.equal(evidence.events.filter(e=>e.category==='HTTP_REQUEST'&&e.kind==='NECESSARY_OBSERVATION_DECLARATION'&&e.outcome==='HTTP_SUCCESS').length,1);assert.equal(evidence.summary.observed_browser_business_requests_during_background,0);assert.equal(evidence.summary.manager_business_rejected_or_unconfirmed,0);assert.equal(evidence.events.filter(e=>e.category==='HTTP_REQUEST'&&e.kind==='MANUAL_WORK_OR_FEEDBACK').length,0);
+  const report={status:'PASS_D37_NORMAL_NO_DEVICE_NECESSARY_OBSERVATION_REFERENCE_TEST_ONLY',program_fact_id:p.fact_id,reference_only:true,manual_work_request:true,user_start_authorizations:1,observation_work_id:requested.intent.work_id,declaration_fact_id:declarationFact,declaration_remains_unverified:true,initial_source:initialSource,initial_science:missing,science_after_declaration_before_independent_restore:stillWaiting,independent_restore:recovered,background_isolated_server_api_mutations:0,actual_operations:0,actual_business_complete:false,production_hold:true,terminal_state:stopped.state,ledger:evidence};
+  if(process.env.GEOX_TEST_D37_STARTUP_OUTPUT)await writeFile(process.env.GEOX_TEST_D37_STARTUP_OUTPUT,JSON.stringify(report,null,2),{mode:0o600});
+  console.log(JSON.stringify({...report,ledger:evidence.summary}));return;
+ }
+
  let before;for(let i=0;i<120;i++){before=await read();if(before?.checkpoint?.environment_reference?.status===(continuous?'WEATHER_REFERENCE_UNAVAILABLE':'RETAINED_WEATHER_REFERENCE'))break;await delay(200);}
  assert.equal(before.state,'RUNNING');assert.equal(before.checkpoint.environment_reference.status,continuous?'WEATHER_REFERENCE_UNAVAILABLE':'RETAINED_WEATHER_REFERENCE');
  if(continuous){assert.equal(before.checkpoint.state,'WAIT');assert(before.checkpoint.next_check_at_ms>before.checkpoint.checked_at_ms);assert.equal(before.work_results?.length??0,0);assert.equal(before.harvest_results?.length??0,0);}
@@ -87,16 +335,22 @@ test('normal manager executable starts with empty admitted infrastructure, one a
  assert.equal(after?.state,'RUNNING');assert.equal(after?.reference_only,true);assert.equal(after.checkpoint.environment_reference.status,sourceAbsent?'WEATHER_REFERENCE_UNAVAILABLE':'RETAINED_WEATHER_REFERENCE');if(!sourceAbsent){assert.equal(after.checkpoint.environment_reference.trace.program_fact_id,p.fact_id);assert.equal(after.checkpoint.environment_reference.trace.action_authority,false);}else assert.equal(after.checkpoint.environment_reference.trace,null);assert(after.checkpoint.recorded_revision>(before.checkpoint?.recorded_revision??0));
  if(!sourceAbsent)assert.notEqual(after.checkpoint.environment_reference.trace.result_sha256,before.checkpoint.environment_reference.trace?.result_sha256);assert.equal(after.work_results?.length??0,0);assert.equal(after.harvest_results?.length??0,0);assert.equal(after.max_model_operations,0);
  await page.getByRole('navigation',{name:'GEOX 五产品导航'}).getByRole('button',{name:'FOP 生产计划与工作经营',exact:true}).click();
- await expect(life().getByText(sourceAbsent?/当前公共天气参考不可用或待重新核对/:/已取得当前公共天气参考/)).toBeVisible();const stop=page.waitForResponse(r=>new URL(r.url()).pathname===uri&&r.request().method()==='POST');
+ if(stopFromPlan){
+  await nav().getByRole('button',{name:'生产季计划',exact:true}).click();
+  await expect(nav().getByRole('button',{name:'生产季计划',exact:true})).toHaveAttribute('aria-pressed','true');
+  await expect(page.getByRole('navigation',{name:'GEOX 五产品导航'})).toHaveCount(0);
+  await expect(life().getByRole('button',{name:'撤回自主运行授权',exact:true})).toBeEnabled();
+ }
+ await expect(life().getByText(sourceAbsent?/当前公共天气参考不可用或待重新核对/:/已取得当前公共天气参考/)).toBeVisible();const stop=page.waitForResponse(r=>new URL(r.url()).pathname===uri&&r.request().method()==='POST'&&r.request().postDataJSON()?.action==='STOP');
  await life().getByRole('button',{name:'撤回自主运行授权',exact:true}).click();let stopped=(await(await stop).json()).item;
  for(let i=0;i<50&&stopped.state!=='STOPPED';i++){await delay(100);stopped=await read();}assert.equal(stopped.state,'STOPPED');ledger.recordManagerInputAction('STOP_AUTHORIZATION',{channel:'BROWSER_UI'});assert.equal(stopped.checkpoint?.environment_reference?.trace??null,null);
  await afterContext.close();
- const evidence=ledger.summarize({observed_business_scope:'NORMAL_EXECUTABLE_PARTIAL_REFERENCE_ONLY_SIMULATED',actual_business_complete:false,business_stage_status:{observed:[{stage:'NORMAL_MANAGER_SETUP',observed_inputs:6},{stage:'ONE_START_AUTHORIZATION',observed_inputs:1},{stage:'BACKGROUND_REFERENCE_RECHECK',observed_inputs:0},{stage:'TERMINAL_STOP',observed_inputs:1}],uncompleted:['QUALIFIED_SIMULATED_WORK','PHYSICAL_EXECUTION','ACTUAL_ECONOMICS']}});assert.equal(evidence.summary.user_start_authorizations,1);assert.equal(evidence.summary.observed_browser_business_requests_during_background,0);
+ const evidence=ledger.summarize({observed_business_scope:'NORMAL_EXECUTABLE_PARTIAL_REFERENCE_ONLY_SIMULATED',actual_business_complete:false,business_stage_status:{observed:[{stage:'NORMAL_MANAGER_SETUP',observed_inputs:intentMode?9:6},{stage:'ONE_START_AUTHORIZATION',observed_inputs:1},{stage:'BACKGROUND_REFERENCE_RECHECK',observed_inputs:0},{stage:'TERMINAL_STOP',observed_inputs:1}],uncompleted:['QUALIFIED_SIMULATED_WORK','PHYSICAL_EXECUTION','ACTUAL_ECONOMICS']}});assert.equal(evidence.summary.user_start_authorizations,1);assert.equal(evidence.summary.observed_browser_business_requests_during_background,0);
  // Actual first-run 403 was the UI's automatic Basis POST with known false permission.
  assert.equal(evidence.events.filter(e=>e.kind==='DECISION_BASIS_REQUEST_TRIGGER_UNRESOLVED').length,0);
- assert.equal(evidence.summary.manager_business_rejected_or_unconfirmed,0);
- const report={status:continuous?(sourceAbsent?'PASS_D31_COMMON_CONTINUOUS_REFERENCE_EMPTY_SOURCE_WAIT_TEST_ONLY':'PASS_D31_COMMON_CONTINUOUS_REFERENCE_DYNAMIC_SOURCE_TEST_ONLY'):'PASS_D21_NORMAL_EXECUTABLE_REFERENCE_ONLY_AUTONOMY_TEST_ONLY',continuous_reference:continuous,source_absent:sourceAbsent,crop_code:p.payload.crop_code,initial_reference:before.checkpoint.environment_reference,manager_start_authorizations:1,no_plan_or_field_preseed:true,seed_original_sha256:recognized.original_sha256,background_browser_closed:true,background_session_logged_out:true,background_isolated_server_api_mutations:mutationsAfter-mutationsBefore,background_server_observation_semantics:'REDACTED_LOCAL_PROCESS_RESPONSE_EVENTS',
+ assert.equal(evidence.summary.manager_business_rejected_or_unconfirmed,0);if(intentMode){assert.equal(evidence.events.filter(e=>e.category==='HTTP_REQUEST'&&e.kind==='PRODUCTION_TARGET_INTENT_SAVE'&&e.outcome==='HTTP_SUCCESS').length,1);assert.equal(evidence.events.filter(e=>e.category==='HTTP_REQUEST'&&e.kind==='PRODUCTION_TARGET_BIND_REAL_SEASON'&&e.outcome==='HTTP_SUCCESS').length,1);}
+ const report={...(stopFromPlan?{same_production_plan_stop_navigation_verified:true,manual_work_published:false,manual_work_declared:false}:{}),status:stopFromPlan?'PASS_D45_EXISTING_PRODUCTION_PLAN_STOP_REFERENCE_ONLY_TEST_ONLY':intentMode?'PASS_D36_PENDING_TARGET_REAL_PERIOD_NORMAL_MANAGER_REFERENCE_TEST_ONLY':continuous?(sourceAbsent?'PASS_D31_COMMON_CONTINUOUS_REFERENCE_EMPTY_SOURCE_WAIT_TEST_ONLY':'PASS_D31_COMMON_CONTINUOUS_REFERENCE_DYNAMIC_SOURCE_TEST_ONLY'):'PASS_D21_NORMAL_EXECUTABLE_REFERENCE_ONLY_AUTONOMY_TEST_ONLY',continuous_reference:continuous,source_absent:sourceAbsent,...(intentMode?{intent_evidence:intentEvidence}:{}),crop_code:p.payload.crop_code,initial_reference:before.checkpoint.environment_reference,manager_start_authorizations:1,no_plan_or_field_preseed:true,seed_original_sha256:recognized.original_sha256,background_browser_closed:true,background_session_logged_out:true,background_isolated_server_api_mutations:mutationsAfter-mutationsBefore,background_server_observation_semantics:'REDACTED_LOCAL_PROCESS_RESPONSE_EVENTS',
   checkpoint_revision_before:before.checkpoint?.recorded_revision??0,checkpoint_revision_after:after.checkpoint.recorded_revision,reference:after.checkpoint.environment_reference,terminal_state:stopped.state,physical_execution:false,actual_business_complete:false,production_hold:true,ledger:evidence};
- const output=continuous?(process.env.GEOX_TEST_D31_STARTUP_OUTPUT??process.env.GEOX_TEST_D21_STARTUP_OUTPUT):process.env.GEOX_TEST_D21_STARTUP_OUTPUT;if(output)await writeFile(output,JSON.stringify(report,null,2));
+ const output=intentMode?process.env.GEOX_TEST_D36_STARTUP_OUTPUT:continuous?(process.env.GEOX_TEST_D31_STARTUP_OUTPUT??process.env.GEOX_TEST_D21_STARTUP_OUTPUT):process.env.GEOX_TEST_D21_STARTUP_OUTPUT;if(output)await writeFile(output,JSON.stringify(report,null,2));
  console.log(JSON.stringify({...report,ledger:evidence.summary}));
 });

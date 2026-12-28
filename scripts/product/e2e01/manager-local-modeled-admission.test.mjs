@@ -164,3 +164,20 @@ test('independent generic model cap admits any bounded operation count without a
   x=>x.continuous_reference=true,x=>x.reference_only=true,x=>x.physical_execution=true,x=>x.max_runtime_ms=24*3600000+1
  ]){const x=structuredClone(a);mutate(x);await assert.rejects(()=>read(x),/ISOLATED_/);}
 });
+
+
+test('generic harvest cap is independent and cannot admit irrigation, opaque source input or a calendar',async t=>{
+ const dir=await mkdtemp(join(tmpdir(),'geox-generic-harvest-admission-'));t.after(()=>rm(dir,{recursive:true,force:true}));const file=join(dir,'admission.json');
+ const a=structuredClone(work);a.expires_at=new Date(now+3600000).toISOString();a.max_runtime_ms=1800000;a.simulated_weather=false;
+ a.modeled_work={generic_harvest_approval_ref:'TEST_ONLY-harvest-work',generic_harvest_observation_approval_ref:'TEST_ONLY-harvest-observation',generic_harvest_world_ref:'TEST_ONLY-harvest-world',generic_harvest_max_operations:2,generic_harvest_max_total_kg:2000,generic_harvest_cost_semantics:'UNKNOWN_TEST_ONLY_NO_FINANCIAL_AUTHORITY',harvest_observation_limit:2,harvest_crop_code:'CORN',max_model_water_m3:0,max_model_operations:0};
+ const read=async x=>{await writeFile(file,JSON.stringify(x));await chmod(file,0o600);return readIsolatedManagerAdmissionV1(file,now);};
+ assert.deepEqual((await read(a)).a.modeled_work,a.modeled_work);
+ for(const mutate of [
+  x=>x.modeled_work.generic_harvest_approval_ref=x.approval_ref,x=>x.modeled_work.generic_harvest_observation_approval_ref=x.modeled_work.generic_harvest_approval_ref,
+  x=>delete x.modeled_work.generic_harvest_world_ref,x=>x.modeled_work.generic_harvest_max_operations=3,x=>x.modeled_work.generic_harvest_max_total_kg=0,
+  x=>x.modeled_work.generic_harvest_cost_semantics='ACTUAL_COST',x=>x.modeled_work.harvest_crop_code='',x=>x.modeled_work.max_model_water_m3=100,x=>x.modeled_work.max_model_operations=1,
+  x=>x.modeled_work.generic_model_approval_ref='TEST_ONLY-irrigation',x=>x.modeled_work.generic_model_allowed_kinds=['IRRIGATION'],x=>x.modeled_work.purpose='LIMITED_SIMULATED_IRRIGATION_TEST_ONLY',
+  x=>x.modeled_work.source={scope:{field_id:'other'},actual_grain_kg:100},x=>x.modeled_work.harvest_provider={runDevice:'untrusted'},x=>x.modeled_work.scenario_calendar={},x=>x.modeled_work.work_limits=[],
+  x=>x.reference_only=true,x=>x.continuous_reference=true,x=>x.simulated_weather=true,x=>x.physical_execution=true,x=>x.max_runtime_ms=3600001
+ ]){const x=structuredClone(a);mutate(x);await assert.rejects(()=>read(x),/ISOLATED_/);}
+});

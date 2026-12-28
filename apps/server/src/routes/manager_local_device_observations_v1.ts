@@ -18,8 +18,11 @@ type ObservationCapability={device_id:string;admitted_since_ms:number;template_c
 // the read-only registration/Skill capability resolver. Neither caller obtains
 // an authorization from this function. Strict science is TEST_ONLY and
 // additionally requires the exact current definition (not legacy display).
-export async function resolveCurrentDeviceObservationCapabilitiesV1(c:PoolClient,a:Pick<ManagerAuthorityV1,'tenant_id'|'project_id'|'group_id'>,admittedDeviceIds:readonly string[],bindings:readonly Binding[],simulationMode?:'SIMULATED_TEST_ONLY',strictScience=false):Promise<ObservationCapability[]>{
+export async function resolveCurrentDeviceObservationCapabilitiesV1(c:PoolClient,a:Pick<ManagerAuthorityV1,'tenant_id'|'project_id'|'group_id'>,admittedDeviceIds:readonly string[],bindings:readonly Binding[],simulationMode?:'SIMULATED_TEST_ONLY',strictScience=false,strictDescriptor?:'READ_ONLY_PROVIDER_DISCOVERY'):Promise<ObservationCapability[]>{
  if(strictScience&&simulationMode!=='SIMULATED_TEST_ONLY')return [];
+ // Current real registered descriptor proof is a separate read-only use;
+ // it never relaxes the original simulation-only scientific admission.
+ const strict=strictScience||strictDescriptor==='READ_ONLY_PROVIDER_DISCOVERY';
  const admitted=bindings.filter(x=>admittedDeviceIds.includes(x.device_id));
  if(!admitted.length)return [];
  const ids=admitted.map(x=>x.device_id);
@@ -73,7 +76,7 @@ export async function resolveCurrentDeviceObservationCapabilitiesV1(c:PoolClient
   // In particular ACTIVE must not win over same-time DISABLED. Later unique
   // facts may establish a current version without rewriting earlier evidence.
   if(reg&&Number(reg.timestamp_count)!==1)return [];
-  if(!simulationMode&&!current.length&&(!reg||(reg.source==='control'&&!reg.template_code&&reg.device_mode!=='simulator'&&id(reg.fact_id)&&Number.isFinite(epoch(reg.occurred_at)))))return [{device_id:b.device_id,admitted_since_ms:reg?Math.max(b.bound_ts_ms,epoch(reg.occurred_at)):b.bound_ts_ms,template_code:null,descriptor_version:'legacy-display-v1',registration_fact_id:reg?.fact_id??null,skill_refs:[],metrics:LEGACY_MANAGER_OBSERVATION_DESCRIPTORS_V1}];
+  if(!strict&&!simulationMode&&!current.length&&(!reg||(reg.source==='control'&&!reg.template_code&&reg.device_mode!=='simulator'&&id(reg.fact_id)&&Number.isFinite(epoch(reg.occurred_at)))))return [{device_id:b.device_id,admitted_since_ms:reg?Math.max(b.bound_ts_ms,epoch(reg.occurred_at)):b.bound_ts_ms,template_code:null,descriptor_version:'legacy-display-v1',registration_fact_id:reg?.fact_id??null,skill_refs:[],metrics:LEGACY_MANAGER_OBSERVATION_DESCRIPTORS_V1}];
   // A typed registration never falls back to the legacy fixed display lane.
   if(!reg||reg.source!=='control'||reg.device_mode!==(simulationMode?'simulator':'real')||!id(reg.fact_id)||!id(reg.template_code))return [];
   const builtin=Object.hasOwn(DEVICE_TEMPLATES_V1,reg.template_code);
@@ -87,14 +90,14 @@ export async function resolveCurrentDeviceObservationCapabilitiesV1(c:PoolClient
   const metrics=template.observation_metrics.filter(m=>isTelemetryMetricNameV1(m.metric)&&!seen.has(m.metric)&&!!seen.add(m.metric));
   if(!metrics.length||!template.required_observation_skills.length)return [];
   let admittedSince=Math.max(b.bound_ts_ms,epoch(reg.occurred_at),currentTemplate?.active_since_ms??0);
-  const skillRefs:SkillRef[]=currentTemplate?[{skill_id:currentTemplate.skill_id,version:currentTemplate.version,binding_fact_id:currentTemplate.binding_fact_id}]:[];
+  const skillRefs:SkillRef[]=currentTemplate?[{skill_id:currentTemplate.skill_id,version:currentTemplate.version,binding_fact_id:currentTemplate.binding_fact_id,...(strictDescriptor?{definition_fact_id:currentTemplate.definition_fact_id}:{})}]:[];
   for(const required of template.required_observation_skills){
    const selected=current.find(r=>r.skill_id===required.skill_id);
    const definition=definitions.find(r=>r.skill_id===required.skill_id&&r.version===required.version);
    if(!selected||Number(selected.timestamp_count)!==1||selected.status!=='ACTIVE'||selected.version!==required.version||selected.category!==required.category||selected.rollout_mode!=='DIRECT'||selected.trigger_stage!==required.trigger_stage||!id(selected.fact_id)||selected.source!=='api/skill_registry/v1'||(definition&&(Number(definition.timestamp_count)!==1||definition.status!=='ACTIVE'||definition.enabled==='false')))return [];
-   if(strictScience&&(!definition||definition.source!=='api/skill_registry/v1'||definition.category!==required.category||definition.enabled!=='true'||!id(definition.fact_id)||!Number.isFinite(epoch(definition.occurred_at))))return [];
-   admittedSince=Math.max(admittedSince,epoch(selected.occurred_at),strictScience?epoch(definition.occurred_at):0);
-   skillRefs.push({skill_id:required.skill_id,version:required.version,binding_fact_id:selected.fact_id,...(strictScience?{definition_fact_id:definition.fact_id}:{})});
+   if(strict&&(!definition||definition.source!=='api/skill_registry/v1'||definition.category!==required.category||definition.enabled!=='true'||!id(definition.fact_id)||!Number.isFinite(epoch(definition.occurred_at))))return [];
+   admittedSince=Math.max(admittedSince,epoch(selected.occurred_at),strict?epoch(definition.occurred_at):0);
+   skillRefs.push({skill_id:required.skill_id,version:required.version,binding_fact_id:selected.fact_id,...(strict?{definition_fact_id:definition.fact_id}:{})});
   }
   if(!Number.isFinite(admittedSince)||admittedSince>Date.now())return [];
   return [{device_id:b.device_id,admitted_since_ms:admittedSince,template_code:template.template_code,descriptor_version:template.observation_descriptor_version,registration_fact_id:reg.fact_id,skill_refs:skillRefs,metrics}];

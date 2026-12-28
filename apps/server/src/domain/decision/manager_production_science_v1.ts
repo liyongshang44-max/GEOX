@@ -1,6 +1,7 @@
 // Consume ADR's byte-identical TEST_ONLY references. This module owns no
 // field applicability, source permission, model calibration or dispatch.
 import {legacyProductionAdapterV1,resolveManagerProductionScienceAdapterV1} from "./manager_reviewed_production_adapters_v1.js";
+import {MANITOBA_GRAIN_SOWING_SOURCE_DIGEST_V1} from "../agronomy/manitoba-grain-maize-sowing-source-v1.mjs";
 import {resolveGeoxNminMethodProfileV1} from "../agronomy/nl-maize-n-method-profiles-v1.mjs";
 import {digest} from "../field/soil_csv_p2_v1.js";
 import {isIssuedReviewedPhosphorusPdfLabelV1,reviewedPhosphorusPdfLabelRole} from "./manager_reviewed_phosphorus_pdf_label_reader_v1.js";
@@ -58,6 +59,11 @@ function verifyInputs(i:Inputs,refs:ScienceSourceSelectionV1,trace:any,p:Program
        !Number.isFinite(x.depth_top_cm)||!Number.isFinite(x.depth_bottom_cm)))fail();
  }else if(pin)fail();
  for(const k of ["site","seed_quality"] as const)selected(refs,"sowing."+k,i.sowing?.[k]);
+ const mbManifest=refs.filter(r=>r.role==="independent.manitoba_sowing_source_manifest");
+ if(i.sowing?.site?.region==="CA-MB"){
+  if(mbManifest.length!==1||mbManifest[0].ref!=="sha256:"+MANITOBA_GRAIN_SOWING_SOURCE_DIGEST_V1||!sameHash(mbManifest[0].sha256,MANITOBA_GRAIN_SOWING_SOURCE_DIGEST_V1)||i.sowing.site.source_manifest_sha256!==MANITOBA_GRAIN_SOWING_SOURCE_DIGEST_V1)fail();
+ }else if(mbManifest.length)fail();
+
  const reviewed=i.sowing?.reviewed_reference;
  if(reviewed!==undefined){
   const proofRole=refs.some(r=>r.role===reviewedSowingProjectionRole)?reviewedSowingProjectionRole:"independent.source_bundle";

@@ -29,7 +29,7 @@ export function candidatePreconditionHoldV1(cp:AutonomousReferenceCheckpointV1,c
  if(!Object.prototype.hasOwnProperty.call(localPreconditionCategories,reason)||!category||!validRef(candidate_id)||!cp.program_fact_id||cp.state==='STOPPED'||cp.next_check_at_ms===null||!Number.isSafeInteger(cp.next_check_at_ms)||cp.test_only!==true||cp.action_authority!==false||cp.physical_execution!==false||cp.production_hold!==true)return null;
  return {status:'HOLD',scope:structuredClone(cp.scope),approval_ref:cp.approval_ref,program_fact_id:cp.program_fact_id,checkpoint_revision:cp.revision,candidate_id,reason,category,claim_state:'NO_NEW_CLAIM',source_event_ref:cp.source_event_ref,checked_at_ms:cp.checked_at_ms,next_check_at_ms:cp.next_check_at_ms,action_authority:false};
 }
-type ScheduledWorkOutcomeV1={handled:boolean;followup:string|null;local_hold?:CandidatePreconditionHoldV1};
+type ScheduledWorkOutcomeV1={handled:boolean;followup:string|null;terminal_reason?:'MODEL_SEASON_COMPLETION_REFERENCE';local_hold?:CandidatePreconditionHoldV1};
 type RuntimePorts={
  reference:LoopPorts;
  virtual:ExecutionPorts;
@@ -45,7 +45,7 @@ type RuntimePorts={
  onError:(error:unknown)=>void;
  // Explicit product TEST_ONLY callback consumes the same persisted plan
  // checkpoint before water review. Never installed in the native dispatch lane.
- processScheduledWork?:(checkpoint:AutonomousReferenceCheckpointV1,isOpen:()=>boolean)=>Promise<ScheduledWorkOutcomeV1>;
+ processScheduledWork?:(checkpoint:AutonomousReferenceCheckpointV1,isOpen:()=>boolean,mode?:'FINALIZATION_ONLY')=>Promise<ScheduledWorkOutcomeV1>;
  onStopped?:(reason:string)=>void;
 };
 const validRef=(v:unknown):v is string=>typeof v==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$/.test(v);
@@ -58,6 +58,21 @@ function createReferenceDriver(window:Window,ports:DriverPorts){
  let queue=Promise.resolve(),pending=new Set<string>();
  const halt=(reason="USER_STOP")=>{if(closed)return;closed=true;loop.stop();if(timer)clearInterval(timer);try{unsubscribe?.();}finally{ports.onStopped?.(reason);}};
  const handle=async(ref?:string)=>{
+  if(closed)return;
+  // Independent completion evidence is retained AFTER a checkpoint. A timer
+  // that first advances its revision would continuously miss that exact proof.
+  // Reconcile only the current exhausted harvest-only checkpoint and never
+  // run work or suppress a new observation. The original transactional
+  // finalizer rechecks the live source, exact revision, consent and epoch.
+  if(w.generic_harvest_reference&&!w.generic_harvest_reference.irrigation_also_admitted&&ports.processScheduledWork&&ports.reference.clock()<w.valid_until_ms){
+   const saved=await ports.reference.readCheckpoint();
+   if(saved?.state==='WAIT'&&saved.reason==='HARVEST_MODEL_STOCK_EXHAUSTED_RECHECK_ROUTE'&&saved.candidate_ids.length===0&&saved.plan_review?.harvest_exhaustion&&saved.plan_review.lines.length>0&&saved.plan_review.lines.every(l=>l.status==='NO_WORK_NEEDED')&&
+    saved.source_event_ref===saved.plan_review.harvest_exhaustion.source_event_ref&&(ref===undefined||ref===saved.source_event_ref)&&![...pending].some(k=>k!=='__timer__'&&k!==saved.source_event_ref)&&saved.test_only===true&&saved.production_hold===true&&saved.physical_execution===false&&saved.action_authority===false&&saved.approval_ref===w.approval_ref&&Object.keys(w.scope).every(k=>saved.scope[k as keyof typeof w.scope]===w.scope[k as keyof typeof w.scope])&&await ports.reference.grantCurrent()&&!closed){
+    const result=await ports.processScheduledWork(saved,()=>!closed,'FINALIZATION_ONLY');
+    if(result.handled!==true||result.followup!==null||result.local_hold||result.terminal_reason!==undefined&&result.terminal_reason!=='MODEL_SEASON_COMPLETION_REFERENCE')throw Error('AUTONOMOUS_MODEL_COMPLETION_SIGNAL_INVALID');
+    if(result.terminal_reason==='MODEL_SEASON_COMPLETION_REFERENCE'){halt(result.terminal_reason);return;}
+   }
+  }
   if(closed)return;
   let decision=await loop.tick(ref);
   // A service restart after persistence but before virtual application can
@@ -79,6 +94,13 @@ function createReferenceDriver(window:Window,ports:DriverPorts){
   if(w.continuous_reference)return; // explicit no-work policy: never invoke any action adapter
   if(ports.processScheduledWork&&await ports.reference.grantCurrent()&&!closed){
    const work=await ports.processScheduledWork(decision,()=>!closed);
+   if(work.terminal_reason!==undefined){
+    // The trusted product has atomically ended its original finite model
+    // consent. Never permit this signal from ordinary reference/native or
+    // from a candidate which still requests an operation.
+    if(work.terminal_reason!=='MODEL_SEASON_COMPLETION_REFERENCE'||!w.generic_harvest_reference||work.handled!==true||work.followup!==null||work.local_hold||!decision.plan_review?.harvest_exhaustion||decision.plan_review.lines.some(l=>l.status!=='NO_WORK_NEEDED'))throw Error('AUTONOMOUS_MODEL_COMPLETION_SIGNAL_INVALID');
+    halt(work.terminal_reason);return;
+   }
    if(work.local_hold){
     const h=work.local_hold,expected=candidatePreconditionHoldV1(decision,h.candidate_id,h.reason);
     if(!expected||work.handled!==true||work.followup!==null||h.status!==expected.status||h.claim_state!==expected.claim_state||h.category!==expected.category||h.action_authority!==false||h.approval_ref!==expected.approval_ref||h.program_fact_id!==expected.program_fact_id||h.checkpoint_revision!==expected.checkpoint_revision||h.source_event_ref!==expected.source_event_ref||h.checked_at_ms!==expected.checked_at_ms||h.next_check_at_ms!==expected.next_check_at_ms||!Object.keys(w.scope).every(k=>h.scope?.[k as keyof typeof w.scope]===expected.scope[k as keyof typeof w.scope]))throw Error('AUTONOMOUS_LOCAL_HOLD_SCOPE_INVALID');

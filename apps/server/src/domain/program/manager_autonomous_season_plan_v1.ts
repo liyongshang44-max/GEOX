@@ -35,10 +35,15 @@ export type EngineeringWorkQualificationV1={
  scope:Scope;program_fact_id:string;candidate_id:EngineeringWorkCandidateV1;kind:EngineeringWorkKindV1;
  quantity:number;quantity_unit:'KG_PRODUCT'|'KG_HARVEST_CAPACITY';source_ref:string;source_version:string;review_ref:string;evidence_sha256:string;
  approved_at_ms:number;valid_until_ms:number;window:Window;contract_sha256:string;
- qualification:'ENGINEERING_INTERFACE_ONLY_NOT_AGRONOMIC';model_qualification?:'MODEL_N_TOP_WINDOW';real_method_qualification?:false;source_event_ref?:string;review_sha256?:string;modeled_day?:string;calendar_sha256?:string;phenotype_proof_sha256?:string;source_pdf_sha256?:string;model_work_approval_ref?:string;test_only:true;production_hold:true;physical_execution:false;action_authority:false
+ qualification:'ENGINEERING_INTERFACE_ONLY_NOT_AGRONOMIC';model_qualification?:'MODEL_N_TOP_WINDOW'|'MODEL_HARVEST_WINDOW';real_method_qualification?:false;source_event_ref?:string;review_sha256?:string;modeled_day?:string;calendar_sha256?:string;phenotype_proof_sha256?:string;source_pdf_sha256?:string;model_work_approval_ref?:string;harvest_window_sha256?:string;harvest_state_sha256?:string;harvest_world_ref?:string;test_only:true;production_hold:true;physical_execution:false;action_authority:false
 };
 export function validModeledNTopQualificationV1(q:EngineeringWorkQualificationV1|undefined):boolean{
- return !!q&&q.kind==='TOP_DRESSING_SIMULATION'&&q.candidate_id==='TEST_ONLY_N_TOP_WORK'&&q.model_qualification==='MODEL_N_TOP_WINDOW'&&q.real_method_qualification===false&&id(q.source_event_ref)&&id(q.model_work_approval_ref)&&typeof q.modeled_day==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(q.modeled_day)&&[q.review_sha256,q.calendar_sha256,q.phenotype_proof_sha256,q.source_pdf_sha256].every(v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v));
+ return !!q&&q.kind==='TOP_DRESSING_SIMULATION'&&q.candidate_id==='TEST_ONLY_N_TOP_WORK'&&q.model_qualification==='MODEL_N_TOP_WINDOW'&&q.real_method_qualification===false&&id(q.source_event_ref)&&id(q.model_work_approval_ref)&&typeof q.modeled_day==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(q.modeled_day)&&[q.review_sha256,q.calendar_sha256,q.phenotype_proof_sha256,q.source_pdf_sha256].every(v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v))&&q.harvest_window_sha256===undefined&&q.harvest_state_sha256===undefined&&q.harvest_world_ref===undefined;
+}
+// A typed independently admitted capacity ceiling. It is not wet grain
+// mass, agronomic scheduling, an old engineering capacity receipt or a grant.
+export function validModeledHarvestQualificationV1(q:EngineeringWorkQualificationV1|undefined):boolean{
+ return !!q&&q.kind==='HARVEST_SIMULATION'&&q.candidate_id==='TEST_ONLY_HARVEST_WORK'&&q.quantity_unit==='KG_HARVEST_CAPACITY'&&q.model_qualification==='MODEL_HARVEST_WINDOW'&&q.real_method_qualification===false&&id(q.source_event_ref)&&id(q.model_work_approval_ref)&&id(q.harvest_world_ref)&&[q.harvest_window_sha256,q.harvest_state_sha256].every(v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v))&&q.review_sha256===undefined&&q.modeled_day===undefined&&q.calendar_sha256===undefined&&q.phenotype_proof_sha256===undefined&&q.source_pdf_sha256===undefined;
 }
 export const engineeringWorkKindV1=(k:unknown):k is EngineeringWorkKindV1=>k==='TOP_DRESSING_SIMULATION'||k==='HARVEST_SIMULATION';
 export const engineeringWorkCandidateV1=(k:EngineeringWorkKindV1)=>k==='TOP_DRESSING_SIMULATION'?'TEST_ONLY_N_TOP_WORK':'TEST_ONLY_HARVEST_WORK';
@@ -47,12 +52,24 @@ export function validEngineeringWorkQualificationV1(q:EngineeringWorkQualificati
  try{const {contract_sha256,...body}=q;return same(q.scope,scope)&&q.program_fact_id===program&&engineeringWorkKindV1(q.kind)&&q.candidate_id===engineeringWorkCandidateV1(q.kind)&&
  q.quantity_unit===engineeringWorkUnitV1(q.kind)&&positive(q.quantity)&&[q.source_ref,q.source_version,q.review_ref].every(id)&&/^[a-f0-9]{64}$/.test(q.evidence_sha256)&&contract_sha256===digest(body)&&
  Number.isSafeInteger(q.approved_at_ms)&&q.approved_at_ms<=now&&Number.isSafeInteger(q.valid_until_ms)&&now<q.valid_until_ms&&validWindow(q.window)&&q.window.end_ms<=q.valid_until_ms&&q.window.end_ms>now&&
- (q.model_qualification===undefined?q.real_method_qualification===undefined&&q.source_event_ref===undefined&&q.review_sha256===undefined:validModeledNTopQualificationV1(q))&&q.qualification==='ENGINEERING_INTERFACE_ONLY_NOT_AGRONOMIC'&&q.test_only===true&&q.production_hold===true&&q.physical_execution===false&&q.action_authority===false;}catch{return false;}
+ (q.model_qualification===undefined?q.real_method_qualification===undefined&&q.source_event_ref===undefined&&q.review_sha256===undefined&&q.harvest_window_sha256===undefined&&q.harvest_state_sha256===undefined&&q.harvest_world_ref===undefined:validModeledNTopQualificationV1(q)||validModeledHarvestQualificationV1(q))&&q.qualification==='ENGINEERING_INTERFACE_ONLY_NOT_AGRONOMIC'&&q.test_only===true&&q.production_hold===true&&q.physical_execution===false&&q.action_authority===false;}catch{return false;}
 }
-type Input={scope:Scope;program_fact_id:string;crop_code:string;planned_area_ha:number|null;season_start:string|null;season_end:string|null;preview:Record<string,unknown>;resources:AutonomousSimulatedResourceSnapshotV1|null;engineering_qualifications?:readonly EngineeringWorkQualificationV1[];settled_candidate_ids?:readonly string[];now_ms:number};
+// Independent model stock exhaustion is not an engineering work proposal,
+// agronomic no-work decision, real yield, or actual season closure.
+export type ModeledHarvestExhaustionV1={
+ scope:Scope;program_fact_id:string;consent_ref:string;model_work_approval_ref:string;world_ref:string;source_event_ref:string;resource_source_ref:string;
+ last_harvest_state_sha256:string;state_revision:number;remaining_standing_wet_kg:0;observed_at_ms:number;valid_until_ms:number;
+ semantics:'INDEPENDENT_MODELED_HARVEST_STOCK_EXHAUSTED_NOT_AGRONOMIC';test_only:true;production_hold:true;physical_execution:false;action_authority:false;content_sha256:string
+};
+export function validModeledHarvestExhaustionV1(r:ModeledHarvestExhaustionV1|undefined|null,scope:Scope,program:string,now:number):r is ModeledHarvestExhaustionV1{
+ try{if(!r)return false;const {content_sha256,...body}=r;
+  return same(r.scope,scope)&&r.program_fact_id===program&&[r.consent_ref,r.model_work_approval_ref,r.world_ref,r.source_event_ref,r.resource_source_ref].every(id)&&/^[a-f0-9]{64}$/.test(r.last_harvest_state_sha256)&&content_sha256===digest(body)&&Number.isSafeInteger(r.state_revision)&&r.state_revision>0&&r.remaining_standing_wet_kg===0&&Number.isSafeInteger(r.observed_at_ms)&&r.observed_at_ms<=now&&Number.isSafeInteger(r.valid_until_ms)&&now<r.valid_until_ms&&r.semantics==='INDEPENDENT_MODELED_HARVEST_STOCK_EXHAUSTED_NOT_AGRONOMIC'&&r.test_only===true&&r.production_hold===true&&r.physical_execution===false&&r.action_authority===false;
+ }catch{return false;}
+}
+type Input={scope:Scope;program_fact_id:string;crop_code:string;planned_area_ha:number|null;season_start:string|null;season_end:string|null;preview:Record<string,unknown>;resources:AutonomousSimulatedResourceSnapshotV1|null;engineering_qualifications?:readonly EngineeringWorkQualificationV1[];harvest_exhaustion?:ModeledHarvestExhaustionV1|null;settled_candidate_ids?:readonly string[];now_ms:number};
 export type AutonomousSeasonPlanReviewV1={
  scope:Scope;program_fact_id:string;status:'REFERENCE_ARRANGEMENT'|'SCIENCE_NOT_CURRENT'|'AWAITING_APPLICABLE_SCIENCE';revision:number;semantic_sha256:string;
- settled_candidate_ids?:string[];source_science_sha256:string|null;resource_source_ref:string|null;lines:Line[];changes:{candidate_id:string;kind:'ADDED'|'UPDATED'|'REMOVED'}[];
+ settled_candidate_ids?:string[];harvest_exhaustion?:ModeledHarvestExhaustionV1;source_science_sha256:string|null;resource_source_ref:string|null;lines:Line[];changes:{candidate_id:string;kind:'ADDED'|'UPDATED'|'REMOVED'}[];
  resource_status:'SIMULATED_RESOURCE_REFERENCE_CURRENT'|'RESOURCE_UNKNOWN';optimization_status:'NO_COMPARABLE_SCIENTIFIC_YIELD_COST_OUTCOMES';test_only:true;production_hold:true;physical_execution:false;action_authority:false;
 };
 function currentResources(x:Input,ids:Map<string,Unit>){
@@ -91,7 +108,11 @@ export function projectManagerAutonomousSeasonPlanV1(x:Input,previous?:Autonomou
  const displayOnly=(id:string)=>settled.includes(id)||modeledTop&&id==='N_TOP_REFERENCE';
  const ids=new Map<string,Unit>(candidates.map(z=>[z.c.candidate_id,z.c.quantity_unit]));
  for(const q of engineering)ids.set(q.candidate_id,q.quantity_unit);
+ const exhaustion=validModeledHarvestExhaustionV1(x.harvest_exhaustion,x.scope,x.program_fact_id,x.now_ms)&&!supplied.some(q=>q?.candidate_id==='TEST_ONLY_HARVEST_WORK')?x.harvest_exhaustion:null;
+ if(exhaustion)ids.set('TEST_ONLY_HARVEST_WORK','KG_HARVEST_CAPACITY');
  const refs=currentResources(x,ids),rows=refs?.rows??[];
+ const exhaustedRow=exhaustion&&refs?.source_ref===exhaustion.resource_source_ref&&refs.valid_until_ms<=exhaustion.valid_until_ms?rows.find(r=>r.candidate_id==='TEST_ONLY_HARVEST_WORK'&&r.resource_ref===exhaustion.world_ref&&r.available_quantity===0&&r.duration_ms===null&&!r.windows.length):null;
+ const exhausted=exhaustedRow?exhaustion:null;
  const prior=previous&&same(previous.scope,x.scope)&&previous.program_fact_id===x.program_fact_id&&previous.test_only&&previous.action_authority===false&&previous.production_hold===true&&previous.physical_execution===false&&Number.isSafeInteger(previous.revision)&&previous.revision>0&&Array.isArray(previous.lines)?previous:null;
  const sw=sowingWindows(x);
  const nr=x.preview.nutrient_timing_reference as Record<string,any>|null;
@@ -153,13 +174,14 @@ export function projectManagerAutonomousSeasonPlanV1(x:Input,previous?:Autonomou
   }
   lines.push(line);
  }
- const status=engineering.length?'REFERENCE_ARRANGEMENT':baseline.status==='SOURCE_NOT_CURRENT'?'SCIENCE_NOT_CURRENT':!lines.length?'AWAITING_APPLICABLE_SCIENCE':'REFERENCE_ARRANGEMENT';
+ if(exhausted&&exhaustedRow)lines.push({candidate_id:'TEST_ONLY_HARVEST_WORK',phase:'HARVEST',measure:{kind:'HARVEST_SIMULATION',area_ha:null,condition:'ENGINEERING_INTERFACE_ONLY_NOT_AGRONOMIC'},required_quantity:0,quantity_unit:'KG_HARVEST_CAPACITY',resource_ref:exhaustedRow.resource_ref,resource_available_quantity:0,shortfall_quantity:0,status:'NO_WORK_NEEDED',reason:'INDEPENDENT_MODELED_HARVEST_STOCK_EXHAUSTED_NOT_AGRONOMIC',proposed_window:null,science_window_ref:null,action_authority:false});
+ const status=engineering.length||exhausted?'REFERENCE_ARRANGEMENT':baseline.status==='SOURCE_NOT_CURRENT'?'SCIENCE_NOT_CURRENT':!lines.length?'AWAITING_APPLICABLE_SCIENCE':'REFERENCE_ARRANGEMENT';
  const resource_status=refs?'SIMULATED_RESOURCE_REFERENCE_CURRENT':'RESOURCE_UNKNOWN';
- const fingerprint=digest({scope:x.scope,program_fact_id:x.program_fact_id,status,resource_status,...(settled.length?{settled_candidate_ids:settled}:{}),lines:lines.map(semanticLine)});
+ const fingerprint=digest({scope:x.scope,program_fact_id:x.program_fact_id,status,resource_status,...(exhausted?{harvest_exhaustion_sha256:exhausted.content_sha256}:{}),...(settled.length?{settled_candidate_ids:settled}:{}),lines:lines.map(semanticLine)});
  const changes:AutonomousSeasonPlanReviewV1['changes']=[];
  for(const l of lines){const old=prior?.lines.find(v=>v.candidate_id===l.candidate_id);
   if(!old)changes.push({candidate_id:l.candidate_id,kind:'ADDED'});
   else if(digest(semanticLine(old))!==digest(semanticLine(l)))changes.push({candidate_id:l.candidate_id,kind:'UPDATED'});}
  for(const l of prior?.lines??[])if(!lines.some(x=>x.candidate_id===l.candidate_id))changes.push({candidate_id:l.candidate_id,kind:'REMOVED'});
- return {scope:structuredClone(x.scope),program_fact_id:x.program_fact_id,status,revision:prior?prior.revision+(prior.semantic_sha256===fingerprint?0:1):1,semantic_sha256:fingerprint,...(settled.length?{settled_candidate_ids:settled}:{}),source_science_sha256:engineering.length?digest({reference:baseline.input_sha256,engineering:engineering.map(q=>q.contract_sha256)}):baseline.input_sha256,resource_source_ref:refs?.source_ref??null,lines,changes,resource_status,optimization_status:'NO_COMPARABLE_SCIENTIFIC_YIELD_COST_OUTCOMES',test_only:true,production_hold:true,physical_execution:false,action_authority:false};
+ return {scope:structuredClone(x.scope),program_fact_id:x.program_fact_id,status,revision:prior?prior.revision+(prior.semantic_sha256===fingerprint?0:1):1,semantic_sha256:fingerprint,...(exhausted?{harvest_exhaustion:exhausted}:{}),...(settled.length?{settled_candidate_ids:settled}:{}),source_science_sha256:engineering.length||exhausted?digest({reference:baseline.input_sha256,engineering:engineering.map(q=>q.contract_sha256),...(exhausted?{model_exhaustion:exhausted.content_sha256}:{})}):baseline.input_sha256,resource_source_ref:refs?.source_ref??null,lines,changes,resource_status,optimization_status:'NO_COMPARABLE_SCIENTIFIC_YIELD_COST_OUTCOMES',test_only:true,production_hold:true,physical_execution:false,action_authority:false};
 }

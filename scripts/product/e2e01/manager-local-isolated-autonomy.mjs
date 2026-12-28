@@ -3,11 +3,13 @@
 // No test runner/fixture is imported and no Program is manufactured.
 import {createHash,generateKeyPairSync,randomUUID,sign,verify} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
+import {createManagerManualWorkRequestAuthorityV1} from '../../../apps/server/src/auth/manager_autonomous_draft_authority_v1.ts';
 import {createManagerAutonomousServiceAuthorityV1} from '../../../apps/server/src/auth/manager_autonomous_service_authority_v1.ts';
 import {createManagerReferenceOnlyProductTrialCompositionV1} from '../../../apps/server/src/modules/product/manager_reference_only_product_trial_composition_v1.ts';
 import {fieldWeatherLocationFromReaderV1} from '../../../apps/server/src/routes/manager_field_observe_context_v1.ts';
 import {createLocalFieldWeatherReaders,createLocalFieldWeatherRefreshWindows} from './customer-field-weather-readers.mjs';
 import {customerWorkspaceWeatherSelection} from './contract.mjs';
+import {prepareManagerLocalObservationSourceV1} from './manager-local-observation-source.mjs';
 const must=(v,c)=>{if(!v)throw Error(c);};
 const READ_ACTIONS=['READ_FIELD_PROGRAM','READ_DECISION_BASIS','READ_PRODUCTION_INPUTS','READ_FIELD_GEOMETRY'];
 const reject=()=>{throw Error('ISOLATED_SERVICE_IDENTITY_DENIED');};
@@ -28,10 +30,22 @@ export function signedRetainedReader({pool,profile,consent,current,basis,actor_i
   return {...JSON.parse(content.toString('utf8')),credential_ref:createHash('sha256').update(credential).digest('hex')};
  },authorize(ctx){return structuredClone(ctx);},authorizeResource:reject,invalidate(){}};
  const authority=createManagerAutonomousServiceAuthorityV1({delegation,identity,readCurrentDelegation:()=>active&&current()?structuredClone(delegation):null});
- return {reader:{pool,authority,getCredential:async()=>active&&current()?token:null,sources:{mode:'TEST_ONLY',retained_only:true,basis,assertCurrent(){if(!active||!current())return reject();return true;}}},close(){active=false;}};
+ // A separately admitted observation capability may use the SAME signed
+ // service principal. No manager token or private signing key is exposed.
+ function createObservationRequestAuthority({permit,readCurrentPermit,db}){
+  if(!consent.manual_work_request_approval_ref||permit?.approval_ref!==consent.manual_work_request_approval_ref||permit.approval_ref===consent.owner_ref||permit.approval_ref===consent.approval_ref||
+     !active||!current()||!Number.isSafeInteger(permit.valid_until_ms)||permit.valid_until_ms<=Date.now()||typeof permit.method_ref!=='string'||!permit.method_ref||typeof readCurrentPermit!=='function'||
+     db?.db!=='template1'||db.principal!=='postgres'||!/Emscripten/.test(db.engine??''))return reject();
+  const pinned=structuredClone(permit),body={...delegation,purpose:'AUTONOMOUS_MANUAL_WORK_REQUEST_TEST_ONLY',approval_ref:permit.approval_ref,grant_source_ref:{issuer:'urn:geox:isolated-owner-observation',id:permit.approval_ref,version:consent.approval_ref},
+   valid_until_ms:Math.min(permit.valid_until_ms,consent.valid_until_ms),max_drafts_per_revision:1,isolated_database_name:db.db,isolated_principal:db.principal,allowed_work:permit.manual_sowing_max_quantity!==undefined?[{kind:'SOWING',quantity_unit:'SEEDS',max_quantity:permit.manual_sowing_max_quantity}]:[],...(permit.manual_sowing_max_quantity===undefined?{allowed_observations:[{dependency_code:'SEEDBED_UNKNOWN',kind:'INSPECTION',method_ref:permit.method_ref}]}:{}),physical_execution:false,action_authority:false};delete body.actions;
+  const readExactPermit=()=>active&&current()&&isDeepStrictEqual(readCurrentPermit(),pinned)?structuredClone(body):null;
+  const issued=createManagerManualWorkRequestAuthorityV1({mode:'TEST_ONLY',isolated_database:true,external_sources_disabled:true,production_hold:true,physical_execution:false,permit:body,readCurrentPermit:readExactPermit,identity,readerAuthority:authority});
+  return Object.freeze({...issued,readCurrentPermit:readExactPermit});
+ }
+ return {createObservationRequestAuthority,reader:{pool,authority,getCredential:async()=>active&&current()?token:null,sources:{mode:'TEST_ONLY',retained_only:true,basis,assertCurrent(){if(!active||!current())return reject();return true;}}},close(){active=false;}};
 }
 export function prepareManagerLocalIsolatedAutonomyV1({pool,profile,readPolicy,readAdmission,weatherSource}){
- const actor_id='fdw_'+profile.subject,field_id=profile.field_id,wall=Date.now(),continuous_reference=readAdmission()?.continuous_reference===true;
+ const actor_id='fdw_'+profile.subject,field_id=profile.field_id,wall=Date.now(),continuous_reference=readAdmission()?.continuous_reference===true,observation=!!readAdmission()?.observation_reference;
  // This is the independent simulator's raw source availability, never a
  // Plan/stage/work trigger. A test can model provider startup outage; it
  // grants no source and has no effect outside this isolated provider.
@@ -52,25 +66,32 @@ export function prepareManagerLocalIsolatedAutonomyV1({pool,profile,readPolicy,r
    return new Response(JSON.stringify({utc_offset_seconds:0,hourly_units:{temperature_2m:'°C',precipitation:'mm',et0_fao_evapotranspiration:'mm'},hourly:{time,temperature_2m:time.map(()=>temperature),precipitation:time.map(()=>0),et0_fao_evapotranspiration:time.map(()=>null)}}));
   }}):null;
  const [loop]=weatherSource?createLocalFieldWeatherRefreshWindows({mode:'TEST_ONLY',approvalRef:weatherSource.approval_ref,validUntil:weatherSource.valid_until},{customer:profile,subject:profile.subject,anchor:field_id,enabled:true,readPolicy,readSavedBoundary:saved,host,clock:providerClock}):[];
- let timer=null,busy=false,closed=false;
+ let timer=null,busy=false,closed=false,liveObservationAdapter=null;
  const referenceRuntime={mode:'TEST_ONLY',isolated_database:true,external_sources_disabled:true,production_hold:true,physical_execution:false,...(continuous_reference?{continuous_reference:true}:{}),
   readGrant(){const a=readAdmission();return a?{purpose:'CURRENT_FIELD_PLAN_REFERENCE_ONLY_TEST_ONLY',status:'ACTIVE',mode:'TEST_ONLY',production_hold:true,physical_execution:false,action_authority:false,
-   scope:{...profile.scope,field_id},actor_id,owner_ref:a.approval_ref,...(a.continuous_reference===true?{continuous_reference:true}:{}),valid_until_ms:Date.parse(a.expires_at),max_runtime_ms:a.max_runtime_ms,interval_ms:1000}:null;},
+   scope:{...profile.scope,field_id},actor_id,owner_ref:a.approval_ref,...(a.continuous_reference===true?{continuous_reference:true}:{}),...(a.observation_reference?{manual_work_request_approval_ref:a.observation_reference.approval_ref}:{}),...(a.observation_reference?.manual_sowing?{manual_work_request_scope:{kind:'SOWING',quantity_unit:'SEEDS',max_quantity:a.observation_reference.manual_sowing.max_quantity,approval_ref:a.observation_reference.approval_ref,semantics:'TEST_ONLY_HUMAN_WORK_REQUEST_SCOPE_NOT_EXECUTION_AUTHORITY',physical_execution:false,action_authority:false,test_only:true,production_hold:true}}:{}),valid_until_ms:Math.min(Date.parse(a.expires_at),a.observation_reference?.valid_until_ms??Infinity),max_runtime_ms:a.max_runtime_ms,interval_ms:1000}:null;},
   onError(error){console.error('ISOLATED_PRODUCT_TRIAL_HOLD',error?.name??'Error');},
   async prepareReader(consent,current){
    const basis={select:()=>null,retained:()=>[]},reader=signedRetainedReader({pool,profile,consent,current,basis,actor_id,source_ref:consent.owner_ref});
+   let adapter;const close=async()=>{try{await adapter?.close();}finally{if(liveObservationAdapter===adapter)liveObservationAdapter=null;reader.close();}};
    try{const {authority,getCredential}=reader.reader;if(host)basis.weatherTrace=host.createRetainedWeatherTrace({
     assertBasisCurrent(a,p){must(p.fact_id===consent.scope.program_fact_id,'ISOLATED_PROGRAM_SCOPE_CHANGED');authority.assertCurrent(a,field_id,'READ_DECISION_BASIS');},
     async authorizeGeometry(){return authority.authorize(await getCredential(),field_id,'READ_FIELD_GEOMETRY');},
     assertGeometryCurrent(g,fid,action){authority.assertCurrent(g,fid,action);},
     async readSeasonPeriod(a,p){const r=await pool.query('SELECT season_id,crop,start_date::text AS start_date,end_date::text AS end_date FROM public.field_season_index_v1 WHERE tenant_id=$1 AND field_id=$2 AND season_id=$3',[a.tenant_id,a.field_id,p.payload.season_id]);return r.rows.length===1?r.rows[0]:null;}
-   });if(continuous_reference)reader.reader.planning={mode:'TEST_ONLY',readSimulatedResources:async()=>null};return reader;}catch(error){reader.close();throw error;}
+   });if(continuous_reference)reader.reader.planning={mode:'TEST_ONLY',readSimulatedResources:async()=>null};
+    if(consent.manual_work_request_approval_ref){
+      must(observation&&!liveObservationAdapter,'ISOLATED_OBSERVATION_ADAPTER_ALREADY_ACTIVE');
+      adapter=await prepareManagerLocalObservationSourceV1({pool,profile,consent,current,readAdmission,signedReader:reader});
+      reader.reader.manualRequest=adapter.manualRequest;if(adapter.planning)reader.reader.planning=adapter.planning;reader.reader.sources.readProductionScienceInputsInTransaction=adapter.readProductionScienceInputsInTransaction;reader.reader.sources.readRetainedDecisionCutoff=adapter.readRetainedDecisionCutoff;liveObservationAdapter=adapter;
+    }
+    return {reader:reader.reader,close};}catch(error){await close();throw error;}
   }
  };
  // Old D21 reference-only permits remain weather-only. New generic fixture
  // supplies the trusted current read ports to the common customer host,
  // which owns the original autonomy composition rather than this adapter.
  const composition=continuous_reference?undefined:createManagerReferenceOnlyProductTrialCompositionV1({pool,...referenceRuntime});
- return Object.freeze({...(continuous_reference?{referenceRuntime}:{composition}),start(){if(timer||closed||!loop)return;const tick=async()=>{if(closed||busy)return;busy=true;try{if(await loop.tick()==='STOPPED')clearInterval(timer);}catch{console.error('ISOLATED_WEATHER_REFERENCE_UNAVAILABLE');}finally{busy=false;}};timer=setInterval(()=>void tick(),200);void tick();},
-  async close(){closed=true;clearInterval(timer);loop?.stop();while(busy)await new Promise(ok=>setTimeout(ok,20));}});
+ return Object.freeze({...(continuous_reference?{referenceRuntime}:{composition}),...(observation?{productPorts:{r2ObservationWorkCurrent:(a,q,tx)=>liveObservationAdapter?.observationCurrent(a,q,tx)??Promise.resolve(false),...(readAdmission()?.observation_reference?.manual_sowing?{r2BasisSources:{select:()=>null,retained:()=>[],readProductionScienceInputs:(...args)=>liveObservationAdapter?.managerScienceRead?.(...args)??Promise.resolve(null),manualWorkRequestCurrent:(...args)=>liveObservationAdapter?.manualWorkRequestCurrent?.(...args)===true}}:{})}}:{}),start(){if(timer||closed||!loop)return;const tick=async()=>{if(closed||busy)return;busy=true;try{if(await loop.tick()==='STOPPED')clearInterval(timer);}catch{console.error('ISOLATED_WEATHER_REFERENCE_UNAVAILABLE');}finally{busy=false;}};timer=setInterval(()=>void tick(),200);void tick();},
+  async close(){closed=true;clearInterval(timer);loop?.stop();await liveObservationAdapter?.close();liveObservationAdapter=null;while(busy)await new Promise(ok=>setTimeout(ok,20));}});
 }

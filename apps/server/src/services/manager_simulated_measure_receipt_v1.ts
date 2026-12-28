@@ -1,7 +1,7 @@
 // TEST_ONLY non-water modeled work + raw simulator receipt validation.
 // No operation dispatch, native receipt, physical action, inventory or ledger write.
 import {createHash} from 'node:crypto';
-import {engineeringWorkKindV1,engineeringWorkCandidateV1,engineeringWorkUnitV1,validEngineeringWorkQualificationV1,validModeledNTopQualificationV1,type EngineeringWorkQualificationV1,type EngineeringWorkKindV1,type AutonomousSeasonPlanReviewV1,type AutonomousSimulatedResourceSnapshotV1} from '../domain/program/manager_autonomous_season_plan_v1.js';
+import {engineeringWorkKindV1,engineeringWorkCandidateV1,engineeringWorkUnitV1,validEngineeringWorkQualificationV1,validModeledNTopQualificationV1,validModeledHarvestQualificationV1,type EngineeringWorkQualificationV1,type EngineeringWorkKindV1,type AutonomousSeasonPlanReviewV1,type AutonomousSimulatedResourceSnapshotV1} from '../domain/program/manager_autonomous_season_plan_v1.js';
 type Scope=AutonomousSeasonPlanReviewV1['scope'];
 type Kind='SOWING'|'BASE_FERTILIZATION'|EngineeringWorkKindV1;
 type Unit='SEEDS'|'KG_PRODUCT'|'KG_HARVEST_CAPACITY';
@@ -54,7 +54,7 @@ function validConsent(c:SimulatedMeasureConsentV1,scope:Scope,program:string,can
 }
 export async function currentEngineeringMeasureQualificationV1(q:EngineeringWorkQualificationV1|undefined,c:SimulatedMeasureConsentV1,ports:SimulatedMeasurePortsV1):Promise<boolean>{
  if(!engineeringWorkKindV1(c.kind))return q===undefined;
- if(!q||!ports.readEngineeringQualifications||q.source_ref!==c.engineering_source_ref||q.candidate_id!==c.candidate_id||q.kind!==c.kind||!validEngineeringWorkQualificationV1(q,c.scope,c.program_fact_id,ports.clock()))return false;
+ if(!q||validModeledHarvestQualificationV1(q)||!ports.readEngineeringQualifications||q.source_ref!==c.engineering_source_ref||q.candidate_id!==c.candidate_id||q.kind!==c.kind||!validEngineeringWorkQualificationV1(q,c.scope,c.program_fact_id,ports.clock()))return false;
  try{const rows=(await ports.readEngineeringQualifications(c.scope,c.program_fact_id)).filter(z=>z.candidate_id===c.candidate_id);
  return rows.length===1&&digest(rows[0])===digest(q)&&validEngineeringWorkQualificationV1(rows[0],c.scope,c.program_fact_id,ports.clock())&&await ports.grantCurrent(c);}catch{return false;}
 }
@@ -78,6 +78,7 @@ export async function prepareManagerSimulatedMeasureV1(input:SimulatedMeasurePre
  if(!ms(rr.duration_ms)||rr.duration_ms<=0||w.end_ms-w.start_ms!==rr.duration_ms||w.end_ms>r.valid_until_ms||
  !rr.windows.some(x=>ms(x.start_ms)&&ms(x.end_ms)&&x.start_ms<=now&&x.end_ms>=w.end_ms))return stop('SIMULATED_DEVICE_WINDOW_NOT_CURRENT');
  const modeledTop=validModeledNTopQualificationV1(eq);
+ if(validModeledHarvestQualificationV1(eq))return stop('HARVEST_MODEL_REQUIRES_STOCK_TRANSFER_JOURNAL');
  if(modeledTop&&(!positive(rr.simulated_throughput_kg_h)||q>rr.simulated_throughput_kg_h*rr.duration_ms/3600000))return stop('MODELED_N_TOP_THROUGHPUT_NOT_ESTABLISHED');
  const shared=r.rows.filter(x=>x.resource_ref===b.resource_ref&&!(modeledTop&&(x.candidate_id==='N_TOP_REFERENCE'||plan.settled_candidate_ids?.includes(x.candidate_id))));
  if(shared.some(x=>x.quantity_unit!==rr.quantity_unit||x.available_quantity!==rr.available_quantity)||shared.reduce((sum,x)=>{const p=plan.lines.find(l=>l.candidate_id===x.candidate_id);return sum+(p&&nonnegative(p.required_quantity)?p.required_quantity:Infinity);},0)>rr.available_quantity)return stop('SIMULATED_SHARED_RESOURCE_CONFLICT');
@@ -99,7 +100,7 @@ export function validatePreparedSimulatedMeasureIntegrityV1(prepared:PreparedSim
   return same(p.scope,p.scope)&&kind(p.kind)&&p.candidate_id===candidateFor(p.kind)&&[p.program_fact_id,p.candidate_id,p.source_event_ref,p.approval_ref,p.grant_ref,p.resource_ref,p.resource_source_ref,p.device_id,p.science_window_ref].every(id)&&
    [p.science_sha256,p.plan_semantic_sha256,p.consent_sha256,p.binding_sha256,input_sha256].every(hex)&&rawRef(p.capability_fact_ref)&&rawRef(p.price_fact_ref)&&p.capability_fact_ref!==p.price_fact_ref&&
    p.quantity_unit===unit(p.kind)&&positive(p.quantity)&&(p.quantity_unit!=='SEEDS'||Number.isSafeInteger(p.quantity))&&['CNY','EUR'].includes(p.currency)&&nonnegative(p.unit_price)&&nonnegative(p.modeled_cost)&&p.modeled_cost===Math.round(p.quantity*p.unit_price*100)/100&&
-   ms(p.device_bound_at_ms)&&ms(p.prepared_at_ms)&&p.device_bound_at_ms<=p.prepared_at_ms&&ms(p.valid_until_ms)&&p.prepared_at_ms<p.valid_until_ms&&(engineeringWorkKindV1(p.kind)?p.scientific_timing_established===false&&!!p.engineering_qualification&&validEngineeringWorkQualificationV1(p.engineering_qualification,p.scope,p.program_fact_id,p.prepared_at_ms)&&p.engineering_qualification.candidate_id===p.candidate_id&&p.engineering_qualification.quantity===p.quantity&&p.engineering_qualification.contract_sha256===p.science_window_ref&&p.proposed_window.start_ms>=p.engineering_qualification.window.start_ms&&p.proposed_window.end_ms<=p.engineering_qualification.window.end_ms&&p.valid_until_ms<=p.engineering_qualification.valid_until_ms:p.scientific_timing_established===true&&p.engineering_qualification===undefined)&&ms(p.proposed_window?.start_ms)&&ms(p.proposed_window?.end_ms)&&p.proposed_window.start_ms<=p.prepared_at_ms&&p.valid_until_ms<=p.proposed_window.end_ms&&
+   ms(p.device_bound_at_ms)&&ms(p.prepared_at_ms)&&p.device_bound_at_ms<=p.prepared_at_ms&&ms(p.valid_until_ms)&&p.prepared_at_ms<p.valid_until_ms&&(engineeringWorkKindV1(p.kind)?p.scientific_timing_established===false&&!!p.engineering_qualification&&!validModeledHarvestQualificationV1(p.engineering_qualification)&&validEngineeringWorkQualificationV1(p.engineering_qualification,p.scope,p.program_fact_id,p.prepared_at_ms)&&p.engineering_qualification.candidate_id===p.candidate_id&&p.engineering_qualification.quantity===p.quantity&&p.engineering_qualification.contract_sha256===p.science_window_ref&&p.proposed_window.start_ms>=p.engineering_qualification.window.start_ms&&p.proposed_window.end_ms<=p.engineering_qualification.window.end_ms&&p.valid_until_ms<=p.engineering_qualification.valid_until_ms:p.scientific_timing_established===true&&p.engineering_qualification===undefined)&&ms(p.proposed_window?.start_ms)&&ms(p.proposed_window?.end_ms)&&p.proposed_window.start_ms<=p.prepared_at_ms&&p.valid_until_ms<=p.proposed_window.end_ms&&
    p.test_only===true&&p.production_hold===true&&p.physical_execution===false&&p.action_authority===false&&p.actual_cost===null&&p.actual_quantity===null&&receipt_id===receiptKey(p)&&input_sha256===digest(p);
  }catch{return false;}
 }

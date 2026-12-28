@@ -12,7 +12,7 @@ import { contextSnapshotV1Schema } from "../../contracts/canonical_context_v1.js
 import {evaluateProductionScienceV1,withDeclaredSoilScienceReaderV1,type ProductionScienceReaderV1} from "./manager_production_science_v1.js";
 import {managerSoilReportSelectionV1,type ManagerSoilReportSelectionV1,type ManagerSoilReportReaderV1,type ManagerConfirmedSoilReportRowV1} from "../field/manager_confirmed_soil_report_v1.js";
 import type { ManagerAuthorityV1 } from "../../auth/manager_authority_v1.js";
-import {reviewedSowingSeedDemandV1} from "../program/preseason_soil_work_draft_v1.js";
+import {reviewedSowingSeedDemandV1,type AutonomousWorkOriginV1} from "../program/preseason_soil_work_draft_v1.js";
 import { ProgramHoldV1, readExactManagerProgramV1, readCurrentManagerProgramV1, type ProgramFactV1 } from "../program/manager_field_program_v1.js";
 
 import type {ManagerThermalReadScopeV1,ManagerRetainedThermalSourceV1} from "../program/manager_season_thermal_progress_v1.js";
@@ -57,6 +57,9 @@ export type ManagerSatelliteTraceV1={
  season_overlap:"OVERLAP"|"OUTSIDE"|"UNKNOWN";scientific_qualification:"NOT_ESTABLISHED";action_authority:false;
 };
 export type ManagerBasisSourcesV1={
+ // Separate trusted manual-report permission; old reference notes never
+ // acquire this permission. Evidence remains manager-declared.
+ manualWorkRequestCurrent?:(authorization:ManagerAuthorityV1,program:ProgramFactV1,work_id:string,origin:AutonomousWorkOriginV1)=>boolean;
  // Optional, retained-only MCFT source read through the existing trusted
  // composition. Never default-enable or infer access from Program read.
  seasonThermalHistory?:{

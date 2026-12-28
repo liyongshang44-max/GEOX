@@ -18,11 +18,13 @@ function classify(method,path,body){
  if(/\/production-inputs$/.test(p))return {kind:body?.mode==='PREVIEW_SEED_LABEL'?'SEED_PHOTO_INPUT':body?.expected_fact_id?'PRODUCTION_INPUT_CORRECTION':body?.seed?'SEED_CONFIRMATION':'PRODUCTION_INPUT_SAVE',business:true};
  if(method==='POST'&&/\/manager\/fields$/.test(p))return {kind:'FIELD_REGISTRATION',business:true};
  if(method==='PUT'&&/\/manager\/fields\/[^/]+$/.test(p))return {kind:body?.polygon_geojson?'FIELD_BOUNDARY_SAVE':'FIELD_UPDATE',business:true};
- if(method==='POST'&&/\/programs$/.test(p))return {kind:'PRODUCTION_PLAN_AND_SEASON_SAVE',business:true};
- if(method==='PUT'&&/\/programs\/[^/]+$/.test(p))return {kind:'PRODUCTION_PLAN_CORRECTION',business:true};
+ if(method==='POST'&&/\/programs$/.test(p))return {kind:body?.intent_only===true?'PRODUCTION_TARGET_INTENT_SAVE':'PRODUCTION_PLAN_AND_SEASON_SAVE',business:true};
+ if(method==='PUT'&&/\/programs\/[^/]+$/.test(p))return {kind:body?.bind_intent===true?'PRODUCTION_TARGET_BIND_REAL_SEASON':'PRODUCTION_PLAN_CORRECTION',business:true};
  if(/\/seasons$/.test(p))return {kind:'SEASON_SAVE',business:true};
  if(/\/decision-bases$/.test(p))return {kind:'DECISION_BASIS_REQUEST_TRIGGER_UNRESOLVED',business:true};
- if(/\/(?:production-measures|soil-work|work-records)(?:\/[^/]+\/feedback)?$/.test(p))return {kind:'MANUAL_WORK_OR_FEEDBACK',business:true};
+ if(method==='POST'&&/\/work-records$/.test(p)&&body?.observation_declaration)return {kind:'NECESSARY_OBSERVATION_DECLARATION',business:true};
+ if(method==='POST'&&/\/production-measures\/[^/]+\/review$/.test(p)&&body?.action==='COMPLETE'&&body?.manual_execution_evidence)return {kind:'MANUAL_WORK_EXECUTION_DECLARATION',business:true};
+ if(/\/(?:production-measures|soil-work|work-records)(?:\/[^/]+\/(?:feedback|review))?$/.test(p))return {kind:'MANUAL_WORK_OR_FEEDBACK',business:true};
  if(/\/operating-records$/.test(p))return {kind:'MANUAL_OPERATING_RECORD',business:true};
  if(method==='POST'&&/\/resources\/device-connections\/batch$/.test(p))return {kind:'DEVICE_CONNECTION_COLLECTION_CONFIRMATION',business:true};
  if(/\/simulated-device-connection$/.test(p)||(method==='POST'&&/\/resources\/device-connections\/[^/]+$/.test(p)))return {kind:'DEVICE_CONNECTION_CONFIRMATION',business:true};
@@ -31,7 +33,7 @@ function classify(method,path,body){
 function pathPattern(path){
  // Retain the route shape, not actual field ids, queries, tokens, source
  // values, GPS coordinates, or attached photos/documents.
- return normalize(path).replace(/(\/fields\/)[^/]+/g,'$1:field').replace(/(\/seasons\/)[^/]+/g,'$1:season').replace(/(\/programs\/)[^/]+/g,'$1:program').replace(/(\/versions\/)[^/]+/g,'$1:version').replace(/(\/device-connections\/)(?!batch$)[^/]+/g,'$1:device');
+ return normalize(path).replace(/(\/fields\/)[^/]+/g,'$1:field').replace(/(\/seasons\/)[^/]+/g,'$1:season').replace(/(\/programs\/)[^/]+/g,'$1:program').replace(/(\/versions\/)[^/]+/g,'$1:version').replace(/(\/production-measures\/)[^/]+(?=\/(?:review|feedback)$)/g,'$1:work').replace(/(\/device-connections\/)(?!batch$)[^/]+/g,'$1:device');
 }
 function bodyOf(req){try{return req.postDataJSON()??null;}catch{return null;}}
 export function createManagerBusinessInterventionLedgerV1({scenario}){

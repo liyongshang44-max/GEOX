@@ -7,19 +7,21 @@ import type {SimulatedNTopReviewInputV1} from '../domain/program/manager_simulat
 // actual resources, task writer or credential issuer is created here.
 import type {Pool,PoolClient} from 'pg';
 import {ManagerAuthorityErrorV1,type ManagerActionV1,type ManagerAuthorityV1} from '../auth/manager_authority_v1.js';
-import {autonomousNativeDraftAdmissionV1,type createManagerAutonomousDraftAuthorityV1} from '../auth/manager_autonomous_draft_authority_v1.js';
-import {materializeAutonomousReferenceDraftRevisionV1} from '../domain/program/manager_autonomous_reference_draft_writer_v1.js';
+import {autonomousNativeDraftAdmissionV1,type createManagerAutonomousDraftAuthorityV1,type createManagerManualWorkRequestAuthorityV1} from '../auth/manager_autonomous_draft_authority_v1.js';
+import {materializeAutonomousReferenceDraftRevisionV1,materializeManagerManualWorkRequestV1,retainManagerManualSowingArrangementV1,readManagerManualOccurrenceReviewHoldV1,validCurrentModeledSowingReleaseV1,type ManualCurrentSowingReleaseV1,type ManualWorkQualificationV1} from '../domain/program/manager_autonomous_reference_draft_writer_v1.js';
 import type {createManagerAutonomousServiceAuthorityV1} from '../auth/manager_autonomous_service_authority_v1.js';
 import {listManagerProgramInputsV1,readCurrentManagerProgramV1,ProgramHoldV1} from '../domain/program/manager_field_program_v1.js';
 import {managerCropProductionScienceEnabledV1,currentManagerCropSkillV1} from '../domain/program/manager_crop_skill_v1.js';
 import {readHistoricalProductionV1} from '../domain/program/manager_historical_production_v1.js';
 import {findCurrentManagerSoilReportSelectionsV1,loadManagerConfirmedSoilReportV1,managerSoilReportReaderV1,managerSoilReportSelectionV1} from '../domain/field/manager_confirmed_soil_report_v1.js';
-import {readLatestManagerProgramBasisV1,previewManagerProductionScienceV1,managerProductionEvidenceSelectionV1,type ManagerBasisSourcesV1} from '../domain/decision/manager_decision_time_basis_v1.js';
+import {readManagerDecisionTimeBasisV1,readLatestManagerProgramBasisV1,previewManagerProductionScienceV1,managerProductionEvidenceSelectionV1,type ManagerBasisSourcesV1} from '../domain/decision/manager_decision_time_basis_v1.js';
 import {projectGeoxProductionEvidenceV1} from '../domain/agronomy/production-evidence-v1.mjs';
 import {selectManagerThermalCultivarIdentityV1} from '../domain/program/manager_season_thermal_progress_v1.js';
 import {CROP_THERMAL_METHOD_V1,cropThermalReferencesChangedV1} from '../../../../packages/crop-skills/src/index.js';
 import type {SimulatedCurrentThermalIdentityV1} from './manager_simulated_sowing_thermal_v1.js';
-import {projectManagerAutonomousSeasonPlanV1,validEngineeringWorkQualificationV1,validModeledNTopQualificationV1,type EngineeringWorkQualificationV1,type AutonomousSeasonPlanReviewV1,type AutonomousSimulatedResourceSnapshotV1} from '../domain/program/manager_autonomous_season_plan_v1.js';
+import {projectManagerAutonomousSeasonPlanV1,validEngineeringWorkQualificationV1,validModeledNTopQualificationV1,type EngineeringWorkQualificationV1,type AutonomousSeasonPlanReviewV1,type AutonomousSimulatedResourceSnapshotV1,validModeledHarvestExhaustionV1,type ModeledHarvestExhaustionV1} from '../domain/program/manager_autonomous_season_plan_v1.js';
+import type {ManualModeledEffectPortsV1,VerifiedManualModeledEffectV1} from '../domain/program/manager_manual_modeled_effect_v1.js';
+import {materializeManagerObservationRequestV1,type ObservationQualificationV1} from '../routes/manager_field_work_records_v1.js';
 import {readManagerSeasonProductionInputsV1} from '../routes/manager_production_inputs_v1.js';
 type Authority=ReturnType<typeof createManagerAutonomousServiceAuthorityV1>;
 type ReadPorts={
@@ -27,17 +29,23 @@ type ReadPorts={
  // Trusted existing exact source readers, separately admitted by the host.
  // No fallback to the public weather/region refresh or any acquisition port.
  basis:ManagerBasisSourcesV1;
+ // Optional existing source reader using the SAME authorized transaction.
+ // No nested connection or manager credential. It returns the original
+ // ProductionScienceReader result and its independent current proof.
+ readRetainedDecisionCutoff?:(tx:PoolClient,a:ManagerAuthorityV1,p:Awaited<ReturnType<typeof readCurrentManagerProgramV1>>,selection:ReturnType<typeof managerProductionEvidenceSelectionV1.parse>)=>Promise<string|null>;
+ readProductionScienceInputsInTransaction?:(tx:PoolClient,...args:Parameters<NonNullable<ManagerBasisSourcesV1['readProductionScienceInputs']>>)=>ReturnType<NonNullable<ManagerBasisSourcesV1['readProductionScienceInputs']>>;
  assertCurrent:()=>true;
 };
 const deny=()=>new ManagerAuthorityErrorV1(403,'AUTONOMOUS_NATIVE_READ_DENIED');
-type PlanningPort={mode:'TEST_ONLY';readSimulatedResources:(request:{scope:Omit<Authority['scope'],'program_fact_id'>;program_fact_id:string;candidate_ids:string[]})=>Promise<AutonomousSimulatedResourceSnapshotV1|null>;readSettledCandidateIds?:()=>Promise<readonly string[]>;readEngineeringQualifications?:(scope:Omit<Authority['scope'],'program_fact_id'>,program:string)=>Promise<readonly EngineeringWorkQualificationV1[]>};
-export function createManagerAutonomousNativeReaderV1({pool,authority,getCredential,sources,planning,draftAuthority,environmentReference}:{
- pool:Pool;authority:Authority;getCredential:()=>Promise<string|null>;sources:ReadPorts;planning?:PlanningPort;environmentReference?:'RETAINED_ONLY_TEST_ONLY'|'RETAINED_AND_SCIENCE_TEST_ONLY';draftAuthority?:ReturnType<typeof createManagerAutonomousDraftAuthorityV1>;
+type PlanningPort={mode:'TEST_ONLY';readSimulatedResources:(request:{scope:Omit<Authority['scope'],'program_fact_id'>;program_fact_id:string;candidate_ids:string[]})=>Promise<AutonomousSimulatedResourceSnapshotV1|null>;readSettledCandidateIds?:()=>Promise<readonly string[]>;readEngineeringQualifications?:(scope:Omit<Authority['scope'],'program_fact_id'>,program:string)=>Promise<readonly EngineeringWorkQualificationV1[]>;readModeledHarvestExhaustion?:(scope:Omit<Authority['scope'],'program_fact_id'>,program:string)=>Promise<ModeledHarvestExhaustionV1|null>};
+export function createManagerAutonomousNativeReaderV1({pool,authority,getCredential,sources,planning,draftAuthority,manualRequest,environmentReference}:{
+ pool:Pool;authority:Authority;getCredential:()=>Promise<string|null>;sources:ReadPorts;planning?:PlanningPort;environmentReference?:'RETAINED_ONLY_TEST_ONLY'|'RETAINED_AND_SCIENCE_TEST_ONLY';draftAuthority?:ReturnType<typeof createManagerAutonomousDraftAuthorityV1>;manualRequest?:{authority:ReturnType<typeof createManagerManualWorkRequestAuthorityV1>;readCurrentQualifications:(scope:Authority['scope'],plan:AutonomousSeasonPlanReviewV1,candidate_id:string,currentPreview:Record<string,unknown>)=>Promise<readonly ManualWorkQualificationV1[]>;effectVerification?:ManualModeledEffectPortsV1;readCurrentSowingRelease?:(tx:PoolClient,scope:Authority['scope'],program:Awaited<ReturnType<typeof readCurrentManagerProgramV1>>)=>Promise<ManualCurrentSowingReleaseV1|null>;readCurrentObservationQualifications?:(scope:Authority['scope'],plan:AutonomousSeasonPlanReviewV1,exactScience:unknown,tx:PoolClient)=>Promise<readonly ObservationQualificationV1[]>};
 }){
  if(sources.mode!=='TEST_ONLY'||sources.retained_only!==true||typeof sources.basis?.select!=='function'||
-    typeof sources.assertCurrent!=='function'||typeof getCredential!=='function')throw deny();
+    typeof sources.assertCurrent!=='function'||typeof getCredential!=='function'||sources.readProductionScienceInputsInTransaction!==undefined&&(typeof sources.readProductionScienceInputsInTransaction!=='function'||sources.basis.readProductionScienceInputs!==undefined))throw deny();
  if(planning&&(planning.mode!=='TEST_ONLY'||typeof planning.readSimulatedResources!=='function'))throw deny();
- if(draftAuthority&&(!planning||planning.readEngineeringQualifications||!autonomousNativeDraftAdmissionV1()))throw deny();
+ if(manualRequest&&(!planning||!!draftAuthority||planning.readEngineeringQualifications||planning.readModeledHarvestExhaustion||planning.readSettledCandidateIds||typeof manualRequest.readCurrentQualifications!=='function'))throw deny();
+ if(draftAuthority&&(!planning||planning.readEngineeringQualifications||planning.readModeledHarvestExhaustion||!autonomousNativeDraftAdmissionV1()))throw deny();
  const scope=authority.scope;const issuedSnapshots=new WeakSet<object>(),issuedPlans=new WeakMap<object,object>(),exactReferences=new WeakMap<object,SimulatedNTopReviewInputV1['science']>(),exactResources=new WeakMap<object,AutonomousSimulatedResourceSnapshotV1|null>();
  // Only these trusted retained-source contracts are forwarded. No source
  // reader can be provided in a request, no optional public service fallback.
@@ -64,8 +72,17 @@ export function createManagerAutonomousNativeReaderV1({pool,authority,getCredent
    const cfg:ManagerBasisSourcesV1={
     ...raw,select:(...args)=>{assertSources();return raw.select(...args);},
     cropScienceEnabled:(auth,program)=>managerCropProductionScienceEnabledV1(tx,auth,program),
-    readProductionScienceInputs:raw.readProductionScienceInputs?async(...args)=>{
-     assertSources();const resolved=await raw.readProductionScienceInputs!(...args);
+    readProductionScienceInputs:raw.readProductionScienceInputs||sources.readProductionScienceInputsInTransaction?async(...args)=>{
+     assertSources();
+     // The independently issued manual capture lease authorizes the outer
+     // Basis write, never the source's signed read port. Obtain the existing
+     // distinct scoped service READ grant for this in-transaction source.
+     if(manualRequest&&sources.readProductionScienceInputsInTransaction&&args[0].action==='CAPTURE_DECISION_BASIS'){
+      const capture=args[0],read=await required('READ_DECISION_BASIS');
+      if(capture.actor_id!==read.actor_id||capture.credential_ref!==read.credential_ref||capture.mapping_version!==read.mapping_version||['tenant_id','project_id','group_id','field_id'].some(k=>capture[k as keyof ManagerAuthorityV1]!==read[k as keyof ManagerAuthorityV1]))throw deny();
+      args[0]=read;
+     }
+     const resolved=await (sources.readProductionScienceInputsInTransaction?sources.readProductionScienceInputsInTransaction(tx,...args):raw.readProductionScienceInputs!(...args));
      if(resolved?.assertCurrent){resolved.assertCurrent();checks.push(()=>resolved.assertCurrent!());}
      assertSources();return resolved;
     }:undefined,
@@ -81,7 +98,19 @@ export function createManagerAutonomousNativeReaderV1({pool,authority,getCredent
       historical.push({scope:fieldScope,fact_id:h.fact_id,item:await readHistoricalProductionV1(tx,hg,h.season_id)});
      }
      check();
-     try{return projectGeoxProductionEvidenceV1({program,decision_cutoff:cutoff,mode,seasonal,historical});}
+     // Only the independently admitted manual source may anchor both current
+     // preview and capture to its actual retained observation time. This
+     // never changes a recorded historical cutoff or makes it current.
+     let actualCutoff=cutoff;
+     if(mode==='CAPTURE'&&manualRequest&&sources.readRetainedDecisionCutoff){
+      const anchored=await sources.readRetainedDecisionCutoff(tx,await required('READ_DECISION_BASIS'),program,selection);
+      if(anchored!==null){
+       const t=Date.parse(anchored);if(!Number.isSafeInteger(t)||new Date(t).toISOString()!==anchored||t>Date.parse(cutoff)||t<Date.parse(program.occurred_at))throw new ProgramHoldV1(409,'MANUAL_RETAINED_CUTOFF_INVALID');
+       actualCutoff=anchored;
+      }
+     }
+     check();
+     try{return projectGeoxProductionEvidenceV1({program,decision_cutoff:actualCutoff,mode,seasonal,historical});}
      catch{throw new ProgramHoldV1(409,'PRODUCTION_EVIDENCE_VERSION_OR_SCOPE_INVALID');}
     }
    };
@@ -207,30 +236,71 @@ export function createManagerAutonomousNativeReaderV1({pool,authority,getCredent
   let engineering_qualifications:readonly EngineeringWorkQualificationV1[]=[];
   if(planning.readEngineeringQualifications)try{const candidates=await planning.readEngineeringQualifications(snapshot.scope,snapshot.program_fact_id);engineering_qualifications=candidates.filter(q=>q&&candidates.filter(r=>r?.candidate_id===q.candidate_id).length===1&&validEngineeringWorkQualificationV1(q,snapshot.scope,snapshot.program_fact_id,Date.now()));}catch{/* independent source unavailable */}
   candidate_ids.push(...new Set(engineering_qualifications.map(q=>q.candidate_id)));
+  let harvest_exhaustion:ModeledHarvestExhaustionV1|null=null;
+  if(planning.readModeledHarvestExhaustion)try{const v=await planning.readModeledHarvestExhaustion(snapshot.scope,snapshot.program_fact_id);if(validModeledHarvestExhaustionV1(v,snapshot.scope,snapshot.program_fact_id,Date.now())&&v.consent_ref===authority.approval_ref){harvest_exhaustion=v;if(!candidate_ids.includes('TEST_ONLY_HARVEST_WORK'))candidate_ids.push('TEST_ONLY_HARVEST_WORK');}}catch{/* independent source unavailable */}
   let resources:AutonomousSimulatedResourceSnapshotV1|null=null;
   try{resources=await planning.readSimulatedResources({scope:snapshot.scope,program_fact_id:snapshot.program_fact_id,candidate_ids});}catch{/* resource failure is UNKNOWN, not zero or a science blockage */}
   if(!await grantCurrent())throw deny();
   const settled_candidate_ids=engineering_qualifications.some(validModeledNTopQualificationV1)?await planning.readSettledCandidateIds?.():undefined;
   if(!await grantCurrent())throw deny();
-  const result=projectManagerAutonomousSeasonPlanV1({settled_candidate_ids,scope:snapshot.scope,program_fact_id:snapshot.program_fact_id,...plan.context,preview,resources,engineering_qualifications,now_ms:Date.now()},previous);issuedPlans.set(result,snapshot);exactResources.set(result,resources);return result;
+  const result=projectManagerAutonomousSeasonPlanV1({settled_candidate_ids,scope:snapshot.scope,program_fact_id:snapshot.program_fact_id,...plan.context,preview,resources,engineering_qualifications,harvest_exhaustion,now_ms:Date.now()},previous);issuedPlans.set(result,snapshot);exactResources.set(result,resources);return result;
  }
  // Separate internal permitted write transaction; ordinary readSnapshot
  // remains READ ONLY. Only a plan object issued by this reader is accepted.
  async function materializeReferenceDrafts(snapshot:object,plan:AutonomousSeasonPlanReviewV1){
-  if(!draftAuthority||!autonomousNativeDraftAdmissionV1()||issuedPlans.get(plan)!==snapshot||!issuedSnapshots.has(snapshot)||plan.status==='SCIENCE_NOT_CURRENT')throw deny();
+  if(!draftAuthority&&!manualRequest||draftAuthority&&!autonomousNativeDraftAdmissionV1()||issuedPlans.get(plan)!==snapshot||!issuedSnapshots.has(snapshot)||plan.status==='SCIENCE_NOT_CURRENT')throw deny();
   const original=snapshot as Awaited<ReturnType<typeof readSnapshot>>,preview=original.production_plan.sources.current_science_preview;
   const selection=managerProductionEvidenceSelectionV1.parse(preview.selection),soilSelection=preview.soil_report==null?undefined:managerSoilReportSelectionV1.parse(preview.soil_report);
-  const token=await currentCredential(),lease=await draftAuthority.authorize(token,scope),context=await openAuthorizedRead(token),{a,check,required}=context;
+  const token=await currentCredential(),lease=draftAuthority?await draftAuthority.authorize(token,scope):null,manualLease=manualRequest?await manualRequest.authority.authorize(token,scope):null,context=await openAuthorizedRead(token),{a,check,required}=context;
   let c:PoolClient|undefined;
   try{
-   check();await lease.assertLive();c=await pool.connect();const tx=c;
+   check();await (lease??manualLease)!.assertLive();c=await pool.connect();const tx=c;
    await tx.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
    await tx.query("SET LOCAL lock_timeout='5s'");await tx.query("SET LOCAL statement_timeout='15s'");
    const p=await readCurrentManagerProgramV1(tx,a,scope.program_id),bg=await required('READ_DECISION_BASIS');
    if(p.fact_id!==scope.program_fact_id||p.payload.program_id!==scope.program_id||p.payload.season_id!==scope.season_id)throw deny();
    const {cfg,soilReader}=composeSources(tx,context);
-   const result=await materializeAutonomousReferenceDraftRevisionV1(tx,{lease,readProgram:a,readBasis:bg,program:p,plan,config:cfg,selection,soilReader,soilSelection,check});
-   check();await lease.assertLive();check();await tx.query('COMMIT');
+   let result;
+   if(manualRequest&&manualLease){
+    const work_ids:string[]=[],holds:{candidate_id:string;reason:string}[]=[],verified_modeled_effects:VerifiedManualModeledEffectV1[]=[];
+    if(manualLease.permit.allowed_observations?.length){
+     const science=exactReferences.get(snapshot);
+     const obs=await materializeManagerObservationRequestV1(tx,{lease:manualLease,readProgram:a,program:p,science,check,readCurrentQualifications:()=>manualRequest.readCurrentObservationQualifications?.(scope,plan,science,tx)??Promise.resolve([]),clock:Date.now});
+     if(obs.status==='HOLD')holds.push({candidate_id:'SEEDBED_OBSERVATION',reason:obs.reason});else work_ids.push(obs.fact_id);
+    }
+    let retained_sowing_arrangement:{basis_fact_id:string;plan_semantic_sha256:string}|null=null;
+    const exactScience=exactReferences.get(snapshot);
+    // The public preview omits result hashes; trusted original aggregate
+    // supplies them only to the internal qualifier, never to ordinary HTTP.
+    const privatePreview={...preview,candidates:exactScience?.candidates??[]};
+    if(manualRequest.readCurrentSowingRelease){
+     const priorReview=await readManagerManualOccurrenceReviewHoldV1(tx,{lease:manualLease,readProgram:a,readBasis:bg,program:p,candidate_id:'SOWING_REFERENCE',config:cfg,soilReader,check,effectPorts:manualRequest.effectVerification,onVerifiedEffect:e=>verified_modeled_effects.push(e),clock:Date.now});
+     if(priorReview)holds.push({candidate_id:'SOWING_REFERENCE',reason:priorReview});
+     else{
+     // Before the window, retain the original Basis only. This is a
+     // non-released reference, not an executable or reportable work note.
+     retained_sowing_arrangement=await retainManagerManualSowingArrangementV1(tx,{lease:manualLease,readProgram:a,readBasis:bg,program:p,plan,config:cfg,selection,soilReader,soilSelection,check,clock:Date.now});
+     const readRelease=()=>manualRequest.readCurrentSowingRelease!(tx,scope,p);
+     const release=await readRelease();
+     if(release&&validCurrentModeledSowingReleaseV1(release,release.prior_plan,manualLease.permit,Date.now())){
+      const prior=release.prior_plan,priorBasis=await readManagerDecisionTimeBasisV1(tx,bg,release.prior_basis_fact_id,cfg,soilReader);
+      const retained=priorBasis.basis.manager_production_science;
+      // Explicit historical reference + current observed proof; not called a
+      // new CURRENT scientific preview or a newly planned future window.
+      const releasePreview={status:'RETAINED_ARRANGEMENT_WITH_CURRENT_OBSERVED_REFERENCE_TEST_ONLY',persisted:true,test_only:true,production_eligible:false,action_authority:false,input_sha256:prior.source_science_sha256,original_science_result_sha256:retained?.result?.result_sha256,candidates:retained?.result?.candidates??[],current_sowing_reference:release.reference};
+      const r=await materializeManagerManualWorkRequestV1(tx,{lease:manualLease,readProgram:a,readBasis:bg,program:p,plan:prior,candidate_id:'SOWING_REFERENCE',config:cfg,selection,soilReader,soilSelection,check,readCurrentRelease:readRelease,readCurrentQualification:()=>manualRequest.readCurrentQualifications(scope,prior,'SOWING_REFERENCE',releasePreview),clock:Date.now});
+      if(r.status==='HOLD')holds.push({candidate_id:'SOWING_REFERENCE',reason:r.reason});else work_ids.push(r.fact_id);
+     }else holds.push({candidate_id:'SOWING_REFERENCE',reason:'MANUAL_REQUEST_CURRENT_OBSERVATION_NOT_ESTABLISHED'});
+     }
+    }
+    // Only the ORIGINAL plan's currently feasible lines are considered.
+    for(const line of plan.lines){if(manualRequest.readCurrentSowingRelease&&line.candidate_id==='SOWING_REFERENCE'||!manualLease.permit.allowed_work.length||line.status!=='CONDITIONAL_SCHEDULE_REFERENCE'||line.engineering_qualification)continue;
+     const r=await materializeManagerManualWorkRequestV1(tx,{lease:manualLease,readProgram:a,readBasis:bg,program:p,plan,candidate_id:line.candidate_id,config:cfg,selection,soilReader,soilSelection,check,readCurrentQualification:()=>manualRequest.readCurrentQualifications(scope,plan,line.candidate_id,privatePreview),clock:Date.now});
+     if(r.status==='HOLD')holds.push({candidate_id:line.candidate_id,reason:r.reason});else work_ids.push(r.fact_id);
+    }
+    result={status:'MANUAL_WORK_REQUESTS_RECHECKED' as const,plan_revision:plan.revision,work_ids,holds,...(retained_sowing_arrangement?{retained_sowing_arrangement}:{}),...(verified_modeled_effects.length?{verified_modeled_effects}:{}),action_authority:false as const,physical_execution:false as const,test_only:true as const};
+   }else result=await materializeAutonomousReferenceDraftRevisionV1(tx,{lease:lease!,readProgram:a,readBasis:bg,program:p,plan,config:cfg,selection,soilReader,soilSelection,check});
+   check();await (lease??manualLease)!.assertLive();check();await tx.query('COMMIT');
    return result;
   }catch(e){if(c)await c.query('ROLLBACK').catch(()=>{});throw e;}finally{c?.release();}
  }
@@ -240,5 +310,5 @@ export function createManagerAutonomousNativeReaderV1({pool,authority,getCredent
   if(!science||!plan||!resources||!await grantCurrent())return null;
   return {preview:snapshot.production_plan.sources.current_science_preview,science,expected_science_result_sha256:science.result_sha256,plan,resources};
  }
- return Object.freeze({scope,grantCurrent,readSnapshot,readCurrentThermalIdentity,...(planning?{projectSeasonPlan,readCurrentNTopReference}: {}),...(draftAuthority?{materializeReferenceDrafts}: {})});
+ return Object.freeze({scope,grantCurrent,readSnapshot,readCurrentThermalIdentity,...(planning?{projectSeasonPlan,readCurrentNTopReference}: {}),...(draftAuthority||manualRequest?{materializeReferenceDrafts}: {})});
 }

@@ -8,8 +8,9 @@ import {dirname,join,resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {randomUUID,randomBytes,createHash,timingSafeEqual} from 'node:crypto';
 import {customerWorkspaceProfile,customerWorkspaceDirectory,customerActiveSeasonIntakeCurrent,issuer,hash} from './contract.mjs';
-import {localCustomerRouteDenialV1,localCustomerCreateAllowedV1,registerManagerLocalCustomerHostV1,composeLocalCustomerAutonomousTrialV1} from './manager-local-customer-host.mjs';
+import {localCustomerRouteDenialV1,localCustomerCreateAllowedV1,registerManagerLocalCustomerHostV1,composeLocalCustomerAutonomousTrialV1,hasGenericHarvestPolicy,genericHarvestFields,validLocalGenericHarvestPolicyV1} from './manager-local-customer-host.mjs';
 import {prepareManagerLocalIsolatedAutonomyV1} from './manager-local-isolated-autonomy.mjs';
+import {validateIsolatedObservationAdmissionV1} from './manager-local-observation-source.mjs';
 import {verifyManagerWebBuild} from './manager-web-assets.mjs';
 const must=(v,c)=>{if(!v)throw Error(c);};
 const sha=x=>createHash('sha256').update(x).digest('hex');
@@ -41,18 +42,24 @@ export function readIsolatedManagerAdmissionV1(file,now=Date.now()){
  const info=lstatSync(file);must(info.isFile()&&!info.isSymbolicLink()&&info.size<=16384&&(info.mode&0o077)===0,'ISOLATED_OWNER_PRIVATE_ADMISSION_REQUIRED');
  const bytes=readFileSync(file),a=JSON.parse(bytes),expiry=Date.parse(a?.expires_at),work=a?.reference_only===false;
  const preseason=work&&a?.modeled_work?.purpose===preseasonPurpose,season=work&&a?.modeled_work?.purpose===seasonPurpose;
+ const harvest=work&&hasGenericHarvestPolicy(a?.modeled_work);
  const generic=work&&['generic_model_approval_ref','generic_model_allowed_kinds','generic_model_max_cost','generic_model_currency'].some(k=>Object.hasOwn(a?.modeled_work??{},k));
  must(season||info.size<=8192,'ISOLATED_OWNER_PRIVATE_ADMISSION_REQUIRED');
  const multi=work&&!preseason&&a?.modeled_work?.purpose==='LIMITED_SIMULATED_IRRIGATION_TEST_ONLY'&&a?.modeled_work?.max_model_operations===2&&Object.hasOwn(a.modeled_work,'multi_cycle_approval_ref');
- const durationLimit=generic?24*3600000:multi||season?3*3600000:3600000;
- const continuous=Object.hasOwn(a??{},'continuous_reference');
- const exact=work?[...fields,'modeled_work']:[...fields,...(continuous?['continuous_reference']:[])];
+ const durationLimit=generic&&!harvest?24*3600000:multi||season?3*3600000:3600000;
+ const continuous=Object.hasOwn(a??{},'continuous_reference'),observation=Object.hasOwn(a??{},'observation_reference');
+ const exact=work?[...fields,'modeled_work']:[...fields,...(continuous?['continuous_reference']:[]),...(observation?['observation_reference']:[])];
  must(a&&Object.keys(a).length===exact.length&&exact.every(k=>Object.hasOwn(a,k))&&a.schema==='geox.manager.local-isolated-autonomy.v1'&&a.mode==='TEST_ONLY'&&a.status==='ACTIVE'&&
   typeof a.approval_ref==='string'&&/^TEST_ONLY-[A-Za-z0-9_.:-]{1,100}$/.test(a.approval_ref)&&typeof a.farm_name==='string'&&a.farm_name.startsWith('TEST_ONLY ')&&a.farm_name.length<=120&&
   Number.isFinite(expiry)&&expiry>now&&expiry-now<=durationLimit&&Number.isSafeInteger(a.max_runtime_ms)&&a.max_runtime_ms>=3000&&a.max_runtime_ms<=durationLimit&&(!(multi||season)||!generic&&a.max_runtime_ms>=2*3600000)&&
   a.isolated_database===true&&a.external_sources_disabled===true&&a.production_hold===true&&a.physical_execution===false&&(a.reference_only===true||work)&&(!continuous||a.continuous_reference===true&&a.reference_only===true)&&
-  (a.simulated_weather===true||(continuous||generic)&&a.simulated_weather===false),'ISOLATED_OWNER_ADMISSION_DENIED');
- if(generic){
+  (a.simulated_weather===true||(continuous||generic||harvest)&&a.simulated_weather===false)&&(!observation||!work&&a.continuous_reference===true&&a.simulated_weather===false&&validateIsolatedObservationAdmissionV1(a.observation_reference,a.approval_ref,now)&&a.observation_reference.valid_until_ms<=expiry&&a.observation_reference.valid_until_ms-now<=durationLimit),'ISOLATED_OWNER_ADMISSION_DENIED');
+ if(harvest){
+  const w=a.modeled_work;
+  must(!generic&&!preseason&&!season&&!multi&&a.simulated_weather===false&&exactKeys(w,[...genericHarvestFields,'max_model_water_m3','max_model_operations'])&&
+   [w.generic_harvest_approval_ref,w.generic_harvest_observation_approval_ref,w.generic_harvest_world_ref].every(ownerId)&&validLocalGenericHarvestPolicyV1(w,a.approval_ref),
+   'ISOLATED_GENERIC_HARVEST_INDEPENDENT_ADMISSION_REQUIRED');
+ }else if(generic){
   const w=a.modeled_work,src=w.source,sc=w.science,d=w.devices;
   const required=['generic_model_approval_ref','generic_model_allowed_kinds','generic_model_max_cost','generic_model_currency','max_model_water_m3','max_model_operations'];
   const optional=['source','science','devices'].filter(k=>Object.hasOwn(w,k));
@@ -153,12 +160,12 @@ async function initializeDatabase(db){
 }
 const typeOf=p=>p.endsWith('.js')?'application/javascript':p.endsWith('.css')?'text/css':p.endsWith('.png')?'image/png':p.endsWith('.svg')?'image/svg+xml':p.endsWith('.woff2')?'font/woff2':'application/octet-stream';
 const safeEqual=(a,b)=>typeof a==='string'&&typeof b==='string'&&Buffer.byteLength(a)===Buffer.byteLength(b)&&timingSafeEqual(Buffer.from(a),Buffer.from(b));
-export async function startIsolatedManagerInfrastructureV1({admissionPath,pglitePath,root}){
+export async function startIsolatedManagerInfrastructureV1({admissionPath,pglitePath,root,registeredHarvestProvider}){
  must(process.env.NODE_ENV!=='production','ISOLATED_PRODUCTION_DENIED');
  const initial=readIsolatedManagerAdmissionV1(admissionPath),a=initial.a;
  const readAdmission=()=>{try{const current=readIsolatedManagerAdmissionV1(admissionPath);return current.sha256===initial.sha256?current.a:null;}catch{return null;}};
  const assets=verifyManagerWebBuild(root,resolve(root,'apps/web/.local-manager-r2-decide/dist'),'r2-decide',{allowDirty:true});
- const work=a.reference_only===false,preseason=work&&a.modeled_work.purpose===preseasonPurpose,season=work&&a.modeled_work.purpose===seasonPurpose,generic=work&&!!a.modeled_work.generic_model_approval_ref;
+ const observation=!!a.observation_reference,work=a.reference_only===false,preseason=work&&a.modeled_work.purpose===preseasonPurpose,season=work&&a.modeled_work.purpose===seasonPurpose,generic=work&&!!a.modeled_work.generic_model_approval_ref,harvest=work&&hasGenericHarvestPolicy(a.modeled_work);
  const infrastructure=work?await (await import('./manager-local-isolated-i1-database.mjs')).openManagerLocalIsolatedI1DatabaseV1({connectionFile:pglitePath,root}):null;
  const db=work?null:await openPGlite(pglitePath);let app,autonomy,timer;try{
  if(db)await initializeDatabase(db);
@@ -167,13 +174,13 @@ export async function startIsolatedManagerInfrastructureV1({admissionPath,pglite
  const pool=infrastructure?.pool??{query,connect:async()=>{const before=queue;let release;queue=new Promise(ok=>release=ok);await before;return {query,release};}};
  const subject=randomUUID(),owner={schema:'geox.local-owner-customer-workspace.v1',decision:'AUTHORIZE_INDEPENDENT_CUSTOMER_TEST_ONLY',subject,
   farm_name:a.farm_name,revision:1,status:'ACTIVE',create_status:'ACTIVE',approval_ref:a.approval_ref,expires_at:a.expires_at,
-  field_grants:['READ_FIELD_GEOMETRY','UPDATE_FIELD','CREATE_PLANNED_SEASON','READ_FIELD_PROGRAM','WRITE_FIELD_PROGRAM','READ_DECISION_BASIS','READ_PRODUCTION_INPUTS','WRITE_PRODUCTION_INPUTS',...(work?['READ_FIELD_RESOURCES']:[])]};
+  field_grants:['READ_FIELD_GEOMETRY','UPDATE_FIELD','CREATE_PLANNED_SEASON','READ_FIELD_PROGRAM','WRITE_FIELD_PROGRAM','READ_DECISION_BASIS','READ_PRODUCTION_INPUTS','WRITE_PRODUCTION_INPUTS',...(work?['READ_FIELD_RESOURCES']:[]),...(observation?['READ_FIELD_WORK_RECORD','WRITE_FIELD_WORK_RECORD']:[])]};
  const profile=customerWorkspaceProfile(owner,subject),source={field_id:profile.field_id,provider:'OPEN_METEO_FREE_NONCOMMERCIAL',purpose:'PERSONAL_NONCOMMERCIAL_TEST_ONLY',
   boundary_mode:'CURRENT_SAVED_BOUNDARY',status:'ACTIVE',approval_ref:'TEST_ONLY-simulation-'+randomUUID(),valid_until:a.expires_at};
  if(!work&&a.simulated_weather)owner.r2_field_weather_source=source;
  const readPolicy=()=>readAdmission()?owner:{...owner,status:'REVOKED',create_status:'REVOKED',...(!work&&a.simulated_weather?{r2_field_weather_source:{...source,status:'REVOKED'}}:{})};
  autonomy=season?await (await import('./manager-local-isolated-season-work.mjs')).prepareManagerLocalIsolatedSeasonWorkV1({infrastructure,profile,readPolicy,readAdmission}):preseason?await (await import('./manager-local-isolated-preseason-work.mjs')).prepareManagerLocalIsolatedPreseasonWorkV1({infrastructure,profile,readPolicy,readAdmission}):
-  work?await (await import('./manager-local-isolated-modeled-work.mjs')).prepareManagerLocalIsolatedModeledWorkV1({infrastructure,profile,readPolicy,readAdmission,generic}):prepareManagerLocalIsolatedAutonomyV1({pool,profile,readPolicy,readAdmission,weatherSource:a.simulated_weather?source:undefined});
+  work?await (await import('./manager-local-isolated-modeled-work.mjs')).prepareManagerLocalIsolatedModeledWorkV1({infrastructure,profile,readPolicy,readAdmission,generic,harvest,registeredHarvestProvider}):prepareManagerLocalIsolatedAutonomyV1({pool,profile,readPolicy,readAdmission,weatherSource:a.simulated_weather?source:undefined});
  const trial=composeLocalCustomerAutonomousTrialV1({customer:profile,pool,readPolicy,autonomousProductTrial:autonomy.composition,referenceRuntime:autonomy.referenceRuntime,genericModelRuntime:autonomy.genericModelRuntime});
  const grants=customerWorkspaceDirectory(readPolicy,profile,async f=>(await query('SELECT field_id FROM public.field_index_v1 WHERE tenant_id=$1 AND project_id=$2 AND group_id=$3 AND field_id=$4',[profile.scope.tenant_id,profile.scope.project_id,profile.scope.group_id,f])).rows.length===1);
  const sessions=new Map(),loginTicket=randomBytes(32).toString('hex');
@@ -204,9 +211,12 @@ export async function startIsolatedManagerInfrastructureV1({admissionPath,pglite
  app.post('/auth/logout',(req,reply)=>{const s=session(req);if(s&&!safeEqual(req.headers['x-fdw-csrf'],s.csrf))return reply.code(403).send({ok:false});if(s)sessions.delete(s.token);return reply.header('set-cookie','geox_isolated_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict').send({ok:true});});
  for(const route of ['/manager','/manager/decisions'])app.get(route,async(_req,reply)=>reply.type('text/html').send((await readFile(assets.index,'utf8')).replace('<div id="root">','<p style="padding:12px">独立 TEST_ONLY 模拟环境：不是真实来源或真实作业。'+(season?'有限隔离模拟生产季；模拟农时不是真实时间，基肥、播种与灌溉仅在已有授权及证据成立时自动模拟；未经核实不得作业。':preseason?'有限隔离播前参考及模型播种、基肥；需独立科学与资源许可，未经核实不得模拟工作。':work?'有限模拟作业，需独立科学与资源许可；缺项自动等待。':'公共天气样例，仅资料复查，零作业额度。')+'此工作区不访问原机业务资料。</p><div id="root">')));
  for(const [route,file] of assets.assets)app.get(route,async(_req,reply)=>reply.type(typeOf(file)).send(await readFile(file)));
- registerManagerLocalCustomerHostV1(app,pool,{customer:profile,readPolicy,subject,identity,grants,autonomousProductTrial:trial,productPorts:work?{...(!preseason&&!season?{r2ActiveSeasonIntakeAllowed:g=>customerActiveSeasonIntakeCurrent(readPolicy(),profile,g)}:{}),...autonomy.productPorts}:undefined});
+ registerManagerLocalCustomerHostV1(app,pool,{customer:profile,readPolicy,subject,identity,grants,autonomousProductTrial:trial,productPorts:work||observation?{...(work&&!preseason&&!season?{r2ActiveSeasonIntakeAllowed:g=>customerActiveSeasonIntakeCurrent(readPolicy(),profile,g)}:{}),...autonomy.productPorts}:undefined});
  must(readAdmission(),'ISOLATED_ADMISSION_REVOKED');
- address=await app.listen({host:'127.0.0.1',port:14279});
+ // Test runner may use an OS-assigned loopback port for an independently isolated browser run.
+ // The normal isolated entry and all non-test execution keep the original port.
+ const isolatedListenPort=process.env.NODE_ENV==='test'&&process.env.GEOX_TEST_ISOLATED_MANAGER_EPHEMERAL_PORT==='1'?0:14279;
+ address=await app.listen({host:'127.0.0.1',port:isolatedListenPort});
  autonomy.start();
  let stopped=false;
  const shutdown=async()=>{if(stopped)return;stopped=true;clearInterval(timer);sessions.clear();await autonomy.close();await app.close();if(db)await db.close();else await infrastructure.close();for(const sig of ['SIGINT','SIGTERM'])process.removeListener(sig,onSignal);console.log('ISOLATED_MANAGER_STOPPED');};

@@ -34,13 +34,20 @@ export type ManagerWorkLaneV1="SOIL"|"PRODUCTION";
 const originId=z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$/);
 const originHash=z.string().regex(/^[a-f0-9]{64}$/);
 const originRef=z.object({issuer:z.string().min(1).max(512),id:z.string().min(1).max(512),version:z.string().min(1).max(512)}).strict();
+export const manualWorkRequestOriginV1=z.object({
+ semantics:z.literal('SYSTEM_REQUEST_FOR_HUMAN_EXECUTION_TEST_ONLY'),qualification_ref:originId,qualification_sha256:originHash,human_capability_ref:originId,source_ref:originId,
+ release:z.object({semantics:z.literal('CURRENT_OBSERVED_TEST_ONLY'),released_at_ms:z.number().int().positive(),reference_sha256:originHash,current_source_ref:originId,current_source_sha256:originHash,current_science_result_sha256:originHash,seed_quality_source_ref:originId,seed_quality_source_sha256:originHash}).strict().optional(),
+ requested_quantity:z.number().finite().positive(),quantity_unit:z.enum(['SEEDS','KG_PRODUCT','M3_GROSS']),valid_until_ms:z.number().int().positive(),
+ test_only:z.literal(true),physical_execution:z.literal(false),action_authority:z.literal(false),real_method_qualification:z.literal(false)
+}).strict();
+export type ManualWorkRequestOriginV1=z.infer<typeof manualWorkRequestOriginV1>;
 export const autonomousWorkOriginV1=z.object({
  principal_kind:z.literal("SERVICE_ACCOUNT"),service_subject:originId,service_issuer:z.string().min(1).max(512),delegation_ref:originRef,approval_ref:originId,
  program_fact_id:originId,basis_fact_id:originId,candidate_id:originId,plan_revision:z.number().int().positive().max(100000),plan_semantic_sha256:originHash,source_science_sha256:originHash,
  resource_source_ref:originId.nullable(),reference_status:z.enum(["NO_WORK_NEEDED","AWAIT_QUANTITY","AWAIT_RESOURCE","HOLD_SHORTFALL","HOLD_SHARED_RESOURCE_CONFLICT","AWAIT_SCIENCE_WINDOW","HOLD_RESOURCE_WINDOW","CONDITIONAL_SCHEDULE_REFERENCE"]),
  conditional_window:z.object({start_ms:z.number().int().positive(),end_ms:z.number().int().positive()}).strict().refine(w=>w.start_ms<w.end_ms).nullable(),
- supersedes_work_id:originId.nullable(),test_only:z.literal(true),production_hold:z.literal(true),action_authority:z.literal(false),physical_execution:z.literal(false)
-}).strict().superRefine((o,c)=>{if((o.conditional_window!==null)!==(o.reference_status==="CONDITIONAL_SCHEDULE_REFERENCE"))c.addIssue({code:z.ZodIssueCode.custom,message:"AUTONOMOUS_WORK_WINDOW_MISMATCH"});});
+ supersedes_work_id:originId.nullable(),manual_request:manualWorkRequestOriginV1.optional(),test_only:z.literal(true),production_hold:z.literal(true),action_authority:z.literal(false),physical_execution:z.literal(false)
+}).strict().superRefine((o,c)=>{if((o.conditional_window!==null)!==(o.reference_status==="CONDITIONAL_SCHEDULE_REFERENCE"))c.addIssue({code:z.ZodIssueCode.custom,message:"AUTONOMOUS_WORK_WINDOW_MISMATCH"});if(o.manual_request&&(!o.resource_source_ref||!o.conditional_window||o.reference_status!=='CONDITIONAL_SCHEDULE_REFERENCE'||o.conditional_window.end_ms>o.manual_request.valid_until_ms||o.supersedes_work_id!==null||o.manual_request.release&&(o.manual_request.release.released_at_ms<o.conditional_window.start_ms||o.manual_request.release.released_at_ms>=o.conditional_window.end_ms)))c.addIssue({code:z.ZodIssueCode.custom,message:'MANUAL_REQUEST_ORIGIN_INVALID'});});
 export type AutonomousWorkOriginV1=z.infer<typeof autonomousWorkOriginV1>;
 const templateKind=z.enum(["SOWING","BASE_FERTILIZATION","TOP_DRESSING","IRRIGATION"]);
 type TemplateKind=z.infer<typeof templateKind>;
@@ -182,13 +189,18 @@ export function preparePreseasonSoilWorkDraftV1(input:{
     details.resource_anchor_field_id||details.resource_source_fact_id||details.planning_only||details.production_measure||autonomous.supersedes_work_id===work_id||
     autonomous.reference_status==="NO_WORK_NEEDED"))throw Error("AUTONOMOUS_REFERENCE_DRAFT_SCOPE_INVALID");
   const m=template?.measure??details.production_measure;
+  if(autonomous?.manual_request){
+   if(!m)throw Error('MANUAL_REQUEST_MEASURE_MISSING');
+   const summary=summarizeProductionMeasureV1(m,template?.seed_requirement_seeds);
+   if(summary.declared_quantity!==autonomous.manual_request.requested_quantity||summary.quantity_unit!==autonomous.manual_request.quantity_unit)throw Error('MANUAL_REQUEST_MEASURE_QUANTITY_CHANGED');
+  }
   if(Boolean(m)!==(input.lane==="PRODUCTION")||(m&&details.reference_candidate))throw Error("WORK_INTENT_INVALID");
   if(m&&m.area_ha!==null&&p.payload.targets?.planned_area_ha!=null&&m.area_ha>p.payload.targets.planned_area_ha)throw Error("WORK_MEASURE_AREA_EXCEEDS_PLAN");
   const intent={reason:i.reason,responsible_party:i.responsible_party,...details};
   const referenceBinding=details.reference_candidate?bindReferenceCandidate(b,details.reference_candidate):undefined;
   return {work_id,intent_sha256:hash(autonomous?[exactScope,scope.actor_id,provenance,intent,autonomous]:[exactScope,scope.actor_id,provenance,intent]),scope:exactScope,...provenance,
     kind:m?.kind??"SOIL_SURVEY",status:"DRAFT" as const,prepared_for_actor_id:scope.actor_id,
-    need_source:autonomous?"SCIENTIFIC_REFERENCE_CANDIDATE_AUTONOMOUS_DELEGATED" as const:template?.binding.science_candidate_id?"SCIENTIFIC_REFERENCE_CANDIDATE_MANAGER_SELECTED" as const:m?"MANAGER_DECLARED_PRODUCTION_MEASURE" as const:"MANAGER_DECLARED_DATA_NEED" as const,...intent,
+    need_source:autonomous?(autonomous.manual_request?"SYSTEM_MANUAL_WORK_REQUEST_TEST_ONLY" as const:"SCIENTIFIC_REFERENCE_CANDIDATE_AUTONOMOUS_DELEGATED" as const):template?.binding.science_candidate_id?"SCIENTIFIC_REFERENCE_CANDIDATE_MANAGER_SELECTED" as const:m?"MANAGER_DECLARED_PRODUCTION_MEASURE" as const:"MANAGER_DECLARED_DATA_NEED" as const,...intent,
     ...(m?{production_measure_summary:summarizeProductionMeasureV1(m,template?.seed_requirement_seeds)}:{}),
     ...(template?{production_measure:template.measure,production_source_binding:template.binding}:{}),
     ...(referenceBinding?{reference_candidate_binding:referenceBinding}:{}),

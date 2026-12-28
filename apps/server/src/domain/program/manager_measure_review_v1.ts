@@ -1,6 +1,7 @@
 import {z} from "zod";
 import type {PoolClient} from "pg";
 import {digest} from "../field/soil_csv_p2_v1.js";
+import type {AutonomousWorkOriginV1} from './preseason_soil_work_draft_v1.js';
 import {SoilWorkHoldV1} from "./preseason_soil_work_store_v1.js";
 
 type Scope={tenant_id:string;project_id:string;group_id:string;field_id:string;actor_id:string};
@@ -18,9 +19,29 @@ export const reviewInputV1=z.discriminatedUnion("action",[
  z.object({...common,action:z.literal("KEEP")}).strict(),
  z.object({...common,action:z.literal("REVISE"),successor_id:id,pause_id:id.optional(),recheck_id:id.optional()}).strict(),
  z.object({...common,action:z.literal("CANCEL")}).strict(),
- z.object({...common,action:z.literal("COMPLETE"),actual_on:day}).strict(),
+ z.object({...common,action:z.literal("COMPLETE"),actual_on:day,manual_execution_evidence:z.object({actual_quantity:z.number().finite().positive(),quantity_unit:z.enum(["SEEDS","KG_PRODUCT","M3_GROSS"]),evidence_ref:word,completed_at:instant.optional()}).strict().optional()}).strict(),
 ]);
 type Input=z.infer<typeof reviewInputV1>;
+// A human report is a declaration only, even when it refers to a
+// system-generated request. No receipt, effect or operating amount is inferred.
+export function validManualRequestFeedbackV1(origin:AutonomousWorkOriginV1|undefined,input:Input,now:number):boolean{
+ const manual=origin?.manual_request;
+ if(!manual)return input.action!=='COMPLETE'||input.manual_execution_evidence===undefined;
+ if(!origin?.conditional_window||!Number.isSafeInteger(now)||now>=manual.valid_until_ms)return false;
+ if(input.action==='OBSERVE')return input.actual_on<=new Date(now).toISOString().slice(0,10);
+ if(input.action==='CANCEL')return true;
+ if(input.action!=='COMPLETE'||!input.manual_execution_evidence)return false;
+ const e=input.manual_execution_evidence;
+ // New current-observed release requires the exact UTC declaration. Legacy
+ // date-only reports retain their existing semantics, not execution proof.
+ if(manual.release){
+  if(!e.completed_at)return false;
+  const completed=Date.parse(e.completed_at);
+  if(!Number.isSafeInteger(completed)||completed<manual.release.released_at_ms||completed<origin.conditional_window.start_ms||completed>=origin.conditional_window.end_ms||completed>now||input.actual_on!==e.completed_at.slice(0,10))return false;
+ }else if(e.completed_at!==undefined)return false;
+ const from=new Date(origin.conditional_window.start_ms).toISOString().slice(0,10),until=new Date(origin.conditional_window.end_ms-1).toISOString().slice(0,10);
+ return input.actual_on>=from&&input.actual_on<=until&&input.actual_on<=new Date(now).toISOString().slice(0,10)&&e.quantity_unit===manual.quantity_unit&&e.actual_quantity<=manual.requested_quantity;
+}
 const inspection=z.object({id,actual_on:day,recorded_at:instant});
 export type ReviewInspectionV1=z.infer<typeof inspection>;
 const eventShape=z.object({id,work_id:id,season_id:id,program_fact_id:id,basis_fact_id:id,at:instant,input:reviewInputV1,inspection:inspection.nullable()}).strict();

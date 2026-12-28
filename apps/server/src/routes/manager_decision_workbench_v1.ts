@@ -2,7 +2,7 @@ import {cropThermalReferencesChangedV1} from "../../../../packages/crop-skills/s
 import {compareDeclaredResourceWindowV1,planResourceAdvisoryV1,projectManagerAffectedWorkV1,overlapsSowingWorkDateV1} from "../domain/program/manager_plan_resource_review_v1.js";
 import {readExactManagerRetainedS2V1,type ManagerRecordedFieldContextConfigV1} from "./manager_recorded_field_context_v1.js";
 import {readCurrentCompletedInspectionsV1} from "./manager_field_work_records_v1.js";
-import {listMeasureReviewsV1,reviewInputV1,saveMeasureReviewV1,selectableRecheckInspectionsV1,type ReviewInspectionV1} from "../domain/program/manager_measure_review_v1.js";
+import {listMeasureReviewsV1,reviewInputV1,validManualRequestFeedbackV1,saveMeasureReviewV1,selectableRecheckInspectionsV1,type ReviewInspectionV1} from "../domain/program/manager_measure_review_v1.js";
 import {fieldWeatherLocationFromReaderV1,type ManagerFieldObserveContextConfigV1} from "./manager_field_observe_context_v1.js";
 import {fieldWeatherDisplayDeadlineV1,validExactFieldWeatherGridV1} from "../services/weather_provider_v1.js";
 import {open} from 'node:fs/promises';
@@ -12,7 +12,7 @@ import type {Pool,PoolClient} from "pg";
 import {z} from "zod";
 import {ManagerAuthorityErrorV1,type ManagerAuthorizerV1,type ManagerActionV1,type ManagerAuthorityV1} from "../auth/manager_authority_v1.js";
 import {managerCropSkillCatalogV1,currentManagerCropSkillV1,managerCropProductionScienceEnabledV1} from "../domain/program/manager_crop_skill_v1.js";
-import {additionalFieldFirstSeasonReadyV1,additionalFieldNextSeasonReadyV1,createManagerProgramV1,editManagerProgramV1,managerProgramCreateV1,managerProgramEditV1,readExactManagerProgramV1,readCurrentManagerProgramV1,listManagerProgramInputsV1,listManagerActiveSeasonThermalDeclarationsV1,ProgramHoldV1} from "../domain/program/manager_field_program_v1.js";
+import {additionalFieldFirstSeasonReadyV1,additionalFieldNextSeasonReadyV1,createManagerProgramV1,editManagerProgramV1,managerProgramCreateV1,managerProgramEditV1,managerProgramIntentCreateV1,managerProgramIntentBindV1,createManagerProgramIntentV1,prepareManagerProgramIntentBindV1,listManagerPendingProgramIntentsV1,readExactManagerProgramV1,readCurrentManagerProgramV1,listManagerProgramInputsV1,listManagerActiveSeasonThermalDeclarationsV1,ProgramHoldV1} from "../domain/program/manager_field_program_v1.js";
 import {assertManagerProductionReferenceCurrentV1,previewManagerProductionScienceV1,captureManagerDecisionTimeBasisV1,readManagerDecisionTimeBasisV1,readLatestManagerProgramBasisV1,managerProductionEvidenceSelectionV1,productionReferenceSummary,type ManagerBasisSourcesV1} from "../domain/decision/manager_decision_time_basis_v1.js";
 
 import {readNativeAutonomousStatusV1,readIsolatedAutonomousModelStatusV1,type IsolatedAutonomousModelReadPortV1} from "../domain/program/manager_autonomous_native_checkpoint_store_v1.js";
@@ -859,7 +859,9 @@ readProductionEvidence:async(a,p,cutoff,selection,mode)=>{
       g.tenant_id===a.tenant_id&&g.project_id===a.project_id&&g.group_id===a.group_id;
     if(canWrite){authority.assertCurrent(g,field,"WRITE_FIELD_PROGRAM");canWrite=await canMeasureWrite(token,a,addCheck);}
    }catch(e){if(!(e instanceof ManagerAuthorityErrorV1&&e.status===403))throw e;canWrite=false;}
-   const editable=canWrite&&!work.draft.autonomous_creation&&program.fact_id===work.draft.program_fact_id&&program.payload.status==="DRAFT"&&
+   const manualOrigin=work.draft.autonomous_creation?.manual_request?work.draft.autonomous_creation:null;
+   const manualCurrent=()=>!!manualOrigin&&manualOrigin.manual_request!.valid_until_ms>Date.now()&&sources?.manualWorkRequestCurrent?.(a,program,work_id,manualOrigin)===true;
+   const editable=canWrite&&(!work.draft.autonomous_creation||manualCurrent())&&program.fact_id===work.draft.program_fact_id&&program.payload.status==="DRAFT"&&
      !!period&&["PLANNED","ACTIVE"].includes(period.status);
    const all=await listMeasureReviewsV1(c,w.scope,program_id),present=all.get(work_id),events=present?.events??[];
    const edited=await recordProductionMeasureFeedbackV1(c,w.scope,program_id,work_id,undefined,w.ports,false,works);
@@ -873,9 +875,10 @@ readProductionEvidence:async(a,p,cutoff,selection,mode)=>{
    const state=present?.state??{status:"OPEN" as const,last_id:null,pause_id:null,recheck_id:null,observation_on:null};
    const view=()=>({program_id,program_fact_id:work.draft.program_fact_id,season_id:work.draft.season_id,work_id,editable:editable&&!edited,
     events,state,inspections:selectable,recheck_inspections:selectableRecheckInspectionsV1(state,events,selectable),
-    successors:currentSuccessors.map(x=>({id:x.fact_id,date:x.draft.declared_work_window?.start_date??null})),action_authority:false});
+    successors:manualOrigin?[]:currentSuccessors.map(x=>({id:x.fact_id,date:x.draft.declared_work_window?.start_date??null})),...(manualOrigin?{manual_request:manualOrigin.manual_request,manual_request_window:manualOrigin.conditional_window,manual_request_resource_ref:manualOrigin.resource_source_ref,feedback_semantics:'MANAGER_DECLARATION_NOT_EXECUTION_ACCEPTANCE',allowed_actions:['OBSERVE','CANCEL','COMPLETE'],actual_consumption:null,actual_operating_result:null}:{}),action_authority:false});
    const check=async()=>{
     current();
+    if(write&&manualOrigin&&!manualCurrent())hold('MANUAL_REQUEST_FEEDBACK_PERMISSION_NOT_CURRENT');
     const fresh=await authority.authorize(token,field,"READ_FIELD_WORK_RECORD");
     if(fresh.credential_ref!==inspect.credential_ref||fresh.actor_id!==inspect.actor_id||fresh.mapping_version!==inspect.mapping_version||
        fresh.field_id!==inspect.field_id||fresh.tenant_id!==inspect.tenant_id||fresh.project_id!==inspect.project_id||fresh.group_id!==inspect.group_id||
@@ -885,6 +888,8 @@ readProductionEvidence:async(a,p,cutoff,selection,mode)=>{
    if(!write){await check();return view();}
    if(!editable||edited)hold("MEASURE_REVIEW_NOT_CURRENT");
    const input=reviewInputV1.parse(req.body);
+   if(!validManualRequestFeedbackV1(manualOrigin??undefined,input,Date.now()))hold('MANUAL_REQUEST_FEEDBACK_INVALID');
+   if(manualOrigin)addCheck(()=>{if(!manualCurrent())hold('MANUAL_REQUEST_FEEDBACK_PERMISSION_NOT_CURRENT');});
    const reference={work_id,season_id:work.draft.season_id,program_fact_id:work.draft.program_fact_id,basis_fact_id:work.draft.basis_fact_id};
    if(events.some(e=>e.input.request_id===input.request_id))
     return saveMeasureReviewV1(c,w.scope,program_id,reference,input,events,null,check);
@@ -941,22 +946,23 @@ readProductionEvidence:async(a,p,cutoff,selection,mode)=>{
  };
  app.post(prefix+"/programs/:program_id/soil-work/:work_id/feedback",{bodyLimit:4096},(req,reply)=>run(req,reply,"WRITE_FIELD_PROGRAM",(c,a,current,addCheck)=>soilFeedback(req,c,a,current,addCheck,true)));
  app.get(prefix+"/programs/:program_id/soil-work/:work_id/feedback",(req,reply)=>run(req,reply,"READ_FIELD_PROGRAM",(c,a,current,addCheck)=>soilFeedback(req,c,a,current,addCheck,false)));
- app.post(prefix+"/programs",{bodyLimit:32768},(req,reply)=>run(req,reply,"WRITE_FIELD_PROGRAM",async(c,a,current,addCheck)=>{
-   const input=managerProgramCreateV1.parse(req.body);
+ // Both normal creation and exact intent binding use the same existing season,
+ // authorization and additional-field policy path.
+ const saveProgram=async(req:FastifyRequest,c:PoolClient,a:ManagerAuthorityV1,current:()=>void,addCheck:(check:()=>void)=>void,input:z.infer<typeof managerProgramCreateV1>,binding?:Awaited<ReturnType<typeof prepareManagerProgramIntentBindV1>>["binding"])=>{
    const checkIntake=input.active_season_intake?()=>{
      if(activeIntakeAllowed?.(a)!==true)throw new ProgramHoldV1(404,"ACTIVE_SEASON_INTAKE_NOT_ADMITTED");
    }:undefined;
    checkIntake?.();if(checkIntake)addCheck(checkIntake);
    if(additionalDraft?.field(a.field_id)){
      const guard=()=>additionalDraft.assertWriteCurrent(a);guard();addCheck(guard);
-     if(!input.create_planned_season&&!checkIntake)return createManagerProgramV1(c,a,input,current,undefined,undefined,undefined,undefined,true);
+     if(!input.create_planned_season&&!checkIntake)return createManagerProgramV1(c,a,input,current,undefined,undefined,undefined,undefined,true,false,undefined,binding);
      const next=input.create_planned_season&&!checkIntake?await nextSeasonAuthority(req,a):null;
-     if(next){addCheck(next.check);return createManagerProgramV1(c,a,input,current,undefined,next.check,next.grant.grant_source_ref,undefined,true,false,next.prior);}
+     if(next){addCheck(next.check);return createManagerProgramV1(c,a,input,current,undefined,next.check,next.grant.grant_source_ref,undefined,true,false,next.prior,binding);}
      if(!additionalDraft.assertFirstSeasonCurrent)throw new ProgramHoldV1(409,"ADDITIONAL_FIELD_OPEN_SEASON_REQUIRED");
      const season=await firstSeasonAuthority(req,a);addCheck(season.check);
-     return createManagerProgramV1(c,a,input,current,undefined,season.check,season.grant.grant_source_ref,checkIntake,true,true);
+     return createManagerProgramV1(c,a,input,current,undefined,season.check,season.grant.grant_source_ref,checkIntake,true,true,undefined,binding);
    }
-   if(!input.crop_review_id&&!input.create_planned_season&&!checkIntake)return createManagerProgramV1(c,a,input,current);
+   if(!input.crop_review_id&&!input.create_planned_season&&!checkIntake)return createManagerProgramV1(c,a,input,current,undefined,undefined,undefined,undefined,false,false,undefined,binding);
    const token=/^Bearer ([^\s]+)$/i.exec(String(req.headers.authorization??""))?.[1];
    if(!token||!a.field_id)throw new ProgramHoldV1(404,"NOT_FOUND");
    const review=input.crop_review_id?await authority.authorize(token,a.field_id,"READ_CROP_REVIEW"):null;
@@ -969,13 +975,24 @@ readProductionEvidence:async(a,p,cutoff,selection,mode)=>{
      throw new ProgramHoldV1(409,"PLANNED_SEASON_AUTHORITY_MISMATCH");
    const checkSeason=planned?()=>authority.assertCurrent(planned,a.field_id,"CREATE_PLANNED_SEASON"):undefined;
    checkSeason?.();if(checkSeason)addCheck(checkSeason);
-   const result=await createManagerProgramV1(c,a,input,current,check,checkSeason,planned?.grant_source_ref,checkIntake);
+   const result=await createManagerProgramV1(c,a,input,current,check,checkSeason,planned?.grant_source_ref,checkIntake,false,false,undefined,binding);
    check?.();checkSeason?.();
    return result;
+ };
+ app.post(prefix+"/programs",{bodyLimit:32768},(req,reply)=>run(req,reply,"WRITE_FIELD_PROGRAM",async(c,a,current,addCheck)=>{
+   if((req.body as any)?.intent_only===true){
+    if(additionalDraft?.field(a.field_id)){const guard=()=>additionalDraft.assertWriteCurrent(a);guard();addCheck(guard);}
+    return createManagerProgramIntentV1(c,a,managerProgramIntentCreateV1.parse(req.body),current);
+   }
+   return saveProgram(req,c,a,current,addCheck,managerProgramCreateV1.parse(req.body));
  }));
- app.put(prefix+"/programs/:program_id",{bodyLimit:32768},(req,reply)=>run(req,reply,"WRITE_FIELD_PROGRAM",(c,a,current,addCheck)=>{
+ app.put(prefix+"/programs/:program_id",{bodyLimit:32768},(req,reply)=>run(req,reply,"WRITE_FIELD_PROGRAM",async(c,a,current,addCheck)=>{
    const limited=additionalDraft?.field(a.field_id)===true;
    if(limited&&additionalDraft){const guard=()=>additionalDraft.assertWriteCurrent(a);guard();addCheck(guard);}
+   if((req.body as any)?.bind_intent===true){
+    const pending=await prepareManagerProgramIntentBindV1(c,a,(req.params as any).program_id,managerProgramIntentBindV1.parse(req.body));
+    return saveProgram(req,c,a,current,addCheck,pending.input,pending.binding);
+   }
    const input=managerProgramEditV1.parse(req.body);
    const check=input.manager_reported_sowing!==undefined?()=>{if(activeIntakeAllowed?.(a)!==true)throw new ProgramHoldV1(404,"SOWING_CORRECTION_NOT_ADMITTED");}:undefined;
    check?.();if(check)addCheck(check);
@@ -1064,7 +1081,7 @@ readProductionEvidence:async(a,p,cutoff,selection,mode)=>{
      }
      thermal[s.season_id]=await readThermal(req,c,a,addCheck,s,p,declarations.sowing[s.season_id]??null);
    }
-   return {...catalog,crop_catalog:(await managerCropSkillCatalogV1(c,a)).active,program_write_available:programWriteAvailable,basis_capture_available:basisCaptureAvailable,...(additionalSowingAvailable?{additional_sowing_available:true}:{}),...(firstSeasonAvailable?{additional_first_season_available:true}:{}),...(nextSeasonAvailable?{additional_next_season_available:true}:{}),...(additional_field_plan_access?{additional_field_plan_access}:{}),...(farmSetupAnchor===a.field_id?{farm_setup_available:true}:{}),...(declarations?{active_season_declarations:declarations.stages,active_season_sowing_dates:declarations.sowing,active_season_thermal_context:thermal,...(sowingCorrectionAvailable?{sowing_correction_available:true}:{}),...(activeIntakeAvailable?{active_season_intake_available:true}:{})}:{}),...(farmSowing?.mode==="TEST_ONLY"&&authority.readFarmOperationSources?{farm_sowing_available:true}:{}),...(sources?.w3ReferenceEnabled?.(a)===true?{w3_reference_available:true}:{})};
+   return {...catalog,pending_intents:await listManagerPendingProgramIntentsV1(c,a),crop_catalog:(await managerCropSkillCatalogV1(c,a)).active,program_write_available:programWriteAvailable,basis_capture_available:basisCaptureAvailable,...(additionalSowingAvailable?{additional_sowing_available:true}:{}),...(firstSeasonAvailable?{additional_first_season_available:true}:{}),...(nextSeasonAvailable?{additional_next_season_available:true}:{}),...(additional_field_plan_access?{additional_field_plan_access}:{}),...(farmSetupAnchor===a.field_id?{farm_setup_available:true}:{}),...(declarations?{active_season_declarations:declarations.stages,active_season_sowing_dates:declarations.sowing,active_season_thermal_context:thermal,...(sowingCorrectionAvailable?{sowing_correction_available:true}:{}),...(activeIntakeAvailable?{active_season_intake_available:true}:{})}:{}),...(farmSowing?.mode==="TEST_ONLY"&&authority.readFarmOperationSources?{farm_sowing_available:true}:{}),...(sources?.w3ReferenceEnabled?.(a)===true?{w3_reference_available:true}:{})};
  }));
  // Calculation-only POST, existing read grant and read-only DB transaction; no persisted facts.
  app.post(prefix+"/programs/:program_id/water-reference",{bodyLimit:4096},(req,reply)=>run(req,reply,"READ_FIELD_PROGRAM",async(c,a)=>{
@@ -1475,7 +1492,7 @@ readProductionEvidence:async(a,p,cutoff,selection,mode)=>{
        n.draft.production_measure?.kind===x.draft.production_measure?.kind):undefined;
      const managerReviewSummary={decision_reason:latestDecision?.input.note??saved?.feedback.reason??null,
        successor:successor?{fact_id:successor.fact_id,window:successor.draft.declared_work_window??null}:null};
-     return {fact_id:x.fact_id,manager_review_status:review?.state.status??null,manager_review_summary:managerReviewSummary,program_fact_id:x.draft.program_fact_id,basis_fact_id:x.draft.basis_fact_id,measure:x.draft.production_measure,summary:x.draft.production_measure_summary,source_binding:x.draft.production_source_binding??null,capacity_comparison:capacityComparison(x.draft),resource_comparison:resourceComparison(x.draft),current_sowing_candidate_comparison:saved?null:currentSowingCandidateComparison(x),current_fertilizer_candidate_comparison:saved?null:currentFertilizerCandidateComparison(x),resource_review:resourceReview(x),resource_anchor_field_id:x.draft.resource_anchor_field_id??null,resource_source_fact_id:x.draft.resource_source_fact_id??null,window:x.draft.declared_work_window??null,window_semantics:x.draft.work_window_semantics??null,resource_need:x.draft.declared_resource_need??null,resource_semantics:x.draft.resource_need_semantics??null,responsible_party:x.draft.responsible_party,reason:x.draft.reason,autonomous_reference:autonomousStates.get(x.fact_id)??null,status:autonomousStates.has(x.fact_id)?"AUTONOMOUS_REFERENCE_"+autonomousStates.get(x.fact_id)!.state:saved?"MANAGER_FEEDBACK_RECORDED":x.draft.program_fact_id===p.fact_id?"CURRENT_VERSION_DRAFT":"PREVIOUS_VERSION_DRAFT",feedback:saved?{fact_id:saved.fact_id,...saved.feedback}:null,actual_result:null,action_authority:false};
+     return {fact_id:x.fact_id,manager_review_status:review?.state.status??null,manager_review_summary:managerReviewSummary,program_fact_id:x.draft.program_fact_id,basis_fact_id:x.draft.basis_fact_id,measure:x.draft.production_measure,summary:x.draft.production_measure_summary,source_binding:x.draft.production_source_binding??null,capacity_comparison:capacityComparison(x.draft),resource_comparison:resourceComparison(x.draft),current_sowing_candidate_comparison:saved?null:currentSowingCandidateComparison(x),current_fertilizer_candidate_comparison:saved?null:currentFertilizerCandidateComparison(x),resource_review:resourceReview(x),resource_anchor_field_id:x.draft.resource_anchor_field_id??null,resource_source_fact_id:x.draft.resource_source_fact_id??null,window:x.draft.declared_work_window??null,window_semantics:x.draft.work_window_semantics??null,resource_need:x.draft.declared_resource_need??null,resource_semantics:x.draft.resource_need_semantics??null,responsible_party:x.draft.responsible_party,reason:x.draft.reason,autonomous_reference:autonomousStates.get(x.fact_id)??null,...(x.draft.autonomous_creation?.manual_request?{manual_request:x.draft.autonomous_creation.manual_request,manual_request_window:x.draft.autonomous_creation.conditional_window,manual_request_resource_ref:x.draft.autonomous_creation.resource_source_ref,manual_request_semantics:'SYSTEM_REQUEST_FOR_HUMAN_EXECUTION_TEST_ONLY',actual_consumption:null}:{}),status:autonomousStates.has(x.fact_id)?"AUTONOMOUS_REFERENCE_"+autonomousStates.get(x.fact_id)!.state:saved?"MANAGER_FEEDBACK_RECORDED":x.draft.program_fact_id===p.fact_id?"CURRENT_VERSION_DRAFT":"PREVIOUS_VERSION_DRAFT",feedback:saved?{fact_id:saved.fact_id,...saved.feedback}:null,actual_result:null,action_authority:false};
    }));
    const retainedProduction=retained?.manager_production_evidence?.result;
    // Reuse the current preview's display-only projector, but only over the

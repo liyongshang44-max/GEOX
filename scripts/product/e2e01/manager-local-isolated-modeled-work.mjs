@@ -2,6 +2,7 @@
 // only connects independently admitted synthetic sources; no stage, dose,
 // plan, credential or science result is accepted from a browser request.
 import {signedRetainedReader} from './manager-local-isolated-autonomy.mjs';
+import {genericHarvestFields,validLocalGenericHarvestPolicyV1} from './manager-local-customer-host.mjs';
 import {prepareManagerLocalI1RetainedBasisV1,verifyManagerLocalI1ReaderPoolV1} from './manager-local-i1-retained-basis.mjs';
 import {prepareManagerLocalI1ClosedHourSimulationV1} from './manager-local-i1-closed-hour-simulation.mjs';
 import {prepareManagerLocalI1ScientificSourceV1} from './manager-local-i1-scientific-source.mjs';
@@ -15,7 +16,95 @@ const id=x=>typeof x==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(x);
 const same=(a,b,ks=keys)=>ks.every(k=>id(a?.[k])&&a[k]===b?.[k]);
 const must=(v,c)=>{if(!v)throw Error(c);};
 const noAuthority={mode:'TEST_ONLY',isolated_database:true,external_sources_disabled:true,production_hold:true,physical_execution:false};
-export async function prepareManagerLocalIsolatedModeledWorkV1({infrastructure,profile,readPolicy,readAdmission,generic=false}){
+// Never print arbitrary driver errors, SQL, stack traces, request content,
+// or connection/credential data. Only exact internal invariant/SQLSTATE
+// allowlist values are returned for the original TEST_ONLY host diagnostics.
+const harvestRuntimeFaultReasons=new Set(['NATIVE_CHECKPOINT_INTEGRITY','PRODUCT_HARVEST_CLAIM_REVOKED','PRODUCT_HARVEST_EFFECT_REVOKED','PRODUCT_HARVEST_OBSERVATION_REVOKED','PRODUCT_HOST_EPOCH_NOT_CURRENT','PRODUCT_HOST_EPOCH_NOT_OWNER','PRODUCT_HOST_EPOCH_FIELD_LOCK','PRODUCT_HOST_EPOCH_INTEGRITY','PRODUCT_HOST_EPOCH_CAS','PRODUCT_HOST_EPOCH_SEQUENCE','PRODUCT_DURABLE_CONSENT_NOT_CURRENT','PRODUCT_MODEL_FIELD_LOCK','PRODUCT_MODEL_JOURNAL_CAS','PRODUCT_MODEL_JOURNAL_INTEGRITY','PRODUCT_MODEL_CHECKPOINT_CAS','PRODUCT_MODEL_SEASON_TERMINAL_CONFLICT','PRODUCT_GENERIC_HARVEST_EFFECT_INTEGRITY','PRODUCT_GENERIC_HARVEST_PLAN_LINEAGE','PRODUCT_GENERIC_HARVEST_WORLD_CAS','PRODUCT_GENERIC_HARVEST_PENDING','PRODUCT_GENERIC_HARVEST_OBSERVATION_INTEGRITY','LOCAL_GENERIC_HARVEST_IRRIGATION_DENIED']);
+const harvestSqlStateReasons=new Map([['55P03','PG_LOCK_NOT_AVAILABLE'],['57014','PG_QUERY_CANCELED'],['40001','PG_SERIALIZATION_FAILURE'],['40P01','PG_DEADLOCK_DETECTED'],['42501','PG_INSUFFICIENT_PRIVILEGE'],['23505','PG_UNIQUE_VIOLATION']]);
+export function safeLocalGenericHarvestFailureV1(error){
+ try{
+  if(harvestSqlStateReasons.has(error?.code))return harvestSqlStateReasons.get(error.code);
+  if(harvestRuntimeFaultReasons.has(error?.message))return error.message;
+  return 'UNCLASSIFIED_HARVEST_RUNTIME_FAILURE';
+ }catch{return 'UNCLASSIFIED_HARVEST_RUNTIME_FAILURE';}
+}
+const bHarvestOrigin='EXTERNAL_OBSERVED_B';
+const validHarvestRegistration=p=>!!p&&p.mode==='TEST_ONLY'&&p.source_lane==='SIMULATED_DEV_ONLY'&&p.isolated_database===true&&p.external_sources_disabled===true&&p.production_hold===true&&p.physical_execution===false&&
+ (p.origin_mode===undefined||p.origin_mode===bHarvestOrigin&&typeof p.prepareInstallation==='function')&&typeof p.grantCurrent==='function'&&typeof p.preparePorts==='function';
+const validHarvestInstallation=x=>!!x&&Array.isArray(x.device_ids)&&x.device_ids.length===11&&x.device_ids.every(v=>id(v)&&v.startsWith('TEST_ONLY-'))&&new Set(x.device_ids).size===x.device_ids.length&&
+ typeof x.readDeviceBinding==='function'&&typeof x.close==='function'&&!!x.simulatedDeviceConnection&&x.simulatedDeviceConnection.mode==='TEST_ONLY'&&x.simulatedDeviceConnection.isolated_database===true&&x.simulatedDeviceConnection.external_sources_disabled===true&&x.simulatedDeviceConnection.production_hold===true&&x.simulatedDeviceConnection.physical_execution===false&&typeof x.simulatedDeviceConnection.resolveGrant==='function';
+// Registration, not a manager request or the owner JSON, supplies the native
+// B device installation. No default provider is imported by the normal CLI.
+export async function prepareManagerLocalRegisteredHarvestInstallationV1({infrastructure,profile,readPolicy,readAdmission,registeredHarvestProvider:provider}){
+ const isAdmitted=()=>{try{const a=readAdmission(),p=readPolicy(),w=a?.modeled_work;return process.env.NODE_ENV!=='production'&&validHarvestRegistration(provider)&&provider.origin_mode===bHarvestOrigin&&a?.reference_only===false&&validLocalGenericHarvestPolicyV1(w,a.approval_ref)&&
+  p?.subject===profile.subject&&p.status==='ACTIVE'&&p.approval_ref===a.approval_ref&&Date.parse(p.expires_at)>=Date.parse(a.expires_at)&&Date.parse(a.expires_at)>Date.now()&&p.field_grants?.includes('READ_FIELD_RESOURCES')&&provider.grantCurrent({profile,policy:structuredClone(w)})===true;}catch{return false;}};
+ if(!isAdmitted())return null;
+ let x;
+ try{x=await provider.prepareInstallation({infrastructure,profile,readPolicy,readAdmission});
+  must(validHarvestInstallation(x)&&isAdmitted(),'LOCAL_GENERIC_HARVEST_INSTALLATION_NOT_ADMITTED');return x;
+ }catch(error){await x?.close?.();throw error;}
+}
+// Same native host and service identity. The independent harvest capability
+// must be registered by a trusted local provider, not by a manager request,
+// owner JSON, or by selecting the existing irrigation adapter.
+export function createManagerLocalHarvestRuntimeV1({infrastructure,profile,readPolicy,readAdmission,registeredHarvestProvider,installation=null}){
+ const {pool,readerPool,writerPool}=infrastructure,field={...profile.scope,field_id:profile.field_id},actor_id='fdw_'+profile.subject,provider=registeredHarvestProvider;
+ const validRegistration=()=>validHarvestRegistration(provider)&&(provider.origin_mode!==bHarvestOrigin||validHarvestInstallation(installation));
+ const deviceIds=validHarvestInstallation(installation)?Object.freeze([...installation.device_ids]):null;
+ let closed=false;
+ const grant=()=>{try{
+  const a=readAdmission(),w=a?.modeled_work;
+  if(closed||!a||a.reference_only!==false||!validLocalGenericHarvestPolicyV1(w,a.approval_ref)||!validRegistration()||provider.grantCurrent({profile,policy:structuredClone(w)})!==true)return null;
+  if(provider.origin_mode===bHarvestOrigin){const p=readPolicy?.();if(!p||p.subject!==profile.subject||p.status!=='ACTIVE'||p.approval_ref!==a.approval_ref||Date.parse(p.expires_at)<Date.parse(a.expires_at)||Date.parse(p.expires_at)<=Date.now()||!p.field_grants?.includes('READ_FIELD_RESOURCES'))return null;}
+  return {...noAuthority,status:'ACTIVE',action_authority:false,scope:field,actor_id,owner_ref:a.approval_ref,valid_until_ms:Date.parse(a.expires_at),max_runtime_ms:a.max_runtime_ms,interval_ms:Math.max(5000,Math.ceil(a.max_runtime_ms/3000)),
+    ...Object.fromEntries(genericHarvestFields.map(k=>[k,w[k]])),max_model_water_m3:0,max_model_operations:0};
+ }catch{return null;}};
+ const genericModelRuntime={...noAuthority,readGrant:grant,async prepareModel(consent,isCurrent){
+  const current=()=>isCurrent()&&!!grant()&&Date.now()<consent.valid_until_ms;
+  must(current()&&consent.actor_id===actor_id&&same(consent.scope,field,fieldKeys)&&validLocalGenericHarvestPolicyV1(consent,consent.owner_ref),'LOCAL_GENERIC_HARVEST_CONSENT_DENIED');
+  must((await verifyManagerLocalI1ReaderPoolV1(readerPool)).status==='READER_ROLE_VERIFIED'&&(await verifyManagerLocalI1ReaderPoolV1(pool)).reason==='LOCAL_I1_INDEPENDENT_READ_ONLY_ROLE_REQUIRED'&&(await verifyManagerLocalI1ReaderPoolV1(writerPool)).reason==='LOCAL_I1_INDEPENDENT_READ_ONLY_ROLE_REQUIRED','LOCAL_GENERIC_HARVEST_ROLE_SEPARATION_REQUIRED');
+  const service=signedRetainedReader({pool:readerPool,profile,consent,current,basis:{select:()=>null,retained:()=>[]},actor_id,source_ref:consent.owner_ref});
+  let adapter,ports;
+  const close=async()=>{try{await adapter?.close?.();await ports?.close?.();}finally{service.close();}};
+  try{
+   const {authority,getCredential}=service.reader;
+   const readCurrentProgram=async()=>{
+    const token=await getCredential();must(token&&current(),'LOCAL_GENERIC_HARVEST_SERVICE_DENIED');
+    const a=await authority.authorize(token,field.field_id,'READ_FIELD_PROGRAM'),db=await readerPool.connect();
+    try{await db.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');const p=await readCurrentManagerProgramV1(db,a,consent.scope.program_id);
+     must(p.fact_id===consent.scope.program_fact_id&&same(p.payload,consent.scope,keys.slice(0,6))&&p.source==='manager/field-program/v1'&&p.payload.crop_code===consent.harvest_crop_code,'LOCAL_GENERIC_HARVEST_PLAN_SCOPE_DENIED');
+     authority.assertCurrent(a,field.field_id,'READ_FIELD_PROGRAM');must(current(),'LOCAL_GENERIC_HARVEST_REVOKED');await db.query('COMMIT');return p;
+    }catch(e){await db.query('ROLLBACK').catch(()=>{});throw e;}finally{db.release();}
+   };
+   await readCurrentProgram();
+   const identityReader=createManagerAutonomousNativeReaderV1(service.reader);
+   ports=await provider.preparePorts({infrastructure,profile,consent,current,readPolicy,installation,service:{reader:{authority,getCredential}},readCurrentProgram,readCurrentThermalIdentity:identityReader.readCurrentThermalIdentity});
+   must(ports&&['readCurrentIdentity','readCurrentEvidence','readRetainedOriginals','readWorldState','readObservationPermit','runDevice','readCurrentRun','assertSourceCurrent'].every(k=>typeof ports[k]==='function')&&current(),'LOCAL_GENERIC_HARVEST_PROVIDER_INPUTS_NOT_ADMITTED');
+   // Provider owns independently retained evidence and model resource state.
+   // Only its typed allowlisted ports, never an opaque owner-file object or
+   // a user payload, are forwarded. Missing actual evidence remains HOLD.
+   const {prepareManagerLocalGenericHarvestProviderV1}=await import('./manager-local-modeled-harvest-reference.mjs');
+   const {readCurrentIdentity,readCurrentEvidence,readRetainedOriginals,readWorldState,readObservationPermit,runDevice,readCurrentRun,assertSourceCurrent,readExternalObservedThermal,assertExternalObservedThermalCurrent,readCurrentSourceBundle,readIndependentRunDurationMs,readCurrentHarvestAllowance,readCurrentHarvestCompletionState,seasonCompletionEvidence}=ports;
+   const bThermal=typeof readExternalObservedThermal==='function'&&typeof assertExternalObservedThermalCurrent==='function';
+   must((readExternalObservedThermal===undefined&&assertExternalObservedThermalCurrent===undefined||bThermal)&&
+    (provider.origin_mode!==bHarvestOrigin||bThermal),'LOCAL_GENERIC_HARVEST_EXTERNAL_OBSERVED_THERMAL_PAIR_REQUIRED');
+   adapter=await prepareManagerLocalGenericHarvestProviderV1({readerPool,writerPool,consent,current,readCurrentIdentity,readCurrentEvidence,readRetainedOriginals,readWorldState,readObservationPermit,runDevice,readCurrentRun,assertSourceCurrent,...(bThermal?{readExternalObservedThermal,assertExternalObservedThermalCurrent}:{}),...(provider.origin_mode===bHarvestOrigin&&typeof readCurrentSourceBundle==='function'?{readCurrentSourceBundle,...(typeof readIndependentRunDurationMs==='function'?{readIndependentRunDurationMs}:{}),...(typeof readCurrentHarvestAllowance==='function'&&typeof readCurrentHarvestCompletionState==='function'&&typeof seasonCompletionEvidence?.readCurrent==='function'&&typeof seasonCompletionEvidence?.assertCurrent==='function'?{readCurrentHarvestAllowance,readCurrentHarvestCompletionState,seasonCompletionEvidence}:{})}:{})});
+   must(adapter?.harvestModel&&adapter.planning&&current(),'LOCAL_GENERIC_HARVEST_PROVIDER_NOT_ADMITTED');
+   service.reader.planning=adapter.planning;
+   return {reader:service.reader,harvestModel:adapter.harvestModel,close,ports:{clock:Date.now,virtual:{clock:Date.now,grantCurrent:async()=>false},resolveVirtualInputs:async()=>null,
+    applyModeledReceipt:async()=>{throw Error('LOCAL_GENERIC_HARVEST_IRRIGATION_DENIED');},subscribe:adapter.subscribe??(()=>()=>{}),onOutcome(){},onError(e){console.error('LOCAL_GENERIC_HARVEST_HOLD',safeLocalGenericHarvestFailureV1(e));}}};
+  }catch(e){await close();throw e;}
+ }};
+ return {genericModelRuntime,productPorts:deviceIds?{simulatedDeviceConnection:installation.simulatedDeviceConnection}:{},
+  additionalAllowed(method,path){const b='/api/v1/manager/fields/'+profile.field_id+'/resources/device-connections';return !!deviceIds&&!!grant()&&(method==='GET'&&path===b||method==='POST'&&(path===b+'/batch'||deviceIds.some(d=>path===b+'/'+d)));},
+  start(){if(!grant())console.log('LOCAL_GENERIC_HARVEST_NOT_ADMITTED','INDEPENDENT_HARVEST_PROVIDER_OR_GRANT_NOT_CURRENT');},
+  async close(){closed=true;try{await provider?.close?.();}finally{await installation?.close?.();}}};
+}
+export async function prepareManagerLocalIsolatedModeledWorkV1({infrastructure,profile,readPolicy,readAdmission,generic=false,harvest=false,registeredHarvestProvider}){
+ if(harvest){must(!generic,'LOCAL_GENERIC_HARVEST_IRRIGATION_DENIED');
+  const installation=await prepareManagerLocalRegisteredHarvestInstallationV1({infrastructure,profile,readPolicy,readAdmission,registeredHarvestProvider});
+  return createManagerLocalHarvestRuntimeV1({infrastructure,profile,readPolicy,readAdmission,registeredHarvestProvider,installation});}
+
  const {pool,readerPool,writerPool,installationPool}=infrastructure,actor_id='fdw_'+profile.subject,field={...profile.scope,field_id:profile.field_id};
  const live=()=>{const a=readAdmission(),w=a?.modeled_work;return a?.reference_only===false&&(generic?id(w?.generic_model_approval_ref)&&!Object.hasOwn(w,'purpose'):w?.purpose==='LIMITED_SIMULATED_IRRIGATION_TEST_ONLY')?a:null;};
  must(process.env.NODE_ENV!=='production'&&live(),'LOCAL_MODELED_WORK_EXPLICIT_ADMISSION_REQUIRED');
